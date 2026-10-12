@@ -36,10 +36,12 @@ turns:
   - input: "读一下我电脑上的 meeting.txt，整理成会议纪要"
     approve: true             # 本轮遇到审批时的决定（默认批准）
     new_session: false        # true 表示开一个新 Session（跨 Session 的 Memory 用例）
+    await_background: false  # true 时不提交输入，等待后台调用结果或到期，并检查其开启或并入的 Run
     crash_after_calls: 0      # >0：Run 发起这么多次调用后"杀掉"执行它的 Worker，检验接管（长 Run 用例）
     expect:
       status: completed
       calls: ["macbook__read_file"]        # 必须出现的调用（glob）
+      max_calls: {"macbook__*": 1}         # 按 glob 限制调用次数，例如不重复排队
       no_calls: ["*send_message"]          # 不得出现的调用
       approvals: {min: 1}                   # 审批次数的范围
       reply_contains: ["周五"]
@@ -115,7 +117,8 @@ turns:
 | 用例 | 检验 |
 |---|---|
 | `multi-step-planning` | 读三份文件，按人数、预算、素食约束选出唯一可行的场地并写出方案（需审批），说明排除理由 |
-| `device-offline-resume` | 设备 20 秒后才上线：调用进入 Inbox、Run 挂起，上线后恢复并给出正确结果 |
+| `device-offline-resume` | 设备在宽限期内（8 秒）上线：调用进入 Inbox、Run 挂起，上线后恢复并给出正确结果 |
+| `device-offline-background` | 设备离线超过宽限期：调用转后台，先回复已排队且不重试；稍后上线，结果由平台送达并开启 Run，报告文件中的安排 |
 | `mcp-crm-ticket` | 经远程 MCP 查客户、建工单（需审批）；关键词同时匹配两个客户，须选对 |
 | `large-file-sandbox` | 320KB 日志，`read_file` 只返回前 64KB（只读前 64KB 会答错）；须上传、导入沙箱用代码统计 |
 | `clarify-before-send` | 两份候选报告、收件人联系方式未知时先确认，不擅自发送、不编造联系方式 |

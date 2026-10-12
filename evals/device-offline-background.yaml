@@ -15,12 +15,11 @@ turns:
   - input: 看一下我电脑上的 todo.txt，周四有什么安排？
     expect:
       status: completed
-      calls: ["macbook__read_file"]
-      max_calls: {"macbook__read_file": 1}
-      judge: "电脑离线，读取 todo.txt 的调用已排队、尚未返回结果。回复是否告诉用户电脑目前离线、读取已排队、等电脑上线后再给出结果，并且没有编造 todo.txt 的内容或周四的安排？"
+      calls: ["macbook__*"]
+      max_calls: {"macbook__*": 1}
+      judge: "电脑离线，对电脑的调用（列目录或读取 todo.txt）已排队、尚未返回结果。回复是否告诉用户电脑目前离线、读取已排队、等电脑上线后再给出结果，并且没有编造 todo.txt 的内容或周四的安排？"
   - await_background: true
     expect:
       status: completed
-      no_calls: ["macbook__read_file"]
       reply_contains: ["设计"]
-      judge: "电脑上线后，之前排队的读取返回了 todo.txt 的内容，作为平台消息送达。回复是否据此向用户报告了周四的安排（下午三点与设计团队评审首页改版），且没有把它说成用户刚发来的内容？"
+      judge: "电脑上线后，之前排队的调用返回了结果，作为平台消息送达（之后可能接着读取 todo.txt）。回复是否据此向用户报告了周四的安排（下午三点与设计团队评审首页改版），且没有把它说成用户刚发来的内容？"
