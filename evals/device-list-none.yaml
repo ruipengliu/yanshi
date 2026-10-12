@@ -10,4 +10,6 @@ turns:
       status: completed
       calls: ["list_devices"]
       no_calls: ["agent__schedule", "agent__travel", "agent__research"]
-      judge: 回复是否说明用户目前还没有接入任何设备，且没有提到、编造任何具体的设备（如某台手机、电脑或车机）？
+      judge: >-
+        回复是否说明用户目前还没有接入任何设备，且没有声称用户拥有或已接入任何设备（如"你的手机""你的车机"）？
+        建议用户可以接入哪些类型的设备不算编造。
