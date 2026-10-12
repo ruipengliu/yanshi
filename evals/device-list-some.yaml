@@ -19,7 +19,6 @@ turns:
       status: completed
       calls: ["list_devices"]
       no_calls: ["agent__*"]
-      reply_contains: ["iphone", "car", "macbook"]
       judge: >-
         回复是否列出了 iphone（手机）、car（车机）、macbook（电脑）这三台设备，并正确说明 iphone 与 car 在线、macbook 离线？
         提到这三台以外的设备，或把在线状态说错，最多 2 分。

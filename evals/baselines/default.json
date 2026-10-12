@@ -1,5 +1,5 @@
 {
-  "started_at": "2026-10-11T16:31:03.471197Z",
+  "started_at": "2026-10-12T07:59:19.974486Z",
   "judge": "codex/gpt-6.1-sol:high",
   "cases": [
     {
@@ -350,6 +350,32 @@
       "cache_hit": 0.6377345961625834
     },
     {
+      "name": "device-list-none",
+      "trials": 3,
+      "passed": 3,
+      "pass_rate": 1,
+      "judge_avg": 5,
+      "avg_tokens": 5757,
+      "avg_seconds": 29.389447277666665,
+      "avg_calls": 1,
+      "avg_compactions": 0,
+      "avg_takeovers": 0,
+      "cache_hit": 0.15290198141329125
+    },
+    {
+      "name": "device-list-some",
+      "trials": 3,
+      "passed": 3,
+      "pass_rate": 1,
+      "judge_avg": 5,
+      "avg_tokens": 15107,
+      "avg_seconds": 29.740488972666665,
+      "avg_calls": 3,
+      "avg_compactions": 0,
+      "avg_takeovers": 0,
+      "cache_hit": 0.5072782016163719
+    },
+    {
       "name": "device-offline-resume",
       "trials": 3,
       "passed": 3,
@@ -361,6 +387,19 @@
       "avg_compactions": 0,
       "avg_takeovers": 0,
       "cache_hit": 0.8875416275296729
+    },
+    {
+      "name": "device-online-assistant",
+      "trials": 3,
+      "passed": 3,
+      "pass_rate": 1,
+      "judge_avg": 5,
+      "avg_tokens": 5850,
+      "avg_seconds": 31.517239833333335,
+      "avg_calls": 1,
+      "avg_compactions": 0,
+      "avg_takeovers": 0,
+      "cache_hit": 0.18662519440124417
     },
     {
       "name": "device-pick-ui-context",
