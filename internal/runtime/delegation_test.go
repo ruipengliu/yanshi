@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -10,6 +11,9 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/capability"
+	"yanshi/internal/clock"
+	"yanshi/internal/model"
+	"yanshi/internal/node"
 	"yanshi/internal/session"
 )
 
@@ -80,5 +84,53 @@ func TestDelegationLimits(t *testing.T) {
 	bad := &session.Call{Call: &v1.ToolCall{CallId: "c", Capability: "agent__parent", ArgumentsJson: `{}`}}
 	if reason := w.delegationRefused(&session.Run{}, def, bad); !strings.Contains(reason, "task is required") {
 		t.Fatalf("delegation without a task: %q", reason)
+	}
+}
+
+// 委托的子 Run 中，list_devices 只列出与每个祖先取交集之后仍能调用的工具；祖先没有 list_devices 时子 Run 也没有。
+func TestDelegationListDevices(t *testing.T) {
+	ctx := context.Background()
+	agents, err := agentdef.NewRegistry(
+		&agentdef.Def{Name: "parent", Version: "1", Model: "m/x", Capabilities: []string{"list_devices", "device:read_*", "agent:*"}},
+		&agentdef.Def{Name: "plain", Version: "1", Model: "m/x", Capabilities: []string{"device:*", "agent:*"}},
+		&agentdef.Def{Name: "child", Version: "1", Model: "m/x", Capabilities: []string{"list_devices", "device:*"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clk := clock.NewFake(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
+	dir := node.NewMemDirectory(clk)
+	scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
+	if _, _, err := dir.Register(ctx, node.Info{NodeID: "n1", Scope: scope, Label: "macbook", Kind: "pc",
+		Capabilities: []*v1.CapabilitySpec{{Name: "read_file"}, {Name: "write_file"}}}); err != nil {
+		t.Fatal(err)
+	}
+	catalog := &capability.Catalog{Local: capability.NewRegistry(), Nodes: dir}
+	def, _ := agents.Get(&v1.AgentRef{Name: "child", Version: "1"})
+	child := func(ancestor string) []capability.Tool {
+		t.Helper()
+		w := New(Config{ID: "w", Agents: agents, Catalog: catalog})
+		w.st = &session.State{SessionID: "s", Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u",
+			Parent: &v1.ParentRef{SessionId: "p", Ancestors: []*v1.AgentRef{{Name: ancestor, Version: "1"}}}}}
+		tools, err := w.tools(ctx, def)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tools
+	}
+	tools := child("parent")
+	i := slices.IndexFunc(tools, func(t capability.Tool) bool { return t.Spec.Name == capability.ListDevices })
+	if i < 0 {
+		t.Fatalf("child has no list_devices: %v", tools)
+	}
+	out, err := tools[i].Local.Invoke(ctx, capability.Invocation{BusinessLine: "bl", EndUser: "u"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := model.Text(out); !strings.Contains(got, "可用工具：macbook__read_file") || strings.Contains(got, "write_file") {
+		t.Fatalf("list_devices in the child: %q; write_file is not allowed by the parent", got)
+	}
+	if slices.ContainsFunc(child("plain"), func(t capability.Tool) bool { return t.Spec.Name == capability.ListDevices }) {
+		t.Fatal("child got list_devices though its ancestor does not allow it")
 	}
 }
