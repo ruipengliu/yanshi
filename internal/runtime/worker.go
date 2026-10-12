@@ -979,6 +979,8 @@ func (w *Worker) tools(ctx context.Context, def *agentdef.Def) ([]capability.Too
 		}
 		tools = slices.DeleteFunc(tools, func(t capability.Tool) bool { return !names[t.Spec.Name] })
 	}
+	// list_devices 只列出交集之后仍能调用的工具：否则子 Agent 会在结果中看到祖先不允许的工具，去调用一个不存在的工具。
+	capability.LimitDeviceList(tools)
 	return tools, nil
 }
 

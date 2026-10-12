@@ -138,7 +138,7 @@ func TestSimulationWithFaults(t *testing.T) {
 		"Cards", "CardActions", "CardDuplicates", "CardAnswers",
 		"Notifications", "NotificationsWatching", "PushFailures",
 		"CallsStarted", "CallsReplaced", "CallTranscripts", "CallTranscriptsBlocked", "CallTasks", "CallAnswers", "CallConflicts",
-		"StoreFaults", "WakeFaults", "UncertainRetries", "CatalogFaults", "ResumedClaims", "PastRuns", "Delegations", "DelegationResults", "ChildDeletionRaces", "CascadeFaults", "Decisions", "DecisionFallbacks", "GracefulStops", "Handoffs",
+		"StoreFaults", "WakeFaults", "UncertainRetries", "CatalogFaults", "DeviceLists", "ResumedClaims", "PastRuns", "Delegations", "DelegationResults", "ChildDeletionRaces", "CascadeFaults", "Decisions", "DecisionFallbacks", "GracefulStops", "Handoffs",
 		"Backgrounded", "BackgroundResults", "BackgroundTimeouts", "BackgroundCancels", "DisconnectWakes")
 }
 

@@ -101,7 +101,7 @@ type Catalog struct {
 	AskTimeout time.Duration
 	// NodeCacheTTL > 0 时缓存每个 EndUser 的 Node 列表（时间取自 Clock）：每次模型调用与每个调用的每个阶段都要解析
 	// 工具，不缓存时每次都查一次 Node 目录（延展性评审 §4.3）。代价是新登记的设备、变化的能力至多晚 TTL 可见；
-	// 工具不含在线状态（见 deviceTool），设备上下线不受影响。
+	// 工具不含在线状态（见 deviceTool），设备上下线不受影响；list_devices 被调用时直接查目录，不用这个缓存。
 	NodeCacheTTL time.Duration
 	Clock        clock.Clock
 
@@ -148,8 +148,18 @@ func (c *Catalog) listNodes(ctx context.Context, scope node.Scope) ([]*node.Info
 
 // Tools 返回 allow 白名单允许、对 target 可见的全部工具：进程内工具、沙箱工具、设备工具（按标签排序）。
 func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]Tool, error) {
+	out, err := c.tools(ctx, target, allow)
+	if err != nil {
+		return nil, err
+	}
+	LimitDeviceList(out)
+	return out, nil
+}
+
+func (c *Catalog) tools(ctx context.Context, target Target, allow []string) ([]Tool, error) {
 	var out []Tool
 	var globs, sandboxGlobs, mcpPatterns, agentGlobs []string
+	listDevices := -1
 	for _, a := range allow {
 		if g, ok := strings.CutPrefix(a, AgentPrefix); ok {
 			if _, err := path.Match(g, ""); err != nil {
@@ -178,6 +188,14 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 		}
 		if a == askuser.Capability {
 			out = append(out, c.askTool())
+			continue
+		}
+		if a == ListDevices {
+			// 设备通配要等整个白名单读完才知道，先占位。
+			if listDevices < 0 {
+				listDevices = len(out)
+				out = append(out, Tool{})
+			}
 			continue
 		}
 		cp, ok := c.Local.Get(a)
@@ -221,6 +239,10 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 			}
 		}
 	}
+	if listDevices >= 0 {
+		d := deviceList{nodes: c.Nodes, globs: globs}
+		out[listDevices] = Tool{Spec: d.Spec(), Local: d}
+	}
 	if len(globs) == 0 || c.Nodes == nil {
 		return out, nil
 	}
@@ -230,8 +252,8 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 	}
 	var devices []Tool
 	for _, n := range nodes {
-		if node.Reserved(n.NodeID) || n.Label == SandboxLabel || n.Label == AgentLabel {
-			continue // 平台的 ID 与标签不属于设备（node.Hub.Connect 已拒绝，这里防御此前写入的登记）
+		if !isDevice(n) {
+			continue
 		}
 		for _, cs := range n.Capabilities {
 			if !matchAny(globs, cs.GetName()) {

@@ -41,6 +41,7 @@ export const TOOL_ICON = {
   memory_save: "🧠",
   memory_search: "🧠",
   memory_forget: "🧠",
+  list_devices: "📱",
   show_card: "🃏",
 };
 

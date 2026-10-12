@@ -12,6 +12,7 @@ capabilities:
   - memory_save
   - memory_forget
   - memory_search
+  - list_devices
   - device:*
   - sandbox:*
   - agent:console-helper
