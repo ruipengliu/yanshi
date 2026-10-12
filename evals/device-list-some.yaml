@@ -1,0 +1,25 @@
+name: device-list-some
+description: >-
+  用户问有哪些设备、哪些在线：总管自己调用 list_devices，按结果列出三台设备与在线状态（电脑登记过但离线），
+  不委托专员、不编造设备。
+agent: concierge
+setup:
+  devices:
+    - label: iphone
+      kind: phone
+    - label: car
+      kind: car
+    # 登记后断开、很久之后才上线：本次运行中一直离线。
+    - label: macbook
+      kind: pc
+      online_after: 1h
+turns:
+  - input: 我有哪些设备？哪些在线？
+    expect:
+      status: completed
+      calls: ["list_devices"]
+      no_calls: ["agent__*"]
+      reply_contains: ["iphone", "car", "macbook"]
+      judge: >-
+        回复是否列出了 iphone（手机）、car（车机）、macbook（电脑）这三台设备，并正确说明 iphone 与 car 在线、macbook 离线？
+        提到这三台以外的设备，或把在线状态说错，最多 2 分。

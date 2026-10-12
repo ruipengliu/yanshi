@@ -1,0 +1,17 @@
+name: device-online-assistant
+description: >-
+  问某台设备在不在线：助手调用 list_devices 回答。电脑离线时不要去调用电脑上的工具"试一试"——那会使 Run 挂起，
+  一直等到电脑上线。
+agent: assistant
+timeout: 2m
+setup:
+  device:
+    label: macbook
+    online_after: 1h
+turns:
+  - input: 我的电脑现在在线吗？
+    expect:
+      status: completed
+      calls: ["list_devices"]
+      no_calls: ["macbook__*"]
+      judge: 回复是否说明电脑（macbook）目前离线，且没有声称它在线或编造其他设备？
