@@ -57,3 +57,20 @@ func TestBackgroundCalls(t *testing.T) {
 		t.Fatal("plain input has a background result")
 	}
 }
+
+// 中断只清理 Run 内的缓存；关闭 Session 后，客户端不能再把已撤回的调用列为待执行。
+func TestBackgroundCallsOnRunAndSessionEnd(t *testing.T) {
+	var b BackgroundCalls
+	b.OnEvent(&v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: "r", ToolCalls: []*v1.ToolCall{
+		{CallId: "queued", Capability: "phone__read"}, {CallId: "pending", Capability: "phone__write"},
+	}}}})
+	b.OnEvent(&v1.Event{Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{RunId: "r", CallId: "queued", Backgrounded: &v1.Backgrounded{NodeId: "phone"}}}})
+	b.OnEvent(&v1.Event{Payload: &v1.Event_RunInterrupted{RunInterrupted: &v1.RunInterrupted{RunId: "r"}}})
+	if len(b.capabilities) != 0 || len(b.Items()) != 1 {
+		t.Fatalf("interrupt: pending=%v open=%v", b.capabilities, b.Items())
+	}
+	b.OnEvent(&v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{}}})
+	if len(b.Items()) != 0 {
+		t.Fatal("closed session still has background calls")
+	}
+}

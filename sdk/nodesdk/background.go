@@ -27,24 +27,48 @@ type BackgroundCall struct {
 // 喂给它的事件要从 seq 0 开始，否则看不到续传位置之前转入后台的调用。不是并发安全的：在 SessionHandler 中调用。
 type BackgroundCalls struct {
 	// capabilities 是尚无结果的调用的工具名，转入后台时取用；结果到达后移除，因此有界。
-	capabilities map[string]string
+	capabilities map[string]backgroundCapability
 	open         map[string]BackgroundCall
+}
+
+type backgroundCapability struct {
+	name  string
+	runID string
 }
 
 // OnEvent 依据一个事件更新状态。
 func (b *BackgroundCalls) OnEvent(e *v1.Event) {
 	if b.open == nil {
-		b.open, b.capabilities = map[string]BackgroundCall{}, map[string]string{}
+		b.open, b.capabilities = map[string]BackgroundCall{}, map[string]backgroundCapability{}
 	}
 	for _, tc := range e.GetAssistantMessage().GetToolCalls() {
-		b.capabilities[tc.GetCallId()] = tc.GetCapability()
+		b.capabilities[tc.GetCallId()] = backgroundCapability{name: tc.GetCapability(), runID: e.GetAssistantMessage().GetRunId()}
 	}
 	if r := e.GetToolResult(); r != nil {
 		if bg := r.GetBackgrounded(); bg != nil {
-			b.open[r.GetCallId()] = BackgroundCall{CallID: r.GetCallId(), Capability: b.capabilities[r.GetCallId()],
+			b.open[r.GetCallId()] = BackgroundCall{CallID: r.GetCallId(), Capability: b.capabilities[r.GetCallId()].name,
 				NodeID: bg.GetNodeId(), RunID: r.GetRunId(), Deadline: bg.GetDeadline().AsTime()}
 		}
 		delete(b.capabilities, r.GetCallId())
+	}
+	// Run 终态清除尚未返回的调用信息，但不影响已经转入后台的调用；Session 关闭则撤回全部后台调用。
+	runID := e.GetRunCompleted().GetRunId()
+	if r := e.GetRunInterrupted(); r != nil {
+		runID = r.GetRunId()
+	}
+	if r := e.GetRunFailed(); r != nil {
+		runID = r.GetRunId()
+	}
+	if runID != "" {
+		for id, c := range b.capabilities {
+			if c.runID == runID {
+				delete(b.capabilities, id)
+			}
+		}
+	}
+	if e.GetSessionClosed() != nil {
+		clear(b.capabilities)
+		clear(b.open)
 	}
 	if r := BackgroundResultOf(e); r != nil {
 		delete(b.open, r.GetCallId())

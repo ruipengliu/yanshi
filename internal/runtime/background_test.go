@@ -37,7 +37,7 @@ func newBgWorld(t *testing.T, opts func(*app.Options)) *bgWorld {
 	t.Helper()
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 5, 1, 8, 0, 0, 0, time.UTC))
-	agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "t", Version: "1", Model: "script/any", Capabilities: []string{"device:*"}})
+	agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "t", Version: "1", Model: "script/any", Capabilities: []string{"device:*", "ask_user"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -357,4 +357,76 @@ func transcriptText(msgs []model.Message) string {
 		s.WriteString(model.Text(m.Content))
 	}
 	return s.String()
+}
+
+// 后台结果不是用户回答：结果与到期都只能插话，不能解答正在等待的提问；中断也不能撤回已转后台的调用。
+func TestBackgroundSettlementWhileWaitingForAnswer(t *testing.T) {
+	for _, timeout := range []bool{false, true} {
+		t.Run(map[bool]string{false: "result", true: "timeout"}[timeout], func(t *testing.T) {
+			b := newBgWorld(t, func(o *app.Options) { o.BackgroundTimeout = time.Minute })
+			b.submit("call read_file {}")
+			b.drain()
+			b.clk.Advance(runtime.DefaultBackgroundGrace)
+			b.drain()
+			bg := b.state().OpenBackground()[0]
+			b.submit("ask 选哪个？ | A | B")
+			b.drain()
+			active := b.state().Active()
+			if active == nil || active.PendingCall() == nil {
+				t.Fatal("question was not dispatched")
+			}
+			runID, questionID := active.ID, active.PendingCall().Call.GetCallId()
+			if timeout {
+				b.clk.Advance(time.Minute)
+			} else {
+				b.connect()
+				if err := b.core.Hub.Result(b.ctx, "dev1", &v1.InvokeResult{CallId: bg.CallID, Content: model.TextBlocks("设备结果")}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			b.drain()
+			st := b.state()
+			a := st.Active()
+			if a == nil || a.ID != runID || a.PendingCall() == nil || a.PendingCall().Call.GetCallId() != questionID || len(st.Background) != 0 {
+				t.Fatalf("background settlement answered or replaced the question: active=%+v background=%v", a, st.Background)
+			}
+			found := false
+			for _, e := range st.History {
+				if r := session.BackgroundInput(e.GetSteered().GetInput()); r != nil && r.GetCallId() == bg.CallID {
+					found = e.GetSteered().GetRunId() == runID
+				}
+			}
+			if !found {
+				t.Fatal("background settlement did not steer the active run")
+			}
+		})
+	}
+}
+
+func TestInterruptKeepsBackgroundCall(t *testing.T) {
+	b := newBgWorld(t, nil)
+	b.submit("call read_file {}\nask 选哪个？ | A | B")
+	b.drain()
+	b.clk.Advance(runtime.DefaultBackgroundGrace)
+	b.drain()
+	st := b.state()
+	if st.Active() == nil || len(st.OpenBackground()) != 1 {
+		t.Fatal("expected a question and a background call")
+	}
+	bg := st.OpenBackground()[0]
+	if err := b.core.Service.Interrupt(b.ctx, b.sid, st.Active().ID); err != nil {
+		t.Fatal(err)
+	}
+	b.drain()
+	if len(b.inbox()) != 1 || len(b.state().OpenBackground()) != 1 {
+		t.Fatal("interrupt withdrew the background call")
+	}
+	b.connect()
+	if err := b.core.Hub.Result(b.ctx, "dev1", &v1.InvokeResult{CallId: bg.CallID, Content: model.TextBlocks("仍然收到结果")}); err != nil {
+		t.Fatal(err)
+	}
+	b.drain()
+	if !strings.Contains(b.reply(), "仍然收到结果") {
+		t.Fatalf("late result was lost: %q", b.reply())
+	}
 }

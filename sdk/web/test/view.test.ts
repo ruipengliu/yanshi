@@ -214,3 +214,13 @@ test("background calls: opened by a backgrounded result, settled by a result, a 
   assert.deepEqual(b.calls, []);
   assert.equal(backgroundResultOf(ev({ seq: 8n, payload: { case: "steered", value: { runId: "r2" } } })), undefined);
 });
+
+test("background calls survive run termination but disappear when the session closes", () => {
+  const b = new BackgroundCalls();
+  b.onEvent(assistant(1n, "r1", [{ callId: "c1", capability: "phone__read", argumentsJson: "{}" }]));
+  b.onEvent(ev({ seq: 2n, payload: { case: "toolResult", value: { runId: "r1", callId: "c1", backgrounded: { nodeId: "phone" } } } }));
+  assert.equal(b.onEvent(ev({ seq: 3n, payload: { case: "runInterrupted", value: { runId: "r1" } } })), false);
+  assert.equal(b.calls.length, 1);
+  assert.equal(b.onEvent(ev({ seq: 4n, payload: { case: "sessionClosed", value: {} } })), true);
+  assert.deepEqual(b.calls, []);
+});

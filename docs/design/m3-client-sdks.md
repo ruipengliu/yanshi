@@ -142,7 +142,7 @@ let resp = try Yanshi_V1_ClientResponse(serializedBytes: client.submitText(sid, 
   - 回调抛出异常不影响连接；
   - 每次连接重新取令牌；
   - `Draft` 与 `PendingQuestions` 的规则，含 Run 结束时清除草稿、提问派发之后才待回答；`Cards` 与 `cardActionOf`（含作为回答的卡片动作）；
-  - `BackgroundCalls`：转入后台、设备结果、到期、取消，按截止时间排序；`cancelBackground` 发出请求、已了结时为 `conflict`；
+  - `BackgroundCalls`：转入后台、设备结果、到期、取消，按截止时间排序；Run 终态只清除尚未返回的调用信息，不移除后台调用，Session 关闭时清空后台调用列表；`cancelBackground` 发出请求、已了结时为 `conflict`；
   - 同一 Session 上应用的订阅与辅助类的订阅并存：从最小的 seq 续订、各自去重、各自取消，应用取消后撤下前台状态；
   - `PendingTracker`：
     - 发现委托即订阅子 Session，子 Session 的提问与审批带 sessionId、agent、via；

@@ -291,7 +291,7 @@ export interface BackgroundCall {
  */
 export class BackgroundCalls {
   // 尚无结果的调用的工具名，转入后台时取用；结果到达后移除，因此有界。
-  readonly #capabilities = new Map<string, string>();
+  readonly #capabilities = new Map<string, { capability: string; runId: string }>();
   readonly #open = new Map<string, BackgroundCall>();
 
   /** 按截止时间排序。 */
@@ -303,12 +303,12 @@ export class BackgroundCalls {
   onEvent(e: Event): boolean {
     const p = e.payload;
     if (p.case === "assistantMessage") {
-      for (const tc of p.value.toolCalls) this.#capabilities.set(tc.callId, tc.capability);
+      for (const tc of p.value.toolCalls) this.#capabilities.set(tc.callId, { capability: tc.capability, runId: p.value.runId });
       return false;
     }
     if (p.case === "toolResult") {
       const r = p.value;
-      const capability = this.#capabilities.get(r.callId) ?? "";
+      const capability = this.#capabilities.get(r.callId)?.capability ?? "";
       this.#capabilities.delete(r.callId);
       if (!r.backgrounded) return false;
       const d = r.backgrounded.deadline;
@@ -320,6 +320,17 @@ export class BackgroundCalls {
         deadline: d ? Number(d.seconds) * 1000 + Math.floor(d.nanos / 1e6) : 0,
       });
       return true;
+    }
+    // Run 终态只清除其尚未返回的调用信息；关闭 Session 才撤下全部后台调用。
+    if (p.case === "runCompleted" || p.case === "runInterrupted" || p.case === "runFailed") {
+      for (const [id, c] of this.#capabilities) if (c.runId === p.value.runId) this.#capabilities.delete(id);
+      return false;
+    }
+    if (p.case === "sessionClosed") {
+      const changed = this.#open.size > 0;
+      this.#capabilities.clear();
+      this.#open.clear();
+      return changed;
     }
     if (p.case === "backgroundCancelled") return this.#open.delete(p.value.callId);
     const r = backgroundResultOf(e);
