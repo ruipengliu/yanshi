@@ -440,6 +440,48 @@ export const SCENARIOS = [
     },
   },
   {
+    id: "device-list",
+    title: "设备清单",
+    description:
+      "list_devices 列出用户的设备、是否在线与能调用的工具：电脑下线、上线反映在下一次调用的结果中（直接查设备目录，不经工具解析的缓存）。",
+    async run(c) {
+      const mac = await c.device("devlist-mac", { preset: "desktop" });
+      const phone = await c.device("devlist-phone", { preset: "phone" });
+      const sid = await c.newSession(phone);
+      const pv = c.view(phone, sid);
+      const line = (reply, d) => reply.split("\n").find((l) => l.startsWith(`- ${d.label}（`)) ?? "";
+      // 反复调用直到结果符合预期：下线要等网关发现连接关闭；-auth jwt 时新登记设备的工具至多 10 秒后才能调用，
+      // 在那之前它列出但没有可调用的工具（Catalog.NodeCacheTTL）。
+      const list = async (what, ok) => {
+        let reply = "";
+        for (let i = 0; i < 20; i++) {
+          const r = await phone.submit(sid, "call list_devices");
+          await c.runEnd(pv, r.runId);
+          reply = pv.reply(r.runId);
+          if (ok(reply)) break;
+          await c.sleep(1000);
+        }
+        c.check(ok(reply), `${what}：${line(reply, mac)}`);
+        return reply;
+      };
+      const tools = ["list_dir", "open_url", "read_file", "write_file"].map((t) => `${mac.label}__${t}`).join("、");
+      const reply = await list("电脑在线，列出它的全部工具", (r) => line(r, mac) === `- ${mac.label}（desktop），在线；可用工具：${tools}`);
+      c.check(/^done: 共 \d+ 台设备：/.test(reply), "结果以设备数开头");
+      c.check(
+        line(reply, phone).startsWith(`- ${phone.label}（phone），在线；可用工具：`) && line(reply, phone).includes(`${phone.label}__set_alarm`),
+        "手机在线，列出它的工具",
+      );
+      mac.disconnect();
+      c.step("电脑下线");
+      await list("电脑离线", (r) => line(r, mac) === `- ${mac.label}（desktop），离线（调用时会等它上线）；可用工具：${tools}`);
+      mac.connect();
+      await mac.ready();
+      c.step("电脑上线");
+      await list("电脑重新在线", (r) => line(r, mac).startsWith(`- ${mac.label}（desktop），在线；`));
+      return { sessionId: sid };
+    },
+  },
+  {
     id: "redelivery",
     title: "执行中崩溃：重新投递与去重",
     description: "电脑执行到一半进程被杀：重连后网关重新投递同一 call_id；非幂等能力返回 outcome unknown，幂等能力重新执行。",
