@@ -7,5 +7,6 @@ instructions: ""
 capabilities:
   - ask_user
   - show_card
+  - list_devices
   - device:*
 max_turns: 20
