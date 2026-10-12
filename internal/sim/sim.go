@@ -88,6 +88,8 @@ type Stats struct {
 	WakeFaults, UncertainRetries int
 	// CatalogFaults 是 Worker 查询设备目录（解析工具）时注入的暂时性故障。
 	CatalogFaults int
+	// DeviceLists 是成功的 list_devices 调用（直接查询设备目录，同样会遇到注入的目录故障）。
+	DeviceLists int
 	// ResumedClaims 是以恢复名额认领的长任务（用户刚做出审批或回答，ADR-0029）。
 	ResumedClaims int
 	// 委托（docs/design/m5-multi-agent.md）：创建的子 Session，子 Run 写回父调用的结果（完成、失败或中断）。
@@ -238,8 +240,10 @@ func (q poolQueue) Claim(ctx context.Context, holder string, ttl time.Duration, 
 // interactiveWorker 是只认领交互工作的 Worker 的 ID 前缀：模拟中 0 号 Worker 是交互 Worker。
 const interactiveWorker = "wi"
 
-// simContext 是模拟 AgentDef 的上下文配置：窗口很小（工具声明约占 1150，其中 ask_user 约 450、缩短的 show_card 约 30），使压缩频繁发生；须容得下工具声明、摘要、KeepRecent 与一条最大的消息（含界面上下文）。
-var simContext = agentdef.Context{Window: 2800, CompactAt: 0.75, KeepRecent: 300, MaxToolResult: 250}
+// simContext 是模拟 AgentDef 的上下文配置：窗口很小（工具声明约占 1950，含设备、沙箱与委托工具；其中 ask_user 约 450、缩短的
+// show_card 约 30、list_devices 约 100），使压缩频繁发生；须容得下工具声明、摘要、KeepRecent 与一条最大的消息（含界面上下文）。
+// 新增工具时窗口随之加大，给历史留下的余量不变。
+var simContext = agentdef.Context{Window: 2900, CompactAt: 0.75, KeepRecent: 300, MaxToolResult: 250}
 
 const longRunTurns = 20
 
@@ -359,7 +363,7 @@ func New(opts Options) (*World, error) {
 	for _, v := range []string{"1", "2"} {
 		defs = append(defs, &agentdef.Def{
 			Name: "sim", Version: v, Model: "sim/m",
-			Capabilities: []string{"echo", "send", "ask_user", "show_card", "memory_save", "memory_forget", "memory_search", "device:*", "sandbox:*", "agent:sim"},
+			Capabilities: []string{"echo", "send", "ask_user", "show_card", "memory_save", "memory_forget", "memory_search", "list_devices", "device:*", "sandbox:*", "agent:sim"},
 			MaxTurns:     maxTurns, Context: simContext, Memory: agentdef.MemoryConfig{Recall: 3},
 		})
 	}
@@ -1287,6 +1291,9 @@ func (w *World) CollectStats() {
 				}
 				if strings.HasPrefix(text, "timed out") || strings.HasPrefix(text, "approval timed out") {
 					w.Stats.Timeouts++
+				}
+				if capOf[p.ToolResult.GetCallId()] == capability.ListDevices && !p.ToolResult.GetIsError() {
+					w.Stats.DeviceLists++
 				}
 			case *v1.Event_AgentSwitched:
 				w.Stats.AgentSwitches++
