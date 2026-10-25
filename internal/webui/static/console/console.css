@@ -997,6 +997,97 @@ button.copy {
 .voice-line .tag {
   margin-right: 6px;
 }
+/* 旁听：佩戴者的话（用户原话）与他人的话（外部内容）用不同颜色区分，ADR-0036。 */
+.capture-batch {
+  align-self: stretch;
+  font-size: 13px;
+  background: var(--subtle);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  padding: 6px 12px;
+}
+.capture-head {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 4px;
+}
+.capture-line {
+  padding: 2px 0;
+}
+.capture-line b,
+.capture-chip b {
+  margin-right: 6px;
+  font-weight: 600;
+}
+.capture-line.wearer b,
+.capture-chip.wearer b {
+  color: var(--accent);
+}
+.capture-line.other b,
+.capture-chip.other b {
+  color: var(--warn);
+}
+.capture-panel {
+  margin-bottom: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.capture-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  font-size: 12px;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-radius: 7px;
+}
+.capture-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.capture-row input {
+  flex: 1;
+  min-width: 0;
+}
+.capture-interim {
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.capture-interim .dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--bad);
+  animation: capture-pulse 1.2s ease-in-out infinite;
+}
+@keyframes capture-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+.capture-chip.failed {
+  outline: 1px solid var(--bad);
+  background: var(--bad-soft);
+}
+.capture-row .btn.recording {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+.capture-staged {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
 .voice-msg {
   display: flex;
   align-items: center;
@@ -1117,6 +1208,12 @@ img.art.photo {
   background: var(--bad-soft);
   color: var(--bad);
   box-shadow: 0 0 0 calc(2px + var(--level, 0) * 8px) rgba(214, 69, 69, 0.2);
+}
+/* 正在播报语音发起的那一轮回复：点击停止。 */
+.composer-tools .tool.speaking {
+  font-size: 12px;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .send {
   background: var(--accent);
@@ -2522,4 +2619,150 @@ dialog .row {
 }
 .assistant-turn.draft.continued {
   margin-top: -10px;
+}
+
+/* —— 旁听视图（xinli.js）：业务线的今日、项目、承诺、待确认、觉察 —— */
+.xinli-main {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 18px;
+}
+.xinli {
+  max-width: 920px;
+  margin: 0 auto;
+}
+.xinli-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 12px;
+  font-size: 12px;
+}
+.xinli .muted {
+  color: var(--muted);
+}
+.xinli-card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.xinli-card-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+  cursor: default;
+}
+.xinli-card-head .spacer {
+  flex: 1;
+}
+.xinli-card-head code {
+  font-size: 11px;
+  color: var(--muted);
+}
+.xinli-headline {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.xinli-group {
+  border-left: 3px solid var(--accent-soft);
+  padding: 4px 0 4px 10px;
+  margin-top: 8px;
+}
+.xinli-group-title {
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+.xinli-list {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+.xinli-list .label {
+  flex: 0 0 64px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.xinli-list ul {
+  margin: 0;
+  padding-left: 16px;
+}
+.xinli-list.mine .label,
+.xinli-list.commitments .label {
+  color: var(--accent);
+}
+.xinli-list.theirs .label {
+  color: var(--delegate);
+}
+.xinli-list.risk .label {
+  color: var(--bad);
+}
+.xinli-list.decided .label,
+.xinli-list.habit .label {
+  color: var(--ok);
+}
+.xinli-list.suggestion .label {
+  color: var(--warn);
+}
+.xinli-list .due {
+  color: var(--warn);
+}
+.xinli-list .risk {
+  color: var(--bad);
+}
+.xinli-list .tag,
+.xinli-group-title .tag {
+  font-size: 11px;
+  padding: 0 5px;
+  border-radius: 6px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}
+.xinli-list .tag.mine {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.xinli-list .tag.theirs {
+  color: var(--delegate);
+  border-color: var(--delegate);
+}
+.xinli-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.xinli-timeline {
+  margin-top: 10px;
+  border-top: 1px solid var(--line-soft);
+}
+.xinli-entry-date {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.xinli-memories {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+}
+.xinli-memories li {
+  padding: 3px 0;
+}
+.xinli-memories .tag {
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}
+.xinli-memories .tag.cat-health {
+  color: var(--bad);
+  border-color: var(--bad);
 }

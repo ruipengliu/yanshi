@@ -26,6 +26,57 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type Speaker int32
+
+const (
+	Speaker_SPEAKER_UNSPECIFIED Speaker = 0
+	// 佩戴外设的 EndUser 本人。
+	Speaker_SPEAKER_WEARER Speaker = 1
+	// EndUser 以外的人。
+	Speaker_SPEAKER_OTHER Speaker = 2
+)
+
+// Enum value maps for Speaker.
+var (
+	Speaker_name = map[int32]string{
+		0: "SPEAKER_UNSPECIFIED",
+		1: "SPEAKER_WEARER",
+		2: "SPEAKER_OTHER",
+	}
+	Speaker_value = map[string]int32{
+		"SPEAKER_UNSPECIFIED": 0,
+		"SPEAKER_WEARER":      1,
+		"SPEAKER_OTHER":       2,
+	}
+)
+
+func (x Speaker) Enum() *Speaker {
+	p := new(Speaker)
+	*p = x
+	return p
+}
+
+func (x Speaker) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (Speaker) Descriptor() protoreflect.EnumDescriptor {
+	return file_yanshi_v1_event_proto_enumTypes[0].Descriptor()
+}
+
+func (Speaker) Type() protoreflect.EnumType {
+	return &file_yanshi_v1_event_proto_enumTypes[0]
+}
+
+func (x Speaker) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use Speaker.Descriptor instead.
+func (Speaker) EnumDescriptor() ([]byte, []int) {
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{0}
+}
+
 // Event 是 Session 日志中只追加、不可修改的一条记录。
 type Event struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -60,6 +111,7 @@ type Event struct {
 	//	*Event_CallEnded
 	//	*Event_DecisionMade
 	//	*Event_BackgroundCancelled
+	//	*Event_CaptureAppended
 	Payload       isEvent_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -337,6 +389,15 @@ func (x *Event) GetBackgroundCancelled() *BackgroundCancelled {
 	return nil
 }
 
+func (x *Event) GetCaptureAppended() *CaptureAppended {
+	if x != nil {
+		if x, ok := x.Payload.(*Event_CaptureAppended); ok {
+			return x.CaptureAppended
+		}
+	}
+	return nil
+}
+
 type isEvent_Payload interface {
 	isEvent_Payload()
 }
@@ -433,6 +494,10 @@ type Event_BackgroundCancelled struct {
 	BackgroundCancelled *BackgroundCancelled `protobuf:"bytes,32,opt,name=background_cancelled,json=backgroundCancelled,proto3,oneof"`
 }
 
+type Event_CaptureAppended struct {
+	CaptureAppended *CaptureAppended `protobuf:"bytes,33,opt,name=capture_appended,json=captureAppended,proto3,oneof"`
+}
+
 func (*Event_SessionCreated) isEvent_Payload() {}
 
 func (*Event_RunRequested) isEvent_Payload() {}
@@ -478,6 +543,8 @@ func (*Event_CallEnded) isEvent_Payload() {}
 func (*Event_DecisionMade) isEvent_Payload() {}
 
 func (*Event_BackgroundCancelled) isEvent_Payload() {}
+
+func (*Event_CaptureAppended) isEvent_Payload() {}
 
 // DecisionMade 记录一次判断（docs/design/m6-decisions.md，ADR-0030）：对"给定状态、有限选项"的问题由规则、小模型或
 // LLM 作出的选择。先写日志再据此行动，重放时读日志而不重新判断。不含被判断的原文（ADR-0015）。
@@ -605,6 +672,7 @@ type ContentBlock struct {
 	//	*ContentBlock_Card
 	//	*ContentBlock_CardAction
 	//	*ContentBlock_BackgroundResult
+	//	*ContentBlock_Capture
 	Kind          isContentBlock_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -701,6 +769,15 @@ func (x *ContentBlock) GetBackgroundResult() *BackgroundResult {
 	return nil
 }
 
+func (x *ContentBlock) GetCapture() *CaptureSegment {
+	if x != nil {
+		if x, ok := x.Kind.(*ContentBlock_Capture); ok {
+			return x.Capture
+		}
+	}
+	return nil
+}
+
 type isContentBlock_Kind interface {
 	isContentBlock_Kind()
 }
@@ -731,6 +808,12 @@ type ContentBlock_BackgroundResult struct {
 	BackgroundResult *BackgroundResult `protobuf:"bytes,6,opt,name=background_result,json=backgroundResult,proto3,oneof"`
 }
 
+type ContentBlock_Capture struct {
+	// capture 只出现在 captures 工具的结果中（由平台从日志读出写入，docs/design/captures.md §5）：说话人是结构化字段，
+	// Memory 写入闸门与注入判断据此区分佩戴者与他人的话，不解析给模型看的文本。
+	Capture *CaptureSegment `protobuf:"bytes,7,opt,name=capture,proto3,oneof"`
+}
+
 func (*ContentBlock_Text) isContentBlock_Kind() {}
 
 func (*ContentBlock_Media) isContentBlock_Kind() {}
@@ -742,6 +825,8 @@ func (*ContentBlock_Card) isContentBlock_Kind() {}
 func (*ContentBlock_CardAction) isContentBlock_Kind() {}
 
 func (*ContentBlock_BackgroundResult) isContentBlock_Kind() {}
+
+func (*ContentBlock_Capture) isContentBlock_Kind() {}
 
 // BackgroundResult 是一个后台调用的了结（docs/design/m1-device-nodes.md §3，ADR-0035）：设备上线后返回的结果，或到截止时间
 // 设备仍未返回。它作为一条输入送达：Session 有活跃 Run 时并入它（Steered），否则开启新 Run（RunRequested），由模型向用户
@@ -2699,7 +2784,10 @@ type ToolResult struct {
 	CardAction *CardAction `protobuf:"bytes,8,opt,name=card_action,json=cardAction,proto3" json:"card_action,omitempty"`
 	// 非空表示调用转入后台（ADR-0035）：路由到设备的调用已派发、设备离线超过宽限期，Worker 不再等待。content 是交给模型的
 	// 占位说明，调用在 Session 级继续等待设备，结果或到期之后作为一条输入（BackgroundResult）送达。只由 Worker 写入。
-	Backgrounded  *Backgrounded `protobuf:"bytes,9,opt,name=backgrounded,proto3" json:"backgrounded,omitempty"`
+	Backgrounded *Backgrounded `protobuf:"bytes,9,opt,name=backgrounded,proto3" json:"backgrounded,omitempty"`
+	// captures 读到的位置（ADR-0039）：只由 Worker 写入 captures 的结果，模型看不到；本页没有读到任何旁听时为空。
+	// Run 完成时提交为该流已读到的位置，after = "new" 由此接着读，不解析给模型看的文字。
+	CaptureRead   *CaptureRead `protobuf:"bytes,10,opt,name=capture_read,json=captureRead,proto3" json:"capture_read,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2797,6 +2885,77 @@ func (x *ToolResult) GetBackgrounded() *Backgrounded {
 	return nil
 }
 
+func (x *ToolResult) GetCaptureRead() *CaptureRead {
+	if x != nil {
+		return x.CaptureRead
+	}
+	return nil
+}
+
+// CaptureRead 是 captures 一页读到的位置（docs/design/m5-inputs-triggers-loops.md §5）。
+type CaptureRead struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 流名，如 "transcript"。
+	Stream string `protobuf:"bytes,1,opt,name=stream,proto3" json:"stream,omitempty"`
+	// 下一页的位置，与页尾给模型看的 after 相同（如 "57.3"、"57.3~50.0"）。
+	After string `protobuf:"bytes,2,opt,name=after,proto3" json:"after,omitempty"`
+	// 本页切分交谈用的间隔（毫秒）：一个 Session 中沿用第一次提交的读取位置中的值，交谈 ID 因此不随 AgentDef 改变。
+	ExchangeGapMs int64 `protobuf:"varint,3,opt,name=exchange_gap_ms,json=exchangeGapMs,proto3" json:"exchange_gap_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CaptureRead) Reset() {
+	*x = CaptureRead{}
+	mi := &file_yanshi_v1_event_proto_msgTypes[31]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CaptureRead) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CaptureRead) ProtoMessage() {}
+
+func (x *CaptureRead) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_event_proto_msgTypes[31]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CaptureRead.ProtoReflect.Descriptor instead.
+func (*CaptureRead) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{31}
+}
+
+func (x *CaptureRead) GetStream() string {
+	if x != nil {
+		return x.Stream
+	}
+	return ""
+}
+
+func (x *CaptureRead) GetAfter() string {
+	if x != nil {
+		return x.After
+	}
+	return ""
+}
+
+func (x *CaptureRead) GetExchangeGapMs() int64 {
+	if x != nil {
+		return x.ExchangeGapMs
+	}
+	return 0
+}
+
 type Backgrounded struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	NodeId string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
@@ -2808,7 +2967,7 @@ type Backgrounded struct {
 
 func (x *Backgrounded) Reset() {
 	*x = Backgrounded{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[31]
+	mi := &file_yanshi_v1_event_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2820,7 +2979,7 @@ func (x *Backgrounded) String() string {
 func (*Backgrounded) ProtoMessage() {}
 
 func (x *Backgrounded) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[31]
+	mi := &file_yanshi_v1_event_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2833,7 +2992,7 @@ func (x *Backgrounded) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Backgrounded.ProtoReflect.Descriptor instead.
 func (*Backgrounded) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{31}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *Backgrounded) GetNodeId() string {
@@ -2865,7 +3024,7 @@ type BackgroundCancelled struct {
 
 func (x *BackgroundCancelled) Reset() {
 	*x = BackgroundCancelled{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[32]
+	mi := &file_yanshi_v1_event_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2877,7 +3036,7 @@ func (x *BackgroundCancelled) String() string {
 func (*BackgroundCancelled) ProtoMessage() {}
 
 func (x *BackgroundCancelled) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[32]
+	mi := &file_yanshi_v1_event_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2890,7 +3049,7 @@ func (x *BackgroundCancelled) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackgroundCancelled.ProtoReflect.Descriptor instead.
 func (*BackgroundCancelled) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{32}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *BackgroundCancelled) GetCallId() string {
@@ -2924,7 +3083,7 @@ type RunCompleted struct {
 
 func (x *RunCompleted) Reset() {
 	*x = RunCompleted{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[33]
+	mi := &file_yanshi_v1_event_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2936,7 +3095,7 @@ func (x *RunCompleted) String() string {
 func (*RunCompleted) ProtoMessage() {}
 
 func (x *RunCompleted) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[33]
+	mi := &file_yanshi_v1_event_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2949,7 +3108,7 @@ func (x *RunCompleted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunCompleted.ProtoReflect.Descriptor instead.
 func (*RunCompleted) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{33}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *RunCompleted) GetRunId() string {
@@ -2977,7 +3136,7 @@ type RunFailed struct {
 
 func (x *RunFailed) Reset() {
 	*x = RunFailed{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[34]
+	mi := &file_yanshi_v1_event_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2989,7 +3148,7 @@ func (x *RunFailed) String() string {
 func (*RunFailed) ProtoMessage() {}
 
 func (x *RunFailed) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[34]
+	mi := &file_yanshi_v1_event_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3002,7 +3161,7 @@ func (x *RunFailed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunFailed.ProtoReflect.Descriptor instead.
 func (*RunFailed) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{34}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *RunFailed) GetRunId() string {
@@ -3037,7 +3196,7 @@ type RunInterrupted struct {
 
 func (x *RunInterrupted) Reset() {
 	*x = RunInterrupted{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[35]
+	mi := &file_yanshi_v1_event_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3049,7 +3208,7 @@ func (x *RunInterrupted) String() string {
 func (*RunInterrupted) ProtoMessage() {}
 
 func (x *RunInterrupted) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[35]
+	mi := &file_yanshi_v1_event_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3062,7 +3221,7 @@ func (x *RunInterrupted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunInterrupted.ProtoReflect.Descriptor instead.
 func (*RunInterrupted) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{35}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *RunInterrupted) GetRunId() string {
@@ -3095,7 +3254,7 @@ type RunSuspended struct {
 
 func (x *RunSuspended) Reset() {
 	*x = RunSuspended{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[36]
+	mi := &file_yanshi_v1_event_proto_msgTypes[37]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3107,7 +3266,7 @@ func (x *RunSuspended) String() string {
 func (*RunSuspended) ProtoMessage() {}
 
 func (x *RunSuspended) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[36]
+	mi := &file_yanshi_v1_event_proto_msgTypes[37]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3120,7 +3279,7 @@ func (x *RunSuspended) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunSuspended.ProtoReflect.Descriptor instead.
 func (*RunSuspended) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{36}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{37}
 }
 
 func (x *RunSuspended) GetRunId() string {
@@ -3166,7 +3325,7 @@ type ApprovalRequested struct {
 
 func (x *ApprovalRequested) Reset() {
 	*x = ApprovalRequested{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[37]
+	mi := &file_yanshi_v1_event_proto_msgTypes[38]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3178,7 +3337,7 @@ func (x *ApprovalRequested) String() string {
 func (*ApprovalRequested) ProtoMessage() {}
 
 func (x *ApprovalRequested) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[37]
+	mi := &file_yanshi_v1_event_proto_msgTypes[38]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3191,7 +3350,7 @@ func (x *ApprovalRequested) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalRequested.ProtoReflect.Descriptor instead.
 func (*ApprovalRequested) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{37}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{38}
 }
 
 func (x *ApprovalRequested) GetRunId() string {
@@ -3243,7 +3402,7 @@ type ApprovalDecided struct {
 
 func (x *ApprovalDecided) Reset() {
 	*x = ApprovalDecided{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[38]
+	mi := &file_yanshi_v1_event_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3255,7 +3414,7 @@ func (x *ApprovalDecided) String() string {
 func (*ApprovalDecided) ProtoMessage() {}
 
 func (x *ApprovalDecided) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[38]
+	mi := &file_yanshi_v1_event_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3268,7 +3427,7 @@ func (x *ApprovalDecided) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalDecided.ProtoReflect.Descriptor instead.
 func (*ApprovalDecided) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{38}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *ApprovalDecided) GetRunId() string {
@@ -3315,7 +3474,7 @@ type ContextCompacted struct {
 
 func (x *ContextCompacted) Reset() {
 	*x = ContextCompacted{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[39]
+	mi := &file_yanshi_v1_event_proto_msgTypes[40]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3327,7 +3486,7 @@ func (x *ContextCompacted) String() string {
 func (*ContextCompacted) ProtoMessage() {}
 
 func (x *ContextCompacted) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[39]
+	mi := &file_yanshi_v1_event_proto_msgTypes[40]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3340,7 +3499,7 @@ func (x *ContextCompacted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ContextCompacted.ProtoReflect.Descriptor instead.
 func (*ContextCompacted) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{39}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{40}
 }
 
 func (x *ContextCompacted) GetRunId() string {
@@ -3398,7 +3557,7 @@ type SessionClosed struct {
 
 func (x *SessionClosed) Reset() {
 	*x = SessionClosed{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[40]
+	mi := &file_yanshi_v1_event_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3410,7 +3569,7 @@ func (x *SessionClosed) String() string {
 func (*SessionClosed) ProtoMessage() {}
 
 func (x *SessionClosed) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[40]
+	mi := &file_yanshi_v1_event_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3423,7 +3582,7 @@ func (x *SessionClosed) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SessionClosed.ProtoReflect.Descriptor instead.
 func (*SessionClosed) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{40}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *SessionClosed) GetBy() string {
@@ -3453,7 +3612,7 @@ type MemoryRecalled struct {
 
 func (x *MemoryRecalled) Reset() {
 	*x = MemoryRecalled{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[41]
+	mi := &file_yanshi_v1_event_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3465,7 +3624,7 @@ func (x *MemoryRecalled) String() string {
 func (*MemoryRecalled) ProtoMessage() {}
 
 func (x *MemoryRecalled) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[41]
+	mi := &file_yanshi_v1_event_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3478,7 +3637,7 @@ func (x *MemoryRecalled) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MemoryRecalled.ProtoReflect.Descriptor instead.
 func (*MemoryRecalled) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{41}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *MemoryRecalled) GetRunId() string {
@@ -3506,16 +3665,18 @@ type RecalledMemory struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
 	// 所属业务线：与 Session 的业务线不同时，表示经 Grant 读取。
-	BusinessLine  string `protobuf:"bytes,2,opt,name=business_line,json=businessLine,proto3" json:"business_line,omitempty"`
-	Category      string `protobuf:"bytes,3,opt,name=category,proto3" json:"category,omitempty"`
-	Content       string `protobuf:"bytes,4,opt,name=content,proto3" json:"content,omitempty"`
+	BusinessLine string `protobuf:"bytes,2,opt,name=business_line,json=businessLine,proto3" json:"business_line,omitempty"`
+	Category     string `protobuf:"bytes,3,opt,name=category,proto3" json:"category,omitempty"`
+	Content      string `protobuf:"bytes,4,opt,name=content,proto3" json:"content,omitempty"`
+	// 记录日期（当地，YYYY-MM-DD）：召回文本注明它，模型据此判断新旧（docs/design/m4-memory-grant.md §11）。
+	RecordedOn    string `protobuf:"bytes,5,opt,name=recorded_on,json=recordedOn,proto3" json:"recorded_on,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RecalledMemory) Reset() {
 	*x = RecalledMemory{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[42]
+	mi := &file_yanshi_v1_event_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3527,7 +3688,7 @@ func (x *RecalledMemory) String() string {
 func (*RecalledMemory) ProtoMessage() {}
 
 func (x *RecalledMemory) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[42]
+	mi := &file_yanshi_v1_event_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3540,7 +3701,7 @@ func (x *RecalledMemory) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RecalledMemory.ProtoReflect.Descriptor instead.
 func (*RecalledMemory) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{42}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *RecalledMemory) GetId() string {
@@ -3571,6 +3732,13 @@ func (x *RecalledMemory) GetContent() string {
 	return ""
 }
 
+func (x *RecalledMemory) GetRecordedOn() string {
+	if x != nil {
+		return x.RecordedOn
+	}
+	return ""
+}
+
 // CallStarted 表示 Session 中开始了一次 Call（全双工语音通话，docs/design/m3-call.md）。媒体流不进日志（ADR-0005），
 // 只记录开始、双方每句话的转写与结束。一个 Session 同一时刻至多一个进行中的 Call。
 type CallStarted struct {
@@ -3588,7 +3756,7 @@ type CallStarted struct {
 
 func (x *CallStarted) Reset() {
 	*x = CallStarted{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[43]
+	mi := &file_yanshi_v1_event_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3600,7 +3768,7 @@ func (x *CallStarted) String() string {
 func (*CallStarted) ProtoMessage() {}
 
 func (x *CallStarted) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[43]
+	mi := &file_yanshi_v1_event_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3613,7 +3781,7 @@ func (x *CallStarted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallStarted.ProtoReflect.Descriptor instead.
 func (*CallStarted) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{43}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *CallStarted) GetCallId() string {
@@ -3660,7 +3828,7 @@ type CallTranscript struct {
 
 func (x *CallTranscript) Reset() {
 	*x = CallTranscript{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[44]
+	mi := &file_yanshi_v1_event_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3672,7 +3840,7 @@ func (x *CallTranscript) String() string {
 func (*CallTranscript) ProtoMessage() {}
 
 func (x *CallTranscript) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[44]
+	mi := &file_yanshi_v1_event_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3685,7 +3853,7 @@ func (x *CallTranscript) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallTranscript.ProtoReflect.Descriptor instead.
 func (*CallTranscript) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{44}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *CallTranscript) GetCallId() string {
@@ -3716,6 +3884,161 @@ func (x *CallTranscript) GetInterrupted() bool {
 	return false
 }
 
+// CaptureAppended 是 HostApp 提交的一批旁听转写（docs/design/captures.md，ADR-0036）：EndUser 与他人的日常对话，
+// 不是对 Agent 说的话。它不开启 Run，也不进入对话上下文：Run 经 captures 工具按序号读取。写入前逐段经过内容安全检查。
+type CaptureAppended struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// HostApp 生成，在 Session 内唯一；重试时不变，按它去重（session.MaxRecentCaptures）。
+	CaptureId string            `protobuf:"bytes,1,opt,name=capture_id,json=captureId,proto3" json:"capture_id,omitempty"`
+	Segments  []*CaptureSegment `protobuf:"bytes,2,rep,name=segments,proto3" json:"segments,omitempty"`
+	// 流名（ADR-0039），必填：流的种类由平台登记（session.KnownStream），AgentDef 声明接收哪些流。旁听转写是 "transcript"。
+	Stream        string `protobuf:"bytes,3,opt,name=stream,proto3" json:"stream,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CaptureAppended) Reset() {
+	*x = CaptureAppended{}
+	mi := &file_yanshi_v1_event_proto_msgTypes[46]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CaptureAppended) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CaptureAppended) ProtoMessage() {}
+
+func (x *CaptureAppended) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_event_proto_msgTypes[46]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CaptureAppended.ProtoReflect.Descriptor instead.
+func (*CaptureAppended) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{46}
+}
+
+func (x *CaptureAppended) GetCaptureId() string {
+	if x != nil {
+		return x.CaptureId
+	}
+	return ""
+}
+
+func (x *CaptureAppended) GetSegments() []*CaptureSegment {
+	if x != nil {
+		return x.Segments
+	}
+	return nil
+}
+
+func (x *CaptureAppended) GetStream() string {
+	if x != nil {
+		return x.Stream
+	}
+	return ""
+}
+
+// CaptureSegment 是旁听转写中的一段话。
+type CaptureSegment struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 说话人由 HostApp 的声纹区分给出，yanshi 无法验证：佩戴者的话按 EndUser 本人的输入对待，他人的话按外部内容对待。
+	Speaker Speaker `protobuf:"varint,1,opt,name=speaker,proto3,enum=yanshi.v1.Speaker" json:"speaker,omitempty"`
+	// speaker_key 区分同一批中的不同他人（如 "other-1"），只在本批内有意义；佩戴者为空。
+	SpeakerKey string `protobuf:"bytes,2,opt,name=speaker_key,json=speakerKey,proto3" json:"speaker_key,omitempty"`
+	// 未通过内容安全时为空（redacted），只留占位。
+	Text     string `protobuf:"bytes,3,opt,name=text,proto3" json:"text,omitempty"`
+	Redacted bool   `protobuf:"varint,4,opt,name=redacted,proto3" json:"redacted,omitempty"`
+	// 设备时钟下说这段话的时间，只供展示，不用于排序：顺序以日志为准。
+	SpokenAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=spoken_at,json=spokenAt,proto3" json:"spoken_at,omitempty"`
+	// time_zone 是说这段话时手机所在的 IANA 时区（如 "Asia/Shanghai"），由 HostApp 填写。与 spoken_at 都有时，整理时显示
+	// 当地的日期与时刻，模型据此按停顿分开不同的对话、把"明天""周五"换算成日期；为空时不显示时间。
+	TimeZone      string `protobuf:"bytes,6,opt,name=time_zone,json=timeZone,proto3" json:"time_zone,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CaptureSegment) Reset() {
+	*x = CaptureSegment{}
+	mi := &file_yanshi_v1_event_proto_msgTypes[47]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CaptureSegment) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CaptureSegment) ProtoMessage() {}
+
+func (x *CaptureSegment) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_event_proto_msgTypes[47]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CaptureSegment.ProtoReflect.Descriptor instead.
+func (*CaptureSegment) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{47}
+}
+
+func (x *CaptureSegment) GetSpeaker() Speaker {
+	if x != nil {
+		return x.Speaker
+	}
+	return Speaker_SPEAKER_UNSPECIFIED
+}
+
+func (x *CaptureSegment) GetSpeakerKey() string {
+	if x != nil {
+		return x.SpeakerKey
+	}
+	return ""
+}
+
+func (x *CaptureSegment) GetText() string {
+	if x != nil {
+		return x.Text
+	}
+	return ""
+}
+
+func (x *CaptureSegment) GetRedacted() bool {
+	if x != nil {
+		return x.Redacted
+	}
+	return false
+}
+
+func (x *CaptureSegment) GetSpokenAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.SpokenAt
+	}
+	return nil
+}
+
+func (x *CaptureSegment) GetTimeZone() string {
+	if x != nil {
+		return x.TimeZone
+	}
+	return ""
+}
+
 // CallEnded 表示 Call 结束。
 type CallEnded struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
@@ -3729,7 +4052,7 @@ type CallEnded struct {
 
 func (x *CallEnded) Reset() {
 	*x = CallEnded{}
-	mi := &file_yanshi_v1_event_proto_msgTypes[45]
+	mi := &file_yanshi_v1_event_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3741,7 +4064,7 @@ func (x *CallEnded) String() string {
 func (*CallEnded) ProtoMessage() {}
 
 func (x *CallEnded) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_event_proto_msgTypes[45]
+	mi := &file_yanshi_v1_event_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3754,7 +4077,7 @@ func (x *CallEnded) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallEnded.ProtoReflect.Descriptor instead.
 func (*CallEnded) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{45}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *CallEnded) GetCallId() string {
@@ -3775,7 +4098,7 @@ var File_yanshi_v1_event_proto protoreflect.FileDescriptor
 
 const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\n" +
-	"\x15yanshi/v1/event.proto\x12\tyanshi.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\x97\r\n" +
+	"\x15yanshi/v1/event.proto\x12\tyanshi.v1\x1a\x1fgoogle/protobuf/timestamp.proto\"\xe0\r\n" +
 	"\x05Event\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1d\n" +
 	"\n" +
@@ -3808,7 +4131,8 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\n" +
 	"call_ended\x18\x1e \x01(\v2\x14.yanshi.v1.CallEndedH\x00R\tcallEnded\x12>\n" +
 	"\rdecision_made\x18\x1f \x01(\v2\x17.yanshi.v1.DecisionMadeH\x00R\fdecisionMade\x12S\n" +
-	"\x14background_cancelled\x18  \x01(\v2\x1e.yanshi.v1.BackgroundCancelledH\x00R\x13backgroundCancelledB\t\n" +
+	"\x14background_cancelled\x18  \x01(\v2\x1e.yanshi.v1.BackgroundCancelledH\x00R\x13backgroundCancelled\x12G\n" +
+	"\x10capture_appended\x18! \x01(\v2\x1a.yanshi.v1.CaptureAppendedH\x00R\x0fcaptureAppendedB\t\n" +
 	"\apayload\"\xed\x01\n" +
 	"\fDecisionMade\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x18\n" +
@@ -3821,7 +4145,7 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"confidence\x18\a \x01(\x02R\n" +
 	"confidence\x12\x14\n" +
 	"\x05model\x18\b \x01(\tR\x05model\x12\x16\n" +
-	"\x06shadow\x18\t \x01(\bR\x06shadow\"\xcb\x02\n" +
+	"\x06shadow\x18\t \x01(\bR\x06shadow\"\x82\x03\n" +
 	"\fContentBlock\x12%\n" +
 	"\x04text\x18\x01 \x01(\v2\x0f.yanshi.v1.TextH\x00R\x04text\x12(\n" +
 	"\x05media\x18\x02 \x01(\v2\x10.yanshi.v1.MediaH\x00R\x05media\x125\n" +
@@ -3830,7 +4154,8 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\x04card\x18\x04 \x01(\v2\x0f.yanshi.v1.CardH\x00R\x04card\x128\n" +
 	"\vcard_action\x18\x05 \x01(\v2\x15.yanshi.v1.CardActionH\x00R\n" +
 	"cardAction\x12J\n" +
-	"\x11background_result\x18\x06 \x01(\v2\x1b.yanshi.v1.BackgroundResultH\x00R\x10backgroundResultB\x06\n" +
+	"\x11background_result\x18\x06 \x01(\v2\x1b.yanshi.v1.BackgroundResultH\x00R\x10backgroundResult\x125\n" +
+	"\acapture\x18\a \x01(\v2\x19.yanshi.v1.CaptureSegmentH\x00R\acaptureB\x06\n" +
 	"\x04kind\"\xb1\x01\n" +
 	"\x10BackgroundResult\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x1e\n" +
@@ -3977,7 +4302,7 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\aattempt\x18\x02 \x01(\rR\aattempt\x12\x17\n" +
 	"\acall_id\x18\x03 \x01(\tR\x06callId\x12\x17\n" +
 	"\anode_id\x18\x04 \x01(\tR\x06nodeId\x126\n" +
-	"\bdeadline\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"\xd1\x02\n" +
+	"\bdeadline\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"\x8c\x03\n" +
 	"\n" +
 	"ToolResult\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x18\n" +
@@ -3989,7 +4314,13 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\tfrom_call\x18\a \x01(\tR\bfromCall\x126\n" +
 	"\vcard_action\x18\b \x01(\v2\x15.yanshi.v1.CardActionR\n" +
 	"cardAction\x12;\n" +
-	"\fbackgrounded\x18\t \x01(\v2\x17.yanshi.v1.BackgroundedR\fbackgrounded\"_\n" +
+	"\fbackgrounded\x18\t \x01(\v2\x17.yanshi.v1.BackgroundedR\fbackgrounded\x129\n" +
+	"\fcapture_read\x18\n" +
+	" \x01(\v2\x16.yanshi.v1.CaptureReadR\vcaptureRead\"c\n" +
+	"\vCaptureRead\x12\x16\n" +
+	"\x06stream\x18\x01 \x01(\tR\x06stream\x12\x14\n" +
+	"\x05after\x18\x02 \x01(\tR\x05after\x12&\n" +
+	"\x0fexchange_gap_ms\x18\x03 \x01(\x03R\rexchangeGapMs\"_\n" +
 	"\fBackgrounded\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x126\n" +
 	"\bdeadline\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"^\n" +
@@ -4039,12 +4370,14 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\x0eMemoryRecalled\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x18\n" +
 	"\aattempt\x18\x02 \x01(\rR\aattempt\x12/\n" +
-	"\x05items\x18\x03 \x03(\v2\x19.yanshi.v1.RecalledMemoryR\x05items\"{\n" +
+	"\x05items\x18\x03 \x03(\v2\x19.yanshi.v1.RecalledMemoryR\x05items\"\x9c\x01\n" +
 	"\x0eRecalledMemory\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12#\n" +
 	"\rbusiness_line\x18\x02 \x01(\tR\fbusinessLine\x12\x1a\n" +
 	"\bcategory\x18\x03 \x01(\tR\bcategory\x12\x18\n" +
-	"\acontent\x18\x04 \x01(\tR\acontent\"o\n" +
+	"\acontent\x18\x04 \x01(\tR\acontent\x12\x1f\n" +
+	"\vrecorded_on\x18\x05 \x01(\tR\n" +
+	"recordedOn\"o\n" +
 	"\vCallStarted\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x1b\n" +
 	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x12\x14\n" +
@@ -4054,10 +4387,27 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x12\n" +
 	"\x04role\x18\x02 \x01(\tR\x04role\x12\x12\n" +
 	"\x04text\x18\x03 \x01(\tR\x04text\x12 \n" +
-	"\vinterrupted\x18\x04 \x01(\bR\vinterrupted\"<\n" +
+	"\vinterrupted\x18\x04 \x01(\bR\vinterrupted\"\x7f\n" +
+	"\x0fCaptureAppended\x12\x1d\n" +
+	"\n" +
+	"capture_id\x18\x01 \x01(\tR\tcaptureId\x125\n" +
+	"\bsegments\x18\x02 \x03(\v2\x19.yanshi.v1.CaptureSegmentR\bsegments\x12\x16\n" +
+	"\x06stream\x18\x03 \x01(\tR\x06stream\"\xe5\x01\n" +
+	"\x0eCaptureSegment\x12,\n" +
+	"\aspeaker\x18\x01 \x01(\x0e2\x12.yanshi.v1.SpeakerR\aspeaker\x12\x1f\n" +
+	"\vspeaker_key\x18\x02 \x01(\tR\n" +
+	"speakerKey\x12\x12\n" +
+	"\x04text\x18\x03 \x01(\tR\x04text\x12\x1a\n" +
+	"\bredacted\x18\x04 \x01(\bR\bredacted\x127\n" +
+	"\tspoken_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bspokenAt\x12\x1b\n" +
+	"\ttime_zone\x18\x06 \x01(\tR\btimeZone\"<\n" +
 	"\tCallEnded\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reasonB\x1fZ\x1dyanshi/gen/yanshi/v1;yanshiv1b\x06proto3"
+	"\x06reason\x18\x02 \x01(\tR\x06reason*I\n" +
+	"\aSpeaker\x12\x17\n" +
+	"\x13SPEAKER_UNSPECIFIED\x10\x00\x12\x12\n" +
+	"\x0eSPEAKER_WEARER\x10\x01\x12\x11\n" +
+	"\rSPEAKER_OTHER\x10\x02B\x1fZ\x1dyanshi/gen/yanshi/v1;yanshiv1b\x06proto3"
 
 var (
 	file_yanshi_v1_event_proto_rawDescOnce sync.Once
@@ -4071,124 +4421,135 @@ func file_yanshi_v1_event_proto_rawDescGZIP() []byte {
 	return file_yanshi_v1_event_proto_rawDescData
 }
 
-var file_yanshi_v1_event_proto_msgTypes = make([]protoimpl.MessageInfo, 47)
+var file_yanshi_v1_event_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_yanshi_v1_event_proto_msgTypes = make([]protoimpl.MessageInfo, 50)
 var file_yanshi_v1_event_proto_goTypes = []any{
-	(*Event)(nil),                 // 0: yanshi.v1.Event
-	(*DecisionMade)(nil),          // 1: yanshi.v1.DecisionMade
-	(*ContentBlock)(nil),          // 2: yanshi.v1.ContentBlock
-	(*BackgroundResult)(nil),      // 3: yanshi.v1.BackgroundResult
-	(*Card)(nil),                  // 4: yanshi.v1.Card
-	(*CardElement)(nil),           // 5: yanshi.v1.CardElement
-	(*CardMarkdown)(nil),          // 6: yanshi.v1.CardMarkdown
-	(*CardImage)(nil),             // 7: yanshi.v1.CardImage
-	(*CardFacts)(nil),             // 8: yanshi.v1.CardFacts
-	(*CardFact)(nil),              // 9: yanshi.v1.CardFact
-	(*CardList)(nil),              // 10: yanshi.v1.CardList
-	(*CardListItem)(nil),          // 11: yanshi.v1.CardListItem
-	(*CardField)(nil),             // 12: yanshi.v1.CardField
-	(*CardButton)(nil),            // 13: yanshi.v1.CardButton
-	(*CardAction)(nil),            // 14: yanshi.v1.CardAction
-	(*UIContext)(nil),             // 15: yanshi.v1.UIContext
-	(*Text)(nil),                  // 16: yanshi.v1.Text
-	(*Media)(nil),                 // 17: yanshi.v1.Media
-	(*AgentRef)(nil),              // 18: yanshi.v1.AgentRef
-	(*SessionCreated)(nil),        // 19: yanshi.v1.SessionCreated
-	(*ParentRef)(nil),             // 20: yanshi.v1.ParentRef
-	(*AgentSwitched)(nil),         // 21: yanshi.v1.AgentSwitched
-	(*ContentModerated)(nil),      // 22: yanshi.v1.ContentModerated
-	(*RunRequested)(nil),          // 23: yanshi.v1.RunRequested
-	(*Steered)(nil),               // 24: yanshi.v1.Steered
-	(*AttemptStarted)(nil),        // 25: yanshi.v1.AttemptStarted
-	(*ToolCall)(nil),              // 26: yanshi.v1.ToolCall
-	(*Usage)(nil),                 // 27: yanshi.v1.Usage
-	(*AssistantMessage)(nil),      // 28: yanshi.v1.AssistantMessage
-	(*ToolCallStarted)(nil),       // 29: yanshi.v1.ToolCallStarted
-	(*ToolResult)(nil),            // 30: yanshi.v1.ToolResult
-	(*Backgrounded)(nil),          // 31: yanshi.v1.Backgrounded
-	(*BackgroundCancelled)(nil),   // 32: yanshi.v1.BackgroundCancelled
-	(*RunCompleted)(nil),          // 33: yanshi.v1.RunCompleted
-	(*RunFailed)(nil),             // 34: yanshi.v1.RunFailed
-	(*RunInterrupted)(nil),        // 35: yanshi.v1.RunInterrupted
-	(*RunSuspended)(nil),          // 36: yanshi.v1.RunSuspended
-	(*ApprovalRequested)(nil),     // 37: yanshi.v1.ApprovalRequested
-	(*ApprovalDecided)(nil),       // 38: yanshi.v1.ApprovalDecided
-	(*ContextCompacted)(nil),      // 39: yanshi.v1.ContextCompacted
-	(*SessionClosed)(nil),         // 40: yanshi.v1.SessionClosed
-	(*MemoryRecalled)(nil),        // 41: yanshi.v1.MemoryRecalled
-	(*RecalledMemory)(nil),        // 42: yanshi.v1.RecalledMemory
-	(*CallStarted)(nil),           // 43: yanshi.v1.CallStarted
-	(*CallTranscript)(nil),        // 44: yanshi.v1.CallTranscript
-	(*CallEnded)(nil),             // 45: yanshi.v1.CallEnded
-	nil,                           // 46: yanshi.v1.CardAction.ValuesEntry
-	(*timestamppb.Timestamp)(nil), // 47: google.protobuf.Timestamp
+	(Speaker)(0),                  // 0: yanshi.v1.Speaker
+	(*Event)(nil),                 // 1: yanshi.v1.Event
+	(*DecisionMade)(nil),          // 2: yanshi.v1.DecisionMade
+	(*ContentBlock)(nil),          // 3: yanshi.v1.ContentBlock
+	(*BackgroundResult)(nil),      // 4: yanshi.v1.BackgroundResult
+	(*Card)(nil),                  // 5: yanshi.v1.Card
+	(*CardElement)(nil),           // 6: yanshi.v1.CardElement
+	(*CardMarkdown)(nil),          // 7: yanshi.v1.CardMarkdown
+	(*CardImage)(nil),             // 8: yanshi.v1.CardImage
+	(*CardFacts)(nil),             // 9: yanshi.v1.CardFacts
+	(*CardFact)(nil),              // 10: yanshi.v1.CardFact
+	(*CardList)(nil),              // 11: yanshi.v1.CardList
+	(*CardListItem)(nil),          // 12: yanshi.v1.CardListItem
+	(*CardField)(nil),             // 13: yanshi.v1.CardField
+	(*CardButton)(nil),            // 14: yanshi.v1.CardButton
+	(*CardAction)(nil),            // 15: yanshi.v1.CardAction
+	(*UIContext)(nil),             // 16: yanshi.v1.UIContext
+	(*Text)(nil),                  // 17: yanshi.v1.Text
+	(*Media)(nil),                 // 18: yanshi.v1.Media
+	(*AgentRef)(nil),              // 19: yanshi.v1.AgentRef
+	(*SessionCreated)(nil),        // 20: yanshi.v1.SessionCreated
+	(*ParentRef)(nil),             // 21: yanshi.v1.ParentRef
+	(*AgentSwitched)(nil),         // 22: yanshi.v1.AgentSwitched
+	(*ContentModerated)(nil),      // 23: yanshi.v1.ContentModerated
+	(*RunRequested)(nil),          // 24: yanshi.v1.RunRequested
+	(*Steered)(nil),               // 25: yanshi.v1.Steered
+	(*AttemptStarted)(nil),        // 26: yanshi.v1.AttemptStarted
+	(*ToolCall)(nil),              // 27: yanshi.v1.ToolCall
+	(*Usage)(nil),                 // 28: yanshi.v1.Usage
+	(*AssistantMessage)(nil),      // 29: yanshi.v1.AssistantMessage
+	(*ToolCallStarted)(nil),       // 30: yanshi.v1.ToolCallStarted
+	(*ToolResult)(nil),            // 31: yanshi.v1.ToolResult
+	(*CaptureRead)(nil),           // 32: yanshi.v1.CaptureRead
+	(*Backgrounded)(nil),          // 33: yanshi.v1.Backgrounded
+	(*BackgroundCancelled)(nil),   // 34: yanshi.v1.BackgroundCancelled
+	(*RunCompleted)(nil),          // 35: yanshi.v1.RunCompleted
+	(*RunFailed)(nil),             // 36: yanshi.v1.RunFailed
+	(*RunInterrupted)(nil),        // 37: yanshi.v1.RunInterrupted
+	(*RunSuspended)(nil),          // 38: yanshi.v1.RunSuspended
+	(*ApprovalRequested)(nil),     // 39: yanshi.v1.ApprovalRequested
+	(*ApprovalDecided)(nil),       // 40: yanshi.v1.ApprovalDecided
+	(*ContextCompacted)(nil),      // 41: yanshi.v1.ContextCompacted
+	(*SessionClosed)(nil),         // 42: yanshi.v1.SessionClosed
+	(*MemoryRecalled)(nil),        // 43: yanshi.v1.MemoryRecalled
+	(*RecalledMemory)(nil),        // 44: yanshi.v1.RecalledMemory
+	(*CallStarted)(nil),           // 45: yanshi.v1.CallStarted
+	(*CallTranscript)(nil),        // 46: yanshi.v1.CallTranscript
+	(*CaptureAppended)(nil),       // 47: yanshi.v1.CaptureAppended
+	(*CaptureSegment)(nil),        // 48: yanshi.v1.CaptureSegment
+	(*CallEnded)(nil),             // 49: yanshi.v1.CallEnded
+	nil,                           // 50: yanshi.v1.CardAction.ValuesEntry
+	(*timestamppb.Timestamp)(nil), // 51: google.protobuf.Timestamp
 }
 var file_yanshi_v1_event_proto_depIdxs = []int32{
-	47, // 0: yanshi.v1.Event.time:type_name -> google.protobuf.Timestamp
-	19, // 1: yanshi.v1.Event.session_created:type_name -> yanshi.v1.SessionCreated
-	23, // 2: yanshi.v1.Event.run_requested:type_name -> yanshi.v1.RunRequested
-	24, // 3: yanshi.v1.Event.steered:type_name -> yanshi.v1.Steered
-	25, // 4: yanshi.v1.Event.attempt_started:type_name -> yanshi.v1.AttemptStarted
-	28, // 5: yanshi.v1.Event.assistant_message:type_name -> yanshi.v1.AssistantMessage
-	29, // 6: yanshi.v1.Event.tool_call_started:type_name -> yanshi.v1.ToolCallStarted
-	30, // 7: yanshi.v1.Event.tool_result:type_name -> yanshi.v1.ToolResult
-	33, // 8: yanshi.v1.Event.run_completed:type_name -> yanshi.v1.RunCompleted
-	34, // 9: yanshi.v1.Event.run_failed:type_name -> yanshi.v1.RunFailed
-	35, // 10: yanshi.v1.Event.run_interrupted:type_name -> yanshi.v1.RunInterrupted
-	36, // 11: yanshi.v1.Event.run_suspended:type_name -> yanshi.v1.RunSuspended
-	37, // 12: yanshi.v1.Event.approval_requested:type_name -> yanshi.v1.ApprovalRequested
-	38, // 13: yanshi.v1.Event.approval_decided:type_name -> yanshi.v1.ApprovalDecided
-	39, // 14: yanshi.v1.Event.context_compacted:type_name -> yanshi.v1.ContextCompacted
-	40, // 15: yanshi.v1.Event.session_closed:type_name -> yanshi.v1.SessionClosed
-	41, // 16: yanshi.v1.Event.memory_recalled:type_name -> yanshi.v1.MemoryRecalled
-	21, // 17: yanshi.v1.Event.agent_switched:type_name -> yanshi.v1.AgentSwitched
-	22, // 18: yanshi.v1.Event.content_moderated:type_name -> yanshi.v1.ContentModerated
-	43, // 19: yanshi.v1.Event.call_started:type_name -> yanshi.v1.CallStarted
-	44, // 20: yanshi.v1.Event.call_transcript:type_name -> yanshi.v1.CallTranscript
-	45, // 21: yanshi.v1.Event.call_ended:type_name -> yanshi.v1.CallEnded
-	1,  // 22: yanshi.v1.Event.decision_made:type_name -> yanshi.v1.DecisionMade
-	32, // 23: yanshi.v1.Event.background_cancelled:type_name -> yanshi.v1.BackgroundCancelled
-	16, // 24: yanshi.v1.ContentBlock.text:type_name -> yanshi.v1.Text
-	17, // 25: yanshi.v1.ContentBlock.media:type_name -> yanshi.v1.Media
-	15, // 26: yanshi.v1.ContentBlock.ui_context:type_name -> yanshi.v1.UIContext
-	4,  // 27: yanshi.v1.ContentBlock.card:type_name -> yanshi.v1.Card
-	14, // 28: yanshi.v1.ContentBlock.card_action:type_name -> yanshi.v1.CardAction
-	3,  // 29: yanshi.v1.ContentBlock.background_result:type_name -> yanshi.v1.BackgroundResult
-	2,  // 30: yanshi.v1.BackgroundResult.content:type_name -> yanshi.v1.ContentBlock
-	5,  // 31: yanshi.v1.Card.body:type_name -> yanshi.v1.CardElement
-	13, // 32: yanshi.v1.Card.buttons:type_name -> yanshi.v1.CardButton
-	6,  // 33: yanshi.v1.CardElement.markdown:type_name -> yanshi.v1.CardMarkdown
-	7,  // 34: yanshi.v1.CardElement.image:type_name -> yanshi.v1.CardImage
-	8,  // 35: yanshi.v1.CardElement.facts:type_name -> yanshi.v1.CardFacts
-	10, // 36: yanshi.v1.CardElement.list:type_name -> yanshi.v1.CardList
-	12, // 37: yanshi.v1.CardElement.field:type_name -> yanshi.v1.CardField
-	9,  // 38: yanshi.v1.CardFacts.facts:type_name -> yanshi.v1.CardFact
-	11, // 39: yanshi.v1.CardList.items:type_name -> yanshi.v1.CardListItem
-	46, // 40: yanshi.v1.CardAction.values:type_name -> yanshi.v1.CardAction.ValuesEntry
-	18, // 41: yanshi.v1.SessionCreated.agent:type_name -> yanshi.v1.AgentRef
-	20, // 42: yanshi.v1.SessionCreated.parent:type_name -> yanshi.v1.ParentRef
-	18, // 43: yanshi.v1.ParentRef.ancestors:type_name -> yanshi.v1.AgentRef
-	18, // 44: yanshi.v1.AgentSwitched.from:type_name -> yanshi.v1.AgentRef
-	18, // 45: yanshi.v1.AgentSwitched.to:type_name -> yanshi.v1.AgentRef
-	2,  // 46: yanshi.v1.RunRequested.input:type_name -> yanshi.v1.ContentBlock
-	2,  // 47: yanshi.v1.Steered.input:type_name -> yanshi.v1.ContentBlock
-	2,  // 48: yanshi.v1.AssistantMessage.content:type_name -> yanshi.v1.ContentBlock
-	26, // 49: yanshi.v1.AssistantMessage.tool_calls:type_name -> yanshi.v1.ToolCall
-	27, // 50: yanshi.v1.AssistantMessage.usage:type_name -> yanshi.v1.Usage
-	47, // 51: yanshi.v1.ToolCallStarted.deadline:type_name -> google.protobuf.Timestamp
-	2,  // 52: yanshi.v1.ToolResult.content:type_name -> yanshi.v1.ContentBlock
-	14, // 53: yanshi.v1.ToolResult.card_action:type_name -> yanshi.v1.CardAction
-	31, // 54: yanshi.v1.ToolResult.backgrounded:type_name -> yanshi.v1.Backgrounded
-	47, // 55: yanshi.v1.Backgrounded.deadline:type_name -> google.protobuf.Timestamp
-	47, // 56: yanshi.v1.RunSuspended.until:type_name -> google.protobuf.Timestamp
-	47, // 57: yanshi.v1.ApprovalRequested.deadline:type_name -> google.protobuf.Timestamp
-	2,  // 58: yanshi.v1.ContextCompacted.summary:type_name -> yanshi.v1.ContentBlock
-	27, // 59: yanshi.v1.ContextCompacted.usage:type_name -> yanshi.v1.Usage
-	42, // 60: yanshi.v1.MemoryRecalled.items:type_name -> yanshi.v1.RecalledMemory
-	61, // [61:61] is the sub-list for method output_type
-	61, // [61:61] is the sub-list for method input_type
-	61, // [61:61] is the sub-list for extension type_name
-	61, // [61:61] is the sub-list for extension extendee
-	0,  // [0:61] is the sub-list for field type_name
+	51, // 0: yanshi.v1.Event.time:type_name -> google.protobuf.Timestamp
+	20, // 1: yanshi.v1.Event.session_created:type_name -> yanshi.v1.SessionCreated
+	24, // 2: yanshi.v1.Event.run_requested:type_name -> yanshi.v1.RunRequested
+	25, // 3: yanshi.v1.Event.steered:type_name -> yanshi.v1.Steered
+	26, // 4: yanshi.v1.Event.attempt_started:type_name -> yanshi.v1.AttemptStarted
+	29, // 5: yanshi.v1.Event.assistant_message:type_name -> yanshi.v1.AssistantMessage
+	30, // 6: yanshi.v1.Event.tool_call_started:type_name -> yanshi.v1.ToolCallStarted
+	31, // 7: yanshi.v1.Event.tool_result:type_name -> yanshi.v1.ToolResult
+	35, // 8: yanshi.v1.Event.run_completed:type_name -> yanshi.v1.RunCompleted
+	36, // 9: yanshi.v1.Event.run_failed:type_name -> yanshi.v1.RunFailed
+	37, // 10: yanshi.v1.Event.run_interrupted:type_name -> yanshi.v1.RunInterrupted
+	38, // 11: yanshi.v1.Event.run_suspended:type_name -> yanshi.v1.RunSuspended
+	39, // 12: yanshi.v1.Event.approval_requested:type_name -> yanshi.v1.ApprovalRequested
+	40, // 13: yanshi.v1.Event.approval_decided:type_name -> yanshi.v1.ApprovalDecided
+	41, // 14: yanshi.v1.Event.context_compacted:type_name -> yanshi.v1.ContextCompacted
+	42, // 15: yanshi.v1.Event.session_closed:type_name -> yanshi.v1.SessionClosed
+	43, // 16: yanshi.v1.Event.memory_recalled:type_name -> yanshi.v1.MemoryRecalled
+	22, // 17: yanshi.v1.Event.agent_switched:type_name -> yanshi.v1.AgentSwitched
+	23, // 18: yanshi.v1.Event.content_moderated:type_name -> yanshi.v1.ContentModerated
+	45, // 19: yanshi.v1.Event.call_started:type_name -> yanshi.v1.CallStarted
+	46, // 20: yanshi.v1.Event.call_transcript:type_name -> yanshi.v1.CallTranscript
+	49, // 21: yanshi.v1.Event.call_ended:type_name -> yanshi.v1.CallEnded
+	2,  // 22: yanshi.v1.Event.decision_made:type_name -> yanshi.v1.DecisionMade
+	34, // 23: yanshi.v1.Event.background_cancelled:type_name -> yanshi.v1.BackgroundCancelled
+	47, // 24: yanshi.v1.Event.capture_appended:type_name -> yanshi.v1.CaptureAppended
+	17, // 25: yanshi.v1.ContentBlock.text:type_name -> yanshi.v1.Text
+	18, // 26: yanshi.v1.ContentBlock.media:type_name -> yanshi.v1.Media
+	16, // 27: yanshi.v1.ContentBlock.ui_context:type_name -> yanshi.v1.UIContext
+	5,  // 28: yanshi.v1.ContentBlock.card:type_name -> yanshi.v1.Card
+	15, // 29: yanshi.v1.ContentBlock.card_action:type_name -> yanshi.v1.CardAction
+	4,  // 30: yanshi.v1.ContentBlock.background_result:type_name -> yanshi.v1.BackgroundResult
+	48, // 31: yanshi.v1.ContentBlock.capture:type_name -> yanshi.v1.CaptureSegment
+	3,  // 32: yanshi.v1.BackgroundResult.content:type_name -> yanshi.v1.ContentBlock
+	6,  // 33: yanshi.v1.Card.body:type_name -> yanshi.v1.CardElement
+	14, // 34: yanshi.v1.Card.buttons:type_name -> yanshi.v1.CardButton
+	7,  // 35: yanshi.v1.CardElement.markdown:type_name -> yanshi.v1.CardMarkdown
+	8,  // 36: yanshi.v1.CardElement.image:type_name -> yanshi.v1.CardImage
+	9,  // 37: yanshi.v1.CardElement.facts:type_name -> yanshi.v1.CardFacts
+	11, // 38: yanshi.v1.CardElement.list:type_name -> yanshi.v1.CardList
+	13, // 39: yanshi.v1.CardElement.field:type_name -> yanshi.v1.CardField
+	10, // 40: yanshi.v1.CardFacts.facts:type_name -> yanshi.v1.CardFact
+	12, // 41: yanshi.v1.CardList.items:type_name -> yanshi.v1.CardListItem
+	50, // 42: yanshi.v1.CardAction.values:type_name -> yanshi.v1.CardAction.ValuesEntry
+	19, // 43: yanshi.v1.SessionCreated.agent:type_name -> yanshi.v1.AgentRef
+	21, // 44: yanshi.v1.SessionCreated.parent:type_name -> yanshi.v1.ParentRef
+	19, // 45: yanshi.v1.ParentRef.ancestors:type_name -> yanshi.v1.AgentRef
+	19, // 46: yanshi.v1.AgentSwitched.from:type_name -> yanshi.v1.AgentRef
+	19, // 47: yanshi.v1.AgentSwitched.to:type_name -> yanshi.v1.AgentRef
+	3,  // 48: yanshi.v1.RunRequested.input:type_name -> yanshi.v1.ContentBlock
+	3,  // 49: yanshi.v1.Steered.input:type_name -> yanshi.v1.ContentBlock
+	3,  // 50: yanshi.v1.AssistantMessage.content:type_name -> yanshi.v1.ContentBlock
+	27, // 51: yanshi.v1.AssistantMessage.tool_calls:type_name -> yanshi.v1.ToolCall
+	28, // 52: yanshi.v1.AssistantMessage.usage:type_name -> yanshi.v1.Usage
+	51, // 53: yanshi.v1.ToolCallStarted.deadline:type_name -> google.protobuf.Timestamp
+	3,  // 54: yanshi.v1.ToolResult.content:type_name -> yanshi.v1.ContentBlock
+	15, // 55: yanshi.v1.ToolResult.card_action:type_name -> yanshi.v1.CardAction
+	33, // 56: yanshi.v1.ToolResult.backgrounded:type_name -> yanshi.v1.Backgrounded
+	32, // 57: yanshi.v1.ToolResult.capture_read:type_name -> yanshi.v1.CaptureRead
+	51, // 58: yanshi.v1.Backgrounded.deadline:type_name -> google.protobuf.Timestamp
+	51, // 59: yanshi.v1.RunSuspended.until:type_name -> google.protobuf.Timestamp
+	51, // 60: yanshi.v1.ApprovalRequested.deadline:type_name -> google.protobuf.Timestamp
+	3,  // 61: yanshi.v1.ContextCompacted.summary:type_name -> yanshi.v1.ContentBlock
+	28, // 62: yanshi.v1.ContextCompacted.usage:type_name -> yanshi.v1.Usage
+	44, // 63: yanshi.v1.MemoryRecalled.items:type_name -> yanshi.v1.RecalledMemory
+	48, // 64: yanshi.v1.CaptureAppended.segments:type_name -> yanshi.v1.CaptureSegment
+	0,  // 65: yanshi.v1.CaptureSegment.speaker:type_name -> yanshi.v1.Speaker
+	51, // 66: yanshi.v1.CaptureSegment.spoken_at:type_name -> google.protobuf.Timestamp
+	67, // [67:67] is the sub-list for method output_type
+	67, // [67:67] is the sub-list for method input_type
+	67, // [67:67] is the sub-list for extension type_name
+	67, // [67:67] is the sub-list for extension extendee
+	0,  // [0:67] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_event_proto_init() }
@@ -4220,6 +4581,7 @@ func file_yanshi_v1_event_proto_init() {
 		(*Event_CallEnded)(nil),
 		(*Event_DecisionMade)(nil),
 		(*Event_BackgroundCancelled)(nil),
+		(*Event_CaptureAppended)(nil),
 	}
 	file_yanshi_v1_event_proto_msgTypes[2].OneofWrappers = []any{
 		(*ContentBlock_Text)(nil),
@@ -4228,6 +4590,7 @@ func file_yanshi_v1_event_proto_init() {
 		(*ContentBlock_Card)(nil),
 		(*ContentBlock_CardAction)(nil),
 		(*ContentBlock_BackgroundResult)(nil),
+		(*ContentBlock_Capture)(nil),
 	}
 	file_yanshi_v1_event_proto_msgTypes[5].OneofWrappers = []any{
 		(*CardElement_Markdown)(nil),
@@ -4241,13 +4604,14 @@ func file_yanshi_v1_event_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v1_event_proto_rawDesc), len(file_yanshi_v1_event_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   47,
+			NumEnums:      1,
+			NumMessages:   50,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_yanshi_v1_event_proto_goTypes,
 		DependencyIndexes: file_yanshi_v1_event_proto_depIdxs,
+		EnumInfos:         file_yanshi_v1_event_proto_enumTypes,
 		MessageInfos:      file_yanshi_v1_event_proto_msgTypes,
 	}.Build()
 	File_yanshi_v1_event_proto = out.File

@@ -15,7 +15,10 @@
 //	POST /v1/grants                                创建授权 {"from","to","categories","expires_at"}（仅用户令牌）
 //	DELETE /v1/grants/{id}                         撤销授权（仅用户令牌）
 //	POST /v1/sessions/{id}/inputs                  提交输入（新 Run 或 Steer；带 input_id 可安全重试；内容安全拒绝 422、不可用 503）
+//	POST /v1/sessions/{id}/captures                提交一批旁听转写（不开启 Run；按 capture_id 去重；内容安全不可用 503）
 //	POST /v1/sessions/{id}/runs/{run}/interrupt    中断 Run
+//	POST /v1/sessions/{id}/transcriptions          识别一段录音（请求体为音频）→ {"text"}；不写日志，文字由调用方作为输入提交（docs/design/speech.md）
+//	POST /v1/sessions/{id}/runs/{run}/speech       把 Run 的回复合成为语音（audio/wav）；未配置语音提供商时 501
 //	GET  /v1/sessions/{id}/events?after=N&limit=M  已提交事件（JSON）
 //	GET  /v1/sessions/{id}/stream?after=N          已提交事件 + 实时增量（SSE，支持 Last-Event-ID 续传）
 //	POST /v1/sessions/{id}/approvals/{call}        审批决定 {"approve": bool}
@@ -27,7 +30,7 @@
 //	GET  /v1/artifacts/{id}/meta                   工件元数据
 //	GET  /v1/quota?end_user=                       当前周期的配额与已用（docs/design/m4-quota-usage.md §5）
 //	GET  /v1/usage?from=&to=&group_by=&end_user=   用量汇总（day | end_user | model | agent；金额单位：微元）
-//	/v1/debug/*                                    故障注入与进程指标，只在 serve -faults 时提供（debug.go）
+//	/v1/debug/*                                    故障注入与进程指标，只在 serve -faults 时提供；模拟的 xinli 业务线，只在 serve -xinli-mock 时提供（debug.go）
 //
 // 除 /healthz 外，所有请求须携带业务线签发的令牌（Authorization: Bearer），
 // 调用方只能访问自己的 Session、Node 与工件，其余一律 404（docs/design/auth.md）。
@@ -66,6 +69,7 @@ import (
 	"yanshi/internal/notify"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
+	"yanshi/internal/speech"
 	"yanshi/internal/usage"
 )
 
@@ -88,6 +92,10 @@ type Server struct {
 	Feeds *feed.Hub
 	// Faults 非 nil 时注册调试接口（/v1/debug/*，serve -faults，ADR-0033）。
 	Faults *faults.Injector
+	// Xinli 非 nil 时提供 /v1/debug/xinli*（serve -xinli-mock）：模拟的 xinli 业务线。只用于开发部署。
+	Xinli XinliMock
+	// Speech 为 nil 或未配置提供商时，语音识别与播报接口返回 501。
+	Speech *speech.Service
 	Logger *slog.Logger
 }
 
@@ -111,7 +119,10 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 		"POST /v1/grants":                                 s.createGrant,
 		"DELETE /v1/grants/{id}":                          s.revokeGrant,
 		"POST /v1/sessions/{id}/inputs":                   s.submit,
+		"POST /v1/sessions/{id}/captures":                 s.submitCaptures,
 		"POST /v1/sessions/{id}/runs/{run}/interrupt":     s.interrupt,
+		"POST /v1/sessions/{id}/transcriptions":           s.transcribe,
+		"POST /v1/sessions/{id}/runs/{run}/speech":        s.speak,
 		"GET /v1/sessions/{id}/events":                    s.events,
 		"GET /v1/sessions/{id}/stream":                    s.stream,
 		"POST /v1/sessions/{id}/approvals/{call}":         s.decide,
@@ -277,6 +288,10 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		code = http.StatusRequestEntityTooLarge
 	case errors.Is(err, moderation.ErrRejected):
 		code = http.StatusUnprocessableEntity
+	case errors.Is(err, speech.ErrNotConfigured):
+		code = http.StatusNotImplemented
+	case errors.Is(err, speech.ErrProvider):
+		code = http.StatusBadGateway
 	case errors.Is(err, moderation.ErrUnavailable):
 		code = http.StatusServiceUnavailable
 	case errors.Is(err, service.ErrOverloaded):
@@ -482,6 +497,74 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 		out["duplicate"] = true
 	}
 	writeJSON(w, http.StatusAccepted, out)
+}
+
+// submitCaptures 写入一批旁听转写（docs/design/captures.md §3）。
+func (s *Server) submitCaptures(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		// CaptureID 是 HostApp 为这一批生成的 ID：结果未知时以同一 ID 重试是安全的。
+		CaptureID string `json:"capture_id"`
+		// Stream 是流名，必填（ADR-0039）：旁听转写是 "transcript"。
+		Stream string `json:"stream"`
+		// Segments 是 CaptureSegment 的 JSON 数组。
+		Segments []json.RawMessage `json:"segments"`
+	}
+	if err := decode(r, &req); err != nil {
+		s.fail(w, err)
+		return
+	}
+	segments := make([]*v1.CaptureSegment, 0, len(req.Segments))
+	for _, raw := range req.Segments {
+		g := &v1.CaptureSegment{}
+		if err := protojson.Unmarshal(raw, g); err != nil {
+			s.fail(w, fmt.Errorf("%w: segments: %v", service.ErrInvalid, err))
+			return
+		}
+		segments = append(segments, g)
+	}
+	res, err := s.Service.SubmitCaptures(owned(r), r.PathValue("id"), req.Stream, req.CaptureID, segments)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := map[string]any{"redacted": res.Redacted}
+	if res.Duplicate {
+		out["duplicate"] = true
+	}
+	writeJSON(w, http.StatusAccepted, out)
+}
+
+func (s *Server) transcribe(w http.ResponseWriter, r *http.Request) {
+	st, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	audio, err := io.ReadAll(http.MaxBytesReader(w, r.Body, speech.MaxAudioBytes))
+	if err != nil {
+		s.fail(w, fmt.Errorf("%w: audio larger than %d bytes", service.ErrInvalid, speech.MaxAudioBytes))
+		return
+	}
+	text, err := s.Speech.Transcribe(r.Context(), st, audio)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"text": text})
+}
+
+func (s *Server) speak(w http.ResponseWriter, r *http.Request) {
+	st, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	wav, err := s.Speech.Speak(r.Context(), st, r.PathValue("run"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "audio/wav")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(wav)
 }
 
 func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
@@ -988,6 +1071,10 @@ type memoryView struct {
 	SourceSession string    `json:"source_session"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+	// 以下只在 ?history=true 列出的历史中出现，或有有效期时出现（m4-memory-grant.md §11）。
+	SupersededBy string    `json:"superseded_by,omitempty"`
+	SupersededAt time.Time `json:"superseded_at,omitzero"`
+	ValidUntil   time.Time `json:"valid_until,omitzero"`
 }
 
 func (s *Server) listMemories(w http.ResponseWriter, r *http.Request) {
@@ -1007,7 +1094,7 @@ func (s *Server) listMemories(w http.ResponseWriter, r *http.Request) {
 	if limit == 0 || limit > 500 {
 		limit = 100
 	}
-	hits, err := s.Memory.List(r.Context(), bl, eu, memory.Category(q.Get("category")), q.Get("q"), int(limit))
+	hits, err := s.Memory.List(r.Context(), bl, eu, memory.Category(q.Get("category")), q.Get("q"), q.Get("history") == "true", int(limit))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -1015,7 +1102,7 @@ func (s *Server) listMemories(w http.ResponseWriter, r *http.Request) {
 	out := []memoryView{}
 	for _, h := range hits {
 		out = append(out, memoryView{ID: h.ID, Category: string(h.Category), Content: h.Content, SourceSession: h.SourceSession,
-			CreatedAt: h.CreatedAt, UpdatedAt: h.UpdatedAt})
+			CreatedAt: h.CreatedAt, UpdatedAt: h.UpdatedAt, SupersededBy: h.SupersededBy, SupersededAt: h.SupersededAt, ValidUntil: h.ValidUntil})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"memories": out})
 }

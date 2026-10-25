@@ -31,6 +31,11 @@ export function newInputId() {
   return "in_" + randomHex(16);
 }
 
+/** 旁听批次的 ID（与网页 SDK 的 newCaptureId 同形）。 */
+export function newCaptureId() {
+  return "cap_" + randomHex(16);
+}
+
 export function randomHex(n) {
   const b = new Uint8Array(n);
   globalThis.crypto.getRandomValues(b);
@@ -740,6 +745,34 @@ export class SimDevice {
   }
 
   /**
+   * 以 HostApp 的身份提交一批旁听转写（docs/design/captures.md §3）：segments 为 [{speaker: "wearer" | "other", key, text}]，
+   * 不开启 Run。说话时间取提交时刻、时区取浏览器的时区：整理时据此显示当地的日期与时刻。连接在响应之前断开时以同一
+   * captureId 重试：已写入的返回 duplicate。
+   */
+  async submitCaptures(sessionId, segments, { captureId = newCaptureId(), stream = "transcript" } = {}) {
+    const spokenAt = new Date().toISOString();
+    // 浏览器无法确定时区时给出 "Etc/Unknown"，它不是 IANA 时区：不填，整理时不显示时间。
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone ?? "";
+    const timeZone = zone === "Etc/Unknown" ? "" : zone;
+    const segs = segments.map((s) => ({
+      speaker: s.speaker === "wearer" ? "SPEAKER_WEARER" : "SPEAKER_OTHER",
+      speaker_key: s.speaker === "wearer" ? "" : (s.key ?? ""),
+      text: s.text,
+      spoken_at: spokenAt,
+      time_zone: timeZone,
+    }));
+    for (;;) {
+      try {
+        const r = await this.request({ submit_captures: { session_id: sessionId, stream, capture_id: captureId, segments: segs } });
+        return { duplicate: !!r.duplicate, redacted: r.redacted ?? 0, captureId };
+      } catch (e) {
+        if (e instanceof DisconnectedError && this.wanted) continue;
+        throw e;
+      }
+    }
+  }
+
+  /**
    * 提交卡片动作（docs/design/cards.md §4）：a 为 {card_id, call_id, action, values, seq}。同一版卡片上的同一动作
    * 只生效一次，重复点击返回 duplicate。
    */
@@ -758,6 +791,33 @@ export class SimDevice {
     if (!res.ok) throw new Error(`upload ${name}: ${res.status} ${text}`);
     const m = JSON.parse(text);
     return { media: { mime_type: m.mime_type, uri: m.uri, name: m.name, size: String(m.size) } };
+  }
+
+  /** 识别一段录音（HTTP API，docs/design/speech.md），返回文字；没有话语时为空。不写日志：文字由调用方作为输入提交。 */
+  async transcribe(sessionId, wav) {
+    const res = await this.http("POST", `/v1/sessions/${encodeURIComponent(sessionId)}/transcriptions`, wav, "audio/wav");
+    return JSON.parse(await res.text()).text ?? "";
+  }
+
+  /** 把 Run 的回复合成为语音，返回 audio/wav 的 Blob。 */
+  async speak(sessionId, runId) {
+    const res = await this.http("POST", `/v1/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/speech`);
+    return res.blob();
+  }
+
+  async http(method, path, body, mimeType) {
+    const headers = mimeType ? { "Content-Type": mimeType } : {};
+    if (this.cfg.token) headers.Authorization = `Bearer ${this.cfg.token}`;
+    const res = await fetch(`${this.cfg.httpBase}${path}`, { method, headers, body });
+    if (!res.ok) {
+      const text = await res.text();
+      let msg = text;
+      try {
+        msg = JSON.parse(text).error ?? text;
+      } catch {}
+      throw new Error(`${res.status} ${msg}`);
+    }
+    return res;
   }
 
   // —— Call（全双工语音，docs/design/m3-call.md）：以 {type:"call"} 通知 ——

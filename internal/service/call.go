@@ -64,15 +64,8 @@ func (s *Service) StartCall(ctx context.Context, req StartCallRequest) (*CallSta
 	if err != nil {
 		return nil, err
 	}
-	if bl := st.Created.GetBusinessLine(); s.Quotas.Enabled(bl) {
-		p, err := s.Quotas.Check(ctx, bl, st.Created.GetEndUser(), s.Store.Clock.Now())
-		if err != nil {
-			return nil, err
-		}
-		if p != nil {
-			metrics.QuotaRejections.WithLabelValues(p.Scope, "call").Inc()
-			return nil, &usage.ExceededError{Period: p}
-		}
+	if err := s.CheckQuota(ctx, st, "call"); err != nil {
+		return nil, err
 	}
 	// started 是最后一次决策的 CallStarted：提交时由 Store 编上 ID，作为计量的 ID。
 	var started *v1.Event
@@ -103,6 +96,24 @@ func (s *Service) StartCall(ctx context.Context, req StartCallRequest) (*CallSta
 	return &CallStart{State: st, MeterID: started.GetId()}, nil
 }
 
+// CheckQuota 在 Session 的业务线或 EndUser 配额用尽时返回 usage.ExceededError（docs/design/m4-quota-usage.md §3）。
+// what 是指标中的拒绝来源（submit、call、speech）。新 Run 的检查见 admitRun，只拦新 Run、不拦插话。
+func (s *Service) CheckQuota(ctx context.Context, st *session.State, what string) error {
+	bl := st.Created.GetBusinessLine()
+	if !s.Quotas.Enabled(bl) {
+		return nil
+	}
+	p, err := s.Quotas.Check(ctx, bl, st.Created.GetEndUser(), s.Store.Clock.Now())
+	if err != nil {
+		return err
+	}
+	if p != nil {
+		metrics.QuotaRejections.WithLabelValues(p.Scope, what).Inc()
+		return &usage.ExceededError{Period: p}
+	}
+	return nil
+}
+
 // AppendTranscript 写入 Call 中一句话的转写。写入前做内容安全检查（用户的话按输入、助手的话按输出，ADR-0021）：
 // 违规返回 moderation.ErrRejected、服务不可用返回 ErrUnavailable，都不写日志，由调用方中止这一轮。
 // Call 已不在进行中（被新 Call 取代、Session 已关闭）时返回 ErrConflict，调用方应挂断。
@@ -117,12 +128,8 @@ func (s *Service) AppendTranscript(ctx context.Context, sessionID string, t *v1.
 	if err != nil {
 		return err
 	}
-	v, err := moderation.Check(ctx, s.Moderator, moderation.ForTranscript(st.Created.GetBusinessLine(), st.SessionID, t.GetRole(), t.GetText()))
-	if err != nil {
+	if err := s.moderate(ctx, moderation.ForTranscript(st.Created.GetBusinessLine(), st.SessionID, t.GetRole(), t.GetText())); err != nil {
 		return err
-	}
-	if v.Block {
-		return fmt.Errorf("%w: %s", moderation.ErrRejected, strings.Join(v.Labels, ","))
 	}
 	return gone(sessionID, s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
 		if c := st.ActiveCall; st.Closed != nil || c == nil || c.ID != t.GetCallId() {

@@ -9,9 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/proto"
 
@@ -123,6 +125,9 @@ type Run struct {
 	SuspendedUntil time.Time
 	// FromBackground 非空表示 Run 由该后台调用的了结（结果或到期）开启，而不是用户的输入（ADR-0035）。
 	FromBackground string
+	// CaptureReads 是本 Run 中 captures 最后一页读到的位置，键为流名；Run 完成时提交到 State.Captures 的 Read
+	// （ADR-0039）。失败、中断的 Run 不提交：读了还没交出的交谈，下一次重新读到。条目不再修改。
+	CaptureReads map[string]*v1.CaptureRead
 }
 
 // SuspendHandoff 是移交的挂起原因（ADR-0029）：Worker 正常结束 Attempt 并立即归还 Session，由其他 Worker 恢复，
@@ -159,6 +164,7 @@ func DecisionKey(kind, subject string) string { return kind + "/" + subject }
 func (r *Run) clone() *Run {
 	cp := *r
 	cp.Decisions = maps.Clone(r.Decisions)
+	cp.CaptureReads = maps.Clone(r.CaptureReads)
 	cp.Calls = make([]*Call, len(r.Calls))
 	for i, c := range r.Calls {
 		cc := *c
@@ -209,6 +215,85 @@ type State struct {
 	// Background 是未了结的后台调用（ADR-0035），键为调用 ID：设备离线超过宽限期、Worker 不再在 Run 中等待的路由调用。
 	// 设备结果、到期或用户取消之后移出；Session 关闭后保留（不再有事件，关闭方据此撤回投递）。
 	Background map[string]*BackgroundCall
+	// Captures 是旁听转写的去重窗口与计数（docs/design/captures.md §4）。
+	Captures CaptureLog
+}
+
+// MaxRecentCaptures 是旁听转写的去重窗口：HostApp 断网恢复后会补交积压的多批，窗口比输入的大；
+// 条目只是 ID，投影仍然有界。
+const MaxRecentCaptures = 512
+
+// 一批旁听转写的上限（docs/design/captures.md §3）。
+const (
+	MaxCaptureSegments = 200
+	// MaxCaptureText 是一段的字符数上限。
+	MaxCaptureText = 2000
+)
+
+// CaptureLog 是旁听转写在投影中的部分。转写内容不进投影（一天可能有十几万字，会使每个快照随之增大），
+// 留在日志中，由 captures 工具按序号读取。
+type CaptureLog struct {
+	// IDs 是最近 MaxRecentCaptures 个 capture_id，旧的在前。条目不再修改，副本间共享底层数组。
+	IDs   []string
+	Count uint64
+	// LastSeq 与 LastAt 是最后一个 CaptureAppended 的 seq 与写入时间；没有时为零值。只有旁听、没有输入的 Session
+	// 据 LastAt 更新索引中的最后输入时间，不会被按空闲时长关闭（docs/design/captures.md §3）。
+	LastSeq uint64
+	LastAt  time.Time
+	// Read 是每个流已读到的位置，键为流名：已完成的 Run 中 captures 最后一页的位置（ADR-0039）。after = "new" 由此接着读，
+	// 交谈间隔也沿用其中的值。条目不再修改，副本间共享。
+	Read map[string]*v1.CaptureRead
+}
+
+// Captured 报告 capture_id 是否在去重窗口中。
+func (s *State) Captured(id string) bool { return id != "" && slices.Contains(s.Captures.IDs, id) }
+
+// speakerKeyRE 限制他人的说话人键：它原样出现在给模型看的文本中（"[他人 other-1]"），不能夹带别的内容。
+var speakerKeyRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+
+// CapturesCapability 是读取旁听转写的内置工具名（capture.Capability；session 不依赖 capture 包）。旁听片段（ContentBlock 的
+// capture）只能由平台写入它的结果。
+const CapturesCapability = "captures"
+
+func hasCapture(blocks []*v1.ContentBlock) bool {
+	return slices.ContainsFunc(blocks, func(b *v1.ContentBlock) bool { return b.GetCapture() != nil })
+}
+
+// CheckCapture 校验一批旁听转写（写入方在提交前调用，Apply 同样校验）。错误中不含转写内容（ADR-0015）。
+func CheckCapture(m *v1.CaptureAppended) error {
+	id := m.GetCaptureId()
+	if id == "" {
+		return fmt.Errorf("capture without an id")
+	}
+	if !KnownStream(m.GetStream()) {
+		return fmt.Errorf("capture %q: unknown stream %q", id, m.GetStream())
+	}
+	segs := m.GetSegments()
+	if len(segs) == 0 || len(segs) > MaxCaptureSegments {
+		return fmt.Errorf("capture %q has %d segments", id, len(segs))
+	}
+	for i, g := range segs {
+		switch g.GetSpeaker() {
+		case v1.Speaker_SPEAKER_WEARER:
+			if g.GetSpeakerKey() != "" {
+				return fmt.Errorf("capture %q segment %d: wearer with a speaker key", id, i)
+			}
+		case v1.Speaker_SPEAKER_OTHER:
+			if !speakerKeyRE.MatchString(g.GetSpeakerKey()) {
+				return fmt.Errorf("capture %q segment %d: other speaker key of %d bytes is not [A-Za-z0-9_-]{1,32}", id, i, len(g.GetSpeakerKey()))
+			}
+		default:
+			return fmt.Errorf("capture %q segment %d: speaker %v", id, i, g.GetSpeaker())
+		}
+		// 拦截的片段只留占位；没有拦截的必须有文字。
+		if g.GetRedacted() != (g.GetText() == "") {
+			return fmt.Errorf("capture %q segment %d: redacted %v with %d bytes", id, i, g.GetRedacted(), len(g.GetText()))
+		}
+		if n := utf8.RuneCountInString(g.GetText()); n > MaxCaptureText {
+			return fmt.Errorf("capture %q segment %d: %d characters", id, i, n)
+		}
+	}
+	return nil
 }
 
 // BackgroundCall 是一个未了结的后台调用。
@@ -449,6 +534,9 @@ func (s *State) Clone() *State {
 	}
 	cp.History = slices.Clip(s.History)
 	cp.Inputs = slices.Clone(s.Inputs)
+	// 条目不再修改：Clip 使副本追加时另起底层数组，无需复制窗口。
+	cp.Captures.IDs = slices.Clip(s.Captures.IDs)
+	cp.Captures.Read = maps.Clone(s.Captures.Read)
 	if s.ActiveCall != nil {
 		c := *s.ActiveCall
 		cp.ActiveCall = &c
@@ -557,6 +645,21 @@ func (s *State) apply(e *v1.Event) error {
 		}
 		s.ActiveCall = nil
 
+	case *v1.Event_CaptureAppended:
+		// 不开启 Run，也不进 History：旁听不是对 Agent 说的话（ADR-0036）。
+		m := p.CaptureAppended
+		if err := CheckCapture(m); err != nil {
+			return err
+		}
+		if s.Captured(m.GetCaptureId()) {
+			return fmt.Errorf("duplicate capture id %q", m.GetCaptureId())
+		}
+		ids := append(s.Captures.IDs, m.GetCaptureId())
+		if n := len(ids); n > MaxRecentCaptures {
+			ids = slices.Clone(ids[n-MaxRecentCaptures:])
+		}
+		s.Captures = CaptureLog{IDs: ids, Count: s.Captures.Count + 1, LastSeq: e.GetSeq(), LastAt: fromTS(e.GetTime()), Read: s.Captures.Read}
+
 	case *v1.Event_ContentModerated:
 		// 只校验归属：拦截不改变状态，替换后的 AssistantMessage 随后照常应用。
 		if _, err := s.fencedRun(p.ContentModerated.GetRunId(), p.ContentModerated.GetAttempt()); err != nil {
@@ -579,6 +682,9 @@ func (s *State) apply(e *v1.Event) error {
 		}
 		if hasCard(p.RunRequested.GetInput()) {
 			return errors.New("card in user input")
+		}
+		if hasCapture(p.RunRequested.GetInput()) {
+			return errors.New("capture segment in user input")
 		}
 		bg, err := s.checkBackgroundInput(p.RunRequested.GetInput(), p.RunRequested.GetInputId(), p.RunRequested.GetFromCall())
 		if err != nil {
@@ -614,6 +720,9 @@ func (s *State) apply(e *v1.Event) error {
 		}
 		if hasCard(p.Steered.GetInput()) {
 			return errors.New("card in user input")
+		}
+		if hasCapture(p.Steered.GetInput()) {
+			return errors.New("capture segment in user input")
 		}
 		bg, err := s.checkBackgroundInput(p.Steered.GetInput(), p.Steered.GetInputId(), p.Steered.GetFromCall())
 		if err != nil {
@@ -760,6 +869,21 @@ func (s *State) apply(e *v1.Event) error {
 		if hasCard(m.GetContent()) && (m.GetAttempt() == 0 || c.Call.GetCapability() != ShowCardCapability) {
 			return fmt.Errorf("card in the result of call %q (%s)", m.GetCallId(), c.Call.GetCapability())
 		}
+		// 旁听片段同样只由平台写入 captures 的结果：设备、用户写入的片段会被闸门当作用户本人的话（ADR-0036）。
+		if hasCapture(m.GetContent()) && (m.GetAttempt() == 0 || c.Call.GetCapability() != CapturesCapability) {
+			return fmt.Errorf("capture segment in the result of call %q (%s)", m.GetCallId(), c.Call.GetCapability())
+		}
+		// 读取位置同样只由平台写入 captures 的结果：伪造的位置会让之后的整理跳过没有读过的交谈。
+		if rd := m.GetCaptureRead(); rd != nil {
+			if err := checkCaptureRead(rd); err != nil || m.GetAttempt() == 0 || c.Call.GetCapability() != CapturesCapability {
+				return fmt.Errorf("capture read in the result of call %q (%s): %v", m.GetCallId(), c.Call.GetCapability(), err)
+			}
+			r.CaptureReads = maps.Clone(r.CaptureReads)
+			if r.CaptureReads == nil {
+				r.CaptureReads = map[string]*v1.CaptureRead{}
+			}
+			r.CaptureReads[rd.GetStream()] = rd
+		}
 		// 卡片动作同样只由平台写入：它只出现在用户等回答时点卡片而得的 ask_user 回答里，这条回答必有输入 ID
 		// （由动作推导）。其他结果带上它，客户端会把没有执行过的动作显示为已选。
 		if m.GetCardAction() != nil && (m.GetAttempt() != 0 || c.NodeID != askuser.NodeID || m.GetInputId() == "") {
@@ -861,6 +985,14 @@ func (s *State) apply(e *v1.Event) error {
 			return fmt.Errorf("run completed while call %s is pending", c.Call.GetCallId())
 		}
 		r.Status = RunCompleted
+		if len(r.CaptureReads) > 0 {
+			read := maps.Clone(s.Captures.Read)
+			if read == nil {
+				read = map[string]*v1.CaptureRead{}
+			}
+			maps.Copy(read, r.CaptureReads)
+			s.Captures.Read = read
+		}
 
 	case *v1.Event_RunFailed:
 		r, err := s.fencedRun(p.RunFailed.GetRunId(), p.RunFailed.GetAttempt())
@@ -1007,7 +1139,7 @@ func (s *State) checkBackgroundInput(input []*v1.ContentBlock, inputID, fromCall
 		return nil, fmt.Errorf("background result reason %q", bg.GetReason())
 	}
 	for _, c := range bg.GetContent() {
-		if c.GetCard() != nil || c.GetCardAction() != nil || c.GetUiContext() != nil || c.GetBackgroundResult() != nil {
+		if c.GetCard() != nil || c.GetCardAction() != nil || c.GetUiContext() != nil || c.GetBackgroundResult() != nil || c.GetCapture() != nil {
 			return nil, fmt.Errorf("background result of call %q carries a platform block", bg.GetCallId())
 		}
 	}

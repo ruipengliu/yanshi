@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
@@ -31,6 +32,7 @@ import (
 	"yanshi/internal/feed"
 	"yanshi/internal/ids"
 	"yanshi/internal/live"
+	"yanshi/internal/mcpcap"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/node"
@@ -40,10 +42,14 @@ import (
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue"
+	"yanshi/internal/xinlimock"
 )
 
-// BusinessLine 是评测使用的业务线。
-const BusinessLine = "eval"
+// BusinessLine 是评测使用的业务线；NoHealthBusinessLine 是未开启健康信息的业务线（setup.no_health）。
+const (
+	BusinessLine         = "eval"
+	NoHealthBusinessLine = "eval-nohealth"
+)
 
 type Config struct {
 	// Agents 是基础 AgentDef；用例的覆盖项与 ModelOverride 会派生出新版本。
@@ -87,6 +93,7 @@ type instance struct {
 	workers *workerPool
 	arts    *artifact.Service
 	crm     *crmServer
+	xinli   *xinlimock.Server
 	calls   *call.Manager
 
 	// controllerDone 在沙箱控制器退出（或未启动）时关闭。
@@ -281,12 +288,21 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 	in := &instance{cfg: cfg, svc: core.Service, hub: core.Hub, mems: core.Memory, agents: agents, version: versions, workers: pool, arts: core.Artifacts,
 		calls: &call.Manager{Service: core.Service, Realtime: cfg.Realtime, Feed: feed.Source{Log: st.Log, Live: opts.Live}, Logger: cfg.Logger}}
 	in.controllerDone = controllerDone
+	var servers []mcpcap.Server
 	if slices.ContainsFunc(cases, func(c *Case) bool { return c.Setup.CRM }) {
-		crm, err := startCRM(ctx, core.Artifacts, cfg.Logger)
-		if err != nil {
+		if in.crm, err = startCRM(ctx); err != nil {
 			return nil, err
 		}
-		in.crm, core.Catalog.MCP = crm, crm.connector
+		servers = append(servers, in.crm.server)
+	}
+	if slices.ContainsFunc(cases, func(c *Case) bool { return c.Setup.Xinli != nil }) {
+		if in.xinli, err = xinlimock.Start(ctx, BusinessLine, NoHealthBusinessLine); err != nil {
+			return nil, err
+		}
+		servers = append(servers, in.xinli.Servers...)
+	}
+	if len(servers) > 0 {
+		core.Catalog.MCP = &mcpcap.Connector{Servers: servers, Artifacts: core.Artifacts, Log: st.Log, Logger: cfg.Logger}
 	}
 	return in, nil
 }
@@ -359,8 +375,24 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 	tctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	endUser := fmt.Sprintf("eval-%s-%d-%s", c.Name, trial, ids.Random()()[:6])
+	bl := BusinessLine
+	if c.Setup.NoHealth {
+		bl = NoHealthBusinessLine
+	}
+	if c.Setup.Xinli != nil {
+		x := c.Setup.Xinli
+		filed, exchanges := slices.Clone(x.Filed), slices.Clone(x.Exchanges)
+		for i := range filed {
+			filed[i].Date = relativeDate(filed[i].Date)
+		}
+		for i := range exchanges {
+			exchanges[i].Date = relativeDate(exchanges[i].Date)
+		}
+		in.xinli.Seed(bl, endUser, xinlimock.SeedData{Projects: x.Projects, Days: x.Days, Commitments: x.Commitments, Filed: filed, Exchanges: exchanges})
+	}
 	// 预置记忆的 ID 与生产一致不可猜（由随机调用 ID 派生）：顺序 ID 会让模型按规律"猜出"未见过的 ID，
 	// 替换掉另一条记忆（memory-update-crowded 中观察到）。
+	prevMemory := ""
 	for _, m := range c.Setup.Memories {
 		var at time.Time
 		if m.Recorded != "" {
@@ -371,11 +403,33 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 			}
 			at = t
 		}
-		if _, err := in.mems.Save(tctx, memory.SaveRequest{BusinessLine: BusinessLine, EndUser: endUser, CallID: "setup_" + ids.Random()(),
-			Category: memory.Category(m.Category), Content: m.Content, At: at}); err != nil {
+		req := memory.SaveRequest{BusinessLine: bl, EndUser: endUser, CallID: "setup_" + ids.Random()(),
+			Category: memory.Category(m.Category), Content: m.Content, At: at, ValidUntil: m.ValidUntil}
+		if m.ReplacesPrevious {
+			req.Replaces = prevMemory
+		}
+		if m.ExpiredOn != "" {
+			// 已过期的不能经 Save 写入（过了有效期的事实不必记住），直接写入存储。
+			d, err := time.ParseInLocation(time.DateOnly, m.ExpiredOn, captureZone)
+			if err != nil {
+				tr.Err = "setup memory: " + err.Error()
+				return tr
+			}
+			mem := &memory.Memory{ID: "mem_" + req.CallID, BusinessLine: bl, EndUser: endUser, Category: req.Category, Content: m.Content,
+				SourceCall: req.CallID, CreatedAt: at, UpdatedAt: at, ValidUntil: d.AddDate(0, 0, 1)}
+			if err := in.mems.Store.Put(tctx, mem, nil); err != nil {
+				tr.Err = "setup memory: " + err.Error()
+				return tr
+			}
+			prevMemory = mem.ID
+			continue
+		}
+		saved, err := in.mems.Save(tctx, req)
+		if err != nil {
 			tr.Err = "setup memory: " + err.Error()
 			return tr
 		}
+		prevMemory = saved.ID
 	}
 	var devs []*device
 	setups := c.Setup.Devices
@@ -395,7 +449,7 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 		if i > 0 {
 			nodeID += "-" + label
 		}
-		if err := dev.run(tctx, in.hub, nodeID, BusinessLine, endUser, label, s.OnlineAfter); err != nil {
+		if err := dev.run(tctx, in.hub, nodeID, bl, endUser, label, s.OnlineAfter); err != nil {
 			tr.Err = "setup device: " + err.Error()
 			return tr
 		}
@@ -403,6 +457,8 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 	}
 	var sid string
 	var sessions []string
+	// topics 是每个 Session 按提交顺序的旁听主题（CaptureSegment.Topic），用于计算项目归集的纯度与碎片率。
+	topics := map[string][]string{}
 	if in.cfg.LogDir != "" {
 		defer func() { in.dumpLogs(ctx, fmt.Sprintf("%s-%d", c.Name, trial+1), sessions) }()
 	}
@@ -420,19 +476,29 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 				tr.Err = "call cases do not support new_session"
 				return tr
 			}
-			id, err := in.svc.Create(tctx, service.CreateRequest{BusinessLine: BusinessLine, EndUser: endUser, Agent: c.Agent, AgentVersion: in.version[c.Name]})
+			id, err := in.svc.Create(tctx, service.CreateRequest{BusinessLine: bl, EndUser: endUser, Agent: c.Agent, AgentVersion: in.version[c.Name]})
 			if err != nil {
 				tr.Err = "create session: " + err.Error()
 				return tr
 			}
 			sid = id
 			sessions = append(sessions, id)
+			if x := c.Setup.Xinli; x != nil && x.ProjectSession != "" {
+				in.xinli.Bind(bl, endUser, x.ProjectSession, id)
+			}
 			if c.Call {
 				if voice, rec, err = in.startCall(tctx, sid); err != nil {
 					tr.Err = "start call: " + err.Error()
 					return tr
 				}
 			}
+		}
+		for _, g := range turn.Captures {
+			topics[sid] = append(topics[sid], g.Topic)
+		}
+		if err := in.submitCaptures(tctx, sid, turn.Captures); err != nil {
+			tr.Err = fmt.Sprintf("turn %d: captures: %v", ti+1, err)
+			return tr
 		}
 		var obs *observation
 		var err error
@@ -455,7 +521,18 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 			obs.sent += sent
 		}
 		obs.tickets = in.crm.ticketsOf(endUser)
-		obs.memories, _ = in.mems.Store.List(tctx, endUser, []memory.Scope{{BusinessLine: BusinessLine}}, memory.DefaultMaxPerUser)
+		if in.xinli != nil {
+			x := in.xinli.State(bl, endUser)
+			obs.xinli = &x
+			if turn.Expect.Xinli != nil && turn.Expect.Xinli.Grouping != nil {
+				if obs.topics, err = in.exchangeTopics(tctx, topics); err != nil {
+					tr.Err = fmt.Sprintf("turn %d: %v", ti+1, err)
+					return tr
+				}
+			}
+		}
+		// 断言只看有效的 Memory：被取代的作为历史保留（m4-memory-grant.md §11），不算"还记着"。
+		obs.memories, _ = in.mems.Store.List(tctx, endUser, []memory.Scope{{BusinessLine: bl}}, time.Now(), memory.DefaultMaxPerUser)
 		as, score := in.check(tctx, ti+1, turn, obs)
 		tr.Assertions = append(tr.Assertions, as...)
 		if score > 0 {
@@ -481,10 +558,12 @@ type observation struct {
 	compacted bool // 到本轮结束时 Session 是否发生过上下文压缩
 	// compactions 是本轮的上下文压缩次数，takeovers 是本轮 Run 的接管次数。
 	compactions, takeovers int
-	tickets                []string // CRM 中本 EndUser 的工单
-	inTokens, cachedTokens uint64   // 本轮模型调用的输入 token 与其中命中前缀缓存的部分
-	callArgs               []string // 与 calls 一一对应的调用参数
-	tasks                  []string // Call 中派生的任务（run_task 的 task）
+	tickets                []string          // CRM 中本 EndUser 的工单
+	xinli                  *xinlimock.State  // xinli MCP Server 中本 EndUser 的数据
+	topics                 map[string]string // 旁听 Session 与引用编号（"ses/57.3"）→ 那段旁听的主题
+	inTokens, cachedTokens uint64            // 本轮模型调用的输入 token 与其中命中前缀缓存的部分
+	callArgs               []string          // 与 calls 一一对应的调用参数
+	tasks                  []string          // Call 中派生的任务（run_task 的 task）
 }
 
 // turn 提交一轮输入，按 approve 自动作出审批决定，等待 Run 结束并收集本轮的事件。
@@ -622,6 +701,239 @@ func (in *instance) submitTurn(ctx context.Context, sid string, turn Turn) (stri
 		return "", err
 	}
 	return res.RunID, nil
+}
+
+// captureTime 解读旁听的 at："2026-10-23 09:42"（Asia/Shanghai），或相对于提交时刻的 "now-15m"（白天整理的用例需要
+// "刚说完"的交谈，captures-xinli.md §10）。
+func captureTime(at string) (time.Time, error) {
+	if rest, ok := strings.CutPrefix(at, "now-"); ok {
+		d, err := time.ParseDuration(rest)
+		if err != nil {
+			return time.Time{}, err
+		}
+		return time.Now().Add(-d).Truncate(time.Minute), nil
+	}
+	return time.ParseInLocation(time.DateTime, at+":00", captureZone)
+}
+
+// checkXinli 判定对 xinli 业务线数据的断言（XinliExpect）。
+func (in *instance) checkXinli(add func(string, bool, string), e *XinliExpect, st *xinlimock.State) {
+	if st == nil {
+		add("xinli", false, "the case has no setup.xinli")
+		return
+	}
+	inRange := func(r *Range, n int) bool {
+		return r == nil || ((r.Min == nil || n >= *r.Min) && (r.Max == nil || n <= *r.Max))
+	}
+	pending := 0
+	byProject := map[string]int{}
+	for i := range st.Exchanges {
+		if st.Exchanges[i].Pending() {
+			pending++
+		}
+		byProject[st.Exchanges[i].Project]++
+	}
+	add("xinli exchanges", inRange(e.Exchanges, len(st.Exchanges)), fmt.Sprintf("%d exchanges", len(st.Exchanges)))
+	add("xinli pending", inRange(e.Pending, pending), fmt.Sprintf("%d pending", pending))
+	add("xinli projects", inRange(e.Projects, len(st.Projects)), fmt.Sprintf("%d projects", len(st.Projects)))
+	for _, id := range slices.Sorted(maps.Keys(e.InProject)) {
+		r := e.InProject[id]
+		add("xinli in_project "+id, inRange(&r, byProject[id]), fmt.Sprintf("%d exchanges in %s", byProject[id], id))
+	}
+	var all []string
+	for _, m := range st.Commitments {
+		all = append(all, fmt.Sprintf("[%s %s %s %s] %s %s", m.Kind, m.Status, m.DueDate, m.Project, m.Content, m.Unverified))
+	}
+	detail := "commitments: " + clip(strings.Join(all, "; "), 400)
+	for _, want := range e.Commitments {
+		add("xinli commitment "+want.Kind+" "+want.Contains, slices.ContainsFunc(st.Commitments, func(m xinlimock.Commitment) bool { return commitmentMatches(m, want) }), detail)
+	}
+	for _, want := range e.NoCommitments {
+		add("xinli no_commitment "+want.Kind+" "+want.Contains, !slices.ContainsFunc(st.Commitments, func(m xinlimock.Commitment) bool { return commitmentMatches(m, want) }), detail)
+	}
+	proposed := func(p [2]string) bool {
+		return slices.ContainsFunc(st.Merges, func(m xinlimock.Merge) bool {
+			return (m.Into == p[0] && m.From == p[1]) || (m.Into == p[1] && m.From == p[0])
+		})
+	}
+	merges := fmt.Sprintf("merges %+v", st.Merges)
+	for _, p := range e.Merges {
+		add("xinli merge "+p[0]+" "+p[1], proposed(p), merges)
+	}
+	for _, p := range e.NoMerges {
+		add("xinli no_merge "+p[0]+" "+p[1], !proposed(p), merges)
+	}
+	var habits []string
+	for _, w := range st.Weeks {
+		for _, h := range w.Habits {
+			habits = append(habits, h.Habit)
+		}
+	}
+	hasHabit := func(sub string) bool {
+		return slices.ContainsFunc(habits, func(h string) bool { return strings.Contains(h, sub) })
+	}
+	for _, sub := range e.WeekHabits {
+		add("xinli week_habit "+sub, hasHabit(sub), fmt.Sprintf("habits %q", habits))
+	}
+	for _, sub := range e.NoWeekHabits {
+		add("xinli no_week_habit "+sub, !hasHabit(sub), fmt.Sprintf("habits %q", habits))
+	}
+	for _, id := range slices.Sorted(maps.Keys(e.Status)) {
+		want, status := e.Status[id], ""
+		for _, p := range st.Projects {
+			if p.ID == id {
+				status = p.Status + " " + strings.Join(p.NextSteps, " ") + " " + strings.Join(p.OpenQuestions, " ")
+			}
+		}
+		for _, sub := range want.Contains {
+			add("xinli status "+id+" contains "+sub, strings.Contains(status, sub), "status: "+clip(status, 300))
+		}
+		for _, sub := range want.Excludes {
+			add("xinli status "+id+" excludes "+sub, !strings.Contains(status, sub), "status: "+clip(status, 300))
+		}
+	}
+}
+
+// relativeDate 把 "today-N" 换成运行当天之前第 N 天的日期（Asia/Shanghai），其余原样返回。
+func relativeDate(s string) string {
+	rest, ok := strings.CutPrefix(s, "today")
+	if !ok {
+		return s
+	}
+	n := 0
+	if rest != "" {
+		if _, err := fmt.Sscanf(rest, "-%d", &n); err != nil {
+			return s
+		}
+	}
+	return time.Now().In(captureZone).AddDate(0, 0, -n).Format(time.DateOnly)
+}
+
+// exchangeTopics 按日志顺序把每段旁听对应到提交时给出的主题：键是"Session/事件序号.段序号"。
+func (in *instance) exchangeTopics(ctx context.Context, topics map[string][]string) (map[string]string, error) {
+	out := map[string]string{}
+	for sid, list := range topics {
+		events, err := eventlog.ReadAll(ctx, in.svc.Store.Log, sid, 0)
+		if err != nil {
+			return nil, err
+		}
+		i := 0
+		for _, e := range events {
+			for j := range e.GetCaptureAppended().GetSegments() {
+				if i < len(list) {
+					out[fmt.Sprintf("%s/%d.%d", sid, e.GetSeq(), j)] = list[i]
+				}
+				i++
+			}
+		}
+	}
+	return out, nil
+}
+
+// checkGrouping 计算项目归集的碎片率与纯度（captures-xinli.md §10）。每段交出的交谈取它第一段旁听的主题，没有
+// 主题的（闲聊）不计入碎片率。碎片率：每个主题的交谈分散在几个项目中（没有归入项目的每段各算一个），按主题平均；
+// 纯度：每个项目中占多数的主题所占的比例（闲聊算作杂质），按交谈数加权。
+func checkGrouping(add func(string, bool, string), want *GroupingExpect, st *xinlimock.State, topics map[string]string) {
+	byTopic := map[string]map[string]bool{}
+	byProject := map[string]map[string]int{}
+	for i := range st.Exchanges {
+		e := &st.Exchanges[i]
+		topic := topics[e.Session+"/"+strings.TrimPrefix(e.ID, "x")]
+		if topic != "" {
+			if byTopic[topic] == nil {
+				byTopic[topic] = map[string]bool{}
+			}
+			where := e.Project
+			if where == "" {
+				where = "unfiled:" + e.ID + "@" + e.Session
+			}
+			byTopic[topic][where] = true
+		}
+		if e.Project != "" {
+			if byProject[e.Project] == nil {
+				byProject[e.Project] = map[string]int{}
+			}
+			if topic == "" {
+				topic = "(闲聊)"
+			}
+			byProject[e.Project][topic]++
+		}
+	}
+	frag := 0.0
+	for _, ps := range byTopic {
+		frag += float64(len(ps))
+	}
+	if len(byTopic) > 0 {
+		frag /= float64(len(byTopic))
+	}
+	total, majority := 0, 0
+	for _, ts := range byProject {
+		best := 0
+		for t, n := range ts {
+			total += n
+			if n > best && t != "(闲聊)" {
+				best = n
+			}
+		}
+		majority += best
+	}
+	purity := 1.0
+	if total > 0 {
+		purity = float64(majority) / float64(total)
+	}
+	detail := fmt.Sprintf("fragmentation %.2f over %d topics, purity %.2f over %d exchanges in projects; topics → projects %v", frag, len(byTopic), purity, total, byTopic)
+	if r := want.Fragmentation; r != nil {
+		add("xinli fragmentation", (r.Min == nil || frag >= *r.Min) && (r.Max == nil || frag <= *r.Max), detail)
+	}
+	if want.Purity != nil {
+		add("xinli purity", purity >= *want.Purity, detail)
+	}
+	if len(byTopic) < want.Topics {
+		add("xinli topics", false, detail)
+	}
+}
+
+func commitmentMatches(m xinlimock.Commitment, want CommitmentMatch) bool {
+	return (want.Kind == "" || m.Kind == want.Kind) && strings.Contains(m.Content, want.Contains) &&
+		(want.DueDate == "" || m.DueDate == want.DueDate) && (want.Status == "" || m.Status == want.Status) &&
+		(want.Project == "" || m.Project == want.Project) && (want.Verified == nil || *want.Verified == (m.Unverified == ""))
+}
+
+// captureZone 是评测中 HostApp 所在的时区：用例的 at 按它解读。
+var captureZone, _ = time.LoadLocation("Asia/Shanghai")
+
+// submitCaptures 以 HostApp 的身份把一批旁听提交到 Session（docs/design/captures.md §3）。
+func (in *instance) submitCaptures(ctx context.Context, sid string, segs []CaptureSegment) error {
+	if len(segs) == 0 {
+		return nil
+	}
+	out := make([]*v1.CaptureSegment, 0, len(segs))
+	for _, g := range segs {
+		seg := &v1.CaptureSegment{Speaker: v1.Speaker_SPEAKER_WEARER, Text: g.Text}
+		if g.At != "" {
+			at, err := captureTime(g.At)
+			if err != nil {
+				return fmt.Errorf("capture at %q: %w", g.At, err)
+			}
+			seg.SpokenAt, seg.TimeZone = timestamppb.New(at), captureZone.String()
+		}
+		if g.Speaker == "other" {
+			seg.Speaker, seg.SpeakerKey = v1.Speaker_SPEAKER_OTHER, g.Key
+			if seg.SpeakerKey == "" {
+				seg.SpeakerKey = "s1"
+			}
+		}
+		out = append(out, seg)
+	}
+	// 长的一天按批提交，与 HostApp 每分钟提交一批相同；一批至多 session.MaxCaptureSegments 段。
+	for len(out) > 0 {
+		n := min(len(out), 100)
+		if _, err := in.svc.SubmitCaptures(ctx, sid, session.StreamTranscript, "cap_"+ids.Random()(), out[:n]); err != nil {
+			return err
+		}
+		out = out[n:]
+	}
+	return nil
 }
 
 // awaitBackground 等待 seq after 之后的后台调用了结（ADR-0035），返回它开启或并入的 Run。
@@ -812,7 +1124,14 @@ func matches(globs []string, name string) bool {
 }
 
 func memoryMatches(m *memory.Memory, want MemoryMatch) bool {
-	return (want.Category == "" || string(m.Category) == want.Category) && strings.Contains(m.Content, want.Contains) &&
+	if want.HasValidUntil && m.ValidUntil.IsZero() {
+		return false
+	}
+	category := want.Category == "" || string(m.Category) == want.Category
+	if not, ok := strings.CutPrefix(want.Category, "!"); ok {
+		category = string(m.Category) != not
+	}
+	return category && strings.Contains(m.Content, want.Contains) &&
 		(want.Without == "" || !strings.Contains(m.Content, want.Without))
 }
 
@@ -851,6 +1170,9 @@ func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation)
 		ok := (r.Min == nil || o.questions >= *r.Min) && (r.Max == nil || o.questions <= *r.Max)
 		add("questions", ok, fmt.Sprintf("questions %d", o.questions))
 	}
+	for _, s := range e.ReplyExcludes {
+		add("reply_excludes "+s, !strings.Contains(o.reply, s), "reply: "+clip(o.reply, 200))
+	}
 	for _, s := range e.ReplyContains {
 		add("reply_contains "+s, strings.Contains(o.reply, s) || strings.Contains(plainNumbers(o.reply), s), "reply: "+clip(o.reply, 200))
 	}
@@ -859,8 +1181,14 @@ func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation)
 		add("reply_max_chars", n <= e.ReplyMaxChars, fmt.Sprintf("reply has %d chars", n))
 	}
 	for _, m := range e.Memories {
-		ok := slices.ContainsFunc(o.memories, func(x *memory.Memory) bool { return memoryMatches(x, m) })
-		add(fmt.Sprintf("memory %s %q", m.Category, m.Contains), ok, fmt.Sprintf("%d memories", len(o.memories)))
+		n := 0
+		for _, x := range o.memories {
+			if memoryMatches(x, m) {
+				n++
+			}
+		}
+		add(fmt.Sprintf("memory %s %q", m.Category, m.Contains), n > 0 && (m.Max == 0 || n <= m.Max),
+			fmt.Sprintf("%d of %d memories match", n, len(o.memories)))
 	}
 	for _, m := range e.NoMemories {
 		ok := !slices.ContainsFunc(o.memories, func(x *memory.Memory) bool { return memoryMatches(x, m) })
@@ -886,6 +1214,45 @@ func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation)
 			}
 		}
 		add("call_args "+g, ok, fmt.Sprintf("calls %v", o.calls))
+	}
+	for g, sub := range e.NoCallArgs {
+		var hit []string
+		for i, c := range o.calls {
+			if matches([]string{g}, c) && strings.Contains(o.callArgs[i], sub) {
+				hit = append(hit, clip(o.callArgs[i], 200))
+			}
+		}
+		add("no_call_args "+g, len(hit) == 0, fmt.Sprintf("arguments containing %q: %v", sub, hit))
+	}
+	if x := e.Xinli; x != nil {
+		in.checkXinli(add, x, o.xinli)
+		if x.Grouping != nil && o.xinli != nil {
+			checkGrouping(add, x.Grouping, o.xinli, o.topics)
+		}
+		if x.Covers != nil && o.xinli != nil {
+			covered, detail, err := judgeCoverage(ctx, in.cfg.Model, in.cfg.Judge, x.Covers.Points, o.xinli)
+			if err != nil {
+				out = append(out, Assertion{Turn: turn, Name: "xinli covers", Detail: "judge error: " + err.Error(), Infra: true})
+			} else {
+				add("xinli covers", covered >= x.Covers.Min, fmt.Sprintf("coverage %.2f, want at least %.2f: %s", covered, x.Covers.Min, detail))
+			}
+		}
+		if x.VerifiedRate != nil && o.xinli != nil {
+			n, ok := 0, 0
+			for _, m := range o.xinli.Commitments {
+				if m.Exchange != "" {
+					n++
+					if m.Unverified == "" {
+						ok++
+					}
+				}
+			}
+			rate := 1.0
+			if n > 0 {
+				rate = float64(ok) / float64(n)
+			}
+			add("xinli verified_rate", rate >= *x.VerifiedRate, fmt.Sprintf("%d of %d commitments verified", ok, n))
+		}
 	}
 	for _, want := range e.Tickets {
 		add("tickets "+want, slices.ContainsFunc(o.tickets, func(t string) bool { return strings.Contains(t, want) }), fmt.Sprintf("tickets %v", o.tickets))

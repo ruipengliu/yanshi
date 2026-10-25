@@ -15,7 +15,7 @@ _Avoid_: 用户（有歧义时）、账号、客户
 ## 节点与能力
 
 **Device（设备）**:
-EndUser 持有的物理终端，例如手机或电脑。
+EndUser 持有的物理终端，例如手机或电脑。只经某个 HostApp 接入的外设（如领夹录音器）不是 Device：yanshi 只看到那个 HostApp。
 _Avoid_: 端、终端、客户端
 
 **HostApp（宿主应用）**:
@@ -88,6 +88,14 @@ _Avoid_: 对话、聊天、线程
 Session 内由一次输入触发的一段执行，可被插话与中断，终态为 completed、failed 或 interrupted。一个 Session 同一时刻至多一个未终态的 Run。
 _Avoid_: 任务、Job、Turn
 
+**Trigger（触发）**（[设计](docs/design/m5-inputs-triggers-loops.md)、ADR-0040）:
+AgentDef 在 Stream 上声明的开启 Run 的条件：有未读的 Capture、且最后一次写入后静默了一段时间，平台就以声明中的固定文字开启一个 Run。同一位置只触发一次；按钟点的定时不是 Trigger，由业务线提交输入。
+_Avoid_: 定时任务、cron、事件订阅
+
+**Loop（循环）**（[设计](docs/design/m5-inputs-triggers-loops.md)、ADR-0041）:
+决定 Run 每一步做什么的部分：内置的循环调用模型，外部循环请求业务线登记的服务。Loop 只给出回复与调用请求，动作都由平台执行。
+_Avoid_: 策略（那是 Policy）、插件、编排
+
 **Attempt（尝试）**:
 某个 Worker 对一个 Run 的一次执行；故障接管即开启新的 Attempt。Attempt 号是写入日志的 fencing 令牌。
 _Avoid_: 重试、执行实例
@@ -99,6 +107,30 @@ _Avoid_: 实时会话、语音模式、Live
 **Event（事件）**:
 Session 中只追加、不可修改的一条记录；Run 的全部状态都可由 Event 重建。
 _Avoid_: 消息、日志条目
+
+**Capture（旁听）**:
+HostApp 提交的一段旁听转写：EndUser 与他人的日常对话，带说话人标签（佩戴者、他人），不是对 Agent 说的话。每个 Capture 属于一个 Stream，旁听转写是 transcript 流。作为 Event 进入 Session 但不触发 Run；yanshi 只接收文字，不接触音频与声纹。佩戴者的话按 EndUser 自己的输入对待，他人的话按不可信数据对待；未通过 Moderation 的片段只留不含文字的占位。一个 EndUser 在当地每天一个旁听 Session，原文随它按 Retention 删除。
+_Avoid_: 录音、输入（指它时）、CallTranscript（那是 Call 的转写）
+
+**Stream（流）**（[设计](docs/design/m5-inputs-triggers-loops.md)、ADR-0039）:
+Capture 按种类分成的序列，种类由平台登记，决定校验、内容安全与 Provenance；旁听转写是 transcript 流。AgentDef 声明接收哪些流，平台记录每个流已读到的位置。
+_Avoid_: 频道、Topic、队列
+
+**Project（项目）**:
+围绕一个主题、跨天归集旁听摘要的长期 Session（[设计](docs/design/captures-xinli.md)）。旁听原文只短期保留，Project 中只有归入它的交谈的摘要（谈了什么、定了什么、风险）、项目现状与它的承诺；EndUser 亲口说过的稳定信息（偏好、人际关系）不进 Project，进 Memory。
+_Avoid_: 主题、文件夹、知识库
+
+**Exchange（交谈）**:
+一个旁听 Session 中前后相连的一段话：相邻两段的说话时间相隔不超过交谈间隔。由平台按日志确定性地切分，是整理逐段处理、逐段交给业务线的单位；ID 由第一段的位置派生。
+_Avoid_: 对话（指 Session 时）、会话、片段（指单句时）
+
+**Commitment（承诺）**:
+旁听中一方答应另一方要做的事：佩戴者答应别人的（mine），或别人答应佩戴者的（theirs）。随交谈交给业务线，引用原话的片段，由平台给出被引用片段的说话人供业务线核对；业务线保存在承诺账本中，按 ID 增量更新，按期限提醒。
+_Avoid_: 待办（指它时）、todo、行动项
+
+**Awareness（觉察）**:
+每日整理从 EndUser 本人的话里得出的、对其沟通方式的观察与建议（如"答应别人时会给出明确期限"），随交谈与当天的整理结果交给业务线；每周回顾归纳至少两天出现过的习惯。它是推断，不是 EndUser 说过的话，所以不写入 Memory；情绪与身心状态不属于觉察，只以 health 类别写入 Memory。
+_Avoid_: 洞察、insights、画像
 
 **ContentBlock（内容块）**:
 Event 中承载一段多模态内容（文本、图片、音频、视频、文件引用）的单元。
@@ -187,7 +219,7 @@ _Avoid_: 确认框、授权（与 Grant 区分）
 _Avoid_: 会话（与 Session 区分）、票据、凭据（泛指时）
 
 **Retention（保留策略）**:
-BusinessLine 为其 Session 声明的保留期限：最后一次输入后多久自动关闭、关闭后多久自动删除。
+BusinessLine 为其 Session 声明的保留期限：最后一次输入后多久自动关闭、关闭后多久自动删除。可按 AgentDef 名称覆盖，使同一业务线中短期保留的 Session（如旁听 Session）与长期保留的 Session（如 Project）并存。
 _Avoid_: 过期策略、TTL（泛指时）
 
 **Usage（用量）**:
@@ -205,6 +237,10 @@ _Avoid_: 费率、定价策略
 **Moderation（内容安全）**:
 对 EndUser 输入与模型输出的合规检查，在写日志之前进行；违规输入被拒绝、违规输出被替换为拒答文本。由可替换的提供商完成。
 _Avoid_: 审核（泛指时）、过滤、风控
+
+**Provenance（来源）**（[设计](docs/design/m5-inputs-triggers-loops.md)、ADR-0039）:
+一段内容由谁产生、是否对 Agent 说：本人、他人、外部、平台或模型。由平台从 Event 推导，不由写入方填写；Memory 写入闸门与注入判断都依据它。
+_Avoid_: 出处、标签、说话人（那只是旁听中区分本人与他人的字段）
 
 **Policy（策略）**:
 约束 Run 能做什么的规则集合，涵盖 Capability 访问、Approval 要求、预算与内容安全。

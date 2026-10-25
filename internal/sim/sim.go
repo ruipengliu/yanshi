@@ -130,6 +130,13 @@ type Stats struct {
 	GracefulStops, Handoffs int
 	// 后台调用（ADR-0035）：转入后台、设备结果送达、到期、用户取消的次数，以及设备下线时唤醒等它的 Session 的次数。
 	Backgrounded, BackgroundResults, BackgroundTimeouts, BackgroundCancels, DisconnectWakes int
+	// 旁听转写（docs/design/captures.md）：写入的批次、重试被去重的、因内容安全不可用而拒绝的批次，拦截的段数，
+	// 以及写入时注入的存储故障。
+	CapturesAppended, CaptureDuplicates, CapturesRejected, CapturesRedacted, CaptureStoreFaults int
+	// CaptureReads 是 Run 中读取旁听转写（captures 工具）的次数。
+	CaptureReads int
+	// RetentionKeptMemories 是按保留期到期删除、写入过的 Memory 得以保留的 Session（ADR-0037）。
+	RetentionKeptMemories int
 }
 
 // storeFault 是注入的存储故障（数据库超时、连接中断）：written 表示追加其实已经生效，调用方却只看到错误。
@@ -240,8 +247,9 @@ func (q poolQueue) Claim(ctx context.Context, holder string, ttl time.Duration, 
 // interactiveWorker 是只认领交互工作的 Worker 的 ID 前缀：模拟中 0 号 Worker 是交互 Worker。
 const interactiveWorker = "wi"
 
-// simContext 是模拟 AgentDef 的上下文配置：窗口很小（工具声明约占 1150，其中 ask_user 约 450、缩短的 show_card 约 30），使压缩频繁发生；须容得下工具声明、摘要、KeepRecent 与一条最大的消息（含界面上下文）。
-var simContext = agentdef.Context{Window: 2800, CompactAt: 0.75, KeepRecent: 300, MaxToolResult: 250}
+// simContext 是模拟 AgentDef 的上下文配置：窗口很小（工具声明约占 1410，其中 ask_user 约 450、captures 约 260、缩短的 show_card 约 30），使压缩频繁发生；须容得下工具声明、摘要、KeepRecent 与一条最大的消息（含界面上下文）。
+// 窗口很小以频繁压缩，但须容得下工具定义（约 2.5k tokens）加上一步的调用与结果：调用与结果不能拆开压缩。
+var simContext = agentdef.Context{Window: 3200, CompactAt: 0.75, KeepRecent: 300, MaxToolResult: 250}
 
 const longRunTurns = 20
 
@@ -322,6 +330,8 @@ type World struct {
 	// calls 是各 Session 上中转进程以为进行中的 Call（可能已过时）；nextCall 生成 Call ID。
 	calls    map[string]string
 	nextCall int
+	// nextCapture 生成旁听转写的 capture_id。
+	nextCapture int
 	// effects 记录非幂等 Capability（进程内与设备上）每个调用 ID 的实际执行次数。
 	effects map[string]int
 	// withdrawn 是已撤回投递的后台调用（用户取消、Session 关闭）：设备之后不得再执行它们（ADR-0035）。
@@ -363,11 +373,19 @@ func New(opts Options) (*World, error) {
 	}
 	// 两个版本，配合随机的灰度与撤回（docs/design/m4-agent-rollout.md §7）。
 	var defs []*agentdef.Def
+	// 版本 2 只看本轮（context.scope: run，docs/design/m2-long-runs.md §2）：同一批 Session 在两个版本之间切换，
+	// 两种上下文都受调用配对、确定性回放与压缩的同一组不变量检查。
 	for _, v := range []string{"1", "2"} {
+		ctxCfg := simContext
+		if v == "2" {
+			ctxCfg.Scope = agentdef.ScopeRun
+		}
 		defs = append(defs, &agentdef.Def{
 			Name: "sim", Version: v, Model: "sim/m",
-			Capabilities: []string{"echo", "send", "ask_user", "show_card", "memory_save", "memory_forget", "memory_search", "device:*", "sandbox:*", "agent:sim"},
-			MaxTurns:     maxTurns, Context: simContext, Memory: agentdef.MemoryConfig{Recall: 3},
+			Capabilities: []string{"echo", "send", "ask_user", "show_card", "memory_save", "memory_forget", "memory_search", "captures", "device:*", "sandbox:*", "agent:sim"},
+			MaxTurns:     maxTurns, Context: ctxCfg, Memory: agentdef.MemoryConfig{Recall: 3},
+			// 旁听转写写进同一批 Session，与输入、Run、关闭和删除交错。
+			Streams: []agentdef.Stream{{Name: session.StreamTranscript}},
 		})
 	}
 	agents, err := agentdef.NewRegistry(defs...)
@@ -398,6 +416,7 @@ func New(opts Options) (*World, error) {
 	// 外部写入（输入、审批、回答、Node 结果）经 flakyWaking；Worker 的追加另经 flakyLog（newWorker）。
 	wrapped := stores
 	wrapped.Waking = flakyWaking{WakingLog: stores.Waking, w: w}
+	wrapped.Log = flakyCaptureLog{Log: stores.Log, w: w}
 	w.core = app.NewCore(wrapped, app.Options{
 		Clock: w.clock, IDs: ids.Sequential, Agents: agents, Model: gw, Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
 		Local:        []capability.Capability{w.echoCap(), w.sendCap(), simCardCap()},
@@ -728,6 +747,12 @@ func (w *World) act() error {
 		}
 		if w.chance(0.25) {
 			return w.cancelBackground()
+		}
+		if w.chance(0.2) {
+			return w.captureStep()
+		}
+		if w.chance(0.1) {
+			return w.redispatchDelegation()
 		}
 		return w.submit()
 	case x < 0.83:
@@ -1546,6 +1571,10 @@ func (m *simModel) Generate(ctx context.Context, req *model.Request, onDelta fun
 		}
 		for i := range 1 + w.rng.IntN(2) {
 			name := tools[w.rng.IntN(len(tools))].Name
+			// captures 只读不写，少选它：否则提问、委托等工具被摊薄，其中的罕见路径（提问超时、委托中途删除）覆盖不到。
+			if name == "captures" && !w.chance(0.1) {
+				name = tools[w.rng.IntN(len(tools))].Name
+			}
 			if len(devices) > 0 && w.chance(0.3) {
 				name = devices[w.rng.IntN(len(devices))]
 			}
@@ -1603,6 +1632,10 @@ func (w *World) toolArgs(name string) string {
 		return fmt.Sprintf(`{"category":"preference","content":"偏好 %d"}`, w.rng.IntN(50))
 	case "memory_search":
 		return `{"query":"偏好"}`
+	case "captures":
+		// 旁听转写进入上下文：他人的话使 Memory 写入闸门生效、交给注入判断；页很小，常被 max_tool_result 截断。
+		w.Stats.CaptureReads++
+		return fmt.Sprintf(`{"after":%d,"limit":%d}`, w.rng.IntN(20), 1+w.rng.IntN(5))
 	case askuser.Capability:
 		if w.chance(0.1) {
 			return `{"question":"只有一个选项？","options":[{"id":"a","label":"甲"}]}` // 不合法：交还模型改正

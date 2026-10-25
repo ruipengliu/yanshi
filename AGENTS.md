@@ -4,15 +4,19 @@
 
 ## 先读
 
+- 本机开发与 Mac mini 环境：开始开发、构建或测试前，若本工作树或主工作树存在 `.local/macmini/README.md`，必须先读并遵循。本机主要编码与 Git 操作，优先通过本地 `dev` 入口同步当前工作区并在 Mac mini 构建、测试或启动服务，中间件使用其 OrbStack；可用命令以文档中的当前实现状态为准，不得把历史源码快照当作当前代码。该文档及辅助配置不提交 Git；文档缺失时先检查本地配置，不假定远程环境已就绪。
 - 术语：`CONTEXT.md`。代码、注释、文档只用其中的名词；出现新概念时先在那里定义。
 - 目标与原则：`docs/charter.md`。
-- 改动执行语义（Session / Run / Event / Attempt / Worker）之前：`docs/design/m0-core-primitives.md`。
+- 改动执行语义（Session / Run / Event / Attempt / Worker）之前：`docs/design/m0-core-primitives.md`。改动上下文组装、压缩或 AgentDef 的 `context`（含 `scope: run`）之前：`docs/design/m2-long-runs.md`。
 - 改动 Node、能力路由、审批或挂起之前：`docs/design/m1-device-nodes.md`。
 - 改动云端沙箱之前：`docs/design/m2-sandbox.md`。沙箱内只运行不可信代码，受信逻辑一律放在控制器（ADR-0008）。
 - 改动 Connection 协议（`node.proto`）、会话客户端或事件流（`feed`）之前：`docs/design/m3-duplex-channel.md`。一条 Connection 兼任 Node 与会话客户端（ADR-0024）；会话客户端的请求必须经 `service`，与 HTTP API 走同一条路径。`ask_user` 是路由到用户本人的调用，不经 Inbox（ADR-0025）。
 - 改动端侧 SDK（`sdk/`）之前：`docs/design/m3-client-sdks.md`。三个 SDK 语义一致，消息类型一律从 `proto/` 生成（ADR-0026）；改动 `sdk/nodesdk`、`sdk/mobile` 或 `node.proto` 后运行 `make mobile`（需要 Xcode 与 JDK），在 macOS 与 iOS 模拟器上实测 gomobile 绑定。
 - 改动调试控制台（`internal/webui/static/console`）或脚本化模型（`internal/model/script`）之前：`docs/design/console.md`。新增多端语义时，在控制台的验证场景（`scenarios.js`）中增加覆盖，它们在 `make check` 中运行（`TestConsoleScenarios`）。
 - 改动卡片（`internal/card`、`show_card`、`Card` / `CardAction`）之前：`docs/design/cards.md`。卡片只由平台校验后写入 `show_card` 的结果，卡片动作是一条输入、按 `call_id` 与动作去重（ADR-0032）。
+- 改动旁听（`CaptureAppended`、`State.Captures`、`service.SubmitCaptures`、`captures` 工具、`ContentBlock.capture`）或按 AgentDef 覆盖的 Retention 之前：`docs/design/captures.md`。旁听只收文字，佩戴者的话算用户原话、他人的话算外部内容，判断依据是结构化的说话人字段（ADR-0036）；Capture 不开启 Run，摘要由 Project 经业务线的 MCP Server 拉取，按保留期删除时保留 Memory（ADR-0037）。它也是 `captures` 工具（按交谈分页、`after: "new"`、进行中的交谈）与 MCP 登记的 `cite_captures`（平台附上被引用原话的说话人）的依据。改动 `agents/xinli-*.yaml`、xinli 的工具（`internal/xinlimock`）、每日整理与每周回顾的流程、承诺账本或 `capture-*` 评测之前，另读 `docs/design/captures-xinli.md`。
+- 改动流（`CaptureAppended.stream`、AgentDef 的 `streams`、`session.KnownStream`）、读取位置（`ToolResult.capture_read`）、来源推导（`session.Provenance`：写入闸门与注入判断只看它）、统一检查点（`internal/service/checkpoint.go`）、触发或外部循环之前：`docs/design/m5-inputs-triggers-loops.md`。来源由平台从事件推导，不由写入方填写；只能由平台写入的内容块与字段，在 service 中拒绝、在 `Apply` 中再校验一次（ADR-0039）。
+- 改动按住说话的语音识别与播报（`internal/speech`、`/transcriptions`、`/speech`）之前：`docs/design/speech.md`。录音识别成文字后作为普通输入提交，音频不交给模型、不进日志或工件；播报只读 Run 已写入日志的回复。
 - 改动服务端故障注入（`internal/faults`、`/v1/debug/*`）之前：`docs/design/console.md` §7。只在 `serve -faults` 时装配，没有规则时不改变任何行为（ADR-0033）。
 - 改动 Call（`internal/call`、`internal/realtime`、控制台的通话 `internal/webui/static/console`）之前：`docs/design/m3-call.md`。音频经网关中转，语音模型只通过 `run_task` 派生 Run 做事（ADR-0027）；转写在写日志之前做内容安全检查。实测需要 `VOLC_SPEECH_API_KEY`（`YANSHI_TEST_VOLC=1 go test ./internal/realtime/volc`），`make eval` 的 `call-*` 用例同样需要它。
 - 改动模型提供商的接入、调用时限、重试或准入之前：`docs/design/model-calls.md`。已输出过增量的调用不在提供商层重试。
@@ -22,7 +26,7 @@
 - 改动 MCP 适配之前：`docs/design/m5-mcp.md`。云端不运行 stdio 型 MCP Server；未声明只读的工具默认需要审批（ADR-0017）。
 - 改动工件之前：`docs/design/m2-artifacts.md`。Event 中只放 `artifact://` 引用，不放文件内容；工件只对其所属 Session 可见。
 - 新增任何存放 Session 数据的地方之前：`docs/design/m2-session-lifecycle.md`。它必须能被 Janitor 按 Session 删除（在 `app.SessionData` 登记），写入入口要"先写、后查"删除记录（`lifecycle.Recheck`，ADR-0015），并在 `internal/sim` 的删除不变量中检查。
-- 改动 Memory 的写入、召回或授权之前：`docs/design/m4-memory-grant.md`。外部内容影响下的写入须经用户批准，写入闸门只收紧不放宽（ADR-0023）；健康类须业务线开启（ADR-0022）。
+- 改动 Memory 的写入、召回或授权之前：`docs/design/m4-memory-grant.md`。外部内容影响下的写入须经用户批准，写入闸门只收紧不放宽（ADR-0023）；健康类须业务线开启（ADR-0022）。被取代的 Memory 标记失效、保留历史，只有有效的参与召回、检索与 Grant（ADR-0038，§11）。
 - 改动 AgentDef 的版本选择或发布配置之前：`docs/design/m4-agent-rollout.md`。Session 当前使用的版本读 `State.Agent`（投影），不读 `Created.Agent`；新版本进入灰度或成为 stable 之前，须用 `make eval EVAL_FLAGS="-sandbox docker -agent-version <版本>"` 评测且与基线相比没有回归（ADR-0020）。
 - 改动内容安全的检查点或提供商之前：`docs/design/m4-moderation.md`。输入与输出都在写日志之前检查，失败即拒绝（ADR-0021）。上线前须完成 `docs/launch-checklist.md`。
 - 改动计量、配额或价格表之前：`docs/design/m4-quota-usage.md`。用量独立于 Event 日志保存，不含 Session 与内容；在模型调用返回后、写日志前计量（ADR-0019）。
