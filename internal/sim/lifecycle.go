@@ -214,6 +214,11 @@ func (w *World) checkDeleted(final bool) error {
 		}
 	}
 	if final {
+		if w.opts.Xinli {
+			if err := w.checkXinli(); err != nil {
+				return err
+			}
+		}
 		for _, sid := range w.closed {
 			if w.provider.Exists(sandbox.NodeID(sid)) {
 				return fmt.Errorf("invariant: closed session %s still has a sandbox workspace", sid)

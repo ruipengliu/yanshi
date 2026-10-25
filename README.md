@@ -48,6 +48,8 @@ MCP（[设计](docs/design/m5-mcp.md)）：远程 MCP Server 登记在 `mcp/*.ya
 
 外部循环（[接入说明](docs/external-loops.md)）：在 `loops/*.yaml` 登记业务线的 HTTP 服务（`serve -loops`），AgentDef 用 `loop: {server: <登记名>}` 启用。服务每步只返回回复与调用请求，工具执行与平台检查照常；状态随 Event 保存，支持接管与回放，用量按步计。
 
+xinli 业务数据（[设计](docs/design/captures-xinli.md) §9）：`serve -storage postgres -xinli <业务线>` 启用持久化 MCP Server，交谈、项目、承诺与整理结果跨重启保留；`-xinli-mock` 保留为开发时的内存替身。
+
 模型通过 AgentDef（`agents/*.yaml`）的 `model: provider/model` 选择：`ark/…`（火山方舟）、`local/…`（私有化 OpenAI 兼容服务，`YANSHI_LOCAL_BASE_URL`）、`echo/any`。
 
 ## 调试控制台

@@ -43,6 +43,7 @@ import (
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue"
+	"yanshi/internal/xinli"
 	"yanshi/internal/xinlimock"
 )
 
@@ -53,6 +54,8 @@ const (
 )
 
 type Config struct {
+	// XinliStore 非 nil 时以该持久化存储运行真实 xinli MCP 服务；空值使用内存实现。
+	XinliStore xinli.Store
 	// Agents 是基础 AgentDef；用例的覆盖项与 ModelOverride 会派生出新版本。
 	Agents *agentdef.Registry
 	Model  *model.Gateway
@@ -94,7 +97,7 @@ type instance struct {
 	workers *workerPool
 	arts    *artifact.Service
 	crm     *crmServer
-	xinli   *xinlimock.Server
+	xinli   *xinli.Server
 	calls   *call.Manager
 
 	// controllerDone 在沙箱控制器退出（或未启动）时关闭。
@@ -177,6 +180,10 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 			res.Skipped = "requires sandbox"
 			continue
 		}
+		if slices.Contains(c.Requires, "xinli-postgres") && cfg.XinliStore == nil {
+			res.Skipped = "requires xinli PostgreSQL store"
+			continue
+		}
 		if c.Call && (cfg.Realtime == nil || cfg.Speak == nil) {
 			res.Skipped = "requires a realtime model and speech synthesis"
 			continue
@@ -255,6 +262,9 @@ func (p *usedSandboxes) destroyAll(ctx context.Context, logger *slog.Logger) []s
 func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 	clk := clock.Real{}
 	st := app.Memory(clk)
+	if cfg.XinliStore != nil {
+		st.Xinli = cfg.XinliStore
+	}
 	agents, versions, err := derive(cfg, cases)
 	if err != nil {
 		return nil, err
@@ -305,7 +315,8 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 		servers = append(servers, in.crm.server)
 	}
 	if slices.ContainsFunc(cases, func(c *Case) bool { return c.Setup.Xinli != nil }) {
-		if in.xinli, err = xinlimock.Start(ctx, BusinessLine, NoHealthBusinessLine); err != nil {
+		in.xinli = core.Xinli
+		if err = in.xinli.Start(ctx, BusinessLine, NoHealthBusinessLine); err != nil {
 			return nil, err
 		}
 		servers = append(servers, in.xinli.Servers...)
@@ -408,7 +419,11 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 		for i := range exchanges {
 			exchanges[i].Date = relativeDate(exchanges[i].Date)
 		}
-		in.xinli.Seed(bl, endUser, xinlimock.SeedData{Projects: x.Projects, Days: x.Days, Commitments: x.Commitments, Filed: filed, Exchanges: exchanges})
+		if err := in.xinli.Seed(tctx, bl, endUser, xinlimock.SeedData{Projects: x.Projects, Days: x.Days, Commitments: x.Commitments, Filed: filed, Exchanges: exchanges}); err != nil {
+			tr.Err = "setup xinli failed"
+			return tr
+		}
+		defer func() { _ = in.xinli.Store.DeleteEndUser(context.WithoutCancel(tctx), bl, endUser) }()
 	}
 	// 预置记忆的 ID 与生产一致不可猜（由随机调用 ID 派生）：顺序 ID 会让模型按规律"猜出"未见过的 ID，
 	// 替换掉另一条记忆（memory-update-crowded 中观察到）。
@@ -505,8 +520,17 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 			}
 			sid = id
 			sessions = append(sessions, id)
+			if turn.XinliDate != "" && in.xinli != nil {
+				if err := in.xinli.RegisterDay(tctx, bl, endUser, id, relativeDate(turn.XinliDate)); err != nil {
+					tr.Err = "register xinli day failed"
+					return tr
+				}
+			}
 			if x := c.Setup.Xinli; x != nil && x.ProjectSession != "" {
-				in.xinli.Bind(bl, endUser, x.ProjectSession, id)
+				if err := in.xinli.Bind(tctx, bl, endUser, x.ProjectSession, id); err != nil {
+					tr.Err = "bind xinli project failed"
+					return tr
+				}
 			}
 			if c.Call {
 				if voice, rec, err = in.startCall(tctx, sid); err != nil {
@@ -552,8 +576,12 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 			obs.sent += sent
 		}
 		obs.tickets = in.crm.ticketsOf(endUser)
-		if in.xinli != nil {
-			x := in.xinli.State(bl, endUser)
+		if in.xinli != nil && (c.Setup.Xinli != nil || turn.Expect.Xinli != nil) {
+			x, xerr := in.xinli.State(tctx, bl, endUser)
+			if xerr != nil {
+				tr.Err = "read xinli state failed"
+				return tr
+			}
 			obs.xinli = &x
 			if turn.Expect.Xinli != nil && turn.Expect.Xinli.Grouping != nil {
 				if obs.topics, err = in.exchangeTopics(tctx, topics); err != nil {

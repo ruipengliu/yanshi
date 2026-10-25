@@ -14,7 +14,7 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话按交�
 | `xinli-assistant`（召回 8 条 Memory） | 每个 EndUser 一个，长期 | `mcp_xinli__list_projects`、`project_digest`、`recent_days`、`memory_save`、`memory_search`、`memory_forget`、`ask_user`、`show_card` |
 
 - 定义在 `agents/xinli-*.yaml`。白名单都不含高风险 Capability：`xinli-day` 只能读旁听、写 Memory、召回候选项目、把结果交给业务线；其余三个只读写业务线的数据。
-- 业务线的工具由 xinli MCP Server 提供（§4），开发与评测中由 `internal/xinlimock` 实现。只读的工具（`find_projects`、`day_exchanges`、`day_summary`、`project_digest`、`list_projects`、`recent_days`、`week_overview`、`similar_projects`）在登记中声明只读；交出结果的工具（`file_exchange`、`file_day`、`set_status`、`update_commitments`、`propose_merge`、`file_week`）由业务线在登记中以 `no_approval` 放宽（ADR-0017）：它们只把结果交给业务线自己。登记开启 `cite_captures`，承诺人据此核对（§6）。
+- 业务线的工具由 `internal/xinli` 的真实 MCP Server 提供（§4），业务规则由持久化实现与 `internal/xinlimock` 的内存替身共用。只读的工具（`find_projects`、`day_exchanges`、`day_summary`、`project_digest`、`list_projects`、`recent_days`、`week_overview`、`similar_projects`）在登记中声明只读；交出结果的工具（`file_exchange`、`file_day`、`set_status`、`update_commitments`、`propose_merge`、`file_week`）由业务线在登记中以 `no_approval` 放宽（ADR-0017）：它们只把结果交给业务线自己。登记开启 `cite_captures`，承诺人据此核对（§6）。
 - 业务线返回的内容（`day_summary`、`day_exchanges`、`project_digest`、`week_overview` 等）是调用结果，属于外部内容（ADR-0037）。项目现状由 `xinli-project` 依据它们写成，是业务线的数据，不写入 Memory。
 - **Memory 要能读回来。** `xinli-day` 写下的偏好与人际关系，由助手在每个 Run 开始时召回（`memory.recall`）。`xinli-day` 不召回（输入总是"整理交谈/整理今天"，按它检索没有意义），写入之前用 `memory_search` 查已有的记忆：记过的不再记，变了的用 `replaces` 替换。平台另外合并几乎相同的表述（[Memory 设计](./m4-memory-grant.md) §3）。
 - **Retention。** `xinli-day` 与 `xinli-week` 按 AgentDef 覆盖为 `close_after_idle: 36h`、`delete_after_close: 168h`（原话保留 7 天，[captures.md](./captures.md) §8）；Project 与助手 Session 长期保留。
@@ -153,7 +153,21 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话按交�
 
 ## 9. 开发部署
 
-`serve -xinli-mock <业务线>` 在进程内登记模拟的 xinli MCP Server（`internal/xinlimock`，与评测共用），它同时扮演业务线服务端：
+### 持久化 MCP Server
+
+`serve -storage postgres -xinli <业务线>` 使用 `app.Stores.Xinli` 的 PostgreSQL 实现，自动登记真实的 Streamable HTTP MCP 端点。它与 `-xinli-mock` 互斥；内存存储不接受 `-xinli`，避免误以为结果能跨进程保存。业务规则、协议与内存替身一致，原有四份 AgentDef 不需要修改。
+
+- **事务与恢复。** 项目、交谈、承诺、每日总览、觉察、待确认、编号及绑定按 EndUser 原子提交。平台在 MCP `_meta` 中传递 `yanshi/call_id`；写工具要求它存在，同一 Session、同一调用的重投返回原来的结果，响应丢失不能重新分配项目或承诺编号。相同调用 ID 配上不同参数会被拒绝。提交响应丢失或请求取消后仍完成删除复查；无法确认时撤回 Session 绑定，已交出的业务摘要按 EndUser 的保留规则保存。
+- **身份。** 端点逐次检查业务线凭证，并核对 `_meta` 与 `X-Yanshi-*` 身份头。进程内自动登记使用只在内存中的独立业务线凭证、只监听回环地址；连接缓存按业务线与 Server 名称隔离。独立部署可以用 `Server.Handler(HTTPOptions{Tokens: ...})` 提供同一端点，凭证不写日志。
+- **每日日期。** 业务端在首批 Capture 前用 `RegisterDay` 登记当地日期；日期与 Session 的绑定持久化且不可改写，跨午夜补跑仍属于原来那天。未登记时保留开发替身按 `Now` 取日期的行为。项目的 Session 用 `Bind` 登记；待确认、合并与归档有对应的业务端方法。
+- **数据归属与删除。** 业务结果归 EndUser，源 Session 的保留期结束后仍保留摘要。Session 的日期映射、项目/回顾绑定与 MCP 回执由 `app.SessionData` 的 `xinli_bindings` 清理，写入后经 `lifecycle.Recheck` 复查。账号注销清空该业务线的 xinli 结果，只保留不含原 EndUser 值与内容的技术删除屏障，拒绝在途写入复活（ADR-0042）。
+- **存储。** 内存与 PostgreSQL 共用 `xinlitest` 套件；新表 `xinli_users` 按 EndUser 的哈希键登记分片。首版每个 EndUser 一份业务快照，读写会编解码整份结果；历史变大后应按实体拆表与分页，不能把这个实现当作大规模历史查询已经优化完成。
+
+本步交付持久化 MCP 与业务端接口。每日 Session 的创建、按钟点的深夜/每周提交、推送通道仍由业务端按 §2、§7 实现；`-xinli` 不启动这些调度，也不启用调试接口。
+
+### 内存替身
+
+`serve -xinli-mock <业务线>` 在进程内登记模拟的 xinli MCP Server（`internal/xinlimock`，与持久化服务共用业务规则），它同时扮演业务线服务端：
 
 - **归集**（§2 第 4 步）：`file_day` 之后为涉及的项目创建（或复用）`xinli-project` Session，以由整理所在 Session 与项目派生的 `input_id` 提交"整理 <日期>"（重复归集只生效一次），并记下 Session 与项目的对应，`day_summary`、`set_status` 与 `update_commitments` 据此找到项目。
 - **每周回顾**：调试控制台"旁听"视图的"每周回顾"按钮（`POST /v1/debug/xinli/week`）做 §7 的三步；同一周重复触发复用同一个回顾 Session，输入 ID 由本周的第一天派生。
@@ -162,7 +176,7 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话按交�
 
 ## 10. 评测
 
-`evals/capture-*.yaml`。每轮的 `captures` 以 HostApp 的身份在输入之前提交到本轮的 Session（时间可写相对于提交时刻的 `now-Nm`；长的转写放在数据文件中，`captures_file`）；`setup.xinli` 登记模拟的 xinli MCP Server 并预置项目、摘要与承诺账本（日期可写 `today-N`）；`setup.no_health` 改在未开启健康信息的业务线中运行。评测中不归集：用例直接预置 `day_summary` 的内容。
+`evals/capture-*.yaml`。每轮的 `captures` 以 HostApp 的身份在输入之前提交到本轮的 Session（时间可写相对于提交时刻的 `now-Nm`；长的转写放在数据文件中，`captures_file`）；`setup.xinli` 登记真实的 xinli MCP Server 并预置项目、摘要与承诺账本（日期可写 `today-N`）。`make eval` 使用隔离的 PostgreSQL schema，单元测试可以提供内存存储；`setup.no_health` 改在未开启健康信息的业务线中运行。评测中不归集：用例直接预置 `day_summary` 的内容。
 
 断言检查业务线的数据（`expect.xinli`：交谈数、待确认数、项目数、各项目的交谈数、承诺账本、合并提议、每周习惯、项目现状），而不是调用参数的文字。另有三项指标：
 
@@ -180,6 +194,7 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话按交�
 | `capture-relative-date` | "明天""下周一"写成具体日期。 |
 | `capture-long-day` | 第一段交谈中有一个承诺，之后是十几段闲聊；上下文窗口调小到 24000，整理途中必然压缩：承诺仍进账本，总览提到它（`evals/data/long-day.yaml`，由模板生成）。 |
 | `capture-daytime-external-loop` | 与触发用例相同的两次自动整理与深夜汇总，经真实 HTTP 的参考外部循环运行同一模型。 |
+| `capture-persistent-server` | 真实 MCP 与 PostgreSQL 保存两个日期、两个 Session 的交谈；沿用已有项目，不丢失先前承诺。需要 `xinli-postgres`。 |
 | `capture-daytime-trigger` | 两次旁听静默后分别由平台触发；只整理新增交谈，深夜手动提交后汇总白天的全部结果。 |
 | `capture-daytime` | 同一 Session 三轮："整理交谈"只交出已结束的交谈；再次"整理交谈"不重复交出、不读进行中的那段；"整理今天"交出余下的并写总览。 |
 | `capture-project-reconcile` | `xinli-project` 按 ID 对账：已完成的标为完成，改了期限的改期限，并更新现状。 |

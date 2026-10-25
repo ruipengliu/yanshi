@@ -332,6 +332,19 @@
       "cache_hit": 0.6772874539157636
     },
     {
+      "name": "capture-persistent-server",
+      "trials": 3,
+      "passed": 3,
+      "pass_rate": 1,
+      "judge_avg": 0,
+      "avg_tokens": 42776,
+      "avg_seconds": 24.334065555666665,
+      "avg_calls": 8,
+      "avg_compactions": 0,
+      "avg_takeovers": 0,
+      "cache_hit": 0.5720424289204179
+    },
+    {
       "name": "capture-project-grouping",
       "trials": 3,
       "passed": 3,

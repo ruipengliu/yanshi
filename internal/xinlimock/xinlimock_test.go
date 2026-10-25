@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"yanshi/internal/mcpcap"
+	"yanshi/internal/xinli"
 )
 
 // fakeBusiness 记录归集时创建的 Session 与提交的输入。
@@ -47,18 +48,11 @@ func (f *fakeBusiness) Submit(_ context.Context, sid, inputID, text string) erro
 
 func invoke(x *Server, session, name string, args any, cites ...mcpcap.Citation) string {
 	raw, _ := json.Marshal(args)
-	m := map[string]mcpcap.Citation{}
-	for _, c := range cites {
-		m[c.Ref] = c
+	out, err := x.Server.Invoke(context.Background(), xinli.Request{Owner: xinli.Owner{BusinessLine: "bl", EndUser: "u"}, SessionID: session, Tool: name, Arguments: raw, Citations: cites})
+	if err != nil {
+		panic(err)
 	}
-	for _, t := range tools {
-		if t.tool.Name == name {
-			x.mu.Lock()
-			defer x.mu.Unlock()
-			return t.handler(&call{x: x, u: x.user("bl", "u"), businessLine: "bl", endUser: "u", session: session, args: raw, cites: m})
-		}
-	}
-	panic(name)
+	return out
 }
 
 func commitment(kind, content string, refs ...string) map[string]any {
@@ -69,8 +63,12 @@ func commitment(kind, content string, refs ...string) map[string]any {
 // 经 day_summary 取回本项目的交谈与未完成的承诺，set_status 更新现状，update_commitments 对账。
 func TestExchangesCommitmentsAndCollect(t *testing.T) {
 	biz := &fakeBusiness{inputs: map[string][]string{}, texts: map[string]string{}, done: make(chan struct{}, 8)}
-	x := &Server{ctx: context.Background(), users: map[string]*user{}, Business: biz,
-		Now: func() time.Time { return time.Date(2026, 10, 23, 22, 0, 0, 0, time.Local) }}
+	x, err := Start(t.Context(), "bl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.Business = biz
+	x.Now = func() time.Time { return time.Date(2026, 10, 23, 22, 0, 0, 0, time.Local) }
 	x.Seed("bl", "u", SeedData{Projects: []Project{{ID: "P-0001", Name: "年度预算", Status: "财务部在汇总各部门预算"}}})
 	wearer := mcpcap.Citation{Ref: "#2.1", Speaker: "wearer"}
 	other := mcpcap.Citation{Ref: "#2.0", Speaker: "other", SpeakerKey: "liu"}
@@ -165,7 +163,12 @@ func TestExchangesCommitmentsAndCollect(t *testing.T) {
 func TestWeeklyReview(t *testing.T) {
 	biz := &fakeBusiness{inputs: map[string][]string{}, texts: map[string]string{}, done: make(chan struct{}, 8)}
 	now := time.Date(2026, 10, 25, 22, 0, 0, 0, time.Local)
-	x := &Server{ctx: context.Background(), users: map[string]*user{}, Business: biz, Now: func() time.Time { return now }}
+	x, err := Start(t.Context(), "bl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.Business = biz
+	x.Now = func() time.Time { return now }
 	x.Seed("bl", "u", SeedData{
 		Projects: []Project{{ID: "P-0001", Name: "新办公室装修", Status: "地板定了"}, {ID: "P-0002", Name: "办公室搬迁", Status: "十二月搬"},
 			{ID: "P-0003", Name: "旧事", Status: "早就结束了"}, {ID: "P-0004", Name: "旧事但有承诺", Status: "还欠一件事"}},

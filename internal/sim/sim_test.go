@@ -191,7 +191,7 @@ func TestSimulationIsDeterministic(t *testing.T) {
 			for j := range prints[i] {
 				t.Run(fmt.Sprintf("seed%d-%d", s, j), func(t *testing.T) {
 					t.Parallel()
-					prints[i][j] = run(t, s, Options{Faults: true, LongRuns: s == 7, ExternalLoop: s == 42}).Fingerprint()
+					prints[i][j] = run(t, s, Options{Faults: true, LongRuns: s == 7, ExternalLoop: s == 42, Xinli: s == 42}).Fingerprint()
 				})
 			}
 		}

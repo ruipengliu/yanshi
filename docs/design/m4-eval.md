@@ -102,6 +102,8 @@ turns:
 
 `make eval` 读取环境中的 `ARK_API_KEY`（2026-10-11 起被评测模型为火山方舟 `doubao-seed-2-1-lite`；此前为 TokenHub `deepseek-v4.1-flash`），Memory 的嵌入模型默认 `ark/doubao-embedding-vision-251215`（与基线一致）。评测消耗真实 token，不放进 `make check`；但**改动模型、提示词、AgentDef，或召回、压缩、Memory、MCP 的给模型的文本时必须运行**，并与基线比较（写入 AGENTS.md）。
 
+xinli 用例通过真实 MCP HTTP 运行 `internal/xinli`；`-xinli-pg-dsn`（默认读取 `YANSHI_TEST_PG`，`make eval` 提供开发库地址）启用 PostgreSQL 存储。每轮评测创建隔离 schema，完成后删除；每次试验仍使用独立 EndUser。缺少数据库配置时跳过 `requires: [xinli-postgres]`。`xinli_date: today-N` 由评测的业务端为新 Session 登记当地日期，不向模型伪造日期。新增 `capture-persistent-server`，内存替身继续供开发与单元测试使用。
+
 ## 4. 报告与基线
 
 每次运行输出 `eval-results/<时间>/report.json` 与 `report.md`，内容包括：
@@ -357,3 +359,13 @@ turns:
 最后以最新代码与指令完整运行 `make eval EVAL_FLAGS="-sandbox docker -out /tmp/yanshi-stability-verified-eval -logs"`，报告 `20261025-155520`：75 个用例、`221/225`、**退出 0、回归 0、评测设施错误 0**，耗时 33 分 40 秒。外部循环、压缩回忆、证件号拒存、多轮偏好、澄清与委托均为 3/3；证件号拒存和多轮偏好均为 5.00 分。保留四次失败：每周觉察误纳入纪要习惯、长账本只发生一次压缩（断言要求至少两次，金额答对）、用户原话写入的一次超时，以及记忆历史查询的一次漏查。没有改动旧基线或门禁阈值，仅保留新增 Loop 用例的基线。
 
 同一版本 `make check` 退出 0；`make sim` 的 2000 个种子与 100 个 PostgreSQL 差分种子全部通过。完整报告、诊断日志、检查日志和前三轮失败报告归档在本地 `eval-results/20261025-external-loop-stability/`。最新完整运行的压缩回忆平均 489.6 秒、缓存命中 18%，仍有明确的耗时与成本代价。
+
+### 持久化 xinli MCP Server（2026-10-25）
+
+xinli 的真实 HTTP MCP 现在使用 PostgreSQL 保存业务结果，内存替身保留；原有旁听用例也经这个服务运行。新增 `capture-persistent-server` 验证两个日期、两个 Session 之间的项目归集与承诺保留，先定向运行 3/3，再在完整评测中运行 3/3。完整轮次平均 23.0 秒、44364 tokens、缓存命中 91%。既有 74 条基线与元数据逐项保持不变，只补充该新用例的基线；既有 `device-offline-background` 原本没有基线，本轮仍实际运行且为 3/3。
+
+最终命令为 `make eval EVAL_FLAGS="-sandbox docker -out /tmp/yanshi-xinli-persist-complete-eval -logs"`，报告 `20261025-193333`：76 个用例、`226/228`，**退出 0、回归 0、评测设施错误 0、跳过 0**，耗时 29 分 58 秒，沙箱全部清理。旁听的 24 个用例全部 `72/72`。保留两次失败：长账本金额与前三名正确，但只发生一次压缩，未达到至少两次的断言；记忆历史查询一次没有检索旧记录。没有修改这些旧用例、断言或门禁阈值。
+
+故障测试锁住了同一调用重投、跨 Session 的相同调用 ID、提交响应丢失、提交后请求取消与删除竞争。评测的 PostgreSQL 接入还暴露了用例间的一处依赖：无关用例也会读取 xinli 状态。现在只对使用 xinli 的用例收集该状态，回归测试令无关用户的业务数据库不可用，确认普通多轮用例仍完成；xinli 的断言全部保留。中途停止的旧二进制运行不作为完整门禁通过的证据。
+
+最新测试代码的 `make check` 退出 0；`make sim` 的 2000 个种子与 100 个 PostgreSQL 差分种子全部通过，包含每日日期登记、重投、重启与删除不变量。真实 HTTP e2e 覆盖 HostApp → yanshi → xinli、换连接池重启 MCP、引用核对与账号注销。报告、诊断日志和最终检查日志归档在本地 `eval-results/20261025-xinli-persistent/`。

@@ -147,6 +147,7 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 			Capabilities: []string{"ask_user", "device:*"}},
 		// capture 接收旁听转写（docs/design/captures.md）。
 		&agentdef.Def{Name: "capture", Version: "1", Model: "script/any", Capabilities: []string{"captures"}, Streams: []agentdef.Stream{{Name: session.StreamTranscript}}},
+		&agentdef.Def{Name: "xinli-test", Version: "1", Model: "script/any", Capabilities: []string{"captures", "mcp:xinli/*"}, Streams: []agentdef.Stream{{Name: session.StreamTranscript}}},
 		&agentdef.Def{Name: "trigger", Version: "1", Model: "script/any", Capabilities: []string{"captures"}, Streams: []agentdef.Stream{{Name: session.StreamTranscript,
 			ExchangeGap: 2 * time.Second, Trigger: &agentdef.Trigger{Quiet: 2 * time.Second, Input: `call captures {"after":"new"}`}}}},
 		&agentdef.Def{Name: "loop", Version: "1", Model: "script/any", Loop: &agentdef.Loop{Server: "test"}, Capabilities: []string{"clock_now"}})

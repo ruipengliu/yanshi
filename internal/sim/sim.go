@@ -64,6 +64,8 @@ type Options struct {
 	LongRuns bool
 	// ExternalLoop 以脚本化外部循环驱动 Run，压缩仍使用模型，二者共用同一组执行不变量。
 	ExternalLoop bool
+	// Xinli 在业务存储的接缝上模拟提交、响应丢失、重投与模块重启。
+	Xinli bool
 }
 
 // Stats 统计模拟中被覆盖到的路径，防止模拟"空转"。
@@ -144,7 +146,8 @@ type Stats struct {
 	LoopRequests, LoopStates, LoopTimeouts, LoopErrors, LoopDuplicates int
 	LoopStoreFaultsBefore, LoopStoreFaultsAfter                        int
 	// RetentionKeptMemories 是按保留期到期删除、写入过的 Memory 得以保留的 Session（ADR-0037）。
-	RetentionKeptMemories int
+	RetentionKeptMemories                                                        int
+	XinliCalls, XinliReplays, XinliRestarts, XinliFaultsBefore, XinliFaultsAfter int
 }
 
 // storeFault 是注入的存储故障（数据库超时、连接中断）：written 表示追加其实已经生效，调用方却只看到错误。
@@ -453,6 +456,9 @@ func New(opts Options) (*World, error) {
 	wrapped := stores
 	wrapped.Waking = flakyWaking{WakingLog: stores.Waking, w: w}
 	wrapped.Log = flakyCaptureLog{Log: stores.Log, w: w}
+	if opts.Xinli {
+		wrapped.Xinli = flakyXinli{Store: stores.Xinli, w: w}
+	}
 	w.core = app.NewCore(wrapped, app.Options{
 		Clock: w.clock, IDs: ids.Sequential, Agents: agents, Model: gw, Loops: simLoop{w}, Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
 		Local:        []capability.Capability{w.echoCap(), w.sendCap(), simCardCap()},
@@ -792,6 +798,9 @@ func (w *World) act() error {
 		}
 		return w.submit()
 	case x < 0.83:
+		if w.opts.Xinli {
+			return w.xinliStep()
+		}
 		return w.presenceStep()
 	case x < 0.84:
 		if w.opts.LongRuns && !w.chance(0.1) {
@@ -1437,6 +1446,9 @@ func (w *World) CollectStats() {
 // Fingerprint 是全部日志的摘要，用于验证同一种子可复现。
 func (w *World) Fingerprint() string {
 	h := sha256.New()
+	if w.opts.Xinli {
+		w.fingerprintXinli(h)
+	}
 	for _, sid := range append(slices.Clone(w.sessions), w.children...) {
 		events, _ := eventlog.ReadAll(context.Background(), w.log, sid, 0)
 		for _, e := range events {

@@ -59,7 +59,7 @@ cite_captures: false           # 可选：解析参数中的旁听引用，附�
 
 第三方 Server 的注解只当作提示：放宽审批必须经过业务线的明确登记。
 
-**身份传递**：每次调用都带上 `X-Yanshi-Business-Line`、`X-Yanshi-End-User`、`X-Yanshi-Session` 请求头，以及 MCP 请求的 `_meta`（`yanshi/end_user` 等）。业务线的 Server 依靠这些信息按用户处理数据。它可以信任这些值，因为调用来自持有业务线凭证的 yanshi。
+**身份传递**：每次调用都带上 `X-Yanshi-Business-Line`、`X-Yanshi-End-User`、`X-Yanshi-Session` 请求头，以及 MCP 请求的 `_meta`（`yanshi/end_user` 等）。`yanshi/call_id` 跨调用重试保持不变，可用于业务端将写入与回执一起去重。业务线的 Server 依靠这些信息按用户处理数据，先验证凭证、再核对身份；连接缓存按业务线与 Server 名称隔离。
 
 ## 4. 结果映射
 

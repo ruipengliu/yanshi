@@ -13,7 +13,7 @@ import (
 // 经 lifecycle.Recheck 复查删除记录，并在 internal/sim 的删除不变量中检查（docs/design/m2-session-lifecycle.md）。
 // 快照在日志删除前后由 Janitor 另行删除，这里同样登记，使第二遍清扫兜住删除期间写入的快照。
 func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Service) []lifecycle.Holder {
-	return []lifecycle.Holder{
+	holders := []lifecycle.Holder{
 		{Name: "inbox", DeleteSession: s.Inbox.RemoveSession},
 		{Name: "work_queue", DeleteSession: s.Queue.Remove},
 		{Name: "sandbox", DeleteSession: workspaces.DeleteSession},
@@ -24,4 +24,8 @@ func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Se
 		{Name: "presence", DeleteSession: s.Presence.DeleteSession},
 		{Name: "artifacts", DeleteSession: artifacts.DeleteSession},
 	}
+	if s.Xinli != nil {
+		holders = append(holders, lifecycle.Holder{Name: "xinli_bindings", DeleteSession: s.Xinli.DeleteSession})
+	}
+	return holders
 }

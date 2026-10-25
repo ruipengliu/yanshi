@@ -31,6 +31,8 @@ import (
 	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
 	"yanshi/internal/workqueue/pgqueue"
+	"yanshi/internal/xinli"
+	"yanshi/internal/xinli/pgxinli"
 	"yanshi/sdk/nodesdk"
 )
 
@@ -58,6 +60,7 @@ type Stores struct {
 	Usage     usage.Store
 	Presence  presence.Store
 	Push      notify.Registry
+	Xinli     xinli.Store
 }
 
 // Memory 返回进程内存储：单进程开发、模拟测试与评测。
@@ -69,6 +72,7 @@ func Memory(clk clock.Clock) Stores {
 		ArtifactMeta: artifact.NewMemMeta(), Index: lifecycle.NewMemIndex(), Deletions: lifecycle.NewMemDeletions(),
 		JanitorQueue: memqueue.New(clk), Memories: memory.NewMemStore(), Grants: memory.NewMemGrants(),
 		Snapshots: session.NewMemSnapshots(), Usage: usage.NewMem(), Presence: presence.NewMem(), Push: notify.NewMemRegistry(),
+		Xinli: xinli.NewMemStore(),
 	}
 }
 
@@ -82,6 +86,7 @@ func Postgres(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock) Stores {
 		Index: pglifecycle.Index{Pool: pool}, Deletions: pglifecycle.Deletions{Pool: pool, Notifier: n},
 		JanitorQueue: pgqueue.New(pool, clk, pgqueue.Janitor), Memories: pgmemory.Store{Pool: pool}, Grants: pgmemory.Grants{Pool: pool},
 		Snapshots: pgsnapshot.Store{Pool: pool}, Usage: pgusage.Store{Pool: pool}, Presence: pgpresence.Store{Pool: pool, Notifier: n},
-		Push: pgnotify.Registry{Pool: pool},
+		Push:  pgnotify.Registry{Pool: pool},
+		Xinli: pgxinli.Store{Pool: pool},
 	}
 }

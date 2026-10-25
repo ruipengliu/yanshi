@@ -77,6 +77,8 @@ var Tables = map[string]TableKey{
 		Offline: []string{"Prune：按时间清理",
 			"end_user = '' 的业务线合计行由每个分片各自累计；业务线配额检查（Spent）汇总各分片，在线路径上须缓存"}},
 	"push_devices": {Class: ByEndUser, Column: "end_user"},
+	"xinli_users": {Class: ByEndUser, Column: "end_user_hash", Derived: "SHA-256(EndUser)，不含业务线",
+		Offline: []string{"DeleteSession：Janitor 遍历 EndUser 清理 Session 绑定"}},
 
 	// 删除请求不含 EndUser（ADR-0015）；进度由 session_tombstones 汇总。
 	"deletion_requests": {Class: Global},

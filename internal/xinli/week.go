@@ -1,7 +1,6 @@
-package xinlimock
+package xinli
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -66,7 +65,7 @@ var weekTools = []struct {
 			var b strings.Builder
 			for _, d := range c.u.weekDays(c.x.now()) {
 				fmt.Fprintf(&b, "%s：%s\n", d.Date, d.Headline)
-				for _, e := range c.u.exchanges {
+				for _, e := range c.u.Exchanges {
 					if e.Date == d.Date {
 						fmt.Fprintf(&b, "  [%s] %s\n", c.u.where(&e), e.Title)
 					}
@@ -87,9 +86,9 @@ var weekTools = []struct {
 				score float64
 			}
 			var active []*Project
-			for i := range c.u.projects {
-				if c.u.projects[i].Active() {
-					active = append(active, &c.u.projects[i])
+			for i := range c.u.Projects {
+				if c.u.Projects[i].Active() {
+					active = append(active, &c.u.Projects[i])
 				}
 			}
 			var pairs []pair
@@ -117,7 +116,7 @@ var weekTools = []struct {
 				for _, x := range []*Project{p.a, p.b} {
 					b.WriteString("  " + c.u.projectLine(x))
 					var titles []string
-					for _, e := range c.u.exchanges {
+					for _, e := range c.u.Exchanges {
 						if e.Project == x.ID {
 							titles = append(titles, e.Date+" "+e.Title)
 						}
@@ -146,13 +145,13 @@ var weekTools = []struct {
 				return "项目已归档或已合并"
 			}
 			// 同一会话中对同一对项目的提议只保留一条（重试、接管）。
-			for _, m := range c.u.merges {
+			for _, m := range c.u.Merges {
 				if m.Session == c.session && m.Status == "pending" && ((m.Into == a.ID && m.From == b.ID) || (m.Into == b.ID && m.From == a.ID)) {
 					return "已经提议过合并 " + m.From + " 与 " + m.Into
 				}
 			}
-			m := Merge{ID: fmt.Sprintf("M-%04d", len(c.u.merges)+1), Session: c.session, Into: a.ID, From: b.ID, Reason: in.Reason, Status: "pending"}
-			c.u.merges = append(c.u.merges, m)
+			m := Merge{ID: fmt.Sprintf("M-%04d", len(c.u.Merges)+1), Session: c.session, Into: a.ID, From: b.ID, Reason: in.Reason, Status: "pending"}
+			c.u.Merges = append(c.u.Merges, m)
 			return fmt.Sprintf("已提议把 %s %s 并入 %s %s，等用户确认（%s）", b.ID, b.Name, a.ID, a.Name, m.ID)
 		}},
 	{&mcp.Tool{Name: "file_week", Description: "交出本周的觉察，每次回顾调用一次：habits 是本周至少在两天出现过的沟通习惯（days 写出现的日期，example 附一个例子），" +
@@ -176,8 +175,8 @@ var weekTools = []struct {
 					single = append(single, h.Habit)
 				}
 			}
-			c.u.weeks = slices.DeleteFunc(c.u.weeks, func(w Week) bool { return w.Session == c.session })
-			c.u.weeks = append(c.u.weeks, Week{Session: c.session, FiledAt: c.x.now(), Habits: kept, Suggestions: in.Suggestions})
+			c.u.Weeks = slices.DeleteFunc(c.u.Weeks, func(w Week) bool { return w.Session == c.session })
+			c.u.Weeks = append(c.u.Weeks, Week{Session: c.session, FiledAt: c.x.now(), Habits: kept, Suggestions: in.Suggestions})
 			out := fmt.Sprintf("已收到本周的觉察（%d 个习惯）", len(kept))
 			if len(single) > 0 {
 				out += "；只出现一天的不算习惯，没有收录：" + strings.Join(single, "、")
@@ -201,107 +200,10 @@ func (u *user) weekDays(now time.Time) []Day {
 // lastActive 返回项目最近一段交谈的日期，没有交谈时为空。
 func (u *user) lastActive(id string) string {
 	last := ""
-	for _, e := range u.exchanges {
+	for _, e := range u.Exchanges {
 		if e.Project == id && e.Date > last {
 			last = e.Date
 		}
 	}
 	return last
-}
-
-// Archive 按规则归档（captures-xinli.md §7）：30 天没有新交谈、也没有未完成承诺的项目。没有交谈的项目
-// （刚建立或预置的）不归档。返回归档的项目 ID。
-func (x *Server) Archive(businessLine, endUser string) []string {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	u := x.user(businessLine, endUser)
-	cutoff := x.now().Add(-ArchiveAfter).Format(time.DateOnly)
-	var out []string
-	for i := range u.projects {
-		p := &u.projects[i]
-		last := u.lastActive(p.ID)
-		if !p.Active() || last == "" || last >= cutoff {
-			continue
-		}
-		if slices.ContainsFunc(u.commitments, func(m Commitment) bool { return m.Project == p.ID && m.Status == "open" }) {
-			continue
-		}
-		p.Archived = true
-		out = append(out, p.ID)
-	}
-	return out
-}
-
-// ResolveMerge 是用户对合并提议的选择：接受时把 from 的交谈与承诺移到 into，from 标为已并入，以后的归集都交给 into。
-// 业务线还应关闭 from 的 xinli-project Session；模拟服务不关闭，调试控制台还要查看它。
-func (x *Server) ResolveMerge(businessLine, endUser, id string, accept bool) error {
-	x.mu.Lock()
-	defer x.mu.Unlock()
-	u := x.user(businessLine, endUser)
-	i := slices.IndexFunc(u.merges, func(m Merge) bool { return m.ID == id })
-	if i < 0 || u.merges[i].Status != "pending" {
-		return fmt.Errorf("merge %s is not pending", id)
-	}
-	m := &u.merges[i]
-	if !accept {
-		m.Status = "rejected"
-		return nil
-	}
-	into, from := u.project(m.Into), u.project(m.From)
-	if into == nil || from == nil || !into.Active() || !from.Active() {
-		return fmt.Errorf("merge %s: a project is gone", id)
-	}
-	for j := range u.exchanges {
-		if u.exchanges[j].Project == from.ID {
-			u.exchanges[j].Project = into.ID
-		}
-	}
-	for j := range u.commitments {
-		if u.commitments[j].Project == from.ID {
-			u.commitments[j].Project = into.ID
-		}
-	}
-	from.MergedInto, m.Status = into.ID, "accepted"
-	return nil
-}
-
-// Week 扮演业务线服务端做每周回顾（captures-xinli.md §7）：归档，为本周创建 xinli-week Session 并提交"回顾本周"，
-// 再向本周有新交谈的项目提交"重写现状"。输入 ID 由本周的第一天派生：同一周重复触发只生效一次。返回回顾的 Session。
-func (x *Server) Week(ctx context.Context, businessLine, endUser string) (string, error) {
-	if x.Business == nil {
-		return "", fmt.Errorf("xinli mock: no business line service to submit to")
-	}
-	x.Archive(businessLine, endUser)
-	now := x.now()
-	week := now.AddDate(0, 0, -weekDays+1).Format(time.DateOnly)
-	x.mu.Lock()
-	sid := x.user(businessLine, endUser).weekSessions[week]
-	x.mu.Unlock()
-	if sid == "" {
-		var err error
-		if sid, err = x.Business.CreateSession(ctx, businessLine, endUser, WeekAgent); err != nil {
-			return "", err
-		}
-		x.mu.Lock()
-		x.user(businessLine, endUser).weekSessions[week] = sid
-		x.mu.Unlock()
-	}
-	if err := x.Business.Submit(ctx, sid, "xinli_week_"+week, "回顾本周"); err != nil {
-		return "", err
-	}
-	x.mu.Lock()
-	u := x.user(businessLine, endUser)
-	var rewrite []Project
-	for _, p := range u.projects {
-		if p.Active() && p.Session != "" && u.lastActive(p.ID) >= week {
-			rewrite = append(rewrite, p)
-		}
-	}
-	x.mu.Unlock()
-	for _, p := range rewrite {
-		if err := x.Business.Submit(ctx, p.Session, "xinli_rewrite_"+week+"_"+p.ID, "重写现状"); err != nil {
-			x.logger().Warn("xinli mock: submit rewrite", "project", p.ID, "session_id", p.Session, "err", err)
-		}
-	}
-	return sid, nil
 }

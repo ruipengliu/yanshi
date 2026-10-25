@@ -190,6 +190,8 @@ type DeviceSetup struct {
 
 type Turn struct {
 	Input string `yaml:"input"`
+	// XinliDate 由业务端登记该旁听 Session 的当地日期，可写 today-N；只用于 xinli 持久化流程评测。
+	XinliDate string `yaml:"xinli_date"`
 	// FromDevice 是用户发这条输入时所在的设备标签，与网关为经 Connection 的输入注明的一致。
 	FromDevice string `yaml:"from_device"`
 	// UIContext 随输入一并提交的界面上下文（docs/design/m3-duplex-channel.md §8）。

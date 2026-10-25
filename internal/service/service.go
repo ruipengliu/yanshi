@@ -60,6 +60,8 @@ type Service struct {
 	Moderator moderation.Moderator
 	// Artifacts 非空时，输入中的 Media 须引用本 Session 的工件，其类型、大小与名称取自工件的元数据。
 	Artifacts ArtifactStat
+	// UserData 由 app 登记其余 EndUser 数据，注销时与调用方传入的资源一并删除。
+	UserData []UserDataRemover
 }
 
 // ArtifactStat 查询工件元数据（artifact.Service）。
@@ -661,7 +663,7 @@ func (s *Service) DeleteEndUser(ctx context.Context, businessLine, endUser strin
 			return "", err
 		}
 	}
-	for _, r := range removers {
+	for _, r := range slices.Concat(s.UserData, removers) {
 		if err := r.DeleteEndUser(ctx, businessLine, endUser); err != nil {
 			return "", err
 		}

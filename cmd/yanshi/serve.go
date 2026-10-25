@@ -255,6 +255,7 @@ func serve(args []string) error {
 	loopDir := fs.String("loops", "loops", "外部循环登记目录（docs/design/m5-inputs-triggers-loops.md）；不存在时不启用")
 	xinliMock := fs.String("xinli-mock", "", "开发部署：为这些业务线（逗号分隔）登记进程内模拟的 xinli MCP Server（docs/design/captures-xinli.md §9），"+
 		"供调试控制台试用旁听的每日整理；数据只在内存中。不得用于生产")
+	xinliLines := fs.String("xinli", "", "为这些业务线登记持久化 xinli MCP Server（逗号分隔，需要 -storage postgres）；与 -xinli-mock 互斥")
 	embedModel := fs.String("embedding-model", os.Getenv("YANSHI_EMBEDDING_MODEL"), "Memory 检索用的嵌入模型（provider/model，如 ark/doubao-embedding-vision-251215）；为空时按文本相似度检索")
 	controllers := fs.Int("sandbox-controllers", 2, "沙箱控制器数量")
 	blobKind := fs.String("blob", "fs", "工件内容存储：fs | s3")
@@ -287,6 +288,9 @@ func serve(args []string) error {
 	fs.IntVar(&modelLimits.MaxConcurrency, "model-concurrency", 0, "本进程对每个模型提供商的并发调用上限，0 表示不限；排队时交互调用优先（ADR-0029）")
 	fs.Float64Var(&modelLimits.RPS, "model-rps", 0, "本进程对每个模型提供商每秒发起调用的上限，0 表示不限")
 	_ = fs.Parse(args)
+	if *xinliLines != "" && (*xinliMock != "" || *storageKind != "postgres") {
+		return fmt.Errorf("-xinli requires -storage postgres and cannot be combined with -xinli-mock")
+	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	roles, err := parseRoles(*rolesFlag)
@@ -419,6 +423,26 @@ func serve(args []string) error {
 	}
 	core := app.NewCore(b.Stores, opts)
 	svc, hub, arts, mems, dir := core.Service, core.Hub, core.Artifacts, core.Memory, b.Dir
+	if *xinliLines != "" {
+		for _, server := range mcpServers {
+			if server.Name == "xinli" {
+				for _, bl := range strings.Split(*xinliLines, ",") {
+					if server.BusinessLine == bl {
+						return fmt.Errorf("xinli MCP server is already registered for this business line")
+					}
+				}
+			}
+		}
+		if err := core.Xinli.Start(ctx, strings.Split(*xinliLines, ",")...); err != nil {
+			return fmt.Errorf("start xinli: %w", err)
+		}
+		if mcpConn == nil {
+			mcpConn = &mcpcap.Connector{Logger: logger}
+			defer mcpConn.Close()
+		}
+		mcpConn.Servers = append(mcpConn.Servers, core.Xinli.Servers...)
+		core.Catalog.MCP = mcpConn
+	}
 	if mcpConn != nil {
 		mcpConn.Artifacts, mcpConn.Log = arts, b.Stores.Log
 	}

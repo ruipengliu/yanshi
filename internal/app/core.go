@@ -29,6 +29,7 @@ import (
 	"yanshi/internal/session"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
+	"yanshi/internal/xinli"
 )
 
 // Options 是装配核心对象图所需的、存储之外的全部输入：时钟与 ID、模型与各项策略。serve 从命令行参数解析出它们，
@@ -101,6 +102,7 @@ type Core struct {
 	// Dispatch 是 Worker 的派发链：委托 → 沙箱 → 设备（node.Hub）。
 	Dispatch *delegation.Router
 	Service  *service.Service
+	Xinli    *xinli.Server
 	// Notifier 为 nil 表示没有配置推送通道。
 	Notifier *notify.Notifier
 
@@ -157,6 +159,11 @@ func NewCore(stores Stores, opts Options) *Core {
 	}
 	c.Service = &service.Service{Store: c.Store, Agents: opts.Agents, Nodes: c.Dispatch, Index: stores.Index,
 		Deletions: stores.Deletions, Janitor: stores.JanitorQueue, Quotas: opts.Quotas, Moderator: moderator, Artifacts: c.Artifacts}
+	if stores.Xinli != nil {
+		c.Service.UserData = append(c.Service.UserData, stores.Xinli)
+		c.Xinli = xinli.New(stores.Xinli)
+		c.Xinli.Deletions, c.Xinli.Now, c.Xinli.Logger = stores.Deletions, opts.Clock.Now, opts.Logger
+	}
 	c.Delegator.Service = c.Service
 	// 设备结果经 Service 写入：调用已转入后台时，结果是一条输入（ADR-0035）。
 	c.Hub.Results = c.Service

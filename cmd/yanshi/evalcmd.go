@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,9 +23,13 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
+	"yanshi/internal/app"
+	"yanshi/internal/clock"
 	"yanshi/internal/eval"
+	"yanshi/internal/ids"
 	"yanshi/internal/model"
 	"yanshi/internal/model/codex"
+	"yanshi/internal/pg"
 	"yanshi/internal/realtime/volc"
 	sandboxdocker "yanshi/internal/sandbox/docker"
 )
@@ -47,6 +52,7 @@ func evalCmd(args []string) error {
 	update := fs.Bool("update-baseline", false, "用本次结果更新基线（有意的效果变化，随代码提交）")
 	outDir := fs.String("out", "eval-results", "报告输出目录")
 	keepLogs := fs.Bool("logs", false, "同时保存每次运行的 Session 日志（<out>/<时间>/logs/），查看压缩摘要与调用过程")
+	xinliDSN := fs.String("xinli-pg-dsn", os.Getenv("YANSHI_TEST_PG"), "xinli 评测使用的 PostgreSQL 地址；创建隔离 schema，结束后删除")
 	_ = fs.Parse(args)
 
 	agents, err := agentdef.LoadDir(*agentsDir)
@@ -94,6 +100,28 @@ func evalCmd(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	needsXinli := slices.ContainsFunc(cases, func(c *eval.Case) bool { return c.Setup.Xinli != nil })
+	if *xinliDSN != "" && needsXinli {
+		pool, err := pg.Open(ctx, *xinliDSN, "")
+		if err != nil {
+			return fmt.Errorf("open xinli eval database: %w", err)
+		}
+		defer pool.Close()
+		schema := "eval_xinli_" + ids.Random()()
+		if _, err := pool.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+			return err
+		}
+		defer func() { _, _ = pool.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE") }()
+		businessPool, err := pg.Open(ctx, *xinliDSN, schema)
+		if err != nil {
+			return err
+		}
+		defer businessPool.Close()
+		if err := pg.Migrate(ctx, businessPool); err != nil {
+			return err
+		}
+		cfg.XinliStore = app.Postgres(businessPool, nil, clock.Real{}).Xinli
+	}
 	start := time.Now()
 	dir := filepath.Join(*outDir, start.Format("20060102-150405"))
 	if *keepLogs {

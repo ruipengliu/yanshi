@@ -207,7 +207,8 @@ func (c *Connector) state(ctx context.Context, s Server, refresh bool) (*conn, e
 	if c.conns == nil {
 		c.conns = map[string]*conn{}
 	}
-	cur := c.conns[s.Name]
+	key := s.BusinessLine + "\x00" + s.Name
+	cur := c.conns[key]
 	c.mu.Unlock()
 	if cur != nil && !refresh && time.Since(cur.listed) < ttl {
 		return cur, nil
@@ -245,7 +246,7 @@ func (c *Connector) state(ctx context.Context, s Server, refresh bool) (*conn, e
 	}
 	next := &conn{session: session, tools: tools, listed: time.Now()}
 	c.mu.Lock()
-	c.conns[s.Name] = next
+	c.conns[key] = next
 	c.mu.Unlock()
 	return next, nil
 }
@@ -315,7 +316,7 @@ func (c *Connector) call(ctx context.Context, s Server, tool string, inv capabil
 	if len(bytes.TrimSpace(args)) == 0 {
 		args = json.RawMessage(`{}`)
 	}
-	meta := mcp.Meta{"yanshi/business_line": inv.BusinessLine, "yanshi/end_user": inv.EndUser, "yanshi/session": inv.SessionID}
+	meta := mcp.Meta{"yanshi/business_line": inv.BusinessLine, "yanshi/end_user": inv.EndUser, "yanshi/session": inv.SessionID, "yanshi/call_id": inv.CallID}
 	if s.CiteCaptures && c.Log != nil {
 		cites, err := Citations(ctx, c.Log, inv.SessionID, args)
 		if err != nil {
@@ -330,7 +331,7 @@ func (c *Connector) call(ctx context.Context, s Server, tool string, inv capabil
 		if ctx.Err() == nil && cctx.Err() == nil {
 			// 连接或协议错误：下次调用前重新连接并刷新工具列表。
 			c.mu.Lock()
-			delete(c.conns, s.Name)
+			delete(c.conns, s.BusinessLine+"\x00"+s.Name)
 			c.mu.Unlock()
 		}
 		return nil, fmt.Errorf("MCP %s/%s: %w", s.Name, tool, err)
