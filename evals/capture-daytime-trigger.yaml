@@ -1,0 +1,42 @@
+name: capture-daytime-trigger
+description: >-
+  白天由平台在旁听静默后自动整理，不提交“整理交谈”。同一 Session 两次旁听分别触发，第二次只交出新交谈；
+  深夜仍由业务线提交“整理今天”，取回白天交出的全部交谈并汇总。
+agent: xinli-day
+streams:
+  - name: transcript
+    exchange_gap: 2s
+    trigger: {quiet: 2s, input: 整理交谈}
+setup:
+  xinli: {}
+turns:
+  - await_trigger: true
+    captures:
+      - {speaker: other, key: wang, text: 新一季的采购，我们先小批量试单吧。, at: now-60m}
+      - {speaker: wearer, text: 可以，试单的报价单我明天上午发您。, at: now-60m}
+      - {speaker: other, key: wang, text: 好，收到报价我们就下单。, at: now-60m}
+    expect:
+      calls: [captures, mcp_xinli__file_exchange]
+      no_calls: [mcp_xinli__file_day]
+      xinli:
+        exchanges: {min: 1, max: 1}
+        commitments: [{kind: mine, contains: 报价, verified: true}]
+  - await_trigger: true
+    captures:
+      - {speaker: other, key: li, text: 下周五部门团建，你来定地方吧？, at: now-1m}
+      - {speaker: wearer, text: 行，周三前我把两三个候选地点发群里。, at: now-1m}
+    expect:
+      calls: [captures, mcp_xinli__file_exchange]
+      no_calls: [mcp_xinli__file_day]
+      xinli:
+        exchanges: {min: 2, max: 2}
+        commitments:
+          - {kind: mine, contains: 报价, verified: true}
+          - {kind: mine, contains: 地点, verified: true}
+  - input: 整理今天
+    expect:
+      calls: [captures, mcp_xinli__day_exchanges, mcp_xinli__file_day]
+      no_calls: [mcp_xinli__file_exchange]
+      xinli:
+        exchanges: {min: 2, max: 2}
+      call_args: {mcp_xinli__file_day: 报价}

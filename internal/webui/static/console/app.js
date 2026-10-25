@@ -28,6 +28,7 @@ const AGENTS = [
   ["xinli-assistant", "旁听业务线的助手：查项目与最近几天（真实模型，需 serve -xinli-mock）"],
   ["console", "脚本化模型：call / ask / stream 命令，无需密钥"],
   ["console-capture", "脚本化模型，开启旁听：🎧 提交转写后 call captures {}"],
+  ["console-trigger", "脚本化模型，旁听静默 2 秒后自动读取新交谈"],
   ["echo", "复述"],
 ];
 

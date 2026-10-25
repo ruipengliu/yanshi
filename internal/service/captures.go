@@ -22,7 +22,7 @@ type CaptureResult struct {
 	Redacted int
 }
 
-// SubmitCaptures 写入一批旁听转写（docs/design/captures.md §3，ADR-0036）。它不开启 Run、不唤醒 Session，因此不做准入与
+// SubmitCaptures 写入一批旁听转写（docs/design/captures.md §3，ADR-0036）。它不开启 Run，因此不做准入与
 // 配额检查。captureID 由 HostApp 生成：结果未知时以同一 ID 重新提交是安全的，去重窗口是最近 session.MaxRecentCaptures 批。
 // stream 是流名（ADR-0039），只有 AgentDef 声明了这个流（agentdef.Def.Streams）的 Session 接收。
 func (s *Service) SubmitCaptures(ctx context.Context, sessionID, stream, captureID string, segments []*v1.CaptureSegment) (*CaptureResult, error) {
@@ -80,8 +80,18 @@ func (s *Service) SubmitCaptures(ctx context.Context, sessionID, stream, capture
 		if st.Captures.LastAt.After(prev) {
 			prev = st.Captures.LastAt
 		}
-		// 不唤醒：旁听不开启 Run，没有需要推进的工作。
-		return session.Decision{Events: []*v1.Event{{Payload: &v1.Event_CaptureAppended{CaptureAppended: m}}}}, nil
+		// 触发只在流从无未消费位置变为有时入队；后续批次只推迟截止时间，不反复叫醒 Worker（ADR-0040）。
+		current, err := s.Agents.Get(st.Agent)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		streamDef, ok := current.Stream(stream)
+		if !ok {
+			return session.Decision{}, fmt.Errorf("%w: agent does not accept stream %s", ErrInvalid, stream)
+		}
+		pos := st.Captures.Streams[stream]
+		wake := streamDef.Trigger != nil && pos.LastSeq <= pos.TriggeredSeq
+		return session.Decision{Events: []*v1.Event{{Payload: &v1.Event_CaptureAppended{CaptureAppended: m}}}, Wake: wake}, nil
 	})
 	if err != nil {
 		return nil, gone(sessionID, err)

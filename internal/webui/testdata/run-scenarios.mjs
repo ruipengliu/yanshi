@@ -14,6 +14,7 @@ const env = {
   agent: process.env.YANSHI_AGENT ?? "console",
   helper: process.env.YANSHI_HELPER ?? "console-helper",
   capture: process.env.YANSHI_CAPTURE ?? "console-capture",
+  trigger: process.env.YANSHI_TRIGGER ?? "console-trigger",
   users: [
     { endUser: process.env.YANSHI_USER_A, token: process.env.YANSHI_TOKEN_A ?? "" },
     { endUser: process.env.YANSHI_USER_B, token: process.env.YANSHI_TOKEN_B ?? "" },

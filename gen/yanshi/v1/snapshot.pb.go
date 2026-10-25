@@ -217,7 +217,9 @@ type CaptureSnapshot struct {
 	LastSeq uint64                 `protobuf:"varint,3,opt,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty"`
 	LastAt  *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=last_at,json=lastAt,proto3" json:"last_at,omitempty"`
 	// 每个流已读到的位置（已完成的 Run 提交，session.CaptureLog），按流名排序。
-	Read          []*CaptureRead `protobuf:"bytes,5,rep,name=read,proto3" json:"read,omitempty"`
+	Read []*CaptureRead `protobuf:"bytes,5,rep,name=read,proto3" json:"read,omitempty"`
+	// 每个流最后一次写入与上次触发到的位置，按流名排序。
+	Streams       []*CaptureStreamSnapshot `protobuf:"bytes,6,rep,name=streams,proto3" json:"streams,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -287,6 +289,81 @@ func (x *CaptureSnapshot) GetRead() []*CaptureRead {
 	return nil
 }
 
+func (x *CaptureSnapshot) GetStreams() []*CaptureStreamSnapshot {
+	if x != nil {
+		return x.Streams
+	}
+	return nil
+}
+
+type CaptureStreamSnapshot struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	LastSeq       uint64                 `protobuf:"varint,2,opt,name=last_seq,json=lastSeq,proto3" json:"last_seq,omitempty"`
+	LastAt        *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=last_at,json=lastAt,proto3" json:"last_at,omitempty"`
+	TriggeredSeq  uint64                 `protobuf:"varint,4,opt,name=triggered_seq,json=triggeredSeq,proto3" json:"triggered_seq,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *CaptureStreamSnapshot) Reset() {
+	*x = CaptureStreamSnapshot{}
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *CaptureStreamSnapshot) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*CaptureStreamSnapshot) ProtoMessage() {}
+
+func (x *CaptureStreamSnapshot) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use CaptureStreamSnapshot.ProtoReflect.Descriptor instead.
+func (*CaptureStreamSnapshot) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *CaptureStreamSnapshot) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *CaptureStreamSnapshot) GetLastSeq() uint64 {
+	if x != nil {
+		return x.LastSeq
+	}
+	return 0
+}
+
+func (x *CaptureStreamSnapshot) GetLastAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.LastAt
+	}
+	return nil
+}
+
+func (x *CaptureStreamSnapshot) GetTriggeredSeq() uint64 {
+	if x != nil {
+		return x.TriggeredSeq
+	}
+	return 0
+}
+
 type BackgroundCallSnapshot struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	CallId        string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
@@ -300,7 +377,7 @@ type BackgroundCallSnapshot struct {
 
 func (x *BackgroundCallSnapshot) Reset() {
 	*x = BackgroundCallSnapshot{}
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[2]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -312,7 +389,7 @@ func (x *BackgroundCallSnapshot) String() string {
 func (*BackgroundCallSnapshot) ProtoMessage() {}
 
 func (x *BackgroundCallSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[2]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -325,7 +402,7 @@ func (x *BackgroundCallSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackgroundCallSnapshot.ProtoReflect.Descriptor instead.
 func (*BackgroundCallSnapshot) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{2}
+	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *BackgroundCallSnapshot) GetCallId() string {
@@ -377,7 +454,7 @@ type PastRunSnapshot struct {
 
 func (x *PastRunSnapshot) Reset() {
 	*x = PastRunSnapshot{}
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[3]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -389,7 +466,7 @@ func (x *PastRunSnapshot) String() string {
 func (*PastRunSnapshot) ProtoMessage() {}
 
 func (x *PastRunSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[3]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -402,7 +479,7 @@ func (x *PastRunSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PastRunSnapshot.ProtoReflect.Descriptor instead.
 func (*PastRunSnapshot) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{3}
+	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *PastRunSnapshot) GetId() string {
@@ -458,7 +535,7 @@ type ActiveCallSnapshot struct {
 
 func (x *ActiveCallSnapshot) Reset() {
 	*x = ActiveCallSnapshot{}
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[4]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -470,7 +547,7 @@ func (x *ActiveCallSnapshot) String() string {
 func (*ActiveCallSnapshot) ProtoMessage() {}
 
 func (x *ActiveCallSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[4]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -483,7 +560,7 @@ func (x *ActiveCallSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActiveCallSnapshot.ProtoReflect.Descriptor instead.
 func (*ActiveCallSnapshot) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{4}
+	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ActiveCallSnapshot) GetCallId() string {
@@ -519,7 +596,7 @@ type InputSnapshot struct {
 
 func (x *InputSnapshot) Reset() {
 	*x = InputSnapshot{}
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[5]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -531,7 +608,7 @@ func (x *InputSnapshot) String() string {
 func (*InputSnapshot) ProtoMessage() {}
 
 func (x *InputSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[5]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -544,7 +621,7 @@ func (x *InputSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InputSnapshot.ProtoReflect.Descriptor instead.
 func (*InputSnapshot) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{5}
+	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *InputSnapshot) GetId() string {
@@ -598,13 +675,14 @@ type RunSnapshot struct {
 	FromBackground string `protobuf:"bytes,18,opt,name=from_background,json=fromBackground,proto3" json:"from_background,omitempty"`
 	// 本 Run 中 captures 读到的位置，Run 完成时提交（session.Run），按流名排序。
 	CaptureReads  []*CaptureRead `protobuf:"bytes,19,rep,name=capture_reads,json=captureReads,proto3" json:"capture_reads,omitempty"`
+	Trigger       *Trigger       `protobuf:"bytes,20,opt,name=trigger,proto3" json:"trigger,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RunSnapshot) Reset() {
 	*x = RunSnapshot{}
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[6]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -616,7 +694,7 @@ func (x *RunSnapshot) String() string {
 func (*RunSnapshot) ProtoMessage() {}
 
 func (x *RunSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[6]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -629,7 +707,7 @@ func (x *RunSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunSnapshot.ProtoReflect.Descriptor instead.
 func (*RunSnapshot) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{6}
+	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *RunSnapshot) GetId() string {
@@ -765,6 +843,13 @@ func (x *RunSnapshot) GetCaptureReads() []*CaptureRead {
 	return nil
 }
 
+func (x *RunSnapshot) GetTrigger() *Trigger {
+	if x != nil {
+		return x.Trigger
+	}
+	return nil
+}
+
 type CallSnapshot struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Call            *ToolCall              `protobuf:"bytes,1,opt,name=call,proto3" json:"call,omitempty"`
@@ -781,7 +866,7 @@ type CallSnapshot struct {
 
 func (x *CallSnapshot) Reset() {
 	*x = CallSnapshot{}
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[7]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -793,7 +878,7 @@ func (x *CallSnapshot) String() string {
 func (*CallSnapshot) ProtoMessage() {}
 
 func (x *CallSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[7]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -806,7 +891,7 @@ func (x *CallSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallSnapshot.ProtoReflect.Descriptor instead.
 func (*CallSnapshot) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{7}
+	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CallSnapshot) GetCall() *ToolCall {
@@ -877,7 +962,7 @@ type ApprovalSnapshot struct {
 
 func (x *ApprovalSnapshot) Reset() {
 	*x = ApprovalSnapshot{}
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[8]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -889,7 +974,7 @@ func (x *ApprovalSnapshot) String() string {
 func (*ApprovalSnapshot) ProtoMessage() {}
 
 func (x *ApprovalSnapshot) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_snapshot_proto_msgTypes[8]
+	mi := &file_yanshi_v1_snapshot_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -902,7 +987,7 @@ func (x *ApprovalSnapshot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ApprovalSnapshot.ProtoReflect.Descriptor instead.
 func (*ApprovalSnapshot) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{8}
+	return file_yanshi_v1_snapshot_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ApprovalSnapshot) GetSummary() string {
@@ -962,13 +1047,19 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\n" +
 	"background\x18\x10 \x03(\v2!.yanshi.v1.BackgroundCallSnapshotR\n" +
 	"background\x126\n" +
-	"\bcaptures\x18\x11 \x01(\v2\x1a.yanshi.v1.CaptureSnapshotR\bcaptures\"\xb5\x01\n" +
+	"\bcaptures\x18\x11 \x01(\v2\x1a.yanshi.v1.CaptureSnapshotR\bcaptures\"\xf1\x01\n" +
 	"\x0fCaptureSnapshot\x12\x10\n" +
 	"\x03ids\x18\x01 \x03(\tR\x03ids\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\x04R\x05count\x12\x19\n" +
 	"\blast_seq\x18\x03 \x01(\x04R\alastSeq\x123\n" +
 	"\alast_at\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\x06lastAt\x12*\n" +
-	"\x04read\x18\x05 \x03(\v2\x16.yanshi.v1.CaptureReadR\x04read\"\xb9\x01\n" +
+	"\x04read\x18\x05 \x03(\v2\x16.yanshi.v1.CaptureReadR\x04read\x12:\n" +
+	"\astreams\x18\x06 \x03(\v2 .yanshi.v1.CaptureStreamSnapshotR\astreams\"\xa0\x01\n" +
+	"\x15CaptureStreamSnapshot\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x19\n" +
+	"\blast_seq\x18\x02 \x01(\x04R\alastSeq\x123\n" +
+	"\alast_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x06lastAt\x12#\n" +
+	"\rtriggered_seq\x18\x04 \x01(\x04R\ftriggeredSeq\"\xb9\x01\n" +
 	"\x16BackgroundCallSnapshot\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x15\n" +
 	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x17\n" +
@@ -993,7 +1084,7 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x15\n" +
 	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x18\n" +
 	"\asteered\x18\x03 \x01(\bR\asteered\x12\x1a\n" +
-	"\banswered\x18\x04 \x01(\tR\banswered\"\xc6\x06\n" +
+	"\banswered\x18\x04 \x01(\tR\banswered\"\xf4\x06\n" +
 	"\vRunSnapshot\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\x05R\x06status\x12=\n" +
@@ -1014,7 +1105,8 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\x06resume\x18\x10 \x01(\bR\x06resume\x12C\n" +
 	"\tdecisions\x18\x11 \x03(\v2%.yanshi.v1.RunSnapshot.DecisionsEntryR\tdecisions\x12'\n" +
 	"\x0ffrom_background\x18\x12 \x01(\tR\x0efromBackground\x12;\n" +
-	"\rcapture_reads\x18\x13 \x03(\v2\x16.yanshi.v1.CaptureReadR\fcaptureReads\x1a<\n" +
+	"\rcapture_reads\x18\x13 \x03(\v2\x16.yanshi.v1.CaptureReadR\fcaptureReads\x12,\n" +
+	"\atrigger\x18\x14 \x01(\v2\x12.yanshi.v1.TriggerR\atrigger\x1a<\n" +
 	"\x0eDecisionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe1\x02\n" +
@@ -1047,61 +1139,66 @@ func file_yanshi_v1_snapshot_proto_rawDescGZIP() []byte {
 	return file_yanshi_v1_snapshot_proto_rawDescData
 }
 
-var file_yanshi_v1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
+var file_yanshi_v1_snapshot_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
 var file_yanshi_v1_snapshot_proto_goTypes = []any{
 	(*SessionSnapshot)(nil),        // 0: yanshi.v1.SessionSnapshot
 	(*CaptureSnapshot)(nil),        // 1: yanshi.v1.CaptureSnapshot
-	(*BackgroundCallSnapshot)(nil), // 2: yanshi.v1.BackgroundCallSnapshot
-	(*PastRunSnapshot)(nil),        // 3: yanshi.v1.PastRunSnapshot
-	(*ActiveCallSnapshot)(nil),     // 4: yanshi.v1.ActiveCallSnapshot
-	(*InputSnapshot)(nil),          // 5: yanshi.v1.InputSnapshot
-	(*RunSnapshot)(nil),            // 6: yanshi.v1.RunSnapshot
-	(*CallSnapshot)(nil),           // 7: yanshi.v1.CallSnapshot
-	(*ApprovalSnapshot)(nil),       // 8: yanshi.v1.ApprovalSnapshot
-	nil,                            // 9: yanshi.v1.RunSnapshot.DecisionsEntry
-	(*SessionCreated)(nil),         // 10: yanshi.v1.SessionCreated
-	(*SessionClosed)(nil),          // 11: yanshi.v1.SessionClosed
-	(*ContextCompacted)(nil),       // 12: yanshi.v1.ContextCompacted
-	(*Event)(nil),                  // 13: yanshi.v1.Event
-	(*AgentRef)(nil),               // 14: yanshi.v1.AgentRef
-	(*timestamppb.Timestamp)(nil),  // 15: google.protobuf.Timestamp
-	(*CaptureRead)(nil),            // 16: yanshi.v1.CaptureRead
-	(*RecalledMemory)(nil),         // 17: yanshi.v1.RecalledMemory
-	(*ToolCall)(nil),               // 18: yanshi.v1.ToolCall
+	(*CaptureStreamSnapshot)(nil),  // 2: yanshi.v1.CaptureStreamSnapshot
+	(*BackgroundCallSnapshot)(nil), // 3: yanshi.v1.BackgroundCallSnapshot
+	(*PastRunSnapshot)(nil),        // 4: yanshi.v1.PastRunSnapshot
+	(*ActiveCallSnapshot)(nil),     // 5: yanshi.v1.ActiveCallSnapshot
+	(*InputSnapshot)(nil),          // 6: yanshi.v1.InputSnapshot
+	(*RunSnapshot)(nil),            // 7: yanshi.v1.RunSnapshot
+	(*CallSnapshot)(nil),           // 8: yanshi.v1.CallSnapshot
+	(*ApprovalSnapshot)(nil),       // 9: yanshi.v1.ApprovalSnapshot
+	nil,                            // 10: yanshi.v1.RunSnapshot.DecisionsEntry
+	(*SessionCreated)(nil),         // 11: yanshi.v1.SessionCreated
+	(*SessionClosed)(nil),          // 12: yanshi.v1.SessionClosed
+	(*ContextCompacted)(nil),       // 13: yanshi.v1.ContextCompacted
+	(*Event)(nil),                  // 14: yanshi.v1.Event
+	(*AgentRef)(nil),               // 15: yanshi.v1.AgentRef
+	(*timestamppb.Timestamp)(nil),  // 16: google.protobuf.Timestamp
+	(*CaptureRead)(nil),            // 17: yanshi.v1.CaptureRead
+	(*RecalledMemory)(nil),         // 18: yanshi.v1.RecalledMemory
+	(*Trigger)(nil),                // 19: yanshi.v1.Trigger
+	(*ToolCall)(nil),               // 20: yanshi.v1.ToolCall
 }
 var file_yanshi_v1_snapshot_proto_depIdxs = []int32{
-	10, // 0: yanshi.v1.SessionSnapshot.created:type_name -> yanshi.v1.SessionCreated
-	11, // 1: yanshi.v1.SessionSnapshot.closed:type_name -> yanshi.v1.SessionClosed
-	12, // 2: yanshi.v1.SessionSnapshot.compaction:type_name -> yanshi.v1.ContextCompacted
-	6,  // 3: yanshi.v1.SessionSnapshot.runs:type_name -> yanshi.v1.RunSnapshot
-	13, // 4: yanshi.v1.SessionSnapshot.history:type_name -> yanshi.v1.Event
-	14, // 5: yanshi.v1.SessionSnapshot.agent:type_name -> yanshi.v1.AgentRef
-	5,  // 6: yanshi.v1.SessionSnapshot.inputs:type_name -> yanshi.v1.InputSnapshot
-	4,  // 7: yanshi.v1.SessionSnapshot.active_call:type_name -> yanshi.v1.ActiveCallSnapshot
-	3,  // 8: yanshi.v1.SessionSnapshot.past_runs:type_name -> yanshi.v1.PastRunSnapshot
-	2,  // 9: yanshi.v1.SessionSnapshot.background:type_name -> yanshi.v1.BackgroundCallSnapshot
+	11, // 0: yanshi.v1.SessionSnapshot.created:type_name -> yanshi.v1.SessionCreated
+	12, // 1: yanshi.v1.SessionSnapshot.closed:type_name -> yanshi.v1.SessionClosed
+	13, // 2: yanshi.v1.SessionSnapshot.compaction:type_name -> yanshi.v1.ContextCompacted
+	7,  // 3: yanshi.v1.SessionSnapshot.runs:type_name -> yanshi.v1.RunSnapshot
+	14, // 4: yanshi.v1.SessionSnapshot.history:type_name -> yanshi.v1.Event
+	15, // 5: yanshi.v1.SessionSnapshot.agent:type_name -> yanshi.v1.AgentRef
+	6,  // 6: yanshi.v1.SessionSnapshot.inputs:type_name -> yanshi.v1.InputSnapshot
+	5,  // 7: yanshi.v1.SessionSnapshot.active_call:type_name -> yanshi.v1.ActiveCallSnapshot
+	4,  // 8: yanshi.v1.SessionSnapshot.past_runs:type_name -> yanshi.v1.PastRunSnapshot
+	3,  // 9: yanshi.v1.SessionSnapshot.background:type_name -> yanshi.v1.BackgroundCallSnapshot
 	1,  // 10: yanshi.v1.SessionSnapshot.captures:type_name -> yanshi.v1.CaptureSnapshot
-	15, // 11: yanshi.v1.CaptureSnapshot.last_at:type_name -> google.protobuf.Timestamp
-	16, // 12: yanshi.v1.CaptureSnapshot.read:type_name -> yanshi.v1.CaptureRead
-	15, // 13: yanshi.v1.BackgroundCallSnapshot.deadline:type_name -> google.protobuf.Timestamp
-	15, // 14: yanshi.v1.PastRunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
-	15, // 15: yanshi.v1.ActiveCallSnapshot.started_at:type_name -> google.protobuf.Timestamp
-	15, // 16: yanshi.v1.RunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
-	17, // 17: yanshi.v1.RunSnapshot.recall:type_name -> yanshi.v1.RecalledMemory
-	7,  // 18: yanshi.v1.RunSnapshot.calls:type_name -> yanshi.v1.CallSnapshot
-	15, // 19: yanshi.v1.RunSnapshot.suspended_until:type_name -> google.protobuf.Timestamp
-	9,  // 20: yanshi.v1.RunSnapshot.decisions:type_name -> yanshi.v1.RunSnapshot.DecisionsEntry
-	16, // 21: yanshi.v1.RunSnapshot.capture_reads:type_name -> yanshi.v1.CaptureRead
-	18, // 22: yanshi.v1.CallSnapshot.call:type_name -> yanshi.v1.ToolCall
-	15, // 23: yanshi.v1.CallSnapshot.deadline:type_name -> google.protobuf.Timestamp
-	8,  // 24: yanshi.v1.CallSnapshot.approval:type_name -> yanshi.v1.ApprovalSnapshot
-	15, // 25: yanshi.v1.CallSnapshot.dispatched_at:type_name -> google.protobuf.Timestamp
-	15, // 26: yanshi.v1.ApprovalSnapshot.deadline:type_name -> google.protobuf.Timestamp
-	27, // [27:27] is the sub-list for method output_type
-	27, // [27:27] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	16, // 11: yanshi.v1.CaptureSnapshot.last_at:type_name -> google.protobuf.Timestamp
+	17, // 12: yanshi.v1.CaptureSnapshot.read:type_name -> yanshi.v1.CaptureRead
+	2,  // 13: yanshi.v1.CaptureSnapshot.streams:type_name -> yanshi.v1.CaptureStreamSnapshot
+	16, // 14: yanshi.v1.CaptureStreamSnapshot.last_at:type_name -> google.protobuf.Timestamp
+	16, // 15: yanshi.v1.BackgroundCallSnapshot.deadline:type_name -> google.protobuf.Timestamp
+	16, // 16: yanshi.v1.PastRunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
+	16, // 17: yanshi.v1.ActiveCallSnapshot.started_at:type_name -> google.protobuf.Timestamp
+	16, // 18: yanshi.v1.RunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
+	18, // 19: yanshi.v1.RunSnapshot.recall:type_name -> yanshi.v1.RecalledMemory
+	8,  // 20: yanshi.v1.RunSnapshot.calls:type_name -> yanshi.v1.CallSnapshot
+	16, // 21: yanshi.v1.RunSnapshot.suspended_until:type_name -> google.protobuf.Timestamp
+	10, // 22: yanshi.v1.RunSnapshot.decisions:type_name -> yanshi.v1.RunSnapshot.DecisionsEntry
+	17, // 23: yanshi.v1.RunSnapshot.capture_reads:type_name -> yanshi.v1.CaptureRead
+	19, // 24: yanshi.v1.RunSnapshot.trigger:type_name -> yanshi.v1.Trigger
+	20, // 25: yanshi.v1.CallSnapshot.call:type_name -> yanshi.v1.ToolCall
+	16, // 26: yanshi.v1.CallSnapshot.deadline:type_name -> google.protobuf.Timestamp
+	9,  // 27: yanshi.v1.CallSnapshot.approval:type_name -> yanshi.v1.ApprovalSnapshot
+	16, // 28: yanshi.v1.CallSnapshot.dispatched_at:type_name -> google.protobuf.Timestamp
+	16, // 29: yanshi.v1.ApprovalSnapshot.deadline:type_name -> google.protobuf.Timestamp
+	30, // [30:30] is the sub-list for method output_type
+	30, // [30:30] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_snapshot_proto_init() }
@@ -1116,7 +1213,7 @@ func file_yanshi_v1_snapshot_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v1_snapshot_proto_rawDesc), len(file_yanshi_v1_snapshot_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   10,
+			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

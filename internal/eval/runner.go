@@ -322,6 +322,13 @@ func derive(cfg Config, cases []*Case) (*agentdef.Registry, map[string]string, e
 		d := *base
 		d.Version = base.Version + "+eval-" + c.Name
 		d.Capabilities = append(slices.Clone(base.Capabilities), c.Capabilities...)
+		d.Streams = slices.Clone(c.Streams)
+		if c.Streams == nil {
+			d.Streams = slices.Clone(base.Streams)
+			for i := range d.Streams {
+				d.Streams[i].Trigger = nil
+			}
+		}
 		if cfg.ModelOverride != "" {
 			d.Model = cfg.ModelOverride
 		}
@@ -496,6 +503,14 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 		for _, g := range turn.Captures {
 			topics[sid] = append(topics[sid], g.Topic)
 		}
+		if turn.AwaitTrigger {
+			st, err := in.svc.Load(tctx, sid)
+			if err != nil {
+				tr.Err = err.Error()
+				return tr
+			}
+			turn.triggerAfter = st.Seq
+		}
 		if err := in.submitCaptures(tctx, sid, turn.Captures); err != nil {
 			tr.Err = fmt.Sprintf("turn %d: captures: %v", ti+1, err)
 			return tr
@@ -580,6 +595,9 @@ func (in *instance) turn(ctx context.Context, sid string, turn Turn, timeout tim
 	var runID string
 	if turn.AwaitBackground {
 		runID, err = in.awaitBackground(ctx, sid, after, deadline)
+	} else if turn.AwaitTrigger {
+		after = turn.triggerAfter
+		runID, err = in.awaitTrigger(ctx, sid, after, deadline)
 	} else {
 		runID, err = in.submitTurn(ctx, sid, turn)
 	}
@@ -958,6 +976,28 @@ func (in *instance) awaitBackground(ctx context.Context, sid string, after uint6
 		case <-ctx.Done():
 			return "", ctx.Err()
 		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func (in *instance) awaitTrigger(ctx context.Context, sid string, after uint64, deadline time.Time) (string, error) {
+	for {
+		events, err := eventlog.ReadAll(ctx, in.svc.Store.Log, sid, after)
+		if err != nil {
+			return "", err
+		}
+		for _, e := range events {
+			if m := e.GetRunRequested(); m.GetTrigger() != nil {
+				return m.GetRunId(), nil
+			}
+		}
+		if time.Now().After(deadline) {
+			return "", errors.New("no trigger arrived in time")
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 }

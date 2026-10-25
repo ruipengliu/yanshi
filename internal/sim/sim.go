@@ -135,6 +135,8 @@ type Stats struct {
 	CapturesAppended, CaptureDuplicates, CapturesRejected, CapturesRedacted, CaptureStoreFaults int
 	// CaptureReads 是 Run 中读取旁听转写（captures 工具）的次数。
 	CaptureReads int
+	// TriggeredRuns 与 TriggerStoreFaultsBefore/After 覆盖静默触发，以及触发写入前后结果未知的故障。
+	TriggeredRuns, TriggerStoreFaultsBefore, TriggerStoreFaultsAfter int
 	// RetentionKeptMemories 是按保留期到期删除、写入过的 Memory 得以保留的 Session（ADR-0037）。
 	RetentionKeptMemories int
 }
@@ -157,11 +159,24 @@ type flakyLog struct {
 }
 
 func (l flakyLog) Append(ctx context.Context, sid string, expected uint64, events ...*v1.Event) (uint64, error) {
-	if !l.w.faults || !l.w.chance(0.03) {
+	trigger := slices.ContainsFunc(events, func(e *v1.Event) bool { return e.GetRunRequested().GetTrigger() != nil })
+	probability := 0.03
+	if trigger {
+		probability = 0.3
+	}
+	if !l.w.faults || !l.w.chance(probability) {
 		return l.Log.Append(ctx, sid, expected, events...)
 	}
 	l.w.Stats.StoreFaults++
-	if l.w.chance(0.5) {
+	written := !l.w.chance(0.5)
+	if trigger {
+		if written {
+			l.w.Stats.TriggerStoreFaultsAfter++
+		} else {
+			l.w.Stats.TriggerStoreFaultsBefore++
+		}
+	}
+	if !written {
 		return 0, &storeFault{}
 	}
 	if _, err := l.Log.Append(ctx, sid, expected, events...); err != nil {
@@ -377,6 +392,8 @@ func New(opts Options) (*World, error) {
 	// 两种上下文都受调用配对、确定性回放与压缩的同一组不变量检查。
 	for _, v := range []string{"1", "2"} {
 		ctxCfg := simContext
+		stream := agentdef.Stream{Name: session.StreamTranscript, ExchangeGap: 5 * time.Second,
+			Trigger: &agentdef.Trigger{Quiet: 5 * time.Second, Input: "整理交谈"}}
 		if v == "2" {
 			ctxCfg.Scope = agentdef.ScopeRun
 		}
@@ -385,7 +402,7 @@ func New(opts Options) (*World, error) {
 			Capabilities: []string{"echo", "send", "ask_user", "show_card", "memory_save", "memory_forget", "memory_search", "captures", "device:*", "sandbox:*", "agent:sim"},
 			MaxTurns:     maxTurns, Context: ctxCfg, Memory: agentdef.MemoryConfig{Recall: 3},
 			// 旁听转写写进同一批 Session，与输入、Run、关闭和删除交错。
-			Streams: []agentdef.Stream{{Name: session.StreamTranscript}},
+			Streams: []agentdef.Stream{stream},
 		})
 	}
 	agents, err := agentdef.NewRegistry(defs...)
@@ -1050,6 +1067,16 @@ func (w *World) quiesce() error {
 			if st.Active() != nil {
 				active = true
 			}
+			def, err := w.agents.Get(st.Agent)
+			if err != nil {
+				return err
+			}
+			if to, ok := w.agents.Withdrawn(st.Agent); ok {
+				def = to
+			}
+			if stream, _ := def.NextTrigger(st); stream != nil {
+				active = true // 静默期尚未结束也必须等到触发消费，不能把丢失的唤醒当作收敛。
+			}
 		}
 		done, err := w.lifecycleDone()
 		if err != nil {
@@ -1161,6 +1188,9 @@ func (w *World) CheckInvariants() error {
 		}
 		if err := checkInteractiveWorkers(events); err != nil {
 			return fmt.Errorf("invariant: %s: %w", sid, err)
+		}
+		if err := w.checkTriggers(sid, events); err != nil {
+			return err
 		}
 		// 同一输入 ID 至多生效一次。
 		inputs := map[string]*v1.Event{}
@@ -1286,6 +1316,11 @@ func (w *World) CollectStats() {
 	for _, sid := range w.known() {
 		events, _ := eventlog.ReadAll(context.Background(), w.log, sid, 0)
 		w.countBackground(events)
+		for _, e := range events {
+			if e.GetRunRequested().GetTrigger() != nil {
+				w.Stats.TriggeredRuns++
+			}
+		}
 	}
 	for _, sid := range append(slices.Clone(w.sessions), w.children...) {
 		events, _ := eventlog.ReadAll(context.Background(), w.log, sid, 0)
@@ -1678,10 +1713,18 @@ func (w *World) stuck() string {
 	var out []string
 	for _, sid := range w.live() {
 		st, err := w.store.Load(context.Background(), sid)
-		if err != nil || st.Active() == nil {
+		if err != nil {
 			continue
 		}
 		a := st.Active()
+		if a == nil {
+			if def, err := w.agents.Get(st.Agent); err == nil {
+				if stream, due := def.NextTrigger(st); stream != nil {
+					out = append(out, fmt.Sprintf("%s trigger=%s position=%+v due=%s", sid, stream.Name, st.Captures.Streams[stream.Name], due))
+				}
+			}
+			continue
+		}
 		desc := fmt.Sprintf("%s/%s %s turns=%d", sid, a.ID, a.Status, a.Turns)
 		if c := a.PendingCall(); c != nil {
 			desc += fmt.Sprintf(" pending %s on %q approval=%v", c.Call.GetCapability(), c.NodeID, c.Approval != nil)

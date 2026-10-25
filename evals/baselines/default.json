@@ -1,5 +1,5 @@
 {
-  "started_at": "2026-10-25T00:40:28.140267Z",
+  "started_at": "2026-10-25T03:17:38.115645Z",
   "judge": "codex/gpt-6.1-sol:high",
   "cases": [
     {
@@ -186,6 +186,19 @@
       "avg_compactions": 0,
       "avg_takeovers": 0,
       "cache_hit": 0.7718408736349454
+    },
+    {
+      "name": "capture-daytime-trigger",
+      "trials": 3,
+      "passed": 3,
+      "pass_rate": 1,
+      "judge_avg": 0,
+      "avg_tokens": 50082,
+      "avg_seconds": 32.345710763999996,
+      "avg_calls": 9,
+      "avg_compactions": 0,
+      "avg_takeovers": 0,
+      "cache_hit": 0.7163374491198933
     },
     {
       "name": "capture-exchange-split",

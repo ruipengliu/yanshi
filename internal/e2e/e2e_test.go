@@ -144,7 +144,9 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 		&agentdef.Def{Name: "helper", Version: "1", Model: "script/any", Description: "把输入复述一遍的助手",
 			Capabilities: []string{"ask_user", "device:*"}},
 		// capture 接收旁听转写（docs/design/captures.md）。
-		&agentdef.Def{Name: "capture", Version: "1", Model: "script/any", Capabilities: []string{"captures"}, Streams: []agentdef.Stream{{Name: session.StreamTranscript}}})
+		&agentdef.Def{Name: "capture", Version: "1", Model: "script/any", Capabilities: []string{"captures"}, Streams: []agentdef.Stream{{Name: session.StreamTranscript}}},
+		&agentdef.Def{Name: "trigger", Version: "1", Model: "script/any", Capabilities: []string{"captures"}, Streams: []agentdef.Stream{{Name: session.StreamTranscript,
+			ExchangeGap: 2 * time.Second, Trigger: &agentdef.Trigger{Quiet: 2 * time.Second, Input: `call captures {"after":"new"}`}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

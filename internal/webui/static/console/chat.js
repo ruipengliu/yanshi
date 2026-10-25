@@ -391,6 +391,11 @@ export class ChatPanel {
       switch (kind) {
         case "run_requested":
         case "steered": {
+          if (p.trigger) {
+            out.push(backgroundNote("⏱", "trigger", "旁听静默后自动整理", h("small", {}, " · ", clock(e.time))));
+            turn = null;
+            break;
+          }
           const bg = backgroundResultOf(e);
           if (bg) {
             out.push(this.backgroundSettled(bg, p, e));
@@ -1603,8 +1608,8 @@ export class ChatPanel {
 /** 浏览器的语音识别（Safari 与 Chrome 带 webkit 前缀）；不支持时为 undefined。 */
 const SpeechRecognitionImpl = globalThis.SpeechRecognition ?? globalThis.webkitSpeechRecognition;
 
-/** 控制台列出的、开启了旁听的 Agent（agents/xinli-day.yaml、agents/console-capture.yaml）。 */
-const CAPTURE_AGENTS = ["xinli-day", "console-capture"];
+/** 控制台列出的、接收旁听的 Agent；脚本化模型便于在没有模型密钥时验证。 */
+const CAPTURE_AGENTS = ["xinli-day", "console-capture", "console-trigger"];
 
 function speakerName(speaker, key) {
   return speaker === "wearer" ? "佩戴者" : `他人${key ? ` ${key}` : ""}`;

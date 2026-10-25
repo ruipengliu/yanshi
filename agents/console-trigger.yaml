@@ -1,0 +1,14 @@
+# 控制台验证静默触发：短间隔便于观察，脚本模型读取新旁听，不需要模型密钥。
+name: console-trigger
+version: "1"
+model: script/any
+instructions: ""
+streams:
+  - name: transcript
+    exchange_gap: 2s
+    trigger:
+      quiet: 2s
+      input: 'call captures {"after":"new"}'
+capabilities:
+  - captures
+max_turns: 20

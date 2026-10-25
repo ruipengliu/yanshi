@@ -367,3 +367,42 @@ turns:
 		t.Fatalf("leaked: %v", rep.LeakedSandboxes)
 	}
 }
+
+// 评测运行器必须等待平台产生的 Run，不能把固定输入偷偷当成用户输入提交。
+func TestCaptureTrigger(t *testing.T) {
+	dir := t.TempDir()
+	writeCase(t, dir, "trigger", `name: trigger
+agent: day
+trials: 1
+streams:
+  - name: transcript
+    exchange_gap: 50ms
+    trigger: {quiet: 50ms, input: 'call captures {"after":"new"}'}
+turns:
+  - await_trigger: true
+    captures: [{speaker: wearer, text: 第一段报价}]
+    expect:
+      calls: [captures]
+      reply_contains: [第一段报价]
+  - await_trigger: true
+    captures: [{speaker: wearer, text: 第二段合同}]
+    expect:
+      calls: [captures]
+      reply_contains: [第二段合同]
+      reply_excludes: [第一段报价]
+`)
+	rep := run(t, dir)
+	if len(rep.Cases) != 1 || rep.Cases[0].Passed != 1 {
+		t.Fatalf("trigger eval: %+v", rep.Cases)
+	}
+}
+
+func TestAwaitTriggerRejectsConflictingInput(t *testing.T) {
+	for _, extra := range []string{"input: 整理交谈", "await_background: true", "card_action: {action: a}"} {
+		dir := t.TempDir()
+		writeCase(t, dir, "invalid", "name: invalid\nagent: day\nturns:\n  - await_trigger: true\n    "+extra+"\n")
+		if _, err := LoadSuite(dir); err == nil {
+			t.Fatalf("accepted await_trigger with %s", extra)
+		}
+	}
+}

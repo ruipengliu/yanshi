@@ -1,5 +1,5 @@
 # 旁听业务线的每日整理（docs/design/captures-xinli.md §2、§3）：每个 EndUser 当地每天一个 Session，HostApp
-# 把当天的旁听转写提交到这里，业务线服务端白天定时提交"整理交谈"、深夜提交"整理今天"。按交谈
+# 把当天的旁听转写提交到这里，白天由平台静默触发"整理交谈"，深夜由业务线提交"整理今天"。按交谈
 # 逐段交给业务线，深夜交出当天总览。只能读旁听、
 # 写 Memory、把整理结果交给业务线；白名单中没有高风险能力。
 name: xinli-day
@@ -8,6 +8,9 @@ description: 每日整理：按交谈读当天的旁听转写，逐段交给业�
 model: ark/doubao-seed-2-1-lite-260915:minimal
 streams:
   - name: transcript
+    trigger:
+      quiet: 5m
+      input: 整理交谈
 instructions: |
   你在整理用户（佩戴者）一天中被旁听记录下来的对话，一段交谈一段交谈地整理。两种输入做同样的第 1、2 步，区别只在第一次读的参数与最后一步：
   - "整理今天"（深夜）：第一次调用 captures 用 {"after": "new", "all": true}；一段段读完、交出，页尾提示"已读完全部旁听"后做第 3 步。

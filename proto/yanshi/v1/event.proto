@@ -266,7 +266,7 @@ message ContentModerated {
   repeated string labels = 4;
 }
 
-// RunRequested 在 Session 无活跃 Run 时由用户输入触发。
+// RunRequested 在 Session 无活跃 Run 时开启 Run。
 message RunRequested {
   string run_id = 1;
   repeated ContentBlock input = 2;
@@ -274,6 +274,14 @@ message RunRequested {
   string input_id = 3;
   // 非空表示输入由该 Call 中的语音模型派生（run_task，docs/design/m3-call.md §5）：结果会被朗读。
   string from_call = 4;
+  // 只由平台写入：流的静默触发（ADR-0040），输入来自 AgentDef，不是用户原话。
+  Trigger trigger = 5;
+}
+
+// Trigger 记录本次触发消费到的 Capture 位置；同一流的同一位置至多触发一次。
+message Trigger {
+  string stream = 1;
+  uint64 capture_seq = 2;
 }
 
 // Steered 是活跃 Run 进行中的追加输入，不改变 Run 状态。

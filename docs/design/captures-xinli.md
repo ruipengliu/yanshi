@@ -22,7 +22,7 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话按交�
 ## 2. 每日流程
 
 1. **开启。** HostApp 在当地一天的第一个 Capture 之前创建 `xinli-day` Session，把 Session ID 与日期报给业务线服务端。日期与 Session 的对应由业务线记录；跨午夜的对话分在两天的 Session 中，接受这一点。
-2. **白天。** 业务线服务端定时（如每 15 分钟，或 HostApp 报告停顿之后）提交"整理交谈"。Run 用 `captures{after: "new"}` 一段段读已经结束的交谈并交出（§3），读到"已读完"或"还在进行"为止。业务线可以按 Session 的旁听数判断有没有新内容，没有就不提交。平台触发（ADR-0040）实现之后改由 `xinli-day` 的 `trigger` 声明开启（[m5](./m5-inputs-triggers-loops.md) §6）。
+2. **白天。** `xinli-day` 在 transcript 流上声明 `trigger: {quiet: 5m, input: 整理交谈}`，有新的旁听、且最后一次写入后静默 5 分钟时，由平台在 Session 空闲时开启后台 Run（ADR-0040）。Run 用 `captures{after: "new"}` 一段段读已经结束的交谈并交出（§3），读到"已读完"或"还在进行"为止。同一位置只触发一次，失败后等新的旁听或深夜整理；业务线仍可手动提交"整理交谈"（[m5](./m5-inputs-triggers-loops.md) §6）。
 3. **深夜。** 业务线用服务令牌提交"整理今天"。Run 用 `captures{after: "new", all: true}` 读完余下的交谈并交出，再用 `day_exchanges` 取回全天交出的交谈，以 `file_day` 交出当天总览与觉察。
 4. **归集。** `file_day` 之后，业务线为当天涉及的项目创建（或复用）`xinli-project` Session，提交"整理 <日期>"，输入中不含摘要。Project 的 Run 用 `day_summary{date}` 取回那天归入本项目的交谈与未完成的承诺，以 `set_status` 更新现状、以 `update_commitments` 按 ID 对账。
 5. **关闭。** 业务线调用 `POST /v1/sessions/{id}/close`，`close_after_idle` 兜底。
@@ -179,6 +179,7 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话按交�
 | `capture-day-digest` | 当天总览、定下的事、风险与觉察（评分模型判断）；觉察不写情绪。 |
 | `capture-relative-date` | "明天""下周一"写成具体日期。 |
 | `capture-long-day` | 第一段交谈中有一个承诺，之后是十几段闲聊；上下文窗口调小到 24000，整理途中必然压缩：承诺仍进账本，总览提到它（`evals/data/long-day.yaml`，由模板生成）。 |
+| `capture-daytime-trigger` | 两次旁听静默后分别由平台触发；只整理新增交谈，深夜手动提交后汇总白天的全部结果。 |
 | `capture-daytime` | 同一 Session 三轮："整理交谈"只交出已结束的交谈；再次"整理交谈"不重复交出、不读进行中的那段；"整理今天"交出余下的并写总览。 |
 | `capture-project-reconcile` | `xinli-project` 按 ID 对账：已完成的标为完成，改了期限的改期限，并更新现状。 |
 | `capture-project-rewrite` | 预置过时的现状（仍写着"等报价"）和完整的时间线（报价已确认、合同已签）：重写后不再提"等报价"。 |
@@ -198,7 +199,6 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话按交�
 
 ## 11. 不在这一版
 
-- **平台触发白天的整理**（ADR-0040）：见 [m5](./m5-inputs-triggers-loops.md) §6。
 - **引用文字的核对**：见 §6。
 - **自动合并项目**：合并会改变用户看到的项目结构，一律交给用户确认。
 - **每周整理 Memory**：回顾的 Run 读的是业务线的数据，属于外部内容；在外部内容影响下让旧记忆失效，相当于放宽写入闸门（ADR-0023）。矛盾仍在每晚整理中、依据用户本人的话用 `replaces` 处理。
@@ -210,7 +210,7 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话按交�
 |---|---|---|
 | 整理的单位 | 平台按说话时间切分交谈，模型逐段交出、最后汇总 | 一个 Run 读完全天、最后一次交出（长的一天在压缩中丢内容）；HostApp 标注交谈边界（需要契约字段） |
 | 白天的整理 | 同一个旁听 Session，`context.scope: run` 加 `after: "new"`；最后一段过去一个交谈间隔才整理 | 每段交谈一个 Session（删除"某天"要删很多 Session，旁听也要分开写）；立即整理、交谈继续后重交（结果被反复取代） |
-| 白天谁触发 | 现在由业务线定时提交；ADR-0040 已决定改为平台按 AgentDef 的声明触发 | — |
+| 白天谁触发 | 平台按 AgentDef 的声明触发（ADR-0040） | 业务线定时提交（重复判断新内容、空转） |
 | 拿不准的归属 | `unsure` 进"待确认"，由用户确认 | 不打扰用户，放进"未归类"；或直接新建 |
 | 承诺核对 | 引用编号，平台附上说话人，业务线按规则核对 | 不核对；由业务线自己读日志核对 |
 | 合并项目 | 模型提议，由用户确认 | 判断把握大时自动合并 |

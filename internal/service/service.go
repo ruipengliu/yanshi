@@ -212,6 +212,9 @@ func (s *Service) submit(ctx context.Context, sessionID, inputID, fromCall strin
 	if len(inputID) > MaxInputIDLen {
 		return nil, fmt.Errorf("%w: input_id exceeds %d bytes", ErrInvalid, MaxInputIDLen)
 	}
+	if session.IsTriggerInputID(inputID) {
+		return nil, fmt.Errorf("%w: trigger input IDs are reserved for the platform", ErrInvalid)
+	}
 	if err := rejectPlatformOnly(input); err != nil {
 		return nil, err
 	}
@@ -339,7 +342,7 @@ func (s *Service) InterruptBy(ctx context.Context, sessionID, runID, by string) 
 		cancel, interrupted = r, true
 		return session.Decision{Events: []*v1.Event{{Payload: &v1.Event_RunInterrupted{
 			RunInterrupted: &v1.RunInterrupted{RunId: runID, By: by},
-		}}}, Wake: wakeOnEnding(st)}, nil
+		}}}, Wake: wakeOnEnding(st) || s.pendingTrigger(st)}, nil
 	})
 	if err != nil {
 		return gone(sessionID, err)
@@ -357,6 +360,28 @@ func (s *Service) InterruptBy(ctx context.Context, sessionID, runID, by string) 
 // （docs/design/m5-multi-agent.md §4）。
 func wakeOnEnding(st *session.State) bool {
 	return st.Created.GetParent() != nil
+}
+
+// pendingTrigger 不要求 Session 已空闲：中断事件尚未应用，但它会结束当前 Run。若原来停在提问或审批的远期截止时间，
+// 必须随中断原子唤醒，让 Worker 重新安排静默触发，不能等原来的调用超时（ADR-0040）。
+func (s *Service) pendingTrigger(st *session.State) bool {
+	if len(st.Captures.Streams) == 0 {
+		return false
+	}
+	def, err := s.Agents.Get(st.Agent)
+	if err != nil {
+		return false
+	}
+	if to, ok := s.Agents.Withdrawn(st.Agent); ok {
+		def = to
+	}
+	for _, stream := range def.Streams {
+		pos := st.Captures.Streams[stream.Name]
+		if stream.Trigger != nil && pos.LastSeq > pos.TriggeredSeq {
+			return true
+		}
+	}
+	return false
 }
 
 // afterClose 是关闭之后的步骤：撤回被关闭中断的 Run 中已派发的调用与未了结的后台调用（ADR-0035）、在索引中记下关闭、

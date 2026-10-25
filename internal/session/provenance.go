@@ -74,6 +74,9 @@ func (s *State) Pieces() []Piece {
 		switch p := e.GetPayload().(type) {
 		case *v1.Event_RunRequested:
 			m := p.RunRequested
+			if m.GetTrigger() != nil {
+				continue // AgentDef 的固定文字由平台写入，不能成为 Memory 的依据。
+			}
 			input(m.GetRunId(), m.GetInput(), m.GetFromCall() != "" || (delegated != "" && m.GetInputId() == delegated))
 		case *v1.Event_Steered:
 			m := p.Steered

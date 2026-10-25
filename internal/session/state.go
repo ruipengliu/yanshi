@@ -125,6 +125,8 @@ type Run struct {
 	SuspendedUntil time.Time
 	// FromBackground 非空表示 Run 由该后台调用的了结（结果或到期）开启，而不是用户的输入（ADR-0035）。
 	FromBackground string
+	// Trigger 非空表示由平台的流静默触发；始终在后台池执行（ADR-0040）。
+	Trigger *v1.Trigger
 	// CaptureReads 是本 Run 中 captures 最后一页读到的位置，键为流名；Run 完成时提交到 State.Captures 的 Read
 	// （ADR-0039）。失败、中断的 Run 不提交：读了还没交出的交谈，下一次重新读到。条目不再修改。
 	CaptureReads map[string]*v1.CaptureRead
@@ -242,7 +244,15 @@ type CaptureLog struct {
 	LastAt  time.Time
 	// Read 是每个流已读到的位置，键为流名：已完成的 Run 中 captures 最后一页的位置（ADR-0039）。after = "new" 由此接着读，
 	// 交谈间隔也沿用其中的值。条目不再修改，副本间共享。
-	Read map[string]*v1.CaptureRead
+	Read    map[string]*v1.CaptureRead
+	Streams map[string]CaptureStream
+}
+
+// CaptureStream 只保留流的位置与时间，不含采集内容。每次写入替换整条，克隆可以共享条目。
+type CaptureStream struct {
+	LastSeq      uint64
+	LastAt       time.Time
+	TriggeredSeq uint64
 }
 
 // Captured 报告 capture_id 是否在去重窗口中。
@@ -506,7 +516,13 @@ func (s *State) Active() *Run {
 func (s *State) WorkClass() workqueue.Class {
 	var w workqueue.Work
 	if a := s.Active(); a != nil {
+		if a.Trigger != nil {
+			return workqueue.Class{BusinessLine: s.Created.GetBusinessLine(), Priority: workqueue.Background}
+		}
 		w = workqueue.Work{Turns: a.Turns + a.Compactions, OutputTokens: a.OutputTokens, Resume: a.Resume}
+	} else if s.Closed == nil && len(s.Captures.Streams) > 0 {
+		// 没有活跃 Run 的采集调度同样属于后台；用户输入的原子入队会按新 Run 改回交互级。
+		return workqueue.Class{BusinessLine: s.Created.GetBusinessLine(), Priority: workqueue.Background}
 	}
 	return workqueue.Classify(s.Created.GetBusinessLine(), w)
 }
@@ -537,6 +553,7 @@ func (s *State) Clone() *State {
 	// 条目不再修改：Clip 使副本追加时另起底层数组，无需复制窗口。
 	cp.Captures.IDs = slices.Clip(s.Captures.IDs)
 	cp.Captures.Read = maps.Clone(s.Captures.Read)
+	cp.Captures.Streams = maps.Clone(s.Captures.Streams)
 	if s.ActiveCall != nil {
 		c := *s.ActiveCall
 		cp.ActiveCall = &c
@@ -658,7 +675,14 @@ func (s *State) apply(e *v1.Event) error {
 		if n := len(ids); n > MaxRecentCaptures {
 			ids = slices.Clone(ids[n-MaxRecentCaptures:])
 		}
-		s.Captures = CaptureLog{IDs: ids, Count: s.Captures.Count + 1, LastSeq: e.GetSeq(), LastAt: fromTS(e.GetTime()), Read: s.Captures.Read}
+		s.Captures.IDs, s.Captures.Count = ids, s.Captures.Count+1
+		s.Captures.LastSeq, s.Captures.LastAt = e.GetSeq(), fromTS(e.GetTime())
+		if s.Captures.Streams == nil {
+			s.Captures.Streams = map[string]CaptureStream{}
+		}
+		pos := s.Captures.Streams[m.GetStream()]
+		pos.LastSeq, pos.LastAt = e.GetSeq(), fromTS(e.GetTime())
+		s.Captures.Streams[m.GetStream()] = pos
 
 	case *v1.Event_ContentModerated:
 		// 只校验归属：拦截不改变状态，替换后的 AssistantMessage 随后照常应用。
@@ -677,6 +701,9 @@ func (s *State) apply(e *v1.Event) error {
 		s.Agent = m.GetTo()
 
 	case *v1.Event_RunRequested:
+		if err := s.checkTrigger(p.RunRequested); err != nil {
+			return err
+		}
 		if err := s.checkFromCall(p.RunRequested.GetFromCall()); err != nil {
 			return err
 		}
@@ -703,6 +730,12 @@ func (s *State) apply(e *v1.Event) error {
 			s.Delegated = p.RunRequested.GetRunId()
 		}
 		run := &Run{ID: p.RunRequested.GetRunId(), Status: RunQueued, RequestedAt: e.GetTime().AsTime()}
+		if t := p.RunRequested.GetTrigger(); t != nil {
+			run.Trigger = t
+			pos := s.Captures.Streams[t.GetStream()]
+			pos.TriggeredSeq = t.GetCaptureSeq()
+			s.Captures.Streams[t.GetStream()] = pos
+		}
 		if bg != nil {
 			run.FromBackground = bg.GetCallId()
 			s.settleBackground(bg.GetCallId())
@@ -712,6 +745,9 @@ func (s *State) apply(e *v1.Event) error {
 		s.History = append(s.History, e)
 
 	case *v1.Event_Steered:
+		if IsTriggerInputID(p.Steered.GetInputId()) {
+			return errors.New("trigger input id in steered input")
+		}
 		if _, err := s.activeRun(p.Steered.GetRunId()); err != nil {
 			return err
 		}
@@ -844,6 +880,9 @@ func (s *State) apply(e *v1.Event) error {
 
 	case *v1.Event_ToolResult:
 		m := p.ToolResult
+		if IsTriggerInputID(m.GetInputId()) {
+			return errors.New("trigger input id in tool result")
+		}
 		var r *Run
 		var err error
 		if m.GetAttempt() == 0 {

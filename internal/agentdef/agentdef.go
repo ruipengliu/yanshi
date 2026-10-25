@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -54,6 +55,13 @@ type Stream struct {
 	// ExchangeGap 是交谈间隔：相邻两段的说话时间相隔超过它，就是两段交谈（docs/design/captures.md §5），
 	// 默认 5 分钟。一个 Session 中沿用第一次提交的读取位置中的值，改动从新的 Session 起生效。
 	ExchangeGap time.Duration `yaml:"exchange_gap"`
+	Trigger     *Trigger      `yaml:"trigger"`
+}
+
+// Trigger 是流静默之后开启 Run 的声明（ADR-0040）；按钟点的整理由业务线提交。
+type Trigger struct {
+	Quiet time.Duration `yaml:"quiet"`
+	Input string        `yaml:"input"`
 }
 
 // DefaultExchangeGap 是交谈间隔的默认值。
@@ -70,6 +78,31 @@ func (d *Def) Stream(name string) (*Stream, bool) {
 		}
 	}
 	return nil, false
+}
+
+// NextTrigger 返回最早的未消费触发。截止时间取写入时间，设备时钟不影响调度；读取间隔一旦固定，静默期不能比它短。
+func (d *Def) NextTrigger(st *session.State) (*Stream, time.Time) {
+	if st.Closed != nil || st.Active() != nil {
+		return nil, time.Time{}
+	}
+	var next *Stream
+	var at time.Time
+	for i := range d.Streams {
+		s := &d.Streams[i]
+		pos := st.Captures.Streams[s.Name]
+		if s.Trigger == nil || pos.LastSeq <= pos.TriggeredSeq {
+			continue
+		}
+		quiet := s.Trigger.Quiet
+		if rd := st.Captures.Read[s.Name]; rd != nil {
+			quiet = max(quiet, time.Duration(rd.GetExchangeGapMs())*time.Millisecond)
+		}
+		due := pos.LastAt.Add(quiet)
+		if next == nil || due.Before(at) || (due.Equal(at) && s.Name < next.Name) {
+			next, at = s, due
+		}
+	}
+	return next, at
 }
 
 // DelegationConfig 限制委托。Timeout 属于被委托的 Agent（它多久应当做完）；MaxDepth 与 MaxFanout 属于委托方。
@@ -192,6 +225,11 @@ func (d *Def) validate() error {
 			st.ExchangeGap = DefaultExchangeGap
 		}
 		seen[st.Name] = true
+		if t := st.Trigger; t != nil {
+			if t.Quiet < st.ExchangeGap || t.Quiet <= 0 || strings.TrimSpace(t.Input) == "" {
+				return fmt.Errorf("agent %s@%s: stream %q: trigger requires input and quiet >= exchange_gap", d.Name, d.Version, st.Name)
+			}
+		}
 	}
 	return nil
 }

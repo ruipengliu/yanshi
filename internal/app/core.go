@@ -170,7 +170,8 @@ func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.Idle
 		Artifacts: c.Artifacts, Memory: c.Memory, Live: c.opts.Live, LiveEndpoint: c.opts.LiveEndpoint, Logger: c.opts.Logger,
 		LeaseTTL: c.opts.LeaseTTL, Heartbeat: c.opts.LeaseTTL / 3, Idle: idle, Pool: pool,
 		Meter: c.opts.Meter, Quotas: c.opts.Quotas, Moderator: c.Service.Moderator,
-		DrainTimeout: c.opts.DrainTimeout, Faults: c.opts.Injector,
+		TriggerAdmission: c.Service,
+		DrainTimeout:     c.opts.DrainTimeout, Faults: c.opts.Injector,
 		Background: c.Service, BackgroundGrace: c.opts.BackgroundGrace, BackgroundTimeout: c.opts.BackgroundTimeout,
 	}
 	if c.opts.BackgroundGrace >= 0 {

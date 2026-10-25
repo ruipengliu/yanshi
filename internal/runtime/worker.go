@@ -58,6 +58,11 @@ type BackgroundSettler interface {
 	ExpireBackground(ctx context.Context, st *session.State, callID string) error
 }
 
+// TriggerAdmission 复用 service 开启新 Run 的检查；非零时间表示暂不接受，应停放后复查，不消费位置。
+type TriggerAdmission interface {
+	AdmitTrigger(ctx context.Context, st *session.State) (time.Time, error)
+}
+
 // Reporter 把委托派生的子 Session 中 Run 的终态写回父调用（delegation.Delegator，docs/design/m5-multi-agent.md）。
 type Reporter interface {
 	Report(ctx context.Context, child *session.State) error
@@ -114,8 +119,9 @@ type Config struct {
 	DrainTimeout time.Duration
 	// Meter 非空时记录每次模型调用的用量；Quotas 非空时在每次模型调用前检查配额
 	// （docs/design/m4-quota-usage.md）。
-	Meter  *usage.Meter
-	Quotas *usage.Quotas
+	Meter            *usage.Meter
+	Quotas           *usage.Quotas
+	TriggerAdmission TriggerAdmission
 	// Moderator 非空时，模型输出（回复文本与调用参数）在写日志之前检查（docs/design/m4-moderation.md）。
 	Moderator moderation.Moderator
 	// QuotaRecheck 是因配额挂起的 Run 重新检查的最长间隔（默认 10 分钟），使调高配额后及时恢复。
@@ -340,9 +346,21 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 				return true, err
 			}
 		}
-		// 有未了结的后台调用时不能移出队列：没有人会在截止时间叫醒它。停放到最早的截止时间，期间设备结果、
-		// 用户输入照常唤醒。
-		if until, ok := w.st.NextBackgroundDeadline(); ok {
+		until, ok := w.st.NextBackgroundDeadline()
+		def, err := w.triggerDef(w.st)
+		if err != nil {
+			return false, err
+		}
+		if stream, due := def.NextTrigger(w.st); stream != nil {
+			if !w.now().Before(due) {
+				return true, w.trigger(ctx)
+			}
+			if !ok || due.Before(until) {
+				until, ok = due, true
+			}
+		}
+		// 后台调用与触发共用最早截止时间；用户输入、设备结果照常原子唤醒。
+		if ok {
 			return true, w.park(ctx, until)
 		}
 		return true, w.release(ctx, true)

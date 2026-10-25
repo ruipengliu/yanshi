@@ -24,11 +24,12 @@ import {
  *   agent        使用脚本化模型的 Agent，默认 console
  *   helper       委托场景的目标 Agent（脚本化模型），默认 console-helper
  *   capture      开启旁听的 Agent（脚本化模型，白名单含 captures），默认 console-capture
+ *   trigger      静默触发的 Agent（脚本化模型，2 秒静默），默认 console-trigger
  *   users        [{endUser, token}, {endUser, token}]：EndUser A 与 B（B 只用于隔离检查）
  */
 export class Context {
   constructor(env, log) {
-    this.env = { agent: "console", capture: "console-capture", ...env };
+    this.env = { agent: "console", capture: "console-capture", trigger: "console-trigger", ...env };
     this.log = log;
     this.devices = [];
     this.views = [];
@@ -1085,6 +1086,36 @@ export const SCENARIOS = [
         "Run 经 captures 读出转写，注明说话人",
       );
       c.check(wv.payloads("capture_appended").length === 1, "日志中只有一批旁听");
+      return { sessionId: sid };
+    },
+  },
+
+  {
+    id: "capture-trigger",
+    title: "旁听静默触发",
+    description: "手机提交旁听，静默后由平台开启后台 Run；网页和手机看到同一次触发，没有新旁听时不重复，下一段只读新内容。",
+    async run(c) {
+      const phone = await c.device("phone", { preset: "phone" });
+      const web = await c.device("web", { preset: "web" });
+      const sid = await c.newSession(phone, c.env.trigger);
+      const pv = c.view(phone, sid);
+      const wv = c.view(web, sid);
+      await phone.submitCaptures(sid, [{ speaker: "wearer", text: "明天发报价" }]);
+      const first = await wv.waitFor("platform trigger", () => wv.payloads("run_requested").find((p) => p.trigger));
+      c.check(first.trigger.stream === "transcript" && Number(first.trigger.capture_seq) > 0, "触发记录流与 Capture 位置");
+      const captureEvent = wv.events.find((e) => e.capture_appended);
+      const triggerEvent = wv.events.find((e) => e.run_requested?.trigger);
+      c.check(Date.parse(triggerEvent.time) - Date.parse(captureEvent.time) >= 2000, "按服务端写入时间等待静默期");
+      await c.runEnd(wv, first.run_id);
+      await pv.waitFor("same trigger on phone", () => pv.payloads("run_requested").find((p) => p.run_id === first.run_id));
+      c.check(wv.reply(first.run_id).includes("明天发报价"), "触发的 Run 读到旁听");
+      await c.sleep(2500);
+      c.check(wv.payloads("run_requested").length === 1, "没有新旁听时不重复触发");
+      await phone.submitCaptures(sid, [{ speaker: "wearer", text: "周五确认合同" }]);
+      const second = await wv.waitFor("next trigger", () => wv.payloads("run_requested").find((p) => p.trigger && p.run_id !== first.run_id));
+      await c.runEnd(wv, second.run_id);
+      c.check(wv.reply(second.run_id).includes("周五确认合同") && !wv.reply(second.run_id).includes("明天发报价"), "下一次触发从已提交读取位置接着读");
+      await phone.closeSession(sid);
       return { sessionId: sid };
     },
   },

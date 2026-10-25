@@ -69,7 +69,7 @@ message CaptureSegment {
 1. 校验：`stream` 未登记、`capture_id` 为空或超过 128 字节（`MaxInputIDLen`）、超过 200 段或单段超过 2000 字、客户端设置了 `redacted`、`time_zone` 不是 IANA 时区名（或是 `Local`）时返回 invalid。写错的时区会让整理显示错误的日期，所以拒绝而不是悄悄不显示。
 2. `capture_id` 在最近的窗口中（`State.Captures`，§4）：返回 `duplicate`，不写入。决策之前与决策中各查一次，与输入去重相同。
 3. AgentDef 没有声明这个流（`streams`）：返回 invalid。防止 Capture 写进 Project 或助手 Session。
-4. 内容安全（下节），然后在 `session.Store.Update` 的决策中：Session 已关闭返回 conflict（已删除照常 not found）；否则写入一个 `CaptureAppended`，不唤醒 Session（Capture 不开启 Run，ADR-0036）。
+4. 内容安全（下节），然后在 `session.Store.Update` 的决策中：Session 已关闭返回 conflict（已删除照常 not found）；否则写入一个 `CaptureAppended`，有触发声明时，仅在流从无未消费位置变为有时原子唤醒（Capture 本身不开启 Run，ADR-0036、ADR-0040）。
 
 不做准入与配额检查：它们只约束新 Run，Capture 不调用模型。
 
@@ -91,7 +91,8 @@ Capture 与输入一样更新索引中的 `LastInputAt`（受 `TouchEvery` 节�
 
 - 最近 512 个 `capture_id` 的窗口（`MaxRecentCaptures`），供去重；
 - Capture 的数量、最后一个 Capture 的序号与写入时间（更新索引；业务线可以据数量判断有没有新的旁听）；
-- 每个流已读到的位置 `Read`（§5 的接着读）。
+- 每个流已读到的位置 `Read`（§5 的接着读）；
+- 每个流最后一次 Capture 的位置与写入时间、上次触发到的位置 `Streams`（ADR-0040）。
 
 Capture 的内容不进入 `State`，也不追加到 `History`：一天的转写可能有十几万字，放进投影会使每个快照都随之增大。`captures` 工具从日志按序号读取。关闭之后的 Capture 被 `Apply` 拒绝；`stream` 为空或未登记的同样被拒绝（不读 ADR-0039 之前写下的日志）。
 
@@ -224,7 +225,6 @@ Session 已在按保留期删除（对外已不可见）时，用户再删除它
 ## 12. 未做
 
 - **实时判断**：每批 Capture 判断是否需要立即提醒。等评测留出集能确定阈值后再做（ADR-0030）。
-- **平台触发整理**：AgentDef 在流上声明 `trigger`，静默一段时间后由平台开启 Run（ADR-0040，[m5](./m5-inputs-triggers-loops.md) §6）。实现之前由业务线定时提交。
 - **引用文字的核对**：在平台侧计算整理结果与被引用原话的字符重合度（与写入闸门的依据判定相同），再附进 `_meta`。
 - **跨 Session 投递的原语**：等第二条业务线需要时再做。
 - **非文字的采集**（照片、位置）：每一种另立 ADR。

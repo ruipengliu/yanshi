@@ -2,12 +2,15 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/moderation"
 	"yanshi/internal/session"
+	"yanshi/internal/usage"
 )
 
 // 统一检查点（docs/design/m5-inputs-triggers-loops.md §4）：所有写进日志的入口按同一顺序检查——拒绝平台专属内容、去重、
@@ -42,10 +45,29 @@ func (s *Service) moderate(ctx context.Context, req moderation.Request) error {
 
 // admitRun 是开启新 Run 之前的准入（admission 为 false 时跳过，如委托：子 Run 是进行中的父 Run 的一部分）与配额检查。
 func (s *Service) admitRun(ctx context.Context, st *session.State, admission bool) error {
+	return s.admitRunAt(ctx, st, admission, "submit")
+}
+
+func (s *Service) admitRunAt(ctx context.Context, st *session.State, admission bool, where string) error {
 	if admission && s.Admission != nil {
 		if err := s.Admission.Admit(ctx, st.Created.GetBusinessLine()); err != nil {
 			return err
 		}
 	}
-	return s.CheckQuota(ctx, st, "submit")
+	return s.CheckQuota(ctx, st, where)
+}
+
+// AdmitTrigger 与用户开启 Run 走同一准入、配额检查。拒绝时返回下次检查时间，不消费触发位置；固定输入不需送检。
+func (s *Service) AdmitTrigger(ctx context.Context, st *session.State) (time.Time, error) {
+	err := s.admitRunAt(ctx, st, true, "trigger")
+	var quota *usage.ExceededError
+	var overloaded *OverloadedError
+	switch {
+	case errors.As(err, &quota):
+		return quota.Period.ResetAt, nil
+	case errors.As(err, &overloaded):
+		return overloaded.RetryAt, nil
+	default:
+		return time.Time{}, err
+	}
 }

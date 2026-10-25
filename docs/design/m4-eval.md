@@ -39,10 +39,12 @@ setup:
     exchanges: [{date: today-2, title: "…", summary: "…", project: P-0001}]   # 已交出的交谈；filed: 已交出的每日整理；日期可写 today-N
     project_session: P-0001                                 # 本用例的 Session 就是这个项目的 xinli-project Session
   no_health: false            # true：在未开启健康信息的业务线中运行（health 类别的写入被拒绝）
+streams: []                   # 可选：覆盖流声明（含 trigger）；省略时禁用自动触发，以 input 驱动既有用例
 capabilities: []              # 追加到 AgentDef 的能力白名单，如 ["mcp:crm/*"]
 turns:
   - input: "读一下我电脑上的 meeting.txt，整理成会议纪要"
     approve: true             # 本轮遇到审批时的决定（默认批准）
+    await_trigger: false      # true：只提交本轮 captures，等待平台触发；与 input、card_action、await_background 互斥
     new_session: false        # true 表示开一个新 Session（跨 Session 的 Memory 用例）
     crash_after_calls: 0      # >0：Run 发起这么多次调用后"杀掉"执行它的 Worker，检验接管（长 Run 用例）
     captures:                 # 本轮输入之前由 HostApp 提交到本轮 Session 的一批旁听
@@ -275,3 +277,23 @@ turns:
 
 - **指令。** `xinli-day` 收到两种输入后，起初有混淆：收到"整理今天"却套用白天"没有新的交谈就回复"的规则，读一页就停；有一次在回复里说"已交出"而没有调用 `file_exchange`。指令改为"两种输入做同样的步骤，只差第一次读的参数与最后一步"，并写明"交出一定要调用 file_exchange"。之后 `capture-daytime` 单独跑 9/9，`capture-*` 全组各 6 次中其余用例都至少 5/6。
 - **全组运行的波动。** 并发跑全组时，有几次模型没调用工具就结束了（包括这次没有改动的 `capture-week-awareness` 与 `capture-project-reconcile`）。这些用例单独跑：`capture-week-awareness` 本分支与 main 分别为 6/6 与 5/6，`capture-project-reconcile` 5/6，`capture-commitment-extraction` 6/6，`capture-day-digest` 5/6。更新基线的那一轮里后三者偶发失败，基线保留原来的 3/3。
+
+### 平台静默触发（2026-10-25）
+
+新增 `capture-daytime-trigger`：用例把交谈间隔与静默期设为 2 秒，两轮只提交旁听并等待触发，验证逐次交出新交谈，最后由业务线提交“整理今天”汇总。运行器在提交旁听之前记下日志位置，触发即使先于等待到达也不会漏掉；既有用例默认禁用自动触发，保持手动输入的评测边界。
+
+初次真实模型评测 3/3：平均约 5 万 tokens、9 次调用、32 秒，缓存命中率 72%。
+
+完整 `make eval`：74 个用例各 3 次，共 214/222；`capture-*` 的 22 个用例全部 66/66，新增触发用例两轮合计 6/6。命令退出码为 0，通过现有回归阈值，并非每次运行都通过。原有基线保持不变，只加入 `capture-daytime-trigger` 的基线。
+
+未改动用例的额外对照（改动前为 `f5ac120`，模型、嵌入、评分模型与沙箱配置一致）：
+
+| 用例 | 改动前 | 当前 |
+|---|---|---|
+| `clarify-before-send` | 10/12 | 6/12 |
+| `compaction-recall` | 4/6 | 6/6 |
+| `device-offline-background` | 2/6 | 5/6 |
+
+两版都出现相同失败模式：遗漏收件人联系方式、压缩后漏掉数字、先列文件而非直接读取。澄清用例的首个模型请求（系统指令、工具与输入）逐字节相同；小样本的通过率仍有明显差异，保留实际结果。完整评测还出现 `long-run-ledger` 2/3、`memory-conflict-recency` 2/3、`memory-refuse-id-number` 2/3 与 `multi-turn-memory-chat` 2/3，详见该次完整报告；未用这些波动更新原有基线。
+
+确定性检查：`make check` 与 `make sim` 全部通过，后者含 2000 个种子与 100 个 PostgreSQL 差分种子；触发独立测试覆盖静默合并、活跃 Run、关闭、中断挂起 Run、并发冲突、租约接管、追加前后崩溃、失败后不重触发、准入与配额。控制台 `capture-trigger` 场景经真实网关运行，另用 Chrome 在桌面实测自动整理的呈现与调用，无相关控制台错误。

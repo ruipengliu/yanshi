@@ -11,6 +11,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"yanshi/internal/agentdef"
 	"yanshi/internal/xinlimock"
 )
 
@@ -26,6 +27,8 @@ type Case struct {
 	Requires []string `yaml:"requires"`
 	// Capabilities 追加到被评测 AgentDef 的能力白名单（如 "mcp:crm/*"）。
 	Capabilities []string `yaml:"capabilities"`
+	// Streams 覆盖流声明，以较短静默期评测平台触发。未提供时禁用自动触发，既有用例由每轮 input 明确驱动。
+	Streams []agentdef.Stream `yaml:"streams"`
 	// Context 覆盖 AgentDef 的上下文配置（零值字段不覆盖）。
 	Context struct {
 		Window        int `yaml:"window"`
@@ -210,6 +213,9 @@ type Turn struct {
 	// AwaitBackground 为 true 时本轮不提交输入，而是等待后台调用的了结（ADR-0035）：设备上线后送达的结果（或到期）
 	// 作为一条输入开启新 Run（或并入进行中的 Run），本轮检查的是那个 Run。须与 Input 二选一。
 	AwaitBackground bool `yaml:"await_background"`
+	// AwaitTrigger 不提交输入，等待本轮旁听的静默触发；triggerAfter 由运行器在提交旁听之前记录，防止漏掉已到达的触发。
+	AwaitTrigger bool `yaml:"await_trigger"`
+	triggerAfter uint64
 	// Captures 是本轮输入之前由 HostApp 提交到本轮 Session 的一批旁听（docs/design/captures.md §3）；
 	// 跨天的用例在 new_session 的一轮提交新一天的旁听。
 	Captures []CaptureSegment `yaml:"captures"`
@@ -320,6 +326,18 @@ func LoadSuite(dir string) ([]*Case, error) {
 		for i, t := range c.Turns {
 			if t.AwaitBackground && (t.Input != "" || t.CardAction != nil || t.NewSession || c.Call) {
 				return nil, fmt.Errorf("%s: turn %d awaits a background result and cannot also submit input", f, i+1)
+			}
+			if t.AwaitTrigger && (t.Input != "" || t.CardAction != nil || t.AwaitBackground || c.Call) {
+				return nil, fmt.Errorf("%s: turn %d awaits a trigger and cannot also submit input", f, i+1)
+			}
+			if t.AwaitTrigger {
+				enabled := false
+				for _, stream := range c.Streams {
+					enabled = enabled || stream.Trigger != nil
+				}
+				if !enabled {
+					return nil, fmt.Errorf("%s: turn %d awaits a trigger without a streams trigger declaration", f, i+1)
+				}
 			}
 			if t.CapturesFile != "" {
 				b, err := os.ReadFile(filepath.Join(dir, t.CapturesFile))
