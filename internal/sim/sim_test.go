@@ -131,7 +131,7 @@ func TestSimulationWithFaults(t *testing.T) {
 	})
 	requireCoverage(t, total, "Runs", "Steers", "Interrupts", "Crashes", "Takeovers", "OutcomeUnknown", "Retried",
 		"NodeCrashes", "Redeliveries", "Approvals", "Denials", "Suspensions", "DeviceResults", "Timeouts",
-		"ControllerCrashes", "SandboxExecs", "Reaps", "EnqueueInterleavings", "Closes", "Deletions", "JanitorCrashes", "DeletionsCompleted", "Recalls", "MemorySaves", "Compactions", "SummaryFaults", "Overflows", "AttemptsAfterCompaction",
+		"ControllerCrashes", "SandboxExecs", "Reaps", "EnqueueInterleavings", "Closes", "Deletions", "JanitorCrashes", "DeletionsCompleted", "Recalls", "MemorySaves", "Compactions", "SummaryFaults", "InvalidSummaries", "Overflows", "AttemptsAfterCompaction",
 		"QuotaSuspensions", "QuotaRejections", "QuotaResumes", "AccountDeletions", "AgentSwitches",
 		"InputBlocks", "OutputBlocks", "ModerationErrors", "MemoryApprovals", "PresenceWrites", "PresenceWithdrawn",
 		"Questions", "Answers", "TypedAnswers", "InvalidAnswers", "QuestionTimeouts", "UIContextInputs", "DuplicateInputs",
@@ -144,6 +144,17 @@ func TestSimulationWithFaults(t *testing.T) {
 		"TriggeredRuns", "TriggerStoreFaultsBefore", "TriggerStoreFaultsAfter")
 }
 
+func TestExternalLoopsWithFaults(t *testing.T) {
+	list := seedList()
+	if *seed == 0 {
+		list = list[:max(len(list)/5, 1)]
+	}
+	total := parallelSeeds(t, list, func(t *testing.T, s uint64) Stats {
+		return run(t, s, Options{Faults: true, ExternalLoop: true}).Stats
+	})
+	requireCoverage(t, total, "LoopRequests", "LoopStates", "LoopTimeouts", "LoopErrors", "LoopDuplicates", "LoopStoreFaultsBefore", "LoopStoreFaultsAfter")
+}
+
 // TestLongRunsWithFaults 让 Run 持续上百轮，检验压缩在故障下保持上下文有界、调用配对完整，且长 Run 能跑完。
 func TestLongRunsWithFaults(t *testing.T) {
 	list := seedList()
@@ -151,9 +162,9 @@ func TestLongRunsWithFaults(t *testing.T) {
 		list = list[:max(len(list)/5, 1)]
 	}
 	total := parallelSeeds(t, list, func(t *testing.T, s uint64) Stats {
-		return run(t, s, Options{Faults: true, LongRuns: true, Sessions: 2, Ticks: 1500}).Stats
+		return run(t, s, Options{Faults: true, LongRuns: true, ExternalLoop: s%2 == 0, Sessions: 2, Ticks: 1500}).Stats
 	})
-	requireCoverage(t, total, "Compactions", "SummaryFaults", "Overflows", "AttemptsAfterCompaction", "Takeovers",
+	requireCoverage(t, total, "Compactions", "SummaryFaults", "InvalidSummaries", "Overflows", "AttemptsAfterCompaction", "Takeovers",
 		"Suspensions", "LongRunsCompleted", "Handoffs")
 }
 
@@ -161,7 +172,7 @@ func TestLongRunsWithFaults(t *testing.T) {
 // 移交长任务：它正常结束 Attempt，不算接管（ADR-0029）。
 func TestSimulationWithoutFaultsNeverFails(t *testing.T) {
 	total := parallelSeeds(t, seedList(), func(t *testing.T, s uint64) Stats {
-		st := run(t, s, Options{}).Stats
+		st := run(t, s, Options{ExternalLoop: s%2 == 0}).Stats
 		if st.Failed != 0 || st.Takeovers != 0 || st.OutcomeUnknown != 0 {
 			t.Fatalf("seed %d: fault-free run had failures/takeovers: %+v", s, st)
 		}
@@ -180,7 +191,7 @@ func TestSimulationIsDeterministic(t *testing.T) {
 			for j := range prints[i] {
 				t.Run(fmt.Sprintf("seed%d-%d", s, j), func(t *testing.T) {
 					t.Parallel()
-					prints[i][j] = run(t, s, Options{Faults: true, LongRuns: s == 7}).Fingerprint()
+					prints[i][j] = run(t, s, Options{Faults: true, LongRuns: s == 7, ExternalLoop: s == 42}).Fingerprint()
 				})
 			}
 		}

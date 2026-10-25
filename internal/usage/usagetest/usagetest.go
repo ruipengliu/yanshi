@@ -29,6 +29,23 @@ func spent(t *testing.T, s usage.Store, bl, eu string, from, to time.Time) int64
 func Run(t *testing.T, newStore func(t *testing.T) usage.Store) {
 	ctx := context.Background()
 
+	t.Run("LoopStepsSurviveDeduplicationAndAnonymization", func(t *testing.T) {
+		s := newStore(t)
+		e := &usage.Entry{ID: "loop1", BusinessLine: "bl", EndUser: "u", Kind: usage.Loop, Model: "loop/xinli", Cost: 250, At: t0}
+		for range 2 {
+			if err := s.Record(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := s.AnonymizeEntry(ctx, e.ID); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := s.Report(ctx, usage.Query{BusinessLine: "bl", From: t0, To: t0.Add(time.Hour), GroupBy: usage.ByEndUser})
+		if err != nil || len(rows) != 1 || rows[0].Key != usage.Anonymous || rows[0].LoopSteps != 1 || rows[0].Cost != 250 || rows[0].InputTokens != 0 {
+			t.Fatalf("loop report=%+v err=%v", rows, err)
+		}
+	})
+
 	t.Run("RecordIsIdempotent", func(t *testing.T) {
 		s := newStore(t)
 		e := entry("u1", "a", "x", 100, t0.Add(10*time.Minute))
@@ -112,11 +129,11 @@ func Run(t *testing.T, newStore func(t *testing.T) usage.Store) {
 				t.Errorf("Report(%s, %q) = %s, want %s", by, eu, got, want)
 			}
 		}
-		check(usage.ByDay, "", "[{2026-03-01 1 1 10 6 2 0} {2026-03-02 3 14 20 12 4 1500}]")
-		check(usage.ByEndUser, "", "[{x 2 3 20 12 4 0} {y 2 12 10 6 2 1500}]")
-		check(usage.ByModel, "", "[{p/m 3 7 30 18 6 0} {sandbox 1 8 0 0 0 1500}]")
-		check(usage.ByModel, "y", "[{p/m 1 4 10 6 2 0} {sandbox 1 8 0 0 0 1500}]")
-		check(usage.ByAgent, "", "[{ 1 8 0 0 0 1500} {a@x 2 3 20 12 4 0} {a@y 1 4 10 6 2 0}]")
+		check(usage.ByDay, "", "[{2026-03-01 1 1 10 6 2 0 0} {2026-03-02 3 14 20 12 4 1500 0}]")
+		check(usage.ByEndUser, "", "[{x 2 3 20 12 4 0 0} {y 2 12 10 6 2 1500 0}]")
+		check(usage.ByModel, "", "[{p/m 3 7 30 18 6 0 0} {sandbox 1 8 0 0 0 1500 0}]")
+		check(usage.ByModel, "y", "[{p/m 1 4 10 6 2 0 0} {sandbox 1 8 0 0 0 1500 0}]")
+		check(usage.ByAgent, "", "[{ 1 8 0 0 0 1500 0} {a@x 2 3 20 12 4 0 0} {a@y 1 4 10 6 2 0 0}]")
 	})
 
 	t.Run("DeleteEndUserKeepsTotals", func(t *testing.T) {

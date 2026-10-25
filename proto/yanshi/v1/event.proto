@@ -320,7 +320,7 @@ message Usage {
   uint64 reasoning_tokens = 4;
 }
 
-// AssistantMessage 是一次完整的模型输出；tool_calls 即 Capability 调用请求。
+// AssistantMessage 是内置或外部循环的一次完整输出；tool_calls 即 Capability 调用请求。
 message AssistantMessage {
   string run_id = 1;
   uint32 attempt = 2;
@@ -337,6 +337,10 @@ message AssistantMessage {
   uint32 first_token_ms = 9;
   // finish_reason 是提供商给出的结束原因，如 "stop"、"tool_calls"、"length"。
   string finish_reason = 10;
+  // 外部循环的状态，只供下一步使用，不发送到客户端（ADR-0041）。
+  bytes loop_state = 11;
+  // 外部循环的登记名；内置循环为空。
+  string loop = 12;
 }
 
 // ToolCallStarted 在执行 Capability 之前落盘，用于故障恢复时判断调用是否可能已产生副作用。

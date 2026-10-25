@@ -37,6 +37,7 @@ import (
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
 	"yanshi/internal/live/peer"
+	"yanshi/internal/loop"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
@@ -251,6 +252,7 @@ func serve(args []string) error {
 	sandboxImage := fs.String("sandbox-image", "yanshi-sandbox:dev", "沙箱镜像（make sandbox-image 构建）")
 	sandboxRuntime := fs.String("sandbox-runtime", "", "沙箱容器运行时，如 runsc（gVisor）")
 	mcpDir := fs.String("mcp", "mcp", "远程 MCP Server 登记目录（docs/design/m5-mcp.md）；不存在时不启用")
+	loopDir := fs.String("loops", "loops", "外部循环登记目录（docs/design/m5-inputs-triggers-loops.md）；不存在时不启用")
 	xinliMock := fs.String("xinli-mock", "", "开发部署：为这些业务线（逗号分隔）登记进程内模拟的 xinli MCP Server（docs/design/captures-xinli.md §9），"+
 		"供调试控制台试用旁听的每日整理；数据只在内存中。不得用于生产")
 	embedModel := fs.String("embedding-model", os.Getenv("YANSHI_EMBEDDING_MODEL"), "Memory 检索用的嵌入模型（provider/model，如 ark/doubao-embedding-vision-251215）；为空时按文本相似度检索")
@@ -389,6 +391,11 @@ func serve(args []string) error {
 	if *embedModel != "" {
 		opts.Embedder, opts.EmbedModel = gw, *embedModel
 	}
+	loopServers, err := loop.LoadDir(*loopDir)
+	if err != nil {
+		return fmt.Errorf("load external loops: %w", err)
+	}
+	opts.Loops = &loop.HTTP{Servers: loopServers}
 	mcpServers, err := mcpcap.LoadDir(*mcpDir)
 	if err != nil {
 		return fmt.Errorf("load MCP servers: %w", err)
@@ -659,6 +666,12 @@ func metering(path string, lines []auth.BusinessLine, agents *agentdef.Registry,
 	}
 	var missing []string
 	for _, d := range agents.All() {
+		if d.Loop != nil && !prices.HasLoop(d.Loop.Server) {
+			name := "loop/" + d.Loop.Server
+			if !slices.Contains(missing, name) {
+				missing = append(missing, name)
+			}
+		}
 		for _, m := range []string{d.Model, d.Context.SummaryModel, d.Call.Model} {
 			if m != "" && !prices.Has(m) && !slices.Contains(missing, m) {
 				missing = append(missing, m)

@@ -1,6 +1,6 @@
 # 输入、触发与外部循环
 
-> 状态：已确认（2026-10-25）；第 1、2 步已实现，第 3 步待做 · 依赖：[M0 核心原语](./m0-core-primitives.md)、[旁听](./captures.md)、[旁听业务线 xinli](./captures-xinli.md)、[Memory 与 Grant](./m4-memory-grant.md)、[模型调用](./model-calls.md) · ADR-0039、ADR-0040、ADR-0041 · 术语：`CONTEXT.md` 的 Provenance、Stream、Trigger、Loop
+> 状态：三步已实现（2026-10-25）；`make check`、`make sim` 全绿，完整 `make eval` 221/225、退出 0、无回归；效果与成本见 [评测记录](./m4-eval.md) §12 · 依赖：[M0 核心原语](./m0-core-primitives.md)、[旁听](./captures.md)、[旁听业务线 xinli](./captures-xinli.md)、[Memory 与 Grant](./m4-memory-grant.md)、[模型调用](./model-calls.md) · ADR-0039、ADR-0040、ADR-0041 · 术语：`CONTEXT.md` 的 Provenance、Stream、Trigger、Loop
 
 目标是内核只做一次：以后加一种新的采集内容或一种新的业务玩法，不再改内核；Agent 怎么想、怎么做也不受 YAML 的限制。本文把现在为旁听写进内核的部分收成四个通用原语（来源、流、触发、循环），所有写进日志的内容都经过同一个检查点。
 
@@ -149,9 +149,9 @@ loop:
 model: ark/doubao-seed-2-1-lite-260915:minimal  # 仍然必填：压缩摘要用它（或 context.summary_model）
 ```
 
-登记与远程 MCP 相同（`mcpcap.Server`）：`name`、`business_line`、`url`、`headers`（`${VAR}` 从环境变量注入）、`timeout`。只有同一业务线的 Session 能用这个循环，否则 Run 以配置错误失败。
+登记包含与远程 MCP 相同的字段：`name`、`business_line`、`url`、`headers`（`${VAR}` 从环境变量注入）、`timeout`。只有同一业务线的 Session 能用这个循环，否则 Run 以配置错误失败。登记另须以 `data_policy_accepted: true` 确认上下文保留与删除义务；完整接入说明见 [外部循环接入](../external-loops.md)。
 
-**每一步一问。** 内置循环中"调用模型"的那一步，换成调用业务线的服务；其余步骤不变。平台照常组装上下文（含召回与压缩）、照常执行调用。契约在 proto 中定义（拟新增 loop.proto），经 HTTP 以 JSON 传输：
+**每一步一问。** 内置循环中"调用模型"的那一步，换成调用业务线的服务；其余步骤不变。平台照常组装上下文（含召回与压缩）、照常执行调用。契约在 proto 中定义（`loop.proto`），经 HTTP 以 JSON 传输：
 
 ```proto
 message LoopStepRequest {

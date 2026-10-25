@@ -38,6 +38,7 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/live"
 	"yanshi/internal/live/peer"
+	"yanshi/internal/loop"
 	"yanshi/internal/model"
 	"yanshi/internal/model/script"
 	"yanshi/internal/moderation"
@@ -107,7 +108,8 @@ type stores struct {
 	blobs     artifact.BlobStore
 	artifacts *artifact.Service
 	// mcp 为 nil 时没有远程 MCP 工具。
-	mcp capability.MCPSource
+	mcp   capability.MCPSource
+	loops loop.Client
 	// pusher 非 nil 时启用提醒，推送交给它。
 	pusher notify.Pusher
 	// voice 是 Call 的脚本化实时语音模型；holdFor 是 run_task 挂起等待结果的时长（0 为默认）。
@@ -146,7 +148,8 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 		// capture 接收旁听转写（docs/design/captures.md）。
 		&agentdef.Def{Name: "capture", Version: "1", Model: "script/any", Capabilities: []string{"captures"}, Streams: []agentdef.Stream{{Name: session.StreamTranscript}}},
 		&agentdef.Def{Name: "trigger", Version: "1", Model: "script/any", Capabilities: []string{"captures"}, Streams: []agentdef.Stream{{Name: session.StreamTranscript,
-			ExchangeGap: 2 * time.Second, Trigger: &agentdef.Trigger{Quiet: 2 * time.Second, Input: `call captures {"after":"new"}`}}}})
+			ExchangeGap: 2 * time.Second, Trigger: &agentdef.Trigger{Quiet: 2 * time.Second, Input: `call captures {"after":"new"}`}}}},
+		&agentdef.Def{Name: "loop", Version: "1", Model: "script/any", Loop: &agentdef.Loop{Server: "test"}, Capabilities: []string{"clock_now"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +170,7 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 		bgTimeout = time.Minute
 	}
 	core := app.NewCore(st.Stores, app.Options{
-		Clock: clk, Agents: agents, Model: gw, Blobs: st.blobs, NodeAuth: node.TokenAuth{Verifier: verifier},
+		Clock: clk, Agents: agents, Model: gw, Loops: st.loops, Blobs: st.blobs, NodeAuth: node.TokenAuth{Verifier: verifier},
 		SandboxTools: true, MCP: st.mcp, DefaultTimeout: time.Minute,
 		// 后台调用（ADR-0035）的宽限期配小：调试控制台的场景要在几秒内看到调用转入后台。
 		BackgroundGrace: 3 * time.Second, BackgroundTimeout: bgTimeout,

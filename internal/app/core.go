@@ -17,6 +17,7 @@ import (
 	"yanshi/internal/janitor"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
+	"yanshi/internal/loop"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
@@ -41,7 +42,9 @@ type Options struct {
 	IDs    func(prefix string) ids.Generator
 	Agents *agentdef.Registry
 	Model  model.Provider
-	Blobs  artifact.BlobStore
+	// Loops 非 nil 时可使用显式登记的外部循环；未声明 loop 的 AgentDef 始终使用 Model。
+	Loops loop.Client
+	Blobs artifact.BlobStore
 	// NodeAuth 验证 Node 连接的身份；没有默认值，开发环境须显式给出 node.InsecureDevAuth{}。
 	NodeAuth node.Authenticator
 
@@ -165,7 +168,7 @@ func NewCore(stores Stores, opts Options) *Core {
 // ADR-0029），其余来自对象图。返回值可以在 runtime.New 之前修改。
 func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.IdleGate) runtime.Config {
 	cfg := runtime.Config{
-		ID: id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, Model: c.opts.Model,
+		ID: id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, Model: c.opts.Model, Loops: c.opts.Loops,
 		Catalog: c.Catalog, Dispatch: c.Dispatch, Delegation: c.Delegator, InjectionCheck: c.opts.InjectionCheck,
 		Artifacts: c.Artifacts, Memory: c.Memory, Live: c.opts.Live, LiveEndpoint: c.opts.LiveEndpoint, Logger: c.opts.Logger,
 		LeaseTTL: c.opts.LeaseTTL, Heartbeat: c.opts.LeaseTTL / 3, Idle: idle, Pool: pool,

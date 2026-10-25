@@ -81,6 +81,9 @@ func (m *Mem) Report(_ context.Context, q Query) ([]Row, error) {
 			rows[key] = r
 		}
 		r.Calls++
+		if e.Kind == Loop {
+			r.LoopSteps++
+		}
 		r.Cost += e.Cost
 		r.InputTokens += e.InputTokens
 		r.CachedInputTokens += e.CachedInputTokens

@@ -105,6 +105,8 @@ type Run struct {
 	StalledTakeovers int
 	// Turns 是该 Run 已提交的 AssistantMessage 数。
 	Turns int
+	// LoopState 是外部循环最近一次已提交的状态；不进入 Transcript，接管与压缩不会丢失。
+	LoopState []byte
 	// Compactions 是该 Run 中的上下文压缩次数；OutputTokens 是已提交的 AssistantMessage 累计的输出 token。
 	// 二者与 Turns 一起衡量 Run 已经做了多少工作（工作类别，ADR-0029）。
 	Compactions  int
@@ -828,6 +830,9 @@ func (s *State) apply(e *v1.Event) error {
 
 	case *v1.Event_AssistantMessage:
 		m := p.AssistantMessage
+		if err := ValidateLoopOutput(m); err != nil {
+			return err
+		}
 		r, err := s.fencedRun(m.GetRunId(), m.GetAttempt())
 		if err != nil {
 			return err
@@ -847,6 +852,7 @@ func (s *State) apply(e *v1.Event) error {
 			s.addCallID(tc.GetCallId())
 		}
 		r.Turns++
+		r.LoopState = m.GetLoopState()
 		r.OutputTokens += int64(m.GetUsage().GetOutputTokens())
 		r.StalledTakeovers = 0
 		s.History = append(s.History, e)

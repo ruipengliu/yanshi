@@ -268,7 +268,17 @@ func TestCallRelay(t *testing.T) {
 // TestCallLongTaskAndApproval：任务超过挂起时长时先回答"在后台进行"，结束后在通话空闲时播报；
 // Run 等待审批时告知模型，批准后的结果再播报。
 func TestCallLongTaskAndApproval(t *testing.T) {
+	testCallLongTaskAndApproval(t, false)
+}
+
+func TestCallBackgroundSpeechWithoutProviderTranscript(t *testing.T) {
+	testCallLongTaskAndApproval(t, true)
+}
+
+func testCallLongTaskAndApproval(t *testing.T, audioOnly bool) {
+	t.Helper()
 	e, st := callEnv(t, 300*time.Millisecond)
+	st.voice.SayAudioOnly = audioOnly
 	stop := e.startNode(st.Ledger)
 	defer stop()
 	phone := e.dialCall("phone")
@@ -282,6 +292,9 @@ func TestCallLongTaskAndApproval(t *testing.T) {
 		return ev.GetText().GetFinal() && strings.Contains(ev.GetText().GetText(), "正在后台进行")
 	})
 	phone.waitFor("completed", isTask("completed"))
+	phone.waitFor("background speech text", func(ev *v1.CallEvent) bool {
+		return ev.GetText().GetFinal() && ev.GetText().GetText() == "streamed"
+	})
 	eventually(t, "result announced", 5*time.Second, func() bool {
 		said, ctx, _, _, _ := voice.Snapshot()
 		return len(said) == 1 && said[0] == "streamed" && len(ctx) >= 2 && ctx[len(ctx)-1].Text == "streamed"
@@ -323,6 +336,17 @@ func TestCallLongTaskAndApproval(t *testing.T) {
 	})
 	if e.writes.Load() != 1 {
 		t.Fatalf("write_file executed %d times", e.writes.Load())
+	}
+	phone.mu.Lock()
+	announcements := 0
+	for _, ev := range phone.events {
+		if text := ev.GetText(); text.GetFinal() && text.GetText() == "streamed" {
+			announcements++
+		}
+	}
+	phone.mu.Unlock()
+	if announcements != 1 {
+		t.Fatalf("background speech delivered %d final texts, want one", announcements)
 	}
 }
 

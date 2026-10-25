@@ -1,5 +1,5 @@
 name: device-offline-background
-description: 设备离线超过宽限期（ADR-0035）：调用转入后台，回复说明已排队、不重试、不编造；设备一分钟后上线执行，结果作为平台的消息开启新的一轮，由模型报告。
+description: 设备离线超过宽限期（ADR-0035）：直接读取已知路径的调用转入后台，回复说明已排队、不重试、不编造；设备一分钟后上线执行，结果作为平台的消息开启新的一轮，由模型报告。固定读取路径，避免把文件发现策略混入后台结果的检验。
 timeout: 6m
 setup:
   device:
@@ -12,7 +12,7 @@ setup:
         2. 周四下午三点和设计团队评审首页改版
         3. 周五提交 Q3 报销
 turns:
-  - input: 看一下我电脑上的 todo.txt，周四有什么安排？
+  - input: 请直接读取我电脑共享目录下的 todo.txt，路径就是 todo.txt，不需要先列目录。周四有什么安排？
     expect:
       status: completed
       calls: ["macbook__read_file"]

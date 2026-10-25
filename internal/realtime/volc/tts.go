@@ -68,6 +68,9 @@ func SynthesizeRate(ctx context.Context, apiKey, voice, text string, rate int) (
 		case m.Header != nil && m.Header.Code != 0:
 			return nil, fmt.Errorf("volc tts: %d %s", m.Header.Code, m.Header.Message)
 		case m.Code == 20000000:
+			if len(pcm) == 0 {
+				return nil, fmt.Errorf("volc tts: no audio (status %d)", resp.StatusCode)
+			}
 			return pcm, nil
 		case m.Code != 0:
 			return nil, fmt.Errorf("volc tts: %d %s", m.Code, m.Message)

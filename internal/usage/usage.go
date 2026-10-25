@@ -27,6 +27,8 @@ const (
 	// Speech 是按住说话的语音识别与播报（docs/design/speech.md）：识别的输入"token"是音频秒数，播报的输出"token"
 	// 是字数，价格表按每百万秒、每百万字配置。
 	Speech Kind = "speech"
+	// Loop 是外部循环一次成功返回的步骤；不计外部服务自己使用的模型 token。
+	Loop Kind = "loop"
 )
 
 // Anonymous 是注销后的 EndUser：其用量仍计入业务线合计，但不再留存个人标识。
@@ -85,6 +87,7 @@ type Row struct {
 	CachedInputTokens uint64 `json:"cached_input_tokens"`
 	OutputTokens      uint64 `json:"output_tokens"`
 	SandboxMillis     uint64 `json:"sandbox_millis"`
+	LoopSteps         uint64 `json:"loop_steps"`
 }
 
 // Store 保存用量。实现须通过 usagetest 一致性套件。
@@ -116,12 +119,18 @@ type Price struct {
 
 // PriceList 是部署配置中的价格表（pricing.yaml）。
 type PriceList struct {
-	Currency string           `yaml:"currency"`
-	Models   map[string]Price `yaml:"models"`
+	Currency string               `yaml:"currency"`
+	Models   map[string]Price     `yaml:"models"`
+	Loops    map[string]LoopPrice `yaml:"loops"`
 	Sandbox  struct {
 		// PerHour 是沙箱每小时执行时间的价格（元）。
 		PerHour float64 `yaml:"per_hour"`
 	} `yaml:"sandbox"`
+}
+
+// LoopPrice 以元 / 步计价，与模型 token 的价格分开。
+type LoopPrice struct {
+	PerStep float64 `yaml:"per_step"`
 }
 
 func LoadPriceList(path string) (*PriceList, error) {
@@ -141,7 +150,28 @@ func LoadPriceList(path string) (*PriceList, error) {
 	if p.Sandbox.PerHour < 0 {
 		return nil, fmt.Errorf("%s: negative sandbox price", path)
 	}
+	for _, price := range p.Loops {
+		if price.PerStep < 0 || math.IsNaN(price.PerStep) || math.IsInf(price.PerStep, 0) {
+			return nil, fmt.Errorf("%s: invalid loop price", path)
+		}
+	}
 	return p, nil
+}
+
+// HasLoop 报告外部循环是否显式配置了价格，零价也须登记。
+func (p *PriceList) HasLoop(server string) bool {
+	if p == nil {
+		return false
+	}
+	_, ok := p.Loops[server]
+	return ok
+}
+
+func (p *PriceList) LoopCost(server string) int64 {
+	if p == nil {
+		return 0
+	}
+	return Yuan(p.Loops[server].PerStep)
 }
 
 // Has 报告模型是否有价格；nil 价格表没有任何价格。

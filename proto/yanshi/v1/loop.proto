@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+// 外部循环每步只决定回复与调用；全部动作由平台执行（ADR-0041）。
+package yanshi.v1;
+
+import "google/protobuf/struct.proto";
+import "yanshi/v1/event.proto";
+
+option go_package = "yanshi/gen/yanshi/v1;yanshiv1";
+
+message LoopStepRequest {
+  string session_id = 1;
+  string run_id = 2;
+  uint32 attempt = 3;
+  // 从 1 开始；只有回复写入日志后才前进。
+  uint32 turn = 4;
+  string end_user = 5;
+  AgentRef agent = 6;
+  string system = 7;
+  repeated LoopMessage messages = 8;
+  repeated ToolSpec tools = 9;
+  // 上一步已提交的状态；本 Run 的第一步为空，不进入上下文或客户端事件流。
+  bytes state = 10;
+}
+
+message LoopMessage {
+  // user、assistant 或 tool；与内置循环的上下文视图一致。
+  string role = 1;
+  repeated ContentBlock content = 2;
+  repeated ToolCall tool_calls = 3;
+  string tool_call_id = 4;
+}
+
+message ToolSpec {
+  string name = 1;
+  string description = 2;
+  google.protobuf.Struct input_schema = 3;
+}
+
+message LoopStepResponse {
+  repeated ContentBlock content = 1;
+  // 为空表示 Run 完成；call_id 由平台重新分配。
+  repeated ToolCall tool_calls = 2;
+  // 不透明状态，至多 64 KiB，随回复写入日志、随 Session 删除。
+  bytes state = 3;
+}

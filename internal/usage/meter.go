@@ -42,6 +42,15 @@ func (m *Meter) Model(ctx context.Context, s Scope, id, agent, model string, u *
 		Cost: m.Prices.ModelCost(model, u.GetInputTokens(), u.GetCachedInputTokens(), u.GetOutputTokens()), At: at})
 }
 
+// Loop 在外部循环成功返回后、写日志前记一条；重放不再调用，因此不再计量。
+func (m *Meter) Loop(ctx context.Context, s Scope, id, agent, server string, at time.Time) {
+	if m == nil {
+		return
+	}
+	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Loop, Model: "loop/" + server,
+		Agent: agent, Cost: m.Prices.LoopCost(server), At: at})
+}
+
 // Call 记录 Call 中实时语音模型的一轮交互。id 是该轮的唯一 ID（Call ID 加轮次），agent 是 name@version。
 func (m *Meter) Call(ctx context.Context, s Scope, id, agent, model string, t CallTokens, at time.Time) {
 	if m == nil {

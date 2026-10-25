@@ -30,6 +30,7 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/faults"
 	"yanshi/internal/live"
+	"yanshi/internal/loop"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
@@ -76,6 +77,7 @@ type Config struct {
 	Queue  workqueue.Queue
 	Agents *agentdef.Registry
 	Model  model.Provider
+	Loops  loop.Client
 	// Compactor 生成上下文压缩摘要；nil 时使用以 Model 为后端的 ModelCompactor。
 	Compactor Compactor
 	Catalog   *capability.Catalog
@@ -1064,6 +1066,9 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		}
 		return w.compact(ctx, r, def, view, through, req)
 	}
+	if def.Loop != nil {
+		return w.callLoop(ctx, r, def, req)
+	}
 
 	var resp *model.Response
 	start := time.Now()
@@ -1099,11 +1104,15 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		tc.CallId = "call_" + w.cfg.Store.IDs()
 	}
 	msg := newAssistantMessage(r.ID, w.attempt, resp, w.now().Sub(called), firstToken)
+	return w.commitAssistant(ctx, r, msg)
+}
+
+// commitAssistant 是两种循环共同的输出检查点：先检查将要写入的回复与调用，再原子提交。
+func (w *Worker) commitAssistant(ctx context.Context, r *session.Run, msg *v1.AssistantMessage) error {
 	var events []*v1.Event
 	// 内容安全（ADR-0021）：检查的正是将要写入日志的消息（回复、调用与截断后的思考过程，ADR-0034）。
 	// 违规的回复替换为拒答文本、丢弃调用与思考过程，原文不写入日志。服务不可用时不放行：
 	// 返回错误使本步重试（下一步重新调用模型），持续不可用时由 StepErrorBudget 使 Run 失败。
-	// 用单独的变量：err 被上面的 defer 用来记录模型调用的结果。
 	v, merr := moderation.Check(ctx, w.cfg.Moderator, moderation.ForOutput(w.st.Created.GetBusinessLine(), w.st.SessionID, ModerationText(msg)))
 	if merr != nil {
 		return merr
@@ -1354,6 +1363,8 @@ func ModerationText(m *v1.AssistantMessage) string {
 // 模型、用量、耗时与结束原因只用于观察与计费，保留。
 func refuse(m *v1.AssistantMessage) {
 	m.Content, m.ToolCalls, m.Reasoning = model.TextBlocks(moderation.Refusal), nil, ""
+	// 被拦截的内容也可能在状态中留下副本；拒答结束 Run，不再保留这一步的状态。
+	m.LoopState = nil
 }
 
 // maxReasoning 是写入日志的思考过程上限：思考常比回复长得多，事件过大会拖慢每一次读取与推送。

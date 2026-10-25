@@ -2627,7 +2627,7 @@ func (x *Usage) GetReasoningTokens() uint64 {
 	return 0
 }
 
-// AssistantMessage 是一次完整的模型输出；tool_calls 即 Capability 调用请求。
+// AssistantMessage 是内置或外部循环的一次完整输出；tool_calls 即 Capability 调用请求。
 type AssistantMessage struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	RunId     string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
@@ -2644,7 +2644,11 @@ type AssistantMessage struct {
 	DurationMs   uint32 `protobuf:"varint,8,opt,name=duration_ms,json=durationMs,proto3" json:"duration_ms,omitempty"`
 	FirstTokenMs uint32 `protobuf:"varint,9,opt,name=first_token_ms,json=firstTokenMs,proto3" json:"first_token_ms,omitempty"`
 	// finish_reason 是提供商给出的结束原因，如 "stop"、"tool_calls"、"length"。
-	FinishReason  string `protobuf:"bytes,10,opt,name=finish_reason,json=finishReason,proto3" json:"finish_reason,omitempty"`
+	FinishReason string `protobuf:"bytes,10,opt,name=finish_reason,json=finishReason,proto3" json:"finish_reason,omitempty"`
+	// 外部循环的状态，只供下一步使用，不发送到客户端（ADR-0041）。
+	LoopState []byte `protobuf:"bytes,11,opt,name=loop_state,json=loopState,proto3" json:"loop_state,omitempty"`
+	// 外部循环的登记名；内置循环为空。
+	Loop          string `protobuf:"bytes,12,opt,name=loop,proto3" json:"loop,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2745,6 +2749,20 @@ func (x *AssistantMessage) GetFirstTokenMs() uint32 {
 func (x *AssistantMessage) GetFinishReason() string {
 	if x != nil {
 		return x.FinishReason
+	}
+	return ""
+}
+
+func (x *AssistantMessage) GetLoopState() []byte {
+	if x != nil {
+		return x.LoopState
+	}
+	return nil
+}
+
+func (x *AssistantMessage) GetLoop() string {
+	if x != nil {
+		return x.Loop
 	}
 	return ""
 }
@@ -4349,7 +4367,7 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\finput_tokens\x18\x01 \x01(\x04R\vinputTokens\x12#\n" +
 	"\routput_tokens\x18\x02 \x01(\x04R\foutputTokens\x12.\n" +
 	"\x13cached_input_tokens\x18\x03 \x01(\x04R\x11cachedInputTokens\x12)\n" +
-	"\x10reasoning_tokens\x18\x04 \x01(\x04R\x0freasoningTokens\"\xf2\x02\n" +
+	"\x10reasoning_tokens\x18\x04 \x01(\x04R\x0freasoningTokens\"\xa5\x03\n" +
 	"\x10AssistantMessage\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x18\n" +
 	"\aattempt\x18\x02 \x01(\rR\aattempt\x121\n" +
@@ -4363,7 +4381,10 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"durationMs\x12$\n" +
 	"\x0efirst_token_ms\x18\t \x01(\rR\ffirstTokenMs\x12#\n" +
 	"\rfinish_reason\x18\n" +
-	" \x01(\tR\ffinishReason\"\xac\x01\n" +
+	" \x01(\tR\ffinishReason\x12\x1d\n" +
+	"\n" +
+	"loop_state\x18\v \x01(\fR\tloopState\x12\x12\n" +
+	"\x04loop\x18\f \x01(\tR\x04loop\"\xac\x01\n" +
 	"\x0fToolCallStarted\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x18\n" +
 	"\aattempt\x18\x02 \x01(\rR\aattempt\x12\x17\n" +

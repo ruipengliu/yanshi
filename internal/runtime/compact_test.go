@@ -89,6 +89,8 @@ func TestPlanCompaction(t *testing.T) {
 	// 且始终保留约 KeepRecent 的原文。
 	st = longRun(20, 100)
 	steps := 0
+	// 每一步至少消费一个历史事件；摘要指令变长时可能需要更多步，但仍必须在此界内收敛。
+	maxSteps := len(st.History)
 	for {
 		through, _ := planCompaction(st, req(st), cfg, false)
 		if through == 0 {
@@ -103,7 +105,7 @@ func TestPlanCompaction(t *testing.T) {
 		if err := st.Apply(e); err != nil {
 			t.Fatal(err)
 		}
-		if steps++; steps > 10 {
+		if steps++; steps > maxSteps {
 			t.Fatal("compaction does not converge")
 		}
 	}

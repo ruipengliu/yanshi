@@ -30,9 +30,11 @@ type Def struct {
 	// Instructions 是系统指令。
 	Instructions string `yaml:"instructions"`
 	// Model 是 "provider/model" 形式的模型引用。
-	Model        string   `yaml:"model"`
+	Model string `yaml:"model"`
+	// Loop 指定业务线登记的外部循环；未声明时使用内置循环。Model 仍供上下文压缩使用。
+	Loop         *Loop    `yaml:"loop"`
 	Capabilities []string `yaml:"capabilities"`
-	// MaxTurns 限制一个 Run 内模型调用的次数。
+	// MaxTurns 限制一个 Run 内循环输出的次数，内置与外部循环共用。
 	MaxTurns int `yaml:"max_turns"`
 	// Context 控制上下文窗口与压缩（docs/design/m2-long-runs.md §4）。
 	Context Context `yaml:"context"`
@@ -46,6 +48,11 @@ type Def struct {
 	// Streams 是本 Agent 的 Session 接收的流（ADR-0039，docs/design/m5-inputs-triggers-loops.md §5）；为空表示不接收
 	// Capture。只有整理采集的 Agent 声明：旁听转写的保留期短，写进长期保留的 Session 就失去了分级保留（ADR-0037）。
 	Streams []Stream `yaml:"streams"`
+}
+
+// Loop 只决定每一步的回复与调用，动作仍由平台执行（ADR-0041）。
+type Loop struct {
+	Server string `yaml:"server"`
 }
 
 // Stream 是 AgentDef 对一个流的声明。
@@ -191,10 +198,14 @@ func (c *Context) validate() error {
 func (d *Def) Ref() *v1.AgentRef { return &v1.AgentRef{Name: d.Name, Version: d.Version} }
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]*$`)
+var loopNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
 
 func (d *Def) validate() error {
 	if !nameRE.MatchString(d.Name) || d.Version == "" || d.Model == "" {
 		return fmt.Errorf("agent %q@%q: name, version and model are required", d.Name, d.Version)
+	}
+	if d.Loop != nil && !loopNameRE.MatchString(d.Loop.Server) {
+		return fmt.Errorf("agent %s@%s: loop requires a registered server name", d.Name, d.Version)
 	}
 	if d.MaxTurns <= 0 {
 		d.MaxTurns = 16

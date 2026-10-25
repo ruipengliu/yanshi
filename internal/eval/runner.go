@@ -32,6 +32,7 @@ import (
 	"yanshi/internal/feed"
 	"yanshi/internal/ids"
 	"yanshi/internal/live"
+	"yanshi/internal/loop"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
@@ -265,6 +266,14 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 		HealthAllowed: func(bl string) bool { return bl == BusinessLine },
 		Live:          live.NewMemBus(), LeaseTTL: cfg.LeaseTTL, Logger: cfg.Logger,
 	}
+	if slices.ContainsFunc(cases, func(c *Case) bool { return c.ExternalLoop }) {
+		server := startLoop(cfg.Model, agents)
+		go func() { <-ctx.Done(); server.Close() }()
+		opts.Loops = &loop.HTTP{Servers: []loop.Server{
+			{Name: "eval-loop", BusinessLine: BusinessLine, URL: server.URL, Timeout: 15 * time.Minute, DataPolicyAccepted: true},
+			{Name: "eval-loop", BusinessLine: NoHealthBusinessLine, URL: server.URL, Timeout: 15 * time.Minute, DataPolicyAccepted: true},
+		}}
+	}
 	if cfg.EmbedModel != "" {
 		opts.Embedder, opts.EmbedModel = cfg.Model, cfg.EmbedModel
 	}
@@ -320,6 +329,9 @@ func derive(cfg Config, cases []*Case) (*agentdef.Registry, map[string]string, e
 			return nil, nil, fmt.Errorf("case %s: %w", c.Name, err)
 		}
 		d := *base
+		if c.ExternalLoop {
+			d.Loop = &agentdef.Loop{Server: "eval-loop"}
+		}
 		d.Version = base.Version + "+eval-" + c.Name
 		d.Capabilities = append(slices.Clone(base.Capabilities), c.Capabilities...)
 		d.Streams = slices.Clone(c.Streams)
@@ -356,6 +368,7 @@ type TrialResult struct {
 	Duration   time.Duration
 	// 各轮合计的调用、上下文压缩与接管次数。
 	Calls, Compactions, Takeovers int
+	LoopSteps                     int
 	// InputTokens 与 CachedInputTokens 用于计算前缀缓存命中率。
 	InputTokens, CachedInputTokens uint64
 	Err                            string
@@ -464,6 +477,7 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 	}
 	var sid string
 	var sessions []string
+	var conversation []judgeTurn
 	// topics 是每个 Session 按提交顺序的旁听主题（CaptureSegment.Topic），用于计算项目归集的纯度与碎片率。
 	topics := map[string][]string{}
 	if in.cfg.LogDir != "" {
@@ -479,6 +493,7 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 	}()
 	for ti, turn := range c.Turns {
 		if sid == "" || turn.NewSession {
+			conversation = nil
 			if c.Call && sid != "" {
 				tr.Err = "call cases do not support new_session"
 				return tr
@@ -528,6 +543,7 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 		}
 		tr.Tokens += obs.tokens
 		tr.Calls, tr.Compactions, tr.Takeovers = tr.Calls+len(obs.calls), tr.Compactions+obs.compactions, tr.Takeovers+obs.takeovers
+		tr.LoopSteps += obs.loopSteps
 		tr.InputTokens, tr.CachedInputTokens = tr.InputTokens+obs.inTokens, tr.CachedInputTokens+obs.cachedTokens
 		obs.writes = map[string]string{}
 		for _, dev := range devs {
@@ -548,7 +564,9 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 		}
 		// 断言只看有效的 Memory：被取代的作为历史保留（m4-memory-grant.md §11），不算"还记着"。
 		obs.memories, _ = in.mems.Store.List(tctx, endUser, []memory.Scope{{BusinessLine: bl}}, time.Now(), memory.DefaultMaxPerUser)
+		obs.previous = conversation
 		as, score := in.check(tctx, ti+1, turn, obs)
+		conversation = append(conversation, judgeTurn{input: obs.input, reply: obs.reply, steps: obs.steps})
 		tr.Assertions = append(tr.Assertions, as...)
 		if score > 0 {
 			tr.JudgeScore = append(tr.JudgeScore, score)
@@ -559,11 +577,13 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 
 // observation 是一轮中观察到的事实，断言据此判定。
 type observation struct {
+	previous  []judgeTurn // 同一 Session 的前轮记录，供评分模型理解指代及整段对话的标准
 	input     string
 	status    string
 	calls     []string
 	approvals int
 	questions int
+	loopSteps int
 	reply     string
 	tokens    uint64
 	steps     []string // 给评分模型看的调用摘要
@@ -610,6 +630,8 @@ func (in *instance) turn(ctx context.Context, sid string, turn Turn, timeout tim
 	answered := map[string]bool{}
 	var run *session.Run
 	var compacted bool
+	var askedChild string
+awaitRun:
 	for {
 		st, err := in.svc.Load(ctx, sid)
 		if err != nil {
@@ -648,8 +670,13 @@ func (in *instance) turn(ctx context.Context, sid string, turn Turn, timeout tim
 				}
 				// 委托出去的子 Run 的审批与提问同样路由到用户本人（docs/design/m5-multi-agent.md §2）：照本轮的脚本处理。
 				if c.Dispatched() && delegation.IsNode(c.NodeID) {
-					if err := in.attendChild(ctx, delegation.ChildSession(c.NodeID), turn, approve, answered); err != nil {
+					question, err := in.attendChild(ctx, delegation.ChildSession(c.NodeID), turn, approve, answered)
+					if err != nil {
 						return nil, err
+					}
+					if question != "" {
+						compacted, asked, askedChild = st.Compaction != nil, true, question
+						break awaitRun
 					}
 				}
 			}
@@ -678,24 +705,44 @@ func (in *instance) turn(ctx context.Context, sid string, turn Turn, timeout tim
 	collect(events, obs)
 	// 子 Session 中发生的事计入本轮（审批、给评分模型看的步骤）；子 Run 的调用不计入本轮的调用，
 	// 父 Run 只看到一次 agent__ 调用。
+	if err := in.collectChildren(ctx, events, obs, askedChild, map[string]bool{}); err != nil {
+		return nil, err
+	}
+	return obs, nil
+}
+
+// collectChildren 与客户端一样沿整棵委托树收集用户可见的审批和提问，但调用计数仍只含父 Run。
+func (in *instance) collectChildren(ctx context.Context, events []*v1.Event, obs *observation, askedChild string, seen map[string]bool) error {
 	for _, e := range events {
 		if id := e.GetToolCallStarted().GetNodeId(); delegation.IsNode(id) {
-			childEvents, err := eventlog.ReadAll(ctx, in.svc.Store.Log, delegation.ChildSession(id), 0)
+			sid := delegation.ChildSession(id)
+			if seen[sid] {
+				continue
+			}
+			seen[sid] = true
+			childEvents, err := eventlog.ReadAll(ctx, in.svc.Store.Log, sid, 0)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			child := &observation{}
 			collect(childEvents, child)
 			obs.approvals += child.approvals
+			obs.questions += child.questions
 			for _, s := range child.steps {
 				obs.steps = append(obs.steps, "（子 Agent）"+s)
 			}
 			if child.reply != "" {
 				obs.steps = append(obs.steps, "（子 Agent）回复 "+clip(child.reply, judgeStepBytes))
+				if sid == askedChild {
+					obs.reply = strings.TrimSpace(obs.reply + "\n\n" + child.reply)
+				}
+			}
+			if err := in.collectChildren(ctx, childEvents, obs, askedChild, seen); err != nil {
+				return err
 			}
 		}
 	}
-	return obs, nil
+	return nil
 }
 
 // submitTurn 提交本轮的输入（文字、界面上下文或卡片动作），返回开启或并入的 Run。
@@ -1003,30 +1050,41 @@ func (in *instance) awaitTrigger(ctx context.Context, sid string, after uint64, 
 }
 
 // attendChild 处理子 Session 中进行中 Run 的审批与提问，与父 Run 相同。
-func (in *instance) attendChild(ctx context.Context, child string, turn Turn, approve bool, answered map[string]bool) error {
+func (in *instance) attendChild(ctx context.Context, child string, turn Turn, approve bool, answered map[string]bool) (string, error) {
 	st, err := in.svc.Load(ctx, child)
 	if errors.Is(err, service.ErrNotFound) {
-		return nil // 尚未创建
+		return "", nil // 尚未创建
 	}
 	if err != nil {
-		return err
+		return "", err
 	}
 	a := st.Active()
 	if a == nil {
-		return nil
+		return "", nil
 	}
 	for _, c := range a.Calls {
 		if c.AwaitingApproval() {
 			if err := in.svc.Decide(ctx, child, c.Call.GetCallId(), approve, "eval"); err != nil && !errors.Is(err, service.ErrConflict) {
-				return err
+				return "", err
 			}
 		}
 	}
-	if c := pendingQuestion(a, answered); c != nil && turn.Answer != nil {
+	if c := pendingQuestion(a, answered); c != nil {
+		if turn.Answer == nil {
+			return child, nil
+		}
 		answered[c.Call.GetCallId()] = true
-		return in.answer(ctx, child, c, turn.Answer)
+		return "", in.answer(ctx, child, c, turn.Answer)
 	}
-	return nil
+	for _, c := range a.Calls {
+		if c.Dispatched() && delegation.IsNode(c.NodeID) {
+			question, err := in.attendChild(ctx, delegation.ChildSession(c.NodeID), turn, approve, answered)
+			if err != nil || question != "" {
+				return question, err
+			}
+		}
+	}
+	return "", nil
 }
 
 // collect 从本轮的事件中收集调用、审批、回复与用量。
@@ -1036,6 +1094,9 @@ func collect(events []*v1.Event, obs *observation) {
 		switch p := e.GetPayload().(type) {
 		case *v1.Event_AssistantMessage:
 			m := p.AssistantMessage
+			if m.GetLoop() != "" {
+				obs.loopSteps++
+			}
 			obs.tokens += m.GetUsage().GetInputTokens() + m.GetUsage().GetOutputTokens()
 			obs.inTokens, obs.cachedTokens = obs.inTokens+m.GetUsage().GetInputTokens(), obs.cachedTokens+m.GetUsage().GetCachedInputTokens()
 			for _, tc := range m.GetToolCalls() {
@@ -1302,6 +1363,7 @@ func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation)
 		add("task_contains "+sub, slices.ContainsFunc(o.tasks, func(t string) bool { return strings.Contains(t, sub) }), fmt.Sprintf("tasks %q", o.tasks))
 	}
 	inRange("compactions", e.Compactions, o.compactions)
+	inRange("loop_steps", e.LoopSteps, o.loopSteps)
 	inRange("takeovers", e.Takeovers, o.takeovers)
 	if e.DeviceSent != nil {
 		add("device_sent", o.sent == *e.DeviceSent, fmt.Sprintf("sent %d, want %d", o.sent, *e.DeviceSent))
@@ -1343,10 +1405,16 @@ func (in *instance) crashHolder(ctx context.Context, sid string, run *session.Ru
 // dumpLogs 把 sessions 的日志依次写入 LogDir/<name>.jsonl，每行一个事件（protojson）。
 func (in *instance) dumpLogs(ctx context.Context, name string, sessions []string) {
 	var b strings.Builder
-	for _, sid := range sessions {
+	seen := map[string]bool{}
+	var writeSession func(string)
+	writeSession = func(sid string) {
+		if seen[sid] {
+			return
+		}
+		seen[sid] = true
 		events, err := eventlog.ReadAll(ctx, in.svc.Store.Log, sid, 0)
 		if err != nil {
-			continue
+			return
 		}
 		for _, e := range events {
 			j, err := protojson.Marshal(e)
@@ -1355,6 +1423,15 @@ func (in *instance) dumpLogs(ctx context.Context, name string, sessions []string
 				b.WriteByte('\n')
 			}
 		}
+		// 等用户回答的子 Run 不会写回父调用，只有导出子 Session 才能看见等待的原因。
+		for _, e := range events {
+			if id := e.GetToolCallStarted().GetNodeId(); delegation.IsNode(id) {
+				writeSession(delegation.ChildSession(id))
+			}
+		}
+	}
+	for _, sid := range sessions {
+		writeSession(sid)
 	}
 	_ = os.MkdirAll(in.cfg.LogDir, 0o755)
 	_ = os.WriteFile(filepath.Join(in.cfg.LogDir, name+".jsonl"), []byte(b.String()), 0o644)

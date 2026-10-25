@@ -62,6 +62,8 @@ type Options struct {
 	// LongRuns 让脚本化模型在一个 Run 内持续调用工具上百轮，并降低中断频率，
 	// 用于检验小时级 Run 的上下文压缩与恢复（docs/design/m2-long-runs.md §8）。
 	LongRuns bool
+	// ExternalLoop 以脚本化外部循环驱动 Run，压缩仍使用模型，二者共用同一组执行不变量。
+	ExternalLoop bool
 }
 
 // Stats 统计模拟中被覆盖到的路径，防止模拟"空转"。
@@ -80,6 +82,7 @@ type Stats struct {
 	// 上下文压缩：压缩次数、摘要调用中的故障、模型报告的上下文超长、
 	// 压缩之后同一 Run 开启的 Attempt（接管或恢复），以及完成的长 Run（≥ longRunTurns 轮）。
 	Compactions, SummaryFaults, Overflows      int
+	InvalidSummaries                           int // 模型把普通答复误作摘要，格式校验拒绝它并退回独立摘要
 	AttemptsAfterCompaction, LongRunsCompleted int
 	// EnqueueInterleavings 是在客户端写入日志并入队之后、返回之前插入 Worker 步骤的次数。
 	EnqueueInterleavings int
@@ -137,6 +140,9 @@ type Stats struct {
 	CaptureReads int
 	// TriggeredRuns 与 TriggerStoreFaultsBefore/After 覆盖静默触发，以及触发写入前后结果未知的故障。
 	TriggeredRuns, TriggerStoreFaultsBefore, TriggerStoreFaultsAfter int
+	// 外部循环：请求与状态往返、超时、错误、响应丢失后的重复处理，以及回复追加前后故障。
+	LoopRequests, LoopStates, LoopTimeouts, LoopErrors, LoopDuplicates int
+	LoopStoreFaultsBefore, LoopStoreFaultsAfter                        int
 	// RetentionKeptMemories 是按保留期到期删除、写入过的 Memory 得以保留的 Session（ADR-0037）。
 	RetentionKeptMemories int
 }
@@ -160,8 +166,9 @@ type flakyLog struct {
 
 func (l flakyLog) Append(ctx context.Context, sid string, expected uint64, events ...*v1.Event) (uint64, error) {
 	trigger := slices.ContainsFunc(events, func(e *v1.Event) bool { return e.GetRunRequested().GetTrigger() != nil })
+	loopOutput := slices.ContainsFunc(events, func(e *v1.Event) bool { return e.GetAssistantMessage().GetLoop() != "" })
 	probability := 0.03
-	if trigger {
+	if trigger || loopOutput {
 		probability = 0.3
 	}
 	if !l.w.faults || !l.w.chance(probability) {
@@ -169,6 +176,13 @@ func (l flakyLog) Append(ctx context.Context, sid string, expected uint64, event
 	}
 	l.w.Stats.StoreFaults++
 	written := !l.w.chance(0.5)
+	if loopOutput {
+		if written {
+			l.w.Stats.LoopStoreFaultsAfter++
+		} else {
+			l.w.Stats.LoopStoreFaultsBefore++
+		}
+	}
 	if trigger {
 		if written {
 			l.w.Stats.TriggerStoreFaultsAfter++
@@ -405,6 +419,11 @@ func New(opts Options) (*World, error) {
 			Streams: []agentdef.Stream{stream},
 		})
 	}
+	if opts.ExternalLoop {
+		for _, d := range defs {
+			d.Loop = &agentdef.Loop{Server: "sim"}
+		}
+	}
 	agents, err := agentdef.NewRegistry(defs...)
 	if err != nil {
 		return nil, err
@@ -435,7 +454,7 @@ func New(opts Options) (*World, error) {
 	wrapped.Waking = flakyWaking{WakingLog: stores.Waking, w: w}
 	wrapped.Log = flakyCaptureLog{Log: stores.Log, w: w}
 	w.core = app.NewCore(wrapped, app.Options{
-		Clock: w.clock, IDs: ids.Sequential, Agents: agents, Model: gw, Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
+		Clock: w.clock, IDs: ids.Sequential, Agents: agents, Model: gw, Loops: simLoop{w}, Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
 		Local:        []capability.Capability{w.echoCap(), w.sendCap(), simCardCap()},
 		SandboxTools: true, DefaultTimeout: deviceTimeout, NodeCacheTTL: 5 * time.Second,
 		BackgroundGrace: bgGrace, BackgroundTimeout: bgTimeout,
@@ -864,7 +883,7 @@ func (w *World) stepWorker(i int) error {
 		w.tracef("step %s: %v", wk.ID(), err)
 		var me *modelError
 		var sf *storeFault
-		if errors.As(err, &me) || errors.Is(err, moderation.ErrUnavailable) || errors.As(err, &sf) || errors.Is(err, errDirectoryDown) {
+		if errors.As(err, &me) || errors.Is(err, runtime.ErrInvalidSummary) || errors.Is(err, moderation.ErrUnavailable) || errors.As(err, &sf) || errors.Is(err, errDirectoryDown) || errors.Is(err, errLoopHTTP) || errors.Is(err, errLoopInterrupted) || errors.Is(err, context.DeadlineExceeded) {
 			return nil
 		}
 		return fmt.Errorf("worker %s step: %w", wk.ID(), err)
@@ -1653,9 +1672,12 @@ func (m *simModel) summarize(ctx context.Context, req *model.Request) (*model.Re
 		case x < 0.10:
 			w.Stats.SummaryFaults++
 			return nil, &modelError{overflow: true}
+		case x < 0.12:
+			w.Stats.InvalidSummaries++
+			return &model.Response{Content: model.TextBlocks("我先重新读取文件。")}, nil
 		}
 	}
-	text := fmt.Sprintf("summary of %d bytes", len(model.Text(req.Messages[0].Content)))
+	text := fmt.Sprintf(`{"facts":["summary of %d bytes"],"work":[],"analysis":[],"references":[]}`, len(model.Text(req.Messages[0].Content)))
 	return &model.Response{Model: "sim/m", Content: model.TextBlocks(text), Usage: &v1.Usage{InputTokens: uint64(model.EstimateRequest(req))}}, nil
 }
 

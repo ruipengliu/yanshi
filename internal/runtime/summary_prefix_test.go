@@ -51,15 +51,78 @@ func TestTranscriptThroughIsAPrefix(t *testing.T) {
 // fakeSummarizer 记录收到的请求；toolOnly 为 true 时在前缀模式下只返回调用、不给文本。
 type fakeSummarizer struct {
 	toolOnly bool
+	preface  bool
+	answer   bool
+	output   string
+	usage    *v1.Usage
 	reqs     []*model.Request
 }
 
 func (f *fakeSummarizer) Generate(_ context.Context, req *model.Request, _ func(model.Delta)) (*model.Response, error) {
 	f.reqs = append(f.reqs, req)
-	if f.toolOnly && len(req.Tools) > 0 {
-		return &model.Response{ToolCalls: []*v1.ToolCall{{CallId: "x", Capability: "read_file"}}}, nil
+	if f.answer && len(req.Tools) > 0 {
+		return &model.Response{Content: model.TextBlocks("这是给用户的详细执行建议。")}, nil
 	}
-	return &model.Response{Content: model.TextBlocks("摘要")}, nil
+	if f.toolOnly && len(req.Tools) > 0 {
+		resp := &model.Response{ToolCalls: []*v1.ToolCall{{CallId: "x", Capability: "read_file"}}, Usage: f.usage}
+		if f.preface {
+			resp.Content = model.TextBlocks("我先重新读取文件。")
+		}
+		return resp, nil
+	}
+	output := f.output
+	if output == "" {
+		output = `{"facts":["摘要"],"work":[],"analysis":[],"references":[]}`
+	}
+	return &model.Response{Content: model.TextBlocks(output), Usage: f.usage}, nil
+}
+
+func TestModelCompactorDoesNotUseToolPrefaceAsSummary(t *testing.T) {
+	f := &fakeSummarizer{toolOnly: true, preface: true}
+	prefix := &model.Request{System: "你是助手", Tools: []model.ToolSpec{{Name: "read_file"}},
+		Messages: []model.Message{{Role: model.RoleUser, Content: model.TextBlocks("总结文件")}}}
+	resp, err := (ModelCompactor{Model: f}).Summarize(context.Background(), SummaryInput{Prefix: prefix, TargetTokens: 100})
+	if err != nil || !strings.Contains(model.Text(resp.Content), "摘要") || len(f.reqs) != 2 {
+		t.Fatalf("tool preface replaced the conversation: response=%+v error=%v requests=%d", resp, err, len(f.reqs))
+	}
+}
+
+func TestModelCompactorDoesNotAcceptAnswerAsSummary(t *testing.T) {
+	f := &fakeSummarizer{answer: true}
+	prefix := &model.Request{System: "你是助手", Tools: []model.ToolSpec{{Name: "read_file"}}}
+	resp, err := (ModelCompactor{Model: f}).Summarize(context.Background(), SummaryInput{Prefix: prefix, TargetTokens: 100})
+	if err != nil || !strings.Contains(model.Text(resp.Content), "摘要") || len(f.reqs) != 2 {
+		t.Fatalf("narrative answer replaced facts: response=%+v error=%v requests=%d", resp, err, len(f.reqs))
+	}
+}
+
+func TestModelCompactorRejectsInvalidSummary(t *testing.T) {
+	for name, output := range map[string]string{
+		"plain answer":     "请用户重新发送原始文件。",
+		"missing sections": `{"facts":["已读原文"]}`,
+		"wrong type":       `{"facts":"已读原文","work":[],"analysis":[],"references":[]}`,
+		"unknown field":    `{"facts":["已读原文"],"work":[],"analysis":[],"references":[],"extra":"secret"}`,
+		"empty":            `{"facts":[],"work":[],"analysis":[],"references":[]}`,
+		"trailing answer":  `{"facts":["已读原文"],"work":[],"analysis":[],"references":[]} 继续执行建议`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeSummarizer{output: output}
+			resp, err := (ModelCompactor{Model: f}).Summarize(context.Background(), SummaryInput{TargetTokens: 100})
+			if err == nil || resp != nil || strings.Contains(err.Error(), output) || strings.Contains(err.Error(), "secret") {
+				t.Fatalf("invalid summary was accepted or leaked into the error: response=%+v error=%v", resp, err)
+			}
+		})
+	}
+}
+
+func TestModelCompactorCountsBothRequestsWhenFallingBack(t *testing.T) {
+	f := &fakeSummarizer{toolOnly: true, usage: &v1.Usage{InputTokens: 10, OutputTokens: 2, CachedInputTokens: 5, ReasoningTokens: 1}}
+	prefix := &model.Request{Tools: []model.ToolSpec{{Name: "read_file"}}}
+	resp, err := (ModelCompactor{Model: f}).Summarize(context.Background(), SummaryInput{Prefix: prefix, TargetTokens: 100})
+	if err != nil || resp.Usage.GetInputTokens() != 20 || resp.Usage.GetOutputTokens() != 4 ||
+		resp.Usage.GetCachedInputTokens() != 10 || resp.Usage.GetReasoningTokens() != 2 {
+		t.Fatalf("summary fallback omitted usage: response=%+v error=%v", resp, err)
+	}
 }
 
 func TestModelCompactorUsesPrefixAndFallsBack(t *testing.T) {
@@ -67,7 +130,7 @@ func TestModelCompactorUsesPrefixAndFallsBack(t *testing.T) {
 		Messages: []model.Message{{Role: model.RoleUser, Content: model.TextBlocks("a")}}}
 	f := &fakeSummarizer{}
 	resp, err := ModelCompactor{Model: f}.Summarize(context.Background(), SummaryInput{Prefix: prefix, TargetTokens: 100})
-	if err != nil || model.Text(resp.Content) != "摘要" || len(f.reqs) != 1 {
+	if err != nil || !strings.Contains(model.Text(resp.Content), "摘要") || len(f.reqs) != 1 {
 		t.Fatalf("prefix mode: %v %v %d requests", resp, err, len(f.reqs))
 	}
 	req := f.reqs[0]
@@ -78,7 +141,7 @@ func TestModelCompactorUsesPrefixAndFallsBack(t *testing.T) {
 	// 模型只给出调用时退回文本模式（不带工具）。
 	f = &fakeSummarizer{toolOnly: true}
 	resp, err = ModelCompactor{Model: f}.Summarize(context.Background(), SummaryInput{Prefix: prefix, TargetTokens: 100})
-	if err != nil || model.Text(resp.Content) != "摘要" || len(f.reqs) != 2 || len(f.reqs[1].Tools) != 0 || !IsSummaryRequest(f.reqs[1]) {
+	if err != nil || !strings.Contains(model.Text(resp.Content), "摘要") || len(f.reqs) != 2 || len(f.reqs[1].Tools) != 0 || !IsSummaryRequest(f.reqs[1]) {
 		t.Fatalf("fallback: %v %v %d requests", resp, err, len(f.reqs))
 	}
 }

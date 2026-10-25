@@ -36,6 +36,8 @@ type Provider struct {
 	OpenErr error
 	// OpenGate 非 nil 时 Open 等它关闭才返回（模拟缓慢的握手），ctx 先结束时返回 ctx 的错误。
 	OpenGate chan struct{}
+	// SayAudioOnly 模拟原样播报只返回音频、没有转写的提供商（Seeduplex 的 speech_text_buffer.commit）。
+	SayAudioOnly bool
 }
 
 // Sessions 返回打开过的会话。
@@ -57,7 +59,7 @@ func (p *Provider) Open(octx context.Context, cfg realtime.Config) (realtime.Ses
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Session{Config: cfg, events: make(chan realtime.Event, 1024), ctx: ctx, cancel: cancel}
+	s := &Session{Config: cfg, events: make(chan realtime.Event, 1024), ctx: ctx, cancel: cancel, sayAudioOnly: p.SayAudioOnly}
 	s.Context = append(s.Context, cfg.History...)
 	p.mu.Lock()
 	p.sessions = append(p.sessions, s)
@@ -81,8 +83,9 @@ type Session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	// stop 中止正在进行的回复。
-	stop   context.CancelFunc
-	nextID int
+	stop         context.CancelFunc
+	nextID       int
+	sayAudioOnly bool
 }
 
 func (s *Session) Audio(pcm []byte) error {
@@ -149,7 +152,7 @@ func (s *Session) Say(text string) error {
 	s.mu.Lock()
 	s.Said = append(s.Said, text)
 	s.mu.Unlock()
-	s.respond(text, 2, 0)
+	s.respondWithText(text, 2, 0, !s.sayAudioOnly)
 	return nil
 }
 
@@ -217,6 +220,10 @@ func (s *Session) interrupt() {
 // respond 说一段话。与 Seeduplex 相同，文本先于语音完成：增量、整句、frames 帧音频、结束与用量。
 // gap > 0 时（"long"）文本随音频逐字给出、最后才是整句，用来模拟在文本完成之前被打断。被打断时只发出结束。
 func (s *Session) respond(text string, frames int, gap time.Duration) {
+	s.respondWithText(text, frames, gap, true)
+}
+
+func (s *Session) respondWithText(text string, frames int, gap time.Duration, includeText bool) {
 	s.mu.Lock()
 	s.nextID++
 	id := fmt.Sprintf("resp%d", s.nextID)
@@ -233,9 +240,11 @@ func (s *Session) respond(text string, frames int, gap time.Duration) {
 	}
 	if gap == 0 {
 		defer stop()
-		s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: id, Text: string(r[:(len(r)+1)/2])})
-		s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: id, Text: string(r[(len(r)+1)/2:])})
-		s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: id, Text: text, Final: true})
+		if includeText {
+			s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: id, Text: string(r[:(len(r)+1)/2])})
+			s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: id, Text: string(r[(len(r)+1)/2:])})
+			s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: id, Text: text, Final: true})
+		}
 		for range frames {
 			s.emit(realtime.Event{Kind: realtime.AssistantAudio, ResponseID: id, Audio: make([]byte, 960)})
 		}

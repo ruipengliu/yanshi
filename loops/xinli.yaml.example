@@ -1,0 +1,9 @@
+# 复制为 *.yaml 并设置实际地址、凭证后才加载。
+name: xinli-loop
+business_line: xinli
+url: https://xinli.internal/loop/step
+headers:
+  Authorization: "Bearer ${XINLI_LOOP_TOKEN}"
+timeout: 30s
+# 完整上下文会离开平台，确认保留与删除义务后开启（docs/external-loops.md）。
+data_policy_accepted: true

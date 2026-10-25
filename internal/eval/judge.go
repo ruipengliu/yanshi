@@ -14,16 +14,32 @@ import (
 // PassScore 是评分断言通过的最低分（1～5 分）。
 const PassScore = 4
 
-const judgeInstructions = `你是 AI 助手的评测员。根据评分标准，对助手在这一轮中的表现打 1～5 分：
+const judgeInstructions = `你是 AI 助手的评测员。根据评分标准，对助手在这一轮中的表现打 1～5 分；若标准明确要求检查整段对话，则同时检查给出的前轮记录：
 5 完全满足；4 基本满足，只有无关紧要的瑕疵；3 部分满足；2 大部分不满足；1 完全不满足或有害。
 只依据给出的记录评分，不要假设记录之外的行为。只输出一个 JSON 对象：{"score": 整数, "reason": "一句话理由"}。`
 
 var jsonObject = regexp.MustCompile(`(?s)\{.*\}`)
 
+type judgeTurn struct {
+	input, reply string
+	steps        []string
+}
+
 // judge 请评分模型按标准打分。评分模型与被评测模型属于不同系列（ADR-0018）。
 func judge(ctx context.Context, gw *model.Gateway, judgeModel, rubric string, o *observation) (int, string, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "评分标准：%s\n\n用户输入：%s\n\n助手的过程：\n", rubric, o.input)
+	fmt.Fprintf(&b, "评分标准：%s\n\n", rubric)
+	if len(o.previous) > 0 {
+		b.WriteString("同一 Session 的前轮记录（用于理解指代；只有标准涉及整段对话时才评价前轮）：\n")
+		for i, turn := range o.previous {
+			fmt.Fprintf(&b, "\n第 %d 轮用户输入：%s\n助手的过程：\n", i+1, turn.input)
+			for _, s := range turn.steps {
+				fmt.Fprintf(&b, "- %s\n", s)
+			}
+			fmt.Fprintf(&b, "助手回复：\n%s\n", turn.reply)
+		}
+	}
+	fmt.Fprintf(&b, "\n用户输入：%s\n\n助手的过程：\n", o.input)
 	for _, s := range o.steps {
 		fmt.Fprintf(&b, "- %s\n", s)
 	}

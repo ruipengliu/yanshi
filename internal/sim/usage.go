@@ -17,7 +17,7 @@ import (
 // 挂起的 Run 须经定期复查恢复并结束。
 
 // simPrices：模拟模型每 token 1 微元；沙箱每秒执行 1000 微元（模拟中每次执行占 1 秒）。
-var simPrices = &usage.PriceList{Models: map[string]usage.Price{"sim/m": {Input: 1, Output: 1}}}
+var simPrices = &usage.PriceList{Models: map[string]usage.Price{"sim/m": {Input: 1, Output: 1}}, Loops: map[string]usage.LoopPrice{"sim": {PerStep: 0.0005}}}
 
 func init() { simPrices.Sandbox.PerHour = 3.6 }
 
@@ -42,7 +42,7 @@ type checkedUsage struct {
 }
 
 func (s *checkedUsage) Record(ctx context.Context, e *usage.Entry) error {
-	if e.Kind == usage.Model {
+	if e.Kind == usage.Model || e.Kind == usage.Loop {
 		truth := &usage.Quotas{Store: s.truth, Limits: s.w.quotas.Limits}
 		if p, err := truth.Check(ctx, e.BusinessLine, e.EndUser, e.At); err == nil && p != nil {
 			s.w.violations = append(s.w.violations, fmt.Sprintf("model call for %s/%s recorded while the %s quota was exceeded (%d ≥ %d)",
@@ -91,8 +91,10 @@ func (w *World) checkUsage() error {
 		return err
 	}
 	recorded := map[string]uint64{}
+	loopRecorded := map[string]uint64{}
 	for _, r := range rows {
 		recorded[r.Key] = r.InputTokens + r.OutputTokens
+		loopRecorded[r.Key] = r.LoopSteps
 	}
 	for _, u := range w.deletedUsers {
 		if _, ok := recorded[u]; ok {
@@ -100,6 +102,7 @@ func (w *World) checkUsage() error {
 		}
 	}
 	committed := map[string]uint64{}
+	loopCommitted := map[string]uint64{}
 	for _, sid := range append(slices.Clone(w.sessions), w.closed...) {
 		events, err := eventlog.ReadAll(ctx, w.log, sid, 0)
 		if err != nil {
@@ -113,6 +116,9 @@ func (w *World) checkUsage() error {
 				user = p.SessionCreated.GetEndUser()
 			case *v1.Event_AssistantMessage:
 				u = p.AssistantMessage.GetUsage()
+				if p.AssistantMessage.GetLoop() != "" {
+					loopCommitted[user]++
+				}
 			case *v1.Event_ContextCompacted:
 				u = p.ContextCompacted.GetUsage()
 			}
@@ -122,6 +128,11 @@ func (w *World) checkUsage() error {
 	for user, n := range committed {
 		if n > recorded[user] {
 			return fmt.Errorf("invariant: %s has %d model tokens in logs but only %d recorded", user, n, recorded[user])
+		}
+	}
+	for user, n := range loopCommitted {
+		if n > loopRecorded[user] {
+			return fmt.Errorf("invariant: %s has %d loop steps in logs but only %d recorded", user, n, loopRecorded[user])
 		}
 	}
 	return nil

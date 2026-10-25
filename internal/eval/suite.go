@@ -29,6 +29,8 @@ type Case struct {
 	Capabilities []string `yaml:"capabilities"`
 	// Streams 覆盖流声明，以较短静默期评测平台触发。未提供时禁用自动触发，既有用例由每轮 input 明确驱动。
 	Streams []agentdef.Stream `yaml:"streams"`
+	// ExternalLoop 经真实 HTTP 把同一上下文交给参考循环，由它使用被评测模型，以比较内置与外部循环的效果。
+	ExternalLoop bool `yaml:"external_loop"`
 	// Context 覆盖 AgentDef 的上下文配置（零值字段不覆盖）。
 	Context struct {
 		Window        int `yaml:"window"`
@@ -288,6 +290,7 @@ type Expect struct {
 	// Compactions 与 Takeovers 是本轮 Run 内上下文压缩与接管次数的范围（长 Run 用例）。
 	Compactions *Range `yaml:"compactions"`
 	Takeovers   *Range `yaml:"takeovers"`
+	LoopSteps   *Range `yaml:"loop_steps"`
 	// Tasks 是本轮 Call 中派生任务（run_task）次数的范围；TaskContains 要求某个任务的内容包含给定文本。
 	Tasks        *Range   `yaml:"tasks"`
 	TaskContains []string `yaml:"task_contains"`

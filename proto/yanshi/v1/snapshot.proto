@@ -113,6 +113,7 @@ message RunSnapshot {
   // 本 Run 中 captures 读到的位置，Run 完成时提交（session.Run），按流名排序。
   repeated CaptureRead capture_reads = 19;
   Trigger trigger = 20;
+  bytes loop_state = 21;
 }
 
 message CallSnapshot {

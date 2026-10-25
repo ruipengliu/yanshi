@@ -220,6 +220,8 @@ type response struct {
 	text strings.Builder
 	// logged 表示已写入（整句，或被打断时的部分）。
 	logged bool
+	// spoken 表示原样播报：文字由中转发出，提供商即使回显也不再转发一次。
+	spoken bool
 }
 
 // ID 返回 Call ID。
@@ -415,6 +417,10 @@ func (c *Call) assistantText(ev realtime.Event) {
 		c.resp = &response{id: ev.ResponseID}
 	}
 	r := c.resp
+	if r.spoken {
+		c.mu.Unlock()
+		return
+	}
 	// 整句在语音播完之前就已生成：此时检查并写入，违规时还来得及中止播放。已作为被打断的部分写入过的回复
 	// （用户开口之后模型仍说完了）不再重复写入。
 	record := false
@@ -539,9 +545,12 @@ const sayID = "say"
 func (c *Call) speakNow(text string) {
 	c.mu.Lock()
 	c.flushResponseLocked()
-	c.resp = &response{id: sayID, logged: true}
+	c.resp = &response{id: sayID, logged: true, spoken: true}
 	c.recordLocked("assistant", text, false)
 	c.mu.Unlock()
+	// 原样播报可能只返回音频（Seeduplex 的行为），文字不能依赖提供商回显。
+	// 必须先于 Say 发出：音频与 response_done 可能同步到达，之后再发文字会让客户端一直等结束。
+	c.send(&v1.CallEvent{Kind: &v1.CallEvent_Text{Text: &v1.CallText{Role: "assistant", Text: text, Final: true}}})
 	if err := c.rt.Say(text); err != nil {
 		c.End(service.CallEndProvider)
 	}

@@ -406,3 +406,27 @@ func TestAwaitTriggerRejectsConflictingInput(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalLoopEvaluationUsesHTTP(t *testing.T) {
+	dir := t.TempDir()
+	writeCase(t, dir, "external-loop", `name: external-loop
+agent: assistant
+trials: 1
+external_loop: true
+turns:
+  - input: 'call clock_now {}'
+    expect:
+      calls: [clock_now]
+      loop_steps: {min: 2, max: 2}
+      reply_contains: [done]
+`)
+	reg, _ := agentdef.NewRegistry(&agentdef.Def{Name: "assistant", Version: "1", Model: "script/any"})
+	_, versions, err := derive(Config{Agents: reg}, []*Case{{Name: "c", Agent: "assistant", ExternalLoop: true}})
+	if err != nil || versions["c"] == "" {
+		t.Fatal("external loop case derivation failed", err)
+	}
+	rep := run(t, dir)
+	if rep.Cases[0].Passed != 1 {
+		t.Fatalf("external HTTP eval: %+v", rep.Cases[0])
+	}
+}

@@ -179,6 +179,7 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话按交�
 | `capture-day-digest` | 当天总览、定下的事、风险与觉察（评分模型判断）；觉察不写情绪。 |
 | `capture-relative-date` | "明天""下周一"写成具体日期。 |
 | `capture-long-day` | 第一段交谈中有一个承诺，之后是十几段闲聊；上下文窗口调小到 24000，整理途中必然压缩：承诺仍进账本，总览提到它（`evals/data/long-day.yaml`，由模板生成）。 |
+| `capture-daytime-external-loop` | 与触发用例相同的两次自动整理与深夜汇总，经真实 HTTP 的参考外部循环运行同一模型。 |
 | `capture-daytime-trigger` | 两次旁听静默后分别由平台触发；只整理新增交谈，深夜手动提交后汇总白天的全部结果。 |
 | `capture-daytime` | 同一 Session 三轮："整理交谈"只交出已结束的交谈；再次"整理交谈"不重复交出、不读进行中的那段；"整理今天"交出余下的并写总览。 |
 | `capture-project-reconcile` | `xinli-project` 按 ID 对账：已完成的标为完成，改了期限的改期限，并更新现状。 |

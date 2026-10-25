@@ -81,7 +81,7 @@ func (s Store) Report(ctx context.Context, q usage.Query) ([]usage.Row, error) {
 	rows, err := s.Pool.Query(ctx, `
 		SELECT * FROM (
 			SELECT `+key+` AS k, count(*), sum(cost)::bigint, sum(input_tokens)::bigint, sum(output_tokens)::bigint, sum(sandbox_millis)::bigint,
-				sum(cached_input_tokens)::bigint
+				sum(cached_input_tokens)::bigint, count(*) FILTER (WHERE kind = 'loop')
 			FROM usage_entries
 			WHERE business_line = $1 AND ($2 = '' OR end_user = $2) AND at >= $3 AND at < $4
 			GROUP BY k
@@ -92,7 +92,7 @@ func (s Store) Report(ctx context.Context, q usage.Query) ([]usage.Row, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (usage.Row, error) {
 		var row usage.Row
 		var in, out, ms, cached int64
-		err := r.Scan(&row.Key, &row.Calls, &row.Cost, &in, &out, &ms, &cached)
+		err := r.Scan(&row.Key, &row.Calls, &row.Cost, &in, &out, &ms, &cached, &row.LoopSteps)
 		row.InputTokens, row.OutputTokens, row.SandboxMillis, row.CachedInputTokens = uint64(in), uint64(out), uint64(ms), uint64(cached)
 		return row, err
 	})

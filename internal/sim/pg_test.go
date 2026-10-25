@@ -32,6 +32,7 @@ func TestPostgresMatchesMemory(t *testing.T) {
 
 func diffSeed(t *testing.T, s uint64) {
 	opts := Options{Seed: s, Workers: 3, Sessions: 3, Ticks: 300, Faults: true}
+	opts.ExternalLoop = s%2 == 0
 	if s%3 == 0 { // 部分种子跑长 Run，覆盖压缩事件在 PostgreSQL 上的往返
 		opts.LongRuns, opts.Sessions, opts.Ticks = true, 2, 800
 	}
@@ -42,9 +43,9 @@ func diffSeed(t *testing.T, s uint64) {
 	if err := mem.Run(); err != nil {
 		t.Fatalf("seed %d (memory): %v", s, err)
 	}
-	// Run 也可能都由 Call 中派生的任务开启（长 Run 种子只有两个 Session，用户之后的输入都成了插话）：二者都没有才是空转。
-	if mem.Stats.Runs == 0 && mem.Stats.CallTasks == 0 {
-		t.Fatalf("seed %d: simulation did nothing", s)
+	// Run 也可能由 Call 派生，或全部来自自动触发（外部循环种子 34）；后者已经实际请求循环，不能误判为空转。
+	if mem.Stats.Runs == 0 && mem.Stats.CallTasks == 0 && mem.Stats.LoopRequests == 0 {
+		t.Fatalf("seed %d: simulation did nothing: %+v", s, mem.Stats)
 	}
 
 	// 内存一侧不占连接，不受限；先登记释放，使其在 Fresh 关闭连接池之后执行（Cleanup 后进先出）。

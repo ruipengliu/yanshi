@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"sync"
 	"time"
@@ -61,6 +62,34 @@ type session struct {
 
 // Open 建立连接并创建会话，等到 session.created 后返回。
 func (p *Provider) Open(ctx context.Context, cfg realtime.Config) (realtime.Session, error) {
+	// 尚未把会话交给 Call、没有上行语音与派生任务时，握手断连可以安全重试。
+	// 总时限仍为 15 秒；返回会话之后的失败不重连，避免重复输出或重复做事。
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		s, err := p.openOnce(ctx, cfg)
+		if err == nil || attempt == 2 || ctx.Err() != nil || !(errors.Is(err, io.EOF) || model.Retryable(err)) {
+			return s, err
+		}
+		delay := time.Second << attempt
+		var pe *model.ProviderError
+		if errors.As(err, &pe) && pe.RetryAfter > delay {
+			delay = pe.RetryAfter
+		}
+		if until, ok := ctx.Deadline(); ok && time.Until(until) <= delay {
+			return nil, err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (p *Provider) openOnce(ctx context.Context, cfg realtime.Config) (realtime.Session, error) {
 	if p.APIKey == "" {
 		return nil, errors.New("volc: API key is not configured")
 	}
@@ -71,7 +100,8 @@ func (p *Provider) Open(ctx context.Context, cfg realtime.Config) (realtime.Sess
 	conn, resp, err := websocket.Dial(dialCtx, p.url(), &websocket.DialOptions{HTTPHeader: h})
 	if err != nil {
 		if resp != nil {
-			return nil, fmt.Errorf("volc: dial: status %d: %w", resp.StatusCode, err)
+			return nil, fmt.Errorf("volc: dial: %w", &model.ProviderError{Model: cfg.Model, Status: resp.StatusCode,
+				RetryAfter: model.RetryAfter(resp.Header, time.Now())})
 		}
 		return nil, fmt.Errorf("volc: dial: %w", err)
 	}

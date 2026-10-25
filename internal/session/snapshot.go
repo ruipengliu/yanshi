@@ -16,7 +16,7 @@ import (
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增：旧快照随之作废，
 // 加载退回完整回放，因此快照永远不会与当前代码的投影结果不一致。
-const ProjectionVersion = 16
+const ProjectionVersion = 17
 
 // Snapshots 存放每个 Session 最新的投影快照。快照只是加速加载的缓存，删除或丢失都不影响正确性。
 type Snapshots interface {
@@ -54,6 +54,7 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 			Recall: r.Recall, Recalled: r.Recalled, SuspendReason: r.SuspendReason, SuspendedUntil: ts(r.SuspendedUntil),
 			Compactions: int32(r.Compactions), OutputTokens: r.OutputTokens, Resume: r.Resume, Decisions: r.Decisions,
 			FromBackground: r.FromBackground, CaptureReads: sortedReads(r.CaptureReads), Trigger: r.Trigger,
+			LoopState: r.LoopState,
 		}
 		for _, c := range r.Calls {
 			cs := &v1.CallSnapshot{Call: c.Call, StartedAttempts: c.StartedAttempts, NodeId: c.NodeID, Deadline: ts(c.Deadline), Done: c.Done,
@@ -126,6 +127,7 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 			SuspendReason: rs.GetSuspendReason(), SuspendedUntil: fromTS(rs.GetSuspendedUntil()),
 			Compactions: int(rs.GetCompactions()), OutputTokens: rs.GetOutputTokens(), Resume: rs.GetResume(),
 			Decisions: rs.GetDecisions(), FromBackground: rs.GetFromBackground(), CaptureReads: readMap(rs.GetCaptureReads()), Trigger: rs.GetTrigger(),
+			LoopState: rs.GetLoopState(),
 		}
 		for _, cs := range rs.GetCalls() {
 			c := &Call{Call: cs.GetCall(), StartedAttempts: cs.GetStartedAttempts(), NodeID: cs.GetNodeId(), Deadline: fromTS(cs.GetDeadline()), Done: cs.GetDone(),
