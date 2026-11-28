@@ -3,18 +3,24 @@ package k8s
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"yanshi/internal/artifact"
 	"yanshi/internal/artifact/fsblob"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/sandbox/sandboxtest"
@@ -120,6 +126,103 @@ func TestLimitReader(t *testing.T) {
 	if b, err := io.ReadAll(lr); err != nil || string(b) != "short" {
 		t.Fatal(b, err)
 	}
+}
+
+type archiveExecTransport func(*http.Request) (*http.Response, error)
+
+func (f archiveExecTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestSaveHonorsArchiveTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		timeout, want time.Duration
+	}{
+		{name: "configured", timeout: 50 * time.Millisecond, want: 50 * time.Millisecond},
+		{name: "default", want: 5 * time.Minute},
+		{name: "negative_uses_default", timeout: -time.Second, want: 5 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// 父上下文只用于结束回归场景中的等待，打包和上传应受更早的归档超时约束。
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+				defer cancel()
+				started := time.Now()
+				c := &Client{cfg: Config{API: "http://apiserver", Namespace: "ns"}, http: &http.Client{
+					Transport: archiveExecTransport(func(r *http.Request) (*http.Response, error) {
+						if deadline, ok := r.Context().Deadline(); !ok || !deadline.Equal(started.Add(tc.want)) {
+							t.Errorf("archive exec deadline = %v, %v", deadline, ok)
+						}
+						<-r.Context().Done()
+						return nil, r.Context().Err()
+					}),
+				}}
+				p := &Provider{Client: c, Blobs: artifact.NewMemBlobs(), WorkspaceLimit: DefaultWorkspaceLimit, ArchiveTimeout: tc.timeout}
+				if err := p.save(ctx, "sbx_test", "p1"); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("save = %v, want DeadlineExceeded", err)
+				}
+				if elapsed := time.Since(started); elapsed != tc.want {
+					t.Fatalf("save took %v, want %v", elapsed, tc.want)
+				}
+			})
+		})
+	}
+}
+
+type archiveConn struct {
+	net.Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (c *archiveConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+type stalledArchiveUpload struct {
+	artifact.BlobStore
+	execClosed <-chan struct{}
+}
+
+func (b stalledArchiveUpload) Put(ctx context.Context, _ string, _ io.Reader) error {
+	<-ctx.Done()
+	// 上传始终不读管道，且要等打包退出才返回，避免 save 在 Put 后关闭读端掩盖阻塞。
+	<-b.execClosed
+	return ctx.Err()
+}
+
+func TestSaveTimeoutUnblocksArchiveWriter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clientSide, serverSide := net.Pipe()
+		defer clientSide.Close()
+		defer serverSide.Close()
+		conn := &archiveConn{Conn: clientSide, closed: make(chan struct{})}
+		frameWritten := make(chan error, 1)
+		go func() {
+			_, err := serverSide.Write([]byte{0x82, 2, chStdout, 'x'})
+			frameWritten <- err
+		}()
+		c := &Client{cfg: Config{API: "http://apiserver", Namespace: "ns"}, http: &http.Client{
+			Transport: archiveExecTransport(func(r *http.Request) (*http.Response, error) {
+				// RFC 6455 握手，让真实 exec 接收帧，不占用实际监听端口。
+				accept := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+				h := http.Header{}
+				h.Set("Upgrade", "websocket")
+				h.Set("Connection", "Upgrade")
+				h.Set("Sec-WebSocket-Accept", base64.StdEncoding.EncodeToString(accept[:]))
+				h.Set("Sec-WebSocket-Protocol", execProtocol)
+				return &http.Response{StatusCode: http.StatusSwitchingProtocols, Header: h, Body: conn}, nil
+			}),
+		}}
+		p := &Provider{Client: c, ArchiveTimeout: time.Second, WorkspaceLimit: DefaultWorkspaceLimit,
+			Blobs: stalledArchiveUpload{BlobStore: artifact.NewMemBlobs(), execClosed: conn.closed}}
+		if err := p.save(t.Context(), "sbx_test", "p1"); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("save = %v, want DeadlineExceeded", err)
+		}
+		if err := <-frameWritten; err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 // 集成测试需要一个装有隔离运行时的集群（docs/design/m2-sandbox.md §7）：

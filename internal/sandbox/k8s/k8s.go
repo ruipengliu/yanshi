@@ -48,6 +48,9 @@ type Provider struct {
 	Blobs artifact.BlobStore
 	// StartTimeout 是等待 Pod 运行的上限（含拉取镜像）。
 	StartTimeout time.Duration
+	// ArchiveTimeout 限制 Stop 中打包和上传的客户端耗时。非正值默认 5 分钟，
+	// 足够以 4 MiB/s 传输默认的 1 GiB 工作区，并留出约 44 秒给打包和请求开销。
+	ArchiveTimeout time.Duration
 
 	mu       sync.Mutex
 	oversize map[string]bool // 最近一次 Ensure 看到的超限标记，Exec 据此提示模型
@@ -389,9 +392,16 @@ func (p *Provider) Stop(ctx context.Context, id string) error {
 
 // save 把工作区打包流式写入对象存储；打包失败或超过上限时写入失败，不留下部分内容。
 func (p *Provider) save(ctx context.Context, id, name string) error {
-	ctx, cancel := context.WithCancel(ctx)
+	timeout := p.ArchiveTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	pr, pw := io.Pipe()
+	// 打包或上传可能正阻塞在管道上，关闭写端使两端都能在取消时退出。
+	stop := context.AfterFunc(ctx, func() { pw.CloseWithError(ctx.Err()) })
+	defer stop()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -410,6 +420,7 @@ func (p *Provider) save(ctx context.Context, id, name string) error {
 		err = sandbox.ErrWorkspaceTooLarge
 	}
 	pr.CloseWithError(errors.New("save aborted"))
+	stop()
 	cancel()
 	<-done
 	return err

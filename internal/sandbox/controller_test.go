@@ -3,20 +3,26 @@ package sandbox_test
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/artifact"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/lifecycle"
 	"yanshi/internal/node"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/session"
 	"yanshi/internal/tracing"
 	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
+	"yanshi/sdk/nodesdk"
 )
 
 func TestControllerTrace(t *testing.T) {
@@ -169,5 +175,391 @@ func TestReapRetriesWorkspaceTooLarge(t *testing.T) {
 	clk.Advance(2 * time.Minute)
 	if ids, _ := act.ClaimIdle(ctx, clk.Now().Add(-time.Minute), 10); len(ids) != 1 || ids[0] != "sbx_big" {
 		t.Fatalf("not retried after idle period: %v", ids)
+	}
+}
+
+const deletionSessionID = "ses_v1_000_000_delete_sandbox"
+
+type archivingProvider struct {
+	*sandbox.Fake
+	blobs   artifact.BlobStore
+	ensure  func(context.Context, string) error
+	stop    func(context.Context, string) error
+	destroy func(context.Context, string) error
+}
+
+func (p archivingProvider) Ensure(ctx context.Context, id string) error {
+	if p.ensure != nil {
+		return p.ensure(ctx, id)
+	}
+	return p.Fake.Ensure(ctx, id)
+}
+
+func (p archivingProvider) Stop(ctx context.Context, id string) error { return p.stop(ctx, id) }
+
+func (p archivingProvider) Destroy(ctx context.Context, id string) error {
+	if p.destroy != nil {
+		return p.destroy(ctx, id)
+	}
+	return errors.Join(p.Fake.Destroy(ctx, id), p.blobs.Delete(ctx, id))
+}
+
+var errPutResponseLost = errors.New("archive PUT response lost")
+
+type lostPutResponse struct{ artifact.BlobStore }
+
+func (b lostPutResponse) Put(ctx context.Context, key string, r io.Reader) error {
+	if err := b.BlobStore.Put(ctx, key, r); err != nil {
+		return err
+	}
+	return errPutResponseLost
+}
+
+func deleteWorkspace(t *testing.T, ctx context.Context, c *sandbox.Controller) {
+	t.Helper()
+	markWorkspaceDeleted(t, ctx, c)
+	w := sandbox.Workspaces{Queue: c.Queue, Provider: c.Provider, Activity: c.Activity}
+	if err := w.DeleteSession(ctx, deletionSessionID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func markWorkspaceDeleted(t *testing.T, ctx context.Context, c *sandbox.Controller) {
+	t.Helper()
+	if _, err := c.Hub.Deletions.Mark(ctx, &lifecycle.Tombstone{
+		SessionID: deletionSessionID, BusinessLine: "bl", Reason: "end_user", RequestedAt: c.Clock.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReapWithdrawsArchiveAfterSessionDeletion(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		putErr error
+	}{
+		{name: "stop_succeeded"},
+		{name: "put_response_lost", putErr: errPutResponseLost},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.NewFake(time.Unix(1000, 0))
+			id := sandbox.NodeID(deletionSessionID)
+			activity := sandbox.NewMemActivity()
+			c := &sandbox.Controller{Clock: clk, IdleTTL: time.Minute, Activity: activity, Queue: memqueue.New(clk),
+				Hub: &node.Hub{Deletions: lifecycle.NewMemDeletions()}}
+			p := archivingProvider{Fake: sandbox.NewFake(), blobs: artifact.NewMemBlobs()}
+			if tc.putErr != nil {
+				p.blobs = lostPutResponse{p.blobs}
+			}
+			other := sandbox.NodeID(deletionSessionID + "_other")
+			p.stop = func(ctx context.Context, id string) error {
+				if id == other {
+					return p.Fake.Stop(ctx, id)
+				}
+				// 模拟打包完成但尚未发布，Janitor 先执行销毁，随后对象才落盘。
+				deleteWorkspace(t, ctx, c)
+				return p.blobs.Put(ctx, id, strings.NewReader("archive"))
+			}
+			c.Provider = p
+			for _, box := range []string{id, other} {
+				if err := p.Ensure(ctx, box); err != nil {
+					t.Fatal(err)
+				}
+				if err := activity.Touch(ctx, box, clk.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			clk.Advance(2 * time.Minute)
+			if err := c.Reap(ctx); err != nil {
+				t.Errorf("Reap = %v", err)
+			}
+			assertSandboxDeleted(t, ctx, id, p, activity)
+			if p.Running(other) || !p.Exists(other) {
+				t.Error("next sandbox was not stopped with its workspace retained")
+			}
+		})
+	}
+}
+
+func TestStepWithdrawsWorkspaceAfterSessionDeletion(t *testing.T) {
+	for _, stage := range []string{"execution_completed", "inbox_withdrawn", "ensure_error", "ledger_error"} {
+		t.Run(stage, func(t *testing.T) { checkStepDeletion(t, stage) })
+	}
+}
+
+func checkStepDeletion(t *testing.T, stage string) {
+	t.Helper()
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1000, 0))
+	id := sandbox.NodeID(deletionSessionID)
+	store := &session.Store{Log: memlog.New(), Clock: clk, IDs: ids.Sequential("e")}
+	if err := store.Commit(ctx, &session.State{SessionID: deletionSessionID}, &v1.Event{Payload: &v1.Event_SessionCreated{
+		SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "user", Agent: &v1.AgentRef{Name: "a", Version: "1"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	hub := &node.Hub{Store: store, Inbox: node.NewMemInbox(), Deletions: lifecycle.NewMemDeletions(), Results: traceResultWriter{}}
+	activity := sandbox.NewMemActivity()
+	ledger := sandbox.NewMemLedger()
+	p := archivingProvider{Fake: sandbox.NewFake(), blobs: artifact.NewMemBlobs()}
+	c := &sandbox.Controller{ID: "c", Clock: clk, Hub: hub, Queue: memqueue.New(clk), Provider: p, Activity: activity, Ledger: ledger}
+	recreateAfterDeletion := func(ctx context.Context, id string) {
+		deleteWorkspace(t, ctx, c)
+		// 模拟销毁时已经在途的归档与恢复，验证撤回不依赖仍在运行的 Janitor。
+		if err := p.blobs.Put(ctx, id, strings.NewReader("archive")); err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Fake.Ensure(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := activity.Touch(ctx, id, clk.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wantErr error
+	switch stage {
+	case "ensure_error":
+		wantErr = errors.New("ensure response lost")
+		p.ensure = func(ctx context.Context, id string) error {
+			recreateAfterDeletion(ctx, id)
+			return wantErr
+		}
+		c.Provider = p
+	case "ledger_error":
+		wantErr = errors.New("ledger response lost")
+		c.Ledger = ledgerPutError{Ledger: ledger, putError: func() error {
+			recreateAfterDeletion(ctx, id)
+			return wantErr
+		}}
+	default:
+		p.ExecFunc = func(execCtx context.Context, id string, _ sandbox.ExecRequest) (*sandbox.ExecResult, error) {
+			if stage == "inbox_withdrawn" {
+				markWorkspaceDeleted(t, ctx, c)
+				if err := hub.Inbox.RemoveSession(ctx, "user", deletionSessionID); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case <-execCtx.Done():
+				case <-time.After(5 * time.Second):
+					t.Fatal("Inbox removal did not cancel the running invocation")
+				}
+				recreateAfterDeletion(ctx, id)
+				// Janitor 清过账本，但取消前发出的 started 写入仍可能晚于清扫提交。
+				if err := ledger.Forget(deletionSessionID); err != nil {
+					t.Fatal(err)
+				}
+				if err := ledger.Put(deletionSessionID, "call_1", &nodesdk.Record{
+					State: nodesdk.StateStarted, SessionID: deletionSessionID,
+				}); err != nil {
+					t.Fatal(err)
+				}
+				return nil, execCtx.Err()
+			}
+			recreateAfterDeletion(ctx, id)
+			return &sandbox.ExecResult{}, nil
+		}
+	}
+	router := &sandbox.Router{Hub: hub, Queue: c.Queue}
+	if err := router.Dispatch(ctx, "user", id, &v1.Invoke{SessionId: deletionSessionID, RunId: "run_1", CallId: "call_1",
+		Capability: "run_python", ArgumentsJson: `{"code":"print(1)"}`}, workqueue.Class{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Step(ctx); !errors.Is(err, wantErr) {
+		t.Errorf("Step = %v, want %v", err, wantErr)
+	}
+	assertSandboxDeleted(t, ctx, id, p, activity)
+	if has, err := ledger.HasSession(deletionSessionID); err != nil || has {
+		t.Errorf("ledger HasSession = %v, %v", has, err)
+	}
+}
+
+type ledgerPutError struct {
+	sandbox.Ledger
+	putError func() error
+}
+
+func (l ledgerPutError) Put(sessionID, callID string, record *nodesdk.Record) error {
+	if err := l.Ledger.Put(sessionID, callID, record); err != nil {
+		return err
+	}
+	return l.putError()
+}
+
+type deletionGetHook struct {
+	lifecycle.Deletions
+	get func(context.Context) error
+}
+
+func (d deletionGetHook) Get(ctx context.Context, id string) (*lifecycle.Tombstone, error) {
+	if err := d.get(ctx); err != nil {
+		return nil, err
+	}
+	return d.Deletions.Get(ctx, id)
+}
+
+func TestReapRetriesFailedDeletionRecheck(t *testing.T) {
+	for _, stage := range []string{"query_timeout", "destroy_timeout"} {
+		t.Run(stage, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { checkReapRetry(t, stage) })
+		})
+	}
+}
+
+func checkReapRetry(t *testing.T, stage string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	clk := clock.NewFake(time.Unix(1000, 0))
+	id := sandbox.NodeID(deletionSessionID)
+	other := sandbox.NodeID(deletionSessionID + "_other")
+	activity := sandbox.NewMemActivity()
+	fail := false
+	stall := func(ctx context.Context) error {
+		if _, ok := ctx.Deadline(); !ok {
+			return errors.New("recheck has no deadline")
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	d := deletionGetHook{Deletions: lifecycle.NewMemDeletions(), get: func(ctx context.Context) error {
+		if fail && stage == "query_timeout" {
+			return stall(ctx)
+		}
+		return nil
+	}}
+	c := &sandbox.Controller{Clock: clk, IdleTTL: time.Minute, Activity: activity, Queue: memqueue.New(clk),
+		Hub: &node.Hub{Deletions: d}}
+	p := archivingProvider{Fake: sandbox.NewFake(), blobs: artifact.NewMemBlobs()}
+	destroy := p.Destroy
+	p.destroy = func(ctx context.Context, id string) error {
+		if fail && stage == "destroy_timeout" {
+			return stall(ctx)
+		}
+		return destroy(ctx, id)
+	}
+	stops := 0
+	p.stop = func(ctx context.Context, id string) error {
+		if id == other {
+			return p.Fake.Stop(ctx, id)
+		}
+		stops++
+		deleteWorkspace(t, ctx, c)
+		fail = true
+		cancel()
+		return p.blobs.Put(ctx, id, strings.NewReader("archive"))
+	}
+	c.Provider = p
+	if err := activity.Touch(ctx, id, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Fake.Ensure(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if err := activity.Touch(ctx, other, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(2 * time.Minute)
+	if err := c.Reap(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("first Reap = %v, want DeadlineExceeded", err)
+	}
+	if has, err := activity.Contains(t.Context(), id); err != nil || !has {
+		t.Errorf("retry activity Contains = %v, %v", has, err)
+	}
+	if !p.Running(other) {
+		t.Error("Reap stopped another sandbox after cancellation")
+	}
+	fail = false
+	clk.Advance(2 * time.Minute)
+	if err := c.Reap(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if stops != 1 {
+		t.Errorf("Stop called %d times for deleted session", stops)
+	}
+	if p.Running(other) || !p.Exists(other) {
+		t.Error("unprocessed sandbox was not reclaimed on the next cycle")
+	}
+	assertSandboxDeleted(t, t.Context(), id, p, activity)
+}
+
+type touchHook struct {
+	*sandbox.MemActivity
+	beforeTouch func() error
+}
+
+func (a *touchHook) Touch(ctx context.Context, id string, at time.Time) error {
+	var err error
+	if a.beforeTouch != nil {
+		err = a.beforeTouch()
+	}
+	return errors.Join(a.MemActivity.Touch(ctx, id, at), err)
+}
+
+func TestReapOversizeDoesNotReviveDeletedSession(t *testing.T) {
+	for _, name := range []string{"during_stop", "during_touch", "during_touch_with_error"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.NewFake(time.Unix(1000, 0))
+			id := sandbox.NodeID(deletionSessionID)
+			activity := &touchHook{MemActivity: sandbox.NewMemActivity()}
+			c := &sandbox.Controller{Clock: clk, IdleTTL: time.Minute, Activity: activity, Queue: memqueue.New(clk),
+				Hub: &node.Hub{Deletions: lifecycle.NewMemDeletions()}}
+			p := archivingProvider{Fake: sandbox.NewFake(), blobs: artifact.NewMemBlobs()}
+			other := sandbox.NodeID(deletionSessionID + "_other")
+			p.stop = func(ctx context.Context, id string) error {
+				if id == other {
+					return p.Fake.Stop(ctx, id)
+				}
+				if name == "during_stop" {
+					deleteWorkspace(t, ctx, c)
+				}
+				return sandbox.ErrWorkspaceTooLarge
+			}
+			c.Provider = p
+			for _, box := range []string{id, other} {
+				if err := p.Ensure(ctx, box); err != nil {
+					t.Fatal(err)
+				}
+				if err := activity.Touch(ctx, box, clk.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			activity.beforeTouch = func() error {
+				if name == "during_stop" {
+					t.Error("Touch called after Session deletion")
+					return nil
+				}
+				deleteWorkspace(t, ctx, c)
+				if name == "during_touch_with_error" {
+					return errors.New("activity Touch response lost")
+				}
+				return nil
+			}
+			clk.Advance(2 * time.Minute)
+			if err := c.Reap(ctx); err != nil {
+				t.Fatal(err)
+			}
+			assertSandboxDeleted(t, ctx, id, p, activity.MemActivity)
+			if p.Running(other) || !p.Exists(other) {
+				t.Error("next sandbox was not stopped with its workspace retained")
+			}
+		})
+	}
+}
+
+func assertSandboxDeleted(t *testing.T, ctx context.Context, id string, p archivingProvider, activity *sandbox.MemActivity) {
+	t.Helper()
+	if p.Running(id) || p.Exists(id) {
+		t.Error("sandbox or workspace still exists")
+	}
+	if r, err := p.blobs.Get(ctx, id); !errors.Is(err, artifact.ErrNotFound) {
+		if r != nil {
+			r.Close()
+		}
+		t.Errorf("archive Get = %v, want ErrNotFound", err)
+	}
+	if has, err := activity.Contains(ctx, id); err != nil || has {
+		t.Errorf("activity Contains = %v, %v", has, err)
 	}
 }
