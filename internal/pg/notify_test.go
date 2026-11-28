@@ -5,8 +5,53 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestWaitForNotificationChecksOnCalibrationAndWakesAtSameVersion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := NewNotifier(nil, nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		var checks atomic.Int32
+		go func() {
+			done <- n.WaitForNotification(ctx, TopicInbox, "device", func(context.Context) (bool, error) {
+				checks.Add(1)
+				return false, nil
+			})
+		}()
+		synctest.Wait()
+		key := string(TopicInbox) + "\x00device"
+		n.mu.Lock()
+		wake(n.subs[key], true)
+		n.mu.Unlock()
+		n.signal(string(TopicInbox), "other")
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("unrelated wake caused return: %v", err)
+		default:
+		}
+		if checks.Load() != 2 {
+			t.Fatalf("initial and calibration checks = %d", checks.Load())
+		}
+		n.signal(string(TopicInbox), "device")
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("same-key notification did not return")
+		}
+		if checks.Load() != 2 {
+			t.Fatalf("queried version again on real notification: %d", checks.Load())
+		}
+	})
+}
 
 func TestWaitAboveUsesNotifiedValue(t *testing.T) {
 	n := NewNotifier(nil, nil)

@@ -26,6 +26,18 @@ type downLog struct {
 	down bool
 }
 
+func TestDispatchWithoutRegisteredNodeWithdrawsInbox(t *testing.T) {
+	dir, in := node.NewMemStores(clock.Real{})
+	h := &node.Hub{Dir: dir, Inbox: in}
+	inv := &v1.Invoke{SessionId: "ses_v1_000_000_s", CallId: "late"}
+	if err := h.Dispatch(t.Context(), "u", "missing", inv); !errors.Is(err, node.ErrNotFound) {
+		t.Fatalf("Dispatch = %v, want ErrNotFound", err)
+	}
+	if in.HasBox("u", "missing") {
+		t.Fatal("dispatch to an unregistered Node retained an Inbox")
+	}
+}
+
 func (l *downLog) AppendAndEnqueue(ctx context.Context, sid string, expected uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if l.down {
 		return 0, errors.New("database unavailable")
@@ -41,7 +53,8 @@ func TestResultNotAcknowledgedUntilStored(t *testing.T) {
 	mlog, queue := memlog.New(), memqueue.New(clk)
 	log := &downLog{WakingLog: mlog.Waking(queue)}
 	store := &session.Store{Log: mlog, Waking: log, IDs: ids.Sequential("e"), Clock: clk}
-	h := &node.Hub{Dir: node.NewMemDirectory(clk), Inbox: node.NewMemInbox(), Store: store, Clock: clk}
+	dir, inbox := node.NewMemStores(clk)
+	h := &node.Hub{Dir: dir, Inbox: inbox, Store: store, Clock: clk}
 
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
 	if err := store.Commit(ctx, st,

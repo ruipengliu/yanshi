@@ -326,6 +326,11 @@ func (w *World) checkEndUserDeleted(final bool) error {
 		if nodes, err := w.hub.Dir.List(ctx, node.Scope{BusinessLine: "bl", EndUser: user}); err != nil || len(nodes) != 0 {
 			return errors.New("invariant: deleted account still has nodes")
 		}
+		for _, part := range w.stores.Shards() {
+			if err := checkDeletedEndUserNodeData(ctx, part, user); err != nil {
+				return err
+			}
+		}
 		if devices, err := w.push.List(ctx, "bl", user); err != nil || len(devices) != 0 {
 			return errors.New("invariant: deleted account still has push devices")
 		}

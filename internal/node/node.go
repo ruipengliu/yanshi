@@ -63,12 +63,14 @@ type Inbox interface {
 	// 以延长的截止时间重新派发（ADR-0035），过时的派发不会把截止时间改回去。
 	Put(ctx context.Context, endUser, nodeID string, inv *v1.Invoke) error
 	Remove(ctx context.Context, endUser, nodeID, callID string) error
-	// RemoveSession 撤回该 EndUser 下属于 Session 的调用；endUser 为空仅用于 Janitor 的离线恢复：
-	// 扫描恢复 EndUser 后逐键删除，不能把跨用户删除放进同一事务（ADR-0051）。
+	// RemoveAndDropEmptyVersion 撤回一项发往已失去登记的 Node 的调用；盒为空时一并清除版本。
+	RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error
+	// RemoveSession 撤回该 EndUser 下属于 Session 的调用，并清除该 Session 独占的沙箱 Inbox 版本。
+	// endUser 为空仅用于 Janitor 的离线恢复：扫描恢复 EndUser 后逐键删除（ADR-0051）。
 	RemoveSession(ctx context.Context, endUser, sessionID string) error
 	// Pending 返回当前全部待投递项（按加入顺序）与版本号。
 	Pending(ctx context.Context, endUser, nodeID string) ([]*v1.Invoke, uint64, error)
-	// Wait 阻塞直到版本号不再等于 version，或 ctx 结束。
+	// Wait 等待同键变更通知、发现版本已变化或 ctx 结束。唤醒后调用方重读 Pending。
 	Wait(ctx context.Context, endUser, nodeID string, version uint64) error
 }
 

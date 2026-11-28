@@ -20,7 +20,8 @@ func TestEndUserBarrierRejectsNodeAndPushRegistration(t *testing.T) {
 	if _, err := d.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "bl", EndUser: "u", RequestID: "r", RequestedAt: c.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	h := &node.Hub{Dir: node.NewMemDirectory(c), Push: notify.NewMemRegistry(), Auth: node.InsecureDevAuth{}, Clock: c, Deletions: d}
+	dir, inbox := node.NewMemStores(c)
+	h := &node.Hub{Dir: dir, Inbox: inbox, Push: notify.NewMemRegistry(), Auth: node.InsecureDevAuth{}, Clock: c, Deletions: d}
 	for _, clientOnly := range []bool{false, true} {
 		_, err := h.Connect(ctx, &v1.Hello{NodeId: "n", BusinessLine: "bl", EndUser: "u", ClientOnly: clientOnly, PushToken: "token", PushPlatform: "apns"})
 		if !errors.Is(err, node.ErrNotFound) {

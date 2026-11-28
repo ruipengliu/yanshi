@@ -26,7 +26,8 @@ func TestPlatformNodeIDsAreReserved(t *testing.T) {
 }
 
 func TestConnectRejectsReservedNodeIDs(t *testing.T) {
-	h := &node.Hub{Dir: node.NewMemDirectory(clock.NewFake(time.Unix(0, 0))), Inbox: node.NewMemInbox(), Auth: node.InsecureDevAuth{}}
+	dir, inbox := node.NewMemStores(clock.NewFake(time.Unix(0, 0)))
+	h := &node.Hub{Dir: dir, Inbox: inbox, Auth: node.InsecureDevAuth{}}
 	for _, clientOnly := range []bool{false, true} {
 		for _, id := range []string{sandbox.NodeID("s_victim"), askuser.NodeID} {
 			_, err := h.Connect(context.Background(), &v1.Hello{NodeId: id, BusinessLine: "bl", EndUser: "mallory", ClientOnly: clientOnly,

@@ -200,18 +200,20 @@ func (c *Controller) execute(ctx context.Context, endUser, id string, inv *v1.In
 	}
 	// 先创建、后复查：Session 已关闭或删除时销毁刚创建（或恢复）的沙箱，不执行调用（ADR-0015）。
 	// 关闭方先记关闭、再让 Janitor 销毁沙箱，因此二者无论如何交错，工作区都不会残留。
-	if gone, err := c.ended(ctx, endUser, inv.GetSessionId()); err != nil || gone {
-		if gone {
+	if ended, deleted, err := c.ended(ctx, endUser, inv.GetSessionId()); err != nil || ended {
+		if ended {
 			prepare.End(tracing.Lost)
 			span.End(tracing.Lost)
-		} else {
-			prepare.End(tracing.Error)
-		}
-		if gone {
-			cleanup, cancel := context.WithTimeout(ctx, workspaceCleanupTimeout)
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), workspaceCleanupTimeout)
 			defer cancel()
 			err = c.destroy(cleanup, id)
-			_ = c.Hub.Inbox.Remove(cleanup, endUser, id, inv.GetCallId())
+			if deleted {
+				err = errors.Join(err, c.Hub.Inbox.RemoveSession(cleanup, endUser, inv.GetSessionId()))
+			} else {
+				_ = c.Hub.Inbox.Remove(cleanup, endUser, id, inv.GetCallId())
+			}
+		} else {
+			prepare.End(tracing.Error)
 		}
 		return false, nil, err
 	}
@@ -404,7 +406,7 @@ func (r *Router) Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.I
 		return err
 	}
 	if gone, err := lifecycle.Recheck(ctx, r.Hub.Deletions, inv.GetSessionId(), func(ctx context.Context) error {
-		return r.Hub.Inbox.Remove(ctx, endUser, nodeID, inv.GetCallId())
+		return r.Hub.Inbox.RemoveSession(ctx, endUser, inv.GetSessionId())
 	}); err != nil || gone {
 		return err
 	}
@@ -444,12 +446,17 @@ func (c *Controller) deletions() lifecycle.Deletions {
 	return nil
 }
 
-func (c *Controller) ended(ctx context.Context, endUser, sessionID string) (bool, error) {
-	guard := lifecycle.Guard{Deletions: c.deletions()}
-	if c.Lifecycle != nil {
-		guard.Index = c.Lifecycle.Index
+// ended 区分关闭与删除。只有删除才撤回该 Session 在所有 Node 上的调用和沙箱独占版本。
+func (c *Controller) ended(ctx context.Context, endUser, sessionID string) (ended, deleted bool, err error) {
+	if d := c.deletions(); d != nil {
+		if deleted, err = lifecycle.Deleted(ctx, d, sessionID); deleted || err != nil {
+			return deleted, deleted, err
+		}
 	}
-	return guard.Ended(ctx, endUser, sessionID)
+	if c.Lifecycle != nil {
+		ended, err = (lifecycle.Guard{Index: c.Lifecycle.Index}).Ended(ctx, endUser, sessionID)
+	}
+	return ended, false, err
 }
 
 // Workspaces 销毁 Session 的沙箱工作区：移出沙箱队列、销毁沙箱、删除活动记录。Session 关闭与删除时由 Janitor 调用。

@@ -4,14 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"yanshi/internal/app"
 	"yanshi/internal/artifact/pgartifact"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/lifecycle/pglifecycle"
+	"yanshi/internal/node"
+	"yanshi/internal/node/pgnode"
 	"yanshi/internal/outbox"
+	"yanshi/internal/presence"
+	"yanshi/internal/presence/pgpresence"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/shard"
 	"yanshi/internal/workqueue"
@@ -59,11 +62,6 @@ func (w *World) checkDeletedShard(ctx context.Context, s app.Stores, sid string,
 	if _, err := index.LookupSession(ctx, sid); !errors.Is(err, lifecycle.ErrNotFound) {
 		return fmt.Errorf("invariant: deleted session %s retains index: %v", sid, err)
 	}
-	if rows, _, err := s.Presence.List(ctx, sid, time.Time{}); err != nil {
-		return err
-	} else if len(rows) > 0 {
-		return fmt.Errorf("invariant: deleted session %s retains presence", sid)
-	}
 	if has, err := s.Ledger.HasSession(sid); err != nil {
 		return err
 	} else if has {
@@ -110,6 +108,72 @@ func (w *World) checkDeletedShard(ctx context.Context, s app.Stores, sid string,
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// checkDeletedSessionVersions 逐实际存储检查，连没有正文的版本行和空盒也不能残留。
+func (w *World) checkDeletedSessionVersions(ctx context.Context, s app.Stores, sid string) error {
+	switch in := s.Inbox.(type) {
+	case *node.MemInbox:
+		if in.HasSandboxInbox(sid) {
+			return fmt.Errorf("invariant: deleted session %s retains sandbox Inbox", sid)
+		}
+	case *pgnode.Inbox:
+		if has, err := in.HasSandboxInbox(ctx, sid); err != nil {
+			return err
+		} else if has {
+			return fmt.Errorf("invariant: deleted session %s retains sandbox Inbox", sid)
+		}
+	default:
+		return fmt.Errorf("invariant: cannot inspect sandbox Inbox on %T", in)
+	}
+	var has bool
+	var err error
+	switch p := s.Presence.(type) {
+	case *presence.Mem:
+		has = p.HasSessionData(sid)
+	case pgpresence.Store:
+		has, err = p.HasSessionData(ctx, sid)
+	default:
+		return fmt.Errorf("invariant: cannot inspect presence versions on %T", p)
+	}
+	if err != nil {
+		return err
+	}
+	if has {
+		return fmt.Errorf("invariant: deleted session %s retains presence or its version", sid)
+	}
+	return nil
+}
+
+// 模拟中的设备只登记于 bl，因此注销后该 EndUser 在实际库中不再有设备 Inbox 或代数。
+func checkDeletedEndUserNodeData(ctx context.Context, s app.Stores, user string) error {
+	switch d := s.Dir.(type) {
+	case *node.MemDirectory:
+		if d.HasEndUserGenerations(user) {
+			return fmt.Errorf("invariant: deleted EndUser %s retains Node generations", user)
+		}
+	case *pgnode.Directory:
+		// PG 的代数和目录登记在同一行。
+	default:
+		return fmt.Errorf("invariant: cannot inspect Node generations on %T", d)
+	}
+	var has bool
+	var err error
+	switch in := s.Inbox.(type) {
+	case *node.MemInbox:
+		has = in.HasEndUser(user)
+	case *pgnode.Inbox:
+		has, err = in.HasEndUser(ctx, user)
+	default:
+		return fmt.Errorf("invariant: cannot inspect EndUser Inbox on %T", in)
+	}
+	if err != nil {
+		return err
+	}
+	if has {
+		return fmt.Errorf("invariant: deleted EndUser %s retains Inbox data or versions", user)
 	}
 	return nil
 }

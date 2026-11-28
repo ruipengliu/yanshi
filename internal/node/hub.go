@@ -215,14 +215,24 @@ func (h *Hub) Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.Invo
 	if err := h.Inbox.Put(ctx, endUser, nodeID, inv); err != nil {
 		return err
 	}
+	info, nodeErr := h.Dir.Get(ctx, endUser, nodeID)
+	missing := errors.Is(nodeErr, ErrNotFound)
+	if missing {
+		// 注销可能已清完目录和 Inbox；撤回这次晚写，连同无接收方的空盒版本。
+		if err := h.Inbox.RemoveAndDropEmptyVersion(context.WithoutCancel(ctx), endUser, nodeID, inv.GetCallId()); err != nil {
+			return err
+		}
+	}
 	if gone, err := lifecycle.Recheck(ctx, h.Deletions, inv.GetSessionId(), func(ctx context.Context) error {
+		if missing {
+			return nil
+		}
 		return h.Inbox.Remove(ctx, endUser, nodeID, inv.GetCallId())
 	}); err != nil || gone {
 		return err
 	}
-	info, err := h.Dir.Get(ctx, endUser, nodeID)
-	if err != nil {
-		return err
+	if nodeErr != nil {
+		return nodeErr
 	}
 	if !info.Online && h.Waker != nil {
 		h.Waker.Wake(ctx, info)

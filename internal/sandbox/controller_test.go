@@ -97,7 +97,8 @@ func TestSandboxRunsOnlyItsOwnSessionsCalls(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Unix(1000, 0))
 	q := memqueue.New(clk)
-	hub := &node.Hub{Dir: node.NewMemDirectory(clk), Inbox: node.NewMemInbox(), Clock: clk}
+	dir, inbox := node.NewMemStores(clk)
+	hub := &node.Hub{Dir: dir, Inbox: inbox, Clock: clk}
 	hub.Store = &session.Store{Log: memlog.New(), Clock: clk, IDs: ids.Sequential("e")}
 	st := &session.State{SessionID: "ses_v1_000_000_s_victim"}
 	if err := hub.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
@@ -179,6 +180,92 @@ func TestReapRetriesWorkspaceTooLarge(t *testing.T) {
 }
 
 const deletionSessionID = "ses_v1_000_000_delete_sandbox"
+
+func TestRouterWithdrawsInboxAfterLateDispatch(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1000, 0))
+	q, in := memqueue.New(clk), node.NewMemInbox()
+	dels := lifecycle.NewMemDeletions()
+	router := &sandbox.Router{Hub: &node.Hub{Inbox: in, Deletions: dels}, Queue: q}
+	id := sandbox.NodeID(deletionSessionID)
+	if _, err := dels.Mark(ctx, &lifecycle.Tombstone{SessionID: deletionSessionID, BusinessLine: "bl", RequestedAt: clk.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := dels.Complete(ctx, deletionSessionID, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Put(ctx, "user", "device", &v1.Invoke{SessionId: deletionSessionID, CallId: "stale"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := in.Put(ctx, "user", "device", &v1.Invoke{SessionId: "ses_v1_000_000_other", CallId: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := router.Dispatch(ctx, "user", id, &v1.Invoke{SessionId: deletionSessionID, CallId: "late"}, workqueue.Class{}); err != nil {
+		t.Fatal(err)
+	}
+	if in.HasBox("user", id) {
+		t.Fatal("late dispatch left the deleted Session's sandbox Inbox")
+	}
+	if calls, version, err := in.Pending(ctx, "user", "device"); err != nil || len(calls) != 1 || calls[0].GetCallId() != "keep" || version != 3 {
+		t.Fatalf("device Inbox = %v, version %d, %v", calls, version, err)
+	}
+	if queued, err := q.Contains(ctx, id); err != nil || queued {
+		t.Fatalf("sandbox queue contains late dispatch: %v, %v", queued, err)
+	}
+}
+
+func TestStepWithdrawsInboxWhenEnsureFindsEndedSession(t *testing.T) {
+	for _, state := range []string{"deleted", "closed"} {
+		t.Run(state, func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.NewFake(time.Unix(1000, 0))
+			id := sandbox.NodeID(deletionSessionID)
+			store := &session.Store{Log: memlog.New(), Clock: clk, IDs: ids.Sequential("e")}
+			if err := store.Commit(ctx, &session.State{SessionID: deletionSessionID}, &v1.Event{Payload: &v1.Event_SessionCreated{
+				SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "user", Agent: &v1.AgentRef{Name: "a", Version: "1"}},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			in, index := node.NewMemInbox(), lifecycle.NewMemIndex()
+			hub := &node.Hub{Store: store, Inbox: in, Deletions: lifecycle.NewMemDeletions()}
+			c := &sandbox.Controller{ID: "c", Clock: clk, Hub: hub, Queue: memqueue.New(clk), Activity: sandbox.NewMemActivity(),
+				Lifecycle: &lifecycle.Guard{Index: index}}
+			if err := index.Put(ctx, &lifecycle.Session{ID: deletionSessionID, EndUser: "user", BusinessLine: "bl"}); err != nil {
+				t.Fatal(err)
+			}
+			p := archivingProvider{Fake: sandbox.NewFake(), blobs: artifact.NewMemBlobs()}
+			p.ensure = func(ctx context.Context, id string) error {
+				if err := p.Fake.Ensure(ctx, id); err != nil {
+					return err
+				}
+				if state == "closed" {
+					return index.MarkClosed(ctx, "user", deletionSessionID, clk.Now())
+				}
+				markWorkspaceDeleted(t, ctx, c)
+				return nil
+			}
+			c.Provider = p
+			for _, call := range []string{"first", "second"} {
+				if err := in.Put(ctx, "user", id, &v1.Invoke{SessionId: deletionSessionID, CallId: call}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := c.Queue.Enqueue(ctx, id, workqueue.Class{}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := c.Step(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if state == "deleted" {
+				if in.HasBox("user", id) {
+					t.Fatal("deleted Session retained its sandbox Inbox")
+				}
+			} else if calls, version, err := in.Pending(ctx, "user", id); err != nil || len(calls) != 1 || calls[0].GetCallId() != "second" || version != 3 {
+				t.Fatalf("closed Session Inbox = %v, version %d, %v", calls, version, err)
+			}
+		})
+	}
+}
 
 type archivingProvider struct {
 	*sandbox.Fake

@@ -10,10 +10,8 @@ import (
 func TestMemInboxWaiterKeyIncludesEndUser(t *testing.T) {
 	in := NewMemInbox()
 	ctx := context.Background()
-	_, _, _ = in.Pending(ctx, "a:b", "node:12")
-	in.mu.Lock()
-	changed := in.boxes[nodeKey{"a:b", "node:12"}].changed
-	in.mu.Unlock()
+	changed := make(chan struct{})
+	in.waiters[nodeKey{"a:b", "node:12"}] = &inboxWaiters{changed: changed, count: 1}
 	if err := in.Put(ctx, "a", "node:12", &v1.Invoke{CallId: "c"}); err != nil {
 		t.Fatal(err)
 	}

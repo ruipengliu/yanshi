@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/clock"
 	"yanshi/internal/node"
 )
@@ -60,7 +61,7 @@ func RunDirectory(t *testing.T, newDir func(t *testing.T, c clock.Clock) node.Di
 		}
 		wg.Wait()
 		for i, user := range users {
-			if errs[i] != nil || gens[i] != 1 {
+			if errs[i] != nil || gens[i] == 0 {
 				t.Fatalf("register %s: generation %d, %v", user, gens[i], errs[i])
 			}
 			n, err := d.Get(ctx, user, "same")
@@ -69,7 +70,7 @@ func RunDirectory(t *testing.T, newDir func(t *testing.T, c clock.Clock) node.Di
 			}
 		}
 		_, gen, err := d.Register(ctx, info("same", "alice", "new-label"))
-		if err != nil || gen != 2 {
+		if err != nil || gen <= gens[0] {
 			t.Fatalf("reconnect: generation %d, %v", gen, err)
 		}
 		if err := d.SetOffline(ctx, "alice", "same", gens[0]); err != nil {
@@ -224,6 +225,72 @@ func RunDirectory(t *testing.T, newDir func(t *testing.T, c clock.Clock) node.Di
 			t.Fatalf("list = %+v, %v", ns, err)
 		}
 	})
+}
+
+// RunScopeCleanup 检查同一目录与 Inbox 的联动删除。
+func RunScopeCleanup(t *testing.T, newStores func(*testing.T) (node.Directory, node.Inbox)) {
+	for _, method := range []string{"DeleteScope", "DeleteEndUser"} {
+		t.Run(method, func(t *testing.T) {
+			d, in := newStores(t)
+			ctx := t.Context()
+			target := info("device", "u", "target")
+			versionOnly := info("empty", "u", "empty")
+			otherLine := info("other-device", "u", "other-line")
+			otherLine.Scope.BusinessLine = "other"
+			otherUser := info("device", "v", "other-user")
+			nodes := []node.Info{target, versionOnly, otherLine, otherUser}
+			for _, n := range nodes {
+				if _, _, err := d.Register(ctx, n); err != nil {
+					t.Fatal(err)
+				}
+				if err := in.Put(ctx, n.Scope.EndUser, n.NodeID, &v1.Invoke{CallId: "call"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := in.Remove(ctx, versionOnly.Scope.EndUser, versionOnly.NodeID, "call"); err != nil {
+				t.Fatal(err)
+			}
+			orphans := []string{"orphan", "orphan-version", capname.SandboxNodeID("ses_v1_000_000_live")}
+			for _, id := range orphans {
+				if err := in.Put(ctx, "u", id, &v1.Invoke{CallId: "call"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := in.Remove(ctx, "u", "orphan-version", "call"); err != nil {
+				t.Fatal(err)
+			}
+			if method == "DeleteScope" {
+				if ids, err := d.DeleteScope(ctx, target.Scope); err != nil || len(ids) != 2 || ids[0] != "device" || ids[1] != "empty" {
+					t.Fatalf("deleted = %v, %v", ids, err)
+				}
+			} else if err := d.DeleteEndUser(ctx, target.Scope.BusinessLine, target.Scope.EndUser); err != nil {
+				t.Fatal(err)
+			}
+			for _, n := range nodes {
+				items, version, err := in.Pending(ctx, n.Scope.EndUser, n.NodeID)
+				want := 1
+				if n.Scope == target.Scope {
+					want = 0
+				}
+				if err != nil || len(items) != want || version != uint64(want) {
+					t.Fatalf("%v/%s: %v, version %d, %v", n.Scope, n.NodeID, items, version, err)
+				}
+			}
+			for i, id := range orphans {
+				_, version, err := in.Pending(ctx, "u", id)
+				want := uint64(1)
+				if id == "orphan-version" {
+					want = 2
+				}
+				if method == "DeleteEndUser" && i < 2 {
+					want = 0
+				}
+				if err != nil || version != want {
+					t.Fatalf("Inbox %s: version %d, want %d (%v)", id, version, want, err)
+				}
+			}
+		})
+	}
 }
 
 func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
@@ -402,6 +469,62 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 		}
 		if v1After == v1Before {
 			t.Fatal("version not bumped: watchers would not see the withdrawal")
+		}
+	})
+
+	t.Run("RemoveSessionDropsOnlyDedicatedInbox", func(t *testing.T) {
+		in := newInbox(t)
+		sid := "ses_v1_000_000_s"
+		sandboxID := capname.SandboxNodeID(sid)
+		for _, id := range []string{sandboxID, "device"} {
+			if err := in.Put(ctx, "u", id, inv("call")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// 沙箱调用可以在 Janitor 清理前已全部完成，只余版本。
+		if err := in.Remove(ctx, "u", sandboxID, "call"); err != nil {
+			t.Fatal(err)
+		}
+		waitCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- in.Wait(waitCtx, "u", "device", 1) }()
+		time.Sleep(20 * time.Millisecond)
+		if err := in.RemoveSession(ctx, "", sid); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("withdrawal did not wake device: %v", err)
+		}
+		if err := in.Remove(ctx, "u", sandboxID, "call"); err != nil {
+			t.Fatal(err)
+		}
+		if items, v, err := in.Pending(ctx, "u", sandboxID); err != nil || len(items) != 0 || v != 0 {
+			t.Fatalf("dedicated Inbox: %v, version %d, %v", items, v, err)
+		}
+		if items, v, err := in.Pending(ctx, "u", "device"); err != nil || len(items) != 0 || v != 2 {
+			t.Fatalf("shared Inbox: %v, version %d, %v", items, v, err)
+		}
+	})
+
+	t.Run("RemoveAndDropEmptyVersion", func(t *testing.T) {
+		in := newInbox(t)
+		for _, call := range []string{"late", "other"} {
+			if err := in.Put(ctx, "u", "n", inv(call)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := in.RemoveAndDropEmptyVersion(ctx, "u", "n", "late"); err != nil {
+			t.Fatal(err)
+		}
+		if items, v, err := in.Pending(ctx, "u", "n"); err != nil || len(items) != 1 || items[0].GetCallId() != "other" || v != 3 {
+			t.Fatalf("after withdrawing late call: %v, version %d, %v", items, v, err)
+		}
+		if err := in.RemoveAndDropEmptyVersion(ctx, "u", "n", "other"); err != nil {
+			t.Fatal(err)
+		}
+		if items, v, err := in.Pending(ctx, "u", "n"); err != nil || len(items) != 0 || v != 0 {
+			t.Fatalf("empty Inbox: %v, version %d, %v", items, v, err)
 		}
 	})
 
