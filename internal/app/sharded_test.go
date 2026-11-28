@@ -13,6 +13,7 @@ import (
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/clock"
+	"yanshi/internal/consent"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/lifecycle"
@@ -334,6 +335,7 @@ func TestShardedEndUserCleanupSharesTransaction(t *testing.T) {
 	l := splitLocator(t)
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
 	parts := map[int]app.Stores{}
+	pools := map[int]*pgxpool.Pool{}
 	for id := range 2 {
 		pool, notifier := pgtest.FreshDatabase(t)
 		cfg := pool.Config()
@@ -343,69 +345,91 @@ func TestShardedEndUserCleanupSharesTransaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(limited.Close)
+		pools[id] = limited
 		parts[id] = app.PostgresShard(limited, notifier, clk, l, id)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	s, err := app.Sharded(ctx, l, parts, app.ShardOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for id := range 2 {
-		eu := userIn(l, id)
-		if err := s.Tiers.Put(ctx, "bl", eu, "pro", clk.Now()); err != nil {
-			t.Fatal(err)
-		}
-		b, err := s.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "bl", EndUser: eu, RequestID: fmt.Sprintf("request-%d", id), RequestedAt: clk.Now()})
+	s, err := app.Sharded(ctx, l, parts, app.ShardOptions{Fanout: app.FanoutOptions{ShardTimeout: 3 * time.Second}})
+	must := func(err error) {
+		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Deletions.SealEndUser(ctx, b); err != nil {
-			t.Fatal(err)
+	}
+	must(err)
+	core := app.NewCore(s, app.Options{Clock: clk})
+	at := clk.Now()
+	const bl = "bl"
+	for id := range 2 {
+		eu := userIn(l, id)
+		b, err := s.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: bl, EndUser: eu, RequestID: fmt.Sprintf("request-%d", id), RequestedAt: at})
+		must(err)
+		must(s.Deletions.SealEndUser(ctx, b))
+		must(s.Deletions.CompleteEndUser(ctx, b, at, at.Add(time.Hour)))
+		// 模拟宽限期内已落盘、还没复查屏障的写入。
+		must(s.Tiers.Put(ctx, bl, eu, "pro", at))
+		must(s.Consents.Put(ctx, bl, eu, consent.Health, at))
+		_, _, err = s.Dir.Register(ctx, node.Info{NodeID: "node", Scope: node.Scope{BusinessLine: bl, EndUser: eu}, Label: "phone"})
+		must(err)
+		mid, err := ids.WithEndUser("mem", "late", eu)
+		must(err)
+		must(s.Memories.Put(ctx, &memory.Memory{ID: mid, BusinessLine: bl, EndUser: eu, Category: memory.Preference, Content: "偏好", CreatedAt: at, UpdatedAt: at}, nil))
+		gid, err := ids.WithEndUser("grant", "late", eu)
+		must(err)
+		must(s.Grants.Create(ctx, &memory.Grant{ID: gid, EndUser: eu, From: "other", To: bl, Categories: []memory.Category{memory.Preference}, CreatedAt: at}))
+		must(s.Usage.Record(ctx, &usage.Entry{ID: fmt.Sprintf("use-%d", id), BusinessLine: bl, EndUser: eu, Kind: usage.Model, Cost: 7, At: at}))
+		must(s.Push.Register(ctx, &notify.Device{BusinessLine: bl, EndUser: eu, DeviceID: "phone", Token: "token"}, at))
+	}
+	check := func(id, wantNamed int, wantAnonymous int64) {
+		t.Helper()
+		eu := userIn(l, id)
+		var tiers, consents, nodes, memories, grants, entries, hourly, devices, barriers int
+		must(pools[id].QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM end_user_tiers WHERE business_line = $1 AND end_user = $2),
+			(SELECT count(*) FROM end_user_consents WHERE business_line = $1 AND end_user = $2),
+			(SELECT count(*) FROM nodes WHERE business_line = $1 AND end_user = $2),
+			(SELECT count(*) FROM memories WHERE business_line = $1 AND end_user = $2),
+			(SELECT count(*) FROM memory_grants WHERE (from_line = $1 OR to_line = $1) AND end_user = $2),
+			(SELECT count(*) FROM usage_entries WHERE business_line = $1 AND end_user = $2),
+			(SELECT count(*) FROM usage_hourly WHERE business_line = $1 AND end_user = $2),
+			(SELECT count(*) FROM push_devices WHERE business_line = $1 AND end_user = $2),
+			(SELECT count(*) FROM end_user_tombstones WHERE business_line = $1 AND end_user = $2)`, bl, eu).
+			Scan(&tiers, &consents, &nodes, &memories, &grants, &entries, &hourly, &devices, &barriers))
+		counts := []int{tiers, consents, nodes, memories, grants, entries, hourly, devices, barriers}
+		for i, name := range []string{"tiers", "consents", "nodes", "memories", "grants", "usage entries", "usage hourly", "push", "barriers"} {
+			if counts[i] != wantNamed {
+				t.Errorf("shard %d %s count = %d, want %d", id, name, counts[i], wantNamed)
+			}
 		}
-		if err := s.Deletions.CompleteEndUser(ctx, b, clk.Now(), clk.Now().Add(time.Hour)); err != nil {
-			t.Fatal(err)
+		anonymous, err := parts[id].Usage.Spent(ctx, bl, usage.Anonymous, at, at.Add(time.Hour))
+		must(err)
+		if anonymous != wantAnonymous {
+			t.Errorf("shard %d anonymous usage = %d, want %d", id, anonymous, wantAnonymous)
 		}
 	}
-	failed := errors.New("holder failed after tier deletion")
+	check(0, 1, 0)
+	check(1, 1, 0)
+	failed := errors.New("holder failed after deleting all EndUser data")
 	fail := true
-	cleanup := func(ctx context.Context, bl, eu string) error {
-		// 每库只有一条连接，路由后的清理必须复用屏障事务；失败时档位与屏障一起回滚。
-		if err := s.Tiers.Delete(ctx, bl, eu); err != nil {
-			return err
-		}
+	core.EndUserData = append(core.EndUserData, lifecycle.EndUserHolder{Name: "failure", Delete: func(_ context.Context, _, eu string) error {
 		if fail && eu == userIn(l, 0) {
 			return failed
 		}
 		return nil
-	}
-	if err := s.Deletions.PruneEndUsers(ctx, clk.Now().Add(time.Hour), 10, cleanup); !errors.Is(err, failed) {
+	}})
+	j := core.Janitor("j", nil, nil, 0)
+	clk.Advance(time.Hour)
+	// 每库只有一条连接。各登记项必须复用屏障事务，失败分片回滚，成功分片独立提交。
+	if err := j.Sweep(ctx); !errors.Is(err, failed) {
 		t.Fatalf("cleanup failure = %v", err)
 	}
-	for id := range 2 {
-		eu := userIn(l, id)
-		want := ""
-		if id == 0 {
-			want = "pro"
-		}
-		if got, err := s.Tiers.Get(ctx, "bl", eu); err != nil || got != want {
-			t.Fatalf("shard %d tier = %q, want %q: %v", id, got, want, err)
-		}
-		_, err := s.Deletions.GetEndUser(ctx, "bl", eu)
-		if id == 0 && err != nil || id == 1 && !errors.Is(err, lifecycle.ErrNotFound) {
-			t.Fatalf("shard %d barrier: %v", id, err)
-		}
-	}
+	check(0, 1, 0)
+	check(1, 0, 7)
 	fail = false
-	if err := s.Deletions.PruneEndUsers(ctx, clk.Now().Add(time.Hour), 10, cleanup); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := s.Tiers.Get(ctx, "bl", userIn(l, 0)); err != nil || got != "" {
-		t.Fatalf("retry retained tier: %q, %v", got, err)
-	}
-	if _, err := s.Deletions.GetEndUser(ctx, "bl", userIn(l, 0)); !errors.Is(err, lifecycle.ErrNotFound) {
-		t.Fatalf("retry retained barrier: %v", err)
-	}
+	must(j.Sweep(ctx))
+	check(0, 0, 7)
+	check(1, 0, 7)
 }
 
 func TestAllQueuesReturnLeaseToOrigin(t *testing.T) {

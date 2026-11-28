@@ -17,18 +17,22 @@ import (
 // TestConsentHTTP：业务线服务端登记与撤回 EndUser 对健康信息的单独同意（ADR-0022 修订）。只接受服务令牌；登记之后健康信息
 // 才能写入，撤回立即停止，purge 一并删除；注销账号删除同意记录，之后的登记按删除屏障返回 404。
 func TestConsentHTTP(t *testing.T) {
-	e := newAuthzEnv(t)
+	e := newAuthzFixture(t)
+	handler := e.api.Handler()
 	ctx := context.Background()
 	token := e.token(t, "demo/", time.Hour)
 	userToken := e.token(t, "demo/u1", time.Hour)
 	path := "/v1/end_users/u1/consents/health"
 	request := func(method, path, tok string, want int) string {
 		t.Helper()
-		code, result := e.do(t, method, path, tok, nil)
-		if code != want {
-			t.Fatalf("%s %s = %d %s, want %d", method, path, code, result, want)
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s = %d %s, want %d", method, path, rec.Code, rec.Body.String(), want)
 		}
-		return result
+		return rec.Body.String()
 	}
 	var calls int
 	saveHealth := func() error {

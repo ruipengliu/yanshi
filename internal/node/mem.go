@@ -217,3 +217,8 @@ func (d *MemDirectory) DeleteScope(_ context.Context, scope Scope) ([]string, er
 	sort.Strings(ids)
 	return ids, nil
 }
+
+func (d *MemDirectory) DeleteEndUser(ctx context.Context, bl, eu string) error {
+	_, err := d.DeleteScope(ctx, Scope{BusinessLine: bl, EndUser: eu})
+	return err
+}

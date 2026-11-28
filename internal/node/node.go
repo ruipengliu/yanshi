@@ -53,6 +53,8 @@ type Directory interface {
 	List(ctx context.Context, scope Scope) ([]*Info, error)
 	// DeleteScope 删除 Scope 内全部 Node 的登记（EndUser 注销），返回被删除的 Node ID。
 	DeleteScope(ctx context.Context, scope Scope) ([]string, error)
+	// DeleteEndUser 清除注销的 Node 登记，PG 在到期复扫时沿用屏障事务。
+	DeleteEndUser(ctx context.Context, businessLine, endUser string) error
 }
 
 // Inbox 按 (EndUser, Node ID) 保存待投递的 Invocation 与版本；EndUser 来自认证连接或 Session 投影。

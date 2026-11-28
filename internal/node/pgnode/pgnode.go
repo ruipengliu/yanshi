@@ -296,7 +296,7 @@ func (in *Inbox) RemoveSession(ctx context.Context, endUser, sessionID string) e
 }
 
 func (d *Directory) DeleteScope(ctx context.Context, scope node.Scope) ([]string, error) {
-	rows, err := d.pool.Query(ctx, `DELETE FROM nodes WHERE business_line = $1 AND end_user = $2 RETURNING node_id`,
+	rows, err := d.pool.Query(ctx, deleteEndUserNodes+` RETURNING node_id`,
 		scope.BusinessLine, scope.EndUser)
 	if err != nil {
 		return nil, err
@@ -304,4 +304,11 @@ func (d *Directory) DeleteScope(ctx context.Context, scope node.Scope) ([]string
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	slices.Sort(ids)
 	return ids, err
+}
+
+const deleteEndUserNodes = `DELETE FROM nodes WHERE business_line = $1 AND end_user = $2`
+
+func (d *Directory) DeleteEndUser(ctx context.Context, bl, eu string) error {
+	_, err := pg.Exec(ctx, d.pool, deleteEndUserNodes, bl, eu)
+	return err
 }

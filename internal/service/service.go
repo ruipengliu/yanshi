@@ -66,12 +66,14 @@ type Service struct {
 	Janitor   workqueue.Queue
 	// Quotas 非空时，配额用尽的业务线或 EndUser 不能开始新 Run（docs/design/m4-quota-usage.md §3）。
 	Quotas *usage.Quotas
-	// Tiers 与配额共用缓存，注销的固定清理路径不依赖传输层传入 remover。
+	// Tiers 与配额共用缓存，由 EndUserData 登记注销清理。
 	Tiers usage.TierStore
 	// Consents 是 EndUser 的单独同意（ADR-0022 修订），与 Memory 的健康信息闸门共用缓存，撤回在本进程立即生效；
-	// 注销的固定清理路径同样删除它。HealthEnabled 报告业务线是否开启了健康信息（配置 memory.health）。
+	// 注销清理由 EndUserData 登记。HealthEnabled 报告业务线是否开启了健康信息（配置 memory.health）。
 	Consents      consent.Store
 	HealthEnabled func(businessLine string) bool
+	// EndUserData 读取 app.NewCore 登记的清理项，Janitor 到期复扫也使用该登记。
+	EndUserData func() []lifecycle.EndUserHolder
 	// Admission 非空时，交互工作积压过高的业务线暂不接受新 Run（ErrOverloaded）。
 	Admission Admission
 	// RecentDevice 非空时，没有注明来源设备的输入注明 EndUser 最近在前台使用的设备（设备歧义消解，
@@ -924,9 +926,9 @@ func (s *Service) markDeletion(ctx context.Context, sessionID, businessLine, rea
 	return s.enqueueJanitor(ctx, sessionID, businessLine)
 }
 
-// DeleteEndUser 删除 EndUser 在业务线下的全部 Session，并由 removers 删除其余用户数据（Node 登记、
-// Memory 与 Grant 等），返回删除请求 ID。先写 EndUser 屏障，写入方复查并撤回迟到的数据。
-func (s *Service) DeleteEndUser(ctx context.Context, businessLine, endUser string, removers ...UserDataRemover) (string, error) {
+// DeleteEndUser 删除 EndUser 在业务线下的全部 Session 和已登记的用户数据，返回删除请求 ID。
+// 先写 EndUser 屏障，写入方复查并撤回迟到的数据。
+func (s *Service) DeleteEndUser(ctx context.Context, businessLine, endUser string) (string, error) {
 	if s.Index == nil || s.Deletions == nil {
 		return "", fmt.Errorf("%w: deletion is not configured", ErrInvalid)
 	}
@@ -955,30 +957,23 @@ func (s *Service) DeleteEndUser(ctx context.Context, businessLine, endUser strin
 			return "", err
 		}
 	}
-	if s.Tiers != nil {
-		if err := s.Tiers.Delete(ctx, businessLine, endUser); err != nil {
-			return "", err
-		}
+	var holders []lifecycle.EndUserHolder
+	if s.EndUserData != nil {
+		holders = s.EndUserData()
 	}
-	if s.Consents != nil {
-		if err := s.Consents.DeleteEndUser(ctx, businessLine, endUser); err != nil {
-			return "", err
+	for _, h := range holders {
+		err := h.Delete(ctx, businessLine, endUser)
+		if h.Invalidate != nil {
+			h.Invalidate(businessLine, endUser)
 		}
-	}
-	for _, r := range removers {
-		if err := r.DeleteEndUser(ctx, businessLine, endUser); err != nil {
-			return "", err
+		if err != nil {
+			return "", fmt.Errorf("delete %s: %w", h.Name, err)
 		}
 	}
 	if err := s.Deletions.SealEndUser(ctx, b); err != nil {
 		return "", err
 	}
 	return req.ID, nil
-}
-
-// UserDataRemover 删除 EndUser 在业务线下的一类数据（注销账号时调用）。
-type UserDataRemover interface {
-	DeleteEndUser(ctx context.Context, businessLine, endUser string) error
 }
 
 // gone 把"日志已被删除"转换为不存在。

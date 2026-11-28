@@ -66,7 +66,6 @@ import (
 	"yanshi/internal/memory"
 	"yanshi/internal/metrics"
 	"yanshi/internal/node"
-	"yanshi/internal/notify"
 	"yanshi/internal/oneshot"
 	"yanshi/internal/outbox"
 	"yanshi/internal/service"
@@ -94,8 +93,6 @@ type Server struct {
 	Memory *memory.Service
 	// Usage 为 nil 时不提供用量接口；配额取自 Service.Quotas（docs/design/m4-quota-usage.md §5）。
 	Usage usage.Store
-	// Push 非 nil 时，注销账号一并删除推送设备登记。
-	Push notify.Registry
 	// Feeds 非 nil 时，本进程同一 Session 的事件流共用一个读者（feed.Hub）。
 	Feeds *feed.Hub
 	// Faults 非 nil 时注册调试接口（/v1/debug/*，serve -faults，ADR-0033）。

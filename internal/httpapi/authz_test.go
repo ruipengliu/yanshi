@@ -16,11 +16,10 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
+	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
 	"yanshi/internal/clock"
-	"yanshi/internal/consent"
-	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/faults"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
@@ -30,10 +29,8 @@ import (
 	"yanshi/internal/node"
 	"yanshi/internal/outbox/memoutbox"
 	"yanshi/internal/service"
-	"yanshi/internal/session"
 	"yanshi/internal/speech"
 	"yanshi/internal/usage"
-	"yanshi/internal/workqueue/memqueue"
 )
 
 // authzEnv 是一个开启鉴权的 API：demo/u1 拥有一个 Session（含进行中的 Run 与一个未完成调用）、
@@ -78,13 +75,12 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	}
 	agents, _ := agentdef.NewRegistry(&agentdef.Def{Name: "echo", Version: "1", Model: "echo/any"})
 	clk := clock.Real{}
-	mlog, mq := memlog.New(), memqueue.New(clk)
-	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Random(), Clock: clk}
-	svc := &service.Service{Store: store, Agents: agents,
-		Index: lifecycle.NewMemIndex(), Deletions: lifecycle.NewMemDeletions(), Janitor: memqueue.New(clk),
-		SessionKeySecret: []byte("yanshi-test-session-key-secret-v1")}
-	arts := &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(), IDs: ids.Random(), Clock: clk}
-	dir := node.NewMemDirectory(clk)
+	stores := app.Memory(clk)
+	core := app.NewCore(stores, app.Options{Clock: clk, Agents: agents, Blobs: artifact.NewMemBlobs(),
+		SessionKeySecret: []byte("yanshi-test-session-key-secret-v1"),
+		HealthAllowed:    func(bl string) bool { return bl == "demo" }})
+	store, svc, arts, mems := core.Store, core.Service, core.Artifacts, core.Memory
+	dir, uses := stores.Dir, stores.Usage
 	ctx := context.Background()
 
 	if _, err := svc.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: "ses_v1_000_000_deleted-session", BusinessLine: "demo", Reason: lifecycle.ReasonErasure, RequestedAt: clk.Now()}); err != nil {
@@ -131,17 +127,6 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	if e.deletion, err = svc.DeleteEndUser(ctx, "demo", "ghost"); err != nil {
 		t.Fatal(err)
 	}
-	mems := &memory.Service{Store: memory.NewMemStore(), Grants: memory.NewMemGrants(), Clock: clk, IDs: ids.Random()}
-	// demo 开启了健康信息；EndUser 的同意经 /consents 登记（ADR-0022 修订），闸门与 app.NewCore 的组合相同。
-	svc.HealthEnabled = func(bl string) bool { return bl == "demo" }
-	svc.Consents = consent.NewCache(consent.NewMem(), clk)
-	mems.Health = func(ctx context.Context, bl, eu string) (bool, error) {
-		if !svc.HealthEnabled(bl) {
-			return false, nil
-		}
-		at, err := svc.Consents.Get(ctx, bl, eu, consent.Health)
-		return !at.IsZero(), err
-	}
 	mm, err := mems.Save(ctx, memory.SaveRequest{BusinessLine: "demo", EndUser: "u1", SessionID: e.sid, CallID: "c0",
 		Category: memory.Preference, Content: "偏好简洁的回答"})
 	if err != nil {
@@ -155,13 +140,11 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	}
 	e.grant = g.ID
 	// demo 配置了配额；demo/u1 用过一个可辨认的模型，供用量接口检查可见性。
-	uses := usage.NewMem()
 	_ = uses.Record(ctx, &usage.Entry{ID: "use1", BusinessLine: "demo", EndUser: "u1", Kind: usage.Model, Model: "p/u1-model", Cost: 5, At: time.Now()})
 	limits := usage.Limits{Monthly: 10, EndUserDaily: 1, Tiers: map[string]usage.TierLimits{"pro": {EndUserDaily: 3}}}
 	if err := limits.Prepare(); err != nil {
 		t.Fatal(err)
 	}
-	svc.Tiers = usage.NewTierCache(usage.NewMemTiers(), clk)
 	svc.Quotas = &usage.Quotas{Store: uses, Tiers: svc.Tiers, Limits: map[string]usage.Limits{"demo": limits}}
 	injector := &faults.Injector{}
 	rule, _ := injector.Add(faults.Rule{Kind: faults.ModelDelay, SessionID: e.sid})

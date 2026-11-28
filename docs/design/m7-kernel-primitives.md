@@ -403,7 +403,7 @@ quota:
 
 - 档位只替换 EndUser 日限额，不改变业务线月限额、周期与已用金额。升级不清零、降级不追溯。
 - `PUT /v1/end_users/{id}/tier` `{business_line?, tier}` 与 `DELETE`（恢复默认），只允许服务令牌，用户令牌 403；未知档位或业务线未开启配额时 400。业务线取自令牌；开发模式 Put 可用 JSON 或查询参数，Delete 用查询参数。成功返回有效 `tier` 与 `limit_micros`；默认档位为空字符串。`/v1/quota` 的 EndUser 层有有效分配时返回 `tier`。
-- 新表 `end_user_tiers(business_line, end_user, tier, updated_at)`，分片键为 EndUser（`pg.Tables` 登记），注销账号时删除；`app.Stores` 构造，`app.NewCore` 装配共享缓存，`Service.DeleteEndUser` 固定清理路径在封口前删除档位。写入"先查、后复查"删除屏障（§12），回包丢失或请求取消也复查，发现屏障撤回写入，沿用屏障错误码 404。
+- 新表 `end_user_tiers(business_line, end_user, tier, updated_at)`，分片键为 EndUser（`pg.Tables` 登记），注销账号时删除。`app.Stores` 构造存储，`app.NewCore` 装配共享缓存并将清理登记到 `Core.EndUserData`，供首次注销和 Janitor 到期复扫共用。写入"先查、后复查"删除屏障（§12），回包丢失或请求取消也复查，发现屏障撤回写入，沿用屏障错误码 404。
 - `Quotas.Status` 统一按档位解析日限额，Submit、模型调用、压缩、Call、语音与单次调用都经它。档位读缓存 5 秒，本进程写后立即失效，按世代防止失效前发起的读取回填旧值；跨进程最多 5 秒生效（软上限）。已挂起的 Run 照旧按现有周期复查配额。
 - 已存的档位在配置中被删除时回落到默认 `end_user_daily`（为 0 即不限）并以无标签指标 `yanshi_quota_unknown_tier_total` 计数：删档位配置之前先迁移已分配的用户。
 - 不用令牌声明：触发、定时、委托开启的 Run 没有用户令牌，准入时拿不到档位。
@@ -458,10 +458,10 @@ ADR-0050 的退役条件已满足。内核不再登记回执或在 Run 完成时
 
 - 注销先写 EndUser 删除记录（按业务线隔离，分片键为 EndUser），再清除；所有按 EndUser 的写入入口"先写、后查"这条记录（与 `lifecycle.Recheck` 同一写法）：新建 Session、计量、档位、单次调用。
 - 屏障在删除执行期保存，全部清除完成之后再保留宽限期（默认 24 小时，经 `app.Options.EndUserGrace` 配置），由 Janitor 删除到期记录；之后同一 EndUser ID 可以重新使用。失败或尚未完成的注销不开始倒计时，重复注销复用原屏障。业务线须先使用户令牌失效，宽限期用于拦截注销前已在途、注销后才落盘的请求。Session 删除记录仍不保存 EndUser，屏障只在执行期与宽限期内保存它。
-- 宽限期结束时，Janitor 在删除每条到期屏障之前，再清一次该 EndUser 的档位；通过 `app.NewCore` 登记的 `Core.EndUserData` / `lifecycle.EndUserHolder` 扩展到其他按 EndUser 保存的数据。`PruneEndUsers` 先逐条复核到期条件，再执行幂等清理回调；清除失败保留该条屏障并在下一轮重试，其他候选继续处理。因此宽限期内 Put 落盘后、复查前进程崩溃留下的档位，在屏障消失前仍会被清除。
-- PG 的回调与屏障删除在同一 EndUser 事务中完成：锁住并复核候选，档位删除经 `pg.Exec` 沿用事务，每个 EndUser 一条档位 DELETE，失败回滚。内存实现同样串行化清理与屏障移除，防止并发清理者拿着旧候选误删复用 ID 的数据。事务结束后再次失效共享缓存，阻止提交前的读回填旧档位。
+- 宽限期结束时，Janitor 在删除每条到期屏障之前，复用首次注销的 `Core.EndUserData` 清除迟到数据。`PruneEndUsers` 先逐条复核到期条件，再执行幂等清理回调；清除失败保留该条屏障并在下一轮重试，其他候选继续处理。
+- PG 的回调与屏障删除在同一 EndUser 事务中完成：锁住并复核候选，清理经 `pg.Exec` 沿用事务，失败回滚。内存实现同样串行化清理与屏障移除，防止并发清理者拿着旧候选误删复用 ID 的数据。事务结束后再次失效共享缓存，阻止提交前的读回填旧值。
 - 在 `internal/sim` 的删除不变量中检查：注销与这些写入任意交错，包含 Put 后跳过复查的进程崩溃。收敛时显式推进到宽限期结束，确认屏障已经移除且没有残留档位。
-- 屏障已随 P1 落地；档位在 P3 接入，注销清理不依赖 HTTP 或 sim 调用方补传 remover，档位清理失败不能封口。删除后本进程缓存失效，在途读取按世代重读，宽限期后同一 EndUser ID 从默认档位开始。
+- 首次注销的全部登记项清理成功后才封口。档位删除后，本进程缓存失效，在途读取按世代重读，宽限期后同一 EndUser ID 从默认档位开始。
 
 ## 13. 容量
 

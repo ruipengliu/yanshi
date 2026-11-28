@@ -189,6 +189,31 @@ func RunDirectory(t *testing.T, newDir func(t *testing.T, c clock.Clock) node.Di
 		}
 	})
 
+	t.Run("DeleteEndUser", func(t *testing.T) {
+		d := setup(t)
+		otherLine := info("n3", "u", "a")
+		otherLine.Scope.BusinessLine = "other"
+		otherUser := info("n1", "v", "a")
+		for _, n := range []node.Info{info("n1", "u", "a"), info("n2", "u", "b"), otherLine, otherUser} {
+			if _, _, err := d.Register(ctx, n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for range 2 {
+			if err := d.DeleteEndUser(ctx, "bl", "u"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if ns, err := d.List(ctx, node.Scope{BusinessLine: "bl", EndUser: "u"}); err != nil || len(ns) != 0 {
+			t.Fatalf("deleted EndUser still has nodes: %v, %v", ns, err)
+		}
+		for _, n := range []node.Info{otherLine, otherUser} {
+			if got, err := d.Get(ctx, n.Scope.EndUser, n.NodeID); err != nil || got.Scope != n.Scope {
+				t.Fatalf("delete crossed scope %v: %v, %v", n.Scope, got, err)
+			}
+		}
+	})
+
 	t.Run("ListByScopeSortedByLabel", func(t *testing.T) {
 		d := setup(t)
 		_, _, _ = d.Register(ctx, info("n1", "u", "phone"))

@@ -159,7 +159,7 @@ func (w *World) deleteWithEndUserWrite(user string) error {
 	}
 	ctx := context.Background()
 	remove := func() error {
-		_, err := w.svc.DeleteEndUser(ctx, "bl", user, w.hub, w.memories, w.usage, w.push)
+		_, err := w.svc.DeleteEndUser(ctx, "bl", user)
 		return err
 	}
 	// 注销发生在存储落盘之前或之后；第三种顺序覆盖注销返回后新到达的请求。
@@ -218,7 +218,7 @@ func (w *World) deleteWithEndUserWrite(user string) error {
 func (w *World) deleteWithTierWrite(user string, crash bool) error {
 	ctx := context.Background()
 	remove := func() error {
-		_, err := w.svc.DeleteEndUser(ctx, "bl", user, w.hub, w.memories, w.usage, w.push)
+		_, err := w.svc.DeleteEndUser(ctx, "bl", user)
 		return err
 	}
 	// 崩溃固定发生在首次清理之后落盘，其他写入顺序独立于旧场景抽样。
@@ -264,7 +264,7 @@ func (w *World) deleteWithTierWrite(user string, crash bool) error {
 func (w *World) deleteWithConsentWrite(user string) error {
 	ctx := context.Background()
 	remove := func() error {
-		_, err := w.svc.DeleteEndUser(ctx, "bl", user, w.hub, w.memories, w.usage, w.push)
+		_, err := w.svc.DeleteEndUser(ctx, "bl", user)
 		return err
 	}
 	switch w.tierRNG.IntN(3) {
@@ -301,26 +301,18 @@ func (w *World) checkEndUserDeleted(final bool) error {
 	ctx := context.Background()
 	for _, user := range w.deletedUsers {
 		b, err := w.deletions.GetEndUser(ctx, "bl", user)
-		if errors.Is(err, lifecycle.ErrNotFound) {
-			// 模拟注销后换新 ID；原 ID 的屏障移除后不能留下崩溃写入。
-			if tier, err := w.stores.Tiers.Get(ctx, "bl", user); err != nil || tier != "" {
-				return errors.New("invariant: tier survived removal of account deletion barrier")
-			}
-			if ok, err := w.consented(user); err != nil || ok {
-				return errors.New("invariant: consent survived removal of account deletion barrier")
-			}
-			continue
-		}
-		if err != nil {
+		pruned := errors.Is(err, lifecycle.ErrNotFound)
+		if err != nil && !pruned {
 			return err
 		}
-		if final && b.CompletedAt.IsZero() {
-			return errors.New("invariant: account deletion never completed")
-		}
-		if b.CompletedAt.IsZero() {
+		if !pruned && b.CompletedAt.IsZero() {
+			if final {
+				return errors.New("invariant: account deletion never completed")
+			}
 			continue
 		}
-		if !w.crashedTierUsers[user] {
+		// 模拟注销后使用新 ID，已经移除屏障的原 ID 也要检查。
+		if pruned || !w.crashedTierUsers[user] {
 			if tier, err := w.stores.Tiers.Get(ctx, "bl", user); err != nil || tier != "" {
 				return errors.New("invariant: deleted account still has a tier")
 			}
@@ -432,5 +424,8 @@ func (w *World) expireEndUserBarriers() error {
 			w.Stats.TierCrashRecoveries++
 		}
 	}
-	return w.checkEndUserDeleted(true)
+	if err := w.checkEndUserDeleted(true); err != nil {
+		return err
+	}
+	return w.checkUsage()
 }
