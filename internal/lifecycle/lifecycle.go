@@ -29,7 +29,7 @@ type Retention struct {
 	// DeleteAfterClose 是关闭后多久自动删除。
 	DeleteAfterClose time.Duration `yaml:"delete_after_close"`
 	// Agents 按 AgentDef 名称（不按版本）覆盖本业务线的保留策略，使短期保留的 Session（如旁听）与长期保留的 Session
-	// 并存于同一业务线（docs/design/captures.md §8，ADR-0037）。覆盖整条替换，不与业务线的值合并；覆盖中不能再有 Agents。
+	// 并存于同一业务线（docs/design/captures.md §8，ADR-0052）。覆盖整条替换，不与业务线的值合并；覆盖中不能再有 Agents。
 	Agents map[string]Retention `yaml:"agents"`
 }
 
@@ -135,7 +135,7 @@ type Index interface {
 // ReasonRetention 是按保留期到期删除的原因（Tombstone.Reason）。
 const ReasonRetention = "retention"
 
-// ReasonErasure 删除原文副本所在的 Session，保留既有 Memory 供用户决定（ADR-0050）。
+// ReasonErasure 删除原文副本所在的 Session，保留既有 Memory 供用户决定（ADR-0052）。
 const ReasonErasure = "erasure"
 
 // KeepsMemory 报告该删除原因是否保留删除记录之前写入的 Memory。
@@ -198,7 +198,7 @@ func Deleted(ctx context.Context, d Deletions, sessionID string) (bool, error) {
 // 各一遍（第二遍兜住"先写、后查"窗口中漏进来的写入）。登记列表由装配包统一给出（app.SessionData）。
 type Holder struct {
 	Name string
-	// KeepOnRetention 为 true 时，retention 与 erasure 都保留这里的既有 Memory（ADR-0037、ADR-0050）。
+	// KeepOnRetention 为 true 时，retention 与 erasure 都保留这里的既有 Memory（ADR-0052）。
 	// 保留字段名以兼容登记；不豁免写入方的 Recheck，迟到写入仍撤回。
 	KeepOnRetention bool
 	// DeleteSession 清除 Session 在这里的全部数据；幂等，可重复执行。

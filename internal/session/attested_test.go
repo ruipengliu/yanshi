@@ -31,7 +31,7 @@ func TestAttestedApply(t *testing.T) {
 		{"missing marker", func(es []*v1.Event) { es[5].GetToolResult().Attested = false }},
 		{"bad ref", func(es []*v1.Event) { es[5].GetToolResult().Content[0].GetCapture().Ref = "#57.0" }},
 		{"missing ref", func(es []*v1.Event) { es[5].GetToolResult().Content[0].GetCapture().Ref = "" }},
-		// 内置的 captures 工具已退役（ADR-0050），它的结果不能再带旁听片段。
+		// 内置的 captures 工具已退役（ADR-0052），它的结果不能再带旁听片段。
 		{"builtin captures", func(es []*v1.Event) {
 			es[3].GetAssistantMessage().ToolCalls[0].Capability = "captures"
 			es[5].GetToolResult().Attested = false

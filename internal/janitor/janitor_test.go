@@ -75,7 +75,7 @@ func drain(t *testing.T, j *janitor.Janitor) {
 	t.Fatal("janitor did not drain")
 }
 
-// 按保留期到期删除 Session 时保留它写入的 Memory；用户主动删除时一并删除（ADR-0037）。
+// 按保留期到期删除 Session 时保留它写入的 Memory；用户主动删除时一并删除（ADR-0052）。
 func TestRetentionDeletionKeepsMemories(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)

@@ -185,7 +185,7 @@ type Stats struct {
 	// 后台委托（ADR-0058）：转入后台的委托，以及子 Session 的回复作为后台结果输入送达的次数。
 	BackgroundDelegations, BackgroundDelegationResults                           int
 	SchedulesFired, SchedulesSkipped, SchedulesCancelled, SchedulesChildRejected int
-	// RetentionKeptMemories 是按保留期到期删除、写入过的 Memory 得以保留的 Session（ADR-0037）。
+	// RetentionKeptMemories 是按保留期到期删除、写入过的 Memory 得以保留的 Session（ADR-0052）。
 	RetentionKeptMemories int
 	// 擦除覆盖在途 Run、既有 Memory 保留与删除记录之后的迟到写入撤回。
 	Erasures, ErasuresInFlight, ErasureLateWithdrawn, ErasureKeptMemories int

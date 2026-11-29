@@ -114,7 +114,7 @@ func (w *World) closeAt(i int, err error) error {
 func (w *World) deleteSession() error {
 	i := w.rng.IntN(len(w.sessions))
 	sid := w.sessions[i]
-	// 一部分删除是保留期到期（Janitor 的 Sweep 以 retention 为原因删除）：Session 写入的 Memory 保留（ADR-0037）。
+	// 一部分删除是保留期到期（Janitor 的 Sweep 以 retention 为原因删除）：Session 写入的 Memory 保留（ADR-0052）。
 	// 写过 Memory 的 Session 很少（多数 memory_save 被闸门要求审批或参数不合法），所以先以它的名义写入一条：每次到期删除
 	// 都检验 Memory 是否保留。
 	reason := "end_user"
@@ -251,7 +251,7 @@ func (w *World) checkDeleted(final bool) error {
 		} else if snap != nil {
 			return fmt.Errorf("invariant: deleted session %s still has a projection snapshot", sid)
 		}
-		// 按保留期到期删除时 Memory 保留，其余删除一并清除（ADR-0037）。账号注销另行删除该用户的全部 Memory。
+		// 按保留期到期删除时 Memory 保留，其余删除一并清除（ADR-0052）。账号注销另行删除该用户的全部 Memory。
 		if s, ok := w.stores.Memories.(*memory.MemStore); ok && s.HasSession(sid) {
 			if !lifecycle.KeepsMemory(t.Reason) {
 				return fmt.Errorf("invariant: deleted session %s still has memories", sid)

@@ -1,4 +1,4 @@
-// Package capture 渲染业务线返回的可信结构化旁听页（ADR-0050）。
+// Package capture 渲染业务线返回的可信结构化旁听页（ADR-0052）。
 package capture
 
 import (

@@ -2019,7 +2019,7 @@ type SessionCreated struct {
 	Agent        *AgentRef              `protobuf:"bytes,3,opt,name=agent,proto3" json:"agent,omitempty"`
 	// 非空表示这是委托派生的子 Session（docs/design/m5-multi-agent.md）：子 Run 的终态作为父调用的结果。
 	Parent *ParentRef `protobuf:"bytes,4,opt,name=parent,proto3" json:"parent,omitempty"`
-	// 原文副本的绝对删除期限；委托派生的子 Session 同寿（ADR-0050）。
+	// 原文副本的绝对删除期限；委托派生的子 Session 同寿（ADR-0052）。
 	DeleteAt      *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=delete_at,json=deleteAt,proto3" json:"delete_at,omitempty"`
 	TimeZone      string                 `protobuf:"bytes,6,opt,name=time_zone,json=timeZone,proto3" json:"time_zone,omitempty"`
 	unknownFields protoimpl.UnknownFields

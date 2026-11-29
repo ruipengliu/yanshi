@@ -17,7 +17,7 @@ const maxJudgedPerStep = 8
 
 // unjudged 返回本 Run 中来自外部、尚未判断的调用结果。外部指设备、沙箱、委托（路由调用）与 MCP 工具：它们的内容
 // 不由平台产生（工具名形如 "<来源>__<能力>"）；用户对提问的回答不算。并入本 Run 的后台调用迟到的结果也算（ADR-0035），
-// 含有他人发言的旁听转写也算（ADR-0036）；平台定时不属于外部内容，不进入此判断。来源由平台推导（session.Provenance，ADR-0039）。
+// 含有他人发言的旁听转写也算（ADR-0052）；平台定时不属于外部内容，不进入此判断。来源由平台推导（session.Provenance，ADR-0052）。
 func (w *Worker) unjudged(r *session.Run) []session.Piece {
 	var out []session.Piece
 	for _, p := range w.st.Pieces() {

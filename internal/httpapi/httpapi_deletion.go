@@ -11,7 +11,7 @@ import (
 	"yanshi/internal/service"
 )
 
-// delete 的 reason 仅允许显式指定 erasure，且只有服务令牌可以请求（ADR-0050）。
+// delete 的 reason 仅允许显式指定 erasure，且只有服务令牌可以请求（ADR-0052）。
 func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
 	reasons, explicit := r.URL.Query()["reason"]
 	if explicit {

@@ -31,7 +31,7 @@ var (
 	digitsRE = regexp.MustCompile(`\p{Nd}[\p{Nd} \-]{5,}\p{Nd}`)
 )
 
-// tainted 报告当前模型上下文中是否有不是用户原话的内容（来源见 session.Provenance，ADR-0039）：外部内容、旁听中他人的话、
+// tainted 报告当前模型上下文中是否有不是用户原话的内容（来源见 session.Provenance，ADR-0052）：外部内容、旁听中他人的话、
 // 别的模型的转述、平台定时；压缩摘要可能概括了它们，委托的子 Session 的任务由父 Run 的模型写成，都不能单独提供用户原话的依据。
 func tainted(st *session.State) bool {
 	if st.Compaction != nil || st.Created.GetParent() != nil {
@@ -41,7 +41,7 @@ func tainted(st *session.State) bool {
 }
 
 // userText 是上下文中 EndUser 本人的话（session.FromUser）：输入、插话、对 ask_user 提问的回答（ADR-0025）、Call 中
-// 用户说的话，以及旁听转写中佩戴者的话（ADR-0036）。
+// 用户说的话，以及旁听转写中佩戴者的话（ADR-0052）。
 func userText(st *session.State) string {
 	var b strings.Builder
 	for _, p := range st.Pieces() {

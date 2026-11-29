@@ -128,7 +128,7 @@ type goldItem struct {
 	*GoldCommitment
 	due, status string
 	heard       bool
-	// unjudgeable 为 true 时标了它的旁听有说话人识别错误（噪声）：平台以说话人字段为准（ADR-0036），无从要求记对，
+	// unjudgeable 为 true 时标了它的旁听有说话人识别错误（噪声）：平台以说话人字段为准（ADR-0052），无从要求记对，
 	// 不计入任何指标。
 	unjudgeable bool
 	// applied 是已生效的 Revisions 数；revised 为 true 时有过改动（含用户的）。

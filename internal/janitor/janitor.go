@@ -241,7 +241,7 @@ func (j *Janitor) process(ctx context.Context, sid string) error {
 	return nil
 }
 
-// delete 清除 Session 的数据；retention 与 erasure 保留登记为 KeepOnRetention 的既有 Memory（ADR-0050）。
+// delete 清除 Session 的数据；retention 与 erasure 保留登记为 KeepOnRetention 的既有 Memory（ADR-0052）。
 func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, reason string) error {
 	endUser := st.Created.GetEndUser()
 	// 日志可能已在上次清扫中删除；删除记录不保留 EndUser，只能从尚存的真实索引行恢复。

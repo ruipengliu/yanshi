@@ -10,7 +10,7 @@ func textBlocks(s string) []*v1.ContentBlock {
 	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
 }
 
-// 来源由平台从事件推导（ADR-0039）：每种事件与内容块各得到哪种来源，闸门与判断据此判断。
+// 来源由平台从事件推导（ADR-0052）：每种事件与内容块各得到哪种来源，闸门与判断据此判断。
 func TestPieces(t *testing.T) {
 	seg := func(sp v1.Speaker, key, text string, redacted bool) *v1.ContentBlock {
 		return &v1.ContentBlock{Kind: &v1.ContentBlock_Capture{Capture: &v1.CaptureSegment{Ref: "57.0", Speaker: sp, SpeakerKey: key, Text: text, Redacted: redacted}}}

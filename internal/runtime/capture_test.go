@@ -29,7 +29,7 @@ func captureState(t *testing.T, page ...*v1.ContentBlock) *session.State {
 	return st
 }
 
-// 佩戴者的话是用户本人的输入，可以作为 Memory 的依据；他人的话是外部内容（ADR-0036）。依据按结构化的说话人判断：
+// 佩戴者的话是用户本人的输入，可以作为 Memory 的依据；他人的话是外部内容（ADR-0052）。依据按结构化的说话人判断：
 // 他人在话里冒充"[佩戴者]"不起作用。
 func TestMemoryGateWithCaptures(t *testing.T) {
 	save := func(content string) *v1.ToolCall {

@@ -32,7 +32,7 @@ func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Se
 		{Name: "sandbox_ledger", DeleteSession: func(_ context.Context, sid string) error { return s.Ledger.Forget(sid) }},
 		{Name: "snapshots", DeleteSession: s.Snapshots.Delete},
 		{Name: "outbox", DeleteSession: s.Outbox.DeleteSession},
-		// retention 与 erasure 保留既有 Memory；迟到写入仍由 Recheck 撤回（ADR-0050，docs/design/m4-memory-grant.md §7）。
+		// retention 与 erasure 保留既有 Memory；迟到写入仍由 Recheck 撤回（ADR-0052，docs/design/m4-memory-grant.md §7）。
 		{Name: "memories", DeleteSession: s.Memories.DeleteSession, DeleteSessionForEndUser: s.Memories.DeleteSessionForEndUser, KeepOnRetention: true},
 		{Name: "presence", DeleteSession: s.Presence.DeleteSession},
 		{Name: "artifacts", DeleteSession: artifacts.DeleteSession},

@@ -8,7 +8,7 @@ import (
 	"yanshi/internal/capability/capname"
 )
 
-// Provenance 是一段内容的来源（ADR-0039，docs/design/m5-inputs-triggers-loops.md §3）：由谁产生、是不是对 Agent 说的。
+// Provenance 是一段内容的来源（ADR-0052，docs/design/m5-inputs-triggers-loops.md §3）：由谁产生、是不是对 Agent 说的。
 // 它由平台从事件推导（Pieces），不由写入方填写：存储的来源字段可以被自报，推导只认平台写入的事件。唯一推导不出的
 // 旁听说话人是结构化字段，只由 attested 的结果写入（Apply 拒绝其他结果中的旁听片段）。Memory 写入闸门与注入判断都只看它。
 type Provenance uint8
@@ -16,7 +16,7 @@ type Provenance uint8
 const (
 	// FromUser 是 EndUser 本人的话：输入、插话、对提问的回答、通话中用户说的话、旁听中佩戴者的话。可以作为写入 Memory 的依据。
 	FromUser Provenance = iota + 1
-	// FromOther 是旁听中他人的话（ADR-0036）：外部内容，需要注入判断。
+	// FromOther 是旁听中他人的话（ADR-0052）：外部内容，需要注入判断。
 	FromOther
 	// FromExternal 是设备、沙箱、MCP、委托的调用结果，后台调用迟到的结果，以及可能含第三方内容的界面上下文。
 	FromExternal

@@ -950,7 +950,7 @@ export type SessionCreated = Message<"yanshi.v1.SessionCreated"> & {
   parent?: ParentRef | undefined;
 
   /**
-   * 原文副本的绝对删除期限；委托派生的子 Session 同寿（ADR-0050）。
+   * 原文副本的绝对删除期限；委托派生的子 Session 同寿（ADR-0052）。
    *
    * @generated from field: google.protobuf.Timestamp delete_at = 5;
    */
