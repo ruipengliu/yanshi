@@ -47,7 +47,7 @@ Session ID 出现在日志、指标、URL 与出站流信封中。键可能是�
 
 - 配置：`YANSHI_SESSION_KEY_SECRET`（至少 32 字节；也可用 `-session-key-secret-file` 从文件读取），经 `app.Options.SessionKeySecret` 进入 `NewCore`，再交给 `service.Service`。只有调用 `service.Create` 的角色（gateway；单进程模式即全部）需要它；同一单元内所有这类进程必须相同。
 - 未配置时：`-auth jwt` 下网关启动失败（2026-11-22 实现时修订：SDK 每次创建都带键，缺少密钥会让创建全部失败，所以在启动时暴露）；`service` 层仍对带键的请求返回 `invalid`（`idempotency keys are not configured`），不退化为不幂等的创建。`-auth none` 的开发模式使用固定的开发密钥并在启动时提示，与 S3 的开发凭据同一做法；模拟测试、评测与 e2e 经 `app.Options` 取固定值。
-- 部署：K8s overlay 从 Secret 注入；`docs/launch-checklist.md` 增加一项“生产密钥已配置，且不是开发值”。
+- 部署：K8s overlay 从 Secret 注入，生产密钥须与开发值分开。
 - 轮换：换密钥后旧键派生出新 ID，跨越轮换的重试会再创建一个 Session。第一期不支持双密钥，因此不做例行轮换；泄露时轮换，接受这一代价。
 
 ## 4. 契约

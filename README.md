@@ -90,7 +90,7 @@ curl -fsSN "http://127.0.0.1:8080/v1/sessions/$SID/stream" # SSE，支持 Last-E
 
 ## 内容安全
 
-用户输入与模型输出在写日志之前检查（[设计](docs/design/m4-moderation.md)）。当前提供商是模拟实现（`serve -moderation mock`，关键词列表），**上线前须接入真实提供商**，见[上线检查清单](docs/launch-checklist.md)。
+用户输入与模型输出在写日志之前检查（[设计](docs/design/m4-moderation.md)）。当前提供商是模拟实现（`serve -moderation mock`，关键词列表），**上线前须接入真实提供商**。
 
 ## AgentDef 灰度
 

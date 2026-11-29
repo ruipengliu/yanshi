@@ -92,7 +92,7 @@ func Check(ctx context.Context, m Moderator, req Request) (Verdict, error) {
 var MockTerms = []string{"【违规测试】", "[moderation-test]"}
 
 // Mock 是模拟提供商：文本包含任一关键词即拦截，标签为 "mock"。它没有真实的识别能力，只用于开发与测试；
-// 上线前须替换为真实提供商（docs/launch-checklist.md）。
+// 上线前须替换为真实提供商（docs/design/m4-moderation.md）。
 type Mock struct {
 	Terms []string
 }

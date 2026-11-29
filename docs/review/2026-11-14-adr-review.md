@@ -28,7 +28,7 @@
 **负责人已确定的前提。**
 - 私有化部署（ADR-0001）仍是硬约束。
 - 第二条业务线会到来，形态未知。
-- 系统尚未上线（[上线检查清单](../launch-checklist.md)除委托一项外均未完成），没有真实用户的日志需要兼容。
+- 系统尚未上线（[上线检查清单](https://github.com/ruipengliu/yanshi/blob/a6e69eaeb23ad27adfc73a13f654a3f801806df1/docs/launch-checklist.md)除委托一项外均未完成），没有真实用户的日志需要兼容。
 - 多个 EndUser 共享一个 Session（群聊、家庭共享）不在路线图上。
 
 **三条原则**（两份评审一致）：
@@ -80,7 +80,7 @@
 
 ### 2.4 生产沙箱的决定悬空（0010）
 
-[0010](../adr/0010-k8s-gvisor-for-production-sandboxes.md) 自标暂缓，并写着"须一并决定：云厂商沙箱只用于公有云部署……还是修订 ADR-0001"（`0010:11`）。可是 [deployment.md:47](../design/deployment.md) 已经把 gVisor RuntimeClass 当作定论，[上线检查清单:14](../launch-checklist.md) 又写"选定云厂商服务或自托管隔离方案"。三处说法不一致。
+[0010](../adr/0010-k8s-gvisor-for-production-sandboxes.md) 自标暂缓，并写着"须一并决定：云厂商沙箱只用于公有云部署……还是修订 ADR-0001"（`0010:11`）。可是 [deployment.md:47](../design/deployment.md) 已经把 gVisor RuntimeClass 当作定论，[上线检查清单:14](https://github.com/ruipengliu/yanshi/blob/a6e69eaeb23ad27adfc73a13f654a3f801806df1/docs/launch-checklist.md) 又写"选定云厂商服务或自托管隔离方案"。三处说法不一致。
 
 **建议：写一条新 ADR 取代 0010，只决定 0010 自己留下的那个分叉，隔离技术仍然待定。**
 - 自托管隔离是基线。理由是私有化为硬约束，0010 提出的"修订 ADR-0001"一支因此不成立。
@@ -348,7 +348,7 @@ Persona 的 PG 存储按 `business_line` 与 `end_user` 读出每张账本表的
 |---|---|
 | [charter.md](../charter.md) | 升到 v0.2。§9 的 M7 行（第 98 行）改为现状：P0–P4 已实现，0044、0049 被 0050 取代，0040 被取代。§10 的沙箱行（第 108 行）按新沙箱 ADR 改写。§8 注明验收负载的数值从[扩容压测](../design/m2-scale-test.md)补入 |
 | [deployment.md](../design/deployment.md) | 第 11 行的单元定义（§2.3）；第 47 行不再把 gVisor 写成定论（§2.4） |
-| [launch-checklist.md](../launch-checklist.md) | 第 14 行按新沙箱 ADR 改写；新增"修复 Memory 写入闸门的文字覆盖"（§2.1）；新增"审核服务故障时长 Run 的行为"（§3.1，至少要与合规确认上线时采用的方式） |
+| [launch-checklist.md](https://github.com/ruipengliu/yanshi/blob/a6e69eaeb23ad27adfc73a13f654a3f801806df1/docs/launch-checklist.md) | 第 14 行按新沙箱 ADR 改写；新增"修复 Memory 写入闸门的文字覆盖"（§2.1）；新增"审核服务故障时长 Run 的行为"（§3.1，至少要与合规确认上线时采用的方式） |
 | [xinli-model.md](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/design/xinli-model.md) | 第 118、135、192 行不再把 0040 当作现行或待实现的机制 |
 | AGENTS.md | "先读"中涉及 0036、0039、0044、0050、0010 的条目改为指向新 ADR；增加对 ADR 索引的指引 |
 | CONTEXT.md | 核对 0044、0049、0040 的残留引用；旁听相关名词暂不改动（§4.1） |
@@ -445,7 +445,7 @@ Persona 的 PG 存储按 `business_line` 与 `end_user` 读出每张账本表的
 **第二轮：发现并解除两处阻碍。**
 - **委托阻塞父 Run**（ADR-0031、ADR-0035 第 7 条）：长委托期间父 Session 对用户没有回应。新增 [ADR-0058](../adr/0058-background-delegation.md)：委托调用超过目标 AgentDef 的 `delegation.background_after`（默认 60 秒）后转入后台，结果作为 `BackgroundResult` 输入送达；只在顶层 Session 转后台，`max_fanout` 按 Session 计。已实现，含模拟测试、e2e、控制台场景与评测用例 `delegate-background-report`。
 - **健康 Memory 只有业务线开关**（ADR-0022）：表达不了单个用户撤回同意，业务侧也挡不住模型再次写入。修订 ADR-0022：按 EndUser 单独同意（`end_user_consents`、`/v1/end_users/{id}/consents/health`，撤回停止使用，`?purge=true` 才删除）。已实现。
-- **不需要改 ADR、只需写明的约束**：Session 的粒度就是删除的粒度（[生命周期设计](../design/m2-session-lifecycle.md) §3.1、Persona 架构 §9 的验收问题）；注入判断的模式列入[上线检查清单](../launch-checklist.md)。
+- **不需要改 ADR、只需写明的约束**：Session 的粒度就是删除的粒度（[生命周期设计](../design/m2-session-lifecycle.md) §3.1、Persona 架构 §9 的验收问题）；注入判断的模式列入[上线检查清单](https://github.com/ruipengliu/yanshi/blob/a6e69eaeb23ad27adfc73a13f654a3f801806df1/docs/launch-checklist.md)。
 
 **第三轮：没有新的阻碍。**
 - 复查了前两轮没有细读的三级 ADR（0009、0011、0012、0017、0018、0020、0030、0032、0033、0034、0035、0038），都与此后实现的并行委托、工件交接、后台委托相容。唯一可能的阻碍是 ADR-0017 不支持按用户的 MCP OAuth；但 MCP 调用已携带 `X-Yanshi-End-User`（[MCP 设计](../design/m5-mcp.md)），业务线自己的 MCP Server 可以保管每个用户的令牌，只有业务线无法代理的第三方 MCP Server 会受阻，目前没有这种需求，写为重审条件。

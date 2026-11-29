@@ -56,7 +56,7 @@ web: web-deps
 #   - gomobile 生成 iOS、模拟器与 macOS 的 Yanshi.xcframework；
 #   - Swift 冒烟程序链接它，对 internal/e2e 启动的网关跑一遍（TestMobileSwift）：先在本机（macOS 切片），
 #     再在 iOS 模拟器中（scripts/mobile-smoke-ios.sh）；
-#   - Android 只编译 gobind 生成的 Java 绑定（本机没有 NDK，aar 的构建列入上线检查清单）。
+#   - Android 只编译 gobind 生成的 Java 绑定（构建 aar 需要 NDK）。
 # 冒烟程序所用的 swift-protobuf：取发布包而不是 git 克隆（完整历史在慢网络上拉不下来），按校验和固定。
 SWIFT_PROTOBUF := 1.38.1
 SWIFT_PROTOBUF_SHA256 := 7e35c119afe8f16fe4de45c2143b0f50a205db83738092336562d610469283ac

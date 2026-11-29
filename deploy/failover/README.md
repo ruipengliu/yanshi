@@ -19,4 +19,4 @@ make failover-down
 
 固定代理由 Go 驱动绑定，内核连接池保持原 DSN；管理连接才直连主备。复制使用 `FIRST 1 (failover_standby)` 与 `synchronous_commit=on`。代理关闭 → `pg_promote()` → 停旧主并核实 → 代理改指新主。旧主 `restart: no`，没有回选机制。提升后的新主没有同步备库，只承诺本次提升前已确认提交不丢；生产恢复同步冗余、fencing、epoch 规则及详细断言见 [部署 §10](../../docs/design/deployment.md#10-p4-c6隔离同步主备切换与容量)。
 
-Mac mini 实跑结果已记入 [部署 §10](../../docs/design/deployment.md#10-p4-c6隔离同步主备切换与容量) 与 [上线检查清单](../../docs/launch-checklist.md)。容量采用两个独立 database、同一健康 PG 实例；不声称独立机器的线性扩容能力。
+Mac mini 实跑结果已记入 [部署 §10](../../docs/design/deployment.md#10-p4-c6隔离同步主备切换与容量)。容量采用两个独立 database、同一健康 PG 实例；不声称独立机器的线性扩容能力。

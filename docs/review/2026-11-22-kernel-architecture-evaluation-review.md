@@ -6,7 +6,7 @@
 
 ## 0. 结论
 
-Event 日志、Attempt fencing、原子唤醒、确定性 `Worker.Step` 和按键分片为多条业务线提供了可复用的持久执行语义。第二条业务线接入时，最先需要验证的是**同一单元内的定义级授权、服务端异步重试，以及共用队列和模型时的延迟**。对真实 EndUser 开放还须逐项完成现行上线检查清单。 [执行原语](../design/m0-core-primitives.md) [单元部署](../design/deployment.md) [上线检查清单](../launch-checklist.md)
+Event 日志、Attempt fencing、原子唤醒、确定性 `Worker.Step` 和按键分片为多条业务线提供了可复用的持久执行语义。第二条业务线接入时，最先需要验证的是**同一单元内的定义级授权、服务端异步重试，以及共用队列和模型时的延迟**。对真实 EndUser 开放还须逐项完成现行上线检查清单。 [执行原语](../design/m0-core-primitives.md) [单元部署](../design/deployment.md) [上线检查清单](https://github.com/ruipengliu/yanshi/blob/0753d3d64193defe97f13c46b2733a9247fb1544/docs/launch-checklist.md)
 
 可信内容泛化、Run 内上下文折叠、在线迁槽分别涉及来源推导、请求前缀与出站连续性。原报告提出了对应的限制，实施优先级应由业务需求、目标环境测量和现行 ADR 的重审条件决定。ADR-0043 允许提前完善授权、幂等这类内核既有职责。引入业务规则时，仍须说明第二条业务线的需求和业务侧实现的正确性或安全成本。 [ADR-0043](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/adr/0043-kernel-persona-app-layers.md)
 
@@ -34,7 +34,7 @@ xinli 已有创建意图、孤儿回收和日志对账。提交结果未知时�
 
 ### 1.4 B6 / R3 — 生产验收
 
-真实内容安全提供商、审核故障及草稿和 Call 审核方式的确认、目标集群容量与搬迁验收仍是现行待办。原报告的 R3 还遗漏了合同价格、业务线密钥与保留策略、适用的健康信息同意流程、上线版本评测等独立事项。清单要求按 `run_id` 关联追踪，具体实现可在部署时决定。真实推送和离线唤醒当前为桩，清单列为建议确认项。生产验收以清单逐项记录的证据为准。 [上线检查清单](../launch-checklist.md)
+真实内容安全提供商、审核故障及草稿和 Call 审核方式的确认、目标集群容量与搬迁验收仍是现行待办。原报告的 R3 还遗漏了合同价格、业务线密钥与保留策略、适用的健康信息同意流程、上线版本评测等独立事项。清单要求按 `run_id` 关联追踪，具体实现可在部署时决定。真实推送和离线唤醒当前为桩，清单列为建议确认项。生产验收以清单逐项记录的证据为准。 [上线检查清单](https://github.com/ruipengliu/yanshi/blob/0753d3d64193defe97f13c46b2733a9247fb1544/docs/launch-checklist.md)
 
 ## 2. 边界与演进方案
 
@@ -73,7 +73,7 @@ ADR-0056 A 期只在 Run 开始时选择更早的历史并追加文字，结果�
 | 首页沙箱和搬迁 | 667 ms 为单节点 k3s、镜像已缓存时的 gVisor 冷启动 p95。0.4–0.6 s 为 Mac mini 上 1 GB 和 10 GB 整片搬迁的停写窗口。两项均须在目标集群复测。 | [沙箱复测](../adr/0053-self-hosted-sandbox-isolation-baseline.md) [搬迁演练](../design/deployment.md#105-整片搬迁扩容) |
 | §4 快照与 SQL | 投影保留至多三个完整 Run，历史摘要和替代关系仍会积累，旧版本快照失效时可触发完整重放。`83.0→34.1` 条语句来自多个优化的累计测量，原压测把入队和 Event 追加的进一步合并另列。 | [投影](../../internal/session/state.go) [快照](../../internal/session/store.go) [SQL 统计](../design/m2-scale-test.md#7-每个-run-的数据库语句2026-10-11) |
 | §3 G1 和 G5 | Go 与移动端支持 Node，Web SDK 只作会话客户端。远程 MCP 幂等性由工具注解与业务线登记约束决定。 | [端侧 SDK ADR](../adr/0026-client-sdks-share-the-contract.md) [MCP ADR](../adr/0017-mcp-servers-as-capability-providers.md) |
-| §3 灵活度百分比与 §6 收益数字 | G1–G9 应使用可复用能力、当前限制及接入验收条件。灵活度百分比、代码量节省比例及百万 DAU 目标需要评分规则或目标负载数据。 | [章程成功标准](../charter.md#8-成功标准) [目标环境容量要求](../launch-checklist.md) |
+| §3 灵活度百分比与 §6 收益数字 | G1–G9 应使用可复用能力、当前限制及接入验收条件。灵活度百分比、代码量节省比例及百万 DAU 目标需要评分规则或目标负载数据。 | [章程成功标准](../charter.md#8-成功标准) [目标环境容量要求](https://github.com/ruipengliu/yanshi/blob/0753d3d64193defe97f13c46b2733a9247fb1544/docs/launch-checklist.md) |
 
 ## 4. 建议的验收顺序
 

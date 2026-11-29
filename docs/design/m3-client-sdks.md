@@ -171,4 +171,4 @@ let resp = try Yanshi_V1_ClientResponse(serializedBytes: client.submitText(sid, 
 - `make mobile`（需要 Xcode 与 JDK，不在 `make check` 中，改动 `sdk/nodesdk`、`sdk/mobile` 或 `node.proto` 后运行）：
   - gomobile 生成 iOS、iOS 模拟器与 macOS 的 `Yanshi.xcframework`；
   - Swift 冒烟程序（`sdk/mobile/smoke`，用 swift-protobuf）先在本机、再在 iOS 模拟器中对网关跑一遍：声明原生能力、创建 Session、订阅、提交、看到能力结果、请求被拒绝；
-  - Android 只编译 gobind 生成的 Java 绑定。本机没有 NDK，aar 的构建与真机验证列入[上线检查清单](../launch-checklist.md)。
+  - Android 只编译 gobind 生成的 Java 绑定。构建 aar 需要 NDK，Android 真机验证待确认。

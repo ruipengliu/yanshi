@@ -14,7 +14,7 @@ status: accepted
 
 - gomobile 只能跨语言传基本类型、字节、结构体指针与接口。所以移动端的 API 是"字节进、字节出"，再加原生侧实现的回调接口。各平台若要更顺手的类型化 API，在原生侧再包一层。
 - 回调在 Go 的线程中调用，原生侧更新界面前要切回主线程。
-- 改动 `sdk/nodesdk`、`sdk/mobile` 或 `node.proto` 时运行 `make mobile`（需要 Xcode），它会在 macOS 与 iOS 模拟器上实测绑定。Android 的 aar 需要 NDK，目前只编译 Java 绑定，真机构建列入上线检查清单。
+- 改动 `sdk/nodesdk`、`sdk/mobile` 或 `node.proto` 时运行 `make mobile`（需要 Xcode），它会在 macOS 与 iOS 模拟器上实测绑定。Android 的 aar 需要 NDK，目前只编译 Java 绑定。
 - 网页 SDK 的类型检查、单元测试与互通测试在 `make check` 中，所以 `make check` 也需要 Node.js 与 pnpm。
 
 ## 重审条件

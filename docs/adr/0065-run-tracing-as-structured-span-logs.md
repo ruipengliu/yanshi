@@ -4,7 +4,7 @@ status: accepted（2026-11-27 定稿）
 
 # 按 Run ID 关联的结构化追踪记录
 
-> **已定稿（2026-11-27），第 1、2 阶段已实现（2026-11-28）。** 来源为[上线检查清单](../launch-checklist.md)和[部署设计](../design/deployment.md) §4 的可观测性要求。日志字段遵循 [ADR-0015](0015-session-deletion-by-physical-removal.md) 的内容边界。
+> **已定稿（2026-11-27），第 1、2 阶段已实现（2026-11-28）。** 来源为[部署设计](../design/deployment.md) §4 的可观测性要求。日志字段遵循 [ADR-0015](0015-session-deletion-by-physical-removal.md) 的内容边界。
 
 ## 决定
 

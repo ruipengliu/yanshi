@@ -637,7 +637,7 @@ func serve(args []string) error {
 		SandboxTools:           sbx.enabled(), DefaultTimeout: 30 * time.Minute, NodeCacheTTL: 10 * time.Second,
 		BackgroundGrace: *backgroundGrace, BackgroundTimeout: *backgroundTimeout,
 		Moderator: moderator, Injector: injector, InjectionCheck: injection, Meter: meter, Quotas: quotas,
-		// 提醒（docs/design/m3-duplex-channel.md §9）：推送通道目前是日志桩，真实通道见上线检查清单。
+		// 提醒（docs/design/m3-duplex-channel.md §9）：推送通道目前是日志桩。
 		Pusher:        notify.LogPusher{Logger: logger},
 		HealthAllowed: healthAllowed(*authMode, lines),
 		// -auth none 没有业务线服务端来登记同意，视为所有 EndUser 都已同意（ADR-0022 修订第 4 条）。
@@ -973,7 +973,7 @@ func metering(path string, lines []auth.BusinessLine, agents *agentdef.Registry,
 
 // moderatorFor 选择内容安全提供商。kinds 以逗号分隔时为容灾链（moderation.Failover）：前一个超时（timeout）或出错
 // 才改问下一个，各提供商须故障域独立、经合规确认等价（延展性评审 §8.2）。目前只有模拟实现：它没有真实的识别
-// 能力，启动时打印警告并置指标，上线前须接入真实提供商（docs/launch-checklist.md）。
+// 能力，启动时打印警告并置指标，上线前须接入真实提供商（docs/design/m4-moderation.md）。
 func moderatorFor(kinds, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
 	names := strings.Split(kinds, ",")
 	if len(names) == 1 {

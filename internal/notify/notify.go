@@ -88,7 +88,7 @@ type Pusher interface {
 	Push(ctx context.Context, d *Device, m Message) error
 }
 
-// LogPusher 只记录推送（开发与测试）；真实通道见上线检查清单。
+// LogPusher 只记录推送（开发与测试）。
 type LogPusher struct{ Logger *slog.Logger }
 
 func (p LogPusher) Push(_ context.Context, d *Device, m Message) error {

@@ -25,7 +25,7 @@ status: accepted（2026-11-26 定稿）
 
 ## Consequences
 
-- 共享 Memory 的业务线必须在上线前声明相同的 `identity_domain` 并确认共用同一套 EndUser 账号体系（列入 [上线检查清单](../launch-checklist.md)）；不共享的业务线留空即可，默认隔离。
+- 共享 Memory 的业务线必须在上线前声明相同的 `identity_domain` 并确认共用同一套 EndUser 账号体系；不共享的业务线留空即可，默认隔离。
 - 配置改动把原同域的两条业务线拆开后，旧 Grant 在 `Scopes` 与 `ListGrants` 中立即不可见、不生效；**若之后配置改回同域，未被撤销的旧 Grant 会恢复可见**。由于授权只能在同域时创建，接受这一后果；运维若要彻底清除，须显式撤销旧授权。
 - 残留风险：
   1. `identity_domain` 是运维声明的信任锚，内核不验证两条业务线后端是否真正共享账号体系；

@@ -6,7 +6,7 @@ status: accepted（2026-11-14；取代 ADR-0010；2026-11-21 修订：选型完�
 
 > 2026-11-21 修订：隔离技术的选型已完成，结论与比较依据见文末"选型结论"。第 2 条与第 5 条已按结论改写；第 1、3、4 条不变。
 
-ADR-0010 选定了 Kubernetes + gVisor，随后又自行暂缓，留下一个分叉："云厂商沙箱只用于公有云部署（私有化部署仍需自托管实现），还是修订 ADR-0001"。此后三处说法不一致：ADR-0010 自称"不作为实施依据"，[部署设计](../design/deployment.md)却把 gVisor RuntimeClass 当作定论，[上线检查清单](../launch-checklist.md)又写"选定云厂商服务或自托管隔离方案"。章程 §8 要求一套部署制品能在无外网的 K8s 集群上完成部署，而沙箱至今只有开发用的 Docker 实现（`internal/sandbox/docker`）。
+ADR-0010 选定了 Kubernetes + gVisor，随后又自行暂缓，留下一个分叉："云厂商沙箱只用于公有云部署（私有化部署仍需自托管实现），还是修订 ADR-0001"。此后三处说法不一致：ADR-0010 自称"不作为实施依据"，[部署设计](../design/deployment.md)却把 gVisor RuntimeClass 当作定论，[当时的上线检查清单](https://github.com/ruipengliu/yanshi/blob/a6e69eaeb23ad27adfc73a13f654a3f801806df1/docs/launch-checklist.md)又写"选定云厂商服务或自托管隔离方案"。章程 §8 要求一套部署制品能在无外网的 K8s 集群上完成部署，而沙箱至今只有开发用的 Docker 实现（`internal/sandbox/docker`）。
 
 私有化部署仍是硬约束（ADR-0001，[ADR 评审](../review/2026-11-14-adr-review.md) §1），所以那个分叉已有答案。本 ADR 先记下这个答案，再（2026-11-21）记下按四项依据比较后的选型。
 
@@ -85,11 +85,11 @@ K8s Provider 已实现（`internal/sandbox/k8s`，`serve -sandbox k8s`；设计�
 | 30 个沙箱并发执行的 p95 | — | 208 ms |
 | 每个空闲沙箱占用的宿主内存（含 Pod 基础设施） | — | 30.8 MB |
 
-冷启动 p95 远低于 3 秒，预热池（S3）不是上线前提；30 路并发 exec 下 apiserver 不是瓶颈。限制：单节点、镜像已缓存；生产规模下 apiserver 的 exec 负载与首次拉取镜像的耗时在目标集群验证（[上线检查清单](../launch-checklist.md)的"生产部署形态"）。
+冷启动 p95 远低于 3 秒，预热池（S3）不是上线前提；30 路并发 exec 下 apiserver 不是瓶颈。限制：单节点、镜像已缓存；生产规模下 apiserver 的 exec 负载与首次拉取镜像的耗时在目标集群验证。
 
 ## Considered Options
 
-- **维持 ADR-0010 的暂缓**：不需要现在写任何东西，但部署设计已经在按 gVisor 写，上线检查清单又留着"云厂商服务"的选项。暂缓的分叉其实已由私有化约束决定，继续悬空只会让后来的读者各取所需。
+- **维持 ADR-0010 的暂缓**：不需要现在写任何东西，但部署设计已经在按 gVisor 写，当时的上线检查清单又留着"云厂商服务"的选项。暂缓的分叉其实已由私有化约束决定，继续悬空只会让后来的读者各取所需。
 - **现在就选定 gVisor**（ADR-0010 原决定）：不依赖 KVM、普遍可部署，但还没有按安全边界、运维成本与压测做过比较；先写定论再补依据，与评测即裁判的原则（章程原则 10）相悖。（2026-11-21：比较已完成，结论仍是 gVisor，但改为 RuntimeClass 配置，Kata 可选。）
 - **以云厂商沙箱为主、修订 ADR-0001**：实现最快，但放弃了私有化这一硬约束。
 - **默认 Kata**（2026-11-21）：边界最强，但依赖 KVM；在客户节点情况不明时，以"虚拟机节点、没有 KVM"为最坏情况，Kata 不能作为默认。
@@ -98,7 +98,7 @@ K8s Provider 已实现（`internal/sandbox/k8s`，`serve -sandbox k8s`；设计�
 
 ## Consequences
 
-- 生产沙箱 Provider 已实现并在 K8s 上复测（2026-11-21，见上）；在目标集群上的验证归入[上线检查清单](../launch-checklist.md)的"生产部署形态"。
+- 生产沙箱 Provider 已实现并在 K8s 上复测（2026-11-21，见上），目标集群仍须验证首次拉取镜像与并发 exec。
 - 部署设计中 sandbox-ctl 的节点池使用 gVisor 的 RuntimeClass（2026-11-21）；装有 KVM 的客户可改用 Kata。
 - 开发环境继续使用 Docker 实现，可选 `-sandbox-runtime runsc`；`make eval` 也接受 `-sandbox-runtime`，改动沙箱镜像或沙箱相关的提示词时可在 runsc 下复核。
 

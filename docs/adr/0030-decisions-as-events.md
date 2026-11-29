@@ -28,7 +28,7 @@ harness 中"给定状态、有限选项"的判断（暴露哪些工具、调用�
 
 ## 现状（2026-11-20）
 
-调用结果的注入判断在留出集上未达到改为阻断的判据（[判断设计](../design/m6-decisions.md) §9），保持影子模式；残留风险已在[上线检查清单](../launch-checklist.md)中书面接受。
+调用结果的注入判断在留出集上未达到改为阻断的判据（[判断设计](../design/m6-decisions.md) §9），保持影子模式；残留风险已在[当时的上线检查清单](https://github.com/ruipengliu/yanshi/blob/75206ff45abe1d9a51cfdc3ae01b094fe4a89ee8/docs/launch-checklist.md)中书面接受。
 
 ## 重审条件
 
