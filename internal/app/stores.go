@@ -75,9 +75,8 @@ type Stores struct {
 func Memory(clk clock.Clock) Stores {
 	o := memoutbox.New()
 	l, q := memlog.NewWithOutbox(o), memqueue.New(clk)
-	dir, inbox := node.NewMemStores(clk)
 	return Stores{
-		Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: dir, Inbox: inbox,
+		Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: node.NewMemDirectory(clk), Inbox: node.NewMemInbox(),
 		SandboxQueue: memqueue.New(clk), Ledger: sandbox.NewMemLedger(), Activity: sandbox.NewMemActivity(),
 		ArtifactMeta: artifact.NewMemMeta(), Index: lifecycle.NewMemIndex(), Deletions: lifecycle.NewMemDeletionsWithOutbox(o),
 		JanitorQueue: memqueue.New(clk), Memories: memory.NewMemStore(), Grants: memory.NewMemGrants(),
@@ -96,7 +95,7 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 	o := pgoutbox.Store{Pool: pool, Notifier: n, Shard: id}
 	l, q := pglog.New(pool, n), pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(n)
 	return Stores{
-		pgPool: pool, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: pgnode.NewDirectory(pool, n, clk), Inbox: pgnode.NewInbox(pool, n),
+		pgPool: pool, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: pgnode.NewDirectory(pool, clk), Inbox: pgnode.NewInbox(pool, n),
 		SandboxQueue: pgqueue.New(pool, clk, pgqueue.Sandboxes).WithNotifier(n), Ledger: pgsandbox.Ledger{Pool: pool},
 		Activity: pgsandbox.Activity{Pool: pool}, ArtifactMeta: pgartifact.Meta{Pool: pool, Select: selectPool},
 		Index: pglifecycle.Index{Pool: pool, Select: selectPool}, Deletions: pglifecycle.Deletions{Pool: pool, Notifier: n},

@@ -14,7 +14,7 @@ import (
 	"yanshi/internal/pg/pgtest"
 )
 
-func pgTierCleanupCore(t *testing.T, maxConns int32) (*app.Core, *clock.Fake, *pgxpool.Pool) {
+func pgTierCleanupCore(t *testing.T, maxConns int32) (*app.Core, *clock.Fake) {
 	t.Helper()
 	pool, notifier := pgtest.Fresh(t)
 	cfg := pool.Config()
@@ -25,35 +25,25 @@ func pgTierCleanupCore(t *testing.T, maxConns int32) (*app.Core, *clock.Fake, *p
 	}
 	t.Cleanup(limited.Close)
 	clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
-	return app.NewCore(app.Postgres(limited, notifier, clk), app.Options{Clock: clk, EndUserGrace: time.Hour}), clk, limited
+	return app.NewCore(app.Postgres(limited, notifier, clk), app.Options{Clock: clk, EndUserGrace: time.Hour}), clk
 }
 
 func TestExpiredEndUserBarrierPGCleanupSharesTransaction(t *testing.T) {
 	// 迁移与装配受并行测试负载影响，不应占用被测操作的期限；单连接自锁仍须在十秒内失败。
-	core, clk, pool := pgTierCleanupCore(t, 1)
+	core, clk := pgTierCleanupCore(t, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	checkHourlyRows := func(want int) {
-		t.Helper()
-		var count int
-		if err := pool.QueryRow(ctx, `SELECT count(*) FROM usage_hourly WHERE business_line = 'bl' AND end_user = 'u'`).Scan(&count); err != nil || count != want {
-			t.Fatalf("named hourly rows = %d, want %d: %v", count, want, err)
-		}
-	}
-	at := clk.Now()
-	writeEndUserData(t, ctx, core.Stores, at, "initial")
-	checkHourlyRows(1)
 	if _, err := core.Service.DeleteEndUser(ctx, "bl", "u"); err != nil {
 		t.Fatal(err)
 	}
-	checkHourlyRows(0)
 	j := core.Janitor("j", nil, nil, 0)
 	if err := j.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
-	writeEndUserData(t, ctx, core.Stores, at, "late")
-	if err := core.Stores.Tiers.Put(ctx, "other", "u", "pro", at); err != nil {
-		t.Fatal(err)
+	for _, bl := range []string{"bl", "other"} {
+		if err := core.Stores.Tiers.Put(ctx, bl, "u", "pro", clk.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
 	failed := errors.New("another holder failed")
 	fail := true
@@ -68,8 +58,9 @@ func TestExpiredEndUserBarrierPGCleanupSharesTransaction(t *testing.T) {
 	if err := j.Sweep(ctx); !errors.Is(err, failed) {
 		t.Fatalf("cleanup failure = %v", err)
 	}
-	checkEndUserData(t, ctx, core.Stores, at, true, 7)
-	checkHourlyRows(1)
+	if tier, err := core.Stores.Tiers.Get(ctx, "bl", "u"); err != nil || tier != "pro" {
+		t.Fatalf("failed cleanup did not roll back tier deletion: %q, %v", tier, err)
+	}
 	if _, err := core.Stores.Deletions.GetEndUser(ctx, "bl", "u"); err != nil {
 		t.Fatalf("failed cleanup removed barrier: %v", err)
 	}
@@ -77,8 +68,9 @@ func TestExpiredEndUserBarrierPGCleanupSharesTransaction(t *testing.T) {
 	if err := j.Sweep(ctx); err != nil {
 		t.Fatal(err)
 	}
-	checkEndUserData(t, ctx, core.Stores, at, false, 14)
-	checkHourlyRows(0)
+	if tier, err := core.Stores.Tiers.Get(ctx, "bl", "u"); err != nil || tier != "" {
+		t.Fatalf("retry left tier: %q, %v", tier, err)
+	}
 	if _, err := core.Stores.Deletions.GetEndUser(ctx, "bl", "u"); !errors.Is(err, lifecycle.ErrNotFound) {
 		t.Fatalf("retry retained barrier: %v", err)
 	}
@@ -88,7 +80,7 @@ func TestExpiredEndUserBarrierPGCleanupSharesTransaction(t *testing.T) {
 }
 
 func TestExpiredEndUserBarrierPGInvalidatesCacheAfterCommit(t *testing.T) {
-	core, clk, _ := pgTierCleanupCore(t, 2)
+	core, clk := pgTierCleanupCore(t, 2)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if _, err := core.Service.DeleteEndUser(ctx, "bl", "u"); err != nil {

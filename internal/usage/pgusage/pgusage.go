@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"yanshi/internal/pg"
 	"yanshi/internal/usage"
 )
 
@@ -101,60 +100,55 @@ func (s Store) Report(ctx context.Context, q usage.Query) ([]usage.Row, error) {
 	})
 }
 
-// DeleteEndUser 把明细与聚合中的 EndUser 改为匿名值，宽限期复扫时沿用屏障事务。
+// DeleteEndUser 把明细与聚合中的 EndUser 改为匿名值。聚合以"删除并返回、再合并"的单条语句迁移：
+// 并发的 Record 若在其后为该 EndUser 新建了聚合行，对应明细也带着原标识，
+// 由 Meter 的先写后查再次匿名化，二者仍然一致。
 func (s Store) DeleteEndUser(ctx context.Context, businessLine, endUser string) error {
-	return s.anonymize(ctx, endUser, businessLine, `business_line = $3`, `h.business_line = $3`)
-}
-
-// AnonymizeEntry 原子地移走明细及其聚合差量，后到的重复匿名化不会再次移动。
-func (s Store) AnonymizeEntry(ctx context.Context, endUser, id string) error {
-	return s.anonymize(ctx, endUser, id, `(id = $3 OR idempotency_key = $3)`, `d.hour IS NOT NULL`)
-}
-
-func (s Store) anonymize(ctx context.Context, endUser, key, entryFilter, hourlyFilter string) error {
 	if endUser == "" || endUser == usage.Anonymous {
 		return errors.New("usage: invalid end user")
 	}
-	// 只减实际改写的明细，保留并发 Record 已计入聚合、还未改写的用量。
-	// 先锁聚合行读取最新余额，再按余额选择 UPDATE 或 DELETE，每行只修改一次。
-	// Record 的实名行只在 shard 0，只有业务线合计按用量 ID 散列。
-	// 写匿名行前经 balances 锁住实名行，聚合已被保留清理移除时仍转移明细的差量。
-	_, err := pg.Exec(ctx, s.Pool, `
-		WITH moved AS (
-			UPDATE usage_entries SET end_user = $2 WHERE end_user = $1 AND `+entryFilter+`
-			RETURNING business_line, date_trunc('hour', at, 'UTC') AS hour, cost, input_tokens, output_tokens, sandbox_millis
-		), deltas AS (
-			SELECT business_line, hour, sum(cost)::bigint AS cost, sum(input_tokens)::bigint AS input_tokens,
-				sum(output_tokens)::bigint AS output_tokens, sum(sandbox_millis)::bigint AS sandbox_millis
-			FROM moved GROUP BY business_line, hour
-		), balances AS (
-			SELECT h.business_line, h.end_user, h.hour, h.shard,
-				h.cost - COALESCE(d.cost, 0) AS cost, h.input_tokens - COALESCE(d.input_tokens, 0) AS input_tokens,
-				h.output_tokens - COALESCE(d.output_tokens, 0) AS output_tokens,
-				h.sandbox_millis - COALESCE(d.sandbox_millis, 0) AS sandbox_millis
-			FROM usage_hourly h LEFT JOIN deltas d ON h.business_line = d.business_line AND h.hour = d.hour
-			WHERE h.end_user = $1 AND h.shard = 0 AND `+hourlyFilter+`
-			ORDER BY h.business_line, h.hour FOR UPDATE OF h
-		), removable AS (
-			SELECT *, (cost = 0 AND input_tokens = 0 AND output_tokens = 0 AND sandbox_millis = 0) AS remove
-			FROM balances
-		), removed AS (
-			DELETE FROM usage_hourly h USING removable b
-			WHERE (h.business_line, h.end_user, h.hour, h.shard) = (b.business_line, b.end_user, b.hour, b.shard) AND b.remove
-		), decremented AS (
-			UPDATE usage_hourly h SET cost = b.cost, input_tokens = b.input_tokens,
-				output_tokens = b.output_tokens, sandbox_millis = b.sandbox_millis
-			FROM removable b
-			WHERE (h.business_line, h.end_user, h.hour, h.shard) = (b.business_line, b.end_user, b.hour, b.shard) AND NOT b.remove
+	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE usage_entries SET end_user = $3 WHERE business_line = $1 AND end_user = $2`,
+			businessLine, endUser, usage.Anonymous); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			WITH moved AS (DELETE FROM usage_hourly WHERE business_line = $1 AND end_user = $2 RETURNING *)
+			INSERT INTO usage_hourly AS h (business_line, end_user, hour, shard, cost, input_tokens, output_tokens, sandbox_millis)
+			SELECT business_line, $3, hour, shard, cost, input_tokens, output_tokens, sandbox_millis FROM moved
+			ON CONFLICT (business_line, end_user, hour, shard) DO UPDATE SET
+				cost = h.cost + EXCLUDED.cost, input_tokens = h.input_tokens + EXCLUDED.input_tokens,
+				output_tokens = h.output_tokens + EXCLUDED.output_tokens, sandbox_millis = h.sandbox_millis + EXCLUDED.sandbox_millis`,
+			businessLine, endUser, usage.Anonymous)
+		return err
+	})
+}
+
+// AnonymizeEntry 在一条语句中改写明细，并把其数量从原 EndUser 的聚合行移到匿名行。
+// 并发执行时，后到者在行锁释放后读到已匿名的明细，不再移动。
+func (s Store) AnonymizeEntry(ctx context.Context, endUser, id string) error {
+	if endUser == "" || endUser == usage.Anonymous {
+		return errors.New("usage: invalid end user")
+	}
+	_, err := s.Pool.Exec(ctx, `
+		WITH old AS (SELECT id, end_user FROM usage_entries WHERE end_user = $3 AND (id = $1 OR idempotency_key = $1) FOR UPDATE),
+		upd AS (
+			UPDATE usage_entries e SET end_user = $2 FROM old WHERE e.end_user = $3 AND e.id = old.id
+			RETURNING e.business_line, old.end_user AS prev, date_trunc('hour', e.at, 'UTC') AS hour,
+				e.cost, e.input_tokens, e.output_tokens, e.sandbox_millis
+		),
+		dec AS (
+			UPDATE usage_hourly h SET cost = h.cost - upd.cost, input_tokens = h.input_tokens - upd.input_tokens,
+				output_tokens = h.output_tokens - upd.output_tokens, sandbox_millis = h.sandbox_millis - upd.sandbox_millis
+			FROM upd WHERE h.business_line = upd.business_line AND h.end_user = upd.prev AND h.hour = upd.hour AND h.shard = 0
+			RETURNING 1
 		)
 		INSERT INTO usage_hourly AS h (business_line, end_user, hour, shard, cost, input_tokens, output_tokens, sandbox_millis)
-		SELECT d.business_line, $2, COALESCE(b.hour, d.hour), 0, d.cost, d.input_tokens, d.output_tokens, d.sandbox_millis
-		FROM deltas d LEFT JOIN balances b ON b.business_line = d.business_line AND b.hour = d.hour
-		ORDER BY d.business_line, d.hour
+		SELECT business_line, $2, hour, 0, cost, input_tokens, output_tokens, sandbox_millis FROM upd
 		ON CONFLICT (business_line, end_user, hour, shard) DO UPDATE SET
 			cost = h.cost + EXCLUDED.cost, input_tokens = h.input_tokens + EXCLUDED.input_tokens,
 			output_tokens = h.output_tokens + EXCLUDED.output_tokens, sandbox_millis = h.sandbox_millis + EXCLUDED.sandbox_millis`,
-		endUser, usage.Anonymous, key)
+		id, usage.Anonymous, endUser)
 	return err
 }
 

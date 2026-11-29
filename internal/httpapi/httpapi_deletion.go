@@ -1,11 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 
 	"yanshi/internal/lifecycle"
+	"yanshi/internal/node"
 	"yanshi/internal/service"
 )
 
@@ -41,12 +43,33 @@ func (s *Server) delete(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// nodeRemover 让注销账号同时删除 EndUser 的 Node 登记。
+type nodeRemover struct{ dir node.Directory }
+
+func (n nodeRemover) DeleteEndUser(ctx context.Context, businessLine, endUser string) error {
+	_, err := n.dir.DeleteScope(ctx, node.Scope{BusinessLine: businessLine, EndUser: endUser})
+	return err
+}
+
 func (s *Server) deleteEndUser(w http.ResponseWriter, r *http.Request) {
 	bl, ok := businessLineOf(w, r, s)
 	if !ok {
 		return
 	}
-	id, err := s.Service.DeleteEndUser(r.Context(), bl, r.PathValue("id"))
+	var removers []service.UserDataRemover
+	if s.Nodes != nil {
+		removers = append(removers, nodeRemover{s.Nodes})
+	}
+	if s.Memory != nil {
+		removers = append(removers, s.Memory)
+	}
+	if s.Usage != nil {
+		removers = append(removers, s.Usage) // 匿名化，不删除（ADR-0019）
+	}
+	if s.Push != nil {
+		removers = append(removers, s.Push)
+	}
+	id, err := s.Service.DeleteEndUser(r.Context(), bl, r.PathValue("id"), removers...)
 	if err != nil {
 		s.fail(w, err)
 		return

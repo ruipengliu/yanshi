@@ -173,49 +173,32 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		return true, c.Hub.Inbox.Remove(ctx, endUser, id, inv.GetCallId())
 	}
 
-	did, res, err := c.execute(ctx, endUser, id, inv, claimed)
-	// 首次 Touch、Ensure 或执行可能在出错时也已写入。所有出口先复查，再决定是否回写结果。
-	gone, checkErr := c.recheckWorkspace(ctx, id)
-	if checkErr != nil {
-		return false, errors.Join(err, checkErr, c.retryReap(ctx, []string{id}))
-	}
-	if gone || err != nil || res == nil {
-		return did, err
-	}
-	return true, c.Hub.Result(ctx, endUser, id, res)
-}
-
-func (c *Controller) execute(ctx context.Context, endUser, id string, inv *v1.Invoke, claimed time.Time) (bool, *v1.InvokeResult, error) {
 	span := c.Tracer.StartAt(tracing.SandboxExec, claimed, tracing.Session(inv.GetSessionId()),
 		tracing.Run(inv.GetRunId()), tracing.Call(inv.GetCallId()), tracing.Kind(tracing.Sandbox))
 	defer span.End(tracing.Error)
 	prepare := span.Child(tracing.SandboxPrepare)
 	if err := c.Activity.Touch(ctx, id, c.Clock.Now()); err != nil {
 		prepare.End(tracing.Error)
-		return false, nil, err
+		return false, err
 	}
 	if err := c.Provider.Ensure(ctx, id); err != nil {
 		prepare.End(tracing.Error)
-		return false, nil, err
+		return false, err
 	}
 	// 先创建、后复查：Session 已关闭或删除时销毁刚创建（或恢复）的沙箱，不执行调用（ADR-0015）。
 	// 关闭方先记关闭、再让 Janitor 销毁沙箱，因此二者无论如何交错，工作区都不会残留。
-	if ended, deleted, err := c.ended(ctx, endUser, inv.GetSessionId()); err != nil || ended {
-		if ended {
+	if gone, err := c.ended(ctx, endUser, inv.GetSessionId()); err != nil || gone {
+		if gone {
 			prepare.End(tracing.Lost)
 			span.End(tracing.Lost)
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), workspaceCleanupTimeout)
-			defer cancel()
-			err = c.destroy(cleanup, id)
-			if deleted {
-				err = errors.Join(err, c.Hub.Inbox.RemoveSession(cleanup, endUser, inv.GetSessionId()))
-			} else {
-				_ = c.Hub.Inbox.Remove(cleanup, endUser, id, inv.GetCallId())
-			}
 		} else {
 			prepare.End(tracing.Error)
 		}
-		return false, nil, err
+		if gone {
+			err = c.destroy(ctx, id)
+			_ = c.Hub.Inbox.Remove(ctx, endUser, id, inv.GetCallId())
+		}
+		return false, err
 	}
 	prepare.End(tracing.OK)
 	start := c.Clock.Now()
@@ -250,15 +233,24 @@ func (c *Controller) execute(ctx context.Context, endUser, id string, inv *v1.In
 		c.meter(ctx, endUser, inv, duration)
 	}
 	if errors.Is(err, errWithdrawn) {
-		return true, nil, nil
+		return true, nil
 	}
 	if err != nil {
-		return false, nil, err
+		return false, err
 	}
 	if err := c.Activity.Touch(ctx, id, c.Clock.Now()); err != nil {
-		return false, nil, err
+		return false, err
 	}
-	return true, res, nil
+	// 执行期间 Session 被删除：账本中刚写下的结果也要清除（先写、后查）。
+	if gone, err := lifecycle.Recheck(ctx, c.Hub.Deletions, inv.GetSessionId(), func(context.Context) error {
+		return c.Ledger.Forget(inv.GetSessionId())
+	}); err != nil || gone {
+		return false, err
+	}
+	if res == nil {
+		return true, nil // 同一调用正在本进程内执行
+	}
+	return true, c.Hub.Result(ctx, endUser, id, res)
 }
 
 var errWithdrawn = errors.New("call withdrawn")
@@ -314,78 +306,25 @@ func (c *Controller) during(ctx context.Context, endUser, id, callID string, fn 
 // Reap 回收空闲沙箱的计算资源，工作区保留。
 func (c *Controller) Reap(ctx context.Context) error {
 	c.init()
-	if err := ctx.Err(); err != nil {
+	ids, err := c.Activity.ClaimIdle(ctx, c.Clock.Now().Add(-c.IdleTTL), 32)
+	if err != nil {
 		return err
 	}
-	// 分片存储可以同时返回已认领的沙箱和部分失败，已认领的仍需处理。
-	ids, result := c.Activity.ClaimIdle(ctx, c.Clock.Now().Add(-c.IdleTTL), 32)
-	for i, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(result, err, c.retryReap(ctx, ids[i:]))
-		}
-		if err := c.reapWorkspace(ctx, id); err != nil {
-			result = errors.Join(result, err, c.retryReap(ctx, ids[i:i+1]))
-		}
-	}
-	return result
-}
-
-func (c *Controller) reapWorkspace(ctx context.Context, id string) error {
-	// 重试撤回时，已经删除的 Session 只做销毁，避免再次归档。
-	if gone, err := c.recheckWorkspace(ctx, id); gone || err != nil {
-		return err
-	}
-	stopErr := c.Provider.Stop(ctx, id)
-	// Janitor 先记删除、再销毁。归档若在 Stop 返回前提交，销毁时要么已经可见，要么这里能看到删除记录并撤回。
-	// Stop 报错时也可能已提交，例如对象存储的响应丢失。
-	if gone, err := c.recheckWorkspace(ctx, id); err != nil {
-		return errors.Join(stopErr, err)
-	} else if gone {
-		return nil
-	}
-	if errors.Is(stopErr, ErrWorkspaceTooLarge) {
-		// 无法保存就不能释放。重新记一次活跃供下次回收，并撤回与删除交错的写入。
-		c.Logger.Warn("sandbox not stopped: workspace too large to save", "sandbox", id)
-		touchErr := c.Activity.Touch(ctx, id, c.Clock.Now())
-		gone, err := c.recheckWorkspace(ctx, id)
-		if gone && err == nil {
-			return nil
-		}
-		return errors.Join(touchErr, err)
-	}
-	if stopErr != nil {
-		return stopErr
-	}
-	c.Logger.Info("sandbox stopped (idle)", "sandbox", id)
-	return nil
-}
-
-// 活跃记录可能已被 ClaimIdle 或 Janitor 移除。失败或停机时尽力补写，让下一个空闲周期重试。
-func (c *Controller) retryReap(ctx context.Context, ids []string) (result error) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
 	for _, id := range ids {
-		result = errors.Join(result, c.Activity.Touch(ctx, id, c.Clock.Now()))
-	}
-	return result
-}
-
-// 撤回需要依次访问 Kubernetes、对象存储和活跃记录，预算比归还单条租约长。
-const workspaceCleanupTimeout = 15 * time.Second
-
-func (c *Controller) recheckWorkspace(ctx context.Context, id string) (bool, error) {
-	// 取消不能证明此前的写入未提交，仍须查询删除记录。
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workspaceCleanupTimeout)
-	defer cancel()
-	sessionID := SessionOf(id)
-	return lifecycle.Recheck(ctx, c.deletions(), sessionID, func(context.Context) error {
-		// Recheck 会给回调解除取消，这里仍沿用查询的截止时间。PG 账本的 Forget 有独立超时。
-		err := c.destroy(ctx, id)
-		if c.Ledger != nil {
-			err = errors.Join(err, c.Ledger.Forget(sessionID))
+		if err := c.Provider.Stop(ctx, id); err != nil {
+			if errors.Is(err, ErrWorkspaceTooLarge) {
+				// 无法保存就不能释放：重新记一次活跃，一个空闲周期后再试，其余沙箱照常回收。
+				c.Logger.Warn("sandbox not stopped: workspace too large to save", "sandbox", id)
+				if err := c.Activity.Touch(ctx, id, c.Clock.Now()); err != nil {
+					return err
+				}
+				continue
+			}
+			return err
 		}
-		return err
-	})
+		c.Logger.Info("sandbox stopped (idle)", "sandbox", id)
+	}
+	return nil
 }
 
 // Router 把路由调用分发给沙箱或设备：沙箱调用写入 Inbox 并唤醒沙箱队列，其余交给 Hub。
@@ -406,7 +345,7 @@ func (r *Router) Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.I
 		return err
 	}
 	if gone, err := lifecycle.Recheck(ctx, r.Hub.Deletions, inv.GetSessionId(), func(ctx context.Context) error {
-		return r.Hub.Inbox.RemoveSession(ctx, endUser, inv.GetSessionId())
+		return r.Hub.Inbox.Remove(ctx, endUser, nodeID, inv.GetCallId())
 	}); err != nil || gone {
 		return err
 	}
@@ -436,27 +375,11 @@ func (c *Controller) meter(ctx context.Context, endUser string, inv *v1.Invoke, 
 	c.Meter.Sandbox(ctx, usage.Scope{SessionID: s.ID, BusinessLine: s.BusinessLine, EndUser: s.EndUser}, "sbx_"+inv.GetCallId(), d, c.Clock.Now())
 }
 
-func (c *Controller) deletions() lifecycle.Deletions {
-	if c.Lifecycle != nil && c.Lifecycle.Deletions != nil {
-		return c.Lifecycle.Deletions
-	}
-	if c.Hub != nil {
-		return c.Hub.Deletions
-	}
-	return nil
-}
-
-// ended 区分关闭与删除。只有删除才撤回该 Session 在所有 Node 上的调用和沙箱独占版本。
-func (c *Controller) ended(ctx context.Context, endUser, sessionID string) (ended, deleted bool, err error) {
-	if d := c.deletions(); d != nil {
-		if deleted, err = lifecycle.Deleted(ctx, d, sessionID); deleted || err != nil {
-			return deleted, deleted, err
-		}
-	}
+func (c *Controller) ended(ctx context.Context, endUser, sessionID string) (bool, error) {
 	if c.Lifecycle != nil {
-		ended, err = (lifecycle.Guard{Index: c.Lifecycle.Index}).Ended(ctx, endUser, sessionID)
+		return c.Lifecycle.Ended(ctx, endUser, sessionID)
 	}
-	return ended, false, err
+	return node.Withdrawn(ctx, c.Hub.Deletions, sessionID)
 }
 
 // Workspaces 销毁 Session 的沙箱工作区：移出沙箱队列、销毁沙箱、删除活动记录。Session 关闭与删除时由 Janitor 调用。

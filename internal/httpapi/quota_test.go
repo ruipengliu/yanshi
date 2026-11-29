@@ -60,24 +60,18 @@ func jsonBody(v any) *bytes.Reader {
 }
 
 func TestTierHTTPChangesQuotaAndAccountDeletionClearsIt(t *testing.T) {
-	e := newAuthzFixture(t)
-	handler := e.api.Handler()
+	e := newAuthzEnv(t)
 	ctx := context.Background()
 	token := e.token(t, "demo/", time.Hour)
 	userToken := e.token(t, "demo/u1", time.Hour)
 	path := "/v1/end_users/u1/tier"
 	request := func(method, path, tok string, body any, want int) string {
 		t.Helper()
-		req := httptest.NewRequest(method, path, jsonBody(body))
-		if tok != "" {
-			req.Header.Set("Authorization", "Bearer "+tok)
+		code, result := e.do(t, method, path, tok, body)
+		if code != want {
+			t.Fatalf("%s %s = %d %s, want %d", method, path, code, result, want)
 		}
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != want {
-			t.Fatalf("%s %s = %d %s, want %d", method, path, rec.Code, rec.Body.String(), want)
-		}
-		return rec.Body.String()
+		return result
 	}
 	if err := e.api.Usage.Record(ctx, &usage.Entry{ID: "over-default", BusinessLine: "demo", EndUser: "u1", Kind: usage.Model, Cost: usage.Yuan(2), At: time.Now()}); err != nil {
 		t.Fatal(err)

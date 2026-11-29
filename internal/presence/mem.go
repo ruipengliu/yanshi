@@ -13,16 +13,11 @@ type Mem struct {
 	mu       sync.Mutex
 	entries  map[string]map[string]*Entry // session → conn → entry
 	versions map[string]uint64
-	changed  map[string]*waiters
-}
-
-type waiters struct {
-	ch    chan struct{}
-	count int
+	changed  map[string]chan struct{}
 }
 
 func NewMem() *Mem {
-	return &Mem{entries: map[string]map[string]*Entry{}, versions: map[string]uint64{}, changed: map[string]*waiters{}}
+	return &Mem{entries: map[string]map[string]*Entry{}, versions: map[string]uint64{}, changed: map[string]chan struct{}{}}
 }
 
 var _ Store = (*Mem)(nil)
@@ -30,12 +25,8 @@ var _ Store = (*Mem)(nil)
 // bump 递增版本并唤醒等待者；调用方持有锁。
 func (m *Mem) bump(sid string) {
 	m.versions[sid]++
-	m.notify(sid)
-}
-
-func (m *Mem) notify(sid string) {
-	if w := m.changed[sid]; w != nil {
-		close(w.ch)
+	if ch := m.changed[sid]; ch != nil {
+		close(ch)
 		delete(m.changed, sid)
 	}
 }
@@ -74,10 +65,7 @@ func (m *Mem) Remove(_ context.Context, sessionID, connID string) error {
 		if len(m.entries[sessionID]) == 0 {
 			delete(m.entries, sessionID)
 		}
-		if _, ok := m.versions[sessionID]; ok {
-			m.versions[sessionID]++
-		}
-		m.notify(sessionID)
+		m.bump(sessionID)
 	}
 	return nil
 }
@@ -102,23 +90,16 @@ func (m *Mem) Wait(ctx context.Context, sessionID string, version uint64) error 
 		m.mu.Unlock()
 		return nil
 	}
-	w := m.changed[sessionID]
-	if w == nil {
-		w = &waiters{ch: make(chan struct{})}
-		m.changed[sessionID] = w
+	ch := m.changed[sessionID]
+	if ch == nil {
+		ch = make(chan struct{})
+		m.changed[sessionID] = ch
 	}
-	w.count++
 	m.mu.Unlock()
 	select {
 	case <-ctx.Done():
-		m.mu.Lock()
-		w.count--
-		if w.count == 0 && m.changed[sessionID] == w {
-			delete(m.changed, sessionID)
-		}
-		m.mu.Unlock()
 		return ctx.Err()
-	case <-w.ch:
+	case <-ch:
 		return nil
 	}
 }
@@ -127,7 +108,7 @@ func (m *Mem) DeleteSession(_ context.Context, sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// 先唤醒等待者，再丢掉版本号：Session 已删除，不会再有新的记录。
-	m.notify(sessionID)
+	m.bump(sessionID)
 	delete(m.entries, sessionID)
 	delete(m.versions, sessionID)
 	return nil
@@ -149,17 +130,9 @@ func (m *Mem) Prune(_ context.Context, before time.Time) error {
 	return nil
 }
 
-// HasSession 报告是否还有该 Session 的记录，包括已过期但尚未清理的记录。
+// HasSession 报告是否还有该 Session 的记录（含已过期未清理的），供删除不变量检查。
 func (m *Mem) HasSession(sessionID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.entries[sessionID]) > 0
-}
-
-// HasSessionData 报告是否还保留记录或版本，供删除不变量检查。
-func (m *Mem) HasSessionData(sessionID string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	_, versioned := m.versions[sessionID]
-	return len(m.entries[sessionID]) > 0 || versioned
 }

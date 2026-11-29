@@ -189,7 +189,6 @@ func Run(t *testing.T, newStore func(t *testing.T) usage.Store) {
 			t.Fatalf("report end users %v", keys)
 		}
 	})
-	t.Run("LateAnonymizeAfterDeletion", func(t *testing.T) { RunLateAnonymize(t, newStore(t)) })
 
 	t.Run("OneshotAttribution", func(t *testing.T) {
 		s := newStore(t)
@@ -243,42 +242,6 @@ func Run(t *testing.T, newStore func(t *testing.T) usage.Store) {
 			t.Fatalf("report after prune %v", rows)
 		}
 	})
-}
-
-// RunLateAnonymize 验证注销后的写入可逐笔匿名化，并保留原幂等键。
-func RunLateAnonymize(t *testing.T, s usage.Store) {
-	t.Helper()
-	ctx := context.Background()
-	must := func(err error) {
-		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	must(s.Record(ctx, entry("before", "a", "x", 7, t0)))
-	must(s.DeleteEndUser(ctx, "a", "x"))
-	late := entry("late", "a", "x", 11, t0.Add(time.Minute))
-	late.LegacyID = "legacy-late"
-	free := &usage.Entry{ID: "free", BusinessLine: "a", EndUser: "x", Kind: usage.Sandbox, SandboxMillis: 5, At: late.At}
-	must(s.Record(ctx, late))
-	must(s.Record(ctx, free))
-	must(s.AnonymizeEntry(ctx, "x", late.LegacyID))
-	must(s.AnonymizeEntry(ctx, "x", free.ID))
-	must(s.AnonymizeEntry(ctx, "x", late.ID))
-	must(s.Record(ctx, late))
-	legacy := *late
-	legacy.ID, legacy.LegacyID = late.LegacyID, ""
-	must(s.Record(ctx, &legacy))
-	must(s.Record(ctx, free))
-	end := t0.Add(time.Hour)
-	if named, anonymous, total := spent(t, s, "a", "x", t0, end), spent(t, s, "a", usage.Anonymous, t0, end), spent(t, s, "a", "", t0, end); named != 0 || anonymous != 18 || total != 18 {
-		t.Fatalf("spent named=%d anonymous=%d total=%d; want 0, 18, 18", named, anonymous, total)
-	}
-	rows, err := s.Report(ctx, usage.Query{BusinessLine: "a", From: t0, To: end, GroupBy: usage.ByEndUser})
-	want := []usage.Row{{Key: usage.Anonymous, Calls: 3, Cost: 18, InputTokens: 20, CachedInputTokens: 12, OutputTokens: 4, SandboxMillis: 5}}
-	if err != nil || !slices.Equal(rows, want) {
-		t.Fatalf("late usage = %+v, want %+v: %v", rows, want, err)
-	}
 }
 
 func keysOf(rows []usage.Row) []string {

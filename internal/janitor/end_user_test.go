@@ -3,136 +3,21 @@ package janitor_test
 import (
 	"context"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
 	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
-	"yanshi/internal/consent"
-	"yanshi/internal/httpapi"
 	"yanshi/internal/lifecycle"
-	"yanshi/internal/memory"
-	"yanshi/internal/node"
-	"yanshi/internal/notify"
 	"yanshi/internal/service"
 	"yanshi/internal/usage"
 )
 
-func writeEndUserData(t *testing.T, ctx context.Context, s app.Stores, at time.Time, id string) {
-	t.Helper()
-	_, _, err := s.Dir.Register(ctx, node.Info{NodeID: "node-" + id, Scope: node.Scope{BusinessLine: "bl", EndUser: "u"}, Label: "desktop"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, err := range []error{
-		s.Memories.Put(ctx, &memory.Memory{ID: "memory-" + id, BusinessLine: "bl", EndUser: "u", Category: "preference", Content: "偏好", CreatedAt: at, UpdatedAt: at}, nil),
-		s.Memories.RecordAccess(ctx, []memory.Access{{MemoryID: "memory-" + id, Owner: "bl", EndUser: "u", Reader: "other", At: at}}),
-		s.Grants.Create(ctx, &memory.Grant{ID: "out-" + id, EndUser: "u", From: "bl", To: "other", Categories: []memory.Category{"preference"}, CreatedAt: at}),
-		s.Grants.Create(ctx, &memory.Grant{ID: "in-" + id, EndUser: "u", From: "other", To: "bl", Categories: []memory.Category{"preference"}, CreatedAt: at}),
-		s.Usage.Record(ctx, &usage.Entry{ID: "usage-" + id, BusinessLine: "bl", EndUser: "u", Kind: usage.Model, Cost: 7, At: at}),
-		s.Push.Register(ctx, &notify.Device{BusinessLine: "bl", EndUser: "u", DeviceID: "push-" + id, Platform: "ios", Token: "token"}, at),
-		s.Tiers.Put(ctx, "bl", "u", "pro", at),
-		s.Consents.Put(ctx, "bl", "u", consent.Health, at),
-	} {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-}
+type failedEndUserRemoval struct{}
 
-func checkEndUserData(t *testing.T, ctx context.Context, s app.Stores, at time.Time, retained bool, anonymousCost int64) {
-	t.Helper()
-	check := func(name string, got, want int, err error) {
-		t.Helper()
-		if err != nil || got != want {
-			t.Fatalf("%s count = %d, want %d: %v", name, got, want, err)
-		}
-	}
-	want, namedCost := 0, int64(0)
-	if retained {
-		want, namedCost = 1, 7
-	}
-	nodes, err := s.Dir.List(ctx, node.Scope{BusinessLine: "bl", EndUser: "u"})
-	check("Node", len(nodes), want, err)
-	memories, err := s.Memories.List(ctx, "u", []memory.Scope{{BusinessLine: "bl"}}, memory.Everything, 10)
-	check("Memory", len(memories), want, err)
-	accesses, err := s.Memories.Accesses(ctx, "u", "bl", at.Add(-time.Hour), 10)
-	check("Memory access", len(accesses), want, err)
-	grants, err := s.Grants.List(ctx, "u", "bl")
-	check("Grant", len(grants), 2*want, err)
-	devices, err := s.Push.List(ctx, "bl", "u")
-	check("Push", len(devices), want, err)
-	tier, err := s.Tiers.Get(ctx, "bl", "u")
-	if err != nil || (tier == "pro") != retained || (!retained && tier != "") {
-		t.Fatalf("tier = %q, retained %v: %v", tier, retained, err)
-	}
-	consentAt, err := s.Consents.Get(ctx, "bl", "u", consent.Health)
-	if err != nil || consentAt.IsZero() == retained {
-		t.Fatalf("consent = %v, retained %v: %v", consentAt, retained, err)
-	}
-	for user, want := range map[string]int64{"u": namedCost, usage.Anonymous: anonymousCost, "": namedCost + anonymousCost} {
-		got, err := s.Usage.Spent(ctx, "bl", user, at.Add(-time.Hour), at.Add(2*time.Hour))
-		if err != nil || got != want {
-			t.Fatalf("Usage spent(%q) = %d, want %d: %v", user, got, want, err)
-		}
-	}
-	rows, err := s.Usage.Report(ctx, usage.Query{BusinessLine: "bl", EndUser: "u", From: at.Add(-time.Hour), To: at.Add(2 * time.Hour), GroupBy: usage.ByEndUser})
-	check("named Usage", len(rows), want, err)
-}
-
-func TestHTTPAndExpiredEndUserBarrierCleanSameData(t *testing.T) {
-	ctx := context.Background()
-	clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
-	core := app.NewCore(app.Memory(clk), app.Options{Clock: clk, EndUserGrace: time.Hour})
-	// 事后替换存储和 Memory 服务，旧方法值无法清除以下写入。
-	replacement := app.Memory(clk)
-	core.Stores.Dir, core.Stores.Usage, core.Stores.Push = replacement.Dir, replacement.Usage, replacement.Push
-	core.Stores.Memories, core.Stores.Grants = replacement.Memories, replacement.Grants
-	core.Memory = &memory.Service{Store: replacement.Memories, Grants: replacement.Grants}
-	cleanups := 0
-	core.EndUserData = append(core.EndUserData, lifecycle.EndUserHolder{Name: "count", Delete: func(context.Context, string, string) error {
-		cleanups++
-		return nil
-	}})
-	at := clk.Now()
-	writeEndUserData(t, ctx, core.Stores, at, "initial")
-	checkEndUserData(t, ctx, core.Stores, at, true, 0)
-	// 注销路由只需要 Service，清理项均由 Core 装配。
-	handler := (&httpapi.Server{Service: core.Service}).Handler()
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/v1/end_users/u?business_line=bl", nil))
-	if rec.Code != http.StatusAccepted {
-		t.Fatalf("HTTP deletion = %d: %s", rec.Code, rec.Body.String())
-	}
-	checkEndUserData(t, ctx, core.Stores, at, false, 7)
-	if cleanups != 1 {
-		t.Fatalf("HTTP called added holder %d times, want 1", cleanups)
-	}
-	j := core.Janitor("j", nil, nil, 0)
-	if err := j.Sweep(ctx); err != nil {
-		t.Fatal(err)
-	}
-	clk.Advance(30 * time.Minute)
-	// 绕过写后复查，模拟在提交存储后、检查屏障前崩溃的写入方。
-	writeEndUserData(t, ctx, core.Stores, clk.Now(), "late")
-	if err := j.Sweep(ctx); err != nil {
-		t.Fatal(err)
-	}
-	checkEndUserData(t, ctx, core.Stores, at, true, 7)
-	clk.Advance(30 * time.Minute)
-	if err := j.Sweep(ctx); err != nil {
-		t.Fatal(err)
-	}
-	checkEndUserData(t, ctx, core.Stores, at, false, 14)
-	if cleanups != 2 {
-		t.Fatalf("Janitor total calls to added holder = %d, want 2", cleanups)
-	}
-	if _, err := core.Stores.Deletions.GetEndUser(ctx, "bl", "u"); !errors.Is(err, lifecycle.ErrNotFound) {
-		t.Fatalf("expired barrier = %v", err)
-	}
+func (failedEndUserRemoval) DeleteEndUser(context.Context, string, string) error {
+	return errors.New("removal failed")
 }
 
 func TestEndUserGraceStartsAfterAllCleanup(t *testing.T) {
@@ -152,14 +37,7 @@ func TestEndUserGraceStartsAfterAllCleanup(t *testing.T) {
 	if err := svc.Delete(ctx, sid, "end_user", ""); err != nil {
 		t.Fatal(err)
 	}
-	fail := true
-	core.EndUserData = append(core.EndUserData, lifecycle.EndUserHolder{Name: "failure", Delete: func(context.Context, string, string) error {
-		if fail {
-			return errors.New("removal failed")
-		}
-		return nil
-	}})
-	if _, err := svc.DeleteEndUser(ctx, "bl", "u"); err == nil {
+	if _, err := svc.DeleteEndUser(ctx, "bl", "u", failedEndUserRemoval{}); err == nil {
 		t.Fatal("failed remover accepted")
 	}
 	b, err := d.GetEndUser(ctx, "bl", "u")
@@ -176,7 +54,6 @@ func TestEndUserGraceStartsAfterAllCleanup(t *testing.T) {
 	if err != nil || b.Sealed || !b.CompletedAt.IsZero() {
 		t.Fatalf("failed deletion = %+v, %v", b, err)
 	}
-	fail = false
 	if retry, err := svc.DeleteEndUser(ctx, "bl", "u"); err != nil || retry != requestID {
 		t.Fatalf("retry = %s, %v", retry, err)
 	}

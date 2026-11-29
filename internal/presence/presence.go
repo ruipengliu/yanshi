@@ -55,7 +55,7 @@ type Store interface {
 	Remove(ctx context.Context, sessionID, connID string) error
 	// List 返回 Session 中 Expires 晚于 now 的记录（按 ConnID 排序）与当前版本。
 	List(ctx context.Context, sessionID string, now time.Time) ([]*Entry, uint64, error)
-	// Wait 等待同 Session 的变更通知、发现版本已变化或 ctx 结束。唤醒后调用方重读 List。
+	// Wait 阻塞直到版本不再等于 version，或 ctx 结束。
 	Wait(ctx context.Context, sessionID string, version uint64) error
 	// DeleteSession 删除 Session 的全部记录（ADR-0015）。
 	DeleteSession(ctx context.Context, sessionID string) error

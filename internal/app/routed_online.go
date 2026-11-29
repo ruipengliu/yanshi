@@ -109,16 +109,6 @@ func (x routedDir) DeleteScope(ctx context.Context, scope node.Scope) ([]string,
 	return s.Dir.DeleteScope(ctx, scope)
 }
 
-func (x routedDir) DeleteEndUser(ctx context.Context, bl, eu string) error {
-	ctx, cancel := x.r.attempt(ctx)
-	defer cancel()
-	s, err := x.r.pick(ctx, shard.EndUser, eu)
-	if err != nil {
-		return err
-	}
-	return s.Dir.DeleteEndUser(ctx, bl, eu)
-}
-
 func (x routedDir) Register(ctx context.Context, info node.Info) (string, uint64, error) {
 	ctx, cancel := x.r.attempt(ctx)
 	defer cancel()

@@ -39,7 +39,6 @@ Worker ──Dispatch(sbx_X)──▶ Inbox[sbx_X] + 沙箱队列.Enqueue(sbx_X)
 - **活跃记录**：每次执行开始和结束都记入 `Activity` 存储（共享）。
 - **回收**：任一控制器实例周期性检查空闲超过 `IdleTTL` 的沙箱，停止其计算资源，保留工作区。下次执行时 `Ensure` 重新创建并挂回原工作区。
 - **销毁**：Session 关闭或删除后，由 Janitor 销毁沙箱及其工作区（[Session 生命周期](./m2-session-lifecycle.md)）。
-- **删除复查**：控制器在空闲回收的 `Stop` 前后复查删除记录，超限重新写入活跃记录后再复查。执行路径从首次写入活跃记录开始，每条退出路径都复查。发现删除记录时，控制器撤回工作区、活跃记录和账本。复查或撤回失败时，控制器尝试写回活跃记录，供下一个空闲周期重试。
 
 ## 5. Provider 接口与 Docker 实现
 
@@ -63,7 +62,6 @@ Worker ──Dispatch(sbx_X)──▶ Inbox[sbx_X] + 沙箱队列.Enqueue(sbx_X)
 
 - **每个沙箱一个 Pod**，名称是沙箱 ID 的摘要（`sbx-<24 位十六进制>`，原 ID 记在注解 `yanshi.io/sandbox-id`）；`runtimeClassName` 来自 `-sandbox-runtime-class`（默认 `gvisor`，有 KVM 的部署可配 `kata`）。安全配置与 Docker 实现对齐，并满足 Pod Security 的 restricted：非 root、`allowPrivilegeEscalation: false`、丢弃全部 capability、`seccompProfile: RuntimeDefault`、只读根文件系统 + `/tmp` 内存卷、CPU 与内存的请求等于上限、不挂载 ServiceAccount 令牌、不注入服务地址。进程数上限没有 Pod 级字段，由沙箱节点池 kubelet 的 `podPidsLimit` 设置。
 - **工作区**：运行期间是 emptyDir。`Stop` 把工作区打包流式写入对象存储（与工件共用，键 `sbxws_<摘要>`）后删除 Pod；`Ensure` 创建 Pod 后解包恢复，再给 Pod 打上注解 `yanshi.io/restored`。没有这个注解的 Pod（恢复中途失败）不打包，以免残缺的工作区覆盖上一次的保存；对象存储的写入是原子的，打包失败时上一次的保存不变。
-- **归档时限与已知限制**：打包和上传共用 `k8s.Provider.ArchiveTimeout`，非正值默认 5 分钟。对象在 `Stop` 返回前提交时，Janitor 的销毁或控制器的复查会清掉已删除 Session 的归档。客户端放弃后，对象存储仍可能在两遍清扫和控制器撤回之后才提交。此窗口在 [ADR-0068](../adr/0068-business-line-draining-and-offboarding.md) 的[对象待写登记与有界窗口清理](./business-line-model.md#83-分片安装事务栅栏与清理顺序)实施前仍存在，该机制同时覆盖工件和 MCP 媒体。归档复查只看删除记录。Session 只关闭时，关闭清扫后落盘的归档会留到 Session 删除，届时 `Workspaces.DeleteSession` 仅凭 Session ID 推导固定的归档键并清除。
 - **上限**：`-sandbox-workspace-limit-mb`（默认 1024，按打包后的大小）。超过时 `Stop` 返回 `sandbox.ErrWorkspaceTooLarge`、不删除 Pod，并给 Pod 打上 `yanshi.io/oversize`；控制器的空闲回收重新记一次活跃、稍后再试；此后每次执行的 stderr 末尾提示模型删除不需要的文件。emptyDir 的硬上限是两倍，超过时 kubelet 驱逐 Pod。
 - **Pod 在 Stop 之外消失**（驱逐、节点故障）：下次 `Ensure` 重建并恢复上一次保存的工作区，其后的改动丢失。这与 Docker 命名卷不同（容器崩溃不丢工作区），是不依赖动态卷供应的代价（ADR-0053 第 6 条）。
 - **网络**：沙箱命名空间的 deny-all NetworkPolicy（`deploy/k8s/sandbox`）。构造 Provider 时检查它存在（选中全部 Pod、Ingress 与 Egress、没有规则），否则 serve 拒绝启动。

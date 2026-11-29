@@ -93,7 +93,7 @@ type Store interface {
 PostgreSQL 实现（迁移 `0007_usage.sql`）：
 
 - `usage_entries`：明细，主键为 ID；`idempotency_key` 保存原幂等键，新 ID 嵌真实 EndUser 槽位后仍以原键去重（ADR-0051 C3b，迁移 0039–0040）。匿名行留原分片，原键保留；按条匿名化使用调用方原 Scope.EndUser，不按 `~` 求槽。
-- `usage_hourly(business_line, end_user, hour, shard)`：按小时的金额与 token 聚合；`end_user = ''` 的行是业务线合计。一次记录在同一语句中插入明细，插入成功时累加两行聚合。匿名化按改写的明细转移差量，并在同一语句中移除各项均已清零的实名小时行。配额检查只读聚合：EndUser 一天至多 24 行，业务线一个月至多 744 × 16 行。
+- `usage_hourly(business_line, end_user, hour, shard)`：按小时的金额与 token 聚合；`end_user = ''` 的行是业务线合计。一次记录在同一语句中插入明细，插入成功时累加两行聚合。配额检查只读聚合：EndUser 一天至多 24 行，业务线一个月至多 744 × 16 行。
 
 业务线合计行是热点：同一业务线的每次模型调用都要更新它，并发记录在这一行的行锁上排队。合计行因此按用量 ID 的散列分成 16 片（迁移 `0009_usage_shards.sql`），读取时求和；EndUser 行与匿名行只用第 0 片（同一 EndUser 的并发很低）。压测对比（P=4、W=32、S=256、开启配额检查，每次 30 秒约 1.65 万次记录）：记录语句平均耗时 0.275 → 0.09 ms，配额检查 0.055 → 0.082 ms（多读分片行），两者合计的数据库时间减少约 26%；吞吐不变（约 176 → 178 Run/s，数据库不是瓶颈）。
 
@@ -105,7 +105,7 @@ PostgreSQL 实现（迁移 `0007_usage.sql`）：
 
 迁移 `internal/pg/migrations/0025_end_user_tiers.sql` 创建 `end_user_tiers(business_line, end_user, tier, updated_at)`，主键为 `(business_line, end_user)`；在 `pg.Tables` 登记 EndUser 分片键。每次查询或写入只访问一个 EndUser，过滤业务线，不跨键事务。
 
-`Service.PutTier` 先直接检查 EndUser 删除屏障，写入后总是经 `lifecycle.RecheckEndUser` 复查，包括写入返回错误但可能已提交的情况。复查与撤回使用不随请求取消的上下文；发现屏障就删除刚写的档位，不能确认屏障时也保守撤回。屏障读取不经档位缓存。`app.NewCore` 将共享档位缓存登记到 `Core.EndUserData`，供 `Service.DeleteEndUser` 和 Janitor 到期复扫共用。宽限期内的写入即使在落盘后、复查前进程崩溃，也由到期清理兜底：Janitor 调用 `PruneEndUsers`，逐条复核到期屏障，先经 `EndUserHolder.Delete` 清理档位，再移除屏障。清理幂等，每个 EndUser 一条档位 DELETE；某条失败就保留该屏障、下一轮重试，并继续其他候选。
+`Service.PutTier` 先直接检查 EndUser 删除屏障，写入后总是经 `lifecycle.RecheckEndUser` 复查，包括写入返回错误但可能已提交的情况。复查与撤回使用不随请求取消的上下文；发现屏障就删除刚写的档位，不能确认屏障时也保守撤回。屏障读取不经档位缓存。`Service.DeleteEndUser` 在固定清理路径中删除档位，失败则不封口，所有调用方均生效，无须各自传入 remover。宽限期内的写入即使在落盘后、复查前进程崩溃，也由到期清理兜底：`app.NewCore` 将共享档位缓存登记到 `Core.EndUserData`，Janitor 调用 `PruneEndUsers`，逐条复核到期屏障，先经 `EndUserHolder.Delete` 清理档位，再移除屏障。清理幂等，每个 EndUser 一条档位 DELETE；某条失败就保留该屏障、下一轮重试，并继续其他候选。
 
 PG 在单个 EndUser 的事务中锁住并复核屏障，清理回调经 `pg.Exec` 沿用同一连接池的事务，再删除屏障；失败回滚，不将多个 EndUser 放入同一事务。内存实现用同一把屏障锁串行化清理与删除，回调不重入 Deletions。这样其他 Janitor 的旧候选不会清除已经复用 ID 的新档位。清理回调中的缓存失效可能早于 PG 提交，Janitor 在事务结束后再经 `EndUserHolder.Invalidate` 失效一次，仍按世代防止提交前读回填旧值。
 

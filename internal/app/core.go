@@ -218,8 +218,8 @@ func NewCore(stores Stores, opts Options) *Core {
 	c.Service = &service.Service{Store: c.Store, Agents: opts.Agents, AgentAccess: opts.DefinitionAccess, Nodes: c.Dispatch, Index: stores.Index,
 		Deletions: stores.Deletions, Janitor: stores.JanitorQueue, Quotas: opts.Quotas, Tiers: tiers, Moderator: moderator, Artifacts: c.Artifacts,
 		Consents: consents, HealthEnabled: opts.HealthAllowed, SessionKeySecret: opts.SessionKeySecret, Tracer: opts.Tracer}
-	c.EndUserData = []lifecycle.EndUserHolder{
-		{Name: "tiers", Delete: func(ctx context.Context, bl, eu string) error {
+	if tiers != nil {
+		c.EndUserData = append(c.EndUserData, lifecycle.EndUserHolder{Name: "tiers", Delete: func(ctx context.Context, bl, eu string) error {
 			if c.Service.Tiers == nil {
 				return nil
 			}
@@ -228,8 +228,10 @@ func NewCore(stores Stores, opts Options) *Core {
 			if cache, ok := c.Service.Tiers.(interface{ Invalidate(string, string) }); ok {
 				cache.Invalidate(bl, eu)
 			}
-		}},
-		{Name: "consents", Delete: func(ctx context.Context, bl, eu string) error {
+		}})
+	}
+	if consents != nil {
+		c.EndUserData = append(c.EndUserData, lifecycle.EndUserHolder{Name: "consents", Delete: func(ctx context.Context, bl, eu string) error {
 			if c.Service.Consents == nil {
 				return nil
 			}
@@ -238,40 +240,8 @@ func NewCore(stores Stores, opts Options) *Core {
 			if cache, ok := c.Service.Consents.(interface{ Invalidate(string, string) }); ok {
 				cache.Invalidate(bl, eu)
 			}
-		}},
-		{Name: "nodes", Delete: func(ctx context.Context, bl, eu string) error {
-			if c.Stores.Dir == nil {
-				return nil
-			}
-			return c.Stores.Dir.DeleteEndUser(ctx, bl, eu)
-		}},
-		{Name: "memory", Delete: func(ctx context.Context, bl, eu string) error {
-			if c.Memory == nil {
-				return nil
-			}
-			if c.Memory.Store != nil {
-				return c.Memory.DeleteEndUser(ctx, bl, eu)
-			}
-			if c.Memory.Grants != nil {
-				return c.Memory.Grants.DeleteBusinessLine(ctx, eu, bl)
-			}
-			return nil
-		}},
-		// 结算保留匿名用量（ADR-0019）。
-		{Name: "usage", Delete: func(ctx context.Context, bl, eu string) error {
-			if c.Stores.Usage == nil {
-				return nil
-			}
-			return c.Stores.Usage.DeleteEndUser(ctx, bl, eu)
-		}},
-		{Name: "push", Delete: func(ctx context.Context, bl, eu string) error {
-			if c.Stores.Push == nil {
-				return nil
-			}
-			return c.Stores.Push.DeleteEndUser(ctx, bl, eu)
-		}},
+		}})
 	}
-	c.Service.EndUserData = func() []lifecycle.EndUserHolder { return c.EndUserData }
 	if opts.Oneshots != nil {
 		maxCalls, wait, deadline := opts.OneshotMax, opts.OneshotWait, opts.OneshotDeadline
 		if maxCalls == 0 {

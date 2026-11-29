@@ -21,6 +21,12 @@ import (
 	"yanshi/internal/workqueue/memqueue"
 )
 
+type duringEndUserDeletion func(context.Context) error
+
+func (f duringEndUserDeletion) DeleteEndUser(ctx context.Context, _, _ string) error {
+	return f(ctx)
+}
+
 func TestEndUserBarrierWithdrawsSessionAndAllowsReuseAfterGrace(t *testing.T) {
 	ctx := context.Background()
 	c := clock.Real{}
@@ -35,15 +41,12 @@ func TestEndUserBarrierWithdrawsSessionAndAllowsReuseAfterGrace(t *testing.T) {
 	create := func() (string, error) {
 		return svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a"})
 	}
-	svc.EndUserData = func() []lifecycle.EndUserHolder {
-		return []lifecycle.EndUserHolder{{Name: "session writer", Delete: func(context.Context, string, string) error {
-			if sid, err := create(); !errors.Is(err, service.ErrNotFound) || sid != "" {
-				t.Fatalf("create during deletion = %q, %v", sid, err)
-			}
-			return nil
-		}}}
-	}
-	req, err := svc.DeleteEndUser(ctx, "bl", "u")
+	req, err := svc.DeleteEndUser(ctx, "bl", "u", duringEndUserDeletion(func(ctx context.Context) error {
+		if sid, err := create(); !errors.Is(err, service.ErrNotFound) || sid != "" {
+			t.Fatalf("create during deletion = %q, %v", sid, err)
+		}
+		return nil
+	}))
 	if err != nil {
 		t.Fatal(err)
 	}

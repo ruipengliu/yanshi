@@ -12,9 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/model"
-	"yanshi/internal/node"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue/pgqueue"
 
@@ -23,94 +20,6 @@ import (
 	"yanshi/internal/pg/pgtest"
 	"yanshi/internal/shard"
 )
-
-type pausedInboxPut struct {
-	node.Inbox
-	started chan struct{}
-	resume  chan struct{}
-}
-
-func (p pausedInboxPut) Put(ctx context.Context, endUser, nodeID string, inv *v1.Invoke) error {
-	close(p.started)
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-p.resume:
-		return p.Inbox.Put(ctx, endUser, nodeID, inv)
-	}
-}
-
-func TestLateInboxPutsAfterEndUserDeletion(t *testing.T) {
-	for _, backend := range []string{"memory", "postgres"} {
-		for _, writer := range []string{"dispatch", "forget"} {
-			t.Run(backend+"/"+writer, func(t *testing.T) {
-				opts := Options{Seed: 2, Sessions: 1}
-				if backend == "postgres" {
-					pool, n := pgtest.Fresh(t)
-					opts.NewStores = func(c clock.Clock) Stores { return app.Postgres(pool, n, c) }
-				}
-				w, err := New(opts)
-				if err != nil {
-					t.Fatal(err)
-				}
-				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-				defer cancel()
-				user, sid, id := w.users[0], w.sessions[0], w.nodes[0].id
-				p := pausedInboxPut{Inbox: w.stores.Inbox, started: make(chan struct{}), resume: make(chan struct{})}
-				var write func() error
-				if writer == "dispatch" {
-					w.hub.Inbox = p
-					write = func() error {
-						return w.hub.Dispatch(ctx, user, id, &v1.Invoke{SessionId: sid, CallId: "late"})
-					}
-				} else {
-					run, err := w.svc.Submit(ctx, sid, model.TextBlocks("读文件"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					st, err := w.svc.Load(ctx, sid)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := w.store.Commit(ctx, st,
-						&v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: run.RunID, Attempt: 1}}},
-						&v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: run.RunID, Attempt: 1, ToolCalls: []*v1.ToolCall{{CallId: "read", Capability: "sim__dev_read"}}}}},
-						&v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{RunId: run.RunID, Attempt: 1, CallId: "read", NodeId: id}}},
-					); err != nil {
-						t.Fatal(err)
-					}
-					if err := w.svc.Delete(ctx, sid, "end_user", ""); err != nil {
-						t.Fatal(err)
-					}
-					j := w.newJanitor()
-					j.Inbox = p
-					write = func() error { _, err := j.Step(ctx); return err }
-				}
-				done := make(chan error, 1)
-				go func() { done <- write() }()
-				select {
-				case <-p.started:
-				case err := <-done:
-					t.Fatalf("writer exited before Put: %v", err)
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
-				}
-				if _, err := w.svc.DeleteEndUser(ctx, "bl", user); err != nil {
-					t.Fatal(err)
-				}
-				close(p.resume)
-				if err := <-done; err != nil {
-					t.Fatal(err)
-				}
-				for _, part := range w.stores.Shards() {
-					if err := checkDeletedEndUserNodeData(ctx, part, user); err != nil {
-						t.Fatal(err)
-					}
-				}
-			})
-		}
-	}
-}
 
 // 默认 6 个：每 3 个种子中有 1 个是不委托的长 Run，短种子每个只有一两轮调用工具，约一半的种子出现跨库委托。只跑 3 个
 // 时覆盖检查要靠前两个种子碰巧委托到另一个库上，模拟的随机分布稍有变化就落空。

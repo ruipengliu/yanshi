@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yanshi/internal/notify"
-	"yanshi/internal/pg"
 )
 
 type Registry struct{ Pool *pgxpool.Pool }
@@ -51,6 +50,6 @@ func (r Registry) Unregister(ctx context.Context, bl, eu, dev string) error {
 }
 
 func (r Registry) DeleteEndUser(ctx context.Context, bl, eu string) error {
-	_, err := pg.Exec(ctx, r.Pool, `DELETE FROM push_devices WHERE business_line = $1 AND end_user = $2`, bl, eu)
+	_, err := r.Pool.Exec(ctx, `DELETE FROM push_devices WHERE business_line = $1 AND end_user = $2`, bl, eu)
 	return err
 }

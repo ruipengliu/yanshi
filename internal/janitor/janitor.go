@@ -342,30 +342,17 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 	if err != nil {
 		return err
 	}
-	endUser, line := st.Created.GetEndUser(), st.Created.GetBusinessLine()
 	for _, id := range nodes {
-		info, err := j.Nodes.Get(ctx, endUser, id)
+		info, err := j.Nodes.Get(ctx, st.Created.GetEndUser(), id)
 		if errors.Is(err, node.ErrNotFound) {
 			continue // Node 已随 EndUser 注销而删除
 		} else if err != nil {
 			return err
 		}
-		if info.Scope.BusinessLine != line {
+		if info.Scope.BusinessLine != st.Created.GetBusinessLine() {
 			continue // 删除后同名 Node 已在另一业务线登记，不向新 Scope 投递旧调用。
 		}
-		inv := ForgetInvoke(sid)
-		if err := j.Inbox.Put(ctx, endUser, id, inv); err != nil {
-			return err
-		}
-		// 复查登记以撤回与注销交错的清除请求。它不含 Session ID，Session 清扫不会再找到它。
-		info, err = j.Nodes.Get(ctx, endUser, id)
-		switch {
-		case errors.Is(err, node.ErrNotFound):
-			err = j.Inbox.RemoveAndDropEmptyVersion(context.WithoutCancel(ctx), endUser, id, inv.GetCallId())
-		case err == nil && info.Scope.BusinessLine != line:
-			err = j.Inbox.Remove(context.WithoutCancel(ctx), endUser, id, inv.GetCallId())
-		}
-		if err != nil {
+		if err := j.Inbox.Put(ctx, st.Created.GetEndUser(), id, ForgetInvoke(sid)); err != nil {
 			return err
 		}
 	}

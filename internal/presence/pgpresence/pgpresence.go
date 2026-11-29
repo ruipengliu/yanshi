@@ -21,7 +21,13 @@ type Store struct {
 
 var _ presence.Store = Store{}
 
-func (s Store) notify(ctx context.Context, tx pgx.Tx, sid string) error {
+// bump 在同一事务内递增版本并通知。
+func (s Store) bump(ctx context.Context, tx pgx.Tx, sid string) error {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO presence_versions (session_id, version) VALUES ($1, 1)
+		ON CONFLICT (session_id) DO UPDATE SET version = presence_versions.version + 1`, sid); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, s.Notifier.Channel(pg.TopicPresence, sid), sid)
 	return err
 }
@@ -60,12 +66,7 @@ func (s Store) Put(ctx context.Context, e *presence.Entry) error {
 		if existed && sameVisible(&old, e) {
 			return nil
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO presence_versions (session_id, version) VALUES ($1, 1)
-			ON CONFLICT (session_id) DO UPDATE SET version = presence_versions.version + 1`, e.SessionID); err != nil {
-			return err
-		}
-		return s.notify(ctx, tx, e.SessionID)
+		return s.bump(ctx, tx, e.SessionID)
 	})
 }
 
@@ -86,11 +87,7 @@ func (s Store) Remove(ctx context.Context, sessionID, connID string) error {
 		if err != nil || tag.RowsAffected() == 0 {
 			return err
 		}
-		// 删除与迟到写入交错时，可能只剩在场记录。撤回记录不能重建版本。
-		if _, err := tx.Exec(ctx, `UPDATE presence_versions SET version = version + 1 WHERE session_id = $1`, sessionID); err != nil {
-			return err
-		}
-		return s.notify(ctx, tx, sessionID)
+		return s.bump(ctx, tx, sessionID)
 	})
 }
 
@@ -134,7 +131,7 @@ func (s Store) List(ctx context.Context, sessionID string, now time.Time) ([]*pr
 }
 
 func (s Store) Wait(ctx context.Context, sessionID string, v uint64) error {
-	return s.Notifier.WaitForNotification(ctx, pg.TopicPresence, sessionID, func(ctx context.Context) (bool, error) {
+	return s.Notifier.WaitFor(ctx, pg.TopicPresence, sessionID, func(ctx context.Context) (bool, error) {
 		cur, err := version(ctx, s.Pool, sessionID)
 		return cur != v, err
 	})
@@ -146,7 +143,7 @@ func (s Store) DeleteSession(ctx context.Context, sessionID string) error {
 			return err
 		}
 		// 先通知等待者，再删除版本号：Session 已删除，不会再有新的记录。
-		if err := s.notify(ctx, tx, sessionID); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, s.Notifier.Channel(pg.TopicPresence, sessionID), sessionID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `DELETE FROM presence_versions WHERE session_id = $1`, sessionID)
@@ -172,18 +169,9 @@ func (s Store) Prune(ctx context.Context, before time.Time) error {
 	return nil
 }
 
-// HasSession 报告是否还有该 Session 的记录，包括已过期但尚未清理的记录。
+// HasSession 报告是否还有该 Session 的记录，供删除不变量检查。
 func (s Store) HasSession(ctx context.Context, sessionID string) (bool, error) {
-	var has bool
-	err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM presence WHERE session_id = $1)`, sessionID).Scan(&has)
-	return has, err
-}
-
-// HasSessionData 报告是否还保留记录或版本，供删除不变量检查。
-func (s Store) HasSessionData(ctx context.Context, sessionID string) (bool, error) {
-	var has bool
-	err := s.Pool.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM presence WHERE session_id = $1)
-		    OR EXISTS (SELECT 1 FROM presence_versions WHERE session_id = $1)`, sessionID).Scan(&has)
-	return has, err
+	var n int
+	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM presence WHERE session_id = $1`, sessionID).Scan(&n)
+	return n > 0, err
 }

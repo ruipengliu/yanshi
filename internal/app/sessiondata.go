@@ -7,18 +7,7 @@ import (
 	"yanshi/internal/artifact"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/sandbox"
-	"yanshi/internal/shard"
 )
-
-func (x routedInbox) RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error {
-	ctx, cancel := x.r.attempt(ctx)
-	defer cancel()
-	s, err := x.r.pick(ctx, shard.EndUser, endUser)
-	if err != nil {
-		return err
-	}
-	return s.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, nodeID, callID)
-}
 
 // SessionData 是除日志、快照与索引之外存放 Session 数据的全部地方（ADR-0015），按 Janitor 清除的顺序：先撤回待投递的
 // 调用、移出工作队列，使之后不再有人写入，再清除其余数据。新增一处存放 Session 数据的地方时在这里登记，写入入口
@@ -27,7 +16,7 @@ func (x routedInbox) RemoveAndDropEmptyVersion(ctx context.Context, endUser, nod
 func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Service) []lifecycle.Holder {
 	return []lifecycle.Holder{
 		{Name: "inbox", DeleteSessionForEndUser: s.Inbox.RemoveSession, DeleteSession: func(ctx context.Context, sid string) error {
-			// 索引已清时，从 Inbox 调用或沙箱独占版本离线恢复 EndUser。
+			// 索引在两遍清扫后才删除；删除后重试则从 Inbox 离线恢复归属，不能靠槽位猜 EndUser。
 			entry, err := s.Index.LookupSession(ctx, sid)
 			if errors.Is(err, lifecycle.ErrNotFound) {
 				return s.Inbox.RemoveSession(ctx, "", sid)

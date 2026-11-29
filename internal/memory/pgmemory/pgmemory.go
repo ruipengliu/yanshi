@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yanshi/internal/memory"
-	"yanshi/internal/pg"
 )
 
 type Store struct{ Pool *pgxpool.Pool }
@@ -187,7 +186,7 @@ func (s Store) DeleteSessionForEndUser(ctx context.Context, endUser, sessionID s
 }
 
 func (s Store) DeleteEndUser(ctx context.Context, businessLine, endUser string) error {
-	_, err := pg.Exec(ctx, s.Pool, `DELETE FROM memories WHERE business_line = $1 AND end_user = $2`, businessLine, endUser)
+	_, err := s.Pool.Exec(ctx, `DELETE FROM memories WHERE business_line = $1 AND end_user = $2`, businessLine, endUser)
 	return err
 }
 
@@ -294,7 +293,7 @@ func (g Grants) ToReader(ctx context.Context, endUser, to string) ([]*memory.Gra
 }
 
 func (g Grants) DeleteBusinessLine(ctx context.Context, endUser, businessLine string) error {
-	_, err := pg.Exec(ctx, g.Pool, `DELETE FROM memory_grants WHERE end_user = $1 AND (from_line = $2 OR to_line = $2)`, endUser, businessLine)
+	_, err := g.Pool.Exec(ctx, `DELETE FROM memory_grants WHERE end_user = $1 AND (from_line = $2 OR to_line = $2)`, endUser, businessLine)
 	return err
 }
 
