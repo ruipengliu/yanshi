@@ -90,17 +90,17 @@ sequenceDiagram
 
 ## 6. 组件
 
-| 组件 | 职责 | M1 实现 |
+| 组件 | 职责 | 存储 / 实现 |
 |---|---|---|
-| `node.Directory` | Node 注册、标签分配、在线状态 | 内存 |
-| `node.Inbox` | 每个 Node 的待投递 Invocation，可监视变化 | 内存 |
+| `node.Directory` | Node 注册、标签分配、在线状态 | 内存、PostgreSQL（`internal/node/pgnode`） |
+| `node.Inbox` | 每个 Node 的待投递 Invocation，可监视变化 | 内存、PostgreSQL（`internal/node/pgnode`） |
 | `node.Hub` | 网关核心逻辑（连接、待投递、结果回写），同步、可被模拟测试驱动 | — |
 | `node/wsgateway` | WebSocket 传输，包装 Hub | coder/websocket |
 | `sdk/nodesdk` | 设备 SDK：连接、重连、能力注册、`call_id` 去重执行 | Go（gomobile 可编译到移动端） |
 
 Node 协议：WebSocket 二进制帧，每帧一个 protobuf 消息（`NodeMessage` / `GatewayMessage`）。同一条连接也可以作为会话客户端，见[多端双工通道](./m3-duplex-channel.md)（ADR-0024）。
 
-## 7. 安全（M1 的限度）
+## 7. 安全
 
 - `Hello` 中的身份由 `Authenticator` 校验：生产使用 `Hello.token` 中业务线签发的用户令牌（[鉴权设计](./auth.md)，ADR-0014），令牌到期时网关断开连接；开发模式（`-auth none`，仅限回环地址）信任客户端自报的身份。
 - Capability 结果视为不可信数据，不能提升权限（章程原则 6）。

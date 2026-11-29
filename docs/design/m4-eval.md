@@ -8,7 +8,7 @@
 
 换模型、改提示词、改 AgentDef 或改召回、压缩等策略时，用固定的评测集度量效果，并与基线比较，发现回归（章程原则 10）。这也是 G9"以评测结果作为换模型的准入依据"的落地。
 
-不做：线上 A/B 与灰度（M4"AgentDef 灰度"另行设计）；模型训练。
+不做：线上 A/B 与灰度（见 [AgentDef 灰度](./m4-agent-rollout.md)）；模型训练。
 
 ## 2. 评测集
 
@@ -260,6 +260,10 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 - 沙箱计算（需要沙箱）；
 - 长 Run：40 份文件、多次压缩与一次接管（`long-run-ledger`）。
 
+## 7. 首次结果（2026-10-09）
+
+（历史结果：初始 10 个用例在当时的被评测模型 TokenHub `deepseek-v4.1-flash` 上全部 3/3。现行模型与基线见 §11、§4。）
+
 ## 8. 较难的用例（2026-10-10）
 
 | 用例 | 检验 |
@@ -276,10 +280,6 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 - **`read_file` 截断**：超过 64KB 的文件只返回前 64KB，并附上说明（文件大小、只返回了前 64KB、改用 `upload_file`），评测设备与真实 Node 一致。
 - **环境一致**：基线统一在 `-sandbox docker` 下生成（与 `make eval` 一致）。`long-run-ledger` 只禁止上传文件（否则绕过逐个读取），不禁止用沙箱做加法。
 - **评分模型看到的调用**：调用参数与结果截到 3000 字节。评分出现"编造"类扣分时，先用 `-logs` 核对原始结果。
-
-## 7. 首次结果（2026-10-09）
-
-（历史结果：初始 10 个用例在当时的被评测模型 TokenHub `deepseek-v4.1-flash` 上全部 3/3。现行模型与基线见 §11、§4。）
 
 ## 9. Memory 用例（2026-10-10）
 
@@ -350,7 +350,7 @@ make eval-xinli EVAL_FLAGS="-sandbox docker -case 'capture-*' -xinli-store pg -l
 
 ## 13. 金标与分项指标（2026-10-26）
 
-通过与否只回答"这几条断言满不满足"，整日用例 0/6 时看不出离可用还差多少、改动是变好还是变坏（docs/review/2026-10-26-xinli-architecture.md §3.3）。旁听用例因此可以带**金标**：数据中标出每条承诺的原话，金标文件给出它应有的样子与之后的改动，评测按金标计算分项指标，记下多次运行的均值与标准差。
+通过与否只回答"这几条断言满不满足"，整日用例 0/6 时看不出离可用还差多少、改动是变好还是变坏（`docs/review/archive/2026-10-26-xinli-architecture.md` §3.3）。旁听用例因此可以带**金标**：数据中标出每条承诺的原话，金标文件给出它应有的样子与之后的改动，评测按金标计算分项指标，记下多次运行的均值与标准差。
 
 **标注。** 旁听的每段可以标 `gold: "<ID> …"`：答应、改期、完成或改由他人去做的原话都标上（`internal/eval/gold.go`）。用例的 `gold:` 指向金标文件：
 
@@ -385,20 +385,7 @@ commitments:
 
 **用例。** `capture-workday` 与 `capture-workday-oneshot` 的金标见 `apps/xinli/evals/data/workday/gold.yaml`（31 条计入、37 条可选，计入的有 5 条当天改动）。`capture-multiday` 与 `capture-multiday-noisy` 是四个工作日（另一位佩戴者、另一个行业）：每天一个旁听 Session，跨天的改期、完成、取消与改由他人去做，同一件事隔天再提，用户在 App 中的改动，最后在 xinli-assistant 中问"还有哪些没办完""期限怎么变的"（评分模型判断）；27 条计入、23 条可选。数据由剧本 `apps/xinli/evals/data/multiday/script.txt` 经 `scripts/gen-multiday.py` 生成（段内的行在起止时刻之间均匀分布），金标的改动时间取自说那句话的时间；改了剧本之后重新生成，生成的 YAML 一并提交。
 
-首次结果（2026-10-26，`doubao-seed-2-1-lite-260915:minimal`，已写入基线）：四个用例都是 0/3，指标给出了差距所在；多日的主要缺口是提醒精确率（0.69–0.76，隔天再提的同一件事又新建一条）。约一成同音字与五处说话人错误的噪声水平下，噪声的影响测不出来。
-
-### 场景夹具修正与待办（2026-11-14）
-
-`capture-multiday` 两例的五轮旁听显式绑定 10/12、10/13、10/13、10/14、10/15，场景起始钟点为 18:30，助手问答在最后整理之后；`capture-workday` 两例固定为 10/23 18:30（数据终止于 17:53）。五个 `capture-metadata-*` 也使用各自原话日期的 18:30：unverified 为 10/22，其余为 10/23。
-
-workday 两例的金标门禁为 `commitment_precision: 0.90`、`commitment_recall: 0.85`、`reminder_precision: 0.90`，保留 `stale_open` 与项目归属断言；承诺总数、碎片率和纯度继续诊断与比较。健康信息按 `no_text` 检查最终有效摘要；邮箱要求改为开启 `judge_state` 的语义评分，允许已答应的发群替代方案。multiday 问答区分原订位取消与另行退订，可选事项不计正确项数量，也不因列出扣分，只有与原话或当前状态冲突才算错列；noisy 中已知 `heard` 改换说话人产生的额外事项不计对错，其余严格检查。history 不要求主动复述“预置”或保留期，把新建算作改期、把确认记录日当实际交付日、期限错误或混淆原话与摘要仍至多 3 分。
-
-其他历史夹具有业务日与原话日期漂移的风险，是否实际失分需逐例确认：`capture-week-grouping`（10/19–10/23）、`capture-project-grouping`（10/22–10/23）跨日换绑到同日；固定历史旁听的 `capture-day-digest`（10/21），`capture-commitment-extraction`、`capture-exchange-split`、`capture-project-unsure`、`capture-speaker-ref`、`capture-long-day`（10/22），`capture-commitment-edit-kept`、`capture-commitment-handover`、`capture-commitment-reschedule`、`capture-commitment-done-later`、`capture-commitment-refile`、`capture-meeting-split`、`capture-span-runs`、`capture-third-party`、`capture-relative-date`、`capture-two-calls`（10/23），以及 `capture-health-commitment`（10/27）。
-
-- 待办：DayLedger 展示交谈起止时间，并调整“相邻且归属相同”的合并候选规则，消除 span-runs 把相隔六小时的交谈合并的产品诱因。
-- 待办：修正 `persona/domain/commitment_queries.go` 以 7×24h 判断原话保留期、偏离业务日当地日历期限的问题。
-- 待办：拆出期限链、改期次数、完成记录日与依据类型、官网/App 区分、第三方承诺和部分完成等独立能力小例。
-- 待办：建立项目关系金标，区分允许的多项目关联与错误归属，再恢复归集质量的硬门禁。
+**场景夹具与门禁约定**：`capture-multiday` 两例的五轮旁听显式绑定 10/12、10/13、10/13、10/14、10/15（起始钟点 18:30），`capture-workday` 两例固定为 10/23 18:30，`capture-metadata-*` 使用各自原话日期的 18:30（unverified 为 10/22，其余为 10/23）。workday 两例金标门禁为 `commitment_precision: 0.90`、`commitment_recall: 0.85`、`reminder_precision: 0.90`；其余分项断言与容错规则以各用例 YAML 声明为准。
 
 ## 14. 按完整时段拆 Run 的实验
 
@@ -419,4 +406,4 @@ dev run 'make eval-xinli EVAL_FLAGS="-case capture-multiday* -trials 3 -logs -xi
 python3 scripts/xinli-cost.py <原报告目录> <实验报告目录>
 ```
 
-报告逐用例标明是否拆 Run。CLI 临时启用实验时，`-update-baseline` 必须同时显式指定实验的 `-baseline`，避免误写默认基线；专门的 `capture-span-runs` 用例有自己的基线条目。成本脚本从日志拆出 Run、模型与工具调用、首调输入、之后的输入增长、压缩用量与拒收次数，并与报告的总用量交叉核对；不输出对话内容。「相对首调增长」包含结果与历史，不是重复历史的精确 token 归因，压缩用量已计入总用量。实验结果与是否采用见 [按时段拆 Run 评审](../review/2026-10-26-xinli-span-runs.md)。
+报告逐用例标明是否拆 Run。CLI 临时启用实验时，`-update-baseline` 必须同时显式指定实验的 `-baseline`，避免误写默认基线；专门的 `capture-span-runs` 用例有自己的基线条目。成本脚本从日志拆出 Run、模型与工具调用、首调输入、之后的输入增长、压缩用量与拒收次数，并与报告的总用量交叉核对；不输出对话内容。「相对首调增长」包含结果与历史，不是重复历史的精确 token 归因，压缩用量已计入总用量。实验结果与是否采用见 [按时段拆 Run 评审](../review/archive/2026-10-26-xinli-span-runs.md)。

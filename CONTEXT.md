@@ -14,7 +14,7 @@ _Avoid_: 租户（泛指时）、客户、应用
 使用某条业务线产品的自然人；同一 EndUser 可同时使用多条业务线。
 _Avoid_: 用户（有歧义时）、账号、客户
 
-**IdentityDomain（身份域）**（已实现，ADR-0064）:
+**IdentityDomain（身份域）**（ADR-0064）:
 共享同一套 EndUser 账号体系的一组 BusinessLine 的声明标识，配置在业务线的 `identity_domain` 字段中。跨业务线的 Memory Grant 只在声明了相同非空身份域的两条已登记业务线之间创建与生效；为空表示独占，不与任何其他业务线共享。
 _Avoid_: 租户组、单元（一个单元可以承载多个互不共享的身份域）
 
@@ -94,23 +94,23 @@ _Avoid_: 对话、聊天、线程
 Session 内由一次输入触发的一段执行，可被插话与中断，终态为 completed、failed 或 interrupted。一个 Session 同一时刻至多一个未终态的 Run。
 _Avoid_: 任务、Job、Turn
 
-**Trigger（触发）**（已取消，ADR-0050，现 ADR-0052）:
+**Trigger（触发）**（已取消，见 ADR-0052）:
 原先设计为内核按流静默开启 Run；现由业务线判断旁听静默并提交固定整理输入。按钟点的定时见 Schedule。
 _Avoid_: 定时任务、cron、事件订阅
 
-**Schedule（定时）**（已实现，[设计](docs/design/m7-kernel-primitives.md) §5、ADR-0045）:
+**Schedule（定时）**（[设计](docs/design/m7-kernel-primitives.md) §5、ADR-0045）:
 属于一个 Session、按钟点开启 Run 的声明：一次性或周期，时区由创建方给出（默认取 Session 的时区），没有静默窗口。经 HTTP 或 Agent 的 `schedule` 能力创建；到期时平台写入输入，来源是平台，不是用户原话。只在本 Session 内开启 Run。
 _Avoid_: cron、定时任务、提醒（指业务线按承诺期限推送时）
 
-**Oneshot（单次调用）**（已实现，[设计](docs/design/m7-kernel-primitives.md) §7、ADR-0047）:
+**Oneshot（单次调用）**（[设计](docs/design/m7-kernel-primitives.md) §7、ADR-0047）:
 没有 Session 的一次模型调用：声明式的提示词与输出结构，一次输入、一次输出，没有工具与状态；照常计量、配额与内容安全，不写日志、不存结果。输入只收文字；取嵌入向量的种类推迟到 Persona 的向量检索。
 _Avoid_: 函数调用、补全接口、Task
 
-**Outbox（出站流）**（B3/B4 已实现，[设计](docs/design/m7-kernel-primitives.md) §6、ADR-0046）:
+**Outbox（出站流）**（[设计](docs/design/m7-kernel-primitives.md) §6、ADR-0046）:
 业务线服务端按分片游标拉取的选定运行事件信封序列；至少一次，内容按 ID 读事件。用于没有在线客户端时可靠发现回复、提问与审批、维护跨 Session 收件箱、渠道转发及停机后续消费。普通信封与事件原子提交，删除信封与删除记录原子提交；不承担业务事实接受或实时增量。P4 的范围与恢复协议见设计 §6。
 _Avoid_: webhook、消息队列、事件订阅
 
-**Outbox envelope（出站流信封）**（已实现，ADR-0046）:
+**Outbox envelope（出站流信封）**（ADR-0046）:
 出站流的一条稳定 ID 记录，只含 ID 与运行元数据；普通信封随 Session 删除。session_deleted 表示逻辑删除，不含 EndUser 或 Event seq，不随 Session 删除，按出站保留地板淘汰；消费方按信封 ID 去重。
 _Avoid_: Event（删除信封不是事件）、通知正文
 
@@ -142,7 +142,7 @@ _Avoid_: 消息、日志条目
 EndUser 与他人的日常对话转写，带结构化说话人标签，不是对 Agent 说的话。原文由业务线保存，内核只接收可信结构化页并在写日志前审核；佩戴者的话可作用户原话，他人的话按外部内容处理。原文副本随工作 Session 删除。旧的内核 CaptureAppended 事件已删除，旁听片段只出现在 attested 结果中（ADR-0052）。
 _Avoid_: 录音、输入（指它时）、CallTranscript（那是 Call 的转写）
 
-**Erasure（擦除）**（内核原语已实现，业务侧流程另行实施，ADR-0052）:
+**Erasure（擦除）**（ADR-0052）:
 EndUser 删除一天中的部分谈话：业务线删除原文、按依据级联派生对象，再删除当天的工作 Session，删除原因为 Erasure（`erasure`）：保留该 Session 的既有 Memory，撤回迟到的新写入，清理后列出依据可能落在被删范围内的有效 Memory 由用户决定。内核不按范围清除日志中的文字。
 _Avoid_: 删除（指整个 Session 时）、屏蔽、隐藏
 
@@ -150,13 +150,9 @@ _Avoid_: 删除（指整个 Session 时）、屏蔽、隐藏
 EndUser 对一段旁听文字的纠正。原文存放在业务线，纠正是业务库中原文的修订，内核没有对应的 Event；纠正前的文字在日志中仍可作为依据，要撤回只能删除工作 Session。
 _Avoid_: 编辑、覆盖、Revision（见 [Persona 术语](persona/CONTEXT.md)）
 
-**Attested result（可信结构化片段）**（已实现，ADR-0052）:
+**Attested result（可信结构化片段）**（ADR-0052）:
 `attests_speakers: true` 登记的同业务线 MCP Server 返回的结构化旁听页（片段的引用、说话人、时间、文字与页的元数据）。由平台用旁听渲染器渲染并在 ToolResult 上记下 attested 标记，按结构化说话人推导来源；写日志前经内容安全检查。
 _Avoid_: 业务线返回的旁听文字、可信结果（不指明结构化时）
-
-**Span（时段）**（[设计](docs/design/xinli-model.md)、Persona ADR-0001）:
-相邻两段说话时间相隔不超过间隔的一段连续旁听，由业务线按停顿确定性地切出，是 `captures` 分页与判断"是否已结束"的单位，不承担语义。
-_Avoid_: 交谈（指它时）、窗口
 
 **ContentBlock（内容块）**:
 Event 中承载一段多模态内容（文本、图片、音频、视频、文件引用）的单元。
@@ -186,7 +182,7 @@ _Avoid_: 异步任务、离线队列、延迟调用
 EndUser 在 Run 进行中追加输入，以改变其后续方向而不终止它。
 _Avoid_: 追加消息、打断
 
-**Redo（重答）**（已实现，[设计](docs/design/m7-kernel-primitives.md) §9）:
+**Redo（重答）**（[设计](docs/design/m7-kernel-primitives.md) §9）:
 EndUser 让 Session 中最后一个符合资格的 completed Run 以同一输入重新回答；调用须有只读证据或为 show_card，其他资格见设计。接受即替代，被替代 Run 不再进入模型上下文、其中卡片动作按 call_id 失效；日志与安全来源保留全部。
 _Avoid_: 重试（那是故障后的接管）、重新生成（产品文案可用）
 
@@ -250,7 +246,7 @@ _Avoid_: 兼容库、槽位 0（它不等于控制库）
 关于某个 EndUser、跨 Session 留存的个性化信息；默认归属产生它的 BusinessLine。
 _Avoid_: 画像、上下文、知识库
 
-**Persona（个人知识层）**（设计中，[设计](docs/design/persona-architecture.md)、ADR-0043）:
+**Persona（个人知识层）**（[设计](docs/design/persona-architecture.md)、ADR-0043）:
 内核之外、关于一个 EndUser 的世界的结构化知识服务：他人与组织、交谈、承诺、项目、笔记，以有效变更集与直接事实为事实源，按业务线分租户。内核不认识它，只经 MCP 调用它的工具；它的术语在 `persona/CONTEXT.md`。
 _Avoid_: Memory（那是内核中关于本人的陈述）、画像、知识库、用户模型
 
@@ -262,7 +258,7 @@ _Avoid_: 注入、加载（泛指时）
 EndUser 显式同意某个 BusinessLine 读取其在另一 BusinessLine 下的 Memory。
 _Avoid_: 共享、权限
 
-**Consent（单独同意）**（已实现，ADR-0022 修订）:
+**Consent（单独同意）**（ADR-0022 修订）:
 EndUser 对某类敏感个人信息（目前只有健康信息）的单独同意：由 BusinessLine 在自己的产品中取得，再以服务令牌登记，内核按 EndUser 保存同意时间；撤回即删除登记。业务线开启该类信息只表示有取得同意的流程，每个 EndUser 仍须单独登记。
 _Avoid_: 授权（那是 Grant）、审批（那是 Approval）、opt-in、开关（指业务线配置时）
 
@@ -286,7 +282,7 @@ _Avoid_: 账单、消费记录
 在一个周期内允许的 Usage 金额上限：BusinessLine 每月一份，EndUser 每日一份。超出时拒绝新 Run、挂起进行中的 Run。
 _Avoid_: 额度（指剩余量时可用）、预算（与 Policy 中的预算区分）、限流
 
-**Tier（档位）**（已实现，[设计](docs/design/m7-kernel-primitives.md) §8）:
+**Tier（档位）**（[设计](docs/design/m7-kernel-primitives.md) §8）:
 BusinessLine 为 EndUser 设置的配额档次（如会员等级），决定其每日 Quota；由业务线以服务令牌设置、内核按 EndUser 保存。权益本身由业务线管理。
 _Avoid_: 会员、套餐、等级（指权益时）
 

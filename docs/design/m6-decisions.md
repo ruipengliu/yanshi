@@ -1,6 +1,6 @@
-# M6 判断：规则、小模型与 LLM 的分层（草案）
+# M6 判断：规则、小模型与 LLM 的分层
 
-> 状态：部分实现（2026-10-11）：§6 第 1、2 步已实现，见 §8 · 来源：[调研：Agent harness 与 System 1](../research/2026-10-agent-harness-and-system1.md) §3、[延展性评审](../review/2026-10-11-scalability-review.md)讨论 · 关联：章程非目标（端侧智能按"规则 → 经典 ML → 小模型"逐级选用）、原则 2（薄 harness）、原则 10（评测即基础设施）、ADR-0012、ADR-0016、[ADR-0030（草案）](../adr/0030-decisions-as-events.md) · 术语以 [CONTEXT.md](../../CONTEXT.md) 为准
+> 状态：部分实现（2026-10-11）：§6 第 1、2 步已实现，见 §8 · 来源：[调研：Agent harness 与 System 1](../research/2026-10-agent-harness-and-system1.md) §3、[延展性评审](../review/2026-10-11-scalability-review.md)讨论 · 关联：章程非目标（端侧智能按"规则 → 经典 ML → 小模型"逐级选用）、原则 2（薄 harness）、原则 10（评测即基础设施）、ADR-0012、ADR-0016、[ADR-0030](../adr/0030-decisions-as-events.md) · 术语以 [CONTEXT.md](../../CONTEXT.md) 为准
 
 
 ## 1. 要解决的问题
@@ -74,11 +74,11 @@ harness 里有大量"给定状态、有限合法选项"的判断：暴露哪些�
 - `internal/decision`：`Decider` 接口；`InjectionRules`（规则层：典型劫持措辞，中英文）；`Logits`（小模型层：一次前向传播，读首个输出位置上选项标签的对数概率、在合法选项上归一化，置信度低于阈值交给退路）；`Guarded`（时限 2 秒与指标）。`internal/model` 支持 `MaxTokens` 与 `TopLogprobs`（OpenAI 兼容接口的 `logprobs`）。
 - Event `DecisionMade{run_id, attempt, kind, subject, options, chosen, confidence, model, shadow}`，不含原文；投影记在 `Run.Decisions`，同一对象的同一种判断只作一次（投影版本 9）。
 - Worker 在调用模型之前，判断本 Run 中来自外部、尚未判断的调用结果（设备、沙箱、委托与 MCP，每步至多 8 条），与判断结果同批提交 `DecisionMade{shadow: true}`；判断不可用时记录空的选择（默认路径），不重试，不影响执行。判断调用了模型时计量（ADR-0019）。
-- `serve -injection-check off | rules | <provider/model>`，默认 off。小模型须是返回 logprobs 的自托管推理端点（TokenHub 不返回）；它置信度不足时退回规则层。小模型路径目前只有单元测试，没有接过真实端点。
+- `serve -injection-check off | rules | <provider/model>`，默认 off。小模型须是返回 logprobs 的自托管推理端点（TokenHub 不返回）；它置信度不足时退回规则层（真实端点离线评估见 §9）。
 - 指标 `yanshi_decisions_total{kind, outcome}`、`yanshi_decision_duration_seconds{kind}`。
 - 模拟测试注入判断失败与判断中的崩溃；不变量：判断都是影子模式；覆盖统计 `Decisions`、`DecisionFallbacks`。
 
-**未做**：一到两周的影子数据之后再决定是否据判断驱动强制审批（"只收紧"）；中文注入样本的离线评测集；第 3 步工具折叠；第 4 步 Call 中的快速判断与交付前一致性检查。
+**未做**：第 3 步工具折叠；第 4 步 Call 中的快速判断与交付前一致性检查（注入判断的离线评估见 §9，决定保持影子模式）。
 
 **评审修复**（[评审](../review/2026-10-11-scalability-review.md) §11，2026-10-11）：判断在 `during` 内进行（期间续约，Attempt 被接管或中断时作废），一步中的全部判断共用 4 秒预算，用完后其余结果记为不可用；小模型路径加熔断（`decision.Breaker`：连续失败 3 次后冷却 30 秒，期间直接走默认路径，指标 `outcome="open"`）；`Answer` 分开记作出判断的来源（`Model`）与计费的模型（`Billed`），退回规则层或出错时用量照常计在被调用的模型名下。
 

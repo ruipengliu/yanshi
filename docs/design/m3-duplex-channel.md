@@ -1,6 +1,6 @@
 # M3 多端双工通道
 
-> 状态：已实现（语音通话 Call 暂缓） · 依赖：[M1 设备即节点](./m1-device-nodes.md)、[跨进程实时增量](./m2-live-deltas.md) · ADR-0024 · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto)
+> 状态：已实现 · 依赖：[M1 设备即节点](./m1-device-nodes.md)、[跨进程实时增量](./m2-live-deltas.md)、[Call](./m3-call.md) · ADR-0024 · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto)
 
 ## 1. 问题
 
@@ -12,7 +12,7 @@
 - Agent 能给出可点选的界面，用户的选择直接回到 Run（§7）；
 - 用户的输入可以带上"我正在看什么"（§8）。
 
-语音通话（Call）暂缓，见章程 M3；本文只处理文本与界面交互。
+语音通话（Call）也经同一条 Connection 接入，见 [Call](./m3-call.md)；本文主要说明文本、事件流与界面交互。
 
 ## 2. 一条连接，两种角色（ADR-0024）
 
@@ -68,7 +68,7 @@ HostApp 实例与网关之间只保持一条 **Connection**（WebSocket，路径
 - **不阻塞 Node 角色。** 每个请求在独立的 goroutine 中执行（内容安全检查可能较慢），每条连接最多 8 个并发请求，超出时在读循环中等待，以此对客户端施加背压。
 - **结果未知与重试。** 手机网络上，"请求已发出、响应没回来"很常见。提交输入因此带一个客户端生成的 `input_id`（Connection 的 `SubmitInput.input_id`，HTTP 的 `input_id`，最长 128 字节）：
   - ID 随输入写进日志：`RunRequested.input_id`、`Steered.input_id`，打字回答提问时写在 `ToolResult.input_id`；
-  - 投影记下最近 64 条带 ID 的输入及其结果（`State.Inputs`，进快照，`ProjectionVersion` 5）。窗口内重复的 ID 是不合法的写入，所以同一输入最多生效一次；
+  - 投影记下最近 64 条带 ID 的输入及其结果（`State.Inputs`，随 `session.ProjectionVersion` 纳入快照）。窗口内重复的 ID 是不合法的写入，所以同一输入最多生效一次；
   - `service.SubmitWithID` 在任何检查之前先查窗口：命中就返回首次的结果（`duplicate = true`，以及原来的 `run_id`、`steered`、`answered`），不写日志；乐观并发冲突后重读时再查一次，并发的同 ID 提交也只生效一个；
   - 首次因内容安全或配额被拒绝的输入没有生效，重试时照常检查；
   - 窗口有界：客户端通常在几秒内重试，超出 64 条之后的旧 ID 不再去重。这是有意的取舍（2026-11-22，[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §5 A2）：窗口是投影的一部分，加长它会让每个快照变大，换成持久去重表则是新的 Session 数据存放处（分片登记、Janitor 删除、先写后查与一致性套件）。超时后才重提的服务端编排（如 xinli）不把窗口当作永久幂等，结果未知时按 `input_id` 补读日志确认（[Persona 架构](./persona-architecture.md) Q100）。重审条件：线上观察到窗口之外的重复输入生效，或第二条业务线的编排也需要补读日志才能确认提交；
@@ -81,7 +81,7 @@ SDK（`sdk/nodesdk`）：`Executor` 为 nil 时连接只作会话客户端。主
 
 订阅一个 Session 的设备就算"在看"它。设备还可以用 `Activity{session_id, focused, typing}` 报告两项状态：该 Session 是否正显示在前台，以及是否正在输入。每个订阅者先收到一次 `Presence{session_id, viewers}`，之后每当列表变化时收到全量（列表包含自己）。同一设备的多条连接合并为一项。
 
-同一 EndUser 的手机和电脑同时打开一个 Session 时，界面可以据此显示"也在 MacBook 上打开"；服务端今后也可以据此决定：用户正在某台设备上看着时，不必再推送提醒。
+同一 EndUser 的手机和电脑同时打开一个 Session 时，界面可以据此显示"也在 MacBook 上打开"；服务端也据此在用户正在某台设备上看着时抑制提醒推送（见 §9）。
 
 **存储与跨进程（`presence.Store`，mem / PostgreSQL）**
 

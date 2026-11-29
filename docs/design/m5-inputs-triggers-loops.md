@@ -77,28 +77,7 @@ context:
 
 登记与远程 MCP 相同（`extloop.Server`，目录由 `serve -loops` 指定，默认 `loops/`）：`name`、`business_line`、`url`、`headers`（`${VAR}` 从环境变量注入）、`timeout`、`token_keys`（签发步令牌的 HMAC 密钥，`kid` 与 `secret`，同样从环境变量注入；2026-11-25，ADR-0063 第 2 条）。启动时核对 AgentDef 与登记（`cmd/yanshi/loops.go`）：AgentDef 指向的循环在任何业务线都没有登记、业务线按名称允许了 AgentDef 却没有登记它的循环、声明了 `loop.models` 的 AgentDef 指向的登记没有 `token_keys`，都使启动失败。只有同一业务线的 Session 能用这个循环，否则 Run 以配置错误失败。登记的服务须由该业务线自己运营；三方开发的 Agent 经出站能力接入（2026-11-24，ADR-0062 第 7 条）。
 
-**每一步一问。** 内置循环中"调用模型"的那一步，换成调用业务线的服务；其余步骤不变。平台照常组装上下文（含召回与压缩）、照常执行调用。契约在 proto 中定义（拟新增 loop.proto），经 HTTP 以 JSON 传输：
-
-```proto
-message LoopStepRequest {
-  string session_id = 1;
-  string run_id = 2;
-  uint32 attempt = 3;
-  uint32 turn = 4;
-  string end_user = 5;
-  AgentRef agent = 6;
-  string system = 7;                  // AgentDef 的指令
-  repeated LoopMessage messages = 8;  // 与模型请求相同的上下文视图（经压缩）
-  repeated ToolSpec tools = 9;        // 本 Run 可用的工具，按名称排序
-  bytes state = 10;                   // 上一步返回的 state；Run 的第一步为空
-}
-
-message LoopStepResponse {
-  repeated ContentBlock content = 1;  // 回复
-  repeated ToolCall tool_calls = 2;   // 为空表示 Run 完成
-  bytes state = 3;                    // 至多 64 KiB，随 AssistantMessage 写入日志，下一步原样带回
-}
-```
+**每一步一问。** 内置循环中"调用模型"的那一步，换成调用业务线的服务；其余步骤不变。平台照常组装上下文（含召回与压缩）、照常执行调用。线上契约见 [`loop.proto`](../../proto/yanshi/v1/loop.proto) 与 [ADR-0062](../adr/0062-external-loop-contract.md)（`LoopStepRequest` / `LoopStepResponse`，经 HTTP 以 JSON 或 `application/x-ndjson` 传输；含 `state_version`、"上一步"、结果 `is_error` 与 `step_token`）。
 
 **语义：**
 
@@ -122,7 +101,7 @@ message LoopStepResponse {
 - **数据离开平台。** 请求带着完整的上下文，包括旁听中他人的话与设备的结果，会到达业务线的服务。MCP 调用只带参数，外部循环看到的范围大得多：业务线要承担保留与删除的义务，不应保存超出 `state` 的副本。这一点写进接入文档，由业务线在登记时确认。外部地址只来自显式的登记，私有化部署时可以不登记（ADR-0001）。
 - **不变的部分。** 前缀缓存由外部服务的框架负责：经内核端点的调用上报缓存命中，评测按 Session 计入报告的"缓存命中"列，但平台不保证前缀稳定（ADR-0063 第 4 条）。实时增量随 NDJSON 流式一并提供（ADR-0056 Q7），草稿不进日志，整条回复写日志前审核。
 
-**为什么是"每步一问"，而不是把整个 Run 交出去。** 把整个 Run 交给外部（A2A 式），外部 Agent 自带工具、自己执行，平台的审批、写入闸门、内容安全与删除都管不到它的内部，平台只能把最终结果当作外部内容。每步一问让外部服务只决定"下一步做什么"，而所有动作仍经过统一检查点（§4）。代价是每一步往返一次，延迟比内置循环高，适合复杂流程，不适合闲聊。A2A 作为另一种能力，以后另行设计（§12）。
+**为什么是"每步一问"，而不是把整个 Run 交出去。** 把整个 Run 交给外部（A2A 式），外部 Agent 自带工具、自己执行，平台的审批、写入闸门、内容安全与删除都管不到它的内部，平台只能把最终结果当作外部内容。每步一问让外部服务只决定"下一步做什么"，而所有动作仍经过统一检查点（§4）。代价是每一步往返一次，延迟比内置循环高，适合复杂流程，不适合闲聊。A2A 作为另一种能力，设计见 [Agent 生态](./m7-agent-ecosystem.md)。
 
 ## 8. 容量与成本
 
@@ -142,4 +121,4 @@ Event 仍是唯一事实源。可信页只由 Worker 校验、审核后写入，
 
 ## 12. 不在这一版
 
-外部循环的流式增量已由 ADR-0056 B 期与 ADR-0062 定稿（2026-11-24）；平台模型代理、沙箱循环及工具结果只存引用仍待独立设计。流上的触发、采集泛化与内核原文存储已由 ADR-0052 取消。
+外部循环的流式增量已由 ADR-0056 B 期与 ADR-0062 定稿并实现（2026-11-24/25），内核模型端点已由 ADR-0063 实现（2026-11-25）；沙箱循环及工具结果只存引用仍待独立设计。流上的触发、采集泛化与内核原文存储已由 ADR-0052 取消。

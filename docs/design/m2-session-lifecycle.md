@@ -1,8 +1,6 @@
 # Session 生命周期与数据删除
 
 > 状态：已实现 · 依赖：[M0 核心原语](./m0-core-primitives.md)、[沙箱](./m2-sandbox.md)、[工件](./m2-artifacts.md)、[鉴权](./auth.md) · ADR-0015
->
-> 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053 为准（[ADR 索引](../adr/README.md)）。
 
 ## 1. 要解决的问题
 
@@ -96,7 +94,7 @@
 - 在创建、提交输入、关闭时写入。距上一个 Run 不到一分钟（`lifecycle.TouchEvery`）的输入不更新最后输入时间，连续对话因此不必每个 Run 都写一次索引。代价是最后输入时间至多滞后一分钟：列表排序可能差这么多，按空闲时长关闭的保留策略多等一分钟。
 - 用途：`GET /v1/sessions` 列出调用方自己的 Session（分页）、按 EndUser 删除、按保留策略查找过期的 Session。
 
-Index 的 Get / Touch / SetNextDue / MarkClosed / Delete 显式带真实 EndUser，PG 按 `(end_user, session_id)` 等值访问。仅未知归属的删除恢复路径使用 LookupSession 读真实索引行；C4/C5 按 Session ID 的 EndUser 槽位定位唯一库，槽位不作授权。调用点与兼容约束见 [ADR-0051 §8](../adr/0051-shard-slots-and-id-location.md#8-c1--c2--c3a--c3b-交付边界与后续生成点)。
+Index 的 Get / Touch / SetNextDue / MarkClosed / Delete 显式带真实 EndUser，PG 按 `(end_user, session_id)` 等值访问。仅未知归属的删除恢复路径使用 LookupSession 读真实索引行；C4/C5 按 Session ID 的 EndUser 槽位定位唯一库，槽位不作授权。调用点与兼容约束见 [ADR-0051 §8](../adr/0051-shard-slots-and-id-location.md#8-当前状态与迁移约束)。
 
 ## 5. 保留策略
 
@@ -156,6 +154,5 @@ Touch 和关闭不会改变扫描位置。逻辑删除之后、Janitor 清索引
 
 ## 8. 不包括
 
-- Memory 的删除与 Grant 撤销（M4，届时接入 §3.4）。
 - 导出个人数据（数据可携带权）：Session 索引与日志已经足够实现，可以单独排期。
 - 日志与指标中只有 ID，没有内容；这一点作为约定写进 AGENTS.md。

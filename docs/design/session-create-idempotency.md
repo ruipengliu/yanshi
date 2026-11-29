@@ -1,16 +1,10 @@
 # 建会话幂等
 
-> 状态：已实现（2026-11-22，ADR-0059）· 立项：[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §5 A1 · 依赖：[Session 生命周期与数据删除](./m2-session-lifecycle.md)、[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md) · 相关 ADR：0015、0028、0043、0051 · [ADR-0059](../adr/0059-idempotent-session-creation-by-derived-id.md)
+> 状态：已实现（2026-11-22，ADR-0059）· 立项：[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §5 A1 · 依赖：[Session 生命周期与数据删除](./m2-session-lifecycle.md)、[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md) · 相关 ADR：0015、0028、0051、0071 · [ADR-0059](../adr/0059-idempotent-session-creation-by-derived-id.md)
 
 ## 1. 问题
 
-创建 Session 是内核唯一不能安全重试的写操作：
-
-- `POST /v1/sessions`（`internal/httpapi/httpapi_sessions.go` 的 `create`）与 Connection 的 `CreateSession`（`node.proto`，经 `internal/channel` 的同一个 `service.Create`）都不接受幂等键，每次调用都用 `ids.Generator.Session` 生成新 ID。
-- 现行文档把它列为例外：“重试创建 Session 会再创建一个”（[多端双工通道](./m3-duplex-channel.md) §5、[端侧 SDK](./m3-client-sdks.md) §1）。其余写操作或以 `input_id` 去重，或重复执行无副作用。
-- 回包丢失时，调用方既不知道 Session 是否已创建，也无法证明它不存在。xinli 为此在编排器中维护“Session 创建意图”与空孤儿扫描（`apps/xinli/orchestrator/orphans.go`）：没有回包的意图只能按 EndUser 列出 Session、以 AgentDef 名称与创建时间猜测候选，并且“没有可证明的最终结束时刻”，意图须一直保留（`orphans.go` 的 `cleanCreation`）。
-
-ADR-0043 的判据：这是内核既有职责的完善，不是业务能力进入内核。跨业务适用性在于任何经不可靠网络调用内核的端或服务端都会遇到；现有接口不足见上；业务侧只能启发式地发现孤儿，做不到“恰好创建一次”。
+未带幂等键时，`POST /v1/sessions` 与 Connection 的 `CreateSession` 每次都会生成新 Session ID。回包丢失时，调用方既不知道 Session 是否已创建，也无法证明它不存在，业务侧只能靠启发式空孤儿扫描猜测候选（`apps/xinli/orchestrator/orphans.go`），做不到“恰好创建一次”。因此内核提供基于幂等键的确定性派生创建（ADR-0059）。
 
 ## 2. 目标与非目标
 
@@ -54,7 +48,7 @@ Session ID 出现在日志、指标、URL 与出站流信封中。键可能是�
 - 配置：`YANSHI_SESSION_KEY_SECRET`（至少 32 字节；也可用 `-session-key-secret-file` 从文件读取），经 `app.Options.SessionKeySecret` 进入 `NewCore`，再交给 `service.Service`。只有调用 `service.Create` 的角色（gateway；单进程模式即全部）需要它；同一单元内所有这类进程必须相同。
 - 未配置时：`-auth jwt` 下网关启动失败（2026-11-22 实现时修订：SDK 每次创建都带键，缺少密钥会让创建全部失败，所以在启动时暴露）；`service` 层仍对带键的请求返回 `invalid`（`idempotency keys are not configured`），不退化为不幂等的创建。`-auth none` 的开发模式使用固定的开发密钥并在启动时提示，与 S3 的开发凭据同一做法；模拟测试、评测与 e2e 经 `app.Options` 取固定值。
 - 部署：K8s overlay 从 Secret 注入；`docs/launch-checklist.md` 增加一项“生产密钥已配置，且不是开发值”。
-- 轮换：换密钥后旧键派生出新 ID，跨越轮换的重试会再创建一个 Session。因此不做例行轮换；泄露时轮换，接受这一代价（见 Q2）。
+- 轮换：换密钥后旧键派生出新 ID，跨越轮换的重试会再创建一个 Session。第一期不支持双密钥，因此不做例行轮换；泄露时轮换，接受这一代价。
 
 ## 4. 契约
 
@@ -123,7 +117,7 @@ message CreateSession {
 
 现有规则：无法读到屏障时撤回本次新建的 Session，指定 ID 的幂等重试不撤回已有的。带键时同样区分：
 
-- 本次尝试写入了 `SessionCreated`：读不到屏障就撤回。安全优先：被撤回的 Session 可能属于正在注销的 EndUser。代价是这个键随之被消耗；撤回写入了删除记录，本次与之后的重试都得到 `not_found`（与不带键时撤回的返回相同），业务线须换键（见 Q3）。
+- 本次尝试写入了 `SessionCreated`：读不到屏障就撤回。安全优先：被撤回的 Session 可能属于正在注销的 EndUser。代价是这个键随之被消耗；撤回写入了删除记录，本次与之后的重试都得到 `not_found`（与不带键时撤回的返回相同），业务线须换键（安全优先，暂不以独立撤回原因允许同键重建）。
 - 本次是重放：不撤回，返回错误，由调用方重试。
 
 ### 5.2 并发
@@ -162,30 +156,3 @@ BFF 创建问答线程（`POST /v1/threads`）没有落盘的意图可用，键�
 - 模拟测试（`internal/sim`）：增加“创建回包丢失后以同键重试”的操作，以及创建与删除、注销交错的路径；不变量为“每个 (业务线, EndUser, 键) 至多有一个 Session 写入过 `SessionCreated`”，以及删除不变量中“删除后不复活”覆盖派生 ID。回包丢失若是新的故障类型，同时加入覆盖统计。
 - SDK：Go 的断线重试测试；网页 SDK 与 Go 服务端的互通测试（`sdk/web/test/interop.ts`）。
 - 运行 `make check`、`make sim`、`make mobile`。不改给模型看的文本，不需要评测。
-
-## 9. 备选方案
-
-| 方案 | 不选的原因 |
-|---|---|
-| 映射表 `(business_line, end_user, key) → session_id` | 能顺带支持按键查询与键的过期，但它是新的 Session 数据存放处：要按 EndUser 分片登记 `pg.Tables`、在 `app.SessionData` 登记、写入入口先写后查、新增一致性套件并接入模拟测试的删除不变量；键本身可能是个人数据，须随 Session 删除。换来的保证与派生 ID 相同 |
-| 不带密钥的哈希（与委托相同） | 不需要配置密钥，但 Session ID 可被用来确认猜测的键（§3.1）。只有在规定“键必须是随机值”时才安全，而内核无法检查这一点 |
-| 客户端直接指定 Session ID | 把 ID 格式与槽位规则暴露给客户端，与 ADR-0051 的“持久 ID 由 `ids.Generator` 生成以携带槽位”相反；客户端还可以抢占 ID |
-| 维持现状，由业务侧处理 | 回包丢失后业务侧无法证明 Session 不存在（xinli `orphans.go` 的注释），每条业务线都要重做一遍启发式清理 |
-| 键带有效期（如 24 小时） | 派生 ID 的幂等随日志与删除记录永久成立，没有需要过期的状态；有效期只在映射表方案中才有意义 |
-
-## 10. 已定的问题（2026-11-22）
-
-- **Q1 重放的状态码：200。** 首次为 201，响应体相同。另一种是两者都返回 201，调用方无从区分；区分有助于排障，且不影响只看 2xx 的客户端。
-- **Q2 密钥轮换：第一期不支持双密钥。** 将来若要平滑轮换，可同时配置“上一个密钥”：重放时先按旧密钥派生的 ID 查日志，命中即返回；新建一律用新密钥。代价是每次带键的创建多一次读取。
-- **Q3 复查失败消耗键：接受。** §5.1 选择安全优先。发生频率是“日志写入成功后紧接着读屏障失败”，预计很低；若线上观察到，改为把撤回原因记为可识别的类别，并允许同键在该类别下重新创建（需要修订删除记录的语义，届时另议）。
-- **Q4 按键查询：不做。** 带键的创建本身就是“取得或创建”。只想查询、不想创建的需求出现时再加 `GET`。
-
-## 11. 实施步骤
-
-1. 写 ADR-0059（派生 ID、HMAC 密钥、删除后键永久消耗），更新 ADR 索引；在 AGENTS.md 的 Connection 一行补充“创建 Session 以幂等键去重”。
-2. 派生函数放在 `internal/ids`（`KeyedSessionID(secret, businessLine, endUser, key)`），与 `SessionID` 相邻并共用 token 校验。
-3. `service.Create`、`app.Options`、`serve` 的配置与部署 overlay、`launch-checklist.md`。
-4. `node.proto` 增加字段并 `make gen`；`httpapi`、`channel`。
-5. 三个 SDK；`make mobile`。
-6. 测试与模拟测试（§8）。
-7. 文档：本文状态改为已实现；更新[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md)、[生命周期](./m2-session-lifecycle.md) §5.1（擦除后重建须换键）、[部署](./deployment.md)（密钥）；评审 A1 标为已实现。

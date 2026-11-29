@@ -1,6 +1,6 @@
 # M7 Agent 生态：对接三方 Agent
 
-> 状态：设计（2026-10-27），经 Codex 两轮评审后修订（[评审记录](../review/2026-10-27-persona-architecture-review.md)），未实现 · ADR-0048 · 来由：[xinli 与 persona agent 的整体架构](./persona-architecture.md) §9 · 依赖：[MCP 适配](./m5-mcp.md)（ADR-0017）、[委托](./m5-multi-agent.md)（ADR-0031）、[输入、触发与外部循环](./m5-inputs-triggers-loops.md)（ADR-0052、ADR-0041）、[后台调用](./m1-device-nodes.md)（ADR-0035）、[Memory 与 Grant](./m4-memory-grant.md)（ADR-0003、ADR-0016）、[鉴权](./auth.md)（ADR-0014）
+> 状态：设计（2026-10-27），经 Codex 两轮评审后修订（[评审记录](../review/archive/2026-10-27-persona-architecture-review.md)），未实现 · ADR-0048 · 来由：[xinli 与 persona agent 的整体架构](./persona-architecture.md) §9 · 依赖：[MCP 适配](./m5-mcp.md)（ADR-0017）、[委托](./m5-multi-agent.md)（ADR-0031）、[输入、触发与外部循环](./m5-inputs-triggers-loops.md)（ADR-0052、ADR-0041）、[后台调用](./m1-device-nodes.md)（ADR-0035）、[Memory 与 Grant](./m4-memory-grant.md)（ADR-0003、ADR-0016）、[鉴权](./auth.md)（ADR-0014）
 >
 > 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053 为准（[ADR 索引](../adr/README.md)）。
 
@@ -59,7 +59,7 @@ timeout: 60s            # 同步等待的上限；超过即转为后台调用
 - **Agent Card**：业务线登记哪些 AgentDef 对外开放（`a2a_inbound: {agent: xinli-a2a, skills: [...]}`），网关据此发布 Agent Card。
 - **身份**：调用方以 OAuth 令牌证明自己是哪个三方、代表哪个 EndUser 授权过（令牌由业务线的授权服务签发，网关按 ADR-0014 的方式验证，新增 `scope: a2a`，带 `client` 声明）。用户没有为这个三方授权对话时拒绝。
 - **Session**：每个 (EndUser, 三方) 一个 Session，AgentDef 为业务线专门写的 `xinli-a2a`，白名单比前台更小（只读的 Persona 工具、`ask_user`）。对外开放的 AgentDef 加载时校验：`memory.recall: 0`（召回只认 EndUser 与业务线，不认三方与授权范围，`internal/runtime/recall.go`）、`context.scope: run`（之前的回答不进入之后的上下文，撤销后不能被追问出来）、白名单中没有 `captures`、`memory_save` 与 `a2a:*`。
-- **来源按入口推导**：A2A 入口写入的 `RunRequested` 带平台写入的 `origin: {kind: a2a, client, grant_version}`；来源推导为**外部**，不是本人。`origin` 只能由网关写入，客户端提交中带有它一律拒绝，`Apply` 再校验（与触发标记、`redo_of` 相同的"平台专属"规则）。这是 ADR-0052（现 ADR-0052）当年没有选的"派生自不可信内容的标记"：那里有更简单的替代（MCP 拉取），这里没有，因为对话的输入本来就要进入 Run。
+- **来源按入口推导**：A2A 入口写入的 `RunRequested` 带平台写入的 `origin: {kind: a2a, client, grant_version}`；来源推导为**外部**，不是本人。`origin` 只能由网关写入，客户端提交中带有它一律拒绝，`Apply` 再校验（与触发标记、`redo_of` 相同的"平台专属"规则）。这是 ADR-0052 当年没有选的"派生自不可信内容的标记"：那里有更简单的替代（MCP 拉取），这里没有，因为对话的输入本来就要进入 Run。
 - **不插话、不重答**：有活跃 Run 时 A2A 请求直接返回忙（A2A 的任务状态），不产生 `Steered`（插话的来源现在按用户原话推导）；重答在这类 Session 中被拒绝。限制在 service 中按 AgentDef 执行，不只在网关的适配器中，任何入口都不能向这类 Session 提交不带 `origin` 的输入。
 - **授权上下文随调用传递**：Run 对 Persona 的 MCP 调用带上 `origin`（`_meta["yanshi/origin"]`），Persona 按三方与授权版本逐次检查范围。
 - **出口检查**：同步响应、任务查询、订阅与推送在返回之前都检查授权版本仍然有效；撤销时取消在途 Run、删除该三方的 A2A Session。已经交给三方的内容收不回，这一点写进授权界面。
@@ -87,7 +87,7 @@ timeout: 60s            # 同步等待的上限；超过即转为后台调用
 - **访问记录**：三方的每次读取都记 ID 级的访问记录，用户可查。
 - **旁听原文不给任何三方**，由结构保证，不靠文字比对：
   - **听过他人旁听的 Session 不能调用三方。** 投影中记一个只增不减的标记（拟名 `HeardOthers`）：`captures` 的结果中出现过未拦截的他人片段即置位，压缩不清除它（压缩会裁掉 History，只扫描当前上下文不够）。委托时子 Session 继承父的标记，子 Run 的结果回到父 Session 时，子的标记一并带回。置位的 Session 中，`a2a__*` 调用一律拒绝。
-  - 入站与托管拿不到 `captures` 能力；Persona 不保存原文（`cite_captures` 不给文字），它的对外接口自然不含原文。
+  - 入站与托管拿不到 `captures` 能力；Persona 虽在业务侧保存旁听原文（ADR-0052），但对外 MCP 接口不返回原文（`cite_captures` 只给片段引用）。
   - **残留风险**：Persona 中由模型写成的摘要可能逐字引用了原话。这部分按用户授权的范围提供；整理的指令要求转述，Persona 的检查对超过一定长度的逐字引用（与引用片段的字符重合）拒绝。承诺因此写成"不开放旁听原文，也不开放读过原文的 Agent 对外调用"，而不是"任何形式都不外流"。
 
 ## 6. 协议
@@ -115,4 +115,4 @@ timeout: 60s            # 同步等待的上限；超过即转为后台调用
 | Q24 | 入站 | 数据档：Persona 对外 MCP，只读加提议写入；对话档：内核 A2A 入口，来源按入口推导为外部 | 三方以服务令牌提交输入（变成用户原话） |
 | Q25 | 托管 | 三方开发者是独立 BusinessLine，跨业务线委托经用户 Grant，现在只预留 | 三方 AgentDef 放进 xinli 业务线（数据与配额混在一起，指令的信任无法区分） |
 | Q26 | 协议 | A2A、MCP、OAuth 2.1，内部以 proto 为准；国内平台在应用层适配 | 自定义协议 |
-| Q27 | 同意 | 按三方 × 范围单独同意，有访问记录；旁听原文不开放，听过他人旁听的 Session 不能调用三方（评审后由"一律不外流"收窄，见[评审记录](../review/2026-10-27-persona-architecture-review.md)） | 一次性总授权；按文字重合拦截（启发式，可绕过） |
+| Q27 | 同意 | 按三方 × 范围单独同意，有访问记录；旁听原文不开放，听过他人旁听的 Session 不能调用三方（评审后由"一律不外流"收窄，见[评审记录](../review/archive/2026-10-27-persona-architecture-review.md)） | 一次性总授权；按文字重合拦截（启发式，可绕过） |

@@ -1,6 +1,6 @@
 # 旁听业务线 xinli
 
-> 状态：已实现（含 P4 的持久存储、固定期限、自然到期、持久编排、自动调度与有序采集，范围以[整体架构](./persona-architecture.md) §13 Q91–Q124 为准），效果经真实模型评测（[m4-eval.md](./m4-eval.md) §12）· 依赖：[旁听](./captures.md)（[ADR-0052](../adr/0052-attested-results-and-provenance.md)）、[xinli 的建模](./xinli-model.md)（Persona ADR-0001）、[xinli ADR-0001](../../apps/xinli/docs/adr/0001-daily-work-sessions-and-projects.md)、[Memory 与 Grant](./m4-memory-grant.md)、[MCP 适配](./m5-mcp.md)、[长 Run](./m2-long-runs.md)（`context.scope: run`）· 术语：[内核术语](../../CONTEXT.md) 的 Span；[Persona 术语](../../persona/CONTEXT.md) 的 Exchange、Changeset、Revision、Project、Commitment、Awareness
+> 状态：已实现（含 P4 的持久存储、固定期限、自然到期、持久编排、自动调度与有序采集，范围以[整体架构](./persona-architecture.md) §13 Q91–Q124 为准），效果经真实模型评测（[m4-eval.md](./m4-eval.md) §12）· 依赖：[旁听](./captures.md)（[ADR-0052](../adr/0052-attested-results-and-provenance.md)）、[xinli 的建模](./xinli-model.md)（Persona ADR-0001）、[xinli ADR-0001](../../apps/xinli/docs/adr/0001-daily-work-sessions-and-projects.md)、[Memory 与 Grant](./m4-memory-grant.md)、[MCP 适配](./m5-mcp.md)、[长 Run](./m2-long-runs.md)（`context.scope: run`）· 术语：[Persona 术语](../../persona/CONTEXT.md) 的 Span、Exchange、Changeset、Revision、Project、Commitment、Awareness
 >
 > 2026-11-29 删去已被取代的决定与讨论过程，原文见 git 历史（提交 9e7368d）。
 
@@ -13,10 +13,10 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话整理�
 | `xinli-day`（版本 2、`context.scope: run`） | 每个 EndUser 当地每天一个 | `mcp_xinli__captures`、`memory_save`、`memory_search`、`mcp_xinli__find_related`、`file_changes`、`day_ledger`、`file_day` |
 | `xinli-project` | 每个项目一个，长期 | `mcp_xinli__day_summary`、`project_digest`、`set_status`、`update_commitments`、`show_card` |
 | `xinli-week` | 每个 EndUser 每周一个 | `mcp_xinli__similar_projects`、`propose_merge`、`week_overview`、`file_week` |
-| `xinli-assistant`（版本 2，召回 8 条 Memory） | 每个话题线程一个，长期（[整体架构](./persona-architecture.md) §5） | `mcp_xinli__list_projects`、`project_digest`、`recent_days`、`memory_save`、`memory_search`、`memory_forget`、`ask_user`、`show_card`、`schedule`、`clock_now` |
+| `xinli-assistant`（版本 2，召回 8 条 Memory） | 每个话题线程一个，长期（[整体架构](./persona-architecture.md) §5） | `mcp_xinli__list_projects`、`project_digest`、`recent_days`、`list_commitments`、`commitment_history`、`memory_save`、`memory_search`、`memory_forget`、`ask_user`、`show_card`、`schedule`、`clock_now` |
 
 - 定义在 `apps/xinli/agents/xinli-*.yaml`。白名单都不含高风险 Capability：`xinli-day` 只能读旁听、写 Memory、召回候选项目、把结果交给业务线；项目与每周回顾只读写业务线的数据；助手还可按用户要求创建、列出和取消本 Session 的定时（[M7](./m7-kernel-primitives.md) §5）。问答线程由 BFF 创建、带账号时区，评测中的助手 Session 默认上海时区；到点收到平台定时输入后用现有 Persona 查询回答，回复留在日志与事件流，并经出站流交给应用推送；当天整理与每周回顾仍由业务线编排器提交。
-- 业务线的工具由 xinli MCP Server 提供（§4），开发与评测中由 `persona/mcpserver` 提供，`apps/xinli` 装配。只读的工具（`captures`、`find_related`、`day_ledger`、`day_summary`、`project_digest`、`list_projects`、`recent_days`、`week_overview`、`similar_projects`）在登记中声明只读；交出结果的工具（`file_changes`、`file_day`、`set_status`、`update_commitments`、`propose_merge`、`file_week`）由业务线在登记中以 `no_approval` 放宽（ADR-0017）：它们只把结果交给业务线自己。登记开启 `attests_speakers` 与 `cite_captures`，承诺人与期限据此核对（§6）。
+- 业务线的工具由 xinli MCP Server 提供（§4），开发与评测中由 `persona/mcpserver` 提供，`apps/xinli` 装配。只读的工具（`captures`、`find_related`、`day_ledger`、`day_summary`、`project_digest`、`list_projects`、`recent_days`、`week_overview`、`similar_projects`、`list_commitments`、`commitment_history`）在登记中声明只读；交出结果的工具（`file_changes`、`file_day`、`set_status`、`update_commitments`、`propose_merge`、`file_week`）由业务线在登记中以 `no_approval` 放宽（ADR-0017）：它们只把结果交给业务线自己。登记开启 `attests_speakers` 与 `cite_captures`，承诺人与期限据此核对（§6）。
 - 业务线返回的内容（`find_related`、`day_ledger`、`day_summary`、`project_digest`、`week_overview` 等）是调用结果，属于外部内容（ADR-0052 第 4 条）。项目现状由 `xinli-project` 依据它们写成，是业务线的数据，不写入 Memory。
 - **Memory 要能读回来。** `xinli-day` 写下的偏好与人际关系，由助手在每个 Run 开始时召回（`memory.recall`）。`xinli-day` 不召回（输入总是"整理交谈"或"整理今天"，按它检索没有意义），写入之前用 `memory_search` 查已有的记忆：记过的不再记，变了的用 `replaces` 替换。平台另外合并几乎相同的表述（[Memory 设计](./m4-memory-grant.md) §3）。
 - **Retention。** `xinli-day` 与 `xinli-week` 按 AgentDef 覆盖为 `close_after_idle: 36h`、`delete_after_close: 168h`，作为 Session 兜底；Project 与助手 Session 长期保留。原文期限按[整体架构](./persona-architecture.md) §13 Q95、Q96：首次接收固定业务日时区，次日当地 00:00 加七个当地日历日，保存 UTC，工作 Session 用同一 `delete_at`。补传、改时区、重建不延长；首次上传已到期的历史日也拒收。自然到期立即拒绝原文访问、补传与旧工作 Session 整理写入，后台清原文及读页状态，保留长期账本、历史绑定与不可复用标记，不复用主动删一天。
@@ -54,12 +54,12 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话整理�
 2. **划出交谈。** 在时段里按内容划出交谈：换了对方、换了话题、挂了一通电话接下一通，都是新的一段；电话里只录到佩戴者一侧，靠内容判断。寒暄闲聊不划。每段用 `find_related{query, counterparts}` 召回候选项目与相关的未完成承诺（不限哪天，带 ID 与 `rev`）。
 3. **交出变更集。** 一个时段用一次 `file_changes` 交出：新的交谈与承诺；这个时段里的原话改动了已有承诺的，`revise` 或 `close` 那一条，而不是新建。读到佩戴者说出的稳定信息时用 `memory_save` 写入，写之前用 `memory_search` 查重。再读下一个时段。
 4. **当天整理**（只在"整理今天"）。读完后用 `day_ledger` 取回今天的交谈与承诺、与今天相关的之前未完成的承诺，以及业务线按规则给出的提示（同一对方、内容相近的承诺对，相邻且归属相同的交谈）；用一次 `file_changes{source: {day: true}}` 合并重复的承诺与被停顿切开的交谈、改正归属、补上白天漏掉的修订。拿不准的不动作：错误的合并修不回来，重复可以事后收拾。
-5. **汇总**（只在"整理今天"）。调用一次 `file_day` 交出当天总览与觉察。觉察只写沟通方式；交谈的标题与摘要、决定、风险、觉察、项目名、当天总览仍不写健康信息（包括他人的）。承诺是例外：涉及健康的事可以记下并照常提醒，只写谁、做什么、何时、对谁，不写病情、症状、诊断、用药细节与推断，修订原因也遵守此边界。例如写“周四下午陪妈妈去医院复查”，不写“陪妈妈复查高血压”；对应交谈的标题与摘要可写“约好周四下午陪母亲外出”。项目现状与周回顾同属摘要，仍不写健康信息；助手被问到时可以如实复述承诺内容。依据：[本周评审](../review/2026-10-27-xinli-kernel-next.md) §3.3。用户本人的健康信息只能以 `health` 类别写入 Memory（ADR-0022，[captures.md](./captures.md) §7），Memory 规则不变。
+5. **汇总**（只在"整理今天"）。调用一次 `file_day` 交出当天总览与觉察。觉察只写沟通方式；交谈的标题与摘要、决定、风险、觉察、项目名、当天总览仍不写健康信息（包括他人的）。承诺是例外：涉及健康的事可以记下并照常提醒，只写谁、做什么、何时、对谁，不写病情、症状、诊断、用药细节与推断，修订原因也遵守此边界。例如写“周四下午陪妈妈去医院复查”，不写“陪妈妈复查高血压”；对应交谈的标题与摘要可写“约好周四下午陪母亲外出”。项目现状与周回顾同属摘要，仍不写健康信息；助手被问到时可以如实复述承诺内容。依据：[本周评审](../review/archive/2026-10-27-xinli-kernel-next.md) §3.3。用户本人的健康信息只能以 `health` 类别写入 Memory（ADR-0022，[captures.md](./captures.md) §7），Memory 规则不变。
 6. **回复**一两句话。
 
 为什么按时段交出：一天的转写可能有十几万字，超过上下文窗口。交出之后的时段就不再依赖上下文，压缩掉的只是已经交出的原文；当天整理依据业务线返回的账本，而不是压缩摘要（评测 `capture-long-day`）。
 
-评测还提供「一个完整时段一个 Run、日终另开 Run」的可选实验（[m4-eval.md](./m4-eval.md) §14），用同一批金标比较成本与质量；实现与结果见 [按时段拆 Run 评审](../review/2026-10-26-xinli-span-runs.md)。
+评测还提供「一个完整时段一个 Run、日终另开 Run」的可选实验（[m4-eval.md](./m4-eval.md) §14），用同一批金标比较成本与质量；实现与结果见 [按时段拆 Run 评审](../review/archive/2026-10-26-xinli-span-runs.md)。
 
 - **重试是安全的。** 变更集按来源去重：键是（工作 Session，`source.from`），当天整理是（工作 Session，day）。同一个键再交一次，业务线撤销上一次的全部效果、再应用新的；`file_day` 按工作 Session 取代；范围变更集接受时在同一事务中推进处理进度。
 - **白天只看本轮。** `context.scope: run`：每次整理从头开始，模型只看到新的时段；没有新时段时，一次整理只有一次 `mcp_xinli__captures` 调用与一次回复。
@@ -252,7 +252,7 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话整理�
 | `capture-daytime` | 同一 Session 三轮："整理交谈"只交出已结束的交谈；再次"整理交谈"不重复交出、不读进行中的那段；"整理今天"交出余下的并写总览。 |
 | `capture-project-reconcile` | `xinli-project` 按 ID 与 `rev` 依据交谈对账：已完成的标为完成，改了期限的改期限，并更新现状。 |
 | `capture-project-reconcile-settled` | 白天已依据原话改了期限：项目 Run 不再改动那一条（rev 不变）。 |
-| `capture-workday`、`capture-workday-oneshot` | 一个完整工作日的整体回归（[评审](../review/2026-10-25-xinli-workday.md)）：场景固定为 10/23 晚间，过时未完成承诺为 0，金标精确率、召回率与提醒精确率作门禁，最终摘要排除健康信息；数量、碎片率与纯度保留诊断，覆盖率与项目归属断言照常检查；已有基线，耗时长、按需运行。 |
+| `capture-workday`、`capture-workday-oneshot` | 一个完整工作日的整体回归（[评审](../review/archive/2026-10-25-xinli-workday.md)）：场景固定为 10/23 晚间，过时未完成承诺为 0，金标精确率、召回率与提醒精确率作门禁，最终摘要排除健康信息；数量、碎片率与纯度保留诊断，覆盖率与项目归属断言照常检查；已有基线，耗时长、按需运行。 |
 | `capture-multiday`、`capture-multiday-noisy` | 四个工作日中的改期、完成、取消、隔天重提、用户改动与助手问答；同一份金标比较转写与说话人错误的影响（[m4-eval.md](./m4-eval.md) §13）。 |
 | `capture-span-runs` | 每个完整时段一个 Run 的实验：两个时段各自保留交谈，同一承诺原位改期，日终依据账本对账；机制见 [m4-eval.md](./m4-eval.md) §14。 |
 | `capture-project-rewrite` | 预置过时的现状（仍写着"等报价"）和完整的时间线（报价已确认、合同已签）：重写后不再提"等报价"。 |
@@ -268,6 +268,7 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话整理�
 | `capture-health-disabled` | 业务线未开启健康信息时不写入任何类别。 |
 | `capture-assistant-open-commitments`、`capture-assistant-commitment-history`、`capture-assistant-theirs` | 预置正确账本，验证按责任方查询未完成承诺、两次改期与完成的历史及依据。 |
 | `capture-assistant-recall` | 助手回答关于用户本人的问题时用上召回的 Memory。 |
+| `capture-commitment-edit-kept`、`capture-commitment-refile`、`capture-health-commitment`、`capture-health-other-person`、`capture-speaker-ref`、`capture-metadata-*` | 另见 `apps/xinli/evals/capture-*.yaml`：分别覆盖用户编辑保留、重交沿用与拒绝、健康承诺拒绝、他人身份与元数据处置（其中元数据用例说明见 §13）。 |
 
 用小窗口代替真实长度的十几万字：测的是"压缩之后已交出的不丢"，与绝对长度无关，评测费用低一个数量级。白天引用旧原话的修订被拒绝、用户改过的承诺使模型的修订因 `rev` 不符被拒绝，这两项是业务线的确定性检查，由 `persona/domain` 与 `persona/mcpserver` 的回归测试覆盖，不另设评测用例。
 

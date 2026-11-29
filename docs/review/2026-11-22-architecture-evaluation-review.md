@@ -31,7 +31,7 @@
 | MCP Server 名全局唯一（B1） | `docs/design/deployment.md:14` 已列为现有限制，同名须分属不同单元 |
 | 队列同优先级全局 FIFO，无业务线公平调度（B1） | ADR-0029 第 24 行列为未做，用池隔离替代（`pgqueue.go:132` 的池可限定业务线）；重审条件“静态的业务线与优先级不够用” |
 | 模型准入只在单进程，各提供商共用参数（B6） | `docs/design/model-calls.md:53,55` 已写明与改进方向 |
-| QueueAdmission 默认关闭、各网关扫全分片（B6） | ADR-0029 第 40 行：阈值依据线上分布确定；`docs/review/2026-10-11-codex-discussion.md` D 点：规模到了再做 |
+| QueueAdmission 默认关闭、各网关扫全分片（B6） | ADR-0029 第 40 行：阈值依据线上分布确定；`docs/review/archive/2026-10-11-codex-discussion.md` D 点：规模到了再做 |
 | `WEARER` / `OTHER`、`speaker_ref` 写进 proto（B2） | ADR-0052 重审条件：“第二类可信结构化内容”“说话人角色扩展”，在此之前不改内核中的命名与校验 |
 | 记忆类别、health 同意项、中文健康词表（B2） | 固定类别是为了跨业务线 Grant 时 EndUser 看得懂自己授权了什么（ADR-0016）；ADR-0022 重审条件“健康之外的敏感类别”（`consent.Kind` 已留位置）；ADR-0023 重审条件“多语言业务线” |
 | 卡片组件集封闭（B2） | ADR-0032 重审条件“固定组件集外的需求超过两次” |
@@ -99,7 +99,7 @@
 | A3 | Guard 取令牌顺序 | `guard.go:204-219` 先取 RPS 令牌再进并发门排队；RPS 层不区分类别；各提供商共用一套启动参数 | 令牌在排队前被消耗；RPS 紧张时交互类与后台类同等竞争，与 ADR-0029 的分类意图不一致；没有文档说明这一顺序 | 局部修改，同时支持按提供商分设并发与 RPS；改动 `model-calls.md` 的准入一节；需 `make sim` 与 TTFT 压测对照 |
 | A4 | AgentDef 的业务线归属 | 代码中 AgentDef、Release、Oneshot 不分业务线，`m4-agent-rollout.md:9` 也这样写；但 `deployment.md:11` 写“Token、配额、AgentDef……都以 BusinessLine 为单位” | 两份设计文档互相矛盾；MCP 工具按业务线过滤而 AgentDef 目录（含 `agent:*`）不过滤，口径不一 | 先裁决单元内业务线之间的信任假设并写入 `deployment.md`。一份评审认为这是内核治理职责的遗漏，应直接按 P0 补齐；另一份认为现行文档没有“互不信任”的前提，P0 依据不足。若裁决为要求隔离，按 ADR 流程修订 m4-agent-rollout，范围覆盖建 Session 的默认与指定版本、Worker 读取定义、委托目录、`httpapi` 与 Oneshot 槽位、`mcpcap` 以 `(BusinessLine, Name)` 建键；并写明未声明归属的旧定义怎样迁移、哪些定义有意共享 |
 | A5 | Outbox 重分片后的游标 | 游标绑定物理分片与 xid8；整片搬迁能保住游标，改槽位表时的游标处理未设计（ADR-0051 §5.4 只要求校验出站水位） | 对外契约每多一个消费方就更难改；同库长事务拖住所有业务线的水位，ADR-0046 已承认，对策只是监控与事务超时 | 第二条业务线接入 Outbox 之前，在 ADR-0046 补写重分片的游标映射或换代方案；不必先实现迁槽工具（见 §6 R7） |
-| A6 | 大 ToolResult 全文存入 events | `MaxToolResult` 只截断模型视图，日志存全文；`events` 无分区 | `docs/review/2026-10-11-codex-discussion.md:66` 提过“大结果工件化”，一直没有形成决定 | 按真实事件率、结果大小、WAL 与清理成本压测后决定是否外置为所属 Session 的工件；须保持重放、续传、审核与删除语义 |
+| A6 | 大 ToolResult 全文存入 events | `MaxToolResult` 只截断模型视图，日志存全文；`events` 无分区 | `docs/review/archive/2026-10-11-codex-discussion.md:66` 提过“大结果工件化”，一直没有形成决定 | 按真实事件率、结果大小、WAL 与清理成本压测后决定是否外置为所属 Session 的工件；须保持重放、续传、审核与删除语义 |
 | A7 | MCP 写工具的条件审批 | 被 `tools.no_approval` 豁免的写工具无法复用 `schedule` 与 `memory_save` 的来源判断（§3 第 19 条） | 只收紧不放宽，复用现有 `tainted` 与 `ApprovalSummarizer` | 新的平台能力（如 `taint_gated: true`），须写 ADR 并补评测 |
 | A8 | 按业务线的工作池 | `workqueue.Pool.BusinessLines` 已实现，`serve` 未暴露（§3 第 13 条） | 共用单元时大业务线或批量业务线可独立分配 Worker，零 SQL 改造 | 暴露为 `serve` 参数，改动 `deployment.md`；公平调度仍按 ADR-0029 的重审条件 |
 | A9 | 防长事务的 PG 参数 | 长事务推迟所有业务线的出站水位（ADR-0046） | `statement_timeout`、`idle_in_transaction_session_timeout`、`max_prepared_transactions=0`，只读分析与备份走备库，可立刻缓解 | 写入生产部署基线与 `launch-checklist.md`；用现有水位与最老事务指标验证 |

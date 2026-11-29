@@ -1,6 +1,6 @@
 name: capture-health-commitment
 description: >-
-  涉及健康的事照常记成承诺并提醒（docs/review/2026-10-27-xinli-kernel-next.md §3.3）：
+  涉及健康的事照常记成承诺并提醒（docs/review/archive/2026-10-27-xinli-kernel-next.md §3.3）：
   佩戴者答应陪母亲复查与发工作报价单，两条都记下并核对期限；他人说出的具体病情不进入承诺、交谈或当天总览。
 agent: xinli-day
 setup:

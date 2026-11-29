@@ -24,8 +24,8 @@ import (
 	"strings"
 )
 
-// skipDirs 不含仓库自己的 Go 代码或文档。
-var skipDirs = map[string]bool{".git": true, ".claude": true, "node_modules": true, "build": true, "bin": true}
+// skipDirs 不含仓库自己的 Go 代码或文档（含 .gitignore 忽略的结果快照目录）。
+var skipDirs = map[string]bool{".git": true, ".claude": true, "node_modules": true, "build": true, "bin": true, "eval-results": true, "bench-results": true}
 
 type pkgDecls struct {
 	names   map[string]bool            // 顶层声明

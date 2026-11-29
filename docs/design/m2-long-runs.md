@@ -1,6 +1,6 @@
 # M2 小时级 Run：上下文压缩与长任务恢复
 
-> 状态：已实现，已用真实模型验证（见 §9 第 5、6 步）· 依赖：[M0 核心原语](./m0-core-primitives.md)、[M1 设计](./m1-device-nodes.md) · ADR-0004、ADR-0012 · 契约：`event.proto`
+> 状态：已实现，已用真实模型验证（`evals/long-run-ledger.yaml`）· 依赖：[M0 核心原语](./m0-core-primitives.md)、[M1 设计](./m1-device-nodes.md) · ADR-0004、ADR-0012 · 契约：`event.proto`
 
 ## 1. 要解决的问题
 
@@ -10,7 +10,7 @@ M0 的执行语义能让 Run 在故障后恢复，但有三处会让小时级 Ru
 2. **单个调用结果可能很大。** 设备读一个大文件，或者沙箱输出很长，单条 `ToolResult` 就可能占满窗口。
 3. **接管上限按 Run 的整个生命周期累计。** `MaxTakeovers = 4` 的本意是阻止"毒丸 Run"反复弄崩 Worker，但一个小时级 Run 期间，Worker 滚动发布几次就会把额度用光，然后被误判失败。
 
-本设计不涉及：Session 快照（`Store.Load` 仍然读取全部日志，见 §7）、Memory、按时间或费用计算的 Run 预算。
+本设计不涉及：Memory、按时间或费用计算的 Run 预算。Session 快照原在本阶段暂缓，现已实现（见 §7）。
 
 ## 2. 上下文压缩是一条 Event
 
@@ -89,7 +89,7 @@ advance:
 ```go
 // Compactor 生成摘要；运行时负责何时压缩、截断在哪里、如何提交。
 type Compactor interface {
-    Summarize(ctx context.Context, req SummaryRequest) (*model.Response, error)
+    Summarize(ctx context.Context, input SummaryInput) (*model.Response, error)
 }
 ```
 
@@ -103,6 +103,7 @@ AgentDef 新增可选配置段：
 
 ```yaml
 context:
+  scope: session            # session（默认）或 run（只看本轮，不带入之前 Run 与压缩摘要）
   window: 128000            # 模型的上下文窗口（tokens）；默认 64000
   compact_at: 0.75          # 估算超过 window 的这个比例时压缩
   keep_recent: 16000        # 压缩后保留原文的历史量（tokens）
@@ -131,7 +132,7 @@ context:
 
 ## 7. 暂不做：Session 快照
 
-`Store.Load` 每次认领都读取全部日志。以每轮约 3 个事件估算，500 轮的 Run 大约 1500 个事件，对 PostgreSQL 来说是毫秒级。压测中如果 Load 成为瓶颈，再引入投影快照。快照只是性能优化，不是事实源，它的设计需要另写。
+本节的"暂不做"已结束，Session 投影快照现已实现（`internal/session/snapshot.go`、`pgsnapshot`），规则见 [扩容压测](./m2-scale-test.md) §6 与 §9。
 
 ## 8. 模拟测试
 
@@ -144,17 +145,9 @@ context:
 - **覆盖统计**：`Compactions`、压缩期间的崩溃、`ContextOverflow`、跨压缩接管、长 Run 完成数。
 - **PG 差分测试**：长 Run 负载也在 PostgreSQL 存储上运行。
 
-## 9. 实施顺序
+## 9. 实施与验证
 
-1. `event.proto` 新增 `ContextCompacted`，然后 `make gen`；Reduce 实现投影规则和闭合边界校验；`StalledTakeovers`。
-2. `model.EstimateTokens`、`ErrContextOverflow`，以及 openaicompat 的错误映射。火山方舟超长错误的具体形式，需要用真实请求确认后再写进映射。
-3. `Transcript` 支持摘要前缀和单条结果截断；Worker 增加 compact Step；AgentDef 增加 `context` 配置段。
-4. `internal/sim`：长 Run 负载、故障注入、不变量和覆盖统计；运行 `make sim` 和 `make check`。
-5. 用真实模型手工验证一次：让 assistant 连续处理大量文件，观察压缩前后的效果。
-   **已验证（2026-10-09，TokenHub `deepseek-v4.1-flash`，窗口临时设为 6000）**：第 5 轮触发压缩，摘要列出了"已执行（勿重复）"的操作、文件路径、统计结果与未答复的问题；压缩后模型仍能准确回顾此前的结论和操作。小瑕疵：截断点落在某个 Run 的请求与结果之间时，摘要会把它记为"待办"，而结果保留在原文中，回答不受影响。"上下文超长"错误的格式仍未观察到（该模型实测窗口不小于 200k，没有继续试探）。
-6. 长 Run 固定为评测用例 `evals/long-run-ledger.yaml`（2026-10-10，同一模型）：虚拟设备上 40 份销售日报，要求逐个读取后给出总金额与前三名客户；窗口设为 8000 迫使多次压缩，第 15 次调用后"杀掉"执行它的 Worker，由其他 Worker 在租约到期后接管。
-   **结果**：3/3 通过，评分 5.00；平均 45 次调用、3.3 次压缩、1 次接管，约 97 秒。每份摘要都写明目标、已读到哪个文件、按客户的累计金额与各日小计、剩余待办，最终答案（244785 元及前三名）与正确值完全一致——累计值跨三次压缩与一次接管保持正确。
-   **观察**：模型每轮并行发起约 10 个读取调用，40 份文件只用了 6 轮模型调用；每个设备调用都经历一次挂起与恢复（一个 Run 内 40 余个 Attempt），挂起/恢复路径在真实模型下被反复走到。`yanshi eval -logs` 保存每次运行的日志，可直接查看摘要内容。
+已实现 `ContextCompacted`、`StalledTakeovers`、`model.EstimateTokens`、上下文超长错误映射（`model.ErrContextOverflow`，见 `internal/model/openaicompat`）、`Transcript` 摘要前缀与单条结果截断、`compact` Step、`AgentDef.context` 及 `internal/sim` 长 Run 负载与故障注入。真实模型评测固定在 `evals/long-run-ledger.yaml`（40 份设备日报，小窗口迫使多次压缩并注入一次接管）。
 
 ## 10. 前缀缓存（2026-10-10）
 
@@ -177,22 +170,11 @@ context:
 
 TokenHub 的缓存本身是可靠的：同一系统指令、不同用户输入，间隔 1～30 秒的后续请求都命中（768/798）。
 
-**结论与下一步**：在当前评测上，最大的损失来自压缩（摘要请求不命中、压缩后前缀重建），而不是召回位置。对应的改进是减少压缩次数（先按规则省略旧调用结果，再模型摘要）以及让摘要请求复用主请求的前缀，留作下一项工作。
+**结论**：最大的缓存损失来自压缩（摘要请求不命中、压缩后前缀重建），而不是召回位置。经验证，不采用按规则省略旧调用结果（§11），而采用让摘要请求复用主请求的前缀（§12）。
 
-## 11. 试验：先按规则省略调用结果（未采纳，2026-10-10）
+## 11. 先按规则省略调用结果（未采纳）
 
-调研笔记引用的实证研究（编码 Agent）认为"先按规则省略旧调用结果、再做模型摘要"最划算。我们实现了一版做 A/B：超过阈值时先把 KeepRecent 之前、比占位大的调用结果换成一行占位（记为事件，不调用模型），省下的空间不够时才摘要。模拟测试（含故障）全部通过，但真实模型的评测结果是负面的：
-
-| 用例（3 次运行） | 只做摘要 | 先省略 |
-|---|---|---|
-| `long-run-ledger` | 3/3，4.98 万 tokens，42 次调用 | **2/3，10.3 万 tokens，86 次调用** |
-| `compaction-recall` | 3/3，7.7 万 tokens（该次偏高，此前为 4.1～4.6 万） | 3/3，4.5 万 tokens |
-
-原因：汇总类任务需要所有结果中的数据，占位让模型去重新读取文件（调用与 token 翻倍），一次还把累计值写进设备文件来"保存"。编码 Agent 的结果可以廉价地重新获取、且多数之后用不到；助手类的长任务在汇总之前每条结果都要用，模型摘要先把数据提炼出来才是对的。因此不引入该机制（不增加事件与 AgentDef 选项）。
-
-顺带发现并修正：内容安全的模拟按 1/12 拦截模型输出，被拦截的输出使 Run 以拒答结束，长 Run 模式下几乎跑不满（完成数从 74 降到 33）。长 Run 模式下改为约 1/400，完成数恢复到约 80。
-
-降低压缩成本的下一个候选是让摘要请求复用主请求的前缀（摘要请求目前 0% 命中缓存），它不改变模型看到的内容。
+曾实现 A/B 测试“超过阈值时先把 `KeepRecent` 之前的旧调用结果换成一行占位，省下的空间不够时再摘要”；但汇总类长任务在汇总前需要每条结果中的数据，占位迫使模型重新读取文件，导致 `long-run-ledger` 的调用与 token 翻倍并出现失败（3 次中仅 2/3 通过）。因此未引入该机制，改由 §12 的前缀复用降低压缩成本。
 
 ## 12. 摘要请求复用主请求的前缀（2026-10-10）
 

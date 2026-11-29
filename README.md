@@ -7,12 +7,12 @@
 ```sh
 make build
 ./bin/yanshi serve                       # 内存存储 + 4 个 Worker，监听 127.0.0.1:8080
-make deps-up                             # 用 docker 启动 PostgreSQL
+make deps-up                             # 用 docker 启动 PostgreSQL 与 S3 兼容对象存储（并拉取沙箱基础镜像）
 ./bin/yanshi serve -storage postgres -blob s3   # 持久化（PostgreSQL + S3 兼容对象存储）；多个进程可共享水平扩展
 ./bin/yanshi chat -agent echo            # 离线：复述输入
 ARK_API_KEY=... ./bin/yanshi serve  # 启用火山方舟（assistant 默认使用 ark/doubao-seed-2-1-lite-260915，能看图、听语音），然后 chat
 # Memory 的向量检索：另设 YANSHI_EMBEDDING_MODEL=ark/doubao-embedding-vision-251215（不设时按文本相似度检索）
-# 也支持火山方舟（ARK_API_KEY）与私有化 OpenAI 兼容服务（YANSHI_LOCAL_BASE_URL）
+# 也支持 TokenHub（TOKENHUB_API_KEY）与私有化 OpenAI 兼容服务（YANSHI_LOCAL_BASE_URL）
 ```
 
 接入一台"电脑"（把某个目录作为 Node 暴露，`write_file` 需审批）：
@@ -32,8 +32,8 @@ make sandbox-image
 鉴权（[设计](docs/design/auth.md)）：默认 `-auth none` 信任客户端自报的身份，只允许监听回环地址。开启业务线签发的令牌：
 
 ```sh
-./bin/yanshi keygen -business-line demo  # 生成 demo.key（私钥，扮演业务线服务端）与 businesslines/demo.yaml（公钥）
-./bin/yanshi serve -auth jwt             # 只加载 businesslines/ 中的公钥
+./bin/yanshi keygen -business-line demo  # 若 demo.yaml 尚未生成，生成 demo.key（私钥）与 businesslines/demo.yaml（公钥）；已有文件不覆盖
+YANSHI_SESSION_KEY_SECRET=$(openssl rand -hex 32) ./bin/yanshi serve -auth jwt  # 加载 businesslines/ 中的公钥与建会话幂等密钥
 ./bin/yanshi chat -key demo.key -user u1 # 用私钥自行签发用户令牌；node 命令同样支持 -key
 ./bin/yanshi token -key demo.key -user u1   # 打印令牌，供 curl 使用：-H "Authorization: Bearer $TOKEN"
 ```
@@ -46,7 +46,7 @@ MCP（[设计](docs/design/m5-mcp.md)）：远程 MCP Server 登记在 `mcp/*.ya
 
 未声明只读的 MCP 工具默认需要审批。
 
-模型通过 AgentDef（`agents/*.yaml`）的 `model: provider/model` 选择：`ark/…`（火山方舟）、`local/…`（私有化 OpenAI 兼容服务，`YANSHI_LOCAL_BASE_URL`）、`echo/any`。
+模型通过 AgentDef（`agents/*.yaml`）的 `model: provider/model` 选择：`ark/…`（火山方舟）、`tokenhub/…`（TokenHub，`TOKENHUB_API_KEY`）、`local/…`（私有化 OpenAI 兼容服务，`YANSHI_LOCAL_BASE_URL`）、`echo/any`。
 
 ## 调试控制台
 
@@ -60,7 +60,7 @@ MCP（[设计](docs/design/m5-mcp.md)）：远程 MCP Server 登记在 `mcp/*.ya
 
 ## 端侧 SDK
 
-接入网关的 SDK（[设计](docs/design/m3-client-sdks.md)）：`sdk/nodesdk`（Go，电脑与服务端）、`sdk/web`（TypeScript，`@yanshi/client`，网页只作会话客户端）、`sdk/mobile`（gomobile 绑定，`make mobile` 生成 `build/mobile/Yanshi.xcframework` 并在 macOS 与 iOS 模拟器上实测）。
+接入网关的 SDK（[设计](docs/design/m3-client-sdks.md)）：`sdk/nodesdk`（Go，电脑与服务端）、`sdk/web`（TypeScript，`@yanshi/client`，网页只作会话客户端）、`sdk/mobile`（gomobile 绑定，`make mobile` 生成 `build/mobile/Yanshi.xcframework` 并在 macOS 与 iOS 模拟器上实测）、`sdk/python`（外部循环的 LangGraph 与 Pydantic AI 参考适配，ADR-0062/0063）。
 
 ## 语音通话
 
@@ -96,7 +96,7 @@ curl -N localhost:8080/v1/sessions/$SID/stream          # SSE，支持 Last-Even
 
 ## 评测
 
-`make eval` 用真实模型运行 `evals/` 中的用例并与基线比较，出现回归时失败（需要 `ARK_API_KEY`，见[设计](docs/design/m4-eval.md)）。比较其他模型：`make eval EVAL_FLAGS="-sandbox docker -model ark/<模型ID>"`。
+`make eval` 用真实模型运行 `evals/` 与 `apps/xinli/evals/` 中的用例并与各自基线比较，出现回归时失败（需要 `ARK_API_KEY`，见[设计](docs/design/m4-eval.md)；单独运行可用 `make eval-kernel` 或 `make eval-xinli`）。比较其他模型：`make eval EVAL_FLAGS="-sandbox docker -model ark/<模型ID>"`。
 
 ## 开发
 

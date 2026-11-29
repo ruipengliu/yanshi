@@ -118,6 +118,6 @@ Persona 是第一个实现者：引用命名空间与处理进度归业务线，
 
 **写日志前内容安全。** Worker 在执行 MCP 调用的同步路径内，先校验整页，再以 Input 阶段将全部片段文字换行相连送检。整页被拦截时逐段复核，只把违规段的文字清空并置 `redacted`（保留说话人、`speaker_ref` 与时间等结构元数据）；若逐段全部通过，说明违规依赖组合，整页改为占位。提供商故障时整页写为错误“旁听页的内容安全检查暂不可用，稍后再读”。审核请求带 Input、BusinessLine、SessionID 与换行拼接的 Text，不写 `ContentModerated`。不同调用重读重审，不缓存审核结论；本次已执行结果进入 Worker 的 `executed` 缓存，追加重试不再次送检。
 
-**来源与日志校验。** 成功结果由 Worker 写 `ToolResult.attested=true`，capture 块带业务线 `ref`；模型看不到标记。Apply 拒绝非 MCP、外部 attempt、路由到 Node 或错误结果的 attested 标记；capture 块只允许出现在平台写入的 attested 结果中。attested 与旧内置结果共用片段校验：说话人、键、说话人引用、文字长度与 redacted 占位关系都须合法。没有 `speaker_ref` 的旧日志仍可回放。旧日志中的读取位置与交付确认字段被忽略。投影版本递增，旧快照作废。attested 页头是平台文字，不产生 FromExternal；佩戴者片段为 FromUser，他人原话合并成一个 FromOther Piece，Result 指向这次调用结果；拦截片段不产生依据。注入判断与 Memory 写入闸门继续按结构化说话人字段判断。
+**来源与日志校验。** 成功结果由 Worker 写 `ToolResult.attested=true`，capture 块带业务线 `ref`；模型看不到标记。Apply 拒绝非 MCP、外部 attempt、路由到 Node 或错误结果的 attested 标记；capture 块只允许出现在平台写入的 attested 结果中。attested 片段校验检查说话人、键、说话人引用、文字长度与 redacted 占位关系是否合法（旧内置 Capture 事件与读取位置、交付确认消息已于 2026-11-15 删除，见 §4）。没有 `speaker_ref` 的历史记录字段按空处理。投影版本递增，旧快照作废。attested 页头是平台文字，不产生 FromExternal；佩戴者片段为 FromUser，他人原话合并成一个 FromOther Piece，Result 指向这次调用结果；拦截片段不产生依据。注入判断与 Memory 写入闸门继续按结构化说话人字段判断。
 
 **引用解析。** 开启 `cite_captures` 的同业务线 Server 使用 `AttestedCitations`，扫描调用投影序号以内的日志，在 attested 片段中查找同编号最近一次出现。返回说话人、键、可选说话人引用、时间与是否拦截，查不到为 missing，不回退到旧 Capture 事件。投影为空时序号为 0，表示不限。扫描日志而非 History，避免压缩裁剪造成引用丢失。线上元数据见 §6。

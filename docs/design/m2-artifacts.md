@@ -33,10 +33,10 @@ Artifact 是 Run 产出或用户、设备提供的、可独立引用的文件，
 
 用户消息中的图片 Artifact（≤ 4MB）会内联给模型，以支持视觉理解。工具结果中的图片只以文本呈现，因为多数模型接口不支持在工具结果里放图片。
 
-## 5. 限制（S2）
+## 5. 限制与访问控制
 
 - 单个 Artifact 最大 512MB。
-- M2 的 HTTP API 仍无鉴权（同 M0），Artifact 下载不做访问控制。鉴权方案确定后再补。
+- 工件访问遵循所属 Session 的鉴权与归属校验（`internal/httpapi/httpapi_artifacts.go`，[鉴权设计](./auth.md) §3）。
 - 删除随 Session 一起进行，保留期由业务线配置（[Session 生命周期](./m2-session-lifecycle.md)）。
 
 ## 6. 调用结果不外置（2026-11-22，评审 A6）

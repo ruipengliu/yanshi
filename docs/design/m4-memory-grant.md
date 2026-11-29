@@ -1,8 +1,6 @@
 # M4 Memory 与 Grant
 
-> 状态：已实现，已用真实模型验证（§10 第 6 步）· 依赖：ADR-0003、[Session 生命周期](./m2-session-lifecycle.md)（ADR-0015）、[鉴权](./auth.md) · ADR-0016
->
-> 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053 为准（[ADR 索引](../adr/README.md)）。
+> 状态：已实现，已用真实模型验证（`evals/memory-*.yaml`）· 依赖：ADR-0003、[Session 生命周期](./m2-session-lifecycle.md)（ADR-0015）、[鉴权](./auth.md) · ADR-0016
 
 ## 1. 目标
 
@@ -43,7 +41,7 @@ Memory {
 - 存储同档位（[M7](./m7-kernel-primitives.md) §8）：表 `end_user_consents(business_line, end_user, kind, granted_at)`，主键 `(business_line, end_user, kind)`，分片键为 EndUser；`kind` 目前只有 `health`，为将来的敏感类别留位置。登记"先查、后复查"EndUser 删除屏障，注销账号时删除（`Service.DeleteEndUser` 的固定清理路径与 Janitor 的到期再清理）。实现在 `internal/consent`（一致性套件 `consenttest`）。
 - 读缓存 5 秒（`consent.Cache`，由 `app.NewCore` 与管理接口、注销共用）：开启与撤回跨进程至多 5 秒生效，撤回在本进程立即失效缓存。`purge` 先撤回、再删除；其他进程在缓存期内仍可能写入，需要确保清除时可在 5 秒后再调用一次。
 - 健康信息可用，当且仅当业务线开启且该 EndUser 已登记同意（`app.Core` 组合为 `memory.Service.Health`）。不可用时写入 `health` 类别被拒绝（工具返回原因，助手告诉用户无法记住；业务线未开启与该用户未同意给模型看的原因相同）；召回与检索也不包含该类别。只有健康信息的写入才读同意记录；预检查（`Check`）读不到同意记录时不下结论，由写入时再判断，读失败即写入失败。
-- **按内容认定，不只看类别。** 类别是模型自报的：家人的血压写成 `relationship` 就绕过了同意（[工作日评审](../review/2026-10-25-xinli-workday.md) F3）。内容中出现健康信息用词（`internal/memory/health.go`：过敏、血压、用药、失眠、焦虑、怀孕等）时，不论关于谁，都只能写入 `health`：未开启的业务线一律拒绝，并告诉 Agent 不要换个类别或说法；开启的业务线要求改用 `health` 重写。用词只收几乎只指身心健康的（不收"医生""感冒""压力"），宁可漏掉也不误伤；换个说法的健康信息仍靠写入指令。这是只收紧的规则，判断在写入时做、不回溯已有的记忆；同一件事之前以别的类别记下的，改写为 `health` 时不按重复处理，新的照常写入、旧的失效（§11）。这些检查不依赖存储（`memory.Service.Check`），Worker 在审批与写入闸门之前先做（[M0](./m0-core-primitives.md) §4）：注定被拒绝的写入不让用户批准一次无用的调用，后台整理也不因此挂起。
+- **按内容认定，不只看类别。** 类别是模型自报的：家人的血压写成 `relationship` 就绕过了同意（[工作日评审](../review/archive/2026-10-25-xinli-workday.md) F3）。内容中出现健康信息用词（`internal/memory/health.go`：过敏、血压、用药、失眠、焦虑、怀孕等）时，不论关于谁，都只能写入 `health`：未开启的业务线一律拒绝，并告诉 Agent 不要换个类别或说法；开启的业务线要求改用 `health` 重写。用词只收几乎只指身心健康的（不收"医生""感冒""压力"），宁可漏掉也不误伤；换个说法的健康信息仍靠写入指令。这是只收紧的规则，判断在写入时做、不回溯已有的记忆；同一件事之前以别的类别记下的，改写为 `health` 时不按重复处理，新的照常写入、旧的失效（§11）。这些检查不依赖存储（`memory.Service.Check`），Worker 在审批与写入闸门之前先做（[M0](./m0-core-primitives.md) §4）：注定被拒绝的写入不让用户批准一次无用的调用，后台整理也不因此挂起。
 - 跨业务线读取时，只有写入方业务线已开启、且已为该 EndUser 登记同意，健康信息才能经 Grant 被读取——即使用户授权了 `health` 类别。读取方业务线自己是否开启不影响。
 - 关闭开关或撤回同意后，已有的健康信息不再被召回或检索，但默认不删除（用户可能暂时撤回、之后重新同意）；它们仍可经 `GET /v1/memories` 列出与删除，或撤回时带 `?purge=true` 一并删除。
 - `-auth none` 的开发模式与评测视为业务线已开启、所有 EndUser 都已同意（`app.Options.HealthEveryone`）：没有业务线服务端来登记。
@@ -143,7 +141,7 @@ Grant { id, end_user, from_business_line, to_business_line, categories[], create
 - 一致性套件 `memorytest`：内存与 PG 实现；类别过滤、上限、按 Session 删除、按 EndUser 删除、Grant 生效与撤销。
 - **授权矩阵扩展**：新接口 × 调用方；另外有"跨业务线召回"矩阵：不同的 Grant 状态（无、有效、过期、已撤销、类别不符）× 召回结果。
 - 模拟测试：召回事件参与确定性回放；删除 Session 或注销账号后，Memory 也必须满足"删干净、不复活"的不变量。
-- 嵌入模型可用后，用真实模型评测召回质量（M4 评测体系）。
+- 真实模型召回质量已纳入评测集（`evals/memory-*.yaml`，[评测设计](./m4-eval.md)）。
 
 ## 9. 决定（2026-10-09）
 
@@ -151,18 +149,13 @@ Grant { id, end_user, from_business_line, to_business_line, categories[], create
 2. **写入方式**：第一阶段只由 Agent 通过能力写入；后台自动提取等评测体系建立后再做。
 3. **删除对话**：由该对话写入的 Memory 一并删除，符合"删掉就是删掉"的预期。按保留期到期删除时保留（2026-10-23 修订，ADR-0052）：这条规则的本意是尊重用户的删除意图，到期清理不是。
 
-## 10. 实施顺序
+## 10. 实施顺序（已完成）
 
-1. `memory` 包：Store（内存实现与 PG 实现，pgvector 加 `pg_trgm`）、Grant 存储、一致性套件 `memorytest`；迁移 0005；compose 改用带 pgvector 的 PostgreSQL 镜像。
-2. 模型网关新增 `Embedder`（OpenAI 兼容 `/embeddings`）；没有配置时使用确定性的文本相似度检索。
-3. `MemoryRecalled` 事件；Worker 在 Run 开始时召回；上下文组装；能力 `memory__save` / `memory__forget` / `memory__search`；AgentDef `memory:` 配置段。
-4. 接入删除：Janitor 按 Session 删除 Memory，注销账号时删除 Memory 与 Grant；模拟测试加入 Memory 的删除不变量与召回的确定性回放。
-5. API：Memory 列表、搜索、删除，Grant 的创建与撤销，访问记录；扩展授权矩阵与跨业务线召回矩阵。
-6. 用真实模型验证召回质量。**已验证（2026-10-09）**：嵌入模型改用 TokenHub `kinfra-text-embedding-0.6b`（1024 维，在相关与无关记忆之间的区分度优于 4b 版本），对话模型 `deepseek-v4.1-flash`。模型能主动把称呼、同事邮箱、回答偏好分别存为三个类别；新 Session 能通过向量召回；其他业务线在授权前读不到、只授权"人际关系"后只读到这一类、撤销后从下一个 Run 起读不到；访问记录中能看到读取方。
+Memory 与 Grant 存储（内存 / PostgreSQL + pgvector）、`Embedder`、召回与写入能力、删除联动及 HTTP 接口均已实现于 `internal/memory`，并由 `evals/memory-*.yaml` 真实模型评测覆盖。
 
 ## 11. 时效：失效与有效期（已实现，2026-10-24）
 
-> 依据 2026-10-24 的旁听复盘与 [ADR-0038](../adr/0038-superseded-memories-are-kept.md)；本节的规则优先于 §3、§5、§7 中关于替换与删除的旧描述。
+> 依据 [ADR-0038](../adr/0038-superseded-memories-are-kept.md)，失效保留历史与有效期语义如下。
 
 ### 问题
 

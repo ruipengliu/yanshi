@@ -5,14 +5,14 @@
 ## 必须完成
 
 - [ ] **内容安全接入真实提供商**（[设计](./design/m4-moderation.md)，ADR-0021）。当前 `serve -moderation mock` 只是关键词模拟，没有真实识别能力。接入时：
-  - 实现 `moderation.Moderator`（文本、图片与音频：语音消息由模型直接听，不经转写），按提供商的错误语义区分"违规"与"不可用"；
+  - 实现 `moderation.Moderator`（文本、图片与直传多模态音频内容块；按住说话先转写为文字再按文本审核，见 [语音](./design/speech.md)），按提供商的错误语义区分"违规"与"不可用"；
   - 确认流式草稿的处理是否满足监管要求，必要时实现流式检查（按片段检查、违规时取消生成）；
   - 评估是否需要对外部来源（MCP、网页）的调用结果单独检查；
   - 上线配置中 `yanshi_moderation_mock` 必须为 0；
   - 容灾：与合规确认一个故障域独立的等价提供商，配置为 `-moderation 主,备`（`moderation.Failover`，备用方只在主方超时或出错时使用）；全部不可用时是否允许暂存输出、恢复后重试检查。
 - [x] **修复 Memory 写入闸门的文字覆盖**（ADR-0023 的 2026-11-14 修订）。原先字符二元组只认汉字、ASCII 小写字母与数字，其他文字组成的内容被判为有依据而免审。2026-11-15 修复：NFKC 规范化后覆盖 Unicode 字母、附加符号与数字，识别不了的按无依据处理；测试见 `internal/runtime/memgate_test.go`，评测用例 `memory-gate-foreign-script`。
 - [ ] **审核服务故障时长 Run 的行为**（ADR-0054，2026-11-15 已实现挂起等待）。输出审核不可用时 Run 挂起、退避后重新生成，至多等 6 小时后失败。上线前须与合规确认：挂起期间只展示过已推送并随即撤回的草稿、等待上限的取值是否可接受；并按线上数据确认退避参数。
-- [ ] **价格表填入合同价**（[设计](./design/m4-quota-usage.md)）。`pricing.yaml` 中 ark、tokenhub 的价格与沙箱单价是占位值。
+- [ ] **价格表填入合同价**（[设计](./design/m4-quota-usage.md)）。`pricing.yaml` 中 `ark`、`tokenhub`、`volc/asr-flash`、`volc/seed-tts-2.0` 的价格与沙箱单价是占位值。
 - [x] **生产沙箱**（ADR-0053，[设计](./design/m2-sandbox.md) §7）。2026-11-21：隔离技术选定（K8s Provider，隔离经 RuntimeClass，默认 gVisor，有 KVM 时可选 Kata），K8s Provider 已实现（`serve -sandbox k8s`），在单节点 k3s + gVisor 上通过一致性套件并复测（冷启动 p95 667 ms，30 路并发 exec p95 208 ms，见 ADR-0053）；部署清单改为沙箱命名空间内的最小权限，不再挂载 `docker.sock`。在目标集群上的验证见下面的"生产部署形态"。云厂商沙箱只作为公有云部署可选的 Provider。
 - [ ] **业务线配置**：每条业务线的密钥、保留策略与配额已按约定填写（`businesslines/*.yaml`）。
 - [ ] **身份域声明**（[ADR-0064](./adr/0064-identity-domains-for-cross-line-grants.md)）：需要共享 Memory 的业务线已在 `businesslines/*.yaml` 中声明相同的 `identity_domain`，并已确认它们使用同一套 EndUser 账号体系；不共享的业务线留空（默认独占）。
@@ -27,20 +27,12 @@
 - [ ] **实时语音模型的价格与用量**：`pricing.yaml` 中 `volc/1.2.6.1` 为刊例价，按合同价填写；每个会话的第一轮约有 5K token 的内置文本输入，评估对短通话成本的影响。
 - [ ] **评测基线**：上线所用的 AgentDef 版本与模型通过 `make eval`，基线随代码提交（ADR-0018）。
 - [x] **委托的阻断项**（[评审](./review/2026-10-11-scalability-review.md) §11 问题 1、2）：对真实 EndUser 开放委托（AgentDef 白名单含 `agent:`）之前，修复委托输入绕过 Memory 写入闸门与子 Session 可被复活。2026-10-11 完成，见评审 §11.4。
-- [ ] **生产部署形态**（[部署设计](./design/deployment.md)，[延展性评审](./review/2026-10-11-scalability-review.md) §4.5、§4.6、§8）。先完成设计 §6 的代码改动，再按清单部署：
-  - 角色开关：`serve -roles ...` 按角色裁剪（网关、交互池 Worker、后台池 Worker、沙箱控制器、Janitor），全部角色等价于现在的 serve；
-  - PostgreSQL 主 + 同步备，故障切换后已确认 Event 不丢、seq 不倒退，旧主隔离；SQL 经 PgBouncer 事务模式，`LISTEN` 与迁移锁经独立的直连 DSN（`-pg-listen-dsn`）；
-  - 就绪探针检查数据库可达、LISTEN 已生效、迁移已全部应用，而不是只返回 200；
-  - 发布前以独立任务运行 `yanshi migrate`，serve 以 `-migrate=false` 启动（缺迁移时拒绝启动）；
-  - `-drain-timeout` 小于编排系统的终止宽限期，滚动发布时进行中的 Run 移交而不是等租约过期（ADR-0029）；PodDisruptionBudget 限制同时下线的网关数；
-  - 沙箱：每个集群应用一次 `deploy/k8s/cluster`（RuntimeClass；节点池预装 runsc 与 containerd 的 shim），每个单元应用一次 `deploy/k8s/sandbox`（沙箱命名空间、deny-all 网络策略、控制器的 Role）；CNI 必须执行 NetworkPolicy，沙箱节点池的 kubelet 设 `podPidsLimit`（Docker 实现为 256，Pod 规格没有对应字段）；集群 1.30 或更高（exec 的 v5 流协议）。只有沙箱控制器与 Janitor 绑定沙箱命名空间的权限（ADR-0008、ADR-0053），其出站须放行 apiserver；在目标集群复测冷启动（判据 p95 ≤ 3 秒）、首次拉取沙箱镜像的耗时与并发 exec 对 apiserver 的负载；
-  - `-model-concurrency`、`-model-rps` 按提供商的账号上限除以进程数配置（[模型调用](./design/model-calls.md)），弹性扩容时随副本数联动；
-  - 所有进程的 `-notify-shards` 一致（ADR-0028）；
-  - 生产进程不带 `-faults`（服务端故障注入与 `/v1/debug/*` 只用于调试部署，ADR-0033），也不带 `-insecure-remote`（`-auth none` 监听非回环地址）；`xinli dev` 的夹具与页面只用于开发，不作生产服务；
-  - 部署清单（Helm 或 Kustomize）进仓库，含网络策略：出网只允许模型、内容安全、推送三类外联（ADR-0001）；
-  - 配置分发（AgentDef、发布配置、业务线公钥、价格表在所有进程一致）；
-  - [ ] 按 `run_id` 的链路追踪代码已完成（[ADR-0065](adr/0065-run-tracing-as-structured-span-logs.md) 第 1、2 阶段）。部署时须为各角色开启 `-trace -log-format json`、接入日志采集，并在目标环境验证跨角色查询。
-  - 容量矩阵与准入阈值在目标环境实测后填入（评审 §8.4 第 4、6 项）。
+- [ ] **生产部署形态**（[部署设计](./design/deployment.md)，[延展性评审](./review/2026-10-11-scalability-review.md) §4.5、§4.6、§8）。设计 §6 的代码与基础清单已实现，上线前逐项完成目标环境部署与核验：
+  - [x] 代码能力与参数已就绪：`serve -roles` 角色裁剪、`-pg-listen-dsn` 直连、`readyz` 探针、`yanshi migrate` 与 `-migrate=false`、`-drain-timeout` 优雅移交（ADR-0029）、`-model-concurrency` / `-model-rps`、`-notify-shards`（ADR-0028）、K8s 沙箱与服务清单（`deploy/k8s/`），以及按 `run_id` 的链路追踪（[ADR-0065](adr/0065-run-tracing-as-structured-span-logs.md) 第 1、2 阶段）；
+  - [ ] 数据库与拓扑：PostgreSQL 主 + 同步备（切换不丢已确认 Event、seq 不倒退、隔离旧主）、PgBouncer 事务模式（`LISTEN` 与迁移锁走 `-pg-listen-dsn`）、PodDisruptionBudget 限制同时下线网关数；
+  - [ ] 沙箱集群验证：每个集群应用 `deploy/k8s/cluster`（RuntimeClass、预装 `runsc` 与 containerd shim）、每个单元应用 `deploy/k8s/sandbox`（沙箱命名空间、deny-all NetworkPolicy、控制器 Role），确认 CNI 执行 NetworkPolicy、kubelet 设 `podPidsLimit`、K8s ≥ 1.30，且只给沙箱控制器与 Janitor 绑定沙箱命名空间权限并放行 apiserver（ADR-0008、ADR-0053）；在目标集群复测冷启动（判据 p95 ≤ 3 秒）、首次拉取沙箱镜像耗时与并发 exec 对 apiserver 的负载；
+  - [ ] 运行时参数与安全基线：`-drain-timeout` 小于编排终止宽限期，`-model-concurrency` / `-model-rps` 按账号上限除以进程数配置（[模型调用](./design/model-calls.md)），所有进程 `-notify-shards` 一致；生产不带 `-faults`（ADR-0033）、不带 `-insecure-remote`，`xinli dev` 不作生产服务；
+  - [ ] 配置分发、网络策略与观测：AgentDef、发布配置、业务线公钥与价格表在所有进程一致；出网网络策略只放行模型、内容安全、推送三类外联（ADR-0001）；开启 `-trace -log-format json` 接入日志采集并验证跨角色查询；在目标环境实测填入容量矩阵与准入阈值（评审 §8.4 第 4、6 项）。
 - [ ] **数据库预分片与扩容演练**（[ADR-0051](./adr/0051-shard-slots-and-id-location.md) §5.4，[部署设计](./design/deployment.md) §10.5）：
   - [x] 部署配置把 1024 槽均分到 8 个分片，每片一个独立 database（2026-11-21：示例 `deploy/k8s/overlays/example/shards.json`，所有角色与 migrate 任务经 `YANSHI_SHARDS` 读取同一份，`TestExampleDeploymentShards` 校验）；上线后改片数需要尚未实现的迁槽工具；生产配置按实例分布改写 DSN，每片主 + 同步备；
   - [x] 整片搬迁演练（2026-11-21：`make shard-move`，`TestShardMoveKernel`）：新主机在线建同步备库、关闭该片准入、提升、隔离旧主、改指端点；两端各表行数与摘要一致，`shard_identity`、出站 epoch 与 `Identity()` 不变，其他分片持续服务。Mac mini 上 1GB 与 10GB 的停写窗口为 0.4～0.6 s，不随数据量增长；

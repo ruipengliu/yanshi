@@ -213,7 +213,7 @@ Janitor 默认每分钟调用维护，每轮至多删除 1000 行：取得元数
 
 应用迁移 `0005_outbox_recovery.sql` 增加恢复进度、Session 检查点和记录型接收表；`0006_accounts_stable_order.sql` 独立并发创建账号稳定枚举索引。进度保存轮次、当前 owner/Session、两个扫描位置、确认位置及各分片 H/after。检查点只存 ID、Agent 版本、首次提问派发及未了结后台调用元数据，不存正文；页提交前崩溃重读，提交后回包丢失则从持久位置继续。删除清普通接收记录和元数据，保留无 owner 的不可访问标记，阻止重读复活；账号 Cleanup 同事务清理并以账号终态挡住迟到页。
 
-B5 不启动生产消费循环、不创建收件箱或通知任务。B6 复用上述事务边界，把接收与后续任务原子保存，接入启动/周期调度、退避以及产品侧新增的已知 Session 来源；发送前仍须读取当前可访问状态并过滤过时事项。记录型实现只验证恢复和去重，不代表通知交付。
+B5 阶段只验证了恢复对账边界；生产消费循环、收件箱与通知任务在 B6（见下文）接入，复用上述事务边界把接收与后续任务原子保存，接入启动/周期调度、退避以及产品侧新增的已知 Session 来源；发送前仍须读取当前可访问状态并过滤过时事项。
 
 #### 多分片消费与恢复
 
@@ -271,7 +271,7 @@ B6 测试位于 `delivery/*_test.go` 和 `bff/inbox_test.go`，同一用例运�
 
 ### 7.2 声明
 
-`oneshots/*.yaml`，与 AgentDef 同样版本化、经 `oneshots/releases.yaml` 灰度（ADR-0020）。声明是全局的，任何业务线都可调用，费用记在调用方（与 AgentDef 一致）：
+`oneshots/*.yaml`（可按服务目录配置多目录加载，如 `apps/xinli/oneshots/`），与 AgentDef 同样版本化、经 `oneshots/releases.yaml` 灰度（ADR-0020）；业务线只能调用自身 `oneshots.allow` 列出的单次调用（ADR-0060），费用记在调用方（与 AgentDef 一致）：
 
 ```yaml
 name: xinli-live-brief
@@ -348,7 +348,7 @@ quota:
 - `service.Service.Redo` 在每次 `Store.Update` 决策中先按输入 ID 去重，再检查关闭、末 Run 与全部资格；复制原内容块，不重写设备或媒体。输入 ID 沿用普通输入的长度、保留前缀与最近 64 条去重窗口；空 ID 仍表示不去重，客户端应生成稳定 ID。`expected_run_id` 必填。
 - 新 Run 共用 `checkSubmitInput` 的审核、准入与配额，`newRunEvents` 的撤回版本切换，以及 `finishSubmit` 的 touch。普通输入保留原检查时机，重答在每次决策中检查。审核实际在 service 中，不在 Apply；重答再次调用输入审核，多一次审核不改变复制的内容。事件与 `Decision.Wake` 同事务提交。
 - 两个设备竞争同一目标：同 ID 返回第一次结果；不同 ID 只有一个接受，另一个重算发现目标不是最后 Run 后返回 409。普通输入先提交时重答冲突；重答先提交时普通输入照原规则并入新 Run。定时先开启 Run 时重答冲突；重答先开启 Run 时到点处理等待它结束。关闭先提交时新重答冲突；重试已接受的 ID 仍返回 duplicate。
-- `RunRequested.redo_of = 6`；快照新增被替代 Run 与卡片调用集合，以及 Run 的原请求、输入序号、插话事实，投影版本为 24。集合以写时复制维护，不因 Run 明细淘汰消失，也不会污染 `Check` 的原投影。审批历史、提问、委托与后台标记沿用 Call 明细。
+- `RunRequested.redo_of = 6`；快照新增被替代 Run 与卡片调用集合，以及 Run 的原请求、输入序号、插话事实（随 `session.ProjectionVersion` 纳入快照）。集合以写时复制维护，不因 Run 明细淘汰消失，也不会污染 `Check` 的原投影。审批历史、提问、委托与后台标记沿用 Call 明细。
 - `internal/runtime/redo.go` 的 `filterModelHistory` 共用于 Transcript、前缀截取、压缩选段、估算和文本摘要。先取完整替代集合，再截取摘要前缀；被替代回答的 Usage 不用于校准。原 Run 在尾部，重答相当于从它之前继续，更早的系统指令、工具定义和对话前缀保持稳定；评测的缓存命中（17%）与同等长度的短用例相当。
 - 卡片的两条查找路径共用失效检查，并在每次决策中、去重之后核验。Apply 对新 Run 输入、插话、回答的独立动作字段与内容块中的动作一并拒绝。新卡片复用同一 card_id 不影响旧 call_id 的失效。
 
@@ -377,7 +377,7 @@ quota:
 
 注销账号（`DELETE /v1/end_users/{id}`）期间，按 EndUser 写入的地方可能让数据复活：新建 Session、单次调用等不带 Session 的用量（`usage.Meter` 已复查 EndUser 屏障）、档位（`end_user_tiers`）、单独同意（`end_user_consents`，ADR-0022 修订）。
 
-- 注销先写 EndUser 删除记录（按业务线隔离，分片键为 EndUser），再清除；所有按 EndUser 的写入入口"先写、后查"这条记录（与 `lifecycle.Recheck` 同一写法）：新建 Session、计量、档位、单次调用。
+- 注销先写 EndUser 删除记录（按业务线隔离，分片键为 EndUser），再清除；所有按 EndUser 的写入入口"先写、后查"这条记录（与 `lifecycle.Recheck` 同一写法）：新建 Session、计量、档位、单独同意（`end_user_consents`）、单次调用。
 - 屏障在删除执行期保存，全部清除完成之后再保留宽限期（默认 24 小时，经 `app.Options.EndUserGrace` 配置），由 Janitor 删除到期记录；之后同一 EndUser ID 可以重新使用。失败或尚未完成的注销不开始倒计时，重复注销复用原屏障。业务线须先使用户令牌失效，宽限期用于拦截注销前已在途、注销后才落盘的请求。Session 删除记录仍不保存 EndUser，屏障只在执行期与宽限期内保存它。
 - 宽限期结束时，Janitor 在删除每条到期屏障之前，再清一次该 EndUser 的档位；通过 `app.NewCore` 登记的 `Core.EndUserData` / `lifecycle.EndUserHolder` 扩展到其他按 EndUser 保存的数据。`PruneEndUsers` 先逐条复核到期条件，再执行幂等清理回调；清除失败保留该条屏障并在下一轮重试，其他候选继续处理。因此宽限期内 Put 落盘后、复查前进程崩溃留下的档位，在屏障消失前仍会被清除。
 - PG 的回调与屏障删除在同一 EndUser 事务中完成：锁住并复核候选，档位删除经 `pg.Exec` 沿用事务，每个 EndUser 一条档位 DELETE，失败回滚。内存实现同样串行化清理与屏障移除，防止并发清理者拿着旧候选误删复用 ID 的数据。事务结束后再次失效共享缓存，阻止提交前的读回填旧档位。

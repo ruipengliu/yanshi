@@ -271,25 +271,9 @@ Persona 不可达返回固定 503 与 `Retry-After: 1`，凭据无效仍为 401�
 
 结果文件分别为 `eval-results/failover/capacity-1.json`、`capacity-2.json`。故障隔离使用 §10.2 内核演练的两个独立 PG 实例验证，容量入口不切断同实例中的单 database；不将前者的故障隔离结论当作后者已有独立资源。Persona 一年账本＋八天原文的追加、分页、重交、擦除、p50/p99、SQL 与装载成本仍见 [Persona 架构容量章节](./persona-architecture.md#persona-大工作集成本a14)，本入口补内核出站与双库分摊，不替代 A14 配方。
 
-### 10.4 Mac mini 命令
+### 10.4 演练命令
 
-在本工作树调用；没有 Go 的编码机不执行 Compose/Go，不手写 SSH，不提交 Git。`dev fmt` 会取回格式化结果；其余运行产物留在远端。
-
-```bash
-dev fmt
-dev run 'make failover'
-dev run 'make shard-capacity'
-dev run 'cat eval-results/failover/kernel.json'
-dev run 'cat eval-results/failover/persona.json'
-dev run 'cat eval-results/failover/capacity-1.json'
-dev run 'cat eval-results/failover/capacity-2.json'
-dev run 'docker compose -p yanshi-failover -f deploy/failover/compose.yaml ps -a'
-dev run 'make shard-move'
-dev run 'cat eval-results/failover/shard-move-1g.json'
-dev run 'make failover-down'
-```
-
-`failover` 和 `shard-capacity` 每次运行都会删除上次隔离现场，先读取需要保留的结果。失败后保留容器/卷供检查；`failover-down` 显式删除独立卷。不得将上述命令中的项目名换成共享 `yanshi`。最终回归命令见 [一天验收](./day-acceptance.md#p4-关闭前的最终回归)。
+隔离主备切换、双库容量与整片搬迁由 `Makefile` 与 `deploy/failover/README.md` 提供的入口执行：`make failover`、`make shard-capacity`、`make shard-move`、`make failover-down`。不要将演练项目名改成共享的 `yanshi`。
 
 ### 10.5 整片搬迁（扩容）
 

@@ -113,3 +113,28 @@ func TestSupersededADRs(t *testing.T) {
 		t.Error("ADR 正文是历史记录，设计文档不是")
 	}
 }
+
+func TestSkipResultsDirs(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFixture(t, "eval-results/snap/old.go", "// ADR-"+"0037\npackage snap\ntype Stale struct{}\n")
+	writeFixture(t, "bench-results/run/bench.go", "// ADR-"+"0010\npackage run\n")
+	writeFixture(t, "internal/ok/ok.go", "package ok\ntype Live struct{}\n")
+
+	ix, err := buildIndex(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ix.pkgs["snap"] != nil || ix.pkgs["ok"] == nil {
+		t.Fatalf("buildIndex 应跳过 eval-results 但索引正常源码: %v", ix.pkgs)
+	}
+
+	var seen []string
+	if err := sourceComments(".", func(path string, _ int, _ string) {
+		seen = append(seen, filepath.ToSlash(path))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(seen) != 0 {
+		t.Fatalf("sourceComments 不应扫描 eval-results/bench-results: %v", seen)
+	}
+}

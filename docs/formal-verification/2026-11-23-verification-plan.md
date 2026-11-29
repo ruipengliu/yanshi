@@ -1,6 +1,6 @@
 # yanshi 形式化验证方案（2026-11-23 修订）
 
-本文取代 `docs/formal-verification/2026-11-22-yanshi-verification-plan.html` 中的工具分工、门禁与路线部分；那份方案写于 PoC 之前，保留作历史记录。本文依据两个已落地模型的实测（`docs/formal-verification/poc1-lifecycle-recheck/`、`docs/formal-verification/a5-slot-migration/`），由 Claude 组织 codex（gpt-6.2）与 gemini（gemini-4-neon）各自独立出方案、再互评，最后定稿。分歧及最终取舍见第 6 节。
+本文取代 2026-11-22 PoC 前初版方案中的工具分工、门禁与路线部分（原离线 HTML 已删除）。本文依据两个已落地模型的实测（`docs/formal-verification/poc1-lifecycle-recheck/`、`docs/formal-verification/a5-slot-migration/`），由 Claude 组织 codex（gpt-6.2）与 gemini（gemini-4-neon）各自独立出方案、再互评，最后定稿。分歧及最终取舍见第 6 节。
 
 ## 1. 结论
 
@@ -12,7 +12,7 @@
 
 | 原主张 | 实测与判断 |
 |---|---|
-| `make verify` 15–30 秒，可作 Tier 0 内循环 | 两个模型已约 355 秒（`Makefile` 中 `verify` 目标的注释：两部分各约 42、315 秒）。A5 的随机模拟串行跑了约 30 次，每次至多 10 万样本。内循环需要按协议拆出的快速入口，不能用完整 `make verify`。 |
+| `make verify` 15–30 秒，可作 Tier 0 内循环 | `poc1-lifecycle-recheck` 与 `a5-slot-migration` 两个模型已约 355 秒（另有 `external-loop` 约 45 秒，三个模型合计约 400 秒）。A5 的随机模拟串行跑了约 30 次，每次至多 10 万样本。内循环需要按协议拆出的快速入口，不能用完整 `make verify`。 |
 | Apalache 数十秒穷举，深度"远超 2000 种子"，可替代大量 sim 种子 | A5 的符号检查每步代价约三倍（5 步 22 秒、6 步 78 秒），只做到 5 步；一次迁槽（stop → copy → switchTable → rolloutDone → rotate → resume）就要 6 步，5 步只能检查迁槽中途的性质（如 `invNoFalseGone`、`invRowsOnOwner`），到不了迁槽后的 `invConverged`。TLC 穷尽 15 分钟后状态文件达 17 GB。模型步数与 sim 种子不在同一尺度：sim 检查的是真实 Worker、存储与 SQL，规约检查的是抽象协议。sim 的种子数不因形式化而减少。 |
 | 90% 的高危缺陷来自协议时序 | 没有缺陷样本支撑。安全判定（来源、NFKC、污点门、能力交集）与协议同样高危，而且前者用属性测试就能直接验证生产代码。 |
 | PoC #2 对全量 `session.State` 与 `Worker.Step` 建模 | A5 单个协议已 932 行；全量建模会状态爆炸，而这里正是 sim 覆盖最密的地方。只在需要裁决具体组合语义时，建窄切片模型（第 5 节）。 |

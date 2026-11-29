@@ -1,6 +1,6 @@
-# xinli 的生产入口与服务凭据（P4-A11）
+# xinli 的生产入口与服务凭据
 
-实现依据：[Persona 架构](./persona-architecture.md) §8、§10、Q103、Q119；[鉴权](./auth.md)；[MCP 登记](./m5-mcp.md)；[进程角色](./deployment.md)。账号、登录态、权益与逐库注销属于 A12，产品 BFF 属于 B1。
+实现依据：[Persona 架构](./persona-architecture.md) §8、§10、Q103、Q119；[鉴权](./auth.md)；[MCP 登记](./m5-mcp.md)；[进程角色](./deployment.md)。P4-A11 的基础入口、A12（账号、登录态、逐库注销，见 `apps/xinli/account`）与 B1（产品 BFF 与 Persona 查询/命令 API，见 `apps/xinli/bff`）均已实现。
 
 ## 子命令与角色
 
@@ -18,13 +18,13 @@ xinli dev -business-lines demo -kernel-url http://127.0.0.1:8080
 
 | 角色 | 启动内容 |
 |---|---|
-| persona | `/mcp`，保留后续 Persona 查询 API 的路由装配位置 |
+| persona | `/mcp`、`/v1/query/`、`/v1/commands/`（Persona 查询与命令 API） |
 | orchestrator | 持久任务执行、删除待办恢复、自然到期、Persona 注销批量清理、自动调度；任务扫描包含空孤儿清理 |
-| bff | `mountBFF` 挂载点；A11 没有产品接口，也没有假成功路由 |
+| bff | `mountBFF`（挂载 `/v1/` 产品 BFF，可选通过 `-persona-url` 转发远程 Persona）与 `/v1/auth/`、`/v1/captures/` |
 
 只有 Persona 或 BFF 角色才监听 `-addr`。每个生产进程独立监听 `-health-addr`，提供 `/healthz` 与 `/readyz`；只有编排角色的进程无需监听 MCP。就绪检查覆盖本进程使用的 Persona 库，以及编排角色使用的应用库，时限两秒；数据库不可达或缺少迁移返回 503。内核短暂不可用不阻止本地就绪，任务通过既有持久退避恢复。
 
-分开运行时各进程使用相同的 Persona 库，所有编排副本使用相同的应用库；事实与任务的持久扫描恢复工作，不依赖进程内通知。生产不挂载 `/v1/fixture/*`、`/v1/dev/*` 或开发页面和静态资源。BFF 角色目前也使用共享 Persona 存储，就绪不能证明未来账号或产品 API 已实现。
+分开运行时各进程使用相同的 Persona 库，所有编排副本使用相同的应用库；事实与任务的持久扫描恢复工作，不依赖进程内通知。生产不挂载 `/v1/fixture/*`、`/v1/dev/*` 或开发页面和静态资源。
 
 ```sh
 xinli serve -roles persona -addr :8081 -health-addr :9091
@@ -47,11 +47,14 @@ stdout 的首行 JSON 是进程就绪协议。生产含 `health_url`、`roles`�
 | `-addr` | `XINLI_ADDR` | serve `:8081`，dev `127.0.0.1:0` |
 | `-health-addr` | `XINLI_HEALTH_ADDR` | serve `:9091`，dev 不另开探针端口 |
 | `-kernel-url` | `XINLI_KERNEL_URL` | 编排必填；不含用户信息、查询或 fragment |
+| `-persona-url` | `XINLI_PERSONA_URL` | BFF 的 Persona 查询/命令 HTTP 地址；为空时使用进程内 API |
 | `-store` | `XINLI_STORE` | serve 只允许 `pg`；dev 默认 `memory`，可选 `pg` |
 | `-mcp-credentials-file` | `XINLI_MCP_CREDENTIALS_FILE` | 凭据引用 JSON 文件，与下行互斥 |
 | `-mcp-credentials-env` | `XINLI_MCP_CREDENTIALS_ENV` | 凭据引用 JSON 所在变量名 |
 | `-kernel-tokens-file` | `XINLI_KERNEL_TOKENS_FILE` | 按业务线的令牌来源 JSON 文件，与下行互斥 |
 | `-kernel-tokens-env` | `XINLI_KERNEL_TOKENS_ENV` | 令牌来源 JSON 所在变量名 |
+| `-test-identities-file` | `XINLI_TEST_IDENTITIES_FILE` | 测试身份配置引用 JSON 文件 |
+| `-test-identities-env` | `XINLI_TEST_IDENTITIES_ENV` | 测试身份配置引用 JSON 所在环境变量名 |
 | `-kernel-token-env` | `XINLI_KERNEL_TOKEN_ENV` | 兼容单业务线配置，不能与令牌映射并用 |
 | `-kernel-audience` | `XINLI_KERNEL_AUDIENCE` | `yanshi` |
 | `-kernel-token-ttl` | `XINLI_KERNEL_TOKEN_TTL` | `15m`；大于 1 秒、至多 1h，还须符合内核 max_ttl |
@@ -61,6 +64,7 @@ stdout 的首行 JSON 是进程就绪协议。生产含 `health_url`、`roles`�
 | `-console-url` | `XINLI_CONSOLE_URL` | dev 的控制台链接 |
 | `-insecure-dev-mcp` | `XINLI_INSECURE_DEV_MCP` | false；只能 dev，且不得与凭据配置并用 |
 | `-exit-on-stdin-eof` | `XINLI_EXIT_ON_STDIN_EOF` | false；供父进程管理生命周期 |
+| `-fixture-clock-offset` | — | 仅 dev；独立评测夹具的场景时钟偏移 |
 
 `migrate` 只接受两个 DSN 参数。库名须互不相同；若设置了 `YANSHI_PG_DSN`，也检查它的库名，防止误配；该变量不会成为业务库 DSN 的回退。不同 schema 不算独立数据库。未提供内核 DSN 时，部署方仍须保证三库隔离。
 
@@ -126,4 +130,4 @@ dev 默认每业务线生成一把 256-bit 随机凭据，有效期 24 小时，
 
 `internal/eval/capture_pages_test.go` 的直连 SDK 路径也传递登记 headers。`TestXinliFixtureMCPHeadersAcrossBusinessLines` 通过真实 dev 子进程、原就绪解析与运行器同一装配，轮流发现并调用两条业务线的工具；无凭据请求必须返回 401。Persona 的 fixture、Captures 和 Parity 测试均配置测试凭据，Parity 保留原始工具文字、Meta 比较和 golden，不过滤或改写差异。不改内核执行路径、工具说明、AgentDef 或评测基线。
 
-自 2026-11-22（ADR-0060）起 `mcpcap.LoadDir` 只要求 Server 名称在业务线内唯一，Connector 按 (业务线, 名称) 缓存，多条业务线的 `xinli` 登记可以放在同一个内核（此前须分属不同单元）。全账号注销、产品 BFF 与用户登录态仍待 A12/B1；Persona 清理完成不代表逐库注销完成。
+自 2026-11-22（ADR-0060）起 `mcpcap.LoadDir` 只要求 Server 名称在业务线内唯一，Connector 按 (业务线, 名称) 缓存，多条业务线的 `xinli` 登记可以放在同一个内核（此前须分属不同单元）。

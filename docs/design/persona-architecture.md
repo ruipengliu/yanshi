@@ -9,7 +9,7 @@
 ## 0. 结论
 
 - **yanshi 的执行内核能承载 xinli，不需要推倒。** Session、Run、Event、可信结构化片段、来源推导、写入闸门、Retention、委托、评测与模拟测试，正是一个长期运行的个人 Agent 需要的底座。
-- **缺的是两块。** 一是内核的几处原语（§2.3），当时按"第二条业务线也会需要、且业务侧做不到或做了不安全"的；二是更大的一块：生产的业务后端完全没有，目前只有 `persona/` 的内存实现与 `apps/xinli` 的开发进程。
+- **落地情况**：内核扩展原语与三层架构已落地（P0–P4 已实现，`persona/store/pgstore/` 与 `apps/xinli/` 生产入口及服务均已实现），当前正在外部接入阶段（§11）。
 - **分三层**（ADR-0043）：yanshi 内核只管 Agent 怎样可靠、安全地运行；Persona 层管关于一个人的结构化知识；xinli 应用层管产品（账号、设备、识别、渠道、推送、编排）。Persona 与应用层只经公开契约使用内核，内核不认识它们。
 - **扩展范式**：新功能默认只改 Persona 与应用层（§9）；内核先于业务线提供扩展接口，业务线是接口的实现（ADR-0071）。
 
@@ -94,7 +94,7 @@ Persona 按业务线分租户，数据归业务线（ADR-0003 的延伸）：第
 
 ### 3.1 术语
 
-Persona 层术语见 [persona/CONTEXT.md](../../persona/CONTEXT.md)，内核的 `CONTEXT.md` 只保留内核术语。Exchange、Changeset、Revision、Commitment、Project、Awareness 沿用原有定义，已迁入 Persona 术语表；以下新增术语也在其中定义。Span 是平台的分页单位，留在内核。
+Persona 层术语见 [persona/CONTEXT.md](../../persona/CONTEXT.md)，内核的 `CONTEXT.md` 只保留内核术语。Exchange、Changeset、Revision、Commitment、Project、Awareness 沿用原有定义，已迁入 Persona 术语表；Span 随原文与分页迁入业务线（ADR-0052），亦在 Persona 术语表中定义；以下新增术语也在其中定义。
 
 - **Entity（实体）**：Persona 中有稳定 ID 的一个人、组织、概念或事件，带别名。承诺的对方、交谈的参与者、项目的相关方都引用实体。
 - **Note（笔记）**：EndUser 经随口记口述的内容，是本人的话，整理后保存。
@@ -134,7 +134,7 @@ xinli 的 AgentDef 不再把他人的信息写成 Memory 的 `relationship`：�
 | 对外 MCP（OAuth） | 三方 AI | 只读加提议写入，不含旁听原文（[M7 Agent 生态](./m7-agent-ecosystem.md) §3） |
 | 评测夹具契约 | `internal/eval` | HTTP 上的 Seed、State 与用户、业务线的操作（确认归属、改承诺、绑定 Session 等）；评测通过独立进程接入，同一套用例可指向内存实现或生产实现。评分逻辑留在 `internal/eval`，夹具不提供 Check：被测方不做自己的裁判 |
 
-领域核心（变更集检查、期限换算、核对、回执文字）只有一份，生产与评测共用，只是存储不同。回执是给模型看的文本，属于被测行为（[架构评审](../review/2026-10-26-xinli-architecture.md) §3.1）。
+领域核心（变更集检查、期限换算、核对、回执文字）只有一份，生产与评测共用，只是存储不同。回执是给模型看的文本，属于被测行为（[架构评审](../review/archive/2026-10-26-xinli-architecture.md) §3.1）。
 
 ## 4. xinli 应用层
 
@@ -381,7 +381,8 @@ apps/xinli/               xinli 应用层（独立 Go module，模块路径 xinl
   CONTEXT.md
 apps/xinli/agents/        AgentDef（随应用层发布，由内核加载）
 apps/xinli/oneshots/      Oneshot 与发布配置（随应用层发布，由内核加载）
-evals/                    评测用例；夹具经契约指向 Persona
+apps/xinli/evals/          xinli 业务线评测用例与基线
+evals/                    内核评测用例；夹具经契约指向 Persona
 ```
 
 - 领域逻辑在 `persona/`，编排（归集、每周回顾的提交）在 `apps/xinli` 的编排器；内核不 import 二者，所以夹具是独立进程：`apps/xinli` 提供开发用的 `xinli dev`（Persona 的内存实现、MCP、夹具 HTTP、编排器，以及"旁听"开发页面），评测与本地开发服务启动它，按它给出的地址登记 MCP。内核侧只有通用的 MCP 登记与 HTTP API；控制台不展示业务实体。

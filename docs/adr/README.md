@@ -46,7 +46,7 @@
 | [0018](0018-evaluation-with-fixed-suites-and-cross-family-judge.md) | 固定用例集与跨系列评分 | 已修订（2026-10-11） | 已实现 | 三 | 评分模型或与人工一致性漂移；耗时跟不上改动 | — | |
 | [0019](0019-usage-metered-outside-the-log-with-soft-quotas.md) | 用量在日志之外计量，软配额 | accepted | 已实现 | 二 | 对账差额超容忍度；硬配额需求 | — | |
 | [0020](0020-agent-rollout-by-end-user-with-switch-events.md) | AgentDef 按 EndUser 灰度 | accepted | 已实现 | 三 | 需多进程即时一致；需按 EndUser 外的维度分流；需业务方自助发布 | — | |
-| [0021](0021-moderation-before-the-log-fail-closed.md) | 内容安全在写日志前，失败即拒 | 已修订（ADR-0050、ADR-0054） | 部分实现（提供商为模拟） | 二 | 审核故障超过等待上限；流式草稿的监管要求 | — | |
+| [0021](0021-moderation-before-the-log-fail-closed.md) | 内容安全在写日志前，失败即拒 | 已修订（ADR-0052、ADR-0054） | 部分实现（提供商为模拟） | 二 | 审核故障超过等待上限；流式草稿的监管要求 | — | |
 | [0022](0022-health-memories-behind-business-line-consent.md) | 健康类 Memory 须单独同意 | 已修订（2026-11-19：按 EndUser 选择加入） | 已实现 | 二 | 健康之外的敏感类别；评测显示写入指令不可靠 | — | |
 | [0023](0023-memory-write-gate.md) | Memory 写入闸门 | 已修订（2026-11-14；缺陷 2026-11-15 已修复） | 已实现 | 二 | 多语言业务线；误报漏报越过阈值 | — | |
 | [0024](0024-one-connection-per-host-app.md) | 每个 HostApp 一条 Connection | 已修订（2026-11-14） | 已实现 | 二 | 媒体之外仍需第二条长连接 | — | |
@@ -62,7 +62,7 @@
 | [0034](0034-reasoning-streamed-and-recorded.md) | 思考过程流式推送并写日志 | accepted | 已实现 | 三 | 截断妨碍排障；思考审核成主要成本 | — | |
 | [0035](0035-background-calls-for-offline-devices.md) | 离线设备的调用转入后台 | 已修订（2026-11-19：委托调用可转后台，见 0058） | 已实现 | 三 | 离线常超后台时限；子 Session 设备调用需转后台；宽限期明显不合适 | — | |
 | [0038](0038-superseded-memories-are-kept.md) | 被取代的 Memory 保留历史 | accepted | 已实现 | 三 | 历史挤占存储或召回；法规要求更正即删 | — | |
-| [0041](0041-external-loops-decide-platform-acts.md) | 外部循环只做决定，平台执行 | accepted（设计已认可；2026-11-24 契约由 0062 修订） | 未实现 | 二 | 上下文策略不够用；需要流式；开始实现 | 契约被 0062 修订 | |
+| [0041](0041-external-loops-decide-platform-acts.md) | 外部循环只做决定，平台执行 | accepted（2026-11-24 契约由 0062 修订，2026-11-25 步模型调用由 0063 补充） | 已实现（按 0062/0063 实施） | 二 | 上下文策略不够用 | 契约被 0062 修订 | |
 | [0043](0043-kernel-persona-app-layers.md) | 内核、Persona 与应用分三层 | 已修订（2026-11-14；2026-11-29 改内核的判据由 0071 取代） | 已实现 | 一 | 第二条业务线接入；业务侧连续两次绕开内核 | 判据被 0071 取代 | |
 | [0045](0045-schedules-in-the-kernel.md) | 定时是内核的原语 | 已修订（ADR-0050、P2、2026-11-14） | 已实现 | 二 | 第二条业务线接入；xinli 需求超出现有语义 | 承接 0040 的有效保证 | 是 |
 | [0046](0046-business-line-outbox.md) | 拉取式出站流 | 已修订（ADR-0050、P4；2026-11-22 补充迁槽与游标，2026-11-23 补充顺序与分片移除） | 已实现 | 二 | 同上 | — | 是 |
@@ -73,12 +73,12 @@
 | [0053](0053-self-hosted-sandbox-isolation-baseline.md) | 生产沙箱以自托管隔离为基线；默认 gVisor，经 RuntimeClass 选择 | accepted（2026-11-21 修订：选型完成） | 已实现（K8s Provider `internal/sandbox/k8s`，2026-11-21；开发用 Docker） | 二 | 不再承接私有化；gVisor 与 Kata 都无法部署；gVisor 逃逸未及时修复；进程或小文件密集负载占比显著；目标集群冷启动 p95 超过 3 秒；apiserver 成为 exec 瓶颈 | 取代 0010 | |
 | [0054](0054-recoverable-wait-on-moderation-outage.md) | 审核基础设施故障时，Run 可恢复地等待 | accepted（2026-11-15） | 已实现 | 二 | 决定保存待审结果时另立 | 修订 0021 | |
 | [0055](0055-bounded-parallel-delegation-and-artifact-handoff.md) | 有界并行委托与工件交接 | accepted（2026-11-16 定稿，分两期） | 已实现（两期均于 2026-11-16） | 二 | 同上；设备调用也需并行时另立 | 实现时修订 0031 | |
-| [0056](0056-replaceable-context-strategy-and-streaming-loops.md) | 可替换的上下文策略与流式外部循环 | accepted（2026-11-16 定稿） | 未实现 | 二 | 业务线需要上下文策略（A 期）；0041 开始实现（B 期）；需要 Run 内调整、排序或非文字追加 | 实施时修订 0041；外部循环契约见 0062 | |
+| [0056](0056-replaceable-context-strategy-and-streaming-loops.md) | 可替换的上下文策略与流式外部循环 | accepted（2026-11-16 定稿） | 部分实现（B 期流式外部循环随 0062 已实现，自报用量暂不记录；A 期上下文策略未实现） | 二 | 业务线需要上下文策略（A 期）；需要 Run 内调整、排序或非文字追加 | 实施时修订 0041；外部循环契约见 0062 | |
 | [0058](0058-background-delegation.md) | 委托在宽限期后转入后台 | accepted（2026-11-19 定稿） | 已实现 | 二 | 子 Session 设备调用也需转后台；需显式前台/后台选择；后台委托成主要成本 | 修订 0035 第 7 条、0031 | |
 | [0059](0059-idempotent-session-creation-by-derived-id.md) | 建会话以幂等键派生 Session ID | accepted（2026-11-22 定稿） | 已实现 | 三 | 需按键查询或键过期；需平滑轮换密钥；线上观察到复查失败消耗键 | — | |
 | [0060](0060-business-line-definition-access.md) | 业务线声明可用的定义；MCP Server 以 (业务线, 名称) 为键 | accepted（2026-11-22 定稿）；2026-11-29 "互不信任"的裁决由 0071 取代，决定本身继续有效 | 已实现 | 二 | 需同名而内容不同的定义；需自助或分别发布共享定义；需撤销已有 Session 的使用权 | 修订 M4 灰度发布 §1 与部署 §1 |  |
 | [0061](0061-taint-gated-mcp-tools.md) | MCP 写工具按来源条件审批（`taint_gated`） | accepted（2026-11-22 定稿） | 已实现 | 二 | 业务线反馈先查后写审批过多且有可信结果判据；注入判断退出影子模式 | 补充 ADR-0017、ADR-0023；修订 MCP 适配 §2、§3 | |
-| [0062](0062-external-loop-contract.md) | 外部循环的契约：自定义协议、无状态单步与一致性套件 | accepted（2026-11-24 定稿） | 已实现（接缝、契约、客户端、计量与压缩上限，2026-11-24；模拟测试、`looptest` 与参考适配 `sdk/python`，2026-11-25） | 二 | AG-UI 等协议稳定且被目标框架普遍原生支持；状态超 64 KiB 或需跨 Run；三方 Agent 需作外部循环；开始实施 | 修订 0041（契约）；补充 0056 B 期 | |
+| [0062](0062-external-loop-contract.md) | 外部循环的契约：自定义协议、无状态单步与一致性套件 | accepted（2026-11-24 定稿） | 已实现（接缝、契约、客户端、计量与压缩上限，2026-11-24；模拟测试、`looptest` 与参考适配 `sdk/python`，2026-11-25） | 二 | AG-UI 等协议稳定且被目标框架普遍原生支持；状态超 64 KiB 或需跨 Run；三方 Agent 需作外部循环 | 修订 0041（契约）；补充 0056 B 期 | |
 | [0063](0063-loop-model-gateway-and-step-token.md) | 外部循环经内核调用模型，每步请求携带平台签发的步令牌 | accepted（2026-11-25 定稿） | 已实现（步令牌、模型端点、`loop.models`、启动检查、looptest 检查、评测驱动外部循环、参考适配，2026-11-25） | 二 | 外部服务普遍需要内核未接入的提供商；端点成为步时延的主要来源；托管三方需要外部循环；业务线须区分平台签发与共享密钥持有方 | 补充 0062，修订其 Consequences（外部模型用量）；修订 0014 Consequences（yanshi 保存循环的 HMAC 密钥） | |
 | [0064](0064-identity-domains-for-cross-line-grants.md) | 业务线声明身份域，限制跨业务线 Memory Grant | accepted（2026-11-26 定稿） | 已实现 | 二 | 不同域出现节点 ID 碰撞；需跨不同账号体系映射共享；客户要求统一身份；拆域需不可逆清除旧授权 | 补充约束 0003、0014 | |
 | [0065](0065-run-tracing-as-structured-span-logs.md) | 按 Run ID 关联的结构化追踪记录 | accepted（2026-11-27 定稿） | 第 1、2 阶段已实现 | 二 | 需接入 OTLP；采集量超预算；需外部上下文传播；合规要求按 Session 删除 | — | |

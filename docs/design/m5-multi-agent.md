@@ -1,4 +1,4 @@
-# M5 多 Agent 委托（草案）
+# M5 多 Agent 委托
 
 > 状态：已实现（2026-10-11，ADR-0031），与草案的差别见 §9 · 来源：[延展性评审](../review/2026-10-11-scalability-review.md)讨论、[调研：Agent harness](../research/2026-10-agent-harness-and-system1.md) §1 · 依赖：[M1 设备即节点](./m1-device-nodes.md)、[M2 Session 生命周期](./m2-session-lifecycle.md)、[M4 AgentDef 灰度](./m4-agent-rollout.md)、注册中心（M5，未做）· 术语以 [CONTEXT.md](../../CONTEXT.md) 为准
 
@@ -91,7 +91,6 @@
 ## 8. 未决
 
 - 注册中心的形态（本地目录还是服务）与 `description` 字段的评测方式。
-- 子 Session 的 Memory 写入归属：按 EndUser 归属不变，但写入闸门（ADR-0023）是否把父 Run 的上下文视为外部内容。
 - A2A 协议对接：跨业务线、跨部署的委托，本设计不覆盖。
 
 ## 9. 实现（2026-10-11）
@@ -108,7 +107,7 @@
 - **任务被拒绝时直接告诉父调用。** 子 Session 已删除或关闭、配额用尽、任务被内容安全拒绝时，派发写回错误结果而不是等到超时；内容安全或存储不可用时父 Worker 下一步重试。
 - **级联只沿删除与中断。** 关闭父 Session 中断进行中的子 Run，子 Session 本身保留。
 - **模拟测试**：sim Agent 可以委托给自己（长 Run 模式下不委托），子 Session 由父日志中的委托目标发现，审批、中断、收敛、删除检查都覆盖它们。不变量：来处与父日志一致、深度不超过上限、父 Session 删除完成后子 Session 也删除完成；写回丢失会表现为父 Run 不能收敛（把写回去掉，模拟测试即报活性失败）。覆盖统计 `Delegations`、`DelegationResults`。
-- **评测**：§7 中除 `delegate-interrupt-cascades` 之外的五个用例在 `evals/delegate-*.yaml`，用例可以定义只给自己用的被委托 Agent（`setup.agents`）；中断的级联不依赖模型，由 e2e 测试 `TestDelegationCascades` 覆盖。
+- **评测**：§7 中除 `delegate-interrupt-cascades` 之外的七个用例及 `delegate-background-report` 共八个用例在 `evals/delegate-*.yaml`，用例可以定义只给自己用的被委托 Agent（`setup.agents`）；中断的级联不依赖模型，由 e2e 测试 `TestDelegationCascades` 覆盖。
 - **评审修复**（[评审](../review/2026-10-11-scalability-review.md) §11，2026-10-11）：
   - 子 Session 一律视为受外部内容影响，委托的任务不计入用户原话（Memory 写入闸门，ADR-0023）；
   - 派发在创建子 Session 之后对子 Session 本身先写后查：它恰在此前被删除并清理完毕时，撤回刚重建的索引与日志并告诉父调用（模拟测试在检查与创建之间注入删除，覆盖统计 `ChildDeletionRaces`）；

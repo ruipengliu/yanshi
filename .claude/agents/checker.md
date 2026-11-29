@@ -25,7 +25,7 @@ model: haiku
    - 每个失败测试的第一段失败输出（断言信息、panic 及其栈的前 15 行），不超过 40 行；
    - sim 失败信息里的种子与复现命令（`go test ./internal/sim -run <Test> -sim.seed=<N>`）；
    - lint、buf、prettier、编译错误的原文行；
-   - eval 的失败用例名，以及报告中与 `evals/baselines/` 相比退化的指标（通过率、缓存命中）；有 `dev` 时再对每个失败用例运行 `dev evaltrace <用例名>`，摘出失败的那几次中与失败原因相关的调用与回复（每个用例不超过 30 行）。
+   - eval 的失败用例名，以及报告中与 `evals/baselines/` 或 `apps/xinli/evals/baselines/` 相比退化的指标（通过率、缓存命中）；有 `dev` 时再对每个失败用例运行 `dev evaltrace <用例名>`，摘出失败的那几次中与失败原因相关的调用与回复（每个用例不超过 30 行）。
 
 完成标准：每个失败都已列出名称与证据，或明确报告"全绿"。
 

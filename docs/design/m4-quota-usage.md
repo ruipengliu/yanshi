@@ -10,14 +10,15 @@
 
 ## 2. 计量
 
-**Usage（用量）** 是一条记录：业务线、EndUser、类别（`model` / `sandbox`）、模型、输入与输出 token、沙箱执行毫秒数、折算金额、时间。
+**Usage（用量）** 是一条记录：业务线、EndUser、类别（`model` / `oneshot` / `sandbox` / `call` / `speech` / `loop`）、模型、输入与输出 token、沙箱执行毫秒数、折算金额、时间。
 
 - **模型调用**：Run 的每次模型调用（含上下文压缩）在拿到回复后、写日志前记录。顺序如此是因为 token 在调用返回时已经消耗：之后写日志失败（Attempt 被接管、Session 被删除）也应计费。调用失败（无回复）不计费。
 - **单次调用**：`oneshot.Service` 每次模型返回后立即记录，Schema 修复的一次额外调用也计量；输入审核后、准入前检查相同的业务线与 EndUser 配额。`usage.Entry.Oneshot` 为声明的 name@version，Agent 留空，两者互斥；不存输入输出与 Session。返回前复查 EndUser 屏障，计量本身先写后查、必要时匿名化。客户端取消不取消计量，但不能延长单次调用的原总时限。
 - **沙箱执行**：沙箱控制器每执行完一次调用，按执行时长记录；以 call_id 作为幂等键，同一调用被重新投递不重复计费。沙箱空闲保活的时间不计入（属于平台的预热成本）。
 - **Call**：实时语音模型每轮交互的用量（文本与音频的输入、缓存、输出）在收到时记录（kind = `call`，[Call](./m3-call.md) §7）。价格表的条目可另配 `input_audio`、`output_audio` 单价，未配置时按文本单价计。开始 Call 时检查配额，通话中每轮之后复查，用尽时挂断。
 - **按住说话**：每次语音识别与播报记一条（kind = `speech`，[按住说话](./speech.md) §4）。识别的输入记为音频秒数，播报的输出记为字数，价格表按每百万秒、每百万字配置。请求前检查配额。
-- **不计量**：Memory 的嵌入向量（单价极低，后续需要时再加）；评测（不经业务线）。
+- **外部循环**：外部循环每步调用返回后按步计量（`usage.Loop`，`PriceList.Loops`，`loops:` 以 `<业务线>/<名称>` 为键，ADR-0062）；若外部服务经内核模型端点调用模型（ADR-0063），该模型调用另按 `model` 计量。
+- **不计量**：Memory 的嵌入向量（单价极低，后续需要时再加）；评测（不经业务线）；外部循环自报的 `reported_usage`（ADR-0062 暂不记录）。
 
 记录失败（数据库不可用）时记日志与指标后继续：少计一次，而不是重新调用模型、多花一次钱。
 
@@ -92,7 +93,7 @@ type Store interface {
 
 PostgreSQL 实现（迁移 `0007_usage.sql`）：
 
-- `usage_entries`：明细，主键为 ID；`idempotency_key` 保存原幂等键，新 ID 嵌真实 EndUser 槽位后仍以原键去重（ADR-0051 C3b，迁移 0039–0040）。匿名行留原分片，原键保留；按条匿名化使用调用方原 Scope.EndUser，不按 `~` 求槽。
+- `usage_entries`：明细，主键为 ID；`idempotency_key` 保存原幂等键，新 ID 嵌真实 EndUser 槽位后仍以原键去重（ADR-0051 C3b，迁移 0039–0040）。单次调用归属由迁移 `0026_usage_oneshot.sql` 增加 `oneshot` 列（text、非空、默认空字符串），`usage.ByOneshot` 与 `agent` 分组并列，匿名化保留声明归属和费用。匿名行留原分片，原键保留；按条匿名化使用调用方原 Scope.EndUser，不按 `~` 求槽。
 - `usage_hourly(business_line, end_user, hour, shard)`：按小时的金额与 token 聚合；`end_user = ''` 的行是业务线合计。一次记录在同一语句中插入明细，插入成功时累加两行聚合。配额检查只读聚合：EndUser 一天至多 24 行，业务线一个月至多 744 × 16 行。
 
 业务线合计行是热点：同一业务线的每次模型调用都要更新它，并发记录在这一行的行锁上排队。合计行因此按用量 ID 的散列分成 16 片（迁移 `0009_usage_shards.sql`），读取时求和；EndUser 行与匿名行只用第 0 片（同一 EndUser 的并发很低）。压测对比（P=4、W=32、S=256、开启配额检查，每次 30 秒约 1.65 万次记录）：记录语句平均耗时 0.275 → 0.09 ms，配额检查 0.055 → 0.082 ms（多读分片行），两者合计的数据库时间减少约 26%；吞吐不变（约 176 → 178 Run/s，数据库不是瓶颈）。
@@ -138,12 +139,4 @@ PG 在单个 EndUser 的事务中锁住并复核屏障，清理回调经 `pg.Exe
 
 ## 7. 验证结果
 
-- **模拟测试**：配额设得很紧（EndUser 每日 6000 微元，约 1～2 个 Run），并随机注销账号。300 个种子中因配额挂起 196 次、提交被拒 1453 次、挂起后恢复并完成 95 个 Run、注销 139 次，不变量全部成立；PostgreSQL 差分测试逐字节一致。变异检验：去掉模型调用前的配额检查、去掉写入后的删除检查，分别被"超额时记录了模型调用""注销账号的用量未匿名化"两条不变量发现。
-- **模拟测试发现的问题**：最初只在删除记录的原因为 `account_deletion` 时匿名化。Session 先被单独删除、之后才注销账号时，删除记录保留原来的原因，持有该 Session 的 Worker 在注销之后写入的用量带着原 EndUser 留了下来。改为 Session 已删除（不论原因）时把这条用量匿名化（`AnonymizeEntry`）。
-- **端到端**（TokenHub，`-auth jwt`，EndUser 每日 20 微元）：第一个 Run 完成并计量 36 + 81 token = 360 微元（与价格表一致）；随后提交返回 429，`Retry-After` 指向北京时间零点；`/v1/quota` 与 `/v1/usage` 数值一致。
-
-- **开销**（`scripts/bench.sh`，P=4、W=32、S=256、POOL=20，压测模型每个 Run 2 次模型调用）：只计量约 180 Run/s，计量加配额检查（`QUOTA=1`，配额不触发）约 177 Run/s；此前不计量的结果为 188.8 Run/s（m2-scale-test），即每次模型调用多一次写入与两次聚合读取，吞吐下降约 5%。业务线合计行尚未成为瓶颈。
-
-`pricing.yaml` 中 tokenhub 的价格是占位值，上线前按合同价填写。
-
-单次调用归属由迁移 `0026_usage_oneshot.sql` 给 usage_entries 增加 oneshot 列（text、非空、默认空字符串），已有记录不改。`usage.ByOneshot` 与 agent 分组并列；修复的两次调用分别计数，匿名化保留声明归属和费用，业务线合计不变。内存与 PostgreSQL 共用的 usagetest 覆盖写入、分组、互斥与匿名化。
+计量幂等、配额超限挂起恢复、档位与注销匿名化已纳入 `make check`（`usagetest`、`tiertest`）与 `make sim` 持续回归；`pricing.yaml` 中 `ark`、`tokenhub`、`volc/asr-flash`、`volc/seed-tts-2.0` 与 `sandbox` 价格均为占位值，上线前按合同价填写。

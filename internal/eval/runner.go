@@ -1471,7 +1471,7 @@ func (in *instance) submitCaptures(ctx context.Context, sid, businessDay string,
 
 // captureBatches 把旁听按说话时间分批，与真实的 HostApp 一样约每分钟一批（一批至多 maxBatch 段；没有时间的只按段数），
 // 并把每批中的他人按第一次出现的顺序重新编号为 other-1、other-2……：speaker_key 只在一批之内有意义，
-// 用例中全天不变的 key 会掩盖跨批无法比较的问题（docs/review/2026-10-25-xinli-workday.md §8.1）。
+// 用例中全天不变的 key 会掩盖跨批无法比较的问题（docs/review/archive/2026-10-25-xinli-workday.md §8.1）。
 func captureBatches(segs []xinlifixture.CaptureSegment) [][]xinlifixture.CaptureSegment {
 	const maxBatch = 100
 	var out [][]xinlifixture.CaptureSegment

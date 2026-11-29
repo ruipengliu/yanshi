@@ -4,7 +4,7 @@
 
 ## 1. 定位与范围
 
-S1 的定位是"代码解释器"：Agent 编写并运行 Python 来处理数据、计算、出图，单次执行最长分钟级。后续阶段：S2 工件存储与设备↔沙箱文件传递；S3 快照与预热池；S4 生产 Provider（2026-11-21 已选型：K8s，隔离运行时经 RuntimeClass，默认 gVisor，见 ADR-0053 的选型结论与本文 §7）。
+S1 的定位是"代码解释器"：Agent 编写并运行 Python 来处理数据、计算、出图，单次执行最长分钟级。S2 工件存储与设备↔沙箱文件传递、S4 生产 Provider（2026-11-21 已选型：K8s，隔离运行时经 RuntimeClass，默认 gVisor，见 ADR-0053 与本文 §7）已实现；S3 快照与预热池仍为后续阶段。
 
 ## 2. 沙箱即 Node
 
@@ -16,8 +16,10 @@ S1 的定位是"代码解释器"：Agent 编写并运行 Python 来处理数据�
 | `exec` | 否 | 在 `/workspace` 中执行 shell 命令 |
 | `write_file` | 是 | 写工作区文件 |
 | `read_file` | 是 | 读工作区文本文件 |
+| `import_file` | 是 | 把本 Session 的 Artifact 导入 `/workspace` |
+| `export_file` | 是 | 把 `/workspace` 中的文件导出为本 Session 的 Artifact |
 
-在隔离沙箱内执行默认**不需要审批**（ADR-0008：破坏面被限制在沙箱内）。stdout/stderr 各截断到 16KB 返回给模型；完整输出的保存属于 S2。
+在隔离沙箱内执行默认**不需要审批**（ADR-0008：破坏面被限制在沙箱内）。stdout/stderr 各截断到 16KB 返回给模型；调用结果不外置为工件，见[工件](./m2-artifacts.md) §6。
 
 ## 3. 派发与执行
 

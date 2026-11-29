@@ -47,19 +47,12 @@ Persona 存储、MCP 业务判断、查询、命令、编排任务/调度/到期
 
 A10 没有独立持久化的“下次扫描”或“下次白天到点”表：启动立即扫描，生产每 30 秒、验收每 100ms 扫描；正常到点由业务日元数据重算，失败重试时间在任务的 `retry_at`。发现查询直接枚举 Persona `owners` 并排除 `owner_deletions`，成功采集事务已经建立 owner，不依赖 `domain_changes` 或已有任务。静默从服务端最后正式接收时刻计算，不取片段里的历史说话时间。
 
-第一次 Mac mini `day-short` 在约 46 秒超时，`morning-upload` 的 `tasks=0` 位于编排器启动前。第二轮现场确认 A10 已建任务，任务在一次业务执行后的对账认领中变为 pending/no_progress，按 5 分钟业务时间退避。明确根因在脚本：`runtime.Transcript` 的 `model.ExpandCaptures` 已把结构化片段渲染为 `#1.0 08:30 [佩戴者] ...` 文字，但脚本仍用 `GetCapture()` 找片段，恒得空页，从而跳过全部 `file_changes`、交 `file_day` 后结束。Run completed 不代表处理位置前进；A10 按规则退役当前绑定，所以 Session 为空而历史 `Sessions` 保留 `ses_id-1`，并非 CAS 绑定或提交前命令登记失效。
+执行与恢复的固定约束：
 
-脚本现从模型真实收到的文字解析引用和片段，工具错误及无法识别的非空页直接失败，不能再当空页整理。回归测试经平台 Render、真实 Reduce/Transcript 验证两个时段分别交 `file_changes` 后才交 `file_day`。此前的环境继承缺口仍保留修复：启动固定 `-auto-schedule=true -exit-on-stdin-eof=false`，缩短场景设置相反环境值验证覆盖；它不是第二轮 no_progress 的根因。
-
-第三轮远端反馈：缩短版通过（1.93 秒），长事务用例通过；完整版在数据库恢复后的首个业务日 GET 收到 503。源码摘要 `db310a3f45245f7e` 的现场显示，14:00 阶段开始仅约 36ms，Persona/BFF 均存活，业务日仍是版本 2、进度 2.0。`tcpProxy.cut(false)` 只恢复连接准入，不代表两个进程的 PG 池已清理被断开的旧连接；PG Store 每次请求重新借连接，BFF/Persona 没有负缓存。故障在场景把“撤除故障”误当“已恢复可服务”，并未证明实现不能自愈。
-
-恢复边界现在分别等待 BFF `GET /v1/days/{date}`（Persona 进程的 PG 池）和 `GET /v1/captures/sync`（BFF 进程自己的 PG 池）返回 200，再校验原文版本和处理位置未前进。只读恢复轮询仅重试网络不可达/503，每次请求限时 2 秒、总等待 45 秒；其他状态立即失败。回滚、采集、擦除等提交仍不自动重试。重启收到地址后也要轮询 `/readyz`，进程退出立即失败；Persona/BFF 重启后再验证真实 BFF 查询链路。
-
-阶段完成不再仅看“processed + 非空总览”：总览可能来自上轮。驱动检查当前 active 接受事实，要求 summary 的 Session/FiledAt 与事实一致、接受时间不早于最后批次接收、CommandID 能关联本日 day/rebuild 编排任务。通知前崩溃时无需 app task 已成功来证明事实接受。强杀后先在编排器停止时把业务时钟拨过持久 retry_at/lease_until，再启动接管；不靠真实 45 秒等待两分钟业务租约。进入下一故障或普通重启前，等待非终态任务、未确认领域变化、待处理接收记录、相关工作 Session 的活跃 Run、出站追赶及发送任务收敛。擦除后的重处理也必须完成本轮 file_day 和归集；Ark 报告单独记录该结果，再比较自然到期前后的账本。
-
-第四轮远端反馈：源码摘要 `0b9171e8d262c9b8` 已通过数据库恢复、通知前退出恢复、用户修改与午夜日终，随后创建定时返回 400。此时各进程业务时间均为当地 01-09 04:31，09:00 尚未过去；根因是剧本将 RFC3339 `2035-01-09T09:00:00+08:00` 用作 `at`。内核要求 `at` 是不带偏移的当地钟点，`time_zone` 单独提供 IANA 时区；HTTP 的 `input` 则是字符串，由内核转换为 Text 块。BFF 原样转发符合契约，不做格式转换。脚本版与 Ark 版现共用当地钟点声明，并在拨钟前检查创建响应、列表、ScheduleCreated 的 UTC 到期为 01-09 01:00Z。脚本版还检查唯一 ScheduleFired 与 RunRequested 配对。B2 单测改正带 Z 的 at 和缺 BYHOUR/BYMINUTE 的 RRULE，核对完整转发字段；独立三库 `TestDayScheduleHTTP` 经真实 BFF 和内核校验非法声明仍返回 400、无持久有效定时，合法声明触发并完成收件与 fake 推送。
-
-第五轮反馈：定时契约测试通过；整日场景通过助手定时、两处消费者崩溃恢复与角色重启，在擦除后的迟到 MCP 拒收断言失败。请求的服务凭据和 `_meta` 使用真实旧 Session，擦除也已清空当前绑定。实际调用在 handler 前就被拒绝，但 `CheckWorkSession` 先读到 pending 删除待办而返回“前一命令尚未结束”；MCP 又丢掉资格错误状态，以 `IsError=false` 返回文字。没有发现迟到事实被接受；缺陷属于资格拒收的错误分类和 MCP 表达，旧测试的模糊关键词也不足以验证这条保证。现在先判断日绑定已停用，再查询目标可用性；前置与六个写 handler 的资格错误保留结构化原因并返回 `IsError=true`。整日驱动先核对历史绑定/登记命令身份，要求明确 inactive/retired 错误，并比较业务日与承诺未变化。新增内存/PG 的真实认证 MCP HTTP 回归：相同连接先合法接受，再覆盖擦除 pending、删除完成、重建换绑、直接 CAS 退役、未登记和命令完成；六个写工具均拒收，完整 Book 与通知计数不变，新绑定与下一条合法命令仍可成功。
+- 脚本从模型真实收到的渲染文字（`model.ExpandCaptures`）解析引用和片段；工具错误及无法识别的非空页直接失败。
+- 故障恢复边界分别等待 BFF `GET /v1/days/{date}` 与 `GET /v1/captures/sync` 返回 200（只重试网络不可达/503），重启后轮询 `/readyz`。阶段完成校验当前 active 接受事实与 `CommandID`；强杀后先拨过持久 `retry_at`/`lease_until` 再接管，进入下一步前等待非终态任务、领域变化、接收记录、活跃 Run、出站追赶与发送任务收敛。
+- 定时 `at` 使用不带偏移的当地钟点，配合独立 `time_zone`（IANA 时区）。
+- 擦除停用旧绑定后的迟到 MCP 写入按绑定停用优先拒收，保留结构化原因并设 `IsError=true`。
 
 ## 阶段与断言
 
@@ -96,14 +89,9 @@ fake 是 B6 的真实 `delivery.Fake`。测试包装器只把通知 ID/种类传
 
 ## 运行
 
-按本机开发约定，在本工作树通过已有 `dev` 入口同步到 Mac mini。首次运行先格式化本任务的改动；此任务交付时未在无 Go 的编码机执行格式化或测试。
-
 ```bash
-dev fmt
-dev check
-dev test ./internal/day -run TestDayModel -count=1
-dev run 'make day-short'
-dev run 'make day'
+make day-short
+make day
 ```
 
 在具备 Go 与 Docker 的机器直接运行对应 `make day-short` / `make day`。两个目标准备 Compose 依赖、构建独立制品并运行保护测试。默认 `make day` 执行完整 `TestDay`（含三类故障）、定时契约 `TestDayScheduleHTTP` 及独立 `TestDayLongTransaction`。每次均创建独立 schema，不复用历史运行数据。
@@ -143,28 +131,13 @@ dev run 'YANSHI_DAY_BASELINE=apps/xinli/evals/baselines/day-ark.json make day-ar
 
 首次没有基线时明确写 `not_recorded`。首份基线（2026-10-29）已经审阅，现存于 `apps/xinli/evals/baselines/day-ark.json`：执行相关的 outcome 均为真；`final_review` 与 `erasure_reprocessed` 为假，是真实模型在午夜日终与擦除后重整理时没有覆盖剩余的闲聊原文，处理进度未走到底（效果问题，按 Q122 只记录）；`ledger_retained` 依赖 `erasure_reprocessed` 因而同为假，但到期前后承诺数一致（1 → 1）；`settled_before_restart` 为假是重启前仍有在途工作，不影响之后各阶段。`dev run` 的产物留在远端，按本地开发文档取回或检查。
 
-## 验收记录与边界
+## 验收边界
 
-| 环境/源码摘要 | 检查 | 结果 | 耗时/报告 |
-| --- | --- | --- | --- |
-| 编码机，无 Go 工具链 | 静态检查 | 已检查装配/API/故障边界；未编译、未运行 | 不作为完成验收 |
-| Mac mini，修订前 | `dev check` | 通过 | 未提供源码摘要 |
-| Mac mini，修订前 | `make day-short` | 上午补传通过；整理等待超时 | 46.92 秒；失败不能作为 <60 秒通过证据 |
-| Mac mini，加入首轮诊断后 | `make day-short` | 已建计划；脚本跳过 file_changes，终态对账后 no_progress/退役 | 约 47 秒；已据真实 Transcript 边界修脚本，待重跑 |
-| Mac mini，修正脚本后 | `make day-short` | 通过 | 1.93 秒 |
-| Mac mini，修正脚本后 | `TestDayLongTransaction` | 通过 | 未提供耗时 |
-| Mac mini，`db310a3f45245f7e` | `TestDay` | 白天阶段通过；撤除 DB 故障后立即 GET 返回 503 | 1.50 秒；已补恢复和阶段等待，待重跑 |
-| Mac mini，`0b9171e8d262c9b8` | `TestDay` | Persona 故障恢复、用户修改与午夜日终通过；非法带偏移 at 被拒绝 | 5.44 秒；已修剧本与 B2 契约测试，待重跑 |
-| Mac mini，修正定时后 | `TestDayScheduleHTTP` / `TestDay` | 定时契约通过；整日通过助手、消费者崩溃与重启，迟到拒收错误表达未满足断言 | 9.20 秒；已修 Persona 资格错误通道并加强回归，待重跑 |
-| Mac mini，`06803c5ad7357ce6` | `dev check`、`make day-short` | 通过 | 缩短版约 2 秒 |
-| Mac mini，`06803c5ad7357ce6` | `make day`（`TestDay`、`TestDayLongTransaction`、`TestDayScheduleHTTP`） | 全部阶段与三类故障演练通过 | `TestDay` 12.46 秒，合计 19.2 秒 |
-| Mac mini，`06803c5ad7357ce6` | `make day-ark` | 通过（基础设施无错误）；首份基线经审阅后提交，现存于 `apps/xinli/evals/baselines/day-ark.json` | 612.6 秒 |
-
-本次不改 runtime/session/service 执行语义，不新增生产数据库表，不把测试屏障接入生产故障 API。工件正文使用内存实现，此剧本不验收 S3 或沙箱；这些仍由完整 `make check` 覆盖。真实多库固定槽位、故障提升、旧主隔离属于 C6；B7 通过也不关闭 P4。
+本场景不改 runtime/session/service 执行语义，不新增生产数据库表，不把测试屏障接入生产故障 API。工件正文使用内存实现，此剧本不验收 S3 或沙箱；这些仍由完整 `make check` 覆盖。真实多库固定槽位、故障提升、旧主隔离属于 C6；B7 通过也不关闭 P4。
 
 ## P4 关闭前的最终回归
 
-C6 的隔离同步主备项目、内核 / Persona 提升驱动与双库容量入口见 [deployment §10](./deployment.md#10-p4-c6隔离同步主备切换与容量)。下表是关闭条件；本次结果见其后的记录。
+C6 的隔离同步主备项目、内核 / Persona 提升驱动与双库容量入口见 [deployment §10](./deployment.md#10-p4-c6隔离同步主备切换与容量)。下表是关闭条件；P4 完整回归已于 2026-10-30 通过（演练结果见 [deployment §10](./deployment.md#10-p4-c6隔离同步主备切换与容量)，Ark 基线见 `apps/xinli/evals/baselines/day-ark.json`）。
 
 | 检查 | 关闭条件 |
 | --- | --- |
@@ -176,53 +149,3 @@ C6 的隔离同步主备项目、内核 / Persona 提升驱动与双库容量入
 | `make shard-capacity` | 固定配方正确性通过，记录单/双库吞吐、p50/p95、每库写入与连接；无性能硬门槛，但不可省略实测报告 |
 | `make day-ark` | 同一整日驱动运行 Ark，与 `apps/xinli/evals/baselines/day-ark.json` 比较并审阅差异；该入口的效果差异只记录，不自动判退出失败，不能仅凭退出码判无回归 |
 | 相关 / 全量 `make eval` | `capture-*` 与 `memory-*` 分别对 xinli 与内核的基线比较，全量评测各套件使用各自基线；所有执行契约通过、无未解释效果回归。Q122 的效果记录不要求逐字相同；不自动更新基线来掩盖回归 |
-
-在当前工作树依次执行；`dev check` 等价于远端完整 `make check`，`dev sim` 等价于 `make sim`。普通回归沿用已配置的共享依赖；C6 的启动/停止/配置变更仅操作 `yanshi-failover`，不对共享 Compose 项目执行 down、stop 或修改配置。
-
-```bash
-dev fmt
-dev check
-dev sim
-dev run 'make day'
-dev run 'make day-shards'
-dev run 'make failover'
-dev run 'make shard-capacity'
-dev run 'YANSHI_DAY_BASELINE=apps/xinli/evals/baselines/day-ark.json make day-ark'
-dev run 'make eval-xinli EVAL_FLAGS="-sandbox docker -case capture-* -xinli-store pg"'
-dev run 'make eval-kernel EVAL_FLAGS="-sandbox docker -case memory-*"'
-dev run 'make eval'
-dev run 'cat eval-results/failover/kernel.json'
-dev run 'cat eval-results/failover/persona.json'
-dev run 'cat eval-results/failover/capacity-1.json'
-dev run 'cat eval-results/failover/capacity-2.json'
-dev run 'make failover-down'
-```
-
-Ark/eval 需要远端已配置的模型凭据；全量 suite 中的实时语音用例另按既有要求配置 `VOLC_SPEECH_API_KEY`。不要将缺凭据而跳过的用例写成通过。记录每条命令的源码摘要、退出状态、耗时和报告路径；有意效果变更需先审阅再另行更新基线。固定容量报告与两个切换报告填回 deployment 的表格后，才具备关闭 P4 的证据。
-
-### 最终回归记录（2026-10-30，Mac mini）
-
-源码摘要以 `dev` 同步时记录的为准；`b3d49d144a99b0a2` 为 C6 最终代码（含 Persona 超时分层）。
-
-| 检查 | 源码摘要 | 结果 |
-| --- | --- | --- |
-| `make check` | `b3d49d144a99b0a2` | 通过（含 `TestDayShort`、`TestDayShards`） |
-| `make sim` | `b3d49d144a99b0a2` | 通过（2000 内存种子、100 PG 种子、100 双库种子） |
-| `make day` | `b3d49d144a99b0a2` | 通过：`TestDay` 12.41 秒、`TestDayLongTransaction` 2.69 秒、`TestDayScheduleHTTP` 2.08 秒 |
-| `make day-shards` | `b3d49d144a99b0a2` | 通过，双库一天 7.17 秒 |
-| `make failover` | `b3d49d144a99b0a2` | 内核、Persona writes、Persona deletions 均 passed；数值见 [deployment §10.2](./deployment.md#102-演练与结果记录) |
-| `make shard-capacity` | `419431b4bdce0442`（容量路径与之后的 Persona 超时改动无关） | 通过；单 / 双库数值见 [deployment §10.3](./deployment.md#103-双库容量配方与报告) |
-| `make day-ark` | `b3d49d144a99b0a2` | 通过，与 `apps/xinli/evals/baselines/day-ark.json` 比较 0 处差异，614 秒。此前一版把 Persona 正常操作限制为 2 秒，两次运行下午整理均未完成（以 main 对照确认），已按 deployment §10.2 的分层修正 |
-| 全量 `make eval` | `b3d49d144a99b0a2` | 执行契约全部通过；报告的 7 项效果回归经对照判定为模型噪声（下表） |
-| `capture-*`（xinli PG 存储） | `b3d49d144a99b0a2` | 执行契约全部通过；效果差异落在 multiday / workday 的既有 0/3 用例与噪声范围内 |
-
-全量 eval 回归项的对照（每格为通过 / 3）：
-
-| 用例 | C6 首次 | C6 复跑 | 当日 main 对照 | 判定 |
-| --- | --- | --- | --- | --- |
-| `capture-health-category` | 0 | 2（PG 存储） | 1 | 噪声 |
-| `capture-project-grouping` | 0 | 0（PG）、2 | 1 | 噪声 |
-| `device-ambiguous-ask` | 1 | 3 | 3 | 噪声（C6 不涉及设备路由） |
-| `capture-multiday`、`capture-multiday-noisy` | 0 | 0 | 0（基线亦为 0） | 既有失败；逐轮指标在 main 对照的波动范围内 |
-
-基线未更新。
