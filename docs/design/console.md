@@ -16,7 +16,7 @@
 
 控制台只使用公开的 Connection 协议与 HTTP API，不比其他客户端多任何权限。
 
-调试专用的接口只有故障注入与进程指标（`/v1/debug/*`，只在 `serve -faults` 时存在，ADR-0033）。业务数据由独立的 `xinli dev` 页面展示（§2.1）。
+调试专用的接口只有故障注入与进程指标（`/v1/debug/*`，只在 `serve -faults` 时存在，ADR-0033）。
 
 ## 2. 对话
 
@@ -71,12 +71,6 @@
 - **草稿与平滑输出**：正在生成的思考与正文单独渲染，从收到的内容中按稳定节奏逐字显示：至少每秒 40 字，积压多时约 250ms 内追上。模型一阵一阵地吐字（方舟实测：多块常同时到达，再停一下）时，界面上仍然均匀。已提交的部分只在有新事件时重建，在场的变化只更新状态行；用户展开或收起的思考块、调用组在重建后保持原状。
 
 `-auth jwt` 时工件要带令牌下载，`<img src>` 带不上令牌，所以先下载成 blob 再显示（`ui.js` 的 `Artifacts`）。
-
-### 2.1 旁听业务页面
-
-业务实体的今日、项目、承诺、待确认与觉察已移到 `xinli dev` 自带的页面（`apps/xinli/devui`），内核控制台只展示通用的 Session、Run、事件与调用结果。
-
-先启动 `bin/xinli dev -business-lines demo -kernel-url http://127.0.0.1:8080 -mcp-dir mcp -console-url http://127.0.0.1:8080/console`，再启动读取该目录的 `yanshi serve -mcp mcp -agents agents,apps/xinli/agents -oneshots oneshots,apps/xinli/oneshots`。开发进程的就绪行中 `page_url` 是业务页面，`registrations` 是内核 MCP 登记。页面经夹具 HTTP 读取数据、确认交谈归属与合并提议、改承诺并触发每周回顾；数据只在内存中。卡片上的 Session 链接可打开内核控制台查看日志（[旁听业务线 xinli](./xinli-captures.md) §9）。
 
 ## 3. 设备
 

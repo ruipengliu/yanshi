@@ -15,7 +15,7 @@ uv sync --frozen
 .venv/bin/python -m yanshi_loop --framework pydantic --port 8001 --model-base-url http://127.0.0.1:8080/v1/loop
 ```
 
-在 `loops/*.yaml` 登记适配器地址 `http://127.0.0.1:8001`，配置 `token_keys`，并在 AgentDef 的 `loop` 中写 `server` 与 `models`。评测用 `yanshi eval -loop xinli-loop=http://127.0.0.1:8001`，其中服务名与 AgentDef 一致。此时适配器的 `--model-base-url` 指向评测端点 `http://127.0.0.1:18472/v1/loop`。见[评测运行说明](../../docs/design/m4-eval.md#3-运行)。
+在 `loops/*.yaml` 登记适配器地址 `http://127.0.0.1:8001`，配置 `token_keys`，并在 AgentDef 的 `loop` 中写 `server` 与 `models`。评测用 `yanshi eval -loop example-loop=http://127.0.0.1:8001`，其中服务名与 AgentDef 一致。此时适配器的 `--model-base-url` 指向评测端点 `http://127.0.0.1:18472/v1/loop`。见[评测运行说明](../../docs/design/m4-eval.md#3-运行)。
 
 以下 Make 目标从仓库根目录运行。真实模型的冒烟评测：`make eval-loop`（`LOOP_FRAMEWORK=pydantic|langgraph`，消耗真实 token），用例在 `evals/loop`。
 

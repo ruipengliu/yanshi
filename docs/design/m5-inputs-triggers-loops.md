@@ -61,7 +61,7 @@
 
 ```yaml
 loop:
-  server: xinli-loop        # loops/*.yaml 中的登记
+  server: example-loop        # loops/*.yaml 中的登记
   models: [ark/doubao-seed-2-1-260915]  # 可选：经内核模型端点可用的模型（ADR-0063 第 3 条），评测换模型时替换
 context:
   summary_model: ark/doubao-seed-2-1-lite-260915:minimal  # 默认 scope: session 时必填
@@ -105,7 +105,7 @@ Event 仍是唯一事实源。可信页只由 Worker 校验、审核后写入，
 
 ## 10. 测试与评测
 
-保留 attested 来源、写入闸门、注入判断及模拟故障覆盖。Persona 分页与冻结 golden 对比；流、内核提交、读取位置和回执的测试已删除。外部循环的超时、状态与回放验证仍按 §7 实施。
+保留 attested 来源、写入闸门、注入判断及模拟故障覆盖。外部循环的超时、状态与回放验证仍按 §7 实施。
 
 ## 11. 兼容与实施
 

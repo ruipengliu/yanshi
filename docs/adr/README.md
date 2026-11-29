@@ -8,11 +8,11 @@
 - **"实施状态"** 依据 ADR 自述与代码：已实现、部分实现、未实现，或"未核对"（只读过决定，没有核对代码）。
 - **"分级"** 按推翻代价 × 被依赖程度：一级是推翻即重写，二级是结构性约束，三级是局部决定。全部现行 ADR 都有"重审条件"小节（三级的于 2026-11-19 补齐）。
 - **"方向，待定稿"** 是已批准方向、尚未实现的 ADR：实施前先定稿其中"待回答的问题"；实现之前照旧按它要修订的 ADR 执行。
-- **"单线"** 标为"是"的，是按通用设计、需求与使用却都来自 xinli 的机制，第二条业务线接入时复核（ADR-0043 的修订）。
+- **"单线"** 标为"是"的，清理前仅在一个业务产品中验证过。下一次业务接入时复核。
 
 ## 管理规则
 
-- **按层存放。** 内核 ADR 在本目录；Persona 的在 [`persona/docs/adr`](../../persona/docs/adr/)，应用层的在 `apps/<业务线>/docs/adr`（xinli：[`apps/xinli/docs/adr`](../../apps/xinli/docs/adr/)）。业务 ADR 不占内核编号，各目录自己编号；引用时写"Persona ADR-0001""xinli ADR-0001"。
+- **存放位置。** 本目录登记内核 ADR。仓库范围见 ADR-0072。
 - **纠正事实**（进度、已过时的后果）：直接修改正文，在改动处注明日期。
 - **标明边界**（当前能力边界、尚未实现、现行技术选择）：直接在正文中标明，注明日期。
 - **架构改变**：写新 ADR，与旧 ADR 双向链接。
@@ -63,8 +63,7 @@
 | [0035](0035-background-calls-for-offline-devices.md) | 离线设备的调用转入后台 | 已修订（2026-11-19：委托调用可转后台，见 0058） | 已实现 | 三 | 离线常超后台时限；子 Session 设备调用需转后台；宽限期明显不合适 | — | |
 | [0038](0038-superseded-memories-are-kept.md) | 被取代的 Memory 保留历史 | accepted | 已实现 | 三 | 历史挤占存储或召回；法规要求更正即删 | — | |
 | [0041](0041-external-loops-decide-platform-acts.md) | 外部循环只做决定，平台执行 | accepted（2026-11-24 契约由 0062 修订，2026-11-25 步模型调用由 0063 补充） | 已实现（按 0062/0063 实施） | 二 | 上下文策略不够用 | 契约被 0062 修订 | |
-| [0043](0043-kernel-persona-app-layers.md) | 内核、Persona 与应用分三层 | 已修订（2026-11-14；2026-11-29 改内核的判据由 0071 取代） | 已实现 | 一 | 第二条业务线接入；业务侧连续两次绕开内核 | 判据被 0071 取代 | |
-| [0045](0045-schedules-in-the-kernel.md) | 定时是内核的原语 | 已修订（ADR-0050、P2、2026-11-14） | 已实现 | 二 | 第二条业务线接入；xinli 需求超出现有语义 | 承接 0040 的有效保证 | 是 |
+| [0045](0045-schedules-in-the-kernel.md) | 定时是内核的原语 | 已修订（ADR-0050、P2、2026-11-14） | 已实现 | 二 | 第二条业务线接入；新需求超出现有语义 | 承接 0040 的有效保证 | 是 |
 | [0046](0046-business-line-outbox.md) | 拉取式出站流 | 已修订（ADR-0050、P4；2026-11-22 补充迁槽与游标，2026-11-23 补充顺序与分片移除） | 已实现 | 二 | 同上 | — | 是 |
 | [0047](0047-oneshot-model-calls.md) | 无会话的单次调用 | 已修订（2026-10-28） | 已实现 | 二 | 同上 | — | 是 |
 | [0048](0048-third-party-agents.md) | 三方 Agent | accepted | 未实现 | 二 | 三方托管实施前；"听过他人旁听"开始实现 | — | |
@@ -83,29 +82,21 @@
 | [0064](0064-identity-domains-for-cross-line-grants.md) | 业务线声明身份域，限制跨业务线 Memory Grant | accepted（2026-11-26 定稿） | 已实现 | 二 | 不同域出现节点 ID 碰撞；需跨不同账号体系映射共享；客户要求统一身份；拆域需不可逆清除旧授权 | 补充约束 0003、0014 | |
 | [0065](0065-run-tracing-as-structured-span-logs.md) | 按 Run ID 关联的结构化追踪记录 | accepted（2026-11-27 定稿） | 第 1、2 阶段已实现 | 二 | 需接入 OTLP；采集量超预算；需外部上下文传播；合规要求按 Session 删除 | — | |
 | [0066](0066-input-status-by-server-side-scan.md) | 在服务端扫描日志查询输入状态 | accepted（2026-11-28 定稿） | 已实现 | 二 | 线上出现 `scan_budget_exceeded`；查询 p99 超过 250 ms 或扫描读量 p99 超过 2048 条 Event；第二条业务线需要；需按接受序号查询；需长期提交去重 | — | 是 |
-| [0071](0071-kernel-extension-interfaces-ahead-of-business-lines.md) | 内核先于业务线抽象扩展接口；同一单元内的业务线互信 | accepted（2026-11-29） | 方向已定，扩展接口待逐项实施 | 一 | 不受信任的接入方需进入同一单元；扩展接口只有 xinli 能用或被连续绕开；第二条业务线接入时接口需破坏性修改 | 取代 0043 的改内核判据、0060 的"互不信任"裁决 | |
+| [0071](0071-kernel-extension-interfaces-ahead-of-business-lines.md) | 内核先于业务线抽象扩展接口；同一单元内的业务线互信 | accepted（2026-11-29） | 方向已定，扩展接口待逐项实施 | 一 | 不受信任的接入方需进入同一单元；扩展接口只适用于单个产品或被连续绕开；第二条业务线接入时接口需破坏性修改 | 取代 0043 的改内核判据、0060 的"互不信任"裁决 | |
+| [0072](0072-kernel-only-repository.md) | 仓库保留内核及公开契约 | accepted（2026-11-29） | 已实施 | 一 | 重设计确定新的仓库与发布边界 | 取代 0043 的仓库分层 | |
 
 ## 已取代、迁出或不实施的内核 ADR
 
-正文是历史记录，现行规则在"取代关系"指向的 ADR。编号 0067–0070 曾用于一版业务线模型，随提交 9e7368d 回滚，不复用。
+正文是历史记录，现行规则在"取代关系"指向的 ADR。编号 0067–0070 曾用于一版业务线模型，随提交 9e7368d 回滚，不复用。0042、0043 已移入清理前快照，编号保留。
 
 | ADR | 标题 | 状态 | 取代关系 |
 |---|---|---|---|
 | [0010](0010-k8s-gvisor-for-production-sandboxes.md) | 生产沙箱用 K8s + gVisor | 被取代 | 被 0053 取代 |
 | [0036](0036-captures-are-text-only.md) | 旁听只收文字，信任按说话人区分 | 被取代（正文与现行实现不符） | 被 0052 取代 |
-| [0037](0037-tiered-retention-by-daily-capture-sessions.md) | 以每日旁听 Session 分级保留 | 被取代 / 已迁出 | 内核部分被 0052 取代；业务部分迁至 xinli ADR-0001 |
+| [0037](0037-tiered-retention-by-daily-capture-sessions.md) | 以每日旁听 Session 分级保留 | 被取代 / 已迁出 | 内核部分被 0052 取代；业务部分见清理前快照 |
 | [0039](0039-captures-by-stream-provenance-derived.md) | 采集按流登记，来源由平台推导 | 被取代 | 被 0052 取代 |
 | [0040](0040-platform-triggers-declared-in-agentdef.md) | 平台按 AgentDef 的声明触发 Run | 被取代，不实施 | 被 0045、0050（现 0052）取代 |
-| [0042](0042-xinli-entities-by-changeset.md) | xinli 的知识按实体维护、以变更集写入 | 已迁出 | 迁至 Persona ADR-0001 |
 | [0044](0044-capture-text-store-and-erasure.md) | Capture 正文移出日志，按引用擦除 | 被取代 | 被 0050（现 0052）取代 |
 | [0049](0049-read-positions-advance-on-business-acks.md) | 交付确认，读取位置按回执推进 | 被取代 | 被 0050（现 0052）取代 |
 | [0050](0050-capture-text-in-the-business-line.md) | 旁听原文存放在业务线 | 被取代 | 被 0052 整合并取代 |
 | [0057](0057-legacy-shard-migration.md) | 存量分片迁移 | 不实施（2026-11-15：旧格式 ID 兼容已删除，前提不成立） | 被 0051 的 2026-11-15 修订取代 |
-
-## 业务层 ADR
-
-| ADR | 标题 | 来源 |
-|---|---|---|
-| [Persona ADR-0001](../../persona/docs/adr/0001-entities-by-changeset.md) | xinli 的知识按实体维护、以变更集写入，交谈由模型划定 | 原内核 ADR-0042（2026-11-14 迁入，修订"人不建模"） |
-| [xinli ADR-0001](../../apps/xinli/docs/adr/0001-daily-work-sessions-and-projects.md) | 按业务日分工作 Session，摘要归集到长期的 Project | 拆自内核 ADR-0037 的业务部分 |
-| [Persona ADR-0002](../../persona/docs/adr/0002-on-demand-reads-and-incremental-materialization.md) | 按需读取与增量物化，变更集仍是事实源（accepted；第一期按需读取已实现 2026-11-16，第二期待复测决定） | ADR 评审 §3.2；实现时修订 Persona 架构 §13 Q93 |

@@ -123,3 +123,16 @@ func TestReportCompletedAverages(t *testing.T) {
 		t.Fatalf("完成均值: %+v，未完成合计: %+v", got, c.IncompleteCost)
 	}
 }
+
+func TestCompareMetricDrop(t *testing.T) {
+	report := func(precision, recall Metric) *Report {
+		return &Report{Cases: []CaseResult{{Name: "c", PassRate: 1, Metrics: map[string]Metric{
+			"turn 1: precision": precision, "turn 1: recall": recall,
+		}}}}
+	}
+	base := report(Metric{Mean: 0.8, Std: 0.02, N: 3}, Metric{Mean: 0.8, Std: 0.2, N: 3})
+	current := report(Metric{Mean: 0.65, Std: 0.02, N: 3}, Metric{Mean: 0.65, Std: 0.2, N: 3})
+	if got := Compare(base, current); len(got) != 1 || !strings.Contains(got[0], "precision") {
+		t.Fatalf("regressions = %q", got)
+	}
+}

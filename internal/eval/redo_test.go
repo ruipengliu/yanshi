@@ -6,7 +6,7 @@ import (
 )
 
 func TestLoadRedoTurns(t *testing.T) {
-	for _, extra := range []string{"input: hello", `input: ""`, "input: null", "scheduled: true", "await_background: true", "advance_to_next_schedule: true", "new_session: true", "card_action: {}", "ui_context: {}", "from_device: pc", "captures_file: missing.yaml", "captures: [{speaker: wearer, text: hello}]", "xinli_edit: [{gold: x}]"} {
+	for _, extra := range []string{"input: hello", `input: ""`, "input: null", "scheduled: true", "await_background: true", "advance_to_next_schedule: true", "new_session: true", "card_action: {}", "ui_context: {}", "from_device: pc"} {
 		t.Run(extra, func(t *testing.T) {
 			dir := t.TempDir()
 			writeCase(t, dir, "invalid", "name: invalid\nturns:\n  - input: hello\n  - redo: true\n    "+extra+"\n")

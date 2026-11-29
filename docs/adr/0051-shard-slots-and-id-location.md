@@ -8,7 +8,7 @@ status: accepted
 
 > **修订（2026-11-15）：删除旧格式 ID 的兼容。** 系统上线前删除了无版本 ID 的解析、兼容清单与库 0 回退（`legacy_data_in_shard0`）、`derived` 定位类别和历史命名空间预检（`id-preflight`）。所有 ID 都必须带版本，无版本 ID 与损坏的 ID 一样报错；部署配置只含版本标签与槽位表。§5 已按此改写，"旧数据迁离库 0"的阶段缺口随之消失，[ADR-0057](0057-legacy-shard-migration.md) 不再需要。
 
-[ADR-0028](0028-shard-keys.md) 确定 Session / EndUser 两类键。本决定固定持久 ID、槽位定位与停写约束；实现包含按键多库装配、有界遍历、部分可服务、逐片出站消费与分片身份。隔离同步主备演练、容量配方与实测结果见 [部署 §10](../design/deployment.md#10-p4-c6隔离同步主备切换与容量)，最终验收入口见 [一天验收](../design/day-acceptance.md#p4-关闭前的最终回归)。P4 的完整回归已于 2026-10-30 通过。
+[ADR-0028](0028-shard-keys.md) 确定 Session / EndUser 两类键。本决定固定持久 ID、槽位定位与停写约束；实现包含按键多库装配、有界遍历、部分可服务、逐片出站消费与分片身份。隔离同步主备演练、容量配方与实测结果见 [部署 §10](../design/deployment.md#10-p4-c6隔离同步主备切换与容量)。
 
 ## 1. 固定槽位与部署配置
 
@@ -42,7 +42,7 @@ status: accepted
 
 同一 Session 的工件、调用、Presence 和沙箱账本继承 Session 槽位，不能拿各自随机 token 或 `call_id` 另选槽。调用的日志与沙箱账本在 Session 分片，设备 Inbox 中的投递副本随接收 Node 的 EndUser；两步可重复写入，不制造跨库事务。用量即使来自 Session 或 Call，也随 EndUser，且不把 Session ID 写入用量记录。
 
-同一 EndUser 的跨业务线 Memory / Grant 在同一库。这在一个单元内成立；单元是一组共享 EndUser 身份与 Memory 的业务线，默认所有业务线在同一个单元（[部署设计](../design/deployment.md) §1，2026-11-14 补充）。业务线仍是隔离与授权条件，但不是内核哈希键；Persona 的 `(BusinessLine, EndUser)` 键属于业务侧，与本 ADR 不混用。
+同一 EndUser 的跨业务线 Memory / Grant 在同一库。这在一个单元内成立；单元是一组共享 EndUser 身份与 Memory 的业务线，默认所有业务线在同一个单元（[部署设计](../design/deployment.md) §1，2026-11-14 补充）。业务线仍是隔离与授权条件，但不是内核哈希键。
 
 ## 3. 新 ID 格式与 Session 索引
 
@@ -121,7 +121,7 @@ EndUser 由业务线指定，字符串没有版本，一律按 Hash 定位，包
 
 **默认路线：预分片、整片搬迁（2026-11-18 定稿）。**
 
-- **上线即分 8 片。** 生产单元在上线时把 1024 槽均分到 8 个分片（每片 128 槽），每片是一个独立的 PostgreSQL 实例（主 + 同步备），初期可以多片共用一台主机。开发、模拟与测试仍默认单库，另有两库测试与 8 片扇出测试（`TestFanoutEightShardsSpansTwoWaves`）。8 是"不需要迁槽工具时一个单元的最大扩展倍数"；代价随片数线性增长：每进程每片一条 LISTEN 与一个 SQL 池、xinli 每业务线每片一条长轮询、离线扇出在并发上限 4 下分两波、就绪探针逐片探测。
+- **上线即分 8 片。** 生产单元在上线时把 1024 槽均分到 8 个分片（每片 128 槽），每片是一个独立的 PostgreSQL 实例（主 + 同步备），初期可以多片共用一台主机。开发、模拟与测试仍默认单库，另有两库测试与 8 片扇出测试（`TestFanoutEightShardsSpansTwoWaves`）。8 是"不需要迁槽工具时一个单元的最大扩展倍数"；代价随片数线性增长：每进程每片一条 LISTEN 与一个 SQL 池、消费者按分片并行长轮询、离线扇出在并发上限 4 下分两波、就绪探针逐片探测。
 - **扩容 = 整片搬迁。** 在新主机上为该片建物理流复制备库，切到同步后按[部署 §10](../design/deployment.md#10-p4-c6隔离同步主备切换与容量) 的步骤关闭该片准入、提升、隔离旧主、改指端点。物理复制保留 `shard_identity`、出站 epoch、游标、地板与序列（出站游标基于 `xid8`，逻辑复制或导出导入会换掉事务号空间、丢掉序列，所以不用），不旋转 epoch，不需要新代码。槽位表与 `Identity()` 不变，只换该片的 DSN。
 - **只冻结搬迁中的那一片。** 其余分片照常读写；依赖该片的请求按 §7 有界返回 503。下文"停入口及全部写入者"只适用于改变槽位表的迁槽。
 - **停写预算。** 一次停写（从关闭准入到恢复准入；整片搬迁时是该片的不可用时间）预算 15 分钟，在目标环境用未来 12 个月预期的最大数据量演练实测，记入[上线检查清单](../launch-checklist.md)。超出预算即触发重审条件，考虑在线追平或更细的预分片。（2026-11-21：整片搬迁的步骤、回滚与报告见[部署 §10.5](../design/deployment.md#105-整片搬迁扩容)；`make shard-move` 在 Mac mini 上 1GB 与 10GB 的停写窗口为 0.4～0.6 s，不随数据量增长，目标环境仍待实测。）
@@ -205,7 +205,7 @@ Session、工件、Memory、Grant、用量等原本全局唯一的 ID 保持原�
 - **0034–0038（Node / Inbox）**：从目录与 Session 索引回填真实 EndUser；冲突、多归属、无法恢复的在途调用失败回滚，不清空调用。仅没有投递且归属已删的版本缓存可在停写时删除重建。三张表并发建索引后切换复合主键，不重写 ID、代数、调用与顺序；回填留足窗口、核对数量，禁止新旧 ON CONFLICT 混跑。
 - **0039–0040（用量）**：原 ID 回填非空 idempotency_key，再独立单语句、可重复并发唯一索引；不改历史 ID、金额、聚合或匿名归属。索引完成后才能恢复新写入者，旧写入者缺非空列不得混跑；旧 / 新 / 匿名重复顺序均须保持去重。
 - **删除恢复**：Janitor 先用投影 EndUser，投影已删则 LookupSession；清日志与快照后第二遍清扫，再删索引。两者皆无时 Inbox 离线恢复真实 EndUser、逐用户事务，全部成功才完成；Session tombstone 不新增 EndUser。Memory 保留既有离线 DeleteSession，已知归属优先 DeleteSessionForEndUser。不能通过改变删除顺序来规避定位。
-- **协议与长度**：proto 均为 string；随机 Session 47，sbx_ 后 51，@agent/ 后 54，Docker 名称 62 / 61；工件 43、调用 44，满足 ask_user 64 与 fsblob / FileLedger 128。S3 key 不拼 Session；Persona Session 为 bytea、xinli 为 text / JSONB，无需定长迁移；网页展示截尾不影响完整 ID。修改协议运行 gen；修改移动契约运行 mobile；格式生成或模型可见行为变化按项目规则评测。
+- **协议与长度**：proto 均为 string；随机 Session 47，sbx_ 后 51，@agent/ 后 54，Docker 名称 62 / 61；工件 43、调用 44，满足 ask_user 64 与 fsblob / FileLedger 128。S3 key 不拼 Session；网页展示截尾不影响完整 ID。修改协议运行 gen；修改移动契约运行 mobile；格式生成或模型可见行为变化按项目规则评测。
 
 
 ## 9. 同步提升与身份连续性

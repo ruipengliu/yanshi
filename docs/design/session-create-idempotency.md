@@ -4,7 +4,7 @@
 
 ## 1. 问题
 
-未带幂等键时，`POST /v1/sessions` 与 Connection 的 `CreateSession` 每次都会生成新 Session ID。回包丢失时，调用方既不知道 Session 是否已创建，也无法证明它不存在，业务侧只能靠启发式空孤儿扫描猜测候选（`apps/xinli/orchestrator/orphans.go`），做不到“恰好创建一次”。因此内核提供基于幂等键的确定性派生创建（ADR-0059）。
+未带幂等键时，`POST /v1/sessions` 与 Connection 的 `CreateSession` 每次都会生成新 Session ID。回包丢失时，调用方既不知道 Session 是否已创建，也无法证明它不存在，业务侧只能靠启发式空孤儿扫描猜测候选，做不到“恰好创建一次”。因此内核提供基于幂等键的确定性派生创建（ADR-0059）。
 
 ## 2. 目标与非目标
 
@@ -139,15 +139,7 @@ message CreateSession {
 
 ## 7. 对业务线的影响
 
-xinli 的“Session 创建意图”在调用内核之前落盘，它的 ID 可以直接作为键（`apps/xinli/task/creation.go`）。内核实现后：
-
-- 回包丢失或进程退出后，以同一键重试即可得到 Session ID，`RecordCreated` 总能完成；
-- `cleanCreation` 中按 EndUser 列出、按名称与时间猜测候选的分支，以及“没有回包的意图必须永久保留”的限制，可以去掉；
-- 绑定竞争失败产生的空孤儿仍由编排器清理（`apps/xinli/CONTEXT.md`“空孤儿”）。
-
-这些改动属于 xinli，已于 2026-11-22 完成（[xinli 旁听](./xinli-captures.md) 的孤儿扫描一节）。
-
-BFF 创建问答线程（`POST /v1/threads`）没有落盘的意图可用，键由 App 给出：请求必须带 `idempotency_key`（不超过 128 字节），BFF 以 `"xt-" + hex(SHA-256(键))` 作为内核键，与编排器的 `xc-` 键分开；重放与首次创建都返回 201。重试之间用户改了账户时区时内核返回 409，App 应先刷新线程列表，确认原线程是否已经存在。
+跨进程重试的调用方先保存创建意图，以它的稳定 ID 作为幂等键，再发出请求。进程退出或回包丢失时，按原键及参数重试，返回同一 Session ID。并发请求使用不同键创建了多个 Session 时，调用方负责处理未绑定的 Session。
 
 ## 8. 验证
 

@@ -7,7 +7,7 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check gen lint check-deps test sim sim-quick verify looptest-adapters eval eval-kernel eval-xinli eval-ab eval-loop build build-yanshi build-xinli tools deps-up deps-down sandbox-image web web-deps mobile
+.PHONY: check gen lint test sim sim-quick verify looptest-adapters eval eval-kernel eval-ab eval-loop build build-yanshi tools deps-up deps-down sandbox-image web web-deps mobile
 
 check: lint test
 
@@ -29,43 +29,19 @@ deps-down:
 gen: web-deps
 	PATH=$(GOBIN):$$PATH buf generate
 
-lint: web-deps check-deps
-	test -z "$$(gofmt -l internal cmd sdk scripts persona apps)" || (gofmt -l internal cmd sdk scripts persona apps; exit 1)
+lint: web-deps
+	test -z "$$(gofmt -l internal cmd sdk scripts)" || (gofmt -l internal cmd sdk scripts; exit 1)
 	go vet ./...
-	cd persona && go vet ./...
-	cd apps/xinli && go vet ./...
 	go run ./scripts/docrefs
 	PATH=$(GOBIN):$$PATH buf lint
 	cd sdk/web && pnpm lint
-
-# ADR-0043：独立模块守住 internal 边界，传递依赖检查同时阻止内核反向依赖业务层。
-# 先检查 go list 的退出码，避免包加载失败被管道吞掉。
-check-deps:
-	@modules=; \
-	for mod in persona/go.mod apps/*/go.mod; do \
-		[ -f "$$mod" ] || continue; \
-		dir=$${mod%/go.mod}; \
-		module=$$(go -C "$$dir" list -m) || exit 1; \
-		modules="$$modules $$module"; \
-		deps=$$(go -C "$$dir" list -deps ./...) || exit 1; \
-		printf '%s\n' "$$deps" | awk '/^yanshi\/internal\// { print "依赖方向违规: " $$0; bad = 1 } END { exit bad }' || exit 1; \
-	done; \
-	deps=$$(go list -deps ./...) || exit 1; \
-	printf '%s\n' "$$deps" | awk -v modules="$$modules" '\
-		BEGIN { n = split(modules, names) } \
-		{ for (i = 1; i <= n; i++) if ($$0 == names[i] || index($$0, names[i] "/") == 1) { print "依赖方向违规: " $$0; bad = 1; break } } \
-		END { exit bad }'
 
 # internal/sim 的全部种子不在竞争检测下跑：World 由测试确定性地逐步推进，其中的并发部分（如 Worker 操作期间的监视
 # goroutine）由所在包的单元测试与 e2e 在 -race 下覆盖；竞争检测在这里却让它慢十几倍（种子并行后仍需约 2.5 分钟，
 # 不带 -race 约 40 秒）。竞争检测在 sim 上真正能查的是并行的 World 之间是否共享了可变状态：确定性测试同时运行
 # 几个 World，留在 -race 下检查这一点（同时也查到这几个 World 内部的监视 goroutine）。
-test: deps-up web day-bin
-	cd persona && go test -race ./...
-	cd apps/xinli && go test -race ./...
+test: deps-up web
 	go test -race $$(go list ./... | grep -v '^yanshi/internal/sim$$')
-	# 缩短版一天与双分片断连恢复一起守住跨进程装配；双分片用例记录实际耗时，完整版在 make day。
-	YANSHI_DAY_BIN=$(CURDIR)/bin/xinli-day go test -race ./internal/day -run '^TestDay(Short|Shards)$$' -count=1
 	go test ./internal/sim
 	go test -race ./internal/sim -run '^Test(Simulation|ExternalLoop)IsDeterministic$$'
 
@@ -121,10 +97,7 @@ sim-quick:
 
 # 形式化验证（docs/formal-verification）：lifecycle.Recheck 的 Quint 规约做类型检查、单元测试、随机模拟与 Apalache
 # 有界验证，两个变异规约须被查出违例，再导出真实 Go 实现的删查交错轨迹在规约上回放；A5 迁槽即换代的规约检验
-# ADR-0046 的步骤顺序（工具未实现，暂无轨迹对照，含分片合并、以同一编号重新加入、xinli 切单库、过期的单库进度与
-# 非分片内核），八个违反顺序的变体、xinli 的 SeenRound 缺陷与单库按回答槽位补读的假想缺陷须被查出，xinli 的
-# identity 核对须兜住其中三个，摘要 ABA 的变体须被查出；外部循环的规约检验 ADR-0062 一步的提交、重试与接管（暂无轨迹对照），
-# 八个违反契约的变体须被查出。不在 check 中：
+# ADR-0046 的迁槽顺序并用反例检验出站消费者恢复；外部循环规约检验 ADR-0062 的提交、重试与接管。不在 check 中：
 # 需要 Node.js、pnpm 与 JDK 17 或更新（Apalache，首次运行时 Quint 下载约 117 MB 到 ~/.quint），且只覆盖已建模的协议。
 # 2026-11-23 在 Mac mini 上实测约 355 秒（前两部分各约 42 秒、315 秒）；外部循环约 45 秒（2026-11-24）。
 verify:
@@ -144,29 +117,19 @@ looptest-adapters:
 # Memory 用例的召回依赖嵌入模型：默认用火山方舟的多模态嵌入，与基线一致（YANSHI_EMBEDDING_MODEL 可覆盖）。
 EVAL_FLAGS ?= -sandbox docker
 YANSHI_EMBEDDING_MODEL ?= ark/doubao-embedding-vision-251215
-EVAL_KERNEL_CMD = ./bin/yanshi eval -suite evals -embedding-model $(YANSHI_EMBEDDING_MODEL) $(EVAL_FLAGS)
-EVAL_XINLI_CMD = ./bin/yanshi eval -suite apps/xinli/evals -xinli-bin ./bin/xinli -agents agents,apps/xinli/agents -oneshots oneshots,apps/xinli/oneshots -embedding-model $(YANSHI_EMBEDDING_MODEL) $(EVAL_FLAGS)
+eval: build-yanshi
+	./bin/yanshi eval -suite evals -embedding-model $(YANSHI_EMBEDDING_MODEL) $(EVAL_FLAGS)
 
-eval: build
-	@status=0; \
-	$(EVAL_KERNEL_CMD) || status=$$?; \
-	$(EVAL_XINLI_CMD) || status=$$?; \
-	exit $$status
-
-eval-kernel: build-yanshi
-	$(EVAL_KERNEL_CMD)
-
-eval-xinli: build
-	$(EVAL_XINLI_CMD)
+# 与支持独立内核评测的历史工作树使用同一目标。
+eval-kernel: eval
 
 # A/B 评测（scripts/eval-ab.sh）：在临时 git worktree 中检出 BASE（默认取基线记录的提交）跑同样的评测，再跑当前工作区，
-# 把每个回归用例分成"两边都回归（模型或波动）"与"只在当前回归（代码）"。约两倍于 AB_TARGET 的 token 与时间，不在 check 中。
-#   make eval-ab [BASE=<提交>] [BASE_SRC=<已检出 BASE 的目录>] [AB_TARGET=eval|eval-kernel|eval-xinli] [EVAL_FLAGS="-sandbox docker -case 'x*'"]
+# 把每个回归用例分成"两边都回归（模型或波动）"与"只在当前回归（代码）"。消耗约两倍的 token 与时间，不在 check 中。
+#   make eval-ab [BASE=<提交>] [BASE_SRC=<已检出 BASE 的目录>] [EVAL_FLAGS="-sandbox docker -case 'x*'"]
 # 经 dev 在 Mac mini 运行时源码不含 .git，须用 BASE_SRC（见 scripts/eval-ab.sh 开头）。
 BASE ?=
-AB_TARGET ?= eval
 eval-ab: build-yanshi
-	BASE_SRC='$(BASE_SRC)' bash scripts/eval-ab.sh '$(BASE)' '$(AB_TARGET)' $(EVAL_FLAGS)
+	BASE_SRC='$(BASE_SRC)' bash scripts/eval-ab.sh '$(BASE)' $(EVAL_FLAGS)
 
 # 外部循环的冒烟评测（evals/loop，ADR-0063）：参考适配经内核模型端点调用真实模型，消耗真实 token。
 # LOOP_FRAMEWORK 选 pydantic 或 langgraph；需要 uv。改动内核模型端点或外部循环的上下文组装后运行。
@@ -174,10 +137,7 @@ LOOP_FRAMEWORK ?= pydantic
 eval-loop: build
 	bash sdk/python/scripts/eval-loop.sh $(LOOP_FRAMEWORK) $(EVAL_LOOP_FLAGS)
 
-build: build-xinli build-yanshi
-
-build-xinli:
-	cd apps/xinli && go build -o ../../bin/xinli ./cmd/xinli
+build: build-yanshi
 
 build-yanshi:
 	go build -o bin/yanshi ./cmd/yanshi
@@ -186,42 +146,17 @@ build-yanshi:
 sandbox-image:
 	docker build -t yanshi-sandbox:dev deploy/sandbox
 
-# Q122 / P4-B7：专用制品才包含父进程时钟与崩溃边界；不覆盖生产 bin/xinli。
-# check 构建专用制品并验收短版与双分片场景；完整的一天由 make day 单独运行。
-DAY_RUN ?= ^TestDay$$|^TestDayScheduleHTTP$$|^TestDayLongTransaction$$
-.PHONY: day-bin day day-short day-ark
-
-day-bin:
-	cd apps/xinli && go build -tags daytest -o ../../bin/xinli-day ./cmd/xinli
-	cd apps/xinli && go test -race -tags daytest ./cmd/xinli -run '^TestDay' -count=1
-
-day: deps-up day-bin
-	YANSHI_DAY_BIN=$(CURDIR)/bin/xinli-day go test -race ./internal/day -run '$(DAY_RUN)' -count=1 -timeout 20m -v
-
-day-short: deps-up day-bin
-	YANSHI_DAY_BIN=$(CURDIR)/bin/xinli-day go test -race ./internal/day -run '^TestDay(Short|Shards)$$' -count=1 -timeout 5m -v
-
-# 与前次真实模型报告比较；首轮不冒充已有基线，报告只含状态、计数与差异。
-day-ark: deps-up day-bin
-	YANSHI_DAY_BIN=$(CURDIR)/bin/xinli-day YANSHI_DAY_ARK=1 go test ./internal/day -run '^TestDayArk$$' -count=1 -timeout 45m -v
-
-# C6 只操作独立 yanshi-failover 项目；不能依赖 deps-up（dev 会将它指向共享项目）。
-.PHONY: failover failover-down shard-capacity shard-move day-shards
-failover: day-bin
-	go build -o bin/yanshi ./cmd/yanshi
+# 独立的 yanshi-failover 项目，不使用 deps-up 的共享数据库。
+.PHONY: failover failover-down shard-capacity shard-move
+failover: build-yanshi
 	scripts/failover.sh
 
 failover-down:
 	scripts/failover.sh down
 
-# 整片搬迁演练（docs/design/deployment.md §10.5）：默认 1GB 与 10GB 两个数据量，YANSHI_MOVE_GB 可改。
-shard-move: day-bin
-	go build -o bin/yanshi ./cmd/yanshi
+# 整片搬迁演练（docs/design/deployment.md §10.5），默认 1 GB 与 10 GB，可用 YANSHI_MOVE_GB 改写。
+shard-move: build-yanshi
 	scripts/failover.sh move
 
-shard-capacity: day-bin
+shard-capacity:
 	scripts/shard-capacity.sh
-
-# 现有双库专项包含真实断片、恢复、委托和删除；完整 TestDay 仍按单库游标验收。
-day-shards: deps-up day-bin
-	YANSHI_DAY_BIN=$(CURDIR)/bin/xinli-day go test -race ./internal/day -run '^TestDayShards$$' -count=1 -timeout 5m -v

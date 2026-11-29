@@ -2,7 +2,7 @@
 
 yanshi 是承载多条 C 端业务线的分布式 Agent 运行时基础设施。本文件是内核术语表：内核的代码、注释、文档使用同一套名词。
 
-业务线的领域术语见 [Persona 术语](persona/CONTEXT.md) 与 [xinli 应用层术语](apps/xinli/CONTEXT.md)；内核不定义业务实体（ADR-0043）。
+本文只定义内核运行时使用的术语。
 
 ## 主体
 
@@ -103,7 +103,7 @@ _Avoid_: 定时任务、cron、事件订阅
 _Avoid_: cron、定时任务、提醒（指业务线按承诺期限推送时）
 
 **Oneshot（单次调用）**（[设计](docs/design/m7-kernel-primitives.md) §7、ADR-0047）:
-没有 Session 的一次模型调用：声明式的提示词与输出结构，一次输入、一次输出，没有工具与状态；照常计量、配额与内容安全，不写日志、不存结果。输入只收文字；取嵌入向量的种类推迟到 Persona 的向量检索。
+没有 Session 的一次模型调用：声明式的提示词与输出结构，一次输入、一次输出，没有工具与状态；照常计量、配额与内容安全，不写日志、不存结果。输入只收文字。
 _Avoid_: 函数调用、补全接口、Task
 
 **Outbox（出站流）**（[设计](docs/design/m7-kernel-primitives.md) §6、ADR-0046）:
@@ -148,7 +148,7 @@ _Avoid_: 删除（指整个 Session 时）、屏蔽、隐藏
 
 **CaptureCorrection（原文修订）**（业务线的操作，内核没有对应原语，ADR-0052）:
 EndUser 对一段旁听文字的纠正。原文存放在业务线，纠正是业务库中原文的修订，内核没有对应的 Event；纠正前的文字在日志中仍可作为依据，要撤回只能删除工作 Session。
-_Avoid_: 编辑、覆盖、Revision（见 [Persona 术语](persona/CONTEXT.md)）
+_Avoid_: 编辑、覆盖
 
 **Attested result（可信结构化片段）**（ADR-0052）:
 `attests_speakers: true` 登记的同业务线 MCP Server 返回的结构化旁听页（片段的引用、说话人、时间、文字与页的元数据）。由平台用旁听渲染器渲染并在 ToolResult 上记下 attested 标记，按结构化说话人推导来源；写日志前经内容安全检查。
@@ -245,10 +245,6 @@ _Avoid_: 兼容库、槽位 0（它不等于控制库）
 **Memory（记忆）**:
 关于某个 EndUser、跨 Session 留存的个性化信息；默认归属产生它的 BusinessLine。
 _Avoid_: 画像、上下文、知识库
-
-**Persona（个人知识层）**（[设计](docs/design/persona-architecture.md)、ADR-0043）:
-内核之外、关于一个 EndUser 的世界的结构化知识服务：他人与组织、交谈、承诺、项目、笔记，以有效变更集与直接事实为事实源，按业务线分租户。内核不认识它，只经 MCP 调用它的工具；它的术语在 `persona/CONTEXT.md`。
-_Avoid_: Memory（那是内核中关于本人的陈述）、画像、知识库、用户模型
 
 **Recall（召回）**:
 Run 开始时检索 EndUser 的 Memory（本业务线的，以及经 Grant 可读的其他业务线的）并记录为 Event，作为当前 Run 的上下文；同时也是 Memory 的访问记录。

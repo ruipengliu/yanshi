@@ -20,7 +20,7 @@
 | PoC #2 对全量 `session.State` 与 `Worker.Step` 建模 | A5 单个协议已 932 行；全量建模会状态爆炸，而这里正是 sim 覆盖最密的地方。只在需要裁决具体组合语义时，建窄切片模型（第 5 节）。 |
 | 反例自动给出最短路径 | 门禁只要求反例可复现、违反指定的性质；不承诺最短。 |
 
-两个模型已经证明的价值：PoC #1 的首轮回放揭示模型把 presence 的撤回写成逐条删除（模型错）；A5 补出 ADR-0046 与 ADR-0051 §5.4 未写明的两处顺序要求，并随建模修复了 xinli 消费端的三处真实问题（提交 5919704、d4a03dd、916a9e5）。收益集中在**设计期与跨部署切换**，这决定了后续投入方向。
+两个模型已经证明的价值：PoC #1 的首轮回放揭示模型把 presence 的撤回写成逐条删除（模型错）；A5 补出 ADR-0046 与 ADR-0051 §5.4 未写明的两处顺序要求，并随建模修复了 原参考消费端的三处真实问题（提交 5919704、d4a03dd、916a9e5）。收益集中在**设计期与跨部署切换**，这决定了后续投入方向。
 
 ## 3. 手段与适用对象
 
@@ -52,7 +52,7 @@
 
 1. **安全判定的属性测试与 fuzz（2–3 天，约 300–550 行 Go）。** 对象：`internal/session/provenance.go`、`internal/runtime/memgate.go`、`internal/mcpcap/mcpcap.go`、`internal/runtime/worker_calls.go` 中的能力交集、`internal/service/checkpoint.go`、`internal/memory/service.go` 的健康类同意检查。用独立的判定表作为期望值，不复用被测代码。验收：来源污点只增不减、NFKC 变体不绕过闸门、任意祖先链下子 Run 能力不超过交集、客户端无法写入平台字段；每条性质各配一个"坏补丁"（去掉规范化、漏查一层祖先、跳过平台字段检查等），坏补丁下对应测试必须失败；固定语料随 `make check` 运行并记录增时。为什么先做：直接验证生产代码，没有抽象漂移，不依赖 JDK 或 Docker，sim 在这块只有固定模板与只读 MCP 工具（`internal/sim/attested.go`）。
 
-2. **验证基座整顿（2–3 天）。** (a) PoC #1 的变体检查改为要求违反指定的不变量（照 A5 `run.sh` 的 `expect_violation`），工具崩溃或类型错误不再算"抓到"；(b) `internal/sim/lifecycle_trace_test.go` 中补写的中间帧（写入、复查、第二遍清扫）改为经测试侧存储包装观测真实中间状态（参照 `internal/sim/end_user.go` 的拦截器），并用一条故意颠倒顺序的轨迹证明适配器会拒绝；(c) 两个模型共享一份 Quint 依赖与锁文件，目录按协议名命名（去掉 poc1、a5 编号）；(d) 增加单协议快速入口，按并发度实测 `make verify` 并据此定预算；(e) 用 A5 的场景驱动真实的 xinli 消费者（复用 `apps/xinli/delivery/removal_test.go` 的可控内核替身），为 SeenRound、退役与 identity 核对补回归。为什么第二：之后每加一个模型都依赖它，而且 (e) 保护的是已经上线、出过三处问题的代码。
+2. **验证基座整顿（2–3 天）。** (a) PoC #1 的变体检查改为要求违反指定的不变量（照 A5 `run.sh` 的 `expect_violation`），工具崩溃或类型错误不再算"抓到"；(b) `internal/sim/lifecycle_trace_test.go` 中补写的中间帧（写入、复查、第二遍清扫）改为经测试侧存储包装观测真实中间状态（参照 `internal/sim/end_user.go` 的拦截器），并用一条故意颠倒顺序的轨迹证明适配器会拒绝；(c) 两个模型共享一份 Quint 依赖与锁文件，目录按协议名命名（去掉 poc1、a5 编号）；(d) 增加单协议快速入口，按并发度实测 `make verify` 并据此定预算。下一次接入出站消费者时，用 A5 场景核对轮次、退役与部署摘要的实现。
 
 3. **EndUser 注销屏障与幂等建会话的小模型（3–4 天，约 200–350 行 Quint 与 Go）。** 对象：`internal/lifecycle/end_user.go`、`internal/janitor/end_user.go`、`internal/service/service.go`（`Service.CreateWithReplay`）、ADR-0059。覆盖注销 Revision 变化、建会话回包丢失后重放、写后崩溃、宽限期 Prune 后复用 EndUser ID。交付：Quint 模型、至少三个见证、至少三个指定违例的变体（如过时的完成请求、跳过最后一遍清扫），以及由模型调度驱动的 Go 场景（内存与 PG）。验收：小模型的 Apalache 深度足以走完一次注销与重建，并写明参数。为什么第三：触及隐私删除红线，ADR-0059 的复查逻辑刚落地，sim 每次只插一个钩子（`internal/sim/end_user.go`），复合竞态是它的盲区。
 

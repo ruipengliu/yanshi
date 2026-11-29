@@ -31,7 +31,7 @@
   - [x] 代码能力与参数已就绪：`serve -roles` 角色裁剪、`-pg-listen-dsn` 直连、`readyz` 探针、`yanshi migrate` 与 `-migrate=false`、`-drain-timeout` 优雅移交（ADR-0029）、`-model-concurrency` / `-model-rps`、`-notify-shards`（ADR-0028）、K8s 沙箱与服务清单（`deploy/k8s/`），以及按 `run_id` 的链路追踪（[ADR-0065](adr/0065-run-tracing-as-structured-span-logs.md) 第 1、2 阶段）；
   - [ ] 数据库与拓扑：PostgreSQL 主 + 同步备（切换不丢已确认 Event、seq 不倒退、隔离旧主）、PgBouncer 事务模式（`LISTEN` 与迁移锁走 `-pg-listen-dsn`）、PodDisruptionBudget 限制同时下线网关数；
   - [ ] 沙箱集群验证：每个集群应用 `deploy/k8s/cluster`（RuntimeClass、预装 `runsc` 与 containerd shim）、每个单元应用 `deploy/k8s/sandbox`（沙箱命名空间、deny-all NetworkPolicy、控制器 Role），确认 CNI 执行 NetworkPolicy、kubelet 设 `podPidsLimit`、K8s ≥ 1.30，且只给沙箱控制器与 Janitor 绑定沙箱命名空间权限并放行 apiserver（ADR-0008、ADR-0053）；在目标集群复测冷启动（判据 p95 ≤ 3 秒）、首次拉取沙箱镜像耗时与并发 exec 对 apiserver 的负载；
-  - [ ] 运行时参数与安全基线：`-drain-timeout` 小于编排终止宽限期，`-model-concurrency` / `-model-rps` 按账号上限除以进程数配置（[模型调用](./design/model-calls.md)），所有进程 `-notify-shards` 一致；生产不带 `-faults`（ADR-0033）、不带 `-insecure-remote`，`xinli dev` 不作生产服务；
+  - [ ] 运行时参数与安全基线：`-drain-timeout` 小于编排终止宽限期，`-model-concurrency` / `-model-rps` 按账号上限除以进程数配置（[模型调用](./design/model-calls.md)），所有进程 `-notify-shards` 一致；生产不带 `-faults`（ADR-0033）、不带 `-insecure-remote`；
   - [ ] 配置分发、网络策略与观测：AgentDef、发布配置、业务线公钥与价格表在所有进程一致；出网网络策略只放行模型、内容安全、推送三类外联（ADR-0001）；开启 `-trace -log-format json` 接入日志采集并验证跨角色查询；在目标环境实测填入容量矩阵与准入阈值（评审 §8.4 第 4、6 项）。
 - [ ] **数据库预分片与扩容演练**（[ADR-0051](./adr/0051-shard-slots-and-id-location.md) §5.4，[部署设计](./design/deployment.md) §10.5）：
   - [x] 部署配置把 1024 槽均分到 8 个分片，每片一个独立 database（2026-11-21：示例 `deploy/k8s/overlays/example/shards.json`，所有角色与 migrate 任务经 `YANSHI_SHARDS` 读取同一份，`TestExampleDeploymentShards` 校验）；上线后改片数需要尚未实现的迁槽工具；生产配置按实例分布改写 DSN，每片主 + 同步备；

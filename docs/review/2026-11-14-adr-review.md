@@ -1,6 +1,6 @@
 # 评审：现有 ADR 是否阻碍架构发展
 
-> 状态：评审意见（2026-11-14，基于 `0d83d2d`），不是设计，不改变任何不变量 · 术语以 [CONTEXT.md](../../CONTEXT.md) 为准 · 关联：[章程](../charter.md)、[docs/adr](../adr/)、[部署](../design/deployment.md)、[Persona 架构](../design/persona-architecture.md)
+> 状态：评审意见（2026-11-14，基于 `0d83d2d`），不是设计，不改变任何不变量 · 术语以 [CONTEXT.md](../../CONTEXT.md) 为准 · 关联：[章程](../charter.md)、[docs/adr](../adr/)、[部署](../design/deployment.md)、[Persona 架构](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/design/persona-architecture.md)
 >
 > **执行情况**：负责人于 2026-11-14 全部批准；第一批（§9 第 1–14 项）已于同日执行，现状见 [ADR 索引](../adr/README.md)。第二批的五项已写成 ADR（ADR-0054–0057、Persona ADR-0002），2026-11-15 全部批准方向，其中 ADR-0054 已实现；第三批保留。§8 的第 1 项（Memory 写入闸门的文字覆盖）、第 2 项（删除 `CaptureAppended` 的解码兼容）与第 3 项（决定删除 0051 的旧格式 ID 兼容，并已删除；ADR-0057 因此不实施）已于 2026-11-15 完成。
 >
@@ -90,7 +90,7 @@
 
 ### 2.5 0040 已经失效，却仍被引用
 
-[0040](../adr/0040-platform-triggers-declared-in-agentdef.md) 唯一的触发方式是"流上静默"，已被 0050 取消；按钟点的定时由 [0045](../adr/0045-schedules-in-the-kernel.md) 负责。代码中没有触发的实现。[xinli-model.md](../design/xinli-model.md) 第 118、135、192 行仍把 0040 当作现行或待实现的机制。
+[0040](../adr/0040-platform-triggers-declared-in-agentdef.md) 唯一的触发方式是"流上静默"，已被 0050 取消；按钟点的定时由 [0045](../adr/0045-schedules-in-the-kernel.md) 负责。代码中没有触发的实现。[xinli-model.md](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/design/xinli-model.md) 第 118、135、192 行仍把 0040 当作现行或待实现的机制。
 
 **建议。** 先把 0040 中仍然有效的保证迁入现行决定，再把 0040 整体标为被 0045 与 0050 取代：
 - "来源是平台、客户端不能伪造标记"：0045 已经写明（`0045:15`）。
@@ -131,7 +131,7 @@
 
 ### 2.9 0043 的泛化判据需要澄清
 
-[0043:21](../adr/0043-kernel-persona-app-layers.md) 规定：内核只在"第二条业务线也需要，且业务侧做不到或做了不安全"时修改。这句话有两种读法，代价都不小：
+[0043:21](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/adr/0043-kernel-persona-app-layers.md) 规定：内核只在"第二条业务线也需要，且业务侧做不到或做了不安全"时修改。这句话有两种读法，代价都不小：
 - 读得太严，内核已有职责的正确性与可靠性修复（如 §2.1、§3.1）也要等第二条业务线；
 - 读得太松，Agent 会凭想象中的"第二条业务线"往内核里扩充东西。
 
@@ -147,7 +147,7 @@
 
 ### 2.10 0042 的"人不建模"是初期范围，不是结论
 
-[0042:33](../adr/0042-xinli-entities-by-changeset.md) 写"人不建模：语音识别只能区分不同的人，不能指出是谁"。新设计已经规划了人物与组织的实体。
+[0042:33](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/adr/0042-xinli-entities-by-changeset.md) 写"人不建模：语音识别只能区分不同的人，不能指出是谁"。新设计已经规划了人物与组织的实体。
 
 **建议。** 0042 迁到 xinli 的 ADR 目录时一并修订（§6.1）：
 - "人不建模"改为初期范围，人物与组织实体允许在 Persona 中演进，并标明尚未完成。
@@ -349,7 +349,7 @@ Persona 的 PG 存储按 `business_line` 与 `end_user` 读出每张账本表的
 | [charter.md](../charter.md) | 升到 v0.2。§9 的 M7 行（第 98 行）改为现状：P0–P4 已实现，0044、0049 被 0050 取代，0040 被取代。§10 的沙箱行（第 108 行）按新沙箱 ADR 改写。§8 注明验收负载的数值从[扩容压测](../design/m2-scale-test.md)补入 |
 | [deployment.md](../design/deployment.md) | 第 11 行的单元定义（§2.3）；第 47 行不再把 gVisor 写成定论（§2.4） |
 | [launch-checklist.md](../launch-checklist.md) | 第 14 行按新沙箱 ADR 改写；新增"修复 Memory 写入闸门的文字覆盖"（§2.1）；新增"审核服务故障时长 Run 的行为"（§3.1，至少要与合规确认上线时采用的方式） |
-| [xinli-model.md](../design/xinli-model.md) | 第 118、135、192 行不再把 0040 当作现行或待实现的机制 |
+| [xinli-model.md](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/design/xinli-model.md) | 第 118、135、192 行不再把 0040 当作现行或待实现的机制 |
 | AGENTS.md | "先读"中涉及 0036、0039、0044、0050、0010 的条目改为指向新 ADR；增加对 ADR 索引的指引 |
 | CONTEXT.md | 核对 0044、0049、0040 的残留引用；旁听相关名词暂不改动（§4.1） |
 

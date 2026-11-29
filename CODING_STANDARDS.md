@@ -1,6 +1,6 @@
 # 编码与文档规范
 
-评审时逐条检查。能机械检查的规则已在 `make lint` 中（gofmt、`go vet`、`check-deps`、`buf lint`、`scripts/docrefs`、`sdk/web` 的 `prettier --check`），这里只列需要判断的。
+评审时逐条检查。能机械检查的规则已在 `make lint` 中（gofmt、`go vet`、`buf lint`、`scripts/docrefs`、`sdk/web` 的 `prettier --check`），这里只列需要判断的。
 
 ## 代码
 

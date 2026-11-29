@@ -1,6 +1,6 @@
 # yanshi
 
-承载多条 C 端业务线的分布式 Agent 运行时基础设施。见 [项目章程](docs/charter.md) 与 [术语表](CONTEXT.md)。
+分布式 Agent 运行时内核，提供公开协议、SDK 和独立部署入口。见 [项目章程](docs/charter.md) 与 [术语表](CONTEXT.md)。
 
 ## 快速开始
 
@@ -102,10 +102,10 @@ curl -fsSN "http://127.0.0.1:8080/v1/sessions/$SID/stream" # SSE，支持 Last-E
 
 ## 评测
 
-`make eval` 用真实模型运行 `evals/` 与 `apps/xinli/evals/` 中的用例，与各自基线比较。单独运行可用 `make eval-kernel` 或 `make eval-xinli`。模型密钥、默认评分器及沙箱准备见[评测运行说明](docs/design/m4-eval.md#3-运行)。
+`make eval` 用真实模型运行 `evals/` 中的内核用例，与 `evals/baselines/` 比较。模型密钥、默认评分器及沙箱准备见[评测运行说明](docs/design/m4-eval.md#3-运行)。
 
 ## 开发
 
-Go 版本见 [go.mod](go.mod)。安装 Docker（含 Compose）、Node.js 和 pnpm 后，运行 `make tools` 安装 Go 工具，再运行 `make check`。入口包含格式、静态检查、文档引用、网页 SDK、三个 Go 模块的测试及默认规模的确定性模拟。面向 Agent 的环境与开发约定见 [AGENTS.md](AGENTS.md)。
+Go 版本见 [go.mod](go.mod)。安装 Docker（含 Compose）、Node.js 和 pnpm 后，运行 `make tools` 安装 Go 工具，再运行 `make check`。入口包含格式、静态检查、文档引用、网页 SDK、Go 测试及默认规模的确定性模拟。面向 Agent 的环境与开发约定见 [AGENTS.md](AGENTS.md)。
 
-当前设计与实现状态从 [ADR 索引](docs/adr/README.md) 和 [项目章程](docs/charter.md) 查起。业务部署见 [xinli 部署](docs/design/xinli-deployment.md)。[架构图集](docs/architecture/yanshi-architecture.drawio)、[架构评估](docs/architecture/architecture-evaluation.html)及带日期的评审、调研与提案均为历史资料。
+仓库范围见 [ADR-0072](docs/adr/0072-kernel-only-repository.md)。当前设计与实现状态从 [ADR 索引](docs/adr/README.md) 和 [项目章程](docs/charter.md) 查起。[架构评估](docs/architecture/architecture-evaluation.html)及带日期的评审与调研为历史资料。

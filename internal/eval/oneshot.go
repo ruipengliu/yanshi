@@ -109,7 +109,7 @@ func (in *instance) oneshotTrial(ctx context.Context, c *Case, bl, endUser strin
 		}
 		// 对完整 JSON 文本做断言与评分，不给业务字段引入内核特判。
 		o := &observation{input: t.Input, reply: reply, status: "completed"}
-		assertions, score, _ := in.check(ctx, i+1, t, o)
+		assertions, score := in.check(ctx, i+1, t, o)
 		tr.Assertions = append(tr.Assertions, assertions...)
 		if score > 0 {
 			tr.JudgeScore = append(tr.JudgeScore, score)

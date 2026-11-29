@@ -14,7 +14,7 @@ status: accepted（2026-11-22 定稿）
 2. **在入口检查，已有 Session 不受影响。** 检查点：建 Session（默认版本与指定版本，HTTP 与 Connection 同经 `service.Create`）、委托（子 Session 经同一入口以父 Session 的业务线创建；委托目录只列出本业务线可用的 AgentDef，`agent:*` 随之收窄）、单次调用。未列出的定义与不存在的定义返回同样的错误，不暴露其他业务线有哪些定义。Worker 读取 `State.Agent`、祖先白名单求交、Call 启动与同名换版本（`AgentSwitched`）不再检查：Session 的定义在创建时已获准。从列表中删去一个名称只阻止新的 Session、委托与单次调用；要停用已有 Session 的版本，照旧在发布配置中撤回。
 3. **jwt 模式下必须声明。** `-auth jwt` 时业务线配置缺少 `agents.allow` 即启动失败；`oneshots.allow` 缺省为空（不能调用任何单次调用）。`-auth none` 的开发模式信任自报身份，未声明的业务线不受限制。`yanshi keygen` 生成的开发配置写 `["*"]`。
 4. **单次调用的声明名并发槽按业务线计。** `oneshots.max_concurrency`（业务线）与合计上限不变；定义声明的 `concurrency` 改为每条业务线各自的上限，共享同一单次调用的业务线不再争抢同一组名额。
-5. **MCP Server 以 (业务线, 名称) 为键。** 登记的唯一性检查、连接与工具缓存都改为按 (业务线, 名称)；工具名 `mcp_<server>__<tool>` 不变（一个 Session 只属于一条业务线，名称在其中唯一）。两条业务线可以在同一单元各自登记同名的 Server（如 `xinli`）。
+5. **MCP Server 以 (业务线, 名称) 为键。** 登记的唯一性检查、连接与工具缓存都改为按 (业务线, 名称)；工具名 `mcp_<server>__<tool>` 不变（一个 Session 只属于一条业务线，名称在其中唯一）。两条业务线可以在同一单元各自登记同名的 Server。
 6. **发布配置仍按名称。** `releases.yaml` 是运维维护的单元级文件，名称唯一，私有定义的发布只影响列出它的业务线；共享定义的发布同时作用于所有列出它的业务线，这是共享的含义。按业务线分别发布同一定义仍不做（[M4 灰度发布](../design/m4-agent-rollout.md) §1）。
 
 ## Considered Options

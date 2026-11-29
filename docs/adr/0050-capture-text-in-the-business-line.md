@@ -6,16 +6,16 @@ status: superseded by ADR-0052
 
 > **历史记录（2026-11-14）。** 本文的决定已整合进 [ADR-0052](0052-attested-results-and-provenance.md)，正文不再修改；后果中对 ADR-0036 的补记已成为 ADR-0052 第 8 条的正文。各条款的现状见 ADR-0052 附录的对照表。
 
-M7 把旁听原文留在内核（ADR-0044），为部分删除、纠错、交付与跨库擦除补了一整套原语：正文存储、统一展开器、擦除与修订事件、读取 API、交付确认（ADR-0049）、出站流的擦除信封，以及流上的触发与定时窗口。[边界评审](../review/archive/2026-10-27-capture-boundary-review.md)核实了两件事：
+M7 把旁听原文留在内核（ADR-0044），为部分删除、纠错、交付与跨库擦除补了一整套原语：正文存储、统一展开器、擦除与修订事件、读取 API、交付确认（ADR-0049）、出站流的擦除信封，以及流上的触发与定时窗口。[边界评审](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/review/archive/2026-10-27-capture-boundary-review.md)核实了两件事：
 
 - 这些原语"只有平台能做"的理由，多数以"原文在内核"为前提：原文与派生对象分在内核与 Persona 两个库里，才需要出站流通知、72 小时对账、墓碑竞态与回执拼链。
 - M7 的擦除只清片段正文，日志中模型回复、`file_changes` 参数里对被擦原话的概括与引用，要等当天 Session 删除才消失（约 7 天）。
 
-而说话人的信任锚本来就在业务侧（ADR-0036 后果第 1 条：说话人标签由 yanshi 之外给出）。产品负责人确认原文保留期可以由业务线担保（[整体架构](../design/persona-architecture.md) §13 Q29）。
+而说话人的信任锚本来就在业务侧（ADR-0036 后果第 1 条：说话人标签由 yanshi 之外给出）。产品负责人确认原文保留期可以由业务线担保（[整体架构](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/design/persona-architecture.md) §13 Q29）。
 
 ## 决定
 
-（对照与评审记录见 [原文放在哪里：裁决记录](../review/archive/2026-10-27-capture-placement-decision.md)）
+（对照与评审记录见 [原文放在哪里：裁决记录](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/review/archive/2026-10-27-capture-placement-decision.md)）
 
 **原文存放在业务线**（xinli 中是 Persona 的库，与交谈、承诺同库）。业务线负责原文的分页、时段、进行中判断与处理进度，保存变更集与推进处理进度在同一个本地事务中。内核只做下面几件事，它们都是"业务侧做了不安全"的：
 
@@ -48,10 +48,10 @@ M7 把旁听原文留在内核（ADR-0044），为部分删除、纠错、交付
   - 首次触发审批的条件中，不依赖标签的只有能力声明的高风险审批（`RequiresApproval`）；已经请求的审批须走完。
   - ADR-0048 的"听过他人旁听"同样由来源推导（尚未实现），误标的他人文字不会计入；三方出站的逐次审批是独立要求。下面"安全"一条中的"只依赖来源推导，不受影响"指不受本次迁移影响，不是不受误标影响。
 
-  业务侧的影响分析见 [转写评测](../design/xinli-transcription-eval.md) §5.3 的 T1（原在 ASR 选型文档 §7，2026-11-01 迁移）。
+  业务侧的影响分析见 [转写评测](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/design/xinli-transcription-eval.md) §5.3 的 T1（原在 ASR 选型文档 §7，2026-11-01 迁移）。
 - 容量：内核日志中仍有原文页的副本（每段读一次时 10 万 DAU 约 50 GB/天，保留 7 天）。这是现在的一半（现在提交的原文与工具结果各一份），但重新引入了 Q15 想避免的逐 Session 删除的表膨胀；以 P4 压测为准，超标时把大的 ToolResult 正文外置到按 Session 删除的对象存储（工件机制的推广），另立 ADR。读取倍数大于一时成本相应放大。
 - 安全：`scope: run` 只裁剪模型上下文，Memory 写入闸门看整个 Session 的来源；纠错后旧文字在日志中仍可作为依据，要撤回旧依据只能删除工作 Session。三方 Agent 的"听过他人旁听的 Session 不能调用三方"（ADR-0048）只依赖来源推导，不受影响。
 - 失去的：平台对原文保留期的担保与提交时刻的不可变记录；说话人核对与原文保留由业务线负责。采集服务本来就经手音频与全部转写，Persona 本来就长期保存由他人发言派生的摘要，这份担保的实际增益有限。
 - 删除的竞态：从业务库删除到内核 Session 删除之间，已经读到原文的 Run 仍可能写 Memory 或发出调用；墓碑只挡 Persona 的写入，Session 删除先不可见、后清理（ADR-0015），删除完成前产品只承诺"删除中"。
-- 接口细节（业务日、引用编号、处理进度、级联与删除待办）见[整体架构](../design/persona-architecture.md) §13 的 Q36–Q54。
+- 接口细节（业务日、引用编号、处理进度、级联与删除待办）见[整体架构](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/design/persona-architecture.md) §13 的 Q36–Q54。
 - 迁移：先做可信结构化片段、审核与 Apply 校验（来源推导、写入闸门的测试与 `internal/sim`），再把分页与处理进度迁入 Persona，以固定输入与内核现有的分页逐页差分；切换 xinli-day 时 `make eval` 的 `capture-*` 不得回归（工具名变为 `mcp_xinli__captures` 是唯一的模型可见差异，看缓存命中列）。

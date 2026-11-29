@@ -8,7 +8,7 @@
 
 Event 日志、Attempt fencing、原子唤醒、确定性 `Worker.Step` 和按键分片为多条业务线提供了可复用的持久执行语义。第二条业务线接入时，最先需要验证的是**同一单元内的定义级授权、服务端异步重试，以及共用队列和模型时的延迟**。对真实 EndUser 开放还须逐项完成现行上线检查清单。 [执行原语](../design/m0-core-primitives.md) [单元部署](../design/deployment.md) [上线检查清单](../launch-checklist.md)
 
-可信内容泛化、Run 内上下文折叠、在线迁槽分别涉及来源推导、请求前缀与出站连续性。原报告提出了对应的限制，实施优先级应由业务需求、目标环境测量和现行 ADR 的重审条件决定。ADR-0043 允许提前完善授权、幂等这类内核既有职责。引入业务规则时，仍须说明第二条业务线的需求和业务侧实现的正确性或安全成本。 [ADR-0043](../adr/0043-kernel-persona-app-layers.md)
+可信内容泛化、Run 内上下文折叠、在线迁槽分别涉及来源推导、请求前缀与出站连续性。原报告提出了对应的限制，实施优先级应由业务需求、目标环境测量和现行 ADR 的重审条件决定。ADR-0043 允许提前完善授权、幂等这类内核既有职责。引入业务规则时，仍须说明第二条业务线的需求和业务侧实现的正确性或安全成本。 [ADR-0043](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/adr/0043-kernel-persona-app-layers.md)
 
 ## 1. 接入与上线问题
 
@@ -20,7 +20,7 @@ Event 日志、Attempt fencing、原子唤醒、确定性 `Worker.Step` 和按�
 
 ### 1.2 B5 / R2 — 建 Session 与输入的幂等契约
 
-xinli 已有创建意图、孤儿回收和日志对账。提交结果未知时，编排器会分页查找 `input_id`，确认提交是否生效，这是可观察的接入成本。HTTP 和 Connection 的公开建 Session 入口尚未支持 `external_key` 或 `labels`，服务端按最近 64 条带 ID 的输入判重。 [xinli 编排恢复](../design/xinli-captures.md) [HTTP 入口](../../internal/httpapi/httpapi.go) [Connection 契约](../../proto/yanshi/v1/node.proto) [输入判重](../../internal/service/service.go)
+xinli 已有创建意图、孤儿回收和日志对账。提交结果未知时，编排器会分页查找 `input_id`，确认提交是否生效，这是可观察的接入成本。HTTP 和 Connection 的公开建 Session 入口尚未支持 `external_key` 或 `labels`，服务端按最近 64 条带 ID 的输入判重。 [xinli 编排恢复](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/design/xinli-captures.md) [HTTP 入口](../../internal/httpapi/httpapi.go) [Connection 契约](../../proto/yanshi/v1/node.proto) [输入判重](../../internal/service/service.go)
 
 建议先明确 `external_key` 的作用域、同键不同请求的结果、删除后的重试语义，以及日志与索引分属不同键时的恢复办法。持久输入索引须能返回首次结果并与 Event 追加和唤醒一致，明确保留期、过期后的行为，以及 Session 删除时的清理。`labels` 可按独立查询需求评估。业务对象与 Session 的绑定仍由业务线负责。原报告的「接入代码下降 70%+」缺少改造前后的测量。 [分片键 ADR](../adr/0028-shard-keys.md) [Session 删除 ADR](../adr/0015-session-deletion-by-physical-removal.md) [评估 R2](../architecture/architecture-evaluation.html#roadmap)
 
@@ -48,7 +48,7 @@ Memory 写入闸门检查来源，`schedule` 的写动作也会根据来源要�
 
 ### 2.2 B3 / R4 — 上下文策略与外部循环
 
-可替换的上下文策略和流式外部循环已定稿，均待实现。当前有 `context.scope: run`、滚动压缩和单条 `ToolResult` 的模型视图截断，业务侧也能通过公开接口确定性编排多个 Session。实际缺口在于业务线按自己的规则选择历史，以及控制单个 Run 的步骤和模型视图。 [长 Run 设计](../design/m2-long-runs.md) [xinli 编排](../design/xinli-captures.md) [外部循环 ADR](../adr/0041-external-loops-decide-platform-acts.md)
+可替换的上下文策略和流式外部循环已定稿，均待实现。当前有 `context.scope: run`、滚动压缩和单条 `ToolResult` 的模型视图截断，业务侧也能通过公开接口确定性编排多个 Session。实际缺口在于业务线按自己的规则选择历史，以及控制单个 Run 的步骤和模型视图。 [长 Run 设计](../design/m2-long-runs.md) [xinli 编排](https://github.com/ruipengliu/yanshi/blob/c08689a0ab710963680344b30dcd0eedfcfbe1f2/docs/design/xinli-captures.md) [外部循环 ADR](../adr/0041-external-loops-decide-platform-acts.md)
 
 ADR-0056 A 期只在 Run 开始时选择更早的历史并追加文字，结果以 Event 记入日志。B 期与外部循环一起实施。R4 的逐步折叠已消费工具结果超出 A 期范围，涉及请求前缀、摘要对已执行动作的保留，以及完整 Session 的来源判断。建议以一条真实长 Run 对比输入 token、缓存命中、任务效果和重放结果，达到重审条件后单独决策。`worker.go` 的行数可帮助定位维护成本，实施顺序应由具体用例决定。 [ADR-0056](../adr/0056-replaceable-context-strategy-and-streaming-loops.md)
 

@@ -23,8 +23,6 @@ const AGENTS = [
   ["schedule", "日程管家（专员）"],
   ["travel", "出行助手（专员）"],
   ["research", "研究员（专员，需要沙箱）"],
-  ["xinli-day", "旁听的每日整理：先向 Persona 提交转写并绑定业务日，再发「整理今天」（真实模型，需 xinli dev 登记的 MCP）"],
-  ["xinli-assistant", "旁听业务线的助手：查项目与最近几天（真实模型，需 xinli dev（apps/xinli）登记的 MCP）"],
   ["console", "脚本化模型：call / ask / stream 命令，无需密钥"],
   ["echo", "复述"],
 ];
@@ -574,8 +572,6 @@ const EXAMPLES = {
     "这周六下午 3 点和老王打球，帮我记到日历里",
   ],
   assistant: ["明早 7 点叫我起床", "帮我拍张照片看看桌上有什么", "看一下电脑上的 notes.txt", "记住：我对花生过敏"],
-  "xinli-day": ["整理今天"],
-  "xinli-assistant": ["我最近在忙哪些项目？", "装修那件事现在进展到哪了？"],
   console: [
     'think 20\ncall iphone__set_alarm {"time":"07:00","label":"晨跑"}',
     'call show_card {"title":"天气","image":"icon:weather","body":[{"type":"facts","facts":[{"label":"今天","value":"晴 25℃"}]}],"buttons":[{"id":"more","label":"看明天"}]}',

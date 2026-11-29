@@ -19,7 +19,7 @@ func TestCallResultsUseCallIDAndFullText(t *testing.T) {
 	}
 	obs := &observation{status: "completed"}
 	collect([]*v1.Event{
-		{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{ToolCalls: []*v1.ToolCall{call("a", "mcp_xinli__file_changes"), call("b", "unrelated"), call("c", "mcp_xinli__file_changes")}}}},
+		{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{ToolCalls: []*v1.ToolCall{call("a", "mcp_crm__create_ticket"), call("b", "unrelated"), call("c", "mcp_crm__create_ticket")}}}},
 		result("b", "目标回执", false),
 		result("c", "已经接受", false),
 		result("a", strings.Repeat("前", judgeStepBytes)+"目标回执目标回执", true),
@@ -32,14 +32,14 @@ func TestCallResultsUseCallIDAndFullText(t *testing.T) {
 	}
 	zero, one, two := 0, 1, 2
 	turn := Turn{Expect: Expect{CallResults: []CallResultMatch{
-		{Capability: "mcp_xinli__*", Contains: "目标回执", Count: &Range{Min: &one, Max: &one}},
-		{Capability: "mcp_xinli__file_changes", Contains: "已经接受"},
-		{Capability: "mcp_xinli__file_changes", Contains: "目标回执", Count: &Range{Min: &two}},
+		{Capability: "mcp_crm__*", Contains: "目标回执", Count: &Range{Min: &one, Max: &one}},
+		{Capability: "mcp_crm__create_ticket", Contains: "已经接受"},
+		{Capability: "mcp_crm__create_ticket", Contains: "目标回执", Count: &Range{Min: &two}},
 		{Capability: "never", Contains: "目标回执", Count: &Range{Min: &zero, Max: &zero}},
 		{Capability: "never", Contains: "目标回执"},
-		{Capability: "mcp_xinli__file_changes", Contains: "", Count: &Range{Max: &one}},
+		{Capability: "mcp_crm__create_ticket", Contains: "", Count: &Range{Max: &one}},
 	}}}
-	as, _, _ := (&instance{}).check(context.Background(), 1, turn, obs)
+	as, _ := (&instance{}).check(context.Background(), 1, turn, obs)
 	var passes []bool
 	for _, a := range as {
 		if strings.HasPrefix(a.Name, "call_results ") {
@@ -53,14 +53,7 @@ func TestCallResultsUseCallIDAndFullText(t *testing.T) {
 		t.Fatalf("call result assertions = %v", passes)
 	}
 	// 拆 Run 后仍按结果条数计数，同一条结果内的两次子串不算两条。
-	combined := &observation{}
-	combined.appendRun(obs)
-	combined.appendRun(&observation{callResults: []observedCallResult{{callID: "next", capability: "mcp_xinli__file_changes", text: "目标回执"}}})
-	checkCallResults(func(_ string, pass bool, detail string) {
-		if !pass {
-			t.Fatal(detail)
-		}
-	}, []CallResultMatch{{Capability: "mcp_xinli__file_changes", Contains: "目标回执", Count: &Range{Min: &two, Max: &two}}}, combined.callResults)
+
 }
 
 func TestCallResultsYAML(t *testing.T) {
@@ -68,8 +61,8 @@ func TestCallResultsYAML(t *testing.T) {
 		name, assertion string
 		valid           bool
 	}{
-		{"defaults", `{capability: mcp_xinli__*, contains: 拒收}`, true},
-		{"zero", `{capability: mcp_xinli__*, contains: 拒收, count: {min: 0, max: 0}}`, true},
+		{"defaults", `{capability: mcp_crm__*, contains: 拒收}`, true},
+		{"zero", `{capability: mcp_crm__*, contains: 拒收, count: {min: 0, max: 0}}`, true},
 		{"missing capability", `{contains: 拒收}`, false},
 		{"bad glob", `{capability: "[", contains: 拒收}`, false},
 		{"negative min", `{capability: x, count: {min: -1}}`, false},

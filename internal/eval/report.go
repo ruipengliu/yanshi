@@ -30,7 +30,6 @@ type CaseResult struct {
 	Name           string  `json:"name"`
 	Oneshot        string  `json:"oneshot,omitempty"`
 	OneshotVersion string  `json:"oneshot_version,omitempty"`
-	XinliSpanRuns  bool    `json:"xinli_span_runs,omitempty"`
 	Skipped        string  `json:"skipped,omitempty"`
 	Trials         int     `json:"trials"`
 	Passed         int     `json:"passed"`
@@ -50,7 +49,7 @@ type CaseResult struct {
 	InfraErrors int `json:"infra_errors,omitempty"`
 	// Samples 是失败的示例（每种失败一条），便于定位。
 	Samples []string `json:"samples,omitempty"`
-	// Metrics 是各轮指标在多次运行上的均值与标准差（键为"turn N: 名称"，m4-eval.md §13）。
+	// Metrics 是各轮指标在多次运行上的均值与标准差（键为"turn N: 名称"）。
 	Metrics map[string]Metric `json:"metrics,omitempty"`
 
 	// 指针区分旧报告的未知与本次确实没有完成或评分的情况。
@@ -208,19 +207,9 @@ func (m Metric) String() string {
 	return fmt.Sprintf("%.2f ± %.2f (%d/—)", m.Mean, m.Std, m.N)
 }
 
-// lowerIsBetter 是越小越好的指标（按"turn N: "之后的名称）。
-var lowerIsBetter = map[string]bool{"fragmentation": true}
-
-// worse 报告 cur 是否比基线 base 明显变差：变差的幅度至少为 MetricDrop，且超过两倍的标准误（多次运行的波动）。
-func worse(name string, base, cur Metric) bool {
-	if _, short, _ := strings.Cut(name, ": "); short == "commitments_count" {
-		// 总数没有统一的好坏方向，质量由金标检查，不能把诊断变成新的隐性门槛。
-		return false
-	}
+// worse 报告 cur 的均值是否明显下降，要求达到固定阈值且超过多次运行的波动。
+func worse(base, cur Metric) bool {
 	drop := base.Mean - cur.Mean
-	if _, short, _ := strings.Cut(name, ": "); lowerIsBetter[short] {
-		drop = -drop
-	}
 	se := math.Sqrt(base.Std*base.Std/float64(base.N) + cur.Std*cur.Std/float64(cur.N))
 	return drop >= max(MetricDrop, 2*se)
 }
@@ -286,7 +275,7 @@ func Regressions(baseline, current *Report) []Regression {
 				add(c.Name, k, "%s 缺失（基线 n=%d）", k, bm.N)
 			} else if cm.N < bm.N {
 				add(c.Name, k, "%s 样本不足 %d → %d", k, bm.N, cm.N)
-			} else if bm.N > 0 && worse(k, bm, cm) {
+			} else if bm.N > 0 && worse(bm, cm) {
 				add(c.Name, k, "%s %s → %s", k, bm, cm)
 			}
 		}
@@ -321,15 +310,6 @@ func (r *Report) Markdown(baseline *Report, regressions []string) string {
 	b.WriteString("\n\n")
 	for _, n := range ProvenanceNotes(baseline, r) {
 		fmt.Fprintf(&b, "%s\n\n", n)
-	}
-	var spans []string
-	for _, c := range r.Cases {
-		if c.XinliSpanRuns {
-			spans = append(spans, c.Name)
-		}
-	}
-	if len(spans) > 0 {
-		fmt.Fprintf(&b, "实验：以下用例的 xinli-day 每个完整时段一个 Run，当天整理另开 Run：%s。\n\n", strings.Join(spans, "、"))
 	}
 	if len(regressions) > 0 {
 		b.WriteString("## 回归\n\n")

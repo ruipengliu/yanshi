@@ -8,7 +8,7 @@ import (
 
 func attestedEvents() []*v1.Event {
 	es := []*v1.Event{created(), requested("r1"), attempt("r1", 1),
-		{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: "r1", Attempt: 1, ToolCalls: []*v1.ToolCall{{CallId: "page0", Capability: "mcp_xinli__captures"}}}}},
+		{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: "r1", Attempt: 1, ToolCalls: []*v1.ToolCall{{CallId: "page0", Capability: "mcp_transcript__captures"}}}}},
 		started("r1", 1, "page0"),
 		{Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{RunId: "r1", Attempt: 1, CallId: "page0"}}},
 	}
@@ -26,7 +26,7 @@ func TestAttestedApply(t *testing.T) {
 		{"external", func(es []*v1.Event) { es[4] = routed("r1", 1, "page0", "phone"); es[5].GetToolResult().Attempt = 0 }},
 		{"node", func(es []*v1.Event) { es[4] = routed("r1", 1, "page0", "phone") }},
 		{"non MCP", func(es []*v1.Event) { es[3].GetAssistantMessage().ToolCalls[0].Capability = "echo" }},
-		{"malformed MCP", func(es []*v1.Event) { es[3].GetAssistantMessage().ToolCalls[0].Capability = "mcp_xinli" }},
+		{"malformed MCP", func(es []*v1.Event) { es[3].GetAssistantMessage().ToolCalls[0].Capability = "mcp_transcript" }},
 		{"error", func(es []*v1.Event) { es[5].GetToolResult().IsError = true }},
 		{"missing marker", func(es []*v1.Event) { es[5].GetToolResult().Attested = false }},
 		{"bad ref", func(es []*v1.Event) { es[5].GetToolResult().Content[0].GetCapture().Ref = "#57.0" }},

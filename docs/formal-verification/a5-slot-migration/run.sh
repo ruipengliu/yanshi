@@ -47,8 +47,8 @@ run_step "1. Quint typecheck" \
 run_step "2. Scenario tests" \
   bash -c 'for main in scenarios single_scenarios rotate_during_rollout_identity; do pnpm exec quint test --main=$main slot_migration.qnt || exit 1; done'
 
-# correct 是 xinli 的现状（换代加消费端 identity 核对）；correct_without_identity 检验 ADR 的换代本身也成立；
-# correct_single 的合并只剩分片 0，xinli 在单库与多分片的进度之间切换。
+# correct 是 启用换代和消费方的 identity 核对；correct_without_identity 检验 ADR 的换代本身也成立；
+# correct_single 的合并只剩分片 0，消费方 在单库与多分片的进度之间切换。
 for main in correct correct_without_identity correct_single; do
   run_step "3. Random simulation $main (100000 samples x 40 steps)" \
     pnpm exec quint run --main=$main --seed=0x5a5 --max-samples=100000 --max-steps=40 --invariant=allInvariants slot_migration.qnt

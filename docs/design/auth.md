@@ -138,7 +138,7 @@ HTTP API 路由返回的 JSON 错误包含 `error`（供人阅读的现有文本
 | `background_call` | Run 有后台调用 |
 | `not_read_only` | 除 `show_card` 外的调用缺少只读证据 |
 
-出站流的 `conflict` 带 `outbox_filter_changed`，`gone` 带 `outbox_epoch_changed` 或 `outbox_cursor_expired`。恢复规则见[出站流](./m7-kernel-primitives.md#b4-的-http-与存储契约)。
+出站流的 `conflict` 带 `outbox_filter_changed`，`gone` 带 `outbox_epoch_changed` 或 `outbox_cursor_expired`。恢复规则见[出站流](./m7-kernel-primitives.md#http-与存储契约)。
 
 令牌中间件直接返回的 401、路由未匹配时的响应、已建立的 SSE 流与外部循环的 OpenAI 兼容模型端点各自沿用现有契约。Connection 使用 `ClientError`，见[多端双工通道](./m3-duplex-channel.md#5-请求)。
 

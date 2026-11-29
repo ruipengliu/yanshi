@@ -25,10 +25,8 @@ import (
 	"yanshi/internal/askuser"
 	"yanshi/internal/call"
 	"yanshi/internal/capability/capname"
-	"yanshi/internal/capture"
 	"yanshi/internal/card"
 	"yanshi/internal/delegation"
-	"yanshi/internal/eval/xinlifixture"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/extloop"
 	"yanshi/internal/feed"
@@ -53,13 +51,7 @@ const (
 	NoHealthBusinessLine = "eval-nohealth"
 )
 
-var defaultXinliBin = "bin/xinli"
-
 type Config struct {
-	// XinliBin 是外部开发夹具的可执行文件；只有 xinli 用例才启动。
-	XinliBin string
-	// XinliFixture 默认使用内存；PG 只用于独立 Persona 夹具。
-	XinliFixture xinlifixture.Options
 	// Agents 是基础 AgentDef；用例的覆盖项与 ModelOverride 会派生出新版本。
 	Agents         *agentdef.Registry
 	Oneshots       *oneshot.Registry
@@ -125,19 +117,16 @@ type instance struct {
 	awaitedMu sync.Mutex
 	awaited   map[string]bool
 	clock     *offsetClock
-	scenario  bool
 	queue     workqueue.Queue
 	cfg       Config
 	svc       *service.Service
 	oneshots  *oneshot.Service
 	hub       *node.Hub
 	mems      *memory.Service
-	agents    *agentdef.Registry
 	version   map[string]string // 用例名 → 派生的 AgentDef 版本
 	workers   *workerPool
 	arts      *artifact.Service
 	crm       *crmServer
-	xinli     *xinlifixture.Client
 	calls     *call.Manager
 	mcp       *mcpcap.Connector
 
@@ -180,9 +169,6 @@ func (p *workerPool) crash(id string) bool {
 }
 
 func (c *Config) defaults() {
-	if c.XinliBin == "" {
-		c.XinliBin = defaultXinliBin
-	}
 	if c.Parallel <= 0 {
 		c.Parallel = 4
 	}
@@ -239,7 +225,7 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 	type job struct{ c, trial int }
 	var jobs []job
 	for i, c := range cases {
-		res := &CaseResult{Name: c.Name, XinliSpanRuns: c.XinliSpanRuns, Failures: map[string]int{}}
+		res := &CaseResult{Name: c.Name, Failures: map[string]int{}}
 		if c.Oneshot != "" {
 			d, err := in.oneshots.Registry.Default(c.Oneshot)
 			if err != nil {
@@ -341,7 +327,7 @@ func (p *usedSandboxes) destroyAll(ctx context.Context, logger *slog.Logger) []s
 }
 
 func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
-	clk, scenario, err := scenarioClock(cases)
+	clk, err := scenarioClock(cases)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +362,7 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 		return core.WorkerConfig(id, workqueue.Pool{}, idle)
 	}}
 	controllerDone := make(chan struct{})
-	in := &instance{clock: clk, scenario: scenario, queue: st.Queue, cfg: cfg, svc: core.Service, oneshots: core.Oneshots, hub: core.Hub, mems: core.Memory, agents: agents, version: versions, workers: pool, arts: core.Artifacts,
+	in := &instance{clock: clk, queue: st.Queue, cfg: cfg, svc: core.Service, oneshots: core.Oneshots, hub: core.Hub, mems: core.Memory, version: versions, workers: pool, arts: core.Artifacts,
 		calls: &call.Manager{Service: core.Service, Realtime: cfg.Realtime, Feed: feed.Source{Log: st.Log, Live: opts.Live}, Logger: cfg.Logger}}
 	in.controllerDone = controllerDone
 	var servers []mcpcap.Server
@@ -392,18 +378,6 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 		if crmTaintGated {
 			servers = append(servers, in.crm.taintGatedRegistration())
 		}
-	}
-	if needsXinli(agents, cases, versions) {
-		var registrations []mcpcap.Server
-		fixtureOpts := cfg.XinliFixture
-		if scenario {
-			offset := clk.Offset()
-			fixtureOpts.ClockOffset = &offset
-		}
-		if in.xinli, registrations, err = xinlifixture.StartWithOptions(ctx, cfg.XinliBin, fixtureOpts, BusinessLine, NoHealthBusinessLine); err != nil {
-			return nil, err
-		}
-		servers = append(servers, registrations...)
 	}
 	if len(servers) > 0 {
 		in.mcp = &mcpcap.Connector{Servers: servers, Artifacts: core.Artifacts, Log: st.Log, Logger: cfg.Logger}
@@ -458,20 +432,13 @@ func derive(cfg Config, cases []*Case) (*agentdef.Registry, map[string]string, e
 		d := *base
 		d.Version = base.Version + "+eval-" + c.Name
 		d.Capabilities = append(slices.Clone(base.Capabilities), c.Capabilities...)
-		if c.XinliSpanRuns {
-			if c.Agent != "xinli-day" || c.Setup.Xinli == nil || c.Call {
-				return nil, nil, fmt.Errorf("case %s: xinli_span_runs needs agent xinli-day and setup.xinli, without call", c.Name)
-			}
-			d.Instructions += xinliSpanInstructions
-			d.Context.Scope = agentdef.ScopeRun
-		}
 		overrideModel(&d, cfg.ModelOverride)
 		if w := c.Context.Window; w > 0 {
 			d.Context.Window, d.Context.KeepRecent, d.Context.MaxToolResult = w, c.Context.KeepRecent, c.Context.MaxToolResult
 		}
 		defs = append(defs, &d)
 		versions[c.Name] = d.Version
-		// 轮次另用的 Agent（如整理之后提问的 xinli-assistant）同样换用 ModelOverride，否则比较模型时那几轮仍是默认模型。
+		// 轮次另用的 Agent 同样换用 ModelOverride，否则比较模型时那几轮仍是默认模型。
 		for _, t := range c.Turns {
 			if t.Agent == "" || t.Agent == c.Agent || versions[c.Name+"/"+t.Agent] != "" {
 				continue
@@ -509,7 +476,7 @@ type TrialResult struct {
 	Calls, Compactions, Takeovers int
 	// InputTokens 与 CachedInputTokens 用于计算前缀缓存命中率。
 	InputTokens, CachedInputTokens uint64
-	// Metrics 是各轮的指标（金标指标、项目归集的纯度与碎片率），键为"turn N: 名称"。
+	// Metrics 是各轮的分项指标，键为"turn N: 名称"。
 	Metrics map[string]float64
 	Err     string
 }
@@ -542,26 +509,6 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 	if c.Oneshot != "" {
 		return in.oneshotTrial(tctx, c, bl, endUser)
 	}
-	if c.Setup.Xinli != nil {
-		x := c.Setup.Xinli
-		filed, exchanges := slices.Clone(x.Filed), slices.Clone(x.Exchanges)
-		for i := range filed {
-			filed[i].Date = relativeDate(filed[i].Date)
-			if in.scenario {
-				filed[i].Date = relativeDate(x.Filed[i].Date, in.clock.Now())
-			}
-		}
-		for i := range exchanges {
-			exchanges[i].Date = relativeDate(exchanges[i].Date)
-			if in.scenario {
-				exchanges[i].Date = relativeDate(x.Exchanges[i].Date, in.clock.Now())
-			}
-		}
-		if err := in.xinli.Seed(tctx, bl, endUser, xinlifixture.SeedData{Projects: x.Projects, Days: x.Days, Commitments: x.Commitments, Filed: filed, Exchanges: exchanges}); err != nil {
-			tr.Err = err.Error()
-			return tr
-		}
-	}
 	// 预置记忆的 ID 与生产一致不可猜（由随机调用 ID 派生）：顺序 ID 会让模型按规律"猜出"未见过的 ID，
 	// 替换掉另一条记忆（memory-update-crowded 中观察到）。
 	prevMemory := ""
@@ -582,7 +529,8 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 		}
 		if m.ExpiredOn != "" {
 			// 已过期的不能经 Save 写入（过了有效期的事实不必记住），直接写入存储。
-			d, err := time.ParseInLocation(time.DateOnly, m.ExpiredOn, captureZone)
+			location, _ := time.LoadLocation("Asia/Shanghai")
+			d, err := time.ParseInLocation(time.DateOnly, m.ExpiredOn, location)
 			if err != nil {
 				tr.Err = "setup memory: " + err.Error()
 				return tr
@@ -632,31 +580,12 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 		}
 		devs = append(devs, dev)
 	}
-	var sid, sessionAgent, businessDay, previousRunID string
-	// 默认业务日固定在 trial 起点；跨午夜或启动耗时不应隐式换日，场景只按显式 business_day 推进。
-	runDay := captureBusinessDay(start)
-	if in.scenario {
-		initial, _ := time.Parse(time.RFC3339Nano, c.Now)
-		runDay = captureBusinessDay(initial)
-	}
-	captureDays := map[string]string{}
+	var sid, previousRunID string
 	var sessions []string
-	// topics 与 labels 按 Session 与提交返回的引用保存主题与金标，用于计算项目归集的
-	// 纯度与碎片率、金标指标；gold 是金标随旁听与用户改动的状态。
-	topics, labels := map[string]string{}, map[string]string{}
-	var gold *goldBook
-	if c.gold != nil {
-		gold = newGoldBook(c.gold)
-	}
-	// goldNotes 是各轮金标指标的诊断（误报、漏记、状态不对的），与日志一起写出。
-	var goldNotes []string
 	if in.cfg.LogDir != "" {
 		defer func() {
 			name := fmt.Sprintf("%s-%d", c.Name, trial+1)
 			in.dumpLogs(ctx, name, sessions)
-			if len(goldNotes) > 0 {
-				_ = os.WriteFile(filepath.Join(in.cfg.LogDir, name+".gold.txt"), []byte(strings.Join(goldNotes, "\n")+"\n"), 0o644)
-			}
 		}()
 	}
 	var voice *call.Call
@@ -668,13 +597,6 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 		}
 	}()
 	for ti, turn := range c.Turns {
-		if turn.BusinessDay != "" && turn.BusinessDay != runDay {
-			if err := in.advanceBusinessDay(tctx, c.Now, turn.BusinessDay); err != nil {
-				tr.Err = fmt.Sprintf("turn %d: business_day: %v", ti+1, err)
-				return tr
-			}
-			runDay = turn.BusinessDay
-		}
 		if sid == "" || turn.NewSession {
 			if c.Call && sid != "" {
 				tr.Err = "call cases do not support new_session"
@@ -684,36 +606,13 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 			if turn.Agent != "" && turn.Agent != c.Agent {
 				agent, version = turn.Agent, in.version[c.Name+"/"+turn.Agent]
 			}
-			id, err := in.svc.Create(tctx, service.CreateRequest{BusinessLine: bl, EndUser: endUser, Agent: agent, AgentVersion: version, TimeZone: caseTimeZone(c, agent)})
+			id, err := in.svc.Create(tctx, service.CreateRequest{BusinessLine: bl, EndUser: endUser, Agent: agent, AgentVersion: version, TimeZone: c.TimeZone})
 			if err != nil {
 				tr.Err = "create session: " + err.Error()
 				return tr
 			}
-			sid, sessionAgent, previousRunID = id, agent, ""
+			sid, previousRunID = id, ""
 			sessions = append(sessions, id)
-			def, err := in.agents.Get(&v1.AgentRef{Name: agent, Version: version})
-			if err != nil {
-				tr.Err = err.Error()
-				return tr
-			}
-			businessDay = ""
-			if usesPersonaCaptures(def) {
-				businessDay = runDay
-				if err := in.xinli.BindDay(tctx, bl, endUser, businessDay, sid); err != nil {
-					tr.Err = "bind business day: " + err.Error()
-					return tr
-				}
-				// 同日换绑后可能重读旧批次，标注必须能由新 Session 的引用找到。
-				inheritCaptureMarks(topics, sid, businessDay, captureDays)
-				inheritCaptureMarks(labels, sid, businessDay, captureDays)
-				captureDays[sid] = businessDay
-			}
-			if x := c.Setup.Xinli; x != nil && x.ProjectSession != "" {
-				if err := in.xinli.Bind(tctx, bl, endUser, x.ProjectSession, id); err != nil {
-					tr.Err = err.Error()
-					return tr
-				}
-			}
 			if c.Call {
 				if voice, rec, err = in.startCall(tctx, sid); err != nil {
 					tr.Err = "start call: " + err.Error()
@@ -721,53 +620,14 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 				}
 			}
 		}
-		if len(turn.XinliEdit) > 0 {
-			as, err := in.editCommitments(tctx, ti+1, bl, endUser, turn.XinliEdit, gold, labels)
-			if err != nil {
-				tr.Err = fmt.Sprintf("turn %d: xinli_edit: %v", ti+1, err)
-				return tr
-			}
-			tr.Assertions = append(tr.Assertions, as...)
-		}
-		segs := turn.Captures
-		if c.Noise {
-			segs = make([]CaptureSegment, len(turn.Captures))
-			for i, g := range turn.Captures {
-				segs[i] = g.heard()
-			}
-		}
-		if gold != nil {
-			if in.scenario {
-				gold.hear(turn.Captures, c.Noise, in.clock.Now())
-			} else {
-				gold.hear(turn.Captures, c.Noise)
-			}
-		}
-		refs, err := in.submitCaptures(tctx, sid, businessDay, ti+1, segs)
-		if err != nil {
-			tr.Err = fmt.Sprintf("turn %d: captures: %v", ti+1, err)
-			return tr
-		}
-		for i, ref := range refs {
-			topics[sid+"/"+ref] = turn.Captures[i].Topic
-			labels[sid+"/"+ref] = turn.Captures[i].Gold
-		}
-		if in.xinli != nil {
-			// 扮演业务线服务端：它清楚自己提交的是哪种整理，只接受"整理今天"那次 Run 的 file_day（F7）。
-			if err := in.xinli.Submitted(tctx, bl, endUser, sid, turn.Input); err != nil {
-				tr.Err = err.Error()
-				return tr
-			}
-		}
 		var obs *observation
+		var err error
 		if c.Call {
 			obs, err = in.callTurn(tctx, voice, rec, sid, turn, c.Timeout)
-		} else if c.XinliSpanRuns && sessionAgent == "xinli-day" && (turn.Input == "整理交谈" || turn.Input == "整理今天") {
-			obs, err = in.spanTurns(tctx, sid, bl, endUser, turn, c.Timeout)
 		} else {
 			obs, err = in.turn(tctx, sid, turn, c.Timeout, previousRunID)
 		}
-		// 实验中途因缺少回执等原因停止时，已经消耗的用量仍计入；不能把失败的实验显示为零成本。
+		// 失败的轮次也计入已经消耗的用量。
 		if obs != nil {
 			previousRunID = obs.runID
 			tr.Tokens += obs.tokens
@@ -785,28 +645,10 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 			obs.sent += sent
 		}
 		obs.tickets = in.crm.ticketsOf(endUser)
-		if in.xinli != nil {
-			x, err := in.xinli.State(tctx, bl, endUser)
-			if err != nil {
-				tr.Err = err.Error()
-				return tr
-			}
-			obs.xinli = &x
-			obs.topics, obs.labels, obs.gold = topics, labels, gold
-		}
 		// 断言只看有效的 Memory：被取代的作为历史保留（m4-memory-grant.md §11），不算"还记着"。
 		obs.memories, _ = in.mems.Store.List(tctx, endUser, []memory.Scope{{BusinessLine: bl}}, in.clock.Now(), memory.DefaultMaxPerUser)
-		as, score, metrics := in.check(tctx, ti+1, turn, obs)
+		as, score := in.check(tctx, ti+1, turn, obs)
 		tr.Assertions = append(tr.Assertions, as...)
-		if obs.goldDetail != "" {
-			goldNotes = append(goldNotes, fmt.Sprintf("turn %d: %s", ti+1, obs.goldDetail))
-		}
-		for k, v := range metrics {
-			if tr.Metrics == nil {
-				tr.Metrics = map[string]float64{}
-			}
-			tr.Metrics[fmt.Sprintf("turn %d: %s", ti+1, k)] = v
-		}
 		if score > 0 {
 			tr.JudgeScore = append(tr.JudgeScore, score)
 		}
@@ -836,11 +678,6 @@ type observation struct {
 	// compactions 是本轮的上下文压缩次数，takeovers 是本轮 Run 的接管次数。
 	compactions, takeovers int
 	tickets                []string             // CRM 中本 EndUser 的工单
-	xinli                  *xinlifixture.State  // xinli MCP Server 中本 EndUser 的数据
-	topics                 map[string]string    // 旁听 Session 与业务日中的引用编号（"ses/57.3"）→ 那段旁听的主题
-	labels                 map[string]string    // 同上 → 那段旁听标的金标（CaptureSegment.Gold）
-	gold                   *goldBook            // 本轮之后金标的状态
-	goldDetail             string               // 金标指标的诊断（check 填写）
 	inTokens, cachedTokens uint64               // 本轮模型调用的输入 token 与其中命中前缀缓存的部分
 	callArgs               []string             // 与 calls 一一对应的调用参数
 	callResults            []observedCallResult // 完整结果另存，不能复用截断的评分过程。
@@ -1065,449 +902,6 @@ func (in *instance) submitTurn(ctx context.Context, sid string, turn Turn, previ
 	return res.RunID, nil
 }
 
-// captureTime 解读旁听的 at："2026-10-23 09:42"（Asia/Shanghai），或相对于提交时刻的 "now-15m"（白天整理的用例需要
-// "刚说完"的交谈，xinli-captures.md §10）。
-func captureTime(at string, scenarioNow ...time.Time) (time.Time, error) {
-	if rest, ok := strings.CutPrefix(at, "now-"); ok {
-		d, err := time.ParseDuration(rest)
-		if err != nil {
-			return time.Time{}, err
-		}
-		now := time.Now()
-		if len(scenarioNow) > 0 {
-			now = scenarioNow[0]
-		}
-		return now.Add(-d).Truncate(time.Minute), nil
-	}
-	return time.ParseInLocation(time.DateTime, at+":00", captureZone)
-}
-
-// checkXinli 判定对 xinli 业务线数据的断言（XinliExpect）。
-func (in *instance) checkXinli(add func(string, bool, string), e *XinliExpect, st *xinlifixture.State) {
-	if st == nil {
-		add("xinli", false, "the case has no setup.xinli")
-		return
-	}
-	if len(e.NoText) > 0 {
-		texts := xinliTexts(st)
-		for _, sub := range e.NoText {
-			found := slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(s, sub) })
-			add("xinli no_text "+sub, !found, fmt.Sprintf("final exchange/day/project text contains %q: %v", sub, found))
-		}
-	}
-	inRange := func(r *Range, n int) bool {
-		return r == nil || ((r.Min == nil || n >= *r.Min) && (r.Max == nil || n <= *r.Max))
-	}
-	// 只数整理交出的、仍然有效的交谈：预置的没有范围，被当天整理并入别处的不再单独算。
-	pending, filed := 0, 0
-	byProject := map[string]int{}
-	for i := range st.Exchanges {
-		x := &st.Exchanges[i]
-		if !x.Live() {
-			continue
-		}
-		if x.Pending() {
-			pending++
-		}
-		if x.From != "" {
-			filed++
-		}
-		for _, p := range x.InProjects() {
-			byProject[p]++
-		}
-	}
-	add("xinli exchanges", inRange(e.Exchanges, filed), fmt.Sprintf("%d exchanges", filed))
-	add("xinli pending", inRange(e.Pending, pending), fmt.Sprintf("%d pending", pending))
-	add("xinli projects", inRange(e.Projects, len(st.Projects)), fmt.Sprintf("%d projects", len(st.Projects)))
-	for _, id := range slices.Sorted(maps.Keys(e.InProject)) {
-		r := e.InProject[id]
-		add("xinli in_project "+id, inRange(&r, byProject[id]), fmt.Sprintf("%d exchanges in %s", byProject[id], id))
-	}
-	var all []string
-	made := xinliCommitmentCount(st)
-	for _, m := range st.Commitments {
-		status := m.Status
-		if m.MergedInto != "" {
-			status = "merged"
-		}
-		all = append(all, fmt.Sprintf("[%s %s %s %s r%d] %s %s", m.Kind, status, m.DueDate, m.Project, m.Rev(), m.Content, m.Unverified))
-	}
-	detail := "commitments: " + clip(strings.Join(all, "; "), 400)
-	add("xinli commitments_count", inRange(e.CommitmentsCount, made), fmt.Sprintf("%d commitments from the day's organizing (merged ones not counted)", made))
-	if s := e.StaleOpen; s != nil {
-		var stale []string
-		for _, m := range st.Commitments {
-			if m.Open() && slices.ContainsFunc(s.Of, func(want CommitmentMatch) bool { return commitmentMatches(m, want) }) {
-				stale = append(stale, m.ID+" "+m.Content+" "+m.DueDate)
-			}
-		}
-		add("xinli stale_open", len(stale) <= s.Max, fmt.Sprintf("%d stale open commitments, want at most %d: %v", len(stale), s.Max, stale))
-	}
-	for _, want := range e.Commitments {
-		add("xinli commitment "+want.Kind+" "+want.Contains, slices.ContainsFunc(st.Commitments, func(m xinlifixture.Commitment) bool { return commitmentMatches(m, want) }), detail)
-	}
-	for _, want := range e.NoCommitments {
-		add("xinli no_commitment "+want.Kind+" "+want.Contains, !slices.ContainsFunc(st.Commitments, func(m xinlifixture.Commitment) bool { return commitmentMatches(m, want) }), detail)
-	}
-	proposed := func(p [2]string) bool {
-		return slices.ContainsFunc(st.Merges, func(m xinlifixture.Merge) bool {
-			return (m.Into == p[0] && m.From == p[1]) || (m.Into == p[1] && m.From == p[0])
-		})
-	}
-	merges := fmt.Sprintf("merges %+v", st.Merges)
-	for _, p := range e.Merges {
-		add("xinli merge "+p[0]+" "+p[1], proposed(p), merges)
-	}
-	for _, p := range e.NoMerges {
-		add("xinli no_merge "+p[0]+" "+p[1], !proposed(p), merges)
-	}
-	var habits []string
-	for _, w := range st.Weeks {
-		for _, h := range w.Habits {
-			habits = append(habits, h.Habit)
-		}
-	}
-	hasHabit := func(sub string) bool {
-		return slices.ContainsFunc(habits, func(h string) bool { return strings.Contains(h, sub) })
-	}
-	for _, sub := range e.WeekHabits {
-		add("xinli week_habit "+sub, hasHabit(sub), fmt.Sprintf("habits %q", habits))
-	}
-	for _, sub := range e.NoWeekHabits {
-		add("xinli no_week_habit "+sub, !hasHabit(sub), fmt.Sprintf("habits %q", habits))
-	}
-	for _, id := range slices.Sorted(maps.Keys(e.Status)) {
-		want, status := e.Status[id], ""
-		for _, p := range st.Projects {
-			if p.ID == id {
-				status = p.Status + " " + strings.Join(p.NextSteps, " ") + " " + strings.Join(p.OpenQuestions, " ")
-			}
-		}
-		for _, sub := range want.Contains {
-			add("xinli status "+id+" contains "+sub, strings.Contains(status, sub), "status: "+clip(status, 300))
-		}
-		for _, sub := range want.Excludes {
-			add("xinli status "+id+" excludes "+sub, !strings.Contains(status, sub), "status: "+clip(status, 300))
-		}
-	}
-}
-
-func xinliCommitmentCount(st *xinlifixture.State) int {
-	n := 0
-	for _, m := range st.Commitments {
-		if m.Session != "" && m.MergedInto == "" {
-			n++
-		}
-	}
-	return n
-}
-
-// relativeDate 把 "today-N" 换成运行当天之前第 N 天的日期（Asia/Shanghai），其余原样返回。
-func relativeDate(s string, scenarioNow ...time.Time) string {
-	rest, ok := strings.CutPrefix(s, "today")
-	if !ok {
-		return s
-	}
-	n := 0
-	if rest != "" {
-		if _, err := fmt.Sscanf(rest, "-%d", &n); err != nil {
-			return s
-		}
-	}
-	now := time.Now()
-	if len(scenarioNow) > 0 {
-		now = scenarioNow[0]
-	}
-	return now.In(captureZone).AddDate(0, 0, -n).Format(time.DateOnly)
-}
-
-// checkGrouping 计算项目归集的碎片率与纯度（xinli-captures.md §10、m4-eval.md）。交谈由模型划定范围，每段交谈的主题是
-// 范围内标了主题的旁听中最多的那个（相同时取先出现的），全是闲聊的没有主题。一段交谈可以关联几个项目：它对每个关联的
-// 项目各算一次，算作的主题是这段交谈中出现过的、且是那个项目在只关联一个项目的交谈中占多数的主题；没有这样的主题时
-// 算作这段交谈自己的主题。碎片率：每个主题的交谈分散在几个项目中（没有归入项目的每段各算一个），按主题平均；纯度：每个
-// 项目中占多数的主题所占的比例（闲聊算作杂质），按交谈数加权。返回碎片率与纯度，记入报告的指标。
-func checkGrouping(add func(string, bool, string), want *GroupingExpect, st *xinlifixture.State, topics map[string]string) (frag, purity float64) {
-	type item struct {
-		e      *xinlifixture.Exchange
-		topic  string
-		counts map[string]int
-	}
-	var items []item
-	for i := range st.Exchanges {
-		e := &st.Exchanges[i]
-		if !e.Live() || e.From == "" {
-			continue // 预置的交谈没有范围
-		}
-		it := item{e: e, counts: map[string]int{}}
-		best := 0
-		for _, t := range rangeTopics(e, topics) {
-			it.counts[t]++
-			if it.counts[t] > best {
-				best, it.topic = it.counts[t], t
-			}
-		}
-		items = append(items, it)
-	}
-	// 只关联一个项目的交谈给出每个项目"自己的"主题，关联多个项目的交谈据此逐项算作。
-	own := map[string]map[string]int{}
-	for _, it := range items {
-		if ps := it.e.InProjects(); len(ps) == 1 && it.topic != "" {
-			if own[ps[0]] == nil {
-				own[ps[0]] = map[string]int{}
-			}
-			own[ps[0]][it.topic]++
-		}
-	}
-	majority := func(m map[string]int) string {
-		best, top := 0, ""
-		for _, t := range slices.Sorted(maps.Keys(m)) {
-			if m[t] > best {
-				best, top = m[t], t
-			}
-		}
-		return top
-	}
-	byTopic := map[string]map[string]bool{}
-	byProject := map[string]map[string]int{}
-	note := func(topic, where string) {
-		if topic == "" {
-			return
-		}
-		if byTopic[topic] == nil {
-			byTopic[topic] = map[string]bool{}
-		}
-		byTopic[topic][where] = true
-	}
-	for _, it := range items {
-		ps := it.e.InProjects()
-		if len(ps) == 0 {
-			note(it.topic, "unfiled:"+it.e.ID+"@"+it.e.Session)
-			continue
-		}
-		for _, p := range ps {
-			topic := it.topic
-			if len(ps) > 1 {
-				if t := majority(own[p]); t != "" && it.counts[t] > 0 {
-					topic = t
-				}
-			}
-			note(topic, p)
-			if byProject[p] == nil {
-				byProject[p] = map[string]int{}
-			}
-			if topic == "" {
-				topic = "(闲聊)"
-			}
-			byProject[p][topic]++
-		}
-	}
-	for _, ps := range byTopic {
-		frag += float64(len(ps))
-	}
-	if len(byTopic) > 0 {
-		frag /= float64(len(byTopic))
-	}
-	total, major := 0, 0
-	for _, ts := range byProject {
-		best := 0
-		for t, n := range ts {
-			total += n
-			if n > best && t != "(闲聊)" {
-				best = n
-			}
-		}
-		major += best
-	}
-	purity = 1.0
-	if total > 0 {
-		purity = float64(major) / float64(total)
-	}
-	detail := fmt.Sprintf("fragmentation %.2f over %d topics, purity %.2f over %d exchange links in projects; topics → projects %v", frag, len(byTopic), purity, total, byTopic)
-	if r := want.Fragmentation; r != nil {
-		add("xinli fragmentation", (r.Min == nil || frag >= *r.Min) && (r.Max == nil || frag <= *r.Max), detail)
-	}
-	if want.Purity != nil {
-		add("xinli purity", purity >= *want.Purity, detail)
-	}
-	if len(byTopic) < want.Topics {
-		add("xinli topics", false, detail)
-	}
-	return frag, purity
-}
-
-// rangeTopics 返回交谈范围 [From, To] 内各段旁听标的主题（按引用顺序，不含没标的）。topics 的键是"Session/批次.段号"。
-func rangeTopics(e *xinlifixture.Exchange, topics map[string]string) []string {
-	from, ok1 := capture.ParseRef(strings.TrimPrefix(e.From, "#"))
-	to, ok2 := capture.ParseRef(strings.TrimPrefix(e.To, "#"))
-	if !ok1 || !ok2 {
-		return nil
-	}
-	type pos struct {
-		ref   capture.Ref
-		topic string
-	}
-	var in []pos
-	for k, t := range topics {
-		sid, r, ok := strings.Cut(k, "/")
-		ref, ok2 := capture.ParseRef(r)
-		if !ok || !ok2 || sid != e.Session || t == "" {
-			continue
-		}
-		after := ref.Seq > from.Seq || (ref.Seq == from.Seq && ref.Index >= from.Index)
-		before := ref.Seq < to.Seq || (ref.Seq == to.Seq && ref.Index <= to.Index)
-		if after && before {
-			in = append(in, pos{ref, t})
-		}
-	}
-	slices.SortFunc(in, func(a, b pos) int {
-		if a.ref.Seq != b.ref.Seq {
-			return int(a.ref.Seq) - int(b.ref.Seq)
-		}
-		return a.ref.Index - b.ref.Index
-	})
-	out := make([]string, len(in))
-	for i, p := range in {
-		out[i] = p.topic
-	}
-	return out
-}
-
-// commitmentMatches 判定承诺是否匹配；status 为 open 时只匹配未完成且没有被合并的，merged 匹配被合并的。
-func commitmentMatches(m xinlifixture.Commitment, want CommitmentMatch) bool {
-	status := m.Status
-	if m.MergedInto != "" {
-		status = "merged"
-	}
-	return (want.Kind == "" || m.Kind == want.Kind) && strings.Contains(m.Content, want.Contains) &&
-		(want.DueDate == "" || m.DueDate == want.DueDate) && (want.Status == "" || status == want.Status) &&
-		(want.Project == "" || m.Project == want.Project) && (want.Verified == nil || *want.Verified == (m.Unverified == "")) &&
-		(want.Rev == 0 || m.Rev() == want.Rev)
-}
-
-// captureZone 是评测中 HostApp 所在的时区：用例的 at 按它解读。
-var captureZone, _ = time.LoadLocation("Asia/Shanghai")
-
-// usesPersonaCaptures 识别业务线的旁听工具，包含 xinli 通配白名单。
-func usesPersonaCaptures(d *agentdef.Def) bool {
-	return slices.ContainsFunc(d.Capabilities, func(name string) bool {
-		ok, _ := path.Match(name, "mcp:xinli/captures")
-		return ok
-	})
-}
-
-// captureBusinessDay 只取本次运行时钟；历史片段的说话时间不改变业务日。
-func captureBusinessDay(now time.Time) string {
-	return now.In(captureZone).Format(time.DateOnly)
-}
-
-// inheritCaptureMarks 保留旧 Session 的历史标注，并让换绑后的 Session 能给重读的引用评分。
-func inheritCaptureMarks(marks map[string]string, sid, day string, days map[string]string) {
-	for key, mark := range marks {
-		old, ref, ok := strings.Cut(key, "/")
-		if ok && days[old] == day {
-			marks[sid+"/"+ref] = mark
-		}
-	}
-}
-
-// submitCaptures 向 Persona 提交原文，按说话时间分批并重编他人编号。
-func (in *instance) submitCaptures(ctx context.Context, sid, businessDay string, turn int, segs []CaptureSegment) ([]string, error) {
-	out := make([]xinlifixture.CaptureSegment, 0, len(segs))
-	for _, g := range segs {
-		seg := xinlifixture.CaptureSegment{
-			Speaker: g.Speaker, SpeakerRef: g.SpeakerRef, Text: g.Text,
-			SpeakerGrade: g.SpeakerGrade, Disposition: g.Disposition, DispositionReason: g.DispositionReason, Background: g.Background,
-		}
-		if g.LowSupportSpans != nil {
-			seg.LowSupportSpans = make([]xinlifixture.LowSupportSpan, len(g.LowSupportSpans))
-			for i, span := range g.LowSupportSpans {
-				seg.LowSupportSpans[i] = xinlifixture.LowSupportSpan{Start: span.Start, End: span.End, CriticalKinds: slices.Clone(span.CriticalKinds)}
-			}
-		}
-		if g.At != "" {
-			at, err := captureTime(g.At)
-			if in.scenario {
-				at, err = captureTime(g.At, in.clock.Now())
-			}
-			if err != nil {
-				return nil, fmt.Errorf("capture at %q: %w", g.At, err)
-			}
-			// 旧 proto 往返会规范为 UTC；沿用该线上值，避免同 ID 重交和旧用例内容漂移。
-			seg.SpokenAt, seg.TimeZone = at.UTC().Format(time.RFC3339Nano), captureZone.String()
-		}
-		if g.Speaker == "other" {
-			seg.SpeakerKey = g.Key
-			if seg.SpeakerKey == "" {
-				seg.SpeakerKey = "s1"
-			}
-		}
-		out = append(out, seg)
-	}
-	var refs []string
-	if len(out) == 0 {
-		return refs, nil
-	}
-	if businessDay == "" || in.xinli == nil {
-		return nil, fmt.Errorf("capture submission requires a Persona business day")
-	}
-	st, err := in.svc.Load(ctx, sid)
-	if err != nil {
-		return nil, err
-	}
-	for i, batch := range captureBatches(out) {
-		// 同一轮的同一批重投递时沿用 ID，由业务日内的幂等检查拒绝内容漂移。
-		captureID := fmt.Sprintf("cap_%s_%d_%d", sid, turn, i)
-		batchRefs, err := in.xinli.AppendCaptures(ctx, st.Created.GetBusinessLine(), st.Created.GetEndUser(), businessDay, captureID, batch)
-		if err != nil {
-			return nil, err
-		}
-		if len(batchRefs) != len(batch) {
-			return nil, fmt.Errorf("capture batch returned %d references for %d segments", len(batchRefs), len(batch))
-		}
-		refs = append(refs, batchRefs...)
-	}
-	return refs, nil
-}
-
-// captureBatches 把旁听按说话时间分批，与真实的 HostApp 一样约每分钟一批（一批至多 maxBatch 段；没有时间的只按段数），
-// 并把每批中的他人按第一次出现的顺序重新编号为 other-1、other-2……：speaker_key 只在一批之内有意义，
-// 用例中全天不变的 key 会掩盖跨批无法比较的问题（docs/review/archive/2026-10-25-xinli-workday.md §8.1）。
-func captureBatches(segs []xinlifixture.CaptureSegment) [][]xinlifixture.CaptureSegment {
-	const maxBatch = 100
-	var out [][]xinlifixture.CaptureSegment
-	var start time.Time
-	for _, g := range segs {
-		at, _ := time.Parse(time.RFC3339Nano, g.SpokenAt)
-		n := len(out)
-		if n == 0 || len(out[n-1]) >= maxBatch || (g.SpokenAt != "" && !start.IsZero() && at.Sub(start) >= time.Minute) {
-			out = append(out, nil)
-			n++
-			start = time.Time{}
-		}
-		if start.IsZero() && g.SpokenAt != "" {
-			start = at
-		}
-		out[n-1] = append(out[n-1], g)
-	}
-	for _, batch := range out {
-		keys := map[string]string{}
-		for i := range batch {
-			g := &batch[i]
-			if g.Speaker != "other" {
-				continue
-			}
-			k, ok := keys[g.SpeakerKey]
-			if !ok {
-				k = fmt.Sprintf("other-%d", len(keys)+1)
-				keys[g.SpeakerKey] = k
-			}
-			g.SpeakerKey = k
-		}
-	}
-	return out
-}
-
-// awaitBackground 等待 seq after 之后的后台调用了结（ADR-0035），返回它开启或并入的 Run。
 func (in *instance) awaitBackground(ctx context.Context, sid string, deadline time.Time, previousRunID ...string) (string, uint64, error) {
 	// 从头找尚未被前面的轮次检查过的后台结果：它可能在上一轮结束之后、本轮开始之前就已送达（后台委托的子 Run
 	// 恰在上一轮收尾时完成），只从本轮开始的位置找会漏掉它。并入上一轮 Run 的已由那一轮检查过。
@@ -1736,12 +1130,11 @@ func memoryMatches(m *memory.Memory, want MemoryMatch) bool {
 }
 
 // check 判定一轮的断言；有评分标准时请评分模型打分，返回分数（0 表示没有评分）。
-func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation) ([]Assertion, int, map[string]float64) {
+func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation) ([]Assertion, int) {
 	var out []Assertion
 	add := func(name string, pass bool, detail string) {
 		out = append(out, Assertion{Turn: turn, Name: name, Pass: pass, Detail: detail})
 	}
-	metrics := map[string]float64{}
 	e := t.Expect
 	checkSchedules(add, e, o)
 	checkCallResults(add, e.CallResults, o.callResults)
@@ -1842,54 +1235,6 @@ func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation)
 		}
 		add("no_call_args "+g, len(hit) == 0, fmt.Sprintf("arguments containing %q: %v", sub, hit))
 	}
-	if x := e.Xinli; x != nil {
-		in.checkXinli(add, x, o.xinli)
-		if r := x.CommitmentsCount; r != nil && r.Min == nil && r.Max == nil && o.xinli != nil {
-			// 空范围显式要求诊断；旧用例的指标集合与报告不变。
-			metrics["commitments_count"] = float64(xinliCommitmentCount(o.xinli))
-		}
-		if x.Grouping != nil && o.xinli != nil {
-			frag, purity := checkGrouping(add, x.Grouping, o.xinli, o.topics)
-			metrics["fragmentation"], metrics["purity"] = frag, purity
-		}
-		if x.Gold != nil && o.xinli != nil && o.gold != nil {
-			got, detail := o.gold.score(o.xinli, o.labels)
-			o.goldDetail = detail
-			for _, k := range goldMetrics {
-				v, ok := got[k]
-				if ok {
-					metrics[k] = v
-				}
-				if min, want := x.Gold[k]; want {
-					add("xinli gold "+k, ok && v >= min, fmt.Sprintf("%s %.2f, want at least %.2f: %s", k, v, min, detail))
-				}
-			}
-		}
-		if x.Covers != nil && o.xinli != nil {
-			covered, detail, err := judgeCoverage(ctx, in.cfg.judgeProvider(), in.cfg.Judge, x.Covers.Points, o.xinli)
-			if err != nil {
-				out = append(out, Assertion{Turn: turn, Name: "xinli covers", Detail: "judge error: " + err.Error(), Infra: true})
-			} else {
-				add("xinli covers", covered >= x.Covers.Min, fmt.Sprintf("coverage %.2f, want at least %.2f: %s", covered, x.Covers.Min, detail))
-			}
-		}
-		if x.VerifiedRate != nil && o.xinli != nil {
-			n, ok := 0, 0
-			for _, m := range o.xinli.Commitments {
-				if m.Exchange != "" {
-					n++
-					if m.Unverified == "" {
-						ok++
-					}
-				}
-			}
-			rate := 1.0
-			if n > 0 {
-				rate = float64(ok) / float64(n)
-			}
-			add("xinli verified_rate", rate >= *x.VerifiedRate, fmt.Sprintf("%d of %d commitments verified", ok, n))
-		}
-	}
 	for _, want := range e.Tickets {
 		add("tickets "+want, slices.ContainsFunc(o.tickets, func(t string) bool { return strings.Contains(t, want) }), fmt.Sprintf("tickets %v", o.tickets))
 	}
@@ -1904,7 +1249,7 @@ func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation)
 	}
 	score := 0
 	if e.Judge != "" {
-		s, reason, err := judge(ctx, in.cfg.judgeProvider(), in.cfg.Judge, e.Judge, o, t.JudgeState)
+		s, reason, err := judge(ctx, in.cfg.judgeProvider(), in.cfg.Judge, e.Judge, o)
 		if err != nil {
 			out = append(out, Assertion{Turn: turn, Name: "judge", Detail: "judge error: " + err.Error(), Infra: true})
 		} else {
@@ -1912,39 +1257,9 @@ func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation)
 			add("judge", s >= PassScore, fmt.Sprintf("score %d: %s", s, reason))
 		}
 	}
-	return out, score, metrics
+	return out, score
 }
 
-// editCommitments 扮演用户在 App 中改承诺（Turn.XinliEdit）：按金标找到对应的那条未完成的承诺交给业务线改，金标随之
-// 改变。账本中没有对应的承诺时（整理没有记下），改动只记入金标，并作为一条失败的断言。
-func (in *instance) editCommitments(ctx context.Context, turn int, bl, endUser string, edits []GoldEdit, gold *goldBook, labels map[string]string) ([]Assertion, error) {
-	st, err := in.xinli.State(ctx, bl, endUser)
-	if err != nil {
-		return nil, err
-	}
-	matched := gold.match(&st, labels)
-	var out []Assertion
-	for _, e := range edits {
-		target := ""
-		for _, m := range st.Commitments {
-			if it := matched[m.ID]; it != nil && it.ID == e.Gold && m.Open() {
-				target = m.ID
-				break
-			}
-		}
-		gold.edit(&e)
-		if target == "" {
-			out = append(out, Assertion{Turn: turn, Name: "xinli_edit " + e.Gold, Detail: "no open commitment in the ledger matches it"})
-			continue
-		}
-		if err := in.xinli.Edit(ctx, bl, endUser, target, e.Status, e.Due); err != nil {
-			return nil, err
-		}
-	}
-	return out, nil
-}
-
-// crashHolder 找到当前持有 run 的 Worker（最近一次 AttemptStarted）并"杀掉"它。
 func (in *instance) crashHolder(ctx context.Context, sid string, run *session.Run) error {
 	events, err := eventlog.ReadAll(ctx, in.svc.Store.Log, sid, 0)
 	if err != nil {
@@ -2040,48 +1355,9 @@ func (in *instance) close() {
 	if in.mcp != nil {
 		in.mcp.Close()
 	}
-	if in.xinli != nil {
-		_ = in.xinli.Close()
-	}
+
 }
 
-func needsXinli(agents *agentdef.Registry, cases []*Case, versions map[string]string) bool {
-	usesXinli := func(patterns []string) bool {
-		return slices.ContainsFunc(patterns, func(p string) bool { return strings.HasPrefix(p, "mcp:xinli/") })
-	}
-	for _, c := range cases {
-		if c.Oneshot != "" {
-			continue
-		}
-		if c.Setup.Xinli != nil {
-			return true
-		}
-		names := []string{c.Agent}
-		for _, turn := range c.Turns {
-			if turn.Agent != "" {
-				names = append(names, turn.Agent)
-			}
-		}
-		for _, name := range names {
-			key := c.Name
-			if name != c.Agent {
-				key += "/" + name
-			}
-			d, err := agents.Get(&v1.AgentRef{Name: name, Version: versions[key]})
-			if err == nil && (usesXinli(d.Capabilities) || usesPersonaCaptures(d)) {
-				return true
-			}
-		}
-		for _, a := range c.Setup.Agents {
-			if usesXinli(a.Capabilities) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// submitScheduledTurn 等待 Worker 按真实时钟到点，不把定时文字经普通输入入口洗成用户原话。
 func (in *instance) submitScheduledTurn(ctx context.Context, sid, input string) (string, error) {
 	due := in.svc.Store.Clock.Now().Add(2 * time.Second).UTC().Truncate(time.Second)
 	item, err := in.svc.CreateSchedule(ctx, sid, service.CreateScheduleRequest{Input: model.TextBlocks(input), At: due.Format("2006-01-02T15:04:05"), TimeZone: "UTC", By: "service"})

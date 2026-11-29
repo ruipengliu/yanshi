@@ -9,14 +9,14 @@ import (
 func TestParseServer(t *testing.T) {
 	t.Setenv("YANSHI_PARSE_TEST_TOKEN", "secret")
 	for _, input := range []string{
-		"name: xinli\nbusiness_line: eval\nurl: http://localhost/mcp\nheaders:\n  Authorization: ${YANSHI_PARSE_TEST_TOKEN}\nacks: false\ncite_captures: true\ntools:\n  no_approval: [file_changes]\n",
-		`{"name":"xinli","business_line":"eval","url":"http://localhost/mcp","headers":{"Authorization":"${YANSHI_PARSE_TEST_TOKEN}"},"acks":true,"cite_captures":true,"tools":{"no_approval":["file_changes"]}}`,
+		"name: transcript\nbusiness_line: eval\nurl: http://localhost/mcp\nheaders:\n  Authorization: ${YANSHI_PARSE_TEST_TOKEN}\nacks: false\ncite_captures: true\ntools:\n  no_approval: [file_changes]\n",
+		`{"name":"transcript","business_line":"eval","url":"http://localhost/mcp","headers":{"Authorization":"${YANSHI_PARSE_TEST_TOKEN}"},"acks":true,"cite_captures":true,"tools":{"no_approval":["file_changes"]}}`,
 	} {
 		got, err := ParseServer([]byte(input))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Name != "xinli" || got.BusinessLine != "eval" || got.Timeout != 30*time.Second || got.Headers["Authorization"] != "secret" || !got.CiteCaptures || len(got.Tools.NoApproval) != 1 || got.Tools.NoApproval[0] != "file_changes" {
+		if got.Name != "transcript" || got.BusinessLine != "eval" || got.Timeout != 30*time.Second || got.Headers["Authorization"] != "secret" || !got.CiteCaptures || len(got.Tools.NoApproval) != 1 || got.Tools.NoApproval[0] != "file_changes" {
 			t.Fatalf("registration: %+v", got)
 		}
 	}
@@ -30,7 +30,7 @@ func TestParseServer(t *testing.T) {
 			t.Fatalf("accepted %q", input)
 		}
 	}
-	got, err := ParseServer([]byte(`{"name":"xinli","business_line":"eval","url":"http://localhost/mcp","timeout":"12s"}`))
+	got, err := ParseServer([]byte(`{"name":"transcript","business_line":"eval","url":"http://localhost/mcp","timeout":"12s"}`))
 	if err != nil || got.Timeout != 12*time.Second {
 		t.Fatalf("timeout: %v %v", got.Timeout, err)
 	}

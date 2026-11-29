@@ -128,8 +128,8 @@ func TestBaseCommit(t *testing.T) {
 	if err != nil || c != "aaaa" || note != "" {
 		t.Fatalf("%s %q %v", c, note, err)
 	}
-	xinli := &Report{Provenance: []Provenance{{Date: day2, Commit: "bbbb", Dirty: true, Cases: []string{"y"}}, {Date: day1, Commit: "aaaa"}}}
-	c, note, err = BaseCommit(kernel, xinli)
+	another := &Report{Provenance: []Provenance{{Date: day2, Commit: "bbbb", Dirty: true, Cases: []string{"y"}}, {Date: day1, Commit: "aaaa"}}}
+	c, note, err = BaseCommit(kernel, another)
 	if err != nil || c != "bbbb" || !strings.Contains(note, "2 个提交") || !strings.Contains(note, "未提交的改动") {
 		t.Fatalf("%s %q %v", c, note, err)
 	}

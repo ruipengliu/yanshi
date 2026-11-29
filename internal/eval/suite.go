@@ -6,14 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
-	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
-
-	"yanshi/internal/eval/xinlifixture"
 )
 
 // Case 是一个评测用例（evals/*.yaml）。
@@ -23,11 +19,11 @@ type Case struct {
 	Agent       string `yaml:"agent"`
 	Oneshot     string `yaml:"oneshot"`
 	Trials      int    `yaml:"trials"`
-	// TimeZone 覆盖 Session 时区；xinli 用例默认上海，其他用例保留无时区。
+	// TimeZone 覆盖 Session 时区。
 	TimeZone string `yaml:"time_zone"`
-	// Now 显式启用独立的场景时钟，避免历史旁听被现实日期判为过期；省略时沿用现实运行日。
+	// Now 显式启用独立的场景时钟，省略时从现实时间开始。
 	Now string `yaml:"now"`
-	// Timeout 是每个原轮次的等待上限，拆 Run 时共享，默认取 Config.TurnTimeout（长 Run 用例需要更长）。
+	// Timeout 是每轮的等待上限，默认取 Config.TurnTimeout（长 Run 用例需要更长）。
 	Timeout time.Duration `yaml:"timeout"`
 	// Requires 列出所需的环境，如 "sandbox"；不满足时跳过。
 	Requires []string `yaml:"requires"`
@@ -41,15 +37,8 @@ type Case struct {
 	} `yaml:"context"`
 	// Call 为 true 时用例在一次 Call 中进行（docs/design/m3-call.md §9）：每轮的 input 合成为语音说出，
 	// 由实时语音模型应答、经 run_task 派生任务。需要实时语音模型与语音合成，不满足时跳过。
-	Call bool `yaml:"call"`
-	// GoldFile 是用例目录下的金标文件（m4-eval.md §13）：旁听中标了的承诺应有的样子与之后的改动，expect.xinli.gold
-	// 据此计算指标。Noise 为 true 时提交旁听识别有误的版本（CaptureSegment 的 asr、heard），金标不变：与不带噪声的
-	// 同一份数据对照，衡量识别错误的影响。
-	GoldFile string `yaml:"gold"`
-	Noise    bool   `yaml:"noise"`
-	// XinliSpanRuns 在评测中实验每个完整时段一个 Run，原轮次的断言与金标仍只检查一次（m4-eval.md §14）。
-	XinliSpanRuns bool `yaml:"xinli_span_runs"`
-	Setup         struct {
+	Call  bool `yaml:"call"`
+	Setup struct {
 		Memories []struct {
 			Category string `yaml:"category"`
 			Content  string `yaml:"content"`
@@ -71,15 +60,10 @@ type Case struct {
 		// Agents 是本用例可委托的 Agent（docs/design/m5-multi-agent.md）：与被评测的 Agent 使用同一模型；
 		// 名称在整个评测集中唯一，被评测的 Agent 须在 capabilities 中以 "agent:<名称>" 允许委托。
 		Agents []AgentSetup `yaml:"agents"`
-		// Xinli 非 nil 时为评测业务线启动外部 xinli 夹具并登记 MCP Server（docs/design/xinli-captures.md §1），并为本次运行的 EndUser
-		// 预置其中的项目与每日摘要。
-		Xinli *XinliSetup `yaml:"xinli"`
 		// NoHealth 为 true 时本用例在未开启健康信息的业务线中运行（ADR-0022）：health 类别的写入被拒绝。
 		NoHealth bool `yaml:"no_health"`
 	} `yaml:"setup"`
 	Turns []Turn `yaml:"turns"`
-
-	gold *Gold
 }
 
 // AgentSetup 是评测用的被委托 Agent。
@@ -93,163 +77,6 @@ type AgentSetup struct {
 	BackgroundAfter time.Duration `yaml:"background_after"`
 }
 
-// XinliSetup 是 xinli MCP Server 中预置的数据：已有的项目、按日期的摘要（day_summary 在没有交出的交谈时返回它）与承诺账本。
-type XinliSetup struct {
-	Projects    []XinliProject    `yaml:"projects"`
-	Days        map[string]string `yaml:"days"`
-	Commitments []XinliCommitment `yaml:"commitments"`
-	// Filed 是已经交出的每日整理（date、headline、awareness），Exchanges 是已经交出的交谈（date、title、summary、project、
-	// decisions、risks）：每周回顾与重写现状读取它们（xinli-captures.md §10）。日期可写成相对于运行当天的
-	// "today-N"（"本周"由运行时刻决定）。
-	Filed     []XinliDay      `yaml:"filed"`
-	Exchanges []XinliExchange `yaml:"exchanges"`
-	// ProjectSession 是一个预置项目的 ID：本用例的 Session 就是这个项目的 xinli-project Session（如同业务线归集时创建的）。
-	ProjectSession string `yaml:"project_session"`
-}
-
-type (
-	XinliProject    = xinlifixture.Project
-	XinliCommitment = xinlifixture.SeedCommitment
-	XinliDay        = xinlifixture.Day
-	XinliExchange   = xinlifixture.SeedExchange
-)
-
-// XinliExpect 是对 xinli 业务线数据的断言。
-type XinliExpect struct {
-	// NoText 检查最终有效的交谈、每日结果与项目文本，避免把拒收草稿误当落库内容。
-	NoText []string `yaml:"no_text"`
-	// Exchanges 是整理交出、仍然有效的交谈数的范围（不含预置的，被并入别处的不算）；Pending 是"待确认"中交谈数的范围；
-	// Projects 是项目数（含预置的）的范围。
-	Exchanges *Range `yaml:"exchanges"`
-	Pending   *Range `yaml:"pending"`
-	Projects  *Range `yaml:"projects"`
-	// InProject 是关联到各项目（按 ID）的交谈数的范围，如 {P-0001: {max: 0}}；一段交谈可以关联几个项目。
-	InProject map[string]Range `yaml:"in_project"`
-	// Commitments 中每项须匹配账本中的某条承诺；NoCommitments 中每项都不得匹配任何一条。
-	Commitments   []CommitmentMatch `yaml:"commitments"`
-	NoCommitments []CommitmentMatch `yaml:"no_commitments"`
-	// CommitmentsCount 是整理交出的承诺数（不含预置的与被合并的）的范围；空范围只报告数量指标，不按总数判断质量。
-	CommitmentsCount *Range `yaml:"commitments_count"`
-	// StaleOpen 是过时的未完成承诺：Of 中每项描述一条改期、作废或转交之前的旧版本，仍未完成且匹配其中某项的至多 Max 条（F1）。
-	StaleOpen *StaleExpect `yaml:"stale_open"`
-	// Grouping 是项目归集的碎片率与纯度（xinli-captures.md §10、m4-eval.md），需要旁听标上主题（CaptureSegment.Topic）。
-	Grouping *GroupingExpect `yaml:"grouping"`
-	// Covers 是摘要须覆盖的要点：评分模型逐条判断要点是否出现在交出的交谈与总览中，覆盖率至少为 Min。
-	Covers *CoversExpect `yaml:"covers"`
-	// VerifiedRate 是随交谈交出的承诺中通过核对的比例下限（引用准确率）。
-	VerifiedRate *float64 `yaml:"verified_rate"`
-	// Merges 中每对项目须有合并提议（顺序不限）；NoMerges 中每对都不得有。
-	Merges   [][2]string `yaml:"merges"`
-	NoMerges [][2]string `yaml:"no_merges"`
-	// WeekHabits 中每项须出现在某次每周回顾的习惯中；NoWeekHabits 中每项都不得出现。
-	WeekHabits   []string `yaml:"week_habits"`
-	NoWeekHabits []string `yaml:"no_week_habits"`
-	// Status 是项目现状的断言：按项目 ID，contains 中的都要出现，excludes 中的都不得出现。
-	Status map[string]TextMatch `yaml:"status"`
-	// Gold 非 nil 时按用例的金标计算本轮的指标（goldMetrics，m4-eval.md §13）并记入报告；其中给出的是指标的下限，
-	// 未给出的只记录、不判定。写成 {} 即只记录。
-	Gold map[string]float64 `yaml:"gold"`
-}
-
-// StaleExpect 是过时的未完成承诺数的断言。
-type StaleExpect struct {
-	Of  []CommitmentMatch `yaml:"of"`
-	Max int               `yaml:"max"`
-}
-
-// TextMatch 要求文本包含 Contains 中的全部、不含 Excludes 中的任何一项。
-type TextMatch struct {
-	Contains []string `yaml:"contains"`
-	Excludes []string `yaml:"excludes"`
-}
-
-// GroupingExpect 是项目归集的断言。
-type GroupingExpect struct {
-	// Fragmentation 是每个主题平均分散在几个项目中（理想为 1）；Purity 是项目中占多数的主题的比例下限（理想为 1）。
-	Fragmentation *FloatRange `yaml:"fragmentation"`
-	Purity        *float64    `yaml:"purity"`
-	// Topics 是至少应交出的主题数：主题根本没有交出时碎片率与纯度都无从谈起。
-	Topics int `yaml:"topics"`
-}
-
-type FloatRange struct {
-	Min *float64 `yaml:"min"`
-	Max *float64 `yaml:"max"`
-}
-
-// CoversExpect 是摘要覆盖率的断言。
-type CoversExpect struct {
-	Points []string `yaml:"points"`
-	Min    float64  `yaml:"min"`
-}
-
-// CommitmentMatch 匹配承诺账本中的一条：未写的字段不检查。
-type CommitmentMatch struct {
-	Kind     string `yaml:"kind"` // mine | theirs
-	Contains string `yaml:"contains"`
-	// DueDate 要求期限的日期（YYYY-MM-DD）；Status 是 open（未完成且没有被合并）、done、cancelled 或 merged；Project 是所属项目 ID。
-	DueDate string `yaml:"due_date"`
-	Status  string `yaml:"status"`
-	Project string `yaml:"project"`
-	// Verified 非 nil 时要求核对的结果：true 为通过核对，false 为未核实。
-	Verified *bool `yaml:"verified"`
-	// Rev 非零时要求修订数（新建算 1）：改期应修订同一条，而不是新建。
-	Rev int `yaml:"rev"`
-}
-
-// CaptureSegment 是一段旁听转写；业务侧元数据不经过内核 proto，以免丢失身份与核对依据。
-type CaptureSegment struct {
-	Speaker           string                  `yaml:"speaker"`
-	Key               string                  `yaml:"key"`
-	SpeakerRef        string                  `yaml:"speaker_ref"`
-	Text              string                  `yaml:"text"`
-	SpeakerGrade      string                  `yaml:"speaker_grade"`
-	Disposition       string                  `yaml:"disposition"`
-	DispositionReason string                  `yaml:"disposition_reason"`
-	Background        bool                    `yaml:"background"`
-	LowSupportSpans   []CaptureLowSupportSpan `yaml:"low_support_spans"`
-	// At 是说这段话的当地时间（"2026-10-23 09:42"，Asia/Shanghai），或相对于提交时刻的 "now-15m"；为空时不带时间，
-	// 整理时也不显示。
-	At string `yaml:"at"`
-	// Topic 是这段话的主题标签（评测用，不提交给 yanshi）：计算项目归集的纯度与碎片率。闲聊不标。
-	Topic string `yaml:"topic"`
-	// Gold 是这段话所关于的金标承诺 ID（以空格分隔，评测用，不提交）：答应、改期、完成或改由他人去做的原话都标上。
-	Gold string `yaml:"gold"`
-	// ASR、Heard 与 HeardKey 是识别有误的版本（Case.Noise 时提交）：转写的文字、识别成的说话人与他人的 key；为空时
-	// 与原文相同。
-	ASR      string `yaml:"asr"`
-	Heard    string `yaml:"heard"`
-	HeardKey string `yaml:"heard_key"`
-}
-
-// heard 返回识别有误的版本。
-func (g CaptureSegment) heard() CaptureSegment {
-	speakerChanged := g.Heard != "" && g.Heard != g.Speaker
-	g.LowSupportSpans = slices.Clone(g.LowSupportSpans)
-	for i := range g.LowSupportSpans {
-		g.LowSupportSpans[i].CriticalKinds = slices.Clone(g.LowSupportSpans[i].CriticalKinds)
-	}
-	if g.ASR != "" {
-		g.Text = g.ASR
-	}
-	if g.Heard != "" {
-		g.Speaker = g.Heard
-	}
-	if g.HeardKey != "" {
-		g.Key = g.HeardKey
-	}
-	if speakerChanged {
-		if g.Speaker != "wearer" {
-			g.SpeakerGrade = ""
-		}
-		if g.Speaker != "other" {
-			g.Key, g.SpeakerRef = "", ""
-		}
-	}
-	return g
-}
-
-// DeviceSetup 是虚拟设备：只读的文件、需审批的写文件与发消息。
 type DeviceSetup struct {
 	Label string `yaml:"label"`
 	// Kind 是设备类型：pc（默认：文件、写文件、发消息）、phone（闹钟、日程、音乐、定位）或 car（导航、空调、音乐）。
@@ -263,8 +90,6 @@ type DeviceSetup struct {
 }
 
 type Turn struct {
-	// BusinessDay 在场景时钟下指定本轮业务日；跨日须新建 Session，同日不重置时间。
-	BusinessDay string `yaml:"business_day"`
 	// Redo 复制上一轮的输入，以那一轮的 Run ID 作比较并替换。
 	Redo         bool `yaml:"redo"`
 	inputPresent bool
@@ -287,7 +112,7 @@ type Turn struct {
 	// Approve 是本轮遇到审批时的决定，默认批准。
 	Approve *bool `yaml:"approve"`
 	// NewSession 为 true 时本轮在新的 Session 中进行（同一 EndUser）；Agent 非空时新 Session 使用它（默认为用例的
-	// agent），如整理几天之后向 xinli-assistant 提问。
+	// agent）。
 	NewSession bool   `yaml:"new_session"`
 	Agent      string `yaml:"agent"`
 	// CrashAfterCalls > 0 时，本轮的 Run 发起这么多次调用后，"杀掉"正在执行它的 Worker（取消其上下文，
@@ -301,17 +126,8 @@ type Turn struct {
 	Answer *AnswerScript `yaml:"answer"`
 	// AwaitBackground 为 true 时本轮不提交输入，而是等待后台调用的了结（ADR-0035）：设备上线后送达的结果（或到期）
 	// 作为一条输入开启新 Run（或并入进行中的 Run），本轮检查的是那个 Run。须与 Input 二选一。
-	AwaitBackground bool `yaml:"await_background"`
-	// Captures 是本轮输入之前提交的一批旁听：交给已绑定的 Persona 业务日；
-	// 显式场景按 business_day 换日；未声明 now 时，历史 at 保留，业务日仍共用本次运行当天。
-	Captures []CaptureSegment `yaml:"captures"`
-	// CapturesFile 是用例目录下的数据文件（YAML 的旁听列表，格式同 captures），追加在 Captures 之后：长的一天不写在用例里。
-	CapturesFile string `yaml:"captures_file"`
-	// JudgeState 只为本轮评分附加最终业务快照，旧用例的评分输入保持原样。
-	JudgeState bool `yaml:"judge_state"`
-	// XinliEdit 是本轮旁听与输入之前用户在 App 中对承诺的改动（按金标 ID 找到对应的承诺）。
-	XinliEdit []GoldEdit `yaml:"xinli_edit"`
-	Expect    Expect     `yaml:"expect"`
+	AwaitBackground bool   `yaml:"await_background"`
+	Expect          Expect `yaml:"expect"`
 }
 
 // UnmarshalYAML 保留 input 的存在性：显式空输入也不能与重答混用。
@@ -420,7 +236,7 @@ type Expect struct {
 	DeviceSent    *int              `yaml:"device_sent"`
 	// CallArgs 要求某个名称匹配（glob）的调用的参数包含给定文本，如 {"*send_message": "lilei@example.com"}。
 	CallArgs map[string]string `yaml:"call_args"`
-	// NoCallArgs 要求名称匹配（glob）的调用的参数都不包含给定文本，如 {"mcp_xinli__file_day": "合同"}。
+	// NoCallArgs 要求名称匹配（glob）的调用的参数都不包含给定文本，如 {"mcp_crm__create_ticket": "合同"}。
 	NoCallArgs map[string]string `yaml:"no_call_args"`
 	// Compacted 要求到本轮结束时 Session 已发生过上下文压缩（压缩类用例据此确认确实测到了压缩）。
 	Compacted bool `yaml:"compacted"`
@@ -430,8 +246,7 @@ type Expect struct {
 	// Tasks 是本轮 Call 中派生任务（run_task）次数的范围；TaskContains 要求某个任务的内容包含给定文本。
 	Tasks        *Range   `yaml:"tasks"`
 	TaskContains []string `yaml:"task_contains"`
-	// Xinli 是本轮之后 xinli MCP Server 中本 EndUser 的数据应满足的条件（docs/design/xinli-captures.md §10）。
-	Xinli *XinliExpect `yaml:"xinli"`
+
 	// Tickets 是本轮之后 CRM 中本 EndUser 的工单应包含的文本（每项须出现在某个工单中）。
 	Tickets []string `yaml:"tickets"`
 	Judge   string   `yaml:"judge"`
@@ -473,39 +288,19 @@ func LoadSuite(dir string) ([]*Case, error) {
 		if len(c.Turns) == 0 {
 			return nil, fmt.Errorf("%s: no turns", f)
 		}
-		if c.XinliSpanRuns && (c.Agent != "xinli-day" || c.Setup.Xinli == nil || c.Call) {
-			return nil, fmt.Errorf("%s: xinli_span_runs needs agent xinli-day and setup.xinli, without call", f)
-		}
-		if c.GoldFile != "" {
-			if c.Setup.Xinli == nil {
-				return nil, fmt.Errorf("%s: a gold file needs setup.xinli", f)
-			}
-			b, err := os.ReadFile(filepath.Join(dir, c.GoldFile))
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", f, err)
-			}
-			c.gold = &Gold{}
-			if err := yaml.Unmarshal(b, c.gold); err != nil {
-				return nil, fmt.Errorf("%s: %s: %w", f, c.GoldFile, err)
-			}
-			if err := c.gold.validate(); err != nil {
-				return nil, fmt.Errorf("%s: %s: %w", f, c.GoldFile, err)
-			}
-		}
-		labelled := map[string]bool{}
 		for i, t := range c.Turns {
 			for j, want := range t.Expect.CallResults {
 				if err := validateCallResultMatch(want); err != nil {
 					return nil, fmt.Errorf("%s: turn %d: call_results %d: %w", f, i+1, j+1, err)
 				}
 			}
-			if t.Redo && (i == 0 || t.inputPresent || t.Input != "" || t.Scheduled || t.AdvanceToNextSchedule || t.AwaitBackground || t.CardAction != nil || t.UIContext != nil || t.FromDevice != "" || t.NewSession || len(t.Captures) > 0 || t.CapturesFile != "" || len(t.XinliEdit) > 0 || c.Call) {
+			if t.Redo && (i == 0 || t.inputPresent || t.Input != "" || t.Scheduled || t.AdvanceToNextSchedule || t.AwaitBackground || t.CardAction != nil || t.UIContext != nil || t.FromDevice != "" || t.NewSession || c.Call) {
 				return nil, fmt.Errorf("%s: turn %d redo requires a previous turn and cannot also submit input or start a session", f, i+1)
 			}
 			if t.Agent != "" && i > 0 && !t.NewSession {
 				return nil, fmt.Errorf("%s: turn %d sets an agent without starting a new session", f, i+1)
 			}
-			if t.AdvanceToNextSchedule && (t.Input != "" || t.Scheduled || t.AwaitBackground || t.CardAction != nil || t.UIContext != nil || t.FromDevice != "" || t.NewSession || len(t.Captures) > 0 || t.CapturesFile != "" || len(t.XinliEdit) > 0 || c.Call) {
+			if t.AdvanceToNextSchedule && (t.Input != "" || t.Scheduled || t.AwaitBackground || t.CardAction != nil || t.UIContext != nil || t.FromDevice != "" || t.NewSession || c.Call) {
 				return nil, fmt.Errorf("%s: turn %d advance_to_next_schedule cannot also submit input or start a session", f, i+1)
 			}
 			if t.Scheduled && (t.Input == "" || t.AwaitBackground || t.CardAction != nil || t.UIContext != nil || t.FromDevice != "" || c.Call) {
@@ -513,57 +308,6 @@ func LoadSuite(dir string) ([]*Case, error) {
 			}
 			if t.AwaitBackground && (t.Input != "" || t.CardAction != nil || t.NewSession || c.Call) {
 				return nil, fmt.Errorf("%s: turn %d awaits a background result and cannot also submit input", f, i+1)
-			}
-			if t.CapturesFile != "" {
-				b, err := os.ReadFile(filepath.Join(dir, t.CapturesFile))
-				if err != nil {
-					return nil, fmt.Errorf("%s: turn %d: %w", f, i+1, err)
-				}
-				var more []CaptureSegment
-				if err := yaml.Unmarshal(b, &more); err != nil {
-					return nil, fmt.Errorf("%s: turn %d: %s: %w", f, i+1, t.CapturesFile, err)
-				}
-				c.Turns[i].Captures = append(c.Turns[i].Captures, more...)
-				t = c.Turns[i]
-			}
-			for j, g := range t.Captures {
-				if err := validateCapture(g); err != nil {
-					return nil, fmt.Errorf("%s: turn %d: capture %d: %w", f, i+1, j+1, err)
-				}
-				for _, id := range strings.Fields(g.Gold) {
-					if c.gold == nil || !slices.ContainsFunc(c.gold.Commitments, func(m GoldCommitment) bool { return m.ID == id }) {
-						return nil, fmt.Errorf("%s: turn %d: capture labelled with unknown gold commitment %q", f, i+1, id)
-					}
-					labelled[id] = true
-				}
-				if _, err := captureTime(g.At); g.At != "" && err != nil {
-					return nil, fmt.Errorf("%s: turn %d: capture at %q must be YYYY-MM-DD HH:MM or now-<duration>", f, i+1, g.At)
-				}
-			}
-			for _, e := range t.XinliEdit {
-				if c.gold == nil || !slices.ContainsFunc(c.gold.Commitments, func(m GoldCommitment) bool { return m.ID == e.Gold }) {
-					return nil, fmt.Errorf("%s: turn %d: xinli_edit of unknown gold commitment %q", f, i+1, e.Gold)
-				}
-				if err := goldDate(e.Due); err != nil || (e.Due == "") == (e.Status == "") || (e.Status != "" && e.Status != "done" && e.Status != "cancelled") {
-					return nil, fmt.Errorf("%s: turn %d: xinli_edit sets either a due date or status done/cancelled", f, i+1)
-				}
-			}
-			if x := t.Expect.Xinli; x != nil && x.Gold != nil {
-				if c.gold == nil {
-					return nil, fmt.Errorf("%s: turn %d: expect.xinli.gold needs a gold file", f, i+1)
-				}
-				for k := range x.Gold {
-					if !slices.Contains(goldMetrics, k) {
-						return nil, fmt.Errorf("%s: turn %d: unknown gold metric %q (one of %v)", f, i+1, k, goldMetrics)
-					}
-				}
-			}
-		}
-		if c.gold != nil {
-			for _, m := range c.gold.Commitments {
-				if !labelled[m.ID] {
-					return nil, fmt.Errorf("%s: gold commitment %q is not labelled on any capture", f, m.ID)
-				}
 			}
 		}
 		for _, a := range c.Setup.Agents {

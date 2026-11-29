@@ -71,7 +71,7 @@ HostApp 实例与网关之间只保持一条 **Connection**（WebSocket，路径
   - 投影记下最近 64 条带 ID 的输入及其结果（`State.Inputs`，随 `session.ProjectionVersion` 纳入快照）。窗口内重复的 ID 是不合法的写入，所以同一输入最多生效一次；
   - `service.SubmitWithID` 在任何检查之前先查窗口：命中就返回首次的结果（`duplicate = true`，以及原来的 `run_id`、`steered`、`answered`），不写日志；乐观并发冲突后重读时再查一次，并发的同 ID 提交也只生效一个；
   - 首次因内容安全或配额被拒绝的输入没有生效，重试时照常检查；
-  - 窗口有界：客户端通常在几秒内重试，超出 64 条之后的旧 ID 不再去重。这是有意的取舍（2026-11-22，[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §5 A2）：窗口是投影的一部分，加长它会让每个快照变大，换成持久去重表则是新的 Session 数据存放处（分片登记、Janitor 删除、先写后查与一致性套件）。服务端编排在结果未知时先用 `GET /v1/sessions/{id}/inputs?input_id=…` 对账。扫描超预算或旧部署缺少该端点时，分页补读 Event（[ADR-0066](../adr/0066-input-status-by-server-side-scan.md)、[Persona 架构](./persona-architecture.md) Q100）。只有确认原输入未提交且没有在途请求时，才能安全地重试；
+  - 窗口有界：客户端通常在几秒内重试，超出 64 条之后的旧 ID 不再去重。这是有意的取舍（2026-11-22，[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §5 A2）：窗口是投影的一部分，加长它会让每个快照变大，换成持久去重表则是新的 Session 数据存放处（分片登记、Janitor 删除、先写后查与一致性套件）。服务端编排在结果未知时先用 `GET /v1/sessions/{id}/inputs?input_id=…` 对账。扫描超预算或旧部署缺少该端点时，分页补读 Event（[ADR-0066](../adr/0066-input-status-by-server-side-scan.md)）。只有确认原输入未提交且没有在途请求时，才能安全地重试；
   - Go SDK 的 `Submit` 为每次提交生成 ID，`ErrDisconnected` 时重连后以同一 ID 自动重试，直到得到结果或 ctx 结束。需要跨进程重启继续重试的 HostApp，自己生成并持久保存 ID，调用 `SubmitInput`；
   - 其余请求：中断、关闭重复执行是无操作，审批、回答、取消后台调用重复执行返回 `conflict`，都不会产生重复效果；创建 Session 带 `idempotency_key` 时以同一键重试返回同一个 Session（[建会话幂等](./session-create-idempotency.md)，ADR-0059），不带键时重试会再创建一个。
 

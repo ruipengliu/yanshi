@@ -2,7 +2,6 @@ package eval
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -66,7 +65,7 @@ func TestOffsetClockConcurrent(t *testing.T) {
 }
 
 func TestLoadAdvanceSchedule(t *testing.T) {
-	for _, extra := range []string{"input: hello", "scheduled: true", "await_background: true", "new_session: true", "card_action: {}", "ui_context: {}", "from_device: pc", "captures_file: missing.yaml", "captures: [{speaker: wearer, text: hello}]", "xinli_edit: [{gold: x}]"} {
+	for _, extra := range []string{"input: hello", "scheduled: true", "await_background: true", "new_session: true", "card_action: {}", "ui_context: {}", "from_device: pc"} {
 		t.Run(extra, func(t *testing.T) {
 			dir := t.TempDir()
 			writeCase(t, dir, "invalid", "name: invalid\nturns:\n  - advance_to_next_schedule: true\n    "+extra+"\n")
@@ -155,18 +154,6 @@ func TestScheduleAssertions(t *testing.T) {
 	check(false)
 	o.schedules = nil
 	check(false)
-}
-
-func TestCaseTimeZone(t *testing.T) {
-	for _, tc := range []struct{ agent, explicit, want string }{
-		{"xinli-assistant", "", "Asia/Shanghai"}, {"assistant", "", ""}, {"xinli-assistant", "Europe/London", "Europe/London"},
-	} {
-		t.Run(fmt.Sprint(tc), func(t *testing.T) {
-			if got := caseTimeZone(&Case{TimeZone: tc.explicit}, tc.agent); got != tc.want {
-				t.Fatalf("time zone %q, want %q", got, tc.want)
-			}
-		})
-	}
 }
 
 func TestScheduleClockIsolation(t *testing.T) {

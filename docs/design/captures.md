@@ -24,12 +24,11 @@ HTTP、Connection 与三个 SDK 均不再提供旁听提交。原文提交接口
 
 `internal/capture` 保留 `PageOptions`、`OptionsFor`、`StructuredPage`、`ParsePage`、`Render` 与纯渲染辅助函数；不再提供内置工具或从日志分页。
 
-- 页标题为 `【时段 #57.0 起】`，续页为 `【时段 #57.0 起（续）】`。时段边界由业务线提供，不承担语义。
+- 页标题为 `【时段 #57.0 起】`，续页为 `【时段 #57.0 起（续）】`。时段边界由业务线提供。
 - 每段渲染为引用、可选当地时刻、说话人及文字，如 `#57.3 10:15 [佩戴者] 明天发报价`。他人为 `[他人 other-1]`，有说话人引用时为 `[他人 other-1 @P-0012]`（`@` 前一个空格）；没有引用时输出逐字不变。拦截段保留引用等结构元数据、显示固定占位；片段换行替换为空格，防止冒充另一行。
 - 同时有说话时间与时区时，页内首段与当地日期变化处输出日期、星期及之后七天的对照。缺少时间或时区时不显示时刻。
 - 页尾区分时段结束、仍有下一时段、时段续页及已读完。`Cursor` 输出末段引用；续页附 `~时段起点`，如 `57.3~50.0`。引用属于业务线，`0.0` 合法，零值游标 `0` 表示从头。
 - 空页与进行中页不带片段；具体文字与字段见 §12。整页按未展开内容块估算 token，审核后的占位同样受预算限制。
-- 平台默认间隔为五分钟，不再接受 AgentDef 的流或间隔配置。业务线分页与平台渲染的固定基准由 `internal/eval/testdata/capture_pages.golden.json` 验证。
 
 ## 6. 引用与说话人核对（`cite_captures`）
 
@@ -54,11 +53,11 @@ HTTP、Connection 与三个 SDK 均不再提供旁听提交。原文提交接口
 ```yaml
 retention:
   close_after_idle: 720h
-  delete_after_close: 0          # Project 与助手 Session 长期保留
+  delete_after_close: 0          # 默认关闭后不自动删除
   agents:
-    xinli-day:
-      close_after_idle: 36h      # 整理后由服务端关闭；36h 只是兜底
-      delete_after_close: 168h   # 工作 Session 副本保留 7 天
+    short-lived-agent:
+      close_after_idle: 36h      # 空闲关闭兜底
+      delete_after_close: 168h   # 关闭后保留 7 天
 ```
 
 - `lifecycle.Retention` 的 `Agents map[string]Retention`。覆盖按 AgentDef 名称（不按版本），索引中的 `agent` 只存名称。覆盖整条替换，不与业务线的值合并；嵌套的覆盖在加载配置时拒绝（`lifecycle.Retention.Validate`）。
@@ -68,13 +67,13 @@ retention:
 
 ## 9. 删除（ADR-0015、ADR-0052）
 
-原文由业务线按保留期删除，擦除时在业务库删除原文并按依据级联派生对象，再删除当天的工作 Session。内核中已读页、回复与调用参数的副本随 Session 删除。擦除与绝对删除期限使用 erasure、retention 原因，保留既有 Memory；清理完成后由用户决定是否删除依据可能落在擦除范围内的 Memory。流程见 [xinli 原文擦除](./xinli-captures.md) §13。
+原文保留与级联清理由业务线负责。擦除时，业务线先清除原文及受影响的派生数据，再用 erasure 原因删除相关 Session。内核已读页、回复与调用参数的副本随 Session 删除。erasure 与 retention 保留既有 Memory，用户可另行删除相关 Memory。
 
 按 AgentDef 覆盖的 Retention 仍作工作 Session 的兜底；它不能代替业务线原文保留策略。注销账号照常删除全部所属数据。
 
 ## 10. 验证
 
-可信页的严格解析、预算、审核失败、来源推导、Memory 闸门、注入判断与引用解析由单元测试覆盖；模拟保留 attested 结果、拦截与错误覆盖。Persona 的分页、说明和 schema 与冻结 golden 比较，不再运行内核分页生成器。
+可信页的严格解析、预算、审核失败、来源推导、Memory 闸门、注入判断与引用解析由单元测试覆盖；模拟保留 attested 结果、拦截与错误覆盖。
 
 ## 11. 内核采集测试（已退役）
 
@@ -84,7 +83,7 @@ retention:
 
 MCP Server 登记 `attests_speakers: true`（默认 false），且登记的 `business_line` 与 Session 相同，平台才采信结果 `_meta["yanshi/page"]`。未登记或跨业务线时忽略页元数据，按普通外部 MCP 结果处理。有可信页时先丢弃业务线的全部 `content` 与 `structuredContent`，不上传其中的媒体、不回显错误文字；模型只看平台渲染的结果。MCP 自报错误时也只写固定的平台错误。
 
-Persona 是第一个实现者：引用命名空间与处理进度归业务线，按业务日保存。xinli-day 版本 2 使用可信 MCP 页，内核 Capture 路径已删除。见 [xinli 的旁听原文](./xinli-captures.md#13-persona-中的旁听原文)。
+可信服务负责维护引用命名空间与处理进度。
 
 开启登记后，请求 `_meta["yanshi/page_options"]` 为：
 
@@ -92,7 +91,7 @@ Persona 是第一个实现者：引用命名空间与处理进度归业务线，
 {"limit":500,"max_chars":6000,"gap_ms":300000,"max_tool_result":0}
 ```
 
-段数与字符上限来自 `capture.MaxLimit`、`capture.MaxChars`。这里的 limit 是平台接受的上限（500），实际页段数取模型参数（未给时 `capture.DefaultLimit`，即 200）、500 与平台上限的最小值；间隔固定为 `capture.DefaultExchangeGap`（5 分钟），不再提供 AgentDef 的间隔配置；结果预算仍取 `context.max_tool_result`，0 表示不限。Persona 在业务日首次读取时固定该间隔。
+平台默认间隔为五分钟。段数与字符上限来自 `capture.MaxLimit`、`capture.MaxChars`。这里的 limit 是平台接受的上限（500），实际页段数取模型参数（未给时 `capture.DefaultLimit`，即 200）、500 与平台上限的最小值；间隔固定为 `capture.DefaultExchangeGap`（5 分钟），不再提供 AgentDef 的间隔配置；结果预算仍取 `context.max_tool_result`，0 表示不限。
 
 响应页契约（`capture.StructuredPage`）：
 

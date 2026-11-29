@@ -24,7 +24,6 @@ import (
 	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact/fsblob"
 	"yanshi/internal/eval"
-	"yanshi/internal/eval/xinlifixture"
 	"yanshi/internal/model"
 	"yanshi/internal/model/codex"
 	"yanshi/internal/oneshot"
@@ -34,9 +33,6 @@ import (
 // evalCmd 运行评测集并与基线比较（docs/design/m4-eval.md）；出现回归时以非零状态退出。
 func evalCmd(args []string) error {
 	fs := flag.NewFlagSet("eval", flag.ExitOnError)
-	xinliBin := fs.String("xinli-bin", "bin/xinli", "xinli dev 夹具二进制（make eval 自动构建）")
-	xinliStore := fs.String("xinli-store", "memory", "Persona 夹具存储：memory | pg")
-	xinliPersonaDSN := fs.String("xinli-persona-dsn", os.Getenv("YANSHI_PERSONA_PG_DSN"), "Persona 独立数据库 DSN（YANSHI_PERSONA_PG_DSN；pg 必填）")
 	suite := fs.String("suite", "evals", "评测用例目录")
 	agentDirs := fs.String("agents", "agents", "AgentDef 目录，多个目录以逗号分隔")
 	var loops headerFlags
@@ -49,7 +45,6 @@ func evalCmd(args []string) error {
 	trials := fs.Int("trials", 0, "覆盖每个用例的运行次数")
 	agentVersion := fs.String("agent-version", "", "评测该 AgentDef 版本而不是稳定版本（灰度前的评测门槛）")
 	modelOverride := fs.String("model", "", "替换被评测 AgentDef 与单次调用的模型（provider/model），用于比较模型")
-	spanRuns := fs.Bool("xinli-span-runs", false, "实验：xinli-day 每个完整时段一个 Run，当天整理另开 Run（不改用例的断言）")
 	judgeModel := fs.String("judge", envOr("YANSHI_JUDGE_MODEL", "codex/gpt-6.1-sol:high"), "评分模型（与被评测模型不同系列，ADR-0018）；codex/<模型>:<推理强度> 经本机已登录的 Codex CLI 调用")
 	embedModel := fs.String("embedding-model", os.Getenv("YANSHI_EMBEDDING_MODEL"), "Memory 检索用的嵌入模型")
 	// none 时跳过需要沙箱的用例；-sandbox-runtime / -sandbox k8s 用于在隔离运行时下评测（ADR-0053）。
@@ -60,9 +55,6 @@ func evalCmd(args []string) error {
 	outDir := fs.String("out", "eval-results", "报告输出目录")
 	keepLogs := fs.Bool("logs", false, "同时保存每次运行的 Session 日志（<out>/<时间>/logs/），查看压缩摘要与调用过程")
 	_ = fs.Parse(args)
-	if *spanRuns && *update && *baselinePath == "" {
-		return errors.New("-xinli-span-runs with -update-baseline needs an explicit -baseline for the experiment")
-	}
 
 	agents, agentFiles, err := agentdef.LoadDirs(strings.Split(*agentDirs, ","))
 	if err != nil {
@@ -89,9 +81,6 @@ func evalCmd(args []string) error {
 	var cases []*eval.Case
 	for _, c := range all {
 		if ok, _ := path.Match(*caseGlob, c.Name); ok {
-			if *spanRuns && c.Agent == "xinli-day" && c.Setup.Xinli != nil && !c.Call {
-				c.XinliSpanRuns = true
-			}
 			cases = append(cases, c)
 		}
 	}
@@ -102,7 +91,7 @@ func evalCmd(args []string) error {
 	gw := gateway(logger, defaultModelLimits, nil, nil)
 	// 评分模型经本机的 Codex CLI 调用（只用于评测，serve 不注册）。
 	gw.Register("codex", codex.Provider{})
-	cfg := eval.Config{XinliBin: *xinliBin, XinliFixture: xinlifixture.Options{Store: *xinliStore, PersonaDSN: *xinliPersonaDSN}, Agents: agents, Oneshots: shots, OneshotVersion: *oneshotVersion, Model: gw, Judge: *judgeModel, EmbedModel: *embedModel,
+	cfg := eval.Config{Agents: agents, Oneshots: shots, OneshotVersion: *oneshotVersion, Model: gw, Judge: *judgeModel, EmbedModel: *embedModel,
 		ModelOverride: *modelOverride, AgentVersion: *agentVersion, Trials: *trials, Parallel: *parallel, Logger: logger,
 		Loops: loops, LoopEndpointAddr: *loopEndpoint,
 		Progress: func(name string, trial int, passed bool) {

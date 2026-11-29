@@ -35,12 +35,6 @@ func (c *offsetClock) AdvanceTo(at time.Time) {
 	}
 }
 
-func (c *offsetClock) Offset() time.Duration {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.offset
-}
-
 func advancesSchedule(c *Case) bool {
 	return slices.ContainsFunc(c.Turns, func(t Turn) bool { return t.AdvanceToNextSchedule })
 }
@@ -62,16 +56,6 @@ func isolatedTrial(ctx context.Context, cfg Config, c *Case, trial int) TrialRes
 	return in.trial(ctx, c, trial)
 }
 
-func caseTimeZone(c *Case, agent string) string {
-	if c.TimeZone != "" {
-		return c.TimeZone
-	}
-	if c.Setup.Xinli != nil || strings.HasPrefix(agent, "xinli-") {
-		return "Asia/Shanghai"
-	}
-	return ""
-}
-
 func (in *instance) advanceToNextSchedule(ctx context.Context, sid string) (string, error) {
 	st, err := in.svc.Load(ctx, sid)
 	if err != nil {
@@ -86,9 +70,6 @@ func (in *instance) advanceToNextSchedule(ctx context.Context, sid string) (stri
 	}
 	item, after := items[0], st.Seq
 	in.clock.AdvanceTo(item.NextDue)
-	if err := in.syncScenarioClock(ctx); err != nil {
-		return "", err
-	}
 	if err := in.queue.Enqueue(ctx, sid, st.WorkClass()); err != nil {
 		return "", err
 	}

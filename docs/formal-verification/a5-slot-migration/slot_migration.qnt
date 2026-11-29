@@ -2,35 +2,36 @@
 /**
  * yanshi A5：迁槽即换代（ADR-0046“迁槽与游标”、ADR-0051 §5.4 的停写迁槽）。
  *
- * 迁槽工具尚未实现，本规约检验的是 ADR 写下的步骤顺序，而不是代码。模型里与现有实现对应的部分：
+ * 迁槽工具尚未实现，本规约检验的是 ADR 写下的步骤顺序，而不是代码。模型中的内核行为：
  *   - 出站行按分片各自的位置排序（xid8 只在本库有意义），读取返回位置以下的行：internal/outbox/pgoutbox/stream.go Read
  *   - 游标的世代不符返回 outbox_epoch_changed，低于地板返回 outbox_cursor_expired：internal/outbox/stream.go StreamState.Start
  *   - 换代：新世代、地板归零，位置序列不变：pgoutbox.Store.RotateEpoch
  *   - 恢复的 H 与槽位来自服务进程自己的槽位表：internal/httpapi/outbox.go outboxShards
- *   - xinli 每个分片一份进度；两种 410 都回到 Heads；恢复只补读本片槽位上的 Session（ownsSession）；
- *     逐 ID 读取 404 记为 Gone，此后不再补读：apps/xinli/recovery、apps/xinli/delivery/consumer.go
- *   - 取 H 时记下槽位表摘要（identity，含槽位与分片列表），发现循环看到不同的摘要即把该分片重置回 Heads：
- *     delivery.Consumer.ReconcileIdentity（IDENTITY_CHECK）
+ *
+ * 消费方的模型规则：
+ *   - 每个分片一份进度；两种 410 都回到 Heads；恢复只补读本片槽位上的 Session（ownsSession）；
+ *     逐 ID 读取 404 记为 Gone，此后不再补读。
+ *   - 取 H 时记下槽位表摘要（identity，含槽位与分片列表），发现循环看到不同的摘要即把该分片重置回 Heads（IDENTITY_CHECK）
  *   - /v1/outbox/shards 列出全部配置分片；移出配置的分片读取得到 404 outbox_unknown_shard，也取不到 H。
- *     发现循环看到某分片不再列出，停掉它的循环并把进度重置回 Heads：delivery.Consumer.Retire（RETIRE）
+ *     发现循环看到某分片不再列出，停掉它的循环并把进度重置回 Heads（RETIRE）
  *
  * 抽象：
  *   - 两个分片、两个 Session。s1 在迁移的槽位 A 上，s2 的槽位 B 始终在分片 B_HOME，A 起初在另一片；
  *     迁槽在 0 与 1 之间来回最多两次（迁移与回滚）。
  *   - 分片移除：A 迁走后原分片没有槽位，切换槽位表时运维可以把它移出配置（合并）；回滚时重新加入，编号不变。
- *   - 切单库：/v1/outbox/shards 只列出分片 0 时，xinli 改用单库的进度（键 -1）消费分片 0、补读全部槽位，
- *     各分片的进度由 Retire 重置；重新出现多个分片时反过来（apps/xinli/delivery/consumer.go Start）。
+ *   - 切单库：/v1/outbox/shards 只列出分片 0 时，消费方 改用单库的进度（键 -1）消费分片 0、补读全部槽位，
+ *     各分片的进度由 Retire 重置；重新出现多个分片时反过来。
  *     B_HOME = 0 时合并只剩分片 0，走这条切换；B_HOME = 1 时合并只剩分片 1，不切换。
  *   - 每个进度键各自数轮次；单库的确认阶段跳过 SeenRound 等于本轮的 Session（本轮已访问），分片的进度确认全部已知 Session。
- *     分片的轮次记 SeenRound = 0（apps/xinli/recovery/recovery.go Events）。
- *   - 过期的单库进度（B_HOME = 0 的初始状态）：此前是单库（全部槽位在分片 0），xinli 停机期间扩成多分片，
+ *     分片的轮次记 SeenRound = 0。
+ *   - 过期的单库进度（B_HOME = 0 的初始状态）：此前是单库（全部槽位在分片 0），消费方 停机期间扩成多分片，
  *     A 迁出分片 0、分片 0 作为源分片换代过。单库的记录留在停机时的阶段，世代是旧的；它的轮次与 SeenRound 是旧单库的，
- *     摘要是旧单库的表，合回单库后与当时相同（ABA）。重启后的 xinli 只重置本进程启动过的循环，多分片期间不会动它；
+ *     摘要是旧单库的表，合回单库后与当时相同（ABA）。重启后的 消费方 只重置本进程启动过的循环，多分片期间不会动它；
  *     模型的 read 与 retire 不区分这一点，也允许那时读到 410 或被重置（过近似），不动它的轨迹同样在内。
  *   - 非分片内核（没有槽位表配置，单库默认装配）：/v1/outbox/shards 只回答分片 0，不带槽位，摘要为空
  *     （internal/httpapi/outbox.go outboxShards）；读其他分片得到 404。全部槽位在分片 0、只配置分片 0 时，运维可以在
  *     分片的单库配置与非分片之间切换，槽位不变、不换代，部署同样是滚动的；从非分片也可以直接迁槽扩成多分片。
- *     xinli 两种回答下都按单库消费，单库补读全部 Session、不看回答里的槽位（apps/xinli/recovery/shard.go ownsSession）；
+ *     消费方 两种回答下都按单库消费，单库补读全部 Session、不看回答里的槽位；
  *     空摘要与非分片的槽位表一一对应，模型把它表示为 sharded = false 的那张单库表。
  *   - 事务提交即可见：xid8 的可见性屏障由 pgoutbox 负责，不在本模型的问题范围内。
  *   - Session 的日志内容不随分片变化（停写期间不变），模型只记录哪些分片上有它的副本（logAt）和删除记录（tombAt）。
@@ -39,9 +40,9 @@
  * MUTANT 选择一种违反 ADR 顺序的做法；"none" 是 ADR 的协议。没有 identity 核对时，每个变体都必须被某条不变量抓到；
  * 有核对时，漏换代、先换代后切表、部署未完成就换代这三个变体的信封仍须收齐（见 run.sh）。
  * shard_seen_round 让分片的轮次照旧记入 SeenRound：切到单库后，单库一轮的编号与分片的轮次相同时，
- * 确认阶段跳过迁移中被删除的 Session，它的删除得不到确认（2026-11-23 修复的 xinli 缺陷）。
+ * 确认阶段跳过迁移中被删除的 Session，它的删除得不到确认。
  * no_target_rotation_skip_removed 在漏换代之外还跳过被移出配置的源分片：回滚恢复原部署制品时摘要与移除前相同（ABA），
- * 没看到中间槽位表的消费方（例如 xinli 当时停机）核对不出变化，有核对也须被抓到。
+ * 没看到中间槽位表的消费方（例如当时停机）核对不出变化，有核对也须被抓到。
  * keep_single_epoch 从不对分片 0 换代（扩成多分片时它是源，合回单库时它是目标）：过期的单库游标仍然有效，
  * 合回单库后摘要也与当时相同，有核对也须被抓到。
  * single_uses_slots 让单库只补读回答里列出的槽位：分片的单库配置列出全部槽位，与正确做法没有区别；
@@ -145,7 +146,7 @@ module slot_migration {
   def viewSlots(view: str, x: int): Set[str] =
     if (viewSharded(view)) SLOTS.filter(sl => viewTable(view).get(sl) == x) else Set()
 
-  // 只列出分片 0 时 xinli 按单库消费（apps/xinli/delivery/consumer.go Start 的判断）。
+  // 只列出分片 0 时 消费方 按单库消费。
   def single(view: str): bool = viewListed(view) == Set(0)
 
   // 该进程的回答下，发现循环为这个进度键运行循环。
@@ -420,7 +421,7 @@ module slot_migration {
     m' = m, c' = c, lost' = lost,
   }
 
-  // ---- 消费方（xinli，每个进度键一份进度：分片编号，或单库的 -1） ----
+  // ---- 消费方（每个进度键一份：分片编号或单库的 -1） ----
 
   // Heads：开始新一轮，H 取所读分片当前的安全水位；槽位取自回答请求的那个进程的槽位表，单库补读全部槽位
   // （single_uses_slots 只取回答里分片 0 列出的槽位）。
@@ -564,7 +565,7 @@ module slot_migration {
     if (deleted(s)) knows(s) implies c.gone.get(s)
     else SEQS.forall(n => n <= k.seq.get(s) implies known(s, n)))
 
-  // 2. 不误判删除：xinli 的 Gone 是永久的，只能来自真正的删除。
+  // 2. 不误判删除：消费方 的 Gone 是永久的，只能来自真正的删除。
   val invNoFalseGone: bool = SESSIONS.forall(s => c.gone.get(s) implies deleted(s))
 
   // 3. 源分片无残留：Janitor 清理后，任何分片上都没有该 Session 的副本或普通信封（ADR-0015）。
@@ -638,14 +639,14 @@ module correct { import slot_migration(MUTANT = "none", IDENTITY_CHECK = true, R
 // 只有 ADR 的换代、没有消费端核对：协议本身也须成立。
 module correct_without_identity { import slot_migration(MUTANT = "none", IDENTITY_CHECK = false, RETIRE = true, B_HOME = 1).* }
 
-// 合并只剩分片 0，xinli 切到单库（A 起初在分片 1，B 在分片 0）。
+// 合并只剩分片 0，消费方 切到单库（A 起初在分片 1，B 在分片 0）。
 module correct_single { import slot_migration(MUTANT = "none", IDENTITY_CHECK = true, RETIRE = true, B_HOME = 0).* }
 
 module single_scenarios {
   import slot_migration(MUTANT = "none", IDENTITY_CHECK = true, RETIRE = true, B_HOME = 0).*
 
   // 分片 1 第 1 轮访问过 s1；s1 随后被删除，未追平就把 A 并入分片 0，删除信封随源出站行删除。
-  // 只剩分片 0，xinli 重置两个分片的进度、开始单库的第 1 轮：轮次与分片 1 相同，但分片的轮次不记入 SeenRound，
+  // 只剩分片 0，消费方 重置两个分片的进度、开始单库的第 1 轮：轮次与分片 1 相同，但分片的轮次不记入 SeenRound，
   // 确认阶段仍经 404 确认 s1 的删除。回滚后重新出现两个分片，单库的进度重置，各分片从新的 H 对账。
   run mergeToSingleConfirmsDeletionTest =
     initFrom(Map(0 -> "follow", 1 -> "heads"))
@@ -680,7 +681,7 @@ module single_scenarios {
         stutter,
       })
 
-  // 单库第 1 轮访问过 s1 后 xinli 停机，期间扩成多分片（A 在分片 1）；重启后分片 1 尚未对账，单库的记录仍在 Follow。
+  // 单库第 1 轮访问过 s1 后 消费方 停机，期间扩成多分片（A 在分片 1）；重启后分片 1 尚未对账，单库的记录仍在 Follow。
   // s1 有事件后被删除，未追平就合回单库，删除信封随源出站行删除。单库的摘要与停机前相同，核对不出变化；
   // 旧游标因分片 0 换代得到 410，新一轮编号大于旧的 SeenRound，确认阶段经 404 确认 s1 的删除，按 seq 补读 s2。
   run staleSingleRecordTest =
@@ -890,7 +891,7 @@ module drop_source_at_copy { import slot_migration(MUTANT = "drop_source_at_copy
 module no_target_rotation { import slot_migration(MUTANT = "no_target_rotation", IDENTITY_CHECK = false, RETIRE = true, B_HOME = 1).* }
 module rotate_before_switch { import slot_migration(MUTANT = "rotate_before_switch", IDENTITY_CHECK = false, RETIRE = true, B_HOME = 1).* }
 module rotate_during_rollout { import slot_migration(MUTANT = "rotate_during_rollout", IDENTITY_CHECK = false, RETIRE = true, B_HOME = 1).* }
-// 分片的轮次照旧记入 SeenRound（修复前的 xinli）：切到单库后确认阶段跳过迁移中被删除的 Session。
+// 分片的轮次照旧记入 SeenRound：切到单库后确认阶段跳过迁移中被删除的 Session。
 module shard_seen_round { import slot_migration(MUTANT = "shard_seen_round", IDENTITY_CHECK = true, RETIRE = true, B_HOME = 0).* }
 // 分片 0 从不换代：过期的单库游标在合回单库后仍有效，摘要也与当时相同，有核对仍丢信封。
 module keep_single_epoch { import slot_migration(MUTANT = "keep_single_epoch", IDENTITY_CHECK = true, RETIRE = true, B_HOME = 0).* }
@@ -898,7 +899,7 @@ module keep_single_epoch { import slot_migration(MUTANT = "keep_single_epoch", I
 module single_uses_slots { import slot_migration(MUTANT = "single_uses_slots", IDENTITY_CHECK = true, RETIRE = true, B_HOME = 0).* }
 module drain_before_stop { import slot_migration(MUTANT = "drain_before_stop", IDENTITY_CHECK = false, RETIRE = true, B_HOME = 1).* }
 
-// 同样的变体，消费端有 identity 核对（xinli 的现状）：核对是换代之外的第二道防线。
+// 同样的变体，消费端有 identity 核对：核对是换代之外的第二道防线。
 module no_target_rotation_identity { import slot_migration(MUTANT = "no_target_rotation", IDENTITY_CHECK = true, RETIRE = true, B_HOME = 1).* }
 module rotate_before_switch_identity { import slot_migration(MUTANT = "rotate_before_switch", IDENTITY_CHECK = true, RETIRE = true, B_HOME = 1).* }
 // 摘要 ABA：回滚到与移除前相同的槽位表，核对看不出变化，被移除的源分片没有换代时信封丢失。

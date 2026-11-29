@@ -36,7 +36,7 @@ func TestPieces(t *testing.T) {
 		{Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: "r1", Input: textBlocks("转述的任务"), FromCall: "vc1"}}},
 		{Payload: &v1.Event_CallTranscript{CallTranscript: &v1.CallTranscript{Role: "user", Text: "通话里说的"}}},
 		{Payload: &v1.Event_CallTranscript{CallTranscript: &v1.CallTranscript{Role: "assistant", Text: "助手说的"}}},
-		calls(1, "pc__read", "ask_user", "ask_user", "mcp_xinli__captures", "memory_search", "pc__send"),
+		calls(1, "pc__read", "ask_user", "ask_user", "mcp_transcript__captures", "memory_search", "pc__send"),
 		res("a", textBlocks("文件内容"), nil),
 		res("b", textBlocks("打字回答"), nil),
 		res("c", textBlocks("转述的回答"), func(r *v1.ToolResult) { r.FromCall = "vc1" }),
