@@ -1,8 +1,12 @@
 # 旁听：attested 页与渲染器
 
-> 状态：已实现。按 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，旁听原文在业务线，内核 Capture 提交、流、读取位置与交付确认已退役。本文只描述内核仍负责的可信页、渲染、审核、来源推导与引用。
+> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）**。按 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，旁听原文在业务线，内核 Capture 提交、流、读取位置与交付确认已退役。
 >
-> 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053 为准（[ADR 索引](../adr/README.md)）。
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **L0 保留职责**：原文留业务线、平台可信来源签章校验、`provenance`/`data_labels` 推导与传播、写前审核、绝对删除期限及擦除联动工作 Session 删除。
+> - **迁出 L0 的领域逻辑**：下文 `internal/capture` 对旁听领域 `StructuredPage` 的解析、字符上限与中文渲染模板（`【时段 #57.0 起】`）及 `cite_captures` 均属**迁移前代码基线**，按载荷不透明原则迁至 **L2 / 能力适配器**；§8 Retention 覆盖改为通用信封 `retention` 元数据，不再按 `AgentDef` 名称绑定。
+>
+> 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053、ADR-0073 为准（[ADR 索引](../adr/README.md)）。
 
 ## 1. 边界
 

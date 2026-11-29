@@ -1,6 +1,10 @@
 # M4 Memory 与 Grant
 
-> 状态：已实现，已用真实模型验证（`evals/memory-*.yaml`）· 依赖：ADR-0003、[Session 生命周期](./m2-session-lifecycle.md)（ADR-0015）、[鉴权](./auth.md) · ADR-0016
+> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：ADR-0003、[Session 生命周期](./m2-session-lifecycle.md)（ADR-0015）、[鉴权](./auth.md) · ADR-0016
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **L0 保留职责**：跨业务线隔离与同身份域 Grant（ADR-0064）、按 EndUser 单独同意（Consent，泛化为不绑定具体业务分类的通用 `data_labels` 门控）、受管访问审计、基于 `provenance`/`data_labels` 的安全出口约束以及“先封访问再追踪清除”（含清除证据边界）。
+> - **迁至 L1/L2 的部分**：下文 §2 的固定 6 类 Schema、§3/§5 的 `memory_save`/`memory_forget`/`memory_search`、Dice 0.85 去重、健康词表与二元组启发式、Run 自动召回拼接上下文、以及 §11 的 `superseded_by`/`valid_until` 冲突消解均属**迁移前代码基线**，目标架构下全部归 L1/L2 业务演进。
 
 ## 1. 目标
 

@@ -4,6 +4,8 @@ status: accepted
 
 # 外部循环只做决定，动作都由平台执行
 
+> **方向演进（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：受管副作用由平台执行、回答提交后才生效的治理原则继续有效；按新架构，上下文组装与压缩归还 L1/L2，本机制演进为 L1 入口 C（外部循环桥接，按可验证能力分级授予保证），且 ADR-0056 A 期内核筛选 RPC 已废止。
+>
 > **已实现（2026-11-24/25，见 [ADR-0062](0062-external-loop-contract.md)、[ADR-0063](0063-loop-model-gateway-and-step-token.md)）**：外部循环客户端与契约已实现在 `internal/extloop/`（含 [ADR-0056](0056-replaceable-context-strategy-and-streaming-loops.md) B 期的 NDJSON 流式外部循环）。本文中有两类内容，演进时区别对待：
 > - **平台治理，不可替换**：对用户设备、Memory 与其他能力的影响都经平台执行的调用发生；回答写入日志后才生效；审批、写入闸门、能力白名单与内容安全不区分循环是内置的还是外部的。
 > - **可替换的策略**：每一步做什么、上下文怎样组装。目前上下文仍由平台组装（第 1 条）；业务可替换的上下文策略（ADR-0056 A 期）已定稿、尚未实现，不依赖本 ADR。

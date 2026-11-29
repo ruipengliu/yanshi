@@ -1,6 +1,11 @@
 # M3 多端双工通道
 
-> 状态：已实现 · 依赖：[M1 设备即节点](./m1-device-nodes.md)、[跨进程实时增量](./m2-live-deltas.md)、[Call](./m3-call.md) · ADR-0024 · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto)
+> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[M1 设备即节点](./m1-device-nodes.md)、[跨进程实时增量](./m2-live-deltas.md)、[Call](./m3-call.md) · ADR-0024 · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto)
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **§3–§4 游标与实时增量**：双工边缘通道作为 L0 一等标准设施，须明确游标仅证明客户端确认送达（而非人类听觉/视觉认知）；实时增量补齐流代次（`generation`）、片段序与终端确认证据，区分已生成/已送达/确认已播/断线可能已播区间；协议演进遵循未知强制约束 Fail-closed。
+> - **§5 结果未知与去重**：64 条 `input_id` 滑窗与 ADR-0066 日志扫描仅作迁移前过渡，终态统一到 L0 持久效果投递账本与 `Outcome Unknown` 对账协议。
+> - **§7 `ask_user` 与 §8 `UIContext`**：L0 收敛为载荷不透明的通用结构化交互原语（稳定交互 ID、挂起等待、持久跨端防重与过期拒绝）及信封 `provenance`/`data_labels` 校验；`ask_user` 表单 Schema/提示词调优与 `UIContext` 字段结构/`model.UIContextText` 拼接迁至 L1/L2（下文为迁移前代码基线）。
 
 ## 1. 问题
 

@@ -1,8 +1,13 @@
 ---
-status: accepted（健康信息部分由 ADR-0022 修订）
+status: accepted（健康信息部分由 ADR-0022 修订；2026-11-29 方向修订：见 ADR-0073）
 ---
 
 # Memory 召回记录为 Event，Grant 按"业务线对 + 类别"授权
+
+> **架构方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：
+> - **继续有效**：业务线隔离、跨业务线 Grant 授权与撤销立即生效、受管读取须留访问审计。
+> - **已修订（目标架构，新设计与后续演进以此为准）**：Memory 的内容 Schema、平台固定分类、`pgvector` 检索算法及 Run 开始时的自动召回注入全部迁至 **L1/L2**，不再固化于 L0 内核；L0 收敛为通用隔离边界、Consent/Grant 授权、`data_labels` 门控、访问审计与“先封访问再追踪清除”（[内核与业务线架构](../design/kernel-business-architecture.md) §5）。
+> - **当前代码基线**：现有实现仍按正文 6 类 Schema 与 `MemoryRecalled` 自动召回运行，待分阶段迁出至 L1/L2。
 
 每个 Run 开始时，Worker 检索 EndUser 的 Memory（本业务线的，以及经 Grant 可读的其他业务线的），把结果作为 `MemoryRecalled` 事件写入日志，只用于当前 Run 的上下文。Grant 由 EndUser 授予，形式是"允许业务线 B 读取我在业务线 A 中这些类别的 Memory"，可以撤销、可以设置到期时间。Memory 存放在 PostgreSQL + pgvector 中。
 

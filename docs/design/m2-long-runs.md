@@ -1,6 +1,10 @@
 # M2 小时级 Run：上下文压缩与长任务恢复
 
-> 状态：已实现，已用真实模型验证（`evals/long-run-ledger.yaml`）· 依赖：[M0 核心原语](./m0-core-primitives.md)、[M1 设计](./m1-device-nodes.md) · ADR-0004、ADR-0012 · 契约：`event.proto`
+> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[M0 核心原语](./m0-core-primitives.md)、[M1 设计](./m1-device-nodes.md) · ADR-0004、ADR-0012 · 契约：`event.proto`
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **§2–§5 上下文压缩与 `Transcript`**：下文描述的由内核 `advance` 调模型生成 `ContextCompacted`、`AgentDef.context` 窗口参数及 `runtime.Transcript` 拼接均属**当前内置循环代码基线**。按新架构，长会话内部严格解耦为三态——**不可变事件历史（L0）**、**精确恢复快照（L0/L1 无损运行态）**与**有损摘要检查点（L1/L2 上下文策略，记录覆盖区间与来源版本，原文删除或更正时按依赖级联失效）**；裁剪、摘要算法与重答过滤全部迁至 L1/L2。
+> - **§10–§12 前缀缓存**：请求前缀排布（指令/召回/工具排序）归 L1 托管标准循环或 L2 策略文档；L0 模型流网关仅负责预算、代次、取消与缓存性能治理。
 
 ## 1. 要解决的问题
 

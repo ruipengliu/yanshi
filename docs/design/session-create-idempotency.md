@@ -1,6 +1,8 @@
 # 建会话幂等
 
-> 状态：已实现（2026-11-22，ADR-0059）· 立项：[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §5 A1 · 依赖：[Session 生命周期与数据删除](./m2-session-lifecycle.md)、[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md) · 相关 ADR：0015、0028、0051、0071 · [ADR-0059](../adr/0059-idempotent-session-creation-by-derived-id.md)
+> 状态：已实现（2026-11-22，ADR-0059）· **边界同步（2026-11-29，见 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)）** · 立项：[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §5 A1 · 依赖：[Session 生命周期与数据删除](./m2-session-lifecycle.md)、[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md) · 相关 ADR：0015、0028、0051、0073（取代 0071）· [ADR-0059](../adr/0059-idempotent-session-creation-by-derived-id.md)
+>
+> **边界同步（2026-11-29，ADR-0073）**：§4.3 参数一致性比对中的 `agent`/`agent_version` 属当前代码基线，目标架构下泛化为 L1 运行时入口与独立版本化的 `biz_version`。
 
 ## 1. 问题
 

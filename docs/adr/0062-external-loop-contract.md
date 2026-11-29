@@ -1,10 +1,18 @@
 ---
-status: accepted（2026-11-24 定稿；已实现）
+status: accepted（2026-11-24 定稿；已实现；2026-11-29 方向修订：见 ADR-0073）
 ---
 
 # 外部循环的契约：自定义协议、无状态单步与一致性套件
 
-> **实施进度（2026-11-24）**：第 9 条的接缝（`runtime.Loop`）、`loop.proto`、AgentDef 的 `loop`、`loops/*.yaml` 登记与 HTTP 客户端（`internal/extloop`，含 NDJSON 流式）、状态写入日志与投影、事件流剥离状态、"上一步"、回答校验、按步计量、外部循环的压缩上限、评测不覆盖模型已实现；模拟测试中的外部循环与故障注入已实现（2026-11-25，`internal/sim/loop.go`，`TestExternalLoopWithFaults`）；一致性套件已实现（2026-11-25，`internal/extloop/looptest`、`yanshi looptest`，在 `make check` 中对进程内的 Go 参考循环及出错变体运行），LangGraph 与 Pydantic AI 的参考适配已实现（2026-11-25，`sdk/python`，`make looptest-adapters`：两个适配都通过 `looptest -step-token` 的全部场景，都不用 `state`）。外部服务的模型调用经内核端点、每步请求带步令牌，由 [ADR-0063](0063-loop-model-gateway-and-step-token.md) 补充（2026-11-25 实现）。自报用量（ADR-0056 Q6）已在协议中、平台暂不记录：用量报表还不能按 Kind 分开，混入会把自报的 token 算进模型调用。
+> **架构方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：
+> - **继续有效**：自定义受控线上契约、无状态单步与可重复请求语义、受管副作用一律经平台执行、以黑盒一致性套件作为对接标准。
+> - **已修订（目标架构，新设计与后续演进以此为准）**：
+>   1. **契约升格统一**：现行耦合内置 `messages`/`AssistantMessage` 与平台代装上下文的 `loop.proto` 将演进为服务全部 L1 三类入口的统一异步契约 `Decide → Proposal → Dispatch → Fact`（上下文与压缩归 L1/L2，L0 仅提供不可变历史游标与精确恢复快照，[内核与业务线架构](../design/kernel-business-architecture.md) §3–§4）。
+>   2. **支持分级保证的入口 C（BYO-Agent）**：允许保留自有推理循环与外部工具的异构 Agent 接入，按可验证能力分级授予保证（经 L0 网关的效果获全套防重与审批，私下调用工具仅保整步粒度，不制造虚假保证）。
+>   3. **Fail-closed 协议校验**：修正第 4 条对全部未知字段一律忽略的做法——仅未知可选字段允许忽略，**未知强制约束、效果类型或授权语义必须拒绝执行**。
+> - **当前代码基线**：`loop.proto`、`internal/extloop`、`looptest` 与 `sdk/python` 参考适配仍按正文运行，待向统一契约演进。
+>
+> **原实施进度（2026-11-24）**：第 9 条的接缝（`runtime.Loop`）、`loop.proto`、AgentDef 的 `loop`、`loops/*.yaml` 登记与 HTTP 客户端（`internal/extloop`，含 NDJSON 流式）、状态写入日志与投影、事件流剥离状态、"上一步"、回答校验、按步计量、外部循环的压缩上限、评测不覆盖模型已实现；模拟测试中的外部循环与故障注入已实现（2026-11-25，`internal/sim/loop.go`，`TestExternalLoopWithFaults`）；一致性套件已实现（2026-11-25，`internal/extloop/looptest`、`yanshi looptest`，在 `make check` 中对进程内的 Go 参考循环及出错变体运行），LangGraph 与 Pydantic AI 的参考适配已实现（2026-11-25，`sdk/python`，`make looptest-adapters`：两个适配都通过 `looptest -step-token` 的全部场景，都不用 `state`）。外部服务的模型调用经内核端点、每步请求带步令牌，由 [ADR-0063](0063-loop-model-gateway-and-step-token.md) 补充（2026-11-25 实现）。自报用量（ADR-0056 Q6）已在协议中、平台暂不记录：用量报表还不能按 Kind 分开，混入会把自报的 token 算进模型调用。
 >
 > **已定稿（2026-11-24）。** 来源：AgentDef 接入方式的讨论（Codex、Gemini 各自独立出方案后互评，2026-11-23）、两轮原型（本地分支 `prototype/langgraph-loop`，2026-11-24）与 Gemini 对本文初稿的评审。修订 [ADR-0041](0041-external-loops-decide-platform-acts.md) 的契约细节，补充 [ADR-0056](0056-replaceable-context-strategy-and-streaming-loops.md) B 期（流式协议沿用其 Q7，不改），修订 [m5 设计](../design/m5-inputs-triggers-loops.md) §7。ADR-0041 的治理原则（只做决定、平台执行，回答写入日志后才生效，只能用本业务线的循环）不变。
 

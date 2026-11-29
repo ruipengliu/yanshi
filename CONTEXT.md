@@ -2,7 +2,41 @@
 
 yanshi 是承载多条 C 端业务线的分布式 Agent 运行时基础设施。本文件是内核术语表：内核的代码、注释、文档使用同一套名词。
 
-本文只定义内核运行时使用的术语。
+本文以 [内核与业务线架构](docs/design/kernel-business-architecture.md) 与 [ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md) 确立的四部分分层为准：标注内核（L0）核心概念，并对当前代码基线仍驻留仓库、目标架构下归属 L1/L2 的概念标明分层归属与演进方向。
+
+## 架构分层与契约（ADR-0073）
+
+**L0（可信执行内核与一等标准设施）**:
+平台不可绕过的裁决核心（身份与能力衰减授权、并发修订提交、持久等待、副作用三态账本与对账、硬预算与审计）及四项随平台一等交付的 Agent 标准设施（双工边缘通道、模型流网关、工件存储、不可信沙箱）。
+_Avoid_: 业务底座、全功能平台
+
+**L1（无特权用户态运行时）**:
+运行在 L0 契约之上、可替换且无绕过特权的运行时层，渐进暴露三类业务入口：托管标准循环（入口 A）、持久编排 SDK（入口 B）与外部循环桥接（入口 C）。
+_Avoid_: 内核插件（易误解为享有内核特权）
+
+**L2（业务领域层）**:
+归业务方独立演进的领域状态机、产品规则、Prompt 与上下文价值判断、记忆 Schema/召回、多端 UI 卡片体验与业务评测体系。
+_Avoid_: 业务插件
+
+**Capability Adapter（能力适配器）**:
+连接私有业务 API、端侧 Device、MCP Server 或外部系统的执行适配出口；保管高危执行凭据，并显式声明接收方的幂等、可查询对账与取消证据能力。
+_Avoid_: 工具脚本、普通客户端
+
+**Proposal / Fact（提案与事实）**:
+L0 与 L1/L2 之间统一异步提交契约的基本交互单元：决策侧基于快照与事实游标提交带预期修订号的 `Proposal`（新快照、待发意图、等待或结束）；L0 原子校验并派发受控效果，将执行结果或 `Outcome Unknown` 作为 `Fact` 回灌。
+_Avoid_: 同步业务 RPC
+
+**Outcome Unknown（结果未知）**:
+外部副作用已发出但回执丢失、且接收方既不支持幂等重投也不支持状态对账时的显式中间/终结事实；内核必须诚实暴露给业务由其决定人工核查、放弃或发起独立补偿，禁止伪幂等盲目重投。
+_Avoid_: 超时失败（timeout 不等于未执行）
+
+**Generation（代次）**:
+标识流式推理、实时媒体输出或外部循环步骤执行权的严格单调序号；网关与端侧按代次立即拒绝旧代次迟到输出，配合端侧播放确认证据精确界定半途打断后的历史前缀。
+_Avoid_: Attempt（Attempt 仅指 Worker 进程接管计数）
+
+**DataLabel（数据流标签）**:
+L0 在信封上维护的来源与敏感分类污点标记；模型混读多来源时保守继承，外发出口（正文、附件、URL、卡片、工具与外部 Agent）据以执行目的端与意图绑定控制。
+_Avoid_: 业务标签（泛指时）
 
 ## 主体
 
@@ -114,8 +148,8 @@ _Avoid_: webhook、消息队列、事件订阅
 出站流的一条稳定 ID 记录，只含 ID 与运行元数据；普通信封随 Session 删除。session_deleted 表示逻辑删除，不含 EndUser 或 Event seq，不随 Session 删除，按出站保留地板淘汰；消费方按信封 ID 去重。
 _Avoid_: Event（删除信封不是事件）、通知正文
 
-**Loop（循环）**（[设计](docs/design/m5-inputs-triggers-loops.md)、ADR-0041）:
-决定 Run 每一步做什么的部分：内置的循环调用模型，外部循环请求业务线登记的服务。Loop 只给出回复与调用请求，动作都由平台执行。
+**Loop（循环）**（[设计](docs/design/m5-inputs-triggers-loops.md)、ADR-0041、ADR-0073）:
+当前代码基线中决定 Run 每一步做什么的组件（内置循环调用模型，外部循环请求业务线服务，仅决策、平台执行）；按 ADR-0073 目标架构，升级为无特权 L1 用户态运行时的三类入口（托管标准循环 / 持久编排 SDK / 外部循环桥接），底层统一到 `Decide → Proposal → Dispatch → Fact` 契约。
 _Avoid_: 策略（那是 Policy）、插件、编排
 
 **Step Token（步令牌）**（ADR-0063）:
@@ -131,7 +165,7 @@ _Avoid_: 重试、执行实例
 _Avoid_: Event、Event 日志
 
 **Call（通话）**:
-Session 内的一段全双工实时音视频交互；耗时工作由 Call 派生 Run 完成（run_task，ADR-0027）。音频不进日志，双方每句话的转写（CallTranscript）进日志。代码中"调用"（call_id、ToolCall、`session.Call`）指一次 Capability 调用，与 Call 无关：表示通话的标识符一律带 Call 前缀（`CallStarted`、`CallEvent`、`State.ActiveCall`、`from_call`）。
+Session 内的一段全双工实时音视频交互；当前基线中耗时工作经 `run_task` 派生 Run（ADR-0027），音频不进日志、转写进日志。按 ADR-0073，热路径音频与流式文本须携带流代次（Generation）与片段序，严格区分已生成、已送达、终端确认已播放与断线可能已播区间，并剥离对单一 `run_task` 与内置 `AgentDef` 的绑定。代码中"调用"（call_id、ToolCall、`session.Call`）指一次 Capability 调用，与 Call 无关：表示通话的标识符一律带 Call 前缀（`CallStarted`、`CallEvent`、`State.ActiveCall`、`from_call`）。
 _Avoid_: 实时会话、语音模式、Live
 
 **Event（事件）**:
@@ -159,15 +193,15 @@ Event 中承载一段多模态内容（文本、图片、音频、视频、文�
 _Avoid_: 消息体、Part
 
 **Compaction（上下文压缩）**:
-把 Session 中较早的历史替换为一段摘要，记录为 Event；之后的模型上下文由"最新摘要 + 其后的历史"组成。原始 Event 不删除。
+当前代码基线中把 Session 较早历史摘要为 `ContextCompacted` Event 的机制（ADR-0012）。按 ADR-0073 目标架构，长会话内部严格解耦不可变事件历史、精确恢复快照（L0/L1 无损运行态）与有损摘要检查点（L1/L2 上下文策略，记录覆盖区间与来源依赖，原文删除或更正时级联失效，绝不污染精确恢复态）。
 _Avoid_: 截断、记忆（与 Memory 区分：Compaction 只作用于本 Session 的模型上下文）
 
 **Artifact（工件）**:
-属于某个 Session、不可变、可被独立引用和下载的文件（录音、图表、表格等）；Event 中只以 `artifact://<id>` 引用，不内嵌内容。
+属于某个 Session、不可变、可被独立引用和下载的文件（录音、图表、表格等）；Event 中只以 `artifact://<id>` 引用，不内嵌内容。删除遵循先封锁受管访问、再按登记追踪清除的证据边界（ADR-0073）。
 _Avoid_: 附件、输出、文件（泛指时）
 
 **Interrupt（中断）**:
-EndUser 让进行中的 Run（或 Call 中的发言）立即停止；已产生的输出保留，Session 可继续接收输入。
+EndUser 让进行中的 Run（或 Call 中的发言）立即停止；Session 可继续接收输入。按 ADR-0073，取消拆分为端侧停播、网关停发并拒旧代次、远端算力终止三层，历史仅以端侧确认已播或保守可能已播区间沉淀。
 _Avoid_: 取消、停止
 
 **Suspend（挂起）**:
@@ -190,12 +224,12 @@ _Avoid_: 重试（那是故障后的接管）、重新生成（产品文案可�
 无状态的执行进程，认领 Session 并以 Attempt 推进其中的 Run。
 _Avoid_: Node（Node 提供 Capability，Worker 执行 Run）、执行器
 
-**Card（卡片）**（[设计](docs/design/cards.md)、ADR-0032）:
-Agent 经内置工具 `show_card` 展示给用户的结构化内容：标题、Markdown、图片、键值、列表、待填写的字段与按钮。随调用结果写入日志；同一 card_id 再次展示即替换。卡片不阻塞 Run。
+**Card（卡片）**（[设计](docs/design/cards.md)、ADR-0032、ADR-0073）:
+当前代码基线中 Agent 经内置工具 `show_card` 展示的结构化内容，随调用结果写入日志。按 ADR-0073 目标架构，卡片组件集与字段渲染 Schema 归 L2 业务领域层；L0 仅提供载荷不透明的通用结构化交互原语（稳定交互 ID、持久跨端防重与过期应答拒绝）。
 _Avoid_: 富文本消息、组件、Widget
 
 **Card Action（卡片动作）**:
-用户在卡片上点按钮或点选列表项，连同填写的字段作为一条输入提交；同一版卡片上的同一动作只生效一次。Run 等回答时它就是对提问的回答，动作记在回答的结果中。
+当前代码基线中用户在卡片上点按钮或点选列表项并提交的输入。按 ADR-0073，参数结构校验与面向模型的提示文本归 L1/L2，L0 仅负责交互 ID 持久跨端防重、过期拒绝与来源/标签校验。
 _Avoid_: 回调、按钮事件、Postback
 
 **Fault Rule（故障规则）**（ADR-0033）:
@@ -243,23 +277,23 @@ _Avoid_: 兼容库、槽位 0（它不等于控制库）
 ## 个性化与治理
 
 **Memory（记忆）**:
-关于某个 EndUser、跨 Session 留存的个性化信息；默认归属产生它的 BusinessLine。
+关于某个 EndUser、跨 Session 留存的个性化信息；默认归属产生它的 BusinessLine。按 ADR-0073，L0 仅负责隔离边界、Consent、Grant、访问审计与“先封访问再追踪清除”；记忆 Schema、提炼、去重、召回与冲突消解归 L1/L2。
 _Avoid_: 画像、上下文、知识库
 
 **Recall（召回）**:
-Run 开始时检索 EndUser 的 Memory（本业务线的，以及经 Grant 可读的其他业务线的）并记录为 Event，作为当前 Run 的上下文；同时也是 Memory 的访问记录。
+当前代码基线中 Run 开始时检索 EndUser 的 Memory 并写入 `MemoryRecalled` Event 的步骤（ADR-0016）。按 ADR-0073，自动召回与上下文注入策略归 L1/L2，L0 仅校验 Grant/Consent 授权与记录受管访问审计。
 _Avoid_: 注入、加载（泛指时）
 
 **Grant（授权）**:
 EndUser 显式同意某个 BusinessLine 读取其在另一 BusinessLine 下的 Memory。
 _Avoid_: 共享、权限
 
-**Consent（单独同意）**（ADR-0022 修订）:
-EndUser 对某类敏感个人信息（目前只有健康信息）的单独同意：由 BusinessLine 在自己的产品中取得，再以服务令牌登记，内核按 EndUser 保存同意时间；撤回即删除登记。业务线开启该类信息只表示有取得同意的流程，每个 EndUser 仍须单独登记。
+**Consent（单独同意）**（ADR-0022 修订、ADR-0073）:
+EndUser 对某类敏感个人信息的单独同意（当前代码基线用于健康信息，按 ADR-0073 泛化为不绑定具体业务分类的通用 Consent + `data_labels` 门控）：由 BusinessLine 取得并登记，撤回即刻封锁受管访问。
 _Avoid_: 授权（那是 Grant）、审批（那是 Approval）、opt-in、开关（指业务线配置时）
 
 **Approval（审批）**:
-执行高风险 Capability 前，由 EndUser 在某台 Device 上做出的单次确认。
+执行高风险 Capability 前，由有权主体做出的单次确认。按 ADR-0073，高危凭据收口到受控适配器，审批须生成参数绑定凭证（绑定主体、动作、资源、关键参数与有效期；修改关键参数原批准失配）。
 _Avoid_: 确认框、授权（与 Grant 区分）
 
 **Token（令牌）**:
@@ -290,8 +324,8 @@ _Avoid_: 费率、定价策略
 对 EndUser 输入与模型输出的合规检查，在写日志之前进行；违规输入被拒绝、违规输出被替换为拒答文本。由可替换的提供商完成。
 _Avoid_: 审核（泛指时）、过滤、风控
 
-**Provenance（来源）**（[设计](docs/design/m5-inputs-triggers-loops.md)、ADR-0052）:
-一段内容由谁产生、是否对 Agent 说：本人、他人、外部、平台（含平台定时）或模型。平台定时不是用户原话，也不是外部内容。由平台从 Event 推导，不由写入方填写；Memory 写入闸门与注入判断都依据它。
+**Provenance（来源）**（[设计](docs/design/m5-inputs-triggers-loops.md)、ADR-0052、ADR-0073）:
+一段内容由谁产生、是否对 Agent 说（本人、他人、外部、平台或模型），由可信接入点与平台推导，不由写入方自报。按 ADR-0073，受外部内容影响创建的定时或子任务须继承来源污点，不再通过平台定时洗白；并与 `data_labels` 一同保护所有外发出口（正文、附件、URL、卡片、工具与外部 Agent）。
 _Avoid_: 出处、标签、说话人（那只是旁听中区分本人与他人的字段）
 
 **Policy（策略）**:

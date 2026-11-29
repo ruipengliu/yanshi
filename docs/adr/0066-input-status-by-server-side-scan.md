@@ -4,6 +4,8 @@ status: accepted（2026-11-28 定稿）
 
 # 在服务端扫描日志查询输入状态
 
+> **定位修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：本方案（4096 条事件预算内扫日志、超限返回 `422` 且排除多类效果）明确为**迁移前过渡方案**；按 [内核与业务线架构](../design/kernel-business-architecture.md) §4.2，终态由 L0 持久效果投递账本、`facts_cursor` 与副作用三态（含 `Outcome Unknown`）对账协议承接，覆盖全部提交与效果类型。
+>
 > **已定稿（2026-11-28），首版已实现。** 回应[内核架构评估评审](../review/2026-11-22-kernel-architecture-evaluation-review.md) §1.2 的异步提交对账成本。清理前在一条业务线上验证。
 
 异步提交丢失响应后，调用方需要区分输入是否已接受与业务是否完成。输入去重窗口见 [Session 投影](../../internal/session/state_inputs.go)。

@@ -4,6 +4,8 @@ status: accepted（2026-11-22 定稿）
 
 # MCP 写工具按来源条件审批（`taint_gated`）
 
+> **安全边界升级（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：按来源收紧写工具审批且“只收紧不放宽”的原则继续有效；按新架构，须从“仅限 MCP 写工具 + 粗粒度二元 `tainted`”演进为 L0 通用的**保守数据流标签传播（`data_labels`）+ 参数绑定审批凭证 + 全外发出口（正文、附件、URL、卡片、工具与外部 Agent）目的端与意图绑定**。
+>
 > **已定稿（2026-11-22），随本次提交实施。** 来源：[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §5 A7、§3 第 19 条。补充 ADR-0017（未声明只读的 MCP 工具默认需要审批）与 ADR-0023（写入闸门只收紧不放宽）；修订 [MCP 适配](../design/m5-mcp.md) §2、§3。
 
 远程 MCP 工具未声明只读时默认需要审批（ADR-0017），业务线可用 `tools.no_approval` 逐个放宽。放宽是全有或全无：一个工单、日程或笔记类写工具，要么每次都打扰用户，要么在上下文含外部内容（网页、他人的旁听、其他工具的结果）时也直接执行，后者正是提示注入借写工具外溢的路径。内核已有的来源判断（`runtime.tainted`：上下文中有不是用户原话的内容，或经过压缩、或是委托的子 Session）只保护 `memory_save` 与实现了 `capability.ApprovalSummarizer` 的本地能力（目前是 `schedule`），MCP 工具用不上。

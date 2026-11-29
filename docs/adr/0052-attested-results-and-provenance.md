@@ -1,8 +1,16 @@
 ---
-status: accepted（2026-11-14；整合并取代 ADR-0036、ADR-0039、ADR-0050，以及 ADR-0037 的内核部分）
+status: accepted（2026-11-14；整合并取代 ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 内核部分；2026-11-29 方向修订：见 ADR-0073）
 ---
 
 # 旁听原文在业务线，内核只采信结构化片段并由平台推导来源
+
+> **架构方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：
+> - **继续有效**：原文归业务线、音频与声纹不进内核、来源由平台/可信接入点推导不由写入方自报、写日志前审核、绝对删除期限（`delete_at`）与擦除联动工作 Session 删除。
+> - **已修订（目标架构，新设计与后续演进以此为准）**：
+>   1. **去领域 Schema 与文本渲染耦合**：旁听领域结构（`StructuredPage`、`speaker_ref`）、中文渲染模板（`internal/capture`）与 `cite_captures` 迁至 **L2 或能力适配器**；L0 遵循“信封透明、载荷不透明”，仅校验通用可信来源签章、`provenance` 与 `data_labels`（[内核与业务线架构](../design/kernel-business-architecture.md) §4.2、§7）。
+>   2. **Retention 与 L1 解耦**：`retention` 作为通用信封元数据生效，不再绑定到入口 A 的 `AgentDef` 名称。
+>   3. **数据流安全升级**：第 8 条中仅靠影子模式注入判断的防线升级为 L0 保守 `data_labels` 传播与全外发出口目的端绑定。
+> - **当前代码基线**：`internal/capture` 渲染器与按 `AgentDef` 覆盖 Retention 仍作为迁移前基线运行。
 
 旁听的内核规则分散在四条互相修订的 ADR 中：ADR-0036（只收文字、按说话人区分信任）、ADR-0037（按每日 Session 分级保留）、ADR-0039（来源由平台推导、按流登记）、ADR-0050（原文移到业务线）。后者修订前者，但前者的正文没有改：ADR-0036 仍写"读过 Capture 的 Run 一律经过注入判断""注入判断与高风险审批不依赖标签"，而现行实现并非如此，只在 ADR-0050 的补记中说明（[ADR 评审](../review/2026-11-14-adr-review.md) §2.2）。Agent 按正文行事，会把一条不成立的兜底当作不变量继续扩展信任。
 

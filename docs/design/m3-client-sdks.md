@@ -1,6 +1,10 @@
 # M3 端侧 SDK
 
-> 状态：已实现（Android aar 未实测） · 依赖：[多端双工通道](./m3-duplex-channel.md)、[M1 设备即节点](./m1-device-nodes.md) · ADR-0024、ADR-0026 · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto)
+> 状态：已实现（Android aar 未实测，当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[多端双工通道](./m3-duplex-channel.md)、[M1 设备即节点](./m1-device-nodes.md) · ADR-0024、ADR-0026 · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto)
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **信封与业务载荷解耦**：现行 SDK 内置的 `Cards`、`PendingQuestions`、`PendingTracker` 等辅助组件固化了 L2 卡片 Schema 与特定委托树交互（迁移前基线）；目标架构下 L0 SDK 核心收敛为信封传输、持久游标续传、通用结构化交互原语与端侧能力适配器，具体卡片/表单渲染移至 L2 扩展包。
+> - **流代次与副作用三态**：`Call` 与实时流补齐 `generation`、片段序与终端播放确认证据；端侧执行器补齐取消直达与 `Outcome Unknown` 对账上报，不再笼统假设所有重投均无重复效果。
 
 ## 1. 三个 SDK
 

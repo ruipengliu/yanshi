@@ -1,6 +1,8 @@
 # 按住说话：语音识别与播报
 
-> 状态：已实现（服务端接口、调试控制台的对话视图；三个 SDK 的封装待做） · 依赖：[Call](./m3-call.md)、[计量与配额](./m4-quota-usage.md)、[内容安全](./m4-moderation.md) · 代码：`internal/speech`、`internal/realtime/volc`（`asr.go`、`tts.go`）
+> 状态：已实现（服务端接口、调试控制台的对话视图；三个 SDK 的封装待做） · **边界同步（2026-11-29，见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)）** · 依赖：[Call](./m3-call.md)、[计量与配额](./m4-quota-usage.md)、[内容安全](./m4-moderation.md) · 代码：`internal/speech`、`internal/realtime/volc`（`asr.go`、`tts.go`）
+>
+> **边界同步（2026-11-29，ADR-0073）**：在“信封透明、载荷不透明”原则下，播报接口后续不再直接从内核日志解析特定业务文本字段或读取 `AgentDef` 音色配置，改由 L1/L2 提交受控播报文本引用与参数，L0 网关统一负责计量、配额与内容安全。
 
 ## 1. 目标
 

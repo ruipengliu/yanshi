@@ -1,6 +1,8 @@
 # M2-S2 工件存储
 
-> 状态：已实现 · 依赖：[M2 沙箱](./m2-sandbox.md) · ADR-0011 · 契约：`ContentBlock.Media`
+> 状态：已实现 · **边界同步（2026-11-29，见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)）** · 依赖：[M2 沙箱](./m2-sandbox.md) · ADR-0011 · 契约：`ContentBlock.Media`
+>
+> **边界同步（2026-11-29，ADR-0073）**：工件存储作为 L0 一等标准设施，负责归属登记、保留期、显式 `artifact_refs` 复制交接与“先封访问再追踪清除”（含备份与存储提供方证据边界）；给模型看的文本渲染与大文件内联策略（以及从正文扫描 `artifact://`）归 L1/L2，不留在 L0。
 
 ## 1. 定位
 

@@ -4,6 +4,8 @@ status: accepted
 
 # 委托是路由到派生子 Session 的调用
 
+> **方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：子会话独立身份、祖先权限单调交集、级联取消与父删子联动的 L0 机制继续有效；按新架构，剥离 `AgentDef` / `agent__*` 角色工具绑定（协作角色与拓扑归 L1/L2），并补齐 L0 **父子树级预算归属**与显式 `artifact_refs` 工件交接。
+
 章程 G7 要求多 Agent 协作。一个 Agent 把任务交给另一个 Agent 时，平台要保证送达、只执行一次、结果一定回来、父子生命周期一致——这与设备路由（M1）是同一个问题（[委托设计](../design/m5-multi-agent.md)）。
 
 ## 决定

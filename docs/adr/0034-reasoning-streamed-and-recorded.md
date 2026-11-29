@@ -4,6 +4,8 @@ status: accepted
 
 # 思考过程流式推送并随回复写入日志
 
+> **边界补充（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：流式思考过程纳入 L0 模型流网关的流代次（`generation`）、片段序与取消治理；固定 32 KB 截断规则与 `Transcript` 上下文过滤策略归 **L1/L2** 演进，不再固化于 L0。
+
 火山方舟的 `doubao-seed-2-1` 等模型先思考再回答，思考可能持续数秒到数十秒。原来思考过程（`reasoning_content`）在模型接入层被丢弃：这段时间里客户端什么也看不到，事后也无从查看模型是怎么想的、为什么调用了某个工具。
 
 ## 决定

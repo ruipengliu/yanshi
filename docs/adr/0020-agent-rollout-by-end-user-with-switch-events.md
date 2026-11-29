@@ -1,8 +1,13 @@
 ---
-status: accepted
+status: accepted（2026-11-29 方向修订：见 ADR-0073）
 ---
 
 # AgentDef 灰度按 EndUser 分流，回滚以事件切换版本
+
+> **架构方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：
+> - **继续有效**：在途执行不中途破坏性切换，版本变更可审计、可追溯。
+> - **已修订（目标架构，新设计与后续演进以此为准）**：灰度分流策略（`releases.yaml`、按人群/比例/白名单分流与自助发布）归 **L2 / L1**；**L0 内核**不再托管业务发布配置与 `AgentDef` 分流，改为通过独立版本化的协议/业务状态/能力语义与信封 `biz_version` 染色支持在途任务固定旧版或在显式检查点迁移，未知强制约束 Fail-closed（[内核与业务线架构](../design/kernel-business-architecture.md) §4.2、§5）。
+> - **当前代码基线**：现有内置循环仍按 `releases.yaml` 与 `AgentSwitched` 运行，待分阶段迁出至 L1/L2。
 
 新 AgentDef 版本的发布状态（稳定版本、灰度版本与比例、撤回的版本）放在仓库文件 `agents/releases.yaml` 中，运行时定期重新加载。创建 Session 时按 `hash(Agent 名, EndUser)` 稳定分流，版本在 Session 中固定。撤回一个版本时，固定在它上面的 Session 在下一个 Run 开始时切换到稳定版本，切换记录为 `AgentSwitched` 事件，Session 当前使用的版本由日志投影得到。
 

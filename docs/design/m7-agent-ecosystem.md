@@ -1,8 +1,13 @@
 # M7 Agent 生态：对接三方 Agent
 
-> 状态：设计（2026-10-27），未实现 · ADR-0048 · 依赖：[MCP 适配](./m5-mcp.md)（ADR-0017）、[委托](./m5-multi-agent.md)（ADR-0031）、[输入、触发与外部循环](./m5-inputs-triggers-loops.md)（ADR-0052、ADR-0041）、[后台调用](./m1-device-nodes.md)（ADR-0035）、[Memory 与 Grant](./m4-memory-grant.md)（ADR-0003、ADR-0016）、[鉴权](./auth.md)（ADR-0014）
+> 状态：设计（未实现；**2026-11-29 按 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md) 修订，实施前一律以本修订为准**） · ADR-0048 · 依赖：[MCP 适配](./m5-mcp.md)（ADR-0017）、[委托](./m5-multi-agent.md)（ADR-0031）、[输入、触发与外部循环](./m5-inputs-triggers-loops.md)（ADR-0052、ADR-0041）、[后台调用](./m1-device-nodes.md)（ADR-0035）、[Memory 与 Grant](./m4-memory-grant.md)（ADR-0003、ADR-0016）、[鉴权](./auth.md)（ADR-0014）
 >
-> 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053 为准（[ADR 索引](../adr/README.md)）。
+> **架构方向调整（2026-11-29，以 ADR-0073 与 ADR-0048 修订为准）**：
+> - **§2 出站 A2A**：定位为外围**能力适配器**（不把 `a2acap`/`a2a__*` 工具形态与 `ask_user` 转接固化在 L0 内核）；适配器须显式声明幂等/对账/取消能力并支持 `Outcome Unknown`，高危凭据收口在适配器内，审批升级为**参数绑定审批凭证**。
+> - **§3.2 入站对话档**：保留不可伪造 `origin`、来源推导为外部及出口按授权版本校验，但不再在 L0 硬编码 `AgentDef` 的 Memory 召回或 `scope: run` 配置，改为 L0 `capability_scope` 与 Fail-closed 授权语义。
+> - **§5 数据外流防护**：取消单点旁听布尔标记 `HeardOthers`，升级为 L0 保守数据流标签传播（`data_labels`）与全外发出口（正文、附件、URL、卡片、工具与外部 Agent）目的端绑定，连同经业务摘要转述的外泄一并阻断。
+>
+> 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053、ADR-0073 为准（[ADR 索引](../adr/README.md)）。
 
 业务线需要接入第三方 Agent：调用三方 Agent 办事（订票、报销），让三方 Agent 来问"他这周答应过什么"，让三方开发的 Agent 运行在 yanshi 上。三个方向的信任问题各不相同，本文分开设计，共用一条原则：**三方给的一切都是外部内容，三方拿到的一切都经用户逐项同意，旁听原文不给任何三方。**
 
@@ -64,7 +69,7 @@ timeout: 60s            # 同步等待的上限；超过即转为后台调用
 
 ## 4. 托管：三方开发的 Agent 运行在 yanshi 上
 
-托管属于后续设计。实施前重审 ADR-0048 与 ADR-0031，按 [ADR-0071](../adr/0071-kernel-extension-interfaces-ahead-of-business-lines.md) 核对独立部署单元、授权及跨单元接入契约。
+托管属于后续设计。实施前重审 ADR-0048 与 ADR-0031，按 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（取代 ADR-0071）核对独立部署单元、凭据边界、授权及跨单元接入契约。
 
 - **三方开发者是一个 BusinessLine。** 它有自己的签名密钥、配额、保留策略与 Memory 归属，现有的租户隔离全部沿用；它的 AgentDef 由它发布，经平台的评测与审核后上架。
 - **跨业务线使用经用户授权。** Grant 从"读取 Memory 的类别"扩展为两类：

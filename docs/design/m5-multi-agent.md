@@ -1,6 +1,10 @@
 # M5 多 Agent 委托
 
-> 状态：已实现（2026-10-11，ADR-0031），与草案的差别见 §9 · 来源：[延展性评审](../review/2026-10-11-scalability-review.md)讨论、[调研：Agent harness](../research/2026-10-agent-harness-and-system1.md) §1 · 依赖：[M1 设备即节点](./m1-device-nodes.md)、[M2 Session 生命周期](./m2-session-lifecycle.md)、[M4 AgentDef 灰度](./m4-agent-rollout.md)· 术语以 [CONTEXT.md](../../CONTEXT.md) 为准
+> 状态：已实现（当前代码基线，ADR-0031、ADR-0055、ADR-0058）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[M1 设备即节点](./m1-device-nodes.md)、[M2 Session 生命周期](./m2-session-lifecycle.md)、[M4 AgentDef 灰度](./m4-agent-rollout.md) · 术语以 [CONTEXT.md](../../CONTEXT.md) 为准
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **L0 保留并补齐的原语**：子会话独立身份、祖先权限单调交集、**父子树级预算归属（新增要求）**、级联取消、持久等待汇合与显式 `artifact_refs` 复制交接（不再扫描模型正文文本提取 `artifact://`）。
+> - **迁至 L1/L2 的编排语义**：`agent__<名称>` 工具名与固定三字段入参、相邻并行/全返继续/宽限期转后台（`background_after`）拓扑与占位提示文案、以及客户端递归跟随/输入框转发约定均归 **L1（入口 A/B 协作模板）与 L2 多端 UI**，不再固化于 L0。
 
 
 ## 1. 要解决的问题

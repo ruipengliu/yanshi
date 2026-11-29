@@ -1,6 +1,10 @@
 # 卡片
 
-> 状态：已实现（2026-10-11）· 依赖：[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md)、[工件](./m2-artifacts.md) · 契约：[`event.proto`](../../proto/yanshi/v1/event.proto) `Card`、`CardAction` · ADR-0032
+> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md)、[工件](./m2-artifacts.md) · 契约：[`event.proto`](../../proto/yanshi/v1/event.proto) `Card`、`CardAction` · ADR-0032
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - 下文 `show_card` 内置能力、固定组件集（`markdown`/`image`/`facts`/`list`/`field`/`buttons`）、字段校验及面向模型的 `"[卡片动作]..."` 提示文本均属**迁移前代码基线**，按新架构全部迁出 L0 内核，归 **L2 业务 UI Schema 与 L1/适配器** 演进，不得再向 L0 新增固定卡片组件。
+> - **L0 内核保留的唯一职责**：提供载荷不透明的**通用结构化交互原语**（稳定交互 ID、持久跨端防重与过期应答拒绝——消除短滑窗重放风险）、信封 `artifact_refs` 归属隔离及全外发出口（含卡片正文/URL）的 `data_labels` 与审核控制。
 
 ## 1. 目的
 

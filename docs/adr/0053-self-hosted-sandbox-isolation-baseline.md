@@ -4,6 +4,8 @@ status: accepted（2026-11-14；取代 ADR-0010；2026-11-21 修订：选型完�
 
 # 生产沙箱以自托管隔离为基线，隔离技术按四项依据选定
 
+> **边界补充（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：不可信代码沙箱作为 L0 一等标准设施，自托管隔离与零受信凭据边界继续有效；按新架构须补齐**控制通道直达取消**（任务/调用取消时立即终止在途 exec 进程，断线后由持久记录继续核对清理，不只依赖沙箱内超时或销毁工作区），并对断连后无法确认状态的执行显式暴露 `Outcome Unknown`。
+>
 > 2026-11-21 修订：隔离技术的选型已完成，结论与比较依据见文末"选型结论"。第 2 条与第 5 条已按结论改写；第 1、3、4 条不变。
 
 ADR-0010 选定了 Kubernetes + gVisor，随后又自行暂缓，留下一个分叉："云厂商沙箱只用于公有云部署（私有化部署仍需自托管实现），还是修订 ADR-0001"。此后三处说法不一致：ADR-0010 自称"不作为实施依据"，[部署设计](../design/deployment.md)却把 gVisor RuntimeClass 当作定论，[当时的上线检查清单](https://github.com/ruipengliu/yanshi/blob/a6e69eaeb23ad27adfc73a13f654a3f801806df1/docs/launch-checklist.md)又写"选定云厂商服务或自托管隔离方案"。章程 §8 要求一套部署制品能在无外网的 K8s 集群上完成部署，而沙箱至今只有开发用的 Docker 实现（`internal/sandbox/docker`）。

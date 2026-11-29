@@ -1,6 +1,11 @@
 # M3 Call：全双工语音通话
 
-> 状态：已实现（服务端、网页 SDK，调试控制台的对话视图中可通话；Go 与移动端 SDK 的通话接口待做） · 依赖：[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md) · ADR-0005、ADR-0027 · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto) 的 Call 消息、[`event.proto`](../../proto/yanshi/v1/event.proto) 的 `CallStarted` / `CallTranscript` / `CallEnded`
+> 状态：已实现（服务端、网页 SDK，当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md) · ADR-0005、ADR-0027 · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto) 的 Call 消息、[`event.proto`](../../proto/yanshi/v1/event.proto) 的 `CallStarted` / `CallTranscript` / `CallEnded`
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **§3–§4, §8 流代次、端侧确认与三段取消**：现行下行音频无 `response_id` 且以服务端超前生成的整句写入转写属代码基线。按新架构，下行音频帧与实时流必须携带单调流代次（`generation`）与片段序，端侧回报播放确认位置；用户半途打断时仅把确认已播前缀（及断线时的“可能已播”区间）沉淀为历史事实；取消拆分为“端侧停播 / 网关停发并拒旧代次 / 远端算力终止”三层。
+> - **§5 `run_task` 与口语提示**：硬编码唯一工具 `run_task`、耦合 `AgentDef` 与 `model.FromCallNote` 提示词迁至 L1/L2，L0 仅提供实时网关与异步作业提交/唤醒原语。
+> - **§6 安全边界**：`from_call` 硬编码闸门规则升级为通用 `provenance`/`data_labels` 保守传播，并持续标明边播边审的证据边界。
 
 ## 1. 目标
 

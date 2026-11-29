@@ -1,6 +1,8 @@
 # 调试控制台
 
-> 状态：已实现（2026-10-11 重做为三个视图） · 依赖：[多端双工通道](./m3-duplex-channel.md)、[M1 设备即节点](./m1-device-nodes.md)、[端侧 SDK](./m3-client-sdks.md)、[卡片](./cards.md)、[委托](./m5-multi-agent.md)、[Call](./m3-call.md)、[旁听](./captures.md) · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto) · ADR-0032、ADR-0033
+> 状态：已实现（当前代码基线） · **边界同步（2026-11-29，见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)）** · 依赖：[多端双工通道](./m3-duplex-channel.md)、[M1 设备即节点](./m1-device-nodes.md)、[端侧 SDK](./m3-client-sdks.md)、[卡片](./cards.md)、[委托](./m5-multi-agent.md)、[Call](./m3-call.md)、[旁听](./captures.md) · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto) · ADR-0032、ADR-0033
+>
+> **边界同步（2026-11-29，ADR-0073）**：调试控制台定位为 **L2 参考应用与故障注入测试台**；其 `cards.js`、`PendingTracker`、旁听可信页渲染与演示场景均属 L2 参考实现，后续随底层向 L0/L1/L2 契约、副作用三态对账（`Outcome Unknown`）与流代次确认演进同步更新故障演练场景。
 
 ## 1. 目的
 

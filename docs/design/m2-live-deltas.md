@@ -1,6 +1,8 @@
 # M2 跨进程实时增量
 
-> 状态：已实现 · 依赖：[M0 核心原语](./m0-core-primitives.md) §5 · ADR-0013 · 契约：`AttemptStarted.live_endpoint`
+> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[M0 核心原语](./m0-core-primitives.md) §5 · ADR-0013 · 契约：`AttemptStarted.live_endpoint`
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：现行按 `(run_id, attempt)` 尽力拉取与 `AttemptStarted.live_endpoint` 耦合属迁移前技术选择；按新架构，实时流纳入 L0 模型流网关与双工边缘通道统一治理，须补齐单调流代次（`generation`）、片段序号、终端确认证据及网关拒收旧代次机制，并与取消三层拆分（端侧停播 / 网关停发 / 远端停算）对齐。
 
 ## 1. 交付语义
 

@@ -1,6 +1,11 @@
 # M6 判断：规则、小模型与 LLM 的分层
 
-> 状态：部分实现（2026-10-11）：§6 第 1、2 步已实现，见 §8 · 来源：[调研：Agent harness 与 System 1](../research/2026-10-agent-harness-and-system1.md) §3、[延展性评审](../review/2026-10-11-scalability-review.md)讨论 · 关联：章程非目标（端侧智能按"规则 → 经典 ML → 小模型"逐级选用）、原则 2（薄 harness）、原则 10（评测即基础设施）、ADR-0012、ADR-0016、[ADR-0030](../adr/0030-decisions-as-events.md) · 术语以 [CONTEXT.md](../../CONTEXT.md) 为准
+> 状态：部分实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 关联：章程原则 1–2、6、10、[ADR-0030](../adr/0030-decisions-as-events.md) · 术语以 [CONTEXT.md](../../CONTEXT.md) 为准
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - “风控与判断只收紧不放宽”的原则继续有效；
+> - **策略类判断迁至 L1/L2**：工具折叠、Call 分类、交付前一致性检查与设备歧义提示文本拼接均属 L1/L2 决策策略，不再沉入 L0 `Worker.Step` 原语或 `session.Reduce`；
+> - **安全主防线确定性化**：间接 Prompt 注入主防线改由 L0 确定性机制（来源分离、保守 `data_labels` 传播、参数绑定审批凭证与全出口绑定）承担，概率小模型检测器仅作额外收紧辅助且故障不削弱 Fail-closed 安全底线。
 
 
 ## 1. 要解决的问题

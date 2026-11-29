@@ -1,6 +1,8 @@
 # M4 AgentDef 灰度发布
 
-> 状态：已实现（见 §8） · 依赖：章程原则 10、M4 评测（ADR-0018）· ADR-0020
+> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：章程原则 10、M4 评测（ADR-0018）· ADR-0020
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：下文内核热加载 `releases.yaml`、按 EndUser 分流 `AgentDef`/`Oneshot` 并写 `AgentSwitched` 属**迁移前代码基线**；按新架构，灰度分流策略、版本选择与发布门槛（`make eval`）归 **L2 / L1**，L0 仅负责独立版本化的协议/业务状态/能力语义校验（未知强制约束 Fail-closed）、`biz_version` 染色与在途执行固定旧版/显式迁移原语。
 
 ## 1. 目标
 

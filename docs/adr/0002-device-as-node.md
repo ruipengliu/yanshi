@@ -4,6 +4,8 @@ status: accepted
 
 # 设备即节点：端侧能力经嵌入 HostApp 的 SDK 暴露
 
+> **边界补充（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：设备 Node 在新架构中归属**能力适配器**；端侧能力声明须随演进显式提供“幂等 / 可查询对账 / 取消”证据能力，回执丢失且无法对账时须暴露 `Outcome Unknown` 态由业务决断；高危审批须采用参数绑定凭证，禁止伪幂等盲目重派。
+
 手机和电脑上的本地能力，由嵌入业务线 HostApp 的 yanshi SDK 以 Node 身份主动连接云端并声明 Capability 来提供（电脑端同样以 App 形态存在），而不是由一个统一的 yanshi 独立客户端提供。对 Agent 而言，Device 上的 Capability 与云端 Sandbox、云服务的 Capability 是同一种东西，由能力路由统一处理在线状态、Approval、超时与幂等。
 
 ## Consequences

@@ -1,6 +1,8 @@
 # M2 云端代码沙箱
 
-> 状态：S1、S4（K8s Provider，2026-11-21）已实现 · 依赖：[M1 设计](./m1-device-nodes.md) · ADR-0008、0009、0053（取代 0010）
+> 状态：S1、S4（K8s Provider，2026-11-21）已实现 · **边界同步（2026-11-29，见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)）** · 依赖：[M1 设计](./m1-device-nodes.md) · ADR-0008、0009、0053（取代 0010）
+>
+> **边界同步（2026-11-29，ADR-0073）**：不可信沙箱作为 L0 一等标准设施，坚持计算隔离与零受信凭据边界，并须补齐控制通道取消直达（断线后持续核对清理）以及执行断连时的 `Outcome Unknown` 三态上报；面向模型的 `sandbox__*` 工具命名、`AgentDef` 白名单与引导模型删文件的 stderr 话术归 L1/L2。
 
 ## 1. 定位与范围
 

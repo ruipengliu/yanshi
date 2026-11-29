@@ -1,6 +1,11 @@
 # M0 核心原语：Session / Run / Event
 
-> 状态：已实现（M0）· 契约：[`proto/yanshi/v1/event.proto`](../../proto/yanshi/v1/event.proto) · 术语：[CONTEXT.md](../../CONTEXT.md)
+> 状态：已实现（M0，当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 契约：[`proto/yanshi/v1/event.proto`](../../proto/yanshi/v1/event.proto) · 术语：[CONTEXT.md](../../CONTEXT.md)
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **§1–§2 状态与重答**：长会话内部按新架构解耦为不可变事件历史（L0）、小体量精确恢复快照（L0/L1）与有损摘要检查点（L1/L2）；重答（Redo）的上下文过滤归 L1/L2，L0 仅保存因果/替代引用。
+> - **§4 执行循环与副作用**：`Worker.Step` 当前内嵌了模型调用与上下文组装（代码基线）；按新架构，L0 收敛为统一提交与效果派发器（`Decide → Proposal → Dispatch → Fact`），模型循环与上下文组装移至 L1（入口 A/B/C）；副作用从二元重投升级为“未发出 / 确认失败 / 结果未知（`Outcome Unknown`）”三态与基于接收方能力的对账，并显式向业务暴露 `Outcome Unknown` 由其决断或补偿。
+> - **§5 流式输出**：增量流补齐流代次（`generation`）、片段序、终端确认证据与三段取消语义。
 
 ## 1. Event 日志
 

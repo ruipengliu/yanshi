@@ -1,6 +1,11 @@
 # Session 生命周期与数据删除
 
-> 状态：已实现 · 依赖：[M0 核心原语](./m0-core-primitives.md)、[沙箱](./m2-sandbox.md)、[工件](./m2-artifacts.md)、[鉴权](./auth.md) · ADR-0015
+> 状态：已实现 · **边界同步（2026-11-29，见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)）** · 依赖：[M0 核心原语](./m0-core-primitives.md)、[沙箱](./m2-sandbox.md)、[工件](./m2-artifacts.md)、[鉴权](./auth.md) · ADR-0015
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **§3.1 证据边界与摘要失效**：物理删除坚持“先封锁受管访问、再追踪清除”，如实标明备份与外部提供方/离线设备的清除证据边界；原文删除或更正时，L0 须按来源依赖级联失效受影响的有损摘要检查点。
+> - **§3.3–§3.4 Memory 清理边界**：随着记忆内容与 Schema 迁往 L1/L2，L0 仅负责封锁受管访问、派发追踪清理通知与回收受管隔离索引/Consent/Grant，不再直接耦合业务记忆内容表结构。
+> - **§5 保留策略**：`retention` 抽象为通用信封元数据，不再与 L1 入口 A 的 `AgentDef` 名称强绑定（现行按 `AgentDef` 覆盖属迁移前基线）。
 
 ## 1. 要解决的问题
 

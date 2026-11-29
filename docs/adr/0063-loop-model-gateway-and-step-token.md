@@ -4,6 +4,8 @@ status: accepted（2026-11-25 定稿）
 
 # 外部循环经内核调用模型，每步请求携带平台签发的步令牌
 
+> **架构方向演进（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：经内核模型网关统一计量、配额与准入的方向与新架构一致；按 [内核与业务线架构](../design/kernel-business-architecture.md) 演进以下四点：(1) 从“仅限外部循环”升格为服务全部 L1 三类入口与无状态调用的 **L0 统一模型流网关**（一等标准设施）；(2) 补齐流代次（`generation`）、取消直达（网关停发拒旧代次 + 远端停算）与前缀缓存治理；(3) 消除与外部循环服务共享对称 HMAC 密钥带来的 L1 自签声明风险（采用非对称签发或平台独持密钥）；(4) 解除与 `AgentDef` 配置字段的绑定。
+>
 > **2026-11-25 定稿；已实现（2026-11-25）。** 已实现：步令牌（`extloop.SignStep`、`VerifyStep`，登记的 `token_keys`）、内核模型端点（`extloop.Endpoint`，`POST /v1/loop/chat/completions`）、AgentDef 的 `loop.models`、启动检查（`cmd/yanshi/loops.go`、价格表）、评测替换 `loop.models`、`looptest` 的步令牌与模型检查（`-step-token`）、每步请求的 `models`、评测驱动外部循环（`yanshi eval -loop`）、参考适配按端点配置模型（`sdk/python`，2026-11-25）。没有声明 `loop.models` 的 AgentDef 照旧按 [ADR-0062](0062-external-loop-contract.md) 执行：外部服务自带模型，平台按步计量，自报用量不记录。来源：外部循环接入方式的回顾（2026-11-25，`looptest` 合入之后）。补充 ADR-0062，修订其 Consequences 中"平台不计量外部服务自己的模型用量"；修订 [ADR-0014](0014-business-line-signed-tokens.md) Consequences 中"yanshi 无需保存任何签名私钥"（第 2 条）。[m5 设计](../design/m5-inputs-triggers-loops.md) §7 与[模型调用](../design/model-calls.md)已同步（2026-11-25）。
 
 ADR-0062 让业务线的服务决定 Run 的每一步，但外部服务自己调用模型，这部分完全在内核的治理之外：

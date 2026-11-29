@@ -1,10 +1,16 @@
 # M7 内核补充：定时、出站流、单次调用、档位、重答与 EndUser 删除屏障
 
-> 状态：§5–§10、§12 已实现；§2–§4、§11 已由 [ADR-0052](../adr/0052-attested-results-and-provenance.md) 取代（旁听原文存放在业务线） · 决定：[ADR-0045](../adr/0045-schedules-in-the-kernel.md)（定时）、[ADR-0046](../adr/0046-business-line-outbox.md)（出站流）、[ADR-0047](../adr/0047-oneshot-model-calls.md)（单次调用）、ADR-0052 · 依赖：[M0 核心原语](./m0-core-primitives.md)、[旁听](./captures.md)、[输入、触发与外部循环](./m5-inputs-triggers-loops.md)、[Session 生命周期](./m2-session-lifecycle.md)（ADR-0015）、[Memory 与 Grant](./m4-memory-grant.md)、[配额与用量](./m4-quota-usage.md)、[模型调用](./model-calls.md) · 术语：`CONTEXT.md` 的 Schedule、Outbox、Oneshot、Tier、Redo
+> 状态：§5–§10、§12 已实现（当前代码基线）；§2–§4、§11 已由 [ADR-0052](../adr/0052-attested-results-and-provenance.md) 取代（旁听原文存放在业务线） · **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 决定：[ADR-0045](../adr/0045-schedules-in-the-kernel.md)（定时）、[ADR-0046](../adr/0046-business-line-outbox.md)（出站流）、[ADR-0047](../adr/0047-oneshot-model-calls.md)（单次调用）、ADR-0052 · 依赖：[M0 核心原语](./m0-core-primitives.md)、[旁听](./captures.md)、[输入、触发与外部循环](./m5-inputs-triggers-loops.md)、[Session 生命周期](./m2-session-lifecycle.md)（ADR-0015）、[Memory 与 Grant](./m4-memory-grant.md)、[配额与用量](./m4-quota-usage.md)、[模型调用](./model-calls.md) · 术语：`CONTEXT.md` 的 Schedule、Outbox、Oneshot、Tier、Redo
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **§5 定时（Schedule）**：持久定时唤醒原语保留在 L0，但须禁止 `FromSchedule` 洗白外部污点（受外部内容影响创建的定时须继承 `data_labels`）；内置 `schedule` 工具 Schema 与面向模型的中文提示文本迁至 L1/L2。
+> - **§6 出站流（Outbox）**：演进为基于通用 L0 状态（提交事实、待决交互、Effect 状态、生命周期）的信封，不再绑死 `question` 等特定工具并逐步解耦物理分片拓扑暴露。
+> - **§7 单次调用（Oneshot）**：Prompt 模板（`oneshots/*.yaml`）、JSON Schema 自动修复与灰度发布迁至 L1/L2；L0 统一收口到模型流网关提供无状态调用。
+> - **§9 重答（Redo）与 §10 `speaker_ref`**：重答的上下文过滤（`filterModelHistory`）与 `show_card` 豁免归 L1/L2，L0 仅保留版本化事实分支引用；`speaker_ref` 领域渲染按载荷不透明原则移出内核。
 >
 > 2026-11-29 删去已被取代的章节与讨论过程，原文见 git 历史（提交 9e7368d）。
 
-本文记录定时、出站流、单次调用、档位、重答和删除屏障的内核契约。扩展接口遵循 ADR-0071。
+本文记录定时、出站流、单次调用、档位、重答和删除屏障的内核契约。分层边界与扩展契约遵循 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（取代 ADR-0071）。
 
 ## 1. 总览
 

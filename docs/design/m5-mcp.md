@@ -1,6 +1,11 @@
 # M5 MCP 适配
 
-> 状态：已实现（远程 MCP 与设备端桥接；已用真实模型与官方 filesystem MCP Server 验证）· 依赖：[M1 设备即节点](./m1-device-nodes.md)、[鉴权](./auth.md)、ADR-0008 · ADR-0017
+> 状态：已实现（远程 MCP 与设备端桥接，当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[M1 设备即节点](./m1-device-nodes.md)、[鉴权](./auth.md)、ADR-0008 · ADR-0017
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **能力适配器与凭据收口**：MCP Server 归属**能力适配器**；业务线级高危凭据收口在受控适配器/效果出口内，不暴露给 L1 决策运行时。
+> - **三态与对账能力**：除 `readOnlyHint`/`idempotentHint` 外，须显式声明可查询对账与取消能力，回执丢失且无法对账时向业务暴露 `Outcome Unknown`。
+> - **安全升级与去领域耦合**：仅限 MCP 的 `taint_gated` 升级为参数绑定审批凭证与全出口一致的 `data_labels` 拦截；`attests_speakers` 与 `cite_captures` 的旁听 `_meta` 领域渲染解析迁出内核适配器，L0 只校验通用可信来源签章与信封标签。
 
 ## 1. 定位
 

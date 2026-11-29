@@ -1,9 +1,14 @@
 ---
-status: accepted（2026-11-19 定稿）
+status: accepted（2026-11-19 定稿；2026-11-29 方向修订：见 ADR-0073）
 ---
 
 # 委托在宽限期后转入后台
 
+> **架构方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：
+> - **继续有效**：长耗时子任务异步结算、每个后台子任务至多了结一次、父 Session 删除级联清理子 Session、子任务权限保持祖先交集。
+> - **已修订（目标架构，新设计与后续演进以此为准）**：前/后台切换时机（`background_after`）、是否允许子会话异步、以及给模型看的占位提示文案均属 **L1/L2 协作拓扑与提示工程**，不再由 L0 Worker 硬编码或伪造 `ToolResult` 文案；L0 提供统一的异步 `Dispatch → Fact` 持久等待、树级预算归属与 `Outcome Unknown` 处理（[内核与业务线架构](../design/kernel-business-architecture.md) §4.2、§5）。
+> - **当前代码基线**：现有 60 秒默认宽限期与 `ToolResult.backgrounded` 仍作为迁移前基线运行。
+>
 > **已定稿（2026-11-19），随本次提交实施。** 来源：ADR 评审第二轮（[ADR 评审](../review/2026-11-14-adr-review.md) §4.3 的保留问题）。修订 [ADR-0035](0035-background-calls-for-offline-devices.md) 第 7 条与 [ADR-0031](0031-delegation-as-routed-calls.md) 的"父 Run 等待"。
 
 ADR-0055 之后，委托可以并行、可以交接工件，但父 Run 仍要等子 Run 结束：委托调用的截止时间取 `delegation.timeout`（默认 1 小时），期间父 Run 挂起、父模型不被调用，用户说什么都得不到回应。专员做的事（报告、深度回顾、长任务，章程 G3）多在几分钟到几十分钟，委托用得越多，对话越像"卡住"。

@@ -4,6 +4,8 @@ status: accepted（由 ADR-0050 修订：attested 的 MCP 结果在写日志前�
 
 # 内容安全在写日志之前检查，失败即拒绝
 
+> **边界补充（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：写前审核与 fail-closed 原则不变；按新架构，流式草稿的撤回与覆盖须绑定流代次（`generation`）与终端确认证据（并明确目的端发送前的数据披露策略），外发治理覆盖所有受控出口（正文、附件、URL、卡片、工具与外部 Agent）。
+>
 > **2026-11-15 修订（[ADR-0054](0054-recoverable-wait-on-moderation-outage.md)）**：下文"输出重试直到 Run 因持续出错而失败"已不再成立。输出审核不可用时，Worker 丢弃这条回复（它从未写入日志），以不含正文的 `RunSuspended{reason: "moderation_unavailable"}` 挂起，退避后重新生成并送检；等待超过上限仍不可用时 Run 以明确的原因失败。不放行的原则不变；输入侧仍返回不可用（503）。
 
 用户输入在 Service.Submit 写日志之前检查，违规时拒绝且不写入日志；模型输出在写日志之前检查（回复文本与调用参数），违规时替换为拒答文本、丢弃调用，并记录不含原文的 `ContentModerated` 事件。内容安全服务不可用时一律不放行：输入返回 503，输出重试直到 Run 因持续出错而失败。检查由可替换的提供商完成；上线前须用真实提供商替换模拟实现。

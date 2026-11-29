@@ -1,6 +1,11 @@
 # M1 设备即节点：Node 协议、能力路由、Approval 与 Run 挂起
 
-> 状态：已实现（M1）· 依赖：[M0 核心原语](./m0-core-primitives.md) · ADR-0002 · 契约：[`event.proto`](../../proto/yanshi/v1/event.proto)、[`node.proto`](../../proto/yanshi/v1/node.proto)
+> 状态：已实现（M1，当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[M0 核心原语](./m0-core-primitives.md) · ADR-0002 · 契约：[`event.proto`](../../proto/yanshi/v1/event.proto)、[`node.proto`](../../proto/yanshi/v1/node.proto)
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **§3 路由调用与 §3.1 后台调用**：设备端纳入**能力适配器**规范，除 `call_id` 去重外须显式声明“幂等 / 可查询对账 / 取消”证据能力；设备端未校验 `deadline` 且无对账回执时，过期不得直接定性为 `timeout`，须暴露 `Outcome Unknown`；给模型看的后台占位提示与结果说明文本迁往 L1/L2。
+> - **§4 审批与凭据**：高危能力审批升级为**参数绑定审批凭证**（绑定主体、动作、资源、关键参数与有效期，改关键参数原批准失配），高危凭据收口在受控适配器内。
+> - **§5 工具命名**：L0 只维护 Node 与能力标识/授权范围，面向模型的工具名拼接与前缀排布归 L1/L2。
 
 ## 1. 要解决的问题
 

@@ -1,6 +1,11 @@
 # 输入、触发与外部循环
 
-> 已实现。来源与可信页见 [ADR-0052](../adr/0052-attested-results-and-provenance.md)。外部循环以 [ADR-0062](../adr/0062-external-loop-contract.md)、[ADR-0063](../adr/0063-loop-model-gateway-and-step-token.md) 为准。
+> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 来源与可信页见 [ADR-0052](../adr/0052-attested-results-and-provenance.md) · 外部循环现行基线见 [ADR-0062](../adr/0062-external-loop-contract.md)、[ADR-0063](../adr/0063-loop-model-gateway-and-step-token.md)。
+>
+> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
+> - **§3 来源（Provenance）**：从仅服务 `memory_save` 闸门与 MCP 注入检测、枚举旁听/卡片等具体实体的实现，演进为 L0 通用 **来源与权威分离（`provenance`）+ 保守数据流标签传播（`data_labels`）** 引擎，覆盖全部外发出口（正文、附件、URL、卡片、工具与外部 Agent）；受外部内容影响创建的定时不再通过 `FromSchedule` 洗白跳过防注入检查。
+> - **§4 统一检查点**：改为基于信封保留字段与载荷不透明原则校验，增补参数绑定审批凭证校验与未知强制约束 Fail-closed 拒绝规则。
+> - **§7 外部循环（Loop）**：现行 `loop.proto`（由 L0 代装上下文与压缩）属代码基线；目标架构升级为 **L1 三类入口**（托管标准循环 / 持久编排 SDK / 分级保证的外部循环桥接）与统一异步契约 `Decide → Proposal → Dispatch → Fact`（上下文与压缩归还 L1/L2，ADR-0056 A 期内核筛选 RPC 已废止）；外部循环模型端点升格为服务全 L1 的 **L0 统一模型流网关**（并消除共享对称 HMAC 密钥自签风险）。
 
 ## 1. 目标
 

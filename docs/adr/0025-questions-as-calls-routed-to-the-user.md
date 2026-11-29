@@ -4,6 +4,8 @@ status: accepted
 
 # Agent 的提问是路由到用户本人的调用
 
+> **方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：挂起等待、跨端收敛与超时/中断作废的 L0 机制继续有效；按新架构，`ask_user` 工具名、固定选项/字段表单 Schema 以及“自由打字即回答”的交互策略归 **L1/L2**，L0 收敛为载荷不透明的通用结构化交互原语（稳定交互 ID、持久跨端防重与过期应答拒绝）。
+
 Agent 需要用户在几个候选中选择、或补充少量结构化信息时，调用内置能力 `ask_user`，参数是问题、选项与字段。它沿用路由调用的生命周期（M1 §3），只是目标是用户本人（`NodeID = "@user"`），不经任何 Inbox：
 
 - Worker 记下 `ToolCallStarted{node_id: "@user", deadline}` 后挂起 Run，不占用 Worker；
