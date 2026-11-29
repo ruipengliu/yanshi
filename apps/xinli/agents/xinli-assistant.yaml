@@ -1,4 +1,4 @@
-# 旁听业务线的助手（docs/design/xinli-captures.md §1）：每个 EndUser 一个长期 Session，App、微信、飞书中的提问都提交到这里。
+# 旁听业务线的助手（docs/design/xinli-captures.md §1）：每个问答线程一个 Session，App、微信、飞书中的提问提交到所属线程。
 name: xinli-assistant
 version: "2"
 description: 助手：回答用户关于最近的对话、项目与承诺的问题。

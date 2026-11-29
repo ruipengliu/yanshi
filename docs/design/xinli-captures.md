@@ -1,10 +1,10 @@
 # 旁听业务线 xinli
 
-> 状态：原有功能已实现；P4-A5 的固定期限、原文版本与自然到期已实现，其他标注 P4 的生产补充按后续步骤接入，以[整体架构](./persona-architecture.md) §13 Q91–Q124 为准。原有功能已用真实模型验证（2026-10-25，评测结果见 [m4-eval.md](./m4-eval.md) §12）；2026-10-25 按 [xinli 的建模](./xinli-model.md)（ADR-0042）改为变更集 · 依赖：[旁听](./captures.md)（ADR-0036、ADR-0037、ADR-0039）、[Memory 与 Grant](./m4-memory-grant.md)、[MCP 适配](./m5-mcp.md)、[长 Run](./m2-long-runs.md)（`context.scope: run`）· 术语：[内核术语](../../CONTEXT.md) 的 Span；[Persona 术语](../../persona/CONTEXT.md) 的 Exchange、Changeset、Revision、Project、Commitment、Awareness
+> 状态：已实现（含 P4 的持久存储、固定期限、自然到期、持久编排、自动调度与有序采集，范围以[整体架构](./persona-architecture.md) §13 Q91–Q124 为准），效果经真实模型评测（[m4-eval.md](./m4-eval.md) §12）· 依赖：[旁听](./captures.md)（[ADR-0052](../adr/0052-attested-results-and-provenance.md)）、[xinli 的建模](./xinli-model.md)（Persona ADR-0001）、[xinli ADR-0001](../../apps/xinli/docs/adr/0001-daily-work-sessions-and-projects.md)、[Memory 与 Grant](./m4-memory-grant.md)、[MCP 适配](./m5-mcp.md)、[长 Run](./m2-long-runs.md)（`context.scope: run`）· 术语：[内核术语](../../CONTEXT.md) 的 Span；[Persona 术语](../../persona/CONTEXT.md) 的 Exchange、Changeset、Revision、Project、Commitment、Awareness
 >
-> 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053 为准（[ADR 索引](../adr/README.md)）。
+> 2026-11-29 删去已被取代的决定与讨论过程，原文见 git 历史（提交 9e7368d）。
 
-xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话整理成交谈的摘要，按主题归集到 Project，记下双方的承诺、随新说出的话修订它们并按期限提醒，每周回顾沟通习惯，供用户随时提问。编排在业务线服务端（ADR-0037）；Persona 保存与分页读取旁听原文，yanshi 提供四个 AgentDef 的运行、可信页的渲染与审核，以及引用的说话人与说话时间（[captures.md](./captures.md) §6）。实体、变更集与修订的模型（为什么这样建、取舍）见 [xinli 的建模](./xinli-model.md)；本文写流程、工具与评测。
+xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话整理成交谈的摘要，按主题归集到 Project，记下双方的承诺、随新说出的话修订它们并按期限提醒，每周回顾沟通习惯，供用户随时提问。编排在业务线服务端（xinli ADR-0001）；Persona 保存与分页读取旁听原文，yanshi 提供四个 AgentDef 的运行、可信页的渲染与审核，以及引用的说话人与说话时间（[captures.md](./captures.md) §6）。实体、变更集与修订的模型（为什么这样建、取舍）见 [xinli 的建模](./xinli-model.md)；本文写流程、工具与评测。
 
 ## 1. AgentDef 与工具
 
@@ -13,35 +13,35 @@ xinli 是第一条使用旁听的业务线：把 EndUser 一天的对话整理�
 | `xinli-day`（版本 2、`context.scope: run`） | 每个 EndUser 当地每天一个 | `mcp_xinli__captures`、`memory_save`、`memory_search`、`mcp_xinli__find_related`、`file_changes`、`day_ledger`、`file_day` |
 | `xinli-project` | 每个项目一个，长期 | `mcp_xinli__day_summary`、`project_digest`、`set_status`、`update_commitments`、`show_card` |
 | `xinli-week` | 每个 EndUser 每周一个 | `mcp_xinli__similar_projects`、`propose_merge`、`week_overview`、`file_week` |
-| `xinli-assistant`（版本 2，召回 8 条 Memory） | 每个 EndUser 一个，长期 | `mcp_xinli__list_projects`、`project_digest`、`recent_days`、`memory_save`、`memory_search`、`memory_forget`、`ask_user`、`show_card`、`schedule`、`clock_now` |
+| `xinli-assistant`（版本 2，召回 8 条 Memory） | 每个话题线程一个，长期（[整体架构](./persona-architecture.md) §5） | `mcp_xinli__list_projects`、`project_digest`、`recent_days`、`memory_save`、`memory_search`、`memory_forget`、`ask_user`、`show_card`、`schedule`、`clock_now` |
 
-- 定义在 `apps/xinli/agents/xinli-*.yaml`。白名单都不含高风险 Capability：`xinli-day` 只能读旁听、写 Memory、召回候选项目、把结果交给业务线；项目与每周回顾只读写业务线的数据；助手还可按用户要求创建、列出和取消本 Session 的定时（[M7](./m7-kernel-primitives.md) §5）。评测中的助手 Session 默认上海时区（当前应用尚无创建助手 Session 的路径），到点收到平台定时输入后用现有 Persona 查询回答，回复留在日志与事件流，推送在 P4；当天整理与每周回顾仍由业务线编排器提交。
+- 定义在 `apps/xinli/agents/xinli-*.yaml`。白名单都不含高风险 Capability：`xinli-day` 只能读旁听、写 Memory、召回候选项目、把结果交给业务线；项目与每周回顾只读写业务线的数据；助手还可按用户要求创建、列出和取消本 Session 的定时（[M7](./m7-kernel-primitives.md) §5）。问答线程由 BFF 创建、带账号时区，评测中的助手 Session 默认上海时区；到点收到平台定时输入后用现有 Persona 查询回答，回复留在日志与事件流，并经出站流交给应用推送；当天整理与每周回顾仍由业务线编排器提交。
 - 业务线的工具由 xinli MCP Server 提供（§4），开发与评测中由 `persona/mcpserver` 提供，`apps/xinli` 装配。只读的工具（`captures`、`find_related`、`day_ledger`、`day_summary`、`project_digest`、`list_projects`、`recent_days`、`week_overview`、`similar_projects`）在登记中声明只读；交出结果的工具（`file_changes`、`file_day`、`set_status`、`update_commitments`、`propose_merge`、`file_week`）由业务线在登记中以 `no_approval` 放宽（ADR-0017）：它们只把结果交给业务线自己。登记开启 `attests_speakers` 与 `cite_captures`，承诺人与期限据此核对（§6）。
-- 业务线返回的内容（`find_related`、`day_ledger`、`day_summary`、`project_digest`、`week_overview` 等）是调用结果，属于外部内容（ADR-0037）。项目现状由 `xinli-project` 依据它们写成，是业务线的数据，不写入 Memory。
+- 业务线返回的内容（`find_related`、`day_ledger`、`day_summary`、`project_digest`、`week_overview` 等）是调用结果，属于外部内容（ADR-0052 第 4 条）。项目现状由 `xinli-project` 依据它们写成，是业务线的数据，不写入 Memory。
 - **Memory 要能读回来。** `xinli-day` 写下的偏好与人际关系，由助手在每个 Run 开始时召回（`memory.recall`）。`xinli-day` 不召回（输入总是"整理交谈"或"整理今天"，按它检索没有意义），写入之前用 `memory_search` 查已有的记忆：记过的不再记，变了的用 `replaces` 替换。平台另外合并几乎相同的表述（[Memory 设计](./m4-memory-grant.md) §3）。
-- **Retention。** `xinli-day` 与 `xinli-week` 按 AgentDef 覆盖为 `close_after_idle: 36h`、`delete_after_close: 168h`，作为 Session 兜底；Project 与助手 Session 长期保留。P4 原文期限按[整体架构](./persona-architecture.md) §13 Q95、Q96：首次接收固定业务日时区，次日当地 00:00 加七个当地日历日，保存 UTC，工作 Session 用同一 `delete_at`。补传、改时区、重建不延长；首次上传已到期的历史日也拒收。自然到期立即拒绝原文访问、补传与旧工作 Session 整理写入，后台清原文及读页状态，保留长期账本、历史绑定与不可复用标记，不复用主动删一天。
+- **Retention。** `xinli-day` 与 `xinli-week` 按 AgentDef 覆盖为 `close_after_idle: 36h`、`delete_after_close: 168h`，作为 Session 兜底；Project 与助手 Session 长期保留。原文期限按[整体架构](./persona-architecture.md) §13 Q95、Q96：首次接收固定业务日时区，次日当地 00:00 加七个当地日历日，保存 UTC，工作 Session 用同一 `delete_at`。补传、改时区、重建不延长；首次上传已到期的历史日也拒收。自然到期立即拒绝原文访问、补传与旧工作 Session 整理写入，后台清原文及读页状态，保留长期账本、历史绑定与不可复用标记，不复用主动删一天。
 
 ## 2. 每日流程
 
 1. **开启。** HostApp 把旁听转写交给 Persona，按 EndUser 的当地日期保存到业务日。业务线创建 `xinli-day` 工作 Session 后，以 `bind_day` 绑定业务日与 Session；整理前必须完成绑定。跨午夜新建业务日与工作 Session，已绑定的 Session 不按后续片段的日期重新拆分。
-2. **白天。** 原有手动与评测入口在用户空闲时提交"整理交谈"。A10 自动入口按下述规则提交"整理今天"，走完整当天整理与 `file_day` 分支；两种输入均沿用现有 AgentDef，不改变手动和评测语义。Run 用 `mcp_xinli__captures{after: "new"}` 一个个读已经结束的时段，每个时段划出交谈、交出一个变更集（§3），读到"已读完"或"还在进行"为止。有新原话为据的改动（改期、作废、完成）就在这里修订，提醒随之更正。静默与是否有待整理内容由业务线依据原文与处理进度判断，不再声明内核的流上触发（ADR-0050）。
-3. **当天整理。** 业务线按各用户的空闲用服务令牌提交"整理今天"：当地 18:00 之后旁听静默满 2 小时提交，到次日当地 04:00 仍未满足的，在 04:00 起的 30 分钟内按 owner/date 稳定抖动提交（[建模](./xinli-model.md) §12），负载随各人的作息分散，不集中在午夜。Run 用 `mcp_xinli__captures{after: "new", all: true}` 读完余下的时段并交出，再用 `day_ledger` 取回当天的账本、交出当天整理（合并、改正、补上漏掉的修订），最后以 `file_day` 交出当天总览与觉察。业务线只接受“整理今天”命令的 `file_day`。P4 按[整体架构](./persona-architecture.md) §13 Q102、Q113 由编排器独占内部工作 Session，提交前登记类型、确认终态前不切换，工具事务内校验当前绑定；无法排除迟到写入时先退役并换绑旧 Session。
+2. **白天。** 手动与评测入口在用户空闲时提交"整理交谈"。A10 自动入口按下述规则提交"整理今天"，走完整当天整理与 `file_day` 分支；两种输入均沿用现有 AgentDef，不改变手动和评测语义。Run 用 `mcp_xinli__captures{after: "new"}` 一个个读已经结束的时段，每个时段划出交谈、交出一个变更集（§3），读到"已读完"或"还在进行"为止。有新原话为据的改动（改期、作废、完成）就在这里修订，提醒随之更正。静默与是否有待整理内容由业务线依据原文与处理进度判断，内核没有流上的触发（ADR-0052）。
+3. **当天整理。** 业务线按各用户的空闲用服务令牌提交"整理今天"：当地 18:00 之后旁听静默满 2 小时提交，到次日当地 04:00 仍未满足的，在 04:00 起的 30 分钟内按 owner/date 稳定抖动提交（[建模](./xinli-model.md) §12），负载随各人的作息分散，不集中在午夜。Run 用 `mcp_xinli__captures{after: "new", all: true}` 读完余下的时段并交出，再用 `day_ledger` 取回当天的账本、交出当天整理（合并、改正、补上漏掉的修订），最后以 `file_day` 交出当天总览与觉察。业务线只接受“整理今天”命令的 `file_day`。按[整体架构](./persona-architecture.md) §13 Q102、Q113 由编排器独占内部工作 Session，提交前登记类型、确认终态前不切换，工具事务内校验当前绑定；无法排除迟到写入时先退役并换绑旧 Session。
 4. **归集。** `file_day` 之后，业务线为当天涉及的项目创建（或复用）`xinli-project` Session，提交"整理 <日期>"，输入中不含摘要。Project 的 Run 用 `day_summary{date}` 取回那天归入本项目的交谈与未完成的承诺，以 `set_status` 更新现状、以 `update_commitments` 依据交谈对账（§6）。
 5. **关闭。** 业务线调用 `POST /v1/sessions/{id}/close`，`close_after_idle` 兜底。
 6. **提醒。** 承诺随变更集一交出就进入承诺账本（§6），业务线按当前状态推送通过核对的承诺：改期后按新期限，作废或合并后停止；白天答应的事当天就能提醒；不经 yanshi 的 Notification。
 
-P4 自动调度以固定业务日时区、原文与处理进度为依据，抖动持久化或由 owner/date 重算；进度未前进退避，以接受事实与进度判断业务完成，不用 Run 终态代替（[整体架构](./persona-architecture.md) §13 Q116）。
+自动调度以固定业务日时区、原文与处理进度为依据，抖动持久化或由 owner/date 重算；进度未前进退避，以接受事实与进度判断业务完成，不用 Run 终态代替（[整体架构](./persona-architecture.md) §13 Q116）。
 
 ### A10 自动调度默认值
 
 - `apps/xinli/schedule` 给出纯时刻规则，编排器启动即扫描，以后每 **30 秒**扫描。时钟与扫描 tick 均可注入；任务重试的下次检查时间使用持久 `RetryAt`。正常未来触发时刻由固定元数据重算，不依赖进程内计时器历史。
-- **白天**：最后一批正式接收后静默 **5 分钟**且有未完成整理，提交“整理今天”。本次 A10 明确要求使用该指令，因此也会接受日总览并触发归集；旧“整理交谈”入口继续只处理交谈。此前文档没有白天静默数值，5 分钟取自 [xinli-model](./xinli-model.md) §8 的时段间隔默认值；`capture-workday` 等手动评测仍用原来的输入。跨午夜不再为旧日期产生白天任务，由旧日期的日终任务接管。
+- **白天**：最后一批正式接收后静默 **5 分钟**且有未完成整理，提交“整理今天”，因此也会接受日总览并触发归集；“整理交谈”入口只处理交谈。5 分钟取自 [xinli-model](./xinli-model.md) §8 的时段间隔默认值；`capture-workday` 等手动评测仍用原来的输入。跨午夜不再为旧日期产生白天任务，由旧日期的日终任务接管。
 - **日终**：沿用 §2 的当地 **18:00 后静默 2 小时**，最迟次日 **04:00 加 [0,30 分钟)** 抖动；夏令时按当地日历计算。最后批次时间是服务端正式接收时刻，不信任补传片段的历史说话时间；同批重交不刷新静默。补传不改变业务日时区或原文期限。旧数据没有接收元数据时首次扫描补齐尾引用，从发现时刻保守等待静默；已到期的旧数据不再读原文补齐。
-- **周回顾**：把原有“周日深夜”具体化为 **周日 23:00 加 [0,30 分钟)**，提交“回顾本周”。起点是该周一，窗口为 `[起点, 起点+7天)`；自动任务按起点去重。时区取该周首个业务日已固定的时区，空周沿用之前最近业务日的时区。首次采集前不补造周回顾；停机恢复补最近已到点的一周，已经落库的更早任务继续恢复。手动 `Week` 保持最近七天的起点语义。
+- **周回顾**：**周日 23:00 加 [0,30 分钟)**，提交“回顾本周”。起点是该周一，窗口为 `[起点, 起点+7天)`；自动任务按起点去重。时区取该周首个业务日已固定的时区，空周沿用之前最近业务日的时区。首次采集前不补造周回顾；停机恢复补最近已到点的一周，已经落库的更早任务继续恢复。手动 `Week` 保持最近七天的起点语义。
 - **稳定抖动**：对 JSON 数组 `[business_line,end_user,date]` 做 SHA-256，前八字节按大端无符号整数取模 1800，单位为秒。日终使用业务日期，周回顾使用起点日期；重启与多实例不重新随机取样。
 - **完成与重做**：自动日任务必须有本命令的 `file_day` 接受事实且进度覆盖当前原文尾；自动周任务必须有本命令的 `file_week` 接受事实（空结果也算）。安全 Run 终态只用于复用工作 Session，不能代替这些条件；业务已完成但运行仍在途或结果未知时，先退役 Session 再记成功、释放槽位，不再重做业务。无业务完成时先按 A9 退役旧工作 Session，再按 **5、10、20、40 分钟**基数退避，沿用 A8 的稳定 **75%–100%**抖动（退避函数上限 **1 小时**）。同一阶段/原文版本最多 **5 次**业务尝试，异常退役同样计入；`Retirements` 保存已重做次数，`Attempt` 保存认领次数，`RetryAt` 保存下次检查时间。最终 `failed/no_progress`、到期 `failed/expired_unprocessed` 均可用应用任务 `Get` 查询、用 `FailureCount` 计数。新原文版本、日终阶段各有自己的有界任务；不无限重试同一份原文。
 - **恢复与边界**：计划接收使用 A8 来源唯一键，提交使用其 input_id、日志对账与单在途限制；创建、换绑、异常重做使用 A9 CAS 与退役。擦除/删日/注销使旧任务失效；到期重查不依赖原文清理是否已经运行，不延长 `expires_at/delete_at`。领域变化先持久接收整组任务（包括空组）再 ack，Notifier 仅提示尽快扫描。
-- **装配**：`xinli dev` 有 `-kernel-url` 时默认启动，`-auto-schedule=false` 关闭新计划产生，已有任务仍恢复。`internal/eval/xinlifixture` 启动时没有 `-kernel-url`，因此评测不装配编排器，也不会多出自动整理；生产装配留给 A11。发现接口当前枚举 owner 键再逐 owner 读取元数据，规模成本在 A14 验证。
+- **装配**：`xinli dev` 有 `-kernel-url` 时默认启动，`-auto-schedule=false` 关闭新计划产生，已有任务仍恢复。`internal/eval/xinlifixture` 启动时没有 `-kernel-url`，因此评测不装配编排器，也不会多出自动整理；生产装配见 [xinli 部署](./xinli-deployment.md)（`-auto-schedule`）。发现接口枚举 owner 键再逐 owner 读取元数据。
 
 
 超出配额时 Run 由 Worker 挂起，业务线次日重试；旁听 Session 删除前仍未整理的，提醒用户"这几天的内容没能整理"。
@@ -114,7 +114,7 @@ P4 自动调度以固定业务日时区、原文与处理进度为依据，抖�
 
 ## 5. 项目归集
 
-- **先召回候选。** 项目多了以后，全量列表放不下，也让模型难以比较。`find_related{query}` 由业务线按主题检索：P4 生产与内存实现共用字符二元组相似度，在已装载账本上运行；倒排、中文分词与向量检索后置（[整体架构](./persona-architecture.md) §13 Q94）。范围是该 EndUser 未归档的项目（§7），按相似度排序，至多 5 个。
+- **先召回候选。** 项目多了以后，全量列表放不下，也让模型难以比较。`find_related{query}` 由业务线按主题检索：生产与内存实现共用字符二元组相似度，在已装载账本上运行；倒排、中文分词与向量检索后置（[整体架构](./persona-architecture.md) §13 Q94）。范围是该 EndUser 未归档的项目（§7），按相似度排序，至多 5 个。
 - **四档归属。**
   - `existing`：明确是候选中的某个项目，说的是同一件事（同一个交付、同一次招聘、同一套房子）。同一家公司、同一批人谈的另一件事是另一个项目（评审 F4：首页改版因"同一批人"被归进了康宁）。
   - `new`：值得持续跟进的新主题（有定下的事、有承诺或明确的后续），且没有合适的候选。
@@ -149,7 +149,7 @@ P4 自动调度以固定业务日时区、原文与处理进度为依据，抖�
 
 不在核对规则里的：
 
-- **引用的原话是否真的说了这件事。** 例如模型引用了佩戴者一句无关的"好"；又如佩戴者让对方去办的事（"你先问问供应商有没有现货"）被记成佩戴者的承诺：被引用的确实是佩戴者的话，核对通过（评测中观察到，指令写明之后仍偶有发生）。需要比较文字；原文现已在 Persona，但本步不增加核对规则，见 [captures.md](./captures.md) §12。
+- **引用的原话是否真的说了这件事。** 例如模型引用了佩戴者一句无关的"好"；又如佩戴者让对方去办的事（"你先问问供应商有没有现货"）被记成佩戴者的承诺：被引用的确实是佩戴者的话，核对通过（评测中观察到，指令写明之后仍偶有发生）。需要比较文字；原文在 Persona，但不增加核对规则，见 [captures.md](./captures.md) §12。
 - **注入。** 他人诱导出来的"承诺"最多变成给佩戴者本人的一条提醒，不触发任何能力。注入判断照常覆盖 `mcp_xinli__captures` 的 attested 结果。
 
 ## 7. 每周回顾
@@ -174,7 +174,7 @@ P4 自动调度以固定业务日时区、原文与处理进度为依据，抖�
 | 工具 | 说明 |
 |---|---|
 | `week_overview`（只读） | 本周每天的总览、每段交谈的标题与归属、每天的觉察。 |
-| `similar_projects`（只读） | 按相似度（P4 共用字符二元组，Q94）找出的至多 5 对可能重复的项目，附各自的现状与最近几段交谈的标题。 |
+| `similar_projects`（只读） | 按相似度（共用字符二元组，Q94）找出的至多 5 对可能重复的项目，附各自的现状与最近几段交谈的标题。 |
 | `propose_merge` | `{into, from, reason}`：提议把 `from` 并入 `into`，进业务线的"待确认"。 |
 | `file_week` | `{habits: [{habit, days, example}], suggestions}`：本周的觉察。`days` 是这个习惯出现的日期，至少两天。 |
 
@@ -186,7 +186,7 @@ P4 自动调度以固定业务日时区、原文与处理进度为依据，抖�
 
 ### 重写现状
 
-日常的"整理 <日期>"在前一天的现状上增量修改，容易累积错误。P4 在 `file_week` 接受事实持久化后，业务线才向本周有新交谈的每个项目提交“重写现状”（[整体架构](./persona-architecture.md) §13 Q99、Q115；空结果也触发，同命令去重，合法重交产生新事实版本）：`xinli-project` 用 `project_digest` 取回完整的时间线与未完成的承诺，不参考之前的现状、整体重写，用 `set_status` 交出，不对账承诺。
+日常的"整理 <日期>"在前一天的现状上增量修改，容易累积错误。在 `file_week` 接受事实持久化后，业务线才向本周有新交谈的每个项目提交“重写现状”（[整体架构](./persona-architecture.md) §13 Q99、Q115；空结果也触发，同命令去重，合法重交产生新事实版本）：`xinli-project` 用 `project_digest` 取回完整的时间线与未完成的承诺，不参考之前的现状、整体重写，用 `set_status` 交出，不对账承诺。
 
 ### 接受事实与领域变化（P4-A7）
 
@@ -194,17 +194,17 @@ P4 自动调度以固定业务日时区、原文与处理进度为依据，抖�
 
 版本从 1 单调递增，与 `FiledAt` 无关。当前接受与同工作 Session 的规范化命令内容相同则不改正文、接受时间或版本；JSON 键顺序、空集合与省略字段不影响去重。内容改变（包括改回先前内容）、换绑 Session、擦除后重建产生新版本；空周回顾及习惯全部过滤的命令照常接受。周命令在过滤前计算指纹，因此不同的提交内容即使都被过滤为空，也各自产生接受版本。指纹只保存在接受事实的内部元数据，不进入领域变化。版本溢出拒绝写入。
 
-**协议边界**：当前 MCP `_meta` 只有 owner 与 Session，没有稳定命令 ID，因而只能比较当前接受的 Session 与内容；不能区分“同内容的独立命令”和重试，也不能识别夹在不同内容重交之后的旧命令迟到重试。生产命令资格与迟到隔离仍由 A9（Q102、Q113）接入，不在 A7 改内核协议。
+**协议边界**：当前 MCP `_meta` 只有 owner 与 Session，没有稳定命令 ID，因而只能比较当前接受的 Session 与内容；不能区分“同内容的独立命令”和重试，也不能识别夹在不同内容重交之后的旧命令迟到重试。生产命令资格与迟到隔离由命令登记与当前绑定校验承担（Q102、Q113，§13 的 A9 一节）。
 
 领域变化只含 owner、事实种类、事实 ID、版本、业务日/周起点、接受时间及确认时间，不含正文、指纹、项目列表或 Agent 调用策略。`Store.PendingDomainChanges` 按 owner 返回未确认变化，重复读取不会确认；`AckDomainChanges` 幂等确认指定事实截至某版本，拒绝超前确认；`PendingChangeOwners` 只发现有未确认变化且未注销的 owner。PG 使用 `domain_changes_pending` 部分索引，内存实现保持同样的筛选与字节排序。消费者以（owner、事实 ID、版本）去重，先持久接收再确认。
 
 确认后的变化保留 7×24 小时；重复确认不刷新期限。`Book.PruneDomainChanges(now)` 可在 owner `Update` 中清理，接受与确认时也顺带执行；闲置 owner 的物理清理可以延后。未确认变化不按年龄清理；确认历史清理后仍保留版本与当前去重信息。擦除或删一天会沿实际业务日绑定删除日总览、清掉其去重指纹和 Session，不影响同展示日期的未绑定旧 Session；保留版本计数及无正文的变化；自然到期保留长期事实和变化。消费时必须重读当前接受事实，不能把已擦除的旧版本视为当前内容。注销逐批清掉两类记录，夹具 reset 按 owner 清空它们。
 
-迁移 `0005_domain_changes.sql` 新增 `accepted_facts` 与 `domain_changes`，接入 Persona 的静态存储与注销目录。升级前的账本正文不自动伪造成新接受；再次接受时开始版本 1。应用的持久任务与消费待 A8/A10：本步保留 `DayFiled` 归集和 `Week` 的既有立即重写行为并加 TODO，不确认变化；尚不能声称端到端后续工作已具备恢复保证。A10 将周重写移到 `file_week` 接受之后。
+迁移 `0005_domain_changes.sql` 新增 `accepted_facts` 与 `domain_changes`，接入 Persona 的静态存储与注销目录。升级前的账本正文不自动伪造成新接受；再次接受时开始版本 1。应用先持久接收变化再确认（§13 的 A8 一节）；周重写在 `file_week` 接受之后（§7 重写现状）。
 
 ## 8. 提问（`xinli-assistant`）
 
-用户在 App、微信或飞书中的提问都由业务线提交到该用户的 `xinli-assistant` Session（微信、飞书由业务线服务端以服务令牌代为提交）。助手经 `mcp_xinli__*` 查询，并用召回的 Memory 回答关于用户本人的问题；业务线回答"近几天"类的查询时，从 Persona 读取保留期内的原文。到业务日固定期限后的问题只能依据摘要回答，产品须写明“原话保留至业务日结束后七个当地日历日”（Q95），不按提问或上传时刻滚动延长。
+用户在 App、微信或飞书中的提问都由业务线提交到该用户的 `xinli-assistant` 问答线程（微信、飞书由业务线服务端以服务令牌代为提交）。助手经 `mcp_xinli__*` 查询，并用召回的 Memory 回答关于用户本人的问题；业务线回答"近几天"类的查询时，从 Persona 读取保留期内的原文。到业务日固定期限后的问题只能依据摘要回答，产品须写明“原话保留至业务日结束后七个当地日历日”（Q95），不按提问或上传时刻滚动延长。
 
 助手问到承诺时用 `list_commitments`：可按 `kind`（mine/theirs）、`status`（open/done/cancelled/all，默认 open）、期限范围 `due_from`/`due_to`（YYYY-MM-DD，含边界）、对方子串 `counterpart`、主题 `query`、项目 ID `project` 筛选。主题复用 `find_related` 的内容与对方相似度及阈值，但不限制为最近 30 天；已完成、取消可显式查询，被合并者不列出。每页至多 30 条，按期限升序，无日期的排后，同期限按说话时间，再按 ID 稳定排序；每条带状态、对方、日期与星期、项目（若有）、未核对标记与修订次数。页尾给出符合条件的总数与下一页 `after`，续页照抄游标并保持条件不变。
 
@@ -217,7 +217,7 @@ P4 自动调度以固定业务日时区、原文与处理进度为依据，抖�
 - **归集**（§2 第 4 步）：`file_day` 之后为涉及的项目创建（或复用）`xinli-project` Session，以由整理所在 Session 与项目派生的 `input_id` 提交"整理 <日期>"，并绑定项目 Session。
 - **每周回顾**：开发页面按钮经夹具的 `week_review` 做 §7 的三步，同一周复用回顾 Session 与输入 ID。
 - **待确认与用户改动**：开发页面经 `persona/fixture` 的 `resolve`、`resolve_merge` 与 `edit` 操作确认归属、合并或修改承诺，记为用户的变更集。
-- **只收“整理今天”的 `file_day`**：当前评测运行器经夹具的 `submitted` 操作记下整理输入；开发入口的宽松行为不能作为生产资格。P4 统一采用 Q102、Q113 的单写入方、命令登记与当前绑定校验。
+- **只收“整理今天”的 `file_day`**：当前评测运行器经夹具的 `submitted` 操作记下整理输入；开发入口的宽松行为不能作为生产资格。生产采用 Q102、Q113 的单写入方、命令登记与当前绑定校验。
 - 默认 `-store memory`，也可用 `-store pg -persona-dsn <dsn>`（DSN 默认读 `YANSHI_PERSONA_PG_DSN`，为空时 PG 启动失败）。PG 指向预先创建的独立 database，不能与内核共库；启动完成 Persona 迁移后才输出就绪行。页面地址见就绪行 `page_url`。不关闭整理后的 Session，仍可在内核控制台继续对话。
 
 评测启动相同进程但不带 `-kernel-url`，由运行器自己扮演业务线，不自动归集；Seed、State 与操作均经 HTTP（[评测框架](./m4-eval.md) §12）。评测的 `-xinli-store pg` 与 `-xinli-persona-dsn` 选择 PG 夹具，默认仍为 memory；DSN 默认读取 `YANSHI_PERSONA_PG_DSN`，没有内核 DSN 回退。每 trial 新 owner，Seed 仍为追加预置；PG 数据退出后保留。停止该 owner 的工作后，可用夹具 `POST /reset {}` 清空账本、原文、进度、绑定及删除待办，PG 通过 owners 外键级联清理。trial 返回时仍可能有在途 MCP 请求，运行器不自动 reset；整次回收可在相关进程停止后重建专用评测库。完整建库与内存/PG 对照命令见 [m4-eval.md §12](./m4-eval.md)。
@@ -273,7 +273,7 @@ P4 自动调度以固定业务日时区、原文与处理进度为依据，抖�
 
 ## 11. 不在这一版
 
-- **自动触发白天的整理**：由业务线判断静默与处理进度后提交固定输入（ADR-0050）。
+- **内核触发白天的整理**：白天整理由业务线判断静默与处理进度后提交固定输入（§2，ADR-0052）。
 - **引用文字的核对**：见 §6。
 - **自动合并项目**：合并会改变用户看到的项目结构，一律交给用户确认。
 - **每周整理 Memory**：回顾的 Run 读的是业务线的数据，属于外部内容；在外部内容影响下让旧记忆失效，相当于放宽写入闸门（ADR-0023）。矛盾仍在每晚整理中、依据用户本人的话用 `replaces` 处理。
@@ -281,22 +281,22 @@ P4 自动调度以固定业务日时区、原文与处理进度为依据，抖�
 
 ## 12. 决定
 
-| 决定 | 选择 | 没有选的 |
-|---|---|---|
-| 整理的单位 | Persona 按停顿切时段，模型在时段内划交谈，每个时段交出一个变更集、当天整理合并与改正、最后汇总（ADR-0042） | 平台切出的交谈即身份（切错改不了、只能归一个项目、承诺无法跨交谈修改，[建模](./xinli-model.md) §1）；一个 Run 读完全天、最后一次交出（长的一天在压缩中丢内容）；HostApp 标注交谈边界（需要契约字段） |
-| 白天的整理 | 同一个旁听 Session，`context.scope: run` 加 `after: "new"`；最后一段过去一个时段间隔才整理；有新原话为据的修订就在这里做 | 每段交谈一个 Session（删除"某天"要删很多 Session，旁听也要分开写）；立即整理、交谈继续后重交（结果被反复取代） |
-| 白天谁触发 | 由业务线在用户空闲时提交，流上触发已由 ADR-0050 取消 | — |
-| 承诺的修订 | 变更集中的 `revise`、`close`、`merge`，带 `rev`，不删除旧值 | `file_exchange` 加 `supersedes`（仍以交谈为身份）；只在深夜对账（提醒更正不及时） |
-| 拿不准的归属 | `unsure` 进"待确认"，由用户确认 | 不打扰用户，放进"未归类"；或直接新建 |
-| 承诺核对 | 引用编号，平台附上说话人与说话时间，业务线按规则核对承诺人与期限 | 不核对；由业务线自己读日志核对 |
-| 合并项目 | 模型提议，由用户确认 | 判断把握大时自动合并 |
-| 替换旧记忆 | 标记失效、保留历史 180 天（[m4](./m4-memory-grant.md) §11，ADR-0038）；计划可写 `valid_until`，过期不召回 | 删除；靠模型自己判断时效 |
+取舍的理由见 [xinli 的建模](./xinli-model.md)。
+
+| 决定 | 选择 |
+|---|---|
+| 整理的单位 | Persona 按停顿切时段，模型在时段内划交谈，每个时段交出一个变更集、当天整理合并与改正、最后汇总（Persona ADR-0001） |
+| 白天的整理 | 同一个旁听 Session，`context.scope: run` 加 `after: "new"`；最后一段过去一个时段间隔才整理；有新原话为据的修订就在这里做 |
+| 白天谁触发 | 由业务线在用户空闲时提交；内核没有流上的触发（ADR-0052） |
+| 承诺的修订 | 变更集中的 `revise`、`close`、`merge`，带 `rev`，不删除旧值 |
+| 拿不准的归属 | `unsure` 进"待确认"，由用户确认 |
+| 承诺核对 | 引用编号，平台附上说话人与说话时间，业务线按规则核对承诺人与期限 |
+| 合并项目 | 模型提议，由用户确认 |
+| 替换旧记忆 | 标记失效、保留历史 180 天（[m4](./m4-memory-grant.md) §11，ADR-0038）；计划可写 `valid_until`，过期不召回 |
 
 ## 13. Persona 中的旁听原文
 
-ADR-0050 的 P1 第 2 步已切换：xinli-day 版本 2 使用 `mcp_xinli__captures`，不再声明 `streams`。xinli 登记已开启 `attests_speakers`，Persona 不再输出交付回执；处理进度与接受范围变更集同事务推进。评测经夹具绑定业务日并向 Persona 提交旁听；内核 Capture 路径已退役。P1-④a 已补充 Persona 的擦除、删除待办与删除期限保存（见本节末）；④b 已接入内核删除与重建执行（见本节末），测试与效果仍由远端验收。
-
-P4-A5 已引入 capture_revision；P4-A13 按[整体架构](./persona-architecture.md) §13 Q97、Q98、Q114 已为有序采集补齐序号、缺口暂存与采集世代：擦除或删一天推进世代并清旧缓冲，拒绝旧请求；到期与注销清全部缓冲正文，不允许把旧请求自动改成新世代。以下是现有领域契约，生产接入须同时满足这些约束。
+本节是 Persona 中旁听原文的领域契约，生产接入须同时满足。xinli-day 版本 2 使用 `mcp_xinli__captures`，不声明 `streams`；xinli 登记开启 `attests_speakers`，Persona 不输出交付回执，处理进度与接受范围变更集同事务推进（ADR-0052）。评测经夹具绑定业务日并向 Persona 提交旁听。原文有版本（capture_revision）；有序采集有序号、缺口暂存与采集世代（[整体架构](./persona-architecture.md) §13 Q97、Q98、Q114）：擦除或删一天推进世代并清旧缓冲，拒绝旧请求；到期与注销清全部缓冲正文，不允许把旧请求自动改成新世代。
 
 原文按（BusinessLine、EndUser、业务日）隔离。业务日是提交方按用户当地日期给出的 YYYY-MM-DD，不从服务器时钟或片段时间反推。每个业务日记录当前工作 Session，绑定可幂等重试、可换绑；旧 Session 随即不能再读原文，一个 Session 不能同时绑定两个业务日。它不复用每日整理总览，已有 State 的字段形状保持不变。
 
@@ -306,23 +306,21 @@ MCP 的 captures 工具与冻结 golden 中的说明及 schema 一致，声明�
 
 处理进度初始为 0，after 为 new 时从它继续。范围变更集整体接受且来自当前工作 Session 时，在保存变更集的同一事务中，从进度后的第一段开始，按既定间隔检查已保存的连续时段：本变更集的来源范围完整覆盖时段第一段到接受时已有的最后一段，且该末段不超过当前工作 Session 的已读位置，才推进到该时段末尾；随后检查下一时段，遇到首个未完整覆盖的时段即停。拒收、只交跨页时段的一页、不同变更集各交一部分，或时段尚未读完，都不推进；空变更集可以确认完整时段。尚未首次读取、间隔还未固定时不推进。没有足够时间信息的连续片段不能按停顿证明更小的完整时段，推进时保守地整体检查。未绑定 Session 不碰业务日进度，也不再输出交付回执；xinli-day 读取原文前必须绑定。绑定后交谈、当天总览与归集通知的日期取业务日，即使整理在次日 04:00 执行也不改变；未绑定时仍取调用时钟的日期。
 
-已绑定业务日的范围变更集还须检查 source.from 与 source.to 都是该业务日中存在的引用；任一端点不存在时，以“变更集没有被接受”的原因提示改正，不保存变更集、不推进进度。此检查与交谈端点的存在性检查共用业务日引用查找，供第 4 步接入擦除墓碑后复用；未绑定 Session 保持原有行为。
+已绑定业务日的范围变更集还须检查 source.from 与 source.to 都是该业务日中存在的引用；任一端点不存在时，以“变更集没有被接受”的原因提示改正，不保存变更集、不推进进度。此检查与交谈端点的存在性检查共用业务日引用查找，擦除墓碑的检查复用同一查找；未绑定 Session 保持原有行为。
 
 已读位置限制当前工作 Session 实际读过的范围：source 即使覆盖后续完整时段，也不能推进到尚未读完的时段。这里按当前工作 Session 已交出页的最大末段判断，不把编排器预览算成模型读取。评测的 span 预览通过夹具只读 capture_preview 在隔离快照上复用分页，不写回时段间隔、已读位置或处理进度；真实 MCP captures 仍在 Update 中登记读页。
 
-分页回归通过夹具向 Persona 提交固定数据，逐字比较平台渲染结果与 P1-⑤a 冻结 golden，覆盖多批、跨当地日期、跨页时段、无时间、预算和进行中判断；说明与 schema 另与冻结 golden 核对。可信页的字符计数沿用冻结的计数口径，包含跨日新增日期头的计入顺序；每段文字独立限制为 2000 字，渲染后仍检查 token 预算。平台接受至多 500 段，模型未给 limit 时仍取 200，实际页段数同时受模型参数和平台上限约束。跨日字符边界与显式 limit=201 都用真实参数校验并逐页逐字比较。
+分页回归通过夹具向 Persona 提交固定数据，逐字比较平台渲染结果与冻结 golden，覆盖多批、跨当地日期、跨页时段、无时间、预算和进行中判断；说明与 schema 另与冻结 golden 核对。可信页的字符计数沿用冻结的计数口径，包含跨日新增日期头的计入顺序；每段文字独立限制为 2000 字，渲染后仍检查 token 预算。平台接受至多 500 段，模型未给 limit 时仍取 200，实际页段数同时受模型参数和平台上限约束。跨日字符边界与显式 limit=201 都用真实参数校验并逐页逐字比较。
 
 引用位数参与字符与 token 计数，内核日志位置与业务批次位数不同会影响切页。这是已知且可接受的差异：模型看到的引用本来就不同。冻结常规基准时使用位数一致的编号，另有边界测试保留不同位数造成的切页差异。
 
 ### 说话人三态、处置档位与可信页
 
-2026-11-14 并入领夹 ASR 提案后（[对照记录](../review/2026-11-14-lavalier-asr-reconciliation.md)、[声音转写方案](./xinli-transcription.md) §1.2、§4.5、§4.6），原文的每段在业务侧多几项，内核的可信页结构与模型看到的文字不变：
-
-①–③ 的领域、存储、可信页、承诺核对与采集入口已实现；③ 的格式化、编译及运行回归待远端验收。没有改内核、proto、AgentDef、评测基线或冻结的 MCP parity golden。
+原文的每段在业务侧多几项（[声音转写方案](./xinli-transcription.md) §1.2、§4.5、§4.6），内核的可信页结构、proto、AgentDef 与冻结的 MCP parity golden 不变，模型看到的文字不变：
 
 - **① 原文元数据与保存**：Persona 保存 `wearer` / `other` / `unknown` 三态、佩戴者的 `speaker_grade`、`disposition` 与 `disposition_reason`、`background` 和 `low_support_spans`。缺省等级按 `evidence`（仅佩戴者）、处置按 `accept` 解释，不回填保存值；旧 JSON 与去重摘要保持不变。低支持区间按原始文字的 Unicode rune 半开区间解释，不能用字节偏移或规范化后的文字；`critical_kinds` 缺省按 `unknown`，`none` 只能独占一个区间。内存与 PG 的正式原文、缺口暂存、克隆、去重和删除均保留这些语义。
 - **② 整理可见集合与可信页**：`mcp_xinli__captures` 只返回接受档且不是背景的片段，分页、时段、处理进度与静默据此计算。只有证据级佩戴者投影为 `wearer`；未知与时间线级佩戴者投影为逐段匿名的 `other`，不继承说话人实体引用。App 原文视图保留真实元数据与隐藏片段。内核的来源推导、可信页字段和 Memory 写入闸门保持不变。
-- **③ 采集入口**：移除临时旧契约限制。HTTP 的 `speaker` 接受 `wearer` / `other` / `other-*` / `unknown`，其余新字段沿用 `capture.Segment`；HTTP 仍拒绝未知字段（包括片段及低支持区间内部）。sender 的入队、落盘、恢复与重试，fixture 和 devui 写入口均通过领域校验；recognition fake 可脚本化新字段。devui 支持直接输入片段 JSON 数组；同 capture_id 的原样重投返回原引用，新字段不同也算异文。
+- **③ 采集入口**：HTTP 的 `speaker` 接受 `wearer` / `other` / `other-*` / `unknown`，其余新字段沿用 `capture.Segment`；HTTP 仍拒绝未知字段（包括片段及低支持区间内部）。sender 的入队、落盘、恢复与重试，fixture 和 devui 写入口均通过领域校验；recognition fake 可脚本化新字段。devui 支持直接输入片段 JSON 数组；同 capture_id 的原样重投返回原引用，新字段不同也算异文。
 
 **③ 新建承诺的核对**：保留平台 cites、Missing、引用存在性与作用域检查，在同一 Book 事务内按引用补查 Persona 保存的原片段，同一调用按业务日与引用缓存。读取故障使整个操作失败并回滚，不能降为“未核实”；本地原文不能替代平台 cites，投影后的 `other` 不能证明对方身份。未绑定原文的旧夹具继续走原有核对路径。
 
@@ -337,30 +335,30 @@ MCP 的 captures 工具与冻结 golden 中的说明及 schema 一致，声明�
 
 这类未核实回执在承诺下按提交写法点名不可靠引用，提示同一时段若有可靠原话支撑，改引那段、去掉这些引用后重交，并要求纪要、交谈摘要与每日总览不要把这些原话的内容写成已确认事实。
 
-**③ 原话驱动的修订、改期与关闭**：本次 refs 中任一片段是未知、时间线级佩戴者、隐藏片段，或带上述关键低支持区间，便用现有拒收形式报告不能据此修订/关闭承诺；变更集按既有原子语义整体不接受。只含旧字段的数据不触发新限制，原有核对结果、file_changes 回执文字与修订/关闭行为不变；本步不改变长期账本的核对状态结构。
+**③ 原话驱动的修订、改期与关闭**：本次 refs 中任一片段是未知、时间线级佩戴者、隐藏片段，或带上述关键低支持区间，便用现有拒收形式报告不能据此修订/关闭承诺；变更集按既有原子语义整体不接受。只含旧字段的数据不触发新限制，原有核对结果、file_changes 回执文字与修订/关闭行为不变；长期账本的核对状态结构不变。
 
 这类拒收行同样点名不合格引用，明确修订或关闭不会生效，纪要、交谈摘要与每日总览不要写成已修订、已改期或已完成、已取消。
 
-评测数据链路已携带这些元数据，`capture-metadata-*` 的五个用例分别覆盖新建未核实、改期拒收恢复、关闭拒收恢复、合格引用与匿名说话人，同时要求正常处理可靠事项。`call_results` 检查实际回执，按轮开启的 `judge_state` 检查最终有效纪要；隐藏过滤及逐段匿名键由夹具→MCP→平台渲染的确定性测试覆盖。字段与断言写法见 [m4-eval.md §2](./m4-eval.md#2-评测集)；未生成新基线，实际效果待远端验收。
+评测数据链路已携带这些元数据，`capture-metadata-*` 的五个用例分别覆盖新建未核实、改期拒收恢复、关闭拒收恢复、合格引用与匿名说话人，同时要求正常处理可靠事项。`call_results` 检查实际回执，按轮开启的 `judge_state` 检查最终有效纪要；隐藏过滤及逐段匿名键由夹具→MCP→平台渲染的确定性测试覆盖。字段与断言写法见 [m4-eval.md §2](./m4-eval.md#2-评测集)。
 
 **明确未实现**：
 
 - **放回及其后续**：还没有把隔离片段放回接受档的入口，也没有放回后的原文版本更新、重新整理与跨来源身份处理。设计要求放回等同一次原文修订，已整理时段按新版本重新整理，且不延长原文期限。
-- **修订核对的完整状态模型**：本步只有不合格依据的拒收保护；核对状态如何随各次修订演变、保留与重新核实，仍待设计实现。
-- **Memory 的文字可靠性（残余风险）**：低支持标记仍不进入内核可信页，内核不能强制阻止识别不可靠的文字写入 Memory。AgentDef 与 `capture-*` 评测的覆盖需另行落实；若要强制执行，须扩可信页与 `memgate` 并另写 ADR。擦除时 Memory 仍按 ADR-0050 保留、列出、由用户决定。
-- **识别链路与交谈边界的新增判据**：真实 ASR 的等级标定与处置决策、日历会议、参与者变更以及“≥10 分钟无接受档语音”等应用触发判据，不在①–③中实现；现有整理间隔机制保持原样。迟到或改字后的版本化重整也不由本步入口开放自动实现。
+- **修订核对的完整状态模型**：现在只有不合格依据的拒收保护；核对状态如何随各次修订演变、保留与重新核实，仍待设计实现。
+- **Memory 的文字可靠性（残余风险）**：低支持标记仍不进入内核可信页，内核不能强制阻止识别不可靠的文字写入 Memory。AgentDef 与 `capture-*` 评测的覆盖需另行落实；若要强制执行，须扩可信页与 `memgate` 并另写 ADR。擦除时 Memory 仍按 ADR-0052 第 7 条保留、列出、由用户决定。
+- **识别链路与交谈边界的新增判据**：真实 ASR 的等级标定与处置决策、日历会议、参与者变更以及“≥10 分钟无接受档语音”等应用触发判据未实现；现有整理间隔机制保持原样。迟到或改字后的版本化重整也不自动进行。
 
 ### 固定期限与自然到期（P4-A5）
 
 首次接收原文时固定业务日的 `TimeZone`、UTC `ExpiresAt`，`DeleteAt` 保持为同一时刻。当前采集接缝以首批最后一段的时区决定该日时区；未提供时区沿用 `Asia/Shanghai`。以次日当地零点加七个当地日历日计算，跨 DST 不使用固定小时数。之后追加、擦除与重建均不改变这些值；空业务日尚未接收原文时，编排器不创建没有期限的工作 Session。
 
-A2 已将旧的“最后尚存片段时区”推导结果保存在业务日元数据中。装载缺少 `ExpiresAt` 的旧日时，以这个值一次性计算，空值用上海默认时区，不重新扫描原文。View 只升级隔离快照，下一次 Update 持久化；PG 到期扫描也发现索引期限为 NULL 的旧 owner，使从未再被访问的数据完成升级与清理。仅绑定但没有原文的日不进入后续扫描。
+旧数据的业务日元数据保存了“最后尚存片段时区”的推导结果。装载缺少 `ExpiresAt` 的旧日时，以这个值一次性计算，空值用上海默认时区，不重新扫描原文。View 只升级隔离快照，下一次 Update 持久化；PG 到期扫描也发现索引期限为 NULL 的旧 owner，使从未再被访问的数据完成升级与清理。仅绑定但没有原文的日不进入后续扫描。
 
 `now >= ExpiresAt` 时，领域读取守卫拒绝所有 `CaptureAccess` 读取（包括迭代器恢复后的下一段）、追加以及历史/当前工作 Session 的 `captures`、`file_changes`、`file_day`。首次收到已过期的历史日也拒收。入口注入可信时钟，未注入时用真实时间；时钟不进入快照。长期账本查询与用户修改不经过原文闸门。
 
-`Book.ExpireCaptures(date, now)` 幂等删除整日原文片段，清空 `ReadThrough`、分页间隔等读页状态，设置独立 `Expired` 状态并递增原文版本；保留处理进度结论、长期账本、历史 Session 绑定、提交 ID 与批次编号。它不调用 `EraseDay`，也不产生擦除的级联或删除待办。A13 的缺口正文在同一事务清除，涉及该日的采集会话失效。
+`Book.ExpireCaptures(date, now)` 幂等删除整日原文片段，清空 `ReadThrough`、分页间隔等读页状态，设置独立 `Expired` 状态并递增原文版本；保留处理进度结论、长期账本、历史 Session 绑定、提交 ID 与批次编号。它不调用 `EraseDay`，也不产生擦除的级联或删除待办。缺口正文在同一事务清除，涉及该日的采集会话失效。
 
-`Store.ExpiringCaptures(ctx, now)` 发现 owner，`ScanExpirations` 逐 owner Update 重查并清理；`StartExpirations` 启动立即扫描，随后按周期运行，可注入时钟与 tick。失败事务不丢失发现条件，下一轮或重启可恢复。A11 再接生产启动入口。本步没有改变注销或领域变化协议。
+`Store.ExpiringCaptures(ctx, now)` 发现 owner，`ScanExpirations` 逐 owner Update 重查并清理；`StartExpirations` 启动立即扫描，随后按周期运行，可注入时钟与 tick。失败事务不丢失发现条件，下一轮或重启可恢复。编排器启动时装配（[xinli 部署](./xinli-deployment.md)）。
 
 ### owner 注销屏障与清理（P4-A6）
 
@@ -372,9 +370,9 @@ A2 已将旧的“最后尚存片段时区”推导结果保存在业务日元�
 
 `Store.OwnerDeletion` 查询 `pending/completed` 与开始、完成时间；没有屏障返回 `ErrDeletionNotStarted`。`PendingPurges` 在 PG 走 `owner_deletions_pending` 部分索引，只发现未完成 owner。`store.Purger.Scan` 提供注入时钟的单轮驱动，每 owner 一批，单个失败不阻断其他 owner，重建驱动后继续发现未完成项。原删除待办及自然到期发现查询排除已注销 owner，已发现但尚未执行的普通事务仍在锁内拒绝；原文清理由 Purge 接管，不能放开通用 Update。
 
-夹具层新增 `POST /v1/fixture/{businessLine}/{endUser}/owner_deletion {}` 与同路径 GET；前者建立屏障、后者查进度。生产鉴权与扫描装配留给 A11，登录封禁、内核删除、逐库推进和账号完成判定留给 A12。Persona 的 completed 不等于账号注销完成，也不能撤回应用层已经发出的内核请求。
+夹具层新增 `POST /v1/fixture/{businessLine}/{endUser}/owner_deletion {}` 与同路径 GET；前者建立屏障、后者查进度。登录封禁、内核删除、逐库推进和账号完成判定在应用的账号注销流程（[整体架构](./persona-architecture.md) §4.2）。Persona 的 completed 不等于账号注销完成，也不能撤回应用层已经发出的内核请求。
 
-迁移 `0004_owner_deletions.sql` 新建独立屏障表及部分索引。Q104 规定重注册生成新 EndUser ID，因此旧屏障与空锁键长期保留，只含键、状态与时间；夹具 reset 也不能撤销屏障。新增持久类别必须接入同一清理目录及残留测试：A7 的接受事实元数据与领域变化已纳入同一目录及物理残留测试；A13 的采集缺口正文与不含正文的采集会话元数据也已接入。
+迁移 `0004_owner_deletions.sql` 新建独立屏障表及部分索引。Q104 规定重注册生成新 EndUser ID，因此旧屏障与空锁键长期保留，只含键、状态与时间；夹具 reset 也不能撤销屏障。新增持久类别必须接入同一清理目录及物理残留测试（接受事实元数据、领域变化、采集缺口正文与不含正文的采集会话元数据均已接入）。
 
 ### 擦除与删除一天（P1-④a）
 
@@ -391,7 +389,7 @@ A2 已将旧的“最后尚存片段时区”推导结果保存在业务日元�
 
 墓碑不禁止 source 跨空号，只禁止以已擦编号作为 source 端点、交谈端点或承诺/修订的 refs。曾绑定但已不是当前工作 Session 的 `captures`、`file_changes`、`file_day` 返回固定错误“这个 Session 已不是当天的工作 Session”，不能退回未绑定 Session 的兼容路径。
 
-`BindDay(date, session, deleteAt...)` 记录按绑定顺序去重的全部工作 Session，第一次非零删除期限保存后不再改变。绑定业务日后，交谈身份是（业务日，交谈 ID），范围变更集与当天整理的去重也按业务日，`Changeset.day` 记录归属；`file_day` 重交取代当天旧工作 Session 的总览。当天账本、归属确认、交谈合并/改正和最近整理查询均能读取同日旧工作 Session 的结果。未绑定 Session 仍按 Session 匹配，旧夹具不因日期相同而合并。重建由④b 负责，新 Session 绑定后以 `after: "new"` 从回退的进度继续，已交出的未受影响结果可以继续使用。
+`BindDay(date, session, deleteAt...)` 记录按绑定顺序去重的全部工作 Session，第一次非零删除期限保存后不再改变。绑定业务日后，交谈身份是（业务日，交谈 ID），范围变更集与当天整理的去重也按业务日，`Changeset.day` 记录归属；`file_day` 重交取代当天旧工作 Session 的总览。当天账本、归属确认、交谈合并/改正和最近整理查询均能读取同日旧工作 Session 的结果。未绑定 Session 仍按 Session 匹配，旧夹具不因日期相同而合并。重建见下节；新 Session 绑定后以 `after: "new"` 从回退的进度继续，已交出的未受影响结果可以继续使用。
 
 `Book.EraseDay(date, now)` 使用同一流程，删除本业务日的全部非用户变更集及传递依赖，清空原文、总览与进度，停用工作 Session。它也支持已无片段的业务日；删除后永久拒绝提交原文和绑定，不能重建。重复删除一天返回同一条待办。
 
@@ -401,21 +399,21 @@ A2 已将旧的“最后尚存片段时区”推导结果保存在业务日元�
 |---|---|
 | id、kind、date | 确定性 ID、`erase` / `day`、业务日 |
 | session、sessions | 被停用的当前工作 Session（可空）；按绑定顺序排列的全部历史工作 Session 的副本 |
-| delete_at | 原业务日的绝对删除期限，可空；④b 重建时继承 |
+| delete_at | 原业务日的绝对删除期限，可空；重建时继承 |
 | status、created_at | `pending` / `completed`、创建时间 |
-| candidates | `[{id, summary}]`，④b 查询有效 Memory 后保存的候选，不含旁听原文 |
+| candidates | `[{id, summary}]`，查询有效 Memory 后保存的候选，不含旁听原文 |
 | completed_at | 完成时间；重复完成保持第一次结果 |
 | error、failed_at | 最近失败的短类别代码与时间；失败仍为 pending，不保存远端错误正文 |
 
-`CompleteDeletionTask` 写候选并完成；`FailDeletionTask` 只接受 1–64 字符的小写字母、数字、下划线类别（首字符为字母），完成后的失败不改状态。`PendingDeletionTasks` 与 `DeletionTasks` 返回独立副本。Store 的 `PendingDeletions(ctx)` 发现有 pending 待办的（BusinessLine，EndUser）；P4 的 PG 实现应使用待办表索引，不扫描所有 Book，执行仍逐键进行。
+`CompleteDeletionTask` 写候选并完成；`FailDeletionTask` 只接受 1–64 字符的小写字母、数字、下划线类别（首字符为字母），完成后的失败不改状态。`PendingDeletionTasks` 与 `DeletionTasks` 返回独立副本。Store 的 `PendingDeletions(ctx)` 发现有 pending 待办的（BusinessLine，EndUser）；PG 实现走 `deletion_tasks_pending` 部分索引，不扫描所有 Book，执行仍逐键进行。
 
-夹具新增 `POST /erase`、`POST /erase_day` 和 `GET /deletion_tasks`，前两者返回 `{task}`，查询返回 `{tasks}`；`bind_day` 接受 RFC3339 的 `delete_at`。State 的既有字段形状不变，待办从独立接口读取。事务提交且锁释放后，以 `DeletionPending(ctx, businessLine, endUser, taskID)` 通知；通知没有持久投递保证，启动时查询待办作为恢复入口。中断与删除内核 Session、等待清理、查候选 Memory、失败重试和重建均属于④b，本步不执行。
+夹具新增 `POST /erase`、`POST /erase_day` 和 `GET /deletion_tasks`，前两者返回 `{task}`，查询返回 `{tasks}`；`bind_day` 接受 RFC3339 的 `delete_at`。State 的既有字段形状不变，待办从独立接口读取。事务提交且锁释放后，以 `DeletionPending(ctx, businessLine, endUser, taskID)` 通知；通知没有持久投递保证，启动时查询待办作为恢复入口。执行见下节。
 
 ### 删除待办的执行（P1-④b）
 
-以下记录 P1 的实现。P4 由[整体架构](./persona-architecture.md) §13 Q100–Q102、Q113 替换其进程内互斥、内存退避与有限去重保证：任务、租约代数、receipt 和退避持久化，未知提交须完整日志对账；创建意图与 CAS 绑定可恢复，异常旧工作 Session 须退役。Q95、Q96 同时要求固定业务日时区与非零 UTC 期限，生产不再从最后一段原文推导时区，也不接受零期限；以下旧夹具兼容行为不是 P4 的生产契约。
+任务、租约代数、receipt 和退避持久化在应用库（A8），未知提交须完整日志对账；创建意图与 CAS 绑定可恢复，异常旧工作 Session 须退役（A9；[整体架构](./persona-architecture.md) §13 Q100–Q102、Q113）。生产要求固定业务日时区与非零 UTC 期限（Q95、Q96），不从最后一段原文推导时区，也不接受零期限；下文为旧夹具保留的兼容行为不是生产契约。
 
-`apps/xinli/orchestrator` 实现 `DeletionNotifier`。通知只唤醒执行，不承担持久交付；`StartDeletions` 启动时立即查询 `Store.PendingDeletions`，随后默认每 30 秒扫描一次。`ScanDeletions` 可手动驱动一轮。`xinli dev -kernel-url` 将同一编排器装配到 MCP、夹具和开发页面，停机关闭扫描并等待已接收的工作；不带内核地址时保留 pending，不执行内核操作。开发命令默认使用 memstore，进程重启不保存 Book；A4 可选择 pgstore，重启后继续读取同一独立 database 的事实。A4 的确定性 HTTP/MCP 契约测试包含关闭 Store 后重开的变体，并逐步检查工具结果、State、处理进度及删除待办；这不等于后续 P4 编排任务、租约与出站流协议已经完成。
+`apps/xinli/orchestrator` 实现 `DeletionNotifier`。通知只唤醒执行，不承担持久交付；`StartDeletions` 启动时立即查询 `Store.PendingDeletions`，随后默认每 30 秒扫描一次。`ScanDeletions` 可手动驱动一轮。`xinli dev -kernel-url` 将同一编排器装配到 MCP、夹具和开发页面，停机关闭扫描并等待已接收的工作；不带内核地址时保留 pending，不执行内核操作。开发命令默认使用 memstore，进程重启不保存 Book；`-store pg` 重启后继续读取同一独立 database 的事实。确定性 HTTP/MCP 契约测试包含关闭 Store 后重开的变体，逐步检查工具结果、State、处理进度及删除待办。
 
 执行与项目归集、每周回顾、工作 Session 创建共用同一 EndUser 的互斥入口，网络调用不占 Persona 事务锁。待办按保存顺序执行；前项清理未完成、失败或处于退避期时，本所有者本轮到此结束，不让后项抢先读取 Memory。每项按以下顺序推进：
 
@@ -423,15 +421,15 @@ A2 已将旧的“最后尚存片段时区”推导结果保存在业务日元�
 2. 删除工作 Session。擦除使用 `erasure`，删一天不传 reason（服务令牌下为 `service`）。404 或可读的既有删除记录表示无需重复申请。
 3. 查询删除进度。`completed_at` 尚无值即结束本轮，不在协程中长轮询。只有 Session、删除申请、删除记录都返回 404 时，视为该 Session 已不存在；其他查询失败保持待办。空 Session 跳过前三步。
 4. 擦除按 `sessions` 查询有效 Memory，每批至多 32 个来源，并去重为 `{id, summary}` 候选；只交 App 展示，不自动删除。删一天逐个调用这些来源 Session 的 Memory 删除接口，不把 404 当作 Memory 已删成功。
-5. 同事务保存候选、清理完成时间和是否还需重新整理。任何失败都保存固定的步骤错误类别，停止后续步骤；网络响应正文不入日志或待办。错误按扫描间隔开始指数退避，默认上限 10 分钟，`RetryInterval` / `RetryMax` 可配置。退避计时只在编排器内存，重启后立即尝试，持久的待办不会丢失。
+5. 同事务保存候选、清理完成时间和是否还需重新整理。任何失败都保存固定的步骤错误类别，停止后续步骤；网络响应正文不入日志或待办。错误按扫描间隔开始指数退避，默认上限 10 分钟，`RetryInterval` / `RetryMax` 可配置；下次检查时间保存在应用库的 delete 任务中（A8）。
 
-擦除完成时，使用固定业务日时区判断是否为过去的业务日。待办保存同一个时区与期限；P4-A5 的重建及复用绑定均先校验原文期限，今天留给下次整理按需创建，已过期及删一天均不重建。
+擦除完成时，使用固定业务日时区判断是否为过去的业务日。待办保存同一个时区与期限；重建及复用绑定均先校验原文期限，今天留给下次整理按需创建，已过期及删一天均不重建。
 
-为了覆盖“清理完成后、重新整理前”崩溃，删除待办额外保存 `time_zone` 和 `rebuild_pending`。`CompleteDeletionWithRebuild` 把清理完成与重新整理意图同事务保存；`PendingDeletionTasks` / `Store.PendingDeletions` 同时返回 `status=pending` 或 `rebuild_pending=true` 的工作。重新整理失败时状态仍为 completed（删除确已完成），保留重建标记与最近错误。P4 的索引查询须覆盖这两种条件。原 `CompleteDeletionTask` 的调用语义不变，不主动登记重建。
+为了覆盖“清理完成后、重新整理前”崩溃，删除待办额外保存 `time_zone` 和 `rebuild_pending`。`CompleteDeletionWithRebuild` 把清理完成与重新整理意图同事务保存；`PendingDeletionTasks` / `Store.PendingDeletions` 同时返回 `status=pending` 或 `rebuild_pending=true` 的工作。重新整理失败时状态仍为 completed（删除确已完成），保留重建标记与最近错误。PG 的 `deletion_tasks_pending` 部分索引覆盖这两种条件。`CompleteDeletionTask` 不主动登记重建。
 
-重建调用 `EnsureDaySession(ctx, bl, eu, date)`，随后以 `xinli_rebuild_<待办ID>` 为输入 ID 提交“整理今天”；内核按 Session 与输入 ID 去重，成功后 `CompleteDeletionRebuild` 清掉标记。若提交已被内核接受、但本地标记提交失败，当前恢复复用绑定与同一输入 ID；内核只保证最近 64 条输入去重，P4 必须按 Q100 完整补读日志确认，不能无界盲重发。更晚的擦除或删一天已接管该日时，旧待办清掉重建意图，不再提交；期限在等待中到期也跳过。
+重建调用 `EnsureDaySession(ctx, bl, eu, date)`，随后以 `xinli_rebuild_<待办ID>` 为输入 ID 提交“整理今天”；内核按 Session 与输入 ID 去重，成功后 `CompleteDeletionRebuild` 清掉标记。若提交已被内核接受、但本地标记提交失败，恢复时复用绑定与同一输入 ID，并按 Q100 完整补读日志确认（内核只保证最近 64 条输入去重），不无界盲重发。更晚的擦除或删一天已接管该日时，旧待办清掉重建意图，不再提交；期限在等待中到期也跳过。
 
-`EnsureDaySession` 在用户互斥入口内先读 Persona 的当前绑定，已有则复用；没有时创建 `xinli-day`，创建和 `BindDay` 使用业务日同一个 `expires_at` 作为 `delete_at`，缺少期限时拒绝创建。已删除的业务日拒绝重建，未完成删除的业务日等待清理，过期的业务日不新建。绑定事务重读删除状态、删除待办代数和期限，防止创建网络调用期间发生的擦除被旧读取覆盖。创建与绑定之间崩溃允许留下未绑定的空 Session，它没有读过原文；绑定成功后的重复调用不会再创建。
+`EnsureDaySession` 在用户互斥入口内先读 Persona 的当前绑定，已有则复用；没有时创建 `xinli-day`，创建和 `BindDay` 使用业务日同一个 `expires_at` 作为 `delete_at`，缺少期限时拒绝创建。已删除的业务日拒绝重建，未完成删除的业务日等待清理，过期的业务日不新建。绑定事务重读删除状态、删除待办代数和期限，防止创建网络调用期间发生的擦除被旧读取覆盖。创建与绑定之间崩溃允许留下未绑定的空 Session，它没有读过原文，由孤儿扫描清理（A9）；绑定成功后的重复调用不会再创建。
 
 **来源 Memory 删除与开发模式**：`DELETE /v1/sessions/{id}/memories` 在 Session 已不存在时，允许同业务线的服务令牌按删除记录授权，幂等清理擦除后保留的 Memory；用户令牌、无删除记录或跨业务线仍返回 404。编排器仍不把此接口的 404 当作成功。客户端的 `Deletion(ctx, businessLine, id)` 和 `DeleteSessionMemories(ctx, businessLine, id)` 均携带 `business_line` 查询参数，`MemoriesBySource` 同样携带业务线与 EndUser；因此 `xinli dev -kernel-url` 不带令牌连接 unrestricted 内核时也能执行完整流程。前两个接口在服务令牌模式下以令牌业务线为准。
 
@@ -443,33 +441,33 @@ A2 已将旧的“最后尚存片段时区”推导结果保存在业务日元�
 
 应用库包含三张业务表：`task_sources` 冻结每个 owner 的事实版本与已接收状态（包括空任务集合）；`orchestration_tasks` 保存来源、操作、逻辑目标、业务日、确定性 input_id、状态、租约代数与期限、retry_at、attempt、receipt 和固定错误类别；`task_sessions` 保存实际 Session 的命令占用。任务唯一键是 `(business_line, end_user, source_id, source_version, operation, target)`，不能以当天工作 Session 代替事实版本。记录只含控制元数据，不保存原文、摘要、命令正文或远端错误正文。
 
-`Receive` 在一个事务中保存来源记录和全部目标任务，成功后才确认 Persona。重复接收不重新解释映射；合法重交或擦除后重新接受的版本生成不同任务和 input_id。日总览的项目集合经只读 `Book.DayProjects` 复用领域的 sameDay/Live/InProjects 语义，包含旧绑定的交谈且隔离同展示日期的未绑定 Session。A7 的变化不含历史项目集合，因此尚未接收的旧版本按消费时的当前账本映射；首次接收后冻结。周回顾接受变化暂不确认，留给 A10 接入。
+`Receive` 在一个事务中保存来源记录和全部目标任务，成功后才确认 Persona。重复接收不重新解释映射；合法重交或擦除后重新接受的版本生成不同任务和 input_id。日总览的项目集合经只读 `Book.DayProjects` 复用领域的 sameDay/Live/InProjects 语义，包含旧绑定的交谈且隔离同展示日期的未绑定 Session。A7 的变化不含历史项目集合，因此尚未接收的旧版本按消费时的当前账本映射；首次接收后冻结。
 
 认领用短事务的 `FOR UPDATE SKIP LOCKED` 与 `lease_generation+1`，只认领到期且无有效租约的任务；同一逻辑目标按接收顺序执行。所有回写同时校验代数和租约期限。调用前持久保存 Session 与 unknown 意图、取得命令占用，再到事务外提交输入。失败的指数退避及按任务 ID 稳定派生的抖动保存到 retry_at；配置错误进入 failed、可按 owner 统计，目标 404 进入 terminated。启动及周期扫描不依赖内存通知。
 
-超时、断连或 5xx 后，执行器先从事件日志开头分页读到空页，按 `run_requested`/`steered` 的 input_id 查找；短页不是结束标记，游标必须严格递增。找到后持久记录 receipt，全部读完仍不存在才允许重发；读取失败继续保持 unknown 并退避，不能当成未提交。明确接受的 receipt 永远不能因后续查不到而被推翻。accepted 继续查询 Run 终态，completed 才释放命令占用；失败或中断的 Run 保留占用，等 A9 处理潜在旧远端写入后退役。租约过期也不释放占用。
+超时、断连或 5xx 后，执行器先从事件日志开头分页读到空页，按 `run_requested`/`steered` 的 input_id 查找；短页不是结束标记，游标必须严格递增。找到后持久记录 receipt，全部读完仍不存在才允许重发；读取失败继续保持 unknown 并退避，不能当成未提交。明确接受的 receipt 永远不能因后续查不到而被推翻。accepted 继续查询 Run 终态，completed 才释放命令占用；失败或中断的 Run 保留占用，按 A9 退役（下节）以隔离潜在的旧远端写入。租约过期也不释放占用。
 
-删除待办保留 Persona 原有分阶段事实和清理扫描，在应用库另有 delete 任务持久认领、退避和记录步骤结果；重建输入经独立 rebuild 任务共用 receipt 与对账。Persona 的本地完成提交失败后复用已接受输入；Persona 已完成而应用回写前崩溃，也由应用扫描补齐。旧 Week 开发入口的回顾和重写输入同时接入任务与命令占用，触发重写的旧时机仍留待 A10 迁移到周回顾接受变化。
+删除待办保留 Persona 原有分阶段事实和清理扫描，在应用库另有 delete 任务持久认领、退避和记录步骤结果；重建输入经独立 rebuild 任务共用 receipt 与对账。Persona 的本地完成提交失败后复用已接受输入；Persona 已完成而应用回写前崩溃，也由应用扫描补齐。Week 开发入口的回顾和重写输入同样经任务与命令占用；自动重写在周回顾接受变化之后（§7）。
 
-A8 不实现创建意图、CAS 绑定、空孤儿清理、旧工作 Session 退役或业务对象世代 fencing（A9）；不实现业务调度（A10）。应用任务与接收记录的账号级清理和注销屏障需在 A12 接入，不能仅凭 Persona 已清理就声称账号已完成注销。
+应用任务在账号注销的应用清理阶段与账号记录同一事务清除；不能仅凭 Persona 已清理就认定账号已完成注销。
 
 ### 工作 Session 的恢复与隔离（P4-A9）
 
-本节落实 Q101、Q102、Q113，替换上节 A8 的对应缺口。领域绑定、历史及写工具资格只在 `persona/domain/work.go` 实现；内存与 PG 都经过同一 owner 事务。应用只通过内核公开 HTTP 接口创建、列举、读事件和删除。（2026-11-22：内核已提供建会话幂等，ADR-0059；创建带上由意图 ID 派生的幂等键，见下文无 ID 意图一条。）
+依据 Q101、Q102、Q113。领域绑定、历史及写工具资格只在 `persona/domain/work.go` 实现；内存与 PG 都经过同一 owner 事务。应用只通过内核公开 HTTP 接口创建、列举、读事件和删除；创建带由意图 ID 派生的内核幂等键（ADR-0059）。
 
 - 应用 `session_creations` 保存 owner、task_id、租约代数、逻辑目标、Agent、期望旧 Session、绑定版本、原文版本、原绝对期限、创建时间、租约期限及返回的 Session ID。创建前持久化，返回 ID 后再记录，之后才做 Persona CAS。绑定与输入之间崩溃可直接恢复当前绑定；绑定成功前没有提交输入的路径。
 - Persona `work_bindings` 保存目标版本、任务顺序/身份/租约代数与期限；`work_sessions` 保存每个 Session 的目标、退役状态、当前命令 ID/类型及是否确认结束。CAS 同时比较旧绑定、目标版本、业务日原文版本、期限和仍有效的租约。日绑定的期限只来自固定的 `ExpiresAt`。这些表进入 Persona 的注销清理目录。
 - `ScanOrphans` 随 `StartTasks` 的启动及周期扫描执行。默认宽限十分钟（`OrphanGrace` 可注入），每轮至多 256 条意图且不处理有效创建租约。已知 ID 的候选在 Persona 事务中与绑定竞争并永久封住晚到绑定，随后确认事件只有 `session_created`，以默认服务删除类别请求 DELETE。已绑定或已接受删除的已知意图清除；失败轮转到后续扫描，不让前 256 条阻塞其他意图。
-- 无 ID 的意图（2026-11-22 起，ADR-0059）：创建以意图 ID 派生的幂等键调用内核，扫描时以同一键与同样的参数再请求一次"取得或创建"：得到 ID 即按已知 ID 的路径封住绑定、确认空内容并删除，再清除意图；内核返回 404（已删除或注销中）时直接清除。原定绝对期限已过的意图直接清除：以它创建的任何 Session 都带同一期限，由内核按期删除。迟到的原始请求与扫描得到同一个 ID，删除后键永久消耗，迟到请求得到 404，不再产生扫描之后的孤儿，意图也不必永久保留。此前按 owner、Agent 与创建时间猜候选、意图永久保留的做法随之删除。应用库的账号级清理仍由 A12 接入。
+- 无 ID 的意图（ADR-0059）：创建以意图 ID 派生的幂等键调用内核，扫描时以同一键与同样的参数再请求一次"取得或创建"：得到 ID 即按已知 ID 的路径封住绑定、确认空内容并删除，再清除意图；内核返回 404（已删除或注销中）时直接清除。原定绝对期限已过的意图直接清除：以它创建的任何 Session 都带同一期限，由内核按期删除。迟到的原始请求与扫描得到同一个 ID，删除后键永久消耗，迟到请求得到 404，不再产生扫描之后的孤儿，意图也不必永久保留。
 - 单在途先由应用任务的目标顺序和 Session 槽位保证，再由 Persona `RegisterWorkCommand` 检查；必须取得槽位后、提交内核输入前登记。类型为 `exchange/day/collect/rewrite/week`，重建归入 `day`。六个写工具在事务内检查当前绑定和类型，`FileDay` 的生产资格不再来自 `submitted`；后者仅供显式旧夹具兼容。MCP 默认拒绝没有登记的生产写入，`AllowUnmanaged` 只用于没有内核编排的开发夹具及原评测。所有 MCP 查询也先拒绝退役 Session；原文分页另有同样检查。
 - 工作资格拒收经 MCP 返回 `IsError=true` 和明确原因，包含前置绑定检查及 handler 内的命令类型/完成状态检查；不把存储故障改成业务回执。擦除清空日绑定后，旧 Session 立即报告“已不是当天的工作 Session”，不让 pending 删除待办的 busy 原因遮住已停用的绑定；无需等内核删除或新 Session 创建才拒收。
 - 对账确认 `completed` 且没有不安全标记才结束 Persona 命令并释放应用槽位。命令默认三十分钟超时（`CommandTimeout` 可注入）；中断、失败、接管、插入已有 Run、非只读调用错误、终态缺少写结果，以及未知提交对账无法证明终态，都先退役，再在新 Session 重试。日志没有结构化超时类别，故只读控制字段，不解析错误正文；后续 Attempt 只有在前序显式挂起且写结果全部确认时按正常恢复处理，未经挂起的接管仍隔离。正常且结果明确的命令复用原绑定。
 - 已接受命令的正常终态轮询沿用基础间隔及稳定抖动，不随累计认领次数增加退避；真正失败仍走指数退避。否则退役后立即重建增加的认领次数会延迟新 Session 的终态确认，使后续命令继续等待。
 - 同一登记命令跨退役重交相同日/周事实仍去重；新命令可以形成新事实版本。项目同日归集的变更集按历史绑定识别同一项目，避免换绑重试叠加两份修订。
 - 退役先在 Persona 提交屏障，然后应用任务递增 `retirements`、清旧槽位并以同一任务/input_id 在新 Session 恢复；中间退出只会重做退役。旧任务租约不能退役或覆盖后来持有者的绑定。A8 已处于 failed/interrupted 且占槽的任务也在下一命令准备时处理。历史日 Session 一并进入删除待办的内核清理，全部完成后才查询候选 Memory；否则异常退役留下的原文副本会漏过擦除。
-- `/organize` 改走 `DayInput`，`EnsureDaySession` 的无内容创建也使用持久任务；删除重建直接共享同一 CAS 创建及输入执行器。业务调度、生产 BFF 的入口权限和整体账号注销仍分别属于 A10–A12，不在 A9 扩展。
+- `/organize` 改走 `DayInput`，`EnsureDaySession` 的无内容创建也使用持久任务；删除重建直接共享同一 CAS 创建及输入执行器。
 
-验证覆盖分别位于 Persona 的 `storetest/work.go`、MCP 的 `work_test.go`、应用任务一致性套件、编排器的 `work_test.go` 和公开 HTTP 客户端的 `work_test.go`。内存与 PG 共用 CAS、迟到拒收、单在途、创建崩溃、重启、退役期限与历史擦除用例；HTTP 用例覆盖完整列表/事件分页、不安全写结果与空内容判定。运行时验证仍须执行 `make check` 和既有 `capture-*` 评测，检查现有回执与缓存命中未回归。
+验证覆盖分别位于 Persona 的 `storetest/work.go`、MCP 的 `work_test.go`、应用任务一致性套件、编排器的 `work_test.go` 和公开 HTTP 客户端的 `work_test.go`。内存与 PG 共用 CAS、迟到拒收、单在途、创建崩溃、重启、退役期限与历史擦除用例；HTTP 用例覆盖完整列表/事件分页、不安全写结果与空内容判定。
 
 ### 实况简述（P3-⑥，Q82）
 

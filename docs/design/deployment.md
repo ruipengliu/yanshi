@@ -1,17 +1,19 @@
 # 生产部署形态：一个二进制、按角色分组的模块化单体
 
-> 状态：设计（2026-10-11）；§6 的角色开关、两个 DSN、就绪检查与队列指标已实现，部署清单已写、尚未在集群上验证 · 来源：[延展性评审](../review/2026-10-11-scalability-review.md) §8、§9 · 关联：[章程](../charter.md) §4、§5 原则 9，ADR-0001（私有化）、ADR-0008（沙箱信任边界）、ADR-0013（跨进程增量）、ADR-0028（分片键）、ADR-0029（工作类别与移交）· 术语以 [CONTEXT.md](../../CONTEXT.md) 为准
+> 状态：角色开关、两个 DSN、就绪检查、队列指标与多库分片已实现；部署清单已写、尚未在集群上验证 · 来源：[延展性评审](../review/2026-10-11-scalability-review.md) §8、§9 · 依赖：[章程](../charter.md) §4、§5 原则 9，ADR-0001（私有化）、ADR-0008（沙箱信任边界）、ADR-0013（跨进程增量）、ADR-0028（分片键）、ADR-0029（工作类别与移交）、ADR-0051（槽位与定位）· 术语以 [CONTEXT.md](../../CONTEXT.md) 为准
 >
-> 本文回答两个问题：生产环境怎么部署；进程边界按什么划。实施前须完成 §6 的代码改动，上线前逐项核对 [上线检查清单](../launch-checklist.md)。
+> 本文回答两个问题：生产环境怎么部署；进程边界按什么划。上线前逐项核对 [上线检查清单](../launch-checklist.md)。
+>
+> 2026-11-29 删去已被取代的章节与讨论过程，原文见 git 历史（提交 9e7368d）。
 
 ## 1. 原则
 
 - **进程边界沿扩缩容维度、权限与故障域划分；包边界沿领域划分。** 同一个镜像、同一套包，按角色裁剪后以不同的 Deployment 运行。不按领域拆服务（Session、Memory、用量……），理由见 §5。
 - **单进程形态长期保留**（ADR-0001、章程原则 9）：开发、模拟测试与小规模私有化部署都运行全部角色；生产形态只是把角色分到不同进程，执行语义不变，`internal/sim` 仍然覆盖它。
-- **单元（cell）是一组部署在同一套存储上的业务线**（2026-11-14 修订，原为"一条业务线一个单元"；2026-11-26 依 [ADR-0064](../adr/0064-identity-domains-for-cross-line-grants.md) 补充身份域边界）。Token、配额、内容安全、保留策略都以 BusinessLine 为单位，AgentDef 与 Oneshot 由业务线配置的 `agents.allow`、`oneshots.allow` 声明可用范围、MCP Server 以 (业务线, 名称) 为键（ADR-0060，同一单元内的业务线互不信任），所以一个单元承载几条业务线都不需要改代码；单元内按 Session 与 EndUser 两类键分片 PostgreSQL（ADR-0028、ADR-0051），EndUser 键不加业务线，同一 EndUser 的跨业务线 Memory / Grant 因此在同一个库（章程 G4、ADR-0003）。**同处一个单元不自动等价于共享 EndUser 身份**：每条业务线通过 `identity_domain` 显式声明所属身份域，跨业务线的 Memory Grant 只在声明了相同非空身份域的两条已登记业务线之间创建与生效，未声明的业务线默认独占（ADR-0064）。一个 Session 只属于一个单元，入口按业务线路由到它所在的单元，不做跨单元双活。
+- **单元（cell）是一组部署在同一套存储上的业务线**。Token、配额、内容安全、保留策略都以 BusinessLine 为单位，AgentDef 与 Oneshot 由业务线配置的 `agents.allow`、`oneshots.allow` 声明可用范围、MCP Server 以 (业务线, 名称) 为键（ADR-0060；同一单元内的业务线都是自家产品、彼此信任，隔离防误用而不防恶意，需要强隔离的业务线独立部署单元，ADR-0071），所以一个单元承载几条业务线都不需要改代码；单元内按 Session 与 EndUser 两类键分片 PostgreSQL（ADR-0028、ADR-0051），EndUser 键不加业务线，同一 EndUser 的跨业务线 Memory / Grant 因此在同一个库（章程 G4、ADR-0003）。**同处一个单元不自动等价于共享 EndUser 身份**：每条业务线通过 `identity_domain` 显式声明所属身份域，跨业务线的 Memory Grant 只在声明了相同非空身份域的两条已登记业务线之间创建与生效，未声明的业务线默认独占（[ADR-0064](../adr/0064-identity-domains-for-cross-line-grants.md)）。一个 Session 只属于一个单元，入口按业务线路由到它所在的单元，不做跨单元双活。
   - **默认所有业务线在同一个单元。** 只有不与其他业务线共享基础设施或需要独立部署边界的业务线（例如私有化客户的独立部署）才单独成为一个单元；需要共享 Memory 的业务线既须同处一个单元，又须声明相同的非空身份域。
   - **按业务线拆单元可以作为扩容手段**，代价是分属不同单元的业务线之间不能共享 Memory / Grant：内核没有跨单元的召回与授权路径。需要共享 Memory 的业务线被迫拆开时，重审 ADR-0028、ADR-0051。
-  - **定义名称**：AgentDef 与 Oneshot 的名称在一个内核中唯一（定义文件不写业务线），两条业务线各自的私有定义以名称前缀区分；MCP Server 名称只需在业务线内唯一（2026-11-22，ADR-0060；此前须分属不同单元）。
+  - **定义名称**：AgentDef 与 Oneshot 的名称在一个内核中唯一（定义文件不写业务线），两条业务线各自的私有定义以名称前缀区分；MCP Server 名称只需在业务线内唯一（ADR-0060）。
 
 ## 2. 单元内的拓扑
 
@@ -47,7 +49,7 @@ worker        worker-bg     sandbox-ctl        janitor
 | gateway | HTTP API、Connection、SSE、Call 中转、peer 服务 | 连接数、握手速率、Call 并发 | headless Service 使 `-peer-advertise` 得到稳定的 Pod IP；PodDisruptionBudget 限制同时下线数；终止宽限期 > `-drain-timeout`；通知分片归属路由（评审 §8.3）落地后，Session 按分片固定到少数网关副本，进程只 LISTEN 自己分片的频道 |
 | worker（交互池） | 只认领 Interactive 工作（ADR-0029） | 交互队列的等待时长 | 实例小而多，保证首字延迟；长任务在两步之间移交给后台池 |
 | worker-bg（后台池） | 认领任意工作，承接长任务 | 后台队列深度、模型并发余量 | Worker 数可以很大（goroutine 便宜），实际受 `-model-concurrency` 与提供商账号上限约束；`-drain-timeout` 内完成当前步后以 handoff 移交 |
-| sandbox-ctl | 沙箱控制器 | 沙箱队列深度 | 单独节点池 + gVisor 的 RuntimeClass（有 KVM 的部署可改用 Kata；ADR-0053 的 2026-11-21 选型结论）；只有这个角色（与 Janitor，后者销毁关闭 Session 的沙箱）持有沙箱命名空间内的 K8s API 权限，不挂载节点的 `docker.sock`（ADR-0008：受信控制器与不可信沙箱不同 Pod，网关与 Worker 不碰沙箱）。所有角色都带 `-sandbox=k8s`：没有它，Worker 不登记沙箱工具、Janitor 不销毁工作区（2026-11-21 修正：此前的清单漏了这一项）；只有 sandbox 与 janitor 角色构造 Provider |
+| sandbox-ctl | 沙箱控制器 | 沙箱队列深度 | 单独节点池 + gVisor 的 RuntimeClass（有 KVM 的部署可改用 Kata；ADR-0053 的 2026-11-21 选型结论）；只有这个角色（与 Janitor，后者销毁关闭 Session 的沙箱）持有沙箱命名空间内的 K8s API 权限，不挂载节点的 `docker.sock`（ADR-0008：受信控制器与不可信沙箱不同 Pod，网关与 Worker 不碰沙箱）。所有角色都带 `-sandbox=k8s`：没有它，Worker 不登记沙箱工具、Janitor 不销毁工作区；只有 sandbox 与 janitor 角色构造 Provider |
 | janitor | 关闭、删除、保留策略、清理、远期停放迁移 | 固定 1～2 个 | 靠租约互斥；小规模部署可并入 worker-bg |
 | Call 中转 | 音频中转、转写、run_task | 并发通话数（每路网关收发约 160KB/s） | 初期留在 gateway；带宽或 CPU 挤占 SSE 时拆成同镜像的独立角色，客户端由 CallStart 的应答指向它 |
 | migrate | 应用迁移 | 一次性 Job | 发布流水线中先于滚动更新；含 `CREATE INDEX CONCURRENTLY` 的迁移以 `-- yanshi:no-transaction` 单独执行 |
@@ -59,7 +61,7 @@ worker        worker-bg     sandbox-ctl        janitor
 ## 4. 基础设施
 
 - **PostgreSQL。** 每个分片一个主库加同步备库；已确认的 Event 不能因故障切换丢失或 seq 倒退，所以同步复制是硬要求，旧主须被隔离（fencing）后才允许新主接受写入。连接分两类：SQL 经 PgBouncer 事务模式复用；`LISTEN` 与迁移锁必须直连（事务池不保留会话状态），因此 serve 需要两个 DSN（§6）。故障切换后 `pg.Notifier` 重连、清空缓存并唤醒全部等待者，日志末尾对账补上期间的事件。
-  - **长事务约束（生产基线，2026-11-22）。** 同库的长事务会推迟所有业务线的出站水位（ADR-0046，[M7 §6](./m7-kernel-primitives.md#6-出站流outbox)）。在线角色的数据库角色设 `statement_timeout = 5s`、`idle_in_transaction_session_timeout = 5s`（`ALTER ROLE … SET`），整个事务的时长由应用 context 限制；实例设 `max_prepared_transactions = 0`；迁移、备份与报表使用独立角色与各自的超时，只读分析与备份优先走备库。上线前用出站水位滞后与最老事务指标确认这些设置生效。
+  - **长事务约束（生产基线）。** 同库的长事务会推迟所有业务线的出站水位（ADR-0046，[M7 §6](./m7-kernel-primitives.md#6-出站流outbox)）。在线角色的数据库角色设 `statement_timeout = 5s`、`idle_in_transaction_session_timeout = 5s`（`ALTER ROLE … SET`），整个事务的时长由应用 context 限制；实例设 `max_prepared_transactions = 0`；迁移、备份与报表使用独立角色与各自的超时，只读分析与备份优先走备库。上线前用出站水位滞后与最老事务指标确认这些设置生效。
 - **对象存储。** 任何 S3 兼容实现（ADR-0011）；私有化环境用 SeaweedFS、MinIO 或 Ceph RGW。
 - **入口。** 支持 WebSocket 升级与小时级空闲连接；SSE 与 WebSocket 不经过会缓冲响应的中间层。握手限速与带抖动的 `Retry-After` 由网关自身处理。
 - **可观测性。** 指标在 peer-addr 的 `/metrics`，只记录 ID（ADR-0015）。`yanshi_db_pool_*` 由一个进程级收集器汇总活动分片的 SQL 池，沿用单库的无标签指标，不含独立直连池；来源随存储关闭注销，详见 [M2 扩容压测](./m2-scale-test.md) §3。各角色用 `serve -log-format json -trace` 向 stderr 输出 JSON 行。日志格式默认 `text`，追踪默认关闭。
@@ -105,11 +107,11 @@ Janitor 的 Sweep 同时把 Horizon 内的远期停放移回工作队列（[M7 �
 
 `internal/app.Sharded` 在装配层把每库一整套 `Stores` 组合起来；每库由 `PostgresShard` 构造自己的 Log、三类 Queue、Waking、Snapshots、Outbox 与其他存储。在线方法以参数中的真实键经 `Locator` 选唯一分片，不逐库探测。PG 工件与索引的 `Select` 只断言目标就是本库，不再另选连接。内存分片沿用同一包装，serve、sim、eval、e2e 仍经 `app.Stores` / `app.NewCore` 装配。
 
-所有 ID 都带版本与槽位；无版本或损坏的 ID 报错，不回退任何库。旧格式 ID 的兼容（兼容清单、库 0 回退、历史预检）已于上线前删除（2026-11-15，[ADR-0051](../adr/0051-shard-slots-and-id-location.md) §5），任何单元都可以把槽位分到多个库，迁槽按 ADR-0051 §5.4 停写进行。
+所有 ID 都带版本与槽位；无版本或损坏的 ID 报错，不回退任何库，也不兼容旧格式 ID（[ADR-0051](../adr/0051-shard-slots-and-id-location.md) §5）。任何单元都可以把槽位分到多个库，迁槽按 ADR-0051 §5.4 停写进行。
 
 #### 配置与迁移
 
-不传 `-shards` 且未设置 `YANSHI_SHARDS` 时，保持原单库入口：`-pg-dsn`、可选的 `-pg-listen-dsn`，全部槽位到库 0。内存开发入口同样保持原行为。
+不传 `-shards` 且未设置 `YANSHI_SHARDS` 时使用单库入口：`-pg-dsn`、可选的 `-pg-listen-dsn`，全部槽位到库 0。内存开发入口同样是单库。
 
 多库使用受控 JSON 文件；`serve -storage postgres -shards <file>` 与 `yanshi migrate -shards <file>` 读取同一文件，也可用 `YANSHI_SHARDS` 指定文件路径。SQL 和直连 DSN 都必须显式填写，不从数组位置推断分片号：
 
@@ -130,7 +132,7 @@ Janitor 的 Sweep 同时把 Horizon 内的远期停放移回工作队列（[M7 �
 }
 ```
 
-文件包含凭据时按 Secret 管理；DSN 不写日志。解析拒绝未知字段、重复字段、缺失版本、重复或缺失分片、遗漏 DSN。迁移 0041 建立固定 `public.shard_identity`（Global，每库各一行），含随机 `instance_id` 与配置中的 `shard_id`。分片迁移先应用 schema，再用 INSERT ON CONFLICT 初始化空身份，随后只读核对，绝不改绑已有分片号。固定 public 防止两个 schema 把同一个 database 伪装成两个分片。SQL/直连必须读取同一身份和业务 schema；实例 ID 不得跨片重复，DSN 互换或重复都拒绝。运行角色只需 SELECT 身份表，不再依赖 `pg_control_system()`。主备复制保留该行，切换协议与旧主隔离见 §10。
+文件包含凭据时按 Secret 管理；DSN 不写日志。解析拒绝未知字段、重复字段、缺失版本、重复或缺失分片、遗漏 DSN。迁移 0041 建立固定 `public.shard_identity`（Global，每库各一行），含随机 `instance_id` 与配置中的 `shard_id`。分片迁移先应用 schema，再用 INSERT ON CONFLICT 初始化空身份，随后只读核对，绝不改绑已有分片号。固定 public 防止两个 schema 把同一个 database 伪装成两个分片。SQL/直连必须读取同一身份和业务 schema；实例 ID 不得跨片重复，DSN 互换或重复都拒绝。运行角色只需 SELECT 身份表。主备复制保留该行，切换协议与旧主隔离见 §10。
 
 生产先运行 `yanshi migrate -shards <file>`，再让各角色以 `-migrate=false` 启动；开发可用 `-migrate=true` 逐库迁移。每库使用自己的 SQL 池、直连池与 Notifier；迁移锁只走直连，启动检查可达 SQL 入口的迁移与身份，并启动每库独立重连的 Notifier。`-migrate=false` 时暂时不可达的库保留池、等待恢复，不阻止健康片冷启动；可达库身份/迁移错误仍阻止启动。恢复目标必须再次通过身份、schema 与迁移校验。所有角色使用相同配置，全部角色合在一个进程仍可运行。`notify-shards` 只控制每库内部的通知频道数，与数据库分片数无关。
 
@@ -159,25 +161,19 @@ Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，
 
 `GET /v1/outbox?shard=N` 读指定片，游标同时绑定分片和 epoch；跨片使用返回 403。`/v1/outbox/shards` 返回配置中全部分片及 `version`/`identity`，每项含状态、安全起点 H 和该片槽位列表，失联项保留且没有 H。每片独立订阅和周期复查。
 
-xinli 多片消费从该枚举启动每片独立的长轮询、退避和恢复。应用迁移 0009 将 `outbox_recovery` 主键扩为 `(business_line,shard)`；-1 保留单片旧进度和短事务互斥行，多片各自从新 H 对账，不重用旧游标。恢复仅重放本片 Session；已取得 H 的片在账号/索引对账等待期间仍接收出站，只有完整对账与追赶后才进入 follow。进度中的恢复 Revision 区分收页与恢复的并发写入，CAS 冲突有界合并最新游标，不按断网退避；重置会使旧恢复步骤失效。每片事务保留业务线锁与账号终态检查，避免删除后迟到页复活通知。重试日志包含阶段、分片、固定错误类别与相关 ID。应用不依赖内核包。
+xinli 按 `/v1/outbox/shards` 的枚举逐片独立长轮询、退避与恢复，规则见 [M7 §6.5](./m7-kernel-primitives.md#65-游标过期恢复) 的"多分片消费与恢复"；应用不依赖内核包。
 
-新增 `TestShardedConsistency` 在内存与两个真实 database 上跑适用存储套件（旧夹具全部留库 0，跨片键另测）；`TestShardedRouting`、队列/故障/事务与启动配置测试覆盖两库边界。`pgtest.Database` 创建随机、可清理 database，测试角色需要 CREATEDB；既有 Docker PostgreSQL 测试角色满足该前提，schema 只用于每库内部的用例隔离。
+`TestShardedConsistency` 在内存与两个真实 database 上跑适用存储套件（已有夹具全部留库 0，跨片键另测）；`TestShardedRouting`、队列/故障/事务与启动配置测试覆盖两库边界。`pgtest.Database` 创建随机、可清理 database，测试角色需要 CREATEDB；既有 Docker PostgreSQL 测试角色满足该前提，schema 只用于每库内部的用例隔离。
 
-分片差分采用方案 (a)：模拟队列只读各库头部候选，按优先级、全局逻辑入队/归还顺序选择，并涵盖 Waking 内部入队。生产仍公平轮转。`CompareShards` 仅在新差分种子启用：保留全部 Session 日志、状态指纹，出站列表按 Session/seq/信封 ID 规范化，忽略跨库不存在的全局插入顺序；C5a 直接核对各库全部信封，不测试 C5b 的流游标。普通单库种子不启用该选项、不改变原指纹定义。新增单库内存/双库内存/双库 PG 三方比较，逐库删除不变量，以及 Session 分布、跨片父子与同用户跨片 Session 计数；短 Horizon 另外要求远期停放和提升覆盖。
+分片差分：模拟队列只读各库头部候选，按优先级、全局逻辑入队/归还顺序选择，并涵盖 Waking 内部入队。生产仍公平轮转。`CompareShards` 仅在分片差分种子启用：保留全部 Session 日志、状态指纹，出站列表按 Session/seq/信封 ID 规范化，忽略跨库不存在的全局插入顺序；它直接核对各库全部信封，不测试流游标。普通单库种子不启用该选项。差分包括单库内存/双库内存/双库 PG 三方比较，逐库删除不变量，以及 Session 分布、跨片父子与同用户跨片 Session 计数；短 Horizon 另外要求远期停放和提升覆盖。
 
 `make check` 默认包含 3 个双库种子，`make sim` 以 `-sim.shardseeds=100` 增加同量级双库种子。
 
-`TestDayShards` 使用两个真实内核 database 与独立 xinli 进程，覆盖两片创建、输入、Run、跨片委托、级联删除、EndUser 注销及两片出站消费，并用 TCP 代理切断一片的实际 SQL/LISTEN 连接、验证健康输入/Run/创建/消费继续及恢复后续传；`make check` 和 `make day-short` 都包含它。使用脚本模型、最多 32 次寻找跨片父子，测试打印总耗时并断言小于 60 秒；正常预期约 10–20 秒，具体耗时以对应源码摘要的远端报告为准。冷启动要求两片持久进度均完成 follow，并校验版本、分片与非空游标；失败诊断只读取恢复阶段、版本与 ID，不输出游标。`TestShardOutageHealthySessionContinues` 覆盖可用性接缝上的故障与恢复，真实 TCP 断片恢复由双库 day 场景覆盖，角色探针与冷启动另由装配测试覆盖。P4 仍不做在线迁槽、自动再平衡、旧数据迁出库 0 或网关通知归属。
+`TestDayShards` 使用两个真实内核 database 与独立 xinli 进程，覆盖两片创建、输入、Run、跨片委托、级联删除、EndUser 注销及两片出站消费，并用 TCP 代理切断一片的实际 SQL/LISTEN 连接、验证健康输入/Run/创建/消费继续及恢复后续传；`make check` 和 `make day-short` 都包含它。使用脚本模型、最多 32 次寻找跨片父子，测试打印总耗时并断言小于 60 秒（正常约 10–20 秒）。冷启动要求两片持久进度均完成 follow，并校验版本、分片与非空游标；失败诊断只读取恢复阶段、版本与 ID，不输出游标。`TestShardOutageHealthySessionContinues` 覆盖可用性接缝上的故障与恢复，真实 TCP 断片恢复由双库 day 场景覆盖，角色探针与冷启动另由装配测试覆盖。不做在线迁槽、自动再平衡或网关通知归属（§8）。
 
 ### 到期表的首次升级与回滚
 
-当前没有真实用户，这次升级采用一次性替换，作为前述通用滚动发布流程的例外，不加兼容开关。旧版本不认识 work_dues，也不使用新版本的事务锁，不能与已启用到期表的新写入者混跑。
-
-1. 先执行 schema 迁移（包含 work_dues 及其并发索引），旧版本此时尚不写到期表。
-2. 停止流量和提交任务的入口，停止并排空全部队列写入者，包括 gateway、两类 Worker、Janitor，以及任何直接写队列的进程；确认没有旧写入者仍在运行。
-3. 一次性替换为新版本后恢复全部角色与流量，确保 Janitor 同时运行。
-
-回滚前同样停止流量与全部队列写入者，再用新版本的一次性维护进程构造 Session 队列，反复调用 `Queue.Promote`，before 设为覆盖 work_dues 全部 due_at 的远未来（例如全部期限早于 9999 年末时使用该时刻），limit 可用 1000，直到到期表为空；每批检查错误，失败则重试维护，不能启动旧版本。该维护直接调用 Promote，不受 Janitor 的 Sweep 时间预算限制；候选扫描仍只读，每个 Session 独立事务。它会保留类别、ord、ready_at 和精确 parked_until，不能用 Enqueue 代替，否则会提前唤醒。确认 `SELECT count(*) FROM work_dues` 为零后再启动全部旧版本进程；保留新增表和迁移记录，不回退 schema。远期项回到 work_items 后，旧版本仍按 parked_until 执行，但会重新承担百万停放的认领扫描代价。
+远期停放的到期表（work_dues）首次上线采用停写后一次性替换，已完成；旧版本不认识 work_dues，不能与新写入者混跑。回滚到这样的版本之前，须先停止流量与全部队列写入者，用新版本的一次性维护进程反复调用 `Queue.Promote`（before 设为覆盖全部 due_at 的远未来）把到期表移回 work_items，确认 `SELECT count(*) FROM work_dues` 为零后再启动旧版本；不能用 Enqueue 代替（会丢失 ord 与 parked_until、提前唤醒），不回退 schema。
 
 ## 8. 未做
 
@@ -241,8 +237,6 @@ xinli 多片消费从该枚举启动每片独立的长轮询、退避和恢复�
 | 同上 | Persona writes | passed | 7382ms | 3607ms | 33ms | http_503=3、timeout=1（人为暂停的未知上传，3 秒截止，之后按原 ID 对账） | 3002ms |
 | 同上 | Persona deletions | passed | 3077ms | 523ms | 32ms | http_503=2 | 2ms |
 
-切换窗口包含驱动的人为验证步骤（暂停的提交、健康片操作），不是生产 RTO 承诺。
-
 当前预算分层如下，均保留调用方更短期限：
 
 | 层 | 预算 | 范围与原因 |
@@ -256,7 +250,7 @@ xinli 多片消费从该枚举启动每片独立的长轮询、退避和恢复�
 | 普通认证请求 / Persona 查询与命令 HTTP | 30 秒 | 恢复正常排队与执行余量；默认 HTTP transport 的 TCP/TLS 建连各 1 秒，不限制正常响应头计算为 1 秒 |
 | 已有 MCP 工具调用 | 15 秒 | 保留一天场景原有注册值，不变更模型、AgentDef 或结果判定 |
 
-**为什么分层**：快速有界失败只用于"不可达、无法开始"（建连、握手、借连接）；正常的锁排队、全量账本读写与回调使用宽裕上限。曾经把 Persona 完整操作统一限制为 2 秒、owner 等待限制为 1 秒，failover 演练能通过，但真实模型的一天（`make day-ark`，以 main 对照）中下午整理两次未完成：`file_day / file_changes / captures` 经内核 Worker→MCP→Persona Store、不经 query/command 客户端，正常并发下的排队与账本读写超过 2 秒即成为工具错误。由此确定上表的分层，并在 `day-ark` 报告中增加逐阶段诊断（工具 `is_error` 与按工具计数、存储与编排告警、HTTP 状态、任务错误类别与重试），因为 `failed_runs=0` 不能证明执行层没有故障。
+**为什么分层**：快速有界失败只用于"不可达、无法开始"（建连、握手、借连接）；正常的锁排队、全量账本读写与回调使用宽裕上限。`file_day / file_changes / captures` 经内核 Worker→MCP→Persona Store、不经 query/command 客户端，过短的上限（例如完整操作 2 秒、owner 等待 1 秒）能通过 failover 演练，却会让真实模型一天（`make day-ark`）中正常并发下的排队与账本读写成为工具错误。`day-ark` 报告因此含逐阶段诊断（工具 `is_error` 与按工具计数、存储与编排告警、HTTP 状态、任务错误类别与重试），因为 `failed_runs=0` 不能证明执行层没有故障。
 
 Persona 不可达返回固定 503 与 `Retry-After: 1`，凭据无效仍为 401（鉴权存储错误不伪装为 401）。演练中故意暂停于提交前的上传持有应用 owner gate；它因 3 秒截止取消后在被切断的连接上失败、回滚并释放 gate，同 owner 的 GET 随后进入 Persona 并得到 503；即使 gate 未释放，15 秒等待也有界返回 503。Persona 可用性探针使用 20 秒客户端上界、不接受状态 0；内核探针为 3 秒。没有为加速切换放开串行或盲重试写入。
 
@@ -275,7 +269,7 @@ Persona 不可达返回固定 503 与 `Retry-After: 1`，凭据无效仍为 401�
 
 负载按槽位均分（各 8 个 EndUser、32 个 Session），每库写入约为单库的一半；吞吐与延迟基本不变，因为客户端并发为 1 且两个 database 共用一个 PG 实例——这一结果只说明分摊正确，不说明多机扩容能力。
 
-结果文件分别为 `eval-results/failover/capacity-1.json`、`capacity-2.json`。故障隔离使用 §10.2 内核演练的两个独立 PG 实例验证，容量入口不再切断同实例中的单 database；不将前者的故障隔离结论当作后者已有独立资源。Persona 一年账本＋八天原文的追加、分页、重交、擦除、p50/p99、SQL 与装载成本仍见 [Persona 架构容量章节](./persona-architecture.md#persona-大工作集成本a14)，本入口补内核出站与双库分摊，不替代 A14 配方。
+结果文件分别为 `eval-results/failover/capacity-1.json`、`capacity-2.json`。故障隔离使用 §10.2 内核演练的两个独立 PG 实例验证，容量入口不切断同实例中的单 database；不将前者的故障隔离结论当作后者已有独立资源。Persona 一年账本＋八天原文的追加、分页、重交、擦除、p50/p99、SQL 与装载成本仍见 [Persona 架构容量章节](./persona-architecture.md#persona-大工作集成本a14)，本入口补内核出站与双库分摊，不替代 A14 配方。
 
 ### 10.4 Mac mini 命令
 

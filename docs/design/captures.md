@@ -1,6 +1,6 @@
 # 旁听：attested 页与渲染器
 
-> 状态：已实现。按 [ADR-0050](../adr/0050-capture-text-in-the-business-line.md)，旁听原文在业务线，内核 Capture 提交、流、读取位置与交付确认已退役。本文只描述内核仍负责的可信页、渲染、审核、来源推导与引用。
+> 状态：已实现。按 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，旁听原文在业务线，内核 Capture 提交、流、读取位置与交付确认已退役。本文只描述内核仍负责的可信页、渲染、审核、来源推导与引用。
 >
 > 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053 为准（[ADR 索引](../adr/README.md)）。
 
@@ -39,13 +39,13 @@ HTTP、Connection 与三个 SDK 均不再提供旁听提交。原文提交接口
 
 ## 7. 信任：写入闸门与注入判断
 
-佩戴者的话算用户原话，他人的话算外部内容（ADR-0036）。判断依据是结构化的说话人字段，由平台推导为来源（`session.Provenance`：佩戴者为 `FromUser`，他人为 `FromOther`，ADR-0039）：
+佩戴者的话算用户原话，他人的话算外部内容（ADR-0052）。判断依据是结构化的说话人字段，由平台推导为来源（`session.Provenance`：佩戴者为 `FromUser`，他人为 `FromOther`，ADR-0052）：
 
 - **Memory 写入闸门**（`internal/runtime/memgate.go`）：佩戴者的旁听片段可以作为 `memory_save` 的依据；调用结果中含有未拦截的他人片段时，上下文视为含外部内容。拦截的片段没有内容，不算。效果是：佩戴者说"我不吃香菜"可以直接记住；从他人发言中得出、佩戴者没有说过的内容，写入前需要用户批准。他人在话里写上"[佩戴者]"不起作用。
 - **注入判断**：含有他人片段的调用结果是待判断的结果，只把他人的话交给判断（佩戴者的话与平台写的说明不是外部内容），沿用 `decision.ToolResultInjection` 这个判断种类。
 - **健康类**：情绪、压力、心理状态只能写入 `health`，业务线未开启 `memory: {health: true}` 时被拒绝（ADR-0022）；该类别的界定写进整理 Agent 的指令，并有评测覆盖。
 
-说话人标签由同业务线可信登记的服务给出，yanshi 无法验证。标错时他人的话会被当作用户原话：注入判断不检查它（判断只看他人与外部来源，且目前只以影子模式记录），它还可以为 `memory_save` 提供用户原话依据。不依赖标签的兜底是白名单中没有高风险能力、高风险能力须审批（ADR-0050 对 ADR-0036 的补记）。
+说话人标签由同业务线可信登记的服务给出，yanshi 无法验证。标错时他人的话会被当作用户原话：注入判断不检查它（判断只看他人与外部来源，且目前只以影子模式记录），它还可以为 `memory_save` 提供用户原话依据。不依赖标签的兜底是白名单中没有高风险能力、高风险能力须审批（ADR-0052）。
 
 ## 8. Retention 按 AgentDef 覆盖
 
@@ -66,7 +66,7 @@ retention:
 - PostgreSQL：迁移 `0016_sessions_agent_idle.sql` 与 `0017_sessions_agent_closed.sql` 分别建 `(business_line, agent, last_input_at) WHERE closed_at IS NULL` 与 `(business_line, agent, closed_at) WHERE closed_at IS NOT NULL`。排除若干 AgentDef 的查询仍走原有的业务线索引。
 - `lifecycletest` 覆盖覆盖与排除，内存与 PostgreSQL 两种实现都要通过。
 
-## 9. 删除（ADR-0015、ADR-0050）
+## 9. 删除（ADR-0015、ADR-0052）
 
 原文由业务线按保留期删除，擦除时在业务库删除原文并按依据级联派生对象，再删除当天的工作 Session。内核中已读页、回复与调用参数的副本随 Session 删除。擦除与绝对删除期限使用 erasure、retention 原因，保留既有 Memory；清理完成后由用户决定是否删除依据可能落在擦除范围内的 Memory。流程见 [xinli 原文擦除](./xinli-captures.md) §13。
 

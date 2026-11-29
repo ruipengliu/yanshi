@@ -13,9 +13,10 @@ model: haiku
 
 ## 步骤
 
-1. 选执行入口：`command -v dev` 有输出时，在工作目录内经 `dev` 在 Mac mini 上运行（本机没有 Go 与 make）：`dev check` / `dev sim` / `dev eval EVAL_FLAGS="…"` / `dev test <包> <参数>`（`go test` 换成 `dev test`，它默认带 `-race`）。没有 `dev` 时直接用 `make` 与 `go test`。
-2. 输出写入 `/tmp/checker-<目标>-<时间戳>.log`，结尾追加退出码：
-   `(<命令> > $LOG 2>&1; echo "exit $?" >> $LOG)`
+1. 选执行入口：`command -v dev` 有输出时，在工作目录内经 `dev` 在 Mac mini 上运行（本机没有 Go 与 make），不必读 `.local/macmini/README.md`：`dev check` / `dev sim` / sim-quick 为 `dev sim SIM_SEEDS=400 SIM_PGSEEDS=20 SIM_SHARDSEEDS=20` / `dev eval EVAL_FLAGS="…"`（只跑 xinli：`dev run 'make eval-xinli EVAL_FLAGS="…"'`）/ `dev test <包> <参数>`（`go test` 换成 `dev test`，它总是带 `-race`；不要 `-race` 时用 `dev run 'go test …'`）。没有 `dev` 时直接用 `make` 与 `go test`。
+2. 输出写入 `/tmp/checker-<目标>-<时间戳>.log`，结尾追加退出码（`dev` 的标准输入接 `/dev/null`，不要接管道）：
+   `(<命令> < /dev/null > $LOG 2>&1; echo "exit $?" >> $LOG)`
+   - 卡住：日志停在"同步 … → Mac mini"一行超过 10 分钟，或 `timeout 30 ssh macmini true < /dev/null` 超时而 `timeout 60 ssh -o ControlMaster=no -o ControlPath=none macmini true < /dev/null` 成功（共享 SSH 主连接僵死）。这时 `kill -INT` 自己的 `dev` 进程（退出码 130，远程锁释放），不动其他进程与主连接，回报"同步卡住"及上述两条命令的结果；排查细节见 `.local/macmini/README.md` 的"故障排查"。
    - eval 在 `EVAL_FLAGS` 末尾加 `-logs`，以便第 4 步查看失败过程。经 `dev` 时密钥已在远程配置；直接用 `make eval` 时先加载：`set -a; . ~/.config/yanshi/ark.env; set +a`（`call-*` 用例再加 `volc-speech.env`）。
    - check 与 test 用前台运行、超时 600000 ms；sim 与 eval 可能超过 10 分钟，后台运行，再用 `until grep -q '^exit' $LOG; do sleep 15; done` 分段等待（每段超时 600000 ms），直到出现退出码。
 3. 退出码为 0：完成。

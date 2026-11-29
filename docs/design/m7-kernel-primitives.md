@@ -1,21 +1,15 @@
-# M7 内核补充：Capture 正文存储、擦除、交付确认、定时、出站流、单次调用
+# M7 内核补充：定时、出站流、单次调用、档位、重答与 EndUser 删除屏障
 
-> 状态：设计（2026-10-27），经 Codex 两轮评审后修订（[评审记录](../review/2026-10-27-persona-architecture-review.md)）；交付确认（§11）已删除，EndUser 删除屏障（§12）已实现，定时已全部实现（含 xinli-assistant 版本 2 使用、评测拨钟、pgqueue 内部到期表，压测结果见 §13），P3 已全部实现并验证（单次调用、档位、重答与 `speaker_ref`；[整体架构](./persona-architecture.md) §13 的 Q77–Q90；首字延迟压测见 §13）；P4 的出站流按 Q105–Q106 改写并已实现（含多分片，ADR-0051） · **§2–§4、§11 由 [ADR-0050](../adr/0050-capture-text-in-the-business-line.md) 取代**（旁听原文存放在业务线；§11 已删除），§5 按 P2 的讨论改写（没有窗口），§6 按 P4 的 Q105、Q106、Q117、Q118 改写 · ADR-0044（已取代）、ADR-0045、ADR-0046、ADR-0047、ADR-0049（已取代）、ADR-0050 · 来由：[xinli 与 persona agent 的整体架构](./persona-architecture.md) §2.3 · 依赖：[M0 核心原语](./m0-core-primitives.md)、[旁听](./captures.md)、[输入、触发与外部循环](./m5-inputs-triggers-loops.md)、[Session 生命周期](./m2-session-lifecycle.md)（ADR-0015）、[Memory 与 Grant](./m4-memory-grant.md)、[配额与用量](./m4-quota-usage.md)、[模型调用](./model-calls.md) · 术语：`CONTEXT.md` 的 Erasure、CaptureCorrection、Ack、Schedule、Outbox、Oneshot、Tier、Redo
+> 状态：§5–§10、§12 已实现；§2–§4、§11 已由 [ADR-0052](../adr/0052-attested-results-and-provenance.md) 取代（旁听原文存放在业务线） · 决定：[ADR-0045](../adr/0045-schedules-in-the-kernel.md)（定时）、[ADR-0046](../adr/0046-business-line-outbox.md)（出站流）、[ADR-0047](../adr/0047-oneshot-model-calls.md)（单次调用）、ADR-0052 · 来由：[xinli 与 persona agent 的整体架构](./persona-architecture.md) §2.3 · 依赖：[M0 核心原语](./m0-core-primitives.md)、[旁听](./captures.md)、[输入、触发与外部循环](./m5-inputs-triggers-loops.md)、[Session 生命周期](./m2-session-lifecycle.md)（ADR-0015）、[Memory 与 Grant](./m4-memory-grant.md)、[配额与用量](./m4-quota-usage.md)、[模型调用](./model-calls.md) · 术语：`CONTEXT.md` 的 Schedule、Outbox、Oneshot、Tier、Redo
 >
-> 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053 为准（[ADR 索引](../adr/README.md)）。
+> 2026-11-29 删去已被取代的章节与讨论过程，原文见 git 历史（提交 9e7368d）。
 
-xinli 落地需要内核补上的原语。每一项都按[整体架构](./persona-architecture.md) §9 的判据给出理由：第二条业务线也会需要，并且业务侧做不到或做了不安全。业务语义（交谈、承诺、项目、人）一律不进内核。
+xinli 落地需要内核补上的原语。这些原语按 ADR-0043 原先的判据记下理由：第二条业务线也会需要，并且业务侧做不到或做了不安全；该判据已于 2026-11-29 由 [ADR-0071](../adr/0071-kernel-extension-interfaces-ahead-of-business-lines.md) 取代。业务语义（交谈、承诺、项目、人）一律不进内核。
 
 ## 1. 总览
 
-> ADR-0050 之后，下表中 §2、§3、§4、§11 的行不再实施（§11 已实现的部分按退役条件删除），原文、擦除与纠错由业务线负责；内核新增的可信结构化片段、写日志前审核、擦除即删除工作 Session 与绝对删除期限见 ADR-0050 与[整体架构](./persona-architecture.md) §11。
-
 | § | 原语 | 判据 | 阶段 |
 |---|---|---|---|
-| 2 | Capture 正文存储；`captures` 结果只存引用；统一展开器；读取 API | 原文要能物理擦除且只有一份；100 万 DAU 时每天约 500 GB 原文 | P1 |
-| 3 | 擦除（Erasure） | 部分删除要物理删除，业务侧碰不到日志 | P1 |
-| 4 | 原文修订（CaptureCorrection） | 日志只追加，业务侧改不了原文 | P1 |
-| 11 | 交付确认（Ack） | 读取位置现在随 Run 完成提交，"读过"不等于"业务已保存"；只有平台能决定位置 | P1 |
 | 12 | EndUser 删除屏障 | 注销期间按 EndUser 的写入（新 Session、用量、档位）可能复活数据 | P1 |
 | 6 | 出站流（Outbox） | 无在线客户端时可靠发现运行事件；业务侧无法与内核日志原子提交 | P4b，已实现 |
 | 5 | 定时（Schedule） | 业务侧提交的输入在投影中是用户原话 | P2 |
@@ -24,102 +18,29 @@ xinli 落地需要内核补上的原语。每一项都按[整体架构](./person
 | 9 | 重答（Redo） | 只有平台能让 Transcript 略去被重做的 Run | P3 |
 | 10 | 说话人引用（`speaker_ref`） | 契约字段 | P3 |
 
-触发（ADR-0040）已由 ADR-0050 取消，没有实施（2026-11-14 修订：原写"按 m5 §6 实现，放在 P2"）。
+§2–§4、§11 已由 ADR-0052 取代，不再列出。流上的触发已取消、没有实施（ADR-0052）；按钟点开启 Run 用定时（§5、ADR-0045）。
 
 ## 2. Capture 正文存储
 
-### 2.1 为什么移出日志
-
-- **擦除。** 擦除要改动原文，而事件日志只追加（ADR-0004）。原文在单独的存储中，擦除只改那里，日志依然不可变。现在 `captures` 的工具结果在日志中复制了一份原文，也要去掉。
-- **容量。** 正文占旁听 Session 日志的绝大部分；与元数据分开后，日志、快照与回放都随之变小。
-- **先例。** 工件就是这样做的：Event 中只放 `artifact://` 引用（[工件](./m2-artifacts.md)）。日志决定有哪些片段、谁说的、何时说的、修订到第几版、是否被擦除；存储只保存文字。"Event 日志是唯一事实源"仍然成立。
-
-### 2.2 存储
-
-```sql
--- 分区父表：按 Session 创建日期按天分区；分片键为 session_id（ADR-0028）。
-CREATE TABLE capture_segments (
-    session_id  text   NOT NULL,
-    seq         bigint NOT NULL,   -- CaptureAppended 或 CaptureCorrected 的事件序号
-    idx         int    NOT NULL,   -- 段序号，与引用编号 #seq.idx 一致
-    version     int    NOT NULL,   -- 0 为原文，修订依次加一（§4）
-    day         date   NOT NULL,   -- 分区键：Session 创建的日期
-    text        text   NOT NULL,   -- 擦除后为空
-    PRIMARY KEY (day, session_id, seq, idx, version)
-) PARTITION BY RANGE (day);
-```
-
-- 契约：`CaptureSegment.text` 在日志中不再填写（字段编号保留，`buf breaking` 通过；旧日志不再读取，见 §15）；提交接口的 `text` 不变，由 service 拆出写入存储。`CaptureAppended` 只含说话人、`speaker_key`、`speaker_ref`、时间、`redacted`。
-- **写入**：旧设计的内核采集决策中，事件与片段在同一事务中写入（同一 Session 键、同一分片），经 `lifecycle.Recheck` 先写、后查删除记录。
-- **读取**：capture 包中新的 `Store` 接口，内存与 PostgreSQL 两种实现，通过新的一致性套件 `capturetest`；在 `app.Stores` 中构造、在 `app.SessionData` 登记，接入 `internal/sim` 的差分测试与删除不变量。
-
-### 2.3 删除与分区
-
-- **删除仍按 Session 精确执行。** Retention 到期或用户删除时，Janitor 照常逐 Session `DELETE` 片段（ADR-0015 的语义不变：删除记录写入即对 API 不可见，Janitor 随后物理删除）。
-- **分区只用于回收空间。** 一个分区中的 Session 全部删除后，Janitor 整片删除它，死元组不靠 vacuum 回收。"物理删除"分两层写进部署文档：行在 Janitor 完成时对任何读取都不存在；磁盘空间在分区删除时回收（MVCC 旧版本在此之前仍占空间，备份同 ADR-0015）。
-- **分区寿命有上界**：声明了流的 AgentDef 加载时校验 Retention 必须有 `close_after_open`（新增：自创建起多久强制关闭，旁听 Session 设为 72h）与有限的 `delete_after_close`，所以只有短期保留的 Session 写入这张表，一个分区不会被长期保留的 Session 拖住。
-- 这是缓解，不是容量问题的终点：逐行 `DELETE` 仍有 WAL 与索引成本，按 §13 的压测确定单分片容量。
-
-### 2.4 统一展开器
-
-`captures` 工具结果中的旁听片段内容块只带引用与元数据，不带文字。凡是需要文字的地方，都经同一个展开器（capture 包中新的 `Expander`）解析，不各自读存储：
-
-| 使用方 | 现在 | 改为 |
-|---|---|---|
-| Transcript 组装请求（`model.ExpandCaptures`） | 读内容块中的文字 | 经展开器 |
-| 来源推导（`session.Provenance` 的旁听片段，`provenance.go` 的 `resultPieces`） | 读内容块中的文字 | 产出引用；写入闸门与注入判断经展开器取文字 |
-| 注入判断的缓存 | 按 `call_id` | 按 `call_id` 与该结果中片段的版本；擦除或修订后重新判断 |
-| `cite_captures`、读取 API、单次调用 | — | 经展开器 |
-
-- **按日志前缀解析。** 展开器的输入是"日志前缀 + 引用"：版本取该前缀中可见的最新 `CaptureCorrected`，前缀中有覆盖它的 `CaptureErased` 时一律返回占位，即使存储尚未清空。所以同一个日志前缀总是展开出同样的文字，模型请求、闸门与判断看到的一致，`Worker.Step` 的确定性不变。
-- **"请求前缀稳定"的显式例外**：擦除与修订会改变已发出的内容，使该 Session 之后的请求前缀变化一次。它们都很少；评测报告的"缓存命中"列照常监控。
-
-### 2.5 读取 API
-
-`GET /v1/sessions/{id}/captures?after=<位置>&limit=`：用户令牌与服务令牌都可读（授权与 `events` 相同），经展开器返回片段（引用、说话人、时间、文字或占位、是否修订过）。App 展示原文、BFF 的实况预览用它。加入 `authz_test.go` 的矩阵。
+（已由 ADR-0052 取代：原文存放在业务线，见 [xinli 旁听](./xinli-captures.md) §13；内核只采信同一业务线登记的结构化页，见[旁听](./captures.md) §12。）
 
 ## 3. 擦除（Erasure）
 
-**接口**：`POST /v1/sessions/{id}/captures/erase`，`{erase_id, from: "#57.0", to: "#63.4"}`（同一 Session 内的引用范围，含两端），用户令牌或服务令牌。Connection 与三个 SDK 同步提供（ADR-0024、ADR-0026）。
-
-**顺序**（与 ADR-0015 的"先记、后清"相同）：
-
-1. 决策：校验范围、按 `erase_id` 去重，追加 `CaptureErased{erase_id, from, to}`；**同一次决策中中断该 Session 的活跃 Run**（如果有）。Session 已关闭也可以擦除。
-2. 物理清空：`capture_segments` 中范围内所有版本的 `text` 置空。失败时由 Janitor 按日志中的擦除事件重试（持有者登记"待清空的擦除"）。
-3. 结果：`{erased: 段数, memories: [{id, content}]}`。`memories` 是本 Session 写入的、依据可能落在擦除范围内的有效 Memory（用写入闸门的依据判定对照被擦除的佩戴者原话），由 App 询问用户是否删除；内核不自动删除，同一条 Memory 可能还有其他依据。
-4. 出站流发出 `capture_erased`，信封带 Session、范围与 `erase_id`（§6）。
-
-**为什么中断活跃 Run，以及为什么不必重建压缩。** 声明了流的 AgentDef 加载时校验必须 `context.scope: run`（xinli-day 已是）：每个 Run 只看本轮，之前 Run 的回复、调用参数与压缩摘要都不进入之后的上下文。所以擦除之后，唯一可能还带着被擦除内容的上下文就是活跃 Run（含它的压缩摘要），中断它即可；之后的 Run 从读取位置重新读，看到占位。被中断的 Run 已经交给业务线的内容，由 Persona 按 §3 的跨层契约处理。
-
-**跨层契约**（Persona 实现，[整体架构](./persona-architecture.md) §3.2）：
-
-- Persona 收到 `capture_erased` 后，在同一事务中记下擦除墓碑（Session、范围）、按依据反向索引删除只依据被擦除片段的对象、把依据部分被擦除的对象标为不可读并移出检索向量。
-- 变更集提交的事务内检查墓碑：引用落在墓碑范围内的操作被拒绝。迟到的提交（引用核对在擦除之前、落库在之后）因此要么在墓碑之前落库、被随后的级联删除，要么在之后、被拒绝。
-- 擦除到 Persona 生效之间有一个出站流消费延迟的窗口，这期间 Persona 仍可能返回派生内容；BFF 在发起擦除后立即在 App 中隐藏相关对象。延迟上界计入出站流的监控。
-- 渲染：`captures`、读取 API 显示 `[已删除]`；`cite_captures` 对它们返回 `{ref, erased: true}`，不给说话时间。
-
-产品的隐私说明写明："删除这段谈话后，原文立即删除；基于它的整理结果随后删除。"
+（已由 ADR-0052 取代：业务线删除原文后再删除当天的工作 Session，见 ADR-0052 第 7 条与 [xinli 旁听](./xinli-captures.md) §13 的“擦除与删除一天”。）
 
 ## 4. 原文修订（CaptureCorrection）
 
-**接口**：`POST /v1/sessions/{id}/captures/corrections`，`{correction_id, ref: "#57.3", text}`，用户令牌（本人纠错）或服务令牌（应用层代为提交）。
-
-- 决策：校验引用存在且未被擦除；内容安全检查新文字（ADR-0021，违规即拒绝）；追加 `CaptureCorrected{correction_id, ref, version}`，新文字写入 `capture_segments` 的新版本，同一事务。
-- 说话人不变：他人的话被用户改过仍是他人的话（来源只看说话人字段，ADR-0039）。
-- 渲染：展开器取前缀中最新的版本，行尾标 `（已更正）`；依赖旧版本的注入判断重新做（§2.4）。
-- 已完成的整理不会自动重做：出站流发出 `capture_corrected`，由应用层决定是否提交重新整理（变更集按来源重交即整体取代，ADR-0042）。
+（已由 ADR-0052 取代：纠错是业务线的操作，内核没有对应原语，见 ADR-0052 第 2 条。）
 
 ## 5. 定时（Schedule）
 
-> 实现状态：定时已全部实现：事件、投影、Session 时区、HTTP、到点执行、内置能力、clock_now 默认时区、空闲关闭豁免、内部到期表与百万停放压测（Mac mini 实测结果见 §13），以及 xinli-assistant 版本 2 使用与评测拨到下次到期（[评测](./m4-eval.md) §2；新增用例与版本回归待远端验证）。
-
-> P2 动工前按[整体架构](./persona-architecture.md) §13 的 Q55–Q76 改写：没有窗口、Session 的时区、超额不跳过、有定时的 Session 不按空闲关闭。
+> 已实现（ADR-0045），含 xinli-assistant 的使用与评测拨到下次到期（[评测](./m4-eval.md) §2）；容量见 §13。
 
 ### 5.1 为什么在内核
 
-按钟点做的事（用户要求的"每周五给我周报"、"明早提醒我"，之后的心力优先与画像）由业务线到点以服务令牌提交时，输入在投影中是用户原话：Agent 根据外部内容写下的定时文字，到期后会被当作用户亲口说的，绕过写入闸门（ADR-0037 拒绝"推入"的同一理由）。内核的定时让到期输入的来源为"平台定时"，并复用后台调用的停放唤醒。业务线提交的固定指令（"整理今天"、"回顾本周"）没有这个问题，仍由编排器按业务规则提交（ADR-0050，Q55）。
+按钟点做的事（用户要求的"每周五给我周报"、"明早提醒我"，之后的心力优先与画像）由业务线到点以服务令牌提交时，输入在投影中是用户原话：Agent 根据外部内容写下的定时文字，到期后会被当作用户亲口说的，绕过写入闸门。内核的定时让到期输入的来源为"平台定时"，并复用后台调用的停放唤醒。业务线提交的固定指令（"整理今天"、"回顾本周"）没有这个问题，仍由编排器按业务规则提交（ADR-0052，Q55）。
 
-这修改了 ADR-0040 第 5 条：那里担心的"EndUser 的时区与一天的边界"由创建方显式给出，内核不知道"一天"；定时属于一个 Session，只在本 Session 内开启 Run。
+EndUser 的时区与一天的边界由创建方显式给出，内核不知道"一天"；定时属于一个 Session，只在本 Session 内开启 Run（ADR-0045）。
 
 ### 5.2 声明
 
@@ -172,7 +93,7 @@ Schedule {
 
 ## 6. 出站流（Outbox）
 
-> B3 的原子信封与 B4 的消费、保留协议已实现；B5 已加入稳定分页与恢复器；B6 应用消费者、收件箱与 fake 通知路径已接入；C5b 起按分片消费，C6 验证了同步主备提升后 epoch 与游标的连续性（[部署 §10](./deployment.md#10-p4-c6隔离同步主备切换与容量)）。依据[整体架构](./persona-architecture.md) §13 Q105–Q106、Q117、Q118；范围与验收见该文 §11 的 B3–B6。
+> 已实现（ADR-0046），按分片消费（ADR-0051）；同步主备提升后 epoch 与游标的连续性见[部署 §10](./deployment.md#10-p4-c6隔离同步主备切换与容量)。依据[整体架构](./persona-architecture.md) §13 Q105–Q106、Q117、Q118；范围与验收见该文 §11 的 B3–B6。
 
 ### 6.1 用途与信封
 
@@ -267,7 +188,7 @@ Janitor 默认每分钟调用维护，每轮至多删除 1000 行：取得元数
 
 指标均只含业务线/分片 ID 与数值：`yanshi_outbox_watermark_lag_transactions`（快照 xmax−xmin）、`yanshi_outbox_oldest_transaction_seconds`（本库最老活跃事务年龄）、`yanshi_outbox_consumer_lag_transactions`（本进程最近返回位置距水位的事务数，按业务线；不是业务处理确认）、`yanshi_outbox_retained_rows`、`yanshi_outbox_retained_bytes`。Janitor 默认每 15 秒采样；PG 字节数含索引与待回收空间，内存为信封 JSON 大小。没有消费者确认协议，不宣称能量出应用处理延迟。
 
-长事务（包括其他业务线、只读长快照及准备事务）会拖住数据库级水位；不能绕过它发布。内核事务内不得等待模型、外部 I/O 或长轮询。生产建议为在线角色设置 `statement_timeout=5s`、`idle_in_transaction_session_timeout=5s`，并以应用 context 限制整个事务时长（例如 10s）；PG 16 的语句超时不能限制多语句事务总时长。迁移、备份、报表使用独立角色和超时，监控其水位影响；不使用两阶段提交时保持 `max_prepared_transactions=0`。这些是部署约束建议，本改动不重写全库参数。
+长事务（包括其他业务线、只读长快照及准备事务）会拖住数据库级水位；不能绕过它发布。内核事务内不得等待模型、外部 I/O 或长轮询。生产建议为在线角色设置 `statement_timeout=5s`、`idle_in_transaction_session_timeout=5s`，并以应用 context 限制整个事务时长（例如 10s）；PG 16 的语句超时不能限制多语句事务总时长。迁移、备份、报表使用独立角色和超时，监控其水位影响；不使用两阶段提交时保持 `max_prepared_transactions=0`。这些是部署约束（生产基线见[部署](./deployment.md) §4），内核不重写全库参数。
 
 ### 6.5 游标过期恢复
 
@@ -326,13 +247,13 @@ xinli 为配置中每片保存独立 H、After、恢复阶段与 CAS 版本；�
 
 账号偏好使用 `preferences.notifications={channel:"push"|"channel"|"off",quiet_start?:"HH:MM",quiet_end?:"HH:MM"}`，默认 push；BFF 保存时校验，发送时再次校验。免打扰采用账号当前 IANA 时区，开始包含、结束不含，支持跨午夜；相同时段表示不静默，每分钟复核。channel 使用已绑定渠道名排序后的第一条绑定，一次任务只选一条触达路径；P4 尚无产品渠道绑定页面，`Inbound.Bind` 是经应用身份控制的适配接缝。无绑定或适配器失败会持久退避。
 
-**唯一发送归属选择：xinli 应用独占实际推送。** P4 客户端只有 BFF 凭据，BFF 不开放内核 Connection/Hello 推送登记；应用适配器不登记内核推送设备。`internal/notify.Notifier.Deliver` 的 Registry 为空时返回 NoDevice，不调用 Pusher。内核目前装配 LogPusher 只是额外的现状，不能把日志桩作为永久去重保障。当前没有公开的按业务线/种类关闭 Notification 配置，也没有可供应用订阅的 Notification 转发流，所以选择无内核设备登记的现有边界。若业务线此前已有内核推送登记，必须先撤销旧登记再启用应用实际推送；未来直连内核或真实供应商接入不得破坏此边界，否则必须先设计并实现新的唯一归属机制。本次不改内核。
+**唯一发送归属选择：xinli 应用独占实际推送。** P4 客户端只有 BFF 凭据，BFF 不开放内核 Connection/Hello 推送登记；应用适配器不登记内核推送设备。`internal/notify.Notifier.Deliver` 的 Registry 为空时返回 NoDevice，不调用 Pusher。内核目前装配 LogPusher 只是额外的现状，不能把日志桩作为永久去重保障。当前没有公开的按业务线/种类关闭 Notification 配置，也没有可供应用订阅的 Notification 转发流，所以选择无内核设备登记的现有边界。若业务线此前已有内核推送登记，必须先撤销旧登记再启用应用实际推送；未来直连内核或真实供应商接入不得破坏此边界，否则必须先设计并实现新的唯一归属机制。
 
 中立接口为 `Push.Push(ctx,owner,PushMessage)` 与 `Channel.Send(ctx,owner,address,ChannelMessage)`。PushMessage 的类型只提供种类、ID 与深链；ChannelMessage 只提供普通文字与深链；普通回复按目标 Run/seq 现取最后一条无工具调用的 assistant_message 文字，不转发 reasoning 或参数。卡片、提问与审批降级为打开 App 的文字提示，审批明确提示回 App 决定；读完回复页后再复核当前资格。Inbound.Message 校验受控账号绑定与问答线程 owner，只允许 action=message，没有批准或回答工具调用的入口；消息 ID 在提交前持久化并派生 input_id。重复消息完整对账，若旧调用结果仍未知则返回 ErrUnknown、不自动重交，不把内核最近 64 条输入当永久去重。未知入站的人工处理与供应商签名/webhook 不在 fake 阶段伪装完成。
 
 Fake sink 记录发送，支持排定失败及“已记录触达但返回 ErrUnknown”的超时，不按消息 ID 吞掉重复。供应商超时或发送成功后应用回写前退出，重试可能再次触达；**不能保证恰好一次触达**。发送前复核与远端发送之间也不存在跨服务原子快照：检查后才发生的回答、删除或改期不能撤回已经在途的外部消息。深链内容始终由 BFF 当前权限决定。
 
-B6 测试位于 `delivery/*_test.go` 和 `bff/inbox_test.go`，同一用例运行 memory/PG：接收后重建消费者、重复处理、唯一键冲突回滚、数据库失败不推进、410/epoch/过滤升级进入恢复、恢复等价物与追赶合并、内部终态唤醒而不绕过安全对账、改期/完成/取消/未核对后旧提醒取消、可能重复承诺选择、已回答/已审批/重答/404 复核、删除与迟到回放、账号清理、偏好与免打扰、失败退避与未知结果重复、渠道降级/禁止审批/入站去重、BFF owner 隔离与已读。HTTP fake 检查服务令牌、稳定过滤以及没有内核推送登记请求；它不声称验证真实内核供应商或真实终端触达。本机未运行 Go 检查，需远端 `dev fmt` 与完整 `make check` 后才能确认验收。
+B6 测试位于 `delivery/*_test.go` 和 `bff/inbox_test.go`，同一用例运行 memory/PG：接收后重建消费者、重复处理、唯一键冲突回滚、数据库失败不推进、410/epoch/过滤升级进入恢复、恢复等价物与追赶合并、内部终态唤醒而不绕过安全对账、改期/完成/取消/未核对后旧提醒取消、可能重复承诺选择、已回答/已审批/重答/404 复核、删除与迟到回放、账号清理、偏好与免打扰、失败退避与未知结果重复、渠道降级/禁止审批/入站去重、BFF owner 隔离与已读。HTTP fake 检查服务令牌、稳定过滤以及没有内核推送登记请求；它不声称验证真实内核供应商或真实终端触达。
 
 ### 6.6 验收与实时事件流
 
@@ -342,7 +263,7 @@ B6 测试位于 `delivery/*_test.go` 和 `bff/inbox_test.go`，同一用例运�
 
 ## 7. 单次调用（Oneshot）
 
-> 单次调用已实现（P3-⑤，2026-10-28）；按 [整体架构](./persona-architecture.md) §13 的 Q77–Q82，只做 `generate`，输入只收文字。编译、检查与真实模型评测待远端执行。
+> 已实现（ADR-0047）；按[整体架构](./persona-architecture.md) §13 的 Q77–Q82，只做 `generate`，输入只收文字。
 
 ### 7.1 为什么
 
@@ -375,7 +296,7 @@ work_class: interactive        # interactive | background
 
 `POST /v1/oneshots/{name}`，`{end_user, input}`。服务令牌须带 `end_user`；用户令牌只能是本人。返回 `{name, version, model, output}`，output 为字符串，声明了 Schema 时为 JSON 值。开发模式沿用创建 Session 的方式在请求体给出 business_line。目录不存在或没有声明时接口返回 404，不装配单次调用服务，也不校验单次调用限额。
 
-- **输入只收文字**（Q78）：ADR-0050 后原文在业务线，业务线自己读出并按说话人格式化。单次调用没有工具、Memory 与日志，不涉及来源推导，其中的说话人标注不会被当作可信来源。
+- **输入只收文字**（Q78）：原文在业务线（ADR-0052），业务线自己读出并按说话人格式化。单次调用没有工具、Memory 与日志，不涉及来源推导，其中的说话人标注不会被当作可信来源。
 - **不写日志、不存结果**：日志与指标只记 ID、名称、版本与 token 数（ADR-0015）。调用方不得保存他人原话的派生内容超过原文的保留期，原文擦除后要丢弃在途结果（接入文档写明）。不承诺跨 HTTP 重试的幂等：没有结果存储，重试就是再调一次、再计一次费。
 - **顺序**：鉴权与声明、输入校验 → EndUser 删除屏障（§12）→ 输入内容安全 → 配额 → 准入 → 模型调用 → 计量 → 输出内容安全 → Schema 校验（不合格修复一次，两次都计量；内容安全拒绝不重试）→ 返回前复查屏障。总时限从声明与输入校验之前开始，默认 60 秒，覆盖审核、排队和两次调用。一次请求只选一次版本；修复仍用同一声明、原始输入及固定错误类别 invalid_json 或 schema_mismatch，不回送失败输出或校验库原文。客户端取消不撤销已消耗 token 的计量，但计量仍受原总时限约束；存储失败或时限已到时沿用 ADR-0019 的尽力计量。
 - **计量与配额**：照常计量到业务线与 EndUser（ADR-0019），用量记 `oneshot = name@version`（不冒充 Agent），超额拒绝；价格表的启动校验覆盖所有单次调用的模型。
@@ -410,7 +331,7 @@ quota:
 
 ## 9. 重答（Redo）
 
-> 重答已实现（Q84、Q86、Q87；2026-10-28）。
+> 已实现（Q84、Q86、Q87）。
 
 - **接口**：`POST /v1/sessions/{id}/inputs`，`{redo: true, input_id, expected_run_id}`，不带内容；`expected_run_id` 必填，不是本 Session 最后一个 Run 时 conflict（多端旧页面不会重答错对象）。重复的 `input_id` 返回第一次的结果。不加 Connection 操作与 SDK 方法：App 在 P4 经 BFF。
 - **可重答**（否则 conflict）：最后一个 Run 是 completed；它的调用全部有只读证据（`ToolCallStarted.read_only`，见下）或是 `show_card`；没有审批请求、`ask_user`、插话、委托、后台结果；它的输入是普通输入（不含 CardAction，不来自定时、Call 或委托）；它的输入之后没有发生上下文压缩（按事件序号，含 `scope: run`）；Session 不是委托子 Session，也不是三方入站的（[Agent 生态](./m7-agent-ecosystem.md) §3.2）。
@@ -435,22 +356,22 @@ quota:
 
 单元测试覆盖资格、非法事件、连续重答与快照、丢响应与并发重算、卡片三种载体、HTTP 校验与授权、模型视图及安全来源。`TestRedoWithFaults` 在每步原动作完成后，以独立随机流抽样追加重答，不占用普通输入的动作槽；附加动作中的提交、审核、存储故障与 Worker 交错也使用该流。覆盖普通输入、旧卡片、定时、删除、崩溃与接管；Run 计数从已验证日志的 RunRequested 累计，不依赖客户端成功响应，删除后仍保留已见覆盖。要求 `Redos`、`RedoConflicts`、`RedoDuplicates`、`RedoCardRejects` 均有覆盖。脚本模型在每次实际请求（含摘要）检查被替代回复、调用与结果，日志前缀复核资格和卡片失效；快照与全回放继续逐字节比较，部分 PG 差分种子开启重答。
 
-`evals/redo-different-answer.yaml` 用普通助手回答亲子室内活动建议，再以 redo 回合独立评分，不以文字不同为条件。评测当前不记录完整模型请求，旧答排除由 runtime 单元测试和 sim 请求检查覆盖；Mac mini 实测 3/3 通过、评分 4.67（2026-10-29），已写入基线。
+`evals/redo-different-answer.yaml` 用普通助手回答亲子室内活动建议，再以 redo 回合独立评分，不以文字不同为条件。评测当前不记录完整模型请求，旧答排除由 runtime 单元测试和 sim 请求检查覆盖；该用例已写入基线。
 
 
 ## 10. 说话人引用（`speaker_ref`）
 
-> 按 ADR-0050 与 P3 的讨论改写（Q88）。
+> 已实现（Q88）；`speaker_ref` 是 attested 页中结构化片段的字段（ADR-0052 第 3 条）。
 
 `CaptureSegment` 新增 `string speaker_ref = 8`（7 已是 attested 结果中的 `ref`）：业务线比对声纹后在结构化页上填入的不透明 ID（业务线的实体 ID）。
 
-- 内核校验语法 `[A-Za-z0-9_-]{1,64}`，且只有佩戴者以外的片段可以带（标签本身也是给模型看的文字，不校验就能夹带指令）；不校验实体是否存在、身份是否准确。来源推导只看 `speaker`，被认出的他人仍是他人（ADR-0039 不变）。`Apply` 对 attested 片段的校验与非 attested 一致。
+- 内核校验语法 `[A-Za-z0-9_-]{1,64}`，且只有佩戴者以外的片段可以带（标签本身也是给模型看的文字，不校验就能夹带指令）；不校验实体是否存在、身份是否准确。来源推导只看 `speaker`，被认出的他人仍是他人（ADR-0052 第 4 条）。`Apply` 对 attested 片段的校验与非 attested 一致。
 - 给模型看的文本：`#57.4 10:16 [他人 other-1 @P-0012]`；没有 `speaker_ref` 时文本逐字不变。`cite_captures` 的 `_meta` 附上它。
 - Persona 的原文、分页与字符预算同步。
 
 ## 11. 交付确认（已删除）
 
-ADR-0050 的退役条件已满足。内核不再登记回执或在 Run 完成时推进旁听读取位置；业务线在保存整理结果的同一事务中推进处理进度。旧协议消息只为解码日志保留。
+（已由 ADR-0052 取代：内核不登记回执、不推进旁听读取位置，业务线在保存整理结果的同一事务中推进处理进度，见 ADR-0052 第 2 条。）
 
 ## 12. EndUser 删除屏障
 
@@ -461,14 +382,13 @@ ADR-0050 的退役条件已满足。内核不再登记回执或在 Run 完成时
 - 宽限期结束时，Janitor 在删除每条到期屏障之前，再清一次该 EndUser 的档位；通过 `app.NewCore` 登记的 `Core.EndUserData` / `lifecycle.EndUserHolder` 扩展到其他按 EndUser 保存的数据。`PruneEndUsers` 先逐条复核到期条件，再执行幂等清理回调；清除失败保留该条屏障并在下一轮重试，其他候选继续处理。因此宽限期内 Put 落盘后、复查前进程崩溃留下的档位，在屏障消失前仍会被清除。
 - PG 的回调与屏障删除在同一 EndUser 事务中完成：锁住并复核候选，档位删除经 `pg.Exec` 沿用事务，每个 EndUser 一条档位 DELETE，失败回滚。内存实现同样串行化清理与屏障移除，防止并发清理者拿着旧候选误删复用 ID 的数据。事务结束后再次失效共享缓存，阻止提交前的读回填旧档位。
 - 在 `internal/sim` 的删除不变量中检查：注销与这些写入任意交错，包含 Put 后跳过复查的进程崩溃。收敛时显式推进到宽限期结束，确认屏障已经移除且没有残留档位。
-- 屏障已随 P1 落地；档位在 P3 接入，注销清理不依赖 HTTP 或 sim 调用方补传 remover，档位清理失败不能封口。删除后本进程缓存失效，在途读取按世代重读，宽限期后同一 EndUser ID 从默认档位开始。
+- 注销清理不依赖 HTTP 或 sim 调用方补传 remover，档位清理失败不能封口。删除后本进程缓存失效，在途读取按世代重读，宽限期后同一 EndUser ID 从默认档位开始。
 
 ## 13. 容量
 
-P4 容量按[整体架构](./persona-architecture.md) §13 Q111、Q123 固定负载实测，不承诺用户规模。下面早期原文批次估算已过时；P2、P3 已完成的独立压测结果保留。
+容量按[整体架构](./persona-architecture.md) §13 Q111、Q123 的固定负载实测，不承诺用户规模。
 
-- **原文批次写入（旧内核负载估算已过时）**：早期按 10 万/100 万 DAU 估算 1700/17000 批每秒、一批事件加至多 200 行片段；ADR-0050 后原文写入属于 Persona 的 owner 事务，不再算内核负载。内核保存已读可信页副本，读页时整页审核，被拦下再逐段复核。
-- **单分片容量**：`app.Postgres` 现在是单个连接池，ADR-0028 只定了分片键。超过单分片容量之前，分片路由是前置条件（P4 验收），包括故障切换。
+- **多库分片**：分片路由与定位见[部署](./deployment.md) §7 的"数据库分片与定位"（ADR-0028、ADR-0051），主备切换与双库容量见部署 §10。
 - **P4 压测项**：Persona 原文追加、分页、重交、擦除与 WAL；内核可信页副本、逐 Session 删除及出站查询；真实双库分摊。固定一年账本与八天原文数据配方，记录 p50/p99、装载量、SQL 数与峰值内存，不设性能硬阈值；正确性及普通事务不全量装载原文仍是硬断言。
 
 ### 百万停放压测（Q62）
@@ -485,9 +405,9 @@ YANSHI_BENCH_PARK=1 YANSHI_TEST_PG='<DSN>' go test ./internal/workqueue/pgqueue 
 
 验收：到期表场景 p99 ≤ 基线 2 倍；迁移吞吐 ≥ 5000 项/秒（1 万项 ≤ 2 秒）。保持逐 Session 事务，计时包含提交，不改成跨键事务。
 
-口径修订依据（Q62）：Mac mini 实测 1 万项迁移 1.56 秒，约 6400 项/秒；逐 Session 提交受落盘及连接池大小（约等于 CPU 数）限制。原先每分钟固定 10 批 × 1000 项，将实际调度吞吐压到约 167 项/秒。100 万 DAU 若大量定时集中在 08:00，要在一小时 Horizon 内移回 100 万项，至少需要 1000000 / 3600 ≈ 278 项/秒（约 280），固定批数反而成为瓶颈。因此将单次迁移验收从 1 秒改为吞吐至少 5000 项/秒，同时改用每轮时间预算；默认占半个 Sweep 周期，按该吞吐估算有约 2500 项/秒的持续迁移能力。该估算不是负载下的保证，仍需留出数据库竞争与故障恢复余量。
+迁移按吞吐验收、按每轮时间预算调度，而不按固定批数（Q62）：逐 Session 提交受落盘及连接池大小（约等于 CPU 数）限制；100 万个定时集中在同一钟点时，要在一小时 Horizon 内移回，至少需要约 280 项/秒，固定批数会成为瓶颈。预算默认占半个 Sweep 周期，按 5000 项/秒约合 2500 项/秒的持续迁移能力；这不是负载下的保证，仍需留出数据库竞争与故障恢复余量。
 
-Mac mini 实测（2026-10-28，返工后复测；前四行的 p50/p99 是 Claim + Release，后两行是 Enqueue）：
+Mac mini 实测（2026-10-28；前四行的 p50/p99 是 Claim + Release，后两行是 Enqueue）：
 
 | 场景 | p50 | p99 | 迁移总耗时 | 吞吐（项/秒） |
 |---|---|---|---|---|
@@ -498,7 +418,7 @@ Mac mini 实测（2026-10-28，返工后复测；前四行的 p50/p99 是 Claim 
 | Enqueue：1 万活跃、无远期 | 0.79ms | 4.42ms | — | — |
 | Enqueue：1 万活跃、百万远期 | 0.94ms | 1.27ms | — | — |
 
-认领与迁移按修订后的口径达标；百万远期停放对入队路径没有可见的影响（基线 p99 的波动来自单机噪声）。没有到期表时，百万停放使认领慢约 50 倍，到期表是必要的。
+认领与迁移达标；百万远期停放对入队路径没有可见的影响（基线 p99 的波动来自单机噪声）。没有到期表时，百万停放使认领慢约 50 倍，到期表是必要的。
 
 ### 单次调用子限额下的首字延迟（Q81）
 
@@ -541,36 +461,32 @@ control 只放开 serve 启动处“合计上限必须严格小于模型总并�
 
 ## 14. 不变量核对
 
-本节与 §15 中涉及旧 Capture 正文存储、展开器、擦除/修订事件及交付确认的条目仅为历史设计，随 §2–§4、§11 由 ADR-0050 取代；P4 出站流以 §6 为准。
-
 | 不变量 | 本设计中 |
 |---|---|
-| Event 日志是唯一事实源 | 片段、版本、擦除、回执、定时的到期都由日志决定；存储只保存文字，展开以日志前缀为准（§2.4） |
-| 改 `Apply` 或 `State` 递增 `ProjectionVersion` | 擦除范围、版本、回执、定时、`redo_of` 都改投影 |
-| 契约在 `proto/`，只做向后兼容的修改 | 新增字段与事件；`CaptureSegment.text` 保留编号 |
-| `Worker.Step` 确定性 | 定时到期按 `clock.Clock` 在同步路径判断，UTC 写入事件；展开只取决于日志前缀 |
-| 请求前缀稳定 | 定时、重答、确认不改系统指令与工具；擦除与修订是显式例外（§2.4） |
-| 内容安全在写日志之前 | 修订、单次调用的输入与输出都检查；定时的输入在创建时已检查 |
-| 写入闸门只收紧 | 闸门经展开器取文字，擦除后的片段不再作为依据 |
-| 新存储通过一致性套件、登记删除 | 到期表、`end_user_tiers`、EndUser 删除记录按所属生命周期清理；计划中的出站流通过一致性套件，普通信封登记 Session 删除，删除信封仅按保留地板淘汰；接入删除不变量与差分测试 |
+| Event 日志是唯一事实源 | 定时的声明、到期与执行都由日志决定；到期表与空闲关闭索引只负责活性（§5.4） |
+| 改 `Apply` 或 `State` 递增 `ProjectionVersion` | 定时、`redo_of` 与被替代 Run 的集合都改投影 |
+| 契约在 `proto/`，只做向后兼容的修改 | 新增字段与事件；删除的旁听消息保留编号与名称（ADR-0052） |
+| `Worker.Step` 确定性 | 定时到期按 `clock.Clock` 在同步路径判断，UTC 写入事件 |
+| 请求前缀稳定 | 定时、重答不改系统指令与工具；定时的提示行在 Run 的位置上 |
+| 内容安全在写日志之前 | 单次调用的输入与输出都检查；定时的输入在创建时已检查 |
+| 写入闸门只收紧 | 平台定时不是用户原话，只凭它写 Memory 须审批；重答不过滤安全判断（§9） |
+| 新存储通过一致性套件、登记删除 | 到期表、`end_user_tiers`、EndUser 删除记录按所属生命周期清理；出站流通过一致性套件 `outboxtest`，普通信封登记 Session 删除，删除信封仅按保留地板淘汰；接入删除不变量与差分测试 |
 | 新表登记分片键，一个事务一个键 | 出站信封、到期表按 Session；`end_user_tiers`、EndUser 删除记录按 EndUser |
 | 外部写入后唤醒用 `Decision.Wake` | 定时的创建置 Wake，使 Worker 重新计算停放时间 |
 | 日志与指标只记 ID | 出站流只含 ID 与运行元数据；单次调用只记 ID 与 token 数 |
 
 ## 15. 测试、实施与兼容
 
-- **单元与契约**：`session`（擦除与修订的校验、平台专属字段、定时的投影与 UTC、`redo_of` 的拒绝情形、流与 `scope: run` 的加载校验）；`capture`（展开以日志前缀为准、擦除先于清空时的占位）；RRULE 子集与时区（含夏令时跳过与重复）；`authz_test.go` 的新接口。
-- **一致性套件**：旧 Capture 一致性套件（随 ADR-0050 取消）、计划中的出站流一致性套件，内存与 PostgreSQL 两种实现；`workqueuetest` 覆盖到期表迁移与唤醒、取消、删除的交错。
-- **模拟测试**（`internal/sim`）：擦除与 Capture 提交、活跃 Run、删除交错，清空失败后由 Janitor 重试；定时在写入前后崩溃不重复、不遗漏，跳过落事件；出站流乱序提交不漏、删除后只剩信封；注销与按 EndUser 的写入交错。覆盖统计：`CapturesErased`、`CapturesCorrected`、`SchedulesFired`、`SchedulesSkipped`、`OutboxRows`、`EndUserBarrierWithdrawn`。
-- **评测**：`capture-*` 与基线一致（展开后模型看到的文本不变）；新增 `schedule-weekly-report`、`redo-different-answer`、`oneshot-live-brief`、`capture-erase-midrun`（整理中擦除，之后的整理与 Persona 中都没有被擦除的内容）。
-- **e2e**：擦除、修订、回执、定时、出站流、单次调用各走一次真实 HTTP。
-- **阶段**：按[整体架构](./persona-architecture.md) §11。P1 验收覆盖擦除跨库竞态；出站流消费者离线超过 72 小时后的对账在 P4b 验收（Q106、Q122）。
-- **旧日志兼容**：（2026-11-15 删除）CaptureAppended、CaptureRead 与 CaptureAck 的协议定义已删除，编号与名称保留；旧日志不再回放（ADR-0052）。
+- **单元与契约**：`session`（平台专属字段、定时的投影与 UTC、`redo_of` 的拒绝情形）；RRULE 子集与时区（含夏令时跳过与重复）；`authz_test.go` 的新接口。
+- **一致性套件**：出站流的 `outboxtest`，内存与 PostgreSQL 两种实现；`workqueuetest` 覆盖到期表迁移与唤醒、取消、删除的交错。
+- **模拟测试**（`internal/sim`）：定时在写入前后崩溃不重复、不遗漏，跳过落事件；出站流乱序提交不漏、删除后只剩删除信封；注销与按 EndUser 的写入交错。覆盖统计：`SchedulesFired`、`SchedulesSkipped`、出站流的 Outbox 系列计数、`EndUserBarrierWithdrawn`。
+- **评测**：`schedule-weekly-report`、`redo-different-answer`、`oneshot-live-brief`。
+- **e2e**：定时、出站流、单次调用各走一次真实 HTTP。
+- **阶段**：按[整体架构](./persona-architecture.md) §11。出站流消费者离线超过 72 小时后的对账在 P4b 验收（Q106、Q122）。
+- **旧日志兼容**：CaptureAppended、CaptureRead 与 CaptureAck 的协议定义已删除（2026-11-15），编号与名称保留；旧日志不再回放（ADR-0052）。
 
 ## 16. 不在这一版
 
-- **按说话人擦除**（"删除某人说的所有话"）：需要跨批识别同一个人，等 `speaker_ref` 的覆盖率足够再做。
 - **跨 Session 的定时**：定时只在本 Session 内开启 Run，跨 Session 仍由编排器。
 - **出站流携带内容**：先只含 ID，看消费方的读事件开销是否成问题。
 - **单次调用流式输出**：实况预览不需要。
-- **Capture 正文移出 PostgreSQL**（对象存储或列式存储）：分区方案的压测不达标时再评估。
