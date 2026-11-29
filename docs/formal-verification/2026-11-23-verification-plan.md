@@ -1,6 +1,8 @@
 # yanshi 形式化验证方案（2026-11-23 修订）
 
-本文取代 2026-11-22 PoC 前初版方案中的工具分工、门禁与路线部分（原离线 HTML 已删除）。本文依据两个已落地模型的实测（`docs/formal-verification/poc1-lifecycle-recheck/`、`docs/formal-verification/a5-slot-migration/`），由 Claude 组织 codex（gpt-6.2）与 gemini（gemini-4-neon）各自独立出方案、再互评，最后定稿。分歧及最终取舍见第 6 节。
+> 2026-11-23 的验证方案及讨论记录。当前合入要求见 [AGENTS.md](../../AGENTS.md#不变量)，已接入的验证入口见 [Makefile](../../Makefile)。单协议快速入口与动工前建模列在方案中。
+
+本文依据删除屏障与迁槽模型的实测，记录工具分工、门禁和后续路线。分歧及最终取舍见第 7 节。
 
 ## 1. 结论
 

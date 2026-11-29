@@ -93,7 +93,7 @@ type Compactor interface {
 }
 ```
 
-默认实现用 AgentDef 的模型（可以另行指定 `summary_model`）生成摘要。摘要指令要求保留以下内容：
+内置循环默认用 AgentDef 的模型，也可以指定 `summary_model`。外部循环的上下文与压缩配置见[外部循环](./m5-inputs-triggers-loops.md) §7。摘要指令要求保留以下内容：
 
 - 用户的目标、约束和尚未完成的事项；
 - **已经执行、产生过副作用的操作，以及结果未知的操作**，防止模型在摘要之后重复执行（例如重复发消息）；
@@ -108,7 +108,7 @@ context:
   compact_at: 0.75          # 估算超过 window 的这个比例时压缩
   keep_recent: 16000        # 压缩后保留原文的历史量（tokens）
   max_tool_result: 8000     # 单条调用结果在上下文中的上限（tokens），超出截断
-  summary_model: ""         # 留空表示与 model 相同
+  summary_model: ""         # 内置循环留空时使用 model
 ```
 
 窗口大小属于模型的属性，但目前还没有模型元数据注册表，所以暂时跟 `model` 一起写在 AgentDef 里。这也符合"换模型只改 AgentDef"的原则。
@@ -123,16 +123,16 @@ context:
 
 `MaxTakeovers` 原来限制 Run 生命周期内的接管总数，现在改为限制**自上次进展以来的接管次数**：
 
-- **进展**指当前 Attempt 提交了 `AssistantMessage`、`ToolResult` 或 `ContextCompacted`，也就是上下文向前推进了。
+- **进展**指投影应用了 `AssistantMessage`、`ToolResult`、`MemoryRecalled` 或 `ContextCompacted`。计数达到上限后拒绝下一次接管。
 - `ToolCallStarted` **不算**进展。否则一个幂等 Capability 每次执行都弄崩 Worker 时，`ToolCallStarted → 崩溃 → 接管` 会无限循环下去。
 - 优雅停机与交互 Worker 移交长任务（ADR-0029）不算接管：Worker 先以 `handoff` 挂起 Run、正常结束 Attempt，接手的 Worker 从挂起恢复。只有崩溃与租约过期才产生接管。
 - 投影新增 `Run.StalledTakeovers` 用于判断上限；`Run.Takeovers` 仍然保留总数，供观测使用。
 
 这只改变投影，不改变日志。旧日志重放后得到的 `StalledTakeovers` 不会大于原来的值，所以向后兼容。
 
-## 7. 暂不做：Session 快照
+## 7. Session 快照
 
-本节的"暂不做"已结束，Session 投影快照现已实现（`internal/session/snapshot.go`、`pgsnapshot`），规则见 [扩容压测](./m2-scale-test.md) §6 与 §9。
+投影快照由 Session Store 加载和更新，规则见[扩容压测](./m2-scale-test.md) §6 与 §9。
 
 ## 8. 模拟测试
 

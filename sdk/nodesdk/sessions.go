@@ -392,7 +392,7 @@ func (c *Client) CreateSessionWithKey(ctx context.Context, agent, version, key s
 // Submit 提交输入：有活跃 Run 时作为插话（steered 为 true），否则开启新 Run。
 //
 // SDK 为每次提交生成输入 ID：连接在响应之前断开时，重连后以同一 ID 自动重试，直到得到结果或 ctx 结束。
-// 网关按 ID 去重，因此输入恰好生效一次。
+// 网关只保留最近 64 条带 ID 的输入用于去重。
 func (c *Client) Submit(ctx context.Context, sessionID string, input ...*v1.ContentBlock) (runID string, steered bool, err error) {
 	resp, err := c.SubmitInput(ctx, &v1.SubmitInput{SessionId: sessionID, Input: input, InputId: NewInputID()})
 	if err != nil {

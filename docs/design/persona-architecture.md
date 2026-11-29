@@ -129,9 +129,9 @@ xinli 的 AgentDef 不再把他人的信息写成 Memory 的 `relationship`：�
 
 | 接口 | 谁调用 | 说明 |
 |---|---|---|
-| MCP 工具 | 内核（Agent 的调用） | 现有的 `find_related`、`file_changes`、`day_ledger`、`file_day`、`day_summary`、`set_status`、`update_commitments`、`list_commitments`、`commitment_history` 等，加上 `save_note`、`entity`、`search`、`watch`、`goals`；只读的在登记中声明只读，交出结果的以 `no_approval` 放宽（ADR-0017），登记开启 `cite_captures` |
-| 查询与改动 API | 应用层的 BFF | App 的项目、待办、笔记、实体页面；用户的改动记为作者为用户的变更集 |
-| 对外 MCP（OAuth） | 三方 AI | 只读加提议写入，不含旁听原文（[M7 Agent 生态](./m7-agent-ecosystem.md) §3） |
+| MCP 工具 | 内核（Agent 的调用） | 现有的 `find_related`、`file_changes`、`day_ledger`、`file_day`、`day_summary`、`set_status`、`update_commitments`、`list_commitments`、`commitment_history` 等。笔记、实体搜索、关注项与目标工具见 §11 的后续计划。只读的在登记中声明只读，交出结果的以 `no_approval` 放宽（ADR-0017），登记开启 `cite_captures` |
+| 查询与改动 API | 应用层的 BFF | 已提供项目、承诺与业务日相关查询及命令，用户编辑记为用户变更集。笔记与实体页面见 §11 的后续计划 |
+| 对外 MCP（OAuth，计划） | 三方 AI | 只读加提议写入，不含旁听原文（[M7 Agent 生态](./m7-agent-ecosystem.md) §3） |
 | 评测夹具契约 | `internal/eval` | HTTP 上的 Seed、State 与用户、业务线的操作（确认归属、改承诺、绑定 Session 等）；评测通过独立进程接入，同一套用例可指向内存实现或生产实现。评分逻辑留在 `internal/eval`，夹具不提供 Check：被测方不做自己的裁判 |
 
 领域核心（变更集检查、期限换算、核对、回执文字）只有一份，生产与评测共用，只是存储不同。回执是给模型看的文本，属于被测行为（[架构评审](../review/archive/2026-10-26-xinli-architecture.md) §3.1）。
@@ -179,7 +179,7 @@ Persona 的领域变化驱动业务后续；内核出站只承担运行事件（
 
 **领域变化与任务**：Persona 接受事实时，在同一 owner 事务持久记录稳定事实 ID 与版本，不保存 Agent 调用策略；应用持久接收后才确认。编排任务按（来源事实版本、操作、目标）去重，保存 owner、输入 ID、状态、租约代数、重试时间、次数与提交凭据（receipt）。短事务认领，事务外调用内核，再按租约代数和业务对象世代条件提交结果；失败持久退避，启动与周期扫描恢复。旧持有者不能覆盖新绑定（Q99–Q101）。
 
-**提交与创建恢复**：后台 Session 单在途，提交前持久保存命令与 receipt；结果未知时，分页完整补读所需事件中的 `input_id`，确认前不推进、不盲重发，读失败不能当作未提交。内核最近 64 条去重不是永久幂等。创建先持久化意图，允许有界的空孤儿 Session，以 CAS 绑定并清理；绑定成功前不得提交内容（Q100、Q101）。创建带由意图 ID 派生的内核幂等键（ADR-0059，2026-11-22），回包丢失后可确定地取回 Session。
+**提交与创建恢复**：后台 Session 单在途，提交前持久保存命令与 receipt；结果未知时按 `input_id` 查询内核（ADR-0066），扫描超预算或旧内核缺少查询入口时分页补读 Event。确认前保持当前命令，读取失败保留未知状态。内核最近 64 条去重不是永久幂等。创建先持久化意图，允许有界的空孤儿 Session，以 CAS 绑定并清理；绑定成功前不得提交内容（Q100、Q101）。创建带由意图 ID 派生的内核幂等键（ADR-0059，2026-11-22），回包丢失后可确定地取回 Session。
 
 **命令资格与迟到隔离**：内部工作 Session 仅编排器写入，先登记命令类型，命令确认终态前不切换；生产日、周、项目写工具在事务内校验当前绑定。正常且写调用结果明确时可复用 Session；无法排除旧远端写入时，下一命令前退役旧 Session、创建并 CAS 换绑，保留历史绑定、继承原删除期限。取消 context 或租约过期不代表旧 MCP 写入已隔离（Q102、Q113）。
 
@@ -191,7 +191,7 @@ Persona 的领域变化驱动业务后续；内核出站只承担运行事件（
 
 | 功能 | AgentDef 与 Session | 怎么开启 | 用到的 |
 |---|---|---|---|
-| 全时记 | `xinli-day`，每人每天一个 | 业务线提交固定的整理指令：白天说完一段话后"整理交谈"，傍晚静默后或凌晨"整理今天"（ADR-0052） | `captures`、Persona 的 `file_changes`、`day_ledger`、`file_day`；关注项随 `find_related` 召回 |
+| 全时记 | `xinli-day`，每人每天一个 | 自动白天与日终任务提交“整理今天”，手动和部分评测用例使用“整理交谈”（§4.5） | `captures`、Persona 的 `file_changes`、`day_ledger`、`file_day`；关注项随 `find_related` 召回 |
 | 用户标记重点 | 同上 | App 经 BFF 把标记（当地时刻、可选的一句话）写入 Persona | `find_related`、`day_ledger` 返回落在时段内的标记，整理时作为重点写入交谈；不新增流种类（不满足 §9 的判据） |
 | 实况预览 | 无 Session | BFF 读 Persona 最近原文，手动调用 `xinli-live-brief`（Q82） | 单次调用、Persona 原文查询；以 capture_revision 拒绝过时结果（Q98） |
 | 随口记（P5，Q107） | 计划中的 xinli-note，每人一个、长期 | 用户输入 | Note 领域、保存工具与页面留 P5，BFF 不提供假成功接口 |
@@ -287,18 +287,12 @@ B7 的跨进程驱动位于 `internal/day`，运行入口为 `make day`、`make 
 
 写事务的成本路径照实计量：写事务整体装载非原文账本；`file_changes` 和来源重交的 `advanceCaptures` 扫描当天剩余原文，擦除扫描当天原文以重算时段和进度。惰性断言只覆盖普通读页、追加与查询，不扩展成"所有操作只读一页"。WAL 的实例级归属与堆采样误差随结果保留说明。
 
-**环境与运行**：目标为 Mac mini，PG 在 OrbStack，使用 `pgtest.NewWithDSN` 的独立 `persona_test` database / 随机 schema；测试角色须有 CREATEDB 权限，结束自动清理 schema。运行脚本打印源码 HEAD/工作区状态、macOS/机型/内存、OrbStack/Docker、Go/架构/CPU/GOMAXPROCS、pgx、PG 版本与 WAL 设置；无法探测的宿主项请人工补记。专属测量连接池 max=1，不带 race。
+**环境与运行。** 历史基准在 Mac mini 的 OrbStack 上测量。测试库由 `YANSHI_TEST_PG` 指定，角色须有 CREATEDB 权限。脚本记录源码、宿主和 PG 环境，测试使用独立库内的随机 schema，结束后清理。测量连接池 max=1，不带 race。使用 Mac mini 时按 [环境说明](../../AGENTS.md#先读) 运行以下入口。
 
 ```bash
-# 本地 dev 会同步当前工作区；先验证配方与断言，再运行正式样本。
-dev run 'PERSONA_BENCH_N=1 bash scripts/persona-cost.sh'
-dev run 'PERSONA_BENCH_N=30 bash scripts/persona-cost.sh' | tee /tmp/persona-a14.md
-
-# 已在 Mac mini 当前源码目录、且已配置 YANSHI_TEST_PG 时：
-PERSONA_BENCH_N=200 bash scripts/persona-cost.sh
-# 等价 Go 入口（不使用脚本时自行记录宿主环境）：
-cd persona
-PERSONA_BENCH=1 PERSONA_BENCH_N=200 go test ./store/costtest -run '^TestLargeWorkingSetCost$' -count=1 -timeout=0 -v
+# 先设置 YANSHI_TEST_PG，并用单样本检查配方。
+PERSONA_BENCH_N=1 bash scripts/persona-cost.sh
+PERSONA_BENCH_N=30 bash scripts/persona-cost.sh
 ```
 
 **成本报告（2026-10-29，Mac mini）**：Mac16,10、10 核、32 GB，macOS 27.0.1；OrbStack 2.2.5（Docker 29.8.2，分配 10 CPU / 16 GB）；Go 1.27.2，pgx v5.7.2，PostgreSQL 16.15（`wal_level=replica`、`synchronous_commit=on`、`full_page_writes=on`，测量池 max=1）。**N=30**（每轮重建一年工作集，准备时间 memory 3m23s、PG 9m12s 不计入样本），p99 实为 30 个样本中的近最大值。运行期间没有其他写负载。
@@ -386,7 +380,7 @@ evals/                    内核评测用例；夹具经契约指向 Persona
 ```
 
 - 领域逻辑在 `persona/`，编排（归集、每周回顾的提交）在 `apps/xinli` 的编排器；内核不 import 二者，所以夹具是独立进程：`apps/xinli` 提供开发用的 `xinli dev`（Persona 的内存实现、MCP、夹具 HTTP、编排器，以及"旁听"开发页面），评测与本地开发服务启动它，按它给出的地址登记 MCP。内核侧只有通用的 MCP 登记与 HTTP API；控制台不展示业务实体。
-- Persona 对线上格式（`_meta` 的身份与 `cite_captures`、业务日内引用、可信页元数据）各自实现一份，不 import 内核的包；一致性由端到端的 `capture-*` 评测保证。第二条业务线也要写 MCP Server 时，再考虑把它们提升为公开包。
+- Persona 对线上格式（`_meta` 的身份与 `cite_captures`、业务日内引用、可信页元数据）各自实现一份，不 import 内核的包；一致性由端到端的 `capture-*` 评测保证。抽象公开接缝时按 §9 论证通用性与兼容性。
 - `make check` 做依赖方向检查：`persona/`、`apps/` 的 `go list -deps` 中不得出现 `yanshi/internal/`。模块路径不以 `yanshi/` 开头，否则 Go 的 internal 规则不起作用。
 - 业务侧的设计文档在 `docs/design/` 下以 `persona-`、`xinli-` 为前缀；业务层的 ADR 在 `persona/docs/adr` 与 `apps/xinli/docs/adr`，各自编号。
 - 生产入口、角色、两库迁移、MCP 凭据轮换与内核 TokenSource 配置见 [xinli 部署](./xinli-deployment.md)。
@@ -589,7 +583,7 @@ Q 编号是稳定 ID，其他文档按编号引用。被后来的决定取代的
 | Q97 | 采集顺序 | 一条有序采集会话，持久序号顺序补传，缺口暂存，不重排已分配引用；多设备合流与任意迟到插入后置 |
 | Q98 | 原文版本 | capture_revision：追加、擦除、自然到期改变版本；不做原位修订 |
 | Q99 | 编排来源 | Persona 接受领域事实时同事务持久记录 ID 与版本；应用据此生成任务，内核出站用于运行事件；不用 RunCompleted 代替业务接受 |
-| Q100 | 提交幂等 | 后台 Session 单在途；持久 receipt；结果未知时完整补读事件中的 input_id，确认前不推进、不盲重发；内核最近 64 条去重不是永久幂等 |
+| Q100 | 提交幂等 | 后台 Session 单在途；持久 receipt；结果未知时按 input_id 查询，必要时分页补读 Event；只在确认未提交且满足单在途约束时重发 |
 | Q101 | 创建 Session | 允许有界空孤儿；持久创建意图、CAS 绑定和清理，绑定成功前不得提交内容；创建带由意图 ID 派生的幂等键（2026-11-22，内核 ADR-0059） |
 | Q102 | 内部命令资格 | 内部工作 Session 仅编排器写入；先登记命令类型，命令确认终态前不切换；生产工具事务内校验当前绑定 |
 | Q103 | 产品访问 | 产品数据访问只经 BFF；应用登录态可撤销；客户端不持有可绕行内核凭据；BFF 限制内部 Session 用途 |

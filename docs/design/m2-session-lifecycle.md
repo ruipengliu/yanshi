@@ -4,9 +4,9 @@
 
 ## 1. 要解决的问题
 
-1. **数据只增不减。** 事件日志、工件、沙箱工作区都没有清理路径。沙箱设计 §4 和工件设计 §5 都把这件事留给了"Session 关闭语义"。
+1. **关闭与资源回收。** 停止执行并销毁沙箱工作区，保留对话和工件供查询。
 2. **C 端合规。** EndUser 删除一段对话、注销账号，或者数据超过保留期时，平台要能把该 EndUser 的数据从所有存储中删干净，并且能证明已经删除。
-3. **按用户查找 Session。** 现在 Session 只以日志的形式存在，无法列出"某个 EndUser 的全部 Session"。注销账号需要它，App 的"我的对话"列表也需要它。
+3. **按用户查找 Session。** Session 索引用于注销清理及 App 的对话列表。
 
 ## 2. 状态
 
@@ -24,8 +24,8 @@
 | deleted | 数据全部删除，只保留不含个人信息的删除记录 | 无 |
 
 - **关闭不可逆。** "继续之前的话题"就新建一个 Session（以后可以带上摘要或 Memory）。这样关闭后的 Session 不需要再考虑并发写入，沙箱工作区也可以放心销毁。
-- 关闭时如果有活跃的 Run，先中断它。
-- `SessionClosed{by, reason}` 是一个新的 Event，属于 Session 的终态事件：之后不能再有任何 Run 事件（由 `Reduce` 校验）。
+- 关闭时中断活跃 Run、结束活跃 Call。
+- `SessionClosed{by, reason}` 提交后，`Reduce` 只允许用 `ScheduleSkipped` 清理有效定时。
 
 有有效定时的 Session 不按空闲关闭（[M7 §5.4](./m7-kernel-primitives.md#54-语义)）。索引以 `lifecycle.Session.NextDue` 记录最早到期，`IdleBefore` 排除非零值；定时事件写日志后更新，不受 TouchEvery 节流。Janitor 关闭前读投影修正遗漏，service 在关闭的乐观并发决策中再次检查。反向残留由 `Index.ScheduledAfter` 按 Session ID 分页校准（每业务线每轮至多 100 行，游标跨轮前进并回绕），避免固定前一批有效定时挡住后续 Session。delete_at、主动关闭与用户删除照常生效。
 

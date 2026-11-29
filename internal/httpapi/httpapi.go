@@ -22,7 +22,7 @@
 //	POST /v1/sessions/{id}/schedules                 创建定时
 //	GET /v1/sessions/{id}/schedules                  列出有效定时
 //	DELETE /v1/sessions/{id}/schedules/{schedule_id}  取消定时
-//	POST /v1/sessions/{id}/inputs                  提交输入（新 Run 或 Steer；带 input_id 可安全重试；内容安全拒绝 422、不可用 503）
+//	POST /v1/sessions/{id}/inputs                  提交输入（input_id 在最近 64 条带 ID 的输入内去重；内容安全拒绝 422、不可用 503）
 //	GET  /v1/sessions/{id}/inputs?input_id=         查询输入接受、Run 状态与调用证据
 //	POST /v1/sessions/{id}/runs/{run}/interrupt    中断 Run
 //	POST /v1/sessions/{id}/transcriptions          识别一段录音（请求体为音频）→ {"text"}；不写日志，文字由调用方作为输入提交（docs/design/speech.md）
@@ -44,8 +44,8 @@
 //	GET  /v1/usage?from=&to=&group_by=&end_user=   用量汇总（day | end_user | model | agent | oneshot；金额单位：微元）
 //	/v1/debug/*                                    故障注入与进程指标，只在 serve -faults 时提供（debug.go）
 //
-// 除 /healthz 外，所有请求须携带业务线签发的令牌（Authorization: Bearer），
-// 调用方只能访问自己的 Session、Node 与工件，其余一律 404（docs/design/auth.md）。
+// JWT 模式下，业务 API 核验业务线签发的 Bearer 令牌，并按资源归属授权；外部循环模型端点独立核验步令牌。
+// 探针直接提供存活或就绪状态。详见 docs/design/auth.md。
 package httpapi
 
 import (

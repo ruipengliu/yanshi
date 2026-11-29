@@ -12,12 +12,12 @@
 ```
 cd sdk/python
 uv sync --frozen
-.venv/bin/python -m yanshi_loop --framework pydantic --port 8001 --model-base-url http://<yanshi>/v1/loop
+.venv/bin/python -m yanshi_loop --framework pydantic --port 8001 --model-base-url http://127.0.0.1:8080/v1/loop
 ```
 
-在 `loops/*.yaml` 登记这个地址，配上 `token_keys`；AgentDef 的 `loop` 写 `server` 与 `models`。评测：`yanshi eval -loop <名称>=http://127.0.0.1:8001`，此时 `--model-base-url` 用评测的端点 `http://127.0.0.1:18472/v1/loop`（`docs/design/m4-eval.md` §3）。
+在 `loops/*.yaml` 登记适配器地址 `http://127.0.0.1:8001`，配置 `token_keys`，并在 AgentDef 的 `loop` 中写 `server` 与 `models`。评测用 `yanshi eval -loop xinli-loop=http://127.0.0.1:8001`，其中服务名与 AgentDef 一致。此时适配器的 `--model-base-url` 指向评测端点 `http://127.0.0.1:18472/v1/loop`。见[评测运行说明](../../docs/design/m4-eval.md#3-运行)。
 
-真实模型的冒烟评测：`make eval-loop`（`LOOP_FRAMEWORK=pydantic|langgraph`，消耗真实 token），用例在 `evals/loop`。
+以下 Make 目标从仓库根目录运行。真实模型的冒烟评测：`make eval-loop`（`LOOP_FRAMEWORK=pydantic|langgraph`，消耗真实 token），用例在 `evals/loop`。
 
 一致性：`make looptest-adapters`（需要 uv 与联网安装 `uv.lock` 锁定的依赖，不在 `make check` 中）。它对两个适配依次运行 `yanshi looptest -step-token`，假模型在 `127.0.0.1:18471`。改动 `loop.proto`、回答校验或 looptest 的场景之后运行。
 
@@ -35,4 +35,4 @@ uv sync --frozen
 
 ## 版本
 
-`uv.lock` 锁定依赖（2026-11-25：Python 3.13、langgraph 1.2.24、langchain-openai 1.8.5、pydantic-ai-slim 2.74.0）。升级用 `uv lock --upgrade`，之后跑 `make looptest-adapters`。
+依赖版本见 [uv.lock](uv.lock)。升级用 `uv lock --upgrade`，之后跑 `make looptest-adapters`。

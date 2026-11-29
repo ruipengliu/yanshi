@@ -1,6 +1,6 @@
 # 裁决记录：旁听原文放在内核还是业务线
 
-> 状态：已裁决（2026-10-27），结论见 ADR-0050 · 术语以 [CONTEXT.md](../../CONTEXT.md) 为准 · 承接：[Capture 与流该不该在内核](./2026-10-27-capture-boundary-review.md)（提出方案 A、B、C 与 §5 的三步验证）、[xinli 与 persona agent 的整体架构](../design/persona-architecture.md) §13 Q28–Q29
+> 状态：已裁决（2026-10-27），结论见 ADR-0050 · 术语以 [CONTEXT.md](../../../CONTEXT.md) 为准 · 承接：[Capture 与流该不该在内核](2026-10-27-capture-boundary-review.md)（提出方案 A、B、C 与 §5 的三步验证）、[xinli 与 persona agent 的整体架构](../../design/persona-architecture.md) §13 Q28–Q29
 >
 > 方式：P0（xinlimock 迁成 `persona/` 与 `apps/xinli`）完成之后，Claude 先请 Codex（gpt-6-astra，xhigh）独立评估，再请它逐条反驳 Claude 的结论，最后由 Claude 核实其事实陈述后取舍。下文的【事实】可在所引位置核对，【推断】由事实推出。
 
@@ -50,5 +50,5 @@ Codex 第一轮独立结论是 C，同时指出 C 会把原文页的副本带回
 
 ## 4. 已过时的陈述
 
-- 【事实】[边界评审](./2026-10-27-capture-boundary-review.md) §3.3、§3.4 说 C 的擦除是"业务库本地事务""覆盖日志中的派生副本"：前者只对业务库与 Persona 成立，内核 Session 的删除仍是跨库的一步（§2）；后者要以删除工作 Session 为前提，并且重建的 Session 要继承删除期限。
-- 【事实】[M7](../design/m7-kernel-primitives.md) 文件头"未实现"已过时：交付确认（`internal/session/ack.go`）与 EndUser 删除屏障已经实现；§2–§4、§11 由 ADR-0050 取代。
+- 【事实】[边界评审](2026-10-27-capture-boundary-review.md) §3.3、§3.4 说 C 的擦除是"业务库本地事务""覆盖日志中的派生副本"：前者只对业务库与 Persona 成立，内核 Session 的删除仍是跨库的一步（§2）；后者要以删除工作 Session 为前提，并且重建的 Session 要继承删除期限。
+- 【事实】[M7](../../design/m7-kernel-primitives.md) 文件头"未实现"已过时：交付确认（`internal/session/ack.go`）与 EndUser 删除屏障已经实现；§2–§4、§11 由 ADR-0050 取代。

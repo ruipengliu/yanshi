@@ -94,31 +94,33 @@ make day-short
 make day
 ```
 
-在具备 Go 与 Docker 的机器直接运行对应 `make day-short` / `make day`。两个目标准备 Compose 依赖、构建独立制品并运行保护测试。默认 `make day` 执行完整 `TestDay`（含三类故障）、定时契约 `TestDayScheduleHTTP` 及独立 `TestDayLongTransaction`。每次均创建独立 schema，不复用历史运行数据。
+在具备 Go 与 Docker 的机器直接运行对应 `make day-short` / `make day`。两个目标准备 Compose 依赖、构建独立制品并运行保护测试。使用 Mac mini 时，按 [AGENTS.md](../../AGENTS.md#先读) 的环境说明运行同一目标。默认 `make day` 执行完整 `TestDay`（含三类故障）、定时契约 `TestDayScheduleHTTP` 及独立 `TestDayLongTransaction`。每次均创建独立 schema，不复用历史运行数据。
 
-缩短版覆盖上午持久发送、断网/响应丢失/缺批/重复/冲突、白天自动整理与项目扇出。它在 `make check` 中运行（`make test` 先构建 `bin/xinli-day`；Mac mini 上场景本身约 2 秒）。普通 `go test ./internal/day` 未设置 `YANSHI_DAY_BIN` 时显式跳过场景，不自动构建业务二进制。
+`make day-short` 与 `make check` 都运行 `TestDayShort` 和 `TestDayShards`。前者覆盖上午持久发送、断网补传、白天自动整理与项目扇出，后者覆盖双分片断连与恢复。普通 `go test ./internal/day` 未设置 `YANSHI_DAY_BIN` 时显式跳过场景，不自动构建业务二进制。
 
 单独复现故障：
 
 ```bash
-dev run 'make day DAY_RUN=TestDayPersonaFaults'
-dev run 'make day DAY_RUN=TestDayConsumerFaults'
-dev run 'make day DAY_RUN=TestDayLongTransaction'
-dev run 'make day DAY_RUN=TestDayScheduleHTTP'
+make day DAY_RUN=TestDayPersonaFaults
+make day DAY_RUN=TestDayConsumerFaults
+make day DAY_RUN=TestDayLongTransaction
+make day DAY_RUN=TestDayScheduleHTTP
 ```
 
 迟到写入的 Persona 回归可独立运行（内存与 PG、真实 MCP HTTP）：
 
 ```bash
-dev run 'cd persona && go test -race ./mcpserver -run TestProductionWork -count=1'
+make deps-up
+YANSHI_TEST_PG='postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disable' \
+  go -C persona test -race ./mcpserver -run TestProductionWork -count=1
 ```
 
-Ark 使用相同三库、HTTP、角色、录音夹具与主要阶段（断网补传、自动整理、改期和用户修改、跨午夜、助手查询/重答、定时收件箱、重启、擦除、到期）。真实模型提问/审批选择不是固定的，精确屏障与问答/审批契约由脚本版验证。需在远端配置 `ARK_API_KEY`，可选 `ARK_BASE_URL`；模型沿用仓库 `apps/xinli/agents/xinli-*.yaml`。
+Ark 使用相同三库、HTTP、角色、录音夹具与主要阶段（断网补传、自动整理、改期和用户修改、跨午夜、助手查询/重答、定时收件箱、重启、擦除、到期）。真实模型提问/审批选择不是固定的，精确屏障与问答/审批契约由脚本版验证。在运行环境配置 `ARK_API_KEY`，可选 `ARK_BASE_URL`；模型沿用仓库 `apps/xinli/agents/xinli-*.yaml`。
 
 ```bash
-dev run 'make day-ark'
+make day-ark
 # 与仓库中经审阅的基线比较；有意的效果变化经人工审阅后，取回新报告覆盖 apps/xinli/evals/baselines/day-ark.json 并随代码提交。
-dev run 'YANSHI_DAY_BASELINE=apps/xinli/evals/baselines/day-ark.json make day-ark'
+YANSHI_DAY_BASELINE=apps/xinli/evals/baselines/day-ark.json make day-ark
 ```
 
 报告默认写入 `eval-results/day-ark.json`，可用 `YANSHI_DAY_REPORT` 覆盖路径；相对路径按仓库根目录解释。报告包含阶段处理/归档状态、事实与原文计数、Run 完成/失败数量、收件箱/发送数量、各步骤 outcome，以及与上一份同格式报告的差异字段。差异只报告、不判脚本执行失败；模型超时、未抽取事实、无法重答也只记结果。构建、配置、HTTP/PG 等基础设施错误仍会使该入口失败。报告不保存原文、模型输出或工具参数。

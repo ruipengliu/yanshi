@@ -5,17 +5,15 @@
 ## 快速开始
 
 ```sh
-make build
+make build-yanshi
 ./bin/yanshi serve                       # 内存存储 + 4 个 Worker，监听 127.0.0.1:8080
-make deps-up                             # 用 docker 启动 PostgreSQL 与 S3 兼容对象存储（并拉取沙箱基础镜像）
-./bin/yanshi serve -storage postgres -blob s3   # 持久化（PostgreSQL + S3 兼容对象存储）；多个进程可共享水平扩展
-./bin/yanshi chat -agent echo            # 离线：复述输入
-ARK_API_KEY=... ./bin/yanshi serve  # 启用火山方舟（assistant 默认使用 ark/doubao-seed-2-1-lite-260915，能看图、听语音），然后 chat
-# Memory 的向量检索：另设 YANSHI_EMBEDDING_MODEL=ark/doubao-embedding-vision-251215（不设时按文本相似度检索）
-# 也支持 TokenHub（TOKENHUB_API_KEY）与私有化 OpenAI 兼容服务（YANSHI_LOCAL_BASE_URL）
 ```
 
-接入一台"电脑"（把某个目录作为 Node 暴露，`write_file` 需审批）：
+在另一个终端运行 `./bin/yanshi chat -agent echo`，离线验证输入和回复。需要真实模型时，在启动服务的环境中设置 `ARK_API_KEY`，用 `./bin/yanshi chat -agent assistant` 对话。默认模型与推理档位见 [assistant AgentDef](agents/assistant.yaml)。
+
+需要持久化时，先用 `make deps-up` 启动 PostgreSQL 和 S3 兼容对象存储，再用 `./bin/yanshi serve -storage postgres -blob s3` 替换上面的服务。
+
+接入一台"电脑"时，把某个目录作为 Node 暴露，`write_file` 需审批。保持 Node 运行，在另一个终端发起对话。
 
 ```sh
 ./bin/yanshi node -root ~/Documents/share -label macbook
@@ -29,14 +27,15 @@ make sandbox-image
 ./bin/yanshi serve -sandbox docker       # 可加 -sandbox-runtime runsc 使用 gVisor
 ```
 
-鉴权（[设计](docs/design/auth.md)）：默认 `-auth none` 信任客户端自报的身份，只允许监听回环地址。开启业务线签发的令牌：
+默认 `-auth none` 信任客户端自报的身份，监听回环地址。要验证业务线签发的令牌，先生成本地开发密钥，再重启服务并开启 JWT 鉴权。共享 Session 存储的网关须使用同一份持久的建会话幂等密钥。见[鉴权设计](docs/design/auth.md)。
 
 ```sh
-./bin/yanshi keygen -business-line demo  # 若 demo.yaml 尚未生成，生成 demo.key（私钥）与 businesslines/demo.yaml（公钥）；已有文件不覆盖
-YANSHI_SESSION_KEY_SECRET=$(openssl rand -hex 32) ./bin/yanshi serve -auth jwt  # 加载 businesslines/ 中的公钥与建会话幂等密钥
-./bin/yanshi chat -key demo.key -user u1 # 用私钥自行签发用户令牌；node 命令同样支持 -key
-./bin/yanshi token -key demo.key -user u1   # 打印令牌，供 curl 使用：-H "Authorization: Bearer $TOKEN"
+./bin/yanshi keygen -business-line demo  # 仅初次执行，生成 demo.key 与 businesslines/demo.yaml
+export YANSHI_SESSION_KEY_SECRET="$(openssl rand -hex 32)" # 仅本地演示，重启时复用
+./bin/yanshi serve -auth jwt
 ```
+
+在另一个终端运行 `./bin/yanshi chat -key demo.key -user u1 -agent echo`。`node` 同样支持 `-key`。`yanshi token -key demo.key -user u1` 可签发 HTTP 请求所需的 Bearer 令牌。
 
 MCP（[设计](docs/design/m5-mcp.md)）：远程 MCP Server 登记在 `mcp/*.yaml`（`name`、`business_line`、`url`、`headers` 中的 `${VAR}` 从环境变量注入），AgentDef 用 `mcp:<server>/<glob>` 开放；电脑上的本机 MCP Server 由设备 SDK 桥接，例如：
 
@@ -46,13 +45,13 @@ MCP（[设计](docs/design/m5-mcp.md)）：远程 MCP Server 登记在 `mcp/*.ya
 
 未声明只读的 MCP 工具默认需要审批。
 
-模型通过 AgentDef（`agents/*.yaml`）的 `model: provider/model` 选择：`ark/…`（火山方舟）、`tokenhub/…`（TokenHub，`TOKENHUB_API_KEY`）、`local/…`（私有化 OpenAI 兼容服务，`YANSHI_LOCAL_BASE_URL`）、`echo/any`。
+AgentDef 的 `model` 选择提供商与模型。`serve -agents` 可加载多个 AgentDef 目录，默认加载 `agents/`。提供商、环境变量和 Memory 嵌入模型见[模型调用](docs/design/model-calls.md)与[Memory 检索](docs/design/m4-memory-grant.md)。
 
 ## 调试控制台
 
-`serve -faults` 后浏览器打开 `http://localhost:8080/console`（[设计](docs/design/console.md)），三个视图：
+服务启动后浏览器打开 `http://localhost:8080/console`。`serve -faults` 另启用进程调试与故障注入接口。见[控制台设计](docs/design/console.md)。
 
-- **对话**：一台设备全屏聊天，可以附图片和文件、按住说话发语音消息、打电话；Agent 的卡片、审批与提问都在对话里处理。推荐 Agent `concierge`：它把闹钟、导航、查资料委托给专员，在模拟设备上执行，再用卡片汇总（需要 `ARK_API_KEY`）。
+- **对话**：一台设备全屏聊天，可以附图片和文件、按住说话转写、打电话。卡片、审批与提问都在对话里处理。Agent `concierge` 可把闹钟、导航和查资料委托给专员，在模拟设备上执行后用卡片汇总（需 `ARK_API_KEY`）。
 - **设备**：手机、电脑、手表、音箱、车机与网页，各自一条 Connection。可以上线、下线、断网、崩溃，看模拟应用的状态（闹钟、日程、短信、导航……），切换每个能力的执行方式（自动、手工、报错、不回应、执行中崩溃）。
 - **控制台**：按 Run 与 Attempt 分泳道的时间线（委托的子 Session 嵌套显示）、事件、帧、投影、服务端故障注入（`-faults`）、进程指标与一键运行的验证场景。
 
@@ -70,12 +69,19 @@ MCP（[设计](docs/design/m5-mcp.md)）：远程 MCP Server 登记在 `mcp/*.ya
 
 ## HTTP API
 
-见 `internal/httpapi/httpapi.go` 包注释。最小示例：
+接口见 [HTTP API 包注释](internal/httpapi/httpapi.go)。使用默认的本地服务，先创建 Session。
 
 ```sh
-curl -XPOST localhost:8080/v1/sessions -d '{"business_line":"demo","end_user":"u1","agent":"echo"}'
-curl -XPOST localhost:8080/v1/sessions/$SID/inputs -d '{"text":"你好"}'
-curl -N localhost:8080/v1/sessions/$SID/stream          # SSE，支持 Last-Event-ID 续传
+curl -fsS http://127.0.0.1:8080/v1/sessions -H 'Content-Type: application/json' \
+  -d '{"business_line":"demo","end_user":"u1","agent":"echo"}'
+```
+
+把响应中的 `session_id` 赋给 `SID`，再提交输入并订阅事件。
+
+```sh
+curl -fsS "http://127.0.0.1:8080/v1/sessions/$SID/inputs" -H 'Content-Type: application/json' \
+  -d '{"text":"你好"}'
+curl -fsSN "http://127.0.0.1:8080/v1/sessions/$SID/stream" # SSE，支持 Last-Event-ID 续传
 ```
 
 ## 配额与用量
@@ -96,8 +102,10 @@ curl -N localhost:8080/v1/sessions/$SID/stream          # SSE，支持 Last-Even
 
 ## 评测
 
-`make eval` 用真实模型运行 `evals/` 与 `apps/xinli/evals/` 中的用例并与各自基线比较，出现回归时失败（需要 `ARK_API_KEY`，见[设计](docs/design/m4-eval.md)；单独运行可用 `make eval-kernel` 或 `make eval-xinli`）。比较其他模型：`make eval EVAL_FLAGS="-sandbox docker -model ark/<模型ID>"`。
+`make eval` 用真实模型运行 `evals/` 与 `apps/xinli/evals/` 中的用例，与各自基线比较。单独运行可用 `make eval-kernel` 或 `make eval-xinli`。模型密钥、默认评分器及沙箱准备见[评测运行说明](docs/design/m4-eval.md#3-运行)。
 
 ## 开发
 
-`make check`（格式、vet、buf lint、网页 SDK 的类型检查与测试、全部 Go 测试含确定性模拟与网页 SDK 互通；需要 Docker、Node.js 与 pnpm）。面向 Agent 的开发约定见 [AGENTS.md](AGENTS.md)。
+Go 版本见 [go.mod](go.mod)。安装 Docker（含 Compose）、Node.js 和 pnpm 后，运行 `make tools` 安装 Go 工具，再运行 `make check`。入口包含格式、静态检查、文档引用、网页 SDK、三个 Go 模块的测试及默认规模的确定性模拟。面向 Agent 的环境与开发约定见 [AGENTS.md](AGENTS.md)。
+
+当前设计与实现状态从 [ADR 索引](docs/adr/README.md) 和 [项目章程](docs/charter.md) 查起。业务部署见 [xinli 部署](docs/design/xinli-deployment.md)。[架构图集](docs/architecture/yanshi-architecture.drawio)、[架构评估](docs/architecture/architecture-evaluation.html)及带日期的评审、调研与提案均为历史资料。

@@ -375,14 +375,7 @@ quota:
 
 ## 12. EndUser 删除屏障
 
-注销账号（`DELETE /v1/end_users/{id}`）期间，按 EndUser 写入的地方可能让数据复活：新建 Session、单次调用等不带 Session 的用量（`usage.Meter` 已复查 EndUser 屏障）、档位（`end_user_tiers`）、单独同意（`end_user_consents`，ADR-0022 修订）。
-
-- 注销先写 EndUser 删除记录（按业务线隔离，分片键为 EndUser），再清除；所有按 EndUser 的写入入口"先写、后查"这条记录（与 `lifecycle.Recheck` 同一写法）：新建 Session、计量、档位、单独同意（`end_user_consents`）、单次调用。
-- 屏障在删除执行期保存，全部清除完成之后再保留宽限期（默认 24 小时，经 `app.Options.EndUserGrace` 配置），由 Janitor 删除到期记录；之后同一 EndUser ID 可以重新使用。失败或尚未完成的注销不开始倒计时，重复注销复用原屏障。业务线须先使用户令牌失效，宽限期用于拦截注销前已在途、注销后才落盘的请求。Session 删除记录仍不保存 EndUser，屏障只在执行期与宽限期内保存它。
-- 宽限期结束时，Janitor 在删除每条到期屏障之前，再清一次该 EndUser 的档位；通过 `app.NewCore` 登记的 `Core.EndUserData` / `lifecycle.EndUserHolder` 扩展到其他按 EndUser 保存的数据。`PruneEndUsers` 先逐条复核到期条件，再执行幂等清理回调；清除失败保留该条屏障并在下一轮重试，其他候选继续处理。因此宽限期内 Put 落盘后、复查前进程崩溃留下的档位，在屏障消失前仍会被清除。
-- PG 的回调与屏障删除在同一 EndUser 事务中完成：锁住并复核候选，档位删除经 `pg.Exec` 沿用事务，每个 EndUser 一条档位 DELETE，失败回滚。内存实现同样串行化清理与屏障移除，防止并发清理者拿着旧候选误删复用 ID 的数据。事务结束后再次失效共享缓存，阻止提交前的读回填旧档位。
-- 在 `internal/sim` 的删除不变量中检查：注销与这些写入任意交错，包含 Put 后跳过复查的进程崩溃。收敛时显式推进到宽限期结束，确认屏障已经移除且没有残留档位。
-- 注销清理不依赖 HTTP 或 sim 调用方补传 remover，档位清理失败不能封口。删除后本进程缓存失效，在途读取按世代重读，宽限期后同一 EndUser ID 从默认档位开始。
+注销期间，内核用按 EndUser 分片的删除屏障保护新建 Session、单次调用与计量、档位、单独同意等写入。入口授权、首次清理、宽限期结束时的登记清理及 ID 复用见 [生命周期设计 §3.4](./m2-session-lifecycle.md#34-按-enduser-删除注销账号)。模拟测试覆盖写入与注销交错，以及写后、复查前崩溃的情形。
 
 ## 13. 容量
 

@@ -1,6 +1,6 @@
 # 讨论记录：与 Codex（gpt-6-astra，推理强度 max）的延展性方案讨论
 
-> 状态：讨论原文（2026-10-11），不是设计 · 结论见[延展性评审](./2026-10-11-scalability-review.md) §8（方案）与 §11（实现）· 术语以 [CONTEXT.md](../../CONTEXT.md) 为准
+> 状态：讨论原文（2026-10-11），不是设计 · 结论见[延展性评审](../2026-10-11-scalability-review.md) §8（方案）与 §11（实现）· 术语以 [CONTEXT.md](../../../CONTEXT.md) 为准
 >
 > 方式：Claude 出题，Codex 在只读沙箱中阅读仓库后作答；前两轮讨论方案，第三轮评审落地后的实现。Codex 提出的代码级指控由 Claude 逐条在代码中核实后才进入结论。
 
@@ -38,7 +38,7 @@
 
 - **EndUser 不含业务线：同意。** Memory 设计已要求统一账号，Grant 因而局部化；授权仍须包含业务线。但“业务线独立部署零改动扩容”不能同时承诺跨部署 Grant。
 - **6 次：只认可为初始启发式。** 实际是已提交的 AssistantMessage 数；单次十分钟调用仍占交互池，后台 Run 收到回答也不提权。应加单步时限、可重放的服务量预算和人工唤醒的有限提权。
-- **单进程准入：小部署合理。** 更急的是 [Guard](internal/model/guard.go:128) 排队不受调用 timeout 约束，Retry-After 又被截到 30 秒；先修这两项，不能把 429 当正常调度。
+- **单进程准入：小部署合理。** 更急的是 [Guard](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/model/guard.go#L128) 排队不受调用 timeout 约束，Retry-After 又被截到 30 秒；先修这两项，不能把 429 当正常调度。
 - 不接受“单库续租失败会兜住所有存储故障”：表级错误可以与续租成功并存；Catalog.Tools 查询失败甚至直接使 RunFailed。
 
 ## 2. 未完成项的设计与排序
@@ -49,7 +49,7 @@
 
 **b. 分片，先验证迁移协议。** 先补 `pg.Tables.Gaps`；建议两类键分别用 16K 虚拟槽，按最大槽迁移时间校验，勿等同表分区。槽位→分片、epoch、迁移状态存在高可用控制 PG，CAS 更新、进程缓存。
 
-Session 键的所有表同库同迁：源库事务级封写并排空→复制最终增量→切换路由→目标启写。两端存储校验 epoch，租约绑定 epoch；旧路由返回重定向，禁止双写，从而只有一个库能裁决 expectedSeq。接入相关一致性套件，注入旧路由、迁移中崩溃、删除竞态。轮询分片不保[现有套件](internal/workqueue/workqueuetest/workqueuetest.go:175)要求的全局 FIFO，须先修订契约；差分参照使用同拓扑内存实现。
+Session 键的所有表同库同迁：源库事务级封写并排空→复制最终增量→切换路由→目标启写。两端存储校验 epoch，租约绑定 epoch；旧路由返回重定向，禁止双写，从而只有一个库能裁决 expectedSeq。接入相关一致性套件，注入旧路由、迁移中崩溃、删除竞态。轮询分片不保[现有套件](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/workqueue/workqueuetest/workqueuetest.go#L175)要求的全局 FIFO，须先修订契约；差分参照使用同拓扑内存实现。
 
 **c. Submit，早于正式分片。** 按业务线/池统计可运行积压，排除挂起；以 `Qready/实测处理速率` 估等待，用首字 SLO 校准阈值并加滞回。交互预留份额、后台保底；仅拒新 Run，幂等重试、Interrupt、审批/回答另留容量，返回 Retry-After。
 
@@ -61,9 +61,9 @@ Session 键的所有表同库同迁：源库事务级封写并排空→复制最
 
 ## 3. 额外风险
 
-- **空闲查询被漏算。** [WaitAbove](internal/pg/notify.go:234) 每订阅每 2 秒查 head，百万空闲订阅的理论需求约 50 万查询/秒；LISTEN 集合只增不减，随机订阅最终仍接近全频道广播。
-- **已存在丢失唤醒窗口。** [Submit](internal/service/service.go:198) 首次入队被提前消费、日志提交后进程崩溃，Run 可永久 queued；应同事务写可靠调度标记或提供可靠补偿。
-- [快照](internal/session/snapshot.go:43)保留全部 Runs/Calls/callIDs，Clone 每提交复制历史结构；ReadAll 又无分页。大 bytea 的 [TOAST](https://www.postgresql.org/docs/16/storage-toast.html)/WAL 与解码成本须按字节压测，大结果工件化；归档必须继续支持重放、续传及删除。
+- **空闲查询被漏算。** [WaitAbove](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/pg/notify.go#L234) 每订阅每 2 秒查 head，百万空闲订阅的理论需求约 50 万查询/秒；LISTEN 集合只增不减，随机订阅最终仍接近全频道广播。
+- **已存在丢失唤醒窗口。** [Submit](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/service/service.go#L198) 首次入队被提前消费、日志提交后进程崩溃，Run 可永久 queued；应同事务写可靠调度标记或提供可靠补偿。
+- [快照](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/session/snapshot.go#L43)保留全部 Runs/Calls/callIDs，Clone 每提交复制历史结构；ReadAll 又无分页。大 bytea 的 [TOAST](https://www.postgresql.org/docs/16/storage-toast.html)/WAL 与解码成本须按字节压测，大结果工件化；归档必须继续支持重放、续传及删除。
 - Janitor 有时间索引，不能直接称全表扫描；真实问题是每轮 100 条、多进程重复扫描及缺少推进游标。Presence 百万连接约 3.3 万 UPDATE/s；Call 连续双向 PCM 在网关收发合计约 160KB/s/路，未计 Base64，需独立容量预算。
 
 ## 4. 下一阶段清单
@@ -102,7 +102,7 @@ G. 把你第一轮的 8 项清单与上述 A–F 合并，给出最终的下一�
 
 ## A. 原子提交与唤醒
 
-**同意原子事务；不同意内存照旧、静默降级。** 建议显式 `CommitAndWake`，仅用于 Submit、审批、外部结果；普通 Commit 不唤醒。否则 Worker 自己提交 RunSuspended 会置 dirty，[Park](internal/workqueue/pgqueue/pgqueue.go:127) 随即取消等待。
+**同意原子事务；不同意内存照旧、静默降级。** 建议显式 `CommitAndWake`，仅用于 Submit、审批、外部结果；普通 Commit 不唤醒。否则 Worker 自己提交 RunSuspended 会置 dirty，[Park](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/workqueue/pgqueue/pgqueue.go#L127) 随即取消等待。
 
 事务不破坏 Step 确定性，但认领顺序会改变 Attempt 和日志，“队列不入日志”推不出差分等价。内存、PG 均实现同一原子契约，采用提交后类别；补组合套件覆盖追加冲突、提交成功但回包丢失、与 Park/删除交错，禁止包装器漏转发可选接口后退回两步。
 
@@ -122,7 +122,7 @@ G. 把你第一轮的 8 项清单与上述 A–F 合并，给出最终的下一�
 
 **不同意直接声称等价。** 随机 ID 不是精确去重证明，最近 N 会允许历史 call_id 复用、误取 SDK 旧结果；裁 Runs 还会丢掉 RunID 去重依据。须改唯一性契约，或采用精确索引、可验证的结构化 ID。
 
-历史 API、旧回答幂等及 [Janitor 设备清除](internal/janitor/janitor.go:254)都依赖历史 Runs；先改为日志分页扫描或可重建索引。裁剪也不能依赖必然发生 Compaction。升 ProjectionVersion 只使缓存失效；要证明“新 Reduce 全重放＝新快照＋尾部”及外部行为兼容，而非新旧 State 相等。
+历史 API、旧回答幂等及 [Janitor 设备清除](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/janitor/janitor.go#L254)都依赖历史 Runs；先改为日志分页扫描或可重建索引。裁剪也不能依赖必然发生 Compaction。升 ProjectionVersion 只使缓存失效；要证明“新 Reduce 全重放＝新快照＋尾部”及外部行为兼容，而非新旧 State 相等。
 
 ## E. 长任务与人工恢复
 
@@ -194,37 +194,37 @@ G. **`-injection-check` 的规则层措辞**（"system prompt"、"you are now"�
 
 ### 第一部分：独立发现
 
-1. **原子唤醒与通知。**原子事务、重连清缓存未见问题。**高**：[notify.go:199](internal/pg/notify.go:199) 的 LISTEN 没有超时，新增频道时半开连接可卡住心跳循环；应给连接操作统一设置时限。**中**：[notify.go:325](internal/pg/notify.go:325) 按键唤醒全部等待者，`WaitFor` 每人查询，50 键/秒不等于50 查询/秒；应共享每键检查。静态键不会永久饥饿，但百万键理想轮转也需约5.6小时。
+1. **原子唤醒与通知。**原子事务、重连清缓存未见问题。**高**：[notify.go:199](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/pg/notify.go#L199) 的 LISTEN 没有超时，新增频道时半开连接可卡住心跳循环；应给连接操作统一设置时限。**中**：[notify.go:325](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/pg/notify.go#L325) 按键唤醒全部等待者，`WaitFor` 每人查询，50 键/秒不等于50 查询/秒；应共享每键检查。静态键不会永久饥饿，但百万键理想轮转也需约5.6小时。
 
-2. **有界投影（高）。**[state.go:378](internal/session/state.go:378) 裁掉 `Past` 的备用容量，校验新 Run 时追加必复制全部摘要；[state.go:251](internal/session/state.go:251) 每256个调用 ID 重拷全部旧 ID。快照也保存全量摘要与 ID（[snapshot.go:64](internal/session/snapshot.go:64)）。常规 Clone 变便宜，推进成本仍有线性路径；改用分段共享结构或可重建索引，测试新 Run 和合并边界。现有成本测试只测 `Steered`（[state_test.go:513](internal/session/state_test.go:513)）。唯一性、快照重放等价未见破坏。
+2. **有界投影（高）。**[state.go:378](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/session/state.go#L378) 裁掉 `Past` 的备用容量，校验新 Run 时追加必复制全部摘要；[state.go:251](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/session/state.go#L251) 每256个调用 ID 重拷全部旧 ID。快照也保存全量摘要与 ID（[snapshot.go:64](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/session/snapshot.go#L64)）。常规 Clone 变便宜，推进成本仍有线性路径；改用分段共享结构或可重建索引，测试新 Run 和合并边界。现有成本测试只测 `Steered`（[state_test.go:513](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/session/state_test.go#L513)）。唯一性、快照重放等价未见破坏。
 
-3. **共享 feed（高）。**[shared.go:49](internal/feed/shared.go:49) 用首订阅者的 `after` 初始化公共游标；若它超过日志末尾，随后正常订阅者也收不到新事件，直到日志超过该值。应以可信日志位置初始化公共读者，拒绝或隔离越界游标。
+3. **共享 feed（高）。**[shared.go:49](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/feed/shared.go#L49) 用首订阅者的 `after` 初始化公共游标；若它超过日志末尾，随后正常订阅者也收不到新事件，直到日志超过该值。应以可信日志位置初始化公共读者，拒绝或隔离越界游标。
 
-4. **准入与调度（中）。**[pgqueue.go:154](internal/workqueue/pgqueue/pgqueue.go:154)、[178](internal/workqueue/pgqueue/pgqueue.go:178) 归还时无条件覆盖类别：审批刚提高为 `Resumed`，旧 Worker 随后 Park/Release 又写成 `Background`，恢复名额失效。类别更新应带投影 seq，防止旧值覆盖；内存实现同步修复。Deadline、Retry-After 未见问题。
+4. **准入与调度（中）。**[pgqueue.go:154](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/workqueue/pgqueue/pgqueue.go#L154)、[178](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/workqueue/pgqueue/pgqueue.go#L178) 归还时无条件覆盖类别：审批刚提高为 `Resumed`，旧 Worker 随后 Park/Release 又写成 `Background`，恢复名额失效。类别更新应带投影 seq，防止旧值覆盖；内存实现同步修复。Deadline、Retry-After 未见问题。
 
 5. **委托有两项阻断。**
 
-   **删除复活**：[delegator.go:67](internal/delegation/delegator.go:67) 检查子删除记录后，若子被完整删除，[service.go:116](internal/service/service.go:116) 仍可重建同 ID 的索引与日志；[delegator.go:100](internal/delegation/delegator.go:100) 只复查父，已完成的子删除不会再被 Sweep 扫描。Create 各返回路径应对子自身写后复查并撤回数据。
+   **删除复活**：[delegator.go:67](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/delegation/delegator.go#L67) 检查子删除记录后，若子被完整删除，[service.go:116](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/service/service.go#L116) 仍可重建同 ID 的索引与日志；[delegator.go:100](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/delegation/delegator.go#L100) 只复查父，已完成的子删除不会再被 Sweep 扫描。Create 各返回路径应对子自身写后复查并撤回数据。
 
-   **审批绕过**：[service.go:199](internal/service/service.go:199) 把委托文本作为普通输入；[memgate.go:39](internal/runtime/memgate.go:39)、[84](internal/runtime/memgate.go:84) 既未将其标为外部内容，又视作 EndUser 原话。父读取的恶意内容可经委托直接 `memory_save`。须记录委托来源、保留外部内容属性，并从用户原话依据中排除。
+   **审批绕过**：[service.go:199](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/service/service.go#L199) 把委托文本作为普通输入；[memgate.go:39](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/runtime/memgate.go#L39)、[84](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/runtime/memgate.go#L84) 既未将其标为外部内容，又视作 EndUser 原话。父读取的恶意内容可经委托直接 `memory_save`。须记录委托来源、保留外部内容属性，并从用户原话依据中排除。
 
-6. **判断（高）。**[worker.go:548](internal/runtime/worker.go:548) 逐条等待且未经 `during` 续约；8×2秒超过 [serve.go:245](cmd/yanshi/serve.go:245) 默认10秒租约，可反复接管直至 Run 失败。应采用整步预算、熔断及租约保护。另有**中**级计量错误：[decision.go:140](internal/decision/decision.go:140) 把模型 Usage 挂到规则 Model 下，缺 logprobs 时 [111](internal/decision/decision.go:111) 直接丢弃 Usage；须独立保留计费模型及已产生用量。
+6. **判断（高）。**[worker.go:548](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/runtime/worker.go#L548) 逐条等待且未经 `during` 续约；8×2秒超过 [serve.go:245](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/cmd/yanshi/serve.go#L245) 默认10秒租约，可反复接管直至 Run 失败。应采用整步预算、熔断及租约保护。另有**中**级计量错误：[decision.go:140](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/decision/decision.go#L140) 把模型 Usage 挂到规则 Model 下，缺 logprobs 时 [111](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/decision/decision.go#L111) 直接丢弃 Usage；须独立保留计费模型及已产生用量。
 
 ### 第二部分：对 A–G 的表态
 
-- **A：部分同意（中）。**[worker.go:738](internal/runtime/worker.go:738) 吞祖先版本错误应修；但 [catalog.go:124](internal/capability/catalog.go:124)、[mcpcap.go:206](internal/mcpcap/mcpcap.go:206) 已有缓存，并非每步三次远程查询。建议缓存白名单策略，对一次目录结果过滤；固定当前工具名会屏蔽后来新增的 Device。
+- **A：部分同意（中）。**[worker.go:738](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/runtime/worker.go#L738) 吞祖先版本错误应修；但 [catalog.go:124](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/capability/catalog.go#L124)、[mcpcap.go:206](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/mcpcap/mcpcap.go#L206) 已有缓存，并非每步三次远程查询。建议缓存白名单策略，对一次目录结果过滤；固定当前工具名会屏蔽后来新增的 Device。
 
-- **B：同意（中）。**[worker.go:774](internal/runtime/worker.go:774) 检查当前层，而 [agentdef.go:49](internal/agentdef/agentdef.go:49) 声明含本层。建议按目标总层数改为 `len(ancestors)+2`，同步 [sim/delegation.go:76](internal/sim/delegation.go:76)。
+- **B：同意（中）。**[worker.go:774](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/runtime/worker.go#L774) 检查当前层，而 [agentdef.go:49](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/agentdef/agentdef.go#L49) 声明含本层。建议按目标总层数改为 `len(ancestors)+2`，同步 [sim/delegation.go:76](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/sim/delegation.go#L76)。
 
 - **C：同意串行上限，不同意“只影响延迟”（高）**，见第6项；优先整步预算加续约，避免直接在 Step 内引入并发判断。
 
-- **D：同意（低）。**[pgqueue.go:189](internal/workqueue/pgqueue/pgqueue.go:189) 确有聚合扫描；但 [admission.go:57](internal/service/admission.go:57) 是启用且有请求才刷新缓存。集中采样可随规模推进，同时应登记分片统计路径。
+- **D：同意（低）。**[pgqueue.go:189](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/workqueue/pgqueue/pgqueue.go#L189) 确有聚合扫描；但 [admission.go:57](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/service/admission.go#L57) 是启用且有请求才刷新缓存。集中采样可随规模推进，同时应登记分片统计路径。
 
-- **E：同意（高）。**[delegator.go:144](internal/delegation/delegator.go:144) 依赖64条窗口；[126](internal/delegation/delegator.go:126) 撤回、[105](internal/delegation/delegator.go:105) 重复派发也受影响，淘汰后还能重复提交任务。应以日志投影固定保留委托 Run/输入身份，三处共同使用。
+- **E：同意（高）。**[delegator.go:144](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/delegation/delegator.go#L144) 依赖64条窗口；[126](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/delegation/delegator.go#L126) 撤回、[105](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/delegation/delegator.go#L105) 重复派发也受影响，淘汰后还能重复提交任务。应以日志投影固定保留委托 Run/输入身份，三处共同使用。
 
-- **F：同意事实，不同意可接受（高）。**[service.go:328](internal/service/service.go:328) 终态重试跳过撤回；[worker.go:293](internal/runtime/worker.go:293) 只在没有活跃 Run 时 Report，届时补偿太迟。应持久重试取消，并在子 Step 执行前检查父调用；覆盖“取消先到、子后创建”。
+- **F：同意事实，不同意可接受（高）。**[service.go:328](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/service/service.go#L328) 终态重试跳过撤回；[worker.go:293](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/runtime/worker.go#L293) 只在没有活跃 Run 时 Report，届时补偿太迟。应持久重试取消，并在子 Step 执行前检查父调用；覆盖“取消先到、子后创建”。
 
-- **G：同意风险（低），但“大量”尚无数据。**[decision.go:61](internal/decision/decision.go:61) 确为子串命中；在设计 §8 明确启用审批前必须完成中文留出集、漏检率和误报率评估，当前不必改规则。
+- **G：同意风险（低），但“大量”尚无数据。**[decision.go:61](https://github.com/ruipengliu/yanshi/blob/da4fa8a63edc8a6c24ff55815646f6b73470faf5/internal/decision/decision.go#L61) 确为子串命中；在设计 §8 明确启用审批前必须完成中文留出集、漏检率和误报率评估，当前不必改规则。
 
 ### 本轮建议清单
 

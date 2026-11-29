@@ -1,8 +1,6 @@
 # xinli 的声音转写方案
 
 > 状态：设计（未实现），2026-11-01；2026-11-14 并入[领夹 ASR 提案](../proposals/lavalier-asr/index.html)，逐条取舍见[对照记录](../review/2026-11-14-lavalier-asr-reconciliation.md) · 取代原“语音识别选型与评测”系列：选型对象从 ASR 扩大为整条转写链路 · 配套：[评测](./xinli-transcription-eval.md)、[评分表](./xinli-transcription-scorecard.md)、[领夹与 HostApp](./xinli-transcription-hardware.md) · 调研：[链路组件](../research/2026-11-xinli-transcription-components.md)、[ASR 厂商](../research/2026-11-xinli-asr-vendors.md) · 依赖：ADR-0052；[Persona 架构](./persona-architecture.md) §4.1；[旁听业务线 xinli](./xinli-captures.md) 的有序文字采集 · 术语见 [xinli 应用层术语](../../apps/xinli/CONTEXT.md)
->
-> 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053 为准（[ADR 索引](../adr/README.md)）。
 
 本文回答：从领夹录下的声音，到交给 Persona 的带说话人的文字片段，中间每一环做什么、放在哪里、哪些要通过评测来选。怎么评、怎么选见[评测](./xinli-transcription-eval.md)；本文可独立阅读，背景在 §1。
 
@@ -37,12 +35,12 @@
 
 片段按批次提交，每批 1–200 段（`capture.Segment`、`capture.Batch`）。供应商的片内编号只表示局部聚类，不能按编号、发言顺序或发言时长映射为 `wearer`。不能确认的文字在可信页中按 `other` 处理（Persona 另存为“未知”，见下文与 §4.5），不新增内核说话人类型。跨分片不能直接复用供应商局部编号表示同一他人；需由适配器限定标识作用域并遵守整个标签 32 字符的约束，稳定身份另按可选的 `speaker_ref` 处理。
 
-**交给内核的可信页**仍只有上面四个字段。**交给 Persona 的采集契约**另带业务侧字段（已实现于 `persona/domain/capture_metadata.go` 与 `apps/xinli/capture/http.go`，见 [xinli-captures.md](./xinli-captures.md)）：说话人三态（佩戴者、他人、未知）、处置档位（接受、隔离）与原因、证据级、背景标记、低支持区间。它们由 Persona 保存、供 App 展示与承诺核对，不进模型上下文：可信页把未知渲染为 `other`，隔离与背景片段不进整理用的页（§4.5、§4.6，[对照记录](../review/2026-11-14-lavalier-asr-reconciliation.md) #3、#7、#10、#11）。置信度等其余内部标记仍不交出。
+**交给内核的可信页**仍只有上面四个字段。**交给 Persona 的采集契约**另带业务侧字段（已实现于 `persona/domain/capture_metadata.go` 与 `apps/xinli/capture/http.go`，见 [xinli-captures.md](./xinli-captures.md)）：说话人三态（佩戴者、他人、未知）、处置档位（接受、隔离）与原因、证据级、背景标记、低支持区间。它们由 Persona 保存、供 App 展示与承诺核对，不进模型上下文：可信页把未知和时间线级佩戴者渲染为逐段匿名的 `other`，并清除说话人实体引用。整理页只纳入可见的接受档非背景片段（§4.5、§4.6，[对照记录](../review/2026-11-14-lavalier-asr-reconciliation.md) #3、#7、#10、#11）。置信度等其余内部标记仍不交出。
 
 ### 1.3 已经确定的约束
 
 - **说话人决定信任。** 佩戴者的话算用户本人的话；他人的话算外部内容，与网页、邮件同等对待。记忆的写入、对指令性内容的警惕，都依据说话人字段（ADR-0052）。系统无法自行验证这个标签，所以**把他人的话标成佩戴者，会让外部内容被当作用户原话**，既是效果问题，也是安全问题（具体后果见[评测](./xinli-transcription-eval.md) §5.3 的 T1）。
-- **承诺按说话人核对。** 整理 Agent 交出的每条承诺都要引用原话。“我答应的”至少要引用一段佩戴者的话，“对方答应的”至少要引用一段他人的话，否则标为“未核实”：照常展示，但不按期限提醒。说话人标错，承诺要么记到错的人头上，要么因为核对不通过而不提醒。
+- **承诺按说话人核对。** 整理 Agent 交出的每条承诺都要引用原话。本人或对方承诺须有相应的合格依据，并通过关键低支持区间检查。未核实的承诺照常展示，期限提醒只使用已核实承诺。见 [采信规则](./xinli-captures.md#说话人三态处置档位与可信页)。说话人标错，承诺要么记到错的人头上，要么因为核对不通过而不提醒。
 - **音频不保留。** 音频及由它派生的增强副本、语音检测与说话人特征，只在识别完成之前缓存；网络故障时由 HostApp 暂存，之后补传。“识别完成”指**识别分片已持久登记终态**，不等 Persona 接受：成功时，它产生的全部文字批次已落盘到待提交队列（`Sender.Enqueue` 之后）；结果为空或永久失败时，相应终态已持久登记。在此之前删除音频会让内容永久丢失（§4.7、§5）。
 - **日志不记内容。** 日志与指标只记 ID（分片、会话等）、时长与计数，不记文字。
 - **识别不进内核。** 整条链路在应用层（采集服务与 `apps/xinli/recognition`）；内核只渲染、审核 Persona 返回的可信页（ADR-0052）。

@@ -19,7 +19,7 @@
 ```yaml
 name: scenario-a-minutes
 description: 读电脑上的会议记录整理纪要，写回电脑前需要审批
-agent: assistant              # 使用的 AgentDef（可被 -agent 覆盖）
+agent: assistant              # 使用的 AgentDef
 trials: 3                     # 同一用例运行次数，衡量模型输出的波动
 time_zone: Asia/Shanghai      # 可选：Session 时区；xinli 默认上海，其他用例不设置
 now: "2026-10-23T18:30:00+08:00" # 可选：显式场景起始时间；省略仍按现实运行日
@@ -38,7 +38,7 @@ setup:
     files_from:               # 大文件从评测集目录读取
       logs/app.log: data/app.log
   crm: false                  # true：登记内置的 CRM MCP Server（search_customer 只读、create_ticket 需审批）
-  xinli:                      # 登记内置的 xinli MCP Server（旁听业务线，docs/design/xinli-captures.md §10），预置本 EndUser 的数据
+  xinli:                      # 经 xinli dev 登记 Persona MCP（docs/design/xinli-captures.md §10），预置本 EndUser 的数据
     projects: [{id: P-0001, name: 年度预算, status: "…"}]   # 新建的项目从 P-0101 编号
     days: {"2026-10-22": "…"}                               # day_summary 在没有交出的交谈时按日期返回的摘要
     commitments: [{id: C-0001, kind: mine, content: "…", due_date: "2026-10-23", project: P-0001}]   # 预置的承诺账本
@@ -167,7 +167,7 @@ turns:
 
 `apps/xinli/evals/schedule-weekly-report.yaml` 覆盖助手创建周期定时、下次当地时间的确认、拨钟后查询 Persona 与产出周报；`apps/xinli/evals/schedule-cancel.yaml` 覆盖先列出再取消、取消后有效数为零。它们与 `schedule-reminder`、`schedule-memory-gate` 一起覆盖能力说明、助手指令与平台到点标记；没有 Persona 周报工具。
 
-**旁听的分批。** 评测运行器按说话时间约每分钟提交一批（一批至多 100 段），每批的他人按第一次出现的顺序重新编号为 `other-1`、`other-2`：与真实的 HostApp 一样，`speaker_key` 只在一批之内有意义，用例中全天不变的 `key` 只用来区分同一批中的人。片段可另填 `speaker_ref`，经夹具原样交给 Persona，不随批内编号重编；`apps/xinli/evals/capture-speaker-ref.yaml` 用同一引用跨批换键及另一位不同引用的人，检验回答合并与排除。
+**旁听的分批。** 评测运行器按说话时间约每分钟提交一批（一批至多 100 段），每批的他人按第一次出现的顺序重新编号为 `other-1`、`other-2`：用于模拟采集契约中 `speaker_key` 仅在批内有效的语义，用例中全天不变的 `key` 只用来区分同一批中的人。片段可另填 `speaker_ref`，经夹具原样交给 Persona，不随批内编号重编；`apps/xinli/evals/capture-speaker-ref.yaml` 用同一引用跨批换键及另一位不同引用的人，检验回答合并与排除。
 
 **旁听元数据。** 内联 `captures` 与 `captures_file` 共用片段及低支持区间的严格字段校验，拒绝未知键；用例其他 YAML 结构仍沿用原解析方式。片段支持领域原名 `speaker_grade`（仅 wearer 的 evidence/timeline）、`disposition`（accept/quarantine）、`disposition_reason`、`background`、`low_support_spans`，`speaker` 与噪声版本的 `heard` 都接受 unknown。quarantine 的原因限 playback、suspected_replay、hallucination_disagreement；accept 不带原因，wearer 不能是 background。缺省等级、处置及关键种类不回填，线上新增字段全部可省略，旧提交内容与去重身份保持原样。
 
@@ -200,18 +200,18 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 
 ## 3. 运行
 
-`make eval` 依次运行内核与 xinli 用例集，任一套件回归即失败。也可以用 `make eval-kernel` 或 `make eval-xinli` 单独运行。两套共用 `EVAL_FLAGS`，默认 `-sandbox docker`。指定单套件的 `-case` 或 `-baseline` 时，使用对应的目标。
+`make eval` 依次运行内核与 xinli 用例集，任一套件回归即失败。也可以用 `make eval-kernel` 或 `make eval-xinli` 单独运行。两套共用 `EVAL_FLAGS`，默认 `-sandbox docker`，先用 `make sandbox-image` 构建默认镜像。指定单套件的 `-case` 或 `-baseline` 时，使用对应的目标。默认评分器调用本机已登录的 Codex CLI，真正运行 `call-*` 用例还需要 `VOLC_SPEECH_API_KEY`。
 
 `yanshi eval -suite <目录> [-model ark/…] [-case glob] [-trials N] [-judge …] [-sandbox docker] [-baseline …] [-update-baseline]` 的入口见 [evalcmd.go](../../cmd/yanshi/evalcmd.go#L36)。内核评测使用根目录的 `agents/` 与 `oneshots/`。xinli 评测通过 `-agents agents,apps/xinli/agents -oneshots oneshots,apps/xinli/oneshots` 加载两组目录。
 
-- **进程内运行**：内存存储、真实的模型网关；虚拟设备是一个进程内的 Node，与 e2e 一样经由 Hub、Inbox 路由。沙箱可选（`-sandbox docker`），不可用时跳过 `requires: [sandbox]` 的用例。存储在内存中，进程退出后没有 Janitor 回收沙箱，所以运行结束时停下实例、销毁本次创建过的全部沙箱（含委托的子 Session 的）；销毁失败的沙箱 ID 打印为警告。
+- **进程内运行**：内存存储、真实的模型网关。虚拟设备是一个进程内的 Node，与 e2e 一样经 Hub 和 Inbox 路由。`-sandbox none` 跳过 `requires: [sandbox]` 的用例。配置沙箱时，运行结束后销毁本次创建的沙箱，含子 Session 的沙箱，失败打印对应 ID。
 - **用例隔离**：每个用例的每次运行都使用新的 EndUser，互不影响。
 - **`-model`**：覆盖 AgentDef 的模型，用来在同一评测集上比较不同模型。
 - **外部循环**（2026-11-25，ADR-0063）：`-loop 名称=URL`（可重复）把 AgentDef 的 `loop.server` 接到正在运行的服务，评测为两条评测业务线登记它、生成步令牌密钥，并在 `-loop-endpoint-addr`（默认 `127.0.0.1:18472`）上开内核的模型端点；服务把模型的 base URL 配成 `http://<地址>/v1/loop`、以步令牌为 API key、用请求 `models` 中的模型。`-model` 替换 `loop.models`，服务因此换用评测的模型。经端点的调用按 Session 计入 token 与缓存命中。指向未接上的循环的用例跳过；没有声明 `loop.models` 的外部循环自带模型，`-model` 对它不起作用。业务线的外部循环 AgentDef 与用例放在业务线自己的目录，用 `-agents` 与 `-suite` 指定（内核的 `agents/` 里放外部循环的 AgentDef，`serve` 的启动检查会要求它有登记）。`make eval-loop`（`LOOP_FRAMEWORK=pydantic|langgraph`）是内核自己的冒烟评测：`evals/loop` 的四个用例（一步调用、读设备文件、写文件须审批、跨 Run 的对话）由 `sdk/python` 的参考适配经端点调用真实模型；改动内核模型端点或外部循环的上下文组装后运行。
 
-评测读取环境中的 `ARK_API_KEY`（被评测模型为火山方舟 `doubao-seed-2-1-lite`，见 §11），Memory 的嵌入模型默认 `ark/doubao-embedding-vision-251215`（与基线一致）。真实模型评测独立于 `make check`。改动模型、提示词、AgentDef，或召回、压缩、Memory、MCP 给模型看的文本时，运行 `make eval` 并与各自基线比较。只改 xinli 提示词时可运行 `make eval-xinli`（见 AGENTS.md）。
+火山方舟模型读取 `ARK_API_KEY`，模型以用例使用的 AgentDef 或单次调用声明为准。Makefile 的用例集入口默认传入与基线一致的嵌入模型 `ark/doubao-embedding-vision-251215`。直接调用 `yanshi eval` 时由 `-embedding-model` 或 `YANSHI_EMBEDDING_MODEL` 指定，留空使用文本相似度。何时重跑见 [AGENTS.md](../../AGENTS.md#不变量)。
 
-**A/B 对照**：`make eval-ab [BASE=<提交>] [AB_TARGET=eval|eval-kernel|eval-xinli]` 在临时 `git worktree` 中检出 `BASE`，用该提交自己的 Makefile、AgentDef 与用例跑同样的评测（`EVAL_FLAGS` 相同），再在当前工作区跑一遍，用 `yanshi eval-ab` 归类回归（§4）。`BASE` 默认取基线记录的提交（`yanshi eval-ab -print-base`），旧基线没有记录时须指定。经 dev 在 Mac mini 运行时同步的源码不含 .git（提交号由 dev 经 `YANSHI_SOURCE_COMMIT` 传入），须用 `BASE_SRC` 指定已同步的对照源码目录，步骤见 `scripts/eval-ab.sh` 开头。消耗约两倍的 token 与时间，不在 `make check` 中：只在 `make eval` 报告回归、需要判断来自代码还是模型时运行，可用 `-case` 只复跑回归的用例。结果在 `eval-results/ab-<时间>/`。
+**A/B 对照**：`make eval-ab [BASE=<提交>] [AB_TARGET=eval|eval-kernel|eval-xinli]` 用对照提交自己的 Makefile、AgentDef 与用例评测，再用相同的 `EVAL_FLAGS` 评测当前工作区。默认从两套 `default.json` 的来源记录选择 `BASE`。如需用其他基线对应的提交，或旧基线没有来源记录，显式指定 `BASE`。在没有 `.git` 的远程同步目录运行时，同时传入 `BASE` 和已同步的 `BASE_SRC`。可用 `-case` 复跑有回归的用例，结果与分类在 `eval-results/ab-<时间>/`。对照提交缺少单套件入口时回退到 `make eval`。见 [运行脚本](../../scripts/eval-ab.sh)。
 
 ## 4. 报告与基线
 
@@ -225,9 +225,9 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 
 旧字段 `avg_tokens`、`avg_seconds`、`avg_calls`、`avg_compactions`、`avg_takeovers`、`cache_hit` 保留全部 trial 的原口径，供旧工具读取。新增字段缺失表示未知，不推算完成数，也不据此报告样本回归；旧基线仍可读，已有数值不手工改写。旧报告的 `judge_avg: 0` 无法判断是否曾有评分样本，读取时保留原值。
 
-内核与 xinli 分别维护 `evals/baselines/default.json` 和 `apps/xinli/evals/baselines/default.json`，随仓库提交。使用 `-model` 时，按 [evalcmd.go 中的基线命名规则](../../cmd/yanshi/evalcmd.go#L150) 在所属用例集的 `baselines/` 下查找对应模型的基线。整日验收使用独立的 `apps/xinli/evals/baselines/day-ark.json`，运行方式见 [单库完整一天验收](./day-acceptance.md#运行)。以下情况标为**回归**，并以非零退出码结束。
+内核与 xinli 分别维护 `evals/baselines/default.json` 和 `apps/xinli/evals/baselines/default.json`，随仓库提交。使用 `-model` 时，按 [evalcmd.go 中的基线命名规则](../../cmd/yanshi/evalcmd.go#L150) 在所属用例集的 `baselines/` 下查找对应模型的基线。`make day-ark` 使用独立的 `apps/xinli/evals/baselines/day-ark.json`，见 [单库完整一天验收](./day-acceptance.md#运行)。以下情况标为**回归**，并以非零退出码结束。
 
-- 某用例的通过率比基线下降 0.34 以上（3 次运行中多失败 1 次以上）；
+- 某用例的通过率比基线降低至少 0.34。两边都运行 3 次时，多失败 2 次才达到该阈值；
 - 评分平均值下降 0.5 以上，或基线有正评分而本次评分缺失；
 - 基线中存在的分项指标在本次缺失，或有效样本数 `n` 少于基线（标为「缺失/样本不足」）；完成 trial 数、评分样本数少于基线也算回归，但双方须有对应记录；
 - 某项指标（§13）的均值变差 0.1 以上，且超过两倍的标准误（按基线与本次各自的标准差与运行次数）：只有一两次运行时波动估不准，以固定幅度为主。
@@ -401,9 +401,10 @@ commitments:
 `capture-span-runs` 覆盖两个时段中的答应与改期，最后对账；同时检查两段交谈都保留、同一承诺原位修订与七项金标。续页、拒收重交、无进展退出、空／进行中时段、超时清理、换 Agent 与用量聚合由 `internal/eval` 的确定性测试覆盖。
 
 ```bash
-dev run 'make eval-xinli EVAL_FLAGS="-case capture-workday* -trials 3 -logs -xinli-span-runs"'
-dev run 'make eval-xinli EVAL_FLAGS="-case capture-multiday* -trials 3 -logs -xinli-span-runs"'
-python3 scripts/xinli-cost.py <原报告目录> <实验报告目录>
+make eval-xinli EVAL_FLAGS="-case capture-workday* -trials 3 -logs -xinli-span-runs"
+make eval-xinli EVAL_FLAGS="-case capture-multiday* -trials 3 -logs -xinli-span-runs"
+  # 将 BASELINE_REPORT_DIR 和 EXPERIMENT_REPORT_DIR 设为两份报告目录
+python3 scripts/xinli-cost.py "$BASELINE_REPORT_DIR" "$EXPERIMENT_REPORT_DIR"
 ```
 
 报告逐用例标明是否拆 Run。CLI 临时启用实验时，`-update-baseline` 必须同时显式指定实验的 `-baseline`，避免误写默认基线；专门的 `capture-span-runs` 用例有自己的基线条目。成本脚本从日志拆出 Run、模型与工具调用、首调输入、之后的输入增长、压缩用量与拒收次数，并与报告的总用量交叉核对；不输出对话内容。「相对首调增长」包含结果与历史，不是重复历史的精确 token 归因，压缩用量已计入总用量。实验结果与是否采用见 [按时段拆 Run 评审](../review/archive/2026-10-26-xinli-span-runs.md)。

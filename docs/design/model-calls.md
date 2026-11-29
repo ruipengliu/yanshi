@@ -2,11 +2,11 @@
 
 > 状态：已实现（2026-10-28 更新四类准入与最低份额）· 来源：[延展性评审](../review/2026-10-11-scalability-review.md) §4.2、§8.4 第 5 项 · 关联：ADR-0029
 
-## 1. 要解决的问题
+## 1. 提供商配置
 
-- **无时限。** 原来的模型客户端使用 `http.DefaultClient`：建连、等待响应头、读取流式输出都没有时限。上游卡住时，Worker 一直持有租约并按时续约，Run 停在 running。`StepErrorBudget` 只在 Step 返回错误时计时，管不到这种情况。
-- **无退避。** 限流（429）和服务端错误（5xx）立即失败，Worker 在下一步（约 100ms 后）马上重试。连续 3 次失败后，Run 失败。配额触顶时所有 Worker 一齐重试，拥塞更重。
-- **无准入。** 没有按提供商的并发上限与速率上限。规模上去之后，模型配额是首要的故障来源。
+AgentDef 用 `provider/model` 选择模型。`ark` 设置 `ARK_API_KEY`，`tokenhub` 设置 `TOKENHUB_API_KEY`，私有化 OpenAI 兼容服务 `local` 设置 `YANSHI_LOCAL_BASE_URL`。端点与可选凭据见 [网关装配](../../cmd/yanshi/serve.go#L251)。
+
+Memory 向量检索由 `serve -embedding-model` 或 `YANSHI_EMBEDDING_MODEL` 配置，留空时使用文本相似度。
 
 ## 2. 做法
 

@@ -1,6 +1,6 @@
 # yanshi
 
-分布式 Agent 运行时基础设施，Go 实现。`make check` 是提交前完成标准，必须全绿（需要 Docker、Node.js 与 pnpm；对应测试由 `YANSHI_TEST_PG`、`YANSHI_TEST_S3`、`YANSHI_TEST_DOCKER`、`YANSHI_TEST_NODE` 启用，未设置时跳过）。
+分布式 Agent 运行时基础设施，Go 实现。提交前须完整通过 `make check`。依赖见 [开发说明](README.md#开发)，集成测试的默认开关见 [Makefile](Makefile)。
 
 子代理只交回结论，原文不进主上下文：跑 check、sim、eval 或 `go test` 派 `checker`；跨文件定位符号、调用点或文档段落派 `locator`。
 
@@ -11,9 +11,9 @@
 - **目标与 ADR**：目标原则见 `docs/charter.md`；ADR 状态、实施情况与重审条件先看索引 `docs/adr/README.md`（被取代/迁出的 ADR 仅作历史记录，以索引指向的现行 ADR 为准）。
 - **执行与上下文**：改动执行语义（Session / Run / Event / Attempt / Worker）→ `docs/design/m0-core-primitives.md`；改动上下文组装、压缩或 `context`（含 `scope: run`）→ `docs/design/m2-long-runs.md`。
 - **Node、沙箱与工件**：改动 Node、路由、审批或挂起 → `docs/design/m1-device-nodes.md`；改动云端沙箱 → `docs/design/m2-sandbox.md`（ADR-0008、ADR-0053：沙箱内无受信组件，生产为 K8s + RuntimeClass，新 Provider 须过 `sandboxtest.RunProvider`，集成测试由 `YANSHI_TEST_K8S` 启用）；改动工件 → `docs/design/m2-artifacts.md`（日志只放 `artifact://` 引用，工件按 Session 隔离）。
-- **连接、SDK、控制台与卡片**：改动 `node.proto`、会话客户端或 `feed` → `docs/design/m3-duplex-channel.md`（ADR-0024、ADR-0025、ADR-0059：请求走 `service`、建会话按幂等键派生 ID、`ask_user` 直达用户）；改动 `sdk/` → `docs/design/m3-client-sdks.md`（ADR-0026，改 `sdk/nodesdk`/`sdk/mobile`/`node.proto` 后跑 `make mobile`）；改动控制台（`internal/webui/static/console`）或脚本模型（`internal/model/script`）→ `docs/design/console.md`（新增多端语义补 `scenarios.js`）；改动故障注入（`internal/faults`、`/v1/debug/*`）→ `docs/design/console.md` §7（只在 `serve -faults` 装配，ADR-0033）；改动卡片（`internal/card`、`show_card`）→ `docs/design/cards.md`（ADR-0032）。
-- **语音与通话**：改动按住说话识别/播报（`internal/speech`）→ `docs/design/speech.md`（音频不交模型、不进日志或工件）；改动 Call（`internal/call`、`internal/realtime`）→ `docs/design/m3-call.md`（ADR-0027，经 `run_task` 派生 Run，实测与 `call-*` 用例需 `VOLC_SPEECH_API_KEY` 与 `YANSHI_TEST_VOLC=1`）。
-- **旁听与业务分层**：改动内核旁听（`internal/capture`、`attests_speakers`、`cite_captures`、Retention 覆盖）→ `docs/design/captures.md` 与 `docs/adr/0052-attested-results-and-provenance.md`；改动 `persona/`、`apps/xinli/`、`apps/xinli/agents/xinli-*.yaml` 或 `apps/xinli/evals` → 另读 `docs/design/xinli-captures.md`；新增产品功能或判断内核/业务边界 → `docs/design/persona-architecture.md`（§9，ADR-0071：`persona/`、`apps/` 不 import `internal/`，内核不认识业务实体）。
+- **连接、SDK、控制台与卡片**：改动 `node.proto`、会话客户端或 `feed` → `docs/design/m3-duplex-channel.md`（ADR-0024、ADR-0025、ADR-0059：请求走 `service`、建会话按幂等键派生 ID、`ask_user` 直达用户）；改动端侧 SDK → `docs/design/m3-client-sdks.md`（改 `sdk/nodesdk`/`sdk/mobile`/`node.proto` 后跑 `make mobile`）；改动 Python 外部循环适配 → `sdk/python/README.md`；改动控制台（`internal/webui/static/console`）或脚本模型（`internal/model/script`）→ `docs/design/console.md`（新增多端语义补 `scenarios.js`）；改动故障注入（`internal/faults`、`/v1/debug/*`）→ `docs/design/console.md` §7（只在 `serve -faults` 装配，ADR-0033）；改动卡片（`internal/card`、`show_card`）→ `docs/design/cards.md`（ADR-0032）。
+- **语音与通话**：改动识别或播报（`internal/speech`）→ `docs/design/speech.md`；改动 Call（`internal/call`、`internal/realtime`）→ `docs/design/m3-call.md`。真实语音用例需 `VOLC_SPEECH_API_KEY`，Volc Go 集成测试另设 `YANSHI_TEST_VOLC=1`。
+- **旁听与业务分层**：改动可信片段、旁听来源或 Retention 覆盖 → `docs/design/captures.md` 与 ADR-0052；改动 xinli 采集、工作日整理或原文擦除 → `docs/design/xinli-captures.md`；改动 xinli 角色或配置 → `docs/design/xinli-deployment.md`；新增产品功能、设计扩展接口或判断分层 → `docs/design/persona-architecture.md` §9 与 ADR-0071。内核抽象接口可先于第二条业务线接入，业务实体和规则留在业务层，`persona/`、`apps/` 只经公开契约接入。
 - **定时、出站、单次调用、外部循环与三方**：改动定时/出站/单次调用/档位/重答/EndUser 屏障/`speaker_ref` → `docs/design/m7-kernel-primitives.md`（ADR-0045）；改动三方 Agent / A2A → `docs/design/m7-agent-ecosystem.md`（ADR-0048）；改动来源推导（`session.Provenance`）、统一检查点（`internal/service/checkpoint.go`）或外部循环（`internal/extloop`、`extloop.Endpoint`）→ `docs/design/m5-inputs-triggers-loops.md`（ADR-0041、ADR-0052、ADR-0062、ADR-0063；契约改后同步 `internal/extloop/looptest` 并跑 `make looptest-adapters`）。
 - **模型、部署、委托、判断与 MCP**：改动模型接入/超时/重试/准入 → `docs/design/model-calls.md`（已输出增量不在提供商层重试）；改动进程角色与部署 → `docs/design/deployment.md`（全角色合跑单进程须可行）；改动委托（`internal/delegation`、`SessionCreated.parent`、`service.DelegationResult`）→ `docs/design/m5-multi-agent.md`（ADR-0031、ADR-0055、ADR-0058、ADR-0060：权限取祖先交集）；改动判断（`internal/decision`、`DecisionMade`、`-injection-check`）→ `docs/design/m6-decisions.md`（ADR-0030：只收紧不放宽，失败走默认）；改动 MCP → `docs/design/m5-mcp.md`（云端禁 stdio，未标只读默认需审批，ADR-0017）。
 - **生命周期、Memory、灰度、审核与计量**：新增 Session 数据存放点 → `docs/design/m2-session-lifecycle.md`（登记 `app.SessionData`、写入口用 `lifecycle.Recheck`、进 `internal/sim` 删除不变量，ADR-0015）；改动 Memory/Grant/Consent（`internal/consent`）→ `docs/design/m4-memory-grant.md`（ADR-0022、ADR-0023、ADR-0038、ADR-0064）；改动 AgentDef 版本/灰度 → `docs/design/m4-agent-rollout.md`（读投影 `State.Agent`，发布前跑 `make eval EVAL_FLAGS="-sandbox docker -agent-version <版本>"`，ADR-0020）；改动内容安全 → `docs/design/m4-moderation.md`（ADR-0021）及 `docs/launch-checklist.md`；改动计量/配额/价格表 → `docs/design/m4-quota-usage.md`（ADR-0019）。
@@ -34,4 +34,4 @@
 
 ## 风格
 
-注释与文档使用中文，标识符使用英文；日志、指标与追踪只记录 ID。详细规范见 `CODING_STANDARDS.md`（评审逐条核对）。
+注释与文档使用中文，标识符使用英文。日志、指标与追踪的字段边界及其他规范见 `CODING_STANDARDS.md`（评审逐条核对）。

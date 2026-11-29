@@ -187,7 +187,7 @@ sandbox-image:
 	docker build -t yanshi-sandbox:dev deploy/sandbox
 
 # Q122 / P4-B7：专用制品才包含父进程时钟与崩溃边界；不覆盖生产 bin/xinli。
-# 默认 check 不构建或运行整日驱动，三个数据库与子进程的成本单独验收。
+# check 构建专用制品并验收短版与双分片场景；完整的一天由 make day 单独运行。
 DAY_RUN ?= ^TestDay$$|^TestDayScheduleHTTP$$|^TestDayLongTransaction$$
 .PHONY: day-bin day day-short day-ark
 

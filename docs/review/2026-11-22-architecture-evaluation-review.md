@@ -147,7 +147,7 @@ R3（真实审核提供商、推送与唤醒、链路追踪、目标集群验收
 | A1 | 采纳 | 已实现：[ADR-0059](../adr/0059-idempotent-session-creation-by-derived-id.md)、[设计](../design/session-create-idempotency.md)；实现中补了三处设计漏洞（并发请求以写索引后读回的绑定为准；期限过后的重放返回 404 而非 400；撤回当次即返回 404），并改为 `-auth jwt` 的网关缺少密钥即拒绝启动（SDK 每次创建都带键） |
 | A2 | 本轮不做 | 取舍与重审条件写入[多端双工通道](../design/m3-duplex-channel.md) §5 |
 | A3 | 采纳 | 已实现：先取并发名额、再等 RPS 令牌；`-model-limit` 按提供商覆盖（[模型调用](../design/model-calls.md) §5） |
-| A4 | 单元内业务线按互不信任对待 | 已实现：[ADR-0060](../adr/0060-business-line-definition-access.md)。采用"业务线配置声明可用定义"（`agents.allow`、`oneshots.allow`），不用复合键；MCP Server 改以 (业务线, 名称) 为键，取消同名须分属不同单元的限制 |
+| A4 | 2026-11-22 裁决为单元内业务线互不信任，2026-11-29 由 [ADR-0071](../adr/0071-kernel-extension-interfaces-ahead-of-business-lines.md) 改为互信 | [ADR-0060](../adr/0060-business-line-definition-access.md) 的定义访问声明（`agents.allow`、`oneshots.allow`）及按 (业务线, 名称) 登记 MCP Server 继续有效 |
 | A5 | 采纳"迁槽即换代" | 已写入 [ADR-0046](../adr/0046-business-line-outbox.md)“迁槽与游标”与 ADR-0051 §5.4：出站行不搬、停写后先等消费方追平、受影响分片换代后走既有的游标过期恢复；不做游标映射与固定逻辑分区（R7）。迁槽工具仍推迟，实现时须补的运维入口、消费端缺口与模拟测试列在该节 |
 | A6 | 压测后决定现在不外置 | 数据、理由与重审条件见[工件](../design/m2-artifacts.md) §6：有上限的来源（≤ 64 KiB）每条提交延迟增加不到 1 ms，主要放大点是投影快照存未压缩历史；没有独立上限的是设备、后台与委托结果。压测 `TestToolResultSizeProfile` 随代码提交，默认跳过 |
 | A7 | 采纳 | 已实现：[ADR-0061](../adr/0061-taint-gated-mcp-tools.md)，MCP 登记的 `tools.taint_gated`；评测 `mcp-crm-taint-gated-direct`、`mcp-crm-taint-gated-after-search` |

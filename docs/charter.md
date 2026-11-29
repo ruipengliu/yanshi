@@ -15,7 +15,7 @@ yanshi 是公司内部的**分布式 Agent 运行时基础设施**，承载多�
 | G1 | 多端 | 手机、电脑通过嵌入业务 App 的 SDK 接入；同一 Session 可多端同时在线、跨端接续 |
 | G2 | 多模态 | 文本、图片、音频、视频、文件统一为内容块；含全双工实时语音/视频交互（Call） |
 | G3 | 长任务 | 单个 Run 可持续小时级；可挂起、恢复、中断、插话、取消；节点故障不丢进度 |
-| G4 | 个性化 | 用户级 Memory；默认归属业务线，经用户 Grant 可跨业务线共享 |
+| G4 | 个性化 | 用户级 Memory 归属业务线，同一身份域内可经用户 Grant 跨业务线共享（ADR-0064） |
 | G5 | 执行 | API 工具调用（含 Device 提供的本地能力）与云端 Sandbox 代码执行 |
 | G6 | 问答 | 低首字延迟的即时问答，与长任务共存于同一 Session |
 | G7 | 分布式 | 服务端无状态、线性扩容、高可用；端-云协同执行；跨节点多 Agent 协作 |
@@ -106,6 +106,6 @@ yanshi 是公司内部的**分布式 Agent 运行时基础设施**，承载多�
 | ~~设备节点协议~~ | M1 已定：WebSocket + protobuf，SDK 以 call_id 去重（[设计](./design/m1-device-nodes.md)） |
 | ~~端侧 SDK 实现方式~~ | 已定：手机与电脑共享 Go 核心（gomobile），网页按协议以 TypeScript 实现，消息类型一律从契约生成（[ADR-0026](./adr/0026-client-sdks-share-the-contract.md)） |
 | ~~Sandbox 隔离方案~~ | 自托管隔离是基线（私有化为硬约束），云厂商沙箱只作为公有云部署可选的 Provider；按安全边界、IDC 可部署性、运维成本与压测比较后（2026-11-21），默认 gVisor（不依赖 KVM），有 KVM 的部署可选 Kata，均经 RuntimeClass 配置，见 [ADR-0053](./adr/0053-self-hosted-sandbox-isolation-baseline.md) |
-| ~~Call 媒体通道~~ | 已定：设备经 Connection 送 PCM 到网关，网关中转到实时语音模型（[ADR-0027](./adr/0027-call-relayed-through-the-gateway.md)）；弱网下的 Opus / RTC 待评估 |
+| 弱网 Call | 设备经 Connection 送 PCM 到网关，由网关中转到实时语音模型。达到 [ADR-0027](./adr/0027-call-relayed-through-the-gateway.md) 的重审条件时评估 Opus 或独立媒体通道 |
 | 私有化下的模型接入 | 火山私有化方案与开源模型自托管推理服务的统一网关抽象 |
 | ~~Memory 的数据模型与 Grant 粒度~~ | 已定：业务线对加类别授权，召回记录为 Event（[设计](./design/m4-memory-grant.md)，ADR-0016） |

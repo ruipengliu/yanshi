@@ -1,6 +1,6 @@
 # 评审：xinli 与 persona agent 的整体架构
 
-> 状态：评审意见与讨论记录（2026-10-27），不是设计，不改变任何不变量 · 术语以 [CONTEXT.md](../../CONTEXT.md) 为准 · 评审对象：[整体架构](../design/persona-architecture.md)、[M7 内核补充](../design/m7-kernel-primitives.md)、[M7 Agent 生态](../design/m7-agent-ecosystem.md)、ADR-0043–0048
+> 状态：评审意见与讨论记录（2026-10-27），不是设计，不改变任何不变量 · 术语以 [CONTEXT.md](../../../CONTEXT.md) 为准 · 评审对象：[整体架构](../../design/persona-architecture.md)、[M7 内核补充](../../design/m7-kernel-primitives.md)、[M7 Agent 生态](../../design/m7-agent-ecosystem.md)、ADR-0043–0048
 >
 > 方式：Codex（gpt-6-astra，推理强度 xhigh）在只读沙箱中独立评审（第一轮，不给 Claude 对设计弱点的判断）；第二轮把 Claude 的核实与取舍交给它逐条反驳。Codex 提出的代码级事实由 Claude 在代码中核实后才进入结论（§2）。最终取舍由 Claude 决定（§3），设计文档已按 §4 修订，并新增 ADR-0049。
 
@@ -24,42 +24,42 @@
 以下文档、代码行为是事实；失败时序是据此推断。全程只读，未修改文件、未运行测试。
 
 1. **P0：Outbox 的游标会永久漏事件。**  
-   [原语:157](../../docs/design/m7-kernel-primitives.md)采用 `bigserial`：事务 A 取得101未提交，B 的102先提交；消费者推进102后，A提交的101将被跳过，擦除通知也可能丢失。须采用提交有序的发布协议或可确认投递机制，不能靠增大轮询窗口。此外，72小时过期没有补偿协议，`session_deleted` 又会随 Session 清理。应独立保留删除信封，定义游标过期后的对账路径。
+   [原语:157](../../design/m7-kernel-primitives.md)采用 `bigserial`：事务 A 取得101未提交，B 的102先提交；消费者推进102后，A提交的101将被跳过，擦除通知也可能丢失。须采用提交有序的发布协议或可确认投递机制，不能靠增大轮询窗口。此外，72小时过期没有补偿协议，`session_deleted` 又会随 Session 清理。应独立保留删除信封，定义游标过期后的对账路径。
 
 2. **P0：A2A 白名单不能保证授权范围和立即撤销。**  
-   [生态:58](../../docs/design/m7-agent-ecosystem.md)采用长期 Session；但[自动召回:24](../../internal/runtime/recall.go)只识别 EndUser、BusinessLine，不识别三方及范围。撤销笔记权限后，旧工具结果、回答、摘要仍可被追问出来。须让 `client＋授权版本` 贯穿召回、对象查询、上下文和响应出口；初版可禁自动召回、限制 `scope: run`，撤销时取消在途 Run。
+   [生态:58](../../design/m7-agent-ecosystem.md)采用长期 Session；但[自动召回:24](../../../internal/runtime/recall.go)只识别 EndUser、BusinessLine，不识别三方及范围。撤销笔记权限后，旧工具结果、回答、摘要仍可被追问出来。须让 `client＋授权版本` 贯穿召回、对象查询、上下文和响应出口；初版可禁自动召回、限制 `scope: run`，撤销时取消在途 Run。
 
 3. **P0：`origin` 只覆盖首条输入，遗漏插话。**  
-   [生态:59](../../docs/design/m7-agent-ecosystem.md)只规定 `RunRequested`；若沿用 Submit，活跃 Run 的第二条三方输入会成为 `Steered`，其[现有来源判定:78](../../internal/session/provenance.go)仍可能认作用户原话。应覆盖所有输入入口及重答复制，或明确三方请求排队、不允许插话。
+   [生态:59](../../design/m7-agent-ecosystem.md)只规定 `RunRequested`；若沿用 Submit，活跃 Run 的第二条三方输入会成为 `Steered`，其[现有来源判定:78](../../../internal/session/provenance.go)仍可能认作用户原话。应覆盖所有输入入口及重答复制，或明确三方请求排队、不允许插话。
 
 4. **P0：“他人原话不外流”的拦截方法不成立。**  
-   [生态:82](../../docs/design/m7-agent-ecosystem.md)复用 `grounded`，但[实现:53](../../internal/runtime/memgate.go)只是号码检查和二元组重合率启发式。长参数夹短引文、拆分或编码都可能漏检；摘要也可能逐字引用原话。应采用带来源分类的结构化出境字段、受限模板，并隔离未经授权的上下文。出境同意必须独立于“只读”和工具审批豁免；现方案尚不能兑现所声明的合规保证。
+   [生态:82](../../design/m7-agent-ecosystem.md)复用 `grounded`，但[实现:53](../../../internal/runtime/memgate.go)只是号码检查和二元组重合率启发式。长参数夹短引文、拆分或编码都可能漏检；摘要也可能逐字引用原话。应采用带来源分类的结构化出境字段、受限模板，并隔离未经授权的上下文。出境同意必须独立于“只读”和工具审批豁免；现方案尚不能兑现所声明的合规保证。
 
 5. **P0：擦除可能残留并复活派生内容。**  
-   [总体:104](../../docs/design/persona-architecture.md)对部分依据删除仅标“依据不全”：依据 A/B 的摘要仍可能保留 A 的原话；擦除通知先到、旧 Run 的变更集后到，还会重新创建内容。须增加持久擦除标记、Lineage 反向索引和提交时来源版本校验；重算前禁止读取受影响内容，并覆盖变更集日志、向量及缓存。已有压缩摘要也不能继续生成被删知识。
+   [总体:104](../../design/persona-architecture.md)对部分依据删除仅标“依据不全”：依据 A/B 的摘要仍可能保留 A 的原话；擦除通知先到、旧 Run 的变更集后到，还会重新创建内容。须增加持久擦除标记、Lineage 反向索引和提交时来源版本校验；重算前禁止读取受影响内容，并覆盖变更集日志、向量及缓存。已有压缩摘要也不能继续生成被删知识。
 
 6. **P1：正文引用与修订缺少统一读取视图。**  
-   [原语:60](../../docs/design/m7-kernel-primitives.md)只改 Transcript，而[Provenance:111](../../internal/session/provenance.go)仍从工具结果取文字：改成纯引用后，模型看到原文，闸门和注入判断看到空文；直接读取“最新版本”又可能把旧投影与新正文混用。应统一按日志序号、修订版本解析，并使相关判断失效重算。擦除、修订确实会改变前缀，应明确为不变量例外并测缓存退化；不能仅称“仍然确定”。
+   [原语:60](../../design/m7-kernel-primitives.md)只改 Transcript，而[Provenance:111](../../../internal/session/provenance.go)仍从工具结果取文字：改成纯引用后，模型看到原文，闸门和注入判断看到空文；直接读取“最新版本”又可能把旧投影与新正文混用。应统一按日志序号、修订版本解析，并使相关判断失效重算。擦除、修订确实会改变前缀，应明确为不变量例外并测缓存退化；不能仅称“仍然确定”。
 
 7. **P1：分区删除的保留上界算错。**  
-   [原语:54](../../docs/design/m7-kernel-primitives.md)按创建日＋3＋7天删除，却称到期后最多再留一天。当天关闭的 Session 第7天到期，正文可能留到第10—11天；不同业务线的保留期也不能共用固定截止。应按到期日或保留类别组织分区，明确策略变更、清理积压和物理删除完成的含义。
+   [原语:54](../../design/m7-kernel-primitives.md)按创建日＋3＋7天删除，却称到期后最多再留一天。当天关闭的 Session 第7天到期，正文可能留到第10—11天；不同业务线的保留期也不能共用固定截止。应按到期日或保留类别组织分区，明确策略变更、清理积压和物理删除完成的含义。
 
 8. **P1：Persona 故障兜底与代码不符。**  
-   [总体:231](../../docs/design/persona-architecture.md)称调用失败使 Run 失败、读取位置不前进。实际上[Worker:774](../../internal/runtime/worker.go)只记录工具错误；模型仍可正常结束，随后[State:979](../../internal/session/state.go)提交读取位置。因此“读页成功→交付失败→回复稍后重试”会跳过未保存内容。须增加交付确认或业务已接受范围账本，并支持重放对账。
+   [总体:231](../../design/persona-architecture.md)称调用失败使 Run 失败、读取位置不前进。实际上[Worker:774](../../../internal/runtime/worker.go)只记录工具错误；模型仍可正常结束，随后[State:979](../../../internal/session/state.go)提交读取位置。因此“读页成功→交付失败→回复稍后重试”会跳过未保存内容。须增加交付确认或业务已接受范围账本，并支持重放对账。
 
 9. **P1：定时与重答各缺一段持久语义。**  
-   [定时:134](../../docs/design/m7-kernel-primitives.md)超额仅记指标，未定义如何持久消费该次到期；重启可能重做。执行、跳过及下次到期都应落事件，与开启 Run 原子提交。  
-   [重答:224](../../docs/design/m7-kernel-primitives.md)只过滤旧 Run，挡不住[压缩摘要:41](../../internal/runtime/transcript.go)中的旧回答；须使相交摘要失效重建，并保留原输入来源。
+   [定时:134](../../design/m7-kernel-primitives.md)超额仅记指标，未定义如何持久消费该次到期；重启可能重做。执行、跳过及下次到期都应落事件，与开启 Run 原子提交。
+   [重答:224](../../design/m7-kernel-primitives.md)只过滤旧 Run，挡不住[压缩摘要:41](../../../internal/runtime/transcript.go)中的旧回答；须使相交摘要失效重建，并保留原输入来源。
 
 10. **P1：Oneshot 无 Session，不代表没有删除义务。**  
-    [原语:195](../../docs/design/m7-kernel-primitives.md)仍按 EndUser 计量，而[Meter:75](../../internal/usage/meter.go)仅有 SessionID 才复查删除。调用开始后注销、模型随后返回，会重新写入实名用量。需 EndUser 删除屏障和写后复查，档位的在途写入同样适用。档位本身放内核合理。
+    [原语:195](../../design/m7-kernel-primitives.md)仍按 EndUser 计量，而[Meter:75](../../../internal/usage/meter.go)仅有 SessionID 才复查删除。调用开始后注销、模型随后返回，会重新写入实名用量。需 EndUser 删除屏障和写后复查，档位的在途写入同样适用。档位本身放内核合理。
 
 11. **P1：容量验收缺少峰值与关键放大项。**  
-    按一分钟一批、8小时集中采集推算，10万/百万 DAU 为约1667/16667批每秒；设计的550/5500只是全天平均。[审核实现:95](../../internal/service/captures.go)在整批命中后逐段复核，并非总是每批一次。还需计入 Event 元数据、WAL、索引和备份。  
-    [队列认领:107](../../internal/workqueue/pgqueue/pgqueue.go)按优先级扫描再过滤停放项，百万定时需到期索引或独立停放结构。[单次调用:198](../../docs/design/m7-kernel-primitives.md)与问答共享准入，也不能保证预览不挤占 Run：应设预览上限、全局提供商预算和后台保底。隔库方向合理，但当前[存储装配:76](../../internal/app/stores.go)仍是单 PG 池，分片路由及故障切换必须进入验收。
+    按一分钟一批、8小时集中采集推算，10万/百万 DAU 为约1667/16667批每秒；设计的550/5500只是全天平均。[审核实现:95](https://github.com/ruipengliu/yanshi/blob/65405da419a2df87f3aff5b69b68448ba01efd55/internal/service/captures.go)在整批命中后逐段复核，并非总是每批一次。还需计入 Event 元数据、WAL、索引和备份。
+    [队列认领:107](../../../internal/workqueue/pgqueue/pgqueue.go)按优先级扫描再过滤停放项，百万定时需到期索引或独立停放结构。[单次调用:198](../../design/m7-kernel-primitives.md)与问答共享准入，也不能保证预览不挤占 Run：应设预览上限、全局提供商预算和后台保底。隔库方向合理，但当前[存储装配:76](../../../internal/app/stores.go)仍是单 PG 池，分片路由及故障切换必须进入验收。
 
 12. **P2：三层与扩展清单可用，边界表述需收紧。**  
-    Memory 存本人陈述、Persona 存结构化世界的分工合理；`speaker_ref` 保持不透明且不改变来源，也无明显冲突。但[总体:68](../../docs/design/persona-architecture.md)“独立 module 自动阻止 internal 导入”并不普遍成立，须依赖检查落实。五步清单应补来源、删除、授权、幂等验收；托管经 Grant 可保留方向，尚不能直接沿用现有委托作为安全证明。
+    Memory 存本人陈述、Persona 存结构化世界的分工合理；`speaker_ref` 保持不透明且不改变来源，也无明显冲突。但[总体:68](../../design/persona-architecture.md)“独立 module 自动阻止 internal 导入”并不普遍成立，须依赖检查落实。五步清单应补来源、删除、授权、幂等验收；托管经 Grant 可保留方向，尚不能直接沿用现有委托作为安全证明。
 
 落地顺序应调整为：P0 保留边界迁移；**P1 同时定义跨层擦除与可靠通知契约**，不能等 P4 才补；P2加入交付确认、定时持久语义和百万停放压测；P3补 EndUser 删除屏障；P4验收断网补传、Persona故障、消费者落后和数据库切换；P6先完成授权上下文与出境约束，再接协议。原有“一天跑通”和评测无回归不足以证明这些保证。
 
@@ -92,21 +92,21 @@
 
 多数方向同意，但 **1、4、5、8 尚未闭合**。以下失败时序是依据代码作出的推断。
 
-1. **Outbox：排序修法成立，补偿方案不成立。** 同一快照的 `xmin` 以下事务均已结束，该水位可以解决乱序提交。[PG说明](https://www.postgresql.org/docs/16/functions-info.html#FUNCTIONS-TXID-SNAPSHOT)。但长事务拖住水位时，不能把尚未发布的行按写入时间过期删除。更关键的是，Janitor会[删除日志及索引](../../internal/janitor/janitor.go)，72小时后扫描索引无法找回删除事件。需要可枚举的持久删除/擦除账本，信封包含范围、原因；仅存ID不能在日志消失后恢复含义。
+1. **Outbox：排序修法成立，补偿方案不成立。** 同一快照的 `xmin` 以下事务均已结束，该水位可以解决乱序提交。[PG说明](https://www.postgresql.org/docs/16/functions-info.html#FUNCTIONS-TXID-SNAPSHOT)。但长事务拖住水位时，不能把尚未发布的行按写入时间过期删除。更关键的是，Janitor会[删除日志及索引](../../../internal/janitor/janitor.go)，72小时后扫描索引无法找回删除事件。需要可枚举的持久删除/擦除账本，信封包含范围、原因；仅存ID不能在日志消失后恢复含义。
 
-2. **A2A授权：接受简化，不必做通用ABAC。** 仍须在同步响应、任务查询、订阅和推送出口检查授权版本：取消Run、删除Session挡不住已经读入内存的响应。另[ask_user](../../docs/design/m7-agent-ecosystem.md)会引入用户新回答，应明确告知三方身份与披露用途，Persona范围检查覆盖不到它。
+2. **A2A授权：接受简化，不必做通用ABAC。** 仍须在同步响应、任务查询、订阅和推送出口检查授权版本：取消Run、删除Session挡不住已经读入内存的响应。另[ask_user](../../design/m7-agent-ecosystem.md)会引入用户新回答，应明确告知三方身份与披露用途，Persona范围检查覆盖不到它。
 
 3. **拒绝插话、禁止重答：接受。** 这是合理的小改法；限制须覆盖该类Session的所有入口，而非仅A2A适配器。
 
-4. **出境规则：仍有绕过路径。** [压缩会裁掉History](../../internal/session/state.go)，[委托任务变成FromRelay](../../internal/session/provenance.go)。因此“读他人原话→压缩或委托→调用A2A”可能不再出现FromOther。应持久记录“接触过他人旁听”，并沿压缩、委托传递，不能只扫描当前上下文。既然接受摘要逐字引用风险，承诺应改成“不开放原文接口及内容块”，不能仍承诺绝对不外流。
+4. **出境规则：仍有绕过路径。** [压缩会裁掉History](../../../internal/session/state.go)，[委托任务变成FromRelay](../../../internal/session/provenance.go)。因此“读他人原话→压缩或委托→调用A2A”可能不再出现FromOther。应持久记录“接触过他人旁听”，并沿压缩、委托传递，不能只扫描当前上下文。既然接受摘要逐字引用风险，承诺应改成“不开放原文接口及内容块”，不能仍承诺绝对不外流。
 
-5. **擦除：检查和重压缩都不足。** 引用核验发生在[远端调用之前](../../internal/mcpcap/mcpcap.go)：核验通过→Persona处理擦除→旧调用落库，仍会复活。必须保存擦除墓碑，并在变更集提交事务内检查；反向索引不能替代它。清除Compaction也不会恢复已裁剪History，须重新加载日志；而[旧回复和调用参数仍参与压缩](../../internal/runtime/compact.go)，可能再次生成被删内容。应使受影响派生消息失效，或隔离相关Run后从有效来源重建。
+5. **擦除：检查和重压缩都不足。** 引用核验发生在[远端调用之前](../../../internal/mcpcap/mcpcap.go)：核验通过→Persona处理擦除→旧调用落库，仍会复活。必须保存擦除墓碑，并在变更集提交事务内检查；反向索引不能替代它。清除Compaction也不会恢复已裁剪History，须重新加载日志；而[旧回复和调用参数仍参与压缩](../../../internal/runtime/compact.go)，可能再次生成被删内容。应使受影响派生消息失效，或隔离相关Run后从有效来源重建。
 
 6. **统一展开器：接受，但要绑定判断版本。** 修订后不能继续复用仅按`call_id`缓存的旧注入判断；模型请求、闸门和判断应使用同一个日志前缀与正文版本。
 
 7. **分区：可作过渡，不能称容量问题已解决。** 逐行DELETE仍有WAL、索引成本；一个长期保留Session会拖住整片回收。应隔离保留类别并限定分区寿命。此外，DELETE不立即移除MVCC旧版本；“精确删除”要区分API不可见与物理清理期限。[PG说明](https://www.postgresql.org/docs/16/routine-vacuuming.html#VACUUM-FOR-SPACE-RECOVERY)。
 
-8. **交付确认：当前修法会继续丢数据。** 读A、B两页，只提交A成功，却确认到B；而当前[业务拒绝](../../internal/xinlimock/changes.go)也会以[MCP成功响应](../../internal/xinlimock/xinlimock.go)返回。必须使用结构化业务回执，绑定已持久化的页或范围、stream及版本，只推进连续完整确认的前缀；“成功调用过某能力”不是交付证明。
+8. **交付确认：当前修法会继续丢数据。** 读A、B两页，只提交A成功，却确认到B；而当前[业务拒绝](https://github.com/ruipengliu/yanshi/blob/65405da419a2df87f3aff5b69b68448ba01efd55/internal/xinlimock/changes.go)也会以[MCP成功响应](https://github.com/ruipengliu/yanshi/blob/65405da419a2df87f3aff5b69b68448ba01efd55/internal/xinlimock/xinlimock.go)返回。必须使用结构化业务回执，绑定已持久化的页或范围、stream及版本，只推进连续完整确认的前缀；“成功调用过某能力”不是交付证明。
 
 9. **定时与重答：接受。** 压缩后拒绝重答是有效收窄。下次到期应记录已解析的UTC值，明确夏令时规则，避免重放依赖升级后的时区数据库。
 
@@ -172,7 +172,7 @@ Claude 另外核实：根模块路径是 `yanshi`（`go.mod`），新模块若�
 
 ## 4. 修订清单
 
-- [整体架构](../design/persona-architecture.md)：§2.2 模块路径；§2.3 新增交付确认、EndUser 删除屏障；§3.2 擦除的跨层契约与交付回执；§6.2 删除一段谈话的流程；§7 峰值与压测；§8 Persona 故障；§9 四项验收；§10 模块路径；§11 落地顺序；§13 修订说明。
-- [M7 内核补充](../design/m7-kernel-primitives.md)：§2.3 删除与分区、§2.4 统一展开器、§3 擦除、§5 定时的持久语义与到期表、§6 出站流的水位与对账、§7 单次调用的限额、§9 重答的拒绝情形，新增 §11 交付确认、§12 EndUser 删除屏障、§13 容量。
-- [M7 Agent 生态](../design/m7-agent-ecosystem.md)：§2 审批不可放宽；§3.2 入站对话档；§5 出境规则；§7 第 0 步。
+- [整体架构](../../design/persona-architecture.md)：§2.2 模块路径；§2.3 新增交付确认、EndUser 删除屏障；§3.2 擦除的跨层契约与交付回执；§6.2 删除一段谈话的流程；§7 峰值与压测；§8 Persona 故障；§9 四项验收；§10 模块路径；§11 落地顺序；§13 修订说明。
+- [M7 内核补充](../../design/m7-kernel-primitives.md)：§2.3 删除与分区、§2.4 统一展开器、§3 擦除、§5 定时的持久语义与到期表、§6 出站流的水位与对账、§7 单次调用的限额、§9 重答的拒绝情形，新增 §11 交付确认、§12 EndUser 删除屏障、§13 容量。
+- [M7 Agent 生态](../../design/m7-agent-ecosystem.md)：§2 审批不可放宽；§3.2 入站对话档；§5 出境规则；§7 第 0 步。
 - ADR-0044、ADR-0046、ADR-0048 按上表修订；新增 ADR-0049；`CONTEXT.md` 新增 Ack。

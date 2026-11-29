@@ -8,9 +8,10 @@
 |---|---|---|
 | **用户令牌**（BusinessLine, EndUser） | HostApp 中的端侧 SDK，代表一个 EndUser | 只能访问该 EndUser 在该 BusinessLine 下的 Session、Node 与 Artifact |
 | **服务令牌**（BusinessLine） | 业务线服务端 | 可以访问该 BusinessLine 下所有 EndUser 的资源；创建 Session 时须指明 EndUser |
-| 内部令牌 | yanshi 进程之间 | 用于内部增量接口（ADR-0013）；外部循环经内核模型端点调用模型另使用平台签发的 HMAC 步令牌（ADR-0063，见 §8） |
+| 内部令牌 | yanshi 进程之间 | 用于内部增量接口（ADR-0013） |
+| 步令牌 | 外部循环 | 用平台签发的 HMAC 步令牌调用内核模型端点（[ADR-0063](../adr/0063-loop-model-gateway-and-step-token.md)） |
 
-需要鉴权的入口：HTTP API 的全部 `/v1/*` 接口（包括 SSE 与工件上传下载），以及 Connection 的 WebSocket 接入（`/v1/connect`，兼容路径 `/v1/nodes/connect`；Node 与会话客户端共用，ADR-0024）。`/healthz` 不需要鉴权。
+生产模式下，`/v1/*` 的 HTTP API（含 SSE 与工件上传下载）及 Connection（`/v1/connect`，兼容路径 `/v1/nodes/connect`）核验业务线令牌。模型端点 `POST /v1/loop/chat/completions` 独立核验步令牌。`/healthz` 和 `/readyz` 直接提供探针状态。
 
 ## 2. 令牌
 
@@ -43,7 +44,7 @@ max_ttl: 1h               # 拒绝有效期更长的令牌
 
 - 业务线本来就负责认证自己的用户。由它直接签发令牌，客户端启动时不需要再向 yanshi 换取令牌，yanshi 也不必理解各业务线的登录体系。
 - yanshi 只持有用户/服务 JWT 的公钥（以及建会话幂等键 HMAC 密钥、登记外部循环时所需的步令牌 HMAC 密钥，见 ADR-0059、ADR-0063）。即使 yanshi 的配置泄露，攻击者也无法伪造业务线的用户/服务令牌。
-- 业务线之间天然隔离：一条业务线的私钥泄露，只影响它自己的用户。
+- 签名密钥与令牌都按业务线绑定，访问按资源归属与授权校验。部署单元的信任边界见 ADR-0071。
 - 符合私有化部署（ADR-0001），不依赖外部身份服务。轮换密钥时，先增加新的 `kid`，再移除旧的。
 
 验签使用每个 `kid` 配置的固定算法，拒绝令牌头中的 `alg: none` 以及与配置不一致的算法。
@@ -71,7 +72,7 @@ max_ttl: 1h               # 拒绝有效期更长的令牌
 ## 5. 开发模式
 
 - `serve -auth jwt -businesslines <目录>`：生产方式。
-- `serve -auth none`：沿用现在的行为（信任请求中自报的身份）。**只允许监听回环地址**，监听其他地址时拒绝启动，以符合"安全默认"（章程原则 6）。
+- `serve -auth none`：信任请求中自报的身份，默认只允许监听回环地址。局域网调试的 `-insecure-remote` 会让网络中的调用方自报任意身份，仅限开发联调。
 - `yanshi token -key <私钥> -user u1`：开发工具，扮演业务线服务端签发令牌（业务线名从私钥文件读取）。`chat` 与 `node` 命令可直接使用 `-key` 自行签发。另有 `yanshi keygen` 生成开发用的密钥对和 `businesslines/*.yaml`。
 
 ## 6. 暂不包括

@@ -68,7 +68,7 @@ ADR-0056 A 期只在 Run 开始时选择更早的历史并追加文字，结果�
 
 | 原报告位置 | 建议表述 | 依据 |
 |---|---|---|
-| 首页扩容与强杀 | 1→4 进程为 `3.67×`，四进程吞吐 `185.6 runs/s`。`188.8 runs/s` 来自后续优化复测。强杀实验共完成 6,812 个 Run，实际由其他进程接管 32 个。开发机使用假模型。 | [M2 压测](../design/m2-scale-test.md#4-结果2026-10-09apple-m4-10-核postgresql-16-运行在-docker-desktop-中) |
+| 首页扩容与强杀 | 1→4 进程为 `3.67×`，四进程吞吐 `185.6 runs/s`。`188.8 runs/s` 来自后续优化复测。强杀实验共完成 6,812 个 Run，实际由其他进程接管 32 个。开发机使用假模型。 | [M2 压测](../design/m2-scale-test.md#4-首轮压测结果摘要) |
 | 首页问答首字 | p99 约 53 ms 来自固定首字 50 ms 的假模型。对照实验验证同进程、RPS 不受限时 Oneshot 子限额的效果。 | [首字对照实验](../design/m7-kernel-primitives.md#单次调用子限额下的首字延迟q81) |
 | 首页沙箱和搬迁 | 667 ms 为单节点 k3s、镜像已缓存时的 gVisor 冷启动 p95。0.4–0.6 s 为 Mac mini 上 1 GB 和 10 GB 整片搬迁的停写窗口。两项均须在目标集群复测。 | [沙箱复测](../adr/0053-self-hosted-sandbox-isolation-baseline.md) [搬迁演练](../design/deployment.md#105-整片搬迁扩容) |
 | §4 快照与 SQL | 投影保留至多三个完整 Run，历史摘要和替代关系仍会积累，旧版本快照失效时可触发完整重放。`83.0→34.1` 条语句来自多个优化的累计测量，原压测把入队和 Event 追加的进一步合并另列。 | [投影](../../internal/session/state.go) [快照](../../internal/session/store.go) [SQL 统计](../design/m2-scale-test.md#7-每个-run-的数据库语句2026-10-11) |

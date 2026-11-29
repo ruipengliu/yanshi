@@ -14,8 +14,8 @@
 
 - 断线以指数退避重连（0.5 秒起，至多 30 秒，带抖动），每次连接重新取令牌。网关同时进行的握手有上限（`wsgateway.Gateway.MaxHandshakes`，默认 128）：网关滚动重启后，成批的连接会同时重连，排不上的以 503 拒绝，并给出带抖动的 Retry-After（2～10 秒）。Go SDK 按 Retry-After 等待；浏览器看不到握手失败的状态码，只按退避重试。
 - 重连后按各订阅最后收到的 seq 续订，并丢弃不比它新的事件：事件不漏、不重。
-- 提交输入时生成输入 ID。连接在响应之前断开时，重连后以同一 ID 重试，直到得到结果：输入恰好生效一次。
-- 创建 Session 时生成幂等键，断线后以同一键重试，得到同一个 Session（[建会话幂等](./session-create-idempotency.md)，ADR-0059）；需要跨进程重启继续重试的 HostApp 自己保存键（Go 的 `CreateSessionWithKey`、网页的 `opts.idempotencyKey`）。
+- Go 与网页的提交入口生成 `input_id`，连接在响应前断开时用同一 ID 重试。去重只覆盖最近 64 条带 ID 的输入。长时间结果未知时先按 ID 查询，恢复方式见[双工通道](./m3-duplex-channel.md) §5。
+- 创建 Session 时生成幂等键，断线后以同一键重试，得到同一个 Session。需要跨进程继续重试的 HostApp 自己保存键。Go 用 `CreateSessionWithKey`，网页用 `opts.idempotencyKey`，移动端填写请求的 `idempotency_key`。见[建会话幂等](./session-create-idempotency.md)。
 - 其余请求在断线时报告"结果未知"，由调用方决定是否重试，因为重复执行不会产生重复效果。
 - 重连后随订阅重发前台状态；"正在输入"是瞬时的，不重发。
 - 回调按到达顺序串行调用。
@@ -98,6 +98,7 @@ gomobile 只能跨语言传基本类型、`[]byte`、结构体指针与接口，
 | 方向 | 形式 |
 |---|---|
 | 请求 | `Request(ClientRequest 字节, timeoutMillis) → ClientResponse 字节`。网关的拒绝放在响应的 `error` 中；返回 error 只表示没有得到响应（超时、停止、断线后结果未知） |
+| 输入 ID | 原始提交请求由调用方填写 `input_id`，填写后 SDK 才会在断线时自动重试。创建 Session 的请求留空 `idempotency_key` 时，SDK 会生成键 |
 | 订阅 | `Subscribe(sessionID, afterSeq, SessionHandler)`，回调参数为 `Event` / `LiveDelta` / `Presence` 字节 |
 | 原生能力 | `AddCapability(CapabilitySpec 字节, CapabilityHandler)`。`Execute(Invoke 字节) → InvokeResult 字节`，返回 error 时作为错误结果交给 Agent |
 | 令牌 | `TokenSource.Token() string`，返回空串表示暂时取不到，稍后重试。不用 error 返回值，因为 gomobile 对返回字符串的方法不生成 Swift 的 `throws` |

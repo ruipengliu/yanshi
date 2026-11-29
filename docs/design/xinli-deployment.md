@@ -22,9 +22,11 @@ xinli dev -business-lines demo -kernel-url http://127.0.0.1:8080
 | orchestrator | 持久任务执行、删除待办恢复、自然到期、Persona 注销批量清理、自动调度；任务扫描包含空孤儿清理 |
 | bff | `mountBFF`（挂载 `/v1/` 产品 BFF，可选通过 `-persona-url` 转发远程 Persona）与 `/v1/auth/`、`/v1/captures/` |
 
-只有 Persona 或 BFF 角色才监听 `-addr`。每个生产进程独立监听 `-health-addr`，提供 `/healthz` 与 `/readyz`；只有编排角色的进程无需监听 MCP。就绪检查覆盖本进程使用的 Persona 库，以及编排角色使用的应用库，时限两秒；数据库不可达或缺少迁移返回 503。内核短暂不可用不阻止本地就绪，任务通过既有持久退避恢复。
+只有 Persona 或 BFF 角色才监听 `-addr`。每个生产进程独立监听 `-health-addr`，提供 `/healthz` 与 `/readyz`；只有编排角色的进程无需监听 MCP。就绪检查覆盖 Persona 库，以及编排与 BFF 角色使用的应用库，时限两秒；数据库不可达或缺少迁移返回 503。内核短暂不可用不阻止本地就绪，任务通过既有持久退避恢复。
 
-分开运行时各进程使用相同的 Persona 库，所有编排副本使用相同的应用库；事实与任务的持久扫描恢复工作，不依赖进程内通知。生产不挂载 `/v1/fixture/*`、`/v1/dev/*` 或开发页面和静态资源。
+分开运行时各进程使用相同的 Persona 库，所有编排与 BFF 副本使用相同的应用库；事实与任务的持久扫描恢复工作，不依赖进程内通知。生产不挂载 `/v1/fixture/*`、`/v1/dev/*` 或开发页面和静态资源。
+
+以下入口假定已按参数表设置业务线、数据库和凭据。编排与 BFF 均需内核 URL 及逐业务线的内核令牌来源。
 
 ```sh
 xinli serve -roles persona -addr :8081 -health-addr :9091
@@ -36,18 +38,18 @@ stdout 的首行 JSON 是进程就绪协议。生产含 `health_url`、`roles`�
 
 ## 参数与环境变量
 
-参数优先于环境变量。环境变量存的是实际值；名称以 `_ENV` 结尾的配置存的是另一个环境变量的名字。
+参数优先于环境默认值。布尔环境变量须能解析，解析发生在读取命令行参数之前。环境变量存的是实际值；名称以 `_ENV` 结尾的配置存的是另一个环境变量的名字。
 
 | 参数 | 环境变量 | 默认或限制 |
 |---|---|---|
 | `-persona-dsn` | `YANSHI_PERSONA_PG_DSN` | 独立 Persona 库，生产必填 |
-| `-app-dsn` | `YANSHI_XINLI_PG_DSN` | 独立应用库，编排与迁移必填 |
+| `-app-dsn` | `YANSHI_XINLI_PG_DSN` | 独立应用库，编排、BFF 与迁移必填 |
 | `-business-lines` | `XINLI_BUSINESS_LINES` | 必填，逗号分隔 |
 | `-roles` | `XINLI_ROLES` | `persona,orchestrator,bff`；dev 按 kernel-url 决定编排 |
 | `-addr` | `XINLI_ADDR` | serve `:8081`，dev `127.0.0.1:0` |
 | `-health-addr` | `XINLI_HEALTH_ADDR` | serve `:9091`，dev 不另开探针端口 |
-| `-kernel-url` | `XINLI_KERNEL_URL` | 编排必填；不含用户信息、查询或 fragment |
-| `-persona-url` | `XINLI_PERSONA_URL` | BFF 的 Persona 查询/命令 HTTP 地址；为空时使用进程内 API |
+| `-kernel-url` | `XINLI_KERNEL_URL` | 编排与 BFF 必填；不含用户信息、查询或 fragment |
+| `-persona-url` | `XINLI_PERSONA_URL` | BFF 的 Persona 查询/命令 HTTP 地址。留空使用进程内 API；使用远程地址时仍需 Persona 库和与远程服务匹配的 MCP 凭据 |
 | `-store` | `XINLI_STORE` | serve 只允许 `pg`；dev 默认 `memory`，可选 `pg` |
 | `-mcp-credentials-file` | `XINLI_MCP_CREDENTIALS_FILE` | 凭据引用 JSON 文件，与下行互斥 |
 | `-mcp-credentials-env` | `XINLI_MCP_CREDENTIALS_ENV` | 凭据引用 JSON 所在变量名 |
@@ -120,7 +122,7 @@ dev 默认每业务线生成一把 256-bit 随机凭据，有效期 24 小时，
 - 私钥模式：读取 PKCS#8 PEM，头部须有 `kid` 和 `business_line`，兼容 `yanshi keygen` 的格式。支持 Ed25519/EdDSA、P-256/ES256、至少 2048-bit RSA/RS256。签发 `iss`、`aud`、`scope=service`、`iat`、`exp`，不带 `sub`；内核只配置公钥。互斥保护缓存与刷新，进入刷新窗口后重读密钥文件并签发，刷新失败拒绝发送，不回退旧令牌。同路径原子替换可轮换私钥；先登记新公钥、后换私钥、最后等旧令牌过期再撤旧公钥。
 - 静态模式：每次调用重读环境变量或文件，支持外部提供方轮换文件；只做业务线、服务 scope、audience、时间的选择检查，不代替内核验签。进入过期前窗口仍未拿到替换值则拒绝。运行进程的环境变量由启动方固定时，替换它需要重启；文件可原子替换。
 
-生产编排启动前确认配置业务线均能取令牌；没有共享静态令牌回退。dev 可以不配置令牌，连接内核的回环 `-auth none`。JWT 的业务线 `max_ttl`、部署 audience 与公钥配置仍由部署方保持一致；内核撤销现状不变。
+生产编排与 BFF 启动前确认配置的每条业务线均能取令牌；没有共享静态令牌回退。dev 可以不配置令牌，连接内核的回环 `-auth none`。JWT 的业务线 `max_ttl`、部署 audience 与公钥配置仍由部署方保持一致；内核撤销现状不变。
 
 ## 验证与边界
 

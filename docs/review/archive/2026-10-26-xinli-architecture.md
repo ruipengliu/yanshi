@@ -1,6 +1,6 @@
 # 评审：xinli 与内核的划分，以及提升效果的发力点
 
-> 状态：评审意见与讨论记录（2026-10-26），不是设计，不改变任何不变量 · 术语以 [CONTEXT.md](../../CONTEXT.md) 为准 · 关联：[旁听](../design/captures.md)、[旁听业务线 xinli](../design/xinli-captures.md)、[xinli 的建模](../design/xinli-model.md)、[工作日评审](./2026-10-25-xinli-workday.md)、ADR-0022、ADR-0037、ADR-0040、ADR-0042
+> 状态：评审意见与讨论记录（2026-10-26），不是设计，不改变任何不变量 · 术语以 [CONTEXT.md](../../../CONTEXT.md) 为准 · 关联：[旁听](../../design/captures.md)、[旁听业务线 xinli](../../design/xinli-captures.md)、[xinli 的建模](../../design/xinli-model.md)、[工作日评审](2026-10-25-xinli-workday.md)、ADR-0022、ADR-0037、ADR-0040、ADR-0042
 >
 > 方式：Claude 先独立评估；再请 Codex（gpt-6-astra，推理强度 max）在只读沙箱中阅读仓库后独立作答（第一轮，不给 Claude 的结论，以免锚定）；第二轮把 Claude 的结论交给它逐条反驳。Codex 提出的代码级事实由 Claude 在代码中核实后才进入结论（§2）。最终取舍由 Claude 决定（§3）。
 
@@ -24,20 +24,20 @@
 
 总体划分合理；下一阶段应主攻 xinli 的业务正确性与查询能力，内核补通用机制。本次只读、未复跑；数值均引用仓库记录。
 
-架构事实：平台管运行、Capture、来源与引用、读取位置、审批和删除；xinli 管交谈语义、项目、承诺修订、期限与提醒。ADR-0042 已把语义切分移回业务；同仓库的 xinlimock 是开发适配，不等于污染内核。[ADR-0042](../../docs/adr/0042-xinli-entities-by-changeset.md:11)、[mock:1](../../internal/xinlimock/xinlimock.go:1)
+架构事实：平台管运行、Capture、来源与引用、读取位置、审批和删除；xinli 管交谈语义、项目、承诺修订、期限与提醒。ADR-0042 已把语义切分移回业务；同仓库的 xinlimock 是开发适配，不等于污染内核。[ADR-0042](https://github.com/ruipengliu/yanshi/blob/9421cd80466b4e94c2bbb1c5c0f6301696560650/docs/adr/0042-xinli-entities-by-changeset.md#L11)、[mock:1](https://github.com/ruipengliu/yanshi/blob/9421cd80466b4e94c2bbb1c5c0f6301696560650/internal/xinlimock/xinlimock.go#L1)
 
-双向问题：内核仍硬写“之后七天”来补模型日期能力，宜成为可替换展示策略，但不值得优先重构；反向缺口是通用静默触发仍靠业务定时补，Trigger及可替换Loop尚未实现。静默触发应进入平台，日界、项目编排及提醒策略仍属业务。[capture:199](../../internal/capture/capture.go:199)、[m5§11](../../docs/design/m5-inputs-triggers-loops.md:222)
+双向问题：内核仍硬写“之后七天”来补模型日期能力，宜成为可替换展示策略，但不值得优先重构；反向缺口是通用静默触发仍靠业务定时补，Trigger及可替换Loop尚未实现。静默触发应进入平台，日界、项目编排及提醒策略仍属业务。[capture:199](https://github.com/ruipengliu/yanshi/blob/9421cd80466b4e94c2bbb1c5c0f6301696560650/internal/capture/capture.go#L199)、[m5§11](https://github.com/ruipengliu/yanshi/blob/9421cd80466b4e94c2bbb1c5c0f6301696560650/docs/design/m5-inputs-triggers-loops.md#L222)
 
-另有安全缺口：Memory健康许可只检查模型填写的类别。我的判断是，防止改填类别绕过许可的通用校验应在平台，摘要禁健康则仍是xinli规则。[service:178](../../internal/memory/service.go:178)
+另有安全缺口：Memory健康许可只检查模型填写的类别。我的判断是，防止改填类别绕过许可的通用校验应在平台，摘要禁健康则仍是xinli规则。[service:178](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/internal/memory/service.go#L178)
 
 建议按以下顺序投入，收益是推断，成本为相对估计：
 
-1. **业务：承诺、归集与提醒闭环，成本中高。** §9仍有过时承诺；当前召回靠字符相似度，“核实”只核说话人。先分测候选召回与归属判断，补承诺对象、否定和转述判断，验证改期后的实际提醒及用户纠错；用真实多日留出数据衡量误报、漏报。收益是减少错归、漏改与无用提醒。[召回与核验](../../internal/xinlimock/xinlimock.go:348)
-2. **业务：补助手查询，成本中。** 现有`recent_days`只读已汇总日期，`project_digest`只列项目未完成承诺；缺直接查询白天无项目承诺、完成历史的入口。增加按时间、状态、主题查询及修订依据，才能可靠回答“上次怎么改的”，比扩写提示词更有把握。[查询代码](../../internal/xinlimock/xinlimock.go:221)
-3. **业务策略＋内核通用支持：减少已交付页的上下文，成本中高。** §9 workday用量约62→122万tokens。让后续整理依赖账本，单独设计可恢复的处理单元，保留回放与来源检查，验证重读、漏交及缓存代价。预期降低延迟和成本，再评估强模型；节省幅度尚无证据。[建模§9](../../docs/design/xinli-model.md:161)
-4. **内核：实现静默Trigger，成本中。** 减少空转、缩短改期到修订的等待；不会直接提高归集准确率。按ADR-0040实现，不扩成业务日程系统。[ADR-0040](../../docs/adr/0040-platform-triggers-declared-in-agentdef.md:11)
+1. **业务：承诺、归集与提醒闭环，成本中高。** §9仍有过时承诺；当前召回靠字符相似度，“核实”只核说话人。先分测候选召回与归属判断，补承诺对象、否定和转述判断，验证改期后的实际提醒及用户纠错；用真实多日留出数据衡量误报、漏报。收益是减少错归、漏改与无用提醒。[召回与核验](https://github.com/ruipengliu/yanshi/blob/9421cd80466b4e94c2bbb1c5c0f6301696560650/internal/xinlimock/xinlimock.go#L348)
+2. **业务：补助手查询，成本中。** 现有`recent_days`只读已汇总日期，`project_digest`只列项目未完成承诺；缺直接查询白天无项目承诺、完成历史的入口。增加按时间、状态、主题查询及修订依据，才能可靠回答“上次怎么改的”，比扩写提示词更有把握。[查询代码](https://github.com/ruipengliu/yanshi/blob/9421cd80466b4e94c2bbb1c5c0f6301696560650/internal/xinlimock/xinlimock.go#L221)
+3. **业务策略＋内核通用支持：减少已交付页的上下文，成本中高。** §9 workday用量约62→122万tokens。让后续整理依赖账本，单独设计可恢复的处理单元，保留回放与来源检查，验证重读、漏交及缓存代价。预期降低延迟和成本，再评估强模型；节省幅度尚无证据。[建模§9](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/docs/design/xinli-model.md#L161)
+4. **内核：实现静默Trigger，成本中。** 减少空转、缩短改期到修订的等待；不会直接提高归集准确率。按ADR-0040实现，不扩成业务日程系统。[ADR-0040](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/docs/adr/0040-platform-triggers-declared-in-agentdef.md#L11)
 
-评测须降权：单人9200字剧本、自动审批、mock预置项目归集，未验证整理→问答→提醒全链。§9记录lite为0/6；健康失败含已拒调用，不能说已落库泄漏；第三方承诺修复只重跑小例。[评审§1、§3、§9](../../docs/review/2026-10-25-xinli-workday.md:275)、[mock:34](../../internal/xinlimock/xinlimock.go:34) 小例通过率还有采样噪声，曾保留较好的3/3基线，不能证明产品可用。[m4-eval§12](../../docs/design/m4-eval.md:283)
+评测须降权：单人9200字剧本、自动审批、mock预置项目归集，未验证整理→问答→提醒全链。§9记录lite为0/6；健康失败含已拒调用，不能说已落库泄漏；第三方承诺修复只重跑小例。[评审§1、§3、§9](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/docs/review/2026-10-25-xinli-workday.md#L275)、[mock:34](https://github.com/ruipengliu/yanshi/blob/9421cd80466b4e94c2bbb1c5c0f6301696560650/internal/xinlimock/xinlimock.go#L34) 小例通过率还有采样噪声，曾保留较好的3/3基线，不能证明产品可用。[m4-eval§12](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/docs/design/m4-eval.md#L283)
 
 不值得优先做：平台语义切分（信号不足）、全面知识图谱（复杂度高）、直接换强模型（§9 GLM工作日43分钟、oneshot超时）。
 
@@ -75,15 +75,15 @@
 逐条对照后，我会调整第一轮排序；以下是只读核查，未重跑。
 
 - **总判断及“划分合理”三点：同意。** ADR-0042的改动范围、通用原语和MCP拉取都支持现有边界。但“生产必须另写一份”过强：应复用领域逻辑，补持久化等生产适配。
-- **调整1：同意，也是我第一轮低估的重点。** 回执与拒绝原因属于被测行为，应共用契约和一致性套件。准确问题是评测装配、Seed/State绑死mock；调用本身已走HTTP MCP，平台能接外部服务。[runner:299](../../internal/eval/runner.go:299)、[serve:392](../../cmd/yanshi/serve.go:392)
-- **调整2、3：部分同意。** 可抽评测扩展点、区分业务术语；但开发适配与文档同仓库不等于runtime污染。exchange_gap已明确只管分页，span_gap别名优先级低。[captures§5](../../docs/design/captures.md:109)
-- **调整4：保留为开放问题。** 摘要禁健康是xinli政策，不能仅据章程推成全平台禁令；Memory健康许可防改类别绕过才是平台缺口，当前仅检查自报类别。[service:178](../../internal/memory/service.go:178)
-- **效果1：同意。** 但96/96与0/6来自不同版本、用例及断言，只证明小例不能预测整日效果，不能直接算作回归率。[m4-eval§12](../../docs/design/m4-eval.md:263)
-- **效果2：接受并修正自己。** 先用现有原语对已结束的完整Span做拆Run试验，暂不先改内核上下文。须处理续页、拒收、串行补读及无进展退出；日终仍须file_changes对账。[每日流程](../../apps/xinli/agents/xinli-day.yaml:17) 但GLM并非只剩延迟：仍有过时承诺1/2、纯度失败2/2；token翻倍也未经消融，不能全归因上下文。[评审§9](../../docs/review/2026-10-25-xinli-workday.md:280)
-- **效果3、4：方向同意，方案待测。** 不预定嵌入必胜或全部延迟归属；已有“白天初归、当天改正”。引用文字重合也不等于承诺语义，判断对象和提醒规则仍属业务。[建模§6](../../docs/design/xinli-model.md:114)
-- **“不建议”：反对无依据堆提示词，不反对修改规格与回执。** 第三方承诺修正后小例6次成功就是反例，整日尚未复跑。注入检测默认off、开启也只是shadow，不能称防护已验证完备。[评审:283](../../docs/review/2026-10-25-xinli-workday.md:283)、[判断§8](../../docs/design/m6-decisions.md:72)
+- **调整1：同意，也是我第一轮低估的重点。** 回执与拒绝原因属于被测行为，应共用契约和一致性套件。准确问题是评测装配、Seed/State绑死mock；调用本身已走HTTP MCP，平台能接外部服务。[runner:299](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/internal/eval/runner.go#L299)、[serve:392](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/cmd/yanshi/serve.go#L392)
+- **调整2、3：部分同意。** 可抽评测扩展点、区分业务术语；但开发适配与文档同仓库不等于runtime污染。exchange_gap已明确只管分页，span_gap别名优先级低。[captures§5](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/docs/design/captures.md#L109)
+- **调整4：保留为开放问题。** 摘要禁健康是xinli政策，不能仅据章程推成全平台禁令；Memory健康许可防改类别绕过才是平台缺口，当前仅检查自报类别。[service:178](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/internal/memory/service.go#L178)
+- **效果1：同意。** 但96/96与0/6来自不同版本、用例及断言，只证明小例不能预测整日效果，不能直接算作回归率。[m4-eval§12](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/docs/design/m4-eval.md#L263)
+- **效果2：接受并修正自己。** 先用现有原语对已结束的完整Span做拆Run试验，暂不先改内核上下文。须处理续页、拒收、串行补读及无进展退出；日终仍须file_changes对账。[每日流程](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/apps/xinli/agents/xinli-day.yaml#L17) 但GLM并非只剩延迟：仍有过时承诺1/2、纯度失败2/2；token翻倍也未经消融，不能全归因上下文。[评审§9](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/docs/review/2026-10-25-xinli-workday.md#L280)
+- **效果3、4：方向同意，方案待测。** 不预定嵌入必胜或全部延迟归属；已有“白天初归、当天改正”。引用文字重合也不等于承诺语义，判断对象和提醒规则仍属业务。[建模§6](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/docs/design/xinli-model.md#L114)
+- **“不建议”：反对无依据堆提示词，不反对修改规格与回执。** 第三方承诺修正后小例6次成功就是反例，整日尚未复跑。注入检测默认off、开启也只是shadow，不能称防护已验证完备。[评审:283](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/docs/review/2026-10-25-xinli-workday.md#L283)、[判断§8](https://github.com/ruipengliu/yanshi/blob/b6a1632b779bc7d995d4344df31ec6968d3ab423/docs/design/m6-decisions.md#L72)
 
-他漏掉的重点是助手查询：无项目承诺、完成历史缺直接入口，应补工具而非只换模型。[查询代码](../../internal/xinlimock/xinlimock.go:221)
+他漏掉的重点是助手查询：无项目承诺、完成历史缺直接入口，应补工具而非只换模型。[查询代码](https://github.com/ruipengliu/yanshi/blob/9421cd80466b4e94c2bbb1c5c0f6301696560650/internal/xinlimock/xinlimock.go#L221)
 
 合并后的前五项，按工程优先级排列：
 
@@ -103,7 +103,7 @@ Codex 的代码级陈述逐条在代码中核对：
 | Memory 的健康许可只检查自报的类别 | 属实：`Save` 只在 `r.Category == Health` 时检查业务线是否开启；同一内容写成 `relationship` 不受限制。工作日评审 F3：母亲的血压在 `no_health` 的业务线里以 `relationship` 写入，只多一次审批 |
 | 助手缺少直接查询承诺的入口 | 属实：`project_digest` 只列本项目未完成的承诺，`recent_days` 没有参数、只列已汇总日期的交谈；归属 `none` 的承诺、完成与改期的历史都查不到 |
 | 评测已经通过 HTTP MCP 调用 mock | 属实：`xinlimock.Start` 监听本机端口并以 `mcpcap.Server{URL: ...}` 登记；绑死在 mock 上的是 Seed、State 与断言（`internal/eval/runner.go` 的 `setup.xinli`、`checkXinli`） |
-| 注入判断默认关闭，开启也只是影子模式 | 属实：`serve -injection-check` 默认 off，`DecisionMade` 都是 `shadow`（[判断](../design/m6-decisions.md) §8）。工作日里挡住他人指令的是模型本身与不含高风险能力的白名单，不是注入判断 |
+| 注入判断默认关闭，开启也只是影子模式 | 属实：`serve -injection-check` 默认 off，`DecisionMade` 都是 `shadow`（[判断](../../design/m6-decisions.md) §8）。工作日里挡住他人指令的是模型本身与不含高风险能力的白名单，不是注入判断 |
 
 ## 3. 决定
 
@@ -135,11 +135,11 @@ Codex 的代码级陈述逐条在代码中核对：
 
 第 1、2 项的先后：评测可信之前迭代方向都是噪声，所以评测在前；生产的业务线一旦开工，契约须先于它的实现，届时两者对调。
 
-后续记录：第 1 项的金标与分项指标已落地（[m4-eval.md](../design/m4-eval.md) §13）；第 3 项的实验入口、成本消融与对照结果见 [按完整时段拆 Run 的实验](./2026-10-26-xinli-span-runs.md)。
+后续记录：第 1 项的金标与分项指标已落地（[m4-eval.md](../../design/m4-eval.md) §13）；第 3 项的实验入口、成本消融与对照结果见 [按完整时段拆 Run 的实验](2026-10-26-xinli-span-runs.md)。
 
 ## 4. 落地：Memory 健康许可按内容认定（2026-10-26）
 
-实现见 [Memory 设计](../design/m4-memory-grant.md) §2 与 [M0](../design/m0-core-primitives.md) §4：
+实现见 [Memory 设计](../../design/m4-memory-grant.md) §2 与 [M0](../../design/m0-core-primitives.md) §4：
 
 - `internal/memory/health.go`：健康信息用词。内容中出现时不论关于谁都只能写入 `health`：业务线未开启一律拒绝（并告诉模型不要换个类别或说法），开启的要求改用 `health`。
 - `memory.Service.Check`：`Save` 中不依赖存储、没有副作用的检查；新增的 `capability.Checker` 让 Worker 在审批与写入闸门之前调用它，注定被拒绝的写入不再先请求审批。

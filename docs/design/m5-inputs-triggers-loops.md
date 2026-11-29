@@ -1,10 +1,6 @@
 # 输入、触发与外部循环
 
-> 状态：已确认（2026-10-25）；第 1 步已实现，第 2 步（流上的触发）由 ADR-0052 取消，第 3 步（外部循环）已实现（2026-11-25，见 ADR-0062、ADR-0063） · 依赖：[M0 核心原语](./m0-core-primitives.md)、[旁听](./captures.md)、[旁听业务线 xinli](./xinli-captures.md)、[Memory 与 Grant](./m4-memory-grant.md)、[模型调用](./model-calls.md) · ADR-0052、ADR-0041 · 术语：`CONTEXT.md` 的 Provenance、Stream、Trigger、Loop
->
-> 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053 为准（[ADR 索引](../adr/README.md)）。
-
-ADR-0052 后，内核保留来源推导、统一检查点与外部循环的边界设计。原文、时段与处理进度由业务线负责，流与流上触发已取消。
+> 已实现。来源与可信页见 [ADR-0052](../adr/0052-attested-results-and-provenance.md)。外部循环以 [ADR-0062](../adr/0062-external-loop-contract.md)、[ADR-0063](../adr/0063-loop-model-gateway-and-step-token.md) 为准。
 
 ## 1. 目标
 
@@ -25,7 +21,7 @@ ADR-0052 后，内核保留来源推导、统一检查点与外部循环的边�
 | 外部 | 设备、沙箱、MCP、委托的调用结果，界面上下文，后台调用迟到的结果 | 不可以：上下文含外部内容 | 是 |
 | attested 结果 | 同业务线可信登记的 MCP 结构化页 | 佩戴者片段可以，他人片段不可以 | 他人片段合成一段判断；平台页头不判断 |
 | 平台定时 | 带 `RunRequested.schedule` 标记的输入（`session.FromSchedule`） | 不是用户依据，只凭它须审批 | 否，不是外部内容 |
-| 平台 | 平台写的说明（分页提示、拦截占位）、触发写入的输入（§6）、卡片 | 不可以，但不算外部内容 | 否 |
+| 平台 | 平台写的说明（分页提示、拦截占位）、卡片 | 不可以，但不算外部内容 | 否 |
 | 模型 | Agent 的回复与调用（含外部循环给出的，§7） | — | — |
 
 依据与判断的规则与现在相同（[Memory 设计](./m4-memory-grant.md)、ADR-0023、ADR-0030、ADR-0052），这里只是把它们集中到一处。
@@ -61,18 +57,14 @@ ADR-0052 后，内核保留来源推导、统一检查点与外部循环的边�
 
 ## 7. 外部循环（Loop）
 
-> **2026-11-24**：本节的契约由 [ADR-0062](../adr/0062-external-loop-contract.md) 修订，冲突处以它为准。已改动的段落：声明（`loop` 与 `model` 互斥）、重复请求（不得按三个字段去重）、登记（只接业务线自己运营的服务）；新增"平台侧的保证"与一致性套件，见 ADR-0062 第 5、8 条；下面的 proto 草案只是历史记录，现行契约是 `proto/yanshi/v1/loop.proto`（已补 `state_version`、自报用量、"上一步"与结果的 `is_error`），实现在 `internal/extloop`，进度见 ADR-0062 开头。
-
-> **2026-11-25**：外部服务的模型调用由 [ADR-0063](../adr/0063-loop-model-gateway-and-step-token.md) 纳入内核：`loop.models` 声明了模型的 AgentDef，外部服务经内核的模型端点调用模型，每步请求带步令牌。"声明""登记""内容安全与计量"三段已按它修订。
-
-**声明。** AgentDef 的 `loop` 指定由谁决定每一步做什么，不写时就是现在的内置循环。`loop` 与 `model` 互斥；需要平台压缩时配 `context.summary_model`（2026-11-24，ADR-0062 第 6 条）：
+**声明。** AgentDef 的 `loop` 指定由谁决定每一步做什么，不写时就是现在的内置循环。`loop` 与 `model` 互斥；默认 `context.scope: session` 时须配置 `context.summary_model`。`scope: run` 可以省略摘要模型，达到压缩阈值时 Run 会失败（ADR-0062 第 6 条）。
 
 ```yaml
 loop:
   server: xinli-loop        # loops/*.yaml 中的登记
   models: [ark/doubao-seed-2-1-260915]  # 可选：经内核模型端点可用的模型（ADR-0063 第 3 条），评测换模型时替换
 context:
-  summary_model: ark/doubao-seed-2-1-lite-260915:minimal  # 只在需要平台压缩时
+  summary_model: ark/doubao-seed-2-1-lite-260915:minimal  # 默认 scope: session 时必填
 ```
 
 登记与远程 MCP 相同（`extloop.Server`，目录由 `serve -loops` 指定，默认 `loops/`）：`name`、`business_line`、`url`、`headers`（`${VAR}` 从环境变量注入）、`timeout`、`token_keys`（签发步令牌的 HMAC 密钥，`kid` 与 `secret`，同样从环境变量注入；2026-11-25，ADR-0063 第 2 条）。启动时核对 AgentDef 与登记（`cmd/yanshi/loops.go`）：AgentDef 指向的循环在任何业务线都没有登记、业务线按名称允许了 AgentDef 却没有登记它的循环、声明了 `loop.models` 的 AgentDef 指向的登记没有 `token_keys`，都使启动失败。只有同一业务线的 Session 能用这个循环，否则 Run 以配置错误失败。登记的服务须由该业务线自己运营；三方开发的 Agent 经出站能力接入（2026-11-24，ADR-0062 第 7 条）。
@@ -119,6 +111,6 @@ Event 仍是唯一事实源。可信页只由 Worker 校验、审核后写入，
 
 内核 Capture 路径已退役，旧 CaptureAppended 与读取位置、回执消息的定义也已于 2026-11-15 删除（ADR-0052），退役之前的日志不再回放。删除的传输和快照字段保留编号与名称，不复用，使用 WIRE_JSON 检查兼容性。外部循环见 §7。
 
-## 12. 不在这一版
+## 12. 待设计
 
-外部循环的流式增量已由 ADR-0056 B 期与 ADR-0062 定稿并实现（2026-11-24/25），内核模型端点已由 ADR-0063 实现（2026-11-25）；沙箱循环及工具结果只存引用仍待独立设计。流上的触发、采集泛化与内核原文存储已由 ADR-0052 取消。
+沙箱循环和工具结果外置各自需要独立设计。
