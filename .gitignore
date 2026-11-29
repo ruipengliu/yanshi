@@ -7,6 +7,7 @@ bin/
 /eval-results/
 /build/
 
-# Claude Code：子智能体的 worktree 与个人设置不入库，项目设置（.claude/settings.json）入库。
+# Agent 技能与子智能体：worktree 与个人设置不入库，项目配置入库。
+/.agents/worktrees/
 /.claude/worktrees/
 /.claude/settings.local.json

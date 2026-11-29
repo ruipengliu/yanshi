@@ -2,7 +2,7 @@
 
 分布式 Agent 运行时基础设施，Go 实现。提交前须完整通过 `make check`。依赖见 [开发说明](README.md#开发)，集成测试的默认开关见 [Makefile](Makefile)。
 
-子代理只交回结论，原文不进主上下文：跑 check、sim、eval 或 `go test` 派 `checker`；跨文件定位符号、调用点或文档段落派 `locator`。
+子代理只交回结论，原文不进主上下文：架构双模型讨论、多文件代码实现、必要独立评审，以及大范围查询定位与 `check` / `sim` / `eval` / `go test` 检查，均按 `dispatch` skill（`.agents/skills/dispatch/SKILL.md`）派发。
 
 ## 先读
 
