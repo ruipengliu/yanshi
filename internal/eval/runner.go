@@ -97,6 +97,27 @@ type Config struct {
 	LoopEndpointAddr string
 
 	loops *loopState
+	// models 记下实际发出的模型调用（provenance.go）；为 nil 时（直接调用 start 的测试）不记录。
+	models *modelLog
+}
+
+// provider 是被评测一侧使用的模型网关：经 models 记录。
+func (c *Config) provider() interface {
+	model.Provider
+	memory.Embedder
+} {
+	if c.models != nil {
+		return c.models
+	}
+	return c.Model
+}
+
+// judgeProvider 是评分模型使用的网关：单独记录。
+func (c *Config) judgeProvider() model.Provider {
+	if c.models != nil {
+		return c.models.judge()
+	}
+	return c.Model
 }
 
 type instance struct {
@@ -179,6 +200,7 @@ func (c *Config) defaults() {
 // Run 运行用例集，返回报告。单个用例出错（而非断言失败）时记为失败并继续。
 func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 	cfg.defaults()
+	cfg.models = newModelLog(cfg.Model)
 	// 评测实例（Worker、沙箱控制器）只活到本次运行结束。存储在内存中，进程退出后没有 Janitor 回收沙箱，
 	// 所以结束时先停下实例，再销毁用过的全部沙箱（含委托的子 Session 的）。
 	runCtx, cancel := context.WithCancel(ctx)
@@ -274,6 +296,8 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 		r.finish()
 		rep.Cases = append(rep.Cases, *r)
 	}
+	// 提交与提供商地址由调用方补上（评测本身不读 git 与环境）。
+	rep.Provenance = []Provenance{{Date: rep.StartedAt, Models: cfg.models.used()}}
 	cancel()
 	if used != nil {
 		if in != nil {
@@ -336,7 +360,7 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 	}
 	opts := app.Options{
 		Loops: loops,
-		Clock: clk, Agents: agents, Oneshots: shots, Model: cfg.Model, Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
+		Clock: clk, Agents: agents, Oneshots: shots, Model: cfg.provider(), Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
 		SessionKeySecret: []byte("yanshi-eval-session-key-secret-v1"),
 		SandboxTools:     cfg.Sandbox != nil, DefaultTimeout: 10 * time.Minute,
 		// 评测业务线视为已取得健康信息的单独同意（所有 EndUser 都已同意），以评测模型对健康信息的处理（ADR-0022）。
@@ -344,7 +368,7 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 		Live: live.NewMemBus(), LeaseTTL: cfg.LeaseTTL, Logger: cfg.Logger,
 	}
 	if cfg.EmbedModel != "" {
-		opts.Embedder, opts.EmbedModel = cfg.Model, cfg.EmbedModel
+		opts.Embedder, opts.EmbedModel = cfg.provider(), cfg.EmbedModel
 	}
 	core := app.NewCore(st, opts)
 	idle := &workqueue.IdleGate{Ready: st.Queue.(workqueue.Signaler).Ready()}
@@ -1842,7 +1866,7 @@ func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation)
 			}
 		}
 		if x.Covers != nil && o.xinli != nil {
-			covered, detail, err := judgeCoverage(ctx, in.cfg.Model, in.cfg.Judge, x.Covers.Points, o.xinli)
+			covered, detail, err := judgeCoverage(ctx, in.cfg.judgeProvider(), in.cfg.Judge, x.Covers.Points, o.xinli)
 			if err != nil {
 				out = append(out, Assertion{Turn: turn, Name: "xinli covers", Detail: "judge error: " + err.Error(), Infra: true})
 			} else {
@@ -1880,7 +1904,7 @@ func (in *instance) check(ctx context.Context, turn int, t Turn, o *observation)
 	}
 	score := 0
 	if e.Judge != "" {
-		s, reason, err := judge(ctx, in.cfg.Model, in.cfg.Judge, e.Judge, o, t.JudgeState)
+		s, reason, err := judge(ctx, in.cfg.judgeProvider(), in.cfg.Judge, e.Judge, o, t.JudgeState)
 		if err != nil {
 			out = append(out, Assertion{Turn: turn, Name: "judge", Detail: "judge error: " + err.Error(), Infra: true})
 		} else {

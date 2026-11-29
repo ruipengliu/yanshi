@@ -277,21 +277,29 @@ func gateway(logger *slog.Logger, defaults model.Limits, providerLimits map[stri
 	gw.Register("echo", wrap(echo.Provider{}))
 	registerGuard("bench", bench.Provider{})
 	gw.Register("script", wrap(script.Provider{}))
-	register := func(name, base, key string) {
-		limits := registerGuard(name, &openaicompat.Provider{BaseURL: base, APIKey: key})
-		logger.Info("model provider configured", "provider", name, "base_url", base,
+	for _, e := range openAIEndpoints() {
+		limits := registerGuard(e.name, &openaicompat.Provider{BaseURL: e.base, APIKey: e.key})
+		logger.Info("model provider configured", "provider", e.name, "base_url", e.base,
 			"max_concurrency", limits.MaxConcurrency, "min_background", limits.MinBackground, "rps", limits.RPS, "timeout", limits.Timeout)
 	}
+	return gw
+}
+
+type openAIEndpoint struct{ name, base, key string }
+
+// openAIEndpoints 是按环境变量配置的 OpenAI 兼容提供商；评测据此记录所用提供商的 base URL（报告的来源）。
+func openAIEndpoints() []openAIEndpoint {
+	var out []openAIEndpoint
 	if key := os.Getenv("ARK_API_KEY"); key != "" {
-		register("ark", envOr("ARK_BASE_URL", openaicompat.ArkBaseURL), key)
+		out = append(out, openAIEndpoint{"ark", envOr("ARK_BASE_URL", openaicompat.ArkBaseURL), key})
 	}
 	if key := os.Getenv("TOKENHUB_API_KEY"); key != "" {
-		register("tokenhub", envOr("TOKENHUB_BASE_URL", openaicompat.TokenHubBaseURL), key)
+		out = append(out, openAIEndpoint{"tokenhub", envOr("TOKENHUB_BASE_URL", openaicompat.TokenHubBaseURL), key})
 	}
 	if base := os.Getenv("YANSHI_LOCAL_BASE_URL"); base != "" {
-		register("local", base, os.Getenv("YANSHI_LOCAL_API_KEY"))
+		out = append(out, openAIEndpoint{"local", base, os.Getenv("YANSHI_LOCAL_API_KEY")})
 	}
-	return gw
+	return out
 }
 
 func serveLogger(out io.Writer, format string) (*slog.Logger, error) {

@@ -155,6 +155,20 @@ turns:
 	if by["needs-sandbox"].Skipped == "" {
 		t.Fatal("sandbox case not skipped")
 	}
+	// 来源记下被评测模型与评分模型的实际调用，二者分开。
+	if len(rep.Provenance) != 1 || rep.Provenance[0].Date != rep.StartedAt {
+		t.Fatalf("provenance: %+v", rep.Provenance)
+	}
+	var refs []string
+	for _, u := range rep.Provenance[0].Models {
+		if u.Calls == 0 {
+			t.Fatalf("model use without calls: %+v", u)
+		}
+		refs = append(refs, fmt.Sprintf("%s judge=%v", u.Ref, u.Judge))
+	}
+	if strings.Join(refs, ",") != "judge/any judge=true,script/any judge=false" {
+		t.Fatalf("models: %v", refs)
+	}
 	md := rep.Markdown(nil, nil)
 	if !strings.Contains(md, "turn 2: reply_max_chars") || !strings.Contains(md, "跳过") {
 		t.Fatalf("markdown:\n%s", md)

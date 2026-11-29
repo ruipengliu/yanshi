@@ -154,6 +154,8 @@ func evalCmd(args []string) error {
 		}
 		*baselinePath = filepath.Join(*suite, "baselines", name+".json")
 	}
+	stampProvenance(rep)
+	rep.Baseline = *baselinePath
 	baseline, err := eval.LoadReport(*baselinePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
@@ -193,6 +195,10 @@ func evalCmd(args []string) error {
 		fmt.Printf("没有基线（%s）；确认结果后用 -update-baseline 建立。\n", *baselinePath)
 	}
 	if len(regressions) > 0 {
+		// 报告很长，模型不同的提醒在结尾再给一次。
+		if w := eval.ModelDrift(baseline, rep); w != "" {
+			fmt.Println(w)
+		}
 		return fmt.Errorf("%d regression(s) against %s", len(regressions), *baselinePath)
 	}
 	return nil

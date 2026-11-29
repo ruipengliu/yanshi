@@ -7,7 +7,7 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check gen lint check-deps test sim sim-quick verify looptest-adapters eval eval-kernel eval-xinli eval-loop build build-yanshi build-xinli tools deps-up deps-down sandbox-image web web-deps mobile
+.PHONY: check gen lint check-deps test sim sim-quick verify looptest-adapters eval eval-kernel eval-xinli eval-ab eval-loop build build-yanshi build-xinli tools deps-up deps-down sandbox-image web web-deps mobile
 
 check: lint test
 
@@ -158,6 +158,15 @@ eval-kernel: build-yanshi
 
 eval-xinli: build
 	$(EVAL_XINLI_CMD)
+
+# A/B 评测（scripts/eval-ab.sh）：在临时 git worktree 中检出 BASE（默认取基线记录的提交）跑同样的评测，再跑当前工作区，
+# 把每个回归用例分成"两边都回归（模型或波动）"与"只在当前回归（代码）"。约两倍于 AB_TARGET 的 token 与时间，不在 check 中。
+#   make eval-ab [BASE=<提交>] [BASE_SRC=<已检出 BASE 的目录>] [AB_TARGET=eval|eval-kernel|eval-xinli] [EVAL_FLAGS="-sandbox docker -case 'x*'"]
+# 经 dev 在 Mac mini 运行时源码不含 .git，须用 BASE_SRC（见 scripts/eval-ab.sh 开头）。
+BASE ?=
+AB_TARGET ?= eval
+eval-ab: build-yanshi
+	BASE_SRC='$(BASE_SRC)' bash scripts/eval-ab.sh '$(BASE)' '$(AB_TARGET)' $(EVAL_FLAGS)
 
 # 外部循环的冒烟评测（evals/loop，ADR-0063）：参考适配经内核模型端点调用真实模型，消耗真实 token。
 # LOOP_FRAMEWORK 选 pydantic 或 langgraph；需要 uv。改动内核模型端点或外部循环的上下文组装后运行。

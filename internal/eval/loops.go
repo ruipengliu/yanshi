@@ -94,7 +94,7 @@ func startLoops(ctx context.Context, cfg *Config, agents *agentdef.Registry) (st
 			}
 			return nil, 0
 		},
-		Agents: agents, Model: cfg.Model, Clock: clock.Real{}, IDs: ids.Random(), Logger: cfg.Logger, OnUsage: cfg.loops.add,
+		Agents: agents, Model: cfg.provider(), Clock: clock.Real{}, IDs: ids.Random(), Logger: cfg.Logger, OnUsage: cfg.loops.add,
 	}
 	addr := cfg.LoopEndpointAddr
 	if addr == "" {

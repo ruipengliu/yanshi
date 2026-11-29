@@ -21,7 +21,7 @@ const judgeInstructions = `你是 AI 助手的评测员。根据评分标准，�
 var jsonObject = regexp.MustCompile(`(?s)\{.*\}`)
 
 // judge 请评分模型按标准打分。评分模型与被评测模型属于不同系列（ADR-0018）。
-func judge(ctx context.Context, gw *model.Gateway, judgeModel, rubric string, o *observation, includeState bool) (int, string, error) {
+func judge(ctx context.Context, gw model.Provider, judgeModel, rubric string, o *observation, includeState bool) (int, string, error) {
 	input, err := judgeInput(rubric, o, includeState)
 	if err != nil {
 		return 0, "", err
@@ -101,7 +101,7 @@ const coverageInstructions = `你是摘要的评测员。给你一组要点和�
 只输出一个 JSON 对象：{"covered": [true 或 false，与要点一一对应], "missing": "没有覆盖的要点，用顿号分隔"}。`
 
 // judgeCoverage 请评分模型逐条判断要点是否出现在 xinli 业务线的整理结果中（交出的交谈与每日总览），返回覆盖率。
-func judgeCoverage(ctx context.Context, gw *model.Gateway, judgeModel string, points []string, st *xinlifixture.State) (float64, string, error) {
+func judgeCoverage(ctx context.Context, gw model.Provider, judgeModel string, points []string, st *xinlifixture.State) (float64, string, error) {
 	if len(points) == 0 {
 		return 1, "", nil
 	}

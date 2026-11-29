@@ -13,10 +13,14 @@ import (
 )
 
 type Report struct {
-	StartedAt     time.Time    `json:"started_at"`
-	Judge         string       `json:"judge"`
-	ModelOverride string       `json:"model_override,omitempty"`
-	Cases         []CaseResult `json:"cases"`
+	StartedAt     time.Time `json:"started_at"`
+	Judge         string    `json:"judge"`
+	ModelOverride string    `json:"model_override,omitempty"`
+	// Provenance 记录各组用例结果出自哪个提交、用了哪些模型（provenance.go）；旧报告与旧基线没有这一项。
+	Provenance []Provenance `json:"provenance,omitempty"`
+	// Baseline 是本次比较的基线文件，供 eval-ab 找到同一基线；不写入基线。
+	Baseline string       `json:"baseline,omitempty"`
+	Cases    []CaseResult `json:"cases"`
 	// LeakedSandboxes 是结束时销毁失败的沙箱 ID，需要手动清理；不写入报告文件与基线。
 	LeakedSandboxes []string `json:"-"`
 }
@@ -228,43 +232,62 @@ const (
 	MetricDrop   = 0.1
 )
 
+// Regression 是一项回归：Kind 区分同一用例的不同回归项（pass rate、judge、指标名等），A/B 对照按它配对。
+type Regression struct {
+	Case, Kind string
+	// Detail 是给人读的整行（含用例名）。
+	Detail string
+}
+
 // Compare 与基线比较，返回质量下降、指标缺失与样本不足。基线中没有的用例不算回归。
 func Compare(baseline, current *Report) []string {
+	var out []string
+	for _, r := range Regressions(baseline, current) {
+		out = append(out, r.Detail)
+	}
+	return out
+}
+
+// Regressions 是 Compare 的结构化形式。
+func Regressions(baseline, current *Report) []Regression {
 	base := map[string]CaseResult{}
 	for _, c := range baseline.Cases {
 		base[c.Name] = c
 	}
-	var out []string
+	var out []Regression
+	add := func(c, kind, format string, args ...any) {
+		out = append(out, Regression{Case: c, Kind: kind, Detail: c + ": " + fmt.Sprintf(format, args...)})
+	}
 	for _, c := range current.Cases {
 		b, ok := base[c.Name]
 		if !ok || c.Skipped != "" || b.Skipped != "" {
 			continue
 		}
 		if b.PassRate-c.PassRate >= PassRateDrop {
-			out = append(out, fmt.Sprintf("%s: pass rate %.2f → %.2f", c.Name, b.PassRate, c.PassRate))
+			add(c.Name, "pass rate", "pass rate %.2f → %.2f", b.PassRate, c.PassRate)
 		}
 		if b.Completed != nil && c.Completed != nil && *c.Completed < *b.Completed {
-			out = append(out, fmt.Sprintf("%s: completed 样本不足 %d → %d", c.Name, *b.Completed, *c.Completed))
+			add(c.Name, "completed", "completed 样本不足 %d → %d", *b.Completed, *c.Completed)
 		}
 		if b.JudgeSamples != nil && c.JudgeSamples != nil && *c.JudgeSamples < *b.JudgeSamples {
-			out = append(out, fmt.Sprintf("%s: judge 样本不足 %d → %d", c.Name, *b.JudgeSamples, *c.JudgeSamples))
+			add(c.Name, "judge samples", "judge 样本不足 %d → %d", *b.JudgeSamples, *c.JudgeSamples)
 		}
 		if b.JudgeAvg != nil && *b.JudgeAvg > 0 {
 			if c.JudgeAvg == nil {
-				out = append(out, fmt.Sprintf("%s: judge 缺失", c.Name))
+				add(c.Name, "judge", "judge 缺失")
 			} else if *b.JudgeAvg-*c.JudgeAvg >= JudgeDrop {
-				out = append(out, fmt.Sprintf("%s: judge %.2f → %.2f", c.Name, *b.JudgeAvg, *c.JudgeAvg))
+				add(c.Name, "judge", "judge %.2f → %.2f", *b.JudgeAvg, *c.JudgeAvg)
 			}
 		}
 		for _, k := range slices.Sorted(maps.Keys(b.Metrics)) {
 			bm := b.Metrics[k]
 			cm, ok := c.Metrics[k]
 			if !ok || cm.N == 0 && bm.N > 0 {
-				out = append(out, fmt.Sprintf("%s: %s 缺失（基线 n=%d）", c.Name, k, bm.N))
+				add(c.Name, k, "%s 缺失（基线 n=%d）", k, bm.N)
 			} else if cm.N < bm.N {
-				out = append(out, fmt.Sprintf("%s: %s 样本不足 %d → %d", c.Name, k, bm.N, cm.N))
+				add(c.Name, k, "%s 样本不足 %d → %d", k, bm.N, cm.N)
 			} else if bm.N > 0 && worse(k, bm, cm) {
-				out = append(out, fmt.Sprintf("%s: %s %s → %s", c.Name, k, bm, cm))
+				add(c.Name, k, "%s %s → %s", k, bm, cm)
 			}
 		}
 	}
@@ -296,6 +319,9 @@ func (r *Report) Markdown(baseline *Report, regressions []string) string {
 		fmt.Fprintf(&b, "；被评测模型：%s", r.ModelOverride)
 	}
 	b.WriteString("\n\n")
+	for _, n := range ProvenanceNotes(baseline, r) {
+		fmt.Fprintf(&b, "%s\n\n", n)
+	}
 	var spans []string
 	for _, c := range r.Cases {
 		if c.XinliSpanRuns {
@@ -378,9 +404,12 @@ func score(v *float64) string {
 // MergeBaseline 用 current 中的用例替换或补充 baseline，其余用例保留；baseline 为 nil 时视为空。
 // 有评测设施失败的用例（InfraErrors > 0）不写入，保留原基线，并在 skipped 中返回其名称：
 // 评分模型不可用不代表 Agent 变差，不能被记成新的基线。
+//
+// 来源随用例合并：本次写入的用例记在本次的来源下，保留的用例沿用原基线的来源（mergeProvenance）。
 func MergeBaseline(baseline, current *Report) (merged *Report, skipped []string) {
 	out := *current
 	out.Cases = nil
+	out.Baseline = ""
 	seen := map[string]bool{}
 	for _, c := range current.Cases {
 		if c.InfraErrors > 0 {
@@ -398,6 +427,7 @@ func MergeBaseline(baseline, current *Report) (merged *Report, skipped []string)
 		}
 	}
 	sort.Slice(out.Cases, func(i, j int) bool { return out.Cases[i].Name < out.Cases[j].Name })
+	out.Provenance = mergeProvenance(baseline, current, &out, seen)
 	return &out, skipped
 }
 
