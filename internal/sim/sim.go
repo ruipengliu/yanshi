@@ -84,6 +84,8 @@ type Options struct {
 	MaintainDues bool
 	// ExternalLoop 让 AgentDef 由外部循环驱动（ADR-0062，loop.go），循环自己的故障用独立随机流抽样。
 	ExternalLoop bool
+	// Effects 单独启用提案、效果回执丢失、接管和删除场景。
+	Effects bool
 	// tracer 仅由确定性对照测试设置。
 	tracer *tracing.Tracer
 }
@@ -92,11 +94,17 @@ type Options struct {
 type Stats struct {
 	ShardsWithSessions, CrossShardDelegations, CrossShardUserSessions int
 	// EndUser 对象在真实写入路径中检查槽位，不增加随机抽样或生成器消费。
-	EndUserUsageIDs, EndUserMemoryIDs, EndUserGrantIDs                                   int
-	OutboxReads, OutboxConsumerCrashes, OutboxRedeliveries, OutboxConsumed, OutboxPruned int
-	OutboxRunCompleted, OutboxRunFailed, OutboxQuestions, OutboxApprovals                int
-	OutboxBackgroundSettled, OutboxSessionClosed, OutboxSessionDeleted                   int
-	Redos, RedoConflicts, RedoDuplicates, RedoCardRejects                                int
+	EndUserUsageIDs, EndUserMemoryIDs, EndUserGrantIDs                                    int
+	OutboxReads, OutboxConsumerCrashes, OutboxRedeliveries, OutboxConsumed, OutboxPruned  int
+	OutboxRunCompleted, OutboxRunFailed, OutboxQuestions, OutboxApprovals                 int
+	OutboxBackgroundSettled, OutboxSessionClosed, OutboxSessionDeleted                    int
+	OutboxEffectUnknown, OutboxEffectReconciled, OutboxEffectAfterClose                   int
+	EffectsProposed, EffectsDispatched, EffectsSucceeded, EffectsUnknown                  int
+	EffectsCancelled, EffectsReconciled, EffectsAfterClose, EffectLateRejectedOnTombstone int
+	EffectsRepliesLost, EffectsWorkerCrashes, EffectsTakeovers                            int
+	EffectsKeyedRetries, EffectsPolls, EffectsCancelCalls                                 int
+	EffectsExpired                                                                        int
+	Redos, RedoConflicts, RedoDuplicates, RedoCardRejects                                 int
 	// FarParks 与 DuePromotions 只在 PostgreSQL 差分种子中要求覆盖。
 	FarParks, DuePromotions int
 
@@ -361,6 +369,8 @@ type World struct {
 	nodes   []*simNode
 	// tierRNG 不从 rng 抽种子，启用或推进档位场景都不会直接消耗旧随机流。
 	tierRNG     *rand.Rand
+	effectRNG   *rand.Rand
+	effectSim   effectSimulation
 	redoRNG     *rand.Rand
 	redoRetries map[string]redoRetry
 	nextRedo    int
@@ -466,6 +476,7 @@ func New(opts Options) (*World, error) {
 		faults:    opts.Faults,
 	}
 	w.redoRNG = rand.New(rand.NewPCG(opts.Seed^0x7265646f, opts.Seed^0xa0761d6478bd642f))
+	w.effectRNG = rand.New(rand.NewPCG(opts.Seed^0x65666665637473, opts.Seed^0xe7037ed1a0b428db))
 	w.redoRetries = map[string]redoRetry{}
 	w.readOnlyRNG = rand.New(rand.NewPCG(opts.Seed^0x726561646f6e6c79, opts.Seed^0x94d049bb133111eb))
 	w.readOnlyStarts = map[string]readOnlyStart{}
@@ -573,6 +584,12 @@ func New(opts Options) (*World, error) {
 	})
 	w.store, w.hub, w.catalog, w.memories, w.artifacts = w.core.Store, w.core.Hub, w.core.Catalog, w.core.Memory, w.core.Artifacts
 	w.delegator, w.dispatch, w.svc, w.notifier = w.core.Delegator, w.core.Dispatch, w.core.Service, w.core.Notifier
+	if opts.Effects {
+		if err := w.initEffects(); err != nil {
+			return nil, err
+		}
+		w.stores.Outbox = effectsOutbox{Store: stores.Outbox}
+	}
 	// 快照每 5 条写一次，使加载几乎总是走"快照 + 剩余日志"的路径。
 	w.store.SnapshotEvery = 5
 	w.memories.MaxPerUser = 20
@@ -689,6 +706,7 @@ func (w *World) newNode(i int) *simNode {
 		nodesdk.Capability{Spec: &v1.CapabilitySpec{Name: "dev_read", Idempotent: true, Risk: v1.Risk_RISK_LOW}, Handler: read},
 		nodesdk.Capability{Spec: &v1.CapabilitySpec{Name: "dev_send", Risk: v1.Risk_RISK_HIGH}, Handler: effect},
 	)
+	n.exec.Now = w.clock.Now
 	n.hello.Capabilities = []*v1.CapabilitySpec{
 		{Name: "dev_read", Idempotent: true, Risk: v1.Risk_RISK_LOW},
 		{Name: "dev_send", Risk: v1.Risk_RISK_HIGH},
@@ -901,7 +919,13 @@ func (w *World) tick() error {
 	if err := w.actionResult(w.act()); err != nil {
 		return err
 	}
-	return w.actionResult(w.maybeRedo())
+	if err := w.actionResult(w.maybeRedo()); err != nil {
+		return err
+	}
+	if w.opts.Effects {
+		return w.stepEffects(false)
+	}
+	return nil
 }
 
 func (w *World) actionResult(err error) error {
@@ -1287,6 +1311,12 @@ func (w *World) quiesce() error {
 	endUsersExpired := (!w.opts.Tiers && len(w.keyedCreates) == 0) || len(w.deletedUsers) == 0
 	for round := range 2000 {
 		active := false
+		if w.opts.Effects {
+			if err := w.stepEffects(true); err != nil {
+				return fmt.Errorf("quiesce effects round %d: %w", round, err)
+			}
+			active = w.effectSim.active != nil || len(w.effectSim.remaining) > 0
+		}
 		if err := w.discoverChildren(); err != nil {
 			return err
 		}
@@ -1717,6 +1747,9 @@ func (w *World) Fingerprint() string {
 		w.fingerprintSchedules(h, sid)
 	}
 	w.fingerprintOutbox(h)
+	if w.opts.Effects {
+		h.Write(w.effectSim.fingerprint.Bytes())
+	}
 	w.fingerprintInboxes(h)
 	w.fingerprintEndUsers(h)
 	for i := range w.users {

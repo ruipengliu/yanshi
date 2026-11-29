@@ -5,6 +5,9 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
 )
@@ -142,6 +145,98 @@ func TestForgetWinsOverInflightCalls(t *testing.T) {
 			}
 			if rec, _ := l.Get("c2"); rec.State != StateNew {
 				t.Fatal("call after forget left a record")
+			}
+		})
+	}
+}
+
+type recordingLedger struct {
+	Ledger
+	writes []State
+}
+
+func (l *recordingLedger) Put(id string, rec *Record) error {
+	l.writes = append(l.writes, rec.State)
+	return l.Ledger.Put(id, rec)
+}
+
+func TestExecutorExpiredCallStatus(t *testing.T) {
+	for name, backing := range ledgers(t) {
+		t.Run(name, func(t *testing.T) {
+			l := &recordingLedger{Ledger: backing}
+			now := time.Unix(100, 0)
+			e := NewExecutor(l, Capability{Spec: &v1.CapabilitySpec{Name: "send"},
+				Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+					t.Error("an expired call executed")
+					return nil, nil
+				}})
+			e.Now = func() time.Time { return now }
+
+			inv := &v1.Invoke{SessionId: "s1", CallId: "expired", Capability: "send", Deadline: timestamppb.New(now)}
+			if status, err := e.Status(inv.CallId); err != nil || status.State != StateNew || status.Result != nil {
+				t.Fatalf("new call status = %+v, %v", status, err)
+			}
+			res, err := e.Execute(t.Context(), inv)
+			const expired = "deadline exceeded before execution; the call was not executed"
+			if err != nil || !res.GetIsError() || resultText(res) != expired {
+				t.Fatalf("expired call = %v, %v", res, err)
+			}
+			if len(l.writes) != 1 || l.writes[0] != StateDone {
+				t.Fatalf("expired call writes = %v", l.writes)
+			}
+			status, err := e.Status(inv.CallId)
+			if err != nil || status.State != StateDone || status.SessionID != "s1" || !status.UpdatedAt.Equal(now) || resultText(status.Result) != expired {
+				t.Fatalf("expired call status = %+v, %v", status, err)
+			}
+			status.Result.Content[0].GetText().Text = "modified status"
+			res.Content[0].GetText().Text = "modified result"
+			inv.Deadline = timestamppb.New(now.Add(time.Minute))
+			res, err = e.Execute(t.Context(), inv)
+			if err != nil || !res.GetIsError() || resultText(res) != expired || len(l.writes) != 1 {
+				t.Fatalf("redelivery of expired call = %v, %v (writes %v)", res, err, l.writes)
+			}
+		})
+	}
+}
+
+func TestExecutorStartedAndCompletedStatus(t *testing.T) {
+	for name, l := range ledgers(t) {
+		t.Run(name, func(t *testing.T) {
+			now := time.Unix(100, 0)
+			entered, release := make(chan struct{}), make(chan struct{})
+			e := NewExecutor(l, Capability{Spec: &v1.CapabilitySpec{Name: "send"},
+				Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+					close(entered)
+					<-release
+					return text("sent"), nil
+				}})
+			e.Now = func() time.Time { return now }
+			inv := &v1.Invoke{SessionId: "s1", CallId: "sent", Capability: "send", Deadline: timestamppb.New(now.Add(time.Second))}
+			finished := make(chan error, 1)
+			go func() {
+				_, err := e.Execute(t.Context(), inv)
+				finished <- err
+			}()
+			<-entered
+			started, err := e.Status(inv.CallId)
+			close(release)
+			if execErr := <-finished; execErr != nil {
+				t.Fatal(execErr)
+			}
+			if err != nil || started.State != StateStarted || started.Result != nil || !started.UpdatedAt.Equal(now) {
+				t.Fatalf("inflight call status = %+v, %v", started, err)
+			}
+			now = now.Add(time.Minute)
+			for range 2 {
+				r, err := e.Execute(t.Context(), inv)
+				if err != nil || resultText(r) != "sent" {
+					t.Fatalf("completed call redelivery after deadline = %v, %v", r, err)
+				}
+				r.Content[0].GetText().Text = "modified result"
+			}
+			status, err := e.Status(inv.CallId)
+			if err != nil || status.State != StateDone || resultText(status.Result) != "sent" {
+				t.Fatalf("completed call status = %+v, %v", status, err)
 			}
 		})
 	}

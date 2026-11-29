@@ -40,8 +40,30 @@ message SessionSnapshot {
   // 不随 Run 明细淘汰；排序后存放。
   repeated string superseded_runs = 19;
   repeated string superseded_card_calls = 20;
+  repeated ExecutionSnapshot executions = 21;
+  repeated string dispatched_effects = 22;
+  repeated EffectStateSnapshot effect_states = 23;
   reserved 17;
   reserved "captures";
+}
+
+message ExecutionSnapshot {
+  string exec_id = 1;
+  string biz_version = 2;
+  uint64 exec_epoch = 3;
+  uint64 state_rev = 4;
+  uint64 consumed_seq = 5;
+  bytes exact_snapshot = 6;
+  string exact_snapshot_ref = 7;
+  string biz_state_version = 8;
+  bool active = 9;
+  string status = 10;
+}
+
+message EffectStateSnapshot {
+  string effect_id = 1;
+  OutcomeKnowledge outcome_knowledge = 2;
+  CancelDisposition cancel_disposition = 3;
 }
 
 message BackgroundCallSnapshot {

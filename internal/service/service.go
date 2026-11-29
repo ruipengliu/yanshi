@@ -19,7 +19,9 @@ import (
 	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact"
 	"yanshi/internal/askuser"
+	"yanshi/internal/auth"
 	"yanshi/internal/consent"
+	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/lifecycle"
@@ -51,9 +53,16 @@ type AgentAccess interface {
 type Service struct {
 	Tracer *tracing.Tracer
 	// Store 须配置 Waking：输入、审批与回答在写日志的同一事务中唤醒 Session（CommitAndWake）。
-	Store       *session.Store
-	Agents      *agentdef.Registry
-	AgentAccess AgentAccess
+	Store            *session.Store
+	Agents           *agentdef.Registry
+	AgentAccess      AgentAccess
+	ProposalReceipts effect.ProposalReceipts
+	Effects          effect.Effects
+	KernelKeys       *auth.KernelKeyring
+	// 执行写入依赖同分片事务。安全裁决与能力解析由 L0 装配。
+	ExecutionTransaction ExecutionTransaction
+	EffectApproval       effect.Approval
+	ResolveEffect        EffectPolicyResolver
 	// SessionKeySecret 为空时禁用带键的创建，避免调用方误以为可以安全重试。
 	SessionKeySecret []byte
 	// Nodes 为 nil 时中断不撤回设备调用。

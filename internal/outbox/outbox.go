@@ -13,13 +13,16 @@ import (
 type Kind string
 
 const (
-	RunCompleted      Kind = "run_completed"
-	RunFailed         Kind = "run_failed"
-	Question          Kind = "question"
-	ApprovalRequested Kind = "approval_requested"
-	BackgroundSettled Kind = "background_settled"
-	SessionClosed     Kind = "session_closed"
-	SessionDeleted    Kind = "session_deleted"
+	RunCompleted               Kind = "run_completed"
+	RunFailed                  Kind = "run_failed"
+	Question                   Kind = "question"
+	ApprovalRequested          Kind = "approval_requested"
+	BackgroundSettled          Kind = "background_settled"
+	SessionClosed              Kind = "session_closed"
+	SessionDeleted             Kind = "session_deleted"
+	EffectUnknown              Kind = "effect_unknown"
+	EffectReconciled           Kind = "effect_reconciled"
+	EffectReconciledAfterClose Kind = "effect_reconciled_after_close"
 )
 
 // Envelope 不含内容；删除信封的 Seq 为零、EndUser 与 Agent 为空。
@@ -76,7 +79,8 @@ func Validate(e Envelope) error {
 		if e.Seq != 0 || e.EndUser != "" || e.RunID != "" || e.CallID != "" || e.Agent != "" || e.AgentVersion != "" {
 			return fmt.Errorf("outbox: deletion contains event identity")
 		}
-	case RunCompleted, RunFailed, Question, ApprovalRequested, BackgroundSettled, SessionClosed:
+	case RunCompleted, RunFailed, Question, ApprovalRequested, BackgroundSettled, SessionClosed,
+		EffectUnknown, EffectReconciled, EffectReconciledAfterClose:
 		if e.Seq == 0 || e.Reason != "" || e.DeletionRequestID != "" {
 			return fmt.Errorf("outbox: invalid ordinary envelope")
 		}

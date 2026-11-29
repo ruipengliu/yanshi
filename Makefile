@@ -33,6 +33,7 @@ lint: web-deps
 	test -z "$$(gofmt -l internal cmd sdk scripts)" || (gofmt -l internal cmd sdk scripts; exit 1)
 	go vet ./...
 	go run ./scripts/docrefs
+	go run ./scripts/archlint
 	PATH=$(GOBIN):$$PATH buf lint
 	cd sdk/web && pnpm lint
 
@@ -106,6 +107,7 @@ verify:
 	cd docs/formal-verification/poc1-lifecycle-recheck && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
 	cd docs/formal-verification/a5-slot-migration && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
 	cd docs/formal-verification/external-loop && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
+	cd docs/formal-verification/unified-commit-effects && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
 
 # 外部循环的参考适配（sdk/python，ADR-0062 第 8 条）跑一致性套件：需要 uv 与联网安装锁定的依赖，不在 check 中。
 # 改动 loop.proto、回答校验或 looptest 的场景之后运行。

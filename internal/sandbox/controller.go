@@ -204,6 +204,9 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 	start := c.Clock.Now()
 	// 已核对沙箱 Node 与调用的 Session；每次执行绑定账本，共享持久记录承担接管去重。
 	exec := nodesdk.NewExecutor(BindLedger(c.Ledger, inv.GetSessionId()), Capabilities(c.Provider, c.Artifacts)...)
+	if c.Clock != nil {
+		exec.Now = c.Clock.Now
+	}
 	run := span.Child(tracing.SandboxRun)
 	res, err := c.during(ctx, endUser, id, inv.GetCallId(), func(ctx context.Context) (*v1.InvokeResult, error) {
 		return exec.Execute(WithSandbox(ctx, id, inv.GetCallId()), inv)

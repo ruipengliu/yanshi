@@ -70,16 +70,18 @@ var (
 )
 
 func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.Class) error {
-	tx, err := q.BeginEnqueue(ctx, sessionID)
+	tx, joined, err := q.JoinOrBeginEnqueue(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	if !joined {
+		defer tx.Rollback(ctx)
+	}
 	// 通知与入队一起提交，到期表的撤回也属于同一事务。
 	_, err = tx.Exec(ctx, `WITH up AS (`+q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz")+`)
 		SELECT pg_notify($2, $3) FROM up`, sessionID, q.notifier.Channel(pg.TopicWork, q.table), q.table,
 		class.BusinessLine, int16(class.Priority), q.clock.Now())
-	if err != nil {
+	if err != nil || joined {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -89,7 +91,7 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 func (q *Queue) Now() time.Time { return q.clock.Now() }
 
 // UpsertSQL 是入队的数据修改语句（RETURNING 1），供其他写入在同一语句中入队（pglog 的 eventlog.WakingLog）。
-// 调用前须在同一事务中调用 BeginEnqueue，串行化两张表之间的搬移。
+// 调用前须在同一事务中调用 JoinOrBeginEnqueue，串行化两张表之间的搬移。
 // rows 是产生 (session_id, business_line, priority, 当前时刻) 的查询：它没有行时不入队。
 // 已租出的项在归还时才变为可认领，挂起中的项被唤醒时从现在起算等待，已可认领的项保持原来的时刻。
 func (q *Queue) UpsertSQL(rows string) string {
@@ -110,6 +112,9 @@ func (q *Queue) NotifyArgs(sessionID string) (channel, payload string) {
 }
 
 func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p workqueue.Pool) (*workqueue.Lease, error) {
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return nil, fmt.Errorf("pgqueue: claim requires a standalone transaction: %w", err)
+	}
 	now := q.clock.Now()
 	l := &workqueue.Lease{Holder: holder}
 	var prio int16
@@ -153,7 +158,7 @@ const held = `session_id = $1 AND leased AND token = $2 AND lease_expires > $3`
 
 func (q *Queue) Renew(ctx context.Context, l *workqueue.Lease, ttl time.Duration) error {
 	now := q.clock.Now()
-	tag, err := q.pool.Exec(ctx, q.q(`UPDATE work_items SET lease_expires = $4 WHERE `+held),
+	tag, err := pg.Exec(ctx, q.pool, q.q(`UPDATE work_items SET lease_expires = $4 WHERE `+held),
 		l.SessionID, int64(l.Token), now, now.Add(ttl))
 	if err != nil {
 		return err
@@ -166,11 +171,13 @@ func (q *Queue) Renew(ctx context.Context, l *workqueue.Lease, ttl time.Duration
 }
 
 func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) error {
-	tx, err := q.begin(ctx, l.SessionID)
+	tx, joined, err := q.begin(ctx, l.SessionID)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	if !joined {
+		defer tx.Rollback(ctx)
+	}
 	now := q.clock.Now()
 	if q.table == Sessions && until.After(now.Add(q.horizon)) {
 		tag, err := tx.Exec(ctx, `WITH moved AS (
@@ -184,6 +191,9 @@ func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) e
 			return err
 		}
 		if tag.RowsAffected() == 1 {
+			if joined {
+				return nil
+			}
 			return tx.Commit(ctx)
 		}
 	}
@@ -199,13 +209,16 @@ func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) e
 	if tag.RowsAffected() == 0 {
 		return workqueue.ErrLeaseLost
 	}
+	if joined {
+		return nil
+	}
 	return tx.Commit(ctx)
 }
 
 func (q *Queue) Release(ctx context.Context, l *workqueue.Lease, done bool) error {
 	now := q.clock.Now()
 	if done {
-		tag, err := q.pool.Exec(ctx, q.q(`DELETE FROM work_items WHERE `+held+` AND NOT dirty`), l.SessionID, int64(l.Token), now)
+		tag, err := pg.Exec(ctx, q.pool, q.q(`DELETE FROM work_items WHERE `+held+` AND NOT dirty`), l.SessionID, int64(l.Token), now)
 		if err != nil {
 			return err
 		}
@@ -213,7 +226,7 @@ func (q *Queue) Release(ctx context.Context, l *workqueue.Lease, done bool) erro
 			return nil
 		}
 	}
-	tag, err := q.pool.Exec(ctx, q.q(`
+	tag, err := pg.Exec(ctx, q.pool, q.q(`
 		UPDATE work_items SET leased = false, dirty = false, parked_until = NULL, ord = nextval('work_seq'),
 			business_line = $4, priority = `+returnedPriority("$4", "$5")+`, ready_at = $3
 		WHERE `+held), l.SessionID, int64(l.Token), now, l.Class.BusinessLine, int16(l.Class.Priority))
@@ -247,11 +260,13 @@ func (q *Queue) Depths(ctx context.Context) ([]workqueue.Depth, error) {
 }
 
 func (q *Queue) Remove(ctx context.Context, sessionID string) error {
-	tx, err := q.begin(ctx, sessionID)
+	tx, joined, err := q.begin(ctx, sessionID)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	if !joined {
+		defer tx.Rollback(ctx)
+	}
 	if _, err := tx.Exec(ctx, q.q(`DELETE FROM work_items WHERE session_id = $1`), sessionID); err != nil {
 		return err
 	}
@@ -259,6 +274,9 @@ func (q *Queue) Remove(ctx context.Context, sessionID string) error {
 		if _, err := tx.Exec(ctx, `DELETE FROM work_dues WHERE session_id = $1`, sessionID); err != nil {
 			return err
 		}
+	}
+	if joined {
+		return nil
 	}
 	return tx.Commit(ctx)
 }

@@ -25,12 +25,24 @@ func (s Meta) Create(ctx context.Context, m *artifact.Meta) error {
 	if err != nil {
 		return err
 	}
-	_, err = pool.Exec(ctx, `INSERT INTO artifacts (id, session_id, name, mime_type, size, sha256, created_at)
+	_, err = pg.Exec(ctx, pool, `INSERT INTO artifacts (id, session_id, name, mime_type, size, sha256, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)`, m.ID, m.SessionID, m.Name, m.MimeType, m.Size, m.SHA256, m.CreatedAt)
 	return err
 }
 
 const cols = `id, session_id, name, mime_type, size, sha256, created_at`
+
+// query 校验选定的连接池，并在执行事务内沿用已有连接。
+func query(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgx.Rows, error) {
+	tx, joined, err := pg.Tx(ctx, pool)
+	if err != nil {
+		return nil, err
+	}
+	if joined {
+		return tx.Query(ctx, sql, args...)
+	}
+	return pool.Query(ctx, sql, args...)
+}
 
 func scan(r pgx.CollectableRow) (*artifact.Meta, error) {
 	m := &artifact.Meta{}
@@ -42,7 +54,7 @@ func (s Meta) Lookup(ctx context.Context, id string) (*artifact.Meta, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, `SELECT `+cols+` FROM artifacts WHERE id = $1`, id)
+	rows, err := query(ctx, pool, `SELECT `+cols+` FROM artifacts WHERE id = $1`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -58,7 +70,7 @@ func (s Meta) List(ctx context.Context, sessionID string) ([]*artifact.Meta, err
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, `SELECT `+cols+` FROM artifacts WHERE session_id = $1 ORDER BY created_at, id`, sessionID)
+	rows, err := query(ctx, pool, `SELECT `+cols+` FROM artifacts WHERE session_id = $1 ORDER BY created_at, id`, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -70,7 +82,7 @@ func (s Meta) Delete(ctx context.Context, sessionID, id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = pool.Exec(ctx, `DELETE FROM artifacts WHERE id = $1 AND session_id = $2`, id, sessionID)
+	_, err = pg.Exec(ctx, pool, `DELETE FROM artifacts WHERE id = $1 AND session_id = $2`, id, sessionID)
 	return err
 }
 
@@ -79,7 +91,7 @@ func (s Meta) Get(ctx context.Context, sessionID, id string) (*artifact.Meta, er
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pool.Query(ctx, `SELECT `+cols+` FROM artifacts WHERE id = $1 AND session_id = $2`, id, sessionID)
+	rows, err := query(ctx, pool, `SELECT `+cols+` FROM artifacts WHERE id = $1 AND session_id = $2`, id, sessionID)
 	if err != nil {
 		return nil, err
 	}

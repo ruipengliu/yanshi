@@ -20,6 +20,8 @@ message Event {
   // 由日志分配，Session 内从 1 开始连续递增。
   uint64 seq = 3;
   google.protobuf.Timestamp time = 4;
+  // L0 写入的元数据；旧事件缺省时按兼容规则推导。
+  EventEnvelope envelope = 5;
 
   oneof payload {
     SessionCreated session_created = 10;
@@ -50,7 +52,190 @@ message Event {
     ScheduleFired schedule_fired = 36;
     ScheduleSkipped schedule_skipped = 37;
     ArtifactCopied artifact_copied = 38;
+    ExecutionStarted execution_started = 39;
+    ProposalAccepted proposal_accepted = 40;
+    EffectDispatched effect_dispatched = 41;
+    EffectCancelRequested effect_cancel_requested = 42;
+    EffectEvidenceRecorded effect_evidence_recorded = 43;
+    SummaryCheckpointRecorded summary_checkpoint_recorded = 44;
+    SummaryCheckpointInvalidated summary_checkpoint_invalidated = 45;
+    InteractionOpened interaction_opened = 46;
+    InteractionResponded interaction_responded = 47;
+    StreamEvidenceRecorded stream_evidence_recorded = 48;
   }
+}
+
+message EventEnvelope {
+  string exec_id = 1;
+  uint64 exec_epoch = 2;
+  uint64 generation = 3;
+  string biz_version = 4;
+  string business_line = 5;
+  string end_user = 6;
+  Provenance provenance = 7;
+  repeated string data_labels = 8;
+  repeated CapabilityVersion capability_scope = 9;
+  repeated string artifact_refs = 10;
+  // 创建时固化的最晚保留期限。
+  google.protobuf.Timestamp retention = 11;
+  repeated MandatoryConstraint mandatory = 12;
+  string subject = 13;
+  string causal_event_id = 14;
+}
+
+enum Provenance {
+  PROVENANCE_UNSPECIFIED = 0;
+  PROVENANCE_USER_DIRECT = 1;
+  PROVENANCE_USER_APPROVED_SCHEDULE = 2;
+  PROVENANCE_PLATFORM_SYSTEM = 3;
+  PROVENANCE_EXTERNAL_UNTRUSTED = 4;
+  PROVENANCE_OTHER_SPEAKER = 5;
+  PROVENANCE_MODEL_RELAY = 6;
+}
+
+message CapabilityVersion {
+  string capability_id = 1;
+  string capability_version = 2;
+}
+
+// kind 及其版本须由 L0 注册表解释。值只交给注册的校验器。
+message MandatoryConstraint {
+  string kind = 1;
+  uint32 version = 2;
+  bytes value = 3;
+}
+
+message ExecutionStarted {
+  string exec_id = 1;
+  uint64 exec_epoch = 2;
+  string biz_version = 3;
+  string root_exec_id = 4;
+  string parent_exec_id = 5;
+  string run_id = 6;
+}
+
+message ProposalAccepted {
+  string exec_id = 1;
+  string proposal_id = 2;
+  uint64 exec_epoch = 3;
+  uint64 state_rev = 4;
+  uint64 consumed_seq = 5;
+  // 仅向绑定的执行主体恢复，摘要检查点不能代替它。
+  bytes exact_snapshot = 6;
+  string exact_snapshot_artifact_ref = 7;
+  string biz_state_version = 8;
+  repeated string effect_ids = 9;
+  string proposal_sha256 = 10;
+}
+
+// 在任何网络发送之前落盘。结果与取消处置分别以证据记录。
+message EffectDispatched {
+  string effect_id = 1;
+  string adapter_id = 2;
+  string capability_version = 3;
+  uint64 delivery_no = 4;
+  uint64 dispatch_epoch = 5;
+  string params_sha256 = 6;
+  string approval_proof_id = 7;
+  string recipient = 8;
+}
+
+message EffectCancelRequested {
+  string effect_id = 1;
+  string reason = 2;
+}
+
+enum OutcomeKnowledge {
+  OUTCOME_KNOWLEDGE_UNSPECIFIED = 0;
+  OUTCOME_KNOWLEDGE_PENDING = 1;
+  OUTCOME_KNOWLEDGE_SUCCEEDED = 2;
+  OUTCOME_KNOWLEDGE_FAILED_CONFIRMED = 3;
+  OUTCOME_KNOWLEDGE_UNKNOWN = 4;
+  OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW = 5;
+}
+
+enum CancelDisposition {
+  CANCEL_DISPOSITION_UNSPECIFIED = 0;
+  CANCEL_DISPOSITION_NONE = 1;
+  CANCEL_DISPOSITION_CANCEL_REQUESTED = 2;
+  CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH = 3;
+  CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED = 4;
+}
+
+message EffectEvidenceRecorded {
+  string effect_id = 1;
+  string fact_id = 2;
+  string receiver_receipt_id = 3;
+  OutcomeKnowledge outcome_knowledge = 4;
+  CancelDisposition cancel_disposition = 5;
+  string evidence_ref = 6;
+  uint64 dispatch_epoch = 7;
+}
+
+message SourceVersion {
+  string source_kind = 1;
+  string source_id = 2;
+  uint64 source_epoch = 3;
+  string version_ref = 4;
+}
+
+message SummaryCheckpointMeta {
+  string summary_id = 1;
+  string biz_version = 2;
+  string strategy_version = 3;
+  uint64 from_seq = 4;
+  uint64 through_seq = 5;
+  string summary_ref = 6;
+  repeated SourceVersion source_dependencies = 7;
+  repeated string parent_summary_ids = 8;
+}
+
+message SummaryCheckpointRecorded {
+  SummaryCheckpointMeta summary = 1;
+}
+
+message SummaryCheckpointInvalidated {
+  string summary_id = 1;
+  string reason = 2;
+  SourceVersion invalidated_source = 3;
+}
+
+message InteractionOpened {
+  string interaction_id = 1;
+  string exec_id = 2;
+  string kind = 3;
+  uint64 version = 4;
+  repeated string responder_scope = 5;
+  google.protobuf.Timestamp deadline = 6;
+  string payload_ref = 7;
+}
+
+message InteractionResponded {
+  string interaction_id = 1;
+  string response_id = 2;
+  uint64 version = 3;
+  string responder = 4;
+  string response_sha256 = 5;
+  string response_ref = 6;
+}
+
+message StreamSequenceRange {
+  uint64 from_seq = 1;
+  uint64 through_seq = 2;
+}
+
+message StreamEvidenceRecorded {
+  string stream_id = 1;
+  uint64 generation = 2;
+  string terminal_id = 3;
+  optional uint64 generated_through = 4;
+  optional uint64 sent_through = 5;
+  optional uint64 received_through = 6;
+  // 播放位置使用媒体采样，缺省表示端侧没有可靠证据。
+  optional uint64 played_through = 7;
+  optional uint64 possibly_played_through = 8;
+  repeated StreamSequenceRange missing_chunks = 9;
+  string confirmed_content_ref = 10;
 }
 
 // DecisionMade 记录一次判断（docs/design/m6-decisions.md，ADR-0030）：对"给定状态、有限选项"的问题由规则、小模型或

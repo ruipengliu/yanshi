@@ -3,6 +3,7 @@ package node_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -24,6 +25,42 @@ import (
 type downLog struct {
 	eventlog.WakingLog
 	down bool
+}
+
+type lateResultFunc func(context.Context, string, string, *v1.InvokeResult) error
+
+func (f lateResultFunc) LateNodeResult(ctx context.Context, endUser, nodeID string, res *v1.InvokeResult) error {
+	return f(ctx, endUser, nodeID, res)
+}
+
+func TestLateResultAcknowledgment(t *testing.T) {
+	transient := errors.New("evidence store unavailable")
+	for _, test := range []struct {
+		name string
+		err  error
+		want error
+	}{
+		{name: "recorded"},
+		{name: "transient", err: transient, want: transient},
+		{name: "deleted", err: fmt.Errorf("deleted session: %w", session.ErrGone)},
+		{name: "discarded", err: fmt.Errorf("invalid evidence: %w", session.ErrInvalid)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := t.Context()
+			res := &v1.InvokeResult{CallId: "withdrawn", Content: model.TextBlocks("结果")}
+			calls := 0
+			h := &node.Hub{Inbox: node.NewMemInbox(), LateResults: lateResultFunc(func(gotCtx context.Context, user, id string, got *v1.InvokeResult) error {
+				calls++
+				if gotCtx != ctx || user != "u" || id != "n" || got != res {
+					t.Errorf("forwarded wrong late result: %s/%s: %v", user, id, got)
+				}
+				return test.err
+			})}
+			if err := h.Result(ctx, "u", "n", res); !errors.Is(err, test.want) || calls != 1 {
+				t.Fatalf("late result: err=%v, calls=%d", err, calls)
+			}
+		})
+	}
 }
 
 func (l *downLog) AppendAndEnqueue(ctx context.Context, sid string, expected uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {

@@ -1,0 +1,253 @@
+package mcp
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"google.golang.org/protobuf/encoding/protojson"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/capability"
+	"yanshi/internal/capability/capname"
+	"yanshi/internal/mcpcap"
+)
+
+const (
+	toolsPath   = "/v1/adapter/mcp/tools"
+	invokePath  = "/v1/adapter/mcp/invoke"
+	tokenHeader = "X-Yanshi-Adapter-Token"
+)
+
+// Handler 为受信 Worker 提供既有 MCP 目录和执行入口。部署方负责限制监听地址。
+type Handler struct {
+	Source capability.MCPSource
+	Token  string
+	// RestoreContext 恢复旁听引用的序号上界与可信页的预算，供既有连接器使用。
+	RestoreContext func(inv *capability.Invocation, sessionSeq uint64, maxToolResult int)
+}
+
+func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != toolsPath && r.URL.Path != invokePath {
+		http.NotFound(w, r)
+		return
+	}
+	if h.Token != "" && !validToken(h.Token, r.Header.Get(tokenHeader)) {
+		http.Error(w, "invalid adapter token", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
+		http.Error(w, "expected application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == toolsPath {
+		h.tools(w, r)
+		return
+	}
+	h.invoke(w, r)
+}
+
+func validToken(expected, provided string) bool {
+	want, got := sha256.Sum256([]byte(expected)), sha256.Sum256([]byte(provided))
+	return subtle.ConstantTimeCompare(want[:], got[:]) == 1
+}
+
+func decodeRequest(w http.ResponseWriter, r *http.Request, target any) bool {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
+	dec.DisallowUnknownFields()
+	if dec.Decode(target) != nil || dec.Decode(new(any)) != io.EOF {
+		http.Error(w, "invalid adapter request", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func (h Handler) tools(w http.ResponseWriter, r *http.Request) {
+	var req toolsRequest
+	if !decodeRequest(w, r, &req) {
+		return
+	}
+	tools, err := h.Source.Tools(r.Context(), req.BusinessLine, req.Patterns)
+	if err != nil {
+		if errors.Is(err, capability.ErrConfig) {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		} else {
+			http.Error(w, "MCP tool discovery failed", http.StatusBadGateway)
+		}
+		return
+	}
+	out := make([]toolSpec, 0, len(tools))
+	for _, tool := range tools {
+		summarizer, ok := tool.Local.(capability.ApprovalSummarizer)
+		out = append(out, toolSpec{
+			Spec: tool.Spec, EffectSpec: effectSpec(tool.Spec.Name),
+			TaintGated: ok && summarizer.ApprovalSummary(capability.Invocation{}) != "",
+		})
+	}
+	writeJSON(w, out)
+}
+
+func (h Handler) invoke(w http.ResponseWriter, r *http.Request) {
+	var req invokeRequest
+	if !decodeRequest(w, r, &req) {
+		return
+	}
+	if !capname.IsMCPServer(req.Server) || req.Tool == "" || req.BusinessLine == "" {
+		http.Error(w, "business_line, server and tool are required", http.StatusBadRequest)
+		return
+	}
+	tools, err := h.Source.Tools(r.Context(), req.BusinessLine, []string{req.Server + "/*"})
+	if err != nil {
+		http.Error(w, "MCP tool discovery failed", http.StatusBadGateway)
+		return
+	}
+	name := mcpcap.ToolName(req.Server, req.Tool)
+	var target capability.Capability
+	for _, tool := range tools {
+		if tool.Spec.Name != name {
+			continue
+		}
+		if target != nil {
+			http.Error(w, "ambiguous MCP tool", http.StatusConflict)
+			return
+		}
+		target = tool.Local
+	}
+	if target == nil {
+		http.Error(w, "MCP tool unavailable", http.StatusNotFound)
+		return
+	}
+	inv := capability.Invocation{
+		BusinessLine: req.BusinessLine, EndUser: req.EndUser, SessionID: req.SessionID,
+		RunID: req.RunID, CallID: req.CallID, Arguments: req.Arguments,
+	}
+	if h.RestoreContext != nil {
+		h.RestoreContext(&inv, req.SessionSeq, req.MaxToolResult)
+	}
+	result, err := invokeTool(r.Context(), target, inv)
+	if err != nil {
+		message := err.Error()
+		writeJSON(w, invokeResponse{Error: &message})
+		return
+	}
+	out := invokeResponse{Page: result.Page}
+	for _, block := range result.Content {
+		data, err := protojson.Marshal(block)
+		if err != nil {
+			http.Error(w, "invalid MCP result", http.StatusBadGateway)
+			return
+		}
+		out.Content = append(out.Content, data)
+	}
+	writeJSON(w, out)
+}
+
+func invokeTool(ctx context.Context, target capability.Capability, inv capability.Invocation) (capability.Result, error) {
+	if target, ok := target.(capability.ResultInvoker); ok {
+		return target.InvokeResult(ctx, inv)
+	}
+	content, err := target.Invoke(ctx, inv)
+	return capability.Result{Content: content}, err
+}
+
+// RemoteSource 实现 Worker 的 MCP 目录。连接器、外部地址与请求头都留在 Adapter 进程。
+type RemoteSource struct {
+	url    string
+	token  string
+	client http.Client
+}
+
+var _ capability.MCPSource = (*RemoteSource)(nil)
+
+func NewRemoteSource(baseURL, token string, client *http.Client) (*RemoteSource, error) {
+	base, err := url.Parse(baseURL)
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
+		base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
+		return nil, errors.New("adapter URL must be an http(s) URL without user credentials, query or fragment")
+	}
+	if client == nil {
+		client = http.DefaultClient
+	}
+	remote := &RemoteSource{url: strings.TrimRight(base.String(), "/"), token: token, client: *client}
+	// 阻止对状态变更请求的重定向重发，避免令牌流向其他目的端。
+	remote.client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return remote, nil
+}
+
+func (s *RemoteSource) Tools(ctx context.Context, businessLine string, patterns []string) ([]capability.Tool, error) {
+	var specs []toolSpec
+	if err := s.post(ctx, toolsPath, toolsRequest{BusinessLine: businessLine, Patterns: patterns}, &specs); err != nil {
+		return nil, err
+	}
+	tools := make([]capability.Tool, 0, len(specs))
+	for _, spec := range specs {
+		if !capname.IsMCP(spec.Spec.Name) {
+			return nil, errors.New("adapter returned an invalid MCP tool name")
+		}
+		tools = append(tools, capability.Tool{Spec: spec.Spec, Local: remoteTool{toolSpec: spec, source: s, businessLine: businessLine}})
+	}
+	return tools, nil
+}
+
+func (s *RemoteSource) invoke(ctx context.Context, request invokeRequest) (capability.Result, error) {
+	var response invokeResponse
+	if err := s.post(ctx, invokePath, request, &response); err != nil {
+		return capability.Result{}, err
+	}
+	if response.Error != nil {
+		return capability.Result{}, errors.New(*response.Error)
+	}
+	result := capability.Result{Page: response.Page}
+	for _, data := range response.Content {
+		block := new(v1.ContentBlock)
+		if err := protojson.Unmarshal(data, block); err != nil {
+			return capability.Result{}, fmt.Errorf("invalid adapter content: %w", err)
+		}
+		result.Content = append(result.Content, block)
+	}
+	return result, nil
+}
+
+func (s *RemoteSource) post(ctx context.Context, path string, input, output any) error {
+	data, err := json.Marshal(input)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url+path, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if s.token != "" {
+		req.Header.Set(tokenHeader, s.token)
+	}
+	res, err := s.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("adapter MCP request failed (HTTP %d)", res.StatusCode)
+	}
+	return json.NewDecoder(res.Body).Decode(output)
+}

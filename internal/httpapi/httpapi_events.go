@@ -32,19 +32,33 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	events, err := s.Service.Store.Log.Read(r.Context(), id, after, int(limit))
-	if err != nil {
-		s.fail(w, err)
-		return
-	}
-	out := make([]json.RawMessage, 0, len(events))
-	for _, e := range events {
-		b, err := pj.Marshal(feed.Public(e))
+	const maxBatchSize = 256
+	out := []json.RawMessage{}
+	cursor := after
+	for {
+		// 页大小按公开事件计算，单批日志读取有界。limit 为 0 时沿用全量读取。
+		batchSize := int(min(limit-uint64(len(out)), maxBatchSize))
+		events, err := s.Service.Store.Log.Read(r.Context(), id, cursor, batchSize)
 		if err != nil {
 			s.fail(w, err)
 			return
 		}
-		out = append(out, b)
+		for _, e := range events {
+			pub := feed.Public(e)
+			if pub == nil {
+				continue
+			}
+			b, err := pj.Marshal(pub)
+			if err != nil {
+				s.fail(w, err)
+				return
+			}
+			out = append(out, b)
+		}
+		if limit == 0 || uint64(len(out)) == limit || len(events) < batchSize {
+			break
+		}
+		cursor = events[len(events)-1].GetSeq()
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": out})
 }

@@ -27,6 +27,8 @@ type Hub struct {
 	// Results 非 nil 时由它写入 Node 结果（service.Service.NodeResult）：调用已转入后台时，结果是一条输入而不是调用的结果
 	// （ADR-0035），开启新 Run 须遵循与提交输入相同的规则。为 nil 时只写入 Run 中等待的调用的结果。
 	Results ResultWriter
+	// LateResults 接收 Inbox 已撤下的调用结果。
+	LateResults LateResultWriter
 	// Queue 非 nil 时，Node 下线后唤醒 Run 中有调用在等它的 Session（ADR-0035）：Worker 据此在宽限期之后把调用转入后台，
 	// 而不是等到调用的截止时间。
 	Queue workqueue.Queue
@@ -76,6 +78,12 @@ func Withdrawn(ctx context.Context, d lifecycle.Deletions, sessionID string) (bo
 // session.ErrInvalid，Session 已删除时返回 session.ErrGone。
 type ResultWriter interface {
 	NodeResult(ctx context.Context, sessionID, runID, callID string, content []*v1.ContentBlock, isErr bool) error
+}
+
+// LateResultWriter 处理设备补传的结果，负责核对结果归属并处理重复回执。
+// 返回 nil、session.ErrGone 或 session.ErrInvalid 时网关可确认；其他错误会保留设备的重传机会。
+type LateResultWriter interface {
+	LateNodeResult(ctx context.Context, endUser, nodeID string, res *v1.InvokeResult) error
 }
 
 // Conn 是一条已认证的 Node 连接。
@@ -236,7 +244,7 @@ func (h *Hub) Cancel(ctx context.Context, endUser, nodeID, callID string) error 
 }
 
 // Result 把 Node 返回的结果写入日志并唤醒 Session。
-// 对已完成、已取消或不属于该 Node 的调用静默忽略：调用方应总是向 Node 确认（ResultAck）。
+// 返回 nil 时网关可发送 ResultAck，存储失败时设备应保留结果以便重传。
 func (h *Hub) Result(ctx context.Context, endUser, nodeID string, res *v1.InvokeResult) error {
 	pending, _, err := h.Inbox.Pending(ctx, endUser, nodeID)
 	if err != nil {
@@ -249,6 +257,12 @@ func (h *Hub) Result(ctx context.Context, endUser, nodeID string, res *v1.Invoke
 		}
 	}
 	if inv == nil {
+		if h.LateResults != nil {
+			err := h.LateResults.LateNodeResult(ctx, endUser, nodeID, res)
+			if !errors.Is(err, session.ErrGone) && !errors.Is(err, session.ErrInvalid) {
+				return err
+			}
+		}
 		return nil
 	}
 	if inv.GetSessionId() == "" {

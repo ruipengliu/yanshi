@@ -15,7 +15,7 @@ import (
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增：旧快照随之作废，
 // 加载退回完整回放，因此快照永远不会与当前代码的投影结果不一致。
-const ProjectionVersion = 28
+const ProjectionVersion = 30
 
 // Snapshots 存放每个 Session 最新的投影快照。快照只是加速加载的缓存，删除或丢失都不影响正确性。
 type Snapshots interface {
@@ -50,6 +50,27 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 		Version: ProjectionVersion, SessionId: s.SessionID, Seq: s.Seq, Created: s.Created, Agent: s.Agent, Closed: s.Closed,
 		Compaction: s.Compaction, CompactedAt: s.CompactedAt, History: s.History, DelegatedRun: s.Delegated,
 	}
+	for _, exec := range s.Executions {
+		snap.Executions = append(snap.Executions, &v1.ExecutionSnapshot{
+			ExecId: exec.ExecID, BizVersion: exec.BizVersion, ExecEpoch: exec.ExecEpoch, StateRev: exec.StateRev,
+			ConsumedSeq: exec.ConsumedSeq, ExactSnapshot: slices.Clone(exec.ExactSnapshot),
+			ExactSnapshotRef: exec.ExactSnapshotRef, BizStateVersion: exec.BizStateVersion,
+			Active: exec.Active, Status: string(exec.Status),
+		})
+	}
+	slices.SortFunc(snap.Executions, func(a, b *v1.ExecutionSnapshot) int { return strings.Compare(a.GetExecId(), b.GetExecId()) })
+	for id, dispatched := range s.DispatchedEffects {
+		if dispatched {
+			snap.DispatchedEffects = append(snap.DispatchedEffects, id)
+		}
+	}
+	slices.Sort(snap.DispatchedEffects)
+	for id, track := range s.EffectStates {
+		snap.EffectStates = append(snap.EffectStates, &v1.EffectStateSnapshot{
+			EffectId: id, OutcomeKnowledge: track.OutcomeKnowledge, CancelDisposition: track.CancelDisposition,
+		})
+	}
+	slices.SortFunc(snap.EffectStates, func(a, b *v1.EffectStateSnapshot) int { return strings.Compare(a.GetEffectId(), b.GetEffectId()) })
 	for id := range s.SupersededRuns {
 		snap.SupersededRuns = append(snap.SupersededRuns, id)
 	}
@@ -118,6 +139,26 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 		SessionID: snap.GetSessionId(), Seq: snap.GetSeq(), Created: snap.GetCreated(), Agent: snap.GetAgent(), Closed: snap.GetClosed(),
 		Compaction: snap.GetCompaction(), CompactedAt: snap.GetCompactedAt(), History: snap.GetHistory(),
 		Delegated: snap.GetDelegatedRun(), callIDsOld: map[string]bool{},
+	}
+	if len(snap.GetExecutions()) != 0 {
+		s.Executions = make(map[string]*Execution, len(snap.GetExecutions()))
+		for _, exec := range snap.GetExecutions() {
+			s.Executions[exec.GetExecId()] = &Execution{
+				ExecID: exec.GetExecId(), BizVersion: exec.GetBizVersion(), ExecEpoch: exec.GetExecEpoch(),
+				StateRev: exec.GetStateRev(), ConsumedSeq: exec.GetConsumedSeq(), ExactSnapshot: slices.Clone(exec.GetExactSnapshot()),
+				ExactSnapshotRef: exec.GetExactSnapshotRef(), BizStateVersion: exec.GetBizStateVersion(),
+				Active: exec.GetActive(), Status: ExecutionStatus(exec.GetStatus()),
+			}
+		}
+	}
+	if len(snap.GetDispatchedEffects()) != 0 {
+		s.DispatchedEffects = make(map[string]bool, len(snap.GetDispatchedEffects()))
+		for _, id := range snap.GetDispatchedEffects() {
+			s.DispatchedEffects[id] = true
+		}
+	}
+	for _, track := range snap.GetEffectStates() {
+		s.setEffectTrack(track.GetEffectId(), EffectTrack{track.GetOutcomeKnowledge(), track.GetCancelDisposition()})
 	}
 	if len(snap.GetSupersededRuns()) > 0 {
 		s.SupersededRuns = map[string]bool{}

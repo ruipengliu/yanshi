@@ -77,6 +77,209 @@ func TestStreamRecoversFromWaitErrors(t *testing.T) {
 	}
 }
 
+// 一批日志以隐藏事件收尾时，下一次读取仍从该事件之后开始。
+func TestStreamAdvancesPastHiddenEvents(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const sid = "ses_v1_000_000_s1"
+	log := &streamCursorLog{Log: memlog.New(), reads: make(chan uint64, 4)}
+	visible := func() *v1.Event {
+		return &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "r"}}}
+	}
+	hidden := func() *v1.Event {
+		return &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+			ProposalId: "p", ExactSnapshot: []byte("private snapshot"),
+		}}}
+	}
+	if _, err := log.Append(ctx, sid, 0, nil, visible(), hidden()); err != nil {
+		t.Fatal(err)
+	}
+	sink := chanSink{events: make(chan *v1.Event, 8)}
+	done := make(chan struct{})
+	var streamErr error
+	go func() {
+		src := Source{Log: log, Live: live.Discard{}}
+		streamErr = src.Stream(ctx, &session.State{SessionID: sid}, 0, sink)
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+	for _, want := range []uint64{0, 2} {
+		select {
+		case after := <-log.reads:
+			if after != want {
+				t.Fatalf("read after %d, want %d", after, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("no log read after %d: %v", want, ctx.Err())
+		}
+	}
+	if _, err := log.Append(ctx, sid, 2, nil, hidden(), visible()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []uint64{1, 4} {
+		select {
+		case e := <-sink.events:
+			if e.GetSeq() != want || e.GetRunRequested() == nil {
+				t.Fatalf("delivered event %v, want RunRequested at seq %d", e, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("event %d never delivered: %v", want, ctx.Err())
+		}
+	}
+	cancel()
+	<-done
+	if !errors.Is(streamErr, context.Canceled) || len(sink.events) != 0 {
+		t.Fatalf("stream ended with %v and %d extra events", streamErr, len(sink.events))
+	}
+}
+
+type streamCursorLog struct {
+	*memlog.Log
+	reads chan uint64
+}
+
+func (l *streamCursorLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
+	events, err := l.Log.Read(ctx, sid, after, limit)
+	select {
+	case l.reads <- after:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return events, err
+}
+
+func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const sid, run, endpoint = "ses_v1_000_000_s1", "r", "http://worker"
+	log := &streamCursorLog{Log: memlog.New(), reads: make(chan uint64, 8)}
+	tracer, recorder := tracing.NewRecorder()
+	hub := &Hub{Log: sharedGapLog{Log: log.Log, skip: 3}, Tracer: tracer}
+	bus := followingLive{bufferedLive: bufferedLive{deltas: make(chan live.Delta, 2)}, endpoints: make(chan string, 8)}
+	received := chanSink{events: make(chan *v1.Event, 8)}
+	deltas := make(chan live.Delta, 2)
+	sink := traceSink{event: received.Event, delta: func(d live.Delta) error {
+		deltas <- d
+		return nil
+	}}
+	src := Source{Log: log, Live: bus, Hub: hub}
+	done := make(chan struct{})
+	var streamErr error
+	go func() {
+		streamErr = src.Stream(ctx, &session.State{SessionID: sid}, 0, sink)
+		close(done)
+	}()
+	defer func() { cancel(); <-done }()
+
+	checkEndpoint := func(want string) {
+		t.Helper()
+		if got := receiveStreamValue(t, ctx, bus.endpoints); got != want {
+			t.Fatalf("follow endpoint %q, want %q", got, want)
+		}
+	}
+	checkEndpoint("")
+	if got := receiveStreamValue(t, ctx, log.reads); got != 0 {
+		t.Fatalf("initial read after %d, want 0", got)
+	}
+
+	hidden := func() *v1.Event {
+		return &v1.Event{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+			ExactSnapshot: []byte("private snapshot"),
+		}}}
+	}
+	started := &v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{
+		RunId: run, Attempt: 1, LiveEndpoint: endpoint,
+	}}}
+	if _, err := log.Append(ctx, sid, 0, nil, started, hidden()); err != nil {
+		t.Fatal(err)
+	}
+	checkEndpoint(endpoint)
+	if got := receiveStreamValue(t, ctx, received.events); got.GetSeq() != 1 ||
+		got.GetAttemptStarted().GetAttempt() != 1 || got.GetAttemptStarted().GetLiveEndpoint() != "" {
+		t.Fatalf("unexpected public AttemptStarted: %v", got)
+	}
+
+	// Hub 只发来 seq 4，订阅者须从已读的隐藏事件 seq 2 之后补读。
+	if _, err := log.Append(ctx, sid, 2, nil, hidden(), hidden()); err != nil {
+		t.Fatal(err)
+	}
+	if got := receiveStreamValue(t, ctx, log.reads); got != 2 {
+		t.Fatalf("gap read after %d, want 2", got)
+	}
+	checkEndpoint(endpoint) // 仅含隐藏事件的补读也推进跟随。
+
+	// 若追踪未推进到 seq 4，补读期间滞留的另一 Attempt 的增量会错误开启 span。
+	bus.deltas <- live.Delta{SessionID: sid, RunID: run, Attempt: 2, AfterSeq: 3}
+	bus.deltas <- live.Delta{SessionID: sid, RunID: run, Attempt: 1, AfterSeq: 4}
+	for _, want := range []uint64{3, 4} {
+		if d := receiveStreamValue(t, ctx, deltas); d.AfterSeq != want {
+			t.Fatalf("delta after %d, want %d", d.AfterSeq, want)
+		}
+	}
+
+	completed := &v1.Event{Payload: &v1.Event_RunCompleted{RunCompleted: &v1.RunCompleted{RunId: run, Attempt: 1}}}
+	if _, err := log.Append(ctx, sid, 4, nil, completed); err != nil {
+		t.Fatal(err)
+	}
+	checkEndpoint("")
+	if got := receiveStreamValue(t, ctx, received.events); got.GetSeq() != 5 || got.GetRunCompleted() == nil {
+		t.Fatalf("unexpected public RunCompleted: %v", got)
+	}
+	cancel()
+	<-done
+	if !errors.Is(streamErr, context.Canceled) || len(received.events) != 0 || len(log.reads) != 0 {
+		t.Fatalf("stream ended with %v, %d extra events and %d extra reads", streamErr, len(received.events), len(log.reads))
+	}
+
+	spans := recorder.Records()
+	if len(spans) != 1 {
+		t.Fatalf("expected only the current Attempt span, got %v", spans)
+	}
+	fields := make(map[string]slog.Value)
+	spans[0].Attrs(func(a slog.Attr) bool { fields[a.Key] = a.Value; return true })
+	if fields[tracing.FieldName].String() != "live.stream" || fields[tracing.FieldRun].String() != run ||
+		fields[tracing.FieldAttempt].Uint64() != 1 || fields[tracing.FieldOutcome].String() != "done" ||
+		fields[tracing.FieldDeltas].Int64() != 1 || fields[tracing.FieldFirstDelta].Kind() != slog.KindFloat64 {
+		t.Fatalf("live stream span = %v", fields)
+	}
+}
+
+// sharedGapLog 仅在共享读者的批次中制造缺口，订阅者补读时仍能读取完整日志。
+type sharedGapLog struct {
+	*memlog.Log
+	skip uint64
+}
+
+func (l sharedGapLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
+	events, err := l.Log.Read(ctx, sid, after, limit)
+	if len(events) > 0 && events[0].GetSeq() == l.skip {
+		events = events[1:]
+	}
+	return events, err
+}
+
+type followingLive struct {
+	bufferedLive
+	endpoints chan string
+}
+
+func (b followingLive) SubscribeFollowing(sid string) (<-chan live.Delta, func(string), func()) {
+	deltas, cancel := b.Subscribe(sid)
+	return deltas, func(endpoint string) { b.endpoints <- endpoint }, cancel
+}
+
+func receiveStreamValue[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+		var zero T
+		return zero
+	}
+}
+
 // TestStreamEndsWhenSessionDeleted：删除记录写入后流立即结束（ErrDeleted），不等保活周期的复查。
 func TestStreamEndsWhenSessionDeleted(t *testing.T) {
 	ctx := context.Background()

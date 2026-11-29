@@ -8,6 +8,7 @@ import (
 
 	"yanshi/internal/app"
 	"yanshi/internal/artifact/pgartifact"
+	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/lifecycle/pglifecycle"
@@ -69,6 +70,9 @@ func (w *World) checkDeletedShard(ctx context.Context, s app.Stores, sid string,
 	} else if has {
 		return fmt.Errorf("invariant: deleted session %s retains ledger", sid)
 	}
+	if err := checkDeletedEffects(ctx, s, sid); err != nil {
+		return err
+	}
 	activity := s.Activity.(interface {
 		Contains(context.Context, string) (bool, error)
 	})
@@ -109,6 +113,22 @@ func (w *World) checkDeletedShard(ctx context.Context, s app.Stores, sid string,
 					return fmt.Errorf("invariant: deleted session %s retains inbox call", sid)
 				}
 			}
+		}
+	}
+	return nil
+}
+
+func checkDeletedEffects(ctx context.Context, s app.Stores, sid string) error {
+	for _, ledger := range []struct {
+		name string
+		effect.SessionChecker
+	}{{"effects/effect_receipts", s.Effects}, {"proposal_receipts", s.ProposalReceipts}} {
+		has, err := ledger.HasSession(ctx, sid)
+		if err != nil {
+			return fmt.Errorf("check %s for deleted session %s: %w", ledger.name, sid, err)
+		}
+		if has {
+			return fmt.Errorf("invariant: deleted session %s retains %s", sid, ledger.name)
 		}
 	}
 	return nil

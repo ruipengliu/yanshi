@@ -41,6 +41,19 @@ func SelectEnvelope(before *State, e *v1.Event) *outbox.Envelope {
 		kind, callID = outbox.BackgroundSettled, p.BackgroundCancelled.GetCallId()
 	case *v1.Event_SessionClosed:
 		kind = outbox.SessionClosed
+	case *v1.Event_EffectEvidenceRecorded:
+		callID = p.EffectEvidenceRecorded.GetEffectId()
+		if before.Closed != nil {
+			kind = outbox.EffectReconciledAfterClose
+		} else {
+			switch p.EffectEvidenceRecorded.GetOutcomeKnowledge() {
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
+				kind = outbox.EffectUnknown
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+				kind = outbox.EffectReconciled
+			}
+		}
 	}
 	if kind == "" || before.Created == nil {
 		return nil

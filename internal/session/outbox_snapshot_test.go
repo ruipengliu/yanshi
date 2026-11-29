@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/outbox"
 	"yanshi/internal/session"
 )
 
@@ -37,6 +38,45 @@ func TestEnvelopeSelectionAfterSnapshot(t *testing.T) {
 		}
 		if err := st.Apply(e); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestEffectEnvelopeSelectionAfterSnapshot(t *testing.T) {
+	_, st, _, _ := scheduleProjection(t)
+	if err := applyNext(st, p0Events()[2]); err != nil {
+		t.Fatal(err)
+	}
+	for _, closed := range []bool{false, true} {
+		if closed {
+			if err := applyNext(st, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		restored, err := session.FromSnapshot(st.Snapshot())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for outcome, want := range map[v1.OutcomeKnowledge]outbox.Kind{
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:           "",
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:           outbox.EffectUnknown,
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:         outbox.EffectReconciled,
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:  outbox.EffectReconciled,
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW: outbox.EffectReconciled,
+		} {
+			if closed {
+				want = outbox.EffectReconciledAfterClose
+			}
+			e := p0Events()[4]
+			e.GetEffectEvidenceRecorded().OutcomeKnowledge = outcome
+			e.Seq = st.Seq + 1
+			env := session.SelectEnvelope(st, e)
+			if !reflect.DeepEqual(env, session.SelectEnvelope(restored, e)) {
+				t.Fatalf("snapshot changed selection for %s", outcome)
+			}
+			if want == "" && env != nil || want != "" && (env == nil || env.Kind != want || env.CallID != "effect") {
+				t.Fatalf("closed=%v outcome=%s envelope=%+v want %s", closed, outcome, env, want)
+			}
 		}
 	}
 }

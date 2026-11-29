@@ -62,7 +62,7 @@ export function backgroundResultOf(e) {
 /** Event 的载荷种类（protojson 中 oneof 的字段名，如 "run_requested"）与载荷。 */
 export function payloadOf(e) {
   for (const k of Object.keys(e)) {
-    if (!["id", "session_id", "seq", "time"].includes(k)) return [k, e[k]];
+    if (!["id", "session_id", "seq", "time", "envelope"].includes(k)) return [k, e[k]];
   }
   return ["", {}];
 }

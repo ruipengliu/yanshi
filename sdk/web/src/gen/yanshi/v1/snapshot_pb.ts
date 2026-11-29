@@ -9,7 +9,7 @@ import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
-import type { AgentRef, ContextCompacted, Event, RecalledMemory, RunRequested, ScheduleCreated, SessionClosed, SessionCreated, ToolCall } from "./event_pb.js";
+import type { AgentRef, CancelDisposition, ContextCompacted, Event, OutcomeKnowledge, RecalledMemory, RunRequested, ScheduleCreated, SessionClosed, SessionCreated, ToolCall } from "./event_pb.js";
 import { file_yanshi_v1_event } from "./event_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -17,7 +17,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file yanshi/v1/snapshot.proto.
  */
 export const file_yanshi_v1_snapshot: GenFile = /*@__PURE__*/
-  fileDesc("Chh5YW5zaGkvdjEvc25hcHNob3QucHJvdG8SCXlhbnNoaS52MSKyBQoPU2Vzc2lvblNuYXBzaG90Eg8KB3ZlcnNpb24YASABKA0SEgoKc2Vzc2lvbl9pZBgCIAEoCRILCgNzZXEYAyABKAQSKgoHY3JlYXRlZBgEIAEoCzIZLnlhbnNoaS52MS5TZXNzaW9uQ3JlYXRlZBIoCgZjbG9zZWQYBSABKAsyGC55YW5zaGkudjEuU2Vzc2lvbkNsb3NlZBIvCgpjb21wYWN0aW9uGAYgASgLMhsueWFuc2hpLnYxLkNvbnRleHRDb21wYWN0ZWQSFAoMY29tcGFjdGVkX2F0GAcgASgEEiQKBHJ1bnMYCCADKAsyFi55YW5zaGkudjEuUnVuU25hcHNob3QSIQoHaGlzdG9yeRgJIAMoCzIQLnlhbnNoaS52MS5FdmVudBIQCghjYWxsX2lkcxgKIAMoCRIiCgVhZ2VudBgLIAEoCzITLnlhbnNoaS52MS5BZ2VudFJlZhIoCgZpbnB1dHMYDCADKAsyGC55YW5zaGkudjEuSW5wdXRTbmFwc2hvdBIyCgthY3RpdmVfY2FsbBgNIAEoCzIdLnlhbnNoaS52MS5BY3RpdmVDYWxsU25hcHNob3QSLQoJcGFzdF9ydW5zGA4gAygLMhoueWFuc2hpLnYxLlBhc3RSdW5TbmFwc2hvdBIVCg1kZWxlZ2F0ZWRfcnVuGA8gASgJEjUKCmJhY2tncm91bmQYECADKAsyIS55YW5zaGkudjEuQmFja2dyb3VuZENhbGxTbmFwc2hvdBIuCglzY2hlZHVsZXMYEiADKAsyGy55YW5zaGkudjEuU2NoZWR1bGVTbmFwc2hvdBIXCg9zdXBlcnNlZGVkX3J1bnMYEyADKAkSHQoVc3VwZXJzZWRlZF9jYXJkX2NhbGxzGBQgAygJSgQIERASUghjYXB0dXJlcyKMAQoWQmFja2dyb3VuZENhbGxTbmFwc2hvdBIPCgdjYWxsX2lkGAEgASgJEg4KBnJ1bl9pZBgCIAEoCRIPCgdub2RlX2lkGAMgASgJEhIKCmNhcGFiaWxpdHkYBCABKAkSLAoIZGVhZGxpbmUYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIpgBCg9QYXN0UnVuU25hcHNob3QSCgoCaWQYASABKAkSDgoGc3RhdHVzGAIgASgFEjAKDHJlcXVlc3RlZF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDwoHYXR0ZW1wdBgEIAEoDRINCgV0dXJucxgFIAEoBRIXCg9mcm9tX2JhY2tncm91bmQYBiABKAkiaAoSQWN0aXZlQ2FsbFNuYXBzaG90Eg8KB2NhbGxfaWQYASABKAkSEQoJZGV2aWNlX2lkGAIgASgJEi4KCnN0YXJ0ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIk4KDUlucHV0U25hcHNob3QSCgoCaWQYASABKAkSDgoGcnVuX2lkGAIgASgJEg8KB3N0ZWVyZWQYAyABKAgSEAoIYW5zd2VyZWQYBCABKAkiyAYKC1J1blNuYXBzaG90EgoKAmlkGAEgASgJEg4KBnN0YXR1cxgCIAEoBRIwCgxyZXF1ZXN0ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg8KB2F0dGVtcHQYBCABKA0SFQoNbGl2ZV9lbmRwb2ludBgFIAEoCRIRCgl0YWtlb3ZlcnMYBiABKAUSGQoRc3RhbGxlZF90YWtlb3ZlcnMYByABKAUSDQoFdHVybnMYCCABKAUSKQoGcmVjYWxsGAkgAygLMhkueWFuc2hpLnYxLlJlY2FsbGVkTWVtb3J5EhAKCHJlY2FsbGVkGAogASgIEiYKBWNhbGxzGAsgAygLMhcueWFuc2hpLnYxLkNhbGxTbmFwc2hvdBIWCg5zdXNwZW5kX3JlYXNvbhgMIAEoCRIzCg9zdXNwZW5kZWRfdW50aWwYDSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhMKC2NvbXBhY3Rpb25zGA4gASgFEhUKDW91dHB1dF90b2tlbnMYDyABKAMSDgoGcmVzdW1lGBAgASgIEjgKCWRlY2lzaW9ucxgRIAMoCzIlLnlhbnNoaS52MS5SdW5TbmFwc2hvdC5EZWNpc2lvbnNFbnRyeRIXCg9mcm9tX2JhY2tncm91bmQYEiABKAkSKAoHcmVxdWVzdBgWIAEoCzIXLnlhbnNoaS52MS5SdW5SZXF1ZXN0ZWQSFQoNcmVxdWVzdGVkX3NlcRgXIAEoBBIPCgdzdGVlcmVkGBggASgIEhgKEG1vZGVyYXRpb25fd2FpdHMYGSABKAUSOQoVbW9kZXJhdGlvbl93YWl0X3NpbmNlGBogASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBISCgpsb29wX3N0YXRlGBsgASgMEhoKEmxvb3Bfc3RhdGVfdmVyc2lvbhgcIAEoCRowCg5EZWNpc2lvbnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBSgQIExAUSgQIFBAVSgQIFRAWUg1jYXB0dXJlX3JlYWRzUg1jYXB0dXJlX3BhZ2VzUgxjYXB0dXJlX2Fja3MiqQIKDENhbGxTbmFwc2hvdBIhCgRjYWxsGAEgASgLMhMueWFuc2hpLnYxLlRvb2xDYWxsEhgKEHN0YXJ0ZWRfYXR0ZW1wdHMYAiADKA0SDwoHbm9kZV9pZBgDIAEoCRIsCghkZWFkbGluZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDAoEZG9uZRgFIAEoCBItCghhcHByb3ZhbBgGIAEoCzIbLnlhbnNoaS52MS5BcHByb3ZhbFNuYXBzaG90EjEKDWRpc3BhdGNoZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhIKCmJhY2tncm91bmQYCCABKAgSGQoRc3RhcnRlZF9yZWFkX29ubHkYCSADKAgidAoQQXBwcm92YWxTbmFwc2hvdBIPCgdzdW1tYXJ5GAEgASgJEiwKCGRlYWRsaW5lGAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIPCgdkZWNpZGVkGAMgASgIEhAKCGFwcHJvdmVkGAQgASgIIpcBChBTY2hlZHVsZVNuYXBzaG90EisKB2NyZWF0ZWQYASABKAsyGi55YW5zaGkudjEuU2NoZWR1bGVDcmVhdGVkEigKBGxhc3QYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiwKCG5leHRfZHVlGAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcEIfWh15YW5zaGkvZ2VuL3lhbnNoaS92MTt5YW5zaGl2MWIGcHJvdG8z", [file_google_protobuf_timestamp, file_yanshi_v1_event]);
+  fileDesc("Chh5YW5zaGkvdjEvc25hcHNob3QucHJvdG8SCXlhbnNoaS52MSK3BgoPU2Vzc2lvblNuYXBzaG90Eg8KB3ZlcnNpb24YASABKA0SEgoKc2Vzc2lvbl9pZBgCIAEoCRILCgNzZXEYAyABKAQSKgoHY3JlYXRlZBgEIAEoCzIZLnlhbnNoaS52MS5TZXNzaW9uQ3JlYXRlZBIoCgZjbG9zZWQYBSABKAsyGC55YW5zaGkudjEuU2Vzc2lvbkNsb3NlZBIvCgpjb21wYWN0aW9uGAYgASgLMhsueWFuc2hpLnYxLkNvbnRleHRDb21wYWN0ZWQSFAoMY29tcGFjdGVkX2F0GAcgASgEEiQKBHJ1bnMYCCADKAsyFi55YW5zaGkudjEuUnVuU25hcHNob3QSIQoHaGlzdG9yeRgJIAMoCzIQLnlhbnNoaS52MS5FdmVudBIQCghjYWxsX2lkcxgKIAMoCRIiCgVhZ2VudBgLIAEoCzITLnlhbnNoaS52MS5BZ2VudFJlZhIoCgZpbnB1dHMYDCADKAsyGC55YW5zaGkudjEuSW5wdXRTbmFwc2hvdBIyCgthY3RpdmVfY2FsbBgNIAEoCzIdLnlhbnNoaS52MS5BY3RpdmVDYWxsU25hcHNob3QSLQoJcGFzdF9ydW5zGA4gAygLMhoueWFuc2hpLnYxLlBhc3RSdW5TbmFwc2hvdBIVCg1kZWxlZ2F0ZWRfcnVuGA8gASgJEjUKCmJhY2tncm91bmQYECADKAsyIS55YW5zaGkudjEuQmFja2dyb3VuZENhbGxTbmFwc2hvdBIuCglzY2hlZHVsZXMYEiADKAsyGy55YW5zaGkudjEuU2NoZWR1bGVTbmFwc2hvdBIXCg9zdXBlcnNlZGVkX3J1bnMYEyADKAkSHQoVc3VwZXJzZWRlZF9jYXJkX2NhbGxzGBQgAygJEjAKCmV4ZWN1dGlvbnMYFSADKAsyHC55YW5zaGkudjEuRXhlY3V0aW9uU25hcHNob3QSGgoSZGlzcGF0Y2hlZF9lZmZlY3RzGBYgAygJEjUKDWVmZmVjdF9zdGF0ZXMYFyADKAsyHi55YW5zaGkudjEuRWZmZWN0U3RhdGVTbmFwc2hvdEoECBEQElIIY2FwdHVyZXMi5QEKEUV4ZWN1dGlvblNuYXBzaG90Eg8KB2V4ZWNfaWQYASABKAkSEwoLYml6X3ZlcnNpb24YAiABKAkSEgoKZXhlY19lcG9jaBgDIAEoBBIRCglzdGF0ZV9yZXYYBCABKAQSFAoMY29uc3VtZWRfc2VxGAUgASgEEhYKDmV4YWN0X3NuYXBzaG90GAYgASgMEhoKEmV4YWN0X3NuYXBzaG90X3JlZhgHIAEoCRIZChFiaXpfc3RhdGVfdmVyc2lvbhgIIAEoCRIOCgZhY3RpdmUYCSABKAgSDgoGc3RhdHVzGAogASgJIpoBChNFZmZlY3RTdGF0ZVNuYXBzaG90EhEKCWVmZmVjdF9pZBgBIAEoCRI2ChFvdXRjb21lX2tub3dsZWRnZRgCIAEoDjIbLnlhbnNoaS52MS5PdXRjb21lS25vd2xlZGdlEjgKEmNhbmNlbF9kaXNwb3NpdGlvbhgDIAEoDjIcLnlhbnNoaS52MS5DYW5jZWxEaXNwb3NpdGlvbiKMAQoWQmFja2dyb3VuZENhbGxTbmFwc2hvdBIPCgdjYWxsX2lkGAEgASgJEg4KBnJ1bl9pZBgCIAEoCRIPCgdub2RlX2lkGAMgASgJEhIKCmNhcGFiaWxpdHkYBCABKAkSLAoIZGVhZGxpbmUYBSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIpgBCg9QYXN0UnVuU25hcHNob3QSCgoCaWQYASABKAkSDgoGc3RhdHVzGAIgASgFEjAKDHJlcXVlc3RlZF9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDwoHYXR0ZW1wdBgEIAEoDRINCgV0dXJucxgFIAEoBRIXCg9mcm9tX2JhY2tncm91bmQYBiABKAkiaAoSQWN0aXZlQ2FsbFNuYXBzaG90Eg8KB2NhbGxfaWQYASABKAkSEQoJZGV2aWNlX2lkGAIgASgJEi4KCnN0YXJ0ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wIk4KDUlucHV0U25hcHNob3QSCgoCaWQYASABKAkSDgoGcnVuX2lkGAIgASgJEg8KB3N0ZWVyZWQYAyABKAgSEAoIYW5zd2VyZWQYBCABKAkiyAYKC1J1blNuYXBzaG90EgoKAmlkGAEgASgJEg4KBnN0YXR1cxgCIAEoBRIwCgxyZXF1ZXN0ZWRfYXQYAyABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEg8KB2F0dGVtcHQYBCABKA0SFQoNbGl2ZV9lbmRwb2ludBgFIAEoCRIRCgl0YWtlb3ZlcnMYBiABKAUSGQoRc3RhbGxlZF90YWtlb3ZlcnMYByABKAUSDQoFdHVybnMYCCABKAUSKQoGcmVjYWxsGAkgAygLMhkueWFuc2hpLnYxLlJlY2FsbGVkTWVtb3J5EhAKCHJlY2FsbGVkGAogASgIEiYKBWNhbGxzGAsgAygLMhcueWFuc2hpLnYxLkNhbGxTbmFwc2hvdBIWCg5zdXNwZW5kX3JlYXNvbhgMIAEoCRIzCg9zdXNwZW5kZWRfdW50aWwYDSABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhMKC2NvbXBhY3Rpb25zGA4gASgFEhUKDW91dHB1dF90b2tlbnMYDyABKAMSDgoGcmVzdW1lGBAgASgIEjgKCWRlY2lzaW9ucxgRIAMoCzIlLnlhbnNoaS52MS5SdW5TbmFwc2hvdC5EZWNpc2lvbnNFbnRyeRIXCg9mcm9tX2JhY2tncm91bmQYEiABKAkSKAoHcmVxdWVzdBgWIAEoCzIXLnlhbnNoaS52MS5SdW5SZXF1ZXN0ZWQSFQoNcmVxdWVzdGVkX3NlcRgXIAEoBBIPCgdzdGVlcmVkGBggASgIEhgKEG1vZGVyYXRpb25fd2FpdHMYGSABKAUSOQoVbW9kZXJhdGlvbl93YWl0X3NpbmNlGBogASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBISCgpsb29wX3N0YXRlGBsgASgMEhoKEmxvb3Bfc3RhdGVfdmVyc2lvbhgcIAEoCRowCg5EZWNpc2lvbnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAk6AjgBSgQIExAUSgQIFBAVSgQIFRAWUg1jYXB0dXJlX3JlYWRzUg1jYXB0dXJlX3BhZ2VzUgxjYXB0dXJlX2Fja3MiqQIKDENhbGxTbmFwc2hvdBIhCgRjYWxsGAEgASgLMhMueWFuc2hpLnYxLlRvb2xDYWxsEhgKEHN0YXJ0ZWRfYXR0ZW1wdHMYAiADKA0SDwoHbm9kZV9pZBgDIAEoCRIsCghkZWFkbGluZRgEIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASDAoEZG9uZRgFIAEoCBItCghhcHByb3ZhbBgGIAEoCzIbLnlhbnNoaS52MS5BcHByb3ZhbFNuYXBzaG90EjEKDWRpc3BhdGNoZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhIKCmJhY2tncm91bmQYCCABKAgSGQoRc3RhcnRlZF9yZWFkX29ubHkYCSADKAgidAoQQXBwcm92YWxTbmFwc2hvdBIPCgdzdW1tYXJ5GAEgASgJEiwKCGRlYWRsaW5lGAIgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcBIPCgdkZWNpZGVkGAMgASgIEhAKCGFwcHJvdmVkGAQgASgIIpcBChBTY2hlZHVsZVNuYXBzaG90EisKB2NyZWF0ZWQYASABKAsyGi55YW5zaGkudjEuU2NoZWR1bGVDcmVhdGVkEigKBGxhc3QYAiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEiwKCG5leHRfZHVlGAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcEIfWh15YW5zaGkvZ2VuL3lhbnNoaS92MTt5YW5zaGl2MWIGcHJvdG8z", [file_google_protobuf_timestamp, file_yanshi_v1_event]);
 
 /**
  * @generated from message yanshi.v1.SessionSnapshot
@@ -139,6 +139,21 @@ export type SessionSnapshot = Message<"yanshi.v1.SessionSnapshot"> & {
    * @generated from field: repeated string superseded_card_calls = 20;
    */
   supersededCardCalls: string[];
+
+  /**
+   * @generated from field: repeated yanshi.v1.ExecutionSnapshot executions = 21;
+   */
+  executions: ExecutionSnapshot[];
+
+  /**
+   * @generated from field: repeated string dispatched_effects = 22;
+   */
+  dispatchedEffects: string[];
+
+  /**
+   * @generated from field: repeated yanshi.v1.EffectStateSnapshot effect_states = 23;
+   */
+  effectStates: EffectStateSnapshot[];
 };
 
 /**
@@ -147,6 +162,95 @@ export type SessionSnapshot = Message<"yanshi.v1.SessionSnapshot"> & {
  */
 export const SessionSnapshotSchema: GenMessage<SessionSnapshot> = /*@__PURE__*/
   messageDesc(file_yanshi_v1_snapshot, 0);
+
+/**
+ * @generated from message yanshi.v1.ExecutionSnapshot
+ */
+export type ExecutionSnapshot = Message<"yanshi.v1.ExecutionSnapshot"> & {
+  /**
+   * @generated from field: string exec_id = 1;
+   */
+  execId: string;
+
+  /**
+   * @generated from field: string biz_version = 2;
+   */
+  bizVersion: string;
+
+  /**
+   * @generated from field: uint64 exec_epoch = 3;
+   */
+  execEpoch: bigint;
+
+  /**
+   * @generated from field: uint64 state_rev = 4;
+   */
+  stateRev: bigint;
+
+  /**
+   * @generated from field: uint64 consumed_seq = 5;
+   */
+  consumedSeq: bigint;
+
+  /**
+   * @generated from field: bytes exact_snapshot = 6;
+   */
+  exactSnapshot: Uint8Array;
+
+  /**
+   * @generated from field: string exact_snapshot_ref = 7;
+   */
+  exactSnapshotRef: string;
+
+  /**
+   * @generated from field: string biz_state_version = 8;
+   */
+  bizStateVersion: string;
+
+  /**
+   * @generated from field: bool active = 9;
+   */
+  active: boolean;
+
+  /**
+   * @generated from field: string status = 10;
+   */
+  status: string;
+};
+
+/**
+ * Describes the message yanshi.v1.ExecutionSnapshot.
+ * Use `create(ExecutionSnapshotSchema)` to create a new message.
+ */
+export const ExecutionSnapshotSchema: GenMessage<ExecutionSnapshot> = /*@__PURE__*/
+  messageDesc(file_yanshi_v1_snapshot, 1);
+
+/**
+ * @generated from message yanshi.v1.EffectStateSnapshot
+ */
+export type EffectStateSnapshot = Message<"yanshi.v1.EffectStateSnapshot"> & {
+  /**
+   * @generated from field: string effect_id = 1;
+   */
+  effectId: string;
+
+  /**
+   * @generated from field: yanshi.v1.OutcomeKnowledge outcome_knowledge = 2;
+   */
+  outcomeKnowledge: OutcomeKnowledge;
+
+  /**
+   * @generated from field: yanshi.v1.CancelDisposition cancel_disposition = 3;
+   */
+  cancelDisposition: CancelDisposition;
+};
+
+/**
+ * Describes the message yanshi.v1.EffectStateSnapshot.
+ * Use `create(EffectStateSnapshotSchema)` to create a new message.
+ */
+export const EffectStateSnapshotSchema: GenMessage<EffectStateSnapshot> = /*@__PURE__*/
+  messageDesc(file_yanshi_v1_snapshot, 2);
 
 /**
  * @generated from message yanshi.v1.BackgroundCallSnapshot
@@ -183,7 +287,7 @@ export type BackgroundCallSnapshot = Message<"yanshi.v1.BackgroundCallSnapshot">
  * Use `create(BackgroundCallSnapshotSchema)` to create a new message.
  */
 export const BackgroundCallSnapshotSchema: GenMessage<BackgroundCallSnapshot> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_snapshot, 1);
+  messageDesc(file_yanshi_v1_snapshot, 3);
 
 /**
  * @generated from message yanshi.v1.PastRunSnapshot
@@ -225,7 +329,7 @@ export type PastRunSnapshot = Message<"yanshi.v1.PastRunSnapshot"> & {
  * Use `create(PastRunSnapshotSchema)` to create a new message.
  */
 export const PastRunSnapshotSchema: GenMessage<PastRunSnapshot> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_snapshot, 2);
+  messageDesc(file_yanshi_v1_snapshot, 4);
 
 /**
  * @generated from message yanshi.v1.ActiveCallSnapshot
@@ -252,7 +356,7 @@ export type ActiveCallSnapshot = Message<"yanshi.v1.ActiveCallSnapshot"> & {
  * Use `create(ActiveCallSnapshotSchema)` to create a new message.
  */
 export const ActiveCallSnapshotSchema: GenMessage<ActiveCallSnapshot> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_snapshot, 3);
+  messageDesc(file_yanshi_v1_snapshot, 5);
 
 /**
  * @generated from message yanshi.v1.InputSnapshot
@@ -284,7 +388,7 @@ export type InputSnapshot = Message<"yanshi.v1.InputSnapshot"> & {
  * Use `create(InputSnapshotSchema)` to create a new message.
  */
 export const InputSnapshotSchema: GenMessage<InputSnapshot> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_snapshot, 4);
+  messageDesc(file_yanshi_v1_snapshot, 6);
 
 /**
  * @generated from message yanshi.v1.RunSnapshot
@@ -427,7 +531,7 @@ export type RunSnapshot = Message<"yanshi.v1.RunSnapshot"> & {
  * Use `create(RunSnapshotSchema)` to create a new message.
  */
 export const RunSnapshotSchema: GenMessage<RunSnapshot> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_snapshot, 5);
+  messageDesc(file_yanshi_v1_snapshot, 7);
 
 /**
  * @generated from message yanshi.v1.CallSnapshot
@@ -486,7 +590,7 @@ export type CallSnapshot = Message<"yanshi.v1.CallSnapshot"> & {
  * Use `create(CallSnapshotSchema)` to create a new message.
  */
 export const CallSnapshotSchema: GenMessage<CallSnapshot> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_snapshot, 6);
+  messageDesc(file_yanshi_v1_snapshot, 8);
 
 /**
  * @generated from message yanshi.v1.ApprovalSnapshot
@@ -518,7 +622,7 @@ export type ApprovalSnapshot = Message<"yanshi.v1.ApprovalSnapshot"> & {
  * Use `create(ApprovalSnapshotSchema)` to create a new message.
  */
 export const ApprovalSnapshotSchema: GenMessage<ApprovalSnapshot> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_snapshot, 7);
+  messageDesc(file_yanshi_v1_snapshot, 9);
 
 /**
  * @generated from message yanshi.v1.ScheduleSnapshot
@@ -545,5 +649,5 @@ export type ScheduleSnapshot = Message<"yanshi.v1.ScheduleSnapshot"> & {
  * Use `create(ScheduleSnapshotSchema)` to create a new message.
  */
 export const ScheduleSnapshotSchema: GenMessage<ScheduleSnapshot> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_snapshot, 8);
+  messageDesc(file_yanshi_v1_snapshot, 10);
 

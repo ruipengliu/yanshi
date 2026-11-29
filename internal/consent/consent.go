@@ -1,5 +1,5 @@
 // Package consent 保存业务线登记的 EndUser 单独同意（ADR-0022 修订）：处理某类敏感个人信息之前，业务线在自己的产品中
-// 取得用户同意，再经 API 登记；撤回时删除登记。目前只有健康信息一类。
+// 取得用户同意，再经 API 登记；撤回时删除登记。
 package consent
 
 import (
@@ -16,8 +16,20 @@ type Kind string
 // Health 是健康信息（Memory 的 health 类别，ADR-0022）。
 const Health Kind = "health"
 
-// Valid 报告 k 是否是平台认识的类别；为将来的敏感类别留位置，目前只有 Health。
-func Valid(k Kind) bool { return k == Health }
+// Valid 校验类别标识，以便业务线定义自己的敏感类别。
+func Valid(k Kind) bool {
+	if len(k) < 1 || len(k) > 64 || k[0] < 'a' || k[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(k); i++ {
+		c := k[i]
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-' || c == ':' {
+			continue
+		}
+		return false
+	}
+	return true
+}
 
 // Store 保存同意记录；实现须通过 consenttest 一致性套件。每次调用只涉及一个 EndUser。
 // 没有记录时 Get 返回零时间；Put 已有记录时保留原同意时间（重试与重复登记幂等）；删除幂等。
@@ -27,6 +39,17 @@ type Store interface {
 	Delete(ctx context.Context, businessLine, endUser string, kind Kind) error
 	// DeleteEndUser 删除 EndUser 在业务线中的全部同意记录（注销账号）。
 	DeleteEndUser(ctx context.Context, businessLine, endUser string) error
+}
+
+// GetAuthoritative 为敏感披露直读同意记录，零时间表示未登记或已撤回。
+// 带缓存的 Store 包装器须提供同名方法并继续向底层透传。
+func GetAuthoritative(ctx context.Context, store Store, bl, eu string, kind Kind) (time.Time, error) {
+	if direct, ok := store.(interface {
+		GetAuthoritative(context.Context, string, string, Kind) (time.Time, error)
+	}); ok {
+		return direct.GetAuthoritative(ctx, bl, eu, kind)
+	}
+	return store.Get(ctx, bl, eu, kind)
 }
 
 type key struct {
@@ -97,6 +120,11 @@ var _ Store = (*Cache)(nil)
 
 func NewCache(s Store, c clock.Clock) *Cache {
 	return &Cache{Store: s, Clock: c, entries: map[key]entry{}}
+}
+
+// GetAuthoritative 绕过缓存，避免已撤回的同意在 TTL 内继续放行敏感披露。
+func (c *Cache) GetAuthoritative(ctx context.Context, bl, eu string, kind Kind) (time.Time, error) {
+	return GetAuthoritative(ctx, c.Store, bl, eu, kind)
 }
 
 func (c *Cache) Get(ctx context.Context, bl, eu string, kind Kind) (time.Time, error) {

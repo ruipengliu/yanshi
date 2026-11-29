@@ -2,11 +2,13 @@ package pgqueue
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"yanshi/internal/pg"
 	"yanshi/internal/workqueue"
 )
 
@@ -25,26 +27,35 @@ func (q *Queue) Horizon() time.Duration { return q.horizon }
 
 // begin 在读取之前取得事务锁；锁语句和后续读取分开，等待者才能看见前任提交的新行。
 // 行锁无法保护两表都暂时没有行的键。哈希碰撞至多串行化无关的键，不影响正确性。
-func (q *Queue) begin(ctx context.Context, sid string) (pgx.Tx, error) {
-	tx, err := q.pool.Begin(ctx)
+func (q *Queue) begin(ctx context.Context, sid string) (pgx.Tx, bool, error) {
+	tx, joined, err := pg.Tx(ctx, q.pool)
 	if err != nil {
-		return nil, err
+		return nil, false, err
+	}
+	if !joined {
+		tx, err = q.pool.Begin(ctx)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 	if q.table == Sessions {
 		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "work_dues:"+sid); err != nil {
-			_ = tx.Rollback(ctx)
-			return nil, err
+			if !joined {
+				_ = tx.Rollback(ctx)
+			}
+			return nil, joined, err
 		}
 	}
-	return tx, nil
+	return tx, joined, nil
 }
 
-// BeginEnqueue 为独立入队与日志事务内入队共用同一搬移边界；调用者负责提交或回滚。
+// JoinOrBeginEnqueue 为独立入队与日志事务内入队共用同一搬移边界。
+// joined 为 false 时调用者负责提交或回滚，否则由外层事务负责。
 // 先恢复停放项，随后 UpsertSQL 按原语义唤醒并保留 ord；日志冲突时整个恢复也回滚。
-func (q *Queue) BeginEnqueue(ctx context.Context, sid string) (pgx.Tx, error) {
-	tx, err := q.begin(ctx, sid)
+func (q *Queue) JoinOrBeginEnqueue(ctx context.Context, sid string) (pgx.Tx, bool, error) {
+	tx, joined, err := q.begin(ctx, sid)
 	if err != nil {
-		return nil, err
+		return nil, joined, err
 	}
 	if q.table == Sessions {
 		_, err = tx.Exec(ctx, `WITH moved AS (
@@ -52,11 +63,13 @@ func (q *Queue) BeginEnqueue(ctx context.Context, sid string) (pgx.Tx, error) {
 			INSERT INTO work_items (session_id, business_line, priority, ord, parked_until, ready_at)
 			SELECT session_id, business_line, priority, ord, due_at, due_at FROM moved`, sid)
 		if err != nil {
-			_ = tx.Rollback(ctx)
-			return nil, err
+			if !joined {
+				_ = tx.Rollback(ctx)
+			}
+			return nil, joined, err
 		}
 	}
-	return tx, nil
+	return tx, joined, nil
 }
 
 type due struct {
@@ -69,6 +82,9 @@ type due struct {
 func (q *Queue) Promote(ctx context.Context, before time.Time, limit int) (int, error) {
 	if q.table != Sessions || limit <= 0 {
 		return 0, nil
+	}
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return 0, fmt.Errorf("pgqueue: promotion requires standalone transactions: %w", err)
 	}
 	rows, err := q.pool.Query(ctx, `SELECT session_id, ord FROM work_dues
 		WHERE due_at <= $1 ORDER BY due_at, session_id LIMIT $2`, before, limit)
@@ -116,11 +132,13 @@ func (q *Queue) Promote(ctx context.Context, before time.Time, limit int) (int, 
 }
 
 func (q *Queue) promote(ctx context.Context, d due, before time.Time) (int, error) {
-	tx, err := q.begin(ctx, d.sid)
+	tx, joined, err := q.begin(ctx, d.sid)
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback(ctx)
+	if !joined {
+		defer tx.Rollback(ctx)
+	}
 	tag, err := tx.Exec(ctx, `WITH moved AS (
 		DELETE FROM work_dues WHERE session_id = $1 AND ord = $2 AND due_at <= $3 RETURNING *)
 		INSERT INTO work_items (session_id, business_line, priority, ord, parked_until, ready_at)
@@ -128,19 +146,29 @@ func (q *Queue) promote(ctx context.Context, d due, before time.Time) (int, erro
 	if err != nil {
 		return 0, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, err
+	if !joined {
+		if err := tx.Commit(ctx); err != nil {
+			return 0, err
+		}
 	}
 	return int(tag.RowsAffected()), nil
 }
 
 // Contains 把两张表作为一个队列观察；Depths 仍只统计可认领项。
 func (q *Queue) Contains(ctx context.Context, sid string) (bool, error) {
+	tx, joined, err := pg.Tx(ctx, q.pool)
+	if err != nil {
+		return false, err
+	}
+	query := q.pool.QueryRow
+	if joined {
+		query = tx.QueryRow
+	}
 	sql := q.q(`SELECT EXISTS (SELECT 1 FROM work_items WHERE session_id = $1)`)
 	if q.table == Sessions {
 		sql += ` OR EXISTS (SELECT 1 FROM work_dues WHERE session_id = $1)`
 	}
 	var has bool
-	err := q.pool.QueryRow(ctx, sql, sid).Scan(&has)
+	err = query(ctx, sql, sid).Scan(&has)
 	return has, err
 }

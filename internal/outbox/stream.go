@@ -93,7 +93,8 @@ func (r Request) Normalize() (Request, error) {
 	}
 	for _, k := range r.Kinds {
 		switch k {
-		case RunCompleted, RunFailed, Question, ApprovalRequested, BackgroundSettled, SessionClosed, SessionDeleted:
+		case RunCompleted, RunFailed, Question, ApprovalRequested, BackgroundSettled, SessionClosed, SessionDeleted,
+			EffectUnknown, EffectReconciled, EffectReconciledAfterClose:
 		default:
 			return r, ErrInvalid
 		}

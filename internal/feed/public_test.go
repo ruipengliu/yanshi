@@ -3,8 +3,24 @@ package feed
 import (
 	"testing"
 
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	v1 "yanshi/gen/yanshi/v1"
 )
+
+func TestPublicAllowsLegacyPayloads(t *testing.T) {
+	for n := protoreflect.FieldNumber(10); n <= 38; n++ {
+		if n == 33 {
+			continue // 已保留的 CaptureAppended 编号。
+		}
+		e := eventWithPayloadNumber(t, n)
+		if got, ok := Project(e, AudienceEndUser); !ok || got != e {
+			t.Errorf("field %d must pass through without a copy, got %T, ok = %v", n, got.GetPayload(), ok)
+		}
+	}
+}
 
 // 外部循环的状态只用于下一步请求，不发给客户端（ADR-0062 第 2 条）；原事件不被修改。
 func TestPublicStripsLoopState(t *testing.T) {
@@ -21,4 +37,123 @@ func TestPublicStripsLoopState(t *testing.T) {
 	if Public(plain) != plain {
 		t.Fatal("event without loop state copied")
 	}
+}
+
+func TestPublicStripsPrivateFields(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		event *v1.Event
+		want  *v1.Event
+	}{
+		{
+			name: "envelope only",
+			event: &v1.Event{Id: "e1", SessionId: "s", Seq: 1, Envelope: &v1.EventEnvelope{ExecId: "private"}, Payload: &v1.Event_RunCompleted{
+				RunCompleted: &v1.RunCompleted{RunId: "r"},
+			}},
+			want: &v1.Event{Id: "e1", SessionId: "s", Seq: 1, Payload: &v1.Event_RunCompleted{RunCompleted: &v1.RunCompleted{RunId: "r"}}},
+		},
+		{
+			name: "live endpoint",
+			event: &v1.Event{Payload: &v1.Event_AttemptStarted{
+				AttemptStarted: &v1.AttemptStarted{RunId: "r", Attempt: 2, LiveEndpoint: "http://internal"},
+			}},
+			want: &v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: "r", Attempt: 2}}},
+		},
+		{
+			name: "loop state version only",
+			event: &v1.Event{Payload: &v1.Event_AssistantMessage{
+				AssistantMessage: &v1.AssistantMessage{RunId: "r", LoopStateVersion: "private"},
+			}},
+			want: &v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: "r"}}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := proto.Clone(tc.event)
+			got := Public(tc.event)
+			if got == tc.event || !proto.Equal(got, tc.want) || !proto.Equal(tc.event, original) {
+				t.Fatalf("public event = %v, original = %v", got, tc.event)
+			}
+		})
+	}
+}
+
+func TestPublicRejectsUnlistedPayloads(t *testing.T) {
+	fields := (&v1.Event{}).ProtoReflect().Descriptor().Oneofs().ByName("payload").Fields()
+	for i := range fields.Len() {
+		n := fields.Get(i).Number()
+		if n <= 38 {
+			continue
+		}
+		e := eventWithPayloadNumber(t, n)
+		if got := Public(e); got != nil {
+			t.Errorf("field %d was exposed: %T", n, got.GetPayload())
+		}
+	}
+	for _, e := range []*v1.Event{
+		nil,
+		{Payload: nil},
+		{Payload: (*v1.Event_AttemptStarted)(nil)},
+		{Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+			ProposalId: "p", ExactSnapshot: []byte("private snapshot"),
+		}}},
+	} {
+		if got := Public(e); got != nil {
+			t.Errorf("event with payload %T was exposed", e.GetPayload())
+		}
+	}
+}
+
+func TestPublicUnknownWirePayload(t *testing.T) {
+	raw := protowire.AppendTag(nil, 50000, protowire.BytesType)
+	raw = protowire.AppendString(raw, "private future payload")
+	e := &v1.Event{}
+	if err := proto.Unmarshal(raw, e); err != nil {
+		t.Fatal(err)
+	}
+	if got := Public(e); got != nil {
+		t.Fatal("unknown payload was exposed")
+	}
+
+	// 二进制订阅可能转发保存在公开事件旁的未知字段。
+	e.Payload = &v1.Event_RunCompleted{RunCompleted: &v1.RunCompleted{RunId: "r"}}
+	got := Public(e)
+	if got == nil || got.GetRunCompleted().GetRunId() != "r" || len(got.ProtoReflect().GetUnknown()) != 0 ||
+		len(e.ProtoReflect().GetUnknown()) != len(raw) {
+		t.Fatalf("public event = %v, original = %v", got, e)
+	}
+}
+
+func TestProjectAudience(t *testing.T) {
+	private := &v1.Event{
+		Envelope: &v1.EventEnvelope{ExecId: "x"},
+		Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+			ExecId: "x", ProposalId: "p", ExactSnapshot: []byte("private snapshot"),
+		}},
+	}
+	for _, e := range []*v1.Event{private, {}} {
+		if got, ok := Project(e, AudienceInternal); !ok || got != e {
+			t.Fatalf("internal event = %v, ok = %v", got, ok)
+		}
+	}
+	visible := &v1.Event{Payload: &v1.Event_RunCompleted{RunCompleted: &v1.RunCompleted{RunId: "r"}}}
+	for _, aud := range []Audience{"", "unknown"} {
+		if got, ok := Project(visible, aud); ok || got != nil {
+			t.Fatalf("audience %q received %v, ok = %v", aud, got, ok)
+		}
+	}
+	if got, ok := Project(nil, AudienceInternal); ok || got != nil {
+		t.Fatalf("internal nil event = %v, ok = %v", got, ok)
+	}
+}
+
+func eventWithPayloadNumber(t *testing.T, n protoreflect.FieldNumber) *v1.Event {
+	t.Helper()
+	e := &v1.Event{}
+	msg := e.ProtoReflect()
+	field := msg.Descriptor().Fields().ByNumber(n)
+	if field == nil || field.ContainingOneof() == nil || field.ContainingOneof().Name() != "payload" {
+		t.Fatalf("field %d is not an Event payload", n)
+	}
+	msg.Mutable(field)
+	return e
 }

@@ -24,7 +24,7 @@ func (s *Service) checkConsent(bl, eu string, kind consent.Kind) error {
 		return fmt.Errorf("%w: business_line and end_user are required", ErrInvalid)
 	}
 	if !consent.Valid(kind) {
-		return fmt.Errorf("%w: unknown consent kind %q", ErrInvalid, kind)
+		return fmt.Errorf("%w: invalid consent kind %q", ErrInvalid, kind)
 	}
 	if s.Consents == nil || s.Deletions == nil {
 		return fmt.Errorf("%w: consents or deletion protection are not configured", ErrInvalid)
@@ -32,14 +32,37 @@ func (s *Service) checkConsent(bl, eu string, kind consent.Kind) error {
 	return nil
 }
 
+// GetAuthoritativeConsent 在敏感披露前直读同意与 EndUser 删除屏障。零时间表示当前未授权。
+func (s *Service) GetAuthoritativeConsent(ctx context.Context, bl, eu string, kind consent.Kind) (time.Time, error) {
+	if err := s.checkConsent(bl, eu, kind); err != nil {
+		return time.Time{}, err
+	}
+	if kind == consent.Health && !s.healthConsentEnabled(bl) {
+		return time.Time{}, nil
+	}
+	at, err := consent.GetAuthoritative(ctx, s.Consents, bl, eu, kind)
+	if err != nil || at.IsZero() {
+		return time.Time{}, err
+	}
+	deleted, err := lifecycle.EndUserDeleted(ctx, s.Deletions, bl, eu)
+	if err != nil || deleted {
+		return time.Time{}, err
+	}
+	return at, nil
+}
+
+func (s *Service) healthConsentEnabled(bl string) bool {
+	return s.HealthEnabled != nil && s.HealthEnabled(bl)
+}
+
 // PutConsent 登记 EndUser 对一类信息的单独同意（ADR-0022 修订）：业务线在自己的产品中取得同意之后调用。
-// 业务线须已开启该类信息（memory.health），否则登记没有效果。与 PutTier 相同，先查、后复查 EndUser 删除屏障；
+// 登记健康同意前须开启 memory.health。与 PutTier 相同，先查、后复查 EndUser 删除屏障。
 // 即使写入回包丢失，也撤回可能已落盘的记录。
 func (s *Service) PutConsent(ctx context.Context, bl, eu string, kind consent.Kind) (*ConsentStatus, error) {
 	if err := s.checkConsent(bl, eu, kind); err != nil {
 		return nil, err
 	}
-	if kind == consent.Health && (s.HealthEnabled == nil || !s.HealthEnabled(bl)) {
+	if kind == consent.Health && !s.healthConsentEnabled(bl) {
 		return nil, fmt.Errorf("%w: health information is not enabled for this business line (memory.health); a consent would have no effect", ErrInvalid)
 	}
 	deleted, err := lifecycle.EndUserDeleted(ctx, s.Deletions, bl, eu)
@@ -77,8 +100,8 @@ func (s *Service) PutConsent(ctx context.Context, bl, eu string, kind consent.Ki
 	return &ConsentStatus{Kind: kind, GrantedAt: &at}, nil
 }
 
-// DeleteConsent 撤回 EndUser 对一类信息的单独同意：写入、召回、检索与经 Grant 的读取立即停止（本进程立即，其他进程至多
-// consent.CacheTTL）。已有的数据不在这里删除，由调用方决定是否清除（ADR-0022 修订第 3 条）。业务线未开启时也允许撤回。
+// DeleteConsent 撤回 EndUser 对一类信息的单独同意。直读立即看到撤回，旧健康 Memory 路径的跨进程缓存至多保留 consent.CacheTTL。
+// 是否清除已有数据由调用方决定（ADR-0022 修订第 3 条）。业务线未开启健康信息时也允许撤回健康同意。
 func (s *Service) DeleteConsent(ctx context.Context, bl, eu string, kind consent.Kind) (*ConsentStatus, error) {
 	if err := s.checkConsent(bl, eu, kind); err != nil {
 		return nil, err

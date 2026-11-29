@@ -1,0 +1,163 @@
+// Package effect 保存外部效果的投递、证据与取消状态。
+package effect
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"time"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/ids"
+)
+
+var (
+	ErrInvalid    = errors.New("effect: invalid input")
+	ErrNotFound   = errors.New("effect: not found")
+	ErrConflict   = errors.New("effect: conflicting identity")
+	ErrTransition = errors.New("effect: invalid transition")
+	ErrClaimLost  = errors.New("effect: reconciliation claim lost")
+	ErrDeleted    = errors.New("effect: session deleted")
+	ErrReplay     = errors.New("effect: approval proof already consumed")
+)
+
+type DispatchStage string
+
+const (
+	Planned          DispatchStage = "planned"
+	AwaitingApproval DispatchStage = "awaiting_approval"
+	Ready            DispatchStage = "ready"
+	DispatchStarted  DispatchStage = "dispatch_started"
+)
+
+type OutcomeKnowledge string
+
+const (
+	Pending          OutcomeKnowledge = "pending"
+	Succeeded        OutcomeKnowledge = "succeeded"
+	FailedConfirmed  OutcomeKnowledge = "failed_confirmed"
+	Unknown          OutcomeKnowledge = "unknown"
+	ConflictedReview OutcomeKnowledge = "conflicted_review"
+)
+
+func (o OutcomeKnowledge) terminal() bool {
+	return o == Succeeded || o == FailedConfirmed || o == ConflictedReview
+}
+
+type CancelDisposition string
+
+const (
+	CancelNone               CancelDisposition = "none"
+	CancelRequested          CancelDisposition = "cancel_requested"
+	CancelledBeforeDispatch  CancelDisposition = "cancelled_before_dispatch"
+	CancellationAcknowledged CancelDisposition = "cancellation_acknowledged"
+)
+
+type Key struct {
+	SessionID string
+	EffectID  string
+}
+
+func NewKey(gen ids.Generator, sessionID string) (Key, error) {
+	id, err := gen.ForSession("eff", sessionID)
+	return Key{SessionID: sessionID, EffectID: id}, err
+}
+
+type Effect struct {
+	Key
+	ExecID, AdapterID, CapabilityID, CapabilityVersion string
+	IdempotencyMode                                    v1.IdempotencyMode
+	IdempotencyWindowSeconds                           uint32
+	ReconcileMode                                      v1.ReconcileMode
+	CancelMode                                         v1.CancelMode
+	DispatchStage                                      DispatchStage
+	OutcomeKnowledge                                   OutcomeKnowledge
+	CancelDisposition                                  CancelDisposition
+	ParamsSHA256, ProjectionSHA256, ApprovalProofID    string
+	ApprovalConsumed                                   bool
+	DeliveryNo, DispatchEpoch                          int64
+	Recipient, Resource, CompensationOf                string
+	NextReconcileAt, ReconcileUntil                    time.Time
+	LastRetryClaim                                     int64
+	ReconcileClaim                                     int64
+	ReconcileLeaseUntil                                time.Time
+	AcceptsLateEvidence                                bool
+	DispatchedAt, UpdatedAt, CreatedAt                 time.Time
+}
+
+func sameSlot(sid, id string) bool {
+	sessionSlot, err := ids.SessionSlotOf(sid)
+	slot, idErr := ids.SlotOf(id)
+	return err == nil && idErr == nil && slot == sessionSlot
+}
+
+func validDigest(s string) bool {
+	_, err := hex.DecodeString(s)
+	return len(s) == 64 && err == nil
+}
+
+func (e Effect) validateNew(now time.Time) error {
+	if !sameSlot(e.SessionID, e.EffectID) || e.ExecID == "" || e.AdapterID == "" ||
+		e.CapabilityID == "" || e.CapabilityVersion == "" || e.Recipient == "" || e.Resource == "" ||
+		!validDigest(e.ParamsSHA256) || !validDigest(e.ProjectionSHA256) || !e.ReconcileUntil.After(now) {
+		return ErrInvalid
+	}
+	if e.CompensationOf != "" && (!sameSlot(e.SessionID, e.CompensationOf) || e.CompensationOf == e.EffectID) {
+		return ErrInvalid
+	}
+	if e.IdempotencyMode < 0 || e.IdempotencyMode > v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY ||
+		e.ReconcileMode < 0 || e.ReconcileMode > v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID ||
+		e.CancelMode < 0 || e.CancelMode > v1.CancelMode_CANCEL_MODE_REQUEST ||
+		(e.IdempotencyMode == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY) != (e.IdempotencyWindowSeconds > 0) {
+		return ErrInvalid
+	}
+	switch e.DispatchStage {
+	case Planned, AwaitingApproval, Ready:
+		return nil
+	default:
+		return ErrInvalid
+	}
+}
+
+func (e Effect) canRetry(now time.Time) bool {
+	return e.IdempotencyMode == v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY &&
+		e.CancelDisposition == CancelNone && e.OutcomeKnowledge == Pending &&
+		now.Before(e.RetryDeadline())
+}
+
+// RetryDeadline 是重投请求可被接收方执行的最后边界。接收方应在开始执行前复查。
+func (e Effect) RetryDeadline() time.Time {
+	return minTime(e.ReconcileUntil, e.DispatchedAt.Add(time.Duration(e.IdempotencyWindowSeconds)*time.Second))
+}
+
+type ProposalReceipt struct {
+	SessionID, ProposalID, ProposalDigest string
+	AcceptedSeq                           int64
+	ResultJSON                            json.RawMessage
+	CreatedAt                             time.Time
+}
+
+// Evidence 由已认证的适配器入口构造。取消证明须先由该入口验证。
+type Evidence struct {
+	Key
+	ReceiverReceiptID, AdapterID, Recipient, ParamsSHA256 string
+	DispatchEpoch                                         int64
+	Outcome                                               OutcomeKnowledge
+	CancellationVerified                                  bool
+	EvidenceRef                                           string
+	AfterClose                                            bool
+}
+
+// Receipt 只保存已核对归属的证据。AfterClose 属于接收时上下文，可以在重复回执之间改变。
+type Receipt struct {
+	DispatchEpoch int64
+	Outcome       OutcomeKnowledge
+	Cancel        CancelDisposition
+	EvidenceRef   string
+}
+
+type Dispatch struct {
+	Claim       int64
+	Proof       VerifiedApproval
+	ReconcileAt time.Time
+}

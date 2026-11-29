@@ -7,6 +7,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/artifact"
 	"yanshi/internal/consent"
+	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/memory"
@@ -919,4 +920,152 @@ func (x routedOutbox) DeleteSession(ctx context.Context, sessionID string) error
 		return err
 	}
 	return s.Outbox.DeleteSession(ctx, sessionID)
+}
+
+type routedEffects struct{ r *storeRouter }
+
+var _ effect.Effects = routedEffects{}
+
+func (x routedEffects) HasSession(ctx context.Context, sid string) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return false, err
+	}
+	return s.Effects.HasSession(ctx, sid)
+}
+
+func (x routedEffects) Create(ctx context.Context, e effect.Effect) (effect.Effect, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, e.SessionID)
+	if err != nil {
+		return effect.Effect{}, err
+	}
+	return s.Effects.Create(ctx, e)
+}
+
+func (x routedEffects) Get(ctx context.Context, key effect.Key) (effect.Effect, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, key.SessionID)
+	if err != nil {
+		return effect.Effect{}, err
+	}
+	return s.Effects.Get(ctx, key)
+}
+
+func (x routedEffects) Approve(ctx context.Context, key effect.Key, proof effect.VerifiedApproval) (effect.Effect, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, key.SessionID)
+	if err != nil {
+		return effect.Effect{}, err
+	}
+	return s.Effects.Approve(ctx, key, proof)
+}
+
+func (x routedEffects) MarkDispatchStarted(ctx context.Context, key effect.Key, d effect.Dispatch) (effect.Effect, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, key.SessionID)
+	if err != nil {
+		return effect.Effect{}, err
+	}
+	return s.Effects.MarkDispatchStarted(ctx, key, d)
+}
+
+func (x routedEffects) ConsumeApproval(ctx context.Context, key effect.Key, proof effect.VerifiedApproval) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, key.SessionID)
+	if err != nil {
+		return err
+	}
+	return s.Effects.ConsumeApproval(ctx, key, proof)
+}
+
+func (x routedEffects) RequestCancel(ctx context.Context, key effect.Key) (effect.Effect, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, key.SessionID)
+	if err != nil {
+		return effect.Effect{}, err
+	}
+	return s.Effects.RequestCancel(ctx, key)
+}
+
+func (x routedEffects) RecordEvidence(ctx context.Context, ev effect.Evidence) (effect.Effect, bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, ev.SessionID)
+	if err != nil {
+		return effect.Effect{}, false, err
+	}
+	return s.Effects.RecordEvidence(ctx, ev)
+}
+
+func (x routedEffects) FinishReconcile(ctx context.Context, key effect.Key, claim int64, next time.Time) (effect.Effect, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, key.SessionID)
+	if err != nil {
+		return effect.Effect{}, err
+	}
+	return s.Effects.FinishReconcile(ctx, key, claim, next)
+}
+
+func (x routedEffects) DeleteSession(ctx context.Context, sid string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.Effects.DeleteSession(ctx, sid)
+}
+
+type routedProposalReceipts struct{ r *storeRouter }
+
+var _ effect.ProposalReceipts = routedProposalReceipts{}
+
+func (x routedProposalReceipts) HasSession(ctx context.Context, sid string) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return false, err
+	}
+	return s.ProposalReceipts.HasSession(ctx, sid)
+}
+
+func (x routedProposalReceipts) GetProposalReceipt(ctx context.Context, sid, id string) (effect.ProposalReceipt, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return effect.ProposalReceipt{}, err
+	}
+	return s.ProposalReceipts.GetProposalReceipt(ctx, sid, id)
+}
+
+func (x routedProposalReceipts) PutProposalReceipt(ctx context.Context, receipt effect.ProposalReceipt) (effect.ProposalReceipt, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, receipt.SessionID)
+	if err != nil {
+		return effect.ProposalReceipt{}, err
+	}
+	return s.ProposalReceipts.PutProposalReceipt(ctx, receipt)
+}
+
+func (x routedProposalReceipts) DeleteSession(ctx context.Context, sid string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.ProposalReceipts.DeleteSession(ctx, sid)
 }

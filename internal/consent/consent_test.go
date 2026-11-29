@@ -3,6 +3,7 @@ package consent_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,19 @@ import (
 
 func TestMem(t *testing.T) {
 	consenttest.Run(t, func(*testing.T) consent.Store { return consent.NewMem() })
+}
+
+func TestValidKind(t *testing.T) {
+	for _, kind := range []consent.Kind{consent.Health, "a", "z09_.-:", "finance:credit_report.v2", consent.Kind(strings.Repeat("z", 64))} {
+		if !consent.Valid(kind) {
+			t.Errorf("Valid(%q) = false", kind)
+		}
+	}
+	for _, kind := range []consent.Kind{"", "1a", ":a", "Health", "aB", "a/b", "a b", "a\t", "a\x00", "a\x7f", "a健", consent.Kind(strings.Repeat("z", 65))} {
+		if consent.Valid(kind) {
+			t.Errorf("Valid(%q) = true", kind)
+		}
+	}
 }
 
 // 缓存之上也须满足同一套语义：本进程的写入立即可见。
@@ -67,6 +81,43 @@ func TestCacheTTLAndLocalWithdrawal(t *testing.T) {
 	granted(true)
 	cache.Invalidate("bl", "u")
 	granted(false)
+}
+
+func TestGetAuthoritativeBypassesPositiveAndNegativeCache(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1000, 0)
+	clk := clock.NewFake(now)
+	const kind consent.Kind = "finance:credit"
+	raw := consent.NewMem()
+	inner := &failedRead{Store: raw}
+	cache := consent.NewCache(consent.NewCache(inner, clk), clk)
+	readCached := func(want time.Time) {
+		t.Helper()
+		if at, err := cache.Get(ctx, "bl", "u", kind); err != nil || !at.Equal(want) {
+			t.Fatalf("cached read = %v, %v; want %v", at, err, want)
+		}
+	}
+	readCached(time.Time{})
+	if err := raw.Put(ctx, "bl", "u", kind, now); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := cache.GetAuthoritative(ctx, "bl", "u", kind); err != nil || !at.Equal(now) {
+		t.Fatalf("direct read with stale negative = %v, %v", at, err)
+	}
+	readCached(time.Time{})
+	clk.Advance(consent.CacheTTL)
+	readCached(now)
+	if err := raw.Delete(ctx, "bl", "u", kind); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := consent.GetAuthoritative(ctx, cache, "bl", "u", kind); err != nil || !at.IsZero() {
+		t.Fatalf("direct read after withdrawal = %v, %v", at, err)
+	}
+	readCached(now)
+	inner.err = errors.New("store unavailable")
+	if at, err := consent.GetAuthoritative(ctx, cache, "bl", "u", kind); !errors.Is(err, inner.err) || !at.IsZero() {
+		t.Fatalf("direct read with store failure = %v, %v", at, err)
+	}
 }
 
 type delayedRead struct {

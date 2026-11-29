@@ -16,19 +16,30 @@ type transactionScope struct {
 	tx   pgx.Tx
 }
 
-// WithTx 让同一存储系统的清理回调沿用当前事务：锁住 EndUser 屏障期间不能另借连接，
-// 否则小连接池会耗尽，清理与屏障删除也无法一起提交。调用方须保证事务内只有一个分片键。
+// WithTx 让同一存储系统的操作沿用当前事务。调用方须保证事务内只有一个分片键。
 func WithTx(ctx context.Context, pool *pgxpool.Pool, tx pgx.Tx) context.Context {
 	return context.WithValue(ctx, transactionKey{}, transactionScope{pool: pool, tx: tx})
 }
 
-// Exec 在匹配连接池的事务作用域中执行；普通调用仍使用连接池。
-func Exec(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgconn.CommandTag, error) {
+// Tx 返回绑定到当前连接池的事务，跨库调用返回错误。
+func Tx(ctx context.Context, pool *pgxpool.Pool) (pgx.Tx, bool, error) {
 	if err := CheckPool(ctx, pool); err != nil {
-		return pgconn.CommandTag{}, err
+		return nil, false, err
 	}
 	if scope, ok := ctx.Value(transactionKey{}).(transactionScope); ok {
-		return scope.tx.Exec(ctx, sql, args...)
+		return scope.tx, true, nil
+	}
+	return nil, false, nil
+}
+
+// Exec 在匹配连接池的事务作用域中执行；普通调用仍使用连接池。
+func Exec(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgconn.CommandTag, error) {
+	tx, joined, err := Tx(ctx, pool)
+	if err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	if joined {
+		return tx.Exec(ctx, sql, args...)
 	}
 	return pool.Exec(ctx, sql, args...)
 }

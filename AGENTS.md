@@ -1,8 +1,6 @@
 # yanshi
 
-分布式 Agent 运行时基础设施，Go 实现。提交前须完整通过 `make check`。依赖见 [开发说明](README.md#开发)，集成测试的默认开关见 [Makefile](Makefile)。
-
-子代理只交回结论，原文不进主上下文：架构双模型讨论、多文件代码实现、必要独立评审，以及大范围查询定位与 `check` / `sim` / `eval` / `go test` 检查，均按 `dispatch` skill（`.agents/skills/dispatch/SKILL.md`）派发。
+分布式 Agent 运行时基础设施，Go 实现。改动代码时提交前须完整通过 `make check`；仅改文档的提交只需跑 `go run ./scripts/docrefs`。依赖见 [开发说明](README.md#开发)，集成测试的默认开关见 [Makefile](Makefile)。
 
 ## 先读
 
@@ -22,8 +20,8 @@
 
 ## 不变量
 
-- **分层边界与载荷不透明（ADR-0073）。** L0 内核只守不可绕过的安全、持久化、并发提交、副作用对账与四项一等标准设施；新增业务规则、上下文策略、卡片/记忆 Schema 与协作拓扑一律留在 L1/L2，不进入 L0。L1 决策运行时不得持有绕过 L0 审批的高危凭据；未知强制约束/效果/授权语义须 Fail-closed。
-- **Event 日志是唯一事实源与三态解耦。** 状态只由 `session.Reduce` 投影；写入经 `session.Store.Update`（乐观并发冲突后重算）；改动 `Apply` 或 `State` 字段时递增 `session.ProjectionVersion`。按 ADR-0073 演进时，须区分不可变事件历史、小体量精确恢复快照与有损摘要检查点（摘要不得污染精确恢复态，且须随原文删除/更正失效），跨任务业务主数据严禁在 L0 双写。
+- **分层边界与载荷不透明（ADR-0073）。** L0 内核只守不可绕过的安全、持久化、并发提交、副作用对账与四项一等标准设施；新增业务规则、上下文策略、卡片/记忆 Schema 与协作拓扑一律留在 L1/L2，不进入 L0。L1 决策运行时不得持有绕过 L0 审批的高危凭据；未知强制约束/效果/授权语义须 Fail-closed。包分层单向依赖由 `make lint` 中的 `scripts/archlint` 静态门禁强制检查。
+- **Event 日志是唯一事实源与三态解耦。** 状态只由 `session.Reduce` 投影；写入经 `session.Store.Update`（乐观并发冲突后重算）；改动 `Apply` 或 `State` 字段时递增 `session.ProjectionVersion`。`SessionClosed` 后仅允许追加 `ScheduleSkipped` 与符合条件的迟到效果证据 `EffectEvidenceRecorded`（ADR-0074），物理删除墓碑仍绝对优先（ADR-0015）。按 ADR-0073 演进时，须区分不可变事件历史、小体量精确恢复快照与有损摘要检查点（摘要不得污染精确恢复态，且须随原文删除/更正失效），跨任务业务主数据严禁在 L0 双写。
 - **契约在 `proto/`。** 改 `.proto` 后运行 `make gen`，`gen/` 与 `sdk/web/src/gen/` 一并提交；只做向后兼容修改（`buf breaking`），协议/业务状态/能力语义分别版本化。
 - **Worker.Step 是确定性单步。** 时间取 `clock.Clock`，ID 取 `ids.Generator`，影响结果的逻辑留在同步路径内，供 `internal/sim` 步间注错。
 - **请求前缀保持稳定（当前内置循环基线，目标归 L1/L2）。** 现行内置循环中，系统指令只放 AgentDef 指令，召回放 Run 位置（`runtime.Transcript`），工具按名称排序，Run 内只在尾部追加；改动后用评测"缓存命中"列确认无退化。按 ADR-0073，上下文组装与前缀策略随演进迁至 L1/L2，L0 模型流网关负责前缀缓存治理与预算控制。

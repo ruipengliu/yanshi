@@ -54,7 +54,11 @@ type State struct {
 	// 设备结果、到期或用户取消之后移出；Session 关闭后保留（不再有事件，关闭方据此撤回投递）。
 	Background map[string]*BackgroundCall
 	// 失效声明仍保留，以保证 ID 不复用及创建重试幂等。
-	Schedules map[string]*Schedule
+	Schedules  map[string]*Schedule
+	Executions map[string]*Execution
+	// 派发资格在关闭后仍保留，迟到证据不得为未派发效果创造资格。
+	DispatchedEffects map[string]bool
+	EffectStates      map[string]EffectTrack
 	// 只在同批 Fired 与紧随的 RunRequested 之间存在。
 	pendingSchedule *v1.Event
 }
@@ -99,6 +103,9 @@ func (s *State) Clone() *State {
 	// 条目不再修改（了结时整条移出），共享即可。
 	cp.Background = maps.Clone(s.Background)
 	cp.Schedules = maps.Clone(s.Schedules)
+	cp.Executions = maps.Clone(s.Executions)
+	cp.DispatchedEffects = maps.Clone(s.DispatchedEffects)
+	cp.EffectStates = maps.Clone(s.EffectStates)
 	return &cp
 }
 
@@ -129,9 +136,10 @@ func (s *State) after(events ...*v1.Event) (*State, error) {
 }
 
 func withSeq(e *v1.Event, seq uint64) *v1.Event {
-	cp := &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: seq, Time: e.GetTime()}
-	cp.Payload = e.Payload
-	return cp
+	return &v1.Event{
+		Id: e.GetId(), SessionId: e.GetSessionId(), Seq: seq, Time: e.GetTime(),
+		Envelope: e.GetEnvelope(), Payload: e.GetPayload(),
+	}
 }
 
 // Apply 把一个事件应用到状态上；事件违反状态机时返回错误且状态不变。

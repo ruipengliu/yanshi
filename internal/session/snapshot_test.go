@@ -211,7 +211,7 @@ func TestSnapshotIgnoredAfterLogDeleted(t *testing.T) {
 // 否则从快照恢复会悄悄丢失它——而 Equal 按快照比较，看不出差别。
 func TestSnapshotCoversEveryField(t *testing.T) {
 	covered := map[string][]string{
-		"State":          {"SessionID", "Seq", "Created", "Agent", "Closed", "Compaction", "CompactedAt", "Runs", "Past", "History", "callIDsOld", "callIDs", "Inputs", "ActiveCall", "Delegated", "Background", "Schedules", "SupersededRuns", "SupersededCardCalls"},
+		"State":          {"SessionID", "Seq", "Created", "Agent", "Closed", "Compaction", "CompactedAt", "Runs", "Past", "History", "callIDsOld", "callIDs", "Inputs", "ActiveCall", "Delegated", "Background", "Schedules", "SupersededRuns", "SupersededCardCalls", "Executions", "DispatchedEffects", "EffectStates"},
 		"RunSummary":     {"ID", "Status", "RequestedAt", "Attempt", "Turns", "FromBackground"},
 		"Run":            {"ID", "Status", "RequestedAt", "Attempt", "LiveEndpoint", "Takeovers", "StalledTakeovers", "Turns", "Recall", "Recalled", "Calls", "SuspendReason", "SuspendedUntil", "ModerationWaits", "ModerationWaitSince", "Compactions", "OutputTokens", "Resume", "Decisions", "FromBackground", "Request", "RequestedSeq", "Steered", "LoopState", "LoopStateVersion"},
 		"Call":           {"Call", "StartedAttempts", "StartedReadOnly", "NodeID", "Deadline", "DispatchedAt", "Done", "Background", "Approval"},
@@ -220,8 +220,10 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 		"Approval":       {"Summary", "Deadline", "Decided", "Approved"},
 		"InputRef":       {"ID", "RunID", "Steered", "Answered"},
 		"ActiveCall":     {"ID", "DeviceID", "StartedAt"},
+		"Execution":      {"ExecID", "BizVersion", "ExecEpoch", "StateRev", "ConsumedSeq", "ExactSnapshot", "ExactSnapshotRef", "BizStateVersion", "Active", "Status"},
+		"EffectTrack":    {"OutcomeKnowledge", "CancelDisposition"},
 	}
-	for _, v := range []any{session.State{}, session.RunSummary{}, session.Run{}, session.Call{}, session.Approval{}, session.InputRef{}, session.ActiveCall{}, session.BackgroundCall{}, session.Schedule{}} {
+	for _, v := range []any{session.State{}, session.RunSummary{}, session.Run{}, session.Call{}, session.Approval{}, session.InputRef{}, session.ActiveCall{}, session.BackgroundCall{}, session.Schedule{}, session.Execution{}, session.EffectTrack{}} {
 		typ := reflect.TypeOf(v)
 		want := covered[typ.Name()]
 		var got []string

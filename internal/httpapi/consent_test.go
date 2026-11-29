@@ -12,23 +12,25 @@ import (
 	"yanshi/internal/consent"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/memory"
+	"yanshi/internal/service"
 )
 
 // TestConsentHTTP：业务线服务端登记与撤回 EndUser 对健康信息的单独同意（ADR-0022 修订）。只接受服务令牌；登记之后健康信息
 // 才能写入，撤回立即停止，purge 一并删除；注销账号删除同意记录，之后的登记按删除屏障返回 404。
 func TestConsentHTTP(t *testing.T) {
-	e := newAuthzEnv(t)
+	e := newAuthzFixture(t)
+	h := e.api.Handler()
 	ctx := context.Background()
 	token := e.token(t, "demo/", time.Hour)
 	userToken := e.token(t, "demo/u1", time.Hour)
 	path := "/v1/end_users/u1/consents/health"
 	request := func(method, path, tok string, want int) string {
 		t.Helper()
-		code, result := e.do(t, method, path, tok, nil)
-		if code != want {
-			t.Fatalf("%s %s = %d %s, want %d", method, path, code, result, want)
+		w := serveConsentRequest(h, method, path, tok)
+		if w.Code != want {
+			t.Fatalf("%s %s = %d %s, want %d", method, path, w.Code, w.Body, want)
 		}
-		return result
+		return w.Body.String()
 	}
 	var calls int
 	saveHealth := func() error {
@@ -42,7 +44,7 @@ func TestConsentHTTP(t *testing.T) {
 	}
 	request("PUT", path, userToken, http.StatusForbidden)
 	request("DELETE", path, userToken, http.StatusForbidden)
-	request("PUT", "/v1/end_users/u1/consents/finance", token, http.StatusBadRequest)
+	request("PUT", "/v1/end_users/u1/consents/Finance", token, http.StatusBadRequest)
 	request("PUT", path+"?business_line=other", token, http.StatusForbidden)
 	request("PUT", path, e.token(t, "other/", time.Hour), http.StatusBadRequest) // other 未开启健康信息
 	request("DELETE", path+"?purge=maybe", token, http.StatusBadRequest)
@@ -102,10 +104,48 @@ func TestConsentHTTP(t *testing.T) {
 	request("PUT", path, token, http.StatusNotFound)
 }
 
+func TestSensitiveConsentHTTP(t *testing.T) {
+	e := newAuthzFixture(t)
+	h := e.api.Handler()
+	const kind consent.Kind = "finance:credit_report.v2"
+	path := "/v1/end_users/u1/consents/" + string(kind)
+	// other 未开启健康信息，仍可管理自定义类别。
+	token := e.token(t, "other/", time.Hour)
+	request := func(method, path, tok string, want int) service.ConsentStatus {
+		t.Helper()
+		w := serveConsentRequest(h, method, path, tok)
+		if w.Code != want {
+			t.Fatalf("%s %s = %d %s, want %d", method, path, w.Code, w.Body, want)
+		}
+		var status service.ConsentStatus
+		if want == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || status.Kind != kind || status.Purged != nil {
+				t.Fatalf("consent response = %s, %v", w.Body, err)
+			}
+		}
+		return status
+	}
+	request(http.MethodPut, path, e.token(t, "other/u1", time.Hour), http.StatusForbidden)
+	request(http.MethodPut, path+"?business_line=demo", token, http.StatusForbidden)
+	request(http.MethodPut, "/v1/end_users/u1/consents/finance%2Fcredit", token, http.StatusBadRequest)
+	if status := request(http.MethodPut, path, token, http.StatusOK); status.GrantedAt == nil {
+		t.Fatal("grant did not return granted_at")
+	}
+	request(http.MethodDelete, path+"?purge=true", token, http.StatusBadRequest)
+	if at, err := e.api.Service.GetAuthoritativeConsent(context.Background(), "other", "u1", kind); err != nil || at.IsZero() {
+		t.Fatalf("rejected purge changed consent: %v, %v", at, err)
+	}
+	if status := request(http.MethodDelete, path+"?purge=false", token, http.StatusOK); status.GrantedAt != nil {
+		t.Fatal("withdrawal returned granted_at")
+	}
+	if at, err := e.api.Service.GetAuthoritativeConsent(context.Background(), "other", "u1", kind); err != nil || !at.IsZero() {
+		t.Fatalf("withdrawal left consent: %v, %v", at, err)
+	}
+}
+
 func TestConsentHTTPDevelopmentBusinessLine(t *testing.T) {
-	e := newAuthzEnv(t)
-	srv := httptest.NewServer((&httpapi.Server{Service: e.api.Service, Memory: e.api.Memory}).Handler())
-	defer srv.Close()
+	e := newAuthzFixture(t)
+	h := (&httpapi.Server{Service: e.api.Service, Memory: e.api.Memory}).Handler()
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -117,17 +157,19 @@ func TestConsentHTTPDevelopmentBusinessLine(t *testing.T) {
 		{"DELETE", "/v1/end_users/u1/consents/health", 400},
 		{"DELETE", "/v1/end_users/u1/consents/health?business_line=demo&purge=true", 200},
 	} {
-		req, err := http.NewRequest(tc.method, srv.URL+tc.path, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != tc.want {
-			t.Fatalf("%s %s = %d, want %d", tc.method, tc.path, resp.StatusCode, tc.want)
+		w := serveConsentRequest(h, tc.method, tc.path, "")
+		if w.Code != tc.want {
+			t.Fatalf("%s %s = %d, want %d", tc.method, tc.path, w.Code, tc.want)
 		}
 	}
+}
+
+func serveConsentRequest(h http.Handler, method, path, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
 }

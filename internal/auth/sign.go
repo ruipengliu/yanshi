@@ -17,7 +17,7 @@ import (
 )
 
 // SigningKey 是业务线的私钥。它只供开发工具与测试扮演业务线服务端签发令牌；
-// yanshi 服务本身从不加载私钥（ADR-0014）。
+// yanshi 服务本身只加载业务线的公钥（ADR-0014）。
 type SigningKey struct {
 	KID          string
 	BusinessLine string

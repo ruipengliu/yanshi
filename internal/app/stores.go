@@ -3,13 +3,20 @@
 package app
 
 import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/artifact"
 	"yanshi/internal/artifact/pgartifact"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
 	"yanshi/internal/consent/pgconsent"
+	"yanshi/internal/effect"
+	"yanshi/internal/effect/pgeffect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/eventlog/pglog"
@@ -29,6 +36,7 @@ import (
 	"yanshi/internal/presence/pgpresence"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/sandbox/pgsandbox"
+	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/session/pgsnapshot"
 	"yanshi/internal/shard"
@@ -41,11 +49,14 @@ import (
 
 // Stores 是一套存储实现。同一套中的各存储必须落在同一个存储系统上：Waking 是 Log 与 Queue 的原子组合。
 type Stores struct {
-	pgPool *pgxpool.Pool
-	shards *storeRouter
-	Outbox outbox.Store
-	Log    eventlog.Log
-	Queue  workqueue.Queue
+	pgPool           *pgxpool.Pool
+	memTx            *effect.MemTx
+	shards           *storeRouter
+	Outbox           outbox.Store
+	Effects          effect.Effects
+	ProposalReceipts effect.ProposalReceipts
+	Log              eventlog.Log
+	Queue            workqueue.Queue
 	// Waking 是 Log 与 Queue 的原子组合（session.Store.CommitAndWake）。
 	Waking eventlog.WakingLog
 	Dir    node.Directory
@@ -75,13 +86,131 @@ type Stores struct {
 func Memory(clk clock.Clock) Stores {
 	o := memoutbox.New()
 	l, q := memlog.NewWithOutbox(o), memqueue.New(clk)
+	d := lifecycle.NewMemDeletionsWithOutbox(o)
+	effects, proposals, tx := effect.NewMemWithTx(clk, d)
 	return Stores{
-		Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: node.NewMemDirectory(clk), Inbox: node.NewMemInbox(),
+		memTx: tx, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: node.NewMemDirectory(clk), Inbox: node.NewMemInbox(),
 		SandboxQueue: memqueue.New(clk), Ledger: sandbox.NewMemLedger(), Activity: sandbox.NewMemActivity(),
-		ArtifactMeta: artifact.NewMemMeta(), Index: lifecycle.NewMemIndex(), Deletions: lifecycle.NewMemDeletionsWithOutbox(o),
+		ArtifactMeta: artifact.NewMemMeta(), Index: lifecycle.NewMemIndex(), Deletions: d, Effects: effects, ProposalReceipts: proposals,
 		JanitorQueue: memqueue.New(clk), Memories: memory.NewMemStore(), Grants: memory.NewMemGrants(),
 		Snapshots: session.NewMemSnapshots(), Usage: usage.NewMem(), Tiers: usage.NewMemTiers(), Consents: consent.NewMem(), Presence: presence.NewMem(), Push: notify.NewMemRegistry(),
 	}
+}
+
+func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
+	if s.shards != nil {
+		return s.shards.executionTx(base)
+	}
+	if s.Log == nil || s.Effects == nil || s.ProposalReceipts == nil || (s.pgPool == nil && s.memTx == nil) {
+		return nil
+	}
+	return func(ctx context.Context, sid string, fn func(context.Context, service.ExecutionStores) error) error {
+		store := *base
+		store.Log, store.Waking, store.Deletions = s.Log, s.Waking, s.Deletions
+		// 投影缓存与写后删除复查由事务外路径负责。
+		store.Snapshots, store.Outbox = nil, nil
+		exec := service.ExecutionStores{Store: &store, Proposals: s.ProposalReceipts, Effects: s.Effects}
+		if s.pgPool != nil {
+			if err := pg.CheckPool(ctx, nil); err != nil {
+				return err
+			}
+			return pgx.BeginTxFunc(ctx, s.pgPool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+				// 首次读取回执前串行化同一 Session 的执行提交，确保并发重试能读到原回执。
+				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "execution:"+sid); err != nil {
+					return err
+				}
+				txCtx := pgeffect.WithTx(ctx, s.pgPool, tx)
+				if err := fn(txCtx, exec); err != nil {
+					return err
+				}
+				return checkExecutionTombstone(txCtx, s.Deletions, sid)
+			})
+		}
+		return s.memTx.Run(ctx, sid, func(txCtx context.Context) error {
+			pending := &memExecutionAppend{sid: sid}
+			store.Log = memExecutionLog{store.Log, pending}
+			if store.Waking != nil {
+				store.Waking = memExecutionWaking{store.Waking, pending}
+			}
+			if err := fn(txCtx, exec); err != nil {
+				return err
+			}
+			if err := checkExecutionTombstone(txCtx, s.Deletions, sid); err != nil {
+				return err
+			}
+			if pending.commit != nil {
+				return pending.commit()
+			}
+			return nil
+		})
+	}
+}
+
+func checkExecutionTombstone(ctx context.Context, d lifecycle.Deletions, sid string) error {
+	if d == nil {
+		return nil
+	}
+	gone, err := lifecycle.Deleted(ctx, d, sid)
+	if gone {
+		return effect.ErrDeleted
+	}
+	return err
+}
+
+// 内存事务在回调成功后才用原子追加发布事件、信封与唤醒，保证发布后再无可失败步骤。
+type memExecutionAppend struct {
+	sid    string
+	commit func() error
+}
+
+func (a *memExecutionAppend) stage(sid string, seq uint64, events int, write func() error) (uint64, error) {
+	if sid != a.sid || a.commit != nil {
+		return 0, fmt.Errorf("%w: memory execution transaction requires a single append to its session", effect.ErrInvalid)
+	}
+	a.commit = write
+	return seq + uint64(events), nil
+}
+
+type memExecutionLog struct {
+	eventlog.Log
+	pending *memExecutionAppend
+}
+
+func (l memExecutionLog) Append(ctx context.Context, sid string, seq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+	return l.pending.stage(sid, seq, len(events), func() error {
+		_, err := l.Log.Append(ctx, sid, seq, envelopes, events...)
+		return err
+	})
+}
+
+func (l memExecutionLog) Delete(context.Context, string) error {
+	return fmt.Errorf("%w: cannot delete the log inside a memory execution transaction", effect.ErrInvalid)
+}
+
+type memExecutionWaking struct {
+	eventlog.WakingLog
+	pending *memExecutionAppend
+}
+
+func (w memExecutionWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+	return w.pending.stage(sid, seq, len(events), func() error {
+		_, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+		return err
+	})
+}
+
+// trackedExecutionWake 在分片模拟中标记待记入全局队列顺序的唤醒。
+type trackedExecutionWake struct {
+	eventlog.WakingLog
+	woke *bool
+}
+
+func (w trackedExecutionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+	head, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+	if err == nil {
+		*w.woke = true
+	}
+	return head, err
 }
 
 // Postgres 返回 PostgreSQL 上的存储；n 是该库的通知监听（须在运行）。多个进程共享同一套即构成分布式部署。
@@ -94,11 +223,13 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 	selectPool := ShardPoolSelector(pool, locator, id)
 	o := pgoutbox.Store{Pool: pool, Notifier: n, Shard: id}
 	l, q := pglog.New(pool, n), pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(n)
+	d := pglifecycle.Deletions{Pool: pool, Notifier: n}
+	effects, proposals := pgeffect.New(pool, clk, d)
 	return Stores{
 		pgPool: pool, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: pgnode.NewDirectory(pool, clk), Inbox: pgnode.NewInbox(pool, n),
 		SandboxQueue: pgqueue.New(pool, clk, pgqueue.Sandboxes).WithNotifier(n), Ledger: pgsandbox.Ledger{Pool: pool},
 		Activity: pgsandbox.Activity{Pool: pool}, ArtifactMeta: pgartifact.Meta{Pool: pool, Select: selectPool},
-		Index: pglifecycle.Index{Pool: pool, Select: selectPool}, Deletions: pglifecycle.Deletions{Pool: pool, Notifier: n},
+		Index: pglifecycle.Index{Pool: pool, Select: selectPool}, Deletions: d, Effects: effects, ProposalReceipts: proposals,
 		JanitorQueue: pgqueue.New(pool, clk, pgqueue.Janitor).WithNotifier(n), Memories: pgmemory.Store{Pool: pool}, Grants: pgmemory.Grants{Pool: pool},
 		Snapshots: pgsnapshot.Store{Pool: pool}, Usage: pgusage.Store{Pool: pool}, Presence: pgpresence.Store{Pool: pool, Notifier: n},
 		Push: pgnotify.Registry{Pool: pool}, Tiers: pgusage.Tiers{Pool: pool}, Consents: pgconsent.Store{Pool: pool},

@@ -1,0 +1,230 @@
+[
+  {
+    "name": "nested_and_array_order",
+    "input": " {\n \"z\": [3, {\"b\":true, \"a\":null}, [], {}], \"a\":{\"y\":false,\"x\":\"value\"} }\n",
+    "canonical": "{\"a\":{\"x\":\"value\",\"y\":false},\"z\":[3,{\"a\":null,\"b\":true},[],{}]}",
+    "params_sha256": "b4172ff3c2b9531a2a068a4da89876d9ba098d6f349053472f93fb58da688771"
+  },
+  {
+    "name": "utf16_property_order",
+    "input": "{\"\\ufb33\":\"Hebrew letter\",\"😀\":\"emoji\",\"€\":\"Euro\",\"ö\":\"Latin small letter\",\"1\":\"One\",\"\\r\":\"CR\",\"\\u0080\":\"Control\"}",
+    "canonical": "{\"\\r\":\"CR\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin small letter\",\"€\":\"Euro\",\"😀\":\"emoji\",\"דּ\":\"Hebrew letter\"}",
+    "params_sha256": "fcd1e956cdfc4c9da24a865c993994d17c114c3fc1fcf261c5172fa470ad26ca"
+  },
+  {
+    "name": "property_order_and_prototype_names",
+    "input": "{\"2\":2,\"constructor\":true,\"10\":10,\"__proto__\":false,\"01\":1,\"0\":0}",
+    "canonical": "{\"0\":0,\"01\":1,\"10\":10,\"2\":2,\"__proto__\":false,\"constructor\":true}",
+    "params_sha256": "c47a9dedc66a0f065a4bcfbb505fd249ecd641977cdd7566d76052bd9a92a972"
+  },
+  {
+    "name": "surrogate_pair_and_no_unicode_normalization",
+    "input": "{\"\\uD83D\\uDE00\":\"\\uD83D\\uDC31\",\"é\":\"composed\",\"e\\u0301\":\"decomposed\",\"\\uFFFD\":\"replacement character\"}",
+    "canonical": "{\"é\":\"decomposed\",\"é\":\"composed\",\"😀\":\"🐱\",\"�\":\"replacement character\"}",
+    "params_sha256": "08347363f868ceb387e24a8283ae8d423c50f89b31ff672eb15330c1b2dc6667"
+  },
+  {
+    "name": "escapes_and_controls",
+    "input": "[\"\\u0000\\u000B\\u000F\\u001F\\b\\t\\n\\f\\r\\\\\\/\\\"\\u003c\\u003e\\u0026\\u2028\\u2029\",\"\\\\uD800\"]",
+    "canonical": "[\"\\u0000\\u000b\\u000f\\u001f\\b\\t\\n\\f\\r\\\\/\\\"<>&\u2028\u2029\",\"\\\\uD800\"]",
+    "params_sha256": "bbde9a396fe27bc905744a72af8f1d132b0ccabfa5c17cf792b53355fc15a7b7"
+  },
+  {
+    "name": "safe_numeric_ranges_and_spellings",
+    "input": "[9007199254740991,-9007199254740991, -0, -0.000e+30, 4.500, 2E-3, 0.000001, 0.0000001, 1e-27, 333333333.3333333, 5e-324, 90071992547409910e-1, 1424953923781206.2, 9.999999999999997e-7]",
+    "canonical": "[9007199254740991,-9007199254740991,0,0,4.5,0.002,0.000001,1e-7,1e-27,333333333.3333333,5e-324,9007199254740991,1424953923781206.2,9.999999999999997e-7]",
+    "params_sha256": "df4c74d25a4fe1a271bb5214a5f3cda3a70e871da31cc3c7e2b2026721d4b5f5"
+  },
+  {
+    "name": "large_numbers_as_strings",
+    "input": "{\"id\":\"9007199254740992\",\"amount\":\"12.345678901234567890\"}",
+    "canonical": "{\"amount\":\"12.345678901234567890\",\"id\":\"9007199254740992\"}",
+    "params_sha256": "f287d0c5f7ae80fa58c83c22b8f191efcdfb1fbd674dac58ce98b04a49533148"
+  },
+  {
+    "name": "root_null",
+    "input": " \tnull\r\n",
+    "canonical": "null",
+    "params_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+  },
+  {
+    "name": "root_number",
+    "input": " 1.250E+0 ",
+    "canonical": "1.25",
+    "params_sha256": "004a9e0878ff83e6b91f50d50dad439d2065c6cbb0d20f1f328b2fd75e085d6a"
+  },
+  {
+    "name": "root_boolean",
+    "input": "true",
+    "canonical": "true",
+    "params_sha256": "b5bea41b6c623f7c09f1bf24dcae58ebab3c0cdd90ad966bc43a45b44867e12b"
+  },
+  {
+    "name": "root_string",
+    "input": "\"a\\u002Fb\"",
+    "canonical": "\"a/b\"",
+    "params_sha256": "f5effa31772a3689cb116700c569f4b72d765290968f099016a899ab6c1e4ee3"
+  },
+  {
+    "name": "empty_object",
+    "input": " { } ",
+    "canonical": "{}",
+    "params_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  {
+    "name": "empty_array",
+    "input": " [ ] ",
+    "canonical": "[]",
+    "params_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  },
+  {
+    "name": "duplicate_key",
+    "input": "{\"recipient\":\"first\",\"recipient\":\"second\"}",
+    "reject": true
+  },
+  {
+    "name": "escaped_duplicate_key",
+    "input": "{\"outer\":[{\"a\":1,\"\\u0061\":2}]}",
+    "reject": true
+  },
+  {
+    "name": "surrogate_pair_duplicate_key",
+    "input": "{\"😀\":1,\"\\uD83D\\uDE00\":2}",
+    "reject": true
+  },
+  {
+    "name": "unsafe_integer",
+    "input": "9007199254740992",
+    "reject": true
+  },
+  {
+    "name": "unsafe_negative_integer",
+    "input": "-9007199254740992",
+    "reject": true
+  },
+  {
+    "name": "rounded_integer",
+    "input": "9007199254740993",
+    "reject": true
+  },
+  {
+    "name": "unsafe_integer_exponent",
+    "input": "9.007199254740992e15",
+    "reject": true
+  },
+  {
+    "name": "unsafe_integral_float",
+    "input": "9007199254740992.0",
+    "reject": true
+  },
+  {
+    "name": "high_precision_float",
+    "input": "{\"amount\":0.10000000000000001}",
+    "reject": true
+  },
+  {
+    "name": "rounded_safe_integer",
+    "input": "4503599627370495.9",
+    "reject": true
+  },
+  {
+    "name": "rfc_rounding_edge",
+    "input": "1424953923781206.25",
+    "reject": true
+  },
+  {
+    "name": "overflow",
+    "input": "1e309",
+    "reject": true
+  },
+  {
+    "name": "underflow",
+    "input": "1e-400",
+    "reject": true
+  },
+  {
+    "name": "rounded_subnormal",
+    "input": "4.9e-324",
+    "reject": true
+  },
+  {
+    "name": "unpaired_high_surrogate_value",
+    "input": "\"\\uD800\"",
+    "reject": true
+  },
+  {
+    "name": "unpaired_high_surrogate_then_escape",
+    "input": "\"\\uD800\\u0061\"",
+    "reject": true
+  },
+  {
+    "name": "unpaired_low_surrogate_key",
+    "input": "{\"\\uDC00\":true}",
+    "reject": true
+  },
+  {
+    "name": "trailing_value",
+    "input": "{\"a\":1} true",
+    "reject": true
+  },
+  {
+    "name": "trailing_byte",
+    "input": "[]x",
+    "reject": true
+  },
+  {
+    "name": "unexpected_bom",
+    "input": "﻿{}",
+    "reject": true
+  },
+  {
+    "name": "non_json_whitespace",
+    "input": " {}",
+    "reject": true
+  },
+  {
+    "name": "empty_document",
+    "input": "",
+    "reject": true
+  },
+  {
+    "name": "unclosed_array",
+    "input": "[true",
+    "reject": true
+  },
+  {
+    "name": "trailing_comma",
+    "input": "{\"a\":1,}",
+    "reject": true
+  },
+  {
+    "name": "leading_zero",
+    "input": "[01]",
+    "reject": true
+  },
+  {
+    "name": "incomplete_exponent",
+    "input": "1e+",
+    "reject": true
+  },
+  {
+    "name": "invalid_escape",
+    "input": "\"\\x31\"",
+    "reject": true
+  },
+  {
+    "name": "literal_control",
+    "input": "\"a\nb\"",
+    "reject": true
+  },
+  {
+    "name": "nan",
+    "input": "NaN",
+    "reject": true
+  },
+  {
+    "name": "infinity",
+    "input": "Infinity",
+    "reject": true
+  }
+]

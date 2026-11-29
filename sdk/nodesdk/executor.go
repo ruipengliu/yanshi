@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"google.golang.org/protobuf/proto"
+
 	v1 "yanshi/gen/yanshi/v1"
 )
 
@@ -73,6 +75,8 @@ const DefaultLedgerRetention = 7 * 24 * time.Hour
 
 // Executor 以 call_id 去重地执行调用。并发安全。
 type Executor struct {
+	// Now 在开始使用 Executor 前设置，缺省使用本机时钟。
+	Now    func() time.Time
 	caps   map[string]Capability
 	ledger Ledger
 
@@ -142,7 +146,7 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 		}
 		// 先记、后清：此后完成的调用会发现标记并删除自己写下的记录；正在执行的随之取消。
 		e.mu.Lock()
-		e.forgotten[args.SessionID] = time.Now()
+		e.forgotten[args.SessionID] = e.now()
 		for _, r := range e.inflight {
 			if r.sessionID == args.SessionID {
 				r.cancel()
@@ -166,17 +170,20 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 		}
 	}()
 	if rec.State == StateDone {
-		return rec.Result, nil
+		return proto.CloneOf(rec.Result), nil
 	}
 	c, ok := e.caps[inv.GetCapability()]
 	var res *v1.InvokeResult
 	switch {
+	case rec.State == StateNew && inv.GetDeadline() != nil && !e.now().Before(inv.GetDeadline().AsTime()):
+		// 直接保存确认未执行的终态，重投和对账都看到同一结果。
+		res = errorResult(id, "deadline exceeded before execution; the call was not executed")
 	case !ok:
 		res = errorResult(id, fmt.Sprintf("capability %q is not provided by this node", inv.GetCapability()))
 	case rec.State == StateStarted && !c.Spec.GetIdempotent():
 		res = errorResult(id, "outcome unknown: the app stopped while executing this call; it was not retried")
 	default:
-		if err := e.ledger.Put(id, &Record{State: StateStarted, SessionID: sid, UpdatedAt: time.Now()}); err != nil {
+		if err := e.ledger.Put(id, &Record{State: StateStarted, SessionID: sid, UpdatedAt: e.now()}); err != nil {
 			return nil, err
 		}
 		content, err := c.Handler(context.WithValue(ctx, invocationKey{}, inv), inv.GetArgumentsJson())
@@ -190,10 +197,28 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 			res = &v1.InvokeResult{CallId: id, Content: validUTF8(content)}
 		}
 	}
-	if err := e.ledger.Put(id, &Record{State: StateDone, Result: res, SessionID: sid, UpdatedAt: time.Now()}); err != nil {
+	if err := e.ledger.Put(id, &Record{State: StateDone, Result: proto.CloneOf(res), SessionID: sid, UpdatedAt: e.now()}); err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// Status 返回最近一次落盘状态的副本。执行中的调用在处理函数开始前已记录为 StateStarted。
+func (e *Executor) Status(callID string) (*Record, error) {
+	rec, err := e.ledger.Get(callID)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := *rec
+	snapshot.Result = proto.CloneOf(rec.Result)
+	return &snapshot, nil
+}
+
+func (e *Executor) now() time.Time {
+	if e.Now != nil {
+		return e.Now()
+	}
+	return time.Now()
 }
 
 func (e *Executor) wasForgotten(sessionID string) bool {

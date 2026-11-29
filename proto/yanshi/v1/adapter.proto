@@ -1,0 +1,106 @@
+syntax = "proto3";
+
+package yanshi.v1;
+
+import "google/protobuf/timestamp.proto";
+import "yanshi/v1/event.proto";
+import "yanshi/v1/execution.proto";
+
+option go_package = "yanshi/gen/yanshi/v1;yanshiv1";
+
+message AdapterCapabilitySpec {
+  string capability_id = 1;
+  string capability_version = 2;
+  string canonicalizer_version = 3;
+  IdempotencyMode idempotency_mode = 4;
+  uint32 idempotency_window_seconds = 5;
+  ReconcileMode reconcile_mode = 6;
+  CancelMode cancel_mode = 7;
+  bool requires_prepare = 8;
+  repeated string allowed_data_labels = 9;
+  map<string, string> optional_meta = 10;
+}
+
+// 三种能力的 UNSPECIFIED 均按 NONE 解释，未知枚举值须拒绝。
+enum IdempotencyMode {
+  IDEMPOTENCY_MODE_UNSPECIFIED = 0;
+  IDEMPOTENCY_MODE_NONE = 1;
+  IDEMPOTENCY_MODE_KEYED_RETRY = 2;
+}
+
+enum ReconcileMode {
+  RECONCILE_MODE_UNSPECIFIED = 0;
+  RECONCILE_MODE_NONE = 1;
+  RECONCILE_MODE_POLL_BY_EFFECT_ID = 2;
+}
+
+enum CancelMode {
+  CANCEL_MODE_UNSPECIFIED = 0;
+  CANCEL_MODE_NONE = 1;
+  CANCEL_MODE_REQUEST = 2;
+}
+
+message PrepareRequest {
+  string effect_id = 1;
+  string capability_id = 2;
+  string capability_version = 3;
+  bytes params_json = 4;
+  string recipient = 5;
+  string resource = 6;
+}
+
+// 只读 Prepare 固化默认值、单位和资源版本，并以同一输入生成命令及展示。
+message PrepareResponse {
+  bytes immutable_command = 1;
+  bytes display_manifest_jcs = 2;
+  SafetyProjection safety_projection = 3;
+  string resource_version = 4;
+  string rejection_code = 5;
+}
+
+message DispatchRequest {
+  string effect_id = 1;
+  uint64 delivery_no = 2;
+  uint64 dispatch_epoch = 3;
+  string capability_proof = 4;
+  string immutable_command_ref = 5;
+  string capability_id = 6;
+  string capability_version = 7;
+  string params_sha256 = 8;
+  google.protobuf.Timestamp deadline = 9;
+}
+
+message DispatchResponse {
+  AdapterEvidence evidence = 1;
+}
+
+message ReconcileRequest {
+  string effect_id = 1;
+  string capability_id = 2;
+  string capability_version = 3;
+  uint64 dispatch_epoch = 4;
+}
+
+message ReconcileResponse {
+  AdapterEvidence evidence = 1;
+}
+
+message CancelEffectRequest {
+  string effect_id = 1;
+  string capability_id = 2;
+  string capability_version = 3;
+  uint64 dispatch_epoch = 4;
+  string reason = 5;
+}
+
+message CancelEffectResponse {
+  AdapterEvidence evidence = 1;
+}
+
+// 结果知识和取消处置分别回报。收到取消请求不能证明效果未执行。
+message AdapterEvidence {
+  string receiver_receipt_id = 1;
+  OutcomeKnowledge outcome_knowledge = 2;
+  CancelDisposition cancel_disposition = 3;
+  string evidence_ref = 4;
+}

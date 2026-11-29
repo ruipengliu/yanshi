@@ -1,0 +1,299 @@
+package effect
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"google.golang.org/protobuf/proto"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/artifact"
+	"yanshi/internal/auth"
+	"yanshi/internal/clock"
+	"yanshi/internal/ids"
+	"yanshi/internal/jcs"
+)
+
+const MaxApprovalTTL = 5 * time.Minute
+
+type ContentCheck func(context.Context, *v1.SafetyProjection) error
+
+type ApprovalTarget struct {
+	Key
+	Audience, Domain, CapabilityID, CapabilityVersion string
+	Recipient, Resource, Approver                     string
+	RevocationEpoch                                   uint64
+}
+
+// ApprovalInput 的能力声明与 Prepare 响应须来自受信目录与只读适配器。
+type ApprovalInput struct {
+	ApprovalTarget
+	RequiresPrepare bool
+	ParamsJSON      []byte
+	RequiredParams  []string
+	Projection      *v1.SafetyProjection
+	Prepared        *v1.PrepareResponse
+}
+
+type ApprovalBinding struct {
+	ParamsSHA256, ProjectionSHA256 string
+}
+
+type ApprovalProof struct {
+	Token string
+	ID    string
+}
+
+type ProofVerifier interface {
+	VerifyApprovalProof(string, string, auth.ApprovalProofBinding) (auth.KernelTokenLifetime, error)
+}
+
+type verificationStage uint8
+
+const (
+	approvalStage verificationStage = iota + 1
+	dispatchStage
+	executionStage
+)
+
+// VerifiedApproval 只由验签入口生成，交给对应的账本操作消费。
+type VerifiedApproval struct {
+	target  ApprovalTarget
+	binding ApprovalBinding
+	life    auth.KernelTokenLifetime
+	stage   verificationStage
+}
+
+func (v VerifiedApproval) matches(e Effect, stage verificationStage, now time.Time) error {
+	t := v.target
+	if v.stage != stage || now.Before(v.life.IssuedAt) || !now.Before(v.life.ExpiresAt) ||
+		t.Key != e.Key || t.CapabilityID != e.CapabilityID || t.CapabilityVersion != e.CapabilityVersion ||
+		t.Recipient != e.Recipient || t.Resource != e.Resource ||
+		v.binding.ParamsSHA256 != e.ParamsSHA256 || v.binding.ProjectionSHA256 != e.ProjectionSHA256 ||
+		(e.ApprovalProofID != "" && v.life.JTI != e.ApprovalProofID) ||
+		!sameSlot(e.SessionID, v.life.JTI) {
+		return auth.ErrInvalidKernelToken
+	}
+	return nil
+}
+
+type Approval struct {
+	Clock        clock.Clock
+	IDs          ids.Generator
+	Artifacts    artifact.MetaStore
+	CheckContent ContentCheck
+}
+
+func digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// Bind 对参数或不可变命令重算摘要，并核对展示所用的目的端和受管工件。
+func (a Approval) Bind(ctx context.Context, in ApprovalInput) (ApprovalBinding, error) {
+	if !sameSlot(in.SessionID, in.EffectID) || in.CapabilityID == "" || in.Recipient == "" {
+		return ApprovalBinding{}, ErrInvalid
+	}
+	var params, payload string
+	var err error
+	projection := in.Projection
+	if in.RequiresPrepare {
+		p := in.Prepared
+		if p == nil || len(p.ProtoReflect().GetUnknown()) != 0 || p.RejectionCode != "" ||
+			p.ResourceVersion == "" || len(p.ImmutableCommand) == 0 || in.Projection != nil || len(in.ParamsJSON) != 0 {
+			return ApprovalBinding{}, ErrInvalid
+		}
+		canonical, err := jcs.Canonicalize(p.DisplayManifestJcs)
+		if err != nil || !bytes.Equal(canonical, p.DisplayManifestJcs) {
+			return ApprovalBinding{}, ErrInvalid
+		}
+		manifest, err := jcs.ParamsSHA256(p.DisplayManifestJcs)
+		if err != nil {
+			return ApprovalBinding{}, err
+		}
+		payload, projection = digest(p.ImmutableCommand), p.SafetyProjection
+		// 单独绑定资源版本；固定长度摘要使命令与清单的边界唯一。
+		params = digest([]byte("yanshi.prepare.v1\x00" + payload + manifest + p.ResourceVersion))
+	} else {
+		if in.Prepared != nil {
+			return ApprovalBinding{}, ErrInvalid
+		}
+		params, err = jcs.ParamsSHA256(in.ParamsJSON)
+		if err != nil {
+			return ApprovalBinding{}, err
+		}
+		if len(in.RequiredParams) != 0 {
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(in.ParamsJSON, &fields) != nil {
+				return ApprovalBinding{}, ErrInvalid
+			}
+			for _, name := range in.RequiredParams {
+				if value, ok := fields[name]; !ok || bytes.Equal(value, []byte("null")) {
+					return ApprovalBinding{}, ErrInvalid
+				}
+			}
+		}
+		payload = params
+	}
+	projectionSHA, err := a.ValidateSafetyProjection(ctx, in.SessionID, in.Recipient, payload, projection)
+	if err != nil {
+		return ApprovalBinding{}, err
+	}
+	// JWT 的能力版本可能在多个能力间重用，投影绑定同时固定能力和 Session 归属。
+	return ApprovalBinding{params, digest([]byte("yanshi.approval-projection.v1\x00" + projectionSHA + in.SessionID + "\x00" + in.CapabilityID))}, nil
+}
+
+func (a Approval) ValidateSafetyProjection(ctx context.Context, sessionID, recipient, payloadSHA string, p *v1.SafetyProjection) (string, error) {
+	if p == nil || len(p.ProtoReflect().GetUnknown()) != 0 || recipient == "" || p.Recipient != recipient ||
+		!utf8.ValidString(recipient) || !validDigest(payloadSHA) || p.PayloadSha256 != payloadSHA {
+		return "", ErrInvalid
+	}
+	if _, err := ids.SessionSlotOf(sessionID); err != nil {
+		return "", ErrInvalid
+	}
+	for _, text := range p.Texts {
+		if !utf8.ValidString(text) {
+			return "", ErrInvalid
+		}
+	}
+	for _, ref := range p.ArtifactRefs {
+		id, ok := artifact.ParseURI(ref)
+		if !ok || !sameSlot(sessionID, id) || a.Artifacts == nil {
+			return "", ErrInvalid
+		}
+		m, err := a.Artifacts.Get(ctx, sessionID, id)
+		if err != nil {
+			return "", err
+		}
+		if m == nil || m.ID != id || m.SessionID != sessionID {
+			return "", ErrInvalid
+		}
+	}
+	for _, raw := range p.ExternalUrls {
+		if !validExternalURL(raw) {
+			return "", ErrInvalid
+		}
+	}
+	projected := struct {
+		Texts        []string `json:"texts,omitempty"`
+		ArtifactRefs []string `json:"artifact_refs,omitempty"`
+		ExternalURLs []string `json:"external_urls,omitempty"`
+		Recipient    string   `json:"recipient"`
+		PayloadSHA   string   `json:"payload_sha256"`
+	}{p.Texts, p.ArtifactRefs, p.ExternalUrls, p.Recipient, p.PayloadSha256}
+	raw, err := json.Marshal(projected)
+	if err != nil {
+		return "", err
+	}
+	sha, err := jcs.ParamsSHA256(raw)
+	if err != nil {
+		return "", err
+	}
+	if a.CheckContent != nil {
+		if err := a.CheckContent(ctx, proto.CloneOf(p)); err != nil {
+			return "", err
+		}
+	}
+	return sha, nil
+}
+
+func validExternalURL(raw string) bool {
+	if !utf8.ValidString(raw) || strings.ContainsAny(raw, "\\\r\n\t") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Opaque != "" || (u.Port() != "" && u.Port() != "443") {
+		return false
+	}
+	labels := strings.Split(strings.ToLower(u.Hostname()), ".")
+	if len(labels) < 2 {
+		return false
+	}
+	tld := labels[len(labels)-1]
+	if tld == "" || tld[0] < 'a' || tld[0] > 'z' {
+		return false
+	}
+	switch tld {
+	case "local", "localhost", "internal", "lan":
+		return false
+	}
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			letter := r >= 'a' && r <= 'z'
+			if !letter && r != '-' && (r < '0' || r > '9') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func tokenBinding(t ApprovalTarget, b ApprovalBinding) auth.ApprovalProofBinding {
+	return auth.ApprovalProofBinding{
+		Audience: t.Audience, EffectID: t.EffectID, CapabilityVersion: t.CapabilityVersion,
+		Resource: t.Resource, ParamsSHA256: b.ParamsSHA256, ProjectionSHA256: b.ProjectionSHA256,
+		Approver: t.Approver, RevocationEpoch: t.RevocationEpoch,
+	}
+}
+
+func (a Approval) Sign(ctx context.Context, r *auth.KernelKeyring, in ApprovalInput, ttl time.Duration) (ApprovalProof, error) {
+	if ttl <= 0 || ttl > MaxApprovalTTL || a.Clock == nil || a.IDs == nil || r == nil {
+		return ApprovalProof{}, ErrInvalid
+	}
+	b, err := a.Bind(ctx, in)
+	if err != nil {
+		return ApprovalProof{}, err
+	}
+	id, err := a.IDs.ForSession("proof", in.SessionID)
+	if err != nil {
+		return ApprovalProof{}, err
+	}
+	now := a.Clock.Now()
+	token, err := r.SignApprovalProof(in.Domain, tokenBinding(in.ApprovalTarget, b), auth.KernelTokenLifetime{
+		JTI: id, IssuedAt: now, ExpiresAt: now.Add(ttl),
+	})
+	if err != nil {
+		return ApprovalProof{}, err
+	}
+	return ApprovalProof{Token: token, ID: id}, nil
+}
+
+func (a Approval) VerifyApproval(ctx context.Context, v ProofVerifier, token string, in ApprovalInput) (VerifiedApproval, error) {
+	return a.verify(ctx, v, token, in, approvalStage)
+}
+
+func (a Approval) VerifyDispatch(ctx context.Context, v ProofVerifier, token string, in ApprovalInput) (VerifiedApproval, error) {
+	return a.verify(ctx, v, token, in, dispatchStage)
+}
+
+func (a Approval) VerifyExecution(ctx context.Context, v ProofVerifier, token string, in ApprovalInput) (VerifiedApproval, error) {
+	return a.verify(ctx, v, token, in, executionStage)
+}
+
+func (a Approval) verify(ctx context.Context, v ProofVerifier, token string, in ApprovalInput, stage verificationStage) (VerifiedApproval, error) {
+	if v == nil {
+		return VerifiedApproval{}, ErrInvalid
+	}
+	b, err := a.Bind(ctx, in)
+	if err != nil {
+		return VerifiedApproval{}, err
+	}
+	life, err := v.VerifyApprovalProof(token, in.Domain, tokenBinding(in.ApprovalTarget, b))
+	if err != nil {
+		return VerifiedApproval{}, err
+	}
+	if !sameSlot(in.SessionID, life.JTI) || life.ExpiresAt.Sub(life.IssuedAt) > MaxApprovalTTL {
+		return VerifiedApproval{}, auth.ErrInvalidKernelToken
+	}
+	return VerifiedApproval{in.ApprovalTarget, b, life, stage}, nil
+}

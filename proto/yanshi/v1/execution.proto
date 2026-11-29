@@ -1,0 +1,172 @@
+syntax = "proto3";
+
+package yanshi.v1;
+
+import "google/protobuf/timestamp.proto";
+import "yanshi/v1/event.proto";
+
+option go_package = "yanshi/gen/yanshi/v1;yanshiv1";
+
+message NegotiateRequest {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  repeated string supported_mandatory_kinds = 3;
+  // TIER_L0_MEDIATED 或 TIER_STEP_CHECKPOINT。
+  string guarantee_tier = 4;
+  repeated string required_semantics = 5;
+}
+
+message NegotiateResponse {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  repeated string supported_mandatory_kinds = 3;
+  string guarantee_tier = 4;
+  repeated string required_semantics = 5;
+  string rejection_code = 6;
+}
+
+message DecideRequest {
+  string session_id = 1;
+  string exec_id = 2;
+  string biz_version = 3;
+  uint64 exec_epoch = 4;
+  uint64 state_rev = 5;
+  // 内联上限 64 KiB，超过时使用不可变工件引用。
+  bytes exact_snapshot = 6;
+  string exact_snapshot_artifact_ref = 7;
+  string biz_state_version = 8;
+  uint64 facts_through = 9;
+  uint64 consumed_seq = 10;
+  // 固定读取上界内的增量事实，提交中的私有恢复状态必须先剥离。
+  repeated Event new_facts = 11;
+  repeated SummaryCheckpointMeta valid_summaries = 12;
+  repeated CapabilitySummary capabilities = 13;
+  string step_token = 14;
+  repeated string allowed_models = 15;
+  repeated string active_data_labels = 16;
+  map<string, string> optional_meta = 17;
+}
+
+message Proposal {
+  // 丢回包时用同一标识和同一提案重试。
+  string proposal_id = 1;
+  string exec_id = 2;
+  uint64 exec_epoch = 3;
+  uint64 expected_state_rev = 4;
+  uint64 consumed_seq = 5;
+  CommitBarrier barrier = 6;
+  bytes new_exact_snapshot = 7;
+  string new_exact_snapshot_artifact_ref = 8;
+  string biz_state_version = 9;
+  repeated EffectIntent intents = 10;
+  repeated SummaryProposal summaries = 11;
+  WaitOrDone control = 12;
+  repeated MandatoryConstraint mandatory = 13;
+  // 仅此容器的扩展键可忽略。
+  map<string, string> optional_meta = 14;
+}
+
+enum CommitBarrier {
+  COMMIT_BARRIER_UNSPECIFIED = 0;
+  COMMIT_BARRIER_STATE_ONLY = 1;
+  COMMIT_BARRIER_NO_UNCONSUMED_FACTS = 2;
+  COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS = 3;
+}
+
+enum EffectKind {
+  EFFECT_KIND_UNSPECIFIED = 0;
+  EFFECT_KIND_CAPABILITY = 1;
+  EFFECT_KIND_OUTPUT = 2;
+  EFFECT_KIND_INTERACTION = 3;
+  EFFECT_KIND_SCHEDULE = 4;
+  EFFECT_KIND_CHILD_EXECUTION = 5;
+  EFFECT_KIND_CANCEL = 6;
+}
+
+message EffectIntent {
+  string intent_id = 1;
+  EffectKind kind = 2;
+  string capability_id = 3;
+  string capability_version = 4;
+  string recipient = 5;
+  string resource = 6;
+  // 保留原始 JSON 字节，参数绑定前须校验重复键与裸数精度。
+  bytes params_json = 7;
+  SafetyProjection safety_projection = 8;
+  string compensation_of = 9;
+  repeated MandatoryConstraint mandatory = 10;
+  map<string, string> optional_meta = 11;
+  string target_effect_id = 12;
+  repeated string artifact_refs = 13;
+  repeated string data_labels = 14;
+}
+
+message SafetyProjection {
+  repeated string texts = 1;
+  repeated string artifact_refs = 2;
+  repeated string external_urls = 3;
+  string recipient = 4;
+  // 绑定实际执行或渲染的载荷，展示变更后须重新审核。
+  string payload_sha256 = 5;
+}
+
+message SummaryProposal {
+  string summary_id = 1;
+  string strategy_version = 2;
+  uint64 from_seq = 3;
+  uint64 through_seq = 4;
+  string summary_ref = 5;
+  repeated SourceVersion source_dependencies = 6;
+  repeated string parent_summary_ids = 7;
+}
+
+message CapabilitySummary {
+  string capability_id = 1;
+  string capability_version = 2;
+  bool requires_prepare = 3;
+  repeated string allowed_data_labels = 4;
+  string description = 5;
+  bytes params_schema_json = 6;
+}
+
+message WaitOrDone {
+  WaitOrDoneKind kind = 1;
+  repeated string effect_ids = 2;
+  google.protobuf.Timestamp resume_at = 3;
+  string failure_code = 4;
+}
+
+enum WaitOrDoneKind {
+  WAIT_OR_DONE_KIND_UNSPECIFIED = 0;
+  WAIT_OR_DONE_KIND_CONTINUE = 1;
+  WAIT_OR_DONE_KIND_WAIT_EFFECTS = 2;
+  WAIT_OR_DONE_KIND_WAIT_TIMER = 3;
+  WAIT_OR_DONE_KIND_DONE = 4;
+  WAIT_OR_DONE_KIND_FAIL = 5;
+}
+
+message SubmitProposalResponse {
+  SubmitProposalStatus status = 1;
+  uint64 accepted_seq = 2;
+  uint64 state_rev = 3;
+  map<string, string> effect_ids_by_intent = 4;
+  uint64 facts_through = 5;
+  repeated Event new_facts = 6;
+  string rejection_code = 7;
+}
+
+enum SubmitProposalStatus {
+  SUBMIT_PROPOSAL_STATUS_UNSPECIFIED = 0;
+  SUBMIT_PROPOSAL_STATUS_ACCEPTED = 1;
+  SUBMIT_PROPOSAL_STATUS_CONFLICT = 2;
+  SUBMIT_PROPOSAL_STATUS_REJECTED = 3;
+}
+
+message Fact {
+  string fact_id = 1;
+  string effect_id = 2;
+  OutcomeKnowledge outcome_knowledge = 3;
+  Provenance provenance = 4;
+  string evidence_ref = 5;
+  CancelDisposition cancel_disposition = 6;
+}

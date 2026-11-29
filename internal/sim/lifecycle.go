@@ -201,12 +201,15 @@ func (w *World) checkDeleted(final bool) error {
 		if t.CompletedAt.IsZero() {
 			continue
 		}
-		if w.opts.CompareShards {
-			for _, part := range w.stores.Shards() {
+		parts := w.stores.Shards()
+		if w.opts.CompareShards || len(parts) > 1 {
+			for _, part := range parts {
 				if err := w.checkDeletedShard(ctx, part, sid, lifecycle.KeepsMemory(t.Reason)); err != nil {
 					return err
 				}
 			}
+		} else if err := checkDeletedEffects(ctx, w.stores, sid); err != nil {
+			return err
 		}
 		if q, ok := w.queue.(workqueue.Inspector); ok {
 			has, err := q.Contains(ctx, sid)

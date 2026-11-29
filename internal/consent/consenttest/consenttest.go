@@ -34,8 +34,12 @@ func Run(t *testing.T, fresh func(*testing.T) consent.Store) {
 			}
 		}
 		get("bl", "u", consent.Health, now)
-		// 类别相互独立：未登记的类别没有记录。
-		get("bl", "u", consent.Kind("future"), time.Time{})
+		// 类别相互独立，撤回一类时不能连带撤回其他类别。
+		const extra consent.Kind = "finance:credit-report.v2"
+		get("bl", "u", extra, time.Time{})
+		if err := s.Put(ctx, "bl", "u", extra, now.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
 		for range 2 {
 			if err := s.Delete(ctx, "bl", "u", consent.Health); err != nil {
 				t.Fatal(err)
@@ -44,10 +48,18 @@ func Run(t *testing.T, fresh func(*testing.T) consent.Store) {
 		get("bl", "u", consent.Health, time.Time{})
 		get("other", "u", consent.Health, now)
 		get("bl", "other", consent.Health, now)
+		get("bl", "u", extra, now.Add(time.Hour))
+		get("other", "u", extra, time.Time{})
+		get("bl", "other", extra, time.Time{})
 		// 撤回后重新同意是新的同意时间。
 		if err := s.Put(ctx, "bl", "u", consent.Health, now.Add(2*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
+		get("bl", "u", consent.Health, now.Add(2*time.Hour))
+		if err := s.Delete(ctx, "bl", "u", extra); err != nil {
+			t.Fatal(err)
+		}
+		get("bl", "u", extra, time.Time{})
 		get("bl", "u", consent.Health, now.Add(2*time.Hour))
 	})
 	t.Run("delete_end_user", func(t *testing.T) {

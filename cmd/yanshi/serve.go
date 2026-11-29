@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	adaptermcp "yanshi/internal/adapter/mcp"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
@@ -28,6 +30,7 @@ import (
 	"yanshi/internal/artifact/s3blob"
 	"yanshi/internal/auth"
 	"yanshi/internal/call"
+	"yanshi/internal/capability"
 	"yanshi/internal/channel"
 	"yanshi/internal/clock"
 	"yanshi/internal/decision"
@@ -58,6 +61,7 @@ import (
 	"yanshi/internal/runtime"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/service"
+	"yanshi/internal/session"
 	"yanshi/internal/speech"
 	"yanshi/internal/tracing"
 	"yanshi/internal/usage"
@@ -348,7 +352,7 @@ func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	shards := fs.String("shards", os.Getenv("YANSHI_SHARDS"), "所有角色共用的分片部署配置 JSON（要求 storage=postgres）")
 	addr := fs.String("addr", "127.0.0.1:8080", "HTTP 监听地址")
-	rolesFlag := fs.String("roles", strings.Join(allRoles, ","), "本进程承担的角色（docs/design/deployment.md §3）：gateway（HTTP API、Connection、Call）、worker、sandbox（沙箱控制器）、janitor；全部角色等价于单进程部署")
+	rolesFlag := fs.String("roles", strings.Join(allRoles, ","), "本进程承担的角色（docs/design/deployment.md §3）：gateway（HTTP API、Connection、Call）、worker、sandbox（沙箱控制器）、janitor、adapter；全部角色等价于单进程部署")
 	agentDirs := fs.String("agents", "agents", "AgentDef 目录，多个目录以逗号分隔")
 	oneshotDirs := fs.String("oneshots", "oneshots", "单次调用声明目录，多个目录以逗号分隔；没有声明时不提供接口")
 	benchUnreserved := fs.Bool("bench-oneshot-unreserved", false, "仅压测：允许 bench 单次调用占满模型并发；需 YANSHI_BENCH_TTFT=1、memory 存储")
@@ -371,6 +375,8 @@ func serve(args []string) error {
 	migrate := fs.Bool("migrate", true, "启动时应用 PostgreSQL 迁移；生产中由 yanshi migrate 任务执行，serve 置 false 时只检查迁移都已应用")
 	sbx := addSandboxFlags(fs)
 	mcpDir := fs.String("mcp", "mcp", "远程 MCP Server 登记目录（docs/design/m5-mcp.md）；不存在时不启用")
+	adapterAddr := fs.String("adapter-addr", "", "Adapter 的内部 HTTP 监听地址；没有 Worker 时默认 127.0.0.1:8081，非回环地址需要 YANSHI_ADAPTER_TOKEN")
+	adapterURL := fs.String("adapter-url", os.Getenv("YANSHI_ADAPTER_URL"), "没有 Adapter 角色的 Worker 访问的内部 Adapter URL")
 	loopsDir := fs.String("loops", "loops", "外部循环登记目录（ADR-0062）；不存在时不启用")
 	embedModel := fs.String("embedding-model", os.Getenv("YANSHI_EMBEDDING_MODEL"), "Memory 检索用的嵌入模型（provider/model，如 ark/doubao-embedding-vision-251215）；为空时按文本相似度检索")
 	controllers := fs.Int("sandbox-controllers", 2, "沙箱控制器数量")
@@ -443,6 +449,15 @@ func serve(args []string) error {
 		tracer = tracing.New(logger)
 	}
 	roles, err := parseRoles(*rolesFlag)
+	if err != nil {
+		return err
+	}
+	adapterToken := os.Getenv("YANSHI_ADAPTER_TOKEN")
+	listenAdapter, err := adapterListenAddr(roles, *adapterAddr, adapterToken)
+	if err != nil {
+		return err
+	}
+	mcpSource, mcpConn, err := configureMCPAccess(roles, *mcpDir, *adapterURL, adapterToken, nil, logger)
 	if err != nil {
 		return err
 	}
@@ -630,6 +645,7 @@ func serve(args []string) error {
 	}
 	opts := app.Options{
 		Clock: clk, Agents: agents, Model: gw, Blobs: blobs, NodeAuth: nodeAuth,
+		MCP:              mcpSource,
 		DefinitionAccess: definitionAccess,
 		SessionKeySecret: sessionKeySecret,
 		Oneshots:         shots, OneshotMax: *oneshotMax, OneshotWait: *oneshotWait, OneshotDeadline: *oneshotDeadline,
@@ -660,23 +676,18 @@ func serve(args []string) error {
 			logger.Info("loop registered", "name", s.Name, "business_line", s.BusinessLine, "url", s.URL)
 		}
 	}
-	mcpServers, err := mcpcap.LoadDir(*mcpDir)
-	if err != nil {
-		return fmt.Errorf("load MCP servers: %w", err)
-	}
-	var mcpConn *mcpcap.Connector
-	if len(mcpServers) > 0 {
-		mcpConn = &mcpcap.Connector{Servers: mcpServers, Logger: logger}
-		defer mcpConn.Close()
-		opts.MCP = mcpConn
-		for _, s := range mcpServers {
-			logger.Info("MCP server registered", "name", s.Name, "business_line", s.BusinessLine, "url", s.URL)
-		}
-	}
 	core := app.NewCore(b.Stores, opts)
 	svc, hub, arts, mems, dir := core.Service, core.Hub, core.Artifacts, core.Memory, b.Dir
 	if mcpConn != nil {
 		mcpConn.Artifacts, mcpConn.Log = arts, b.Stores.Log
+		defer mcpConn.Close()
+	}
+	if listenAdapter != "" {
+		stopAdapter, err := startAdapter(listenAdapter, adapterToken, serveAdapterMux(mcpConn, adapterToken), logger)
+		if err != nil {
+			return err
+		}
+		defer stopAdapter()
 	}
 	// 经 HTTP 的输入注明最近在前台使用的设备（设备歧义消解，docs/design/m6-decisions.md §3）；经 Connection 的由网关注明。
 	svc.RecentDevice = (&notify.RecentDevices{Registry: b.Push, TTL: 30 * time.Second, Clock: clk}).Label
@@ -823,9 +834,9 @@ func serve(args []string) error {
 }
 
 // allRoles 是 serve 的全部角色；单进程部署承担全部角色。
-var allRoles = []string{"gateway", "worker", "sandbox", "janitor"}
+var allRoles = []string{"gateway", "worker", "sandbox", "janitor", "adapter"}
 
-// parseRoles 解析 -roles。角色只是 serve 的子集，之间没有新的契约：任意组合都能运行。
+// parseRoles 解析 -roles；all 展开为同一进程上的全部角色。
 func parseRoles(list string) (map[string]bool, error) {
 	roles := map[string]bool{}
 	for _, r := range strings.Split(list, ",") {
@@ -842,6 +853,97 @@ func parseRoles(list string) (map[string]bool, error) {
 		roles[r] = true
 	}
 	return roles, nil
+}
+
+func configureMCPAccess(roles map[string]bool, dir, adapterURL, token string, client *http.Client, logger *slog.Logger) (capability.MCPSource, *mcpcap.Connector, error) {
+	if roles["adapter"] {
+		servers, err := mcpcap.LoadDir(dir)
+		if err != nil {
+			return nil, nil, fmt.Errorf("load MCP servers: %w", err)
+		}
+		for _, s := range servers {
+			logger.Info("MCP server registered", "name", s.Name, "business_line", s.BusinessLine)
+		}
+		conn := &mcpcap.Connector{Servers: servers, Logger: logger}
+		if roles["worker"] && len(servers) > 0 {
+			return conn, conn, nil
+		}
+		return nil, conn, nil
+	}
+	if !roles["worker"] {
+		return nil, nil, nil
+	}
+	if adapterURL != "" {
+		remote, err := adaptermcp.NewRemoteSource(adapterURL, token, client)
+		if err != nil {
+			return nil, nil, fmt.Errorf("-adapter-url: %w", err)
+		}
+		return remote, nil, nil
+	}
+	// 分离部署时，Worker 只检查是否存在登记文件，避免读取或展开任何外部请求头。
+	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	if err != nil {
+		return nil, nil, fmt.Errorf("check MCP registrations: %w", err)
+	}
+	if len(files) > 0 {
+		return nil, nil, errors.New("worker role without adapter role cannot connect directly to MCP servers or hold external MCP credentials; run adapter role or set -adapter-url")
+	}
+	return nil, nil, nil
+}
+
+func adapterListenAddr(roles map[string]bool, addr, token string) (string, error) {
+	if !roles["adapter"] {
+		if addr != "" {
+			return "", errors.New("-adapter-addr requires adapter role")
+		}
+		return "", nil
+	}
+	if addr == "" && !roles["worker"] {
+		addr = "127.0.0.1:8081"
+	}
+	if addr != "" && !loopback(addr) && token == "" {
+		return "", errors.New("non-loopback -adapter-addr requires YANSHI_ADAPTER_TOKEN")
+	}
+	return addr, nil
+}
+
+func serveAdapterMux(connector *mcpcap.Connector, token string) http.Handler {
+	return adaptermcp.Handler{
+		Source: connector, Token: token,
+		RestoreContext: func(inv *capability.Invocation, seq uint64, maxToolResult int) {
+			if seq != 0 {
+				inv.State = &session.State{Seq: seq}
+			}
+			if maxToolResult != 0 {
+				inv.Agent = &agentdef.Def{Context: agentdef.Context{MaxToolResult: maxToolResult}}
+			}
+		},
+	}
+}
+
+func startAdapter(addr, token string, handler http.Handler, logger *slog.Logger) (func(), error) {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("adapter listen: %w", err)
+	}
+	if token == "" && !loopback(ln.Addr().String()) {
+		_ = ln.Close()
+		return nil, errors.New("non-loopback -adapter-addr requires YANSHI_ADAPTER_TOKEN")
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("adapter server stopped", "err", err)
+		}
+	}()
+	logger.Info("adapter serving", "addr", ln.Addr().String())
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			_ = srv.Close()
+		}
+	}, nil
 }
 
 // startPeer 在内部地址上提供本进程的实时增量，并返回跨进程的 live.Bus 与本进程的地址（ADR-0013）。

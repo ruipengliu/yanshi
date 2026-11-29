@@ -1,0 +1,196 @@
+package yanshiv1
+
+import (
+	"errors"
+	"fmt"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
+)
+
+// ContractDecodeError 表示输入不能进入 L0 提交流程。
+type ContractDecodeError struct{ Err error }
+
+func (e *ContractDecodeError) Error() string { return "invalid execution contract: " + e.Err.Error() }
+func (e *ContractDecodeError) Unwrap() error { return e.Err }
+
+// MandatoryValidator 由 L0 的注册表提供，须识别约束的类型、版本和值。缺省时拒绝所有强制约束。
+type MandatoryValidator func(*MandatoryConstraint) bool
+
+type contractUnmarshal func([]byte, proto.Message) error
+
+func decodeContract[T proto.Message](raw []byte, msg T, unmarshal contractUnmarshal, validate func(T) error) (T, error) {
+	err := unmarshal(raw, msg)
+	if err == nil {
+		err = validate(msg)
+	}
+	if err != nil {
+		var zero T
+		return zero, &ContractDecodeError{Err: err}
+	}
+	return msg, nil
+}
+
+// DecodeProposalJSON 严格解码 L1 的 JSON 提案。
+func DecodeProposalJSON(raw []byte, mandatory MandatoryValidator) (*Proposal, error) {
+	return decodeProposal(raw, protojson.Unmarshal, mandatory)
+}
+
+// DecodeProposalProto 严格解码 L1 的二进制提案。
+func DecodeProposalProto(raw []byte, mandatory MandatoryValidator) (*Proposal, error) {
+	return decodeProposal(raw, unmarshalContractProto, mandatory)
+}
+
+func decodeProposal(raw []byte, unmarshal contractUnmarshal, mandatory MandatoryValidator) (*Proposal, error) {
+	return decodeContract(raw, &Proposal{}, unmarshal, func(p *Proposal) error {
+		if p.GetProposalId() == "" || p.GetExecId() == "" || p.GetExecEpoch() == 0 {
+			return errors.New("proposal requires proposal_id, exec_id and exec_epoch")
+		}
+		if !knownEnum(p.GetBarrier()) || !knownEnum(p.GetControl().GetKind()) {
+			return errors.New("proposal requires a known barrier and control kind")
+		}
+		for _, intent := range p.GetIntents() {
+			if err := validateIntent(intent, mandatory); err != nil {
+				return err
+			}
+		}
+		return validateMandatory(p.GetMandatory(), mandatory)
+	})
+}
+
+// DecodeEffectIntentJSON 严格解码独立的 JSON 效果意图。
+func DecodeEffectIntentJSON(raw []byte, mandatory MandatoryValidator) (*EffectIntent, error) {
+	return decodeIntent(raw, protojson.Unmarshal, mandatory)
+}
+
+// DecodeEffectIntentProto 严格解码独立的二进制效果意图。
+func DecodeEffectIntentProto(raw []byte, mandatory MandatoryValidator) (*EffectIntent, error) {
+	return decodeIntent(raw, unmarshalContractProto, mandatory)
+}
+
+func decodeIntent(raw []byte, unmarshal contractUnmarshal, mandatory MandatoryValidator) (*EffectIntent, error) {
+	return decodeContract(raw, &EffectIntent{}, unmarshal, func(intent *EffectIntent) error {
+		return validateIntent(intent, mandatory)
+	})
+}
+
+func validateIntent(intent *EffectIntent, mandatory MandatoryValidator) error {
+	if intent.GetIntentId() == "" || !knownEnum(intent.GetKind()) {
+		return errors.New("intent requires an intent_id and known kind")
+	}
+	switch intent.GetKind() {
+	case EffectKind_EFFECT_KIND_CAPABILITY:
+		if intent.GetCapabilityId() == "" || intent.GetCapabilityVersion() == "" {
+			return errors.New("capability intent requires capability_id and capability_version")
+		}
+	case EffectKind_EFFECT_KIND_CANCEL:
+		if intent.GetTargetEffectId() == "" {
+			return errors.New("cancel intent requires target_effect_id")
+		}
+	}
+	return validateMandatory(intent.GetMandatory(), mandatory)
+}
+
+func validateMandatory(constraints []*MandatoryConstraint, validate MandatoryValidator) error {
+	for _, constraint := range constraints {
+		if constraint.GetKind() == "" || constraint.GetVersion() == 0 || validate == nil || !validate(constraint) {
+			return errors.New("unrecognized or invalid mandatory constraint")
+		}
+	}
+	return nil
+}
+
+// DecodeAdapterCapabilitySpecJSON 严格解码适配器的 JSON 能力声明。
+func DecodeAdapterCapabilitySpecJSON(raw []byte) (*AdapterCapabilitySpec, error) {
+	return decodeContract(raw, &AdapterCapabilitySpec{}, protojson.Unmarshal, validateCapabilitySpec)
+}
+
+// DecodeAdapterCapabilitySpecProto 严格解码适配器的二进制能力声明。
+func DecodeAdapterCapabilitySpecProto(raw []byte) (*AdapterCapabilitySpec, error) {
+	return decodeContract(raw, &AdapterCapabilitySpec{}, unmarshalContractProto, validateCapabilitySpec)
+}
+
+func validateCapabilitySpec(spec *AdapterCapabilitySpec) error {
+	if spec.GetCapabilityId() == "" || spec.GetCapabilityVersion() == "" || spec.GetCanonicalizerVersion() == "" {
+		return errors.New("capability spec requires capability_id, capability_version and canonicalizer_version")
+	}
+	// 缺省值保守降为 NONE。未来增加的模式须先由当前版本明确识别。
+	if spec.IdempotencyMode == IdempotencyMode_IDEMPOTENCY_MODE_UNSPECIFIED {
+		spec.IdempotencyMode = IdempotencyMode_IDEMPOTENCY_MODE_NONE
+	}
+	if spec.ReconcileMode == ReconcileMode_RECONCILE_MODE_UNSPECIFIED {
+		spec.ReconcileMode = ReconcileMode_RECONCILE_MODE_NONE
+	}
+	if spec.CancelMode == CancelMode_CANCEL_MODE_UNSPECIFIED {
+		spec.CancelMode = CancelMode_CANCEL_MODE_NONE
+	}
+	if !knownEnum(spec.IdempotencyMode) || !knownEnum(spec.ReconcileMode) || !knownEnum(spec.CancelMode) {
+		return errors.New("unknown adapter capability mode")
+	}
+	if spec.IdempotencyMode == IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY && spec.IdempotencyWindowSeconds == 0 {
+		return errors.New("keyed retry requires a deduplication window")
+	}
+	return nil
+}
+
+func knownEnum(value protoreflect.Enum) bool {
+	return value.Number() != 0 && value.Descriptor().Values().ByNumber(value.Number()) != nil
+}
+
+func unmarshalContractProto(raw []byte, msg proto.Message) error {
+	if err := checkContractWire(raw, msg.ProtoReflect().Descriptor()); err != nil {
+		return err
+	}
+	return proto.Unmarshal(raw, msg)
+}
+
+// 在反序列化合并字段之前检查原始字段，避免后到值覆盖未知枚举或截断枚举编号。
+func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor) error {
+	for len(raw) > 0 {
+		number, wireType, n := protowire.ConsumeField(raw)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		field := schema.Fields().ByNumber(number)
+		if field == nil {
+			return fmt.Errorf("unknown field %d in %s", number, schema.FullName())
+		}
+		_, _, tagSize := protowire.ConsumeTag(raw)
+		value := raw[tagSize:n]
+		var expected protowire.Type
+		switch field.Kind() {
+		case protoreflect.MessageKind, protoreflect.StringKind, protoreflect.BytesKind:
+			expected = protowire.BytesType
+		case protoreflect.BoolKind, protoreflect.EnumKind, protoreflect.Uint32Kind, protoreflect.Uint64Kind,
+			protoreflect.Int32Kind, protoreflect.Int64Kind:
+			expected = protowire.VarintType
+		default:
+			return fmt.Errorf("unsupported field type for %s", field.FullName())
+		}
+		if wireType != expected {
+			return fmt.Errorf("invalid wire type for %s", field.FullName())
+		}
+		switch field.Kind() {
+		case protoreflect.MessageKind:
+			body, _ := protowire.ConsumeBytes(value)
+			if err := checkContractWire(body, field.Message()); err != nil {
+				return err
+			}
+		case protoreflect.EnumKind:
+			rawNumber, _ := protowire.ConsumeVarint(value)
+			enum := protoreflect.EnumNumber(rawNumber)
+			if uint64(int64(enum)) != rawNumber || field.Enum().Values().ByNumber(enum) == nil {
+				return fmt.Errorf("unknown enum value for %s", field.FullName())
+			}
+		case protoreflect.Uint32Kind:
+			rawNumber, _ := protowire.ConsumeVarint(value)
+			if uint64(uint32(rawNumber)) != rawNumber {
+				return fmt.Errorf("integer out of range for %s", field.FullName())
+			}
+		}
+		raw = raw[n:]
+	}
+	return nil
+}

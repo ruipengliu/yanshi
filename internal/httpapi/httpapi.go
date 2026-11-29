@@ -85,6 +85,8 @@ type Server struct {
 	Oneshots *oneshot.Service
 	// LoopModels 非 nil 时提供外部循环的模型端点（ADR-0063）。它不经令牌中间件，只接受步令牌。
 	LoopModels http.Handler
+	// KernelJWKS 非 nil 时对外提供内核凭据的公钥集，供能力适配器拉取。
+	KernelJWKS http.Handler
 	Live       live.Bus
 	// Nodes 为 nil 时不提供 Node 相关信息。
 	Nodes node.Directory
@@ -180,6 +182,9 @@ func (s *Server) Handler() http.Handler {
 	if s.LoopModels != nil {
 		p := "POST " + extloop.EndpointPath
 		mux.Handle(p, instrument(p, s.LoopModels.ServeHTTP))
+	}
+	if s.KernelJWKS != nil {
+		mux.Handle("GET /.well-known/yanshi-jwks.json", s.KernelJWKS)
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	return mux

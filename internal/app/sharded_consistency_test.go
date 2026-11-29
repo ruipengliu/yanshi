@@ -2,7 +2,10 @@ package app_test
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
@@ -10,8 +13,11 @@ import (
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
 	"yanshi/internal/consent/consenttest"
+	"yanshi/internal/effect"
+	"yanshi/internal/effect/effecttest"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/eventlogtest"
+	"yanshi/internal/ids"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/lifecycle/lifecycletest"
 	"yanshi/internal/memory"
@@ -138,12 +144,90 @@ func TestShardedConsistency(t *testing.T) {
 				s := fresh(t, clock.Real{})
 				lifecycletest.RunStableDeletion(t, s.Index, s.Deletions)
 			})
+			t.Run("Effects", func(t *testing.T) {
+				effecttest.Run(t, func(t *testing.T, c clock.Clock) effecttest.Stores {
+					s := fresh(t, c)
+					return effecttest.Stores{Effects: s.Effects, Proposals: s.ProposalReceipts, Deletions: s.Deletions}
+				})
+			})
 			t.Run("OutboxAtomic", func(t *testing.T) {
 				outboxtest.Run(t, func(t *testing.T) outboxtest.Stores {
 					s := fresh(t, clock.Real{})
 					return outboxtest.Stores{Log: s.Log, Waking: s.Waking, Queue: s.Queue, Deletions: s.Deletions, Outbox: s.Outbox}
 				})
 			})
+		})
+	}
+}
+
+func TestEffectShardPlacement(t *testing.T) {
+	for _, backend := range []string{"memory", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			locator, err := shard.ParseDeployment([]byte(`{"version":"effects","table":{"shards":[0,1],"ranges":[{"first":0,"last":511,"shard":0},{"first":512,"last":1023,"shard":1}]}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := clock.NewFake(time.Unix(1700000000, 0))
+			parts := map[int]app.Stores{}
+			for id := range 2 {
+				if backend == "memory" {
+					parts[id] = app.MemoryShard(c, locator)
+				} else {
+					pool, notifier := pgtest.FreshDatabase(t)
+					parts[id] = app.PostgresShard(pool, notifier, c, locator, id)
+				}
+			}
+			ctx, stop := context.WithCancel(t.Context())
+			defer stop()
+			s, err := app.Sharded(ctx, locator, parts, app.ShardOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest := strings.Repeat("a", 64)
+			gen := ids.Sequential("sharded")
+			for id := range 2 {
+				sid := keysIn(t, locator, id, "user")
+				k, err := effect.NewKey(gen, sid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				e := effect.Effect{Key: k, DispatchStage: effect.Ready, ExecID: "exec", AdapterID: "adapter", CapabilityID: "cap",
+					CapabilityVersion: "v1", ParamsSHA256: digest, ProjectionSHA256: digest, Recipient: "receiver",
+					Resource: "resource", ReconcileUntil: c.Now().Add(time.Minute)}
+				if _, err := s.Effects.Create(ctx, e); err != nil {
+					t.Fatal(err)
+				}
+				pid, err := gen.ForSession("prop", sid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.ProposalReceipts.PutProposalReceipt(ctx, effect.ProposalReceipt{
+					SessionID: sid, ProposalID: pid, ProposalDigest: digest, AcceptedSeq: 1, ResultJSON: []byte("null"),
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := parts[id].Effects.Get(ctx, k); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := parts[1-id].Effects.Get(ctx, k); !errors.Is(err, effect.ErrNotFound) {
+					t.Fatalf("effect found on wrong shard: %v", err)
+				}
+				if _, err := parts[id].ProposalReceipts.GetProposalReceipt(ctx, sid, pid); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := parts[1-id].ProposalReceipts.GetProposalReceipt(ctx, sid, pid); !errors.Is(err, effect.ErrNotFound) {
+					t.Fatalf("proposal found on wrong shard: %v", err)
+				}
+				if _, err := s.Effects.MarkDispatchStarted(ctx, k, effect.Dispatch{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for id := range 2 {
+				rows, err := s.Effects.ClaimDueReconciles(ctx, time.Second, 1)
+				if err != nil || len(rows) != 1 || rows[0].SessionID != keysIn(t, locator, id, "user") {
+					t.Fatalf("claim for shard %d = %+v, %v", id, rows, err)
+				}
+			}
 		})
 	}
 }

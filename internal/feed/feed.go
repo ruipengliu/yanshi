@@ -5,6 +5,7 @@ package feed
 import (
 	"context"
 	"errors"
+	"reflect"
 	"sync"
 	"time"
 
@@ -48,7 +49,7 @@ type Source struct {
 	Tracer *tracing.Tracer
 }
 
-// Stream 推送 seq 大于 after 的已提交事件，之后持续推送新事件与增量，直到 ctx 结束、
+// Stream 推送 seq 大于 after 的公开已提交事件，之后持续推送新事件与增量，直到 ctx 结束、
 // Sink 返回错误或 Session 被删除（ErrDeleted）。st 是调用方已读到的投影，用来确定当前的执行进程。
 func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sink Sink) (streamErr error) {
 	id := st.SessionID
@@ -138,8 +139,10 @@ func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sin
 			if e.GetSeq() <= after {
 				continue
 			}
-			if err := sink.Event(Public(e)); err != nil {
-				return err
+			if pub := Public(e); pub != nil {
+				if err := sink.Event(pub); err != nil {
+					return err
+				}
 			}
 			if observing {
 				trace.event(e)
@@ -206,21 +209,70 @@ func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sin
 	}
 }
 
-// Public 返回可以发给客户端的事件：清除进程内部地址（ADR-0013）与外部循环的状态（ADR-0062 第 2 条：它只用于下一步请求）。
-// 事件不可修改，因此按需复制。
+// Audience 指定事件投影的接收方。
+type Audience string
+
+const (
+	AudienceEndUser  Audience = "end_user"
+	AudienceInternal Audience = "internal"
+)
+
+// Public 返回端侧可见的事件，被拒绝的事件返回 nil。
 func Public(e *v1.Event) *v1.Event {
+	pub, _ := Project(e, AudienceEndUser)
+	return pub
+}
+
+// Project 按受众投影不可变事件。内部受众仅供可信调用方使用。
+func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
+	if e == nil {
+		return nil, false
+	}
+	switch aud {
+	case AudienceInternal:
+		return e, true
+	case AudienceEndUser:
+	default:
+		return nil, false
+	}
+
+	// 新事件须显式加入白名单才可对端侧开放（ADR-0073）。
+	payload := e.GetPayload()
+	switch payload.(type) {
+	case *v1.Event_SessionCreated, *v1.Event_RunRequested, *v1.Event_Steered,
+		*v1.Event_AttemptStarted, *v1.Event_AssistantMessage, *v1.Event_ToolCallStarted,
+		*v1.Event_ToolResult, *v1.Event_RunCompleted, *v1.Event_RunFailed,
+		*v1.Event_RunInterrupted, *v1.Event_RunSuspended, *v1.Event_ApprovalRequested,
+		*v1.Event_ApprovalDecided, *v1.Event_ContextCompacted, *v1.Event_SessionClosed,
+		*v1.Event_MemoryRecalled, *v1.Event_AgentSwitched, *v1.Event_ContentModerated,
+		*v1.Event_CallStarted, *v1.Event_CallTranscript, *v1.Event_CallEnded,
+		*v1.Event_DecisionMade, *v1.Event_BackgroundCancelled, *v1.Event_ScheduleCreated,
+		*v1.Event_ScheduleCancelled, *v1.Event_ScheduleFired, *v1.Event_ScheduleSkipped,
+		*v1.Event_ArtifactCopied:
+	default:
+		return nil, false
+	}
+	// 已知 oneof 包装类型都是指针，接口中的空指针也表示没有载荷。
+	if reflect.ValueOf(payload).IsNil() {
+		return nil, false
+	}
+
+	// 信封、进程地址与循环状态仅供内部使用。二进制端侧通道也不得转发未知的顶层字段。
 	a, m := e.GetAttemptStarted(), e.GetAssistantMessage()
-	if a.GetLiveEndpoint() == "" && len(m.GetLoopState()) == 0 && m.GetLoopStateVersion() == "" {
-		return e
+	if e.GetEnvelope() == nil && a.GetLiveEndpoint() == "" && len(m.GetLoopState()) == 0 &&
+		m.GetLoopStateVersion() == "" && len(e.ProtoReflect().GetUnknown()) == 0 {
+		return e, true
 	}
 	cp := proto.Clone(e).(*v1.Event)
+	cp.Envelope = nil
+	cp.ProtoReflect().SetUnknown(nil)
 	if a := cp.GetAttemptStarted(); a != nil {
 		a.LiveEndpoint = ""
 	}
 	if m := cp.GetAssistantMessage(); m != nil {
 		m.LoopState, m.LoopStateVersion = nil, ""
 	}
-	return cp
+	return cp, true
 }
 
 // waitDeleted 在 Session 有删除记录时关闭 deleted。等待出错时退避后重试，与 waitHeads 相同。

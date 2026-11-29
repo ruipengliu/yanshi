@@ -30,7 +30,7 @@ func (s *State) apply(e *v1.Event) error {
 	if e.GetSessionId() != s.SessionID {
 		return fmt.Errorf("event belongs to session %q", e.GetSessionId())
 	}
-	if s.Closed != nil && e.GetScheduleSkipped() == nil {
+	if s.Closed != nil && e.GetScheduleSkipped() == nil && e.GetEffectEvidenceRecorded() == nil {
 		return fmt.Errorf("session is closed")
 	}
 
@@ -38,6 +38,32 @@ func (s *State) apply(e *v1.Event) error {
 		return fmt.Errorf("ScheduleFired must be followed by RunRequested")
 	}
 	switch p := e.GetPayload().(type) {
+	case *v1.Event_ExecutionStarted, *v1.Event_ProposalAccepted, *v1.Event_EffectDispatched,
+		*v1.Event_EffectCancelRequested, *v1.Event_EffectEvidenceRecorded:
+		if err := s.applyExecution(e); err != nil {
+			return err
+		}
+	case *v1.Event_SummaryCheckpointRecorded:
+		if p.SummaryCheckpointRecorded.GetSummary().GetSummaryId() == "" {
+			return errors.New("SummaryCheckpointRecorded missing summary_id")
+		}
+	case *v1.Event_SummaryCheckpointInvalidated:
+		if p.SummaryCheckpointInvalidated.GetSummaryId() == "" {
+			return errors.New("SummaryCheckpointInvalidated missing summary_id")
+		}
+	case *v1.Event_InteractionOpened:
+		if m := p.InteractionOpened; m.GetInteractionId() == "" || m.GetExecId() == "" {
+			return errors.New("InteractionOpened missing interaction_id or exec_id")
+		}
+	case *v1.Event_InteractionResponded:
+		if m := p.InteractionResponded; m.GetInteractionId() == "" || m.GetResponseId() == "" {
+			return errors.New("InteractionResponded missing interaction_id or response_id")
+		}
+	case *v1.Event_StreamEvidenceRecorded:
+		if m := p.StreamEvidenceRecorded; m.GetStreamId() == "" || m.GetTerminalId() == "" {
+			return errors.New("StreamEvidenceRecorded missing stream_id or terminal_id")
+		}
+
 	case *v1.Event_ScheduleCreated, *v1.Event_ScheduleCancelled, *v1.Event_ScheduleFired, *v1.Event_ScheduleSkipped:
 		if err := s.applySchedule(e); err != nil {
 			return err
@@ -52,6 +78,9 @@ func (s *State) apply(e *v1.Event) error {
 		}
 
 	case *v1.Event_SessionClosed:
+		if p.SessionClosed == nil {
+			return errors.New("SessionClosed payload is missing")
+		}
 		// 关闭方须先中断活跃的 Run、结束进行中的 Call（可与本事件同批提交）。
 		if a := s.Active(); a != nil {
 			return fmt.Errorf("session closed while run %s is active", a.ID)
@@ -60,6 +89,11 @@ func (s *State) apply(e *v1.Event) error {
 			return fmt.Errorf("session closed while call %s is active", s.ActiveCall.ID)
 		}
 		s.Closed = p.SessionClosed
+		for id, exec := range s.Executions {
+			closed := *exec
+			closed.Active, closed.Status = false, ExecutionClosed
+			s.Executions[id] = &closed
+		}
 
 	case *v1.Event_CallStarted:
 		m := p.CallStarted

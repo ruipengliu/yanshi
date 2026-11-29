@@ -26,6 +26,11 @@ func (w *World) checkOutbox() error {
 	for _, sid := range w.known() {
 		bySession[sid] = nil
 	}
+	if w.opts.Effects {
+		for _, sid := range w.effectSim.sessions {
+			bySession[sid] = nil
+		}
+	}
 	for _, sid := range w.deleted {
 		bySession[sid] = nil
 	}
@@ -113,7 +118,27 @@ func (w *World) observeEnvelope(e outbox.Envelope) {
 		w.Stats.OutboxSessionClosed++
 	case outbox.SessionDeleted:
 		w.Stats.OutboxSessionDeleted++
+	case outbox.EffectUnknown:
+		w.Stats.OutboxEffectUnknown++
+	case outbox.EffectReconciled:
+		w.Stats.OutboxEffectReconciled++
+	case outbox.EffectReconciledAfterClose:
+		w.Stats.OutboxEffectAfterClose++
 	}
+}
+
+type effectsOutbox struct{ outbox.Store }
+
+func (s effectsOutbox) Read(ctx context.Context, req outbox.Request) (outbox.Page, error) {
+	// 默认订阅兼容旧消费者，效果场景显式订阅新增类型。
+	if len(req.Kinds) == 0 {
+		req.Kinds = []outbox.Kind{
+			outbox.RunCompleted, outbox.RunFailed, outbox.Question, outbox.ApprovalRequested,
+			outbox.BackgroundSettled, outbox.SessionClosed, outbox.SessionDeleted,
+			outbox.EffectUnknown, outbox.EffectReconciled, outbox.EffectReconciledAfterClose,
+		}
+	}
+	return s.Store.Read(ctx, req)
 }
 
 // 差分比较逻辑字段与插入顺序，不比较各数据库独立分配的 xid 与行号。

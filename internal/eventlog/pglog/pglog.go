@@ -33,6 +33,10 @@ func New(pool *pgxpool.Pool, n *pg.Notifier) *Log { return &Log{pool: pool, noti
 var _ eventlog.Log = (*Log)(nil)
 
 func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+	tx, joined, err := pg.Tx(ctx, l.pool)
+	if err != nil {
+		return 0, err
+	}
 	if err := outbox.ValidateAppend(sessionID, expectedSeq, len(events), envelopes); err != nil {
 		return 0, err
 	}
@@ -44,11 +48,13 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 		return 0, err
 	}
 	// 事件与信封共用事务；出站失败时事件与通知也回滚。
-	tx, err := l.pool.Begin(ctx)
-	if err != nil {
-		return 0, err
+	if !joined {
+		tx, err = l.pool.Begin(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer tx.Rollback(ctx)
 	}
-	defer tx.Rollback(ctx)
 	err = tx.QueryRow(ctx, `
 		WITH ins AS (`+insertSQL+`)
 		SELECT count(*), pg_notify($4, $5) FROM ins HAVING count(*) > 0`,
@@ -58,7 +64,7 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 	if err == nil {
 		err = pgoutbox.Insert(ctx, tx, envelopes, l.notifier)
 	}
-	if err == nil {
+	if err == nil && !joined {
 		err = tx.Commit(ctx)
 	}
 	return l.appended(sessionID, expectedSeq, events, err)
@@ -126,11 +132,13 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 	if err != nil {
 		return 0, err
 	}
-	tx, err := w.q.BeginEnqueue(ctx, sessionID)
+	tx, joined, err := w.q.JoinOrBeginEnqueue(ctx, sessionID)
 	if err != nil {
 		return 0, err
 	}
-	defer tx.Rollback(ctx)
+	if !joined {
+		defer tx.Rollback(ctx)
+	}
 	// 入队只在插入了事件时发生（up 读 ins 的行数）；主键冲突使整条语句失败，入队随之回滚。
 	workCh, workPayload := w.q.NotifyArgs(sessionID)
 	err = tx.QueryRow(ctx, `
@@ -145,20 +153,28 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 	if err == nil {
 		err = pgoutbox.Insert(ctx, tx, envelopes, w.l.notifier)
 	}
-	if err == nil {
+	if err == nil && !joined {
 		err = tx.Commit(ctx)
 	}
 	return w.l.appended(sessionID, expectedSeq, events, err)
 }
 
 func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v1.Event, error) {
+	tx, joined, err := pg.Tx(ctx, l.pool)
+	if err != nil {
+		return nil, err
+	}
+	query := l.pool.Query
+	if joined {
+		query = tx.Query
+	}
 	q := `SELECT data FROM events WHERE session_id = $1 AND seq > $2 ORDER BY seq`
 	args := []any{sessionID, int64(after)}
 	if limit > 0 {
 		q += ` LIMIT $3`
 		args = append(args, limit)
 	}
-	rows, err := l.pool.Query(ctx, q, args...)
+	rows, err := query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -177,19 +193,38 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 }
 
 func (l *Log) head(ctx context.Context, sessionID string) (uint64, error) {
+	tx, joined, err := pg.Tx(ctx, l.pool)
+	if err != nil {
+		return 0, err
+	}
+	query := l.pool.QueryRow
+	if joined {
+		query = tx.QueryRow
+	}
 	var head int64
-	err := l.pool.QueryRow(ctx, `SELECT coalesce(max(seq), 0) FROM events WHERE session_id = $1`, sessionID).Scan(&head)
+	err = query(ctx, `SELECT coalesce(max(seq), 0) FROM events WHERE session_id = $1`, sessionID).Scan(&head)
 	return uint64(head), err
 }
 
 func (l *Log) Wait(ctx context.Context, sessionID string, after uint64) (uint64, error) {
+	_, joined, err := pg.Tx(ctx, l.pool)
+	if err != nil {
+		return 0, err
+	}
+	if joined {
+		// 通知只在提交后可见，先检查当前事务内尚未提交的事件。
+		head, err := l.head(ctx, sessionID)
+		if err != nil || head > after {
+			return head, err
+		}
+	}
 	return l.notifier.WaitAbove(ctx, pg.TopicEvents, sessionID, after, func(ctx context.Context) (uint64, error) {
 		return l.head(ctx, sessionID)
 	})
 }
 
 func (l *Log) Delete(ctx context.Context, sessionID string) error {
-	_, err := l.pool.Exec(ctx, `DELETE FROM events WHERE session_id = $1`, sessionID)
+	_, err := pg.Exec(ctx, l.pool, `DELETE FROM events WHERE session_id = $1`, sessionID)
 	return err
 }
 

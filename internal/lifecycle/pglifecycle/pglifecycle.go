@@ -261,10 +261,18 @@ func (d Deletions) WaitDeleted(ctx context.Context, sessionID string) error {
 }
 
 func (d Deletions) Get(ctx context.Context, id string) (*lifecycle.Tombstone, error) {
+	tx, joined, err := pg.Tx(ctx, d.Pool)
+	if err != nil {
+		return nil, err
+	}
+	query := d.Pool.QueryRow
+	if joined {
+		query = tx.QueryRow
+	}
 	t := &lifecycle.Tombstone{SessionID: id}
 	var req *string
 	var done *time.Time
-	err := d.Pool.QueryRow(ctx, `SELECT business_line, reason, request_id, requested_at, completed_at
+	err = query(ctx, `SELECT business_line, reason, request_id, requested_at, completed_at
 		FROM session_tombstones WHERE session_id = $1`, id).Scan(&t.BusinessLine, &t.Reason, &req, &t.RequestedAt, &done)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, lifecycle.ErrNotFound

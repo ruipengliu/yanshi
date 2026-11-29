@@ -1,11 +1,21 @@
-bin/
+# 构建产物与运行数据
+/bin/
+/build/
 /data/
+/bench-results/
+/eval-results/
+
 # 开发用业务线密钥与配置（yanshi keygen 生成）
 *.key
 /businesslines/
-/bench-results/
-/eval-results/
-/build/
+
+# JavaScript 依赖与 pnpm 缓存
+node_modules/
+/.pnpm-store/
+
+# 本机环境与系统文件
+/.local/macmini/
+.DS_Store
 
 # Agent 技能与子智能体：worktree 与个人设置不入库，项目配置入库。
 /.agents/worktrees/

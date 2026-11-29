@@ -25,7 +25,8 @@ func (s *Server) putConsent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
-// deleteConsent 撤回同意，立即停止使用；purge=true 时一并删除该用户在本业务线的健康 Memory。先撤回、再删除：
+// deleteConsent 撤回同意，健康同意可通过 purge=true 一并删除该用户在本业务线的健康 Memory。
+// 先撤回，再删除。
 // 删除之后不会再有本进程的新写入（其他进程至多 consent.CacheTTL 后停止写入）。
 func (s *Server) deleteConsent(w http.ResponseWriter, r *http.Request) {
 	bl, ok := s.consentBusinessLine(w, r)
@@ -40,18 +41,21 @@ func (s *Server) deleteConsent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	eu, kind := r.PathValue("id"), consent.Kind(r.PathValue("kind"))
+	if purge && kind != consent.Health {
+		s.fail(w, fmt.Errorf("%w: purge is only supported for health consent", service.ErrInvalid))
+		return
+	}
 	if purge && s.Memory == nil {
 		s.fail(w, fmt.Errorf("%w: memory is not configured", service.ErrInvalid))
 		return
 	}
-	eu, kind := r.PathValue("id"), consent.Kind(r.PathValue("kind"))
 	status, err := s.Service.DeleteConsent(r.Context(), bl, eu, kind)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
 	if purge {
-		// consent.Valid 只接受 health；新增类别时在这里对应要清除的数据。
 		n, err := s.Memory.ForgetCategory(r.Context(), bl, eu, memory.Health)
 		if err != nil {
 			s.fail(w, err)

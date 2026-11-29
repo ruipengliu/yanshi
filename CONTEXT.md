@@ -7,7 +7,7 @@ yanshi 是承载多条 C 端业务线的分布式 Agent 运行时基础设施。
 ## 架构分层与契约（ADR-0073）
 
 **L0（可信执行内核与一等标准设施）**:
-平台不可绕过的裁决核心（身份与能力衰减授权、并发修订提交、持久等待、副作用三态账本与对账、硬预算与审计）及四项随平台一等交付的 Agent 标准设施（双工边缘通道、模型流网关、工件存储、不可信沙箱）。
+平台不可绕过的裁决核心（身份与能力衰减授权、并发修订提交、持久等待、副作用三轴账本与对账、硬预算与审计）及四项随平台一等交付的 Agent 标准设施（双工边缘通道、模型流网关、工件存储、不可信沙箱）。
 _Avoid_: 业务底座、全功能平台
 
 **L1（无特权用户态运行时）**:
@@ -27,8 +27,12 @@ L0 与 L1/L2 之间统一异步提交契约的基本交互单元：决策侧基�
 _Avoid_: 同步业务 RPC
 
 **Outcome Unknown（结果未知）**:
-外部副作用已发出但回执丢失、且接收方既不支持幂等重投也不支持状态对账时的显式中间/终结事实；内核必须诚实暴露给业务由其决定人工核查、放弃或发起独立补偿，禁止伪幂等盲目重投。
+效果已进入 `dispatch_started`，但回执丢失或对账无结论，因而无法确认接收方是否执行时的外部结果知识状态。L0 将这一状态告知业务，供其决定人工核查、放弃或发起独立受控补偿，后续可信证据仍可用于对账。
 _Avoid_: 超时失败（timeout 不等于未执行）
+
+**Effect Evidence（效果证据）**:
+可归因于已开始派发效果的可信回执、查询结果或取消证明，用于更新结果知识或取消处置。关闭后的合格迟到证据记为 `EffectEvidenceRecorded`，随同事务的 Outbox 信封送达业务线。[ADR-0074](docs/adr/0074-session-closed-late-effect-evidence.md)
+_Avoid_: 新输入、审批
 
 **Generation（代次）**:
 标识流式推理、实时媒体输出或外部循环步骤执行权的严格单调序号；网关与端侧按代次立即拒绝旧代次迟到输出，配合端侧播放确认证据精确界定半途打断后的历史前缀。
@@ -37,6 +41,10 @@ _Avoid_: Attempt（Attempt 仅指 Worker 进程接管计数）
 **DataLabel（数据流标签）**:
 L0 在信封上维护的来源与敏感分类污点标记；模型混读多来源时保守继承，外发出口（正文、附件、URL、卡片、工具与外部 Agent）据以执行目的端与意图绑定控制。
 _Avoid_: 业务标签（泛指时）
+
+**SafetyProjection（安全投影）**:
+与实际渲染或执行的载荷同源绑定的可检查投影，供 L0 确定性抽取待展示文本与受管媒体引用，并核验内容安全、工件归属、外链及目的端。目的端要求检查时，缺少忠实投影即拒绝该载荷。[ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)
+_Avoid_: 展示文案、安全标签
 
 ## 主体
 
@@ -124,6 +132,10 @@ _Avoid_: 下线、删除版本
 EndUser 与某个 AgentDef 之间长期存在的交互容器，可被多个 Device 同时接入。
 _Avoid_: 对话、聊天、线程
 
+**SessionClosed（会话关闭）**:
+使 Session 立即停止接受新输入、新执行与新派发的终态事件，关闭后不唤醒 L1。关闭后仅允许追加定时跳过 `ScheduleSkipped` 和符合条件的迟到证据 `EffectEvidenceRecorded`，删除墓碑优先于这两种追加。[ADR-0074](docs/adr/0074-session-closed-late-effect-evidence.md)
+_Avoid_: 中断、删除
+
 **Run（运行）**:
 Session 内由一次输入触发的一段执行，可被插话与中断，终态为 completed、failed 或 interrupted。一个 Session 同一时刻至多一个未终态的 Run。
 _Avoid_: 任务、Job、Turn
@@ -153,7 +165,7 @@ _Avoid_: Event（删除信封不是事件）、通知正文
 _Avoid_: 策略（那是 Policy）、插件、编排
 
 **Step Token（步令牌）**（ADR-0063）:
-平台在外部循环的每步请求中签发的短期令牌，声明这一步属于哪条业务线、哪个 Session、Run 与 EndUser。外部服务用它调用内核的模型端点，也可以转交给业务线自己的接口；它不能访问 yanshi 的其他接口。
+L0 为指定执行签发的短期令牌，v2 绑定 `exec_id` 与 `exec_epoch`，仅用于模型流网关与受管只读查询。旧版 HS256 步令牌仅供过渡期已登记的 v1 端点使用。
 _Avoid_: API key（它只在一步内有效，不是长期凭证）、会话令牌
 
 **Attempt（尝试）**:
@@ -171,6 +183,14 @@ _Avoid_: 实时会话、语音模式、Live
 **Event（事件）**:
 Session 中只追加、不可修改的一条记录；Run 的全部状态都可由 Event 重建。
 _Avoid_: 消息、日志条目
+
+**Exact Execution Snapshot（精确恢复快照）**:
+随提案接受事件原子提交的小体量无损执行态，保存续跑所需的当前阶段、待完成分支、等待标识与消费游标。它属于事件事实源，载荷对 L0 不透明，仅向绑定的执行主体开放恢复读取。[ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)
+_Avoid_: 投影缓存、摘要检查点
+
+**Summary Checkpoint（有损摘要检查点）**:
+L1/L2 组装模型上下文时使用的有损摘要，记录覆盖区间、直接与传递的来源版本依赖、策略版本和摘要引用。来源删除、更正或相关 Consent 撤回时级联失效，精确恢复始终依据事件历史与精确恢复快照。[ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)
+_Avoid_: 恢复检查点、精确恢复快照
 
 **Capture（旁听）**:
 EndUser 与他人的日常对话转写，带结构化说话人标签，不是对 Agent 说的话。原文由业务线保存，内核只接收可信结构化页并在写日志前审核；佩戴者的话可作用户原话，他人的话按外部内容处理。原文副本随工作 Session 删除。旧的内核 CaptureAppended 事件已删除，旁听片段只出现在 attested 结果中（ADR-0052）。
@@ -296,9 +316,17 @@ _Avoid_: 授权（那是 Grant）、审批（那是 Approval）、opt-in、开�
 执行高风险 Capability 前，由有权主体做出的单次确认。按 ADR-0073，高危凭据收口到受控适配器，审批须生成参数绑定凭证（绑定主体、动作、资源、关键参数与有效期；修改关键参数原批准失配）。
 _Avoid_: 确认框、授权（与 Grant 区分）
 
+**ApprovalProof（参数绑定审批凭证）**:
+L0 在有权主体批准后签发的短期凭证，绑定批准主体、效果、能力版本、接收方、动作、资源、命令参数、安全投影摘要及有效期。凭证只对指定效果有效，执行方须验签并校核命令绑定及撤销代次。[ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)
+_Avoid_: 身份令牌、步令牌
+
 **Token（令牌）**:
 由 BusinessLine 签发、证明调用方身份的短期凭证。用户令牌代表一个 EndUser，服务令牌代表业务线服务端；yanshi 只验证，不签发。
 _Avoid_: 会话（与 Session 区分）、票据、凭据（泛指时）
+
+**KernelKeyring（内核密钥环）**:
+L0 按用途（`step_token` 与 `approval_proof`）及隔离域（单元、业务线）分隔的 Ed25519 密钥环。私钥由 L0 持有，用于签发步令牌与参数绑定审批凭证，验签方从 JWKS 或公钥包获取公钥。[ADR-0014](docs/adr/0014-business-line-signed-tokens.md)
+_Avoid_: 业务线身份签发密钥、共享密钥
 
 **Retention（保留策略）**:
 BusinessLine 为其 Session 声明的保留期限：最后一次输入后多久自动关闭、关闭后多久自动删除。可按 AgentDef 名称覆盖，使同一业务线中短期保留的 Session（如旁听 Session）与长期保留的 Session（如业务线按主题长期归集摘要的 Session）并存。

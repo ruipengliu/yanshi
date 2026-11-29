@@ -2,13 +2,17 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
 	"time"
 
+	"yanshi/internal/effect"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/pg"
+	"yanshi/internal/service"
+	"yanshi/internal/session"
 	"yanshi/internal/shard"
 	"yanshi/internal/workqueue"
 )
@@ -34,9 +38,11 @@ type storeRouter struct {
 	available     func(context.Context, int) error
 	usageCache    *spentCache
 	activityNext  int
+	effectNext    int
 	locator       shard.Locator
 	ids           []int
 	stores        map[int]Stores
+	sessionQueue  *routedQueue
 }
 
 // Sharded 组合完整的单库存储，不拆开单库内的事务对象图。
@@ -54,7 +60,7 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 		if !ok || s.Log == nil || s.Queue == nil || s.Waking == nil || s.Outbox == nil || s.Deletions == nil {
 			return Stores{}, fmt.Errorf("app: shard %d is incomplete", id)
 		}
-		for _, component := range []any{s.Dir, s.Inbox, s.SandboxQueue, s.Ledger, s.Activity, s.ArtifactMeta, s.Index, s.JanitorQueue, s.Memories, s.Grants, s.Snapshots, s.Usage, s.Tiers, s.Consents, s.Presence, s.Push} {
+		for _, component := range []any{s.Dir, s.Inbox, s.SandboxQueue, s.Ledger, s.Activity, s.ArtifactMeta, s.Index, s.JanitorQueue, s.Memories, s.Grants, s.Snapshots, s.Usage, s.Tiers, s.Consents, s.Presence, s.Push, s.Effects, s.ProposalReceipts} {
 			if component == nil {
 				return Stores{}, fmt.Errorf("app: shard %d has missing stores", id)
 			}
@@ -90,11 +96,12 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 		opts.ClaimTimeout = time.Second
 	}
 	q := newRoutedQueue(ctx, r, func(s Stores) workqueue.Queue { return s.Queue }, false, opts)
+	r.sessionQueue = q
 	return Stores{
 		Log: routedLog{r}, Waking: routedWakingWithQueue{r: r, queue: q}, Queue: q,
 		SandboxQueue: newRoutedQueue(ctx, r, func(s Stores) workqueue.Queue { return s.SandboxQueue }, true, opts),
 		JanitorQueue: newRoutedQueue(ctx, r, func(s Stores) workqueue.Queue { return s.JanitorQueue }, false, opts),
-		Outbox:       routedOutbox{r}, Dir: routedDir{r}, Inbox: routedInbox{r}, Ledger: routedLedger{r},
+		Outbox:       routedOutbox{r}, Effects: routedEffects{r}, ProposalReceipts: routedProposalReceipts{r}, Dir: routedDir{r}, Inbox: routedInbox{r}, Ledger: routedLedger{r},
 		Activity: routedActivity{r}, ArtifactMeta: routedArtifactMeta{r}, Index: routedIndex{r},
 		Deletions: routedDeletions{r}, Memories: routedMemories{r}, Grants: routedGrants{r},
 		Snapshots: routedSnapshots{r}, Usage: routedUsage{r}, Tiers: routedTiers{r}, Consents: routedConsents{r},
@@ -108,6 +115,33 @@ func (r *storeRouter) pick(ctx context.Context, kind shard.Kind, key string) (St
 		return Stores{}, err
 	}
 	return r.at(ctx, id)
+}
+
+func (r *storeRouter) executionTx(base *session.Store) service.ExecutionTransaction {
+	return func(ctx context.Context, sid string, fn func(context.Context, service.ExecutionStores) error) error {
+		part, err := r.pick(ctx, shard.SessionData, sid)
+		if err != nil {
+			return err
+		}
+		tx := part.executionTx(base)
+		if tx == nil {
+			return service.ErrExecutionConfiguration
+		}
+		if !r.deterministic {
+			return tx(ctx, sid, fn)
+		}
+		woke := false
+		err = tx(ctx, sid, func(ctx context.Context, stores service.ExecutionStores) error {
+			if stores.Store.Waking != nil {
+				stores.Store.Waking = trackedExecutionWake{stores.Store.Waking, &woke}
+			}
+			return fn(ctx, stores)
+		})
+		if err == nil && woke {
+			r.sessionQueue.remember(sid, false)
+		}
+		return err
+	}
 }
 
 func (r *storeRouter) at(ctx context.Context, id int) (Stores, error) {
@@ -144,4 +178,39 @@ func sortedLimit(ids []string, limit int) []string {
 		ids = ids[:limit]
 	}
 	return ids
+}
+
+// ClaimDueReconciles 轮换起始分片，满批时也不会持续饿死其他分片。
+func (x routedEffects) ClaimDueReconciles(ctx context.Context, lease time.Duration, limit int) ([]effect.Effect, error) {
+	if limit <= 0 || lease < time.Microsecond {
+		return nil, effect.ErrInvalid
+	}
+	r := x.r
+	r.scanMu.Lock()
+	start := r.effectNext
+	r.effectNext = (start + 1) % len(r.ids)
+	r.scanMu.Unlock()
+
+	batchCtx, stop := context.WithTimeout(ctx, r.fanout.Budget)
+	defer stop()
+	var rows []effect.Effect
+	var errs []error
+	for offset := range r.ids {
+		id := r.ids[(start+offset)%len(r.ids)]
+		attempt, cancel := r.attempt(batchCtx)
+		s, err := r.at(attempt, id)
+		if err == nil {
+			var claimed []effect.Effect
+			claimed, err = s.Effects.ClaimDueReconciles(attempt, lease, limit-len(rows))
+			rows = append(rows, claimed...)
+		}
+		cancel()
+		if err != nil {
+			errs = append(errs, shardFailure(id, err))
+		}
+		if len(rows) == limit || batchCtx.Err() != nil {
+			break
+		}
+	}
+	return rows, errors.Join(errs...)
 }

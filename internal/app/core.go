@@ -7,12 +7,14 @@ import (
 
 	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact"
+	"yanshi/internal/auth"
 	"yanshi/internal/capability"
 	"yanshi/internal/card"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
 	"yanshi/internal/decision"
 	"yanshi/internal/delegation"
+	"yanshi/internal/effect"
 	"yanshi/internal/extloop"
 	"yanshi/internal/faults"
 	"yanshi/internal/feed"
@@ -45,6 +47,10 @@ type DefinitionAccess interface {
 // 模拟测试、评测与 e2e 测试给出各自的替身。可失败的工作（打开存储、加载 MCP 服务器、解析参数）都在调用方完成后再
 // 传入，因此 NewCore 不返回错误。
 type Options struct {
+	KernelKeys           *auth.KernelKeyring
+	ExecutionTransaction service.ExecutionTransaction
+	EffectApproval       effect.Approval
+	ResolveEffect        service.EffectPolicyResolver
 	// 必填：Clock、IDs、Agents、Model、Blobs、NodeAuth。
 	Clock clock.Clock
 	// IDs 按用途返回 ID 生成器；prefix 是 "id"（Session、Run 与调用）、"mem"（Memory）、"art"（工件）或 "use"（单次调用计量），
@@ -172,6 +178,18 @@ func NewCore(stores Stores, opts Options) *Core {
 	c := &Core{Stores: stores, opts: opts}
 	c.Store = &session.Store{Log: stores.Log, Waking: stores.Waking, IDs: opts.IDs("id"), Clock: opts.Clock,
 		Snapshots: stores.Snapshots, Deletions: stores.Deletions, Outbox: stores.Outbox}
+	if opts.ExecutionTransaction == nil {
+		opts.ExecutionTransaction = stores.executionTx(c.Store)
+	}
+	if opts.EffectApproval.Clock == nil {
+		opts.EffectApproval.Clock = c.Store.Clock
+	}
+	if opts.EffectApproval.IDs == nil {
+		opts.EffectApproval.IDs = c.Store.IDs
+	}
+	if opts.EffectApproval.Artifacts == nil {
+		opts.EffectApproval.Artifacts = stores.ArtifactMeta
+	}
 	c.Artifacts = &artifact.Service{Meta: stores.ArtifactMeta, Blobs: opts.Blobs, IDs: opts.IDs("art"), Clock: opts.Clock,
 		Deletions: stores.Deletions}
 	c.Hub = &node.Hub{Dir: stores.Dir, Inbox: stores.Inbox, Store: c.Store, Auth: opts.NodeAuth, Push: stores.Push,
@@ -216,6 +234,8 @@ func NewCore(stores Stores, opts Options) *Core {
 		moderator = faults.Moderator{Next: moderator, Injector: opts.Injector}
 	}
 	c.Service = &service.Service{Store: c.Store, Agents: opts.Agents, AgentAccess: opts.DefinitionAccess, Nodes: c.Dispatch, Index: stores.Index,
+		ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects, KernelKeys: opts.KernelKeys,
+		ExecutionTransaction: opts.ExecutionTransaction, EffectApproval: opts.EffectApproval, ResolveEffect: opts.ResolveEffect,
 		Deletions: stores.Deletions, Janitor: stores.JanitorQueue, Quotas: opts.Quotas, Tiers: tiers, Moderator: moderator, Artifacts: c.Artifacts,
 		Consents: consents, HealthEnabled: opts.HealthAllowed, SessionKeySecret: opts.SessionKeySecret, Tracer: opts.Tracer}
 	if tiers != nil {
