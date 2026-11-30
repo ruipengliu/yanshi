@@ -28,7 +28,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, create, delete, patch]
+    verbs: [get, list, create, delete, patch]
   - apiGroups: [""]
     resources: [pods/exec]
     verbs: [get, create]

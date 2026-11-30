@@ -72,6 +72,16 @@ func (c *Controller) init() {
 func (c *Controller) Run(ctx context.Context) {
 	c.init()
 	defer c.release(ctx)
+	if provider, ok := c.Provider.(interface {
+		RunExecRecovery(context.Context, *slog.Logger)
+	}); ok {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			provider.RunExecRecovery(ctx, c.Logger)
+		}()
+		defer func() { <-done }()
+	}
 	for ctx.Err() == nil {
 		var did bool
 		var err error
@@ -315,15 +325,19 @@ func (c *Controller) Reap(ctx context.Context) error {
 	}
 	for _, id := range ids {
 		if err := c.Provider.Stop(ctx, id); err != nil {
-			if errors.Is(err, ErrWorkspaceTooLarge) {
-				// 无法保存就不能释放：重新记一次活跃，一个空闲周期后再试，其余沙箱照常回收。
+			switch {
+			case errors.Is(err, ErrWorkspaceTooLarge):
 				c.Logger.Warn("sandbox not stopped: workspace too large to save", "sandbox", id)
-				if err := c.Activity.Touch(ctx, id, c.Clock.Now()); err != nil {
-					return err
-				}
-				continue
+			case errors.Is(err, ErrStopConflict):
+				c.Logger.Warn("sandbox stop hit concurrent updates", "sandbox", id)
+			default:
+				return err
 			}
-			return err
+			// 保留后续回收机会，其余沙箱照常处理。
+			if err := c.Activity.Touch(ctx, id, c.Clock.Now()); err != nil {
+				return err
+			}
+			continue
 		}
 		c.Logger.Info("sandbox stopped (idle)", "sandbox", id)
 	}

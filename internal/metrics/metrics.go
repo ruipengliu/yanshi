@@ -105,6 +105,11 @@ var (
 	CallTranscriptsBlocked = counter("call_transcripts_blocked_total", "未通过内容安全检查（或无法检查）的转写；role = user | assistant。", "role")
 )
 
+var (
+	SandboxTerminationUnknown = counter("sandbox_termination_unknown_total", "无法证明 K8s exec 已终止且 Pod 删除已受理或确认已消失的次数。")
+	SandboxExecKillDuration   = histogram("sandbox_exec_kill_duration_seconds", "K8s exec 控制通道强杀与复查的耗时。", latency, "outcome")
+)
+
 // PoolStats 是数据库连接池的统计来源（由 pgxpool.Pool.Stat 适配）。
 type PoolStats func() (acquired, total, max int32, acquireCount, waitedCount int64, acquireTime time.Duration)
 

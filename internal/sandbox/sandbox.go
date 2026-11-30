@@ -46,6 +46,9 @@ func WorkspacePath(rel string) (string, error) {
 // 控制器的空闲回收遇到它时重新记一次活跃，稍后再试（K8s Provider 同时在后续执行的输出中提示模型清理）。
 var ErrWorkspaceTooLarge = errors.New("sandbox: workspace exceeds the size that can be saved")
 
+// ErrStopConflict 表示 Stop 的条件写重试预算用完，控制器须保留后续回收机会。
+var ErrStopConflict = errors.New("sandbox: stop conflicted with concurrent updates")
+
 type ExecRequest struct {
 	Argv    []string
 	Stdin   []byte

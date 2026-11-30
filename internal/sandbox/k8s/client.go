@@ -176,8 +176,13 @@ const execProtocol = "v5.channel.k8s.io"
 // exec 在 Pod 的 container 中执行 argv，返回退出码。stdin 为 nil 时不开启标准输入。
 // 进程本身的失败（非零退出码）不是错误；连接、鉴权或容器不存在才返回错误。
 func (c *Client) exec(ctx context.Context, pod, container string, argv []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	return c.execStream(ctx, pod, container, argv, stdin, stdout, stderr, nil)
+}
+
+// execStream 在门控阶段单独接收控制记录。放行前没有用户输出，也不向容器传递用户输入。
+func (c *Client) execStream(ctx context.Context, pod, container string, argv []string, stdin io.Reader, stdout, stderr io.Writer, gate func(context.Context, string) error) (int, error) {
 	q := url.Values{"container": {container}, "stdout": {"true"}, "stderr": {"true"}}
-	if stdin != nil {
+	if stdin != nil || gate != nil {
 		q.Set("stdin", "true")
 	}
 	for _, a := range argv {
@@ -205,6 +210,16 @@ func (c *Client) exec(ctx context.Context, pod, container string, argv []string,
 		return 0, fmt.Errorf("k8s exec: apiserver does not support %s (Kubernetes 1.30 or later is required)", execProtocol)
 	}
 	conn.SetReadLimit(64 << 20)
+	if gate != nil {
+		gctx, cancel := context.WithTimeout(ctx, gateWait)
+		defer cancel()
+		if err := openGate(gctx, conn, gate); err != nil {
+			return 0, err
+		}
+		if stdin == nil {
+			stdin = strings.NewReader("")
+		}
+	}
 
 	stdinErr := make(chan error, 1)
 	if stdin != nil {
@@ -271,6 +286,33 @@ func (c *Client) exec(ctx context.Context, pod, container string, argv []string,
 		return 0, fmt.Errorf("k8s exec stdin: %w", err)
 	}
 	return exitCode(st)
+}
+
+func openGate(ctx context.Context, conn *websocket.Conn, prepare func(context.Context, string) error) error {
+	var line []byte
+	for {
+		_, data, err := conn.Read(ctx)
+		if err != nil {
+			return fmt.Errorf("k8s exec gate: %w", err)
+		}
+		if len(data) < 2 {
+			continue
+		}
+		if data[0] != chStderr || len(line)+len(data)-1 > 256 {
+			return errors.New("k8s exec gate: invalid control frame")
+		}
+		line = append(line, data[1:]...)
+		if n := bytes.IndexByte(line, '\n'); n >= 0 {
+			if n != len(line)-1 {
+				return errors.New("k8s exec gate: invalid control record")
+			}
+			break
+		}
+	}
+	if err := prepare(ctx, string(line[:len(line)-1])); err != nil {
+		return err
+	}
+	return conn.Write(ctx, websocket.MessageBinary, []byte{chStdin, gateByte})
 }
 
 // exitCode 把 exec 错误通道上的 Status 转成退出码。
