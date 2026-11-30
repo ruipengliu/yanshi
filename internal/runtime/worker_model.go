@@ -101,7 +101,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 			limit = loopCutLimit(view, r.ID)
 		}
 		plan.Request = req
-		plan.CompactThrough, plan.UsePrefix = planCompactionBefore(view, req, def.Context, w.forceCompact, limit, w.cfg.CallEvidenceText)
+		plan.CompactThrough, plan.UsePrefix = planCompactionBefore(view, w.st.CanCut, req, def.Context, w.forceCompact, limit, w.cfg.CallEvidenceText)
 	}
 	req := plan.Request
 	if plan.CompactThrough > 0 {

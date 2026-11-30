@@ -240,12 +240,12 @@ func estimate(st *session.State, req *model.Request, maxToolResult int, evidence
 // 摘要请求优先以主请求的前缀开头（命中前缀缓存），此时系统指令与工具定义也占用它的预算；按此预算找不到
 // 截断点时（窗口相对工具定义很小），退回不带前缀的文本模式与原预算，usePrefix 为 false。
 func planCompaction(st *session.State, req *model.Request, cfg agentdef.Context, force bool) (through uint64, usePrefix bool) {
-	return planCompactionBefore(st, req, cfg, force, 0, nil)
+	return planCompactionBefore(st, st.CanCut, req, cfg, force, 0, nil)
 }
 
 // planCompactionBefore 同 planCompaction，截断点另须小于 limit（0 表示不限）：由外部循环驱动的 Run 不越过最近一条回答
-// （loopCutLimit）。
-func planCompactionBefore(st *session.State, req *model.Request, cfg agentdef.Context, force bool, limit uint64, evidenceText model.CallEvidenceText) (through uint64, usePrefix bool) {
+// （loopCutLimit）。预算和候选取模型视图，canCut 用完整投影检查日志能否在该处截断。
+func planCompactionBefore(st *session.State, canCut func(uint64) bool, req *model.Request, cfg agentdef.Context, force bool, limit uint64, evidenceText model.CallEvidenceText) (through uint64, usePrefix bool) {
 	st = redoView(st)
 	if !force && estimate(st, req, cfg.MaxToolResult, evidenceText) <= cfg.Threshold() {
 		return 0, false
@@ -262,16 +262,15 @@ func planCompactionBefore(st *session.State, req *model.Request, cfg agentdef.Co
 	}
 	text := cfg.Threshold() - model.EstimateTokens(st.Compaction.GetSummary()) - model.EstimateText(summaryInstructions)
 	overhead := model.EstimateRequest(&model.Request{System: req.System, Tools: req.Tools})
-	if cut := pickCut(st, sizes, total, text-overhead, cfg.KeepRecent, force, limit); cut > 0 {
+	if cut := pickCut(h, canCut, sizes, total, text-overhead, cfg.KeepRecent, force, limit); cut > 0 {
 		return cut, true
 	}
-	return pickCut(st, sizes, total, text, cfg.KeepRecent, force, limit), false
+	return pickCut(h, canCut, sizes, total, text, cfg.KeepRecent, force, limit), false
 }
 
 // pickCut 在摘要请求预算 budget 内选择截断点：尽量保留 keep 的原文，做不到时退到最晚的可行截断点。
 // limit 非 0 时截断点须小于它。
-func pickCut(st *session.State, sizes []int, total, budget, keep int, force bool, limit uint64) uint64 {
-	h := st.History
+func pickCut(h []*v1.Event, canCut func(uint64) bool, sizes []int, total, budget, keep int, force bool, limit uint64) uint64 {
 	if force {
 		keep = 0
 	}
@@ -282,7 +281,7 @@ func pickCut(st *session.State, sizes []int, total, budget, keep int, force bool
 		if prefix > budget || (limit > 0 && e.GetSeq() >= limit) {
 			break
 		}
-		if !st.CanCut(e.GetSeq()) {
+		if !canCut(e.GetSeq()) {
 			continue
 		}
 		fallback = e.GetSeq()

@@ -8,6 +8,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
+	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
 )
@@ -153,5 +154,54 @@ func TestRedoSummaryPrefixAndTextFallback(t *testing.T) {
 				t.Fatalf("summary leaked a replaced run: %s", text)
 			}
 		}
+	}
+}
+
+func TestRedoCompactionKeepsHiddenToolCallPairedAcrossPlaybackFinal(t *testing.T) {
+	input := model.TextBlocks("读取文件")
+	b := (&logBuilder{}).
+		add(&v1.SessionCreated{BusinessLine: "bl"}).
+		add(&v1.StreamEvidenceRecorded{StreamId: "stream", TerminalId: "phone", EvidenceVersion: 1, Generation: 1, EndReason: "response_done"}).
+		add(&v1.RunRequested{RunId: "old", Input: input}).
+		add(&v1.AttemptStarted{RunId: "old", Attempt: 1}).
+		add(&v1.AssistantMessage{RunId: "old", Attempt: 1, ToolCalls: []*v1.ToolCall{{CallId: "read", Capability: "read_file"}}}).
+		add(&v1.ToolCallStarted{RunId: "old", Attempt: 1, CallId: "read", ReadOnly: true}).
+		add(&v1.StreamEvidenceRecorded{StreamId: "stream", TerminalId: "phone", EvidenceVersion: 1, EndReason: "gateway_lost", UpperUnknown: true}).
+		add(&v1.ToolResult{RunId: "old", Attempt: 1, CallId: "read", Content: model.TextBlocks("文件内容")}).
+		add(&v1.RunCompleted{RunId: "old", Attempt: 1}).
+		add(&v1.RunRequested{RunId: "redo", RedoOf: "old", Input: input}).
+		add(&v1.AttemptStarted{RunId: "redo", Attempt: 1})
+	st, err := session.Reduce(b.events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := &agentdef.Def{Model: "test/model", Context: agentdef.Context{Window: 10000, CompactAt: 0.75, KeepRecent: 1}}
+	view := contextView(st, def)
+	worker := &Worker{st: st, attempt: 1, forceCompact: true}
+	plan, err := (stdloop.Loop{}).PrepareExecution(t.Context(), worker.executionStep(view, st.Active(), def, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeCut, _ := planCompaction(st, plan.Request, def.Context, true)
+	for _, tc := range []struct {
+		name string
+		cut  uint64
+	}{
+		{"standard_loop", plan.CompactThrough},
+		{"runtime", runtimeCut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := st.Clone()
+			if err := next.Apply(&v1.Event{SessionId: st.SessionID, Seq: st.Seq + 1,
+				Payload: &v1.Event_ContextCompacted{ContextCompacted: &v1.ContextCompacted{
+					RunId: "redo", Attempt: 1, ThroughSeq: tc.cut, Summary: model.TextBlocks("摘要"),
+				}},
+			}); err != nil {
+				t.Fatalf("规划的截点 %d 无法提交：%v", tc.cut, err)
+			}
+			if want := b.events[1].GetSeq(); tc.cut != want {
+				t.Fatalf("截点 = %d，预期最晚可行边界 %d", tc.cut, want)
+			}
+		})
 	}
 }

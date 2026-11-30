@@ -43,6 +43,8 @@ func (b *logBuilder) add(p any) *logBuilder {
 		e.Payload = &v1.Event_CallStarted{CallStarted: p}
 	case *v1.CallTranscript:
 		e.Payload = &v1.Event_CallTranscript{CallTranscript: p}
+	case *v1.StreamEvidenceRecorded:
+		e.Payload = &v1.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: p}
 	case *v1.BackgroundCancelled:
 		e.Payload = &v1.Event_BackgroundCancelled{BackgroundCancelled: p}
 	}

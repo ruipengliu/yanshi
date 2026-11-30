@@ -267,7 +267,7 @@ func TestLoopCompactionKeepsLatestStep(t *testing.T) {
 	if limit != 6 {
 		t.Fatalf("limit %d", limit)
 	}
-	if got, _ := planCompactionBefore(st, req, cfg, true, limit, nil); got == 0 || got >= 6 {
+	if got, _ := planCompactionBefore(st, st.CanCut, req, cfg, true, limit, nil); got == 0 || got >= 6 {
 		t.Fatalf("loop cut %d, want in (0, 6)", got)
 	}
 	if prev := previousStep(st, "r1", 0); len(prev) != 1 || prev[0].Call.GetCallId() != "c2" || model.Text(prev[0].Content) != model.Text(big) {

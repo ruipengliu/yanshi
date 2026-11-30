@@ -129,6 +129,9 @@ func canCut(step decisionstep.Step, through uint64) bool {
 	if through <= step.Compaction.GetThroughSeq() || through > step.Request.GetFactsThrough() {
 		return false
 	}
+	if step.CanCut != nil {
+		return step.CanCut(through)
+	}
 	before := map[string]bool{}
 	for _, e := range step.Request.GetNewFacts() {
 		if e.GetSeq() <= through {
