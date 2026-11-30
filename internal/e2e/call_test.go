@@ -15,6 +15,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/app"
+	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
@@ -684,4 +686,98 @@ func TestCallPlaysFinalEvidenceFromAuthenticatedTerminal(t *testing.T) {
 	check(other, "other", otherAck)
 	send(phone.client, ack)
 	check(phone, "phone", ack)
+}
+
+func TestCallTranscriptWaitsForPlayback(t *testing.T) {
+	const total = uint64(realtime.OutputSampleRate)
+	const partial = total / 2
+	for _, tc := range []struct {
+		name      string
+		interrupt bool
+		ack       bool
+	}{
+		{name: "旧端提前打断", interrupt: true},
+		{name: "旧端等到预计播完"},
+		{name: "确认端只播放一半", ack: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clk := clock.NewFake(time.Unix(100, 0))
+			st := memStores()
+			st.clock, st.Stores = clk, app.Memory(clk)
+			e := &env{t: t, srv: instance(t, st, 0, true)}
+			var features *v1.StreamFeatures
+			if tc.ack {
+				features = &v1.StreamFeatures{Version: 1, ReceivedAck: true, RenderedSampleAck: true}
+			}
+			phone := e.dialCall("phone", features)
+			sid := phone.createSession()
+			phone.send(&v1.NodeMessage{Msg: &v1.NodeMessage_CallStart{CallStart: &v1.CallStart{
+				SessionId: sid, CallId: "call", PlayerFeatures: features,
+			}}})
+			ready := phone.waitFor("CallReady", func(e *v1.CallEvent) bool { return e.GetReady() != nil }).GetReady()
+			if ready.GetEffectiveFeatures().GetRenderedSampleAck() != tc.ack {
+				t.Fatal("播放器能力协商结果错误")
+			}
+			voice := st.voice.Sessions()[0]
+			voice.Emit(
+				realtime.Event{Kind: realtime.AssistantAudio, ResponseID: "reply", Audio: make([]byte, 2*total)},
+				realtime.Event{Kind: realtime.AssistantText, ResponseID: "reply", Text: "等待完整播放的转写", Final: true},
+				realtime.Event{Kind: realtime.ResponseDone, ResponseID: "reply"},
+			)
+			done := phone.waitFor("ResponseDone", func(e *v1.CallEvent) bool { return e.GetResponseDone() != nil }).GetResponseDone()
+			if tc.ack {
+				phone.send(&v1.NodeMessage{Msg: &v1.NodeMessage_PlaybackAck{PlaybackAck: &v1.PlaybackAck{
+					StreamId: ready.GetStreamId(), Generation: done.GetGeneration(), AckSeq: 1,
+					ReceivedThrough: proto.Uint64(total), PlayedThrough: proto.Uint64(partial),
+				}}})
+				// 同一连接上的 MUTE 确保推进虚拟时钟前网关已处理 ACK。
+				phone.control("call", v1.CallAction_CALL_ACTION_MUTE)
+				eventually(t, "ACK 后的 MUTE", 5*time.Second, func() bool {
+					_, _, _, _, muted := voice.Snapshot()
+					return muted
+				})
+			}
+			endReason := "response_done"
+			if tc.interrupt {
+				clk.Advance(500 * time.Millisecond)
+				phone.control("call", v1.CallAction_CALL_ACTION_INTERRUPT)
+				phone.waitFor("旧端停播", func(e *v1.CallEvent) bool { return e.GetSpeech() != nil })
+				clk.Advance(300 * time.Millisecond)
+				endReason = "interrupted"
+			} else {
+				clk.Advance(2300 * time.Millisecond)
+			}
+			eventually(t, "FINAL", 5*time.Second, func() bool {
+				events, err := eventlog.ReadAll(t.Context(), st.Log, sid, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, ev := range events {
+					f := ev.GetStreamEvidenceRecorded()
+					if f == nil {
+						continue
+					}
+					if f.GetEndReason() != endReason || f.GetPossiblyPlayedThrough() != total ||
+						len(f.GetConfirmedSegments()) != 0 || (f.PlayedThrough != nil) != tc.ack ||
+						tc.ack && f.GetPlayedThrough() != partial {
+						t.Fatalf("播放证据 = %v", f)
+					}
+					wantText := !tc.interrupt && !tc.ack
+					var transcript *v1.CallTranscript
+					if i+1 < len(events) {
+						transcript = events[i+1].GetCallTranscript()
+					}
+					if (transcript != nil) != wantText ||
+						wantText && (transcript.GetPlayback() != v1.CallTranscript_PLAYBACK_UNVERIFIED ||
+							transcript.GetText() != "等待完整播放的转写") {
+						t.Fatalf("助手转写 = %v，预期写入 = %t", transcript, wantText)
+					}
+					return true
+				}
+				return false
+			})
+			phone.control("call", v1.CallAction_CALL_ACTION_HANGUP)
+			phone.waitFor("结束", isEnded("hangup"))
+		})
+	}
 }

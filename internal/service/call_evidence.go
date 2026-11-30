@@ -86,11 +86,12 @@ func conservativeCallEnd(st *session.State, stream string, facts []*v1.StreamEvi
 	return []*v1.Event{streamEvidence(f), end}
 }
 
-// CallFinalTranscript 描述正文审核结果和终端失联时的轮次状态。
+// CallFinalTranscript 描述正文审核结果和本轮播放窗口。
 type CallFinalTranscript struct {
-	Completed    bool
-	TerminalLost bool
-	Reviewed     ReviewedCallText
+	Completed bool
+	// PlaybackTimeElapsed 表示从首片发出至预计播放结束含宽限均未观察到打断。
+	PlaybackTimeElapsed bool
+	Reviewed            ReviewedCallText
 }
 
 // RecordCallFinal 原子写入代次的最终证据和符合播放条件的已审核正文。
@@ -124,14 +125,15 @@ func (s *Service) RecordCallFinal(ctx context.Context, sid string, f *v1.StreamE
 		events := []*v1.Event{streamEvidence(final)}
 		if transcript.Completed && transcript.Reviewed.text != "" && final.GetEndReason() != "moderation" {
 			playback := v1.CallTranscript_PLAYBACK_UNVERIFIED
-			full := final.GetPlaybackCapability() == v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED &&
+			confirmed := final.GetPlaybackCapability() == v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED
+			full := confirmed &&
 				final.GetGeneratedThrough() > 0 && final.GetPlayedThrough() >= final.GetGeneratedThrough() && len(final.GetMissingChunks()) == 0
 			if full {
 				playback = v1.CallTranscript_PLAYBACK_CONFIRMED
 				final.HasReliableAlignment = true
 				final.ConfirmedSegments = []*v1.ConfirmedStreamSegment{{EndSample: final.GetGeneratedThrough()}}
 			}
-			if full || final.GetEndReason() == "response_done" && !transcript.TerminalLost {
+			if full || !confirmed && final.GetEndReason() == "response_done" && transcript.PlaybackTimeElapsed {
 				events = append(events, &v1.Event{Payload: &v1.Event_CallTranscript{CallTranscript: &v1.CallTranscript{
 					CallId: call.ID, Role: "assistant", Text: transcript.Reviewed.text, Playback: playback,
 				}}})

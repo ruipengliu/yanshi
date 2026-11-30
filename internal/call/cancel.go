@@ -60,6 +60,14 @@ func (c *Call) cancelOutput(generation uint64, id, reason string, requestRemote 
 	}
 	r := c.resp
 	cancelled := c.sealLocked(generation, id, reason)
+	if (reason == "speech_started" || reason == "interrupted") && (cancelled != nil || generation == 0) {
+		// 宿主清队时也可能丢掉已结束生成的旧轮次。
+		for _, previous := range c.evidence {
+			if previous != r && previous.done {
+				c.sealEvidenceLocked(previous, reason, "")
+			}
+		}
+	}
 	pending := requestRemote && generation == 0 && r != nil && r.id == "" && !r.cancelled
 	if pending {
 		r.cancelled = true

@@ -18,6 +18,7 @@ import (
 
 const (
 	defaultEvidenceWindow = 300 * time.Millisecond
+	defaultPlaybackGrace  = time.Second
 	maxEvidenceWindows    = 64
 	maxEvidenceChunks     = 1024
 	maxEvidenceGaps       = 128
@@ -30,10 +31,10 @@ type playbackWindow struct {
 	chunkEnds        []uint64
 	received, played *uint64
 	missing          []*v1.StreamSequenceRange
+	firstSent        time.Time
 	deadline         time.Time
 	reason, cancelID string
 	ready, stopSeen  bool
-	terminalLost     bool
 	settling         bool
 }
 
@@ -166,6 +167,13 @@ func (m *Manager) evidenceWindow() time.Duration {
 	return m.EvidenceWindow
 }
 
+func (m *Manager) playbackGrace() time.Duration {
+	if m.PlaybackGrace <= 0 {
+		return defaultPlaybackGrace
+	}
+	return m.PlaybackGrace
+}
+
 func (c *Call) wakeEvidence() {
 	select {
 	case c.evidenceWake <- struct{}{}:
@@ -173,23 +181,42 @@ func (c *Call) wakeEvidence() {
 	}
 }
 
-// sealEvidenceLocked 禁止继续生成，保留已在途的发送上界供迟到 ACK 校验。
+// sealEvidenceLocked 将生成结束和停播分开计时，打断可以终止仍在等待播放的轮次。
 func (c *Call) sealEvidenceLocked(r *response, reason, cancelID string) {
 	w := &r.playback
 	now := c.now()
-	if w.ready || w.settling || !w.deadline.IsZero() && !now.Before(w.deadline) {
+	if w.settling {
 		return
 	}
-	if w.deadline.IsZero() {
-		w.deadline = now.Add(c.m.evidenceWindow())
+	if w.ready {
+		if reason == "moderation" {
+			// 播放证据已经齐备，正文仍需等待审核结果。
+			w.reason = reason
+		}
+		return
 	}
-	if reason == service.CallEndDisconnected {
-		w.terminalLost = true
+	switch {
+	case w.deadline.IsZero():
+		end := now
+		if reason == "response_done" && w.sent != 0 {
+			duration := time.Duration(r.samples/realtime.OutputSampleRate)*time.Second +
+				time.Duration(r.samples%realtime.OutputSampleRate)*time.Second/realtime.OutputSampleRate
+			if estimated := w.firstSent.Add(duration).Add(c.m.playbackGrace()); estimated.After(end) {
+				end = estimated
+			}
+		}
+		w.deadline = end.Add(c.m.evidenceWindow())
+	case w.reason == "response_done" && reason != "response_done":
+		// 到期的窗口不能再接收 ACK，尚未提交的正文仍可因打断而省略。
+		if now.Before(w.deadline) {
+			w.deadline = now.Add(c.m.evidenceWindow())
+		}
+	case w.reason == reason && w.cancelID == "" && cancelID != "":
+		// 审核可能先于取消帧封窗，保留其时点并补上停播关联。
+	default:
+		return
 	}
-	if w.reason == "" || w.reason == "response_done" && reason != service.CallEndDisconnected {
-		w.reason = reason
-	}
-	w.cancelID = cancelID
+	w.reason, w.cancelID = reason, cancelID
 	c.wakeEvidence()
 }
 
@@ -230,7 +257,8 @@ func (c *Call) writeEvidence() {
 				if (w.ready || wait <= 0) && !r.reviewPending {
 					w.settling = true
 					f := c.finalEvidence(r)
-					transcript := service.CallFinalTranscript{Completed: r.done, TerminalLost: w.terminalLost, Reviewed: r.reviewed}
+					transcript := service.CallFinalTranscript{Completed: r.done, Reviewed: r.reviewed,
+						PlaybackTimeElapsed: w.reason == "response_done" && w.sent != 0 && wait <= 0}
 					c.mu.Unlock()
 					err := c.m.Service.RecordCallFinal(c.wctx, c.sid, f, transcript)
 					if err != nil && !errors.Is(err, service.ErrConflict) && !errors.Is(err, service.ErrNotFound) &&
@@ -296,7 +324,7 @@ func (c *Call) review(r *response, text string) {
 		}
 	}
 	if err != nil {
-		r.playback.reason = "moderation"
+		c.sealEvidenceLocked(r, "moderation", "")
 	}
 	c.wakeEvidence()
 	c.mu.Unlock()

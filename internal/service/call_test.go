@@ -151,6 +151,7 @@ func TestCallFinalAndTranscriptAreIdempotent(t *testing.T) {
 		v1.PlaybackCapability_PLAYBACK_CAPABILITY_UNSPECIFIED,
 		v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED,
 		v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED,
+		v1.PlaybackCapability_PLAYBACK_CAPABILITY_UNSPECIFIED,
 	} {
 		f := proto.CloneOf(base)
 		f.Generation = uint64(i + 1)
@@ -166,7 +167,7 @@ func TestCallFinalAndTranscriptAreIdempotent(t *testing.T) {
 		}
 		for range 2 {
 			if err := svc.RecordCallFinal(ctx, sid, f, service.CallFinalTranscript{
-				Completed: i != 3, TerminalLost: i == 4, Reviewed: reviewed,
+				Completed: i != 3, PlaybackTimeElapsed: i != 3 && i != 5, Reviewed: reviewed,
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -176,8 +177,8 @@ func TestCallFinalAndTranscriptAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 8 {
-		t.Fatalf("五个代次应写五条 FINAL 与三条转写，实际 %v", events)
+	if len(events) != 9 {
+		t.Fatalf("六个代次应写六条 FINAL 与三条转写，实际 %v", events)
 	}
 	want := []v1.CallTranscript_Playback{v1.CallTranscript_PLAYBACK_CONFIRMED, v1.CallTranscript_PLAYBACK_UNVERIFIED,
 		v1.CallTranscript_PLAYBACK_UNVERIFIED}
@@ -191,8 +192,12 @@ func TestCallFinalAndTranscriptAreIdempotent(t *testing.T) {
 	if f := events[6].GetStreamEvidenceRecorded(); f.GetEndReason() != "interrupted" || len(f.GetConfirmedSegments()) != 0 {
 		t.Fatalf("打断证据 = %v", f)
 	}
-	if f := events[7].GetStreamEvidenceRecorded(); f.GetEndReason() != "response_done" || f.GetPlayedThrough() != 3 {
-		t.Fatalf("断线前结束生成的证据 = %v", f)
+	if f := events[7].GetStreamEvidenceRecorded(); f.GetGeneration() != 5 ||
+		f.GetEndReason() != "response_done" || f.GetPlayedThrough() != 3 || len(f.GetConfirmedSegments()) != 0 {
+		t.Fatalf("部分播放结束生成的证据 = %v", f)
+	}
+	if f := events[8].GetStreamEvidenceRecorded(); f.GetGeneration() != 6 || f.PlayedThrough != nil {
+		t.Fatalf("预计时间未到的证据 = %v", f)
 	}
 }
 

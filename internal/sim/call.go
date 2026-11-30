@@ -157,7 +157,11 @@ func (w *World) finalizeSimSpeech(ctx context.Context, sid, stream string, trans
 	if transcript.GetInterrupted() {
 		f.EndReason = "interrupted"
 	}
-	return w.svc.RecordCallFinal(ctx, sid, f, service.CallFinalTranscript{Completed: !transcript.GetInterrupted(), Reviewed: reviewed})
+	// 模拟的自然结束同时代表预计播放时长已经过去。
+	finished := !transcript.GetInterrupted()
+	return w.svc.RecordCallFinal(ctx, sid, f, service.CallFinalTranscript{
+		Completed: finished, PlaybackTimeElapsed: finished, Reviewed: reviewed,
+	})
 }
 
 func (w *World) recoverCall(ctx context.Context, sid, callID, stream string) error {

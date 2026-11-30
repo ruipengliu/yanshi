@@ -115,6 +115,7 @@ type stores struct {
 	// moderator 非 nil 时检查输入与 Call 的转写。
 	moderator      moderation.Moderator
 	onModelRequest func(*model.Request)
+	clock          clock.Clock
 	// backgroundTimeout 是后台调用的时限（ADR-0035），0 为 1 分钟。
 	backgroundTimeout time.Duration
 }
@@ -159,7 +160,10 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 	if err != nil {
 		t.Fatal(err)
 	}
-	clk := clock.Real{}
+	clk := st.clock
+	if clk == nil {
+		clk = clock.Real{}
+	}
 	// 每个实例都有内部增量接口，多实例共享存储时增量可跨实例送达（ADR-0013）。
 	local := live.NewMemBusWithDeletions(t.Context(), st.Deletions)
 	peerMux := http.NewServeMux()

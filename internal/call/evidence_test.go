@@ -8,13 +8,14 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/clock"
+	"yanshi/internal/realtime"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 )
 
 func evidenceFixture() (*Call, *response, *clock.Fake) {
 	clk := clock.NewFake(time.Unix(100, 0))
-	r := &response{generation: 1, samples: 10, sentChunks: 2}
+	r := &response{generation: 1, samples: 10, sentChunks: 2, playback: playbackWindow{firstSent: clk.Now()}}
 	r.playback.sentAudio(&v1.CallOutputAudio{ChunkSeq: 1, EndSample: 4})
 	r.playback.sentAudio(&v1.CallOutputAudio{ChunkSeq: 2, StartSample: 4, EndSample: 10})
 	c := &Call{m: &Manager{Service: &service.Service{Store: &session.Store{Clock: clk}}},
@@ -73,7 +74,36 @@ func TestPlaybackFinalAndDisconnect(t *testing.T) {
 	c.sealEvidenceLocked(r, service.CallEndDisconnected, "")
 	if f := c.finalEvidence(r); f.GetPossiblyPlayedThrough() != 10 || f.GetUpperUnknown() ||
 		f.GetPlayedThrough() != 6 || f.GetPlaybackCapability() != v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED ||
-		f.GetEndReason() != "response_done" {
+		f.GetEndReason() != service.CallEndDisconnected {
 		t.Fatalf("断线证据 = %v", f)
+	}
+}
+
+func TestCompletedPlaybackWindowDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		done  time.Duration
+		grace time.Duration
+		want  time.Duration
+	}{
+		{name: "预计播完较晚", done: 100 * time.Millisecond, want: 2300 * time.Millisecond},
+		{name: "生成结束较晚", done: 3 * time.Second, want: 3300 * time.Millisecond},
+		{name: "自定义宽限", done: 100 * time.Millisecond, grace: 200 * time.Millisecond, want: 1500 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, r, clk := evidenceFixture()
+			c.m.PlaybackGrace = tc.grace
+			r.samples = realtime.OutputSampleRate
+			clk.Advance(tc.done)
+			c.sealEvidenceLocked(r, "response_done", "")
+			if got := r.playback.deadline.Sub(r.playback.firstSent); got != tc.want {
+				t.Fatalf("窗口结束 = %s，预期 %s", got, tc.want)
+			}
+			clk.Advance(time.Millisecond)
+			c.sealEvidenceLocked(r, "interrupted", "cancel")
+			if got := r.playback.deadline.Sub(clk.Now()); got != 300*time.Millisecond {
+				t.Fatalf("打断窗口 = %s，预期 300ms", got)
+			}
+		})
 	}
 }

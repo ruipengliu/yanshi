@@ -10,7 +10,7 @@ module playback {
   type Ack = { received: int, played: int, missing: Set[int], finalAck: bool }
   type Generation = {
     generated: int, sent: int, received: Set[int], dropped: Set[int], played: Set[int],
-    aligned: bool, done: bool, cancelled: bool, moderated: bool, window: str,
+    aligned: bool, done: bool, playbackTimeElapsed: bool, cancelled: bool, moderated: bool, window: str,
     acks: List[Ack], lostAcks: Set[int], appliedAcks: Set[int], ackReceived: int, ackPlayed: int,
   }
   type Evidence = {
@@ -28,7 +28,7 @@ module playback {
 
   pure val EMPTY_GENERATION: Generation = {
     generated: 0, sent: 0, received: Set(), dropped: Set(), played: Set(),
-    aligned: false, done: false, cancelled: false, moderated: false, window: "idle",
+    aligned: false, done: false, playbackTimeElapsed: false, cancelled: false, moderated: false, window: "idle",
     acks: List(), lostAcks: Set(), appliedAcks: Set(), ackReceived: ABSENT, ackPlayed: ABSENT,
   }
   pure val EMPTY_EVIDENCE: Evidence = {
@@ -152,9 +152,13 @@ module playback {
     val x = gen(g)
     all {
       gatewayActive, g == world.current, not(x.cancelled),
-      world' = withGen(g, { ...x, cancelled: true,
-        window: if (x.window == "idle") "beforeDeadline" else x.window,
-      }),
+      world' = { ...world, generations: GENERATIONS.mapBy(k => {
+        val pending = gen(k)
+        if (k == g or (k < g and pending.done and pending.window != "settled"))
+          { ...pending, cancelled: true,
+            window: if (pending.window == "idle") "beforeDeadline" else pending.window }
+        else pending
+      }) },
     }
   }
 
@@ -213,10 +217,20 @@ module playback {
     }
   }
 
+  // 略去具体时长，只区分生成结束与从首片计算的预计播放结束（含宽限）。
+  action reachPlaybackEstimate(g: int): bool = {
+    val x = gen(g)
+    all {
+      connected, x.done, x.window == "beforeDeadline", not(x.cancelled or x.playbackTimeElapsed),
+      world' = withGen(g, { ...x, playbackTimeElapsed: true }),
+    }
+  }
+
   action expireWindow(g: int): bool = {
     val x = gen(g)
     all {
       gatewayActive, x.window == "beforeDeadline",
+      x.cancelled or world.disconnected or x.playbackTimeElapsed or (MUTANT == "done_as_playback_end" and x.done),
       world' = withGen(g, { ...x, window: "expired" }),
     }
   }
@@ -228,13 +242,14 @@ module playback {
   pure def evidence(w: World, g: int, reason: str, inferText: bool): Evidence = {
     val x = w.generations.get(g)
     val full = x.done and x.ackPlayed == 6
-    val natural = x.done and not(x.cancelled or w.disconnected)
+    val natural = x.done and x.playbackTimeElapsed and not(x.cancelled or w.disconnected)
+    val allowUnverified = x.ackPlayed == ABSENT and (natural or (MUTANT == "done_as_playback_end" and x.done))
     val segments = if (x.moderated) Set()
       else if (x.aligned) Set(2, 6).filter(end => end <= x.ackPlayed)
       else if (full or (inferText and x.cancelled)) Set(6) else Set()
     val playback = if (reason == "progress" or x.moderated) "none"
       else if (full) "confirmed"
-      else if (natural or MUTANT == "unverified_interrupt") "unverified" else "none"
+      else if (allowUnverified or MUTANT == "unverified_interrupt") "unverified" else "none"
     {
       ...EMPTY_EVIDENCE,
       generation: g, reason: reason, received: x.ackReceived, lower: x.ackPlayed,
@@ -284,7 +299,12 @@ module playback {
 
   action disconnect: bool = all {
     callActive, not(world.disconnected),
-    world' = { ...world, disconnected: true },
+    world' = { ...world, disconnected: true, generations: GENERATIONS.mapBy(g => {
+      val x = gen(g)
+      if (gatewayActive and g <= world.latest and x.window == "idle")
+        { ...x, window: "beforeDeadline" }
+      else x
+    }) },
   }
 
   pure def recoveryEvidence(w: World, reason: str, txn: int): List[Evidence] = {
@@ -354,6 +374,7 @@ module playback {
       nondet finalAck = Set(false, true).oneOf() captureAck(g, reports, finalAck) },
     { nondet g = GENERATIONS.oneOf() nondet seq = CHUNKS.oneOf() dropAck(g, seq) },
     { nondet g = GENERATIONS.oneOf() nondet seq = CHUNKS.oneOf() deliverAck(g, seq) },
+    { nondet g = GENERATIONS.oneOf() reachPlaybackEstimate(g) },
     { nondet g = GENERATIONS.oneOf() expireWindow(g) },
     { nondet g = GENERATIONS.oneOf() persistProgress(g) },
     { nondet g = GENERATIONS.oneOf() finalizeExpired(g) },
@@ -409,7 +430,7 @@ module playback {
   val TranscriptPlaybackRespectsEvidence = evidenceLog.foldl(true, (ok, e) => {
     val full = e.completed and e.lower == 6 and e.capability == "confirmed" and e.segments.contains(6)
     val required = if (not(isFinal(e)) or e.moderated) "none"
-      else if (full) "confirmed" else if (e.natural) "unverified" else "none"
+      else if (full) "confirmed" else if (e.natural and e.lower == ABSENT) "unverified" else "none"
     ok and e.playback == required
   })
 
@@ -520,8 +541,19 @@ module scenarios {
 
   run naturalWithoutPlaybackAckIsUnverifiedTest = initWith(false).then(startGeneration(false))
     .then(sendChunk(1)).then(sendChunk(1)).then(sendChunk(1)).then(responseDone(1))
-    .then(expireWindow(1)).then(finalizeExpired(1))
+    .then(reachPlaybackEstimate(1)).then(expireWindow(1)).then(finalizeExpired(1))
     .then(all { assert(evidenceLog[0].playback == "unverified" and allInvariants), stutter })
+
+  run interruptBeforePlaybackEstimateOmitsTextTest = initWith(false).then(startGeneration(false))
+    .then(sendChunk(1)).then(sendChunk(1)).then(sendChunk(1)).then(responseDone(1))
+    .then(cancel(1)).then(expireWindow(1)).then(finalizeExpired(1))
+    .then(all { assert(evidenceLog[0].playback == "none" and allInvariants), stutter })
+
+  run partialPlaybackAckOmitsTextTest = initWith(true).then(startGeneration(false))
+    .then(sendChunk(1)).then(sendChunk(1)).then(sendChunk(1)).then(responseDone(1))
+    .then(receive(1, 1)).then(play(1, 0)).then(captureAck(1, true, false)).then(deliverAck(1, 1))
+    .then(reachPlaybackEstimate(1)).then(expireWindow(1)).then(finalizeExpired(1))
+    .then(all { assert(evidenceLog[0].lower == 1 and evidenceLog[0].playback == "none" and allInvariants), stutter })
 
   run disconnectKeepsAckButOmitsUnverifiedTextTest = initWith(true).then(startGeneration(false))
     .then(sendChunk(1)).then(sendChunk(1)).then(sendChunk(1)).then(responseDone(1))
@@ -552,6 +584,7 @@ module counterexamples {
   import playback(MUTANT = "non_atomic_end") as Split
   import playback(MUTANT = "duplicate_recovery") as Duplicate
   import playback(MUTANT = "unverified_interrupt") as Transcript
+  import playback(MUTANT = "done_as_playback_end") as Done
 
   // 每条调度都走原规约的动作。终态必须违反指定性质，工具错误也会让检查失败。
   run receiveAsPlayViolatesConfirmedSubsetOfPlayedTest =
@@ -613,4 +646,10 @@ module counterexamples {
     .then(Transcript::startGeneration(false)).then(Transcript::cancel(1))
     .then(Transcript::expireWindow(1)).then(Transcript::finalizeExpired(1))
     .then(all { assert(not(Transcript::TranscriptPlaybackRespectsEvidence)), Transcript::stutter })
+
+  run responseDoneAsPlaybackEndViolatesTranscriptRulesTest = Done::initWith(false).then(Done::startGeneration(false))
+    .then(Done::generate(1)).then(Done::send(1)).then(Done::generate(1)).then(Done::send(1))
+    .then(Done::generate(1)).then(Done::send(1)).then(Done::responseDone(1))
+    .then(Done::expireWindow(1)).then(Done::finalizeExpired(1))
+    .then(all { assert(not(Done::TranscriptPlaybackRespectsEvidence)), Done::stutter })
 }

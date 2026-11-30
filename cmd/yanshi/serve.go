@@ -417,6 +417,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	usageRetention := fs.Duration("usage-retention", 400*24*time.Hour, "用量记录的保留期")
 	backgroundGrace := fs.Duration("background-grace", runtime.DefaultBackgroundGrace, "调用离线设备时，设备离线超过它就把调用转入后台、Run 不再等待（ADR-0035）；负数表示不转后台，Run 挂起到调用的截止时间")
 	backgroundTimeout := fs.Duration("background-timeout", runtime.DefaultBackgroundTimeout, "后台调用等待设备上线的时限，到期撤回并告诉用户没有办成（ADR-0035）")
+	callPlaybackGrace := fs.Duration("call-playback-grace", 0, "通话预计播放结束时留给排队与传输的宽限，0 使用默认 1 秒")
 	modelLimits := defaultModelLimits
 	fs.DurationVar(&modelLimits.Timeout, "model-timeout", modelLimits.Timeout, "一次模型调用的时限（不含排队与重试等待）")
 	fs.DurationVar(&modelLimits.Deadline, "model-deadline", modelLimits.Deadline, "一次模型调用的总时限：在准入处排队、每次尝试与重试前的等待都计入；0 表示不限")
@@ -427,6 +428,9 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	var modelLimitSpecs multiFlag
 	fs.Var(&modelLimitSpecs, "model-limit", "覆盖指定提供商的准入参数，格式 provider:key=value[,key=value...]（可重复）；键为 concurrency、min-background、rps")
 	_ = fs.Parse(args)
+	if *callPlaybackGrace < 0 {
+		return fmt.Errorf("call-playback-grace must be non-negative")
+	}
 	roles, err := parseRoles(*rolesFlag)
 	if err != nil {
 		return err
@@ -848,7 +852,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	source := core.FeedSource()
 	feeds := source.Hub
 	calls := &call.Manager{EvidenceText: callhistory.EvidenceText, Service: svc, Realtime: opts.Realtime, Meter: meter, Logger: logger,
-		Feed: source}
+		Feed: source, PlaybackGrace: *callPlaybackGrace}
 	connGW := &wsgateway.Gateway{Hub: hub, Channel: &channel.Handler{Service: svc, Live: bus, Feeds: feeds,
 		Presence: &presence.Service{Store: b.Presence, Deletions: b.Deletions, Clock: clk}, Push: b.Push, Calls: calls, Clock: clk, Logger: logger}, Logger: logger}
 	// 同一条连接兼任 Node 与会话客户端（ADR-0024）；/v1/nodes/connect 是早期路径，保留兼容。

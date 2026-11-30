@@ -42,10 +42,12 @@ type Manager struct {
 	// MaxBacklog 是上行音频积压的上限（帧），默认 15（300 ms）：网络抖动后积压的音频超出时丢弃最旧的，
 	// 使对话延迟有界。
 	MaxBacklog int
-	// EvidenceWindow 是封代后继续接收播放确认的时长，默认 300 ms。
+	// EvidenceWindow 是预计播完或打断后继续接收播放确认的时长，默认 300 ms。
 	EvidenceWindow time.Duration
-	EvidenceText   model.CallEvidenceText
-	Logger         *slog.Logger
+	// PlaybackGrace 是估算播放结束时给排队和传输留出的宽限，默认 1 秒。
+	PlaybackGrace time.Duration
+	EvidenceText  model.CallEvidenceText
+	Logger        *slog.Logger
 }
 
 func (m *Manager) log() *slog.Logger {
@@ -335,14 +337,8 @@ func (c *Call) end(reason string, record bool) {
 		c.mu.Lock()
 		cancelled := c.sealLocked(0, "", reason)
 		c.ended = true
-		if reason == service.CallEndDisconnected {
-			for _, r := range c.evidence {
-				w := &r.playback
-				if !w.ready && !w.settling {
-					w.terminalLost = true
-					c.sealEvidenceLocked(r, reason, w.cancelID)
-				}
-			}
+		for _, r := range c.evidence {
+			c.sealEvidenceLocked(r, reason, r.playback.cancelID)
 		}
 		c.wakeEvidence()
 		close(c.writes) // 不再收下新的转写（recordLocked 持有 mu 并检查 ended）
@@ -583,6 +579,9 @@ func (c *Call) writeAssistant(ev realtime.Event) error {
 	if a := e.GetAudio(); a != nil {
 		c.mu.Lock()
 		r.sentChunks = a.GetChunkSeq()
+		if r.sentChunks == 1 {
+			r.playback.firstSent = c.now()
+		}
 		r.playback.sentAudio(a)
 		c.mu.Unlock()
 	}
