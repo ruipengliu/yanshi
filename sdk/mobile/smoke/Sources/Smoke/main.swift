@@ -71,6 +71,28 @@ final class View: NSObject, YanshiSessionHandlerProtocol {
     var seqs: [UInt64] { lock.withLock { events.map(\.seq) } }
 }
 
+final class Voice: NSObject, YanshiCallHandlerProtocol {
+    private let lock = NSLock()
+    private var events: [Yanshi_V1_CallEvent] = []
+
+    func onCallEvent(_ data: Data?) {
+        guard let event = try? Yanshi_V1_CallEvent(serializedBytes: data ?? Data()) else { return }
+        lock.withLock { events.append(event) }
+    }
+
+    func onCallCancelled(_ callID: String?, cancel: Data?) {}
+
+    var ready: Bool {
+        lock.withLock { events.contains { if case .ready(let ready) = $0.kind { ready.outputSampleRate == 24000 } else { false } } }
+    }
+    var hasAudio: Bool {
+        lock.withLock { events.contains { if case .audio(let audio) = $0.kind { !audio.pcm.isEmpty } else { false } } }
+    }
+    var hungUp: Bool {
+        lock.withLock { events.contains { if case .ended(let ended) = $0.kind { ended.reason == "hangup" } else { false } } }
+    }
+}
+
 func request(_ client: YanshiClient, _ req: Yanshi_V1_ClientRequest) throws -> Yanshi_V1_ClientResponse {
     let resp = try Yanshi_V1_ClientResponse(serializedBytes: client.request(req.serializedData(), timeoutMillis: 5000))
     check(!resp.hasError, "request failed: \(resp.error.code) \(resp.error.message)")
@@ -129,6 +151,20 @@ decide.decide.sessionID = "nope"
 decide.decide.callID = "x"
 let rejected = try Yanshi_V1_ClientResponse(serializedBytes: client.request(decide.serializedData(), timeoutMillis: 5000))
 check(rejected.error.code == "not_found", "decide on a missing session: \(rejected)")
+
+// 用假语音模型验证 CallEvent protobuf、上行 PCM 与原生控制绑定。
+let voice = Voice()
+var callError: NSError?
+let callID = client.startCall(sid, renderedSampleAck: false, timeoutMillis: 5000, handler: voice, error: &callError)
+check(callError == nil && !callID.isEmpty, "start call failed: \(String(describing: callError))")
+until("call is ready", { voice.ready })
+var pcm = Data("utt:你好".utf8)
+pcm.append(Data(repeating: 0, count: 640 - pcm.count))
+try client.sendCallAudio(callID, pcm: pcm)
+until("call audio arrives", { voice.hasAudio })
+check(!client.reportCallConsumed(callID, generation: 1, through: 0), "player evidence was not negotiated")
+try client.hangupCall(callID)
+until("call ends", { voice.hungUp })
 
 sub.cancel()
 client.stop()

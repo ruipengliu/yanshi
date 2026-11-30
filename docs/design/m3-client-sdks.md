@@ -48,6 +48,7 @@ const pending = new PendingTracker(client, sessionId, { onChange: (items) => ren
 client.subscribe(sessionId, lastSeq, {
   onEvent: (e) => { draft.onEvent(e); questions.onEvent(e); pending.onEvent(e); render(e); },
   onDelta: (d) => { draft.onDelta(d); renderDraft(draft.text); },
+  onStreamCancelled: (c) => { draft.onStreamCancelled(c); renderDraft(draft.text); },
   onPresence: (p) => renderViewers(p.viewers),
 });
 client.setActivity(sessionId, document.visibilityState === "visible");
@@ -65,6 +66,7 @@ else await client.submitText(sessionId, typed);
 - **seq 是 `bigint`**（proto 的 uint64），持久保存续传位置时转成字符串。
 - **渲染辅助。**
   - `Draft` 按 [§4 的规则](./m3-duplex-channel.md#4-晚加入者补齐增量)维护正在生成的草稿：Snapshot 替换，增量追加；`end`，或 seq 大于草稿 `after_seq` 的 AssistantMessage 到达时清除；已提交的生成迟到的增量忽略。
+    - 已协商时按 `(stream_id, generation)` 识别草稿，旧代次的增量和 `End` 不会影响新代次。收到 `StreamCancelled` 后立即清除同一流中不晚于指定代次的草稿。
     - 草稿所属的 Run 结束（completed、failed、interrupted）时也清除，之后该 Run 迟到的增量不再建立草稿。断线期间生成被丢弃、Run 随后结束时，客户端收不到 `end`，重连后补发的只有终态事件，没有这条规则草稿会一直留着。
   - `PendingQuestions` 跟踪等待回答的 ask_user 提问：
     - 该调用派发给用户（`ToolCallStarted{node_id: "@user"}`）之后才算待回答，只出现在 AssistantMessage 中还不算。Worker 按顺序一次推进一个调用，模型同一轮返回"委托 + ask_user"时，提问要等委托结束才派发；在那之前服务端不接受对它的回答；
@@ -87,13 +89,17 @@ else await client.submitText(sessionId, typed);
   - 请求接受 `AbortSignal`。
   - 回调抛出的异常交给 `onHandlerError`，不中断连接。
 
-**通话**（[Call](./m3-call.md) §8）：`await client.startCall(sessionId, {onAudio, onSpeech, onText, onTask, onEnded})` 在接通后返回 `Call`：
-- `sendAudio(Int16Array)` 发送 16 kHz 的麦克风音频；
-- `mute`、`interrupt`、`hangup`；
-- `onAudio` 收到 24 kHz 的语音；
-- 连接断开时 `onEnded("disconnected")`。
+**通话**（[Call](./m3-call.md) §8）。网页以 `client.startCall(sessionId, handler)` 接通，返回的 `Call` 支持 `sendAudio`、`mute`、`interrupt`、`hangup`。Go 以 `Client.StartCall(ctx, sessionID, CallHandler)` 接通，`OnEvent` 收到 `CallEvent`，`OnCancelled` 收到 `StreamCancelled`。下行、上行均为 PCM 16 位小端单声道，采样率见 `CallReady`。通话随连接断开结束。
 
-麦克风采集、重采样与播放见调试控制台（`internal/webui/static/console/audio.js`）。Go 与移动端的通话接口尚未提供。
+### 2.1 播放器消费回报
+
+按 [ADR-0076](../adr/0076-stream-generation-and-playback-evidence.md)，SDK 在连接的 `Hello` 声明支持 v1 与接收 ACK。宿主能从播放器测出真实消费量时才开启网页 `ClientConfig.renderedSampleAck` 或 Go `Config.RenderedSampleAck`。通话开始时再按播放器收紧：网页提供 `CallHandler.playbackClock`（单调时钟，毫秒）和 `onCancelled`，Go 提供 `CallHandler.RenderedSampleAck` 和 `OnCancelled`。以 `Welcome`、`CallReady` 的有效能力为准。未协商时保留旧通话控制和旧回调参数。控制台的文本连接收到握手关闭码 1008 时，以旧 Hello 重连。
+
+- 协商后，网页 `onAudio(pcm, responseId, chunk, call)` 提供源采样区间与片号，`onResponseDone(responseId, done, call)` 提供本代的总片数和总采样数。Go 宿主从 `OnEvent(call, event)` 读取这些数据。Go 的 `StreamCancellationHandler` 可选接口接收文本流取消，宿主按 Run ID 匹配草稿。
+- 当播放器实际消费音频后调用网页 `call.reportConsumed(generation, through)` 或 Go `call.ReportConsumed(generation, through)`。两个参数均为网页 `bigint` 或 Go `uint64`。水位是源音频连续前缀内首个尚未消费的采样，重采样时须换算回源采样，有缺片时停在缺口之前。调用返回是否接受。宿主确认没有播放时，可以显式报告 0。
+- 收到 `ResponseDone`，且播放器实际排空并保证本代不会继续消费时，调用 `playbackDrained(generation)` / `PlaybackDrained(generation)`。收到远端或本地取消通知时，立即停止并清空该代的排程，报告最后的消费水位，再调用 `playbackStopped(generation)` / `PlaybackStopped(generation)`。Go 的本地 `Interrupt` 在调用线程同步发出停播回调，宿主要与播放排程串行处理。控制台从 `AudioContext.currentTime` 换算消费量，停播时先截断计数并移除本代和更早代次的排程，再调用 `stop()`。旧代只回报消费水位，避免把截断当作排空。
+- SDK 每 100 ms 合并回报累计水位及闭区间缺片，按代次递增 `ack_seq`。终态回报紧随宿主确认与相关打断控制，挂断前冲刷待发回报。只有宿主确认排空或停播清队，而且 SDK 知道本代总片数及全部缺片时，ACK 才带 `final`。取消先于总片数到达时只上报已有的水位、缺口与停播耗时，由服务端聚合窗口完成结算。
+- 未协商消费回报、宿主不能读取真实消费位置，或宿主尚未报告任何消费水位时，播放证据不可用，ACK 的 `played_through` 缺省。音频交付、入队、生成结束均不会推进该水位。
 
 ## 3. 移动端（`sdk/mobile`）
 
@@ -104,6 +110,8 @@ gomobile 只能跨语言传基本类型、`[]byte`、结构体指针与接口，
 | 请求 | `Request(ClientRequest 字节, timeoutMillis) → ClientResponse 字节`。网关的拒绝放在响应的 `error` 中；返回 error 只表示没有得到响应（超时、停止、断线后结果未知） |
 | 输入 ID | 原始提交请求由调用方填写 `input_id`，填写后 SDK 才会在断线时自动重试。创建 Session 的请求留空 `idempotency_key` 时，SDK 会生成键 |
 | 订阅 | `Subscribe(sessionID, afterSeq, SessionHandler)`，回调参数为 `Event` / `LiveDelta` / `Presence` 字节 |
+| 通话 | `StartCall(sessionID, renderedSampleAck, timeoutMillis, CallHandler) → callID`，回调为 `CallEvent` / `StreamCancelled` 字节。按 callID 控制通话和回报宿主水位，代次与水位用 `int64` |
+| 文本流取消 | `SubscribeStreams` 在原订阅参数外接收一个处理 `StreamCancelled` 字节的回调 |
 | 原生能力 | `AddCapability(CapabilitySpec 字节, CapabilityHandler)`。`Execute(Invoke 字节) → InvokeResult 字节`，返回 error 时作为错误结果交给 Agent |
 | 令牌 | `TokenSource.Token() string`，返回空串表示暂时取不到，稍后重试。不用 error 返回值，因为 gomobile 对返回字符串的方法不生成 Swift 的 `throws` |
 | 推送 | `Config.PushPlatform` + `PushTokenSource` |

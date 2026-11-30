@@ -31,6 +31,11 @@ type PresenceHandler interface {
 	OnPresence(p *v1.Presence)
 }
 
+// StreamCancellationHandler 是 SessionHandler 的可选接口。信号只有流 ID，宿主按 run_id 匹配草稿。
+type StreamCancellationHandler interface {
+	OnStreamCancelled(cancel *v1.StreamCancelled)
+}
+
 // ErrDisconnected 表示请求已发出，但连接在收到响应之前断开：结果未知。
 // 带幂等键的创建由 Request 自动重试，带输入 ID 的提交由 SubmitInput 自动重试。
 var ErrDisconnected = errors.New("nodesdk: connection lost before response; outcome unknown")
@@ -47,8 +52,9 @@ func (e *RequestError) Error() string { return e.Code + ": " + e.Message }
 
 type subscriber struct {
 	// after 是这个订阅者已收到的最后一个 seq：重新订阅与旧订阅的残留消息可能重叠，只交给它更新的事件。
-	after uint64
-	h     SessionHandler
+	after   uint64
+	h       SessionHandler
+	streams liveGenerations
 }
 
 // subscription 是一个 Session 在本连接上的订阅。Subscribe 的订阅者至多一个（新的取代旧的）；PendingTracker 对子 Session
@@ -89,21 +95,24 @@ func (sub *subscription) minAfter() uint64 {
 type sessions struct {
 	mu sync.Mutex
 	// send 为 nil 表示当前未连接；ready 在连接建立时关闭，断开时换新。
-	send    func(context.Context, *v1.NodeMessage) error
-	ready   chan struct{}
-	subs    map[string]*subscription
-	pending map[string]chan *v1.ClientResponse
-	nextID  uint64
+	send     func(context.Context, *v1.NodeMessage) error
+	ready    chan struct{}
+	subs     map[string]*subscription
+	pending  map[string]chan *v1.ClientResponse
+	nextID   uint64
+	features *v1.StreamFeatures
+	calls    map[string]*Call
 }
 
 func (s *sessions) init() {
 	s.ready = make(chan struct{})
 	s.subs = map[string]*subscription{}
 	s.pending = map[string]chan *v1.ClientResponse{}
+	s.calls = map[string]*Call{}
 }
 
 // attach 在连接建立后调用：重新订阅全部 Session，并放行等待连接的请求。
-func (s *sessions) attach(send func(context.Context, *v1.NodeMessage) error) error {
+func (s *sessions) attach(send callSend, features *v1.StreamFeatures) error {
 	ctx := context.Background()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -118,6 +127,7 @@ func (s *sessions) attach(send func(context.Context, *v1.NodeMessage) error) err
 		}
 	}
 	s.send = send
+	s.features = features
 	close(s.ready)
 	return nil
 }
@@ -125,12 +135,65 @@ func (s *sessions) attach(send func(context.Context, *v1.NodeMessage) error) err
 // detach 在连接断开时调用：未收到响应的请求以 ErrDisconnected 结束。
 func (s *sessions) detach() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.send = nil
+	s.send, s.features = nil, nil
 	s.ready = make(chan struct{})
+	calls := s.calls
+	s.calls = map[string]*Call{}
 	for id, ch := range s.pending {
 		close(ch)
 		delete(s.pending, id)
+	}
+	s.mu.Unlock()
+	for _, call := range calls {
+		call.event(&v1.CallEvent{CallId: call.id, Kind: &v1.CallEvent_Ended{Ended: &v1.CallEnded{Reason: "disconnected"}}})
+	}
+}
+
+func (s *sessions) removeCall(id string) {
+	s.mu.Lock()
+	delete(s.calls, id)
+	s.mu.Unlock()
+}
+
+func (s *sessions) call(id string) *Call {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls[id]
+}
+
+func (s *sessions) handleStreamCancelled(cancel *v1.StreamCancelled) {
+	if cancel.GetStreamId() == "" || cancel.GetGeneration() == 0 {
+		return
+	}
+	s.mu.Lock()
+	if s.features == nil {
+		s.mu.Unlock()
+		return
+	}
+	var calls []*Call
+	var subs map[string][]*subscriber
+	for _, call := range s.calls {
+		calls = append(calls, call)
+	}
+	subs = make(map[string][]*subscriber, len(s.subs))
+	for sid, sub := range s.subs {
+		subs[sid] = sub.members()
+	}
+	s.mu.Unlock()
+	for _, call := range calls {
+		if call.StreamID() == cancel.GetStreamId() {
+			call.cancelled(cancel)
+			return
+		}
+	}
+	for sid, members := range subs {
+		for _, n := range members {
+			if s.current(sid, n) && n.streams.cancel(cancel) {
+				if h, ok := n.h.(StreamCancellationHandler); ok {
+					h.OnStreamCancelled(cancel)
+				}
+			}
+		}
 	}
 }
 
@@ -148,6 +211,7 @@ func (s *sessions) handle(m *v1.GatewayMessage) bool {
 	case *v1.GatewayMessage_Event:
 		sid, seq := m.Event.GetSessionId(), m.Event.GetSeq()
 		s.mu.Lock()
+		streams := s.features != nil
 		// 重新订阅与旧订阅的残留消息可能重叠：每个订阅者只接受比自己已收到的更新的事件。
 		var fresh []*subscriber
 		for _, n := range s.subs[sid].members() {
@@ -159,15 +223,31 @@ func (s *sessions) handle(m *v1.GatewayMessage) bool {
 		s.mu.Unlock()
 		for _, n := range fresh {
 			if s.current(sid, n) {
+				if streams {
+					n.streams.event(m.Event)
+				}
 				n.h.OnEvent(m.Event)
 			}
 		}
 	case *v1.GatewayMessage_Delta:
 		sid := m.Delta.GetSessionId()
-		for _, n := range s.members(sid) {
-			if s.current(sid, n) {
+		s.mu.Lock()
+		streams, receivers := s.features != nil, s.subs[sid].members()
+		s.mu.Unlock()
+		for _, n := range receivers {
+			if s.current(sid, n) && (!streams || n.streams.delta(m.Delta)) {
 				n.h.OnDelta(m.Delta)
 			}
+		}
+	case *v1.GatewayMessage_StreamCancelled:
+		s.handleStreamCancelled(m.StreamCancelled)
+	case *v1.GatewayMessage_CallEvent:
+		e := m.CallEvent
+		if call := s.call(e.GetCallId()); call != nil {
+			if e.GetEnded() != nil || e.GetError() != nil {
+				s.removeCall(call.id)
+			}
+			call.event(e)
 		}
 	case *v1.GatewayMessage_Presence:
 		sid := m.Presence.GetSessionId()

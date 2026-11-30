@@ -27,7 +27,7 @@ func newFakeGateway(t *testing.T) *fakeGateway {
 		defer g.mu.Unlock()
 		g.sent = append(g.sent, m)
 		return nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

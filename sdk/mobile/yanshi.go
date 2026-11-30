@@ -43,6 +43,8 @@ type Config struct {
 	// Kind 是设备类型，如 "phone"。
 	Kind    string
 	HostApp string
+	// RenderedSampleAck 只有原生播放器能报告真实消费水位时才开启。
+	RenderedSampleAck bool
 	// PushPlatform 是推送通道（如 "apns"、"fcm"）；令牌由 PushTokenSource 提供。
 	PushPlatform string
 	// LedgerDir 是调用账本的目录（应用的私有目录）。声明了 Capability 时必填：
@@ -211,7 +213,8 @@ func (c *Client) Start() error {
 		return ErrStarted
 	}
 	cfg := nodesdk.Config{URL: c.cfg.URL, NodeID: c.cfg.NodeID, Token: c.cfg.Token, BusinessLine: c.cfg.BusinessLine,
-		EndUser: c.cfg.EndUser, Label: c.cfg.Label, Kind: c.cfg.Kind, HostApp: c.cfg.HostApp, PushPlatform: c.cfg.PushPlatform}
+		EndUser: c.cfg.EndUser, Label: c.cfg.Label, Kind: c.cfg.Kind, HostApp: c.cfg.HostApp, PushPlatform: c.cfg.PushPlatform,
+		RenderedSampleAck: c.cfg.RenderedSampleAck}
 	if src := c.tokens; src != nil {
 		cfg.TokenSource = func(context.Context) (string, error) { return tokenFrom(src) }
 	}
@@ -265,6 +268,11 @@ func (s *Subscription) Cancel() { s.cancel() }
 // Subscribe 订阅 Session 中 seq 大于 afterSeq 的事件与之后的实时增量；未连接时在连接建立后自动订阅，
 // 重连后按最后收到的 seq 续订。同一 Session 重复订阅时以新的为准。
 func (c *Client) Subscribe(sessionID string, afterSeq int64, handler SessionHandler) (*Subscription, error) {
+	return c.SubscribeStreams(sessionID, afterSeq, handler, nil)
+}
+
+// SubscribeStreams 与 Subscribe 相同，并向 streams 交付文本流取消信号。
+func (c *Client) SubscribeStreams(sessionID string, afterSeq int64, handler SessionHandler, streams StreamCancellationHandler) (*Subscription, error) {
 	nc, _, err := c.client()
 	if err != nil {
 		return nil, err
@@ -272,10 +280,24 @@ func (c *Client) Subscribe(sessionID string, afterSeq int64, handler SessionHand
 	if afterSeq < 0 {
 		afterSeq = 0
 	}
-	return &Subscription{cancel: nc.Subscribe(sessionID, uint64(afterSeq), sessionHandler{handler})}, nil
+	return &Subscription{cancel: nc.Subscribe(sessionID, uint64(afterSeq), sessionHandler{handler, streams})}, nil
 }
 
-type sessionHandler struct{ h SessionHandler }
+// StreamCancellationHandler 收到序列化的 yanshi.v1.StreamCancelled。
+type StreamCancellationHandler interface {
+	OnStreamCancelled(cancel []byte)
+}
+
+type sessionHandler struct {
+	h       SessionHandler
+	streams StreamCancellationHandler
+}
+
+func (s sessionHandler) OnStreamCancelled(cancel *v1.StreamCancelled) {
+	if s.streams != nil {
+		s.streams.OnStreamCancelled(marshal(cancel))
+	}
+}
 
 func marshal(m proto.Message) []byte {
 	b, _ := proto.Marshal(m)

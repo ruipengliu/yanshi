@@ -1,6 +1,5 @@
 // 模拟设备：一条 Connection（docs/design/m3-duplex-channel.md）以 protojson 文本帧收发，可兼任 Node 与会话客户端
-// （ADR-0024）。它直接实现协议而不经网页 SDK：网页 SDK 只作会话客户端，而控制台要模拟提供 Capability 的手机与电脑，
-// 并让每一帧可见、可手工构造。
+// （ADR-0024）。控制台自己收发帧以模拟提供 Capability 的设备，并复用网页 SDK 的通话与草稿处理。
 //
 // 与 SDK 保持一致的语义（便于用控制台验证网关）：
 //   - 断线后自动重连，按各订阅最后收到的 seq 续订，丢弃 seq 不大于它的事件；
@@ -9,6 +8,9 @@
 //     执行中崩溃后再次投递，幂等能力重新执行，否则返回 outcome unknown；结果在收到 ResultAck 之前，重连后重发。
 //
 // 本文件不依赖 DOM，可在浏览器与 Node.js 22+（全局 WebSocket）中运行：验证场景（scenarios.js）也在 make check 中运行。
+
+// 浏览器走服务端的 SDK 路由，Node.js 验证场景直接加载打包文件。
+const { Call, Draft, gatewayFromJSON, intersectStreamFeatures, nodeToJSON } = await import(import.meta.url.startsWith("file:") ? "../yanshi.js" : "/sdk/yanshi.js");
 
 /** 连接在收到响应之前断开：结果未知。 */
 export class DisconnectedError extends Error {
@@ -389,7 +391,7 @@ function capability(name, overrides = {}) {
  * SimDevice 是一台模拟设备的一条 Connection。listener 收到的通知：
  *   {type:"status"}、{type:"frame", dir:"in"|"out", msg, raw}、{type:"event", sessionId, event}、
  *   {type:"delta", delta}、{type:"presence", presence}、{type:"ended", sessionId, reason}、{type:"ledger", entry}、
- *   {type:"apps"}（模拟应用的状态变了）、{type:"call", event}（CallEvent）
+ *   {type:"apps"}（模拟应用的状态变了）、{type:"streamCancelled", cancel}
  */
 export class SimDevice {
   /**
@@ -415,6 +417,9 @@ export class SimDevice {
     this.ledger = new Map();
     this.listeners = new Set();
     this.ws = null;
+    this.features = undefined;
+    this.legacyHello = false;
+    this.calls = new Map();
     this.pending = new Map();
     this.waiters = [];
     this.nextId = 0;
@@ -493,7 +498,14 @@ export class SimDevice {
     }
     this.ws = ws;
     let welcomed = false;
-    ws.onopen = () => this.sendNow(ws, { hello: this.hello() });
+    const offerFeatures = !this.legacyHello;
+    let offer;
+    ws.onopen = () => {
+      const hello = this.hello(offerFeatures);
+      const f = hello.stream_features;
+      if (f) offer = { version: f.version, receivedAck: f.received_ack, renderedSampleAck: f.rendered_sample_ack };
+      this.sendNow(ws, { hello });
+    };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
       let m;
@@ -511,6 +523,8 @@ export class SimDevice {
           return;
         }
         welcomed = true;
+        const welcome = gatewayFromJSON({ welcome: m.welcome }).msg.value;
+        this.features = intersectStreamFeatures(offer, welcome.streamFeatures);
         this.label = m.welcome.label ?? "";
         this.connects++;
         this.backoff = 300;
@@ -523,11 +537,17 @@ export class SimDevice {
     ws.onclose = (ev) => {
       if (this.ws !== ws) return;
       const why = ev.reason ? `${ev.code} ${ev.reason}` : `closed (${ev.code})`;
+      if (!welcomed && offerFeatures && ev.code === 1008) {
+        this.legacyHello = true;
+        this.detach(ws, why);
+        if (this.wanted) this.connect();
+        return;
+      }
       this.detach(ws, why);
     };
   }
 
-  hello() {
+  hello(offerFeatures = !this.legacyHello) {
     const c = this.cfg;
     return {
       node_id: c.deviceId,
@@ -539,6 +559,9 @@ export class SimDevice {
       host_app: c.hostApp,
       sdk_version: "console/1",
       client_only: !!c.clientOnly,
+      ...(offerFeatures && {
+        stream_features: { version: 1, received_ack: true, rendered_sample_ack: typeof globalThis.AudioContext === "function" },
+      }),
       capabilities: c.clientOnly
         ? []
         : this.capabilities.map((x) => ({
@@ -571,6 +594,9 @@ export class SimDevice {
     if (this.ws !== ws) return;
     ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
     this.ws = null;
+    this.features = undefined;
+    for (const call of this.calls.values()) this.invokeCall(() => call._ended("disconnected"));
+    this.calls.clear();
     const pending = [...this.pending.values()];
     this.pending.clear();
     for (const p of pending) p.reject(new DisconnectedError());
@@ -653,7 +679,13 @@ export class SimDevice {
         this.emit({ type: "ledger", entry: e });
       }
     } else if (m.call_event) {
-      this.emit({ type: "call", event: m.call_event });
+      const call = this.calls.get(m.call_event.call_id);
+      if (call) this.invokeCall(() => call._event(gatewayFromJSON({ call_event: m.call_event }).msg.value));
+    } else if (m.stream_cancelled && this.features) {
+      const cancel = gatewayFromJSON({ stream_cancelled: m.stream_cancelled }).msg.value;
+      const call = [...this.calls.values()].find((call) => call.streamId === cancel.streamId);
+      if (call) this.invokeCall(() => call._cancel(cancel));
+      else this.emit({ type: "streamCancelled", cancel });
     } else if (m.result_ack) {
       const e = this.ledger.get(m.result_ack.call_id);
       if (e) {
@@ -787,24 +819,31 @@ export class SimDevice {
     return res;
   }
 
-  // —— Call（全双工语音，docs/design/m3-call.md）：以 {type:"call"} 通知 ——
+  // —— Call（全双工语音，docs/design/m3-call.md）——
 
-  /** 开始一次 Call，返回 call_id；CallReady 或 error 随后以 {type:"call"} 通知。 */
-  startCall(sessionId) {
-    const callId = "call-" + randomHex(8);
-    this.sendRaw({ call_start: { call_id: callId, session_id: sessionId } });
-    return callId;
+  invokeCall(fn) {
+    try {
+      fn();
+    } catch (e) {
+      console.error(e);
+    }
   }
 
-  /** 发送一帧麦克风音频（Int16Array，16 kHz）。音频帧不进帧列表：每 20 ms 一帧会淹没其他消息。 */
-  sendAudio(callId, pcm) {
-    if (!this.online) return;
-    this.ws.send(JSON.stringify({ call_audio: { call_id: callId, pcm: b64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)) } }));
-  }
-
-  /** action：MUTE、UNMUTE、INTERRUPT、HANGUP。 */
-  callControl(callId, action) {
-    this.send({ call_control: { call_id: callId, action: `CALL_ACTION_${action}` } });
+  startCall(sessionId, handler) {
+    if (!this.online) throw new DisconnectedError();
+    const id = "call-" + randomHex(8);
+    const ws = this.ws;
+    const call = new Call(id, sessionId, handler, (m) => {
+      if (this.ws !== ws) return;
+      const json = nodeToJSON(m);
+      // 麦克风每 20 ms 一帧，不进帧列表。
+      if (m.msg.case === "callAudio") ws.send(JSON.stringify(json));
+      else this.sendNow(ws, json);
+    }, (fn) => this.invokeCall(fn));
+    this.calls.set(id, call);
+    call._onEnd = () => this.calls.delete(id);
+    call._start(this.features);
+    return call;
   }
 
   interrupt(sessionId, runId) {
@@ -961,10 +1000,7 @@ export class SessionView {
     this.sessionId = sessionId;
     this.events = [];
     this.deltas = [];
-    this.draft = { text: "", reasoning: "", runId: "", attempt: 0, afterSeq: -1n };
-    this.committed = 0n;
-    // 已结束的 Run：它们迟到的增量不再建立草稿。
-    this.endedRunIds = new Set();
+    this.draft = new Draft();
     this.presence = [];
     this.ended = "";
     this.listeners = new Set();
@@ -985,6 +1021,10 @@ export class SessionView {
   }
 
   onNotice(n) {
+    if (n.type === "streamCancelled") {
+      if (this.draft.onStreamCancelled(n.cancel)) this.changed("draft");
+      return;
+    }
     if (n.sessionId !== this.sessionId) return;
     switch (n.type) {
       case "event":
@@ -1008,39 +1048,14 @@ export class SessionView {
   }
 
   onDelta(d) {
-    const after = BigInt(d.after_seq ?? 0);
-    if (after < this.committed || this.endedRunIds.has(d.run_id)) return false;
-    const same = d.run_id === this.draft.runId && (d.attempt ?? 0) === this.draft.attempt && after === this.draft.afterSeq;
-    if (d.end) {
-      if (!same) return false;
-      this.clearDraft();
-      return true;
-    }
-    if (d.snapshot || !same) {
-      this.draft = { text: d.text ?? "", reasoning: d.reasoning ?? "", runId: d.run_id, attempt: d.attempt ?? 0, afterSeq: after };
-      return true;
-    }
-    this.draft.text += d.text ?? "";
-    this.draft.reasoning += d.reasoning ?? "";
-    return true;
+    return this.draft.onDelta(gatewayFromJSON({ delta: d }).msg.value);
   }
 
   onEvent(e) {
-    const [kind, p] = payloadOf(e);
-    if (kind === "run_completed" || kind === "run_failed" || kind === "run_interrupted") {
-      // 断线期间生成被丢弃（没有收到 end）、Run 随后结束时，重连后补发的只有终态事件：草稿随 Run 结束清除。
-      this.endedRunIds.add(p.run_id);
-      if (this.draft.runId === p.run_id) this.clearDraft();
-      return;
+    const [kind] = payloadOf(e);
+    if (["assistant_message", "run_completed", "run_failed", "run_interrupted"].includes(kind)) {
+      this.draft.onEvent(gatewayFromJSON({ event: e }).msg.value);
     }
-    if (kind !== "assistant_message") return;
-    const seq = BigInt(e.seq);
-    if (seq > this.committed) this.committed = seq;
-    if (this.draft.runId && seq > this.draft.afterSeq) this.clearDraft();
-  }
-
-  clearDraft() {
-    this.draft = { text: "", reasoning: "", runId: "", attempt: 0, afterSeq: -1n };
   }
 
   /** 种类为 kind 的事件载荷（带 seq）。 */

@@ -221,7 +221,6 @@ export class ChatPanel {
         // 连接断开时网关已结束通话：停止采集与播放，不再发 HANGUP。
         if (this.call && this.device.status !== "online") this.endCall(null);
       }
-      if (n.type === "call") this.onCallEvent(n.event);
     });
     this.root.addEventListener("dragover", (e) => e.preventDefault());
     this.root.addEventListener("drop", (e) => {
@@ -310,7 +309,7 @@ export class ChatPanel {
    */
   renderDraft(now) {
     const d = this.view.draft;
-    const key = `${d.runId}/${d.attempt}/${d.afterSeq}`;
+    const key = d.key;
     const s = this.shown;
     if (!d.runId || (!d.text && !d.reasoning)) {
       s.key = "";
@@ -1209,51 +1208,88 @@ export class ChatPanel {
 
   // —— 通话 ——
 
-  async toggleCall() {
+  toggleCall() {
     if (this.call) return this.endCall("hangup");
+    let player;
     try {
-      const id = this.device.startCall(this.view.sessionId);
-      this.call = { id, mic: new Mic(), player: new Player(), muted: false, ready: false, user: "", assistant: "", t0: Date.now() };
+      player = new Player();
+      const c = { mic: new Mic(), player, muted: false, ready: false, user: "", assistant: "", generation: 0n, t0: Date.now() };
+      c.handle = this.device.startCall(this.view.sessionId, {
+        playbackClock: () => performance.now(),
+        onReady: (call) => this.onCallReady(c, call),
+        onAudio: (pcm, responseId, chunk, call) => {
+          if (chunk) this.showCallGeneration(c, chunk.generation);
+          c.player.play(pcm, responseId, c.handle.outputSampleRate, chunk, call);
+        },
+        onSpeech: () => {
+          if (!c.handle.streamFeatures) c.player.stop();
+        },
+        onCancelled: (cancel, call) => {
+          c.player.stop(cancel.generation, call);
+          if (cancel.generation >= c.generation) {
+            c.assistant = "";
+            this.renderCall();
+          }
+        },
+        onText: (t) => {
+          if (t.role === "user") c.user = t.final ? "" : t.text;
+          else {
+            this.showCallGeneration(c, t.generation);
+            c.assistant = t.final ? "" : c.assistant + t.text;
+          }
+          this.renderCall();
+        },
+        onResponseDone: (_responseId, done, call) => {
+          if (done) {
+            this.showCallGeneration(c, done.generation);
+            c.player.done(done.generation, call);
+          }
+          c.assistant = "";
+          this.renderCall();
+        },
+        onTask: (task) => {
+          c.task = `后台任务 ${short(task.runId)}：${task.status}`;
+          this.renderCall();
+        },
+        onEnded: () => {
+          if (this.call === c) this.endCall(null);
+        },
+      });
+      c.handle._ready.catch((e) => {
+        if (this.call !== c) return;
+        const hint = /does not support calls/.test(e.message) ? "。可通话的 Agent：concierge、assistant" : "";
+        toast(`通话失败：${e.message}${hint}`, "error");
+        this.endCall(null);
+      });
+      this.call = c;
       this.callBar.hidden = false;
       this.renderCall("接通中…");
     } catch (e) {
+      player?.close();
       toast(`通话失败：${e.message}`, "error");
     }
   }
 
-  onCallEvent(ev) {
-    const c = this.call;
-    if (!c || ev.call_id !== c.id) return;
-    if (ev.ready) {
-      c.ready = true;
-      c.model = ev.ready.model;
-      c.rate = ev.ready.output_sample_rate || 24000;
-      // 打开麦克风是异步的：通话在它完成之前结束（挂断、设备断开）时，打开后立即释放。
-      c.mic
-        .start((pcm) => !c.muted && this.device.sendAudio(c.id, pcm))
-        .then(() => this.call !== c && c.mic.stop())
-        .catch((e) => {
-          if (this.call !== c) return;
-          toast(`无法打开麦克风：${e.message}`, "error");
-          this.endCall("hangup");
-        });
-      c.timer = setInterval(() => this.renderCall(), 500);
-    } else if (ev.audio) c.player.play(ev.audio.pcm ?? "", ev.audio.response_id ?? "", c.rate);
-    else if (ev.speech) c.player.stop();
-    else if (ev.text) {
-      const t = ev.text;
-      if (t.role === "user") c.user = t.final ? "" : t.text;
-      else c.assistant = t.final ? "" : c.assistant + (t.text ?? "");
-    } else if (ev.response_done) c.assistant = "";
-    else if (ev.task) c.task = `后台任务 ${short(ev.task.run_id)}：${ev.task.status}`;
-    else if (ev.ended || ev.error) {
-      if (ev.error) {
-        // 通话由 AgentDef 的 call 配置开启：没有配置的 Agent指明可选的。
-        const hint = /does not support calls/.test(ev.error.message ?? "") ? "。可通话的 Agent：concierge、assistant" : "";
-        toast(`通话失败：${ev.error.code} ${ev.error.message ?? ""}${hint}`, "error");
-      }
-      return this.endCall(null);
-    }
+  showCallGeneration(c, generation) {
+    if (generation <= c.generation) return;
+    c.generation = generation;
+    c.assistant = "";
+    this.renderCall();
+  }
+
+  onCallReady(c, call) {
+    c.ready = true;
+    c.model = call.model;
+    // 通话可能在打开麦克风期间结束。
+    c.mic
+      .start((pcm) => !c.muted && call.sendAudio(pcm))
+      .then(() => this.call !== c && c.mic.stop())
+      .catch((e) => {
+        if (this.call !== c) return;
+        toast(`无法打开麦克风：${e.message}`, "error");
+        this.endCall("hangup");
+      });
+    c.timer = setInterval(() => this.renderCall(), 500);
     this.renderCall();
   }
 
@@ -1272,11 +1308,17 @@ export class ChatPanel {
         "button",
         {
           class: "tiny",
-          onclick: () => ((c.muted = !c.muted), this.device.callControl(c.id, c.muted ? "MUTE" : "UNMUTE"), this.renderCall()),
+          onclick: () => ((c.muted = !c.muted), c.handle.mute(c.muted), this.renderCall()),
         },
         c.muted ? "取消静音" : "静音",
       ),
-      h("button", { class: "tiny", onclick: () => (c.player.stop(), this.device.callControl(c.id, "INTERRUPT")) }, "打断"),
+      h("button", {
+        class: "tiny",
+        onclick: () => {
+          if (!c.handle.streamFeatures) c.player.stop();
+          c.handle.interrupt();
+        },
+      }, "打断"),
       h("button", { class: "tiny danger", onclick: () => this.endCall("hangup") }, "挂断"),
     );
   }
@@ -1285,10 +1327,10 @@ export class ChatPanel {
     const c = this.call;
     if (!c) return;
     this.call = null;
-    if (action) this.device.callControl(c.id, "HANGUP");
     clearInterval(c.timer);
     c.mic.stop();
     c.player.close();
+    if (action) c.handle.hangup();
     this.callBar.hidden = true;
   }
 }

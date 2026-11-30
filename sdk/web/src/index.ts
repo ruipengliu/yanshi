@@ -6,3 +6,4 @@ export * from "./view.js";
 export * from "./gen/yanshi/v1/event_pb.js";
 export * from "./gen/yanshi/v1/node_pb.js";
 export * from "./jcs.js";
+export * from "./wire-json.js";

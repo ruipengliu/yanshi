@@ -131,22 +131,22 @@ export class Recorder {
   }
 }
 
-/** Player 播放通话的下行音频（PCM 16 位，按到达顺序排队）；stop 打断：停止已排队的音频，丢弃该回复迟到的音频。 */
+/** 以 AudioContext 的渲染时间计算源采样的连续消费前缀。 */
 export class Player {
   constructor() {
     this.ctx = new AudioContext();
     this.head = 0;
-    this.sources = new Set();
+    this.sources = new Map();
+    this.generations = new Map();
     this.current = "";
     this.dropped = new Set();
+    this.timer = null;
   }
 
-  /** pcm 为 base64（protojson 中的 bytes）。 */
-  play(pcmB64, responseId, rate = 24000) {
-    if (this.dropped.has(responseId)) return;
+  play(pcm, responseId, rate = 24000, chunk, call) {
+    if (!chunk && this.dropped.has(responseId)) return;
+    if (!pcm.length) return;
     this.current = responseId;
-    const raw = Uint8Array.from(atob(pcmB64), (c) => c.charCodeAt(0));
-    const pcm = new Int16Array(raw.buffer, 0, raw.length >> 1);
     const buf = this.ctx.createBuffer(1, pcm.length, rate);
     const ch = buf.getChannelData(0);
     for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
@@ -157,15 +157,95 @@ export class Player {
     const at = Math.max(this.ctx.currentTime + 0.06, this.head);
     src.start(at);
     this.head = at + buf.duration;
-    this.sources.add(src);
-    src.onended = () => this.sources.delete(src);
+    const state = chunk ? this.generation(chunk.generation, call) : undefined;
+    if (state) state.queued++;
+    this.sources.set(src, { at, duration: buf.duration, length: pcm.length, rate, chunk, state });
+    src.onended = () => {
+      const scheduled = this.sources.get(src);
+      if (!scheduled) return;
+      this.consume(scheduled, this.ctx.currentTime, true);
+      this.sources.delete(src);
+      if (state) {
+        state.queued--;
+        this.maybeDrain(state);
+      }
+      this.idle();
+    };
+    if (state && this.timer === null) {
+      this.timer = setInterval(() => {
+        const now = this.ctx.currentTime;
+        for (const scheduled of this.sources.values()) this.consume(scheduled, now);
+      }, 40);
+    }
   }
 
-  stop() {
-    for (const s of this.sources) s.stop();
-    this.sources.clear();
+  generation(id, call) {
+    let state = this.generations.get(id);
+    if (!state) {
+      state = { id, call, through: 0n, queued: 0, done: false };
+      this.generations.set(id, state);
+    }
+    return state;
+  }
+
+  consume({ at, duration, length, rate, chunk, state }, now, ended = false) {
+    if (!state || chunk.startSample > state.through) return;
+    const samples = now >= at + duration ? length : Math.max(0, Math.min(length, Math.floor((now - at) * rate)));
+    const byTime = chunk.startSample + BigInt(samples);
+    const through = ended && chunk.endSample > byTime ? chunk.endSample : byTime;
+    if (through > state.through) {
+      state.through = through;
+      state.call.reportConsumed(state.id, through);
+    }
+  }
+
+  done(generation, call) {
+    const state = this.generation(generation, call);
+    state.done = true;
+    this.maybeDrain(state);
+  }
+
+  maybeDrain(state) {
+    if (!state.done || state.queued) return;
+    state.call.reportConsumed(state.id, state.through);
+    state.call.playbackDrained(state.id);
+    this.generations.delete(state.id);
+  }
+
+  stop(generation, call) {
+    const now = this.ctx.currentTime;
+    for (const [src, scheduled] of this.sources) {
+      if (generation !== undefined && scheduled.state && scheduled.state.id > generation) continue;
+      this.consume(scheduled, now);
+      // stop() 也会触发 onended。移除排程，防止随后把截断的音频算成完整播完。
+      this.sources.delete(src);
+      try {
+        src.stop();
+      } catch {
+        src.disconnect();
+      }
+    }
     this.head = 0;
-    if (this.current) this.dropped.add(this.current);
+    for (const { at, duration } of this.sources.values()) this.head = Math.max(this.head, at + duration);
+    const target = this.generations.get(generation);
+    for (const [id, state] of this.generations) {
+      if (generation !== undefined && id > generation) continue;
+      state.call.reportConsumed(id, state.through);
+      this.generations.delete(id);
+    }
+    if (generation !== undefined) {
+      if (!target) call.reportConsumed(generation, 0n);
+      call.playbackStopped(generation);
+    } else if (this.current) {
+      this.dropped.add(this.current);
+    }
+    this.idle();
+  }
+
+  idle() {
+    if (this.sources.size) return;
+    clearInterval(this.timer);
+    this.timer = null;
   }
 
   close() {

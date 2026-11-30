@@ -15,6 +15,8 @@ import {
   GatewayMessageSchema,
   NodeMessageSchema,
   type CallEvent,
+  type CallOutputAudio,
+  type CallResponseDone,
   type CallReady,
   type CallTask,
   type CallText,
@@ -24,7 +26,13 @@ import {
   type LiveDelta,
   type NodeMessage,
   type Presence,
+  StreamCancelledSchema,
+  StreamFeaturesSchema,
+  type StreamCancelled,
+  type StreamFeatures,
 } from "./gen/yanshi/v1/node_pb.js";
+
+import { Playback, PLAYBACK_ACK_INTERVAL_MS } from "./playback.js";
 
 export const VERSION = "0.1.0";
 
@@ -66,6 +74,8 @@ export interface ClientConfig {
    */
   pushPlatform?: string;
   pushToken?: () => string | Promise<string>;
+  /** 宿主能从播放器读出实际消费的源采样水位时开启。 */
+  renderedSampleAck?: boolean;
   /** 创建 WebSocket；默认使用全局 WebSocket。小程序等环境在此适配。 */
   webSocket?: WebSocketFactory;
   /** 每次连接成功后调用，参数为网关分配的标签。 */
@@ -84,6 +94,8 @@ export interface SessionHandler {
   onEvent(e: Event): void;
   /** 模型输出的实时增量：snapshot 为 true 时替换当前草稿，end 时丢弃未提交的草稿（见 Draft）。 */
   onDelta?(d: LiveDelta): void;
+  /** 文本流取消。信号只有流 ID，交给 Draft 按所属流处理。 */
+  onStreamCancelled?(cancel: StreamCancelled): void;
   /** 在场设备列表：订阅后先收到一次，之后每次变化时收到全量（包含本设备）。 */
   onPresence?(p: Presence): void;
   /** 网关结束了订阅："not_found"、"deleted"、"limit" 或 "error"（可重新订阅）。之后不再回调。 */
@@ -183,6 +195,7 @@ export class Client {
   #ws: WebSocketLike | null = null;
   // 已收到 Welcome：可以发送订阅与请求。
   #ready = false;
+  #features?: StreamFeatures;
   #started = false;
   #stopped = false;
   #nextId = 0;
@@ -250,6 +263,7 @@ export class Client {
     ws.binaryType = "arraybuffer";
     this.#ws = ws;
     let welcomed = false;
+    const offer = create(StreamFeaturesSchema, { version: 1, receivedAck: true, renderedSampleAck: cfg.renderedSampleAck });
     try {
       await new Promise<void>((resolve, reject) => {
         ws.onopen = () => {
@@ -268,6 +282,7 @@ export class Client {
                 clientOnly: true,
                 pushPlatform: pushToken ? (cfg.pushPlatform ?? "") : "",
                 pushToken,
+                streamFeatures: offer,
               },
             },
           });
@@ -293,6 +308,7 @@ export class Client {
               return;
             }
             welcomed = true;
+            this.#features = intersectStreamFeatures(offer, m.msg.value.streamFeatures);
             try {
               this.#attach(ws);
             } catch (e) {
@@ -340,6 +356,7 @@ export class Client {
     ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
     this.#ws = null;
     this.#ready = false;
+    this.#features = undefined;
     this.#failPending(new DisconnectedError());
     // Call 不跨连接：连接断开时网关已挂断（"disconnected"）。
     for (const c of [...this.#calls.values()]) c._ended("disconnected");
@@ -385,6 +402,22 @@ export class Client {
         const d = m.msg.value;
         for (const s of this.#members(d.sessionId)) {
           if (s.handler.onDelta && this.#has(d.sessionId, s)) this.#call(() => s.handler.onDelta!(d));
+        }
+        return;
+      }
+      case "streamCancelled": {
+        const cancel = m.msg.value;
+        if (!this.#features || !cancel.streamId || cancel.generation === 0n) return;
+        for (const c of this.#calls.values()) {
+          if (c.streamId === cancel.streamId) {
+            this.#call(() => c._cancel(cancel));
+            return;
+          }
+        }
+        for (const [id, sub] of [...this.#subs]) {
+          for (const s of members(sub)) {
+            if (this.#has(id, s)) this.#call(() => s.handler.onStreamCancelled?.(cancel));
+          }
         }
         return;
       }
@@ -538,12 +571,18 @@ export class Client {
     opts.signal?.throwIfAborted();
     const id = "call_" + newInputId().slice(3);
     const ws = this.#ws!;
-    const c = new Call(id, sessionId, handler, (m) => {
-      if (this.#ws === ws) ws.send(encode(m));
-    });
+    const c = new Call(
+      id,
+      sessionId,
+      handler,
+      (m) => {
+        if (this.#ws === ws) ws.send(encode(m));
+      },
+      (fn) => this.#call(fn),
+    );
     this.#calls.set(id, c);
     c._onEnd = () => this.#calls.delete(id);
-    ws.send(encode(create(NodeMessageSchema, { msg: { case: "callStart", value: { callId: id, sessionId } } })));
+    c._start(this.#features);
     return abortable(c._ready, opts.signal, () => c.hangup());
   }
 
@@ -736,15 +775,30 @@ function abortable<T>(p: Promise<T>, signal: AbortSignal | undefined, onAbort?: 
   });
 }
 
+export function intersectStreamFeatures(offer?: StreamFeatures, accepted?: StreamFeatures): StreamFeatures | undefined {
+  if (!offer?.version || !accepted?.version) return undefined;
+  return create(StreamFeaturesSchema, {
+    version: Math.min(offer.version, accepted.version),
+    receivedAck: offer.receivedAck && accepted.receivedAck,
+    renderedSampleAck: offer.renderedSampleAck && accepted.renderedSampleAck,
+  });
+}
+
 /** 一次 Call 的回调。按到达顺序串行调用。 */
 export interface CallHandler {
   /** 助手的语音：PCM 16 位、单声道，采样率见 Call.outputSampleRate（24000）。 */
-  onAudio(pcm: Int16Array, responseId: string): void;
+  onAudio(pcm: Int16Array, responseId: string, chunk?: CallOutputAudio, call?: Call): void;
+  /** CallReady 到达时调用，宿主可读实际采样率与协商结果。 */
+  onReady?(call: Call): void;
+  /** 单调时钟，单位毫秒，例如 performance.now。存在时声明本次 Call 的播放器支持消费回报。 */
+  playbackClock?: () => number;
+  /** 停止并清除该代次的排程，再上报实际水位并调用 playbackStopped。 */
+  onCancelled?(cancel: StreamCancelled, call: Call): void;
   /** 检测到用户开始说话：立即停止播放尚未播完的音频（打断），并丢弃该回复迟到的音频。 */
   onSpeech?(): void;
   /** 转写：用户的话（final 为 false 时是识别中的整句，替换上一条）与助手的话（final 为 false 时是增量）。 */
   onText?(t: CallText): void;
-  onResponseDone?(responseId: string): void;
+  onResponseDone?(responseId: string, done?: CallResponseDone, call?: Call): void;
   /** 通话中派生的后台任务的进展。 */
   onTask?(t: CallTask): void;
   /** Call 结束："hangup"、"disconnected"、"provider"、"replaced"、"session_closed"、"quota"、"error"。 */
@@ -757,6 +811,13 @@ export class Call {
   outputSampleRate = 24000;
   model = "";
   #ended = false;
+  #offer?: StreamFeatures;
+  #features?: StreamFeatures;
+  #streamId = "";
+  #generation = 0n;
+  #cancelledThrough = 0n;
+  readonly #playbacks = new Map<bigint, Playback>();
+  #ackTimer?: ReturnType<typeof setTimeout>;
   #resolve!: (c: Call) => void;
   #reject!: (e: unknown) => void;
   /** @internal */
@@ -769,6 +830,7 @@ export class Call {
     readonly sessionId: string,
     readonly handler: CallHandler,
     readonly send: (m: NodeMessage) => void,
+    readonly invoke: (fn: () => void) => void = (fn) => fn(),
   ) {
     this._ready = new Promise((resolve, reject) => {
       this.#resolve = resolve;
@@ -780,6 +842,44 @@ export class Call {
 
   get ended(): boolean {
     return this.#ended;
+  }
+
+  get streamId(): string {
+    return this.#streamId;
+  }
+
+  get streamFeatures(): Readonly<StreamFeatures> | undefined {
+    return this.#features;
+  }
+
+  /** @internal */
+  _start(features?: StreamFeatures): void {
+    this.#offer = intersectStreamFeatures(
+      features,
+      create(StreamFeaturesSchema, {
+        version: 1,
+        receivedAck: true,
+        renderedSampleAck: !!this.handler.playbackClock && !!this.handler.onCancelled,
+      }),
+    );
+    try {
+      this.send(
+        create(NodeMessageSchema, {
+          msg: {
+            case: "callStart",
+            value: {
+              callId: this.id,
+              sessionId: this.sessionId,
+              playerFeatures: this.#offer,
+            },
+          },
+        }),
+      );
+    } catch (error) {
+      this.#ended = true;
+      this._onEnd();
+      this.#reject(error);
+    }
   }
 
   /** 发送麦克风音频。 */
@@ -796,17 +896,39 @@ export class Call {
 
   /** 在界面上打断助手的播报（说话打断由模型检测，无需调用）。 */
   interrupt(): void {
-    this.#control(CallAction.INTERRUPT);
+    if (!this.#features) {
+      this.#control(CallAction.INTERRUPT);
+      return;
+    }
+    const p = this.#playbacks.get(this.#generation);
+    if (!p || p.cancel || this.#ended) return;
+    const cancel = create(StreamCancelledSchema, {
+      streamId: this.#streamId,
+      generation: p.generation,
+      cancelId: newInputId(),
+      reason: "interrupt",
+    });
+    if (!this.#beginCancel(cancel)) return;
+    this.#control(CallAction.INTERRUPT, cancel);
+    this.invoke(() => this.handler.onCancelled?.(cancel, this));
   }
 
   hangup(): void {
+    this.#flushAcks();
     this.#control(CallAction.HANGUP);
   }
 
-  #control(action: CallAction): void {
+  #control(action: CallAction, cancel?: StreamCancelled): void {
     if (this.#ended) return;
     try {
-      this.send(create(NodeMessageSchema, { msg: { case: "callControl", value: { callId: this.id, action } } }));
+      this.send(
+        create(NodeMessageSchema, {
+          msg: {
+            case: "callControl",
+            value: { callId: this.id, action, generation: cancel?.generation, cancelId: cancel?.cancelId, streamId: cancel?.streamId },
+          },
+        }),
+      );
     } catch {
       // 连接已断开：Call 随之结束，无需控制。
     }
@@ -820,22 +942,45 @@ export class Call {
         this.#onReady(e.kind.value);
         return;
       case "audio": {
-        const b = e.kind.value.pcm;
-        // 复制到对齐的缓冲区：protobuf 解出的字节可能不按 2 字节对齐。
-        const pcm = new Int16Array(b.byteLength >> 1);
-        new Uint8Array(pcm.buffer).set(b.subarray(0, pcm.byteLength));
-        h.onAudio(pcm, e.kind.value.responseId);
+        const audio = e.kind.value;
+        if (!this.#features) {
+          this.#audio(audio);
+          return;
+        }
+        const p = this.#accept(audio.generation);
+        const chunks = p?.accept(audio);
+        if (!p || !chunks) return;
+        this.#queueAck(p);
+        for (const chunk of chunks) this.#audio(chunk, p);
         return;
       }
       case "speech":
         h.onSpeech?.();
         return;
-      case "text":
-        h.onText?.(e.kind.value);
+      case "text": {
+        const text = e.kind.value;
+        if (this.#features && (text.role !== "user" || text.generation !== 0n)) {
+          const p = this.#accept(text.generation);
+          if (!p || text.chunkSeq <= p.textChunk) return;
+          p.textChunk = text.chunkSeq;
+        }
+        h.onText?.(text);
         return;
-      case "responseDone":
-        h.onResponseDone?.(e.kind.value.responseId);
+      }
+      case "responseDone": {
+        const done = e.kind.value;
+        if (!this.#features) {
+          h.onResponseDone?.(done.responseId);
+          return;
+        }
+        const p = this.#accept(done.generation);
+        if (!p || p.done) return;
+        const chunks = p.finish(done);
+        this.#queueAck(p);
+        for (const chunk of chunks) this.#audio(chunk, p);
+        if (!p.cancel) h.onResponseDone?.(done.responseId, done, this);
         return;
+      }
       case "task":
         h.onTask?.(e.kind.value);
         return;
@@ -852,16 +997,172 @@ export class Call {
     }
   }
 
+  #audio(audio: CallOutputAudio, p?: Playback): void {
+    if (p?.cancel || this.#ended) return;
+    const b = audio.pcm;
+    // protobuf 解出的字节可能不按 2 字节对齐。
+    const pcm = new Int16Array(b.byteLength >> 1);
+    new Uint8Array(pcm.buffer).set(b.subarray(0, pcm.byteLength));
+    this.invoke(() => {
+      if (p) this.handler.onAudio(pcm, audio.responseId, audio, this);
+      else this.handler.onAudio(pcm, audio.responseId);
+    });
+  }
+
+  #accept(generation: bigint): Playback | undefined {
+    if (generation <= this.#cancelledThrough || generation < this.#generation) return;
+    if (generation > this.#generation) {
+      this.#playbacks.get(this.#generation)?.abandonPending();
+      this.#generation = generation;
+      this.#forgetSettled();
+    }
+    return this.#playback(generation);
+  }
+
+  #playback(generation: bigint): Playback {
+    let p = this.#playbacks.get(generation);
+    if (!p) {
+      p = new Playback(generation);
+      this.#playbacks.set(generation, p);
+    }
+    return p;
+  }
+
+  /** @internal */
+  _cancel(cancel: StreamCancelled): void {
+    if (this.#beginCancel(cancel)) this.invoke(() => this.handler.onCancelled?.(cancel, this));
+  }
+
+  #beginCancel(cancel: StreamCancelled): boolean {
+    const g = cancel.generation;
+    if (!this.#features || cancel.streamId !== this.#streamId || g === 0n) return false;
+    const known = this.#playbacks.get(g);
+    if (known?.cancel || (known?.settled && g <= this.#cancelledThrough)) return false;
+    if (!known && (g <= this.#cancelledThrough || (g < this.#generation && !this.#hasUnsettledBefore(g)))) return false;
+    if (g > this.#cancelledThrough) this.#cancelledThrough = g;
+    // 已排空的目标仍可能有更早的音频在宿主队列中，通知停播但保留既有终态证据。
+    if (known?.settled || (!known && g < this.#generation)) return true;
+    const p = known ?? this.#playback(g);
+    p.cancel = cancel;
+    p.cancelAt = this.#playbackNow();
+    p.abandonPending();
+    return true;
+  }
+
+  #hasUnsettledBefore(generation: bigint): boolean {
+    for (const [g, p] of this.#playbacks) if (g < generation && !p.settled) return true;
+    return false;
+  }
+
+  /** 上报已实际消费的连续前缀（首个未消费的源采样），可显式报告 0。 */
+  reportConsumed(generation: bigint, through: bigint): boolean {
+    const p = this.#playbacks.get(generation);
+    if (this.#ended || !this.#features?.renderedSampleAck || !p || p.settled || through < (p.played ?? 0n) || through > p.received)
+      return false;
+    if (through !== p.played) {
+      p.played = through;
+      this.#queueAck(p);
+    }
+    return true;
+  }
+
+  /** 已消费完本代仍排程的音频，且播放器保证本代不会再消费。 */
+  playbackDrained(generation: bigint): boolean {
+    const p = this.#playbacks.get(generation);
+    return !!p?.done && !p.cancel && this.#settle(p);
+  }
+
+  /** 已停止本代播放并清空排程。先用 reportConsumed 提交最后的水位。 */
+  playbackStopped(generation: bigint): boolean {
+    const p = this.#playbacks.get(generation);
+    if (this.#ended || !p?.cancel || p.settled) return false;
+    const now = this.#playbackNow();
+    if (now !== undefined && p.cancelAt !== undefined && Number.isFinite(now - p.cancelAt) && now >= p.cancelAt) {
+      p.stopElapsedUs = BigInt(Math.floor((now - p.cancelAt) * 1000));
+    }
+    return this.#settle(p);
+  }
+
+  #playbackNow(): number | undefined {
+    return this.handler.playbackClock?.() ?? globalThis.performance?.now();
+  }
+
+  #settle(p: Playback): boolean {
+    if (this.#ended || p.settled) return false;
+    p.settled = true;
+    if (this.#ackEnabled()) {
+      p.dirty = true;
+      // 打断控制在通知宿主前已发出，终态回报可以直接写入。
+      this.#sendAck(p);
+    }
+    this.#forgetSettled();
+    return true;
+  }
+
+  #ackEnabled(): boolean {
+    return !!(this.#features?.receivedAck || this.#features?.renderedSampleAck);
+  }
+
+  #queueAck(p: Playback): void {
+    if (!this.#ackEnabled()) return;
+    p.dirty = true;
+    this.#ackTimer ??= setTimeout(() => this.#flushAcks(), PLAYBACK_ACK_INTERVAL_MS);
+  }
+
+  #flushAcks(): void {
+    clearTimeout(this.#ackTimer);
+    this.#ackTimer = undefined;
+    for (const p of this.#playbacks.values()) if (p.dirty) this.#sendAck(p);
+    this.#forgetSettled();
+  }
+
+  #sendAck(p: Playback): void {
+    p.dirty = false;
+    try {
+      this.send(
+        create(NodeMessageSchema, {
+          msg: {
+            case: "playbackAck",
+            value: {
+              streamId: this.#streamId,
+              generation: p.generation,
+              ackSeq: ++p.ackSeq,
+              receivedThrough: this.#features?.receivedAck ? p.received : undefined,
+              playedThrough: p.played,
+              missingChunks: p.missing(),
+              final: p.final,
+              stopElapsedUs: p.stopElapsedUs,
+              cancelId: p.settled ? p.cancel?.cancelId : undefined,
+            },
+          },
+        }),
+      );
+    } catch {
+      // 证据只属于当前连接，断线后不能重发。
+    }
+  }
+
+  #forgetSettled(): void {
+    for (const [g, p] of this.#playbacks) {
+      if (p.settled && !p.dirty && g < this.#generation) this.#playbacks.delete(g);
+    }
+  }
+
   #onReady(r: CallReady): void {
+    this.#features = r.streamId ? intersectStreamFeatures(this.#offer, r.effectiveFeatures) : undefined;
+    this.#streamId = this.#features ? r.streamId : "";
     this.outputSampleRate = r.outputSampleRate || 24000;
     this.model = r.model;
     this.#resolve(this);
+    this.handler.onReady?.(this);
   }
 
   /** @internal */
   _ended(reason: string): void {
     if (this.#ended) return;
     this.#ended = true;
+    clearTimeout(this.#ackTimer);
+    this.#playbacks.clear();
     this._onEnd();
     this.#reject(new Error(`call ended: ${reason}`));
     this.handler.onEnded?.(reason);

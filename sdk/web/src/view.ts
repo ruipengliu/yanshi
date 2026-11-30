@@ -3,7 +3,7 @@
 
 import type { Client } from "./client.js";
 import type { BackgroundResult, Card, CardAction, Event, ToolCall } from "./gen/yanshi/v1/event_pb.js";
-import type { LiveDelta } from "./gen/yanshi/v1/node_pb.js";
+import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
 
 /**
  * Draft 维护一个 Session 正在生成、尚未提交的助手消息，规则见设计 §4：
@@ -22,6 +22,9 @@ export class Draft {
   /** 草稿所属的 Run；没有正在生成的消息时为空。 */
   runId = "";
   #attempt = 0;
+  #streamId = "";
+  #generation = 0n;
+  readonly #streams = new Map<string, { generation: bigint; closed: boolean; chunk: bigint }>();
   #afterSeq = -1n;
   // 已提交的最新 AssistantMessage 的 seq：after_seq 小于它的增量属于已提交的生成，是迟到的残留。
   #committed = 0n;
@@ -32,18 +35,43 @@ export class Draft {
     return this.runId !== "";
   }
 
+  /** 草稿身份随新一代或旧协议中的新生成变化。 */
+  get key(): string {
+    if (!this.active) return "";
+    return this.#generation ? `${this.#streamId}/${this.#generation}` : `${this.runId}/${this.#attempt}/${this.#afterSeq}`;
+  }
+
   /** 应用一条增量；返回草稿是否变化。 */
   onDelta(d: LiveDelta): boolean {
     if (d.afterSeq < this.#committed || this.#ended.has(d.runId)) return false;
-    const same = d.runId === this.runId && d.attempt === this.#attempt && d.afterSeq === this.#afterSeq;
+    const stream = d.streamId;
+    const generation = d.generation;
+    if (generation > 0n) {
+      if (!stream || (stream === this.#streamId && generation < this.#generation)) return false;
+      const p = this.#streams.get(stream);
+      if (
+        p &&
+        (generation < p.generation ||
+          (generation === p.generation && (p.closed || (!d.end && (d.chunkSeq < p.chunk || (!d.snapshot && d.chunkSeq === p.chunk))))))
+      ) {
+        return false;
+      }
+      this.#remember(stream, generation, d.end, p?.generation === generation && p.chunk > d.chunkSeq ? p.chunk : d.chunkSeq);
+    }
+    const same =
+      generation > 0n
+        ? stream === this.#streamId && generation === this.#generation
+        : d.runId === this.runId && d.attempt === this.#attempt && d.afterSeq === this.#afterSeq;
     if (d.end) {
-      if (!same) return false;
+      if (!same && !(stream && stream === this.#streamId && generation > this.#generation)) return false;
       this.#clear();
       return true;
     }
     if (d.snapshot || !same) {
       this.runId = d.runId;
       this.#attempt = d.attempt;
+      this.#streamId = stream;
+      this.#generation = generation;
       this.#afterSeq = d.afterSeq;
       this.text = d.text;
       this.reasoning = d.reasoning;
@@ -54,10 +82,28 @@ export class Draft {
     return d.text !== "" || d.reasoning !== "";
   }
 
+  /** 取消到达时立即清除该流不晚于指定代次的草稿。 */
+  onStreamCancelled(cancel: StreamCancelled): boolean {
+    const { streamId, generation } = cancel;
+    const p = this.#streams.get(streamId);
+    if (!streamId || generation === 0n || (p && generation < p.generation)) return false;
+    this.#remember(streamId, generation, true, 0n);
+    if (this.#streamId !== streamId || this.#generation > generation) return false;
+    this.#clear();
+    return true;
+  }
+
+  #remember(stream: string, generation: bigint, closed: boolean, chunk: bigint): void {
+    this.#streams.delete(stream);
+    this.#streams.set(stream, { generation, closed, chunk });
+    if (this.#streams.size > 64) this.#streams.delete(this.#streams.keys().next().value!);
+  }
+
   /** 应用一条已提交的事件；返回草稿是否变化。 */
   onEvent(e: Event): boolean {
     const p = e.payload;
     if (p.case === "runCompleted" || p.case === "runFailed" || p.case === "runInterrupted") {
+      this.#streams.delete(p.value.runId);
       this.#ended.add(p.value.runId);
       if (this.#ended.size > 64) this.#ended.delete(this.#ended.values().next().value!);
       if (this.runId !== p.value.runId) return false;
@@ -76,6 +122,8 @@ export class Draft {
     this.reasoning = "";
     this.runId = "";
     this.#attempt = 0;
+    this.#streamId = "";
+    this.#generation = 0n;
     this.#afterSeq = -1n;
   }
 }

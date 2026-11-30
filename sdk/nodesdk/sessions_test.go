@@ -47,8 +47,8 @@ func TestCreateSessionRetriesWithSameKey(t *testing.T) {
 				}
 				// 网关已为这个键创建 Session，连接在响应送达前断开。
 				c.sessions.detach()
-				return c.sessions.attach(reconnected)
-			}); err != nil {
+				return c.sessions.attach(reconnected, nil)
+			}, nil); err != nil {
 				t.Fatal(err)
 			}
 
@@ -82,7 +82,7 @@ func TestBlockedWriteDoesNotBlockTheClient(t *testing.T) {
 			return errors.New("connection closed")
 		}
 	}
-	if err := c.sessions.attach(send); err != nil {
+	if err := c.sessions.attach(send, nil); err != nil {
 		t.Fatal(err)
 	}
 

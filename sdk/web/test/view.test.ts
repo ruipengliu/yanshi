@@ -30,12 +30,14 @@ test("draft: snapshot replaces, deltas append, commit clears", () => {
 test("draft: end discards; a new generation starts afresh", () => {
   const d = new Draft();
   d.onDelta(delta({ afterSeq: 5n, text: "partial" }));
+  assert.equal(d.key, "r1/1/5");
   // 其他生成的结束标记不影响当前草稿。
   assert.equal(d.onDelta(delta({ afterSeq: 5n, attempt: 2, end: true })), false);
   assert.equal(d.onDelta(delta({ afterSeq: 5n, end: true })), true);
   assert.equal(d.text, "");
   // 失败后重试的 Attempt 接在同一位置之后，是新的一条消息。
   d.onDelta(delta({ afterSeq: 5n, attempt: 2, text: "retry" }));
+  assert.equal(d.key, "r1/2/5");
   d.onDelta(delta({ afterSeq: 5n, attempt: 2, text: "!" }));
   assert.equal(d.text, "retry!");
   d.onDelta(delta({ afterSeq: 5n, attempt: 2, text: "again", snapshot: true }));

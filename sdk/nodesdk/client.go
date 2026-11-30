@@ -37,6 +37,8 @@ type Config struct {
 	Label        string
 	Kind         string
 	HostApp      string
+	// RenderedSampleAck 只有宿主能从播放器读出真实消费的源采样水位时才开启。
+	RenderedSampleAck bool
 	// PushPlatform 与 PushToken 登记本设备接收提醒（待审批、待回答的提问、长任务结束）：PushToken 在每次连接时调用，
 	// 返回该推送通道当前的设备令牌；为空或返回空串时不登记。令牌轮换后，下次连接即更新。
 	PushPlatform string
@@ -148,6 +150,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 	hello := &v1.Hello{
 		NodeId: c.cfg.NodeID, Token: token, BusinessLine: c.cfg.BusinessLine, EndUser: c.cfg.EndUser,
 		Label: c.cfg.Label, Kind: c.cfg.Kind, HostApp: c.cfg.HostApp, SdkVersion: Version,
+		StreamFeatures: streamOffer(c.cfg.RenderedSampleAck),
 	}
 	if c.cfg.PushToken != nil {
 		hello.PushPlatform, hello.PushToken = c.cfg.PushPlatform, c.cfg.PushToken()
@@ -174,7 +177,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		c.cfg.OnConnected(w.GetLabel())
 	}
 	// 重新订阅（带上各自最后收到的 seq 续传），并让等待连接的请求发出。
-	if err := c.sessions.attach(send); err != nil {
+	if err := c.sessions.attach(send, intersectStreamFeatures(hello.GetStreamFeatures(), w.GetStreamFeatures())); err != nil {
 		return true, err
 	}
 	defer c.sessions.detach()

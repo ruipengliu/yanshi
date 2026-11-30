@@ -272,6 +272,7 @@ export const SCENARIOS = [
     async run(c) {
       const phone = await c.device("phone", { preset: "phone" });
       const web = await c.device("web", { preset: "web" });
+      c.check((web.features?.version ?? 0) === (phone.features?.version ?? 0), "手机与网页使用同一代流协议");
       const sid = await c.newSession(phone);
       const pv = c.view(phone, sid);
       const r = await phone.submit(sid, "stream 150");
