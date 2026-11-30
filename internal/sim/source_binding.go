@@ -162,8 +162,9 @@ func (w *World) proposeSourceBindingFault(ctx context.Context, step decisionstep
 
 	params := decisionstep.SourceWriteParams{Category: "preference", Content: source.Text}
 	raw, _ := json.Marshal(params)
-	loop := stdloop.Loop{Model: sourceBindingProbeModel(raw)}
-	result, err := loop.DecideExecution(ctx, step, plan, onDelta)
+	// 探针只替换此处的模型响应，原步骤仍保留 L0 发给标准循环的句柄。
+	step.Model = sourceBindingProbeModel(raw)
+	result, err := (stdloop.Loop{}).DecideExecution(ctx, step, plan, onDelta)
 	if err != nil {
 		return nil, err
 	}

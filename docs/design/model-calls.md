@@ -1,5 +1,7 @@
 # 模型调用的时限、重试与准入
 
+受管调用的身份、删除屏障、计量和取消入口见[模型流网关](model-gateway.md)。本篇说明提供商路由和调用约束。
+
 > 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 来源：[延展性评审](../review/2026-10-11-scalability-review.md) §4.2、§8.4 第 5 项 · 关联：ADR-0029、ADR-0063
 >
 > **架构方向调整（2026-11-29，以 ADR-0073 为准）**：

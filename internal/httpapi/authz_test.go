@@ -27,6 +27,7 @@ import (
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
 	"yanshi/internal/memory"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/node"
 	"yanshi/internal/outbox/memoutbox"
 	"yanshi/internal/service"
@@ -167,13 +168,14 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	rule, _ := injector.Add(faults.Rule{Kind: faults.ModelDelay, SessionID: e.sid})
 	e.fault = rule.ID
 	e.api = &httpapi.Server{Outbox: memoutbox.New(), OutboxWait: 30 * time.Millisecond, Auth: verifier, Service: svc, Live: live.NewMemBus(), Nodes: dir, Artifacts: arts, Memory: mems, Usage: uses, Faults: injector,
-		Speech: &speech.Service{Sessions: svc, Provider: fakeSpeech{}, IDs: ids.Random()}}
+		Speech: &speech.Service{Gateway: &modelgw.Gateway{Speech: fakeSpeech{}, ASRModel: "test/asr", TTSModel: "test/tts",
+			Clock: clk, Quotas: svc.Quotas, Deletions: svc.Deletions}}}
 	shots := newOneshotCore(t)
 	e.api.Oneshots = shots.Oneshots
-	e.api.Oneshots.Deletions = svc.Deletions
-	e.api.Oneshots.Quotas = svc.Quotas
-	e.api.Oneshots.Meter.Deletions = svc.Deletions
-	e.api.Oneshots.Meter.Store = uses
+	e.api.Oneshots.Gateway.Deletions = svc.Deletions
+	e.api.Oneshots.Gateway.Quotas = svc.Quotas
+	e.api.Oneshots.Gateway.Meter.Deletions = svc.Deletions
+	e.api.Oneshots.Gateway.Meter.Store = uses
 	return e
 }
 

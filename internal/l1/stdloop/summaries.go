@@ -49,7 +49,8 @@ func (l Loop) applyValidSummary(ctx context.Context, step *decisionstep.Step) er
 }
 
 func (l Loop) summarize(ctx context.Context, req *v1.DecideRequest, step decisionstep.Step, plan decisionstep.Plan) (*v1.Proposal, error) {
-	if l.Summaries == nil || l.Model == nil {
+	provider := l.provider(step)
+	if l.Summaries == nil || provider == nil {
 		return nil, errors.New("standard loop summary service is unavailable")
 	}
 	through := plan.CompactThrough
@@ -69,7 +70,7 @@ func (l Loop) summarize(ctx context.Context, req *v1.DecideRequest, step decisio
 	}
 	modelReq.Messages = append(modelReq.Messages, model.Message{Role: model.RoleUser,
 		Content: model.TextBlocks(fmt.Sprintf(summaryInstructions, step.Context.Window/16))})
-	answer, err := l.Model.Generate(ctx, modelReq, nil)
+	answer, err := provider.Generate(ctx, modelReq, nil)
 	if err != nil {
 		return nil, err
 	}

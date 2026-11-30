@@ -11,6 +11,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/session"
 )
 
@@ -85,7 +86,7 @@ func (c ModelCompactor) Summarize(ctx context.Context, in SummaryInput) (*model.
 		// 靠指令要求不调用工具。模型仍然只给出调用、没有文本时，退回文本模式。
 		msgs := append(slices.Clone(p.Messages), model.Message{Role: model.RoleUser, Content: model.TextBlocks(fmt.Sprintf(summaryFollowUp, in.TargetTokens))})
 		resp, err := c.Model.Generate(ctx, &model.Request{Model: in.Model, System: p.System, Tools: p.Tools, Messages: msgs}, nil)
-		if err != nil || model.Text(resp.Content) != "" {
+		if err != nil || resp == nil || model.Text(resp.Content) != "" {
 			if resp != nil {
 				resp.ToolCalls = nil
 			}
@@ -312,19 +313,34 @@ func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentdef.Def,
 	start := time.Now()
 	var err error
 	defer func() { observeModel("summary", start, resp, err) }()
+	var managed *modelgw.LocalRun
 	err = w.during(ctx, r, func(ctx context.Context) error {
-		var err error
-		resp, err = w.cfg.Compactor.Summarize(ctx, in)
-		if err == nil && model.Text(resp.Content) == "" {
+		compactor := w.cfg.Compactor
+		if standard, ok := compactor.(ModelCompactor); ok {
+			var provider model.Provider
+			managed, provider, err = w.bindRunModel(ctx, r, in.Model, true)
+			if err != nil {
+				return err
+			}
+			standard.Model = provider
+			compactor = standard
+		}
+		resp, err = compactor.Summarize(ctx, in)
+		if err == nil && (resp == nil || model.Text(resp.Content) == "") {
 			err = errors.New("empty summary")
 		}
 		return err
 	})
+	if managed != nil {
+		managed.Finish(ctx, err == nil)
+	}
 	if err != nil {
 		return w.modelFailed(ctx, r, "summary", err)
 	}
 	w.modelErrors, w.forceCompact = 0, false
-	w.cfg.Meter.Model(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agentdef.Label(w.st.Agent), in.Model, resp.Usage, w.now())
+	if managed == nil {
+		w.cfg.ModelGateway.RecordRun(ctx, w.usageScope(), w.cfg.Store.IDs, agentdef.Label(w.st.Agent), in.Model, resp.Usage)
+	}
 	w.cfg.Logger.Info("context compacted", "session", w.st.SessionID, "run", r.ID, "through_seq", through, "events", len(hist))
 	return w.commit(ctx, &v1.Event{Payload: &v1.Event_ContextCompacted{ContextCompacted: &v1.ContextCompacted{
 		RunId: r.ID, Attempt: w.attempt, ThroughSeq: through, Summary: resp.Content, Model: resp.Model, Usage: resp.Usage,

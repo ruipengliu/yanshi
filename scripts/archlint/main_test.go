@@ -37,6 +37,9 @@ func TestForbiddenImports(t *testing.T) {
 		reason  string
 	}
 	cases := []importCase{
+		{"internal/modelgw/gateway.go", []string{"internal/l1/stdloop"}, "L0 核心不得导入 L1"},
+		{"internal/modelgw/speech.go", []string{"internal/adapter", "internal/adapter/device"}, "L0 核心不得导入能力适配器"},
+		{"internal/l1/stdloop/model.go", []string{"internal/modelgw", "internal/modelgw/sub"}, "L1 不得导入模型流网关实现"},
 		{"internal/runtime/worker.go", []string{"internal/l1/stdloop", "sdk/go/orchestrator"}, "L0 核心不得导入 L1"},
 		{"internal/application/config.go", []string{"internal/adapter", "internal/adapter/httpapi"}, "L0 核心不得导入能力适配器"},
 		{"internal/policy/disclosure.go", []string{"internal/session", "internal/service", "internal/runtime", "internal/delegation",
@@ -94,7 +97,7 @@ func TestAllowedImports(t *testing.T) {
 			fixtureModule + "-other/internal/l1",
 			"fmt",
 		},
-		"internal/l1/loop.go":               {fixtureModule + "/internal/modelgw", fixtureModule + "/internal/pgtest"},
+		"internal/l1/loop.go":               {fixtureModule + "/internal/model", fixtureModule + "/internal/pgtest"},
 		"sdk/go/orchestrator/loop.go":       {fixtureModule + "/gen/yanshi/v1"},
 		"internal/adapter/device/bridge.go": {fixtureModule + "/internal/clock", fixtureModule + "/internal/effect"},
 		"sdk/nodesdk/proof.go":              {fixtureModule + "/internal/effect/proof"},

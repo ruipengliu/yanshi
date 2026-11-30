@@ -30,12 +30,14 @@ import (
 	"yanshi/internal/live"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/moderation"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
 	"yanshi/internal/oneshot"
 	"yanshi/internal/pg"
 	"yanshi/internal/policy"
+	"yanshi/internal/realtime"
 	"yanshi/internal/revocation"
 	"yanshi/internal/runtime"
 	"yanshi/internal/sandbox"
@@ -86,6 +88,9 @@ type Options struct {
 	OneshotDeadline        time.Duration
 	OneshotBusinessLineMax map[string]int
 	Model                  model.Provider
+	Speech                 modelgw.SpeechProvider
+	ASRModel, TTSModel     string
+	Realtime               *realtime.Gateway
 	Blobs                  artifact.BlobStore
 	// NodeAuth 验证 Node 连接的身份；没有默认值，开发环境须显式给出 node.InsecureDevAuth{}。
 	NodeAuth node.Authenticator
@@ -159,7 +164,8 @@ type Core struct {
 	Service  *service.Service
 	Oneshots *oneshot.Service
 	// LoopModels 是外部循环调用模型的端点（ADR-0063）；Loops 是 *extloop.Registry 时装配，否则为 nil。
-	LoopModels *extloop.Endpoint
+	LoopModels   *extloop.Endpoint
+	ModelGateway *modelgw.Gateway
 	// EndUserData 与首次注销共用清理入口，宽限期结束前由 Janitor 再清一遍。
 	EndUserData []lifecycle.EndUserHolder
 	// Notifier 为 nil 表示没有配置推送通道。
@@ -348,6 +354,15 @@ func NewCore(stores Stores, opts Options) *Core {
 		c.Stores.Effects = disclosureEffects{Effects: c.Stores.Effects, checkRetry: c.Service.AuthorizeEffectRetry}
 		c.Service.Effects = c.Stores.Effects
 	}
+	c.ModelGateway = &modelgw.Gateway{
+		Model: opts.Model, Speech: opts.Speech, ASRModel: opts.ASRModel, TTSModel: opts.TTSModel, Realtime: opts.Realtime,
+		Clock: opts.Clock, IDs: opts.IDs("use"), Meter: opts.Meter, Quotas: opts.Quotas,
+		Deletions: stores.Deletions, RemoteMax: opts.LoopModelMax,
+	}
+	// 启用故障注入时，空的审核后端也可能被包装为非 nil；新合成入口仍须拒绝。
+	if opts.Moderator != nil {
+		c.ModelGateway.Moderator = moderator
+	}
 	if opts.Oneshots != nil {
 		maxCalls, wait, deadline := opts.OneshotMax, opts.OneshotWait, opts.OneshotDeadline
 		if maxCalls == 0 {
@@ -359,14 +374,12 @@ func NewCore(stores Stores, opts Options) *Core {
 		if deadline == 0 {
 			deadline = oneshot.DefaultDeadline
 		}
-		c.Oneshots = &oneshot.Service{Registry: opts.Oneshots, Access: opts.DefinitionAccess, Model: opts.Model, Moderator: moderator,
-			Quotas: opts.Quotas, Meter: opts.Meter, Deletions: stores.Deletions, Clock: opts.Clock, IDs: opts.IDs("use"),
+		c.Oneshots = &oneshot.Service{Registry: opts.Oneshots, Access: opts.DefinitionAccess, Gateway: c.ModelGateway, Moderator: moderator,
 			Max: maxCalls, BusinessLineMax: opts.OneshotBusinessLineMax, Wait: wait, Deadline: deadline}
 	}
 	reg, _ := opts.Loops.(*extloop.Registry)
 	if reg != nil || opts.KernelKeys != nil {
-		c.LoopModels = &extloop.Endpoint{Agents: opts.Agents, Model: opts.Model, Quotas: opts.Quotas, Meter: opts.Meter, Max: opts.LoopModelMax,
-			Deletions: stores.Deletions, Clock: opts.Clock, IDs: opts.IDs("use"), Logger: opts.Logger, Tracer: opts.Tracer}
+		c.LoopModels = &extloop.Endpoint{Agents: opts.Agents, Gateway: c.ModelGateway, IDs: opts.IDs("use"), Logger: opts.Logger, Tracer: opts.Tracer}
 		if reg != nil {
 			c.LoopModels.Keys = reg.Keys
 		}
@@ -453,8 +466,8 @@ func (c *Core) healthAllowed(ctx context.Context, businessLine, endUser string) 
 // ADR-0029），其余来自对象图。返回值可以在 runtime.New 之前修改。
 func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.IdleGate) runtime.Config {
 	cfg := runtime.Config{
-		ID: id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, Model: c.opts.Model, Loops: c.opts.Loops,
-		ExecutionDecider: stdloop.Loop{Model: c.opts.Model},
+		ID: id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, ModelGateway: c.ModelGateway, Loops: c.opts.Loops,
+		ExecutionDecider: stdloop.Loop{},
 		Policy:           c.Service.Policy, CurrentCapabilityScope: c.Service.CurrentCapabilityScope,
 		Catalog: c.Catalog, Dispatch: c.Dispatch, Delegation: c.Delegator, InjectionCheck: c.opts.InjectionCheck,
 		Artifacts: c.Artifacts, Memory: c.Memory, Live: c.opts.Live, LiveEndpoint: c.opts.LiveEndpoint, Logger: c.opts.Logger,
@@ -657,6 +670,7 @@ func (c *Core) executionModelGrant(ctx context.Context, token string) (extloop.E
 		}
 	}
 	return extloop.ExecutionModelGrant{SessionID: binding.SessionID, ExecID: binding.ExecID, ExecEpoch: binding.ExecEpoch,
+		RunID:        st.Executions[binding.ExecID].SourceRunID,
 		BusinessLine: binding.BusinessLine, EndUser: binding.EndUser, Agent: st.Agent, ExpiresAt: lifetime.ExpiresAt,
-		AllowedModels: ExecutionModels(def)}, nil
+		AllowedModels: ExecutionModels(def), AllowedSpeech: []string{c.ModelGateway.ASRModel, c.ModelGateway.TTSModel}}, nil
 }

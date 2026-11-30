@@ -8,6 +8,7 @@ import (
 	"yanshi/internal/agentdef"
 	"yanshi/internal/capability"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/session"
 )
@@ -60,6 +61,25 @@ func (w *Worker) executionStep(view *session.State, r *session.Run, def *agentde
 		}
 	}
 	return step
+}
+
+// bindRunModel 从 Worker 的投影和租约签发一次步骤内的调用能力。
+func (w *Worker) bindRunModel(ctx context.Context, r *session.Run, ref string, compact bool) (*modelgw.LocalRun, model.Provider, error) {
+	valid, ok := ctx.Value(attemptLeaseKey{}).(func() bool)
+	if !ok || !w.owns(r) || w.st.Closed != nil || w.lease.SessionID != w.st.SessionID || !valid() {
+		return nil, nil, errSuperseded
+	}
+	a := modelgw.Admission{
+		Scope: w.usageScope(), Agent: agentdef.Label(w.st.Agent), AllowedModels: []string{ref},
+		Background: model.IsBackground(ctx),
+		Stream:     modelgw.Stream{Key: r.ID, SessionID: w.st.SessionID, Epoch: uint64(w.attempt)},
+	}
+	bind := w.cfg.ModelGateway.BindRun
+	if compact {
+		bind = w.cfg.ModelGateway.BindCompaction
+	}
+	run, provider := bind(ctx, a, valid, w.cfg.Store.IDs)
+	return run, provider, nil
 }
 
 func standardLoopReply(req *v1.DecideRequest, result *decisionstep.Result) (*LoopReply, error) {

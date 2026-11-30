@@ -44,6 +44,7 @@ import (
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/model"
 	"yanshi/internal/model/echo"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/outbox"
 	"yanshi/internal/pg/pgtest"
 	"yanshi/internal/policy"
@@ -770,8 +771,8 @@ func (p *plugpullRun) runModel(id string, intent *v1.EffectIntent) {
 		w := httptest.NewRecorder()
 		// 网关的并发状态随实例重建，步令牌仍由 L0 裁决。
 		endpoint := &extloop.Endpoint{AuthorizeExecution: p.core.LoopModels.AuthorizeExecution,
-			Agents: p.core.LoopModels.Agents, Model: p.core.LoopModels.Model, Clock: p.clk,
-			IDs: p.core.LoopModels.IDs, Deletions: p.stores.Deletions}
+			Agents: p.core.LoopModels.Agents, IDs: p.core.LoopModels.IDs,
+			Gateway: &modelgw.Gateway{Model: p.core.ModelGateway.Model, Clock: p.clk, Deletions: p.stores.Deletions}}
 		endpoint.ServeHTTP(w, r)
 		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "echo: 理赔可受理") {
 			return "", fmt.Errorf("模型网关未返回预期推理结果 (HTTP %d)", w.Code)

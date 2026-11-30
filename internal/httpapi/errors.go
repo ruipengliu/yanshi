@@ -38,6 +38,7 @@ const (
 	codeQuotaExceeded         = "quota_exceeded"
 	codeRateLimited           = "rate_limited"
 	codeInternal              = "internal"
+	codeUnavailable           = "unavailable"
 	codeNotImplemented        = "not_implemented"
 	codeProviderError         = "provider_error"
 	codeShardUnavailable      = "shard_unavailable"
@@ -103,11 +104,13 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		status, body.Code = http.StatusNotImplemented, codeNotImplemented
 	case errors.Is(err, speech.ErrProvider):
 		status, body.Code = http.StatusBadGateway, codeProviderError
+	case errors.Is(err, speech.ErrUnavailable):
+		status, body.Code = http.StatusServiceUnavailable, codeUnavailable
 	case errors.Is(err, moderation.ErrUnavailable):
 		status, body.Code = http.StatusServiceUnavailable, codeModerationUnavailable
 	case errors.Is(err, model.ErrBusy):
 		status, body.Code = http.StatusTooManyRequests, codeRateLimited
-	case errors.Is(err, context.DeadlineExceeded):
+	case errors.Is(err, speech.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
 		status, body.Code = http.StatusGatewayTimeout, codeTimeout
 	case errors.Is(err, oneshot.ErrProvider), errors.Is(err, oneshot.ErrSchema):
 		status, body.Code = http.StatusBadGateway, codeProviderError
@@ -129,7 +132,9 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		}
 	}
 	_, sharded := s.Outbox.(outbox.Shards)
-	if body.Code == codeShardUnavailable || sharded && (status == http.StatusInternalServerError || status == http.StatusGatewayTimeout) {
+	// 已分类的语音超时来自调用时限或取消，不能归入分片不可用。
+	if body.Code == codeShardUnavailable || sharded && (status == http.StatusInternalServerError ||
+		status == http.StatusGatewayTimeout && !errors.Is(err, speech.ErrTimeout)) {
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "shard_unavailable", Code: codeShardUnavailable})
 		return

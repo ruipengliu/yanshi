@@ -427,6 +427,7 @@ message AdapterCapabilitySpec {
    - 三段取消指标（端停播、网关拒旧代、远端算力终止及 `termination_unknown` 次数）分别上报；`internal/sandbox/k8s` 为每次 exec 绑定独立 PGID 并经控制通道强杀及断线续清。
 2. **全 L1 统一模型流网关与语音/通话解耦（`modelgw` 包）**：
    - 整合 `internal/extloop` 模型端点、`internal/runtime` 模型调用、`internal/oneshot` 底层执行、`internal/realtime` 实时语音接入与 `internal/speech` 无状态 ASR/TTS 网关，统一提供同进程 Go 接口及跨进程 HTTP/gRPC 端点（兼容 `/v1/loop/chat/completions` 与新增无状态调用接口），强制 Ed25519 `StepToken`/服务令牌准入、流代次取消、前缀缓存键治理（保持入口 A 系统前缀稳定与工具排序）、已发出增量后禁止提供商透明重试；
+   - **P3 实施附注**：`/v1/model/*` 使用 Ed25519 StepToken。gRPC 与调用控制表推迟到 P4，服务令牌准入另行演进。见[模型流网关](model-gateway.md)。
    - **`internal/call` 拆分为 L0 媒体底座与 L1 通话编排**：L0 仅保留全双工音频中转、上行背压、流代次 `generation`、端侧播放确认证据、三段取消、内容安全审核与配额/计量；将 `AgentDef.Call` 与固定 `run_task` 工具绑定、`RecentTurns`（20 轮 / 300 字）上下文裁剪策略、`HoldFor`（20 秒）后台转入阈值、插播排队策略与硬编码中文播报/报错话术全部抽离到 L1/L2 驱动，通话中触发的任意工具均转为标准事实路由到对应 L1 执行器；
    - **`internal/speech` 拆分为 L0 语音网关与 L1/L2 朗读策略**：L0 只保留无状态 `speech.Provider` 厂商接入、凭据收口、配额校验、匿名化计量及 Session 权限/删除屏障；`speech.Speakable` 的 Markdown 剥离与 `MaxSpeakRunes`（600 字）句末截断策略，以及 `speech.Reply` 默认取最后一条 `AssistantMessage` 文本朗读的产品约定，全部迁出至 L1/L2（由业务按需朗读卡片摘要、调整字数上限或选择音色）。
 3. **树级硬预算两步幂等对账（`internal/usage`）**：

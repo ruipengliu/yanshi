@@ -6,7 +6,13 @@ status: accepted（2026-11-25 定稿，2026-11-29 修订 v2 步令牌）
 
 > **P0 修订（2026-11-29）。** v2 步令牌确定由 L0 按用途及隔离域分开的 Ed25519 密钥环签发。L1 只获得验签公钥，从而消除因共享对称 HMAC 密钥而获得的自签声明能力。HS256 步令牌仅限过渡期已登记的 v1 端点，v2 模型流网关与所有高危能力适配器一律拒绝。[ADR-0014](0014-business-line-signed-tokens.md) · [ADR-0073](0073-kernel-business-layering-and-interaction.md)
 >
-> **实施状态。** v1 已于 2026-11-25 实现，包含步令牌（`extloop.SignStep`、`VerifyStep`，登记的 `token_keys`）、内核模型端点（`extloop.Endpoint`，`POST /v1/loop/chat/completions`）、AgentDef 的 `loop.models`、启动检查（`cmd/yanshi/loops.go`、价格表）、评测替换 `loop.models`、`looptest` 的步令牌与模型检查（`-step-token`）、每步请求的 `models`、评测驱动外部循环（`yanshi eval -loop`）及按端点配置模型的参考适配（`sdk/python`）。无 `loop.models` 的 AgentDef 由外部服务自带模型，平台按步计量且不记录自报用量。v1 补充 ADR-0062 的外部循环契约及其模型用量规则，曾修订 ADR-0014 的签发密钥边界。v2 签发契约已定，密钥环与统一网关待按 P0、P3 实施。[ADR-0062](0062-external-loop-contract.md) · [m5 设计 §7](../design/m5-inputs-triggers-loops.md) · [模型调用](../design/model-calls.md)
+> **实施状态。** v1 已于 2026-11-25 实现，包含步令牌（`extloop.SignStep`、`VerifyStep`，登记的 `token_keys`）、内核模型端点（`extloop.Endpoint`，`POST /v1/loop/chat/completions`）、AgentDef 的 `loop.models`、启动检查（`cmd/yanshi/loops.go`、价格表）、评测替换 `loop.models`、`looptest` 的步令牌与模型检查（`-step-token`）、每步请求的 `models`、评测驱动外部循环（`yanshi eval -loop`）及按端点配置模型的参考适配（`sdk/python`）。无 `loop.models` 的 AgentDef 由外部服务自带模型，平台按步计量且不记录自报用量。v1 补充 ADR-0062 的外部循环契约及其模型用量规则，曾修订 ADR-0014 的签发密钥边界。v2 密钥环与统一网关见上方 P0 修订和下方 P3 修订。[ADR-0062](0062-external-loop-contract.md) · [m5 设计 §7](../design/m5-inputs-triggers-loops.md) · [模型调用](../design/model-calls.md)
+
+### P3 修订（模型流网关）
+
+- `POST /v1/loop/chat/completions` 保留已登记 HS256 与既有 Ed25519 客户的过渡兼容。新 `/v1/model/chat/completions`、`/v1/model/speech/{transcribe,synthesize}`、`/v1/model/streams/{key}/cancel` 只接受 Ed25519 StepToken。HTTP 路径版本与凭据版本独立。
+- 入口 A 用 L0 当步句柄校验本地 Run/Attempt 和租约，沿用提交和计量的事后墓碑检查。跨进程入口在准入前权威查询执行与删除状态，成功回包前复查删除。旧外部循环每步的墓碑读取保留。
+- P3 的跨进程模型调用经 HTTP 和 SSE。gRPC 推迟到 P4，P3 的实时消费者与网关同进程。调用控制记录表也推迟到 P4，当前复用 `usage_entries` 的幂等用量写入与已有预算预留，跨进程兜底取消依赖 HTTP 断开。服务令牌的无 Session HTTP 准入另行演进。[模型流网关](../design/model-gateway.md)
 
 ADR-0062 让业务线的服务决定 Run 的每一步，但外部服务自己调用模型，这部分完全在内核的治理之外：
 

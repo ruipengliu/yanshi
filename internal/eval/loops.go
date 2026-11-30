@@ -16,6 +16,7 @@ import (
 	"yanshi/internal/clock"
 	"yanshi/internal/extloop"
 	"yanshi/internal/ids"
+	"yanshi/internal/modelgw"
 )
 
 // 评测外部循环（ADR-0062、ADR-0063）：Config.Loops 把 AgentDef 指向的循环名接到正在运行的外部服务。评测在
@@ -94,7 +95,8 @@ func startLoops(ctx context.Context, cfg *Config, agents *agentdef.Registry) (st
 			}
 			return nil, 0
 		},
-		Agents: agents, Model: cfg.provider(), Clock: clock.Real{}, IDs: ids.Random(), Logger: cfg.Logger, OnUsage: cfg.loops.add,
+		Agents: agents, Gateway: &modelgw.Gateway{Model: cfg.provider(), Clock: clock.Real{}, IDs: ids.Random()},
+		IDs: ids.Random(), Logger: cfg.Logger, OnUsage: cfg.loops.add,
 	}
 	addr := cfg.LoopEndpointAddr
 	if addr == "" {
