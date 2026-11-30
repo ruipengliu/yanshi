@@ -14,12 +14,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/url"
 	"strconv"
 	"sync"
 	"time"
 
 	"yanshi/internal/artifact"
+	"yanshi/internal/clock"
 	"yanshi/internal/sandbox"
 )
 
@@ -48,7 +50,12 @@ type Provider struct {
 	Blobs artifact.BlobStore
 	// StartTimeout 是等待 Pod 运行的上限（含拉取镜像）。
 	StartTimeout time.Duration
+	// Clock 与 ScanInterval 用于判定逾期句柄与安排续清扫描。
+	Clock        clock.Clock
+	ScanInterval time.Duration
 
+	initOnce sync.Once
+	scanMu   sync.Mutex
 	mu       sync.Mutex
 	oversize map[string]bool // 最近一次 Ensure 看到的超限标记，Exec 据此提示模型
 }
@@ -61,21 +68,23 @@ const (
 )
 
 func (p *Provider) defaults() {
-	if p.CPUs == 0 {
-		p.CPUs = 1
-	}
-	if p.MemoryMB == 0 {
-		p.MemoryMB = 1024
-	}
-	if p.UID == 0 {
-		p.UID = 1000
-	}
-	if p.WorkspaceLimit == 0 {
-		p.WorkspaceLimit = DefaultWorkspaceLimit
-	}
-	if p.StartTimeout == 0 {
-		p.StartTimeout = 2 * time.Minute
-	}
+	p.initOnce.Do(func() {
+		if p.CPUs == 0 {
+			p.CPUs = 1
+		}
+		if p.MemoryMB == 0 {
+			p.MemoryMB = 1024
+		}
+		if p.UID == 0 {
+			p.UID = 1000
+		}
+		if p.WorkspaceLimit == 0 {
+			p.WorkspaceLimit = DefaultWorkspaceLimit
+		}
+		if p.StartTimeout == 0 {
+			p.StartTimeout = 2 * time.Minute
+		}
+	})
 }
 
 // podName 由沙箱 ID 的摘要得到：ID 可能含大写或超过 DNS 名称长度，摘要满足 RFC 1123 且不冲突。
@@ -93,13 +102,17 @@ func blobKey(id string) string {
 type pod struct {
 	Metadata struct {
 		Name              string            `json:"name"`
+		UID               string            `json:"uid"`
+		ResourceVersion   string            `json:"resourceVersion"`
 		Annotations       map[string]string `json:"annotations"`
+		Labels            map[string]string `json:"labels"`
 		DeletionTimestamp *string           `json:"deletionTimestamp"`
 	} `json:"metadata"`
 	Status struct {
 		Phase             string `json:"phase"`
 		ContainerStatuses []struct {
 			Name  string `json:"name"`
+			ID    string `json:"containerID"`
 			State struct {
 				Running *struct{} `json:"running"`
 				Waiting *struct {
@@ -154,8 +167,9 @@ func (p *Provider) podSpec(id string) map[string]any {
 			"name":            container,
 			"image":           p.Image,
 			"imagePullPolicy": "IfNotPresent",
-			"command":         []string{"sleep", "infinity"},
-			"workingDir":      sandbox.Workspace,
+			// env 显式忽略 SIGCHLD，使 Linux 回收 PID 1 收养的退出孤儿。
+			"command":    []string{"env", "--ignore-signal=CHLD", "sleep", "infinity"},
+			"workingDir": sandbox.Workspace,
 			"env": []any{
 				map[string]any{"name": "HOME", "value": sandbox.Workspace},
 				map[string]any{"name": "MPLCONFIGDIR", "value": "/tmp"},
@@ -209,6 +223,11 @@ func (p *Provider) Ensure(ctx context.Context, id string) error {
 			}
 		case po.Metadata.DeletionTimestamp != nil:
 			// Stop 之后的 Pod 还在删除，名称被占用：等它消失。
+		case po.Metadata.Annotations[annoExec] != "":
+			if _, err := p.recoverExec(ctx, po); err != nil && !isStatus(err, 409) {
+				return err
+			}
+			continue
 		case po.Status.Phase == "Failed" || po.Status.Phase == "Succeeded":
 			// 被驱逐或节点故障：上次 Stop 之后的改动随 emptyDir 丢失，删除后从保存的工作区重建。
 			if err := p.delete(ctx, name); err != nil {
@@ -284,43 +303,13 @@ func (p *Provider) restore(ctx context.Context, id, name string) error {
 	return p.annotate(ctx, name, map[string]any{annoRestored: "true"})
 }
 
-func (p *Provider) Exec(ctx context.Context, id string, req sandbox.ExecRequest) (*sandbox.ExecResult, error) {
-	timeout := req.Timeout
-	if timeout <= 0 {
-		timeout = sandbox.DefaultExecTimeout
-	}
-	secs := strconv.Itoa(int(timeout.Seconds()))
-	// 超时在沙箱内由 timeout 强制执行：即使控制器断开，进程也不会无限运行。exec 没有工作目录参数，由 sh 切换。
-	argv := append([]string{"sh", "-c", `cd "$0" && exec "$@"`, sandbox.Workspace, "timeout", "-s", "KILL", secs}, req.Argv...)
-	cctx, cancel := context.WithTimeout(ctx, timeout+10*time.Second)
-	defer cancel()
-	stdout := &sandbox.LimitedBuffer{Max: sandbox.OutputLimit}
-	stderr := &sandbox.LimitedBuffer{Max: sandbox.OutputLimit}
-	var in io.Reader
-	if req.Stdin != nil {
-		in = bytes.NewReader(req.Stdin)
-	}
-	start := time.Now()
-	code, err := p.Client.exec(cctx, podName(id), container, argv, in, stdout, stderr)
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		return nil, err
-	}
-	res := &sandbox.ExecResult{
-		ExitCode: code,
-		Stdout:   stdout.Bytes(), Stderr: stderr.Bytes(),
-		StdoutTruncated: stdout.Truncated, StderrTruncated: stderr.Truncated,
-		TimedOut: code == 137 && time.Since(start) >= timeout-time.Second,
-	}
+func (p *Provider) noteOversize(id string, res *sandbox.ExecResult) {
 	p.mu.Lock()
 	over := p.oversize[id]
 	p.mu.Unlock()
 	if over {
 		res.Stderr = append(res.Stderr, fmt.Sprintf("\n[sandbox] 工作区超过可保存的上限（%d MB），空闲后无法保存；请删除不需要的文件。\n", p.WorkspaceLimit>>20)...)
 	}
-	return res, nil
 }
 
 func (p *Provider) CopyIn(ctx context.Context, id, path string, r io.Reader) error {
@@ -369,10 +358,34 @@ func (p *Provider) ReadFile(ctx context.Context, id, path string, max int) ([]by
 // 上一次保存的工作区保持不变（对象存储的写入是原子的）。
 func (p *Provider) Stop(ctx context.Context, id string) error {
 	p.defaults()
-	name := podName(id)
-	po, err := p.get(ctx, name)
-	if err != nil || po == nil {
+	err := p.stop(ctx, id)
+	switch {
+	case errors.Is(err, errExecChanged):
+		slog.InfoContext(ctx, "sandbox stop skipped: exec handle changed", "sandbox", id)
+		return nil
+	case isStatus(err, 409):
+		return errors.Join(sandbox.ErrStopConflict, err)
+	default:
 		return err
+	}
+}
+
+func (p *Provider) stop(ctx context.Context, id string) error {
+	name := podName(id)
+	var po *pod
+	for {
+		var err error
+		po, err = p.get(ctx, name)
+		if err != nil || po == nil || po.Metadata.DeletionTimestamp != nil {
+			return err
+		}
+		if po.Metadata.Annotations[annoExec] == "" {
+			break
+		}
+		recycled, err := p.recoverExec(ctx, po)
+		if recycled || err != nil {
+			return err
+		}
 	}
 	if running(po) && po.Metadata.Annotations[annoRestored] == "true" && po.Metadata.DeletionTimestamp == nil {
 		if err := p.save(ctx, id, name); err != nil {
@@ -384,7 +397,7 @@ func (p *Provider) Stop(ctx context.Context, id string) error {
 			return err
 		}
 	}
-	return p.delete(ctx, name)
+	return p.deleteObserved(ctx, po)
 }
 
 // save 把工作区打包流式写入对象存储；打包失败或超过上限时写入失败，不留下部分内容。

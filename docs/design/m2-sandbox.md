@@ -69,8 +69,11 @@ Worker ──Dispatch(sbx_X)──▶ Inbox[sbx_X] + 沙箱队列.Enqueue(sbx_X)
 - **上限**：`-sandbox-workspace-limit-mb`（默认 1024，按打包后的大小）。超过时 `Stop` 返回 `sandbox.ErrWorkspaceTooLarge`、不删除 Pod，并给 Pod 打上 `yanshi.io/oversize`；控制器的空闲回收重新记一次活跃、稍后再试；此后每次执行的 stderr 末尾提示模型删除不需要的文件。emptyDir 的硬上限是两倍，超过时 kubelet 驱逐 Pod。
 - **Pod 在 Stop 之外消失**（驱逐、节点故障）：下次 `Ensure` 重建并恢复上一次保存的工作区，其后的改动丢失。这与 Docker 命名卷不同（容器崩溃不丢工作区），是不依赖动态卷供应的代价（ADR-0053 第 6 条）。
 - **网络**：沙箱命名空间的 deny-all NetworkPolicy（`deploy/k8s/sandbox`）。构造 Provider 时检查它存在（选中全部 Pod、Ingress 与 Egress、没有规则），否则 serve 拒绝启动。
-- **执行**：经 apiserver 的 exec，命令包成 `sh -c 'cd /workspace && exec "$@"' … timeout -s KILL <秒> <命令>`，超时在沙箱内强制执行；stdin 按 16KB 分帧，结束时发送 v5 的关闭帧。
-- **权限**：控制器与 Janitor 用 ServiceAccount `yanshi-sandbox-ctl`，Role 只在沙箱命名空间内：Pod 的 get / create / delete / patch、`pods/exec`、NetworkPolicy 的 list。其余角色带 `-sandbox=k8s` 只为登记沙箱工具，不构造 Provider、不需要权限。
+- **容器 PID 1**：入口用镜像里的 `env --ignore-signal=CHLD` 启动 `sleep infinity`，由 Linux 回收 PID 1 所收养的退出孤儿。Pod 仍以零秒终止宽限期停止。
+- **启动门控**：执行前确认容器内除 PID 1 和探针外没有其他活进程。固定包装脚本经 `setsid` 成为组长，在独立的握手阶段使用 v5 的 stderr 帧上报 PGID、启动标识和内核启动时钟刻度。控制器用 Pod 资源版本作条件写，设置注解 `yanshi.io/active-exec`（调用 ID、进程组、Pod UID、容器 ID、启动身份及截止时间）与标签 `yanshi.io/exec-active=true` 后才发放行字节。握手帧不会进入用户输出，未收到放行字节的包装脚本会在超时后退出。放行后 stdin 按 16KB 分帧，结束发送 v5 的 stdin 关闭帧。组长以 `exec` 启动 `timeout -s KILL`，超时信号覆盖组内普通子孙进程。
+- **取消与断线**：先用条件写标记 `cancel_requested`，随后用独立、有时限的 `pods/exec` 核对 Pod UID、容器 ID、注解和组长启动身份，再对进程组发送 `SIGKILL`。正常结束也会检查残留。确认组内无活进程且容器内仅 PID 1 和当次检查进程存活，才清除注解及标签。只有 `Z` 状态且线程数为 1 才视为已终止。无法证明时，带 UID 和资源版本前置条件删除 Pod，在删除受理或确认原 Pod 已消失后记 `termination_unknown`。下一次 `Ensure` 恢复最近一次成功 `Stop` 保存的版本，其后的 emptyDir 改动丢失。命令已有退出结果时在 stderr 提示回收和工作区丢失。
+- **续清**：接管沙箱时，`Ensure` 和 `Stop` 先处理遗留注解。控制器还每 30 秒用标签选择器列出 Pod 并处理逾期记录，从而覆盖没有新调用的沙箱。已标记取消的记录可能发过信号，续清直接走条件回收。正在部署的旧版控制器不识别句柄，启用前须排空旧版执行。
+- **权限**：控制器与 Janitor 用 ServiceAccount `yanshi-sandbox-ctl`。Role 限于沙箱命名空间，授予 Pod 的 get / list / create / delete / patch、`pods/exec` 以及 NetworkPolicy 的 list。Pod 的 list 用于按标签扫描逾期句柄。其余角色带 `-sandbox=k8s` 只为登记沙箱工具，无需构造 Provider 或取得这些权限。
 - **部署**：每个集群应用一次 `deploy/k8s/cluster`（RuntimeClass，`scheduling` 把沙箱 Pod 放到 `yanshi.io/pool: sandbox` 节点池）；每个单元应用一次 `deploy/k8s/sandbox`。
 
 测试：`sandboxtest.RunProvider` 是 Provider 的一致性套件，Docker 与 K8s 实现都跑它。K8s 的集成测试另测超限工作区、Pod 丢失后恢复与网络策略检查，需要一个装有隔离运行时的集群：
