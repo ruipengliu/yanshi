@@ -189,6 +189,7 @@ type Stats struct {
 	// 已结束、Session 已关闭或删除而被拒绝的次数。
 	// CallAnswers 是派生的任务恰好回答了 Run 正在等的提问的次数。
 	CallsStarted, CallsReplaced, CallTranscripts, CallTranscriptsBlocked, CallTasks, CallAnswers, CallConflicts int
+	StreamFactCommits, StreamToolDuplicates                                                                     int
 	// Worker 的日志追加失败（含已生效但报告失败的）。
 	StoreFaults int
 	// 工作类别（ADR-0029）：Worker 优雅停机，以及移交（以 handoff 挂起：交互 Worker 移交成为长任务的 Run，

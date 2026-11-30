@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 
+	"google.golang.org/protobuf/proto"
+
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/askuser"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/model"
 	"yanshi/internal/service"
+	"yanshi/internal/session"
 )
 
 // Call 的模拟（docs/design/m3-call.md）：模拟中转 Call 的进程经 service 写入的日志——开始（可能取代旧 Call）、
@@ -35,7 +38,7 @@ func (w *World) callStep() error {
 	if callID == "" || !asking && w.chance(0.1) {
 		w.nextCall++
 		id := fmt.Sprintf("vc-%d", w.nextCall)
-		_, err := w.svc.StartCall(ctx, service.StartCallRequest{SessionID: sid, CallID: id, DeviceID: "phone", Model: "volc/sim", Voice: "v"})
+		started, err := w.svc.StartCall(ctx, service.StartCallRequest{SessionID: sid, CallID: id, DeviceID: "phone", Model: "volc/sim", Voice: "v"})
 		if w.callRejected(err) || w.submitOverQuota(err) {
 			w.tracef("call start %s rejected: %v", sid, err)
 			return nil
@@ -49,6 +52,9 @@ func (w *World) callStep() error {
 		w.Stats.CallsStarted++
 		w.calls[sid] = id
 		w.tracef("call start %s %s", sid, id)
+		if err := w.injectStreamFacts(ctx, started); err != nil {
+			return err
+		}
 		if !asking {
 			return nil
 		}
@@ -118,6 +124,32 @@ func (w *World) callStep() error {
 		delete(w.calls, sid)
 		w.tracef("call end %s", callID)
 	}
+	return nil
+}
+
+// injectStreamFacts 覆盖通话事实的日志、快照和差分回放，绕过尚未接入的媒体生产者。
+func (w *World) injectStreamFacts(ctx context.Context, started *service.CallStart) error {
+	tool := &v1.Event{Payload: &v1.Event_StreamToolRequested{StreamToolRequested: &v1.StreamToolRequested{
+		StreamId: started.MeterID, Generation: 1, ProviderToolCallId: "sim-tool", ToolName: "run_task", Params: []byte(`{}`),
+		Provenance: v1.Provenance_PROVENANCE_MODEL_RELAY,
+	}}}
+	evidence := &v1.Event{Payload: &v1.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: &v1.StreamEvidenceRecorded{
+		StreamId: started.MeterID, TerminalId: "phone", Generation: 1, EvidenceVersion: 1, SampleRateHz: 24000,
+		PlaybackCapability: v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED,
+		GeneratedThrough:   proto.Uint64(2400), SentThrough: proto.Uint64(1920), ReceivedThrough: proto.Uint64(960),
+		PlayedThrough: proto.Uint64(480), PossiblyPlayedThrough: proto.Uint64(960),
+		MissingChunks: []*v1.StreamSequenceRange{{FromSeq: 3, ThroughSeq: 3}}, EndReason: "response_done",
+		HasReliableAlignment: true, ConfirmedSegments: []*v1.ConfirmedStreamSegment{{EndSample: 480, ContentRef: "sim-content"}},
+	}}}
+	if err := w.store.Commit(ctx, started.State, tool, evidence); err != nil {
+		return fmt.Errorf("append simulated stream facts: %w", err)
+	}
+	w.Stats.StreamFactCommits++
+	duplicate := &v1.Event{Payload: tool.GetPayload()}
+	if err := w.store.Commit(ctx, started.State, duplicate); !errors.Is(err, session.ErrInvalid) {
+		return fmt.Errorf("invariant: duplicate stream tool request returned %v", err)
+	}
+	w.Stats.StreamToolDuplicates++
 	return nil
 }
 

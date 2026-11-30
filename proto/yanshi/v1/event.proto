@@ -62,6 +62,8 @@ message Event {
     InteractionOpened interaction_opened = 46;
     InteractionResponded interaction_responded = 47;
     StreamEvidenceRecorded stream_evidence_recorded = 48;
+    // 实时模型发出的工具请求事实，供 L1 路由。
+    StreamToolRequested stream_tool_requested = 49;
   }
 }
 
@@ -233,22 +235,83 @@ message InteractionResponded {
 }
 
 message StreamSequenceRange {
+  // 缺失的首片，从 1 开始，包含本片。
   uint64 from_seq = 1;
+  // 缺失的末片，包含本片。
   uint64 through_seq = 2;
 }
 
+enum PlaybackCapability {
+  // 旧端或未协商播放器实际消费回调。
+  PLAYBACK_CAPABILITY_UNSPECIFIED = 0;
+  // 已协商播放器实际消费回调，尚无可确认播放的 ACK。
+  PLAYBACK_CAPABILITY_NEGOTIATED_NO_ACK = 1;
+  // 已收到可确认播放器实际消费的 ACK。
+  PLAYBACK_CAPABILITY_CONFIRMED = 2;
+}
+
+// ConfirmedStreamSegment 是已审核并有独立证据证明完整播放的句段。
+message ConfirmedStreamSegment {
+  // 半开区间起点，按源采样计；第一个采样为 0。
+  uint64 start_sample = 1;
+  // 半开区间终点，按源采样计；指句段之后的第一个采样。
+  uint64 end_sample = 2;
+  // 已审核内容的受控引用，仅供内部使用；仅记录采样范围时缺省。
+  string content_ref = 3;
+}
+
 message StreamEvidenceRecorded {
+  // 通话流取服务端 CallStarted 事件 ID，文本流取 Run ID。
   string stream_id = 1;
+  // 证据所属的输出代次；0 用于旧事件或恢复时无法确定代次的保守结清。
   uint64 generation = 2;
+  // 产生端侧证据的终端标识。
   string terminal_id = 3;
+  // 从 v1 起，所有水位指源采样连续前缀首个未覆盖的采样；缺省表示无证据，0 表示已知为零。
+  // 已生成水位。
   optional uint64 generated_through = 4;
+  // 已发送水位。
   optional uint64 sent_through = 5;
+  // 终端确认接收的水位。
   optional uint64 received_through = 6;
-  // 播放位置使用媒体采样，缺省表示端侧没有可靠证据。
+  // 播放器确认实际消费的水位；未确认播放能力时缺省。
   optional uint64 played_through = 7;
+  // 可能已播的上界；缺省表示无上界证据。
   optional uint64 possibly_played_through = 8;
+  // 按代次内音频片号记录的缺口，区间两端均包含。
   repeated StreamSequenceRange missing_chunks = 9;
+  // 旧契约的受控内容引用；v1 的句段级引用见 confirmed_segments，仅供内部使用。
   string confirmed_content_ref = 10;
+  // 证据语义版本；0 供既有无版本事件兼容回放，1 起启用水位与区间校验。
+  uint32 evidence_version = 11;
+  // 播放器消费回调的协商及确认状态。
+  PlaybackCapability playback_capability = 12;
+  // 源音频采样率（Hz）；0 表示无采样率证据。
+  uint32 sample_rate_hz = 13;
+  // 结清原因码；非空表示最终证据（FINAL），缺省表示未结清。
+  string end_reason = 14;
+  // 已知无法确定可能已播的上界；为 true 时 possibly_played_through 必须缺省。
+  bool upper_unknown = 15;
+  // 已审核且确认完整播放的句段；没有可靠的句段级或更精确对齐时为空。
+  repeated ConfirmedStreamSegment confirmed_segments = 16;
+  // 写入方已核实可靠的媒体与句段对齐，包括独立合成的完整句段。
+  bool has_reliable_alignment = 17;
+}
+
+// StreamToolRequested 是由 L0 记录的实时模型工具请求事实。
+message StreamToolRequested {
+  // 通话流标识，取服务端 CallStarted 事件 ID。
+  string stream_id = 1;
+  // 发出请求时的输出代次，须非零。
+  uint64 generation = 2;
+  // 提供商的工具调用 ID，与流标识、代次共同组成去重键。
+  string provider_tool_call_id = 3;
+  // 请求的工具名称。
+  string tool_name = 4;
+  // 提供商提交的工具参数，由 L1 解释；无参数时传空对象的编码。
+  bytes params = 5;
+  // 必须为 MODEL_RELAY，由 L0 标记。
+  Provenance provenance = 6;
 }
 
 // DecisionMade 记录一次判断（docs/design/m6-decisions.md，ADR-0030）：对"给定状态、有限选项"的问题由规则、小模型或

@@ -34,6 +34,8 @@ HostApp 实例与网关之间只保持一条 **Connection**（WebSocket，路径
 - **编码跟随 Hello。** 二进制帧为 protobuf，文本帧为 protojson。网页可以不引入 protobuf 运行时，直接用 JSON 接入。
 - **HTTP 与 SSE 保留。** 二者与 Connection 走同一套代码（`service`、`feed`），语义一致。服务端对服务端的集成、调试仍可用 HTTP。
 
+**P3 流协议。** `Hello` 声明 `stream_features`，`Welcome` 返回交集；缺省或版本为 0 的连接只收旧形状。网关对首帧与后续 protojson 文本帧忽略未知字段；新文本客户端连旧网关因新形状握手收到 1008 后，以旧形状重连。协商后的文本增量以 Run ID、流代次和片号标识，`StreamCancelled` 经控制通道停止对应代次；旧端在该代仍是当前输出时靠结束信号清理草稿。播放证据的 WebSocket 投影仅发给已协商连接，公开 feed 只含水位、范围与元数据。[ADR-0076](../adr/0076-stream-generation-and-playback-evidence.md)
+
 ## 3. 订阅
 
 `Subscribe{session_id, after_seq}` 先补发 seq 大于 `after_seq` 的已提交事件，之后实时推送新事件与增量。实现与 SSE 共用 `feed.Source.Stream`：

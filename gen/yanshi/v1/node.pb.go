@@ -238,6 +238,7 @@ type NodeMessage struct {
 	//	*NodeMessage_CallStart
 	//	*NodeMessage_CallAudio
 	//	*NodeMessage_CallControl
+	//	*NodeMessage_PlaybackAck
 	Msg           isNodeMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -361,6 +362,15 @@ func (x *NodeMessage) GetCallControl() *CallControl {
 	return nil
 }
 
+func (x *NodeMessage) GetPlaybackAck() *PlaybackAck {
+	if x != nil {
+		if x, ok := x.Msg.(*NodeMessage_PlaybackAck); ok {
+			return x.PlaybackAck
+		}
+	}
+	return nil
+}
+
 type isNodeMessage_Msg interface {
 	isNodeMessage_Msg()
 }
@@ -401,6 +411,11 @@ type NodeMessage_CallControl struct {
 	CallControl *CallControl `protobuf:"bytes,9,opt,name=call_control,json=callControl,proto3,oneof"`
 }
 
+type NodeMessage_PlaybackAck struct {
+	// 已协商终端上报的累计接收与播放确认。
+	PlaybackAck *PlaybackAck `protobuf:"bytes,10,opt,name=playback_ack,json=playbackAck,proto3,oneof"`
+}
+
 func (*NodeMessage_Hello) isNodeMessage_Msg() {}
 
 func (*NodeMessage_Result) isNodeMessage_Msg() {}
@@ -419,6 +434,8 @@ func (*NodeMessage_CallAudio) isNodeMessage_Msg() {}
 
 func (*NodeMessage_CallControl) isNodeMessage_Msg() {}
 
+func (*NodeMessage_PlaybackAck) isNodeMessage_Msg() {}
+
 // GatewayMessage 是网关发往 Node 的消息。
 type GatewayMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -434,6 +451,7 @@ type GatewayMessage struct {
 	//	*GatewayMessage_SubscriptionEnded
 	//	*GatewayMessage_Presence
 	//	*GatewayMessage_CallEvent
+	//	*GatewayMessage_StreamCancelled
 	Msg           isGatewayMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -566,6 +584,15 @@ func (x *GatewayMessage) GetCallEvent() *CallEvent {
 	return nil
 }
 
+func (x *GatewayMessage) GetStreamCancelled() *StreamCancelled {
+	if x != nil {
+		if x, ok := x.Msg.(*GatewayMessage_StreamCancelled); ok {
+			return x.StreamCancelled
+		}
+	}
+	return nil
+}
+
 type isGatewayMessage_Msg interface {
 	isGatewayMessage_Msg()
 }
@@ -611,6 +638,11 @@ type GatewayMessage_CallEvent struct {
 	CallEvent *CallEvent `protobuf:"bytes,10,opt,name=call_event,json=callEvent,proto3,oneof"`
 }
 
+type GatewayMessage_StreamCancelled struct {
+	// 停止并清空指定流代次的控制信号。
+	StreamCancelled *StreamCancelled `protobuf:"bytes,11,opt,name=stream_cancelled,json=streamCancelled,proto3,oneof"`
+}
+
 func (*GatewayMessage_Welcome) isGatewayMessage_Msg() {}
 
 func (*GatewayMessage_Invoke) isGatewayMessage_Msg() {}
@@ -630,6 +662,72 @@ func (*GatewayMessage_SubscriptionEnded) isGatewayMessage_Msg() {}
 func (*GatewayMessage_Presence) isGatewayMessage_Msg() {}
 
 func (*GatewayMessage_CallEvent) isGatewayMessage_Msg() {}
+
+func (*GatewayMessage_StreamCancelled) isGatewayMessage_Msg() {}
+
+// StreamFeatures 描述连接或播放器支持的流协议能力。
+type StreamFeatures struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 支持的最高向后兼容版本；1 为本扩展，0 专供旧协议。
+	Version uint32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	// 可回报端侧连续接收水位。
+	ReceivedAck bool `protobuf:"varint,2,opt,name=received_ack,json=receivedAck,proto3" json:"received_ack,omitempty"`
+	// 可从播放器消费回调取得实际播放采样水位。
+	RenderedSampleAck bool `protobuf:"varint,3,opt,name=rendered_sample_ack,json=renderedSampleAck,proto3" json:"rendered_sample_ack,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
+}
+
+func (x *StreamFeatures) Reset() {
+	*x = StreamFeatures{}
+	mi := &file_yanshi_v1_node_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StreamFeatures) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StreamFeatures) ProtoMessage() {}
+
+func (x *StreamFeatures) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_node_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StreamFeatures.ProtoReflect.Descriptor instead.
+func (*StreamFeatures) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *StreamFeatures) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *StreamFeatures) GetReceivedAck() bool {
+	if x != nil {
+		return x.ReceivedAck
+	}
+	return false
+}
+
+func (x *StreamFeatures) GetRenderedSampleAck() bool {
+	if x != nil {
+		return x.RenderedSampleAck
+	}
+	return false
+}
 
 // Hello 是连接后的第一条消息。
 type Hello struct {
@@ -651,15 +749,17 @@ type Hello struct {
 	ClientOnly bool `protobuf:"varint,10,opt,name=client_only,json=clientOnly,proto3" json:"client_only,omitempty"`
 	// 推送通道（如 "apns"、"fcm" 或厂商名）与该通道的设备令牌。给出时登记该设备接收提醒
 	// （docs/design/m3-duplex-channel.md §9）；令牌变化时重新连接即可更新。
-	PushPlatform  string `protobuf:"bytes,11,opt,name=push_platform,json=pushPlatform,proto3" json:"push_platform,omitempty"`
-	PushToken     string `protobuf:"bytes,12,opt,name=push_token,json=pushToken,proto3" json:"push_token,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PushPlatform string `protobuf:"bytes,11,opt,name=push_platform,json=pushPlatform,proto3" json:"push_platform,omitempty"`
+	PushToken    string `protobuf:"bytes,12,opt,name=push_token,json=pushToken,proto3" json:"push_token,omitempty"`
+	// 客户端声明的能力；缺省或版本为 0 时使用旧协议。
+	StreamFeatures *StreamFeatures `protobuf:"bytes,13,opt,name=stream_features,json=streamFeatures,proto3" json:"stream_features,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Hello) Reset() {
 	*x = Hello{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[3]
+	mi := &file_yanshi_v1_node_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -671,7 +771,7 @@ func (x *Hello) String() string {
 func (*Hello) ProtoMessage() {}
 
 func (x *Hello) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[3]
+	mi := &file_yanshi_v1_node_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -684,7 +784,7 @@ func (x *Hello) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hello.ProtoReflect.Descriptor instead.
 func (*Hello) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{3}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Hello) GetNodeId() string {
@@ -771,18 +871,27 @@ func (x *Hello) GetPushToken() string {
 	return ""
 }
 
+func (x *Hello) GetStreamFeatures() *StreamFeatures {
+	if x != nil {
+		return x.StreamFeatures
+	}
+	return nil
+}
+
 type Welcome struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	NodeId string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	// 网关最终分配的标签。
-	Label         string `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Label string `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	// 双方能力交集；未协商时缺省。
+	StreamFeatures *StreamFeatures `protobuf:"bytes,3,opt,name=stream_features,json=streamFeatures,proto3" json:"stream_features,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *Welcome) Reset() {
 	*x = Welcome{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[4]
+	mi := &file_yanshi_v1_node_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -794,7 +903,7 @@ func (x *Welcome) String() string {
 func (*Welcome) ProtoMessage() {}
 
 func (x *Welcome) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[4]
+	mi := &file_yanshi_v1_node_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -807,7 +916,7 @@ func (x *Welcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Welcome.ProtoReflect.Descriptor instead.
 func (*Welcome) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{4}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Welcome) GetNodeId() string {
@@ -822,6 +931,13 @@ func (x *Welcome) GetLabel() string {
 		return x.Label
 	}
 	return ""
+}
+
+func (x *Welcome) GetStreamFeatures() *StreamFeatures {
+	if x != nil {
+		return x.StreamFeatures
+	}
+	return nil
 }
 
 // Invoke 请求 Node 执行一次调用；同一 call_id 可能被重复投递，Node 必须去重。
@@ -839,7 +955,7 @@ type Invoke struct {
 
 func (x *Invoke) Reset() {
 	*x = Invoke{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[5]
+	mi := &file_yanshi_v1_node_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -851,7 +967,7 @@ func (x *Invoke) String() string {
 func (*Invoke) ProtoMessage() {}
 
 func (x *Invoke) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[5]
+	mi := &file_yanshi_v1_node_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -864,7 +980,7 @@ func (x *Invoke) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Invoke.ProtoReflect.Descriptor instead.
 func (*Invoke) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{5}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Invoke) GetSessionId() string {
@@ -919,7 +1035,7 @@ type Cancel struct {
 
 func (x *Cancel) Reset() {
 	*x = Cancel{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[6]
+	mi := &file_yanshi_v1_node_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -931,7 +1047,7 @@ func (x *Cancel) String() string {
 func (*Cancel) ProtoMessage() {}
 
 func (x *Cancel) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[6]
+	mi := &file_yanshi_v1_node_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -944,7 +1060,7 @@ func (x *Cancel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Cancel.ProtoReflect.Descriptor instead.
 func (*Cancel) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{6}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Cancel) GetCallId() string {
@@ -965,7 +1081,7 @@ type InvokeResult struct {
 
 func (x *InvokeResult) Reset() {
 	*x = InvokeResult{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[7]
+	mi := &file_yanshi_v1_node_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -977,7 +1093,7 @@ func (x *InvokeResult) String() string {
 func (*InvokeResult) ProtoMessage() {}
 
 func (x *InvokeResult) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[7]
+	mi := &file_yanshi_v1_node_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -990,7 +1106,7 @@ func (x *InvokeResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InvokeResult.ProtoReflect.Descriptor instead.
 func (*InvokeResult) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{7}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *InvokeResult) GetCallId() string {
@@ -1024,7 +1140,7 @@ type ResultAck struct {
 
 func (x *ResultAck) Reset() {
 	*x = ResultAck{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[8]
+	mi := &file_yanshi_v1_node_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1036,7 +1152,7 @@ func (x *ResultAck) String() string {
 func (*ResultAck) ProtoMessage() {}
 
 func (x *ResultAck) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[8]
+	mi := &file_yanshi_v1_node_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1049,7 +1165,7 @@ func (x *ResultAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResultAck.ProtoReflect.Descriptor instead.
 func (*ResultAck) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{8}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ResultAck) GetCallId() string {
@@ -1069,7 +1185,7 @@ type CapabilitySet struct {
 
 func (x *CapabilitySet) Reset() {
 	*x = CapabilitySet{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[9]
+	mi := &file_yanshi_v1_node_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1081,7 +1197,7 @@ func (x *CapabilitySet) String() string {
 func (*CapabilitySet) ProtoMessage() {}
 
 func (x *CapabilitySet) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[9]
+	mi := &file_yanshi_v1_node_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1094,7 +1210,7 @@ func (x *CapabilitySet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CapabilitySet.ProtoReflect.Descriptor instead.
 func (*CapabilitySet) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{9}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *CapabilitySet) GetCapabilities() []*CapabilitySpec {
@@ -1116,7 +1232,7 @@ type Subscribe struct {
 
 func (x *Subscribe) Reset() {
 	*x = Subscribe{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[10]
+	mi := &file_yanshi_v1_node_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1128,7 +1244,7 @@ func (x *Subscribe) String() string {
 func (*Subscribe) ProtoMessage() {}
 
 func (x *Subscribe) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[10]
+	mi := &file_yanshi_v1_node_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1141,7 +1257,7 @@ func (x *Subscribe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Subscribe.ProtoReflect.Descriptor instead.
 func (*Subscribe) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{10}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Subscribe) GetSessionId() string {
@@ -1167,7 +1283,7 @@ type Unsubscribe struct {
 
 func (x *Unsubscribe) Reset() {
 	*x = Unsubscribe{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[11]
+	mi := &file_yanshi_v1_node_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1179,7 +1295,7 @@ func (x *Unsubscribe) String() string {
 func (*Unsubscribe) ProtoMessage() {}
 
 func (x *Unsubscribe) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[11]
+	mi := &file_yanshi_v1_node_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1192,7 +1308,7 @@ func (x *Unsubscribe) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Unsubscribe.ProtoReflect.Descriptor instead.
 func (*Unsubscribe) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{11}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Unsubscribe) GetSessionId() string {
@@ -1214,7 +1330,7 @@ type SubscriptionEnded struct {
 
 func (x *SubscriptionEnded) Reset() {
 	*x = SubscriptionEnded{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[12]
+	mi := &file_yanshi_v1_node_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1226,7 +1342,7 @@ func (x *SubscriptionEnded) String() string {
 func (*SubscriptionEnded) ProtoMessage() {}
 
 func (x *SubscriptionEnded) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[12]
+	mi := &file_yanshi_v1_node_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1239,7 +1355,7 @@ func (x *SubscriptionEnded) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubscriptionEnded.ProtoReflect.Descriptor instead.
 func (*SubscriptionEnded) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{12}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *SubscriptionEnded) GetSessionId() string {
@@ -1271,14 +1387,20 @@ type LiveDelta struct {
 	// 这次生成已结束（提交或失败）；客户端丢弃尚未被提交事件覆盖的文本。
 	End bool `protobuf:"varint,7,opt,name=end,proto3" json:"end,omitempty"`
 	// reasoning 是思考过程的增量（snapshot 时为到目前为止的全文），与 text 分开显示（ADR-0034）。
-	Reasoning     string `protobuf:"bytes,8,opt,name=reasoning,proto3" json:"reasoning,omitempty"`
+	Reasoning string `protobuf:"bytes,8,opt,name=reasoning,proto3" json:"reasoning,omitempty"`
+	// 本次逻辑生成的代次，取 attempt << 32 与 Attempt 内生成序号的按位或；0 专供旧协议。
+	Generation uint64 `protobuf:"varint,9,opt,name=generation,proto3" json:"generation,omitempty"`
+	// 代次内从 1 开始的片号；0 专供旧协议。
+	ChunkSeq uint64 `protobuf:"varint,10,opt,name=chunk_seq,json=chunkSeq,proto3" json:"chunk_seq,omitempty"`
+	// 文本流标识，等于 run_id；旧协议缺省。
+	StreamId      string `protobuf:"bytes,11,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *LiveDelta) Reset() {
 	*x = LiveDelta{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[13]
+	mi := &file_yanshi_v1_node_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1290,7 +1412,7 @@ func (x *LiveDelta) String() string {
 func (*LiveDelta) ProtoMessage() {}
 
 func (x *LiveDelta) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[13]
+	mi := &file_yanshi_v1_node_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1303,7 +1425,7 @@ func (x *LiveDelta) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LiveDelta.ProtoReflect.Descriptor instead.
 func (*LiveDelta) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{13}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *LiveDelta) GetSessionId() string {
@@ -1362,6 +1484,27 @@ func (x *LiveDelta) GetReasoning() string {
 	return ""
 }
 
+func (x *LiveDelta) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *LiveDelta) GetChunkSeq() uint64 {
+	if x != nil {
+		return x.ChunkSeq
+	}
+	return 0
+}
+
+func (x *LiveDelta) GetStreamId() string {
+	if x != nil {
+		return x.StreamId
+	}
+	return ""
+}
+
 // ClientRequest 是会话客户端的操作；每个请求恰有一个 ClientResponse。
 // 连接断开时结果未知：带 input_id 的提交可以原样重试（按 ID 去重）；中断、关闭重复执行是无操作，审批、回答、取消后台调用
 // 重复执行返回 conflict，都不会产生重复效果；重试创建 Session 会再创建一个。
@@ -1385,7 +1528,7 @@ type ClientRequest struct {
 
 func (x *ClientRequest) Reset() {
 	*x = ClientRequest{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[14]
+	mi := &file_yanshi_v1_node_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1397,7 +1540,7 @@ func (x *ClientRequest) String() string {
 func (*ClientRequest) ProtoMessage() {}
 
 func (x *ClientRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[14]
+	mi := &file_yanshi_v1_node_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1410,7 +1553,7 @@ func (x *ClientRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientRequest.ProtoReflect.Descriptor instead.
 func (*ClientRequest) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{14}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ClientRequest) GetRequestId() string {
@@ -1549,7 +1692,7 @@ type CreateSession struct {
 
 func (x *CreateSession) Reset() {
 	*x = CreateSession{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[15]
+	mi := &file_yanshi_v1_node_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1561,7 +1704,7 @@ func (x *CreateSession) String() string {
 func (*CreateSession) ProtoMessage() {}
 
 func (x *CreateSession) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[15]
+	mi := &file_yanshi_v1_node_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1574,7 +1717,7 @@ func (x *CreateSession) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateSession.ProtoReflect.Descriptor instead.
 func (*CreateSession) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{15}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *CreateSession) GetAgent() string {
@@ -1612,7 +1755,7 @@ type SubmitInput struct {
 
 func (x *SubmitInput) Reset() {
 	*x = SubmitInput{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[16]
+	mi := &file_yanshi_v1_node_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1624,7 +1767,7 @@ func (x *SubmitInput) String() string {
 func (*SubmitInput) ProtoMessage() {}
 
 func (x *SubmitInput) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[16]
+	mi := &file_yanshi_v1_node_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1637,7 +1780,7 @@ func (x *SubmitInput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitInput.ProtoReflect.Descriptor instead.
 func (*SubmitInput) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{16}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *SubmitInput) GetSessionId() string {
@@ -1671,7 +1814,7 @@ type InterruptRun struct {
 
 func (x *InterruptRun) Reset() {
 	*x = InterruptRun{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[17]
+	mi := &file_yanshi_v1_node_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1683,7 +1826,7 @@ func (x *InterruptRun) String() string {
 func (*InterruptRun) ProtoMessage() {}
 
 func (x *InterruptRun) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[17]
+	mi := &file_yanshi_v1_node_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1696,7 +1839,7 @@ func (x *InterruptRun) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use InterruptRun.ProtoReflect.Descriptor instead.
 func (*InterruptRun) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{17}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *InterruptRun) GetSessionId() string {
@@ -1724,7 +1867,7 @@ type DecideApproval struct {
 
 func (x *DecideApproval) Reset() {
 	*x = DecideApproval{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[18]
+	mi := &file_yanshi_v1_node_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1736,7 +1879,7 @@ func (x *DecideApproval) String() string {
 func (*DecideApproval) ProtoMessage() {}
 
 func (x *DecideApproval) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[18]
+	mi := &file_yanshi_v1_node_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1749,7 +1892,7 @@ func (x *DecideApproval) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecideApproval.ProtoReflect.Descriptor instead.
 func (*DecideApproval) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{18}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *DecideApproval) GetSessionId() string {
@@ -1783,7 +1926,7 @@ type CloseSession struct {
 
 func (x *CloseSession) Reset() {
 	*x = CloseSession{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[19]
+	mi := &file_yanshi_v1_node_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1795,7 +1938,7 @@ func (x *CloseSession) String() string {
 func (*CloseSession) ProtoMessage() {}
 
 func (x *CloseSession) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[19]
+	mi := &file_yanshi_v1_node_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1808,7 +1951,7 @@ func (x *CloseSession) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseSession.ProtoReflect.Descriptor instead.
 func (*CloseSession) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{19}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *CloseSession) GetSessionId() string {
@@ -1842,7 +1985,7 @@ type AnswerQuestion struct {
 
 func (x *AnswerQuestion) Reset() {
 	*x = AnswerQuestion{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[20]
+	mi := &file_yanshi_v1_node_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1854,7 +1997,7 @@ func (x *AnswerQuestion) String() string {
 func (*AnswerQuestion) ProtoMessage() {}
 
 func (x *AnswerQuestion) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[20]
+	mi := &file_yanshi_v1_node_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1867,7 +2010,7 @@ func (x *AnswerQuestion) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AnswerQuestion.ProtoReflect.Descriptor instead.
 func (*AnswerQuestion) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{20}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *AnswerQuestion) GetSessionId() string {
@@ -1917,7 +2060,7 @@ type CancelBackground struct {
 
 func (x *CancelBackground) Reset() {
 	*x = CancelBackground{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[21]
+	mi := &file_yanshi_v1_node_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1929,7 +2072,7 @@ func (x *CancelBackground) String() string {
 func (*CancelBackground) ProtoMessage() {}
 
 func (x *CancelBackground) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[21]
+	mi := &file_yanshi_v1_node_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1942,7 +2085,7 @@ func (x *CancelBackground) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelBackground.ProtoReflect.Descriptor instead.
 func (*CancelBackground) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{21}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *CancelBackground) GetSessionId() string {
@@ -1979,7 +2122,7 @@ type ClientResponse struct {
 
 func (x *ClientResponse) Reset() {
 	*x = ClientResponse{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[22]
+	mi := &file_yanshi_v1_node_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1991,7 +2134,7 @@ func (x *ClientResponse) String() string {
 func (*ClientResponse) ProtoMessage() {}
 
 func (x *ClientResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[22]
+	mi := &file_yanshi_v1_node_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2004,7 +2147,7 @@ func (x *ClientResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientResponse.ProtoReflect.Descriptor instead.
 func (*ClientResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{22}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ClientResponse) GetRequestId() string {
@@ -2070,7 +2213,7 @@ type ClientError struct {
 
 func (x *ClientError) Reset() {
 	*x = ClientError{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[23]
+	mi := &file_yanshi_v1_node_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2082,7 +2225,7 @@ func (x *ClientError) String() string {
 func (*ClientError) ProtoMessage() {}
 
 func (x *ClientError) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[23]
+	mi := &file_yanshi_v1_node_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2095,7 +2238,7 @@ func (x *ClientError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClientError.ProtoReflect.Descriptor instead.
 func (*ClientError) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{23}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *ClientError) GetCode() string {
@@ -2134,7 +2277,7 @@ type Activity struct {
 
 func (x *Activity) Reset() {
 	*x = Activity{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[24]
+	mi := &file_yanshi_v1_node_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2146,7 +2289,7 @@ func (x *Activity) String() string {
 func (*Activity) ProtoMessage() {}
 
 func (x *Activity) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[24]
+	mi := &file_yanshi_v1_node_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2159,7 +2302,7 @@ func (x *Activity) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Activity.ProtoReflect.Descriptor instead.
 func (*Activity) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{24}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *Activity) GetSessionId() string {
@@ -2195,7 +2338,7 @@ type Presence struct {
 
 func (x *Presence) Reset() {
 	*x = Presence{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[25]
+	mi := &file_yanshi_v1_node_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2207,7 +2350,7 @@ func (x *Presence) String() string {
 func (*Presence) ProtoMessage() {}
 
 func (x *Presence) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[25]
+	mi := &file_yanshi_v1_node_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2220,7 +2363,7 @@ func (x *Presence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Presence.ProtoReflect.Descriptor instead.
 func (*Presence) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{25}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *Presence) GetSessionId() string {
@@ -2251,7 +2394,7 @@ type Viewer struct {
 
 func (x *Viewer) Reset() {
 	*x = Viewer{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[26]
+	mi := &file_yanshi_v1_node_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2263,7 +2406,7 @@ func (x *Viewer) String() string {
 func (*Viewer) ProtoMessage() {}
 
 func (x *Viewer) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[26]
+	mi := &file_yanshi_v1_node_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2276,7 +2419,7 @@ func (x *Viewer) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Viewer.ProtoReflect.Descriptor instead.
 func (*Viewer) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{26}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *Viewer) GetDeviceId() string {
@@ -2319,15 +2462,17 @@ func (x *Viewer) GetTyping() bool {
 type CallStart struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 客户端生成（建议随机），之后的消息以它关联。
-	CallId        string `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
-	SessionId     string `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	CallId    string `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
+	SessionId string `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	// 实际播放器支持的能力，只能收紧连接协商的能力；缺省表示旧播放器。
+	PlayerFeatures *StreamFeatures `protobuf:"bytes,3,opt,name=player_features,json=playerFeatures,proto3" json:"player_features,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CallStart) Reset() {
 	*x = CallStart{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[27]
+	mi := &file_yanshi_v1_node_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2339,7 +2484,7 @@ func (x *CallStart) String() string {
 func (*CallStart) ProtoMessage() {}
 
 func (x *CallStart) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[27]
+	mi := &file_yanshi_v1_node_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2352,7 +2497,7 @@ func (x *CallStart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallStart.ProtoReflect.Descriptor instead.
 func (*CallStart) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{27}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *CallStart) GetCallId() string {
@@ -2369,6 +2514,13 @@ func (x *CallStart) GetSessionId() string {
 	return ""
 }
 
+func (x *CallStart) GetPlayerFeatures() *StreamFeatures {
+	if x != nil {
+		return x.PlayerFeatures
+	}
+	return nil
+}
+
 // CallAudio 是麦克风音频：PCM 16 位小端、单声道、16000 Hz。按实时节奏发送，建议每帧 20 ms（640 字节）；
 // 网关按 20 ms 的节奏转发给模型，网络抖动造成的积压在 1 秒以内会被平滑，超过时丢弃最旧的音频。
 type CallAudio struct {
@@ -2381,7 +2533,7 @@ type CallAudio struct {
 
 func (x *CallAudio) Reset() {
 	*x = CallAudio{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[28]
+	mi := &file_yanshi_v1_node_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2393,7 +2545,7 @@ func (x *CallAudio) String() string {
 func (*CallAudio) ProtoMessage() {}
 
 func (x *CallAudio) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[28]
+	mi := &file_yanshi_v1_node_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2406,7 +2558,7 @@ func (x *CallAudio) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallAudio.ProtoReflect.Descriptor instead.
 func (*CallAudio) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{28}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *CallAudio) GetCallId() string {
@@ -2424,16 +2576,22 @@ func (x *CallAudio) GetPcm() []byte {
 }
 
 type CallControl struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	CallId        string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
-	Action        CallAction             `protobuf:"varint,2,opt,name=action,proto3,enum=yanshi.v1.CallAction" json:"action,omitempty"`
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	CallId string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
+	Action CallAction             `protobuf:"varint,2,opt,name=action,proto3,enum=yanshi.v1.CallAction" json:"action,omitempty"`
+	// 打断所指的输出代次；打断时 0 专供旧协议，其他操作缺省。
+	Generation uint64 `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"`
+	// 发起端生成的取消标识，关联停播回报；其他操作缺省。
+	CancelId string `protobuf:"bytes,4,opt,name=cancel_id,json=cancelId,proto3" json:"cancel_id,omitempty"`
+	// 被控制的流标识，取服务端 CallStarted 事件 ID；旧协议缺省。
+	StreamId      string `protobuf:"bytes,5,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CallControl) Reset() {
 	*x = CallControl{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[29]
+	mi := &file_yanshi_v1_node_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2445,7 +2603,7 @@ func (x *CallControl) String() string {
 func (*CallControl) ProtoMessage() {}
 
 func (x *CallControl) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[29]
+	mi := &file_yanshi_v1_node_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2458,7 +2616,7 @@ func (x *CallControl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallControl.ProtoReflect.Descriptor instead.
 func (*CallControl) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{29}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *CallControl) GetCallId() string {
@@ -2473,6 +2631,27 @@ func (x *CallControl) GetAction() CallAction {
 		return x.Action
 	}
 	return CallAction_CALL_ACTION_UNSPECIFIED
+}
+
+func (x *CallControl) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *CallControl) GetCancelId() string {
+	if x != nil {
+		return x.CancelId
+	}
+	return ""
+}
+
+func (x *CallControl) GetStreamId() string {
+	if x != nil {
+		return x.StreamId
+	}
+	return ""
 }
 
 // CallEvent 是网关发给发起设备的 Call 消息。其他设备经订阅看到日志中的 CallStarted / CallTranscript / CallEnded。
@@ -2496,7 +2675,7 @@ type CallEvent struct {
 
 func (x *CallEvent) Reset() {
 	*x = CallEvent{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[30]
+	mi := &file_yanshi_v1_node_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2508,7 +2687,7 @@ func (x *CallEvent) String() string {
 func (*CallEvent) ProtoMessage() {}
 
 func (x *CallEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[30]
+	mi := &file_yanshi_v1_node_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2521,7 +2700,7 @@ func (x *CallEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallEvent.ProtoReflect.Descriptor instead.
 func (*CallEvent) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{30}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *CallEvent) GetCallId() string {
@@ -2672,13 +2851,17 @@ type CallReady struct {
 	// 上行与下行音频的采样率（Hz）；均为 PCM 16 位小端、单声道。
 	InputSampleRate  uint32 `protobuf:"varint,3,opt,name=input_sample_rate,json=inputSampleRate,proto3" json:"input_sample_rate,omitempty"`
 	OutputSampleRate uint32 `protobuf:"varint,4,opt,name=output_sample_rate,json=outputSampleRate,proto3" json:"output_sample_rate,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// 通话流标识，取服务端 CallStarted 事件 ID；旧协议缺省。
+	StreamId string `protobuf:"bytes,5,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
+	// 连接能力与实际播放器能力的交集；未协商时缺省。
+	EffectiveFeatures *StreamFeatures `protobuf:"bytes,6,opt,name=effective_features,json=effectiveFeatures,proto3" json:"effective_features,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *CallReady) Reset() {
 	*x = CallReady{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[31]
+	mi := &file_yanshi_v1_node_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2690,7 +2873,7 @@ func (x *CallReady) String() string {
 func (*CallReady) ProtoMessage() {}
 
 func (x *CallReady) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[31]
+	mi := &file_yanshi_v1_node_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2703,7 +2886,7 @@ func (x *CallReady) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallReady.ProtoReflect.Descriptor instead.
 func (*CallReady) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{31}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *CallReady) GetModel() string {
@@ -2734,19 +2917,41 @@ func (x *CallReady) GetOutputSampleRate() uint32 {
 	return 0
 }
 
+func (x *CallReady) GetStreamId() string {
+	if x != nil {
+		return x.StreamId
+	}
+	return ""
+}
+
+func (x *CallReady) GetEffectiveFeatures() *StreamFeatures {
+	if x != nil {
+		return x.EffectiveFeatures
+	}
+	return nil
+}
+
 // CallOutputAudio 是助手的语音：PCM 16 位小端、单声道，采样率见 CallReady。
 type CallOutputAudio struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Pcm   []byte                 `protobuf:"bytes,1,opt,name=pcm,proto3" json:"pcm,omitempty"`
 	// 所属的一次回复；被打断后，旧回复迟到的音频应丢弃。
-	ResponseId    string `protobuf:"bytes,2,opt,name=response_id,json=responseId,proto3" json:"response_id,omitempty"`
+	ResponseId string `protobuf:"bytes,2,opt,name=response_id,json=responseId,proto3" json:"response_id,omitempty"`
+	// 网关分配的输出代次；0 专供旧协议。
+	Generation uint64 `protobuf:"varint,3,opt,name=generation,proto3" json:"generation,omitempty"`
+	// 代次内从 1 开始的音频片号；0 专供旧协议。
+	ChunkSeq uint64 `protobuf:"varint,4,opt,name=chunk_seq,json=chunkSeq,proto3" json:"chunk_seq,omitempty"`
+	// 音频片半开区间的起点，按源采样计；第一个采样为 0。
+	StartSample uint64 `protobuf:"varint,5,opt,name=start_sample,json=startSample,proto3" json:"start_sample,omitempty"`
+	// 音频片半开区间的终点，按源采样计；指本片之后的第一个采样。
+	EndSample     uint64 `protobuf:"varint,6,opt,name=end_sample,json=endSample,proto3" json:"end_sample,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CallOutputAudio) Reset() {
 	*x = CallOutputAudio{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[32]
+	mi := &file_yanshi_v1_node_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2758,7 +2963,7 @@ func (x *CallOutputAudio) String() string {
 func (*CallOutputAudio) ProtoMessage() {}
 
 func (x *CallOutputAudio) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[32]
+	mi := &file_yanshi_v1_node_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2771,7 +2976,7 @@ func (x *CallOutputAudio) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallOutputAudio.ProtoReflect.Descriptor instead.
 func (*CallOutputAudio) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{32}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *CallOutputAudio) GetPcm() []byte {
@@ -2788,6 +2993,34 @@ func (x *CallOutputAudio) GetResponseId() string {
 	return ""
 }
 
+func (x *CallOutputAudio) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *CallOutputAudio) GetChunkSeq() uint64 {
+	if x != nil {
+		return x.ChunkSeq
+	}
+	return 0
+}
+
+func (x *CallOutputAudio) GetStartSample() uint64 {
+	if x != nil {
+		return x.StartSample
+	}
+	return 0
+}
+
+func (x *CallOutputAudio) GetEndSample() uint64 {
+	if x != nil {
+		return x.EndSample
+	}
+	return 0
+}
+
 type CallSpeech struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -2796,7 +3029,7 @@ type CallSpeech struct {
 
 func (x *CallSpeech) Reset() {
 	*x = CallSpeech{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[33]
+	mi := &file_yanshi_v1_node_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2808,7 +3041,7 @@ func (x *CallSpeech) String() string {
 func (*CallSpeech) ProtoMessage() {}
 
 func (x *CallSpeech) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[33]
+	mi := &file_yanshi_v1_node_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2821,7 +3054,7 @@ func (x *CallSpeech) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallSpeech.ProtoReflect.Descriptor instead.
 func (*CallSpeech) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{33}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{34}
 }
 
 // CallText 是转写：用户的话（识别中的与整句）与助手的话（增量与整句）。整句同时以 CallTranscript 写入日志。
@@ -2831,15 +3064,23 @@ type CallText struct {
 	Role string `protobuf:"bytes,1,opt,name=role,proto3" json:"role,omitempty"`
 	Text string `protobuf:"bytes,2,opt,name=text,proto3" json:"text,omitempty"`
 	// false 时 text 是增量（助手）或识别中的整句（用户，替换上一条）；true 时是整句。
-	Final         bool   `protobuf:"varint,3,opt,name=final,proto3" json:"final,omitempty"`
-	ResponseId    string `protobuf:"bytes,4,opt,name=response_id,json=responseId,proto3" json:"response_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Final      bool   `protobuf:"varint,3,opt,name=final,proto3" json:"final,omitempty"`
+	ResponseId string `protobuf:"bytes,4,opt,name=response_id,json=responseId,proto3" json:"response_id,omitempty"`
+	// 对应的输出代次；0 专供旧协议。
+	Generation uint64 `protobuf:"varint,5,opt,name=generation,proto3" json:"generation,omitempty"`
+	// 代次内从 1 开始的文本片号；0 专供旧协议。
+	ChunkSeq uint64 `protobuf:"varint,6,opt,name=chunk_seq,json=chunkSeq,proto3" json:"chunk_seq,omitempty"`
+	// 可靠对齐的半开采样区间起点；缺省表示无证据，0 表示已知从首个源采样开始。
+	AlignStartSample *uint64 `protobuf:"varint,7,opt,name=align_start_sample,json=alignStartSample,proto3,oneof" json:"align_start_sample,omitempty"`
+	// 可靠对齐的半开采样区间终点；缺省表示无证据，0 表示已知为零。
+	AlignEndSample *uint64 `protobuf:"varint,8,opt,name=align_end_sample,json=alignEndSample,proto3,oneof" json:"align_end_sample,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *CallText) Reset() {
 	*x = CallText{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[34]
+	mi := &file_yanshi_v1_node_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2851,7 +3092,7 @@ func (x *CallText) String() string {
 func (*CallText) ProtoMessage() {}
 
 func (x *CallText) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[34]
+	mi := &file_yanshi_v1_node_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2864,7 +3105,7 @@ func (x *CallText) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallText.ProtoReflect.Descriptor instead.
 func (*CallText) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{34}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *CallText) GetRole() string {
@@ -2895,16 +3136,50 @@ func (x *CallText) GetResponseId() string {
 	return ""
 }
 
+func (x *CallText) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *CallText) GetChunkSeq() uint64 {
+	if x != nil {
+		return x.ChunkSeq
+	}
+	return 0
+}
+
+func (x *CallText) GetAlignStartSample() uint64 {
+	if x != nil && x.AlignStartSample != nil {
+		return *x.AlignStartSample
+	}
+	return 0
+}
+
+func (x *CallText) GetAlignEndSample() uint64 {
+	if x != nil && x.AlignEndSample != nil {
+		return *x.AlignEndSample
+	}
+	return 0
+}
+
 type CallResponseDone struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	ResponseId    string                 `protobuf:"bytes,1,opt,name=response_id,json=responseId,proto3" json:"response_id,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	ResponseId string                 `protobuf:"bytes,1,opt,name=response_id,json=responseId,proto3" json:"response_id,omitempty"`
+	// 完成生成的输出代次；0 专供旧协议。
+	Generation uint64 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	// 本代已生成的音频片总数；0 表示本代无音频片。
+	TotalChunks uint64 `protobuf:"varint,3,opt,name=total_chunks,json=totalChunks,proto3" json:"total_chunks,omitempty"`
+	// 本代已生成的源音频采样总数；0 表示本代无采样。
+	TotalSamples  uint64 `protobuf:"varint,4,opt,name=total_samples,json=totalSamples,proto3" json:"total_samples,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CallResponseDone) Reset() {
 	*x = CallResponseDone{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[35]
+	mi := &file_yanshi_v1_node_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2916,7 +3191,7 @@ func (x *CallResponseDone) String() string {
 func (*CallResponseDone) ProtoMessage() {}
 
 func (x *CallResponseDone) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[35]
+	mi := &file_yanshi_v1_node_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2929,12 +3204,222 @@ func (x *CallResponseDone) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallResponseDone.ProtoReflect.Descriptor instead.
 func (*CallResponseDone) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{35}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *CallResponseDone) GetResponseId() string {
 	if x != nil {
 		return x.ResponseId
+	}
+	return ""
+}
+
+func (x *CallResponseDone) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *CallResponseDone) GetTotalChunks() uint64 {
+	if x != nil {
+		return x.TotalChunks
+	}
+	return 0
+}
+
+func (x *CallResponseDone) GetTotalSamples() uint64 {
+	if x != nil {
+		return x.TotalSamples
+	}
+	return 0
+}
+
+type PlaybackAck struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 被确认的通话流标识，取服务端 CallStarted 事件 ID。
+	StreamId string `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
+	// 被确认的输出代次；须非零，0 专供旧协议。
+	Generation uint64 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	// 同一终端、流与代次内从 1 开始的累计回报序号，用于去重。
+	AckSeq uint64 `protobuf:"varint,3,opt,name=ack_seq,json=ackSeq,proto3" json:"ack_seq,omitempty"`
+	// 连续接收前缀首个未覆盖的源采样；缺省表示无证据，0 表示已知尚未接收。
+	ReceivedThrough *uint64 `protobuf:"varint,4,opt,name=received_through,json=receivedThrough,proto3,oneof" json:"received_through,omitempty"`
+	// 播放器实际消费的连续前缀首个未覆盖的源采样；缺省表示无证据，0 表示已知尚未播放。
+	PlayedThrough *uint64 `protobuf:"varint,5,opt,name=played_through,json=playedThrough,proto3,oneof" json:"played_through,omitempty"`
+	// 按代次内音频片号报告的缺口，区间两端均包含；跨洞采样不推进连续水位。
+	MissingChunks []*StreamSequenceRange `protobuf:"bytes,6,rep,name=missing_chunks,json=missingChunks,proto3" json:"missing_chunks,omitempty"`
+	// 宿主已排空或停播清队，并已报告全部缺口，此代不会再消费。
+	Final bool `protobuf:"varint,7,opt,name=final,proto3" json:"final,omitempty"`
+	// 终端从收到或发起取消到实际停播的单调时钟耗时（微秒）；缺省无证据，0 表示已知为零。
+	StopElapsedUs *uint64 `protobuf:"varint,8,opt,name=stop_elapsed_us,json=stopElapsedUs,proto3,oneof" json:"stop_elapsed_us,omitempty"`
+	// 与此次停播对应的取消标识；非停播回报时缺省。
+	CancelId      string `protobuf:"bytes,9,opt,name=cancel_id,json=cancelId,proto3" json:"cancel_id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *PlaybackAck) Reset() {
+	*x = PlaybackAck{}
+	mi := &file_yanshi_v1_node_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PlaybackAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PlaybackAck) ProtoMessage() {}
+
+func (x *PlaybackAck) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_node_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PlaybackAck.ProtoReflect.Descriptor instead.
+func (*PlaybackAck) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *PlaybackAck) GetStreamId() string {
+	if x != nil {
+		return x.StreamId
+	}
+	return ""
+}
+
+func (x *PlaybackAck) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *PlaybackAck) GetAckSeq() uint64 {
+	if x != nil {
+		return x.AckSeq
+	}
+	return 0
+}
+
+func (x *PlaybackAck) GetReceivedThrough() uint64 {
+	if x != nil && x.ReceivedThrough != nil {
+		return *x.ReceivedThrough
+	}
+	return 0
+}
+
+func (x *PlaybackAck) GetPlayedThrough() uint64 {
+	if x != nil && x.PlayedThrough != nil {
+		return *x.PlayedThrough
+	}
+	return 0
+}
+
+func (x *PlaybackAck) GetMissingChunks() []*StreamSequenceRange {
+	if x != nil {
+		return x.MissingChunks
+	}
+	return nil
+}
+
+func (x *PlaybackAck) GetFinal() bool {
+	if x != nil {
+		return x.Final
+	}
+	return false
+}
+
+func (x *PlaybackAck) GetStopElapsedUs() uint64 {
+	if x != nil && x.StopElapsedUs != nil {
+		return *x.StopElapsedUs
+	}
+	return 0
+}
+
+func (x *PlaybackAck) GetCancelId() string {
+	if x != nil {
+		return x.CancelId
+	}
+	return ""
+}
+
+type StreamCancelled struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// 文本流取 run_id，通话流取服务端 CallStarted 事件 ID。
+	StreamId string `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
+	// 须停止并清空的代次；须非零，0 专供旧协议。
+	Generation uint64 `protobuf:"varint,2,opt,name=generation,proto3" json:"generation,omitempty"`
+	// 此次取消的标识，用于关联 PlaybackAck 与三段取消证据。
+	CancelId string `protobuf:"bytes,3,opt,name=cancel_id,json=cancelId,proto3" json:"cancel_id,omitempty"`
+	// 停止此代的原因码。
+	Reason        string `protobuf:"bytes,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *StreamCancelled) Reset() {
+	*x = StreamCancelled{}
+	mi := &file_yanshi_v1_node_proto_msgTypes[38]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *StreamCancelled) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*StreamCancelled) ProtoMessage() {}
+
+func (x *StreamCancelled) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_node_proto_msgTypes[38]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use StreamCancelled.ProtoReflect.Descriptor instead.
+func (*StreamCancelled) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{38}
+}
+
+func (x *StreamCancelled) GetStreamId() string {
+	if x != nil {
+		return x.StreamId
+	}
+	return ""
+}
+
+func (x *StreamCancelled) GetGeneration() uint64 {
+	if x != nil {
+		return x.Generation
+	}
+	return 0
+}
+
+func (x *StreamCancelled) GetCancelId() string {
+	if x != nil {
+		return x.CancelId
+	}
+	return ""
+}
+
+func (x *StreamCancelled) GetReason() string {
+	if x != nil {
+		return x.Reason
 	}
 	return ""
 }
@@ -2952,7 +3437,7 @@ type CallTask struct {
 
 func (x *CallTask) Reset() {
 	*x = CallTask{}
-	mi := &file_yanshi_v1_node_proto_msgTypes[36]
+	mi := &file_yanshi_v1_node_proto_msgTypes[39]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2964,7 +3449,7 @@ func (x *CallTask) String() string {
 func (*CallTask) ProtoMessage() {}
 
 func (x *CallTask) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_node_proto_msgTypes[36]
+	mi := &file_yanshi_v1_node_proto_msgTypes[39]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2977,7 +3462,7 @@ func (x *CallTask) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CallTask.ProtoReflect.Descriptor instead.
 func (*CallTask) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{36}
+	return file_yanshi_v1_node_proto_rawDescGZIP(), []int{39}
 }
 
 func (x *CallTask) GetRunId() string {
@@ -3007,7 +3492,7 @@ const file_yanshi_v1_node_proto_rawDesc = "" +
 	"idempotent\x18\x04 \x01(\bR\n" +
 	"idempotent\x12#\n" +
 	"\x04risk\x18\x05 \x01(\x0e2\x0f.yanshi.v1.RiskR\x04risk\x12'\n" +
-	"\x0ftimeout_seconds\x18\x06 \x01(\rR\x0etimeoutSeconds\"\xf7\x03\n" +
+	"\x0ftimeout_seconds\x18\x06 \x01(\rR\x0etimeoutSeconds\"\xb4\x04\n" +
 	"\vNodeMessage\x12(\n" +
 	"\x05hello\x18\x01 \x01(\v2\x10.yanshi.v1.HelloH\x00R\x05hello\x121\n" +
 	"\x06result\x18\x02 \x01(\v2\x17.yanshi.v1.InvokeResultH\x00R\x06result\x124\n" +
@@ -3019,8 +3504,10 @@ const file_yanshi_v1_node_proto_rawDesc = "" +
 	"call_start\x18\a \x01(\v2\x14.yanshi.v1.CallStartH\x00R\tcallStart\x125\n" +
 	"\n" +
 	"call_audio\x18\b \x01(\v2\x14.yanshi.v1.CallAudioH\x00R\tcallAudio\x12;\n" +
-	"\fcall_control\x18\t \x01(\v2\x16.yanshi.v1.CallControlH\x00R\vcallControlB\x05\n" +
-	"\x03msg\"\xa2\x04\n" +
+	"\fcall_control\x18\t \x01(\v2\x16.yanshi.v1.CallControlH\x00R\vcallControl\x12;\n" +
+	"\fplayback_ack\x18\n" +
+	" \x01(\v2\x16.yanshi.v1.PlaybackAckH\x00R\vplaybackAckB\x05\n" +
+	"\x03msg\"\xeb\x04\n" +
 	"\x0eGatewayMessage\x12.\n" +
 	"\awelcome\x18\x01 \x01(\v2\x12.yanshi.v1.WelcomeH\x00R\awelcome\x12+\n" +
 	"\x06invoke\x18\x02 \x01(\v2\x11.yanshi.v1.InvokeH\x00R\x06invoke\x12+\n" +
@@ -3034,8 +3521,13 @@ const file_yanshi_v1_node_proto_rawDesc = "" +
 	"\bpresence\x18\t \x01(\v2\x13.yanshi.v1.PresenceH\x00R\bpresence\x125\n" +
 	"\n" +
 	"call_event\x18\n" +
-	" \x01(\v2\x14.yanshi.v1.CallEventH\x00R\tcallEventB\x05\n" +
-	"\x03msg\"\x80\x03\n" +
+	" \x01(\v2\x14.yanshi.v1.CallEventH\x00R\tcallEvent\x12G\n" +
+	"\x10stream_cancelled\x18\v \x01(\v2\x1a.yanshi.v1.StreamCancelledH\x00R\x0fstreamCancelledB\x05\n" +
+	"\x03msg\"}\n" +
+	"\x0eStreamFeatures\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12!\n" +
+	"\freceived_ack\x18\x02 \x01(\bR\vreceivedAck\x12.\n" +
+	"\x13rendered_sample_ack\x18\x03 \x01(\bR\x11renderedSampleAck\"\xc4\x03\n" +
 	"\x05Hello\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x14\n" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12#\n" +
@@ -3052,10 +3544,12 @@ const file_yanshi_v1_node_proto_rawDesc = "" +
 	"clientOnly\x12#\n" +
 	"\rpush_platform\x18\v \x01(\tR\fpushPlatform\x12\x1d\n" +
 	"\n" +
-	"push_token\x18\f \x01(\tR\tpushToken\"8\n" +
+	"push_token\x18\f \x01(\tR\tpushToken\x12B\n" +
+	"\x0fstream_features\x18\r \x01(\v2\x19.yanshi.v1.StreamFeaturesR\x0estreamFeatures\"|\n" +
 	"\aWelcome\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x14\n" +
-	"\x05label\x18\x02 \x01(\tR\x05label\"\xd6\x01\n" +
+	"\x05label\x18\x02 \x01(\tR\x05label\x12B\n" +
+	"\x0fstream_features\x18\x03 \x01(\v2\x19.yanshi.v1.StreamFeaturesR\x0estreamFeatures\"\xd6\x01\n" +
 	"\x06Invoke\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x15\n" +
@@ -3086,7 +3580,7 @@ const file_yanshi_v1_node_proto_rawDesc = "" +
 	"\x11SubscriptionEnded\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x16\n" +
-	"\x06reason\x18\x02 \x01(\tR\x06reason\"\xd8\x01\n" +
+	"\x06reason\x18\x02 \x01(\tR\x06reason\"\xb2\x02\n" +
 	"\tLiveDelta\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x15\n" +
@@ -3096,7 +3590,13 @@ const file_yanshi_v1_node_proto_rawDesc = "" +
 	"\x04text\x18\x05 \x01(\tR\x04text\x12\x1a\n" +
 	"\bsnapshot\x18\x06 \x01(\bR\bsnapshot\x12\x10\n" +
 	"\x03end\x18\a \x01(\bR\x03end\x12\x1c\n" +
-	"\treasoning\x18\b \x01(\tR\treasoning\"\xe0\x03\n" +
+	"\treasoning\x18\b \x01(\tR\treasoning\x12\x1e\n" +
+	"\n" +
+	"generation\x18\t \x01(\x04R\n" +
+	"generation\x12\x1b\n" +
+	"\tchunk_seq\x18\n" +
+	" \x01(\x04R\bchunkSeq\x12\x1b\n" +
+	"\tstream_id\x18\v \x01(\tR\bstreamId\"\xe0\x03\n" +
 	"\rClientRequest\x12\x1d\n" +
 	"\n" +
 	"request_id\x18\x01 \x01(\tR\trequestId\x12A\n" +
@@ -3173,17 +3673,23 @@ const file_yanshi_v1_node_proto_rawDesc = "" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12\x12\n" +
 	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x18\n" +
 	"\afocused\x18\x04 \x01(\bR\afocused\x12\x16\n" +
-	"\x06typing\x18\x05 \x01(\bR\x06typing\"C\n" +
+	"\x06typing\x18\x05 \x01(\bR\x06typing\"\x87\x01\n" +
 	"\tCallStart\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x02 \x01(\tR\tsessionId\"6\n" +
+	"session_id\x18\x02 \x01(\tR\tsessionId\x12B\n" +
+	"\x0fplayer_features\x18\x03 \x01(\v2\x19.yanshi.v1.StreamFeaturesR\x0eplayerFeatures\"6\n" +
 	"\tCallAudio\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x10\n" +
-	"\x03pcm\x18\x02 \x01(\fR\x03pcm\"U\n" +
+	"\x03pcm\x18\x02 \x01(\fR\x03pcm\"\xaf\x01\n" +
 	"\vCallControl\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12-\n" +
-	"\x06action\x18\x02 \x01(\x0e2\x15.yanshi.v1.CallActionR\x06action\"\xb7\x03\n" +
+	"\x06action\x18\x02 \x01(\x0e2\x15.yanshi.v1.CallActionR\x06action\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x03 \x01(\x04R\n" +
+	"generation\x12\x1b\n" +
+	"\tcancel_id\x18\x04 \x01(\tR\bcancelId\x12\x1b\n" +
+	"\tstream_id\x18\x05 \x01(\tR\bstreamId\"\xb7\x03\n" +
 	"\tCallEvent\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12,\n" +
 	"\x05ready\x18\x02 \x01(\v2\x14.yanshi.v1.CallReadyH\x00R\x05ready\x122\n" +
@@ -3194,27 +3700,71 @@ const file_yanshi_v1_node_proto_rawDesc = "" +
 	"\x04task\x18\a \x01(\v2\x13.yanshi.v1.CallTaskH\x00R\x04task\x12,\n" +
 	"\x05ended\x18\b \x01(\v2\x14.yanshi.v1.CallEndedH\x00R\x05ended\x12.\n" +
 	"\x05error\x18\t \x01(\v2\x16.yanshi.v1.ClientErrorH\x00R\x05errorB\x06\n" +
-	"\x04kind\"\x91\x01\n" +
+	"\x04kind\"\xf8\x01\n" +
 	"\tCallReady\x12\x14\n" +
 	"\x05model\x18\x01 \x01(\tR\x05model\x12\x14\n" +
 	"\x05voice\x18\x02 \x01(\tR\x05voice\x12*\n" +
 	"\x11input_sample_rate\x18\x03 \x01(\rR\x0finputSampleRate\x12,\n" +
-	"\x12output_sample_rate\x18\x04 \x01(\rR\x10outputSampleRate\"D\n" +
+	"\x12output_sample_rate\x18\x04 \x01(\rR\x10outputSampleRate\x12\x1b\n" +
+	"\tstream_id\x18\x05 \x01(\tR\bstreamId\x12H\n" +
+	"\x12effective_features\x18\x06 \x01(\v2\x19.yanshi.v1.StreamFeaturesR\x11effectiveFeatures\"\xc3\x01\n" +
 	"\x0fCallOutputAudio\x12\x10\n" +
 	"\x03pcm\x18\x01 \x01(\fR\x03pcm\x12\x1f\n" +
 	"\vresponse_id\x18\x02 \x01(\tR\n" +
-	"responseId\"\f\n" +
+	"responseId\x12\x1e\n" +
 	"\n" +
-	"CallSpeech\"i\n" +
+	"generation\x18\x03 \x01(\x04R\n" +
+	"generation\x12\x1b\n" +
+	"\tchunk_seq\x18\x04 \x01(\x04R\bchunkSeq\x12!\n" +
+	"\fstart_sample\x18\x05 \x01(\x04R\vstartSample\x12\x1d\n" +
+	"\n" +
+	"end_sample\x18\x06 \x01(\x04R\tendSample\"\f\n" +
+	"\n" +
+	"CallSpeech\"\xb4\x02\n" +
 	"\bCallText\x12\x12\n" +
 	"\x04role\x18\x01 \x01(\tR\x04role\x12\x12\n" +
 	"\x04text\x18\x02 \x01(\tR\x04text\x12\x14\n" +
 	"\x05final\x18\x03 \x01(\bR\x05final\x12\x1f\n" +
 	"\vresponse_id\x18\x04 \x01(\tR\n" +
-	"responseId\"3\n" +
+	"responseId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x05 \x01(\x04R\n" +
+	"generation\x12\x1b\n" +
+	"\tchunk_seq\x18\x06 \x01(\x04R\bchunkSeq\x121\n" +
+	"\x12align_start_sample\x18\a \x01(\x04H\x00R\x10alignStartSample\x88\x01\x01\x12-\n" +
+	"\x10align_end_sample\x18\b \x01(\x04H\x01R\x0ealignEndSample\x88\x01\x01B\x15\n" +
+	"\x13_align_start_sampleB\x13\n" +
+	"\x11_align_end_sample\"\x9b\x01\n" +
 	"\x10CallResponseDone\x12\x1f\n" +
 	"\vresponse_id\x18\x01 \x01(\tR\n" +
-	"responseId\"9\n" +
+	"responseId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\x12!\n" +
+	"\ftotal_chunks\x18\x03 \x01(\x04R\vtotalChunks\x12#\n" +
+	"\rtotal_samples\x18\x04 \x01(\x04R\ftotalSamples\"\xa2\x03\n" +
+	"\vPlaybackAck\x12\x1b\n" +
+	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\x12\x17\n" +
+	"\aack_seq\x18\x03 \x01(\x04R\x06ackSeq\x12.\n" +
+	"\x10received_through\x18\x04 \x01(\x04H\x00R\x0freceivedThrough\x88\x01\x01\x12*\n" +
+	"\x0eplayed_through\x18\x05 \x01(\x04H\x01R\rplayedThrough\x88\x01\x01\x12E\n" +
+	"\x0emissing_chunks\x18\x06 \x03(\v2\x1e.yanshi.v1.StreamSequenceRangeR\rmissingChunks\x12\x14\n" +
+	"\x05final\x18\a \x01(\bR\x05final\x12+\n" +
+	"\x0fstop_elapsed_us\x18\b \x01(\x04H\x02R\rstopElapsedUs\x88\x01\x01\x12\x1b\n" +
+	"\tcancel_id\x18\t \x01(\tR\bcancelIdB\x13\n" +
+	"\x11_received_throughB\x11\n" +
+	"\x0f_played_throughB\x12\n" +
+	"\x10_stop_elapsed_us\"\x83\x01\n" +
+	"\x0fStreamCancelled\x12\x1b\n" +
+	"\tstream_id\x18\x01 \x01(\tR\bstreamId\x12\x1e\n" +
+	"\n" +
+	"generation\x18\x02 \x01(\x04R\n" +
+	"generation\x12\x1b\n" +
+	"\tcancel_id\x18\x03 \x01(\tR\bcancelId\x12\x16\n" +
+	"\x06reason\x18\x04 \x01(\tR\x06reason\"9\n" +
 	"\bCallTask\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status*9\n" +
@@ -3243,104 +3793,115 @@ func file_yanshi_v1_node_proto_rawDescGZIP() []byte {
 }
 
 var file_yanshi_v1_node_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_yanshi_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
+var file_yanshi_v1_node_proto_msgTypes = make([]protoimpl.MessageInfo, 41)
 var file_yanshi_v1_node_proto_goTypes = []any{
 	(Risk)(0),                     // 0: yanshi.v1.Risk
 	(CallAction)(0),               // 1: yanshi.v1.CallAction
 	(*CapabilitySpec)(nil),        // 2: yanshi.v1.CapabilitySpec
 	(*NodeMessage)(nil),           // 3: yanshi.v1.NodeMessage
 	(*GatewayMessage)(nil),        // 4: yanshi.v1.GatewayMessage
-	(*Hello)(nil),                 // 5: yanshi.v1.Hello
-	(*Welcome)(nil),               // 6: yanshi.v1.Welcome
-	(*Invoke)(nil),                // 7: yanshi.v1.Invoke
-	(*Cancel)(nil),                // 8: yanshi.v1.Cancel
-	(*InvokeResult)(nil),          // 9: yanshi.v1.InvokeResult
-	(*ResultAck)(nil),             // 10: yanshi.v1.ResultAck
-	(*CapabilitySet)(nil),         // 11: yanshi.v1.CapabilitySet
-	(*Subscribe)(nil),             // 12: yanshi.v1.Subscribe
-	(*Unsubscribe)(nil),           // 13: yanshi.v1.Unsubscribe
-	(*SubscriptionEnded)(nil),     // 14: yanshi.v1.SubscriptionEnded
-	(*LiveDelta)(nil),             // 15: yanshi.v1.LiveDelta
-	(*ClientRequest)(nil),         // 16: yanshi.v1.ClientRequest
-	(*CreateSession)(nil),         // 17: yanshi.v1.CreateSession
-	(*SubmitInput)(nil),           // 18: yanshi.v1.SubmitInput
-	(*InterruptRun)(nil),          // 19: yanshi.v1.InterruptRun
-	(*DecideApproval)(nil),        // 20: yanshi.v1.DecideApproval
-	(*CloseSession)(nil),          // 21: yanshi.v1.CloseSession
-	(*AnswerQuestion)(nil),        // 22: yanshi.v1.AnswerQuestion
-	(*CancelBackground)(nil),      // 23: yanshi.v1.CancelBackground
-	(*ClientResponse)(nil),        // 24: yanshi.v1.ClientResponse
-	(*ClientError)(nil),           // 25: yanshi.v1.ClientError
-	(*Activity)(nil),              // 26: yanshi.v1.Activity
-	(*Presence)(nil),              // 27: yanshi.v1.Presence
-	(*Viewer)(nil),                // 28: yanshi.v1.Viewer
-	(*CallStart)(nil),             // 29: yanshi.v1.CallStart
-	(*CallAudio)(nil),             // 30: yanshi.v1.CallAudio
-	(*CallControl)(nil),           // 31: yanshi.v1.CallControl
-	(*CallEvent)(nil),             // 32: yanshi.v1.CallEvent
-	(*CallReady)(nil),             // 33: yanshi.v1.CallReady
-	(*CallOutputAudio)(nil),       // 34: yanshi.v1.CallOutputAudio
-	(*CallSpeech)(nil),            // 35: yanshi.v1.CallSpeech
-	(*CallText)(nil),              // 36: yanshi.v1.CallText
-	(*CallResponseDone)(nil),      // 37: yanshi.v1.CallResponseDone
-	(*CallTask)(nil),              // 38: yanshi.v1.CallTask
-	nil,                           // 39: yanshi.v1.AnswerQuestion.ValuesEntry
-	(*Event)(nil),                 // 40: yanshi.v1.Event
-	(*timestamppb.Timestamp)(nil), // 41: google.protobuf.Timestamp
-	(*ContentBlock)(nil),          // 42: yanshi.v1.ContentBlock
-	(*CallEnded)(nil),             // 43: yanshi.v1.CallEnded
+	(*StreamFeatures)(nil),        // 5: yanshi.v1.StreamFeatures
+	(*Hello)(nil),                 // 6: yanshi.v1.Hello
+	(*Welcome)(nil),               // 7: yanshi.v1.Welcome
+	(*Invoke)(nil),                // 8: yanshi.v1.Invoke
+	(*Cancel)(nil),                // 9: yanshi.v1.Cancel
+	(*InvokeResult)(nil),          // 10: yanshi.v1.InvokeResult
+	(*ResultAck)(nil),             // 11: yanshi.v1.ResultAck
+	(*CapabilitySet)(nil),         // 12: yanshi.v1.CapabilitySet
+	(*Subscribe)(nil),             // 13: yanshi.v1.Subscribe
+	(*Unsubscribe)(nil),           // 14: yanshi.v1.Unsubscribe
+	(*SubscriptionEnded)(nil),     // 15: yanshi.v1.SubscriptionEnded
+	(*LiveDelta)(nil),             // 16: yanshi.v1.LiveDelta
+	(*ClientRequest)(nil),         // 17: yanshi.v1.ClientRequest
+	(*CreateSession)(nil),         // 18: yanshi.v1.CreateSession
+	(*SubmitInput)(nil),           // 19: yanshi.v1.SubmitInput
+	(*InterruptRun)(nil),          // 20: yanshi.v1.InterruptRun
+	(*DecideApproval)(nil),        // 21: yanshi.v1.DecideApproval
+	(*CloseSession)(nil),          // 22: yanshi.v1.CloseSession
+	(*AnswerQuestion)(nil),        // 23: yanshi.v1.AnswerQuestion
+	(*CancelBackground)(nil),      // 24: yanshi.v1.CancelBackground
+	(*ClientResponse)(nil),        // 25: yanshi.v1.ClientResponse
+	(*ClientError)(nil),           // 26: yanshi.v1.ClientError
+	(*Activity)(nil),              // 27: yanshi.v1.Activity
+	(*Presence)(nil),              // 28: yanshi.v1.Presence
+	(*Viewer)(nil),                // 29: yanshi.v1.Viewer
+	(*CallStart)(nil),             // 30: yanshi.v1.CallStart
+	(*CallAudio)(nil),             // 31: yanshi.v1.CallAudio
+	(*CallControl)(nil),           // 32: yanshi.v1.CallControl
+	(*CallEvent)(nil),             // 33: yanshi.v1.CallEvent
+	(*CallReady)(nil),             // 34: yanshi.v1.CallReady
+	(*CallOutputAudio)(nil),       // 35: yanshi.v1.CallOutputAudio
+	(*CallSpeech)(nil),            // 36: yanshi.v1.CallSpeech
+	(*CallText)(nil),              // 37: yanshi.v1.CallText
+	(*CallResponseDone)(nil),      // 38: yanshi.v1.CallResponseDone
+	(*PlaybackAck)(nil),           // 39: yanshi.v1.PlaybackAck
+	(*StreamCancelled)(nil),       // 40: yanshi.v1.StreamCancelled
+	(*CallTask)(nil),              // 41: yanshi.v1.CallTask
+	nil,                           // 42: yanshi.v1.AnswerQuestion.ValuesEntry
+	(*Event)(nil),                 // 43: yanshi.v1.Event
+	(*timestamppb.Timestamp)(nil), // 44: google.protobuf.Timestamp
+	(*ContentBlock)(nil),          // 45: yanshi.v1.ContentBlock
+	(*CallEnded)(nil),             // 46: yanshi.v1.CallEnded
+	(*StreamSequenceRange)(nil),   // 47: yanshi.v1.StreamSequenceRange
 }
 var file_yanshi_v1_node_proto_depIdxs = []int32{
 	0,  // 0: yanshi.v1.CapabilitySpec.risk:type_name -> yanshi.v1.Risk
-	5,  // 1: yanshi.v1.NodeMessage.hello:type_name -> yanshi.v1.Hello
-	9,  // 2: yanshi.v1.NodeMessage.result:type_name -> yanshi.v1.InvokeResult
-	12, // 3: yanshi.v1.NodeMessage.subscribe:type_name -> yanshi.v1.Subscribe
-	13, // 4: yanshi.v1.NodeMessage.unsubscribe:type_name -> yanshi.v1.Unsubscribe
-	16, // 5: yanshi.v1.NodeMessage.request:type_name -> yanshi.v1.ClientRequest
-	26, // 6: yanshi.v1.NodeMessage.activity:type_name -> yanshi.v1.Activity
-	29, // 7: yanshi.v1.NodeMessage.call_start:type_name -> yanshi.v1.CallStart
-	30, // 8: yanshi.v1.NodeMessage.call_audio:type_name -> yanshi.v1.CallAudio
-	31, // 9: yanshi.v1.NodeMessage.call_control:type_name -> yanshi.v1.CallControl
-	6,  // 10: yanshi.v1.GatewayMessage.welcome:type_name -> yanshi.v1.Welcome
-	7,  // 11: yanshi.v1.GatewayMessage.invoke:type_name -> yanshi.v1.Invoke
-	8,  // 12: yanshi.v1.GatewayMessage.cancel:type_name -> yanshi.v1.Cancel
-	10, // 13: yanshi.v1.GatewayMessage.result_ack:type_name -> yanshi.v1.ResultAck
-	40, // 14: yanshi.v1.GatewayMessage.event:type_name -> yanshi.v1.Event
-	15, // 15: yanshi.v1.GatewayMessage.delta:type_name -> yanshi.v1.LiveDelta
-	24, // 16: yanshi.v1.GatewayMessage.response:type_name -> yanshi.v1.ClientResponse
-	14, // 17: yanshi.v1.GatewayMessage.subscription_ended:type_name -> yanshi.v1.SubscriptionEnded
-	27, // 18: yanshi.v1.GatewayMessage.presence:type_name -> yanshi.v1.Presence
-	32, // 19: yanshi.v1.GatewayMessage.call_event:type_name -> yanshi.v1.CallEvent
-	2,  // 20: yanshi.v1.Hello.capabilities:type_name -> yanshi.v1.CapabilitySpec
-	41, // 21: yanshi.v1.Invoke.deadline:type_name -> google.protobuf.Timestamp
-	42, // 22: yanshi.v1.InvokeResult.content:type_name -> yanshi.v1.ContentBlock
-	2,  // 23: yanshi.v1.CapabilitySet.capabilities:type_name -> yanshi.v1.CapabilitySpec
-	17, // 24: yanshi.v1.ClientRequest.create_session:type_name -> yanshi.v1.CreateSession
-	18, // 25: yanshi.v1.ClientRequest.submit:type_name -> yanshi.v1.SubmitInput
-	19, // 26: yanshi.v1.ClientRequest.interrupt:type_name -> yanshi.v1.InterruptRun
-	20, // 27: yanshi.v1.ClientRequest.decide:type_name -> yanshi.v1.DecideApproval
-	21, // 28: yanshi.v1.ClientRequest.close:type_name -> yanshi.v1.CloseSession
-	22, // 29: yanshi.v1.ClientRequest.answer:type_name -> yanshi.v1.AnswerQuestion
-	23, // 30: yanshi.v1.ClientRequest.cancel_background:type_name -> yanshi.v1.CancelBackground
-	42, // 31: yanshi.v1.SubmitInput.input:type_name -> yanshi.v1.ContentBlock
-	39, // 32: yanshi.v1.AnswerQuestion.values:type_name -> yanshi.v1.AnswerQuestion.ValuesEntry
-	25, // 33: yanshi.v1.ClientResponse.error:type_name -> yanshi.v1.ClientError
-	41, // 34: yanshi.v1.ClientError.retry_at:type_name -> google.protobuf.Timestamp
-	28, // 35: yanshi.v1.Presence.viewers:type_name -> yanshi.v1.Viewer
-	1,  // 36: yanshi.v1.CallControl.action:type_name -> yanshi.v1.CallAction
-	33, // 37: yanshi.v1.CallEvent.ready:type_name -> yanshi.v1.CallReady
-	34, // 38: yanshi.v1.CallEvent.audio:type_name -> yanshi.v1.CallOutputAudio
-	35, // 39: yanshi.v1.CallEvent.speech:type_name -> yanshi.v1.CallSpeech
-	36, // 40: yanshi.v1.CallEvent.text:type_name -> yanshi.v1.CallText
-	37, // 41: yanshi.v1.CallEvent.response_done:type_name -> yanshi.v1.CallResponseDone
-	38, // 42: yanshi.v1.CallEvent.task:type_name -> yanshi.v1.CallTask
-	43, // 43: yanshi.v1.CallEvent.ended:type_name -> yanshi.v1.CallEnded
-	25, // 44: yanshi.v1.CallEvent.error:type_name -> yanshi.v1.ClientError
-	45, // [45:45] is the sub-list for method output_type
-	45, // [45:45] is the sub-list for method input_type
-	45, // [45:45] is the sub-list for extension type_name
-	45, // [45:45] is the sub-list for extension extendee
-	0,  // [0:45] is the sub-list for field type_name
+	6,  // 1: yanshi.v1.NodeMessage.hello:type_name -> yanshi.v1.Hello
+	10, // 2: yanshi.v1.NodeMessage.result:type_name -> yanshi.v1.InvokeResult
+	13, // 3: yanshi.v1.NodeMessage.subscribe:type_name -> yanshi.v1.Subscribe
+	14, // 4: yanshi.v1.NodeMessage.unsubscribe:type_name -> yanshi.v1.Unsubscribe
+	17, // 5: yanshi.v1.NodeMessage.request:type_name -> yanshi.v1.ClientRequest
+	27, // 6: yanshi.v1.NodeMessage.activity:type_name -> yanshi.v1.Activity
+	30, // 7: yanshi.v1.NodeMessage.call_start:type_name -> yanshi.v1.CallStart
+	31, // 8: yanshi.v1.NodeMessage.call_audio:type_name -> yanshi.v1.CallAudio
+	32, // 9: yanshi.v1.NodeMessage.call_control:type_name -> yanshi.v1.CallControl
+	39, // 10: yanshi.v1.NodeMessage.playback_ack:type_name -> yanshi.v1.PlaybackAck
+	7,  // 11: yanshi.v1.GatewayMessage.welcome:type_name -> yanshi.v1.Welcome
+	8,  // 12: yanshi.v1.GatewayMessage.invoke:type_name -> yanshi.v1.Invoke
+	9,  // 13: yanshi.v1.GatewayMessage.cancel:type_name -> yanshi.v1.Cancel
+	11, // 14: yanshi.v1.GatewayMessage.result_ack:type_name -> yanshi.v1.ResultAck
+	43, // 15: yanshi.v1.GatewayMessage.event:type_name -> yanshi.v1.Event
+	16, // 16: yanshi.v1.GatewayMessage.delta:type_name -> yanshi.v1.LiveDelta
+	25, // 17: yanshi.v1.GatewayMessage.response:type_name -> yanshi.v1.ClientResponse
+	15, // 18: yanshi.v1.GatewayMessage.subscription_ended:type_name -> yanshi.v1.SubscriptionEnded
+	28, // 19: yanshi.v1.GatewayMessage.presence:type_name -> yanshi.v1.Presence
+	33, // 20: yanshi.v1.GatewayMessage.call_event:type_name -> yanshi.v1.CallEvent
+	40, // 21: yanshi.v1.GatewayMessage.stream_cancelled:type_name -> yanshi.v1.StreamCancelled
+	2,  // 22: yanshi.v1.Hello.capabilities:type_name -> yanshi.v1.CapabilitySpec
+	5,  // 23: yanshi.v1.Hello.stream_features:type_name -> yanshi.v1.StreamFeatures
+	5,  // 24: yanshi.v1.Welcome.stream_features:type_name -> yanshi.v1.StreamFeatures
+	44, // 25: yanshi.v1.Invoke.deadline:type_name -> google.protobuf.Timestamp
+	45, // 26: yanshi.v1.InvokeResult.content:type_name -> yanshi.v1.ContentBlock
+	2,  // 27: yanshi.v1.CapabilitySet.capabilities:type_name -> yanshi.v1.CapabilitySpec
+	18, // 28: yanshi.v1.ClientRequest.create_session:type_name -> yanshi.v1.CreateSession
+	19, // 29: yanshi.v1.ClientRequest.submit:type_name -> yanshi.v1.SubmitInput
+	20, // 30: yanshi.v1.ClientRequest.interrupt:type_name -> yanshi.v1.InterruptRun
+	21, // 31: yanshi.v1.ClientRequest.decide:type_name -> yanshi.v1.DecideApproval
+	22, // 32: yanshi.v1.ClientRequest.close:type_name -> yanshi.v1.CloseSession
+	23, // 33: yanshi.v1.ClientRequest.answer:type_name -> yanshi.v1.AnswerQuestion
+	24, // 34: yanshi.v1.ClientRequest.cancel_background:type_name -> yanshi.v1.CancelBackground
+	45, // 35: yanshi.v1.SubmitInput.input:type_name -> yanshi.v1.ContentBlock
+	42, // 36: yanshi.v1.AnswerQuestion.values:type_name -> yanshi.v1.AnswerQuestion.ValuesEntry
+	26, // 37: yanshi.v1.ClientResponse.error:type_name -> yanshi.v1.ClientError
+	44, // 38: yanshi.v1.ClientError.retry_at:type_name -> google.protobuf.Timestamp
+	29, // 39: yanshi.v1.Presence.viewers:type_name -> yanshi.v1.Viewer
+	5,  // 40: yanshi.v1.CallStart.player_features:type_name -> yanshi.v1.StreamFeatures
+	1,  // 41: yanshi.v1.CallControl.action:type_name -> yanshi.v1.CallAction
+	34, // 42: yanshi.v1.CallEvent.ready:type_name -> yanshi.v1.CallReady
+	35, // 43: yanshi.v1.CallEvent.audio:type_name -> yanshi.v1.CallOutputAudio
+	36, // 44: yanshi.v1.CallEvent.speech:type_name -> yanshi.v1.CallSpeech
+	37, // 45: yanshi.v1.CallEvent.text:type_name -> yanshi.v1.CallText
+	38, // 46: yanshi.v1.CallEvent.response_done:type_name -> yanshi.v1.CallResponseDone
+	41, // 47: yanshi.v1.CallEvent.task:type_name -> yanshi.v1.CallTask
+	46, // 48: yanshi.v1.CallEvent.ended:type_name -> yanshi.v1.CallEnded
+	26, // 49: yanshi.v1.CallEvent.error:type_name -> yanshi.v1.ClientError
+	5,  // 50: yanshi.v1.CallReady.effective_features:type_name -> yanshi.v1.StreamFeatures
+	47, // 51: yanshi.v1.PlaybackAck.missing_chunks:type_name -> yanshi.v1.StreamSequenceRange
+	52, // [52:52] is the sub-list for method output_type
+	52, // [52:52] is the sub-list for method input_type
+	52, // [52:52] is the sub-list for extension type_name
+	52, // [52:52] is the sub-list for extension extendee
+	0,  // [0:52] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_node_proto_init() }
@@ -3359,6 +3920,7 @@ func file_yanshi_v1_node_proto_init() {
 		(*NodeMessage_CallStart)(nil),
 		(*NodeMessage_CallAudio)(nil),
 		(*NodeMessage_CallControl)(nil),
+		(*NodeMessage_PlaybackAck)(nil),
 	}
 	file_yanshi_v1_node_proto_msgTypes[2].OneofWrappers = []any{
 		(*GatewayMessage_Welcome)(nil),
@@ -3371,8 +3933,9 @@ func file_yanshi_v1_node_proto_init() {
 		(*GatewayMessage_SubscriptionEnded)(nil),
 		(*GatewayMessage_Presence)(nil),
 		(*GatewayMessage_CallEvent)(nil),
+		(*GatewayMessage_StreamCancelled)(nil),
 	}
-	file_yanshi_v1_node_proto_msgTypes[14].OneofWrappers = []any{
+	file_yanshi_v1_node_proto_msgTypes[15].OneofWrappers = []any{
 		(*ClientRequest_CreateSession)(nil),
 		(*ClientRequest_Submit)(nil),
 		(*ClientRequest_Interrupt)(nil),
@@ -3381,7 +3944,7 @@ func file_yanshi_v1_node_proto_init() {
 		(*ClientRequest_Answer)(nil),
 		(*ClientRequest_CancelBackground)(nil),
 	}
-	file_yanshi_v1_node_proto_msgTypes[30].OneofWrappers = []any{
+	file_yanshi_v1_node_proto_msgTypes[31].OneofWrappers = []any{
 		(*CallEvent_Ready)(nil),
 		(*CallEvent_Audio)(nil),
 		(*CallEvent_Speech)(nil),
@@ -3391,13 +3954,15 @@ func file_yanshi_v1_node_proto_init() {
 		(*CallEvent_Ended)(nil),
 		(*CallEvent_Error)(nil),
 	}
+	file_yanshi_v1_node_proto_msgTypes[35].OneofWrappers = []any{}
+	file_yanshi_v1_node_proto_msgTypes[37].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v1_node_proto_rawDesc), len(file_yanshi_v1_node_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   38,
+			NumMessages:   41,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

@@ -46,6 +46,8 @@ type Identity struct {
 	DeviceID string
 	Label    string
 	Kind     string
+	// 握手协商的流能力，连接期间只读；nil 表示旧协议。
+	StreamFeatures *v1.StreamFeatures
 }
 
 type Handler struct {

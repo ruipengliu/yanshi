@@ -66,6 +66,17 @@ func TestPublicStripsPrivateFields(t *testing.T) {
 			}},
 			want: &v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: "r"}}},
 		},
+		{
+			name: "stream evidence references",
+			event: &v1.Event{Seq: 2, Envelope: &v1.EventEnvelope{ArtifactRefs: []string{"private"}},
+				Payload: &v1.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: &v1.StreamEvidenceRecorded{
+					StreamId: "stream", EvidenceVersion: 1, SentThrough: proto.Uint64(0), ConfirmedContentRef: "private",
+					ConfirmedSegments: []*v1.ConfirmedStreamSegment{{EndSample: 12, ContentRef: "private"}},
+				}}},
+			want: &v1.Event{Seq: 2, Payload: &v1.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: &v1.StreamEvidenceRecorded{
+				StreamId: "stream", EvidenceVersion: 1, SentThrough: proto.Uint64(0), ConfirmedSegments: []*v1.ConfirmedStreamSegment{{EndSample: 12}},
+			}}},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := proto.Clone(tc.event)
@@ -81,7 +92,7 @@ func TestPublicRejectsUnlistedPayloads(t *testing.T) {
 	fields := (&v1.Event{}).ProtoReflect().Descriptor().Oneofs().ByName("payload").Fields()
 	for i := range fields.Len() {
 		n := fields.Get(i).Number()
-		if n <= 38 {
+		if n <= 38 || fields.Get(i).Name() == "stream_evidence_recorded" {
 			continue
 		}
 		e := eventWithPayloadNumber(t, n)
@@ -100,6 +111,19 @@ func TestPublicRejectsUnlistedPayloads(t *testing.T) {
 		if got := Public(e); got != nil {
 			t.Errorf("event with payload %T was exposed", e.GetPayload())
 		}
+	}
+}
+
+func TestPublicStreamEvidenceStripsUnknownNestedFields(t *testing.T) {
+	segment := &v1.ConfirmedStreamSegment{EndSample: 10}
+	unknown := protowire.AppendString(protowire.AppendTag(nil, 100, protowire.BytesType), "private")
+	segment.ProtoReflect().SetUnknown(unknown)
+	m := &v1.StreamEvidenceRecorded{ConfirmedSegments: []*v1.ConfirmedStreamSegment{segment}}
+	m.ProtoReflect().SetUnknown(unknown)
+	e := &v1.Event{Payload: &v1.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: m}}
+	got := Public(e).GetStreamEvidenceRecorded()
+	if len(got.ProtoReflect().GetUnknown()) != 0 || len(got.GetConfirmedSegments()[0].ProtoReflect().GetUnknown()) != 0 {
+		t.Fatal("unknown nested fields were exposed")
 	}
 }
 

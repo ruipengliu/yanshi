@@ -95,9 +95,18 @@ func (s *State) apply(e *v1.Event) error {
 			}
 		}
 	case *v1.Event_StreamEvidenceRecorded:
-		if m := p.StreamEvidenceRecorded; m.GetStreamId() == "" || m.GetTerminalId() == "" {
-			return errors.New("StreamEvidenceRecorded missing stream_id or terminal_id")
+		m := p.StreamEvidenceRecorded
+		if err := checkStreamEvidence(m); err != nil {
+			return err
 		}
+		if m.GetEvidenceVersion() >= 1 {
+			s.History = append(s.History, e)
+		}
+	case *v1.Event_StreamToolRequested:
+		if err := s.recordStreamToolRequest(p.StreamToolRequested); err != nil {
+			return err
+		}
+		s.History = append(s.History, e)
 
 	case *v1.Event_ScheduleCreated, *v1.Event_ScheduleCancelled, *v1.Event_ScheduleFired, *v1.Event_ScheduleSkipped:
 		if err := s.applySchedule(e); err != nil {

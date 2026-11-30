@@ -47,8 +47,19 @@ message SessionSnapshot {
   EventEnvelope compacted_disclosure = 25;
   map<string, bytes> effect_disclosures = 26;
   EventEnvelope recalled_disclosure = 27;
+  // 通话工具的持久去重键，不随 History 压缩丢失。
+  repeated StreamToolRequestKey stream_tool_requests = 28;
   reserved 17;
   reserved "captures";
+}
+
+message StreamToolRequestKey {
+  // 服务端 CallStarted 事件 ID。
+  string stream_id = 1;
+  // 发出请求时的输出代次。
+  uint64 generation = 2;
+  // 提供商的工具调用 ID。
+  string provider_tool_call_id = 3;
 }
 
 message ExecutionSnapshot {

@@ -33,9 +33,11 @@ type State struct {
 	// 替代关系不随 Run 明细淘汰；只在接受重答时以新 map 替换，副本之间只读共享。
 	SupersededRuns      map[string]bool
 	SupersededCardCalls map[string]bool
-	// History 是构成对话上下文的事件（用户输入、模型输出、调用结果），按日志顺序；
+	// History 是构成对话上下文和通话事实的事件，按日志顺序；
 	// 压缩时裁剪。重答只过滤模型视图，仍保留旧事件供安全判断，连续重答可能延后下一次压缩。
 	History []*v1.Event
+	// 通话工具去重键独立于可裁剪的 History；写时复制，副本间只读共享。
+	streamToolRequests map[streamToolRequestKey]struct{}
 	// Closed 非 nil 表示 Session 已关闭（终态）。
 	Closed *v1.SessionClosed
 	// Compaction 是最近一次上下文压缩，nil 表示从未压缩（ADR-0012）；CompactedAt 是该事件自身的 seq。

@@ -1,6 +1,7 @@
 package session
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -16,7 +17,7 @@ import (
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增：旧快照随之作废，
 // 加载退回完整回放，因此快照永远不会与当前代码的投影结果不一致。
-const ProjectionVersion = 35
+const ProjectionVersion = 36
 
 // Snapshots 存放每个 Session 最新的投影快照。快照只是加速加载的缓存，删除或丢失都不影响正确性。
 type Snapshots interface {
@@ -52,6 +53,15 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 		CreatedEnvelope: s.CreatedEnvelope, CompactedDisclosure: s.compactedDisclosure, RecalledDisclosure: s.recalledDisclosure,
 		EffectDisclosures: s.EffectDisclosures, Compaction: s.Compaction, CompactedAt: s.CompactedAt, History: s.History, DelegatedRun: s.Delegated,
 	}
+	for key := range s.streamToolRequests {
+		snap.StreamToolRequests = append(snap.StreamToolRequests, &v1.StreamToolRequestKey{
+			StreamId: key.streamID, Generation: key.generation, ProviderToolCallId: key.providerToolCallID,
+		})
+	}
+	slices.SortFunc(snap.StreamToolRequests, func(a, b *v1.StreamToolRequestKey) int {
+		return cmp.Or(strings.Compare(a.GetStreamId(), b.GetStreamId()), cmp.Compare(a.GetGeneration(), b.GetGeneration()),
+			strings.Compare(a.GetProviderToolCallId(), b.GetProviderToolCallId()))
+	})
 	for _, exec := range s.Executions {
 		item := &v1.ExecutionSnapshot{
 			ExecId: exec.ExecID, RootExecId: exec.RootExecID, BizVersion: exec.BizVersion, ExecEpoch: exec.ExecEpoch, StateRev: exec.StateRev,
@@ -146,6 +156,12 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 		CreatedEnvelope: snap.GetCreatedEnvelope(), compactedDisclosure: snap.GetCompactedDisclosure(), recalledDisclosure: snap.GetRecalledDisclosure(),
 		EffectDisclosures: maps.Clone(snap.GetEffectDisclosures()), Compaction: snap.GetCompaction(), CompactedAt: snap.GetCompactedAt(), History: snap.GetHistory(),
 		Delegated: snap.GetDelegatedRun(), callIDsOld: map[string]bool{},
+	}
+	if len(snap.GetStreamToolRequests()) != 0 {
+		s.streamToolRequests = make(map[streamToolRequestKey]struct{}, len(snap.GetStreamToolRequests()))
+		for _, key := range snap.GetStreamToolRequests() {
+			s.streamToolRequests[streamToolRequestKey{key.GetStreamId(), key.GetGeneration(), key.GetProviderToolCallId()}] = struct{}{}
+		}
 	}
 	if len(snap.GetExecutions()) != 0 {
 		s.Executions = make(map[string]*Execution, len(snap.GetExecutions()))

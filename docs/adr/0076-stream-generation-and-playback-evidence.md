@@ -1,0 +1,24 @@
+---
+status: 已接受，P3 实施中
+---
+
+# 流代次与播放证据
+
+## 背景
+
+模型生成、网关发送和播放器实际消费各有进度。接收乱序、播放队列积压和断线会让它们分离，打断后的迟到片段也可能与下一次生成交错。通话需要保存可重放的播放证据与工具请求，同时守住实时热路径的延迟预算。[ADR-0027](0027-call-relayed-through-the-gateway.md) · [ADR-0073](0073-kernel-business-layering-and-interaction.md)
+
+## 决定
+
+1. **流标识与代次由服务端分配。** 文本流使用 Run ID，Worker 在每次逻辑生成前分配 `generation = attempt << 32 | attempt 内生成序号`。Attempt 内序号从 1 开始单调递增，成功、失败和压缩均不回拨。Call 使用服务端 `CallStarted` 事件 ID（与 `MeterID` 相同），本次通话的输出代次由持有媒体会话的网关分配。下行片号在代次内从 1 开始，线上代次与片号的 0 保留给旧协议。通话按音频和文本分别计片，`total_chunks` 统计音频片。
+2. **握手和播放器能力分开协商。** `Hello.stream_features` 声明最高向后兼容版本、接收回报和播放器消费回报，`Welcome.stream_features` 返回交集。`CallStart.player_features` 按实际播放器收紧，`CallReady` 返回服务端流标识和有效能力。缺省或版本为 0 时走旧协议，旧连接只收旧形状，网关丢弃这些连接发来的 `PlaybackAck`。网关对首帧与后续文本帧使用 protojson `DiscardUnknown`；新文本客户端向旧网关发送新形状 `Hello` 后若收到 1008，重连并退回旧形状 `Hello`。
+3. **水位按源采样，缺口按片号。** 下行音频区间为 `[start_sample, end_sample)`，采用源采样率，重采样后的播放器位置须换算回源采样。`PlaybackAck` 的两个水位分别指连续接收、连续实际消费前缀中首个未覆盖的采样。缺省表示无证据，显式 0 表示已知为零。`missing_chunks` 是代次内音频片号的闭区间，跨洞部分保守排除在连续前缀之外。P3 仅记录连续前缀。ACK 按 `(stream_id, generation, terminal_id, ack_seq)` 去重。`CallResponseDone` 报告已生成的总音频片数和源采样数。宿主排空或停播清队、保证此代不会再消费且报告全部缺口后，才以 `final` 提前关闭默认 300 ms 的证据聚合窗口。
+4. **取消分三段。** 端侧收到 `StreamCancelled{stream_id, generation, cancel_id, reason}` 后停止并清空对应代次，网关停发并拒绝该代的迟到增量与结束帧，远端算力终止依据独立证据结算。`CallControl` 带流标识、代次与取消标识，停播 ACK 用 `cancel_id` 关联，`stop_elapsed_us` 以微秒记录单调时钟耗时。`StreamCancelled` 经不可静默丢弃的控制通道发送，满队列时先挤掉普通增量，控制消息仍无法进入时断开；SSE 透传同一信号。旧端仅在被取消的代次仍是本连接当前输出时，以 `LiveDelta{end}` 或 `CallSpeech{}` 降级。
+5. **证据按版本校验。** `StreamEvidenceRecorded` 仍为 Event 字段 48。版本 0 保留原回放语义，版本 1 启用下列校验，未知版本拒绝。v1 的四个已知水位保持 `played ≤ possibly_played ≤ sent ≤ generated`，已知的接收水位处在确认播放与发送之间。未协商播放器消费回报或尚无可确认的 ACK 时，`played_through` 须缺省。播放能力为 `CONFIRMED` 时必须填写 `played_through`，已知零播须显式填写 0，即使句段列表为空。v1 的句段与引用只写入 `confirmed_segments`，归约器拒绝填写旧字段 `confirmed_content_ref`。已审核句段须有可靠对齐以及独立证据覆盖整个句段，独立合成且完整播完的句段可提供句段级对齐。无可靠对齐时只保存采样证据，禁止按字数比例推断已播文本。整句生成、`Say` 和 `CallResponseDone` 都无法证明实际消费。端侧 feed 仅公开水位、范围和解释这些值所需的元数据，剥离信封与受控引用。
+6. **崩溃按通话恢复。** 使用已持久化的 `CallStarted` 和连接的在场续约，媒体热路径保持零逐片同步写入，首片前不写逐代 `OPEN`。存在 `ActiveCall` 时，由 workqueue 的 Park 在在场到期加宽限后定时唤醒；service 复核过期后补写保守 `FINAL` 并结束 Call，`Worker.Step` 保持确定性。`end_reason` 非空表示 `FINAL`。恢复使用最后持久证据的代次和确认下界。没有持久代次时记 0，恢复证据设 `upper_unknown` 并省略上界。v1 的代次从 1 开始，只有 `upper_unknown` 为真且 `end_reason` 非空的保守恢复证据可使用代次 0。恢复无需再次连接或发起 Call。
+7. **关闭竞争按日志提交顺序裁决。** Call 被替换或 Session 关闭时，先在同一事务内结清证据并写 `CallEnded`，再开启新 Call 或写 `SessionClosed`。关闭提交后，播放证据和通话工具事实都不可追加。删除屏障依然优先。[ADR-0074](0074-session-closed-late-effect-evidence.md)
+8. **通话工具请求是给 L1 的事实。** L0 以 Event 49 `StreamToolRequested` 记录 `MODEL_RELAY` 来源和不透明参数。`(stream_id, generation, provider_tool_call_id)` 在 Session 内只接受一次。L0 写入方须在提交前按该键去重，并在并发冲突后重新检查已提交事实。到达归约器的重复提交表明写入方有缺陷，因此同键同参和同键异参均拒绝追加。事实进入 `History`，去重键在上下文压缩后仍由投影保留。端侧 feed 默认拒绝。入口 A 经 `call.Orchestrator{Prepare, Attach}` 配置媒体会话及桥接结果，工具的路由和编排策略由 L1 承担。
+
+## 实施与重审
+
+P3 先冻结线协议、归约与公开投影，随后接入代次发送、播放证据恢复、端侧消费回报和 L1 通话编排。验收以独立播放器记录的实际消费轨迹为准，覆盖乱序、缺片、旧代结束帧、网关重启及取消无回应。分别测量端停播、网关拒旧代和远端终止延迟，并统计无终止证据次数。若业务需要保留跨洞播放证明或逐代崩溃恢复，再重审证据形状与热路径写入成本。[内核与业务线架构 §9.2](../design/kernel-business-architecture.md)

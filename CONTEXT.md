@@ -180,6 +180,18 @@ _Avoid_: Event、Event 日志
 Session 内的一段全双工实时音视频交互；当前基线中耗时工作经 `run_task` 派生 Run（ADR-0027），音频不进日志、转写进日志。按 ADR-0073，热路径音频与流式文本须携带流代次（Generation）与片段序，严格区分已生成、已送达、终端确认已播放与断线可能已播区间，并剥离对单一 `run_task` 与内置 `AgentDef` 的绑定。代码中"调用"（call_id、ToolCall、`session.Call`）指一次 Capability 调用，与 Call 无关：表示通话的标识符一律带 Call 前缀（`CallStarted`、`CallEvent`、`State.ActiveCall`、`from_call`）。
 _Avoid_: 实时会话、语音模式、Live
 
+**流代次（Stream Generation）**:
+同一流内由服务端分配的一次逻辑生成的单调编号。文本流以 Run ID 为流标识，通话以 `CallStarted` 事件 ID 为流标识。端侧用流标识和代次拒收已取消的输出。
+
+**播放证据（Playback Evidence）**:
+以源音频采样为单位，分别记录生成、发送、终端接收、确认已播与可能已播的水位。水位缺省表示无证据，零表示已知为零。句段须经审核，并有证据证明完整播放。[ADR-0076](docs/adr/0076-stream-generation-and-playback-evidence.md)
+
+**PlaybackAck（播放确认）**:
+已协商终端回报同一代次的累计接收和播放器实际消费水位。水位指连续前缀首个未覆盖的源采样，缺口使用片号。
+
+**StreamCancelled（流取消）**:
+网关通知终端停止并清空指定流代次的控制信号。`cancel_id` 关联停播回报，端侧停播、网关拒发旧代与远端算力终止各自结算。
+
 **Event（事件）**:
 Session 中只追加、不可修改的一条记录；Run 的全部状态都可由 Event 重建。
 _Avoid_: 消息、日志条目

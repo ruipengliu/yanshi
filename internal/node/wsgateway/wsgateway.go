@@ -76,19 +76,36 @@ type conn struct {
 	ws *websocket.Conn
 	// text 为 true 时以 protojson 文本帧收发，由第一帧（Hello）的类型决定。
 	text bool
-	wmu  sync.Mutex
+	// features 在握手期间设置，之后只读。
+	features *v1.StreamFeatures
+	wmu      sync.Mutex
 }
 
 var pj = protojson.MarshalOptions{UseProtoNames: true}
+var readJSON = protojson.UnmarshalOptions{DiscardUnknown: true}
 
-func (c *conn) send(ctx context.Context, m *v1.GatewayMessage) error {
+func (c *conn) encode(m *v1.GatewayMessage) (websocket.MessageType, []byte, error) {
+	if c.features == nil {
+		m = legacyMessage(m)
+	}
 	typ, marshal := websocket.MessageBinary, proto.Marshal
 	if c.text {
 		typ, marshal = websocket.MessageText, pj.Marshal
 	}
+	if m == nil {
+		return typ, nil, nil
+	}
 	b, err := marshal(m)
+	return typ, b, err
+}
+
+func (c *conn) send(ctx context.Context, m *v1.GatewayMessage) error {
+	typ, b, err := c.encode(m)
 	if err != nil {
 		return err
+	}
+	if b == nil {
+		return nil
 	}
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
@@ -102,9 +119,13 @@ func (c *conn) read(ctx context.Context) (*v1.NodeMessage, error) {
 	if err != nil {
 		return nil, err
 	}
+	return decodeNode(typ, b)
+}
+
+func decodeNode(typ websocket.MessageType, b []byte) (*v1.NodeMessage, error) {
 	m := &v1.NodeMessage{}
 	if typ == websocket.MessageText {
-		return m, protojson.Unmarshal(b, m)
+		return m, readJSON.Unmarshal(b, m)
 	}
 	return m, proto.Unmarshal(b, m)
 }
@@ -131,14 +152,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	hctx, hcancel := context.WithTimeout(ctx, 10*time.Second)
 	typ, b, err := ws.Read(hctx)
 	hcancel()
-	first := &v1.NodeMessage{}
+	var first *v1.NodeMessage
 	if err == nil {
 		c.text = typ == websocket.MessageText
-		if c.text {
-			err = protojson.Unmarshal(b, first)
-		} else {
-			err = proto.Unmarshal(b, first)
-		}
+		first, err = decodeNode(typ, b)
 	}
 	if err != nil || first.GetHello() == nil {
 		ws.Close(websocket.StatusPolicyViolation, "expected hello")
@@ -156,17 +173,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		metrics.NodesConnected.Inc()
 		defer metrics.NodesConnected.Dec()
 	}
+	c.features = negotiateStreamFeatures(first.GetHello().GetStreamFeatures())
 	if err := c.send(ctx, &v1.GatewayMessage{Msg: &v1.GatewayMessage_Welcome{Welcome: &v1.Welcome{
-		NodeId: nc.NodeID, Label: nc.Label,
+		NodeId: nc.NodeID, Label: nc.Label, StreamFeatures: c.features,
 	}}}); err != nil {
 		return
 	}
 	handshakeDone()
-	var cc *channel.Conn
+	var handle func(*v1.NodeMessage) bool
 	if g.Channel != nil {
-		cc = g.Channel.Open(ctx, channel.Identity{BusinessLine: nc.BusinessLine, EndUser: nc.EndUser,
-			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind()},
+		cc := g.Channel.Open(ctx, channel.Identity{BusinessLine: nc.BusinessLine, EndUser: nc.EndUser,
+			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind(), StreamFeatures: c.features},
 			func(m *v1.GatewayMessage) error { return c.send(ctx, m) })
+		handle = cc.Handle
 		// 先于 ws.CloseNow 执行（defer 后进先出）：等订阅与请求退出后再关闭连接。
 		defer cc.Close()
 		defer cancel()
@@ -189,7 +208,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !nc.ClientOnly {
 		go func() { errc <- g.deliver(ctx, c, nc.EndUser, nc.NodeID) }()
 	}
-	go func() { errc <- g.receive(ctx, c, nc, cc) }()
+	go func() { errc <- g.receive(ctx, c, nc, handle) }()
 	go func() { errc <- g.keepalive(ctx, ws) }()
 	err = <-errc
 	if err != nil && !errors.Is(err, context.Canceled) {
@@ -250,13 +269,16 @@ func (g *Gateway) sendInvoke(ctx context.Context, send func(context.Context, *v1
 	return err
 }
 
-func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, cc *channel.Conn) error {
+func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle func(*v1.NodeMessage) bool) error {
 	for {
 		m, err := c.read(ctx)
 		if err != nil {
 			return err
 		}
-		if cc != nil && cc.Handle(m) {
+		if _, isAck := m.GetMsg().(*v1.NodeMessage_PlaybackAck); isAck && c.features == nil {
+			continue
+		}
+		if handle != nil && handle(m) {
 			continue
 		}
 		res := m.GetResult()

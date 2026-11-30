@@ -45,6 +45,8 @@ message NodeMessage {
     CallStart call_start = 7;
     CallAudio call_audio = 8;
     CallControl call_control = 9;
+    // 已协商终端上报的累计接收与播放确认。
+    PlaybackAck playback_ack = 10;
   }
 }
 
@@ -62,7 +64,19 @@ message GatewayMessage {
     SubscriptionEnded subscription_ended = 8;
     Presence presence = 9;
     CallEvent call_event = 10;
+    // 停止并清空指定流代次的控制信号。
+    StreamCancelled stream_cancelled = 11;
   }
+}
+
+// StreamFeatures 描述连接或播放器支持的流协议能力。
+message StreamFeatures {
+  // 支持的最高向后兼容版本；1 为本扩展，0 专供旧协议。
+  uint32 version = 1;
+  // 可回报端侧连续接收水位。
+  bool received_ack = 2;
+  // 可从播放器消费回调取得实际播放采样水位。
+  bool rendered_sample_ack = 3;
 }
 
 // Hello 是连接后的第一条消息。
@@ -86,12 +100,16 @@ message Hello {
   // （docs/design/m3-duplex-channel.md §9）；令牌变化时重新连接即可更新。
   string push_platform = 11;
   string push_token = 12;
+  // 客户端声明的能力；缺省或版本为 0 时使用旧协议。
+  StreamFeatures stream_features = 13;
 }
 
 message Welcome {
   string node_id = 1;
   // 网关最终分配的标签。
   string label = 2;
+  // 双方能力交集；未协商时缺省。
+  StreamFeatures stream_features = 3;
 }
 
 // Invoke 请求 Node 执行一次调用；同一 call_id 可能被重复投递，Node 必须去重。
@@ -158,6 +176,12 @@ message LiveDelta {
   bool end = 7;
   // reasoning 是思考过程的增量（snapshot 时为到目前为止的全文），与 text 分开显示（ADR-0034）。
   string reasoning = 8;
+  // 本次逻辑生成的代次，取 attempt << 32 与 Attempt 内生成序号的按位或；0 专供旧协议。
+  uint64 generation = 9;
+  // 代次内从 1 开始的片号；0 专供旧协议。
+  uint64 chunk_seq = 10;
+  // 文本流标识，等于 run_id；旧协议缺省。
+  string stream_id = 11;
 }
 
 // ClientRequest 是会话客户端的操作；每个请求恰有一个 ClientResponse。
@@ -292,6 +316,8 @@ message CallStart {
   // 客户端生成（建议随机），之后的消息以它关联。
   string call_id = 1;
   string session_id = 2;
+  // 实际播放器支持的能力，只能收紧连接协商的能力；缺省表示旧播放器。
+  StreamFeatures player_features = 3;
 }
 
 // CallAudio 是麦克风音频：PCM 16 位小端、单声道、16000 Hz。按实时节奏发送，建议每帧 20 ms（640 字节）；
@@ -304,6 +330,12 @@ message CallAudio {
 message CallControl {
   string call_id = 1;
   CallAction action = 2;
+  // 打断所指的输出代次；打断时 0 专供旧协议，其他操作缺省。
+  uint64 generation = 3;
+  // 发起端生成的取消标识，关联停播回报；其他操作缺省。
+  string cancel_id = 4;
+  // 被控制的流标识，取服务端 CallStarted 事件 ID；旧协议缺省。
+  string stream_id = 5;
 }
 
 enum CallAction {
@@ -340,6 +372,10 @@ message CallReady {
   // 上行与下行音频的采样率（Hz）；均为 PCM 16 位小端、单声道。
   uint32 input_sample_rate = 3;
   uint32 output_sample_rate = 4;
+  // 通话流标识，取服务端 CallStarted 事件 ID；旧协议缺省。
+  string stream_id = 5;
+  // 连接能力与实际播放器能力的交集；未协商时缺省。
+  StreamFeatures effective_features = 6;
 }
 
 // CallOutputAudio 是助手的语音：PCM 16 位小端、单声道，采样率见 CallReady。
@@ -347,6 +383,14 @@ message CallOutputAudio {
   bytes pcm = 1;
   // 所属的一次回复；被打断后，旧回复迟到的音频应丢弃。
   string response_id = 2;
+  // 网关分配的输出代次；0 专供旧协议。
+  uint64 generation = 3;
+  // 代次内从 1 开始的音频片号；0 专供旧协议。
+  uint64 chunk_seq = 4;
+  // 音频片半开区间的起点，按源采样计；第一个采样为 0。
+  uint64 start_sample = 5;
+  // 音频片半开区间的终点，按源采样计；指本片之后的第一个采样。
+  uint64 end_sample = 6;
 }
 
 message CallSpeech {}
@@ -359,10 +403,56 @@ message CallText {
   // false 时 text 是增量（助手）或识别中的整句（用户，替换上一条）；true 时是整句。
   bool final = 3;
   string response_id = 4;
+  // 对应的输出代次；0 专供旧协议。
+  uint64 generation = 5;
+  // 代次内从 1 开始的文本片号；0 专供旧协议。
+  uint64 chunk_seq = 6;
+  // 可靠对齐的半开采样区间起点；缺省表示无证据，0 表示已知从首个源采样开始。
+  optional uint64 align_start_sample = 7;
+  // 可靠对齐的半开采样区间终点；缺省表示无证据，0 表示已知为零。
+  optional uint64 align_end_sample = 8;
 }
 
 message CallResponseDone {
   string response_id = 1;
+  // 完成生成的输出代次；0 专供旧协议。
+  uint64 generation = 2;
+  // 本代已生成的音频片总数；0 表示本代无音频片。
+  uint64 total_chunks = 3;
+  // 本代已生成的源音频采样总数；0 表示本代无采样。
+  uint64 total_samples = 4;
+}
+
+message PlaybackAck {
+  // 被确认的通话流标识，取服务端 CallStarted 事件 ID。
+  string stream_id = 1;
+  // 被确认的输出代次；须非零，0 专供旧协议。
+  uint64 generation = 2;
+  // 同一终端、流与代次内从 1 开始的累计回报序号，用于去重。
+  uint64 ack_seq = 3;
+  // 连续接收前缀首个未覆盖的源采样；缺省表示无证据，0 表示已知尚未接收。
+  optional uint64 received_through = 4;
+  // 播放器实际消费的连续前缀首个未覆盖的源采样；缺省表示无证据，0 表示已知尚未播放。
+  optional uint64 played_through = 5;
+  // 按代次内音频片号报告的缺口，区间两端均包含；跨洞采样不推进连续水位。
+  repeated StreamSequenceRange missing_chunks = 6;
+  // 宿主已排空或停播清队，并已报告全部缺口，此代不会再消费。
+  bool final = 7;
+  // 终端从收到或发起取消到实际停播的单调时钟耗时（微秒）；缺省无证据，0 表示已知为零。
+  optional uint64 stop_elapsed_us = 8;
+  // 与此次停播对应的取消标识；非停播回报时缺省。
+  string cancel_id = 9;
+}
+
+message StreamCancelled {
+  // 文本流取 run_id，通话流取服务端 CallStarted 事件 ID。
+  string stream_id = 1;
+  // 须停止并清空的代次；须非零，0 专供旧协议。
+  uint64 generation = 2;
+  // 此次取消的标识，用于关联 PlaybackAck 与三段取消证据。
+  string cancel_id = 3;
+  // 停止此代的原因码。
+  string reason = 4;
 }
 
 // CallTask 是通话中派生的后台任务（run_task）的进展。

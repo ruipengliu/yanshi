@@ -12,7 +12,7 @@ import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2"
 import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
 import type { Timestamp } from "@bufbuild/protobuf/wkt";
 import { file_google_protobuf_timestamp } from "@bufbuild/protobuf/wkt";
-import type { CallEnded, ContentBlock, Event } from "./event_pb.js";
+import type { CallEnded, ContentBlock, Event, StreamSequenceRange } from "./event_pb.js";
 import { file_yanshi_v1_event } from "./event_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -20,7 +20,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file yanshi/v1/node.proto.
  */
 export const file_yanshi_v1_node: GenFile = /*@__PURE__*/
-  fileDesc("ChR5YW5zaGkvdjEvbm9kZS5wcm90bxIJeWFuc2hpLnYxIpoBCg5DYXBhYmlsaXR5U3BlYxIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhkKEWlucHV0X3NjaGVtYV9qc29uGAMgASgJEhIKCmlkZW1wb3RlbnQYBCABKAgSHQoEcmlzaxgFIAEoDjIPLnlhbnNoaS52MS5SaXNrEhcKD3RpbWVvdXRfc2Vjb25kcxgGIAEoDSKaAwoLTm9kZU1lc3NhZ2USIQoFaGVsbG8YASABKAsyEC55YW5zaGkudjEuSGVsbG9IABIpCgZyZXN1bHQYAiABKAsyFy55YW5zaGkudjEuSW52b2tlUmVzdWx0SAASKQoJc3Vic2NyaWJlGAMgASgLMhQueWFuc2hpLnYxLlN1YnNjcmliZUgAEi0KC3Vuc3Vic2NyaWJlGAQgASgLMhYueWFuc2hpLnYxLlVuc3Vic2NyaWJlSAASKwoHcmVxdWVzdBgFIAEoCzIYLnlhbnNoaS52MS5DbGllbnRSZXF1ZXN0SAASJwoIYWN0aXZpdHkYBiABKAsyEy55YW5zaGkudjEuQWN0aXZpdHlIABIqCgpjYWxsX3N0YXJ0GAcgASgLMhQueWFuc2hpLnYxLkNhbGxTdGFydEgAEioKCmNhbGxfYXVkaW8YCCABKAsyFC55YW5zaGkudjEuQ2FsbEF1ZGlvSAASLgoMY2FsbF9jb250cm9sGAkgASgLMhYueWFuc2hpLnYxLkNhbGxDb250cm9sSABCBQoDbXNnIr4DCg5HYXRld2F5TWVzc2FnZRIlCgd3ZWxjb21lGAEgASgLMhIueWFuc2hpLnYxLldlbGNvbWVIABIjCgZpbnZva2UYAiABKAsyES55YW5zaGkudjEuSW52b2tlSAASIwoGY2FuY2VsGAMgASgLMhEueWFuc2hpLnYxLkNhbmNlbEgAEioKCnJlc3VsdF9hY2sYBCABKAsyFC55YW5zaGkudjEuUmVzdWx0QWNrSAASIQoFZXZlbnQYBSABKAsyEC55YW5zaGkudjEuRXZlbnRIABIlCgVkZWx0YRgGIAEoCzIULnlhbnNoaS52MS5MaXZlRGVsdGFIABItCghyZXNwb25zZRgHIAEoCzIZLnlhbnNoaS52MS5DbGllbnRSZXNwb25zZUgAEjoKEnN1YnNjcmlwdGlvbl9lbmRlZBgIIAEoCzIcLnlhbnNoaS52MS5TdWJzY3JpcHRpb25FbmRlZEgAEicKCHByZXNlbmNlGAkgASgLMhMueWFuc2hpLnYxLlByZXNlbmNlSAASKgoKY2FsbF9ldmVudBgKIAEoCzIULnlhbnNoaS52MS5DYWxsRXZlbnRIAEIFCgNtc2cihQIKBUhlbGxvEg8KB25vZGVfaWQYASABKAkSDQoFdG9rZW4YAiABKAkSFQoNYnVzaW5lc3NfbGluZRgDIAEoCRIQCghlbmRfdXNlchgEIAEoCRINCgVsYWJlbBgFIAEoCRIMCgRraW5kGAYgASgJEhAKCGhvc3RfYXBwGAcgASgJEhMKC3Nka192ZXJzaW9uGAggASgJEi8KDGNhcGFiaWxpdGllcxgJIAMoCzIZLnlhbnNoaS52MS5DYXBhYmlsaXR5U3BlYxITCgtjbGllbnRfb25seRgKIAEoCBIVCg1wdXNoX3BsYXRmb3JtGAsgASgJEhIKCnB1c2hfdG9rZW4YDCABKAkiKQoHV2VsY29tZRIPCgdub2RlX2lkGAEgASgJEg0KBWxhYmVsGAIgASgJIpcBCgZJbnZva2USEgoKc2Vzc2lvbl9pZBgBIAEoCRIOCgZydW5faWQYAiABKAkSDwoHY2FsbF9pZBgDIAEoCRISCgpjYXBhYmlsaXR5GAQgASgJEhYKDmFyZ3VtZW50c19qc29uGAUgASgJEiwKCGRlYWRsaW5lGAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCIZCgZDYW5jZWwSDwoHY2FsbF9pZBgBIAEoCSJbCgxJbnZva2VSZXN1bHQSDwoHY2FsbF9pZBgBIAEoCRIoCgdjb250ZW50GAIgAygLMhcueWFuc2hpLnYxLkNvbnRlbnRCbG9jaxIQCghpc19lcnJvchgDIAEoCCIcCglSZXN1bHRBY2sSDwoHY2FsbF9pZBgBIAEoCSJACg1DYXBhYmlsaXR5U2V0Ei8KDGNhcGFiaWxpdGllcxgBIAMoCzIZLnlhbnNoaS52MS5DYXBhYmlsaXR5U3BlYyIyCglTdWJzY3JpYmUSEgoKc2Vzc2lvbl9pZBgBIAEoCRIRCglhZnRlcl9zZXEYAiABKAQiIQoLVW5zdWJzY3JpYmUSEgoKc2Vzc2lvbl9pZBgBIAEoCSI3ChFTdWJzY3JpcHRpb25FbmRlZBISCgpzZXNzaW9uX2lkGAEgASgJEg4KBnJlYXNvbhgCIAEoCSKTAQoJTGl2ZURlbHRhEhIKCnNlc3Npb25faWQYASABKAkSDgoGcnVuX2lkGAIgASgJEg8KB2F0dGVtcHQYAyABKA0SEQoJYWZ0ZXJfc2VxGAQgASgEEgwKBHRleHQYBSABKAkSEAoIc25hcHNob3QYBiABKAgSCwoDZW5kGAcgASgIEhEKCXJlYXNvbmluZxgIIAEoCSKKAwoNQ2xpZW50UmVxdWVzdBISCgpyZXF1ZXN0X2lkGAEgASgJEjIKDmNyZWF0ZV9zZXNzaW9uGAIgASgLMhgueWFuc2hpLnYxLkNyZWF0ZVNlc3Npb25IABIoCgZzdWJtaXQYAyABKAsyFi55YW5zaGkudjEuU3VibWl0SW5wdXRIABIsCglpbnRlcnJ1cHQYBCABKAsyFy55YW5zaGkudjEuSW50ZXJydXB0UnVuSAASKwoGZGVjaWRlGAUgASgLMhkueWFuc2hpLnYxLkRlY2lkZUFwcHJvdmFsSAASKAoFY2xvc2UYBiABKAsyFy55YW5zaGkudjEuQ2xvc2VTZXNzaW9uSAASKwoGYW5zd2VyGAcgASgLMhkueWFuc2hpLnYxLkFuc3dlclF1ZXN0aW9uSAASOAoRY2FuY2VsX2JhY2tncm91bmQYCCABKAsyGy55YW5zaGkudjEuQ2FuY2VsQmFja2dyb3VuZEgAQgQKAm9wSgQICRAKUg9zdWJtaXRfY2FwdHVyZXMiTgoNQ3JlYXRlU2Vzc2lvbhINCgVhZ2VudBgBIAEoCRIVCg1hZ2VudF92ZXJzaW9uGAIgASgJEhcKD2lkZW1wb3RlbmN5X2tleRgDIAEoCSJbCgtTdWJtaXRJbnB1dBISCgpzZXNzaW9uX2lkGAEgASgJEiYKBWlucHV0GAIgAygLMhcueWFuc2hpLnYxLkNvbnRlbnRCbG9jaxIQCghpbnB1dF9pZBgDIAEoCSIyCgxJbnRlcnJ1cHRSdW4SEgoKc2Vzc2lvbl9pZBgBIAEoCRIOCgZydW5faWQYAiABKAkiRgoORGVjaWRlQXBwcm92YWwSEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdjYWxsX2lkGAIgASgJEg8KB2FwcHJvdmUYAyABKAgiMgoMQ2xvc2VTZXNzaW9uEhIKCnNlc3Npb25faWQYASABKAkSDgoGcmVhc29uGAIgASgJIrsBCg5BbnN3ZXJRdWVzdGlvbhISCgpzZXNzaW9uX2lkGAEgASgJEg8KB2NhbGxfaWQYAiABKAkSEAoIc2VsZWN0ZWQYAyADKAkSNQoGdmFsdWVzGAQgAygLMiUueWFuc2hpLnYxLkFuc3dlclF1ZXN0aW9uLlZhbHVlc0VudHJ5EgwKBHRleHQYBSABKAkaLQoLVmFsdWVzRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgJOgI4ASI3ChBDYW5jZWxCYWNrZ3JvdW5kEhIKCnNlc3Npb25faWQYASABKAkSDwoHY2FsbF9pZBgCIAEoCSK1AQoOQ2xpZW50UmVzcG9uc2USEgoKcmVxdWVzdF9pZBgBIAEoCRIlCgVlcnJvchgCIAEoCzIWLnlhbnNoaS52MS5DbGllbnRFcnJvchISCgpzZXNzaW9uX2lkGAMgASgJEg4KBnJ1bl9pZBgEIAEoCRIPCgdzdGVlcmVkGAUgASgIEhAKCGFuc3dlcmVkGAYgASgJEhEKCWR1cGxpY2F0ZRgHIAEoCEoECAgQCVIIcmVkYWN0ZWQiWgoLQ2xpZW50RXJyb3ISDAoEY29kZRgBIAEoCRIPCgdtZXNzYWdlGAIgASgJEiwKCHJldHJ5X2F0GAMgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCI/CghBY3Rpdml0eRISCgpzZXNzaW9uX2lkGAEgASgJEg8KB2ZvY3VzZWQYAiABKAgSDgoGdHlwaW5nGAMgASgIIkIKCFByZXNlbmNlEhIKCnNlc3Npb25faWQYASABKAkSIgoHdmlld2VycxgCIAMoCzIRLnlhbnNoaS52MS5WaWV3ZXIiWQoGVmlld2VyEhEKCWRldmljZV9pZBgBIAEoCRINCgVsYWJlbBgCIAEoCRIMCgRraW5kGAMgASgJEg8KB2ZvY3VzZWQYBCABKAgSDgoGdHlwaW5nGAUgASgIIjAKCUNhbGxTdGFydBIPCgdjYWxsX2lkGAEgASgJEhIKCnNlc3Npb25faWQYAiABKAkiKQoJQ2FsbEF1ZGlvEg8KB2NhbGxfaWQYASABKAkSCwoDcGNtGAIgASgMIkUKC0NhbGxDb250cm9sEg8KB2NhbGxfaWQYASABKAkSJQoGYWN0aW9uGAIgASgOMhUueWFuc2hpLnYxLkNhbGxBY3Rpb24i8QIKCUNhbGxFdmVudBIPCgdjYWxsX2lkGAEgASgJEiUKBXJlYWR5GAIgASgLMhQueWFuc2hpLnYxLkNhbGxSZWFkeUgAEisKBWF1ZGlvGAMgASgLMhoueWFuc2hpLnYxLkNhbGxPdXRwdXRBdWRpb0gAEicKBnNwZWVjaBgEIAEoCzIVLnlhbnNoaS52MS5DYWxsU3BlZWNoSAASIwoEdGV4dBgFIAEoCzITLnlhbnNoaS52MS5DYWxsVGV4dEgAEjQKDXJlc3BvbnNlX2RvbmUYBiABKAsyGy55YW5zaGkudjEuQ2FsbFJlc3BvbnNlRG9uZUgAEiMKBHRhc2sYByABKAsyEy55YW5zaGkudjEuQ2FsbFRhc2tIABIlCgVlbmRlZBgIIAEoCzIULnlhbnNoaS52MS5DYWxsRW5kZWRIABInCgVlcnJvchgJIAEoCzIWLnlhbnNoaS52MS5DbGllbnRFcnJvckgAQgYKBGtpbmQiYAoJQ2FsbFJlYWR5Eg0KBW1vZGVsGAEgASgJEg0KBXZvaWNlGAIgASgJEhkKEWlucHV0X3NhbXBsZV9yYXRlGAMgASgNEhoKEm91dHB1dF9zYW1wbGVfcmF0ZRgEIAEoDSIzCg9DYWxsT3V0cHV0QXVkaW8SCwoDcGNtGAEgASgMEhMKC3Jlc3BvbnNlX2lkGAIgASgJIgwKCkNhbGxTcGVlY2giSgoIQ2FsbFRleHQSDAoEcm9sZRgBIAEoCRIMCgR0ZXh0GAIgASgJEg0KBWZpbmFsGAMgASgIEhMKC3Jlc3BvbnNlX2lkGAQgASgJIicKEENhbGxSZXNwb25zZURvbmUSEwoLcmVzcG9uc2VfaWQYASABKAkiKgoIQ2FsbFRhc2sSDgoGcnVuX2lkGAEgASgJEg4KBnN0YXR1cxgCIAEoCSo5CgRSaXNrEhQKEFJJU0tfVU5TUEVDSUZJRUQQABIMCghSSVNLX0xPVxABEg0KCVJJU0tfSElHSBACKooBCgpDYWxsQWN0aW9uEhsKF0NBTExfQUNUSU9OX1VOU1BFQ0lGSUVEEAASFAoQQ0FMTF9BQ1RJT05fTVVURRABEhYKEkNBTExfQUNUSU9OX1VOTVVURRACEhkKFUNBTExfQUNUSU9OX0lOVEVSUlVQVBADEhYKEkNBTExfQUNUSU9OX0hBTkdVUBAEQh9aHXlhbnNoaS9nZW4veWFuc2hpL3YxO3lhbnNoaXYxYgZwcm90bzM", [file_google_protobuf_timestamp, file_yanshi_v1_event]);
+  fileDesc("ChR5YW5zaGkvdjEvbm9kZS5wcm90bxIJeWFuc2hpLnYxIpoBCg5DYXBhYmlsaXR5U3BlYxIMCgRuYW1lGAEgASgJEhMKC2Rlc2NyaXB0aW9uGAIgASgJEhkKEWlucHV0X3NjaGVtYV9qc29uGAMgASgJEhIKCmlkZW1wb3RlbnQYBCABKAgSHQoEcmlzaxgFIAEoDjIPLnlhbnNoaS52MS5SaXNrEhcKD3RpbWVvdXRfc2Vjb25kcxgGIAEoDSLKAwoLTm9kZU1lc3NhZ2USIQoFaGVsbG8YASABKAsyEC55YW5zaGkudjEuSGVsbG9IABIpCgZyZXN1bHQYAiABKAsyFy55YW5zaGkudjEuSW52b2tlUmVzdWx0SAASKQoJc3Vic2NyaWJlGAMgASgLMhQueWFuc2hpLnYxLlN1YnNjcmliZUgAEi0KC3Vuc3Vic2NyaWJlGAQgASgLMhYueWFuc2hpLnYxLlVuc3Vic2NyaWJlSAASKwoHcmVxdWVzdBgFIAEoCzIYLnlhbnNoaS52MS5DbGllbnRSZXF1ZXN0SAASJwoIYWN0aXZpdHkYBiABKAsyEy55YW5zaGkudjEuQWN0aXZpdHlIABIqCgpjYWxsX3N0YXJ0GAcgASgLMhQueWFuc2hpLnYxLkNhbGxTdGFydEgAEioKCmNhbGxfYXVkaW8YCCABKAsyFC55YW5zaGkudjEuQ2FsbEF1ZGlvSAASLgoMY2FsbF9jb250cm9sGAkgASgLMhYueWFuc2hpLnYxLkNhbGxDb250cm9sSAASLgoMcGxheWJhY2tfYWNrGAogASgLMhYueWFuc2hpLnYxLlBsYXliYWNrQWNrSABCBQoDbXNnIvYDCg5HYXRld2F5TWVzc2FnZRIlCgd3ZWxjb21lGAEgASgLMhIueWFuc2hpLnYxLldlbGNvbWVIABIjCgZpbnZva2UYAiABKAsyES55YW5zaGkudjEuSW52b2tlSAASIwoGY2FuY2VsGAMgASgLMhEueWFuc2hpLnYxLkNhbmNlbEgAEioKCnJlc3VsdF9hY2sYBCABKAsyFC55YW5zaGkudjEuUmVzdWx0QWNrSAASIQoFZXZlbnQYBSABKAsyEC55YW5zaGkudjEuRXZlbnRIABIlCgVkZWx0YRgGIAEoCzIULnlhbnNoaS52MS5MaXZlRGVsdGFIABItCghyZXNwb25zZRgHIAEoCzIZLnlhbnNoaS52MS5DbGllbnRSZXNwb25zZUgAEjoKEnN1YnNjcmlwdGlvbl9lbmRlZBgIIAEoCzIcLnlhbnNoaS52MS5TdWJzY3JpcHRpb25FbmRlZEgAEicKCHByZXNlbmNlGAkgASgLMhMueWFuc2hpLnYxLlByZXNlbmNlSAASKgoKY2FsbF9ldmVudBgKIAEoCzIULnlhbnNoaS52MS5DYWxsRXZlbnRIABI2ChBzdHJlYW1fY2FuY2VsbGVkGAsgASgLMhoueWFuc2hpLnYxLlN0cmVhbUNhbmNlbGxlZEgAQgUKA21zZyJUCg5TdHJlYW1GZWF0dXJlcxIPCgd2ZXJzaW9uGAEgASgNEhQKDHJlY2VpdmVkX2FjaxgCIAEoCBIbChNyZW5kZXJlZF9zYW1wbGVfYWNrGAMgASgIIrkCCgVIZWxsbxIPCgdub2RlX2lkGAEgASgJEg0KBXRva2VuGAIgASgJEhUKDWJ1c2luZXNzX2xpbmUYAyABKAkSEAoIZW5kX3VzZXIYBCABKAkSDQoFbGFiZWwYBSABKAkSDAoEa2luZBgGIAEoCRIQCghob3N0X2FwcBgHIAEoCRITCgtzZGtfdmVyc2lvbhgIIAEoCRIvCgxjYXBhYmlsaXRpZXMYCSADKAsyGS55YW5zaGkudjEuQ2FwYWJpbGl0eVNwZWMSEwoLY2xpZW50X29ubHkYCiABKAgSFQoNcHVzaF9wbGF0Zm9ybRgLIAEoCRISCgpwdXNoX3Rva2VuGAwgASgJEjIKD3N0cmVhbV9mZWF0dXJlcxgNIAEoCzIZLnlhbnNoaS52MS5TdHJlYW1GZWF0dXJlcyJdCgdXZWxjb21lEg8KB25vZGVfaWQYASABKAkSDQoFbGFiZWwYAiABKAkSMgoPc3RyZWFtX2ZlYXR1cmVzGAMgASgLMhkueWFuc2hpLnYxLlN0cmVhbUZlYXR1cmVzIpcBCgZJbnZva2USEgoKc2Vzc2lvbl9pZBgBIAEoCRIOCgZydW5faWQYAiABKAkSDwoHY2FsbF9pZBgDIAEoCRISCgpjYXBhYmlsaXR5GAQgASgJEhYKDmFyZ3VtZW50c19qc29uGAUgASgJEiwKCGRlYWRsaW5lGAYgASgLMhouZ29vZ2xlLnByb3RvYnVmLlRpbWVzdGFtcCIZCgZDYW5jZWwSDwoHY2FsbF9pZBgBIAEoCSJbCgxJbnZva2VSZXN1bHQSDwoHY2FsbF9pZBgBIAEoCRIoCgdjb250ZW50GAIgAygLMhcueWFuc2hpLnYxLkNvbnRlbnRCbG9jaxIQCghpc19lcnJvchgDIAEoCCIcCglSZXN1bHRBY2sSDwoHY2FsbF9pZBgBIAEoCSJACg1DYXBhYmlsaXR5U2V0Ei8KDGNhcGFiaWxpdGllcxgBIAMoCzIZLnlhbnNoaS52MS5DYXBhYmlsaXR5U3BlYyIyCglTdWJzY3JpYmUSEgoKc2Vzc2lvbl9pZBgBIAEoCRIRCglhZnRlcl9zZXEYAiABKAQiIQoLVW5zdWJzY3JpYmUSEgoKc2Vzc2lvbl9pZBgBIAEoCSI3ChFTdWJzY3JpcHRpb25FbmRlZBISCgpzZXNzaW9uX2lkGAEgASgJEg4KBnJlYXNvbhgCIAEoCSLNAQoJTGl2ZURlbHRhEhIKCnNlc3Npb25faWQYASABKAkSDgoGcnVuX2lkGAIgASgJEg8KB2F0dGVtcHQYAyABKA0SEQoJYWZ0ZXJfc2VxGAQgASgEEgwKBHRleHQYBSABKAkSEAoIc25hcHNob3QYBiABKAgSCwoDZW5kGAcgASgIEhEKCXJlYXNvbmluZxgIIAEoCRISCgpnZW5lcmF0aW9uGAkgASgEEhEKCWNodW5rX3NlcRgKIAEoBBIRCglzdHJlYW1faWQYCyABKAkiigMKDUNsaWVudFJlcXVlc3QSEgoKcmVxdWVzdF9pZBgBIAEoCRIyCg5jcmVhdGVfc2Vzc2lvbhgCIAEoCzIYLnlhbnNoaS52MS5DcmVhdGVTZXNzaW9uSAASKAoGc3VibWl0GAMgASgLMhYueWFuc2hpLnYxLlN1Ym1pdElucHV0SAASLAoJaW50ZXJydXB0GAQgASgLMhcueWFuc2hpLnYxLkludGVycnVwdFJ1bkgAEisKBmRlY2lkZRgFIAEoCzIZLnlhbnNoaS52MS5EZWNpZGVBcHByb3ZhbEgAEigKBWNsb3NlGAYgASgLMhcueWFuc2hpLnYxLkNsb3NlU2Vzc2lvbkgAEisKBmFuc3dlchgHIAEoCzIZLnlhbnNoaS52MS5BbnN3ZXJRdWVzdGlvbkgAEjgKEWNhbmNlbF9iYWNrZ3JvdW5kGAggASgLMhsueWFuc2hpLnYxLkNhbmNlbEJhY2tncm91bmRIAEIECgJvcEoECAkQClIPc3VibWl0X2NhcHR1cmVzIk4KDUNyZWF0ZVNlc3Npb24SDQoFYWdlbnQYASABKAkSFQoNYWdlbnRfdmVyc2lvbhgCIAEoCRIXCg9pZGVtcG90ZW5jeV9rZXkYAyABKAkiWwoLU3VibWl0SW5wdXQSEgoKc2Vzc2lvbl9pZBgBIAEoCRImCgVpbnB1dBgCIAMoCzIXLnlhbnNoaS52MS5Db250ZW50QmxvY2sSEAoIaW5wdXRfaWQYAyABKAkiMgoMSW50ZXJydXB0UnVuEhIKCnNlc3Npb25faWQYASABKAkSDgoGcnVuX2lkGAIgASgJIkYKDkRlY2lkZUFwcHJvdmFsEhIKCnNlc3Npb25faWQYASABKAkSDwoHY2FsbF9pZBgCIAEoCRIPCgdhcHByb3ZlGAMgASgIIjIKDENsb3NlU2Vzc2lvbhISCgpzZXNzaW9uX2lkGAEgASgJEg4KBnJlYXNvbhgCIAEoCSK7AQoOQW5zd2VyUXVlc3Rpb24SEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdjYWxsX2lkGAIgASgJEhAKCHNlbGVjdGVkGAMgAygJEjUKBnZhbHVlcxgEIAMoCzIlLnlhbnNoaS52MS5BbnN3ZXJRdWVzdGlvbi5WYWx1ZXNFbnRyeRIMCgR0ZXh0GAUgASgJGi0KC1ZhbHVlc0VudHJ5EgsKA2tleRgBIAEoCRINCgV2YWx1ZRgCIAEoCToCOAEiNwoQQ2FuY2VsQmFja2dyb3VuZBISCgpzZXNzaW9uX2lkGAEgASgJEg8KB2NhbGxfaWQYAiABKAkitQEKDkNsaWVudFJlc3BvbnNlEhIKCnJlcXVlc3RfaWQYASABKAkSJQoFZXJyb3IYAiABKAsyFi55YW5zaGkudjEuQ2xpZW50RXJyb3ISEgoKc2Vzc2lvbl9pZBgDIAEoCRIOCgZydW5faWQYBCABKAkSDwoHc3RlZXJlZBgFIAEoCBIQCghhbnN3ZXJlZBgGIAEoCRIRCglkdXBsaWNhdGUYByABKAhKBAgIEAlSCHJlZGFjdGVkIloKC0NsaWVudEVycm9yEgwKBGNvZGUYASABKAkSDwoHbWVzc2FnZRgCIAEoCRIsCghyZXRyeV9hdBgDIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXAiPwoIQWN0aXZpdHkSEgoKc2Vzc2lvbl9pZBgBIAEoCRIPCgdmb2N1c2VkGAIgASgIEg4KBnR5cGluZxgDIAEoCCJCCghQcmVzZW5jZRISCgpzZXNzaW9uX2lkGAEgASgJEiIKB3ZpZXdlcnMYAiADKAsyES55YW5zaGkudjEuVmlld2VyIlkKBlZpZXdlchIRCglkZXZpY2VfaWQYASABKAkSDQoFbGFiZWwYAiABKAkSDAoEa2luZBgDIAEoCRIPCgdmb2N1c2VkGAQgASgIEg4KBnR5cGluZxgFIAEoCCJkCglDYWxsU3RhcnQSDwoHY2FsbF9pZBgBIAEoCRISCgpzZXNzaW9uX2lkGAIgASgJEjIKD3BsYXllcl9mZWF0dXJlcxgDIAEoCzIZLnlhbnNoaS52MS5TdHJlYW1GZWF0dXJlcyIpCglDYWxsQXVkaW8SDwoHY2FsbF9pZBgBIAEoCRILCgNwY20YAiABKAwifwoLQ2FsbENvbnRyb2wSDwoHY2FsbF9pZBgBIAEoCRIlCgZhY3Rpb24YAiABKA4yFS55YW5zaGkudjEuQ2FsbEFjdGlvbhISCgpnZW5lcmF0aW9uGAMgASgEEhEKCWNhbmNlbF9pZBgEIAEoCRIRCglzdHJlYW1faWQYBSABKAki8QIKCUNhbGxFdmVudBIPCgdjYWxsX2lkGAEgASgJEiUKBXJlYWR5GAIgASgLMhQueWFuc2hpLnYxLkNhbGxSZWFkeUgAEisKBWF1ZGlvGAMgASgLMhoueWFuc2hpLnYxLkNhbGxPdXRwdXRBdWRpb0gAEicKBnNwZWVjaBgEIAEoCzIVLnlhbnNoaS52MS5DYWxsU3BlZWNoSAASIwoEdGV4dBgFIAEoCzITLnlhbnNoaS52MS5DYWxsVGV4dEgAEjQKDXJlc3BvbnNlX2RvbmUYBiABKAsyGy55YW5zaGkudjEuQ2FsbFJlc3BvbnNlRG9uZUgAEiMKBHRhc2sYByABKAsyEy55YW5zaGkudjEuQ2FsbFRhc2tIABIlCgVlbmRlZBgIIAEoCzIULnlhbnNoaS52MS5DYWxsRW5kZWRIABInCgVlcnJvchgJIAEoCzIWLnlhbnNoaS52MS5DbGllbnRFcnJvckgAQgYKBGtpbmQiqgEKCUNhbGxSZWFkeRINCgVtb2RlbBgBIAEoCRINCgV2b2ljZRgCIAEoCRIZChFpbnB1dF9zYW1wbGVfcmF0ZRgDIAEoDRIaChJvdXRwdXRfc2FtcGxlX3JhdGUYBCABKA0SEQoJc3RyZWFtX2lkGAUgASgJEjUKEmVmZmVjdGl2ZV9mZWF0dXJlcxgGIAEoCzIZLnlhbnNoaS52MS5TdHJlYW1GZWF0dXJlcyKEAQoPQ2FsbE91dHB1dEF1ZGlvEgsKA3BjbRgBIAEoDBITCgtyZXNwb25zZV9pZBgCIAEoCRISCgpnZW5lcmF0aW9uGAMgASgEEhEKCWNodW5rX3NlcRgEIAEoBBIUCgxzdGFydF9zYW1wbGUYBSABKAQSEgoKZW5kX3NhbXBsZRgGIAEoBCIMCgpDYWxsU3BlZWNoIt0BCghDYWxsVGV4dBIMCgRyb2xlGAEgASgJEgwKBHRleHQYAiABKAkSDQoFZmluYWwYAyABKAgSEwoLcmVzcG9uc2VfaWQYBCABKAkSEgoKZ2VuZXJhdGlvbhgFIAEoBBIRCgljaHVua19zZXEYBiABKAQSHwoSYWxpZ25fc3RhcnRfc2FtcGxlGAcgASgESACIAQESHQoQYWxpZ25fZW5kX3NhbXBsZRgIIAEoBEgBiAEBQhUKE19hbGlnbl9zdGFydF9zYW1wbGVCEwoRX2FsaWduX2VuZF9zYW1wbGUiaAoQQ2FsbFJlc3BvbnNlRG9uZRITCgtyZXNwb25zZV9pZBgBIAEoCRISCgpnZW5lcmF0aW9uGAIgASgEEhQKDHRvdGFsX2NodW5rcxgDIAEoBBIVCg10b3RhbF9zYW1wbGVzGAQgASgEIrUCCgtQbGF5YmFja0FjaxIRCglzdHJlYW1faWQYASABKAkSEgoKZ2VuZXJhdGlvbhgCIAEoBBIPCgdhY2tfc2VxGAMgASgEEh0KEHJlY2VpdmVkX3Rocm91Z2gYBCABKARIAIgBARIbCg5wbGF5ZWRfdGhyb3VnaBgFIAEoBEgBiAEBEjYKDm1pc3NpbmdfY2h1bmtzGAYgAygLMh4ueWFuc2hpLnYxLlN0cmVhbVNlcXVlbmNlUmFuZ2USDQoFZmluYWwYByABKAgSHAoPc3RvcF9lbGFwc2VkX3VzGAggASgESAKIAQESEQoJY2FuY2VsX2lkGAkgASgJQhMKEV9yZWNlaXZlZF90aHJvdWdoQhEKD19wbGF5ZWRfdGhyb3VnaEISChBfc3RvcF9lbGFwc2VkX3VzIlsKD1N0cmVhbUNhbmNlbGxlZBIRCglzdHJlYW1faWQYASABKAkSEgoKZ2VuZXJhdGlvbhgCIAEoBBIRCgljYW5jZWxfaWQYAyABKAkSDgoGcmVhc29uGAQgASgJIioKCENhbGxUYXNrEg4KBnJ1bl9pZBgBIAEoCRIOCgZzdGF0dXMYAiABKAkqOQoEUmlzaxIUChBSSVNLX1VOU1BFQ0lGSUVEEAASDAoIUklTS19MT1cQARINCglSSVNLX0hJR0gQAiqKAQoKQ2FsbEFjdGlvbhIbChdDQUxMX0FDVElPTl9VTlNQRUNJRklFRBAAEhQKEENBTExfQUNUSU9OX01VVEUQARIWChJDQUxMX0FDVElPTl9VTk1VVEUQAhIZChVDQUxMX0FDVElPTl9JTlRFUlJVUFQQAxIWChJDQUxMX0FDVElPTl9IQU5HVVAQBEIfWh15YW5zaGkvZ2VuL3lhbnNoaS92MTt5YW5zaGl2MWIGcHJvdG8z", [file_google_protobuf_timestamp, file_yanshi_v1_event]);
 
 /**
  * @generated from message yanshi.v1.CapabilitySpec
@@ -135,6 +135,14 @@ export type NodeMessage = Message<"yanshi.v1.NodeMessage"> & {
      */
     value: CallControl;
     case: "callControl";
+  } | {
+    /**
+     * 已协商终端上报的累计接收与播放确认。
+     *
+     * @generated from field: yanshi.v1.PlaybackAck playback_ack = 10;
+     */
+    value: PlaybackAck;
+    case: "playbackAck";
   } | { case: undefined; value?: undefined };
 };
 
@@ -216,6 +224,14 @@ export type GatewayMessage = Message<"yanshi.v1.GatewayMessage"> & {
      */
     value: CallEvent;
     case: "callEvent";
+  } | {
+    /**
+     * 停止并清空指定流代次的控制信号。
+     *
+     * @generated from field: yanshi.v1.StreamCancelled stream_cancelled = 11;
+     */
+    value: StreamCancelled;
+    case: "streamCancelled";
   } | { case: undefined; value?: undefined };
 };
 
@@ -225,6 +241,41 @@ export type GatewayMessage = Message<"yanshi.v1.GatewayMessage"> & {
  */
 export const GatewayMessageSchema: GenMessage<GatewayMessage> = /*@__PURE__*/
   messageDesc(file_yanshi_v1_node, 2);
+
+/**
+ * StreamFeatures 描述连接或播放器支持的流协议能力。
+ *
+ * @generated from message yanshi.v1.StreamFeatures
+ */
+export type StreamFeatures = Message<"yanshi.v1.StreamFeatures"> & {
+  /**
+   * 支持的最高向后兼容版本；1 为本扩展，0 专供旧协议。
+   *
+   * @generated from field: uint32 version = 1;
+   */
+  version: number;
+
+  /**
+   * 可回报端侧连续接收水位。
+   *
+   * @generated from field: bool received_ack = 2;
+   */
+  receivedAck: boolean;
+
+  /**
+   * 可从播放器消费回调取得实际播放采样水位。
+   *
+   * @generated from field: bool rendered_sample_ack = 3;
+   */
+  renderedSampleAck: boolean;
+};
+
+/**
+ * Describes the message yanshi.v1.StreamFeatures.
+ * Use `create(StreamFeaturesSchema)` to create a new message.
+ */
+export const StreamFeaturesSchema: GenMessage<StreamFeatures> = /*@__PURE__*/
+  messageDesc(file_yanshi_v1_node, 3);
 
 /**
  * Hello 是连接后的第一条消息。
@@ -304,6 +355,13 @@ export type Hello = Message<"yanshi.v1.Hello"> & {
    * @generated from field: string push_token = 12;
    */
   pushToken: string;
+
+  /**
+   * 客户端声明的能力；缺省或版本为 0 时使用旧协议。
+   *
+   * @generated from field: yanshi.v1.StreamFeatures stream_features = 13;
+   */
+  streamFeatures?: StreamFeatures | undefined;
 };
 
 /**
@@ -311,7 +369,7 @@ export type Hello = Message<"yanshi.v1.Hello"> & {
  * Use `create(HelloSchema)` to create a new message.
  */
 export const HelloSchema: GenMessage<Hello> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 3);
+  messageDesc(file_yanshi_v1_node, 4);
 
 /**
  * @generated from message yanshi.v1.Welcome
@@ -328,6 +386,13 @@ export type Welcome = Message<"yanshi.v1.Welcome"> & {
    * @generated from field: string label = 2;
    */
   label: string;
+
+  /**
+   * 双方能力交集；未协商时缺省。
+   *
+   * @generated from field: yanshi.v1.StreamFeatures stream_features = 3;
+   */
+  streamFeatures?: StreamFeatures | undefined;
 };
 
 /**
@@ -335,7 +400,7 @@ export type Welcome = Message<"yanshi.v1.Welcome"> & {
  * Use `create(WelcomeSchema)` to create a new message.
  */
 export const WelcomeSchema: GenMessage<Welcome> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 4);
+  messageDesc(file_yanshi_v1_node, 5);
 
 /**
  * Invoke 请求 Node 执行一次调用；同一 call_id 可能被重复投递，Node 必须去重。
@@ -379,7 +444,7 @@ export type Invoke = Message<"yanshi.v1.Invoke"> & {
  * Use `create(InvokeSchema)` to create a new message.
  */
 export const InvokeSchema: GenMessage<Invoke> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 5);
+  messageDesc(file_yanshi_v1_node, 6);
 
 /**
  * Cancel 尽力取消一次已投递的调用。
@@ -398,7 +463,7 @@ export type Cancel = Message<"yanshi.v1.Cancel"> & {
  * Use `create(CancelSchema)` to create a new message.
  */
 export const CancelSchema: GenMessage<Cancel> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 6);
+  messageDesc(file_yanshi_v1_node, 7);
 
 /**
  * @generated from message yanshi.v1.InvokeResult
@@ -425,7 +490,7 @@ export type InvokeResult = Message<"yanshi.v1.InvokeResult"> & {
  * Use `create(InvokeResultSchema)` to create a new message.
  */
 export const InvokeResultSchema: GenMessage<InvokeResult> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 7);
+  messageDesc(file_yanshi_v1_node, 8);
 
 /**
  * ResultAck 表示结果已持久化，Node 可不再重发。
@@ -444,7 +509,7 @@ export type ResultAck = Message<"yanshi.v1.ResultAck"> & {
  * Use `create(ResultAckSchema)` to create a new message.
  */
 export const ResultAckSchema: GenMessage<ResultAck> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 8);
+  messageDesc(file_yanshi_v1_node, 9);
 
 /**
  * CapabilitySet 用于持久化 Node 的能力声明。
@@ -463,7 +528,7 @@ export type CapabilitySet = Message<"yanshi.v1.CapabilitySet"> & {
  * Use `create(CapabilitySetSchema)` to create a new message.
  */
 export const CapabilitySetSchema: GenMessage<CapabilitySet> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 9);
+  messageDesc(file_yanshi_v1_node, 10);
 
 /**
  * Subscribe 订阅一个 Session：先补发 seq 大于 after_seq 的已提交事件，之后实时推送新事件与增量。
@@ -488,7 +553,7 @@ export type Subscribe = Message<"yanshi.v1.Subscribe"> & {
  * Use `create(SubscribeSchema)` to create a new message.
  */
 export const SubscribeSchema: GenMessage<Subscribe> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 10);
+  messageDesc(file_yanshi_v1_node, 11);
 
 /**
  * @generated from message yanshi.v1.Unsubscribe
@@ -505,7 +570,7 @@ export type Unsubscribe = Message<"yanshi.v1.Unsubscribe"> & {
  * Use `create(UnsubscribeSchema)` to create a new message.
  */
 export const UnsubscribeSchema: GenMessage<Unsubscribe> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 11);
+  messageDesc(file_yanshi_v1_node, 12);
 
 /**
  * SubscriptionEnded 表示网关结束了一个订阅；之后不再推送该 Session 的消息。
@@ -531,7 +596,7 @@ export type SubscriptionEnded = Message<"yanshi.v1.SubscriptionEnded"> & {
  * Use `create(SubscriptionEndedSchema)` to create a new message.
  */
 export const SubscriptionEndedSchema: GenMessage<SubscriptionEnded> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 12);
+  messageDesc(file_yanshi_v1_node, 13);
 
 /**
  * LiveDelta 是模型输出的实时增量（易失，不进日志，丢失后由随后提交的事件覆盖）。
@@ -587,6 +652,27 @@ export type LiveDelta = Message<"yanshi.v1.LiveDelta"> & {
    * @generated from field: string reasoning = 8;
    */
   reasoning: string;
+
+  /**
+   * 本次逻辑生成的代次，取 attempt << 32 与 Attempt 内生成序号的按位或；0 专供旧协议。
+   *
+   * @generated from field: uint64 generation = 9;
+   */
+  generation: bigint;
+
+  /**
+   * 代次内从 1 开始的片号；0 专供旧协议。
+   *
+   * @generated from field: uint64 chunk_seq = 10;
+   */
+  chunkSeq: bigint;
+
+  /**
+   * 文本流标识，等于 run_id；旧协议缺省。
+   *
+   * @generated from field: string stream_id = 11;
+   */
+  streamId: string;
 };
 
 /**
@@ -594,7 +680,7 @@ export type LiveDelta = Message<"yanshi.v1.LiveDelta"> & {
  * Use `create(LiveDeltaSchema)` to create a new message.
  */
 export const LiveDeltaSchema: GenMessage<LiveDelta> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 13);
+  messageDesc(file_yanshi_v1_node, 14);
 
 /**
  * ClientRequest 是会话客户端的操作；每个请求恰有一个 ClientResponse。
@@ -664,7 +750,7 @@ export type ClientRequest = Message<"yanshi.v1.ClientRequest"> & {
  * Use `create(ClientRequestSchema)` to create a new message.
  */
 export const ClientRequestSchema: GenMessage<ClientRequest> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 14);
+  messageDesc(file_yanshi_v1_node, 15);
 
 /**
  * @generated from message yanshi.v1.CreateSession
@@ -695,7 +781,7 @@ export type CreateSession = Message<"yanshi.v1.CreateSession"> & {
  * Use `create(CreateSessionSchema)` to create a new message.
  */
 export const CreateSessionSchema: GenMessage<CreateSession> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 15);
+  messageDesc(file_yanshi_v1_node, 16);
 
 /**
  * SubmitInput 有活跃 Run 时作为插话，否则开启新 Run。
@@ -727,7 +813,7 @@ export type SubmitInput = Message<"yanshi.v1.SubmitInput"> & {
  * Use `create(SubmitInputSchema)` to create a new message.
  */
 export const SubmitInputSchema: GenMessage<SubmitInput> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 16);
+  messageDesc(file_yanshi_v1_node, 17);
 
 /**
  * @generated from message yanshi.v1.InterruptRun
@@ -749,7 +835,7 @@ export type InterruptRun = Message<"yanshi.v1.InterruptRun"> & {
  * Use `create(InterruptRunSchema)` to create a new message.
  */
 export const InterruptRunSchema: GenMessage<InterruptRun> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 17);
+  messageDesc(file_yanshi_v1_node, 18);
 
 /**
  * @generated from message yanshi.v1.DecideApproval
@@ -776,7 +862,7 @@ export type DecideApproval = Message<"yanshi.v1.DecideApproval"> & {
  * Use `create(DecideApprovalSchema)` to create a new message.
  */
 export const DecideApprovalSchema: GenMessage<DecideApproval> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 18);
+  messageDesc(file_yanshi_v1_node, 19);
 
 /**
  * @generated from message yanshi.v1.CloseSession
@@ -798,7 +884,7 @@ export type CloseSession = Message<"yanshi.v1.CloseSession"> & {
  * Use `create(CloseSessionSchema)` to create a new message.
  */
 export const CloseSessionSchema: GenMessage<CloseSession> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 19);
+  messageDesc(file_yanshi_v1_node, 20);
 
 /**
  * AnswerQuestion 回答 Agent 的 ask_user 提问（docs/design/m3-duplex-channel.md §7，ADR-0025）。
@@ -842,7 +928,7 @@ export type AnswerQuestion = Message<"yanshi.v1.AnswerQuestion"> & {
  * Use `create(AnswerQuestionSchema)` to create a new message.
  */
 export const AnswerQuestionSchema: GenMessage<AnswerQuestion> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 20);
+  messageDesc(file_yanshi_v1_node, 21);
 
 /**
  * CancelBackground 取消一个未了结的后台调用（ADR-0035）：设备上线后不再执行它，已投递的尽力取消。不开启新 Run，模型在之后
@@ -867,7 +953,7 @@ export type CancelBackground = Message<"yanshi.v1.CancelBackground"> & {
  * Use `create(CancelBackgroundSchema)` to create a new message.
  */
 export const CancelBackgroundSchema: GenMessage<CancelBackground> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 21);
+  messageDesc(file_yanshi_v1_node, 22);
 
 /**
  * @generated from message yanshi.v1.ClientResponse
@@ -924,7 +1010,7 @@ export type ClientResponse = Message<"yanshi.v1.ClientResponse"> & {
  * Use `create(ClientResponseSchema)` to create a new message.
  */
 export const ClientResponseSchema: GenMessage<ClientResponse> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 22);
+  messageDesc(file_yanshi_v1_node, 23);
 
 /**
  * @generated from message yanshi.v1.ClientError
@@ -956,7 +1042,7 @@ export type ClientError = Message<"yanshi.v1.ClientError"> & {
  * Use `create(ClientErrorSchema)` to create a new message.
  */
 export const ClientErrorSchema: GenMessage<ClientError> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 23);
+  messageDesc(file_yanshi_v1_node, 24);
 
 /**
  * Activity 报告本设备在一个已订阅 Session 中的状态，供其他设备显示在场（docs/design/m3-duplex-channel.md §6）。
@@ -990,7 +1076,7 @@ export type Activity = Message<"yanshi.v1.Activity"> & {
  * Use `create(ActivitySchema)` to create a new message.
  */
 export const ActivitySchema: GenMessage<Activity> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 24);
+  messageDesc(file_yanshi_v1_node, 25);
 
 /**
  * Presence 是一个已订阅 Session 当前的在场设备：订阅后先发一次，之后每次变化时发送全量。
@@ -1015,7 +1101,7 @@ export type Presence = Message<"yanshi.v1.Presence"> & {
  * Use `create(PresenceSchema)` to create a new message.
  */
 export const PresenceSchema: GenMessage<Presence> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 25);
+  messageDesc(file_yanshi_v1_node, 26);
 
 /**
  * @generated from message yanshi.v1.Viewer
@@ -1054,7 +1140,7 @@ export type Viewer = Message<"yanshi.v1.Viewer"> & {
  * Use `create(ViewerSchema)` to create a new message.
  */
 export const ViewerSchema: GenMessage<Viewer> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 26);
+  messageDesc(file_yanshi_v1_node, 27);
 
 /**
  * CallStart 在 Session 中开始一次 Call。成功时收到 CallEvent.ready，之后才发送音频；失败时收到 CallEvent.error。
@@ -1074,6 +1160,13 @@ export type CallStart = Message<"yanshi.v1.CallStart"> & {
    * @generated from field: string session_id = 2;
    */
   sessionId: string;
+
+  /**
+   * 实际播放器支持的能力，只能收紧连接协商的能力；缺省表示旧播放器。
+   *
+   * @generated from field: yanshi.v1.StreamFeatures player_features = 3;
+   */
+  playerFeatures?: StreamFeatures | undefined;
 };
 
 /**
@@ -1081,7 +1174,7 @@ export type CallStart = Message<"yanshi.v1.CallStart"> & {
  * Use `create(CallStartSchema)` to create a new message.
  */
 export const CallStartSchema: GenMessage<CallStart> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 27);
+  messageDesc(file_yanshi_v1_node, 28);
 
 /**
  * CallAudio 是麦克风音频：PCM 16 位小端、单声道、16000 Hz。按实时节奏发送，建议每帧 20 ms（640 字节）；
@@ -1106,7 +1199,7 @@ export type CallAudio = Message<"yanshi.v1.CallAudio"> & {
  * Use `create(CallAudioSchema)` to create a new message.
  */
 export const CallAudioSchema: GenMessage<CallAudio> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 28);
+  messageDesc(file_yanshi_v1_node, 29);
 
 /**
  * @generated from message yanshi.v1.CallControl
@@ -1121,6 +1214,27 @@ export type CallControl = Message<"yanshi.v1.CallControl"> & {
    * @generated from field: yanshi.v1.CallAction action = 2;
    */
   action: CallAction;
+
+  /**
+   * 打断所指的输出代次；打断时 0 专供旧协议，其他操作缺省。
+   *
+   * @generated from field: uint64 generation = 3;
+   */
+  generation: bigint;
+
+  /**
+   * 发起端生成的取消标识，关联停播回报；其他操作缺省。
+   *
+   * @generated from field: string cancel_id = 4;
+   */
+  cancelId: string;
+
+  /**
+   * 被控制的流标识，取服务端 CallStarted 事件 ID；旧协议缺省。
+   *
+   * @generated from field: string stream_id = 5;
+   */
+  streamId: string;
 };
 
 /**
@@ -1128,7 +1242,7 @@ export type CallControl = Message<"yanshi.v1.CallControl"> & {
  * Use `create(CallControlSchema)` to create a new message.
  */
 export const CallControlSchema: GenMessage<CallControl> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 29);
+  messageDesc(file_yanshi_v1_node, 30);
 
 /**
  * CallEvent 是网关发给发起设备的 Call 消息。其他设备经订阅看到日志中的 CallStarted / CallTranscript / CallEnded。
@@ -1204,7 +1318,7 @@ export type CallEvent = Message<"yanshi.v1.CallEvent"> & {
  * Use `create(CallEventSchema)` to create a new message.
  */
 export const CallEventSchema: GenMessage<CallEvent> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 30);
+  messageDesc(file_yanshi_v1_node, 31);
 
 /**
  * @generated from message yanshi.v1.CallReady
@@ -1233,6 +1347,20 @@ export type CallReady = Message<"yanshi.v1.CallReady"> & {
    * @generated from field: uint32 output_sample_rate = 4;
    */
   outputSampleRate: number;
+
+  /**
+   * 通话流标识，取服务端 CallStarted 事件 ID；旧协议缺省。
+   *
+   * @generated from field: string stream_id = 5;
+   */
+  streamId: string;
+
+  /**
+   * 连接能力与实际播放器能力的交集；未协商时缺省。
+   *
+   * @generated from field: yanshi.v1.StreamFeatures effective_features = 6;
+   */
+  effectiveFeatures?: StreamFeatures | undefined;
 };
 
 /**
@@ -1240,7 +1368,7 @@ export type CallReady = Message<"yanshi.v1.CallReady"> & {
  * Use `create(CallReadySchema)` to create a new message.
  */
 export const CallReadySchema: GenMessage<CallReady> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 31);
+  messageDesc(file_yanshi_v1_node, 32);
 
 /**
  * CallOutputAudio 是助手的语音：PCM 16 位小端、单声道，采样率见 CallReady。
@@ -1259,6 +1387,34 @@ export type CallOutputAudio = Message<"yanshi.v1.CallOutputAudio"> & {
    * @generated from field: string response_id = 2;
    */
   responseId: string;
+
+  /**
+   * 网关分配的输出代次；0 专供旧协议。
+   *
+   * @generated from field: uint64 generation = 3;
+   */
+  generation: bigint;
+
+  /**
+   * 代次内从 1 开始的音频片号；0 专供旧协议。
+   *
+   * @generated from field: uint64 chunk_seq = 4;
+   */
+  chunkSeq: bigint;
+
+  /**
+   * 音频片半开区间的起点，按源采样计；第一个采样为 0。
+   *
+   * @generated from field: uint64 start_sample = 5;
+   */
+  startSample: bigint;
+
+  /**
+   * 音频片半开区间的终点，按源采样计；指本片之后的第一个采样。
+   *
+   * @generated from field: uint64 end_sample = 6;
+   */
+  endSample: bigint;
 };
 
 /**
@@ -1266,7 +1422,7 @@ export type CallOutputAudio = Message<"yanshi.v1.CallOutputAudio"> & {
  * Use `create(CallOutputAudioSchema)` to create a new message.
  */
 export const CallOutputAudioSchema: GenMessage<CallOutputAudio> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 32);
+  messageDesc(file_yanshi_v1_node, 33);
 
 /**
  * @generated from message yanshi.v1.CallSpeech
@@ -1279,7 +1435,7 @@ export type CallSpeech = Message<"yanshi.v1.CallSpeech"> & {
  * Use `create(CallSpeechSchema)` to create a new message.
  */
 export const CallSpeechSchema: GenMessage<CallSpeech> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 33);
+  messageDesc(file_yanshi_v1_node, 34);
 
 /**
  * CallText 是转写：用户的话（识别中的与整句）与助手的话（增量与整句）。整句同时以 CallTranscript 写入日志。
@@ -1310,6 +1466,34 @@ export type CallText = Message<"yanshi.v1.CallText"> & {
    * @generated from field: string response_id = 4;
    */
   responseId: string;
+
+  /**
+   * 对应的输出代次；0 专供旧协议。
+   *
+   * @generated from field: uint64 generation = 5;
+   */
+  generation: bigint;
+
+  /**
+   * 代次内从 1 开始的文本片号；0 专供旧协议。
+   *
+   * @generated from field: uint64 chunk_seq = 6;
+   */
+  chunkSeq: bigint;
+
+  /**
+   * 可靠对齐的半开采样区间起点；缺省表示无证据，0 表示已知从首个源采样开始。
+   *
+   * @generated from field: optional uint64 align_start_sample = 7;
+   */
+  alignStartSample?: bigint | undefined;
+
+  /**
+   * 可靠对齐的半开采样区间终点；缺省表示无证据，0 表示已知为零。
+   *
+   * @generated from field: optional uint64 align_end_sample = 8;
+   */
+  alignEndSample?: bigint | undefined;
 };
 
 /**
@@ -1317,7 +1501,7 @@ export type CallText = Message<"yanshi.v1.CallText"> & {
  * Use `create(CallTextSchema)` to create a new message.
  */
 export const CallTextSchema: GenMessage<CallText> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 34);
+  messageDesc(file_yanshi_v1_node, 35);
 
 /**
  * @generated from message yanshi.v1.CallResponseDone
@@ -1327,6 +1511,27 @@ export type CallResponseDone = Message<"yanshi.v1.CallResponseDone"> & {
    * @generated from field: string response_id = 1;
    */
   responseId: string;
+
+  /**
+   * 完成生成的输出代次；0 专供旧协议。
+   *
+   * @generated from field: uint64 generation = 2;
+   */
+  generation: bigint;
+
+  /**
+   * 本代已生成的音频片总数；0 表示本代无音频片。
+   *
+   * @generated from field: uint64 total_chunks = 3;
+   */
+  totalChunks: bigint;
+
+  /**
+   * 本代已生成的源音频采样总数；0 表示本代无采样。
+   *
+   * @generated from field: uint64 total_samples = 4;
+   */
+  totalSamples: bigint;
 };
 
 /**
@@ -1334,7 +1539,122 @@ export type CallResponseDone = Message<"yanshi.v1.CallResponseDone"> & {
  * Use `create(CallResponseDoneSchema)` to create a new message.
  */
 export const CallResponseDoneSchema: GenMessage<CallResponseDone> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 35);
+  messageDesc(file_yanshi_v1_node, 36);
+
+/**
+ * @generated from message yanshi.v1.PlaybackAck
+ */
+export type PlaybackAck = Message<"yanshi.v1.PlaybackAck"> & {
+  /**
+   * 被确认的通话流标识，取服务端 CallStarted 事件 ID。
+   *
+   * @generated from field: string stream_id = 1;
+   */
+  streamId: string;
+
+  /**
+   * 被确认的输出代次；须非零，0 专供旧协议。
+   *
+   * @generated from field: uint64 generation = 2;
+   */
+  generation: bigint;
+
+  /**
+   * 同一终端、流与代次内从 1 开始的累计回报序号，用于去重。
+   *
+   * @generated from field: uint64 ack_seq = 3;
+   */
+  ackSeq: bigint;
+
+  /**
+   * 连续接收前缀首个未覆盖的源采样；缺省表示无证据，0 表示已知尚未接收。
+   *
+   * @generated from field: optional uint64 received_through = 4;
+   */
+  receivedThrough?: bigint | undefined;
+
+  /**
+   * 播放器实际消费的连续前缀首个未覆盖的源采样；缺省表示无证据，0 表示已知尚未播放。
+   *
+   * @generated from field: optional uint64 played_through = 5;
+   */
+  playedThrough?: bigint | undefined;
+
+  /**
+   * 按代次内音频片号报告的缺口，区间两端均包含；跨洞采样不推进连续水位。
+   *
+   * @generated from field: repeated yanshi.v1.StreamSequenceRange missing_chunks = 6;
+   */
+  missingChunks: StreamSequenceRange[];
+
+  /**
+   * 宿主已排空或停播清队，并已报告全部缺口，此代不会再消费。
+   *
+   * @generated from field: bool final = 7;
+   */
+  final: boolean;
+
+  /**
+   * 终端从收到或发起取消到实际停播的单调时钟耗时（微秒）；缺省无证据，0 表示已知为零。
+   *
+   * @generated from field: optional uint64 stop_elapsed_us = 8;
+   */
+  stopElapsedUs?: bigint | undefined;
+
+  /**
+   * 与此次停播对应的取消标识；非停播回报时缺省。
+   *
+   * @generated from field: string cancel_id = 9;
+   */
+  cancelId: string;
+};
+
+/**
+ * Describes the message yanshi.v1.PlaybackAck.
+ * Use `create(PlaybackAckSchema)` to create a new message.
+ */
+export const PlaybackAckSchema: GenMessage<PlaybackAck> = /*@__PURE__*/
+  messageDesc(file_yanshi_v1_node, 37);
+
+/**
+ * @generated from message yanshi.v1.StreamCancelled
+ */
+export type StreamCancelled = Message<"yanshi.v1.StreamCancelled"> & {
+  /**
+   * 文本流取 run_id，通话流取服务端 CallStarted 事件 ID。
+   *
+   * @generated from field: string stream_id = 1;
+   */
+  streamId: string;
+
+  /**
+   * 须停止并清空的代次；须非零，0 专供旧协议。
+   *
+   * @generated from field: uint64 generation = 2;
+   */
+  generation: bigint;
+
+  /**
+   * 此次取消的标识，用于关联 PlaybackAck 与三段取消证据。
+   *
+   * @generated from field: string cancel_id = 3;
+   */
+  cancelId: string;
+
+  /**
+   * 停止此代的原因码。
+   *
+   * @generated from field: string reason = 4;
+   */
+  reason: string;
+};
+
+/**
+ * Describes the message yanshi.v1.StreamCancelled.
+ * Use `create(StreamCancelledSchema)` to create a new message.
+ */
+export const StreamCancelledSchema: GenMessage<StreamCancelled> = /*@__PURE__*/
+  messageDesc(file_yanshi_v1_node, 38);
 
 /**
  * CallTask 是通话中派生的后台任务（run_task）的进展。
@@ -1361,7 +1681,7 @@ export type CallTask = Message<"yanshi.v1.CallTask"> & {
  * Use `create(CallTaskSchema)` to create a new message.
  */
 export const CallTaskSchema: GenMessage<CallTask> = /*@__PURE__*/
-  messageDesc(file_yanshi_v1_node, 36);
+  messageDesc(file_yanshi_v1_node, 39);
 
 /**
  * @generated from enum yanshi.v1.Risk

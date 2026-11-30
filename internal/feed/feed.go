@@ -248,13 +248,20 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 		*v1.Event_CallStarted, *v1.Event_CallTranscript, *v1.Event_CallEnded,
 		*v1.Event_DecisionMade, *v1.Event_BackgroundCancelled, *v1.Event_ScheduleCreated,
 		*v1.Event_ScheduleCancelled, *v1.Event_ScheduleFired, *v1.Event_ScheduleSkipped,
-		*v1.Event_ArtifactCopied:
+		*v1.Event_ArtifactCopied, *v1.Event_StreamEvidenceRecorded:
 	default:
 		return nil, false
 	}
 	// 已知 oneof 包装类型都是指针，接口中的空指针也表示没有载荷。
 	if reflect.ValueOf(payload).IsNil() {
 		return nil, false
+	}
+	if p, ok := payload.(*v1.Event_StreamEvidenceRecorded); ok {
+		if p.StreamEvidenceRecorded == nil {
+			return nil, false
+		}
+		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
+			Payload: &v1.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: publicStreamEvidence(p.StreamEvidenceRecorded)}}, true
 	}
 
 	// 信封、进程地址与循环状态仅供内部使用。二进制端侧通道也不得转发未知的顶层字段。
@@ -273,6 +280,26 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 		m.LoopState, m.LoopStateVersion = nil, ""
 	}
 	return cp, true
+}
+
+// publicStreamEvidence 只披露水位、范围及解释它们所需的元数据。受控引用和未知字段留在内部。
+func publicStreamEvidence(m *v1.StreamEvidenceRecorded) *v1.StreamEvidenceRecorded {
+	cp := &v1.StreamEvidenceRecorded{
+		StreamId: m.GetStreamId(), Generation: m.GetGeneration(), TerminalId: m.GetTerminalId(),
+		GeneratedThrough: m.GeneratedThrough, SentThrough: m.SentThrough, ReceivedThrough: m.ReceivedThrough,
+		PlayedThrough: m.PlayedThrough, PossiblyPlayedThrough: m.PossiblyPlayedThrough,
+		EvidenceVersion: m.GetEvidenceVersion(), PlaybackCapability: m.GetPlaybackCapability(), SampleRateHz: m.GetSampleRateHz(),
+		EndReason: m.GetEndReason(), UpperUnknown: m.GetUpperUnknown(), HasReliableAlignment: m.GetHasReliableAlignment(),
+	}
+	for _, gap := range m.GetMissingChunks() {
+		cp.MissingChunks = append(cp.MissingChunks, &v1.StreamSequenceRange{FromSeq: gap.GetFromSeq(), ThroughSeq: gap.GetThroughSeq()})
+	}
+	for _, segment := range m.GetConfirmedSegments() {
+		cp.ConfirmedSegments = append(cp.ConfirmedSegments, &v1.ConfirmedStreamSegment{
+			StartSample: segment.GetStartSample(), EndSample: segment.GetEndSample(),
+		})
+	}
+	return cp
 }
 
 // waitDeleted 在 Session 有删除记录时关闭 deleted。等待出错时退避后重试，与 waitHeads 相同。
