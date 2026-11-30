@@ -43,7 +43,7 @@ Memory {
 
 - `PUT /v1/end_users/{id}/consents/health` 登记同意，返回 `{kind, granted_at}`；`granted_at` 是平台侧可出示的同意记录，重复登记保留最初的时间。业务线未开启时 400，用户令牌 403。`DELETE` 撤回，`?purge=true` 一并删除该用户在本业务线的健康 Memory（连同被它们取代的、以别的类别记下的同一件事），返回删除条数。
 - 存储同档位（[M7](./m7-kernel-primitives.md) §8）：表 `end_user_consents(business_line, end_user, kind, granted_at)`，主键 `(business_line, end_user, kind)`，分片键为 EndUser；`kind` 目前只有 `health`，为将来的敏感类别留位置。登记"先查、后复查"EndUser 删除屏障，注销账号时删除（`Service.DeleteEndUser` 的固定清理路径与 Janitor 的到期再清理）。实现在 `internal/consent`（一致性套件 `consenttest`）。
-- 读缓存 5 秒（`consent.Cache`，由 `app.NewCore` 与管理接口、注销共用）：开启与撤回跨进程至多 5 秒生效，撤回在本进程立即失效缓存。`purge` 先撤回、再删除；其他进程在缓存期内仍可能写入，需要确保清除时可在 5 秒后再调用一次。
+- `source_revocations` 是按 EndUser 查询的权威撤回屏障。写入撤回版本后，跨进程的后续记忆读写与披露立即据此失效，授权放行无正向 TTL 缓存。`purge` 先撤回、再删除。见 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)。
 - 健康信息可用，当且仅当业务线开启且该 EndUser 已登记同意（`app.Core` 组合为 `memory.Service.Health`）。不可用时写入 `health` 类别被拒绝（工具返回原因，助手告诉用户无法记住；业务线未开启与该用户未同意给模型看的原因相同）；召回与检索也不包含该类别。只有健康信息的写入才读同意记录；预检查（`Check`）读不到同意记录时不下结论，由写入时再判断，读失败即写入失败。
 - **按内容认定，不只看类别。** 类别是模型自报的：家人的血压写成 `relationship` 曾绕过同意。内容中出现健康信息用词（`internal/memory/health.go`：过敏、血压、用药、失眠、焦虑、怀孕等）时，不论关于谁，都只能写入 `health`：未开启的业务线一律拒绝，并告诉 Agent 不要换个类别或说法；开启的业务线要求改用 `health` 重写。用词只收几乎只指身心健康的（不收"医生""感冒""压力"），宁可漏掉也不误伤；换个说法的健康信息仍靠写入指令。这是只收紧的规则，判断在写入时做、不回溯已有的记忆；同一件事之前以别的类别记下的，改写为 `health` 时不按重复处理，新的照常写入、旧的失效（§11）。这些检查不依赖存储（`memory.Service.Check`），Worker 在审批与写入闸门之前先做（[M0](./m0-core-primitives.md) §4）：注定被拒绝的写入不让用户批准一次无用的调用，后台整理也不因此挂起。
 - 跨业务线读取时，只有写入方业务线已开启、且已为该 EndUser 登记同意，健康信息才能经 Grant 被读取——即使用户授权了 `health` 类别。读取方业务线自己是否开启不影响。

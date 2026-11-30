@@ -11,9 +11,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/clock"
 	"yanshi/internal/ids"
 	"yanshi/internal/lifecycle"
+	"yanshi/internal/policy"
 )
 
 // Embedder 计算文本的嵌入向量（由模型网关提供）。
@@ -27,9 +29,14 @@ const DefaultMaxPerUser = 500
 // MaxContentRunes 是单条 Memory 的长度上限：Memory 应是一句陈述，而不是文档。
 const MaxContentRunes = 300
 
+type DisclosureChecker interface {
+	AuthorizeDisclosure(context.Context, policy.DisclosureRequest) (policy.DisclosureDecision, error)
+}
+
 type Service struct {
-	Store  Store
-	Grants Grants
+	Disclosure DisclosureChecker
+	Store      Store
+	Grants     Grants
 	// Embedder 与 EmbedModel（"provider/model"）都配置时按向量检索，否则按文本相似度检索。
 	Embedder   Embedder
 	EmbedModel string
@@ -244,10 +251,20 @@ func (s *Service) Save(ctx context.Context, r SaveRequest) (saved *Memory, err e
 		} else if checkErr != nil {
 			saved, err = nil, errors.Join(err, checkErr)
 		}
+		if err == nil && saved != nil {
+			policy.RecordRead(ctx, memoryTaint(r.BusinessLine, saved))
+		}
 	}()
 	content, until, err := s.check(ctx, r)
 	if err != nil {
 		return nil, err
+	}
+	t := policy.WriteContext(ctx, r.SessionID, r.CallID)
+	if err := s.authorizeWrite(ctx, r, t); err != nil {
+		return nil, err
+	}
+	if !t.ExpiresAt.IsZero() && (until.IsZero() || t.ExpiresAt.Before(until)) {
+		until = t.ExpiresAt
 	}
 	var id string
 	if r.CallID == "" {
@@ -263,6 +280,9 @@ func (s *Service) Save(ctx context.Context, r SaveRequest) (saved *Memory, err e
 		// 分片键与槽位不能代替归属检查。
 		if m.EndUser != r.EndUser || m.BusinessLine != r.BusinessLine || m.SourceSession != r.SessionID || m.SourceCall != r.CallID {
 			return nil, fmt.Errorf("%w: memory %s belongs to another invocation", ErrRejected, id)
+		}
+		if err := s.authorizeRead(ctx, r.BusinessLine, m); err != nil {
+			return nil, err
 		}
 		return m, nil
 	} else if !errors.Is(err, ErrNotFound) {
@@ -300,6 +320,9 @@ func (s *Service) Save(ctx context.Context, r SaveRequest) (saved *Memory, err e
 	}
 	if d != nil {
 		if old != nil {
+			if err := s.authorizeWrite(ctx, r, t); err != nil {
+				return nil, err
+			}
 			err = s.Store.Supersede(ctx, r.EndUser, old.ID, d.ID, now)
 		}
 		if err != nil {
@@ -329,6 +352,9 @@ func (s *Service) Save(ctx context.Context, r SaveRequest) (saved *Memory, err e
 			return nil, fmt.Errorf("embed: %w", err)
 		}
 		vec = &Vector{Model: s.EmbedModel, Values: v[0]}
+	}
+	if err := s.authorizeWrite(ctx, r, t); err != nil {
+		return nil, err
 	}
 	if err := s.Store.Put(ctx, m, vec); err != nil {
 		return nil, err
@@ -386,7 +412,8 @@ func (s *Service) duplicate(ctx context.Context, r SaveRequest, content string, 
 		if old != nil && m.ID == old.ID {
 			continue
 		}
-		if TextSimilarity(content, m.Content) >= DuplicateSimilarity && slices.Equal(literals(m.Content), lit) {
+		if s.authorizeRead(ctx, r.BusinessLine, m) == nil &&
+			TextSimilarity(content, m.Content) >= DuplicateSimilarity && slices.Equal(literals(m.Content), lit) {
 			return m, nil
 		}
 	}
@@ -402,11 +429,15 @@ func (s *Service) Related(ctx context.Context, m *Memory, limit int) ([]Hit, err
 	}
 	hits := make([]Hit, 0, len(all))
 	for _, x := range all {
-		if x.ID != m.ID {
+		if x.ID != m.ID && s.authorizeRead(ctx, m.BusinessLine, x) == nil {
 			hits = append(hits, Hit{Memory: x, Score: TextSimilarity(m.Content, x.Content)})
 		}
 	}
-	return rank(hits, limit), nil
+	hits = rank(hits, limit)
+	for _, hit := range hits {
+		policy.RecordRead(ctx, memoryTaint(m.BusinessLine, hit.Memory))
+	}
+	return hits, nil
 }
 
 // Forget 删除 EndUser 在业务线中的一条 Memory，以及被它取代的整条链：用户说"忘掉"时，它的历史也一并忘掉（§11）。
@@ -532,12 +563,15 @@ func (s *Service) search(ctx context.Context, endUser, reader, text string, limi
 		}
 		hits = rank(hits, len(hits))
 	}
-	hits = slices.DeleteFunc(hits, func(h Hit) bool { return h.BusinessLine != reader && !h.Valid(now) })
+	hits = slices.DeleteFunc(hits, func(h Hit) bool {
+		return (h.BusinessLine != reader && !h.Valid(now)) || s.authorizeRead(ctx, reader, h.Memory) != nil
+	})
 	if len(hits) > limit {
 		hits = hits[:limit]
 	}
 	for i := range hits {
 		hits[i].Recorded = s.Date(hits[i].CreatedAt)
+		policy.RecordRead(ctx, memoryTaint(reader, hits[i].Memory))
 	}
 	return hits, nil
 }
@@ -715,4 +749,73 @@ func (s *Service) RevokeGrant(ctx context.Context, endUser, businessLine, id str
 		return fmt.Errorf("%w: grant %s", ErrNotFound, id)
 	}
 	return s.Grants.Revoke(ctx, endUser, id, s.Clock.Now())
+}
+
+func (s *Service) authorizeWrite(ctx context.Context, r SaveRequest, t policy.TaintContext) error {
+	if s.Disclosure == nil && !t.Restricted() {
+		// 旧调用仍由原有健康许可与运行时写入闸门处理。
+		return nil
+	}
+	if r.Category == Health {
+		t.Labels = append(slices.Clone(t.Labels), "sensitivity:health", "consent:health")
+	}
+	if !persistableLabels(r, t.Labels) {
+		return policy.ErrDenied
+	}
+	checker := s.Disclosure
+	if checker == nil {
+		checker = &policy.Evaluator{Clock: s.Clock}
+	}
+	d, err := checker.AuthorizeDisclosure(ctx, policy.DisclosureRequest{Exit: policy.ExitMemoryScheduleWrite, TaintContext: t,
+		SessionID: r.SessionID, BusinessLine: r.BusinessLine, EndUser: r.EndUser, Destination: "memory", Local: true})
+	if err != nil || d.Decision != policy.Allow {
+		return errors.Join(policy.ErrDenied, err)
+	}
+	if !persistableLabels(r, d.Labels) {
+		return policy.ErrDenied
+	}
+	return nil
+}
+
+// 旧存储只持久保存类别。拒绝无法随记录继续约束的敏感标签。
+func persistableLabels(r SaveRequest, labels []string) bool {
+	for _, label := range labels {
+		if label != policy.UntrustedExternal && (r.Category != Health || (label != "consent:health" && label != "sensitivity:health")) &&
+			label != "origin:bl:"+r.BusinessLine {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) authorizeRead(ctx context.Context, reader string, m *Memory) error {
+	if s.Disclosure == nil || (reader == m.BusinessLine && m.Category != Health) {
+		return nil
+	}
+	t := memoryTaint(reader, m)
+	d, err := s.Disclosure.AuthorizeDisclosure(ctx, policy.DisclosureRequest{
+		Exit: policy.ExitMemoryScheduleWrite, Local: reader == m.BusinessLine,
+		BusinessLine: m.BusinessLine, EndUser: m.EndUser, SessionID: m.SourceSession,
+		Destination: "memory:" + reader, DestinationBusinessLine: reader, AllowedLabels: t.Labels, TaintContext: t,
+	})
+	if err != nil || d.Decision != policy.Allow {
+		return errors.Join(policy.ErrDenied, err)
+	}
+	return nil
+}
+
+func memoryTaint(reader string, m *Memory) policy.TaintContext {
+	t := policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM}
+	if m.Category == Health {
+		t.Labels = append(t.Labels, "sensitivity:health", "consent:health")
+		t.HealthOrigins = []string{m.BusinessLine}
+	}
+	if reader != m.BusinessLine {
+		t.Labels = append(t.Labels, "origin:bl:"+m.BusinessLine)
+	}
+	if len(t.Labels) == 0 {
+		return policy.TaintContext{}
+	}
+	t.Sources = []policy.SourceRef{{BusinessLine: m.BusinessLine, Kind: "memory", ID: m.ID, VersionRef: reader}}
+	return t
 }

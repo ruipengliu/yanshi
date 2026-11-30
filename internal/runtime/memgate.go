@@ -34,7 +34,7 @@ var (
 // tainted 报告当前模型上下文中是否有不是用户原话的内容（来源见 session.Provenance，ADR-0052）：外部内容、旁听中他人的话、
 // 别的模型的转述、平台定时；压缩摘要可能概括了它们，委托的子 Session 的任务由父 Run 的模型写成，都不能单独提供用户原话的依据。
 func tainted(st *session.State) bool {
-	if st.Compaction != nil || st.Created.GetParent() != nil {
+	if st.Compaction != nil || st.Created.GetParent() != nil || st.SessionTaintContext().Untrusted() {
 		return true
 	}
 	return slices.ContainsFunc(st.Pieces(), func(p session.Piece) bool { return p.From != session.FromUser })

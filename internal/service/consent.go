@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"yanshi/internal/consent"
 	"yanshi/internal/lifecycle"
+	"yanshi/internal/revocation"
+	"yanshi/internal/summary"
 )
 
 // ConsentStatus 是 EndUser 在业务线中一类信息的单独同意。GrantedAt 是平台侧可出示的同意记录：业务线登记同意的时间，
@@ -32,7 +35,7 @@ func (s *Service) checkConsent(bl, eu string, kind consent.Kind) error {
 	return nil
 }
 
-// GetAuthoritativeConsent 在敏感披露前直读同意与 EndUser 删除屏障。零时间表示当前未授权。
+// GetAuthoritativeConsent 在敏感披露前直读同意、撤回与 EndUser 删除屏障。零时间表示当前未授权。
 func (s *Service) GetAuthoritativeConsent(ctx context.Context, bl, eu string, kind consent.Kind) (time.Time, error) {
 	if err := s.checkConsent(bl, eu, kind); err != nil {
 		return time.Time{}, err
@@ -44,11 +47,20 @@ func (s *Service) GetAuthoritativeConsent(ctx context.Context, bl, eu string, ki
 	if err != nil || at.IsZero() {
 		return time.Time{}, err
 	}
-	deleted, err := lifecycle.EndUserDeleted(ctx, s.Deletions, bl, eu)
-	if err != nil || deleted {
+	revoked, err := s.consentRevoked(ctx, bl, eu, kind, at)
+	if err != nil || revoked {
 		return time.Time{}, err
 	}
 	return at, nil
+}
+
+func (s *Service) consentRevoked(ctx context.Context, bl, eu string, kind consent.Kind, at time.Time) (bool, error) {
+	if s.Revocations == nil {
+		return lifecycle.EndUserDeleted(ctx, s.Deletions, bl, eu)
+	}
+	checker := revocation.Checker{Store: s.Revocations, Deletions: s.Deletions}
+	revoked, _, err := checker.IsRevoked(ctx, bl, eu, []summary.SourceVersion{{Kind: "consent", ID: string(kind), Epoch: consentEpoch(at)}})
+	return revoked, err
 }
 
 func (s *Service) healthConsentEnabled(bl string) bool {
@@ -72,7 +84,21 @@ func (s *Service) PutConsent(ctx context.Context, bl, eu string, kind consent.Ki
 	if deleted {
 		return nil, ErrNotFound
 	}
-	writeErr := s.Consents.Put(ctx, bl, eu, kind, s.Store.Clock.Now())
+	grantAt := s.Store.Clock.Now()
+	if s.Revocations != nil {
+		rev, found, err := s.Revocations.Get(ctx, consentRevocationKey(bl, eu, kind))
+		if err != nil {
+			return nil, err
+		}
+		if found && rev.MinValidEpoch == math.MaxInt64 {
+			return nil, fmt.Errorf("%w: consent was permanently withdrawn", ErrConflict)
+		}
+		// 同一微秒内重授权和节点时钟回拨都不能使新同意落在撤回屏障之前。
+		if found && consentEpoch(grantAt) < rev.MinValidEpoch {
+			grantAt = time.UnixMicro(int64(rev.MinValidEpoch)).UTC()
+		}
+	}
+	writeErr := s.Consents.Put(ctx, bl, eu, kind, grantAt)
 	// 请求取消不代表没有提交；复查也不能依赖请求仍然存活。
 	checkCtx := context.WithoutCancel(ctx)
 	withdraw := func(ctx context.Context, _ *lifecycle.EndUserTombstone) error {
@@ -89,25 +115,56 @@ func (s *Service) PutConsent(ctx context.Context, bl, eu string, kind consent.Ki
 	if writeErr != nil {
 		return nil, writeErr
 	}
-	at, err := s.Consents.Get(ctx, bl, eu, kind)
+	at, err := consent.GetAuthoritative(ctx, s.Consents, bl, eu, kind)
 	if err != nil {
 		return nil, err
 	}
-	if at.IsZero() {
+	revoked := at.IsZero()
+	if !revoked && s.Revocations != nil {
+		revoked, err = s.consentRevoked(ctx, bl, eu, kind, at)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if revoked {
 		// 与同时到达的撤回交错：以撤回为准，调用方重试即可。
 		return nil, fmt.Errorf("%w: consent was withdrawn concurrently", ErrConflict)
 	}
 	return &ConsentStatus{Kind: kind, GrantedAt: &at}, nil
 }
 
-// DeleteConsent 撤回 EndUser 对一类信息的单独同意。直读立即看到撤回，旧健康 Memory 路径的跨进程缓存至多保留 consent.CacheTTL。
+// DeleteConsent 撤回 EndUser 对一类信息的单独同意，权威屏障先于同意记录删除生效。
 // 是否清除已有数据由调用方决定（ADR-0022 修订第 3 条）。业务线未开启健康信息时也允许撤回健康同意。
 func (s *Service) DeleteConsent(ctx context.Context, bl, eu string, kind consent.Kind) (*ConsentStatus, error) {
 	if err := s.checkConsent(bl, eu, kind); err != nil {
 		return nil, err
 	}
-	if err := s.Consents.Delete(ctx, bl, eu, kind); err != nil {
+
+	if s.Revocations != nil {
+		grantedAt, err := consent.GetAuthoritative(ctx, s.Consents, bl, eu, kind)
+		if err != nil {
+			return nil, err
+		}
+		now := s.Store.Clock.Now()
+		_, err = s.Revocations.Revoke(ctx, revocation.Record{
+			Key:           consentRevocationKey(bl, eu, kind),
+			MinValidEpoch: min(max(consentEpoch(now), consentEpoch(grantedAt))+1, math.MaxInt64), RevokedAt: now, UpdatedAt: now, Reason: "consent_withdrawn",
+		})
+		if errors.Is(err, revocation.ErrDeleted) {
+			return &ConsentStatus{Kind: kind}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := s.Consents.Delete(context.WithoutCancel(ctx), bl, eu, kind); err != nil {
 		return nil, err
 	}
 	return &ConsentStatus{Kind: kind}, nil
+}
+
+func consentEpoch(at time.Time) uint64 { return uint64(max(0, at.UnixMicro())) }
+
+func consentRevocationKey(bl, eu string, kind consent.Kind) revocation.Key {
+	return revocation.Key{BusinessLine: bl, EndUser: eu, Kind: "consent", ID: string(kind)}
 }

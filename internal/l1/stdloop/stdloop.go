@@ -1,0 +1,323 @@
+// Package stdloop 实现标准模型循环的用户态决策与上下文策略。
+package stdloop
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"google.golang.org/protobuf/proto"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/model"
+	"yanshi/internal/runtime/decisionstep"
+	"yanshi/sdk/go/orchestrator"
+)
+
+type Loop struct {
+	Model     model.Provider
+	Summaries SummaryIO
+	// Resolve 为远端入口提供受信的公开 Agent 配置和受管读取函数。
+	Resolve func(context.Context, *v1.DecideRequest) (decisionstep.Step, error)
+}
+
+func (l Loop) PrepareExecution(ctx context.Context, step decisionstep.Step) (decisionstep.Plan, error) {
+	models := step.Request.GetAllowedModels()
+	if len(models) == 0 || models[0] == "" {
+		return decisionstep.Plan{}, errors.New("standard loop requires an allowed model")
+	}
+	req := &model.Request{Model: models[0], System: step.Instructions, Messages: transcript(step), Tools: step.Tools}
+	if step.Tools == nil {
+		for _, cap := range step.Request.GetCapabilities() {
+			req.Tools = append(req.Tools, model.ToolSpec{
+				Name: cap.GetCapabilityId(), Description: cap.GetDescription(), InputSchema: cap.GetParamsSchemaJson(),
+			})
+		}
+		slices.SortStableFunc(req.Tools, func(a, b model.ToolSpec) int { return strings.Compare(a.Name, b.Name) })
+	}
+	if step.ReadMedia != nil {
+		inlineMedia(ctx, req.Messages, step.ReadMedia)
+	}
+	through, usePrefix := planCompaction(step, req)
+	return decisionstep.Plan{Request: req, CompactThrough: through, UsePrefix: usePrefix}, nil
+}
+
+func (l Loop) DecideExecution(ctx context.Context, step decisionstep.Step, plan decisionstep.Plan, onDelta func(model.Delta)) (*decisionstep.Result, error) {
+	if l.Model == nil || plan.Request == nil || !slices.Contains(step.Request.GetAllowedModels(), plan.Request.Model) {
+		return nil, errors.New("standard loop model is not configured or allowed")
+	}
+	response, err := l.Model.Generate(ctx, plan.Request, onDelta)
+	if err != nil {
+		return nil, err
+	}
+	if response == nil {
+		return nil, errors.New("empty model response")
+	}
+	return &decisionstep.Result{Response: response, Proposal: newProposal(step.Request, len(response.ToolCalls) != 0)}, nil
+}
+
+func newProposal(req *v1.DecideRequest, more bool) *v1.Proposal {
+	kind := v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE
+	barrier := v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS
+	if more {
+		kind = v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS
+	}
+	return &v1.Proposal{
+		ProposalId: fmt.Sprintf("standard_%x", sha256.Sum256(fmt.Appendf(nil, "%q:%d", req.GetExecId(), req.GetStateRev()))),
+		ExecId:     req.GetExecId(), ExecEpoch: req.GetExecEpoch(), ExpectedStateRev: req.GetStateRev(),
+		ConsumedSeq: req.GetFactsThrough(), Barrier: barrier, Control: &v1.WaitOrDone{Kind: kind},
+	}
+}
+
+const snapshotVersion = "stdloop.v1"
+
+// HandleDecide 提供独立入口。精确状态保留工具配对所需的转录，超出内联上限时停止提交。
+func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+	if l.Resolve == nil {
+		return nil, errors.New("standard loop definitions are unavailable")
+	}
+	step, err := l.Resolve(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if step.Request == nil {
+		step.Request = req
+	}
+	checkpoint := &v1.LoopStepRequest{}
+	if req.GetExactSnapshotArtifactRef() != "" {
+		return nil, errors.New("standard loop snapshot reader is unavailable")
+	}
+	if len(req.GetExactSnapshot()) != 0 || req.GetBizStateVersion() != "" {
+		if req.GetBizStateVersion() != snapshotVersion || proto.Unmarshal(req.GetExactSnapshot(), checkpoint) != nil {
+			return nil, errors.New("invalid standard loop snapshot")
+		}
+	}
+	if len(checkpoint.GetMessages()) != 0 {
+		facts, err := restoreCheckpoint(checkpoint.GetMessages(), checkpoint.GetStateVersion(), req)
+		if err != nil {
+			return nil, err
+		}
+		view := proto.CloneOf(step.Request)
+		view.NewFacts = append(facts, view.NewFacts...)
+		slices.SortStableFunc(view.NewFacts, func(a, b *v1.Event) int { return cmp.Compare(a.GetSeq(), b.GetSeq()) })
+		step.Request = view
+	}
+	if err := l.applyValidSummary(ctx, &step); err != nil {
+		return nil, err
+	}
+	plan, err := l.PrepareExecution(ctx, step)
+	if err != nil {
+		return nil, err
+	}
+	if plan.CompactThrough > 0 {
+		return l.summarize(ctx, req, step, plan)
+	}
+	result, err := l.DecideExecution(ctx, step, plan, nil)
+	if err != nil {
+		return nil, err
+	}
+	messages := plan.Request.Messages
+	if step.Compaction != nil {
+		messages = messages[1:]
+	}
+	return wireProposal(req, messages, result)
+}
+
+func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decisionstep.Result) (*v1.Proposal, error) {
+	p := result.Proposal
+	p.BizStateVersion = snapshotVersion
+	if len(result.Response.Content) > 0 {
+		body, err := outputJSON(result.Response.Content)
+		if err != nil {
+			return nil, err
+		}
+		intent := &v1.EffectIntent{IntentId: p.GetProposalId() + "_output", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: body}
+		if err := orchestrator.BindIntent(intent, orchestrator.EffectTarget{
+			Recipient: outputRecipient(req), Resource: req.GetSessionId(), Texts: []string{model.Text(result.Response.Content)},
+		}); err != nil {
+			return nil, err
+		}
+		p.Intents = append(p.Intents, intent)
+	}
+	allowed := make(map[string]string, len(req.GetCapabilities()))
+	for _, cap := range req.GetCapabilities() {
+		allowed[cap.GetCapabilityId()] = cap.GetCapabilityVersion()
+	}
+	if p.GetControl().GetKind() == v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
+		return p, nil
+	}
+	checkpoint := &v1.LoopStepRequest{StateVersion: p.GetProposalId()}
+	for _, m := range messages {
+		checkpoint.Messages = append(checkpoint.Messages, &v1.LoopMessage{
+			Role: string(m.Role), Content: m.Content, ToolCalls: m.ToolCalls, ToolCallId: m.ToolCallID,
+		})
+	}
+	assistant := &v1.LoopMessage{Role: string(model.RoleAssistant), Content: result.Response.Content}
+	for i, call := range result.Response.ToolCalls {
+		version := allowed[call.GetCapability()]
+		if version == "" || !json.Valid([]byte(call.GetArgumentsJson())) {
+			return nil, errors.New("model returned an invalid capability call")
+		}
+		id := fmt.Sprintf("%s_call_%d", p.GetProposalId(), i)
+		intent := &v1.EffectIntent{
+			IntentId: id, Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: call.GetCapability(),
+			CapabilityVersion: version, ParamsJson: []byte(call.GetArgumentsJson()),
+		}
+		meta := req.GetOptionalMeta()
+		if err := orchestrator.BindIntent(intent, orchestrator.EffectTarget{
+			Recipient: meta["recipient."+call.GetCapability()], Resource: meta["resource."+call.GetCapability()],
+			Texts: []string{call.GetArgumentsJson()},
+		}); err != nil {
+			return nil, err
+		}
+		p.Intents = append(p.Intents, intent)
+		p.Control.EffectIds = append(p.Control.EffectIds, id)
+		copy := proto.CloneOf(call)
+		copy.CallId = id
+		assistant.ToolCalls = append(assistant.ToolCalls, copy)
+	}
+	checkpoint.Messages = append(checkpoint.Messages, assistant)
+	raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(checkpoint)
+	if err != nil || len(raw) > 64<<10 {
+		return nil, errors.New("standard loop snapshot exceeds inline limit")
+	}
+	p.NewExactSnapshot = raw
+	return p, nil
+}
+
+func outputRecipient(req *v1.DecideRequest) string {
+	if recipient := req.GetOptionalMeta()["end_user"]; recipient != "" {
+		return recipient
+	}
+	for _, fact := range req.GetNewFacts() {
+		if created := fact.GetSessionCreated(); created != nil {
+			return created.GetEndUser()
+		}
+	}
+	return ""
+}
+
+func outputJSON(content []*v1.ContentBlock) ([]byte, error) {
+	for _, block := range content {
+		if block.GetText() == nil {
+			return nil, errors.New("standard loop wire output must contain text blocks")
+		}
+	}
+	return json.Marshal(struct {
+		Text string `json:"text"`
+	}{model.Text(content)})
+}
+
+// RestoreFacts 以持久效果证据补齐上一步的工具结果，再追加新事实。
+func RestoreFacts(messages []*v1.LoopMessage, proposalID string, req *v1.DecideRequest) ([]*v1.Event, error) {
+	previous, err := restoreCheckpoint(messages, proposalID, req)
+	if err != nil {
+		return nil, err
+	}
+	return append(previous, req.GetNewFacts()...), nil
+}
+
+func restoreCheckpoint(messages []*v1.LoopMessage, proposalID string, req *v1.DecideRequest) ([]*v1.Event, error) {
+	if len(messages) == 0 || proposalID == "" {
+		return nil, errors.New("invalid model checkpoint")
+	}
+	// 提案提交时，ConsumedSeq 是检查点内旧转录的事实水位。摘要发布保留这个水位，
+	// 因此可把旧转录作为一个区间处理，避免在无法再区分各消息来源的位置切割。
+	var previous []*v1.Event
+	for _, msg := range messages {
+		event := &v1.Event{Seq: req.GetConsumedSeq()}
+		switch model.Role(msg.GetRole()) {
+		case model.RoleAssistant:
+			event.Payload = &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{Content: msg.GetContent(), ToolCalls: msg.GetToolCalls()}}
+		case model.RoleTool:
+			event.Payload = &v1.Event_ToolResult{ToolResult: &v1.ToolResult{CallId: msg.GetToolCallId(), Content: msg.GetContent()}}
+		case model.RoleUser:
+			event.Payload = &v1.Event_Steered{Steered: &v1.Steered{Input: msg.GetContent()}}
+		default:
+			return nil, errors.New("unknown snapshot message role")
+		}
+		previous = append(previous, event)
+	}
+	// 内核在 ProposalAccepted 中按意图顺序给出正式效果 ID。
+	fresh := req.GetNewFacts()
+	last := previous[len(previous)-1]
+	var waiting []string
+	for _, fact := range fresh {
+		if p := fact.GetProposalAccepted(); p.GetProposalId() == proposalID && p.GetExecId() == req.GetExecId() {
+			last.Seq = fact.GetSeq()
+			waiting = p.GetWaitEffectIds()
+			break
+		}
+	}
+	calls := last.GetAssistantMessage().GetToolCalls()
+	if len(calls) == 0 || len(calls) != len(waiting) {
+		return nil, errors.New("standard loop effect mapping is unavailable")
+	}
+	outcomes := make(map[string]*v1.Event)
+	dispatched := make(map[string]bool)
+	for _, fact := range fresh {
+		switch event := fact.GetPayload().(type) {
+		case *v1.Event_EffectDispatched:
+			dispatched[event.EffectDispatched.GetEffectId()] = true
+		case *v1.Event_EffectCancelRequested:
+			id := event.EffectCancelRequested.GetEffectId()
+			if !dispatched[id] && outcomes[id] == nil {
+				outcomes[id] = &v1.Event{Seq: fact.GetSeq(), Payload: &v1.Event_EffectEvidenceRecorded{
+					EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED},
+				}}
+			}
+		case *v1.Event_EffectEvidenceRecorded:
+			if e := event.EffectEvidenceRecorded; e.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED {
+				outcomes[e.GetEffectId()] = fact
+			}
+		}
+	}
+	for i, id := range waiting {
+		fact := outcomes[id]
+		outcome := fact.GetEffectEvidenceRecorded()
+		switch outcome.GetOutcomeKnowledge() {
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+			v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+		default:
+			return nil, errors.New("standard loop effect result is unavailable")
+		}
+		content := model.TextBlocks(fmt.Sprintf("effect %s: %s", id, outcome.GetOutcomeKnowledge()))
+		if ref := outcome.GetEvidenceRef(); ref != "" {
+			content = append(content, model.TextBlocks(ref)...)
+		}
+		previous = append(previous, &v1.Event{Seq: fact.GetSeq(), Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{
+			CallId: calls[i].GetCallId(), Content: content,
+			IsError: outcome.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		}}})
+	}
+	return previous, nil
+}
+
+func inlineMedia(ctx context.Context, messages []model.Message, read decisionstep.MediaReader) {
+	for i, msg := range messages {
+		if msg.Role != model.RoleUser {
+			continue
+		}
+		var blocks []*v1.ContentBlock
+		for _, b := range msg.Content {
+			media := b.GetMedia()
+			id, ok := strings.CutPrefix(media.GetUri(), "artifact://")
+			mime := media.GetMimeType()
+			if ok && id != "" && media.GetSize() <= 4<<20 &&
+				(strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "audio/")) {
+				if data, err := read(ctx, id); err == nil {
+					b = &v1.ContentBlock{Kind: &v1.ContentBlock_Media{Media: &v1.Media{
+						MimeType: mime, Name: media.GetName(), Size: media.GetSize(), Uri: media.GetUri(), Data: data,
+					}}}
+				}
+			}
+			blocks = append(blocks, b)
+		}
+		messages[i].Content = blocks
+	}
+}

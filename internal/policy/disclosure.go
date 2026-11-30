@@ -1,0 +1,387 @@
+package policy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/artifact"
+	"yanshi/internal/clock"
+	"yanshi/internal/consent"
+	"yanshi/internal/summary"
+)
+
+var ErrDenied = errors.New("disclosure denied")
+
+type ExitKind uint8
+
+const (
+	ExitReplyArtifact ExitKind = iota + 1
+	ExitInteractionCard
+	ExitCapabilityAdapter
+	ExitMemoryScheduleWrite
+	ExitExternalLoop
+	ExitThirdPartyA2A
+)
+
+type DisclosureRequest struct {
+	Exit ExitKind
+	TaintContext
+	SessionID, BusinessLine, EndUser     string
+	Destination, DestinationBusinessLine string
+	Local                                bool
+	AllowedLabels                        []string
+	Capability                           *v1.CapabilityVersion
+	ArtifactRefs                         []string
+	MandatoryValidator                   v1.MandatoryValidator
+	// AllowUntrusted 仅适用于目的端显式允许的非敏感数据。
+	AllowUntrusted bool
+	// ReadOnly 区分读取既有定时与创建新写入。
+	ReadOnly bool
+}
+
+type DisclosureDecision struct {
+	Decision             Decision
+	RequiredApproval     bool
+	Labels               []string
+	Destinations         []string
+	RestrictDestinations bool
+}
+
+type RiskHook interface {
+	TightenDisclosure(context.Context, DisclosureRequest, DisclosureDecision) (DisclosureDecision, error)
+}
+
+type AuthoritativeRevocations interface {
+	CheckAuthoritative(context.Context, string, string, []summary.SourceVersion) (bool, string, error)
+}
+
+type ArtifactCheck func(context.Context, string, string) (*artifact.Meta, error)
+
+type Evaluator struct {
+	Consents    consent.Store
+	Revocations AuthoritativeRevocations
+	// CheckMemorySource 核验记忆归属及授予读取方的当前授权。
+	CheckMemorySource  func(context.Context, string, string, summary.SourceVersion) (bool, string, error)
+	ArtifactBlocked    ArtifactCheck
+	Clock              clock.Clock
+	CheckContext       func(context.Context) error
+	MandatoryValidator v1.MandatoryValidator
+	Hooks              []RiskHook
+}
+
+func deny(reason string, err error) (DisclosureDecision, error) {
+	return DisclosureDecision{Decision: Deny}, fmt.Errorf("%w: %s: %w", ErrDenied, reason, err)
+}
+
+func denied(reason string) (DisclosureDecision, error) {
+	return DisclosureDecision{Decision: Deny}, fmt.Errorf("%w: %s", ErrDenied, reason)
+}
+
+// CheckBoundary 核对纯数据约束，可在 Session 事务内再次执行。
+func CheckBoundary(req DisclosureRequest) ([]string, error) {
+	if req.Exit < ExitReplyArtifact || req.Exit > ExitThirdPartyA2A || provenanceRank(req.Provenance) == 7 {
+		return nil, fmt.Errorf("%w: unknown exit or provenance", ErrDenied)
+	}
+	t := Merge(req.TaintContext, TaintContext{})
+	labels, err := NormalizeLabels(t.Labels)
+	if err != nil {
+		return nil, err
+	}
+	if req.RestrictDestinations && (req.Destination == "" || !slices.Contains(req.Destinations, req.Destination)) {
+		return nil, fmt.Errorf("%w: destination outside permitted scope", ErrDenied)
+	}
+	if req.RestrictCapabilities && req.Capability != nil && len(IntersectCapabilityScope(req.CapabilityScope, []*v1.CapabilityVersion{req.Capability})) == 0 {
+		return nil, fmt.Errorf("%w: capability version outside permitted scope", ErrDenied)
+	}
+	line := req.DestinationBusinessLine
+	if line == "" && req.Local {
+		line = req.BusinessLine
+	}
+	local := req.Local && line == req.BusinessLine && req.Exit != ExitExternalLoop && req.Exit != ExitThirdPartyA2A
+	ownerReply := local && req.EndUser != "" && req.Destination == req.EndUser &&
+		(req.Exit == ExitReplyArtifact || req.Exit == ExitInteractionCard)
+	for _, label := range labels {
+		origin, fromLine := strings.CutPrefix(label, businessLinePrefix)
+		foreign := fromLine && origin != line
+		if foreign && ownerReply && !slices.Contains(t.UnboundOrigins, origin) && slices.ContainsFunc(req.Sources, func(s SourceRef) bool {
+			return s.Kind == "memory" && s.ID != "" && s.BusinessLine == origin && s.VersionRef == line
+		}) {
+			// 静态检查只认绑定的来源。权威检查随后验证这条记忆及其 Grant。
+			foreign = false
+		}
+		if (!local || req.AllowedLabels != nil || foreign || label == ThirdParty) &&
+			!slices.Contains(req.AllowedLabels, label) {
+			return nil, fmt.Errorf("%w: destination does not admit data labels", ErrDenied)
+		}
+	}
+	return labels, nil
+}
+
+func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureRequest) (DisclosureDecision, error) {
+	if e == nil {
+		e = &Evaluator{}
+	}
+	if e.CheckContext != nil {
+		if err := e.CheckContext(ctx); err != nil {
+			return deny("invalid storage context", err)
+		}
+	}
+	labels, err := CheckBoundary(req)
+	if err != nil {
+		return DisclosureDecision{Decision: Deny}, err
+	}
+	for _, c := range req.Mandatory {
+		if c.GetKind() == "" || c.GetVersion() == 0 ||
+			!((e.MandatoryValidator != nil && e.MandatoryValidator(c)) ||
+				(req.MandatoryValidator != nil && req.MandatoryValidator(c))) {
+			return denied("unknown mandatory constraint")
+		}
+	}
+	if !req.ExpiresAt.IsZero() || req.ExplicitApproved {
+		if e.Clock == nil {
+			return denied("clock unavailable")
+		}
+		now := e.Clock.Now()
+		if (!req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt)) ||
+			(req.ExplicitApproved && !now.Before(req.ApprovalExpiresAt)) {
+			return denied("disclosure or approval expired")
+		}
+	}
+	d := DisclosureDecision{Labels: labels, Destinations: slices.Clone(req.Destinations), RestrictDestinations: req.RestrictDestinations}
+	if needsApproval(req, labels) {
+		d.Decision, d.RequiredApproval = RequireApproval, true
+	}
+	for _, hook := range e.Hooks {
+		if hook == nil {
+			return denied("risk hook unavailable")
+		}
+		// Hook 只拿到可独立修改的值，基础裁决和实际请求仍由内核持有。
+		view := cloneRequest(req)
+		view.Labels = slices.Clone(d.Labels)
+		view.Destinations, view.RestrictDestinations = slices.Clone(d.Destinations), d.RestrictDestinations
+		current := d
+		current.Labels, current.Destinations = slices.Clone(d.Labels), slices.Clone(d.Destinations)
+		result, err := hook.TightenDisclosure(ctx, view, current)
+		if err != nil {
+			return deny("risk hook failed", err)
+		}
+		d = Tighten(d, result)
+	}
+	if d.Decision == Deny {
+		return denied("risk hook denied disclosure")
+	}
+	if !slices.Contains(labels, "consent:health") && slices.Contains(d.Labels, "consent:health") {
+		// Hook 新加的健康分类没有既有来源绑定。
+		req.HealthOrigins = []string{""}
+	}
+	addedOrigins := slices.DeleteFunc(OriginBusinessLines(d.Labels), func(origin string) bool {
+		return slices.Contains(labels, businessLinePrefix+origin)
+	})
+	req.UnboundOrigins = slices.Concat(req.UnboundOrigins, addedOrigins)
+	req.Labels, req.Destinations, req.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
+	if _, err := CheckBoundary(req); err != nil {
+		return DisclosureDecision{Decision: Deny}, err
+	}
+	if needsApproval(req, d.Labels) {
+		d.Decision, d.RequiredApproval = RequireApproval, true
+	}
+	if err := e.checkAuthorities(ctx, req); err != nil {
+		return deny("authority check failed", err)
+	}
+	if d.RequiredApproval && req.ExplicitApproved {
+		d.Decision = Allow
+	}
+	return d, nil
+}
+
+func needsApproval(req DisclosureRequest, labels []string) bool {
+	if !(req.Untrusted() || req.Provenance == v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE) {
+		return false
+	}
+	if req.Exit == ExitReplyArtifact || (req.Exit == ExitMemoryScheduleWrite && req.ReadOnly && req.Local) {
+		return false
+	}
+	return !req.AllowUntrusted || sensitive(labels)
+}
+
+func (e *Evaluator) checkAuthorities(ctx context.Context, req DisclosureRequest) error {
+	for _, kind := range ConsentKinds(req.Labels) {
+		origins := append(OriginBusinessLines(req.Labels), "")
+		if kind == consent.Health {
+			origins = req.healthOrigins()
+		}
+		checked := map[string]bool{}
+		for _, origin := range origins {
+			line := origin
+			if line == "" {
+				line = req.BusinessLine
+			}
+			if checked[line] {
+				continue
+			}
+			checked[line] = true
+			if err := e.checkConsent(ctx, line, req.EndUser, kind); err != nil {
+				return err
+			}
+		}
+	}
+	sources := slices.Clone(req.Sources)
+	refs := slices.Clone(req.ArtifactRefs)
+	slices.Sort(refs)
+	for _, ref := range slices.Compact(refs) {
+		id, ok := artifact.ParseURI(ref)
+		if !ok || e.ArtifactBlocked == nil || req.SessionID == "" {
+			return errors.New("artifact check unavailable")
+		}
+		meta, err := e.ArtifactBlocked(ctx, req.SessionID, id)
+		if err != nil {
+			return err
+		}
+		if meta == nil || meta.ID != id || meta.SessionID != req.SessionID || meta.Blocked() {
+			return artifact.ErrNotFound
+		}
+		if e.Revocations != nil {
+			sources = append(sources, SourceRef{Kind: "artifact", ID: id, VersionRef: ref})
+		}
+	}
+	byLine := map[string][]summary.SourceVersion{}
+	var lines []string
+	for _, source := range Merge(TaintContext{Sources: sources}, TaintContext{}).Sources {
+		if source.Kind == "" || source.ID == "" {
+			return errors.New("invalid source reference")
+		}
+		line := source.BusinessLine
+		if line == "" {
+			line = req.BusinessLine
+		}
+		if _, ok := byLine[line]; !ok {
+			lines = append(lines, line)
+		}
+		byLine[line] = append(byLine[line], summary.SourceVersion{Kind: source.Kind, ID: source.ID,
+			Epoch: source.Epoch, VersionRef: source.VersionRef})
+	}
+	for _, line := range lines {
+		if err := e.checkSources(ctx, line, req.EndUser, byLine[line]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Evaluator) checkConsent(ctx context.Context, line, user string, kind consent.Kind) error {
+	if e.Consents == nil || line == "" || user == "" {
+		return errors.New("consent authority unavailable")
+	}
+	at, err := consent.GetAuthoritative(ctx, e.Consents, line, user, kind)
+	if err != nil {
+		return err
+	}
+	if at.IsZero() {
+		return errors.New("consent missing")
+	}
+	if store, ok := e.Consents.(interface {
+		IsSyntheticConsent(string, consent.Kind) bool
+	}); ok && store.IsSyntheticConsent(line, kind) {
+		// 开发模式的授权没有持久代次，仍须核对 EndUser 删除屏障。
+		return e.checkSources(ctx, line, user, nil)
+	}
+	return e.checkSources(ctx, line, user, []summary.SourceVersion{{Kind: "consent", ID: string(kind), Epoch: uint64(max(0, at.UnixMicro()))}})
+}
+
+func (e *Evaluator) checkSources(ctx context.Context, line, user string, src []summary.SourceVersion) error {
+	if e.Revocations == nil || line == "" || user == "" {
+		return errors.New("revocation authority unavailable")
+	}
+	revoked, _, err := e.Revocations.CheckAuthoritative(ctx, line, user, src)
+	if err != nil {
+		return err
+	}
+	if revoked {
+		return errors.New("source revoked")
+	}
+	for _, source := range src {
+		if source.Kind != "memory" {
+			continue
+		}
+		if e.CheckMemorySource == nil {
+			if source.VersionRef != "" && source.VersionRef != line {
+				return errors.New("memory grant authority unavailable")
+			}
+			continue
+		}
+		revoked, _, err := e.CheckMemorySource(ctx, line, user, source)
+		if err != nil {
+			return err
+		}
+		if revoked {
+			return errors.New("memory source revoked")
+		}
+	}
+	return nil
+}
+
+func cloneRequest(req DisclosureRequest) DisclosureRequest {
+	req.Labels = slices.Clone(req.Labels)
+	req.HealthOrigins = slices.Clone(req.HealthOrigins)
+	req.UnboundOrigins = slices.Clone(req.UnboundOrigins)
+	req.Destinations = slices.Clone(req.Destinations)
+	req.AllowedLabels = slices.Clone(req.AllowedLabels)
+	req.ArtifactRefs = slices.Clone(req.ArtifactRefs)
+	req.Sources = slices.Clone(req.Sources)
+	req.CapabilityScope = cloneCapabilities(req.CapabilityScope)
+	if req.Capability != nil {
+		req.Capability = cloneCapabilities([]*v1.CapabilityVersion{req.Capability})[0]
+	}
+	req.Mandatory = slices.Clone(req.Mandatory)
+	for i, c := range req.Mandatory {
+		if c != nil {
+			req.Mandatory[i] = &v1.MandatoryConstraint{Kind: c.GetKind(), Version: c.GetVersion(), Value: slices.Clone(c.GetValue())}
+		}
+	}
+	return req
+}
+
+func cloneCapabilities(scope []*v1.CapabilityVersion) []*v1.CapabilityVersion {
+	out := make([]*v1.CapabilityVersion, len(scope))
+	for i, c := range scope {
+		out[i] = &v1.CapabilityVersion{CapabilityId: c.GetCapabilityId(), CapabilityVersion: c.GetCapabilityVersion()}
+	}
+	return out
+}
+
+// WriteContext 将已经在调用路径核对的参数绑定批准传给本地写入服务。
+type writeContextKey struct{}
+
+type writeContext struct {
+	sessionID, callID string
+	taint             TaintContext
+}
+
+func WithWriteContext(ctx context.Context, sessionID, callID string, taint TaintContext) context.Context {
+	return context.WithValue(ctx, writeContextKey{}, writeContext{sessionID, callID, taint})
+}
+
+func WriteContext(ctx context.Context, sessionID, callID string) TaintContext {
+	w, _ := ctx.Value(writeContextKey{}).(writeContext)
+	if w.sessionID == sessionID && (callID == "" || w.callID == callID) {
+		return w.taint
+	}
+	return TaintContext{}
+}
+
+type disclosureSinkKey struct{}
+
+// WithDisclosureSink 标记实际交给调用方的数据，供调用结果提交时继承。
+func WithDisclosureSink(ctx context.Context, sink func(TaintContext)) context.Context {
+	return context.WithValue(ctx, disclosureSinkKey{}, sink)
+}
+
+func RecordRead(ctx context.Context, t TaintContext) {
+	if sink, ok := ctx.Value(disclosureSinkKey{}).(func(TaintContext)); ok {
+		sink(t)
+	}
+}

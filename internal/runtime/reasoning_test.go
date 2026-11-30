@@ -58,7 +58,7 @@ func TestReasoningRecorded(t *testing.T) {
 		gw := model.NewGateway()
 		gw.Register("t", m)
 		bus := &recordingBus{}
-		w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Moderator: moderation.Mock{}, Live: bus,
+		w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw}, Moderator: moderation.Mock{}, Live: bus,
 			Catalog: &capability.Catalog{Local: capability.NewRegistry()}})
 		st := &session.State{SessionID: "ses_v1_000_000_s1"}
 		created := &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Agent: &v1.AgentRef{Name: "t", Version: "1"}}}}

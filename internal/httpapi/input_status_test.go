@@ -9,6 +9,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/inputindex"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 )
@@ -16,6 +17,7 @@ import (
 func TestInputStatusHTTP(t *testing.T) {
 	env := newAuthzFixture(t)
 	s := env.api.Service
+	s.InputAcceptances = inputindex.NewMem()
 	ctx := t.Context()
 	res, err := s.SubmitWithID(ctx, env.sid, "lookup", model.TextBlocks("插话"))
 	if err != nil {
@@ -31,9 +33,6 @@ func TestInputStatusHTTP(t *testing.T) {
 		api.ServeHTTP(w, req)
 		if w.Code != want {
 			t.Fatalf("%s %s = %d, want %d: %s", principal, path, w.Code, want, w.Body.String())
-		}
-		if want == http.StatusUnprocessableEntity && len(w.Header().Values("Retry-After")) != 0 {
-			t.Fatalf("over budget returned Retry-After: %v", w.Header().Values("Retry-After"))
 		}
 		var body map[string]any
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
@@ -94,12 +93,16 @@ func TestInputStatusHTTP(t *testing.T) {
 	if got := get("/inputs?input_id=lookup", "demo/", http.StatusConflict); got["code"] != "conflict" || got["reason"] != "input_accepted_more_than_once" {
 		t.Fatalf("conflict: %v", got)
 	}
-	addSteered(4096-int(st.Seq), "")
+	addSteered(5001, "")
 	get("/inputs?input_id=missing", "demo/", http.StatusOK)
-	addSteered(1, "")
-	if got := get("/inputs?input_id=lookup", "demo/", http.StatusUnprocessableEntity); got["code"] != "scan_budget_exceeded" {
-		t.Fatalf("budget: %v", got)
+	get("/inputs?input_id=lookup", "demo/", http.StatusConflict)
+	s.InputAcceptances = inputindex.NewMem()
+	s.DisableInputBackfill = true
+	if got := get("/inputs?input_id=missing", "demo/", http.StatusServiceUnavailable); got["code"] != "input_index_not_ready" {
+		t.Fatalf("cold index: %v", got)
 	}
+	s.DisableInputBackfill = false
+	get("/inputs?input_id=lookup", "demo/", http.StatusConflict)
 	if _, err := s.Deletions.Mark(ctx, &lifecycle.Tombstone{
 		SessionID: env.sid, BusinessLine: "demo", RequestedAt: s.Store.Clock.Now(),
 	}); err != nil {

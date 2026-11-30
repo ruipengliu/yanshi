@@ -76,7 +76,7 @@ func stepUntil(t *testing.T, w *Worker, done func() bool) {
 func TestLoopReceivesAssembledRequest(t *testing.T) {
 	ctx := context.Background()
 	builtin := &recordingModel{}
-	w, _, _ := loopWorker(t, builtin, nil)
+	w, _, _ := loopWorker(t, builtin, ModelLoop{Model: builtin})
 	stepUntil(t, w, func() bool { return len(builtin.got) > 0 })
 
 	unused := &recordingModel{}

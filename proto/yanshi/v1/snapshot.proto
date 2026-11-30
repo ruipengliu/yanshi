@@ -43,6 +43,10 @@ message SessionSnapshot {
   repeated ExecutionSnapshot executions = 21;
   repeated string dispatched_effects = 22;
   repeated EffectStateSnapshot effect_states = 23;
+  EventEnvelope created_envelope = 24;
+  EventEnvelope compacted_disclosure = 25;
+  map<string, bytes> effect_disclosures = 26;
+  EventEnvelope recalled_disclosure = 27;
   reserved 17;
   reserved "captures";
 }
@@ -58,6 +62,11 @@ message ExecutionSnapshot {
   string biz_state_version = 8;
   bool active = 9;
   string status = 10;
+  string root_exec_id = 11;
+  ExecutionControlKind control_kind = 12;
+  repeated string wait_effect_ids = 13;
+  google.protobuf.Timestamp resume_at = 14;
+  string failure_code = 15;
 }
 
 message EffectStateSnapshot {
@@ -153,4 +162,5 @@ message ScheduleSnapshot {
   ScheduleCreated created = 1;
   google.protobuf.Timestamp last = 2;
   google.protobuf.Timestamp next_due = 3;
+  EventEnvelope envelope = 4;
 }

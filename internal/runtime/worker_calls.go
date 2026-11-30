@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,8 +19,10 @@ import (
 	"yanshi/internal/delegation"
 	"yanshi/internal/model"
 	"yanshi/internal/node"
+	"yanshi/internal/policy"
 	"yanshi/internal/session"
 	"yanshi/internal/tracing"
+	"yanshi/internal/workqueue"
 )
 
 func (w *Worker) toolResult(r *session.Run, callID string, content []*v1.ContentBlock, isErr bool) *v1.Event {
@@ -53,6 +56,15 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 		return err
 	}
 	if tool == nil {
+		if c.ReadOnlyInAttempt(w.attempt) && w.st.SessionTaintContext().RestrictCapabilities {
+			declared, err := permittedTools(ctx, authoritativeCatalog(w.cfg.Catalog), w.cfg.Agents, w.st, def)
+			if err != nil {
+				return err
+			}
+			if slices.ContainsFunc(declared, func(t capability.Tool) bool { return t.Spec.Name == name && !t.Spec.ReadOnly }) {
+				return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(readOnlyChanged), true))
+			}
+		}
 		return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(fmt.Sprintf("capability %q is not available", name)), true))
 	}
 	startedByMe := c.Started() && c.StartedAttempts[len(c.StartedAttempts)-1] == w.attempt
@@ -88,7 +100,18 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 			}
 		}
 	}
-	if gated {
+	req, guarded := w.callDisclosure(c, tool)
+	if guarded {
+		result, err := w.disclosureEvaluator().AuthorizeDisclosure(ctx, req)
+		if err != nil || (c.Started() && result.Decision != policy.Allow) {
+			return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(policy.ErrDenied.Error()), true))
+		}
+		req.Labels, req.Destinations, req.RestrictDestinations = result.Labels, result.Destinations, result.RestrictDestinations
+		if result.Decision == policy.RequireApproval {
+			gated = true
+		}
+	}
+	if gateSummary != "" {
 		summary = gateSummary
 	}
 	if tool.RequiresApproval() || gated || c.Approval != nil {
@@ -167,8 +190,15 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 		span.Set(tracing.Call(id), tracing.Kind(kind))
 	}
 	var out capability.Result
+	var readTaint policy.TaintContext
 	err = w.during(ctx, r, func(ctx context.Context) error {
 		inv := w.invocation(r, def, id, c)
+		if req.Exit == policy.ExitMemoryScheduleWrite {
+			ctx = policy.WithWriteContext(ctx, w.st.SessionID, id, req.TaintContext)
+		}
+		ctx = policy.WithDisclosureSink(ctx, func(t policy.TaintContext) {
+			readTaint = policy.Merge(readTaint, t)
+		})
 		var err error
 		if ri, ok := cp.(capability.ResultInvoker); ok {
 			out, err = ri.InvokeResult(ctx, inv)
@@ -192,6 +222,9 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 	case err == nil:
 		res = w.toolResult(r, id, out.Content, false)
 		res.GetToolResult().Attested = out.Page != nil
+		if readTaint.Restricted() {
+			res.Envelope = session.TaintEnvelope(w.st, readTaint)
+		}
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case errors.Is(err, errSuperseded):
@@ -227,18 +260,42 @@ func (w *Worker) commitExecuted(ctx context.Context, id string, res *v1.Event) e
 // （docs/design/m5-multi-agent.md §2）：委托不能借子 Agent 扩大权限。每个祖先的工具都按当前目录重新解析再按名取交
 // （设备与 MCP 的目录有缓存），之后才接入、祖先白名单也允许的设备照常可用。
 func (w *Worker) tools(ctx context.Context, def *agentdef.Def) ([]capability.Tool, error) {
-	tools, err := w.cfg.Catalog.Tools(ctx, w.target(), def.Capabilities)
+	scope := w.st.SessionTaintContext()
+	catalog := w.cfg.Catalog
+	if scope.RestrictCapabilities {
+		catalog = authoritativeCatalog(catalog)
+	}
+	tools, err := permittedTools(ctx, catalog, w.cfg.Agents, w.st, def)
 	if err != nil {
 		return nil, err
 	}
-	for _, ref := range w.st.Created.GetParent().GetAncestors() {
-		// 祖先的版本取不到（被移出注册表）时无法确定交集：作为配置错误让 Run 失败，而不是悄悄失去全部工具
-		// （评审 §11 问题 11）。
-		a, err := w.cfg.Agents.Get(ref)
+	if scope.RestrictCapabilities {
+		if w.cfg.CurrentCapabilityScope != nil {
+			current, err := w.cfg.CurrentCapabilityScope(ctx, w.st)
+			if err != nil {
+				return nil, err
+			}
+			scope.CapabilityScope = policy.IntersectCapabilityScope(scope.CapabilityScope, current)
+		}
+		tools = slices.DeleteFunc(tools, func(t capability.Tool) bool {
+			return len(policy.IntersectCapabilityScope(scope.CapabilityScope, []*v1.CapabilityVersion{toolVersion(t)})) == 0
+		})
+	}
+	return tools, nil
+}
+
+func permittedTools(ctx context.Context, catalog *capability.Catalog, agents *agentdef.Registry, st *session.State, def *agentdef.Def) ([]capability.Tool, error) {
+	target := capability.Target{Scope: node.Scope{BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()}, SessionID: st.SessionID}
+	tools, err := catalog.Tools(ctx, target, def.Capabilities)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range st.Created.GetParent().GetAncestors() {
+		a, err := agents.Get(ref)
 		if err != nil {
 			return nil, fmt.Errorf("%w: ancestor agent %s@%s: %v", capability.ErrConfig, ref.GetName(), ref.GetVersion(), err)
 		}
-		theirs, err := w.cfg.Catalog.Tools(ctx, w.target(), a.Capabilities)
+		theirs, err := catalog.Tools(ctx, target, a.Capabilities)
 		if err != nil {
 			return nil, err
 		}
@@ -249,6 +306,53 @@ func (w *Worker) tools(ctx context.Context, def *agentdef.Def) ([]capability.Too
 		tools = slices.DeleteFunc(tools, func(t capability.Tool) bool { return !names[t.Spec.Name] })
 	}
 	return tools, nil
+}
+
+func authoritativeCatalog(c *capability.Catalog) *capability.Catalog {
+	if c.NodeCacheTTL <= 0 {
+		return c
+	}
+	return &capability.Catalog{Local: c.Local, Nodes: c.Nodes, Sandbox: c.Sandbox, MCP: c.MCP, Agents: c.Agents,
+		DefaultTimeout: c.DefaultTimeout, AskTimeout: c.AskTimeout, Clock: c.Clock}
+}
+
+func toolVersion(tool capability.Tool) *v1.CapabilityVersion {
+	// 旧目录没有独立版本字段，采用声明和目标的指纹。沙箱路由 ID 随会话变化。
+	target := tool.NodeID
+	if capname.IsSandboxNode(target) {
+		target = capname.SandboxLabel
+	}
+	spec := tool.Spec
+	data, _ := json.Marshal([]any{spec.Name, spec.Description, string(spec.InputSchema), spec.Idempotent, spec.ReadOnly,
+		spec.Risk, target, tool.Agent, tool.Capability, tool.Timeout})
+	return &v1.CapabilityVersion{CapabilityId: spec.Name, CapabilityVersion: fmt.Sprintf("legacy:%x", sha256.Sum256(data))}
+}
+
+func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, agents *agentdef.Registry, st *session.State) ([]*v1.CapabilityVersion, error) {
+	ref := st.Agent
+	if to, ok := agents.Withdrawn(ref); ok {
+		ref = to.Ref()
+	}
+	def, err := agents.Get(ref)
+	if err != nil {
+		return nil, err
+	}
+	catalog = authoritativeCatalog(catalog)
+	tools, err := permittedTools(ctx, catalog, agents, st, def)
+	if err != nil && !errors.Is(err, capability.ErrConfig) {
+		// 远端目录故障时只固化能当场确认的本地能力。恢复的目录不能扩大该上界。
+		local := &capability.Catalog{Local: catalog.Local, Sandbox: catalog.Sandbox, Agents: catalog.Agents,
+			DefaultTimeout: catalog.DefaultTimeout, AskTimeout: catalog.AskTimeout, Clock: catalog.Clock}
+		tools, err = permittedTools(ctx, local, agents, st, def)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*v1.CapabilityVersion, 0, len(tools))
+	for _, tool := range tools {
+		out = append(out, toolVersion(tool))
+	}
+	return out, nil
 }
 
 // resolve 按名称解析本 Run 可用的工具；不存在时返回 nil。
@@ -293,4 +397,150 @@ func approvalSummary(t *capability.Tool, c *v1.ToolCall) string {
 		args += "…"
 	}
 	return fmt.Sprintf("在%s上执行 %s，参数 %s", where, t.Spec.Name, args)
+}
+
+func (w *Worker) callDisclosure(c *session.Call, tool *capability.Tool) (policy.DisclosureRequest, bool) {
+	name := tool.Spec.Name
+	exit, local := policy.ExitCapabilityAdapter, tool.Local != nil && !capname.IsMCP(name)
+	allowUntrusted := tool.Spec.ReadOnly || (!capname.IsMCP(name) && !tool.RequiresApproval())
+	switch name {
+	case askuser.Capability:
+		exit, local, allowUntrusted = policy.ExitInteractionCard, true, true
+	case capname.ShowCardCapability:
+		exit, local, allowUntrusted = policy.ExitInteractionCard, true, true
+	case capname.MemorySaveCapability, "memory_forget", "schedule":
+		exit, allowUntrusted = policy.ExitMemoryScheduleWrite, false
+		if name == "schedule" {
+			var args struct{ Action string }
+			_ = json.Unmarshal([]byte(c.Call.GetArgumentsJson()), &args)
+			allowUntrusted = args.Action == "list"
+		}
+	}
+	if tool.Agent != "" {
+		// 子任务留在同一安全域，派发会固化并重新核对污点和来源。
+		local, allowUntrusted = true, true
+	}
+	destination := name
+	switch {
+	case exit == policy.ExitInteractionCard:
+		destination = w.st.Created.GetEndUser()
+	case exit == policy.ExitMemoryScheduleWrite && name != "schedule":
+		destination = "memory"
+	case tool.Agent != "":
+		destination = tool.Agent
+	case tool.NodeID != "":
+		destination = tool.NodeID
+	}
+	req := w.st.DisclosureRequest(exit, destination)
+	req.Local, req.AllowUntrusted = local, allowUntrusted
+	req.Capability = toolVersion(*tool)
+	if !local {
+		req.AllowedLabels = []string{policy.UntrustedExternal}
+	}
+	if c.Approval != nil && c.Approval.Decided && c.Approval.Approved &&
+		(req.Untrusted() || req.Provenance == v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE || len(req.Labels) != 0 ||
+			(w.cfg.Policy != nil && len(w.cfg.Policy.Hooks) != 0)) {
+		req.ExplicitApproved, req.ApprovalExpiresAt = true, c.Approval.Deadline
+	}
+	var args any
+	if json.Unmarshal([]byte(c.Call.GetArgumentsJson()), &args) == nil {
+		req.ArtifactRefs = argumentArtifactRefs(args)
+	}
+	return req, w.cfg.Policy != nil || w.st.HasDisclosureConstraints()
+}
+
+func argumentArtifactRefs(value any) []string {
+	var refs []string
+	switch x := value.(type) {
+	case string:
+		if strings.HasPrefix(x, "artifact://") {
+			refs = append(refs, x)
+		}
+	case []any:
+		for _, v := range x {
+			refs = append(refs, argumentArtifactRefs(v)...)
+		}
+	case map[string]any:
+		for _, v := range x {
+			refs = append(refs, argumentArtifactRefs(v)...)
+		}
+	}
+	slices.Sort(refs)
+	return slices.Compact(refs)
+}
+
+// disclosureDispatcher 在每次真正投递前重查权威，包括从持久 Started 恢复后的重投。
+type disclosureDispatcher struct {
+	Dispatcher
+	worker *Worker
+}
+
+func (d disclosureDispatcher) Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.Invoke, class workqueue.Class) error {
+	w := d.worker
+	if w.cfg.Policy == nil && !w.st.HasDisclosureConstraints() {
+		return d.Dispatcher.Dispatch(ctx, endUser, nodeID, inv, class)
+	}
+	st, err := w.cfg.Store.Load(ctx, inv.GetSessionId())
+	if err != nil {
+		return err
+	}
+	if st.Created == nil || st.Closed != nil || st.Created.GetEndUser() != endUser {
+		return dispatchDisclosureDenied{inv.GetCallId(), nodeID}
+	}
+	def, err := w.cfg.Agents.Get(st.Agent)
+	if err != nil {
+		return err
+	}
+	view := &Worker{cfg: w.cfg, st: st}
+	r := st.Run(inv.GetRunId())
+	if r != nil {
+		for _, c := range r.Calls {
+			if c.Call.GetCallId() != inv.GetCallId() || c.NodeID != nodeID {
+				continue
+			}
+			tool, err := view.resolve(ctx, def, c.Call.GetCapability())
+			if err != nil {
+				return err
+			}
+			if tool == nil || (!delegation.IsNode(nodeID) && tool.NodeID != nodeID) {
+				return dispatchDisclosureDenied{inv.GetCallId(), nodeID}
+			}
+			req, guarded := view.callDisclosure(c, tool)
+			if guarded {
+				result, err := w.disclosureEvaluator().AuthorizeDisclosure(ctx, req)
+				if err != nil || result.Decision != policy.Allow {
+					return dispatchDisclosureDenied{inv.GetCallId(), nodeID}
+				}
+			}
+			return d.Dispatcher.Dispatch(ctx, endUser, nodeID, inv, class)
+		}
+	}
+	// 旧后台条目缺少完整调用声明时，只有无额外约束的会话可以恢复投递。
+	if st.Background[inv.GetCallId()] == nil || st.SessionTaintContext().Restricted() {
+		return dispatchDisclosureDenied{inv.GetCallId(), nodeID}
+	}
+	return d.Dispatcher.Dispatch(ctx, endUser, nodeID, inv, class)
+}
+
+type dispatchDisclosureDenied struct{ callID, nodeID string }
+
+func (d dispatchDisclosureDenied) Error() string { return policy.ErrDenied.Error() }
+func (d dispatchDisclosureDenied) Unwrap() error { return policy.ErrDenied }
+
+func (w *Worker) finishDeniedDispatch(ctx context.Context, r *session.Run, denied dispatchDisclosureDenied) error {
+	if err := w.cfg.Dispatch.Cancel(ctx, w.st.Created.GetEndUser(), denied.nodeID, denied.callID); err != nil {
+		return err
+	}
+	return w.commit(ctx, w.toolResult(r, denied.callID, model.TextBlocks(policy.ErrDenied.Error()), true))
+}
+
+func (w *Worker) disclosureEvaluator() *policy.Evaluator {
+	if w.cfg.Policy != nil {
+		return w.cfg.Policy
+	}
+	evaluator := &policy.Evaluator{Clock: w.cfg.Store.Clock}
+	if w.cfg.Artifacts != nil && w.cfg.Artifacts.Meta != nil {
+		evaluator.ArtifactBlocked = w.cfg.Artifacts.Stat
+	}
+	return evaluator
 }

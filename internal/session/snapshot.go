@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -15,7 +16,7 @@ import (
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增：旧快照随之作废，
 // 加载退回完整回放，因此快照永远不会与当前代码的投影结果不一致。
-const ProjectionVersion = 30
+const ProjectionVersion = 34
 
 // Snapshots 存放每个 Session 最新的投影快照。快照只是加速加载的缓存，删除或丢失都不影响正确性。
 type Snapshots interface {
@@ -48,15 +49,18 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 	}
 	snap := &v1.SessionSnapshot{
 		Version: ProjectionVersion, SessionId: s.SessionID, Seq: s.Seq, Created: s.Created, Agent: s.Agent, Closed: s.Closed,
-		Compaction: s.Compaction, CompactedAt: s.CompactedAt, History: s.History, DelegatedRun: s.Delegated,
+		CreatedEnvelope: s.CreatedEnvelope, CompactedDisclosure: s.compactedDisclosure, RecalledDisclosure: s.recalledDisclosure,
+		EffectDisclosures: s.EffectDisclosures, Compaction: s.Compaction, CompactedAt: s.CompactedAt, History: s.History, DelegatedRun: s.Delegated,
 	}
 	for _, exec := range s.Executions {
-		snap.Executions = append(snap.Executions, &v1.ExecutionSnapshot{
-			ExecId: exec.ExecID, BizVersion: exec.BizVersion, ExecEpoch: exec.ExecEpoch, StateRev: exec.StateRev,
+		item := &v1.ExecutionSnapshot{
+			ExecId: exec.ExecID, RootExecId: exec.RootExecID, BizVersion: exec.BizVersion, ExecEpoch: exec.ExecEpoch, StateRev: exec.StateRev,
 			ConsumedSeq: exec.ConsumedSeq, ExactSnapshot: slices.Clone(exec.ExactSnapshot),
 			ExactSnapshotRef: exec.ExactSnapshotRef, BizStateVersion: exec.BizStateVersion,
 			Active: exec.Active, Status: string(exec.Status),
-		})
+			ControlKind: exec.ControlKind, WaitEffectIds: slices.Clone(exec.WaitEffectIDs), ResumeAt: ts(exec.ResumeAt), FailureCode: exec.FailureCode,
+		}
+		snap.Executions = append(snap.Executions, item)
 	}
 	slices.SortFunc(snap.Executions, func(a, b *v1.ExecutionSnapshot) int { return strings.Compare(a.GetExecId(), b.GetExecId()) })
 	for id, dispatched := range s.DispatchedEffects {
@@ -80,7 +84,7 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 	slices.Sort(snap.SupersededRuns)
 	slices.Sort(snap.SupersededCardCalls)
 	for _, item := range s.Schedules {
-		snap.Schedules = append(snap.Schedules, &v1.ScheduleSnapshot{Created: item.Created, Last: ts(item.Last), NextDue: ts(item.NextDue)})
+		snap.Schedules = append(snap.Schedules, &v1.ScheduleSnapshot{Created: item.Created, Envelope: item.Envelope, Last: ts(item.Last), NextDue: ts(item.NextDue)})
 	}
 	slices.SortFunc(snap.Schedules, func(a, b *v1.ScheduleSnapshot) int {
 		return strings.Compare(a.GetCreated().GetScheduleId(), b.GetCreated().GetScheduleId())
@@ -137,17 +141,27 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 	}
 	s := &State{
 		SessionID: snap.GetSessionId(), Seq: snap.GetSeq(), Created: snap.GetCreated(), Agent: snap.GetAgent(), Closed: snap.GetClosed(),
-		Compaction: snap.GetCompaction(), CompactedAt: snap.GetCompactedAt(), History: snap.GetHistory(),
+		CreatedEnvelope: snap.GetCreatedEnvelope(), compactedDisclosure: snap.GetCompactedDisclosure(), recalledDisclosure: snap.GetRecalledDisclosure(),
+		EffectDisclosures: maps.Clone(snap.GetEffectDisclosures()), Compaction: snap.GetCompaction(), CompactedAt: snap.GetCompactedAt(), History: snap.GetHistory(),
 		Delegated: snap.GetDelegatedRun(), callIDsOld: map[string]bool{},
 	}
 	if len(snap.GetExecutions()) != 0 {
 		s.Executions = make(map[string]*Execution, len(snap.GetExecutions()))
 		for _, exec := range snap.GetExecutions() {
+			control := exec.GetControlKind()
+			if control.Descriptor().Values().ByNumber(control.Number()) == nil {
+				return nil, fmt.Errorf("snapshot execution %q has unknown control kind %d", exec.GetExecId(), control)
+			}
+			root := exec.GetRootExecId()
+			if root == "" {
+				root = exec.GetExecId()
+			}
 			s.Executions[exec.GetExecId()] = &Execution{
-				ExecID: exec.GetExecId(), BizVersion: exec.GetBizVersion(), ExecEpoch: exec.GetExecEpoch(),
+				ExecID: exec.GetExecId(), RootExecID: root, BizVersion: exec.GetBizVersion(), ExecEpoch: exec.GetExecEpoch(),
 				StateRev: exec.GetStateRev(), ConsumedSeq: exec.GetConsumedSeq(), ExactSnapshot: slices.Clone(exec.GetExactSnapshot()),
 				ExactSnapshotRef: exec.GetExactSnapshotRef(), BizStateVersion: exec.GetBizStateVersion(),
 				Active: exec.GetActive(), Status: ExecutionStatus(exec.GetStatus()),
+				ControlKind: exec.GetControlKind(), WaitEffectIDs: slices.Clone(exec.GetWaitEffectIds()), ResumeAt: fromTS(exec.GetResumeAt()), FailureCode: exec.GetFailureCode(),
 			}
 		}
 	}
@@ -176,7 +190,7 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 		if s.Schedules == nil {
 			s.Schedules = map[string]*Schedule{}
 		}
-		s.Schedules[item.GetCreated().GetScheduleId()] = &Schedule{Created: item.GetCreated(), Last: fromTS(item.GetLast()), NextDue: fromTS(item.GetNextDue())}
+		s.Schedules[item.GetCreated().GetScheduleId()] = &Schedule{Created: item.GetCreated(), Envelope: item.GetEnvelope(), Last: fromTS(item.GetLast()), NextDue: fromTS(item.GetNextDue())}
 	}
 	for _, p := range snap.GetPastRuns() {
 		s.Past = append(s.Past, RunSummary{ID: p.GetId(), Status: RunStatus(p.GetStatus()), RequestedAt: fromTS(p.GetRequestedAt()),

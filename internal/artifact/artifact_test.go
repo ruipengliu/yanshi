@@ -209,3 +209,40 @@ func TestServiceCopy(t *testing.T) {
 		t.Fatalf("copy into deleted session left metadata: %v", err)
 	}
 }
+
+func TestBlockedArtifactsAreHiddenUntilPurged(t *testing.T) {
+	ctx := t.Context()
+	s := service(t, 0)
+	sid, err := s.IDs.Session("user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := s.Put(ctx, sid, "data.txt", "text/plain", strings.NewReader("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.BlockSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Stat(ctx, sid, m.ID); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatalf("blocked stat = %v", err)
+	}
+	if _, err := s.Lookup(ctx, m.ID); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatalf("blocked lookup = %v", err)
+	}
+	if _, r, err := s.Open(ctx, sid, m.ID); r != nil || !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatalf("blocked open = %v, %v", r, err)
+	}
+	if list, err := s.List(ctx, sid); err != nil || len(list) != 0 {
+		t.Fatalf("blocked list = %v, %v", list, err)
+	}
+	if m, err := s.Meta.Get(ctx, sid, m.ID); err != nil || m.PurgeState != artifact.PurgeBlocked {
+		t.Fatalf("cleanup metadata = %+v, %v", m, err)
+	}
+	if err := s.DeleteSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Blobs.Get(ctx, m.ID); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatalf("blob still present = %v", err)
+	}
+}

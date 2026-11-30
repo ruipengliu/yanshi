@@ -1,0 +1,393 @@
+// Package orchestrator 将确定性的业务步骤转换成由内核提交的提案。
+package orchestrator
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/jcs"
+)
+
+const MaxExactSnapshotBytes = 64 << 10
+
+// ArtifactUploader 按 (sessionID, proposalID) 幂等写入不可变内容，重试时返回相同引用。
+type ArtifactUploader interface {
+	Upload(ctx context.Context, sessionID, proposalID string, data []byte) (string, error)
+}
+
+type ArtifactReader interface {
+	Read(ctx context.Context, sessionID, ref string) ([]byte, error)
+}
+
+// StepFunc 只依据 StepContext 作决策。外部写操作通过意图表达，以便内核审批与对账。
+type StepFunc func(*StepContext) error
+
+type Workflow struct {
+	BizVersion      string
+	BizStateVersion string
+	steps           []step
+}
+
+type step struct {
+	key string
+	run StepFunc
+}
+
+func (w *Workflow) Step(key string, run StepFunc) *Workflow {
+	w.steps = append(w.steps, step{key, run})
+	return w
+}
+
+func (w *Workflow) Branch(key string, choose func(*StepContext) (string, error)) *Workflow {
+	return w.Step(key, func(ctx *StepContext) error {
+		next, err := choose(ctx)
+		if err != nil {
+			return err
+		}
+		return ctx.GoTo(next)
+	})
+}
+
+// Parallel 在同一修订里按稳定键计算各分支，内核可并行派发本批效果。
+func (w *Workflow) Parallel(key string, branches map[string]StepFunc) *Workflow {
+	branches = maps.Clone(branches)
+	keys := slices.Sorted(maps.Keys(branches))
+	return w.Step(key, func(ctx *StepContext) error {
+		for _, name := range keys {
+			if name == "" || branches[name] == nil {
+				return errors.New("invalid parallel branch")
+			}
+			ctx.branch = name
+			if err := branches[name](ctx); err != nil {
+				return err
+			}
+			if ctx.nextSet || ctx.proposal.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+				return errors.New("parallel branches must emit intents without changing workflow control")
+			}
+		}
+		ctx.branch = ""
+		return ctx.WaitEffects()
+	})
+}
+
+type Runner struct {
+	Workflow *Workflow
+	Uploader ArtifactUploader
+	Reader   ArtifactReader
+}
+
+type checkpoint struct {
+	Cursor     int                        `json:"cursor"`
+	Completed  map[string]bool            `json:"completed"`
+	Values     map[string]json.RawMessage `json:"values"`
+	Effects    map[string]string          `json:"effects,omitempty"`
+	Pending    []string                   `json:"pending,omitempty"`
+	ProposalID string                     `json:"proposal_id,omitempty"`
+}
+
+type StepContext struct {
+	// Request 由内核提供，在决策期间只读。
+	Request *v1.DecideRequest
+
+	state    *checkpoint
+	proposal *v1.Proposal
+	workflow *Workflow
+	step     string
+	branch   string
+	nextSet  bool
+}
+
+func (s *StepContext) Set(key string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	s.state.Values[key] = raw
+	return nil
+}
+
+func (s *StepContext) Get(key string, value any) (bool, error) {
+	raw, ok := s.state.Values[key]
+	if !ok {
+		return false, nil
+	}
+	return true, json.Unmarshal(raw, value)
+}
+
+func (s *StepContext) Completed(key string) bool { return s.state.Completed[key] }
+
+func (s *StepContext) EffectID(intentID string) string { return s.state.Effects[intentID] }
+
+func (s *StepContext) GoTo(key string) error {
+	for i, step := range s.workflow.steps {
+		if step.key == key {
+			s.state.Cursor, s.nextSet = i, true
+			return nil
+		}
+	}
+	return fmt.Errorf("unknown workflow step %q", key)
+}
+
+func (s *StepContext) WaitEffects(ids ...string) error {
+	if len(ids) == 0 && len(s.proposal.GetIntents()) == 0 {
+		return errors.New("wait requires effects")
+	}
+	return s.control(&v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS, EffectIds: slices.Clone(ids)})
+}
+
+func (s *StepContext) WaitTimer(at time.Time) error {
+	ts := timestamppb.New(at)
+	if at.IsZero() || ts.CheckValid() != nil {
+		return errors.New("invalid resume time")
+	}
+	return s.control(&v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER, ResumeAt: ts})
+}
+
+func (s *StepContext) Done() error {
+	return s.control(&v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE})
+}
+
+func (s *StepContext) Fail(code string) error {
+	return s.control(&v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_FAIL, FailureCode: code})
+}
+
+func (s *StepContext) control(value *v1.WaitOrDone) error {
+	if s.proposal.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+		return errors.New("workflow step has multiple control decisions")
+	}
+	s.proposal.Control = value
+	s.proposal.Barrier = v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS
+	return nil
+}
+
+func (s *StepContext) Emit(key string, input *v1.EffectIntent) (string, error) {
+	if key == "" || input == nil {
+		return "", errors.New("intent key and effect are required")
+	}
+	intent := proto.CloneOf(input)
+	intent.IntentId = stableID("intent", s.Request, s.step, s.branch, key)
+	for _, previous := range s.proposal.GetIntents() {
+		if previous.GetIntentId() == intent.IntentId {
+			return "", fmt.Errorf("duplicate intent key %q", key)
+		}
+	}
+	s.proposal.Intents = append(s.proposal.Intents, intent)
+	if s.proposal.Barrier == v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY {
+		s.proposal.Barrier = v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS
+	}
+	return intent.IntentId, nil
+}
+
+// EffectTarget 描述将由 L0 校验的目标与提交给审批页面的内容。
+type EffectTarget struct {
+	Recipient, Resource               string
+	Texts, ArtifactRefs, ExternalURLs []string
+}
+
+// BindIntent 绑定原始参数和安全投影。调用方必须提供与实际目标一致的 Recipient 和 Resource。
+func BindIntent(intent *v1.EffectIntent, target EffectTarget) error {
+	if intent == nil || target.Recipient == "" || target.Resource == "" {
+		return errors.New("intent recipient and resource are required")
+	}
+	hash, err := jcs.ParamsSHA256(intent.GetParamsJson())
+	if err != nil {
+		return err
+	}
+	intent.Recipient, intent.Resource = target.Recipient, target.Resource
+	intent.ArtifactRefs = slices.Clone(target.ArtifactRefs)
+	intent.SafetyProjection = &v1.SafetyProjection{
+		Recipient: target.Recipient, PayloadSha256: hash, Texts: slices.Clone(target.Texts),
+		ArtifactRefs: slices.Clone(target.ArtifactRefs), ExternalUrls: slices.Clone(target.ExternalURLs),
+	}
+	return nil
+}
+
+func (s *StepContext) emitBound(key string, intent *v1.EffectIntent, target EffectTarget) (string, error) {
+	if err := BindIntent(intent, target); err != nil {
+		return "", err
+	}
+	return s.Emit(key, intent)
+}
+
+func (s *StepContext) Capability(key, id, version string, target EffectTarget, payload []byte) (string, error) {
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: id, CapabilityVersion: version, ParamsJson: payload}, target)
+}
+
+func (s *StepContext) Output(key string, target EffectTarget, payload []byte) (string, error) {
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: payload}, target)
+}
+
+func (s *StepContext) Interaction(key string, target EffectTarget, payload []byte) (string, error) {
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, ParamsJson: payload}, target)
+}
+
+func (s *StepContext) Schedule(key string, target EffectTarget, payload []byte) (string, error) {
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, ParamsJson: payload}, target)
+}
+
+func (s *StepContext) SpawnChild(key string, target EffectTarget, payload []byte) (string, error) {
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, ParamsJson: payload}, target)
+}
+
+func (s *StepContext) Cancel(key, effectID string, target EffectTarget) (string, error) {
+	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CANCEL, TargetEffectId: effectID, ParamsJson: []byte("{}")}, target)
+}
+
+func (s *StepContext) Compensate(key, effectID string, input *v1.EffectIntent) (string, error) {
+	if effectID == "" || input == nil {
+		return "", errors.New("compensation requires an effect to compensate and a new intent")
+	}
+	intent := proto.CloneOf(input)
+	intent.CompensationOf = effectID
+	return s.Emit(key, intent)
+}
+
+func stableID(prefix string, req *v1.DecideRequest, keys ...string) string {
+	parts := append([]string{prefix, req.GetExecId(), strconv.FormatUint(req.GetStateRev(), 10)}, keys...)
+	h := sha256.New()
+	for _, part := range parts {
+		fmt.Fprintf(h, "%d:%s", len(part), part)
+	}
+	return prefix + "_" + hex.EncodeToString(h.Sum(nil))
+}
+
+// HandleDecide 恢复一步游标，并把新的游标与意图放在同一提案中。
+func (r Runner) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+	w := r.Workflow
+	if w == nil || w.BizVersion == "" || w.BizStateVersion == "" || len(w.steps) == 0 {
+		return nil, errors.New("workflow requires both versions and at least one step")
+	}
+	if err := ValidateDecide(req); err != nil {
+		return nil, err
+	}
+	if req.GetBizVersion() != w.BizVersion {
+		return nil, errors.New("unsupported workflow version")
+	}
+	keys := make(map[string]bool, len(w.steps))
+	for _, step := range w.steps {
+		if step.key == "" || step.run == nil || keys[step.key] {
+			return nil, errors.New("invalid or duplicate workflow step")
+		}
+		keys[step.key] = true
+	}
+	state, err := r.restore(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if state.Cursor < 0 || state.Cursor >= len(w.steps) {
+		return nil, errors.New("invalid workflow cursor")
+	}
+
+	current := w.steps[state.Cursor]
+	proposal := &v1.Proposal{
+		ProposalId: stableID("proposal", req, current.key), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+		ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(), BizStateVersion: w.BizStateVersion,
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+	}
+	sc := &StepContext{Request: req, workflow: w, proposal: proposal, state: state, step: current.key}
+	if err := current.run(sc); err != nil {
+		return nil, err
+	}
+	state.Completed[current.key] = true
+	if !sc.nextSet {
+		state.Cursor++
+	}
+	if state.Cursor == len(w.steps) && proposal.GetControl().GetKind() == v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+		if err := sc.Done(); err != nil {
+			return nil, err
+		}
+	}
+	if state.Cursor == len(w.steps) && (proposal.GetControl().GetKind() == v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER ||
+		proposal.GetControl().GetKind() == v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS) {
+		return nil, errors.New("waiting workflow needs a continuation step")
+	}
+	state.Pending = nil
+	state.ProposalID = proposal.GetProposalId()
+	for _, intent := range proposal.GetIntents() {
+		state.Pending = append(state.Pending, intent.GetIntentId())
+	}
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) <= MaxExactSnapshotBytes {
+		proposal.NewExactSnapshot = raw
+		return proposal, nil
+	}
+	if r.Uploader == nil {
+		return nil, errors.New("workflow snapshot exceeds 64 KiB and no artifact uploader is configured")
+	}
+	ref, err := r.Uploader.Upload(ctx, req.GetSessionId(), proposal.GetProposalId(), raw)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasPrefix(ref, "artifact://") || ref == "artifact://" {
+		return nil, errors.New("invalid snapshot artifact reference")
+	}
+	proposal.NewExactSnapshotArtifactRef = ref
+	return proposal, nil
+}
+
+func (r Runner) restore(ctx context.Context, req *v1.DecideRequest) (*checkpoint, error) {
+	state := &checkpoint{Completed: map[string]bool{}, Values: map[string]json.RawMessage{}, Effects: map[string]string{}}
+	raw := req.GetExactSnapshot()
+	ref := req.GetExactSnapshotArtifactRef()
+	if req.GetStateRev() == 0 && len(raw) == 0 && ref == "" && req.GetBizStateVersion() == "" {
+		return state, nil
+	}
+	if req.GetBizStateVersion() != r.Workflow.BizStateVersion || (len(raw) == 0) == (ref == "") {
+		return nil, errors.New("missing workflow snapshot or unsupported state version")
+	}
+	if ref != "" {
+		reader := r.Reader
+		if reader == nil {
+			reader, _ = r.Uploader.(ArtifactReader)
+		}
+		if reader == nil {
+			return nil, errors.New("workflow snapshot artifact reader is unavailable")
+		}
+		var err error
+		raw, err = reader.Read(ctx, req.GetSessionId(), ref)
+		if err != nil {
+			return nil, err
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if !json.Valid(raw) || decoder.Decode(state) != nil || state.Completed == nil || state.Values == nil || state.Effects == nil {
+		return nil, errors.New("invalid workflow snapshot")
+	}
+	for _, fact := range req.GetNewFacts() {
+		p := fact.GetProposalAccepted()
+		if p == nil || p.GetExecId() != req.GetExecId() || p.GetProposalId() != state.ProposalID || p.GetStateRev() != req.GetStateRev() {
+			continue
+		}
+		if len(p.GetEffectIds()) != len(state.Pending) {
+			return nil, errors.New("workflow receipt does not match pending intents")
+		}
+		for i, key := range state.Pending {
+			state.Effects[key] = p.GetEffectIds()[i]
+		}
+		state.Pending = nil
+		break
+	}
+	if len(state.Pending) != 0 {
+		return nil, errors.New("missing accepted effect mapping")
+	}
+	return state, nil
+}

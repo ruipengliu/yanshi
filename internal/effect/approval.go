@@ -172,6 +172,9 @@ func (a Approval) ValidateSafetyProjection(ctx context.Context, sessionID, recip
 		if err != nil {
 			return "", err
 		}
+		if m.Blocked() {
+			return "", artifact.ErrNotFound
+		}
 		if m == nil || m.ID != id || m.SessionID != sessionID {
 			return "", ErrInvalid
 		}

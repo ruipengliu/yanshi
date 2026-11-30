@@ -6,12 +6,16 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/revocation"
+	"yanshi/internal/summary"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue/pgqueue"
 
@@ -32,6 +36,63 @@ func simulationLocator(t *testing.T) shard.Locator {
 		t.Fatal(err)
 	}
 	return l
+}
+
+func TestDeletedSummaryAndInputIndexInvariants(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1, 0))
+	stores := app.Memory(clk)
+	sid := "ses_v1_000_000_residue"
+	const user = "u"
+	if err := checkDeletedEffects(ctx, app.Stores{}, sid); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name  string
+		write func() error
+		clear func(context.Context, string) error
+	}{
+		{"input_acceptances", func() error {
+			return stores.InputAcceptances.IndexAppend(ctx, sid, 0, []*v1.Event{{}})
+		}, stores.InputAcceptances.DeleteSession},
+		{"summaries", func() error {
+			return stores.Summaries.Record(ctx, summary.Checkpoint{SessionID: sid, SummaryID: "summary",
+				FromSeq: 1, ThroughSeq: 1, SummaryRef: "artifact://summary"})
+		}, stores.Summaries.DeleteSession},
+		{"revocations", func() error {
+			_, err := stores.Revocations.Revoke(ctx, revocation.Record{
+				Key:       revocation.Key{BusinessLine: "bl", EndUser: user, Kind: "source", ID: "id"},
+				SessionID: sid, MinValidEpoch: 1, RevokedAt: clk.Now(), UpdatedAt: clk.Now(),
+			})
+			return err
+		}, func(ctx context.Context, sid string) error {
+			return stores.Revocations.DeleteSessionForEndUser(ctx, user, sid)
+		}},
+		{"budgets", func() error {
+			return stores.Budgets.InitBudget(ctx, "bl", user, "root", sid, map[string]int64{"calls": 1}, clk.Now())
+		}, func(ctx context.Context, sid string) error {
+			return stores.Budgets.DeleteSessionForEndUser(ctx, user, sid)
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.write(); err != nil {
+				t.Fatal(err)
+			}
+			w := &World{users: []string{user}}
+			for _, err := range []error{checkDeletedEffects(ctx, stores, sid, user), w.checkDeletedShard(ctx, stores, sid, false)} {
+				if err == nil || !strings.Contains(err.Error(), "retains "+tt.name) {
+					t.Fatalf("deleted store residue not detected: %v", err)
+				}
+			}
+			if err := tt.clear(ctx, sid); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkDeletedEffects(ctx, stores, sid, user); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
 }
 
 // TestShardedMemoryMatchesSingle 不需要 PostgreSQL；现有单库 Fingerprint 路径与随机流保持原样。

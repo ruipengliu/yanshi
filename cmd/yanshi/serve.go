@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	v1 "yanshi/gen/yanshi/v1"
 	adaptermcp "yanshi/internal/adapter/mcp"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
@@ -39,6 +42,8 @@ import (
 	"yanshi/internal/faults"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/bridge"
+	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
 	"yanshi/internal/live/peer"
@@ -59,6 +64,7 @@ import (
 	"yanshi/internal/realtime"
 	"yanshi/internal/realtime/volc"
 	"yanshi/internal/runtime"
+	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
@@ -67,6 +73,7 @@ import (
 	"yanshi/internal/usage"
 	"yanshi/internal/webui"
 	"yanshi/internal/workqueue"
+	"yanshi/sdk/go/orchestrator"
 )
 
 // devPGDSN 对应 docker-compose.yml 中的开发数据库。
@@ -349,10 +356,14 @@ func envOr(key, def string) string {
 }
 
 func serve(args []string) error {
+	return serveWithL1(args, runL1Server)
+}
+
+func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler) error) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	shards := fs.String("shards", os.Getenv("YANSHI_SHARDS"), "所有角色共用的分片部署配置 JSON（要求 storage=postgres）")
 	addr := fs.String("addr", "127.0.0.1:8080", "HTTP 监听地址")
-	rolesFlag := fs.String("roles", strings.Join(allRoles, ","), "本进程承担的角色（docs/design/deployment.md §3）：gateway（HTTP API、Connection、Call）、worker、sandbox（沙箱控制器）、janitor、adapter；全部角色等价于单进程部署")
+	rolesFlag := fs.String("roles", strings.Join(allRoles, ","), "本进程承担的角色（docs/design/deployment.md §3）：gateway（HTTP API、Connection、Call）、worker、sandbox（沙箱控制器）、janitor、adapter、l1；全部角色等价于单进程部署")
 	agentDirs := fs.String("agents", "agents", "AgentDef 目录，多个目录以逗号分隔")
 	oneshotDirs := fs.String("oneshots", "oneshots", "单次调用声明目录，多个目录以逗号分隔；没有声明时不提供接口")
 	benchUnreserved := fs.Bool("bench-oneshot-unreserved", false, "仅压测：允许 bench 单次调用占满模型并发；需 YANSHI_BENCH_TTFT=1、memory 存储")
@@ -375,6 +386,10 @@ func serve(args []string) error {
 	migrate := fs.Bool("migrate", true, "启动时应用 PostgreSQL 迁移；生产中由 yanshi migrate 任务执行，serve 置 false 时只检查迁移都已应用")
 	sbx := addSandboxFlags(fs)
 	mcpDir := fs.String("mcp", "mcp", "远程 MCP Server 登记目录（docs/design/m5-mcp.md）；不存在时不启用")
+	l1Addr := fs.String("l1-addr", "", "L1 决策监听地址；纯 L1 默认 127.0.0.1:8082，非回环需要 YANSHI_L1_TOKEN")
+	kernelURL := fs.String("kernel-url", os.Getenv("YANSHI_KERNEL_URL"), "L1 调用内核模型端点的根地址")
+	kernelStepKeys := fs.String("kernel-step-keys", "", "仅网关加载的执行步令牌密钥目录，每条业务线一个 PKCS#8 <business_line>.pem")
+	bridgeURL := fs.String("l1-bridge-url", "", "L1 外部循环登记的根地址")
 	adapterAddr := fs.String("adapter-addr", "", "Adapter 的内部 HTTP 监听地址；没有 Worker 时默认 127.0.0.1:8081，非回环地址需要 YANSHI_ADAPTER_TOKEN")
 	adapterURL := fs.String("adapter-url", os.Getenv("YANSHI_ADAPTER_URL"), "没有 Adapter 角色的 Worker 访问的内部 Adapter URL")
 	loopsDir := fs.String("loops", "loops", "外部循环登记目录（ADR-0062）；不存在时不启用")
@@ -414,13 +429,42 @@ func serve(args []string) error {
 	var modelLimitSpecs multiFlag
 	fs.Var(&modelLimitSpecs, "model-limit", "覆盖指定提供商的准入参数，格式 provider:key=value[,key=value...]（可重复）；键为 concurrency、min-background、rps")
 	_ = fs.Parse(args)
+	roles, err := parseRoles(*rolesFlag)
+	if err != nil {
+		return err
+	}
+	l1Token := os.Getenv("YANSHI_L1_TOKEN")
+	listenL1, err := l1ListenAddr(roles, *l1Addr, l1Token)
+	if err != nil {
+		return err
+	}
+	if roles["l1"] && len(roles) == 1 {
+		logger, err := serveLogger(os.Stderr, *logFormat)
+		if err != nil {
+			return err
+		}
+		var dirs []string
+		if *agentDirs != "" {
+			dirs = strings.Split(*agentDirs, ",")
+		}
+		agents, _, err := agentdef.LoadDirs(dirs)
+		if err != nil {
+			return fmt.Errorf("load L1 agents: %w", err)
+		}
+		mux, err := l1Mux(agents, *kernelURL, *bridgeURL, l1Token, logger)
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return runL1(ctx, listenL1, mux)
+	}
 	minBackgroundSet := false
 	fs.Visit(func(f *flag.Flag) {
 		if f.Name == "model-min-background" {
 			minBackgroundSet = true
 		}
 	})
-	var err error
 	modelLimits, err = configureModelLimits(modelLimits, minBackgroundSet)
 	if err != nil {
 		return err
@@ -447,10 +491,6 @@ func serve(args []string) error {
 	var tracer *tracing.Tracer
 	if *trace {
 		tracer = tracing.New(logger)
-	}
-	roles, err := parseRoles(*rolesFlag)
-	if err != nil {
-		return err
 	}
 	adapterToken := os.Getenv("YANSHI_ADAPTER_TOKEN")
 	listenAdapter, err := adapterListenAddr(roles, *adapterAddr, adapterToken)
@@ -548,10 +588,24 @@ func serve(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var l1Handler http.Handler
+	if listenL1 != "" {
+		l1Handler, err = l1Mux(agents, *kernelURL, *bridgeURL, l1Token, logger)
+		if err != nil {
+			return err
+		}
+	}
 	clk := clock.Real{}
 	verifier, nodeAuth, lines, err := authenticator(*authMode, *addr, *blDir, *audience, *insecureRemote, clk)
 	if err != nil {
 		return err
+	}
+	var kernelKeys *auth.KernelKeyring
+	if roles["gateway"] && *kernelStepKeys != "" {
+		kernelKeys, err = loadExecutionStepKeys(*kernelStepKeys, clk)
+		if err != nil {
+			return err
+		}
 	}
 	var definitionAccess app.DefinitionAccess
 	if *authMode == "jwt" {
@@ -648,6 +702,7 @@ func serve(args []string) error {
 		MCP:              mcpSource,
 		DefinitionAccess: definitionAccess,
 		SessionKeySecret: sessionKeySecret,
+		KernelKeys:       kernelKeys,
 		Oneshots:         shots, OneshotMax: *oneshotMax, OneshotWait: *oneshotWait, OneshotDeadline: *oneshotDeadline,
 		OneshotBusinessLineMax: oneshotBusinessLineMax,
 		SandboxTools:           sbx.enabled(), DefaultTimeout: 30 * time.Minute, NodeCacheTTL: 10 * time.Second,
@@ -804,9 +859,14 @@ func serve(args []string) error {
 	mux.Handle("/sdk/yanshi.js", webui.Handler())
 	mux.Handle("GET /readyz", ready)
 	api := &httpapi.Server{Auth: verifier, Service: svc, Outbox: core.Stores.Outbox, Oneshots: core.Oneshots, Live: bus, Nodes: dir, Artifacts: arts, Memory: mems, Usage: b.Usage, Push: b.Push, Feeds: feeds, Faults: injector,
-		Speech: speechService(svc, meter, logger), Logger: logger}
+		Speech: speechService(svc, meter, logger), Logger: logger,
+		ExecutionNegotiation: bridge.StandardProfile(bridge.TierL0Mediated).HTTPHandler(),
+		ExecutionOptions:     core.ExecutionOptions}
 	if core.LoopModels != nil {
 		api.LoopModels = core.LoopModels
+	}
+	if kernelKeys != nil {
+		api.KernelJWKS = kernelKeys.JWKSHandler()
 	}
 	mux.Handle("/", api.Handler())
 	srv := &http.Server{
@@ -820,6 +880,14 @@ func serve(args []string) error {
 		defer cancel()
 		_ = srv.Shutdown(shutdown)
 	}()
+	l1Errors := make(chan error, 1)
+	if l1Handler != nil {
+		go func() {
+			err := runL1(ctx, listenL1, l1Handler)
+			l1Errors <- err
+			stop()
+		}()
+	}
 	logger.Info("yanshi serving", "roles", *rolesFlag, "addr", *addr, "auth", *authMode, "process", proc, "workers", *workers,
 		"interactive_workers", *interactiveWorkers, "storage", *storageKind, "blob", *blobKind, "live_endpoint", liveEndpoint)
 	if roles["gateway"] {
@@ -830,11 +898,14 @@ func serve(args []string) error {
 		<-ctx.Done() // 没有对外接口：存活与就绪检查在内部地址（-peer-addr）上
 	}
 	wg.Wait()
+	if l1Handler != nil {
+		return <-l1Errors
+	}
 	return nil
 }
 
 // allRoles 是 serve 的全部角色；单进程部署承担全部角色。
-var allRoles = []string{"gateway", "worker", "sandbox", "janitor", "adapter"}
+var allRoles = []string{"gateway", "worker", "sandbox", "janitor", "adapter", "l1"}
 
 // parseRoles 解析 -roles；all 展开为同一进程上的全部角色。
 func parseRoles(list string) (map[string]bool, error) {
@@ -1174,4 +1245,162 @@ func identityDomain(authMode string, lines []auth.BusinessLine) func(string) (st
 		d, ok := domains[bl]
 		return d, ok
 	}
+}
+
+func loadExecutionStepKeys(dir string, clk clock.Clock) (*auth.KernelKeyring, error) {
+	keys, err := auth.NewKernelKeyring(clk, 0)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := filepath.Glob(filepath.Join(dir, "*.pem"))
+	if err != nil || len(paths) == 0 {
+		return nil, errors.New("-kernel-step-keys requires at least one business line PEM file")
+	}
+	for _, path := range paths {
+		domain := strings.TrimSuffix(filepath.Base(path), ".pem")
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if err := keys.LoadPEM(auth.PurposeStepToken, domain, "step-"+domain, data); err != nil {
+			return nil, fmt.Errorf("load execution step key for %q: %w", domain, err)
+		}
+	}
+	return keys, nil
+}
+
+const builtinL1Workflow = "yanshi/l1/v1"
+
+func l1ListenAddr(roles map[string]bool, addr, token string) (string, error) {
+	if !roles["l1"] {
+		if addr != "" {
+			return "", errors.New("-l1-addr requires l1 role")
+		}
+		return "", nil
+	}
+	if len(roles) == 1 && addr == "" {
+		addr = "127.0.0.1:8082"
+	}
+	if addr != "" && !loopback(addr) && token == "" {
+		return "", errors.New("non-loopback -l1-addr requires YANSHI_L1_TOKEN")
+	}
+	return addr, nil
+}
+
+func l1Mux(agents *agentdef.Registry, kernelURL, bridgeURL, token string, logger *slog.Logger) (http.Handler, error) {
+	for _, address := range []string{kernelURL, bridgeURL} {
+		if address == "" {
+			continue
+		}
+		u, err := url.Parse(address)
+		if err != nil || u.User != nil || u.Host == "" || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return nil, errors.New("L1 upstream requires an HTTP(S) URL without credentials, query or fragment")
+		}
+	}
+	runner := orchestrator.Runner{Workflow: (&orchestrator.Workflow{
+		BizVersion: builtinL1Workflow, BizStateVersion: "1",
+	}).Step("acknowledge", func(step *orchestrator.StepContext) error {
+		return step.Set("initial_facts_through", step.Request.GetFactsThrough())
+	}).Step("complete", func(step *orchestrator.StepContext) error {
+		if !step.Completed("acknowledge") {
+			return errors.New("workflow checkpoint was not restored")
+		}
+		return step.Done()
+	})}
+	remoteModel := *openaicompat.DefaultClient
+	remoteModel.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	var external bridge.Client
+	if bridgeURL != "" {
+		legacy := &extloop.Client{Server: extloop.Server{URL: bridgeURL, Timeout: extloop.DefaultTimeout}}
+		external = bridge.Client{
+			URL: bridgeURL, Legacy: legacy.DecideWire, Profile: bridge.StandardProfile(""),
+			Audit: func(ctx context.Context, a bridge.Audit) {
+				logger.InfoContext(ctx, "external execution decision", "session", a.SessionID, "execution", a.ExecID,
+					"guarantee_tier", a.GuaranteeTier, bridge.UnmanagedEffects, a.UnmanagedSideEffectsPossible)
+			},
+		}
+	}
+	decide := orchestrator.DecideFunc(func(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+		switch req.GetOptionalMeta()["entry"] {
+		case "stdloop", "":
+			if req.GetBizVersion() == builtinL1Workflow {
+				return runner.HandleDecide(ctx, req)
+			}
+		default:
+			return nil, errors.New("unknown L1 decision entry")
+		}
+		meta := req.GetOptionalMeta()
+		def, err := agents.Get(&v1.AgentRef{Name: meta["agent_name"], Version: meta["agent_version"]})
+		if err != nil || def.Loop != nil || def.Version != req.GetBizVersion() || !slices.Equal(req.GetAllowedModels(), app.ExecutionModels(def)) {
+			return nil, errors.New("invalid standard loop configuration")
+		}
+		provider := model.Provider(&openaicompat.Provider{
+			BaseURL: strings.TrimRight(kernelURL, "/") + "/v1/loop", APIKey: req.GetStepToken(), Client: &remoteModel,
+		})
+		if strings.HasPrefix(def.Model, "echo/") && kernelURL == "" {
+			gw := model.NewGateway()
+			gw.Register("echo", echo.Provider{})
+			provider = gw
+		} else if kernelURL == "" || req.GetStepToken() == "" {
+			return nil, errors.New("standard loop requires a kernel model endpoint and step token")
+		}
+		loop := stdloop.Loop{Model: provider, Resolve: func(_ context.Context, request *v1.DecideRequest) (decisionstep.Step, error) {
+			return stdloop.FactStep(request, def.Instructions, def.Context), nil
+		}}
+		return loop.HandleDecide(ctx, req)
+	})
+	profile := bridge.StandardProfile(bridge.TierL0Mediated)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	protected := func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			h.ServeHTTP(w, r)
+		})
+	}
+	mux.Handle("POST /v1/l1/negotiate", protected(profile.HTTPHandler()))
+	mux.Handle("POST /v1/l1/decide", protected(orchestrator.HTTPHandler(decide, nil)))
+	if bridgeURL != "" {
+		checkpoint := bridge.StandardProfile(bridge.TierStepCheckpoint)
+		mux.Handle("POST /v1/l1/bridge/negotiate", protected(checkpoint.HTTPHandler()))
+		mux.Handle("POST /v1/l1/bridge/decide", protected(orchestrator.HTTPHandler(orchestrator.DecideFunc(
+			func(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+				ctx, cancel := context.WithTimeout(ctx, extloop.DefaultTimeout)
+				defer cancel()
+				p, err := external.HandleDecide(ctx, req)
+				if err != nil {
+					return nil, err
+				}
+				if p.OptionalMeta == nil {
+					p.OptionalMeta = map[string]string{}
+				}
+				p.OptionalMeta[bridge.UnmanagedEffects] = "true"
+				return p, nil
+			}), nil)))
+	}
+	return mux, nil
+}
+
+func runL1Server(ctx context.Context, addr string, handler http.Handler) error {
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second}
+	stop := context.AfterFunc(ctx, func() {
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdown); err != nil {
+			_ = srv.Close()
+		}
+	})
+	defer stop()
+	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
 }

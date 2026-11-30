@@ -7,16 +7,16 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability/capname"
-	"yanshi/internal/card"
+	"yanshi/internal/inputindex"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/session"
 )
 
-const (
-	inputStatusScanLimit = 4096
-	inputStatusPageSize  = 64
-)
+const inputStatusPageSize = 64
 
+var ErrInputIndexNotReady = errors.New("input acceptance index not ready")
+
+// ErrScanBudgetExceeded 保留给既有调用方。输入状态查询已改用接受索引。
 var ErrScanBudgetExceeded = errors.New("input status scan budget exceeded")
 
 type InputStatus struct {
@@ -56,111 +56,158 @@ func (s *Service) InputStatus(ctx context.Context, sessionID, inputID string) (I
 	if len(inputID) == 0 || len(inputID) > MaxInputIDLen {
 		return InputStatus{}, fmt.Errorf("%w: input_id must be 1 to %d bytes", ErrInvalid, MaxInputIDLen)
 	}
-	status, scanErr := s.scanInputStatus(ctx, st, inputID)
-	// 扫描期间清理可能已经移走日志，删除优先于任何扫描结果（包括冲突和读到一半的错误）。
+	status, scanErr := s.indexedInputStatus(ctx, st, inputID)
+	// 清理可能已移走索引或日志，墓碑优先于查询结果。
 	if s.Deletions != nil {
 		deleted, err := lifecycle.Deleted(ctx, s.Deletions, sessionID)
 		if err != nil {
 			return InputStatus{}, err
 		}
 		if deleted {
+			if errors.Is(scanErr, ErrNotFound) {
+				return InputStatus{}, scanErr
+			}
 			return InputStatus{}, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
 		}
 	}
 	return status, scanErr
 }
 
-func (s *Service) scanInputStatus(ctx context.Context, st *session.State, inputID string) (InputStatus, error) {
+func (s *Service) indexedInputStatus(ctx context.Context, st *session.State, inputID string) (InputStatus, error) {
 	out := InputStatus{AsOfSeq: st.Seq}
 	parent := st.Created.GetParent()
 	if capname.IsScheduleInput(inputID) || (parent != nil && inputID == session.DelegatedInputID(parent.GetCallId())) {
 		return out, nil
 	}
-	if st.Seq > inputStatusScanLimit {
-		return InputStatus{}, ErrScanBudgetExceeded
+	index := s.InputAcceptances
+	if index == nil {
+		if log, ok := s.Store.Log.(interface{ InputIndex() inputindex.Store }); ok {
+			index = log.InputIndex()
+		}
 	}
-	// 一个 Session 同时只有一个活跃 Run。只保留当前 Run 和命中 Run 的证据。
-	var current, matched, sinceAcceptance *inputEvidenceScan
-	for after := uint64(0); after < st.Seq; {
+	if index == nil {
+		return InputStatus{}, ErrInputIndexNotReady
+	}
+	state, err := index.State(ctx, st.SessionID)
+	if err != nil {
+		return InputStatus{}, err
+	}
+	if state.IndexedThroughSeq < st.Seq {
+		if s.DisableInputBackfill {
+			return InputStatus{}, ErrInputIndexNotReady
+		}
+		if err := s.backfillInputs(ctx, index, st.SessionID, state.IndexedThroughSeq, st.Seq); err != nil {
+			return InputStatus{}, err
+		}
+		state, err = index.State(ctx, st.SessionID)
+		if err != nil {
+			return InputStatus{}, err
+		}
+		if state.IndexedThroughSeq < st.Seq {
+			return InputStatus{}, ErrInputIndexNotReady
+		}
+	}
+	hits, err := index.Lookup(ctx, st.SessionID, inputID, st.Seq)
+	if err != nil {
+		return InputStatus{}, err
+	}
+	switch len(hits) {
+	case 0:
+		return out, nil
+	case 1:
+		return s.inputRunEvidence(ctx, st, hits[0])
+	default:
+		return InputStatus{}, &ReasonError{Err: ErrConflict, Reason: "input_accepted_more_than_once"}
+	}
+}
+
+func (s *Service) backfillInputs(ctx context.Context, index inputindex.Store, sid string, after, through uint64) error {
+	for after < through {
+		if err := s.checkExecutionDeletion(ctx, sid); err != nil {
+			return err
+		}
+		events, err := s.Store.Log.Read(ctx, sid, after, int(min(inputStatusPageSize, through-after)))
+		if err == nil {
+			if len(events) == 0 || uint64(len(events)) > through-after {
+				err = inputindex.ErrGap
+			} else {
+				err = index.BackfillPage(ctx, sid, after, events)
+			}
+		}
+		// 回填可能在清理第二遍之后才写入，且丢回包也可能已经写入。
+		gone, recheckErr := lifecycle.Recheck(context.WithoutCancel(ctx), s.Deletions, sid, func(ctx context.Context) error {
+			cleanupErr := index.DeleteSession(ctx, sid)
+			if cleanupErr == nil {
+				return nil
+			}
+			t, err := s.Deletions.Get(ctx, sid)
+			if err != nil {
+				return errors.Join(cleanupErr, err)
+			}
+			return errors.Join(cleanupErr, s.enqueueJanitor(ctx, sid, t.BusinessLine))
+		})
+		if gone {
+			return errors.Join(ErrNotFound, recheckErr)
+		}
+		if recheckErr != nil {
+			// 墓碑可能已经清理完成，不能把无法确认归属的回填留在索引中。
+			return errors.Join(err, recheckErr, index.DeleteSession(context.WithoutCancel(ctx), sid))
+		}
+		if err != nil {
+			return err
+		}
+		after += uint64(len(events))
+	}
+	return nil
+}
+
+func (s *Service) inputRunEvidence(ctx context.Context, st *session.State, hit inputindex.Acceptance) (InputStatus, error) {
+	run, ok := st.RunSummary(hit.RunID)
+	if !ok || hit.CausalRootSeq == 0 || hit.CausalRootSeq > hit.AcceptedSeq {
+		return InputStatus{}, fmt.Errorf("input index points to an invalid Run %s", hit.RunID)
+	}
+	var matched, since inputEvidenceScan
+	var seen bool
+scan:
+	for after := hit.CausalRootSeq - 1; after < st.Seq; {
 		events, err := s.Store.Log.Read(ctx, st.SessionID, after, int(min(inputStatusPageSize, st.Seq-after)))
 		if err != nil {
 			return InputStatus{}, err
 		}
-		if len(events) == 0 {
-			return InputStatus{}, fmt.Errorf("input status scan ended before seq %d", st.Seq)
+		if len(events) == 0 || events[len(events)-1].GetSeq() > st.Seq {
+			return InputStatus{}, inputindex.ErrGap
+		}
+		if err := inputindex.ValidatePage(st.SessionID, after, events); err != nil {
+			return InputStatus{}, err
 		}
 		for _, e := range events {
-			if e.GetSeq() != after+1 || e.GetSeq() > st.Seq {
-				return InputStatus{}, fmt.Errorf("input status scan received an invalid sequence after %d", after)
-			}
 			after = e.GetSeq()
-			if e.GetRunRequested() != nil {
-				current = &inputEvidenceScan{}
+			if after == hit.CausalRootSeq {
+				if r := e.GetRunRequested(); r == nil || r.GetRunId() != hit.RunID {
+					return InputStatus{}, fmt.Errorf("input index points to an invalid causal root at %d", after)
+				}
+			} else if e.GetRunRequested() != nil {
+				break scan
 			}
-			if runID, kind, callID := inputAcceptance(e, inputID); kind != "" {
-				if out.Found {
-					return InputStatus{}, &ReasonError{Err: ErrConflict, Reason: "input_accepted_more_than_once"}
-				}
-				out.Found, out.InputID, out.RunID = true, inputID, runID
-				out.EventID, out.AcceptedSeq = e.GetId(), e.GetSeq()
-				out.AcceptanceKind, out.AnsweredCallID = kind, callID
-				matched = current
-				// 插话以前的调用仍属于整 Run，但旧客户端从接受位置才开始归约。
-				if kind == "steered" {
-					sinceAcceptance = &inputEvidenceScan{}
-				}
-			}
-			if current != nil {
-				current.observe(e)
-				if current == matched && sinceAcceptance != nil {
-					sinceAcceptance.observe(e)
-				}
+			seen = seen || after == hit.AcceptedSeq
+			matched.observe(e)
+			if seen && hit.Kind == "steered" {
+				since.observe(e)
 			}
 		}
 	}
-	if !out.Found {
-		return out, nil
+	if !seen {
+		return InputStatus{}, fmt.Errorf("input index points outside Run %s", hit.RunID)
 	}
-	run, ok := st.RunSummary(out.RunID)
-	if !ok || matched == nil {
-		return InputStatus{}, fmt.Errorf("input status scan found no Run %s", out.RunID)
+	out := InputStatus{
+		Found: true, AsOfSeq: st.Seq, InputID: hit.InputID, RunID: hit.RunID, EventID: hit.EventID,
+		AcceptedSeq: hit.AcceptedSeq, AcceptanceKind: hit.Kind, AnsweredCallID: hit.AnsweredCallID,
+		RunStatus: run.Status, AttemptCount: run.Attempt, TakeoverCount: matched.facts.AttemptsWithoutPriorSuspend, Calls: matched.facts.Calls,
 	}
-	out.RunStatus, out.AttemptCount = run.Status, run.Attempt
-	out.TakeoverCount, out.Calls = matched.facts.AttemptsWithoutPriorSuspend, matched.facts.Calls
-	if sinceAcceptance != nil {
-		out.SinceAcceptance = &sinceAcceptance.facts
+	if hit.Kind == "steered" {
+		out.SinceAcceptance = &since.facts
 	}
 	return out, nil
-}
-
-func inputAcceptance(e *v1.Event, id string) (runID, kind, callID string) {
-	switch p := e.GetPayload().(type) {
-	case *v1.Event_RunRequested:
-		m := p.RunRequested
-		if m.GetInputId() == id && m.GetFromCall() == "" && !derivedCardInput(id, m.GetInput()) {
-			return m.GetRunId(), "requested", ""
-		}
-	case *v1.Event_Steered:
-		m := p.Steered
-		if m.GetInputId() == id && m.GetFromCall() == "" && !derivedCardInput(id, m.GetInput()) {
-			return m.GetRunId(), "steered", ""
-		}
-	case *v1.Event_ToolResult:
-		m := p.ToolResult
-		if m.GetInputId() == id && m.GetFromCall() == "" && m.GetCardAction() == nil && !derivedCardInput(id, m.GetContent()) {
-			return m.GetRunId(), "answered", m.GetCallId()
-		}
-	}
-	return "", "", ""
-}
-
-func derivedCardInput(id string, input []*v1.ContentBlock) bool {
-	for _, block := range input {
-		if action := block.GetCardAction(); action != nil && card.InputID(action) == id {
-			return true
-		}
-	}
-	return false
 }
 
 type inputEvidenceScan struct {

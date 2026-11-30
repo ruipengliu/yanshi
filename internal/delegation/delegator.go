@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
@@ -16,6 +15,8 @@ import (
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
+	"yanshi/internal/policy"
+	"yanshi/internal/revocation"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/tracing"
@@ -51,6 +52,7 @@ func (r *Router) Cancel(ctx context.Context, endUser, nodeID, callID string) err
 
 // Delegator 派生子 Session、撤回委托，并把子 Run 的终态写回父调用。
 type Delegator struct {
+	Policy  *policy.Evaluator
 	Service *service.Service
 	Tracer  *tracing.Tracer
 	// Artifacts 复制委托交接的工件（ADR-0055）；nil 时委托不能带工件，子 Run 的回复也不交回工件。
@@ -87,7 +89,7 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Invoke)
 	if err != nil {
 		return err
 	}
-	if parent.Created == nil {
+	if parent.Created == nil || parent.Closed != nil {
 		return nil
 	}
 	// 归属只取父投影；不能把调用方传来的目标或槽位当作真实 EndUser。
@@ -113,12 +115,54 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Invoke)
 	if d.BeforeCreate != nil {
 		d.BeforeCreate(ctx, child)
 	}
-	var deleteAt time.Time
-	if at := parent.Created.GetDeleteAt(); at != nil {
-		deleteAt = at.AsTime()
+	req := parent.DisclosureRequest(policy.ExitCapabilityAdapter, inv.GetCapability())
+	req.Local, req.AllowUntrusted = true, true
+	if run := parent.Run(inv.GetRunId()); run != nil {
+		for _, call := range run.Calls {
+			if call.Call.GetCallId() == inv.GetCallId() && call.Approval != nil && call.Approval.Decided && call.Approval.Approved {
+				req.ExplicitApproved, req.ApprovalExpiresAt = true, call.Approval.Deadline
+				break
+			}
+		}
+	}
+	for _, id := range args.Artifacts {
+		req.ArtifactRefs = append(req.ArtifactRefs, artifact.URI(id))
+	}
+	evaluator := d.disclosureEvaluator(parent)
+	if evaluator != nil {
+		decision, err := evaluator.AuthorizeDisclosure(ctx, req)
+		if err != nil || decision.Decision != policy.Allow {
+			return d.result(ctx, parent.SessionID, inv.GetRunId(), inv.GetCallId(), policy.ErrDenied.Error(), true)
+		}
+		req.Labels, req.Destinations, req.RestrictDestinations = decision.Labels, decision.Destinations, decision.RestrictDestinations
+	}
+	taint := policy.Merge(req.TaintContext, policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_MODEL_RELAY})
+	if evaluator != nil && evaluator.Revocations != nil {
+		for _, id := range args.Artifacts {
+			taint.Sources = append(taint.Sources, policy.SourceRef{Kind: "artifact", ID: id, VersionRef: artifact.URI(id)})
+		}
+	}
+	if svc.CapabilityScope != nil {
+		current, err := svc.CurrentCapabilityScope(ctx, parent)
+		if err != nil {
+			return err
+		}
+		def, err := svc.Agents.Resolve(inv.GetCapability(), parent.Created.GetEndUser())
+		if err != nil {
+			return d.result(ctx, parent.SessionID, inv.GetRunId(), inv.GetCallId(), "the delegated agent is unavailable", true)
+		}
+		planned := &session.State{SessionID: child, Agent: def.Ref(), Created: &v1.SessionCreated{
+			BusinessLine: parent.Created.GetBusinessLine(), EndUser: parent.Created.GetEndUser(), Parent: &v1.ParentRef{Ancestors: ancestors},
+		}}
+		childScope, err := svc.CapabilityScope(ctx, planned)
+		if err != nil {
+			return err
+		}
+		taint = policy.Merge(taint, policy.TaintContext{CapabilityScope: policy.IntersectCapabilityScope(current, childScope), RestrictCapabilities: true})
 	}
 	_, err = svc.Create(ctx, service.CreateRequest{
-		DeleteAt:  deleteAt,
+		DeleteAt:  taint.ExpiresAt,
+		Envelope:  session.TaintEnvelope(parent, taint),
 		TimeZone:  parent.Created.GetTimeZone(),
 		SessionID: child, BusinessLine: parent.Created.GetBusinessLine(), EndUser: parent.Created.GetEndUser(), Agent: inv.GetCapability(),
 		Parent: &v1.ParentRef{SessionId: inv.GetSessionId(), RunId: inv.GetRunId(), CallId: inv.GetCallId(), Ancestors: ancestors},
@@ -155,6 +199,11 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Invoke)
 		return svc.Delete(ctx, child, reason, "")
 	}); err != nil || gone {
 		return err
+	}
+	if evaluator != nil {
+		if checked, err := evaluator.AuthorizeDisclosure(ctx, req); err != nil || checked.Decision != policy.Allow {
+			return d.result(ctx, parent.SessionID, inv.GetRunId(), inv.GetCallId(), policy.ErrDenied.Error(), true)
+		}
 	}
 	input, copies, err := d.handOver(ctx, parent.SessionID, child, inv.GetCallId(), args)
 	if err != nil {
@@ -350,6 +399,41 @@ func (d *Delegator) Report(ctx context.Context, child *session.State) error {
 	if err != nil {
 		return err
 	}
+	if evaluator := d.disclosureEvaluator(child); evaluator != nil && (sum.Status == session.RunCompleted || sum.Status == session.RunFailed) {
+		req := child.DisclosureRequest(policy.ExitReplyArtifact, p.GetSessionId())
+		req.Local = true
+		for _, item := range media {
+			req.ArtifactRefs = append(req.ArtifactRefs, item.GetUri())
+		}
+		decision, err := evaluator.AuthorizeDisclosure(ctx, req)
+		if err != nil || decision.Decision != policy.Allow {
+			return d.result(ctx, p.GetSessionId(), p.GetRunId(), p.GetCallId(), policy.ErrDenied.Error(), true)
+		}
+		parent, err := d.Service.Load(ctx, p.GetSessionId())
+		if errors.Is(err, service.ErrNotFound) || errors.Is(err, session.ErrGone) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		parentTaint := parent.SessionTaintContext()
+		if decision.RestrictDestinations && (!parentTaint.RestrictDestinations ||
+			slices.ContainsFunc(parentTaint.Destinations, func(dest string) bool { return !slices.Contains(decision.Destinations, dest) })) {
+			return d.result(ctx, p.GetSessionId(), p.GetRunId(), p.GetCallId(), policy.ErrDenied.Error(), true)
+		}
+		if !req.ExpiresAt.IsZero() && (parentTaint.ExpiresAt.IsZero() || parentTaint.ExpiresAt.After(req.ExpiresAt)) {
+			return d.result(ctx, p.GetSessionId(), p.GetRunId(), p.GetCallId(), policy.ErrDenied.Error(), true)
+		}
+		// 旧委托回执只传播外部来源。敏感回执的标签与来源须能由父投影继续约束。
+		protected := slices.ContainsFunc(decision.Labels, func(label string) bool { return label != policy.UntrustedExternal })
+		if slices.ContainsFunc(decision.Labels, func(label string) bool {
+			return label != policy.UntrustedExternal && !slices.Contains(parentTaint.Labels, label)
+		}) || (protected && slices.ContainsFunc(req.Sources, func(source policy.SourceRef) bool {
+			return (source.Kind != "input" || source.ID != InputID(p.GetCallId())) && !slices.Contains(parentTaint.Sources, source)
+		})) {
+			return d.result(ctx, p.GetSessionId(), p.GetRunId(), p.GetCallId(), policy.ErrDenied.Error(), true)
+		}
+	}
 	switch sum.Status {
 	case session.RunCompleted:
 		content, copies, err := d.handBack(ctx, child.SessionID, p, text, media)
@@ -497,4 +581,24 @@ func (d Directory) Agents(businessLine, endUser string) []capability.AgentInfo {
 		out = append(out, capability.AgentInfo{Name: cur.Name, Description: cur.Description, Timeout: cur.Delegation.Timeout})
 	}
 	return out
+}
+
+func (d *Delegator) disclosureEvaluator(st *session.State) *policy.Evaluator {
+	if d.Policy != nil {
+		return d.Policy
+	}
+	if d.Service.Policy != nil {
+		return d.Service.Policy
+	}
+	if !st.HasDisclosureConstraints() {
+		return nil
+	}
+	e := &policy.Evaluator{Clock: d.Service.Store.Clock, Consents: d.Service.Consents}
+	if d.Artifacts != nil {
+		e.ArtifactBlocked = d.Artifacts.Stat
+	}
+	if d.Service.Revocations != nil {
+		e.Revocations = revocation.Checker{Store: d.Service.Revocations, Deletions: d.Service.Deletions}
+	}
+	return e
 }

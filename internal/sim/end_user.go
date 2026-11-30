@@ -15,6 +15,7 @@ import (
 	"yanshi/internal/memory"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
+	"yanshi/internal/revocation"
 	"yanshi/internal/service"
 	"yanshi/internal/shard"
 	"yanshi/internal/usage"
@@ -118,6 +119,93 @@ func (s barrierConsents) Put(ctx context.Context, bl, eu string, kind consent.Ki
 	return s.w.endUserWrite(func() error { return s.Store.Put(ctx, bl, eu, kind, at) })
 }
 
+type barrierRevocations struct {
+	revocation.Store
+	w *World
+}
+
+func (s barrierRevocations) Revoke(ctx context.Context, r revocation.Record) (row revocation.Record, err error) {
+	late := s.w.endUserWriteHook != nil && s.w.endUserWriteBefore
+	err = s.w.endUserWrite(func() error {
+		var writeErr error
+		row, writeErr = s.Store.Revoke(ctx, r)
+		return writeErr
+	})
+	if late && err == nil {
+		s.w.lateLedgerWrite = true
+	}
+	return
+}
+
+type barrierBudgets struct {
+	usage.BudgetStore
+	w *World
+}
+
+func (s barrierBudgets) InitBudget(ctx context.Context, bl, eu, root, sid string, limits map[string]int64, at time.Time) error {
+	late := s.w.endUserWriteHook != nil && s.w.endUserWriteBefore
+	err := s.w.endUserWrite(func() error { return s.BudgetStore.InitBudget(ctx, bl, eu, root, sid, limits, at) })
+	if late && err == nil {
+		s.w.lateLedgerWrite = true
+	}
+	return err
+}
+
+func (w *World) deleteWithLedgerWrite(user string, budget bool) error {
+	ctx := context.Background()
+	w.endUserWriteBefore = w.tierRNG.IntN(2) == 0
+	w.lateLedgerWrite = false
+	w.endUserWriteHook = func() error {
+		_, err := w.svc.DeleteEndUser(ctx, "bl", user, w.hub, w.memories, w.usage, w.push)
+		return err
+	}
+	defer func() { w.endUserWriteHook = nil }()
+	now := w.clock.Now()
+	if budget {
+		sid, err := ids.SessionID("budget-barrier", user)
+		if err != nil {
+			return err
+		}
+		root, err := ids.WithSession("exec", "budget-barrier", sid)
+		if err != nil {
+			return err
+		}
+		err = w.svc.Budgets.InitBudget(ctx, "bl", user, root, sid, map[string]int64{"calls": 1}, now)
+		if !errors.Is(err, usage.ErrBudgetDeleted) {
+			return fmt.Errorf("invariant: budget write during deletion returned %v", err)
+		}
+	} else {
+		_, err := w.svc.Revocations.Revoke(ctx, revocation.Record{
+			Key:           revocation.Key{BusinessLine: "bl", EndUser: user, Kind: "consent", ID: string(consent.Health)},
+			MinValidEpoch: uint64(now.UnixMicro()), RevokedAt: now, UpdatedAt: now, Reason: "sim",
+		})
+		if !errors.Is(err, revocation.ErrDeleted) {
+			return fmt.Errorf("invariant: revocation write during deletion returned %v", err)
+		}
+	}
+	if w.endUserWriteHook != nil {
+		return errors.New("invariant: account deletion did not interleave with the ledger write")
+	}
+	if w.endUserWriteBefore {
+		if !w.lateLedgerWrite {
+			return errors.New("invariant: late ledger write did not reach storage after deletion")
+		}
+		if budget {
+			if exists, err := w.stores.Budgets.HasEndUser(ctx, "bl", user); err != nil || exists {
+				return fmt.Errorf("invariant: late budget survived recheck: %v, %v", exists, err)
+			}
+			w.Stats.LateBudgetsWithdrawn++
+		} else {
+			if exists, err := w.stores.Revocations.HasEndUser(ctx, "bl", user); err != nil || exists {
+				return fmt.Errorf("invariant: late revocation survived recheck: %v, %v", exists, err)
+			}
+			w.Stats.LateRevocationsWithdrawn++
+		}
+	}
+	w.Stats.EndUserBarrierWithdrawn++
+	return nil
+}
+
 type tierWriterCrash struct{}
 
 // crashTierWriter 在存储提交后直接中断调用栈，不执行 Service 的写后复查。
@@ -144,7 +232,7 @@ func (w *World) crashTierWriter(ctx context.Context, user string) (err error) {
 func (w *World) deleteWithEndUserWrite(user string) error {
 	// 新增场景只用独立随机流；原六种写入完整保留原抽样顺序及分支内部的抽样。
 	if w.opts.Tiers {
-		actions := 3
+		actions := 5
 		if w.faults {
 			actions++
 		}
@@ -154,6 +242,10 @@ func (w *World) deleteWithEndUserWrite(user string) error {
 		case 2:
 			return w.deleteWithConsentWrite(user)
 		case 3:
+			return w.deleteWithLedgerWrite(user, false)
+		case 4:
+			return w.deleteWithLedgerWrite(user, true)
+		case 5:
 			return w.deleteWithTierWrite(user, true)
 		}
 	}
@@ -300,6 +392,14 @@ func (w *World) consented(user string) (bool, error) {
 func (w *World) checkEndUserDeleted(final bool) error {
 	ctx := context.Background()
 	for _, user := range w.deletedUsers {
+		for _, part := range w.stores.Shards() {
+			if exists, err := part.Revocations.HasEndUser(ctx, "bl", user); exists || err != nil {
+				return fmt.Errorf("invariant: deleted account retains revocations: %v, %v", exists, err)
+			}
+			if exists, err := part.Budgets.HasEndUser(ctx, "bl", user); exists || err != nil {
+				return fmt.Errorf("invariant: deleted account retains budgets: %v, %v", exists, err)
+			}
+		}
 		b, err := w.deletions.GetEndUser(ctx, "bl", user)
 		if errors.Is(err, lifecycle.ErrNotFound) {
 			// 模拟注销后换新 ID；原 ID 的屏障移除后不能留下崩溃写入。
@@ -373,6 +473,9 @@ func (w *World) fingerprintEndUsers(h io.Writer) {
 			fmt.Fprintf(h, "grant:%s|%s|%s|%s|%v;", g.ID, g.EndUser, g.From, g.To, g.RevokedAt)
 		}
 		fmt.Fprintf(h, "grant-error:%v;", err)
+		revocations, rerr := w.stores.Revocations.HasEndUser(ctx, "bl", user)
+		budgets, berr := w.stores.Budgets.HasEndUser(ctx, "bl", user)
+		fmt.Fprintf(h, "revocations:%s|%v|%v;budgets:%v|%v;", user, revocations, rerr, budgets, berr)
 	}
 	rows, err := w.stores.Usage.Report(ctx, usage.Query{BusinessLine: "bl", To: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), GroupBy: usage.ByEndUser})
 	fmt.Fprintf(h, "usage:%v|%v;", rows, err)

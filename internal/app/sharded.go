@@ -11,9 +11,11 @@ import (
 	"yanshi/internal/effect"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/pg"
+	"yanshi/internal/revocation"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/shard"
+	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
 )
 
@@ -60,7 +62,7 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 		if !ok || s.Log == nil || s.Queue == nil || s.Waking == nil || s.Outbox == nil || s.Deletions == nil {
 			return Stores{}, fmt.Errorf("app: shard %d is incomplete", id)
 		}
-		for _, component := range []any{s.Dir, s.Inbox, s.SandboxQueue, s.Ledger, s.Activity, s.ArtifactMeta, s.Index, s.JanitorQueue, s.Memories, s.Grants, s.Snapshots, s.Usage, s.Tiers, s.Consents, s.Presence, s.Push, s.Effects, s.ProposalReceipts} {
+		for _, component := range []any{s.Dir, s.Inbox, s.SandboxQueue, s.Ledger, s.Activity, s.ArtifactMeta, s.Index, s.JanitorQueue, s.Memories, s.Grants, s.Snapshots, s.Usage, s.Tiers, s.Consents, s.Presence, s.Push, s.Effects, s.ProposalReceipts, s.InputAcceptances, s.Summaries, s.Revocations, s.Budgets} {
 			if component == nil {
 				return Stores{}, fmt.Errorf("app: shard %d has missing stores", id)
 			}
@@ -101,9 +103,14 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 		Log: routedLog{r}, Waking: routedWakingWithQueue{r: r, queue: q}, Queue: q,
 		SandboxQueue: newRoutedQueue(ctx, r, func(s Stores) workqueue.Queue { return s.SandboxQueue }, true, opts),
 		JanitorQueue: newRoutedQueue(ctx, r, func(s Stores) workqueue.Queue { return s.JanitorQueue }, false, opts),
-		Outbox:       routedOutbox{r}, Effects: routedEffects{r}, ProposalReceipts: routedProposalReceipts{r}, Dir: routedDir{r}, Inbox: routedInbox{r}, Ledger: routedLedger{r},
+		Outbox:       routedOutbox{r}, Effects: routedEffects{r}, ProposalReceipts: routedProposalReceipts{r},
+		InputAcceptances: routedInputAcceptances{r}, Summaries: routedSummaries{r}, Dir: routedDir{r}, Inbox: routedInbox{r}, Ledger: routedLedger{r},
 		Activity: routedActivity{r}, ArtifactMeta: routedArtifactMeta{r}, Index: routedIndex{r},
-		Deletions: routedDeletions{r}, Memories: routedMemories{r}, Grants: routedGrants{r},
+		Deletions: routedDeletions{r},
+		// 账本写入路由到裸后端，墓碑复查在此跨分片按各自的键路由。
+		Revocations: revocation.Protect(routedRevocations{r}, routedDeletions{r}),
+		Budgets:     usage.ProtectBudgets(routedBudgets{r}, routedDeletions{r}),
+		Memories:    routedMemories{r}, Grants: routedGrants{r},
 		Snapshots: routedSnapshots{r}, Usage: routedUsage{r}, Tiers: routedTiers{r}, Consents: routedConsents{r},
 		Presence: routedPresence{r}, Push: routedPush{r}, shards: r,
 	}, nil

@@ -25,8 +25,9 @@ import (
 
 // refLoopOptions 控制 Go 参考外部循环的回答模式以及用于验证套件的故障注入（坏变体）。
 type refLoopOptions struct {
-	modelURL string
-	stream   bool
+	modelURL    string
+	modelClient *http.Client
+	stream      bool
 	// earlyHeaders 在调用模型之前就发出 200 与 NDJSON 响应头（常见于先开流的框架）：模型出错时只能以缺少最后一行表示失败。
 	earlyHeaders       bool
 	onlyFirstCall      bool
@@ -71,6 +72,10 @@ var (
 )
 
 func (l *refLoop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 16<<20))
 	if err != nil {
 		http.Error(w, "read body", http.StatusBadRequest)
@@ -109,7 +114,7 @@ func (l *refLoop) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mreq := buildModelRequest(&req, l.opts)
-	prov := &openaicompat.Provider{BaseURL: l.opts.modelURL, APIKey: req.GetStepToken()}
+	prov := &openaicompat.Provider{BaseURL: l.opts.modelURL, APIKey: req.GetStepToken(), Client: l.opts.modelClient}
 	if l.opts.dropStepToken {
 		prov.APIKey = "static-key"
 	}
@@ -329,6 +334,12 @@ func TestReferenceLoopPassesAllScenarios(t *testing.T) {
 				t.Fatalf("got %d results, want %d", len(results), len(ScenarioNames()))
 			}
 			for _, res := range results {
+				if strings.HasPrefix(res.Name, "v2-") {
+					if res.Status != StatusSkip {
+						t.Errorf("v1-only reference loop %s = %s: %s", res.Name, res.Status, res.Reason)
+					}
+					continue
+				}
 				if res.Status != StatusPass {
 					t.Errorf("scenario %s: status %s, reason: %s", res.Name, res.Status, res.Reason)
 				}
@@ -365,7 +376,9 @@ func TestReferenceLoopRunT(t *testing.T) {
 }
 
 func TestBadVariantsFailExpectedScenarios(t *testing.T) {
-	allNames := ScenarioNames()
+	v1Names := slices.DeleteFunc(ScenarioNames(), func(name string) bool {
+		return strings.HasPrefix(name, "v2-")
+	})
 	cases := []struct {
 		name     string
 		mutate   func(*refLoopOptions)
@@ -386,9 +399,10 @@ func TestBadVariantsFailExpectedScenarios(t *testing.T) {
 			runFilter: []string{"repeat-step", "repeat-with-new-input"},
 		},
 		{
-			name:     "drop-system",
-			mutate:   func(o *refLoopOptions) { o.dropSystem = true },
-			wantFail: allNames,
+			name:      "drop-system",
+			mutate:    func(o *refLoopOptions) { o.dropSystem = true },
+			wantFail:  v1Names,
+			runFilter: v1Names,
 		},
 		{
 			name:      "reverse-tool-results",
@@ -437,21 +451,18 @@ func TestBadVariantsFailExpectedScenarios(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			fm := NewModel()
-			modelSrv := httptest.NewServer(fm)
-			t.Cleanup(modelSrv.Close)
-
+			modelClient := &http.Client{Transport: contractTestTransport{fm}}
 			rh := &restartableHandler{}
 			makeLoop := func() http.Handler {
-				opts := refLoopOptions{modelURL: modelSrv.URL + "/v1"}
+				opts := refLoopOptions{modelURL: "http://model.test/v1", modelClient: modelClient}
 				tc.mutate(&opts)
 				return newRefLoop(opts)
 			}
 			rh.set(makeLoop())
-			loopSrv := httptest.NewServer(rh)
-			t.Cleanup(loopSrv.Close)
 
 			results := Run(t.Context(), Config{
-				URL:      loopSrv.URL,
+				URL:      "http://loop.test",
+				HTTP:     &http.Client{Transport: contractTestTransport{rh}},
 				Timeout:  10 * time.Second,
 				Model:    fm,
 				Run:      tc.runFilter,

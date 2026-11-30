@@ -23,12 +23,31 @@ import (
 	"yanshi/internal/workqueue/pgqueue"
 )
 
+type inputIndexWriter interface {
+	IndexAppend(context.Context, string, uint64, []*v1.Event) error
+	DeleteSession(context.Context, string) error
+}
+
 type Log struct {
 	pool     *pgxpool.Pool
 	notifier *pg.Notifier
+	inputs   inputIndexWriter
 }
 
 func New(pool *pgxpool.Pool, n *pg.Notifier) *Log { return &Log{pool: pool, notifier: n} }
+
+// WithInputIndex 在装配日志时设置索引。
+func (l *Log) WithInputIndex(inputs inputIndexWriter) *Log {
+	l.inputs = inputs
+	return l
+}
+
+func (l *Log) indexAppend(ctx context.Context, tx pgx.Tx, sid string, expected uint64, events []*v1.Event) error {
+	if l.inputs == nil {
+		return nil
+	}
+	return l.inputs.IndexAppend(pg.WithTx(ctx, l.pool, tx), sid, expected, events)
+}
 
 var _ eventlog.Log = (*Log)(nil)
 
@@ -63,6 +82,9 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 	).Scan(new(int), nil)
 	if err == nil {
 		err = pgoutbox.Insert(ctx, tx, envelopes, l.notifier)
+	}
+	if err == nil {
+		err = l.indexAppend(ctx, tx, sessionID, expectedSeq, events)
 	}
 	if err == nil && !joined {
 		err = tx.Commit(ctx)
@@ -153,6 +175,9 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 	if err == nil {
 		err = pgoutbox.Insert(ctx, tx, envelopes, w.l.notifier)
 	}
+	if err == nil {
+		err = w.l.indexAppend(ctx, tx, sessionID, expectedSeq, events)
+	}
 	if err == nil && !joined {
 		err = tx.Commit(ctx)
 	}
@@ -224,8 +249,25 @@ func (l *Log) Wait(ctx context.Context, sessionID string, after uint64) (uint64,
 }
 
 func (l *Log) Delete(ctx context.Context, sessionID string) error {
-	_, err := pg.Exec(ctx, l.pool, `DELETE FROM events WHERE session_id = $1`, sessionID)
-	return err
+	const deleteEvents = `DELETE FROM events WHERE session_id = $1`
+	if l.inputs == nil {
+		_, err := pg.Exec(ctx, l.pool, deleteEvents, sessionID)
+		return err
+	}
+	tx, joined, err := pg.Tx(ctx, l.pool)
+	if err != nil {
+		return err
+	}
+	remove := func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, deleteEvents, sessionID); err != nil {
+			return err
+		}
+		return l.inputs.DeleteSession(pg.WithTx(ctx, l.pool, tx), sessionID)
+	}
+	if joined {
+		return remove(tx)
+	}
+	return pgx.BeginFunc(ctx, l.pool, remove)
 }
 
 // HeadHint 来自本进程收到的提交通知（pg.Notifier 的缓存）。

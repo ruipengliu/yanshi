@@ -14,6 +14,7 @@ import (
 	"yanshi/internal/moderation"
 	"yanshi/internal/oneshot"
 	"yanshi/internal/outbox"
+	"yanshi/internal/policy"
 	"yanshi/internal/service"
 	"yanshi/internal/shard"
 	"yanshi/internal/speech"
@@ -28,6 +29,8 @@ const (
 	codeNotFound              = "not_found"
 	codeConflict              = "conflict"
 	codeGone                  = "gone"
+	codeSourceErased          = "source_erased"
+	codeBudgetExceeded        = "budget_exceeded"
 	codeTooLarge              = "too_large"
 	codeModerationRejected    = "moderation_rejected"
 	codeMemoryRejected        = "memory_rejected"
@@ -42,7 +45,7 @@ const (
 	codeOneshotUnavailable    = "oneshot_unavailable"
 	codeOutboxUnavailable     = "outbox_unavailable"
 	codeOverloaded            = "overloaded"
-	codeScanBudgetExceeded    = "scan_budget_exceeded"
+	codeInputIndexNotReady    = "input_index_not_ready"
 	codeTimeout               = "timeout"
 )
 
@@ -72,14 +75,18 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, service.ErrNotFound), errors.Is(err, oneshot.ErrNotFound), errors.Is(err, shard.ErrInvalidID):
 		// 无法解析的 ID 不可能指向任何对象，按不存在处理。
 		status, body.Code = http.StatusNotFound, codeNotFound
-	case errors.Is(err, errForbidden):
+	case errors.Is(err, errForbidden), errors.Is(err, policy.ErrDenied):
 		status, body.Code = http.StatusForbidden, codeForbidden
 	case errors.Is(err, service.ErrInvalid), errors.Is(err, oneshot.ErrInvalid):
 		status, body.Code = http.StatusBadRequest, codeInvalidArgument
+	case errors.Is(err, service.ErrSourceErased):
+		status, body.Code = http.StatusGone, codeSourceErased
+	case errors.Is(err, usage.ErrBudgetExceeded):
+		status, body.Code = http.StatusConflict, codeBudgetExceeded
 	case errors.Is(err, service.ErrConflict):
 		status, body.Code = http.StatusConflict, codeConflict
-	case errors.Is(err, service.ErrScanBudgetExceeded):
-		status, body.Code = http.StatusUnprocessableEntity, codeScanBudgetExceeded
+	case errors.Is(err, service.ErrInputIndexNotReady):
+		status, body.Code = http.StatusServiceUnavailable, codeInputIndexNotReady
 	case errors.Is(err, artifact.ErrNotFound):
 		status, body.Code = http.StatusNotFound, codeNotFound
 	case errors.Is(err, memory.ErrNotFound):

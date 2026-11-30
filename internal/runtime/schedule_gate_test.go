@@ -93,7 +93,7 @@ func TestScheduleApprovalGate(t *testing.T) {
 					}
 					gw := model.NewGateway()
 					gw.Register("v", callOnce{})
-					w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Catalog: &capability.Catalog{Local: capability.NewRegistry(svc.ScheduleCapability())}})
+					w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw}, Catalog: &capability.Catalog{Local: capability.NewRegistry(svc.ScheduleCapability())}})
 					if err := q.Enqueue(ctx, sid, workqueue.Class{}); err != nil {
 						t.Fatal(err)
 					}

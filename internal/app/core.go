@@ -2,9 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"slices"
+	"strings"
 	"time"
 
+	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
@@ -20,6 +25,7 @@ import (
 	"yanshi/internal/feed"
 	"yanshi/internal/ids"
 	"yanshi/internal/janitor"
+	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
 	"yanshi/internal/memory"
@@ -28,10 +34,15 @@ import (
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
 	"yanshi/internal/oneshot"
+	"yanshi/internal/pg"
+	"yanshi/internal/policy"
+	"yanshi/internal/revocation"
 	"yanshi/internal/runtime"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
+	"yanshi/internal/shard"
+	"yanshi/internal/summary"
 	"yanshi/internal/tracing"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
@@ -47,10 +58,16 @@ type DefinitionAccess interface {
 // 模拟测试、评测与 e2e 测试给出各自的替身。可失败的工作（打开存储、加载 MCP 服务器、解析参数）都在调用方完成后再
 // 传入，因此 NewCore 不返回错误。
 type Options struct {
+	DisclosureHooks      []policy.RiskHook
+	DisableInputBackfill bool
+	Revocations          summary.RevocationChecker
 	KernelKeys           *auth.KernelKeyring
 	ExecutionTransaction service.ExecutionTransaction
 	EffectApproval       effect.Approval
 	ResolveEffect        service.EffectPolicyResolver
+	// ExecutionTarget 提供部署配置中已授权能力的默认目的端与资源，可返回两个空串表示无默认值。
+	// 提案提交时仍由 ResolveEffect 核对实际目的端、资源和操作范围。
+	ExecutionTarget func(ctx context.Context, st *session.State, capabilityID string) (recipient, resource string, err error)
 	// 必填：Clock、IDs、Agents、Model、Blobs、NodeAuth。
 	Clock clock.Clock
 	// IDs 按用途返回 ID 生成器；prefix 是 "id"（Session、Run 与调用）、"mem"（Memory）、"art"（工件）或 "use"（单次调用计量），
@@ -170,7 +187,7 @@ func NewCore(stores Stores, opts Options) *Core {
 	if opts.Quotas != nil {
 		opts.Quotas.Tiers = tiers
 	}
-	// 健康信息的同意（ADR-0022 修订）：管理接口、Memory 闸门与注销共用缓存，撤回在本进程立即生效。
+	// 同意缓存供普通查询使用，健康信息闸门始终通过权威读绕过缓存。
 	var consents consent.Store
 	if stores.Consents != nil {
 		consents = consent.NewCache(stores.Consents, opts.Clock)
@@ -235,9 +252,24 @@ func NewCore(stores Stores, opts Options) *Core {
 	}
 	c.Service = &service.Service{Store: c.Store, Agents: opts.Agents, AgentAccess: opts.DefinitionAccess, Nodes: c.Dispatch, Index: stores.Index,
 		ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects, KernelKeys: opts.KernelKeys,
+		InputAcceptances: stores.InputAcceptances, DisableInputBackfill: opts.DisableInputBackfill,
+		Summaries: stores.Summaries, Revocations: stores.Revocations, Budgets: stores.Budgets,
+		RevocationChecker:    opts.Revocations,
 		ExecutionTransaction: opts.ExecutionTransaction, EffectApproval: opts.EffectApproval, ResolveEffect: opts.ResolveEffect,
 		Deletions: stores.Deletions, Janitor: stores.JanitorQueue, Quotas: opts.Quotas, Tiers: tiers, Moderator: moderator, Artifacts: c.Artifacts,
 		Consents: consents, HealthEnabled: opts.HealthAllowed, SessionKeySecret: opts.SessionKeySecret, Tracer: opts.Tracer}
+	evaluator := &policy.Evaluator{Consents: disclosureConsents{Store: stores.Consents, healthAllowed: opts.HealthAllowed, healthEveryone: opts.HealthEveryone},
+		Clock: opts.Clock, Hooks: opts.DisclosureHooks, CheckMemorySource: c.checkMemoryDisclosureSource,
+		CheckContext: func(ctx context.Context) error { return pg.CheckPool(ctx, nil) }}
+	if stores.ArtifactMeta != nil {
+		evaluator.ArtifactBlocked = c.Artifacts.Stat
+	}
+	c.Service.Policy, c.Delegator.Policy, c.Memory.Disclosure = evaluator, evaluator, evaluator
+	if opts.Agents != nil {
+		c.Service.CapabilityScope = func(ctx context.Context, st *session.State) ([]*v1.CapabilityVersion, error) {
+			return runtime.AvailableCapabilityScope(ctx, c.Catalog, opts.Agents, st)
+		}
+	}
 	if tiers != nil {
 		c.EndUserData = append(c.EndUserData, lifecycle.EndUserHolder{Name: "tiers", Delete: func(ctx context.Context, bl, eu string) error {
 			if c.Service.Tiers == nil {
@@ -262,6 +294,60 @@ func NewCore(stores Stores, opts Options) *Core {
 			}
 		}})
 	}
+	if stores.Revocations != nil {
+		c.Service.RevocationChecker = revocation.Checker{Store: stores.Revocations, Deletions: stores.Deletions, Additional: opts.Revocations,
+			CheckSource: func(ctx context.Context, bl, eu string, src summary.SourceVersion) (bool, string, error) {
+				if src.Kind == "consent" {
+					at, err := c.Service.GetAuthoritativeConsent(ctx, bl, eu, consent.Kind(src.ID))
+					return err == nil && (at.IsZero() || src.Epoch != uint64(max(0, at.UnixMicro()))), "consent_withdrawn", err
+				}
+				if src.Kind != "artifact" {
+					return false, "", nil
+				}
+				id, ok := artifact.ParseURI(src.VersionRef)
+				if !ok {
+					id, ok = artifact.ParseURI(src.ID)
+					if !ok {
+						id = src.ID
+					}
+				}
+				if !strings.HasPrefix(id, "art_v1_") {
+					return false, "", nil
+				}
+				// 关联撤回行随来源 Session 清除，跨 Session 摘要仍须证实受管工件可读。
+				_, err := c.Artifacts.Lookup(ctx, id)
+				if errors.Is(err, artifact.ErrNotFound) {
+					return true, "source_erased", nil
+				}
+				return false, "", err
+			},
+		}
+		evaluator.Revocations = revocation.Checker{Store: stores.Revocations, Deletions: stores.Deletions, Additional: opts.Revocations,
+			CheckSource: c.checkArtifactDisclosureSource}
+		c.EndUserData = append(c.EndUserData, lifecycle.EndUserHolder{Name: "revocations", Delete: func(ctx context.Context, bl, eu string) error {
+			if c.Service.Revocations == nil {
+				return nil
+			}
+			return c.Service.Revocations.DeleteEndUser(ctx, bl, eu)
+		}})
+	}
+	if stores.Budgets != nil {
+		c.EndUserData = append(c.EndUserData, lifecycle.EndUserHolder{Name: "budgets", Delete: func(ctx context.Context, bl, eu string) error {
+			if c.Service.Budgets == nil {
+				return nil
+			}
+			return c.Service.Budgets.DeleteEndUser(ctx, bl, eu)
+		}})
+		if stores.Effects != nil {
+			c.Stores.Effects = budgetReconcileEffects{Effects: stores.Effects, holdUnknown: c.Service.HoldUnknownEffectBudget}
+			c.Service.Effects = c.Stores.Effects
+		}
+	}
+
+	if c.Stores.Effects != nil {
+		c.Stores.Effects = disclosureEffects{Effects: c.Stores.Effects, checkRetry: c.Service.AuthorizeEffectRetry}
+		c.Service.Effects = c.Stores.Effects
+	}
 	if opts.Oneshots != nil {
 		maxCalls, wait, deadline := opts.OneshotMax, opts.OneshotWait, opts.OneshotDeadline
 		if maxCalls == 0 {
@@ -277,9 +363,16 @@ func NewCore(stores Stores, opts Options) *Core {
 			Quotas: opts.Quotas, Meter: opts.Meter, Deletions: stores.Deletions, Clock: opts.Clock, IDs: opts.IDs("use"),
 			Max: maxCalls, BusinessLineMax: opts.OneshotBusinessLineMax, Wait: wait, Deadline: deadline}
 	}
-	if reg, ok := opts.Loops.(*extloop.Registry); ok && reg != nil {
-		c.LoopModels = &extloop.Endpoint{Keys: reg.Keys, Agents: opts.Agents, Model: opts.Model, Quotas: opts.Quotas, Meter: opts.Meter, Max: opts.LoopModelMax,
+	reg, _ := opts.Loops.(*extloop.Registry)
+	if reg != nil || opts.KernelKeys != nil {
+		c.LoopModels = &extloop.Endpoint{Agents: opts.Agents, Model: opts.Model, Quotas: opts.Quotas, Meter: opts.Meter, Max: opts.LoopModelMax,
 			Deletions: stores.Deletions, Clock: opts.Clock, IDs: opts.IDs("use"), Logger: opts.Logger, Tracer: opts.Tracer}
+		if reg != nil {
+			c.LoopModels.Keys = reg.Keys
+		}
+		if opts.KernelKeys != nil {
+			c.LoopModels.AuthorizeExecution = c.executionModelGrant
+		}
 		if opts.DefinitionAccess != nil {
 			c.LoopModels.Access = opts.DefinitionAccess
 		}
@@ -293,8 +386,41 @@ func NewCore(stores Stores, opts Options) *Core {
 	return c
 }
 
+// disclosureConsents 将健康配置约束应用到权威读，写入口仍由 Service 管理。
+type disclosureConsents struct {
+	consent.Store
+	healthAllowed  func(string) bool
+	healthEveryone bool
+}
+
+func (s disclosureConsents) Get(ctx context.Context, bl, eu string, kind consent.Kind) (time.Time, error) {
+	return s.GetAuthoritative(ctx, bl, eu, kind)
+}
+
+func (s disclosureConsents) GetAuthoritative(ctx context.Context, bl, eu string, kind consent.Kind) (time.Time, error) {
+	if err := ctx.Err(); err != nil {
+		return time.Time{}, err
+	}
+	if kind == consent.Health {
+		if s.healthAllowed == nil || !s.healthAllowed(bl) {
+			return time.Time{}, nil
+		}
+		if s.healthEveryone {
+			return time.Unix(0, 0), nil
+		}
+	}
+	if s.Store == nil {
+		return time.Time{}, nil
+	}
+	return consent.GetAuthoritative(ctx, s.Store, bl, eu, kind)
+}
+
+func (s disclosureConsents) IsSyntheticConsent(bl string, kind consent.Kind) bool {
+	return kind == consent.Health && s.healthEveryone && s.healthAllowed != nil && s.healthAllowed(bl)
+}
+
 // healthAllowed 是 Memory 的健康信息闸门（ADR-0022 修订）：业务线开启，且该 EndUser 已同意（或开发模式与评测视为都已同意）。
-// 同意记录在调用时经 Service.Consents（共享缓存）读取，测试替换字段后同样生效。
+// 每次披露都经当前 Service 权威复核，撤回须跨进程立即生效。
 func (c *Core) healthAllowed(ctx context.Context, businessLine, endUser string) (bool, error) {
 	if c.opts.HealthAllowed == nil || !c.opts.HealthAllowed(businessLine) {
 		return false, nil
@@ -305,8 +431,22 @@ func (c *Core) healthAllowed(ctx context.Context, businessLine, endUser string) 
 	if c.Service.Consents == nil || endUser == "" {
 		return false, nil
 	}
-	at, err := c.Service.Consents.Get(ctx, businessLine, endUser, consent.Health)
-	return !at.IsZero(), err
+	if c.Service.Deletions != nil {
+		at, err := c.Service.GetAuthoritativeConsent(ctx, businessLine, endUser, consent.Health)
+		return err == nil && !at.IsZero(), err
+	}
+	at, err := consent.GetAuthoritative(ctx, c.Service.Consents, businessLine, endUser, consent.Health)
+	if err != nil || at.IsZero() {
+		return false, err
+	}
+	if c.Service.Revocations != nil {
+		checker := revocation.Checker{Store: c.Service.Revocations}
+		revoked, _, err := checker.IsRevoked(ctx, businessLine, endUser, []summary.SourceVersion{{
+			Kind: "consent", ID: string(consent.Health), Epoch: uint64(max(0, at.UnixMicro())),
+		}})
+		return err == nil && !revoked, err
+	}
+	return true, nil
 }
 
 // WorkerConfig 返回第 id 个 Worker 的配置：pool 与 idle 是按 Worker 不同的两项（交互池与后台池各有一个空闲门控，
@@ -314,6 +454,8 @@ func (c *Core) healthAllowed(ctx context.Context, businessLine, endUser string) 
 func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.IdleGate) runtime.Config {
 	cfg := runtime.Config{
 		ID: id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, Model: c.opts.Model, Loops: c.opts.Loops,
+		ExecutionDecider: stdloop.Loop{Model: c.opts.Model},
+		Policy:           c.Service.Policy, CurrentCapabilityScope: c.Service.CurrentCapabilityScope,
 		Catalog: c.Catalog, Dispatch: c.Dispatch, Delegation: c.Delegator, InjectionCheck: c.opts.InjectionCheck,
 		Artifacts: c.Artifacts, Memory: c.Memory, Live: c.opts.Live, LiveEndpoint: c.opts.LiveEndpoint, Logger: c.opts.Logger,
 		Tracer:   c.opts.Tracer,
@@ -355,11 +497,166 @@ func (c *Core) Janitor(id string, provider sandbox.Provider, retention map[strin
 	workspaces := sandbox.Workspaces{Queue: c.Stores.SandboxQueue, Provider: provider, Activity: c.Stores.Activity}
 	return &janitor.Janitor{
 		ContinueIndependent: c.Stores.shards != nil && !c.Stores.shards.deterministic,
-		ID:                  id, Queue: c.Stores.JanitorQueue, Outbox: c.Stores.Outbox, Service: c.Service, Store: c.Store, Data: SessionData(c.Stores, workspaces, c.Artifacts),
+		ID:                  id, Queue: c.Stores.JanitorQueue, Outbox: c.Stores.Outbox, Service: c.Service, Store: c.Store, Data: SessionData(c.Stores, workspaces, c.Artifacts), Artifacts: c.Artifacts,
 		Workspaces: workspaces, Inbox: c.Stores.Inbox, Nodes: c.Stores.Dir, Ledger: c.Stores.Ledger,
 		Queues: map[string]workqueue.Queue{"sessions": c.Stores.Queue, "sandboxes": c.Stores.SandboxQueue, "janitor": c.Stores.JanitorQueue},
 		Index:  c.Stores.Index, Deletions: c.Stores.Deletions, Retention: retention, Clock: c.opts.Clock, Logger: c.opts.Logger,
 		LeaseTTL: c.opts.LeaseTTL, Usage: c.Stores.Usage, UsageRetention: usageRetention, Presence: c.Stores.Presence,
 		EndUserGrace: c.opts.EndUserGrace, EndUserData: c.EndUserData,
 	}
+}
+
+// budgetReconcileEffects 处理对账器不经适配器证据直接确认未知的路径。
+type budgetReconcileEffects struct {
+	effect.Effects
+	holdUnknown func(context.Context, effect.Key) error
+}
+
+func (x budgetReconcileEffects) FinishReconcile(ctx context.Context, key effect.Key, claim int64, next time.Time) (effect.Effect, error) {
+	row, err := x.Effects.FinishReconcile(ctx, key, claim, next)
+	if err != nil || row.OutcomeKnowledge != effect.Unknown {
+		return row, err
+	}
+	err = x.holdUnknown(context.WithoutCancel(ctx), key)
+	if errors.Is(err, service.ErrNotFound) || errors.Is(err, session.ErrGone) || errors.Is(err, usage.ErrBudgetDeleted) {
+		err = errors.Join(effect.ErrDeleted, err)
+	}
+	return row, err
+}
+
+func (c *Core) checkArtifactDisclosureSource(ctx context.Context, _, _ string, src summary.SourceVersion) (bool, string, error) {
+	if src.Kind != "artifact" {
+		return false, "", nil
+	}
+	if c.Artifacts.Meta == nil {
+		return true, "source_erased", nil
+	}
+	id, ok := artifact.ParseURI(src.VersionRef)
+	if !ok {
+		id = src.ID
+	}
+	_, err := c.Artifacts.Lookup(ctx, id)
+	if errors.Is(err, artifact.ErrNotFound) {
+		return true, "source_erased", nil
+	}
+	return false, "", err
+}
+
+func (c *Core) checkMemoryDisclosureSource(ctx context.Context, bl, eu string, src summary.SourceVersion) (bool, string, error) {
+	if c.Memory.Store == nil {
+		return true, "source_erased", nil
+	}
+	m, err := c.Memory.Store.Get(ctx, eu, src.ID)
+	if errors.Is(err, memory.ErrNotFound) || (err == nil && (m == nil || m.BusinessLine != bl || m.EndUser != eu)) {
+		return true, "source_erased", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	reader := src.VersionRef
+	if reader == "" || reader == bl {
+		return false, "", nil
+	}
+	scopes, err := c.Memory.Scopes(ctx, eu, reader, c.opts.Clock.Now())
+	if err != nil {
+		return false, "", err
+	}
+	for _, scope := range scopes {
+		if scope.BusinessLine == bl && slices.Contains(scope.Categories, m.Category) {
+			return false, "", nil
+		}
+	}
+	return true, "memory_grant_withdrawn", nil
+}
+
+type disclosureEffects struct {
+	effect.Effects
+	checkRetry func(context.Context, effect.Key) error
+}
+
+func (x disclosureEffects) MarkDispatchStarted(ctx context.Context, key effect.Key, dispatch effect.Dispatch) (effect.Effect, error) {
+	if dispatch.Claim > 0 {
+		if err := x.checkRetry(ctx, key); err != nil {
+			if errors.Is(err, policy.ErrDenied) && !errors.Is(err, shard.ErrUnavailable) &&
+				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				return effect.Effect{}, fmt.Errorf("%w: %s", effect.ErrInvalid, err.Error())
+			}
+			return effect.Effect{}, err
+		}
+	}
+	return x.Effects.MarkDispatchStarted(ctx, key, dispatch)
+}
+
+// ExecutionOptions 提供远端决策所需的 Agent 版本和已授权的能力摘要。
+func (c *Core) ExecutionOptions(ctx context.Context, st *session.State) (service.DecideOptions, error) {
+	def, err := c.opts.Agents.Get(st.Agent)
+	if err != nil {
+		return service.DecideOptions{}, err
+	}
+	opts := service.DecideOptions{OptionalMeta: map[string]string{
+		"agent_name": def.Name, "agent_version": def.Version, "system": def.Instructions,
+		"end_user": st.Created.GetEndUser(),
+	}}
+	if def.Loop == nil {
+		opts.AllowedModels = ExecutionModels(def)
+	} else {
+		opts.AllowedModels = slices.Clone(def.Loop.Models)
+		opts.OptionalMeta["entry"] = "bridge"
+	}
+	opts.Capabilities, err = runtime.ExecutionCapabilities(ctx, c.Catalog, c.opts.Agents, st, def, c.Service.CurrentCapabilityScope)
+	if err != nil {
+		return service.DecideOptions{}, err
+	}
+	if target := c.opts.ExecutionTarget; target != nil {
+		for _, cap := range opts.Capabilities {
+			id := cap.GetCapabilityId()
+			recipient, resource, err := target(ctx, st, id)
+			if err != nil {
+				return service.DecideOptions{}, err
+			}
+			if (recipient == "") != (resource == "") {
+				return service.DecideOptions{}, fmt.Errorf("%w: incomplete execution target for %q", service.ErrExecutionConfiguration, id)
+			}
+			if recipient != "" {
+				opts.OptionalMeta["recipient."+id] = recipient
+				opts.OptionalMeta["resource."+id] = resource
+			}
+		}
+	}
+	return opts, nil
+}
+
+// ExecutionModels 与实际模型网关校验使用同一份 AgentDef。
+func ExecutionModels(def *agentdef.Def) []string {
+	if def.Loop != nil {
+		return slices.Clone(def.Loop.Models)
+	}
+	out := []string{def.Model}
+	if summary := def.Context.SummaryModel; summary != "" && summary != def.Model {
+		out = append(out, summary)
+	}
+	return out
+}
+
+func (c *Core) executionModelGrant(ctx context.Context, token string) (extloop.ExecutionModelGrant, error) {
+	st, binding, lifetime, err := c.Service.AuthorizeExecutionModel(ctx, token)
+	if err != nil {
+		return extloop.ExecutionModelGrant{}, err
+	}
+	def, err := c.opts.Agents.Get(st.Agent)
+	if err != nil || (c.opts.DefinitionAccess != nil && !c.opts.DefinitionAccess.AllowsAgent(binding.BusinessLine, st.Agent.GetName())) {
+		return extloop.ExecutionModelGrant{}, policy.ErrDenied
+	}
+	req := st.DisclosureRequest(policy.ExitExternalLoop, binding.BusinessLine+"/model-gateway")
+	for _, fact := range st.History {
+		req.ArtifactRefs = append(req.ArtifactRefs, session.EventArtifactRefs(fact)...)
+	}
+	if c.Service.Policy != nil {
+		if decision, err := c.Service.Policy.AuthorizeDisclosure(ctx, req); err != nil || decision.Decision != policy.Allow {
+			return extloop.ExecutionModelGrant{}, policy.ErrDenied
+		}
+	}
+	return extloop.ExecutionModelGrant{SessionID: binding.SessionID, ExecID: binding.ExecID, ExecEpoch: binding.ExecEpoch,
+		BusinessLine: binding.BusinessLine, EndUser: binding.EndUser, Agent: st.Agent, ExpiresAt: lifetime.ExpiresAt,
+		AllowedModels: ExecutionModels(def)}, nil
 }

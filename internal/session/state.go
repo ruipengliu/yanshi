@@ -17,8 +17,11 @@ import (
 type State struct {
 	SessionID string
 	// Seq 是已应用的最后一个事件的 seq；0 表示空日志。
-	Seq     uint64
-	Created *v1.SessionCreated
+	Seq                 uint64
+	Created             *v1.SessionCreated
+	CreatedEnvelope     *v1.EventEnvelope
+	compactedDisclosure *v1.EventEnvelope
+	recalledDisclosure  *v1.EventEnvelope
 	// Agent 是当前使用的 AgentDef 版本：创建时取自 SessionCreated，撤回版本时由 AgentSwitched 改变
 	// （ADR-0020）。读取版本一律用它，而不是 Created.Agent。
 	Agent *v1.AgentRef
@@ -59,6 +62,7 @@ type State struct {
 	// 派发资格在关闭后仍保留，迟到证据不得为未派发效果创造资格。
 	DispatchedEffects map[string]bool
 	EffectStates      map[string]EffectTrack
+	EffectDisclosures map[string][]byte
 	// 只在同批 Fired 与紧随的 RunRequested 之间存在。
 	pendingSchedule *v1.Event
 }
@@ -106,6 +110,7 @@ func (s *State) Clone() *State {
 	cp.Executions = maps.Clone(s.Executions)
 	cp.DispatchedEffects = maps.Clone(s.DispatchedEffects)
 	cp.EffectStates = maps.Clone(s.EffectStates)
+	cp.EffectDisclosures = maps.Clone(s.EffectDisclosures)
 	return &cp
 }
 

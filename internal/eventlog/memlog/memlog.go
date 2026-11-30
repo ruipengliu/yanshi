@@ -12,6 +12,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/inputindex"
 	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
 )
@@ -20,6 +21,7 @@ type Log struct {
 	mu       sync.Mutex
 	sessions map[string]*stream
 	outbox   *memoutbox.Store
+	inputs   inputindex.Store
 }
 
 type stream struct {
@@ -31,8 +33,21 @@ type stream struct {
 func New() *Log { return NewWithOutbox(memoutbox.New()) }
 
 func NewWithOutbox(o *memoutbox.Store) *Log {
-	return &Log{sessions: map[string]*stream{}, outbox: o}
+	return NewWithOutboxAndInputs(o, inputindex.NewMem())
 }
+
+func NewWithOutboxAndInputs(o *memoutbox.Store, inputs inputindex.Store) *Log {
+	return &Log{sessions: map[string]*stream{}, outbox: o, inputs: inputs}
+}
+
+// WithInputIndex 在装配日志时设置索引。
+func (l *Log) WithInputIndex(inputs inputindex.Store) *Log {
+	l.inputs = inputs
+	return l
+}
+
+// InputIndex 提供随日志维护的索引，供直接装配内存日志的调用方复用。
+func (l *Log) InputIndex() inputindex.Store { return l.inputs }
 
 var _ eventlog.Log = (*Log)(nil)
 
@@ -65,6 +80,11 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 		return 0, eventlog.ErrConflict
 	}
 	err := l.outbox.Commit(ctx, envelopes, func() error {
+		if l.inputs != nil && len(events) > 0 {
+			if err := l.inputs.IndexAppend(ctx, sessionID, expectedSeq, events); err != nil {
+				return err
+			}
+		}
 		for i, e := range events {
 			e.SessionId = sessionID
 			e.Seq = expectedSeq + uint64(i) + 1
@@ -133,9 +153,14 @@ func (l *Log) Wait(ctx context.Context, sessionID string, after uint64) (uint64,
 	}
 }
 
-func (l *Log) Delete(_ context.Context, sessionID string) error {
+func (l *Log) Delete(ctx context.Context, sessionID string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.inputs != nil {
+		if err := l.inputs.DeleteSession(ctx, sessionID); err != nil {
+			return err
+		}
+	}
 	if s := l.sessions[sessionID]; s != nil {
 		close(s.changed) // 唤醒等待者，使其重新检查
 		delete(l.sessions, sessionID)

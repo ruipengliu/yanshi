@@ -51,7 +51,7 @@ func newDrainSetup(t *testing.T, drain time.Duration) *drainSetup {
 	agents, _ := agentdef.NewRegistry(&agentdef.Def{Name: "v", Version: "1", Model: "v/any", Capabilities: []string{"clock_now"}})
 	gw := model.NewGateway()
 	gw.Register("v", d.m)
-	d.w = New(Config{ID: "w1", Store: d.store, Queue: d.q, Agents: agents, Model: gw,
+	d.w = New(Config{ID: "w1", Store: d.store, Queue: d.q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw},
 		Catalog:      &capability.Catalog{Local: capability.NewRegistry(capability.ClockNow(clk))},
 		DrainTimeout: drain, IdleWait: time.Millisecond})
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}

@@ -216,11 +216,24 @@ func (c *Client) Decide(ctx context.Context, step runtime.LoopStep, onDelta func
 	if err != nil {
 		return nil, fmt.Errorf("loop %s: sign step token: %w", c.Server.Name, err)
 	}
+	out, err := c.DecideWire(ctx, wire, onDelta)
+	if err != nil {
+		return nil, err
+	}
+	return Reply(out), nil
+}
+
+// DecideWire 供协议桥接复用原登记端点及其流式传输。
+func (c *Client) DecideWire(ctx context.Context, wire *v1.LoopStepRequest, onDelta func(model.Delta)) (*v1.LoopStepResponse, error) {
 	body, err := marshal.Marshal(wire)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.Server.Timeout)
+	timeout := c.Server.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Server.URL, bytes.NewReader(body))
 	if err != nil {
@@ -231,7 +244,11 @@ func (c *Client) Decide(ctx context.Context, step runtime.LoopStep, onDelta func
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", ndjson+", application/json")
-	resp, err := c.HTTP.Do(req)
+	hc := c.HTTP
+	if hc == nil {
+		hc = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	}
+	resp, err := hc.Do(req)
 	if err != nil {
 		// 不带 *url.Error：它含登记的地址，错误会进入客户端可见的 RunFailed 原因。保留取消的原因
 		// （Worker 据此识别被取代的 Attempt）与超时。
@@ -248,7 +265,7 @@ func (c *Client) Decide(ctx context.Context, step runtime.LoopStep, onDelta func
 	if err != nil {
 		return nil, fmt.Errorf("loop %s: %w", c.Server.Name, err)
 	}
-	return Reply(out), nil
+	return out, nil
 }
 
 // ReadResponse 按 Content-Type 读取并解析外部循环的回答：application/x-ndjson 逐行读取流式增量，最后一行

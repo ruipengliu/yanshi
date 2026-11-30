@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
@@ -211,16 +212,16 @@ func TestSnapshotIgnoredAfterLogDeleted(t *testing.T) {
 // 否则从快照恢复会悄悄丢失它——而 Equal 按快照比较，看不出差别。
 func TestSnapshotCoversEveryField(t *testing.T) {
 	covered := map[string][]string{
-		"State":          {"SessionID", "Seq", "Created", "Agent", "Closed", "Compaction", "CompactedAt", "Runs", "Past", "History", "callIDsOld", "callIDs", "Inputs", "ActiveCall", "Delegated", "Background", "Schedules", "SupersededRuns", "SupersededCardCalls", "Executions", "DispatchedEffects", "EffectStates"},
+		"State":          {"SessionID", "Seq", "Created", "CreatedEnvelope", "compactedDisclosure", "recalledDisclosure", "EffectDisclosures", "Agent", "Closed", "Compaction", "CompactedAt", "Runs", "Past", "History", "callIDsOld", "callIDs", "Inputs", "ActiveCall", "Delegated", "Background", "Schedules", "SupersededRuns", "SupersededCardCalls", "Executions", "DispatchedEffects", "EffectStates"},
 		"RunSummary":     {"ID", "Status", "RequestedAt", "Attempt", "Turns", "FromBackground"},
 		"Run":            {"ID", "Status", "RequestedAt", "Attempt", "LiveEndpoint", "Takeovers", "StalledTakeovers", "Turns", "Recall", "Recalled", "Calls", "SuspendReason", "SuspendedUntil", "ModerationWaits", "ModerationWaitSince", "Compactions", "OutputTokens", "Resume", "Decisions", "FromBackground", "Request", "RequestedSeq", "Steered", "LoopState", "LoopStateVersion"},
 		"Call":           {"Call", "StartedAttempts", "StartedReadOnly", "NodeID", "Deadline", "DispatchedAt", "Done", "Background", "Approval"},
-		"Schedule":       {"Created", "Last", "NextDue"},
+		"Schedule":       {"Created", "Envelope", "Last", "NextDue"},
 		"BackgroundCall": {"CallID", "RunID", "NodeID", "Capability", "Deadline"},
 		"Approval":       {"Summary", "Deadline", "Decided", "Approved"},
 		"InputRef":       {"ID", "RunID", "Steered", "Answered"},
 		"ActiveCall":     {"ID", "DeviceID", "StartedAt"},
-		"Execution":      {"ExecID", "BizVersion", "ExecEpoch", "StateRev", "ConsumedSeq", "ExactSnapshot", "ExactSnapshotRef", "BizStateVersion", "Active", "Status"},
+		"Execution":      {"ExecID", "RootExecID", "BizVersion", "ExecEpoch", "StateRev", "ConsumedSeq", "ExactSnapshot", "ExactSnapshotRef", "BizStateVersion", "Active", "Status", "ControlKind", "WaitEffectIDs", "ResumeAt", "FailureCode"},
 		"EffectTrack":    {"OutcomeKnowledge", "CancelDisposition"},
 	}
 	for _, v := range []any{session.State{}, session.RunSummary{}, session.Run{}, session.Call{}, session.Approval{}, session.InputRef{}, session.ActiveCall{}, session.BackgroundCall{}, session.Schedule{}, session.Execution{}, session.EffectTrack{}} {
@@ -272,5 +273,71 @@ func TestModerationWaits(t *testing.T) {
 	if r.ModerationWaits != 2 || !r.ModerationWaitSince.Equal(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) || !r.ModerationSuspended() || r.QuotaSuspended() {
 		t.Fatalf("after two moderation suspensions: waits %d since %s moderation %v quota %v",
 			r.ModerationWaits, r.ModerationWaitSince, r.ModerationSuspended(), r.QuotaSuspended())
+	}
+}
+
+func TestExecutionRootSurvivesProjectionSnapshot(t *testing.T) {
+	ctx := t.Context()
+	log := memlog.New()
+	store := &session.Store{Log: log, Clock: clock.Real{}, IDs: ids.Sequential("root")}
+	st := &session.State{SessionID: "s"}
+	if err := store.Commit(ctx, st,
+		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
+			ExecId: "child", RootExecId: "root", ExecEpoch: 1, BizVersion: "v1",
+		}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
+			ExecId: "child", ExecEpoch: 2, BizVersion: "v1",
+		}}},
+		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
+			ExecId: "standalone", ExecEpoch: 1, BizVersion: "v1",
+		}}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := proto.Marshal(st.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := new(v1.SessionSnapshot)
+	if err := proto.Unmarshal(raw, snap); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := session.FromSnapshot(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Executions["child"].RootExecID != "root" || restored.Executions["standalone"].RootExecID != "standalone" {
+		t.Fatalf("restored execution roots = %v", restored.Executions)
+	}
+}
+
+func TestRestoredEffectDisclosuresDoNotShareMap(t *testing.T) {
+	snap := &v1.SessionSnapshot{Version: session.ProjectionVersion, EffectDisclosures: map[string][]byte{"effect": {1}}}
+	st, err := session.FromSnapshot(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(st.EffectDisclosures, "effect")
+	st.EffectDisclosures["new"] = []byte{1}
+	if len(snap.EffectDisclosures) != 1 || len(snap.EffectDisclosures["effect"]) != 1 {
+		t.Fatalf("restored projection changed source snapshot: %v", snap.EffectDisclosures)
+	}
+}
+
+func TestInteractionRetainsOnlyRestrictedDisclosure(t *testing.T) {
+	for _, labels := range [][]string{nil, {"sensitivity:private"}} {
+		st, err := session.Reduce([]*v1.Event{
+			{SessionId: "s", Seq: 1, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}},
+			{SessionId: "s", Seq: 2, Envelope: &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM, DataLabels: labels},
+				Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{InteractionId: "i", ResponseId: "r"}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		envelope := st.Snapshot().GetCompactedDisclosure()
+		if (envelope != nil) != (len(labels) > 0) || !slices.Equal(envelope.GetDataLabels(), labels) {
+			t.Fatalf("interaction with %v produced envelope %v", labels, envelope)
+		}
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/live"
 	"yanshi/internal/model"
 	"yanshi/internal/model/echo"
@@ -72,7 +73,8 @@ func setup(t *testing.T) (*httptest.Server, *blocking) {
 	t.Cleanup(cancel)
 	for _, id := range []string{"w1", "w2"} {
 		w := runtime.New(runtime.Config{ID: id, Schedules: svc, Store: store, Queue: queue, Agents: agents, Model: gw,
-			Catalog: &capability.Catalog{Local: capability.NewRegistry()}, Live: bus, IdleWait: 5 * time.Millisecond})
+			ExecutionDecider: stdloop.Loop{Model: gw},
+			Catalog:          &capability.Catalog{Local: capability.NewRegistry()}, Live: bus, IdleWait: 5 * time.Millisecond})
 		go w.Run(ctx)
 	}
 	arts := &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(), IDs: ids.Random(), Clock: clk, MaxSize: 1 << 20}

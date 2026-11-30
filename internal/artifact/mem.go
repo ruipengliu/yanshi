@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 	"sync"
+	"time"
 
 	"yanshi/internal/shard"
 )
@@ -24,7 +25,27 @@ func (s *MemMeta) Create(_ context.Context, m *Meta) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp := *m
+	if cp.PurgeState == "" {
+		cp.PurgeState = PurgeActive
+	}
+	if s.m[m.ID].Blocked() {
+		return ErrNotFound
+	}
 	s.m[m.ID] = &cp
+	return nil
+}
+
+func (s *MemMeta) BlockSession(_ context.Context, sid string, at time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, m := range s.m {
+		if m.SessionID == sid && m.PurgeState != PurgePurged {
+			if m.BlockedAt.IsZero() {
+				m.BlockedAt = at
+			}
+			m.PurgeState = PurgeBlocked
+		}
+	}
 	return nil
 }
 

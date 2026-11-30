@@ -70,7 +70,7 @@ func (w *World) checkDeletedShard(ctx context.Context, s app.Stores, sid string,
 	} else if has {
 		return fmt.Errorf("invariant: deleted session %s retains ledger", sid)
 	}
-	if err := checkDeletedEffects(ctx, s, sid); err != nil {
+	if err := checkDeletedEffects(ctx, s, sid, w.possibleSessionOwners(sid)...); err != nil {
 		return err
 	}
 	activity := s.Activity.(interface {
@@ -118,11 +118,19 @@ func (w *World) checkDeletedShard(ctx context.Context, s app.Stores, sid string,
 	return nil
 }
 
-func checkDeletedEffects(ctx context.Context, s app.Stores, sid string) error {
+func checkDeletedEffects(ctx context.Context, s app.Stores, sid string, endUsers ...string) error {
 	for _, ledger := range []struct {
 		name string
 		effect.SessionChecker
-	}{{"effects/effect_receipts", s.Effects}, {"proposal_receipts", s.ProposalReceipts}} {
+	}{
+		{"effects/effect_receipts", s.Effects},
+		{"proposal_receipts", s.ProposalReceipts},
+		{"input_acceptances", s.InputAcceptances},
+		{"summaries", s.Summaries},
+	} {
+		if ledger.SessionChecker == nil {
+			continue
+		}
 		has, err := ledger.HasSession(ctx, sid)
 		if err != nil {
 			return fmt.Errorf("check %s for deleted session %s: %w", ledger.name, sid, err)
@@ -131,7 +139,46 @@ func checkDeletedEffects(ctx context.Context, s app.Stores, sid string) error {
 			return fmt.Errorf("invariant: deleted session %s retains %s", sid, ledger.name)
 		}
 	}
+	for _, ledger := range []struct {
+		name  string
+		check func(context.Context, string, string) (bool, error)
+	}{
+		{"revocations", sessionRevocationsCheck(s)},
+		{"budgets", sessionBudgetsCheck(s)},
+	} {
+		if ledger.check == nil {
+			continue
+		}
+		for _, eu := range endUsers {
+			has, err := ledger.check(ctx, eu, sid)
+			if has || err != nil {
+				return fmt.Errorf("invariant: deleted session %s retains %s: %v, %v", sid, ledger.name, has, err)
+			}
+		}
+	}
+
 	return nil
+}
+
+func sessionRevocationsCheck(s app.Stores) func(context.Context, string, string) (bool, error) {
+	if s.Revocations == nil {
+		return nil
+	}
+	return s.Revocations.HasSessionForEndUser
+}
+
+func sessionBudgetsCheck(s app.Stores) func(context.Context, string, string) (bool, error) {
+	if s.Budgets == nil {
+		return nil
+	}
+	return s.Budgets.HasSessionForEndUser
+}
+
+func (w *World) possibleSessionOwners(sid string) []string {
+	if owner := w.effectSim.owners[sid]; owner != "" {
+		return []string{owner}
+	}
+	return w.inboxUsers()
 }
 
 func (w *World) countShardCoverage(locator shard.Locator) error {

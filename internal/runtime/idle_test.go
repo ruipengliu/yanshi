@@ -44,7 +44,7 @@ func TestIdleGateBoundsPollingAndWakesOnEnqueue(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	for i := range 20 {
-		w := New(Config{ID: string(rune('a' + i)), Store: store, Queue: q, Agents: agents, Model: gw,
+		w := New(Config{ID: string(rune('a' + i)), Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw},
 			Catalog: &capability.Catalog{Local: capability.NewRegistry()}, Idle: gate, IdleWait: 10 * time.Millisecond})
 		go w.Run(ctx)
 	}
@@ -92,7 +92,7 @@ func TestPoisonStepFailsRunAfterBudget(t *testing.T) {
 	agents, _ := agentdef.NewRegistry(&agentdef.Def{Name: "p", Version: "1", Model: "echo/any", Memory: agentdef.MemoryConfig{Recall: 3}})
 	gw := model.NewGateway()
 	gw.Register("echo", echo.Provider{})
-	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Memory: brokenMemory{},
+	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw}, Memory: brokenMemory{},
 		Catalog: &capability.Catalog{Local: capability.NewRegistry()}, StepErrorBudget: time.Minute})
 	ctx := context.Background()
 	st := &session.State{SessionID: "ses_v1_000_000_s"}

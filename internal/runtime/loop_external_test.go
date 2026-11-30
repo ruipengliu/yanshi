@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/policy"
+
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/capability"
@@ -333,5 +335,43 @@ func TestExternalLoopStopsAfterDeletion(t *testing.T) {
 	}
 	if len(loop.steps) != 1 {
 		t.Fatalf("loop was asked %d times; want no step after the session was deleted", len(loop.steps))
+	}
+}
+
+func TestExternalLoopDisclosureStopsBeforeSending(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		configured, taint bool
+	}{{"allow", true, false}, {"deny", true, true}, {"deny_without_configured_policy", false, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			loop := &scriptLoop{replies: []*LoopReply{reply("done", "")}}
+			w, store, sid := externalWorker(t, loopsMap{"bl/plan": loop})
+			if tc.configured {
+				w.cfg.Policy = &policy.Evaluator{Clock: store.Clock}
+			}
+			ctx := t.Context()
+			if tc.taint {
+				st, err := store.Load(ctx, sid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Commit(ctx, st, &v1.Event{
+					Envelope: &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_OTHER_SPEAKER},
+					Payload:  &v1.Event_Steered{Steered: &v1.Steered{RunId: "r", Input: model.TextBlocks("another speaker")}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			events := runToEnd(t, w, store, sid)
+			gotFailed := false
+			for _, e := range events {
+				if e.GetRunFailed() != nil {
+					gotFailed = true
+				}
+			}
+			if gotFailed != tc.taint || (len(loop.steps) != 0) != !tc.taint {
+				t.Fatalf("sent %d requests, failed %v", len(loop.steps), gotFailed)
+			}
+		})
 	}
 }

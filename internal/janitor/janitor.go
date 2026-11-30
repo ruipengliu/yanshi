@@ -14,6 +14,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/artifact"
 	"yanshi/internal/askuser"
 	"yanshi/internal/clock"
 	"yanshi/internal/delegation"
@@ -40,7 +41,8 @@ type Janitor struct {
 	Service *service.Service
 	Store   *session.Store
 	// Data 是除日志与索引之外存放 Session 数据的全部地方，删除 Session 时按顺序清除（app.SessionData）。
-	Data []lifecycle.Holder
+	Data      []lifecycle.Holder
+	Artifacts *artifact.Service
 	// Workspaces 在 Session 关闭时销毁其沙箱工作区（删除时它也在 Data 中）。
 	Workspaces sandbox.Workspaces
 	// Inbox 与 Nodes 用于请求设备清除本地记录。
@@ -243,6 +245,11 @@ func (j *Janitor) process(ctx context.Context, sid string) error {
 
 // delete 清除 Session 的数据；retention 与 erasure 保留登记为 KeepOnRetention 的既有 Memory（ADR-0052）。
 func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, reason string) error {
+	if j.Artifacts != nil {
+		if err := j.Artifacts.BlockSession(ctx, sid); err != nil {
+			return err
+		}
+	}
 	endUser := st.Created.GetEndUser()
 	// 日志可能已在上次清扫中删除；删除记录不保留 EndUser，只能从尚存的真实索引行恢复。
 	if endUser == "" {

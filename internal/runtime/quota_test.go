@@ -35,7 +35,7 @@ func TestQuotaSuspendsRechecksQuietlyAndResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	quotas := &usage.Quotas{Store: uses, Limits: map[string]usage.Limits{"bl": limits}}
-	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Catalog: &capability.Catalog{Local: capability.NewRegistry()},
+	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw}, Catalog: &capability.Catalog{Local: capability.NewRegistry()},
 		Meter: &usage.Meter{Store: uses}, Quotas: quotas, QuotaRecheck: time.Minute})
 
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}

@@ -9,15 +9,18 @@ import (
 	"yanshi/internal/consent"
 	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/inputindex"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/memory"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
 	"yanshi/internal/outbox"
 	"yanshi/internal/presence"
+	"yanshi/internal/revocation"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/session"
 	"yanshi/internal/shard"
+	"yanshi/internal/summary"
 	"yanshi/internal/usage"
 	"yanshi/sdk/nodesdk"
 )
@@ -264,6 +267,16 @@ func (x routedArtifactMeta) Create(ctx context.Context, m *artifact.Meta) error 
 		return err
 	}
 	return s.ArtifactMeta.Create(ctx, m)
+}
+
+func (x routedArtifactMeta) BlockSession(ctx context.Context, sid string, at time.Time) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.ArtifactMeta.BlockSession(ctx, sid, at)
 }
 
 func (x routedArtifactMeta) Lookup(ctx context.Context, id string) (*artifact.Meta, error) {
@@ -762,6 +775,16 @@ func (x routedConsents) Get(ctx context.Context, businessLine, endUser string, k
 	return s.Consents.Get(ctx, businessLine, endUser, kind)
 }
 
+func (x routedConsents) GetAuthoritative(ctx context.Context, businessLine, endUser string, kind consent.Kind) (time.Time, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, endUser)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return consent.GetAuthoritative(ctx, s.Consents, businessLine, endUser, kind)
+}
+
 func (x routedConsents) Put(ctx context.Context, businessLine, endUser string, kind consent.Kind, at time.Time) error {
 	ctx, cancel := x.r.attempt(ctx)
 	defer cancel()
@@ -1068,4 +1091,339 @@ func (x routedProposalReceipts) DeleteSession(ctx context.Context, sid string) e
 		return err
 	}
 	return s.ProposalReceipts.DeleteSession(ctx, sid)
+}
+
+type routedInputAcceptances struct{ r *storeRouter }
+
+var _ inputindex.Store = routedInputAcceptances{}
+
+func (x routedInputAcceptances) State(ctx context.Context, sid string) (inputindex.IndexState, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return inputindex.IndexState{}, err
+	}
+	return s.InputAcceptances.State(ctx, sid)
+}
+
+func (x routedInputAcceptances) Lookup(ctx context.Context, sid, id string, through uint64) ([]inputindex.Acceptance, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return nil, err
+	}
+	return s.InputAcceptances.Lookup(ctx, sid, id, through)
+}
+
+func (x routedInputAcceptances) IndexAppend(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.InputAcceptances.IndexAppend(ctx, sid, after, events)
+}
+
+func (x routedInputAcceptances) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.InputAcceptances.BackfillPage(ctx, sid, after, events)
+}
+
+func (x routedInputAcceptances) DeleteSession(ctx context.Context, sid string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.InputAcceptances.DeleteSession(ctx, sid)
+}
+
+func (x routedInputAcceptances) HasSession(ctx context.Context, sid string) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return false, err
+	}
+	return s.InputAcceptances.HasSession(ctx, sid)
+}
+
+type routedSummaries struct{ r *storeRouter }
+
+var _ summary.Store = routedSummaries{}
+
+func (x routedSummaries) Record(ctx context.Context, c summary.Checkpoint) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, c.SessionID)
+	if err != nil {
+		return err
+	}
+	return s.Summaries.Record(ctx, c)
+}
+
+func (x routedSummaries) ListValid(ctx context.Context, sid string, through uint64) ([]summary.Checkpoint, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return nil, err
+	}
+	return s.Summaries.ListValid(ctx, sid, through)
+}
+
+func (x routedSummaries) InvalidateBySource(ctx context.Context, sid, kind, id string, epoch uint64, reason string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.Summaries.InvalidateBySource(ctx, sid, kind, id, epoch, reason)
+}
+
+func (x routedSummaries) InvalidateBySummary(ctx context.Context, sid, id, reason string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.Summaries.InvalidateBySummary(ctx, sid, id, reason)
+}
+
+func (x routedSummaries) SweepInvalidated(ctx context.Context, sid string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.Summaries.SweepInvalidated(ctx, sid)
+}
+
+func (x routedSummaries) DeleteSession(ctx context.Context, sid string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.Summaries.DeleteSession(ctx, sid)
+}
+
+func (x routedSummaries) HasSession(ctx context.Context, sid string) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return false, err
+	}
+	return s.Summaries.HasSession(ctx, sid)
+}
+
+type routedRevocations struct{ r *storeRouter }
+
+func (x routedRevocations) Revoke(ctx context.Context, row revocation.Record) (revocation.Record, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, row.EndUser)
+	if err != nil {
+		return revocation.Record{}, err
+	}
+	return revocation.Unprotect(s.Revocations).Revoke(ctx, row)
+}
+
+func (x routedRevocations) Get(ctx context.Context, k revocation.Key) (revocation.Record, bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, k.EndUser)
+	if err != nil {
+		return revocation.Record{}, false, err
+	}
+	return revocation.Unprotect(s.Revocations).Get(ctx, k)
+}
+
+func (x routedRevocations) DeleteSessionForEndUser(ctx context.Context, eu, sid string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, eu)
+	if err != nil {
+		return err
+	}
+	return revocation.Unprotect(s.Revocations).DeleteSessionForEndUser(ctx, eu, sid)
+}
+
+func (x routedRevocations) DeleteEndUser(ctx context.Context, bl, eu string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, eu)
+	if err != nil {
+		return err
+	}
+	return revocation.Unprotect(s.Revocations).DeleteEndUser(ctx, bl, eu)
+}
+
+func (x routedRevocations) HasEndUser(ctx context.Context, bl, eu string) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, eu)
+	if err != nil {
+		return false, err
+	}
+	return revocation.Unprotect(s.Revocations).HasEndUser(ctx, bl, eu)
+}
+
+func (x routedRevocations) HasSessionForEndUser(ctx context.Context, eu, sid string) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, eu)
+	if err != nil {
+		return false, err
+	}
+	return revocation.Unprotect(s.Revocations).HasSessionForEndUser(ctx, eu, sid)
+}
+
+type routedBudgets struct{ r *storeRouter }
+
+func (x routedBudgets) InitBudget(ctx context.Context, bl, eu, root, sid string, limits map[string]int64, at time.Time) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, eu)
+	if err != nil {
+		return err
+	}
+	return usage.UnprotectBudgets(s.Budgets).InitBudget(ctx, bl, eu, root, sid, limits, at)
+}
+
+func (x routedBudgets) GetBudget(ctx context.Context, bl, eu, root string) (usage.ExecutionBudget, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, eu)
+	if err != nil {
+		return usage.ExecutionBudget{}, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).GetBudget(ctx, bl, eu, root)
+}
+
+func (x routedBudgets) Reserve(ctx context.Context, req usage.BudgetReserveRequest) (usage.BudgetReservation, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, req.EndUser)
+	if err != nil {
+		return usage.BudgetReservation{}, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).Reserve(ctx, req)
+}
+
+func (x routedBudgets) ReserveBatch(ctx context.Context, reqs []usage.BudgetReserveRequest) ([]usage.BudgetReservation, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	if len(reqs) == 0 {
+		return nil, usage.ErrBudgetConflict
+	}
+	s, err := x.r.pick(ctx, shard.EndUser, reqs[0].EndUser)
+	if err != nil {
+		return nil, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).ReserveBatch(ctx, reqs)
+}
+
+func (x routedBudgets) GetReservation(ctx context.Context, k usage.BudgetReservationKey) (usage.BudgetReservation, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, k.EndUser)
+	if err != nil {
+		return usage.BudgetReservation{}, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).GetReservation(ctx, k)
+}
+
+func (x routedBudgets) ListReservations(ctx context.Context, k usage.BudgetKey, effectID string) ([]usage.BudgetReservation, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, k.EndUser)
+	if err != nil {
+		return nil, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).ListReservations(ctx, k, effectID)
+}
+
+func (x routedBudgets) Settle(ctx context.Context, k usage.BudgetReservationKey, amount int64, at time.Time) (usage.BudgetReservation, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, k.EndUser)
+	if err != nil {
+		return usage.BudgetReservation{}, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).Settle(ctx, k, amount, at)
+}
+
+func (x routedBudgets) ReleaseUnstarted(ctx context.Context, k usage.BudgetReservationKey, at time.Time) (usage.BudgetReservation, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, k.EndUser)
+	if err != nil {
+		return usage.BudgetReservation{}, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).ReleaseUnstarted(ctx, k, at)
+}
+
+func (x routedBudgets) MarkUnknown(ctx context.Context, k usage.BudgetReservationKey, at time.Time) (usage.BudgetReservation, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, k.EndUser)
+	if err != nil {
+		return usage.BudgetReservation{}, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).MarkUnknown(ctx, k, at)
+}
+
+func (x routedBudgets) DeleteSessionForEndUser(ctx context.Context, eu, sid string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, eu)
+	if err != nil {
+		return err
+	}
+	return usage.UnprotectBudgets(s.Budgets).DeleteSessionForEndUser(ctx, eu, sid)
+}
+
+func (x routedBudgets) DeleteEndUser(ctx context.Context, bl, eu string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, eu)
+	if err != nil {
+		return err
+	}
+	return usage.UnprotectBudgets(s.Budgets).DeleteEndUser(ctx, bl, eu)
+}
+
+func (x routedBudgets) HasEndUser(ctx context.Context, bl, eu string) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, eu)
+	if err != nil {
+		return false, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).HasEndUser(ctx, bl, eu)
+}
+
+func (x routedBudgets) HasSessionForEndUser(ctx context.Context, eu, sid string) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, eu)
+	if err != nil {
+		return false, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).HasSessionForEndUser(ctx, eu, sid)
 }

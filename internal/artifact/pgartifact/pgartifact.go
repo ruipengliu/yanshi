@@ -4,6 +4,7 @@ package pgartifact
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,12 +26,31 @@ func (s Meta) Create(ctx context.Context, m *artifact.Meta) error {
 	if err != nil {
 		return err
 	}
-	_, err = pg.Exec(ctx, pool, `INSERT INTO artifacts (id, session_id, name, mime_type, size, sha256, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`, m.ID, m.SessionID, m.Name, m.MimeType, m.Size, m.SHA256, m.CreatedAt)
+	var blockedAt *time.Time
+	if !m.BlockedAt.IsZero() {
+		blockedAt = &m.BlockedAt
+	}
+	state := m.PurgeState
+	if state == "" {
+		state = artifact.PurgeActive
+	}
+	_, err = pg.Exec(ctx, pool, `INSERT INTO artifacts (id, session_id, name, mime_type, size, sha256, created_at, blocked_at, purge_state)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, m.ID, m.SessionID, m.Name, m.MimeType, m.Size, m.SHA256, m.CreatedAt, blockedAt, state)
 	return err
 }
 
-const cols = `id, session_id, name, mime_type, size, sha256, created_at`
+func (s Meta) BlockSession(ctx context.Context, sid string, at time.Time) error {
+	pool, err := pg.SelectPool(s.Select, s.Pool, shard.Target{Kind: shard.SessionData, Key: sid})
+	if err != nil {
+		return err
+	}
+	_, err = pg.Exec(ctx, pool, `UPDATE artifacts SET blocked_at = coalesce(blocked_at, $2), purge_state = $3
+		WHERE session_id = $1 AND purge_state <> $4 AND (blocked_at IS NULL OR purge_state <> $3)`,
+		sid, at, artifact.PurgeBlocked, artifact.PurgePurged)
+	return err
+}
+
+const cols = `id, session_id, name, mime_type, size, sha256, created_at, blocked_at, purge_state`
 
 // query 校验选定的连接池，并在执行事务内沿用已有连接。
 func query(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgx.Rows, error) {
@@ -46,7 +66,12 @@ func query(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pg
 
 func scan(r pgx.CollectableRow) (*artifact.Meta, error) {
 	m := &artifact.Meta{}
-	return m, r.Scan(&m.ID, &m.SessionID, &m.Name, &m.MimeType, &m.Size, &m.SHA256, &m.CreatedAt)
+	var at *time.Time
+	err := r.Scan(&m.ID, &m.SessionID, &m.Name, &m.MimeType, &m.Size, &m.SHA256, &m.CreatedAt, &at, &m.PurgeState)
+	if at != nil {
+		m.BlockedAt = at.UTC()
+	}
+	return m, err
 }
 
 func (s Meta) Lookup(ctx context.Context, id string) (*artifact.Meta, error) {

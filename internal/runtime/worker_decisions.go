@@ -17,12 +17,20 @@ const maxJudgedPerStep = 8
 
 // unjudged 返回本 Run 中来自外部、尚未判断的调用结果。外部指设备、沙箱、委托（路由调用）与 MCP 工具：它们的内容
 // 不由平台产生（工具名形如 "<来源>__<能力>"）；用户对提问的回答不算。并入本 Run 的后台调用迟到的结果也算（ADR-0035），
-// 含有他人发言的旁听转写也算（ADR-0052）；平台定时不属于外部内容，不进入此判断。来源由平台推导（session.Provenance，ADR-0052）。
+// 含有他人发言的旁听转写也算（ADR-0052）；携带外部污点的定时输入也参与判断。来源由平台推导（session.Provenance，ADR-0052）。
 func (w *Worker) unjudged(r *session.Run) []session.Piece {
 	var out []session.Piece
+	untrustedSchedule := r.Request.GetSchedule() != nil && w.st.SessionTaintContext().Untrusted()
 	for _, p := range w.st.Pieces() {
 		res := p.Result
-		if res == nil || res.GetRunId() != r.ID || (p.From != session.FromExternal && p.From != session.FromOther) {
+		if res == nil && p.From == session.FromSchedule && untrustedSchedule {
+			// 旧定时可能没有信封；与当前外部内容混读时仍按定时输入 ID 去重判断。
+			if request := r.Request; request.GetInputId() == p.ScheduleInputID {
+				res = &v1.ToolResult{RunId: r.ID, CallId: request.GetInputId(), Content: request.GetInput()}
+				p.Result = res
+			}
+		}
+		if res == nil || res.GetRunId() != r.ID || (p.From != session.FromExternal && p.From != session.FromOther && p.From != session.FromRelay && p.From != session.FromSchedule) {
 			continue
 		}
 		if _, done := r.Decisions[session.DecisionKey(decision.ToolResultInjection, res.GetCallId())]; done {

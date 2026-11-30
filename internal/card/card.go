@@ -431,7 +431,7 @@ func New(artifacts artifact.MetaStore) capability.Capability {
 					if err != nil {
 						return err
 					}
-					if m.SessionID != inv.SessionID {
+					if m == nil || m.SessionID != inv.SessionID || m.Blocked() {
 						return artifact.ErrNotFound
 					}
 					return nil

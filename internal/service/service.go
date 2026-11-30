@@ -24,20 +24,25 @@ import (
 	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/inputindex"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
+	"yanshi/internal/policy"
+	"yanshi/internal/revocation"
 	"yanshi/internal/session"
 	"yanshi/internal/shard"
+	"yanshi/internal/summary"
 	"yanshi/internal/tracing"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
 )
 
 var (
-	ErrNotFound = errors.New("not found")
-	ErrInvalid  = errors.New("invalid argument")
+	ErrNotFound     = errors.New("not found")
+	ErrInvalid      = errors.New("invalid argument")
+	ErrSourceErased = errors.New("source erased")
 )
 
 // Canceler 撤回已派发到 Node 的调用（由 node.Hub 实现）。
@@ -51,14 +56,23 @@ type AgentAccess interface {
 }
 
 type Service struct {
-	Tracer *tracing.Tracer
+	Policy *policy.Evaluator
+	// CapabilityScope 由受信目录提供当前已授权的精确能力版本。
+	CapabilityScope func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)
+	Tracer          *tracing.Tracer
 	// Store 须配置 Waking：输入、审批与回答在写日志的同一事务中唤醒 Session（CommitAndWake）。
-	Store            *session.Store
-	Agents           *agentdef.Registry
-	AgentAccess      AgentAccess
-	ProposalReceipts effect.ProposalReceipts
-	Effects          effect.Effects
-	KernelKeys       *auth.KernelKeyring
+	Store                *session.Store
+	Agents               *agentdef.Registry
+	AgentAccess          AgentAccess
+	ProposalReceipts     effect.ProposalReceipts
+	Effects              effect.Effects
+	InputAcceptances     inputindex.Store
+	DisableInputBackfill bool
+	Summaries            summary.Store
+	Revocations          revocation.Store
+	RevocationChecker    summary.RevocationChecker
+	Budgets              usage.BudgetStore
+	KernelKeys           *auth.KernelKeyring
 	// 执行写入依赖同分片事务。安全裁决与能力解析由 L0 装配。
 	ExecutionTransaction ExecutionTransaction
 	EffectApproval       effect.Approval
@@ -77,7 +91,7 @@ type Service struct {
 	Quotas *usage.Quotas
 	// Tiers 与配额共用缓存，注销的固定清理路径不依赖传输层传入 remover。
 	Tiers usage.TierStore
-	// Consents 是 EndUser 的单独同意（ADR-0022 修订），与 Memory 的健康信息闸门共用缓存，撤回在本进程立即生效；
+	// Consents 是 EndUser 的单独同意（ADR-0022 修订）。Memory 的健康信息闸门直读同意与撤回屏障。
 	// 注销的固定清理路径同样删除它。HealthEnabled 报告业务线是否开启了健康信息（配置 memory.health）。
 	Consents      consent.Store
 	HealthEnabled func(businessLine string) bool
@@ -115,6 +129,7 @@ type CreateRequest struct {
 	// 必须带版本并匹配真实 EndUser 的槽位（ADR-0051）。Parent 记录委托来处。
 	SessionID string
 	Parent    *v1.ParentRef
+	Envelope  *v1.EventEnvelope
 }
 
 var createKeyFormat = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
@@ -129,6 +144,26 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 	keyed := req.IdempotencyKey != ""
 	if req.BusinessLine == "" || req.EndUser == "" {
 		return "", false, fmt.Errorf("%w: business_line and end_user are required", ErrInvalid)
+	}
+	if req.Envelope != nil {
+		req.Envelope = proto.CloneOf(req.Envelope)
+		if (req.Envelope.GetBusinessLine() != "" && req.Envelope.GetBusinessLine() != req.BusinessLine) ||
+			(req.Envelope.GetEndUser() != "" && req.Envelope.GetEndUser() != req.EndUser) {
+			return "", false, policy.ErrDenied
+		}
+		labels, err := policy.NormalizeLabels(req.Envelope.GetDataLabels())
+		if err != nil {
+			return "", false, err
+		}
+		req.Envelope.BusinessLine, req.Envelope.EndUser, req.Envelope.DataLabels = req.BusinessLine, req.EndUser, labels
+		if retention := req.Envelope.GetRetention(); retention != nil {
+			if retention.CheckValid() != nil {
+				return "", false, policy.ErrDenied
+			}
+			if at := retention.AsTime(); req.DeleteAt.IsZero() || at.Before(req.DeleteAt) {
+				req.DeleteAt = at
+			}
+		}
 	}
 	if !req.DeleteAt.IsZero() && ((!keyed && !req.DeleteAt.After(s.Store.Clock.Now())) || timestamppb.New(req.DeleteAt).CheckValid() != nil) {
 		return "", false, fmt.Errorf("%w: delete_at must be a future timestamp", ErrInvalid)
@@ -298,7 +333,7 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 		}
 	}
 	writeAttempted, commitAttempted = true, true
-	err = s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+	err = s.Store.Commit(ctx, st, &v1.Event{Envelope: proto.CloneOf(req.Envelope), Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
 		BusinessLine: req.BusinessLine, EndUser: req.EndUser, Agent: def.Ref(), Parent: req.Parent, DeleteAt: deadline, TimeZone: req.TimeZone,
 	}}})
 	if errors.Is(err, eventlog.ErrConflict) && (keyed || req.SessionID != "") {
@@ -390,6 +425,9 @@ func (s *Service) withdrawCreatedSession(ctx context.Context, endUser, sessionID
 	// 先入队，直接撤回失败时仍由 Janitor 重试；已完成的删除不会再出现在 Pending 中。
 	enqueueErr := s.enqueueJanitor(ctx, sessionID, t.BusinessLine)
 	if !t.CompletedAt.IsZero() {
+		if s.InputAcceptances != nil {
+			enqueueErr = errors.Join(enqueueErr, s.InputAcceptances.DeleteSession(ctx, sessionID))
+		}
 		if err := s.Store.Log.Delete(ctx, sessionID); err != nil {
 			return errors.Join(enqueueErr, err)
 		}
@@ -568,6 +606,18 @@ func (s *Service) submit(ctx context.Context, sessionID, inputID, fromCall strin
 			request := &v1.RunRequested{Input: checkedInput, InputId: inputID, FromCall: fromCall}
 			events = append(events, s.newRunEvents(st, request)...)
 			res.RunID = request.GetRunId()
+		}
+		if s.Policy != nil && s.Policy.Revocations != nil {
+			from := v1.Provenance_PROVENANCE_USER_DIRECT
+			if fromCall != "" || delegated {
+				from = v1.Provenance_PROVENANCE_MODEL_RELAY
+			}
+			for _, e := range events {
+				if e.GetRunRequested() != nil || e.GetSteered() != nil || e.GetToolResult() != nil {
+					e.Envelope = &v1.EventEnvelope{BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(),
+						Provenance: from, ArtifactRefs: session.ArtifactRefs(checkedInput)}
+				}
+			}
 		}
 		prev = lastRunAt(st)
 		// 写日志与入队在同一事务中（CommitAndWake）：二者之间没有可以崩溃的窗口，Run 不会停在 queued。
@@ -930,7 +980,13 @@ func (s *Service) markDeletion(ctx context.Context, sessionID, businessLine, rea
 		Reason: reason, RequestID: requestID, RequestedAt: s.Store.Clock.Now()}); err != nil {
 		return err
 	}
-	return s.enqueueJanitor(ctx, sessionID, businessLine)
+	var blockErr error
+	if artifacts, ok := s.Artifacts.(interface {
+		BlockSession(context.Context, string) error
+	}); ok {
+		blockErr = artifacts.BlockSession(ctx, sessionID)
+	}
+	return errors.Join(blockErr, s.enqueueJanitor(ctx, sessionID, businessLine))
 }
 
 // DeleteEndUser 删除 EndUser 在业务线下的全部 Session，并由 removers 删除其余用户数据（Node 登记、
@@ -974,7 +1030,10 @@ func (s *Service) DeleteEndUser(ctx context.Context, businessLine, endUser strin
 			return "", err
 		}
 	}
-	for _, r := range removers {
+	for _, r := range append([]UserDataRemover{s.Revocations, s.Budgets}, removers...) {
+		if r == nil {
+			continue
+		}
 		if err := r.DeleteEndUser(ctx, businessLine, endUser); err != nil {
 			return "", err
 		}
@@ -1095,4 +1154,50 @@ func (s *Service) normalizeMedia(ctx context.Context, sessionID string, input []
 // moderateInput 检查用户输入（文本、界面上下文、图片与语音消息工件）。违规返回 ErrRejected，服务不可用返回 ErrUnavailable：都不写日志。
 func (s *Service) moderateInput(ctx context.Context, st *session.State, input []*v1.ContentBlock) error {
 	return s.moderate(ctx, moderation.ForInput(st.Created.GetBusinessLine(), st.SessionID, input))
+}
+
+// CurrentCapabilityScope 逐层复查当前授权。祖先的历史版本仍由目录的普通交集约束。
+func (s *Service) CurrentCapabilityScope(ctx context.Context, st *session.State) ([]*v1.CapabilityVersion, error) {
+	if s.CapabilityScope == nil {
+		return nil, nil
+	}
+	var effective []*v1.CapabilityVersion
+	seen := map[string]bool{}
+	for current := st; ; {
+		if current.Created == nil || current.Closed != nil {
+			return nil, nil
+		}
+		if seen[current.SessionID] || current.Created.GetBusinessLine() != st.Created.GetBusinessLine() ||
+			current.Created.GetEndUser() != st.Created.GetEndUser() {
+			return nil, policy.ErrDenied
+		}
+		if s.AgentAccess != nil && !s.AgentAccess.AllowsAgent(current.Created.GetBusinessLine(), current.Agent.GetName()) {
+			return nil, nil
+		}
+		scope, err := s.CapabilityScope(ctx, current)
+		if err != nil {
+			return nil, err
+		}
+		ceiling := current.SessionTaintContext()
+		if ceiling.RestrictCapabilities {
+			scope = policy.IntersectCapabilityScope(ceiling.CapabilityScope, scope)
+		}
+		if len(seen) == 0 {
+			effective = scope
+		} else {
+			effective = policy.IntersectCapabilityScope(effective, scope)
+		}
+		seen[current.SessionID] = true
+		p := current.Created.GetParent()
+		if p == nil {
+			return effective, nil
+		}
+		current, err = s.Load(ctx, p.GetSessionId())
+		if errors.Is(err, ErrNotFound) || errors.Is(err, session.ErrGone) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }

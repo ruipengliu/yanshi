@@ -1,0 +1,122 @@
+// Package bridge 协商 L1 外部循环协议，或在明确降级时转译旧整步协议。
+package bridge
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"slices"
+
+	"google.golang.org/protobuf/encoding/protojson"
+
+	v1 "yanshi/gen/yanshi/v1"
+)
+
+const (
+	ProtocolMajor      = 2
+	ProtocolMinor      = 0
+	TierL0Mediated     = "TIER_L0_MEDIATED"
+	TierStepCheckpoint = "TIER_STEP_CHECKPOINT"
+	UnmanagedEffects   = "unmanaged_side_effects_possible"
+)
+
+const StrictProposalJSON = "strict_proposal_json"
+const EffectIntents = "effect_intents"
+const DurableControl = "durable_control"
+
+type Profile struct {
+	Tier      string
+	Mandatory []string
+	Semantics []string
+	Required  []string
+}
+
+func StandardProfile(tier string) Profile {
+	return Profile{Tier: tier, Semantics: []string{StrictProposalJSON, EffectIntents, DurableControl}}
+}
+
+func knownTier(tier string) bool { return tier == TierL0Mediated || tier == TierStepCheckpoint }
+
+func supports(have, needed []string) bool {
+	seen := make(map[string]bool, len(needed))
+	for _, name := range needed {
+		if name == "" || seen[name] || !slices.Contains(have, name) {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
+}
+
+func (p Profile) Negotiate(req *v1.NegotiateRequest) *v1.NegotiateResponse {
+	out := &v1.NegotiateResponse{ProtocolMajor: ProtocolMajor, ProtocolMinor: ProtocolMinor, GuaranteeTier: p.Tier}
+	switch {
+	case req.GetProtocolMajor() != ProtocolMajor:
+		out.RejectionCode = "unsupported_protocol"
+	case !knownTier(p.Tier) || (req.GetGuaranteeTier() != "" && req.GetGuaranteeTier() != p.Tier):
+		out.RejectionCode = "unsupported_guarantee_tier"
+	case !supports(p.Semantics, req.GetRequiredSemantics()):
+		out.RejectionCode = "unsupported_required_semantics"
+	case !supports(req.GetSupportedMandatoryKinds(), p.Mandatory) || !supports(p.Mandatory, req.GetSupportedMandatoryKinds()):
+		out.RejectionCode = "unsupported_mandatory_kinds"
+	default:
+		out.ProtocolMinor = min(req.GetProtocolMinor(), ProtocolMinor)
+		out.SupportedMandatoryKinds = slices.Clone(p.Mandatory)
+		out.RequiredSemantics = slices.Clone(req.GetRequiredSemantics())
+		for _, name := range p.Required {
+			if !slices.Contains(out.RequiredSemantics, name) {
+				out.RequiredSemantics = append(out.RequiredSemantics, name)
+			}
+		}
+	}
+	return out
+}
+
+func (p Profile) HTTPHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		req := &v1.NegotiateRequest{}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err != nil || protojson.Unmarshal(raw, req) != nil {
+			http.Error(w, "invalid negotiation request", http.StatusBadRequest)
+			return
+		}
+		out := p.Negotiate(req)
+		body, err := protojson.Marshal(out)
+		if err != nil {
+			http.Error(w, "invalid negotiation response", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if out.GetRejectionCode() != "" {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+		}
+		_, _ = w.Write(body)
+	})
+}
+
+func checkNegotiation(profile Profile, req *v1.NegotiateRequest, resp *v1.NegotiateResponse) error {
+	if resp.GetRejectionCode() != "" {
+		return errors.New("peer rejected execution protocol negotiation")
+	}
+	if resp.GetProtocolMajor() != req.GetProtocolMajor() || resp.GetProtocolMinor() > req.GetProtocolMinor() {
+		return errors.New("peer returned an incompatible protocol version")
+	}
+	tier := resp.GetGuaranteeTier()
+	if !knownTier(tier) || (req.GetGuaranteeTier() != "" && tier != req.GetGuaranteeTier()) {
+		return errors.New("peer returned an incompatible guarantee tier")
+	}
+	if !supports(profile.Semantics, resp.GetRequiredSemantics()) || !supports(resp.GetRequiredSemantics(), req.GetRequiredSemantics()) {
+		return errors.New("peer returned unsupported required semantics")
+	}
+	if !supports(req.GetSupportedMandatoryKinds(), resp.GetSupportedMandatoryKinds()) ||
+		!supports(resp.GetSupportedMandatoryKinds(), req.GetSupportedMandatoryKinds()) {
+		return fmt.Errorf("peer returned unsupported mandatory kinds")
+	}
+	return nil
+}

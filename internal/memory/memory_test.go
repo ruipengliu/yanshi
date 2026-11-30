@@ -9,6 +9,11 @@ import (
 	"testing"
 	"time"
 
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/consent"
+	"yanshi/internal/policy"
+	"yanshi/internal/revocation"
+
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/ids"
@@ -712,3 +717,67 @@ func scopedMemoryID(line, endUser, sessionID, callID string) string {
 }
 
 func memoryID(callID string) string { return scopedMemoryID("a", "u", "", callID) }
+
+func TestDisclosureAtMemoryWriteAndRecall(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(100, 0))
+	s, _ := newService(clk)
+	s.Health = func(context.Context, string, string) (bool, error) { return true, nil }
+	cs := consent.NewMem()
+	s.Disclosure = &policy.Evaluator{Consents: cs, Clock: clk, Revocations: revocation.Checker{Store: revocation.NewMem()}}
+	req := memory.SaveRequest{BusinessLine: "bl", EndUser: "u", Category: memory.Health, Content: "用户对花生过敏"}
+	if _, err := s.Save(ctx, req); !errors.Is(err, policy.ErrDenied) {
+		t.Fatalf("wrote without consent: %v", err)
+	}
+	if err := cs.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	taint := policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED}
+	if _, err := s.Save(policy.WithWriteContext(ctx, "", "", taint), req); !errors.Is(err, policy.ErrDenied) {
+		t.Fatalf("wrote unapproved external content: %v", err)
+	}
+	if _, err := s.Save(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := s.Search(ctx, "u", "bl", "", 2); err != nil || len(hits) != 1 {
+		t.Fatalf("recall with consent: %d, %v", len(hits), err)
+	}
+	if err := cs.Delete(ctx, "bl", "u", consent.Health); err != nil {
+		t.Fatal(err)
+	}
+	if hits, err := s.Search(ctx, "u", "bl", "", 2); err != nil || len(hits) != 0 {
+		t.Fatalf("recall after withdrawal: %d, %v", len(hits), err)
+	}
+}
+
+type addPrivateMemoryLabel struct{}
+
+func (addPrivateMemoryLabel) TightenDisclosure(context.Context, policy.DisclosureRequest, policy.DisclosureDecision) (policy.DisclosureDecision, error) {
+	return policy.DisclosureDecision{Labels: []string{"sensitivity:private"}}, nil
+}
+
+func TestMemoryWritePreservesDisclosureRestrictions(t *testing.T) {
+	clk := clock.NewFake(time.Unix(100, 0))
+	req := memory.SaveRequest{BusinessLine: "bl", EndUser: "u", Category: memory.Preference, Content: "喜欢读小说"}
+	for _, tc := range []struct {
+		name string
+		t    policy.TaintContext
+	}{
+		{"provenance", policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED}},
+		{"expired", policy.TaintContext{ExpiresAt: clk.Now()}},
+		{"destination", policy.TaintContext{RestrictDestinations: true, Destinations: []string{"another-destination"}}},
+		{"mandatory", policy.TaintContext{Mandatory: []*v1.MandatoryConstraint{{Kind: "future", Version: 1}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := newService(clk)
+			if _, err := s.Save(policy.WithWriteContext(t.Context(), "", "", tc.t), req); !errors.Is(err, policy.ErrDenied) {
+				t.Fatalf("allow without evaluator: %v", err)
+			}
+		})
+	}
+	s, _ := newService(clk)
+	s.Disclosure = &policy.Evaluator{Clock: clk, Hooks: []policy.RiskHook{addPrivateMemoryLabel{}}}
+	if _, err := s.Save(t.Context(), req); !errors.Is(err, policy.ErrDenied) {
+		t.Fatalf("stored unsupported label added by hook: %v", err)
+	}
+}

@@ -1,0 +1,67 @@
+// Package revocationtest 为每种后端校验同一套权威撤回语义。
+package revocationtest
+
+import (
+	"context"
+	"math"
+	"testing"
+	"time"
+
+	"yanshi/internal/revocation"
+	"yanshi/internal/summary"
+)
+
+func Run(t *testing.T, newStore func(*testing.T) revocation.Store) {
+	t.Helper()
+	s := newStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC)
+	key := revocation.Key{BusinessLine: "bl", EndUser: "eu", Kind: "artifact", ID: "source"}
+	row := revocation.Record{Key: key, SessionID: "ses_v1_000_000_source", MinValidEpoch: 3, RevokedAt: now, UpdatedAt: now, Reason: "erased"}
+	checker := revocation.Checker{Store: s}
+	check := func(bl, eu string, epoch uint64, want bool) {
+		t.Helper()
+		got, reason, err := checker.CheckAuthoritative(ctx, bl, eu, []summary.SourceVersion{{Kind: key.Kind, ID: key.ID, Epoch: epoch}})
+		if got != want || err != nil || (got && reason != row.Reason) {
+			t.Fatalf("check epoch %d = %v, %q, %v; want %v", epoch, got, reason, err, want)
+		}
+	}
+	check("bl", "eu", 1, false)
+	got, err := s.Revoke(ctx, row)
+	if got != row || err != nil {
+		t.Fatalf("revoke = %+v, %v", got, err)
+	}
+	check("bl", "eu", 1, true)
+	check("bl", "eu", 3, false)
+	check("other", "eu", 1, false)
+	check("bl", "other", 1, false)
+	lower := row
+	lower.MinValidEpoch, lower.Reason = 2, "stale"
+	if got, err := s.Revoke(ctx, lower); got != row || err != nil {
+		t.Fatalf("lower epoch changed current record: %+v, %v", got, err)
+	}
+	row.MinValidEpoch = math.MaxInt64
+	if _, err := s.Revoke(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	check("bl", "eu", math.MaxInt64, true)
+	if err := s.DeleteSessionForEndUser(ctx, key.EndUser, row.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := s.HasSessionForEndUser(ctx, key.EndUser, row.SessionID); exists || err != nil {
+		t.Fatalf("session residue = %v, %v", exists, err)
+	}
+	row.SessionID = ""
+	if _, err := s.Revoke(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := s.HasEndUser(ctx, key.BusinessLine, key.EndUser); !exists || err != nil {
+		t.Fatalf("user row exists = %v, %v", exists, err)
+	}
+	if err := s.DeleteEndUser(ctx, key.BusinessLine, key.EndUser); err != nil {
+		t.Fatal(err)
+	}
+	if exists, err := s.HasEndUser(ctx, key.BusinessLine, key.EndUser); exists || err != nil {
+		t.Fatalf("account residue = %v, %v", exists, err)
+	}
+}

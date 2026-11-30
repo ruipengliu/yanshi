@@ -15,6 +15,7 @@ import (
 	"yanshi/internal/artifact"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/inputindex"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/model/script"
@@ -25,8 +26,15 @@ import (
 	"yanshi/internal/workqueue"
 )
 
+func inputStatusService(t *testing.T) (*service.Service, *clock.Fake, string) {
+	t.Helper()
+	s, clk, sid := scheduleService(t, "UTC")
+	s.InputAcceptances = inputindex.NewMem()
+	return s, clk, sid
+}
+
 func TestInputStatusOutsideDuplicateWindow(t *testing.T) {
-	s, _, sid := scheduleService(t, "UTC")
+	s, _, sid := inputStatusService(t)
 	ctx := t.Context()
 	first, err := s.SubmitWithID(ctx, sid, "old", model.TextBlocks("开始"))
 	if err != nil {
@@ -64,7 +72,7 @@ func TestInputStatusOutsideDuplicateWindow(t *testing.T) {
 }
 
 func TestInputStatusPlatformIDs(t *testing.T) {
-	s, clk, sid := scheduleService(t, "UTC")
+	s, clk, sid := inputStatusService(t)
 	ctx := t.Context()
 	item, err := s.CreateSchedule(ctx, sid, scheduleReq("tick"))
 	if err != nil {
@@ -107,20 +115,69 @@ func TestInputStatusPlatformIDs(t *testing.T) {
 
 type inputStatusReadHook struct {
 	eventlog.Log
-	beforePage func()
+	afterRead func(after uint64, limit int)
 }
 
 func (l inputStatusReadHook) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v1.Event, error) {
-	if after == 0 && limit > 0 {
-		l.beforePage()
+	events, err := l.Log.Read(ctx, sid, after, limit)
+	l.afterRead(after, limit)
+	return events, err
+}
+
+type backfillDeletionCheck struct {
+	lifecycle.Deletions
+	recheckErr error
+}
+
+func (d *backfillDeletionCheck) Get(ctx context.Context, sid string) (*lifecycle.Tombstone, error) {
+	if err := d.recheckErr; err != nil {
+		d.recheckErr = nil
+		return nil, err
 	}
-	return l.Log.Read(ctx, sid, after, limit)
+	return d.Deletions.Get(ctx, sid)
+}
+
+type inputIndexDeleteError struct {
+	inputindex.Store
+	err error
+}
+
+func (s inputIndexDeleteError) DeleteSession(ctx context.Context, sid string) error {
+	return errors.Join(s.Store.DeleteSession(ctx, sid), s.err)
+}
+
+func TestInputStatusWithdrawsBackfillOnRecheckFailure(t *testing.T) {
+	ctx := t.Context()
+	s, _, sid := inputStatusService(t)
+	if _, err := s.SubmitWithID(ctx, sid, "input", model.TextBlocks("开始")); err != nil {
+		t.Fatal(err)
+	}
+	recheckErr, cleanupErr := errors.New("tombstone unavailable"), errors.New("cleanup response lost")
+	deletions := &backfillDeletionCheck{Deletions: lifecycle.NewMemDeletions()}
+	s.Deletions = deletions
+	s.InputAcceptances = inputIndexDeleteError{Store: s.InputAcceptances, err: cleanupErr}
+	log := s.Store.Log
+	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(_ uint64, limit int) {
+		if limit > 0 {
+			deletions.recheckErr = recheckErr
+		}
+	}}
+	if got, err := s.InputStatus(ctx, sid, "input"); got.Found || !errors.Is(err, recheckErr) || !errors.Is(err, cleanupErr) {
+		t.Fatalf("failed recheck: %+v, %v", got, err)
+	}
+	if has, err := s.InputAcceptances.HasSession(ctx, sid); has || err != nil {
+		t.Fatalf("failed recheck left index rows: %v, %v", has, err)
+	}
+	s.Store.Log = log
+	if got, err := s.InputStatus(ctx, sid, "input"); !got.Found || err != nil {
+		t.Fatalf("retry did not rebuild index: %+v, %v", got, err)
+	}
 }
 
 func TestInputStatusReadRaces(t *testing.T) {
 	for _, deleteDuringScan := range []bool{false, true} {
 		t.Run(fmt.Sprint(deleteDuringScan), func(t *testing.T) {
-			s, clk, sid := scheduleService(t, "UTC")
+			s, clk, sid := inputStatusService(t)
 			ctx := t.Context()
 			s.Deletions = lifecycle.NewMemDeletions()
 			st, err := s.Load(ctx, sid)
@@ -128,7 +185,10 @@ func TestInputStatusReadRaces(t *testing.T) {
 				t.Fatal(err)
 			}
 			log := s.Store.Log
-			s.Store.Log = inputStatusReadHook{Log: log, beforePage: func() {
+			s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(after uint64, limit int) {
+				if after != 0 || limit <= 0 {
+					return
+				}
 				if deleteDuringScan {
 					if _, err := s.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", RequestedAt: clk.Now()}); err != nil {
 						t.Fatal(err)
@@ -152,6 +212,9 @@ func TestInputStatusReadRaces(t *testing.T) {
 				if _, err := s.InputStatus(ctx, sid, "late"); !errors.Is(err, service.ErrNotFound) {
 					t.Fatalf("deleted before lookup: %v", err)
 				}
+				if has, err := s.InputAcceptances.HasSession(ctx, sid); has || err != nil {
+					t.Fatalf("backfill revived deleted session: %v, %v", has, err)
+				}
 			} else if err != nil || got.Found || got.AsOfSeq != st.Seq {
 				t.Fatalf("read past projection: %+v, %v", got, err)
 			}
@@ -163,7 +226,7 @@ func TestInputStatusReadRaces(t *testing.T) {
 func TestInputStatusReplayAgreement(t *testing.T) {
 	for _, finish := range []string{"finish", "failed", "suspend"} {
 		t.Run(finish, func(t *testing.T) {
-			s, clk, sid := scheduleService(t, "UTC")
+			s, clk, sid := inputStatusService(t)
 			ctx := t.Context()
 			sub, err := s.SubmitWithID(ctx, sid, "start", model.TextBlocks("开始"))
 			if err != nil {
@@ -324,10 +387,17 @@ func referenceInputEvidence(events []*v1.Event, runID string) service.InputAccep
 	return out
 }
 
-func TestInputStatusScanBudget(t *testing.T) {
-	s, _, sid := scheduleService(t, "UTC")
+func TestInputStatusLongHistory(t *testing.T) {
+	s, _, sid := inputStatusService(t)
 	ctx := t.Context()
-	sub, err := s.SubmitWithID(ctx, sid, "first", model.TextBlocks("开始"))
+	first, err := s.SubmitWithID(ctx, sid, "first", model.TextBlocks("开始"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Interrupt(ctx, sid, first.RunID); err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.SubmitWithID(ctx, sid, "next", model.TextBlocks("继续"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,16 +405,44 @@ func TestInputStatusScanBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	events := make([]*v1.Event, 4096)
+	events := make([]*v1.Event, 5001)
 	for i := range events {
-		events[i] = &v1.Event{Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: sub.RunID}}}
+		events[i] = &v1.Event{Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: next.RunID}}}
 	}
 	if err := s.Store.Commit(ctx, st, events...); err != nil {
 		t.Fatal(err)
 	}
-	s.Store.Log = inputStatusReadHook{Log: s.Store.Log, beforePage: func() { t.Fatal("scan started despite exceeding budget") }}
-	if got, err := s.InputStatus(ctx, sid, "first"); !errors.Is(err, service.ErrScanBudgetExceeded) || got.Found {
-		t.Fatalf("over budget: %+v, %v", got, err)
+
+	log := s.Store.Log
+	reads := 0
+	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(_ uint64, limit int) {
+		if limit > 0 {
+			reads++
+		}
+	}}
+	s.DisableInputBackfill = true
+	if got, err := s.InputStatus(ctx, sid, "missing"); !errors.Is(err, service.ErrInputIndexNotReady) || got.Found || reads != 0 {
+		t.Fatalf("cold disabled: %+v, %v, %d reads", got, err, reads)
+	}
+	s.DisableInputBackfill = false
+	if got, err := s.InputStatus(ctx, sid, "first"); err != nil || !got.Found || got.RunID != first.RunID || got.AsOfSeq != st.Seq || reads <= 1 {
+		t.Fatalf("cold backfill: %+v, %v, %d reads", got, err, reads)
+	}
+	s.DisableInputBackfill = true
+	reads = 0
+	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(after uint64, limit int) {
+		if limit > 0 {
+			if after != 1 {
+				t.Fatalf("evidence read starts after %d, want 1", after)
+			}
+			reads++
+		}
+	}}
+	if got, err := s.InputStatus(ctx, sid, "missing"); err != nil || got.Found || got.AsOfSeq != st.Seq || reads != 0 {
+		t.Fatalf("warm miss: %+v, %v, %d reads", got, err, reads)
+	}
+	if got, err := s.InputStatus(ctx, sid, "first"); err != nil || !got.Found || got.RunID != first.RunID || reads != 1 {
+		t.Fatalf("warm hit: %+v, %v, %d reads", got, err, reads)
 	}
 }
 

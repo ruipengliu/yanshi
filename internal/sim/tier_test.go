@@ -9,6 +9,7 @@ func TestTiersWithFaults(t *testing.T) {
 		return run(t, s, Options{Faults: true, Attested: true, Tiers: true}).Stats
 	})
 	requireCoverage(t, total, "TiersSet", "TiersWithdrawn", "TierWriterCrashes", "TierCrashRecoveries", "ConsentsSet", "ConsentsWithdrawn", "AccountDeletions")
+	requireCoverage(t, total, "LateRevocationsWithdrawn", "LateBudgetsWithdrawn")
 }
 
 func TestTierRandomStreamIsIndependent(t *testing.T) {

@@ -10,9 +10,7 @@ import (
 	"yanshi/internal/session"
 )
 
-// Loop 决定 Run 的下一步：给出回复与调用请求（CONTEXT.md 的 Loop，ADR-0041）。它只做决定：上下文组装、工具解析与
-// 祖先交集、配额、压缩、调用 ID、内容安全与写日志都留在 Worker 中，不区分循环是内置的还是外部的（ADR-0062 第 9 条）。
-// 内置实现 ModelLoop 把平台组装的请求原样交给模型，请求逐字节不变，前缀缓存照常命中；外部循环由 Loops 按登记解析。
+// Loop 是旧 Run 的整步契约（ADR-0062）。外部循环由 Loops 按登记解析，ModelLoop 供对照测试注入。
 type Loop interface {
 	// Decide 给出这一步的回复。onDelta 接收流式增量，只用于实时推送、不写日志。返回的回复由 Worker 校验（外部循环）、
 	// 改写调用 ID、送检后写入日志；返回错误按模型错误处理（MaxModelErrors，上下文超长时下一步先压缩）。
@@ -72,7 +70,7 @@ type Loops interface {
 // ErrLoopNotRegistered 表示 AgentDef 指向的外部循环在 Session 的业务线中没有登记：配置错误，Run 失败。
 var ErrLoopNotRegistered = errors.New("external loop is not registered for this business line")
 
-// ModelLoop 是内置循环：调用模型。
+// ModelLoop 使用按旧契约组装的请求直接调用模型，供过渡期对照测试。
 type ModelLoop struct{ Model model.Provider }
 
 func (l ModelLoop) Decide(ctx context.Context, step LoopStep, onDelta func(model.Delta)) (*LoopReply, error) {

@@ -34,7 +34,7 @@ func readOnlyWorker(t *testing.T, cat *capability.Catalog, name string, log even
 	}
 	gw := model.NewGateway()
 	gw.Register("v", callOnce{tool: name, args: "{}"})
-	w := New(Config{ID: "w1", Store: store, Queue: q, Agents: agents, Model: gw, Catalog: cat})
+	w := New(Config{ID: "w1", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw}, Catalog: cat})
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
 	if err := store.Commit(ctx, st,
 		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{

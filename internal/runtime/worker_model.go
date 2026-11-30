@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,6 +21,8 @@ import (
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
+	"yanshi/internal/policy"
+	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/session"
 	"yanshi/internal/tracing"
 )
@@ -46,6 +49,16 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 			return w.fail(ctx, r, fmt.Sprintf("loop %s: %v", def.Loop.Server, err))
 		}
 	}
+	replyPolicy := w.st.DisclosureRequest(policy.ExitReplyArtifact, w.st.Created.GetEndUser())
+	replyPolicy.Local = true
+	enforce := w.cfg.Policy != nil || w.st.HasDisclosureConstraints()
+	if enforce {
+		d, err := w.disclosureEvaluator().AuthorizeDisclosure(ctx, replyPolicy)
+		if err != nil || d.Decision != policy.Allow {
+			return w.fail(ctx, r, policy.ErrDenied.Error())
+		}
+		replyPolicy.Labels, replyPolicy.Destinations, replyPolicy.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
+	}
 	tools, err := w.tools(ctx, def)
 	if errors.Is(err, capability.ErrConfig) {
 		return w.fail(ctx, r, err.Error())
@@ -54,26 +67,42 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		// 查询设备目录或 MCP Server 的暂时性故障：本步重试，持续出错时由 StepErrorBudget 使 Run 失败。
 		return fmt.Errorf("catalog: %w", err)
 	}
-	// 系统指令只含 AgentDef 的指令：召回放在 Run 的位置上（Transcript），使系统指令与工具定义构成的前缀
-	// 在整个 Session 中不变，提供商的前缀缓存得以命中（docs/research/2026-10-agent-harness-and-system1.md）。
 	view := contextView(w.st, def)
-	req := &model.Request{Model: def.Model, System: def.Instructions, Messages: w.inlineImages(ctx, Transcript(view, def.Context.MaxToolResult))}
-	for _, t := range tools {
-		req.Tools = append(req.Tools, model.ToolSpec{Name: t.Spec.Name, Description: t.Spec.Description, InputSchema: t.Spec.InputSchema})
-	}
-	var limit uint64
-	if external {
-		// 只看本轮、没有摘要模型的外部循环（ADR-0062 第 6 条）：超出窗口时 Run 失败，不论能否找到截断点。
-		if def.Context.SummaryModel == "" && (w.forceCompact || estimate(view, req, def.Context.MaxToolResult) > def.Context.Threshold()) {
-			return w.fail(ctx, r, "context exceeds the window and the loop agent has no context.summary_model")
+	var input decisionstep.Step
+	var plan decisionstep.Plan
+	decider := w.cfg.ExecutionDecider
+	useDecider := !external && decider != nil
+	if useDecider {
+		input = w.executionStep(view, r, def, tools)
+		plan, err = decider.PrepareExecution(ctx, input)
+		if err != nil {
+			return w.modelFailed(ctx, r, "model", err)
 		}
-		limit = loopCutLimit(view, r.ID)
+	} else {
+		if loop == nil {
+			return w.fail(ctx, r, "execution decider is not configured")
+		}
+		req := &model.Request{Model: def.Model, System: def.Instructions, Messages: w.inlineImages(ctx, Transcript(view, def.Context.MaxToolResult))}
+		for _, t := range tools {
+			req.Tools = append(req.Tools, model.ToolSpec{Name: t.Spec.Name, Description: t.Spec.Description, InputSchema: t.Spec.InputSchema})
+		}
+		var limit uint64
+		if external {
+			// 外部循环需要保留上一步的调用和结果（ADR-0062）。
+			if def.Context.SummaryModel == "" && (w.forceCompact || estimate(view, req, def.Context.MaxToolResult) > def.Context.Threshold()) {
+				return w.fail(ctx, r, "context exceeds the window and the loop agent has no context.summary_model")
+			}
+			limit = loopCutLimit(view, r.ID)
+		}
+		plan.Request = req
+		plan.CompactThrough, plan.UsePrefix = planCompactionBefore(view, req, def.Context, w.forceCompact, limit)
 	}
-	if through, usePrefix := planCompactionBefore(view, req, def.Context, w.forceCompact, limit); through > 0 {
-		if !usePrefix {
+	req := plan.Request
+	if plan.CompactThrough > 0 {
+		if !plan.UsePrefix {
 			req = nil
 		}
-		return w.compact(ctx, r, def, view, through, req)
+		return w.compact(ctx, r, def, view, plan.CompactThrough, req)
 	}
 	step := LoopStep{Request: req}
 	if external {
@@ -118,18 +147,64 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 	var firstToken time.Duration
 	err = w.during(ctx, r, func(ctx context.Context) error {
 		var err error
+		if external && enforce {
+			disclosure := w.st.DisclosureRequest(policy.ExitExternalLoop, bl+"/"+def.Loop.Server)
+			for _, fact := range view.History {
+				disclosure.ArtifactRefs = append(disclosure.ArtifactRefs, session.EventArtifactRefs(fact)...)
+			}
+			if d, err := w.disclosureEvaluator().AuthorizeDisclosure(ctx, disclosure); err != nil || d.Decision != policy.Allow {
+				return errors.Join(policy.ErrDenied, err)
+			}
+		}
 		draft := live.Delta{SessionID: w.st.SessionID, RunID: r.ID, Attempt: w.attempt, AfterSeq: w.st.Seq}
-		reply, err = loop.Decide(span.Context(ctx), step, func(d model.Delta) {
+		callCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var disclosureErr error
+		buffered := enforce && needsStreamBuffer(replyPolicy.Labels)
+		_, discardLive := w.cfg.Live.(live.Discard)
+		onDelta := func(d model.Delta) {
 			if firstToken == 0 {
 				firstToken = max(w.now().Sub(called), time.Millisecond)
 				span.FirstToken()
 			}
+			if buffered || discardLive || disclosureErr != nil {
+				return
+			}
+			if enforce && replyPolicy.Restricted() {
+				// 正在生成时也可能撤回来源；已经发送的分片不能收回。
+				decision, err := w.disclosureEvaluator().AuthorizeDisclosure(callCtx, replyPolicy)
+				if err != nil || decision.Decision != policy.Allow {
+					disclosureErr = errors.Join(policy.ErrDenied, err)
+					cancel()
+					return
+				}
+				if needsStreamBuffer(decision.Labels) {
+					buffered = true
+					return
+				}
+			}
 			draft.Text, draft.Reasoning = d.Text, d.Reasoning
 			w.cfg.Live.Publish(draft)
-		})
+		}
+		if useDecider {
+			var result *decisionstep.Result
+			result, err = decider.DecideExecution(span.Context(callCtx), input, plan, onDelta)
+			if err == nil {
+				reply, err = standardLoopReply(input.Request, result)
+			}
+		} else {
+			if external {
+				w.cfg.Logger.InfoContext(callCtx, "external loop step", "session", step.SessionID, "run", step.RunID,
+					"guarantee_tier", "TIER_STEP_CHECKPOINT", "unmanaged_side_effects_possible", true)
+			}
+			reply, err = loop.Decide(span.Context(callCtx), step, onDelta)
+		}
 		draft.Reasoning = ""
 		draft.Text, draft.End = "", true
 		w.cfg.Live.Publish(draft)
+		if disclosureErr != nil {
+			return disclosureErr
+		}
 		if err == nil && external {
 			err = checkReply(reply, req)
 		}
@@ -141,6 +216,9 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 			outcome = tracing.Lost
 		}
 		span.End(outcome)
+	}
+	if errors.Is(err, policy.ErrDenied) {
+		return w.fail(ctx, r, policy.ErrDenied.Error())
 	}
 	if err != nil {
 		what := "model"
@@ -190,6 +268,12 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		events = append(events, &v1.Event{Payload: &v1.Event_ContentModerated{ContentModerated: &v1.ContentModerated{
 			RunId: r.ID, Attempt: w.attempt, Stage: string(moderation.Output), Labels: v.Labels}}})
 		refuse(msg)
+	}
+	if enforce {
+		replyPolicy.ArtifactRefs = session.ArtifactRefs(msg.GetContent())
+		if d, err := w.disclosureEvaluator().AuthorizeDisclosure(ctx, replyPolicy); err != nil || d.Decision != policy.Allow {
+			return w.fail(ctx, r, policy.ErrDenied.Error())
+		}
 	}
 	events = append(events, &v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: msg}})
 	if len(msg.GetToolCalls()) == 0 {
@@ -329,4 +413,8 @@ func truncateReasoning(s string) string {
 
 func millis(d time.Duration) uint32 {
 	return uint32(min(max(d.Milliseconds(), 0), math.MaxUint32))
+}
+
+func needsStreamBuffer(labels []string) bool {
+	return slices.ContainsFunc(labels, func(l string) bool { return l != policy.UntrustedExternal })
 }

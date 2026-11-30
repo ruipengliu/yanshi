@@ -24,11 +24,11 @@ func TestRepository(t *testing.T) {
 func TestForbiddenImports(t *testing.T) {
 	l1Storage := []string{
 		"internal/pg", "internal/eventlog/replay", "internal/workqueue", "internal/effect/reconcile",
-		"internal/lifecycle", "internal/janitor", "internal/shard", "internal/session",
+		"internal/lifecycle", "internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/summary/pgsummary", "internal/revocation/pgrevocation", "internal/policy/sub",
 	}
 	adapterStorage := []string{
 		"internal/pg/migrate", "internal/eventlog", "internal/workqueue/queue", "internal/lifecycle",
-		"internal/janitor", "internal/shard", "internal/session",
+		"internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/summary/pgsummary", "internal/revocation/pgrevocation", "internal/policy/sub",
 	}
 	l1Imports := []string{"internal/l1", "sdk/go/orchestrator/replay"}
 	type importCase struct {
@@ -39,6 +39,8 @@ func TestForbiddenImports(t *testing.T) {
 	cases := []importCase{
 		{"internal/runtime/worker.go", []string{"internal/l1/stdloop", "sdk/go/orchestrator"}, "L0 核心不得导入 L1"},
 		{"internal/application/config.go", []string{"internal/adapter", "internal/adapter/httpapi"}, "L0 核心不得导入能力适配器"},
+		{"internal/policy/disclosure.go", []string{"internal/session", "internal/service", "internal/runtime", "internal/delegation",
+			"internal/memory", "internal/l1", "internal/adapter"}, "L0 披露裁决不得依赖上层包"},
 		{"internal/l1/loop.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
 		{"sdk/go/orchestrator/replay/store.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
 		{"internal/l1/stdloop/adapter.go", []string{"internal/adapter", "internal/adapter/device"}, "L1 不得导入能力适配器"},

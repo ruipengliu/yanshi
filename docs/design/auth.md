@@ -111,12 +111,12 @@ HTTP API 路由返回的 JSON 错误包含 `error`（供人阅读的现有文本
 | `gone` | 410 | `outbox.ErrEpoch`、`outbox.ErrExpired` |
 | `too_large` | 413 | `artifact.ErrTooLarge` |
 | `moderation_rejected` | 422 | `moderation.ErrRejected` |
-| `scan_budget_exceeded` | 422 | `service.ErrScanBudgetExceeded`，输入状态查询超出扫描预算，不可重试 |
 | `rate_limited` | 429 | `model.ErrBusy` |
 | `quota_exceeded` | 429 | `usage.ErrExceeded` |
 | `internal` | 500 | 未归类的路由错误 |
 | `not_implemented` | 501 | `speech.ErrNotConfigured` 或工件、索引、删除进度、Memory、用量接口未装配 |
 | `provider_error` | 502 | `speech.ErrProvider`、`oneshot.ErrProvider`、`oneshot.ErrSchema` |
+| `input_index_not_ready` | 503 | `service.ErrInputIndexNotReady`，输入接受索引未覆盖查询上界且无法完成回填 |
 | `moderation_unavailable` | 503 | `moderation.ErrUnavailable` |
 | `oneshot_unavailable` | 503 | `oneshot.ErrInternal` |
 | `outbox_unavailable` | 503 | 出站流未装配或读取失败 |
@@ -165,4 +165,4 @@ HTTP API 路由返回的 JSON 错误包含 `error`（供人阅读的现有文本
 
 平台派生的接受事件视为未命中。定时 ID 按 `capname.IsScheduleInput` 判定，委托 ID 按当前 Session 的父调用和 `session.DelegatedInputID` 匹配，卡片动作按 `card.InputID` 或回答的 `ToolResult.card_action` 识别，Call 派生输入按事件的 `from_call` 识别。后台结果投递没有 `input_id`。
 
-超过扫描预算时返回不可重试的 `422 scan_budget_exceeded`，省略 `Retry-After`。调用方改用 Events 接口分页读取并自行归约，见 [ADR-0066](../adr/0066-input-status-by-server-side-scan.md)。`as_of_seq` 之后仍可接受同一输入。调用方依据自身的业务证据决定如何处理提交结果未知的情形。
+服务通过 `input_acceptances` 索引定位已接受输入及其 Run，再读取该 Run 所需的证据。索引未覆盖 `as_of_seq` 时，服务尝试同步回填。索引未装配、禁用回填或回填后仍未到达查询上界时，返回 `503 input_index_not_ready`。`as_of_seq` 之后仍可接受同一输入。调用方依据自身的业务证据决定如何处理提交结果未知的情形。

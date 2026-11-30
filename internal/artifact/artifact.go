@@ -13,6 +13,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,14 +40,27 @@ func ParseURI(uri string) (string, bool) {
 	return id, ok && id != ""
 }
 
+const (
+	PurgeActive  = "active"
+	PurgeBlocked = "blocked"
+	PurgePurged  = "purged"
+)
+
 type Meta struct {
-	ID        string
-	SessionID string
-	Name      string
-	MimeType  string
-	Size      int64
-	SHA256    string
-	CreatedAt time.Time
+	ID         string
+	SessionID  string
+	Name       string
+	MimeType   string
+	Size       int64
+	SHA256     string
+	CreatedAt  time.Time
+	BlockedAt  time.Time
+	PurgeState string
+}
+
+// Blocked 报告工件是否已封读或清除。清理路径仍能读取它的元数据。
+func (m *Meta) Blocked() bool {
+	return m != nil && (!m.BlockedAt.IsZero() || m.PurgeState == PurgeBlocked || m.PurgeState == PurgePurged)
 }
 
 // Block 返回引用该工件的内容块。
@@ -76,6 +90,7 @@ type MetaStore interface {
 	Lookup(ctx context.Context, id string) (*Meta, error)
 	// List 返回 Session 的全部工件，按创建时间排序。
 	List(ctx context.Context, sessionID string) ([]*Meta, error)
+	BlockSession(ctx context.Context, sessionID string, at time.Time) error
 	// Delete 删除元数据；不存在时不报错。
 	Delete(ctx context.Context, sessionID, id string) error
 }
@@ -150,7 +165,7 @@ func (s *Service) Put(ctx context.Context, sessionID, name, mimeType string, r i
 	if err != nil {
 		return nil, err
 	}
-	m := &Meta{ID: id, SessionID: sessionID, Name: name, MimeType: mimeType, CreatedAt: s.Clock.Now()}
+	m := &Meta{ID: id, SessionID: sessionID, Name: name, MimeType: mimeType, CreatedAt: s.Clock.Now(), PurgeState: PurgeActive}
 	h := sha256.New()
 	counter := &countWriter{}
 	body := io.TeeReader(&limitReader{r: br, left: max}, io.MultiWriter(h, counter))
@@ -185,7 +200,7 @@ func (s *Service) Put(ctx context.Context, sessionID, name, mimeType string, r i
 // 顺序同 Put：先复制内容、再建元数据、再先写后查目标 Session 的删除记录（ADR-0015）。
 func (s *Service) Copy(ctx context.Context, srcSession, srcID, dstSession, dstID string) (*Meta, error) {
 	if m, err := s.Meta.Get(ctx, dstSession, dstID); err == nil {
-		return m, nil
+		return s.visible(ctx, m)
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
@@ -197,11 +212,11 @@ func (s *Service) Copy(ctx context.Context, srcSession, srcID, dstSession, dstID
 		_ = s.Blobs.Delete(context.WithoutCancel(ctx), dstID)
 		return nil, err
 	}
-	m := &Meta{ID: dstID, SessionID: dstSession, Name: src.Name, MimeType: src.MimeType, Size: src.Size, SHA256: src.SHA256, CreatedAt: s.Clock.Now()}
+	m := &Meta{ID: dstID, SessionID: dstSession, Name: src.Name, MimeType: src.MimeType, Size: src.Size, SHA256: src.SHA256, CreatedAt: s.Clock.Now(), PurgeState: PurgeActive}
 	if err := s.Meta.Create(ctx, m); err != nil {
 		// 并发的同一次复制（重复回写）可能刚建好元数据：内容相同，用它。
 		if got, gerr := s.Meta.Get(ctx, dstSession, dstID); gerr == nil {
-			return got, nil
+			return s.visible(ctx, got)
 		}
 		_ = s.Blobs.Delete(context.WithoutCancel(ctx), dstID)
 		return nil, err
@@ -219,8 +234,15 @@ func (s *Service) Copy(ctx context.Context, srcSession, srcID, dstSession, dstID
 	return m, nil
 }
 
-// DeleteSession 删除 Session 的全部工件：先删内容，再删元数据，使中途失败时仍能按元数据重试。
+func (s *Service) BlockSession(ctx context.Context, sessionID string) error {
+	return s.Meta.BlockSession(ctx, sessionID, s.Clock.Now())
+}
+
+// DeleteSession 封读后先删内容，再删元数据，使中途失败时仍能按元数据重试。
 func (s *Service) DeleteSession(ctx context.Context, sessionID string) error {
+	if err := s.BlockSession(ctx, sessionID); err != nil {
+		return err
+	}
 	list, err := s.Meta.List(ctx, sessionID)
 	if err != nil {
 		return err
@@ -246,29 +268,71 @@ func (c *countWriter) Write(p []byte) (int, error) { c.n += int64(len(p)); retur
 
 // Lookup 不打开内容；HTTP 必须先核对 Meta.SessionID 对应的真实 Session。
 func (s *Service) Lookup(ctx context.Context, id string) (*Meta, error) {
-	return s.Meta.Lookup(ctx, id)
+	m, err := s.Meta.Lookup(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return s.visible(ctx, m)
 }
 
 func (s *Service) Stat(ctx context.Context, sessionID, id string) (*Meta, error) {
 	m, err := s.Meta.Get(ctx, sessionID, id)
-	if err == nil && m.SessionID != sessionID {
+	if err != nil {
+		return nil, err
+	}
+	if m == nil || m.SessionID != sessionID {
 		return nil, ErrNotFound
 	}
-	return m, err
+	return s.visible(ctx, m)
+}
+
+func (s *Service) checkDeletion(ctx context.Context, sid string) error {
+	if s.Deletions == nil {
+		return nil
+	}
+	gone, err := lifecycle.Deleted(ctx, s.Deletions, sid)
+	if gone {
+		return ErrNotFound
+	}
+	return err
+}
+
+func (s *Service) visible(ctx context.Context, m *Meta) (*Meta, error) {
+	if m == nil || m.Blocked() {
+		return nil, ErrNotFound
+	}
+	if err := s.checkDeletion(ctx, m.SessionID); err != nil {
+		return nil, err
+	}
+	return m, nil
 }
 
 func (s *Service) Open(ctx context.Context, sessionID, id string) (*Meta, io.ReadCloser, error) {
-	m, err := s.Stat(ctx, sessionID, id)
-	if err != nil {
+	if _, err := s.Stat(ctx, sessionID, id); err != nil {
 		return nil, nil, err
 	}
 	rc, err := s.Blobs.Get(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
+	m, err := s.Stat(ctx, sessionID, id)
+	if err != nil {
+		_ = rc.Close()
+		return nil, nil, err
+	}
 	return m, rc, nil
 }
 
 func (s *Service) List(ctx context.Context, sessionID string) ([]*Meta, error) {
-	return s.Meta.List(ctx, sessionID)
+	list, err := s.Meta.List(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkDeletion(ctx, sessionID); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return slices.DeleteFunc(list, (*Meta).Blocked), nil
 }

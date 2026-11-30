@@ -42,6 +42,7 @@ import (
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
 	"yanshi/internal/presence"
+	"yanshi/internal/revocation"
 	"yanshi/internal/runtime"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/service"
@@ -154,10 +155,12 @@ type Stats struct {
 	QuotaSuspensions, QuotaRejections, QuotaResumes, AccountDeletions int
 	// EndUserBarrierWithdrawn 是注销交错中写入被屏障撤回的次数。
 	EndUserBarrierWithdrawn int
-	TiersSet                int
-	TiersWithdrawn          int
-	TierWriterCrashes       int
-	TierCrashRecoveries     int
+	// 仅统计墓碑之后真实落盘且经写后复查撤回的账本写入。
+	LateRevocationsWithdrawn, LateBudgetsWithdrawn int
+	TiersSet                                       int
+	TiersWithdrawn                                 int
+	TierWriterCrashes                              int
+	TierCrashRecoveries                            int
 	// 健康信息的单独同意（ADR-0022 修订）随档位场景开启：登记次数，注销交错中登记被屏障撤回的次数。
 	ConsentsSet, ConsentsWithdrawn int
 	// 灰度：撤回版本后在下一个 Run 切换到稳定版本的次数。
@@ -445,6 +448,7 @@ type World struct {
 	// endUserWriteHook 在一次存储写入前或后注销，覆盖写入与屏障的两种顺序；只执行一次，避免重入。
 	endUserWriteHook   func() error
 	endUserWriteBefore bool
+	lateLedgerWrite    bool
 	// 跳过写后复查的崩溃，只能靠宽限期结束前的二次清理恢复。
 	skipTierRecheck  bool
 	crashedTierUsers map[string]bool
@@ -566,6 +570,8 @@ func New(opts Options) (*World, error) {
 	wrapped.Grants = barrierGrants{Grants: stores.Grants, w: w}
 	wrapped.Tiers = barrierTiers{TierStore: stores.Tiers, w: w}
 	wrapped.Consents = barrierConsents{Store: stores.Consents, w: w}
+	wrapped.Revocations = revocation.Protect(barrierRevocations{Store: revocation.Unprotect(stores.Revocations), w: w}, stores.Deletions)
+	wrapped.Budgets = usage.ProtectBudgets(barrierBudgets{BudgetStore: usage.UnprotectBudgets(stores.Budgets), w: w}, stores.Deletions)
 	// 档位场景同时开启业务线的健康信息，以登记 EndUser 的同意；健康信息的写入仍须同意，预检查不变量照常成立。
 	var healthAllowed func(string) bool
 	if opts.Tiers {

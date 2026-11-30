@@ -4,8 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
+
+	"yanshi/internal/consent"
+	"yanshi/internal/policy"
+	"yanshi/internal/revocation"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -353,5 +358,66 @@ func TestScheduleFireAnchorsPersistedNextDue(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestScheduleDisclosureFreezesCeilingAndRechecksConsent(t *testing.T) {
+	ctx := t.Context()
+	s, clk, _ := scheduleService(t, "UTC")
+	cs := consent.NewMem()
+	s.Policy = &policy.Evaluator{Consents: cs, Clock: clk, Revocations: revocation.Checker{Store: revocation.NewMem()}}
+	sid, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a", TimeZone: "UTC",
+		Envelope: &v1.EventEnvelope{DataLabels: []string{"consent:health", policy.UntrustedExternal}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := []*v1.CapabilityVersion{{CapabilityId: "read", CapabilityVersion: "1"}, {CapabilityId: "write", CapabilityVersion: "1"}}
+	s.CapabilityScope = func(context.Context, *session.State) ([]*v1.CapabilityVersion, error) { return current, nil }
+	req := scheduleReq("protected")
+	req.At, req.RRule = "", "FREQ=DAILY;BYHOUR=1,2;BYMINUTE=0;COUNT=2"
+	if _, err := s.CreateSchedule(ctx, sid, req); !errors.Is(err, policy.ErrDenied) {
+		t.Fatalf("missing consent: %v", err)
+	}
+	if err := cs.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	req.By = "agent"
+	if _, err := s.CreateSchedule(ctx, sid, req); !errors.Is(err, policy.ErrDenied) {
+		t.Fatalf("unapproved tainted schedule: %v", err)
+	}
+	req.By = "end_user"
+	item, err := s.CreateSchedule(ctx, sid, req)
+	if err != nil || len(item.Envelope.GetCapabilityScope()) != 2 {
+		t.Fatalf("creating ceiling: %v, %v", item, err)
+	}
+	current = []*v1.CapabilityVersion{{CapabilityId: "read", CapabilityVersion: "1"}, {CapabilityId: "write", CapabilityVersion: "2"},
+		{CapabilityId: "new", CapabilityVersion: "1"}}
+	clk.Advance(time.Hour)
+	st, err := s.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err = session.FromSnapshot(st.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.Delete(ctx, "bl", "u", consent.Health); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FireSchedule(ctx, st, "protected"); !errors.Is(err, policy.ErrDenied) || st.Active() != nil {
+		t.Fatalf("firing revoked schedule: %v", err)
+	}
+	if err := cs.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	clk.Advance(time.Hour)
+	if err := s.FireSchedule(ctx, st, "protected"); err != nil {
+		t.Fatal(err)
+	}
+	fired := st.History[len(st.History)-1].GetEnvelope()
+	scope := fired.GetCapabilityScope()
+	if len(scope) != 1 || scope[0].GetCapabilityId() != "read" || !slices.Contains(fired.GetDataLabels(), policy.UntrustedExternal) ||
+		fired.GetProvenance() != v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE {
+		t.Fatalf("fired inherited envelope: %v", fired)
 	}
 }

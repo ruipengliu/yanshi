@@ -5,8 +5,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
 	"yanshi/internal/session"
 )
@@ -116,5 +118,25 @@ func TestCapability(t *testing.T) {
 	// 没有工件存储时不能引用工件。
 	if _, err := cp.Invoke(context.Background(), capability.Invocation{CallID: "c", Arguments: `{"title":"x","image":"artifact://a"}`}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestShowCardRejectsBlockedArtifact(t *testing.T) {
+	ctx := t.Context()
+	meta := artifact.NewMemMeta()
+	sid, id := "session", "image"
+	if err := meta.Create(ctx, &artifact.Meta{ID: id, SessionID: sid}); err != nil {
+		t.Fatal(err)
+	}
+	show := New(meta)
+	inv := capability.Invocation{SessionID: sid, CallID: "call", Arguments: `{"title":"截图","image":"artifact://image"}`}
+	if _, err := show.Invoke(ctx, inv); err != nil {
+		t.Fatalf("active artifact: %v", err)
+	}
+	if err := meta.BlockSession(ctx, sid, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if blocks, err := show.Invoke(ctx, inv); !errors.Is(err, ErrInvalid) || len(blocks) != 0 {
+		t.Fatalf("blocked artifact: %v, %v", blocks, err)
 	}
 }

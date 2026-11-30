@@ -51,7 +51,7 @@ func TestOutputModeration(t *testing.T) {
 	gw := model.NewGateway()
 	gw.Register("v", violating{})
 	mod := &toggling{fail: true}
-	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Moderator: mod,
+	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw}, Moderator: mod,
 		Catalog: &capability.Catalog{Local: capability.NewRegistry(capability.ClockNow(clk))}})
 
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
@@ -117,7 +117,7 @@ func TestModerationWait(t *testing.T) {
 	agents, _ := agentdef.NewRegistry(&agentdef.Def{Name: "v", Version: "1", Model: "v/any", Capabilities: []string{"clock_now"}})
 	gw := model.NewGateway()
 	gw.Register("v", violating{})
-	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Moderator: &toggling{fail: true},
+	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw}, Moderator: &toggling{fail: true},
 		ModerationRetry: time.Second, ModerationRetryMax: 4 * time.Second, ModerationWaitMax: 10 * time.Second,
 		StepErrorBudget: time.Millisecond,
 		Catalog:         &capability.Catalog{Local: capability.NewRegistry(capability.ClockNow(clk))}})

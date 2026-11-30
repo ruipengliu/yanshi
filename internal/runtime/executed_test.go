@@ -67,7 +67,7 @@ func TestResultCommitFailureDoesNotReexecute(t *testing.T) {
 			return model.TextBlocks("sent"), nil
 		},
 	}
-	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw,
+	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw},
 		Catalog: &capability.Catalog{Local: capability.NewRegistry(send)}})
 
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}

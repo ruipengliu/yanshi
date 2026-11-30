@@ -1,0 +1,150 @@
+// Package pginputindex 是输入接受索引的 PostgreSQL 实现。
+package pginputindex
+
+import (
+	"context"
+	"errors"
+	"math"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/inputindex"
+	"yanshi/internal/pg"
+)
+
+type Store struct{ Pool *pgxpool.Pool }
+
+var _ inputindex.Store = Store{}
+
+const stateSQL = `SELECT indexed_through_seq, current_run_id, current_run_seq, updated_at
+	FROM input_acceptance_state WHERE session_id = $1`
+
+func scanState(r pgx.Row) (inputindex.IndexState, error) {
+	var st inputindex.IndexState
+	err := r.Scan(&st.IndexedThroughSeq, &st.CurrentRunID, &st.CurrentRunSeq, &st.UpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return st, err
+}
+
+func (s Store) State(ctx context.Context, sid string) (inputindex.IndexState, error) {
+	tx, joined, err := pg.Tx(ctx, s.Pool)
+	if err != nil {
+		return inputindex.IndexState{}, err
+	}
+	if joined {
+		return scanState(tx.QueryRow(ctx, stateSQL, sid))
+	}
+	return scanState(s.Pool.QueryRow(ctx, stateSQL, sid))
+}
+
+func (s Store) Lookup(ctx context.Context, sid, id string, through uint64) ([]inputindex.Acceptance, error) {
+	tx, joined, err := pg.Tx(ctx, s.Pool)
+	if err != nil {
+		return nil, err
+	}
+	query := s.Pool.Query
+	if joined {
+		query = tx.Query
+	}
+	rows, err := query(ctx, `SELECT accepted_seq, event_id, run_id, kind, answered_call_id, causal_root_seq, created_at
+		FROM input_acceptances WHERE session_id = $1 AND input_id = $2 AND accepted_seq <= $3
+		ORDER BY accepted_seq LIMIT 2`, sid, id, min(through, math.MaxInt64))
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (inputindex.Acceptance, error) {
+		a := inputindex.Acceptance{SessionID: sid, InputID: id}
+		err := r.Scan(&a.AcceptedSeq, &a.EventID, &a.RunID, &a.Kind, &a.AnsweredCallID, &a.CausalRootSeq, &a.CreatedAt)
+		return a, err
+	})
+}
+
+func (s Store) IndexAppend(ctx context.Context, sid string, expected uint64, events []*v1.Event) error {
+	return s.write(ctx, sid, expected, events, true)
+}
+
+func (s Store) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
+	if err := inputindex.ValidatePage(sid, after, events); err != nil {
+		return err
+	}
+	return s.write(ctx, sid, after, events, false)
+}
+
+func (s Store) write(ctx context.Context, sid string, after uint64, events []*v1.Event, appendOnly bool) error {
+	if len(events) == 0 {
+		return nil
+	}
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		// 首次建索引先争同一个主键，再用行锁串行化追加与回填。
+		if after == 0 {
+			if _, err := tx.Exec(ctx, `INSERT INTO input_acceptance_state (session_id, indexed_through_seq, updated_at)
+				VALUES ($1, 0, $2) ON CONFLICT DO NOTHING`, sid, events[0].GetTime().AsTime()); err != nil {
+				return err
+			}
+		}
+		st, err := scanState(tx.QueryRow(ctx, stateSQL+` FOR UPDATE`, sid))
+		if err != nil || (appendOnly && st.IndexedThroughSeq != after) {
+			return err
+		}
+		next, rows, err := inputindex.ApplyPage(st, sid, after, events)
+		if err != nil || next.IndexedThroughSeq == st.IndexedThroughSeq {
+			return err
+		}
+		if len(rows) > 0 {
+			batch := &pgx.Batch{}
+			for _, a := range rows {
+				batch.Queue(`INSERT INTO input_acceptances
+					(session_id, input_id, accepted_seq, event_id, run_id, kind, answered_call_id, causal_root_seq, created_at)
+					VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, sid, a.InputID, a.AcceptedSeq, a.EventID,
+					a.RunID, a.Kind, a.AnsweredCallID, a.CausalRootSeq, a.CreatedAt)
+			}
+			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `UPDATE input_acceptance_state SET indexed_through_seq = $2, current_run_id = $3,
+			current_run_seq = $4, updated_at = $5 WHERE session_id = $1`,
+			sid, next.IndexedThroughSeq, next.CurrentRunID, next.CurrentRunSeq, next.UpdatedAt)
+		return err
+	})
+}
+
+func (s Store) DeleteSession(ctx context.Context, sid string) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `DELETE FROM input_acceptance_state WHERE session_id = $1`, sid); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM input_acceptances WHERE session_id = $1`, sid)
+		return err
+	})
+}
+
+func (s Store) HasSession(ctx context.Context, sid string) (bool, error) {
+	tx, joined, err := pg.Tx(ctx, s.Pool)
+	if err != nil {
+		return false, err
+	}
+	query := s.Pool.QueryRow
+	if joined {
+		query = tx.QueryRow
+	}
+	var has bool
+	err = query(ctx, `SELECT EXISTS (SELECT 1 FROM input_acceptance_state WHERE session_id = $1)
+		OR EXISTS (SELECT 1 FROM input_acceptances WHERE session_id = $1)`, sid).Scan(&has)
+	return has, err
+}
+
+func (s Store) inTx(ctx context.Context, f func(pgx.Tx) error) error {
+	tx, joined, err := pg.Tx(ctx, s.Pool)
+	if err != nil {
+		return err
+	}
+	if joined {
+		return f(tx)
+	}
+	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, f)
+}

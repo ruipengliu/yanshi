@@ -87,6 +87,64 @@ func (Provenance) EnumDescriptor() ([]byte, []int) {
 	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{0}
 }
 
+type ExecutionControlKind int32
+
+const (
+	ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED  ExecutionControlKind = 0
+	ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE     ExecutionControlKind = 1
+	ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS ExecutionControlKind = 2
+	ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER   ExecutionControlKind = 3
+	ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE         ExecutionControlKind = 4
+	ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL         ExecutionControlKind = 5
+)
+
+// Enum value maps for ExecutionControlKind.
+var (
+	ExecutionControlKind_name = map[int32]string{
+		0: "EXECUTION_CONTROL_KIND_UNSPECIFIED",
+		1: "EXECUTION_CONTROL_KIND_CONTINUE",
+		2: "EXECUTION_CONTROL_KIND_WAIT_EFFECTS",
+		3: "EXECUTION_CONTROL_KIND_WAIT_TIMER",
+		4: "EXECUTION_CONTROL_KIND_DONE",
+		5: "EXECUTION_CONTROL_KIND_FAIL",
+	}
+	ExecutionControlKind_value = map[string]int32{
+		"EXECUTION_CONTROL_KIND_UNSPECIFIED":  0,
+		"EXECUTION_CONTROL_KIND_CONTINUE":     1,
+		"EXECUTION_CONTROL_KIND_WAIT_EFFECTS": 2,
+		"EXECUTION_CONTROL_KIND_WAIT_TIMER":   3,
+		"EXECUTION_CONTROL_KIND_DONE":         4,
+		"EXECUTION_CONTROL_KIND_FAIL":         5,
+	}
+)
+
+func (x ExecutionControlKind) Enum() *ExecutionControlKind {
+	p := new(ExecutionControlKind)
+	*p = x
+	return p
+}
+
+func (x ExecutionControlKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ExecutionControlKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_yanshi_v1_event_proto_enumTypes[1].Descriptor()
+}
+
+func (ExecutionControlKind) Type() protoreflect.EnumType {
+	return &file_yanshi_v1_event_proto_enumTypes[1]
+}
+
+func (x ExecutionControlKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ExecutionControlKind.Descriptor instead.
+func (ExecutionControlKind) EnumDescriptor() ([]byte, []int) {
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{1}
+}
+
 type OutcomeKnowledge int32
 
 const (
@@ -129,11 +187,11 @@ func (x OutcomeKnowledge) String() string {
 }
 
 func (OutcomeKnowledge) Descriptor() protoreflect.EnumDescriptor {
-	return file_yanshi_v1_event_proto_enumTypes[1].Descriptor()
+	return file_yanshi_v1_event_proto_enumTypes[2].Descriptor()
 }
 
 func (OutcomeKnowledge) Type() protoreflect.EnumType {
-	return &file_yanshi_v1_event_proto_enumTypes[1]
+	return &file_yanshi_v1_event_proto_enumTypes[2]
 }
 
 func (x OutcomeKnowledge) Number() protoreflect.EnumNumber {
@@ -142,7 +200,7 @@ func (x OutcomeKnowledge) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use OutcomeKnowledge.Descriptor instead.
 func (OutcomeKnowledge) EnumDescriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{1}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{2}
 }
 
 type CancelDisposition int32
@@ -184,11 +242,11 @@ func (x CancelDisposition) String() string {
 }
 
 func (CancelDisposition) Descriptor() protoreflect.EnumDescriptor {
-	return file_yanshi_v1_event_proto_enumTypes[2].Descriptor()
+	return file_yanshi_v1_event_proto_enumTypes[3].Descriptor()
 }
 
 func (CancelDisposition) Type() protoreflect.EnumType {
-	return &file_yanshi_v1_event_proto_enumTypes[2]
+	return &file_yanshi_v1_event_proto_enumTypes[3]
 }
 
 func (x CancelDisposition) Number() protoreflect.EnumNumber {
@@ -197,7 +255,7 @@ func (x CancelDisposition) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CancelDisposition.Descriptor instead.
 func (CancelDisposition) EnumDescriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{2}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{3}
 }
 
 type Speaker int32
@@ -235,11 +293,11 @@ func (x Speaker) String() string {
 }
 
 func (Speaker) Descriptor() protoreflect.EnumDescriptor {
-	return file_yanshi_v1_event_proto_enumTypes[3].Descriptor()
+	return file_yanshi_v1_event_proto_enumTypes[4].Descriptor()
 }
 
 func (Speaker) Type() protoreflect.EnumType {
-	return &file_yanshi_v1_event_proto_enumTypes[3]
+	return &file_yanshi_v1_event_proto_enumTypes[4]
 }
 
 func (x Speaker) Number() protoreflect.EnumNumber {
@@ -248,7 +306,7 @@ func (x Speaker) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Speaker.Descriptor instead.
 func (Speaker) EnumDescriptor() ([]byte, []int) {
-	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{3}
+	return file_yanshi_v1_event_proto_rawDescGZIP(), []int{4}
 }
 
 // Event 是 Session 日志中只追加、不可修改的一条记录。
@@ -1307,11 +1365,15 @@ type ProposalAccepted struct {
 	StateRev    uint64                 `protobuf:"varint,4,opt,name=state_rev,json=stateRev,proto3" json:"state_rev,omitempty"`
 	ConsumedSeq uint64                 `protobuf:"varint,5,opt,name=consumed_seq,json=consumedSeq,proto3" json:"consumed_seq,omitempty"`
 	// 仅向绑定的执行主体恢复，摘要检查点不能代替它。
-	ExactSnapshot            []byte   `protobuf:"bytes,6,opt,name=exact_snapshot,json=exactSnapshot,proto3" json:"exact_snapshot,omitempty"`
-	ExactSnapshotArtifactRef string   `protobuf:"bytes,7,opt,name=exact_snapshot_artifact_ref,json=exactSnapshotArtifactRef,proto3" json:"exact_snapshot_artifact_ref,omitempty"`
-	BizStateVersion          string   `protobuf:"bytes,8,opt,name=biz_state_version,json=bizStateVersion,proto3" json:"biz_state_version,omitempty"`
-	EffectIds                []string `protobuf:"bytes,9,rep,name=effect_ids,json=effectIds,proto3" json:"effect_ids,omitempty"`
-	ProposalSha256           string   `protobuf:"bytes,10,opt,name=proposal_sha256,json=proposalSha256,proto3" json:"proposal_sha256,omitempty"`
+	ExactSnapshot            []byte                 `protobuf:"bytes,6,opt,name=exact_snapshot,json=exactSnapshot,proto3" json:"exact_snapshot,omitempty"`
+	ExactSnapshotArtifactRef string                 `protobuf:"bytes,7,opt,name=exact_snapshot_artifact_ref,json=exactSnapshotArtifactRef,proto3" json:"exact_snapshot_artifact_ref,omitempty"`
+	BizStateVersion          string                 `protobuf:"bytes,8,opt,name=biz_state_version,json=bizStateVersion,proto3" json:"biz_state_version,omitempty"`
+	EffectIds                []string               `protobuf:"bytes,9,rep,name=effect_ids,json=effectIds,proto3" json:"effect_ids,omitempty"`
+	ProposalSha256           string                 `protobuf:"bytes,10,opt,name=proposal_sha256,json=proposalSha256,proto3" json:"proposal_sha256,omitempty"`
+	ControlKind              ExecutionControlKind   `protobuf:"varint,11,opt,name=control_kind,json=controlKind,proto3,enum=yanshi.v1.ExecutionControlKind" json:"control_kind,omitempty"`
+	WaitEffectIds            []string               `protobuf:"bytes,12,rep,name=wait_effect_ids,json=waitEffectIds,proto3" json:"wait_effect_ids,omitempty"`
+	ResumeAt                 *timestamppb.Timestamp `protobuf:"bytes,13,opt,name=resume_at,json=resumeAt,proto3" json:"resume_at,omitempty"`
+	FailureCode              string                 `protobuf:"bytes,14,opt,name=failure_code,json=failureCode,proto3" json:"failure_code,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -1412,6 +1474,34 @@ func (x *ProposalAccepted) GetEffectIds() []string {
 func (x *ProposalAccepted) GetProposalSha256() string {
 	if x != nil {
 		return x.ProposalSha256
+	}
+	return ""
+}
+
+func (x *ProposalAccepted) GetControlKind() ExecutionControlKind {
+	if x != nil {
+		return x.ControlKind
+	}
+	return ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED
+}
+
+func (x *ProposalAccepted) GetWaitEffectIds() []string {
+	if x != nil {
+		return x.WaitEffectIds
+	}
+	return nil
+}
+
+func (x *ProposalAccepted) GetResumeAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ResumeAt
+	}
+	return nil
+}
+
+func (x *ProposalAccepted) GetFailureCode() string {
+	if x != nil {
+		return x.FailureCode
 	}
 	return ""
 }
@@ -6310,7 +6400,7 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\froot_exec_id\x18\x04 \x01(\tR\n" +
 	"rootExecId\x12$\n" +
 	"\x0eparent_exec_id\x18\x05 \x01(\tR\fparentExecId\x12\x15\n" +
-	"\x06run_id\x18\x06 \x01(\tR\x05runId\"\x85\x03\n" +
+	"\x06run_id\x18\x06 \x01(\tR\x05runId\"\xcd\x04\n" +
 	"\x10ProposalAccepted\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x1f\n" +
 	"\vproposal_id\x18\x02 \x01(\tR\n" +
@@ -6325,7 +6415,11 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\n" +
 	"effect_ids\x18\t \x03(\tR\teffectIds\x12'\n" +
 	"\x0fproposal_sha256\x18\n" +
-	" \x01(\tR\x0eproposalSha256\"\xb4\x02\n" +
+	" \x01(\tR\x0eproposalSha256\x12B\n" +
+	"\fcontrol_kind\x18\v \x01(\x0e2\x1f.yanshi.v1.ExecutionControlKindR\vcontrolKind\x12&\n" +
+	"\x0fwait_effect_ids\x18\f \x03(\tR\rwaitEffectIds\x127\n" +
+	"\tresume_at\x18\r \x01(\v2\x1a.google.protobuf.TimestampR\bresumeAt\x12!\n" +
+	"\ffailure_code\x18\x0e \x01(\tR\vfailureCode\"\xb4\x02\n" +
 	"\x10EffectDispatched\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12\x1d\n" +
 	"\n" +
@@ -6735,7 +6829,14 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\x1aPROVENANCE_PLATFORM_SYSTEM\x10\x03\x12!\n" +
 	"\x1dPROVENANCE_EXTERNAL_UNTRUSTED\x10\x04\x12\x1c\n" +
 	"\x18PROVENANCE_OTHER_SPEAKER\x10\x05\x12\x1a\n" +
-	"\x16PROVENANCE_MODEL_RELAY\x10\x06*\xe5\x01\n" +
+	"\x16PROVENANCE_MODEL_RELAY\x10\x06*\xf5\x01\n" +
+	"\x14ExecutionControlKind\x12&\n" +
+	"\"EXECUTION_CONTROL_KIND_UNSPECIFIED\x10\x00\x12#\n" +
+	"\x1fEXECUTION_CONTROL_KIND_CONTINUE\x10\x01\x12'\n" +
+	"#EXECUTION_CONTROL_KIND_WAIT_EFFECTS\x10\x02\x12%\n" +
+	"!EXECUTION_CONTROL_KIND_WAIT_TIMER\x10\x03\x12\x1f\n" +
+	"\x1bEXECUTION_CONTROL_KIND_DONE\x10\x04\x12\x1f\n" +
+	"\x1bEXECUTION_CONTROL_KIND_FAIL\x10\x05*\xe5\x01\n" +
 	"\x10OutcomeKnowledge\x12!\n" +
 	"\x1dOUTCOME_KNOWLEDGE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19OUTCOME_KNOWLEDGE_PENDING\x10\x01\x12\x1f\n" +
@@ -6766,194 +6867,197 @@ func file_yanshi_v1_event_proto_rawDescGZIP() []byte {
 	return file_yanshi_v1_event_proto_rawDescData
 }
 
-var file_yanshi_v1_event_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_yanshi_v1_event_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
 var file_yanshi_v1_event_proto_msgTypes = make([]protoimpl.MessageInfo, 70)
 var file_yanshi_v1_event_proto_goTypes = []any{
 	(Provenance)(0),                      // 0: yanshi.v1.Provenance
-	(OutcomeKnowledge)(0),                // 1: yanshi.v1.OutcomeKnowledge
-	(CancelDisposition)(0),               // 2: yanshi.v1.CancelDisposition
-	(Speaker)(0),                         // 3: yanshi.v1.Speaker
-	(*Event)(nil),                        // 4: yanshi.v1.Event
-	(*EventEnvelope)(nil),                // 5: yanshi.v1.EventEnvelope
-	(*CapabilityVersion)(nil),            // 6: yanshi.v1.CapabilityVersion
-	(*MandatoryConstraint)(nil),          // 7: yanshi.v1.MandatoryConstraint
-	(*ExecutionStarted)(nil),             // 8: yanshi.v1.ExecutionStarted
-	(*ProposalAccepted)(nil),             // 9: yanshi.v1.ProposalAccepted
-	(*EffectDispatched)(nil),             // 10: yanshi.v1.EffectDispatched
-	(*EffectCancelRequested)(nil),        // 11: yanshi.v1.EffectCancelRequested
-	(*EffectEvidenceRecorded)(nil),       // 12: yanshi.v1.EffectEvidenceRecorded
-	(*SourceVersion)(nil),                // 13: yanshi.v1.SourceVersion
-	(*SummaryCheckpointMeta)(nil),        // 14: yanshi.v1.SummaryCheckpointMeta
-	(*SummaryCheckpointRecorded)(nil),    // 15: yanshi.v1.SummaryCheckpointRecorded
-	(*SummaryCheckpointInvalidated)(nil), // 16: yanshi.v1.SummaryCheckpointInvalidated
-	(*InteractionOpened)(nil),            // 17: yanshi.v1.InteractionOpened
-	(*InteractionResponded)(nil),         // 18: yanshi.v1.InteractionResponded
-	(*StreamSequenceRange)(nil),          // 19: yanshi.v1.StreamSequenceRange
-	(*StreamEvidenceRecorded)(nil),       // 20: yanshi.v1.StreamEvidenceRecorded
-	(*DecisionMade)(nil),                 // 21: yanshi.v1.DecisionMade
-	(*ContentBlock)(nil),                 // 22: yanshi.v1.ContentBlock
-	(*BackgroundResult)(nil),             // 23: yanshi.v1.BackgroundResult
-	(*Card)(nil),                         // 24: yanshi.v1.Card
-	(*CardElement)(nil),                  // 25: yanshi.v1.CardElement
-	(*CardMarkdown)(nil),                 // 26: yanshi.v1.CardMarkdown
-	(*CardImage)(nil),                    // 27: yanshi.v1.CardImage
-	(*CardFacts)(nil),                    // 28: yanshi.v1.CardFacts
-	(*CardFact)(nil),                     // 29: yanshi.v1.CardFact
-	(*CardList)(nil),                     // 30: yanshi.v1.CardList
-	(*CardListItem)(nil),                 // 31: yanshi.v1.CardListItem
-	(*CardField)(nil),                    // 32: yanshi.v1.CardField
-	(*CardButton)(nil),                   // 33: yanshi.v1.CardButton
-	(*CardAction)(nil),                   // 34: yanshi.v1.CardAction
-	(*UIContext)(nil),                    // 35: yanshi.v1.UIContext
-	(*Text)(nil),                         // 36: yanshi.v1.Text
-	(*Media)(nil),                        // 37: yanshi.v1.Media
-	(*AgentRef)(nil),                     // 38: yanshi.v1.AgentRef
-	(*SessionCreated)(nil),               // 39: yanshi.v1.SessionCreated
-	(*ParentRef)(nil),                    // 40: yanshi.v1.ParentRef
-	(*AgentSwitched)(nil),                // 41: yanshi.v1.AgentSwitched
-	(*ContentModerated)(nil),             // 42: yanshi.v1.ContentModerated
-	(*RunRequested)(nil),                 // 43: yanshi.v1.RunRequested
-	(*Steered)(nil),                      // 44: yanshi.v1.Steered
-	(*AttemptStarted)(nil),               // 45: yanshi.v1.AttemptStarted
-	(*ToolCall)(nil),                     // 46: yanshi.v1.ToolCall
-	(*Usage)(nil),                        // 47: yanshi.v1.Usage
-	(*AssistantMessage)(nil),             // 48: yanshi.v1.AssistantMessage
-	(*ToolCallStarted)(nil),              // 49: yanshi.v1.ToolCallStarted
-	(*ToolResult)(nil),                   // 50: yanshi.v1.ToolResult
-	(*Backgrounded)(nil),                 // 51: yanshi.v1.Backgrounded
-	(*BackgroundCancelled)(nil),          // 52: yanshi.v1.BackgroundCancelled
-	(*RunCompleted)(nil),                 // 53: yanshi.v1.RunCompleted
-	(*RunFailed)(nil),                    // 54: yanshi.v1.RunFailed
-	(*RunInterrupted)(nil),               // 55: yanshi.v1.RunInterrupted
-	(*RunSuspended)(nil),                 // 56: yanshi.v1.RunSuspended
-	(*ApprovalRequested)(nil),            // 57: yanshi.v1.ApprovalRequested
-	(*ApprovalDecided)(nil),              // 58: yanshi.v1.ApprovalDecided
-	(*ContextCompacted)(nil),             // 59: yanshi.v1.ContextCompacted
-	(*SessionClosed)(nil),                // 60: yanshi.v1.SessionClosed
-	(*MemoryRecalled)(nil),               // 61: yanshi.v1.MemoryRecalled
-	(*RecalledMemory)(nil),               // 62: yanshi.v1.RecalledMemory
-	(*CallStarted)(nil),                  // 63: yanshi.v1.CallStarted
-	(*CallTranscript)(nil),               // 64: yanshi.v1.CallTranscript
-	(*CaptureSegment)(nil),               // 65: yanshi.v1.CaptureSegment
-	(*CallEnded)(nil),                    // 66: yanshi.v1.CallEnded
-	(*ScheduleCreated)(nil),              // 67: yanshi.v1.ScheduleCreated
-	(*ScheduleCancelled)(nil),            // 68: yanshi.v1.ScheduleCancelled
-	(*ScheduleFired)(nil),                // 69: yanshi.v1.ScheduleFired
-	(*ArtifactCopied)(nil),               // 70: yanshi.v1.ArtifactCopied
-	(*ScheduleSkipped)(nil),              // 71: yanshi.v1.ScheduleSkipped
-	(*ScheduleMark)(nil),                 // 72: yanshi.v1.ScheduleMark
-	nil,                                  // 73: yanshi.v1.CardAction.ValuesEntry
-	(*timestamppb.Timestamp)(nil),        // 74: google.protobuf.Timestamp
+	(ExecutionControlKind)(0),            // 1: yanshi.v1.ExecutionControlKind
+	(OutcomeKnowledge)(0),                // 2: yanshi.v1.OutcomeKnowledge
+	(CancelDisposition)(0),               // 3: yanshi.v1.CancelDisposition
+	(Speaker)(0),                         // 4: yanshi.v1.Speaker
+	(*Event)(nil),                        // 5: yanshi.v1.Event
+	(*EventEnvelope)(nil),                // 6: yanshi.v1.EventEnvelope
+	(*CapabilityVersion)(nil),            // 7: yanshi.v1.CapabilityVersion
+	(*MandatoryConstraint)(nil),          // 8: yanshi.v1.MandatoryConstraint
+	(*ExecutionStarted)(nil),             // 9: yanshi.v1.ExecutionStarted
+	(*ProposalAccepted)(nil),             // 10: yanshi.v1.ProposalAccepted
+	(*EffectDispatched)(nil),             // 11: yanshi.v1.EffectDispatched
+	(*EffectCancelRequested)(nil),        // 12: yanshi.v1.EffectCancelRequested
+	(*EffectEvidenceRecorded)(nil),       // 13: yanshi.v1.EffectEvidenceRecorded
+	(*SourceVersion)(nil),                // 14: yanshi.v1.SourceVersion
+	(*SummaryCheckpointMeta)(nil),        // 15: yanshi.v1.SummaryCheckpointMeta
+	(*SummaryCheckpointRecorded)(nil),    // 16: yanshi.v1.SummaryCheckpointRecorded
+	(*SummaryCheckpointInvalidated)(nil), // 17: yanshi.v1.SummaryCheckpointInvalidated
+	(*InteractionOpened)(nil),            // 18: yanshi.v1.InteractionOpened
+	(*InteractionResponded)(nil),         // 19: yanshi.v1.InteractionResponded
+	(*StreamSequenceRange)(nil),          // 20: yanshi.v1.StreamSequenceRange
+	(*StreamEvidenceRecorded)(nil),       // 21: yanshi.v1.StreamEvidenceRecorded
+	(*DecisionMade)(nil),                 // 22: yanshi.v1.DecisionMade
+	(*ContentBlock)(nil),                 // 23: yanshi.v1.ContentBlock
+	(*BackgroundResult)(nil),             // 24: yanshi.v1.BackgroundResult
+	(*Card)(nil),                         // 25: yanshi.v1.Card
+	(*CardElement)(nil),                  // 26: yanshi.v1.CardElement
+	(*CardMarkdown)(nil),                 // 27: yanshi.v1.CardMarkdown
+	(*CardImage)(nil),                    // 28: yanshi.v1.CardImage
+	(*CardFacts)(nil),                    // 29: yanshi.v1.CardFacts
+	(*CardFact)(nil),                     // 30: yanshi.v1.CardFact
+	(*CardList)(nil),                     // 31: yanshi.v1.CardList
+	(*CardListItem)(nil),                 // 32: yanshi.v1.CardListItem
+	(*CardField)(nil),                    // 33: yanshi.v1.CardField
+	(*CardButton)(nil),                   // 34: yanshi.v1.CardButton
+	(*CardAction)(nil),                   // 35: yanshi.v1.CardAction
+	(*UIContext)(nil),                    // 36: yanshi.v1.UIContext
+	(*Text)(nil),                         // 37: yanshi.v1.Text
+	(*Media)(nil),                        // 38: yanshi.v1.Media
+	(*AgentRef)(nil),                     // 39: yanshi.v1.AgentRef
+	(*SessionCreated)(nil),               // 40: yanshi.v1.SessionCreated
+	(*ParentRef)(nil),                    // 41: yanshi.v1.ParentRef
+	(*AgentSwitched)(nil),                // 42: yanshi.v1.AgentSwitched
+	(*ContentModerated)(nil),             // 43: yanshi.v1.ContentModerated
+	(*RunRequested)(nil),                 // 44: yanshi.v1.RunRequested
+	(*Steered)(nil),                      // 45: yanshi.v1.Steered
+	(*AttemptStarted)(nil),               // 46: yanshi.v1.AttemptStarted
+	(*ToolCall)(nil),                     // 47: yanshi.v1.ToolCall
+	(*Usage)(nil),                        // 48: yanshi.v1.Usage
+	(*AssistantMessage)(nil),             // 49: yanshi.v1.AssistantMessage
+	(*ToolCallStarted)(nil),              // 50: yanshi.v1.ToolCallStarted
+	(*ToolResult)(nil),                   // 51: yanshi.v1.ToolResult
+	(*Backgrounded)(nil),                 // 52: yanshi.v1.Backgrounded
+	(*BackgroundCancelled)(nil),          // 53: yanshi.v1.BackgroundCancelled
+	(*RunCompleted)(nil),                 // 54: yanshi.v1.RunCompleted
+	(*RunFailed)(nil),                    // 55: yanshi.v1.RunFailed
+	(*RunInterrupted)(nil),               // 56: yanshi.v1.RunInterrupted
+	(*RunSuspended)(nil),                 // 57: yanshi.v1.RunSuspended
+	(*ApprovalRequested)(nil),            // 58: yanshi.v1.ApprovalRequested
+	(*ApprovalDecided)(nil),              // 59: yanshi.v1.ApprovalDecided
+	(*ContextCompacted)(nil),             // 60: yanshi.v1.ContextCompacted
+	(*SessionClosed)(nil),                // 61: yanshi.v1.SessionClosed
+	(*MemoryRecalled)(nil),               // 62: yanshi.v1.MemoryRecalled
+	(*RecalledMemory)(nil),               // 63: yanshi.v1.RecalledMemory
+	(*CallStarted)(nil),                  // 64: yanshi.v1.CallStarted
+	(*CallTranscript)(nil),               // 65: yanshi.v1.CallTranscript
+	(*CaptureSegment)(nil),               // 66: yanshi.v1.CaptureSegment
+	(*CallEnded)(nil),                    // 67: yanshi.v1.CallEnded
+	(*ScheduleCreated)(nil),              // 68: yanshi.v1.ScheduleCreated
+	(*ScheduleCancelled)(nil),            // 69: yanshi.v1.ScheduleCancelled
+	(*ScheduleFired)(nil),                // 70: yanshi.v1.ScheduleFired
+	(*ArtifactCopied)(nil),               // 71: yanshi.v1.ArtifactCopied
+	(*ScheduleSkipped)(nil),              // 72: yanshi.v1.ScheduleSkipped
+	(*ScheduleMark)(nil),                 // 73: yanshi.v1.ScheduleMark
+	nil,                                  // 74: yanshi.v1.CardAction.ValuesEntry
+	(*timestamppb.Timestamp)(nil),        // 75: google.protobuf.Timestamp
 }
 var file_yanshi_v1_event_proto_depIdxs = []int32{
-	74,  // 0: yanshi.v1.Event.time:type_name -> google.protobuf.Timestamp
-	5,   // 1: yanshi.v1.Event.envelope:type_name -> yanshi.v1.EventEnvelope
-	39,  // 2: yanshi.v1.Event.session_created:type_name -> yanshi.v1.SessionCreated
-	43,  // 3: yanshi.v1.Event.run_requested:type_name -> yanshi.v1.RunRequested
-	44,  // 4: yanshi.v1.Event.steered:type_name -> yanshi.v1.Steered
-	45,  // 5: yanshi.v1.Event.attempt_started:type_name -> yanshi.v1.AttemptStarted
-	48,  // 6: yanshi.v1.Event.assistant_message:type_name -> yanshi.v1.AssistantMessage
-	49,  // 7: yanshi.v1.Event.tool_call_started:type_name -> yanshi.v1.ToolCallStarted
-	50,  // 8: yanshi.v1.Event.tool_result:type_name -> yanshi.v1.ToolResult
-	53,  // 9: yanshi.v1.Event.run_completed:type_name -> yanshi.v1.RunCompleted
-	54,  // 10: yanshi.v1.Event.run_failed:type_name -> yanshi.v1.RunFailed
-	55,  // 11: yanshi.v1.Event.run_interrupted:type_name -> yanshi.v1.RunInterrupted
-	56,  // 12: yanshi.v1.Event.run_suspended:type_name -> yanshi.v1.RunSuspended
-	57,  // 13: yanshi.v1.Event.approval_requested:type_name -> yanshi.v1.ApprovalRequested
-	58,  // 14: yanshi.v1.Event.approval_decided:type_name -> yanshi.v1.ApprovalDecided
-	59,  // 15: yanshi.v1.Event.context_compacted:type_name -> yanshi.v1.ContextCompacted
-	60,  // 16: yanshi.v1.Event.session_closed:type_name -> yanshi.v1.SessionClosed
-	61,  // 17: yanshi.v1.Event.memory_recalled:type_name -> yanshi.v1.MemoryRecalled
-	41,  // 18: yanshi.v1.Event.agent_switched:type_name -> yanshi.v1.AgentSwitched
-	42,  // 19: yanshi.v1.Event.content_moderated:type_name -> yanshi.v1.ContentModerated
-	63,  // 20: yanshi.v1.Event.call_started:type_name -> yanshi.v1.CallStarted
-	64,  // 21: yanshi.v1.Event.call_transcript:type_name -> yanshi.v1.CallTranscript
-	66,  // 22: yanshi.v1.Event.call_ended:type_name -> yanshi.v1.CallEnded
-	21,  // 23: yanshi.v1.Event.decision_made:type_name -> yanshi.v1.DecisionMade
-	52,  // 24: yanshi.v1.Event.background_cancelled:type_name -> yanshi.v1.BackgroundCancelled
-	67,  // 25: yanshi.v1.Event.schedule_created:type_name -> yanshi.v1.ScheduleCreated
-	68,  // 26: yanshi.v1.Event.schedule_cancelled:type_name -> yanshi.v1.ScheduleCancelled
-	69,  // 27: yanshi.v1.Event.schedule_fired:type_name -> yanshi.v1.ScheduleFired
-	71,  // 28: yanshi.v1.Event.schedule_skipped:type_name -> yanshi.v1.ScheduleSkipped
-	70,  // 29: yanshi.v1.Event.artifact_copied:type_name -> yanshi.v1.ArtifactCopied
-	8,   // 30: yanshi.v1.Event.execution_started:type_name -> yanshi.v1.ExecutionStarted
-	9,   // 31: yanshi.v1.Event.proposal_accepted:type_name -> yanshi.v1.ProposalAccepted
-	10,  // 32: yanshi.v1.Event.effect_dispatched:type_name -> yanshi.v1.EffectDispatched
-	11,  // 33: yanshi.v1.Event.effect_cancel_requested:type_name -> yanshi.v1.EffectCancelRequested
-	12,  // 34: yanshi.v1.Event.effect_evidence_recorded:type_name -> yanshi.v1.EffectEvidenceRecorded
-	15,  // 35: yanshi.v1.Event.summary_checkpoint_recorded:type_name -> yanshi.v1.SummaryCheckpointRecorded
-	16,  // 36: yanshi.v1.Event.summary_checkpoint_invalidated:type_name -> yanshi.v1.SummaryCheckpointInvalidated
-	17,  // 37: yanshi.v1.Event.interaction_opened:type_name -> yanshi.v1.InteractionOpened
-	18,  // 38: yanshi.v1.Event.interaction_responded:type_name -> yanshi.v1.InteractionResponded
-	20,  // 39: yanshi.v1.Event.stream_evidence_recorded:type_name -> yanshi.v1.StreamEvidenceRecorded
+	75,  // 0: yanshi.v1.Event.time:type_name -> google.protobuf.Timestamp
+	6,   // 1: yanshi.v1.Event.envelope:type_name -> yanshi.v1.EventEnvelope
+	40,  // 2: yanshi.v1.Event.session_created:type_name -> yanshi.v1.SessionCreated
+	44,  // 3: yanshi.v1.Event.run_requested:type_name -> yanshi.v1.RunRequested
+	45,  // 4: yanshi.v1.Event.steered:type_name -> yanshi.v1.Steered
+	46,  // 5: yanshi.v1.Event.attempt_started:type_name -> yanshi.v1.AttemptStarted
+	49,  // 6: yanshi.v1.Event.assistant_message:type_name -> yanshi.v1.AssistantMessage
+	50,  // 7: yanshi.v1.Event.tool_call_started:type_name -> yanshi.v1.ToolCallStarted
+	51,  // 8: yanshi.v1.Event.tool_result:type_name -> yanshi.v1.ToolResult
+	54,  // 9: yanshi.v1.Event.run_completed:type_name -> yanshi.v1.RunCompleted
+	55,  // 10: yanshi.v1.Event.run_failed:type_name -> yanshi.v1.RunFailed
+	56,  // 11: yanshi.v1.Event.run_interrupted:type_name -> yanshi.v1.RunInterrupted
+	57,  // 12: yanshi.v1.Event.run_suspended:type_name -> yanshi.v1.RunSuspended
+	58,  // 13: yanshi.v1.Event.approval_requested:type_name -> yanshi.v1.ApprovalRequested
+	59,  // 14: yanshi.v1.Event.approval_decided:type_name -> yanshi.v1.ApprovalDecided
+	60,  // 15: yanshi.v1.Event.context_compacted:type_name -> yanshi.v1.ContextCompacted
+	61,  // 16: yanshi.v1.Event.session_closed:type_name -> yanshi.v1.SessionClosed
+	62,  // 17: yanshi.v1.Event.memory_recalled:type_name -> yanshi.v1.MemoryRecalled
+	42,  // 18: yanshi.v1.Event.agent_switched:type_name -> yanshi.v1.AgentSwitched
+	43,  // 19: yanshi.v1.Event.content_moderated:type_name -> yanshi.v1.ContentModerated
+	64,  // 20: yanshi.v1.Event.call_started:type_name -> yanshi.v1.CallStarted
+	65,  // 21: yanshi.v1.Event.call_transcript:type_name -> yanshi.v1.CallTranscript
+	67,  // 22: yanshi.v1.Event.call_ended:type_name -> yanshi.v1.CallEnded
+	22,  // 23: yanshi.v1.Event.decision_made:type_name -> yanshi.v1.DecisionMade
+	53,  // 24: yanshi.v1.Event.background_cancelled:type_name -> yanshi.v1.BackgroundCancelled
+	68,  // 25: yanshi.v1.Event.schedule_created:type_name -> yanshi.v1.ScheduleCreated
+	69,  // 26: yanshi.v1.Event.schedule_cancelled:type_name -> yanshi.v1.ScheduleCancelled
+	70,  // 27: yanshi.v1.Event.schedule_fired:type_name -> yanshi.v1.ScheduleFired
+	72,  // 28: yanshi.v1.Event.schedule_skipped:type_name -> yanshi.v1.ScheduleSkipped
+	71,  // 29: yanshi.v1.Event.artifact_copied:type_name -> yanshi.v1.ArtifactCopied
+	9,   // 30: yanshi.v1.Event.execution_started:type_name -> yanshi.v1.ExecutionStarted
+	10,  // 31: yanshi.v1.Event.proposal_accepted:type_name -> yanshi.v1.ProposalAccepted
+	11,  // 32: yanshi.v1.Event.effect_dispatched:type_name -> yanshi.v1.EffectDispatched
+	12,  // 33: yanshi.v1.Event.effect_cancel_requested:type_name -> yanshi.v1.EffectCancelRequested
+	13,  // 34: yanshi.v1.Event.effect_evidence_recorded:type_name -> yanshi.v1.EffectEvidenceRecorded
+	16,  // 35: yanshi.v1.Event.summary_checkpoint_recorded:type_name -> yanshi.v1.SummaryCheckpointRecorded
+	17,  // 36: yanshi.v1.Event.summary_checkpoint_invalidated:type_name -> yanshi.v1.SummaryCheckpointInvalidated
+	18,  // 37: yanshi.v1.Event.interaction_opened:type_name -> yanshi.v1.InteractionOpened
+	19,  // 38: yanshi.v1.Event.interaction_responded:type_name -> yanshi.v1.InteractionResponded
+	21,  // 39: yanshi.v1.Event.stream_evidence_recorded:type_name -> yanshi.v1.StreamEvidenceRecorded
 	0,   // 40: yanshi.v1.EventEnvelope.provenance:type_name -> yanshi.v1.Provenance
-	6,   // 41: yanshi.v1.EventEnvelope.capability_scope:type_name -> yanshi.v1.CapabilityVersion
-	74,  // 42: yanshi.v1.EventEnvelope.retention:type_name -> google.protobuf.Timestamp
-	7,   // 43: yanshi.v1.EventEnvelope.mandatory:type_name -> yanshi.v1.MandatoryConstraint
-	1,   // 44: yanshi.v1.EffectEvidenceRecorded.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
-	2,   // 45: yanshi.v1.EffectEvidenceRecorded.cancel_disposition:type_name -> yanshi.v1.CancelDisposition
-	13,  // 46: yanshi.v1.SummaryCheckpointMeta.source_dependencies:type_name -> yanshi.v1.SourceVersion
-	14,  // 47: yanshi.v1.SummaryCheckpointRecorded.summary:type_name -> yanshi.v1.SummaryCheckpointMeta
-	13,  // 48: yanshi.v1.SummaryCheckpointInvalidated.invalidated_source:type_name -> yanshi.v1.SourceVersion
-	74,  // 49: yanshi.v1.InteractionOpened.deadline:type_name -> google.protobuf.Timestamp
-	19,  // 50: yanshi.v1.StreamEvidenceRecorded.missing_chunks:type_name -> yanshi.v1.StreamSequenceRange
-	36,  // 51: yanshi.v1.ContentBlock.text:type_name -> yanshi.v1.Text
-	37,  // 52: yanshi.v1.ContentBlock.media:type_name -> yanshi.v1.Media
-	35,  // 53: yanshi.v1.ContentBlock.ui_context:type_name -> yanshi.v1.UIContext
-	24,  // 54: yanshi.v1.ContentBlock.card:type_name -> yanshi.v1.Card
-	34,  // 55: yanshi.v1.ContentBlock.card_action:type_name -> yanshi.v1.CardAction
-	23,  // 56: yanshi.v1.ContentBlock.background_result:type_name -> yanshi.v1.BackgroundResult
-	65,  // 57: yanshi.v1.ContentBlock.capture:type_name -> yanshi.v1.CaptureSegment
-	22,  // 58: yanshi.v1.BackgroundResult.content:type_name -> yanshi.v1.ContentBlock
-	25,  // 59: yanshi.v1.Card.body:type_name -> yanshi.v1.CardElement
-	33,  // 60: yanshi.v1.Card.buttons:type_name -> yanshi.v1.CardButton
-	26,  // 61: yanshi.v1.CardElement.markdown:type_name -> yanshi.v1.CardMarkdown
-	27,  // 62: yanshi.v1.CardElement.image:type_name -> yanshi.v1.CardImage
-	28,  // 63: yanshi.v1.CardElement.facts:type_name -> yanshi.v1.CardFacts
-	30,  // 64: yanshi.v1.CardElement.list:type_name -> yanshi.v1.CardList
-	32,  // 65: yanshi.v1.CardElement.field:type_name -> yanshi.v1.CardField
-	29,  // 66: yanshi.v1.CardFacts.facts:type_name -> yanshi.v1.CardFact
-	31,  // 67: yanshi.v1.CardList.items:type_name -> yanshi.v1.CardListItem
-	73,  // 68: yanshi.v1.CardAction.values:type_name -> yanshi.v1.CardAction.ValuesEntry
-	38,  // 69: yanshi.v1.SessionCreated.agent:type_name -> yanshi.v1.AgentRef
-	40,  // 70: yanshi.v1.SessionCreated.parent:type_name -> yanshi.v1.ParentRef
-	74,  // 71: yanshi.v1.SessionCreated.delete_at:type_name -> google.protobuf.Timestamp
-	38,  // 72: yanshi.v1.ParentRef.ancestors:type_name -> yanshi.v1.AgentRef
-	38,  // 73: yanshi.v1.AgentSwitched.from:type_name -> yanshi.v1.AgentRef
-	38,  // 74: yanshi.v1.AgentSwitched.to:type_name -> yanshi.v1.AgentRef
-	22,  // 75: yanshi.v1.RunRequested.input:type_name -> yanshi.v1.ContentBlock
-	72,  // 76: yanshi.v1.RunRequested.schedule:type_name -> yanshi.v1.ScheduleMark
-	22,  // 77: yanshi.v1.Steered.input:type_name -> yanshi.v1.ContentBlock
-	22,  // 78: yanshi.v1.AssistantMessage.content:type_name -> yanshi.v1.ContentBlock
-	46,  // 79: yanshi.v1.AssistantMessage.tool_calls:type_name -> yanshi.v1.ToolCall
-	47,  // 80: yanshi.v1.AssistantMessage.usage:type_name -> yanshi.v1.Usage
-	74,  // 81: yanshi.v1.ToolCallStarted.deadline:type_name -> google.protobuf.Timestamp
-	22,  // 82: yanshi.v1.ToolResult.content:type_name -> yanshi.v1.ContentBlock
-	34,  // 83: yanshi.v1.ToolResult.card_action:type_name -> yanshi.v1.CardAction
-	51,  // 84: yanshi.v1.ToolResult.backgrounded:type_name -> yanshi.v1.Backgrounded
-	74,  // 85: yanshi.v1.Backgrounded.deadline:type_name -> google.protobuf.Timestamp
-	74,  // 86: yanshi.v1.RunSuspended.until:type_name -> google.protobuf.Timestamp
-	74,  // 87: yanshi.v1.ApprovalRequested.deadline:type_name -> google.protobuf.Timestamp
-	22,  // 88: yanshi.v1.ContextCompacted.summary:type_name -> yanshi.v1.ContentBlock
-	47,  // 89: yanshi.v1.ContextCompacted.usage:type_name -> yanshi.v1.Usage
-	62,  // 90: yanshi.v1.MemoryRecalled.items:type_name -> yanshi.v1.RecalledMemory
-	3,   // 91: yanshi.v1.CaptureSegment.speaker:type_name -> yanshi.v1.Speaker
-	74,  // 92: yanshi.v1.CaptureSegment.spoken_at:type_name -> google.protobuf.Timestamp
-	22,  // 93: yanshi.v1.ScheduleCreated.input:type_name -> yanshi.v1.ContentBlock
-	74,  // 94: yanshi.v1.ScheduleCreated.until:type_name -> google.protobuf.Timestamp
-	74,  // 95: yanshi.v1.ScheduleCreated.start:type_name -> google.protobuf.Timestamp
-	74,  // 96: yanshi.v1.ScheduleCreated.next_due:type_name -> google.protobuf.Timestamp
-	74,  // 97: yanshi.v1.ScheduleFired.due_at:type_name -> google.protobuf.Timestamp
-	74,  // 98: yanshi.v1.ScheduleFired.next_due:type_name -> google.protobuf.Timestamp
-	74,  // 99: yanshi.v1.ScheduleSkipped.first_due:type_name -> google.protobuf.Timestamp
-	74,  // 100: yanshi.v1.ScheduleSkipped.last_due:type_name -> google.protobuf.Timestamp
-	74,  // 101: yanshi.v1.ScheduleSkipped.next_due:type_name -> google.protobuf.Timestamp
-	74,  // 102: yanshi.v1.ScheduleMark.due_at:type_name -> google.protobuf.Timestamp
-	103, // [103:103] is the sub-list for method output_type
-	103, // [103:103] is the sub-list for method input_type
-	103, // [103:103] is the sub-list for extension type_name
-	103, // [103:103] is the sub-list for extension extendee
-	0,   // [0:103] is the sub-list for field type_name
+	7,   // 41: yanshi.v1.EventEnvelope.capability_scope:type_name -> yanshi.v1.CapabilityVersion
+	75,  // 42: yanshi.v1.EventEnvelope.retention:type_name -> google.protobuf.Timestamp
+	8,   // 43: yanshi.v1.EventEnvelope.mandatory:type_name -> yanshi.v1.MandatoryConstraint
+	1,   // 44: yanshi.v1.ProposalAccepted.control_kind:type_name -> yanshi.v1.ExecutionControlKind
+	75,  // 45: yanshi.v1.ProposalAccepted.resume_at:type_name -> google.protobuf.Timestamp
+	2,   // 46: yanshi.v1.EffectEvidenceRecorded.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
+	3,   // 47: yanshi.v1.EffectEvidenceRecorded.cancel_disposition:type_name -> yanshi.v1.CancelDisposition
+	14,  // 48: yanshi.v1.SummaryCheckpointMeta.source_dependencies:type_name -> yanshi.v1.SourceVersion
+	15,  // 49: yanshi.v1.SummaryCheckpointRecorded.summary:type_name -> yanshi.v1.SummaryCheckpointMeta
+	14,  // 50: yanshi.v1.SummaryCheckpointInvalidated.invalidated_source:type_name -> yanshi.v1.SourceVersion
+	75,  // 51: yanshi.v1.InteractionOpened.deadline:type_name -> google.protobuf.Timestamp
+	20,  // 52: yanshi.v1.StreamEvidenceRecorded.missing_chunks:type_name -> yanshi.v1.StreamSequenceRange
+	37,  // 53: yanshi.v1.ContentBlock.text:type_name -> yanshi.v1.Text
+	38,  // 54: yanshi.v1.ContentBlock.media:type_name -> yanshi.v1.Media
+	36,  // 55: yanshi.v1.ContentBlock.ui_context:type_name -> yanshi.v1.UIContext
+	25,  // 56: yanshi.v1.ContentBlock.card:type_name -> yanshi.v1.Card
+	35,  // 57: yanshi.v1.ContentBlock.card_action:type_name -> yanshi.v1.CardAction
+	24,  // 58: yanshi.v1.ContentBlock.background_result:type_name -> yanshi.v1.BackgroundResult
+	66,  // 59: yanshi.v1.ContentBlock.capture:type_name -> yanshi.v1.CaptureSegment
+	23,  // 60: yanshi.v1.BackgroundResult.content:type_name -> yanshi.v1.ContentBlock
+	26,  // 61: yanshi.v1.Card.body:type_name -> yanshi.v1.CardElement
+	34,  // 62: yanshi.v1.Card.buttons:type_name -> yanshi.v1.CardButton
+	27,  // 63: yanshi.v1.CardElement.markdown:type_name -> yanshi.v1.CardMarkdown
+	28,  // 64: yanshi.v1.CardElement.image:type_name -> yanshi.v1.CardImage
+	29,  // 65: yanshi.v1.CardElement.facts:type_name -> yanshi.v1.CardFacts
+	31,  // 66: yanshi.v1.CardElement.list:type_name -> yanshi.v1.CardList
+	33,  // 67: yanshi.v1.CardElement.field:type_name -> yanshi.v1.CardField
+	30,  // 68: yanshi.v1.CardFacts.facts:type_name -> yanshi.v1.CardFact
+	32,  // 69: yanshi.v1.CardList.items:type_name -> yanshi.v1.CardListItem
+	74,  // 70: yanshi.v1.CardAction.values:type_name -> yanshi.v1.CardAction.ValuesEntry
+	39,  // 71: yanshi.v1.SessionCreated.agent:type_name -> yanshi.v1.AgentRef
+	41,  // 72: yanshi.v1.SessionCreated.parent:type_name -> yanshi.v1.ParentRef
+	75,  // 73: yanshi.v1.SessionCreated.delete_at:type_name -> google.protobuf.Timestamp
+	39,  // 74: yanshi.v1.ParentRef.ancestors:type_name -> yanshi.v1.AgentRef
+	39,  // 75: yanshi.v1.AgentSwitched.from:type_name -> yanshi.v1.AgentRef
+	39,  // 76: yanshi.v1.AgentSwitched.to:type_name -> yanshi.v1.AgentRef
+	23,  // 77: yanshi.v1.RunRequested.input:type_name -> yanshi.v1.ContentBlock
+	73,  // 78: yanshi.v1.RunRequested.schedule:type_name -> yanshi.v1.ScheduleMark
+	23,  // 79: yanshi.v1.Steered.input:type_name -> yanshi.v1.ContentBlock
+	23,  // 80: yanshi.v1.AssistantMessage.content:type_name -> yanshi.v1.ContentBlock
+	47,  // 81: yanshi.v1.AssistantMessage.tool_calls:type_name -> yanshi.v1.ToolCall
+	48,  // 82: yanshi.v1.AssistantMessage.usage:type_name -> yanshi.v1.Usage
+	75,  // 83: yanshi.v1.ToolCallStarted.deadline:type_name -> google.protobuf.Timestamp
+	23,  // 84: yanshi.v1.ToolResult.content:type_name -> yanshi.v1.ContentBlock
+	35,  // 85: yanshi.v1.ToolResult.card_action:type_name -> yanshi.v1.CardAction
+	52,  // 86: yanshi.v1.ToolResult.backgrounded:type_name -> yanshi.v1.Backgrounded
+	75,  // 87: yanshi.v1.Backgrounded.deadline:type_name -> google.protobuf.Timestamp
+	75,  // 88: yanshi.v1.RunSuspended.until:type_name -> google.protobuf.Timestamp
+	75,  // 89: yanshi.v1.ApprovalRequested.deadline:type_name -> google.protobuf.Timestamp
+	23,  // 90: yanshi.v1.ContextCompacted.summary:type_name -> yanshi.v1.ContentBlock
+	48,  // 91: yanshi.v1.ContextCompacted.usage:type_name -> yanshi.v1.Usage
+	63,  // 92: yanshi.v1.MemoryRecalled.items:type_name -> yanshi.v1.RecalledMemory
+	4,   // 93: yanshi.v1.CaptureSegment.speaker:type_name -> yanshi.v1.Speaker
+	75,  // 94: yanshi.v1.CaptureSegment.spoken_at:type_name -> google.protobuf.Timestamp
+	23,  // 95: yanshi.v1.ScheduleCreated.input:type_name -> yanshi.v1.ContentBlock
+	75,  // 96: yanshi.v1.ScheduleCreated.until:type_name -> google.protobuf.Timestamp
+	75,  // 97: yanshi.v1.ScheduleCreated.start:type_name -> google.protobuf.Timestamp
+	75,  // 98: yanshi.v1.ScheduleCreated.next_due:type_name -> google.protobuf.Timestamp
+	75,  // 99: yanshi.v1.ScheduleFired.due_at:type_name -> google.protobuf.Timestamp
+	75,  // 100: yanshi.v1.ScheduleFired.next_due:type_name -> google.protobuf.Timestamp
+	75,  // 101: yanshi.v1.ScheduleSkipped.first_due:type_name -> google.protobuf.Timestamp
+	75,  // 102: yanshi.v1.ScheduleSkipped.last_due:type_name -> google.protobuf.Timestamp
+	75,  // 103: yanshi.v1.ScheduleSkipped.next_due:type_name -> google.protobuf.Timestamp
+	75,  // 104: yanshi.v1.ScheduleMark.due_at:type_name -> google.protobuf.Timestamp
+	105, // [105:105] is the sub-list for method output_type
+	105, // [105:105] is the sub-list for method input_type
+	105, // [105:105] is the sub-list for extension type_name
+	105, // [105:105] is the sub-list for extension extendee
+	0,   // [0:105] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_event_proto_init() }
@@ -7023,7 +7127,7 @@ func file_yanshi_v1_event_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v1_event_proto_rawDesc), len(file_yanshi_v1_event_proto_rawDesc)),
-			NumEnums:      4,
+			NumEnums:      5,
 			NumMessages:   70,
 			NumExtensions: 0,
 			NumServices:   0,

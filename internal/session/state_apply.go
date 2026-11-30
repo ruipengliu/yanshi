@@ -1,6 +1,7 @@
 package session
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/askuser"
 	"yanshi/internal/capability/capname"
+	"yanshi/internal/policy"
 	"yanshi/internal/shard"
 )
 
@@ -25,6 +27,7 @@ func (s *State) apply(e *v1.Event) error {
 		}
 
 		s.SessionID, s.Created, s.Agent, s.Seq = e.GetSessionId(), c, c.GetAgent(), e.GetSeq()
+		s.CreatedEnvelope = e.GetEnvelope()
 		return nil
 	}
 	if e.GetSessionId() != s.SessionID {
@@ -38,7 +41,33 @@ func (s *State) apply(e *v1.Event) error {
 		return fmt.Errorf("ScheduleFired must be followed by RunRequested")
 	}
 	switch p := e.GetPayload().(type) {
-	case *v1.Event_ExecutionStarted, *v1.Event_ProposalAccepted, *v1.Event_EffectDispatched,
+	case *v1.Event_ProposalAccepted:
+		var disclosures map[string][]byte
+		for _, c := range e.GetEnvelope().GetMandatory() {
+			if c.GetKind() != EffectDisclosuresConstraint {
+				continue
+			}
+			if c.GetVersion() != 1 || disclosures != nil || json.Unmarshal(c.GetValue(), &disclosures) != nil || len(disclosures) != len(p.ProposalAccepted.GetEffectIds()) {
+				return fmt.Errorf("invalid effect disclosure evidence")
+			}
+			for _, id := range p.ProposalAccepted.GetEffectIds() {
+				if len(disclosures[id]) == 0 {
+					return fmt.Errorf("missing effect disclosure evidence")
+				}
+			}
+		}
+		if err := s.applyExecution(e); err != nil {
+			return err
+		}
+		if len(disclosures) != 0 {
+			if s.EffectDisclosures == nil {
+				s.EffectDisclosures = make(map[string][]byte)
+			}
+			for id, data := range disclosures {
+				s.EffectDisclosures[id] = data
+			}
+		}
+	case *v1.Event_ExecutionStarted, *v1.Event_EffectDispatched,
 		*v1.Event_EffectCancelRequested, *v1.Event_EffectEvidenceRecorded:
 		if err := s.applyExecution(e); err != nil {
 			return err
@@ -58,6 +87,12 @@ func (s *State) apply(e *v1.Event) error {
 	case *v1.Event_InteractionResponded:
 		if m := p.InteractionResponded; m.GetInteractionId() == "" || m.GetResponseId() == "" {
 			return errors.New("InteractionResponded missing interaction_id or response_id")
+		}
+		if e.GetEnvelope() != nil {
+			t := policy.Merge(TaintFromEnvelope(s.compactedDisclosure), TaintFromEnvelope(e.GetEnvelope()))
+			if t.Restricted() {
+				s.compactedDisclosure = TaintEnvelope(s, t)
+			}
 		}
 	case *v1.Event_StreamEvidenceRecorded:
 		if m := p.StreamEvidenceRecorded; m.GetStreamId() == "" || m.GetTerminalId() == "" {
@@ -90,8 +125,15 @@ func (s *State) apply(e *v1.Event) error {
 		}
 		s.Closed = p.SessionClosed
 		for id, exec := range s.Executions {
+			if !exec.Active {
+				continue
+			}
 			closed := *exec
-			closed.Active, closed.Status = false, ExecutionClosed
+			closed.Active = false
+			if closed.Status != ExecutionDone && closed.Status != ExecutionFailed {
+				closed.Status = ExecutionClosed
+				closed.WaitEffectIDs, closed.ResumeAt = nil, time.Time{}
+			}
 			s.Executions[id] = &closed
 		}
 
@@ -419,6 +461,10 @@ func (s *State) apply(e *v1.Event) error {
 			return fmt.Errorf("run %s: memory recalled twice or after the first turn", r.ID)
 		}
 		r.Recall, r.Recalled = m.GetItems(), true
+		recall := policy.Merge(TaintFromEnvelope(s.recalledDisclosure), s.recalledTaint(m.GetItems()))
+		if recall.Restricted() {
+			s.recalledDisclosure = TaintEnvelope(s, recall)
+		}
 		r.StalledTakeovers = 0
 
 	case *v1.Event_ContextCompacted:
@@ -437,6 +483,11 @@ func (s *State) apply(e *v1.Event) error {
 		for i < len(s.History) && s.History[i].GetSeq() <= m.GetThroughSeq() {
 			i++
 		}
+		// 压缩后的摘要可能仍携带已裁剪原文的污点与版本依赖。
+		view := *s
+		view.History = s.History[:i]
+		t := policy.Merge(TaintFromEnvelope(s.compactedDisclosure), view.historyTaint())
+		s.compactedDisclosure = TaintEnvelope(s, t)
 		s.History = slices.Clone(s.History[i:])
 		s.Compaction, s.CompactedAt = m, e.GetSeq()
 		r.Compactions++

@@ -114,6 +114,15 @@ message ExecutionStarted {
   string run_id = 6;
 }
 
+enum ExecutionControlKind {
+  EXECUTION_CONTROL_KIND_UNSPECIFIED = 0;
+  EXECUTION_CONTROL_KIND_CONTINUE = 1;
+  EXECUTION_CONTROL_KIND_WAIT_EFFECTS = 2;
+  EXECUTION_CONTROL_KIND_WAIT_TIMER = 3;
+  EXECUTION_CONTROL_KIND_DONE = 4;
+  EXECUTION_CONTROL_KIND_FAIL = 5;
+}
+
 message ProposalAccepted {
   string exec_id = 1;
   string proposal_id = 2;
@@ -126,6 +135,10 @@ message ProposalAccepted {
   string biz_state_version = 8;
   repeated string effect_ids = 9;
   string proposal_sha256 = 10;
+  ExecutionControlKind control_kind = 11;
+  repeated string wait_effect_ids = 12;
+  google.protobuf.Timestamp resume_at = 13;
+  string failure_code = 14;
 }
 
 // 在任何网络发送之前落盘。结果与取消处置分别以证据记录。

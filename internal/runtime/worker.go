@@ -26,6 +26,7 @@ import (
 	"yanshi/internal/moderation"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
+	"yanshi/internal/policy"
 	"yanshi/internal/session"
 	"yanshi/internal/tracing"
 	"yanshi/internal/usage"
@@ -63,13 +64,16 @@ type Reporter interface {
 }
 
 type Config struct {
-	ID     string
-	Store  *session.Store
-	Queue  workqueue.Queue
-	Agents *agentdef.Registry
-	Model  model.Provider
-	// Loop 是内置循环，决定每一步的回复与调用请求；nil 时使用以 Model 为后端的 ModelLoop。
-	Loop Loop
+	Policy                 *policy.Evaluator
+	CurrentCapabilityScope func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)
+	ID                     string
+	Store                  *session.Store
+	Queue                  workqueue.Queue
+	Agents                 *agentdef.Registry
+	Model                  model.Provider
+	// Loop 是显式注入的旧式替身。标准循环由 ExecutionDecider 装配。
+	Loop             Loop
+	ExecutionDecider ExecutionDecider
 	// Loops 解析 AgentDef 指向的外部循环登记（ADR-0062）；nil 时这样的 AgentDef 的 Run 以配置错误失败。
 	Loops Loops
 	// Compactor 生成上下文压缩摘要；nil 时使用以 Model 为后端的 ModelCompactor。
@@ -203,9 +207,6 @@ func (c *Config) defaults() {
 	if c.Live == nil {
 		c.Live = live.Discard{}
 	}
-	if c.Loop == nil {
-		c.Loop = ModelLoop{Model: c.Model}
-	}
 	if c.Compactor == nil {
 		c.Compactor = ModelCompactor{Model: c.Model}
 	}
@@ -241,7 +242,11 @@ type Worker struct {
 
 func New(cfg Config) *Worker {
 	cfg.defaults()
-	return &Worker{cfg: cfg}
+	w := &Worker{cfg: cfg}
+	if cfg.Dispatch != nil {
+		w.cfg.Dispatch = disclosureDispatcher{cfg.Dispatch, w}
+	}
+	return w
 }
 
 func (w *Worker) ID() string { return w.cfg.ID }
@@ -373,6 +378,9 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 				w.drop()
 				return true, nil
 			}
+			if errors.Is(err, policy.ErrDenied) {
+				return true, nil // 该次到期已记为跳过，无输入交给模型。
+			}
 			return true, err
 		}
 		// 委托派生的子 Session：先把终态写回父调用，再归还。写回之前崩溃时租约留在队列中，接手的 Worker 走到这里
@@ -411,6 +419,10 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		// 回写失败时，由它向父调用写回错误结果（模拟测试发现）。
 		if until, ok := w.awaitingDelegations(r); ok && r.Status == session.RunSuspended && r.SuspendReason == "" {
 			_, err := w.deliverAndCommit(ctx, r, deliveries(r.DelegationFront()), nil, until)
+			var denied dispatchDisclosureDenied
+			if errors.As(err, &denied) {
+				return true, w.startAttempt(ctx, r)
+			}
 			return true, err
 		}
 		return true, w.startAttempt(ctx, r)
@@ -420,6 +432,10 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 	}
 	ctx = faults.WithSession(ctx, w.st.SessionID)
 	err := w.advance(ctx, r)
+	var denied dispatchDisclosureDenied
+	if errors.As(err, &denied) {
+		err = w.finishDeniedDispatch(ctx, r, denied)
+	}
 	if err == nil && w.cfg.Faults != nil {
 		if _, crash := w.cfg.Faults.Take(ctx, faults.WorkerCrash); crash {
 			// 注入的崩溃（ADR-0033）：这一步已写入日志，Worker 不释放租约、不移交，Run 在租约过期后被接管。

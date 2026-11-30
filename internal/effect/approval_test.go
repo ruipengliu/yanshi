@@ -155,6 +155,24 @@ func TestPreparedApprovalAndProjection(t *testing.T) {
 	}
 }
 
+func TestApprovalRejectsBlockedArtifact(t *testing.T) {
+	a, keys, in, clk := approvalFixture(t)
+	ctx := t.Context()
+	id, err := a.IDs.ForSession("art", in.SessionID)
+	must(t, err)
+	must(t, a.Artifacts.Create(ctx, &artifact.Meta{ID: id, SessionID: in.SessionID}))
+	in.Projection.ArtifactRefs = []string{artifact.URI(id)}
+	proof, err := a.Sign(ctx, keys, in, time.Minute)
+	must(t, err)
+	must(t, a.Artifacts.BlockSession(ctx, in.SessionID, clk.Now()))
+	if _, err := a.Bind(ctx, in); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatalf("blocked artifact binding: %v", err)
+	}
+	if _, err := a.VerifyDispatch(ctx, keys, proof.Token, in); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatalf("blocked artifact dispatch: %v", err)
+	}
+}
+
 func TestApprovalConsumption(t *testing.T) {
 	for _, keyed := range []bool{false, true} {
 		a, r, in, c := approvalFixture(t)

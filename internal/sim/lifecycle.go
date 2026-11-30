@@ -208,7 +208,7 @@ func (w *World) checkDeleted(final bool) error {
 					return err
 				}
 			}
-		} else if err := checkDeletedEffects(ctx, w.stores, sid); err != nil {
+		} else if err := checkDeletedEffects(ctx, w.stores, sid, w.possibleSessionOwners(sid)...); err != nil {
 			return err
 		}
 		if q, ok := w.queue.(workqueue.Inspector); ok {

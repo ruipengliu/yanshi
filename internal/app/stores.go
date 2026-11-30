@@ -20,6 +20,8 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/eventlog/pglog"
+	"yanshi/internal/inputindex"
+	"yanshi/internal/inputindex/pginputindex"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/lifecycle/pglifecycle"
 	"yanshi/internal/memory"
@@ -34,12 +36,16 @@ import (
 	"yanshi/internal/pg"
 	"yanshi/internal/presence"
 	"yanshi/internal/presence/pgpresence"
+	"yanshi/internal/revocation"
+	"yanshi/internal/revocation/pgrevocation"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/sandbox/pgsandbox"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/session/pgsnapshot"
 	"yanshi/internal/shard"
+	"yanshi/internal/summary"
+	"yanshi/internal/summary/pgsummary"
 	"yanshi/internal/usage"
 	"yanshi/internal/usage/pgusage"
 	"yanshi/internal/workqueue"
@@ -51,10 +57,15 @@ import (
 type Stores struct {
 	pgPool           *pgxpool.Pool
 	memTx            *effect.MemTx
+	memSummaries     *summary.Mem
 	shards           *storeRouter
 	Outbox           outbox.Store
 	Effects          effect.Effects
 	ProposalReceipts effect.ProposalReceipts
+	InputAcceptances inputindex.Store
+	Summaries        summary.Store
+	Revocations      revocation.Store
+	Budgets          usage.BudgetStore
 	Log              eventlog.Log
 	Queue            workqueue.Queue
 	// Waking 是 Log 与 Queue 的原子组合（session.Store.CommitAndWake）。
@@ -85,11 +96,14 @@ type Stores struct {
 // Memory 返回进程内存储：单进程开发、模拟测试与评测。
 func Memory(clk clock.Clock) Stores {
 	o := memoutbox.New()
-	l, q := memlog.NewWithOutbox(o), memqueue.New(clk)
+	inputs := inputindex.NewMem()
+	l, q := memlog.NewWithOutboxAndInputs(o, inputs), memqueue.New(clk)
 	d := lifecycle.NewMemDeletionsWithOutbox(o)
 	effects, proposals, tx := effect.NewMemWithTx(clk, d)
+	summaries := summary.NewMem(clk)
 	return Stores{
-		memTx: tx, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: node.NewMemDirectory(clk), Inbox: node.NewMemInbox(),
+		Revocations: revocation.Protect(revocation.NewMem(), d), Budgets: usage.ProtectBudgets(usage.NewMemBudgets(), d),
+		memTx: tx, memSummaries: summaries, InputAcceptances: inputs, Summaries: summaries, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: node.NewMemDirectory(clk), Inbox: node.NewMemInbox(),
 		SandboxQueue: memqueue.New(clk), Ledger: sandbox.NewMemLedger(), Activity: sandbox.NewMemActivity(),
 		ArtifactMeta: artifact.NewMemMeta(), Index: lifecycle.NewMemIndex(), Deletions: d, Effects: effects, ProposalReceipts: proposals,
 		JanitorQueue: memqueue.New(clk), Memories: memory.NewMemStore(), Grants: memory.NewMemGrants(),
@@ -109,7 +123,7 @@ func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
 		store.Log, store.Waking, store.Deletions = s.Log, s.Waking, s.Deletions
 		// 投影缓存与写后删除复查由事务外路径负责。
 		store.Snapshots, store.Outbox = nil, nil
-		exec := service.ExecutionStores{Store: &store, Proposals: s.ProposalReceipts, Effects: s.Effects}
+		exec := service.ExecutionStores{Store: &store, Proposals: s.ProposalReceipts, Effects: s.Effects, Summaries: s.Summaries}
 		if s.pgPool != nil {
 			if err := pg.CheckPool(ctx, nil); err != nil {
 				return err
@@ -127,21 +141,27 @@ func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
 			})
 		}
 		return s.memTx.Run(ctx, sid, func(txCtx context.Context) error {
-			pending := &memExecutionAppend{sid: sid}
-			store.Log = memExecutionLog{store.Log, pending}
-			if store.Waking != nil {
-				store.Waking = memExecutionWaking{store.Waking, pending}
+			commit := func(txCtx context.Context) error {
+				pending := &memExecutionAppend{sid: sid}
+				store.Log = memExecutionLog{store.Log, pending}
+				if store.Waking != nil {
+					store.Waking = memExecutionWaking{store.Waking, pending}
+				}
+				if err := fn(txCtx, exec); err != nil {
+					return err
+				}
+				if err := checkExecutionTombstone(txCtx, s.Deletions, sid); err != nil {
+					return err
+				}
+				if pending.commit != nil {
+					return pending.commit()
+				}
+				return nil
 			}
-			if err := fn(txCtx, exec); err != nil {
-				return err
+			if s.memSummaries != nil {
+				return s.memSummaries.Run(txCtx, sid, commit)
 			}
-			if err := checkExecutionTombstone(txCtx, s.Deletions, sid); err != nil {
-				return err
-			}
-			if pending.commit != nil {
-				return pending.commit()
-			}
-			return nil
+			return commit(txCtx)
 		})
 	}
 }
@@ -222,11 +242,13 @@ func Postgres(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock) Stores {
 func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator shard.Locator, id int) Stores {
 	selectPool := ShardPoolSelector(pool, locator, id)
 	o := pgoutbox.Store{Pool: pool, Notifier: n, Shard: id}
-	l, q := pglog.New(pool, n), pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(n)
+	inputs := pginputindex.Store{Pool: pool}
+	l, q := pglog.New(pool, n).WithInputIndex(inputs), pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(n)
 	d := pglifecycle.Deletions{Pool: pool, Notifier: n}
 	effects, proposals := pgeffect.New(pool, clk, d)
 	return Stores{
-		pgPool: pool, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: pgnode.NewDirectory(pool, clk), Inbox: pgnode.NewInbox(pool, n),
+		Revocations: revocation.Protect(pgrevocation.Store{Pool: pool}, d), Budgets: usage.ProtectBudgets(pgusage.Budgets{Pool: pool}, d),
+		pgPool: pool, InputAcceptances: inputs, Summaries: pgsummary.Store{Pool: pool, Clock: clk}, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: pgnode.NewDirectory(pool, clk), Inbox: pgnode.NewInbox(pool, n),
 		SandboxQueue: pgqueue.New(pool, clk, pgqueue.Sandboxes).WithNotifier(n), Ledger: pgsandbox.Ledger{Pool: pool},
 		Activity: pgsandbox.Activity{Pool: pool}, ArtifactMeta: pgartifact.Meta{Pool: pool, Select: selectPool},
 		Index: pglifecycle.Index{Pool: pool, Select: selectPool}, Deletions: d, Effects: effects, ProposalReceipts: proposals,

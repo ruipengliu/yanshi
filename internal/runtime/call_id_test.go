@@ -52,7 +52,7 @@ func TestWorkerRewritesCallIDs(t *testing.T) {
 			}
 			gw := model.NewGateway()
 			gw.Register("m", repeatedCallIDs{})
-			w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw,
+			w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw},
 				Catalog: &capability.Catalog{Local: capability.NewRegistry(namedCap("note"))}})
 			for range 8 {
 				before := consumed

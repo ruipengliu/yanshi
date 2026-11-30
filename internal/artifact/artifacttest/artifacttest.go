@@ -103,6 +103,37 @@ func RunMeta(t *testing.T, newStore func(t *testing.T) artifact.MetaStore) {
 		artB  = "art_v1_000_b"
 		artZZ = "art_v1_000_zz"
 	)
+	t.Run("BlockSession", func(t *testing.T) {
+		s := newStore(t)
+		for _, m := range []*artifact.Meta{
+			{ID: artA, SessionID: s1, CreatedAt: t0},
+			{ID: artB, SessionID: s2, CreatedAt: t0},
+			{ID: artZZ, SessionID: s1, CreatedAt: t0, PurgeState: artifact.PurgePurged},
+		} {
+			if err := s.Create(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, at := range []time.Time{t0, t0.Add(time.Hour)} {
+			if err := s.BlockSession(ctx, s1, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		list, err := s.List(ctx, s1)
+		if err != nil || len(list) != 2 || list[0].PurgeState != artifact.PurgeBlocked || !list[0].BlockedAt.Equal(t0) ||
+			list[1].PurgeState != artifact.PurgePurged {
+			t.Fatalf("cleanup metadata = %+v, %v", list, err)
+		}
+		m, err := s.Lookup(ctx, artA)
+		if err != nil || m.PurgeState != artifact.PurgeBlocked || !m.BlockedAt.Equal(t0) {
+			t.Fatalf("blocked metadata = %+v, %v", m, err)
+		}
+		m, err = s.Get(ctx, s2, artB)
+		if err != nil || m.PurgeState != artifact.PurgeActive || !m.BlockedAt.IsZero() {
+			t.Fatalf("foreign metadata = %+v, %v", m, err)
+		}
+	})
+
 	t.Run("CreateGetList", func(t *testing.T) {
 		s := newStore(t)
 		for i, tok := range []string{"b", "a", "c"} {

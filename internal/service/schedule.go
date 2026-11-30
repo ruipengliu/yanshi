@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/policy"
 	"yanshi/internal/schedule"
 	"yanshi/internal/session"
 )
@@ -105,7 +107,11 @@ func (s *Service) CreateSchedule(ctx context.Context, sessionID string, req Crea
 		if len(st.OpenSchedules()) >= session.MaxSchedules {
 			return session.Decision{}, fmt.Errorf("%w: at most %d active schedules", ErrInvalid, session.MaxSchedules)
 		}
-		return session.Decision{Events: []*v1.Event{{Payload: &v1.Event_ScheduleCreated{ScheduleCreated: m}}}, Wake: true}, nil
+		envelope, err := s.scheduleDisclosure(ctx, st, nil, req.By)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		return session.Decision{Events: []*v1.Event{{Envelope: envelope, Payload: &v1.Event_ScheduleCreated{ScheduleCreated: m}}}, Wake: true}, nil
 	})
 	if err != nil {
 		return nil, gone(sessionID, err)
@@ -150,8 +156,9 @@ func (s *Service) CancelSchedule(ctx context.Context, sessionID, scheduleID, by 
 func (s *Service) FireSchedule(ctx context.Context, st *session.State, scheduleID string) error {
 	var prev time.Time
 	fired := false
+	var denied error
 	err := s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
-		fired = false
+		fired, denied = false, nil
 		item := st.Schedules[scheduleID]
 		now := s.Store.Clock.Now()
 		if item == nil || item.NextDue.IsZero() || item.NextDue.After(now) || st.Active() != nil {
@@ -163,15 +170,9 @@ func (s *Service) FireSchedule(ctx context.Context, st *session.State, scheduleI
 		}
 		var events []*v1.Event
 		if st.Closed != nil {
-			first := c.Fire
-			if c.Skipped.Count > 0 {
-				first = c.Skipped.First
-			}
-			if c.Skipped.Count >= math.MaxUint32 {
-				return session.Decision{}, fmt.Errorf("schedule skipped count overflows uint32")
-			}
-			return session.Decision{Events: []*v1.Event{{Payload: &v1.Event_ScheduleSkipped{ScheduleSkipped: &v1.ScheduleSkipped{ScheduleId: scheduleID, FirstDue: scheduleTS(first), LastDue: scheduleTS(c.Fire), Count: uint32(c.Skipped.Count + 1), Reason: "closed"}}}}}, nil
+			return skipSchedule(scheduleID, c, "closed", time.Time{})
 		}
+
 		if c.Skipped.Count > 0 {
 			if c.Skipped.Count > math.MaxUint32 {
 				return session.Decision{}, fmt.Errorf("schedule skipped count overflows uint32")
@@ -181,8 +182,17 @@ func (s *Service) FireSchedule(ctx context.Context, st *session.State, scheduleI
 		if to, ok := s.Agents.Withdrawn(st.Agent); ok {
 			events = append(events, &v1.Event{Payload: &v1.Event_AgentSwitched{AgentSwitched: &v1.AgentSwitched{From: st.Agent, To: to.Ref(), Reason: "withdrawn"}}})
 		}
+		envelope, err := s.scheduleDisclosure(ctx, st, item, "")
+		if errors.Is(err, policy.ErrDenied) {
+			// 该次到期没有可披露的输入。推进定时，避免一个撤回的来源堵住其余定时。
+			denied = err
+			return skipSchedule(scheduleID, c, "disclosure_denied", c.Next)
+		}
+		if err != nil {
+			return session.Decision{}, err
+		}
 		runID := "run_" + s.Store.IDs()
-		events = append(events, &v1.Event{Payload: &v1.Event_ScheduleFired{ScheduleFired: &v1.ScheduleFired{ScheduleId: scheduleID, DueAt: scheduleTS(c.Fire), NextDue: scheduleTS(c.Next), RunId: runID}}}, &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: runID, Input: item.Created.GetInput(), InputId: session.ScheduleInputID(scheduleID, c.Fire), Schedule: &v1.ScheduleMark{ScheduleId: scheduleID, DueAt: scheduleTS(c.Fire)}}}})
+		events = append(events, &v1.Event{Envelope: envelope, Payload: &v1.Event_ScheduleFired{ScheduleFired: &v1.ScheduleFired{ScheduleId: scheduleID, DueAt: scheduleTS(c.Fire), NextDue: scheduleTS(c.Next), RunId: runID}}}, &v1.Event{Envelope: envelope, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: runID, Input: item.Created.GetInput(), InputId: session.ScheduleInputID(scheduleID, c.Fire), Schedule: &v1.ScheduleMark{ScheduleId: scheduleID, DueAt: scheduleTS(c.Fire)}}}})
 		fired, prev = true, lastRunAt(st)
 		return session.Decision{Events: events}, nil
 	})
@@ -193,9 +203,24 @@ func (s *Service) FireSchedule(ctx context.Context, st *session.State, scheduleI
 		return err
 	}
 	if !fired {
-		return nil
+		return denied
 	}
 	return s.touch(ctx, st.Created.GetEndUser(), st.SessionID, prev)
+}
+
+func skipSchedule(id string, c schedule.Catchup, reason string, next time.Time) (session.Decision, error) {
+	first := c.Fire
+	if c.Skipped.Count > 0 {
+		first = c.Skipped.First
+	}
+	if c.Skipped.Count >= math.MaxUint32 {
+		return session.Decision{}, fmt.Errorf("schedule skipped count overflows uint32")
+	}
+	e := &v1.Event{Payload: &v1.Event_ScheduleSkipped{ScheduleSkipped: &v1.ScheduleSkipped{
+		ScheduleId: id, FirstDue: scheduleTS(first), LastDue: scheduleTS(c.Fire),
+		Count: uint32(c.Skipped.Count + 1), Reason: reason, NextDue: scheduleTS(next),
+	}}}
+	return session.Decision{Events: []*v1.Event{e}}, nil
 }
 
 // scheduleCatchup 以已写入日志的 NextDue 为第一点，当前规则仅计算它之后的将来到期。
@@ -229,4 +254,45 @@ func (s *Service) SyncScheduleIndex(ctx context.Context, st *session.State) erro
 	}
 	next, _ := st.NextScheduleDue()
 	return s.Index.SetNextDue(ctx, st.Created.GetEndUser(), st.SessionID, next)
+}
+
+// scheduleDisclosure 在 Store.Update 的事务外重试回调中运行，不能借 Session 事务读取 EndUser 权威。
+func (s *Service) scheduleDisclosure(ctx context.Context, st *session.State, item *session.Schedule, by string) (*v1.EventEnvelope, error) {
+	req := st.DisclosureRequest(policy.ExitMemoryScheduleWrite, "schedule")
+	req.Local = true
+	if item != nil {
+		req.ReadOnly = true
+		req.TaintContext = policy.Merge(req.TaintContext, session.TaintFromEnvelope(item.Envelope))
+	}
+	if s.CapabilityScope != nil {
+		current, err := s.CurrentCapabilityScope(ctx, st)
+		if err != nil {
+			return nil, err
+		}
+		req.TaintContext = policy.Merge(req.TaintContext, policy.TaintContext{CapabilityScope: current, RestrictCapabilities: true})
+	}
+	if item == nil {
+		write := policy.WriteContext(ctx, st.SessionID, "")
+		req.TaintContext = policy.Merge(req.TaintContext, write)
+		req.ExplicitApproved, req.ApprovalExpiresAt = write.ExplicitApproved, write.ApprovalExpiresAt
+		if by == "end_user" || by == "service" {
+			// 可信入口直接提交的声明只授权本次创建，不把批准权交给未来的 Run。
+			req.ExplicitApproved = true
+			req.ApprovalExpiresAt = s.Store.Clock.Now().Add(time.Minute)
+		}
+	}
+	if s.Policy != nil || req.Restricted() {
+		d, err := s.disclosureEvaluator().AuthorizeDisclosure(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		if d.Decision != policy.Allow {
+			return nil, errors.Join(policy.ErrDenied, errors.New("schedule requires explicit approval"))
+		}
+		req.Labels, req.Destinations, req.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
+	}
+	if item != nil || !req.Untrusted() {
+		req.Provenance = v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE
+	}
+	return session.TaintEnvelope(st, req.TaintContext), nil
 }

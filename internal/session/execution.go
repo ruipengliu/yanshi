@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
 )
@@ -15,20 +16,65 @@ type ExecutionStatus string
 
 const (
 	ExecutionRunning ExecutionStatus = "running"
+	ExecutionWaiting ExecutionStatus = "waiting"
+	ExecutionDone    ExecutionStatus = "done"
+	ExecutionFailed  ExecutionStatus = "failed"
 	ExecutionClosed  ExecutionStatus = "closed"
 )
 
 // Execution 只保存继续执行所需的精确状态。投影用替换条目更新状态，副本可共享旧条目。
 type Execution struct {
-	ExecID, BizVersion string
-	ExecEpoch          uint64
-	StateRev           uint64
-	ConsumedSeq        uint64
-	ExactSnapshot      []byte
-	ExactSnapshotRef   string
-	BizStateVersion    string
-	Active             bool
-	Status             ExecutionStatus
+	ExecID, RootExecID, BizVersion string
+	ExecEpoch                      uint64
+	StateRev                       uint64
+	ConsumedSeq                    uint64
+	ExactSnapshot                  []byte
+	ExactSnapshotRef               string
+	BizStateVersion                string
+	Active                         bool
+	Status                         ExecutionStatus
+	ControlKind                    v1.ExecutionControlKind
+	WaitEffectIDs                  []string
+	ResumeAt                       time.Time
+	FailureCode                    string
+}
+
+// ReadyToResume 以持久效果证据或调用方提供的时钟判断执行是否可以恢复。
+func (e *Execution) ReadyToResume(st *State, now time.Time) (ready bool, parkUntil time.Time) {
+	if e == nil || !e.Active {
+		return false, time.Time{}
+	}
+	if e.Status == ExecutionRunning {
+		return true, time.Time{}
+	}
+	if e.Status != ExecutionWaiting {
+		return false, time.Time{}
+	}
+	switch e.ControlKind {
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
+		if now.Before(e.ResumeAt) {
+			return false, e.ResumeAt
+		}
+		return !e.ResumeAt.IsZero(), time.Time{}
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS:
+		if st == nil || len(e.WaitEffectIDs) == 0 {
+			return false, time.Time{}
+		}
+		for _, id := range e.WaitEffectIDs {
+			effect, ok := st.EffectStates[id]
+			if !ok {
+				return false, time.Time{}
+			}
+			switch effect.OutcomeKnowledge {
+			case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+				v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+			default:
+				return false, time.Time{}
+			}
+		}
+		return true, time.Time{}
+	}
+	return false, time.Time{}
 }
 
 type EffectTrack struct {
@@ -46,10 +92,20 @@ func (s *State) applyExecution(e *v1.Event) error {
 		if id == "" || m.GetBizVersion() == "" || m.GetExecEpoch() == 0 {
 			return errors.New("ExecutionStarted requires exec_id, biz_version and a positive exec_epoch")
 		}
-		next := Execution{ExecID: id, BizVersion: m.GetBizVersion(), Active: true, Status: ExecutionRunning}
+		root := m.GetRootExecId()
+		if root == "" {
+			root = id
+		}
+		next := Execution{ExecID: id, RootExecID: root, BizVersion: m.GetBizVersion(), Active: true, Status: ExecutionRunning}
 		if prior := s.Executions[id]; prior != nil {
+			if !prior.Active {
+				return fmt.Errorf("ExecutionStarted cannot revive inactive execution %s", id)
+			}
 			if m.GetExecEpoch() <= prior.ExecEpoch || m.GetBizVersion() != prior.BizVersion {
 				return fmt.Errorf("ExecutionStarted has stale epoch or changed biz_version for %s", id)
+			}
+			if m.GetRootExecId() != "" && root != prior.RootExecID {
+				return fmt.Errorf("ExecutionStarted changed root_exec_id for %s", id)
 			}
 			next = *prior
 		}
@@ -129,6 +185,36 @@ func (s *State) applyProposalAccepted(m *v1.ProposalAccepted) error {
 		effects[effectID] = true
 	}
 	next := *exec
+	next.ControlKind = m.GetControlKind()
+	next.Active, next.Status = true, ExecutionRunning
+	next.WaitEffectIDs, next.ResumeAt, next.FailureCode = nil, time.Time{}, ""
+	switch next.ControlKind {
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED, v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS:
+		if len(m.GetWaitEffectIds()) == 0 {
+			return errors.New("ProposalAccepted requires wait_effect_ids")
+		}
+		seen := make(map[string]bool, len(m.GetWaitEffectIds()))
+		for _, id := range m.GetWaitEffectIds() {
+			_, exists := s.EffectStates[id]
+			if id == "" || seen[id] || (!exists && !effects[id]) {
+				return fmt.Errorf("ProposalAccepted has invalid wait effect %q", id)
+			}
+			seen[id] = true
+		}
+		next.Status, next.WaitEffectIDs = ExecutionWaiting, slices.Clone(m.GetWaitEffectIds())
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
+		if at := m.GetResumeAt(); at.CheckValid() != nil || at.AsTime().IsZero() {
+			return errors.New("ProposalAccepted requires valid resume_at")
+		}
+		next.Status, next.ResumeAt = ExecutionWaiting, m.GetResumeAt().AsTime()
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
+		next.Active, next.Status = false, ExecutionDone
+	case v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+		next.Active, next.Status, next.FailureCode = false, ExecutionFailed, m.GetFailureCode()
+	default:
+		return fmt.Errorf("ProposalAccepted has unknown control_kind %d", next.ControlKind)
+	}
 	next.StateRev, next.ConsumedSeq = m.GetStateRev(), m.GetConsumedSeq()
 	next.ExactSnapshot, next.ExactSnapshotRef = slices.Clone(m.GetExactSnapshot()), m.GetExactSnapshotArtifactRef()
 	next.BizStateVersion = m.GetBizStateVersion()

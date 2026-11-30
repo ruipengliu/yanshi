@@ -1,0 +1,185 @@
+package stdloop_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agentdef"
+	"yanshi/internal/l1/stdloop"
+	"yanshi/internal/model"
+	"yanshi/internal/runtime/decisionstep"
+)
+
+type modelFunc func(context.Context, *model.Request, func(model.Delta)) (*model.Response, error)
+
+func (f modelFunc) Generate(ctx context.Context, req *model.Request, delta func(model.Delta)) (*model.Response, error) {
+	return f(ctx, req, delta)
+}
+
+type summaryIO struct {
+	ref, body string
+}
+
+func (s *summaryIO) Read(_ context.Context, _, ref string) ([]byte, error) {
+	if ref != s.ref {
+		return nil, errors.New("unknown summary")
+	}
+	return []byte(s.body), nil
+}
+
+func (s *summaryIO) Publish(_ context.Context, _ *v1.DecideRequest, id string, through uint64, body []byte) (*v1.SummaryProposal, error) {
+	s.ref, s.body = "artifact://summary", string(body)
+	return &v1.SummaryProposal{SummaryId: id, StrategyVersion: "stdloop.v1", FromSeq: 1, ThroughSeq: through, SummaryRef: s.ref}, nil
+}
+
+func TestStdloopManagedSummaryKeepsExactStateSeparate(t *testing.T) {
+	summaries := &summaryIO{}
+	cfg := agentdef.Context{Window: 8192, CompactAt: 0.75, KeepRecent: 32}
+	run := stdloop.Loop{Summaries: summaries,
+		Resolve: func(_ context.Context, req *v1.DecideRequest) (decisionstep.Step, error) {
+			step := stdloop.FactStep(req, "instructions", cfg)
+			step.ForceCompact = req.GetStateRev() == 0
+			return step, nil
+		},
+		Model: modelFunc(func(_ context.Context, req *model.Request, _ func(model.Delta)) (*model.Response, error) {
+			if strings.Contains(model.Text(req.Messages[len(req.Messages)-1].Content), "【上下文压缩】") {
+				return &model.Response{Content: model.TextBlocks("summary text")}, nil
+			}
+			if len(req.Messages) != 2 || !strings.Contains(model.Text(req.Messages[0].Content), "summary text") ||
+				model.Text(req.Messages[1].Content) != "active input" {
+				t.Fatalf("restored model context = %v", req.Messages)
+			}
+			return &model.Response{Content: model.TextBlocks("complete")}, nil
+		})}
+	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "v1", ExecEpoch: 1, FactsThrough: 2, AllowedModels: []string{"test/model"},
+		OptionalMeta: map[string]string{"end_user": "user"}, NewFacts: []*v1.Event{
+			{SessionId: "s", Seq: 1, Payload: &v1.Event_Steered{Steered: &v1.Steered{Input: model.TextBlocks("older input")}}},
+			{SessionId: "s", Seq: 2, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "e", Input: model.TextBlocks("active input")}}},
+		}}
+	p, err := run.HandleDecide(t.Context(), req)
+	if err != nil || p.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE ||
+		len(p.GetSummaries()) != 1 || p.GetSummaries()[0].GetThroughSeq() != 1 || len(p.GetNewExactSnapshot()) != 0 {
+		t.Fatalf("summary proposal = %v, %v", p, err)
+	}
+	req.StateRev = 1
+	req.ValidSummaries = []*v1.SummaryCheckpointMeta{{
+		SummaryId: p.GetSummaries()[0].GetSummaryId(), BizVersion: "v1", StrategyVersion: "stdloop.v1",
+		SummaryRef: p.GetSummaries()[0].GetSummaryRef(), FromSeq: 1, ThroughSeq: 1,
+	}}
+	p, err = run.HandleDecide(t.Context(), req)
+	if err != nil || p.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE ||
+		len(p.GetIntents()) != 1 || p.GetIntents()[0].GetSafetyProjection().GetPayloadSha256() == "" {
+		t.Fatalf("restored proposal = %v, %v", p, err)
+	}
+}
+
+func TestStdloopSummaryDeduplicatesToolCheckpointAfterRecovery(t *testing.T) {
+	summaries := &summaryIO{}
+	cfg := agentdef.Context{Window: 8192, CompactAt: 0.75}
+	calls := 0
+	run := stdloop.Loop{Summaries: summaries,
+		Resolve: func(_ context.Context, req *v1.DecideRequest) (decisionstep.Step, error) {
+			step := stdloop.FactStep(req, "instructions", cfg)
+			step.ForceCompact = req.GetStateRev() == 2
+			return step, nil
+		},
+		Model: modelFunc(func(_ context.Context, req *model.Request, _ func(model.Delta)) (*model.Response, error) {
+			calls++
+			switch calls {
+			case 1, 2:
+				return &model.Response{ToolCalls: []*v1.ToolCall{{Capability: "lookup", ArgumentsJson: "{}"}}}, nil
+			case 3:
+				msgs := req.Messages
+				if len(msgs) != 6 || model.Text(msgs[0].Content) != "old input" ||
+					!strings.Contains(model.Text(msgs[2].Content), "effect-1") ||
+					!strings.Contains(model.Text(msgs[4].Content), "effect-2") ||
+					!strings.Contains(model.Text(msgs[5].Content), "【上下文压缩】") {
+					t.Fatalf("summary model context = %v", msgs)
+				}
+				return &model.Response{Content: model.TextBlocks("summary of both calls")}, nil
+			case 4:
+				msgs := req.Messages
+				if len(msgs) != 2 || !strings.Contains(model.Text(msgs[0].Content), "summary of both calls") ||
+					model.Text(msgs[1].Content) != "uncovered input" {
+					t.Fatalf("resumed model context = %v", msgs)
+				}
+				return &model.Response{Content: model.TextBlocks("complete")}, nil
+			default:
+				return nil, errors.New("unexpected extra model call")
+			}
+		})}
+	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "v1", ExecEpoch: 1, FactsThrough: 1, AllowedModels: []string{"test/model"},
+		OptionalMeta: map[string]string{"end_user": "user", "recipient.lookup": "adapter", "resource.lookup": "records"},
+		Capabilities: []*v1.CapabilitySummary{{CapabilityId: "lookup", CapabilityVersion: "v1", ParamsSchemaJson: []byte("{}")}},
+		NewFacts: []*v1.Event{{SessionId: "s", Seq: 1, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{
+			RunId: "e", Input: model.TextBlocks("old input"),
+		}}}},
+	}
+	for turn := 1; turn <= 2; turn++ {
+		p, err := run.HandleDecide(t.Context(), req)
+		if err != nil || p.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS || len(p.GetNewExactSnapshot()) == 0 {
+			t.Fatalf("tool proposal %d = %v, %v", turn, p, err)
+		}
+		effectID := fmt.Sprintf("effect-%d", turn)
+		req.StateRev = uint64(turn)
+		req.BizStateVersion, req.ExactSnapshot, req.ConsumedSeq = p.GetBizStateVersion(), p.GetNewExactSnapshot(), p.GetConsumedSeq()
+		req.FactsThrough = req.ConsumedSeq + 2
+		req.NewFacts = []*v1.Event{
+			{SessionId: "s", Seq: req.ConsumedSeq + 1, Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+				ExecId: "e", ProposalId: p.GetProposalId(), WaitEffectIds: []string{effectID},
+			}}},
+			{SessionId: "s", Seq: req.FactsThrough, Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: effectID, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			}}},
+		}
+	}
+
+	through := req.GetFactsThrough()
+	req.FactsThrough++
+	req.NewFacts = append(req.NewFacts, &v1.Event{SessionId: "s", Seq: req.FactsThrough, Payload: &v1.Event_Steered{
+		Steered: &v1.Steered{RunId: "e", Input: model.TextBlocks("uncovered input")},
+	}})
+	compacted, err := run.HandleDecide(t.Context(), req)
+	if err != nil || len(compacted.GetSummaries()) != 1 ||
+		compacted.GetSummaries()[0].GetThroughSeq() != through ||
+		compacted.GetConsumedSeq() != req.GetConsumedSeq() || !bytes.Equal(compacted.GetNewExactSnapshot(), req.GetExactSnapshot()) {
+		t.Fatalf("compaction did not preserve the exact checkpoint: %v, %v", compacted, err)
+	}
+
+	req.StateRev++
+	record := compacted.GetSummaries()[0]
+	req.ValidSummaries = []*v1.SummaryCheckpointMeta{{
+		SummaryId: record.GetSummaryId(), BizVersion: req.GetBizVersion(), StrategyVersion: record.GetStrategyVersion(),
+		SummaryRef: record.GetSummaryRef(), FromSeq: record.GetFromSeq(), ThroughSeq: record.GetThroughSeq(),
+	}}
+	p, err := run.HandleDecide(t.Context(), req)
+	if err != nil || p.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE || calls != 4 {
+		t.Fatalf("resumed proposal = %v, %v, model calls = %d", p, err, calls)
+	}
+}
+
+func TestStdloopRejectsUnknownVersionWithEmptySnapshot(t *testing.T) {
+	modelCalls := 0
+	loop := stdloop.Loop{
+		Resolve: func(_ context.Context, req *v1.DecideRequest) (decisionstep.Step, error) {
+			return decisionstep.Step{Request: req}, nil
+		},
+		Model: modelFunc(func(context.Context, *model.Request, func(model.Delta)) (*model.Response, error) {
+			modelCalls++
+			return &model.Response{}, nil
+		}),
+	}
+	req := &v1.DecideRequest{BizStateVersion: "unknown", AllowedModels: []string{"test/model"}}
+	if _, err := loop.HandleDecide(t.Context(), req); err == nil || modelCalls != 0 {
+		t.Fatalf("unknown state version: error = %v, model calls = %d", err, modelCalls)
+	}
+	req.BizStateVersion = "stdloop.v1"
+	if _, err := loop.HandleDecide(t.Context(), req); err != nil || modelCalls != 1 {
+		t.Fatalf("known version with empty state: error = %v, model calls = %d", err, modelCalls)
+	}
+}

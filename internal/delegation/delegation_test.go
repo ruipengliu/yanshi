@@ -1,12 +1,26 @@
 package delegation_test
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agentdef"
+	"yanshi/internal/app"
+	"yanshi/internal/clock"
+	"yanshi/internal/model"
+	"yanshi/internal/policy"
+	"yanshi/internal/service"
+	"yanshi/internal/session"
 
 	"yanshi/internal/delegation"
 	"yanshi/internal/ids"
@@ -95,5 +109,216 @@ func TestCopyID(t *testing.T) {
 	want, _ := ids.SessionSlotOf(dst)
 	if err != nil || slot != want {
 		t.Fatalf("copy %s slot %d, want %d (%v)", id, slot, want, err)
+	}
+}
+
+func TestDelegationDisclosureCeilingCannotExpand(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(100, 0))
+	agents, err := agentdef.NewRegistry(
+		&agentdef.Def{Name: "parent", Version: "1", Model: "test/any"},
+		&agentdef.Def{Name: "child", Version: "1", Model: "test/any"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := app.NewCore(app.Memory(clk), app.Options{Clock: clk, Agents: agents})
+	svc := core.Service
+	read := &v1.CapabilityVersion{CapabilityId: "read", CapabilityVersion: "1"}
+	late := &v1.CapabilityVersion{CapabilityId: "late", CapabilityVersion: "1"}
+	parentScope, childScope := []*v1.CapabilityVersion{read, late}, []*v1.CapabilityVersion{read}
+	svc.CapabilityScope = func(_ context.Context, st *session.State) ([]*v1.CapabilityVersion, error) {
+		if st.Created.GetParent() == nil {
+			return parentScope, nil
+		}
+		return childScope, nil
+	}
+	pid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "parent",
+		DeleteAt: clk.Now().Add(time.Hour), Envelope: &v1.EventEnvelope{DataLabels: []string{policy.UntrustedExternal}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cid, err := delegation.ChildSessionID(pid, "call", "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := &v1.Invoke{SessionId: pid, RunId: "run", CallId: "call", Capability: "child", ArgumentsJson: `{"task":"check"}`}
+	if err := core.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+		t.Fatal(err)
+	}
+	child, err := svc.Load(ctx, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inherited := session.TaintFromEnvelope(child.CreatedEnvelope)
+	if !inherited.Untrusted() || !inherited.RestrictCapabilities || len(inherited.CapabilityScope) != 1 ||
+		!inherited.ExpiresAt.Equal(clk.Now().Add(time.Hour)) {
+		t.Fatalf("child inherited: %+v", inherited)
+	}
+	childScope = []*v1.CapabilityVersion{read, late}
+	if err := core.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+		t.Fatal(err)
+	}
+	child, err = svc.Load(ctx, cid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, err := svc.CurrentCapabilityScope(ctx, child)
+	if err != nil || len(scope) != 1 || scope[0].GetCapabilityId() != "read" {
+		t.Fatalf("retry expanded created ceiling: %v, %v", scope, err)
+	}
+	parentScope = []*v1.CapabilityVersion{{CapabilityId: "read", CapabilityVersion: "2"}, late}
+	scope, err = svc.CurrentCapabilityScope(ctx, child)
+	if err != nil || len(scope) != 0 {
+		t.Fatalf("revoked ancestor version survived: %v, %v", scope, err)
+	}
+}
+
+type disclosureHook func(policy.DisclosureRequest) policy.DisclosureDecision
+
+func (h disclosureHook) TightenDisclosure(_ context.Context, req policy.DisclosureRequest, _ policy.DisclosureDecision) (policy.DisclosureDecision, error) {
+	return h(req), nil
+}
+
+func pendingDelegation(t *testing.T, clk *clock.Fake, hooks ...policy.RiskHook) (*app.Core, *v1.Invoke, string) {
+	t.Helper()
+	ctx := t.Context()
+	agents, err := agentdef.NewRegistry(
+		&agentdef.Def{Name: "parent", Version: "1", Model: "test/any", Capabilities: []string{"agent:child"}},
+		&agentdef.Def{Name: "child", Version: "1", Model: "test/any"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := app.NewCore(app.Memory(clk), app.Options{Clock: clk, Agents: agents, DisclosureHooks: hooks})
+	pid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := core.Service.Submit(ctx, pid, model.TextBlocks("委托检查"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := &v1.Invoke{SessionId: pid, RunId: run.RunID, CallId: "call", Capability: "child", ArgumentsJson: `{"task":"check"}`,
+		Deadline: timestamppb.New(clk.Now().Add(time.Hour))}
+	cid, err := delegation.ChildSessionID(pid, inv.GetCallId(), "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := core.Service.Load(ctx, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = core.Store.Commit(ctx, st,
+		&v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: run.RunID, Attempt: 1}}},
+		&v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: run.RunID, Attempt: 1,
+			ToolCalls: []*v1.ToolCall{{CallId: inv.GetCallId(), Capability: "agent__child", ArgumentsJson: inv.GetArgumentsJson()}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return core, inv, cid
+}
+
+func TestDelegationUsesParentApproval(t *testing.T) {
+	for _, expired := range []bool{false, true} {
+		t.Run(fmt.Sprintf("expired=%t", expired), func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.NewFake(time.Unix(100, 0))
+			core, inv, cid := pendingDelegation(t, clk, disclosureHook(func(req policy.DisclosureRequest) policy.DisclosureDecision {
+				if req.Exit == policy.ExitCapabilityAdapter && req.Destination == "child" {
+					return policy.DisclosureDecision{Decision: policy.RequireApproval}
+				}
+				return policy.DisclosureDecision{}
+			}))
+			parent, err := core.Service.Load(ctx, inv.GetSessionId())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := core.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := core.Service.Load(ctx, cid); !errors.Is(err, service.ErrNotFound) {
+				t.Fatalf("unapproved delegation created child: %v", err)
+			}
+			deadline := clk.Now().Add(time.Minute)
+			if err := core.Store.Commit(ctx, parent, &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
+				RunId: inv.GetRunId(), CallId: inv.GetCallId(), Attempt: 1, Summary: "委托检查", Deadline: timestamppb.New(deadline),
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.Service.Decide(ctx, inv.GetSessionId(), inv.GetCallId(), true, "user"); err != nil {
+				t.Fatal(err)
+			}
+			if expired {
+				clk.Advance(time.Minute)
+			}
+			if err := core.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+				t.Fatal(err)
+			}
+			child, err := core.Service.Load(ctx, cid)
+			if expired {
+				if !errors.Is(err, service.ErrNotFound) {
+					t.Fatalf("expired approval created child: %v", err)
+				}
+			} else if err != nil || child.Delegated == "" || session.TaintFromEnvelope(child.CreatedEnvelope).ExplicitApproved {
+				t.Fatalf("approved dispatch or inherited approval: %+v, %v", child, err)
+			}
+		})
+	}
+}
+
+func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
+	for _, constraint := range []string{"none", "destination", "retention"} {
+		t.Run(constraint, func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.NewFake(time.Unix(100, 0))
+			core, inv, cid := pendingDelegation(t, clk)
+			parent, err := core.Service.Load(ctx, inv.GetSessionId())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := core.Store.Commit(ctx, parent, &v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{
+				RunId: inv.GetRunId(), Attempt: 1, CallId: inv.GetCallId(), NodeId: delegation.NodeID(cid), Deadline: inv.GetDeadline(),
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+				t.Fatal(err)
+			}
+			child, err := core.Service.Load(ctx, cid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var taint policy.TaintContext
+			switch constraint {
+			case "destination":
+				taint.RestrictDestinations, taint.Destinations = true, []string{parent.SessionID}
+			case "retention":
+				taint.ExpiresAt = clk.Now().Add(time.Minute)
+			}
+			rid := child.Delegated
+			if err := core.Store.Commit(ctx, child,
+				&v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: rid, Attempt: 1}}},
+				&v1.Event{Envelope: session.TaintEnvelope(child, taint), Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{
+					RunId: rid, Attempt: 1, Content: model.TextBlocks("子任务结果"),
+				}}},
+				&v1.Event{Payload: &v1.Event_RunCompleted{RunCompleted: &v1.RunCompleted{RunId: rid, Attempt: 1}}},
+			); err != nil {
+				t.Fatal(err)
+			}
+			if err := core.Delegator.Report(ctx, child); err != nil {
+				t.Fatal(err)
+			}
+			parent, err = core.Service.Load(ctx, parent.SessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := parent.History[len(parent.History)-1].GetToolResult()
+			want := "子任务结果"
+			if constraint != "none" {
+				want = policy.ErrDenied.Error()
+			}
+			if res == nil || res.GetIsError() != (constraint != "none") || model.Text(res.GetContent()) != want {
+				t.Fatalf("parent result: %v", res)
+			}
+		})
 	}
 }

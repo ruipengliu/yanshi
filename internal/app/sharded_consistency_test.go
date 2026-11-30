@@ -18,6 +18,8 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/eventlogtest"
 	"yanshi/internal/ids"
+	"yanshi/internal/inputindex"
+	"yanshi/internal/inputindex/inputindextest"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/lifecycle/lifecycletest"
 	"yanshi/internal/memory"
@@ -30,12 +32,17 @@ import (
 	"yanshi/internal/pg/pgtest"
 	"yanshi/internal/presence"
 	"yanshi/internal/presence/presencetest"
+	"yanshi/internal/revocation"
+	"yanshi/internal/revocation/revocationtest"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/sandbox/sandboxtest"
 	"yanshi/internal/session"
 	"yanshi/internal/session/snapshottest"
 	"yanshi/internal/shard"
+	"yanshi/internal/summary"
+	"yanshi/internal/summary/summarytest"
 	"yanshi/internal/usage"
+	"yanshi/internal/usage/budgettest"
 	"yanshi/internal/usage/tiertest"
 	"yanshi/internal/usage/usagetest"
 	"yanshi/internal/workqueue"
@@ -98,6 +105,13 @@ func TestShardedConsistency(t *testing.T) {
 			t.Run("Activity", func(t *testing.T) {
 				sandboxtest.RunActivity(t, func(t *testing.T) sandbox.Activity { return fresh(t, clock.Real{}).Activity })
 			})
+			t.Run("InputAcceptances", func(t *testing.T) {
+				inputindextest.Run(t, func(t *testing.T) inputindex.Store { return fresh(t, clock.Real{}).InputAcceptances })
+			})
+			t.Run("Summaries", func(t *testing.T) {
+				summarytest.Run(t, func(t *testing.T) summary.Store { return fresh(t, clock.Real{}).Summaries })
+			})
+
 			t.Run("ArtifactMeta", func(t *testing.T) {
 				artifacttest.RunMeta(t, func(t *testing.T) artifact.MetaStore { return fresh(t, clock.Real{}).ArtifactMeta })
 			})
@@ -128,6 +142,12 @@ func TestShardedConsistency(t *testing.T) {
 			t.Run("Consents", func(t *testing.T) {
 				consenttest.Run(t, func(t *testing.T) consent.Store { return fresh(t, clock.Real{}).Consents })
 			})
+			t.Run("Revocations", func(t *testing.T) {
+				revocationtest.Run(t, func(t *testing.T) revocation.Store { return fresh(t, clock.Real{}).Revocations })
+			})
+			t.Run("Budgets", func(t *testing.T) {
+				budgettest.Run(t, func(t *testing.T) usage.BudgetStore { return fresh(t, clock.Real{}).Budgets })
+			})
 			t.Run("Presence", func(t *testing.T) {
 				presencetest.Run(t, func(t *testing.T) presence.Store { return fresh(t, clock.Real{}).Presence })
 			})
@@ -157,6 +177,156 @@ func TestShardedConsistency(t *testing.T) {
 				})
 			})
 		})
+	}
+}
+
+func TestRoutedSessionStoresBoundUncancelledCalls(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ctx = context.WithoutCancel(ctx)
+	clk := clock.Real{}
+	locator := suiteLocator(t)
+	stores, err := app.Sharded(t.Context(), locator, map[int]app.Stores{
+		0: app.MemoryShard(clk, locator),
+		1: app.MemoryShard(clk, locator),
+	}, app.ShardOptions{
+		Fanout: app.FanoutOptions{ShardTimeout: time.Millisecond},
+		Available: func(ctx context.Context, _ int) error {
+			if _, ok := ctx.Deadline(); !ok {
+				return errors.New("routed call has no deadline")
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sid = "ses_v1_000_000_timeout"
+	now := clk.Now()
+	source := revocation.Key{BusinessLine: "bl", EndUser: "user", Kind: "consent", ID: "health"}
+	revocationRow := revocation.Record{Key: source, MinValidEpoch: 1, RevokedAt: now, UpdatedAt: now}
+	budget := usage.BudgetKey{BusinessLine: "bl", EndUser: "user", RootExecID: "root"}
+	reservation := usage.BudgetReservationKey{BudgetKey: budget, EffectID: "effect", Dimension: "calls"}
+	req := usage.BudgetReserveRequest{BudgetReservationKey: reservation, SessionID: sid, Amount: 1, At: now}
+	// 直接校验每个路由入口，避免外层墓碑检查先超时而掩盖后端调用缺少时限。
+	revocations := revocation.Unprotect(stores.Revocations)
+	budgets := usage.UnprotectBudgets(stores.Budgets)
+	cases := []struct {
+		name string
+		call func() error
+	}{
+		{"artifact block", func() error { return stores.ArtifactMeta.BlockSession(ctx, sid, clk.Now()) }},
+		{"input state", func() error { _, err := stores.InputAcceptances.State(ctx, sid); return err }},
+		{"input lookup", func() error { _, err := stores.InputAcceptances.Lookup(ctx, sid, "input", 1); return err }},
+		{"input append", func() error { return stores.InputAcceptances.IndexAppend(ctx, sid, 0, nil) }},
+		{"input backfill", func() error { return stores.InputAcceptances.BackfillPage(ctx, sid, 0, nil) }},
+		{"input delete", func() error { return stores.InputAcceptances.DeleteSession(ctx, sid) }},
+		{"input presence", func() error { _, err := stores.InputAcceptances.HasSession(ctx, sid); return err }},
+		{"summary record", func() error { return stores.Summaries.Record(ctx, summary.Checkpoint{SessionID: sid}) }},
+		{"summary list", func() error { _, err := stores.Summaries.ListValid(ctx, sid, 1); return err }},
+		{"summary source invalidation", func() error { return stores.Summaries.InvalidateBySource(ctx, sid, "input", "source", 1, "revoked") }},
+		{"summary invalidation", func() error { return stores.Summaries.InvalidateBySummary(ctx, sid, "summary", "revoked") }},
+		{"summary sweep", func() error { return stores.Summaries.SweepInvalidated(ctx, sid) }},
+		{"summary delete", func() error { return stores.Summaries.DeleteSession(ctx, sid) }},
+		{"summary presence", func() error { _, err := stores.Summaries.HasSession(ctx, sid); return err }},
+		{"consent authoritative read", func() error {
+			_, err := consent.GetAuthoritative(ctx, stores.Consents, source.BusinessLine, source.EndUser, consent.Health)
+			return err
+		}},
+		{"revocation write", func() error { _, err := revocations.Revoke(ctx, revocationRow); return err }},
+		{"revocation read", func() error { _, _, err := revocations.Get(ctx, source); return err }},
+		{"revocation delete session", func() error { return revocations.DeleteSessionForEndUser(ctx, source.EndUser, sid) }},
+		{"revocation delete user", func() error { return revocations.DeleteEndUser(ctx, source.BusinessLine, source.EndUser) }},
+		{"revocation session presence", func() error { _, err := revocations.HasSessionForEndUser(ctx, source.EndUser, sid); return err }},
+		{"revocation user presence", func() error {
+			_, err := revocations.HasEndUser(ctx, source.BusinessLine, source.EndUser)
+			return err
+		}},
+		{"budget init", func() error {
+			return budgets.InitBudget(ctx, budget.BusinessLine, budget.EndUser, budget.RootExecID, sid, map[string]int64{"calls": 1}, now)
+		}},
+		{"budget read", func() error {
+			_, err := budgets.GetBudget(ctx, budget.BusinessLine, budget.EndUser, budget.RootExecID)
+			return err
+		}},
+		{"budget reserve", func() error { _, err := budgets.Reserve(ctx, req); return err }},
+		{"budget reserve batch", func() error { _, err := budgets.ReserveBatch(ctx, []usage.BudgetReserveRequest{req}); return err }},
+		{"budget reservation read", func() error { _, err := budgets.GetReservation(ctx, reservation); return err }},
+		{"budget reservations list", func() error { _, err := budgets.ListReservations(ctx, budget, reservation.EffectID); return err }},
+		{"budget settle", func() error { _, err := budgets.Settle(ctx, reservation, 1, now); return err }},
+		{"budget release", func() error { _, err := budgets.ReleaseUnstarted(ctx, reservation, now); return err }},
+		{"budget mark unknown", func() error { _, err := budgets.MarkUnknown(ctx, reservation, now); return err }},
+		{"budget delete session", func() error { return budgets.DeleteSessionForEndUser(ctx, budget.EndUser, sid) }},
+		{"budget delete user", func() error { return budgets.DeleteEndUser(ctx, budget.BusinessLine, budget.EndUser) }},
+		{"budget session presence", func() error { _, err := budgets.HasSessionForEndUser(ctx, budget.EndUser, sid); return err }},
+		{"budget user presence", func() error { _, err := budgets.HasEndUser(ctx, budget.BusinessLine, budget.EndUser); return err }},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.call(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("routed call did not time out: %v", err)
+			}
+		})
+	}
+}
+
+func TestEndUserLedgerHoldersUseCurrentServiceStores(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1700000000, 0))
+	stores := app.Memory(clk)
+	core := app.NewCore(stores, app.Options{Clock: clk})
+	now := clk.Now()
+	const bl, eu = "bl", "user"
+	core.Service.Revocations = revocation.NewMem()
+	core.Service.Budgets = usage.NewMemBudgets()
+	if _, err := core.Service.Revocations.Revoke(ctx, revocation.Record{
+		Key:           revocation.Key{BusinessLine: bl, EndUser: eu, Kind: "consent", ID: "health"},
+		MinValidEpoch: 1, RevokedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.Service.Budgets.InitBudget(ctx, bl, eu, "root", "ses_v1_000_000_root", map[string]int64{"calls": 1}, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, holder := range core.EndUserData {
+		if holder.Name == "revocations" || holder.Name == "budgets" {
+			if err := holder.Delete(ctx, bl, eu); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, ledger := range []interface {
+		HasEndUser(context.Context, string, string) (bool, error)
+	}{core.Service.Revocations, core.Service.Budgets} {
+		if exists, err := ledger.HasEndUser(ctx, bl, eu); err != nil || exists {
+			t.Fatalf("replacement store retained user data: %v, %v", exists, err)
+		}
+	}
+}
+
+func TestRoutedAuthoritativeConsentBypassesShardCache(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1700000000, 0))
+	locator := suiteLocator(t)
+	left := app.MemoryShard(clk, locator)
+	base := left.Consents
+	left.Consents = consent.NewCache(base, clk)
+	stores, err := app.Sharded(ctx, locator, map[int]app.Stores{0: left, 1: app.MemoryShard(clk, locator)}, app.ShardOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := base.Put(ctx, "bl", "user", consent.Health, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := stores.Consents.Get(ctx, "bl", "user", consent.Health); err != nil || at.IsZero() {
+		t.Fatalf("prime shard cache = %v, %v", at, err)
+	}
+	if err := base.Delete(ctx, "bl", "user", consent.Health); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := consent.GetAuthoritative(ctx, stores.Consents, "bl", "user", consent.Health); err != nil || !at.IsZero() {
+		t.Fatalf("authoritative read through shard cache = %v, %v", at, err)
 	}
 }
 
@@ -228,6 +398,26 @@ func TestEffectShardPlacement(t *testing.T) {
 					t.Fatalf("claim for shard %d = %+v, %v", id, rows, err)
 				}
 			}
+		})
+	}
+}
+
+func TestEndUserLedgerConsistency(t *testing.T) {
+	for _, backend := range []string{"memory", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			fresh := func(t *testing.T) app.Stores {
+				if backend == "memory" {
+					return app.Memory(clock.Real{})
+				}
+				p, n := pgtest.Fresh(t)
+				return app.Postgres(p, n, clock.Real{})
+			}
+			t.Run("Revocations", func(t *testing.T) {
+				revocationtest.Run(t, func(t *testing.T) revocation.Store { return fresh(t).Revocations })
+			})
+			t.Run("Budgets", func(t *testing.T) {
+				budgettest.Run(t, func(t *testing.T) usage.BudgetStore { return fresh(t).Budgets })
+			})
 		})
 	}
 }

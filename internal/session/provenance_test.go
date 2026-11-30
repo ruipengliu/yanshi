@@ -59,7 +59,7 @@ func TestPieces(t *testing.T) {
 		{FromUser, "通话里说的", ""},
 		{FromExternal, "文件内容", "a"},
 		{FromUser, "打字回答", ""},
-		{FromRelay, "转述的回答", ""},
+		{FromRelay, "转述的回答", "c"},
 		{FromUser, "明天发报价", ""},
 		{FromOther, "好的", "d"},
 		{FromExternal, "设备结果", "f"},

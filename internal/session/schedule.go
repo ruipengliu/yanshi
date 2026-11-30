@@ -18,9 +18,10 @@ const MaxSchedules = 50
 
 // Schedule 保留声明与处理进度；失效后保留声明使创建重试不会复活定时。
 type Schedule struct {
-	Created *v1.ScheduleCreated
-	Last    time.Time
-	NextDue time.Time
+	Created  *v1.ScheduleCreated
+	Envelope *v1.EventEnvelope
+	Last     time.Time
+	NextDue  time.Time
 }
 
 func (s *Schedule) Plan() (*schedule.Plan, error) {
@@ -86,7 +87,7 @@ func (s *State) applySchedule(e *v1.Event) error {
 		if (m.GetAt() == "") == (m.GetRrule() == "") || m.GetTimeZone() == "" || !m.GetNextDue().AsTime().After(m.GetStart().AsTime()) {
 			return fmt.Errorf("invalid schedule structure")
 		}
-		item := &Schedule{Created: m, Last: fromTS(m.GetStart()), NextDue: fromTS(m.GetNextDue())}
+		item := &Schedule{Created: m, Envelope: e.GetEnvelope(), Last: fromTS(m.GetStart()), NextDue: fromTS(m.GetNextDue())}
 		if s.Schedules == nil {
 			s.Schedules = map[string]*Schedule{}
 		}
@@ -127,7 +128,7 @@ func (s *State) applySchedule(e *v1.Event) error {
 			return fmt.Errorf("invalid skipped schedule range")
 		}
 		switch m.GetReason() {
-		case "missed":
+		case "missed", "disclosure_denied":
 			if s.Closed != nil || s.Active() != nil {
 				return fmt.Errorf("invalid missed schedule")
 			}
@@ -159,6 +160,9 @@ func (s *State) checkScheduleInput(e *v1.Event) error {
 	}
 	if mark == nil || f == nil || s.pendingSchedule.GetSeq()+1 != e.GetSeq() || !proto.Equal(s.pendingSchedule.GetTime(), e.GetTime()) || mark.GetScheduleId() != f.GetScheduleId() || !proto.Equal(mark.GetDueAt(), f.GetDueAt()) || m.GetRunId() != f.GetRunId() || m.GetFromCall() != "" || m.GetInputId() != ScheduleInputID(mark.GetScheduleId(), fromTS(mark.GetDueAt())) || !ScheduleText(m.GetInput()) {
 		return fmt.Errorf("unpaired schedule input")
+	}
+	if !proto.Equal(e.GetEnvelope(), s.pendingSchedule.GetEnvelope()) {
+		return fmt.Errorf("schedule input envelope differs from firing")
 	}
 	item := s.Schedules[mark.GetScheduleId()]
 	if !proto.Equal(&v1.RunRequested{Input: m.GetInput()}, &v1.RunRequested{Input: item.Created.GetInput()}) {

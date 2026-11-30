@@ -29,6 +29,9 @@ var allScenarios = []scenario{
 	{name: "restart", run: runRestart},
 	{name: "model-failure", run: runModelFailure},
 	{name: "streaming", run: runStreaming},
+	{name: "v2-negotiate", run: checkNegotiated},
+	{name: "v2-unknown-semantics", run: runUnknownRequiredSemantics},
+	{name: "v2-decide", run: runV2Decide},
 }
 
 func standardTools() []*v1.LoopTool {

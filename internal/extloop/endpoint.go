@@ -9,8 +9,11 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/golang-jwt/jwt/v5"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
@@ -40,14 +43,24 @@ const (
 	endpointWait = 2 * time.Second
 )
 
+// ExecutionModelGrant 是通过 v2 令牌验签与执行状态检查后授权的模型范围。
+type ExecutionModelGrant struct {
+	SessionID, ExecID, BusinessLine, EndUser string
+	ExecEpoch                                uint64
+	Agent                                    *v1.AgentRef
+	ExpiresAt                                time.Time
+	AllowedModels                            []string
+}
+
 // Endpoint 是外部循环调用模型的 OpenAI 兼容端点（ADR-0063）：以步令牌为 API key，只接受 AgentDef 的
 // loop.models 中的模型，经 Model（模型网关与准入）调用，照常计量、执行配额。不做内容安全检查：上下文在进入
 // 外部服务之前已经检查过，模型的输出只经这一步的回答到达用户与日志，回答在写日志之前检查（第 5 条）。
 type Endpoint struct {
 	Tracer *tracing.Tracer
 	// Keys 按 (业务线, 循环) 取出登记的步令牌密钥与一步的时限（Registry.Keys）。
-	Keys   KeyLookup
-	Agents interface {
+	Keys               KeyLookup
+	AuthorizeExecution func(context.Context, string) (ExecutionModelGrant, error)
+	Agents             interface {
 		Get(*v1.AgentRef) (*agentdef.Def, error)
 	}
 	// Access 非 nil 时，令牌中的 AgentDef 须是业务线的 agents.allow 允许的（ADR-0060）：持有密钥的一方能在令牌里
@@ -77,7 +90,7 @@ type Endpoint struct {
 func (e *Endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || e.Keys == nil {
+	if !ok || (e.Keys == nil && e.AuthorizeExecution == nil) {
 		writeError(w, http.StatusUnauthorized, "invalid_api_key", "a step token is required")
 		return
 	}
@@ -85,8 +98,22 @@ func (e *Endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if e.Now != nil {
 		now = e.Now
 	}
-	c, err := VerifyStep(token, e.Keys, now())
-	if err != nil {
+	var c *StepClaims
+	var err error
+	if e.Keys != nil {
+		c, err = VerifyStep(token, e.Keys, now())
+	}
+	var grant ExecutionModelGrant
+	native := c == nil && e.AuthorizeExecution != nil
+	if native {
+		grant, err = e.AuthorizeExecution(ctx, token)
+		if err == nil {
+			c = &StepClaims{SessionID: grant.SessionID, RunID: grant.ExecID, BusinessLine: grant.BusinessLine,
+				EndUser: grant.EndUser, AgentName: grant.Agent.GetName(), AgentVersion: grant.Agent.GetVersion(),
+				RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(grant.ExpiresAt)}}
+		}
+	}
+	if err != nil || c == nil {
 		writeError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or expired step token")
 		return
 	}
@@ -118,15 +145,22 @@ func (e *Endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "unreadable or too large request body")
 		return
 	}
-	def, err := e.Agents.Get(&v1.AgentRef{Name: c.AgentName, Version: c.AgentVersion})
-	// AgentDef 须指向令牌所属的循环、且业务线允许它：密钥只能为自己这个循环的 AgentDef 调用模型。
-	if err != nil || def.Loop == nil || def.Loop.Server != c.Loop || (e.Access != nil && !e.Access.AllowsAgent(c.BusinessLine, c.AgentName)) {
-		writeError(w, http.StatusBadRequest, "model_not_allowed", "the agent does not belong to this loop")
-		return
-	}
-	if !def.Loop.AllowsModel(req.Model) {
-		writeError(w, http.StatusBadRequest, "model_not_allowed", "the model is not in the agent's loop.models")
-		return
+	if native {
+		if !slices.Contains(grant.AllowedModels, req.Model) {
+			writeError(w, http.StatusBadRequest, "model_not_allowed", "the model is outside the execution grant")
+			return
+		}
+	} else {
+		def, err := e.Agents.Get(&v1.AgentRef{Name: c.AgentName, Version: c.AgentVersion})
+		// 旧令牌所属的 AgentDef 必须仍登记在同一个循环下。
+		if err != nil || def.Loop == nil || def.Loop.Server != c.Loop || (e.Access != nil && !e.Access.AllowsAgent(c.BusinessLine, c.AgentName)) {
+			writeError(w, http.StatusBadRequest, "model_not_allowed", "the agent does not belong to this loop")
+			return
+		}
+		if !def.Loop.AllowsModel(req.Model) {
+			writeError(w, http.StatusBadRequest, "model_not_allowed", "the model is not in the agent's loop.models")
+			return
+		}
 	}
 	in, err := req.decode()
 	if err != nil {
@@ -147,9 +181,13 @@ func (e *Endpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if maxCalls <= 0 {
 		maxCalls = DefaultEndpointMax
 	}
+	stepKey := fmt.Sprint(c.Attempt, "/", c.Turn)
+	if native {
+		stepKey = fmt.Sprintf("execution/%d", grant.ExecEpoch)
+	}
 	release, err := e.Slots.AcquireAll(ctx, []model.SlotReq{
 		{Key: "loop:total", Limit: maxCalls, Wait: endpointWait},
-		{Key: "loop:step:" + c.SessionID + "/" + c.RunID + "/" + fmt.Sprint(c.Attempt, "/", c.Turn), Limit: stepMax, Wait: endpointWait},
+		{Key: "loop:step:" + c.SessionID + "/" + c.RunID + "/" + stepKey, Limit: stepMax, Wait: endpointWait},
 	})
 	if err != nil {
 		outcome = model.TraceOutcome(err)

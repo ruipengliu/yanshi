@@ -1,0 +1,42 @@
+// Package decisionstep 定义同进程决策入口的只读数据和瞬时模型结果。
+package decisionstep
+
+import (
+	"context"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agentdef"
+	"yanshi/internal/model"
+)
+
+// MediaReader 只读取当前 Session 已获准的媒体内容。
+type MediaReader func(context.Context, string) ([]byte, error)
+
+type Step struct {
+	Request      *v1.DecideRequest
+	Tools        []model.ToolSpec
+	RunID        string
+	Instructions string
+	Context      agentdef.Context
+	ForceCompact bool
+
+	// 兼容旧 Run 日志的公开上下文事实。切换到统一压缩检查点后可直接从 Request 恢复。
+	Compaction    *v1.ContextCompacted
+	CompactedAt   uint64
+	Recall        []*v1.RecalledMemory
+	BusinessLine  string
+	ScheduleZones map[string]string
+	ReadMedia     MediaReader
+}
+
+type Plan struct {
+	Request        *model.Request
+	CompactThrough uint64
+	UsePrefix      bool
+}
+
+type Result struct {
+	Proposal *v1.Proposal
+	// Response 供旧 Run 事件投影记录用量、延迟与模型生成的内容。
+	Response *model.Response
+}

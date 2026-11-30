@@ -63,7 +63,7 @@ func runCall(t *testing.T, tool, args string) (*session.State, []*v1.Event, int)
 		Capabilities: []*v1.CapabilitySpec{{Name: "read_file", InputSchemaJson: `{"type":"object"}`}}}); err != nil {
 		t.Fatal(err)
 	}
-	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw,
+	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw},
 		Catalog: &capability.Catalog{Local: capability.NewRegistry(local("note", v1.Risk_RISK_LOW), local("send", v1.Risk_RISK_HIGH)), Nodes: dir}})
 
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
@@ -168,7 +168,7 @@ func TestMemoryPrecheckBeforeApproval(t *testing.T) {
 			}
 			gw := model.NewGateway()
 			gw.Register("v", callOnce{tool: "memory_save", args: string(args)})
-			w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw,
+			w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw},
 				Catalog: &capability.Catalog{Local: capability.NewRegistry(memory.Capabilities(mem)...)}})
 
 			// 待记住的内容只出现在界面上，不在用户原话中；否则即使 Check 被放到闸门之后，这个用例也可能通过。

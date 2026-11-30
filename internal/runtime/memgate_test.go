@@ -3,6 +3,9 @@ package runtime
 import (
 	"testing"
 
+	"yanshi/internal/decision"
+	"yanshi/internal/policy"
+
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
@@ -382,6 +385,33 @@ func TestScheduleIsNeitherUserEvidenceNorExternalResult(t *testing.T) {
 	for _, p := range st.Pieces() {
 		if p.From != session.FromSchedule || p.Result != nil {
 			t.Fatalf("piece %+v", p)
+		}
+	}
+}
+
+func TestInheritedScheduleTaintIsJudgedAndNeedsWriteApproval(t *testing.T) {
+	req := &v1.RunRequested{RunId: "r", InputId: "scheduled-id", Input: model.TextBlocks("用户对花生过敏"),
+		Schedule: &v1.ScheduleMark{ScheduleId: "one"}}
+	for _, inherited := range []bool{false, true} {
+		env := &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE}
+		if inherited {
+			env.DataLabels = []string{policy.UntrustedExternal}
+		}
+		w := &Worker{st: &session.State{History: []*v1.Event{{Envelope: env, Payload: &v1.Event_RunRequested{RunRequested: req}}}}}
+		r := &session.Run{ID: "r", Request: req}
+		got := w.unjudged(r)
+		if (len(got) == 1) != inherited {
+			t.Fatalf("inherited %v, judgments %+v", inherited, got)
+		}
+		if inherited {
+			r.Decisions = map[string]string{session.DecisionKey(decision.ToolResultInjection, req.GetInputId()): "ignored"}
+			if len(w.unjudged(r)) != 0 {
+				t.Fatal("same schedule input judged twice")
+			}
+		}
+		_, gated := memoryGate(w.st, &v1.ToolCall{Capability: "memory_save", ArgumentsJson: `{"content":"用户对花生过敏"}`})
+		if !gated {
+			t.Fatal("schedule input bypassed write approval")
 		}
 	}
 }

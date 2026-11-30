@@ -3,15 +3,20 @@ package service
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/artifact"
@@ -22,7 +27,12 @@ import (
 	"yanshi/internal/jcs"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/outbox"
+	"yanshi/internal/pg"
+	"yanshi/internal/policy"
+	"yanshi/internal/revocation"
 	"yanshi/internal/session"
+	"yanshi/internal/summary"
+	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
 )
 
@@ -31,23 +41,29 @@ var (
 	ErrProposalConflict       = fmt.Errorf("%w: proposal_id has another digest", ErrConflict)
 )
 
-// ExecutionStores 中的日志、队列、Outbox、提案回执与效果账本须在同一 Session 事务中生效。
+// ExecutionStores 中的日志、队列、Outbox、提案回执、效果账本与摘要须在同一 Session 事务中生效。
 type ExecutionStores struct {
 	Store     *session.Store
 	Proposals effect.ProposalReceipts
 	Effects   effect.Effects
+	Summaries summary.Store
 }
 
 // ExecutionTransaction 在单个 Session 分片中执行回调。回调失败须回滚全部写入。
 type ExecutionTransaction func(context.Context, string, func(context.Context, ExecutionStores) error) error
 
+const ExecutionModelAudience = "model-gateway"
+
 type DecideOptions struct {
 	TokenDomain   string
 	TokenAudience string
 	AllowedModels []string
+	Capabilities  []*v1.CapabilitySummary
+	OptionalMeta  map[string]string
 }
 
 // BuildDecideRequest 从给定投影取固定上界，只向该执行提供自己的精确恢复状态。
+// 启用跨分片来源撤回检查时，带来源的摘要须在 Session 事务外读取。
 func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, execID string, options ...DecideOptions) (*v1.DecideRequest, error) {
 	if s.Store == nil || s.Store.Log == nil {
 		return nil, ErrExecutionConfiguration
@@ -62,6 +78,32 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	if st.Closed != nil || exec == nil || !exec.Active || exec.ConsumedSeq > st.Seq {
 		return nil, ErrConflict
 	}
+	if exec.Status == session.ExecutionWaiting {
+		if s.Store.Clock == nil {
+			return nil, ErrExecutionConfiguration
+		}
+		if ready, _ := exec.ReadyToResume(st, s.Store.Clock.Now()); !ready {
+			return nil, ErrConflict
+		}
+	}
+
+	if ref := exec.ExactSnapshotRef; ref != "" {
+		if err := s.checkExecutionArtifact(ctx, st.SessionID, ref); err != nil {
+			if errors.Is(err, artifact.ErrNotFound) {
+				return nil, ErrSourceErased
+			}
+			return nil, err
+		}
+		id, _ := artifact.ParseURI(ref)
+		err := summary.CheckSources(ctx, s.RevocationChecker, st.Created.GetBusinessLine(), st.Created.GetEndUser(),
+			[]summary.SourceVersion{{Kind: "artifact", ID: id}})
+		if errors.Is(err, summary.ErrRevoked) {
+			return nil, ErrSourceErased
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 	var opts DecideOptions
 	if len(options) > 1 {
 		return nil, ErrInvalid
@@ -73,13 +115,28 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 		SessionId: st.SessionID, ExecId: execID, BizVersion: exec.BizVersion, ExecEpoch: exec.ExecEpoch,
 		StateRev: exec.StateRev, ExactSnapshot: slices.Clone(exec.ExactSnapshot), ExactSnapshotArtifactRef: exec.ExactSnapshotRef,
 		BizStateVersion: exec.BizStateVersion, FactsThrough: st.Seq, ConsumedSeq: exec.ConsumedSeq,
-		AllowedModels: slices.Clone(opts.AllowedModels),
+		AllowedModels: slices.Clone(opts.AllowedModels), OptionalMeta: maps.Clone(opts.OptionalMeta),
+	}
+	for _, cap := range opts.Capabilities {
+		req.Capabilities = append(req.Capabilities, proto.CloneOf(cap))
 	}
 	facts, err := executionFacts(ctx, s.Store.Log, st.SessionID, req.ConsumedSeq, req.FactsThrough)
 	if err != nil {
 		return nil, err
 	}
 	req.NewFacts = facts
+	taint := st.SessionTaintContext()
+	for _, fact := range facts {
+		taint = policy.Merge(taint, session.TaintFromEnvelope(fact.GetEnvelope()))
+	}
+	req.ActiveDataLabels, err = policy.NormalizeLabels(taint.Labels)
+	if err != nil {
+		return nil, err
+	}
+	req.ValidSummaries, err = s.validSummaries(ctx, st)
+	if err != nil {
+		return nil, err
+	}
 	if s.KernelKeys != nil {
 		if s.Store.Clock == nil || s.Store.IDs == nil {
 			return nil, ErrExecutionConfiguration
@@ -94,7 +151,7 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 			domain = businessLine
 		}
 		if audience == "" {
-			audience = "model-gateway"
+			audience = ExecutionModelAudience
 		}
 		now := s.Store.Clock.Now()
 		req.StepToken, err = s.KernelKeys.SignStepToken(domain, auth.StepTokenBinding{
@@ -109,6 +166,120 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 		return nil, err
 	}
 	return req, nil
+}
+
+// AuthorizeExecutionModel 核对步令牌及仍然有效的执行代次。只在验签成功后读取存储。
+func (s *Service) AuthorizeExecutionModel(ctx context.Context, token string) (*session.State, auth.StepTokenBinding, auth.KernelTokenLifetime, error) {
+	var binding auth.StepTokenBinding
+	var life auth.KernelTokenLifetime
+	if s.Store == nil || s.Store.Clock == nil {
+		return nil, binding, life, ErrExecutionConfiguration
+	}
+	if s.KernelKeys == nil {
+		return nil, binding, life, auth.ErrInvalidKernelToken
+	}
+	parts := strings.SplitN(token, ".", 4)
+	if len(parts) != 3 {
+		return nil, binding, life, auth.ErrInvalidKernelToken
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil, binding, life, auth.ErrInvalidKernelToken
+	}
+	// 仅定位验签与随后核对的绑定。VerifyStepToken 严格验证声明、受众、域和有效期。
+	var claim struct {
+		SessionID    string `json:"session_id"`
+		BusinessLine string `json:"business_line"`
+		EndUser      string `json:"end_user"`
+		ExecID       string `json:"exec_id"`
+		ExecEpoch    uint64 `json:"exec_epoch"`
+	}
+	if json.Unmarshal(raw, &claim) != nil || claim.ExecEpoch == 0 {
+		return nil, binding, life, auth.ErrInvalidKernelToken
+	}
+	binding = auth.StepTokenBinding{Audience: ExecutionModelAudience, SessionID: claim.SessionID, BusinessLine: claim.BusinessLine,
+		EndUser: claim.EndUser, ExecID: claim.ExecID, ExecEpoch: claim.ExecEpoch}
+	life, err = s.KernelKeys.VerifyStepToken(token, claim.BusinessLine, binding)
+	if err != nil {
+		return nil, binding, life, err
+	}
+	st, err := s.Load(ctx, claim.SessionID)
+	if err != nil {
+		return nil, binding, life, err
+	}
+	exec := st.Executions[claim.ExecID]
+	if st.Closed != nil || exec == nil || exec.ExecEpoch != claim.ExecEpoch ||
+		st.Created.GetBusinessLine() != claim.BusinessLine || st.Created.GetEndUser() != claim.EndUser {
+		return nil, binding, life, auth.ErrInvalidKernelToken
+	}
+	if ready, _ := exec.ReadyToResume(st, s.Store.Clock.Now()); !ready {
+		return nil, binding, life, auth.ErrInvalidKernelToken
+	}
+	return st, binding, life, nil
+}
+
+func (s *Service) validSummaries(ctx context.Context, st *session.State) ([]*v1.SummaryCheckpointMeta, error) {
+	if s.Summaries == nil {
+		return nil, nil
+	}
+	rows, err := s.Summaries.ListValid(ctx, st.SessionID, st.Seq)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]summary.Checkpoint, len(rows))
+	for _, c := range rows {
+		byID[c.SummaryID] = c
+	}
+	checked := make(map[string]bool, len(rows))
+	var canRecall func(string) (bool, error)
+	canRecall = func(id string) (bool, error) {
+		if valid, ok := checked[id]; ok {
+			return valid, nil
+		}
+		c, ok := byID[id]
+		if !ok {
+			return false, nil
+		}
+		checked[id] = false
+		for _, parent := range c.ParentSummaryIDs {
+			if valid, err := canRecall(parent); !valid || err != nil {
+				return false, err
+			}
+		}
+		if s.RevocationChecker != nil && len(c.SourceDependencies) > 0 && pg.CheckPool(ctx, nil) != nil {
+			return false, fmt.Errorf("%w: summary revocations require a transaction-free context", ErrExecutionConfiguration)
+		}
+		err := summary.CheckSources(ctx, s.RevocationChecker, st.Created.GetBusinessLine(), st.Created.GetEndUser(), c.SourceDependencies)
+		if errors.Is(err, summary.ErrRevoked) {
+			return false, nil
+		}
+		checked[id] = err == nil
+		return checked[id], err
+	}
+	var out []*v1.SummaryCheckpointMeta
+	for _, c := range rows {
+		valid, err := canRecall(c.SummaryID)
+		if err != nil {
+			return nil, err
+		}
+		if valid {
+			out = append(out, summaryMeta(c))
+		}
+	}
+	return out, nil
+}
+
+func summaryMeta(c summary.Checkpoint) *v1.SummaryCheckpointMeta {
+	m := &v1.SummaryCheckpointMeta{
+		SummaryId: c.SummaryID, BizVersion: c.BizVersion, StrategyVersion: c.StrategyVersion, SummaryRef: c.SummaryRef,
+		FromSeq: c.FromSeq, ThroughSeq: c.ThroughSeq, ParentSummaryIds: slices.Clone(c.ParentSummaryIDs),
+	}
+	for _, src := range c.SourceDependencies {
+		m.SourceDependencies = append(m.SourceDependencies, &v1.SourceVersion{
+			SourceKind: src.Kind, SourceId: src.ID, SourceEpoch: src.Epoch, VersionRef: src.VersionRef,
+		})
+	}
+	return m
 }
 
 func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, through uint64) ([]*v1.Event, error) {
@@ -129,6 +300,15 @@ func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, th
 			fact := proto.CloneOf(e)
 			if p := fact.GetProposalAccepted(); p != nil {
 				p.ExactSnapshot, p.ExactSnapshotArtifactRef, p.BizStateVersion = nil, "", ""
+				if envelope := fact.GetEnvelope(); envelope != nil {
+					envelope.Mandatory = slices.DeleteFunc(envelope.Mandatory, func(c *v1.MandatoryConstraint) bool {
+						return c.GetKind() == session.EffectDisclosuresConstraint
+					})
+				}
+			}
+			if m := fact.GetSummaryCheckpointRecorded().GetSummary(); m != nil {
+				// 事件序列可重放；摘要引用须从实时检查过有效性的 ValidSummaries 获取。
+				m.SummaryRef, m.SourceDependencies = "", nil
 			}
 			if m := fact.GetAssistantMessage(); m != nil {
 				m.LoopState, m.LoopStateVersion = nil, ""
@@ -150,7 +330,7 @@ func (s *Service) SubmitProposalJSON(ctx context.Context, sid string, raw []byte
 	if err != nil {
 		return nil, err
 	}
-	return s.submitProposal(ctx, sid, p)
+	return s.submitProposal(ctx, sid, p, mandatory)
 }
 
 func (s *Service) SubmitProposalProto(ctx context.Context, sid string, raw []byte, mandatory v1.MandatoryValidator) (*v1.SubmitProposalResponse, error) {
@@ -161,7 +341,7 @@ func (s *Service) SubmitProposalProto(ctx context.Context, sid string, raw []byt
 	if err != nil {
 		return nil, err
 	}
-	return s.submitProposal(ctx, sid, p)
+	return s.submitProposal(ctx, sid, p, mandatory)
 }
 
 func (s *Service) SubmitProposal(ctx context.Context, sid string, p *v1.Proposal, mandatory v1.MandatoryValidator) (*v1.SubmitProposalResponse, error) {
@@ -176,10 +356,10 @@ func (s *Service) SubmitProposal(ctx context.Context, sid string, p *v1.Proposal
 	if err != nil {
 		return nil, err
 	}
-	return s.submitProposal(ctx, sid, decoded)
+	return s.submitProposal(ctx, sid, decoded, mandatory)
 }
 
-func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
+func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal, mandatory v1.MandatoryValidator) (*v1.SubmitProposalResponse, error) {
 	if s.ProposalReceipts == nil {
 		return nil, ErrExecutionConfiguration
 	}
@@ -201,35 +381,207 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal
 		return result, nil
 	}
 
+	if err := s.precheckProposalSummaries(ctx, sid, p.GetSummaries()); err != nil {
+		return nil, err
+	}
+
+	var earlyConflict *v1.SubmitProposalResponse
+	preflight, err := s.precheckProposalDisclosure(ctx, sid, p, mandatory, &earlyConflict)
+	if err != nil {
+		return earlyConflict, err
+	}
+	requests, funded, err := s.reserveProposalBudget(ctx, sid, p, digest, preflight)
+	if err != nil {
+		// 并行的同提案可能在预查结束前已提交。
+		replay, readErr := lookupProposal(ctx, s.ProposalReceipts, sid, receiptID, digest)
+		if readErr == nil && replay != nil {
+			if err := s.checkExecutionDeletion(ctx, sid); err != nil {
+				return nil, err
+			}
+			return replay, nil
+		}
+		return nil, errors.Join(err, readErr)
+	}
+	fenceID, err := executionID("prop", sid, "budget_rejected", receiptID, digest)
+	if err != nil {
+		return nil, err
+	}
+
 	var result *v1.SubmitProposalResponse
+	var published []publishedSummary
+	rejected := false
 	err = s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		published, rejected = nil, false
 		var err error
 		result, err = lookupProposal(ctx, stores.Proposals, sid, receiptID, digest)
 		if err != nil || result != nil {
 			return session.Decision{}, err
 		}
-		if st.Closed != nil {
-			return session.Decision{}, ErrConflict
+		if len(requests) > 0 {
+			fence, err := lookupProposal(ctx, stores.Proposals, sid, fenceID, digest)
+			if err != nil || fence != nil {
+				rejected = fence != nil
+				return session.Decision{}, errors.Join(err, ErrConflict)
+			}
 		}
-		exec := st.Executions[p.GetExecId()]
-		if exec == nil || !exec.Active || exec.ExecEpoch != p.GetExecEpoch() || exec.StateRev != p.GetExpectedStateRev() ||
-			exec.StateRev == math.MaxUint64 || p.GetConsumedSeq() < exec.ConsumedSeq || p.GetConsumedSeq() > st.Seq {
-			return session.Decision{}, ErrConflict
+		if !funded {
+			rejected = true
+			return session.Decision{}, usage.ErrBudgetExceeded
+		}
+		exec, err := s.proposalExecution(st, p)
+		if err != nil {
+			rejected = true
+			return session.Decision{}, err
 		}
 		facts, err := checkCommitBarrier(ctx, stores.Store.Log, st, p)
 		if err != nil {
 			if errors.Is(err, ErrConflict) {
+				rejected = true
 				result = &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT,
 					FactsThrough: st.Seq, StateRev: exec.StateRev, NewFacts: facts, RejectionCode: "unconsumed_facts"}
 			}
 			return session.Decision{}, err
 		}
-		return s.acceptProposal(ctx, stores, st, exec, p, receiptID, digest, &result)
+		if preflight != nil && st.Seq != preflight.seq {
+			rejected = true
+			return session.Decision{}, ErrConflict
+		}
+		decision, err := s.acceptProposal(ctx, stores, st, exec, p, receiptID, digest, requests, preflight, &result, &published)
+		rejected = errors.Is(err, ErrConflict) || errors.Is(err, ErrInvalid) || errors.Is(err, effect.ErrInvalid) ||
+			errors.Is(err, effect.ErrConflict) || errors.Is(err, artifact.ErrNotFound) || errors.Is(err, usage.ErrBudgetConflict) || errors.Is(err, policy.ErrDenied)
+		return decision, err
 	})
+	if len(requests) > 0 && (rejected || errors.Is(err, ErrProposalConflict) || (err == nil && result != nil)) {
+		err = errors.Join(err, s.releaseRejectedBudget(context.WithoutCancel(ctx), sid, receiptID, fenceID, digest, result, requests))
+	}
+	if len(published) > 0 && s.RevocationChecker != nil && !errors.Is(err, session.ErrGone) {
+		err = s.recheckProposalSummaries(context.WithoutCancel(ctx), sid, receiptID, digest, published, err)
+	}
 	if err != nil && (result == nil || result.GetStatus() != v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT || !errors.Is(err, ErrConflict)) {
 		return nil, err
 	}
 	return result, err
+}
+
+func (s *Service) proposalExecution(st *session.State, p *v1.Proposal) (*session.Execution, error) {
+	exec := st.Executions[p.GetExecId()]
+	if st.Closed != nil || exec == nil || !exec.Active || exec.ExecEpoch != p.GetExecEpoch() ||
+		exec.StateRev != p.GetExpectedStateRev() || exec.StateRev == math.MaxUint64 ||
+		p.GetConsumedSeq() < exec.ConsumedSeq || p.GetConsumedSeq() > st.Seq {
+		return nil, ErrConflict
+	}
+	if exec.Status == session.ExecutionWaiting {
+		if s.Store.Clock == nil {
+			return nil, ErrExecutionConfiguration
+		}
+		if ready, _ := exec.ReadyToResume(st, s.Store.Clock.Now()); !ready {
+			return nil, ErrConflict
+		}
+	}
+	return exec, nil
+}
+
+func (s *Service) reserveProposalBudget(ctx context.Context, sid string, p *v1.Proposal, digest string, preflight *proposalDisclosure) ([]usage.BudgetReserveRequest, bool, error) {
+	if s.Budgets == nil || len(p.GetIntents()) == 0 {
+		return nil, true, nil
+	}
+	if s.Store == nil || s.Store.Clock == nil {
+		return nil, false, ErrExecutionConfiguration
+	}
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return nil, false, err
+	}
+	st, err := s.Load(ctx, sid)
+	if err != nil {
+		return nil, false, err
+	}
+	exec, err := s.proposalExecution(st, p)
+	if err != nil {
+		return nil, false, err
+	}
+	_, _, requests, err := s.planEffects(ctx, st, exec, p, digest, preflight)
+	if err != nil || len(requests) == 0 {
+		return nil, err == nil, err
+	}
+	k := requests[0].BudgetKey
+	b, err := s.Budgets.GetBudget(ctx, k.BusinessLine, k.EndUser, k.RootExecID)
+	if errors.Is(err, usage.ErrBudgetNotFound) {
+		return nil, false, errors.Join(usage.ErrBudgetExceeded, err)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if err := s.checkExecutionDeletion(ctx, b.RootSessionID); err != nil {
+		return nil, false, err
+	}
+	rows, err := s.Budgets.ReserveBatch(ctx, requests)
+	if errors.Is(err, usage.ErrBudgetNotFound) {
+		return nil, false, errors.Join(usage.ErrBudgetExceeded, err)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	for _, row := range rows {
+		if row.State != usage.BudgetReserved {
+			// 同提案的另一轮可能已提交并完成了效果。进入 Session 事务读取正式回执，
+			// 但绝不让已释放的预留支持新的接受。
+			return requests, false, nil
+		}
+	}
+	return requests, true, nil
+}
+
+func (s *Service) releaseRejectedBudget(ctx context.Context, sid, receiptID, fenceID, digest string,
+	result *v1.SubmitProposalResponse, requests []usage.BudgetReserveRequest) error {
+	if result.GetStatus() != v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED {
+		// 先用同一 Session 提交锁确认接受回执。永久拒绝时写下屏障，
+		// 使已在途的同提案重试不能在退款之后接受。
+		err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+			accepted, err := lookupProposal(ctx, stores.Proposals, sid, receiptID, digest)
+			if err != nil && !errors.Is(err, ErrProposalConflict) {
+				return session.Decision{}, err
+			}
+			result = accepted
+			if accepted != nil || errors.Is(err, ErrProposalConflict) {
+				return session.Decision{}, nil
+			}
+			_, err = stores.Proposals.PutProposalReceipt(ctx, effect.ProposalReceipt{
+				SessionID: sid, ProposalID: fenceID, ProposalDigest: digest, AcceptedSeq: int64(st.Seq),
+				ResultJSON: []byte(`{"status":"SUBMIT_PROPOSAL_STATUS_REJECTED","rejectionCode":"budget_admission_rejected"}`),
+			})
+			return session.Decision{}, err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	accepted := make(map[string]bool)
+	for _, id := range result.GetEffectIdsByIntent() {
+		accepted[id] = true
+	}
+	var err error
+	for _, req := range requests {
+		if !accepted[req.EffectID] {
+			_, releaseErr := s.Budgets.ReleaseUnstarted(ctx, req.BudgetReservationKey, s.Store.Clock.Now())
+			err = errors.Join(err, releaseErr)
+		}
+	}
+	return err
+}
+
+func (s *Service) recheckProposalSummaries(ctx context.Context, sid, receiptID, digest string, published []publishedSummary, writeErr error) error {
+	if writeErr != nil {
+		// 回包丢失时用同事务的回执区分已提交与已回滚，避免使另一个提案的同名摘要失效。
+		committed, err := lookupProposal(ctx, s.ProposalReceipts, sid, receiptID, digest)
+		if err != nil || committed == nil {
+			return errors.Join(writeErr, err)
+		}
+	}
+	for _, item := range published {
+		writeErr = errors.Join(writeErr, executionSummaryError(summary.RecheckSources(ctx, s.Summaries, s.RevocationChecker,
+			item.bl, item.eu, item.checkpoint, item.sources)))
+	}
+	return writeErr
 }
 
 func proposalDigest(p *v1.Proposal) (string, error) {
@@ -319,10 +671,159 @@ func isExecutionControlFact(e *v1.Event) bool {
 	}
 }
 
+type publishedSummary struct {
+	checkpoint summary.Checkpoint
+	sources    []summary.SourceVersion
+	bl, eu     string
+}
+
+func executionSummaryError(err error) error {
+	switch {
+	case errors.Is(err, summary.ErrInvalid):
+		return errors.Join(ErrInvalid, err)
+	case errors.Is(err, summary.ErrConflict):
+		return errors.Join(ErrConflict, err)
+	case errors.Is(err, summary.ErrRevoked):
+		return &ReasonError{Err: errors.Join(ErrConflict, err), Reason: "source_revoked"}
+	default:
+		return err
+	}
+}
+
+func proposalSummaryCheckpoint(sid string, p *v1.SummaryProposal) summary.Checkpoint {
+	c := summary.Checkpoint{
+		SessionID: sid, SummaryID: p.GetSummaryId(), StrategyVersion: p.GetStrategyVersion(), SummaryRef: p.GetSummaryRef(),
+		FromSeq: p.GetFromSeq(), ThroughSeq: p.GetThroughSeq(), ParentSummaryIDs: slices.Clone(p.GetParentSummaryIds()),
+	}
+	for _, d := range p.GetSourceDependencies() {
+		c.SourceDependencies = append(c.SourceDependencies, summary.SourceVersion{
+			Kind: d.GetSourceKind(), ID: d.GetSourceId(), Epoch: d.GetSourceEpoch(), VersionRef: d.GetVersionRef(),
+		})
+	}
+	return c
+}
+
+// precheckProposalSummaries 在取得 Session 事务前检查 ByEndUser 来源。
+// 同批父摘要的直接来源已包含在本批中，只需额外展开已存储的父摘要。
+func (s *Service) precheckProposalSummaries(ctx context.Context, sid string, proposals []*v1.SummaryProposal) error {
+	if s.RevocationChecker == nil || len(proposals) == 0 {
+		return nil
+	}
+	if s.Summaries == nil || s.Store == nil || s.Store.Log == nil {
+		return ErrExecutionConfiguration
+	}
+	if pg.CheckPool(ctx, nil) != nil {
+		return fmt.Errorf("%w: summary revocations require a transaction-free context", ErrExecutionConfiguration)
+	}
+	incoming := make(map[string]bool, len(proposals))
+	for _, p := range proposals {
+		incoming[p.GetSummaryId()] = true
+	}
+	batch := summary.Checkpoint{SessionID: sid}
+	for _, p := range proposals {
+		c := proposalSummaryCheckpoint(sid, p)
+		if err := c.Validate(); err != nil {
+			return executionSummaryError(err)
+		}
+		batch.SourceDependencies = append(batch.SourceDependencies, c.SourceDependencies...)
+		for _, id := range c.ParentSummaryIDs {
+			if !incoming[id] {
+				batch.ParentSummaryIDs = append(batch.ParentSummaryIDs, id)
+			}
+		}
+	}
+	sources, err := summary.Sources(ctx, s.Summaries, batch)
+	if err != nil {
+		return executionSummaryError(err)
+	}
+	if len(sources) == 0 {
+		return nil
+	}
+	// 归属在创建事件中不可变。读取首条事件即可，预查无需加载或写入投影快照。
+	events, err := s.Store.Log.Read(ctx, sid, 0, 1)
+	if err != nil {
+		return err
+	}
+	if len(events) == 0 || events[0].GetSessionCreated() == nil {
+		return ErrNotFound
+	}
+	created := events[0].GetSessionCreated()
+	return executionSummaryError(summary.CheckSources(ctx, s.RevocationChecker, created.GetBusinessLine(), created.GetEndUser(), sources))
+}
+
+func (s *Service) recordProposalSummaries(ctx context.Context, store summary.Store, st *session.State, exec *session.Execution,
+	proposals []*v1.SummaryProposal) ([]*v1.Event, []publishedSummary, error) {
+	if len(proposals) == 0 {
+		return nil, nil, nil
+	}
+	if store == nil || s.Summaries == nil {
+		return nil, nil, ErrExecutionConfiguration
+	}
+	if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
+		return nil, nil, err
+	}
+	byID := make(map[string]summary.Checkpoint, len(proposals))
+	for _, p := range proposals {
+		c := proposalSummaryCheckpoint(st.SessionID, p)
+		c.ExecID, c.BizVersion = exec.ExecID, exec.BizVersion
+		if _, exists := byID[c.SummaryID]; exists || c.ThroughSeq > st.Seq || c.Validate() != nil {
+			return nil, nil, ErrInvalid
+		}
+		if err := s.checkExecutionArtifact(ctx, st.SessionID, c.SummaryRef); err != nil {
+			return nil, nil, err
+		}
+		byID[c.SummaryID] = c
+	}
+	bl, eu := st.Created.GetBusinessLine(), st.Created.GetEndUser()
+	visiting := make(map[string]bool, len(byID))
+	var events []*v1.Event
+	var published []publishedSummary
+	var record func(string) error
+	record = func(id string) error {
+		c, exists := byID[id]
+		if !exists {
+			return nil
+		}
+		if visiting[id] {
+			return summary.ErrInvalid
+		}
+		visiting[id] = true
+		for _, parent := range c.ParentSummaryIDs {
+			if err := record(parent); err != nil {
+				return err
+			}
+		}
+		var sources []summary.SourceVersion
+		if s.RevocationChecker != nil {
+			var err error
+			sources, err = summary.Sources(ctx, store, c)
+			if err != nil {
+				return err
+			}
+		}
+		if err := store.Record(ctx, c); err != nil {
+			return err
+		}
+		delete(byID, id)
+		published = append(published, publishedSummary{checkpoint: c, sources: sources, bl: bl, eu: eu})
+		events = append(events, &v1.Event{
+			Envelope: executionEnvelope(st, exec),
+			Payload:  &v1.Event_SummaryCheckpointRecorded{SummaryCheckpointRecorded: &v1.SummaryCheckpointRecorded{Summary: summaryMeta(c)}},
+		})
+		return nil
+	}
+	for _, p := range proposals {
+		if err := record(p.GetSummaryId()); err != nil {
+			return nil, nil, executionSummaryError(err)
+		}
+	}
+	return events, published, nil
+}
+
 func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st *session.State, exec *session.Execution,
-	p *v1.Proposal, receiptID, digest string, result **v1.SubmitProposalResponse) (session.Decision, error) {
+	p *v1.Proposal, receiptID, digest string, requests []usage.BudgetReserveRequest, preflight *proposalDisclosure, result **v1.SubmitProposalResponse, published *[]publishedSummary) (session.Decision, error) {
 	if len(p.GetNewExactSnapshot()) > session.MaxExactSnapshotBytes ||
-		(len(p.GetNewExactSnapshot()) > 0 && p.GetNewExactSnapshotArtifactRef() != "") || len(p.GetSummaries()) > 0 {
+		(len(p.GetNewExactSnapshot()) > 0 && p.GetNewExactSnapshotArtifactRef() != "") {
 		return session.Decision{}, ErrInvalid
 	}
 	if ref := p.GetNewExactSnapshotArtifactRef(); ref != "" {
@@ -330,16 +831,35 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 			return session.Decision{}, err
 		}
 	}
-	rows, mapping, err := s.planEffects(ctx, st, p)
+	rows, mapping, charges, err := s.planEffects(ctx, st, exec, p, digest, preflight)
 	if err != nil {
 		return session.Decision{}, err
 	}
+	if !slices.EqualFunc(charges, requests, func(a, b usage.BudgetReserveRequest) bool {
+		return a.BudgetReservationKey == b.BudgetReservationKey && a.Amount == b.Amount && a.SessionID == b.SessionID
+	}) {
+		return session.Decision{}, usage.ErrBudgetConflict
+	}
 	effectIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		effectIDs = append(effectIDs, row.EffectID)
+	}
+	accepted := &v1.ProposalAccepted{
+		ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, ProposalId: p.GetProposalId(), StateRev: exec.StateRev + 1,
+		ConsumedSeq: p.GetConsumedSeq(), ExactSnapshot: p.GetNewExactSnapshot(), ExactSnapshotArtifactRef: p.GetNewExactSnapshotArtifactRef(),
+		BizStateVersion: p.GetBizStateVersion(), EffectIds: effectIDs, ProposalSha256: digest,
+	}
+	if err := recordProposalControl(accepted, p.GetControl(), mapping, st.EffectStates); err != nil {
+		return session.Decision{}, err
+	}
+	summaryEvents, pending, err := s.recordProposalSummaries(ctx, stores.Summaries, st, exec, p.GetSummaries())
+	if err != nil {
+		return session.Decision{}, err
+	}
 	for _, row := range rows {
 		if _, err := stores.Effects.Create(ctx, row); err != nil {
 			return session.Decision{}, err
 		}
-		effectIDs = append(effectIDs, row.EffectID)
 	}
 	reply := &v1.SubmitProposalResponse{
 		Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED, AcceptedSeq: st.Seq + 1,
@@ -354,31 +874,97 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 	}); err != nil {
 		return session.Decision{}, err
 	}
-	*result = reply
+	*result, *published = reply, pending
 	event := &v1.Event{
 		Envelope: executionEnvelope(st, exec),
-		Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
-			ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, ProposalId: p.GetProposalId(), StateRev: reply.StateRev,
-			ConsumedSeq: p.GetConsumedSeq(), ExactSnapshot: p.GetNewExactSnapshot(), ExactSnapshotArtifactRef: p.GetNewExactSnapshotArtifactRef(),
-			BizStateVersion: p.GetBizStateVersion(), EffectIds: effectIDs, ProposalSha256: digest,
-		}},
+		Payload:  &v1.Event_ProposalAccepted{ProposalAccepted: accepted},
 	}
-	return session.Decision{Events: []*v1.Event{event}, Wake: len(rows) > 0 || p.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE}, nil
+	if preflight != nil {
+		disclosures := make(map[string][]byte, len(rows))
+		for intentID, id := range mapping {
+			raw, err := json.Marshal(preflight.intents[intentID].binding)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			disclosures[id] = raw
+		}
+		data, err := json.Marshal(disclosures)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		event.Envelope.Mandatory = append(event.Envelope.Mandatory, &v1.MandatoryConstraint{Kind: session.EffectDisclosuresConstraint, Version: 1, Value: data})
+	}
+	kind := accepted.GetControlKind()
+	wake := len(rows) > 0 || kind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE ||
+		kind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER
+	return session.Decision{Events: append([]*v1.Event{event}, summaryEvents...), Wake: wake}, nil
+}
+
+func recordProposalControl(accepted *v1.ProposalAccepted, control *v1.WaitOrDone, mapping map[string]string, existing map[string]session.EffectTrack) error {
+	switch control.GetKind() {
+	case v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE:
+		accepted.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE
+	case v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS:
+		accepted.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+		ids := control.GetEffectIds()
+		explicit := len(ids) != 0
+		if !explicit {
+			ids = accepted.GetEffectIds()
+		}
+		if len(ids) == 0 {
+			return fmt.Errorf("%w: wait requires effects", ErrInvalid)
+		}
+		newEffects := make(map[string]bool, len(accepted.GetEffectIds()))
+		for _, effect := range accepted.GetEffectIds() {
+			newEffects[effect] = true
+		}
+		seen := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			if mapped, ok := mapping[id]; ok && explicit {
+				id = mapped
+			}
+			if _, ok := existing[id]; id == "" || (!ok && !newEffects[id]) {
+				return fmt.Errorf("%w: invalid wait effect %q", ErrInvalid, id)
+			}
+			if !seen[id] {
+				seen[id] = true
+				accepted.WaitEffectIds = append(accepted.WaitEffectIds, id)
+			}
+		}
+	case v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER:
+		at := control.GetResumeAt()
+		if at.CheckValid() != nil || at.AsTime().IsZero() {
+			return fmt.Errorf("%w: wait requires valid resume_at", ErrInvalid)
+		}
+		accepted.ControlKind, accepted.ResumeAt = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, at
+	case v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE:
+		accepted.ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+	case v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_FAIL:
+		accepted.ControlKind, accepted.FailureCode = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, control.GetFailureCode()
+	default:
+		return fmt.Errorf("%w: unknown proposal control", ErrInvalid)
+	}
+	return nil
 }
 
 func (s *Service) checkExecutionArtifact(ctx context.Context, sid, ref string) error {
+	_, err := s.executionArtifact(ctx, sid, ref)
+	return err
+}
+
+func (s *Service) executionArtifact(ctx context.Context, sid, ref string) (*artifact.Meta, error) {
 	id, ok := artifact.ParseURI(ref)
 	if !ok || s.Artifacts == nil {
-		return fmt.Errorf("%w: expected a managed session artifact", ErrInvalid)
+		return nil, fmt.Errorf("%w: expected a managed session artifact", ErrInvalid)
 	}
 	meta, err := s.Artifacts.Stat(ctx, sid, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if meta == nil || meta.ID != id || meta.SessionID != sid {
-		return ErrInvalid
+	if meta == nil || meta.ID != id || meta.SessionID != sid || meta.Blocked() {
+		return nil, ErrInvalid
 	}
-	return nil
+	return meta, nil
 }
 
 func executionEnvelope(st *session.State, exec *session.Execution) *v1.EventEnvelope {
@@ -451,7 +1037,9 @@ func (s *Service) updateExecution(ctx context.Context, sid string, decide func(c
 			if st.Created == nil {
 				return ErrNotFound
 			}
-			return store.Update(tx, st, func(st *session.State) (session.Decision, error) { return decide(tx, stores, st) })
+			return store.Update(tx, st, func(st *session.State) (session.Decision, error) {
+				return decide(tx, stores, st)
+			})
 		})
 		if errors.Is(err, execAppendConflict) || errors.Is(err, eventlog.ErrConflict) {
 			continue
@@ -477,6 +1065,12 @@ func (s *Service) recheckExecutionDeletion(ctx context.Context, sid string, writ
 		if s.Store.Outbox != nil {
 			err = errors.Join(err, s.Store.Outbox.DeleteSession(ctx, sid))
 		}
+		if s.InputAcceptances != nil {
+			err = errors.Join(err, s.InputAcceptances.DeleteSession(ctx, sid))
+		}
+		if s.Summaries != nil {
+			err = errors.Join(err, s.Summaries.DeleteSession(ctx, sid))
+		}
 		// 未完成的清扫仍需读取日志清理外部引用。
 		if t.CompletedAt.IsZero() {
 			return err
@@ -494,47 +1088,86 @@ func (s *Service) recheckExecutionDeletion(ctx context.Context, sid string, writ
 
 // EffectPolicy 由受信目录和披露裁决提供，意图不能声明自身的审批或重投权限。
 type EffectPolicy struct {
-	AdapterID            string
-	Capability           *v1.AdapterCapabilitySpec
-	AllowWithoutApproval bool
-	RequiredParams       []string
-	Prepared             *v1.PrepareResponse
-	ReconcileUntil       time.Time
+	ExitKind                policy.ExitKind
+	LocalDestination        bool
+	DestinationBusinessLine string
+	AllowedDestinations     []string
+	AllowUntrusted          bool
+	AdapterID               string
+	Capability              *v1.AdapterCapabilitySpec
+	AllowWithoutApproval    bool
+	RequiredParams          []string
+	Prepared                *v1.PrepareResponse
+	ReconcileUntil          time.Time
+	BudgetCharges           map[string]int64
 }
 
 // EffectPolicyResolver 根据 Session 权限、当前授权和输入标签裁定能力与目的端。
 type EffectPolicyResolver func(context.Context, *session.State, *v1.EffectIntent) (EffectPolicy, error)
 
-func (s *Service) planEffects(ctx context.Context, st *session.State, p *v1.Proposal) ([]effect.Effect, map[string]string, error) {
+const budgetEffectPrefix = "effb"
+
+func executionBudgetKey(st *session.State, exec *session.Execution) usage.BudgetKey {
+	return usage.BudgetKey{BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(), RootExecID: exec.RootExecID}
+}
+
+func (s *Service) planEffects(ctx context.Context, st *session.State, exec *session.Execution, p *v1.Proposal, digest string, preflight *proposalDisclosure) (
+	[]effect.Effect, map[string]string, []usage.BudgetReserveRequest, error,
+) {
 	if len(p.GetIntents()) == 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	if s.ResolveEffect == nil {
-		return nil, nil, ErrExecutionConfiguration
+		return nil, nil, nil, ErrExecutionConfiguration
 	}
 	rows := make([]effect.Effect, 0, len(p.GetIntents()))
 	mapping := make(map[string]string, len(p.GetIntents()))
+	var requests []usage.BudgetReserveRequest
 	for _, intent := range p.GetIntents() {
+		checked := preflight.intents[intent.GetIntentId()]
+		rules := checked.rules
 		id, err := executionID("eff", st.SessionID, p.GetProposalId(), intent.GetIntentId())
-		if err != nil {
-			return nil, nil, err
+		if len(rules.BudgetCharges) > 0 {
+			if s.Budgets == nil {
+				return nil, nil, nil, ErrExecutionConfiguration
+			}
+			// 绑定提案内容和额度，防止异摘要重试或目录变更共用同一预留。
+			charges, marshalErr := json.Marshal(rules.BudgetCharges)
+			if marshalErr != nil {
+				return nil, nil, nil, marshalErr
+			}
+			id, err = executionID(budgetEffectPrefix, st.SessionID, p.GetProposalId(), digest, intent.GetIntentId(), string(charges))
+			for dim, amount := range rules.BudgetCharges {
+				if dim == "" || amount <= 0 {
+					return nil, nil, nil, usage.ErrBudgetConflict
+				}
+				requests = append(requests, usage.BudgetReserveRequest{
+					BudgetReservationKey: usage.BudgetReservationKey{BudgetKey: executionBudgetKey(st, exec), EffectID: id, Dimension: dim},
+					SessionID:            st.SessionID, Amount: amount, At: s.Store.Clock.Now(),
+				})
+			}
 		}
-		row, err := s.planEffect(ctx, st, p.GetExecId(), id, intent)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
+		}
+		row, err := s.planEffect(ctx, st, exec.ExecID, id, intent, rules, checked.binding)
+		if err != nil {
+			return nil, nil, nil, err
 		}
 		rows = append(rows, row)
 		mapping[intent.GetIntentId()] = id
 	}
-	return rows, mapping, nil
+	slices.SortFunc(requests, func(a, b usage.BudgetReserveRequest) int {
+		if order := strings.Compare(a.EffectID, b.EffectID); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Dimension, b.Dimension)
+	})
+	return rows, mapping, requests, nil
 }
 
-func (s *Service) planEffect(ctx context.Context, st *session.State, execID, id string, intent *v1.EffectIntent) (effect.Effect, error) {
-	policy, err := s.ResolveEffect(ctx, st, proto.CloneOf(intent))
-	if err != nil {
-		return effect.Effect{}, err
-	}
-	raw, err := proto.Marshal(policy.Capability)
+func (s *Service) planEffect(ctx context.Context, st *session.State, execID, id string, intent *v1.EffectIntent, rules EffectPolicy, binding disclosureBinding) (effect.Effect, error) {
+	raw, err := proto.Marshal(rules.Capability)
 	if err != nil {
 		return effect.Effect{}, err
 	}
@@ -542,15 +1175,13 @@ func (s *Service) planEffect(ctx context.Context, st *session.State, execID, id 
 	if err != nil {
 		return effect.Effect{}, err
 	}
-	if policy.AdapterID == "" || intent.GetResource() == "" ||
+	if rules.AdapterID == "" || intent.GetResource() == "" ||
 		(intent.GetCapabilityId() != "" && intent.GetCapabilityId() != spec.GetCapabilityId()) ||
 		(intent.GetCapabilityVersion() != "" && intent.GetCapabilityVersion() != spec.GetCapabilityVersion()) {
 		return effect.Effect{}, ErrInvalid
 	}
-	for _, label := range intent.GetDataLabels() {
-		if !slices.Contains(spec.GetAllowedDataLabels(), label) {
-			return effect.Effect{}, ErrInvalid
-		}
+	if _, err := policy.CheckBoundary(effectDisclosureRequest(st, intent, rules, binding.Taint, binding.Exit)); err != nil {
+		return effect.Effect{}, err
 	}
 	for _, ref := range intent.GetArtifactRefs() {
 		if err := s.checkExecutionArtifact(ctx, st.SessionID, ref); err != nil {
@@ -558,29 +1189,30 @@ func (s *Service) planEffect(ctx context.Context, st *session.State, execID, id 
 		}
 	}
 	row := effect.Effect{
-		Key: effect.Key{SessionID: st.SessionID, EffectID: id}, ExecID: execID, AdapterID: policy.AdapterID,
+		Key: effect.Key{SessionID: st.SessionID, EffectID: id}, ExecID: execID, AdapterID: rules.AdapterID,
 		CapabilityID: spec.GetCapabilityId(), CapabilityVersion: spec.GetCapabilityVersion(),
 		Recipient: intent.GetRecipient(), Resource: intent.GetResource(), CompensationOf: intent.GetCompensationOf(),
 		DispatchStage: effect.AwaitingApproval, IdempotencyMode: spec.GetIdempotencyMode(),
 		IdempotencyWindowSeconds: spec.GetIdempotencyWindowSeconds(), ReconcileMode: spec.GetReconcileMode(),
-		CancelMode: spec.GetCancelMode(), ReconcileUntil: policy.ReconcileUntil, AcceptsLateEvidence: true,
+		CancelMode: spec.GetCancelMode(), ReconcileUntil: rules.ReconcileUntil,
+		AcceptsLateEvidence: intent.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION,
 	}
-	if policy.AllowWithoutApproval {
+	if rules.AllowWithoutApproval && !binding.RequiresApproval {
 		row.DispatchStage = effect.Ready
 	}
 	in := effect.ApprovalInput{
 		ApprovalTarget: approvalTarget(st, row, "", 0), RequiresPrepare: spec.GetRequiresPrepare(),
-		ParamsJSON: intent.GetParamsJson(), RequiredParams: policy.RequiredParams, Projection: intent.GetSafetyProjection(),
-		Prepared: policy.Prepared,
+		ParamsJSON: intent.GetParamsJson(), RequiredParams: rules.RequiredParams, Projection: intent.GetSafetyProjection(),
+		Prepared: rules.Prepared,
 	}
 	if in.RequiresPrepare {
 		in.ParamsJSON, in.Projection = nil, nil
 	}
-	binding, err := s.EffectApproval.Bind(ctx, in)
+	approvalBinding, err := s.EffectApproval.Bind(ctx, in)
 	if err != nil {
 		return effect.Effect{}, err
 	}
-	row.ParamsSHA256, row.ProjectionSHA256 = binding.ParamsSHA256, binding.ProjectionSHA256
+	row.ParamsSHA256, row.ProjectionSHA256 = approvalBinding.ParamsSHA256, approvalBinding.ProjectionSHA256
 	return row, nil
 }
 
@@ -608,14 +1240,26 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 		return ErrInvalid
 	}
 	key := effect.Key{SessionID: sid, EffectID: effectID}
+	var rootSessionID string
+	if isBudgetedEffect(effectID) {
+		var err error
+		rootSessionID, err = s.checkEffectBudgetForDispatch(ctx, key)
+		if err != nil {
+			return err
+		}
+	}
 	command := adapter.Command
 	command.ParamsJSON = slices.Clone(command.ParamsJSON)
 	command.RequiredParams = slices.Clone(command.RequiredParams)
 	command.Projection = proto.CloneOf(command.Projection)
 	command.Prepared = proto.CloneOf(command.Prepared)
+	checkedAt, err := s.checkEffectDisclosure(ctx, key, adapter.ID, command, &proof)
+	if err != nil {
+		return err
+	}
 	var sent effect.Effect
-	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		if st.Closed != nil || st.DispatchedEffects[effectID] {
+	err = s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		if st.Closed != nil || st.DispatchedEffects[effectID] || st.Seq != checkedAt {
 			return session.Decision{}, ErrConflict
 		}
 		if _, ok := st.EffectStates[effectID]; !ok {
@@ -655,6 +1299,14 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 	if err := s.checkDispatchStillOpen(ctx, sid, key); err != nil {
 		return err
 	}
+	if rootSessionID != "" && rootSessionID != sid {
+		if err := s.checkExecutionDeletion(ctx, rootSessionID); err != nil {
+			return err
+		}
+	}
+	if _, err := s.checkEffectDisclosure(ctx, key, adapter.ID, command, &proof); err != nil {
+		return err
+	}
 	remaining := sent.ReconcileUntil.Sub(s.Store.Clock.Now())
 	if remaining <= 0 {
 		return effect.ErrTransition
@@ -670,6 +1322,422 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 		return errors.Join(callErr, effect.ErrInvalid)
 	}
 	return errors.Join(callErr, s.RecordEffectEvidence(context.WithoutCancel(ctx), *ev))
+}
+
+func isBudgetedEffect(id string) bool { return strings.HasPrefix(id, budgetEffectPrefix+"_v1_") }
+
+type InteractionOpenRequest struct {
+	EffectID, InteractionID, Kind string
+	Version                       uint64
+	ResponderScope                []string
+	Deadline                      time.Time
+	PayloadRef                    string
+}
+
+type InteractionResponse struct {
+	EffectID, InteractionID, ResponseID, Responder, ResponseSHA256, ResponseRef string
+	Version                                                                     uint64
+	Provenance                                                                  v1.Provenance
+	DataLabels                                                                  []string
+}
+
+// OpenInteraction 将端侧可见的开启事件与开始派发的账本记录原子提交。
+func (s *Service) OpenInteraction(ctx context.Context, sid string, req InteractionOpenRequest) (err error) {
+	defer func() { err = interactionEffectError(err) }()
+	if req.EffectID == "" || req.Version == 0 || (req.InteractionID != "" && req.InteractionID != req.EffectID) {
+		return ErrInvalid
+	}
+	var deadline *timestamppb.Timestamp
+	if !req.Deadline.IsZero() {
+		deadline = timestamppb.New(req.Deadline)
+		if err := deadline.CheckValid(); err != nil {
+			return ErrInvalid
+		}
+	}
+	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
+		return err
+	}
+	key := effect.Key{SessionID: sid, EffectID: req.EffectID}
+	if isBudgetedEffect(req.EffectID) {
+		if _, err := s.checkEffectBudgetForDispatch(ctx, key); err != nil {
+			return err
+		}
+	}
+	if s.Effects == nil {
+		return ErrExecutionConfiguration
+	}
+	row, err := s.Effects.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	command := effect.ApprovalInput{}
+	if req.PayloadRef != "" {
+		if err := s.checkExecutionArtifact(ctx, sid, req.PayloadRef); err != nil {
+			return err
+		}
+		command.Projection = &v1.SafetyProjection{ArtifactRefs: []string{req.PayloadRef}}
+	}
+	checkedAt, err := s.checkEffectDisclosure(ctx, key, row.AdapterID, command, nil)
+	if err != nil {
+		return err
+	}
+	return s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		if st.Closed != nil || st.DispatchedEffects[key.EffectID] || st.Seq != checkedAt {
+			return session.Decision{}, ErrConflict
+		}
+		row, _, err := interactionEffect(ctx, stores, st, key)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		reconcileAt := row.ReconcileUntil
+		if deadline != nil {
+			if !req.Deadline.After(stores.Store.Clock.Now()) || req.Deadline.After(row.ReconcileUntil) {
+				return session.Decision{}, ErrInvalid
+			}
+			reconcileAt = req.Deadline
+		}
+		if req.PayloadRef != "" {
+			if err := s.checkExecutionArtifact(ctx, sid, req.PayloadRef); err != nil {
+				return session.Decision{}, err
+			}
+		}
+		row, err = stores.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{ReconcileAt: reconcileAt})
+		if err != nil {
+			return session.Decision{}, err
+		}
+		exec := st.Executions[row.ExecID]
+		return session.Decision{Events: []*v1.Event{
+			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
+				EffectId: row.EffectID, AdapterId: row.AdapterID, CapabilityVersion: row.CapabilityVersion,
+				DeliveryNo: uint64(row.DeliveryNo), DispatchEpoch: uint64(row.DispatchEpoch),
+				ParamsSha256: row.ParamsSHA256, ApprovalProofId: row.ApprovalProofID, Recipient: row.Recipient,
+			}}},
+			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
+				InteractionId: key.EffectID, ExecId: row.ExecID, Kind: req.Kind, Version: req.Version,
+				ResponderScope: slices.Clone(req.ResponderScope), Deadline: deadline, PayloadRef: req.PayloadRef,
+			}}},
+		}}, nil
+	})
+}
+
+// RespondInteraction 只允许首个有效设备响应完成效果，随后用日志核对重放。
+func (s *Service) RespondInteraction(ctx context.Context, sid string, resp InteractionResponse) (err error) {
+	defer func() { err = interactionEffectError(err) }()
+	digest, digestErr := hex.DecodeString(resp.ResponseSHA256)
+	if resp.EffectID == "" || resp.ResponseID == "" || resp.Responder == "" || resp.Version == 0 ||
+		(resp.InteractionID != "" && resp.InteractionID != resp.EffectID) ||
+		digestErr != nil || len(digest) != sha256.Size || hex.EncodeToString(digest) != resp.ResponseSHA256 {
+		return ErrInvalid
+	}
+	if _, ok := v1.Provenance_name[int32(resp.Provenance)]; !ok {
+		return policy.ErrDenied
+	}
+	labels, err := policy.NormalizeLabels(resp.DataLabels)
+	if err != nil {
+		return err
+	}
+	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
+		return err
+	}
+	key := effect.Key{SessionID: sid, EffectID: resp.EffectID}
+	var budget usage.BudgetKey
+	var committed effect.Effect
+	err = s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		budget, committed = usage.BudgetKey{}, effect.Effect{}
+		if st.Closed != nil {
+			return session.Decision{}, ErrConflict
+		}
+		row, track, err := interactionEffect(ctx, stores, st, key)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		if !st.DispatchedEffects[key.EffectID] {
+			return session.Decision{}, ErrConflict
+		}
+		user := st.Created.GetEndUser()
+		userDevice := user != "" && (resp.Responder == user || strings.HasPrefix(resp.Responder, user+"/"))
+		if !userDevice && resp.Responder != row.Recipient {
+			return session.Decision{}, policy.ErrDenied
+		}
+		provenance := resp.Provenance
+		if provenance == v1.Provenance_PROVENANCE_UNSPECIFIED {
+			provenance = v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
+			if userDevice {
+				provenance = v1.Provenance_PROVENANCE_USER_DIRECT
+			}
+		}
+		if !userDevice && !policy.ExternalProvenance(provenance) {
+			return session.Decision{}, policy.ErrDenied
+		}
+		exec := st.Executions[row.ExecID]
+		response := &v1.InteractionResponded{InteractionId: key.EffectID, Version: resp.Version,
+			ResponseId: resp.ResponseID, Responder: resp.Responder, ResponseSha256: resp.ResponseSHA256, ResponseRef: resp.ResponseRef}
+		opened, prior, err := interactionEvents(ctx, stores.Store.Log, st, key.EffectID)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		if opened == nil || opened.GetExecId() != row.ExecID {
+			return session.Decision{}, ErrConflict
+		}
+		if scope := opened.GetResponderScope(); len(scope) > 0 &&
+			!slices.Contains(scope, resp.Responder) && !(userDevice && slices.Contains(scope, user)) {
+			return session.Decision{}, policy.ErrDenied
+		}
+		if resp.ResponseRef != "" {
+			meta, err := s.executionArtifact(ctx, sid, resp.ResponseRef)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			if meta.SHA256 != resp.ResponseSHA256 {
+				return session.Decision{}, ErrInvalid
+			}
+		}
+		if track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+			if track.OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED &&
+				proto.Equal(prior.GetInteractionResponded(), response) && interactionResponseTaintMatches(prior.GetEnvelope(), provenance, labels) {
+				if isBudgetedEffect(key.EffectID) {
+					budget, committed = executionBudgetKey(st, exec), row
+				}
+				return session.Decision{}, nil
+			}
+			return session.Decision{}, ErrConflict
+		}
+		deadline := row.ReconcileUntil
+		if opened.GetDeadline() != nil {
+			deadline = opened.GetDeadline().AsTime()
+		}
+		if prior != nil || opened.GetVersion() != resp.Version || !stores.Store.Clock.Now().Before(deadline) {
+			return session.Decision{}, ErrConflict
+		}
+		row, inserted, err := stores.Effects.RecordEvidence(ctx, effect.Evidence{
+			Key: key, ReceiverReceiptID: resp.ResponseID, AdapterID: row.AdapterID, Recipient: row.Recipient,
+			ParamsSHA256: row.ParamsSHA256, DispatchEpoch: row.DispatchEpoch, Outcome: effect.Succeeded, EvidenceRef: resp.ResponseRef,
+		})
+		if err != nil {
+			return session.Decision{}, err
+		}
+		if !inserted || row.OutcomeKnowledge != effect.Succeeded || row.CancelDisposition != effect.CancelNone {
+			return session.Decision{}, ErrConflict
+		}
+		if isBudgetedEffect(key.EffectID) {
+			budget, committed = executionBudgetKey(st, exec), row
+		}
+		var envelope *v1.EventEnvelope
+		if len(labels) > 0 || provenance != v1.Provenance_PROVENANCE_USER_DIRECT {
+			envelope = executionEnvelope(st, exec)
+			envelope.Provenance, envelope.DataLabels = provenance, labels
+		}
+		return session.Decision{Wake: true, Events: []*v1.Event{
+			{Envelope: envelope, Payload: &v1.Event_InteractionResponded{InteractionResponded: response}},
+			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: key.EffectID, FactId: resp.ResponseID, ReceiverReceiptId: resp.ResponseID,
+				DispatchEpoch: uint64(row.DispatchEpoch), OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE, EvidenceRef: resp.ResponseRef,
+			}}},
+		}}, nil
+	})
+	if !budget.Valid() || errors.Is(err, session.ErrGone) {
+		return err
+	}
+	post := context.WithoutCancel(ctx)
+	if err != nil {
+		// 事务回包可能丢失。回读确认已经成功后才结算预算。
+		current, readErr := s.Effects.Get(post, committed.Key)
+		if readErr != nil {
+			return errors.Join(err, readErr)
+		}
+		committed = current
+	}
+	if committed.OutcomeKnowledge == effect.Succeeded {
+		return errors.Join(err, s.reconcileEffectBudget(post, budget, committed, effect.Succeeded))
+	}
+	return err
+}
+
+func interactionEffectError(err error) error {
+	if errors.Is(err, effect.ErrNotFound) {
+		return errors.Join(ErrNotFound, err)
+	}
+	return err
+}
+
+func interactionResponseTaintMatches(prior *v1.EventEnvelope, provenance v1.Provenance, labels []string) bool {
+	// 用户直源且无标签的旧事件省略信封。执行代次属于派发上下文。
+	priorProvenance := prior.GetProvenance()
+	if prior == nil {
+		priorProvenance = v1.Provenance_PROVENANCE_USER_DIRECT
+	}
+	priorLabels, err := policy.NormalizeLabels(prior.GetDataLabels())
+	return err == nil && priorProvenance == provenance && slices.Equal(priorLabels, labels)
+}
+
+func isInteractionEffect(st *session.State, id string) bool {
+	var binding disclosureBinding
+	return json.Unmarshal(st.EffectDisclosures[id], &binding) == nil && binding.Kind == v1.EffectKind_EFFECT_KIND_INTERACTION
+}
+
+func interactionEffect(ctx context.Context, stores ExecutionStores, st *session.State, key effect.Key) (effect.Effect, session.EffectTrack, error) {
+	track, ok := st.EffectStates[key.EffectID]
+	if !ok {
+		return effect.Effect{}, track, ErrNotFound
+	}
+	if track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
+		return effect.Effect{}, track, ErrConflict
+	}
+	if !isInteractionEffect(st, key.EffectID) {
+		return effect.Effect{}, track, ErrInvalid
+	}
+	row, err := stores.Effects.Get(ctx, key)
+	if err == nil && (row.Key != key || st.Executions[row.ExecID] == nil) {
+		err = ErrExecutionConfiguration
+	}
+	return row, track, err
+}
+
+// interactionEvents 在 P4 的 0049 interactions 表上线前分页扫描当前 Session 的 O(N) 事件。
+func interactionEvents(ctx context.Context, log eventlog.Log, st *session.State, id string) (*v1.InteractionOpened, *v1.Event, error) {
+	var opened *v1.InteractionOpened
+	var response *v1.Event
+	for after := uint64(0); after < st.Seq; {
+		page, err := log.Read(ctx, st.SessionID, after, int(min(st.Seq-after, 512)))
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(page) == 0 {
+			return nil, nil, session.ErrGone
+		}
+		for _, event := range page {
+			if event.GetSeq() != after+1 || event.GetSeq() > st.Seq || event.GetSessionId() != st.SessionID {
+				return nil, nil, ErrExecutionConfiguration
+			}
+			after = event.GetSeq()
+			if m := event.GetInteractionOpened(); m.GetInteractionId() == id {
+				opened = m
+			}
+			if event.GetInteractionResponded().GetInteractionId() == id {
+				response = event
+			}
+		}
+	}
+	return opened, response, nil
+}
+
+func (s *Service) checkEffectBudgetForDispatch(ctx context.Context, key effect.Key) (string, error) {
+	if s.Budgets == nil || s.Effects == nil {
+		return "", ErrExecutionConfiguration
+	}
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return "", err
+	}
+	st, err := s.Load(ctx, key.SessionID)
+	if err != nil {
+		return "", err
+	}
+	row, err := s.Effects.Get(ctx, key)
+	if err != nil {
+		return "", err
+	}
+	exec := st.Executions[row.ExecID]
+	if exec == nil {
+		return "", ErrConflict
+	}
+	k := executionBudgetKey(st, exec)
+	b, err := s.Budgets.GetBudget(ctx, k.BusinessLine, k.EndUser, k.RootExecID)
+	if err != nil {
+		return "", err
+	}
+	if err := s.checkExecutionDeletion(ctx, b.RootSessionID); err != nil {
+		return "", err
+	}
+	rows, err := s.effectBudgetRows(ctx, k, key)
+	if err != nil {
+		return "", err
+	}
+	for _, r := range rows {
+		if r.State != usage.BudgetReserved {
+			return "", usage.ErrBudgetTransition
+		}
+	}
+	deleted, err := lifecycle.EndUserDeleted(ctx, s.Deletions, k.BusinessLine, k.EndUser)
+	if deleted {
+		return "", session.ErrGone
+	}
+	return b.RootSessionID, err
+}
+
+func (s *Service) effectBudgetRows(ctx context.Context, k usage.BudgetKey, key effect.Key) ([]usage.BudgetReservation, error) {
+	if s.Budgets == nil || !k.Valid() {
+		return nil, ErrExecutionConfiguration
+	}
+	rows, err := s.Budgets.ListReservations(ctx, k, key.EffectID)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, usage.ErrBudgetNotFound
+	}
+	for _, row := range rows {
+		if row.SessionID != key.SessionID {
+			return nil, usage.ErrBudgetConflict
+		}
+	}
+	return rows, nil
+}
+
+// CancelEffect 先提交取消事实，只有确认未派发才能释放占用。重复请求继续补做对账。
+func (s *Service) CancelEffect(ctx context.Context, sid, effectID string) error {
+	key := effect.Key{SessionID: sid, EffectID: effectID}
+	var cancelled effect.Effect
+	var budget usage.BudgetKey
+	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		cancelled, budget = effect.Effect{}, usage.BudgetKey{}
+		track, exists := st.EffectStates[effectID]
+		if !exists {
+			return session.Decision{}, ErrNotFound
+		}
+		isReplay := track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE
+		var row effect.Effect
+		var err error
+		if isReplay {
+			row, err = stores.Effects.Get(ctx, key)
+		} else {
+			if st.Closed != nil {
+				return session.Decision{}, ErrConflict
+			}
+			row, err = stores.Effects.RequestCancel(ctx, key)
+		}
+		if err != nil {
+			return session.Decision{}, err
+		}
+		cancelled = row
+		exec := st.Executions[row.ExecID]
+		if isBudgetedEffect(effectID) {
+			if exec == nil {
+				return session.Decision{}, ErrExecutionConfiguration
+			}
+			budget = executionBudgetKey(st, exec)
+		}
+		if isReplay {
+			return session.Decision{}, nil
+		}
+		return session.Decision{Events: []*v1.Event{{
+			Envelope: executionEnvelope(st, exec),
+			Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: effectID}},
+		}}, Wake: true}, nil
+	})
+	if err == nil && budget.Valid() && cancelled.CancelDisposition == effect.CancelledBeforeDispatch {
+		post := context.WithoutCancel(ctx)
+		rows, err := s.effectBudgetRows(post, budget, key)
+		if err != nil {
+			return err
+		}
+		for _, r := range rows {
+			_, releaseErr := s.Budgets.ReleaseUnstarted(post, r.BudgetReservationKey, s.Store.Clock.Now())
+			err = errors.Join(err, releaseErr)
+		}
+		return err
+	}
+	return err
 }
 
 const effectCallTimeout = 5 * time.Second
@@ -734,14 +1802,32 @@ func (s *Service) RecordEffectEvidence(ctx context.Context, ev effect.Evidence) 
 	if err := s.checkExecutionDeletion(ctx, ev.SessionID); err != nil {
 		return err
 	}
-	return s.updateExecution(ctx, ev.SessionID, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	var budget usage.BudgetKey
+	var committed effect.Effect
+	err = s.updateExecution(ctx, ev.SessionID, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		budget, committed = usage.BudgetKey{}, effect.Effect{}
 		if !st.DispatchedEffects[ev.EffectID] {
 			return session.Decision{}, effect.ErrTransition
 		}
 		ev.AfterClose = st.Closed != nil
+		// 旧交互账本可能仍标记为可收迟到证据，关闭屏障以已固化的效果类型为准。
+		if ev.AfterClose && isInteractionEffect(st, ev.EffectID) {
+			return session.Decision{}, effect.ErrTransition
+		}
 		row, inserted, err := stores.Effects.RecordEvidence(ctx, ev)
-		if err != nil || !inserted {
+		if err != nil {
 			return session.Decision{}, err
+		}
+		exec := st.Executions[row.ExecID]
+		if isBudgetedEffect(row.EffectID) {
+			if exec == nil {
+				return session.Decision{}, ErrExecutionConfiguration
+			}
+			budget = executionBudgetKey(st, exec)
+			committed = row
+		}
+		if !inserted {
+			return session.Decision{}, nil
 		}
 		factID, err := executionID("fact", st.SessionID, ev.EffectID, ev.ReceiverReceiptID)
 		if err != nil {
@@ -752,7 +1838,7 @@ func (s *Service) RecordEffectEvidence(ctx context.Context, ev effect.Evidence) 
 			return session.Decision{}, effect.ErrInvalid
 		}
 		event := &v1.Event{
-			Envelope: executionEnvelope(st, st.Executions[row.ExecID]),
+			Envelope: executionEnvelope(st, exec),
 			Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
 				EffectId: ev.EffectID, FactId: factID, ReceiverReceiptId: ev.ReceiverReceiptID,
 				DispatchEpoch: uint64(row.DispatchEpoch), OutcomeKnowledge: outcome, CancelDisposition: cancel, EvidenceRef: ev.EvidenceRef,
@@ -762,6 +1848,77 @@ func (s *Service) RecordEffectEvidence(ctx context.Context, ev effect.Evidence) 
 		wake := !ev.AfterClose && (prior.OutcomeKnowledge != outcome || prior.CancelDisposition != cancel)
 		return session.Decision{Events: []*v1.Event{event}, Wake: wake}, nil
 	})
+
+	if !budget.Valid() || errors.Is(err, session.ErrGone) {
+		return err
+	}
+	post := context.WithoutCancel(ctx)
+	if err != nil {
+		// 事务回包可能丢失。只有独立读到持久的结果才补对账。
+		current, readErr := s.Effects.Get(post, committed.Key)
+		if readErr != nil {
+			return errors.Join(err, readErr)
+		}
+		return errors.Join(err, s.reconcileEffectBudget(post, budget, current, effect.Pending))
+	}
+	return s.reconcileEffectBudget(post, budget, committed, ev.Outcome)
+}
+
+// HoldUnknownEffectBudget 补记对账器直接写下的未知结论。会话关闭后也要保留占用。
+func (s *Service) HoldUnknownEffectBudget(ctx context.Context, key effect.Key) error {
+	if !isBudgetedEffect(key.EffectID) {
+		return nil
+	}
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return err
+	}
+	post := context.WithoutCancel(ctx)
+	st, err := s.Load(post, key.SessionID)
+	if err != nil {
+		return err
+	}
+	row, err := s.Effects.Get(post, key)
+	if err != nil || row.OutcomeKnowledge != effect.Unknown {
+		return err
+	}
+	exec := st.Executions[row.ExecID]
+	if exec == nil {
+		return ErrExecutionConfiguration
+	}
+	return s.reconcileEffectBudget(post, executionBudgetKey(st, exec), row, effect.Unknown)
+}
+
+func (s *Service) reconcileEffectBudget(ctx context.Context, k usage.BudgetKey, row effect.Effect, incoming effect.OutcomeKnowledge) error {
+	outcome := row.OutcomeKnowledge
+	if outcome == effect.Pending && incoming == effect.Unknown {
+		outcome = effect.Unknown
+	}
+	if outcome == effect.Pending {
+		return nil
+	}
+	rows, err := s.effectBudgetRows(ctx, k, row.Key)
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		var updateErr error
+		switch outcome {
+		case effect.Succeeded, effect.FailedConfirmed:
+			amount := int64(0)
+			if outcome == effect.Succeeded {
+				amount = r.ReservedAmount
+			}
+			_, updateErr = s.Budgets.Settle(ctx, r.BudgetReservationKey, amount, s.Store.Clock.Now())
+		case effect.Unknown, effect.ConflictedReview:
+			current, markErr := s.Budgets.MarkUnknown(ctx, r.BudgetReservationKey, s.Store.Clock.Now())
+			// 迟到的未知通知可能和真实回执的结清并行。
+			if !errors.Is(markErr, usage.ErrBudgetTransition) || current.State != usage.BudgetSettled {
+				updateErr = markErr
+			}
+		}
+		err = errors.Join(err, updateErr)
+	}
+	return err
 }
 
 func effectKnowledge(outcome effect.OutcomeKnowledge) v1.OutcomeKnowledge {
@@ -794,4 +1951,212 @@ func effectCancellation(cancel effect.CancelDisposition) v1.CancelDisposition {
 	default:
 		return v1.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED
 	}
+}
+
+type disclosureBinding struct {
+	Exit             policy.ExitKind
+	Kind             v1.EffectKind
+	Taint            policy.TaintContext
+	ArtifactRefs     []string
+	RequiresApproval bool
+}
+
+type checkedDisclosure struct {
+	rules   EffectPolicy
+	binding disclosureBinding
+}
+
+type proposalDisclosure struct {
+	seq     uint64
+	intents map[string]checkedDisclosure
+}
+
+func (s *Service) disclosureEvaluator() *policy.Evaluator {
+	if s.Policy != nil {
+		return s.Policy
+	}
+	e := &policy.Evaluator{Consents: s.Consents, CheckContext: func(ctx context.Context) error { return pg.CheckPool(ctx, nil) }}
+	if s.Revocations != nil {
+		e.Revocations = revocation.Checker{Store: s.Revocations, Deletions: s.Deletions}
+	}
+	if s.Artifacts != nil {
+		e.ArtifactBlocked = s.Artifacts.Stat
+	}
+	if s.Store != nil {
+		e.Clock = s.Store.Clock
+	}
+	return e
+}
+
+func intentExit(kind v1.EffectKind, explicit policy.ExitKind) policy.ExitKind {
+	var mapped policy.ExitKind
+	switch kind {
+	case v1.EffectKind_EFFECT_KIND_OUTPUT:
+		mapped = policy.ExitReplyArtifact
+	case v1.EffectKind_EFFECT_KIND_INTERACTION:
+		mapped = policy.ExitInteractionCard
+	case v1.EffectKind_EFFECT_KIND_SCHEDULE:
+		mapped = policy.ExitMemoryScheduleWrite
+	case v1.EffectKind_EFFECT_KIND_CAPABILITY:
+		if explicit == policy.ExitThirdPartyA2A {
+			return explicit
+		}
+		mapped = policy.ExitCapabilityAdapter
+	case v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, v1.EffectKind_EFFECT_KIND_CANCEL:
+		mapped = policy.ExitCapabilityAdapter
+	}
+	if explicit != 0 && explicit != mapped {
+		return 0
+	}
+	return mapped
+}
+
+func effectDisclosureRequest(st *session.State, intent *v1.EffectIntent, rules EffectPolicy, t policy.TaintContext, exit policy.ExitKind) policy.DisclosureRequest {
+	allowed := rules.Capability.GetAllowedDataLabels()
+	if allowed == nil {
+		allowed = []string{}
+	}
+	return policy.DisclosureRequest{
+		Exit: exit, TaintContext: t, SessionID: st.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(),
+		Destination: intent.GetRecipient(), DestinationBusinessLine: rules.DestinationBusinessLine,
+		Local: rules.LocalDestination, AllowUntrusted: rules.AllowUntrusted, AllowedLabels: allowed,
+		Capability: &v1.CapabilityVersion{CapabilityId: rules.Capability.GetCapabilityId(), CapabilityVersion: rules.Capability.GetCapabilityVersion()},
+	}
+}
+
+func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p *v1.Proposal, mandatory v1.MandatoryValidator, conflict **v1.SubmitProposalResponse) (*proposalDisclosure, error) {
+	if len(p.GetIntents()) == 0 {
+		return nil, nil
+	}
+	if s.Store == nil || s.Store.Log == nil {
+		return nil, ErrExecutionConfiguration
+	}
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return nil, errors.Join(policy.ErrDenied, err)
+	}
+	st, err := s.Load(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	exec, err := s.proposalExecution(st, p)
+	if err != nil {
+		return nil, err
+	}
+	facts, err := checkCommitBarrier(ctx, s.Store.Log, st, p)
+	if err != nil {
+		if errors.Is(err, ErrConflict) {
+			*conflict = &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT,
+				FactsThrough: st.Seq, StateRev: exec.StateRev, NewFacts: facts, RejectionCode: "unconsumed_facts"}
+		}
+		return nil, err
+	}
+	if s.ResolveEffect == nil {
+		return nil, ErrExecutionConfiguration
+	}
+	checked := &proposalDisclosure{seq: st.Seq, intents: make(map[string]checkedDisclosure, len(p.GetIntents()))}
+	base := st.SessionTaintContext()
+	for _, intent := range p.GetIntents() {
+		rules, err := s.ResolveEffect(ctx, st, proto.CloneOf(intent))
+		if err != nil {
+			return nil, err
+		}
+		exit := intentExit(intent.GetKind(), rules.ExitKind)
+		t := policy.Merge(base, policy.TaintContext{Labels: intent.GetDataLabels(), Mandatory: slices.Concat(p.GetMandatory(), intent.GetMandatory())})
+		t = policy.Merge(t, policy.TaintContext{Destinations: rules.AllowedDestinations, RestrictDestinations: rules.AllowedDestinations != nil})
+		req := effectDisclosureRequest(st, intent, rules, t, exit)
+		req.MandatoryValidator = mandatory
+		req.ArtifactRefs = slices.Concat(intent.GetArtifactRefs(), intent.GetSafetyProjection().GetArtifactRefs(), rules.Prepared.GetSafetyProjection().GetArtifactRefs())
+		d, err := s.disclosureEvaluator().AuthorizeDisclosure(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		t.Labels, t.Destinations, t.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
+		// L1 的强制字段已在严格解码与门控中解释；派发重新核对内核继承约束。
+		t.Mandatory = base.Mandatory
+		checked.intents[intent.GetIntentId()] = checkedDisclosure{rules, disclosureBinding{Exit: exit, Kind: intent.GetKind(), Taint: t,
+			ArtifactRefs: req.ArtifactRefs, RequiresApproval: d.RequiredApproval}}
+	}
+	return checked, nil
+}
+
+func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, adapterID string, command effect.ApprovalInput, proof *effect.ApprovalProof) (uint64, error) {
+	if s.Store == nil || s.Effects == nil {
+		return 0, ErrExecutionConfiguration
+	}
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return 0, errors.Join(policy.ErrDenied, err)
+	}
+	st, err := s.Load(ctx, key.SessionID)
+	if err != nil {
+		return 0, err
+	}
+	row, err := s.Effects.Get(ctx, key)
+	if err != nil {
+		return 0, err
+	}
+	if row.Key != key || row.AdapterID != adapterID {
+		return 0, ErrInvalid
+	}
+	t := st.SessionTaintContext()
+	data := st.EffectDisclosures[key.EffectID]
+	if len(data) == 0 && s.Policy == nil && !t.Restricted() {
+		return st.Seq, nil
+	}
+	binding := disclosureBinding{Exit: policy.ExitCapabilityAdapter, Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY}
+	if len(data) != 0 && json.Unmarshal(data, &binding) != nil {
+		return 0, policy.ErrDenied
+	}
+	if s.ResolveEffect == nil {
+		return 0, ErrExecutionConfiguration
+	}
+	intent := &v1.EffectIntent{Kind: binding.Kind, CapabilityId: row.CapabilityID, CapabilityVersion: row.CapabilityVersion,
+		Recipient: row.Recipient, Resource: row.Resource, CompensationOf: row.CompensationOf, DataLabels: binding.Taint.Labels,
+		ArtifactRefs: binding.ArtifactRefs, ParamsJson: command.ParamsJSON, SafetyProjection: command.Projection}
+	rules, err := s.ResolveEffect(ctx, st, intent)
+	if err != nil {
+		return 0, err
+	}
+	if rules.AdapterID != row.AdapterID || rules.Capability.GetCapabilityId() != row.CapabilityID ||
+		rules.Capability.GetCapabilityVersion() != row.CapabilityVersion || intentExit(binding.Kind, rules.ExitKind) != binding.Exit {
+		return 0, policy.ErrDenied
+	}
+	t = policy.Merge(t, binding.Taint)
+	t = policy.Merge(t, policy.TaintContext{Destinations: rules.AllowedDestinations, RestrictDestinations: rules.AllowedDestinations != nil})
+	req := effectDisclosureRequest(st, intent, rules, t, binding.Exit)
+	req.ArtifactRefs = slices.Concat(binding.ArtifactRefs, command.Projection.GetArtifactRefs(), command.Prepared.GetSafetyProjection().GetArtifactRefs())
+	d, err := s.disclosureEvaluator().AuthorizeDisclosure(ctx, req)
+	if err != nil {
+		return 0, err
+	}
+	if d.RequiredApproval || binding.RequiresApproval || !rules.AllowWithoutApproval {
+		if proof == nil {
+			// 重投由账本核对本次 VerifiedApproval。没有原批准的效果不能走免审重投。
+			if row.ApprovalProofID == "" {
+				return 0, policy.ErrDenied
+			}
+			return st.Seq, nil
+		}
+		if s.KernelKeys == nil {
+			return 0, ErrExecutionConfiguration
+		}
+		command.ApprovalTarget = approvalTarget(st, row, command.Approver, command.RevocationEpoch)
+		if _, err := s.EffectApproval.VerifyDispatch(ctx, s.KernelKeys, proof.Token, command); err != nil {
+			return 0, errors.Join(policy.ErrDenied, err)
+		}
+		if row.DispatchStage == effect.Ready && row.ApprovalProofID == "" {
+			// 此时账本没有可消费的批准，不能把原先免审的效果当成已审批。
+			return 0, policy.ErrDenied
+		}
+	}
+	return st.Seq, nil
+}
+
+// AuthorizeEffectRetry 在对账器重投前复查已固化的披露约束；对账器独立校验绑定的批准凭证。
+func (s *Service) AuthorizeEffectRetry(ctx context.Context, key effect.Key) error {
+	row, err := s.Effects.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	_, err = s.checkEffectDisclosure(ctx, key, row.AdapterID, effect.ApprovalInput{}, nil)
+	return err
 }

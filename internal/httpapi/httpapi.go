@@ -57,6 +57,7 @@ import (
 	"strconv"
 	"time"
 
+	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
 	"yanshi/internal/extloop"
@@ -87,7 +88,11 @@ type Server struct {
 	LoopModels http.Handler
 	// KernelJWKS 非 nil 时对外提供内核凭据的公钥集，供能力适配器拉取。
 	KernelJWKS http.Handler
-	Live       live.Bus
+	// ExecutionNegotiation 启用仅业务线服务可调用的执行接口。
+	ExecutionNegotiation http.Handler
+	ExecutionMandatory   v1.MandatoryValidator
+	ExecutionOptions     executionOptions
+	Live                 live.Bus
 	// Nodes 为 nil 时不提供 Node 相关信息。
 	Nodes node.Directory
 	// Artifacts 为 nil 时不提供工件接口。
@@ -152,6 +157,13 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 		"GET /v1/sessions/{id}/artifacts":                  s.listArtifacts,
 		"GET /v1/artifacts/{id}":                           s.downloadArtifact,
 		"GET /v1/artifacts/{id}/meta":                      s.artifactMeta,
+	}
+	if s.ExecutionNegotiation != nil {
+		routes["POST /v1/executions/negotiate"] = s.executionOnly(s.ExecutionNegotiation.ServeHTTP)
+		const root = "/v1/sessions/{id}/executions/{exec_id}"
+		routes["GET "+root] = s.executionOnly(s.executionStatus)
+		routes["POST "+root+"/decide"] = s.executionOnly(s.executionDecide)
+		routes["POST "+root+"/proposals"] = s.executionOnly(s.executionProposal)
 	}
 	for p, h := range s.debugRoutes() {
 		routes[p] = h

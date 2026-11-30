@@ -1,0 +1,97 @@
+package runtime
+
+import (
+	"context"
+	"errors"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agentdef"
+	"yanshi/internal/capability"
+	"yanshi/internal/model"
+	"yanshi/internal/runtime/decisionstep"
+	"yanshi/internal/session"
+)
+
+// ExecutionDecider 以固定的事实视图运行 L1。准备阶段沿用模型调用前的受管媒体读取。
+type ExecutionDecider interface {
+	PrepareExecution(context.Context, decisionstep.Step) (decisionstep.Plan, error)
+	DecideExecution(context.Context, decisionstep.Step, decisionstep.Plan, func(model.Delta)) (*decisionstep.Result, error)
+}
+
+func (w *Worker) executionStep(view *session.State, r *session.Run, def *agentdef.Def, tools []capability.Tool) decisionstep.Step {
+	req := &v1.DecideRequest{
+		SessionId: view.SessionID, ExecId: r.ID, BizVersion: def.Version, ExecEpoch: uint64(w.attempt),
+		StateRev: uint64(r.Turns), FactsThrough: view.Seq, NewFacts: view.History, AllowedModels: []string{def.Model},
+	}
+	specs := make([]model.ToolSpec, 0, len(tools))
+	for _, tool := range tools {
+		specs = append(specs, model.ToolSpec{
+			Name: tool.Spec.Name, Description: tool.Spec.Description, InputSchema: tool.Spec.InputSchema,
+		})
+	}
+	if len(specs) == 0 {
+		specs = nil
+	}
+	step := decisionstep.Step{
+		Request: req, Tools: specs, RunID: r.ID, Instructions: def.Instructions, Context: def.Context,
+		ForceCompact: w.forceCompact, Compaction: view.Compaction, CompactedAt: view.CompactedAt,
+		Recall: r.Recall, BusinessLine: view.Created.GetBusinessLine(),
+	}
+	for _, e := range view.History {
+		if mark := e.GetRunRequested().GetSchedule(); mark != nil {
+			if item := view.Schedules[mark.GetScheduleId()]; item != nil {
+				if step.ScheduleZones == nil {
+					step.ScheduleZones = make(map[string]string)
+				}
+				step.ScheduleZones[mark.GetScheduleId()] = item.Created.GetTimeZone()
+			}
+		}
+	}
+	if w.cfg.Artifacts != nil {
+		step.ReadMedia = func(ctx context.Context, id string) ([]byte, error) {
+			data, err := w.readArtifact(ctx, id)
+			if err != nil {
+				w.cfg.Logger.Warn("inline image failed", "artifact", id, "err", err)
+			}
+			return data, err
+		}
+	}
+	return step
+}
+
+func standardLoopReply(req *v1.DecideRequest, result *decisionstep.Result) (*LoopReply, error) {
+	if result == nil || result.Response == nil {
+		return nil, errors.New("empty standard loop decision")
+	}
+	p := result.Proposal
+	if p.GetProposalId() == "" || p.GetExecId() != req.GetExecId() || p.GetExecEpoch() != req.GetExecEpoch() ||
+		p.GetExpectedStateRev() != req.GetStateRev() || p.GetConsumedSeq() != req.GetFactsThrough() {
+		return nil, errors.New("standard loop decision does not match the input revision")
+	}
+	want := v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE
+	if len(result.Response.ToolCalls) > 0 {
+		want = v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS
+	}
+	if p.GetControl().GetKind() != want {
+		return nil, errors.New("standard loop decision does not match the model reply")
+	}
+	return &LoopReply{Response: result.Response}, nil
+}
+
+// ExecutionCapabilities 只公开仍满足祖先交集和实时能力范围的描述。
+func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, agents *agentdef.Registry, st *session.State, def *agentdef.Def,
+	current func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)) ([]*v1.CapabilitySummary, error) {
+	worker := Worker{st: st, cfg: Config{Agents: agents, Catalog: catalog, CurrentCapabilityScope: current}}
+	tools, err := worker.tools(ctx, def)
+	if err != nil {
+		return nil, err
+	}
+	var summaries []*v1.CapabilitySummary
+	for _, tool := range tools {
+		summaries = append(summaries, &v1.CapabilitySummary{
+			CapabilityId: tool.Spec.Name, CapabilityVersion: toolVersion(tool).GetCapabilityVersion(),
+			Description: tool.Spec.Description, ParamsSchemaJson: tool.Spec.InputSchema,
+		})
+	}
+	return summaries, nil
+}

@@ -15,6 +15,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from .v2 import decode_step, encode_proposal, negotiate
 from .wire import Reply, Step, encode_response, parse_request
 
 log = logging.getLogger("yanshi_loop")
@@ -55,7 +56,41 @@ def app(decide: Decide, cfg: ModelConfig) -> Starlette:
             return JSONResponse({"error": "step failed"}, status_code=502)
         return Response(encode_response(reply), media_type="application/json")
 
-    return Starlette(routes=[Route("/", handle, methods=["POST"])])
+    async def negotiate_v2(request: Request) -> Response:
+        try:
+            result = negotiate(await _bounded_body(request, 64 << 10))
+        except (ValueError, TypeError, OverflowError, UnicodeError, RecursionError):
+            return JSONResponse({"error": "invalid negotiation request"}, status_code=400)
+        return JSONResponse(result, status_code=422 if "rejectionCode" in result else 200)
+
+    async def decide_v2(request: Request) -> Response:
+        try:
+            envelope, step, messages = decode_step(await _bounded_body(request, 8 << 20))
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError, UnicodeError, RecursionError):
+            return JSONResponse({"error": "invalid decide request"}, status_code=400)
+        try:
+            reply = await decide(step, cfg)
+            proposal = encode_proposal(envelope, reply, messages)
+        except Exception as e:  # noqa: BLE001 — 只记录 ID 和错误类型
+            log.warning("decision failed: session=%s execution=%s error=%s",
+                        step.session_id, step.run_id, type(e).__name__)
+            return JSONResponse({"error": "decision failed"}, status_code=502)
+        return JSONResponse(proposal)
+
+    return Starlette(routes=[
+        Route("/", handle, methods=["POST"]),
+        Route("/negotiate", negotiate_v2, methods=["POST"]),
+        Route("/decide", decide_v2, methods=["POST"]),
+    ])
+
+
+async def _bounded_body(request: Request, limit: int) -> bytes:
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(chunk) > limit - len(body):
+            raise ValueError("request body too large")
+        body.extend(chunk)
+    return bytes(body)
 
 
 def _error_shape(e: BaseException) -> tuple[object, object]:

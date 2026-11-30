@@ -19,8 +19,10 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/jcs"
 	"yanshi/internal/lifecycle"
+	"yanshi/internal/revocation"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
+	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
 )
 
@@ -34,6 +36,7 @@ const (
 	effectClosed
 	effectDeleted
 	effectExpired
+	effectCancelled
 )
 
 func (s effectScenario) capability() *v1.AdapterCapabilitySpec {
@@ -62,6 +65,7 @@ type effectSimulation struct {
 	remaining   []effectScenario
 	active      *simEffect
 	sessions    []string
+	owners      map[string]string
 	fingerprint bytes.Buffer
 }
 
@@ -71,6 +75,7 @@ type simEffect struct {
 	proof    effect.ApprovalProof
 	proposal *v1.Proposal
 	accepted *v1.SubmitProposalResponse
+	budget   usage.BudgetKey
 
 	// 回执和动作计数由接收方保存，对账 Worker 丢失租约时仍可读取。
 	success, unknown               *effect.Evidence
@@ -99,7 +104,7 @@ func (w *World) initEffects() error {
 		}
 		return service.EffectPolicy{AdapterID: "sim-receiver",
 			Capability: scenario.capability(), ReconcileUntil: w.clock.Now().Add(window),
-			RequiredParams: []string{"recipient", "amount"}}, nil
+			RequiredParams: []string{"recipient", "amount"}, BudgetCharges: map[string]int64{"calls": 3}}, nil
 	}
 	// 两种事务后端共用原始存储。旧 Worker 的追加故障仍由原对象图注入。
 	w.effectSim.svc = app.NewCore(w.stores, app.Options{
@@ -108,10 +113,11 @@ func (w *World) initEffects() error {
 	}).Service
 	plan := []effectScenario{effectDelivered}
 	if w.opts.Faults {
-		plan = append(plan, effectKeyedRetry, effectPolled, effectUnknown, effectClosed, effectDeleted, effectExpired)
+		plan = append(plan, effectKeyedRetry, effectPolled, effectUnknown, effectClosed, effectDeleted, effectExpired, effectCancelled)
 	}
 	w.effectRNG.Shuffle(len(plan), func(i, j int) { plan[i], plan[j] = plan[j], plan[i] })
 	w.effectSim.remaining = plan
+	w.effectSim.owners = make(map[string]string)
 	return nil
 }
 
@@ -123,7 +129,24 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 		return err
 	}
 	w.effectSim.sessions = append(w.effectSim.sessions, sid)
-	const execID = "transfer-execution"
+	w.effectSim.owners[sid] = user
+	execID, err := ids.WithSession("exec", "transfer", sid)
+	if err != nil {
+		return err
+	}
+	e.budget = usage.BudgetKey{BusinessLine: "bl", EndUser: user, RootExecID: execID}
+	if err := w.stores.Budgets.InitBudget(ctx, "bl", user, execID, sid, map[string]int64{"calls": 3}, w.clock.Now()); err != nil {
+		return err
+	}
+	if e.scenario == effectDeleted {
+		now := w.clock.Now()
+		if _, err := w.stores.Revocations.Revoke(ctx, revocation.Record{
+			Key:       revocation.Key{BusinessLine: "bl", EndUser: user, Kind: "input", ID: "source"},
+			SessionID: sid, MinValidEpoch: 2, RevokedAt: now, UpdatedAt: now, Reason: "sim",
+		}); err != nil {
+			return err
+		}
+	}
 	st, err := svc.Load(ctx, sid)
 	if err != nil {
 		return err
@@ -161,6 +184,24 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 	e.command = effect.ApprovalInput{ApprovalTarget: effect.ApprovalTarget{Key: key, Audience: "sim-receiver", Domain: "bl",
 		CapabilityID: intent.CapabilityId, CapabilityVersion: intent.CapabilityVersion, Resource: intent.Resource,
 		Recipient: intent.Recipient, Approver: "sim-approver"}, ParamsJSON: params, Projection: intent.SafetyProjection}
+	if e.scenario == effectCancelled {
+		if err := svc.CancelEffect(ctx, sid, key.EffectID); err != nil {
+			return err
+		}
+		if err := svc.CancelEffect(ctx, sid, key.EffectID); err != nil {
+			return err
+		}
+		row, err := w.stores.Effects.Get(ctx, key)
+		if err != nil || row.CancelDisposition != effect.CancelledBeforeDispatch || row.DispatchStage == effect.DispatchStarted {
+			return fmt.Errorf("invariant: effect cancelled before dispatch: %+v, %v", row, err)
+		}
+		if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReleasedUnstarted, 0, 0); err != nil {
+			return err
+		}
+		w.Stats.EffectsCancelled++
+		w.effectSim.active = nil
+		return nil
+	}
 	e.proof, err = svc.EffectApproval.Sign(ctx, svc.KernelKeys, e.command, effect.MaxApprovalTTL)
 	if err != nil {
 		return err
@@ -261,7 +302,7 @@ func (w *World) stepEffects(quiescing bool) error {
 			return fmt.Errorf("invariant: late evidence for deleted effect %s: %v", key.EffectID, err)
 		}
 		for _, part := range w.stores.Shards() {
-			if err := checkDeletedEffects(ctx, part, key.SessionID); err != nil {
+			if err := checkDeletedEffects(ctx, part, key.SessionID, e.budget.EndUser); err != nil {
 				return err
 			}
 		}
@@ -298,7 +339,7 @@ func (w *World) stepEffects(quiescing bool) error {
 func (w *World) reconcileEffect(ctx context.Context, e *simEffect) error {
 	svc := w.effectSim.svc
 	var publishErr error
-	reconciler := effect.Reconciler{Clock: w.clock, Effects: w.stores.Effects, Adapter: e,
+	reconciler := effect.Reconciler{Clock: w.clock, Effects: svc.Effects, Adapter: e,
 		SessionOpen: func(ctx context.Context, sid string) (bool, error) {
 			st, err := svc.Load(ctx, sid)
 			return err == nil && st.Closed == nil, err
@@ -332,6 +373,9 @@ func (w *World) reconcileEffect(ctx context.Context, e *simEffect) error {
 		w.Stats.EffectsReconciled++
 		return w.finishEffect(ctx, e)
 	case effect.Unknown:
+		if err := w.checkEffectBudget(ctx, e, row.Key, usage.BudgetUnknownHeld, 3, 0); err != nil {
+			return err
+		}
 		if (e.scenario == effectUnknown || e.scenario == effectExpired) && e.unknown == nil {
 			return fmt.Errorf("invariant: unknown outcome %s was not published", row.EffectID)
 		}
@@ -410,6 +454,9 @@ func (w *World) checkEffectPlacement(ctx context.Context, key effect.Key) error 
 
 func (w *World) finishEffect(ctx context.Context, e *simEffect) error {
 	key := e.command.Key
+	if err := w.checkEffectBudget(ctx, e, key, usage.BudgetSettled, 0, 3); err != nil {
+		return err
+	}
 	row, err := w.stores.Effects.Get(ctx, key)
 	if err != nil {
 		return err
@@ -467,6 +514,19 @@ func (w *World) finishEffect(ctx context.Context, e *simEffect) error {
 	}
 	w.deleted = append(w.deleted, key.SessionID)
 	e.deleteRequested = true
+	return nil
+}
+
+func (w *World) checkEffectBudget(ctx context.Context, e *simEffect, key effect.Key, state usage.ReservationState, reserved, consumed int64) error {
+	b, err := w.stores.Budgets.GetBudget(ctx, e.budget.BusinessLine, e.budget.EndUser, e.budget.RootExecID)
+	if err != nil || b.Reserved["calls"] != reserved || b.Consumed["calls"] != consumed {
+		return fmt.Errorf("invariant: effect %s budget = %+v, %v", key.EffectID, b, err)
+	}
+	r, err := w.stores.Budgets.GetReservation(ctx, usage.BudgetReservationKey{BudgetKey: e.budget, EffectID: key.EffectID, Dimension: "calls"})
+	if err != nil || r.State != state || r.SessionID != key.SessionID {
+		return fmt.Errorf("invariant: effect %s reservation = %+v, %v", key.EffectID, r, err)
+	}
+	fmt.Fprintf(&w.effectSim.fingerprint, "budget:%s|%s|%d|%d;", r.EffectID, r.State, b.Reserved["calls"], b.Consumed["calls"])
 	return nil
 }
 

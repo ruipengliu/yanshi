@@ -189,3 +189,28 @@ func TestDecideLimitsAndErrors(t *testing.T) {
 		t.Fatalf("cancel cause lost: %v", err)
 	}
 }
+
+type wireTransport func(*http.Request) (*http.Response, error)
+
+func (f wireTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestDecideWireInProcess(t *testing.T) {
+	c := &Client{Server: Server{URL: "http://loop.test", Headers: map[string]string{"Authorization": "Bearer transport"}},
+		HTTP: &http.Client{Transport: wireTransport(func(req *http.Request) (*http.Response, error) {
+			raw, err := io.ReadAll(req.Body)
+			step := &v1.LoopStepRequest{}
+			if err != nil || protojson.Unmarshal(raw, step) != nil || step.GetStepToken() != "bound-token" ||
+				req.Header.Get("Authorization") != "Bearer transport" {
+				t.Fatalf("unexpected v1 wire request: %v", err)
+			}
+			w := httptest.NewRecorder()
+			w.Header().Set("Content-Type", ndjson)
+			_, _ = w.WriteString("{\"delta\":{\"text\":\"draft\"}}\n{\"response\":{\"content\":[{\"text\":{\"text\":\"done\"}}]}}\n")
+			return w.Result(), nil
+		})}}
+	var draft string
+	p, err := c.DecideWire(t.Context(), &v1.LoopStepRequest{StepToken: "bound-token"}, func(d model.Delta) { draft += d.Text })
+	if err != nil || draft != "draft" || model.Text(p.GetContent()) != "done" {
+		t.Fatalf("v1 response = %v, delta = %q, err = %v", p, draft, err)
+	}
+}

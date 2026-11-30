@@ -202,8 +202,8 @@ func TestP0ClosedEventAllowlist(t *testing.T) {
 }
 
 func TestP0V29SnapshotReplaysLog(t *testing.T) {
-	if session.ProjectionVersion != 30 {
-		t.Fatalf("projection version = %d, want 30", session.ProjectionVersion)
+	if session.ProjectionVersion <= 29 {
+		t.Fatalf("projection version = %d, want > 29", session.ProjectionVersion)
 	}
 	ctx := context.Background()
 	log := memlog.New()
@@ -239,7 +239,7 @@ func TestP0V29SnapshotReplaysLog(t *testing.T) {
 		t.Fatal("v29 snapshot suppressed full replay")
 	}
 	snap, err := snapshots.Get(ctx, "s")
-	if err != nil || snap.GetVersion() != 30 {
+	if err != nil || snap.GetVersion() != session.ProjectionVersion {
 		t.Fatalf("replayed snapshot version = %d, err = %v", snap.GetVersion(), err)
 	}
 }
