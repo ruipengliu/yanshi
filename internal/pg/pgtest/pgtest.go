@@ -29,6 +29,34 @@ func DSN(t testing.TB) string {
 	return dsn
 }
 
+// AwaitXminHorizon 等调用前已分配的事务全部结束。pg_snapshot_xmin 是整个集群的水位，其他测试包在别的
+// schema 或 database 里未结束的事务也会压住它；断言"此前提交的行已越过水位、可被清理"之前先调用。
+func AwaitXminHorizon(t testing.TB, pool *pgxpool.Pool) {
+	t.Helper()
+	ctx := context.Background()
+	var target string
+	if err := pool.QueryRow(ctx, `SELECT pg_snapshot_xmax(pg_current_snapshot())::text`).Scan(&target); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var passed bool
+		if err := pool.QueryRow(ctx, `SELECT pg_snapshot_xmin(pg_current_snapshot()) >= $1::xid8`, target).Scan(&passed); err != nil {
+			t.Fatal(err)
+		}
+		if passed {
+			return
+		}
+		if time.Now().After(deadline) {
+			var holders string
+			_ = pool.QueryRow(ctx, `SELECT coalesce(string_agg(format('pid=%s db=%s state=%s', pid, datname, state), '; '), '')
+				FROM pg_stat_activity WHERE backend_xid IS NOT NULL AND pid <> pg_backend_pid()`).Scan(&holders)
+			t.Fatalf("事务水位 30 秒内未越过 %s，持有事务的连接：%s", target, holders)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // Fresh 创建一个独立 schema、完成迁移，并启动 Notifier；测试结束时清理。
 func Fresh(t testing.TB) (*pgxpool.Pool, *pg.Notifier) {
 	t.Helper()

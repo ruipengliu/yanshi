@@ -264,10 +264,12 @@ func (b *plugpullBudget) ReserveBatch(ctx context.Context, req []usage.BudgetRes
 
 type plugpullRun struct {
 	*goldenPath
-	random                                               *rand.Rand
-	hits                                                 map[string]int
-	l1                                                   *plugpullL1
-	l1Config                                             plugpullL1Config
+	random   *rand.Rand
+	hits     map[string]int
+	l1       *plugpullL1
+	l1Config plugpullL1Config
+	// awaitHorizon 等此前提交的 Outbox 行越过集群级事务水位；内存后端为空操作。
+	awaitHorizon                                         func()
 	budget                                               *plugpullBudget
 	budgetKey                                            usage.BudgetKey
 	blobs                                                artifact.BlobStore
@@ -357,7 +359,7 @@ func newPlugpullRun(t *testing.T, backend, mode string) *plugpullRun {
 		p.spec.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 		p.spec.CancelMode = v1.CancelMode_CANCEL_MODE_REQUEST
 	}
-	p.stores = plugpullStores(t, backend, clk)
+	p.stores, p.awaitHorizon = plugpullStores(t, backend, clk)
 	keys, err := auth.NewKernelKeyring(clk, effect.MaxApprovalTTL)
 	goldenMust(t, err)
 	goldenMust(t, keys.GenerateKey(auth.PurposeStepToken, goldenLine, "step"))
@@ -414,13 +416,13 @@ func newPlugpullRun(t *testing.T, backend, mode string) *plugpullRun {
 	return p
 }
 
-func plugpullStores(t *testing.T, backend string, clk clock.Clock) app.Stores {
+func plugpullStores(t *testing.T, backend string, clk clock.Clock) (app.Stores, func()) {
 	t.Helper()
 	if backend == "postgres" {
 		pool, notifier := pgtest.Fresh(t)
-		return app.Postgres(pool, notifier, clk)
+		return app.Postgres(pool, notifier, clk), func() { pgtest.AwaitXminHorizon(t, pool) }
 	}
-	return app.Memory(clk)
+	return app.Memory(clk), func() {}
 }
 
 func (p *plugpullRun) put(name, body string) *artifact.Meta {
@@ -1363,6 +1365,8 @@ func (p *plugpullRun) cleanup() {
 	if len(rows) != 2 || rows[0].Kind != outbox.SessionDeleted || rows[1].Kind != outbox.SessionDeleted {
 		p.t.Fatalf("Outbox 剩余 %d 条通知，期望两条删除通知", len(rows))
 	}
+	// 其他测试包的并发事务会压住集群级 xmin，检查点须在删除通知越过水位后再记。
+	p.awaitHorizon()
 	goldenMust(p.t, p.stores.Outbox.Maintain(p.ctx, p.clk, 10))
 	p.clk.Advance(outbox.Retention - time.Second)
 	goldenMust(p.t, p.stores.Outbox.Maintain(p.ctx, p.clk, 10))
@@ -1385,7 +1389,7 @@ func TestP2RetirementGates(t *testing.T) {
 	for _, backend := range []string{"memory", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			clk := clock.NewFake(time.Date(2040, 6, 1, 0, 0, 0, 0, time.UTC))
-			stores := plugpullStores(t, backend, clk)
+			stores, _ := plugpullStores(t, backend, clk)
 			agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "claim", Version: "1", Model: plugpullModel})
 			goldenMust(t, err)
 			models := model.NewGateway()

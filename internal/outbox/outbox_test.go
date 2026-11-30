@@ -4,6 +4,9 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/artifact"
@@ -11,6 +14,7 @@ import (
 
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
+	"yanshi/internal/lifecycle"
 	"yanshi/internal/outbox"
 	"yanshi/internal/outbox/outboxtest"
 	"yanshi/internal/pg/pgtest"
@@ -56,6 +60,58 @@ func TestPostgresStreamConformance(t *testing.T) {
 		pool, notifier := pgtest.Fresh(t)
 		return stores(app.Postgres(pool, notifier, clock.Real{}))
 	})
+}
+
+// 其他测试包未结束的事务会压住集群级 xmin（make check 中 plugpull 偶发"删除通知超出保留期"）：
+// 早于删除信封的事务在记检查点时仍未结束，检查点就不覆盖该信封，到期后也不清理。测试须等水位越过再记检查点。
+func TestPostgresDeletionRetentionWithEarlierTransaction(t *testing.T) {
+	ctx := context.Background()
+	pool, notifier := pgtest.Fresh(t)
+	s := stores(app.Postgres(pool, notifier, clock.Real{}))
+	now := time.Unix(1000, 0)
+	sid := "ses_v1_000_000_s"
+	holdEarlierTransaction(t, time.Second)
+	// 删除信封随墓碑写入；与 plugpull 一样不等它可读就记检查点。
+	if _, err := s.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", Reason: "service", RequestedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Outbox.DeleteSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	pgtest.AwaitXminHorizon(t, pool)
+	for _, at := range []time.Time{now, now.Add(outbox.Retention)} {
+		if err := s.Outbox.Maintain(ctx, clock.NewFake(at), 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows, err := s.Outbox.List(ctx, "bl"); err != nil || len(rows) != 0 {
+		t.Fatalf("到期的删除信封未清理：%d 条，%v", len(rows), err)
+	}
+}
+
+// holdEarlierTransaction 在另一个连接上持有已分配事务 ID 的事务，d 之后结束。
+func holdEarlierTransaction(t *testing.T, d time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, pgtest.DSN(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_current_xact_id()"); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		time.Sleep(d)
+		_ = tx.Rollback(ctx)
+		_ = conn.Close(ctx)
+	}()
+	t.Cleanup(func() { <-done })
 }
 
 func TestDefaultCursorCompatibility(t *testing.T) {
