@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
@@ -164,6 +165,8 @@ func (w *Worker) fail(ctx context.Context, r *session.Run, reason string) error 
 	return err
 }
 
+type attemptLeaseKey struct{}
+
 var errSuperseded = errors.New("attempt superseded")
 
 // during 执行耗时操作 fn。期间若本 Attempt 被中断或接管，取消 fn 并返回 errSuperseded；
@@ -172,9 +175,19 @@ func (w *Worker) during(ctx context.Context, r *session.Run, fn func(context.Con
 	opCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
+	lease := *w.lease
+	var expires atomic.Pointer[time.Time]
+	setExpiry := func(t time.Time) { expires.Store(&t) }
+	setExpiry(lease.Expires)
+	opCtx = context.WithValue(opCtx, attemptLeaseKey{}, func() bool {
+		return w.cfg.Store.Clock.Now().Before(*expires.Load())
+	})
 	go w.watchSupersede(opCtx, cancel, w.st.SessionID, r.ID, w.st.Seq)
+	var heartbeatDone chan struct{}
 	if w.cfg.Heartbeat > 0 {
+		heartbeatDone = make(chan struct{})
 		go func() {
+			defer close(heartbeatDone)
 			t := time.NewTicker(w.cfg.Heartbeat)
 			defer t.Stop()
 			for {
@@ -182,16 +195,26 @@ func (w *Worker) during(ctx context.Context, r *session.Run, fn func(context.Con
 				case <-opCtx.Done():
 					return
 				case <-t.C:
-					if err := w.cfg.Queue.Renew(opCtx, w.lease, w.cfg.LeaseTTL); err != nil {
-						cancel(errSuperseded)
+					if err := w.cfg.Queue.Renew(opCtx, &lease, w.cfg.LeaseTTL); err != nil {
+						if opCtx.Err() == nil {
+							cancel(errSuperseded)
+						}
 						return
 					}
+					setExpiry(lease.Expires)
 				}
 			}
 		}()
 	}
 
 	err := fn(opCtx)
+	if heartbeatDone != nil {
+		// 下一步可归还租约，先收齐本步最后一次续约，避免续约与归还交错。
+		cause := context.Cause(opCtx)
+		cancel(cause)
+		<-heartbeatDone
+		w.lease.Expires = lease.Expires
+	}
 	if errors.Is(context.Cause(opCtx), errSuperseded) {
 		return errSuperseded
 	}

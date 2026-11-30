@@ -336,16 +336,13 @@ func realtimeGateway(logger *slog.Logger) *realtime.Gateway {
 	return gw
 }
 
-// speechService 配置按住说话的语音识别与播报（docs/design/speech.md），与实时语音共用 VOLC_SPEECH_API_KEY；
-// 没有时接口返回 501。
-func speechService(svc *service.Service, meter *usage.Meter, logger *slog.Logger) *speech.Service {
-	sp := &speech.Service{Sessions: svc, Meter: meter, IDs: ids.Random(), Logger: logger,
-		ASRModel: "volc/asr-flash", TTSModel: "volc/seed-tts-2.0"}
+// speechProvider 与实时语音共用 VOLC_SPEECH_API_KEY（docs/design/speech.md）。
+func speechProvider(logger *slog.Logger) speech.Provider {
 	if key := os.Getenv("VOLC_SPEECH_API_KEY"); key != "" {
-		sp.Provider = &volc.Speech{APIKey: key}
 		logger.Info("speech provider configured", "provider", "volc")
+		return &volc.Speech{APIKey: key}
 	}
-	return sp
+	return nil
 }
 
 func envOr(key, def string) string {
@@ -720,6 +717,10 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	if *embedModel != "" {
 		opts.Embedder, opts.EmbedModel = gw, *embedModel
 	}
+	if roles["gateway"] {
+		opts.Speech, opts.Realtime = speechProvider(logger), realtimeGateway(logger)
+		opts.ASRModel, opts.TTSModel = "volc/asr-flash", "volc/seed-tts-2.0"
+	}
 	if len(loopServers) > 0 {
 		// 端点的调用与 Run 的交互调用同类准入：合计上限须给内置循环留出提供商的名额。
 		if *loopModelMax <= 0 || (modelLimits.MaxConcurrency > 0 && *loopModelMax >= modelLimits.MaxConcurrency) {
@@ -845,7 +846,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	// 本进程同一 Session 的事件流（SSE、Connection 订阅、Call）共用一个读者（延展性评审 §8.2）。
 	source := core.FeedSource()
 	feeds := source.Hub
-	calls := &call.Manager{Service: svc, Realtime: realtimeGateway(logger), Meter: meter, Logger: logger,
+	calls := &call.Manager{Service: svc, Realtime: opts.Realtime, Meter: meter, Logger: logger,
 		Feed: source}
 	connGW := &wsgateway.Gateway{Hub: hub, Channel: &channel.Handler{Service: svc, Live: bus, Feeds: feeds,
 		Presence: &presence.Service{Store: b.Presence, Deletions: b.Deletions, Clock: clk}, Push: b.Push, Calls: calls, Clock: clk, Logger: logger}, Logger: logger}
@@ -859,7 +860,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	mux.Handle("/sdk/yanshi.js", webui.Handler())
 	mux.Handle("GET /readyz", ready)
 	api := &httpapi.Server{Auth: verifier, Service: svc, Outbox: core.Stores.Outbox, Oneshots: core.Oneshots, Live: bus, Nodes: dir, Artifacts: arts, Memory: mems, Usage: b.Usage, Push: b.Push, Feeds: feeds, Faults: injector,
-		Speech: speechService(svc, meter, logger), Logger: logger,
+		Speech: &speech.Service{Gateway: core.ModelGateway, Logger: logger}, Logger: logger,
 		ExecutionNegotiation: bridge.StandardProfile(bridge.TierL0Mediated).HTTPHandler(),
 		ExecutionOptions:     core.ExecutionOptions}
 	if core.LoopModels != nil {
@@ -867,6 +868,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	}
 	if kernelKeys != nil {
 		api.KernelJWKS = kernelKeys.JWKSHandler()
+		api.ModelEndpoint = core.LoopModels
 	}
 	mux.Handle("/", api.Handler())
 	srv := &http.Server{
@@ -1335,7 +1337,7 @@ func l1Mux(agents *agentdef.Registry, kernelURL, bridgeURL, token string, logger
 			return nil, errors.New("invalid standard loop configuration")
 		}
 		provider := model.Provider(&openaicompat.Provider{
-			BaseURL: strings.TrimRight(kernelURL, "/") + "/v1/loop", APIKey: req.GetStepToken(), Client: &remoteModel,
+			BaseURL: strings.TrimRight(kernelURL, "/") + extloop.ModelBasePath, APIKey: req.GetStepToken(), Client: &remoteModel,
 		})
 		if strings.HasPrefix(def.Model, "echo/") && kernelURL == "" {
 			gw := model.NewGateway()

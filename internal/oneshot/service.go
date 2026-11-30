@@ -11,11 +11,9 @@ import (
 	"unicode/utf8"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/clock"
-	"yanshi/internal/ids"
-	"yanshi/internal/lifecycle"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/moderation"
 	"yanshi/internal/usage"
 )
@@ -58,22 +56,16 @@ type Result struct {
 	Usage *v1.Usage `json:"-"`
 }
 
-// Service 由 app.NewCore 装配；Model、Clock、IDs 与正的 Max 必填，注册表在服务期间只热换发布选择。
+// Service 由 app.NewCore 装配；Gateway 与正的 Max 必填，注册表在服务期间只热换发布选择。
 type Service struct {
 	Registry        *Registry
 	Access          Access
-	Model           model.Provider
+	Gateway         *modelgw.Gateway
 	Moderator       moderation.Moderator
-	Quotas          *usage.Quotas
-	Meter           *usage.Meter
-	Deletions       lifecycle.Deletions
-	Clock           clock.Clock
-	IDs             ids.Generator
 	Max             int
 	BusinessLineMax map[string]int
 	Wait            time.Duration
 	Deadline        time.Duration
-	Slots           model.Slots
 }
 
 func (s *Service) Call(ctx context.Context, req Request) (result *Result, err error) {
@@ -108,36 +100,28 @@ func (s *Service) Call(ctx context.Context, req Request) (result *Result, err er
 	if req.BusinessLine == "" || req.EndUser == "" || req.EndUser == usage.Anonymous || strings.TrimSpace(req.Input) == "" || !utf8.ValidString(req.Input) || utf8.RuneCountInString(req.Input) > d.Input.MaxChars {
 		return nil, ErrInvalid
 	}
-	if err := s.barrier(ctx, req); err != nil {
+	scope := usage.Scope{BusinessLine: req.BusinessLine, EndUser: req.EndUser}
+	if err := s.barrier(ctx, scope); err != nil {
 		return nil, err
 	}
 	if err := s.moderate(ctx, req.BusinessLine, moderation.Input, req.Input); err != nil {
 		return nil, err
 	}
-	p, err := s.Quotas.Check(ctx, req.BusinessLine, req.EndUser, s.Clock.Now())
-	if err != nil {
-		return nil, ErrInternal
-	}
-	if p != nil {
-		metrics.QuotaRejections.WithLabelValues(p.Scope, "oneshot").Inc()
-		return nil, &usage.ExceededError{Period: p}
-	}
 	if s.Max <= 0 {
 		return nil, ErrInternal
 	}
-	release, err := s.Slots.AcquireAll(ctx, []model.SlotReq{
+	end, _ := ctx.Deadline()
+	admission, release, err := s.Gateway.BeginOneshot(ctx, modelgw.Admission{
+		Scope: scope, AllowedModels: []string{d.Model}, ExpiresAt: end, Background: d.WorkClass == "background",
+	}, d.Label(), []model.SlotReq{
 		{Key: "total", Limit: s.Max, Wait: s.Wait},
 		{Key: "business_line:" + req.BusinessLine, Limit: s.BusinessLineMax[req.BusinessLine], Wait: s.Wait},
 		{Key: "name:" + req.BusinessLine + ":" + d.Name, Limit: d.Concurrency, Wait: s.Wait},
 	})
 	if err != nil {
-		return nil, err
+		return nil, admissionError(err)
 	}
 	defer release()
-	ctx = model.WithOneshot(ctx)
-	if d.WorkClass == "background" {
-		ctx = model.WithBackground(ctx)
-	}
 	system := d.Instructions
 	if d.HasSchema() {
 		system += SchemaInstruction + d.schemaJSON
@@ -149,22 +133,14 @@ func (s *Service) Call(ctx context.Context, req Request) (result *Result, err er
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		resp, callErr := s.Model.Generate(ctx, in, nil)
+		resp, callErr := s.Gateway.Generate(ctx, admission, in, nil)
 		if resp != nil {
-			// token 在返回时已消耗；客户端取消不撤销计量，但不能延长本次调用的总时限。
-			end, _ := ctx.Deadline()
-			meterCtx, cancelMeter := context.WithDeadline(context.WithoutCancel(ctx), end)
-			s.Meter.Oneshot(meterCtx, usage.Scope{BusinessLine: req.BusinessLine, EndUser: req.EndUser}, "use_"+s.IDs(), d.Label(), d.Model, resp.Usage, s.Clock.Now())
-			cancelMeter()
 			result.Usage.InputTokens += resp.Usage.GetInputTokens()
 			result.Usage.OutputTokens += resp.Usage.GetOutputTokens()
 			result.Usage.CachedInputTokens += resp.Usage.GetCachedInputTokens()
-			metrics.ModelTokens.WithLabelValues("input").Add(float64(resp.Usage.GetInputTokens()))
-			metrics.ModelTokens.WithLabelValues("output").Add(float64(resp.Usage.GetOutputTokens()))
-			metrics.ModelTokens.WithLabelValues("cached_input").Add(float64(resp.Usage.GetCachedInputTokens()))
 		}
 		if callErr != nil {
-			return result, modelError(ctx, callErr)
+			return result, modelError(ctx, admissionError(callErr))
 		}
 		if resp == nil {
 			return result, ErrProvider
@@ -190,7 +166,7 @@ func (s *Service) Call(ctx context.Context, req Request) (result *Result, err er
 		}
 		output, category := d.ValidateOutput(text)
 		if category == "" {
-			if err := s.barrier(ctx, req); err != nil {
+			if err := s.barrier(ctx, scope); err != nil {
 				return result, err
 			}
 			result.Output = output
@@ -205,15 +181,21 @@ func (s *Service) Call(ctx context.Context, req Request) (result *Result, err er
 	return result, ErrSchema
 }
 
-func (s *Service) barrier(ctx context.Context, req Request) error {
-	deleted, err := lifecycle.EndUserDeleted(ctx, s.Deletions, req.BusinessLine, req.EndUser)
-	if err != nil {
+func (s *Service) barrier(ctx context.Context, scope usage.Scope) error {
+	if s.Gateway == nil {
 		return ErrInternal
 	}
-	if deleted {
+	return admissionError(s.Gateway.CheckDeletion(ctx, scope))
+}
+
+func admissionError(err error) error {
+	switch {
+	case errors.Is(err, modelgw.ErrDeleted):
 		return ErrNotFound
+	case errors.Is(err, modelgw.ErrDeletionCheck), errors.Is(err, modelgw.ErrQuotaCheck):
+		return ErrInternal
 	}
-	return nil
+	return err
 }
 
 func (s *Service) moderate(ctx context.Context, bl string, stage moderation.Stage, text string) error {
@@ -237,8 +219,8 @@ func modelError(ctx context.Context, err error) error {
 	if errors.Is(err, context.Canceled) {
 		return context.Canceled
 	}
-	if errors.Is(err, model.ErrBusy) {
-		return model.ErrBusy
+	if errors.Is(err, model.ErrBusy) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrInternal) {
+		return err
 	}
 	return ErrProvider
 }

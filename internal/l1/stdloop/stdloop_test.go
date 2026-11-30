@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/runtime/decisionstep"
+	"yanshi/internal/usage"
 )
 
 type modelFunc func(context.Context, *model.Request, func(model.Delta)) (*model.Response, error)
@@ -40,22 +43,33 @@ func (s *summaryIO) Publish(_ context.Context, _ *v1.DecideRequest, id string, t
 func TestStdloopManagedSummaryKeepsExactStateSeparate(t *testing.T) {
 	summaries := &summaryIO{}
 	cfg := agentdef.Context{Window: 8192, CompactAt: 0.75, KeepRecent: 32}
-	run := stdloop.Loop{Summaries: summaries,
-		Resolve: func(_ context.Context, req *v1.DecideRequest) (decisionstep.Step, error) {
-			step := stdloop.FactStep(req, "instructions", cfg)
-			step.ForceCompact = req.GetStateRev() == 0
-			return step, nil
-		},
+	uses := usage.NewMem()
+	gw := &modelgw.Gateway{
+		Meter: &usage.Meter{Store: uses, Prices: &usage.PriceList{}},
 		Model: modelFunc(func(_ context.Context, req *model.Request, _ func(model.Delta)) (*model.Response, error) {
 			if strings.Contains(model.Text(req.Messages[len(req.Messages)-1].Content), "【上下文压缩】") {
-				return &model.Response{Content: model.TextBlocks("summary text")}, nil
+				return &model.Response{Content: model.TextBlocks("summary text"), Usage: &v1.Usage{InputTokens: 2}}, nil
 			}
 			if len(req.Messages) != 2 || !strings.Contains(model.Text(req.Messages[0].Content), "summary text") ||
 				model.Text(req.Messages[1].Content) != "active input" {
 				t.Fatalf("restored model context = %v", req.Messages)
 			}
-			return &model.Response{Content: model.TextBlocks("complete")}, nil
-		})}
+			return &model.Response{Content: model.TextBlocks("complete"), Usage: &v1.Usage{InputTokens: 3}}, nil
+		}),
+	}
+	run := stdloop.Loop{Summaries: summaries,
+		Resolve: func(_ context.Context, req *v1.DecideRequest) (decisionstep.Step, error) {
+			step := stdloop.FactStep(req, "instructions", cfg)
+			step.ForceCompact = req.GetStateRev() == 0
+			step.Model = modelFunc(func(ctx context.Context, req *model.Request, d func(model.Delta)) (*model.Response, error) {
+				return gw.Generate(ctx, modelgw.Admission{
+					Scope:         usage.Scope{BusinessLine: "biz", SessionID: "s", EndUser: "user"},
+					AllowedModels: []string{"test/model"},
+				}, req, d)
+			})
+			return step, nil
+		}}
+
 	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "v1", ExecEpoch: 1, FactsThrough: 2, AllowedModels: []string{"test/model"},
 		OptionalMeta: map[string]string{"end_user": "user"}, NewFacts: []*v1.Event{
 			{SessionId: "s", Seq: 1, Payload: &v1.Event_Steered{Steered: &v1.Steered{Input: model.TextBlocks("older input")}}},
@@ -65,6 +79,12 @@ func TestStdloopManagedSummaryKeepsExactStateSeparate(t *testing.T) {
 	if err != nil || p.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE ||
 		len(p.GetSummaries()) != 1 || p.GetSummaries()[0].GetThroughSeq() != 1 || len(p.GetNewExactSnapshot()) != 0 {
 		t.Fatalf("summary proposal = %v, %v", p, err)
+	}
+	now := time.Now()
+	query := usage.Query{BusinessLine: "biz", GroupBy: usage.ByModel, From: now.Add(-time.Hour), To: now.Add(time.Hour)}
+	rows, err := uses.Report(t.Context(), query)
+	if err != nil || len(rows) != 1 || rows[0].Calls != 1 || rows[0].InputTokens != 2 {
+		t.Fatalf("摘要用量 %v，错误 %v", rows, err)
 	}
 	req.StateRev = 1
 	req.ValidSummaries = []*v1.SummaryCheckpointMeta{{
@@ -76,6 +96,11 @@ func TestStdloopManagedSummaryKeepsExactStateSeparate(t *testing.T) {
 		len(p.GetIntents()) != 1 || p.GetIntents()[0].GetSafetyProjection().GetPayloadSha256() == "" {
 		t.Fatalf("restored proposal = %v, %v", p, err)
 	}
+	rows, err = uses.Report(t.Context(), query)
+	if err != nil || len(rows) != 1 || rows[0].Calls != 2 || rows[0].InputTokens != 5 {
+		t.Fatalf("摘要与主模型用量 %v，错误 %v", rows, err)
+	}
+
 }
 
 func TestStdloopSummaryDeduplicatesToolCheckpointAfterRecovery(t *testing.T) {

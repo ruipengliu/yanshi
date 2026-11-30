@@ -20,6 +20,7 @@ import (
 	"yanshi/internal/live"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/moderation"
 	"yanshi/internal/policy"
 	"yanshi/internal/runtime/decisionstep"
@@ -69,11 +70,15 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 	}
 	view := contextView(w.st, def)
 	var input decisionstep.Step
+	var expectedRevision v1.DecideRequest
 	var plan decisionstep.Plan
 	decider := w.cfg.ExecutionDecider
 	useDecider := !external && decider != nil
 	if useDecider {
 		input = w.executionStep(view, r, def, tools)
+		// L1 可读到请求指针，回执核对必须使用 L0 发出时的修订号。
+		expectedRevision.ExecId, expectedRevision.ExecEpoch = r.ID, uint64(w.attempt)
+		expectedRevision.StateRev, expectedRevision.FactsThrough = uint64(r.Turns), view.Seq
 		plan, err = decider.PrepareExecution(ctx, input)
 		if err != nil {
 			return w.modelFailed(ctx, r, "model", err)
@@ -129,6 +134,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 	}
 
 	var reply *LoopReply
+	var managed *modelgw.LocalRun
 	var resp *model.Response
 	start := time.Now()
 	kind := "turn"
@@ -187,11 +193,24 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 			draft.Text, draft.Reasoning = d.Text, d.Reasoning
 			w.cfg.Live.Publish(draft)
 		}
+		if !external {
+			var provider model.Provider
+			managed, provider, err = w.bindRunModel(callCtx, r, def.Model, false)
+			if err != nil {
+				return err
+			}
+			input.Model = provider
+			if legacy, ok := loop.(ModelLoop); ok {
+				// 显式的旧循环替身也用与标准循环相同的准入。
+				legacy.Model = provider
+				loop = legacy
+			}
+		}
 		if useDecider {
 			var result *decisionstep.Result
 			result, err = decider.DecideExecution(span.Context(callCtx), input, plan, onDelta)
 			if err == nil {
-				reply, err = standardLoopReply(input.Request, result)
+				reply, err = standardLoopReply(&expectedRevision, result)
 			}
 		} else {
 			if external {
@@ -211,9 +230,12 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		}
 		return err
 	})
+	if managed != nil {
+		managed.Finish(ctx, err == nil)
+	}
 	if span != nil {
 		outcome := model.TraceOutcome(err)
-		if errors.Is(err, errSuperseded) {
+		if errors.Is(err, errSuperseded) || errors.Is(err, modelgw.ErrExpired) {
 			outcome = tracing.Lost
 		}
 		span.End(outcome)
@@ -230,14 +252,16 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 	}
 	resp = reply.Response
 	w.modelErrors = 0
-	// 在写日志之前计量：token 已经消耗，之后写日志失败（被接管、Session 被删除）也应计费（ADR-0019）。
-	// 外部循环按步计量。它自报的模型用量（ADR-0056 Q6）暂不记录：用量报表还不能按 Kind 分开，混入会把自报的 token
+	// 外部循环在写日志之前按步计量（ADR-0019）。它自报的模型用量（ADR-0056 Q6）暂不记录：用量报表还不能按 Kind 分开，混入会把自报的 token
 	// 算进模型调用；且自报的模型名是外部服务填写的任意文本，用量记录不随 Session 删除。
 	agent := agentdef.Label(w.st.Agent)
 	if external {
 		w.cfg.Meter.Loop(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agent, bl+"/"+def.Loop.Server, w.now())
-	} else {
-		w.cfg.Meter.Model(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agent, def.Model, resp.Usage, w.now())
+	} else if !useDecider {
+		if _, standard := loop.(ModelLoop); !standard {
+			// 显式注入的整步替身仍以它返回的用量计量。
+			w.cfg.ModelGateway.RecordRun(ctx, w.usageScope(), w.cfg.Store.IDs, agent, def.Model, resp.Usage)
+		}
 	}
 
 	// 模型给出的调用 ID 可能为空或跨轮、跨 Run 重复；一律改写为全局唯一 ID，
@@ -346,7 +370,7 @@ func (w *Worker) modelFailed(ctx context.Context, r *session.Run, what string, e
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if errors.Is(err, errSuperseded) {
+	if errors.Is(err, errSuperseded) || errors.Is(err, modelgw.ErrExpired) {
 		return nil
 	}
 	if errors.Is(err, model.ErrContextOverflow) {
@@ -366,9 +390,7 @@ func observeModel(kind string, start time.Time, resp *model.Response, err error)
 	}
 	metrics.ModelCallDuration.WithLabelValues(kind, outcome).Observe(metrics.Since(start))
 	if resp != nil && resp.Usage != nil {
-		metrics.ModelTokens.WithLabelValues("input").Add(float64(resp.Usage.GetInputTokens()))
-		metrics.ModelTokens.WithLabelValues("output").Add(float64(resp.Usage.GetOutputTokens()))
-		metrics.ModelTokens.WithLabelValues("cached_input").Add(float64(resp.Usage.GetCachedInputTokens()))
+		modelgw.ObserveTokens(resp.Usage)
 	}
 }
 

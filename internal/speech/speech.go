@@ -15,8 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"yanshi/internal/ids"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/usage"
@@ -35,6 +35,10 @@ var (
 	ErrNotConfigured = errors.New("speech is not configured")
 	// ErrProvider 表示语音提供商调用失败。
 	ErrProvider = errors.New("speech provider unavailable")
+	// ErrUnavailable 表示语音准入所需的删除或配额检查不可用。
+	ErrUnavailable = errors.New("speech admission unavailable")
+	// ErrTimeout 表示语音调用已过期、超时或取消。
+	ErrTimeout = errors.New("speech call timed out")
 )
 
 const (
@@ -45,14 +49,8 @@ const (
 )
 
 type Service struct {
-	Sessions *service.Service
-	// Provider 为 nil 时两个接口都返回 ErrNotConfigured。
-	Provider Provider
-	// ASRModel、TTSModel 是计量与价格表中的模型引用（如 "volc/asr-flash"）。
-	ASRModel, TTSModel string
-	Meter              *usage.Meter
-	IDs                ids.Generator
-	Logger             *slog.Logger
+	Gateway *modelgw.Gateway
+	Logger  *slog.Logger
 }
 
 func (s *Service) log() *slog.Logger {
@@ -64,28 +62,23 @@ func (s *Service) log() *slog.Logger {
 
 // Transcribe 识别一段录音。调用方须已确认请求方有权访问 st 所属的 Session。与 Call 一样，配额用尽时拒绝。
 func (s *Service) Transcribe(ctx context.Context, st *session.State, audio []byte) (string, error) {
-	if s == nil || s.Provider == nil {
+	if s == nil || s.Gateway == nil || s.Gateway.Speech == nil {
 		return "", ErrNotConfigured
 	}
 	if len(audio) == 0 || len(audio) > MaxAudioBytes {
 		return "", fmt.Errorf("%w: audio must be 1 to %d bytes", service.ErrInvalid, MaxAudioBytes)
 	}
-	if err := s.Sessions.CheckQuota(ctx, st, "speech"); err != nil {
-		return "", err
-	}
-	text, d, err := s.Provider.Recognize(ctx, audio)
-	if err != nil {
+	text, err := s.Gateway.Transcribe(ctx, admission(st, s.Gateway.ASRModel), audio)
+	if errors.Is(err, modelgw.ErrSpeechProvider) {
 		s.log().Warn("speech recognize failed", "session", st.SessionID, "err", err)
-		return "", fmt.Errorf("%w: %v", ErrProvider, err)
 	}
-	s.meter(ctx, st, s.ASRModel, uint64((d+time.Second-1)/time.Second), 0)
-	return strings.TrimSpace(text), nil
+	return text, GatewayError(err)
 }
 
 // Speak 把 Run 的回复合成为 WAV。Run 不在投影中时返回 ErrNotFound，还没有文字回复时返回 ErrConflict。
 // 音色是提供商的默认音色：AgentDef 的通话音色属于实时语音模型，语音合成不一定有。
 func (s *Service) Speak(ctx context.Context, st *session.State, runID string) ([]byte, error) {
-	if s == nil || s.Provider == nil {
+	if s == nil || s.Gateway == nil || s.Gateway.Speech == nil {
 		return nil, ErrNotConfigured
 	}
 	text, ok := Reply(st, runID)
@@ -96,26 +89,38 @@ func (s *Service) Speak(ctx context.Context, st *session.State, runID string) ([
 	if text == "" {
 		return nil, fmt.Errorf("%w: run %s has no reply to speak", service.ErrConflict, runID)
 	}
-	if err := s.Sessions.CheckQuota(ctx, st, "speech"); err != nil {
-		return nil, err
-	}
-	pcm, rate, err := s.Provider.Synthesize(ctx, text)
+	pcm, rate, err := s.Gateway.SynthesizeReviewed(ctx, admission(st, s.Gateway.TTSModel), text)
 	if err != nil {
-		s.log().Warn("speech synthesize failed", "session", st.SessionID, "run", runID, "err", err)
-		return nil, fmt.Errorf("%w: %v", ErrProvider, err)
+		if errors.Is(err, modelgw.ErrSpeechProvider) {
+			s.log().Warn("speech synthesize failed", "session", st.SessionID, "run", runID, "err", err)
+		}
+		return nil, GatewayError(err)
 	}
-	s.meter(ctx, st, s.TTSModel, 0, uint64(utf8.RuneCountInString(text)))
 	return WAV(pcm, rate), nil
 }
 
-func (s *Service) meter(ctx context.Context, st *session.State, model string, input, output uint64) {
-	if s.Meter == nil {
-		return
+func admission(st *session.State, ref string) modelgw.Admission {
+	return modelgw.Admission{
+		Scope: usage.Scope{SessionID: st.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
+		Agent: st.Agent.GetName() + "@" + st.Agent.GetVersion(), AllowedModels: []string{ref},
 	}
-	id := "speech_" + s.IDs()
-	agent := st.Agent.GetName() + "@" + st.Agent.GetVersion()
-	s.Meter.Speech(ctx, usage.Scope{SessionID: st.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
-		id, agent, model, input, output, time.Now())
+}
+
+// GatewayError 沿用语音 HTTP 接口的错误分类。
+func GatewayError(err error) error {
+	switch {
+	case errors.Is(err, modelgw.ErrDeletionCheck), errors.Is(err, modelgw.ErrQuotaCheck):
+		return ErrUnavailable
+	case errors.Is(err, modelgw.ErrExpired), errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return ErrTimeout
+	case errors.Is(err, modelgw.ErrNotConfigured):
+		return ErrNotConfigured
+	case errors.Is(err, modelgw.ErrSpeechProvider):
+		return ErrProvider
+	case errors.Is(err, modelgw.ErrDeleted):
+		return service.ErrNotFound
+	}
+	return err
 }
 
 // Reply 返回 Run 最后一条有文字的模型输出；ok 为 false 表示 Run 不在投影中。

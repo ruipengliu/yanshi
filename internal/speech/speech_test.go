@@ -14,6 +14,7 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/speech"
@@ -51,8 +52,8 @@ func TestTranscribeAndSpeak(t *testing.T) {
 	svc := &service.Service{Store: store, Agents: agents, Index: lifecycle.NewMemIndex(), Deletions: lifecycle.NewMemDeletions(), Janitor: memqueue.New(clk)}
 	uses := usage.NewMem()
 	prov := &fakeProvider{}
-	sp := &speech.Service{Sessions: svc, Provider: prov, ASRModel: "p/asr", TTSModel: "p/tts", IDs: ids.Random(),
-		Meter: &usage.Meter{Store: uses, Prices: &usage.PriceList{Models: map[string]usage.Price{"p/asr": {Input: 1}, "p/tts": {Output: 1}}}}}
+	sp := &speech.Service{Gateway: &modelgw.Gateway{Speech: prov, ASRModel: "p/asr", TTSModel: "p/tts", IDs: ids.Random(), Clock: clk, Deletions: svc.Deletions,
+		Meter: &usage.Meter{Store: uses, Prices: &usage.PriceList{Models: map[string]usage.Price{"p/asr": {Input: 1}, "p/tts": {Output: 1}}}}}}
 
 	sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "demo", EndUser: "u1", Agent: "a"})
 	if err != nil {
@@ -102,7 +103,7 @@ func TestTranscribeAndSpeak(t *testing.T) {
 	if err := limits.Prepare(); err != nil {
 		t.Fatal(err)
 	}
-	svc.Quotas = &usage.Quotas{Store: uses, Limits: map[string]usage.Limits{"demo": limits}}
+	sp.Gateway.Quotas = &usage.Quotas{Store: uses, Limits: map[string]usage.Limits{"demo": limits}}
 	prov.text = ""
 	if _, err := sp.Transcribe(ctx, st, []byte("RIFF")); !errors.Is(err, usage.ErrExceeded) {
 		t.Fatalf("transcribe over quota: %v", err)
@@ -110,7 +111,7 @@ func TestTranscribeAndSpeak(t *testing.T) {
 	if _, err := sp.Speak(ctx, st, res.RunID); !errors.Is(err, usage.ErrExceeded) || prov.text != "" {
 		t.Fatalf("speak over quota: %v", err)
 	}
-	if _, err := (&speech.Service{Sessions: svc}).Transcribe(ctx, st, []byte("x")); !errors.Is(err, speech.ErrNotConfigured) {
+	if _, err := (&speech.Service{}).Transcribe(ctx, st, []byte("x")); !errors.Is(err, speech.ErrNotConfigured) {
 		t.Fatalf("unconfigured: %v", err)
 	}
 }

@@ -4,8 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,11 +22,15 @@ import (
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/l1/stdloop"
+	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
+	"yanshi/internal/model/openaicompat"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/outbox"
 	"yanshi/internal/runtime"
 	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/session"
+	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
 )
@@ -95,27 +104,58 @@ func (l *countedLog) Append(ctx context.Context, sid string, seq uint64, envelop
 	return l.Log.Append(ctx, sid, seq, envelopes, events...)
 }
 
-type localModel struct {
-	requests [][]byte
+type countedDeletions struct {
+	*lifecycle.MemDeletions
+	reads atomic.Int64
 }
 
-func (m *localModel) Generate(_ context.Context, req *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
-	data, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
+func (d *countedDeletions) Get(ctx context.Context, sid string) (*lifecycle.Tombstone, error) {
+	d.reads.Add(1)
+	return d.MemDeletions.Get(ctx, sid)
+}
+
+func (d *countedDeletions) GetEndUser(ctx context.Context, bl, eu string) (*lifecycle.EndUserTombstone, error) {
+	d.reads.Add(1)
+	return d.MemDeletions.GetEndUser(ctx, bl, eu)
+}
+
+type directLoop struct{ runtime.ModelLoop }
+
+type checkingDecider struct {
+	stdloop.Loop
+	t        *testing.T
+	provider model.Provider
+}
+
+func (d *checkingDecider) DecideExecution(ctx context.Context, step decisionstep.Step, plan decisionstep.Plan, onDelta func(model.Delta)) (*decisionstep.Result, error) {
+	d.t.Helper()
+	if step.Request.GetExecEpoch() == 0 || step.Model == nil {
+		d.t.Fatal("缺少 L0 当步句柄")
 	}
-	m.requests = append(m.requests, data)
-	if onDelta != nil {
-		onDelta(model.Delta{Text: "答"})
+	d.provider = step.Model
+	epoch, allowed := step.Request.ExecEpoch, step.Request.AllowedModels
+	step.Request.ExecEpoch = epoch + 1
+	step.Request.AllowedModels = []string{"test/unauthorized"}
+	forged := *plan.Request
+	forged.Model = step.Request.AllowedModels[0]
+	if _, err := step.Model.Generate(ctx, &forged, nil); !errors.Is(err, modelgw.ErrDenied) {
+		d.t.Fatalf("伪造代次和模型白名单返回 %v", err)
 	}
-	return &model.Response{Content: model.TextBlocks("答")}, nil
+	step.Request.ExecEpoch, step.Request.AllowedModels = epoch, allowed
+	result, err := d.Loop.DecideExecution(ctx, step, plan, onDelta)
+	if err == nil {
+		if _, err := step.Model.Generate(ctx, plan.Request, nil); !errors.Is(err, modelgw.ErrDenied) {
+			d.t.Fatalf("重复使用单次句柄返回 %v", err)
+		}
+	}
+	return result, err
 }
 
 func TestH1WorkerModelRequestAndStoreOperations(t *testing.T) {
 	type measurement struct {
 		reads, commits int
 	}
-	run := func(useStandard bool) ([][]byte, []measurement) {
+	run := func(useStandard bool) ([]byte, []measurement) {
 		t.Helper()
 		ctx := t.Context()
 		clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -125,7 +165,8 @@ func TestH1WorkerModelRequestAndStoreOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 		log := &countedLog{Log: memlog.New()}
-		store := &session.Store{Clock: clk, IDs: seq, Log: log}
+		deletions := &countedDeletions{MemDeletions: lifecycle.NewMemDeletions()}
+		store := &session.Store{Clock: clk, IDs: seq, Log: log, Deletions: deletions}
 		queue := memqueue.New(clk)
 		a := &agentdef.Def{Name: "h1", Version: "v1", Model: "test/model", Instructions: "系统指令"}
 		agents, err := agentdef.NewRegistry(a)
@@ -141,34 +182,62 @@ func TestH1WorkerModelRequestAndStoreOperations(t *testing.T) {
 		if err := queue.Enqueue(ctx, sid, workqueue.Class{}); err != nil {
 			t.Fatal(err)
 		}
-		provider := &localModel{}
-		cfg := runtime.Config{ID: "h1", Store: store, Queue: queue, Agents: agents, Model: provider,
+		requests := make(chan []byte, 4)
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil || r.URL.Path != "/chat/completions" {
+				t.Errorf("上游请求 %s: %v", r.URL.Path, err)
+			}
+			requests <- body
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"答\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3}}\n\ndata: [DONE]\n\n")
+		}))
+		defer upstream.Close()
+		provider := model.NewGateway()
+		provider.Register("test", &openaicompat.Provider{BaseURL: upstream.URL, Client: upstream.Client()})
+		uses := usage.NewMem()
+		meter := &usage.Meter{Store: uses, Prices: &usage.PriceList{}, Deletions: deletions}
+		gw := &modelgw.Gateway{Model: provider, Clock: clk, Deletions: deletions, Meter: meter}
+		cfg := runtime.Config{ID: "h1", Store: store, Queue: queue, Agents: agents, ModelGateway: gw, Meter: meter,
 			Catalog: &capability.Catalog{Local: capability.NewRegistry()}}
+		decider := &checkingDecider{t: t}
 		if useStandard {
-			cfg.ExecutionDecider = stdloop.Loop{Model: provider}
+			cfg.ExecutionDecider = decider
 		} else {
-			cfg.Loop = runtime.ModelLoop{Model: provider}
+			cfg.Loop = directLoop{runtime.ModelLoop{Model: provider}}
 		}
 		w := runtime.New(cfg)
 		var steps []measurement
-		for len(provider.requests) == 0 && len(steps) < 8 {
+		for len(requests) == 0 && len(steps) < 8 {
 			before := measurement{log.reads, log.commits}
 			if _, err := w.Step(ctx); err != nil {
 				t.Fatal(err)
 			}
 			steps = append(steps, measurement{log.reads - before.reads, log.commits - before.commits})
 		}
-		if len(provider.requests) != 1 {
-			t.Fatalf("unexpected model calls: %d", len(provider.requests))
+		if len(requests) != 1 {
+			t.Fatalf("unexpected model calls: %d", len(requests))
 		}
-		return provider.requests, steps
+		if useStandard {
+			if _, err := decider.provider.Generate(context.WithoutCancel(ctx), &model.Request{Model: a.Model}, nil); !errors.Is(err, modelgw.ErrExpired) {
+				t.Fatalf("跨步复用句柄返回 %v", err)
+			}
+		}
+		rows, err := uses.Report(ctx, usage.Query{BusinessLine: "biz", GroupBy: usage.ByModel, From: clk.Now().Add(-time.Hour), To: clk.Now().Add(time.Hour)})
+		if err != nil || len(rows) != 1 || rows[0].Calls != 1 || rows[0].InputTokens != 3 {
+			t.Fatalf("模型调用用量 %v，错误 %v", rows, err)
+		}
+		if got := deletions.reads.Load(); got != 2 {
+			t.Fatalf("墓碑查询 %d 次，预期仅有计量写后查 Session 和 EndUser 各一次", got)
+		}
+		return <-requests, steps
 	}
 	old, oldSteps := run(false)
 	current, currentSteps := run(true)
-	if !bytes.Equal(old[0], current[0]) || !slices.Equal(oldSteps, currentSteps) || oldSteps[len(oldSteps)-1].commits == 0 {
+	if !bytes.Equal(old, current) || !slices.Equal(oldSteps, currentSteps) || oldSteps[len(oldSteps)-1].commits == 0 {
 		t.Fatalf("model request or store operations changed: old=%v current=%v", oldSteps, currentSteps)
 	}
-	// 两条路径都直接调用同一个进程内模型替身，一步只到达模型一次，无 HTTP 往返。
+	// 两条路径都只向提供商发送了一次 HTTP 请求。
 }
 
 func h1JSON(t *testing.T, req *model.Request) []byte {

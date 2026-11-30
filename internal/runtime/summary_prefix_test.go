@@ -5,10 +5,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
+	"yanshi/internal/usage"
 )
 
 // TestTranscriptThroughIsAPrefix：在每个闭合边界处截取的前缀都恰好是完整上下文的前缀（含召回），
@@ -59,7 +61,7 @@ func (f *fakeSummarizer) Generate(_ context.Context, req *model.Request, _ func(
 	if f.toolOnly && len(req.Tools) > 0 {
 		return &model.Response{ToolCalls: []*v1.ToolCall{{CallId: "x", Capability: "read_file"}}}, nil
 	}
-	return &model.Response{Content: model.TextBlocks("摘要")}, nil
+	return &model.Response{Content: model.TextBlocks("摘要"), Usage: &v1.Usage{InputTokens: 7}}, nil
 }
 
 func TestModelCompactorUsesPrefixAndFallsBack(t *testing.T) {
@@ -80,5 +82,31 @@ func TestModelCompactorUsesPrefixAndFallsBack(t *testing.T) {
 	resp, err = ModelCompactor{Model: f}.Summarize(context.Background(), SummaryInput{Prefix: prefix, TargetTokens: 100})
 	if err != nil || model.Text(resp.Content) != "摘要" || len(f.reqs) != 2 || len(f.reqs[1].Tools) != 0 || !IsSummaryRequest(f.reqs[1]) {
 		t.Fatalf("fallback: %v %v %d requests", resp, err, len(f.reqs))
+	}
+}
+
+func TestWorkerCompactionGatewayUsage(t *testing.T) {
+	w, _, _ := externalWorker(t, nil)
+	fake := &fakeSummarizer{toolOnly: true}
+	uses := usage.NewMem()
+	w.cfg.ModelGateway.Model = fake
+	w.cfg.ModelGateway.Meter = &usage.Meter{Store: uses, Prices: &usage.PriceList{}}
+	if _, err := w.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	r := w.st.Active()
+	def, err := w.cfg.Agents.Get(w.st.Agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	def.Context.SummaryModel = "test/summary"
+	main := &model.Request{System: "系统", Tools: []model.ToolSpec{{Name: "read_file"}}}
+	if err := w.compact(t.Context(), r, def, w.st, w.st.History[0].GetSeq(), main); err != nil {
+		t.Fatal(err)
+	}
+	now := w.now()
+	rows, err := uses.Report(t.Context(), usage.Query{BusinessLine: "bl", GroupBy: usage.ByModel, From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+	if err != nil || len(fake.reqs) != 2 || len(rows) != 1 || rows[0].Key != "test/summary" || rows[0].Calls != 1 || rows[0].InputTokens != 7 {
+		t.Fatalf("压缩发出 %d 次，计量 %v，错误 %v", len(fake.reqs), rows, err)
 	}
 }

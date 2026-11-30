@@ -4,7 +4,6 @@ import (
 	"context"
 	"time"
 
-	"yanshi/internal/metrics"
 	"yanshi/internal/usage"
 )
 
@@ -15,15 +14,7 @@ func (w *Worker) usageScope() usage.Scope {
 // overQuota 返回当前 Session 所属业务线或 EndUser 已超出的一层配额；未配置配额时返回 nil。
 // where 非空时计入拒绝指标（复查不计，否则长期超额的 Run 会持续累加）。
 func (w *Worker) overQuota(ctx context.Context, where string) (*usage.Period, error) {
-	bl := w.st.Created.GetBusinessLine()
-	if !w.cfg.Quotas.Enabled(bl) {
-		return nil, nil
-	}
-	p, err := w.cfg.Quotas.Check(ctx, bl, w.st.Created.GetEndUser(), w.now())
-	if p != nil && where != "" {
-		metrics.QuotaRejections.WithLabelValues(p.Scope, where).Inc()
-	}
-	return p, err
+	return w.cfg.ModelGateway.CheckQuota(ctx, w.usageScope(), where)
 }
 
 // quotaPark 是因配额挂起时的停放时间：配额重置时，或更早的定期复查（调高配额后及时恢复）。

@@ -50,10 +50,11 @@ func (l Loop) PrepareExecution(ctx context.Context, step decisionstep.Step) (dec
 }
 
 func (l Loop) DecideExecution(ctx context.Context, step decisionstep.Step, plan decisionstep.Plan, onDelta func(model.Delta)) (*decisionstep.Result, error) {
-	if l.Model == nil || plan.Request == nil || !slices.Contains(step.Request.GetAllowedModels(), plan.Request.Model) {
+	provider := l.provider(step)
+	if provider == nil || plan.Request == nil || !slices.Contains(step.Request.GetAllowedModels(), plan.Request.Model) {
 		return nil, errors.New("standard loop model is not configured or allowed")
 	}
-	response, err := l.Model.Generate(ctx, plan.Request, onDelta)
+	response, err := provider.Generate(ctx, plan.Request, onDelta)
 	if err != nil {
 		return nil, err
 	}
@@ -62,6 +63,13 @@ func (l Loop) DecideExecution(ctx context.Context, step decisionstep.Step, plan 
 	}
 	bindSourceWrites(step, response)
 	return &decisionstep.Result{Response: response, Proposal: newProposal(step.Request, len(response.ToolCalls) != 0)}, nil
+}
+
+func (l Loop) provider(step decisionstep.Step) model.Provider {
+	if step.Model != nil {
+		return step.Model
+	}
+	return l.Model
 }
 
 func newProposal(req *v1.DecideRequest, more bool) *v1.Proposal {

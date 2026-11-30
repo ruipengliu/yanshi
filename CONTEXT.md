@@ -168,6 +168,9 @@ _Avoid_: 策略（那是 Policy）、插件、编排
 L0 为指定执行签发的短期令牌，v2 绑定 `exec_id` 与 `exec_epoch`，仅用于模型流网关与受管只读查询。旧版 HS256 步令牌仅供过渡期已登记的 v1 端点使用。
 _Avoid_: API key（它只在一步内有效，不是长期凭证）、会话令牌
 
+**模型准入句柄（Local Model Admission）**:
+L0 向同进程 L1 决策注入的当步模型调用权限，绑定 Session、Run、Attempt、模型白名单和租约。按现有提交屏障复查删除。跨进程调用以 StepToken 准入。
+
 **Attempt（尝试）**:
 某个 Worker 对一个 Run 的一次执行；故障接管即开启新的 Attempt。Attempt 号是写入日志的 fencing 令牌。
 _Avoid_: 重试、执行实例

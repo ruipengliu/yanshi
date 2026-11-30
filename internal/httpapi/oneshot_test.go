@@ -94,31 +94,31 @@ func TestOneshotHTTPErrorsAndInsecure(t *testing.T) {
 		{name: "limit", input: strings.Repeat("中", 101), want: 400},
 		{name: "input_rejected", input: "【违规测试】", want: 422},
 		{name: "output_rejected", input: "你好", want: 422, setup: func(c *app.Core) {
-			c.Oneshots.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
+			c.Oneshots.Gateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
 				return &model.Response{Content: model.TextBlocks("【违规测试】")}, nil
 			})
 		}},
 		{name: "schema", input: "你好", want: 502, setup: func(c *app.Core) {
-			c.Oneshots.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
+			c.Oneshots.Gateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
 				return &model.Response{Content: model.TextBlocks("private-output")}, nil
 			})
 		}},
 		{name: "provider", input: "你好", want: 502, setup: func(c *app.Core) {
-			c.Oneshots.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
+			c.Oneshots.Gateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
 				return nil, errors.New("private-input")
 			})
 		}},
 		{name: "timeout", input: "你好", want: 504, setup: func(c *app.Core) {
-			c.Oneshots.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) { return nil, model.ErrTimeout })
+			c.Oneshots.Gateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) { return nil, model.ErrTimeout })
 		}},
 		{name: "busy", input: "你好", want: 429, setup: func(c *app.Core) {
-			c.Oneshots.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) { return nil, model.ErrBusy })
+			c.Oneshots.Gateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) { return nil, model.ErrBusy })
 		}},
 		{name: "quota", input: "你好", want: 429, setup: func(c *app.Core) {
 			if err := c.Stores.Usage.Record(context.Background(), &usage.Entry{ID: "before", BusinessLine: "demo", EndUser: "u1", Kind: usage.Model, Cost: 2_000_000, At: time.Now()}); err != nil {
 				t.Fatal(err)
 			}
-			c.Oneshots.Quotas = &usage.Quotas{Store: c.Stores.Usage, Limits: map[string]usage.Limits{"demo": {EndUserDaily: 1}}}
+			c.Oneshots.Gateway.Quotas = &usage.Quotas{Store: c.Stores.Usage, Limits: map[string]usage.Limits{"demo": {EndUserDaily: 1}}}
 		}},
 		{name: "barrier", input: "你好", want: 404, setup: func(c *app.Core) {
 			if _, err := c.Stores.Deletions.MarkEndUser(context.Background(), &lifecycle.EndUserTombstone{BusinessLine: "demo", EndUser: "u1", RequestID: "delete", RequestedAt: time.Now()}); err != nil {

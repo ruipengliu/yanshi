@@ -134,6 +134,9 @@ func forbiddenImport(source, target string) string {
 			return "L0 披露裁决不得依赖上层包"
 		}
 	case isL1(source):
+		if inTree(target, "internal/modelgw") {
+			return "L1 不得导入模型流网关实现"
+		}
 		if inTree(target, "internal/adapter") {
 			return "L1 不得导入能力适配器"
 		}

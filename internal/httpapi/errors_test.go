@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"yanshi/internal/artifact"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/moderation"
 	"yanshi/internal/oneshot"
 	"yanshi/internal/outbox"
@@ -86,6 +88,33 @@ func TestFailShardedMasksErrorText(t *testing.T) {
 		w := httptest.NewRecorder()
 		(&Server{Outbox: errorTestShards{}}).fail(w, err)
 		assertErrorResponse(t, w, 503, errorResponse{Error: "shard_unavailable", Code: "shard_unavailable"}, "1")
+	}
+}
+
+func TestModelSpeechErrorResponse(t *testing.T) {
+	storageErr := errors.New("storage detail")
+	for _, tc := range []struct {
+		name   string
+		err    error
+		want   error
+		status int
+		code   string
+	}{
+		{"expired", modelgw.ErrExpired, speech.ErrTimeout, http.StatusGatewayTimeout, "timeout"},
+		{"canceled by provider", errors.Join(modelgw.ErrSpeechProvider, context.Canceled),
+			speech.ErrTimeout, http.StatusGatewayTimeout, "timeout"},
+		{"provider deadline", errors.Join(modelgw.ErrSpeechProvider, context.DeadlineExceeded),
+			speech.ErrTimeout, http.StatusGatewayTimeout, "timeout"},
+		{"deletion check", errors.Join(modelgw.ErrDeletionCheck, context.Canceled),
+			speech.ErrUnavailable, http.StatusServiceUnavailable, "unavailable"},
+		{"quota check", errors.Join(modelgw.ErrQuotaCheck, storageErr),
+			speech.ErrUnavailable, http.StatusServiceUnavailable, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			(&Server{Outbox: errorTestShards{}}).fail(w, modelSpeechError(tc.err))
+			assertErrorResponse(t, w, tc.status, errorResponse{Error: tc.want.Error(), Code: tc.code}, "")
+		})
 	}
 }
 

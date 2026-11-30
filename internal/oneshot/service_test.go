@@ -16,6 +16,7 @@ import (
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/moderation"
 	"yanshi/internal/usage"
 )
@@ -49,9 +50,12 @@ func serviceFor(t *testing.T, defs ...*Def) (*Service, *usage.Mem) {
 		t.Fatal(err)
 	}
 	uses, deletions := usage.NewMem(), lifecycle.NewMemDeletions()
-	return &Service{Registry: r, Model: providerFunc(func(context.Context, *model.Request) (*model.Response, error) { return response("好"), nil }),
-		Clock: clock.Real{}, IDs: ids.Sequential("usage"), Deletions: deletions, Moderator: moderation.Mock{}, Max: 4, Wait: 0, Deadline: time.Second,
-		Meter: &usage.Meter{Store: uses, Deletions: deletions, Prices: &usage.PriceList{Models: map[string]usage.Price{"fake/model": {Input: 1, Output: 1}}}}}, uses
+	return &Service{Registry: r, Moderator: moderation.Mock{}, Max: 4, Wait: 0, Deadline: time.Second,
+		Gateway: &modelgw.Gateway{
+			Model: providerFunc(func(context.Context, *model.Request) (*model.Response, error) { return response("好"), nil }),
+			Clock: clock.Real{}, IDs: ids.Sequential("usage"), Deletions: deletions,
+			Meter: &usage.Meter{Store: uses, Deletions: deletions, Prices: &usage.PriceList{Models: map[string]usage.Price{"fake/model": {Input: 1, Output: 1}}}},
+		}}, uses
 }
 
 func records(t *testing.T, store usage.Store, by usage.GroupBy) []usage.Row {
@@ -66,7 +70,7 @@ func records(t *testing.T, store usage.Store, by usage.GroupBy) []usage.Row {
 
 func markDeleted(t *testing.T, s *Service) {
 	t.Helper()
-	if _, err := s.Deletions.MarkEndUser(context.Background(), &lifecycle.EndUserTombstone{BusinessLine: "bl", EndUser: "u", RequestID: "delete", RequestedAt: s.Clock.Now()}); err != nil {
+	if _, err := s.Gateway.Deletions.MarkEndUser(context.Background(), &lifecycle.EndUserTombstone{BusinessLine: "bl", EndUser: "u", RequestID: "delete", RequestedAt: s.Gateway.Clock.Now()}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -92,15 +96,15 @@ func TestCallChecksBeforeModel(t *testing.T) {
 		}, moderation.ErrUnavailable},
 		{"quota", func(s *Service, _ *Request) {
 			uses := usage.NewMem()
-			if err := uses.Record(context.Background(), &usage.Entry{ID: "before", BusinessLine: "bl", EndUser: "u", Kind: usage.Model, Cost: 2_000_000, At: s.Clock.Now()}); err != nil {
+			if err := uses.Record(context.Background(), &usage.Entry{ID: "before", BusinessLine: "bl", EndUser: "u", Kind: usage.Model, Cost: 2_000_000, At: s.Gateway.Clock.Now()}); err != nil {
 				t.Fatal(err)
 			}
-			s.Quotas = &usage.Quotas{Store: uses, Limits: map[string]usage.Limits{"bl": {EndUserDaily: 1}}}
+			s.Gateway.Quotas = &usage.Quotas{Store: uses, Limits: map[string]usage.Limits{"bl": {EndUserDaily: 1}}}
 		}, usage.ErrExceeded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, uses := serviceFor(t)
-			s.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
+			s.Gateway.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
 				t.Fatal("model called after rejection")
 				return nil, nil
 			})
@@ -138,7 +142,7 @@ func TestCallSchemaRepairPinsVersionAndMetersBoth(t *testing.T) {
 			}
 			set("1")
 			calls := 0
-			s.Model = providerFunc(func(ctx context.Context, req *model.Request) (*model.Response, error) {
+			s.Gateway.Model = providerFunc(func(ctx context.Context, req *model.Request) (*model.Response, error) {
 				calls++
 				if req.Model != "fake/model" || req.MaxTokens != 50 || len(req.Tools) != 0 || len(req.Messages) != 1 || model.Text(req.Messages[0].Content) != "你好" {
 					t.Fatalf("request changed: %+v", req)
@@ -185,7 +189,7 @@ func TestCallSchemaRepairPinsVersionAndMetersBoth(t *testing.T) {
 func TestOutputRejectionDoesNotRepair(t *testing.T) {
 	s, uses := serviceFor(t, schemaDef())
 	calls := 0
-	s.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
+	s.Gateway.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
 		calls++
 		return response(`{"brief":"【违规测试】"}`), nil
 	})
@@ -208,14 +212,14 @@ func TestCallDeletionInterleavings(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			s.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
+			s.Gateway.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
 				if stage == "model" {
 					erase()
 				}
 				return response("private-output"), nil
 			})
 			if stage == "record" {
-				s.Meter.Store = recordHook{Store: uses, before: erase}
+				s.Gateway.Meter.Store = recordHook{Store: uses, before: erase}
 			}
 			s.Moderator = moderatorFunc(func(_ context.Context, req moderation.Request) (moderation.Verdict, error) {
 				if stage == "output" && req.Stage == moderation.Output {
@@ -253,7 +257,7 @@ func TestBusyAndCancellationReleaseAllLayers(t *testing.T) {
 			limits := map[string]int{"total": 4, "business_line:bl": 2, "name:bl:brief": 2}
 			var held []func()
 			for range limits[layer] {
-				release, err := s.Slots.Acquire(context.Background(), layer, limits[layer], 0)
+				release, err := s.Gateway.Slots.Acquire(context.Background(), layer, limits[layer], 0)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -277,7 +281,7 @@ func TestBusyAndCancellationReleaseAllLayers(t *testing.T) {
 			for key, limit := range limits {
 				var releases []func()
 				for range limit {
-					release, err := s.Slots.Acquire(context.Background(), key, limit, 0)
+					release, err := s.Gateway.Slots.Acquire(context.Background(), key, limit, 0)
 					if err != nil {
 						t.Fatalf("leaked %s: %v", key, err)
 					}
@@ -304,7 +308,7 @@ func TestDeadlineCoversInputAndRepair(t *testing.T) {
 	s, _ = serviceFor(t, schemaDef())
 	calls := 0
 	var deadline time.Time
-	s.Model = providerFunc(func(ctx context.Context, _ *model.Request) (*model.Response, error) {
+	s.Gateway.Model = providerFunc(func(ctx context.Context, _ *model.Request) (*model.Response, error) {
 		calls++
 		d, _ := ctx.Deadline()
 		if calls == 1 {
@@ -342,7 +346,7 @@ func TestContextAdmissionClass(t *testing.T) {
 			if err := metric.(interface{ Write(*dto.Metric) error }).Write(before); err != nil {
 				t.Fatal(err)
 			}
-			s.Model = &model.Guard{Name: name, Provider: providerFunc(func(ctx context.Context, req *model.Request) (*model.Response, error) {
+			s.Gateway.Model = &model.Guard{Name: name, Provider: providerFunc(func(ctx context.Context, req *model.Request) (*model.Response, error) {
 				if _, ok := ctx.Deadline(); !ok {
 					t.Fatal("provider missing deadline")
 				}
@@ -390,10 +394,10 @@ func (s contextStore) Record(ctx context.Context, e *usage.Entry) error {
 
 func TestCancelAfterModelStillMetersWithinDeadlineAndReleases(t *testing.T) {
 	s, uses := serviceFor(t)
-	s.Meter.Store = contextStore{Store: uses}
+	s.Gateway.Meter.Store = contextStore{Store: uses}
 	s.BusinessLineMax = map[string]int{"bl": 1}
 	ctx, cancel := context.WithCancel(context.Background())
-	s.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
+	s.Gateway.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
 		cancel()
 		return response("private-output"), context.Canceled
 	})
@@ -404,7 +408,7 @@ func TestCancelAfterModelStillMetersWithinDeadlineAndReleases(t *testing.T) {
 	if rows := records(t, uses, usage.ByOneshot); len(rows) != 1 || rows[0].InputTokens != 5 {
 		t.Fatalf("canceled usage lost: %+v", rows)
 	}
-	s.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) { return response("好"), nil })
+	s.Gateway.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) { return response("好"), nil })
 	if _, err := s.Call(context.Background(), request()); err != nil {
 		t.Fatal("slots not released", err)
 	}
@@ -425,7 +429,7 @@ func TestDeclarationLimitSharedAcrossVersionsWithinBusinessLine(t *testing.T) {
 	entered := make(chan struct{})
 	done := make(chan error, 1)
 	first := true
-	s.Model = providerFunc(func(ctx context.Context, _ *model.Request) (*model.Response, error) {
+	s.Gateway.Model = providerFunc(func(ctx context.Context, _ *model.Request) (*model.Response, error) {
 		if !first {
 			return response("好"), nil
 		}
@@ -466,7 +470,7 @@ func TestOutputModeratesDecodedJSON(t *testing.T) {
 	s, uses := serviceFor(t, schemaDef())
 	s.Moderator = moderation.Mock{Terms: []string{"<blocked>"}}
 	calls := 0
-	s.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
+	s.Gateway.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
 		calls++
 		return response(`{"brief":"\u003cblocked\u003e"}`), nil
 	})
@@ -482,7 +486,7 @@ func TestOutputModeratesDecodedJSON(t *testing.T) {
 func TestOutputModerationUnavailableDoesNotRepair(t *testing.T) {
 	s, uses := serviceFor(t, schemaDef())
 	calls := 0
-	s.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
+	s.Gateway.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
 		calls++
 		return response(`{"brief":"好"}`), nil
 	})

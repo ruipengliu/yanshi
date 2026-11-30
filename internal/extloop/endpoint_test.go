@@ -20,6 +20,7 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/tracing"
 	"yanshi/internal/usage"
 )
@@ -154,17 +155,18 @@ func newEndpoint(t *testing.T) *endpointFixture {
 		t.Fatal(err)
 	}
 	f := &endpointFixture{clock: clock.NewFake(time.Now()), uses: usage.NewMem(), del: lifecycle.NewMemDeletions()}
-	f.e = &Endpoint{Keys: keysFor, Agents: agents, Clock: f.clock, Now: f.clock.Now, IDs: ids.Random(), Deletions: f.del,
-		Meter: &usage.Meter{Store: f.uses, Prices: &usage.PriceList{Models: map[string]usage.Price{"p/good": {Input: 1, Output: 1}}}},
-		Model: providerFunc(func(_ context.Context, req *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
-			f.calls = append(f.calls, req)
-			if onDelta != nil {
-				onDelta(model.Delta{Text: "你"})
-				onDelta(model.Delta{Text: "好"})
-			}
-			return &model.Response{Content: model.TextBlocks("你好"), Usage: &v1.Usage{InputTokens: 10, CachedInputTokens: 4, OutputTokens: 2},
-				ToolCalls: []*v1.ToolCall{{CallId: "c1", Capability: "note", ArgumentsJson: `{"a":1}`}}}, nil
-		})}
+	f.e = &Endpoint{Keys: keysFor, Agents: agents, Now: f.clock.Now, IDs: ids.Random(),
+		Gateway: &modelgw.Gateway{Clock: f.clock, IDs: ids.Random(), Deletions: f.del,
+			Meter: &usage.Meter{Store: f.uses, Prices: &usage.PriceList{Models: map[string]usage.Price{"p/good": {Input: 1, Output: 1}}}},
+			Model: providerFunc(func(_ context.Context, req *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
+				f.calls = append(f.calls, req)
+				if onDelta != nil {
+					onDelta(model.Delta{Text: "你"})
+					onDelta(model.Delta{Text: "好"})
+				}
+				return &model.Response{Content: model.TextBlocks("你好"), Usage: &v1.Usage{InputTokens: 10, CachedInputTokens: 4, OutputTokens: 2},
+					ToolCalls: []*v1.ToolCall{{CallId: "c1", Capability: "note", ArgumentsJson: `{"a":1}`}}}, nil
+			})}}
 	mux := http.NewServeMux()
 	mux.Handle("POST "+EndpointPath, f.e)
 	f.srv = httptest.NewServer(mux)
@@ -201,6 +203,32 @@ const chatBody = `{"model":"p/good","temperature":0.2,"max_completion_tokens":50
  {"role":"tool","tool_call_id":"call_1","content":"已记"}],
  "tools":[{"type":"function","function":{"name":"note","description":"记一笔","parameters":{"type":"object"}}}]}`
 
+func TestEndpointStepTokenClockIsIndependent(t *testing.T) {
+	f := newEndpoint(t)
+	meterClock := clock.NewFake(f.clock.Now().Add(24 * time.Hour))
+	f.e.Gateway.Clock = meterClock
+
+	resp := f.post(t, f.token(t), chatBody)
+	var body outResponse
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusOK ||
+		body.Created != meterClock.Now().Unix() {
+		t.Fatalf("响应状态 %d，创建时间 %d，错误 %v", resp.StatusCode, body.Created, err)
+	}
+}
+
+func TestEndpointCreatedUsesWallClockByDefault(t *testing.T) {
+	f := newEndpoint(t)
+	f.e.Gateway.Clock = nil
+
+	before := time.Now().Unix()
+	resp := f.post(t, f.token(t), chatBody)
+	var body outResponse
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil || resp.StatusCode != http.StatusOK ||
+		body.Created < before || body.Created > time.Now().Unix() {
+		t.Fatalf("响应状态 %d，创建时间 %d，错误 %v", resp.StatusCode, body.Created, err)
+	}
+}
+
 func TestEndpointTracingUsesStepClaims(t *testing.T) {
 	agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "planner", Version: "1", Context: agentdef.Context{Scope: agentdef.ScopeRun},
 		Loop: &agentdef.LoopRef{Server: "plan", Models: []string{"p/good"}}})
@@ -208,11 +236,11 @@ func TestEndpointTracingUsesStepClaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	tracer, recorder := tracing.NewRecorder()
-	e := &Endpoint{Tracer: tracer, Keys: keysFor, Agents: agents, Clock: clock.Real{}, IDs: ids.Random(),
-		Model: &model.Guard{Name: "p", Limits: model.Limits{MaxConcurrency: 1},
+	e := &Endpoint{Tracer: tracer, Keys: keysFor, Agents: agents, IDs: ids.Random(),
+		Gateway: &modelgw.Gateway{Clock: clock.Real{}, Model: &model.Guard{Name: "p", Limits: model.Limits{MaxConcurrency: 1},
 			Provider: providerFunc(func(context.Context, *model.Request, func(model.Delta)) (*model.Response, error) {
 				return &model.Response{Content: model.TextBlocks("reply")}, nil
-			})}}
+			})}}}
 	body := `{"model":"p/good","run_id":"untrusted","session_id":"untrusted","attempt":99,"messages":[{"role":"user","content":"private"}]}`
 	post := func(token string) int {
 		req := httptest.NewRequest(http.MethodPost, EndpointPath, strings.NewReader(body))
@@ -358,7 +386,7 @@ func TestEndpointStream(t *testing.T) {
 // 提供商不流式输出时（或只输出了一部分），流结束前补发其余的文字。
 func TestEndpointStreamWithoutDeltas(t *testing.T) {
 	f := newEndpoint(t)
-	f.e.Model = providerFunc(func(_ context.Context, _ *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
+	f.e.Gateway.Model = providerFunc(func(_ context.Context, _ *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
 		onDelta(model.Delta{Text: "你"})
 		return &model.Response{Content: model.TextBlocks("你好"), Usage: &v1.Usage{}}, nil
 	})
@@ -420,7 +448,7 @@ func TestEndpointRejects(t *testing.T) {
 			if err := f.uses.Record(context.Background(), &usage.Entry{ID: "before", BusinessLine: "bl", EndUser: "u", Kind: usage.Model, Cost: 2_000_000, At: f.clock.Now()}); err != nil {
 				t.Fatal(err)
 			}
-			f.e.Quotas = &usage.Quotas{Store: f.uses, Limits: map[string]usage.Limits{"bl": {EndUserDaily: 1}}}
+			f.e.Gateway.Quotas = &usage.Quotas{Store: f.uses, Limits: map[string]usage.Limits{"bl": {EndUserDaily: 1}}}
 		}, status: 429, code: "quota_exceeded"},
 		{name: "remote image", body: strings.Replace(chatBody, "data:image/png;base64,AQI=", "https://example.invalid/a.png", 1), status: 400, code: "invalid_request"},
 	} {
@@ -457,7 +485,7 @@ func TestEndpointRejects(t *testing.T) {
 // 提供商的错误不把原文回给外部服务；上下文超长给出 OpenAI 的错误码，框架据此压缩。
 func TestEndpointModelErrors(t *testing.T) {
 	f := newEndpoint(t)
-	f.e.Model = providerFunc(func(context.Context, *model.Request, func(model.Delta)) (*model.Response, error) {
+	f.e.Gateway.Model = providerFunc(func(context.Context, *model.Request, func(model.Delta)) (*model.Response, error) {
 		return nil, model.ErrContextOverflow
 	})
 	resp := f.post(t, f.token(t), chatBody)
@@ -538,9 +566,9 @@ func TestEndpointRejectsForeignAgent(t *testing.T) {
 // 合计并发上限：名额被占满时，下一次调用排队后返回 503 busy，而不是挤进提供商的准入。
 func TestEndpointConcurrencyCap(t *testing.T) {
 	f := newEndpoint(t)
-	f.e.Max = 1
+	f.e.Gateway.RemoteMax = 1
 	entered, unblock := make(chan struct{}), make(chan struct{})
-	f.e.Model = providerFunc(func(context.Context, *model.Request, func(model.Delta)) (*model.Response, error) {
+	f.e.Gateway.Model = providerFunc(func(context.Context, *model.Request, func(model.Delta)) (*model.Response, error) {
 		close(entered)
 		<-unblock
 		return &model.Response{Content: model.TextBlocks("ok"), Usage: &v1.Usage{}}, nil
@@ -576,7 +604,7 @@ func TestEndpointConcurrencyCap(t *testing.T) {
 // 调用期间 Session 被删除：输出不交给外部服务。
 func TestEndpointDeletedDuringCall(t *testing.T) {
 	f := newEndpoint(t)
-	f.e.Model = providerFunc(func(ctx context.Context, _ *model.Request, _ func(model.Delta)) (*model.Response, error) {
+	f.e.Gateway.Model = providerFunc(func(ctx context.Context, _ *model.Request, _ func(model.Delta)) (*model.Response, error) {
 		if _, err := f.del.Mark(ctx, &lifecycle.Tombstone{SessionID: "s", BusinessLine: "bl", Reason: "end_user", RequestedAt: f.clock.Now()}); err != nil {
 			t.Error(err)
 		}

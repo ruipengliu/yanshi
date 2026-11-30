@@ -23,6 +23,7 @@ import (
 	"yanshi/internal/live"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/moderation"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
@@ -71,6 +72,7 @@ type Config struct {
 	Queue                  workqueue.Queue
 	Agents                 *agentdef.Registry
 	Model                  model.Provider
+	ModelGateway           *modelgw.Gateway
 	// Loop 是显式注入的旧式替身。标准循环由 ExecutionDecider 装配。
 	Loop             Loop
 	ExecutionDecider ExecutionDecider
@@ -118,7 +120,7 @@ type Config struct {
 	Pool workqueue.Pool
 	// DrainTimeout 是优雅停机时等待当前这一步完成的上限（默认 20 秒），之后取消它并移交 Run。
 	DrainTimeout time.Duration
-	// Meter 非空时记录每次模型调用的用量；Quotas 非空时在每次模型调用前检查配额
+	// Meter 记录外部循环按步用量；Quotas 是独立构造 Worker 时的配额配置
 	// （docs/design/m4-quota-usage.md）。
 	Meter  *usage.Meter
 	Quotas *usage.Quotas
@@ -242,6 +244,12 @@ type Worker struct {
 
 func New(cfg Config) *Worker {
 	cfg.defaults()
+	if cfg.ModelGateway == nil {
+		cfg.ModelGateway = &modelgw.Gateway{Model: cfg.Model, Meter: cfg.Meter, Quotas: cfg.Quotas}
+		if cfg.Store != nil {
+			cfg.ModelGateway.Clock = cfg.Store.Clock
+		}
+	}
 	w := &Worker{cfg: cfg}
 	if cfg.Dispatch != nil {
 		w.cfg.Dispatch = disclosureDispatcher{cfg.Dispatch, w}
