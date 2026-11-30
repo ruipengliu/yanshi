@@ -69,8 +69,11 @@ func TestPlaybackFinalAndDisconnect(t *testing.T) {
 	if !c.PlaybackAck("terminal", playbackAck(1, 10, 6)) {
 		t.Fatal("未收到断线前的回报")
 	}
+	c.sealEvidenceLocked(r, "response_done", "")
 	c.sealEvidenceLocked(r, service.CallEndDisconnected, "")
-	if f := c.finalEvidence(r); f.GetPossiblyPlayedThrough() != 10 || f.GetUpperUnknown() || f.PlayedThrough != nil {
+	if f := c.finalEvidence(r); f.GetPossiblyPlayedThrough() != 10 || f.GetUpperUnknown() ||
+		f.GetPlayedThrough() != 6 || f.GetPlaybackCapability() != v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED ||
+		f.GetEndReason() != "response_done" {
 		t.Fatalf("断线证据 = %v", f)
 	}
 }

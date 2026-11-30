@@ -15,6 +15,7 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
+	"yanshi/internal/presence"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue/memqueue"
@@ -149,6 +150,7 @@ func TestCallFinalAndTranscriptAreIdempotent(t *testing.T) {
 		v1.PlaybackCapability_PLAYBACK_CAPABILITY_NEGOTIATED_NO_ACK,
 		v1.PlaybackCapability_PLAYBACK_CAPABILITY_UNSPECIFIED,
 		v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED,
+		v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED,
 	} {
 		f := proto.CloneOf(base)
 		f.Generation = uint64(i + 1)
@@ -159,8 +161,13 @@ func TestCallFinalAndTranscriptAreIdempotent(t *testing.T) {
 		if i == 3 {
 			f.EndReason, f.PlayedThrough = "interrupted", proto.Uint64(3)
 		}
+		if i == 4 {
+			f.PlayedThrough = proto.Uint64(3)
+		}
 		for range 2 {
-			if err := svc.RecordCallFinal(ctx, sid, f, i != 3, reviewed); err != nil {
+			if err := svc.RecordCallFinal(ctx, sid, f, service.CallFinalTranscript{
+				Completed: i != 3, TerminalLost: i == 4, Reviewed: reviewed,
+			}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -169,8 +176,8 @@ func TestCallFinalAndTranscriptAreIdempotent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 7 {
-		t.Fatalf("四个代次应写四条 FINAL 与三条转写，实际 %v", events)
+	if len(events) != 8 {
+		t.Fatalf("五个代次应写五条 FINAL 与三条转写，实际 %v", events)
 	}
 	want := []v1.CallTranscript_Playback{v1.CallTranscript_PLAYBACK_CONFIRMED, v1.CallTranscript_PLAYBACK_UNVERIFIED,
 		v1.CallTranscript_PLAYBACK_UNVERIFIED}
@@ -183,6 +190,9 @@ func TestCallFinalAndTranscriptAreIdempotent(t *testing.T) {
 	}
 	if f := events[6].GetStreamEvidenceRecorded(); f.GetEndReason() != "interrupted" || len(f.GetConfirmedSegments()) != 0 {
 		t.Fatalf("打断证据 = %v", f)
+	}
+	if f := events[7].GetStreamEvidenceRecorded(); f.GetEndReason() != "response_done" || f.GetPlayedThrough() != 3 {
+		t.Fatalf("断线前结束生成的证据 = %v", f)
 	}
 }
 
@@ -198,7 +208,7 @@ func TestCloseAndCallFinalRace(t *testing.T) {
 	results := make(chan error, 2)
 	go func() {
 		<-barrier
-		results <- svc.RecordCallFinal(ctx, sid, f, false, service.ReviewedCallText{})
+		results <- svc.RecordCallFinal(ctx, sid, f, service.CallFinalTranscript{})
 	}()
 	go func() {
 		<-barrier
@@ -218,7 +228,40 @@ func TestCloseAndCallFinalRace(t *testing.T) {
 		events[len(events)-2].GetCallEnded().GetReason() != service.CallEndSessionClosed || events[len(events)-1].GetSessionClosed() == nil {
 		t.Fatalf("关闭事务的日志尾部 = %v", events)
 	}
-	if err := svc.RecordCallFinal(ctx, sid, f, false, service.ReviewedCallText{}); !errors.Is(err, service.ErrConflict) {
+	if err := svc.RecordCallFinal(ctx, sid, f, service.CallFinalTranscript{}); !errors.Is(err, service.ErrConflict) {
 		t.Fatalf("关闭后的 FINAL = %v", err)
 	}
+}
+
+func TestConflictingCallStartRemovesOnlyNewLease(t *testing.T) {
+	ctx := t.Context()
+	svc, sid := callService(t)
+	svc.CallPresence = presence.NewMem()
+	req := service.StartCallRequest{SessionID: sid, CallID: "call", DeviceID: "phone"}
+	start, err := svc.StartCall(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantSlot, err := ids.SessionSlotOf(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slot, err := ids.SlotOf(start.MeterID); err != nil || slot != wantSlot {
+		t.Fatalf("流 ID %q 的槽位 = %d，错误 = %v", start.MeterID, slot, err)
+	}
+	checkConflict := func() {
+		t.Helper()
+		if _, err := svc.StartCall(ctx, req); !errors.Is(err, service.ErrConflict) {
+			t.Fatalf("开始通话的错误 = %v", err)
+		}
+		rows, _, err := svc.CallPresence.List(ctx, sid, svc.Store.Clock.Now())
+		if err != nil || len(rows) != 1 || rows[0].ConnID != start.MeterID {
+			t.Fatalf("冲突后的租约 = %v，错误 = %v", rows, err)
+		}
+	}
+	checkConflict()
+	if err := svc.Close(ctx, sid, "user", ""); err != nil {
+		t.Fatal(err)
+	}
+	checkConflict()
 }

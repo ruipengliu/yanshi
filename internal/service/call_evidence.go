@@ -86,8 +86,15 @@ func conservativeCallEnd(st *session.State, stream string, facts []*v1.StreamEvi
 	return []*v1.Event{streamEvidence(f), end}
 }
 
+// CallFinalTranscript 描述正文审核结果和终端失联时的轮次状态。
+type CallFinalTranscript struct {
+	Completed    bool
+	TerminalLost bool
+	Reviewed     ReviewedCallText
+}
+
 // RecordCallFinal 原子写入代次的最终证据和符合播放条件的已审核正文。
-func (s *Service) RecordCallFinal(ctx context.Context, sid string, f *v1.StreamEvidenceRecorded, completed bool, reviewed ReviewedCallText) error {
+func (s *Service) RecordCallFinal(ctx context.Context, sid string, f *v1.StreamEvidenceRecorded, transcript CallFinalTranscript) error {
 	if f.GetEndReason() == "" || f.GetEvidenceVersion() != 1 || f.GetGeneration() == 0 {
 		return fmt.Errorf("%w: expected a version 1 FINAL for a known generation", ErrInvalid)
 	}
@@ -115,7 +122,7 @@ func (s *Service) RecordCallFinal(ctx context.Context, sid string, f *v1.StreamE
 		}
 		final := proto.CloneOf(f)
 		events := []*v1.Event{streamEvidence(final)}
-		if completed && reviewed.text != "" && final.GetEndReason() != "moderation" {
+		if transcript.Completed && transcript.Reviewed.text != "" && final.GetEndReason() != "moderation" {
 			playback := v1.CallTranscript_PLAYBACK_UNVERIFIED
 			full := final.GetPlaybackCapability() == v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED &&
 				final.GetGeneratedThrough() > 0 && final.GetPlayedThrough() >= final.GetGeneratedThrough() && len(final.GetMissingChunks()) == 0
@@ -124,9 +131,9 @@ func (s *Service) RecordCallFinal(ctx context.Context, sid string, f *v1.StreamE
 				final.HasReliableAlignment = true
 				final.ConfirmedSegments = []*v1.ConfirmedStreamSegment{{EndSample: final.GetGeneratedThrough()}}
 			}
-			if full || final.GetEndReason() == "response_done" {
+			if full || final.GetEndReason() == "response_done" && !transcript.TerminalLost {
 				events = append(events, &v1.Event{Payload: &v1.Event_CallTranscript{CallTranscript: &v1.CallTranscript{
-					CallId: call.ID, Role: "assistant", Text: reviewed.text, Playback: playback,
+					CallId: call.ID, Role: "assistant", Text: transcript.Reviewed.text, Playback: playback,
 				}}})
 			}
 		}

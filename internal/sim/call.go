@@ -157,7 +157,7 @@ func (w *World) finalizeSimSpeech(ctx context.Context, sid, stream string, trans
 	if transcript.GetInterrupted() {
 		f.EndReason = "interrupted"
 	}
-	return w.svc.RecordCallFinal(ctx, sid, f, !transcript.GetInterrupted(), reviewed)
+	return w.svc.RecordCallFinal(ctx, sid, f, service.CallFinalTranscript{Completed: !transcript.GetInterrupted(), Reviewed: reviewed})
 }
 
 func (w *World) recoverCall(ctx context.Context, sid, callID, stream string) error {
@@ -199,7 +199,7 @@ func (w *World) checkStaleCallFinal(ctx context.Context, sid, stream string, exp
 	}
 	err := w.svc.RecordCallFinal(ctx, sid, &v1.StreamEvidenceRecorded{
 		StreamId: stream, Generation: 2, TerminalId: "phone", EvidenceVersion: 1, EndReason: "interrupted",
-	}, false, service.ReviewedCallText{})
+	}, service.CallFinalTranscript{})
 	if !errors.Is(err, expected) {
 		return fmt.Errorf("invariant: stale FINAL for %s returned %v, want %v", sid, err, expected)
 	}

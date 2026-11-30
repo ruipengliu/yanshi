@@ -183,11 +183,7 @@ func blocksText(blocks []*v1.ContentBlock) string {
 }
 
 // eventTokens 估算一个历史事件在模型上下文中占用的 token 数，与 Transcript 的呈现一致。
-func eventTokens(e *v1.Event, maxToolResult int, states ...*session.State) int {
-	var st *session.State
-	if len(states) > 0 {
-		st = states[0]
-	}
+func eventTokens(e *v1.Event, maxToolResult int, st *session.State, evidenceText model.CallEvidenceText) int {
 	switch p := e.GetPayload().(type) {
 	case *v1.Event_RunRequested:
 		return model.EstimateMessage(model.Message{Content: scheduledInputBlocks(st, e, maxToolResult)})
@@ -197,6 +193,12 @@ func eventTokens(e *v1.Event, maxToolResult int, states ...*session.State) int {
 		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled))})
 	case *v1.Event_CallTranscript:
 		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.CallTranscriptText(p.CallTranscript))})
+	case *v1.Event_StreamEvidenceRecorded:
+		if evidenceText != nil {
+			if text := evidenceText(p.StreamEvidenceRecorded); text != "" {
+				return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)})
+			}
+		}
 	case *v1.Event_AssistantMessage:
 		m := p.AssistantMessage
 		return model.EstimateMessage(model.Message{Content: m.GetContent(), ToolCalls: m.GetToolCalls()})
@@ -208,7 +210,7 @@ func eventTokens(e *v1.Event, maxToolResult int, states ...*session.State) int {
 
 // estimate 估算 req 的大小。若压缩之后有过模型调用，用其真实用量校准：
 // 上次输入 + 上次输出 + 其后新增事件，取与纯估算的较大者（宁可早压缩）。
-func estimate(st *session.State, req *model.Request, maxToolResult int) int {
+func estimate(st *session.State, req *model.Request, maxToolResult int, evidenceText model.CallEvidenceText) int {
 	st = redoView(st)
 	n := model.EstimateRequest(req)
 	for i := len(st.History) - 1; i >= 0; i-- {
@@ -222,7 +224,7 @@ func estimate(st *session.State, req *model.Request, maxToolResult int) int {
 		}
 		cal := int(m.GetUsage().GetInputTokens() + m.GetUsage().GetOutputTokens())
 		for _, after := range st.History[i+1:] {
-			cal += eventTokens(after, maxToolResult, st)
+			cal += eventTokens(after, maxToolResult, st, evidenceText)
 		}
 		return max(n, cal)
 	}
@@ -238,14 +240,14 @@ func estimate(st *session.State, req *model.Request, maxToolResult int) int {
 // 摘要请求优先以主请求的前缀开头（命中前缀缓存），此时系统指令与工具定义也占用它的预算；按此预算找不到
 // 截断点时（窗口相对工具定义很小），退回不带前缀的文本模式与原预算，usePrefix 为 false。
 func planCompaction(st *session.State, req *model.Request, cfg agentdef.Context, force bool) (through uint64, usePrefix bool) {
-	return planCompactionBefore(st, req, cfg, force, 0)
+	return planCompactionBefore(st, req, cfg, force, 0, nil)
 }
 
 // planCompactionBefore 同 planCompaction，截断点另须小于 limit（0 表示不限）：由外部循环驱动的 Run 不越过最近一条回答
 // （loopCutLimit）。
-func planCompactionBefore(st *session.State, req *model.Request, cfg agentdef.Context, force bool, limit uint64) (through uint64, usePrefix bool) {
+func planCompactionBefore(st *session.State, req *model.Request, cfg agentdef.Context, force bool, limit uint64, evidenceText model.CallEvidenceText) (through uint64, usePrefix bool) {
 	st = redoView(st)
-	if !force && estimate(st, req, cfg.MaxToolResult) <= cfg.Threshold() {
+	if !force && estimate(st, req, cfg.MaxToolResult, evidenceText) <= cfg.Threshold() {
 		return 0, false
 	}
 	h := st.History
@@ -255,7 +257,7 @@ func planCompactionBefore(st *session.State, req *model.Request, cfg agentdef.Co
 	sizes := make([]int, len(h))
 	total := 0
 	for i, e := range h {
-		sizes[i] = eventTokens(e, cfg.MaxToolResult, st)
+		sizes[i] = eventTokens(e, cfg.MaxToolResult, st, evidenceText)
 		total += sizes[i]
 	}
 	text := cfg.Threshold() - model.EstimateTokens(st.Compaction.GetSummary()) - model.EstimateText(summaryInstructions)

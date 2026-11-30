@@ -6,6 +6,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
+	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
 )
@@ -110,12 +111,12 @@ func TestPlanCompaction(t *testing.T) {
 	if steps < 2 {
 		t.Fatalf("compacted in %d steps, want several", steps)
 	}
-	if n := estimate(st, req(st), cfg.MaxToolResult); n > cfg.Threshold() {
+	if n := estimate(st, req(st), cfg.MaxToolResult, nil); n > cfg.Threshold() {
 		t.Fatalf("context still %d tokens after compaction", n)
 	}
 	kept := 0
 	for _, e := range st.History {
-		kept += eventTokens(e, cfg.MaxToolResult)
+		kept += eventTokens(e, cfg.MaxToolResult, nil, nil)
 	}
 	if kept < cfg.KeepRecent {
 		t.Fatalf("kept only %d tokens of recent history, want >= %d", kept, cfg.KeepRecent)
@@ -161,5 +162,19 @@ func TestRunScopedContext(t *testing.T) {
 	}
 	if got, want := shape(Transcript(contextView(st, runDef), 0)), "user:"+summaryPrefix+"S2 assistant[c3] tool:c3"; got != want {
 		t.Fatalf("run scope after compaction:\n got  %s\n want %s", got, want)
+	}
+}
+
+func TestEventTokensIncludesRenderedPlaybackEvidence(t *testing.T) {
+	e := &v1.Event{Payload: &v1.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: &v1.StreamEvidenceRecorded{
+		EvidenceVersion: 1, EndReason: "interrupted",
+	}}}
+	st := &session.State{History: []*v1.Event{e}}
+	msgs := Transcript(st, 0, callhistory.EvidenceText)
+	if len(msgs) != 1 {
+		t.Fatalf("播放证据渲染为 %d 条消息", len(msgs))
+	}
+	if got, want := eventTokens(e, 0, st, callhistory.EvidenceText), model.EstimateMessage(msgs[0]); got != want || got == 0 {
+		t.Fatalf("播放证据 token = %d，预期 %d", got, want)
 	}
 }

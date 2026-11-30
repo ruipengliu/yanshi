@@ -10,34 +10,37 @@ module playback {
   type Ack = { received: int, played: int, missing: Set[int], finalAck: bool }
   type Generation = {
     generated: int, sent: int, received: Set[int], dropped: Set[int], played: Set[int],
-    aligned: bool, done: bool, cancelled: bool, window: str,
+    aligned: bool, done: bool, cancelled: bool, moderated: bool, window: str,
     acks: List[Ack], lostAcks: Set[int], appliedAcks: Set[int], ackReceived: int, ackPlayed: int,
   }
   type Evidence = {
     generation: int, reason: str, received: int, lower: int, upper: int, upperUnknown: bool,
     capability: str, segments: Set[int],
+    playback: str, completed: bool, natural: bool, moderated: bool, txn: int,
   }
   type World = {
     generations: int -> Generation,
     latest: int, current: int, playedAtSwitch: Set[int], staleEndChangedCurrent: bool,
+    acceptedLateAck: bool,
     alive: bool, disconnected: bool, negotiated: bool, log: List[Evidence],
   }
   var world: World
 
   pure val EMPTY_GENERATION: Generation = {
     generated: 0, sent: 0, received: Set(), dropped: Set(), played: Set(),
-    aligned: false, done: false, cancelled: false, window: "idle",
+    aligned: false, done: false, cancelled: false, moderated: false, window: "idle",
     acks: List(), lostAcks: Set(), appliedAcks: Set(), ackReceived: ABSENT, ackPlayed: ABSENT,
   }
   pure val EMPTY_EVIDENCE: Evidence = {
     generation: 0, reason: "", received: ABSENT, lower: ABSENT, upper: ABSENT,
     upperUnknown: false, capability: "unnegotiated", segments: Set(),
+    playback: "none", completed: false, natural: false, moderated: false, txn: 0,
   }
 
   action initWith(negotiated: bool): bool = world' = {
     generations: GENERATIONS.mapBy(_ => EMPTY_GENERATION),
     latest: 0, current: 0, playedAtSwitch: Set(), staleEndChangedCurrent: false,
-    alive: true, disconnected: false, negotiated: negotiated,
+    alive: true, disconnected: false, negotiated: negotiated, acceptedLateAck: false,
     log: List({ ...EMPTY_EVIDENCE, reason: "callStarted" }),
   }
   action init = any { initWith(false), initWith(true) }
@@ -155,6 +158,16 @@ module playback {
     }
   }
 
+  action rejectText(g: int): bool = {
+    val x = gen(g)
+    all {
+      gatewayActive, g == world.current, not(x.moderated), x.window != "settled",
+      world' = withGen(g, { ...x, moderated: true, cancelled: true,
+        window: if (x.window == "idle") "beforeDeadline" else x.window,
+      }),
+    }
+  }
+
   // 播放器取快照与网关收包分开，旧快照可以晚于新快照到达。
   action captureAck(g: int, reportsPlayed: bool, finalAck: bool): bool = {
     val x = gen(g)
@@ -186,15 +199,16 @@ module playback {
     all {
       x.acks.indices().contains(seq - 1), not(x.lostAcks.contains(seq)),
       if (connected and not(x.appliedAcks.contains(seq)) and
-          (x.window == "idle" or x.window == "beforeDeadline")) {
+          (x.window == "idle" or x.window == "beforeDeadline" or
+            (MUTANT == "late_ack" and x.window == "expired"))) {
         val ack = x.acks[seq - 1]
         val updated = { ...x, appliedAcks: x.appliedAcks.union(Set(seq)),
           ackReceived: max(x.ackReceived, ack.received),
           ackPlayed: max(x.ackPlayed, if (MUTANT == "receive_as_play") ack.received else ack.played),
         }
         val earlyFinal = ack.finalAck and x.window == "beforeDeadline"
-        world' = if (earlyFinal) recordFinal(withGen(g, updated), g, "terminal_final")
-          else withGen(g, updated)
+        val afterAck = { ...withGen(g, updated), acceptedLateAck: world.acceptedLateAck or x.window == "expired" }
+        world' = if (earlyFinal) recordFinal(afterAck, g, "terminal_final") else afterAck
       } else world' = world,
     }
   }
@@ -213,12 +227,20 @@ module playback {
 
   pure def evidence(w: World, g: int, reason: str, inferText: bool): Evidence = {
     val x = w.generations.get(g)
-    val segments = if (x.aligned) Set(2, 6).filter(end => end <= x.ackPlayed)
-      else if ((x.done and x.ackPlayed == 6) or (inferText and x.cancelled)) Set(6) else Set()
+    val full = x.done and x.ackPlayed == 6
+    val natural = x.done and not(x.cancelled or w.disconnected)
+    val segments = if (x.moderated) Set()
+      else if (x.aligned) Set(2, 6).filter(end => end <= x.ackPlayed)
+      else if (full or (inferText and x.cancelled)) Set(6) else Set()
+    val playback = if (reason == "progress" or x.moderated) "none"
+      else if (full) "confirmed"
+      else if (natural or MUTANT == "unverified_interrupt") "unverified" else "none"
     {
+      ...EMPTY_EVIDENCE,
       generation: g, reason: reason, received: x.ackReceived, lower: x.ackPlayed,
       upper: 2 * x.sent, upperUnknown: false,
       capability: capability(w.negotiated, x.ackPlayed), segments: segments,
+      playback: playback, completed: x.done, natural: natural, moderated: x.moderated, txn: w.log.length(),
     }
   }
 
@@ -231,7 +253,7 @@ module playback {
   }
 
   pure def isFinal(e: Evidence): bool =
-    Set("terminal_final", "window_expired", "gateway_crash", "session_close").contains(e.reason)
+    Set("terminal_final", "window_expired", "gateway_crash", "session_close", "call_replaced").contains(e.reason)
 
   // 恢复分支允许窗口边界已有一条非 FINAL 证据。ACK 到达与逐片发送都不写日志。
   action persistProgress(g: int): bool = {
@@ -265,34 +287,56 @@ module playback {
     world' = { ...world, disconnected: true },
   }
 
-  pure def recoveryEvidence(log: List[Evidence]): List[Evidence] = {
-    val last = log.select(e => e.generation > 0).foldl(EMPTY_EVIDENCE, (_, e) => e)
-    val reuseAck = MUTANT == "recovery_ack_as_upper" and last.lower != ABSENT
-    if (isFinal(last)) log else log.append({ ...last, reason: "gateway_crash",
-      upper: if (reuseAck) last.lower else ABSENT, upperUnknown: not(reuseAck),
+  pure def recoveryEvidence(w: World, reason: str, txn: int): List[Evidence] = {
+    val last = w.log.select(e => e.generation > 0 and (isFinal(e) or e.reason == "progress"))
+      .foldl(EMPTY_EVIDENCE, (_, e) => e)
+    val known = if (isFinal(last)) EMPTY_EVIDENCE else last
+    val reuseAck = MUTANT == "recovery_ack_as_upper" and known.lower != ABSENT
+    val inventedUpper = MUTANT == "invented_upper"
+    val pretendPlayed = MUTANT == "generated_as_played" and w.latest > 0
+    val lower = if (pretendPlayed) 2 * w.generations.get(w.latest).generated else known.lower
+    w.log.append({ ...EMPTY_EVIDENCE,
+      generation: if (pretendPlayed) w.latest else known.generation,
+      reason: reason, lower: lower, capability: if (pretendPlayed) "confirmed" else known.capability,
+      upper: if (reuseAck) lower else if (inventedUpper) 0 else ABSENT,
+      upperUnknown: not(reuseAck or inventedUpper), txn: txn,
     })
   }
 
-  pure def endCall(w: World): World = {
-    ...w, current: 0, log: w.log.append({ ...EMPTY_EVIDENCE, reason: "callEnded" }),
+  pure def endCall(w: World, reason: str, txn: int): World = {
+    val evidenceTxn = if (MUTANT == "non_atomic_end") txn + 1 else txn
+    val log = if (MUTANT == "close_without_final") w.log else recoveryEvidence(w, reason, evidenceTxn)
+    { ...w, current: 0, log: log.append({ ...EMPTY_EVIDENCE, reason: "callEnded", txn: txn }) }
   }
 
-  // 在场到期及宽限期复查合为一步，恢复进程只读取持久通话和证据。
+  // 到期扫描独立于客户端。整个结束批次成功后，重试只看到该流已结束。
   action recoverCall: bool = all {
-    callActive, not(world.alive), world.disconnected,
-    world' = endCall({ ...world, log: recoveryEvidence(world.log) }),
+    callActive, not(world.alive),
+    world' = endCall(world, "gateway_crash", world.log.length()),
+  }
+
+  action retryRecovery: bool = all {
+    not(callActive), world.log.select(e => e.reason == "gateway_crash").length() > 0,
+    if (MUTANT == "duplicate_recovery") world' = endCall(world, "gateway_crash", world.log.length())
+    else stutter,
   }
 
   action closeSession: bool = {
-    val settled = if (world.alive)
-      List(1, 2).foldl(world, (w, g) =>
-        if (g <= w.latest and w.generations.get(g).window != "settled") recordFinal(w, g, "session_close")
-        else w)
-      else { ...world, log: recoveryEvidence(world.log) }
-    val ended = if (callActive) endCall(settled) else world
+    val txn = world.log.length()
+    val ended = if (callActive) endCall(world, "session_close", txn) else world
     all {
-      not(sessionClosed),
-      world' = { ...ended, log: ended.log.append({ ...EMPTY_EVIDENCE, reason: "sessionClosed" }) },
+      not(sessionClosed), world.log.select(e => e.reason == "callReplaced").length() == 0,
+      world' = { ...ended, log: ended.log.append({ ...EMPTY_EVIDENCE, reason: "sessionClosed", txn: txn }) },
+    }
+  }
+
+  // 替换标记代表新 CallStarted，后续只检验旧流的证据围栏。
+  action replaceCall: bool = {
+    val txn = world.log.length()
+    val ended = endCall(world, "call_replaced", txn)
+    all {
+      callActive,
+      world' = { ...ended, log: ended.log.append({ ...EMPTY_EVIDENCE, reason: "callReplaced", txn: txn }) },
     }
   }
 
@@ -305,6 +349,7 @@ module playback {
     { nondet g = GENERATIONS.oneOf() nondet s = SAMPLES.oneOf() play(g, s) },
     { nondet g = GENERATIONS.oneOf() responseDone(g) },
     { nondet g = GENERATIONS.oneOf() cancel(g) },
+    { nondet g = GENERATIONS.oneOf() rejectText(g) },
     { nondet g = GENERATIONS.oneOf() nondet reports = Set(false, true).oneOf()
       nondet finalAck = Set(false, true).oneOf() captureAck(g, reports, finalAck) },
     { nondet g = GENERATIONS.oneOf() nondet seq = CHUNKS.oneOf() dropAck(g, seq) },
@@ -312,7 +357,7 @@ module playback {
     { nondet g = GENERATIONS.oneOf() expireWindow(g) },
     { nondet g = GENERATIONS.oneOf() persistProgress(g) },
     { nondet g = GENERATIONS.oneOf() finalizeExpired(g) },
-    crash, disconnect, recoverCall, closeSession, stutter,
+    crash, disconnect, recoverCall, retryRecovery, closeSession, replaceCall, stutter,
   }
 
   val evidenceLog = world.log.select(e => e.reason == "progress" or isFinal(e))
@@ -342,16 +387,37 @@ module playback {
     ok and ((e.capability == "confirmed") == (e.lower != ABSENT)) and
       (e.upper != ABSENT implies (not(e.upperUnknown) and e.lower <= e.upper)) and
       (if (e.generation == 0) e.received == ABSENT
-        else e.lower <= e.received and e.received <= 2 * gen(e.generation).sent and
+        else (e.received != ABSENT implies e.lower <= e.received) and e.received <= 2 * gen(e.generation).sent and
           e.upper <= 2 * gen(e.generation).sent and gen(e.generation).sent <= gen(e.generation).generated))
   val NoEvidenceAfterCallEnded = (sessionClosed implies not(callActive)) and world.log.indices().forall(i =>
     if (world.log[i].reason != "callEnded" or i == world.log.length() - 1) true
-    else i == world.log.length() - 2 and world.log[i + 1].reason == "sessionClosed")
+    else i == world.log.length() - 2 and Set("sessionClosed", "callReplaced").contains(world.log[i + 1].reason))
+  val NoAckAfterWindow = not(world.acceptedLateAck)
+  val EndSettlesAtomically = world.log.indices().forall(i => {
+    val e = world.log[i]
+    if (e.reason == "callEnded") {
+      if (i == 0) false else isFinal(world.log[i - 1]) and world.log[i - 1].txn == e.txn
+    } else if (e.reason == "callReplaced") {
+      if (i == 0) false else world.log[i - 1].reason == "callEnded" and world.log[i - 1].txn == e.txn
+    } else if (e.reason == "sessionClosed") {
+      // 已结束的通话允许后续另开事务关闭 Session。
+      if (world.log.select(entry => entry.reason == "callEnded").length() != 1 or i == 0) false
+      else world.log[i - 1].reason == "callEnded" and
+        (if (i >= 2 and world.log[i - 2].reason == "session_close") world.log[i - 1].txn == e.txn else true)
+    } else true
+  })
+  val TranscriptPlaybackRespectsEvidence = evidenceLog.foldl(true, (ok, e) => {
+    val full = e.completed and e.lower == 6 and e.capability == "confirmed" and e.segments.contains(6)
+    val required = if (not(isFinal(e)) or e.moderated) "none"
+      else if (full) "confirmed" else if (e.natural) "unverified" else "none"
+    ok and e.playback == required
+  })
 
   val allInvariants = and {
     ConfirmedSubsetOfPlayed, KnownUpperContainsPlayed, NoOldPlaybackAfterGenerationSwitch,
     OldEndCannotCloseNewGeneration, CrashAndDisconnectHonestUnknown, NoTextWithoutAlignment,
     AtMostOneFinalPerGeneration, EvidenceWatermarksOrdered, NoEvidenceAfterCallEnded,
+    NoAckAfterWindow, EndSettlesAtomically, TranscriptPlaybackRespectsEvidence,
   }
 }
 
@@ -370,7 +436,7 @@ module scenarios {
     .then(captureAck(1, true, true)).then(deliverAck(1, 1)).then(deliverAck(1, 1))
     .then(all {
       assert(evidenceLog.length() == 1 and evidenceLog[0].reason == "terminal_final"),
-      assert(evidenceLog[0].lower == 6 and evidenceLog[0].segments == Set(6)),
+      assert(evidenceLog[0].lower == 6 and evidenceLog[0].segments == Set(6) and evidenceLog[0].playback == "confirmed"),
       assert(allInvariants),
       stutter,
     })
@@ -403,7 +469,7 @@ module scenarios {
   run recoveryWithoutDurableGenerationWitnessTest = initWith(true).then(startGeneration(false))
     .then(sendChunk(1)).then(receive(1, 1)).then(play(1, 0))
     .then(captureAck(1, true, false)).then(deliverAck(1, 1))
-    .then(disconnect).then(crash).then(recoverCall)
+    .then(crash).then(recoverCall).then(retryRecovery)
     .then(all {
       assert(not(callActive) and evidenceLog.length() == 1 and evidenceLog[0].reason == "gateway_crash"),
       assert(evidenceLog[0].generation == 0 and evidenceLog[0].lower == ABSENT),
@@ -417,28 +483,61 @@ module scenarios {
     .then(receive(1, 1)).then(dropChunk(1, 2)).then(receive(1, 3))
     .then(play(1, 0)).then(captureAck(1, true, false)).then(play(1, 1)).then(play(1, 4))
     .then(captureAck(1, true, false)).then(deliverAck(1, 2)).then(deliverAck(1, 1))
-    .then(cancel(1)).then(captureAck(1, true, true)).then(expireWindow(1))
-    .then(closeSession).then(deliverAck(1, 3))
+    .then(cancel(1)).then(captureAck(1, true, true)).then(persistProgress(1)).then(expireWindow(1))
+    .then(deliverAck(1, 3)).then(closeSession).then(deliverAck(1, 3))
     .then(all {
       assert(gen(1).acks[2].missing == Set(2) and gen(1).played == Set(0, 1, 4)),
       assert(evidenceLog[0].lower == 2 and evidenceLog[0].received == 2 and evidenceLog[0].upper == 6),
-      assert(evidenceLog[0].segments == Set(2) and evidenceLog[0].reason == "session_close"),
-      assert(evidenceLog.length() == 1 and world.log[2].reason == "callEnded" and sessionClosed),
+      assert(evidenceLog[0].segments == Set(2) and evidenceLog[1].reason == "session_close"),
+      assert(evidenceLog[1].lower == 2 and evidenceLog[1].upperUnknown and evidenceLog[1].segments == Set()),
+      assert(evidenceLog.length() == 2 and world.log[3].reason == "callEnded" and sessionClosed),
+      assert(world.log[2].txn == world.log[3].txn and world.log[3].txn == world.log[4].txn),
       assert(allInvariants),
       stutter,
     })
 
   run finalizedGenerationIsNotFinalizedAgainTest = initWith(false).then(startGeneration(false))
     .then(sendChunk(1)).then(cancel(1)).then(expireWindow(1)).then(finalizeExpired(1))
-    .then(startGeneration(false)).then(sendChunk(2)).then(crash).then(disconnect).then(recoverCall)
+    .then(startGeneration(false)).then(sendChunk(2)).then(crash).then(recoverCall).then(retryRecovery)
     .then(closeSession)
     .then(all {
-      assert(evidenceLog.length() == 1 and evidenceLog[0].reason == "window_expired"),
+      assert(evidenceLog.length() == 2 and evidenceLog[0].reason == "window_expired"),
+      assert(evidenceLog[1].generation == 0 and evidenceLog[1].upperUnknown),
       assert(evidenceLog[0].capability == "unnegotiated" and evidenceLog[0].lower == ABSENT),
       assert(evidenceLog[0].generation == 1 and not(callActive) and sessionClosed),
       assert(allInvariants),
       stutter,
     })
+
+  run replacementSettlesInSameTransactionTest = initWith(false).then(startGeneration(false))
+    .then(sendChunk(1)).then(replaceCall)
+    .then(all {
+      assert(world.log[1].reason == "call_replaced" and world.log[2].reason == "callEnded"),
+      assert(world.log[3].reason == "callReplaced" and world.log[1].txn == world.log[3].txn),
+      assert(allInvariants),
+      stutter,
+    })
+
+  run naturalWithoutPlaybackAckIsUnverifiedTest = initWith(false).then(startGeneration(false))
+    .then(sendChunk(1)).then(sendChunk(1)).then(sendChunk(1)).then(responseDone(1))
+    .then(expireWindow(1)).then(finalizeExpired(1))
+    .then(all { assert(evidenceLog[0].playback == "unverified" and allInvariants), stutter })
+
+  run disconnectKeepsAckButOmitsUnverifiedTextTest = initWith(true).then(startGeneration(false))
+    .then(sendChunk(1)).then(sendChunk(1)).then(sendChunk(1)).then(responseDone(1))
+    .then(receive(1, 1)).then(play(1, 0)).then(captureAck(1, true, false)).then(deliverAck(1, 1))
+    .then(disconnect).then(expireWindow(1)).then(finalizeExpired(1))
+    .then(all {
+      assert(evidenceLog[0].playback == "none" and evidenceLog[0].lower == 1 and evidenceLog[0].upper == 6),
+      assert(evidenceLog[0].capability == "confirmed" and allInvariants),
+      stutter,
+    })
+
+  run moderationOmitsUnverifiedTextTest = initWith(false).then(startGeneration(false))
+    .then(sendChunk(1)).then(sendChunk(1)).then(sendChunk(1)).then(responseDone(1))
+    .then(rejectText(1)).then(expireWindow(1)).then(finalizeExpired(1))
+    .then(all { assert(evidenceLog[0].playback == "none" and allInvariants), stutter })
+
 }
 
 module counterexamples {
@@ -446,6 +545,13 @@ module counterexamples {
   import playback(MUTANT = "recovery_ack_as_upper") as Recovery
   import playback(MUTANT = "old_end_clears_current") as OldEnd
   import playback(MUTANT = "unaligned_text") as Text
+  import playback(MUTANT = "late_ack") as Late
+  import playback(MUTANT = "generated_as_played") as Generated
+  import playback(MUTANT = "invented_upper") as Upper
+  import playback(MUTANT = "close_without_final") as Close
+  import playback(MUTANT = "non_atomic_end") as Split
+  import playback(MUTANT = "duplicate_recovery") as Duplicate
+  import playback(MUTANT = "unverified_interrupt") as Transcript
 
   // 每条调度都走原规约的动作。终态必须违反指定性质，工具错误也会让检查失败。
   run receiveAsPlayViolatesConfirmedSubsetOfPlayedTest =
@@ -479,4 +585,32 @@ module counterexamples {
       .then(Text::generate(1)).then(Text::send(1)).then(Text::receive(1, 1)).then(Text::play(1, 0))
       .then(Text::cancel(1)).then(Text::captureAck(1, true, true)).then(Text::deliverAck(1, 1))
       .then(all { assert(not(Text::NoTextWithoutAlignment)), Text::stutter })
+
+  run lateAckViolatesWindowTest = Late::initWith(true).then(Late::startGeneration(false))
+    .then(Late::generate(1)).then(Late::send(1)).then(Late::receive(1, 1))
+    .then(Late::play(1, 0)).then(Late::cancel(1)).then(Late::captureAck(1, true, false))
+    .then(Late::expireWindow(1)).then(Late::deliverAck(1, 1))
+    .then(all { assert(not(Late::NoAckAfterWindow)), Late::stutter })
+
+  run generatedAsPlayedViolatesConfirmedSubsetTest = Generated::initWith(true).then(Generated::startGeneration(false))
+    .then(Generated::generate(1)).then(Generated::send(1)).then(Generated::crash).then(Generated::recoverCall)
+    .then(all { assert(not(Generated::ConfirmedSubsetOfPlayed)), Generated::stutter })
+
+  run inventedUpperViolatesCrashUnknownTest = Upper::initWith(false).then(Upper::crash).then(Upper::recoverCall)
+    .then(all { assert(not(Upper::CrashAndDisconnectHonestUnknown)), Upper::stutter })
+
+  run closeWithoutFinalViolatesAtomicSettlementTest = Close::initWith(false).then(Close::closeSession)
+    .then(all { assert(not(Close::EndSettlesAtomically)), Close::stutter })
+
+  run splitReplaceViolatesAtomicSettlementTest = Split::initWith(false).then(Split::replaceCall)
+    .then(all { assert(not(Split::EndSettlesAtomically)), Split::stutter })
+
+  run recoveryRetryViolatesFinalUniquenessTest = Duplicate::initWith(false)
+    .then(Duplicate::crash).then(Duplicate::recoverCall).then(Duplicate::retryRecovery)
+    .then(all { assert(not(Duplicate::AtMostOneFinalPerGeneration)), Duplicate::stutter })
+
+  run unverifiedInterruptedTextViolatesTranscriptRulesTest = Transcript::initWith(false)
+    .then(Transcript::startGeneration(false)).then(Transcript::cancel(1))
+    .then(Transcript::expireWindow(1)).then(Transcript::finalizeExpired(1))
+    .then(all { assert(not(Transcript::TranscriptPlaybackRespectsEvidence)), Transcript::stutter })
 }

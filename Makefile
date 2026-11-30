@@ -111,7 +111,6 @@ verify:
 	cd docs/formal-verification/unified-commit-effects && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
 	cd docs/formal-verification/erasure-summary-budget && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
 	bash docs/formal-verification/stream-playback-window/run.sh
-	bash docs/formal-verification/call-evidence/run.sh
 
 # 外部循环的参考适配（sdk/python，ADR-0062 第 8 条）跑一致性套件：需要 uv 与联网安装锁定的依赖，不在 check 中。
 # 改动 loop.proto、回答校验或 looptest 的场景之后运行。

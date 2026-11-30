@@ -16,6 +16,7 @@ import (
 	"yanshi/internal/call"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/live"
 	"yanshi/internal/pg"
 	"yanshi/internal/pg/pgtest"
 	"yanshi/internal/presence"
@@ -123,7 +124,7 @@ func TestCallCrashGatewayProcess(t *testing.T) {
 	// 父进程独立推进虚拟时钟，确保本进程被杀之前窗口未计时结束。
 	clk := gatewayCrashClock()
 	notify := pg.NewNotifier(pool, nil)
-	core := app.NewCore(app.Postgres(pool, notify, clk), app.Options{Clock: clk, Agents: gatewayCrashAgents(t)})
+	core := app.NewCore(app.Postgres(pool, notify, clk), app.Options{Clock: clk, Agents: gatewayCrashAgents(t), Live: live.NewMemBus()})
 	voice := &fake.Provider{}
 	rt := realtime.NewGateway()
 	rt.Register("fake", voice)

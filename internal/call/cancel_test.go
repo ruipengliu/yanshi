@@ -6,7 +6,13 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agentdef"
+	"yanshi/internal/app"
+	"yanshi/internal/clock"
+	"yanshi/internal/eventlog"
+	"yanshi/internal/live"
 	"yanshi/internal/realtime"
+	"yanshi/internal/service"
 )
 
 type responseFixture struct {
@@ -73,5 +79,81 @@ func TestIdleCallInterruptSkipsProvider(t *testing.T) {
 	c.Control(&v1.CallControl{Action: v1.CallAction_CALL_ACTION_INTERRUPT})
 	if rt.cancels != 0 {
 		t.Fatalf("没有回复时仍发出了 %d 次远端取消", rt.cancels)
+	}
+}
+
+type responseProvider struct{ rt *responseFixture }
+
+func (p responseProvider) Open(context.Context, realtime.Config) (realtime.Session, error) {
+	return p.rt, nil
+}
+
+func (*responseFixture) Audio([]byte) error { return nil }
+func (*responseFixture) Close() error       { return nil }
+
+func TestLateFirstFrameOfCancelledSayDoesNotBlockEvidence(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.Real{}
+	agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "a", Version: "1", Model: "echo/any",
+		Call: agentdef.CallConfig{Model: "fixture/voice"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core := app.NewCore(app.Memory(clk), app.Options{Clock: clk, Agents: agents, Live: live.NewMemBus()})
+	sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &responseFixture{events: make(chan realtime.Event, 8)}
+	gateway := realtime.NewGateway()
+	gateway.Register("fixture", responseProvider{rt})
+	output := make(chan *v1.CallEvent, 16)
+	m := &Manager{Service: core.Service, Realtime: gateway, Feed: core.FeedSource(), EvidenceWindow: 10 * time.Millisecond}
+	c, err := m.Start(ctx, StartRequest{SessionID: sid, CallID: "call", DeviceID: "phone"}, func(e *v1.CallEvent) error {
+		output <- e
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c.End(service.CallEndHangup)
+		<-c.Done()
+	})
+	c.speakNow("取消的播报")
+	c.Control(&v1.CallControl{Action: v1.CallAction_CALL_ACTION_INTERRUPT})
+	rt.events <- realtime.Event{Kind: realtime.AssistantAudio, ResponseID: "old", Audio: []byte{1, 2}}
+	rt.events <- realtime.Event{Kind: realtime.AssistantText, ResponseID: "new", Text: "下一轮", Final: true}
+	rt.events <- realtime.Event{Kind: realtime.AssistantAudio, ResponseID: "new", Audio: []byte{1, 2}}
+	rt.events <- realtime.Event{Kind: realtime.ResponseDone, ResponseID: "new"}
+
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		rows, err := eventlog.ReadAll(ctx, core.Stores.Log, sid, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if last := rows[len(rows)-1].GetCallTranscript(); last != nil {
+			final := rows[len(rows)-2].GetStreamEvidenceRecorded()
+			if last.GetText() != "下一轮" || last.GetPlayback() != v1.CallTranscript_PLAYBACK_UNVERIFIED ||
+				final.GetGeneration() != 1 || final.GetEndReason() != "response_done" {
+				t.Fatalf("落盘的证据 = %v，转写 = %v", final, last)
+			}
+			break
+		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatal("取消的播报阻塞了下一轮落盘")
+		}
+	}
+	c.End(service.CallEndHangup)
+	select {
+	case <-c.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("挂断仍在等待证据排空")
 	}
 }

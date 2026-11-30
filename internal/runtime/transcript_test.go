@@ -248,7 +248,7 @@ func TestBackgroundInTranscript(t *testing.T) {
 		t.Fatalf("timeout = %q", c)
 	}
 	// 估算与呈现一致：每个事件的估算等于它在 Transcript 中的消息。
-	if n := eventTokens(b.events[12], 100); n != model.EstimateMessage(msgs[6]) {
+	if n := eventTokens(b.events[12], 100, nil, nil); n != model.EstimateMessage(msgs[6]) {
 		t.Fatalf("estimate %d, rendered %d", n, model.EstimateMessage(msgs[6]))
 	}
 }

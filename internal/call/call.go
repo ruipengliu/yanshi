@@ -520,6 +520,13 @@ func (c *Call) writeAssistant(ev realtime.Event) error {
 			c.mu.Unlock()
 			return nil
 		}
+		if r != nil && r.id == "" && r.cancelled {
+			// 首帧前取消的播报只需封住其回复 ID，没有待结清的输出代次。
+			r.id = ev.ResponseID
+			c.responseIDs[ev.ResponseID] = struct{}{}
+			c.mu.Unlock()
+			return nil
+		}
 		if len(c.evidence) >= maxEvidenceWindows {
 			c.mu.Unlock()
 			go c.End(service.CallEndError)

@@ -72,7 +72,11 @@ func (s *Service) StartCall(ctx context.Context, req StartCallRequest) (*CallSta
 		return nil, err
 	}
 	// 开始事件 ID 同时绑定租约、计量和媒体流。
-	started := &v1.Event{Id: s.Store.IDs(), Payload: &v1.Event_CallStarted{CallStarted: &v1.CallStarted{
+	streamID, err := s.Store.IDs.ForSession("evt", req.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	started := &v1.Event{Id: streamID, Payload: &v1.Event_CallStarted{CallStarted: &v1.CallStarted{
 		CallId: req.CallID, DeviceId: req.DeviceID, Model: req.Model, Voice: req.Voice}}}
 	// 先登记租约，进程在 CallStarted 提交后立即崩溃时也能找到本次通话。
 	// 开始事务的时限小于租约有效期，未提交的登记由扫描回收。
@@ -104,9 +108,14 @@ func (s *Service) StartCall(ctx context.Context, req StartCallRequest) (*CallSta
 			return session.Decision{}, err
 		}
 		events = append(events, started)
-		return session.Decision{Events: events}, nil
+		return session.Decision{Events: events, PreserveEventID: started}, nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrConflict) && s.CallPresence != nil {
+			cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stop()
+			err = errors.Join(err, s.CallPresence.Remove(cleanup, req.SessionID, streamID))
+		}
 		return nil, gone(req.SessionID, err)
 	}
 	if s.Index != nil {

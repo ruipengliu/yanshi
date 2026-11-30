@@ -626,46 +626,62 @@ func TestCallLegacyInterruptStopsCurrentPlayback(t *testing.T) {
 func TestCallPlaysFinalEvidenceFromAuthenticatedTerminal(t *testing.T) {
 	e, st := callEnv(t, 0)
 	features := &v1.StreamFeatures{Version: 1, ReceivedAck: true, RenderedSampleAck: true}
-	phone := e.dialCall("phone", features)
-	other := e.dialCall("other", features)
-	sid := phone.createSession()
-	phone.send(&v1.NodeMessage{Msg: &v1.NodeMessage_CallStart{CallStart: &v1.CallStart{
-		CallId: "call", SessionId: sid, PlayerFeatures: features,
-	}}})
-	ready := phone.waitFor("call ready", func(ev *v1.CallEvent) bool { return ev.GetReady() != nil }).GetReady()
-	voice := st.voice.Sessions()[0]
-	voice.Emit(
-		realtime.Event{Kind: realtime.AssistantText, ResponseID: "first", Text: "完整语音", Final: true},
-		realtime.Event{Kind: realtime.AssistantAudio, ResponseID: "first", Audio: make([]byte, 16)},
-		realtime.Event{Kind: realtime.ResponseDone, ResponseID: "first"},
-	)
-	done := phone.waitFor("first response done", func(ev *v1.CallEvent) bool { return ev.GetResponseDone() != nil }).GetResponseDone()
-	ack := &v1.PlaybackAck{StreamId: ready.GetStreamId(), Generation: done.GetGeneration(), AckSeq: 2, Final: true,
-		ReceivedThrough: proto.Uint64(done.GetTotalSamples()), PlayedThrough: proto.Uint64(done.GetTotalSamples())}
+	type sessionCall struct {
+		client      *callClient
+		sid, stream string
+		voice       *fake.Session
+	}
+	start := func(device string) sessionCall {
+		client := e.dialCall(device, features)
+		sid := client.createSession()
+		client.send(&v1.NodeMessage{Msg: &v1.NodeMessage_CallStart{CallStart: &v1.CallStart{
+			CallId: "call", SessionId: sid, PlayerFeatures: features,
+		}}})
+		ready := client.waitFor("call ready", func(ev *v1.CallEvent) bool { return ev.GetReady() != nil }).GetReady()
+		sessions := st.voice.Sessions()
+		return sessionCall{client, sid, ready.GetStreamId(), sessions[len(sessions)-1]}
+	}
+	phone, other := start("phone"), start("other")
+	reply := func(cl sessionCall) *v1.PlaybackAck {
+		cl.voice.Emit(
+			realtime.Event{Kind: realtime.AssistantText, ResponseID: "first", Text: "完整语音", Final: true},
+			realtime.Event{Kind: realtime.AssistantAudio, ResponseID: "first", Audio: make([]byte, 16)},
+			realtime.Event{Kind: realtime.ResponseDone, ResponseID: "first"},
+		)
+		done := cl.client.waitFor("first response done", func(ev *v1.CallEvent) bool { return ev.GetResponseDone() != nil }).GetResponseDone()
+		return &v1.PlaybackAck{StreamId: cl.stream, Generation: done.GetGeneration(), AckSeq: 2, Final: true,
+			ReceivedThrough: proto.Uint64(done.GetTotalSamples()), PlayedThrough: proto.Uint64(done.GetTotalSamples())}
+	}
 	send := func(c *callClient, a *v1.PlaybackAck) {
 		c.send(&v1.NodeMessage{Msg: &v1.NodeMessage_PlaybackAck{PlaybackAck: a}})
 	}
-	falseAck := proto.CloneOf(ack)
-	falseAck.AckSeq = 99
-	falseAck.PlayedThrough = proto.Uint64(0)
-	other.send(&v1.NodeMessage{Msg: &v1.NodeMessage_PlaybackAck{PlaybackAck: falseAck}})
-	send(phone, ack)
-	eventually(t, "voice playback confirmed", 5*time.Second, func() bool {
-		events, err := eventlog.ReadAll(t.Context(), st.Log, sid, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, ev := range events {
-			if ev.GetCallTranscript().GetPlayback() != v1.CallTranscript_PLAYBACK_CONFIRMED {
-				continue
+	check := func(cl sessionCall, terminal string, ack *v1.PlaybackAck) {
+		eventually(t, "voice playback confirmed on "+terminal, 5*time.Second, func() bool {
+			events, err := eventlog.ReadAll(t.Context(), st.Log, cl.sid, 0)
+			if err != nil {
+				t.Fatal(err)
 			}
-			f := events[i-1].GetStreamEvidenceRecorded()
-			if f.GetPlayedThrough() != done.GetTotalSamples() || f.GetTerminalId() != "phone" ||
-				len(f.GetConfirmedSegments()) != 1 || ev.GetCallTranscript().GetText() != "完整语音" {
-				t.Fatalf("证据 = %v，转写 = %v", f, ev)
+			for i, ev := range events {
+				if ev.GetCallTranscript().GetPlayback() != v1.CallTranscript_PLAYBACK_CONFIRMED {
+					continue
+				}
+				f := events[i-1].GetStreamEvidenceRecorded()
+				if f.GetStreamId() != cl.stream || f.GetPlayedThrough() != ack.GetPlayedThrough() ||
+					f.GetTerminalId() != terminal || len(f.GetConfirmedSegments()) != 1 || ev.GetCallTranscript().GetText() != "完整语音" {
+					t.Fatalf("证据 = %v，转写 = %v", f, ev)
+				}
+				return true
 			}
-			return true
-		}
-		return false
-	})
+			return false
+		})
+	}
+	ack, otherAck := reply(phone), reply(other)
+	forged := proto.CloneOf(otherAck)
+	forged.StreamId, forged.AckSeq, forged.PlayedThrough = phone.stream, 99, proto.Uint64(0)
+	// 同一条连接顺序处理这两个 ACK。如果伪造的 99 被接受，合法的 2 就不能结清 other 的通话。
+	send(other.client, forged)
+	send(other.client, otherAck)
+	check(other, "other", otherAck)
+	send(phone.client, ack)
+	check(phone, "phone", ack)
 }

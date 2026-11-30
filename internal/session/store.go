@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -142,7 +144,7 @@ func (s *Store) SyncAfterConflict(ctx context.Context, st *State) error {
 // 事件违反状态机时返回校验错误（ErrInvalid）；日志已前进时返回 eventlog.ErrConflict，st 不变，
 // 调用方应 Sync 后重新决策。
 func (s *Store) Commit(ctx context.Context, st *State, events ...*v1.Event) error {
-	return s.commit(ctx, st, false, events)
+	return s.commit(ctx, st, Decision{Events: events})
 }
 
 // ErrNoWaking 表示 Store 没有配置 Waking：CommitAndWake 不退回"先追加、再入队"两步。
@@ -152,18 +154,25 @@ var ErrNoWaking = errors.New("session: store has no waking log")
 // 用于需要 Worker 随后推进的外部写入：输入、审批、回答、Node 结果。Worker 自己的提交不用它：Worker 提交
 // RunSuspended 后紧接着 Park，此时入队会使 Park 失效。
 func (s *Store) CommitAndWake(ctx context.Context, st *State, events ...*v1.Event) error {
-	if s.Waking == nil {
-		return ErrNoWaking
-	}
-	return s.commit(ctx, st, true, events)
+	return s.commit(ctx, st, Decision{Events: events, Wake: true})
 }
 
-func (s *Store) commit(ctx context.Context, st *State, wake bool, events []*v1.Event) error {
+func (s *Store) commit(ctx context.Context, st *State, d Decision) error {
+	if d.Wake && s.Waking == nil {
+		return ErrNoWaking
+	}
+	if e := d.PreserveEventID; e != nil {
+		slot, err := ids.SessionSlotOf(st.SessionID)
+		eventSlot, idErr := ids.SlotOf(e.GetId())
+		if !slices.Contains(d.Events, e) || err != nil || idErr != nil || strings.HasPrefix(e.GetId(), "ses_") || slot != eventSlot {
+			return invalidError{errors.New("preallocated event ID must belong to the batch and carry the Session slot")}
+		}
+	}
+	events := d.Events
 	now := timestamppb.New(s.Clock.Now())
 	// seq 每次按当前投影重新编号：冲突后同步、以同一批事件重试时，上一次的编号已经过时。
 	for i, e := range events {
-		// CallStarted 的 ID 同时用于提交前登记的通话租约，重算时也必须保持。
-		if e.GetCallStarted() == nil || e.GetId() == "" {
+		if e != d.PreserveEventID {
 			e.Id = s.IDs()
 		}
 		e.SessionId, e.Seq, e.Time = st.SessionID, st.Seq+uint64(i)+1, now
@@ -176,7 +185,7 @@ func (s *Store) commit(ctx context.Context, st *State, wake bool, events []*v1.E
 	if err != nil {
 		return invalidError{err}
 	}
-	if wake {
+	if d.Wake {
 		_, err = s.Waking.AppendAndEnqueue(ctx, st.SessionID, st.Seq, next.WorkClass(), envelopes, events...)
 	} else {
 		_, err = s.Log.Append(ctx, st.SessionID, st.Seq, envelopes, events...)
@@ -208,6 +217,8 @@ func (s *Store) commit(ctx context.Context, st *State, wake bool, events []*v1.E
 type Decision struct {
 	Events []*v1.Event
 	Wake   bool
+	// PreserveEventID 是批次中已用 ids.Generator.ForSession 分配 ID 的事件。
+	PreserveEventID *v1.Event
 }
 
 // MaxCommitRetries 是乐观并发冲突后重新决策的次数上限。
@@ -232,11 +243,7 @@ func (s *Store) Update(ctx context.Context, st *State, decide func(*State) (Deci
 		if len(d.Events) == 0 {
 			return nil
 		}
-		if d.Wake {
-			err = s.CommitAndWake(ctx, st, d.Events...)
-		} else {
-			err = s.Commit(ctx, st, d.Events...)
-		}
+		err = s.commit(ctx, st, d)
 		if err == nil {
 			return nil
 		}

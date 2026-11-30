@@ -82,7 +82,7 @@ func TestRedoAllModelViewsAndEstimation(t *testing.T) {
 				}
 			}
 			req := &model.Request{Messages: messages}
-			if got := estimate(view, req, 0); got != model.EstimateRequest(req) {
+			if got := estimate(view, req, 0, nil); got != model.EstimateRequest(req) {
 				t.Fatalf("old usage calibrated estimate: %d", got)
 			}
 		})

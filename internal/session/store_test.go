@@ -57,3 +57,35 @@ func TestCommitRetriesSameEventsAfterConflict(t *testing.T) {
 		})
 	}
 }
+
+func TestUpdatePreservesOnlyTheExplicitSessionEventID(t *testing.T) {
+	ctx := t.Context()
+	const sid = "ses_v1_000_000_current"
+	gen := ids.Sequential("e")
+	store := &Store{Log: memlog.New(), IDs: gen, Clock: clock.Real{}}
+	st := &State{SessionID: sid}
+	e := created()
+	update := func() error {
+		return store.Update(ctx, st, func(*State) (Decision, error) {
+			return Decision{Events: []*v1.Event{e}, PreserveEventID: e}, nil
+		})
+	}
+	foreignID, err := gen.ForSession("evt", "ses_v1_001_000_other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"", sid, foreignID} {
+		e.Id = invalid
+		if err := update(); !errors.Is(err, ErrInvalid) || st.Seq != 0 {
+			t.Fatalf("预分配 ID %q 的提交错误 = %v，序号 = %d", e.Id, err, st.Seq)
+		}
+	}
+	id, err := gen.ForSession("evt", sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Id = id
+	if err := update(); err != nil || e.GetId() != id {
+		t.Fatalf("预分配 ID = %q，预期 %q，提交错误 = %v", e.GetId(), id, err)
+	}
+}

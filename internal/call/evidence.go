@@ -186,7 +186,7 @@ func (c *Call) sealEvidenceLocked(r *response, reason, cancelID string) {
 	if reason == service.CallEndDisconnected {
 		w.terminalLost = true
 	}
-	if w.reason == "" || w.reason == "response_done" {
+	if w.reason == "" || w.reason == "response_done" && reason != service.CallEndDisconnected {
 		w.reason = reason
 	}
 	w.cancelID = cancelID
@@ -202,7 +202,7 @@ func (c *Call) finalEvidence(r *response) *v1.StreamEvidenceRecorded {
 	if c.features.GetRenderedSampleAck() {
 		f.PlaybackCapability = v1.PlaybackCapability_PLAYBACK_CAPABILITY_NEGOTIATED_NO_ACK
 	}
-	if w.played != nil && !w.terminalLost {
+	if w.played != nil {
 		f.PlaybackCapability = v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED
 		f.PlayedThrough = w.played
 		if w.ready && len(w.missing) == 0 {
@@ -229,13 +229,14 @@ func (c *Call) writeEvidence() {
 				wait = w.deadline.Sub(c.now())
 				if (w.ready || wait <= 0) && !r.reviewPending {
 					w.settling = true
-					f, done, reviewed := c.finalEvidence(r), r.done, r.reviewed
+					f := c.finalEvidence(r)
+					transcript := service.CallFinalTranscript{Completed: r.done, TerminalLost: w.terminalLost, Reviewed: r.reviewed}
 					c.mu.Unlock()
-					err := c.m.Service.RecordCallFinal(c.wctx, c.sid, f, done, reviewed)
+					err := c.m.Service.RecordCallFinal(c.wctx, c.sid, f, transcript)
 					if err != nil && !errors.Is(err, service.ErrConflict) && !errors.Is(err, service.ErrNotFound) &&
 						!errors.Is(err, session.ErrInvalid) && c.wctx.Err() == nil {
 						// 写入回包丢失时，重试复查已提交的最终证据。
-						err = c.m.Service.RecordCallFinal(c.wctx, c.sid, f, done, reviewed)
+						err = c.m.Service.RecordCallFinal(c.wctx, c.sid, f, transcript)
 					}
 					c.mu.Lock()
 					c.evidence[0] = nil
