@@ -106,6 +106,14 @@ var (
 )
 
 var (
+	StreamCancelGateway      = histogram("stream_cancel_gateway_seconds", "从收到取消到网关封住输出代次的耗时。kind = text | call。", latency, "kind")
+	StreamCancelRemote       = histogram("stream_cancel_remote_seconds", "从请求取消到收到可归因的远端终止证据的耗时。kind = call。", latency, "kind")
+	StreamCancelDevice       = histogram("stream_cancel_device_seconds", "从端侧收到或发起取消到播放器停止的耗时。kind = call。", latency, "kind")
+	StreamTerminationUnknown = counter("stream_termination_unknown_total", "请求取消后无法确认远端终止的次数。kind = model | call。", "kind")
+	CallOutputAudioDropped   = counter("call_output_audio_dropped_frames_total", "未送达写口的下行音频片数。reason = unattributed | invalid_pcm。", "reason")
+)
+
+var (
 	SandboxTerminationUnknown = counter("sandbox_termination_unknown_total", "无法证明 K8s exec 已终止且 Pod 删除已受理或确认已消失的次数。")
 	SandboxExecKillDuration   = histogram("sandbox_exec_kill_duration_seconds", "K8s exec 控制通道强杀与复查的耗时。", latency, "outcome")
 )

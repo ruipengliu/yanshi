@@ -3,7 +3,7 @@
 // 协议：wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue，鉴权头 X-Api-Key（新版控制台的 API Key），
 // 每个事件是一条 JSON 文本帧，形态接近 OpenAI Realtime。实测（2026-10-11）的行为差异：
 //   - 上行音频须严格按实时节奏发送（过快过慢都会报错），由调用方（internal/call）的节拍器保证；
-//   - response.output_audio.delta 不带 response_id，按最近一次 output_text.delta / output_audio.started 归属；
+//   - response.output_audio.delta 通常不带 response_id，仅从无歧义的音频起止边界归属；
 //   - 函数调用挂起期间写入的上下文（conversation.item.create）会被忽略；回传结果可以延迟（实测 30 秒仍正常回复）；
 //   - 被 response.cancel 中止的回复只有 response.canceled，没有 output_text.done / output_audio.done；
 //   - 会话的第一轮约有 5K token 的内置文本输入（之后多数命中缓存）。
@@ -16,11 +16,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"yanshi/internal/metrics"
 	"yanshi/internal/model"
 	"yanshi/internal/realtime"
 )
@@ -37,6 +39,9 @@ type Provider struct {
 	// Relaxed 为 true 时使用普通审核。默认严格审核：语音边生成边播放，播出的内容只能依赖厂商的审核
 	// （docs/design/m3-call.md §6）。
 	Relaxed bool
+	// CancelTimeout 限制取消后等待回复终止的时间。非正值使用默认的 2 秒。
+	CancelTimeout time.Duration
+	afterFunc     func(time.Duration, func()) func() bool
 }
 
 func (p *Provider) url() string {
@@ -49,14 +54,15 @@ func (p *Provider) url() string {
 type session struct {
 	conn   *websocket.Conn
 	ctx    context.Context
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	events chan realtime.Event
 
-	wmu sync.Mutex
-	// response 是正在进行的回复：下行音频不带 response_id，归属于它。
-	rmu      sync.Mutex
-	response string
-	once     sync.Once
+	wmu           sync.Mutex
+	rmu           sync.Mutex
+	responses     map[string]*audioResponse
+	cancelTimeout time.Duration
+	afterFunc     func(time.Duration, func()) func() bool
+	once          sync.Once
 }
 
 // Open 建立连接并创建会话，等到 session.created 后返回。
@@ -76,8 +82,15 @@ func (p *Provider) Open(ctx context.Context, cfg realtime.Config) (realtime.Sess
 		return nil, fmt.Errorf("volc: dial: %w", err)
 	}
 	conn.SetReadLimit(4 << 20)
-	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	s := &session{conn: conn, ctx: sctx, cancel: cancel, events: make(chan realtime.Event, 256)}
+	sctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
+	s := &session{conn: conn, ctx: sctx, cancel: cancel, events: make(chan realtime.Event, 256),
+		responses: map[string]*audioResponse{}, cancelTimeout: p.CancelTimeout, afterFunc: p.afterFunc}
+	if s.cancelTimeout <= 0 {
+		s.cancelTimeout = 2 * time.Second
+	}
+	if s.afterFunc == nil {
+		s.afterFunc = func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop }
+	}
 
 	voice := cfg.Voice
 	if voice == "" {
@@ -88,7 +101,7 @@ func (p *Provider) Open(ctx context.Context, cfg realtime.Config) (realtime.Sess
 		var params any
 		if err := json.Unmarshal([]byte(t.ParametersJSON), &params); err != nil {
 			conn.CloseNow()
-			cancel()
+			cancel(nil)
 			return nil, fmt.Errorf("volc: tool %s parameters: %w", t.Name, err)
 		}
 		tools = append(tools, map[string]any{"type": "function", "name": t.Name, "description": t.Description, "parameters": params})
@@ -182,6 +195,7 @@ type wire struct {
 		Arguments string `json:"arguments"`
 	} `json:"items"`
 	Response struct {
+		ID    string `json:"id"`
 		Usage struct {
 			InputDetails struct {
 				Audio  uint64 `json:"audio_tokens"`
@@ -205,8 +219,15 @@ func (s *session) emit(e realtime.Event) {
 }
 
 func (s *session) loop() {
-	defer close(s.events)
-	for {
+	defer s.finishEvents()
+	var speechPending bool
+	confirmSpeech := func(text string) {
+		if speechPending && strings.TrimSpace(text) != "" {
+			speechPending = false
+			s.emit(realtime.Event{Kind: realtime.SpeechStarted})
+		}
+	}
+	for s.ctx.Err() == nil {
 		var w wire
 		if err := s.read(s.ctx, &w); err != nil {
 			if s.ctx.Err() == nil {
@@ -216,35 +237,57 @@ func (s *session) loop() {
 		}
 		switch w.Type {
 		case "conversation.item.input_audio_transcription.started":
-			s.emit(realtime.Event{Kind: realtime.SpeechStarted})
+			s.noteSpeechStarted()
+			speechPending = true
 		case "conversation.item.input_audio_transcription.delta":
+			confirmSpeech(w.Delta)
 			// 实测增量是识别中的整句（随识别修正），不是新增的字：直接取用，累积会重叠成"帮帮我帮我查……"。
 			s.emit(realtime.Event{Kind: realtime.UserTranscript, Text: w.Delta})
 		case "conversation.item.input_audio_transcription.completed":
+			confirmSpeech(w.Text)
+			speechPending = false
 			s.emit(realtime.Event{Kind: realtime.UserTranscript, Text: w.Text, Final: true})
 		case "response.output_audio.started":
-			s.setResponse(w.ResponseID)
+			s.expectAudio(w.ResponseID, true)
 		case "response.output_text.delta":
-			s.setResponse(w.ResponseID)
+			if w.ResponseID != "" {
+				s.expectAudio(w.ResponseID, false)
+			}
 			s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: w.ResponseID, Text: w.Delta})
 		case "response.output_text.done":
 			s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: w.ResponseID, Text: w.Text, Final: true})
 		case "response.output_audio.delta":
+			id := s.audioID(w.ResponseID)
+			if id == "" {
+				metrics.CallOutputAudioDropped.WithLabelValues("unattributed").Inc()
+				continue
+			}
 			pcm, err := base64.StdEncoding.DecodeString(w.Delta)
 			if err != nil {
 				s.emit(realtime.Event{Kind: realtime.Failed, Err: fmt.Errorf("volc: audio: %w", err)})
 				return
 			}
-			s.emit(realtime.Event{Kind: realtime.AssistantAudio, ResponseID: s.currentResponse(), Audio: pcm})
+			s.emit(realtime.Event{Kind: realtime.AssistantAudio, ResponseID: id, Audio: pcm})
 		case "response.output_audio.done":
-			s.emit(realtime.Event{Kind: realtime.ResponseDone, ResponseID: w.ResponseID})
+			if id := s.endAudio(w.ResponseID, false); id != "" {
+				s.emit(realtime.Event{Kind: realtime.ResponseDone, ResponseID: id})
+			}
 		case "response.canceled":
-			s.emit(realtime.Event{Kind: realtime.ResponseDone, ResponseID: s.currentResponse()})
+			s.endAudio(w.ResponseID, true)
+			// 从本地水位推定的 ID 只用于音频归属，不能充当远端终止证据。
+			if w.ResponseID != "" {
+				s.emit(realtime.Event{Kind: realtime.ResponseCancelled, ResponseID: w.ResponseID})
+			}
 		case "response.function_call_arguments.done":
 			for _, it := range w.Items {
 				s.emit(realtime.Event{Kind: realtime.ToolCall, CallID: it.CallID, Name: it.Name, Arguments: it.Arguments})
 			}
 		case "response.done":
+			id := w.ResponseID
+			if id == "" {
+				id = w.Response.ID
+			}
+			s.endTextOnly(id)
 			u := w.Response.Usage
 			s.emit(realtime.Event{Kind: realtime.UsageReport, Usage: realtime.Usage{
 				InputText: u.InputDetails.Text, InputAudio: u.InputDetails.Audio, CachedInput: u.InputDetails.Cached,
@@ -258,21 +301,6 @@ func (s *session) loop() {
 	}
 }
 
-func (s *session) setResponse(id string) {
-	if id == "" {
-		return
-	}
-	s.rmu.Lock()
-	s.response = id
-	s.rmu.Unlock()
-}
-
-func (s *session) currentResponse() string {
-	s.rmu.Lock()
-	defer s.rmu.Unlock()
-	return s.response
-}
-
 func (s *session) Audio(pcm []byte) error {
 	return s.write(map[string]any{"type": "input_audio_buffer.append", "audio": base64.StdEncoding.EncodeToString(pcm)})
 }
@@ -284,7 +312,12 @@ func (s *session) Mute(muted bool) error {
 	return s.write(map[string]any{"type": "input_audio_unmute.commit"})
 }
 
-func (s *session) CancelResponse() error { return s.write(map[string]any{"type": "response.cancel"}) }
+func (s *session) CancelResponse() error {
+	if !s.beginCancel() {
+		return nil
+	}
+	return s.write(map[string]any{"type": "response.cancel"})
+}
 
 func (s *session) ToolResult(callID, output string) error {
 	return s.write(map[string]any{"type": "conversation.item.create", "items": []any{map[string]any{
@@ -292,6 +325,7 @@ func (s *session) ToolResult(callID, output string) error {
 }
 
 func (s *session) Say(text string) error {
+	s.expectAudio("", false)
 	return s.write(map[string]any{"type": "speech_text_buffer.commit", "text": text})
 }
 
@@ -319,7 +353,7 @@ func (s *session) Events() <-chan realtime.Event { return s.events }
 func (s *session) Close() error {
 	s.once.Do(func() {
 		_ = s.write(map[string]any{"type": "session.close"})
-		s.cancel()
+		s.cancel(nil)
 		_ = s.conn.Close(websocket.StatusNormalClosure, "")
 	})
 	return nil

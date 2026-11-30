@@ -133,6 +133,19 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		step.Models = def.Loop.Models
 	}
 
+	draft, err := w.nextGeneration()
+	if err != nil {
+		return w.fail(ctx, r, err.Error())
+	}
+	end := draft
+	end.End, end.ChunkSeq = true, 1
+	endDraft := func() {
+		if end.End {
+			w.cfg.Live.Publish(end)
+			end.End = false
+		}
+	}
+	defer endDraft()
 	var reply *LoopReply
 	var managed *modelgw.LocalRun
 	var resp *model.Response
@@ -154,6 +167,8 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 	var firstToken time.Duration
 	err = w.during(ctx, r, func(ctx context.Context) error {
 		var err error
+		stream := draft
+		defer watchGeneration(ctx, func() { w.cancelGeneration(stream, "interrupted") })()
 		if external && enforce {
 			disclosure := w.st.DisclosureRequest(policy.ExitExternalLoop, bl+"/"+def.Loop.Server)
 			for _, fact := range view.History {
@@ -163,7 +178,6 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 				return errors.Join(policy.ErrDenied, err)
 			}
 		}
-		draft := live.Delta{SessionID: w.st.SessionID, RunID: r.ID, Attempt: w.attempt, AfterSeq: w.st.Seq}
 		callCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		var disclosureErr error
@@ -174,7 +188,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 				firstToken = max(w.now().Sub(called), time.Millisecond)
 				span.FirstToken()
 			}
-			if buffered || discardLive || disclosureErr != nil {
+			if buffered || discardLive || disclosureErr != nil || callCtx.Err() != nil {
 				return
 			}
 			if enforce && replyPolicy.Restricted() {
@@ -182,6 +196,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 				decision, err := w.disclosureEvaluator().AuthorizeDisclosure(callCtx, replyPolicy)
 				if err != nil || decision.Decision != policy.Allow {
 					disclosureErr = errors.Join(policy.ErrDenied, err)
+					w.cancelGeneration(draft, "disclosure")
 					cancel()
 					return
 				}
@@ -190,12 +205,14 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 					return
 				}
 			}
+			draft.ChunkSeq++
+			end.ChunkSeq = draft.ChunkSeq + 1
 			draft.Text, draft.Reasoning = d.Text, d.Reasoning
 			w.cfg.Live.Publish(draft)
 		}
 		if !external {
 			var provider model.Provider
-			managed, provider, err = w.bindRunModel(callCtx, r, def.Model, false)
+			managed, provider, err = w.bindRunModel(callCtx, r, def.Model, draft.Generation)
 			if err != nil {
 				return err
 			}
@@ -219,9 +236,6 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 			}
 			reply, err = loop.Decide(span.Context(callCtx), step, onDelta)
 		}
-		draft.Reasoning = ""
-		draft.Text, draft.End = "", true
-		w.cfg.Live.Publish(draft)
 		if disclosureErr != nil {
 			return disclosureErr
 		}
@@ -286,12 +300,14 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 	// 用单独的变量：err 被上面的 defer 用来记录模型调用的结果。
 	v, merr := moderation.Check(ctx, w.cfg.Moderator, moderation.ForOutput(bl, w.st.SessionID, ModerationText(msg)))
 	if errors.Is(merr, moderation.ErrUnavailable) {
+		w.cancelGeneration(draft, "moderation")
 		return w.awaitModeration(ctx, r)
 	}
 	if merr != nil {
 		return merr
 	}
 	if v.Block {
+		w.cancelGeneration(draft, "moderation")
 		w.cfg.Logger.Warn("model output blocked by moderation", "session", w.st.SessionID, "run", r.ID, "labels", v.Labels)
 		events = append(events, &v1.Event{Payload: &v1.Event_ContentModerated{ContentModerated: &v1.ContentModerated{
 			RunId: r.ID, Attempt: w.attempt, Stage: string(moderation.Output), Labels: v.Labels}}})
@@ -300,6 +316,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 	if enforce {
 		replyPolicy.ArtifactRefs = session.ArtifactRefs(msg.GetContent())
 		if d, err := w.disclosureEvaluator().AuthorizeDisclosure(ctx, replyPolicy); err != nil || d.Decision != policy.Allow {
+			w.cancelGeneration(draft, "disclosure")
 			return w.fail(ctx, r, policy.ErrDenied.Error())
 		}
 	}
@@ -307,6 +324,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 	if len(msg.GetToolCalls()) == 0 {
 		events = append(events, &v1.Event{Payload: &v1.Event_RunCompleted{RunCompleted: &v1.RunCompleted{RunId: r.ID, Attempt: w.attempt}}})
 	}
+	endDraft()
 	return w.commit(ctx, events...)
 }
 

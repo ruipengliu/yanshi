@@ -652,7 +652,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	queue := b.Queue
 	// 进程 ID 使 Worker 与控制器的 ID 在多进程部署中唯一，日志中的 worker_id 可以对应到进程。
 	proc := ids.Random()()[:8]
-	var bus live.Bus = live.NewMemBus()
+	var bus live.Bus = live.NewMemBusWithDeletions(ctx, b.Deletions)
 	var liveEndpoint string
 	if *peerAddr == "" && *storageKind == "postgres" {
 		*peerAddr = "127.0.0.1:0"

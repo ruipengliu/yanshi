@@ -7,9 +7,12 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
+
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/clock"
 	"yanshi/internal/ids"
+	"yanshi/internal/metrics"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/usage"
@@ -86,6 +89,15 @@ func TestLocalRunAdmissionAndMetering(t *testing.T) {
 }
 
 func TestCancelTargetsGeneration(t *testing.T) {
+	unknown := func() float64 {
+		t.Helper()
+		m := &dto.Metric{}
+		if err := metrics.StreamTerminationUnknown.WithLabelValues("model").Write(m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetCounter().GetValue()
+	}
+	initial := unknown()
 	started := make(chan struct{})
 	g := &modelgw.Gateway{Model: generate(func(ctx context.Context, _ *model.Request, _ func(model.Delta)) (*model.Response, error) {
 		close(started)
@@ -113,5 +125,8 @@ func TestCancelTargetsGeneration(t *testing.T) {
 	}
 	if g.Cancel("run", 3) {
 		t.Fatal("调用结束后仍登记了取消句柄")
+	}
+	if got := unknown(); got != initial+1 {
+		t.Fatalf("模型远端终止未知计数 = %v，预期 %v", got, initial+1)
 	}
 }

@@ -317,13 +317,29 @@ func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentdef.Def,
 	err = w.during(ctx, r, func(ctx context.Context) error {
 		compactor := w.cfg.Compactor
 		if standard, ok := compactor.(ModelCompactor); ok {
-			var provider model.Provider
-			managed, provider, err = w.bindRunModel(ctx, r, in.Model, true)
+			standard.Model = summaryProvider(func(ctx context.Context, req *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
+				generation, err := w.nextGeneration()
+				if err != nil {
+					return nil, err
+				}
+				if managed != nil {
+					managed.Finish(ctx, false)
+				}
+				var provider model.Provider
+				managed, provider, err = w.bindRunModel(ctx, r, in.Model, generation.Generation)
+				if err != nil {
+					return nil, err
+				}
+				defer watchGeneration(ctx, func() { w.cfg.ModelGateway.Cancel(generation.StreamKey(), generation.Generation) })()
+				return provider.Generate(ctx, req, onDelta)
+			})
+			compactor = standard
+		} else {
+			generation, err := w.nextGeneration()
 			if err != nil {
 				return err
 			}
-			standard.Model = provider
-			compactor = standard
+			defer watchGeneration(ctx, func() { w.cfg.ModelGateway.Cancel(generation.StreamKey(), generation.Generation) })()
 		}
 		resp, err = compactor.Summarize(ctx, in)
 		if err == nil && (resp == nil || model.Text(resp.Content) == "") {
@@ -333,6 +349,9 @@ func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentdef.Def,
 	})
 	if managed != nil {
 		managed.Finish(ctx, err == nil)
+	}
+	if errors.Is(err, errGenerationExhausted) {
+		return w.fail(ctx, r, err.Error())
 	}
 	if err != nil {
 		return w.modelFailed(ctx, r, "summary", err)

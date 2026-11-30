@@ -119,8 +119,19 @@ func (k sseSink) Event(e *v1.Event) error {
 }
 
 func (k sseSink) Delta(d live.Delta) error {
-	b, _ := json.Marshal(d)
-	_, err := fmt.Fprintf(k.w, "event: delta\ndata: %s\n\n", b)
+	if cancelled := d.Cancellation(); cancelled != nil {
+		b, err := pj.Marshal(cancelled)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(k.w, "event: stream_cancelled\ndata: %s\n\n", b)
+		return err
+	}
+	b, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(k.w, "event: delta\ndata: %s\n\n", b)
 	return err
 }
 

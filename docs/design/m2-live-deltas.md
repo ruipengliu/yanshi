@@ -6,7 +6,9 @@
 
 ## 1. 交付语义
 
-模型的 token 增量经 Session 级的 `live.Bus` 扇出。单进程直接订阅本地总线，跨进程由订阅方从执行进程拉取。增量尽力交付，带有 `run_id` 与 `attempt`，由随后提交的完整事件覆盖。晚加入的会话客户端见[多端双工通道](./m3-duplex-channel.md) §4。
+模型的 token 增量经 Session 级的 `live.Bus` 扇出。单进程直接订阅本地总线，跨进程由订阅方从执行进程拉取。增量尽力交付，以 `run_id` 为流标识，并带有代次和片序，由随后提交的完整事件覆盖。停止指定代次的控制帧必须送入订阅队列，控制队列耗尽时关闭连接。晚加入的会话客户端见[多端双工通道](./m3-duplex-channel.md) §4。
+
+本地总线在草稿结束后只保留最近 4096 条流代次或删除水位，拦截近期迟到的旧片，空 Session 立即卸载。各进程通过删除记录观察者清除本地草稿、水位与排队帧，从冷缓存准入时复查删除记录。
 
 ## 2. 方案：从执行进程直接拉取
 
@@ -40,3 +42,10 @@
 
 - `peer` 包：两个"进程"共享同一个内存日志，验证：增量能跨进程送达；Attempt 切换到其他进程后，订阅跟着切换；挂起后停止拉取；令牌校验生效。
 - e2e：`TestCrossInstanceOnPostgres` 中，API 实例本身没有 Worker，验证它的 SSE 能收到执行实例产生的增量。
+
+## 6. HTTP SSE 帧
+
+`GET /v1/sessions/{id}/stream` 的 `event` 帧以事件序号作 `id`，用于 `Last-Event-ID` 续传。实时 `delta` 与 `stream_cancelled` 帧均无 `id`。
+
+- `event: delta` 的 `data` 是单行 JSON。字段包括 `session_id`、`run_id`、`attempt`、`after_seq`、`stream_id`、`generation`、`chunk_seq`，以及适用的 `text`、`reasoning`、`snapshot`、`end`。`generation` 与 `chunk_seq` 沿用 JSON 整数形状，客户端应以无损整数解析代次。快照片序为已覆盖的最后一片，正常结束帧使用下一片序号。
+- `event: stream_cancelled` 的 `data` 使用 `StreamCancelled` 的 protojson 形状，包括 `stream_id`、十进制字符串 `generation`、`cancel_id`、`reason`。客户端应停止并清除对应代次；慢订阅者若无法接收控制帧，连接会结束。[ADR-0076](../adr/0076-stream-generation-and-playback-evidence.md)

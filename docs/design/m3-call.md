@@ -3,7 +3,7 @@
 > 状态：已实现（服务端、网页 SDK，当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md) · ADR-0005、ADR-0027 · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto) 的 Call 消息、[`event.proto`](../../proto/yanshi/v1/event.proto) 的 `CallStarted` / `CallTranscript` / `CallEnded`
 >
 > **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
-> - **§3–§4, §8 流代次、端侧确认与三段取消**：现行下行音频无 `response_id` 且以服务端超前生成的整句写入转写属代码基线。按新架构，下行音频帧与实时流必须携带单调流代次（`generation`）与片段序，端侧回报播放确认位置；用户半途打断时仅把确认已播前缀（及断线时的“可能已播”区间）沉淀为历史事实；取消拆分为“端侧停播 / 网关停发并拒旧代次 / 远端算力终止”三层。
+> - **§3–§4, §8 流代次、端侧确认与三段取消**：下行音频帧与实时流携带单调流代次（`generation`）与片段序。当前转写仍按生成内容写入，播放证据接入后由端侧回报播放确认位置；用户半途打断时仅把确认已播前缀（及断线时的“可能已播”区间）沉淀为历史事实；取消拆分为“端侧停播 / 网关停发并拒旧代次 / 远端算力终止”三层。
 > - **§5 `run_task` 与口语提示**：硬编码唯一工具 `run_task`、耦合 `AgentDef` 与 `model.FromCallNote` 提示词迁至 L1/L2，L0 仅提供实时网关与异步作业提交/唤醒原语。
 > - **§6 安全边界**：`from_call` 硬编码闸门规则升级为通用 `provenance`/`data_labels` 保守传播，并持续标明边播边审的证据边界。
 
@@ -50,7 +50,7 @@
 | `ToolResult(id, text)` | 回传函数调用结果 |
 | `Say(text)` | 原样说出（后台任务结果的播报） |
 | `AddContext(turns)` | 补充上下文，不触发回复 |
-| 事件 | `SpeechStarted`（用户开口，打断播放）、`UserTranscript`、`AssistantText`、`AssistantAudio`（PCM 16 位、24 kHz）、`ResponseDone`、`ToolCall`、`UsageReport`、`Failed` |
+| 事件 | `SpeechStarted`（用户开口，打断播放）、`UserTranscript`、`AssistantText`、`AssistantAudio`（PCM 16 位、24 kHz）、`ResponseDone`、`ResponseCancelled`（带回复 ID 的终止证据）、`ToolCall`、`UsageReport`、`Failed` |
 
 适配器：
 
@@ -76,11 +76,11 @@
 - 函数调用挂起期间写入的上下文会被忽略。
 - 回传结果可以延迟：实测挂起 30 秒仍正常回复。
 - 被中止的回复只有 `response.canceled`。
-- 下行音频不带 `response_id`。
+- 下行音频通常不带 `response_id`。适配器依据音频起始和终止事件跟踪活跃回复。多回复重叠或等待取消终止时，无 ID 的音频按来源不明的缺口丢弃。旧回复终止且归属恢复唯一后继续转发。无 ID 的取消事件只在目标唯一时关闭本地音频边界。只有对活跃或待出声回复发出取消后才开始计时。默认等待 2 秒仍无法确认边界时，关闭提供方连接并通知 Call 结束。识别开口先标记可能的冲突，收到非空识别文本后才通知 Call 停播。远端算力终止计量只接受带回复 ID 的取消证据。
 
 ## 4. 中转（`internal/call`）
 
-**P3 通话流协议。** `CallStart.player_features` 按实际播放器收紧连接能力，`CallReady` 返回有效能力和 `CallStarted` 事件 ID 作为流标识。下行音频按代次、片号和半开源采样区间标识，文本只带经可靠对齐的采样范围。`PlaybackAck` 分别回报连续接收和实际播放水位，缺口用片号，缺省水位表示无证据。网关按轮次聚合并写入 `StreamEvidenceRecorded`，确认完整播放的句段须经审核。失联恢复按通话结清，未知上界显式标记；旧播放器没有实际播放证据。替换或关闭先结清证据再结束通话。[ADR-0076](../adr/0076-stream-generation-and-playback-evidence.md)
+**P3 通话流协议。** `CallStart.player_features` 按实际播放器收紧连接能力，`CallReady` 返回有效能力和 `CallStarted` 事件 ID 作为流标识。下行音频按代次、片号和半开源采样区间标识，助手文本另计片序，采样范围仅在可靠对齐时填写。网关在写口封代，已协商播放器收到 `StreamCancelled`，旧播放器在对应代次仍为当前输出时收到 `CallSpeech`。`PlaybackAck` 分别回报连续接收和实际播放水位，缺口用片号，缺省水位表示无证据。网关按轮次聚合并写入 `StreamEvidenceRecorded`，确认完整播放的句段须经审核。失联恢复按通话结清，未知上界显式标记；旧播放器没有实际播放证据。替换或关闭先结清证据再结束通话。[ADR-0076](../adr/0076-stream-generation-and-playback-evidence.md)
 
 - **节拍器。** 设备的音频进入缓冲区，按 20 ms 一帧转给模型，没有音频时发静音（模型依赖连续的音频流）。网络抖动造成的积压上限是 300 ms，超出时丢弃最旧的（`call_audio_dropped_frames_total`），对话延迟因此有界。
 - **转写。** 双方每句话（用户的整句、助手的整句）按顺序写入日志（`CallTranscript`），写入在单独的协程中进行，不阻塞音频转发。

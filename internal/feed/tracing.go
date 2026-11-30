@@ -83,7 +83,7 @@ func (s *streamTrace) event(e *v1.Event) {
 
 // arrive 返回这条数据是否属于当前增量流。旧增量仍交给 Sink，由原有传输逻辑处理。
 func (s *streamTrace) arrive(d live.Delta) bool {
-	if d.End || d.RunID == "" || d.Attempt == 0 {
+	if d.End || d.CancelID != "" || d.RunID == "" || d.Attempt == 0 {
 		return false
 	}
 	if s.span == nil || d.RunID != s.run || d.Attempt != s.attempt {

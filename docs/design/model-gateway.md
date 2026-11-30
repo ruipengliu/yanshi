@@ -19,7 +19,7 @@
 | `/v1/model/speech/synthesize` | JSON `text`，内容安全检查通过后返回 WAV |
 | `/v1/model/streams/{key}/cancel` | `key` 取已授权的 Run ID，原生执行无来源 Run 时取执行 ID，`X-Yanshi-Stream-Generation` 指定正整数代次，命中进程内调用返回 204 |
 
-发起请求时可用同一请求头标识代次。缺省时以断开 HTTP 请求取消。取消权限绑定 Session、执行 ID 和执行代次。网关表只保存活跃请求，取消后停止转发输出并向提供商传播上下文取消。客户端停播、网关拒旧代、远端算力终止是三段独立的观测。前两段分别从取消指令到播放器确认、到网关拒绝旧代测时，第三段到提供商确证停止为止。只有断连或本地取消时远端终止状态未知，记为 `termination_unknown`。
+发起请求时可用同一请求头标识代次。缺省时以断开 HTTP 请求取消。取消权限绑定 Session、执行 ID 和执行代次。网关表只保存活跃请求，取消后停止转发输出并向提供商传播上下文取消。客户端停播、网关拒旧代、远端算力终止是三段独立的观测。前两段分别从取消指令到播放器确认、到网关拒绝旧代测时，第三段到提供商确证停止为止。只有断连或本地取消时远端终止状态未知，记为 `stream_termination_unknown_total`。实时通话只有收到可归因于本次取消的提供方证据才计入 `stream_cancel_remote_seconds`。网关在最后写口封代时记录 `stream_cancel_gateway_seconds`。同一次取消通过 `cancel_id` 关联，指标标签只使用流类别。
 
 ## 计量与前缀
 

@@ -2,8 +2,10 @@ package peer
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -223,4 +225,96 @@ func TestSubscriptionsShareOnePull(t *testing.T) {
 	}
 	cancel2()
 	eventually(t, "disconnect after the last subscriber", func() bool { return a.bus.subs.Load() == 0 })
+}
+
+func TestRemoteSourceSwitchFencesQueuedNDJSON(t *testing.T) {
+	a, b := newProcess(t, "secret"), newProcess(t, "secret")
+	bus := &Bus{Local: live.NewMemBus(), Token: "secret"}
+	deltas, follow, stop := bus.SubscribeFollowing("ses_v1_000_000_s1")
+	defer stop()
+	follow(a.srv.URL)
+	eventually(t, "first peer", func() bool { return a.bus.subs.Load() == 1 })
+	old := live.Delta{SessionID: "ses_v1_000_000_s1", StreamID: "r", RunID: "r", Attempt: 1, Generation: 1<<32 | 1, ChunkSeq: 1, Text: "old"}
+	a.bus.Publish(old)
+	eventually(t, "queued old callback", func() bool { return len(deltas) == 1 })
+	follow(b.srv.URL)
+	a.bus.Publish(old.Cancel("interrupted"))
+	eventually(t, "next peer", func() bool { return b.bus.subs.Load() == 1 })
+	next := old
+	next.Attempt, next.Generation, next.Text = 2, 2<<32|1, "new"
+	b.bus.Publish(next)
+	select {
+	case got := <-deltas:
+		if got.Generation != next.Generation || got.Text != "new" {
+			t.Fatalf("换源后收到 %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("新来源未送达")
+	}
+	b.bus.Publish(next.Cancel("interrupted"))
+	select {
+	case got := <-deltas:
+		if got.CancelID == "" || got.Generation != next.Generation {
+			t.Fatalf("取消未透传：%+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消未送达")
+	}
+}
+
+type blockedFlush struct {
+	http.ResponseWriter
+	once   sync.Once
+	ready  chan struct{}
+	resume <-chan struct{}
+	ctx    context.Context
+}
+
+func (w *blockedFlush) Flush() {
+	w.once.Do(func() {
+		close(w.ready)
+		select {
+		case <-w.resume:
+		case <-w.ctx.Done():
+		}
+	})
+	w.ResponseWriter.(http.Flusher).Flush()
+}
+
+func TestUpstreamControlOverflowSignalsDisconnected(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	local := live.NewMemBus()
+	downstream := &Bus{}
+	ready, resume := make(chan struct{}), make(chan struct{})
+	handler := Handler{Local: local}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(&blockedFlush{ResponseWriter: w, ready: ready, resume: resume, ctx: ctx}, r)
+	}))
+	defer srv.Close()
+	const sid = "ses_v1_000_000_overflow"
+	got := make(chan live.Delta, 1)
+	result := make(chan error, 1)
+	go func() { result <- downstream.stream(ctx, srv.URL, sid, func(d live.Delta) { got <- d }) }()
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal("上游订阅未开始")
+	}
+	for g := uint64(1); g <= 257; g++ {
+		d := live.Delta{SessionID: sid, RunID: "run", Generation: g}
+		local.Publish(d.Cancel("test"))
+	}
+	close(resume)
+	if err := <-result; !errors.Is(err, errControlOverflow) {
+		t.Fatalf("上游溢出返回 %v", err)
+	}
+	select {
+	case d := <-got:
+		if !d.Disconnected {
+			t.Fatalf("上游发送了 %+v", d)
+		}
+	default:
+		t.Fatal("缺少 NDJSON 断开标记")
+	}
 }

@@ -149,7 +149,7 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 	}
 	clk := clock.Real{}
 	// 每个实例都有内部增量接口，多实例共享存储时增量可跨实例送达（ADR-0013）。
-	local := live.NewMemBus()
+	local := live.NewMemBusWithDeletions(t.Context(), st.Deletions)
 	peerMux := http.NewServeMux()
 	peerMux.Handle(peer.Path, peer.Handler{Local: local, Token: "t"})
 	peerSrv := httptest.NewServer(peerMux)

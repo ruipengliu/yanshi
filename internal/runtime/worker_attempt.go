@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -93,6 +94,9 @@ func (w *Worker) startAttempt(ctx context.Context, r *session.Run) error {
 	if r.Status == session.RunRunning && r.StalledTakeovers >= w.cfg.MaxTakeovers {
 		return w.fail(ctx, r, fmt.Sprintf("exceeded %d takeovers without progress", w.cfg.MaxTakeovers))
 	}
+	if r.Attempt == math.MaxUint32 {
+		return w.fail(ctx, r, "attempt number exhausted")
+	}
 	next := r.Attempt + 1
 	span := w.cfg.Tracer.Start(tracing.RunAttempt,
 		tracing.Session(w.st.SessionID), tracing.Run(r.ID), tracing.Attempt(next), tracing.Worker(w.cfg.ID))
@@ -108,6 +112,7 @@ func (w *Worker) startAttempt(ctx context.Context, r *session.Run) error {
 		return err
 	}
 	w.runID, w.attempt, w.modelErrors, w.forceCompact = r.ID, next, 0, false
+	w.generationSeq = 0
 	w.attemptSpan = span
 	w.executed = nil
 	metrics.Attempts.WithLabelValues(kind).Inc()

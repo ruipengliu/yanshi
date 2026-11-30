@@ -9,11 +9,15 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/metrics"
 	"yanshi/internal/moderation"
+	"yanshi/internal/realtime"
 	"yanshi/internal/realtime/fake"
 	"yanshi/internal/session"
 	"yanshi/sdk/nodesdk"
@@ -24,13 +28,14 @@ type callClient struct {
 	t  *testing.T
 	ws *websocket.Conn
 
-	mu     sync.Mutex
-	events []*v1.CallEvent
-	resps  map[string]*v1.ClientResponse
-	n      int
+	mu            sync.Mutex
+	events        []*v1.CallEvent
+	cancellations []*v1.StreamCancelled
+	resps         map[string]*v1.ClientResponse
+	n             int
 }
 
-func (e *env) dialCall(device string) *callClient {
+func (e *env) dialCall(device string, features ...*v1.StreamFeatures) *callClient {
 	e.t.Helper()
 	ctx := context.Background()
 	ws, _, err := websocket.Dial(ctx, e.connURL(), nil)
@@ -40,7 +45,11 @@ func (e *env) dialCall(device string) *callClient {
 	ws.SetReadLimit(1 << 20)
 	c := &callClient{t: e.t, ws: ws, resps: map[string]*v1.ClientResponse{}}
 	e.t.Cleanup(func() { ws.CloseNow() })
-	c.send(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: &v1.Hello{NodeId: device, Token: mustSign("u"), ClientOnly: true, Label: device}}})
+	hello := &v1.Hello{NodeId: device, Token: mustSign("u"), ClientOnly: true, Label: device}
+	if len(features) != 0 {
+		hello.StreamFeatures = features[0]
+	}
+	c.send(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: hello}})
 	if m := c.read(ctx); m.GetWelcome() == nil {
 		e.t.Fatalf("expected welcome, got %v", m)
 	}
@@ -53,6 +62,9 @@ func (e *env) dialCall(device string) *callClient {
 			c.mu.Lock()
 			if ce := m.GetCallEvent(); ce != nil {
 				c.events = append(c.events, ce)
+			}
+			if note := m.GetStreamCancelled(); note != nil {
+				c.cancellations = append(c.cancellations, note)
 			}
 			if r := m.GetResponse(); r != nil {
 				c.resps[r.GetRequestId()] = r
@@ -435,5 +447,148 @@ func TestCallHangupBeforeReady(t *testing.T) {
 	}
 	if got := e.callLog(st, sid); strings.Join(got, "|") != "start" {
 		t.Fatalf("log = %v, want only the second call", got)
+	}
+}
+
+func TestCallGenerationAndCancellation(t *testing.T) {
+	e, st := callEnv(t, 5*time.Second)
+	phone := e.dialCall("phone", &v1.StreamFeatures{Version: 1, ReceivedAck: true})
+	sid := phone.createSession()
+	phone.send(&v1.NodeMessage{Msg: &v1.NodeMessage_CallStart{CallStart: &v1.CallStart{CallId: "call", SessionId: sid,
+		PlayerFeatures: &v1.StreamFeatures{Version: 2, ReceivedAck: true, RenderedSampleAck: true}}}})
+	ready := phone.waitFor("call ready", func(e *v1.CallEvent) bool { return e.GetReady() != nil }).GetReady()
+	f := ready.GetEffectiveFeatures()
+	if ready.GetStreamId() == "" || f.GetVersion() != 1 || !f.GetReceivedAck() || f.GetRenderedSampleAck() {
+		t.Fatalf("CallReady = %v", ready)
+	}
+	events, err := eventlog.ReadAll(t.Context(), st.Log, sid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := events[len(events)-1]; got.GetCallStarted() == nil || got.GetId() != ready.GetStreamId() {
+		t.Fatalf("流标识与 CallStarted 不一致 %v", got)
+	}
+
+	hist := func() uint64 {
+		t.Helper()
+		m := &dto.Metric{}
+		if err := metrics.StreamCancelRemote.WithLabelValues("call").(prometheus.Metric).Write(m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetHistogram().GetSampleCount()
+	}
+	unknown := func() float64 {
+		t.Helper()
+		m := &dto.Metric{}
+		if err := metrics.StreamTerminationUnknown.WithLabelValues("call").Write(m); err != nil {
+			t.Fatal(err)
+		}
+		return m.GetCounter().GetValue()
+	}
+	before, missing := hist(), unknown()
+	voice := st.voice.Sessions()[0]
+	audio := func(id string, n int) realtime.Event {
+		return realtime.Event{Kind: realtime.AssistantAudio, ResponseID: id, Audio: make([]byte, n)}
+	}
+	text := func(id string) realtime.Event {
+		return realtime.Event{Kind: realtime.AssistantText, ResponseID: id, Text: id}
+	}
+	done := func(id string) realtime.Event { return realtime.Event{Kind: realtime.ResponseDone, ResponseID: id} }
+	control := func(gen uint64, id string) {
+		phone.send(&v1.NodeMessage{Msg: &v1.NodeMessage_CallControl{CallControl: &v1.CallControl{CallId: "call",
+			Action: v1.CallAction_CALL_ACTION_INTERRUPT, StreamId: ready.GetStreamId(), Generation: gen, CancelId: id}}})
+	}
+	waitCancel := func(gen uint64, id string) {
+		t.Helper()
+		eventually(t, id, 5*time.Second, func() bool {
+			phone.mu.Lock()
+			defer phone.mu.Unlock()
+			for _, p := range phone.cancellations {
+				if p.GetCancelId() == id {
+					return p.GetGeneration() == gen && p.GetStreamId() == ready.GetStreamId()
+				}
+			}
+			return false
+		})
+	}
+	voice.Emit(audio("one", 8), text("one"))
+	first := phone.waitFor("audio first", func(e *v1.CallEvent) bool { return e.GetAudio().GetResponseId() == "one" }).GetAudio()
+	if first.GetGeneration() != 1 || first.GetChunkSeq() != 1 || first.GetStartSample() != 0 || first.GetEndSample() != 4 {
+		t.Fatalf("首段音频 %v", first)
+	}
+	firstText := phone.waitFor("first text", func(e *v1.CallEvent) bool { return e.GetText().GetResponseId() == "one" }).GetText()
+	if firstText.GetGeneration() != 1 || firstText.GetChunkSeq() != 1 {
+		t.Fatalf("首段文本 %v", firstText)
+	}
+	control(1, "cancel-one")
+	waitCancel(1, "cancel-one")
+	voice.Emit(audio("one", 2), text("one"), done("one"), text("two"))
+	second := phone.waitFor("text first", func(e *v1.CallEvent) bool { return e.GetText().GetResponseId() == "two" }).GetText()
+	if second.GetGeneration() != 2 || second.GetChunkSeq() != 1 {
+		t.Fatalf("第二代文本 %v", second)
+	}
+	control(1, "stale")
+	phone.control("call", v1.CallAction_CALL_ACTION_MUTE)
+	eventually(t, "control barrier", 5*time.Second, func() bool { _, _, _, _, muted := voice.Snapshot(); return muted })
+	voice.Emit(done("one"), audio("two", 3), audio("two", 4), audio("one", 4), audio("two", 6), done("two"))
+	finish := phone.waitFor("second done", func(e *v1.CallEvent) bool { return e.GetResponseDone().GetResponseId() == "two" }).GetResponseDone()
+	if finish.GetGeneration() != 2 || finish.GetTotalChunks() != 2 || finish.GetTotalSamples() != 5 {
+		t.Fatalf("第二代终帧 %v", finish)
+	}
+	if n := phone.count(func(e *v1.CallEvent) bool {
+		return e.GetAudio().GetResponseId() == "one" || e.GetText().GetResponseId() == "one" || e.GetResponseDone().GetResponseId() == "one"
+	}); n != 2 {
+		t.Fatalf("打断后旧代仍有 %d 帧写出", n-2)
+	}
+	phone.mu.Lock()
+	cancelCount := len(phone.cancellations)
+	phone.mu.Unlock()
+	if cancelCount != 1 || hist() != before {
+		t.Fatal("迟到打断影响新代，或普通 done 误计为远端终止")
+	}
+
+	voice.Emit(audio("three", 2))
+	phone.waitFor("third audio", func(e *v1.CallEvent) bool { return e.GetAudio().GetResponseId() == "three" })
+	control(3, "cancel-three")
+	waitCancel(3, "cancel-three")
+	voice.Emit(realtime.Event{Kind: realtime.ResponseCancelled, ResponseID: "three"})
+	eventually(t, "remote evidence", 5*time.Second, func() bool { return hist() == before+1 })
+	phone.control("call", v1.CallAction_CALL_ACTION_HANGUP)
+	phone.waitFor("ended", isEnded("hangup"))
+	if missingAfter := unknown(); missingAfter != missing+1 {
+		t.Fatalf("终止未知 = %v，预期 %v", missingAfter, missing+1)
+	}
+}
+
+func TestCallLegacyInterruptStopsCurrentPlayback(t *testing.T) {
+	e, st := callEnv(t, 0)
+	phone := e.dialCall("phone")
+	sid := phone.createSession()
+	phone.start(sid, "legacy")
+	phone.waitFor("ready", func(e *v1.CallEvent) bool { return e.GetReady() != nil })
+	eventually(t, "session opened", 5*time.Second, func() bool { return len(st.voice.Sessions()) == 1 })
+	voice := st.voice.Sessions()[0]
+	audio := func(id string) realtime.Event {
+		return realtime.Event{Kind: realtime.AssistantAudio, ResponseID: id, Audio: []byte{1, 2}}
+	}
+	voice.Emit(audio("old"))
+	old := phone.waitFor("first audio", func(e *v1.CallEvent) bool { return e.GetAudio().GetResponseId() == "old" }).GetAudio()
+	if old.GetGeneration() != 0 || old.GetChunkSeq() != 0 {
+		t.Fatalf("旧端收到了代次字段：%v", old)
+	}
+	phone.control("legacy", v1.CallAction_CALL_ACTION_INTERRUPT)
+	phone.waitFor("legacy playback stop", func(e *v1.CallEvent) bool { return e.GetSpeech() != nil })
+	voice.Emit(audio("old"), audio("new"), realtime.Event{Kind: realtime.ResponseDone, ResponseID: "new"})
+	phone.waitFor("next response done", func(e *v1.CallEvent) bool { return e.GetResponseDone().GetResponseId() == "new" })
+	if got := phone.count(func(e *v1.CallEvent) bool { return e.GetAudio().GetResponseId() == "old" }); got != 1 {
+		t.Fatalf("旧代音频写出了 %d 次", got)
+	}
+	if got := phone.count(func(e *v1.CallEvent) bool { return e.GetAudio().GetResponseId() == "new" }); got != 1 {
+		t.Fatalf("新代音频写出了 %d 次", got)
+	}
+	phone.mu.Lock()
+	defer phone.mu.Unlock()
+	if len(phone.cancellations) != 0 {
+		t.Fatal("旧端收到了顶层取消帧")
 	}
 }

@@ -86,6 +86,8 @@ const (
 	UsageReport
 	// Failed：会话出错（Err），随后事件流关闭。
 	Failed
+	// ResponseCancelled 是提供方对指定 ResponseID 已终止的独立证据。
+	ResponseCancelled
 )
 
 type Event struct {
