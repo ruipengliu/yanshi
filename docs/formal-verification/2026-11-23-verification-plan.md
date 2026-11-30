@@ -46,6 +46,8 @@
 
 `make sim` 的种子数与合入前地位不变。
 
+P3 的[播放窗口规约](stream-playback-window/README.md)已登记在 `make verify`，验证源采样水位、旧代隔离、通话恢复和关闭顺序。其 README 登记了变异体、可达性见证及黄金路径 2 的 Go 轨迹回放接口。
+
 ## 5. 路线
 
 ### 近期三件事
