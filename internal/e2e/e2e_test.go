@@ -115,6 +115,7 @@ type stores struct {
 	// moderator 非 nil 时检查输入与 Call 的转写。
 	moderator      moderation.Moderator
 	onModelRequest func(*model.Request)
+	onLiveBus      func(live.Bus)
 	clock          clock.Clock
 	// backgroundTimeout 是后台调用的时限（ADR-0035），0 为 1 分钟。
 	backgroundTimeout time.Duration
@@ -171,6 +172,9 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 	peerSrv := httptest.NewServer(peerMux)
 	t.Cleanup(peerSrv.Close)
 	bus := &peer.Bus{Local: local, Log: st.Log, Self: peerSrv.URL, Token: "t", Retry: 20 * time.Millisecond}
+	if st.onLiveBus != nil {
+		st.onLiveBus(bus)
+	}
 	// 故障注入始终装配（与 serve -faults 相同）：没有规则时不影响执行，调试控制台的故障场景经 /v1/debug/faults 添加规则。
 	injector := &faults.Injector{}
 	gw := model.NewGateway()

@@ -19,7 +19,7 @@ import (
 	"yanshi/sdk/nodesdk"
 )
 
-func TestGoldenPath2(t *testing.T) {
+func goldenPlaybackHistory(t *testing.T) {
 	for _, tc := range []struct {
 		seed       uint64
 		afterDone  time.Duration
@@ -185,12 +185,16 @@ func TestGoldenPath2(t *testing.T) {
 }
 
 func goldenPlaybackClient(t *testing.T, ctx context.Context, url, device string) *nodesdk.Client {
+	return goldenPlaybackClientAuth(t, ctx, url, device, userToken)
+}
+
+func goldenPlaybackClientAuth(t *testing.T, ctx context.Context, url, device string, token nodesdk.TokenSource) *nodesdk.Client {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	client := nodesdk.NewClient(nodesdk.Config{
 		URL: "ws" + strings.TrimPrefix(url, "http") + "/v1/connect", NodeID: device,
-		TokenSource: userToken, RenderedSampleAck: true,
+		TokenSource: token, RenderedSampleAck: true,
 	})
 	t.Cleanup(func() {
 		cancel()
