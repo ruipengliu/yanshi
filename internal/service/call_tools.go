@@ -60,9 +60,16 @@ func (s *Service) RecordCallToolRequest(ctx context.Context, sid string, request
 	}))
 }
 
+type callToolKey struct {
+	streamID   string
+	generation uint64
+	callID     string
+}
+
 type callToolLog struct {
 	requests []*v1.Event
-	accepted map[string]SubmitResult
+	inputs   map[string]SubmitResult
+	settled  map[callToolKey]SubmitResult
 }
 
 // readCallToolLog 读到当前 CallStarted 为止。摘要与普通输入去重窗口均不能抹掉事实或接受记录。
@@ -92,12 +99,18 @@ func (s *Service) readCallToolLog(ctx context.Context, st *session.State, stream
 				log.requests = append(log.requests, e)
 				continue
 			}
-			if id := e.GetEnvelope().GetCausalEventId(); id != "" {
+			if settled := e.GetStreamToolSettled(); settled != nil {
+				if log.settled == nil {
+					log.settled = make(map[callToolKey]SubmitResult)
+				}
+				result, _ := CallToolDisposition(e)
+				log.settled[callToolKey{settled.GetStreamId(), settled.GetGeneration(), settled.GetProviderToolCallId()}] = result
+			} else if id := e.GetEnvelope().GetCausalEventId(); id != "" {
 				if result, ok := CallToolDisposition(e); ok {
-					if log.accepted == nil {
-						log.accepted = make(map[string]SubmitResult)
+					if log.inputs == nil {
+						log.inputs = make(map[string]SubmitResult)
 					}
-					log.accepted[id] = result
+					log.inputs[id] = result
 				}
 			}
 		}
@@ -106,7 +119,7 @@ func (s *Service) readCallToolLog(ctx context.Context, st *session.State, stream
 	return log, ErrConflict
 }
 
-// CallToolDisposition 从派生输入或拒绝决定读取已接受的工具处置。
+// CallToolDisposition 从派生输入或专用回执读取工具处置。
 func CallToolDisposition(e *v1.Event) (SubmitResult, bool) {
 	result := SubmitResult{Duplicate: true}
 	switch p := e.GetPayload().(type) {
@@ -116,12 +129,10 @@ func CallToolDisposition(e *v1.Event) (SubmitResult, bool) {
 		result.RunID, result.Steered = p.Steered.GetRunId(), true
 	case *v1.Event_ToolResult:
 		result.RunID, result.Steered, result.Answered = p.ToolResult.GetRunId(), true, p.ToolResult.GetCallId()
-	case *v1.Event_DecisionMade:
-		if p.DecisionMade.GetKind() == session.CallToolDecisionKind {
-			result.CallToolRejection = p.DecisionMade.GetChosen()
-		}
+	case *v1.Event_StreamToolSettled:
+		result.CallToolRejection = p.StreamToolSettled.GetDisposition()
 	}
-	return result, result.RunID != "" || result.CallToolRejection != ""
+	return result, result.RunID != "" || result.CallToolRejection != v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_UNSPECIFIED
 }
 
 // SubmitCallTool 从已提交的工具事实派生普通任务输入；接受事件本身就是持久回执。
@@ -132,20 +143,20 @@ func (s *Service) SubmitCallTool(ctx context.Context, sid string, fact *v1.Event
 	result, err := s.submitInput(ctx, sid, "", "", model.TextBlocks(text), false, nil, fact)
 	switch {
 	case errors.Is(err, moderation.ErrRejected):
-		return s.RejectCallTool(ctx, sid, fact, session.CallToolRejected)
+		return s.RejectCallTool(ctx, sid, fact, v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_REJECTED_BY_MODERATION)
 	case errors.Is(err, ErrInvalid):
-		return s.RejectCallTool(ctx, sid, fact, session.CallToolInvalidArguments)
+		return s.RejectCallTool(ctx, sid, fact, v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS)
 	default:
 		return result, err
 	}
 }
 
-// RejectCallTool 以已有的 DecisionMade 记录不产生 Run 的终态拒绝。
+// RejectCallTool 提交通话工具的终态拒绝回执。
 // 若并发执行方已接受或结算此事实，沿用首次提交的处置。
-func (s *Service) RejectCallTool(ctx context.Context, sid string, fact *v1.Event, reason string) (*SubmitResult, error) {
-	stream := fact.GetStreamToolRequested().GetStreamId()
-	if fact.GetId() == "" || fact.GetSessionId() != sid || stream == "" ||
-		(reason != session.CallToolRejected && reason != session.CallToolInvalidArguments) {
+func (s *Service) RejectCallTool(ctx context.Context, sid string, fact *v1.Event, reason v1.StreamToolDisposition) (*SubmitResult, error) {
+	request := fact.GetStreamToolRequested()
+	if fact.GetId() == "" || fact.GetSessionId() != sid || request.GetStreamId() == "" ||
+		(reason != v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_REJECTED_BY_MODERATION && reason != v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS) {
 		return nil, ErrInvalid
 	}
 	st, err := s.Load(ctx, sid)
@@ -163,8 +174,9 @@ func (s *Service) RejectCallTool(ctx context.Context, sid string, fact *v1.Event
 		receipt := &v1.Event{
 			Envelope: &v1.EventEnvelope{BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(),
 				Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM, CausalEventId: fact.GetId()},
-			Payload: &v1.Event_DecisionMade{DecisionMade: &v1.DecisionMade{Kind: session.CallToolDecisionKind,
-				Subject: stream, Options: []string{session.CallToolRejected, session.CallToolInvalidArguments}, Chosen: reason}},
+			Payload: &v1.Event_StreamToolSettled{StreamToolSettled: &v1.StreamToolSettled{
+				StreamId: request.GetStreamId(), Generation: request.GetGeneration(),
+				ProviderToolCallId: request.GetProviderToolCallId(), Disposition: reason}},
 		}
 		return session.Decision{Events: []*v1.Event{receipt}, Wake: true}, nil
 	})
@@ -175,13 +187,18 @@ func (s *Service) RejectCallTool(ctx context.Context, sid string, fact *v1.Event
 }
 
 func (s *Service) checkCallTool(ctx context.Context, st *session.State, fact *v1.Event) (*SubmitResult, error) {
-	log, err := s.readCallToolLog(ctx, st, fact.GetStreamToolRequested().GetStreamId())
+	request := fact.GetStreamToolRequested()
+	log, err := s.readCallToolLog(ctx, st, request.GetStreamId())
 	if err != nil {
 		return nil, err
 	}
 	for _, e := range log.requests {
-		if e.GetId() == fact.GetId() && e.GetSeq() == fact.GetSeq() && proto.Equal(e.GetStreamToolRequested(), fact.GetStreamToolRequested()) {
-			if result, ok := log.accepted[e.GetId()]; ok {
+		if e.GetId() == fact.GetId() && e.GetSeq() == fact.GetSeq() && proto.Equal(e.GetStreamToolRequested(), request) {
+			if result, ok := log.inputs[e.GetId()]; ok {
+				return &result, nil
+			}
+			key := callToolKey{request.GetStreamId(), request.GetGeneration(), request.GetProviderToolCallId()}
+			if result, ok := log.settled[key]; ok {
 				return &result, nil
 			}
 			return nil, nil

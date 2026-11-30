@@ -197,9 +197,9 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 	}
 
 	// deliver 推送 seq 大于 after 的事件（共享流的一批可能与已读到的重叠）。
-	var callFacts map[string]struct{}
+	var callFacts map[string]*v1.StreamToolRequested
 	if callStream != "" {
-		callFacts = make(map[string]struct{})
+		callFacts = make(map[string]*v1.StreamToolRequested)
 	}
 	deliver := func(events []*v1.Event) error {
 		var fresh []*v1.Event
@@ -245,12 +245,19 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 			event := Public(e)
 			if callFacts != nil {
 				cause := e.GetEnvelope().GetCausalEventId()
-				if e.GetStreamToolRequested().GetStreamId() == callStream {
-					callFacts[e.GetId()] = struct{}{}
+				if fact := e.GetStreamToolRequested(); fact.GetStreamId() == callStream {
+					callFacts[e.GetId()] = fact
 					event = e
+				} else if receipt := e.GetStreamToolSettled(); receipt.GetStreamId() == callStream {
+					for id, fact := range callFacts {
+						if fact.GetGeneration() == receipt.GetGeneration() && fact.GetProviderToolCallId() == receipt.GetProviderToolCallId() {
+							delete(callFacts, id)
+							event = e
+							break
+						}
+					}
 				} else if _, tracked := callFacts[cause]; tracked && (e.GetRunRequested().GetFromCall() != "" ||
-					e.GetSteered().GetFromCall() != "" || e.GetToolResult().GetFromCall() != "" ||
-					e.GetDecisionMade().GetKind() == session.CallToolDecisionKind) {
+					e.GetSteered().GetFromCall() != "" || e.GetToolResult().GetFromCall() != "") {
 					delete(callFacts, cause)
 					event = e
 				}
@@ -356,9 +363,6 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 		return nil, false
 	}
 
-	if e.GetDecisionMade().GetKind() == session.CallToolDecisionKind {
-		return nil, false
-	}
 	// 新事件须显式加入白名单才可对端侧开放（ADR-0073）。
 	payload := e.GetPayload()
 	switch payload.(type) {

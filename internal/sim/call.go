@@ -120,7 +120,7 @@ func (w *World) callStep() error {
 		if err != nil {
 			return fmt.Errorf("call task: %w", err)
 		}
-		if res.CallToolRejection != "" {
+		if res.CallToolRejection != v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_UNSPECIFIED {
 			return nil
 		}
 		w.Stats.CallTasks++

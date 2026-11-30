@@ -235,6 +235,8 @@ type Worker struct {
 	forceCompact bool
 	// failingSince 是当前 Run 的 Step 开始连续出错的时间；零值表示上一步成功。
 	failingSince time.Time
+	// 持有租约期间限制暂态错误后的工具事实复查频率。
+	callToolRetryAt time.Time
 	// executed 是本 Attempt 已执行完、结果尚未写入日志的进程内调用（按 call_id）：写入失败后下一步只重试写入，
 	// 不再执行，否则非幂等的能力（如已批准的 MCP 写操作）会再次产生副作用。
 	executed map[string]*v1.Event
@@ -381,26 +383,8 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		return true, w.expireBackground(ctx, b)
 	}
 	// 工具事实可能是第一次输入；必须在空闲释放之前送达。
-	if w.cfg.RecoverCallTools != nil && w.st.HasCallToolRequests() {
-		changed, err := w.cfg.RecoverCallTools(ctx, w.st)
-		if errors.Is(err, session.ErrGone) {
-			w.drop()
-			return true, nil
-		}
-		if err != nil {
-			until := w.now().Add(w.cfg.ModerationRetry)
-			var exceeded *usage.ExceededError
-			if errors.As(err, &exceeded) && exceeded.Period != nil {
-				until = w.quotaPark(exceeded.Period)
-			} else if errors.Is(err, usage.ErrExceeded) {
-				until = w.now().Add(w.cfg.QuotaRecheck)
-			}
-			return true, w.parkUntil(ctx, until)
-		}
-		if changed {
-			w.st = nil
-			return true, nil
-		}
+	if w.recoverCallTools(ctx) {
+		return true, nil
 	}
 	r := w.st.Active()
 	if r == nil {
@@ -422,6 +406,9 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 			if err := w.cfg.Delegation.Report(ctx, w.st); err != nil {
 				return true, err
 			}
+		}
+		if !w.callToolRetryAt.IsZero() {
+			return true, w.park(ctx, w.callToolRetryAt)
 		}
 		// 有未了结的后台调用时不能移出队列：没有人会在截止时间叫醒它。停放到最早的截止时间，期间设备结果、
 		// 用户输入照常唤醒。
@@ -488,6 +475,46 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		return true, w.fail(ctx, r, "internal error: "+err.Error())
 	}
 	return true, err
+}
+
+// recoverCallTools 在恢复提交后重新加载投影，继续沿用已持有的 Attempt。
+func (w *Worker) recoverCallTools(ctx context.Context) bool {
+	if w.cfg.RecoverCallTools == nil || !w.st.HasCallToolRequests() {
+		w.callToolRetryAt = time.Time{}
+		return false
+	}
+	if w.now().Before(w.callToolRetryAt) {
+		return false
+	}
+	changed, err := w.cfg.RecoverCallTools(ctx, w.st)
+	if errors.Is(err, session.ErrGone) {
+		w.drop()
+		return true
+	}
+	w.callToolRetryAt = time.Time{}
+	if err != nil {
+		now := w.now()
+		reason := "error"
+		delay := w.cfg.ModerationRetry
+		switch {
+		case errors.Is(err, usage.ErrExceeded):
+			reason = "quota"
+			delay = w.cfg.QuotaRecheck
+			var exceeded *usage.ExceededError
+			if errors.As(err, &exceeded) && exceeded.Period != nil && exceeded.Period.ResetAt.After(now) {
+				delay = min(delay, exceeded.Period.ResetAt.Sub(now))
+			}
+		case errors.Is(err, moderation.ErrUnavailable):
+			reason = "moderation"
+		}
+		w.callToolRetryAt = now.Add(max(delay, time.Millisecond))
+		metrics.CallToolRecoveryErrors.WithLabelValues(reason).Inc()
+		w.cfg.Logger.Warn("call tool recovery deferred", "session", w.st.SessionID, "worker", w.cfg.ID, "reason", reason)
+	}
+	if changed {
+		w.st = nil
+	}
+	return changed
 }
 
 func (w *Worker) now() time.Time { return w.cfg.Store.Clock.Now() }

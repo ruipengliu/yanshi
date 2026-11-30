@@ -1504,8 +1504,8 @@ func (w *World) CheckInvariants() error {
 			w.observedRuns[sid] = requested
 		}
 		for _, e := range events {
-			// Run 内的判断目前只有影子模式：只记录，不影响执行（ADR-0030）。
-			if d := e.GetDecisionMade(); d.GetRunId() != "" && !d.GetShadow() {
+			// 判断目前只有影子模式：只记录，不影响执行（ADR-0030）。
+			if d := e.GetDecisionMade(); d != nil && !d.GetShadow() {
 				return fmt.Errorf("invariant: decision %s/%s in %s is not in shadow mode", d.GetKind(), d.GetSubject(), sid)
 			}
 			// 暂时性的目录故障只能经 StepErrorBudget（持续出错）使 Run 失败，不能一次就失败。
@@ -1689,7 +1689,7 @@ func (w *World) CollectStats() {
 			w.Stats.ArtifactHandbacks += back
 		}
 		for _, e := range events {
-			if d := e.GetDecisionMade(); d.GetRunId() != "" {
+			if d := e.GetDecisionMade(); d != nil {
 				w.Stats.Decisions++
 				if d.GetChosen() == "" {
 					w.Stats.DecisionFallbacks++

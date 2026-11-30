@@ -18,6 +18,7 @@ func (w *Worker) drop() {
 	w.lease, w.st, w.runID, w.attempt, w.modelErrors, w.forceCompact, w.failingSince = nil, nil, "", 0, 0, false, time.Time{}
 	w.executed = nil
 	w.generationSeq = 0
+	w.callToolRetryAt = time.Time{}
 }
 
 // upToDate 报告已知日志末尾没有超过本地投影，可以跳过本步的 Sync（压测中每个 Run 约 10 次读取）。
@@ -38,13 +39,14 @@ func (w *Worker) park(ctx context.Context, until time.Time) error {
 		until = bg
 	}
 	// 已到期的定时等当前 Run 结束，不能让挂起的 Run 在过去时刻反复被认领。
-	if due, ok := w.st.NextScheduleDue(); ok && due.Before(until) && (w.st.Active() == nil || due.After(w.now())) {
+	now, active := w.now(), w.st.Active() != nil
+	if due, ok := w.st.NextScheduleDue(); ok && due.Before(until) && (!active || due.After(now)) {
 		until = due
 	}
-	return w.parkUntil(ctx, until)
-}
-
-func (w *Worker) parkUntil(ctx context.Context, until time.Time) error {
+	// 空闲恢复已检查到期工作；截止时间可能刚在检查和停放之间过去。
+	if !active && !w.callToolRetryAt.IsZero() && !until.After(now) {
+		until = now.Add(max(w.cfg.IdleWait, time.Millisecond))
+	}
 	w.lease.Class = w.st.WorkClass()
 	err := w.cfg.Queue.Park(ctx, w.lease, until)
 	w.drop()

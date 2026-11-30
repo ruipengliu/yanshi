@@ -11,6 +11,7 @@ import (
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/feed"
 	"yanshi/internal/moderation"
 	"yanshi/internal/service"
 )
@@ -124,9 +125,13 @@ func (m *callInputModerator) Check(_ context.Context, req moderation.Request) (m
 }
 
 func TestCallToolTerminalRejectionIsDurable(t *testing.T) {
-	for _, tc := range []struct{ name, params, choice string }{
-		{"审核拒绝", `{"task":"检查任务"}`, "rejected"},
-		{"无效参数", `{}`, "invalid_arguments"},
+	for _, tc := range []struct {
+		name, params string
+		disposition  v1.StreamToolDisposition
+		wantChecks   int
+	}{
+		{"审核拒绝", `{"task":"检查任务"}`, v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_REJECTED_BY_MODERATION, 1},
+		{"无效参数", `{}`, v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -163,16 +168,25 @@ func TestCallToolTerminalRejectionIsDurable(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(rows) != 2 || rows[1].GetDecisionMade().GetChosen() != tc.choice ||
+			if len(rows) != 2 {
+				t.Fatalf("预期请求和唯一终态回执，实际 %d 条事件", len(rows))
+			}
+			req, ack := rows[0].GetStreamToolRequested(), rows[1].GetStreamToolSettled()
+			if ack.GetDisposition() != tc.disposition || ack.GetStreamId() != req.GetStreamId() ||
+				ack.GetGeneration() != req.GetGeneration() || ack.GetProviderToolCallId() != req.GetProviderToolCallId() ||
 				rows[1].GetEnvelope().GetCausalEventId() != rows[0].GetId() {
-				t.Fatalf("缺少唯一的终态回执：%v", rows)
+				t.Fatalf("终态回执未绑定请求：%v", ack)
 			}
-			wantChecks := 0
-			if tc.choice == "rejected" {
-				wantChecks = 1
+			receipt := rows[1].ProtoReflect()
+			if field := receipt.WhichOneof(receipt.Descriptor().Oneofs().ByName("payload")); field.Number() != 50 {
+				t.Fatalf("专用回执应使用 Event 字段 50，实际 = %d", field.Number())
 			}
-			if mod.checks != wantChecks {
-				t.Fatalf("审核 %d 次，预期 %d", mod.checks, wantChecks)
+			if feed.Public(rows[1]) != nil {
+				t.Fatal("端侧 feed 公开了工具回执")
+			}
+			result, err := svc.SubmitCallTool(ctx, sid, rows[0], "再次提交")
+			if err != nil || result == nil || !result.Duplicate || result.CallToolRejection != tc.disposition || mod.checks != tc.wantChecks {
+				t.Fatalf("重用了错误的结果：result=%+v err=%v 审核次数=%d", result, err, mod.checks)
 			}
 		})
 	}

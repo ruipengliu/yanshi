@@ -110,6 +110,7 @@ var (
 	StreamCancelRemote       = histogram("stream_cancel_remote_seconds", "从请求取消到收到可归因的远端终止证据的耗时。kind = call。", latency, "kind")
 	StreamCancelDevice       = histogram("stream_cancel_device_seconds", "从端侧收到或发起取消到播放器停止的耗时。kind = call。", latency, "kind")
 	StreamTerminationUnknown = counter("stream_termination_unknown_total", "请求取消后无法确认远端终止的次数。kind = model | call。", "kind")
+	CallToolRecoveryErrors   = counter("call_tool_recovery_errors_total", "Worker 恢复通话工具事实后的暂缓次数。reason = moderation | quota | error。", "reason")
 	CallToolCallbacksDropped = counter("call_tool_callbacks_dropped_total", "未归属的通话工具回调。reason = cancel_pending | multiple_responses。", "reason")
 	CallOutputAudioDropped   = counter("call_output_audio_dropped_frames_total", "未送达写口的下行音频片数。reason = unattributed | invalid_pcm。", "reason")
 )

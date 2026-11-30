@@ -88,6 +88,14 @@ func richLog() []*v1.Event {
 	}
 	bgResult := &v1.ContentBlock{Kind: &v1.ContentBlock_BackgroundResult{BackgroundResult: &v1.BackgroundResult{
 		CallId: "c2", Capability: "pc__send", Content: text, Reason: session.BackgroundReasonResult}}}
+	callStart := ev(&v1.CallStarted{CallId: "vc1", DeviceId: "phone", Model: "volc/x", Voice: "v"})
+	callStart.Id = "stream"
+	rejected := streamToolRequestEvent()
+	rejected.Id = "rejected"
+	retry := streamToolRequestEvent()
+	retry.Id, retry.GetStreamToolRequested().Generation = "retry", 2
+	accepted := ev(&v1.RunRequested{RunId: "r2", Input: text, FromCall: "vc1"})
+	accepted.Envelope = &v1.EventEnvelope{CausalEventId: retry.GetId()}
 	return []*v1.Event{
 		ev(&v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Agent: &v1.AgentRef{Name: "a", Version: "1"}}),
 		ev(&v1.RunRequested{RunId: "r1", Input: text}),
@@ -113,9 +121,12 @@ func richLog() []*v1.Event {
 		ev(&v1.AssistantMessage{RunId: "r1", Attempt: 6, Content: text}),
 		ev(&v1.RunCompleted{RunId: "r1", Attempt: 6}),
 		ev(&v1.AgentSwitched{From: &v1.AgentRef{Name: "a", Version: "1"}, To: &v1.AgentRef{Name: "a", Version: "2"}, Reason: "withdrawn"}),
-		ev(&v1.CallStarted{CallId: "vc1", DeviceId: "phone", Model: "volc/x", Voice: "v"}),
+		callStart,
 		ev(&v1.CallTranscript{CallId: "vc1", Role: "user", Text: "看看 PPT"}),
-		ev(&v1.RunRequested{RunId: "r2", Input: text, FromCall: "vc1"}),
+		rejected,
+		streamToolSettledEvent(),
+		retry,
+		accepted,
 		ev(&v1.CallTranscript{CallId: "vc1", Role: "assistant", Text: "好的", Interrupted: true}),
 		ev(&v1.AttemptStarted{RunId: "r2", Attempt: 1}),
 		ev(&v1.RunSuspended{RunId: "r2", Attempt: 1, Reason: "end_user_quota", Until: timestamppb.New(t0.Add(24 * time.Hour))}),
@@ -166,9 +177,21 @@ func TestSnapshotAtEveryPositionMatchesReplay(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		st, err := session.FromSnapshot(prefix.Snapshot())
+		snap := prefix.Snapshot()
+		if !slices.EqualFunc(snap.GetHistory(), prefix.History, func(a, b *v1.Event) bool { return proto.Equal(a, b) }) {
+			t.Fatalf("snapshot at %d changed history", k)
+		}
+		raw, err := proto.Marshal(snap)
 		if err != nil {
 			t.Fatal(err)
+		}
+		snap = new(v1.SessionSnapshot)
+		if err := proto.Unmarshal(raw, snap); err != nil {
+			t.Fatal(err)
+		}
+		st, err := session.FromSnapshot(snap)
+		if err != nil || !session.Equal(prefix, st) {
+			t.Fatalf("snapshot at %d failed to restore the prefix: %v", k, err)
 		}
 		for _, e := range all[k:] {
 			if err := st.Apply(e); err != nil {
@@ -220,7 +243,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 		"BackgroundCall": {"CallID", "RunID", "NodeID", "Capability", "Deadline"},
 		"Approval":       {"Summary", "Deadline", "Decided", "Approved"},
 		"InputRef":       {"ID", "RunID", "Steered", "Answered"},
-		"ActiveCall":     {"ID", "DeviceID", "StartedAt", "started"},
+		"ActiveCall":     {"ID", "DeviceID", "StartedAt", "streamID"},
 		"Execution":      {"ExecID", "RootExecID", "BizVersion", "SourceRunID", "ExecEpoch", "StateRev", "ConsumedSeq", "ExactSnapshot", "ExactSnapshotRef", "BizStateVersion", "Active", "Status", "ControlKind", "WaitEffectIDs", "ResumeAt", "FailureCode"},
 		"EffectTrack":    {"OutcomeKnowledge", "CancelDisposition"},
 	}

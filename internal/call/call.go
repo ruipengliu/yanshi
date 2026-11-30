@@ -238,7 +238,7 @@ type Call struct {
 	toolGeneration toolGeneration
 	toolsPending   int
 	toolCallbacks  map[toolCallbackKey]struct{}
-	toolWaiters    map[string]chan service.SubmitResult
+	toolWaiters    map[string]toolWaiter
 	speak          []string
 	// runs 是跟随日志得到的、本 Call 开始之后各 Run 的进展；watches 是派生任务所在的 Run。
 	runs    map[string]*runState

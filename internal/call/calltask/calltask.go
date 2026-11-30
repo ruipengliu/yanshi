@@ -32,7 +32,7 @@ func Input(fact *v1.StreamToolRequested) (string, string) {
 func Process(ctx context.Context, svc *service.Service, sid string, fact *v1.Event) (*service.SubmitResult, error) {
 	text, reply := Input(fact.GetStreamToolRequested())
 	if reply != "" {
-		return svc.RejectCallTool(ctx, sid, fact, session.CallToolInvalidArguments)
+		return svc.RejectCallTool(ctx, sid, fact, v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS)
 	}
 	return svc.SubmitCallTool(ctx, sid, fact, text)
 }

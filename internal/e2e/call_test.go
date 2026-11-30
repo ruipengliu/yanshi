@@ -816,35 +816,38 @@ func TestCallToolFactCannotApprove(t *testing.T) {
 	}
 }
 
-func TestCallInvalidToolReturnsDurableCancellation(t *testing.T) {
+func TestCallInvalidToolReturnsDurableCorrection(t *testing.T) {
 	e, st := callEnv(t, 5*time.Second)
 	phone := e.dialCall("phone")
 	sid := phone.createSession()
 	phone.start(sid, "call")
 	phone.waitFor("ready", func(ev *v1.CallEvent) bool { return ev.GetReady() != nil })
 	phone.say("call", "task ")
-	phone.waitFor("工具拒绝", func(ev *v1.CallEvent) bool {
-		return ev.GetText().GetFinal() && strings.Contains(ev.GetText().GetText(), realtime.ToolCancelled)
+	phone.waitFor("参数纠错提示", func(ev *v1.CallEvent) bool {
+		return ev.GetText().GetFinal() && strings.Contains(ev.GetText().GetText(), "参数错误：task 不能为空，请写清楚要做什么。")
 	})
 	rows, err := eventlog.ReadAll(t.Context(), st.Log, sid, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var factID string
+	var request *v1.StreamToolRequested
 	var invalid int
 	for _, e := range rows {
-		if e.GetStreamToolRequested() != nil {
-			factID = e.GetId()
+		if fact := e.GetStreamToolRequested(); fact != nil {
+			request = fact
 		}
-		if e.GetDecisionMade().GetKind() == session.CallToolDecisionKind &&
-			e.GetDecisionMade().GetChosen() == session.CallToolInvalidArguments && e.GetEnvelope().GetCausalEventId() == factID {
+		if m := e.GetStreamToolSettled(); m.GetDisposition() == v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS &&
+			m.GetStreamId() == request.GetStreamId() && m.GetGeneration() == request.GetGeneration() &&
+			m.GetProviderToolCallId() == request.GetProviderToolCallId() {
 			invalid++
 		}
 		if e.GetRunRequested() != nil {
 			t.Fatal("无效参数仍派生了 Run")
 		}
 	}
-	if factID == "" || invalid != 1 {
-		t.Fatalf("拒绝回执计数 = %d", invalid)
+	if request == nil || invalid != 1 {
+		t.Fatalf("无效参数回执计数 = %d", invalid)
 	}
+	phone.say("call", "task 检查修正后的参数")
+	phone.waitFor("修正后的工具调用", isTask("started"))
 }

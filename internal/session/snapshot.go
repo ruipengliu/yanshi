@@ -141,11 +141,9 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 		snap.Inputs = append(snap.Inputs, &v1.InputSnapshot{Id: in.ID, RunId: in.RunID, Steered: in.Steered, Answered: in.Answered})
 	}
 	if c := s.ActiveCall; c != nil {
-		snap.ActiveCall = &v1.ActiveCallSnapshot{CallId: c.ID, DeviceId: c.DeviceID, StartedAt: ts(c.StartedAt)}
-		if c.started != nil {
-			// 快照的通话尾段由原始 CallStarted 分隔，不属于模型历史；其后只保存仍待处理的事实。
-			snap.History = append(slices.Clone(s.History), c.started)
-			snap.History = append(snap.History, s.PendingCallToolRequests("")...)
+		snap.ActiveCall = &v1.ActiveCallSnapshot{
+			CallId: c.ID, DeviceId: c.DeviceID, StartedAt: ts(c.StartedAt), StreamId: c.streamID,
+			PendingToolRequests: s.PendingCallToolRequests(""),
 		}
 	}
 	return snap
@@ -257,24 +255,25 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 		s.Inputs = append(s.Inputs, InputRef{ID: in.GetId(), RunID: in.GetRunId(), Steered: in.GetSteered(), Answered: in.GetAnswered()})
 	}
 	if c := snap.GetActiveCall(); c != nil {
-		s.ActiveCall = &ActiveCall{ID: c.GetCallId(), DeviceID: c.GetDeviceId(), StartedAt: fromTS(c.GetStartedAt())}
-		if i := slices.IndexFunc(s.History, func(e *v1.Event) bool { return e.GetCallStarted() != nil }); i >= 0 {
-			start := s.History[i]
-			if start.GetCallStarted().GetCallId() != c.GetCallId() || start.GetSessionId() != s.SessionID || start.GetSeq() > s.Seq {
-				return nil, fmt.Errorf("snapshot has invalid active call boundary")
-			}
-			s.ActiveCall.started = start
-			for _, fact := range s.History[i+1:] {
-				if fact.GetId() == "" || fact.GetStreamToolRequested().GetStreamId() != start.GetId() ||
-					fact.GetSeq() <= start.GetSeq() || fact.GetSeq() > s.Seq || fact.GetSessionId() != s.SessionID {
+		// P3 开发期间的快照可能把通话尾段混入历史；遇到该格式时由 Store 从日志重建。
+		if c.GetStreamId() == "" && slices.ContainsFunc(s.History, func(e *v1.Event) bool { return e.GetCallStarted() != nil }) {
+			return nil, fmt.Errorf("snapshot uses legacy active call history")
+		}
+		s.ActiveCall = &ActiveCall{ID: c.GetCallId(), DeviceID: c.GetDeviceId(), StartedAt: fromTS(c.GetStartedAt()), streamID: c.GetStreamId()}
+		if pending := c.GetPendingToolRequests(); len(pending) > 0 {
+			s.pendingCallTools = make(map[string]*v1.Event, len(pending))
+			var lastSeq uint64
+			for _, fact := range pending {
+				f := fact.GetStreamToolRequested()
+				key := streamToolRequestKey{f.GetStreamId(), f.GetGeneration(), f.GetProviderToolCallId()}
+				_, seen := s.streamToolRequests[key]
+				if !seen || key.streamID == "" || key.streamID != c.GetStreamId() || fact.GetId() == "" ||
+					fact.GetSeq() <= lastSeq || fact.GetSeq() > s.Seq || fact.GetSessionId() != s.SessionID {
 					return nil, fmt.Errorf("snapshot has invalid pending call tool")
 				}
-				if s.pendingCallTools == nil {
-					s.pendingCallTools = make(map[string]*v1.Event)
-				}
 				s.pendingCallTools[fact.GetId()] = fact
+				lastSeq = fact.GetSeq()
 			}
-			s.History = s.History[:i:i]
 		}
 	}
 	return s, nil

@@ -108,6 +108,10 @@ message ActiveCallSnapshot {
   string call_id = 1;
   string device_id = 2;
   google.protobuf.Timestamp started_at = 3;
+  // 服务端 CallStarted 事件 ID，用于区分同名重开的通话。
+  string stream_id = 4;
+  // 恢复所需的待处理事实，按日志顺序保存，独立于对话 History。
+  repeated Event pending_tool_requests = 5;
 }
 
 message InputSnapshot {

@@ -108,6 +108,11 @@ func (s *State) apply(e *v1.Event) error {
 		}
 		s.History = append(s.History, e)
 
+	case *v1.Event_StreamToolSettled:
+		if err := s.applyStreamToolSettlement(e); err != nil {
+			return err
+		}
+
 	case *v1.Event_ScheduleCreated, *v1.Event_ScheduleCancelled, *v1.Event_ScheduleFired, *v1.Event_ScheduleSkipped:
 		if err := s.applySchedule(e); err != nil {
 			return err
@@ -155,7 +160,7 @@ func (s *State) apply(e *v1.Event) error {
 		if m.GetCallId() == "" {
 			return fmt.Errorf("call started without an id")
 		}
-		s.ActiveCall = &ActiveCall{ID: m.GetCallId(), DeviceID: m.GetDeviceId(), StartedAt: e.GetTime().AsTime(), started: e}
+		s.ActiveCall = &ActiveCall{ID: m.GetCallId(), DeviceID: m.GetDeviceId(), StartedAt: e.GetTime().AsTime(), streamID: e.GetId()}
 
 	case *v1.Event_CallTranscript:
 		m := p.CallTranscript
@@ -517,12 +522,6 @@ func (s *State) apply(e *v1.Event) error {
 
 	case *v1.Event_DecisionMade:
 		m := p.DecisionMade
-		if m.GetKind() == CallToolDecisionKind {
-			if err := s.checkCallToolDecision(e); err != nil {
-				return err
-			}
-			break
-		}
 		r, err := s.fencedRun(m.GetRunId(), m.GetAttempt())
 		if err != nil {
 			return err

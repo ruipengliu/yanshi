@@ -102,7 +102,7 @@ func (s *State) recordStreamToolRequest(e *v1.Event) error {
 		s.streamToolRequests = maps.Clone(s.streamToolRequests)
 	}
 	s.streamToolRequests[key] = struct{}{}
-	if s.ActiveCall != nil && m.GetStreamId() == s.ActiveCall.started.GetId() && e.GetId() != "" {
+	if s.ActiveCall != nil && m.GetStreamId() == s.ActiveCall.streamID && e.GetId() != "" {
 		s.pendingCallTools = maps.Clone(s.pendingCallTools)
 		if s.pendingCallTools == nil {
 			s.pendingCallTools = make(map[string]*v1.Event)
@@ -112,23 +112,28 @@ func (s *State) recordStreamToolRequest(e *v1.Event) error {
 	return nil
 }
 
-const (
-	CallToolDecisionKind     = "call_tool_disposition"
-	CallToolRejected         = "rejected"
-	CallToolInvalidArguments = "invalid_arguments"
-)
-
-// checkCallToolDecision 允许 DecisionMade 在没有 Run 时为当前通话的待处理事实结算。
-func (s *State) checkCallToolDecision(e *v1.Event) error {
-	m := e.GetDecisionMade()
-	fact := s.pendingCallTools[e.GetEnvelope().GetCausalEventId()]
-	if fact == nil || m.GetSubject() != fact.GetStreamToolRequested().GetStreamId() ||
-		m.GetRunId() != "" || m.GetAttempt() != 0 || m.GetShadow() ||
-		(m.GetChosen() != CallToolRejected && m.GetChosen() != CallToolInvalidArguments) ||
-		!slices.Contains(m.GetOptions(), m.GetChosen()) {
-		return errors.New("invalid call tool disposition")
+func (s *State) applyStreamToolSettlement(e *v1.Event) error {
+	m := e.GetStreamToolSettled()
+	switch m.GetDisposition() {
+	case v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_REJECTED_BY_MODERATION,
+		v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS:
+	default:
+		return errors.New("invalid StreamToolSettled disposition")
 	}
-	return nil
+	key := streamToolRequestKey{m.GetStreamId(), m.GetGeneration(), m.GetProviderToolCallId()}
+	for id, fact := range s.pendingCallTools {
+		f := fact.GetStreamToolRequested()
+		if key != (streamToolRequestKey{f.GetStreamId(), f.GetGeneration(), f.GetProviderToolCallId()}) {
+			continue
+		}
+		if cause := e.GetEnvelope().GetCausalEventId(); cause != "" && cause != id {
+			return errors.New("StreamToolSettled causal event does not match the request")
+		}
+		s.pendingCallTools = maps.Clone(s.pendingCallTools)
+		delete(s.pendingCallTools, id)
+		return nil
+	}
+	return errors.New("StreamToolSettled requires a pending StreamToolRequested")
 }
 
 func (s *State) settleCallTool(e *v1.Event) {
@@ -139,8 +144,7 @@ func (s *State) settleCallTool(e *v1.Event) {
 	switch {
 	case e.GetRunRequested().GetFromCall() == s.ActiveCall.ID,
 		e.GetSteered().GetFromCall() == s.ActiveCall.ID,
-		e.GetToolResult().GetFromCall() == s.ActiveCall.ID,
-		e.GetDecisionMade().GetKind() == CallToolDecisionKind:
+		e.GetToolResult().GetFromCall() == s.ActiveCall.ID:
 		s.pendingCallTools = maps.Clone(s.pendingCallTools)
 		delete(s.pendingCallTools, id)
 	}
@@ -151,7 +155,7 @@ func (s *State) HasCallToolRequests() bool { return len(s.pendingCallTools) != 0
 
 // PendingCallToolRequests 从精确投影读取当前通话的待处理事实，摘要压缩不影响该投影。
 func (s *State) PendingCallToolRequests(streamID string) []*v1.Event {
-	if !s.HasCallToolRequests() || (streamID != "" && streamID != s.ActiveCall.started.GetId()) {
+	if !s.HasCallToolRequests() || (streamID != "" && streamID != s.ActiveCall.streamID) {
 		return nil
 	}
 	facts := slices.Collect(maps.Values(s.pendingCallTools))

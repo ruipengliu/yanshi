@@ -21,6 +21,13 @@ func streamToolRequestEvent() *v1.Event {
 	}}}
 }
 
+func streamToolSettledEvent() *v1.Event {
+	return &v1.Event{Payload: &v1.Event_StreamToolSettled{StreamToolSettled: &v1.StreamToolSettled{
+		StreamId: "stream", Generation: 1, ProviderToolCallId: "provider-call",
+		Disposition: v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS,
+	}}}
+}
+
 func validStreamEvidence() *v1.StreamEvidenceRecorded {
 	return &v1.StreamEvidenceRecorded{
 		StreamId: "stream", TerminalId: "terminal", Generation: 1, EvidenceVersion: 1, SampleRateHz: 24000,
@@ -156,12 +163,54 @@ func TestStreamToolRequestApply(t *testing.T) {
 	}
 }
 
+func TestStreamToolSettlementRequiresPendingRequest(t *testing.T) {
+	st := newStreamState(t)
+	start := &v1.Event{Id: "stream", Payload: &v1.Event_CallStarted{CallStarted: &v1.CallStarted{CallId: "call"}}}
+	if err := applyNext(st, start); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyNext(st, streamToolSettledEvent()); err == nil {
+		t.Fatal("接受了没有请求的回执")
+	}
+	fact := streamToolRequestEvent()
+	fact.Id = "fact"
+	if err := applyNext(st, fact); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*v1.StreamToolSettled)
+	}{
+		{"其他通话", func(m *v1.StreamToolSettled) { m.StreamId = "other" }},
+		{"其他代次", func(m *v1.StreamToolSettled) { m.Generation++ }},
+		{"其他调用", func(m *v1.StreamToolSettled) { m.ProviderToolCallId = "other" }},
+		{"缺少处置", func(m *v1.StreamToolSettled) {
+			m.Disposition = v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_UNSPECIFIED
+		}},
+		{"未知处置", func(m *v1.StreamToolSettled) { m.Disposition = 99 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := streamToolSettledEvent()
+			tc.change(e.GetStreamToolSettled())
+			if err := applyNext(st, e); err == nil || !st.HasCallToolRequests() {
+				t.Fatalf("无效回执改变了投影：%v", err)
+			}
+		})
+	}
+	if err := applyNext(st, streamToolSettledEvent()); err != nil || st.HasCallToolRequests() {
+		t.Fatalf("按键结清失败：%v", err)
+	}
+	if err := applyNext(st, streamToolSettledEvent()); err == nil {
+		t.Fatal("同一工具请求被结清两次")
+	}
+}
+
 func TestStreamFactsRejectedAfterClose(t *testing.T) {
 	st := newStreamState(t)
 	if err := applyNext(st, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range []*v1.Event{streamEvidenceEvent(validStreamEvidence()), streamToolRequestEvent()} {
+	for _, e := range []*v1.Event{streamEvidenceEvent(validStreamEvidence()), streamToolRequestEvent(), streamToolSettledEvent()} {
 		if err := applyNext(st, e); err == nil || !strings.Contains(err.Error(), "session is closed") {
 			t.Errorf("closed session applied %T: %v", e.GetPayload(), err)
 		}
@@ -243,9 +292,8 @@ func TestPendingCallToolSurvivesCompactionAndSnapshot(t *testing.T) {
 		restored.SessionTaintContext().Provenance != v1.Provenance_PROVENANCE_MODEL_RELAY {
 		t.Fatal("压缩后的快照丢失精确待处理事实或来源")
 	}
-	receipt := &v1.Event{Envelope: &v1.EventEnvelope{CausalEventId: fact.GetId()},
-		Payload: &v1.Event_DecisionMade{DecisionMade: &v1.DecisionMade{Kind: session.CallToolDecisionKind, Subject: "stream",
-			Options: []string{session.CallToolInvalidArguments}, Chosen: session.CallToolInvalidArguments}}}
+	receipt := streamToolSettledEvent()
+	receipt.Envelope = &v1.EventEnvelope{CausalEventId: fact.GetId()}
 	if err := applyNext(restored, receipt); err != nil || restored.HasCallToolRequests() {
 		t.Fatalf("终态回执未清理待处理投影，错误 = %v", err)
 	}

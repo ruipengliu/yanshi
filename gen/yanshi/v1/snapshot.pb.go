@@ -737,12 +737,16 @@ func (x *PastRunSnapshot) GetFromBackground() string {
 }
 
 type ActiveCallSnapshot struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	CallId        string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
-	DeviceId      string                 `protobuf:"bytes,2,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
-	StartedAt     *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	CallId    string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
+	DeviceId  string                 `protobuf:"bytes,2,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
+	StartedAt *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=started_at,json=startedAt,proto3" json:"started_at,omitempty"`
+	// 服务端 CallStarted 事件 ID，用于区分同名重开的通话。
+	StreamId string `protobuf:"bytes,4,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
+	// 恢复所需的待处理事实，按日志顺序保存，独立于对话 History。
+	PendingToolRequests []*Event `protobuf:"bytes,5,rep,name=pending_tool_requests,json=pendingToolRequests,proto3" json:"pending_tool_requests,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *ActiveCallSnapshot) Reset() {
@@ -792,6 +796,20 @@ func (x *ActiveCallSnapshot) GetDeviceId() string {
 func (x *ActiveCallSnapshot) GetStartedAt() *timestamppb.Timestamp {
 	if x != nil {
 		return x.StartedAt
+	}
+	return nil
+}
+
+func (x *ActiveCallSnapshot) GetStreamId() string {
+	if x != nil {
+		return x.StreamId
+	}
+	return ""
+}
+
+func (x *ActiveCallSnapshot) GetPendingToolRequests() []*Event {
+	if x != nil {
+		return x.PendingToolRequests
 	}
 	return nil
 }
@@ -1454,12 +1472,14 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\frequested_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12\x18\n" +
 	"\aattempt\x18\x04 \x01(\rR\aattempt\x12\x14\n" +
 	"\x05turns\x18\x05 \x01(\x05R\x05turns\x12'\n" +
-	"\x0ffrom_background\x18\x06 \x01(\tR\x0efromBackground\"\x85\x01\n" +
+	"\x0ffrom_background\x18\x06 \x01(\tR\x0efromBackground\"\xe8\x01\n" +
 	"\x12ActiveCallSnapshot\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x1b\n" +
 	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x129\n" +
 	"\n" +
-	"started_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\"l\n" +
+	"started_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\tstartedAt\x12\x1b\n" +
+	"\tstream_id\x18\x04 \x01(\tR\bstreamId\x12D\n" +
+	"\x15pending_tool_requests\x18\x05 \x03(\v2\x10.yanshi.v1.EventR\x13pendingToolRequests\"l\n" +
 	"\rInputSnapshot\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x15\n" +
 	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x18\n" +
@@ -1591,27 +1611,28 @@ var file_yanshi_v1_snapshot_proto_depIdxs = []int32{
 	21, // 22: yanshi.v1.BackgroundCallSnapshot.deadline:type_name -> google.protobuf.Timestamp
 	21, // 23: yanshi.v1.PastRunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
 	21, // 24: yanshi.v1.ActiveCallSnapshot.started_at:type_name -> google.protobuf.Timestamp
-	21, // 25: yanshi.v1.RunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
-	24, // 26: yanshi.v1.RunSnapshot.recall:type_name -> yanshi.v1.RecalledMemory
-	9,  // 27: yanshi.v1.RunSnapshot.calls:type_name -> yanshi.v1.CallSnapshot
-	21, // 28: yanshi.v1.RunSnapshot.suspended_until:type_name -> google.protobuf.Timestamp
-	13, // 29: yanshi.v1.RunSnapshot.decisions:type_name -> yanshi.v1.RunSnapshot.DecisionsEntry
-	25, // 30: yanshi.v1.RunSnapshot.request:type_name -> yanshi.v1.RunRequested
-	21, // 31: yanshi.v1.RunSnapshot.moderation_wait_since:type_name -> google.protobuf.Timestamp
-	26, // 32: yanshi.v1.CallSnapshot.call:type_name -> yanshi.v1.ToolCall
-	21, // 33: yanshi.v1.CallSnapshot.deadline:type_name -> google.protobuf.Timestamp
-	10, // 34: yanshi.v1.CallSnapshot.approval:type_name -> yanshi.v1.ApprovalSnapshot
-	21, // 35: yanshi.v1.CallSnapshot.dispatched_at:type_name -> google.protobuf.Timestamp
-	21, // 36: yanshi.v1.ApprovalSnapshot.deadline:type_name -> google.protobuf.Timestamp
-	27, // 37: yanshi.v1.ScheduleSnapshot.created:type_name -> yanshi.v1.ScheduleCreated
-	21, // 38: yanshi.v1.ScheduleSnapshot.last:type_name -> google.protobuf.Timestamp
-	21, // 39: yanshi.v1.ScheduleSnapshot.next_due:type_name -> google.protobuf.Timestamp
-	19, // 40: yanshi.v1.ScheduleSnapshot.envelope:type_name -> yanshi.v1.EventEnvelope
-	41, // [41:41] is the sub-list for method output_type
-	41, // [41:41] is the sub-list for method input_type
-	41, // [41:41] is the sub-list for extension type_name
-	41, // [41:41] is the sub-list for extension extendee
-	0,  // [0:41] is the sub-list for field type_name
+	17, // 25: yanshi.v1.ActiveCallSnapshot.pending_tool_requests:type_name -> yanshi.v1.Event
+	21, // 26: yanshi.v1.RunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
+	24, // 27: yanshi.v1.RunSnapshot.recall:type_name -> yanshi.v1.RecalledMemory
+	9,  // 28: yanshi.v1.RunSnapshot.calls:type_name -> yanshi.v1.CallSnapshot
+	21, // 29: yanshi.v1.RunSnapshot.suspended_until:type_name -> google.protobuf.Timestamp
+	13, // 30: yanshi.v1.RunSnapshot.decisions:type_name -> yanshi.v1.RunSnapshot.DecisionsEntry
+	25, // 31: yanshi.v1.RunSnapshot.request:type_name -> yanshi.v1.RunRequested
+	21, // 32: yanshi.v1.RunSnapshot.moderation_wait_since:type_name -> google.protobuf.Timestamp
+	26, // 33: yanshi.v1.CallSnapshot.call:type_name -> yanshi.v1.ToolCall
+	21, // 34: yanshi.v1.CallSnapshot.deadline:type_name -> google.protobuf.Timestamp
+	10, // 35: yanshi.v1.CallSnapshot.approval:type_name -> yanshi.v1.ApprovalSnapshot
+	21, // 36: yanshi.v1.CallSnapshot.dispatched_at:type_name -> google.protobuf.Timestamp
+	21, // 37: yanshi.v1.ApprovalSnapshot.deadline:type_name -> google.protobuf.Timestamp
+	27, // 38: yanshi.v1.ScheduleSnapshot.created:type_name -> yanshi.v1.ScheduleCreated
+	21, // 39: yanshi.v1.ScheduleSnapshot.last:type_name -> google.protobuf.Timestamp
+	21, // 40: yanshi.v1.ScheduleSnapshot.next_due:type_name -> google.protobuf.Timestamp
+	19, // 41: yanshi.v1.ScheduleSnapshot.envelope:type_name -> yanshi.v1.EventEnvelope
+	42, // [42:42] is the sub-list for method output_type
+	42, // [42:42] is the sub-list for method input_type
+	42, // [42:42] is the sub-list for extension type_name
+	42, // [42:42] is the sub-list for extension extendee
+	0,  // [0:42] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_snapshot_proto_init() }

@@ -146,7 +146,16 @@ func (c *Call) task(e *v1.Event, settled <-chan service.SubmitResult) {
 			return
 		}
 	}
-	if res.CallToolRejection != "" {
+	switch res.CallToolRejection {
+	case v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_UNSPECIFIED:
+	case v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS:
+		_, reply := calltask.Input(e.GetStreamToolRequested())
+		if reply == "" {
+			reply = "参数错误：请检查 task 参数后重试。"
+		}
+		c.toolResult(toolCallID, reply)
+		return
+	default:
 		c.toolResult(toolCallID, realtime.ToolCancelled)
 		return
 	}

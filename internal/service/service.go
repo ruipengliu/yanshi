@@ -490,8 +490,8 @@ type SubmitResult struct {
 	// Answered 非空表示输入作为对该 ask_user 提问的回答（ADR-0025）：Run 正在等用户回答时，
 	// 用户直接打字就是在回答，而不是插话。
 	Answered string
-	// CallToolRejection 非空表示已记录通话工具的终态拒绝。
-	CallToolRejection string
+	// CallToolRejection 非默认值表示已记录通话工具的终态拒绝。
+	CallToolRejection v1.StreamToolDisposition
 }
 
 // MaxInputIDLen 是客户端输入 ID 的长度上限。

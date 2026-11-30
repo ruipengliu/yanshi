@@ -166,6 +166,11 @@ func (c *Call) follow(st *session.State) {
 
 var errCallEnded = errors.New("call ended")
 
+type toolWaiter struct {
+	key    toolCallbackKey
+	result chan service.SubmitResult
+}
+
 type sink struct{ c *Call }
 
 func (s sink) Event(e *v1.Event) error { return s.c.observe(e) }
@@ -184,12 +189,13 @@ func (c *Call) observe(e *v1.Event) error {
 			return nil
 		}
 		c.mu.Lock()
-		c.trackToolCallback(toolCallbackKey{fact.GetGeneration(), fact.GetProviderToolCallId()})
+		key := toolCallbackKey{fact.GetGeneration(), fact.GetProviderToolCallId()}
+		c.trackToolCallback(key)
 		if c.toolWaiters == nil {
-			c.toolWaiters = make(map[string]chan service.SubmitResult)
+			c.toolWaiters = make(map[string]toolWaiter)
 		}
 		waiter := make(chan service.SubmitResult, 1)
-		c.toolWaiters[e.GetId()] = waiter
+		c.toolWaiters[e.GetId()] = toolWaiter{key, waiter}
 		c.mu.Unlock()
 		c.wg.Go(func() {
 			c.task(e, waiter)
@@ -201,10 +207,20 @@ func (c *Call) observe(e *v1.Event) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if waiter := c.toolWaiters[e.GetEnvelope().GetCausalEventId()]; waiter != nil {
+	cause := e.GetEnvelope().GetCausalEventId()
+	if receipt := e.GetStreamToolSettled(); receipt != nil && receipt.GetStreamId() == c.meterID {
+		key := toolCallbackKey{receipt.GetGeneration(), receipt.GetProviderToolCallId()}
+		for id, waiter := range c.toolWaiters {
+			if waiter.key == key {
+				cause = id
+				break
+			}
+		}
+	}
+	if waiter, tracked := c.toolWaiters[cause]; tracked {
 		if result, ok := service.CallToolDisposition(e); ok {
-			waiter <- result
-			delete(c.toolWaiters, e.GetEnvelope().GetCausalEventId())
+			waiter.result <- result
+			delete(c.toolWaiters, cause)
 		}
 	}
 	run := func(id string) *runState {

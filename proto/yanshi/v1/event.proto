@@ -64,6 +64,7 @@ message Event {
     StreamEvidenceRecorded stream_evidence_recorded = 48;
     // 实时模型发出的工具请求事实，供 L1 路由。
     StreamToolRequested stream_tool_requested = 49;
+    StreamToolSettled stream_tool_settled = 50;
   }
 }
 
@@ -312,6 +313,20 @@ message StreamToolRequested {
   bytes params = 5;
   // 必须为 MODEL_RELAY，由 L0 标记。
   Provenance provenance = 6;
+}
+
+// StreamToolSettled 为当前通话中未被接受的工具请求提供终态回执。
+message StreamToolSettled {
+  string stream_id = 1;
+  uint64 generation = 2;
+  string provider_tool_call_id = 3;
+  StreamToolDisposition disposition = 4;
+}
+
+enum StreamToolDisposition {
+  STREAM_TOOL_DISPOSITION_UNSPECIFIED = 0;
+  STREAM_TOOL_DISPOSITION_REJECTED_BY_MODERATION = 1;
+  STREAM_TOOL_DISPOSITION_INVALID_PARAMS = 2;
 }
 
 // DecisionMade 记录一次判断（docs/design/m6-decisions.md，ADR-0030）：对"给定状态、有限选项"的问题由规则、小模型或
