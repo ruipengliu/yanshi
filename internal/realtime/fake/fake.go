@@ -2,7 +2,7 @@
 //
 // 它不识别语音：上行的一帧若以 "utt:" 开头，其余部分（去掉末尾的 0 字节）就是用户说的一整句话。
 // 对一句话的回应：
-//   - "task <内容>"：调用 run_task({"task": 内容})，收到结果后说 "好的。<结果>"；
+//   - "task <内容>"：调用声明的第一个工具（{"task": 内容}），收到结果后说 "好的。<结果>"；
 //   - "long <n>"：说一段 n 个字、n 帧的长回复（每帧间隔 20 ms，文本逐字给出），可被打断；
 //   - 其他：说 "你说：<原话>"。
 //
@@ -120,13 +120,13 @@ func (s *Session) Audio(pcm []byte) error {
 		return nil
 	}
 	switch {
-	case strings.HasPrefix(utt, "task "):
+	case strings.HasPrefix(utt, "task ") && len(s.Config.Tools) > 0:
 		s.mu.Lock()
 		s.nextID++
 		id := fmt.Sprintf("tc%d", s.nextID)
 		s.mu.Unlock()
 		args, _ := json.Marshal(map[string]string{"task": strings.TrimPrefix(utt, "task ")})
-		s.emit(realtime.Event{Kind: realtime.ToolCall, ResponseID: id, CallID: id, Name: "run_task", Arguments: string(args)})
+		s.emit(realtime.Event{Kind: realtime.ToolCall, ResponseID: id, CallID: id, Name: s.Config.Tools[0].Name, Arguments: string(args)})
 	case strings.HasPrefix(utt, "long "):
 		n, _ := strconv.Atoi(strings.TrimPrefix(utt, "long "))
 		s.respond(strings.Repeat("嗯", n), n, 20*time.Millisecond)

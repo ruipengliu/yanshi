@@ -315,7 +315,7 @@ func (c *Call) queueReviewLocked(r *response) {
 }
 
 func (c *Call) review(r *response, text string) {
-	reviewed, err := c.m.Service.ReviewCallText(c.wctx, c.scope.BusinessLine, c.sid, text)
+	reviewed, err := c.m.Service.ReviewCallText(c.wctx, c.businessLine, c.sid, text)
 	c.mu.Lock()
 	if text == r.reviewText {
 		r.reviewPending = false

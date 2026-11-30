@@ -2,6 +2,7 @@ package modelgw
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -22,6 +23,11 @@ func (s *realtimeSession) Events() <-chan realtime.Event { return s.events }
 func (s *realtimeSession) Close() error {
 	s.cancel()
 	return s.close()
+}
+
+// HasRealtime 报告实时语音模型引用所需的提供商是否已装配。
+func (g *Gateway) HasRealtime(ref string) bool {
+	return g != nil && g.Realtime != nil && g.Realtime.Has(ref)
 }
 
 // OpenRealtime 包装实时提供商的会话生命周期，按到达的用量报告计量，并在超额时关闭会话。
@@ -74,12 +80,17 @@ func (g *Gateway) relayRealtime(ctx context.Context, finish func(), s *realtimeS
 			turn++
 			u := e.Usage
 			meterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			g.Meter.Call(meterCtx, a.Scope, fmt.Sprintf("%s/%d/%d", callID, a.Stream.Generation, turn), a.Agent, ref, usage.CallTokens{
+			id := fmt.Sprintf("call_%s/%d", callID, turn)
+			if a.Stream.Generation != 0 {
+				id = fmt.Sprintf("%s/%d/%d", callID, a.Stream.Generation, turn)
+			}
+			g.Meter.Call(meterCtx, a.Scope, id, a.Agent, ref, usage.CallTokens{
 				InputText: u.InputText, InputAudio: u.InputAudio, CachedInput: u.CachedInput,
 				OutputText: u.OutputText, OutputAudio: u.OutputAudio,
 			}, g.Now())
 			cancel()
-			if err := g.quota(ctx, a, "call"); err != nil {
+			// 通话已经准入，周期配额只有在确认达到上限时才结束当前通话。
+			if err := g.quota(ctx, a, "call"); errors.Is(err, usage.ErrExceeded) {
 				select {
 				case s.events <- realtime.Event{Kind: realtime.Failed, Err: err}:
 				case <-ctx.Done():

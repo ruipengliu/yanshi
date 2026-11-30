@@ -26,16 +26,14 @@ import (
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
-	"yanshi/internal/call"
 	"yanshi/internal/capability"
 	"yanshi/internal/channel"
 	"yanshi/internal/clock"
 	"yanshi/internal/decision"
 	"yanshi/internal/faults"
-	"yanshi/internal/feed"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
-	"yanshi/internal/l1/callhistory"
+	"yanshi/internal/l1/callorch"
 	"yanshi/internal/live"
 	"yanshi/internal/live/peer"
 	"yanshi/internal/model"
@@ -187,8 +185,12 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 	if bgTimeout == 0 {
 		bgTimeout = time.Minute
 	}
+	rg := realtime.NewGateway()
+	if st.voice != nil {
+		rg.Register("fake", st.voice)
+	}
 	core := app.NewCore(st.Stores, app.Options{
-		Clock: clk, Agents: agents, Model: gw, Blobs: st.blobs, NodeAuth: node.TokenAuth{Verifier: verifier},
+		Clock: clk, Agents: agents, Model: gw, Realtime: rg, CallOrchestrator: callorch.Orchestrator{HoldFor: st.holdFor}, Blobs: st.blobs, NodeAuth: node.TokenAuth{Verifier: verifier},
 		SessionKeySecret: []byte("yanshi-e2e-session-key-secret-v1"),
 		SandboxTools:     true, MCP: st.mcp, DefaultTimeout: time.Minute,
 		// 后台调用（ADR-0035）的宽限期配小：调试控制台的场景要在几秒内看到调用转入后台。
@@ -219,18 +221,13 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 		return nil
 	}
 	mux := http.NewServeMux()
-	rg := realtime.NewGateway()
-	if st.voice != nil {
-		rg.Register("fake", st.voice)
-	}
 	// 同一实例的事件流共用读者，与 serve 相同。
-	feeds := &feed.Hub{Log: st.Log}
-	calls := &call.Manager{EvidenceText: callhistory.EvidenceText, Service: svc, Realtime: rg, Feed: feed.Source{Log: st.Log, Live: bus, Deletions: st.Deletions, Hub: feeds}, HoldFor: st.holdFor}
+	feeds := core.Calls.Feed.Hub
 	gwy := &wsgateway.Gateway{Hub: hub, Channel: &channel.Handler{Service: svc, Live: bus, Feeds: feeds,
-		Presence: &presence.Service{Store: st.Presence, Deletions: st.Deletions, Clock: clk}, Push: st.Push, Calls: calls}}
+		Presence: &presence.Service{Store: st.Presence, Deletions: st.Deletions, Clock: clk}, Push: st.Push, Calls: core.Calls}}
 	mux.Handle("/v1/connect", gwy)
 	mux.Handle("/v1/nodes/connect", gwy)
-	mux.Handle("/", (&httpapi.Server{Auth: verifier, Service: svc, Outbox: st.Outbox, Live: bus, Nodes: st.Dir, Artifacts: core.Artifacts, Memory: core.Memory, Feeds: feeds, Faults: injector}).Handler())
+	mux.Handle("/", (&httpapi.Server{Auth: verifier, Service: svc, Outbox: st.Outbox, Live: bus, Nodes: st.Dir, Artifacts: core.Artifacts, Memory: core.Memory, Feeds: feeds, Speech: core.Speech, Faults: injector}).Handler())
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv

@@ -47,17 +47,15 @@ func (g *Gateway) Synthesize(ctx context.Context, a Admission, text string) ([]b
 		return nil, 0, err
 	}
 	defer finish()
-	if !a.reviewed {
-		if g.Moderator == nil {
-			return nil, 0, moderation.ErrUnavailable
-		}
-		v, err := moderation.Check(callCtx, g.Moderator, moderation.ForOutput(a.Scope.BusinessLine, a.Scope.SessionID, text))
-		if err != nil {
-			return nil, 0, err
-		}
-		if v.Block {
-			return nil, 0, moderation.ErrRejected
-		}
+	if g.Moderator == nil && !a.authorizedReply {
+		return nil, 0, moderation.ErrUnavailable
+	}
+	v, err := moderation.Check(callCtx, g.Moderator, moderation.ForOutput(a.Scope.BusinessLine, a.Scope.SessionID, text))
+	if err != nil {
+		return nil, 0, err
+	}
+	if v.Block {
+		return nil, 0, moderation.ErrRejected
 	}
 	pcm, rate, err := g.Speech.Synthesize(callCtx, text)
 	if err != nil {
@@ -70,9 +68,9 @@ func (g *Gateway) Synthesize(ctx context.Context, a Admission, text string) ([]b
 	return pcm, rate, nil
 }
 
-// SynthesizeReviewed 仅供朗读已送审并写入事件日志的回复。
-func (g *Gateway) SynthesizeReviewed(ctx context.Context, a Admission, text string) ([]byte, int, error) {
-	a.reviewed = true
+// SynthesizeReply 仅供已核对来源的旧朗读路由，沿用部署显式关闭内容审核的配置。
+func (g *Gateway) SynthesizeReply(ctx context.Context, a Admission, text string) ([]byte, int, error) {
+	a.authorizedReply = true
 	return g.Synthesize(ctx, a, text)
 }
 

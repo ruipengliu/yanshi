@@ -1,8 +1,8 @@
 # 按住说话：语音识别与播报
 
-> 状态：已实现（服务端接口、调试控制台的对话视图；三个 SDK 的封装待做） · **边界同步（2026-11-29，见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)）** · 依赖：[Call](./m3-call.md)、[计量与配额](./m4-quota-usage.md)、[内容安全](./m4-moderation.md) · 代码：`internal/speech`、`internal/realtime/volc`（`asr.go`、`tts.go`）
+> 状态：已实现（服务端接口、调试控制台的对话视图；三个 SDK 的封装待做） · **边界同步（2026-11-29，见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)）** · 依赖：[Call](./m3-call.md)、[计量与配额](./m4-quota-usage.md)、[内容安全](./m4-moderation.md) · 代码：`internal/l1/readaloud`、`internal/speech`、`internal/modelgw`、`internal/realtime/volc`（`asr.go`、`tts.go`）
 >
-> **边界同步（2026-11-29，ADR-0073）**：在“信封透明、载荷不透明”原则下，播报接口后续不再直接从内核日志解析特定业务文本字段或读取 `AgentDef` 音色配置，改由 L1/L2 提交受控播报文本引用与参数，L0 网关统一负责计量、配额与内容安全。
+> 入口 A 的 `readaloud.Policy` 从授权事实选出来源事件及朗读文本。`speech.Service` 复核事件归属，`modelgw` 核验删除屏障、配额及送往提供商的文字，并记录用量。
 
 ## 1. 目标
 
@@ -23,8 +23,9 @@
 | `POST /v1/sessions/{id}/transcriptions` | 请求体为一段录音（WAV、MP3、OGG 等），至多 `speech.MaxAudioBytes`（4 MB） | `{"text": "…"}`；没有识别出话语时 `text` 为空 |
 | `POST /v1/sessions/{id}/runs/{run}/speech` | 无 | `audio/wav`：Run 最后一条有文字的模型输出的朗读 |
 
-- **播报只读 Run 的回复，不接受任意文字。** 被朗读的是已写入日志、检查过的模型输出；接口不能被用来合成任意内容。Run 不在投影中时 404，Run 还没有文字回复时 409（例如只调用了工具或只展示了卡片）。
-- **朗读前改写。** 去掉 Markdown 的标题、列表与强调记号，链接只读文字，至多 `speech.MaxSpeakRunes`（600）字，截在最后一个句末。
+- **播报只读 Run 的回复，不接受任意文字。** 朗读来源为当前 Session 中该 Run 已持久化的助手回复。Run 不在投影中时返回 404。Run 已被重答替代或没有文字回复时返回 409。
+- **关闭审核时的边界。** 未配置内容审核器时，旧朗读路由核对回复来源后合成 L1 选出的文本。变换后的文本此时不经过内容审核。
+- **朗读前改写。** 去掉 Markdown 的标题、列表与强调记号，链接只读文字，至多 `readaloud.MaxSpeakRunes`（600）字，截在最后一个句末。
 - **未配置时 501，提供商失败时 502。** 日志只记 Session 与 Run 的 ID，不记文字（ADR-0015）。
 
 ## 3. 提供商

@@ -3,7 +3,10 @@ package call
 import (
 	"errors"
 
+	"google.golang.org/protobuf/proto"
+
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/call/callapi"
 	"yanshi/internal/call/calltask"
 	"yanshi/internal/moderation"
 	"yanshi/internal/realtime"
@@ -107,7 +110,7 @@ func (c *Call) recordToolRequest(fact *v1.StreamToolRequested, key toolCallbackK
 	reply := realtime.ToolCancelled
 	if !errors.Is(err, moderation.ErrRejected) && !errors.Is(err, service.ErrConflict) && !errors.Is(err, service.ErrNotFound) {
 		c.m.log().Warn("call tool fact not recorded", "session", c.sid, "stream", c.meterID, "tool_call", key.callID)
-		reply = "任务暂时提交不了，请告诉用户稍后再试。"
+		reply = c.replies.Unavailable
 	}
 	c.mu.Lock()
 	delete(c.toolCallbacks, key)
@@ -124,13 +127,14 @@ func (c *Call) toolResult(toolCallID, text string) {
 	if err != nil && c.ctx.Err() == nil {
 		c.End(service.CallEndProvider)
 	}
-	c.flushSpeech()
+	c.notifyIdle()
 }
 
-// task 把任务交给 Session 的 Agent，并跟随它所在的 Run。
+// task 等待持久提交的结果，再把回执交给通话编排器。
 func (c *Call) task(e *v1.Event, settled <-chan service.SubmitResult) {
 	toolCallID := e.GetStreamToolRequested().GetProviderToolCallId()
-	res, err := calltask.Process(c.ctx, c.m.Service, c.sid, e)
+	action := c.m.Orchestrator.OnCallFact(proto.CloneOf(e.GetStreamToolRequested()))
+	res, err := calltask.Process(c.ctx, c.m.Service, c.sid, e, action)
 	switch {
 	case err == nil:
 	case errors.Is(err, service.ErrConflict), errors.Is(err, service.ErrNotFound):
@@ -149,9 +153,9 @@ func (c *Call) task(e *v1.Event, settled <-chan service.SubmitResult) {
 	switch res.CallToolRejection {
 	case v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_UNSPECIFIED:
 	case v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS:
-		_, reply := calltask.Input(e.GetStreamToolRequested())
+		reply := action.InvalidReply
 		if reply == "" {
-			reply = "参数错误：请检查 task 参数后重试。"
+			reply = c.replies.InvalidParams
 		}
 		c.toolResult(toolCallID, reply)
 		return
@@ -159,16 +163,5 @@ func (c *Call) task(e *v1.Event, settled <-chan service.SubmitResult) {
 		c.toolResult(toolCallID, realtime.ToolCancelled)
 		return
 	}
-	status := "started"
-	switch {
-	case res.Answered != "":
-		status = "answered"
-	case res.Steered:
-		status = "steered"
-	}
-	if res.Answered != "" {
-		c.answered(res.RunID, res.Answered)
-	}
-	c.send(&v1.CallEvent{Kind: &v1.CallEvent_Task{Task: &v1.CallTask{RunId: res.RunID, Status: status}}})
-	c.watchRun(res.RunID, toolCallID)
+	c.observer.OnTaskAccepted(toolCallID, callapi.TaskAccepted{RunID: res.RunID, Answered: res.Answered, Steered: res.Steered})
 }

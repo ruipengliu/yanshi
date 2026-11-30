@@ -515,7 +515,7 @@ func (s *Service) SubmitDelegated(ctx context.Context, sessionID, inputID string
 	return s.submit(ctx, sessionID, inputID, "", input, true, copies)
 }
 
-// SubmitFromCall 提交 Call 中语音模型派生的任务（run_task，docs/design/m3-call.md §5）：语义同 SubmitWithID，
+// SubmitFromCall 提交 Call 中语音模型派生的任务（docs/design/m3-call.md §5）：语义同 SubmitWithID，
 // 输入带上 from_call，Run 据此把结果写成适合朗读的形式。Call 已不在进行中时返回 ErrConflict。
 func (s *Service) SubmitFromCall(ctx context.Context, sessionID, callID, inputID string, input []*v1.ContentBlock) (*SubmitResult, error) {
 	if callID == "" {

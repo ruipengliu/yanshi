@@ -24,6 +24,7 @@ import (
 	"yanshi/internal/faults"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/readaloud"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
 	"yanshi/internal/memory"
@@ -168,7 +169,7 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	rule, _ := injector.Add(faults.Rule{Kind: faults.ModelDelay, SessionID: e.sid})
 	e.fault = rule.ID
 	e.api = &httpapi.Server{Outbox: memoutbox.New(), OutboxWait: 30 * time.Millisecond, Auth: verifier, Service: svc, Live: live.NewMemBus(), Nodes: dir, Artifacts: arts, Memory: mems, Usage: uses, Faults: injector,
-		Speech: &speech.Service{Gateway: &modelgw.Gateway{Speech: fakeSpeech{}, ASRModel: "test/asr", TTSModel: "test/tts",
+		Speech: &speech.Service{Selector: readaloud.Policy{}, Gateway: &modelgw.Gateway{Speech: fakeSpeech{}, ASRModel: "test/asr", TTSModel: "test/tts",
 			Clock: clk, Quotas: svc.Quotas, Deletions: svc.Deletions}}}
 	shots := newOneshotCore(t)
 	e.api.Oneshots = shots.Oneshots

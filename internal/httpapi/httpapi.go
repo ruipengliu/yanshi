@@ -71,7 +71,6 @@ import (
 	"yanshi/internal/oneshot"
 	"yanshi/internal/outbox"
 	"yanshi/internal/service"
-	"yanshi/internal/speech"
 	"yanshi/internal/usage"
 )
 
@@ -109,7 +108,7 @@ type Server struct {
 	// Faults 非 nil 时注册调试接口（/v1/debug/*，serve -faults，ADR-0033）。
 	Faults *faults.Injector
 	// Speech 为 nil 或未配置提供商时，语音识别与播报接口返回 501。
-	Speech *speech.Service
+	Speech Speech
 	Logger *slog.Logger
 }
 

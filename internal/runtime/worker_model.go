@@ -87,7 +87,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		if loop == nil {
 			return w.fail(ctx, r, "execution decider is not configured")
 		}
-		req := &model.Request{Model: def.Model, System: def.Instructions, Messages: w.inlineImages(ctx, Transcript(view, def.Context.MaxToolResult, w.cfg.CallEvidenceText))}
+		req := &model.Request{Model: def.Model, System: def.Instructions, Messages: w.inlineImages(ctx, Transcript(view, def.Context.MaxToolResult, w.cfg.CallRendering))}
 		decisionstep.HideSourceBindings(req.Messages)
 		for _, t := range tools {
 			req.Tools = append(req.Tools, model.ToolSpec{Name: t.Spec.Name, Description: t.Spec.Description, InputSchema: t.Spec.InputSchema})
@@ -95,13 +95,13 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		var limit uint64
 		if external {
 			// 外部循环需要保留上一步的调用和结果（ADR-0062）。
-			if def.Context.SummaryModel == "" && (w.forceCompact || estimate(view, req, def.Context.MaxToolResult, w.cfg.CallEvidenceText) > def.Context.Threshold()) {
+			if def.Context.SummaryModel == "" && (w.forceCompact || estimate(view, req, def.Context.MaxToolResult, w.cfg.CallRendering) > def.Context.Threshold()) {
 				return w.fail(ctx, r, "context exceeds the window and the loop agent has no context.summary_model")
 			}
 			limit = loopCutLimit(view, r.ID)
 		}
 		plan.Request = req
-		plan.CompactThrough, plan.UsePrefix = planCompactionBefore(view, w.st.CanCut, req, def.Context, w.forceCompact, limit, w.cfg.CallEvidenceText)
+		plan.CompactThrough, plan.UsePrefix = planCompactionBefore(view, w.st.CanCut, req, def.Context, w.forceCompact, limit, w.cfg.CallRendering)
 	}
 	req := plan.Request
 	if plan.CompactThrough > 0 {

@@ -22,7 +22,7 @@ type Compactor interface {
 }
 
 type SummaryInput struct {
-	CallEvidenceText model.CallEvidenceText
+	CallRendering CallRendering
 	// Model 是 "provider/model" 形式的模型引用。
 	Model string
 	// Previous 是上一份摘要，没有则为空。
@@ -116,18 +116,22 @@ func renderForSummary(in SummaryInput) string {
 			if p.RunRequested.GetSchedule() != nil {
 				speaker = "[平台定时]"
 			}
-			fmt.Fprintf(&b, "%s %s\n", inputSpeaker(speaker, p.RunRequested.GetFromCall(), p.RunRequested.GetInput()),
+			fmt.Fprintf(&b, "%s %s\n", inputSpeaker(speaker, p.RunRequested.GetFromCall(), p.RunRequested.GetInput(), in.CallRendering.Speaker),
 				blocksText(truncateInput(p.RunRequested.GetInput(), in.MaxToolResult)))
 		case *v1.Event_Steered:
-			fmt.Fprintf(&b, "%s %s\n", inputSpeaker("[用户插话]", p.Steered.GetFromCall(), p.Steered.GetInput()),
+			fmt.Fprintf(&b, "%s %s\n", inputSpeaker("[用户插话]", p.Steered.GetFromCall(), p.Steered.GetInput(), in.CallRendering.Speaker),
 				blocksText(truncateInput(p.Steered.GetInput(), in.MaxToolResult)))
 		case *v1.Event_BackgroundCancelled:
 			fmt.Fprintf(&b, "%s\n", model.BackgroundCancelledText(p.BackgroundCancelled))
 		case *v1.Event_CallTranscript:
-			fmt.Fprintf(&b, "%s\n", model.CallTranscriptText(p.CallTranscript))
+			if in.CallRendering.Transcript != nil {
+				if text := in.CallRendering.Transcript(p.CallTranscript); text != "" {
+					fmt.Fprintln(&b, text)
+				}
+			}
 		case *v1.Event_StreamEvidenceRecorded:
-			if in.CallEvidenceText != nil {
-				if text := in.CallEvidenceText(p.StreamEvidenceRecorded); text != "" {
+			if in.CallRendering.Evidence != nil {
+				if text := in.CallRendering.Evidence(p.StreamEvidenceRecorded); text != "" {
 					fmt.Fprintln(&b, text)
 				}
 			}
@@ -152,10 +156,10 @@ func renderForSummary(in SummaryInput) string {
 }
 
 // inputSpeaker 注明 Call 派生的输入是语音助手转述的任务、后台调用的了结由平台送达，而不是用户的原话。
-func inputSpeaker(label, fromCall string, input []*v1.ContentBlock) string {
+func inputSpeaker(label, fromCall string, input []*v1.ContentBlock, speaker string) string {
 	switch {
-	case fromCall != "":
-		return "[语音助手转述的任务]"
+	case fromCall != "" && speaker != "":
+		return speaker
 	case session.BackgroundInput(input) != nil:
 		return "[平台]"
 	}
@@ -183,19 +187,23 @@ func blocksText(blocks []*v1.ContentBlock) string {
 }
 
 // eventTokens 估算一个历史事件在模型上下文中占用的 token 数，与 Transcript 的呈现一致。
-func eventTokens(e *v1.Event, maxToolResult int, st *session.State, evidenceText model.CallEvidenceText) int {
+func eventTokens(e *v1.Event, maxToolResult int, st *session.State, call CallRendering) int {
 	switch p := e.GetPayload().(type) {
 	case *v1.Event_RunRequested:
-		return model.EstimateMessage(model.Message{Content: scheduledInputBlocks(st, e, maxToolResult)})
+		return model.EstimateMessage(model.Message{Content: scheduledInputBlocks(st, e, maxToolResult, call)})
 	case *v1.Event_Steered:
-		return model.EstimateMessage(model.Message{Content: inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult)})
+		return model.EstimateMessage(model.Message{Content: inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult, call.InputNote)})
 	case *v1.Event_BackgroundCancelled:
 		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled))})
 	case *v1.Event_CallTranscript:
-		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.CallTranscriptText(p.CallTranscript))})
+		if call.Transcript != nil {
+			if text := call.Transcript(p.CallTranscript); text != "" {
+				return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)})
+			}
+		}
 	case *v1.Event_StreamEvidenceRecorded:
-		if evidenceText != nil {
-			if text := evidenceText(p.StreamEvidenceRecorded); text != "" {
+		if call.Evidence != nil {
+			if text := call.Evidence(p.StreamEvidenceRecorded); text != "" {
 				return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)})
 			}
 		}
@@ -210,7 +218,7 @@ func eventTokens(e *v1.Event, maxToolResult int, st *session.State, evidenceText
 
 // estimate 估算 req 的大小。若压缩之后有过模型调用，用其真实用量校准：
 // 上次输入 + 上次输出 + 其后新增事件，取与纯估算的较大者（宁可早压缩）。
-func estimate(st *session.State, req *model.Request, maxToolResult int, evidenceText model.CallEvidenceText) int {
+func estimate(st *session.State, req *model.Request, maxToolResult int, call CallRendering) int {
 	st = redoView(st)
 	n := model.EstimateRequest(req)
 	for i := len(st.History) - 1; i >= 0; i-- {
@@ -224,7 +232,7 @@ func estimate(st *session.State, req *model.Request, maxToolResult int, evidence
 		}
 		cal := int(m.GetUsage().GetInputTokens() + m.GetUsage().GetOutputTokens())
 		for _, after := range st.History[i+1:] {
-			cal += eventTokens(after, maxToolResult, st, evidenceText)
+			cal += eventTokens(after, maxToolResult, st, call)
 		}
 		return max(n, cal)
 	}
@@ -240,14 +248,14 @@ func estimate(st *session.State, req *model.Request, maxToolResult int, evidence
 // 摘要请求优先以主请求的前缀开头（命中前缀缓存），此时系统指令与工具定义也占用它的预算；按此预算找不到
 // 截断点时（窗口相对工具定义很小），退回不带前缀的文本模式与原预算，usePrefix 为 false。
 func planCompaction(st *session.State, req *model.Request, cfg agentdef.Context, force bool) (through uint64, usePrefix bool) {
-	return planCompactionBefore(st, st.CanCut, req, cfg, force, 0, nil)
+	return planCompactionBefore(st, st.CanCut, req, cfg, force, 0, CallRendering{})
 }
 
 // planCompactionBefore 同 planCompaction，截断点另须小于 limit（0 表示不限）：由外部循环驱动的 Run 不越过最近一条回答
 // （loopCutLimit）。预算和候选取模型视图，canCut 用完整投影检查日志能否在该处截断。
-func planCompactionBefore(st *session.State, canCut func(uint64) bool, req *model.Request, cfg agentdef.Context, force bool, limit uint64, evidenceText model.CallEvidenceText) (through uint64, usePrefix bool) {
+func planCompactionBefore(st *session.State, canCut func(uint64) bool, req *model.Request, cfg agentdef.Context, force bool, limit uint64, call CallRendering) (through uint64, usePrefix bool) {
 	st = redoView(st)
-	if !force && estimate(st, req, cfg.MaxToolResult, evidenceText) <= cfg.Threshold() {
+	if !force && estimate(st, req, cfg.MaxToolResult, call) <= cfg.Threshold() {
 		return 0, false
 	}
 	h := st.History
@@ -257,7 +265,7 @@ func planCompactionBefore(st *session.State, canCut func(uint64) bool, req *mode
 	sizes := make([]int, len(h))
 	total := 0
 	for i, e := range h {
-		sizes[i] = eventTokens(e, cfg.MaxToolResult, st, evidenceText)
+		sizes[i] = eventTokens(e, cfg.MaxToolResult, st, call)
 		total += sizes[i]
 	}
 	text := cfg.Threshold() - model.EstimateTokens(st.Compaction.GetSummary()) - model.EstimateText(summaryInstructions)
@@ -306,13 +314,13 @@ func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentdef.Def,
 		}
 		hist = append(hist, e)
 	}
-	in := SummaryInput{CallEvidenceText: w.cfg.CallEvidenceText,
+	in := SummaryInput{CallRendering: w.cfg.CallRendering,
 		Model: def.Model, Previous: view.Compaction.GetSummary(), History: hist, SupersededRuns: view.SupersededRuns,
 		MaxToolResult: def.Context.MaxToolResult, TargetTokens: def.Context.Window / 16,
 	}
 	if main != nil {
 		in.Prefix = &model.Request{System: main.System, Tools: main.Tools,
-			Messages: w.inlineImages(ctx, transcriptThrough(view, def.Context.MaxToolResult, through, w.cfg.CallEvidenceText))}
+			Messages: w.inlineImages(ctx, transcriptThrough(view, def.Context.MaxToolResult, through, w.cfg.CallRendering))}
 	}
 	if def.Context.SummaryModel != "" {
 		in.Model = def.Context.SummaryModel

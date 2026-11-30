@@ -132,7 +132,10 @@ func TestCallCrashGatewayProcess(t *testing.T) {
 	// 父进程独立推进虚拟时钟，确保本进程被杀之前窗口未计时结束。
 	clk := gatewayCrashClock()
 	notify := pg.NewNotifier(pool, nil)
-	core := app.NewCore(app.Postgres(pool, notify, clk), app.Options{Clock: clk, Agents: gatewayCrashAgents(t), Live: live.NewMemBus()})
+	voice := &fake.Provider{}
+	rt := realtime.NewGateway()
+	rt.Register("fake", voice)
+	core := app.NewCore(app.Postgres(pool, notify, clk), app.Options{Clock: clk, Agents: gatewayCrashAgents(t), Realtime: rt, Live: live.NewMemBus()})
 	stage := os.Getenv("YANSHI_CALL_CRASH_STAGE")
 	if strings.HasPrefix(stage, "after_tool_fact") {
 		start, err := core.Service.StartCall(ctx, service.StartCallRequest{
@@ -152,12 +155,8 @@ func TestCallCrashGatewayProcess(t *testing.T) {
 		<-ctx.Done()
 		return
 	}
-	voice := &fake.Provider{}
-	rt := realtime.NewGateway()
-	rt.Register("fake", voice)
-	calls := &call.Manager{Service: core.Service, Realtime: rt, Feed: core.FeedSource()}
 	var stream string
-	_, err = calls.Start(ctx, call.StartRequest{SessionID: sid, CallID: "call", DeviceID: "phone"}, func(event *v1.CallEvent) error {
+	_, err = core.Calls.Start(ctx, call.StartRequest{SessionID: sid, CallID: "call", DeviceID: "phone"}, func(event *v1.CallEvent) error {
 		if ready := event.GetReady(); ready != nil {
 			stream = ready.GetStreamId()
 			if stage == "after_start" {

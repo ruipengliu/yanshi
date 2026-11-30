@@ -15,6 +15,7 @@ import (
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/callorch"
 	"yanshi/internal/model"
 	"yanshi/internal/model/echo"
 	"yanshi/internal/moderation"
@@ -120,7 +121,7 @@ func TestCallToolRecoveryPreservesActiveAttempt(t *testing.T) {
 			w := New(Config{Store: store, Queue: q, ID: "w", Agents: agents, Model: echo.Provider{},
 				Loop: ModelLoop{Model: echo.Provider{}}, Catalog: &capability.Catalog{Local: capability.NewRegistry()},
 				RecoverCallTools: func(ctx context.Context, st *session.State) (bool, error) {
-					return calltask.Recover(ctx, svc, st, "")
+					return calltask.Recover(ctx, svc, st, "", callorch.Orchestrator{})
 				}})
 			if did, err := w.Step(ctx); !did || err != nil || !w.owns(w.st.Active()) {
 				t.Fatalf("无法启动活跃 Run：did=%t err=%v", did, err)
@@ -132,7 +133,7 @@ func TestCallToolRecoveryPreservesActiveAttempt(t *testing.T) {
 			}
 			for i, task := range tasks {
 				if err := svc.RecordCallToolRequest(ctx, st.SessionID, &v1.StreamToolRequested{
-					StreamId: start.GetId(), Generation: uint64(i + 1), ProviderToolCallId: "tool", ToolName: calltask.Name,
+					StreamId: start.GetId(), Generation: uint64(i + 1), ProviderToolCallId: "tool", ToolName: callorch.RunTask,
 					Params: []byte(`{"task":"` + task + `"}`),
 				}); err != nil {
 					t.Fatal(err)
@@ -172,7 +173,7 @@ func TestCallToolQuotaParkHonorsBackgroundDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_StreamToolRequested{StreamToolRequested: &v1.StreamToolRequested{
-		StreamId: start.GetId(), Generation: 1, ProviderToolCallId: "voice", ToolName: calltask.Name, Params: []byte(`{}`),
+		StreamId: start.GetId(), Generation: 1, ProviderToolCallId: "voice", ToolName: callorch.RunTask, Params: []byte(`{}`),
 		Provenance: v1.Provenance_PROVENANCE_MODEL_RELAY,
 	}}}); err != nil {
 		t.Fatal(err)
@@ -234,7 +235,7 @@ func TestSettledAndOldCallToolsKeepIdleWorkerOffLog(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := svc.RecordCallToolRequest(ctx, st.SessionID, &v1.StreamToolRequested{
-				StreamId: start.GetId(), Generation: 1, ProviderToolCallId: "tool", ToolName: calltask.Name, Params: []byte(`{}`),
+				StreamId: start.GetId(), Generation: 1, ProviderToolCallId: "tool", ToolName: callorch.RunTask, Params: []byte(`{}`),
 			}); err != nil {
 				t.Fatal(err)
 			}
@@ -242,7 +243,7 @@ func TestSettledAndOldCallToolsKeepIdleWorkerOffLog(t *testing.T) {
 				t.Fatalf("没有已提交的工具事实：%v", err)
 			}
 			if name == "已结清" {
-				if changed, err := calltask.Recover(ctx, svc, st, ""); err != nil || !changed {
+				if changed, err := calltask.Recover(ctx, svc, st, "", callorch.Orchestrator{}); err != nil || !changed {
 					t.Fatalf("未结清无效参数：changed=%t err=%v", changed, err)
 				}
 			} else {
@@ -258,7 +259,7 @@ func TestSettledAndOldCallToolsKeepIdleWorkerOffLog(t *testing.T) {
 			recoveries := 0
 			w := New(Config{Store: store, Queue: q, ID: "w", RecoverCallTools: func(ctx context.Context, st *session.State) (bool, error) {
 				recoveries++
-				return calltask.Recover(ctx, svc, st, "")
+				return calltask.Recover(ctx, svc, st, "", callorch.Orchestrator{})
 			}})
 			lease, err := q.Claim(ctx, "w", time.Minute, workqueue.Pool{})
 			if err != nil {

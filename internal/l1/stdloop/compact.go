@@ -29,7 +29,7 @@ func eventTokens(e *v1.Event, maxToolResult int, zones map[string]string) int {
 	case *v1.Event_BackgroundCancelled:
 		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled))})
 	case *v1.Event_CallTranscript:
-		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.CallTranscriptText(p.CallTranscript))})
+		return model.EstimateMessage(model.Message{Content: model.TextBlocks(callhistory.CallTranscriptText(p.CallTranscript))})
 	case *v1.Event_StreamEvidenceRecorded:
 		if text := callhistory.EvidenceText(p.StreamEvidenceRecorded); text != "" {
 			return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)})

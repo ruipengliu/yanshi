@@ -13,6 +13,7 @@ import (
 	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
+	"yanshi/internal/call"
 	"yanshi/internal/call/calltask"
 	"yanshi/internal/capability"
 	"yanshi/internal/card"
@@ -27,6 +28,8 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/janitor"
 	"yanshi/internal/l1/callhistory"
+	"yanshi/internal/l1/callorch"
+	"yanshi/internal/l1/readaloud"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
@@ -46,6 +49,7 @@ import (
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/shard"
+	"yanshi/internal/speech"
 	"yanshi/internal/summary"
 	"yanshi/internal/tracing"
 	"yanshi/internal/usage"
@@ -93,6 +97,8 @@ type Options struct {
 	Speech                 modelgw.SpeechProvider
 	ASRModel, TTSModel     string
 	Realtime               *realtime.Gateway
+	CallOrchestrator       call.Orchestrator
+	SpeechSelector         speech.Selector
 	Blobs                  artifact.BlobStore
 	// NodeAuth 验证 Node 连接的身份；没有默认值，开发环境须显式给出 node.InsecureDevAuth{}。
 	NodeAuth node.Authenticator
@@ -168,6 +174,8 @@ type Core struct {
 	// LoopModels 是外部循环调用模型的端点（ADR-0063）；Loops 是 *extloop.Registry 时装配，否则为 nil。
 	LoopModels   *extloop.Endpoint
 	ModelGateway *modelgw.Gateway
+	Calls        *call.Manager
+	Speech       *speech.Service
 	// EndUserData 与首次注销共用清理入口，宽限期结束前由 Janitor 再清一遍。
 	EndUserData []lifecycle.EndUserHolder
 	// Notifier 为 nil 表示没有配置推送通道。
@@ -273,8 +281,12 @@ func NewCore(stores Stores, opts Options) *Core {
 		evaluator.ArtifactBlocked = c.Artifacts.Stat
 	}
 	c.Service.Policy, c.Delegator.Policy, c.Memory.Disclosure = evaluator, evaluator, evaluator
+	orchestrator := opts.CallOrchestrator
+	if orchestrator == nil {
+		orchestrator = callorch.Orchestrator{}
+	}
 	c.Service.RecoverCallTools = func(ctx context.Context, st *session.State, streamID string) (bool, error) {
-		return calltask.Recover(ctx, c.Service, st, streamID)
+		return calltask.Recover(ctx, c.Service, st, streamID, orchestrator)
 	}
 	if opts.Agents != nil {
 		c.Service.CapabilityScope = func(ctx context.Context, st *session.State) ([]*v1.CapabilityVersion, error) {
@@ -368,6 +380,13 @@ func NewCore(stores Stores, opts Options) *Core {
 	if opts.Moderator != nil {
 		c.ModelGateway.Moderator = moderator
 	}
+	selector := opts.SpeechSelector
+	if selector == nil {
+		selector = readaloud.Policy{}
+	}
+	c.Speech = &speech.Service{Gateway: c.ModelGateway, Selector: selector, Logger: opts.Logger}
+	c.Calls = &call.Manager{Service: c.Service, Gateway: c.ModelGateway, Orchestrator: orchestrator,
+		Feed: c.FeedSource(), Logger: opts.Logger}
 	if opts.Oneshots != nil {
 		maxCalls, wait, deadline := opts.OneshotMax, opts.OneshotWait, opts.OneshotDeadline
 		if maxCalls == 0 {
@@ -472,7 +491,9 @@ func (c *Core) healthAllowed(ctx context.Context, businessLine, endUser string) 
 func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.IdleGate) runtime.Config {
 	cfg := runtime.Config{
 		ID: id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, ModelGateway: c.ModelGateway, Loops: c.opts.Loops,
-		ExecutionDecider: stdloop.Loop{}, CallEvidenceText: callhistory.EvidenceText,
+		ExecutionDecider: stdloop.Loop{},
+		CallRendering: runtime.CallRendering{Transcript: callhistory.CallTranscriptText, Evidence: callhistory.EvidenceText,
+			InputNote: callhistory.FromCallNote, Speaker: callhistory.FromCallSpeaker},
 		RecoverCallTools: func(ctx context.Context, st *session.State) (bool, error) {
 			return c.Service.RecoverCallTools(ctx, st, "")
 		},

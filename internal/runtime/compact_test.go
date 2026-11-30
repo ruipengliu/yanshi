@@ -111,12 +111,12 @@ func TestPlanCompaction(t *testing.T) {
 	if steps < 2 {
 		t.Fatalf("compacted in %d steps, want several", steps)
 	}
-	if n := estimate(st, req(st), cfg.MaxToolResult, nil); n > cfg.Threshold() {
+	if n := estimate(st, req(st), cfg.MaxToolResult, CallRendering{}); n > cfg.Threshold() {
 		t.Fatalf("context still %d tokens after compaction", n)
 	}
 	kept := 0
 	for _, e := range st.History {
-		kept += eventTokens(e, cfg.MaxToolResult, nil, nil)
+		kept += eventTokens(e, cfg.MaxToolResult, nil, CallRendering{})
 	}
 	if kept < cfg.KeepRecent {
 		t.Fatalf("kept only %d tokens of recent history, want >= %d", kept, cfg.KeepRecent)
@@ -170,11 +170,12 @@ func TestEventTokensIncludesRenderedPlaybackEvidence(t *testing.T) {
 		EvidenceVersion: 1, EndReason: "interrupted",
 	}}}
 	st := &session.State{History: []*v1.Event{e}}
-	msgs := Transcript(st, 0, callhistory.EvidenceText)
+	rendering := CallRendering{Evidence: callhistory.EvidenceText}
+	msgs := Transcript(st, 0, rendering)
 	if len(msgs) != 1 {
 		t.Fatalf("播放证据渲染为 %d 条消息", len(msgs))
 	}
-	if got, want := eventTokens(e, 0, st, callhistory.EvidenceText), model.EstimateMessage(msgs[0]); got != want || got == 0 {
+	if got, want := eventTokens(e, 0, st, rendering), model.EstimateMessage(msgs[0]); got != want || got == 0 {
 		t.Fatalf("播放证据 token = %d，预期 %d", got, want)
 	}
 }

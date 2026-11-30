@@ -1,7 +1,6 @@
 // Package speech 是按住说话的语音识别与播报（docs/design/speech.md）：录音经识别成为普通的文字输入，Run 的回复
 // 经合成读给用户。模型只看到文字，音频既不交给模型，也不进日志或工件：识别与合成是无状态的转换，结果只返回给
-// 发起的客户端。识别出的文字由客户端作为输入提交，内容安全检查与键入的文字相同；播报只读 Run 已写入日志的回复，
-// 那是检查过的输出。
+// 发起的客户端。识别出的文字由客户端提交。朗读策略选择已持久化的回复，网关核对来源并检查送往提供商的文字。
 package speech
 
 import (
@@ -10,11 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"regexp"
 	"strings"
 	"time"
-	"unicode/utf8"
 
+	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/service"
@@ -41,16 +39,17 @@ var (
 	ErrTimeout = errors.New("speech call timed out")
 )
 
-const (
-	// MaxAudioBytes 是一段录音的上限：16 kHz WAV 约两分钟，按住说话用不着更长。
-	MaxAudioBytes = 4 << 20
-	// MaxSpeakRunes 是播报的字数上限：更长的回复听起来负担太重，读到上限之前最后一个句末为止。
-	MaxSpeakRunes = 600
-)
+// MaxAudioBytes 是一段录音的上限，相当于约两分钟的 16 kHz WAV。
+const MaxAudioBytes = 4 << 20
+
+type Selector interface {
+	SelectSpeech(events []*v1.Event, runID string) (eventID, text string)
+}
 
 type Service struct {
-	Gateway *modelgw.Gateway
-	Logger  *slog.Logger
+	Gateway  *modelgw.Gateway
+	Selector Selector
+	Logger   *slog.Logger
 }
 
 func (s *Service) log() *slog.Logger {
@@ -75,21 +74,42 @@ func (s *Service) Transcribe(ctx context.Context, st *session.State, audio []byt
 	return text, GatewayError(err)
 }
 
-// Speak 把 Run 的回复合成为 WAV。Run 不在投影中时返回 ErrNotFound，还没有文字回复时返回 ErrConflict。
+// Speak 把 Run 的回复合成为 WAV。Run 不在投影中时返回 ErrNotFound，被替代或没有文字回复时返回 ErrConflict。
 // 音色是提供商的默认音色：AgentDef 的通话音色属于实时语音模型，语音合成不一定有。
 func (s *Service) Speak(ctx context.Context, st *session.State, runID string) ([]byte, error) {
-	if s == nil || s.Gateway == nil || s.Gateway.Speech == nil {
+	if s == nil || s.Gateway == nil || s.Gateway.Speech == nil || s.Selector == nil {
 		return nil, ErrNotConfigured
 	}
-	text, ok := Reply(st, runID)
-	if !ok {
+	if st.Run(runID) == nil {
 		return nil, fmt.Errorf("%w: run %s", service.ErrNotFound, runID)
 	}
-	text = Speakable(text)
+	if st.SupersededRuns[runID] {
+		return nil, fmt.Errorf("%w: run %s has been superseded", service.ErrConflict, runID)
+	}
+	var replies []*v1.Event
+	sources := make(map[string]struct{})
+	for _, e := range st.History {
+		m := e.GetAssistantMessage()
+		if m.GetRunId() != runID {
+			continue
+		}
+		text := model.Text(m.GetContent())
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		replies = append(replies, &v1.Event{Id: e.GetId(), Payload: &v1.Event_AssistantMessage{
+			AssistantMessage: &v1.AssistantMessage{RunId: runID, Content: model.TextBlocks(text)},
+		}})
+		sources[e.GetId()] = struct{}{}
+	}
+	source, text := s.Selector.SelectSpeech(replies, runID)
 	if text == "" {
 		return nil, fmt.Errorf("%w: run %s has no reply to speak", service.ErrConflict, runID)
 	}
-	pcm, rate, err := s.Gateway.SynthesizeReviewed(ctx, admission(st, s.Gateway.TTSModel), text)
+	if _, ok := sources[source]; source == "" || !ok {
+		return nil, fmt.Errorf("%w: reply source for run %s", service.ErrNotFound, runID)
+	}
+	pcm, rate, err := s.Gateway.SynthesizeReply(ctx, admission(st, s.Gateway.TTSModel), text)
 	if err != nil {
 		if errors.Is(err, modelgw.ErrSpeechProvider) {
 			s.log().Warn("speech synthesize failed", "session", st.SessionID, "run", runID, "err", err)
@@ -121,53 +141,6 @@ func GatewayError(err error) error {
 		return service.ErrNotFound
 	}
 	return err
-}
-
-// Reply 返回 Run 最后一条有文字的模型输出；ok 为 false 表示 Run 不在投影中。
-// 上下文压缩之后，压缩前的输出不再在 History 中，此时返回空文字。
-func Reply(st *session.State, runID string) (string, bool) {
-	found := false
-	for _, r := range st.Runs {
-		if r.ID == runID {
-			found = true
-		}
-	}
-	if !found {
-		return "", false
-	}
-	for i := len(st.History) - 1; i >= 0; i-- {
-		m := st.History[i].GetAssistantMessage()
-		if m.GetRunId() != runID {
-			continue
-		}
-		if t := strings.TrimSpace(model.Text(m.GetContent())); t != "" {
-			return t, true
-		}
-	}
-	return "", true
-}
-
-var (
-	mdLink   = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
-	mdMarker = regexp.MustCompile(`(?m)^[ \t]*(#{1,6}[ \t]+|[-*+][ \t]+|>[ \t]*|\d+\.[ \t]+)`)
-	mdInline = strings.NewReplacer("**", "", "__", "", "`", "", "|", "，", "~~", "")
-)
-
-// Speakable 把 Markdown 回复改写为适合朗读的文字：去掉标题、列表与强调的记号，链接只读文字，再截到 MaxSpeakRunes。
-func Speakable(text string) string {
-	text = mdLink.ReplaceAllString(text, "$1")
-	text = mdMarker.ReplaceAllString(text, "")
-	text = strings.TrimSpace(mdInline.Replace(text))
-	if utf8.RuneCountInString(text) <= MaxSpeakRunes {
-		return text
-	}
-	r := []rune(text)[:MaxSpeakRunes]
-	for i := len(r) - 1; i > MaxSpeakRunes/2; i-- {
-		if strings.ContainsRune("。！？!?\n", r[i]) {
-			return string(r[:i+1])
-		}
-	}
-	return string(r)
 }
 
 // WAV 给 PCM 16 位单声道加上 WAV 头，浏览器可以直接播放。

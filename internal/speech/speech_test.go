@@ -7,14 +7,19 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/readaloud"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
+	"yanshi/internal/moderation"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/speech"
@@ -41,6 +46,12 @@ func reply(run, text string) *v1.Event {
 	return &v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: run, Attempt: 1, Content: model.TextBlocks(text)}}}
 }
 
+type speechSelection func([]*v1.Event, string) (string, string)
+
+func (f speechSelection) SelectSpeech(events []*v1.Event, runID string) (string, string) {
+	return f(events, runID)
+}
+
 // 识别返回去掉首尾空白的文字、按秒（向上取整）计量；播报读 Run 最后一条有文字的输出，去掉 Markdown 记号、按字计量。
 // 配额用尽时两者都拒绝，且不调用提供商。
 func TestTranscribeAndSpeak(t *testing.T) {
@@ -52,7 +63,7 @@ func TestTranscribeAndSpeak(t *testing.T) {
 	svc := &service.Service{Store: store, Agents: agents, Index: lifecycle.NewMemIndex(), Deletions: lifecycle.NewMemDeletions(), Janitor: memqueue.New(clk)}
 	uses := usage.NewMem()
 	prov := &fakeProvider{}
-	sp := &speech.Service{Gateway: &modelgw.Gateway{Speech: prov, ASRModel: "p/asr", TTSModel: "p/tts", IDs: ids.Random(), Clock: clk, Deletions: svc.Deletions,
+	sp := &speech.Service{Selector: readaloud.Policy{}, Gateway: &modelgw.Gateway{Speech: prov, ASRModel: "p/asr", TTSModel: "p/tts", IDs: ids.Random(), Clock: clk, Deletions: svc.Deletions,
 		Meter: &usage.Meter{Store: uses, Prices: &usage.PriceList{Models: map[string]usage.Price{"p/asr": {Input: 1}, "p/tts": {Output: 1}}}}}}
 
 	sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "demo", EndUser: "u1", Agent: "a"})
@@ -114,14 +125,94 @@ func TestTranscribeAndSpeak(t *testing.T) {
 	if _, err := (&speech.Service{}).Transcribe(ctx, st, []byte("x")); !errors.Is(err, speech.ErrNotConfigured) {
 		t.Fatalf("unconfigured: %v", err)
 	}
+	sp.Gateway.Quotas = nil
+	sp.Selector = speechSelection(func([]*v1.Event, string) (string, string) {
+		return "foreign-event", "其他会话的回复"
+	})
+	if _, err := sp.Speak(ctx, st, res.RunID); !errors.Is(err, service.ErrNotFound) || prov.text != "" {
+		t.Fatalf("外部来源通过复核：%v", err)
+	}
+
+	sp.Gateway.Moderator = moderation.Mock{Terms: []string{"未审核的变换"}}
+	sp.Selector = speechSelection(func(events []*v1.Event, runID string) (string, string) {
+		eventID, _ := readaloud.Reply(events, runID)
+		return eventID, "未审核的变换"
+	})
+	if _, err := sp.Speak(ctx, st, res.RunID); !errors.Is(err, moderation.ErrRejected) || prov.text != "" {
+		t.Fatalf("变换文本绕过审核：%v", err)
+	}
+
 }
 
 func TestSpeakable(t *testing.T) {
-	if got := speech.Speakable("看[这里](https://x.y)。\n1. `a` | b\n> 引用"); got != "看这里。\na ， b\n引用" {
+	if got := readaloud.Speakable("看[这里](https://x.y)。\n1. `a` | b\n> 引用"); got != "看这里。\na ， b\n引用" {
 		t.Fatalf("speakable = %q", got)
 	}
 	long := strings.Repeat("一二三四五六七八九。", 100)
-	if got := []rune(speech.Speakable(long)); len(got) != speech.MaxSpeakRunes || got[len(got)-1] != '。' {
+	if got := []rune(readaloud.Speakable(long)); len(got) != readaloud.MaxSpeakRunes || got[len(got)-1] != '。' {
 		t.Fatalf("clipped to %d runes", len(got))
+	}
+}
+
+func TestSpeakSelectsOnlyReplyText(t *testing.T) {
+	const runID = "run"
+	e := reply(runID, "原始")
+	e.Id = "reply"
+	e.SessionId = "private"
+	e.Envelope = &v1.EventEnvelope{BusinessLine: "private"}
+	m := e.GetAssistantMessage()
+	m.Content = append(m.Content, &v1.ContentBlock{Kind: &v1.ContentBlock_Media{Media: &v1.Media{}}})
+	m.Content = append(m.Content, model.TextBlocks("文本 ")...)
+	m.LoopState, m.LoopStateVersion = []byte("private"), "private"
+	m.ToolCalls = []*v1.ToolCall{{Capability: "read_file", ArgumentsJson: `{"path":"private"}`}}
+	st := &session.State{Runs: []*session.Run{{ID: runID}}, History: []*v1.Event{e}}
+	provider := &fakeProvider{}
+	sp := &speech.Service{
+		Gateway: &modelgw.Gateway{Speech: provider, TTSModel: "p/tts"},
+		Selector: speechSelection(func(events []*v1.Event, run string) (string, string) {
+			want := &v1.Event{Id: "reply", Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{
+				RunId: runID, Content: model.TextBlocks("原始文本 "),
+			}}}
+			if run != runID || len(events) != 1 || !proto.Equal(events[0], want) {
+				t.Error("朗读选择器收到了事件 ID、Run ID、纯文本以外的数据")
+			}
+			return (readaloud.Policy{}).SelectSpeech(events, run)
+		}),
+	}
+	if _, err := sp.Speak(t.Context(), st, runID); err != nil || provider.text != "原始文本" {
+		t.Fatalf("朗读文本 = %q，错误 %v", provider.text, err)
+	}
+}
+
+func TestSpeakRejectsSupersededRun(t *testing.T) {
+	const runID = "original"
+	events := []*v1.Event{
+		{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{}}},
+		{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: runID, Input: model.TextBlocks("重答测试")}}},
+		{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: runID, Attempt: 1}}},
+		reply(runID, "旧回复"),
+		{Payload: &v1.Event_RunCompleted{RunCompleted: &v1.RunCompleted{RunId: runID, Attempt: 1}}},
+		{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "replacement", RedoOf: runID, Input: model.TextBlocks("重答测试")}}},
+	}
+	events[3].Id = "old-reply"
+	for i, e := range events {
+		e.Seq, e.Time = uint64(i+1), timestamppb.New(time.Unix(int64(i), 0))
+	}
+	st, err := session.Reduce(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := &fakeProvider{}
+	selected := false
+	sp := &speech.Service{
+		Gateway: &modelgw.Gateway{Speech: provider, TTSModel: "p/tts"},
+		Selector: speechSelection(func(events []*v1.Event, run string) (string, string) {
+			selected = true
+			return (readaloud.Policy{}).SelectSpeech(events, run)
+		}),
+	}
+	if _, err := sp.Speak(t.Context(), st, runID); !errors.Is(err, service.ErrConflict) || selected || provider.text != "" {
+		t.Fatalf("被替代 Run 应在朗读选择前返回冲突，错误 %v，选择器已调用 %t，提供商已调用 %t",
+			err, selected, provider.text != "")
 	}
 }

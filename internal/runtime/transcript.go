@@ -18,6 +18,14 @@ import (
 // summaryPrefix 引出上下文中的压缩摘要。
 const summaryPrefix = "[此前的对话已压缩为以下摘要；更早的原文不再可见]\n"
 
+// CallRendering 允许入口 A 为持久通话事实提供模型上下文。
+type CallRendering struct {
+	Transcript func(*v1.CallTranscript) string
+	Evidence   func(*v1.StreamEvidenceRecorded) string
+	InputNote  string
+	Speaker    string
+}
+
 // Transcript 把 Session 历史转换为模型上下文。
 //
 // 若发生过 Compaction，上下文以最新摘要开头，其后是摘要之后的历史（docs/design/m2-long-runs.md §2）。
@@ -26,17 +34,21 @@ const summaryPrefix = "[此前的对话已压缩为以下摘要；更早的原�
 //   - 因 Run 中断或失败而永远不会有结果的调用，补一个"未执行"的结果。
 //
 // maxToolResult > 0 时，单条调用结果截断到约该 token 数；日志中的原文不受影响。
-func Transcript(st *session.State, maxToolResult int, evidenceText ...model.CallEvidenceText) []model.Message {
-	return transcript(st, maxToolResult, math.MaxUint64, evidenceText...)
+func Transcript(st *session.State, maxToolResult int, rendering ...CallRendering) []model.Message {
+	return transcript(st, maxToolResult, math.MaxUint64, rendering...)
 }
 
 // transcriptThrough 是 Transcript 中对应 seq ≤ through 的前缀：摘要请求以它为前缀，与主请求共享前缀缓存。
 // through 须是闭合边界（session.State.CanCut），此时前缀中没有尚无结果的调用。
-func transcriptThrough(st *session.State, maxToolResult int, through uint64, evidenceText ...model.CallEvidenceText) []model.Message {
-	return transcript(st, maxToolResult, through, evidenceText...)
+func transcriptThrough(st *session.State, maxToolResult int, through uint64, rendering ...CallRendering) []model.Message {
+	return transcript(st, maxToolResult, through, rendering...)
 }
 
-func transcript(st *session.State, maxToolResult int, through uint64, evidenceText ...model.CallEvidenceText) []model.Message {
+func transcript(st *session.State, maxToolResult int, through uint64, rendering ...CallRendering) []model.Message {
+	var call CallRendering
+	if len(rendering) > 0 {
+		call = rendering[0]
+	}
 	st = redoView(st)
 	var out, deferred []model.Message
 	var pending []string // 当前助手消息中尚无结果的调用，按顺序
@@ -99,18 +111,22 @@ func transcript(st *session.State, maxToolResult int, through uint64, evidenceTe
 				deferUser(&out, &deferred, pending, recall)
 				placed = true
 			}
-			deferUser(&out, &deferred, pending, scheduledInputBlocks(st, e, maxToolResult))
+			deferUser(&out, &deferred, pending, scheduledInputBlocks(st, e, maxToolResult, call))
 		case *v1.Event_Steered:
-			deferUser(&out, &deferred, pending, inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult))
+			deferUser(&out, &deferred, pending, inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult, call.InputNote))
 		case *v1.Event_BackgroundCancelled:
 			// 与插话一样是一条用户消息：调用进行中时推迟到结果之后（ADR-0035）。
 			deferUser(&out, &deferred, pending, model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled)))
 		case *v1.Event_CallTranscript:
 			// 双方的话都以用户消息呈现（文本注明说话方）：助手消息只能是模型自己的输出，且不能插在调用与结果之间。
-			deferUser(&out, &deferred, pending, model.TextBlocks(model.CallTranscriptText(p.CallTranscript)))
+			if call.Transcript != nil {
+				if text := call.Transcript(p.CallTranscript); text != "" {
+					deferUser(&out, &deferred, pending, model.TextBlocks(text))
+				}
+			}
 		case *v1.Event_StreamEvidenceRecorded:
-			if len(evidenceText) > 0 && evidenceText[0] != nil {
-				if text := evidenceText[0](p.StreamEvidenceRecorded); text != "" {
+			if call.Evidence != nil {
+				if text := call.Evidence(p.StreamEvidenceRecorded); text != "" {
 					deferUser(&out, &deferred, pending, model.TextBlocks(text))
 				}
 			}
@@ -181,8 +197,12 @@ func modelVisible(m *v1.AssistantMessage) ([]*v1.ContentBlock, []*v1.ToolCall) {
 
 // inputBlocks 是一条输入在模型上下文中的内容（model.InputBlocks）。后台调用的了结带着设备返回的内容，与调用结果一样
 // 截断到 maxToolResult（ADR-0035）。
-func inputBlocks(input []*v1.ContentBlock, fromCall string, maxToolResult int) []*v1.ContentBlock {
-	return model.InputBlocks(truncateInput(input, maxToolResult), fromCall)
+func inputBlocks(input []*v1.ContentBlock, fromCall string, maxToolResult int, note string) []*v1.ContentBlock {
+	blocks := model.InputBlocks(truncateInput(input, maxToolResult))
+	if fromCall != "" && note != "" {
+		blocks = append(slices.Clip(blocks), model.TextBlocks(note)...)
+	}
+	return blocks
 }
 
 // truncateInput 返回把其中后台调用结果的内容截断后的输入；没有后台调用结果时原样返回。
@@ -239,9 +259,9 @@ func truncateBlocks(blocks []*v1.ContentBlock, maxTokens int) []*v1.ContentBlock
 }
 
 // scheduledInputBlocks 用事件时间作显示参照，避免跨年后改变旧 Run 的请求前缀。
-func scheduledInputBlocks(st *session.State, e *v1.Event, maxToolResult int) []*v1.ContentBlock {
+func scheduledInputBlocks(st *session.State, e *v1.Event, maxToolResult int, call CallRendering) []*v1.ContentBlock {
 	m := e.GetRunRequested()
-	blocks := inputBlocks(m.GetInput(), m.GetFromCall(), maxToolResult)
+	blocks := inputBlocks(m.GetInput(), m.GetFromCall(), maxToolResult, call.InputNote)
 	if mark := m.GetSchedule(); mark != nil {
 		var loc *time.Location
 		if st != nil {

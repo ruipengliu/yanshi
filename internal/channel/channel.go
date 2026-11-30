@@ -50,6 +50,10 @@ type Identity struct {
 	StreamFeatures *v1.StreamFeatures
 }
 
+type Calls interface {
+	Start(context.Context, call.StartRequest, func(*v1.CallEvent) error) (*call.Call, error)
+}
+
 type Handler struct {
 	Service *service.Service
 	Live    live.Bus
@@ -59,7 +63,7 @@ type Handler struct {
 	// 提醒据此选择设备（§9）。
 	Push notify.Registry
 	// Calls 为 nil 时不支持 Call（docs/design/m3-call.md）。
-	Calls *call.Manager
+	Calls Calls
 	// Feeds 非 nil 时，本进程同一 Session 的事件流共用一个读者（feed.Hub）。
 	Feeds *feed.Hub
 	Clock clock.Clock

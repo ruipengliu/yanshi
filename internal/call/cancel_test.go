@@ -7,12 +7,18 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
-	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/eventlog/memlog"
+	"yanshi/internal/feed"
+	"yanshi/internal/ids"
+	"yanshi/internal/l1/callorch"
 	"yanshi/internal/live"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/realtime"
 	"yanshi/internal/service"
+	"yanshi/internal/session"
+	"yanshi/internal/workqueue/memqueue"
 )
 
 type responseFixture struct {
@@ -99,8 +105,10 @@ func TestLateFirstFrameOfCancelledSayDoesNotBlockEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	core := app.NewCore(app.Memory(clk), app.Options{Clock: clk, Agents: agents, Live: live.NewMemBus()})
-	sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a"})
+	log := memlog.New()
+	store := &session.Store{Log: log, Waking: log.Waking(memqueue.New(clk)), IDs: ids.Random(), Clock: clk}
+	svc := &service.Service{Store: store, Agents: agents}
+	sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +116,8 @@ func TestLateFirstFrameOfCancelledSayDoesNotBlockEvidence(t *testing.T) {
 	gateway := realtime.NewGateway()
 	gateway.Register("fixture", responseProvider{rt})
 	output := make(chan *v1.CallEvent, 16)
-	m := &Manager{Service: core.Service, Realtime: gateway, Feed: core.FeedSource(), EvidenceWindow: 10 * time.Millisecond}
+	m := &Manager{Service: svc, Gateway: &modelgw.Gateway{Realtime: gateway}, Orchestrator: callorch.Orchestrator{},
+		Feed: feed.Source{Log: log, Live: live.NewMemBus()}, EvidenceWindow: 10 * time.Millisecond}
 	c, err := m.Start(ctx, StartRequest{SessionID: sid, CallID: "call", DeviceID: "phone"}, func(e *v1.CallEvent) error {
 		output <- e
 		return nil
@@ -132,7 +141,7 @@ func TestLateFirstFrameOfCancelledSayDoesNotBlockEvidence(t *testing.T) {
 	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		rows, err := eventlog.ReadAll(ctx, core.Stores.Log, sid, 0)
+		rows, err := eventlog.ReadAll(ctx, log, sid, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

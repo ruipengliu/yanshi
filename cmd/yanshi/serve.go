@@ -32,7 +32,6 @@ import (
 	"yanshi/internal/artifact/fsblob"
 	"yanshi/internal/artifact/s3blob"
 	"yanshi/internal/auth"
-	"yanshi/internal/call"
 	"yanshi/internal/capability"
 	"yanshi/internal/channel"
 	"yanshi/internal/clock"
@@ -43,7 +42,6 @@ import (
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
 	"yanshi/internal/l1/bridge"
-	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
@@ -849,12 +847,11 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 
 	mux := http.NewServeMux()
 	// 本进程同一 Session 的事件流（SSE、Connection 订阅、Call）共用一个读者（延展性评审 §8.2）。
-	source := core.FeedSource()
+	source := core.Calls.Feed
 	feeds := source.Hub
-	calls := &call.Manager{EvidenceText: callhistory.EvidenceText, Service: svc, Realtime: opts.Realtime, Meter: meter, Logger: logger,
-		Feed: source, PlaybackGrace: *callPlaybackGrace}
+	core.Calls.PlaybackGrace = *callPlaybackGrace
 	connGW := &wsgateway.Gateway{Hub: hub, Channel: &channel.Handler{Service: svc, Live: bus, Feeds: feeds,
-		Presence: &presence.Service{Store: b.Presence, Deletions: b.Deletions, Clock: clk}, Push: b.Push, Calls: calls, Clock: clk, Logger: logger}, Logger: logger}
+		Presence: &presence.Service{Store: b.Presence, Deletions: b.Deletions, Clock: clk}, Push: b.Push, Calls: core.Calls, Clock: clk, Logger: logger}, Logger: logger}
 	// 同一条连接兼任 Node 与会话客户端（ADR-0024）；/v1/nodes/connect 是早期路径，保留兼容。
 	mux.Handle("/v1/connect", connGW)
 	mux.Handle("/v1/nodes/connect", connGW)
@@ -865,7 +862,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	mux.Handle("/sdk/yanshi.js", webui.Handler())
 	mux.Handle("GET /readyz", ready)
 	api := &httpapi.Server{Auth: verifier, Service: svc, Outbox: core.Stores.Outbox, Oneshots: core.Oneshots, Live: bus, Nodes: dir, Artifacts: arts, Memory: mems, Usage: b.Usage, Push: b.Push, Feeds: feeds, Faults: injector,
-		Speech: &speech.Service{Gateway: core.ModelGateway, Logger: logger}, Logger: logger,
+		Speech: core.Speech, Logger: logger,
 		ExecutionNegotiation: bridge.StandardProfile(bridge.TierL0Mediated).HTTPHandler(),
 		ExecutionOptions:     core.ExecutionOptions}
 	if core.LoopModels != nil {

@@ -1,47 +1,31 @@
-// Package calltask 将已提交的入口 A 通话工具事实映射到普通任务输入。
+// Package calltask 将通话编排决策交给内核的持久提交与恢复路径。
 package calltask
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"strings"
+
+	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/call/callapi"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 )
 
-const Name = "run_task"
-
-func Input(fact *v1.StreamToolRequested) (string, string) {
-	if fact.GetToolName() != Name {
-		return "", fmt.Sprintf("没有名为 %s 的工具；需要做事时用 %s。", fact.GetToolName(), Name)
-	}
-	var args struct {
-		Task string `json:"task"`
-	}
-	if err := json.Unmarshal(fact.GetParams(), &args); err != nil || strings.TrimSpace(args.Task) == "" {
-		return "", "参数错误：task 不能为空，请写清楚要做什么。"
-	}
-	return args.Task, ""
-}
-
 // Process 处理一条已提交的工具事实；无效请求也必须有持久处置。
-func Process(ctx context.Context, svc *service.Service, sid string, fact *v1.Event) (*service.SubmitResult, error) {
-	text, reply := Input(fact.GetStreamToolRequested())
-	if reply != "" {
+func Process(ctx context.Context, svc *service.Service, sid string, fact *v1.Event, action callapi.ToolAction) (*service.SubmitResult, error) {
+	if action.Input == "" || action.InvalidReply != "" {
 		return svc.RejectCallTool(ctx, sid, fact, v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_INVALID_PARAMS)
 	}
-	return svc.SubmitCallTool(ctx, sid, fact, text)
+	return svc.SubmitCallTool(ctx, sid, fact, action.Input)
 }
 
 // Recover 在没有在线媒体的情况下恢复待处理事实。
-func Recover(ctx context.Context, svc *service.Service, st *session.State, streamID string) (bool, error) {
+func Recover(ctx context.Context, svc *service.Service, st *session.State, streamID string, policy callapi.ToolPolicy) (bool, error) {
 	var changed bool
 	for _, fact := range st.PendingCallToolRequests(streamID) {
-		result, err := Process(ctx, svc, st.SessionID, fact)
+		result, err := Process(ctx, svc, st.SessionID, fact, policy.OnCallFact(proto.CloneOf(fact.GetStreamToolRequested())))
 		if result != nil {
 			changed = true
 		}

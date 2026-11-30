@@ -45,6 +45,8 @@ type StartCallRequest struct {
 	// Model 是实时语音模型引用（provider/model），Voice 是音色。
 	Model string
 	Voice string
+	// OpenMedia 在提交开始事实之前负责配额准入和打开媒体，失败时不会替换已有通话。
+	OpenMedia func(streamID string) error
 }
 
 // CallStart 是记录下来的 Call 开始。
@@ -68,12 +70,16 @@ func (s *Service) StartCall(ctx context.Context, req StartCallRequest) (*CallSta
 	if err != nil {
 		return nil, err
 	}
-	if err := s.CheckQuota(ctx, st, "call"); err != nil {
-		return nil, err
-	}
 	// 开始事件 ID 同时绑定租约、计量和媒体流。
 	streamID, err := s.Store.IDs.ForSession("evt", req.SessionID)
 	if err != nil {
+		return nil, err
+	}
+	if req.OpenMedia != nil {
+		if err := req.OpenMedia(streamID); err != nil {
+			return nil, err
+		}
+	} else if err := s.CheckQuota(ctx, st, "call"); err != nil {
 		return nil, err
 	}
 	started := &v1.Event{Id: streamID, Payload: &v1.Event_CallStarted{CallStarted: &v1.CallStarted{

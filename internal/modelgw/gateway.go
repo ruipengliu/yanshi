@@ -40,9 +40,9 @@ type Admission struct {
 	Stream        Stream
 	OnUsage       func(string, *v1.Usage)
 
-	checked  bool
-	oneshot  string
-	reviewed bool
+	checked         bool
+	oneshot         string
+	authorizedReply bool
 }
 
 // Stream 绑定取消的所有者和执行代次。Generation 为 0 时调用仍随 ctx 取消。

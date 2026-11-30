@@ -38,14 +38,14 @@ func TestCallToolLiveSeeduplex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	core := app.NewCore(app.Memory(clk), app.Options{Clock: clk, Agents: agents, Model: script.Provider{}, Live: live.NewMemBus()})
+	gateway := realtime.NewGateway()
+	gateway.Register("volc", &volc.Provider{APIKey: key})
+	core := app.NewCore(app.Memory(clk), app.Options{Clock: clk, Agents: agents, Model: script.Provider{}, Realtime: gateway, Live: live.NewMemBus()})
 	sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "live", EndUser: "fixture", Agent: "voice"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	gateway := realtime.NewGateway()
-	gateway.Register("volc", &volc.Provider{APIKey: key})
-	manager := &call.Manager{Service: core.Service, Realtime: gateway, Feed: core.FeedSource()}
+	manager := core.Calls
 	audio := make(chan uint64, 256)
 	voice, err := manager.Start(ctx, call.StartRequest{SessionID: sid, CallID: "live", DeviceID: "test"},
 		func(event *v1.CallEvent) error {

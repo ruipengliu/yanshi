@@ -29,9 +29,7 @@ import (
 	"yanshi/internal/delegation"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/extloop"
-	"yanshi/internal/feed"
 	"yanshi/internal/ids"
-	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/live"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/memory"
@@ -346,7 +344,7 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 		loops = extloop.NewRegistry(loopServers(cfg), nil)
 	}
 	opts := app.Options{
-		Loops: loops,
+		Loops: loops, Realtime: cfg.Realtime,
 		Clock: clk, Agents: agents, Oneshots: shots, Model: cfg.provider(), Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
 		SessionKeySecret: []byte("yanshi-eval-session-key-secret-v1"),
 		SandboxTools:     cfg.Sandbox != nil, DefaultTimeout: 10 * time.Minute,
@@ -364,7 +362,7 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 	}}
 	controllerDone := make(chan struct{})
 	in := &instance{clock: clk, queue: st.Queue, cfg: cfg, svc: core.Service, oneshots: core.Oneshots, hub: core.Hub, mems: core.Memory, version: versions, workers: pool, arts: core.Artifacts,
-		calls: &call.Manager{EvidenceText: callhistory.EvidenceText, Service: core.Service, Realtime: cfg.Realtime, Feed: feed.Source{Log: st.Log, Live: opts.Live}, Logger: cfg.Logger}}
+		calls: core.Calls}
 	in.controllerDone = controllerDone
 	var servers []mcpcap.Server
 	crm := slices.ContainsFunc(cases, func(c *Case) bool { return c.Setup.CRM })

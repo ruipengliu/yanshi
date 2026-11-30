@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
 )
@@ -178,8 +179,8 @@ func TestCallInTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := shape(Transcript(st, 0))
-	want := "user:[语音通话] 用户：PPT 第三页写了什么 user:读取 PPT 第三页" + model.FromCallNote +
+	got := shape(Transcript(st, 0, CallRendering{Transcript: callhistory.CallTranscriptText, InputNote: callhistory.FromCallNote}))
+	want := "user:[语音通话] 用户：PPT 第三页写了什么 user:读取 PPT 第三页" + callhistory.FromCallNote +
 		" assistant[c1] tool:c1 user:[语音通话] 语音助手：我去看看……（被用户打断）"
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
@@ -250,7 +251,7 @@ func TestBackgroundInTranscript(t *testing.T) {
 		t.Fatalf("timeout = %q", c)
 	}
 	// 估算与呈现一致：每个事件的估算等于它在 Transcript 中的消息。
-	if n := eventTokens(b.events[12], 100, nil, nil); n != model.EstimateMessage(msgs[6]) {
+	if n := eventTokens(b.events[12], 100, nil, CallRendering{}); n != model.EstimateMessage(msgs[6]) {
 		t.Fatalf("estimate %d, rendered %d", n, model.EstimateMessage(msgs[6]))
 	}
 }

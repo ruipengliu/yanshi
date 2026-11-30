@@ -77,13 +77,13 @@ type DelegationConfig struct {
 	BackgroundAfter time.Duration `yaml:"background_after"`
 }
 
-// CallConfig 是通话中语音模型的配置。语音模型只负责对话；需要能力的工作经 run_task 交给本 AgentDef 的 Run 执行。
+// CallConfig 是通话中语音模型的配置。入口 A 的通话编排器据此选择实时模型、音色与指令。
 type CallConfig struct {
 	// Model 是实时语音模型引用，如 "volc/1.2.6.1"。
 	Model string `yaml:"model"`
 	// Voice 是音色 ID，留空使用提供商的默认音色。
 	Voice string `yaml:"voice"`
-	// Instructions 是语音模型的系统指令（人设、说话风格）；run_task 的用法由工具说明给出。
+	// Instructions 是语音模型的系统指令（人设、说话风格）。
 	Instructions string `yaml:"instructions"`
 }
 

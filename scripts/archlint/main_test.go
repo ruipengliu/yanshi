@@ -37,6 +37,15 @@ func TestForbiddenImports(t *testing.T) {
 		reason  string
 	}
 	cases := []importCase{
+		{"internal/call/call.go", []string{"internal/l1/callorch"}, "L0 核心不得导入 L1"},
+		{"internal/call/calltask/delivery.go", []string{"internal/l1/callorch"}, "L0 核心不得导入 L1"},
+		{"internal/speech/speech.go", []string{"internal/l1/readaloud"}, "L0 核心不得导入 L1"},
+		{"internal/l1/callorch/watch.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
+		{"internal/l1/readaloud/reply.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
+		{"internal/l1/callorch/task.go", []string{"internal/service"}, "L1 语音策略不得导入 L0 服务"},
+		{"internal/l1/callhistory/history.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
+		{"internal/l1/callhistory/facts.go", []string{"internal/service"}, "L1 语音策略不得导入 L0 服务"},
+		{"internal/l1/readaloud/review.go", []string{"internal/service/sub"}, "L1 语音策略不得导入 L0 服务"},
 		{"internal/modelgw/gateway.go", []string{"internal/l1/stdloop"}, "L0 核心不得导入 L1"},
 		{"internal/modelgw/speech.go", []string{"internal/adapter", "internal/adapter/device"}, "L0 核心不得导入能力适配器"},
 		{"internal/l1/stdloop/model.go", []string{"internal/modelgw", "internal/modelgw/sub"}, "L1 不得导入模型流网关实现"},

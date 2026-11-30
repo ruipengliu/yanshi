@@ -429,7 +429,7 @@ message AdapterCapabilitySpec {
    - 整合 `internal/extloop` 模型端点、`internal/runtime` 模型调用、`internal/oneshot` 底层执行、`internal/realtime` 实时语音接入与 `internal/speech` 无状态 ASR/TTS 网关，统一提供同进程 Go 接口及跨进程 HTTP/gRPC 端点（兼容 `/v1/loop/chat/completions` 与新增无状态调用接口），强制 Ed25519 `StepToken`/服务令牌准入、流代次取消、前缀缓存键治理（保持入口 A 系统前缀稳定与工具排序）、已发出增量后禁止提供商透明重试；
    - **P3 实施附注**：`/v1/model/*` 使用 Ed25519 StepToken。gRPC 与调用控制表推迟到 P4，服务令牌准入另行演进。见[模型流网关](model-gateway.md)。
    - **`internal/call` 拆分为 L0 媒体底座与 L1 通话编排**：L0 仅保留全双工音频中转、上行背压、流代次 `generation`、端侧播放确认证据、三段取消、内容安全审核与配额/计量；将 `AgentDef.Call` 与固定 `run_task` 工具绑定、`RecentTurns`（20 轮 / 300 字）上下文裁剪策略、`HoldFor`（20 秒）后台转入阈值、插播排队策略与硬编码中文播报/报错话术全部抽离到 L1/L2 驱动，通话中触发的任意工具均转为标准事实路由到对应 L1 执行器；
-   - **`internal/speech` 拆分为 L0 语音网关与 L1/L2 朗读策略**：L0 只保留无状态 `speech.Provider` 厂商接入、凭据收口、配额校验、匿名化计量及 Session 权限/删除屏障；`speech.Speakable` 的 Markdown 剥离与 `MaxSpeakRunes`（600 字）句末截断策略，以及 `speech.Reply` 默认取最后一条 `AssistantMessage` 文本朗读的产品约定，全部迁出至 L1/L2（由业务按需朗读卡片摘要、调整字数上限或选择音色）。
+   - **`internal/speech` 拆分为 L0 语音网关与 L1/L2 朗读策略**：L0 只保留无状态 `speech.Provider` 厂商接入、凭据收口、配额校验、匿名化计量及 Session 权限/删除屏障；`readaloud.Speakable` 的 Markdown 剥离与 `MaxSpeakRunes`（600 字）句末截断策略，以及 `readaloud.Reply` 默认取最后一条 `AssistantMessage` 文本朗读的产品约定，全部迁出至 L1/L2（由业务按需朗读卡片摘要、调整字数上限或选择音色）。
 3. **树级硬预算两步幂等对账（`internal/usage`）**：
    - 同一受管委托树天然共享同一 `EndUser`（且与配额、用量表同属 `ByEndUser` 分片），采用单分片 `execution_budgets` 表权威仲裁，独立于现行周期费用软配额与匿名化计费；
    - Session 分片与 `EndUser` 分片之间禁止跨库事务，改为两步幂等对账：Session 提交待准入意图 → `execution_budgets` 按 `(root_exec_id, effect_id, dimension)` 幂等预留 → Session 落盘预留决策后再放行执行；仅当效果确证未派发或收到终结消费证据时才释放或结清余额，`Outcome Unknown` 严禁自动退款。
@@ -445,7 +445,7 @@ message AdapterCapabilitySpec {
 | `internal/card` + `internal/askuser` | `interaction` 包（稳定交互 ID、持久防重、过期拒绝、外链拦截与 Redo 失效） | 卡片组件集与 `ask_user` 表单 Schema 迁至 L1/L2 UI SDK | 过渡期内置工具重写为构建在通用交互原语之上的 L1 适配工具；`event.proto` 旧字段标记弃用并保持 wire 兼容 |
 | `internal/agentdef` + `internal/release` + `internal/oneshot` | `biz_version` 染色、固化权限交集上界、无状态模型流网关 | `AgentDef` / `releases.yaml` 灰度分流与 `oneshots/*.yaml` 模板/Schema 修复循环迁至 L1/L2 | 在途执行固定旧版，仅在显式安全点接受 `StateMigrated` 迁移；旧配置加载器在无旧流量并经观察窗口后撤除 |
 | `internal/delegation` | 子会话身份、固化交集上界、`ByEndUser` 树级预算、级联取消与显式 `artifact_refs` 交接 | `agent__*` 命名、全返并行、`background_after` 占位文案与文本正则扫工件迁至 L1/L2 | 入口 A 在 L1 保留 `agent__*` 拓扑封装；入口 B 直接以通用意图表达任意并行/竞速 DAG |
-| `internal/call`（编排部分）+ `internal/speech`（文本策略部分） | L0 保留 `internal/realtime` 与 `speech.Provider` 网关接入、凭据、配额计量、流代次、播放证据、三段取消与写前审核 | `run_task` 绑定、`RecentTurns`（20 轮/300 字）、`HoldFor` 后台策略、插播排队与中文播报文案；`Speakable` Markdown 清洗、600 字截断与 `Reply` 朗读选段迁至 L1/L2 | 过渡期由入口 A 承载默认通话编排与朗读文本策略，保持语音 HTTP/WS 兼容；P3 完成无状态网关切换与黄金路径 2 验收后移除 L0 内硬编码策略 |
+| `internal/call`（编排部分）+ `internal/speech`（文本策略部分） | L0 保留 `internal/realtime` 与 `speech.Provider` 网关接入、凭据、配额计量、流代次、播放证据、三段取消与写前审核 | `run_task` 绑定、`RecentTurns`（20 轮/300 字）、`HoldFor` 后台策略、插播排队与中文播报文案；`Speakable` Markdown 清洗、600 字截断与 `Reply` 朗读选段迁至 L1/L2 | P3 入口 A 经同进程契约注入 `internal/l1/callorch`、`internal/l1/callhistory` 与 `internal/l1/readaloud`，维持语音 HTTP/WS 兼容。跨进程实时接口留待 P4 |
 | `internal/eval` | `internal/tracing`（补 `biz_version`/`exec_epoch`/`effect_id` 因果链）与确定性事件重放底座 | 业务评测集 `evals/`、Judge 打分器与质量基线迁至 L2 | 过渡期保留 `make eval` 守护入口 A 前缀缓存命中与回归，待入口 A 仓库边界重审（ADR-0072）时整体迁出 |
 
 ---

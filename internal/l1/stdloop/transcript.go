@@ -91,7 +91,7 @@ func transcript(step decisionstep.Step) []model.Message {
 			deferUser(&out, &deferred, pending, model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled)))
 		case *v1.Event_CallTranscript:
 			// 双方的话都以用户消息呈现（文本注明说话方）：助手消息只能是模型自己的输出，且不能插在调用与结果之间。
-			deferUser(&out, &deferred, pending, model.TextBlocks(model.CallTranscriptText(p.CallTranscript)))
+			deferUser(&out, &deferred, pending, model.TextBlocks(callhistory.CallTranscriptText(p.CallTranscript)))
 		case *v1.Event_StreamEvidenceRecorded:
 			if text := callhistory.EvidenceText(p.StreamEvidenceRecorded); text != "" {
 				deferUser(&out, &deferred, pending, model.TextBlocks(text))
@@ -140,7 +140,11 @@ func modelVisible(m *v1.AssistantMessage) ([]*v1.ContentBlock, []*v1.ToolCall) {
 // inputBlocks 是一条输入在模型上下文中的内容（model.InputBlocks）。后台调用的了结带着设备返回的内容，与调用结果一样
 // 截断到 maxToolResult（ADR-0035）。
 func inputBlocks(input []*v1.ContentBlock, fromCall string, maxToolResult int) []*v1.ContentBlock {
-	return model.InputBlocks(truncateInput(input, maxToolResult), fromCall)
+	blocks := model.InputBlocks(truncateInput(input, maxToolResult))
+	if fromCall != "" {
+		blocks = append(slices.Clip(blocks), model.TextBlocks(callhistory.FromCallNote)...)
+	}
+	return blocks
 }
 
 // truncateInput 返回把其中后台调用结果的内容截断后的输入；没有后台调用结果时原样返回。

@@ -167,55 +167,16 @@ func CardActionText(a *v1.CardAction) string {
 	return b.String()
 }
 
-// CallEvidenceText 把持久化的播放事实转换为业务上下文；空字符串表示省略。
-type CallEvidenceText func(*v1.StreamEvidenceRecorded) string
-
-// CallPlaybackLabel 是新助手转写的播放标记，历史转写前缀保持不变。
-func CallPlaybackLabel(t *v1.CallTranscript) string {
-	if t.GetRole() != "assistant" {
-		return ""
-	}
-	switch t.GetPlayback() {
-	case v1.CallTranscript_PLAYBACK_CONFIRMED:
-		return "（播放已确认）"
-	case v1.CallTranscript_PLAYBACK_UNVERIFIED:
-		return "（播放未确认）"
-	}
-	return ""
-}
-
-// CallTranscriptText 把 Call 中的一句话呈现为给模型看的文本（docs/design/m3-call.md §4）：
-// 通话内容以用户消息的形式进入上下文，前缀注明来自语音通话与说话的一方。
-func CallTranscriptText(t *v1.CallTranscript) string {
-	who := "用户"
-	if t.GetRole() == "assistant" {
-		who = "语音助手"
-	}
-	text := t.GetText()
-	if t.GetInterrupted() {
-		text += "……（被用户打断）"
-	}
-	return fmt.Sprintf("[语音通话] %s%s：%s", who, CallPlaybackLabel(t), text)
-}
-
-// FromCallNote 附在 Call 中派生的任务之后（docs/design/m3-call.md §5）：任务由通话中的语音助手转述，
-// 最终回复会被朗读给用户。
-const FromCallNote = "\n[这条任务由语音通话中的语音助手转述，你的最终回复会被朗读给用户：用一两句口语说出结果，不要用 Markdown、列表、表格或链接；细节已经保存在对话中时，提一句即可]"
-
-// InputBlocks 是一条输入在模型上下文中的内容：Call 派生的输入后附 FromCallNote；后台调用的了结展开为
-// BackgroundResultBlocks（提供商、估算与压缩摘要因此只见到文本与媒体）。
-func InputBlocks(input []*v1.ContentBlock, fromCall string) []*v1.ContentBlock {
+// InputBlocks 展开输入中的后台调用了结，使提供商只看到标准内容块。
+func InputBlocks(input []*v1.ContentBlock) []*v1.ContentBlock {
 	for i, b := range input {
 		if r := b.GetBackgroundResult(); r != nil {
 			out := slices.Clone(input[:i])
 			out = append(out, BackgroundResultBlocks(r)...)
-			return InputBlocks(append(out, input[i+1:]...), fromCall)
+			return InputBlocks(append(out, input[i+1:]...))
 		}
 	}
-	if fromCall == "" {
-		return input
-	}
-	return append(slices.Clip(input), TextBlocks(FromCallNote)...)
+	return input
 }
 
 // BackgroundResultBlocks 把后台调用的了结（ADR-0035）呈现为给模型看的内容：设备离线时转入后台的调用，后来有了结果或到期。

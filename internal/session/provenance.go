@@ -132,7 +132,7 @@ func resultPieces(m *v1.ToolResult, external, question bool) []Piece {
 	case m.GetBackgrounded() != nil:
 		// 转入后台的占位结果由平台写成，不含设备的内容（ADR-0035）。
 	case m.GetFromCall() != "":
-		// 语音模型转述的回答（run_task 恰好回答了提问）。
+		// 语音模型转述的回答（经通话工具提交）。
 		out = append(out, Piece{From: FromRelay, Text: blockText(m.GetContent()), Result: m})
 	case external && !m.GetAttested():
 		out = append(out, Piece{From: FromExternal, Text: blockText(m.GetContent()), Result: m})

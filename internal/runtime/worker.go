@@ -80,7 +80,7 @@ type Config struct {
 	Loops Loops
 	// Compactor 生成上下文压缩摘要；nil 时使用以 Model 为后端的 ModelCompactor。
 	Compactor        Compactor
-	CallEvidenceText model.CallEvidenceText
+	CallRendering    CallRendering
 	RecoverCallTools func(context.Context, *session.State) (bool, error)
 	Catalog          *capability.Catalog
 	Dispatch         Dispatcher

@@ -180,7 +180,7 @@ _Avoid_: 重试、执行实例
 _Avoid_: Event、Event 日志
 
 **Call（通话）**:
-Session 内的一段全双工实时音视频交互；当前基线中耗时工作经 `run_task` 派生 Run（ADR-0027），音频不进日志、转写进日志。按 ADR-0073，热路径音频与流式文本须携带流代次（Generation）与片段序，严格区分已生成、已送达、终端确认已播放与断线可能已播区间，并剥离对单一 `run_task` 与内置 `AgentDef` 的绑定。代码中"调用"（call_id、ToolCall、`session.Call`）指一次 Capability 调用，与 Call 无关：表示通话的标识符一律带 Call 前缀（`CallStarted`、`CallEvent`、`State.ActiveCall`、`from_call`）。
+Session 内的一段全双工实时音视频交互。网关在 L0 中转媒体、记录播放证据并投递通话工具事实。入口 A 在 L1 选择通话上下文、注册 `run_task` 并编排任务结果（ADR-0027、ADR-0076）。代码中"调用"（call_id、ToolCall、`session.Call`）指一次 Capability 调用，与 Call 无关：表示通话的标识符一律带 Call 前缀（`CallStarted`、`CallEvent`、`State.ActiveCall`、`from_call`）。
 _Avoid_: 实时会话、语音模式、Live
 
 **流代次（Stream Generation）**:
@@ -188,6 +188,9 @@ _Avoid_: 实时会话、语音模式、Live
 
 **播放证据（Playback Evidence）**:
 以源音频采样为单位，分别记录生成、发送、终端接收、确认已播与可能已播的水位。水位缺省表示无证据，零表示已知为零。句段须经审核，并有证据证明完整播放。[ADR-0076](docs/adr/0076-stream-generation-and-playback-evidence.md)
+
+**通话媒体计划（MediaPlan）**:
+L1 通话编排器从授权事实与公开配置选择的实时模型、音色、工具与初始历史。L0 核验模型准入，通过模型流网关打开媒体会话。
 
 **通话工具回执（StreamToolSettled）**:
 当前通话中未被接受的工具请求的持久终态。按流标识、代次和提供商工具调用 ID 绑定已有请求。工具请求被接受时，派生输入事件的因果引用就是回执。[ADR-0076](docs/adr/0076-stream-generation-and-playback-evidence.md)

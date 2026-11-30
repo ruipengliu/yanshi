@@ -1,10 +1,5 @@
 // Package call 中转 Call（全双工语音通话，docs/design/m3-call.md，ADR-0027）：设备经 Connection 送来麦克风音频，
 // 这里按实时节奏转给语音模型，并把播放证据与符合条件的转写经 service 写入日志。
-//
-// 语音模型只有一个工具 run_task：需要能力的工作交给 Session 的 Agent 作为后台 Run 执行（ADR-0005）。
-// 短任务在工具调用挂起期间完成，结果作为工具结果交还模型，由它自然地说出；长任务先回答"在后台进行"，
-// 结束后由这里在通话空闲时播报。Run 等待审批或提问时同样告知模型或播报。
-//
 // 媒体状态随网关进程退出，由通话租约触发保守结清。
 package call
 
@@ -16,28 +11,26 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/call/callapi"
 	"yanshi/internal/feed"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw"
 	"yanshi/internal/moderation"
 	"yanshi/internal/realtime"
 	"yanshi/internal/service"
-	"yanshi/internal/session"
 	"yanshi/internal/usage"
 )
 
+type Orchestrator = callapi.Orchestrator
+
 type Manager struct {
-	Service  *service.Service
-	Realtime *realtime.Gateway
-	// Feed 用于跟随 Session 的日志：派生 Run 的进展、Call 被取代或 Session 被关闭。
-	Feed  feed.Source
-	Meter *usage.Meter
-	// HoldFor 是 run_task 挂起等待 Run 结果的时长，默认 20 秒：短任务的结果由模型自然地说出；
-	// 超过它先回答"在后台进行"，结束后再播报。实测挂起 30 秒模型仍正常回复。
-	HoldFor time.Duration
+	Service      *service.Service
+	Gateway      *modelgw.Gateway
+	Orchestrator Orchestrator
+	Feed         feed.Source
 	// MaxBacklog 是上行音频积压的上限（帧），默认 15（300 ms）：网络抖动后积压的音频超出时丢弃最旧的，
 	// 使对话延迟有界。
 	MaxBacklog int
@@ -45,7 +38,6 @@ type Manager struct {
 	EvidenceWindow time.Duration
 	// PlaybackGrace 是估算播放结束时给排队和传输留出的宽限，默认 1 秒。
 	PlaybackGrace time.Duration
-	EvidenceText  model.CallEvidenceText
 	Logger        *slog.Logger
 }
 
@@ -54,13 +46,6 @@ func (m *Manager) log() *slog.Logger {
 		return slog.New(slog.DiscardHandler)
 	}
 	return m.Logger
-}
-
-func (m *Manager) holdFor() time.Duration {
-	if m.HoldFor == 0 {
-		return 20 * time.Second
-	}
-	return m.HoldFor
 }
 
 var (
@@ -89,20 +74,52 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 	if err != nil {
 		return nil, err
 	}
-	cfg := def.Call
-	if cfg.Model == "" || m.Realtime == nil || !m.Realtime.Has(cfg.Model) {
+	if m.Orchestrator == nil || !m.Gateway.HasRealtime(def.Call.Model) {
 		return nil, ErrNotSupported
 	}
-	rt, err := m.Realtime.Open(ctx, cfg.Model, realtime.Config{Instructions: cfg.Instructions, Voice: cfg.Voice,
-		Tools: []realtime.Tool{RunTaskTool}, History: RecentTurns(st, maxHistoryTurns, m.EvidenceText)})
-	if err != nil {
-		m.log().Warn("realtime open failed", "session", req.SessionID, "model", cfg.Model, "err", err)
-		return nil, fmt.Errorf("%w: %v", ErrProvider, err)
+	view := callapi.CallView{Model: def.Call.Model, Voice: def.Call.Voice, Instructions: def.Call.Instructions}
+	if st.Compaction != nil {
+		view.Compaction = &v1.ContextCompacted{Summary: model.TextBlocks(model.Text(st.Compaction.GetSummary()))}
 	}
+	for _, e := range st.History {
+		if fact := historyEvent(e); fact != nil {
+			view.History = append(view.History, fact)
+		}
+	}
+	plan := m.Orchestrator.Prepare(view)
+	if plan.Model == "" {
+		return nil, ErrNotSupported
+	}
+	a := modelgw.Admission{
+		Scope: usage.Scope{SessionID: req.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
+		Agent: def.Name + "@" + def.Version, AllowedModels: []string{def.Call.Model},
+	}
+	// 请求取消只控制握手。接通后由媒体持有者负责关闭网关会话。
+	mediaCtx, stopMedia := context.WithCancel(context.WithoutCancel(ctx))
+	stopHandshake := context.AfterFunc(ctx, stopMedia)
+	defer stopHandshake()
+	var rt realtime.Session
 	cs, err := m.Service.StartCall(ctx, service.StartCallRequest{SessionID: req.SessionID, CallID: req.CallID,
-		DeviceID: req.DeviceID, Model: cfg.Model, Voice: cfg.Voice})
+		DeviceID: req.DeviceID, Model: plan.Model, Voice: plan.Config.Voice,
+		OpenMedia: func(streamID string) error {
+			a.Stream = modelgw.Stream{Key: streamID, SessionID: req.SessionID}
+			opened, openErr := m.Gateway.OpenRealtime(mediaCtx, a, plan.Model, plan.Config)
+			rt = opened
+			switch {
+			case openErr == nil, errors.Is(openErr, usage.ErrExceeded):
+				return openErr
+			case errors.Is(openErr, modelgw.ErrDeleted):
+				return service.ErrNotFound
+			default:
+				m.log().Warn("realtime open failed", "session", req.SessionID, "model", plan.Model, "err", openErr)
+				return fmt.Errorf("%w: %v", ErrProvider, openErr)
+			}
+		}})
 	if err != nil {
-		rt.Close()
+		stopMedia()
+		if rt != nil {
+			rt.Close()
+		}
 		return nil, err
 	}
 	// 从 CallStarted 之后跟随日志（写入后的投影，而不是重新加载：那可能已跨过此后的取代或关闭）。
@@ -111,19 +128,19 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 	if backlog == 0 {
 		backlog = 15
 	}
-	c := &Call{m: m, sid: req.SessionID, id: req.CallID, meterID: cs.MeterID, model: cfg.Model, agent: def.Name + "@" + def.Version,
-		scope: usage.Scope{SessionID: req.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
-		rt:    rt, out: out, outCancel: req.Cancelled, backlog: backlog,
+	c := &Call{m: m, sid: req.SessionID, id: req.CallID, meterID: cs.MeterID, businessLine: a.Scope.BusinessLine,
+		rt: rt, out: out, outCancel: req.Cancelled, backlog: backlog,
 		terminalID: req.DeviceID, features: req.Features,
 		evidenceWake: make(chan struct{}, 1), evidenceDone: make(chan struct{}),
 		responseIDs: map[string]struct{}{}, remoteCancels: map[string]*remoteCancel{}, writes: make(chan func(), 64), drained: make(chan struct{}), done: make(chan struct{}),
-		runs: map[string]*runState{}, watches: map[string]*watch{}, changed: make(chan struct{})}
-	c.ctx, c.cancel = context.WithCancel(context.WithoutCancel(ctx))
+		replies: m.Orchestrator.Replies()}
+	c.ctx, c.cancel = mediaCtx, stopMedia
 	c.wctx, c.wcancel = context.WithCancel(context.WithoutCancel(ctx))
+	c.observer = m.Orchestrator.Attach(c.ctx, runSeed(st), mediaOutput{c})
 	metrics.CallsActive.Inc()
 	c.wg.Add(5)
 	go c.writeEvidence()
-	c.send(&v1.CallEvent{Kind: &v1.CallEvent_Ready{Ready: &v1.CallReady{Model: cfg.Model, Voice: cfg.Voice,
+	c.send(&v1.CallEvent{Kind: &v1.CallEvent_Ready{Ready: &v1.CallReady{Model: plan.Model, Voice: plan.Config.Voice,
 		InputSampleRate: realtime.InputSampleRate, OutputSampleRate: realtime.OutputSampleRate,
 		StreamId: cs.MeterID, EffectiveFeatures: req.Features}}})
 	go c.pace()
@@ -134,76 +151,19 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 	return c, nil
 }
 
-const maxHistoryTurns = 20
-
-// RecentTurns 是放入语音模型上下文的近期对话：用户的输入、助手的回复与之前通话中的话（不含调用与结果），
-// 每句至多 300 字。之前的对话被压缩过时，以摘要开头。
-func RecentTurns(st *session.State, n int, evidenceText ...model.CallEvidenceText) []realtime.Turn {
-	clip := func(s string) string {
-		s = strings.TrimSpace(s)
-		if utf8.RuneCountInString(s) > 300 {
-			s = string([]rune(s)[:300]) + "……"
-		}
-		return s
-	}
-	var turns []realtime.Turn
-	add := func(role, text string) {
-		if text = clip(text); text != "" {
-			turns = append(turns, realtime.Turn{Role: role, Text: text})
-		}
-	}
-	for _, e := range st.History {
-		switch p := e.GetPayload().(type) {
-		case *v1.Event_RunRequested:
-			if p.RunRequested.GetFromCall() == "" {
-				add("user", textOf(p.RunRequested.GetInput()))
-			}
-		case *v1.Event_Steered:
-			if p.Steered.GetFromCall() == "" {
-				add("user", textOf(p.Steered.GetInput()))
-			}
-		case *v1.Event_AssistantMessage:
-			add("assistant", textOf(p.AssistantMessage.GetContent()))
-		case *v1.Event_CallTranscript:
-			add(p.CallTranscript.GetRole(), model.CallPlaybackLabel(p.CallTranscript)+p.CallTranscript.GetText())
-		case *v1.Event_StreamEvidenceRecorded:
-			if len(evidenceText) > 0 && evidenceText[0] != nil {
-				add("user", evidenceText[0](p.StreamEvidenceRecorded))
-			}
-		}
-	}
-	if len(turns) > n {
-		turns = turns[len(turns)-n:]
-	}
-	if c := st.Compaction; c != nil {
-		turns = append([]realtime.Turn{{Role: "user", Text: "（之前对话的摘要）" + clip(textOf(c.GetSummary()))}}, turns...)
-	}
-	return turns
-}
-
-func textOf(blocks []*v1.ContentBlock) string {
-	var b strings.Builder
-	for _, x := range blocks {
-		b.WriteString(x.GetText().GetText())
-	}
-	return b.String()
-}
-
 // Call 是一个进行中的 Call。
 type Call struct {
 	m       *Manager
 	sid, id string
-	// meterID 是计量标识（service.CallStart.MeterID），每轮的用量记为 "call_<meterID>/<轮次>"。
-	meterID    string
-	model      string
-	agent      string
-	scope      usage.Scope
-	rt         realtime.Session
-	out        func(*v1.CallEvent) error
-	outCancel  func(*v1.StreamCancelled) error
-	backlog    int
-	terminalID string
-	features   *v1.StreamFeatures
+	// meterID 是 CallStarted 的事件 ID，绑定媒体流与计量。
+	meterID      string
+	businessLine string
+	rt           realtime.Session
+	out          func(*v1.CallEvent) error
+	outCancel    func(*v1.StreamCancelled) error
+	backlog      int
+	terminalID   string
+	features     *v1.StreamFeatures
 
 	// ctx 是媒体与任务的上下文，结束时立即取消；wctx 是写入转写的上下文，结束时等已收下的转写写完（有界）再取消。
 	ctx     context.Context
@@ -221,7 +181,6 @@ type Call struct {
 	// evidence 与各窗口的进展由 mu 保护。
 	evidence       []*response
 	evidenceFailed bool
-	turns          int
 
 	// 输出与封代共用一把锁。持有 outputMu 时可短暂取得 mu，网络写入不持有 mu。
 	outputMu                   sync.Mutex
@@ -233,19 +192,16 @@ type Call struct {
 	// buf 是尚未转发的上行音频。
 	buf   []byte
 	muted bool
-	// resp 是正在进行的回复；toolsPending 是挂起的工具调用数；speak 是等通话空闲时播报的内容。
+	// resp 是正在进行的回复；toolsPending 是挂起的工具调用数。
 	resp           *response
 	toolGeneration toolGeneration
 	toolsPending   int
 	toolCallbacks  map[toolCallbackKey]struct{}
 	toolWaiters    map[string]toolWaiter
-	speak          []string
-	// runs 是跟随日志得到的、本 Call 开始之后各 Run 的进展；watches 是派生任务所在的 Run。
-	runs    map[string]*runState
-	watches map[string]*watch
-	// changed 在 runs 更新时关闭并换新，唤醒等待的 watch。
-	changed chan struct{}
-	ended   bool
+	ended          bool
+
+	observer callapi.Observer
+	replies  callapi.ToolReplies
 }
 
 type response struct {
@@ -471,10 +427,11 @@ func (c *Call) listen() {
 			}
 		case realtime.ToolCall:
 			c.toolCall(ev)
-		case realtime.UsageReport:
-			c.turns++
-			c.meter(ev.Usage, fmt.Sprintf("call_%s/%d", c.meterID, c.turns))
 		case realtime.Failed:
+			if errors.Is(ev.Err, usage.ErrExceeded) {
+				c.End(service.CallEndQuota)
+				return
+			}
 			c.m.log().Warn("realtime session failed", "session", c.sid, "call", c.id, "err", ev.Err)
 			c.End(service.CallEndProvider)
 			return
@@ -628,7 +585,7 @@ func (c *Call) responseDone(id string) {
 		c.End(service.CallEndDisconnected)
 		return
 	}
-	c.flushSpeech()
+	c.notifyIdle()
 }
 
 // record 把一句话交给写入协程（按顺序写日志）。
@@ -671,7 +628,7 @@ func (c *Call) write(t *v1.CallTranscript) {
 		c.m.log().Info("call transcript blocked", "session", c.sid, "call", c.id, "role", t.GetRole(), "err", err)
 		c.cancelOutput(0, "", "moderation", true, started, nil)
 		if t.GetRole() == "user" {
-			c.speakNow(moderation.Refusal)
+			c.speakNow(c.replies.TranscriptBlocked)
 		}
 	case errors.Is(err, service.ErrConflict), errors.Is(err, service.ErrNotFound):
 		c.end(c.endedReason(), false)
@@ -694,35 +651,28 @@ func (c *Call) endedReason() string {
 	return service.CallEndReplaced
 }
 
-func (c *Call) meter(u realtime.Usage, id string) {
-	if c.m.Meter != nil {
-		c.m.Meter.Call(c.ctx, c.scope, id, c.agent, c.model, usage.CallTokens{InputText: u.InputText, InputAudio: u.InputAudio,
-			CachedInput: u.CachedInput, OutputText: u.OutputText, OutputAudio: u.OutputAudio}, time.Now())
-	}
-	// 配额在通话中用尽时挂断（与 Run 在下一次模型调用前检查相同）。
-	q := c.m.Service.Quotas
-	if q.Enabled(c.scope.BusinessLine) {
-		p, err := q.Check(c.ctx, c.scope.BusinessLine, c.scope.EndUser, time.Now())
-		if err == nil && p != nil {
-			c.End(service.CallEndQuota)
-		}
-	}
+// speakNow 立即申请播报；是否已播放由后续播放证据决定。
+func (c *Call) speakNow(text string) {
+	c.say(text, nil, false)
 }
 
-// speakNow 立即让模型朗读 text，转写随对应的播放证据结清。
-func (c *Call) speakNow(text string) {
+func (c *Call) say(text string, context []realtime.Turn, idleOnly bool) bool {
 	started := time.Now()
 	c.outputMu.Lock()
 	c.mu.Lock()
-	if c.ended {
+	busy := c.toolsPending > 0 || c.resp != nil && !c.resp.done && !c.resp.cancelled
+	if c.ended || text == "" || idleOnly && busy {
 		c.mu.Unlock()
 		c.outputMu.Unlock()
-		return
+		return false
 	}
 	cancelled := c.sealLocked(0, "", "replaced")
 	c.resp = &response{sayText: text}
 	c.mu.Unlock()
 	outErr := c.writeCancellation(cancelled, started)
+	if len(context) != 0 {
+		_ = c.rt.AddContext(context)
+	}
 	err := c.rt.Say(text)
 	c.outputMu.Unlock()
 	if outErr != nil {
@@ -730,27 +680,23 @@ func (c *Call) speakNow(text string) {
 	} else if err != nil {
 		c.End(service.CallEndProvider)
 	}
+	return true
 }
 
-// enqueueSpeech 在通话空闲（没有进行中的回复与挂起的工具调用）时播报 text；忙时排队。
-func (c *Call) enqueueSpeech(text string) {
-	c.mu.Lock()
-	c.speak = append(c.speak, text)
-	c.mu.Unlock()
-	c.flushSpeech()
-}
-
-func (c *Call) flushSpeech() {
-	c.mu.Lock()
-	if c.resp != nil && !c.resp.done && !c.resp.cancelled || c.toolsPending > 0 || len(c.speak) == 0 || c.ended {
-		c.mu.Unlock()
-		return
+func (c *Call) notifyIdle() {
+	if c.observer != nil {
+		c.observer.OnTurnIdle()
 	}
-	text := c.speak[0]
-	c.speak = c.speak[1:]
-	c.resp = &response{}
-	c.mu.Unlock()
-	// 后台结果是给语音模型的新信息，播放记录随对应代次结清。
-	_ = c.rt.AddContext([]realtime.Turn{{Role: "user", Text: "（后台任务有了新进展）"}, {Role: "user", Text: text}})
-	c.speakNow(text)
+}
+
+type mediaOutput struct{ c *Call }
+
+func (m mediaOutput) ToolResult(toolCallID, text string) { m.c.toolResult(toolCallID, text) }
+
+func (m mediaOutput) TaskStatus(runID, status string) {
+	m.c.send(&v1.CallEvent{Kind: &v1.CallEvent_Task{Task: &v1.CallTask{RunId: runID, Status: status}}})
+}
+
+func (m mediaOutput) TrySay(text string, context []realtime.Turn) bool {
+	return m.c.say(text, context, true)
 }
