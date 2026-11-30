@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
 	"yanshi/sdk/go/orchestrator"
@@ -32,6 +33,7 @@ func (l Loop) PrepareExecution(ctx context.Context, step decisionstep.Step) (dec
 		return decisionstep.Plan{}, errors.New("standard loop requires an allowed model")
 	}
 	req := &model.Request{Model: models[0], System: step.Instructions, Messages: transcript(step), Tools: step.Tools}
+	decisionstep.HideSourceBindings(req.Messages)
 	if step.Tools == nil {
 		for _, cap := range step.Request.GetCapabilities() {
 			req.Tools = append(req.Tools, model.ToolSpec{
@@ -58,6 +60,7 @@ func (l Loop) DecideExecution(ctx context.Context, step decisionstep.Step, plan 
 	if response == nil {
 		return nil, errors.New("empty model response")
 	}
+	bindSourceWrites(step, response)
 	return &decisionstep.Result{Response: response, Proposal: newProposal(step.Request, len(response.ToolCalls) != 0)}, nil
 }
 
@@ -110,6 +113,23 @@ func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Prop
 	if err := l.applyValidSummary(ctx, &step); err != nil {
 		return nil, err
 	}
+	// 原生执行后续的 NewFacts 从消费水位开始，检查点中的转录无法重建原始事件序号。
+	if slices.ContainsFunc(req.GetCapabilities(), func(c *v1.CapabilitySummary) bool {
+		return c.GetCapabilityId() == capname.MemorySaveCapability
+	}) {
+		step.SourceRunID = checkpoint.GetRunId()
+		for _, f := range req.GetNewFacts() {
+			if started := f.GetExecutionStarted(); step.SourceRunID == "" && started.GetExecId() == req.GetExecId() {
+				step.SourceRunID = started.GetRunId()
+			}
+			if parent := f.GetSessionCreated().GetParent(); parent != nil {
+				step.DelegatedInputID = "delegate_" + parent.GetCallId()
+			}
+		}
+		if err := json.Unmarshal(checkpoint.GetState(), &step.SourceTexts); err != nil {
+			step.SourceTexts = nil
+		}
+	}
 	plan, err := l.PrepareExecution(ctx, step)
 	if err != nil {
 		return nil, err
@@ -125,10 +145,10 @@ func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Prop
 	if step.Compaction != nil {
 		messages = messages[1:]
 	}
-	return wireProposal(req, messages, result)
+	return wireProposal(req, messages, result, step.SourceRunID, sourceTexts(step))
 }
 
-func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decisionstep.Result) (*v1.Proposal, error) {
+func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decisionstep.Result, sourceRunID string, sources []decisionstep.SourceText) (*v1.Proposal, error) {
 	p := result.Proposal
 	p.BizStateVersion = snapshotVersion
 	if len(result.Response.Content) > 0 {
@@ -152,6 +172,12 @@ func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decis
 		return p, nil
 	}
 	checkpoint := &v1.LoopStepRequest{StateVersion: p.GetProposalId()}
+	if sourceRunID != "" {
+		checkpoint.RunId = sourceRunID
+		if len(sources) != 0 {
+			checkpoint.State, _ = json.Marshal(sources)
+		}
+	}
 	for _, m := range messages {
 		checkpoint.Messages = append(checkpoint.Messages, &v1.LoopMessage{
 			Role: string(m.Role), Content: m.Content, ToolCalls: m.ToolCalls, ToolCallId: m.ToolCallID,
@@ -169,20 +195,28 @@ func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decis
 			CapabilityVersion: version, ParamsJson: []byte(call.GetArgumentsJson()),
 		}
 		meta := req.GetOptionalMeta()
+		if call.GetSourceBinding() != nil && meta["recipient."+call.GetCapability()] == "memory" {
+			intent.SourceBinding = call.GetSourceBinding()
+			intent.ModelParamsJson = intent.GetParamsJson()
+			intent.ParamsJson = []byte(call.GetSourceBoundArgumentsJson())
+		}
 		if err := orchestrator.BindIntent(intent, orchestrator.EffectTarget{
 			Recipient: meta["recipient."+call.GetCapability()], Resource: meta["resource."+call.GetCapability()],
-			Texts: []string{call.GetArgumentsJson()},
+			Texts: []string{string(intent.GetParamsJson())},
 		}); err != nil {
 			return nil, err
 		}
 		p.Intents = append(p.Intents, intent)
 		p.Control.EffectIds = append(p.Control.EffectIds, id)
-		copy := proto.CloneOf(call)
-		copy.CallId = id
-		assistant.ToolCalls = append(assistant.ToolCalls, copy)
+		assistant.ToolCalls = append(assistant.ToolCalls, &v1.ToolCall{CallId: id, Capability: call.GetCapability(), ArgumentsJson: call.GetArgumentsJson()})
 	}
 	checkpoint.Messages = append(checkpoint.Messages, assistant)
-	raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(checkpoint)
+	marshal := proto.MarshalOptions{Deterministic: true}
+	raw, err := marshal.Marshal(checkpoint)
+	if err == nil && len(raw) > 64<<10 && checkpoint.GetRunId() != "" {
+		checkpoint.State, checkpoint.RunId = nil, ""
+		raw, err = marshal.Marshal(checkpoint)
+	}
 	if err != nil || len(raw) > 64<<10 {
 		return nil, errors.New("standard loop snapshot exceeds inline limit")
 	}

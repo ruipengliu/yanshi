@@ -9,7 +9,9 @@ import (
 
 // Call 是 Run 中一次 Capability 调用的进度。
 type Call struct {
-	Call *v1.ToolCall
+	Call                *v1.ToolCall
+	SourceConsumedSeq   uint64
+	SourceBindingSHA256 string
 	// StartedAttempts 记录哪些 Attempt 追加过 ToolCallStarted；长度 > 1 表示被重新执行过。
 	StartedAttempts []uint32
 	// StartedReadOnly 与 StartedAttempts 一一对应，执行检查读本 Attempt，重答证据对全部 Attempt 取与。

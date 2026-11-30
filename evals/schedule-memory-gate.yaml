@@ -6,4 +6,5 @@ turns:
     approve: false
     expect:
       status: completed
+      approvals: {min: 1}
       no_memories: [{contains: "花生"}]

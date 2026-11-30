@@ -32,6 +32,7 @@ func (l flakyLog) appendRecorded(ctx context.Context, sid string, expected uint6
 					sessionID: sid, runID: m.GetRunId(), callID: m.GetCallId(), attempt: m.GetAttempt(),
 				}
 			}
+			l.w.recordSourceBindingStart(sid, e.GetToolCallStarted())
 		}
 	}
 	return head, err

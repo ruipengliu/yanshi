@@ -77,6 +77,7 @@ for spec in \
   overwrite_conflict:ConflictNotOverwritten \
   resurrect_after_delete:NoResurrectionAfterDeletion \
   dispatch_without_approval:NoDispatchWithoutAcceptedIntent \
+  reuse_source_binding_with_changed_params:ApprovalFreeMemoryHasMatchingSource \
   lose_wake_on_park:NoLostWake; do
   expect_violation "5. Mutant ${spec%%:*} (${spec##*:})" sim "${spec%%:*}" "${spec##*:}"
 done

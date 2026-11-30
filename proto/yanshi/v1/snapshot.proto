@@ -67,6 +67,7 @@ message ExecutionSnapshot {
   repeated string wait_effect_ids = 13;
   google.protobuf.Timestamp resume_at = 14;
   string failure_code = 15;
+  string source_run_id = 16;
 }
 
 message EffectStateSnapshot {
@@ -149,6 +150,8 @@ message CallSnapshot {
   bool background = 8;
   // 与 started_attempts 一一对应，保留接管前的证据，不能用后来的声明覆盖。
   repeated bool started_read_only = 9;
+  uint64 source_consumed_seq = 10;
+  string source_binding_sha256 = 11;
 }
 
 message ApprovalSnapshot {

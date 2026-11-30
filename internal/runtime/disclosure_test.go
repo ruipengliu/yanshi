@@ -28,22 +28,25 @@ import (
 )
 
 type memoryDisclosureModel struct {
-	firstCall *v1.ToolCall
-	inputs    []*model.Request
+	firstCalls []*v1.ToolCall
+	inputs     []*model.Request
 }
 
 func (m *memoryDisclosureModel) Generate(_ context.Context, req *model.Request, _ func(model.Delta)) (*model.Response, error) {
 	m.inputs = append(m.inputs, req)
-	if m.firstCall != nil && len(m.inputs) == 1 {
-		return &model.Response{ToolCalls: []*v1.ToolCall{m.firstCall}}, nil
+	if len(m.firstCalls) != 0 && len(m.inputs) == 1 {
+		return &model.Response{ToolCalls: m.firstCalls}, nil
 	}
 	return &model.Response{Content: model.TextBlocks("已回复")}, nil
 }
 
-func runWithMemoryDisclosure(t *testing.T, core *app.Core, worker *runtime.Worker, sid string) *session.State {
+func runWithMemoryDisclosure(t *testing.T, core *app.Core, worker *runtime.Worker, sid string, input ...*v1.ContentBlock) *session.State {
 	t.Helper()
 	ctx := t.Context()
-	run, err := core.Service.Submit(ctx, sid, model.TextBlocks("请根据已知信息回答"))
+	if len(input) == 0 {
+		input = model.TextBlocks("请根据已知信息回答")
+	}
+	run, err := core.Service.Submit(ctx, sid, input)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +88,7 @@ func TestGrantedMemoryAllowsLocalRepliesAcrossRuns(t *testing.T) {
 				}
 				modeler := &memoryDisclosureModel{}
 				if search {
-					modeler.firstCall = &v1.ToolCall{Capability: "memory_search", ArgumentsJson: `{"query":""}`}
+					modeler.firstCalls = []*v1.ToolCall{{Capability: "memory_search", ArgumentsJson: `{"query":""}`}}
 				}
 				core := app.NewCore(stores, app.Options{Clock: clk, Agents: agents, Model: modeler,
 					HealthAllowed: func(bl string) bool { return bl == "origin" }})
@@ -193,8 +196,8 @@ func TestWorkerPassesDisclosureTighteningToMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	modeler := &memoryDisclosureModel{firstCall: &v1.ToolCall{Capability: "memory_save",
-		ArgumentsJson: `{"category":"preference","content":"喜欢读小说"}`}}
+	modeler := &memoryDisclosureModel{firstCalls: []*v1.ToolCall{{Capability: "memory_save",
+		ArgumentsJson: `{"category":"preference","content":"喜欢读小说"}`}}}
 	core := app.NewCore(app.Memory(clk), app.Options{Clock: clk, Agents: agents, Model: modeler,
 		DisclosureHooks: []policy.RiskHook{tightenMemoryWorkerOnly{}}})
 	sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a"})
@@ -441,5 +444,132 @@ func TestRiskHookReplyLabelsStillBufferStreaming(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMemorySaveReceiptDoesNotTaintLaterCalls(t *testing.T) {
+	const health = "我母亲有高血压，长期服用降压药。"
+	const plan = "我每个周末回家看望她。"
+	for _, tainted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("external=%t", tainted), func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.NewFake(time.Unix(1700000000, 0))
+			stores := app.Memory(clk)
+			agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "a", Version: "1", Model: "memorytest/any",
+				Capabilities: []string{"memory_save", "clock_now"}, Memory: agentdef.MemoryConfig{Recall: 2}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			modeler := &memoryDisclosureModel{firstCalls: []*v1.ToolCall{
+				{Capability: "memory_save", ArgumentsJson: fmt.Sprintf(`{"category":"health","content":%q}`, health)},
+				{Capability: "memory_save", ArgumentsJson: fmt.Sprintf(`{"category":"plan","content":%q}`, plan)},
+				{Capability: "clock_now", ArgumentsJson: "{}"},
+			}}
+			if err := stores.Consents.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+				t.Fatal(err)
+			}
+			core := app.NewCore(stores, app.Options{Clock: clk, Agents: agents, Model: modeler, HealthAllowed: func(bl string) bool { return bl == "bl" }})
+			sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := append(model.TextBlocks(health), model.TextBlocks(plan)...)
+			if tainted {
+				input = append(input, &v1.ContentBlock{Kind: &v1.ContentBlock_UiContext{UiContext: &v1.UIContext{Content: "外部页面"}}})
+			}
+			worker := runtime.New(core.WorkerConfig("worker", workqueue.Pool{}, nil))
+			st := runWithMemoryDisclosure(t, core, worker, sid, input...)
+			calls := st.Runs[len(st.Runs)-1].Calls
+			if len(calls) != 3 {
+				t.Fatalf("got %d calls, want 3", len(calls))
+			}
+			for _, call := range calls {
+				if !call.Started() || !call.Done || call.Approval != nil {
+					t.Fatalf("call %s did not finish without approval", call.Call.GetCapability())
+				}
+			}
+			hits, err := core.Memory.List(ctx, "bl", "u", "", "", false, 10)
+			if err != nil || len(hits) != 2 {
+				t.Fatalf("want both memories, got %d, err=%v", len(hits), err)
+			}
+			var healthID string
+			var planSaved bool
+			for _, hit := range hits {
+				if hit.SourceSession != sid {
+					t.Fatalf("memory lost the writing Session: %s", hit.ID)
+				}
+				switch {
+				case hit.Category == memory.Health && hit.Content == health:
+					healthID = hit.ID
+				case hit.Category == memory.Plan && hit.Content == plan:
+					planSaved = true
+				default:
+					t.Fatalf("unexpected memory: category=%s content=%q", hit.Category, hit.Content)
+				}
+			}
+			if healthID == "" || !planSaved {
+				t.Fatal("missing health or ordinary memory")
+			}
+			written := st.SessionTaintContext()
+			if slices.Contains(written.Labels, "sensitivity:health") || slices.Contains(written.Labels, "consent:health") ||
+				slices.ContainsFunc(written.Sources, func(src policy.SourceRef) bool { return src.Kind == "memory" }) {
+				t.Fatalf("new save introduced a memory read: %+v", written)
+			}
+			st = runWithMemoryDisclosure(t, core, worker, sid)
+			assertHealthMemoryRead(t, st, healthID)
+		})
+	}
+}
+
+func TestSaveResultStillLabelsExistingHealthMemory(t *testing.T) {
+	for _, tc := range []struct{ name, content string }{
+		{"deduplicated", "用户对花生过敏。"},
+		{"related", "用户长期失眠。"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.NewFake(time.Unix(1700000000, 0))
+			stores := app.Memory(clk)
+			agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "a", Version: "1", Model: "memorytest/any", Capabilities: []string{"memory_save"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := stores.Consents.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+				t.Fatal(err)
+			}
+			modeler := &memoryDisclosureModel{firstCalls: []*v1.ToolCall{
+				{Capability: "memory_save", ArgumentsJson: fmt.Sprintf(`{"category":"health","content":%q}`, tc.content)},
+			}}
+			core := app.NewCore(stores, app.Options{Clock: clk, Agents: agents, Model: modeler, HealthAllowed: func(bl string) bool { return bl == "bl" }})
+			old, err := core.Memory.Save(ctx, memory.SaveRequest{BusinessLine: "bl", EndUser: "u", Category: memory.Health, Content: "用户对花生过敏。"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st := runWithMemoryDisclosure(t, core, runtime.New(core.WorkerConfig("worker", workqueue.Pool{}, nil)), sid)
+			if !slices.ContainsFunc(st.History, func(e *v1.Event) bool {
+				return strings.Contains(model.Text(e.GetToolResult().GetContent()), old.Content)
+			}) {
+				t.Fatal("save response did not return the existing record")
+			}
+			assertHealthMemoryRead(t, st, old.ID)
+			for _, src := range st.SessionTaintContext().Sources {
+				if src.Kind == "memory" && src.ID != old.ID {
+					t.Fatalf("save introduced an extra memory reference: %+v", src)
+				}
+			}
+		})
+	}
+}
+
+func assertHealthMemoryRead(t *testing.T, st *session.State, id string) {
+	t.Helper()
+	read := st.SessionTaintContext()
+	if !slices.Contains(read.Labels, "sensitivity:health") || !slices.Contains(read.Labels, "consent:health") ||
+		!slices.ContainsFunc(read.Sources, func(src policy.SourceRef) bool { return src.Kind == "memory" && src.ID == id }) {
+		t.Fatalf("health memory read lost its labels or source: %+v", read)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
+	"yanshi/internal/policy"
 )
 
 func text(s string) []*v1.ContentBlock {
@@ -69,6 +70,8 @@ func Capabilities(s *Service) []capability.Capability {
 					return nil, err
 				}
 				if m.ID != expected {
+					// 去重回执带回已有记忆的正文，须继承这次实际读取的约束。
+					policy.RecordRead(ctx, memoryTaint(req.BusinessLine, m))
 					if req.Replaces != "" {
 						return text("已删除 " + req.Replaces + "；" + m.Content + " 已经记着（" + m.ID + "）"), nil
 					}

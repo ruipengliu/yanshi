@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -204,7 +205,8 @@ func TestAnswer(t *testing.T) {
 	}
 	st, _ := svc.Load(ctx, sid)
 	last := st.History[len(st.History)-1].GetToolResult()
-	if last.GetCallId() != "q1" || last.GetAttempt() != 0 || model.Text(last.GetContent()) != `{"selected":[{"id":"fri","label":"周五"}]}` {
+	if last.GetCallId() != "q1" || last.GetAttempt() != 0 || len(last.GetDirectAnswerText()) != 0 ||
+		model.Text(last.GetContent()) != `{"selected":[{"id":"fri","label":"周五"}]}` {
 		t.Fatalf("answer recorded as %v", last)
 	}
 	if err := svc.Answer(ctx, sid, "q1", &askuser.Answer{Selected: []string{"wed"}}); !errors.Is(err, service.ErrConflict) {
@@ -213,15 +215,16 @@ func TestAnswer(t *testing.T) {
 
 	// 打字回答：Run 等回答时，输入作为回答。
 	ask("q2")
-	sub, err := svc.SubmitWithID(ctx, sid, "typed-1", model.TextBlocks("下周一吧"))
+	sub, err := svc.SubmitWithID(ctx, sid, "typed-1", model.TextBlocks("  下周一吧\n"))
 	if err != nil || sub.Answered != "q2" || sub.RunID != res.RunID {
 		t.Fatalf("typed answer: %+v %v", sub, err)
 	}
-	if again, err := svc.SubmitWithID(ctx, sid, "typed-1", model.TextBlocks("下周一吧")); err != nil || !again.Duplicate || again.Answered != "q2" {
+	if again, err := svc.SubmitWithID(ctx, sid, "typed-1", model.TextBlocks("  下周一吧\n")); err != nil || !again.Duplicate || again.Answered != "q2" {
 		t.Fatalf("retry of a typed answer: %+v %v", again, err)
 	}
 	st, _ = svc.Load(ctx, sid)
-	if r := st.History[len(st.History)-1].GetToolResult(); r.GetCallId() != "q2" || model.Text(r.GetContent()) != `{"text":"下周一吧"}` {
+	if r := st.History[len(st.History)-1].GetToolResult(); r.GetCallId() != "q2" || model.Text(r.GetContent()) != `{"text":"下周一吧"}` ||
+		!slices.Equal(r.GetDirectAnswerText(), []string{"  下周一吧\n"}) {
 		t.Fatalf("typed answer recorded as %v", st.History[len(st.History)-1])
 	}
 	status, err := svc.InputStatus(ctx, sid, "typed-1")

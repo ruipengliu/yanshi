@@ -79,9 +79,12 @@ module unified_commit_effects {
     closed_store: Store, late_notices: Set[Notice], frozen_store: Store,
   }
 
+  // 原文、来源 Run、消费水位与摘要已由 L0 核对，固定原文的参数摘要为 11。
+  type SourceWrite = { live: bool, started_params: int, writes: Set[(int, int, bool)] }
+
   type World = {
     lifecycle: str, store: Store, proposals: int -> Proposal, reply: Reply,
-    receivers: int -> Receiver, monitor: Monitor,
+    receivers: int -> Receiver, monitor: Monitor, source_write: SourceWrite,
   }
   var world: World
 
@@ -99,6 +102,7 @@ module unified_commit_effects {
     proposals: SLOTS.mapBy(_ => NO_PROPOSAL),
     reply: { code: "", receipt: NO_RECEIPT },
     receivers: IDS.mapBy(_ => NO_RECEIVER),
+    source_write: { live: true, started_params: 0, writes: Set() },
     monitor: {
       acceptances: List(), lost_replies: Set(), seen: Set(),
       unauthorized_send: false, unsafe_retry: false,
@@ -531,7 +535,36 @@ module unified_commit_effects {
     } else interleave
   }
 
+  action startSourceWrite(source_run: int, params: int): bool = all {
+    isOpen, world.source_write.live, world.source_write.started_params == 0,
+    source_run == 1, params == 11,
+    world' = { ...world, source_write: { ...world.source_write, started_params: params } },
+  }
+
+  action withdrawSource: bool = all {
+    isOpen, world.source_write.live,
+    world' = { ...world, source_write: { ...world.source_write, live: false } },
+  }
+
+  action writeBoundMemory(params: int): bool = {
+    val source = world.source_write
+    val valid = source.live and params == source.started_params
+    all {
+      isOpen, source.started_params != 0,
+      valid or MUTANT == "reuse_source_binding_with_changed_params",
+      world' = { ...world, source_write: {
+        ...source, writes: source.writes.union(Set((params, source.started_params, source.live))),
+      } },
+    }
+  }
+
+  val ApprovalFreeMemoryHasMatchingSource = world.source_write.writes.forall(write =>
+    write._1 == write._2 and write._3)
+
   action interleave = any {
+    { nondet source_run = Set(1, 2).oneOf() nondet digest = Set(11, 22).oneOf() startSourceWrite(source_run, digest) },
+    withdrawSource,
+    { nondet params = Set(11, 22).oneOf() writeBoundMemory(params) },
     {
       nondet slot = SLOTS.oneOf()
       nondet id = IDS.oneOf()
@@ -699,6 +732,7 @@ module unified_commit_effects {
     NoResurrectionAfterDeletion,
     ConflictNotOverwritten,
     OnlyLateEvidenceAfterClose,
+    ApprovalFreeMemoryHasMatchingSource,
   }
 
   // ---- 可达性见证 ----
@@ -820,6 +854,16 @@ module scenarios {
         assert(allInvariants), stutter,
       })
 
+  run approvalFreeMemoryBindsWholeCommandTest =
+    init.then(startSourceWrite(1, 11)).then(writeBoundMemory(11)).then(withdrawSource)
+      .then(all { assert(ApprovalFreeMemoryHasMatchingSource), writeBoundMemory(11).fail() })
+
+  run rejectsCrossRunMemorySourceTest =
+    init.then(startSourceWrite(2, 11).fail())
+
+  run rejectsChangedSourceBoundParamsTest =
+    init.then(startSourceWrite(1, 11)).then(writeBoundMemory(22).fail())
+
   run approvalBindsCommandDigestTest =
     init.then(planEffect("NONE")).then(prepare(1)).then(approve(1, 22).fail())
 
@@ -937,3 +981,5 @@ module overwrite_conflict { import unified_commit_effects(MUTANT = "overwrite_co
 module resurrect_after_delete { import unified_commit_effects(MUTANT = "resurrect_after_delete").* }
 module lose_wake_on_park { import unified_commit_effects(MUTANT = "lose_wake_on_park").* }
 module dispatch_without_approval { import unified_commit_effects(MUTANT = "dispatch_without_approval").* }
+
+module reuse_source_binding_with_changed_params { import unified_commit_effects(MUTANT = "reuse_source_binding_with_changed_params").* }

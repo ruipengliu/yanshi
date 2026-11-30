@@ -13,12 +13,15 @@ import (
 type MediaReader func(context.Context, string) ([]byte, error)
 
 type Step struct {
-	Request      *v1.DecideRequest
-	Tools        []model.ToolSpec
-	RunID        string
-	Instructions string
-	Context      agentdef.Context
-	ForceCompact bool
+	Request          *v1.DecideRequest
+	Tools            []model.ToolSpec
+	RunID            string
+	DelegatedInputID string
+	SourceRunID      string
+	SourceTexts      []SourceText
+	Instructions     string
+	Context          agentdef.Context
+	ForceCompact     bool
 
 	// 兼容旧 Run 日志的公开上下文事实。切换到统一压缩检查点后可直接从 Request 恢复。
 	Compaction    *v1.ContextCompacted

@@ -297,6 +297,7 @@ type ExecutionSnapshot struct {
 	WaitEffectIds    []string               `protobuf:"bytes,13,rep,name=wait_effect_ids,json=waitEffectIds,proto3" json:"wait_effect_ids,omitempty"`
 	ResumeAt         *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=resume_at,json=resumeAt,proto3" json:"resume_at,omitempty"`
 	FailureCode      string                 `protobuf:"bytes,15,opt,name=failure_code,json=failureCode,proto3" json:"failure_code,omitempty"`
+	SourceRunId      string                 `protobuf:"bytes,16,opt,name=source_run_id,json=sourceRunId,proto3" json:"source_run_id,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -432,6 +433,13 @@ func (x *ExecutionSnapshot) GetResumeAt() *timestamppb.Timestamp {
 func (x *ExecutionSnapshot) GetFailureCode() string {
 	if x != nil {
 		return x.FailureCode
+	}
+	return ""
+}
+
+func (x *ExecutionSnapshot) GetSourceRunId() string {
+	if x != nil {
+		return x.SourceRunId
 	}
 	return ""
 }
@@ -1034,9 +1042,11 @@ type CallSnapshot struct {
 	DispatchedAt    *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=dispatched_at,json=dispatchedAt,proto3" json:"dispatched_at,omitempty"`
 	Background      bool                   `protobuf:"varint,8,opt,name=background,proto3" json:"background,omitempty"`
 	// 与 started_attempts 一一对应，保留接管前的证据，不能用后来的声明覆盖。
-	StartedReadOnly []bool `protobuf:"varint,9,rep,packed,name=started_read_only,json=startedReadOnly,proto3" json:"started_read_only,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	StartedReadOnly     []bool `protobuf:"varint,9,rep,packed,name=started_read_only,json=startedReadOnly,proto3" json:"started_read_only,omitempty"`
+	SourceConsumedSeq   uint64 `protobuf:"varint,10,opt,name=source_consumed_seq,json=sourceConsumedSeq,proto3" json:"source_consumed_seq,omitempty"`
+	SourceBindingSha256 string `protobuf:"bytes,11,opt,name=source_binding_sha256,json=sourceBindingSha256,proto3" json:"source_binding_sha256,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *CallSnapshot) Reset() {
@@ -1130,6 +1140,20 @@ func (x *CallSnapshot) GetStartedReadOnly() []bool {
 		return x.StartedReadOnly
 	}
 	return nil
+}
+
+func (x *CallSnapshot) GetSourceConsumedSeq() uint64 {
+	if x != nil {
+		return x.SourceConsumedSeq
+	}
+	return 0
+}
+
+func (x *CallSnapshot) GetSourceBindingSha256() string {
+	if x != nil {
+		return x.SourceBindingSha256
+	}
+	return ""
 }
 
 type ApprovalSnapshot struct {
@@ -1311,7 +1335,7 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\x13recalled_disclosure\x18\x1b \x01(\v2\x18.yanshi.v1.EventEnvelopeR\x12recalledDisclosure\x1aD\n" +
 	"\x16EffectDisclosuresEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01J\x04\b\x11\x10\x12R\bcaptures\"\xc7\x04\n" +
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01J\x04\b\x11\x10\x12R\bcaptures\"\xeb\x04\n" +
 	"\x11ExecutionSnapshot\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x1f\n" +
 	"\vbiz_version\x18\x02 \x01(\tR\n" +
@@ -1331,7 +1355,8 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\fcontrol_kind\x18\f \x01(\x0e2\x1f.yanshi.v1.ExecutionControlKindR\vcontrolKind\x12&\n" +
 	"\x0fwait_effect_ids\x18\r \x03(\tR\rwaitEffectIds\x127\n" +
 	"\tresume_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\bresumeAt\x12!\n" +
-	"\ffailure_code\x18\x0f \x01(\tR\vfailureCode\"\xc9\x01\n" +
+	"\ffailure_code\x18\x0f \x01(\tR\vfailureCode\x12\"\n" +
+	"\rsource_run_id\x18\x10 \x01(\tR\vsourceRunId\"\xc9\x01\n" +
 	"\x13EffectStateSnapshot\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12H\n" +
 	"\x11outcome_knowledge\x18\x02 \x01(\x0e2\x1b.yanshi.v1.OutcomeKnowledgeR\x10outcomeKnowledge\x12K\n" +
@@ -1391,7 +1416,7 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\x12loop_state_version\x18\x1c \x01(\tR\x10loopStateVersion\x1a<\n" +
 	"\x0eDecisionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x13\x10\x14J\x04\b\x14\x10\x15J\x04\b\x15\x10\x16R\rcapture_readsR\rcapture_pagesR\fcapture_acks\"\x8d\x03\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01J\x04\b\x13\x10\x14J\x04\b\x14\x10\x15J\x04\b\x15\x10\x16R\rcapture_readsR\rcapture_pagesR\fcapture_acks\"\xf1\x03\n" +
 	"\fCallSnapshot\x12'\n" +
 	"\x04call\x18\x01 \x01(\v2\x13.yanshi.v1.ToolCallR\x04call\x12)\n" +
 	"\x10started_attempts\x18\x02 \x03(\rR\x0fstartedAttempts\x12\x17\n" +
@@ -1403,7 +1428,10 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\n" +
 	"background\x18\b \x01(\bR\n" +
 	"background\x12*\n" +
-	"\x11started_read_only\x18\t \x03(\bR\x0fstartedReadOnly\"\x9a\x01\n" +
+	"\x11started_read_only\x18\t \x03(\bR\x0fstartedReadOnly\x12.\n" +
+	"\x13source_consumed_seq\x18\n" +
+	" \x01(\x04R\x11sourceConsumedSeq\x122\n" +
+	"\x15source_binding_sha256\x18\v \x01(\tR\x13sourceBindingSha256\"\x9a\x01\n" +
 	"\x10ApprovalSnapshot\x12\x18\n" +
 	"\asummary\x18\x01 \x01(\tR\asummary\x126\n" +
 	"\bdeadline\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\x12\x18\n" +

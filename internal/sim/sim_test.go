@@ -128,13 +128,14 @@ func requireCoverage(t *testing.T, total Stats, names ...string) {
 func TestSimulationWithFaults(t *testing.T) {
 	t.Parallel()
 	total := parallelSeeds(t, seedList(), func(t *testing.T, s uint64) Stats {
-		return run(t, s, Options{Faults: true, Attested: true, KeyedCreates: true}).Stats
+		return run(t, s, Options{Faults: true, Attested: true, KeyedCreates: true, SourceBindingFaults: true}).Stats
 	})
 	requireCoverage(t, total, "EndUserUsageIDs", "EndUserMemoryIDs", "EndUserGrantIDs", "OutboxReads", "OutboxConsumerCrashes", "OutboxRedeliveries", "OutboxConsumed", "OutboxRunCompleted", "OutboxRunFailed", "OutboxQuestions", "OutboxApprovals",
 		"OutboxBackgroundSettled", "OutboxSessionClosed", "OutboxSessionDeleted", "Runs", "Steers", "Interrupts", "Crashes", "Takeovers", "OutcomeUnknown", "Retried",
 		"NodeCrashes", "Redeliveries", "Approvals", "Denials", "Suspensions", "DeviceResults", "Timeouts",
 		"ControllerCrashes", "SandboxExecs", "Reaps", "EnqueueInterleavings", "Closes", "Deletions", "JanitorCrashes", "DeletionsCompleted", "Recalls", "MemorySaves", "Compactions", "SummaryFaults", "Overflows", "AttemptsAfterCompaction",
 		"CreateRepliesLost", "CreateReplays", "CreateDeletionRaces", "CreateEndUserDeletionRaces",
+		"SourceBindingForgeries", "SourceBindingCrossRuns", "SourceBindingParamChanges", "SourceBindingTakeovers", "SourceBindingWithdrawals",
 		"QuotaSuspensions", "QuotaRejections", "QuotaResumes", "AccountDeletions", "EndUserBarrierWithdrawn", "AgentSwitches",
 		"InputBlocks", "OutputBlocks", "ModerationErrors", "ModerationWaits", "ModerationResumes", "MemoryApprovals", "PresenceWrites", "PresenceWithdrawn",
 		"Questions", "Answers", "TypedAnswers", "InvalidAnswers", "QuestionTimeouts", "UIContextInputs", "DuplicateInputs",

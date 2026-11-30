@@ -99,6 +99,9 @@ message EffectIntent {
   string target_effect_id = 12;
   repeated string artifact_refs = 13;
   repeated string data_labels = 14;
+  SourceBinding source_binding = 15;
+  // 有来源绑定时保留模型原参，params_json 单独记录最终命令。
+  bytes model_params_json = 16;
 }
 
 message SafetyProjection {

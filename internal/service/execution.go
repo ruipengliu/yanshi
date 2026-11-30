@@ -21,11 +21,13 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/jcs"
 	"yanshi/internal/lifecycle"
+	"yanshi/internal/memory"
 	"yanshi/internal/outbox"
 	"yanshi/internal/pg"
 	"yanshi/internal/policy"
@@ -386,7 +388,7 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal
 	}
 
 	var earlyConflict *v1.SubmitProposalResponse
-	preflight, err := s.precheckProposalDisclosure(ctx, sid, p, mandatory, &earlyConflict)
+	preflight, err := s.precheckProposalDisclosure(ctx, sid, p, digest, mandatory, &earlyConflict)
 	if err != nil {
 		return earlyConflict, err
 	}
@@ -1126,17 +1128,11 @@ func (s *Service) planEffects(ctx context.Context, st *session.State, exec *sess
 	for _, intent := range p.GetIntents() {
 		checked := preflight.intents[intent.GetIntentId()]
 		rules := checked.rules
-		id, err := executionID("eff", st.SessionID, p.GetProposalId(), intent.GetIntentId())
+		id, err := proposalEffectID(st.SessionID, p, digest, intent, rules)
 		if len(rules.BudgetCharges) > 0 {
 			if s.Budgets == nil {
 				return nil, nil, nil, ErrExecutionConfiguration
 			}
-			// 绑定提案内容和额度，防止异摘要重试或目录变更共用同一预留。
-			charges, marshalErr := json.Marshal(rules.BudgetCharges)
-			if marshalErr != nil {
-				return nil, nil, nil, marshalErr
-			}
-			id, err = executionID(budgetEffectPrefix, st.SessionID, p.GetProposalId(), digest, intent.GetIntentId(), string(charges))
 			for dim, amount := range rules.BudgetCharges {
 				if dim == "" || amount <= 0 {
 					return nil, nil, nil, usage.ErrBudgetConflict
@@ -1164,6 +1160,18 @@ func (s *Service) planEffects(ctx context.Context, st *session.State, exec *sess
 		return strings.Compare(a.Dimension, b.Dimension)
 	})
 	return rows, mapping, requests, nil
+}
+
+func proposalEffectID(sid string, p *v1.Proposal, digest string, intent *v1.EffectIntent, rules EffectPolicy) (string, error) {
+	if len(rules.BudgetCharges) == 0 {
+		return executionID("eff", sid, p.GetProposalId(), intent.GetIntentId())
+	}
+	// 绑定提案内容和额度，防止异摘要重试或目录变更共用同一预留。
+	charges, err := json.Marshal(rules.BudgetCharges)
+	if err != nil {
+		return "", err
+	}
+	return executionID(budgetEffectPrefix, sid, p.GetProposalId(), digest, intent.GetIntentId(), string(charges))
 }
 
 func (s *Service) planEffect(ctx context.Context, st *session.State, execID, id string, intent *v1.EffectIntent, rules EffectPolicy, binding disclosureBinding) (effect.Effect, error) {
@@ -1954,11 +1962,16 @@ func effectCancellation(cancel effect.CancelDisposition) v1.CancelDisposition {
 }
 
 type disclosureBinding struct {
-	Exit             policy.ExitKind
-	Kind             v1.EffectKind
-	Taint            policy.TaintContext
-	ArtifactRefs     []string
-	RequiresApproval bool
+	Exit                policy.ExitKind
+	Kind                v1.EffectKind
+	Taint               policy.TaintContext
+	ArtifactRefs        []string
+	RequiresApproval    bool
+	SourceBinding       *v1.SourceBinding `json:",omitempty"`
+	SourceBindingSHA256 string            `json:",omitempty"`
+	SourceConsumedSeq   uint64            `json:",omitempty"`
+	ModelParams         []byte            `json:",omitempty"`
+	BoundParams         []byte            `json:",omitempty"`
 }
 
 type checkedDisclosure struct {
@@ -2019,12 +2032,39 @@ func effectDisclosureRequest(st *session.State, intent *v1.EffectIntent, rules E
 	return policy.DisclosureRequest{
 		Exit: exit, TaintContext: t, SessionID: st.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(),
 		Destination: intent.GetRecipient(), DestinationBusinessLine: rules.DestinationBusinessLine,
-		Local: rules.LocalDestination, AllowUntrusted: rules.AllowUntrusted, AllowedLabels: allowed,
+		Local: rules.LocalDestination, AllowUntrusted: rules.AllowUntrusted && !localMemoryEffect(st, intent, rules), AllowedLabels: allowed,
 		Capability: &v1.CapabilityVersion{CapabilityId: rules.Capability.GetCapabilityId(), CapabilityVersion: rules.Capability.GetCapabilityVersion()},
 	}
 }
 
-func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p *v1.Proposal, mandatory v1.MandatoryValidator, conflict **v1.SubmitProposalResponse) (*proposalDisclosure, error) {
+func localMemoryEffect(st *session.State, intent *v1.EffectIntent, rules EffectPolicy) bool {
+	return intent.GetKind() == v1.EffectKind_EFFECT_KIND_CAPABILITY && intent.GetCapabilityId() == capname.MemorySaveCapability &&
+		rules.Capability.GetCapabilityId() == capname.MemorySaveCapability && intent.GetRecipient() == "memory" &&
+		rules.LocalDestination && (rules.DestinationBusinessLine == "" || rules.DestinationBusinessLine == st.Created.GetBusinessLine())
+}
+
+func effectIntentExit(st *session.State, intent *v1.EffectIntent, rules EffectPolicy) policy.ExitKind {
+	if localMemoryEffect(st, intent, rules) && (rules.ExitKind == 0 || rules.ExitKind == policy.ExitMemoryScheduleWrite) {
+		return policy.ExitMemoryScheduleWrite
+	}
+	return intentExit(intent.GetKind(), rules.ExitKind)
+}
+
+func (s *Service) verifyEffectSource(ctx context.Context, st *session.State, exec *session.Execution, id string,
+	intent *v1.EffectIntent, rules EffectPolicy, binding disclosureBinding, params []byte) (policy.TaintContext, string, error) {
+	if exec == nil || !localMemoryEffect(st, intent, rules) || binding.Exit != policy.ExitMemoryScheduleWrite ||
+		rules.Capability.GetRequiresPrepare() || intent.GetCompensationOf() != "" {
+		return policy.TaintContext{}, "", policy.ErrDenied
+	}
+	return memory.VerifySourceWrite(ctx, s.Store, st, memory.SourceWrite{
+		RunID: exec.SourceRunID, CommandID: id, Destination: intent.GetRecipient(), Resource: intent.GetResource(),
+		Capability: &v1.CapabilityVersion{CapabilityId: rules.Capability.GetCapabilityId(), CapabilityVersion: rules.Capability.GetCapabilityVersion()},
+		Binding:    binding.SourceBinding, ConsumedSeq: binding.SourceConsumedSeq, Digest: binding.SourceBindingSHA256,
+		ModelParams: binding.ModelParams, Params: params,
+	})
+}
+
+func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p *v1.Proposal, digest string, mandatory v1.MandatoryValidator, conflict **v1.SubmitProposalResponse) (*proposalDisclosure, error) {
 	if len(p.GetIntents()) == 0 {
 		return nil, nil
 	}
@@ -2055,26 +2095,53 @@ func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p 
 	}
 	checked := &proposalDisclosure{seq: st.Seq, intents: make(map[string]checkedDisclosure, len(p.GetIntents()))}
 	base := st.SessionTaintContext()
+	evaluator := s.disclosureEvaluator()
 	for _, intent := range p.GetIntents() {
 		rules, err := s.ResolveEffect(ctx, st, proto.CloneOf(intent))
 		if err != nil {
 			return nil, err
 		}
-		exit := intentExit(intent.GetKind(), rules.ExitKind)
-		t := policy.Merge(base, policy.TaintContext{Labels: intent.GetDataLabels(), Mandatory: slices.Concat(p.GetMandatory(), intent.GetMandatory())})
+		exit := effectIntentExit(st, intent, rules)
+		binding := disclosureBinding{Exit: exit, Kind: intent.GetKind()}
+		source := base
+		if intent.GetSourceBinding() != nil {
+			id, err := proposalEffectID(st.SessionID, p, digest, intent, rules)
+			if err != nil {
+				return nil, err
+			}
+			candidate := binding
+			candidate.SourceBinding, candidate.SourceConsumedSeq = intent.GetSourceBinding(), p.GetConsumedSeq()
+			candidate.ModelParams, candidate.BoundParams = intent.GetModelParamsJson(), intent.GetParamsJson()
+			boundTaint, sourceDigest, err := s.verifyEffectSource(ctx, st, exec, id, intent, rules, candidate, candidate.BoundParams)
+			if err != nil {
+				return nil, err
+			}
+			if evaluator.Revocations == nil {
+				// 审批凭证仍绑定将派发的参数。没有撤回权威时，不固化免审来源。
+				binding.RequiresApproval = true
+			} else {
+				candidate.SourceBindingSHA256 = sourceDigest
+				binding, source = candidate, boundTaint
+			}
+		} else if len(intent.GetModelParamsJson()) != 0 {
+			return nil, policy.ErrDenied
+		}
+		t := policy.Merge(source, policy.TaintContext{Labels: intent.GetDataLabels(), Mandatory: slices.Concat(p.GetMandatory(), intent.GetMandatory())})
 		t = policy.Merge(t, policy.TaintContext{Destinations: rules.AllowedDestinations, RestrictDestinations: rules.AllowedDestinations != nil})
 		req := effectDisclosureRequest(st, intent, rules, t, exit)
 		req.MandatoryValidator = mandatory
 		req.ArtifactRefs = slices.Concat(intent.GetArtifactRefs(), intent.GetSafetyProjection().GetArtifactRefs(), rules.Prepared.GetSafetyProjection().GetArtifactRefs())
-		d, err := s.disclosureEvaluator().AuthorizeDisclosure(ctx, req)
+		d, err := evaluator.AuthorizeDisclosure(ctx, req)
 		if err != nil {
 			return nil, err
 		}
 		t.Labels, t.Destinations, t.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
 		// L1 的强制字段已在严格解码与门控中解释；派发重新核对内核继承约束。
-		t.Mandatory = base.Mandatory
-		checked.intents[intent.GetIntentId()] = checkedDisclosure{rules, disclosureBinding{Exit: exit, Kind: intent.GetKind(), Taint: t,
-			ArtifactRefs: req.ArtifactRefs, RequiresApproval: d.RequiredApproval}}
+		t.Mandatory = source.Mandatory
+		binding.Taint, binding.ArtifactRefs = t, req.ArtifactRefs
+		binding.RequiresApproval = binding.RequiresApproval || d.RequiredApproval ||
+			(localMemoryEffect(st, intent, rules) && binding.SourceBinding == nil && st.MemoryWriteTainted())
+		checked.intents[intent.GetIntentId()] = checkedDisclosure{rules, binding}
 	}
 	return checked, nil
 }
@@ -2099,7 +2166,8 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 	}
 	t := st.SessionTaintContext()
 	data := st.EffectDisclosures[key.EffectID]
-	if len(data) == 0 && s.Policy == nil && !t.Restricted() {
+	if len(data) == 0 && s.Policy == nil && !t.Restricted() &&
+		(row.CapabilityID != capname.MemorySaveCapability || !st.MemoryWriteTainted()) {
 		return st.Seq, nil
 	}
 	binding := disclosureBinding{Exit: policy.ExitCapabilityAdapter, Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY}
@@ -2112,13 +2180,36 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 	intent := &v1.EffectIntent{Kind: binding.Kind, CapabilityId: row.CapabilityID, CapabilityVersion: row.CapabilityVersion,
 		Recipient: row.Recipient, Resource: row.Resource, CompensationOf: row.CompensationOf, DataLabels: binding.Taint.Labels,
 		ArtifactRefs: binding.ArtifactRefs, ParamsJson: command.ParamsJSON, SafetyProjection: command.Projection}
+	bound := binding.SourceBinding != nil
+	if bound {
+		if binding.SourceBindingSHA256 == "" {
+			return 0, policy.ErrDenied
+		}
+		if len(command.ParamsJSON) == 0 && proof == nil {
+			intent.ParamsJson = binding.BoundParams
+		}
+		paramsSHA, err := jcs.ParamsSHA256(intent.GetParamsJson())
+		if err != nil || paramsSHA != row.ParamsSHA256 {
+			return 0, policy.ErrDenied
+		}
+	} else if binding.SourceBindingSHA256 != "" || len(binding.ModelParams) != 0 || len(binding.BoundParams) != 0 {
+		return 0, policy.ErrDenied
+	}
 	rules, err := s.ResolveEffect(ctx, st, intent)
 	if err != nil {
 		return 0, err
 	}
 	if rules.AdapterID != row.AdapterID || rules.Capability.GetCapabilityId() != row.CapabilityID ||
-		rules.Capability.GetCapabilityVersion() != row.CapabilityVersion || intentExit(binding.Kind, rules.ExitKind) != binding.Exit {
+		rules.Capability.GetCapabilityVersion() != row.CapabilityVersion || effectIntentExit(st, intent, rules) != binding.Exit {
 		return 0, policy.ErrDenied
+	}
+	if bound {
+		t, _, err = s.verifyEffectSource(ctx, st, st.Executions[row.ExecID], row.EffectID, intent, rules, binding, intent.GetParamsJson())
+		if err != nil {
+			return 0, err
+		}
+		// 来源约束已从原事件恢复，附加已固化的收紧项即可。
+		binding.Taint.Mandatory = nil
 	}
 	t = policy.Merge(t, binding.Taint)
 	t = policy.Merge(t, policy.TaintContext{Destinations: rules.AllowedDestinations, RestrictDestinations: rules.AllowedDestinations != nil})
@@ -2128,7 +2219,8 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 	if err != nil {
 		return 0, err
 	}
-	if d.RequiredApproval || binding.RequiresApproval || !rules.AllowWithoutApproval {
+	if d.RequiredApproval || binding.RequiresApproval || !rules.AllowWithoutApproval ||
+		(!bound && localMemoryEffect(st, intent, rules) && st.MemoryWriteTainted()) {
 		if proof == nil {
 			// 重投由账本核对本次 VerifiedApproval。没有原批准的效果不能走免审重投。
 			if row.ApprovalProofID == "" {

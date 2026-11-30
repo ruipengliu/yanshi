@@ -180,7 +180,7 @@ func TestMemoryPrecheckBeforeApproval(t *testing.T) {
 			if err := store.Commit(ctx, st, b.events...); err != nil {
 				t.Fatal(err)
 			}
-			if _, gated := memoryGate(st, &v1.ToolCall{Capability: "memory_save", ArgumentsJson: string(args)}); !gated {
+			if gated := memoryGate(st, &v1.ToolCall{Capability: "memory_save", ArgumentsJson: string(args)}, false); !gated {
 				t.Fatal("test content did not trigger the memory gate")
 			}
 			if err := q.Enqueue(ctx, "ses_v1_000_000_s1", workqueue.Class{}); err != nil {

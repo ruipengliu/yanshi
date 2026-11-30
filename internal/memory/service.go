@@ -183,15 +183,20 @@ func (s *Service) Date(t time.Time) string { return t.In(s.location()).Format(ti
 // 同意记录（有缓存）外不依赖存储。Worker 在审批与写入闸门之前调用它（capability.Checker）：注定被拒绝的写入不去打扰用户。
 // 读不到同意记录时不下结论（返回 nil）：Save 会再查一次，读失败时写入失败，不能把一次读失败当作拒绝交给模型。
 func (s *Service) Check(ctx context.Context, r SaveRequest) error {
-	_, _, err := s.check(ctx, r)
+	whole, _ := ctx.Value(sourceWritePrecheckKey{}).(bool)
+	_, bound := ctx.Value(sourceWriteKey{}).(sourceWriteCheck)
+	_, _, err := s.check(ctx, r, whole || bound)
 	if err != nil && !errors.Is(err, ErrRejected) {
 		return nil
 	}
 	return err
 }
 
-func (s *Service) check(ctx context.Context, r SaveRequest) (content string, until time.Time, err error) {
-	content = strings.TrimSpace(r.Content)
+func (s *Service) check(ctx context.Context, r SaveRequest, whole bool) (content string, until time.Time, err error) {
+	content = r.Content
+	if !whole {
+		content = strings.TrimSpace(content)
+	}
 	if r.ValidUntil != "" {
 		d, err := time.ParseInLocation(time.DateOnly, r.ValidUntil, s.location())
 		if err != nil {
@@ -207,7 +212,7 @@ func (s *Service) check(ctx context.Context, r SaveRequest) (content string, unt
 	switch {
 	case !ValidCategory(r.Category):
 		return "", time.Time{}, fmt.Errorf("%w: unknown category %q", ErrRejected, r.Category)
-	case content == "":
+	case strings.TrimSpace(content) == "":
 		return "", time.Time{}, fmt.Errorf("%w: content is empty", ErrRejected)
 	case utf8.RuneCountInString(content) > MaxContentRunes:
 		return "", time.Time{}, fmt.Errorf("%w: content longer than %d characters; store one short statement", ErrRejected, MaxContentRunes)
@@ -251,11 +256,9 @@ func (s *Service) Save(ctx context.Context, r SaveRequest) (saved *Memory, err e
 		} else if checkErr != nil {
 			saved, err = nil, errors.Join(err, checkErr)
 		}
-		if err == nil && saved != nil {
-			policy.RecordRead(ctx, memoryTaint(r.BusinessLine, saved))
-		}
 	}()
-	content, until, err := s.check(ctx, r)
+	_, bound := ctx.Value(sourceWriteKey{}).(sourceWriteCheck)
+	content, until, err := s.check(ctx, r, bound)
 	if err != nil {
 		return nil, err
 	}
@@ -358,6 +361,12 @@ func (s *Service) Save(ctx context.Context, r SaveRequest) (saved *Memory, err e
 	}
 	if err := s.Store.Put(ctx, m, vec); err != nil {
 		return nil, err
+	}
+	if bound {
+		// 在落盘后也核对来源，覆盖撤回与 Put 交错的窗口。
+		if err := s.authorizeWrite(ctx, r, t); err != nil {
+			return nil, errors.Join(err, s.Store.Delete(context.WithoutCancel(ctx), r.EndUser, id))
+		}
 	}
 	// 先写、后查：所属 Session 已删除时撤回（ADR-0015）。
 	gone, err := lifecycle.Recheck(ctx, s.Deletions, r.SessionID, func(ctx context.Context) error { return s.Store.Delete(ctx, r.EndUser, id) })
@@ -752,22 +761,33 @@ func (s *Service) RevokeGrant(ctx context.Context, endUser, businessLine, id str
 }
 
 func (s *Service) authorizeWrite(ctx context.Context, r SaveRequest, t policy.TaintContext) error {
-	if s.Disclosure == nil && !t.Restricted() {
+	check, bound := ctx.Value(sourceWriteKey{}).(sourceWriteCheck)
+	if s.Disclosure == nil && !t.Restricted() && !bound {
 		// 旧调用仍由原有健康许可与运行时写入闸门处理。
 		return nil
 	}
-	if r.Category == Health {
-		t.Labels = append(slices.Clone(t.Labels), "sensitivity:health", "consent:health")
+	req := policy.DisclosureRequest{Exit: policy.ExitMemoryScheduleWrite, TaintContext: t,
+		SessionID: r.SessionID, BusinessLine: r.BusinessLine, EndUser: r.EndUser, Destination: "memory", Local: true}
+	if bound {
+		var err error
+		req, err = check(ctx, r)
+		if err != nil {
+			return errors.Join(policy.ErrDenied, err)
+		}
+		// 始末两次核验都只能收紧，开始时的风险标签和目的端上界仍然有效。
+		t.Mandatory = nil
+		req.TaintContext = policy.Merge(req.TaintContext, t)
+	} else if r.Category == Health {
+		req.Labels = append(slices.Clone(req.Labels), "sensitivity:health", "consent:health")
 	}
-	if !persistableLabels(r, t.Labels) {
+	if !persistableLabels(r, req.Labels) {
 		return policy.ErrDenied
 	}
 	checker := s.Disclosure
 	if checker == nil {
 		checker = &policy.Evaluator{Clock: s.Clock}
 	}
-	d, err := checker.AuthorizeDisclosure(ctx, policy.DisclosureRequest{Exit: policy.ExitMemoryScheduleWrite, TaintContext: t,
-		SessionID: r.SessionID, BusinessLine: r.BusinessLine, EndUser: r.EndUser, Destination: "memory", Local: true})
+	d, err := checker.AuthorizeDisclosure(ctx, req)
 	if err != nil || d.Decision != policy.Allow {
 		return errors.Join(policy.ErrDenied, err)
 	}

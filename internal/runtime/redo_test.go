@@ -104,7 +104,7 @@ func TestRedoAllModelViewsAndEstimation(t *testing.T) {
 	}
 	// 模型视图的获取不改安全历史，外部读取不能因重答而洗成用户依据。
 	call := &v1.ToolCall{Capability: "memory_save", ArgumentsJson: `{"content":"联系 poison@example.com"}`}
-	if _, gated := memoryGate(st, call); !gated {
+	if gated := memoryGate(st, call, false); !gated {
 		t.Fatal("redo bypassed memory approval after external MCP content")
 	}
 	// 重答之后再压缩也不能洗掉外部来源；既有闸门把摘要视为不能单独授权的依据。
@@ -119,7 +119,7 @@ func TestRedoAllModelViewsAndEstimation(t *testing.T) {
 	}}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, gated := memoryGate(st, call); !gated {
+	if gated := memoryGate(st, call, false); !gated {
 		t.Fatal("compaction after redo bypassed memory approval")
 	}
 }

@@ -508,11 +508,22 @@ message AttemptStarted {
   string live_endpoint = 4;
 }
 
+// SourceBinding 引用同一 Run 已消费的原文，规则版本决定选择器和允许的命令形状。
+message SourceBinding {
+  uint64 event_seq = 1;
+  string selector = 2;
+  string source_sha256 = 3;
+  uint32 rule_version = 4;
+}
+
 message ToolCall {
   string call_id = 1;
   string capability = 2;
   // JSON 对象。
   string arguments_json = 3;
+  // L1 附上的候选来源与最终参数，不进入模型对话。
+  SourceBinding source_binding = 4;
+  string source_bound_arguments_json = 5;
 }
 
 message Usage {
@@ -545,6 +556,8 @@ message AssistantMessage {
   // （feed.Public）。内置循环与被内容安全拦截的回答为空。
   bytes loop_state = 11;
   string loop_state_version = 12;
+  // 本次模型请求所见日志的上界，由 Worker 写入。
+  uint64 source_consumed_seq = 13;
 }
 
 // ToolCallStarted 在执行 Capability 之前落盘，用于故障恢复时判断调用是否可能已产生副作用。
@@ -558,6 +571,8 @@ message ToolCallStarted {
   google.protobuf.Timestamp deadline = 5;
   // 平台在执行前根据当时的能力声明写入，客户端不能提交；旧日志为 false，即未知。
   bool read_only = 6;
+  // 固化已通过核验的来源与命令；重试须维持同一摘要。
+  string source_binding_sha256 = 7;
 }
 
 message ToolResult {
@@ -583,6 +598,8 @@ message ToolResult {
   Backgrounded backgrounded = 9;
   // 只由 Worker 写入可信 MCP 页；来源推导据此识别平台渲染的内容，模型看不到。
   bool attested = 12;
+  // 平台记录的 ask_user 自由输入块，保留渲染前的字节边界。
+  repeated string direct_answer_text = 13;
 }
 
 message Backgrounded {

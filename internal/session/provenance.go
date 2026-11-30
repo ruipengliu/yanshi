@@ -255,6 +255,24 @@ func (s *State) SessionTaintContext() policy.TaintContext {
 	return policy.Merge(base, s.historyTaint())
 }
 
+// CreatedDisclosureBounds 是写入只能继承、不能用单条来源替换的会话边界。
+func (s *State) CreatedDisclosureBounds() policy.TaintContext {
+	t := TaintFromEnvelope(s.CreatedEnvelope)
+	return policy.Merge(policy.TaintContext{
+		ExpiresAt: t.ExpiresAt, Mandatory: t.Mandatory,
+		CapabilityScope: t.CapabilityScope, RestrictCapabilities: t.RestrictCapabilities,
+		Destinations: t.Destinations, RestrictDestinations: t.RestrictDestinations,
+	}, policy.TaintContext{ExpiresAt: fromTS(s.Created.GetDeleteAt())})
+}
+
+// MemoryWriteTainted 覆盖旧装配，以及压缩、委托和定时尚不能限定到某个来源的上下文。
+func (s *State) MemoryWriteTainted() bool {
+	if s.Compaction != nil || s.Created.GetParent() != nil || s.SessionTaintContext().Untrusted() {
+		return true
+	}
+	return slices.ContainsFunc(s.Pieces(), func(p Piece) bool { return p.From != FromUser })
+}
+
 func (s *State) historyTaint() policy.TaintContext {
 	var t policy.TaintContext
 	for _, e := range s.History {

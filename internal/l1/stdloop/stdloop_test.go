@@ -183,3 +183,73 @@ func TestStdloopRejectsUnknownVersionWithEmptySnapshot(t *testing.T) {
 		t.Fatalf("known version with empty state: error = %v, model calls = %d", err, modelCalls)
 	}
 }
+
+func TestStdloopMemorySourceSurvivesCheckpoint(t *testing.T) {
+	const raw = "  我喜欢喝无糖茶。\n"
+	const original = `{"category":"preference","content":"用户喜欢喝无糖茶"}`
+	var turn int
+	l := stdloop.Loop{
+		Resolve: func(_ context.Context, req *v1.DecideRequest) (decisionstep.Step, error) {
+			return stdloop.FactStep(req, "", agentdef.Context{}), nil
+		},
+		Model: modelFunc(func(_ context.Context, req *model.Request, _ func(model.Delta)) (*model.Response, error) {
+			turn++
+			switch turn {
+			case 1:
+				return &model.Response{ToolCalls: []*v1.ToolCall{{Capability: "lookup", ArgumentsJson: "{}"}}}, nil
+			case 2:
+				return &model.Response{ToolCalls: []*v1.ToolCall{{Capability: "memory_save", ArgumentsJson: original}}}, nil
+			default:
+				for _, msg := range req.Messages {
+					for _, call := range msg.ToolCalls {
+						if call.GetCapability() == "memory_save" && (call.GetArgumentsJson() != original ||
+							call.GetSourceBinding() != nil || call.GetSourceBoundArgumentsJson() != "") {
+							t.Fatal("model did not receive the original call shape")
+						}
+					}
+				}
+				return &model.Response{}, nil
+			}
+		}),
+	}
+	req := &v1.DecideRequest{SessionId: "sid", ExecId: "exec", ExecEpoch: 1, FactsThrough: 2, AllowedModels: []string{"test/model"},
+		OptionalMeta: map[string]string{"recipient.lookup": "adapter", "resource.lookup": "file",
+			"recipient.memory_save": "memory", "resource.memory_save": "user"},
+		Capabilities: []*v1.CapabilitySummary{{CapabilityId: "lookup", CapabilityVersion: "v1"}, {CapabilityId: "memory_save", CapabilityVersion: "v1"}},
+		NewFacts: []*v1.Event{
+			{Seq: 1, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "run", Input: model.TextBlocks(raw)}}},
+			{Seq: 2, Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", RunId: "run"}}},
+		},
+	}
+	advance := func(p *v1.Proposal) {
+		req.StateRev++
+		req.BizStateVersion, req.ExactSnapshot, req.ConsumedSeq = p.GetBizStateVersion(), p.GetNewExactSnapshot(), p.GetConsumedSeq()
+		req.FactsThrough = req.ConsumedSeq + 2
+		req.NewFacts = []*v1.Event{
+			{Seq: req.ConsumedSeq + 1, Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+				ExecId: "exec", ProposalId: p.GetProposalId(), WaitEffectIds: []string{"effect"},
+			}}},
+			{Seq: req.FactsThrough, Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+				EffectId: "effect", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			}}},
+		}
+	}
+	first, err := l.HandleDecide(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	advance(first)
+	second, err := l.HandleDecide(t.Context(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := second.GetIntents()[0]
+	final, ok := decisionstep.ParseSourceWriteParams(intent.GetParamsJson())
+	if !ok || final.Content != raw || intent.GetSourceBinding().GetEventSeq() != 1 || string(intent.GetModelParamsJson()) != original {
+		t.Fatal("restored source did not bind the raw text and original parameters")
+	}
+	advance(second)
+	if _, err = l.HandleDecide(t.Context(), req); err != nil {
+		t.Fatal(err)
+	}
+}

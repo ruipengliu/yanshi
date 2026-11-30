@@ -747,8 +747,11 @@ type EffectIntent struct {
 	TargetEffectId   string                 `protobuf:"bytes,12,opt,name=target_effect_id,json=targetEffectId,proto3" json:"target_effect_id,omitempty"`
 	ArtifactRefs     []string               `protobuf:"bytes,13,rep,name=artifact_refs,json=artifactRefs,proto3" json:"artifact_refs,omitempty"`
 	DataLabels       []string               `protobuf:"bytes,14,rep,name=data_labels,json=dataLabels,proto3" json:"data_labels,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	SourceBinding    *SourceBinding         `protobuf:"bytes,15,opt,name=source_binding,json=sourceBinding,proto3" json:"source_binding,omitempty"`
+	// 有来源绑定时保留模型原参，params_json 单独记录最终命令。
+	ModelParamsJson []byte `protobuf:"bytes,16,opt,name=model_params_json,json=modelParamsJson,proto3" json:"model_params_json,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *EffectIntent) Reset() {
@@ -875,6 +878,20 @@ func (x *EffectIntent) GetArtifactRefs() []string {
 func (x *EffectIntent) GetDataLabels() []string {
 	if x != nil {
 		return x.DataLabels
+	}
+	return nil
+}
+
+func (x *EffectIntent) GetSourceBinding() *SourceBinding {
+	if x != nil {
+		return x.SourceBinding
+	}
+	return nil
+}
+
+func (x *EffectIntent) GetModelParamsJson() []byte {
+	if x != nil {
+		return x.ModelParamsJson
 	}
 	return nil
 }
@@ -1440,7 +1457,7 @@ const file_yanshi_v1_execution_proto_rawDesc = "" +
 	"\roptional_meta\x18\x0e \x03(\v2%.yanshi.v1.Proposal.OptionalMetaEntryR\foptionalMeta\x1a?\n" +
 	"\x11OptionalMetaEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb7\x05\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa4\x06\n" +
 	"\fEffectIntent\x12\x1b\n" +
 	"\tintent_id\x18\x01 \x01(\tR\bintentId\x12)\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x15.yanshi.v1.EffectKindR\x04kind\x12#\n" +
@@ -1458,7 +1475,9 @@ const file_yanshi_v1_execution_proto_rawDesc = "" +
 	"\x10target_effect_id\x18\f \x01(\tR\x0etargetEffectId\x12#\n" +
 	"\rartifact_refs\x18\r \x03(\tR\fartifactRefs\x12\x1f\n" +
 	"\vdata_labels\x18\x0e \x03(\tR\n" +
-	"dataLabels\x1a?\n" +
+	"dataLabels\x12?\n" +
+	"\x0esource_binding\x18\x0f \x01(\v2\x18.yanshi.v1.SourceBindingR\rsourceBinding\x12*\n" +
+	"\x11model_params_json\x18\x10 \x01(\fR\x0fmodelParamsJson\x1a?\n" +
 	"\x11OptionalMetaEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xb7\x01\n" +
@@ -1577,11 +1596,12 @@ var file_yanshi_v1_execution_proto_goTypes = []any{
 	(*Event)(nil),                  // 19: yanshi.v1.Event
 	(*SummaryCheckpointMeta)(nil),  // 20: yanshi.v1.SummaryCheckpointMeta
 	(*MandatoryConstraint)(nil),    // 21: yanshi.v1.MandatoryConstraint
-	(*SourceVersion)(nil),          // 22: yanshi.v1.SourceVersion
-	(*timestamppb.Timestamp)(nil),  // 23: google.protobuf.Timestamp
-	(OutcomeKnowledge)(0),          // 24: yanshi.v1.OutcomeKnowledge
-	(Provenance)(0),                // 25: yanshi.v1.Provenance
-	(CancelDisposition)(0),         // 26: yanshi.v1.CancelDisposition
+	(*SourceBinding)(nil),          // 22: yanshi.v1.SourceBinding
+	(*SourceVersion)(nil),          // 23: yanshi.v1.SourceVersion
+	(*timestamppb.Timestamp)(nil),  // 24: google.protobuf.Timestamp
+	(OutcomeKnowledge)(0),          // 25: yanshi.v1.OutcomeKnowledge
+	(Provenance)(0),                // 26: yanshi.v1.Provenance
+	(CancelDisposition)(0),         // 27: yanshi.v1.CancelDisposition
 }
 var file_yanshi_v1_execution_proto_depIdxs = []int32{
 	19, // 0: yanshi.v1.DecideRequest.new_facts:type_name -> yanshi.v1.Event
@@ -1598,20 +1618,21 @@ var file_yanshi_v1_execution_proto_depIdxs = []int32{
 	9,  // 11: yanshi.v1.EffectIntent.safety_projection:type_name -> yanshi.v1.SafetyProjection
 	21, // 12: yanshi.v1.EffectIntent.mandatory:type_name -> yanshi.v1.MandatoryConstraint
 	17, // 13: yanshi.v1.EffectIntent.optional_meta:type_name -> yanshi.v1.EffectIntent.OptionalMetaEntry
-	22, // 14: yanshi.v1.SummaryProposal.source_dependencies:type_name -> yanshi.v1.SourceVersion
-	2,  // 15: yanshi.v1.WaitOrDone.kind:type_name -> yanshi.v1.WaitOrDoneKind
-	23, // 16: yanshi.v1.WaitOrDone.resume_at:type_name -> google.protobuf.Timestamp
-	3,  // 17: yanshi.v1.SubmitProposalResponse.status:type_name -> yanshi.v1.SubmitProposalStatus
-	18, // 18: yanshi.v1.SubmitProposalResponse.effect_ids_by_intent:type_name -> yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntry
-	19, // 19: yanshi.v1.SubmitProposalResponse.new_facts:type_name -> yanshi.v1.Event
-	24, // 20: yanshi.v1.Fact.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
-	25, // 21: yanshi.v1.Fact.provenance:type_name -> yanshi.v1.Provenance
-	26, // 22: yanshi.v1.Fact.cancel_disposition:type_name -> yanshi.v1.CancelDisposition
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	22, // 14: yanshi.v1.EffectIntent.source_binding:type_name -> yanshi.v1.SourceBinding
+	23, // 15: yanshi.v1.SummaryProposal.source_dependencies:type_name -> yanshi.v1.SourceVersion
+	2,  // 16: yanshi.v1.WaitOrDone.kind:type_name -> yanshi.v1.WaitOrDoneKind
+	24, // 17: yanshi.v1.WaitOrDone.resume_at:type_name -> google.protobuf.Timestamp
+	3,  // 18: yanshi.v1.SubmitProposalResponse.status:type_name -> yanshi.v1.SubmitProposalStatus
+	18, // 19: yanshi.v1.SubmitProposalResponse.effect_ids_by_intent:type_name -> yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntry
+	19, // 20: yanshi.v1.SubmitProposalResponse.new_facts:type_name -> yanshi.v1.Event
+	25, // 21: yanshi.v1.Fact.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
+	26, // 22: yanshi.v1.Fact.provenance:type_name -> yanshi.v1.Provenance
+	27, // 23: yanshi.v1.Fact.cancel_disposition:type_name -> yanshi.v1.CancelDisposition
+	24, // [24:24] is the sub-list for method output_type
+	24, // [24:24] is the sub-list for method input_type
+	24, // [24:24] is the sub-list for extension type_name
+	24, // [24:24] is the sub-list for extension extendee
+	0,  // [0:24] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_execution_proto_init() }

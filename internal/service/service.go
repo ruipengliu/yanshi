@@ -597,6 +597,9 @@ func (s *Service) submit(ctx context.Context, sessionID, inputID, fromCall strin
 					return session.Decision{}, err
 				}
 				ev.GetToolResult().InputId, ev.GetToolResult().FromCall = inputID, fromCall
+				if fromCall != "" || delegated {
+					ev.GetToolResult().DirectAnswerText = nil
+				}
 				res.Answered = c.Call.GetCallId()
 				events = append(events, ev)
 			} else {
@@ -821,6 +824,13 @@ func typedAnswer(r *session.Run, c *session.Call, input []*v1.ContentBlock) (*v1
 	}
 	ev := session.ExternalResult(r.ID, c.Call.GetCallId(), askuser.Result(q, a, extra...), false)
 	ev.GetToolResult().CardAction = action
+	if action == nil {
+		for _, b := range input {
+			if raw := b.GetText().GetText(); strings.TrimSpace(raw) != "" {
+				ev.GetToolResult().DirectAnswerText = append(ev.GetToolResult().DirectAnswerText, raw)
+			}
+		}
+	}
 	return ev, nil
 }
 
@@ -861,6 +871,9 @@ func (s *Service) Answer(ctx context.Context, sessionID, callID string, a *askus
 			return session.Decision{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
 		ev := session.ExternalResult(r.ID, c.Call.GetCallId(), askuser.Result(q, a), false)
+		if strings.TrimSpace(a.Text) != "" {
+			ev.GetToolResult().DirectAnswerText = []string{a.Text}
+		}
 		return session.Decision{Events: []*v1.Event{ev}, Wake: true}, nil
 	}))
 }

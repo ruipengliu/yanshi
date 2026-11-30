@@ -73,6 +73,8 @@ type Options struct {
 	LongRuns bool
 	// Attested 在普通工具调用中穿插可信 MCP 页与读取后的 Memory 预检查，沿用 Worker 故障与内容安全提供商。
 	Attested bool
+	// SourceBindingFaults 在普通 Run 中抽样触发来源绑定故障。
+	SourceBindingFaults bool
 	// Schedules 单独开启定时动作与跨周期跳跃，避免消耗既有场景的随机序列。
 	Schedules bool
 	// Tiers 单独开启档位分配与注销故障，避免额度变化或新增抽样改写既有覆盖轨迹。
@@ -170,7 +172,8 @@ type Stats struct {
 	InputBlocks, OutputBlocks, ModerationErrors int
 	ModerationWaits, ModerationResumes          int
 	// Memory 写入闸门要求的审批（ADR-0023）。
-	MemoryApprovals int
+	MemoryApprovals                                                                                                             int
+	SourceBindingForgeries, SourceBindingCrossRuns, SourceBindingParamChanges, SourceBindingTakeovers, SourceBindingWithdrawals int
 	// 在场：写入次数，以及写入时 Session 已被删除、因"先写、后查"而撤回的次数。
 	PresenceWrites, PresenceWithdrawn int
 	// ask_user（ADR-0025）：提问、点选回答、打字回答、被拒绝的不合法回答、无人回答而超时。
@@ -378,11 +381,13 @@ type World struct {
 	redoRetries map[string]redoRetry
 	nextRedo    int
 	// 只读声明故障单独抽样；每个 Worker 只保留最近一次 Started，执行计数排除已执行待提交的调用。
-	readOnlyRNG    *rand.Rand
-	readOnlyWorker string
-	readOnlyStarts map[string]readOnlyStart
-	echo           *capability.Func
-	echoInvoked    map[string]int
+	readOnlyRNG      *rand.Rand
+	readOnlyWorker   string
+	readOnlyStarts   map[string]readOnlyStart
+	echo             *capability.Func
+	echoInvoked      map[string]int
+	sourceBindingRNG *rand.Rand
+	sourceBinding    *sourceBindingProbe
 
 	sandboxQueue workqueue.Queue
 	provider     *sandbox.Fake
@@ -484,6 +489,9 @@ func New(opts Options) (*World, error) {
 	w.redoRetries = map[string]redoRetry{}
 	w.readOnlyRNG = rand.New(rand.NewPCG(opts.Seed^0x726561646f6e6c79, opts.Seed^0x94d049bb133111eb))
 	w.readOnlyStarts = map[string]readOnlyStart{}
+	if opts.SourceBindingFaults {
+		w.sourceBindingRNG = rand.New(rand.NewPCG(opts.Seed^0x736f75726365, opts.Seed^0xb7e151628aed2a6b))
+	}
 	w.loopRNG = rand.New(rand.NewPCG(opts.Seed^0x6c6f6f70, opts.Seed^0xbf58476d1ce4e5b9))
 	w.loopSeen = map[string]int{}
 	w.echoInvoked = map[string]int{}
@@ -885,6 +893,9 @@ func (w *World) newWorker(slot int) *runtime.Worker {
 	cfg.Heartbeat = 0 // 续约按真实时间，模拟中关闭
 	cfg.MaxTakeovers, cfg.MaxModelErrors, cfg.ApprovalTimeout, cfg.QuotaRecheck = 4, 3, approvalTimeout, time.Minute
 	cfg.Notify, cfg.NotifyRunsAfter = simNotifier{w}, 30*time.Second
+	if w.opts.SourceBindingFaults {
+		cfg.ExecutionDecider = sourceBindingDecider{ExecutionDecider: cfg.ExecutionDecider, world: w}
+	}
 	return runtime.New(cfg)
 }
 
@@ -1108,6 +1119,9 @@ func (w *World) stepWorker(i int) error {
 		w.tracef("crash %s (mid-step)", wk.ID())
 		w.restart(i)
 		return nil
+	}
+	if err := w.faultStartedSourceBinding(i); err != nil {
+		return err
 	}
 	if err != nil {
 		w.tracef("step %s: %v", wk.ID(), err)
@@ -1500,6 +1514,12 @@ func (w *World) CheckInvariants() error {
 			return err
 		}
 		if err := checkInvalidArgs(sid, events); err != nil {
+			return err
+		}
+		if err := checkMemorySourceBindings(events); err != nil {
+			return fmt.Errorf("%s: %w", sid, err)
+		}
+		if err := w.checkWithdrawnSourceBinding(sid, events); err != nil {
 			return err
 		}
 		if err := checkMemoryPrecheck(sid, events); err != nil {

@@ -17,6 +17,7 @@ import (
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/delegation"
+	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/node"
 	"yanshi/internal/policy"
@@ -76,10 +77,30 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 	if err := checkArguments(c.Call.GetArgumentsJson()); err != nil {
 		return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(err.Error()), true))
 	}
+	req, guarded := w.callDisclosure(c, tool)
+	var boundDigest string
+	inv := w.invocation(r, def, id, c)
+	isMemorySave := name == capname.MemorySaveCapability
+	if isMemorySave && w.cfg.Policy != nil && w.cfg.Policy.Revocations != nil &&
+		tool.Local != nil && c.Approval == nil && !tool.RequiresApproval() &&
+		(c.SourceBindingSHA256 != "" || (!c.Started() && c.Call.GetSourceBinding() != nil && tainted(w.st))) {
+		boundReq, digest, err := w.sourceWriteDisclosure(ctx, r, c, tool, []byte(c.Call.GetSourceBoundArgumentsJson()))
+		if err == nil {
+			req, guarded, boundDigest = boundReq, true, digest
+			inv.Arguments = c.Call.GetSourceBoundArgumentsJson()
+		}
+	}
+	if c.SourceBindingSHA256 != "" && boundDigest == "" {
+		return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(policy.ErrDenied.Error()), true))
+	}
 	// 注定被能力拒绝的调用同样不审批、不执行（capability.Checker，如 Memory 的健康许可）。只在第一次处理时检查：
 	// 已请求过审批或已开始的调用照常走完。
 	if ch, ok := tool.Local.(capability.Checker); ok && c.Approval == nil && !c.Started() {
-		if err := ch.Check(ctx, w.invocation(r, def, id, c)); err != nil {
+		checkCtx := ctx
+		if boundDigest != "" {
+			checkCtx = memory.WithSourceWritePrecheck(ctx)
+		}
+		if err := ch.Check(checkCtx, inv); err != nil {
 			return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(err.Error()), true))
 		}
 	}
@@ -87,20 +108,20 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 	// 需要审批：高风险能力；或 Memory 写入闸门判定（ADR-0023）；已经请求过审批的调用一律走完审批，
 	// 即使之后的上下文变化使闸门不再触发。闸门只在调用开始前判定：开始之后到达的插话（例如附带界面上下文）
 	// 可能使上下文变为含外部内容，此时已开始的调用不能再回头请求审批（模拟测试发现）。
-	summary := approvalSummary(tool, c.Call)
 	gateSummary, gated := "", false
+	if isMemorySave && !c.Started() {
+		gated = memoryGate(w.st, c.Call, boundDigest != "")
+	}
 	if !c.Started() {
-		gateSummary, gated = memoryGate(w.st, c.Call)
 		// schedule 与 taint_gated 的 MCP 写工具经 ApprovalSummarizer 复用 memory_save 的来源判断（ADR-0061）：
 		// 上下文含非用户原话且摘要非空时，写入须用户批准；空摘要不审批。先取摘要，未受约束的工具（多数 MCP 工具）
 		// 不必遍历历史判断来源。
-		if summarizer, ok := tool.Local.(capability.ApprovalSummarizer); ok {
-			if s := summarizer.ApprovalSummary(w.invocation(r, def, id, c)); s != "" && tainted(w.st) {
+		if summarizer, ok := tool.Local.(capability.ApprovalSummarizer); ok && !isMemorySave {
+			if s := summarizer.ApprovalSummary(inv); s != "" && tainted(w.st) {
 				gateSummary, gated = s, true
 			}
 		}
 	}
-	req, guarded := w.callDisclosure(c, tool)
 	if guarded {
 		result, err := w.disclosureEvaluator().AuthorizeDisclosure(ctx, req)
 		if err != nil || (c.Started() && result.Decision != policy.Allow) {
@@ -111,12 +132,16 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 			gated = true
 		}
 	}
-	if gateSummary != "" {
-		summary = gateSummary
-	}
 	if tool.RequiresApproval() || gated || c.Approval != nil {
 		switch {
 		case c.Approval == nil:
+			summary := gateSummary
+			if isMemorySave {
+				summary = memoryApprovalSummary(w.st, c.Call)
+			}
+			if summary == "" {
+				summary = approvalSummary(tool, c.Call)
+			}
 			deadline := w.now().Add(w.cfg.ApprovalTimeout)
 			return w.suspend(ctx, r, deadline, &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
 				RunId: r.ID, Attempt: w.attempt, CallId: id, Summary: summary, Deadline: timestamppb.New(deadline),
@@ -177,7 +202,7 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 				"outcome unknown: the call was interrupted by a failure and may or may not have taken effect; it was not retried"), true))
 		}
 		return w.commit(ctx, &v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{
-			RunId: r.ID, Attempt: w.attempt, CallId: id, ReadOnly: tool.Spec.ReadOnly,
+			RunId: r.ID, Attempt: w.attempt, CallId: id, ReadOnly: tool.Spec.ReadOnly, SourceBindingSha256: boundDigest,
 		}}})
 	}
 
@@ -192,9 +217,11 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 	var out capability.Result
 	var readTaint policy.TaintContext
 	err = w.during(ctx, r, func(ctx context.Context) error {
-		inv := w.invocation(r, def, id, c)
 		if req.Exit == policy.ExitMemoryScheduleWrite {
 			ctx = policy.WithWriteContext(ctx, w.st.SessionID, id, req.TaintContext)
+		}
+		if boundDigest != "" {
+			ctx = memory.WithSourceWriteCheck(ctx, w.startedSourceWrite(r.ID, id, boundDigest))
 		}
 		ctx = policy.WithDisclosureSink(ctx, func(t policy.TaintContext) {
 			readTaint = policy.Merge(readTaint, t)
@@ -442,10 +469,7 @@ func (w *Worker) callDisclosure(c *session.Call, tool *capability.Tool) (policy.
 			(w.cfg.Policy != nil && len(w.cfg.Policy.Hooks) != 0)) {
 		req.ExplicitApproved, req.ApprovalExpiresAt = true, c.Approval.Deadline
 	}
-	var args any
-	if json.Unmarshal([]byte(c.Call.GetArgumentsJson()), &args) == nil {
-		req.ArtifactRefs = argumentArtifactRefs(args)
-	}
+	req.ArtifactRefs = rawArgumentArtifactRefs([]byte(c.Call.GetArgumentsJson()))
 	return req, w.cfg.Policy != nil || w.st.HasDisclosureConstraints()
 }
 

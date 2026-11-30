@@ -328,6 +328,9 @@ func (s *State) apply(e *v1.Event) error {
 		if len(m.GetLoopState()) > MaxLoopState {
 			return fmt.Errorf("loop state of %d bytes exceeds %d", len(m.GetLoopState()), MaxLoopState)
 		}
+		if m.GetSourceConsumedSeq() >= e.GetSeq() {
+			return fmt.Errorf("source consumption cursor is ahead of the assistant message")
+		}
 		seen := map[string]bool{}
 		for _, tc := range m.GetToolCalls() {
 			if tc.GetCallId() == "" || seen[tc.GetCallId()] || s.hasCallID(tc.GetCallId()) {
@@ -336,7 +339,7 @@ func (s *State) apply(e *v1.Event) error {
 			seen[tc.GetCallId()] = true
 		}
 		for _, tc := range m.GetToolCalls() {
-			r.Calls = append(r.Calls, &Call{Call: tc})
+			r.Calls = append(r.Calls, &Call{Call: tc, SourceConsumedSeq: m.GetSourceConsumedSeq()})
 			s.addCallID(tc.GetCallId())
 		}
 		r.Turns++
@@ -365,6 +368,10 @@ func (s *State) apply(e *v1.Event) error {
 		if c.NodeID != "" && m.GetNodeId() != c.NodeID {
 			return fmt.Errorf("call %q re-routed from node %s", m.GetCallId(), c.NodeID)
 		}
+		if c.Started() && c.SourceBindingSHA256 != m.GetSourceBindingSha256() {
+			return fmt.Errorf("call %q changed its started source binding", m.GetCallId())
+		}
+		c.SourceBindingSHA256 = m.GetSourceBindingSha256()
 		c.StartedAttempts = append(c.StartedAttempts, m.GetAttempt())
 		c.StartedReadOnly = append(c.StartedReadOnly, m.GetReadOnly())
 		if m.GetNodeId() != "" {
@@ -396,6 +403,11 @@ func (s *State) apply(e *v1.Event) error {
 		}
 		if m.GetInputId() != "" && m.GetAttempt() != 0 {
 			return fmt.Errorf("input id on a worker result for call %q", m.GetCallId())
+		}
+		if len(m.GetDirectAnswerText()) != 0 && (m.GetAttempt() != 0 || c.NodeID != askuser.NodeID ||
+			c.Call.GetCapability() != askuser.Capability || m.GetIsError() || m.GetFromCall() != "" ||
+			m.GetCardAction() != nil || m.GetBackgrounded() != nil) {
+			return fmt.Errorf("direct answer text on an ineligible result for call %q", m.GetCallId())
 		}
 		// 卡片只能由平台校验后写入 show_card 的结果（ADR-0032）：设备、用户不能伪造卡片。
 		if hasCard(m.GetContent()) && (m.GetAttempt() == 0 || c.Call.GetCapability() != ShowCardCapability) {

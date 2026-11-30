@@ -37,6 +37,9 @@ type Execution struct {
 	WaitEffectIDs                  []string
 	ResumeAt                       time.Time
 	FailureCode                    string
+
+	// SourceRunID 来自首次 ExecutionStarted；接管不能把来源重新绑定到另一 Run。
+	SourceRunID string
 }
 
 // ReadyToResume 以持久效果证据或调用方提供的时钟判断执行是否可以恢复。
@@ -96,7 +99,7 @@ func (s *State) applyExecution(e *v1.Event) error {
 		if root == "" {
 			root = id
 		}
-		next := Execution{ExecID: id, RootExecID: root, BizVersion: m.GetBizVersion(), Active: true, Status: ExecutionRunning}
+		next := Execution{ExecID: id, RootExecID: root, BizVersion: m.GetBizVersion(), SourceRunID: m.GetRunId(), Active: true, Status: ExecutionRunning}
 		if prior := s.Executions[id]; prior != nil {
 			if !prior.Active {
 				return fmt.Errorf("ExecutionStarted cannot revive inactive execution %s", id)

@@ -83,6 +83,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 			return w.fail(ctx, r, "execution decider is not configured")
 		}
 		req := &model.Request{Model: def.Model, System: def.Instructions, Messages: w.inlineImages(ctx, Transcript(view, def.Context.MaxToolResult))}
+		decisionstep.HideSourceBindings(req.Messages)
 		for _, t := range tools {
 			req.Tools = append(req.Tools, model.ToolSpec{Name: t.Spec.Name, Description: t.Spec.Description, InputSchema: t.Spec.InputSchema})
 		}
@@ -248,6 +249,9 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		}
 	}
 	msg := newAssistantMessage(r.ID, w.attempt, resp, w.now().Sub(called), firstToken)
+	if useDecider {
+		msg.SourceConsumedSeq = view.Seq
+	}
 	if external {
 		msg.Model, msg.LoopState, msg.LoopStateVersion = "loop/"+def.Loop.Server, reply.State, reply.StateVersion
 	}
