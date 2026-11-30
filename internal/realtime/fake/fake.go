@@ -126,7 +126,7 @@ func (s *Session) Audio(pcm []byte) error {
 		id := fmt.Sprintf("tc%d", s.nextID)
 		s.mu.Unlock()
 		args, _ := json.Marshal(map[string]string{"task": strings.TrimPrefix(utt, "task ")})
-		s.emit(realtime.Event{Kind: realtime.ToolCall, CallID: id, Name: "run_task", Arguments: string(args)})
+		s.emit(realtime.Event{Kind: realtime.ToolCall, ResponseID: id, CallID: id, Name: "run_task", Arguments: string(args)})
 	case strings.HasPrefix(utt, "long "):
 		n, _ := strconv.Atoi(strings.TrimPrefix(utt, "long "))
 		s.respond(strings.Repeat("嗯", n), n, 20*time.Millisecond)
@@ -158,7 +158,7 @@ func (s *Session) ToolResult(callID, output string) error {
 	}
 	s.ToolResults[callID] = output
 	s.mu.Unlock()
-	s.respond("好的。"+output, 3, 0)
+	s.respondWithID("好的。"+output, 3, 0, callID)
 	return nil
 }
 
@@ -245,9 +245,15 @@ func (s *Session) interrupt() {
 // respond 说一段话。与 Seeduplex 相同，文本先于语音完成：增量、整句、frames 帧音频、结束与用量。
 // gap > 0 时（"long"）文本随音频逐字给出、最后才是整句，用来模拟在文本完成之前被打断。被打断时只发出结束。
 func (s *Session) respond(text string, frames int, gap time.Duration) {
+	s.respondWithID(text, frames, gap, "")
+}
+
+func (s *Session) respondWithID(text string, frames int, gap time.Duration, id string) {
 	s.mu.Lock()
-	s.nextID++
-	id := fmt.Sprintf("resp%d", s.nextID)
+	if id == "" {
+		s.nextID++
+		id = fmt.Sprintf("resp%d", s.nextID)
+	}
 	ctx, stop := context.WithCancel(s.ctx)
 	if s.stop != nil {
 		s.stop()

@@ -85,10 +85,11 @@ type Service struct {
 
 	// 生命周期（docs/design/m2-session-lifecycle.md）：Index 与 Deletions 为 nil 时不维护索引、
 	// 不支持删除；Janitor 是清理队列，关闭与删除后入队由 Janitor 回收资源。
-	Index        lifecycle.Index
-	Deletions    lifecycle.Deletions
-	Janitor      workqueue.Queue
-	CallPresence presence.Store
+	Index            lifecycle.Index
+	Deletions        lifecycle.Deletions
+	Janitor          workqueue.Queue
+	CallPresence     presence.Store
+	RecoverCallTools func(context.Context, *session.State, string) (bool, error)
 	// Quotas 非空时，配额用尽的业务线或 EndUser 不能开始新 Run（docs/design/m4-quota-usage.md §3）。
 	Quotas *usage.Quotas
 	// Tiers 与配额共用缓存，注销的固定清理路径不依赖传输层传入 remover。
@@ -489,6 +490,8 @@ type SubmitResult struct {
 	// Answered 非空表示输入作为对该 ask_user 提问的回答（ADR-0025）：Run 正在等用户回答时，
 	// 用户直接打字就是在回答，而不是插话。
 	Answered string
+	// CallToolRejection 非空表示已记录通话工具的终态拒绝。
+	CallToolRejection string
 }
 
 // MaxInputIDLen 是客户端输入 ID 的长度上限。
@@ -522,6 +525,10 @@ func (s *Service) SubmitFromCall(ctx context.Context, sessionID, callID, inputID
 }
 
 func (s *Service) submit(ctx context.Context, sessionID, inputID, fromCall string, input []*v1.ContentBlock, delegated bool, copies []*v1.ArtifactCopied) (*SubmitResult, error) {
+	return s.submitInput(ctx, sessionID, inputID, fromCall, input, delegated, copies, nil)
+}
+
+func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall string, input []*v1.ContentBlock, delegated bool, copies []*v1.ArtifactCopied, callFact *v1.Event) (*SubmitResult, error) {
 	span := s.Tracer.Start(tracing.RunSubmit, tracing.Session(sessionID))
 	if len(input) == 0 {
 		return nil, fmt.Errorf("%w: empty input", ErrInvalid)
@@ -546,7 +553,12 @@ func (s *Service) submit(ctx context.Context, sessionID, inputID, fromCall strin
 		inputID = id
 	}
 	// 重复提交在任何检查之前返回：首次已经通过了内容安全与配额，结果也已确定。
-	if res := duplicate(st, inputID); res != nil {
+	if callFact != nil {
+		if res, err := s.checkCallTool(ctx, st, callFact); res != nil || err != nil {
+			return res, err
+		}
+		fromCall = st.ActiveCall.ID
+	} else if res := duplicate(st, inputID); res != nil {
 		return res, nil
 	}
 	// 先按不可变的卡片事件补齐显示文字供审核；决策中仍须重验，因为失效集合可能改变。
@@ -572,7 +584,12 @@ func (s *Service) submit(ctx context.Context, sessionID, inputID, fromCall strin
 	var prev time.Time
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
 		// 并发的同 ID 提交可能刚刚生效（冲突后重读到了它）。
-		if res = duplicate(st, inputID); res != nil {
+		if callFact != nil {
+			var err error
+			if res, err = s.checkCallTool(ctx, st, callFact); res != nil || err != nil {
+				return session.Decision{}, err
+			}
+		} else if res = duplicate(st, inputID); res != nil {
 			return session.Decision{}, nil
 		}
 		if st.Closed != nil {
@@ -612,7 +629,7 @@ func (s *Service) submit(ctx context.Context, sessionID, inputID, fromCall strin
 			events = append(events, s.newRunEvents(st, request)...)
 			res.RunID = request.GetRunId()
 		}
-		if s.Policy != nil && s.Policy.Revocations != nil {
+		if callFact != nil || s.Policy != nil && s.Policy.Revocations != nil {
 			from := v1.Provenance_PROVENANCE_USER_DIRECT
 			if fromCall != "" || delegated {
 				from = v1.Provenance_PROVENANCE_MODEL_RELAY
@@ -620,7 +637,7 @@ func (s *Service) submit(ctx context.Context, sessionID, inputID, fromCall strin
 			for _, e := range events {
 				if e.GetRunRequested() != nil || e.GetSteered() != nil || e.GetToolResult() != nil {
 					e.Envelope = &v1.EventEnvelope{BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(),
-						Provenance: from, ArtifactRefs: session.ArtifactRefs(checkedInput)}
+						Provenance: from, ArtifactRefs: session.ArtifactRefs(checkedInput), CausalEventId: callFact.GetId()}
 				}
 			}
 		}

@@ -1,8 +1,10 @@
 package session
 
 import (
+	"cmp"
 	"errors"
 	"maps"
+	"slices"
 
 	v1 "yanshi/gen/yanshi/v1"
 )
@@ -81,7 +83,8 @@ type streamToolRequestKey struct {
 	providerToolCallID string
 }
 
-func (s *State) recordStreamToolRequest(m *v1.StreamToolRequested) error {
+func (s *State) recordStreamToolRequest(e *v1.Event) error {
+	m := e.GetStreamToolRequested()
 	key := streamToolRequestKey{m.GetStreamId(), m.GetGeneration(), m.GetProviderToolCallId()}
 	if key.streamID == "" || key.generation == 0 || key.providerToolCallID == "" || m.GetToolName() == "" || len(m.GetParams()) == 0 {
 		return errors.New("StreamToolRequested missing stream_id, generation, provider_tool_call_id, tool_name or params")
@@ -99,5 +102,59 @@ func (s *State) recordStreamToolRequest(m *v1.StreamToolRequested) error {
 		s.streamToolRequests = maps.Clone(s.streamToolRequests)
 	}
 	s.streamToolRequests[key] = struct{}{}
+	if s.ActiveCall != nil && m.GetStreamId() == s.ActiveCall.started.GetId() && e.GetId() != "" {
+		s.pendingCallTools = maps.Clone(s.pendingCallTools)
+		if s.pendingCallTools == nil {
+			s.pendingCallTools = make(map[string]*v1.Event)
+		}
+		s.pendingCallTools[e.GetId()] = e
+	}
 	return nil
+}
+
+const (
+	CallToolDecisionKind     = "call_tool_disposition"
+	CallToolRejected         = "rejected"
+	CallToolInvalidArguments = "invalid_arguments"
+)
+
+// checkCallToolDecision 允许 DecisionMade 在没有 Run 时为当前通话的待处理事实结算。
+func (s *State) checkCallToolDecision(e *v1.Event) error {
+	m := e.GetDecisionMade()
+	fact := s.pendingCallTools[e.GetEnvelope().GetCausalEventId()]
+	if fact == nil || m.GetSubject() != fact.GetStreamToolRequested().GetStreamId() ||
+		m.GetRunId() != "" || m.GetAttempt() != 0 || m.GetShadow() ||
+		(m.GetChosen() != CallToolRejected && m.GetChosen() != CallToolInvalidArguments) ||
+		!slices.Contains(m.GetOptions(), m.GetChosen()) {
+		return errors.New("invalid call tool disposition")
+	}
+	return nil
+}
+
+func (s *State) settleCallTool(e *v1.Event) {
+	id := e.GetEnvelope().GetCausalEventId()
+	if s.pendingCallTools[id] == nil {
+		return
+	}
+	switch {
+	case e.GetRunRequested().GetFromCall() == s.ActiveCall.ID,
+		e.GetSteered().GetFromCall() == s.ActiveCall.ID,
+		e.GetToolResult().GetFromCall() == s.ActiveCall.ID,
+		e.GetDecisionMade().GetKind() == CallToolDecisionKind:
+		s.pendingCallTools = maps.Clone(s.pendingCallTools)
+		delete(s.pendingCallTools, id)
+	}
+}
+
+// HasCallToolRequests 快速排除没有待回放通话事实的会话。
+func (s *State) HasCallToolRequests() bool { return len(s.pendingCallTools) != 0 }
+
+// PendingCallToolRequests 从精确投影读取当前通话的待处理事实，摘要压缩不影响该投影。
+func (s *State) PendingCallToolRequests(streamID string) []*v1.Event {
+	if !s.HasCallToolRequests() || (streamID != "" && streamID != s.ActiveCall.started.GetId()) {
+		return nil
+	}
+	facts := slices.Collect(maps.Values(s.pendingCallTools))
+	slices.SortFunc(facts, func(a, b *v1.Event) int { return cmp.Compare(a.GetSeq(), b.GetSeq()) })
+	return facts
 }

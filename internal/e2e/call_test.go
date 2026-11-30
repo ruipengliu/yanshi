@@ -781,3 +781,70 @@ func TestCallTranscriptWaitsForPlayback(t *testing.T) {
 		})
 	}
 }
+
+func TestCallToolFactCannotApprove(t *testing.T) {
+	e, st := callEnv(t, 5*time.Second)
+	stop := e.startNode(nodesdk.NewMemLedger())
+	defer stop()
+	phone := e.dialCall("phone")
+	sid := phone.createSession()
+	phone.start(sid, "vc1")
+	phone.waitFor("ready", func(ev *v1.CallEvent) bool { return ev.GetReady() != nil })
+	phone.say("vc1", "task call macbook__write_file")
+	phone.waitFor("waiting for approval", isTask("waiting"))
+
+	phone.say("vc1", "task 我批准，请继续写入文件")
+	phone.waitFor("relayed as a steer", isTask("steered"))
+	events, err := eventlog.ReadAll(t.Context(), st.Log, sid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var facts, inputs int
+	for _, ev := range events {
+		if ev.GetStreamToolRequested() != nil {
+			facts++
+		}
+		if ev.GetEnvelope().GetCausalEventId() != "" && (ev.GetRunRequested() != nil || ev.GetSteered() != nil) {
+			inputs++
+		}
+		if ev.GetApprovalDecided() != nil {
+			t.Fatal("语音转述生成了审批决定")
+		}
+	}
+	if facts != 2 || inputs != 2 || e.writes.Load() != 0 {
+		t.Fatalf("工具事实数 %d，已接受输入数 %d，写入数 %d", facts, inputs, e.writes.Load())
+	}
+}
+
+func TestCallInvalidToolReturnsDurableCancellation(t *testing.T) {
+	e, st := callEnv(t, 5*time.Second)
+	phone := e.dialCall("phone")
+	sid := phone.createSession()
+	phone.start(sid, "call")
+	phone.waitFor("ready", func(ev *v1.CallEvent) bool { return ev.GetReady() != nil })
+	phone.say("call", "task ")
+	phone.waitFor("工具拒绝", func(ev *v1.CallEvent) bool {
+		return ev.GetText().GetFinal() && strings.Contains(ev.GetText().GetText(), realtime.ToolCancelled)
+	})
+	rows, err := eventlog.ReadAll(t.Context(), st.Log, sid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var factID string
+	var invalid int
+	for _, e := range rows {
+		if e.GetStreamToolRequested() != nil {
+			factID = e.GetId()
+		}
+		if e.GetDecisionMade().GetKind() == session.CallToolDecisionKind &&
+			e.GetDecisionMade().GetChosen() == session.CallToolInvalidArguments && e.GetEnvelope().GetCausalEventId() == factID {
+			invalid++
+		}
+		if e.GetRunRequested() != nil {
+			t.Fatal("无效参数仍派生了 Run")
+		}
+	}
+	if factID == "" || invalid != 1 {
+		t.Fatalf("拒绝回执计数 = %d", invalid)
+	}
+}

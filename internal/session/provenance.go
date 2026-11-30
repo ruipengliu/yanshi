@@ -276,7 +276,7 @@ func (s *State) MemoryWriteTainted() bool {
 func (s *State) historyTaint() policy.TaintContext {
 	var t policy.TaintContext
 	for _, e := range s.History {
-		part := TaintFromEnvelope(e.GetEnvelope())
+		part := historyEventTaint(e)
 		var id string
 		switch {
 		case e.GetRunRequested() != nil:
@@ -367,6 +367,14 @@ func EventArtifactRefs(e *v1.Event) []string {
 	return refs
 }
 
+func historyEventTaint(e *v1.Event) policy.TaintContext {
+	t := TaintFromEnvelope(e.GetEnvelope())
+	if fact := e.GetStreamToolRequested(); fact != nil {
+		t = policy.Merge(t, policy.TaintContext{Provenance: fact.GetProvenance()})
+	}
+	return t
+}
+
 // HasDisclosureConstraints 区分已携带披露约束的事件与未染色的旧日志。
 func (s *State) HasDisclosureConstraints() bool {
 	if TaintFromEnvelope(s.CreatedEnvelope).Restricted() || TaintFromEnvelope(s.compactedDisclosure).Restricted() ||
@@ -374,7 +382,7 @@ func (s *State) HasDisclosureConstraints() bool {
 		return true
 	}
 	for _, event := range s.History {
-		if TaintFromEnvelope(event.GetEnvelope()).Restricted() {
+		if historyEventTaint(event).Restricted() {
 			return true
 		}
 		if mark := event.GetRunRequested().GetSchedule(); mark != nil {

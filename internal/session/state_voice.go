@@ -3,6 +3,8 @@ package session
 import (
 	"fmt"
 	"time"
+
+	v1 "yanshi/gen/yanshi/v1"
 )
 
 // ActiveCall 是进行中的 Call。注意与 Call（Run 中的一次 Capability 调用）区分。
@@ -10,6 +12,7 @@ type ActiveCall struct {
 	ID        string
 	DeviceID  string
 	StartedAt time.Time
+	started   *v1.Event
 }
 
 // CallRoles 是 CallTranscript.role 的合法取值。

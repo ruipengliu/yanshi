@@ -38,6 +38,7 @@ type State struct {
 	History []*v1.Event
 	// 通话工具去重键独立于可裁剪的 History；写时复制，副本间只读共享。
 	streamToolRequests map[streamToolRequestKey]struct{}
+	pendingCallTools   map[string]*v1.Event
 	// Closed 非 nil 表示 Session 已关闭（终态）。
 	Closed *v1.SessionClosed
 	// Compaction 是最近一次上下文压缩，nil 表示从未压缩（ADR-0012）；CompactedAt 是该事件自身的 seq。

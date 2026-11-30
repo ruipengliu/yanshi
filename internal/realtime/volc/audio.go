@@ -10,8 +10,11 @@ import (
 var errCancelTimeout = errors.New("volc: response termination timed out")
 
 type audioResponse struct {
-	started bool
-	vad     bool
+	started   bool
+	vad       bool
+	toolTurn  uint64
+	toolCalls map[string]struct{}
+	fromSay   bool
 	// stop 非空表示已请求取消，尚未收到这个回复的终止边界。
 	stop func() bool
 }
@@ -23,31 +26,126 @@ func (r *audioResponse) stopWaiting() {
 	}
 }
 
-func (s *session) expectAudio(id string, started bool) *audioResponse {
+func (s *session) expectAudio(id string, started bool) uint64 {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
 	if s.ctx.Err() != nil {
-		return nil
+		return 0
 	}
 	r := s.responses[id]
 	if r == nil {
-		// Say 在首帧前没有 ID，首个带 ID 的文本或音频起始事件认领它。
-		if pending := s.responses[""]; id != "" && pending != nil && !pending.started {
-			delete(s.responses, "")
-			r = pending
-		} else {
+		pending := s.responses[""]
+		// 出现新 ID 后，占位要么被认领，要么因归属不确定而作废。
+		if id != "" && pending != nil && !pending.started {
+			switch {
+			case pending.fromSay || pending.stop != nil:
+				delete(s.responses, "")
+				r = pending
+			case pending.toolOnly() && len(s.responses) == 1 && pending.canClaimAudio():
+				delete(s.responses, "")
+				r = pending
+			case pending.toolOnly():
+				delete(s.responses, "")
+			}
+		}
+		if r == nil {
 			r = &audioResponse{}
 		}
 		s.responses[id] = r
 	}
 	r.started = r.started || started
-	return r
+	return r.mediaToolTurn()
+}
+
+func (r *audioResponse) toolOnly() bool {
+	return r != nil && r.toolTurn != 0 && !r.started && !r.fromSay
+}
+
+// 在工具结果已经送出且期间没有 ASR 开口时，首个有 ID 的媒体边界才能认领工具轮。
+func (r *audioResponse) canClaimAudio() bool {
+	return len(r.toolCalls) == 0 && !r.vad
+}
+
+func (r *audioResponse) mediaToolTurn() uint64 {
+	if r.stop != nil || r.vad {
+		return 0
+	}
+	return r.toolTurn
+}
+
+func (s *session) attributeToolCall(callID string) (id string, turn uint64, rejected string) {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	var overlap bool
+	for candidate, r := range s.responses {
+		if r.stop != nil {
+			return "", 0, "cancel_pending"
+		}
+		id = candidate
+		overlap = overlap || r.fromSay
+	}
+	if overlap || len(s.responses) > 1 {
+		return "", 0, "multiple_responses"
+	}
+	if id != "" {
+		return id, s.responses[id].toolTurn, ""
+	}
+	r := s.responses[""]
+	if r == nil {
+		r = &audioResponse{}
+		s.responses[""] = r
+	}
+	if r.toolTurn == 0 {
+		s.nextToolTurn++
+		r.toolTurn = s.nextToolTurn
+		r.toolCalls = make(map[string]struct{})
+	}
+	r.toolCalls[callID] = struct{}{}
+	return "", r.toolTurn, ""
+}
+
+// 插播也会发起回复；它与待认领的工具答复重叠时，不能把首帧归给任一方。
+func (s *session) noteSay() {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	if s.ctx.Err() != nil {
+		return
+	}
+	pending := s.responses[""]
+	if pending == nil {
+		s.responses[""] = &audioResponse{fromSay: true}
+	} else {
+		pending.fromSay = true
+		pending.toolTurn = 0
+		pending.toolCalls = nil
+	}
+}
+
+func (s *session) toolResultStarting(callID string) {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	if pending := s.responses[""]; pending != nil {
+		delete(pending.toolCalls, callID)
+	}
+}
+
+func (s *session) responseToolTurn(id string) uint64 {
+	s.rmu.Lock()
+	defer s.rmu.Unlock()
+	if r := s.responses[id]; r != nil {
+		return r.mediaToolTurn()
+	}
+	return 0
 }
 
 func (s *session) noteSpeechStarted() {
 	s.rmu.Lock()
 	defer s.rmu.Unlock()
-	// ASR 开口可能只是噪声。仅保留待归属的旧回复，等明确的终止或重叠边界。
+	// 纯工具占位没有可观察的远端终止，不得跨越新的语音输入。
+	if s.responses[""].toolOnly() {
+		delete(s.responses, "")
+	}
+	// 其余回复保留候选，等待明确的终止或重叠边界。
 	for _, r := range s.responses {
 		r.vad = true
 	}
@@ -60,7 +158,11 @@ func (s *session) beginCancel() bool {
 		return false
 	}
 	var started bool
-	for _, r := range s.responses {
+	for id, r := range s.responses {
+		if id == "" && r.toolOnly() {
+			delete(s.responses, id)
+			continue
+		}
 		if r.stop != nil {
 			continue
 		}

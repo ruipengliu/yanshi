@@ -55,7 +55,16 @@ type Source struct {
 
 // Stream 推送 seq 大于 after 的公开已提交事件，之后持续推送新事件与增量，直到 ctx 结束、
 // Sink 返回错误或 Session 被删除（ErrDeleted）。st 是调用方已读到的投影，用来确定当前的执行进程。
-func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sink Sink) (streamErr error) {
+func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sink Sink) error {
+	return s.stream(ctx, st, after, "", sink)
+}
+
+// StreamCall 额外交付本次通话的工具事实，供持有媒体连接的中转方消费。
+func (s Source) StreamCall(ctx context.Context, st *session.State, after uint64, streamID string, sink Sink) error {
+	return s.stream(ctx, st, after, streamID, sink)
+}
+
+func (s Source) stream(ctx context.Context, st *session.State, after uint64, callStream string, sink Sink) (streamErr error) {
 	id := st.SessionID
 	tracer := s.Tracer
 	if tracer == nil && s.Hub != nil {
@@ -188,6 +197,10 @@ func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sin
 	}
 
 	// deliver 推送 seq 大于 after 的事件（共享流的一批可能与已读到的重叠）。
+	var callFacts map[string]struct{}
+	if callStream != "" {
+		callFacts = make(map[string]struct{})
+	}
 	deliver := func(events []*v1.Event) error {
 		var fresh []*v1.Event
 		for _, e := range events {
@@ -229,8 +242,21 @@ func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sin
 			if err != nil {
 				return err
 			}
-			if pub := Public(e); pub != nil {
-				if err := sink.Event(pub); err != nil {
+			event := Public(e)
+			if callFacts != nil {
+				cause := e.GetEnvelope().GetCausalEventId()
+				if e.GetStreamToolRequested().GetStreamId() == callStream {
+					callFacts[e.GetId()] = struct{}{}
+					event = e
+				} else if _, tracked := callFacts[cause]; tracked && (e.GetRunRequested().GetFromCall() != "" ||
+					e.GetSteered().GetFromCall() != "" || e.GetToolResult().GetFromCall() != "" ||
+					e.GetDecisionMade().GetKind() == session.CallToolDecisionKind) {
+					delete(callFacts, cause)
+					event = e
+				}
+			}
+			if event != nil {
+				if err := sink.Event(event); err != nil {
 					return err
 				}
 			}
@@ -330,6 +356,9 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 		return nil, false
 	}
 
+	if e.GetDecisionMade().GetKind() == session.CallToolDecisionKind {
+		return nil, false
+	}
 	// 新事件须显式加入白名单才可对端侧开放（ADR-0073）。
 	payload := e.GetPayload()
 	switch payload.(type) {

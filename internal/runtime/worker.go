@@ -81,6 +81,7 @@ type Config struct {
 	// Compactor 生成上下文压缩摘要；nil 时使用以 Model 为后端的 ModelCompactor。
 	Compactor        Compactor
 	CallEvidenceText model.CallEvidenceText
+	RecoverCallTools func(context.Context, *session.State) (bool, error)
 	Catalog          *capability.Catalog
 	Dispatch         Dispatcher
 	// Delegation 非空时，委托派生的子 Session 在 Run 结束后把终态写回父调用。
@@ -378,6 +379,28 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 	// 到期的后台调用先了结（ADR-0035）：它作为一条输入并入活跃 Run 或开启新 Run，随后照常推进。
 	if b := w.dueBackground(); b != nil {
 		return true, w.expireBackground(ctx, b)
+	}
+	// 工具事实可能是第一次输入；必须在空闲释放之前送达。
+	if w.cfg.RecoverCallTools != nil && w.st.HasCallToolRequests() {
+		changed, err := w.cfg.RecoverCallTools(ctx, w.st)
+		if errors.Is(err, session.ErrGone) {
+			w.drop()
+			return true, nil
+		}
+		if err != nil {
+			until := w.now().Add(w.cfg.ModerationRetry)
+			var exceeded *usage.ExceededError
+			if errors.As(err, &exceeded) && exceeded.Period != nil {
+				until = w.quotaPark(exceeded.Period)
+			} else if errors.Is(err, usage.ErrExceeded) {
+				until = w.now().Add(w.cfg.QuotaRecheck)
+			}
+			return true, w.parkUntil(ctx, until)
+		}
+		if changed {
+			w.st = nil
+			return true, nil
+		}
 	}
 	r := w.st.Active()
 	if r == nil {

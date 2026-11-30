@@ -193,7 +193,7 @@ func TestStreamSnapshotRoundTrip(t *testing.T) {
 		if err := proto.Unmarshal(b, snap); err != nil {
 			t.Fatal(err)
 		}
-		if snap.GetVersion() != 36 || len(snap.GetStreamToolRequests()) != 1 {
+		if snap.GetVersion() != 37 || len(snap.GetStreamToolRequests()) != 1 {
 			t.Fatalf("snapshot version %d, tool keys %v", snap.GetVersion(), snap.GetStreamToolRequests())
 		}
 		restored, err := session.FromSnapshot(snap)
@@ -203,5 +203,50 @@ func TestStreamSnapshotRoundTrip(t *testing.T) {
 		if err := applyNext(restored, streamToolRequestEvent()); err == nil || !strings.Contains(err.Error(), "duplicate StreamToolRequested key") {
 			t.Fatalf("restored snapshot lost the deduplication key: %v", err)
 		}
+	}
+}
+
+func TestStreamToolFactCarriesRelayTaintWithoutEnvelope(t *testing.T) {
+	st := &session.State{SessionID: "session", Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
+	fact := streamToolRequestEvent()
+	if err := applyNext(st, fact); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.SessionTaintContext().Provenance; got != v1.Provenance_PROVENANCE_MODEL_RELAY || !st.HasDisclosureConstraints() {
+		t.Fatalf("工具事实进入历史后的污点 = %v，披露约束 = %t", got, st.HasDisclosureConstraints())
+	}
+}
+
+func TestPendingCallToolSurvivesCompactionAndSnapshot(t *testing.T) {
+	st := newStreamState(t)
+	log := richLog()
+	start := &v1.Event{Id: "stream", Payload: &v1.Event_CallStarted{CallStarted: &v1.CallStarted{CallId: "call"}}}
+	fact := streamToolRequestEvent()
+	fact.Id = "fact"
+	for _, e := range []*v1.Event{start, log[1], log[2], fact} {
+		if err := applyNext(st, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compact := &v1.Event{Payload: &v1.Event_ContextCompacted{ContextCompacted: &v1.ContextCompacted{
+		RunId: "r1", Attempt: 1, ThroughSeq: st.Seq,
+	}}}
+	if err := applyNext(st, compact); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := session.FromSnapshot(st.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := restored.PendingCallToolRequests("stream")
+	if len(restored.History) != 0 || len(pending) != 1 || !proto.Equal(pending[0], fact) ||
+		restored.SessionTaintContext().Provenance != v1.Provenance_PROVENANCE_MODEL_RELAY {
+		t.Fatal("压缩后的快照丢失精确待处理事实或来源")
+	}
+	receipt := &v1.Event{Envelope: &v1.EventEnvelope{CausalEventId: fact.GetId()},
+		Payload: &v1.Event_DecisionMade{DecisionMade: &v1.DecisionMade{Kind: session.CallToolDecisionKind, Subject: "stream",
+			Options: []string{session.CallToolInvalidArguments}, Chosen: session.CallToolInvalidArguments}}}
+	if err := applyNext(restored, receipt); err != nil || restored.HasCallToolRequests() {
+		t.Fatalf("终态回执未清理待处理投影，错误 = %v", err)
 	}
 }

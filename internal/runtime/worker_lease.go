@@ -41,6 +41,10 @@ func (w *Worker) park(ctx context.Context, until time.Time) error {
 	if due, ok := w.st.NextScheduleDue(); ok && due.Before(until) && (w.st.Active() == nil || due.After(w.now())) {
 		until = due
 	}
+	return w.parkUntil(ctx, until)
+}
+
+func (w *Worker) parkUntil(ctx context.Context, until time.Time) error {
 	w.lease.Class = w.st.WorkClass()
 	err := w.cfg.Queue.Park(ctx, w.lease, until)
 	w.drop()

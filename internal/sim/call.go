@@ -2,6 +2,7 @@ package sim
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -10,14 +11,15 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/askuser"
 	"yanshi/internal/eventlog"
-	"yanshi/internal/model"
+	"yanshi/internal/moderation"
 	"yanshi/internal/presence"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
+	"yanshi/internal/usage"
 )
 
 // Call 的模拟（docs/design/m3-call.md）：模拟中转 Call 的进程经 service 写入的日志——开始（可能取代旧 Call）、
-// 双方的转写、派生任务（run_task，可能以同一 ID 重试）、结束。中转进程对"哪个 Call 在进行中"的认识可能过时：
+// 双方的转写、持久工具事实与派生任务（可能从事实重放）、结束。中转进程对"哪个 Call 在进行中"的认识可能过时：
 // 被新 Call 取代、Session 被关闭或删除之后，它的写入须被拒绝（ErrConflict / ErrNotFound），而不是写进日志。
 // 日志的合法性由 CheckInvariants 的完整回放检查，转写的内容安全由 checkModeration 检查。
 
@@ -40,7 +42,7 @@ func (w *World) callStep() error {
 		w.nextCall++
 		id := fmt.Sprintf("vc-%d", w.nextCall)
 		started, err := w.svc.StartCall(ctx, service.StartCallRequest{SessionID: sid, CallID: id, DeviceID: "phone", Model: "volc/sim", Voice: "v"})
-		if w.callRejected(err) || w.submitOverQuota(err) {
+		if w.callRejected(err) || w.submitOverQuota(err) || w.callRecoveryRetries(err) {
 			w.tracef("call start %s rejected: %v", sid, err)
 			return nil
 		}
@@ -95,9 +97,18 @@ func (w *World) callStep() error {
 		w.tracef("call transcript %s %s", callID, role)
 	case x < 0.85:
 		w.nextInput++
-		inputID := fmt.Sprintf("%s/t%d", callID, w.nextInput)
-		input := model.TextBlocks(fmt.Sprintf("task %d", w.rng.IntN(1000)))
-		res, err := w.svc.SubmitFromCall(ctx, sid, callID, inputID, input)
+		input := fmt.Sprintf("task %d", w.rng.IntN(1000))
+		fact, err := w.recordSimCallTool(ctx, sid, w.callStreams[sid], input)
+		var res *service.SubmitResult
+		if err == nil {
+			if !asking && w.faults && w.Stats.CallToolFactsDeferred == 0 {
+				w.deferredCallToolID = fact.GetId()
+				w.Stats.CallToolFactsDeferred++
+				w.tracef("call tool saved for Worker recovery %s", fact.GetId())
+				return nil
+			}
+			res, err = w.svc.SubmitCallTool(ctx, sid, fact, input)
+		}
 		if w.submitModerated(err) || w.submitOverQuota(err) {
 			w.tracef("call task %s rejected: %v", callID, err)
 			return nil
@@ -108,6 +119,9 @@ func (w *World) callStep() error {
 		}
 		if err != nil {
 			return fmt.Errorf("call task: %w", err)
+		}
+		if res.CallToolRejection != "" {
+			return nil
 		}
 		w.Stats.CallTasks++
 		if res.Answered != "" {
@@ -121,12 +135,15 @@ func (w *World) callStep() error {
 		w.tracef("call task %s → %s steered=%v answered=%q", callID, res.RunID, res.Steered, res.Answered)
 		if w.chance(0.2) {
 			// 中转进程没收到结果（如 Session 存储超时）而以同一 ID 重试。
-			return w.retrySubmitFrom(sid, callID, inputID, input, res)
+			return w.retrySubmitCallTool(sid, fact, input, res)
 		}
 	case x >= 0.95:
 		return w.recoverCall(ctx, sid, callID, w.callStreams[sid])
 	default:
 		err := w.svc.EndCallStream(ctx, sid, callID, w.callStreams[sid], service.CallEndHangup, true)
+		if w.callRecoveryRetries(err) {
+			return nil
+		}
 		if err != nil && !errors.Is(err, service.ErrNotFound) {
 			return fmt.Errorf("end call: %w", err)
 		}
@@ -180,16 +197,27 @@ func (w *World) recoverCall(ctx context.Context, sid, callID, stream string) err
 		return err
 	}
 	if err := w.janitors[0].Sweep(ctx); err != nil {
+		if w.callRecoveryRetries(err) {
+			return nil
+		}
 		return err
 	}
 	events, err := eventlog.ReadAll(ctx, w.log, sid, st.Seq)
 	if err != nil {
 		return err
 	}
-	if len(events) != 2 || events[1].GetCallEnded().GetReason() != service.CallEndGatewayLost {
+	if len(events) < 2 || events[len(events)-1].GetCallEnded().GetReason() != service.CallEndGatewayLost {
 		return fmt.Errorf("invariant: expired call %s did not end in the janitor scan", callID)
 	}
-	if f := events[0].GetStreamEvidenceRecorded(); f.GetStreamId() != stream || !f.GetUpperUnknown() || f.PossiblyPlayedThrough != nil {
+	for i, e := range events[:len(events)-2] {
+		if e.GetAgentSwitched() != nil && events[i+1].GetRunRequested() != nil {
+			continue
+		}
+		if _, ok := service.CallToolDisposition(e); !ok || e.GetEnvelope().GetCausalEventId() == "" {
+			return fmt.Errorf("invariant: unexpected event %s during expired call recovery", e.GetId())
+		}
+	}
+	if f := events[len(events)-2].GetStreamEvidenceRecorded(); f.GetStreamId() != stream || !f.GetUpperUnknown() || f.PossiblyPlayedThrough != nil {
 		return fmt.Errorf("invariant: expired call %s has invalid FINAL: %v", callID, f)
 	}
 	w.Stats.CallRecoveries++
@@ -271,6 +299,11 @@ func (w *World) asking() string {
 	return ""
 }
 
+// 通话结清等待待处理事实通过准入，暂态失败由下一轮回收重试。
+func (w *World) callRecoveryRetries(err error) bool {
+	return errors.Is(err, moderation.ErrUnavailable) || errors.Is(err, usage.ErrExceeded)
+}
+
 // callRejected 报告 Call 的写入是否因 Call 不在进行中、Session 已关闭或已删除而被拒绝（预期结果）。
 func (w *World) callRejected(err error) bool {
 	if errors.Is(err, service.ErrConflict) || errors.Is(err, service.ErrNotFound) {
@@ -289,22 +322,50 @@ func (w *World) hangup(sid, callID string, err error) {
 	w.tracef("call %s hung up: %v", callID, err)
 }
 
-// retrySubmitFrom 与 retrySubmit 相同，用于 Call 派生的任务。
-func (w *World) retrySubmitFrom(sid, callID, inputID string, input []*v1.ContentBlock, first *service.SubmitResult) error {
+func (w *World) recordSimCallTool(ctx context.Context, sid, stream, input string) (*v1.Event, error) {
+	params, err := json.Marshal(map[string]string{"task": input})
+	if err != nil {
+		return nil, err
+	}
+	key := fmt.Sprintf("sim-tool-%d", w.nextInput)
+	st, err := w.svc.Load(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	if err := w.svc.RecordCallToolRequest(ctx, sid, &v1.StreamToolRequested{
+		StreamId: stream, Generation: 2, ProviderToolCallId: key, ToolName: "run_task", Params: params,
+	}); err != nil {
+		return nil, err
+	}
+	rows, err := eventlog.ReadAll(ctx, w.log, sid, st.Seq)
+	if err != nil {
+		return nil, err
+	}
+	for _, fact := range rows {
+		if fact.GetStreamToolRequested().GetProviderToolCallId() == key {
+			w.Stats.StreamFactCommits++
+			return fact, nil
+		}
+	}
+	return nil, fmt.Errorf("缺少已提交的通话工具事实 %s", key)
+}
+
+// retrySubmitCallTool 检查持久接受以后重放不会再派生任务。
+func (w *World) retrySubmitCallTool(sid string, fact *v1.Event, input string, first *service.SubmitResult) error {
 	st, err := w.svc.Load(context.Background(), sid)
 	if err != nil {
 		return nil
 	}
-	res, err := w.svc.SubmitFromCall(context.Background(), sid, callID, inputID, input)
+	res, err := w.svc.SubmitCallTool(context.Background(), sid, fact, input)
 	if err != nil {
-		return fmt.Errorf("retry of call task %s: %w", inputID, err)
+		return fmt.Errorf("retry of call task %s: %w", fact.GetId(), err)
 	}
 	after, err := w.svc.Load(context.Background(), sid)
 	if err != nil {
 		return err
 	}
 	if !res.Duplicate || res.RunID != first.RunID || after.Seq != st.Seq {
-		return fmt.Errorf("invariant: retry of call task %s returned %+v (first %+v), log %d→%d", inputID, res, first, st.Seq, after.Seq)
+		return fmt.Errorf("invariant: retry of call task %s returned %+v (first %+v), log %d→%d", fact.GetId(), res, first, st.Seq, after.Seq)
 	}
 	w.Stats.DuplicateInputs++
 	return nil

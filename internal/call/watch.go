@@ -8,6 +8,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/askuser"
+	"yanshi/internal/call/calltask"
 	"yanshi/internal/feed"
 	"yanshi/internal/live"
 	"yanshi/internal/realtime"
@@ -16,7 +17,7 @@ import (
 )
 
 // RunTask 是语音模型唯一的工具：把需要能力的工作交给 Session 的 Agent。
-const RunTask = "run_task"
+const RunTask = calltask.Name
 
 // RunTaskTool 的说明与各种结果文字都是给模型看的：改动时运行 make eval（evals/call）。
 var RunTaskTool = realtime.Tool{
@@ -151,7 +152,7 @@ func (c *Call) seed(st *session.State) {
 func (c *Call) follow(st *session.State) {
 	defer c.wg.Done()
 	c.seed(st)
-	err := c.m.Feed.Stream(c.ctx, st, st.Seq, sink{c})
+	err := c.m.Feed.StreamCall(c.ctx, st, st.Seq, c.meterID, sink{c})
 	switch {
 	case c.ctx.Err() != nil:
 	case errors.Is(err, feed.ErrDeleted):
@@ -178,8 +179,34 @@ func (c *Call) observe(e *v1.Event) error {
 		c.end(ce.GetReason(), false)
 		return errCallEnded
 	}
+	if fact := e.GetStreamToolRequested(); fact != nil {
+		if fact.GetStreamId() != c.meterID {
+			return nil
+		}
+		c.mu.Lock()
+		c.trackToolCallback(toolCallbackKey{fact.GetGeneration(), fact.GetProviderToolCallId()})
+		if c.toolWaiters == nil {
+			c.toolWaiters = make(map[string]chan service.SubmitResult)
+		}
+		waiter := make(chan service.SubmitResult, 1)
+		c.toolWaiters[e.GetId()] = waiter
+		c.mu.Unlock()
+		c.wg.Go(func() {
+			c.task(e, waiter)
+			c.mu.Lock()
+			delete(c.toolWaiters, e.GetId())
+			c.mu.Unlock()
+		})
+		return nil
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if waiter := c.toolWaiters[e.GetEnvelope().GetCausalEventId()]; waiter != nil {
+		if result, ok := service.CallToolDisposition(e); ok {
+			waiter <- result
+			delete(c.toolWaiters, e.GetEnvelope().GetCausalEventId())
+		}
+	}
 	run := func(id string) *runState {
 		r := c.runs[id]
 		if r == nil {

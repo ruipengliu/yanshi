@@ -13,6 +13,7 @@ import (
 	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
+	"yanshi/internal/call/calltask"
 	"yanshi/internal/capability"
 	"yanshi/internal/card"
 	"yanshi/internal/clock"
@@ -272,6 +273,9 @@ func NewCore(stores Stores, opts Options) *Core {
 		evaluator.ArtifactBlocked = c.Artifacts.Stat
 	}
 	c.Service.Policy, c.Delegator.Policy, c.Memory.Disclosure = evaluator, evaluator, evaluator
+	c.Service.RecoverCallTools = func(ctx context.Context, st *session.State, streamID string) (bool, error) {
+		return calltask.Recover(ctx, c.Service, st, streamID)
+	}
 	if opts.Agents != nil {
 		c.Service.CapabilityScope = func(ctx context.Context, st *session.State) ([]*v1.CapabilityVersion, error) {
 			return runtime.AvailableCapabilityScope(ctx, c.Catalog, opts.Agents, st)
@@ -469,6 +473,9 @@ func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.Idle
 	cfg := runtime.Config{
 		ID: id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, ModelGateway: c.ModelGateway, Loops: c.opts.Loops,
 		ExecutionDecider: stdloop.Loop{}, CallEvidenceText: callhistory.EvidenceText,
+		RecoverCallTools: func(ctx context.Context, st *session.State) (bool, error) {
+			return c.Service.RecoverCallTools(ctx, st, "")
+		},
 		Policy: c.Service.Policy, CurrentCapabilityScope: c.Service.CurrentCapabilityScope,
 		Catalog: c.Catalog, Dispatch: c.Dispatch, Delegation: c.Delegator, InjectionCheck: c.opts.InjectionCheck,
 		Artifacts: c.Artifacts, Memory: c.Memory, Live: c.opts.Live, LiveEndpoint: c.opts.LiveEndpoint, Logger: c.opts.Logger,

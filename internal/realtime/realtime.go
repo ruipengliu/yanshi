@@ -90,17 +90,23 @@ const (
 	ResponseCancelled
 )
 
+// ToolCancelled 是无法安全归属时返回给提供方的中性工具结果。
+const ToolCancelled = "tool_cancelled"
+
 type Event struct {
 	Kind       EventKind
 	ResponseID string
-	Text       string
-	Final      bool
-	Audio      []byte
-	CallID     string
-	Name       string
-	Arguments  string
-	Usage      Usage
-	Err        error
+	// ToolTurn 是适配器已归属、尚无提供方回复 ID 时分配的轮次标记。
+	// 只有能确认延续关系的后续媒体事件才带同一标记。
+	ToolTurn  uint64
+	Text      string
+	Final     bool
+	Audio     []byte
+	CallID    string
+	Name      string
+	Arguments string
+	Usage     Usage
+	Err       error
 }
 
 // Usage 是一轮交互的 token 用量。CachedInput 是输入中命中缓存的部分（文本与音频合计）。

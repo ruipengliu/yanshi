@@ -102,6 +102,9 @@ func (s *Service) StartCall(ctx context.Context, req StartCallRequest) (*CallSta
 			if err != nil {
 				return session.Decision{}, err
 			}
+			if err := s.recoverCallTools(ctx, st, stream); err != nil {
+				return session.Decision{}, err
+			}
 			events = conservativeCallEnd(st, stream, facts, CallEndReplaced)
 		}
 		if err := ctx.Err(); err != nil {
@@ -199,9 +202,21 @@ func (s *Service) endCall(ctx context.Context, sessionID, callID, streamID, reas
 		if err != nil || streamID != "" && stream != streamID {
 			return session.Decision{}, err
 		}
+		if err := s.recoverCallTools(ctx, st, stream); err != nil {
+			return session.Decision{}, err
+		}
 		if settled {
 			return session.Decision{Events: []*v1.Event{callEnded(st.ActiveCall.ID, reason)}}, nil
 		}
 		return session.Decision{Events: conservativeCallEnd(st, stream, facts, reason)}, nil
 	}))
+}
+
+// 先接手已提交的事实。接受或结算写入会迫使结束事务按新修订重算。
+func (s *Service) recoverCallTools(ctx context.Context, st *session.State, stream string) error {
+	if s.RecoverCallTools == nil || !st.HasCallToolRequests() {
+		return nil
+	}
+	_, err := s.RecoverCallTools(ctx, st, stream)
+	return err
 }

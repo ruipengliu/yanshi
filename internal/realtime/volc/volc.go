@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ const DefaultVoice = "zh_female_vv_jupiter_bigtts"
 
 type Provider struct {
 	APIKey string
+	Logger *slog.Logger
 	// URL 为空时使用 DefaultURL。
 	URL string
 	// Relaxed 为 true 时使用普通审核。默认严格审核：语音边生成边播放，播出的内容只能依赖厂商的审核
@@ -60,6 +62,8 @@ type session struct {
 	wmu           sync.Mutex
 	rmu           sync.Mutex
 	responses     map[string]*audioResponse
+	nextToolTurn  uint64
+	logger        *slog.Logger
 	cancelTimeout time.Duration
 	afterFunc     func(time.Duration, func()) func() bool
 	once          sync.Once
@@ -84,7 +88,10 @@ func (p *Provider) Open(ctx context.Context, cfg realtime.Config) (realtime.Sess
 	conn.SetReadLimit(4 << 20)
 	sctx, cancel := context.WithCancelCause(context.WithoutCancel(ctx))
 	s := &session{conn: conn, ctx: sctx, cancel: cancel, events: make(chan realtime.Event, 256),
-		responses: map[string]*audioResponse{}, cancelTimeout: p.CancelTimeout, afterFunc: p.afterFunc}
+		responses: map[string]*audioResponse{}, logger: p.Logger, cancelTimeout: p.CancelTimeout, afterFunc: p.afterFunc}
+	if s.logger == nil {
+		s.logger = slog.Default()
+	}
 	if s.cancelTimeout <= 0 {
 		s.cancelTimeout = 2 * time.Second
 	}
@@ -157,12 +164,16 @@ func errorText(ev map[string]any) string {
 }
 
 func (s *session) write(v any) error {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	return s.writeLocked(v)
+}
+
+func (s *session) writeLocked(v any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	s.wmu.Lock()
-	defer s.wmu.Unlock()
 	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
 	defer cancel()
 	if err := s.conn.Write(ctx, websocket.MessageText, b); err != nil {
@@ -250,12 +261,13 @@ func (s *session) loop() {
 		case "response.output_audio.started":
 			s.expectAudio(w.ResponseID, true)
 		case "response.output_text.delta":
+			var turn uint64
 			if w.ResponseID != "" {
-				s.expectAudio(w.ResponseID, false)
+				turn = s.expectAudio(w.ResponseID, false)
 			}
-			s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: w.ResponseID, Text: w.Delta})
+			s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: w.ResponseID, ToolTurn: turn, Text: w.Delta})
 		case "response.output_text.done":
-			s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: w.ResponseID, Text: w.Text, Final: true})
+			s.emit(realtime.Event{Kind: realtime.AssistantText, ResponseID: w.ResponseID, ToolTurn: s.responseToolTurn(w.ResponseID), Text: w.Text, Final: true})
 		case "response.output_audio.delta":
 			id := s.audioID(w.ResponseID)
 			if id == "" {
@@ -267,7 +279,7 @@ func (s *session) loop() {
 				s.emit(realtime.Event{Kind: realtime.Failed, Err: fmt.Errorf("volc: audio: %w", err)})
 				return
 			}
-			s.emit(realtime.Event{Kind: realtime.AssistantAudio, ResponseID: id, Audio: pcm})
+			s.emit(realtime.Event{Kind: realtime.AssistantAudio, ResponseID: id, ToolTurn: s.responseToolTurn(id), Audio: pcm})
 		case "response.output_audio.done":
 			if id := s.endAudio(w.ResponseID, false); id != "" {
 				s.emit(realtime.Event{Kind: realtime.ResponseDone, ResponseID: id})
@@ -280,7 +292,21 @@ func (s *session) loop() {
 			}
 		case "response.function_call_arguments.done":
 			for _, it := range w.Items {
-				s.emit(realtime.Event{Kind: realtime.ToolCall, CallID: it.CallID, Name: it.Name, Arguments: it.Arguments})
+				if it.CallID == "" {
+					continue
+				}
+				id, turn, rejected := s.attributeToolCall(it.CallID)
+				if rejected != "" {
+					metrics.CallToolCallbacksDropped.WithLabelValues(rejected).Inc()
+					s.logger.Warn("volc tool callback dropped", "tool_call", it.CallID)
+					if err := s.ToolResult(it.CallID, realtime.ToolCancelled); err != nil {
+						s.emit(realtime.Event{Kind: realtime.Failed, Err: errors.New("volc: tool cancellation reply failed")})
+						return
+					}
+					continue
+				}
+				s.emit(realtime.Event{Kind: realtime.ToolCall, ResponseID: id, ToolTurn: turn,
+					CallID: it.CallID, Name: it.Name, Arguments: it.Arguments})
 			}
 		case "response.done":
 			id := w.ResponseID
@@ -320,13 +346,18 @@ func (s *session) CancelResponse() error {
 }
 
 func (s *session) ToolResult(callID, output string) error {
-	return s.write(map[string]any{"type": "conversation.item.create", "items": []any{map[string]any{
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	s.toolResultStarting(callID)
+	return s.writeLocked(map[string]any{"type": "conversation.item.create", "items": []any{map[string]any{
 		"call_id": callID, "role": "tool", "content": []any{map[string]any{"type": "input_text", "text": output}}}}})
 }
 
 func (s *session) Say(text string) error {
-	s.expectAudio("", false)
-	return s.write(map[string]any{"type": "speech_text_buffer.commit", "text": text})
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	s.noteSay()
+	return s.writeLocked(map[string]any{"type": "speech_text_buffer.commit", "text": text})
 }
 
 // maxContextTurns 是一次补充上下文的上限（文档：每次最多 20 轮完整 QA）。

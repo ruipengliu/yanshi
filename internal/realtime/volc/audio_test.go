@@ -261,3 +261,149 @@ func TestVolcVADNoiseKeepsReply(t *testing.T) {
 	w.receive(realtime.AssistantAudio, "one")
 	w.receive(realtime.ResponseDone, "one")
 }
+
+func TestVolcToolAttributionAndCancellation(t *testing.T) {
+	w := openVolcWire(t, Provider{})
+	const tool = `{"type":"response.function_call_arguments.done","items":[{"call_id":"early","name":"run_task","arguments":"{}"}]}`
+	w.send(tool)
+	first := w.receive(realtime.ToolCall, "")
+	if first.CallID != "early" || first.ToolTurn == 0 {
+		t.Fatalf("未分配工具轮次：%+v", first)
+	}
+	if err := w.client.ToolResult(first.CallID, "done"); err != nil {
+		t.Fatal(err)
+	}
+	w.checkToolResult("early", "done")
+	w.send(`{"type":"response.output_audio.started","response_id":"one"}`, untaggedAudio)
+	if audio := w.receive(realtime.AssistantAudio, "one"); audio.ToolTurn != first.ToolTurn {
+		t.Fatalf("音频工具轮次 = %d，预期 %d", audio.ToolTurn, first.ToolTurn)
+	}
+	w.send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"during","name":"run_task","arguments":"{}"}]}`)
+	if ev := w.receive(realtime.ToolCall, "one"); ev.CallID != "during" {
+		t.Fatalf("唯一候选工具 = %q", ev.CallID)
+	}
+
+	w.cancelResponse()
+	w.send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"late","name":"run_task","arguments":"{}"}]}`)
+	w.checkToolResult("late", realtime.ToolCancelled)
+	w.send(`{"type":"response.canceled","response_id":"one"}`)
+	w.receive(realtime.ResponseCancelled, "one")
+
+	w.send(`{"type":"response.output_audio.started","response_id":"two"}`,
+		`{"type":"response.output_audio.started","response_id":"three"}`,
+		`{"type":"response.function_call_arguments.done","items":[{"call_id":"ambiguous","name":"run_task","arguments":"{}"}]}`)
+	w.checkToolResult("ambiguous", realtime.ToolCancelled)
+	w.send(`{"type":"response.output_audio.done","response_id":"two"}`,
+		`{"type":"response.function_call_arguments.done","items":[{"call_id":"resumed","name":"run_task","arguments":"{}"}]}`)
+	w.receive(realtime.ResponseDone, "two")
+	if ev := w.receive(realtime.ToolCall, "three"); ev.CallID != "resumed" {
+		t.Fatalf("恢复后收到不应投递的工具 %q", ev.CallID)
+	}
+}
+
+func TestVolcToolTurnDoesNotClaimUnrelatedMedia(t *testing.T) {
+	w := openVolcWire(t, Provider{})
+	w.send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"early","name":"run_task","arguments":"{}"}]}`)
+	w.receive(realtime.ToolCall, "")
+	w.send(`{"type":"response.output_audio.started","response_id":"unrelated"}`,
+		`{"type":"response.output_text.delta","response_id":"unrelated","delta":"无关"}`)
+	if ev := w.receive(realtime.AssistantText, "unrelated"); ev.ToolTurn != 0 {
+		t.Fatalf("尚未回传工具结果时关联了无关媒体：%+v", ev)
+	}
+	w.send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"next","name":"run_task","arguments":"{}"}]}`)
+	if ev := w.receive(realtime.ToolCall, "unrelated"); ev.CallID != "next" {
+		t.Fatalf("新回复仍受旧工具占位阻塞：%+v", ev)
+	}
+}
+
+func TestVolcToolTurnDoesNotClaimInsertedSpeech(t *testing.T) {
+	w := openVolcWire(t, Provider{})
+	w.send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"early","name":"run_task","arguments":"{}"}]}`)
+	w.receive(realtime.ToolCall, "")
+	if err := w.client.ToolResult("early", "done"); err != nil {
+		t.Fatal(err)
+	}
+	w.checkToolResult("early", "done")
+	if err := w.client.Say("后台任务结果"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.server.Read(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"overlap","name":"run_task","arguments":"{}"}]}`)
+	w.checkToolResult("overlap", realtime.ToolCancelled)
+	w.send(`{"type":"response.output_audio.started","response_id":"new"}`, untaggedAudio)
+	if ev := w.receive(realtime.AssistantAudio, "new"); ev.ToolTurn != 0 {
+		t.Fatalf("插播与工具回复重叠时沿用了工具轮次：%+v", ev)
+	}
+}
+
+func (w *volcWire) checkToolResult(id, want string) {
+	w.t.Helper()
+	_, b, err := w.server.Read(w.ctx)
+	var event struct {
+		Type  string `json:"type"`
+		Items []struct {
+			CallID  string `json:"call_id"`
+			Role    string `json:"role"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"items"`
+	}
+	if err != nil || json.Unmarshal(b, &event) != nil || event.Type != "conversation.item.create" || len(event.Items) != 1 {
+		w.t.Fatalf("工具结果帧 = %s，错误 = %v", b, err)
+	}
+	item := event.Items[0]
+	if item.CallID != id || item.Role != "tool" || len(item.Content) != 1 || item.Content[0].Text != want {
+		w.t.Fatalf("工具结果帧 = %s，预期 %q %q", b, id, want)
+	}
+}
+
+func TestVolcCancellingToolOnlyKeepsConnection(t *testing.T) {
+	timers := make(chan func(), 2)
+	w := openVolcWire(t, Provider{afterFunc: func(_ time.Duration, fire func()) func() bool {
+		timers <- fire
+		return func() bool { return true }
+	}})
+	w.send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"old","name":"run_task","arguments":"{}"}]}`)
+	old := w.receive(realtime.ToolCall, "")
+	if err := w.client.CancelResponse(); err != nil {
+		t.Fatal(err)
+	}
+	if len(timers) != 0 {
+		t.Fatal("纯工具轮不应等待提供方终止事件")
+	}
+	w.send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"next","name":"run_task","arguments":"{}"}]}`)
+	next := w.receive(realtime.ToolCall, "")
+	if next.CallID != "next" || next.ToolTurn <= old.ToolTurn {
+		t.Fatalf("取消后仍复用工具轮 %d，旧轮 %d", next.ToolTurn, old.ToolTurn)
+	}
+}
+
+func TestVolcStartsFreshToolRoundAfterVAD(t *testing.T) {
+	w := openVolcWire(t, Provider{})
+	w.send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"old","name":"run_task","arguments":"{}"}]}`)
+	old := w.receive(realtime.ToolCall, "")
+	w.send(`{"type":"conversation.item.input_audio_transcription.started"}`,
+		`{"type":"conversation.item.input_audio_transcription.completed","text":"下一轮"}`,
+		`{"type":"response.function_call_arguments.done","items":[{"call_id":"next","name":"run_task","arguments":"{}"}]}`)
+	w.receive(realtime.SpeechStarted, "")
+	w.receive(realtime.UserTranscript, "")
+	next := w.receive(realtime.ToolCall, "")
+	if next.CallID != "next" || next.ToolTurn <= old.ToolTurn {
+		t.Fatalf("新工具轮 %d，预期独立于旧轮 %d", next.ToolTurn, old.ToolTurn)
+	}
+}
+
+func TestVolcRejectsToolBeforeInsertedSpeechStarts(t *testing.T) {
+	w := openVolcWire(t, Provider{})
+	if err := w.client.Say("后台结果"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := w.server.Read(w.ctx); err != nil {
+		t.Fatal(err)
+	}
+	w.send(`{"type":"response.function_call_arguments.done","items":[{"call_id":"overlap","name":"run_task","arguments":"{}"}]}`)
+	w.checkToolResult("overlap", realtime.ToolCancelled)
+}

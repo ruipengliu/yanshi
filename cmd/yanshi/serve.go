@@ -331,7 +331,7 @@ func serveLogger(out io.Writer, format string) (*slog.Logger, error) {
 func realtimeGateway(logger *slog.Logger) *realtime.Gateway {
 	gw := realtime.NewGateway()
 	if key := os.Getenv("VOLC_SPEECH_API_KEY"); key != "" {
-		gw.Register("volc", &volc.Provider{APIKey: key, URL: os.Getenv("VOLC_SPEECH_URL")})
+		gw.Register("volc", &volc.Provider{APIKey: key, URL: os.Getenv("VOLC_SPEECH_URL"), Logger: logger})
 		logger.Info("realtime provider configured", "provider", "volc")
 	}
 	return gw

@@ -17,7 +17,7 @@ import (
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增：旧快照随之作废，
 // 加载退回完整回放，因此快照永远不会与当前代码的投影结果不一致。
-const ProjectionVersion = 36
+const ProjectionVersion = 37
 
 // Snapshots 存放每个 Session 最新的投影快照。快照只是加速加载的缓存，删除或丢失都不影响正确性。
 type Snapshots interface {
@@ -142,6 +142,11 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 	}
 	if c := s.ActiveCall; c != nil {
 		snap.ActiveCall = &v1.ActiveCallSnapshot{CallId: c.ID, DeviceId: c.DeviceID, StartedAt: ts(c.StartedAt)}
+		if c.started != nil {
+			// 快照的通话尾段由原始 CallStarted 分隔，不属于模型历史；其后只保存仍待处理的事实。
+			snap.History = append(slices.Clone(s.History), c.started)
+			snap.History = append(snap.History, s.PendingCallToolRequests("")...)
+		}
 	}
 	return snap
 }
@@ -253,6 +258,24 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 	}
 	if c := snap.GetActiveCall(); c != nil {
 		s.ActiveCall = &ActiveCall{ID: c.GetCallId(), DeviceID: c.GetDeviceId(), StartedAt: fromTS(c.GetStartedAt())}
+		if i := slices.IndexFunc(s.History, func(e *v1.Event) bool { return e.GetCallStarted() != nil }); i >= 0 {
+			start := s.History[i]
+			if start.GetCallStarted().GetCallId() != c.GetCallId() || start.GetSessionId() != s.SessionID || start.GetSeq() > s.Seq {
+				return nil, fmt.Errorf("snapshot has invalid active call boundary")
+			}
+			s.ActiveCall.started = start
+			for _, fact := range s.History[i+1:] {
+				if fact.GetId() == "" || fact.GetStreamToolRequested().GetStreamId() != start.GetId() ||
+					fact.GetSeq() <= start.GetSeq() || fact.GetSeq() > s.Seq || fact.GetSessionId() != s.SessionID {
+					return nil, fmt.Errorf("snapshot has invalid pending call tool")
+				}
+				if s.pendingCallTools == nil {
+					s.pendingCallTools = make(map[string]*v1.Event)
+				}
+				s.pendingCallTools[fact.GetId()] = fact
+			}
+			s.History = s.History[:i:i]
+		}
 	}
 	return s, nil
 }

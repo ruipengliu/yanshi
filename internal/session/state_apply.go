@@ -103,7 +103,7 @@ func (s *State) apply(e *v1.Event) error {
 			s.History = append(s.History, e)
 		}
 	case *v1.Event_StreamToolRequested:
-		if err := s.recordStreamToolRequest(p.StreamToolRequested); err != nil {
+		if err := s.recordStreamToolRequest(e); err != nil {
 			return err
 		}
 		s.History = append(s.History, e)
@@ -155,7 +155,7 @@ func (s *State) apply(e *v1.Event) error {
 		if m.GetCallId() == "" {
 			return fmt.Errorf("call started without an id")
 		}
-		s.ActiveCall = &ActiveCall{ID: m.GetCallId(), DeviceID: m.GetDeviceId(), StartedAt: e.GetTime().AsTime()}
+		s.ActiveCall = &ActiveCall{ID: m.GetCallId(), DeviceID: m.GetDeviceId(), StartedAt: e.GetTime().AsTime(), started: e}
 
 	case *v1.Event_CallTranscript:
 		m := p.CallTranscript
@@ -172,6 +172,7 @@ func (s *State) apply(e *v1.Event) error {
 			return err
 		}
 		s.ActiveCall = nil
+		s.pendingCallTools = nil
 
 	case *v1.Event_ContentModerated:
 		// 只校验归属：拦截不改变状态，替换后的 AssistantMessage 随后照常应用。
@@ -516,6 +517,12 @@ func (s *State) apply(e *v1.Event) error {
 
 	case *v1.Event_DecisionMade:
 		m := p.DecisionMade
+		if m.GetKind() == CallToolDecisionKind {
+			if err := s.checkCallToolDecision(e); err != nil {
+				return err
+			}
+			break
+		}
 		r, err := s.fencedRun(m.GetRunId(), m.GetAttempt())
 		if err != nil {
 			return err
@@ -574,6 +581,7 @@ func (s *State) apply(e *v1.Event) error {
 	default:
 		return fmt.Errorf("unknown payload %T", p)
 	}
+	s.settleCallTool(e)
 	s.Seq = e.GetSeq()
 	return nil
 }

@@ -3,6 +3,7 @@ package janitor_test
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -17,12 +18,15 @@ import (
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/live"
+	"yanshi/internal/model/script"
 	"yanshi/internal/pg"
 	"yanshi/internal/pg/pgtest"
 	"yanshi/internal/presence"
 	"yanshi/internal/realtime"
 	"yanshi/internal/realtime/fake"
+	"yanshi/internal/runtime"
 	"yanshi/internal/service"
+	"yanshi/internal/workqueue"
 )
 
 func gatewayCrashClock() *clock.Fake {
@@ -45,11 +49,11 @@ func TestRecoverCallAfterGatewayKillPG(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), "SELECT current_schema()").Scan(&schema); err != nil {
 		t.Fatal(err)
 	}
-	for _, stage := range []string{"after_start", "before_final"} {
+	for _, stage := range []string{"after_start", "before_final", "after_tool_fact", "after_tool_fact_before_sweep"} {
 		t.Run(stage, func(t *testing.T) {
 			ctx := t.Context()
 			clk := gatewayCrashClock()
-			core := app.NewCore(app.Postgres(pool, notifier, clk), app.Options{Clock: clk, Agents: gatewayCrashAgents(t)})
+			core := app.NewCore(app.Postgres(pool, notifier, clk), app.Options{Clock: clk, Agents: gatewayCrashAgents(t), Model: script.Provider{}})
 			sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "voice"})
 			if err != nil {
 				t.Fatal(err)
@@ -89,6 +93,10 @@ func TestRecoverCallAfterGatewayKillPG(t *testing.T) {
 			if err := gateway.Wait(); err == nil {
 				t.Fatal("网关未被信号终止")
 			}
+			if strings.HasPrefix(stage, "after_tool_fact") {
+				checkToolAfterGatewayKill(t, core, sid, stream, clk, stage == "after_tool_fact_before_sweep")
+				return
+			}
 			// 进程已死亡。之后仅推进维护循环，无终端流量和业务请求。
 			clk.Advance(presence.TTL)
 			if err := core.Janitor("j", nil, nil, 0).Sweep(ctx); err != nil {
@@ -125,11 +133,29 @@ func TestCallCrashGatewayProcess(t *testing.T) {
 	clk := gatewayCrashClock()
 	notify := pg.NewNotifier(pool, nil)
 	core := app.NewCore(app.Postgres(pool, notify, clk), app.Options{Clock: clk, Agents: gatewayCrashAgents(t), Live: live.NewMemBus()})
+	stage := os.Getenv("YANSHI_CALL_CRASH_STAGE")
+	if strings.HasPrefix(stage, "after_tool_fact") {
+		start, err := core.Service.StartCall(ctx, service.StartCallRequest{
+			SessionID: sid, CallID: "call", DeviceID: "phone", Model: "fake/voice",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := core.Service.RecordCallToolRequest(ctx, sid, &v1.StreamToolRequested{
+			StreamId: start.MeterID, Generation: 1, ProviderToolCallId: "tool", ToolName: "run_task",
+			Params: []byte(`{"task":"测试通话恢复"}`),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// 没有启动订阅方或 Worker，在持久提交后等父进程杀掉本进程。
+		fmt.Fprintln(os.Stdout, "call-crash-ready "+start.MeterID)
+		<-ctx.Done()
+		return
+	}
 	voice := &fake.Provider{}
 	rt := realtime.NewGateway()
 	rt.Register("fake", voice)
 	calls := &call.Manager{Service: core.Service, Realtime: rt, Feed: core.FeedSource()}
-	stage := os.Getenv("YANSHI_CALL_CRASH_STAGE")
 	var stream string
 	_, err = calls.Start(ctx, call.StartRequest{SessionID: sid, CallID: "call", DeviceID: "phone"}, func(event *v1.CallEvent) error {
 		if ready := event.GetReady(); ready != nil {
@@ -153,4 +179,62 @@ func TestCallCrashGatewayProcess(t *testing.T) {
 		)
 	}
 	<-ctx.Done()
+}
+
+func checkToolAfterGatewayKill(t *testing.T, core *app.Core, sid, stream string, clk *clock.Fake, sweepFirst bool) {
+	t.Helper()
+	ctx := t.Context()
+	events, err := eventlog.ReadAll(ctx, core.Stores.Log, sid, 0)
+	if err != nil || len(events) != 3 || events[2].GetStreamToolRequested().GetStreamId() != stream {
+		t.Fatalf("进程被杀时应只有已提交的工具事实：%v，错误 = %v", events, err)
+	}
+	fact := events[2]
+	if sweepFirst {
+		clk.Advance(presence.TTL)
+		if err := core.Janitor("j", nil, nil, 0).Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w := runtime.New(core.WorkerConfig("restarted", workqueue.Pool{}, nil))
+	for range 12 {
+		worked, err := w.Step(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !worked {
+			break
+		}
+	}
+	if !sweepFirst {
+		res, err := core.Service.SubmitCallTool(ctx, sid, fact, "测试通话恢复")
+		if err != nil || res == nil || !res.Duplicate || res.RunID == "" {
+			t.Fatalf("重放应返回首次输入的回执：%+v，错误 = %v", res, err)
+		}
+	} else if _, err := core.Service.SubmitCallTool(ctx, sid, fact, "测试通话恢复"); !errors.Is(err, service.ErrConflict) {
+		t.Fatalf("清扫结清后重放应拒绝，错误 = %v", err)
+	}
+	events, err = eventlog.ReadAll(ctx, core.Stores.Log, sid, fact.GetSeq())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var requested, completed int
+	var runID string
+	for _, e := range events {
+		if run := e.GetRunRequested(); run != nil {
+			requested++
+			runID = run.GetRunId()
+			if run.GetFromCall() != "call" || e.GetEnvelope().GetCausalEventId() != fact.GetId() {
+				t.Fatalf("派生来源错误：%v", e)
+			}
+		}
+		if end := e.GetRunCompleted(); end != nil && end.GetRunId() == runID {
+			completed++
+		}
+		if e.GetSteered() != nil {
+			t.Fatal("重放重复插话")
+		}
+	}
+	if requested != 1 || completed != 1 {
+		t.Fatalf("恢复后开始 %d 次，完成 %d 次", requested, completed)
+	}
 }

@@ -190,6 +190,7 @@ type Stats struct {
 	// CallAnswers 是派生的任务恰好回答了 Run 正在等的提问的次数。
 	CallsStarted, CallsReplaced, CallTranscripts, CallTranscriptsBlocked, CallTasks, CallAnswers, CallConflicts int
 	CallRecoveries, CallCloseFences, CallDeletionFences                                                         int
+	CallToolFactsDeferred, CallToolWorkerRecoveries, CallToolRecoveryOutages                                    int
 	StreamFactCommits, StreamToolDuplicates                                                                     int
 	// Worker 的日志追加失败（含已生效但报告失败的）。
 	StoreFaults int
@@ -362,19 +363,20 @@ type simNode struct {
 }
 
 type World struct {
-	opts    Options
-	stores  Stores
-	rng     *rand.Rand
-	clock   *clock.Fake
-	log     eventlog.Log
-	store   *session.Store
-	queue   workqueue.Queue
-	core    *app.Core
-	svc     *service.Service
-	agents  *agentdef.Registry
-	catalog *capability.Catalog
-	hub     *node.Hub
-	nodes   []*simNode
+	deferredCallToolID string
+	opts               Options
+	stores             Stores
+	rng                *rand.Rand
+	clock              *clock.Fake
+	log                eventlog.Log
+	store              *session.Store
+	queue              workqueue.Queue
+	core               *app.Core
+	svc                *service.Service
+	agents             *agentdef.Registry
+	catalog            *capability.Catalog
+	hub                *node.Hub
+	nodes              []*simNode
 	// tierRNG 不从 rng 抽种子，启用或推进档位场景都不会直接消耗旧随机流。
 	tierRNG     *rand.Rand
 	effectRNG   *rand.Rand
@@ -897,6 +899,22 @@ func (w *World) newWorker(slot int) *runtime.Worker {
 	cfg.Heartbeat = 0 // 续约按真实时间，模拟中关闭
 	cfg.MaxTakeovers, cfg.MaxModelErrors, cfg.ApprovalTimeout, cfg.QuotaRecheck = 4, 3, approvalTimeout, time.Minute
 	cfg.Notify, cfg.NotifyRunsAfter = simNotifier{w}, 30*time.Second
+	recoverCallTools := cfg.RecoverCallTools
+	cfg.RecoverCallTools = func(ctx context.Context, st *session.State) (bool, error) {
+		deferred := w.deferredCallToolID != "" && slices.ContainsFunc(st.PendingCallToolRequests(""), func(e *v1.Event) bool {
+			return e.GetId() == w.deferredCallToolID
+		})
+		if deferred && w.faults && w.Stats.CallToolRecoveryOutages == 0 {
+			w.Stats.CallToolRecoveryOutages++
+			return false, moderation.ErrUnavailable
+		}
+		changed, err := recoverCallTools(ctx, st)
+		if deferred && changed && err == nil {
+			w.Stats.CallToolWorkerRecoveries++
+			w.deferredCallToolID = ""
+		}
+		return changed, err
+	}
 	if w.opts.SourceBindingFaults {
 		cfg.ExecutionDecider = sourceBindingDecider{ExecutionDecider: cfg.ExecutionDecider, world: w}
 	}
@@ -966,7 +984,11 @@ func (w *World) act() error {
 		return w.stepWorker(w.rng.IntN(len(w.workers)))
 	case x < 0.50:
 		if w.chance(0.1) {
-			return w.janitors[0].Sweep(context.Background())
+			err := w.janitors[0].Sweep(context.Background())
+			if w.callRecoveryRetries(err) {
+				return nil
+			}
+			return err
 		}
 		return w.stepJanitor(w.rng.IntN(len(w.janitors)))
 	case x < 0.60:
@@ -1349,7 +1371,7 @@ func (w *World) quiesce() error {
 			if err != nil {
 				return err
 			}
-			if st.Active() != nil {
+			if st.Active() != nil || st.HasCallToolRequests() {
 				active = true
 			}
 		}
@@ -1482,8 +1504,8 @@ func (w *World) CheckInvariants() error {
 			w.observedRuns[sid] = requested
 		}
 		for _, e := range events {
-			// 判断目前只有影子模式：只记录，不影响执行（ADR-0030）。
-			if d := e.GetDecisionMade(); d != nil && !d.GetShadow() {
+			// Run 内的判断目前只有影子模式：只记录，不影响执行（ADR-0030）。
+			if d := e.GetDecisionMade(); d.GetRunId() != "" && !d.GetShadow() {
 				return fmt.Errorf("invariant: decision %s/%s in %s is not in shadow mode", d.GetKind(), d.GetSubject(), sid)
 			}
 			// 暂时性的目录故障只能经 StepErrorBudget（持续出错）使 Run 失败，不能一次就失败。
@@ -1667,7 +1689,7 @@ func (w *World) CollectStats() {
 			w.Stats.ArtifactHandbacks += back
 		}
 		for _, e := range events {
-			if d := e.GetDecisionMade(); d != nil {
+			if d := e.GetDecisionMade(); d.GetRunId() != "" {
 				w.Stats.Decisions++
 				if d.GetChosen() == "" {
 					w.Stats.DecisionFallbacks++

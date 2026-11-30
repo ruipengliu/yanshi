@@ -72,11 +72,17 @@ func (c *Call) cancelOutput(generation uint64, id, reason string, requestRemote 
 	if pending {
 		r.cancelled = true
 	}
+	tool := &c.toolGeneration
+	pendingTool := requestRemote && tool.generation != 0 && !tool.cancelled &&
+		(generation == 0 || generation == tool.generation)
+	if pendingTool {
+		tool.cancelled = true
+	}
 	c.mu.Unlock()
 	outErr := c.writeCancellation(cancelled, started)
 	var remoteErr error
-	if requestRemote && (pending || cancelled != nil && !r.done) {
-		if cancelled != nil {
+	if requestRemote && (pending || pendingTool || cancelled != nil && !r.done) {
+		if cancelled != nil && !r.done {
 			p := &remoteCancel{id: cancelled.GetCancelId(), sent: time.Now()}
 			c.remoteCancels[r.id] = p
 			p.timer = time.AfterFunc(remoteCancelWait, func() {

@@ -10,7 +10,6 @@ package call
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -235,9 +234,12 @@ type Call struct {
 	buf   []byte
 	muted bool
 	// resp 是正在进行的回复；toolsPending 是挂起的工具调用数；speak 是等通话空闲时播报的内容。
-	resp         *response
-	toolsPending int
-	speak        []string
+	resp           *response
+	toolGeneration toolGeneration
+	toolsPending   int
+	toolCallbacks  map[toolCallbackKey]struct{}
+	toolWaiters    map[string]chan service.SubmitResult
+	speak          []string
 	// runs 是跟随日志得到的、本 Call 开始之后各 Run 的进展；watches 是派生任务所在的 Run。
 	runs    map[string]*runState
 	watches map[string]*watch
@@ -528,6 +530,11 @@ func (c *Call) writeAssistant(ev realtime.Event) error {
 			go c.End(service.CallEndError)
 			return nil
 		}
+		if g := c.toolGeneration; g.cancelled && g.matches(ev) {
+			c.responseIDs[ev.ResponseID] = struct{}{}
+			c.mu.Unlock()
+			return nil
+		}
 		if r == nil || r.id != "" {
 			if r != nil && !r.done {
 				replaced = c.sealLocked(r.generation, "", "replaced")
@@ -535,8 +542,13 @@ func (c *Call) writeAssistant(ev realtime.Event) error {
 			r = &response{}
 			c.resp = r
 		}
-		c.generation++
-		r.id, r.generation = ev.ResponseID, c.generation
+		generation := c.toolGeneration
+		c.toolGeneration = toolGeneration{}
+		if !generation.matches(ev) || generation.generation != c.generation {
+			c.generation++
+			generation.generation = c.generation
+		}
+		r.id, r.generation = ev.ResponseID, generation.generation
 		c.evidence = append(c.evidence, r)
 		c.responseIDs[ev.ResponseID] = struct{}{}
 	}
@@ -741,76 +753,4 @@ func (c *Call) flushSpeech() {
 	// 后台结果是给语音模型的新信息，播放记录随对应代次结清。
 	_ = c.rt.AddContext([]realtime.Turn{{Role: "user", Text: "（后台任务有了新进展）"}, {Role: "user", Text: text}})
 	c.speakNow(text)
-}
-
-// toolCall 处理模型的函数调用。
-func (c *Call) toolCall(ev realtime.Event) {
-	if ev.Name != RunTask {
-		_ = c.rt.ToolResult(ev.CallID, fmt.Sprintf("没有名为 %s 的工具；需要做事时用 %s。", ev.Name, RunTask))
-		return
-	}
-	var args struct {
-		Task string `json:"task"`
-	}
-	if err := json.Unmarshal([]byte(ev.Arguments), &args); err != nil || strings.TrimSpace(args.Task) == "" {
-		_ = c.rt.ToolResult(ev.CallID, "参数错误：task 不能为空，请写清楚要做什么。")
-		return
-	}
-	c.mu.Lock()
-	c.toolsPending++
-	c.mu.Unlock()
-	c.wg.Add(1)
-	go func() {
-		defer c.wg.Done()
-		c.task(ev.CallID, args.Task)
-	}()
-}
-
-// toolResult 回传工具结果，结束一次挂起。
-func (c *Call) toolResult(toolCallID, text string) {
-	c.mu.Lock()
-	c.toolsPending--
-	c.mu.Unlock()
-	if err := c.rt.ToolResult(toolCallID, text); err != nil && c.ctx.Err() == nil {
-		c.End(service.CallEndProvider)
-	}
-	c.flushSpeech()
-}
-
-// task 把任务交给 Session 的 Agent，并跟随它所在的 Run。
-func (c *Call) task(toolCallID, text string) {
-	res, err := c.m.Service.SubmitFromCall(c.ctx, c.sid, c.id, c.id+"/"+toolCallID, []*v1.ContentBlock{
-		{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: text}}}})
-	var exceeded *usage.ExceededError
-	switch {
-	case err == nil:
-	case errors.Is(err, moderation.ErrRejected):
-		c.toolResult(toolCallID, "这个任务没有通过内容安全检查，不能执行。请告诉用户换个说法。")
-		return
-	case errors.As(err, &exceeded):
-		c.toolResult(toolCallID, "用户今天的额度已经用完，任务不能执行。请告诉用户。")
-		return
-	case errors.Is(err, service.ErrConflict), errors.Is(err, service.ErrNotFound):
-		c.toolResult(toolCallID, "任务没有提交成功。")
-		c.end(c.endedReason(), false)
-		return
-	default:
-		if c.ctx.Err() == nil {
-			c.m.log().Warn("call task submit failed", "session", c.sid, "call", c.id, "err", err)
-			c.toolResult(toolCallID, "任务暂时提交不了，请告诉用户稍后再试。")
-		}
-		return
-	}
-	status := "started"
-	switch {
-	case res.Answered != "":
-		status = "answered"
-	case res.Steered:
-		status = "steered"
-	}
-	if res.Answered != "" {
-		c.answered(res.RunID, res.Answered)
-	}
-	c.send(&v1.CallEvent{Kind: &v1.CallEvent_Task{Task: &v1.CallTask{RunId: res.RunID, Status: status}}})
-	c.watchRun(res.RunID, toolCallID)
 }
