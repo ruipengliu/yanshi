@@ -781,12 +781,20 @@ message CallStarted {
 // CallTranscript 是 Call 中一句话的转写，写入前经过内容安全检查（ADR-0021）。它进入对话上下文：
 // 之后的 Run 与文字对话都能看到通话中说过什么。
 message CallTranscript {
+  enum Playback {
+    // 历史转写和用户转写沿用原语义。
+    PLAYBACK_UNSPECIFIED = 0;
+    PLAYBACK_CONFIRMED = 1;
+    PLAYBACK_UNVERIFIED = 2;
+  }
+
   string call_id = 1;
   // "user" 或 "assistant"。
   string role = 2;
   string text = 3;
-  // 助手的话被用户打断：text 是打断前已生成的部分（不一定都播出了）。
+  // 历史助手转写的打断标记。新事件通过播放证据描述打断。
   bool interrupted = 4;
+  Playback playback = 5;
 }
 
 // CaptureSegment 是旁听转写中的一段话。

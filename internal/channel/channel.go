@@ -243,7 +243,7 @@ func (c *Conn) Handle(m *v1.NodeMessage) bool {
 			}
 			c.mu.Unlock()
 			if cl != nil {
-				cl.PlaybackAck(m.PlaybackAck)
+				cl.PlaybackAck(c.id.DeviceID, m.PlaybackAck)
 			}
 		}
 	case *v1.NodeMessage_Request:
@@ -651,7 +651,11 @@ func (c *Conn) join(ctx context.Context, s *subscription, sid string) error {
 
 // entry 由订阅的当前状态生成在场记录；调用方持有 c.mu。
 func (c *Conn) entry(s *subscription, sid string) *presence.Entry {
-	return &presence.Entry{SessionID: sid, ConnID: c.connID, DeviceID: c.id.DeviceID, Label: c.id.Label, Kind: c.id.Kind,
+	kind := c.id.Kind
+	if kind == presence.KindCall {
+		kind = ""
+	}
+	return &presence.Entry{SessionID: sid, ConnID: c.connID, DeviceID: c.id.DeviceID, Label: c.id.Label, Kind: kind,
 		Focused: s.focused, TypingUntil: s.typingUntil, Expires: c.h.now().Add(presence.TTL)}
 }
 

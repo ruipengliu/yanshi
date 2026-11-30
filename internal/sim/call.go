@@ -11,6 +11,7 @@ import (
 	"yanshi/internal/askuser"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/model"
+	"yanshi/internal/presence"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 )
@@ -51,6 +52,7 @@ func (w *World) callStep() error {
 		}
 		w.Stats.CallsStarted++
 		w.calls[sid] = id
+		w.callStreams[sid] = started.MeterID
 		w.tracef("call start %s %s", sid, id)
 		if err := w.injectStreamFacts(ctx, started); err != nil {
 			return err
@@ -71,7 +73,12 @@ func (w *World) callStep() error {
 			role = "assistant"
 		}
 		t := &v1.CallTranscript{CallId: callID, Role: role, Text: fmt.Sprintf("话 %d", w.rng.IntN(1000)), Interrupted: role == "assistant" && w.chance(0.2)}
-		err := w.svc.AppendTranscript(ctx, sid, t)
+		var err error
+		if role == "user" {
+			err = w.svc.AppendTranscript(ctx, sid, t)
+		} else {
+			err = w.finalizeSimSpeech(ctx, sid, w.callStreams[sid], t)
+		}
 		if w.submitModerated(err) {
 			w.Stats.CallTranscriptsBlocked++
 			w.tracef("call transcript %s rejected by moderation", callID)
@@ -116,13 +123,85 @@ func (w *World) callStep() error {
 			// 中转进程没收到结果（如 Session 存储超时）而以同一 ID 重试。
 			return w.retrySubmitFrom(sid, callID, inputID, input, res)
 		}
+	case x >= 0.95:
+		return w.recoverCall(ctx, sid, callID, w.callStreams[sid])
 	default:
-		err := w.svc.EndCall(ctx, sid, callID, service.CallEndHangup)
+		err := w.svc.EndCallStream(ctx, sid, callID, w.callStreams[sid], service.CallEndHangup, true)
 		if err != nil && !errors.Is(err, service.ErrNotFound) {
 			return fmt.Errorf("end call: %w", err)
 		}
 		delete(w.calls, sid)
+		delete(w.callStreams, sid)
 		w.tracef("call end %s", callID)
+	}
+	return nil
+}
+
+func (w *World) finalizeSimSpeech(ctx context.Context, sid, stream string, transcript *v1.CallTranscript) error {
+	st, err := w.svc.Load(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if st.ActiveCall == nil || st.ActiveCall.ID != transcript.GetCallId() {
+		return service.ErrConflict
+	}
+	reviewed, err := w.svc.ReviewCallText(ctx, st.Created.GetBusinessLine(), sid, transcript.GetText())
+	if err != nil {
+		return err
+	}
+	f := &v1.StreamEvidenceRecorded{
+		StreamId: stream, TerminalId: "phone", Generation: st.Seq, EvidenceVersion: 1, SampleRateHz: 24000,
+		EndReason: "response_done", GeneratedThrough: proto.Uint64(2400), SentThrough: proto.Uint64(2400),
+		PossiblyPlayedThrough: proto.Uint64(2400),
+	}
+	if transcript.GetInterrupted() {
+		f.EndReason = "interrupted"
+	}
+	return w.svc.RecordCallFinal(ctx, sid, f, !transcript.GetInterrupted(), reviewed)
+}
+
+func (w *World) recoverCall(ctx context.Context, sid, callID, stream string) error {
+	st, err := w.svc.Load(ctx, sid)
+	if w.callRejected(err) {
+		w.hangup(sid, callID, err)
+		return nil
+	}
+	if err != nil || st.ActiveCall == nil || st.ActiveCall.ID != callID {
+		return err
+	}
+	now := w.clock.Now()
+	if err := w.stores.Presence.Put(ctx, &presence.Entry{
+		SessionID: sid, ConnID: stream, DeviceID: "phone", Kind: presence.KindCall, Expires: now,
+	}); err != nil {
+		return err
+	}
+	if err := w.janitors[0].Sweep(ctx); err != nil {
+		return err
+	}
+	events, err := eventlog.ReadAll(ctx, w.log, sid, st.Seq)
+	if err != nil {
+		return err
+	}
+	if len(events) != 2 || events[1].GetCallEnded().GetReason() != service.CallEndGatewayLost {
+		return fmt.Errorf("invariant: expired call %s did not end in the janitor scan", callID)
+	}
+	if f := events[0].GetStreamEvidenceRecorded(); f.GetStreamId() != stream || !f.GetUpperUnknown() || f.PossiblyPlayedThrough != nil {
+		return fmt.Errorf("invariant: expired call %s has invalid FINAL: %v", callID, f)
+	}
+	w.Stats.CallRecoveries++
+	w.hangup(sid, callID, service.ErrConflict)
+	return nil
+}
+
+func (w *World) checkStaleCallFinal(ctx context.Context, sid, stream string, expected error) error {
+	if stream == "" {
+		return nil
+	}
+	err := w.svc.RecordCallFinal(ctx, sid, &v1.StreamEvidenceRecorded{
+		StreamId: stream, Generation: 2, TerminalId: "phone", EvidenceVersion: 1, EndReason: "interrupted",
+	}, false, service.ReviewedCallText{})
+	if !errors.Is(err, expected) {
+		return fmt.Errorf("invariant: stale FINAL for %s returned %v, want %v", sid, err, expected)
 	}
 	return nil
 }
@@ -201,6 +280,7 @@ func (w *World) callRejected(err error) bool {
 func (w *World) hangup(sid, callID string, err error) {
 	if w.calls[sid] == callID {
 		delete(w.calls, sid)
+		delete(w.callStreams, sid)
 	}
 	w.tracef("call %s hung up: %v", callID, err)
 }

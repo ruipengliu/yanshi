@@ -2,13 +2,16 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/metrics"
 	"yanshi/internal/moderation"
+	"yanshi/internal/presence"
 	"yanshi/internal/session"
 	"yanshi/internal/usage"
 )
@@ -25,6 +28,7 @@ const (
 	CallEndSessionClosed = "session_closed"
 	CallEndQuota         = "quota"
 	CallEndError         = "error"
+	CallEndGatewayLost   = "gateway_lost"
 )
 
 // MaxCallIDLen 是客户端生成的 Call ID 的长度上限。
@@ -67,8 +71,20 @@ func (s *Service) StartCall(ctx context.Context, req StartCallRequest) (*CallSta
 	if err := s.CheckQuota(ctx, st, "call"); err != nil {
 		return nil, err
 	}
-	// started 是最后一次决策的 CallStarted：提交时由 Store 编上 ID，作为计量的 ID。
-	var started *v1.Event
+	// 开始事件 ID 同时绑定租约、计量和媒体流。
+	started := &v1.Event{Id: s.Store.IDs(), Payload: &v1.Event_CallStarted{CallStarted: &v1.CallStarted{
+		CallId: req.CallID, DeviceId: req.DeviceID, Model: req.Model, Voice: req.Voice}}}
+	// 先登记租约，进程在 CallStarted 提交后立即崩溃时也能找到本次通话。
+	// 开始事务的时限小于租约有效期，未提交的登记由扫描回收。
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if s.CallPresence != nil {
+		ps := presence.Service{Store: s.CallPresence, Deletions: s.Deletions, Clock: s.Store.Clock}
+		if err := ps.Put(ctx, &presence.Entry{SessionID: req.SessionID, ConnID: started.GetId(), DeviceID: req.DeviceID,
+			Kind: presence.KindCall, Expires: s.Store.Clock.Now().Add(presence.TTL)}); err != nil {
+			return nil, err
+		}
+	}
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
 		if st.Closed != nil {
 			return session.Decision{}, fmt.Errorf("%w: session %s is closed", ErrConflict, req.SessionID)
@@ -78,10 +94,15 @@ func (s *Service) StartCall(ctx context.Context, req StartCallRequest) (*CallSta
 			if c.ID == req.CallID {
 				return session.Decision{}, fmt.Errorf("%w: call %s already started", ErrConflict, req.CallID)
 			}
-			events = append(events, callEnded(c.ID, CallEndReplaced))
+			stream, facts, err := s.activeCallFacts(ctx, st)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			events = conservativeCallEnd(st, stream, facts, CallEndReplaced)
 		}
-		started = &v1.Event{Payload: &v1.Event_CallStarted{CallStarted: &v1.CallStarted{
-			CallId: req.CallID, DeviceId: req.DeviceID, Model: req.Model, Voice: req.Voice}}}
+		if err := ctx.Err(); err != nil {
+			return session.Decision{}, err
+		}
 		events = append(events, started)
 		return session.Decision{Events: events}, nil
 	})
@@ -139,16 +160,39 @@ func (s *Service) AppendTranscript(ctx context.Context, sessionID string, t *v1.
 	}))
 }
 
-// EndCall 记录 Call 结束；Call 已结束（或被取代）时无操作。
+// EndCall 结束当前 Call。无法从媒体持有方取得证据时保守结清。
 func (s *Service) EndCall(ctx context.Context, sessionID, callID, reason string) error {
+	return s.endCall(ctx, sessionID, callID, "", reason, false)
+}
+
+// EndCallStream 结束已结清本地证据窗口的 Call，并按服务端流标识防止客户端复用 ID。
+func (s *Service) EndCallStream(ctx context.Context, sessionID, callID, streamID, reason string, settled bool) error {
+	err := s.endCall(ctx, sessionID, callID, streamID, reason, settled)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if s.CallPresence != nil {
+		return s.CallPresence.Remove(ctx, sessionID, streamID)
+	}
+	return nil
+}
+
+func (s *Service) endCall(ctx context.Context, sessionID, callID, streamID, reason string, settled bool) error {
 	st, err := s.Load(ctx, sessionID)
 	if err != nil {
 		return err
 	}
 	return gone(sessionID, s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
-		if c := st.ActiveCall; st.Closed != nil || c == nil || c.ID != callID {
+		if c := st.ActiveCall; st.Closed != nil || c == nil || callID != "" && c.ID != callID {
 			return session.Decision{}, nil
 		}
-		return session.Decision{Events: []*v1.Event{callEnded(callID, reason)}}, nil
+		stream, facts, err := s.activeCallFacts(ctx, st)
+		if err != nil || streamID != "" && stream != streamID {
+			return session.Decision{}, err
+		}
+		if settled {
+			return session.Decision{Events: []*v1.Event{callEnded(st.ActiveCall.ID, reason)}}, nil
+		}
+		return session.Decision{Events: conservativeCallEnd(st, stream, facts, reason)}, nil
 	}))
 }

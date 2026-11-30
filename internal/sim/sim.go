@@ -189,6 +189,7 @@ type Stats struct {
 	// 已结束、Session 已关闭或删除而被拒绝的次数。
 	// CallAnswers 是派生的任务恰好回答了 Run 正在等的提问的次数。
 	CallsStarted, CallsReplaced, CallTranscripts, CallTranscriptsBlocked, CallTasks, CallAnswers, CallConflicts int
+	CallRecoveries, CallCloseFences, CallDeletionFences                                                         int
 	StreamFactCommits, StreamToolDuplicates                                                                     int
 	// Worker 的日志追加失败（含已生效但报告失败的）。
 	StoreFaults int
@@ -438,8 +439,9 @@ type World struct {
 	// nextInput 生成客户端输入 ID。
 	nextInput int
 	// calls 是各 Session 上中转进程以为进行中的 Call（可能已过时）；nextCall 生成 Call ID。
-	calls    map[string]string
-	nextCall int
+	calls       map[string]string
+	callStreams map[string]string
+	nextCall    int
 	// effects 记录非幂等 Capability（进程内与设备上）每个调用 ID 的实际执行次数。
 	effects map[string]int
 	// withdrawn 是已撤回投递的后台调用（用户取消、Session 关闭）：设备之后不得再执行它们（ADR-0035）。
@@ -552,6 +554,7 @@ func New(opts Options) (*World, error) {
 	w.presence = &presence.Service{Store: stores.Presence, Deletions: stores.Deletions, Clock: w.clock}
 	w.push, w.notified, w.cardInputs = stores.Push, map[string]bool{}, map[string]map[string]*v1.CardAction{}
 	w.calls = map[string]string{}
+	w.callStreams = map[string]string{}
 	w.parentOf = map[string]string{}
 	// 配额读缓存的已用金额（usage.SpentCache），计量经同一个缓存写入：单进程中缓存值与实际一致，
 	// checkedUsage 的不变量照常成立。

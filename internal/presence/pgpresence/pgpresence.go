@@ -63,10 +63,12 @@ func (s Store) Put(ctx context.Context, e *presence.Entry) error {
 			e.SessionID, e.ConnID, e.DeviceID, e.Label, e.Kind, e.Focused, nullTime(e.TypingUntil), e.Expires); err != nil {
 			return err
 		}
-		if existed && sameVisible(&old, e) {
-			return nil
+		oldVisible := existed && old.Kind != presence.KindCall
+		newVisible := e.Kind != presence.KindCall
+		if oldVisible != newVisible || oldVisible && !sameVisible(&old, e) {
+			return s.bump(ctx, tx, e.SessionID)
 		}
-		return s.bump(ctx, tx, e.SessionID)
+		return nil
 	})
 }
 
@@ -77,14 +79,18 @@ func sameVisible(a, b *presence.Entry) bool {
 }
 
 func (s Store) Touch(ctx context.Context, sessionID, connID string, expires time.Time) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE presence SET expires_at = $3 WHERE session_id = $1 AND conn_id = $2`, sessionID, connID, expires)
+	_, err := s.Pool.Exec(ctx, `UPDATE presence SET expires_at = $3 WHERE session_id = $1 AND conn_id = $2 AND kind <> $4`, sessionID, connID, expires, presence.KindCall)
 	return err
 }
 
 func (s Store) Remove(ctx context.Context, sessionID, connID string) error {
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `DELETE FROM presence WHERE session_id = $1 AND conn_id = $2`, sessionID, connID)
-		if err != nil || tag.RowsAffected() == 0 {
+		var kind string
+		err := tx.QueryRow(ctx, `DELETE FROM presence WHERE session_id = $1 AND conn_id = $2 RETURNING kind`, sessionID, connID).Scan(&kind)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil || kind == presence.KindCall {
 			return err
 		}
 		return s.bump(ctx, tx, sessionID)
@@ -152,7 +158,7 @@ func (s Store) DeleteSession(ctx context.Context, sessionID string) error {
 }
 
 func (s Store) Prune(ctx context.Context, before time.Time) error {
-	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT session_id FROM presence WHERE expires_at <= $1 ORDER BY session_id`, before)
+	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT session_id FROM presence WHERE expires_at <= $1 AND kind <> $2 ORDER BY session_id`, before, presence.KindCall)
 	if err != nil {
 		return err
 	}
@@ -162,7 +168,7 @@ func (s Store) Prune(ctx context.Context, before time.Time) error {
 	}
 	// 离线扫描只取键，删除逐 Session；并发续期的记录不被旧候选误删。
 	for _, sid := range sessions {
-		if _, err := s.Pool.Exec(ctx, `DELETE FROM presence WHERE session_id = $1 AND expires_at <= $2`, sid, before); err != nil {
+		if _, err := s.Pool.Exec(ctx, `DELETE FROM presence WHERE session_id = $1 AND expires_at <= $2 AND kind <> $3`, sid, before, presence.KindCall); err != nil {
 			return err
 		}
 	}
@@ -174,4 +180,31 @@ func (s Store) HasSession(ctx context.Context, sessionID string) (bool, error) {
 	var n int
 	err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM presence WHERE session_id = $1`, sessionID).Scan(&n)
 	return n > 0, err
+}
+
+func (s Store) RenewCall(ctx context.Context, sid, stream string, now time.Time) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE presence SET expires_at = $5
+		WHERE session_id = $1 AND conn_id = $2 AND kind = $3 AND expires_at > $4 AND expires_at <> $6`,
+		sid, stream, presence.KindCall, now, now.Add(presence.TTL), time.Unix(0, 0))
+	return tag.RowsAffected() != 0, err
+}
+
+func (s Store) ExpiredCalls(ctx context.Context, now time.Time) ([]*presence.Entry, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT session_id, conn_id, device_id, expires_at FROM presence
+		WHERE expires_at <= $1 AND kind = $2 ORDER BY session_id COLLATE "C", conn_id COLLATE "C"`, now, presence.KindCall)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*presence.Entry, error) {
+		e := &presence.Entry{Kind: presence.KindCall}
+		err := r.Scan(&e.SessionID, &e.ConnID, &e.DeviceID, &e.Expires)
+		return e, err
+	})
+}
+
+func (s Store) LockExpiredCall(ctx context.Context, sid, stream string, now time.Time) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE presence SET expires_at = $5
+		WHERE session_id = $1 AND conn_id = $2 AND kind = $3 AND expires_at <= $4`,
+		sid, stream, presence.KindCall, now, time.Unix(0, 0))
+	return tag.RowsAffected() != 0, err
 }

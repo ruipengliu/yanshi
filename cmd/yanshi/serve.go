@@ -43,6 +43,7 @@ import (
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
 	"yanshi/internal/l1/bridge"
+	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
@@ -846,7 +847,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	// 本进程同一 Session 的事件流（SSE、Connection 订阅、Call）共用一个读者（延展性评审 §8.2）。
 	source := core.FeedSource()
 	feeds := source.Hub
-	calls := &call.Manager{Service: svc, Realtime: opts.Realtime, Meter: meter, Logger: logger,
+	calls := &call.Manager{EvidenceText: callhistory.EvidenceText, Service: svc, Realtime: opts.Realtime, Meter: meter, Logger: logger,
 		Feed: source}
 	connGW := &wsgateway.Gateway{Hub: hub, Channel: &channel.Handler{Service: svc, Live: bus, Feeds: feeds,
 		Presence: &presence.Service{Store: b.Presence, Deletions: b.Deletions, Clock: clk}, Push: b.Push, Calls: calls, Clock: clk, Logger: logger}, Logger: logger}

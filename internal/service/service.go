@@ -30,6 +30,7 @@ import (
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
 	"yanshi/internal/policy"
+	"yanshi/internal/presence"
 	"yanshi/internal/revocation"
 	"yanshi/internal/session"
 	"yanshi/internal/shard"
@@ -84,9 +85,10 @@ type Service struct {
 
 	// 生命周期（docs/design/m2-session-lifecycle.md）：Index 与 Deletions 为 nil 时不维护索引、
 	// 不支持删除；Janitor 是清理队列，关闭与删除后入队由 Janitor 回收资源。
-	Index     lifecycle.Index
-	Deletions lifecycle.Deletions
-	Janitor   workqueue.Queue
+	Index        lifecycle.Index
+	Deletions    lifecycle.Deletions
+	Janitor      workqueue.Queue
+	CallPresence presence.Store
 	// Quotas 非空时，配额用尽的业务线或 EndUser 不能开始新 Run（docs/design/m4-quota-usage.md §3）。
 	Quotas *usage.Quotas
 	// Tiers 与配额共用缓存，注销的固定清理路径不依赖传输层传入 remover。
@@ -942,7 +944,12 @@ func (s *Service) Close(ctx context.Context, sessionID, by, reason string) error
 		}
 		// 进行中的 Call 随之结束；中转它的进程下一次写入时发现并挂断。
 		if c := st.ActiveCall; c != nil {
-			events = append(events, callEnded(c.ID, CallEndSessionClosed))
+			stream, facts, err := s.activeCallFacts(ctx, st)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			events = append(events, conservativeCallEnd(st, stream, facts, CallEndSessionClosed)...)
+
 		}
 		events = append(events, &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: by, Reason: reason}}})
 		return session.Decision{Events: events, Wake: wakeOnEnding(st)}, nil

@@ -25,6 +25,7 @@ import (
 	"yanshi/internal/feed"
 	"yanshi/internal/ids"
 	"yanshi/internal/janitor"
+	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
@@ -262,7 +263,7 @@ func NewCore(stores Stores, opts Options) *Core {
 		Summaries: stores.Summaries, Revocations: stores.Revocations, Budgets: stores.Budgets,
 		RevocationChecker:    opts.Revocations,
 		ExecutionTransaction: opts.ExecutionTransaction, EffectApproval: opts.EffectApproval, ResolveEffect: opts.ResolveEffect,
-		Deletions: stores.Deletions, Janitor: stores.JanitorQueue, Quotas: opts.Quotas, Tiers: tiers, Moderator: moderator, Artifacts: c.Artifacts,
+		Deletions: stores.Deletions, Janitor: stores.JanitorQueue, CallPresence: stores.Presence, Quotas: opts.Quotas, Tiers: tiers, Moderator: moderator, Artifacts: c.Artifacts,
 		Consents: consents, HealthEnabled: opts.HealthAllowed, SessionKeySecret: opts.SessionKeySecret, Tracer: opts.Tracer}
 	evaluator := &policy.Evaluator{Consents: disclosureConsents{Store: stores.Consents, healthAllowed: opts.HealthAllowed, healthEveryone: opts.HealthEveryone},
 		Clock: opts.Clock, Hooks: opts.DisclosureHooks, CheckMemorySource: c.checkMemoryDisclosureSource,
@@ -467,8 +468,8 @@ func (c *Core) healthAllowed(ctx context.Context, businessLine, endUser string) 
 func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.IdleGate) runtime.Config {
 	cfg := runtime.Config{
 		ID: id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, ModelGateway: c.ModelGateway, Loops: c.opts.Loops,
-		ExecutionDecider: stdloop.Loop{},
-		Policy:           c.Service.Policy, CurrentCapabilityScope: c.Service.CurrentCapabilityScope,
+		ExecutionDecider: stdloop.Loop{}, CallEvidenceText: callhistory.EvidenceText,
+		Policy: c.Service.Policy, CurrentCapabilityScope: c.Service.CurrentCapabilityScope,
 		Catalog: c.Catalog, Dispatch: c.Dispatch, Delegation: c.Delegator, InjectionCheck: c.opts.InjectionCheck,
 		Artifacts: c.Artifacts, Memory: c.Memory, Live: c.opts.Live, LiveEndpoint: c.opts.LiveEndpoint, Logger: c.opts.Logger,
 		Tracer:   c.opts.Tracer,

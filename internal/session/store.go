@@ -162,7 +162,11 @@ func (s *Store) commit(ctx context.Context, st *State, wake bool, events []*v1.E
 	now := timestamppb.New(s.Clock.Now())
 	// seq 每次按当前投影重新编号：冲突后同步、以同一批事件重试时，上一次的编号已经过时。
 	for i, e := range events {
-		e.Id, e.SessionId, e.Seq, e.Time = s.IDs(), st.SessionID, st.Seq+uint64(i)+1, now
+		// CallStarted 的 ID 同时用于提交前登记的通话租约，重算时也必须保持。
+		if e.GetCallStarted() == nil || e.GetId() == "" {
+			e.Id = s.IDs()
+		}
+		e.SessionId, e.Seq, e.Time = st.SessionID, st.Seq+uint64(i)+1, now
 	}
 	next, err := st.after(events...)
 	if err != nil {

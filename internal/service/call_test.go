@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"google.golang.org/protobuf/proto"
+
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/clock"
@@ -125,5 +127,98 @@ func TestCallLifecycle(t *testing.T) {
 	}
 	if err := start("c"); !errors.Is(err, service.ErrConflict) {
 		t.Fatalf("call in a closed session: %v", err)
+	}
+}
+
+func TestCallFinalAndTranscriptAreIdempotent(t *testing.T) {
+	ctx := t.Context()
+	svc, sid := callService(t)
+	start, err := svc.StartCall(ctx, service.StartCallRequest{SessionID: sid, CallID: "call", DeviceID: "phone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewed, err := svc.ReviewCallText(ctx, "bl", sid, "完整的语音转写")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := &v1.StreamEvidenceRecorded{StreamId: start.MeterID, TerminalId: "phone", EvidenceVersion: 1,
+		SampleRateHz: 24000, GeneratedThrough: proto.Uint64(12), SentThrough: proto.Uint64(12),
+		PossiblyPlayedThrough: proto.Uint64(12), EndReason: "response_done"}
+	for i, mode := range []v1.PlaybackCapability{
+		v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED,
+		v1.PlaybackCapability_PLAYBACK_CAPABILITY_NEGOTIATED_NO_ACK,
+		v1.PlaybackCapability_PLAYBACK_CAPABILITY_UNSPECIFIED,
+		v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED,
+	} {
+		f := proto.CloneOf(base)
+		f.Generation = uint64(i + 1)
+		f.PlaybackCapability = mode
+		if mode == v1.PlaybackCapability_PLAYBACK_CAPABILITY_CONFIRMED {
+			f.ReceivedThrough, f.PlayedThrough = proto.Uint64(12), proto.Uint64(12)
+		}
+		if i == 3 {
+			f.EndReason, f.PlayedThrough = "interrupted", proto.Uint64(3)
+		}
+		for range 2 {
+			if err := svc.RecordCallFinal(ctx, sid, f, i != 3, reviewed); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	events, err := eventlog.ReadAll(ctx, svc.Store.Log, sid, start.State.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 7 {
+		t.Fatalf("四个代次应写四条 FINAL 与三条转写，实际 %v", events)
+	}
+	want := []v1.CallTranscript_Playback{v1.CallTranscript_PLAYBACK_CONFIRMED, v1.CallTranscript_PLAYBACK_UNVERIFIED,
+		v1.CallTranscript_PLAYBACK_UNVERIFIED}
+	for i, mode := range want {
+		final, transcript := events[i*2].GetStreamEvidenceRecorded(), events[i*2+1].GetCallTranscript()
+		if final.GetGeneration() != uint64(i+1) || transcript.GetPlayback() != mode ||
+			transcript.GetText() != "完整的语音转写" || (len(final.GetConfirmedSegments()) == 1) != (i == 0) {
+			t.Fatalf("证据 = %v，转写 = %v", final, transcript)
+		}
+	}
+	if f := events[6].GetStreamEvidenceRecorded(); f.GetEndReason() != "interrupted" || len(f.GetConfirmedSegments()) != 0 {
+		t.Fatalf("打断证据 = %v", f)
+	}
+}
+
+func TestCloseAndCallFinalRace(t *testing.T) {
+	ctx := t.Context()
+	svc, sid := callService(t)
+	start, err := svc.StartCall(ctx, service.StartCallRequest{SessionID: sid, CallID: "call", DeviceID: "phone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &v1.StreamEvidenceRecorded{StreamId: start.MeterID, TerminalId: "phone", EvidenceVersion: 1, Generation: 1, EndReason: "interrupted"}
+	barrier := make(chan struct{})
+	results := make(chan error, 2)
+	go func() {
+		<-barrier
+		results <- svc.RecordCallFinal(ctx, sid, f, false, service.ReviewedCallText{})
+	}()
+	go func() {
+		<-barrier
+		results <- svc.Close(ctx, sid, "user", "")
+	}()
+	close(barrier)
+	for range 2 {
+		if err := <-results; err != nil && !errors.Is(err, service.ErrConflict) {
+			t.Fatal(err)
+		}
+	}
+	events, err := eventlog.ReadAll(ctx, svc.Store.Log, sid, start.State.Seq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) < 3 || events[len(events)-3].GetStreamEvidenceRecorded().GetStreamId() != start.MeterID ||
+		events[len(events)-2].GetCallEnded().GetReason() != service.CallEndSessionClosed || events[len(events)-1].GetSessionClosed() == nil {
+		t.Fatalf("关闭事务的日志尾部 = %v", events)
+	}
+	if err := svc.RecordCallFinal(ctx, sid, f, false, service.ReviewedCallText{}); !errors.Is(err, service.ErrConflict) {
+		t.Fatalf("关闭后的 FINAL = %v", err)
 	}
 }

@@ -1,12 +1,11 @@
 // Package call 中转 Call（全双工语音通话，docs/design/m3-call.md，ADR-0027）：设备经 Connection 送来麦克风音频，
-// 这里按实时节奏转给实时语音模型，把模型的语音与转写送回设备；双方每句话的转写经 service 写入日志。
+// 这里按实时节奏转给语音模型，并把播放证据与符合条件的转写经 service 写入日志。
 //
 // 语音模型只有一个工具 run_task：需要能力的工作交给 Session 的 Agent 作为后台 Run 执行（ADR-0005）。
 // 短任务在工具调用挂起期间完成，结果作为工具结果交还模型，由它自然地说出；长任务先回答"在后台进行"，
 // 结束后由这里在通话空闲时播报。Run 等待审批或提问时同样告知模型或播报。
 //
-// Call 的状态只在中转它的进程中：进程退出时 Call 随之结束（日志中留下没有 CallEnded 的 Call，
-// 下一个 Call 开始时以 "replaced" 补上）。
+// 媒体状态随网关进程退出，由通话租约触发保守结清。
 package call
 
 import (
@@ -23,6 +22,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/feed"
 	"yanshi/internal/metrics"
+	"yanshi/internal/model"
 	"yanshi/internal/moderation"
 	"yanshi/internal/realtime"
 	"yanshi/internal/service"
@@ -42,7 +42,10 @@ type Manager struct {
 	// MaxBacklog 是上行音频积压的上限（帧），默认 15（300 ms）：网络抖动后积压的音频超出时丢弃最旧的，
 	// 使对话延迟有界。
 	MaxBacklog int
-	Logger     *slog.Logger
+	// EvidenceWindow 是封代后继续接收播放确认的时长，默认 300 ms。
+	EvidenceWindow time.Duration
+	EvidenceText   model.CallEvidenceText
+	Logger         *slog.Logger
 }
 
 func (m *Manager) log() *slog.Logger {
@@ -90,7 +93,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 		return nil, ErrNotSupported
 	}
 	rt, err := m.Realtime.Open(ctx, cfg.Model, realtime.Config{Instructions: cfg.Instructions, Voice: cfg.Voice,
-		Tools: []realtime.Tool{RunTaskTool}, History: RecentTurns(st, maxHistoryTurns)})
+		Tools: []realtime.Tool{RunTaskTool}, History: RecentTurns(st, maxHistoryTurns, m.EvidenceText)})
 	if err != nil {
 		m.log().Warn("realtime open failed", "session", req.SessionID, "model", cfg.Model, "err", err)
 		return nil, fmt.Errorf("%w: %v", ErrProvider, err)
@@ -110,18 +113,22 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 	c := &Call{m: m, sid: req.SessionID, id: req.CallID, meterID: cs.MeterID, model: cfg.Model, agent: def.Name + "@" + def.Version,
 		scope: usage.Scope{SessionID: req.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
 		rt:    rt, out: out, outCancel: req.Cancelled, backlog: backlog,
+		terminalID: req.DeviceID, features: req.Features,
+		evidenceWake: make(chan struct{}, 1), evidenceDone: make(chan struct{}),
 		responseIDs: map[string]struct{}{}, remoteCancels: map[string]*remoteCancel{}, writes: make(chan func(), 64), drained: make(chan struct{}), done: make(chan struct{}),
 		runs: map[string]*runState{}, watches: map[string]*watch{}, changed: make(chan struct{})}
 	c.ctx, c.cancel = context.WithCancel(context.WithoutCancel(ctx))
 	c.wctx, c.wcancel = context.WithCancel(context.WithoutCancel(ctx))
 	metrics.CallsActive.Inc()
-	c.wg.Add(4)
+	c.wg.Add(5)
+	go c.writeEvidence()
 	c.send(&v1.CallEvent{Kind: &v1.CallEvent_Ready{Ready: &v1.CallReady{Model: cfg.Model, Voice: cfg.Voice,
 		InputSampleRate: realtime.InputSampleRate, OutputSampleRate: realtime.OutputSampleRate,
 		StreamId: cs.MeterID, EffectiveFeatures: req.Features}}})
 	go c.pace()
 	go c.listen()
 	go c.writer()
+	go c.renew()
 	go c.follow(st)
 	return c, nil
 }
@@ -130,7 +137,7 @@ const maxHistoryTurns = 20
 
 // RecentTurns 是放入语音模型上下文的近期对话：用户的输入、助手的回复与之前通话中的话（不含调用与结果），
 // 每句至多 300 字。之前的对话被压缩过时，以摘要开头。
-func RecentTurns(st *session.State, n int) []realtime.Turn {
+func RecentTurns(st *session.State, n int, evidenceText ...model.CallEvidenceText) []realtime.Turn {
 	clip := func(s string) string {
 		s = strings.TrimSpace(s)
 		if utf8.RuneCountInString(s) > 300 {
@@ -157,7 +164,11 @@ func RecentTurns(st *session.State, n int) []realtime.Turn {
 		case *v1.Event_AssistantMessage:
 			add("assistant", textOf(p.AssistantMessage.GetContent()))
 		case *v1.Event_CallTranscript:
-			add(p.CallTranscript.GetRole(), p.CallTranscript.GetText())
+			add(p.CallTranscript.GetRole(), model.CallPlaybackLabel(p.CallTranscript)+p.CallTranscript.GetText())
+		case *v1.Event_StreamEvidenceRecorded:
+			if len(evidenceText) > 0 && evidenceText[0] != nil {
+				add("user", evidenceText[0](p.StreamEvidenceRecorded))
+			}
 		}
 	}
 	if len(turns) > n {
@@ -182,14 +193,16 @@ type Call struct {
 	m       *Manager
 	sid, id string
 	// meterID 是计量标识（service.CallStart.MeterID），每轮的用量记为 "call_<meterID>/<轮次>"。
-	meterID   string
-	model     string
-	agent     string
-	scope     usage.Scope
-	rt        realtime.Session
-	out       func(*v1.CallEvent) error
-	outCancel func(*v1.StreamCancelled) error
-	backlog   int
+	meterID    string
+	model      string
+	agent      string
+	scope      usage.Scope
+	rt         realtime.Session
+	out        func(*v1.CallEvent) error
+	outCancel  func(*v1.StreamCancelled) error
+	backlog    int
+	terminalID string
+	features   *v1.StreamFeatures
 
 	// ctx 是媒体与任务的上下文，结束时立即取消；wctx 是写入转写的上下文，结束时等已收下的转写写完（有界）再取消。
 	ctx     context.Context
@@ -198,11 +211,16 @@ type Call struct {
 	wcancel context.CancelFunc
 	wg      sync.WaitGroup
 	// writes 在结束时关闭（持有 mu、ended 置位之后），drained 在写入协程写完其中全部转写后关闭。
-	writes  chan func()
-	drained chan struct{}
-	done    chan struct{}
-	once    sync.Once
-	turns   int
+	writes       chan func()
+	drained      chan struct{}
+	done         chan struct{}
+	once         sync.Once
+	evidenceWake chan struct{}
+	evidenceDone chan struct{}
+	// evidence 与各窗口的进展由 mu 保护。
+	evidence       []*response
+	evidenceFailed bool
+	turns          int
 
 	// 输出与封代共用一把锁。持有 outputMu 时可短暂取得 mu，网络写入不持有 mu。
 	outputMu                   sync.Mutex
@@ -227,12 +245,15 @@ type Call struct {
 }
 
 type response struct {
-	id                                           string
-	generation, audioChunks, textChunks, samples uint64
-	done, cancelled                              bool
-	text                                         strings.Builder
-	// logged 表示已写入（整句，或被打断时的部分）。
-	logged bool
+	id                                                       string
+	generation, audioChunks, sentChunks, textChunks, samples uint64
+	done, cancelled                                          bool
+	text                                                     strings.Builder
+	sayText                                                  string
+	textOverflow, reviewPending                              bool
+	reviewText                                               string
+	reviewed                                                 service.ReviewedCallText
+	playback                                                 playbackWindow
 }
 
 // ID 返回 Call ID。
@@ -277,9 +298,6 @@ func (c *Call) Audio(pcm []byte) {
 	}
 }
 
-// PlaybackAck 接收已路由到通话的播放回报。
-func (c *Call) PlaybackAck(_ *v1.PlaybackAck) {}
-
 // Control 处理设备的控制消息。
 func (c *Call) Control(control *v1.CallControl) {
 	if stream := control.GetStreamId(); stream != "" && stream != c.meterID {
@@ -315,8 +333,18 @@ func (c *Call) end(reason string, record bool) {
 		started := time.Now()
 		c.outputMu.Lock()
 		c.mu.Lock()
-		cancelled := c.sealLocked(0, "", reason, false)
+		cancelled := c.sealLocked(0, "", reason)
 		c.ended = true
+		if reason == service.CallEndDisconnected {
+			for _, r := range c.evidence {
+				w := &r.playback
+				if !w.ready && !w.settling {
+					w.terminalLost = true
+					c.sealEvidenceLocked(r, reason, w.cancelID)
+				}
+			}
+		}
+		c.wakeEvidence()
 		close(c.writes) // 不再收下新的转写（recordLocked 持有 mu 并检查 ended）
 		c.mu.Unlock()
 		_ = c.writeCancellation(cancelled, started)
@@ -335,21 +363,33 @@ func (c *Call) end(reason string, record bool) {
 
 // finish 等已收下的转写写完，再记录结束：用户说完立即挂断时，最后一句话不丢，且排在 CallEnded 之前。
 func (c *Call) finish(reason string, record bool) {
-	select {
-	case <-c.drained:
-	case <-time.After(drainTimeout):
-		c.m.log().Warn("call transcripts not drained", "session", c.sid, "call", c.id)
-		c.wcancel()
-		<-c.drained
+	drained, evidenceDone := c.drained, c.evidenceDone
+	timer := time.NewTimer(drainTimeout + c.m.evidenceWindow())
+	defer timer.Stop()
+	for drained != nil || evidenceDone != nil {
+		select {
+		case <-drained:
+			drained = nil
+		case <-evidenceDone:
+			evidenceDone = nil
+		case <-timer.C:
+			c.m.log().Warn("call writes not drained", "session", c.sid, "call", c.id)
+			c.wcancel()
+			<-c.drained
+			<-c.evidenceDone
+			drained, evidenceDone = nil, nil
+			c.evidenceFailed = true
+		}
 	}
 	c.wcancel()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	if record {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := c.m.Service.EndCall(ctx, c.sid, c.id, reason); err != nil && !errors.Is(err, service.ErrNotFound) {
+		if err := c.m.Service.EndCallStream(ctx, c.sid, c.id, c.meterID, reason, !c.evidenceFailed); err != nil && !errors.Is(err, service.ErrNotFound) {
 			c.m.log().Warn("call end not recorded", "session", c.sid, "call", c.id, "err", err)
 		}
-		cancel()
 	}
+
 	_ = c.out(&v1.CallEvent{CallId: c.id, Kind: &v1.CallEvent_Ended{Ended: &v1.CallEnded{CallId: c.id, Reason: reason}}})
 	c.wg.Wait()
 	close(c.done)
@@ -425,6 +465,12 @@ func (c *Call) listen() {
 			c.responseDone(ev.ResponseID)
 		case realtime.ResponseCancelled:
 			c.remoteTerminated(ev.ResponseID)
+			c.mu.Lock()
+			r := c.resp
+			c.mu.Unlock()
+			if r != nil && r.id == ev.ResponseID && r.id != "" {
+				c.cancelOutput(0, "", "provider_cancelled", false, time.Now(), r)
+			}
 		case realtime.ToolCall:
 			c.toolCall(ev)
 		case realtime.UsageReport:
@@ -448,7 +494,7 @@ func (c *Call) assistantText(ev realtime.Event) {
 }
 
 func (c *Call) assistantAudio(ev realtime.Event) {
-	if len(ev.Audio)%2 != 0 {
+	if len(ev.Audio) == 0 || len(ev.Audio)%2 != 0 {
 		metrics.CallOutputAudioDropped.WithLabelValues("invalid_pcm").Inc()
 		return
 	}
@@ -474,15 +520,21 @@ func (c *Call) writeAssistant(ev realtime.Event) error {
 			c.mu.Unlock()
 			return nil
 		}
+		if len(c.evidence) >= maxEvidenceWindows {
+			c.mu.Unlock()
+			go c.End(service.CallEndError)
+			return nil
+		}
 		if r == nil || r.id != "" {
 			if r != nil && !r.done {
-				replaced = c.sealLocked(r.generation, "", "replaced", true)
+				replaced = c.sealLocked(r.generation, "", "replaced")
 			}
 			r = &response{}
 			c.resp = r
 		}
 		c.generation++
 		r.id, r.generation = ev.ResponseID, c.generation
+		c.evidence = append(c.evidence, r)
 		c.responseIDs[ev.ResponseID] = struct{}{}
 	}
 	if r.cancelled || r.done {
@@ -500,13 +552,19 @@ func (c *Call) writeAssistant(ev realtime.Event) error {
 		r.textChunks++
 		if ev.Final {
 			r.text.Reset()
+			r.textOverflow = false
+		}
+		if !r.textOverflow && len(ev.Text) <= maxResponseTextBytes-r.text.Len() {
 			r.text.WriteString(ev.Text)
-			if !r.logged {
-				r.logged = true
-				c.recordLocked("assistant", ev.Text, false)
-			}
 		} else {
-			r.text.WriteString(ev.Text)
+			r.text.Reset()
+			r.textOverflow = true
+		}
+		if r.text.String() != r.reviewText {
+			r.reviewed = service.ReviewedCallText{}
+		}
+		if ev.Final {
+			c.queueReviewLocked(r)
 		}
 		e.Kind = &v1.CallEvent_Text{Text: &v1.CallText{Role: "assistant", Text: ev.Text, Final: ev.Final,
 			ResponseId: r.id, Generation: r.generation, ChunkSeq: r.textChunks}}
@@ -515,21 +573,17 @@ func (c *Call) writeAssistant(ev realtime.Event) error {
 	if err := c.writeCancellation(replaced, started); err != nil {
 		return err
 	}
+	if a := e.GetAudio(); a != nil {
+		c.mu.Lock()
+		r.sentChunks = a.GetChunkSeq()
+		r.playback.sentAudio(a)
+		c.mu.Unlock()
+	}
 	if err := c.sendLocked(e); err != nil {
 		return err
 	}
 	c.sentGeneration = r.generation
 	return nil
-}
-
-// flushResponseLocked 写入未完成（被打断）的回复已生成的部分。须持有 c.mu。
-func (c *Call) flushResponseLocked() {
-	if r := c.resp; r != nil && !r.logged {
-		r.logged = true
-		if text := r.text.String(); text != "" {
-			c.recordLocked("assistant", text, true)
-		}
-	}
 }
 
 func (c *Call) responseDone(id string) {
@@ -541,8 +595,12 @@ func (c *Call) responseDone(id string) {
 		c.outputMu.Unlock()
 		return
 	}
-	c.flushResponseLocked()
+	if r.text.Len() == 0 && !r.textOverflow && len(r.sayText) <= maxResponseTextBytes {
+		r.text.WriteString(r.sayText)
+	}
+	c.queueReviewLocked(r)
 	r.done = true
+	c.sealEvidenceLocked(r, "response_done", "")
 	e := &v1.CallEvent{Kind: &v1.CallEvent_ResponseDone{ResponseDone: &v1.CallResponseDone{ResponseId: id,
 		Generation: r.generation, TotalChunks: r.audioChunks, TotalSamples: r.samples}}}
 	c.mu.Unlock()
@@ -567,12 +625,8 @@ func (c *Call) recordLocked(role, text string, interrupted bool) {
 		return
 	}
 	t := &v1.CallTranscript{CallId: c.id, Role: role, Text: text, Interrupted: interrupted}
-	var target *response
-	if role == "assistant" {
-		target = c.resp
-	}
 	select {
-	case c.writes <- func() { c.write(t, target) }:
+	case c.writes <- func() { c.write(t) }:
 	default:
 		// 写入跟不上（存储或内容安全服务过慢）：宁可挂断，也不让未经检查的对话继续。
 		go c.End(service.CallEndError)
@@ -589,7 +643,7 @@ func (c *Call) writer() {
 }
 
 // write 写入一句转写。违规（或无法检查）时中止回复并停止播放；Call 已不在进行中时挂断。
-func (c *Call) write(t *v1.CallTranscript, target *response) {
+func (c *Call) write(t *v1.CallTranscript) {
 	err := c.m.Service.AppendTranscript(c.wctx, c.sid, t)
 	switch {
 	case err == nil:
@@ -597,7 +651,7 @@ func (c *Call) write(t *v1.CallTranscript, target *response) {
 		started := time.Now()
 		metrics.CallTranscriptsBlocked.WithLabelValues(t.GetRole()).Inc()
 		c.m.log().Info("call transcript blocked", "session", c.sid, "call", c.id, "role", t.GetRole(), "err", err)
-		c.cancelOutput(0, "", "moderation", true, started, target)
+		c.cancelOutput(0, "", "moderation", true, started, nil)
 		if t.GetRole() == "user" {
 			c.speakNow(moderation.Refusal)
 		}
@@ -637,7 +691,7 @@ func (c *Call) meter(u realtime.Usage, id string) {
 	}
 }
 
-// speakNow 立即让模型说出 text，并把它记为助手的话（之前未完成的回复按被打断写入）。
+// speakNow 立即让模型朗读 text，转写随对应的播放证据结清。
 func (c *Call) speakNow(text string) {
 	started := time.Now()
 	c.outputMu.Lock()
@@ -647,9 +701,8 @@ func (c *Call) speakNow(text string) {
 		c.outputMu.Unlock()
 		return
 	}
-	cancelled := c.sealLocked(0, "", "replaced", true)
-	c.resp = &response{logged: true}
-	c.recordLocked("assistant", text, false)
+	cancelled := c.sealLocked(0, "", "replaced")
+	c.resp = &response{sayText: text}
 	c.mu.Unlock()
 	outErr := c.writeCancellation(cancelled, started)
 	err := c.rt.Say(text)
@@ -677,10 +730,10 @@ func (c *Call) flushSpeech() {
 	}
 	text := c.speak[0]
 	c.speak = c.speak[1:]
-	c.resp = &response{logged: true}
+	c.resp = &response{}
 	c.mu.Unlock()
-	// 先补进模型上下文，之后用户追问时模型知道说过什么。
-	_ = c.rt.AddContext([]realtime.Turn{{Role: "user", Text: "（后台任务有了新进展）"}, {Role: "assistant", Text: text}})
+	// 后台结果是给语音模型的新信息，播放记录随对应代次结清。
+	_ = c.rt.AddContext([]realtime.Turn{{Role: "user", Text: "（后台任务有了新进展）"}, {Role: "user", Text: text}})
 	c.speakNow(text)
 }
 

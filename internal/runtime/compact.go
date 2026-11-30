@@ -22,6 +22,7 @@ type Compactor interface {
 }
 
 type SummaryInput struct {
+	CallEvidenceText model.CallEvidenceText
 	// Model 是 "provider/model" 形式的模型引用。
 	Model string
 	// Previous 是上一份摘要，没有则为空。
@@ -124,6 +125,12 @@ func renderForSummary(in SummaryInput) string {
 			fmt.Fprintf(&b, "%s\n", model.BackgroundCancelledText(p.BackgroundCancelled))
 		case *v1.Event_CallTranscript:
 			fmt.Fprintf(&b, "%s\n", model.CallTranscriptText(p.CallTranscript))
+		case *v1.Event_StreamEvidenceRecorded:
+			if in.CallEvidenceText != nil {
+				if text := in.CallEvidenceText(p.StreamEvidenceRecorded); text != "" {
+					fmt.Fprintln(&b, text)
+				}
+			}
 		case *v1.Event_AssistantMessage:
 			content, calls := modelVisible(p.AssistantMessage)
 			if t := blocksText(content); t != "" {
@@ -298,13 +305,13 @@ func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentdef.Def,
 		}
 		hist = append(hist, e)
 	}
-	in := SummaryInput{
+	in := SummaryInput{CallEvidenceText: w.cfg.CallEvidenceText,
 		Model: def.Model, Previous: view.Compaction.GetSummary(), History: hist, SupersededRuns: view.SupersededRuns,
 		MaxToolResult: def.Context.MaxToolResult, TargetTokens: def.Context.Window / 16,
 	}
 	if main != nil {
 		in.Prefix = &model.Request{System: main.System, Tools: main.Tools,
-			Messages: w.inlineImages(ctx, transcriptThrough(view, def.Context.MaxToolResult, through))}
+			Messages: w.inlineImages(ctx, transcriptThrough(view, def.Context.MaxToolResult, through, w.cfg.CallEvidenceText))}
 	}
 	if def.Context.SummaryModel != "" {
 		in.Model = def.Context.SummaryModel

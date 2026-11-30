@@ -421,6 +421,12 @@ func (j *Janitor) sweep(ctx context.Context, sid, reason, endUser string) error 
 // 并按保留期清理沙箱账本。
 func (j *Janitor) Sweep(ctx context.Context) (result error) {
 	j.init()
+	if j.Service != nil {
+		if err := j.Service.RecoverCalls(ctx, j.Clock.Now()); err != nil {
+			result = errors.Join(result, err)
+		}
+	}
+
 	if j.Outbox != nil {
 		if err := j.stage(ctx, "outbox"); err != nil {
 			if !j.ContinueIndependent {
@@ -581,9 +587,6 @@ func (j *Janitor) Sweep(ctx context.Context) (result error) {
 		}
 	}
 	err = j.Ledger.Prune(now.Add(-nodesdk.DefaultLedgerRetention))
-	if !j.ContinueIndependent {
-		return err
-	}
 	return errors.Join(result, err)
 }
 

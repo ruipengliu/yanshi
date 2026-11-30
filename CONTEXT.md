@@ -189,6 +189,9 @@ _Avoid_: 实时会话、语音模式、Live
 **播放证据（Playback Evidence）**:
 以源音频采样为单位，分别记录生成、发送、终端接收、确认已播与可能已播的水位。水位缺省表示无证据，零表示已知为零。句段须经审核，并有证据证明完整播放。[ADR-0076](docs/adr/0076-stream-generation-and-playback-evidence.md)
 
+**通话租约（Call Presence Lease）**:
+网关持有 Call 时按 `CallStarted` 事件 ID 续期的在场记录。到期后 Janitor 锁定租约并在日志中结清通话。通话租约不参与对外的设备在场列表。[ADR-0076](docs/adr/0076-stream-generation-and-playback-evidence.md)
+
 **PlaybackAck（播放确认）**:
 已协商终端回报同一代次的累计接收和播放器实际消费水位。水位指连续前缀首个未覆盖的源采样，缺口使用片号。
 

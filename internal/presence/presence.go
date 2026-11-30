@@ -19,6 +19,8 @@ const (
 	// TTL 是记录的有效期；连接每 Heartbeat 续期一次，进程崩溃时最迟 TTL 后消失。
 	TTL       = 90 * time.Second
 	Heartbeat = 30 * time.Second
+	// KindCall 是网关持有通话的租约，ConnID 是 CallStarted 的事件 ID。
+	KindCall = "__call"
 	// TypingFor 是一次"正在输入"的有效时长：客户端持续输入时应在此之前重发。
 	TypingFor = 10 * time.Second
 )
@@ -59,7 +61,13 @@ type Store interface {
 	Wait(ctx context.Context, sessionID string, version uint64) error
 	// DeleteSession 删除 Session 的全部记录（ADR-0015）。
 	DeleteSession(ctx context.Context, sessionID string) error
-	// Prune 删除 Expires 不晚于 before 的记录。
+	// RenewCall 只续约尚未到期且未被回收方锁定的通话。
+	RenewCall(ctx context.Context, sessionID, streamID string, now time.Time) (bool, error)
+	// ExpiredCalls 扫描等待结清的通话。结清失败时，保留记录供下一次扫描。
+	ExpiredCalls(ctx context.Context, now time.Time) ([]*Entry, error)
+	// LockExpiredCall 复查候选并禁止续约。多个回收方可以重试结清，日志提交负责幂等。
+	LockExpiredCall(ctx context.Context, sessionID, streamID string, now time.Time) (bool, error)
+	// Prune 删除 Expires 不晚于 before 的普通在场记录。
 	Prune(ctx context.Context, before time.Time) error
 }
 
@@ -85,7 +93,7 @@ func (s *Service) Put(ctx context.Context, e *Entry) error {
 func Viewers(entries []*Entry, now time.Time) []*v1.Viewer {
 	byDevice := map[string]*v1.Viewer{}
 	for _, e := range entries {
-		if !e.Expires.After(now) {
+		if e.Kind == KindCall || !e.Expires.After(now) {
 			continue
 		}
 		v := byDevice[e.DeviceID]
@@ -118,8 +126,21 @@ func NextChange(entries []*Entry, now time.Time) time.Time {
 		}
 	}
 	for _, e := range entries {
+		if e.Kind == KindCall {
+			continue
+		}
 		consider(e.Expires)
 		consider(e.TypingUntil)
 	}
 	return next
+}
+
+// SortExpiredCalls 使全部存储按同一顺序结清通话。
+func SortExpiredCalls(entries []*Entry) {
+	slices.SortFunc(entries, func(a, b *Entry) int {
+		if c := strings.Compare(a.SessionID, b.SessionID); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ConnID, b.ConnID)
+	})
 }

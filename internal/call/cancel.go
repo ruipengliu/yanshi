@@ -18,18 +18,16 @@ type remoteCancel struct {
 }
 
 // sealLocked 关闭目标代次。持有 outputMu 和 mu，以同一顺序裁决音频写出、迟到打断和审核结果。
-func (c *Call) sealLocked(generation uint64, id, reason string, flush bool) *v1.StreamCancelled {
+func (c *Call) sealLocked(generation uint64, id, reason string) *v1.StreamCancelled {
 	r := c.resp
 	if r == nil || r.generation == 0 || r.cancelled || generation != 0 && generation != r.generation {
 		return nil
-	}
-	if flush {
-		c.flushResponseLocked()
 	}
 	r.cancelled = true
 	if id == "" {
 		id = fmt.Sprintf("%s/%d", c.meterID, r.generation)
 	}
+	c.sealEvidenceLocked(r, reason, id)
 	return &v1.StreamCancelled{StreamId: c.meterID, Generation: r.generation, CancelId: id, Reason: reason}
 }
 
@@ -61,7 +59,7 @@ func (c *Call) cancelOutput(generation uint64, id, reason string, requestRemote 
 		return false
 	}
 	r := c.resp
-	cancelled := c.sealLocked(generation, id, reason, true)
+	cancelled := c.sealLocked(generation, id, reason)
 	pending := requestRemote && generation == 0 && r != nil && r.id == "" && !r.cancelled
 	if pending {
 		r.cancelled = true

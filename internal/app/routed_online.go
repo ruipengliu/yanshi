@@ -877,6 +877,26 @@ func (x routedPresence) Put(ctx context.Context, e *presence.Entry) error {
 	return s.Presence.Put(ctx, e)
 }
 
+func (x routedPresence) RenewCall(ctx context.Context, sessionID, streamID string, now time.Time) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return s.Presence.RenewCall(ctx, sessionID, streamID, now)
+}
+
+func (x routedPresence) LockExpiredCall(ctx context.Context, sessionID, streamID string, now time.Time) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
+	if err != nil {
+		return false, err
+	}
+	return s.Presence.LockExpiredCall(ctx, sessionID, streamID, now)
+}
+
 type routedPush struct{ r *storeRouter }
 
 var _ notify.Registry = routedPush{}

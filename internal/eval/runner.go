@@ -31,6 +31,7 @@ import (
 	"yanshi/internal/extloop"
 	"yanshi/internal/feed"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/live"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/memory"
@@ -363,7 +364,7 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 	}}
 	controllerDone := make(chan struct{})
 	in := &instance{clock: clk, queue: st.Queue, cfg: cfg, svc: core.Service, oneshots: core.Oneshots, hub: core.Hub, mems: core.Memory, version: versions, workers: pool, arts: core.Artifacts,
-		calls: &call.Manager{Service: core.Service, Realtime: cfg.Realtime, Feed: feed.Source{Log: st.Log, Live: opts.Live}, Logger: cfg.Logger}}
+		calls: &call.Manager{EvidenceText: callhistory.EvidenceText, Service: core.Service, Realtime: cfg.Realtime, Feed: feed.Source{Log: st.Log, Live: opts.Live}, Logger: cfg.Logger}}
 	in.controllerDone = controllerDone
 	var servers []mcpcap.Server
 	crm := slices.ContainsFunc(cases, func(c *Case) bool { return c.Setup.CRM })

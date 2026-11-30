@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -16,6 +17,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/metrics"
+	"yanshi/internal/model"
 	"yanshi/internal/moderation"
 	"yanshi/internal/realtime"
 	"yanshi/internal/realtime/fake"
@@ -203,7 +205,20 @@ func callEnv(t *testing.T, hold time.Duration) (*env, stores) {
 // TestCallRelay：一次通话中，双方的话经网关中转并写入日志；派生的短任务在挂起期间完成，结果作为工具结果交给模型；
 // 用户开口打断长回复；挂断后日志记下结束。
 func TestCallRelay(t *testing.T) {
-	e, st := callEnv(t, 5*time.Second)
+	st := memStores()
+	st.holdFor = 5 * time.Second
+	requests := make(chan string, 8)
+	st.onModelRequest = func(req *model.Request) {
+		var texts []string
+		for _, message := range req.Messages {
+			texts = append(texts, model.Text(message.Content))
+		}
+		select {
+		case requests <- strings.Join(texts, "\n"):
+		default:
+		}
+	}
+	e := &env{t: t, srv: instance(t, st, 2, true), disk: map[string][]byte{}}
 	phone := e.dialCall("phone")
 	sid := phone.createSession()
 	phone.start(sid, "vc1")
@@ -221,12 +236,19 @@ func TestCallRelay(t *testing.T) {
 		return ev.GetText().GetFinal() && ev.GetText().GetText() == "你说：你好"
 	})
 	phone.waitFor("audio", func(ev *v1.CallEvent) bool { return len(ev.GetAudio().GetPcm()) > 0 })
+	eventually(t, "first transcript settled", 5*time.Second, func() bool {
+		return strings.Contains(strings.Join(e.callLog(st, sid), "|"), "assistant:你说：你好")
+	})
 
 	// 短任务：Run 在挂起期间完成，模型拿到结果再说。
 	phone.say("vc1", "task stream 3")
 	phone.waitFor("task completed", isTask("completed"))
 	phone.waitFor("result spoken", func(ev *v1.CallEvent) bool {
 		return ev.GetText().GetFinal() && strings.Contains(ev.GetText().GetText(), "后台助手的回复：streamed")
+	})
+
+	eventually(t, "task reply settled", 5*time.Second, func() bool {
+		return strings.Contains(strings.Join(e.callLog(st, sid), "|"), "assistant:好的。任务完成。后台助手的回复：streamed")
 	})
 
 	// 打断：长回复进行中用户开口。
@@ -239,6 +261,9 @@ func TestCallRelay(t *testing.T) {
 		return ev.GetText().GetFinal() && ev.GetText().GetText() == "你说：停"
 	})
 
+	eventually(t, "last transcript settled", 5*time.Second, func() bool {
+		return strings.Contains(strings.Join(e.callLog(st, sid), "|"), "assistant:你说：停")
+	})
 	phone.control("vc1", v1.CallAction_CALL_ACTION_HANGUP)
 	phone.waitFor("ended", isEnded("hangup"))
 	if phone.count(func(ev *v1.CallEvent) bool { return ev.GetSpeech() != nil }) < 4 {
@@ -251,19 +276,24 @@ func TestCallRelay(t *testing.T) {
 		return len(got) > 0 && got[len(got)-1] == "end:hangup"
 	})
 	want := []string{"start", "user:你好", "assistant:你说：你好", "user:task stream 3", "run:vc1",
-		"assistant:好的。任务完成。后台助手的回复：streamed", "user:long 100", "assistant:嗯…(interrupted)",
+		"assistant:好的。任务完成。后台助手的回复：streamed", "user:long 100",
 		"user:停", "assistant:你说：停", "end:hangup"}
-	// 被打断的回复只写入已生成的部分，长度取决于打断的时机。
-	ok := len(got) == len(want)
-	for i := 0; ok && i < len(want); i++ {
-		if want[i] == "assistant:嗯…(interrupted)" {
-			ok = strings.HasPrefix(got[i], "assistant:嗯") && strings.HasSuffix(got[i], "嗯(interrupted)") && len([]rune(got[i])) < len([]rune("assistant:"))+100+len("(interrupted)")
-		} else {
-			ok = got[i] == want[i]
-		}
-	}
-	if !ok {
+	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("log:\n got  %v\n want %v", got, want)
+	}
+	e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", map[string]string{"text": "检查打断后的上下文"}, nil)
+	var rendered string
+	eventually(t, "interrupted turn in model request", 5*time.Second, func() bool {
+		select {
+		case rendered = <-requests:
+			return strings.Contains(rendered, "检查打断后的上下文") &&
+				strings.Contains(rendered, "语音回复被用户打断")
+		default:
+			return false
+		}
+	})
+	if strings.Contains(rendered, "嗯") || !strings.Contains(rendered, "播放未确认") {
+		t.Fatalf("打断后的模型上下文 = %q", rendered)
 	}
 	// 后续的文字对话能看到通话内容：之后开始的 Call 以它们为上下文。
 	phone.start(sid, "vc2")
@@ -273,7 +303,7 @@ func TestCallRelay(t *testing.T) {
 	for _, turn := range second.Config.History {
 		ctx = append(ctx, turn.Role+":"+turn.Text)
 	}
-	if !strings.Contains(strings.Join(ctx, "|"), "user:你好|assistant:你说：你好") || !strings.Contains(strings.Join(ctx, "|"), "assistant:streamed") {
+	if !strings.Contains(strings.Join(ctx, "|"), "user:你好|assistant:（播放未确认）你说：你好") || !strings.Contains(strings.Join(ctx, "|"), "assistant:streamed") {
 		t.Fatalf("second call context = %v", ctx)
 	}
 }
@@ -591,4 +621,51 @@ func TestCallLegacyInterruptStopsCurrentPlayback(t *testing.T) {
 	if len(phone.cancellations) != 0 {
 		t.Fatal("旧端收到了顶层取消帧")
 	}
+}
+
+func TestCallPlaysFinalEvidenceFromAuthenticatedTerminal(t *testing.T) {
+	e, st := callEnv(t, 0)
+	features := &v1.StreamFeatures{Version: 1, ReceivedAck: true, RenderedSampleAck: true}
+	phone := e.dialCall("phone", features)
+	other := e.dialCall("other", features)
+	sid := phone.createSession()
+	phone.send(&v1.NodeMessage{Msg: &v1.NodeMessage_CallStart{CallStart: &v1.CallStart{
+		CallId: "call", SessionId: sid, PlayerFeatures: features,
+	}}})
+	ready := phone.waitFor("call ready", func(ev *v1.CallEvent) bool { return ev.GetReady() != nil }).GetReady()
+	voice := st.voice.Sessions()[0]
+	voice.Emit(
+		realtime.Event{Kind: realtime.AssistantText, ResponseID: "first", Text: "完整语音", Final: true},
+		realtime.Event{Kind: realtime.AssistantAudio, ResponseID: "first", Audio: make([]byte, 16)},
+		realtime.Event{Kind: realtime.ResponseDone, ResponseID: "first"},
+	)
+	done := phone.waitFor("first response done", func(ev *v1.CallEvent) bool { return ev.GetResponseDone() != nil }).GetResponseDone()
+	ack := &v1.PlaybackAck{StreamId: ready.GetStreamId(), Generation: done.GetGeneration(), AckSeq: 2, Final: true,
+		ReceivedThrough: proto.Uint64(done.GetTotalSamples()), PlayedThrough: proto.Uint64(done.GetTotalSamples())}
+	send := func(c *callClient, a *v1.PlaybackAck) {
+		c.send(&v1.NodeMessage{Msg: &v1.NodeMessage_PlaybackAck{PlaybackAck: a}})
+	}
+	falseAck := proto.CloneOf(ack)
+	falseAck.AckSeq = 99
+	falseAck.PlayedThrough = proto.Uint64(0)
+	other.send(&v1.NodeMessage{Msg: &v1.NodeMessage_PlaybackAck{PlaybackAck: falseAck}})
+	send(phone, ack)
+	eventually(t, "voice playback confirmed", 5*time.Second, func() bool {
+		events, err := eventlog.ReadAll(t.Context(), st.Log, sid, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, ev := range events {
+			if ev.GetCallTranscript().GetPlayback() != v1.CallTranscript_PLAYBACK_CONFIRMED {
+				continue
+			}
+			f := events[i-1].GetStreamEvidenceRecorded()
+			if f.GetPlayedThrough() != done.GetTotalSamples() || f.GetTerminalId() != "phone" ||
+				len(f.GetConfirmedSegments()) != 1 || ev.GetCallTranscript().GetText() != "完整语音" {
+				t.Fatalf("证据 = %v，转写 = %v", f, ev)
+			}
+			return true
+		}
+		return false
+	})
 }

@@ -35,6 +35,7 @@ import (
 	"yanshi/internal/feed"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/live"
 	"yanshi/internal/live/peer"
 	"yanshi/internal/model"
@@ -112,9 +113,20 @@ type stores struct {
 	voice   *fake.Provider
 	holdFor time.Duration
 	// moderator 非 nil 时检查输入与 Call 的转写。
-	moderator moderation.Moderator
+	moderator      moderation.Moderator
+	onModelRequest func(*model.Request)
 	// backgroundTimeout 是后台调用的时限（ADR-0035），0 为 1 分钟。
 	backgroundTimeout time.Duration
+}
+
+type observedModel struct {
+	model.Provider
+	observe func(*model.Request)
+}
+
+func (m observedModel) Generate(ctx context.Context, req *model.Request, delta func(model.Delta)) (*model.Response, error) {
+	m.observe(req)
+	return m.Provider.Generate(ctx, req, delta)
 }
 
 func memStores() stores {
@@ -158,7 +170,11 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 	// 故障注入始终装配（与 serve -faults 相同）：没有规则时不影响执行，调试控制台的故障场景经 /v1/debug/faults 添加规则。
 	injector := &faults.Injector{}
 	gw := model.NewGateway()
-	gw.Register("script", faults.Model{Next: script.Provider{}, Injector: injector})
+	var provider model.Provider = script.Provider{}
+	if st.onModelRequest != nil {
+		provider = observedModel{Provider: provider, observe: st.onModelRequest}
+	}
+	gw.Register("script", faults.Model{Next: provider, Injector: injector})
 	bgTimeout := st.backgroundTimeout
 	if bgTimeout == 0 {
 		bgTimeout = time.Minute
@@ -201,7 +217,7 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 	}
 	// 同一实例的事件流共用读者，与 serve 相同。
 	feeds := &feed.Hub{Log: st.Log}
-	calls := &call.Manager{Service: svc, Realtime: rg, Feed: feed.Source{Log: st.Log, Live: bus, Deletions: st.Deletions, Hub: feeds}, HoldFor: st.holdFor}
+	calls := &call.Manager{EvidenceText: callhistory.EvidenceText, Service: svc, Realtime: rg, Feed: feed.Source{Log: st.Log, Live: bus, Deletions: st.Deletions, Hub: feeds}, HoldFor: st.holdFor}
 	gwy := &wsgateway.Gateway{Hub: hub, Channel: &channel.Handler{Service: svc, Live: bus, Feeds: feeds,
 		Presence: &presence.Service{Store: st.Presence, Deletions: st.Deletions, Clock: clk}, Push: st.Push, Calls: calls}}
 	mux.Handle("/v1/connect", gwy)

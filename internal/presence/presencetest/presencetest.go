@@ -28,6 +28,45 @@ func list(t *testing.T, s presence.Store, sid string, now time.Time) ([]*presenc
 func Run(t *testing.T, newStore func(t *testing.T) presence.Store) {
 	ctx := context.Background()
 
+	t.Run("CallLeaseDoesNotChangeViewersAndSurvivesPrune", func(t *testing.T) {
+		s := newStore(t)
+		sid := "ses_v1_000_000_s1"
+		lease := &presence.Entry{SessionID: sid, ConnID: "stream", DeviceID: "phone", Kind: presence.KindCall,
+			Expires: t0.Add(presence.TTL)}
+		_, version := list(t, s, sid, t0)
+		if err := s.Put(ctx, lease); err != nil {
+			t.Fatal(err)
+		}
+		if rows, v := list(t, s, sid, t0); v != version || len(presence.Viewers(rows, t0)) != 0 || !presence.NextChange(rows, t0).IsZero() {
+			t.Fatalf("通话租约改变在场投影，版本 %d → %d，条目 %v", version, v, rows)
+		}
+		if ok, err := s.RenewCall(ctx, sid, lease.ConnID, t0.Add(presence.Heartbeat)); err != nil || !ok {
+			t.Fatalf("续期 = %t，错误 = %v", ok, err)
+		}
+		if ok, err := s.LockExpiredCall(ctx, sid, lease.ConnID, lease.Expires); err != nil || ok {
+			t.Fatalf("陈旧候选锁定 = %t，错误 = %v", ok, err)
+		}
+		now := lease.Expires.Add(presence.Heartbeat)
+		if err := s.Prune(ctx, now); err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := s.ExpiredCalls(ctx, now); err != nil || len(rows) != 1 || rows[0].ConnID != lease.ConnID {
+			t.Fatalf("扫描到的结清候选 = %v，错误 = %v", rows, err)
+		}
+		if ok, err := s.LockExpiredCall(ctx, sid, lease.ConnID, now); err != nil || !ok {
+			t.Fatalf("锁定 = %t，错误 = %v", ok, err)
+		}
+		if ok, err := s.RenewCall(ctx, sid, lease.ConnID, t0); err != nil || ok {
+			t.Fatalf("迟到的续期 = %t，错误 = %v", ok, err)
+		}
+		if err := s.DeleteSession(ctx, sid); err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := s.ExpiredCalls(ctx, now); err != nil || len(rows) != 0 {
+			t.Fatalf("删除后扫描到的结清候选 = %v，错误 = %v", rows, err)
+		}
+	})
+
 	t.Run("VersionChangesOnlyWithVisibleContent", func(t *testing.T) {
 		s := newStore(t)
 		_, v0 := list(t, s, "ses_v1_000_000_s1", t0)

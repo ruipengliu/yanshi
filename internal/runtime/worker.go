@@ -79,9 +79,10 @@ type Config struct {
 	// Loops 解析 AgentDef 指向的外部循环登记（ADR-0062）；nil 时这样的 AgentDef 的 Run 以配置错误失败。
 	Loops Loops
 	// Compactor 生成上下文压缩摘要；nil 时使用以 Model 为后端的 ModelCompactor。
-	Compactor Compactor
-	Catalog   *capability.Catalog
-	Dispatch  Dispatcher
+	Compactor        Compactor
+	CallEvidenceText model.CallEvidenceText
+	Catalog          *capability.Catalog
+	Dispatch         Dispatcher
 	// Delegation 非空时，委托派生的子 Session 在 Run 结束后把终态写回父调用。
 	Delegation Reporter
 	// InjectionCheck 非空时，以影子模式判断来自外部的调用结果（设备、沙箱、MCP、委托）是否含提示注入，结果记为

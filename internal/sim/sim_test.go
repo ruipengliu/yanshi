@@ -142,7 +142,7 @@ func TestSimulationWithFaults(t *testing.T) {
 		"Cards", "CardActions", "CardDuplicates", "CardAnswers",
 		"Notifications", "NotificationsWatching", "PushFailures",
 		"CallsStarted", "CallsReplaced", "CallTranscripts", "CallTranscriptsBlocked", "CallTasks", "CallAnswers", "CallConflicts",
-		"StreamFactCommits", "StreamToolDuplicates",
+		"StreamFactCommits", "StreamToolDuplicates", "CallRecoveries", "CallCloseFences", "CallDeletionFences",
 		"StoreFaults", "WakeFaults", "UncertainRetries", "CatalogFaults", "ResumedClaims", "PastRuns", "Delegations", "DelegationResults", "ParallelDelegations", "ArtifactHandoffs", "ArtifactHandbacks", "ChildDeletionRaces", "CascadeFaults", "Decisions", "DecisionFallbacks", "GracefulStops", "Handoffs",
 		"Backgrounded", "BackgroundResults", "BackgroundTimeouts", "BackgroundCancels", "DisconnectWakes",
 		"BackgroundDelegations", "BackgroundDelegationResults",

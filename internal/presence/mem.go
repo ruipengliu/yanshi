@@ -42,7 +42,9 @@ func (m *Mem) Put(_ context.Context, e *Entry) error {
 	}
 	old := conns[e.ConnID]
 	conns[e.ConnID] = &cp
-	if old == nil || !old.visible(&cp) {
+	oldVisible := old != nil && old.Kind != KindCall
+	newVisible := cp.Kind != KindCall
+	if oldVisible != newVisible || oldVisible && !old.visible(&cp) {
 		m.bump(e.SessionID)
 	}
 	return nil
@@ -51,7 +53,7 @@ func (m *Mem) Put(_ context.Context, e *Entry) error {
 func (m *Mem) Touch(_ context.Context, sessionID, connID string, expires time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if e := m.entries[sessionID][connID]; e != nil {
+	if e := m.entries[sessionID][connID]; e != nil && e.Kind != KindCall {
 		e.Expires = expires
 	}
 	return nil
@@ -60,12 +62,14 @@ func (m *Mem) Touch(_ context.Context, sessionID, connID string, expires time.Ti
 func (m *Mem) Remove(_ context.Context, sessionID, connID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.entries[sessionID][connID]; ok {
+	if e := m.entries[sessionID][connID]; e != nil {
 		delete(m.entries[sessionID], connID)
 		if len(m.entries[sessionID]) == 0 {
 			delete(m.entries, sessionID)
 		}
-		m.bump(sessionID)
+		if e.Kind != KindCall {
+			m.bump(sessionID)
+		}
 	}
 	return nil
 }
@@ -119,7 +123,7 @@ func (m *Mem) Prune(_ context.Context, before time.Time) error {
 	defer m.mu.Unlock()
 	for sid, conns := range m.entries {
 		for id, e := range conns {
-			if !e.Expires.After(before) {
+			if e.Kind != KindCall && !e.Expires.After(before) {
 				delete(conns, id)
 			}
 		}
@@ -135,4 +139,42 @@ func (m *Mem) HasSession(sessionID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.entries[sessionID]) > 0
+}
+
+func (m *Mem) RenewCall(_ context.Context, sid, stream string, now time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.entries[sid][stream]
+	if e == nil || e.Kind != KindCall || e.Expires.Equal(time.Unix(0, 0)) || !e.Expires.After(now) {
+		return false, nil
+	}
+	e.Expires = now.Add(TTL)
+	return true, nil
+}
+
+func (m *Mem) ExpiredCalls(_ context.Context, now time.Time) ([]*Entry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []*Entry
+	for _, conns := range m.entries {
+		for _, e := range conns {
+			if e.Kind == KindCall && !e.Expires.After(now) {
+				cp := *e
+				out = append(out, &cp)
+			}
+		}
+	}
+	SortExpiredCalls(out)
+	return out, nil
+}
+
+func (m *Mem) LockExpiredCall(_ context.Context, sid, stream string, now time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e := m.entries[sid][stream]
+	if e == nil || e.Kind != KindCall || e.Expires.After(now) {
+		return false, nil
+	}
+	e.Expires = time.Unix(0, 0)
+	return true, nil
 }

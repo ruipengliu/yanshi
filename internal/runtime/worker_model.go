@@ -87,7 +87,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		if loop == nil {
 			return w.fail(ctx, r, "execution decider is not configured")
 		}
-		req := &model.Request{Model: def.Model, System: def.Instructions, Messages: w.inlineImages(ctx, Transcript(view, def.Context.MaxToolResult))}
+		req := &model.Request{Model: def.Model, System: def.Instructions, Messages: w.inlineImages(ctx, Transcript(view, def.Context.MaxToolResult, w.cfg.CallEvidenceText))}
 		decisionstep.HideSourceBindings(req.Messages)
 		for _, t := range tools {
 			req.Tools = append(req.Tools, model.ToolSpec{Name: t.Spec.Name, Description: t.Spec.Description, InputSchema: t.Spec.InputSchema})

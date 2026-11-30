@@ -26,17 +26,17 @@ const summaryPrefix = "[此前的对话已压缩为以下摘要；更早的原�
 //   - 因 Run 中断或失败而永远不会有结果的调用，补一个"未执行"的结果。
 //
 // maxToolResult > 0 时，单条调用结果截断到约该 token 数；日志中的原文不受影响。
-func Transcript(st *session.State, maxToolResult int) []model.Message {
-	return transcript(st, maxToolResult, math.MaxUint64)
+func Transcript(st *session.State, maxToolResult int, evidenceText ...model.CallEvidenceText) []model.Message {
+	return transcript(st, maxToolResult, math.MaxUint64, evidenceText...)
 }
 
 // transcriptThrough 是 Transcript 中对应 seq ≤ through 的前缀：摘要请求以它为前缀，与主请求共享前缀缓存。
 // through 须是闭合边界（session.State.CanCut），此时前缀中没有尚无结果的调用。
-func transcriptThrough(st *session.State, maxToolResult int, through uint64) []model.Message {
-	return transcript(st, maxToolResult, through)
+func transcriptThrough(st *session.State, maxToolResult int, through uint64, evidenceText ...model.CallEvidenceText) []model.Message {
+	return transcript(st, maxToolResult, through, evidenceText...)
 }
 
-func transcript(st *session.State, maxToolResult int, through uint64) []model.Message {
+func transcript(st *session.State, maxToolResult int, through uint64, evidenceText ...model.CallEvidenceText) []model.Message {
 	st = redoView(st)
 	var out, deferred []model.Message
 	var pending []string // 当前助手消息中尚无结果的调用，按顺序
@@ -108,6 +108,12 @@ func transcript(st *session.State, maxToolResult int, through uint64) []model.Me
 		case *v1.Event_CallTranscript:
 			// 双方的话都以用户消息呈现（文本注明说话方）：助手消息只能是模型自己的输出，且不能插在调用与结果之间。
 			deferUser(&out, &deferred, pending, model.TextBlocks(model.CallTranscriptText(p.CallTranscript)))
+		case *v1.Event_StreamEvidenceRecorded:
+			if len(evidenceText) > 0 && evidenceText[0] != nil {
+				if text := evidenceText[0](p.StreamEvidenceRecorded); text != "" {
+					deferUser(&out, &deferred, pending, model.TextBlocks(text))
+				}
+			}
 		case *v1.Event_AssistantMessage:
 			closePending()
 			content, tcs := modelVisible(p.AssistantMessage)

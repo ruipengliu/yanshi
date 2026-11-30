@@ -11,6 +11,7 @@ import (
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/memory"
 	"yanshi/internal/outbox"
+	"yanshi/internal/presence"
 	"yanshi/internal/shard"
 	"yanshi/internal/usage"
 )
@@ -320,6 +321,17 @@ func (x routedUsage) Prune(ctx context.Context, before time.Time) error {
 }
 func (x routedPresence) Prune(ctx context.Context, before time.Time) error {
 	return x.r.each(ctx, "Presence.Prune", func(ctx context.Context, s Stores) error { return s.Presence.Prune(ctx, before) })
+}
+func (x routedPresence) ExpiredCalls(ctx context.Context, now time.Time) ([]*presence.Entry, error) {
+	parts, err := collect(ctx, x.r, "Presence.ExpiredCalls", true, func(ctx context.Context, s Stores) ([]*presence.Entry, error) {
+		return s.Presence.ExpiredCalls(ctx, now)
+	})
+	var entries []*presence.Entry
+	for _, part := range parts {
+		entries = append(entries, part...)
+	}
+	presence.SortExpiredCalls(entries)
+	return entries, err
 }
 func (x routedOutbox) List(ctx context.Context, businessLine string) ([]outbox.Envelope, error) {
 	parts, err := collect(ctx, x.r, "Outbox.List", true, func(ctx context.Context, s Stores) ([]outbox.Envelope, error) {

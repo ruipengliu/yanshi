@@ -2,6 +2,7 @@ package stdloop
 
 import (
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
 )
@@ -29,6 +30,10 @@ func eventTokens(e *v1.Event, maxToolResult int, zones map[string]string) int {
 		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled))})
 	case *v1.Event_CallTranscript:
 		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.CallTranscriptText(p.CallTranscript))})
+	case *v1.Event_StreamEvidenceRecorded:
+		if text := callhistory.EvidenceText(p.StreamEvidenceRecorded); text != "" {
+			return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)})
+		}
 	case *v1.Event_AssistantMessage:
 		m := p.AssistantMessage
 		return model.EstimateMessage(model.Message{Content: m.GetContent(), ToolCalls: m.GetToolCalls()})

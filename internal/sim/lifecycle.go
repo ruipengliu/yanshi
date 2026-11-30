@@ -105,6 +105,13 @@ func (w *World) closeAt(i int, err error) error {
 			w.withdrawn[id] = true
 		}
 	}
+	if stream := w.callStreams[sid]; !gaveUp && stream != "" {
+		if err := w.checkStaleCallFinal(context.Background(), sid, stream, service.ErrConflict); err != nil {
+			return err
+		}
+		w.Stats.CallCloseFences++
+	}
+
 	w.Stats.Closes++
 	w.closed = append(w.closed, sid)
 	w.tracef("close %s", sid)
@@ -142,6 +149,13 @@ func (w *World) deleteSession() error {
 	if err := w.svc.Delete(context.Background(), sid, reason, ""); err != nil {
 		return fmt.Errorf("delete %s: %w", sid, err)
 	}
+	if stream := w.callStreams[sid]; stream != "" {
+		if err := w.checkStaleCallFinal(context.Background(), sid, stream, service.ErrNotFound); err != nil {
+			return err
+		}
+		w.Stats.CallDeletionFences++
+	}
+
 	if lifecycle.KeepsMemory(reason) {
 		w.nextInput++
 		callID := fmt.Sprintf("late-%d", w.nextInput)
