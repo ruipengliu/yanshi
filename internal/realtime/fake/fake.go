@@ -29,6 +29,12 @@ func Utterance(text string) []byte {
 	return b
 }
 
+// Script 定义同步、按给定次序发出的测试事件。Cancel 返回空序列可模拟远端无回应。
+type Script struct {
+	Reply  func(utterance string) []realtime.Event
+	Cancel func() []realtime.Event
+}
+
 type Provider struct {
 	mu       sync.Mutex
 	sessions []*Session
@@ -36,6 +42,7 @@ type Provider struct {
 	OpenErr error
 	// OpenGate 非 nil 时 Open 等它关闭才返回（模拟缓慢的握手），ctx 先结束时返回 ctx 的错误。
 	OpenGate chan struct{}
+	Script   *Script
 }
 
 // Sessions 返回打开过的会话。
@@ -57,7 +64,7 @@ func (p *Provider) Open(octx context.Context, cfg realtime.Config) (realtime.Ses
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := &Session{Config: cfg, events: make(chan realtime.Event, 1024), ctx: ctx, cancel: cancel}
+	s := &Session{Config: cfg, script: p.Script, events: make(chan realtime.Event, 1024), ctx: ctx, cancel: cancel}
 	s.Context = append(s.Context, cfg.History...)
 	p.mu.Lock()
 	p.sessions = append(p.sessions, s)
@@ -77,9 +84,12 @@ type Session struct {
 	ToolResults map[string]string
 	Closed      bool
 
-	events chan realtime.Event
-	ctx    context.Context
-	cancel context.CancelFunc
+	script       *Script
+	eventMu      sync.RWMutex
+	eventsClosed bool
+	events       chan realtime.Event
+	ctx          context.Context
+	cancel       context.CancelFunc
 	// stop 中止正在进行的回复。
 	stop   context.CancelFunc
 	nextID int
@@ -105,6 +115,10 @@ func (s *Session) Audio(pcm []byte) error {
 		s.emit(realtime.Event{Kind: realtime.UserTranscript, Text: string(r[:len(r)/2])})
 	}
 	s.emit(realtime.Event{Kind: realtime.UserTranscript, Text: utt, Final: true})
+	if s.script != nil && s.script.Reply != nil {
+		s.Emit(s.script.Reply(utt)...)
+		return nil
+	}
 	switch {
 	case strings.HasPrefix(utt, "task "):
 		s.mu.Lock()
@@ -131,6 +145,9 @@ func (s *Session) Mute(muted bool) error {
 
 func (s *Session) CancelResponse() error {
 	s.interrupt()
+	if s.script != nil && s.script.Cancel != nil {
+		s.Emit(s.script.Cancel()...)
+	}
 	return nil
 }
 
@@ -188,16 +205,27 @@ func (s *Session) Close() error {
 			s.stop()
 		}
 		s.cancel()
-		// 回复的 goroutine 可能仍在发送：留给它们结束后再关闭通道。
-		go func() {
-			time.Sleep(50 * time.Millisecond)
-			close(s.events)
-		}()
+		s.eventMu.Lock()
+		s.eventsClosed = true
+		close(s.events)
+		s.eventMu.Unlock()
 	}
 	return nil
 }
 
+// Emit 按给定次序注入提供方帧，也可在取消之后注入旧帧。
+func (s *Session) Emit(events ...realtime.Event) {
+	for _, e := range events {
+		s.emit(e)
+	}
+}
+
 func (s *Session) emit(e realtime.Event) {
+	s.eventMu.RLock()
+	defer s.eventMu.RUnlock()
+	if s.eventsClosed {
+		return
+	}
 	select {
 	case <-s.ctx.Done():
 	case s.events <- e:

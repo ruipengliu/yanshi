@@ -15,6 +15,7 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
+	"yanshi/internal/metrics"
 	"yanshi/internal/session"
 	"yanshi/internal/tracing"
 )
@@ -24,6 +25,9 @@ var waitRetryMin, waitRetryMax = 500 * time.Millisecond, 5 * time.Second
 
 // ErrDeleted 表示 Session 在订阅期间被删除（ADR-0015）。
 var ErrDeleted = errors.New("feed: session deleted")
+
+// ErrLiveDisconnected 要求传输层结束连接，防止客户端在丢失停止信号后继续输出。
+var ErrLiveDisconnected = errors.New("feed: live control disconnected")
 
 // Sink 接收事件流。任一方法返回错误即结束 Stream。
 type Sink interface {
@@ -132,12 +136,98 @@ func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sin
 	ping := time.NewTicker(interval)
 	defer ping.Stop()
 
+	// 日志先抵达时也能封住已经发送的代次。执行进程发来的相同取消由 Gate 去重。
+	type output struct {
+		gate     live.Gate
+		last     live.Delta
+		attempt  uint32
+		terminal bool
+	}
+	outputs := map[string]*output{}
+	closed := st.Closed != nil
+	lookup := func(run string) *output {
+		if outputs[run] == nil {
+			f := &output{}
+			if r, ok := st.RunSummary(run); ok {
+				f.attempt, f.terminal = r.Attempt, r.Status.Terminal() || r.Status == session.RunSuspended
+			}
+			outputs[run] = f
+		}
+		return outputs[run]
+	}
+
+	writeDelta := func(f *output, d live.Delta) error {
+		if d.CancelID == "" && d.Generation != 0 && (closed || f.terminal || d.Attempt < f.attempt) {
+			return nil
+		}
+		if !f.gate.Accept(d) {
+			return nil
+		}
+		if d.CancelID == "" {
+			f.last = d
+			f.last.Text, f.last.Reasoning = "", ""
+		} else if d.CancelStarted != nil {
+			metrics.StreamCancelGateway.WithLabelValues("text").Observe(max(metrics.Since(*d.CancelStarted), 0))
+		}
+		counted := observing && trace.arrive(d)
+		if err := sink.Delta(d); err != nil {
+			return err
+		}
+		if counted {
+			trace.count++
+		}
+		return nil
+	}
+
+	// 事件提交可先于 peer 到达。对本写口已输出的草稿重建相同的取消标识。
+	cancelDraft := func(f *output, e *v1.Event, reason string) error {
+		if f.last.Generation == 0 || f.last.End || f.last.AfterSeq >= e.GetSeq() {
+			return nil
+		}
+		return writeDelta(f, f.last.Cancel(reason))
+	}
+
 	// deliver 推送 seq 大于 after 的事件（共享流的一批可能与已读到的重叠）。
 	deliver := func(events []*v1.Event) error {
 		var fresh []*v1.Event
 		for _, e := range events {
 			if e.GetSeq() <= after {
 				continue
+			}
+			var err error
+			if e.GetSeq() > st.Seq {
+				switch p := e.GetPayload().(type) {
+				case *v1.Event_AttemptStarted:
+					f := lookup(p.AttemptStarted.GetRunId())
+					attempt := p.AttemptStarted.GetAttempt()
+					if f.last.Attempt < attempt {
+						err = cancelDraft(f, e, "interrupted")
+					}
+					f.attempt, f.terminal = attempt, false
+				case *v1.Event_RunSuspended:
+					f := lookup(p.RunSuspended.GetRunId())
+					f.terminal = true
+					if p.RunSuspended.GetReason() == session.SuspendModeration {
+						err = cancelDraft(f, e, "moderation")
+					}
+				case *v1.Event_ContentModerated:
+					if p.ContentModerated.GetStage() == "output" {
+						err = cancelDraft(lookup(p.ContentModerated.GetRunId()), e, "moderation")
+					}
+				case *v1.Event_RunCompleted:
+					lookup(p.RunCompleted.GetRunId()).terminal = true
+				case *v1.Event_RunFailed:
+					lookup(p.RunFailed.GetRunId()).terminal = true
+				case *v1.Event_RunInterrupted:
+					f := lookup(p.RunInterrupted.GetRunId())
+					f.terminal = true
+					err = cancelDraft(f, e, "interrupted")
+				case *v1.Event_SessionClosed:
+					closed = true
+				}
+			}
+			if err != nil {
+				return err
 			}
 			if pub := Public(e); pub != nil {
 				if err := sink.Event(pub); err != nil {
@@ -197,13 +287,17 @@ func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sin
 			}
 		case <-lagged:
 			read = true
-		case d := <-deltas:
-			counted := observing && trace.arrive(d)
-			if err := sink.Delta(d); err != nil {
-				return err
+		case d, ok := <-deltas:
+			if !ok {
+				if s.Deletions != nil {
+					if gone, _ := lifecycle.Deleted(ctx, s.Deletions, id); gone {
+						return ErrDeleted
+					}
+				}
+				return ErrLiveDisconnected
 			}
-			if counted {
-				trace.count++
+			if err := writeDelta(lookup(d.StreamKey()), d); err != nil {
+				return err
 			}
 		}
 	}

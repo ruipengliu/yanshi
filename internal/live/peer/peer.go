@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -17,7 +18,6 @@ import (
 	"sync"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/live"
 	"yanshi/internal/metrics"
@@ -66,7 +66,12 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-r.Context().Done():
 			return
-		case d := <-deltas:
+		case d, ok := <-deltas:
+			if !ok {
+				_ = enc.Encode(live.Delta{Disconnected: true})
+				flusher.Flush()
+				return
+			}
 			if enc.Encode(d) != nil {
 				return
 			}
@@ -101,12 +106,12 @@ type pullKey struct{ endpoint, sessionID string }
 
 // puller 是到一个执行进程、一个 Session 的拉取连接，收到的增量分发给本进程的全部订阅。
 type puller struct {
-	subs   map[chan<- live.Delta]struct{}
+	subs   map[*live.Queue]struct{}
 	cancel context.CancelFunc
 }
 
 // attach 让 out 收到 endpoint 上 sessionID 的增量，返回取消函数。最后一个订阅取消时断开连接。
-func (b *Bus) attach(endpoint, sessionID string, out chan<- live.Delta) func() {
+func (b *Bus) attach(endpoint, sessionID string, out *live.Queue) func() {
 	k := pullKey{endpoint, sessionID}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -116,13 +121,21 @@ func (b *Bus) attach(endpoint, sessionID string, out chan<- live.Delta) func() {
 	p := b.pulls[k]
 	if p == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		p = &puller{subs: map[chan<- live.Delta]struct{}{}, cancel: cancel}
+		p = &puller{subs: map[*live.Queue]struct{}{}, cancel: cancel}
 		b.pulls[k] = p
 		go b.pull(ctx, endpoint, sessionID, func(d live.Delta) {
 			b.mu.Lock()
 			defer b.mu.Unlock()
+			d.Source = endpoint
+			if d.Disconnected && b.pulls[k] == p {
+				delete(b.pulls, k)
+			}
 			for sub := range p.subs {
-				offer(sub, d)
+				if d.Disconnected {
+					sub.Close()
+				} else {
+					sub.Offer(d)
+				}
 			}
 		})
 	}
@@ -135,7 +148,9 @@ func (b *Bus) attach(endpoint, sessionID string, out chan<- live.Delta) func() {
 			delete(p.subs, out)
 			if len(p.subs) == 0 {
 				p.cancel()
-				delete(b.pulls, k)
+				if b.pulls[k] == p {
+					delete(b.pulls, k)
+				}
 			}
 		})
 	}
@@ -144,38 +159,15 @@ func (b *Bus) attach(endpoint, sessionID string, out chan<- live.Delta) func() {
 func (b *Bus) Publish(d live.Delta) { b.Local.Publish(d) }
 
 func (b *Bus) Subscribe(sessionID string) (<-chan live.Delta, func()) {
-	out := make(chan live.Delta, 256)
-	local, unsubscribe := b.Local.Subscribe(sessionID)
 	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case d := <-local:
-				offer(out, d)
-			}
-		}
-	}()
-	go b.follow(ctx, sessionID, out)
-	return out, func() { cancel(); unsubscribe() }
+	deltas, follow, unsubscribe := b.SubscribeFollowing(sessionID)
+	go b.follow(ctx, sessionID, follow)
+	return deltas, func() { cancel(); unsubscribe() }
 }
 
-// offer 与 MemBus 一致：慢订阅者丢增量，而不是阻塞上游。
-func offer(out chan<- live.Delta, d live.Delta) {
-	select {
-	case out <- d:
-	default:
-	}
-}
-
-// follow 跟随 Session 日志，始终从当前 running Attempt 的执行进程拉取增量；
-// Attempt 切换时改连新进程，Run 挂起或终态时断开。
-func (b *Bus) follow(ctx context.Context, sessionID string, out chan<- live.Delta) {
+func (b *Bus) follow(ctx context.Context, sessionID string, follow func(string)) {
 	var after uint64
-	var endpoint, connected string
-	stop := func() {}
-	defer func() { stop() }()
+	var endpoint string
 	for {
 		events, err := eventlog.ReadAll(ctx, b.Log, sessionID, after)
 		if err != nil {
@@ -184,25 +176,10 @@ func (b *Bus) follow(ctx context.Context, sessionID string, out chan<- live.Delt
 			}
 			continue
 		}
-		for _, e := range events {
-			after = e.GetSeq()
-			switch p := e.GetPayload().(type) {
-			case *v1.Event_AttemptStarted:
-				endpoint = p.AttemptStarted.GetLiveEndpoint()
-			case *v1.Event_RunSuspended, *v1.Event_RunCompleted, *v1.Event_RunFailed, *v1.Event_RunInterrupted:
-				endpoint = ""
-			}
-		}
-		want := endpoint
-		if want == b.Self {
-			want = "" // 本进程的增量已由 Local 送达
-		}
-		if want != connected {
-			stop()
-			stop, connected = func() {}, want
-			if want != "" {
-				stop = b.attach(want, sessionID, out)
-			}
+		if len(events) > 0 {
+			after = events[len(events)-1].GetSeq()
+			endpoint = live.Endpoint(endpoint, events)
+			follow(endpoint)
 		}
 		if _, err := b.Log.Wait(ctx, sessionID, after); err != nil && !b.sleep(ctx) {
 			return
@@ -214,7 +191,7 @@ func (b *Bus) follow(ctx context.Context, sessionID string, out chan<- live.Delt
 func (b *Bus) pull(ctx context.Context, endpoint, sessionID string, emit func(live.Delta)) {
 	for {
 		err := b.stream(ctx, endpoint, sessionID, emit)
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || errors.Is(err, errControlOverflow) {
 			return
 		}
 		if b.Logger != nil {
@@ -225,6 +202,8 @@ func (b *Bus) pull(ctx context.Context, endpoint, sessionID string, emit func(li
 		}
 	}
 }
+
+var errControlOverflow = errors.New("live peer control queue overflow")
 
 func (b *Bus) stream(ctx context.Context, endpoint, sessionID string, emit func(live.Delta)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+Path+url.PathEscape(sessionID), nil)
@@ -258,6 +237,10 @@ func (b *Bus) stream(ctx context.Context, endpoint, sessionID string, emit func(
 		if err := json.Unmarshal(sc.Bytes(), &d); err != nil {
 			return err
 		}
+		if d.Disconnected {
+			emit(d)
+			return errControlOverflow
+		}
 		if d.SessionID == sessionID {
 			emit(d)
 		}
@@ -282,7 +265,7 @@ var _ live.Follower = (*Bus)(nil)
 
 // SubscribeFollowing 与 Subscribe 相同，但由调用方通过 follow 告知执行进程，不读取日志。
 func (b *Bus) SubscribeFollowing(sessionID string) (<-chan live.Delta, func(endpoint string), func()) {
-	out := make(chan live.Delta, 256)
+	out := live.NewQueue()
 	local, unsubscribe := b.Local.Subscribe(sessionID)
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -290,8 +273,14 @@ func (b *Bus) SubscribeFollowing(sessionID string) (<-chan live.Delta, func(endp
 			select {
 			case <-ctx.Done():
 				return
-			case d := <-local:
-				offer(out, d)
+			case d, ok := <-local:
+				if !ok {
+					out.Close()
+					return
+				}
+				if !out.Offer(d) {
+					return
+				}
 			}
 		}
 	}()
@@ -299,7 +288,7 @@ func (b *Bus) SubscribeFollowing(sessionID string) (<-chan live.Delta, func(endp
 	connected, stop := "", func() {}
 	follow := func(endpoint string) {
 		if endpoint == b.Self {
-			endpoint = "" // 本进程的增量已由 Local 送达
+			endpoint = ""
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -307,16 +296,20 @@ func (b *Bus) SubscribeFollowing(sessionID string) (<-chan live.Delta, func(endp
 			return
 		}
 		stop()
+		if connected != "" {
+			out.DropSource(connected)
+		}
 		connected, stop = endpoint, func() {}
 		if endpoint != "" {
 			stop = b.attach(endpoint, sessionID, out)
 		}
 	}
-	return out, follow, func() {
+	return out.Deltas(), follow, func() {
 		cancel()
 		unsubscribe()
 		mu.Lock()
 		defer mu.Unlock()
 		stop()
+		out.Close()
 	}
 }

@@ -193,6 +193,9 @@ func (c *Conn) touchPresence() {
 	}
 }
 
+// Done 在连接必须停止写出时关闭。
+func (c *Conn) Done() <-chan struct{} { return c.ctx.Done() }
+
 // Close 结束全部订阅与进行中的请求，并等待它们退出。
 func (c *Conn) Close() {
 	c.cancel()
@@ -229,7 +232,19 @@ func (c *Conn) Handle(m *v1.NodeMessage) bool {
 			break
 		}
 		if cl := c.activeCall(m.CallControl.GetCallId()); cl != nil {
-			cl.Control(m.CallControl.GetAction())
+			cl.Control(m.CallControl)
+		}
+	case *v1.NodeMessage_PlaybackAck:
+		if c.id.StreamFeatures.GetVersion() != 0 {
+			c.mu.Lock()
+			var cl *call.Call
+			if c.call != nil {
+				cl = c.call.c
+			}
+			c.mu.Unlock()
+			if cl != nil {
+				cl.PlaybackAck(m.PlaybackAck)
+			}
 		}
 	case *v1.NodeMessage_Request:
 		if _, ok := m.Request.GetOp().(*v1.ClientRequest_CreateSession); !ok {
@@ -332,15 +347,16 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string, after ui
 		err = c.join(ctx, s, sid)
 	}
 	if err == nil {
+		sink := &sink{send: c.send, features: c.id.StreamFeatures}
 		src := feed.Source{Log: h.Service.Store.Log, Live: h.Live, Deletions: h.Service.Deletions, Hub: h.Feeds}
 		if h.Presence == nil {
-			err = src.Stream(ctx, st, after, sink{send: c.send})
+			err = src.Stream(ctx, st, after, sink)
 		} else {
 			// 事件流与在场推送并行；任一结束则两者都结束。
 			pctx, cancel := context.WithCancel(ctx)
 			done := make(chan struct{})
 			go func() { defer close(done); c.pushPresence(pctx, sid) }()
-			err = src.Stream(pctx, st, after, sink{send: c.send})
+			err = src.Stream(pctx, st, after, sink)
 			cancel()
 			<-done
 		}
@@ -350,24 +366,71 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string, after ui
 		return ""
 	case errors.Is(err, feed.ErrDeleted):
 		return "deleted"
+	case errors.Is(err, feed.ErrLiveDisconnected):
+		c.cancel()
+		return ""
 	}
 	h.log().Warn("subscription failed", "session", sid, "err", err)
 	return "error"
 }
 
 type sink struct {
-	send func(*v1.GatewayMessage) error
+	send     func(*v1.GatewayMessage) error
+	features *v1.StreamFeatures
+	current  live.Delta
 }
 
-func (k sink) Event(e *v1.Event) error {
+func (k *sink) Event(e *v1.Event) error {
+	if current := k.current; current.RunID != "" {
+		switch p := e.GetPayload().(type) {
+		case *v1.Event_AssistantMessage:
+			if e.GetSeq() > current.AfterSeq {
+				k.current = live.Delta{}
+			}
+		case *v1.Event_RunCompleted:
+			if p.RunCompleted.GetRunId() == current.RunID {
+				k.current = live.Delta{}
+			}
+		case *v1.Event_RunFailed:
+			if p.RunFailed.GetRunId() == current.RunID {
+				k.current = live.Delta{}
+			}
+		case *v1.Event_RunInterrupted:
+			if p.RunInterrupted.GetRunId() == current.RunID {
+				k.current = live.Delta{}
+			}
+		}
+	}
 	return k.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Event{Event: e}})
 }
 
-func (k sink) Delta(d live.Delta) error {
-	return k.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Delta{Delta: &v1.LiveDelta{
-		SessionId: d.SessionID, RunId: d.RunID, Attempt: d.Attempt, AfterSeq: d.AfterSeq,
-		Text: d.Text, Reasoning: d.Reasoning, Snapshot: d.Snapshot, End: d.End,
-	}}})
+func (k *sink) Delta(d live.Delta) error {
+	sameDraft := k.current.RunID == d.RunID && k.current.Attempt == d.Attempt && k.current.AfterSeq == d.AfterSeq
+	same := sameDraft && k.current.StreamID == d.StreamID && k.current.Generation == d.Generation
+	if cancelled := d.Cancellation(); cancelled != nil {
+		if k.features.GetVersion() != 0 {
+			return k.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_StreamCancelled{StreamCancelled: cancelled}})
+		}
+		if !same {
+			return nil
+		}
+		d.End = true
+	}
+	if d.End {
+		if same {
+			k.current = live.Delta{}
+		}
+		if !same && k.features.GetVersion() == 0 {
+			return nil
+		}
+	} else {
+		if !same && sameDraft && k.features.GetVersion() == 0 {
+			d.Snapshot = true
+		}
+		k.current = d
+		k.current.Text, k.current.Reasoning = "", ""
+	}
+	return k.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Delta{Delta: d.Proto()}})
 }
 
 // 连接层有自己的保活。
@@ -443,6 +506,15 @@ func (c *Conn) activeCall(id string) *call.Call {
 	return c.call.c
 }
 
+func intersectStreamFeatures(connection, player *v1.StreamFeatures) *v1.StreamFeatures {
+	version := min(connection.GetVersion(), player.GetVersion())
+	if version == 0 {
+		return nil
+	}
+	return &v1.StreamFeatures{Version: version, ReceivedAck: connection.GetReceivedAck() && player.GetReceivedAck(),
+		RenderedSampleAck: connection.GetRenderedSampleAck() && player.GetRenderedSampleAck()}
+}
+
 // startCall 在独立的 goroutine 中开始 Call（连接实时语音模型需要时间），不阻塞读循环。
 func (c *Conn) startCall(m *v1.CallStart) {
 	fail := func(err error) {
@@ -489,7 +561,14 @@ func (c *Conn) startCall(m *v1.CallStart) {
 		out := func(e *v1.CallEvent) error {
 			return c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_CallEvent{CallEvent: e}})
 		}
-		cl, err := c.h.Calls.Start(ctx, call.StartRequest{SessionID: m.GetSessionId(), CallID: m.GetCallId(), DeviceID: c.id.DeviceID}, out)
+		req := call.StartRequest{SessionID: m.GetSessionId(), CallID: m.GetCallId(), DeviceID: c.id.DeviceID,
+			Features: intersectStreamFeatures(c.id.StreamFeatures, m.GetPlayerFeatures())}
+		if req.Features != nil {
+			req.Cancelled = func(cancelled *v1.StreamCancelled) error {
+				return c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_StreamCancelled{StreamCancelled: cancelled}})
+			}
+		}
+		cl, err := c.h.Calls.Start(ctx, req, out)
 		if err != nil {
 			release()
 			if hungUp() {

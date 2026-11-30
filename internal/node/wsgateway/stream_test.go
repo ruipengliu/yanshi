@@ -3,6 +3,7 @@ package wsgateway
 import (
 	"compress/gzip"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +23,13 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/channel"
+	"yanshi/internal/clock"
+	"yanshi/internal/eventlog/memlog"
+	"yanshi/internal/ids"
+	"yanshi/internal/live"
 	"yanshi/internal/node"
+	"yanshi/internal/service"
+	"yanshi/internal/session"
 )
 
 func preP3GatewayDescriptor(t *testing.T) protoreflect.MessageDescriptor {
@@ -269,6 +276,101 @@ func TestLegacyStreamEncoding(t *testing.T) {
 			got := &v1.GatewayMessage{}
 			if err := protojson.Unmarshal(b, got); err != nil || !proto.Equal(got, original) || !proto.Equal(tc.full, original) {
 				t.Fatalf("negotiated frame %v, original %v, err %v", got, original, err)
+			}
+		})
+	}
+}
+
+func TestTextGenerationOnWebSocket(t *testing.T) {
+	for _, upgraded := range []bool{false, true} {
+		t.Run(fmt.Sprint(upgraded), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			const sid = "ses_v1_000_000_s1"
+			st := &session.State{SessionID: sid}
+			store := &session.Store{Log: memlog.New(), Clock: clock.Real{}, IDs: ids.Sequential("event")}
+			if err := store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "user"}}}); err != nil {
+				t.Fatal(err)
+			}
+			bus := live.NewMemBus()
+			srv := httptest.NewServer(&Gateway{Hub: &node.Hub{Auth: node.InsecureDevAuth{}},
+				Channel: &channel.Handler{Service: &service.Service{Store: store}, Live: bus}})
+			defer srv.Close()
+			ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ws.CloseNow()
+			send := func(m *v1.NodeMessage) {
+				t.Helper()
+				b, err := proto.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := ws.Write(ctx, websocket.MessageBinary, b); err != nil {
+					t.Fatal(err)
+				}
+			}
+			read := func() *v1.GatewayMessage {
+				t.Helper()
+				_, b, err := ws.Read(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				m := &v1.GatewayMessage{}
+				if err := proto.Unmarshal(b, m); err != nil {
+					t.Fatal(err)
+				}
+				return m
+			}
+			hello := &v1.Hello{NodeId: "device", BusinessLine: "bl", EndUser: "user", ClientOnly: true}
+			if upgraded {
+				hello.StreamFeatures = &v1.StreamFeatures{Version: 1}
+			}
+			send(&v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: hello}})
+			if w := read().GetWelcome(); w == nil {
+				t.Fatal("缺少 Welcome")
+			}
+			send(&v1.NodeMessage{Msg: &v1.NodeMessage_Subscribe{Subscribe: &v1.Subscribe{SessionId: sid}}})
+			if got := read(); got.GetEvent().GetSessionCreated() == nil {
+				t.Fatalf("缺少事件 %v", got)
+			}
+			first := live.Delta{SessionID: sid, RunID: "r", StreamID: "r", Attempt: 1, Generation: 1<<32 | 1, ChunkSeq: 1, Text: "first"}
+			next := first
+			next.Generation, next.Text = first.Generation+1, "next"
+			for _, d := range []live.Delta{first, next} {
+				bus.Publish(d)
+				got := read().GetDelta()
+				if got.GetText() != d.Text {
+					t.Fatalf("文本帧 %v", got)
+				}
+				if upgraded && (got.GetGeneration() != d.Generation || got.GetChunkSeq() != 1 || got.GetStreamId() != "r") {
+					t.Fatalf("代次帧 %v", got)
+				}
+				if !upgraded && (got.GetGeneration() != 0 || got.GetChunkSeq() != 0 || got.GetStreamId() != "") {
+					t.Fatalf("旧形状 %v", got)
+				}
+			}
+			bus.Publish(first.Cancel("interrupted"))
+			bus.Publish(next.Cancel("moderation"))
+			if upgraded {
+				for _, d := range []live.Delta{first, next} {
+					got := read().GetStreamCancelled()
+					if got.GetStreamId() != "r" || got.GetGeneration() != d.Generation || got.GetCancelId() != d.Cancel("").CancelID {
+						t.Fatalf("取消帧 %v", got)
+					}
+				}
+			} else {
+				// 同 after_seq 的旧代如果误清草稿，会多出一帧 end。
+				if got := read().GetDelta(); !got.GetEnd() || got.GetGeneration() != 0 || got.GetRunId() != "r" {
+					t.Fatalf("旧端未停稿 %v", got)
+				}
+				next.Generation++
+				next.Text = "after"
+				bus.Publish(next)
+				if got := read().GetDelta(); got.GetText() != "after" || got.GetEnd() {
+					t.Fatalf("旧代多发了停止帧 %v", got)
+				}
 			}
 		})
 	}

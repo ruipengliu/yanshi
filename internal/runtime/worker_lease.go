@@ -17,6 +17,7 @@ func (w *Worker) drop() {
 	w.endAttempt(tracing.Lost)
 	w.lease, w.st, w.runID, w.attempt, w.modelErrors, w.forceCompact, w.failingSince = nil, nil, "", 0, 0, false, time.Time{}
 	w.executed = nil
+	w.generationSeq = 0
 }
 
 // upToDate 报告已知日志末尾没有超过本地投影，可以跳过本步的 Sync（压测中每个 Run 约 10 次读取）。

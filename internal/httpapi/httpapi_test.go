@@ -108,10 +108,12 @@ func createSession(t *testing.T, srv *httptest.Server, agent string) string {
 }
 
 type sseItem struct {
-	kind  string
-	id    string
-	event *v1.Event
-	delta string
+	kind      string
+	id        string
+	event     *v1.Event
+	delta     string
+	live      live.Delta
+	cancelled *v1.StreamCancelled
 }
 
 // readSSE 读取流直到 stop 返回 true。
@@ -145,10 +147,16 @@ func readSSE(t *testing.T, url string, header http.Header, stop func(sseItem) bo
 				if err := protojson.Unmarshal(data, cur.event); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				var d live.Delta
-				_ = json.Unmarshal(data, &d)
-				cur.delta = d.Text
+			} else if cur.kind == "stream_cancelled" {
+				cur.cancelled = &v1.StreamCancelled{}
+				if err := protojson.Unmarshal(data, cur.cancelled); err != nil {
+					t.Fatal(err)
+				}
+			} else if cur.kind == "delta" {
+				if err := json.Unmarshal(data, &cur.live); err != nil {
+					t.Fatal(err)
+				}
+				cur.delta = cur.live.Text
 			}
 		case line == "":
 			if cur.kind != "" {
@@ -204,10 +212,26 @@ func TestInterruptCancelsInFlightModelCall(t *testing.T) {
 	}
 	post(t, srv.URL+"/v1/sessions/"+sid+"/inputs", map[string]string{"text": "hi"}, &sub)
 
-	readSSE(t, srv.URL+"/v1/sessions/"+sid+"/stream", nil, func(i sseItem) bool { return i.delta == "thinking" })
-	if code := post(t, srv.URL+"/v1/sessions/"+sid+"/runs/"+sub.RunID+"/interrupt", struct{}{}, nil); code != http.StatusNoContent {
-		t.Fatalf("interrupt: %d", code)
-	}
+	var first live.Delta
+	readSSE(t, srv.URL+"/v1/sessions/"+sid+"/stream", nil, func(i sseItem) bool {
+		if i.delta == "thinking" && first.Generation == 0 {
+			first = i.live
+			if i.id != "" || first.Generation == 0 || first.ChunkSeq == 0 || first.StreamID != sub.RunID {
+				t.Fatalf("SSE 增量 = %+v，id = %q", first, i.id)
+			}
+			if code := post(t, srv.URL+"/v1/sessions/"+sid+"/runs/"+sub.RunID+"/interrupt", struct{}{}, nil); code != http.StatusNoContent {
+				t.Fatalf("interrupt: %d", code)
+			}
+		}
+		if got := i.cancelled; got != nil {
+			if i.id != "" || got.GetStreamId() != first.StreamID || got.GetGeneration() != first.Generation ||
+				got.GetCancelId() != first.Cancel("interrupted").CancelID || got.GetReason() != "interrupted" {
+				t.Fatalf("SSE 取消 = %v，id = %q", got, i.id)
+			}
+			return true
+		}
+		return false
+	})
 	select {
 	case <-blk.canceled:
 	case <-time.After(3 * time.Second):

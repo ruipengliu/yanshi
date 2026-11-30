@@ -68,7 +68,21 @@ type Gateway struct {
 
 	Slots  model.Slots
 	mu     sync.Mutex
-	active map[Stream]context.CancelFunc
+	active map[Stream]*activeStream
+}
+
+type activeStream struct {
+	cancel    context.CancelFunc
+	cancelled bool
+}
+
+// stop 仅证明本地转发已经停止。模型提供商没有可归因的终止回执。
+func (a *activeStream) stop() {
+	if !a.cancelled {
+		a.cancelled = true
+		a.cancel()
+		metrics.StreamTerminationUnknown.WithLabelValues("model").Inc()
+	}
 }
 
 const DefaultRemoteMax = 8
@@ -215,11 +229,15 @@ func (g *Gateway) register(ctx context.Context, stream Stream) (context.Context,
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	if g.active == nil {
-		g.active = make(map[Stream]context.CancelFunc)
+		g.active = make(map[Stream]*activeStream)
 	}
-	g.active[stream] = cancel
+	active := &activeStream{cancel: cancel}
+	g.active[stream] = active
 	return ctx, func() {
 		g.mu.Lock()
+		if ctx.Err() != nil {
+			active.stop()
+		}
 		delete(g.active, stream)
 		g.mu.Unlock()
 		cancel()
@@ -230,11 +248,11 @@ func (g *Gateway) register(ctx context.Context, stream Stream) (context.Context,
 func (g *Gateway) CancelScoped(stream Stream) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	cancel := g.active[stream]
-	if cancel == nil {
+	active := g.active[stream]
+	if active == nil {
 		return false
 	}
-	cancel()
+	active.stop()
 	return true
 }
 
@@ -243,9 +261,9 @@ func (g *Gateway) Cancel(streamKey string, generation uint64) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	found := false
-	for stream, cancel := range g.active {
+	for stream, active := range g.active {
 		if stream.Key == streamKey && stream.Generation == generation {
-			cancel()
+			active.stop()
 			found = true
 		}
 	}

@@ -3,19 +3,36 @@
 package live
 
 import (
+	"container/list"
+	"context"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/lifecycle"
 )
 
 type Delta struct {
 	SessionID string `json:"session_id"`
 	RunID     string `json:"run_id"`
 	Attempt   uint32 `json:"attempt"`
-	// AfterSeq 是这次生成接在日志中的位置：同一 (RunID, Attempt, AfterSeq) 的增量属于同一条消息。
-	AfterSeq uint64 `json:"after_seq,omitempty"`
-	Text     string `json:"text,omitempty"`
+	// AfterSeq 是生成所依据的日志位置，也供旧端匹配草稿。
+	AfterSeq     uint64 `json:"after_seq,omitempty"`
+	StreamID     string `json:"stream_id,omitempty"`
+	Generation   uint64 `json:"generation,omitempty"`
+	ChunkSeq     uint64 `json:"chunk_seq,omitempty"`
+	CancelID     string `json:"cancel_id,omitempty"`
+	CancelReason string `json:"reason,omitempty"`
+	// CancelStarted 只在进程间传递，用于统计写口的封代延迟。
+	CancelStarted *time.Time `json:"cancel_started,omitempty"`
+	// Source 只用于进程内封住换源时已排队的增量。
+	Source string `json:"-"`
+	// Disconnected 通知远端订阅者控制队列已无法继续投递。
+	Disconnected bool   `json:"disconnected,omitempty"`
+	Text         string `json:"text,omitempty"`
 	// Reasoning 是思考过程的增量（ADR-0034），与 Text 分开累积与补发。
 	Reasoning string `json:"reasoning,omitempty"`
 	// Snapshot 为 true 时 Text 与 Reasoning 是这条消息到目前为止的全文，由 Subscribe 补发给晚加入的订阅者。
@@ -24,85 +41,240 @@ type Delta struct {
 	End bool `json:"end,omitempty"`
 }
 
-// maxDraft 限制为晚加入者缓存的草稿长度；超出后不再补发全文（订阅者等提交的事件）。
+// StreamKey 兼容只带 RunID 的旧增量。
+func (d Delta) StreamKey() string {
+	if d.StreamID != "" {
+		return d.StreamID
+	}
+	return d.RunID
+}
+
+func (d Delta) Cancellation() *v1.StreamCancelled {
+	if d.CancelID == "" {
+		return nil
+	}
+	return &v1.StreamCancelled{StreamId: d.StreamKey(), Generation: d.Generation, CancelId: d.CancelID, Reason: d.CancelReason}
+}
+
+func (d Delta) Cancel(reason string) Delta {
+	d.Text, d.Reasoning, d.Snapshot, d.End, d.ChunkSeq = "", "", false, false, 0
+	d.CancelID = d.StreamKey() + "/" + strconv.FormatUint(d.Generation, 10)
+	d.CancelReason = reason
+	started := time.Now()
+	d.CancelStarted = &started
+	return d
+}
+
+func (d Delta) Proto() *v1.LiveDelta {
+	return &v1.LiveDelta{SessionId: d.SessionID, RunId: d.RunID, Attempt: d.Attempt, AfterSeq: d.AfterSeq,
+		Text: d.Text, Reasoning: d.Reasoning, Snapshot: d.Snapshot, End: d.End, StreamId: d.StreamID, Generation: d.Generation, ChunkSeq: d.ChunkSeq}
+}
+
+// Gate 是单个流的发送水位。调用方持有对应的锁或独占写口。
+type Gate struct {
+	generation, chunk, cancelled uint64
+	ended                        bool
+	cancelledIDs                 []uint64
+}
+
+func (g *Gate) Accept(d Delta) bool {
+	if d.CancelID != "" {
+		if d.Generation == 0 {
+			return false
+		}
+		if slices.Contains(g.cancelledIDs, d.Generation) {
+			return false
+		}
+		const recentCancels = 64
+		if len(g.cancelledIDs) == recentCancels {
+			copy(g.cancelledIDs, g.cancelledIDs[1:])
+			g.cancelledIDs = g.cancelledIDs[:recentCancels-1]
+		}
+		g.cancelledIDs = append(g.cancelledIDs, d.Generation)
+		g.cancelled = max(g.cancelled, d.Generation)
+		return true
+	}
+	if d.Generation == 0 {
+		return g.generation == 0 && g.cancelled == 0
+	}
+	if d.Generation <= g.cancelled || d.Generation < g.generation {
+		return false
+	}
+	if d.Generation > g.generation {
+		g.generation, g.chunk, g.ended = d.Generation, 0, false
+	}
+	if g.ended {
+		return false
+	}
+	if d.End {
+		g.ended = true
+		return true
+	}
+	if d.ChunkSeq <= g.chunk {
+		return false
+	}
+	g.chunk = d.ChunkSeq
+	return true
+}
+
+// maxDraft 限制晚加入者的补发长度。
 const maxDraft = 256 << 10
 
-// draft 是某个 Session 正在生成的消息到目前为止的文本。
 type draft struct {
-	run       string
-	attempt   uint32
-	after     uint64
-	text      strings.Builder
-	reasoning strings.Builder
-	overflow  bool
+	head            Delta
+	text, reasoning strings.Builder
+	overflow        bool
 }
 
 func (d *draft) same(x Delta) bool {
-	return d.run == x.RunID && d.attempt == x.Attempt && d.after == x.AfterSeq
+	return d.head.Generation == x.Generation && d.head.Attempt == x.Attempt && d.head.AfterSeq == x.AfterSeq
 }
 
 type Bus interface {
 	Publish(d Delta)
-	// Subscribe 返回该 Session 的增量通道与取消函数。慢订阅者会丢增量而不是阻塞发布者。
+	// Subscribe 返回该 Session 的增量通道。控制消息塞不进队列时，通道关闭。
 	Subscribe(sessionID string) (<-chan Delta, func())
 }
 
-// MemBus 是进程内的 Bus。它为每个 Session 缓存正在生成的消息，新订阅者先收到一条 Snapshot，
-// 再接着收到之后的增量；缓存与扇出在同一把锁下，二者之间不会漏也不会重。
+type stream struct {
+	gate  Gate
+	draft *draft
+}
+
+type memSession struct {
+	subs    map[*Queue]struct{}
+	streams map[string]*stream
+}
+
+// MemBus 在同一把锁下更新草稿并扇出，晚加入者的快照与后续增量不会重叠。
 type MemBus struct {
-	mu     sync.Mutex
-	subs   map[string]map[chan Delta]struct{}
-	drafts map[string]*draft
+	mu              sync.Mutex
+	sessions        map[string]*memSession
+	retired         map[retirementKey]*list.Element
+	retirementOrder list.List
+
+	ctx       context.Context
+	deletions lifecycle.Deletions
+	watches   map[string]*deletionWatch
 }
 
 func NewMemBus() *MemBus {
-	return &MemBus{subs: map[string]map[chan Delta]struct{}{}, drafts: map[string]*draft{}}
+	return &MemBus{sessions: map[string]*memSession{}, retired: map[retirementKey]*list.Element{}}
+}
+
+// NewMemBusWithDeletions 让每个进程清掉自己的易失缓存，独立于 Janitor 所在的进程。
+func NewMemBusWithDeletions(ctx context.Context, d lifecycle.Deletions) *MemBus {
+	b := NewMemBus()
+	b.ctx, b.deletions, b.watches = ctx, d, map[string]*deletionWatch{}
+	return b
+}
+
+func (b *MemBus) session(id string) *memSession {
+	s := b.sessions[id]
+	if s == nil {
+		s = &memSession{subs: map[*Queue]struct{}{}, streams: map[string]*stream{}}
+		b.sessions[id] = s
+		b.retainWatch(id)
+	}
+	return s
 }
 
 func (b *MemBus) Publish(d Delta) {
-	b.mu.Lock()
+	if !b.lockSession(d.SessionID) {
+		return
+	}
 	defer b.mu.Unlock()
-	switch cur := b.drafts[d.SessionID]; {
-	case d.Snapshot:
-		// 从其他进程转来的补发不进入本进程的缓存。
+	key := retirementKey{sessionID: d.SessionID, streamID: d.StreamKey()}
+	s := b.sessions[d.SessionID]
+	var f *stream
+	if s != nil {
+		f = s.streams[key.streamID]
+	}
+	if f == nil {
+		f = &stream{}
+		retired := b.retired[key]
+		if retired != nil {
+			f.gate = retired.Value.(retirement).gate
+		}
+		if !f.gate.Accept(d) {
+			return
+		}
+		s = b.session(d.SessionID)
+		if retired != nil {
+			b.removeRetired(retired)
+		}
+		s.streams[key.streamID] = f
+	} else if !f.gate.Accept(d) {
+		return
+	}
+	if f.draft != nil && f.draft.head.Generation < f.gate.generation {
+		f.draft = nil
+	}
+
+	switch {
+	case d.CancelID != "":
+		if f.draft != nil && f.draft.head.Generation <= d.Generation {
+			f.draft = nil
+		}
 	case d.End:
-		delete(b.drafts, d.SessionID)
-	case cur == nil || !cur.same(d):
-		cur = &draft{run: d.RunID, attempt: d.Attempt, after: d.AfterSeq}
-		cur.text.WriteString(d.Text)
-		cur.reasoning.WriteString(d.Reasoning)
-		b.drafts[d.SessionID] = cur
-	case !cur.overflow:
+		if f.draft != nil && (f.draft.same(d) || d.Generation != 0 && f.draft.head.Generation == d.Generation) {
+			f.draft = nil
+		}
+	case !d.Snapshot:
+		if f.draft == nil || !f.draft.same(d) {
+			f.draft = &draft{head: d}
+			f.draft.head.Text, f.draft.head.Reasoning = "", ""
+		}
+		cur := f.draft
+		cur.head.ChunkSeq = d.ChunkSeq
 		if cur.text.Len()+cur.reasoning.Len()+len(d.Text)+len(d.Reasoning) > maxDraft {
 			cur.overflow = true
-		} else {
+		} else if !cur.overflow {
 			cur.text.WriteString(d.Text)
 			cur.reasoning.WriteString(d.Reasoning)
 		}
 	}
-	for ch := range b.subs[d.SessionID] {
-		select {
-		case ch <- d:
-		default:
+	for q := range s.subs {
+		if !q.Offer(d) {
+			delete(s.subs, q)
 		}
 	}
+	if f.draft == nil {
+		b.retire(retirement{key: key, gate: f.gate})
+		delete(s.streams, key.streamID)
+	}
+	b.removeEmpty(d.SessionID, s)
 }
 
 func (b *MemBus) Subscribe(sessionID string) (<-chan Delta, func()) {
-	ch := make(chan Delta, 256)
-	b.mu.Lock()
-	if b.subs[sessionID] == nil {
-		b.subs[sessionID] = map[chan Delta]struct{}{}
+	q := NewQueue()
+	if !b.lockSession(sessionID) {
+		q.Close()
+		return q.Deltas(), func() {}
 	}
-	b.subs[sessionID][ch] = struct{}{}
-	if d := b.drafts[sessionID]; d != nil && !d.overflow && d.text.Len()+d.reasoning.Len() > 0 {
-		ch <- Delta{SessionID: sessionID, RunID: d.run, Attempt: d.attempt, AfterSeq: d.after, Text: d.text.String(), Reasoning: d.reasoning.String(), Snapshot: true}
+	s := b.session(sessionID)
+	s.subs[q] = struct{}{}
+	for _, f := range s.streams {
+		if d := f.draft; d != nil && !d.overflow && d.head.Generation == f.gate.generation && !f.gate.ended && d.text.Len()+d.reasoning.Len() > 0 {
+			snapshot := d.head
+			snapshot.Text, snapshot.Reasoning, snapshot.Snapshot = d.text.String(), d.reasoning.String(), true
+			q.Offer(snapshot)
+		}
 	}
 	b.mu.Unlock()
-	return ch, func() {
+	return q.Deltas(), func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		delete(b.subs[sessionID], ch)
+		delete(s.subs, q)
+		b.removeEmpty(sessionID, s)
+		q.Close()
+	}
+}
+
+func (b *MemBus) removeEmpty(id string, s *memSession) {
+	if b.sessions[id] == s && len(s.streams) == 0 && len(s.subs) == 0 {
+		delete(b.sessions, id)
+		b.releaseWatch(id)
 	}
 }
 

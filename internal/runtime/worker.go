@@ -223,11 +223,12 @@ type Worker struct {
 	st    *session.State
 	// 本 Worker 当前持有的 Attempt。
 	// renewed 是上次续约（或认领）的时间。
-	renewed     time.Time
-	runID       string
-	attempt     uint32
-	attemptSpan *tracing.Span
-	modelErrors int
+	renewed       time.Time
+	runID         string
+	attempt       uint32
+	generationSeq uint32
+	attemptSpan   *tracing.Span
+	modelErrors   int
 	// forceCompact 在模型报告上下文超长后置位：下一步无论估算如何都先压缩。
 	forceCompact bool
 	// failingSince 是当前 Run 的 Step 开始连续出错的时间；零值表示上一步成功。

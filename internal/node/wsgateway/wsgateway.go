@@ -181,11 +181,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	handshakeDone()
 	var handle func(*v1.NodeMessage) bool
+	var channelDone <-chan struct{}
 	if g.Channel != nil {
 		cc := g.Channel.Open(ctx, channel.Identity{BusinessLine: nc.BusinessLine, EndUser: nc.EndUser,
 			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind(), StreamFeatures: c.features},
 			func(m *v1.GatewayMessage) error { return c.send(ctx, m) })
-		handle = cc.Handle
+		handle, channelDone = cc.Handle, cc.Done()
 		// 先于 ws.CloseNow 执行（defer 后进先出）：等订阅与请求退出后再关闭连接。
 		defer cc.Close()
 		defer cancel()
@@ -210,7 +211,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() { errc <- g.receive(ctx, c, nc, handle) }()
 	go func() { errc <- g.keepalive(ctx, ws) }()
-	err = <-errc
+	select {
+	case err = <-errc:
+	case <-channelDone:
+		err = ctx.Err()
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		g.log().Info("node connection closed", "node", nc.NodeID, "err", err)
 	}
