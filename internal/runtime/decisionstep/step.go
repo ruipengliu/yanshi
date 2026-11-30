@@ -25,6 +25,9 @@ type Step struct {
 	Context          agentdef.Context
 	ForceCompact     bool
 
+	// CanCut 可选，由旧 Session 日志的完整投影校验闭合边界。NewFacts 可能已过滤重答或其他 Run 的事实。
+	CanCut func(uint64) bool
+
 	// 兼容旧 Run 日志的公开上下文事实。切换到统一压缩检查点后可直接从 Request 恢复。
 	Compaction    *v1.ContextCompacted
 	CompactedAt   uint64

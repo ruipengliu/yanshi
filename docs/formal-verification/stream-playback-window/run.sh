@@ -27,3 +27,22 @@ quint run --main=correct --seed="$SEED" --max-samples="$SAMPLES" --max-steps="$S
   --invariant=allInvariants --verbosity=1 "$MODEL"
 echo "==> 播放窗口变异体反例"
 quint test --main=counterexamples "$MODEL"
+
+ROOT="$(cd "$DIR/../../.." && pwd)"
+TRACE="$(mktemp "$DIR/playback_trace_replay.XXXXXX")"
+mv "$TRACE" "$TRACE.qnt"
+TRACE="$TRACE.qnt"
+trap 'rm -f "$TRACE"' EXIT
+
+echo "==> 黄金路径 2 的 Go 轨迹导出与回放"
+(cd "$ROOT" && YANSHI_TRACE_OUT="$TRACE" go test -race -count=1 ./internal/e2e -run '^TestGoldenPath2$')
+quint typecheck "$TRACE"
+quint test --main=playback_trace_replay "$TRACE"
+
+echo "==> 篡改的接收即已播轨迹必须被拒绝"
+if rejection="$(quint test --main=playback_trace_mutated "$TRACE" 2>&1)"; then
+  echo "篡改轨迹通过，未检验连续消费下界" >&2
+  exit 1
+fi
+printf '%s\n' "$rejection"
+[[ "$rejection" == *"QNT508"* && "$rejection" == *"assert(ConfirmedSubsetOfPlayed)"* ]]

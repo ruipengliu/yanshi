@@ -35,7 +35,8 @@ func (w *Worker) executionStep(view *session.State, r *session.Run, def *agentde
 	}
 	step := decisionstep.Step{
 		Request: req, Tools: specs, RunID: r.ID, Instructions: def.Instructions, Context: def.Context,
-		ForceCompact: w.forceCompact, Compaction: view.Compaction, CompactedAt: view.CompactedAt, SourceRunID: r.ID,
+		ForceCompact: w.forceCompact, CanCut: w.st.CanCut,
+		Compaction: view.Compaction, CompactedAt: view.CompactedAt, SourceRunID: r.ID,
 		Recall: r.Recall, BusinessLine: view.Created.GetBusinessLine(),
 	}
 	if parent := view.Created.GetParent(); parent != nil {
