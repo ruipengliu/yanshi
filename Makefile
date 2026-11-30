@@ -99,7 +99,7 @@ sim-quick:
 # 形式化验证（docs/formal-verification）：lifecycle.Recheck 的 Quint 规约做类型检查、单元测试、随机模拟与 Apalache
 # 有界验证，两个变异规约须被查出违例，再导出真实 Go 实现的删查交错轨迹在规约上回放；A5 迁槽即换代的规约检验
 # ADR-0046 的迁槽顺序并用反例检验出站消费者恢复；外部循环规约检验 ADR-0062 的提交、重试与接管。
-# 第 4 组检验统一提交与效果对账，第 5 组检验擦除屏障、摘要失效与树级预算。不在 check 中：
+# 后续规约检验统一提交与效果对账、擦除屏障与树级预算，以及 ADR-0076 的播放证据窗口。不在 check 中：
 # 需要 Node.js、pnpm 与 JDK 17 或更新（Apalache，首次运行时 Quint 下载约 117 MB 到 ~/.quint），且只覆盖已建模的协议。
 # 2026-11-23 在 Mac mini 上实测约 355 秒（前两部分各约 42 秒、315 秒）；外部循环约 45 秒（2026-11-24）。
 verify:
@@ -110,6 +110,7 @@ verify:
 	cd docs/formal-verification/external-loop && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
 	cd docs/formal-verification/unified-commit-effects && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
 	cd docs/formal-verification/erasure-summary-budget && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
+	bash docs/formal-verification/stream-playback-window/run.sh
 
 # 外部循环的参考适配（sdk/python，ADR-0062 第 8 条）跑一致性套件：需要 uv 与联网安装锁定的依赖，不在 check 中。
 # 改动 loop.proto、回答校验或 looptest 的场景之后运行。
