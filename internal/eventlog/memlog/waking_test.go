@@ -12,6 +12,6 @@ import (
 func TestWaking(t *testing.T) {
 	eventlogtest.RunWaking(t, func(_ *testing.T, c clock.Clock) eventlogtest.WakingStores {
 		l, q := memlog.New(), memqueue.New(c)
-		return eventlogtest.WakingStores{Log: l, Queue: q, Waking: l.Waking(q)}
+		return eventlogtest.WakingStores{Log: l, Queue: q, Waking: l.Waking(q), Inputs: l.InputIndex(), Interactions: l.InteractionIndex()}
 	})
 }

@@ -3,19 +3,25 @@ package eventlogtest
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
+	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/inputindex"
+	"yanshi/internal/interaction"
 	"yanshi/internal/workqueue"
 )
 
 // WakingStores 是同一存储上的日志、Session 工作队列与二者的原子组合。
 type WakingStores struct {
-	Log    eventlog.Log
-	Queue  workqueue.Queue
-	Waking eventlog.WakingLog
+	Log          eventlog.Log
+	Queue        workqueue.Queue
+	Waking       eventlog.WakingLog
+	Inputs       inputindex.Store
+	Interactions interaction.Store
 }
 
 // RunWaking 是 eventlog.WakingLog 的组合套件（延展性评审 §8.2）：追加与入队同时生效或同时不生效，
@@ -59,12 +65,31 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 
 	t.Run("ConflictLeavesQueueUnchanged", func(t *testing.T) {
 		_, s := setup(t)
-		if _, err := s.Log.Append(ctx, "ses_v1_000_000_s", 0, nil, ev("a")); err != nil {
+		const sid, id = "ses_v1_000_000_s", "interaction"
+		open := &v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
+			ExecId: "exec", InteractionId: id, Version: 1,
+		}}}
+		if _, err := s.Log.Append(ctx, sid, 0, nil, open); err != nil {
 			t.Fatal(err)
 		}
+		before, err := s.Interactions.Lookup(ctx, sid, id, 1)
+		if err != nil || before.OpenedSeq != 1 {
+			t.Fatalf("opening was not indexed: %+v, %v", before, err)
+		}
 		for _, expected := range []uint64{0, 2} {
-			if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", expected, class, nil, ev("x")); !errors.Is(err, eventlog.ErrConflict) {
+			response := &v1.Event{Payload: &v1.Event_InteractionResponded{
+				InteractionResponded: &v1.InteractionResponded{InteractionId: id, ResponseId: "rejected"},
+			}}
+			if _, err := s.Waking.AppendAndEnqueue(ctx, sid, expected, class, nil, response); !errors.Is(err, eventlog.ErrConflict) {
 				t.Fatalf("expected %d: err = %v", expected, err)
+			}
+			seq, err := s.Interactions.Watermark(ctx, sid)
+			if err != nil || seq != 1 {
+				t.Fatalf("conflict advanced watermark: %d, %v", seq, err)
+			}
+			after, err := s.Interactions.Lookup(ctx, sid, id, seq)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("conflict changed interaction: %+v, %v", after, err)
 			}
 		}
 		empty(t, s.Queue)
@@ -80,6 +105,36 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		empty(t, s.Queue)
 		if err := s.Queue.Release(ctx, l, true); err != nil {
 			t.Fatal(err)
+		}
+		empty(t, s.Queue)
+	})
+
+	t.Run("ColdRedoLeavesQueueUnchanged", func(t *testing.T) {
+		_, s := setup(t)
+		const sid = "ses_v1_000_000_s"
+		if _, err := s.Log.Append(ctx, sid, 0, nil, ev("a")); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Interactions.DeleteSession(ctx, sid); err != nil {
+			t.Fatal(err)
+		}
+		redo := &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{
+			RunId: "new", RedoOf: "old", InputId: "redo",
+		}}}
+		if _, err := s.Waking.AppendAndEnqueue(ctx, sid, 1, class, nil, redo); !errors.Is(err, interaction.ErrNotReady) {
+			t.Fatalf("cold redo: %v", err)
+		}
+		events, err := s.Log.Read(ctx, sid, 1, 1)
+		if err != nil || len(events) != 0 {
+			t.Fatalf("cold redo left an event: %v, %v", events, err)
+		}
+		state, err := s.Inputs.State(ctx, sid)
+		if err != nil || state.IndexedThroughSeq != 1 {
+			t.Fatalf("cold redo advanced input index: %+v, %v", state, err)
+		}
+		seq, err := s.Interactions.Watermark(ctx, sid)
+		if err != nil || seq != 0 {
+			t.Fatalf("cold redo advanced interaction watermark: %d, %v", seq, err)
 		}
 		empty(t, s.Queue)
 	})

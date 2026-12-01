@@ -83,7 +83,9 @@ func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
 			t.Fatalf("duplicate rows = %+v", rows)
 		}
 		lookup("dup", 6, 1)
-		lookup("dup", math.MaxUint64, 2)
+		if _, err := s.Lookup(ctx, sid, "dup", math.MaxUint64); !errors.Is(err, inputindex.ErrNotReady) {
+			t.Fatalf("lookup beyond watermark: %v", err)
+		}
 		if row := lookup("answer", 8, 1)[0]; row.AcceptedSeq != 3 || row.CausalRootSeq != 1 || row.Kind != "answered" ||
 			row.AnsweredCallID != "call" || row.EventID != "event" || !row.CreatedAt.Equal(at.AsTime()) {
 			t.Fatalf("answer = %+v", row)
@@ -98,7 +100,9 @@ func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
 		must(s.DeleteSession(ctx, sid))
 		must(s.DeleteSession(ctx, sid))
 		state(0, "", 0)
-		lookup("dup", 8, 0)
+		if _, err := s.Lookup(ctx, sid, "dup", 8); !errors.Is(err, inputindex.ErrNotReady) {
+			t.Fatalf("lookup after deletion: %v", err)
+		}
 		if has, err := s.HasSession(ctx, sid); has || err != nil {
 			t.Fatalf("deleted index = %v, %v", has, err)
 		}

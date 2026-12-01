@@ -55,6 +55,9 @@ func TestDeletedSummaryAndInputIndexInvariants(t *testing.T) {
 		{"input_acceptances", func() error {
 			return stores.InputAcceptances.IndexAppend(ctx, sid, 0, []*v1.Event{{}})
 		}, stores.InputAcceptances.DeleteSession},
+		{"interactions", func() error {
+			return stores.Interactions.IndexAppend(ctx, sid, 0, []*v1.Event{{}})
+		}, stores.Interactions.DeleteSession},
 		{"summaries", func() error {
 			return stores.Summaries.Record(ctx, summary.Checkpoint{SessionID: sid, SummaryID: "summary",
 				FromSeq: 1, ThroughSeq: 1, SummaryRef: "artifact://summary"})

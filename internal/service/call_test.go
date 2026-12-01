@@ -3,7 +3,10 @@ package service_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -15,9 +18,11 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
+	"yanshi/internal/outbox"
 	"yanshi/internal/presence"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
+	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
 )
 
@@ -32,6 +37,183 @@ func callService(t *testing.T) (*service.Service, string) {
 		t.Fatal(err)
 	}
 	return svc, sid
+}
+
+func TestSubmitFromCallAfterInputWindow(t *testing.T) {
+	ctx := t.Context()
+	s, sid := callService(t)
+	input := model.TextBlocks("继续")
+	if _, err := s.Submit(ctx, sid, input); err != nil {
+		t.Fatal(err)
+	}
+	start := func(callID string) {
+		t.Helper()
+		if _, err := s.StartCall(ctx, service.StartCallRequest{SessionID: sid, CallID: callID, DeviceID: "phone", Model: "volc/x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start("first-call")
+	const inputID = "task"
+	first, err := s.SubmitFromCall(ctx, sid, "first-call", inputID, input)
+	if err != nil || first == nil || !first.Steered || first.Duplicate {
+		t.Fatalf("first call input: %+v, %v", first, err)
+	}
+	for i := range 2*session.MaxRecentInputs + 1 {
+		if _, err := s.SubmitWithID(ctx, sid, fmt.Sprintf("input-%d", i), input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := s.Load(ctx, sid)
+	if err != nil || st.Input(inputID) != nil {
+		t.Fatalf("fixture did not evict input: %v", err)
+	}
+	again, err := s.SubmitFromCall(ctx, sid, "first-call", inputID, input)
+	if err != nil || again == nil || !again.Duplicate || !again.Steered || again.RunID != first.RunID {
+		t.Fatalf("retry outside window: %+v, %v", again, err)
+	}
+	if status, err := s.InputStatus(ctx, sid, inputID); err != nil || status.Found || status.AsOfSeq != st.Seq {
+		t.Fatalf("call receipt visibility or seq changed: %+v, %v", status, err)
+	}
+	start("second-call")
+	next, err := s.SubmitFromCall(ctx, sid, "second-call", inputID, input)
+	if err != nil || next == nil || next.Duplicate {
+		t.Fatalf("input ID from another call: %+v, %v", next, err)
+	}
+}
+
+func TestSubmitFromCallReusedCallID(t *testing.T) {
+	ctx := t.Context()
+	s, sid := callService(t)
+	start := func(id string) {
+		t.Helper()
+		if _, err := s.StartCall(ctx, service.StartCallRequest{SessionID: sid, CallID: id, DeviceID: "phone", Model: "volc/x"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const inputID = "task"
+	start("A")
+	first, err := s.SubmitFromCall(ctx, sid, "A", inputID, model.TextBlocks("第一次通话"))
+	if err != nil || first == nil || first.Duplicate || first.Steered {
+		t.Fatalf("first call: %+v, %v", first, err)
+	}
+	start("B")
+	start("A")
+	before, err := s.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := model.TextBlocks("第二次通话")
+	next, err := s.SubmitFromCall(ctx, sid, "A", inputID, input)
+	if err != nil || next == nil || next.Duplicate || !next.Steered || next.RunID != first.RunID {
+		t.Fatalf("initial submit in the second A: %+v, %v", next, err)
+	}
+	retry, err := s.SubmitFromCall(ctx, sid, "A", inputID, input)
+	if err != nil || retry == nil || !retry.Duplicate || !retry.Steered || retry.RunID != next.RunID {
+		t.Fatalf("retry in the second A: %+v, %v", retry, err)
+	}
+	page, err := s.Store.Log.Read(ctx, sid, before.Seq, 2)
+	if err != nil || len(page) != 1 || page[0].GetSteered().GetFromCall() != "A" ||
+		page[0].GetSteered().GetInputId() != inputID || model.Text(page[0].GetSteered().GetInput()) != "第二次通话" {
+		t.Fatalf("second call acceptance: %v, %v", page, err)
+	}
+}
+
+type pausedCallInputAppend struct {
+	eventlog.WakingLog
+	entered chan struct{}
+	release chan struct{}
+	paused  atomic.Bool
+}
+
+func (w *pausedCallInputAppend) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+	if w.paused.CompareAndSwap(false, true) {
+		close(w.entered)
+		select {
+		case <-w.release:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+}
+
+func TestSubmitFromCallConflictAfterCallIDReuse(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		originalWon bool
+	}{
+		{name: "originalReceipt", originalWon: true},
+		{name: "noOriginalReceipt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			s, sid := callService(t)
+			start := func(id string) {
+				t.Helper()
+				if _, err := s.StartCall(ctx, service.StartCallRequest{SessionID: sid, CallID: id, DeviceID: "phone"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start("A")
+			w := &pausedCallInputAppend{WakingLog: s.Store.Waking, entered: make(chan struct{}), release: make(chan struct{})}
+			s.Store.Waking = w
+			type outcome struct {
+				result *service.SubmitResult
+				err    error
+			}
+			done := make(chan outcome, 1)
+			const inputID = "task"
+			go func() {
+				res, err := s.SubmitFromCall(ctx, sid, "A", inputID, model.TextBlocks("原通话请求"))
+				done <- outcome{res, err}
+			}()
+			select {
+			case <-w.entered:
+			case res := <-done:
+				t.Fatalf("submit returned before append: %+v, %v", res.result, res.err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			accept := func(text string) *service.SubmitResult {
+				t.Helper()
+				res, err := s.SubmitFromCall(ctx, sid, "A", inputID, model.TextBlocks(text))
+				if err != nil || res == nil || res.Duplicate {
+					t.Fatalf("first acceptance: %+v, %v", res, err)
+				}
+				return res
+			}
+			var original *service.SubmitResult
+			if tc.originalWon {
+				original = accept("原通话请求")
+			}
+			start("B")
+			start("A")
+			if !tc.originalWon {
+				// 新 A 的同键回执也不能替尚未接受的原请求成功。
+				accept("新通话请求")
+			}
+			before, err := s.Load(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			close(w.release)
+			got := <-done
+			if original != nil {
+				want := *original
+				want.Duplicate = true
+				if got.err != nil || got.result == nil || *got.result != want {
+					t.Fatalf("in-flight retry: %+v, %v, want %+v", got.result, got.err, want)
+				}
+			} else if got.result != nil || !errors.Is(got.err, service.ErrConflict) {
+				t.Fatalf("in-flight request without original receipt: %+v, %v", got.result, got.err)
+			}
+			page, err := s.Store.Log.Read(ctx, sid, before.Seq, 1)
+			if err != nil || len(page) != 0 {
+				t.Fatalf("in-flight request appended to the new call: %v, %v", page, err)
+			}
+		})
+	}
 }
 
 func line(call, role, text string) *v1.CallTranscript {

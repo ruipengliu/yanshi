@@ -1,6 +1,9 @@
 package session
 
 import (
+	"strings"
+	"unicode/utf8"
+
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/askuser"
 	"yanshi/internal/outbox"
@@ -27,6 +30,17 @@ func SelectEnvelope(before *State, e *v1.Event) *outbox.Envelope {
 			return nil
 		}
 		kind, runID, callID = outbox.Question, m.GetRunId(), m.GetCallId()
+	case *v1.Event_InteractionOpened:
+		m := p.InteractionOpened
+		exec := before.Executions[m.GetExecId()]
+		if exec == nil || m.GetVersion() == 0 {
+			return nil
+		}
+		kind, callID = outbox.InteractionPending, m.GetInteractionId()
+		// 旧执行可绑定无法写入 Outbox 文本列的来源 Run，交互索引仍保存原值。
+		if utf8.ValidString(exec.SourceRunID) && !strings.ContainsRune(exec.SourceRunID, 0) {
+			runID = exec.SourceRunID
+		}
 	case *v1.Event_ApprovalRequested:
 		kind, runID, callID = outbox.ApprovalRequested, p.ApprovalRequested.GetRunId(), p.ApprovalRequested.GetCallId()
 	case *v1.Event_RunRequested:

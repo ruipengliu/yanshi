@@ -112,7 +112,8 @@ HTTP 接口为 GET /v1/outbox，接受分片、after 游标、kinds 与 limit；
 删除信封：{envelope_id, business_line, session_id, kind: session_deleted, reason, deletion_request_id?}
 ```
 
-- 仅七种：run_completed、run_failed、question、approval_requested、background_settled、session_closed、session_deleted。不含正文或调用参数，内容按 Session 与 seq 读取；删除信封没有 Event seq。
+- 默认七种：run_completed、run_failed、question、approval_requested、background_settled、session_closed、session_deleted。不含正文或调用参数，内容按 Session 与 seq 读取；删除信封没有 Event seq。
+- 可显式订阅 `effect_unknown`、`effect_reconciled`、`effect_reconciled_after_close` 与 `interaction_pending`。后者以 `call_id` 标识已开启的通用交互。[ADR-0077](../adr/0077-durable-interactions-and-input-acceptance.md)
 - 信封由平台选择器产生，身份及 Agent 来自合法投影，不跨库查询 EndUser 的 Session 索引。它是 ID 与运行元数据，不是新的内容存储；普通信封仍受 Session 删除约束。
 - 至少一次投递，消费方按稳定信封 ID 去重，游标与接收记录同事务保存。后续执行由消费方持久任务恢复。
 
@@ -305,7 +306,7 @@ quota:
 ### 9.1 实现与并发
 
 - `session.State.RedoBlocker` 是纯资格函数，返回不含内容的原因类别。当前平台来源为 `RunRequested.from_call`、`RunRequested.schedule`、后台结果内容块，以及 `SessionCreated.parent` 对应的委托输入；普通界面上下文不因此被禁止，其外部来源仍参与安全判断。三方入站 Session 尚无入口，接入时须按结构化来源补上拒绝（代码有 TODO）。
-- `service.Service.Redo` 在每次 `Store.Update` 决策中先按输入 ID 去重，再检查关闭、末 Run 与全部资格；复制原内容块，不重写设备或媒体。输入 ID 沿用普通输入的长度、保留前缀与最近 64 条去重窗口；空 ID 仍表示不去重，客户端应生成稳定 ID。`expected_run_id` 必填。
+- `service.Service.Redo` 在每次 `Store.Update` 决策中先按输入 ID 去重，再检查关闭、末 Run 与全部资格；复制原内容块，不重写设备或媒体。输入 ID 沿用普通输入的长度与保留前缀，同样查询持久接受索引。空 ID 仍表示不去重，客户端应生成稳定 ID。`expected_run_id` 必填。
 - 新 Run 共用 `checkSubmitInput` 的审核、准入与配额，`newRunEvents` 的撤回版本切换，以及 `finishSubmit` 的 touch。普通输入保留原检查时机，重答在每次决策中检查。审核实际在 service 中，不在 Apply；重答再次调用输入审核，多一次审核不改变复制的内容。事件与 `Decision.Wake` 同事务提交。
 - 两个设备竞争同一目标：同 ID 返回第一次结果；不同 ID 只有一个接受，另一个重算发现目标不是最后 Run 后返回 409。普通输入先提交时重答冲突；重答先提交时普通输入照原规则并入新 Run。定时先开启 Run 时重答冲突；重答先开启 Run 时到点处理等待它结束。关闭先提交时新重答冲突；重试已接受的 ID 仍返回 duplicate。
 - `RunRequested.redo_of = 6`；快照新增被替代 Run 与卡片调用集合，以及 Run 的原请求、输入序号、插话事实（随 `session.ProjectionVersion` 纳入快照）。集合以写时复制维护，不因 Run 明细淘汰消失，也不会污染 `Check` 的原投影。审批历史、提问、委托与后台标记沿用 Call 明细。

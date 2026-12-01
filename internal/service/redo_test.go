@@ -15,6 +15,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/card"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/interaction"
 	"yanshi/internal/model"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
@@ -100,6 +101,76 @@ func TestRedoLostResponseAndDuplicateAfterClose(t *testing.T) {
 	again, err := s.Redo(t.Context(), sid, "redo-id", "stale")
 	if err != nil || !again.Duplicate || again.RunID != retry.RunID {
 		t.Fatalf("duplicate after close: %+v %v", again, err)
+	}
+}
+
+type redoBackfillFailure struct {
+	interaction.Store
+	err   error
+	calls int
+}
+
+func (i *redoBackfillFailure) BackfillPage(context.Context, string, uint64, []*v1.Event) error {
+	i.calls++
+	return i.err
+}
+
+func TestRedoReceiptPrecedesInteractionBackfill(t *testing.T) {
+	for _, mode := range []string{"unique", "historicalConflict", "newRedo"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			s, sid, original, _ := redoFixture(t, false)
+			const id = "redo-id"
+			var first *service.SubmitResult
+			var err error
+			if mode != "newRedo" {
+				first, err = s.Redo(ctx, sid, id, original)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			st, err := s.Load(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "historicalConflict" {
+				// 旧写者曾在滑窗外再次接受同一输入键。
+				err := s.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_Steered{Steered: &v1.Steered{
+					RunId: first.RunID, InputId: id, Input: model.TextBlocks("另一条历史接受记录"),
+				}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			index := &redoBackfillFailure{Store: interaction.NewMem(), err: errors.New("backfill unavailable")}
+			s.Interactions = index
+			result, err := s.Redo(ctx, sid, id, original)
+			wantCalls := 0
+			switch mode {
+			case "unique":
+				if err != nil || result == nil || !result.Duplicate || result.RunID != first.RunID || result.Steered {
+					t.Fatalf("redo receipt: %+v, %v", result, err)
+				}
+			case "historicalConflict":
+				var reason *service.ReasonError
+				if result != nil || !errors.Is(err, service.ErrConflict) ||
+					!errors.As(err, &reason) || reason.Reason != "input_accepted_more_than_once" {
+					t.Fatalf("historical conflict: %+v, %v", result, err)
+				}
+			case "newRedo":
+				wantCalls = 1
+				if result != nil || !errors.Is(err, index.err) {
+					t.Fatalf("new redo without watermark: %+v, %v", result, err)
+				}
+			}
+			if index.calls != wantCalls {
+				t.Fatalf("backfill called %d times, want %d", index.calls, wantCalls)
+			}
+			after, err := s.Load(ctx, sid)
+			if err != nil || after.Seq != st.Seq {
+				t.Fatalf("redo changed the log: %v", err)
+			}
+		})
 	}
 }
 

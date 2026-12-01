@@ -8,7 +8,7 @@ status: accepted（2026-11-28 定稿）
 >
 > **已定稿（2026-11-28），首版已实现。** 回应[内核架构评估评审](../review/2026-11-22-kernel-architecture-evaluation-review.md) §1.2 的异步提交对账成本。清理前在一条业务线上验证。
 
-异步提交丢失响应后，调用方需要区分输入是否已接受与业务是否完成。输入去重窗口见 [Session 投影](../../internal/session/state_inputs.go)。
+异步提交丢失响应后，调用方需要区分输入是否已接受与业务是否完成。[ADR-0077](0077-durable-interactions-and-input-acceptance.md) 接续本文的历史冲突与读取上界契约，普通提交和公开状态查询共用持久接受索引。
 
 ## 决定
 
@@ -25,7 +25,7 @@ status: accepted（2026-11-28 定稿）
 
 ## Consequences
 
-- 公开查询返回同一日志上界的事实。是否退役 Session、重做任务或确认业务完成由业务线决定。提交去重窗口与判定入口沿用[现有实现](../../internal/service/service.go)。
+- 公开查询返回同一日志上界的事实。是否退役 Session、重做任务或确认业务完成由业务线决定。当前提交去重按 [ADR-0077](0077-durable-interactions-and-input-acceptance.md) 使用接受索引。
 - 扫描成本随 Session 的日志长度增长。以线上查询端到端 p99 大于 **250 ms** 或一次专用扫描读量 p99 大于 **2048 条 Event** 为门槛，复核索引方案。读量用日志读取条数评估，普通完成查询可由 `as_of_seq` 得到。
 - 线上出现 `scan_budget_exceeded` 即重审预算或索引，评估调用方回退到 Events 回放的成本。
 - 第二条业务线有同类需求、调用方需要按 `accepted_seq` 查询指定接受，或需要长期提交去重时，同样重审。重审时单独评估只读索引与提交去重的一致性要求。

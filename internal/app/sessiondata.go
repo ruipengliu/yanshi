@@ -35,6 +35,7 @@ func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Se
 		{Name: "proposal_receipts", DeleteSession: s.ProposalReceipts.DeleteSession},
 		{Name: "effects", DeleteSession: s.Effects.DeleteSession},
 		{Name: "input_acceptances", DeleteSession: s.InputAcceptances.DeleteSession},
+		{Name: "interactions", DeleteSession: s.Interactions.DeleteSession},
 		{Name: "summaries", DeleteSession: s.Summaries.DeleteSession},
 		// retention 与 erasure 保留既有 Memory；迟到写入仍由 Recheck 撤回（ADR-0052，docs/design/m4-memory-grant.md §7）。
 		{Name: "memories", DeleteSession: s.Memories.DeleteSession, DeleteSessionForEndUser: s.Memories.DeleteSessionForEndUser, KeepOnRetention: true},

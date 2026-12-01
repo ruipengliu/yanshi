@@ -834,6 +834,9 @@ func (w *World) decide(approveAll bool) error {
 		}
 		for _, c := range a.Calls {
 			if c.Dispatched() && c.NodeID == askuser.NodeID {
+				if !c.Deadline.IsZero() && !w.clock.Now().Before(c.Deadline) {
+					continue
+				}
 				return w.answer(sid, c, approveAll)
 			}
 			if !c.AwaitingApproval() {
@@ -1798,6 +1801,7 @@ func (w *World) Fingerprint() string {
 		}
 		w.fingerprintBackground(h, sid)
 		w.fingerprintSchedules(h, sid)
+		w.fingerprintInteractions(h, sid, events)
 	}
 	w.fingerprintOutbox(h)
 	if w.opts.Effects {

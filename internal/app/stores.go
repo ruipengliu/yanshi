@@ -22,6 +22,8 @@ import (
 	"yanshi/internal/eventlog/pglog"
 	"yanshi/internal/inputindex"
 	"yanshi/internal/inputindex/pginputindex"
+	"yanshi/internal/interaction"
+	"yanshi/internal/interaction/pginteraction"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/lifecycle/pglifecycle"
 	"yanshi/internal/memory"
@@ -63,6 +65,7 @@ type Stores struct {
 	Effects          effect.Effects
 	ProposalReceipts effect.ProposalReceipts
 	InputAcceptances inputindex.Store
+	Interactions     interaction.Store
 	Summaries        summary.Store
 	Revocations      revocation.Store
 	Budgets          usage.BudgetStore
@@ -104,7 +107,7 @@ func Memory(clk clock.Clock) Stores {
 	dir, inbox := node.NewMemStores(clk)
 	return Stores{
 		Revocations: revocation.Protect(revocation.NewMem(), d), Budgets: usage.ProtectBudgets(usage.NewMemBudgets(), d),
-		memTx: tx, memSummaries: summaries, InputAcceptances: inputs, Summaries: summaries, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: dir, Inbox: inbox,
+		memTx: tx, memSummaries: summaries, InputAcceptances: inputs, Interactions: l.InteractionIndex(), Summaries: summaries, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: dir, Inbox: inbox,
 		SandboxQueue: memqueue.New(clk), Ledger: sandbox.NewMemLedger(), Activity: sandbox.NewMemActivity(),
 		ArtifactMeta: artifact.NewMemMeta(), Index: lifecycle.NewMemIndex(), Deletions: d, Effects: effects, ProposalReceipts: proposals,
 		JanitorQueue: memqueue.New(clk), Memories: memory.NewMemStore(), Grants: memory.NewMemGrants(),
@@ -123,8 +126,8 @@ func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
 		store := *base
 		store.Log, store.Waking, store.Deletions = s.Log, s.Waking, s.Deletions
 		// 投影缓存与写后删除复查由事务外路径负责。
-		store.Snapshots, store.Outbox = nil, nil
-		exec := service.ExecutionStores{Store: &store, Proposals: s.ProposalReceipts, Effects: s.Effects, Summaries: s.Summaries}
+		store.Snapshots, store.Outbox, store.Interactions = nil, nil, nil
+		exec := service.ExecutionStores{Store: &store, Proposals: s.ProposalReceipts, Effects: s.Effects, Summaries: s.Summaries, Interactions: s.Interactions}
 		if s.pgPool != nil {
 			if err := pg.CheckPool(ctx, nil); err != nil {
 				return err
@@ -244,12 +247,12 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 	selectPool := ShardPoolSelector(pool, locator, id)
 	o := pgoutbox.Store{Pool: pool, Notifier: n, Shard: id}
 	inputs := pginputindex.Store{Pool: pool}
-	l, q := pglog.New(pool, n).WithInputIndex(inputs), pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(n)
+	l, q := pglog.New(pool, n).WithInputIndex(inputs).WithInteractionIndex(pginteraction.Store{Pool: pool}), pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(n)
 	d := pglifecycle.Deletions{Pool: pool, Notifier: n}
 	effects, proposals := pgeffect.New(pool, clk, d)
 	return Stores{
 		Revocations: revocation.Protect(pgrevocation.Store{Pool: pool}, d), Budgets: usage.ProtectBudgets(pgusage.Budgets{Pool: pool}, d),
-		pgPool: pool, InputAcceptances: inputs, Summaries: pgsummary.Store{Pool: pool, Clock: clk}, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: pgnode.NewDirectory(pool, n, clk), Inbox: pgnode.NewInbox(pool, n),
+		pgPool: pool, InputAcceptances: inputs, Interactions: l.InteractionIndex(), Summaries: pgsummary.Store{Pool: pool, Clock: clk}, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: pgnode.NewDirectory(pool, n, clk), Inbox: pgnode.NewInbox(pool, n),
 		SandboxQueue: pgqueue.New(pool, clk, pgqueue.Sandboxes).WithNotifier(n), Ledger: pgsandbox.Ledger{Pool: pool},
 		Activity: pgsandbox.Activity{Pool: pool}, ArtifactMeta: pgartifact.Meta{Pool: pool, Select: selectPool},
 		Index: pglifecycle.Index{Pool: pool, Select: selectPool}, Deletions: d, Effects: effects, ProposalReceipts: proposals,

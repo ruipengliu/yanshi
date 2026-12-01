@@ -11,7 +11,10 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 )
 
-var ErrGap = errors.New("input index: non-contiguous backfill")
+var (
+	ErrGap      = errors.New("input index: non-contiguous backfill")
+	ErrNotReady = errors.New("input acceptance index not ready")
+)
 
 type Acceptance struct {
 	SessionID, InputID, EventID, RunID, Kind, AnsweredCallID string
@@ -29,7 +32,7 @@ type IndexState struct {
 type Store interface {
 	// IndexAppend 由日志在成功校验 expectedSeq 后调用。冷索引必须等回填追平。
 	IndexAppend(ctx context.Context, sid string, expectedSeq uint64, events []*v1.Event) error
-	// Lookup 至多返回两条；第二条足以判定历史重复。调用方先确认水位。
+	// Lookup 同时校验查询水位。至多返回两条，第二条足以判定历史重复。
 	Lookup(ctx context.Context, sid, inputID string, throughSeq uint64) ([]Acceptance, error)
 	State(ctx context.Context, sid string) (IndexState, error)
 	// BackfillPage 接受从 after+1 开始的连续日志页，跳过其他回填已提交的前缀。

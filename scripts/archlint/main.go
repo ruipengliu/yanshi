@@ -144,7 +144,7 @@ func forbiddenImport(source, target string) string {
 			return "L1 不得导入能力适配器"
 		}
 		if inTree(target, "internal/pg", "internal/eventlog", "internal/workqueue", "internal/effect",
-			"internal/lifecycle", "internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/summary", "internal/revocation", "internal/policy") {
+			"internal/lifecycle", "internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/interaction", "internal/summary", "internal/revocation", "internal/policy") {
 			return "L1 不得导入 L0 底层存储与裁决包"
 		}
 	case inTree(source, "internal/adapter", "sdk/nodesdk", "sdk/mobile"):
@@ -152,7 +152,7 @@ func forbiddenImport(source, target string) string {
 			return "能力适配器不得导入 L1"
 		}
 		if inTree(target, "internal/pg", "internal/eventlog", "internal/workqueue", "internal/lifecycle",
-			"internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/summary", "internal/revocation", "internal/policy") {
+			"internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/interaction", "internal/summary", "internal/revocation", "internal/policy") {
 			return "能力适配器不得导入 L0 存储与裁决包"
 		}
 	case internal && !inTree(source, "internal/app", "internal/e2e", "internal/sim", "internal/eval", "internal/deploytest"):

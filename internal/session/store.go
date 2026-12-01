@@ -13,6 +13,7 @@ import (
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/interaction"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/metrics"
 	"yanshi/internal/outbox"
@@ -28,10 +29,12 @@ type Store struct {
 	// 超过 SnapshotEvery（默认 200）条，就写入新快照。
 	Snapshots     Snapshots
 	SnapshotEvery int
-	// Deletions 非空时，写入快照或普通信封后复查删除记录，Session 已删除则撤回（ADR-0015）。
+	// Deletions 非空时，写入快照、普通信封或交互索引后复查删除记录（ADR-0015）。
 	Deletions lifecycle.Deletions
 	// Outbox 与 Log 共用提交契约；这里只负责写后删除复查。
 	Outbox outbox.Store
+	// Interactions 与事件一起写入；这里只负责写后删除复查。
+	Interactions interaction.Store
 	// Waking 是与 Log 同一存储的原子"追加并入队"，供 CommitAndWake 使用；为 nil 时 CommitAndWake 报错。
 	Waking eventlog.WakingLog
 }
@@ -191,15 +194,22 @@ func (s *Store) commit(ctx context.Context, st *State, d Decision) error {
 		_, err = s.Log.Append(ctx, st.SessionID, st.Seq, envelopes, events...)
 	}
 	// 丢响应也可能已经提交；复查不能只放在成功返回的分支，且不能继承已取消的请求。
-	if s.Outbox != nil && len(envelopes) > 0 {
+	if s.Interactions != nil || s.Outbox != nil && len(envelopes) > 0 {
 		gone, recheckErr := lifecycle.Recheck(context.WithoutCancel(ctx), s.Deletions, st.SessionID, func(ctx context.Context) error {
-			return s.Outbox.DeleteSession(ctx, st.SessionID)
+			var cleanup error
+			if s.Outbox != nil && len(envelopes) > 0 {
+				cleanup = s.Outbox.DeleteSession(ctx, st.SessionID)
+			}
+			if s.Interactions != nil {
+				cleanup = errors.Join(cleanup, s.Interactions.DeleteSession(ctx, st.SessionID))
+			}
+			return cleanup
 		})
+		if gone {
+			return errors.Join(ErrGone, recheckErr)
+		}
 		if recheckErr != nil {
 			return errors.Join(err, recheckErr)
-		}
-		if gone {
-			return ErrGone
 		}
 	}
 	if err != nil {

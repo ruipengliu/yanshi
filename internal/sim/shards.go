@@ -140,6 +140,7 @@ func checkDeletedEffects(ctx context.Context, s app.Stores, sid string, endUsers
 		{"effects/effect_receipts", s.Effects},
 		{"proposal_receipts", s.ProposalReceipts},
 		{"input_acceptances", s.InputAcceptances},
+		{"interactions", s.Interactions},
 		{"summaries", s.Summaries},
 	} {
 		if ledger.SessionChecker == nil {

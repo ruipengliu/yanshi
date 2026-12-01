@@ -14,7 +14,7 @@ import (
 
 const inputStatusPageSize = 64
 
-var ErrInputIndexNotReady = errors.New("input acceptance index not ready")
+var ErrInputIndexNotReady = inputindex.ErrNotReady
 
 // ErrScanBudgetExceeded 保留给既有调用方。输入状态查询已改用接受索引。
 var ErrScanBudgetExceeded = errors.New("input status scan budget exceeded")
@@ -79,35 +79,7 @@ func (s *Service) indexedInputStatus(ctx context.Context, st *session.State, inp
 	if capname.IsScheduleInput(inputID) || (parent != nil && inputID == session.DelegatedInputID(parent.GetCallId())) {
 		return out, nil
 	}
-	index := s.InputAcceptances
-	if index == nil {
-		if log, ok := s.Store.Log.(interface{ InputIndex() inputindex.Store }); ok {
-			index = log.InputIndex()
-		}
-	}
-	if index == nil {
-		return InputStatus{}, ErrInputIndexNotReady
-	}
-	state, err := index.State(ctx, st.SessionID)
-	if err != nil {
-		return InputStatus{}, err
-	}
-	if state.IndexedThroughSeq < st.Seq {
-		if s.DisableInputBackfill {
-			return InputStatus{}, ErrInputIndexNotReady
-		}
-		if err := s.backfillInputs(ctx, index, st.SessionID, state.IndexedThroughSeq, st.Seq); err != nil {
-			return InputStatus{}, err
-		}
-		state, err = index.State(ctx, st.SessionID)
-		if err != nil {
-			return InputStatus{}, err
-		}
-		if state.IndexedThroughSeq < st.Seq {
-			return InputStatus{}, ErrInputIndexNotReady
-		}
-	}
-	hits, err := index.Lookup(ctx, st.SessionID, inputID, st.Seq)
+	hits, err := s.inputAcceptances(ctx, st, inputID)
 	if err != nil {
 		return InputStatus{}, err
 	}
@@ -117,11 +89,47 @@ func (s *Service) indexedInputStatus(ctx context.Context, st *session.State, inp
 	case 1:
 		return s.inputRunEvidence(ctx, st, hits[0])
 	default:
-		return InputStatus{}, &ReasonError{Err: ErrConflict, Reason: "input_accepted_more_than_once"}
+		return InputStatus{}, inputAcceptedMoreThanOnce()
 	}
 }
 
-func (s *Service) backfillInputs(ctx context.Context, index inputindex.Store, sid string, after, through uint64) error {
+func inputAcceptedMoreThanOnce() error {
+	return &ReasonError{Err: ErrConflict, Reason: "input_accepted_more_than_once"}
+}
+
+func (s *Service) inputAcceptances(ctx context.Context, st *session.State, inputID string) ([]inputindex.Acceptance, error) {
+	index := s.InputAcceptances
+	if index == nil {
+		if log, ok := s.Store.Log.(interface{ InputIndex() inputindex.Store }); ok {
+			index = log.InputIndex()
+		}
+	}
+	if index == nil {
+		return nil, ErrInputIndexNotReady
+	}
+	hits, err := index.Lookup(ctx, st.SessionID, inputID, st.Seq)
+	if !errors.Is(err, ErrInputIndexNotReady) || s.DisableInputBackfill {
+		return hits, err
+	}
+	state, err := index.State(ctx, st.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.backfillDerived(ctx, index, st.SessionID, state.IndexedThroughSeq, st.Seq, inputindex.ErrGap); err != nil {
+		if errors.Is(err, inputindex.ErrGap) {
+			return nil, errors.Join(ErrInputIndexNotReady, err)
+		}
+		return nil, err
+	}
+	return index.Lookup(ctx, st.SessionID, inputID, st.Seq)
+}
+
+type derivedIndex interface {
+	BackfillPage(context.Context, string, uint64, []*v1.Event) error
+	DeleteSession(context.Context, string) error
+}
+
+func (s *Service) backfillDerived(ctx context.Context, index derivedIndex, sid string, after, through uint64, gap error) error {
 	for after < through {
 		if err := s.checkExecutionDeletion(ctx, sid); err != nil {
 			return err
@@ -129,7 +137,7 @@ func (s *Service) backfillInputs(ctx context.Context, index inputindex.Store, si
 		events, err := s.Store.Log.Read(ctx, sid, after, int(min(inputStatusPageSize, through-after)))
 		if err == nil {
 			if len(events) == 0 || uint64(len(events)) > through-after {
-				err = inputindex.ErrGap
+				err = gap
 			} else {
 				err = index.BackfillPage(ctx, sid, after, events)
 			}

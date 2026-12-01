@@ -24,11 +24,11 @@ func TestRepository(t *testing.T) {
 func TestForbiddenImports(t *testing.T) {
 	l1Storage := []string{
 		"internal/pg", "internal/eventlog/replay", "internal/workqueue", "internal/effect/reconcile",
-		"internal/lifecycle", "internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/summary/pgsummary", "internal/revocation/pgrevocation", "internal/policy/sub",
+		"internal/lifecycle", "internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/interaction", "internal/summary/pgsummary", "internal/revocation/pgrevocation", "internal/policy/sub",
 	}
 	adapterStorage := []string{
 		"internal/pg/migrate", "internal/eventlog", "internal/workqueue/queue", "internal/lifecycle",
-		"internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/summary/pgsummary", "internal/revocation/pgrevocation", "internal/policy/sub",
+		"internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/interaction", "internal/summary/pgsummary", "internal/revocation/pgrevocation", "internal/policy/sub",
 	}
 	l1Imports := []string{"internal/l1", "sdk/go/orchestrator/replay"}
 	type importCase struct {

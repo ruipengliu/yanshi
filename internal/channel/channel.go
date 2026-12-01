@@ -628,7 +628,8 @@ func (h *Handler) clientError(err error) *v1.ClientError {
 		e.Code = "conflict"
 	case errors.Is(err, moderation.ErrRejected):
 		e.Code = "rejected"
-	case errors.Is(err, moderation.ErrUnavailable), errors.Is(err, call.ErrProvider):
+	case errors.Is(err, service.ErrInputIndexNotReady), errors.Is(err, service.ErrInteractionIndexNotReady),
+		errors.Is(err, moderation.ErrUnavailable), errors.Is(err, call.ErrProvider):
 		e.Code = "unavailable"
 	case errors.As(err, &ov):
 		e.Code, e.RetryAt = "unavailable", timestamppb.New(ov.RetryAt)

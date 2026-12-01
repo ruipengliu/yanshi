@@ -10,6 +10,7 @@ import (
 	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/inputindex"
+	"yanshi/internal/interaction"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/memory"
 	"yanshi/internal/node"
@@ -1185,6 +1186,70 @@ func (x routedInputAcceptances) HasSession(ctx context.Context, sid string) (boo
 		return false, err
 	}
 	return s.InputAcceptances.HasSession(ctx, sid)
+}
+
+type routedInteractions struct{ r *storeRouter }
+
+var _ interaction.Store = routedInteractions{}
+
+func (x routedInteractions) Watermark(ctx context.Context, sid string) (uint64, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return 0, err
+	}
+	return s.Interactions.Watermark(ctx, sid)
+}
+
+func (x routedInteractions) Lookup(ctx context.Context, sid, id string, through uint64) (interaction.Row, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return interaction.Row{}, err
+	}
+	return s.Interactions.Lookup(ctx, sid, id, through)
+}
+
+func (x routedInteractions) IndexAppend(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.Interactions.IndexAppend(ctx, sid, after, events)
+}
+
+func (x routedInteractions) BackfillPage(ctx context.Context, sid string, after uint64, events []*v1.Event) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.Interactions.BackfillPage(ctx, sid, after, events)
+}
+
+func (x routedInteractions) DeleteSession(ctx context.Context, sid string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return err
+	}
+	return s.Interactions.DeleteSession(ctx, sid)
+}
+
+func (x routedInteractions) HasSession(ctx context.Context, sid string) (bool, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.SessionData, sid)
+	if err != nil {
+		return false, err
+	}
+	return s.Interactions.HasSession(ctx, sid)
 }
 
 type routedSummaries struct{ r *storeRouter }

@@ -3,7 +3,7 @@
 //
 // 语义与 Go SDK（sdk/nodesdk）一致：
 //   - 断线后以指数退避重连，并按各订阅最后收到的 seq 续订：事件不漏、不重；
-//   - 提交输入带输入 ID，断线后以同一 ID 自动重试。网关只保留最近 64 条带 ID 的输入用于去重；
+//   - 提交输入带输入 ID，断线后以同一 ID 自动重试。网关按持久接受记录去重带 ID 的普通输入；
 //   - 回调按到达顺序串行调用。
 
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
@@ -603,7 +603,7 @@ export class Client {
 
   /**
    * 提交输入：有活跃 Run 时作为插话，Run 正在等用户回答提问时作为回答，否则开启新 Run。
-   * SDK 为每次提交生成输入 ID，断线后以同一 ID 自动重试。网关只保留最近 64 条带 ID 的输入用于去重。
+   * SDK 为每次提交生成输入 ID，断线后以同一 ID 自动重试。网关按持久接受记录去重带 ID 的普通输入。
    */
   submit(sessionId: string, input: ContentBlockInit[], opts?: RequestOptions): Promise<SubmitResult> {
     return this.submitInput(sessionId, input, newInputId(), opts);

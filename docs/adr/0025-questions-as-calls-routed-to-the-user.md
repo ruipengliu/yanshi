@@ -15,6 +15,8 @@ Agent 需要用户在几个候选中选择、或补充少量结构化信息时�
 
 我们没有新增"提问 / 回答"事件类型。挂起、截止、外部结果、中断撤回、接管后重放这些语义，路由调用已经有了，也已由模拟测试覆盖；投影不需要改动。模型看到的也只是一次普通的调用与结果，不需要额外的上下文规则。
 
+按 [ADR-0077](0077-durable-interactions-and-input-acceptance.md)，旧提问的等待与回答事件也建立持久交互索引。旧回答入口继续以 `409` 拒绝重复和迟到回答。
+
 ## Consequences
 
 - 客户端从 `AssistantMessage.tool_calls` 中 `capability == "ask_user"` 的调用读出问题，由该调用是否已有 `ToolResult` 判断是否仍待回答。

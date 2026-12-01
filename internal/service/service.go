@@ -25,6 +25,7 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/inputindex"
+	"yanshi/internal/interaction"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
@@ -68,6 +69,7 @@ type Service struct {
 	ProposalReceipts     effect.ProposalReceipts
 	Effects              effect.Effects
 	InputAcceptances     inputindex.Store
+	Interactions         interaction.Store
 	DisableInputBackfill bool
 	Summaries            summary.Store
 	Revocations          revocation.Store
@@ -505,7 +507,7 @@ func (s *Service) Submit(ctx context.Context, sessionID string, input []*v1.Cont
 }
 
 // SubmitWithID 与 Submit 相同，但带客户端生成的输入 ID：结果未知（连接断开）时以同一 ID 重新提交是安全的，
-// 已生效的输入返回首次的结果（Duplicate），不会重复写入。去重窗口是最近 session.MaxRecentInputs 条输入。
+// 已生效的输入返回首次的结果（Duplicate），不会重复写入。
 func (s *Service) SubmitWithID(ctx context.Context, sessionID, inputID string, input []*v1.ContentBlock) (*SubmitResult, error) {
 	return s.submit(ctx, sessionID, inputID, "", input, false, nil)
 }
@@ -549,22 +551,36 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 		span.Set(tracing.LinkRun(st.Created.GetParent().GetRunId()))
 	}
 	// 卡片动作的输入 ID 由平台推导：同一版卡片上的同一动作只生效一次，与客户端是否带 ID 无关。
-	if id, _, err := cardActionID(input); err != nil {
+	cardInputID, cardIndex, err := cardActionID(input)
+	if err != nil {
 		return nil, err
-	} else if id != "" {
-		inputID = id
+	}
+	cardKey := ""
+	if cardIndex >= 0 {
+		action := input[cardIndex].GetCardAction()
+		cardKey = interaction.CardActionID(action.GetCallId(), action.GetAction())
+		inputID = cardInputID
 	}
 	// 重复提交在任何检查之前返回：首次已经通过了内容安全与配额，结果也已确定。
+	var callStartedID string
 	if callFact != nil {
 		if res, err := s.checkCallTool(ctx, st, callFact); res != nil || err != nil {
 			return res, err
 		}
 		fromCall = st.ActiveCall.ID
-	} else if res := duplicate(st, inputID); res != nil {
-		return res, nil
+	} else if fromCall != "" && st.ActiveCall != nil && st.ActiveCall.ID == fromCall {
+		// 冲突重算沿用本次读取绑定的实例，不能跨到复用同一 Call ID 的新通话。
+		callStartedID = st.ActiveCall.StartedEventID()
+	}
+	prior, cardRow, err := s.submitReceipt(ctx, st, inputID, fromCall, cardKey, callStartedID, callFact != nil)
+	if prior != nil || err != nil {
+		return prior, gone(sessionID, err)
+	}
+	if fromCall != "" && callFact == nil && callStartedID == "" {
+		return nil, fmt.Errorf("%w: call %s is not active", ErrConflict, fromCall)
 	}
 	// 先按不可变的卡片事件补齐显示文字供审核；决策中仍须重验，因为失效集合可能改变。
-	_, input, err = s.cardAction(ctx, st, input)
+	input, err = s.cardAction(ctx, st, cardRow, input)
 	if err != nil {
 		return nil, err
 	}
@@ -591,8 +607,11 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 			if res, err = s.checkCallTool(ctx, st, callFact); res != nil || err != nil {
 				return session.Decision{}, err
 			}
-		} else if res = duplicate(st, inputID); res != nil {
-			return session.Decision{}, nil
+		}
+		prior, cardRow, err := s.submitReceipt(ctx, st, inputID, fromCall, cardKey, callStartedID, callFact != nil)
+		if prior != nil || err != nil {
+			res = prior
+			return session.Decision{}, err
 		}
 		if st.Closed != nil {
 			return session.Decision{}, fmt.Errorf("%w: session %s is closed", ErrConflict, sessionID)
@@ -601,7 +620,7 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 			return session.Decision{}, fmt.Errorf("%w: call %s is not active", ErrConflict, fromCall)
 		}
 		// 核验必须位于去重之后、每次决策之内：重答可能刚在另一个请求中使卡片失效。
-		_, checkedInput, err := s.cardAction(ctx, st, input)
+		checkedInput, err := s.cardAction(ctx, st, cardRow, input)
 		if err != nil {
 			return session.Decision{}, err
 		}
@@ -612,7 +631,15 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 		res = &SubmitResult{}
 		if a := st.Active(); a != nil {
 			res.RunID, res.Steered = a.ID, true
-			if c := pendingQuestion(a, ""); c != nil {
+			c := pendingQuestion(a, "")
+			var waiting bool
+			if c != nil {
+				waiting, err = s.questionPending(ctx, st, a, c)
+				if err != nil {
+					return session.Decision{}, err
+				}
+			}
+			if waiting {
 				ev, err := typedAnswer(a, c, checkedInput)
 				if err != nil {
 					return session.Decision{}, err
@@ -783,17 +810,52 @@ func lastRunAt(st *session.State) time.Time {
 	return time.Time{}
 }
 
-// duplicate 返回 inputID 此前生效时的结果；没有 ID 或不在去重窗口内时返回 nil。
-func duplicate(st *session.State, inputID string) *SubmitResult {
-	ref := st.Input(inputID)
-	if ref == nil {
-		// 委托的任务不受去重窗口限制：窗口被子 Session 中的其他输入挤出后，重复派发也不能再提交一次。
-		if p := st.Created.GetParent(); st.Delegated != "" && inputID == session.DelegatedInputID(p.GetCallId()) {
-			return &SubmitResult{Duplicate: true, RunID: st.Delegated}
+// submitReceipt 按接受输入或消费动作的独立键返回首次回执。
+func (s *Service) submitReceipt(ctx context.Context, st *session.State, inputID, fromCall, cardKey, callStartedID string, callFact bool) (*SubmitResult, interaction.Row, error) {
+	callEnded := callStartedID != "" && (st.ActiveCall == nil || st.ActiveCall.StartedEventID() != callStartedID)
+	if cardKey != "" && !callEnded {
+		row, err := s.lookupInteraction(ctx, st, cardKey)
+		if err != nil || row.RespondedSeq == 0 {
+			return nil, row, err
 		}
-		return nil
+		res, err := s.cardReceipt(ctx, st, row)
+		return res, row, err
 	}
-	return &SubmitResult{Duplicate: true, RunID: ref.RunID, Steered: ref.Steered, Answered: ref.Answered}
+	if callFact {
+		return nil, interaction.Row{}, nil
+	}
+	if fromCall != "" {
+		res, err := s.callInputReceipt(ctx, st, fromCall, inputID, callStartedID)
+		if callEnded && res == nil && err == nil {
+			err = fmt.Errorf("%w: call %s is not active", ErrConflict, fromCall)
+		}
+		return res, interaction.Row{}, err
+	}
+	res, err := s.duplicateInput(ctx, st, inputID)
+	return res, interaction.Row{}, err
+}
+
+func (s *Service) duplicateInput(ctx context.Context, st *session.State, inputID string) (*SubmitResult, error) {
+	if inputID == "" {
+		return nil, nil
+	}
+	hits, err := s.inputAcceptances(ctx, st, inputID)
+	if err != nil {
+		return nil, err
+	}
+	if len(hits) == 0 {
+		return nil, nil
+	}
+	if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
+		return nil, err
+	}
+	switch len(hits) {
+	case 1:
+		hit := hits[0]
+		return &SubmitResult{Duplicate: true, RunID: hit.RunID, Steered: hit.Kind != "requested", Answered: hit.AnsweredCallID}, nil
+	default:
+		return nil, inputAcceptedMoreThanOnce()
+	}
 }
 
 // pendingQuestion 返回 Run 中等待回答的 ask_user 提问；callID 为空时返回第一个。
@@ -875,6 +937,13 @@ func (s *Service) Answer(ctx context.Context, sessionID, callID string, a *askus
 			c = pendingQuestion(r, callID)
 		}
 		if c == nil {
+			row, err := s.lookupInteraction(ctx, st, interaction.QuestionID(callID))
+			if err != nil {
+				return session.Decision{}, err
+			}
+			if row.OpenedSeq != 0 {
+				return session.Decision{}, fmt.Errorf("%w: question %s is no longer waiting for an answer", ErrConflict, callID)
+			}
 			h, err := s.history(ctx, st, callID)
 			if err != nil {
 				return session.Decision{}, err
@@ -883,6 +952,13 @@ func (s *Service) Answer(ctx context.Context, sessionID, callID string, a *askus
 				return session.Decision{}, fmt.Errorf("%w: question %s is no longer waiting for an answer", ErrConflict, callID)
 			}
 			return session.Decision{}, fmt.Errorf("%w: no question %s", ErrNotFound, callID)
+		}
+		waiting, err := s.questionPending(ctx, st, r, c)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		if !waiting {
+			return session.Decision{}, fmt.Errorf("%w: question %s is no longer waiting for an answer", ErrConflict, callID)
 		}
 		q, err := askuser.Parse(c.Call.GetArgumentsJson())
 		if err != nil {

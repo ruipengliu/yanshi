@@ -210,7 +210,7 @@ func NewCore(stores Stores, opts Options) *Core {
 	}
 	c := &Core{Stores: stores, opts: opts}
 	c.Store = &session.Store{Log: stores.Log, Waking: stores.Waking, IDs: opts.IDs("id"), Clock: opts.Clock,
-		Snapshots: stores.Snapshots, Deletions: stores.Deletions, Outbox: stores.Outbox}
+		Snapshots: stores.Snapshots, Deletions: stores.Deletions, Outbox: stores.Outbox, Interactions: stores.Interactions}
 	if opts.ExecutionTransaction == nil {
 		opts.ExecutionTransaction = stores.executionTx(c.Store)
 	}
@@ -268,7 +268,7 @@ func NewCore(stores Stores, opts Options) *Core {
 	}
 	c.Service = &service.Service{Store: c.Store, Agents: opts.Agents, AgentAccess: opts.DefinitionAccess, Nodes: c.Dispatch, Index: stores.Index,
 		ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects, KernelKeys: opts.KernelKeys,
-		InputAcceptances: stores.InputAcceptances, DisableInputBackfill: opts.DisableInputBackfill,
+		InputAcceptances: stores.InputAcceptances, Interactions: stores.Interactions, DisableInputBackfill: opts.DisableInputBackfill,
 		Summaries: stores.Summaries, Revocations: stores.Revocations, Budgets: stores.Budgets,
 		RevocationChecker:    opts.Revocations,
 		ExecutionTransaction: opts.ExecutionTransaction, EffectApproval: opts.EffectApproval, ResolveEffect: opts.ResolveEffect,

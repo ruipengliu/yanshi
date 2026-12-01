@@ -18,35 +18,52 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/inputindex"
+	"yanshi/internal/interaction"
 	"yanshi/internal/pg"
 	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/pgqueue"
 )
 
-type inputIndexWriter interface {
+type indexWriter interface {
 	IndexAppend(context.Context, string, uint64, []*v1.Event) error
 	DeleteSession(context.Context, string) error
 }
 
 type Log struct {
-	pool     *pgxpool.Pool
-	notifier *pg.Notifier
-	inputs   inputIndexWriter
+	pool         *pgxpool.Pool
+	notifier     *pg.Notifier
+	inputs       inputindex.Store
+	interactions interaction.Store
 }
 
 func New(pool *pgxpool.Pool, n *pg.Notifier) *Log { return &Log{pool: pool, notifier: n} }
 
 // WithInputIndex 在装配日志时设置索引。
-func (l *Log) WithInputIndex(inputs inputIndexWriter) *Log {
+func (l *Log) WithInputIndex(inputs inputindex.Store) *Log {
 	l.inputs = inputs
 	return l
 }
 
+func (l *Log) WithInteractionIndex(index interaction.Store) *Log {
+	l.interactions = index
+	return l
+}
+
+func (l *Log) InputIndex() inputindex.Store { return l.inputs }
+
+func (l *Log) InteractionIndex() interaction.Store { return l.interactions }
+
 func (l *Log) indexAppend(ctx context.Context, tx pgx.Tx, sid string, expected uint64, events []*v1.Event) error {
-	if l.inputs == nil {
-		return nil
+	ctx = pg.WithTx(ctx, l.pool, tx)
+	for _, index := range []indexWriter{l.inputs, l.interactions} {
+		if index != nil {
+			if err := index.IndexAppend(ctx, sid, expected, events); err != nil {
+				return err
+			}
+		}
 	}
-	return l.inputs.IndexAppend(pg.WithTx(ctx, l.pool, tx), sid, expected, events)
+	return nil
 }
 
 var _ eventlog.Log = (*Log)(nil)
@@ -250,7 +267,7 @@ func (l *Log) Wait(ctx context.Context, sessionID string, after uint64) (uint64,
 
 func (l *Log) Delete(ctx context.Context, sessionID string) error {
 	const deleteEvents = `DELETE FROM events WHERE session_id = $1`
-	if l.inputs == nil {
+	if l.inputs == nil && l.interactions == nil {
 		_, err := pg.Exec(ctx, l.pool, deleteEvents, sessionID)
 		return err
 	}
@@ -262,7 +279,15 @@ func (l *Log) Delete(ctx context.Context, sessionID string) error {
 		if _, err := tx.Exec(ctx, deleteEvents, sessionID); err != nil {
 			return err
 		}
-		return l.inputs.DeleteSession(pg.WithTx(ctx, l.pool, tx), sessionID)
+		ctx := pg.WithTx(ctx, l.pool, tx)
+		for _, index := range []indexWriter{l.inputs, l.interactions} {
+			if index != nil {
+				if err := index.DeleteSession(ctx, sessionID); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	if joined {
 		return remove(tx)

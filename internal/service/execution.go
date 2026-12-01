@@ -25,6 +25,7 @@ import (
 	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/interaction"
 	"yanshi/internal/jcs"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/memory"
@@ -45,10 +46,11 @@ var (
 
 // ExecutionStores 中的日志、队列、Outbox、提案回执、效果账本与摘要须在同一 Session 事务中生效。
 type ExecutionStores struct {
-	Store     *session.Store
-	Proposals effect.ProposalReceipts
-	Effects   effect.Effects
-	Summaries summary.Store
+	Store        *session.Store
+	Proposals    effect.ProposalReceipts
+	Effects      effect.Effects
+	Summaries    summary.Store
+	Interactions interaction.Store
 }
 
 // ExecutionTransaction 在单个 Session 分片中执行回调。回调失败须回滚全部写入。
@@ -1026,7 +1028,7 @@ func (s *Service) updateExecution(ctx context.Context, sid string, decide func(c
 			}
 			store := *stores.Store
 			// 加载与试写都使用事务内视图，缓存和写后删除复查留在事务外。
-			store.Snapshots, store.Outbox = nil, nil
+			store.Snapshots, store.Outbox, store.Interactions = nil, nil, nil
 			store.Log = executionLog{store.Log}
 			if store.Waking != nil {
 				store.Waking = executionWaking{store.Waking}
@@ -1069,6 +1071,9 @@ func (s *Service) recheckExecutionDeletion(ctx context.Context, sid string, writ
 		}
 		if s.InputAcceptances != nil {
 			err = errors.Join(err, s.InputAcceptances.DeleteSession(ctx, sid))
+		}
+		if index := s.interactionIndex(); index != nil {
+			err = errors.Join(err, index.DeleteSession(ctx, sid))
 		}
 		if s.Summaries != nil {
 			err = errors.Join(err, s.Summaries.DeleteSession(ctx, sid))
@@ -1389,13 +1394,24 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 	if err != nil {
 		return err
 	}
-	return s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		if st.Closed != nil || st.DispatchedEffects[key.EffectID] || st.Seq != checkedAt {
+	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, stores ExecutionStores, st *session.State, indexed interaction.Row) (session.Decision, error) {
+		if st.Closed != nil || indexed.OpenedSeq != 0 || st.DispatchedEffects[key.EffectID] || st.Seq != checkedAt {
 			return session.Decision{}, ErrConflict
 		}
-		row, _, err := interactionEffect(ctx, stores, st, key)
+		track, ok := st.EffectStates[key.EffectID]
+		if !ok {
+			return session.Decision{}, ErrNotFound
+		}
+		if track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
+			return session.Decision{}, ErrConflict
+		}
+		row, err := interactionEffect(ctx, stores, st, key)
 		if err != nil {
 			return session.Decision{}, err
+		}
+		exec := st.Executions[row.ExecID]
+		if st.SupersededRuns[exec.SourceRunID] {
+			return session.Decision{}, ErrConflict
 		}
 		reconcileAt := row.ReconcileUntil
 		if deadline != nil {
@@ -1413,7 +1429,6 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		if err != nil {
 			return session.Decision{}, err
 		}
-		exec := st.Executions[row.ExecID]
 		return session.Decision{Events: []*v1.Event{
 			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 				EffectId: row.EffectID, AdapterId: row.AdapterID, CapabilityVersion: row.CapabilityVersion,
@@ -1450,17 +1465,14 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 	key := effect.Key{SessionID: sid, EffectID: resp.EffectID}
 	var budget usage.BudgetKey
 	var committed effect.Effect
-	err = s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	err = s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, stores ExecutionStores, st *session.State, indexed interaction.Row) (session.Decision, error) {
 		budget, committed = usage.BudgetKey{}, effect.Effect{}
-		if st.Closed != nil {
+		if st.Closed != nil && indexed.RespondedSeq == 0 {
 			return session.Decision{}, ErrConflict
 		}
-		row, track, err := interactionEffect(ctx, stores, st, key)
+		row, err := interactionEffect(ctx, stores, st, key)
 		if err != nil {
 			return session.Decision{}, err
-		}
-		if !st.DispatchedEffects[key.EffectID] {
-			return session.Decision{}, ErrConflict
 		}
 		user := st.Created.GetEndUser()
 		userDevice := user != "" && (resp.Responder == user || strings.HasPrefix(resp.Responder, user+"/"))
@@ -1480,16 +1492,36 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		exec := st.Executions[row.ExecID]
 		response := &v1.InteractionResponded{InteractionId: key.EffectID, Version: resp.Version,
 			ResponseId: resp.ResponseID, Responder: resp.Responder, ResponseSha256: resp.ResponseSHA256, ResponseRef: resp.ResponseRef}
-		opened, prior, err := interactionEvents(ctx, stores.Store.Log, st, key.EffectID)
-		if err != nil {
-			return session.Decision{}, err
-		}
-		if opened == nil || opened.GetExecId() != row.ExecID {
+		if indexed.OpenedSeq == 0 || indexed.ExecID != row.ExecID {
 			return session.Decision{}, ErrConflict
 		}
-		if scope := opened.GetResponderScope(); len(scope) > 0 &&
+		if scope := indexed.ResponderScope; len(scope) > 0 &&
 			!slices.Contains(scope, resp.Responder) && !(userDevice && slices.Contains(scope, user)) {
 			return session.Decision{}, policy.ErrDenied
+		}
+		if indexed.RespondedSeq != 0 {
+			if indexed.ResponseDigest != resp.ResponseSHA256 || indexed.ResponseID != resp.ResponseID {
+				return session.Decision{}, ErrConflict
+			}
+			prior, err := readInteractionEvent(ctx, stores.Store.Log, sid, indexed.RespondedSeq)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			if !proto.Equal(prior.GetInteractionResponded(), response) ||
+				!interactionResponseTaintMatches(prior.GetEnvelope(), provenance, labels) {
+				return session.Decision{}, ErrConflict
+			}
+			if isBudgetedEffect(key.EffectID) {
+				budget, committed = executionBudgetKey(st, exec), row
+			}
+			return session.Decision{}, nil
+		}
+		track, ok := st.EffectStates[key.EffectID]
+		if !ok || !st.DispatchedEffects[key.EffectID] ||
+			track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE ||
+			track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
+			indexed.InvalidatedSeq != 0 || st.SupersededRuns[indexed.SourceRunID] || indexed.Version != resp.Version {
+			return session.Decision{}, ErrConflict
 		}
 		if resp.ResponseRef != "" {
 			meta, err := s.executionArtifact(ctx, sid, resp.ResponseRef)
@@ -1500,21 +1532,11 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 				return session.Decision{}, ErrInvalid
 			}
 		}
-		if track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
-			if track.OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED &&
-				proto.Equal(prior.GetInteractionResponded(), response) && interactionResponseTaintMatches(prior.GetEnvelope(), provenance, labels) {
-				if isBudgetedEffect(key.EffectID) {
-					budget, committed = executionBudgetKey(st, exec), row
-				}
-				return session.Decision{}, nil
-			}
-			return session.Decision{}, ErrConflict
+		deadline := indexed.Deadline
+		if deadline.IsZero() {
+			deadline = row.ReconcileUntil
 		}
-		deadline := row.ReconcileUntil
-		if opened.GetDeadline() != nil {
-			deadline = opened.GetDeadline().AsTime()
-		}
-		if prior != nil || opened.GetVersion() != resp.Version || !stores.Store.Clock.Now().Before(deadline) {
+		if !stores.Store.Clock.Now().Before(deadline) {
 			return session.Decision{}, ErrConflict
 		}
 		row, inserted, err := stores.Effects.RecordEvidence(ctx, effect.Evidence{
@@ -1584,50 +1606,18 @@ func isInteractionEffect(st *session.State, id string) bool {
 	return json.Unmarshal(st.EffectDisclosures[id], &binding) == nil && binding.Kind == v1.EffectKind_EFFECT_KIND_INTERACTION
 }
 
-func interactionEffect(ctx context.Context, stores ExecutionStores, st *session.State, key effect.Key) (effect.Effect, session.EffectTrack, error) {
-	track, ok := st.EffectStates[key.EffectID]
-	if !ok {
-		return effect.Effect{}, track, ErrNotFound
+func interactionEffect(ctx context.Context, stores ExecutionStores, st *session.State, key effect.Key) (effect.Effect, error) {
+	row, err := stores.Effects.Get(ctx, key)
+	if err != nil {
+		return effect.Effect{}, err
 	}
-	if track.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE {
-		return effect.Effect{}, track, ErrConflict
+	if row.Key != key || st.Executions[row.ExecID] == nil {
+		return effect.Effect{}, ErrExecutionConfiguration
 	}
 	if !isInteractionEffect(st, key.EffectID) {
-		return effect.Effect{}, track, ErrInvalid
+		return effect.Effect{}, ErrInvalid
 	}
-	row, err := stores.Effects.Get(ctx, key)
-	if err == nil && (row.Key != key || st.Executions[row.ExecID] == nil) {
-		err = ErrExecutionConfiguration
-	}
-	return row, track, err
-}
-
-// interactionEvents 在 P4 的 0049 interactions 表上线前分页扫描当前 Session 的 O(N) 事件。
-func interactionEvents(ctx context.Context, log eventlog.Log, st *session.State, id string) (*v1.InteractionOpened, *v1.Event, error) {
-	var opened *v1.InteractionOpened
-	var response *v1.Event
-	for after := uint64(0); after < st.Seq; {
-		page, err := log.Read(ctx, st.SessionID, after, int(min(st.Seq-after, 512)))
-		if err != nil {
-			return nil, nil, err
-		}
-		if len(page) == 0 {
-			return nil, nil, session.ErrGone
-		}
-		for _, event := range page {
-			if event.GetSeq() != after+1 || event.GetSeq() > st.Seq || event.GetSessionId() != st.SessionID {
-				return nil, nil, ErrExecutionConfiguration
-			}
-			after = event.GetSeq()
-			if m := event.GetInteractionOpened(); m.GetInteractionId() == id {
-				opened = m
-			}
-			if event.GetInteractionResponded().GetInteractionId() == id {
-				response = event
-			}
-		}
-	}
-	return opened, response, nil
+	return row, nil
 }
 
 func (s *Service) checkEffectBudgetForDispatch(ctx context.Context, key effect.Key) (string, error) {
