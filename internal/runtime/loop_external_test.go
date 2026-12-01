@@ -18,6 +18,7 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
@@ -385,6 +386,7 @@ func TestExternalLoopAllowsWearerCaptureWithA2ALabel(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			loop := &scriptLoop{replies: []*LoopReply{reply("done", "")}}
 			w, store, sid := externalWorker(t, loopsMap{"bl/plan": loop})
+			w.cfg.HistoryRendering.CaptureText = l1capture.CaptureText
 			if configured {
 				w.cfg.Policy = &policy.Evaluator{Clock: store.Clock}
 			}

@@ -146,7 +146,7 @@ func TestA2ALabelAllowsMCPPaginationAndStreaming(t *testing.T) {
 	})
 	hs := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
 	defer hs.Close()
-	connector := &mcpcap.Connector{Servers: []mcpcap.Server{{Name: "capture", BusinessLine: "bl",
+	connector := &mcpcap.Connector{PageOptions: l1capture.MCPPageOptions, Servers: []mcpcap.Server{{Name: "capture", BusinessLine: "bl",
 		URL: hs.URL, Timeout: time.Second, AttestsSpeakers: true}}}
 	defer connector.Close()
 	clk := clock.NewFake(time.Unix(1000, 0))
