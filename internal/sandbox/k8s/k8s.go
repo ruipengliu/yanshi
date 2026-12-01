@@ -355,7 +355,7 @@ func (p *Provider) ReadFile(ctx context.Context, id, path string, max int) ([]by
 }
 
 // Stop 保存工作区并删除 Pod。工作区超过上限时不删除 Pod、标记超限并返回 sandbox.ErrWorkspaceTooLarge，
-// 上一次保存的工作区保持不变（对象存储的写入是原子的）。
+// 上一次保存的工作区保持不变。归档可能在 Pod 删除报错前已经提交，控制器仍须复查 Session 墓碑。
 func (p *Provider) Stop(ctx context.Context, id string) error {
 	p.defaults()
 	err := p.stop(ctx, id)
@@ -446,16 +446,16 @@ func (l *limitReader) Read(b []byte) (int, error) {
 
 // Destroy 删除 Pod 与保存的工作区；幂等。
 func (p *Provider) Destroy(ctx context.Context, id string) error {
-	if err := p.delete(ctx, podName(id)); err != nil {
-		return err
-	}
+	podErr := p.delete(ctx, podName(id))
 	p.mu.Lock()
 	delete(p.oversize, id)
 	p.mu.Unlock()
-	if err := p.Blobs.Delete(ctx, blobKey(id)); err != nil && !errors.Is(err, artifact.ErrNotFound) {
-		return err
+	// Pod API 的错误不能阻止清理已在对象存储提交的归档。
+	blobErr := p.Blobs.Delete(ctx, blobKey(id))
+	if errors.Is(blobErr, artifact.ErrNotFound) {
+		blobErr = nil
 	}
-	return nil
+	return errors.Join(podErr, blobErr)
 }
 
 // CheckNetworkPolicy 确认沙箱命名空间有一条选中全部 Pod、拒绝全部入站与出站的 NetworkPolicy。

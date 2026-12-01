@@ -861,7 +861,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	mux.Handle("/console/", webui.Handler())
 	mux.Handle("/sdk/yanshi.js", webui.Handler())
 	mux.Handle("GET /readyz", ready)
-	api := &httpapi.Server{Auth: verifier, Service: svc, Outbox: core.Stores.Outbox, Oneshots: core.Oneshots, Live: bus, Nodes: dir, Artifacts: arts, Memory: mems, Usage: b.Usage, Push: b.Push, Feeds: feeds, Faults: injector,
+	api := &httpapi.Server{Auth: verifier, Service: svc, Outbox: core.Stores.Outbox, Oneshots: core.Oneshots, Live: bus, Nodes: dir, Artifacts: arts, Memory: mems, Usage: b.Usage, Feeds: feeds, Faults: injector,
 		Speech: core.Speech, Logger: logger,
 		ExecutionNegotiation: bridge.StandardProfile(bridge.TierL0Mediated).HTTPHandler(),
 		ExecutionOptions:     core.ExecutionOptions}

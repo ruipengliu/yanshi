@@ -3,6 +3,8 @@ package janitor_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -10,8 +12,13 @@ import (
 
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
+	"yanshi/internal/httpapi"
 	"yanshi/internal/lifecycle"
+	"yanshi/internal/memory"
+	"yanshi/internal/node"
+	"yanshi/internal/notify"
 	"yanshi/internal/pg/pgtest"
+	"yanshi/internal/usage"
 )
 
 func pgTierCleanupCore(t *testing.T, maxConns int32) (*app.Core, *clock.Fake) {
@@ -112,5 +119,82 @@ func TestExpiredEndUserBarrierPGInvalidatesCacheAfterCommit(t *testing.T) {
 	}
 	if tier, err := core.Service.Tiers.Get(ctx, "bl", "u"); err != nil || tier != "" || reads != 1 {
 		t.Fatalf("cache retained pre-commit tier: %q, %v, reads %d", tier, err, reads)
+	}
+}
+
+func TestExpiredEndUserBarrierRescansLateWrites(t *testing.T) {
+	pool, notifier := pgtest.Fresh(t)
+	cfg := pool.Config()
+	cfg.MaxConns = 1
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	limited, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(limited.Close)
+	clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
+	at := clk.Now()
+	stores := app.Postgres(limited, notifier, clk)
+	core := app.NewCore(stores, app.Options{Clock: clk, EndUserGrace: time.Hour})
+	const bl, eu = "bl", "u"
+	scope := node.Scope{BusinessLine: bl, EndUser: eu}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(id string) {
+		t.Helper()
+		_, _, err := stores.Dir.Register(ctx, node.Info{Scope: scope, NodeID: id, Label: id})
+		must(err)
+		must(stores.Memories.Put(ctx, &memory.Memory{ID: id, BusinessLine: bl, EndUser: eu,
+			Category: memory.Profile, Content: "data", CreatedAt: at, UpdatedAt: at}, nil))
+		must(stores.Push.Register(ctx, &notify.Device{BusinessLine: bl, EndUser: eu, DeviceID: id, Token: "token"}, at))
+		must(stores.Usage.Record(ctx, &usage.Entry{ID: id, BusinessLine: bl, EndUser: eu, Kind: usage.Model,
+			Cost: 7, InputTokens: 3, At: at}))
+	}
+	checkCleared := func(wantCost int64, wantCalls int) {
+		t.Helper()
+		if nodes, err := stores.Dir.List(ctx, scope); err != nil || len(nodes) != 0 {
+			t.Errorf("named nodes remain: %d, %v", len(nodes), err)
+		}
+		if mems, err := stores.Memories.List(ctx, eu, []memory.Scope{{BusinessLine: bl}}, memory.Everything, 10); err != nil || len(mems) != 0 {
+			t.Errorf("named memories remain: %d, %v", len(mems), err)
+		}
+		if push, err := stores.Push.List(ctx, bl, eu); err != nil || len(push) != 0 {
+			t.Errorf("named push rows remain: %d, %v", len(push), err)
+		}
+		var namedEntries, namedHourly, anonEntries int
+		var hourlyCost int64
+		must(limited.QueryRow(ctx, `
+			SELECT (SELECT count(*) FROM usage_entries WHERE business_line = $1 AND end_user = $2),
+			       (SELECT count(*) FROM usage_hourly WHERE business_line = $1 AND end_user = $2),
+			       (SELECT count(*) FROM usage_entries WHERE business_line = $1 AND end_user = $3),
+			       (SELECT COALESCE(sum(cost), 0)::bigint FROM usage_hourly WHERE business_line = $1 AND end_user = $3)
+		`, bl, eu, usage.Anonymous).Scan(&namedEntries, &namedHourly, &anonEntries, &hourlyCost))
+		if namedEntries != 0 || namedHourly != 0 || anonEntries != wantCalls || hourlyCost != wantCost {
+			t.Errorf("usage: named entries %d, named hourly %d, anonymous entries %d, anonymous cost %d",
+				namedEntries, namedHourly, anonEntries, hourlyCost)
+		}
+	}
+	write("initial")
+	server := &httpapi.Server{Service: core.Service, Nodes: stores.Dir, Memory: core.Memory, Usage: stores.Usage}
+	res := httptest.NewRecorder()
+	server.Handler().ServeHTTP(res, httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/end_users/u?business_line=bl", nil))
+	if res.Code != http.StatusAccepted {
+		t.Fatalf("account deletion = %d, %s", res.Code, res.Body.String())
+	}
+	checkCleared(7, 1)
+	j := core.Janitor("j", nil, nil, 0)
+	must(j.Sweep(ctx))
+	// 直接写入存储，模拟写方在复查屏障前退出。
+	write("late")
+	clk.Advance(time.Hour)
+	must(j.Sweep(ctx))
+	checkCleared(14, 2)
+	if _, err := stores.Deletions.GetEndUser(ctx, bl, eu); !errors.Is(err, lifecycle.ErrNotFound) {
+		t.Fatalf("expired barrier left behind: %v", err)
 	}
 }

@@ -359,7 +359,16 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 		if info.Scope.BusinessLine != st.Created.GetBusinessLine() {
 			continue // 删除后同名 Node 已在另一业务线登记，不向新 Scope 投递旧调用。
 		}
-		if err := j.Inbox.Put(ctx, st.Created.GetEndUser(), id, ForgetInvoke(sid)); err != nil {
+		inv := ForgetInvoke(sid)
+		if err := j.Inbox.Put(ctx, st.Created.GetEndUser(), id, inv); err != nil {
+			return err
+		}
+		// 注销可能在读取设备登记后扫完。撤回此时已失去归属的清除请求。
+		if _, err := j.Nodes.Get(ctx, st.Created.GetEndUser(), id); errors.Is(err, node.ErrNotFound) {
+			if err := j.Inbox.RemoveAndDropEmptyVersion(context.WithoutCancel(ctx), st.Created.GetEndUser(), id, inv.GetCallId()); err != nil {
+				return err
+			}
+		} else if err != nil {
 			return err
 		}
 	}

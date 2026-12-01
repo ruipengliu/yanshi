@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -406,6 +407,45 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 		_, cur, _ := in.Pending(ctx, "u", "n")
 		if err := in.Wait(c, "u", "n", cur); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("wait without change = %v", err)
+		}
+	})
+}
+
+func RunDeletion(t *testing.T, setup func(t *testing.T, c clock.Clock) (node.Directory, node.Inbox)) {
+	t.Run("DeleteScopeClearsInboxVersion", func(t *testing.T) {
+		ctx := t.Context()
+		d, in := setup(t, clock.NewFake(time.Unix(1000, 0)))
+		scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
+		const id = "n"
+		_, _, err := d.Register(ctx, node.Info{Scope: scope, NodeID: id, Label: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		other := node.Info{Scope: node.Scope{BusinessLine: "other", EndUser: scope.EndUser}, NodeID: "other", Label: "other"}
+		if _, _, err := d.Register(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		inv := &v1.Invoke{SessionId: "ses_v1_000_000_s", CallId: "call"}
+		if err := in.Put(ctx, scope.EndUser, id, inv); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.Put(ctx, scope.EndUser, other.NodeID, inv); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.Remove(ctx, scope.EndUser, id, inv.GetCallId()); err != nil {
+			t.Fatal(err)
+		}
+		if ids, err := d.DeleteScope(ctx, scope); err != nil || !slices.Equal(ids, []string{id}) {
+			t.Fatalf("DeleteScope = %v, %v", ids, err)
+		}
+		if err := in.Remove(ctx, scope.EndUser, id, inv.GetCallId()); err != nil {
+			t.Fatal(err)
+		}
+		if items, v, err := in.Pending(ctx, scope.EndUser, id); err != nil || len(items) != 0 || v != 0 {
+			t.Fatalf("deleted inbox: %d calls, version %d, %v", len(items), v, err)
+		}
+		if items, v, err := in.Pending(ctx, scope.EndUser, other.NodeID); err != nil || len(items) != 1 || v != 1 {
+			t.Fatalf("another business line lost its inbox: %d calls, version %d, %v", len(items), v, err)
 		}
 	})
 }

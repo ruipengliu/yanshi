@@ -90,10 +90,11 @@ type Notifier struct {
 
 // subscription 是一个订阅者。recheck 表示它被校准或重连后的重查唤醒：应以查询为准，而不是缓存的通知值。
 type subscription struct {
-	key     string
-	channel string
-	ch      chan struct{}
-	recheck bool
+	key      string
+	channel  string
+	ch       chan struct{}
+	recheck  bool
+	notified bool
 }
 
 const latestCap = 100_000
@@ -333,6 +334,8 @@ func wake(set map[*subscription]struct{}, recheck bool) {
 	for s := range set {
 		if recheck {
 			s.recheck = true
+		} else {
+			s.notified = true
 		}
 		select {
 		case s.ch <- struct{}{}:
@@ -512,6 +515,31 @@ func (n *Notifier) WaitFor(ctx context.Context, topic Topic, key string, check f
 	n.awaitListening(ctx, s)
 	for {
 		n.takeRecheck(s)
+		done, err := check(ctx)
+		if err != nil || done {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.ch:
+		}
+	}
+}
+
+// WaitForNotification 把同键通知作为重读信号，即使版本已删除或重置为原值也会返回。
+// 初次订阅、重连和周期校准仍查询当前状态。
+func (n *Notifier) WaitForNotification(ctx context.Context, topic Topic, key string, check func(context.Context) (bool, error)) error {
+	s := n.subscribe(topic, key)
+	defer n.unsubscribe(s)
+	n.awaitListening(ctx, s)
+	for {
+		n.mu.Lock()
+		notified := s.notified
+		n.mu.Unlock()
+		if notified {
+			return nil
+		}
 		done, err := check(ctx)
 		if err != nil || done {
 			return err

@@ -367,6 +367,38 @@ func NewCore(stores Stores, opts Options) *Core {
 		}
 	}
 
+	c.EndUserData = append(c.EndUserData,
+		lifecycle.EndUserHolder{Name: "nodes", Delete: func(ctx context.Context, bl, eu string) error {
+			if c.Hub.Dir == nil {
+				return nil
+			}
+			return c.Hub.DeleteEndUser(ctx, bl, eu)
+		}},
+		lifecycle.EndUserHolder{Name: "memory", Delete: func(ctx context.Context, bl, eu string) error {
+			if c.Memory.Store != nil {
+				return c.Memory.DeleteEndUser(ctx, bl, eu)
+			}
+			if c.Memory.Grants != nil {
+				return c.Memory.Grants.DeleteBusinessLine(ctx, eu, bl)
+			}
+			return nil
+		}},
+		lifecycle.EndUserHolder{Name: "usage", Delete: func(ctx context.Context, bl, eu string) error {
+			if c.Stores.Usage == nil {
+				return nil
+			}
+			// 结算保留匿名用量（ADR-0019）。
+			return c.Stores.Usage.DeleteEndUser(ctx, bl, eu)
+		}},
+		lifecycle.EndUserHolder{Name: "push", Delete: func(ctx context.Context, bl, eu string) error {
+			if c.Stores.Push == nil {
+				return nil
+			}
+			return c.Stores.Push.DeleteEndUser(ctx, bl, eu)
+		}},
+	)
+	c.Service.EndUserData = func() []lifecycle.EndUserHolder { return c.EndUserData }
+
 	if c.Stores.Effects != nil {
 		c.Stores.Effects = disclosureEffects{Effects: c.Stores.Effects, checkRetry: c.Service.AuthorizeEffectRetry}
 		c.Service.Effects = c.Stores.Effects

@@ -8,9 +8,11 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/lifecycle"
 	"yanshi/internal/node"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/session"
@@ -174,5 +176,55 @@ func TestReapRetriesRecoverableStopErrors(t *testing.T) {
 				t.Fatalf("not retried after idle period: %v", ids)
 			}
 		})
+	}
+}
+
+func TestWithdrawnStepClearsLateActivity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	const sid, eu = "ses_v1_000_000_withdrawn", "user"
+	id := sandbox.NodeID(sid)
+	clk := clock.NewFake(time.Unix(1000, 0))
+	stores := app.Memory(clk)
+	core := app.NewCore(stores, app.Options{Clock: clk})
+	if err := core.Store.Commit(ctx, &session.State{SessionID: sid}, &v1.Event{Payload: &v1.Event_SessionCreated{
+		SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: eu, Agent: &v1.AgentRef{Name: "a", Version: "1"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	inv := &v1.Invoke{SessionId: sid, RunId: "r", CallId: "c", Capability: "run_python", ArgumentsJson: `{"code":"pass"}`}
+	router := &sandbox.Router{Hub: core.Hub, Queue: stores.SandboxQueue}
+	if err := router.Dispatch(ctx, eu, id, inv, workqueue.Class{}); err != nil {
+		t.Fatal(err)
+	}
+	provider := sandbox.NewFake()
+	j := core.Janitor("j", provider, nil, 0)
+	provider.ExecFunc = func(opCtx context.Context, _ string, _ sandbox.ExecRequest) (*sandbox.ExecResult, error) {
+		if _, err := stores.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", RequestedAt: clk.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := stores.JanitorQueue.Enqueue(ctx, sid, workqueue.Class{}); err != nil {
+			t.Fatal(err)
+		}
+		if did, err := j.Step(ctx); !did || err != nil {
+			t.Fatalf("Janitor Step = %v, %v", did, err)
+		}
+		// 已在途的活跃写入落盘，随后执行方观察到 Inbox 已被撤回。
+		if err := stores.Activity.Touch(ctx, id, clk.Now()); err != nil {
+			t.Fatal(err)
+		}
+		<-opCtx.Done()
+		if ctx.Err() != nil {
+			t.Fatal("execution did not observe Inbox withdrawal")
+		}
+		return nil, opCtx.Err()
+	}
+	c := &sandbox.Controller{ID: "c", Hub: core.Hub, Provider: provider, Queue: stores.SandboxQueue,
+		Activity: stores.Activity, Ledger: stores.Ledger, Clock: clk}
+	if did, err := c.Step(ctx); !did || err != nil {
+		t.Fatalf("controller Step = %v, %v", did, err)
+	}
+	if has, err := stores.Activity.(*sandbox.MemActivity).Contains(ctx, id); has || err != nil {
+		t.Fatalf("withdrawn step left sandbox activity: %v, %v", has, err)
 	}
 }

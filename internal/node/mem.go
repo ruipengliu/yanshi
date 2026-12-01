@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/clock"
 )
 
@@ -25,10 +26,18 @@ type MemDirectory struct {
 	mu    sync.Mutex
 	nodes map[nodeKey]*Info
 	gens  map[nodeKey]uint64
+	inbox *MemInbox
 }
 
 func NewMemDirectory(c clock.Clock) *MemDirectory {
 	return &MemDirectory{Clock: c, nodes: map[nodeKey]*Info{}, gens: map[nodeKey]uint64{}}
+}
+
+// NewMemStores 让注销在清除设备登记时一并清除其 Inbox。
+func NewMemStores(c clock.Clock) (*MemDirectory, *MemInbox) {
+	d, in := NewMemDirectory(c), NewMemInbox()
+	d.inbox = in
+	return d, in
 }
 
 func (d *MemDirectory) Register(_ context.Context, info Info) (string, uint64, error) {
@@ -100,61 +109,84 @@ func (d *MemDirectory) List(_ context.Context, scope Scope) ([]*Info, error) {
 
 // MemInbox 是 Inbox 的进程内实现。
 type MemInbox struct {
-	mu    sync.Mutex
-	boxes map[nodeKey]*box
+	mu      sync.Mutex
+	boxes   map[nodeKey]*box
+	waiters map[nodeKey]*inboxWaiters
 }
 
 type box struct {
 	items   []*v1.Invoke
 	version uint64
+}
+
+type inboxWaiters struct {
 	changed chan struct{}
+	count   int
 }
 
-func NewMemInbox() *MemInbox { return &MemInbox{boxes: map[nodeKey]*box{}} }
+func NewMemInbox() *MemInbox {
+	return &MemInbox{boxes: map[nodeKey]*box{}, waiters: map[nodeKey]*inboxWaiters{}}
+}
 
-func (m *MemInbox) box(id nodeKey) *box {
-	b := m.boxes[id]
-	if b == nil {
-		b = &box{changed: make(chan struct{})}
-		m.boxes[id] = b
+// notify 唤醒当前等待者。等待中的键与 Inbox 数据分开，取消后也会释放。
+func (m *MemInbox) notify(key nodeKey) {
+	if w := m.waiters[key]; w != nil {
+		close(w.changed)
+		delete(m.waiters, key)
 	}
-	return b
-}
-
-func (b *box) bump() {
-	b.version++
-	close(b.changed)
-	b.changed = make(chan struct{})
 }
 
 func (m *MemInbox) Put(_ context.Context, endUser, nodeID string, inv *v1.Invoke) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	b := m.box(nodeKey{endUser, nodeID})
+	key := nodeKey{endUser, nodeID}
+	b := m.boxes[key]
+	if b == nil {
+		b = &box{}
+		m.boxes[key] = b
+	}
 	for i, it := range b.items {
 		if it.GetCallId() == inv.GetCallId() {
 			if Extends(it, inv) {
 				b.items[i] = proto.Clone(inv).(*v1.Invoke)
-				b.bump()
+				b.version++
+				m.notify(key)
 			}
 			return nil
 		}
 	}
 	b.items = append(b.items, proto.Clone(inv).(*v1.Invoke))
-	b.bump()
+	b.version++
+	m.notify(key)
 	return nil
 }
 
 func (m *MemInbox) Remove(_ context.Context, endUser, nodeID, callID string) error {
+	return m.remove(endUser, nodeID, callID, false)
+}
+
+func (m *MemInbox) RemoveAndDropEmptyVersion(_ context.Context, endUser, nodeID, callID string) error {
+	return m.remove(endUser, nodeID, callID, true)
+}
+
+func (m *MemInbox) remove(endUser, nodeID, callID string, dropEmptyVersion bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	b := m.box(nodeKey{endUser, nodeID})
-	for i, it := range b.items {
-		if it.GetCallId() == callID {
-			b.items = append(b.items[:i], b.items[i+1:]...)
-			b.bump()
-			return nil
-		}
+	key := nodeKey{endUser, nodeID}
+	b := m.boxes[key]
+	if b == nil {
+		return nil
+	}
+	i := slices.IndexFunc(b.items, func(it *v1.Invoke) bool { return it.GetCallId() == callID })
+	if i >= 0 {
+		b.items = slices.Delete(b.items, i, i+1)
+	}
+	if dropEmptyVersion && len(b.items) == 0 {
+		delete(m.boxes, key)
+		m.notify(key)
+	} else if i >= 0 {
+		b.version++
+		m.notify(key)
 	}
 	return nil
 }
@@ -162,23 +194,41 @@ func (m *MemInbox) Remove(_ context.Context, endUser, nodeID, callID string) err
 func (m *MemInbox) Pending(_ context.Context, endUser, nodeID string) ([]*v1.Invoke, uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	b := m.box(nodeKey{endUser, nodeID})
+	b := m.boxes[nodeKey{endUser, nodeID}]
+	if b == nil {
+		return nil, 0, nil
+	}
 	return slices.Clone(b.items), b.version, nil
 }
 
 func (m *MemInbox) Wait(ctx context.Context, endUser, nodeID string, version uint64) error {
 	m.mu.Lock()
-	b := m.box(nodeKey{endUser, nodeID})
-	if b.version != version {
+	key := nodeKey{endUser, nodeID}
+	var current uint64
+	if b := m.boxes[key]; b != nil {
+		current = b.version
+	}
+	if current != version {
 		m.mu.Unlock()
 		return nil
 	}
-	ch := b.changed
+	w := m.waiters[key]
+	if w == nil {
+		w = &inboxWaiters{changed: make(chan struct{})}
+		m.waiters[key] = w
+	}
+	w.count++
 	m.mu.Unlock()
 	select {
 	case <-ctx.Done():
+		m.mu.Lock()
+		w.count--
+		if w.count == 0 && m.waiters[key] == w {
+			delete(m.waiters, key)
+		}
+		m.mu.Unlock()
 		return ctx.Err()
-	case <-ch:
+	case <-w.changed:
 		return nil
 	}
 }
@@ -186,32 +236,72 @@ func (m *MemInbox) Wait(ctx context.Context, endUser, nodeID string, version uin
 func (m *MemInbox) RemoveSession(_ context.Context, endUser, sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	sandboxID := capname.SandboxNodeID(sessionID)
 	for key, b := range m.boxes {
 		if endUser != "" && key.endUser != endUser {
 			continue
 		}
-		kept := b.items[:0:0]
-		for _, it := range b.items {
-			if it.GetSessionId() != sessionID {
-				kept = append(kept, it)
-			}
+		if key.nodeID == sandboxID {
+			delete(m.boxes, key)
+			m.notify(key)
+			continue
 		}
-		if len(kept) != len(b.items) {
-			b.items = kept
-			b.bump()
+		before := len(b.items)
+		b.items = slices.DeleteFunc(b.items, func(it *v1.Invoke) bool { return it.GetSessionId() == sessionID })
+		if len(b.items) != before {
+			b.version++
+			m.notify(key)
 		}
 	}
 	return nil
 }
 
+// HasSandboxInbox 报告独占 Inbox 是否还有调用或版本，供删除不变量检查。
+func (m *MemInbox) HasSandboxInbox(_ context.Context, sessionID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	id := capname.SandboxNodeID(sessionID)
+	for key := range m.boxes {
+		if key.nodeID == id {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// HasEndUser 报告 Inbox 是否仍保存该 EndUser 的键，供删除不变量检查。
+func (m *MemInbox) HasEndUser(_ context.Context, endUser string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for key := range m.boxes {
+		if key.endUser == endUser {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (d *MemDirectory) DeleteScope(_ context.Context, scope Scope) ([]string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.inbox != nil {
+		d.inbox.mu.Lock()
+		defer d.inbox.mu.Unlock()
+	}
 	var ids []string
 	for id, n := range d.nodes {
 		if n.Scope == scope {
 			ids = append(ids, id.nodeID)
 			delete(d.nodes, id)
+			delete(d.gens, id)
+		}
+	}
+	if d.inbox != nil {
+		for id := range d.inbox.boxes {
+			if id.endUser == scope.EndUser && d.nodes[id] == nil && !capname.IsSandboxNode(id.nodeID) {
+				delete(d.inbox.boxes, id)
+				d.inbox.notify(id)
+			}
 		}
 	}
 	sort.Strings(ids)

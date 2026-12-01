@@ -85,7 +85,9 @@ type Service struct {
 
 	// 生命周期（docs/design/m2-session-lifecycle.md）：Index 与 Deletions 为 nil 时不维护索引、
 	// 不支持删除；Janitor 是清理队列，关闭与删除后入队由 Janitor 回收资源。
-	Index            lifecycle.Index
+	Index lifecycle.Index
+	// EndUserData 返回与 Janitor 复扫共用的清理登记。
+	EndUserData      func() []lifecycle.EndUserHolder
 	Deletions        lifecycle.Deletions
 	Janitor          workqueue.Queue
 	CallPresence     presence.Store
@@ -1026,8 +1028,7 @@ func (s *Service) markDeletion(ctx context.Context, sessionID, businessLine, rea
 	return errors.Join(blockErr, s.enqueueJanitor(ctx, sessionID, businessLine))
 }
 
-// DeleteEndUser 删除 EndUser 在业务线下的全部 Session，并由 removers 删除其余用户数据（Node 登记、
-// Memory 与 Grant 等），返回删除请求 ID。先写 EndUser 屏障，写入方复查并撤回迟到的数据。
+// DeleteEndUser 先写删除屏障，再清理该业务线下的 Session 与登记的 EndUser 数据，返回删除请求 ID。
 func (s *Service) DeleteEndUser(ctx context.Context, businessLine, endUser string, removers ...UserDataRemover) (string, error) {
 	if s.Index == nil || s.Deletions == nil {
 		return "", fmt.Errorf("%w: deletion is not configured", ErrInvalid)
@@ -1057,22 +1058,32 @@ func (s *Service) DeleteEndUser(ctx context.Context, businessLine, endUser strin
 			return "", err
 		}
 	}
-	if s.Tiers != nil {
-		if err := s.Tiers.Delete(ctx, businessLine, endUser); err != nil {
-			return "", err
+	if s.EndUserData != nil {
+		for _, h := range s.EndUserData() {
+			if err := h.Delete(ctx, businessLine, endUser); err != nil {
+				return "", fmt.Errorf("delete %s: %w", h.Name, err)
+			}
+		}
+	} else {
+		// 保留独立装配 Service 时的固定清理。
+		if s.Tiers != nil {
+			if err := s.Tiers.Delete(ctx, businessLine, endUser); err != nil {
+				return "", err
+			}
+		}
+		for _, r := range []UserDataRemover{s.Consents, s.Revocations, s.Budgets} {
+			if r != nil {
+				if err := r.DeleteEndUser(ctx, businessLine, endUser); err != nil {
+					return "", err
+				}
+			}
 		}
 	}
-	if s.Consents != nil {
-		if err := s.Consents.DeleteEndUser(ctx, businessLine, endUser); err != nil {
-			return "", err
-		}
-	}
-	for _, r := range append([]UserDataRemover{s.Revocations, s.Budgets}, removers...) {
-		if r == nil {
-			continue
-		}
-		if err := r.DeleteEndUser(ctx, businessLine, endUser); err != nil {
-			return "", err
+	for _, r := range removers {
+		if r != nil {
+			if err := r.DeleteEndUser(ctx, businessLine, endUser); err != nil {
+				return "", err
+			}
 		}
 	}
 	if err := s.Deletions.SealEndUser(ctx, b); err != nil {

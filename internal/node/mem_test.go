@@ -15,3 +15,9 @@ func TestMemDirectory(t *testing.T) {
 func TestMemInbox(t *testing.T) {
 	nodetest.RunInbox(t, func(*testing.T) node.Inbox { return node.NewMemInbox() })
 }
+
+func TestMemDeletion(t *testing.T) {
+	nodetest.RunDeletion(t, func(_ *testing.T, c clock.Clock) (node.Directory, node.Inbox) {
+		return node.NewMemStores(c)
+	})
+}

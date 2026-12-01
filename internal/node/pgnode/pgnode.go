@@ -12,21 +12,26 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/clock"
 	"yanshi/internal/node"
 	"yanshi/internal/pg"
 )
 
 type Directory struct {
-	pool  *pgxpool.Pool
-	clock clock.Clock
+	pool     *pgxpool.Pool
+	notifier *pg.Notifier
+	clock    clock.Clock
 }
 
-func NewDirectory(pool *pgxpool.Pool, c clock.Clock) *Directory {
-	return &Directory{pool: pool, clock: c}
+func NewDirectory(pool *pgxpool.Pool, n *pg.Notifier, c clock.Clock) *Directory {
+	return &Directory{pool: pool, notifier: n, clock: c}
 }
 
 var _ node.Directory = (*Directory)(nil)
+
+const lockEndUserInbox = `SELECT pg_advisory_xact_lock(hashtextextended('yanshi:node-inbox:' || $1::text, 0))`
+const lockEndUserInboxShared = `SELECT pg_advisory_xact_lock_shared(hashtextextended('yanshi:node-inbox:' || $1::text, 0))`
 
 func (d *Directory) Register(ctx context.Context, info node.Info) (string, uint64, error) {
 	caps, err := proto.Marshal(&v1.CapabilitySet{Capabilities: info.Capabilities})
@@ -39,6 +44,9 @@ func (d *Directory) Register(ctx context.Context, info node.Info) (string, uint6
 		var label string
 		var gen int64
 		err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, lockEndUserInboxShared, info.Scope.EndUser); err != nil {
+				return err
+			}
 			var bl, user string
 			err := tx.QueryRow(ctx, `SELECT business_line, end_user FROM nodes WHERE end_user = $1 AND node_id = $2 FOR UPDATE`, info.Scope.EndUser, info.NodeID).Scan(&bl, &user)
 			switch {
@@ -152,13 +160,16 @@ func NewInbox(pool *pgxpool.Pool, n *pg.Notifier) *Inbox { return &Inbox{pool: p
 
 var _ node.Inbox = (*Inbox)(nil)
 
-// bump 在同一事务内递增版本并发出通知。
-func (in *Inbox) bump(ctx context.Context, tx pgx.Tx, endUser, nodeID string) error {
+// bumpExisting 只更新已有版本，避免迟到的撤回重建已清除的键。
+func (in *Inbox) bumpExisting(ctx context.Context, tx pgx.Tx, endUser, nodeID string) error {
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO inbox_versions (node_id, end_user, version) VALUES ($1, $2, 1)
-		ON CONFLICT (end_user, node_id) DO UPDATE SET version = inbox_versions.version + 1`, nodeID, endUser); err != nil {
+		UPDATE inbox_versions SET version = version + 1 WHERE end_user = $1 AND node_id = $2`, endUser, nodeID); err != nil {
 		return err
 	}
+	return in.notify(ctx, tx, endUser, nodeID)
+}
+
+func (in *Inbox) notify(ctx context.Context, tx pgx.Tx, endUser, nodeID string) error {
 	key := inboxKey(endUser, nodeID)
 	_, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, in.notifier.Channel(pg.TopicInbox, key), key)
 	return err
@@ -170,6 +181,9 @@ func (in *Inbox) Put(ctx context.Context, endUser, nodeID string, inv *v1.Invoke
 		return err
 	}
 	return pgx.BeginFunc(ctx, in.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockEndUserInboxShared, endUser); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO inbox (node_id, call_id, data, ord, session_id, end_user) VALUES ($1, $2, $3, nextval('inbox_seq'), $4, $5)
 			ON CONFLICT DO NOTHING`, nodeID, inv.GetCallId(), b, inv.GetSessionId(), endUser)
@@ -197,17 +211,49 @@ func (in *Inbox) Put(ctx context.Context, endUser, nodeID string, inv *v1.Invoke
 				return err
 			}
 		}
-		return in.bump(ctx, tx, endUser, nodeID)
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO inbox_versions (node_id, end_user, version) VALUES ($1, $2, 1)
+			ON CONFLICT (end_user, node_id) DO UPDATE SET version = inbox_versions.version + 1`, nodeID, endUser); err != nil {
+			return err
+		}
+		return in.notify(ctx, tx, endUser, nodeID)
 	})
 }
 
 func (in *Inbox) Remove(ctx context.Context, endUser, nodeID, callID string) error {
+	return in.remove(ctx, endUser, nodeID, callID, false)
+}
+
+func (in *Inbox) RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error {
+	return in.remove(ctx, endUser, nodeID, callID, true)
+}
+
+func (in *Inbox) remove(ctx context.Context, endUser, nodeID, callID string, dropEmptyVersion bool) error {
 	return pgx.BeginFunc(ctx, in.pool, func(tx pgx.Tx) error {
+		if dropEmptyVersion {
+			if _, err := tx.Exec(ctx, lockEndUserInbox, endUser); err != nil {
+				return err
+			}
+		}
 		tag, err := tx.Exec(ctx, `DELETE FROM inbox WHERE node_id = $1 AND call_id = $2 AND end_user = $3`, nodeID, callID, endUser)
-		if err != nil || tag.RowsAffected() == 0 {
+		if err != nil {
 			return err
 		}
-		return in.bump(ctx, tx, endUser, nodeID)
+		if dropEmptyVersion {
+			dropped, err := tx.Exec(ctx, `
+				DELETE FROM inbox_versions WHERE end_user = $1 AND node_id = $2
+				AND NOT EXISTS (SELECT 1 FROM inbox WHERE end_user = $1 AND node_id = $2)`, endUser, nodeID)
+			if err != nil {
+				return err
+			}
+			if dropped.RowsAffected() > 0 {
+				return in.notify(ctx, tx, endUser, nodeID)
+			}
+		}
+		if tag.RowsAffected() > 0 {
+			return in.bumpExisting(ctx, tx, endUser, nodeID)
+		}
+		return nil
 	})
 }
 
@@ -247,7 +293,7 @@ func (in *Inbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v1.Inv
 }
 
 func (in *Inbox) Wait(ctx context.Context, endUser, nodeID string, version uint64) error {
-	return in.notifier.WaitFor(ctx, pg.TopicInbox, inboxKey(endUser, nodeID), func(ctx context.Context) (bool, error) {
+	return in.notifier.WaitForNotification(ctx, pg.TopicInbox, inboxKey(endUser, nodeID), func(ctx context.Context) (bool, error) {
 		v, err := in.version(ctx, in.pool, endUser, nodeID)
 		return v != version, err
 	})
@@ -259,9 +305,13 @@ func inboxKey(endUser, nodeID string) string {
 }
 
 func (in *Inbox) RemoveSession(ctx context.Context, endUser, sessionID string) error {
+	sandboxID := capname.SandboxNodeID(sessionID)
 	if endUser == "" {
-		// 索引与日志已删后的重试只能从投递副本恢复归属；扫描不持事务，删除逐 EndUser 执行。
-		rows, err := in.pool.Query(ctx, `SELECT DISTINCT end_user FROM inbox WHERE session_id = $1 ORDER BY end_user`, sessionID)
+		// 仅在 Session 索引已删的离线恢复中按 Node ID 扫描版本表，删除逐 EndUser 执行。
+		rows, err := in.pool.Query(ctx, `
+			SELECT end_user FROM inbox WHERE session_id = $1 OR node_id = $2
+			UNION SELECT end_user FROM inbox_versions WHERE node_id = $2
+			ORDER BY end_user`, sessionID, sandboxID)
 		if err != nil {
 			return err
 		}
@@ -277,7 +327,10 @@ func (in *Inbox) RemoveSession(ctx context.Context, endUser, sessionID string) e
 		return nil
 	}
 	return pgx.BeginFunc(ctx, in.pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `DELETE FROM inbox WHERE session_id = $1 AND end_user = $2 RETURNING node_id`, sessionID, endUser)
+		if _, err := tx.Exec(ctx, lockEndUserInbox, endUser); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `DELETE FROM inbox WHERE end_user = $2 AND (session_id = $1 OR node_id = $3) RETURNING node_id`, sessionID, endUser, sandboxID)
 		if err != nil {
 			return err
 		}
@@ -287,21 +340,89 @@ func (in *Inbox) RemoveSession(ctx context.Context, endUser, sessionID string) e
 		}
 		slices.Sort(nodes)
 		for _, n := range slices.Compact(nodes) {
-			if err := in.bump(ctx, tx, endUser, n); err != nil {
+			if n == sandboxID {
+				continue
+			}
+			if err := in.bumpExisting(ctx, tx, endUser, n); err != nil {
 				return err
 			}
 		}
-		return nil
+		tag, err := tx.Exec(ctx, `DELETE FROM inbox_versions WHERE end_user = $1 AND node_id = $2`, endUser, sandboxID)
+		if err != nil || (tag.RowsAffected() == 0 && !slices.Contains(nodes, sandboxID)) {
+			return err
+		}
+		return in.notify(ctx, tx, endUser, sandboxID)
 	})
 }
 
+// HasSandboxInbox 报告实际库是否还保存该 Session 的独占 Inbox，供删除不变量检查。
+func (in *Inbox) HasSandboxInbox(ctx context.Context, sessionID string) (bool, error) {
+	var has bool
+	err := in.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM inbox WHERE node_id = $1)
+		    OR EXISTS (SELECT 1 FROM inbox_versions WHERE node_id = $1)`, capname.SandboxNodeID(sessionID)).Scan(&has)
+	return has, err
+}
+
+// HasEndUser 报告实际库是否还保存该 EndUser 的 Inbox 调用或版本，供删除不变量检查。
+func (in *Inbox) HasEndUser(ctx context.Context, endUser string) (bool, error) {
+	var has bool
+	err := in.pool.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM inbox WHERE end_user = $1)
+		    OR EXISTS (SELECT 1 FROM inbox_versions WHERE end_user = $1)`, endUser).Scan(&has)
+	return has, err
+}
+
 func (d *Directory) DeleteScope(ctx context.Context, scope node.Scope) ([]string, error) {
-	rows, err := d.pool.Query(ctx, `DELETE FROM nodes WHERE business_line = $1 AND end_user = $2 RETURNING node_id`,
-		scope.BusinessLine, scope.EndUser)
-	if err != nil {
-		return nil, err
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	slices.Sort(ids)
+	var ids []string
+	err := pg.InTx(ctx, d.pool, func(tx pgx.Tx) error {
+		// 与登记、Inbox 写入串行，以便同一轮取到待清除的完整键集合。
+		if _, err := tx.Exec(ctx, lockEndUserInbox, scope.EndUser); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `DELETE FROM nodes WHERE business_line = $1 AND end_user = $2 RETURNING node_id`,
+			scope.BusinessLine, scope.EndUser)
+		if err != nil {
+			return err
+		}
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		slices.Sort(ids)
+		// 版本行不带业务线。保留仍有登记的其他业务线设备，清除已经失去归属的设备 Inbox。
+		rows, err = tx.Query(ctx, `
+			SELECT node_id FROM inbox WHERE end_user = $1 AND NOT starts_with(node_id, $2)
+			UNION SELECT node_id FROM inbox_versions WHERE end_user = $1 AND NOT starts_with(node_id, $2)
+			EXCEPT SELECT node_id FROM nodes WHERE end_user = $1
+			ORDER BY node_id`, scope.EndUser, capname.SandboxNodePrefix)
+		if err != nil {
+			return err
+		}
+		targets, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if len(targets) == 0 {
+			return nil
+		}
+		for _, sql := range []string{
+			`DELETE FROM inbox WHERE end_user = $1 AND node_id = ANY($2)`,
+			`DELETE FROM inbox_versions WHERE end_user = $1 AND node_id = ANY($2)`,
+		} {
+			if _, err := tx.Exec(ctx, sql, scope.EndUser, targets); err != nil {
+				return err
+			}
+		}
+		channels, keys := make([]string, 0, len(targets)), make([]string, 0, len(targets))
+		for _, id := range targets {
+			key := inboxKey(scope.EndUser, id)
+			channels = append(channels, d.notifier.Channel(pg.TopicInbox, key))
+			keys = append(keys, key)
+		}
+		_, err = tx.Exec(ctx, `SELECT pg_notify(channel, payload)
+			FROM unnest($1::text[], $2::text[]) AS n(channel, payload)`, channels, keys)
+		return err
+	})
 	return ids, err
 }

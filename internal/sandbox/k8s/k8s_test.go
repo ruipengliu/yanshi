@@ -20,11 +20,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 
+	"yanshi/internal/app"
+	"yanshi/internal/artifact"
 	"yanshi/internal/artifact/fsblob"
 	"yanshi/internal/clock"
+	"yanshi/internal/lifecycle"
 	"yanshi/internal/metrics"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/sandbox/sandboxtest"
+	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
 )
 
@@ -882,6 +886,112 @@ func TestExecStopRetriesVersionConflict(t *testing.T) {
 			}
 			if f.po.Metadata.UID != wantUID || len(f.deletes) != wantDeletes {
 				t.Fatalf("remaining UID=%q delete attempts=%v", f.po.Metadata.UID, f.deletes)
+			}
+		})
+	}
+}
+
+// archiveCommitGate 先消费完整归档，再在对象提交前让 Janitor 完成删除。
+type archiveCommitGate struct {
+	artifact.BlobStore
+	beforeCommit func()
+	result       error
+}
+
+func (b archiveCommitGate) Put(ctx context.Context, key string, r io.Reader) error {
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	b.beforeCommit()
+	if err := b.BlobStore.Put(ctx, key, bytes.NewReader(data)); err != nil {
+		return err
+	}
+	return b.result
+}
+
+func TestReapArchiveAfterFinalDestroy(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"success", nil}, {"conflict", sandbox.ErrStopConflict}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			const sid = "ses_v1_000_000_archive"
+			id := sandbox.NodeID(sid)
+			clk := clock.NewFake(time.Unix(1000, 0))
+			stores := app.Memory(clk)
+			core := app.NewCore(stores, app.Options{Clock: clk})
+			var destroyed atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/exec"):
+					conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{execProtocol}})
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.CloseNow()
+					if err := conn.Write(r.Context(), websocket.MessageBinary, []byte{chStdout, 'x'}); err != nil {
+						t.Error(err)
+						return
+					}
+					_ = conn.Write(r.Context(), websocket.MessageBinary, append([]byte{chError}, []byte(`{"status":"Success"}`)...))
+					_ = conn.Close(websocket.StatusNormalClosure, "")
+				case r.Method == http.MethodDelete:
+					if destroyed.Swap(true) {
+						http.NotFound(w, r)
+					}
+				case destroyed.Load():
+					http.NotFound(w, r)
+				default:
+					_, _ = io.WriteString(w, `{"metadata":{"name":"`+podName(id)+`","uid":"pod","resourceVersion":"1","annotations":{"yanshi.io/restored":"true"}},"status":{"phase":"Running","containerStatuses":[{"name":"sandbox","state":{"running":{}}}]}}`)
+				}
+			}))
+			defer server.Close()
+			client, err := NewClient(Config{API: server.URL, Namespace: "ns"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			blobs := artifact.NewMemBlobs()
+			provider := &Provider{Client: client}
+			j := core.Janitor("j", provider, nil, 0)
+			committed := false
+			provider.Blobs = archiveCommitGate{BlobStore: blobs, result: tc.err, beforeCommit: func() {
+				if _, err := stores.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", RequestedAt: clk.Now()}); err != nil {
+					t.Fatal(err)
+				}
+				if err := stores.JanitorQueue.Enqueue(ctx, sid, workqueue.Class{}); err != nil {
+					t.Fatal(err)
+				}
+				if did, err := j.Step(ctx); err != nil || !did {
+					t.Fatalf("Janitor Step = %v, %v", did, err)
+				}
+				if tomb, err := stores.Deletions.Get(ctx, sid); err != nil || tomb.CompletedAt.IsZero() || !destroyed.Load() {
+					t.Fatalf("Janitor did not finish Destroy before commit: %v, %v", tomb, err)
+				}
+				committed = true
+			}}
+			if err := stores.Activity.Touch(ctx, id, clk.Now()); err != nil {
+				t.Fatal(err)
+			}
+			clk.Advance(time.Hour)
+			c := &sandbox.Controller{Hub: core.Hub, Provider: provider, Activity: stores.Activity, Clock: clk}
+			if err := c.Reap(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if !committed {
+				t.Fatal("archive never reached the commit gate")
+			}
+			if r, err := blobs.Get(ctx, blobKey(id)); !errors.Is(err, artifact.ErrNotFound) {
+				if r != nil {
+					r.Close()
+				}
+				t.Errorf("late workspace archive survived: %v", err)
+			}
+			if has, err := stores.Activity.(*sandbox.MemActivity).Contains(ctx, id); has || err != nil {
+				t.Errorf("sandbox activity survived: %v, %v", has, err)
 			}
 		})
 	}

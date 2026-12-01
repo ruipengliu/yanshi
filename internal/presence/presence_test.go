@@ -47,7 +47,7 @@ func TestPutOnDeletedSessionIsWithdrawn(t *testing.T) {
 	if err := svc.Put(ctx, &presence.Entry{SessionID: "ses_v1_000_000_s1", ConnID: "c", Expires: t0.Add(time.Minute)}); err != nil {
 		t.Fatal(err)
 	}
-	if store.HasSession("ses_v1_000_000_s1") {
+	if has, err := store.HasSessionData(ctx, "ses_v1_000_000_s1"); has || err != nil {
 		t.Fatal("presence of a deleted session was kept")
 	}
 }

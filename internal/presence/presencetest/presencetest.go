@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/lifecycle"
 	"yanshi/internal/presence"
 )
 
@@ -230,4 +231,31 @@ func Run(t *testing.T, newStore func(t *testing.T) presence.Store) {
 			t.Fatal("deleting the session did not wake waiters")
 		}
 	})
+
+	t.Run("LateWriteAndDisconnectAfterDelete", func(t *testing.T) {
+		s := newStore(t)
+		const sid = "ses_v1_000_000_late"
+		e := entry(sid, "c")
+		if err := s.Put(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		dels := lifecycle.NewMemDeletions()
+		if _, err := dels.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", RequestedAt: t0}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.DeleteSession(ctx, sid); err != nil {
+			t.Fatal(err)
+		}
+		svc := &presence.Service{Store: s, Deletions: dels}
+		if err := svc.Put(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Remove(ctx, sid, e.ConnID); err != nil {
+			t.Fatal(err)
+		}
+		if rows, v := list(t, s, sid, t0); len(rows) != 0 || v != 0 {
+			t.Fatalf("late write or disconnect left %d entries, version %d", len(rows), v)
+		}
+	})
+
 }

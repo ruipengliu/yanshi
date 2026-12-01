@@ -147,6 +147,16 @@ func (x routedInbox) Remove(ctx context.Context, endUser, nodeID, callID string)
 	return s.Inbox.Remove(ctx, endUser, nodeID, callID)
 }
 
+func (x routedInbox) RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, endUser)
+	if err != nil {
+		return err
+	}
+	return s.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, nodeID, callID)
+}
+
 func (x routedInbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v1.Invoke, uint64, error) {
 	ctx, cancel := x.r.attempt(ctx)
 	defer cancel()

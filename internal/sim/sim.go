@@ -158,11 +158,12 @@ type Stats struct {
 	// EndUserBarrierWithdrawn 是注销交错中写入被屏障撤回的次数。
 	EndUserBarrierWithdrawn int
 	// 仅统计墓碑之后真实落盘且经写后复查撤回的账本写入。
-	LateRevocationsWithdrawn, LateBudgetsWithdrawn int
-	TiersSet                                       int
-	TiersWithdrawn                                 int
-	TierWriterCrashes                              int
-	TierCrashRecoveries                            int
+	LateRevocationsWithdrawn, LateBudgetsWithdrawn                                     int
+	LateSandboxArchivesWithdrawn, EndUserGraceDataSwept, DeletedSessionVersionsChecked int
+	TiersSet                                                                           int
+	TiersWithdrawn                                                                     int
+	TierWriterCrashes                                                                  int
+	TierCrashRecoveries                                                                int
 	// 健康信息的单独同意（ADR-0022 修订）随档位场景开启：登记次数，注销交错中登记被屏障撤回的次数。
 	ConsentsSet, ConsentsWithdrawn int
 	// 灰度：撤回版本后在下一个 Run 切换到稳定版本的次数。

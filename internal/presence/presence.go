@@ -53,11 +53,11 @@ type Store interface {
 	Put(ctx context.Context, e *Entry) error
 	// Touch 只续期已授权订阅的一个 Session，不改变版本，也不重建已撤下的记录。
 	Touch(ctx context.Context, sessionID, connID string, expires time.Time) error
-	// Remove 删除一条记录；记录存在时版本递增。
+	// Remove 删除一条记录；可见记录移除时递增已有版本并通知。
 	Remove(ctx context.Context, sessionID, connID string) error
 	// List 返回 Session 中 Expires 晚于 now 的记录（按 ConnID 排序）与当前版本。
 	List(ctx context.Context, sessionID string, now time.Time) ([]*Entry, uint64, error)
-	// Wait 阻塞直到版本不再等于 version，或 ctx 结束。
+	// Wait 阻塞直到收到变化通知、发现版本号已变化或 ctx 结束。
 	Wait(ctx context.Context, sessionID string, version uint64) error
 	// DeleteSession 删除 Session 的全部记录（ADR-0015）。
 	DeleteSession(ctx context.Context, sessionID string) error

@@ -156,7 +156,7 @@ func (w *World) deleteWithLedgerWrite(user string, budget bool) error {
 	w.endUserWriteBefore = w.tierRNG.IntN(2) == 0
 	w.lateLedgerWrite = false
 	w.endUserWriteHook = func() error {
-		_, err := w.svc.DeleteEndUser(ctx, "bl", user, w.hub, w.memories, w.usage, w.push)
+		_, err := w.svc.DeleteEndUser(ctx, "bl", user)
 		return err
 	}
 	defer func() { w.endUserWriteHook = nil }()
@@ -251,7 +251,7 @@ func (w *World) deleteWithEndUserWrite(user string) error {
 	}
 	ctx := context.Background()
 	remove := func() error {
-		_, err := w.svc.DeleteEndUser(ctx, "bl", user, w.hub, w.memories, w.usage, w.push)
+		_, err := w.svc.DeleteEndUser(ctx, "bl", user)
 		return err
 	}
 	// 注销发生在存储落盘之前或之后；第三种顺序覆盖注销返回后新到达的请求。
@@ -310,7 +310,7 @@ func (w *World) deleteWithEndUserWrite(user string) error {
 func (w *World) deleteWithTierWrite(user string, crash bool) error {
 	ctx := context.Background()
 	remove := func() error {
-		_, err := w.svc.DeleteEndUser(ctx, "bl", user, w.hub, w.memories, w.usage, w.push)
+		_, err := w.svc.DeleteEndUser(ctx, "bl", user)
 		return err
 	}
 	// 崩溃固定发生在首次清理之后落盘，其他写入顺序独立于旧场景抽样。
@@ -356,7 +356,7 @@ func (w *World) deleteWithTierWrite(user string, crash bool) error {
 func (w *World) deleteWithConsentWrite(user string) error {
 	ctx := context.Background()
 	remove := func() error {
-		_, err := w.svc.DeleteEndUser(ctx, "bl", user, w.hub, w.memories, w.usage, w.push)
+		_, err := w.svc.DeleteEndUser(ctx, "bl", user)
 		return err
 	}
 	switch w.tierRNG.IntN(3) {
@@ -409,6 +409,9 @@ func (w *World) checkEndUserDeleted(final bool) error {
 			if ok, err := w.consented(user); err != nil || ok {
 				return errors.New("invariant: consent survived removal of account deletion barrier")
 			}
+			if err := w.checkEndUserHolders(ctx, user); err != nil {
+				return err
+			}
 			continue
 		}
 		if err != nil {
@@ -431,17 +434,39 @@ func (w *World) checkEndUserDeleted(final bool) error {
 		if ids, err := w.index.IDsOf(ctx, "bl", user); err != nil || len(ids) != 0 {
 			return errors.New("invariant: deleted account still has indexed sessions")
 		}
-		if nodes, err := w.hub.Dir.List(ctx, node.Scope{BusinessLine: "bl", EndUser: user}); err != nil || len(nodes) != 0 {
-			return errors.New("invariant: deleted account still has nodes")
+		if err := w.checkEndUserHolders(ctx, user); err != nil {
+			return err
 		}
-		if devices, err := w.push.List(ctx, "bl", user); err != nil || len(devices) != 0 {
-			return errors.New("invariant: deleted account still has push devices")
+	}
+	return nil
+}
+
+func (w *World) checkEndUserHolders(ctx context.Context, user string) error {
+	for _, part := range w.stores.Shards() {
+		if nodes, err := part.Dir.List(ctx, node.Scope{BusinessLine: "bl", EndUser: user}); err != nil || len(nodes) != 0 {
+			return fmt.Errorf("invariant: deleted account still has nodes: %v", err)
 		}
-		if memories, err := w.memories.Store.List(ctx, user, []memory.Scope{{BusinessLine: "bl"}}, memory.Everything, 1); err != nil || len(memories) != 0 {
-			return errors.New("invariant: deleted account still has memories")
+		inbox := part.Inbox.(interface {
+			HasEndUser(context.Context, string) (bool, error)
+		})
+		if has, err := inbox.HasEndUser(ctx, user); err != nil || has {
+			return fmt.Errorf("invariant: deleted account still has inbox calls or versions: %v, %v", has, err)
 		}
-		if grants, err := w.memories.ListGrants(ctx, user, "bl"); err != nil || len(grants) != 0 {
-			return errors.New("invariant: deleted account still has grants")
+		if devices, err := part.Push.List(ctx, "bl", user); err != nil || len(devices) != 0 {
+			return fmt.Errorf("invariant: deleted account still has push devices: %v", err)
+		}
+		if memories, err := part.Memories.List(ctx, user, []memory.Scope{{BusinessLine: "bl"}}, memory.Everything, 1); err != nil || len(memories) != 0 {
+			return fmt.Errorf("invariant: deleted account still has memories: %v", err)
+		}
+		if grants, err := part.Grants.List(ctx, user, "bl"); err != nil || len(grants) != 0 {
+			return fmt.Errorf("invariant: deleted account still has grants: %v", err)
+		}
+		from, to := time.Unix(0, 0), w.clock.Now().Add(time.Hour)
+		if rows, err := part.Usage.Report(ctx, usage.Query{BusinessLine: "bl", EndUser: user, From: from, To: to, GroupBy: usage.ByEndUser}); err != nil || len(rows) != 0 {
+			return fmt.Errorf("invariant: deleted account still has named usage entries: %v", err)
+		}
+		if cost, err := part.Usage.Spent(ctx, "bl", user, from, to); err != nil || cost != 0 {
+			return fmt.Errorf("invariant: deleted account still has named usage totals: %v, %v", cost, err)
 		}
 	}
 	return nil

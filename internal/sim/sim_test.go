@@ -133,7 +133,7 @@ func TestSimulationWithFaults(t *testing.T) {
 	requireCoverage(t, total, "EndUserUsageIDs", "EndUserMemoryIDs", "EndUserGrantIDs", "OutboxReads", "OutboxConsumerCrashes", "OutboxRedeliveries", "OutboxConsumed", "OutboxRunCompleted", "OutboxRunFailed", "OutboxQuestions", "OutboxApprovals",
 		"OutboxBackgroundSettled", "OutboxSessionClosed", "OutboxSessionDeleted", "Runs", "Steers", "Interrupts", "Crashes", "Takeovers", "OutcomeUnknown", "Retried",
 		"NodeCrashes", "Redeliveries", "Approvals", "Denials", "Suspensions", "DeviceResults", "Timeouts",
-		"ControllerCrashes", "SandboxExecs", "Reaps", "EnqueueInterleavings", "Closes", "Deletions", "JanitorCrashes", "DeletionsCompleted", "Recalls", "MemorySaves", "Compactions", "SummaryFaults", "Overflows", "AttemptsAfterCompaction",
+		"ControllerCrashes", "SandboxExecs", "Reaps", "EnqueueInterleavings", "Closes", "Deletions", "JanitorCrashes", "DeletionsCompleted", "DeletedSessionVersionsChecked", "Recalls", "MemorySaves", "Compactions", "SummaryFaults", "Overflows", "AttemptsAfterCompaction",
 		"CreateRepliesLost", "CreateReplays", "CreateDeletionRaces", "CreateEndUserDeletionRaces",
 		"SourceBindingForgeries", "SourceBindingCrossRuns", "SourceBindingParamChanges", "SourceBindingTakeovers", "SourceBindingWithdrawals",
 		"QuotaSuspensions", "QuotaRejections", "QuotaResumes", "AccountDeletions", "EndUserBarrierWithdrawn", "AgentSwitches",

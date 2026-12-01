@@ -3,31 +3,39 @@ package node
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 
 	v1 "yanshi/gen/yanshi/v1"
 )
 
 func TestMemInboxWaiterKeyIncludesEndUser(t *testing.T) {
-	in := NewMemInbox()
-	ctx := context.Background()
-	_, _, _ = in.Pending(ctx, "a:b", "node:12")
-	in.mu.Lock()
-	changed := in.boxes[nodeKey{"a:b", "node:12"}].changed
-	in.mu.Unlock()
-	if err := in.Put(ctx, "a", "node:12", &v1.Invoke{CallId: "c"}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-changed:
-		t.Fatal("another end user signaled the waiter")
-	default:
-	}
-	if err := in.Put(ctx, "a:b", "node:12", &v1.Invoke{CallId: "c"}); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-changed:
-	default:
-		t.Fatal("own change did not signal the waiter")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		in := NewMemInbox()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- in.Wait(ctx, "a:b", "node:12", 0) }()
+		synctest.Wait()
+		if err := in.Put(ctx, "a", "node:12", &v1.Invoke{CallId: "c"}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		select {
+		case <-done:
+			t.Fatal("another end user signaled the waiter")
+		default:
+		}
+		if err := in.Put(ctx, "a:b", "node:12", &v1.Invoke{CallId: "c"}); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		default:
+			t.Fatal("own change did not signal the waiter")
+		}
+	})
 }

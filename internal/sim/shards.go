@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"yanshi/internal/app"
 	"yanshi/internal/artifact/pgartifact"
@@ -60,10 +59,8 @@ func (w *World) checkDeletedShard(ctx context.Context, s app.Stores, sid string,
 	if _, err := index.LookupSession(ctx, sid); !errors.Is(err, lifecycle.ErrNotFound) {
 		return fmt.Errorf("invariant: deleted session %s retains index: %v", sid, err)
 	}
-	if rows, _, err := s.Presence.List(ctx, sid, time.Time{}); err != nil {
+	if err := checkSessionResidue(ctx, s, sid); err != nil {
 		return err
-	} else if len(rows) > 0 {
-		return fmt.Errorf("invariant: deleted session %s retains presence", sid)
 	}
 	if has, err := s.Ledger.HasSession(sid); err != nil {
 		return err
@@ -72,14 +69,6 @@ func (w *World) checkDeletedShard(ctx context.Context, s app.Stores, sid string,
 	}
 	if err := checkDeletedEffects(ctx, s, sid, w.possibleSessionOwners(sid)...); err != nil {
 		return err
-	}
-	activity := s.Activity.(interface {
-		Contains(context.Context, string) (bool, error)
-	})
-	if has, err := activity.Contains(ctx, sandbox.NodeID(sid)); err != nil {
-		return err
-	} else if has {
-		return fmt.Errorf("invariant: deleted session %s retains sandbox activity", sid)
 	}
 	memories := s.Memories.(interface {
 		HasSourceSession(context.Context, string) (bool, error)
@@ -114,6 +103,31 @@ func (w *World) checkDeletedShard(ctx context.Context, s app.Stores, sid string,
 				}
 			}
 		}
+	}
+	return nil
+}
+
+// checkSessionResidue 直接检查实际库，空视图也可能留有版本行或沙箱活跃记录。
+func checkSessionResidue(ctx context.Context, s app.Stores, sid string) error {
+	presence := s.Presence.(interface {
+		HasSessionData(context.Context, string) (bool, error)
+	})
+	if has, err := presence.HasSessionData(ctx, sid); err != nil || has {
+		return fmt.Errorf("invariant: deleted session %s retains presence or its version: %v, %v", sid, has, err)
+	}
+	inbox := s.Inbox.(interface {
+		HasSandboxInbox(context.Context, string) (bool, error)
+	})
+	if has, err := inbox.HasSandboxInbox(ctx, sid); err != nil || has {
+		return fmt.Errorf("invariant: deleted session %s retains sandbox inbox or its version: %v, %v", sid, has, err)
+	}
+	activity := s.Activity.(interface {
+		Contains(context.Context, string) (bool, error)
+	})
+	if has, err := activity.Contains(ctx, sandbox.NodeID(sid)); err != nil {
+		return err
+	} else if has {
+		return fmt.Errorf("invariant: deleted session %s retains sandbox activity", sid)
 	}
 	return nil
 }

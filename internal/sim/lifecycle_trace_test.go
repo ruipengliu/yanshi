@@ -196,7 +196,7 @@ func (e *traceEnv) writePresence(id string) {
 			traceObs{action: fmt.Sprintf(`ordRecheck("%s")`, id), tombstone: "none", janitorStage: "SKIP_ASSERT"},
 		)
 		e.record(fmt.Sprintf(`ordWithdraw("%s")`, id), "idle")
-		if e.pres.HasSession(e.sid) {
+		if has, err := e.pres.HasSessionData(ctx, e.sid); has || err != nil {
 			e.t.Fatalf("presence of deleted session %s survived Recheck", e.sid)
 		}
 		return

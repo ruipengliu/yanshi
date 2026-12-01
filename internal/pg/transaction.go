@@ -51,3 +51,15 @@ func CheckPool(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	return nil
 }
+
+// InTx 沿用当前的同库事务；独立调用则开启事务。
+func InTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
+	tx, joined, err := Tx(ctx, pool)
+	if err != nil {
+		return err
+	}
+	if joined {
+		return fn(tx)
+	}
+	return pgx.BeginFunc(ctx, pool, fn)
+}

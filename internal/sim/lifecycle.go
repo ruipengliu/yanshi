@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"time"
 
 	"yanshi/internal/eventlog"
 	"yanshi/internal/janitor"
@@ -222,8 +221,16 @@ func (w *World) checkDeleted(final bool) error {
 					return err
 				}
 			}
-		} else if err := checkDeletedEffects(ctx, w.stores, sid, w.possibleSessionOwners(sid)...); err != nil {
-			return err
+		} else {
+			if err := checkDeletedEffects(ctx, w.stores, sid, w.possibleSessionOwners(sid)...); err != nil {
+				return err
+			}
+			if err := checkSessionResidue(ctx, w.stores, sid); err != nil {
+				return err
+			}
+		}
+		if final {
+			w.Stats.DeletedSessionVersionsChecked++
 		}
 		if q, ok := w.queue.(workqueue.Inspector); ok {
 			has, err := q.Contains(ctx, sid)
@@ -280,10 +287,6 @@ func (w *World) checkDeleted(final bool) error {
 					w.Stats.RetentionKeptMemories++
 				}
 			}
-		}
-		// 零时刻作为"现在"：连已过期、尚未清理的记录也算在内。
-		if entries, _, _ := w.presence.Store.List(ctx, sid, time.Time{}); len(entries) > 0 {
-			return fmt.Errorf("invariant: deleted session %s still has %d presence entries", sid, len(entries))
 		}
 		if exists, err := w.ledger.HasSession(sid); err != nil {
 			return err

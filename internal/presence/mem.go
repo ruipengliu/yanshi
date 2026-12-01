@@ -22,9 +22,8 @@ func NewMem() *Mem {
 
 var _ Store = (*Mem)(nil)
 
-// bump 递增版本并唤醒等待者；调用方持有锁。
-func (m *Mem) bump(sid string) {
-	m.versions[sid]++
+// notify 唤醒等待者；调用方持有锁。
+func (m *Mem) notify(sid string) {
 	if ch := m.changed[sid]; ch != nil {
 		close(ch)
 		delete(m.changed, sid)
@@ -45,7 +44,8 @@ func (m *Mem) Put(_ context.Context, e *Entry) error {
 	oldVisible := old != nil && old.Kind != KindCall
 	newVisible := cp.Kind != KindCall
 	if oldVisible != newVisible || oldVisible && !old.visible(&cp) {
-		m.bump(e.SessionID)
+		m.versions[e.SessionID]++
+		m.notify(e.SessionID)
 	}
 	return nil
 }
@@ -68,7 +68,10 @@ func (m *Mem) Remove(_ context.Context, sessionID, connID string) error {
 			delete(m.entries, sessionID)
 		}
 		if e.Kind != KindCall {
-			m.bump(sessionID)
+			if _, ok := m.versions[sessionID]; ok {
+				m.versions[sessionID]++
+			}
+			m.notify(sessionID)
 		}
 	}
 	return nil
@@ -112,7 +115,7 @@ func (m *Mem) DeleteSession(_ context.Context, sessionID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	// 先唤醒等待者，再丢掉版本号：Session 已删除，不会再有新的记录。
-	m.bump(sessionID)
+	m.notify(sessionID)
 	delete(m.entries, sessionID)
 	delete(m.versions, sessionID)
 	return nil
@@ -134,11 +137,19 @@ func (m *Mem) Prune(_ context.Context, before time.Time) error {
 	return nil
 }
 
-// HasSession 报告是否还有该 Session 的记录（含已过期未清理的），供删除不变量检查。
+// HasSession 报告是否还有连接记录，含已过期但尚未清理的记录。
 func (m *Mem) HasSession(sessionID string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.entries[sessionID]) > 0
+}
+
+// HasSessionData 检查在场正文与版本，供删除不变量检查。
+func (m *Mem) HasSessionData(_ context.Context, sessionID string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, hasVersion := m.versions[sessionID]
+	return len(m.entries[sessionID]) > 0 || hasVersion, nil
 }
 
 func (m *Mem) RenewCall(_ context.Context, sid, stream string, now time.Time) (bool, error) {

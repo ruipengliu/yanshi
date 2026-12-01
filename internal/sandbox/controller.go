@@ -187,13 +187,14 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		tracing.Run(inv.GetRunId()), tracing.Call(inv.GetCallId()), tracing.Kind(tracing.Sandbox))
 	defer span.End(tracing.Error)
 	prepare := span.Child(tracing.SandboxPrepare)
-	if err := c.Activity.Touch(ctx, id, c.Clock.Now()); err != nil {
-		prepare.End(tracing.Error)
-		return false, err
+	err = c.Activity.Touch(ctx, id, c.Clock.Now())
+	if err == nil {
+		err = c.Provider.Ensure(ctx, id)
 	}
-	if err := c.Provider.Ensure(ctx, id); err != nil {
+	if err != nil {
 		prepare.End(tracing.Error)
-		return false, err
+		_, cleanupErr := c.recheckWorkspace(ctx, id)
+		return false, errors.Join(err, cleanupErr)
 	}
 	// 先创建、后复查：Session 已关闭或删除时销毁刚创建（或恢复）的沙箱，不执行调用（ADR-0015）。
 	// 关闭方先记关闭、再让 Janitor 销毁沙箱，因此二者无论如何交错，工作区都不会残留。
@@ -205,8 +206,13 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 			prepare.End(tracing.Error)
 		}
 		if gone {
-			err = c.destroy(ctx, id)
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+			defer cancel()
+			err = c.destroy(cleanupCtx, id)
 			_ = c.Hub.Inbox.Remove(ctx, endUser, id, inv.GetCallId())
+		} else {
+			_, cleanupErr := c.recheckWorkspace(ctx, id)
+			err = errors.Join(err, cleanupErr)
 		}
 		return false, err
 	}
@@ -246,19 +252,14 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		c.meter(ctx, endUser, inv, duration)
 	}
 	if errors.Is(err, errWithdrawn) {
-		return true, nil
+		_, err := c.recheckWorkspace(ctx, id)
+		return true, err
 	}
-	if err != nil {
-		return false, err
+	if err == nil {
+		err = c.Activity.Touch(ctx, id, c.Clock.Now())
 	}
-	if err := c.Activity.Touch(ctx, id, c.Clock.Now()); err != nil {
-		return false, err
-	}
-	// 执行期间 Session 被删除：账本中刚写下的结果也要清除（先写、后查）。
-	if gone, err := lifecycle.Recheck(ctx, c.Hub.Deletions, inv.GetSessionId(), func(context.Context) error {
-		return c.Ledger.Forget(inv.GetSessionId())
-	}); err != nil || gone {
-		return false, err
+	if gone, cleanupErr := c.recheckWorkspace(ctx, id); gone || cleanupErr != nil || err != nil {
+		return false, errors.Join(err, cleanupErr)
 	}
 	if res == nil {
 		return true, nil // 同一调用正在本进程内执行
@@ -319,29 +320,73 @@ func (c *Controller) during(ctx context.Context, endUser, id, callID string, fn 
 // Reap 回收空闲沙箱的计算资源，工作区保留。
 func (c *Controller) Reap(ctx context.Context) error {
 	c.init()
-	ids, err := c.Activity.ClaimIdle(ctx, c.Clock.Now().Add(-c.IdleTTL), 32)
-	if err != nil {
-		return err
-	}
+	ids, result := c.Activity.ClaimIdle(ctx, c.Clock.Now().Add(-c.IdleTTL), 32)
 	for _, id := range ids {
-		if err := c.Provider.Stop(ctx, id); err != nil {
-			switch {
-			case errors.Is(err, ErrWorkspaceTooLarge):
-				c.Logger.Warn("sandbox not stopped: workspace too large to save", "sandbox", id)
-			case errors.Is(err, ErrStopConflict):
-				c.Logger.Warn("sandbox stop hit concurrent updates", "sandbox", id)
-			default:
-				return err
-			}
-			// 保留后续回收机会，其余沙箱照常处理。
-			if err := c.Activity.Touch(ctx, id, c.Clock.Now()); err != nil {
-				return err
-			}
-			continue
-		}
-		c.Logger.Info("sandbox stopped (idle)", "sandbox", id)
+		result = errors.Join(result, c.reapWorkspace(ctx, id))
 	}
-	return nil
+	return result
+}
+
+func (c *Controller) reapWorkspace(ctx context.Context, id string) error {
+	if gone, err := c.recheckWorkspace(ctx, id); gone || err != nil {
+		if gone {
+			return err
+		}
+		return errors.Join(err, c.retryReap(ctx, id))
+	}
+	stopErr := c.Provider.Stop(ctx, id)
+	// 即使 Stop 报错，归档也可能已经提交，晚于 Janitor 最后一轮销毁。
+	if gone, err := c.recheckWorkspace(ctx, id); gone {
+		return err
+	} else if err != nil {
+		return errors.Join(stopErr, err, c.retryReap(ctx, id))
+	}
+	switch {
+	case errors.Is(stopErr, ErrWorkspaceTooLarge):
+		c.Logger.Warn("sandbox not stopped: workspace too large to save", "sandbox", id)
+	case errors.Is(stopErr, ErrStopConflict):
+		c.Logger.Warn("sandbox stop hit concurrent updates", "sandbox", id)
+	case stopErr != nil:
+		return errors.Join(stopErr, c.retryReap(ctx, id))
+	default:
+		c.Logger.Info("sandbox stopped (idle)", "sandbox", id)
+		return nil
+	}
+	return c.retryReap(ctx, id)
+}
+
+func (c *Controller) retryReap(ctx context.Context, id string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	err := c.Activity.Touch(ctx, id, c.Clock.Now())
+	// 补记活跃本身也可能晚于清扫。
+	_, cleanupErr := c.recheckWorkspace(ctx, id)
+	return errors.Join(err, cleanupErr)
+}
+
+// recheckWorkspace 的清理独立于已经取消的执行或归档上下文。
+func (c *Controller) recheckWorkspace(ctx context.Context, id string) (bool, error) {
+	var deletions lifecycle.Deletions
+	if c.Lifecycle != nil {
+		deletions = c.Lifecycle.Deletions
+	}
+	if deletions == nil && c.Hub != nil {
+		deletions = c.Hub.Deletions
+	}
+	if deletions == nil {
+		return false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	sid := SessionOf(id)
+	return lifecycle.Recheck(ctx, deletions, sid, func(context.Context) error {
+		// 清理沿用这里的截止时间，账本的 Forget 使用其存储自己的超时。
+		err := c.destroy(ctx, id)
+		if c.Ledger != nil {
+			err = errors.Join(err, c.Ledger.Forget(sid))
+		}
+		return err
+	})
 }
 
 // Router 把路由调用分发给沙箱或设备：沙箱调用写入 Inbox 并唤醒沙箱队列，其余交给 Hub。
@@ -362,7 +407,7 @@ func (r *Router) Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.I
 		return err
 	}
 	if gone, err := lifecycle.Recheck(ctx, r.Hub.Deletions, inv.GetSessionId(), func(ctx context.Context) error {
-		return r.Hub.Inbox.Remove(ctx, endUser, nodeID, inv.GetCallId())
+		return r.Hub.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, nodeID, inv.GetCallId())
 	}); err != nil || gone {
 		return err
 	}
@@ -374,10 +419,7 @@ func (r *Router) Cancel(ctx context.Context, endUser, nodeID, callID string) err
 }
 
 func (c *Controller) destroy(ctx context.Context, id string) error {
-	if err := c.Provider.Destroy(ctx, id); err != nil {
-		return err
-	}
-	return c.Activity.Delete(ctx, id)
+	return errors.Join(c.Provider.Destroy(ctx, id), c.Activity.Delete(ctx, id))
 }
 
 // meter 记录一次执行的用量。以 call_id 为幂等键：调用被重新投递、由账本返回已有结果时不重复计费。

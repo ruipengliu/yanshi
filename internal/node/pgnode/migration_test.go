@@ -93,7 +93,7 @@ func TestNodeInboxMigrationPreservesOwners(t *testing.T) {
 					t.Fatalf("migrated %s: %v, version %d, %v", id, items, version, err)
 				}
 			}
-			dir := pgnode.NewDirectory(pool, clk)
+			dir := pgnode.NewDirectory(pool, notifier, clk)
 			if _, gen, err := dir.Register(ctx, node.Info{NodeID: "n", Scope: node.Scope{BusinessLine: "bl", EndUser: "u"}, Label: "pc"}); err != nil || gen != 8 {
 				t.Fatalf("old generation lost: %d, %v", gen, err)
 			}
