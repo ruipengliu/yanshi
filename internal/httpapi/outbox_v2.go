@@ -1,0 +1,309 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"math"
+	"net/http"
+	"slices"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	v2 "yanshi/gen/yanshi/v2"
+	"yanshi/internal/feed"
+	"yanshi/internal/lifecycle"
+	"yanshi/internal/outbox"
+	"yanshi/internal/service"
+	"yanshi/internal/shard"
+)
+
+var errOutboxPartition = errors.New("outbox_unknown_partition")
+
+func (s *Server) outboxV2Request(w http.ResponseWriter, r *http.Request) (outbox.Request, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	req, ok := s.outboxRequest(w, r)
+	if !ok {
+		return req, false
+	}
+	if q := r.URL.Query(); q.Has("after") || q.Has("shard") {
+		s.outboxError(w, outbox.ErrInvalid)
+		return req, false
+	}
+	if s.OutboxTokens == nil {
+		s.outboxError(w, errors.New("outbox v2 unavailable"))
+		return req, false
+	}
+	return req, true
+}
+
+func (s *Server) outboxPartitionIDs() []int {
+	if sharded, ok := s.Outbox.(outbox.Shards); ok {
+		return sharded.ShardIDs()
+	}
+	return []int{0}
+}
+
+func (s *Server) writeOutboxV2(w http.ResponseWriter, data proto.Message) {
+	raw, err := pj.Marshal(data)
+	if err != nil {
+		s.outboxError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(raw)
+}
+
+func (s *Server) discoverOutboxV2(w http.ResponseWriter, r *http.Request) {
+	req, ok := s.outboxV2Request(w, r)
+	if !ok {
+		return
+	}
+	version, digest := "", ""
+	if sharded, ok := s.Outbox.(outbox.Shards); ok {
+		version, digest = sharded.Identity()
+	}
+	topology := sha256.Sum256([]byte(version + "\x00" + digest))
+	ids := s.outboxPartitionIDs()
+	response := &v2.DiscoverOutboxResponse{
+		TopologyVersion: hex.EncodeToString(topology[:]),
+		SinglePartition: len(ids) == 1,
+		Partitions:      make([]*v2.OutboxPartition, len(ids)),
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	jobs := make(chan int, len(ids))
+	for i := range ids {
+		jobs <- i
+	}
+	close(jobs)
+	for range min(4, len(ids)) {
+		wg.Go(func() {
+			for i := range jobs {
+				partReq := req
+				partReq.Shard = ids[i]
+				part := &v2.OutboxPartition{
+					Handle: s.OutboxTokens.Handle(req.BusinessLine, ids[i]),
+					Status: v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_UNAVAILABLE,
+				}
+				if head, err := s.Outbox.Head(ctx, partReq); err == nil {
+					part.Status = v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_READY
+					part.RecoveryToken = s.OutboxTokens.Seal(part.Handle, req, head)
+				}
+				response.Partitions[i] = part
+			}
+		})
+	}
+	wg.Wait()
+	s.writeOutboxV2(w, response)
+}
+
+func (s *Server) bindOutboxV2(w http.ResponseWriter, r *http.Request, req outbox.Request) (outbox.Request, bool) {
+	handle := r.PathValue("handle")
+	for _, id := range s.outboxPartitionIDs() {
+		if s.OutboxTokens.Handle(req.BusinessLine, id) != handle {
+			continue
+		}
+		token := r.URL.Query().Get("token")
+		if token != "" {
+			var err error
+			req.After, err = s.OutboxTokens.Open(handle, req, token)
+			if err != nil {
+				s.outboxError(w, err)
+				return req, false
+			}
+		}
+		req.Shard = id
+		return req, true
+	}
+	s.outboxV2Error(w, errOutboxPartition)
+	return req, false
+}
+
+func (s *Server) outboxV2Error(w http.ResponseWriter, err error) {
+	if errors.Is(err, outbox.ErrShard) || errors.Is(err, errOutboxPartition) {
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: errOutboxPartition.Error(), Code: codeNotFound})
+		return
+	}
+	s.outboxError(w, err)
+}
+
+func (s *Server) readOutboxV2(w http.ResponseWriter, r *http.Request) {
+	req, ok := s.outboxV2Request(w, r)
+	if !ok {
+		return
+	}
+	req, ok = s.bindOutboxV2(w, r, req)
+	if !ok {
+		return
+	}
+	page, err := s.Outbox.Read(r.Context(), req)
+	if err != nil {
+		s.outboxV2Error(w, err)
+		return
+	}
+	response := &v2.ReadOutboxResponse{
+		Events:    make([]*v2.OutboxEnvelope, 0, len(page.Events)),
+		NextToken: s.OutboxTokens.Seal(r.PathValue("handle"), req, page.Next),
+	}
+	for _, e := range page.Events {
+		response.Events = append(response.Events, &v2.OutboxEnvelope{
+			EnvelopeId: e.EnvelopeID, BusinessLine: e.BusinessLine, EndUser: e.EndUser, SessionId: e.SessionID,
+			Seq: e.Seq, Kind: string(e.Kind), RunId: e.RunID, CallId: e.CallID, Agent: e.Agent,
+			AgentVersion: e.AgentVersion, Reason: e.Reason, DeletionRequestId: e.DeletionRequestID,
+		})
+	}
+	s.writeOutboxV2(w, response)
+}
+
+func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
+	req, ok := s.outboxV2Request(w, r)
+	if !ok {
+		return
+	}
+	req, ok = s.bindOutboxV2(w, r, req)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	owner, sid := q.Get("end_user"), q.Get("session_id")
+	if req.After == "" || (owner == "") == (sid == "") ||
+		(owner != "" && (q.Has("after_seq") || q.Has("snapshot_seq"))) ||
+		(sid != "" && q.Has("after_session")) {
+		s.outboxError(w, outbox.ErrInvalid)
+		return
+	}
+	ctx := r.Context()
+	if _, err := s.Outbox.Head(ctx, req); err != nil {
+		s.outboxV2Error(w, err)
+		return
+	}
+	var slots []int
+	sharded, multi := s.Outbox.(outbox.Shards)
+	multi = multi && len(sharded.ShardIDs()) > 1
+	if multi {
+		slots = sharded.Slots(req.Shard)
+	}
+	owns := func(id string) (bool, error) {
+		if !multi {
+			return true, nil
+		}
+		slot, err := shard.SessionSlotOf(id)
+		return err == nil && slices.Contains(slots, slot), err
+	}
+	response := &v2.RecoverOutboxResponse{}
+	var err error
+	switch {
+	case s.Service == nil || (owner != "" && s.Service.Index == nil) || (sid != "" && s.Service.Store == nil):
+		s.outboxError(w, errors.New("outbox recovery unavailable"))
+		return
+	case owner != "":
+		response, err = s.recoverOutboxAccount(r, req, owner, owns)
+	default:
+		var inPartition bool
+		inPartition, err = owns(sid)
+		if err == nil {
+			if inPartition {
+				response, err = s.recoverOutboxSession(r, req, sid)
+			} else {
+				response.OutOfPartition = true
+			}
+		}
+	}
+	// 迁槽先换代再清源。点读取后的复验避免把清源造成的 404 当作业务删除。
+	if _, epochErr := s.Outbox.Head(ctx, req); epochErr != nil {
+		s.outboxV2Error(w, epochErr)
+		return
+	}
+	if err != nil {
+		switch {
+		case errors.Is(err, service.ErrNotFound), errors.Is(err, shard.ErrInvalidID), errors.Is(err, service.ErrInvalid):
+			s.fail(w, err)
+		default:
+			s.outboxV2Error(w, err)
+		}
+		return
+	}
+	s.writeOutboxV2(w, response)
+}
+
+func (s *Server) recoverOutboxAccount(r *http.Request, req outbox.Request, owner string, owns func(string) (bool, error)) (*v2.RecoverOutboxResponse, error) {
+	page, next, err := s.Service.Index.ListStable(r.Context(), req.BusinessLine, owner, r.URL.Query().Get("after_session"), min(req.Limit, 200))
+	if err != nil {
+		return nil, err
+	}
+	response := &v2.RecoverOutboxResponse{NextSession: next}
+	for _, session := range page {
+		if inPartition, _ := owns(session.ID); inPartition {
+			response.SessionIds = append(response.SessionIds, session.ID)
+		}
+	}
+	return response, nil
+}
+
+func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid string) (*v2.RecoverOutboxResponse, error) {
+	q := r.URL.Query()
+	after, err := parseUint(q.Get("after_seq"))
+	if err != nil {
+		return nil, err
+	}
+	snapshot, err := parseUint(q.Get("snapshot_seq"))
+	if err != nil {
+		return nil, err
+	}
+	// 迁槽停写期间仍可恢复。复用快照读与删除校验，禁止该路径刷新快照。
+	store := *s.Service.Store
+	store.SnapshotEvery = math.MaxInt
+	reader := &service.Service{Store: &store, Deletions: s.Service.Deletions}
+	ctx := owned(r)
+	st, err := reader.Load(ctx, sid)
+	if err != nil {
+		return nil, err
+	}
+	if st.Created.GetBusinessLine() != req.BusinessLine {
+		return nil, service.ErrNotFound
+	}
+	if snapshot == 0 {
+		snapshot = st.Seq
+	}
+	if after > snapshot || snapshot > st.Seq {
+		return nil, service.ErrInvalid
+	}
+	response := &v2.RecoverOutboxResponse{ThroughSeq: after, SnapshotSeq: snapshot}
+	if after == snapshot {
+		return response, nil
+	}
+	batch := int(min(snapshot-after, uint64(min(req.Limit, 256))))
+	rows, err := store.Log.Read(ctx, sid, after, batch)
+	if err != nil {
+		return nil, err
+	}
+	if reader.Deletions != nil {
+		deleted, err := lifecycle.Deleted(ctx, reader.Deletions, sid)
+		if err != nil {
+			return nil, err
+		}
+		if deleted {
+			return nil, service.ErrNotFound
+		}
+	}
+	if len(rows) != batch {
+		// 删除与日志读取并发时重新走访问检查，只有确证的 404 才能判删。
+		if _, err := reader.Load(ctx, sid); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("incomplete outbox recovery fact page")
+	}
+	for _, event := range rows {
+		response.ThroughSeq = event.GetSeq()
+		if public := feed.Public(event); public != nil {
+			response.Facts = append(response.Facts, public)
+		}
+	}
+	response.More = response.ThroughSeq < snapshot
+	return response, nil
+}

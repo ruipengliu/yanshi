@@ -58,6 +58,7 @@ import (
 	"yanshi/internal/node/wsgateway"
 	"yanshi/internal/notify"
 	"yanshi/internal/oneshot"
+	"yanshi/internal/outbox"
 	"yanshi/internal/pg"
 	"yanshi/internal/presence"
 	"yanshi/internal/realtime"
@@ -400,6 +401,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	peerAdvertise := fs.String("peer-advertise", "", "其他进程访问本进程内部地址所用的 URL，如 http://$POD_IP:7070；默认取监听地址")
 	leaseTTL := fs.Duration("lease-ttl", 10*time.Second, "工作队列租约时长：进程崩溃后，其进行中的 Run 约在此时长后被接管（心跳为其 1/3）")
 	authMode := fs.String("auth", "none", "鉴权：none（信任自报身份，仅允许监听回环地址）| jwt（业务线签发的令牌，docs/design/auth.md）")
+	outboxTokenFile := fs.String("outbox-v2-keys", os.Getenv("YANSHI_OUTBOX_V2_KEYS"), "出站流 v2 共享密钥环 JSON 文件")
 	sessionKeySecretFile := fs.String("session-key-secret-file", "", "建会话幂等密钥文件（至少 32 字节）；为空时读取 YANSHI_SESSION_KEY_SECRET")
 	insecureRemote := fs.Bool("insecure-remote", false, "允许 -auth none 监听非回环地址（局域网调试）：同一网络中的任何人都能冒充任意用户、读写任意 Session。不得用于生产")
 	blDir := fs.String("businesslines", "businesslines", "业务线公钥配置目录（auth=jwt；yanshi keygen 生成开发配置）")
@@ -502,7 +504,12 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		return err
 	}
 	var sessionKeySecret []byte
+	var outboxTokens *outbox.TokenCodec
 	if roles["gateway"] {
+		outboxTokens, err = loadOutboxTokens(*outboxTokenFile)
+		if err != nil {
+			return err
+		}
 		sessionKeySecret = []byte(os.Getenv("YANSHI_SESSION_KEY_SECRET"))
 		if *sessionKeySecretFile != "" {
 			sessionKeySecret, err = os.ReadFile(*sessionKeySecretFile)
@@ -861,7 +868,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	mux.Handle("/console/", webui.Handler())
 	mux.Handle("/sdk/yanshi.js", webui.Handler())
 	mux.Handle("GET /readyz", ready)
-	api := &httpapi.Server{Auth: verifier, Service: svc, Outbox: core.Stores.Outbox, Oneshots: core.Oneshots, Live: bus, Nodes: dir, Artifacts: arts, Memory: mems, Usage: b.Usage, Push: b.Push, Feeds: feeds, Faults: injector,
+	api := &httpapi.Server{Auth: verifier, Service: svc, Outbox: core.Stores.Outbox, OutboxTokens: outboxTokens, Oneshots: core.Oneshots, Live: bus, Nodes: dir, Artifacts: arts, Memory: mems, Usage: b.Usage, Push: b.Push, Feeds: feeds, Faults: injector,
 		Speech: core.Speech, Logger: logger,
 		ExecutionNegotiation: bridge.StandardProfile(bridge.TierL0Mediated).HTTPHandler(),
 		ExecutionOptions:     core.ExecutionOptions}

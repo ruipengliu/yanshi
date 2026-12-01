@@ -2,7 +2,7 @@
 /**
  * yanshi A5：迁槽即换代（ADR-0046“迁槽与游标”、ADR-0051 §5.4 的停写迁槽）。
  *
- * 迁槽工具尚未实现，本规约检验的是 ADR 写下的步骤顺序，而不是代码。模型中的内核行为：
+ * 规约验证 ADR 的步骤顺序，并回放 PG 演练导出的 Go SDK 状态转移。模型中的内核行为：
  *   - 出站行按分片各自的位置排序（xid8 只在本库有意义），读取返回位置以下的行：internal/outbox/pgoutbox/stream.go Read
  *   - 游标的世代不符返回 outbox_epoch_changed，低于地板返回 outbox_cursor_expired：internal/outbox/stream.go StreamState.Start
  *   - 换代：新世代、地板归零，位置序列不变：pgoutbox.Store.RotateEpoch
@@ -238,6 +238,20 @@ module slot_migration {
       },
       lost' = Set(),
     }
+  }
+
+  // PG ABA 演练从单库空表开始；保留随机模拟既有的初始状态空间。
+  action startSingle: bool = all {
+    m.phase == "open",
+    m.count == 0,
+    SESSIONS.forall(s => k.seq.get(s) == 0 and k.tombAt.get(s) == Set()),
+    KEYS.forall(key => c.phase.get(key) == "heads"),
+    k' = { ...k,
+      table: SLOTS.mapBy(_ => 0), prevTable: SLOTS.mapBy(_ => 0),
+      listed: Set(0), prevListed: Set(0),
+      logAt: SESSIONS.mapBy(_ => Set(0)),
+    },
+    m' = m, c' = c, lost' = lost,
   }
 
   // ---- 内核写入：只在准入开放时（停写包括 Worker、控制器与 Janitor） ----

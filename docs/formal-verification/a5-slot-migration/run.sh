@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# A5 迁槽即换代：ADR-0046“迁槽与游标”的步骤顺序。迁槽工具尚未实现，这里只验证设计；
-# 工具实现时补上与真实实现的轨迹对照（同 PoC #1 的第 6 步）。
+# A5 迁槽即换代：验证 ADR-0046 的步骤顺序，回放 Go SDK 的 PG ABA 轨迹。
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$DIR/../../.." && pwd)"
 cd "$DIR"
 
 ms_now() {
@@ -101,6 +101,13 @@ done
 # 摘要不是单调的：回滚恢复原部署制品时与移除前相同。被移除的源分片也不换代时，核对兜不住，须找到反例。
 expect_violation "8. Identity ABA no_target_rotation_skip_removed_identity (invConverged)" \
   pnpm exec quint run --main=no_target_rotation_skip_removed_identity --seed=0x5a5 --max-samples=100000 --max-steps=40 --invariant=invConverged slot_migration.qnt
+
+mkdir -p generated
+trace="$DIR/generated/sdk_aba_trace.qnt"
+run_step "9a. PG ABA Go SDK trace export" \
+  bash -c 'cd "$1" && rm -f "$2" && YANSHI_OUTBOX_A5_TRACE="$2" go test -race -count=1 -v ./internal/app -run "^TestOutboxV2ABA$" && test -s "$2"' _ "$ROOT" "$trace"
+run_step "9b. PG ABA trace replay" \
+  pnpm exec quint test --main=sdk_aba_trace "$trace"
 
 echo ""
 echo "All A5 slot migration checks passed in $(($(ms_now) - total_t0))ms."

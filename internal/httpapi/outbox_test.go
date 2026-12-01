@@ -21,6 +21,30 @@ import (
 	"yanshi/internal/pg/pgtest"
 )
 
+func TestOutboxWithoutV2Keys(t *testing.T) {
+	api := &httpapi.Server{Outbox: memoutbox.New(), OutboxWait: time.Millisecond}
+	handler := api.Handler()
+	for _, test := range []struct {
+		path   string
+		status int
+	}{
+		{"/v2/outbox/partitions", http.StatusServiceUnavailable},
+		{"/v2/outbox/partitions/handle/events", http.StatusServiceUnavailable},
+		{"/v2/outbox/partitions/handle/recovery", http.StatusServiceUnavailable},
+		{"/v1/outbox", http.StatusOK},
+		{"/v1/outbox/shards", http.StatusOK},
+	} {
+		t.Run(test.path, func(t *testing.T) {
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, test.path+"?business_line=demo", nil)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != test.status || (w.Code == http.StatusServiceUnavailable && !strings.Contains(w.Body.String(), `"code":"outbox_unavailable"`)) {
+				t.Fatalf("status = %d, want %d: %s", w.Code, test.status, w.Body)
+			}
+		})
+	}
+}
+
 func TestOutboxHTTPAuthorizationAndErrors(t *testing.T) {
 	e := newAuthzEnv(t)
 	store := e.api.Outbox.(*memoutbox.Store)
