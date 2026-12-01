@@ -255,6 +255,8 @@ func modelStatus(ctx context.Context, err error) (int, string) {
 	switch {
 	case errors.Is(err, model.ErrContextOverflow):
 		return http.StatusBadRequest, "context_length_exceeded"
+	case errors.Is(err, modelgw.ErrStreamControl):
+		return http.StatusServiceUnavailable, "unavailable"
 	case errors.Is(err, model.ErrBusy):
 		return http.StatusServiceUnavailable, "busy"
 	case ctx.Err() != nil, errors.Is(err, model.ErrTimeout), errors.Is(err, context.DeadlineExceeded), errors.Is(err, modelgw.ErrExpired):

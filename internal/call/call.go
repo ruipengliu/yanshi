@@ -116,10 +116,10 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 			}
 		}})
 	if err != nil {
-		stopMedia()
 		if rt != nil {
 			rt.Close()
 		}
+		stopMedia()
 		return nil, err
 	}
 	// 从 CallStarted 之后跟随日志（写入后的投影，而不是重新加载：那可能已跨过此后的取代或关闭）。
@@ -222,13 +222,23 @@ func (c *Call) ID() string { return c.id }
 // Done 在 Call 结束后关闭。
 func (c *Call) Done() <-chan struct{} { return c.done }
 
+func (c *Call) modelActive() bool {
+	lease, ok := c.rt.(interface{ Active() bool })
+	return !ok || lease.Active()
+}
+
+func (c *Call) modelOwnershipLost() bool {
+	lease, ok := c.rt.(interface{ OwnershipLost() bool })
+	return ok && lease.OwnershipLost()
+}
+
 func (c *Call) send(e *v1.CallEvent) {
 	c.outputMu.Lock()
 	c.mu.Lock()
 	ended := c.ended
 	c.mu.Unlock()
 	var err error
-	if !ended {
+	if !ended && c.modelActive() {
 		err = c.sendLocked(e)
 	}
 	c.outputMu.Unlock()
@@ -290,6 +300,14 @@ const drainTimeout = 5 * time.Second
 // end 的 record 为 false 时不写 CallEnded：Call 已在日志中结束（被取代、Session 已关闭或删除）。
 func (c *Call) end(reason string, record bool) {
 	c.once.Do(func() {
+		if c.modelOwnershipLost() {
+			// 只用已持久化的播放证据，由现有 Call 结束事务补写保守 FINAL。
+			reason = service.CallEndGatewayLost
+			c.wcancel()
+			c.mu.Lock()
+			c.evidenceFailed = true
+			c.mu.Unlock()
+		}
 		started := time.Now()
 		c.outputMu.Lock()
 		c.mu.Lock()
@@ -306,8 +324,12 @@ func (c *Call) end(reason string, record bool) {
 			c.finishRemote(id, p, false)
 		}
 		c.outputMu.Unlock()
-		c.cancel()
+		// 正常关停先让模型网关记录关闭原因。提供商异常和租约丢失沿取消上下文传递。
+		if reason == service.CallEndProvider || reason == service.CallEndGatewayLost {
+			c.cancel()
+		}
 		c.rt.Close()
+		c.cancel()
 		metrics.CallsActive.Dec()
 		metrics.CallsEnded.WithLabelValues(reason).Inc()
 		// 收尾在另一个协程中：end 可能由写入协程自己调用（写入失败），不能在这里等它。
@@ -372,6 +394,9 @@ func (c *Call) pace() {
 			c.buf = c.buf[realtime.FrameBytes:]
 		}
 		c.mu.Unlock()
+		if !c.modelActive() {
+			return
+		}
 		if err := c.rt.Audio(frame); err != nil {
 			if c.ctx.Err() == nil {
 				c.m.log().Warn("realtime audio failed", "call", c.id, "err", err)
@@ -394,6 +419,10 @@ func (c *Call) listen() {
 		case ev, ok = <-c.rt.Events():
 		}
 		if !ok {
+			c.End(service.CallEndProvider)
+			return
+		}
+		if ev.Kind != realtime.Failed && !c.modelActive() {
 			c.End(service.CallEndProvider)
 			return
 		}
@@ -463,7 +492,7 @@ func (c *Call) assistantAudio(ev realtime.Event) {
 // writeAssistant 允许文本或音频先认领回复。已经见过的回复 ID 永远不能开启新代。
 func (c *Call) writeAssistant(ev realtime.Event) error {
 	c.mu.Lock()
-	if c.ended || ev.ResponseID == "" {
+	if c.ended || ev.ResponseID == "" || !c.modelActive() {
 		c.mu.Unlock()
 		return nil
 	}
@@ -545,6 +574,9 @@ func (c *Call) writeAssistant(ev realtime.Event) error {
 	if err := c.writeCancellation(replaced, started); err != nil {
 		return err
 	}
+	if !c.modelActive() {
+		return nil
+	}
 	if a := e.GetAudio(); a != nil {
 		c.mu.Lock()
 		r.sentChunks = a.GetChunkSeq()
@@ -565,7 +597,7 @@ func (c *Call) responseDone(id string) {
 	c.outputMu.Lock()
 	c.mu.Lock()
 	r := c.resp
-	if c.ended || r == nil || r.id != id || id == "" || r.cancelled || r.done {
+	if c.ended || !c.modelActive() || r == nil || r.id != id || id == "" || r.cancelled || r.done {
 		c.mu.Unlock()
 		c.outputMu.Unlock()
 		return

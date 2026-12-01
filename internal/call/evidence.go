@@ -243,6 +243,10 @@ func (c *Call) finalEvidence(r *response) *v1.StreamEvidenceRecorded {
 func (c *Call) writeEvidence() {
 	defer close(c.evidenceDone)
 	for {
+		if c.modelOwnershipLost() {
+			c.End(service.CallEndGatewayLost)
+			return
+		}
 		c.mu.Lock()
 		if len(c.evidence) == 0 && c.ended {
 			c.mu.Unlock()
@@ -260,9 +264,13 @@ func (c *Call) writeEvidence() {
 					transcript := service.CallFinalTranscript{Completed: r.done, Reviewed: r.reviewed,
 						PlaybackTimeElapsed: w.reason == "response_done" && w.sent != 0 && wait <= 0}
 					c.mu.Unlock()
+					if c.modelOwnershipLost() {
+						c.End(service.CallEndGatewayLost)
+						return
+					}
 					err := c.m.Service.RecordCallFinal(c.wctx, c.sid, f, transcript)
 					if err != nil && !errors.Is(err, service.ErrConflict) && !errors.Is(err, service.ErrNotFound) &&
-						!errors.Is(err, session.ErrInvalid) && c.wctx.Err() == nil {
+						!errors.Is(err, session.ErrInvalid) && c.wctx.Err() == nil && !c.modelOwnershipLost() {
 						// 写入回包丢失时，重试复查已提交的最终证据。
 						err = c.m.Service.RecordCallFinal(c.wctx, c.sid, f, transcript)
 					}

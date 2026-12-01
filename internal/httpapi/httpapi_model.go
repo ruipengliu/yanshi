@@ -10,6 +10,7 @@ import (
 
 	"yanshi/internal/extloop"
 	"yanshi/internal/modelgw"
+	"yanshi/internal/modelgw/modelstream"
 	"yanshi/internal/service"
 	"yanshi/internal/speech"
 )
@@ -107,8 +108,16 @@ func (s *Server) cancelModelStream(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, service.ErrInvalid)
 		return
 	}
-	if r.PathValue("key") != stream.Key || !s.ModelEndpoint.Gateway.CancelScoped(stream) {
+	if r.PathValue("key") != stream.Key {
 		s.fail(w, service.ErrNotFound)
+		return
+	}
+	if err := s.ModelEndpoint.Gateway.CancelScoped(ctx, stream); err != nil {
+		if errors.Is(err, modelstream.ErrMissing) {
+			s.fail(w, service.ErrNotFound)
+		} else {
+			s.fail(w, speech.ErrUnavailable)
+		}
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -117,6 +126,9 @@ func (s *Server) cancelModelStream(w http.ResponseWriter, r *http.Request) {
 func modelSpeechError(err error) error {
 	if errors.Is(err, modelgw.ErrDenied) {
 		return service.ErrInvalid
+	}
+	if errors.Is(err, modelgw.ErrStreamControl) {
+		return speech.ErrUnavailable
 	}
 	return speech.GatewayError(err)
 }

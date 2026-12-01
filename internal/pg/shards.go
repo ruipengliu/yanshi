@@ -54,6 +54,8 @@ var Tables = map[string]TableKey{
 	"summary_dependencies":   {Class: BySession, Column: "session_id"},
 	"effects": {Class: BySession, Column: "session_id",
 		Offline: []string{"ClaimDueReconciles：后台逐片认领到期对账"}},
+	"model_streams": {Class: BySession, Column: "session_id",
+		Offline: []string{"Due：清扫方逐片扫描到期租约和待结清用量"}},
 	"effect_receipts": {Class: BySession, Column: "session_id"},
 	"work_items": {Class: BySession, Column: "session_id",
 		Offline: []string{"Claim 在队列中选取任意可认领的项：分片后每个分片一个队列，认领方轮流认领"}},

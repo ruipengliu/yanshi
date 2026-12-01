@@ -7,22 +7,36 @@ import (
 	"sync"
 	"time"
 
+	"yanshi/internal/modelgw/modelstream"
 	"yanshi/internal/realtime"
 	"yanshi/internal/usage"
 )
 
+var errRealtimeOwnerClosed = errors.New("realtime session closed by owner")
+
 type realtimeSession struct {
 	realtime.Session
 	events chan realtime.Event
-	cancel context.CancelFunc
+	cancel context.CancelCauseFunc
 	close  func() error
+	call   *streamCall
 }
 
 func (s *realtimeSession) Events() <-chan realtime.Event { return s.events }
 
 func (s *realtimeSession) Close() error {
-	s.cancel()
+	s.cancel(errRealtimeOwnerClosed)
 	return s.close()
+}
+
+// settle 区分 owner 的关闭与意外断流。关闭会话只证明本地处置，逐轮的远端取消仍需提供商回执。
+func (s *realtimeSession) settle(ctx context.Context) {
+	s.cancel(nil)
+	var evidence modelstream.Evidence
+	if err := s.close(); err == nil && errors.Is(context.Cause(ctx), errRealtimeOwnerClosed) {
+		evidence = modelstream.OwnerClosed
+	}
+	_ = s.call.complete(evidence, nil)
 }
 
 // HasRealtime 报告实时语音模型引用所需的提供商是否已装配。
@@ -39,27 +53,41 @@ func (g *Gateway) OpenRealtime(ctx context.Context, a Admission, ref string, cfg
 	if err != nil {
 		return nil, err
 	}
-	callCtx, cancel := context.WithCancel(callCtx)
-	raw, err := g.Realtime.Open(callCtx, ref, cfg)
+	call, err := g.openCall(callCtx, a, modelstream.Call)
 	if err != nil {
-		cancel()
 		finish()
 		return nil, err
 	}
-	s := &realtimeSession{Session: raw, events: make(chan realtime.Event), cancel: cancel, close: sync.OnceValue(raw.Close)}
-	if err := g.finishSpeech(callCtx, a); err != nil {
+	if err := call.startProvider(); err != nil {
+		call.close()
 		finish()
-		_ = s.Close()
 		return nil, err
 	}
-	go g.relayRealtime(callCtx, finish, s, a, ref)
+	media, cancel := context.WithCancelCause(call.ctx)
+	raw, err := g.Realtime.Open(media, ref, cfg)
+	if err != nil {
+		cancel(nil)
+		_ = call.complete("", nil)
+		call.close()
+		finish()
+		return nil, err
+	}
+	s := &realtimeSession{Session: raw, events: make(chan realtime.Event), cancel: cancel, close: sync.OnceValue(raw.Close), call: call}
+	if err := g.finishSpeech(call, a); err != nil {
+		s.settle(media)
+		call.close()
+		finish()
+		return nil, err
+	}
+	go g.relayRealtime(media, finish, s, a, ref)
 	return s, nil
 }
 
 func (g *Gateway) relayRealtime(ctx context.Context, finish func(), s *realtimeSession, a Admission, ref string) {
 	defer close(s.events)
 	defer finish()
-	defer s.Close()
+	defer s.call.close()
+	defer s.settle(ctx)
 	callID := a.Stream.Key
 	if callID == "" {
 		callID = g.id()
@@ -76,27 +104,40 @@ func (g *Gateway) relayRealtime(ctx context.Context, finish func(), s *realtimeS
 			}
 			e = next
 		}
+		if ctx.Err() != nil || !s.Active() {
+			return
+		}
 		if e.Kind == realtime.UsageReport {
 			turn++
 			u := e.Usage
-			meterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			meterCtx, cancel := s.meterContext(ctx)
+			if s.call.lease != nil && !g.checkLease(meterCtx, s.call.lease) {
+				cancel()
+				return
+			}
 			id := fmt.Sprintf("call_%s/%d", callID, turn)
 			if a.Stream.Generation != 0 {
 				id = fmt.Sprintf("%s/%d/%d", callID, a.Stream.Generation, turn)
 			}
-			g.Meter.Call(meterCtx, a.Scope, id, a.Agent, ref, usage.CallTokens{
-				InputText: u.InputText, InputAudio: u.InputAudio, CachedInput: u.CachedInput,
-				OutputText: u.OutputText, OutputAudio: u.OutputAudio,
-			}, g.Now())
+			if g.Meter != nil && g.Meter.Store != nil {
+				g.Meter.Call(meterCtx, a.Scope, id, a.Agent, ref, usage.CallTokens{
+					InputText: u.InputText, InputAudio: u.InputAudio, CachedInput: u.CachedInput,
+					OutputText: u.OutputText, OutputAudio: u.OutputAudio,
+				}, g.Now())
+			}
 			cancel()
 			// 通话已经准入，周期配额只有在确认达到上限时才结束当前通话。
 			if err := g.quota(ctx, a, "call"); errors.Is(err, usage.ErrExceeded) {
 				select {
 				case s.events <- realtime.Event{Kind: realtime.Failed, Err: err}:
+					s.cancel(errRealtimeOwnerClosed)
 				case <-ctx.Done():
 				}
 				return
 			}
+		}
+		if ctx.Err() != nil || !s.Active() {
+			return
 		}
 		select {
 		case s.events <- e:
@@ -104,4 +145,21 @@ func (g *Gateway) relayRealtime(ctx context.Context, finish func(), s *realtimeS
 			return
 		}
 	}
+}
+
+// Active 供 Call 在下行写口复查模型租约。逐帧检查只读本地期限。
+func (s *realtimeSession) Active() bool { return s.call.err() == nil }
+
+// OwnershipLost 由 Call 区分租约丢失与提供商断连，前者沿用保守恢复。
+func (s *realtimeSession) OwnershipLost() bool {
+	l := s.call.lease
+	return l != nil && !l.ended.Load() && !l.valid(s.call.g)
+}
+
+func (s *realtimeSession) meterContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if s.call.lease == nil {
+		return context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	}
+	remaining := s.call.lease.remaining(s.call.g)
+	return context.WithTimeout(ctx, min(remaining, 10*time.Second))
 }

@@ -1,4 +1,4 @@
-// Package modelgw 统一受管模型调用的准入、计量与进程内取消。
+// Package modelgw 统一受管模型调用的准入、计量与流取消。
 package modelgw
 
 import (
@@ -14,6 +14,7 @@ import (
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw/modelstream"
 	"yanshi/internal/moderation"
 	"yanshi/internal/realtime"
 	"yanshi/internal/usage"
@@ -45,12 +46,8 @@ type Admission struct {
 	authorizedReply bool
 }
 
-// Stream 绑定取消的所有者和执行代次。Generation 为 0 时调用仍随 ctx 取消。
-type Stream struct {
-	Key, SessionID, ExecID string
-	Epoch                  uint64
-	Generation             uint64
-}
+// Stream 绑定取消的归属与代次。缺省代次的 HTTP 调用随请求断开取消。
+type Stream = modelstream.Key
 
 type Gateway struct {
 	Model     model.Provider
@@ -65,13 +62,20 @@ type Gateway struct {
 	Clock     clock.Clock
 	IDs       ids.Generator
 	RemoteMax int
+	Streams   modelstream.Store
+	// StreamLease 为持久流租约时长，缺省 30 秒。
+	StreamLease time.Duration
 
-	Slots  model.Slots
-	mu     sync.Mutex
-	active map[Stream]*activeStream
+	Slots     model.Slots
+	mu        sync.Mutex
+	active    map[Stream]*activeStream
+	owned     map[Stream]*streamLease
+	ownerOnce sync.Once
+	owner     string
 }
 
 type activeStream struct {
+	kind      modelstream.Kind
 	cancel    context.CancelFunc
 	cancelled bool
 }
@@ -81,7 +85,7 @@ func (a *activeStream) stop() {
 	if !a.cancelled {
 		a.cancelled = true
 		a.cancel()
-		metrics.StreamTerminationUnknown.WithLabelValues("model").Inc()
+		metrics.StreamTerminationUnknown.WithLabelValues(string(a.kind)).Inc()
 	}
 }
 
@@ -193,12 +197,7 @@ func (g *Gateway) start(ctx context.Context, a Admission, ref, where string) (co
 	if a.Background {
 		ctx = model.WithBackground(ctx)
 	}
-	ctx, unregister, err := g.register(ctx, a.Stream)
-	if err != nil {
-		closeGrant()
-		return nil, nil, err
-	}
-	finish := func() { unregister(); closeGrant() }
+	finish := closeGrant
 	if a.StepKey == "" {
 		return ctx, finish, nil
 	}
@@ -218,7 +217,7 @@ func (g *Gateway) start(ctx context.Context, a Admission, ref, where string) (co
 	return ctx, func() { release(); finish() }, nil
 }
 
-func (g *Gateway) register(ctx context.Context, stream Stream) (context.Context, func(), error) {
+func (g *Gateway) register(ctx context.Context, stream Stream, kind modelstream.Kind) (context.Context, func(), error) {
 	if stream.Key == "" || stream.Generation == 0 {
 		return ctx, func() {}, nil
 	}
@@ -231,7 +230,7 @@ func (g *Gateway) register(ctx context.Context, stream Stream) (context.Context,
 	if g.active == nil {
 		g.active = make(map[Stream]*activeStream)
 	}
-	active := &activeStream{cancel: cancel}
+	active := &activeStream{kind: kind, cancel: cancel}
 	g.active[stream] = active
 	return ctx, func() {
 		g.mu.Lock()
@@ -244,16 +243,27 @@ func (g *Gateway) register(ctx context.Context, stream Stream) (context.Context,
 	}, nil
 }
 
-// CancelScoped 核对远程取消的执行归属及代次。
-func (g *Gateway) CancelScoped(stream Stream) bool {
+// CancelScoped 先持久化取消，通知与本机停止都在提交后发生。
+func (g *Gateway) CancelScoped(ctx context.Context, stream Stream) error {
+	if g.Streams != nil && stream.SessionID != "" {
+		_, err := modelstream.Cancel(ctx, g.Streams, stream, g.id(), "requested")
+		if err != nil {
+			return err
+		}
+		g.mu.Lock()
+		if lease := g.owned[stream]; lease != nil {
+			lease.cancel()
+		}
+		g.mu.Unlock()
+		return nil
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	active := g.active[stream]
-	if active == nil {
-		return false
+	if a := g.active[stream]; a != nil {
+		a.stop()
+		return nil
 	}
-	active.stop()
-	return true
+	return modelstream.ErrMissing
 }
 
 // Cancel 供 L0 进程内按受信的流标识取消。
@@ -282,12 +292,44 @@ func (g *Gateway) Generate(ctx context.Context, a Admission, req *model.Request,
 		return nil, err
 	}
 	defer finish()
-	resp, callErr := g.Model.Generate(callCtx, req, whileActive(callCtx, onDelta))
+	call, err := g.openCall(callCtx, a, modelstream.Model)
+	if err != nil {
+		return nil, err
+	}
+	defer call.close()
+	if err := call.startProvider(); err != nil {
+		return nil, err
+	}
+	var delta func(model.Delta)
+	if onDelta != nil {
+		delta = func(d model.Delta) {
+			if call.err() == nil {
+				onDelta(d)
+			}
+		}
+	}
+	resp, callErr := g.Model.Generate(call.ctx, req, delta)
+	var evidence modelstream.Evidence
+	if resp != nil && callErr == nil {
+		evidence = modelstream.ProviderCompleted
+	}
+	var receipt *usage.Entry
+	if resp != nil && call.lease != nil && resp.Usage != nil && g.Meter != nil && g.Meter.Store != nil {
+		u := resp.Usage
+		receipt = call.receipt(a, usage.Model, req.Model, u.GetInputTokens(), u.GetCachedInputTokens(), u.GetOutputTokens())
+	}
+	if err := call.complete(evidence, receipt); err != nil {
+		return nil, err
+	}
 	if resp != nil {
-		g.meterModel(callCtx, a, req.Model, resp.Usage)
+		if call.lease == nil {
+			g.meterModel(call.ctx, a, req.Model, resp.Usage)
+		} else {
+			observeModel(a, req.Model, resp.Usage)
+		}
 	}
 	if callErr == nil {
-		callErr = callCtx.Err()
+		callErr = call.err()
 	}
 	if callErr != nil || resp == nil {
 		return resp, callErr
@@ -302,17 +344,6 @@ func (g *Gateway) Generate(ctx context.Context, a Admission, req *model.Request,
 	return resp, nil
 }
 
-func whileActive(ctx context.Context, next func(model.Delta)) func(model.Delta) {
-	if next == nil {
-		return nil
-	}
-	return func(d model.Delta) {
-		if ctx.Err() == nil {
-			next(d)
-		}
-	}
-}
-
 func (g *Gateway) meterModel(ctx context.Context, a Admission, ref string, u *v1.Usage) {
 	deadline := time.Now().Add(10 * time.Second)
 	if a.oneshot != "" {
@@ -325,6 +356,10 @@ func (g *Gateway) meterModel(ctx context.Context, a Admission, ref string, u *v1
 	} else {
 		g.Meter.Model(meterCtx, a.Scope, "use_"+g.id(), a.Agent, ref, u, g.Now())
 	}
+	observeModel(a, ref, u)
+}
+
+func observeModel(a Admission, ref string, u *v1.Usage) {
 	ObserveTokens(u)
 	if a.OnUsage != nil {
 		a.OnUsage(ref, u)

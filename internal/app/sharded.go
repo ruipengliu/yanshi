@@ -62,7 +62,7 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 		if !ok || s.Log == nil || s.Queue == nil || s.Waking == nil || s.Outbox == nil || s.Deletions == nil {
 			return Stores{}, fmt.Errorf("app: shard %d is incomplete", id)
 		}
-		for _, component := range []any{s.Dir, s.Inbox, s.SandboxQueue, s.Ledger, s.Activity, s.ArtifactMeta, s.Index, s.JanitorQueue, s.Memories, s.Grants, s.Snapshots, s.Usage, s.Tiers, s.Consents, s.Presence, s.Push, s.Effects, s.ProposalReceipts, s.InputAcceptances, s.Summaries, s.Revocations, s.Budgets} {
+		for _, component := range []any{s.Dir, s.Inbox, s.SandboxQueue, s.Ledger, s.Activity, s.ArtifactMeta, s.Index, s.JanitorQueue, s.Memories, s.Grants, s.Snapshots, s.Usage, s.Tiers, s.Consents, s.Presence, s.Push, s.Effects, s.ProposalReceipts, s.InputAcceptances, s.Summaries, s.Revocations, s.Budgets, s.ModelStreams} {
 			if component == nil {
 				return Stores{}, fmt.Errorf("app: shard %d has missing stores", id)
 			}
@@ -112,7 +112,7 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 		Budgets:     usage.ProtectBudgets(routedBudgets{r}, routedDeletions{r}),
 		Memories:    routedMemories{r}, Grants: routedGrants{r},
 		Snapshots: routedSnapshots{r}, Usage: routedUsage{r}, Tiers: routedTiers{r}, Consents: routedConsents{r},
-		Presence: routedPresence{r}, Push: routedPush{r}, shards: r,
+		ModelStreams: routedModelStreams{r}, Presence: routedPresence{r}, Push: routedPush{r}, shards: r,
 	}, nil
 }
 
