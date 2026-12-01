@@ -14,6 +14,7 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/node"
 	"yanshi/internal/session"
@@ -31,6 +32,32 @@ type lateResultFunc func(context.Context, string, string, *v1.InvokeResult) erro
 
 func (f lateResultFunc) LateNodeResult(ctx context.Context, endUser, nodeID string, res *v1.InvokeResult) error {
 	return f(ctx, endUser, nodeID, res)
+}
+
+type unavailableDirectory struct {
+	node.Directory
+	err error
+}
+
+func (d unavailableDirectory) Get(context.Context, string, string) (*node.Info, error) {
+	return nil, d.err
+}
+
+func TestDispatchDeletionRecheckReturnsDirectoryError(t *testing.T) {
+	ctx := t.Context()
+	const sid = "ses_v1_000_000_deleted"
+	dels := lifecycle.NewMemDeletions()
+	if _, err := dels.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", Reason: "end_user", RequestedAt: time.Unix(1000, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	want := errors.New("directory unavailable")
+	h := &node.Hub{Inbox: node.NewMemInbox(), Dir: unavailableDirectory{err: want}, Deletions: dels}
+	if err := h.Dispatch(ctx, "u", "n", &v1.Invoke{SessionId: sid, CallId: "c"}); !errors.Is(err, want) {
+		t.Fatalf("dispatch = %v, want %v", err, want)
+	}
+	if items, _, err := h.Inbox.Pending(ctx, "u", "n"); err != nil || len(items) != 1 {
+		t.Fatalf("pending = %v, %v", items, err)
+	}
 }
 
 func TestLateResultAcknowledgment(t *testing.T) {

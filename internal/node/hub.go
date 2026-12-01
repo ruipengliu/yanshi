@@ -224,8 +224,12 @@ func (h *Hub) Dispatch(ctx context.Context, endUser, nodeID string, inv *v1.Invo
 		return err
 	}
 	if gone, err := lifecycle.Recheck(ctx, h.Deletions, inv.GetSessionId(), func(ctx context.Context) error {
-		if _, err := h.Dir.Get(ctx, endUser, nodeID); errors.Is(err, ErrNotFound) {
+		_, err := h.Dir.Get(ctx, endUser, nodeID)
+		if errors.Is(err, ErrNotFound) {
 			return h.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, nodeID, inv.GetCallId())
+		}
+		if err != nil {
+			return err
 		}
 		return h.Inbox.Remove(ctx, endUser, nodeID, inv.GetCallId())
 	}); err != nil || gone {

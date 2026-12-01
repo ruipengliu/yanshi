@@ -24,6 +24,62 @@ type recordingInbox struct {
 	users []string
 }
 
+type reusedNodeInbox struct {
+	node.Inbox
+	beforePut func()
+}
+
+func (in reusedNodeInbox) Put(ctx context.Context, endUser, id string, inv *v1.Invoke) error {
+	in.beforePut()
+	return in.Inbox.Put(ctx, endUser, id, inv)
+}
+
+func TestForgetDoesNotFollowNodeReusedByAnotherBusinessLine(t *testing.T) {
+	ctx := t.Context()
+	e := newEnv(t)
+	sid := e.session(t, "day")
+	run, err := e.core.Service.Submit(ctx, sid, model.TextBlocks("任务"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := e.core.Service.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "device"
+	if err := e.core.Store.Commit(ctx, st,
+		&v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: run.RunID, Attempt: 1}}},
+		&v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: run.RunID, Attempt: 1,
+			ToolCalls: []*v1.ToolCall{{CallId: "c", Capability: "device__read", ArgumentsJson: "{}"}}}}},
+		&v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{RunId: run.RunID, Attempt: 1, CallId: "c", NodeId: id}}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
+	if _, _, err := e.stors.Dir.Register(ctx, node.Info{Scope: scope, NodeID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.core.Service.Delete(ctx, sid, "end_user", ""); err != nil {
+		t.Fatal(err)
+	}
+	j := e.core.Janitor("j", nil, nil, 0)
+	reused := false
+	j.Inbox = reusedNodeInbox{Inbox: j.Inbox, beforePut: func() {
+		if _, err := e.stors.Dir.DeleteScope(ctx, scope); err != nil {
+			t.Fatal(err)
+		}
+		other := node.Scope{BusinessLine: "other", EndUser: scope.EndUser}
+		if _, _, err := e.stors.Dir.Register(ctx, node.Info{Scope: other, NodeID: id}); err != nil {
+			t.Fatal(err)
+		}
+		reused = true
+	}}
+	drain(t, j)
+	if items, version, err := e.stors.Inbox.Pending(ctx, scope.EndUser, id); !reused || len(items) != 0 || version == 0 || err != nil {
+		t.Fatalf("reused=%v, pending=%v, version=%d, err=%v", reused, items, version, err)
+	}
+}
+
 func (in *recordingInbox) RemoveSession(ctx context.Context, endUser, sid string) error {
 	in.users = append(in.users, endUser)
 	return in.Inbox.RemoveSession(ctx, endUser, sid)

@@ -121,6 +121,8 @@ type Stats struct {
 	TurnLimited int
 	// Session 生命周期：关闭、删除、Janitor 清理中途崩溃、完成的删除。
 	Closes, Deletions, JanitorCrashes, DeletionsCompleted int
+	// DeletedSessionVersionsChecked 统计完成删除后复核 Inbox 与在场版本的次数。
+	DeletedSessionVersionsChecked int
 	// 带键的创建：丢失回包、成功重放，以及两种写入后的删除复查。
 	CreateRepliesLost, CreateReplays, CreateDeletionRaces, CreateEndUserDeletionRaces int
 	// Memory：带有结果的召回次数、成功写入次数。
@@ -158,12 +160,11 @@ type Stats struct {
 	// EndUserBarrierWithdrawn 是注销交错中写入被屏障撤回的次数。
 	EndUserBarrierWithdrawn int
 	// 仅统计墓碑之后真实落盘且经写后复查撤回的账本写入。
-	LateRevocationsWithdrawn, LateBudgetsWithdrawn                                     int
-	LateSandboxArchivesWithdrawn, EndUserGraceDataSwept, DeletedSessionVersionsChecked int
-	TiersSet                                                                           int
-	TiersWithdrawn                                                                     int
-	TierWriterCrashes                                                                  int
-	TierCrashRecoveries                                                                int
+	LateRevocationsWithdrawn, LateBudgetsWithdrawn int
+	TiersSet                                       int
+	TiersWithdrawn                                 int
+	TierWriterCrashes                              int
+	TierCrashRecoveries                            int
 	// 健康信息的单独同意（ADR-0022 修订）随档位场景开启：登记次数，注销交错中登记被屏障撤回的次数。
 	ConsentsSet, ConsentsWithdrawn int
 	// 灰度：撤回版本后在下一个 Run 切换到稳定版本的次数。

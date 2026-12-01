@@ -69,7 +69,6 @@ func TestDeletionResidueInterleavings(t *testing.T) {
 		t.Fatal("Stop did not reach its commit gate")
 	}
 	must(w.checkDeleted(true))
-	w.Stats.LateSandboxArchivesWithdrawn++
 
 	const eu = "late-account"
 	_, err = w.svc.DeleteEndUser(ctx, "bl", eu)
@@ -90,6 +89,5 @@ func TestDeletionResidueInterleavings(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Key != usage.Anonymous || rows[0].Cost != 7 {
 		t.Fatalf("anonymous usage = %v, %v", rows, err)
 	}
-	w.Stats.EndUserGraceDataSwept++
-	requireCoverage(t, w.Stats, "LateSandboxArchivesWithdrawn", "EndUserGraceDataSwept", "DeletedSessionVersionsChecked")
+	requireCoverage(t, w.Stats, "DeletedSessionVersionsChecked")
 }

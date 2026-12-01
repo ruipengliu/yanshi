@@ -208,8 +208,7 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		if gone {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			defer cancel()
-			err = c.destroy(cleanupCtx, id)
-			_ = c.Hub.Inbox.Remove(ctx, endUser, id, inv.GetCallId())
+			err = errors.Join(c.destroy(cleanupCtx, id), c.Hub.Inbox.RemoveAndDropEmptyVersion(cleanupCtx, endUser, id, inv.GetCallId()))
 		} else {
 			_, cleanupErr := c.recheckWorkspace(ctx, id)
 			err = errors.Join(err, cleanupErr)
