@@ -414,7 +414,12 @@ func TestDisclosureEffectIntentsAndRevokedDispatch(t *testing.T) {
 			if err := cs.Put(ctx, "biz", "user", consent.Health, s.Store.Clock.Now()); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.DispatchEffect(ctx, sid, id, adapter, effect.ApprovalProof{}); err != nil || !sent {
+			err = s.DispatchEffect(ctx, sid, id, adapter, effect.ApprovalProof{})
+			if tc.exit == policy.ExitThirdPartyA2A {
+				if !errors.Is(err, policy.ErrDenied) || sent {
+					t.Fatalf("A2A dispatched without its own approval: %v", err)
+				}
+			} else if err != nil || !sent {
 				t.Fatalf("authorized dispatch did not reach adapter: %v", err)
 			}
 		})
@@ -435,7 +440,7 @@ func TestProposalCannotDropActiveLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 	req, err := s.BuildDecideRequest(ctx, st, "exec")
-	if err != nil || !slices.Equal(req.GetActiveDataLabels(), []string{"sensitivity:private", policy.UntrustedExternal}) {
+	if err != nil || !slices.Equal(req.GetActiveDataLabels(), []string{policy.NoThirdPartyA2A, "sensitivity:private", policy.UntrustedExternal}) {
 		t.Fatalf("active labels: %v, %v", req.GetActiveDataLabels(), err)
 	}
 	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
@@ -447,6 +452,30 @@ func TestProposalCannotDropActiveLabels(t *testing.T) {
 	p.Intents = []*v1.EffectIntent{{IntentId: "out", Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "remote"}}
 	if _, err := s.SubmitProposal(ctx, sid, p, nil); !errors.Is(err, policy.ErrDenied) {
 		t.Fatalf("accepted omitted labels: %v", err)
+	}
+}
+
+func TestA2ADispatchWithoutPersistedDisclosureIsDenied(t *testing.T) {
+	ctx := t.Context()
+	s, sid, _ := executionService(t)
+	key, err := effect.NewKey(s.Store.IDs, sid)
+	requireInteractionError(t, err, nil)
+	hash, err := jcs.ParamsSHA256([]byte(`{}`))
+	requireInteractionError(t, err, nil)
+	_, err = s.Effects.Create(ctx, effect.Effect{Key: key, ExecID: "exec", AdapterID: effect.ThirdPartyA2AAdapterID,
+		CapabilityID: "send", CapabilityVersion: "1", Recipient: "peer", Resource: "test", DispatchStage: effect.Ready,
+		ParamsSHA256: hash, ProjectionSHA256: hash, ReconcileUntil: s.Store.Clock.Now().Add(time.Minute)})
+	requireInteractionError(t, err, nil)
+	requireInteractionError(t, s.AuthorizeEffectRetry(ctx, key), policy.ErrDenied)
+	called := false
+	adapter := service.EffectDispatchAdapter{ID: effect.ThirdPartyA2AAdapterID,
+		Dispatch: func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
+			called = true
+			return nil, nil
+		}}
+	requireInteractionError(t, s.DispatchEffect(ctx, sid, key.EffectID, adapter, effect.ApprovalProof{}), policy.ErrDenied)
+	if called {
+		t.Fatal("A2A reached the adapter without an L0 disclosure binding")
 	}
 }
 

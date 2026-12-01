@@ -21,6 +21,9 @@ var (
 	ErrReplay     = errors.New("effect: approval proof already consumed")
 )
 
+// ThirdPartyA2AAdapterID 固定第三方 Agent 的受信出口类别。
+const ThirdPartyA2AAdapterID = "a2a"
+
 type DispatchStage string
 
 const (

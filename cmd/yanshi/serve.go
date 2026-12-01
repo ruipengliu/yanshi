@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "yanshi/gen/yanshi/v1"
+	adaptera2a "yanshi/internal/adapter/a2a"
 	adaptermcp "yanshi/internal/adapter/mcp"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
@@ -387,6 +388,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	kernelStepKeys := fs.String("kernel-step-keys", "", "仅网关加载的执行步令牌密钥目录，每条业务线一个 PKCS#8 <business_line>.pem")
 	bridgeURL := fs.String("l1-bridge-url", "", "L1 外部循环登记的根地址")
 	adapterAddr := fs.String("adapter-addr", "", "Adapter 的内部 HTTP 监听地址；没有 Worker 时默认 127.0.0.1:8081，非回环地址需要 YANSHI_ADAPTER_TOKEN")
+	a2aConfig := fs.String("a2a-config", "", "A2A 出站登记 JSON 文件，仅由 Adapter 角色读取")
 	adapterURL := fs.String("adapter-url", os.Getenv("YANSHI_ADAPTER_URL"), "没有 Adapter 角色的 Worker 访问的内部 Adapter URL")
 	loopsDir := fs.String("loops", "loops", "外部循环登记目录（ADR-0062）；不存在时不启用")
 	embedModel := fs.String("embedding-model", os.Getenv("YANSHI_EMBEDDING_MODEL"), "Memory 检索用的嵌入模型（provider/model，如 ark/doubao-embedding-vision-251215）；为空时按文本相似度检索")
@@ -432,6 +434,9 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	roles, err := parseRoles(*rolesFlag)
 	if err != nil {
 		return err
+	}
+	if *a2aConfig != "" && !roles["adapter"] {
+		return errors.New("-a2a-config requires adapter role")
 	}
 	l1Token := os.Getenv("YANSHI_L1_TOKEN")
 	listenL1, err := l1ListenAddr(roles, *l1Addr, l1Token)
@@ -500,6 +505,26 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	mcpSource, mcpConn, err := configureMCPAccess(roles, *mcpDir, *adapterURL, adapterToken, nil, logger)
 	if err != nil {
 		return err
+	}
+	if roles["adapter"] && *a2aConfig != "" && len(roles) == 1 {
+		if len(mcpConn.Servers) != 0 {
+			return errors.New("run an independent A2A adapter with an empty MCP directory")
+		}
+		// 纯 A2A 适配器没有 L0 数据库、模型或签发私钥的初始化路径。
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		a2a, closeA2A, err := configureA2A(ctx, *a2aConfig, adapterToken, logger)
+		if err != nil {
+			return err
+		}
+		defer closeA2A()
+		shutdown, err := startAdapter(listenAdapter, adapterToken, a2a, logger)
+		if err != nil {
+			return err
+		}
+		defer shutdown()
+		<-ctx.Done()
+		return nil
 	}
 	var sessionKeySecret []byte
 	if roles["gateway"] {
@@ -741,8 +766,23 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		mcpConn.Artifacts, mcpConn.Log = arts, b.Stores.Log
 		defer mcpConn.Close()
 	}
+	if roles["adapter"] && *a2aConfig != "" {
+		if listenAdapter == "" {
+			listenAdapter = "127.0.0.1:8081"
+		}
+	}
 	if listenAdapter != "" {
-		stopAdapter, err := startAdapter(listenAdapter, adapterToken, serveAdapterMux(mcpConn, adapterToken), logger)
+		handler := http.NewServeMux()
+		handler.Handle("/", serveAdapterMux(mcpConn, adapterToken))
+		if *a2aConfig != "" {
+			a2a, closeA2A, err := configureA2A(ctx, *a2aConfig, adapterToken, logger)
+			if err != nil {
+				return err
+			}
+			defer closeA2A()
+			handler.Handle(adaptera2a.HTTPPrefix, a2a)
+		}
+		stopAdapter, err := startAdapter(listenAdapter, adapterToken, handler, logger)
 		if err != nil {
 			return err
 		}

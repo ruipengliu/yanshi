@@ -47,9 +47,11 @@ func (t TaintContext) Untrusted() bool {
 	return ExternalProvenance(t.Provenance) || slices.Contains(t.Labels, UntrustedExternal)
 }
 
+// Restricted 供通用出口判断是否启用额外门控。A2A 专用标签仍保留在污点和信封中。
 func (t TaintContext) Restricted() bool {
 	return t.Provenance < 0 || t.Provenance > v1.Provenance_PROVENANCE_MODEL_RELAY ||
-		t.Untrusted() || t.Provenance == v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE || len(t.Labels) != 0 ||
+		t.Untrusted() || t.Provenance == v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE ||
+		slices.ContainsFunc(t.Labels, func(label string) bool { return label != NoThirdPartyA2A }) ||
 		t.RestrictCapabilities || t.RestrictDestinations || !t.ExpiresAt.IsZero() || len(t.Sources) != 0 || len(t.Mandatory) != 0
 }
 
@@ -88,6 +90,10 @@ func Merge(a, b TaintContext) TaintContext {
 	out.Labels = slices.Concat(a.Labels, b.Labels)
 	if ExternalProvenance(a.Provenance) || ExternalProvenance(b.Provenance) {
 		out.Labels = append(out.Labels, UntrustedExternal)
+	}
+	// 来源排序可能让网页覆盖旁听枚举，A2A 禁发标签须在合并时留下。
+	if a.Provenance == v1.Provenance_PROVENANCE_OTHER_SPEAKER || b.Provenance == v1.Provenance_PROVENANCE_OTHER_SPEAKER {
+		out.Labels = append(out.Labels, NoThirdPartyA2A)
 	}
 	slices.Sort(out.Labels)
 	out.Labels = slices.Compact(out.Labels)

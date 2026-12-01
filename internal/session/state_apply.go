@@ -90,7 +90,7 @@ func (s *State) apply(e *v1.Event) error {
 		}
 		if e.GetEnvelope() != nil {
 			t := policy.Merge(TaintFromEnvelope(s.compactedDisclosure), TaintFromEnvelope(e.GetEnvelope()))
-			if t.Restricted() {
+			if t.Restricted() || slices.Contains(t.Labels, policy.NoThirdPartyA2A) {
 				s.compactedDisclosure = TaintEnvelope(s, t)
 			}
 		}

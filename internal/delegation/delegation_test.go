@@ -17,6 +17,7 @@ import (
 	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
+	"yanshi/internal/effect"
 	"yanshi/internal/model"
 	"yanshi/internal/policy"
 	"yanshi/internal/service"
@@ -266,7 +267,7 @@ func TestDelegationUsesParentApproval(t *testing.T) {
 }
 
 func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
-	for _, constraint := range []string{"none", "destination", "retention"} {
+	for _, constraint := range []string{"none", "destination", "retention", "a2a"} {
 		t.Run(constraint, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(100, 0))
@@ -293,6 +294,8 @@ func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
 				taint.RestrictDestinations, taint.Destinations = true, []string{parent.SessionID}
 			case "retention":
 				taint.ExpiresAt = clk.Now().Add(time.Minute)
+			case "a2a":
+				taint.Labels = []string{policy.NoThirdPartyA2A}
 			}
 			rid := child.Delegated
 			if err := core.Store.Commit(ctx, child,
@@ -313,11 +316,140 @@ func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
 			}
 			res := parent.History[len(parent.History)-1].GetToolResult()
 			want := "子任务结果"
-			if constraint != "none" {
+			blocked := constraint == "destination" || constraint == "retention"
+			if blocked {
 				want = policy.ErrDenied.Error()
 			}
-			if res == nil || res.GetIsError() != (constraint != "none") || model.Text(res.GetContent()) != want {
+			if res == nil || res.GetIsError() != blocked || model.Text(res.GetContent()) != want {
 				t.Fatalf("parent result: %v", res)
+			}
+			if got := slices.Contains(parent.SessionTaintContext().Labels, policy.NoThirdPartyA2A); got != (constraint == "a2a") {
+				t.Fatalf("parent inherited A2A restriction = %t", got)
+			}
+		})
+	}
+}
+
+func TestA2ADeniesCaptureAfterCompactionAndDelegation(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		speaker v1.Speaker
+	}{
+		{"other_capture", v1.Speaker_SPEAKER_OTHER},
+		{"wearer_capture", v1.Speaker_SPEAKER_WEARER},
+		{"other_speaker_envelope", v1.Speaker_SPEAKER_UNSPECIFIED},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.NewFake(time.Unix(1000, 0))
+			agents, err := agentdef.NewRegistry(
+				&agentdef.Def{Name: "parent", Version: "1", Model: "test/any", Capabilities: []string{"agent:child"}},
+				&agentdef.Def{Name: "child", Version: "1", Model: "test/any"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			appCore := app.NewCore(app.Memory(clk), app.Options{Clock: clk, Agents: agents})
+			svc := appCore.Service
+			pid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "parent"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := svc.Load(ctx, pid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const rid = "parent-run"
+			input := &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{
+				RunId: rid, Input: model.TextBlocks("summarize"),
+			}}}
+			if tc.speaker == v1.Speaker_SPEAKER_UNSPECIFIED {
+				input.Envelope = &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_OTHER_SPEAKER}
+			}
+			events := []*v1.Event{input, {Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: rid, Attempt: 1}}}}
+			if tc.speaker != v1.Speaker_SPEAKER_UNSPECIFIED {
+				capture := &v1.CaptureSegment{Speaker: tc.speaker, Text: "capture source", Ref: "20.0"}
+				if tc.speaker == v1.Speaker_SPEAKER_OTHER {
+					capture.SpeakerKey = "other"
+				}
+				events = append(events,
+					&v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{
+						RunId: rid, Attempt: 1, ToolCalls: []*v1.ToolCall{{CallId: "capture", Capability: "mcp_capture__read"}},
+					}}},
+					&v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{RunId: rid, Attempt: 1, CallId: "capture"}}},
+					&v1.Event{Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{
+						RunId: rid, Attempt: 1, CallId: "capture", Attested: true,
+						Content: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Capture{Capture: capture}}},
+					}}},
+				)
+			}
+			events = append(events,
+				&v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{
+					RunId: rid, Attempt: 1, ToolCalls: []*v1.ToolCall{{CallId: "web", Capability: "mcp_web__read"}},
+				}}},
+				&v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{RunId: rid, Attempt: 1, CallId: "web"}}},
+				&v1.Event{Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{
+					RunId: rid, Attempt: 1, CallId: "web", Content: model.TextBlocks("public page"),
+				}}},
+			)
+			if err := appCore.Store.Commit(ctx, st, events...); err != nil {
+				t.Fatal(err)
+			}
+			if st.SessionTaintContext().Provenance != v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED {
+				t.Fatal("mixed external content must outrank speaker provenance")
+			}
+			err = appCore.Store.Commit(ctx, st, &v1.Event{Payload: &v1.Event_ContextCompacted{ContextCompacted: &v1.ContextCompacted{
+				RunId: rid, Attempt: 1, ThroughSeq: st.Seq, Summary: model.TextBlocks("summarized content"),
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(st.Pieces()) != 0 || !slices.Contains(st.SessionTaintContext().Labels, policy.NoThirdPartyA2A) {
+				t.Fatal("compaction did not preserve the capture restriction after removing source text")
+			}
+			cid, err := delegation.ChildSessionID(pid, "delegate", "u")
+			if err != nil {
+				t.Fatal(err)
+			}
+			inv := &v1.Invoke{SessionId: pid, RunId: rid, CallId: "delegate", Capability: "child", ArgumentsJson: `{"task":"summarized content"}`}
+			if err := appCore.Delegator.Dispatch(ctx, delegation.NodeID(cid), inv); err != nil {
+				t.Fatal(err)
+			}
+			child, err := svc.Load(ctx, cid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := child.DisclosureRequest(policy.ExitThirdPartyA2A, "travel-agent")
+			req.AllowedLabels = []string{policy.UntrustedExternal, policy.NoThirdPartyA2A}
+			req.ExplicitApproved, req.ApprovalExpiresAt = true, clk.Now().Add(time.Minute)
+			if !slices.Contains(session.TaintFromEnvelope(child.CreatedEnvelope).Labels, policy.NoThirdPartyA2A) {
+				t.Fatal("delegation dropped the capture restriction")
+			}
+			decision, err := (&policy.Evaluator{Clock: clk}).AuthorizeDisclosure(ctx, req)
+			if !errors.Is(err, policy.ErrDenied) || decision.Decision != policy.Deny {
+				t.Fatalf("explicit approval lifted the capture boundary: %+v, %v", decision, err)
+			}
+			if err := appCore.Store.Commit(ctx, child, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
+				ExecId: "child-exec", ExecEpoch: 1, BizVersion: "1",
+			}}}); err != nil {
+				t.Fatal(err)
+			}
+			svc.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
+				return service.EffectPolicy{AdapterID: effect.ThirdPartyA2AAdapterID, AllowWithoutApproval: true,
+					Capability: &v1.AdapterCapabilitySpec{CapabilityId: "travel", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
+						AllowedDataLabels: req.AllowedLabels}, ReconcileUntil: clk.Now().Add(time.Minute)}, nil
+			}
+			params := []byte(`{}`)
+			digest := sha256.Sum256(params)
+			_, err = svc.SubmitProposal(ctx, cid, &v1.Proposal{
+				ProposalId: "a2a", ExecId: "child-exec", ExecEpoch: 1, ConsumedSeq: child.Seq,
+				Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+				Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+				Intents: []*v1.EffectIntent{{IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY,
+					CapabilityId: "travel", CapabilityVersion: "1", Recipient: "travel-agent", Resource: "book", ParamsJson: params,
+					SafetyProjection: &v1.SafetyProjection{Recipient: "travel-agent", PayloadSha256: hex.EncodeToString(digest[:])}}},
+			}, nil)
+			if !errors.Is(err, policy.ErrDenied) {
+				t.Fatalf("child A2A proposal was not rejected: %v", err)
 			}
 		})
 	}

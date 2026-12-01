@@ -249,7 +249,7 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 	case err == nil:
 		res = w.toolResult(r, id, out.Content, false)
 		res.GetToolResult().Attested = out.Page != nil
-		if readTaint.Restricted() {
+		if readTaint.Restricted() || slices.Contains(readTaint.Labels, policy.NoThirdPartyA2A) {
 			res.Envelope = session.TaintEnvelope(w.st, readTaint)
 		}
 	case ctx.Err() != nil:
@@ -465,7 +465,8 @@ func (w *Worker) callDisclosure(c *session.Call, tool *capability.Tool) (policy.
 		req.AllowedLabels = []string{policy.UntrustedExternal}
 	}
 	if c.Approval != nil && c.Approval.Decided && c.Approval.Approved &&
-		(req.Untrusted() || req.Provenance == v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE || len(req.Labels) != 0 ||
+		(req.Untrusted() || req.Provenance == v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE ||
+			slices.ContainsFunc(req.Labels, func(label string) bool { return label != policy.NoThirdPartyA2A }) ||
 			(w.cfg.Policy != nil && len(w.cfg.Policy.Hooks) != 0)) {
 		req.ExplicitApproved, req.ApprovalExpiresAt = true, c.Approval.Deadline
 	}

@@ -28,6 +28,22 @@ func TestServeAdapterRoles(t *testing.T) {
 	}
 }
 
+func TestServeA2AConfigRequiresAdapterRole(t *testing.T) {
+	for _, role := range []string{"worker", "gateway", "l1"} {
+		t.Run(role, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "nonexistent.json")
+			err := serveWithL1([]string{"-roles", role, "-a2a-config", path, "-adapter-addr", "127.0.0.1:0"},
+				func(context.Context, string, http.Handler) error {
+					t.Fatal("L1 started with local A2A configuration")
+					return nil
+				})
+			if err == nil || err.Error() != "-a2a-config requires adapter role" {
+				t.Fatalf("role %q accepted A2A configuration: %v", role, err)
+			}
+		})
+	}
+}
+
 func TestServeAdapterWorkerCredentialGate(t *testing.T) {
 	const unresolved = "YANSHI_P1_ADAPTER_TEST_EXTERNAL_KEY"
 	t.Setenv(unresolved, "")

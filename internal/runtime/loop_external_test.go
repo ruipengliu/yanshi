@@ -375,3 +375,50 @@ func TestExternalLoopDisclosureStopsBeforeSending(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalLoopAllowsWearerCaptureWithA2ALabel(t *testing.T) {
+	for _, configured := range []bool{false, true} {
+		name := "legacy"
+		if configured {
+			name = "configured"
+		}
+		t.Run(name, func(t *testing.T) {
+			loop := &scriptLoop{replies: []*LoopReply{reply("done", "")}}
+			w, store, sid := externalWorker(t, loopsMap{"bl/plan": loop})
+			if configured {
+				w.cfg.Policy = &policy.Evaluator{Clock: store.Clock}
+			}
+			st, err := store.Load(t.Context(), sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			capture := &v1.ContentBlock{Kind: &v1.ContentBlock_Capture{Capture: &v1.CaptureSegment{
+				Speaker: v1.Speaker_SPEAKER_WEARER, Text: "wearer capture", Ref: "20.0",
+			}}}
+			err = store.Commit(t.Context(), st,
+				&v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: "r", Attempt: 1}}},
+				&v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{
+					RunId: "r", Attempt: 1, ToolCalls: []*v1.ToolCall{{CallId: "page", Capability: "mcp_capture__read"}},
+				}}},
+				&v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{RunId: "r", Attempt: 1, CallId: "page"}}},
+				&v1.Event{Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{
+					RunId: "r", Attempt: 1, CallId: "page", Attested: true, Content: []*v1.ContentBlock{capture},
+				}}},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.HasDisclosureConstraints() {
+				t.Fatal("wearer capture enabled unrelated legacy disclosure gates")
+			}
+			req := st.DisclosureRequest(policy.ExitThirdPartyA2A, "peer")
+			if _, err := (&policy.Evaluator{}).AuthorizeDisclosure(t.Context(), req); !errors.Is(err, policy.ErrDenied) {
+				t.Fatalf("A2A accepted wearer capture: %v", err)
+			}
+			events := runToEnd(t, w, store, sid)
+			if len(loop.steps) == 0 || events[len(events)-1].GetRunCompleted() == nil {
+				t.Fatal("external loop did not complete after wearer capture")
+			}
+		})
+	}
+}

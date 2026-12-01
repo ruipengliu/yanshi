@@ -34,7 +34,11 @@ func TestSixDisclosureExits(t *testing.T) {
 			clk := clock.NewFake(time.Unix(100, 0))
 			e := &policy.Evaluator{Clock: clk}
 			req := policy.DisclosureRequest{Exit: tc.kind, Local: tc.local, BusinessLine: "own", Destination: "dest"}
-			if d, err := e.AuthorizeDisclosure(t.Context(), req); err != nil || d.Decision != policy.Allow {
+			ordinary := policy.Allow
+			if tc.kind == policy.ExitThirdPartyA2A {
+				ordinary = policy.RequireApproval
+			}
+			if d, err := e.AuthorizeDisclosure(t.Context(), req); err != nil || d.Decision != ordinary {
 				t.Fatalf("ordinary disclosure: %+v, %v", d, err)
 			}
 			req.Labels = []string{"origin:bl:other"}
@@ -193,7 +197,7 @@ func TestTaintLattice(t *testing.T) {
 		CapabilityScope: []*v1.CapabilityVersion{cv("send", "2"), cv("read", "1")}, RestrictCapabilities: true,
 		Sources: []policy.SourceRef{{Kind: "input", ID: "i"}, {Kind: "input", ID: "j"}}}
 	got := policy.Merge(a, b)
-	if got.Provenance != a.Provenance || !slices.Equal(got.Labels, []string{"consent:health", "origin:bl:another", policy.UntrustedExternal}) ||
+	if got.Provenance != a.Provenance || !slices.Equal(got.Labels, []string{"consent:health", policy.NoThirdPartyA2A, "origin:bl:another", policy.UntrustedExternal}) ||
 		!slices.Equal(got.Destinations, []string{"b"}) || !got.ExpiresAt.Equal(now) || len(got.Sources) != 2 ||
 		len(got.CapabilityScope) != 1 || got.CapabilityScope[0].GetCapabilityId() != "read" {
 		t.Fatalf("merge: %+v", got)
@@ -201,6 +205,34 @@ func TestTaintLattice(t *testing.T) {
 	for _, invalid := range []string{"", "origin:bl:", "taint:other", "sensitivity:a\x00", "sensitivity:\xff", "consent:Health"} {
 		if _, err := policy.NormalizeLabels([]string{invalid}); !errors.Is(err, policy.ErrDenied) {
 			t.Fatalf("invalid label %q accepted: %v", invalid, err)
+		}
+	}
+}
+
+func TestA2AOnlyLabelSurvivesMixedProvenance(t *testing.T) {
+	now := time.Unix(10, 0)
+	eval := &policy.Evaluator{Clock: clock.NewFake(now)}
+	other := policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_OTHER_SPEAKER}
+	web := policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED}
+	for _, taint := range []policy.TaintContext{policy.Merge(other, web), policy.Merge(web, other)} {
+		if taint.Provenance != web.Provenance || !slices.Contains(taint.Labels, policy.NoThirdPartyA2A) {
+			t.Fatalf("lost the source restriction: %+v", taint)
+		}
+		req := policy.DisclosureRequest{TaintContext: taint, Exit: policy.ExitCapabilityAdapter,
+			AllowedLabels: []string{policy.UntrustedExternal}, AllowUntrusted: true}
+		for _, exit := range []policy.ExitKind{policy.ExitReplyArtifact, policy.ExitInteractionCard,
+			policy.ExitCapabilityAdapter, policy.ExitMemoryScheduleWrite, policy.ExitExternalLoop} {
+			req.Exit = exit
+			d, err := eval.AuthorizeDisclosure(t.Context(), req)
+			if err != nil || d.Decision != policy.Allow || !slices.Contains(d.Labels, policy.NoThirdPartyA2A) {
+				t.Fatalf("exit %v: %+v, %v", exit, d, err)
+			}
+		}
+		req.Exit = policy.ExitThirdPartyA2A
+		req.ExplicitApproved, req.ApprovalExpiresAt = true, now.Add(time.Minute)
+		req.AllowedLabels = append(req.AllowedLabels, policy.NoThirdPartyA2A)
+		if d, err := eval.AuthorizeDisclosure(t.Context(), req); !errors.Is(err, policy.ErrDenied) || d.Decision != policy.Deny {
+			t.Fatalf("approved A2A received mixed content: %+v, %v", d, err)
 		}
 	}
 }

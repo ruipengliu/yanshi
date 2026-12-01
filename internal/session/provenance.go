@@ -369,6 +369,13 @@ func EventArtifactRefs(e *v1.Event) []string {
 
 func historyEventTaint(e *v1.Event) policy.TaintContext {
 	t := TaintFromEnvelope(e.GetEnvelope())
+	// 从受信的旁听结果推导独立标签。旧事件没有信封标签，重放也须保留禁发边界。
+	if result := e.GetToolResult(); result.GetAttested() && slices.ContainsFunc(result.GetContent(), func(block *v1.ContentBlock) bool {
+		capture := block.GetCapture()
+		return capture != nil && !capture.GetRedacted() && capture.GetText() != ""
+	}) {
+		t = policy.Merge(t, policy.TaintContext{Labels: []string{policy.NoThirdPartyA2A}})
+	}
 	if fact := e.GetStreamToolRequested(); fact != nil {
 		t = policy.Merge(t, policy.TaintContext{Provenance: fact.GetProvenance()})
 	}

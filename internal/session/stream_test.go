@@ -242,7 +242,7 @@ func TestStreamSnapshotRoundTrip(t *testing.T) {
 		if err := proto.Unmarshal(b, snap); err != nil {
 			t.Fatal(err)
 		}
-		if snap.GetVersion() != 37 || len(snap.GetStreamToolRequests()) != 1 {
+		if snap.GetVersion() != session.ProjectionVersion || len(snap.GetStreamToolRequests()) != 1 {
 			t.Fatalf("snapshot version %d, tool keys %v", snap.GetVersion(), snap.GetStreamToolRequests())
 		}
 		restored, err := session.FromSnapshot(snap)

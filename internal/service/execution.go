@@ -2044,6 +2044,9 @@ func localMemoryEffect(st *session.State, intent *v1.EffectIntent, rules EffectP
 }
 
 func effectIntentExit(st *session.State, intent *v1.EffectIntent, rules EffectPolicy) policy.ExitKind {
+	if rules.AdapterID == effect.ThirdPartyA2AAdapterID {
+		return intentExit(intent.GetKind(), policy.ExitThirdPartyA2A)
+	}
 	if localMemoryEffect(st, intent, rules) && (rules.ExitKind == 0 || rules.ExitKind == policy.ExitMemoryScheduleWrite) {
 		return policy.ExitMemoryScheduleWrite
 	}
@@ -2126,6 +2129,11 @@ func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p 
 		} else if len(intent.GetModelParamsJson()) != 0 {
 			return nil, policy.ErrDenied
 		}
+		if exit == policy.ExitThirdPartyA2A {
+			if err := s.checkA2AAncestors(ctx, st); err != nil {
+				return nil, err
+			}
+		}
 		t := policy.Merge(source, policy.TaintContext{Labels: intent.GetDataLabels(), Mandatory: slices.Concat(p.GetMandatory(), intent.GetMandatory())})
 		t = policy.Merge(t, policy.TaintContext{Destinations: rules.AllowedDestinations, RestrictDestinations: rules.AllowedDestinations != nil})
 		req := effectDisclosureRequest(st, intent, rules, t, exit)
@@ -2166,6 +2174,9 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 	}
 	t := st.SessionTaintContext()
 	data := st.EffectDisclosures[key.EffectID]
+	if adapterID == effect.ThirdPartyA2AAdapterID && len(data) == 0 {
+		return 0, policy.ErrDenied
+	}
 	if len(data) == 0 && s.Policy == nil && !t.Restricted() &&
 		(row.CapabilityID != capname.MemorySaveCapability || !st.MemoryWriteTainted()) {
 		return st.Seq, nil
@@ -2203,6 +2214,11 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 		rules.Capability.GetCapabilityVersion() != row.CapabilityVersion || effectIntentExit(st, intent, rules) != binding.Exit {
 		return 0, policy.ErrDenied
 	}
+	if binding.Exit == policy.ExitThirdPartyA2A {
+		if err := s.checkA2AAncestors(ctx, st); err != nil {
+			return 0, err
+		}
+	}
 	if bound {
 		t, _, err = s.verifyEffectSource(ctx, st, st.Executions[row.ExecID], row.EffectID, intent, rules, binding, intent.GetParamsJson())
 		if err != nil {
@@ -2228,6 +2244,9 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 			}
 			return st.Seq, nil
 		}
+		if binding.Exit == policy.ExitThirdPartyA2A && proof.Token == "" {
+			return 0, policy.ErrDenied
+		}
 		if s.KernelKeys == nil {
 			return 0, ErrExecutionConfiguration
 		}
@@ -2241,6 +2260,32 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 		}
 	}
 	return st.Seq, nil
+}
+
+// 旧子会话的创建事件可能早于旁听标签。核对同一用户的权威祖先投影，避免旧委托脱落限制。
+func (s *Service) checkA2AAncestors(ctx context.Context, st *session.State) error {
+	seen := map[string]bool{st.SessionID: true}
+	businessLine, endUser := st.Created.GetBusinessLine(), st.Created.GetEndUser()
+	for parent := st.Created.GetParent(); parent != nil; parent = st.Created.GetParent() {
+		id := parent.GetSessionId()
+		if id == "" || seen[id] {
+			return policy.ErrDenied
+		}
+		seen[id] = true
+		var err error
+		st, err = s.Load(ctx, id)
+		if err != nil {
+			return errors.Join(policy.ErrDenied, err)
+		}
+		if st.Created.GetBusinessLine() != businessLine || st.Created.GetEndUser() != endUser {
+			return policy.ErrDenied
+		}
+		t := st.SessionTaintContext()
+		if slices.Contains(t.Labels, policy.NoThirdPartyA2A) || t.Provenance == v1.Provenance_PROVENANCE_OTHER_SPEAKER {
+			return policy.ErrDenied
+		}
+	}
+	return nil
 }
 
 // AuthorizeEffectRetry 在对账器重投前复查已固化的披露约束；对账器独立校验绑定的批准凭证。

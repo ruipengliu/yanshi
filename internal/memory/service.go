@@ -800,7 +800,7 @@ func (s *Service) authorizeWrite(ctx context.Context, r SaveRequest, t policy.Ta
 // 旧存储只持久保存类别。拒绝无法随记录继续约束的敏感标签。
 func persistableLabels(r SaveRequest, labels []string) bool {
 	for _, label := range labels {
-		if label != policy.UntrustedExternal && (r.Category != Health || (label != "consent:health" && label != "sensitivity:health")) &&
+		if label != policy.UntrustedExternal && label != policy.NoThirdPartyA2A && (r.Category != Health || (label != "consent:health" && label != "sensitivity:health")) &&
 			label != "origin:bl:"+r.BusinessLine {
 			return false
 		}
