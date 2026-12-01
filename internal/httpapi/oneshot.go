@@ -3,6 +3,8 @@ package httpapi
 import (
 	"net/http"
 
+	"yanshi/internal/metrics"
+
 	"yanshi/internal/oneshot"
 )
 
@@ -25,6 +27,8 @@ func (s *Server) oneshot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, oneshot.ErrNotFound)
 		return
 	}
+	// P4-5 合入后将计数移到仍调用旧执行器的分支。
+	metrics.RecordLegacyPath(metrics.LegacyOneshotRoute)
 	result, err := s.Oneshots.Call(r.Context(), oneshot.Request{BusinessLine: bl, EndUser: eu, Name: r.PathValue("name"), Input: req.Input})
 	if err != nil {
 		s.fail(w, err)

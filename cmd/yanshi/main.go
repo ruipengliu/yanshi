@@ -14,10 +14,6 @@ const usageText = `usage:
   yanshi keygen [flags]  生成开发用的业务线密钥对（serve -auth jwt）
   yanshi token  [flags]  用业务线私钥签发令牌
   yanshi bench  [flags]  压测客户端（docs/design/m2-scale-test.md）
-  yanshi eval   [flags]  运行评测集并与基线比较（docs/design/m4-eval.md）
-  yanshi eval-ab [flags] 把当前的回归按对照提交的评测结果归类（make eval-ab）
-  yanshi export-case [flags]  把一个 Session 导出为评测用例骨架
-  yanshi decision-eval [flags]  在固定样本集上离线评估注入判断（docs/design/m6-decisions.md §9）
   yanshi looptest [flags]       运行外部循环一致性套件（ADR-0062 第 8 条）
 
 运行 yanshi <command> -h 查看参数。`
@@ -43,14 +39,9 @@ func main() {
 		err = tokenCmd(os.Args[2:])
 	case "bench":
 		err = benchCmd(os.Args[2:])
-	case "eval":
-		err = evalCmd(os.Args[2:])
-	case "eval-ab":
-		err = evalABCmd(os.Args[2:])
-	case "export-case":
-		err = exportCaseCmd(os.Args[2:])
-	case "decision-eval":
-		err = decisionEvalCmd(os.Args[2:])
+	case "eval", "eval-ab", "export-case", "decision-eval", "replay-observe", "replay-shadow":
+		fmt.Fprintf(os.Stderr, "请使用 yanshi-eval %s（make build-yanshi-eval）\n", os.Args[1])
+		os.Exit(2)
 	case "looptest":
 		err = looptestCmd(os.Args[2:])
 	default:

@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"yanshi/internal/metrics"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"gopkg.in/yaml.v3"
 
@@ -280,15 +282,9 @@ func (c *Connector) Tools(ctx context.Context, businessLine string, patterns []s
 		if s.BusinessLine != businessLine {
 			continue
 		}
-		var globs []string
-		for _, p := range patterns {
-			srv, glob, ok := strings.Cut(p, "/")
-			if !ok {
-				return nil, fmt.Errorf("bad MCP capability pattern %q: want mcp:<server>/<glob>", capability.MCPPrefix+p)
-			}
-			if m, _ := path.Match(srv, s.Name); m {
-				globs = append(globs, glob)
-			}
+		globs, err := serverGlobs(s.Name, patterns)
+		if err != nil {
+			return nil, err
 		}
 		if len(globs) == 0 {
 			continue
@@ -310,6 +306,11 @@ func (c *Connector) Tools(ctx context.Context, businessLine string, patterns []s
 
 // tool 把 MCP 工具映射为 Capability：只读免审批；业务线可用 no_approval 放宽，但明确声明 destructiveHint 的不行。
 func (c *Connector) tool(s Server, t *mcp.Tool) capability.Tool {
+	spec, taintGated := toolSpec(s, t)
+	return capability.Tool{Spec: spec, Local: remoteTool{spec: spec, connector: c, server: s, name: t.Name, taintGated: taintGated}}
+}
+
+func toolSpec(s Server, t *mcp.Tool) (capability.Spec, bool) {
 	risk, idem := nodesdk.MCPRisk(t)
 	taintGated := false
 	if risk == v1.Risk_RISK_HIGH && matchAny(s.Tools.NoApproval, t.Name) && !nodesdk.MCPDestructive(t) {
@@ -320,12 +321,11 @@ func (c *Connector) tool(s Server, t *mcp.Tool) capability.Tool {
 	if err != nil || string(schema) == "null" {
 		schema = []byte(`{"type":"object"}`)
 	}
-	spec := capability.Spec{
+	return capability.Spec{
 		Name: ToolName(s.Name, t.Name), Description: t.Description, InputSchema: schema, Idempotent: idem, Risk: risk,
 		// no_approval 只放宽审批，不把写入变成只读。
 		ReadOnly: t.Annotations != nil && t.Annotations.ReadOnlyHint,
-	}
-	return capability.Tool{Spec: spec, Local: remoteTool{spec: spec, connector: c, server: s, name: t.Name, taintGated: taintGated}}
+	}, taintGated
 }
 
 // remoteTool 沿用进程内结果接缝，把模型内容与平台元数据分别交给 Worker。
@@ -376,6 +376,7 @@ func (c *Connector) call(ctx context.Context, s Server, tool string, inv capabil
 	}
 	meta := mcp.Meta{"yanshi/business_line": inv.BusinessLine, "yanshi/end_user": inv.EndUser, "yanshi/session": inv.SessionID}
 	if s.AttestsSpeakers {
+		metrics.RecordLegacyPath(metrics.LegacyMCPAttestsSpeakers)
 		if c.PageOptions == nil {
 			return capability.Result{}, fmt.Errorf("可信片段分页策略未配置")
 		}

@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"yanshi/internal/commandconfig"
 )
 
 func TestConfigureModelLimits(t *testing.T) {
@@ -30,7 +32,7 @@ func TestConfigureModelLimits(t *testing.T) {
 		{name: "ignored when unlimited", min: 3, set: true, want: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := defaultModelLimits
+			l := commandconfig.DefaultModelLimits
 			l.MaxConcurrency, l.MinBackground = tc.max, tc.min
 			got, err := configureModelLimits(l, tc.set)
 			if (err != nil) != tc.invalid || got.MinBackground != tc.want {
@@ -45,7 +47,7 @@ func TestConfigureModelLimits(t *testing.T) {
 }
 
 func TestConfigureProviderModelLimits(t *testing.T) {
-	global := defaultModelLimits
+	global := commandconfig.DefaultModelLimits
 	global.MaxConcurrency, global.MinBackground, global.RPS = 16, 2, 10
 	fs := flag.NewFlagSet("model-limits", flag.ContinueOnError)
 	var specs multiFlag

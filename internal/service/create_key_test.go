@@ -9,12 +9,14 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
+	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/outbox"
+	"yanshi/internal/runtime"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 )
@@ -377,4 +379,36 @@ func TestKeyedCreateAmbiguousAppendWithdrawsOnBarrierFailure(t *testing.T) {
 	if _, err := svc.Create(ctx, req); !errors.Is(err, service.ErrNotFound) {
 		t.Fatalf("retry of withdrawn create = %v", err)
 	}
+}
+
+func TestEntryARolloutPreservesKeyedBindingOnDisable(t *testing.T) {
+	ctx := t.Context()
+	svc, _, req := keyedCreateService(t)
+	svc.SelectCreationVersion = app.EntryARollout{req.BusinessLine: 100}.SelectImplementation
+	id, err := svc.Create(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.SelectCreationVersion = app.EntryARollout{req.BusinessLine: 0}.SelectImplementation
+	got, retried, err := svc.CreateWithReplay(ctx, req)
+	if err != nil || got != id || !retried {
+		t.Fatalf("retry = %q, %v, %v", got, retried, err)
+	}
+	requireBinding := func(id, want string) {
+		t.Helper()
+		st, err := svc.Store.Load(ctx, id)
+		if err != nil || st.Seq != 1 || st.CreatedEnvelope.GetBizVersion() != want {
+			t.Fatalf("binding = %v, %v", st, err)
+		}
+		if snap, err := session.FromSnapshot(st.Snapshot()); err != nil || snap.CreatedEnvelope.GetBizVersion() != want {
+			t.Fatalf("failed to restore creation binding: %v", err)
+		}
+	}
+	requireBinding(id, runtime.EntryAStandard)
+	req.IdempotencyKey = "after-disable"
+	newID, err := svc.Create(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireBinding(newID, runtime.EntryALegacy)
 }

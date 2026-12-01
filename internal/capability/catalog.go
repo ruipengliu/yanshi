@@ -92,7 +92,9 @@ func (t *Tool) RequiresApproval() bool { return t.Spec.Risk == v1.Risk_RISK_HIGH
 type Catalog struct {
 	Local *Registry
 	// Nodes 为 nil 时没有设备能力。
-	Nodes   node.Directory
+	Nodes interface {
+		List(context.Context, node.Scope) ([]*node.Info, error)
+	}
 	Sandbox *SandboxTools
 	// MCP 为 nil 时没有远程 MCP 工具（docs/design/m5-mcp.md）。
 	MCP MCPSource

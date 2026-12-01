@@ -87,6 +87,7 @@ type Options struct {
 	Agents *agentdef.Registry
 	// DefinitionAccess 只用于新建 Session、委托与单次调用；nil 时开放全部定义。
 	DefinitionAccess DefinitionAccess
+	EntryARollout    EntryARollout
 	// SessionKeySecret 须在同一单元内的网关间一致；空值禁用带键的创建。
 	SessionKeySecret []byte
 	// Oneshots 非 nil 时提供单次调用；并发与总时限零值取默认。
@@ -276,7 +277,7 @@ func NewCore(stores Stores, opts Options) *Core {
 		RevocationChecker:    opts.Revocations,
 		ExecutionTransaction: opts.ExecutionTransaction, EffectApproval: opts.EffectApproval, ResolveEffect: opts.ResolveEffect,
 		Deletions: stores.Deletions, Janitor: stores.JanitorQueue, CallPresence: stores.Presence, Quotas: opts.Quotas, Tiers: tiers, Moderator: moderator, Artifacts: c.Artifacts,
-		Consents: consents, HealthEnabled: opts.HealthAllowed, SessionKeySecret: opts.SessionKeySecret, Tracer: opts.Tracer}
+		Consents: consents, HealthEnabled: opts.HealthAllowed, SessionKeySecret: opts.SessionKeySecret, SelectCreationVersion: opts.EntryARollout.SelectImplementation, Tracer: opts.Tracer}
 	evaluator := &policy.Evaluator{Consents: disclosureConsents{Store: stores.Consents, healthAllowed: opts.HealthAllowed, healthEveryone: opts.HealthEveryone},
 		Clock: opts.Clock, Hooks: opts.DisclosureHooks, CheckMemorySource: c.checkMemoryDisclosureSource,
 		CheckContext: func(ctx context.Context) error { return pg.CheckPool(ctx, nil) }}

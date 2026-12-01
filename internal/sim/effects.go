@@ -340,10 +340,7 @@ func (w *World) reconcileEffect(ctx context.Context, e *simEffect) error {
 	svc := w.effectSim.svc
 	var publishErr error
 	reconciler := effect.Reconciler{Clock: w.clock, Effects: svc.Effects, Adapter: e,
-		SessionOpen: func(ctx context.Context, sid string) (bool, error) {
-			st, err := svc.Load(ctx, sid)
-			return err == nil && st.Closed == nil, err
-		},
+		SessionStatus: svc.EffectSessionStatus, Tracer: svc.Tracer,
 		AuthorizeDispatch: func(ctx context.Context, row effect.Effect) (effect.VerifiedApproval, error) {
 			return svc.EffectApproval.VerifyDispatch(ctx, svc.KernelKeys, e.proof.Token, e.command)
 		},

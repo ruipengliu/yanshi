@@ -46,6 +46,14 @@ _Avoid_: 业务标签（泛指时）
 与实际渲染或执行的载荷同源绑定的可检查投影，供 L0 确定性抽取待展示文本与受管媒体引用，并核验内容安全、工件归属、外链及目的端。目的端要求检查时，缺少忠实投影即拒绝该载荷。[ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)
 _Avoid_: 展示文案、安全标签
 
+**确定性重放（Deterministic Replay）**
+
+在已授权的只读 Session 日志上固定 `through_seq`，仅用已录事实归约投影。影子回放让两个版本共享这段历史和冻结的请求构造材料，比较结果并汇总差异。删除、撤权与原文不可用各有独立跳过原因。
+
+**创建绑定（Session Creation Binding）**
+
+新建 Session 时固化在 `SessionCreated` 信封的入口 A 实现版本。创建键重试、在途执行和恢复沿用绑定，委托子 Session 继承父绑定。发布开关只影响首次分配。
+
 ## 主体
 
 **BusinessLine（业务线）**:

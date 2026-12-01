@@ -521,8 +521,13 @@ func (w *Worker) recoverCallTools(ctx context.Context) bool {
 
 func (w *Worker) now() time.Time { return w.cfg.Store.Clock.Now() }
 
+// ResolveRunAgent 解析创建时固定的 Agent 版本，恢复和继续执行共用。
+func ResolveRunAgent(agents *agentdef.Registry, st *session.State) (*agentdef.Def, error) {
+	return agents.Get(st.Agent)
+}
+
 func (w *Worker) advance(ctx context.Context, r *session.Run) error {
-	def, err := w.cfg.Agents.Get(w.st.Agent)
+	def, err := ResolveRunAgent(w.cfg.Agents, w.st)
 	if err != nil {
 		return w.fail(ctx, r, err.Error())
 	}

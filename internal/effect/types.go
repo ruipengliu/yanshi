@@ -33,6 +33,33 @@ const (
 	DispatchStarted  DispatchStage = "dispatch_started"
 )
 
+// DispatchPlan 是派发准备阶段的输入事实，可用于固定水位重放。
+type DispatchPlan struct {
+	Bound                bool
+	AllowWithoutApproval bool
+	RequiresApproval     bool
+}
+
+// InitialDispatchStage 计算绑定完成时是否需要显式审批。
+func InitialDispatchStage(plan DispatchPlan) DispatchStage {
+	switch {
+	case !plan.Bound:
+		return Planned
+	case plan.AllowWithoutApproval && !plan.RequiresApproval:
+		return Ready
+	default:
+		return AwaitingApproval
+	}
+}
+
+// ApproveDispatchStage 在验证审批证据后推进尚未派发的阶段。
+func ApproveDispatchStage(stage DispatchStage) (DispatchStage, error) {
+	if stage != AwaitingApproval && stage != Planned {
+		return stage, ErrTransition
+	}
+	return Ready, nil
+}
+
 type OutcomeKnowledge string
 
 const (

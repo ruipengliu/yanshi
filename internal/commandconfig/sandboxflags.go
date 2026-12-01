@@ -1,4 +1,4 @@
-package main
+package commandconfig
 
 import (
 	"context"
@@ -12,16 +12,16 @@ import (
 	sandboxk8s "yanshi/internal/sandbox/k8s"
 )
 
-// sandboxFlags 是 serve 与 eval 共用的沙箱参数（docs/design/m2-sandbox.md §5、§7）。
-type sandboxFlags struct {
+// SandboxFlags 是 serve 与 eval 共用的沙箱参数（docs/design/m2-sandbox.md §5、§7）。
+type SandboxFlags struct {
 	kind, image, runtime                  *string
 	k8sNamespace, k8sAPI, k8sToken, k8sCA *string
 	runtimeClass                          *string
 	workspaceMB                           *int
 }
 
-func addSandboxFlags(fs *flag.FlagSet) *sandboxFlags {
-	return &sandboxFlags{
+func AddSandboxFlags(fs *flag.FlagSet) *SandboxFlags {
+	return &SandboxFlags{
 		kind:         fs.String("sandbox", "none", "代码沙箱：none | docker（开发）| k8s（生产，ADR-0053）"),
 		image:        fs.String("sandbox-image", "yanshi-sandbox:dev", "沙箱镜像（make sandbox-image 构建）"),
 		runtime:      fs.String("sandbox-runtime", "", "sandbox=docker 的容器运行时，如 runsc（gVisor）"),
@@ -34,7 +34,7 @@ func addSandboxFlags(fs *flag.FlagSet) *sandboxFlags {
 	}
 }
 
-func (f *sandboxFlags) validate() error {
+func (f *SandboxFlags) Validate() error {
 	switch *f.kind {
 	case "none", "docker", "k8s":
 		return nil
@@ -42,11 +42,11 @@ func (f *sandboxFlags) validate() error {
 	return fmt.Errorf("unknown sandbox %q (none | docker | k8s)", *f.kind)
 }
 
-func (f *sandboxFlags) enabled() bool { return *f.kind != "none" }
+func (f *SandboxFlags) Enabled() bool { return *f.kind != "none" }
 
 // provider 构造沙箱 Provider；sandbox=none 时返回 nil。sandbox=k8s 时先确认沙箱命名空间拒绝全部网络，
 // 没有这条策略就拒绝启动（ADR-0053 选型结论第 6 条）。
-func (f *sandboxFlags) provider(ctx context.Context, blobs artifact.BlobStore) (sandbox.Provider, error) {
+func (f *SandboxFlags) Provider(ctx context.Context, blobs artifact.BlobStore) (sandbox.Provider, error) {
 	switch *f.kind {
 	case "docker":
 		return &sandboxdocker.Provider{Image: *f.image, Runtime: *f.runtime}, nil
@@ -73,7 +73,7 @@ func (f *sandboxFlags) provider(ctx context.Context, blobs artifact.BlobStore) (
 	return nil, nil
 }
 
-func (f *sandboxFlags) describe() []any {
+func (f *SandboxFlags) Describe() []any {
 	if *f.kind == "k8s" {
 		return []any{"provider", "k8s", "image", *f.image, "runtime_class", *f.runtimeClass, "namespace", *f.k8sNamespace}
 	}

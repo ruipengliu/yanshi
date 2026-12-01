@@ -9,6 +9,8 @@ import (
 	"sync"
 	"time"
 
+	"yanshi/internal/metrics"
+
 	"yanshi/internal/outbox"
 )
 
@@ -88,6 +90,7 @@ func (s *Server) readOutbox(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	metrics.RecordLegacyPath(metrics.LegacyOutboxV1)
 	wait, recheck := s.OutboxWait, s.OutboxRecheck
 	if wait <= 0 {
 		wait = 25 * time.Second

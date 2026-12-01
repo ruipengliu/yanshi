@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"yanshi/internal/commandconfig"
+
 	"yanshi/internal/decision"
 	"yanshi/internal/decision/offline"
 	"yanshi/internal/model"
@@ -62,9 +64,9 @@ func decisionEvalCmd(args []string) error {
 		d = decision.InjectionRules{}
 	case strings.Contains(*check, "/"):
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		gw := gateway(logger, model.Limits{}, nil, nil)
+		gw := commandconfig.Gateway(logger, model.Limits{}, nil, nil)
 		d = decision.Guarded{Timeout: *timeout, Decider: &decision.Logits{Provider: gw, Model: *check,
-			Prompts: map[string]string{decision.ToolResultInjection: injectionPrompt}}}
+			Prompts: map[string]string{decision.ToolResultInjection: decision.InjectionPrompt}}}
 	default:
 		return fmt.Errorf("-check %q: want rules or provider/model", *check)
 	}

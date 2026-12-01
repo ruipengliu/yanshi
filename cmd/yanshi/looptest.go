@@ -17,38 +17,14 @@ import (
 	"strings"
 	"time"
 
+	"yanshi/internal/commandconfig"
+
 	"yanshi/internal/extloop"
 	"yanshi/internal/extloop/looptest"
 )
 
 // looptestSecretEnv 是 -step-token 的密钥：被测服务要验证步令牌时，与它配置同一把。
 const looptestSecretEnv = "LOOPTEST_STEP_TOKEN_SECRET"
-
-type headerFlags map[string]string
-
-func (h *headerFlags) String() string {
-	if h == nil {
-		return ""
-	}
-	parts := make([]string, 0, len(*h))
-	for k, v := range *h {
-		parts = append(parts, k+"="+v)
-	}
-	return strings.Join(parts, ",")
-}
-
-func (h *headerFlags) Set(s string) error {
-	k, v, ok := strings.Cut(s, "=")
-	k = strings.TrimSpace(k)
-	if !ok || k == "" {
-		return fmt.Errorf("want K=V, got %q", s)
-	}
-	if *h == nil {
-		*h = map[string]string{}
-	}
-	(*h)[k] = v
-	return nil
-}
 
 // looptestCmd 运行外部循环一致性套件（ADR-0062 第 8 条）：托管 OpenAI 兼容假模型，
 // 经 HTTP 逐项校验被测外部循环服务并按场景输出结果。
@@ -69,7 +45,7 @@ func runLooptest(ctx context.Context, args []string, stdout io.Writer) error {
 	waitDur := fs.Duration("wait", 0, "可选：启动前等待 -url 可连接的最长时长（如 10s）")
 	stepToken := fs.Bool("step-token", false, "在每步请求中签发步令牌，并检查服务把它当作 API key 转给模型调用（ADR-0063；AgentDef 声明了 loop.models 时必须打开）。"+
 		"密钥取自环境变量 "+looptestSecretEnv+"（kid 为 looptest），未设置时随机生成")
-	var headers headerFlags
+	var headers commandconfig.Pairs
 	fs.Var(&headers, "header", "附加到每个请求的 HTTP 头（K=V，可重复）")
 
 	if err := fs.Parse(args); err != nil {

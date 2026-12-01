@@ -64,6 +64,8 @@ func TestForbiddenImports(t *testing.T) {
 		{"internal/adapter/core.go", adapterStorage, "能力适配器不得导入 L0 存储与裁决包"},
 		{"sdk/nodesdk/store.go", adapterStorage, "能力适配器不得导入 L0 存储与裁决包"},
 		{"sdk/mobile/store.go", adapterStorage, "能力适配器不得导入 L0 存储与裁决包"},
+		{"cmd/yanshi/eval.go", []string{"internal/eval", "internal/model/codex", "internal/decision/offline"}, "生产包不得导入离线评测或 Judge"},
+		{"internal/commandconfig/indirect.go", []string{"internal/eval/report", "internal/model/codex/provider"}, "生产包不得导入离线评测或 Judge"},
 		{"cmd/yanshi/serve.go", []string{"examples/l2"}, "生产包不得导入 L2 示例"},
 		{"cmd/yanshi/roles/serve.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"},
 		{"internal/runtime/example.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"},

@@ -177,13 +177,14 @@ func (l *Ledger) update(ctx context.Context, key Key, f func(*Effect, PutReceipt
 
 func (l *Ledger) Approve(ctx context.Context, key Key, proof VerifiedApproval) (Effect, error) {
 	return l.update(ctx, key, func(e *Effect, _ PutReceipt, now time.Time) error {
-		if (e.DispatchStage != AwaitingApproval && e.DispatchStage != Planned) || e.CancelDisposition != CancelNone {
+		stage, err := ApproveDispatchStage(e.DispatchStage)
+		if err != nil || e.CancelDisposition != CancelNone {
 			return ErrTransition
 		}
 		if err := proof.matches(*e, approvalStage, now); err != nil {
 			return err
 		}
-		e.DispatchStage, e.ApprovalProofID = Ready, proof.life.JTI
+		e.DispatchStage, e.ApprovalProofID = stage, proof.life.JTI
 		return nil
 	})
 }

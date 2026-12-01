@@ -8,6 +8,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/auth"
 	"yanshi/internal/clock"
+	"yanshi/internal/tracing"
 )
 
 const (
@@ -23,13 +24,21 @@ type AdapterClient interface {
 	Cancel(context.Context, Effect) (*Evidence, error)
 }
 
+// SessionStatus 由既有的关闭检查返回，并携带该投影中的执行身份。
+type SessionStatus struct {
+	Open              bool
+	RunID, BizVersion string
+	ExecEpoch         uint64
+}
+
 // Reconciler 每次 Step 认领有界批次。调用者决定何时驱动下一轮。
 type Reconciler struct {
 	Clock   clock.Clock
 	Effects Effects
 	Adapter AdapterClient
-	// SessionOpen 查询权威关闭状态。关闭后只查询既有且允许迟到证据的效果。
-	SessionOpen func(context.Context, string) (bool, error)
+	// SessionStatus 查询权威关闭状态。关闭后只查询既有且允许迟到证据的效果。
+	SessionStatus func(context.Context, Effect) (SessionStatus, error)
+	Tracer        *tracing.Tracer
 	// AuthorizeDispatch 可在重投前重验批准凭证和现行策略。
 	AuthorizeDispatch func(context.Context, Effect) (VerifiedApproval, error)
 	// RecordEvidence 可将证据交给同时提交账本、事件与 Outbox 的入口。
@@ -39,7 +48,7 @@ type Reconciler struct {
 }
 
 func (r Reconciler) Step(ctx context.Context, limit int) error {
-	if r.Clock == nil || r.Effects == nil || r.Adapter == nil || r.SessionOpen == nil || r.OnOutcome == nil {
+	if r.Clock == nil || r.Effects == nil || r.Adapter == nil || r.SessionStatus == nil || r.OnOutcome == nil {
 		return ErrInvalid
 	}
 	rows, claimErr := r.Effects.ClaimDueReconciles(ctx, reconcileLease, limit)
@@ -62,7 +71,7 @@ func (r Reconciler) step(ctx context.Context, e Effect) error {
 		return err
 	}
 	e = current
-	open, err := r.SessionOpen(ctx, e.SessionID)
+	status, err := r.SessionStatus(ctx, e)
 	if err != nil {
 		return err
 	}
@@ -71,17 +80,17 @@ func (r Reconciler) step(ctx context.Context, e Effect) error {
 		return err
 	}
 	if !now.Before(e.ReconcileUntil) {
-		return r.finish(ctx, e, time.Time{}, !open)
+		return r.finish(ctx, e, time.Time{}, !status.Open)
 	}
 	// 取消优先。接收方没有确认取消时仍可查询，但不能重发原命令。
 	var checkErr error
-	if open && e.CancelDisposition == CancelRequested && e.CancelMode == v1.CancelMode_CANCEL_MODE_REQUEST {
-		stop, err := r.call(ctx, e, e.ReconcileUntil, r.Adapter.Cancel, true)
+	if status.Open && e.CancelDisposition == CancelRequested && e.CancelMode == v1.CancelMode_CANCEL_MODE_REQUEST {
+		stop, err := r.call(ctx, e, status, e.ReconcileUntil, r.Adapter.Cancel, true, tracing.EffectReconcileAttempt)
 		if stop {
 			return err
 		}
 		checkErr = err
-	} else if open && e.canRetry(now) && (r.AuthorizeDispatch != nil || e.ApprovalProofID == "") {
+	} else if status.Open && e.canRetry(now) && (r.AuthorizeDispatch != nil || e.ApprovalProofID == "") {
 		var proof VerifiedApproval
 		if r.AuthorizeDispatch != nil {
 			proof, checkErr = r.AuthorizeDispatch(ctx, e)
@@ -89,19 +98,19 @@ func (r Reconciler) step(ctx context.Context, e Effect) error {
 				return checkErr
 			}
 		}
-		open, err = r.SessionOpen(ctx, e.SessionID)
+		status, err = r.SessionStatus(ctx, e)
 		if err != nil {
 			return errors.Join(checkErr, err)
 		}
-		if checkErr == nil && open {
+		if checkErr == nil && status.Open {
 			sent, markErr := r.Effects.MarkDispatchStarted(ctx, e.Key, Dispatch{Claim: e.ReconcileClaim, Proof: proof})
 			if markErr == nil {
-				open, err = r.SessionOpen(ctx, e.SessionID)
+				status, err = r.SessionStatus(ctx, sent)
 				if err != nil {
 					return err
 				}
-				if open {
-					return r.dispatch(ctx, sent)
+				if status.Open {
+					return r.dispatch(ctx, sent, status)
 				}
 			} else if !dispatchRejected(markErr) {
 				return markErr
@@ -109,14 +118,14 @@ func (r Reconciler) step(ctx context.Context, e Effect) error {
 			checkErr = markErr
 		}
 	}
-	if e.canPoll(open) {
-		stop, err := r.call(ctx, e, e.ReconcileUntil, r.Adapter.Reconcile, false)
+	if e.canPoll(status.Open) {
+		stop, err := r.call(ctx, e, status, e.ReconcileUntil, r.Adapter.Reconcile, false, tracing.EffectReconcileAttempt)
 		if stop {
 			return errors.Join(checkErr, err)
 		}
-		return errors.Join(checkErr, err, r.finish(ctx, e, r.Clock.Now().Add(reconcileBackoff(e.ReconcileClaim)), !open))
+		return errors.Join(checkErr, err, r.finish(ctx, e, r.Clock.Now().Add(reconcileBackoff(e.ReconcileClaim)), !status.Open))
 	}
-	return errors.Join(checkErr, r.finish(ctx, e, time.Time{}, !open))
+	return errors.Join(checkErr, r.finish(ctx, e, time.Time{}, !status.Open))
 }
 
 func dispatchRejected(err error) bool {
@@ -138,8 +147,8 @@ func (e Effect) canPoll(open bool) bool {
 	return e.ReconcileMode == v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID && (open || e.AcceptsLateEvidence)
 }
 
-func (r Reconciler) dispatch(ctx context.Context, e Effect) error {
-	stop, callErr := r.call(ctx, e, e.RetryDeadline(), r.Adapter.Dispatch, false)
+func (r Reconciler) dispatch(ctx context.Context, e Effect, status SessionStatus) error {
+	stop, callErr := r.call(ctx, e, status, e.RetryDeadline(), r.Adapter.Dispatch, false, tracing.EffectDispatch)
 	if stop {
 		return callErr
 	}
@@ -151,19 +160,45 @@ func (r Reconciler) dispatch(ctx context.Context, e Effect) error {
 }
 
 // 返回 true 时结束本次认领，避免在证据尚未写入时推进调度。
-func (r Reconciler) call(ctx context.Context, e Effect, deadline time.Time, call func(context.Context, Effect) (*Evidence, error), cancelling bool) (bool, error) {
+func (r Reconciler) call(ctx context.Context, e Effect, status SessionStatus, deadline time.Time, call func(context.Context, Effect) (*Evidence, error), cancelling bool, name tracing.Name) (bool, error) {
 	remaining := deadline.Sub(r.Clock.Now())
 	if remaining <= 0 {
 		return false, nil
 	}
-	callCtx, cancel := context.WithTimeout(ctx, min(adapterTimeout, remaining))
+	runID := status.RunID
+	if runID == "" {
+		runID = e.ExecID
+	}
+	span := r.Tracer.Start(name, tracing.Session(e.SessionID), tracing.EffectID(e.EffectID),
+		tracing.Run(runID), tracing.BizVersion(status.BizVersion), tracing.ExecEpoch(status.ExecEpoch))
+	// 建 span 后按效果截止时间重算预算，追踪开销不能延长适配器调用窗口。
+	if remaining = deadline.Sub(r.Clock.Now()); remaining <= 0 {
+		span.End(tracing.Timeout)
+		return false, nil
+	}
+	callCtx, cancel := context.WithTimeout(span.Context(ctx), min(adapterTimeout, remaining))
 	ev, callErr := call(callCtx, e)
+	ctxErr := callCtx.Err()
 	cancel()
+	if span != nil {
+		outcome := tracing.OK
+		switch {
+		case errors.Is(callErr, context.DeadlineExceeded), errors.Is(ctxErr, context.DeadlineExceeded):
+			outcome = tracing.Timeout
+		case errors.Is(callErr, context.Canceled), errors.Is(ctxErr, context.Canceled):
+			outcome = tracing.Canceled
+		case callErr != nil:
+			outcome = tracing.Error
+		case ev == nil:
+			outcome = tracing.NoEvidence
+		}
+		span.End(outcome)
+	}
 	if ev == nil || (cancelling && ev.Outcome == FailedConfirmed && !ev.CancellationVerified) {
 		return false, callErr
 	}
 	// 网络调用期间 Session 可能关闭；证据仍须走关闭后受限入口。
-	open, err := r.SessionOpen(ctx, e.SessionID)
+	status, err := r.SessionStatus(ctx, e)
 	if err != nil {
 		return true, errors.Join(callErr, err)
 	}
@@ -171,7 +206,7 @@ func (r Reconciler) call(ctx context.Context, e Effect, deadline time.Time, call
 		return false, errors.Join(callErr, ErrInvalid)
 	}
 	evCopy := *ev
-	evCopy.AfterClose = !open
+	evCopy.AfterClose = !status.Open
 	var updated Effect
 	var notify bool
 	if r.RecordEvidence != nil {
@@ -190,7 +225,7 @@ func (r Reconciler) call(ctx context.Context, e Effect, deadline time.Time, call
 		return true, errors.Join(callErr, err)
 	}
 	if notify {
-		r.OnOutcome(context.WithoutCancel(ctx), updated, !open)
+		r.OnOutcome(context.WithoutCancel(ctx), updated, !status.Open)
 	}
 	return updated.OutcomeKnowledge.terminal(), callErr
 }
@@ -201,11 +236,11 @@ func (r Reconciler) finish(ctx context.Context, e Effect, next time.Time, closed
 		return err
 	}
 	if !closed && updated.OutcomeKnowledge == Unknown && e.OutcomeKnowledge != Unknown {
-		open, err := r.SessionOpen(ctx, e.SessionID)
+		status, err := r.SessionStatus(ctx, e)
 		if err != nil {
 			return err
 		}
-		if open {
+		if status.Open {
 			r.OnOutcome(context.WithoutCancel(ctx), updated, false)
 		}
 	}

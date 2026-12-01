@@ -13,29 +13,59 @@ import (
 	"yanshi/internal/session"
 )
 
+const (
+	EntryALegacy   = "entry-a/legacy-v1"
+	EntryAStandard = "entry-a/standard-v1"
+)
+
+type ExecutionPreparer interface {
+	PrepareExecution(context.Context, decisionstep.Step) (decisionstep.Plan, error)
+}
+
 // ExecutionDecider 以固定的事实视图运行 L1。准备阶段沿用模型调用前的受管媒体读取。
 type ExecutionDecider interface {
-	PrepareExecution(context.Context, decisionstep.Step) (decisionstep.Plan, error)
+	ExecutionPreparer
 	DecideExecution(context.Context, decisionstep.Step, decisionstep.Plan, func(model.Delta)) (*decisionstep.Result, error)
 }
 
 func (w *Worker) executionStep(view *session.State, r *session.Run, def *agentdef.Def, tools []capability.Tool) decisionstep.Step {
-	req := &v1.DecideRequest{
-		SessionId: view.SessionID, ExecId: r.ID, BizVersion: def.Version, ExecEpoch: uint64(w.attempt),
-		StateRev: uint64(r.Turns), FactsThrough: view.Seq, NewFacts: view.History, AllowedModels: []string{def.Model},
-	}
 	specs := make([]model.ToolSpec, 0, len(tools))
 	for _, tool := range tools {
 		specs = append(specs, model.ToolSpec{
 			Name: tool.Spec.Name, Description: tool.Spec.Description, InputSchema: tool.Spec.InputSchema,
 		})
 	}
+	return buildExecutionStep(w.st, view, r, def, specs, w.attempt, w.forceCompact, w.mediaReader())
+}
+
+// PrepareEntryA 从固定投影和已录目录构造入口 A 的下一次模型请求。
+func PrepareEntryA(ctx context.Context, st *session.State, def *agentdef.Def, tools []model.ToolSpec,
+	render HistoryRendering, read decisionstep.MediaReader, forceCompact bool, decider ExecutionPreparer, provider model.Provider) (decisionstep.Plan, error) {
+	view := contextView(st, def)
+	r := view.Active()
+	if r == nil {
+		return decisionstep.Plan{}, errors.New("entry A requires an active run")
+	}
+	if decider == nil {
+		return prepareLegacyRequest(ctx, st, view, def, tools, forceCompact, 0, render, read)
+	}
+	step := buildExecutionStep(st, view, r, def, tools, r.Attempt, forceCompact, read)
+	step.Model = provider
+	return decider.PrepareExecution(ctx, step)
+}
+
+func buildExecutionStep(st, view *session.State, r *session.Run, def *agentdef.Def, specs []model.ToolSpec,
+	attempt uint32, forceCompact bool, read decisionstep.MediaReader) decisionstep.Step {
+	req := &v1.DecideRequest{
+		SessionId: view.SessionID, ExecId: r.ID, BizVersion: def.Version, ExecEpoch: uint64(attempt),
+		StateRev: uint64(r.Turns), FactsThrough: view.Seq, NewFacts: view.History, AllowedModels: []string{def.Model},
+	}
 	if len(specs) == 0 {
 		specs = nil
 	}
 	step := decisionstep.Step{
 		Request: req, Tools: specs, RunID: r.ID, Instructions: def.Instructions, Context: def.Context,
-		ForceCompact: w.forceCompact, CanCut: w.st.CanCut,
+		ForceCompact: forceCompact, CanCut: st.CanCut,
 		Compaction: view.Compaction, CompactedAt: view.CompactedAt, SourceRunID: r.ID,
 		Recall: r.Recall, BusinessLine: view.Created.GetBusinessLine(),
 	}
@@ -52,16 +82,21 @@ func (w *Worker) executionStep(view *session.State, r *session.Run, def *agentde
 			}
 		}
 	}
-	if w.cfg.Artifacts != nil {
-		step.ReadMedia = func(ctx context.Context, id string) ([]byte, error) {
-			data, err := w.readArtifact(ctx, id)
-			if err != nil {
-				w.cfg.Logger.Warn("inline image failed", "artifact", id, "err", err)
-			}
-			return data, err
-		}
-	}
+	step.ReadMedia = read
 	return step
+}
+
+func (w *Worker) mediaReader() decisionstep.MediaReader {
+	if w.cfg.Artifacts == nil {
+		return nil
+	}
+	return func(ctx context.Context, id string) ([]byte, error) {
+		data, err := w.readArtifact(ctx, id)
+		if err != nil {
+			w.cfg.Logger.Warn("inline image failed", "artifact", id, "err", err)
+		}
+		return data, err
+	}
 }
 
 // bindRunModel 从 Worker 的投影和租约签发一次步骤内的调用能力。

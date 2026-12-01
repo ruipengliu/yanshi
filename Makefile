@@ -7,7 +7,7 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check gen lint test sim sim-quick verify looptest-adapters eval eval-kernel eval-ab eval-loop build build-yanshi tools deps-up deps-down sandbox-image web web-deps mobile
+.PHONY: check gen lint test sim sim-quick verify looptest-adapters eval eval-kernel eval-ab eval-loop build build-yanshi build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
 
 check: lint test
 
@@ -122,8 +122,8 @@ looptest-adapters:
 # Memory 用例的召回依赖嵌入模型：默认用火山方舟的多模态嵌入，与基线一致（YANSHI_EMBEDDING_MODEL 可覆盖）。
 EVAL_FLAGS ?= -sandbox docker
 YANSHI_EMBEDDING_MODEL ?= ark/doubao-embedding-vision-251215
-eval: build-yanshi
-	./bin/yanshi eval -suite evals -embedding-model $(YANSHI_EMBEDDING_MODEL) $(EVAL_FLAGS)
+eval: build-yanshi-eval
+	./bin/yanshi-eval eval -suite evals -embedding-model $(YANSHI_EMBEDDING_MODEL) $(EVAL_FLAGS)
 
 # 与支持独立内核评测的历史工作树使用同一目标。
 eval-kernel: eval
@@ -133,19 +133,22 @@ eval-kernel: eval
 #   make eval-ab [BASE=<提交>] [BASE_SRC=<已检出 BASE 的目录>] [EVAL_FLAGS="-sandbox docker -case 'x*'"]
 # 经 dev 在 Mac mini 运行时源码不含 .git，须用 BASE_SRC（见 scripts/eval-ab.sh 开头）。
 BASE ?=
-eval-ab: build-yanshi
+eval-ab: build-yanshi-eval
 	BASE_SRC='$(BASE_SRC)' bash scripts/eval-ab.sh '$(BASE)' $(EVAL_FLAGS)
 
 # 外部循环的冒烟评测（evals/loop，ADR-0063）：参考适配经内核模型端点调用真实模型，消耗真实 token。
 # LOOP_FRAMEWORK 选 pydantic 或 langgraph；需要 uv。改动内核模型端点或外部循环的上下文组装后运行。
 LOOP_FRAMEWORK ?= pydantic
-eval-loop: build
+eval-loop: build-yanshi-eval
 	bash sdk/python/scripts/eval-loop.sh $(LOOP_FRAMEWORK) $(EVAL_LOOP_FLAGS)
 
 build: build-yanshi
 
 build-yanshi:
 	go build -o bin/yanshi ./cmd/yanshi
+
+build-yanshi-eval:
+	go build -o bin/yanshi-eval ./cmd/yanshi-eval
 
 # 代码解释器沙箱镜像（serve -sandbox docker 的默认镜像）
 sandbox-image:

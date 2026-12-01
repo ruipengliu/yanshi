@@ -127,6 +127,10 @@ func forbiddenImport(source, target string) string {
 	if inTree(target, "examples/l2") && (internal || inTree(source, "cmd/yanshi", "sdk")) {
 		return "生产包不得导入 L2 示例"
 	}
+	if inTree(target, "internal/eval", "internal/model/codex", "internal/decision/offline") &&
+		!inTree(source, "cmd/yanshi-eval", "internal/eval", "internal/model/codex", "internal/decision/offline") {
+		return "生产包不得导入离线评测或 Judge"
+	}
 	switch {
 	case inTree(source, "internal/policy"):
 		if inTree(target, "internal/session", "internal/service", "internal/runtime", "internal/delegation",

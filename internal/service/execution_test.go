@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/shard"
+	"yanshi/internal/tracing"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
@@ -188,6 +190,8 @@ func TestExecutionProposalUpgradesBarriers(t *testing.T) {
 func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	ctx := context.Background()
 	s, sid, wake := executionService(t)
+	tracer, recorder := tracing.NewRecorder()
+	s.Tracer = tracer
 	var err error
 	s.KernelKeys, err = auth.NewKernelKeyring(s.Store.Clock, 0)
 	if err != nil {
@@ -263,6 +267,26 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	}
 	if err := s.RecordEffectEvidence(ctx, evidence); err != nil {
 		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, record := range recorder.Records() {
+		attrs := map[string]slog.Value{}
+		record.Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value; return true })
+		if attrs[tracing.FieldOutcome].String() != "ok" {
+			continue
+		}
+		name := attrs[tracing.FieldName].String()
+		seen[name] = true
+		if attrs[tracing.FieldBizVersion].String() != "v1" || attrs[tracing.FieldExecEpoch].Kind() != slog.KindUint64 ||
+			attrs[tracing.FieldExecEpoch].Uint64() != 1 ||
+			attrs[tracing.FieldEffectID].String() != id || attrs[tracing.FieldTraceID].String() != tracing.TraceID("exec") {
+			t.Errorf("missing causal fields on %s: %v", name, attrs)
+		}
+	}
+	for _, name := range []string{"proposal.commit", "effect.dispatch", "effect.reconcile"} {
+		if !seen[name] {
+			t.Errorf("successful %s span missing", name)
+		}
 	}
 	if wake.count != beforeWake {
 		t.Fatal("late evidence woke the session")
@@ -698,6 +722,8 @@ func submitInteractionEffect(t *testing.T, s *service.Service, sid, recipient st
 func TestInteractionLifecycle(t *testing.T) {
 	ctx := t.Context()
 	s, sid, wake := executionService(t)
+	tracer, recorder := tracing.NewRecorder()
+	s.Tracer = tracer
 	in, resp := submitInteractionEffect(t, s, sid, "user", v1.EffectKind_EFFECT_KIND_INTERACTION, nil)
 	id := in.EffectID
 	if err := s.RespondInteraction(ctx, sid, resp); !errors.Is(err, service.ErrConflict) {
@@ -759,6 +785,24 @@ func TestInteractionLifecycle(t *testing.T) {
 		!slices.Equal(events[0].GetEnvelope().GetDataLabels(), []string{"sensitivity:claim"}) {
 		t.Fatalf("response and effect evidence disagree: %v, %v", answer, evidence)
 	}
+	seen := map[string]bool{}
+	for _, record := range recorder.Records() {
+		attrs := map[string]slog.Value{}
+		record.Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value; return true })
+		name := attrs[tracing.FieldName].String()
+		if attrs[tracing.FieldOutcome].String() != "ok" || (name != "interaction.open" && name != "interaction.respond") {
+			continue
+		}
+		seen[name] = true
+		if attrs[tracing.FieldBizVersion].String() != "v1" || attrs[tracing.FieldExecEpoch].Kind() != slog.KindUint64 ||
+			attrs[tracing.FieldExecEpoch].Uint64() != 1 || attrs[tracing.FieldEffectID].String() != id {
+			t.Errorf("interaction causal fields = %v", attrs)
+		}
+	}
+	if !seen["interaction.open"] || !seen["interaction.respond"] {
+		t.Fatal("missing successful interaction spans")
+	}
+
 }
 
 type unavailableInteractionBudget struct {

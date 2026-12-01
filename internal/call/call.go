@@ -74,6 +74,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 	if err != nil {
 		return nil, err
 	}
+	metrics.RecordLegacyPath(metrics.LegacyAgentDefCall)
 	if m.Orchestrator == nil || !m.Gateway.HasRealtime(def.Call.Model) {
 		return nil, ErrNotSupported
 	}

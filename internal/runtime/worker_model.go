@@ -73,12 +73,23 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 	var expectedRevision v1.DecideRequest
 	var plan decisionstep.Plan
 	decider := w.cfg.ExecutionDecider
-	useDecider := !external && decider != nil
+	version := w.st.CreatedEnvelope.GetBizVersion()
+	legacy := !external && version == EntryALegacy
+	if !external && !legacy && version != "" && version != EntryAStandard {
+		return w.fail(ctx, r, "unknown entry A implementation version")
+	}
+	if legacy {
+		metrics.RecordLegacyPath(metrics.LegacyEntryA)
+		loop = ModelLoop{}
+	}
+	useDecider := !external && !legacy && decider != nil
 	if useDecider {
 		input = w.executionStep(view, r, def, tools)
 		// L1 可读到请求指针，回执核对必须使用 L0 发出时的修订号。
 		expectedRevision.ExecId, expectedRevision.ExecEpoch = r.ID, uint64(w.attempt)
 		expectedRevision.StateRev, expectedRevision.FactsThrough = uint64(r.Turns), view.Seq
+	}
+	if useDecider {
 		plan, err = decider.PrepareExecution(ctx, input)
 		if err != nil {
 			return w.modelFailed(ctx, r, "model", err)
@@ -87,31 +98,16 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		if loop == nil {
 			return w.fail(ctx, r, "execution decider is not configured")
 		}
-		messages, err := Transcript(view, def.Context.MaxToolResult, w.cfg.HistoryRendering)
-		if err != nil {
-			return w.fail(ctx, r, err.Error())
-		}
-		req := &model.Request{Model: def.Model, System: def.Instructions, Messages: w.inlineImages(ctx, messages)}
-		decisionstep.HideSourceBindings(req.Messages)
+		var specs []model.ToolSpec
 		for _, t := range tools {
-			req.Tools = append(req.Tools, model.ToolSpec{Name: t.Spec.Name, Description: t.Spec.Description, InputSchema: t.Spec.InputSchema})
+			specs = append(specs, model.ToolSpec{Name: t.Spec.Name, Description: t.Spec.Description, InputSchema: t.Spec.InputSchema})
 		}
 		var limit uint64
 		if external {
 			// 外部循环需要保留上一步的调用和结果（ADR-0062）。
-			if def.Context.SummaryModel == "" {
-				size, err := estimate(view, req, def.Context.MaxToolResult, w.cfg.HistoryRendering)
-				if err != nil {
-					return w.fail(ctx, r, err.Error())
-				}
-				if w.forceCompact || size > def.Context.Threshold() {
-					return w.fail(ctx, r, "context exceeds the window and the loop agent has no context.summary_model")
-				}
-			}
 			limit = loopCutLimit(view, r.ID)
 		}
-		plan.Request = req
-		plan.CompactThrough, plan.UsePrefix, err = planCompactionBefore(view, w.st.CanCut, req, def.Context, w.forceCompact, limit, w.cfg.HistoryRendering)
+		plan, err = prepareLegacyRequest(ctx, w.st, view, def, specs, w.forceCompact, limit, w.cfg.HistoryRendering, w.mediaReader())
 		if err != nil {
 			return w.fail(ctx, r, err.Error())
 		}
@@ -353,9 +349,30 @@ func inlinable(mime string) bool {
 	return strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "audio/")
 }
 
+func prepareLegacyRequest(ctx context.Context, st, view *session.State, def *agentdef.Def, tools []model.ToolSpec,
+	forceCompact bool, limit uint64, render HistoryRendering, read decisionstep.MediaReader) (decisionstep.Plan, error) {
+	messages, err := Transcript(view, def.Context.MaxToolResult, render)
+	if err != nil {
+		return decisionstep.Plan{}, err
+	}
+	req := &model.Request{Model: def.Model, System: def.Instructions, Messages: inlineImages(ctx, messages, read), Tools: tools}
+	decisionstep.HideSourceBindings(req.Messages)
+	if def.Loop != nil && def.Context.SummaryModel == "" {
+		size, err := estimate(view, req, def.Context.MaxToolResult, render)
+		if err != nil {
+			return decisionstep.Plan{}, err
+		}
+		if forceCompact || size > def.Context.Threshold() {
+			return decisionstep.Plan{}, errors.New("context exceeds the window and the loop agent has no context.summary_model")
+		}
+	}
+	through, usePrefix, err := planCompactionBefore(view, st.CanCut, req, def.Context, forceCompact, limit, render)
+	return decisionstep.Plan{Request: req, CompactThrough: through, UsePrefix: usePrefix}, err
+}
+
 // inlineImages 把用户消息中的图片与音频工件读出并内联；读取失败或过大时保留原引用（模型看到描述文本）。
-func (w *Worker) inlineImages(ctx context.Context, msgs []model.Message) []model.Message {
-	if w.cfg.Artifacts == nil {
+func inlineImages(ctx context.Context, msgs []model.Message, read decisionstep.MediaReader) []model.Message {
+	if read == nil {
 		return msgs
 	}
 	for i, m := range msgs {
@@ -370,9 +387,8 @@ func (w *Worker) inlineImages(ctx context.Context, msgs []model.Message) []model
 				blocks = append(blocks, b)
 				continue
 			}
-			data, err := w.readArtifact(ctx, id)
+			data, err := read(ctx, id)
 			if err != nil {
-				w.cfg.Logger.Warn("inline image failed", "artifact", id, "err", err)
 				blocks = append(blocks, b)
 				continue
 			}

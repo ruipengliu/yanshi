@@ -93,7 +93,7 @@ context:
   - 媒体只接受内联数据（data: URL 与 base64；图片 png、jpeg、webp、gif，音频 wav、mp3、m4a），不转发远程地址；`temperature` 等采样参数与 `max_tokens` 之外的输出控制忽略。`max_tokens` 由外部服务给出，平台不另设上限：配额在调用前检查，并发上限约束同时进行的调用能超出多少。
   - 每步请求的 `models` 是 `loop.models`（评测时是评测的模型）：外部服务从中选择、默认用第一个，不要写死。
   - `looptest -step-token`（`looptest.Config.TokenKey`）在每步请求中签发步令牌、给出 `models`，检查服务把令牌转给了模型调用、用的是给出的模型；声明了 `loop.models` 的服务须这样通过套件（ADR-0063 第 6 条）。
-  - 评测以 `yanshi eval -loop 名称=URL` 驱动正在运行的外部服务（[评测](./m4-eval.md) §3）。
+  - 评测以 `yanshi-eval eval -loop 名称=URL` 驱动正在运行的外部服务（[评测](./m4-eval.md) §3）。
   - 参考适配：`sdk/python`（LangGraph 与 Pydantic AI，无状态、按上面的方式调用模型），`make looptest-adapters` 对它们运行 `looptest -step-token`。
 - **数据离开平台。** 请求带着完整的上下文，包括旁听中他人的话与设备的结果，会到达业务线的服务。MCP 调用只带参数，外部循环看到的范围大得多：业务线要承担保留与删除的义务，不应保存超出 `state` 的副本。这一点写进接入文档，由业务线在登记时确认。外部地址只来自显式的登记，私有化部署时可以不登记（ADR-0001）。
 - **不变的部分。** 前缀缓存由外部服务的框架负责：经内核端点的调用上报缓存命中，评测按 Session 计入报告的"缓存命中"列，但平台不保证前缀稳定（ADR-0063 第 4 条）。实时增量随 NDJSON 流式一并提供（ADR-0056 Q7），草稿不进日志，整条回复写日志前审核。

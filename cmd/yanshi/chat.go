@@ -15,6 +15,8 @@ import (
 	"sync"
 	"time"
 
+	"yanshi/internal/commandconfig"
+
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
@@ -76,10 +78,10 @@ func chat(args []string) error {
 	agent := fs.String("agent", "assistant", "AgentDef 名称")
 	user := fs.String("user", "dev", "终端用户 ID")
 	bl := fs.String("business-line", "dev", "业务线")
-	tf := addTokenFlags(fs)
+	tf := commandconfig.AddTokenFlags(fs)
 	_ = fs.Parse(args)
 
-	token, businessLine, err := tf.source(*bl, *user)
+	token, businessLine, err := tf.Source(*bl, *user)
 	if err != nil {
 		return err
 	}

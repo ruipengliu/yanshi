@@ -78,6 +78,8 @@ type Service struct {
 	ExecutionTransaction ExecutionTransaction
 	EffectApproval       effect.Approval
 	ResolveEffect        EffectPolicyResolver
+	// SelectCreationVersion 由装配层选择新建 Session 的业务版本。
+	SelectCreationVersion func(businessLine, endUser string) string
 	// SessionKeySecret 为空时禁用带键的创建，避免调用方误以为可以安全重试。
 	SessionKeySecret []byte
 	// Nodes 为 nil 时中断不撤回设备调用。
@@ -311,6 +313,13 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 			return "", false, err
 		}
 	}
+	envelope := req.Envelope
+	if req.Parent == nil && s.SelectCreationVersion != nil {
+		if envelope == nil {
+			envelope = &v1.EventEnvelope{BusinessLine: req.BusinessLine, EndUser: req.EndUser}
+		}
+		envelope.BizVersion = s.SelectCreationVersion(req.BusinessLine, req.EndUser)
+	}
 	// 先写索引、再写日志：日志写入失败只会留下一条找不到日志的索引（列表与删除都能处理），
 	// 反过来则会出现索引之外的 Session，按 EndUser 删除时会被遗漏。
 	if s.Index != nil {
@@ -338,7 +347,7 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 		}
 	}
 	writeAttempted, commitAttempted = true, true
-	err = s.Store.Commit(ctx, st, &v1.Event{Envelope: proto.CloneOf(req.Envelope), Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
+	err = s.Store.Commit(ctx, st, &v1.Event{Envelope: envelope, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
 		BusinessLine: req.BusinessLine, EndUser: req.EndUser, Agent: def.Ref(), Parent: req.Parent, DeleteAt: deadline, TimeZone: req.TimeZone,
 	}}})
 	if errors.Is(err, eventlog.ErrConflict) && (keyed || req.SessionID != "") {
@@ -793,6 +802,8 @@ func duplicate(st *session.State, inputID string) *SubmitResult {
 		}
 		return nil
 	}
+	// P4-1 合入后由实际保留滑窗回退的分支记录。
+	metrics.RecordLegacyPath(metrics.LegacyInputWindow)
 	return &SubmitResult{Duplicate: true, RunID: ref.RunID, Steered: ref.Steered, Answered: ref.Answered}
 }
 

@@ -28,12 +28,14 @@ import (
 	"yanshi/internal/jcs"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/memory"
+	"yanshi/internal/model"
 	"yanshi/internal/outbox"
 	"yanshi/internal/pg"
 	"yanshi/internal/policy"
 	"yanshi/internal/revocation"
 	"yanshi/internal/session"
 	"yanshi/internal/summary"
+	"yanshi/internal/tracing"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
 )
@@ -361,7 +363,7 @@ func (s *Service) SubmitProposal(ctx context.Context, sid string, p *v1.Proposal
 	return s.submitProposal(ctx, sid, decoded, mandatory)
 }
 
-func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal, mandatory v1.MandatoryValidator) (*v1.SubmitProposalResponse, error) {
+func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal, mandatory v1.MandatoryValidator) (_ *v1.SubmitProposalResponse, err error) {
 	if s.ProposalReceipts == nil {
 		return nil, ErrExecutionConfiguration
 	}
@@ -409,6 +411,8 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal
 		return nil, err
 	}
 
+	span := s.Tracer.Start(tracing.ProposalCommit, tracing.Session(sid))
+	defer func() { span.End(model.TraceOutcome(err)) }()
 	var result *v1.SubmitProposalResponse
 	var published []publishedSummary
 	rejected := false
@@ -435,6 +439,7 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal
 			rejected = true
 			return session.Decision{}, err
 		}
+		setExecutionTrace(span, exec)
 		facts, err := checkCommitBarrier(ctx, stores.Store.Log, st, p)
 		if err != nil {
 			if errors.Is(err, ErrConflict) {
@@ -453,6 +458,19 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal
 			errors.Is(err, effect.ErrConflict) || errors.Is(err, artifact.ErrNotFound) || errors.Is(err, usage.ErrBudgetConflict) || errors.Is(err, policy.ErrDenied)
 		return decision, err
 	})
+	if err == nil && result.GetStatus() == v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED && span != nil {
+		ids := result.GetEffectIdsByIntent()
+		for _, id := range slices.Sorted(maps.Values(ids)) {
+			if len(ids) == 1 {
+				span.Set(tracing.EffectID(id))
+			} else {
+				child := span.Child(tracing.EffectCommit)
+				child.Set(tracing.EffectID(id))
+				child.End(tracing.OK)
+			}
+		}
+	}
+
 	if len(requests) > 0 && (rejected || errors.Is(err, ErrProposalConflict) || (err == nil && result != nil)) {
 		err = errors.Join(err, s.releaseRejectedBudget(context.WithoutCancel(ctx), sid, receiptID, fenceID, digest, result, requests))
 	}
@@ -969,6 +987,29 @@ func (s *Service) executionArtifact(ctx context.Context, sid, ref string) (*arti
 	return meta, nil
 }
 
+func setExecutionTrace(span *tracing.Span, exec *session.Execution) {
+	if exec != nil {
+		run := exec.SourceRunID
+		if run == "" {
+			run = exec.ExecID
+		}
+		span.Set(tracing.Run(run), tracing.BizVersion(exec.BizVersion), tracing.ExecEpoch(exec.ExecEpoch))
+	}
+}
+
+// EffectSessionStatus 复用对账的关闭检查，尝试追踪沿用该次读取的执行身份。
+func (s *Service) EffectSessionStatus(ctx context.Context, row effect.Effect) (effect.SessionStatus, error) {
+	st, err := s.Load(ctx, row.SessionID)
+	if err != nil {
+		return effect.SessionStatus{}, err
+	}
+	status := effect.SessionStatus{Open: st.Closed == nil}
+	if exec := st.Executions[row.ExecID]; exec != nil {
+		status.RunID, status.BizVersion, status.ExecEpoch = exec.SourceRunID, exec.BizVersion, exec.ExecEpoch
+	}
+	return status, nil
+}
+
 func executionEnvelope(st *session.State, exec *session.Execution) *v1.EventEnvelope {
 	e := &v1.EventEnvelope{BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(),
 		Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM}
@@ -1200,13 +1241,12 @@ func (s *Service) planEffect(ctx context.Context, st *session.State, execID, id 
 		Key: effect.Key{SessionID: st.SessionID, EffectID: id}, ExecID: execID, AdapterID: rules.AdapterID,
 		CapabilityID: spec.GetCapabilityId(), CapabilityVersion: spec.GetCapabilityVersion(),
 		Recipient: intent.GetRecipient(), Resource: intent.GetResource(), CompensationOf: intent.GetCompensationOf(),
-		DispatchStage: effect.AwaitingApproval, IdempotencyMode: spec.GetIdempotencyMode(),
+		DispatchStage: effect.InitialDispatchStage(effect.DispatchPlan{
+			Bound: true, AllowWithoutApproval: rules.AllowWithoutApproval, RequiresApproval: binding.RequiresApproval,
+		}), IdempotencyMode: spec.GetIdempotencyMode(),
 		IdempotencyWindowSeconds: spec.GetIdempotencyWindowSeconds(), ReconcileMode: spec.GetReconcileMode(),
 		CancelMode: spec.GetCancelMode(), ReconcileUntil: rules.ReconcileUntil,
 		AcceptsLateEvidence: intent.GetKind() != v1.EffectKind_EFFECT_KIND_INTERACTION,
-	}
-	if rules.AllowWithoutApproval && !binding.RequiresApproval {
-		row.DispatchStage = effect.Ready
 	}
 	in := effect.ApprovalInput{
 		ApprovalTarget: approvalTarget(st, row, "", 0), RequiresPrepare: spec.GetRequiresPrepare(),
@@ -1240,13 +1280,15 @@ type EffectDispatchAdapter struct {
 }
 
 // DispatchEffect 原子提交第一笔派发记录后才把命令交给适配器。
-func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adapter EffectDispatchAdapter, proof effect.ApprovalProof) error {
+func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adapter EffectDispatchAdapter, proof effect.ApprovalProof) (err error) {
 	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
 		return err
 	}
 	if adapter.ID == "" || adapter.Dispatch == nil || effectID == "" {
 		return ErrInvalid
 	}
+	span := s.Tracer.Start(tracing.EffectDispatch, tracing.Session(sid), tracing.EffectID(effectID))
+	defer func() { span.End(model.TraceOutcome(err)) }()
 	key := effect.Key{SessionID: sid, EffectID: effectID}
 	var rootSessionID string
 	if isBudgetedEffect(effectID) {
@@ -1280,6 +1322,7 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 		if row.Key != key || row.AdapterID != adapter.ID {
 			return session.Decision{}, ErrInvalid
 		}
+		setExecutionTrace(span, st.Executions[row.ExecID])
 		command.ApprovalTarget = approvalTarget(st, row, command.Approver, command.RevocationEpoch)
 		verified, err := s.authorizeEffectDispatch(ctx, stores.Effects, row, command, proof)
 		if err != nil {
@@ -1319,7 +1362,7 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 	if remaining <= 0 {
 		return effect.ErrTransition
 	}
-	callCtx, cancel := context.WithTimeout(ctx, min(remaining, effectCallTimeout))
+	callCtx, cancel := context.WithTimeout(span.Context(ctx), min(remaining, effectCallTimeout))
 	proof.ID = sent.ApprovalProofID
 	ev, callErr := adapter.Dispatch(callCtx, sent, command, proof)
 	cancel()
@@ -1389,6 +1432,8 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 	if err != nil {
 		return err
 	}
+	span := s.Tracer.Start(tracing.InteractionOpen, tracing.Session(sid), tracing.EffectID(req.EffectID))
+	defer func() { span.End(model.TraceOutcome(err)) }()
 	return s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		if st.Closed != nil || st.DispatchedEffects[key.EffectID] || st.Seq != checkedAt {
 			return session.Decision{}, ErrConflict
@@ -1414,6 +1459,7 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 			return session.Decision{}, err
 		}
 		exec := st.Executions[row.ExecID]
+		setExecutionTrace(span, exec)
 		return session.Decision{Events: []*v1.Event{
 			{Envelope: executionEnvelope(st, exec), Payload: &v1.Event_EffectDispatched{EffectDispatched: &v1.EffectDispatched{
 				EffectId: row.EffectID, AdapterId: row.AdapterID, CapabilityVersion: row.CapabilityVersion,
@@ -1448,6 +1494,8 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		return err
 	}
 	key := effect.Key{SessionID: sid, EffectID: resp.EffectID}
+	span := s.Tracer.Start(tracing.InteractionRespond, tracing.Session(sid), tracing.EffectID(resp.EffectID))
+	defer func() { span.End(model.TraceOutcome(err)) }()
 	var budget usage.BudgetKey
 	var committed effect.Effect
 	err = s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
@@ -1478,6 +1526,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 			return session.Decision{}, policy.ErrDenied
 		}
 		exec := st.Executions[row.ExecID]
+		setExecutionTrace(span, exec)
 		response := &v1.InteractionResponded{InteractionId: key.EffectID, Version: resp.Version,
 			ResponseId: resp.ResponseID, Responder: resp.Responder, ResponseSha256: resp.ResponseSHA256, ResponseRef: resp.ResponseRef}
 		opened, prior, err := interactionEvents(ctx, stores.Store.Log, st, key.EffectID)
@@ -1810,6 +1859,8 @@ func (s *Service) RecordEffectEvidence(ctx context.Context, ev effect.Evidence) 
 	if err := s.checkExecutionDeletion(ctx, ev.SessionID); err != nil {
 		return err
 	}
+	span := s.Tracer.Start(tracing.EffectReconcile, tracing.Session(ev.SessionID), tracing.EffectID(ev.EffectID))
+	defer func() { span.End(model.TraceOutcome(err)) }()
 	var budget usage.BudgetKey
 	var committed effect.Effect
 	err = s.updateExecution(ctx, ev.SessionID, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
@@ -1827,6 +1878,7 @@ func (s *Service) RecordEffectEvidence(ctx context.Context, ev effect.Evidence) 
 			return session.Decision{}, err
 		}
 		exec := st.Executions[row.ExecID]
+		setExecutionTrace(span, exec)
 		if isBudgetedEffect(row.EffectID) {
 			if exec == nil {
 				return session.Decision{}, ErrExecutionConfiguration
