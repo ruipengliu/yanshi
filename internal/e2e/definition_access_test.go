@@ -7,17 +7,17 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/delegation"
+	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/model"
 	"yanshi/internal/model/script"
 	"yanshi/internal/node"
-	"yanshi/internal/oneshot"
 	"yanshi/internal/runtime"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
@@ -49,7 +49,7 @@ func definitionAccessOptions(t *testing.T, lines ...auth.BusinessLine) app.Optio
 	}
 	gw := model.NewGateway()
 	gw.Register("script", script.Provider{})
-	opts := app.Options{Clock: clock.Real{}, Agents: agents, Oneshots: shots, Model: gw,
+	opts := app.Options{Clock: clock.Real{}, Agents: agents, Oneshots: shots, OperationAuth: auth.Insecure{}, Model: gw,
 		Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
 		SessionKeySecret: []byte("e2e-definition-access-session-key-secret")}
 	if len(lines) > 0 {
@@ -162,7 +162,8 @@ func testDefinitionEntrances(t *testing.T, core *app.Core, line, own, foreign st
 		}
 	}
 	for _, name := range []string{own, foreign, "missing"} {
-		out, err := core.Oneshots.Call(ctx, oneshot.Request{BusinessLine: line, EndUser: "u", Name: name, Input: "你好"})
+		identity, _ := (auth.Insecure{}).Verify("")
+		out, err := core.Oneshots.Call(auth.WithPrincipal(ctx, identity), oneshot.Request{BusinessLine: line, EndUser: "u", Name: name, Input: "你好"})
 		if name == "missing" || name == foreign && restricted {
 			if err != oneshot.ErrNotFound || out != nil {
 				t.Fatalf("oneshot %q: %+v, %v", name, out, err)

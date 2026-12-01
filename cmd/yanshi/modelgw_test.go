@@ -13,18 +13,20 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/auth"
 	"yanshi/internal/clock"
 	"yanshi/internal/extloop"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/bridge"
+	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/model/openaicompat"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/moderation"
+	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/usage"
 )
@@ -100,6 +102,73 @@ type testModel func(context.Context, *model.Request, func(model.Delta)) (*model.
 
 func (f testModel) Generate(ctx context.Context, r *model.Request, delta func(model.Delta)) (*model.Response, error) {
 	return f(ctx, r, delta)
+}
+
+type modelDeadlineDeletions struct{ lifecycle.Deletions }
+
+func (d modelDeadlineDeletions) Get(ctx context.Context, id string) (*lifecycle.Tombstone, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return d.Deletions.Get(ctx, id)
+}
+
+type modelMeterStore struct {
+	usage.Store
+	record func(context.Context, *usage.Entry) error
+}
+
+func (s modelMeterStore) Record(ctx context.Context, entry *usage.Entry) error {
+	return s.record(ctx, entry)
+}
+
+func TestModelGatewayStepDeadlineDuringMeteringReturnsTimeout(t *testing.T) {
+	// 提供商成功返回，或连同用量返回模型超时；两种情况下步令牌都在计量期间到期，端点保持基线的 504。
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{{"provider_ok", nil}, {"provider_timeout_with_usage", model.ErrTimeout}} {
+		t.Run(tc.name, func(t *testing.T) { testStepDeadlineDuringMetering(t, tc.err) })
+	}
+}
+
+func testStepDeadlineDuringMetering(t *testing.T, providerErr error) {
+	var callCtx context.Context
+	f := newModelGatewayFixture(t, testModel(func(ctx context.Context, _ *model.Request, _ func(model.Delta)) (*model.Response, error) {
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("提供商返回前调用已到期：%v", err)
+		}
+		callCtx = ctx
+		return &model.Response{Content: model.TextBlocks("模型正文"), Usage: &v1.Usage{InputTokens: 3}}, providerErr
+	}))
+	g := f.core.ModelGateway
+	g.Deletions = modelDeadlineDeletions{g.Deletions}
+	store := g.Meter.Store
+	metered := false
+	g.Meter.Store = modelMeterStore{Store: store, record: func(ctx context.Context, entry *usage.Entry) error {
+		select {
+		case <-callCtx.Done():
+			if callCtx.Err() != context.DeadlineExceeded || ctx.Err() != nil {
+				t.Fatalf("调用期限 %v，计量期限 %v", callCtx.Err(), ctx.Err())
+			}
+		case <-ctx.Done():
+			t.Fatalf("步令牌未在计量时到期：%v", ctx.Err())
+		}
+		metered = true
+		return store.Record(ctx, entry)
+	}}
+	token, err := f.core.Service.KernelKeys.SignStepToken("biz", auth.StepTokenBinding{
+		Audience: service.ExecutionModelAudience, SessionID: f.st.SessionID, BusinessLine: "biz", EndUser: "user", ExecID: "exec", ExecEpoch: 1,
+	}, auth.KernelTokenLifetime{JTI: "short-step", IssuedAt: f.clk.Now(), ExpiresAt: time.Now().Truncate(time.Second).Add(2 * time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := f.post(t.Context(), modelChat, token, `{"model":"test/chat","messages":[{"role":"user","content":"问"}]}`, "")
+	const want = `{"error":{"code":"timeout","message":"the model call failed","type":"timeout"}}` + "\n"
+	if !metered || w.Code != http.StatusGatewayTimeout || w.Body.String() != want || w.Header().Get("Content-Type") != "application/json" ||
+		w.Header().Get("Retry-After") != "" || w.Header().Get("WWW-Authenticate") != "" {
+		t.Fatalf("计量 %v，响应 %d %s，头 %v", metered, w.Code, w.Body, w.Header())
+	}
 }
 
 func TestModelGatewayPrefixBytes(t *testing.T) {
@@ -187,8 +256,17 @@ func TestModelGatewayExecutionRejections(t *testing.T) {
 			t.Fatalf("%s HTTP %d，预期 %d: %s", path, w.Code, code, w.Body)
 		}
 	}
+	signer, err := auth.GenerateDevKey("biz", "service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serviceToken, err := signer.Sign("yanshi", "", time.Minute, f.clk.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, path := range []string{modelChat, "/v1/model/speech/transcribe", "/v1/model/speech/synthesize", "/v1/model/streams/exec/cancel"} {
 		expect(path, legacy, body, http.StatusUnauthorized)
+		expect(path, serviceToken, body, http.StatusUnauthorized)
 	}
 	expect(modelChat, token, strings.Replace(body, "test/chat", "test/unlisted", 1), http.StatusBadRequest)
 	if err := f.core.Store.Commit(t.Context(), f.st, executionEpoch(2)); err != nil {

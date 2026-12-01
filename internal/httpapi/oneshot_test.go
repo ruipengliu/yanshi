@@ -11,16 +11,17 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
+	"yanshi/internal/auth"
 	"yanshi/internal/clock"
 	"yanshi/internal/httpapi"
+	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
 	"yanshi/internal/node"
-	"yanshi/internal/oneshot"
 	"yanshi/internal/usage"
 )
 
@@ -30,20 +31,35 @@ func (f oneshotModel) Generate(ctx context.Context, req *model.Request, _ func(m
 	return f(ctx, req)
 }
 
-func newOneshotCore(t *testing.T) *app.Core {
+func newOneshotCore(t *testing.T, verifier auth.Verifier, defs ...*oneshot.Def) *app.Core {
 	t.Helper()
 	agents, err := agentdef.NewRegistry()
 	if err != nil {
 		t.Fatal(err)
 	}
-	shots, err := oneshot.NewRegistry(&oneshot.Def{Name: "brief", Version: "1", Model: "fake/model", Instructions: "概括输入。", Input: oneshot.Input{MaxChars: 100}, Concurrency: 1, MaxOutputTokens: 50,
-		Output: map[string]any{"type": "object", "properties": map[string]any{"brief": map[string]any{"type": "string"}}, "required": []string{"brief"}, "additionalProperties": false}})
+	if len(defs) == 0 {
+		defs = []*oneshot.Def{{Name: "brief", Version: "1", Model: "fake/model", Instructions: "概括输入。", Input: oneshot.Input{MaxChars: 100}, Concurrency: 1, MaxOutputTokens: 50,
+			Output: map[string]any{"type": "object", "properties": map[string]any{"brief": map[string]any{"type": "string"}}, "required": []string{"brief"}, "additionalProperties": false}}}
+	}
+	shots, err := oneshot.NewRegistry(defs...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	clk := clock.Real{}
 	stores := app.Memory(clk)
-	return app.NewCore(stores, app.Options{Clock: clk, Agents: agents, Oneshots: shots, OneshotMax: 2,
+	var access app.DefinitionAccess
+	if verifier == nil {
+		verifier = auth.Insecure{}
+	} else {
+		access, err = auth.NewDefinitionAccess([]auth.BusinessLine{
+			{Name: "demo", Agents: auth.AgentSettings{Allow: []string{}}, Oneshots: auth.OneshotSettings{Allow: []string{"brief"}}},
+			{Name: "other", Agents: auth.AgentSettings{Allow: []string{}}, Oneshots: auth.OneshotSettings{Allow: []string{"brief"}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return app.NewCore(stores, app.Options{Clock: clk, Agents: agents, Oneshots: shots, OneshotMax: 2, OperationAuth: verifier, DefinitionAccess: access,
 		Model: oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
 			return &model.Response{Content: model.TextBlocks(`{"brief":"hello"}`), Usage: &v1.Usage{InputTokens: 5, OutputTokens: 3}}, nil
 		}),
@@ -81,6 +97,47 @@ func TestOneshotHTTPIdentityAndResponse(t *testing.T) {
 	}
 }
 
+func TestOneshotHTTPSelfReportedModelAndPurpose(t *testing.T) {
+	e := newAuthzEnv(t)
+	code, body := e.do(t, "POST", "/v1/oneshots/brief", e.token(t, "demo/", time.Hour), map[string]string{
+		"end_user": "u1", "input": "原文", "model": "fake/unlisted", "purpose": "chat",
+	})
+	const want = `{"name":"brief","version":"1","model":"fake/model","output":{"brief":"hello"}}` + "\n"
+	if code != http.StatusOK || body != want {
+		t.Fatalf("自报模型和用途改变了 HTTP 响应：%d %s", code, body)
+	}
+}
+
+func TestOneshotHTTPTrustedTemplateKeepsBaselineModeration(t *testing.T) {
+	const template = "输入示例包含【违规测试】，请概括用户原文。"
+	core := newOneshotCore(t, nil, &oneshot.Def{
+		Name: "brief", Version: "1", Model: "fake/model", Instructions: template,
+		Input: oneshot.Input{MaxChars: 100}, Concurrency: 1, MaxOutputTokens: 20,
+	})
+	core.ModelGateway.Model = oneshotModel(func(_ context.Context, req *model.Request) (*model.Response, error) {
+		if req.System != template || model.Text(req.Messages[0].Content) != "合法输入" {
+			t.Fatalf("模型请求改变：%+v", req)
+		}
+		return &model.Response{Content: model.TextBlocks("合规摘要")}, nil
+	})
+	api := &httpapi.Server{Service: core.Service, Oneshots: core.Oneshots}
+	w := httptest.NewRecorder()
+	api.Handler().ServeHTTP(w, httptest.NewRequest("POST", "/v1/oneshots/brief", strings.NewReader(
+		`{"business_line":"demo","end_user":"u1","input":"合法输入"}`)))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"output":"合规摘要"`) {
+		t.Fatalf("固定模板改变了审核结果：%d %s", w.Code, w.Body)
+	}
+}
+
+func TestOneshotHTTPDistinguishesExpiredIdentity(t *testing.T) {
+	e := newAuthzEnv(t)
+	status, body := e.do(t, "POST", "/v1/oneshots/brief", e.token(t, "demo/", -time.Second),
+		map[string]string{"end_user": "u1", "input": "原文"})
+	if status != http.StatusUnauthorized || !strings.Contains(body, "invalid token") {
+		t.Fatalf("过期身份返回 HTTP %d %s", status, body)
+	}
+}
+
 func TestOneshotHTTPErrorsAndInsecure(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -94,31 +151,31 @@ func TestOneshotHTTPErrorsAndInsecure(t *testing.T) {
 		{name: "limit", input: strings.Repeat("中", 101), want: 400},
 		{name: "input_rejected", input: "【违规测试】", want: 422},
 		{name: "output_rejected", input: "你好", want: 422, setup: func(c *app.Core) {
-			c.Oneshots.Gateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
+			c.ModelGateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
 				return &model.Response{Content: model.TextBlocks("【违规测试】")}, nil
 			})
 		}},
 		{name: "schema", input: "你好", want: 502, setup: func(c *app.Core) {
-			c.Oneshots.Gateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
+			c.ModelGateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
 				return &model.Response{Content: model.TextBlocks("private-output")}, nil
 			})
 		}},
 		{name: "provider", input: "你好", want: 502, setup: func(c *app.Core) {
-			c.Oneshots.Gateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
+			c.ModelGateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) {
 				return nil, errors.New("private-input")
 			})
 		}},
 		{name: "timeout", input: "你好", want: 504, setup: func(c *app.Core) {
-			c.Oneshots.Gateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) { return nil, model.ErrTimeout })
+			c.ModelGateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) { return nil, model.ErrTimeout })
 		}},
 		{name: "busy", input: "你好", want: 429, setup: func(c *app.Core) {
-			c.Oneshots.Gateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) { return nil, model.ErrBusy })
+			c.ModelGateway.Model = oneshotModel(func(context.Context, *model.Request) (*model.Response, error) { return nil, model.ErrBusy })
 		}},
 		{name: "quota", input: "你好", want: 429, setup: func(c *app.Core) {
 			if err := c.Stores.Usage.Record(context.Background(), &usage.Entry{ID: "before", BusinessLine: "demo", EndUser: "u1", Kind: usage.Model, Cost: 2_000_000, At: time.Now()}); err != nil {
 				t.Fatal(err)
 			}
-			c.Oneshots.Gateway.Quotas = &usage.Quotas{Store: c.Stores.Usage, Limits: map[string]usage.Limits{"demo": {EndUserDaily: 1}}}
+			c.ModelGateway.Quotas = &usage.Quotas{Store: c.Stores.Usage, Limits: map[string]usage.Limits{"demo": {EndUserDaily: 1}}}
 		}},
 		{name: "barrier", input: "你好", want: 404, setup: func(c *app.Core) {
 			if _, err := c.Stores.Deletions.MarkEndUser(context.Background(), &lifecycle.EndUserTombstone{BusinessLine: "demo", EndUser: "u1", RequestID: "delete", RequestedAt: time.Now()}); err != nil {
@@ -127,7 +184,7 @@ func TestOneshotHTTPErrorsAndInsecure(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			core := newOneshotCore(t)
+			core := newOneshotCore(t, nil)
 			if tc.setup != nil {
 				tc.setup(core)
 			}
@@ -155,7 +212,7 @@ func TestOneshotHTTPErrorsAndInsecure(t *testing.T) {
 			}
 		})
 	}
-	core := newOneshotCore(t)
+	core := newOneshotCore(t, nil)
 	srv := httptest.NewServer((&httpapi.Server{Service: core.Service, Oneshots: core.Oneshots}).Handler())
 	defer srv.Close()
 	res, err := http.Post(srv.URL+"/v1/oneshots/brief", "application/json", strings.NewReader(`{"business_line":"demo","end_user":"u1","input":"你好"}`))
@@ -169,12 +226,7 @@ func TestOneshotHTTPErrorsAndInsecure(t *testing.T) {
 }
 
 func TestOneshotHTTPPlainOutputAndUsageGrouping(t *testing.T) {
-	core := newOneshotCore(t)
-	r, err := oneshot.NewRegistry(&oneshot.Def{Name: "brief", Version: "1", Model: "fake/model", Instructions: "概括", Input: oneshot.Input{MaxChars: 100}, Concurrency: 1, MaxOutputTokens: 20})
-	if err != nil {
-		t.Fatal(err)
-	}
-	core.Oneshots.Registry = r
+	core := newOneshotCore(t, nil, &oneshot.Def{Name: "brief", Version: "1", Model: "fake/model", Instructions: "概括", Input: oneshot.Input{MaxChars: 100}, Concurrency: 1, MaxOutputTokens: 20})
 	handler := (&httpapi.Server{Service: core.Service, Oneshots: core.Oneshots, Usage: core.Stores.Usage}).Handler()
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest("POST", "/v1/oneshots/brief", strings.NewReader(`{"business_line":"demo","end_user":"u1","input":"你好"}`)))

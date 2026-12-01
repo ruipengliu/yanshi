@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/capability"
 	"yanshi/internal/capture"
 	"yanshi/internal/clock"
@@ -25,7 +25,7 @@ const testCapturePage = `{"kind":"page","span":"0.0","segments":[{"ref":"0.0","s
 
 func attestedInvocation() capability.Invocation {
 	st := &session.State{SessionID: "s", Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
-	return capability.Invocation{State: st, BusinessLine: "bl", EndUser: "u", SessionID: st.SessionID, Agent: &agentdef.Def{Context: agentdef.Context{MaxToolResult: 1}}}
+	return capability.Invocation{State: st, BusinessLine: "bl", EndUser: "u", SessionID: st.SessionID, Agent: &agentview.Definition{Context: agentview.Context{MaxToolResult: 1}}}
 }
 
 type testPageDecoder func(json.RawMessage, int) (capture.Layout, error)

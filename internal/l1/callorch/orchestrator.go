@@ -10,21 +10,27 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/call/callapi"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/moderation"
 	"yanshi/internal/realtime"
 )
 
 type Orchestrator struct {
+	Agents *agentdef.Registry
 	// HoldFor 为零时，给前台任务 20 秒，再交给后台跟随。
 	HoldFor time.Duration
 }
 
-func (o Orchestrator) Prepare(view callapi.CallView) callapi.MediaPlan {
-	return callapi.MediaPlan{Model: view.Model, Config: realtime.Config{
-		Instructions: view.Instructions, Voice: view.Voice,
+func (o Orchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, error) {
+	def, err := o.Agents.Get(view.Agent)
+	if err != nil {
+		return callapi.MediaPlan{}, err
+	}
+	return callapi.MediaPlan{Model: def.Call.Model, Config: realtime.Config{
+		Instructions: def.Call.Instructions, Voice: def.Call.Voice,
 		Tools: []realtime.Tool{runTaskTool}, History: callhistory.RecentTurns(view.History, view.Compaction),
-	}}
+	}}, nil
 }
 
 func (o Orchestrator) Attach(ctx context.Context, seed callapi.RunSeed, media callapi.Media) callapi.Observer {

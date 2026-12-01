@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"yanshi/internal/agentdef"
 	"yanshi/internal/auth"
 	"yanshi/internal/extloop"
+	"yanshi/internal/l1/agentdef"
 )
 
 func TestCheckLoopAgents(t *testing.T) {

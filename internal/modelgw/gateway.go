@@ -14,6 +14,7 @@ import (
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
+	"yanshi/internal/model/operation"
 	"yanshi/internal/modelgw/modelstream"
 	"yanshi/internal/moderation"
 	"yanshi/internal/realtime"
@@ -23,9 +24,9 @@ import (
 var (
 	ErrDenied        = errors.New("model is outside the grant")
 	ErrExpired       = errors.New("model grant expired")
-	ErrDeleted       = errors.New("model subject deleted")
-	ErrDeletionCheck = errors.New("model deletion check failed")
-	ErrQuotaCheck    = errors.New("model quota check failed")
+	ErrDeleted       = operation.ErrDeleted
+	ErrDeletionCheck = operation.ErrDeletionCheck
+	ErrQuotaCheck    = operation.ErrQuotaCheck
 	ErrSlots         = errors.New("model endpoint admission failed")
 	ErrNotConfigured = errors.New("model provider is not configured")
 )
@@ -136,6 +137,14 @@ func (g *Gateway) CheckDeletion(ctx context.Context, scope usage.Scope) error {
 	return nil
 }
 
+func (g *Gateway) checkDeletion(ctx context.Context, a Admission) error {
+	err := g.CheckDeletion(ctx, a.Scope)
+	if a.oneshot != "" {
+		return operationStorageError(ctx, err)
+	}
+	return err
+}
+
 // Preflight 保留 HTTP 在读取请求正文前检查删除屏障的顺序。
 func (g *Gateway) Preflight(ctx context.Context, a Admission) (Admission, error) {
 	err := g.CheckDeletion(ctx, a.Scope)
@@ -155,7 +164,11 @@ func (g *Gateway) CheckQuota(ctx context.Context, s usage.Scope, where string) (
 func (g *Gateway) quota(ctx context.Context, a Admission, where string) error {
 	p, err := g.CheckQuota(ctx, a.Scope, where)
 	if err != nil {
-		return errors.Join(ErrQuotaCheck, err)
+		err = errors.Join(ErrQuotaCheck, err)
+		if a.oneshot != "" {
+			return operationStorageError(ctx, err)
+		}
+		return err
 	}
 	if p != nil {
 		return &usage.ExceededError{Period: p}
@@ -179,7 +192,7 @@ func (g *Gateway) start(ctx context.Context, a Admission, ref, where string) (co
 		ctx, closeGrant = context.WithTimeout(ctx, remaining)
 	}
 	if !a.checked {
-		if err := g.CheckDeletion(ctx, a.Scope); err != nil {
+		if err := g.checkDeletion(ctx, a); err != nil {
 			closeGrant()
 			return nil, nil, err
 		}
@@ -281,13 +294,18 @@ func (g *Gateway) Cancel(streamKey string, generation uint64) bool {
 }
 
 func (g *Gateway) Generate(ctx context.Context, a Admission, req *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
+	return g.generate(ctx, a, req, onDelta, nil)
+}
+
+func (g *Gateway) generate(ctx context.Context, a Admission, req *model.Request, onDelta func(model.Delta), providerExited func()) (*model.Response, error) {
 	if req == nil {
 		return nil, ErrDenied
 	}
 	if g.Model == nil {
 		return nil, ErrNotConfigured
 	}
-	callCtx, finish, err := g.start(ctx, a, req.Model, "loop_endpoint")
+	ref := req.Model
+	callCtx, finish, err := g.start(ctx, a, ref, "loop_endpoint")
 	if err != nil {
 		return nil, err
 	}
@@ -303,12 +321,16 @@ func (g *Gateway) Generate(ctx context.Context, a Admission, req *model.Request,
 	var delta func(model.Delta)
 	if onDelta != nil {
 		delta = func(d model.Delta) {
-			if call.err() == nil {
+			if call.err() == nil && callCtx.Err() == nil {
 				onDelta(d)
 			}
 		}
 	}
 	resp, callErr := g.Model.Generate(call.ctx, req, delta)
+	providerCtxErr := callCtx.Err()
+	if providerExited != nil {
+		providerExited()
+	}
 	var evidence modelstream.Evidence
 	if resp != nil && callErr == nil {
 		evidence = modelstream.ProviderCompleted
@@ -316,27 +338,60 @@ func (g *Gateway) Generate(ctx context.Context, a Admission, req *model.Request,
 	var receipt *usage.Entry
 	if resp != nil && call.lease != nil && resp.Usage != nil && g.Meter != nil && g.Meter.Store != nil {
 		u := resp.Usage
-		receipt = call.receipt(a, usage.Model, req.Model, u.GetInputTokens(), u.GetCachedInputTokens(), u.GetOutputTokens())
+		receipt = call.receipt(a, usage.Model, ref, u.GetInputTokens(), u.GetCachedInputTokens(), u.GetOutputTokens())
 	}
 	if err := call.complete(evidence, receipt); err != nil {
 		return nil, err
 	}
-	if resp != nil {
-		if call.lease == nil {
-			g.meterModel(call.ctx, a, req.Model, resp.Usage)
-		} else {
-			observeModel(a, req.Model, resp.Usage)
-		}
-	}
 	if callErr == nil {
 		callErr = call.err()
 	}
-	if callErr != nil || resp == nil {
-		return resp, callErr
+	if a.oneshot != "" && callErr != nil {
+		callErr = operationProviderError(callErr)
 	}
-	if err := g.CheckDeletion(context.WithoutCancel(callCtx), a.Scope); err != nil {
+	if resp == nil {
+		if callErr == nil {
+			callErr = callCtx.Err()
+		}
+		return nil, callErr
+	}
+	if call.lease == nil {
+		g.meterModel(callCtx, a, ref, resp.Usage)
+	} else {
+		// 持久控制的用量随终态回执结清，这里只记指标。
+		observeModel(a, ref, resp.Usage)
+	}
+	// 步令牌端点沿用基线：提供商已报错时直接返回该错误（含模型超时），不再用可能已到期的上下文读库；
+	// 计量期间步令牌到期时同样按调用超时处理。两种情况都丢弃正文。
+	if a.StepKey != "" {
+		if callErr != nil {
+			return nil, callErr
+		}
+		if callCtx.Err() == context.DeadlineExceeded {
+			return nil, context.DeadlineExceeded
+		}
+	}
+	// 有截止时间时，即使下游取消也复核墓碑，复查仍受同一个截止时间约束。
+	checkCtx := callCtx
+	if deadline, ok := callCtx.Deadline(); ok {
+		var cancel context.CancelFunc
+		checkCtx, cancel = context.WithDeadline(context.WithoutCancel(callCtx), deadline)
+		defer cancel()
+	}
+	err = g.checkDeletion(checkCtx, a)
+	switch {
+	case a.oneshot != "" && providerCtxErr != nil && !errors.Is(err, ErrDeleted):
+		// 模型退出时调用已超时，随后受取消影响的复查不能改写超时来源。
+		err = providerCtxErr
+	case checkCtx.Err() != nil && err == nil:
+		err = checkCtx.Err()
+	case err == nil && callCtx.Err() != nil:
+		err = callCtx.Err()
+	case err == nil:
+		err = callErr
+	}
+	if err != nil {
 		if a.oneshot != "" {
-			// 评测仍需包含已消耗的用量。
 			return &model.Response{Usage: resp.Usage}, err
 		}
 		return nil, err
@@ -345,11 +400,8 @@ func (g *Gateway) Generate(ctx context.Context, a Admission, req *model.Request,
 }
 
 func (g *Gateway) meterModel(ctx context.Context, a Admission, ref string, u *v1.Usage) {
-	deadline := time.Now().Add(10 * time.Second)
-	if a.oneshot != "" {
-		deadline = a.ExpiresAt
-	}
-	meterCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	// 已消耗的用量独立结算，模型和身份期限只约束内容交付。
+	meterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	if a.oneshot != "" {
 		g.Meter.Oneshot(meterCtx, a.Scope, "use_"+g.id(), a.oneshot, ref, u, g.Now())

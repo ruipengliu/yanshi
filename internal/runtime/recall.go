@@ -6,7 +6,7 @@ import (
 	"strings"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
@@ -20,7 +20,7 @@ type Recaller interface {
 
 // recall 以本 Run 的输入为查询召回 Memory，并记录为 MemoryRecalled（ADR-0016）。结果为空也记录，
 // 表示本 Run 已召回过、上下文中没有 Memory。
-func (w *Worker) recall(ctx context.Context, r *session.Run, def *agentdef.Def) error {
+func (w *Worker) recall(ctx context.Context, r *session.Run, def *agentview.Definition) error {
 	hits, err := w.cfg.Memory.Search(ctx, w.st.Created.GetEndUser(), w.st.Created.GetBusinessLine(), runInput(w.st, r.ID), def.Memory.Recall)
 	if err != nil {
 		return fmt.Errorf("recall memory: %w", err)

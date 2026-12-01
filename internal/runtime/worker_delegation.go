@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/delegation"
 	"yanshi/internal/metrics"
@@ -19,7 +19,7 @@ import (
 // advanceDelegations 推进同一轮中相邻的委托调用（ADR-0055）：先逐个开始（一步一个 ToolCallStarted 或错误结果；
 // 委托的风险低，不审批），都开始之后逐个检查超时，最后把仍在等待的全部（重新）派发，写一次 RunSuspended，
 // 停放到其中最早的截止时间。之后子 Run 写回结果时唤醒父 Session，未全部完成就直接重新停放（Step）。
-func (w *Worker) advanceDelegations(ctx context.Context, r *session.Run, def *agentdef.Def, front []*session.Call) error {
+func (w *Worker) advanceDelegations(ctx context.Context, r *session.Run, def *agentview.Definition, front []*session.Call) error {
 	var waiting []*session.Call
 	for _, c := range front {
 		switch {
@@ -82,7 +82,11 @@ func (w *Worker) delegationGrace(c *session.Call) time.Time {
 		return time.Time{}
 	}
 	_, name, _ := capname.CutRouted(c.Call.GetCapability())
-	def, err := w.cfg.Agents.Resolve(name, w.st.Created.GetEndUser())
+	ref, err := w.cfg.Agents.Select(name, "", w.st.Created.GetEndUser())
+	if err != nil {
+		return time.Time{}
+	}
+	def, err := w.cfg.Agents.Pinned(ref)
 	if err != nil || def.Delegation.BackgroundAfter <= 0 {
 		return time.Time{}
 	}
@@ -113,11 +117,11 @@ func DelegationPlaceholder(agent string) string {
 
 // delegationRefused 检查一次委托能否派发：参数合法、委托链深度与同时未完成的委托数不超过委托方 AgentDef 的上限
 // （docs/design/m5-multi-agent.md §4）。不能派发时返回作为错误结果交还模型的原因。
-func (w *Worker) delegationRefused(r *session.Run, def *agentdef.Def, c *session.Call) string {
+func (w *Worker) delegationRefused(r *session.Run, def *agentview.Definition, c *session.Call) string {
 	if _, err := delegation.ParseArgs(c.Call.GetArgumentsJson()); err != nil {
 		return err.Error()
 	}
-	// 本 Session 的深度是祖先数加一（顶层为 1），委托出去的子 Session 再深一层；上限含本层（agentdef.DelegationConfig）。
+	// 本 Session 的深度是祖先数加一（顶层为 1），委托出去的子 Session 再深一层；上限含本层（agentview.DelegationConfig）。
 	if depth := len(w.st.Created.GetParent().GetAncestors()) + 2; depth > def.Delegation.MaxDepth {
 		return fmt.Sprintf("cannot delegate: delegation depth %d exceeds the limit of %d; do the task yourself", depth, def.Delegation.MaxDepth)
 	}

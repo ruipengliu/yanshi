@@ -11,11 +11,11 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/live"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"

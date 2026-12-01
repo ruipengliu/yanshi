@@ -21,12 +21,12 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact/fsblob"
 	"yanshi/internal/eval"
+	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/model"
 	"yanshi/internal/model/codex"
-	"yanshi/internal/oneshot"
 	"yanshi/internal/realtime/volc"
 )
 

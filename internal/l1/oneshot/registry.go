@@ -19,15 +19,16 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"gopkg.in/yaml.v3"
 
+	"yanshi/internal/l1/release"
 	"yanshi/internal/model"
-	"yanshi/internal/release"
+	"yanshi/internal/oneshotapi"
 )
 
 var (
-	ErrNotFound = errors.New("oneshot not found")
-	ErrInvalid  = errors.New("invalid oneshot input")
-	ErrSchema   = errors.New("oneshot output does not match schema")
-	ErrProvider = errors.New("oneshot model call failed")
+	ErrNotFound = oneshotapi.ErrNotFound
+	ErrInvalid  = oneshotapi.ErrInvalid
+	ErrSchema   = oneshotapi.ErrSchema
+	ErrProvider = oneshotapi.ErrProvider
 )
 
 type Input struct {
@@ -145,6 +146,11 @@ func localRefs(s *jsonschema.Schema) error {
 	return nil
 }
 
+const (
+	invalidJSON    = "invalid_json"
+	schemaMismatch = "schema_mismatch"
+)
+
 // ValidateOutput 只返回固定类别，校验库的错误可能带模型原文，不能进入修复提示或日志。
 func (d *Def) ValidateOutput(text string) (any, string) {
 	if d.schema == nil {
@@ -152,10 +158,10 @@ func (d *Def) ValidateOutput(text string) (any, string) {
 	}
 	var value any
 	if err := json.Unmarshal([]byte(text), &value); err != nil {
-		return nil, "invalid_json"
+		return nil, invalidJSON
 	}
 	if err := d.schema.Validate(value); err != nil {
-		return nil, "schema_mismatch"
+		return nil, schemaMismatch
 	}
 	return json.RawMessage(text), ""
 }
@@ -264,16 +270,20 @@ func (r *Registry) Get(name, version string) (*Def, error) {
 }
 
 func (r *Registry) Resolve(name, endUser string) (*Def, error) {
+	return r.Get(name, r.SelectVersion(name, endUser))
+}
+
+// SelectVersion 从发布状态取版本键。模型和资源上界由调用入口按此键查询受信快照。
+func (r *Registry) SelectVersion(name, endUser string) string {
 	if r == nil {
-		return nil, ErrNotFound
+		return ""
 	}
-	version := r.latest[name]
 	if rel := r.releases.Load(); rel != nil {
 		if x, ok := (*rel)[name]; ok {
-			version = release.Select(name, endUser, x)
+			return release.Select(name, endUser, x)
 		}
 	}
-	return r.Get(name, version)
+	return r.latest[name]
 }
 
 func (r *Registry) All() []*Def {

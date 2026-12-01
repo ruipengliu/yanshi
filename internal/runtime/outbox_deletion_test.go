@@ -8,6 +8,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability"
 	"yanshi/internal/eventlog/memlog"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/outbox"
 	"yanshi/internal/outbox/memoutbox"
@@ -52,14 +53,10 @@ func TestRunFailureAfterDeletionDropsWorker(t *testing.T) {
 			invoked := 0
 			probe := readOnlyProbe(true, &invoked)
 			probe.S.Idempotent = false
-			w, store, clk := readOnlyWorker(t, &capability.Catalog{Local: capability.NewRegistry(probe)}, "probe", log)
+			w, store, clk := readOnlyWorker(t, &capability.Catalog{Local: capability.NewRegistry(probe)}, "probe", log,
+				func(def *agentdef.Def) { def.MaxTurns = 1 })
 			store.Outbox, store.Deletions = o, deletions
-			def, err := w.cfg.Agents.Get(w.st.Agent)
-			if err != nil {
-				t.Fatal(err)
-			}
-			def.MaxTurns = 1
-			_, err = w.Step(ctx)
+			_, err := w.Step(ctx)
 			if lost && !errors.Is(err, uncertain) || !lost && err != nil {
 				t.Fatalf("result step: %v", err)
 			}

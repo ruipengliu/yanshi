@@ -179,8 +179,8 @@ func (s *Service) FireSchedule(ctx context.Context, st *session.State, scheduleI
 			}
 			events = append(events, &v1.Event{Payload: &v1.Event_ScheduleSkipped{ScheduleSkipped: &v1.ScheduleSkipped{ScheduleId: scheduleID, FirstDue: scheduleTS(c.Skipped.First), LastDue: scheduleTS(c.Skipped.Last), Count: uint32(c.Skipped.Count), Reason: "missed", NextDue: scheduleTS(c.Fire)}}})
 		}
-		if to, ok := s.Agents.Withdrawn(st.Agent); ok {
-			events = append(events, &v1.Event{Payload: &v1.Event_AgentSwitched{AgentSwitched: &v1.AgentSwitched{From: st.Agent, To: to.Ref(), Reason: "withdrawn"}}})
+		if to, ok := s.Agents.Replacement(st.Agent); ok {
+			events = append(events, &v1.Event{Payload: &v1.Event_AgentSwitched{AgentSwitched: &v1.AgentSwitched{From: st.Agent, To: to, Reason: "withdrawn"}}})
 		}
 		envelope, err := s.scheduleDisclosure(ctx, st, item, "")
 		if errors.Is(err, policy.ErrDenied) {

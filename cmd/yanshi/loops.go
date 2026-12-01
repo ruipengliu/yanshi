@@ -7,9 +7,9 @@ import (
 	"path"
 	"slices"
 
-	"yanshi/internal/agentdef"
 	"yanshi/internal/auth"
 	"yanshi/internal/extloop"
+	"yanshi/internal/l1/agentdef"
 )
 
 // checkLoopAgents 在启动时核对由外部循环驱动的 AgentDef 与循环登记（ADR-0062 第 7 条）。循环按 Session 的业务线

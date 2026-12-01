@@ -8,8 +8,8 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/capability"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/session"
 )
 
@@ -41,7 +41,7 @@ func TestDelegationLimits(t *testing.T) {
 	w := New(Config{ID: "w", Agents: agents, Catalog: catalog})
 	w.st = &session.State{SessionID: "ses_v1_000_000_s", Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u",
 		Parent: &v1.ParentRef{SessionId: "ses_v1_000_000_p", Ancestors: []*v1.AgentRef{{Name: "parent", Version: "1"}}}}}
-	def, _ := agents.Get(&v1.AgentRef{Name: "child", Version: "1"})
+	def, _ := agents.Pinned(&v1.AgentRef{Name: "child", Version: "1"})
 	tools, err := w.tools(ctx, def)
 	if err != nil {
 		t.Fatal(err)

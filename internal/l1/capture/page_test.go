@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/capability"
 	"yanshi/internal/l1/capture"
 	"yanshi/internal/session"
@@ -121,7 +121,7 @@ func TestStructuredPageCharacterLimits(t *testing.T) {
 }
 
 func TestPageOptions(t *testing.T) {
-	inv := capability.Invocation{Agent: &agentdef.Def{Context: agentdef.Context{MaxToolResult: 1234}}}
+	inv := capability.Invocation{Agent: &agentview.Definition{Context: agentview.Context{MaxToolResult: 1234}}}
 	o := capture.OptionsFor(inv)
 	if o.Limit != capture.MaxLimit || o.MaxChars != capture.MaxChars || o.GapMS != 300000 || o.MaxToolResult != 1234 {
 		t.Fatalf("options = %+v", o)

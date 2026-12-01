@@ -7,12 +7,12 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
 	"yanshi/internal/node"
 	"yanshi/internal/session"
@@ -21,14 +21,17 @@ import (
 )
 
 // readOnlyWorker 保留 Started 与执行之间的 Step 边界，供测试替换当时的能力声明。
-func readOnlyWorker(t *testing.T, cat *capability.Catalog, name string, log eventlog.Log) (*Worker, *session.Store, *clock.Fake) {
+func readOnlyWorker(t *testing.T, cat *capability.Catalog, name string, log eventlog.Log, customize ...func(*agentdef.Def)) (*Worker, *session.Store, *clock.Fake) {
 	t.Helper()
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
 	q := memqueue.New(clk)
 	store := &session.Store{Log: log, IDs: ids.Sequential("id"), Clock: clk}
-	agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "v", Version: "1", Model: "v/any",
-		Capabilities: []string{"probe", "device:*"}})
+	def := &agentdef.Def{Name: "v", Version: "1", Model: "v/any", Capabilities: []string{"probe", "device:*"}}
+	for _, setup := range customize {
+		setup(def)
+	}
+	agents, err := agentdef.NewRegistry(def)
 	if err != nil {
 		t.Fatal(err)
 	}

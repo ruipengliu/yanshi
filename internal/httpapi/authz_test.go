@@ -15,7 +15,6 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
 	"yanshi/internal/clock"
@@ -24,6 +23,7 @@ import (
 	"yanshi/internal/faults"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/readaloud"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
@@ -172,7 +172,7 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	e.api = &httpapi.Server{Outbox: memoutbox.New(), OutboxWait: 30 * time.Millisecond, Auth: verifier, Service: svc, Live: live.NewMemBus(), Nodes: dir, Artifacts: arts, Memory: mems, Usage: uses, Faults: injector,
 		Speech: &speech.Service{Selector: readaloud.Policy{}, Gateway: &modelgw.Gateway{Speech: fakeSpeech{}, ASRModel: "test/asr", TTSModel: "test/tts",
 			Clock: clk, Quotas: svc.Quotas, Deletions: svc.Deletions}}}
-	shots := newOneshotCore(t)
+	shots := newOneshotCore(t, verifier)
 	var tokenErr error
 	e.api.OutboxTokens, tokenErr = outbox.NewTokenCodec(outbox.TokenConfig{
 		ActiveKID: "test", Keys: map[string][]byte{"test": bytes.Repeat([]byte{1}, 32)},
@@ -182,10 +182,10 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 		t.Fatal(tokenErr)
 	}
 	e.api.Oneshots = shots.Oneshots
-	e.api.Oneshots.Gateway.Deletions = svc.Deletions
-	e.api.Oneshots.Gateway.Quotas = svc.Quotas
-	e.api.Oneshots.Gateway.Meter.Deletions = svc.Deletions
-	e.api.Oneshots.Gateway.Meter.Store = uses
+	shots.ModelGateway.Deletions = svc.Deletions
+	shots.ModelGateway.Quotas = svc.Quotas
+	shots.ModelGateway.Meter.Deletions = svc.Deletions
+	shots.ModelGateway.Meter.Store = uses
 	return e
 }
 

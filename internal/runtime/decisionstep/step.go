@@ -5,7 +5,7 @@ import (
 	"context"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/model"
 )
 
@@ -22,7 +22,7 @@ type Step struct {
 	SourceRunID      string
 	SourceTexts      []SourceText
 	Instructions     string
-	Context          agentdef.Context
+	Context          agentview.Context
 	ForceCompact     bool
 
 	// CanCut 可选，由旧 Session 日志的完整投影校验闭合边界。NewFacts 可能已过滤重答或其他 Run 的事实。

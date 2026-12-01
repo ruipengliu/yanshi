@@ -13,7 +13,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
 	"yanshi/internal/lifecycle"
@@ -28,7 +28,7 @@ import (
 	"yanshi/internal/tracing"
 )
 
-func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.Def) error {
+func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.Definition) error {
 	if p, err := w.overQuota(ctx, "run"); err != nil || p != nil {
 		if err != nil {
 			return err
@@ -284,7 +284,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 	w.modelErrors = 0
 	// 外部循环在写日志之前按步计量（ADR-0019）。它自报的模型用量（ADR-0056 Q6）暂不记录：用量报表还不能按 Kind 分开，混入会把自报的 token
 	// 算进模型调用；且自报的模型名是外部服务填写的任意文本，用量记录不随 Session 删除。
-	agent := agentdef.Label(w.st.Agent)
+	agent := agentview.Label(w.st.Agent)
 	if external {
 		w.cfg.Meter.Loop(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agent, bl+"/"+def.Loop.Server, w.now())
 	} else if !useDecider {

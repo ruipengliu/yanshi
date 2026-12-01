@@ -127,6 +127,10 @@ func forbiddenImport(source, target string) string {
 	if inTree(target, "examples/l2") && (internal || inTree(source, "cmd/yanshi", "sdk")) {
 		return "生产包不得导入 L2 示例"
 	}
+	if inTree(source, "internal/service", "internal/runtime", "internal/call", "internal/capability", "internal/delegation", "internal/modelgw") &&
+		inTree(target, "internal/agentdef", "internal/release", "internal/oneshot", "internal/l1/agentdef", "internal/l1/release", "internal/l1/oneshot") {
+		return "L0 只经契约读取固定版本与准入上界"
+	}
 	switch {
 	case inTree(source, "internal/policy"):
 		if inTree(target, "internal/session", "internal/service", "internal/runtime", "internal/delegation",
@@ -134,6 +138,9 @@ func forbiddenImport(source, target string) string {
 			return "L0 披露裁决不得依赖上层包"
 		}
 	case isL1(source):
+		if inTree(source, "internal/l1/oneshot") && inTree(target, "internal/auth") {
+			return "L1 单次调用不得构造入口身份"
+		}
 		if inTree(source, "internal/l1/callorch", "internal/l1/callhistory", "internal/l1/readaloud", "internal/l1/capture") && inTree(target, "internal/service") {
 			return "L1 渲染与通话策略不得导入 L0 服务"
 		}

@@ -6,7 +6,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/decision"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
@@ -68,7 +68,7 @@ func (w *Worker) judgeResults(ctx context.Context, r *session.Run, results []ses
 			}
 			// 用量与判断是否可用无关：调用了模型就计量（ADR-0019），记在被调用的模型名下。
 			if a.Usage != nil {
-				w.cfg.Meter.Model(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agentdef.Label(w.st.Agent), a.Billed, a.Usage, w.now())
+				w.cfg.Meter.Model(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agentview.Label(w.st.Agent), a.Billed, a.Usage, w.now())
 			}
 			if err != nil {
 				a = decision.Answer{Model: "unavailable"}

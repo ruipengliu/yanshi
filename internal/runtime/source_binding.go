@@ -53,7 +53,7 @@ func (w *Worker) startedSourceWrite(runID, callID, digest string) func(context.C
 			c.StartedAttempts[len(c.StartedAttempts)-1] != w.attempt {
 			return empty, policy.ErrDenied
 		}
-		def, err := w.cfg.Agents.Get(st.Agent)
+		def, err := w.cfg.Agents.Pinned(st.Agent)
 		if err != nil {
 			return empty, err
 		}

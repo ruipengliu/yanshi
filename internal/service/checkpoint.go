@@ -90,9 +90,9 @@ func (s *Service) checkSubmitInput(ctx context.Context, st *session.State, input
 func (s *Service) newRunEvents(st *session.State, request *v1.RunRequested) []*v1.Event {
 	request.RunId = "run_" + s.Store.IDs()
 	var events []*v1.Event
-	if to, ok := s.Agents.Withdrawn(st.Agent); ok {
+	if to, ok := s.Agents.Replacement(st.Agent); ok {
 		events = append(events, &v1.Event{Payload: &v1.Event_AgentSwitched{AgentSwitched: &v1.AgentSwitched{
-			From: st.Agent, To: to.Ref(), Reason: "withdrawn"}}})
+			From: st.Agent, To: to, Reason: "withdrawn"}}})
 	}
 	return append(events, &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: request}})
 }

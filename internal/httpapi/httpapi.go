@@ -67,7 +67,7 @@ import (
 	"yanshi/internal/memory"
 	"yanshi/internal/metrics"
 	"yanshi/internal/node"
-	"yanshi/internal/oneshot"
+	"yanshi/internal/oneshotapi"
 	"yanshi/internal/outbox"
 	"yanshi/internal/service"
 	"yanshi/internal/usage"
@@ -81,9 +81,10 @@ type Server struct {
 	OutboxWait    time.Duration
 	OutboxRecheck time.Duration
 	// Auth 校验令牌；nil 时等同 auth.Insecure（信任自报身份，仅限回环地址开发）。
-	Auth     auth.Verifier
-	Service  *service.Service
-	Oneshots *oneshot.Service
+	Auth    auth.Verifier
+	Service *service.Service
+	// Oneshots 是受信的单次调用入口，由装配层绑定本次请求再调用 L1。
+	Oneshots oneshotapi.Caller
 	// LoopModels 非 nil 时提供外部循环的模型端点（ADR-0063）。它不经令牌中间件，只接受步令牌。
 	LoopModels    http.Handler
 	ModelEndpoint *extloop.Endpoint

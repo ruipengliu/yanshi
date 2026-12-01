@@ -14,12 +14,12 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/askuser"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
 	"yanshi/internal/model/script"
 	"yanshi/internal/node"

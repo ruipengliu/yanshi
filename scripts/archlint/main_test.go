@@ -76,6 +76,14 @@ func TestForbiddenImports(t *testing.T) {
 		{"internal/runtime/build/sub.go", []string{"internal/l1"}, "L0 核心不得导入 L1"},
 		{"internal/runtime/bin/sub.go", []string{"internal/l1"}, "L0 核心不得导入 L1"},
 	}
+	cases = append(cases, importCase{"internal/l1/oneshot/service.go", []string{"internal/auth"}, "L1 单次调用不得构造入口身份"})
+	for _, dir := range []string{"service", "runtime", "call", "capability", "delegation", "modelgw"} {
+		cases = append(cases, importCase{
+			"internal/" + dir + "/definitions.go",
+			[]string{"internal/agentdef", "internal/release", "internal/oneshot", "internal/l1/agentdef", "internal/l1/release", "internal/l1/oneshot"},
+			"L0 只经契约读取固定版本与准入上界",
+		})
+	}
 	for _, dir := range []string{"app", "e2e", "sim", "eval", "deploytest"} {
 		cases = append(cases, importCase{"internal/" + dir + "/roles/compose.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"})
 	}
@@ -101,12 +109,14 @@ func TestAllowedImports(t *testing.T) {
 	for path, imports := range map[string][]string{
 		"internal/runtime/worker.go": {
 			fixtureModule + "/internal/session",
+			fixtureModule + "/internal/agentview",
 			fixtureModule + "/internal/l10",
 			fixtureModule + "/internal/adaptertools",
 			fixtureModule + "/examples/l20",
 			fixtureModule + "-other/internal/l1",
 			"fmt",
 		},
+		"internal/l1/oneshot/service.go":    {fixtureModule + "/internal/model/operation", fixtureModule + "/internal/oneshotapi"},
 		"internal/l1/loop.go":               {fixtureModule + "/internal/model", fixtureModule + "/internal/pgtest"},
 		"sdk/go/orchestrator/loop.go":       {fixtureModule + "/gen/yanshi/v1"},
 		"internal/adapter/device/bridge.go": {fixtureModule + "/internal/clock", fixtureModule + "/internal/effect"},

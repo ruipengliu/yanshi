@@ -11,7 +11,7 @@ import (
 	"sort"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/session"
 )
 
@@ -41,7 +41,7 @@ type Invocation struct {
 	EndUser      string
 	// State 与 Agent 是调用时的只读投影与 AgentDef，供可信页预算和引用上界使用；测试可为空。
 	State *session.State
-	Agent *agentdef.Def
+	Agent *agentview.Definition
 }
 
 // Result 是一次进程内调用的完整结果，可信页由平台审核和渲染。

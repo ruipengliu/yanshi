@@ -21,7 +21,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/askuser"
@@ -34,6 +33,7 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/janitor"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/memory"

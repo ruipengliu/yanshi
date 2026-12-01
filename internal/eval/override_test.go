@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"yanshi/internal/agentdef"
+	"yanshi/internal/l1/agentdef"
 )
 
 // 评测换模型：内置循环换 model；声明了 loop.models 的外部循环以评测模型替换整个列表，且不改动注册表中的原定义；

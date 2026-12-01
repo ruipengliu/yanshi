@@ -22,7 +22,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
@@ -33,6 +32,7 @@ import (
 	"yanshi/internal/faults"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/callorch"
 	"yanshi/internal/live"
 	"yanshi/internal/live/peer"
@@ -190,7 +190,7 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 		rg.Register("fake", st.voice)
 	}
 	core := app.NewCore(st.Stores, app.Options{
-		Clock: clk, Agents: agents, Model: gw, Realtime: rg, CallOrchestrator: callorch.Orchestrator{HoldFor: st.holdFor}, Blobs: st.blobs, NodeAuth: node.TokenAuth{Verifier: verifier},
+		Clock: clk, Agents: agents, Model: gw, Realtime: rg, CallOrchestrator: callorch.Orchestrator{Agents: agents, HoldFor: st.holdFor}, Blobs: st.blobs, NodeAuth: node.TokenAuth{Verifier: verifier},
 		SessionKeySecret: []byte("yanshi-e2e-session-key-secret-v1"),
 		SandboxTools:     true, MCP: st.mcp, DefaultTimeout: time.Minute,
 		// 后台调用（ADR-0035）的宽限期配小：调试控制台的场景要在几秒内看到调用转入后台。

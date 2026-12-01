@@ -12,7 +12,7 @@ import (
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
-	"yanshi/internal/oneshot"
+	"yanshi/internal/oneshotapi"
 	"yanshi/internal/outbox"
 	"yanshi/internal/policy"
 	"yanshi/internal/service"
@@ -68,17 +68,27 @@ type errorResponse struct {
 var errForbidden = errors.New("forbidden")
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
+	_, sharded := s.Outbox.(outbox.Shards)
+	if errors.Is(err, oneshotapi.ErrRequestReadTimeout) {
+		err = context.DeadlineExceeded
+	}
+	if errors.Is(err, oneshotapi.ErrStorageTimeout) {
+		err = oneshotapi.ErrInternal
+		if sharded {
+			err = shard.ErrUnavailable
+		}
+	}
 	status := http.StatusInternalServerError
 	body := errorResponse{Code: codeInternal}
 	switch {
 	case errors.Is(err, shard.ErrUnavailable):
 		status, body.Code = http.StatusServiceUnavailable, codeShardUnavailable
-	case errors.Is(err, service.ErrNotFound), errors.Is(err, oneshot.ErrNotFound), errors.Is(err, shard.ErrInvalidID):
+	case errors.Is(err, service.ErrNotFound), errors.Is(err, oneshotapi.ErrNotFound), errors.Is(err, shard.ErrInvalidID):
 		// 无法解析的 ID 不可能指向任何对象，按不存在处理。
 		status, body.Code = http.StatusNotFound, codeNotFound
 	case errors.Is(err, errForbidden), errors.Is(err, policy.ErrDenied):
 		status, body.Code = http.StatusForbidden, codeForbidden
-	case errors.Is(err, service.ErrInvalid), errors.Is(err, oneshot.ErrInvalid):
+	case errors.Is(err, service.ErrInvalid), errors.Is(err, oneshotapi.ErrInvalid):
 		status, body.Code = http.StatusBadRequest, codeInvalidArgument
 	case errors.Is(err, service.ErrSourceErased):
 		status, body.Code = http.StatusGone, codeSourceErased
@@ -112,9 +122,9 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		status, body.Code = http.StatusTooManyRequests, codeRateLimited
 	case errors.Is(err, speech.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
 		status, body.Code = http.StatusGatewayTimeout, codeTimeout
-	case errors.Is(err, oneshot.ErrProvider), errors.Is(err, oneshot.ErrSchema):
+	case errors.Is(err, oneshotapi.ErrProvider), errors.Is(err, oneshotapi.ErrSchema):
 		status, body.Code = http.StatusBadGateway, codeProviderError
-	case errors.Is(err, oneshot.ErrInternal):
+	case errors.Is(err, oneshotapi.ErrInternal):
 		status, body.Code = http.StatusServiceUnavailable, codeOneshotUnavailable
 	case errors.Is(err, service.ErrOverloaded):
 		status, body.Code = http.StatusServiceUnavailable, codeOverloaded
@@ -131,7 +141,6 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 			body.Quota = ex.Period
 		}
 	}
-	_, sharded := s.Outbox.(outbox.Shards)
 	// 已分类的语音超时来自调用时限或取消，不能归入分片不可用。
 	if body.Code == codeShardUnavailable || sharded && (status == http.StatusInternalServerError ||
 		status == http.StatusGatewayTimeout && !errors.Is(err, speech.ErrTimeout)) {

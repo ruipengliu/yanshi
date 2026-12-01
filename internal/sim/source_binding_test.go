@@ -6,10 +6,10 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
 	"yanshi/internal/revocation"
 	"yanshi/internal/runtime"

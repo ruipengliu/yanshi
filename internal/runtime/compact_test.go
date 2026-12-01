@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
@@ -73,7 +73,7 @@ func longRun(turns, size int) *session.State {
 }
 
 func TestPlanCompaction(t *testing.T) {
-	cfg := agentdef.Context{Window: 1000, CompactAt: 0.75, KeepRecent: 200, MaxToolResult: 200}
+	cfg := agentview.Context{Window: 1000, CompactAt: 0.75, KeepRecent: 200, MaxToolResult: 200}
 	req := func(st *session.State) *model.Request {
 		return &model.Request{Messages: mustTranscript(t, st, cfg.MaxToolResult)}
 	}
@@ -133,8 +133,8 @@ func TestPlanCompaction(t *testing.T) {
 // 只看本轮（context.scope: run，docs/design/m2-long-runs.md §2）：之前的 Run 与它们的压缩摘要不进入上下文，当前 Run
 // 内的插话、调用与结果照旧；当前 Run 内发生的压缩照常以摘要开头。默认（session）时照旧含整个 Session。
 func TestRunScopedContext(t *testing.T) {
-	runDef := &agentdef.Def{Context: agentdef.Context{Scope: agentdef.ScopeRun}}
-	sessionDef := &agentdef.Def{Context: agentdef.Context{Scope: agentdef.ScopeSession}}
+	runDef := &agentview.Definition{Context: agentview.Context{Scope: agentview.ScopeRun}}
+	sessionDef := &agentview.Definition{Context: agentview.Context{Scope: agentview.ScopeSession}}
 	b := (&logBuilder{}).
 		add(&v1.SessionCreated{}).
 		add(&v1.RunRequested{RunId: "r1", Input: model.TextBlocks("早上")}).                                  // 2

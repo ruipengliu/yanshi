@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
@@ -65,7 +65,7 @@ func TestRedoAllModelViewsAndEstimation(t *testing.T) {
 	last := st.Active().ID
 	for _, scope := range []string{"session", "run"} {
 		t.Run(scope, func(t *testing.T) {
-			def := &agentdef.Def{Context: agentdef.Context{Scope: scope, Window: 10000, CompactAt: 0.75, KeepRecent: 1}}
+			def := &agentview.Definition{Context: agentview.Context{Scope: scope, Window: 10000, CompactAt: 0.75, KeepRecent: 1}}
 			view := contextView(st, def)
 			messages := mustTranscript(t, view, 0)
 			text := redoMessagesText(messages)
@@ -94,7 +94,7 @@ func TestRedoAllModelViewsAndEstimation(t *testing.T) {
 	if text := redoMessagesText(prefix); strings.Contains(text, "hidden-") || strings.Contains(text, "same question") || !strings.Contains(text, "earlier reply") {
 		t.Fatalf("old answer in prefix: %s", text)
 	}
-	cut, _, err := planCompaction(st, &model.Request{Messages: mustTranscript(t, st, 0)}, agentdef.Context{Window: 10000, CompactAt: 0.75, KeepRecent: 1}, true)
+	cut, _, err := planCompaction(st, &model.Request{Messages: mustTranscript(t, st, 0)}, agentview.Context{Window: 10000, CompactAt: 0.75, KeepRecent: 1}, true)
 	if err != nil || cut == 0 {
 		t.Fatal("expected an earlier prefix cut")
 	}
@@ -175,7 +175,7 @@ func TestRedoCompactionKeepsHiddenToolCallPairedAcrossPlaybackFinal(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	def := &agentdef.Def{Model: "test/model", Context: agentdef.Context{Window: 10000, CompactAt: 0.75, KeepRecent: 1}}
+	def := &agentview.Definition{Model: "test/model", Context: agentview.Context{Window: 10000, CompactAt: 0.75, KeepRecent: 1}}
 	view := contextView(st, def)
 	worker := &Worker{st: st, attempt: 1, forceCompact: true}
 	plan, err := (stdloop.Loop{}).PrepareExecution(t.Context(), worker.executionStep(view, st.Active(), def, nil))

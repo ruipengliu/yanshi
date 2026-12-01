@@ -19,10 +19,10 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/askuser"
+	"yanshi/internal/auth"
 	"yanshi/internal/call"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/card"
@@ -30,13 +30,15 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/extloop"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	l1capture "yanshi/internal/l1/capture"
+	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/live"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/node"
-	"yanshi/internal/oneshot"
+	"yanshi/internal/oneshotapi"
 	"yanshi/internal/realtime"
 	"yanshi/internal/runtime"
 	"yanshi/internal/sandbox"
@@ -120,7 +122,8 @@ type instance struct {
 	queue     workqueue.Queue
 	cfg       Config
 	svc       *service.Service
-	oneshots  *oneshot.Service
+	oneshots  oneshotapi.Caller
+	shotDefs  *oneshot.Registry
 	hub       *node.Hub
 	mems      *memory.Service
 	version   map[string]string // 用例名 → 派生的 AgentDef 版本
@@ -227,7 +230,7 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 	for i, c := range cases {
 		res := &CaseResult{Name: c.Name, Failures: map[string]int{}}
 		if c.Oneshot != "" {
-			d, err := in.oneshots.Registry.Default(c.Oneshot)
+			d, err := in.shotDefs.Default(c.Oneshot)
 			if err != nil {
 				return nil, err
 			}
@@ -346,7 +349,7 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 	}
 	opts := app.Options{
 		Loops: loops, Realtime: cfg.Realtime,
-		Clock: clk, Agents: agents, Oneshots: shots, Model: cfg.provider(), Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
+		Clock: clk, Agents: agents, Oneshots: shots, OperationAuth: auth.Insecure{}, Model: cfg.provider(), Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
 		SessionKeySecret: []byte("yanshi-eval-session-key-secret-v1"),
 		SandboxTools:     cfg.Sandbox != nil, DefaultTimeout: 10 * time.Minute,
 		// 评测业务线视为已取得健康信息的单独同意（所有 EndUser 都已同意），以评测模型对健康信息的处理（ADR-0022）。
@@ -362,7 +365,7 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 		return core.WorkerConfig(id, workqueue.Pool{}, idle)
 	}}
 	controllerDone := make(chan struct{})
-	in := &instance{clock: clk, queue: st.Queue, cfg: cfg, svc: core.Service, oneshots: core.Oneshots, hub: core.Hub, mems: core.Memory, version: versions, workers: pool, arts: core.Artifacts,
+	in := &instance{clock: clk, queue: st.Queue, cfg: cfg, svc: core.Service, oneshots: core.Oneshots, shotDefs: shots, hub: core.Hub, mems: core.Memory, version: versions, workers: pool, arts: core.Artifacts,
 		calls: core.Calls}
 	in.controllerDone = controllerDone
 	var servers []mcpcap.Server

@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/capability"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
@@ -19,7 +19,7 @@ type ExecutionDecider interface {
 	DecideExecution(context.Context, decisionstep.Step, decisionstep.Plan, func(model.Delta)) (*decisionstep.Result, error)
 }
 
-func (w *Worker) executionStep(view *session.State, r *session.Run, def *agentdef.Def, tools []capability.Tool) decisionstep.Step {
+func (w *Worker) executionStep(view *session.State, r *session.Run, def *agentview.Definition, tools []capability.Tool) decisionstep.Step {
 	req := &v1.DecideRequest{
 		SessionId: view.SessionID, ExecId: r.ID, BizVersion: def.Version, ExecEpoch: uint64(w.attempt),
 		StateRev: uint64(r.Turns), FactsThrough: view.Seq, NewFacts: view.History, AllowedModels: []string{def.Model},
@@ -71,7 +71,7 @@ func (w *Worker) bindRunModel(ctx context.Context, r *session.Run, ref string, g
 		return nil, nil, errSuperseded
 	}
 	a := modelgw.Admission{
-		Scope: w.usageScope(), Agent: agentdef.Label(w.st.Agent), AllowedModels: []string{ref},
+		Scope: w.usageScope(), Agent: agentview.Label(w.st.Agent), AllowedModels: []string{ref},
 		Background: model.IsBackground(ctx),
 		Stream:     modelgw.Stream{Key: r.ID, SessionID: w.st.SessionID, Epoch: uint64(w.attempt), Generation: generation},
 	}
@@ -99,7 +99,7 @@ func standardLoopReply(req *v1.DecideRequest, result *decisionstep.Result) (*Loo
 }
 
 // ExecutionCapabilities 只公开仍满足祖先交集和实时能力范围的描述。
-func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, agents *agentdef.Registry, st *session.State, def *agentdef.Def,
+func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, agents agentview.Directory, st *session.State, def *agentview.Definition,
 	current func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)) ([]*v1.CapabilitySummary, error) {
 	worker := Worker{st: st, cfg: Config{Agents: agents, Catalog: catalog, CurrentCapabilityScope: current}}
 	tools, err := worker.tools(ctx, def)

@@ -1,8 +1,6 @@
 # M4 AgentDef 灰度发布
 
-> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：章程原则 10、M4 评测（ADR-0018）· ADR-0020
->
-> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：下文内核热加载 `releases.yaml`、按 EndUser 分流 `AgentDef`/`Oneshot` 并写 `AgentSwitched` 属**迁移前代码基线**；按新架构，灰度分流策略、版本选择与发布门槛（`make eval`）归 **L2 / L1**，L0 仅负责独立版本化的协议/业务状态/能力语义校验（未知强制约束 Fail-closed）、`biz_version` 染色与在途执行固定旧版/显式迁移原语。
+加载与分流由 `internal/l1/agentdef` 和 `internal/l1/release` 负责。L0 接收新建或切换时的版本选择和已固定定义视图。视图包含版本、模型与能力上界、外部循环登记，以及入口 A 的指令、上下文范围与压缩参数、召回条数、轮数上限和委托参数。入口 A 内置 Worker 仍在 `internal/runtime`，这些字段用于维持现有执行与前缀。上下文组装、压缩和召回策略随内置循环演进归 L1/L2。实时 Call 的模型上界由受信装配按固定版本复制。版本由 Session 事件投影固定，在途执行保持原版本。入口 A 在 Run 之间沿用 `AgentSwitched`，完全迁移仍按业务状态与能力语义独立版本化演进。见 [ADR-0020](../adr/0020-agent-rollout-by-end-user-with-switch-events.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)。
 
 ## 1. 目标
 
@@ -12,7 +10,7 @@
 
 ## 2. 发布配置
 
-每个 AgentDef 文件定义一个 (name, version)，随部署上线。发布配置放在定义所在目录的 `releases.yaml`，如内核的 `agents/releases.yaml`。业务线也在自己的 AgentDef 目录维护发布配置。
+每个 AgentDef 文件定义一个 (name, version)，随部署上线。发布配置放在定义所在目录的 `releases.yaml`，如随平台部署的 `agents/releases.yaml`。业务线也在自己的 AgentDef 目录维护发布配置。
 
 ```yaml
 assistant:
@@ -72,6 +70,6 @@ assistant:
 
 ## 9. 单次调用的发布
 
-Oneshot 定义与同目录的 `releases.yaml` 沿用同一结构。stable、canary（version、percent、end_users）与 withdrawn 的校验、散列分流、文件热加载共用 `internal/release`。按声明名与 EndUser 稳定分流，未配置发布时使用按文件名排序最后加载的版本。声明的全部版本只在启动时加载；每 10 秒热加载发布选择，错误配置保留原值，使用既有发布错误指标。
+Oneshot 定义与同目录的 `releases.yaml` 沿用同一结构。stable、canary（version、percent、end_users）与 withdrawn 的校验、散列分流、文件热加载共用 `internal/l1/release`。按声明名与 EndUser 稳定分流，未配置发布时使用按文件名排序最后加载的版本。声明的全部版本只在启动时加载；每 10 秒热加载发布选择，错误配置保留原值，使用既有发布错误指标。
 
-单次调用没有 Session：每次请求独立选择一次版本，修复调用保留本次选择。撤回只影响后续请求，不中断在途调用。同名各版本 concurrency 须一致，因为它们共享声明并发名额。发布前用 `yanshi eval -suite <用例目录> -oneshots <声明目录> -oneshot-version <版本>` 与基线比较，无回归后才能进入灰度或 stable；`-agent-version` 不影响单次调用。用量按 oneshot 的 name@version 汇总，和 AgentDef 归属分开。
+单次调用没有 Session：每次请求独立选择一次版本，修复调用沿用本次选择与同一个[具名操作句柄](../adr/0078-model-call-ownership-and-admission.md)。撤回只影响后续请求，不中断在途调用。同名各版本 concurrency 须一致，因为它们共享声明并发名额。发布前用 `yanshi eval -suite <用例目录> -oneshots <声明目录> -oneshot-version <版本>` 与基线比较，无回归后才能进入灰度或 stable；`-agent-version` 不影响单次调用。用量按 oneshot 的 name@version 汇总，和 AgentDef 归属分开。

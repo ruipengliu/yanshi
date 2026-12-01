@@ -11,12 +11,12 @@ import (
 	"yanshi/internal/outbox"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/capture"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"

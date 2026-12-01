@@ -9,9 +9,7 @@ import (
 	"strings"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact"
-	"yanshi/internal/capability"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
@@ -147,11 +145,11 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Invoke)
 		if err != nil {
 			return err
 		}
-		def, err := svc.Agents.Resolve(inv.GetCapability(), parent.Created.GetEndUser())
+		ref, err := svc.Agents.Select(inv.GetCapability(), "", parent.Created.GetEndUser())
 		if err != nil {
 			return d.result(ctx, parent.SessionID, inv.GetRunId(), inv.GetCallId(), "the delegated agent is unavailable", true)
 		}
-		planned := &session.State{SessionID: child, Agent: def.Ref(), Created: &v1.SessionCreated{
+		planned := &session.State{SessionID: child, Agent: ref, Created: &v1.SessionCreated{
 			BusinessLine: parent.Created.GetBusinessLine(), EndUser: parent.Created.GetEndUser(), Parent: &v1.ParentRef{Ancestors: ancestors},
 		}}
 		childScope, err := svc.CapabilityScope(ctx, planned)
@@ -561,32 +559,6 @@ func (d *Delegator) write(ctx context.Context, sessionID, runID, callID, childRu
 		return nil
 	}
 	return err
-}
-
-// Directory 是可委托的 AgentDef（capability.AgentSource），取自 AgentDef 注册表与发布配置。
-type Directory struct {
-	Registry *agentdef.Registry
-	Access   service.AgentAccess
-}
-
-func (d Directory) Agents(businessLine, endUser string) []capability.AgentInfo {
-	seen := map[string]bool{}
-	var out []capability.AgentInfo
-	for _, def := range d.Registry.All() {
-		if seen[def.Name] {
-			continue
-		}
-		seen[def.Name] = true
-		if d.Access != nil && !d.Access.AllowsAgent(businessLine, def.Name) {
-			continue
-		}
-		cur, err := d.Registry.Resolve(def.Name, endUser)
-		if err != nil {
-			continue
-		}
-		out = append(out, capability.AgentInfo{Name: cur.Name, Description: cur.Description, Timeout: cur.Delegation.Timeout})
-	}
-	return out
 }
 
 func (d *Delegator) disclosureEvaluator(st *session.State) *policy.Evaluator {

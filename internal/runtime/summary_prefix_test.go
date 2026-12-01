@@ -95,7 +95,7 @@ func TestWorkerCompactionGatewayUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := w.st.Active()
-	def, err := w.cfg.Agents.Get(w.st.Agent)
+	def, err := w.cfg.Agents.Pinned(w.st.Agent)
 	if err != nil {
 		t.Fatal(err)
 	}

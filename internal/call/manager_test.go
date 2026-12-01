@@ -2,6 +2,7 @@ package call_test
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -10,12 +11,12 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/call"
 	"yanshi/internal/call/callapi"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/callorch"
 	"yanshi/internal/live"
@@ -36,15 +37,25 @@ func newVoiceCall(t *testing.T, opts app.Options) (*app.Core, *fake.Session, str
 func voiceCallCore(t *testing.T, opts app.Options) (*app.Core, *fake.Provider, string) {
 	t.Helper()
 	clk := clock.Real{}
-	agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "voice", Version: "1", Model: "text/echo",
-		Call: agentdef.CallConfig{Model: "fake/voice"}})
-	if err != nil {
-		t.Fatal(err)
+	agents := opts.Agents
+	if agents == nil {
+		var err error
+		agents, err = agentdef.NewRegistry(&agentdef.Def{Name: "voice", Version: "1", Model: "text/echo",
+			Call: agentdef.CallConfig{Model: "fake/voice"}})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	provider := &fake.Provider{}
 	opts.Realtime = realtime.NewGateway()
 	opts.Realtime.Register("fake", provider)
 	opts.Clock, opts.Agents, opts.Live = clk, agents, live.NewMemBus()
+	switch o := opts.CallOrchestrator.(type) {
+	case *testOrchestrator:
+		o.Agents = agents
+	case *captureCallView:
+		o.Agents = agents
+	}
 	core := app.NewCore(app.Memory(clk), opts)
 	core.Calls.EvidenceWindow = 5 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -91,10 +102,13 @@ type testOrchestrator struct{ callorch.Orchestrator }
 
 const testVoiceTool = "record_marker"
 
-func (o testOrchestrator) Prepare(view callapi.CallView) callapi.MediaPlan {
-	plan := o.Orchestrator.Prepare(view)
+func (o testOrchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, error) {
+	plan, err := o.Orchestrator.Prepare(view)
+	if err != nil {
+		return plan, err
+	}
 	plan.Config.Tools = append(plan.Config.Tools, realtime.Tool{Name: testVoiceTool, ParametersJSON: `{"type":"object"}`})
-	return plan
+	return plan, nil
 }
 
 func (o testOrchestrator) OnCallFact(fact *v1.StreamToolRequested) callapi.ToolAction {
@@ -104,8 +118,27 @@ func (o testOrchestrator) OnCallFact(fact *v1.StreamToolRequested) callapi.ToolA
 	return o.Orchestrator.OnCallFact(fact)
 }
 
+func TestCallRejectsRealtimeModelOutsidePinnedBounds(t *testing.T) {
+	agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "voice", Version: "1", Model: "text/echo",
+		Call: agentdef.CallConfig{Model: "fake/voice"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	core, provider, sid := voiceCallCore(t, app.Options{Agents: agents})
+	def, err := agents.Get(&v1.AgentRef{Name: "voice", Version: "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	def.Call.Model = "fake/other"
+	voice, err := core.Calls.Start(t.Context(), call.StartRequest{SessionID: sid, CallID: "fixture", DeviceID: "phone"},
+		func(*v1.CallEvent) error { return nil })
+	if voice != nil || !errors.Is(err, call.ErrNotSupported) || len(provider.Sessions()) != 0 {
+		t.Fatalf("越权模型打开了通话：%v，错误 %v", voice, err)
+	}
+}
+
 func TestCallUsesAdditionalOrchestratorTool(t *testing.T) {
-	core, raw, sid, events := newVoiceCall(t, app.Options{CallOrchestrator: testOrchestrator{}})
+	core, raw, sid, events := newVoiceCall(t, app.Options{CallOrchestrator: &testOrchestrator{}})
 	if tools := raw.Config.Tools; len(tools) != 2 || tools[0].Name != callorch.RunTask || tools[1].Name != testVoiceTool {
 		t.Fatalf("模型收到工具 %v", tools)
 	}
@@ -152,7 +185,7 @@ type captureCallView struct {
 	view callapi.CallView
 }
 
-func (o *captureCallView) Prepare(view callapi.CallView) callapi.MediaPlan {
+func (o *captureCallView) Prepare(view callapi.CallView) (callapi.MediaPlan, error) {
 	o.view = view
 	return o.Orchestrator.Prepare(view)
 }

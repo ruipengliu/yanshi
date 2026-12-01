@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"yanshi/internal/agentdef"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
 )
