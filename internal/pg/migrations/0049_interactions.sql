@@ -1,8 +1,8 @@
--- Protobuf 字符串允许 U+0000，派生表无损保存历史的键与关联字段。
--- B-tree 键只存定长摘要，原始字节留在表中供查询和更新核对。
+-- Protobuf 字符串允许 U+0000，派生表无损保存来自事件的键与关联字段。
+-- 这些键在 B-tree 中只存定长摘要，原始字节留在表中供查询和更新核对。
+-- session_id 由 ids.Generator 生成，沿用各分片表统一的 text 分片键，迁槽复制与删除按同一列处理。
 CREATE TABLE interactions (
-    session_id bytea NOT NULL,
-    session_id_hash bytea GENERATED ALWAYS AS (sha256(session_id)) STORED,
+    session_id text NOT NULL,
     interaction_id bytea NOT NULL,
     interaction_id_hash bytea GENERATED ALWAYS AS (sha256(interaction_id)) STORED,
     exec_id bytea NOT NULL,
@@ -20,27 +20,25 @@ CREATE TABLE interactions (
     response_id bytea NOT NULL DEFAULT ''::bytea,
     responded_seq bigint NOT NULL DEFAULT 0,
     invalidated_seq bigint NOT NULL DEFAULT 0,
-    PRIMARY KEY (session_id_hash, interaction_id_hash)
+    PRIMARY KEY (session_id, interaction_id_hash)
 );
 
-CREATE INDEX interactions_by_run ON interactions (session_id_hash, source_run_id_hash)
+CREATE INDEX interactions_by_run ON interactions (session_id, source_run_id_hash)
     WHERE NOT consumed AND invalidated_seq = 0;
 
 CREATE TABLE interaction_index_state (
-    session_id bytea NOT NULL,
-    session_id_hash bytea GENERATED ALWAYS AS (sha256(session_id)) STORED,
+    session_id text NOT NULL,
     indexed_through_seq bigint NOT NULL,
-    PRIMARY KEY (session_id_hash)
+    PRIMARY KEY (session_id)
 );
 
 -- 回填可逐页继续。保留首次执行与来源 Run 的绑定，后续开启事件据此关联 Redo。
 CREATE TABLE interaction_executions (
-    session_id bytea NOT NULL,
-    session_id_hash bytea GENERATED ALWAYS AS (sha256(session_id)) STORED,
+    session_id text NOT NULL,
     exec_id bytea NOT NULL,
     exec_id_hash bytea GENERATED ALWAYS AS (sha256(exec_id)) STORED,
     source_run_id bytea NOT NULL,
-    PRIMARY KEY (session_id_hash, exec_id_hash)
+    PRIMARY KEY (session_id, exec_id_hash)
 );
 
 ALTER TABLE outbox DROP CONSTRAINT outbox_check,

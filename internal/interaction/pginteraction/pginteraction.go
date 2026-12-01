@@ -20,7 +20,7 @@ type Store struct{ Pool *pgxpool.Pool }
 
 var _ interaction.Store = Store{}
 
-const sessionMatch = `session_id_hash = sha256($1) AND session_id = $1`
+const sessionMatch = `session_id = $1`
 const watermark = `SELECT indexed_through_seq FROM interaction_index_state WHERE ` + sessionMatch
 
 func (s Store) Watermark(ctx context.Context, sid string) (uint64, error) {
@@ -29,7 +29,7 @@ func (s Store) Watermark(ctx context.Context, sid string) (uint64, error) {
 		return 0, err
 	}
 	var seq uint64
-	err = query(ctx, watermark, []byte(sid)).Scan(&seq)
+	err = query(ctx, watermark, sid).Scan(&seq)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
@@ -52,10 +52,10 @@ func (s Store) Lookup(ctx context.Context, sid, id string, through uint64) (inte
 		coalesce(i.opened_seq,0), coalesce(i.responded_seq,0), coalesce(i.invalidated_seq,0),
 		i.response_id, i.response_digest
 		FROM interaction_index_state w
-		LEFT JOIN interactions i ON i.session_id_hash = w.session_id_hash AND i.session_id = w.session_id
+		LEFT JOIN interactions i ON i.session_id = w.session_id
 			AND i.interaction_id_hash = sha256($2) AND i.interaction_id = $2
-		WHERE w.session_id_hash = sha256($1) AND w.session_id = $1 AND w.indexed_through_seq >= $3`,
-		[]byte(sid), []byte(id), min(through, math.MaxInt64)).
+		WHERE w.session_id = $1 AND w.indexed_through_seq >= $3`,
+		sid, []byte(id), min(through, math.MaxInt64)).
 		Scan(&interactionID, &execID, &kind, &sourceRunID, &version, &scope, &deadline, &ns,
 			&r.OpenedSeq, &r.RespondedSeq, &r.InvalidatedSeq, &responseID, &digest)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -94,7 +94,7 @@ func (s Store) write(ctx context.Context, sid string, after uint64, events []*v1
 	if len(events) == 0 {
 		return nil
 	}
-	key := []byte(sid)
+	key := sid
 	return pg.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		end := after + uint64(len(events))
 		if after == 0 {
@@ -141,7 +141,7 @@ func (s Store) write(ctx context.Context, sid string, after uint64, events []*v1
 }
 
 type batchChanges struct {
-	sid   []byte
+	sid   string
 	batch pgx.Batch
 }
 
@@ -197,7 +197,7 @@ func (b *batchChanges) Invalidate(runID, kind string, seq uint64) {
 }
 
 func (s Store) DeleteSession(ctx context.Context, sid string) error {
-	key := []byte(sid)
+	key := sid
 	return pg.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		b := &pgx.Batch{}
 		b.Queue(`DELETE FROM interaction_index_state WHERE `+sessionMatch, key)
@@ -215,7 +215,7 @@ func (s Store) HasSession(ctx context.Context, sid string) (bool, error) {
 	var has bool
 	err = query(ctx, `SELECT EXISTS (SELECT 1 FROM interaction_index_state WHERE `+sessionMatch+`)
 		OR EXISTS (SELECT 1 FROM interaction_executions WHERE `+sessionMatch+`)
-		OR EXISTS (SELECT 1 FROM interactions WHERE `+sessionMatch+`)`, []byte(sid)).Scan(&has)
+		OR EXISTS (SELECT 1 FROM interactions WHERE `+sessionMatch+`)`, sid).Scan(&has)
 	return has, err
 }
 

@@ -160,7 +160,7 @@ func (d *abaDrill) markDeleted(sid, owner string) string {
 	return outbox.ID(sid, 0, outbox.SessionDeleted)
 }
 
-var abaSessionTables = []string{"events", "sessions", "session_tombstones", "input_acceptance_state"}
+var abaSessionTables = []string{"events", "sessions", "session_tombstones", "input_acceptance_state", "interaction_index_state", "interaction_executions", "interactions"}
 
 func (d *abaDrill) migrate(src, dst int, loc shard.Locator, sessions []string, drain func(), trace *abaTrace) {
 	d.t.Helper()
