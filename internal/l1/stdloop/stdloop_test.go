@@ -278,3 +278,33 @@ func TestStdloopMemorySourceSurvivesCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestStdloopRendersAttestedCaptureWithoutApp(t *testing.T) {
+	segment := &v1.CaptureSegment{Ref: "0.0", Speaker: v1.Speaker_SPEAKER_WEARER, Text: "完整原话"}
+	req := &v1.DecideRequest{AllowedModels: []string{"test/model"}, NewFacts: []*v1.Event{
+		{Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{CallId: "read", Attested: true, Content: []*v1.ContentBlock{
+			{Kind: &v1.ContentBlock_Capture{Capture: segment}},
+		}}}},
+	}}
+	const want = "[佩戴者] 完整原话\n"
+	for _, tc := range []struct {
+		name   string
+		budget int
+		want   string
+	}{
+		{name: "展开", budget: model.EstimateText(want), want: want},
+		{name: "整段截断", budget: model.EstimateText(want) - 1, want: fmt.Sprintf("\n[已截断：原始约 %d tokens]", model.EstimateText(want))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			step := stdloop.FactStep(req, "", agentdef.Context{Window: 8192, CompactAt: 0.75, MaxToolResult: tc.budget})
+			plan, err := (stdloop.Loop{}).PrepareExecution(t.Context(), step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages := plan.Request.Messages
+			if len(messages) != 1 || messages[0].ToolCallID != "read" || model.Text(messages[0].Content) != tc.want {
+				t.Fatalf("模型消息 = %v，预期正文 %q", messages, tc.want)
+			}
+		})
+	}
+}

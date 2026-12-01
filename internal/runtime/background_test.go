@@ -301,7 +301,11 @@ func TestCancelBackground(t *testing.T) {
 	if got := b.reply(); !strings.Contains(got, "echo: 在吗") {
 		t.Fatalf("reply = %q", got)
 	}
-	if msgs := runtime.Transcript(b.state(), 0); !strings.Contains(transcriptText(msgs), "[后台调用已取消]") {
+	msgs, err := runtime.Transcript(b.state(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(transcriptText(msgs), "[后台调用已取消]") {
 		t.Fatal("the model does not see the cancellation")
 	}
 }

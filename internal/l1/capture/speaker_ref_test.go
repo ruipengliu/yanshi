@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/capture"
+	"yanshi/internal/l1/capture"
 	"yanshi/internal/model"
 )
 
@@ -52,11 +52,11 @@ func TestSpeakerRefPage(t *testing.T) {
 			if tc.ref != "" {
 				who += " @" + tc.ref
 			}
-			if got, want := model.CaptureText(p.Segments[0]), "10:16 ["+who+"] 原话 下一句\n"; got != want {
+			if got, want := capture.CaptureText(p.Segments[0]), "10:16 ["+who+"] 原话 下一句\n"; got != want {
 				t.Fatalf("render = %q, want %q", got, want)
 			}
 			p.Segments[0].Text, p.Segments[0].Redacted = "", true
-			if got, want := model.CaptureText(p.Segments[0]), "10:16 ["+who+"]（这段话未通过内容安全检查，已拦截）\n"; got != want {
+			if got, want := capture.CaptureText(p.Segments[0]), "10:16 ["+who+"]（这段话未通过内容安全检查，已拦截）\n"; got != want {
 				t.Fatalf("redacted = %q, want %q", got, want)
 			}
 		})
@@ -69,7 +69,7 @@ func TestSpeakerRefPageBudgets(t *testing.T) {
 		{Ref: "1.1", Speaker: "other", SpeakerKey: "other-2", Text: "乙"},
 	}}
 	g := &v1.CaptureSegment{Speaker: v1.Speaker_SPEAKER_OTHER, SpeakerKey: "other-1", Text: "甲"}
-	o := capture.PageOptions{Limit: 200, MaxChars: 2 * len([]rune("#1.0 "+model.CaptureText(g)))}
+	o := capture.PageOptions{Limit: 200, MaxChars: 2 * len([]rune("#1.0 "+capture.CaptureText(g)))}
 	raw, _ := json.Marshal(p)
 	plain, err := capture.ParsePage(raw, o)
 	if err != nil {
@@ -79,7 +79,7 @@ func TestSpeakerRefPageBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plainBudget := model.EstimateTokens(blocks)
+	plainBudget := model.EstimateTokens(model.ExpandCaptures(blocks, capture.CaptureText))
 	p.Segments[1].SpeakerRef = "P-0012"
 	raw, _ = json.Marshal(p)
 	if _, err := capture.ParsePage(raw, o); err == nil {
@@ -97,7 +97,7 @@ func TestSpeakerRefPageBudgets(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := capture.Render(withRef, model.EstimateTokens(blocks)); err != nil {
+	if _, _, err := capture.Render(withRef, model.EstimateTokens(model.ExpandCaptures(blocks, capture.CaptureText))); err != nil {
 		t.Fatal(err)
 	}
 }

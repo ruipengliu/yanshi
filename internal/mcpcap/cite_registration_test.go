@@ -13,6 +13,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability"
 	"yanshi/internal/eventlog"
+	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
@@ -63,7 +64,7 @@ func TestCitationNamespaceFromRegistration(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			reads := &citationReadLog{Log: log}
-			conn := &mcpcap.Connector{Log: reads, Servers: []mcpcap.Server{{Name: "cites", BusinessLine: "bl", URL: hs.URL, Timeout: time.Second, CiteCaptures: true, AttestsSpeakers: tc.declared}}}
+			conn := &mcpcap.Connector{PageOptions: l1capture.MCPPageOptions, Log: reads, Servers: []mcpcap.Server{{Name: "cites", BusinessLine: "bl", URL: hs.URL, Timeout: time.Second, CiteCaptures: true, AttestsSpeakers: tc.declared}}}
 			defer conn.Close()
 			tools, err := conn.Tools(ctx, "bl", []string{"cites/*"})
 			if err != nil || len(tools) != 1 {

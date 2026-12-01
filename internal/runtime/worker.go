@@ -18,6 +18,7 @@ import (
 	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
+	"yanshi/internal/capture"
 	"yanshi/internal/decision"
 	"yanshi/internal/faults"
 	"yanshi/internal/live"
@@ -65,6 +66,7 @@ type Reporter interface {
 }
 
 type Config struct {
+	CaptureRenderer        capture.PageRenderer
 	Policy                 *policy.Evaluator
 	CurrentCapabilityScope func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)
 	ID                     string
@@ -80,7 +82,7 @@ type Config struct {
 	Loops Loops
 	// Compactor 生成上下文压缩摘要；nil 时使用以 Model 为后端的 ModelCompactor。
 	Compactor        Compactor
-	CallRendering    CallRendering
+	HistoryRendering HistoryRendering
 	RecoverCallTools func(context.Context, *session.State) (bool, error)
 	Catalog          *capability.Catalog
 	Dispatch         Dispatcher

@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/capture"
+	"yanshi/internal/l1/capture"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
 )
@@ -20,7 +20,7 @@ func TestRenderBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	budget := model.EstimateTokens(out)
+	budget := model.EstimateTokens(model.ExpandCaptures(out, capture.CaptureText))
 	if _, _, err := capture.Render(p, budget); err != nil {
 		t.Fatal(err)
 	}

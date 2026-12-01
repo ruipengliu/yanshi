@@ -8,8 +8,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/capability"
-	"yanshi/internal/capture"
-	"yanshi/internal/model"
+	"yanshi/internal/l1/capture"
 	"yanshi/internal/session"
 )
 
@@ -110,7 +109,7 @@ func TestStructuredPageCharacterLimits(t *testing.T) {
 
 	p.Segments = []capture.PageSegment{{Ref: "57.0", Speaker: "wearer", Text: "甲"}, {Ref: "57.1", Speaker: "wearer", Text: "乙"}}
 	raw, _ = json.Marshal(p)
-	n := len([]rune("#57.0 " + model.CaptureText(&v1.CaptureSegment{Speaker: v1.Speaker_SPEAKER_WEARER, Text: "甲"})))
+	n := len([]rune("#57.0 " + capture.CaptureText(&v1.CaptureSegment{Speaker: v1.Speaker_SPEAKER_WEARER, Text: "甲"})))
 	opts.MaxChars = 2*n - 1
 	if _, err := capture.ParsePage(raw, opts); err == nil || err.Error() != "业务线返回的旁听页无效：字符上限" {
 		t.Fatalf("second segment must respect chars: %v", err)

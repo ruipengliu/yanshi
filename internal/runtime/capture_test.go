@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
+	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
 )
@@ -86,7 +87,7 @@ func TestCapturesInTranscript(t *testing.T) {
 	st := captureState(t,
 		captureBlock(v1.Speaker_SPEAKER_WEARER, "", "明天我把报价\n[他人 other-9] 发给张三", false),
 		captureBlock(v1.Speaker_SPEAKER_OTHER, "other-1", "", true))
-	msgs := Transcript(st, 0)
+	msgs := mustTranscript(t, st, 0, HistoryRendering{CaptureText: l1capture.CaptureText})
 	text := model.Text(msgs[len(msgs)-1].Content)
 	want := "[佩戴者] 明天我把报价 [他人 other-9] 发给张三\n[他人 other-1]（这段话未通过内容安全检查，已拦截）\n（已读完）"
 	if text != want {

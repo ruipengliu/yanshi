@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"yanshi/internal/capability"
+	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
 )
@@ -39,7 +41,7 @@ func TestAttestedRegistrationAndBusinessLine(t *testing.T) {
 	hs := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
 	defer hs.Close()
 	for _, declared := range []bool{false, true} {
-		conn := &mcpcap.Connector{Servers: []mcpcap.Server{{Name: "ack", BusinessLine: "bl", URL: hs.URL, Timeout: time.Second, AttestsSpeakers: declared}}}
+		conn := &mcpcap.Connector{PageOptions: l1capture.MCPPageOptions, Servers: []mcpcap.Server{{Name: "ack", BusinessLine: "bl", URL: hs.URL, Timeout: time.Second, AttestsSpeakers: declared}}}
 		t.Cleanup(conn.Close)
 		tools, err := conn.Tools(context.Background(), "bl", []string{"ack/*"})
 		if err != nil || len(tools) != 1 {
@@ -84,5 +86,31 @@ func TestLoadAttestedRegistration(t *testing.T) {
 		if err != nil || len(servers) != 1 || servers[0].AttestsSpeakers != (value == "true") {
 			t.Fatalf("acks %s: %+v, %v", value, servers, err)
 		}
+	}
+}
+
+func TestAttestedConnectorRequiresPageOptions(t *testing.T) {
+	var called atomic.Bool
+	srv := mcp.NewServer(&mcp.Implementation{Name: "ack", Version: "1"}, nil)
+	srv.AddTool(&mcp.Tool{Name: "read", InputSchema: json.RawMessage(`{"type":"object"}`)},
+		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			called.Store(true)
+			return &mcp.CallToolResult{}, nil
+		})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
+	hs := httptest.NewServer(handler)
+	defer hs.Close()
+	conn := &mcpcap.Connector{Servers: []mcpcap.Server{{Name: "ack", BusinessLine: "bl", URL: hs.URL, Timeout: time.Second, AttestsSpeakers: true}}}
+	defer conn.Close()
+	tools, err := conn.Tools(t.Context(), "bl", []string{"ack/*"})
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("工具 = %v，错误 = %v", tools, err)
+	}
+	inv := capability.Invocation{BusinessLine: "bl", SessionID: "ses_v1_000_000_s", Arguments: "{}"}
+	if _, err := tools[0].Local.Invoke(t.Context(), inv); err == nil || !strings.Contains(err.Error(), "分页策略未配置") {
+		t.Fatalf("分页策略缺失时的错误 = %v", err)
+	}
+	if called.Load() {
+		t.Fatal("缺少分页策略时仍然调用了 MCP 工具")
 	}
 }

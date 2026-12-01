@@ -30,12 +30,12 @@ func TestTranscriptThroughIsAPrefix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	full := Transcript(st, 0)
+	full := mustTranscript(t, st, 0)
 	for _, e := range st.History {
 		if !st.CanCut(e.GetSeq()) {
 			continue
 		}
-		prefix := transcriptThrough(st, 0, e.GetSeq())
+		prefix := mustTranscriptThrough(t, st, 0, e.GetSeq())
 		if len(prefix) > len(full) || !reflect.DeepEqual(prefix, full[:len(prefix)]) {
 			t.Fatalf("transcript through %d is not a prefix of the full transcript", e.GetSeq())
 		}
@@ -43,8 +43,8 @@ func TestTranscriptThroughIsAPrefix(t *testing.T) {
 	// 压缩之后（当前 Run 的输入已被压缩、召回紧跟摘要）同样成立。
 	b.add(&v1.ContextCompacted{RunId: "r1", Attempt: 1, ThroughSeq: 8, Summary: model.TextBlocks("S")})
 	st, _ = session.Reduce(b.events)
-	full = Transcript(st, 0)
-	prefix := transcriptThrough(st, 0, st.History[1].GetSeq())
+	full = mustTranscript(t, st, 0)
+	prefix := mustTranscriptThrough(t, st, 0, st.History[1].GetSeq())
 	if !reflect.DeepEqual(prefix, full[:len(prefix)]) || !strings.Contains(model.Text(prefix[1].Content), "简短") {
 		t.Fatalf("prefix after compaction: %s vs %s", shape(prefix), shape(full))
 	}

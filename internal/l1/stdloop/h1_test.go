@@ -66,7 +66,11 @@ func TestH1ContextMatchesLegacyTranscript(t *testing.T) {
 			CapabilityId: tool.Name, Description: tool.Description, ParamsSchemaJson: tool.InputSchema,
 		})
 	}
-	want := &model.Request{Model: "test/model", System: "AgentDef 指令", Tools: tools, Messages: runtime.Transcript(st, 64)}
+	messages, err := runtime.Transcript(st, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := &model.Request{Model: "test/model", System: "AgentDef 指令", Tools: tools, Messages: messages}
 	for i := range 8 {
 		t.Run(fmt.Sprint(i), func(t *testing.T) {
 			t.Parallel()

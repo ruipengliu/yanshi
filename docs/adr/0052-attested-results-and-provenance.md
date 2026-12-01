@@ -1,5 +1,5 @@
 ---
-status: accepted（2026-11-14；整合并取代 ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 内核部分；2026-11-29 方向修订：见 ADR-0073）
+status: accepted（2026-11-14；整合并取代 ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 内核部分；2026-11-29 方向修订：见 ADR-0073；P4-4 实施通用分段证明与 L1 兼容渲染）
 ---
 
 # 旁听原文在业务线，内核只采信结构化片段并由平台推导来源
@@ -7,10 +7,10 @@ status: accepted（2026-11-14；整合并取代 ADR-0036、ADR-0039、ADR-0050 �
 > **架构方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：
 > - **继续有效**：原文归业务线、音频与声纹不进内核、来源由平台/可信接入点推导不由写入方自报、写日志前审核、绝对删除期限（`delete_at`）与擦除联动工作 Session 删除。
 > - **已修订（目标架构，新设计与后续演进以此为准）**：
->   1. **去领域 Schema 与文本渲染耦合**：旁听领域结构（`StructuredPage`、`speaker_ref`）、中文渲染模板（`internal/capture`）与 `cite_captures` 迁至 **L2 或能力适配器**；L0 遵循“信封透明、载荷不透明”，仅校验通用可信来源签章、`provenance` 与 `data_labels`（[内核与业务线架构](../design/kernel-business-architecture.md) §4.2、§7）。
+>   1. **去领域页 Schema 与文本渲染耦合**：入口 A 的旧页结构、分页和中文模板由 L1 提供。L0 承担通用分段证明、来源与标签推导、审核、期限及撤回（[内核与业务线架构](../design/kernel-business-architecture.md) §4.2、§7）。
 >   2. **Retention 与 L1 解耦**：`retention` 作为通用信封元数据生效，不再绑定到入口 A 的 `AgentDef` 名称。
 >   3. **数据流安全升级**：第 8 条中仅靠影子模式注入判断的防线升级为 L0 保守 `data_labels` 传播与全外发出口目的端绑定。
-> - **当前代码基线**：`internal/capture` 渲染器与按 `AgentDef` 覆盖 Retention 仍作为迁移前基线运行。
+> - **兼容期**：旧 MCP 元数据与既有事件字段继续使用，工作 Session 的 Retention 仍支持按 `AgentDef` 覆盖。
 
 旁听的内核规则分散在四条互相修订的 ADR 中：ADR-0036（只收文字、按说话人区分信任）、ADR-0037（按每日 Session 分级保留）、ADR-0039（来源由平台推导、按流登记）、ADR-0050（原文移到业务线）。后者修订前者，但前者的正文没有改：ADR-0036 仍写"读过 Capture 的 Run 一律经过注入判断""注入判断与高风险审批不依赖标签"，而现行实现并非如此，只在 ADR-0050 的补记中说明（[ADR 评审](../review/2026-11-14-adr-review.md) §2.2）。Agent 按正文行事，会把一条不成立的兜底当作不变量继续扩展信任。
 
@@ -22,11 +22,11 @@ status: accepted（2026-11-14；整合并取代 ADR-0036、ADR-0039、ADR-0050 �
 
 2. **原文存放在业务线。** 业务线保存原文，负责分页、时段、进行中判断、处理进度、纠错与擦除，保存变更集与推进处理进度在同一个本地事务中。内核不保存原文本体；内核日志中只有 Run 读过的页的副本（见第 6 条）。
 
-3. **内核只采信同一业务线登记的结构化页。** MCP 登记 `attests_speakers: true` 的 Server（`internal/mcpcap`），只在与 Session 同一业务线时被采信。它返回**结构化的页**：片段的引用、说话人、说话时间、文字、可选的 `speaker_ref`，以及时段边界、是否进行中、下一页游标等元数据；**不返回给模型看的文字**。Worker 用内核的 `captures` 渲染器（`internal/capture`）把页渲染成文字与 `ContentBlock.capture`，并在 ToolResult 上记下平台写入的 attested 标记。
-   - 写入限制在 service 中拒绝、在 `State.Apply` 中再校验一次（ADR-0039 的做法）：capture 块只能出现在带 attested 标记的 MCP 结果中，客户端提交的输入不能带 capture 块。旧日志中内置 `captures` 工具的结果仍可通过校验，只为重放保留（`internal/session/state_apply.go` 中 `hasCapture` 一处的注释）。
-   - 页由平台渲染，结果中没有业务线写的文字。所以页头不会被算作外部内容而收紧来源，业务线写的文字也不会被洗成可信内容；模型看到的文字由同一个渲染器生成。
-   - 渲染与分页依赖的平台参数（结果预算等）经 `_meta` 交给业务线。
-   - `cite_captures` 只认 attested 结果中的片段，用于引用与说话人核对。
+3. **通用分段证明。** L0 对同业务线可信接入点提供的原文，以段为单位绑定业务线、EndUser、Session、引用、原文 SHA-256 与绝对期限。读取时复核撤回和期限，写前审核见第 5 条。新记录沿用原事件编码，原文摘要用于接入时校验。
+   - 旧 MCP Server 在与 Session 相同的业务线登记 `attests_speakers: true` 后，平台才提取其 `_meta["yanshi/page"]` 中的原文证据。工作 Session 提供绝对期限。登记内的说话人字段按第 4 条推导来源。跨业务线返回的页元数据按普通 MCP 路径忽略。
+   - L1 通过注入的渲染接口处理 `StructuredPage`、五分钟间隔、分页与中文文案。排版仅将内核审核后的原话放入 capture 块。L0 按顺序校验片段并写入自己持有的原文或审核占位。标题、日期、引用显示及其他文案作为普通文本写入。
+   - service 拒绝客户端输入中的 capture 块。Apply 仅接受 Worker 写入的带 `attested` 标记的 MCP 成功结果，并独立验证片段字段。`ContentBlock.capture=7` 与 `ToolResult.attested=12` 的既有值可以继续回放。
+   - 旧 MCP 请求仍由 `_meta` 携带结果预算和分页参数。`cite_captures` 在本 Session 已读过的可信片段内按业务线编号核对说话人。
 
 4. **来源由平台推导，映射固定且封闭。** 每段内容的来源（本人、他人、外部、平台、模型）是"事件 + 内容块"的纯函数（`session.Provenance`）。写入闸门、注入判断、`cite_captures` 与给模型看的标注都只用它，内容块上不存来源字段。旁听中唯一推导不出的是说话人，它是结构化字段，只能经第 3 条的 attested 结果写入。映射是：
    - 佩戴者（本人）的片段算用户原话（`FromUser`）；

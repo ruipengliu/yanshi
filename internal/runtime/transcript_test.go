@@ -13,6 +13,24 @@ import (
 	"yanshi/internal/session"
 )
 
+func mustTranscript(t *testing.T, st *session.State, budget int, rendering ...HistoryRendering) []model.Message {
+	t.Helper()
+	messages, err := Transcript(st, budget, rendering...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return messages
+}
+
+func mustTranscriptThrough(t *testing.T, st *session.State, budget int, through uint64) []model.Message {
+	t.Helper()
+	messages, err := transcriptThrough(st, budget, through)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return messages
+}
+
 type logBuilder struct{ events []*v1.Event }
 
 func (b *logBuilder) add(p any) *logBuilder {
@@ -93,7 +111,7 @@ func TestTranscriptDefersSteerUntilToolResults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := shape(Transcript(st, 0))
+	got := shape(mustTranscript(t, st, 0))
 	want := "user:a assistant[c1 c2] tool:c1 tool:c2 user:b"
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
@@ -112,7 +130,7 @@ func TestTranscriptClosesCallsOfInterruptedRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msgs := Transcript(st, 0)
+	msgs := mustTranscript(t, st, 0)
 	if got, want := shape(msgs), "user:a assistant[c1] tool:c1 user:b"; got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
@@ -143,7 +161,7 @@ func TestRecallSitsBeforeTheCurrentRunInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := shape(Transcript(st, 0))
+	got := shape(mustTranscript(t, st, 0))
 	if strings.Contains(got, "旧") || !strings.Contains(got, "新") {
 		t.Fatalf("only the current run's recall belongs in the transcript: %s", got)
 	}
@@ -157,7 +175,7 @@ func TestRecallSitsBeforeTheCurrentRunInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msgs := Transcript(st, 0)
+	msgs := mustTranscript(t, st, 0)
 	if len(msgs) < 2 || !strings.Contains(model.Text(msgs[0].Content), "S") || !strings.Contains(model.Text(msgs[1].Content), "新") {
 		t.Fatalf("recall not right after the summary: %s", shape(msgs))
 	}
@@ -179,7 +197,7 @@ func TestCallInTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := shape(Transcript(st, 0, CallRendering{Transcript: callhistory.CallTranscriptText, InputNote: callhistory.FromCallNote}))
+	got := shape(mustTranscript(t, st, 0, HistoryRendering{CallRendering: CallRendering{Transcript: callhistory.CallTranscriptText, InputNote: callhistory.FromCallNote}}))
 	want := "user:[语音通话] 用户：PPT 第三页写了什么 user:读取 PPT 第三页" + callhistory.FromCallNote +
 		" assistant[c1] tool:c1 user:[语音通话] 语音助手：我去看看……（被用户打断）"
 	if got != want {
@@ -229,7 +247,7 @@ func TestBackgroundInTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msgs := Transcript(st, 100)
+	msgs := mustTranscript(t, st, 100)
 	var roles []string
 	for _, m := range msgs {
 		roles = append(roles, string(m.Role))
@@ -251,7 +269,7 @@ func TestBackgroundInTranscript(t *testing.T) {
 		t.Fatalf("timeout = %q", c)
 	}
 	// 估算与呈现一致：每个事件的估算等于它在 Transcript 中的消息。
-	if n := eventTokens(b.events[12], 100, nil, CallRendering{}); n != model.EstimateMessage(msgs[6]) {
+	if n, err := eventTokens(b.events[12], 100, nil, HistoryRendering{}); err != nil || n != model.EstimateMessage(msgs[6]) {
 		t.Fatalf("estimate %d, rendered %d", n, model.EstimateMessage(msgs[6]))
 	}
 }

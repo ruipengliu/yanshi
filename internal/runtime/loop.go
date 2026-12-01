@@ -111,7 +111,7 @@ func checkReply(reply *LoopReply, req *model.Request) error {
 
 // previousStep 返回本 Run 最近一条回答中的调用及其结果。由外部循环驱动的 Run，压缩不越过最近一条回答
 // （loopCutLimit），因此它与其后的结果都在 History 中。
-func previousStep(st *session.State, runID string, maxToolResult int) []PreviousCall {
+func previousStep(st *session.State, runID string, maxToolResult int, formatter model.CaptureFormatter) ([]PreviousCall, error) {
 	var last *v1.AssistantMessage
 	results := map[string]*v1.ToolResult{}
 	for _, e := range st.History {
@@ -127,12 +127,16 @@ func previousStep(st *session.State, runID string, maxToolResult int) []Previous
 		p := PreviousCall{Call: tc}
 		if res := results[tc.GetCallId()]; res != nil {
 			// 与模型上下文中的结果相同的截断与旁听展开（toolMessage），错误另以 IsError 标记、不加文字前缀。
-			p.Content = model.ExpandCaptures(truncateBlocks(res.GetContent(), maxToolResult))
+			content, err := toolResultBlocks(res.GetContent(), maxToolResult, formatter)
+			if err != nil {
+				return nil, err
+			}
+			p.Content = content
 			p.IsError = res.GetIsError()
 		}
 		out = append(out, p)
 	}
-	return out
+	return out, nil
 }
 
 // loopCutLimit 是由外部循环驱动的 Run 的压缩上限：截断点必须在本 Run 最近一条回答之前（ADR-0062 第 5 条），

@@ -17,6 +17,7 @@ import (
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/ids"
+	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/mcpcap"
 )
 
@@ -54,7 +55,7 @@ func TestMCPDiscoveryAndInvocation(t *testing.T) {
 		AttestsSpeakers: true, Headers: map[string]string{"Authorization": "Bearer external-secret"}}
 	registration.Tools.NoApproval, registration.Tools.TaintGated = []string{"write"}, []string{"write"}
 	artifacts := &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(), IDs: ids.Random(), Clock: clock.Real{}}
-	connector := &mcpcap.Connector{Servers: []mcpcap.Server{registration}, Artifacts: artifacts, HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	connector := &mcpcap.Connector{PageOptions: l1capture.MCPPageOptions, Servers: []mcpcap.Server{registration}, Artifacts: artifacts, HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host != "external.invalid" || req.Header.Get("Authorization") != "Bearer external-secret" || req.Header.Get(tokenHeader) != "" {
 			t.Error("credential was sent to the wrong destination")
 		}

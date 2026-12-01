@@ -22,7 +22,7 @@ type Compactor interface {
 }
 
 type SummaryInput struct {
-	CallRendering CallRendering
+	HistoryRendering HistoryRendering
 	// Model 是 "provider/model" 形式的模型引用。
 	Model string
 	// Previous 是上一份摘要，没有则为空。
@@ -94,16 +94,20 @@ func (c ModelCompactor) Summarize(ctx context.Context, in SummaryInput) (*model.
 			return resp, err
 		}
 	}
+	text, err := renderForSummary(in)
+	if err != nil {
+		return nil, err
+	}
 	return c.Model.Generate(ctx, &model.Request{
 		Model:    in.Model,
 		System:   fmt.Sprintf(summaryInstructions, in.TargetTokens),
-		Messages: []model.Message{{Role: model.RoleUser, Content: model.TextBlocks(renderForSummary(in))}},
+		Messages: []model.Message{{Role: model.RoleUser, Content: model.TextBlocks(text)}},
 	}, nil)
 }
 
 // renderForSummary 把历史渲染为纯文本。不使用结构化的工具消息，因为被压缩的历史可能含有
 // 永远不会有结果的调用（Run 被中断），而且不必向摘要请求声明工具。
-func renderForSummary(in SummaryInput) string {
+func renderForSummary(in SummaryInput) (string, error) {
 	var b strings.Builder
 	if len(in.Previous) > 0 {
 		fmt.Fprintf(&b, "<上一份摘要>\n%s\n</上一份摘要>\n\n", blocksText(in.Previous))
@@ -116,22 +120,22 @@ func renderForSummary(in SummaryInput) string {
 			if p.RunRequested.GetSchedule() != nil {
 				speaker = "[平台定时]"
 			}
-			fmt.Fprintf(&b, "%s %s\n", inputSpeaker(speaker, p.RunRequested.GetFromCall(), p.RunRequested.GetInput(), in.CallRendering.Speaker),
+			fmt.Fprintf(&b, "%s %s\n", inputSpeaker(speaker, p.RunRequested.GetFromCall(), p.RunRequested.GetInput(), in.HistoryRendering.Speaker),
 				blocksText(truncateInput(p.RunRequested.GetInput(), in.MaxToolResult)))
 		case *v1.Event_Steered:
-			fmt.Fprintf(&b, "%s %s\n", inputSpeaker("[用户插话]", p.Steered.GetFromCall(), p.Steered.GetInput(), in.CallRendering.Speaker),
+			fmt.Fprintf(&b, "%s %s\n", inputSpeaker("[用户插话]", p.Steered.GetFromCall(), p.Steered.GetInput(), in.HistoryRendering.Speaker),
 				blocksText(truncateInput(p.Steered.GetInput(), in.MaxToolResult)))
 		case *v1.Event_BackgroundCancelled:
 			fmt.Fprintf(&b, "%s\n", model.BackgroundCancelledText(p.BackgroundCancelled))
 		case *v1.Event_CallTranscript:
-			if in.CallRendering.Transcript != nil {
-				if text := in.CallRendering.Transcript(p.CallTranscript); text != "" {
+			if in.HistoryRendering.Transcript != nil {
+				if text := in.HistoryRendering.Transcript(p.CallTranscript); text != "" {
 					fmt.Fprintln(&b, text)
 				}
 			}
 		case *v1.Event_StreamEvidenceRecorded:
-			if in.CallRendering.Evidence != nil {
-				if text := in.CallRendering.Evidence(p.StreamEvidenceRecorded); text != "" {
+			if in.HistoryRendering.Evidence != nil {
+				if text := in.HistoryRendering.Evidence(p.StreamEvidenceRecorded); text != "" {
 					fmt.Fprintln(&b, text)
 				}
 			}
@@ -148,11 +152,15 @@ func renderForSummary(in SummaryInput) string {
 			if p.ToolResult.GetIsError() {
 				kind = "失败"
 			}
-			fmt.Fprintf(&b, "[%s %s] %s\n", kind, p.ToolResult.GetCallId(), blocksText(truncateBlocks(p.ToolResult.GetContent(), in.MaxToolResult)))
+			blocks, err := toolResultBlocks(p.ToolResult.GetContent(), in.MaxToolResult, in.HistoryRendering.CaptureText)
+			if err != nil {
+				return "", err
+			}
+			fmt.Fprintf(&b, "[%s %s] %s\n", kind, p.ToolResult.GetCallId(), blocksText(blocks))
 		}
 	}
 	b.WriteString("</对话记录>")
-	return b.String()
+	return b.String(), nil
 }
 
 // inputSpeaker 注明 Call 派生的输入是语音助手转述的任务、后台调用的了结由平台送达，而不是用户的原话。
@@ -177,8 +185,6 @@ func blocksText(blocks []*v1.ContentBlock) string {
 			parts = append(parts, model.CardActionText(a))
 		} else if r := c.GetBackgroundResult(); r != nil {
 			parts = append(parts, blocksText(model.BackgroundResultBlocks(r)))
-		} else if g := c.GetCapture(); g != nil {
-			parts = append(parts, model.CaptureText(g))
 		} else {
 			parts = append(parts, c.GetText().GetText())
 		}
@@ -187,38 +193,42 @@ func blocksText(blocks []*v1.ContentBlock) string {
 }
 
 // eventTokens 估算一个历史事件在模型上下文中占用的 token 数，与 Transcript 的呈现一致。
-func eventTokens(e *v1.Event, maxToolResult int, st *session.State, call CallRendering) int {
+func eventTokens(e *v1.Event, maxToolResult int, st *session.State, render HistoryRendering) (int, error) {
 	switch p := e.GetPayload().(type) {
 	case *v1.Event_RunRequested:
-		return model.EstimateMessage(model.Message{Content: scheduledInputBlocks(st, e, maxToolResult, call)})
+		return model.EstimateMessage(model.Message{Content: scheduledInputBlocks(st, e, maxToolResult, render.CallRendering)}), nil
 	case *v1.Event_Steered:
-		return model.EstimateMessage(model.Message{Content: inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult, call.InputNote)})
+		return model.EstimateMessage(model.Message{Content: inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult, render.InputNote)}), nil
 	case *v1.Event_BackgroundCancelled:
-		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled))})
+		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled))}), nil
 	case *v1.Event_CallTranscript:
-		if call.Transcript != nil {
-			if text := call.Transcript(p.CallTranscript); text != "" {
-				return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)})
+		if render.Transcript != nil {
+			if text := render.Transcript(p.CallTranscript); text != "" {
+				return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)}), nil
 			}
 		}
 	case *v1.Event_StreamEvidenceRecorded:
-		if call.Evidence != nil {
-			if text := call.Evidence(p.StreamEvidenceRecorded); text != "" {
-				return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)})
+		if render.Evidence != nil {
+			if text := render.Evidence(p.StreamEvidenceRecorded); text != "" {
+				return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)}), nil
 			}
 		}
 	case *v1.Event_AssistantMessage:
 		m := p.AssistantMessage
-		return model.EstimateMessage(model.Message{Content: m.GetContent(), ToolCalls: m.GetToolCalls()})
+		return model.EstimateMessage(model.Message{Content: m.GetContent(), ToolCalls: m.GetToolCalls()}), nil
 	case *v1.Event_ToolResult:
-		return model.EstimateMessage(toolMessage(p.ToolResult, maxToolResult))
+		message, err := toolMessage(p.ToolResult, maxToolResult, render.CaptureText)
+		if err != nil {
+			return 0, err
+		}
+		return model.EstimateMessage(message), nil
 	}
-	return 0
+	return 0, nil
 }
 
 // estimate 估算 req 的大小。若压缩之后有过模型调用，用其真实用量校准：
 // 上次输入 + 上次输出 + 其后新增事件，取与纯估算的较大者（宁可早压缩）。
-func estimate(st *session.State, req *model.Request, maxToolResult int, call CallRendering) int {
+func estimate(st *session.State, req *model.Request, maxToolResult int, render HistoryRendering) (int, error) {
 	st = redoView(st)
 	n := model.EstimateRequest(req)
 	for i := len(st.History) - 1; i >= 0; i-- {
@@ -232,11 +242,15 @@ func estimate(st *session.State, req *model.Request, maxToolResult int, call Cal
 		}
 		cal := int(m.GetUsage().GetInputTokens() + m.GetUsage().GetOutputTokens())
 		for _, after := range st.History[i+1:] {
-			cal += eventTokens(after, maxToolResult, st, call)
+			size, err := eventTokens(after, maxToolResult, st, render)
+			if err != nil {
+				return 0, err
+			}
+			cal += size
 		}
-		return max(n, cal)
+		return max(n, cal), nil
 	}
-	return n
+	return n, nil
 }
 
 // planCompaction 决定是否压缩以及截断到哪个 seq；返回 0 表示不压缩。
@@ -247,33 +261,43 @@ func estimate(st *session.State, req *model.Request, maxToolResult int, call Cal
 //
 // 摘要请求优先以主请求的前缀开头（命中前缀缓存），此时系统指令与工具定义也占用它的预算；按此预算找不到
 // 截断点时（窗口相对工具定义很小），退回不带前缀的文本模式与原预算，usePrefix 为 false。
-func planCompaction(st *session.State, req *model.Request, cfg agentdef.Context, force bool) (through uint64, usePrefix bool) {
-	return planCompactionBefore(st, st.CanCut, req, cfg, force, 0, CallRendering{})
+func planCompaction(st *session.State, req *model.Request, cfg agentdef.Context, force bool) (through uint64, usePrefix bool, err error) {
+	return planCompactionBefore(st, st.CanCut, req, cfg, force, 0, HistoryRendering{})
 }
 
 // planCompactionBefore 同 planCompaction，截断点另须小于 limit（0 表示不限）：由外部循环驱动的 Run 不越过最近一条回答
 // （loopCutLimit）。预算和候选取模型视图，canCut 用完整投影检查日志能否在该处截断。
-func planCompactionBefore(st *session.State, canCut func(uint64) bool, req *model.Request, cfg agentdef.Context, force bool, limit uint64, call CallRendering) (through uint64, usePrefix bool) {
+func planCompactionBefore(st *session.State, canCut func(uint64) bool, req *model.Request, cfg agentdef.Context, force bool, limit uint64, render HistoryRendering) (through uint64, usePrefix bool, err error) {
 	st = redoView(st)
-	if !force && estimate(st, req, cfg.MaxToolResult, call) <= cfg.Threshold() {
-		return 0, false
+	if !force {
+		size, err := estimate(st, req, cfg.MaxToolResult, render)
+		if err != nil {
+			return 0, false, err
+		}
+		if size <= cfg.Threshold() {
+			return 0, false, nil
+		}
 	}
 	h := st.History
 	if len(h) < 2 {
-		return 0, false
+		return 0, false, nil
 	}
 	sizes := make([]int, len(h))
 	total := 0
 	for i, e := range h {
-		sizes[i] = eventTokens(e, cfg.MaxToolResult, st, call)
-		total += sizes[i]
+		size, err := eventTokens(e, cfg.MaxToolResult, st, render)
+		if err != nil {
+			return 0, false, err
+		}
+		sizes[i] = size
+		total += size
 	}
 	text := cfg.Threshold() - model.EstimateTokens(st.Compaction.GetSummary()) - model.EstimateText(summaryInstructions)
 	overhead := model.EstimateRequest(&model.Request{System: req.System, Tools: req.Tools})
 	if cut := pickCut(h, canCut, sizes, total, text-overhead, cfg.KeepRecent, force, limit); cut > 0 {
-		return cut, true
+		return cut, true, nil
 	}
-	return pickCut(h, canCut, sizes, total, text, cfg.KeepRecent, force, limit), false
+	return pickCut(h, canCut, sizes, total, text, cfg.KeepRecent, force, limit), false, nil
 }
 
 // pickCut 在摘要请求预算 budget 内选择截断点：尽量保留 keep 的原文，做不到时退到最晚的可行截断点。
@@ -314,13 +338,16 @@ func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentdef.Def,
 		}
 		hist = append(hist, e)
 	}
-	in := SummaryInput{CallRendering: w.cfg.CallRendering,
+	in := SummaryInput{HistoryRendering: w.cfg.HistoryRendering,
 		Model: def.Model, Previous: view.Compaction.GetSummary(), History: hist, SupersededRuns: view.SupersededRuns,
 		MaxToolResult: def.Context.MaxToolResult, TargetTokens: def.Context.Window / 16,
 	}
 	if main != nil {
-		in.Prefix = &model.Request{System: main.System, Tools: main.Tools,
-			Messages: w.inlineImages(ctx, transcriptThrough(view, def.Context.MaxToolResult, through, w.cfg.CallRendering))}
+		messages, err := transcriptThrough(view, def.Context.MaxToolResult, through, w.cfg.HistoryRendering)
+		if err != nil {
+			return w.fail(ctx, r, err.Error())
+		}
+		in.Prefix = &model.Request{System: main.System, Tools: main.Tools, Messages: w.inlineImages(ctx, messages)}
 	}
 	if def.Context.SummaryModel != "" {
 		in.Model = def.Context.SummaryModel

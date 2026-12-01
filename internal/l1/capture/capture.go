@@ -3,13 +3,11 @@ package capture
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/model"
-	"yanshi/internal/session"
+	evidence "yanshi/internal/capture"
 )
 
 const (
@@ -20,25 +18,9 @@ const (
 	MaxChars = 6000
 )
 
-// Ref 是旁听引用的两个整数。在业务线命名空间中排序。
-type Ref struct {
-	Seq   uint64
-	Index int
-}
+type Ref = evidence.Ref
 
-// String 是给模型看的引用编号的数字部分，如 "57.3"。
-func (r Ref) String() string { return fmt.Sprintf("%d.%d", r.Seq, r.Index) }
-
-// ParseRef 解析 "57.3"（引用编号去掉 "#"）。
-func ParseRef(s string) (Ref, bool) {
-	a, b, ok := strings.Cut(s, ".")
-	seq, err1 := strconv.ParseUint(a, 10, 64)
-	idx, err2 := strconv.Atoi(b)
-	if !ok || err1 != nil || err2 != nil || idx < 0 || !session.ValidAttestedRef(s) {
-		return Ref{}, false
-	}
-	return Ref{seq, idx}, true
-}
+func ParseRef(s string) (Ref, bool) { return evidence.ParseRef(s) }
 
 // Cursor 是分页的位置：Last 是上一页读到的最后一段（零值表示从头读）；Span 非零时，上一页停在这个时段中间
 // （段数或字数到了上限），下一页接着读同一个时段。
@@ -107,7 +89,7 @@ func pageTail(span, last Ref, prev *v1.CaptureSegment, count int, done, ended bo
 		tail = fmt.Sprintf("（时段 #%s 起到此结束，本页 %d 段；下一时段用 after=\"%s\"）", span, count, next)
 	default:
 		// 没有时间的片段每页算一个时段：下一页不接着这段。
-		if _, ok := model.CaptureLocalTime(prev); ok {
+		if _, ok := CaptureLocalTime(prev); ok {
 			next.Span, next.spanSet = span, span.Seq == 0
 		}
 		if next.Span.Seq != 0 || next.spanSet {

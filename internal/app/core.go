@@ -16,6 +16,7 @@ import (
 	"yanshi/internal/call"
 	"yanshi/internal/call/calltask"
 	"yanshi/internal/capability"
+	"yanshi/internal/capture"
 	"yanshi/internal/card"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
@@ -29,6 +30,7 @@ import (
 	"yanshi/internal/janitor"
 	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/callorch"
+	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/l1/readaloud"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/lifecycle"
@@ -66,6 +68,7 @@ type DefinitionAccess interface {
 // 模拟测试、评测与 e2e 测试给出各自的替身。可失败的工作（打开存储、加载 MCP 服务器、解析参数）都在调用方完成后再
 // 传入，因此 NewCore 不返回错误。
 type Options struct {
+	CaptureRenderer      capture.PageRenderer
 	DisclosureHooks      []policy.RiskHook
 	DisableInputBackfill bool
 	Revocations          summary.RevocationChecker
@@ -521,11 +524,19 @@ func (c *Core) healthAllowed(ctx context.Context, businessLine, endUser string) 
 // WorkerConfig 返回第 id 个 Worker 的配置：pool 与 idle 是按 Worker 不同的两项（交互池与后台池各有一个空闲门控，
 // ADR-0029），其余来自对象图。返回值可以在 runtime.New 之前修改。
 func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.IdleGate) runtime.Config {
+	renderer := c.opts.CaptureRenderer
+	if renderer == nil {
+		renderer = l1capture.Renderer{}
+	}
 	cfg := runtime.Config{
-		ID: id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, ModelGateway: c.ModelGateway, Loops: c.opts.Loops,
+		CaptureRenderer: renderer,
+		ID:              id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, ModelGateway: c.ModelGateway, Loops: c.opts.Loops,
 		ExecutionDecider: stdloop.Loop{},
-		CallRendering: runtime.CallRendering{Transcript: callhistory.CallTranscriptText, Evidence: callhistory.EvidenceText,
-			InputNote: callhistory.FromCallNote, Speaker: callhistory.FromCallSpeaker},
+		HistoryRendering: runtime.HistoryRendering{
+			CaptureText: l1capture.CaptureText,
+			CallRendering: runtime.CallRendering{Transcript: callhistory.CallTranscriptText, Evidence: callhistory.EvidenceText,
+				InputNote: callhistory.FromCallNote, Speaker: callhistory.FromCallSpeaker},
+		},
 		RecoverCallTools: func(ctx context.Context, st *session.State) (bool, error) {
 			return c.Service.RecoverCallTools(ctx, st, "")
 		},
