@@ -244,6 +244,7 @@ func TestModelGatewaySpeechAndCancel(t *testing.T) {
 	}))
 	speech := &modelSpeechProvider{}
 	f.core.ModelGateway.Speech = speech
+	f.core.ModelGateway.StreamLease = 300 * time.Millisecond
 	token := f.token(t)
 	w := f.post(t.Context(), "/v1/model/speech/transcribe", token, "RIFF", "1")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "识别") {
@@ -279,14 +280,18 @@ func TestModelGatewaySpeechAndCancel(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	// 请求已进入第一个网关。取消经同一 HTTP 路由交给无活跃调用、无通知的第二个网关。
+	cancelEndpoint := &extloop.Endpoint{AuthorizeExecution: f.core.LoopModels.AuthorizeExecution,
+		Gateway: &modelgw.Gateway{Streams: f.core.Stores.ModelStreams, Deletions: f.core.Stores.Deletions}}
+	canceller := &modelGatewayFixture{h: (&httpapi.Server{ModelEndpoint: cancelEndpoint}).Handler()}
 	for _, tc := range []struct {
 		key, gen string
 		want     int
 	}{
 		{"other", "3", http.StatusNotFound}, {"exec", "2", http.StatusNotFound}, {"exec", "3", http.StatusNoContent},
-		{"exec", "invalid", http.StatusBadRequest},
+		{"exec", "3", http.StatusNoContent}, {"exec", "invalid", http.StatusBadRequest},
 	} {
-		if w := f.post(t.Context(), "/v1/model/streams/"+tc.key+"/cancel", token, "", tc.gen); w.Code != tc.want {
+		if w := canceller.post(t.Context(), "/v1/model/streams/"+tc.key+"/cancel", token, "", tc.gen); w.Code != tc.want {
 			t.Fatalf("取消 HTTP %d，预期 %d", w.Code, tc.want)
 		}
 	}

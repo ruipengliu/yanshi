@@ -10,6 +10,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/ids"
 	"yanshi/internal/model"
+	"yanshi/internal/modelgw/modelstream"
 	"yanshi/internal/usage"
 )
 
@@ -76,7 +77,7 @@ func (p localProvider) Generate(ctx context.Context, req *model.Request, onDelta
 	if r.a.Background {
 		ctx = model.WithBackground(ctx)
 	}
-	ctx, finish, err := r.gateway.register(ctx, r.a.Stream)
+	ctx, finish, err := r.gateway.register(ctx, r.a.Stream, modelstream.Model)
 	if err != nil {
 		return nil, err
 	}

@@ -21,6 +21,7 @@ import (
 
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
+	"yanshi/internal/modelgw/modelstream"
 	"yanshi/internal/pg/pgtest"
 	"yanshi/internal/shard"
 )
@@ -52,6 +53,10 @@ func TestDeletedSummaryAndInputIndexInvariants(t *testing.T) {
 		write func() error
 		clear func(context.Context, string) error
 	}{
+		{"model_streams", func() error {
+			_, err := modelstream.Admit(ctx, stores.ModelStreams, modelstream.Key{Key: "stream", SessionID: sid, Generation: 1}, modelstream.Model, "gateway", time.Minute)
+			return err
+		}, stores.ModelStreams.DeleteSession},
 		{"input_acceptances", func() error {
 			return stores.InputAcceptances.IndexAppend(ctx, sid, 0, []*v1.Event{{}})
 		}, stores.InputAcceptances.DeleteSession},

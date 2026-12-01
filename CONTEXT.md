@@ -189,6 +189,9 @@ _Avoid_: 实时会话、语音模式、Live
 **流代次（Stream Generation）**:
 同一流内由服务端分配的一次逻辑生成的单调编号。文本流以 Run ID 为流标识，通话以 `CallStarted` 事件 ID 为流标识。端侧用流标识和代次拒收已取消的输出。
 
+**模型流所有权代次（Model Stream Owner Epoch）**:
+同一模型流控制记录的租约封代编号。清扫方在租约过期后递增此编号并结清孤儿流。它与 L1 执行代次和端侧输出代次独立。[ADR-0078](docs/adr/0078-model-call-ownership-and-admission.md)
+
 **播放证据（Playback Evidence）**:
 以源音频采样为单位，分别记录生成、发送、终端接收、确认已播与可能已播的水位。水位缺省表示无证据，零表示已知为零。句段须经审核，并有证据证明完整播放。[ADR-0076](docs/adr/0076-stream-generation-and-playback-evidence.md)
 

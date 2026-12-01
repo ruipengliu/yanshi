@@ -9,6 +9,7 @@ import (
 	"yanshi/internal/janitor"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/memory"
+	"yanshi/internal/modelgw/modelstream"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/service"
 	"yanshi/internal/workqueue"
@@ -144,6 +145,11 @@ func (w *World) deleteSession() error {
 		if st.Active() != nil {
 			w.Stats.ErasuresInFlight++
 		}
+	}
+	// 给两类后端的删除差分留下真实的在途流记录。
+	key := modelstream.Key{SessionID: sid, Key: "sim-stream", Generation: 1}
+	if _, err := modelstream.Admit(context.Background(), w.stores.ModelStreams, key, modelstream.Model, "sim-gateway", time.Hour); err != nil {
+		return fmt.Errorf("admit stream for deletion of %s: %w", sid, err)
 	}
 	if err := w.svc.Delete(context.Background(), sid, reason, ""); err != nil {
 		return fmt.Errorf("delete %s: %w", sid, err)

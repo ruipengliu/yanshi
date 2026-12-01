@@ -92,7 +92,21 @@ func (m *Meter) Sandbox(ctx context.Context, s Scope, id string, d time.Duration
 		SandboxMillis: uint64(d.Milliseconds()), Cost: m.Prices.SandboxCost(d), At: at})
 }
 
+// RecordManaged 结清已持久化的用量回执，沿用现有用量幂等和删除复查。调用方可用原回执重试。
+func (m *Meter) RecordManaged(ctx context.Context, sessionID string, receipt Entry) error {
+	if m == nil {
+		return nil
+	}
+	return m.write(ctx, Scope{SessionID: sessionID, BusinessLine: receipt.BusinessLine, EndUser: receipt.EndUser}, &receipt)
+}
+
 func (m *Meter) record(ctx context.Context, s Scope, e *Entry) {
+	if m.write(ctx, s, e) == nil {
+		metrics.UsageCost.WithLabelValues(e.BusinessLine, string(e.Kind)).Add(float64(e.Cost))
+	}
+}
+
+func (m *Meter) write(ctx context.Context, s Scope, e *Entry) error {
 	// 各入口仍只消费原来的一次生成器（沙箱与 Call 不消费）；在归属齐全处统一嵌 EndUser 槽。
 	// 原键完整保留为幂等键，摘要仅编码新 ID 的 token，不把 Session 槽继承到用量中。
 	e.LegacyID = e.ID
@@ -117,7 +131,6 @@ func (m *Meter) record(ctx context.Context, s Scope, e *Entry) {
 		if m.Logger != nil {
 			m.Logger.Warn("usage record failed", "session", s.SessionID, "usage", e.ID, "err", err)
 		}
-		return
 	}
-	metrics.UsageCost.WithLabelValues(e.BusinessLine, string(e.Kind)).Add(float64(e.Cost))
+	return err
 }

@@ -26,6 +26,8 @@ import (
 	"yanshi/internal/lifecycle/pglifecycle"
 	"yanshi/internal/memory"
 	"yanshi/internal/memory/pgmemory"
+	"yanshi/internal/modelgw/modelstream"
+	"yanshi/internal/modelgw/modelstream/pgmodelstream"
 	"yanshi/internal/node"
 	"yanshi/internal/node/pgnode"
 	"yanshi/internal/notify"
@@ -66,6 +68,7 @@ type Stores struct {
 	Summaries        summary.Store
 	Revocations      revocation.Store
 	Budgets          usage.BudgetStore
+	ModelStreams     modelstream.Store
 	Log              eventlog.Log
 	Queue            workqueue.Queue
 	// Waking 是 Log 与 Queue 的原子组合（session.Store.CommitAndWake）。
@@ -103,7 +106,8 @@ func Memory(clk clock.Clock) Stores {
 	summaries := summary.NewMem(clk)
 	dir, inbox := node.NewMemStores(clk)
 	return Stores{
-		Revocations: revocation.Protect(revocation.NewMem(), d), Budgets: usage.ProtectBudgets(usage.NewMemBudgets(), d),
+		ModelStreams: modelstream.NewMem(clk),
+		Revocations:  revocation.Protect(revocation.NewMem(), d), Budgets: usage.ProtectBudgets(usage.NewMemBudgets(), d),
 		memTx: tx, memSummaries: summaries, InputAcceptances: inputs, Summaries: summaries, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: dir, Inbox: inbox,
 		SandboxQueue: memqueue.New(clk), Ledger: sandbox.NewMemLedger(), Activity: sandbox.NewMemActivity(),
 		ArtifactMeta: artifact.NewMemMeta(), Index: lifecycle.NewMemIndex(), Deletions: d, Effects: effects, ProposalReceipts: proposals,
@@ -248,7 +252,8 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 	d := pglifecycle.Deletions{Pool: pool, Notifier: n}
 	effects, proposals := pgeffect.New(pool, clk, d)
 	return Stores{
-		Revocations: revocation.Protect(pgrevocation.Store{Pool: pool}, d), Budgets: usage.ProtectBudgets(pgusage.Budgets{Pool: pool}, d),
+		ModelStreams: pgmodelstream.Store{Pool: pool, Notifier: n},
+		Revocations:  revocation.Protect(pgrevocation.Store{Pool: pool}, d), Budgets: usage.ProtectBudgets(pgusage.Budgets{Pool: pool}, d),
 		pgPool: pool, InputAcceptances: inputs, Summaries: pgsummary.Store{Pool: pool, Clock: clk}, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: pgnode.NewDirectory(pool, n, clk), Inbox: pgnode.NewInbox(pool, n),
 		SandboxQueue: pgqueue.New(pool, clk, pgqueue.Sandboxes).WithNotifier(n), Ledger: pgsandbox.Ledger{Pool: pool},
 		Activity: pgsandbox.Activity{Pool: pool}, ArtifactMeta: pgartifact.Meta{Pool: pool, Select: selectPool},

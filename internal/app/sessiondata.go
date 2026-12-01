@@ -28,6 +28,7 @@ func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Se
 		}},
 		// 包括 PostgreSQL 的 work_dues；Remove 在同一事务中清除两张表。
 		{Name: "work_queue", DeleteSession: s.Queue.Remove},
+		{Name: "model_streams", DeleteSession: s.ModelStreams.DeleteSession},
 		{Name: "sandbox", DeleteSession: workspaces.DeleteSession},
 		{Name: "sandbox_ledger", DeleteSession: func(_ context.Context, sid string) error { return s.Ledger.Forget(sid) }},
 		{Name: "snapshots", DeleteSession: s.Snapshots.Delete},

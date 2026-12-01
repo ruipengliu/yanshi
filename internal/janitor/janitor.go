@@ -64,9 +64,10 @@ type Janitor struct {
 	Usage          usage.Store
 	UsageRetention time.Duration
 	// Presence 非 nil 时清理过期的在场记录（docs/design/m3-duplex-channel.md §6）。
-	Presence presence.Store
-	Clock    clock.Clock
-	Logger   *slog.Logger
+	Presence         presence.Store
+	ReapModelStreams func(context.Context) error
+	Clock            clock.Clock
+	Logger           *slog.Logger
 
 	LeaseTTL time.Duration
 	IdleWait time.Duration
@@ -435,6 +436,9 @@ func (j *Janitor) sweep(ctx context.Context, sid, reason, endUser string) error 
 // 并按保留期清理沙箱账本。
 func (j *Janitor) Sweep(ctx context.Context) (result error) {
 	j.init()
+	if j.ReapModelStreams != nil {
+		result = errors.Join(result, j.ReapModelStreams(ctx))
+	}
 	if j.Service != nil {
 		if err := j.Service.RecoverCalls(ctx, j.Clock.Now()); err != nil {
 			result = errors.Join(result, err)

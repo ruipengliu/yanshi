@@ -409,7 +409,7 @@ func NewCore(stores Stores, opts Options) *Core {
 	c.ModelGateway = &modelgw.Gateway{
 		Model: opts.Model, Speech: opts.Speech, ASRModel: opts.ASRModel, TTSModel: opts.TTSModel, Realtime: opts.Realtime,
 		Clock: opts.Clock, IDs: opts.IDs("use"), Meter: opts.Meter, Quotas: opts.Quotas,
-		Deletions: stores.Deletions, RemoteMax: opts.LoopModelMax,
+		Deletions: stores.Deletions, RemoteMax: opts.LoopModelMax, Streams: stores.ModelStreams,
 	}
 	// 启用故障注入时，空的审核后端也可能被包装为非 nil；新合成入口仍须拒绝。
 	if opts.Moderator != nil {
@@ -588,6 +588,7 @@ func (c *Core) Janitor(id string, provider sandbox.Provider, retention map[strin
 		Index:  c.Stores.Index, Deletions: c.Stores.Deletions, Retention: retention, Clock: c.opts.Clock, Logger: c.opts.Logger,
 		LeaseTTL: c.opts.LeaseTTL, Usage: c.Stores.Usage, UsageRetention: usageRetention, Presence: c.Stores.Presence,
 		EndUserGrace: c.opts.EndUserGrace, EndUserData: c.EndUserData,
+		ReapModelStreams: c.ModelGateway.ReapStreams,
 	}
 }
 

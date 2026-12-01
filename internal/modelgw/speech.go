@@ -7,7 +7,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"yanshi/internal/modelgw/modelstream"
 	"yanshi/internal/moderation"
+	"yanshi/internal/usage"
 )
 
 // SpeechProvider 是网关所需的无状态语音能力，厂商实现仍由装配层选择。
@@ -27,12 +29,22 @@ func (g *Gateway) Transcribe(ctx context.Context, a Admission, audio []byte) (st
 		return "", err
 	}
 	defer finish()
-	text, duration, err := g.Speech.Recognize(callCtx, audio)
+	call, err := g.openCall(callCtx, a, modelstream.Speech)
 	if err != nil {
-		return "", errors.Join(ErrSpeechProvider, err)
+		return "", err
 	}
-	g.recordSpeech(callCtx, a, g.ASRModel, uint64((duration+time.Second-1)/time.Second), 0)
-	if err := g.finishSpeech(callCtx, a); err != nil {
+	defer call.close()
+	if err := call.startProvider(); err != nil {
+		return "", err
+	}
+	text, duration, err := g.Speech.Recognize(call.ctx, audio)
+	if err != nil {
+		return "", errors.Join(ErrSpeechProvider, err, call.complete("", nil))
+	}
+	if err := g.recordSpeech(call, a, g.ASRModel, uint64((duration+time.Second-1)/time.Second), 0); err != nil {
+		return "", err
+	}
+	if err := g.finishSpeech(call, a); err != nil {
 		return "", err
 	}
 	return strings.TrimSpace(text), nil
@@ -57,12 +69,22 @@ func (g *Gateway) Synthesize(ctx context.Context, a Admission, text string) ([]b
 	if v.Block {
 		return nil, 0, moderation.ErrRejected
 	}
-	pcm, rate, err := g.Speech.Synthesize(callCtx, text)
+	call, err := g.openCall(callCtx, a, modelstream.Speech)
 	if err != nil {
-		return nil, 0, errors.Join(ErrSpeechProvider, err)
+		return nil, 0, err
 	}
-	g.recordSpeech(callCtx, a, g.TTSModel, 0, uint64(utf8.RuneCountInString(text)))
-	if err := g.finishSpeech(callCtx, a); err != nil {
+	defer call.close()
+	if err := call.startProvider(); err != nil {
+		return nil, 0, err
+	}
+	pcm, rate, err := g.Speech.Synthesize(call.ctx, text)
+	if err != nil {
+		return nil, 0, errors.Join(ErrSpeechProvider, err, call.complete("", nil))
+	}
+	if err := g.recordSpeech(call, a, g.TTSModel, 0, uint64(utf8.RuneCountInString(text))); err != nil {
+		return nil, 0, err
+	}
+	if err := g.finishSpeech(call, a); err != nil {
 		return nil, 0, err
 	}
 	return pcm, rate, nil
@@ -74,18 +96,25 @@ func (g *Gateway) SynthesizeReply(ctx context.Context, a Admission, text string)
 	return g.Synthesize(ctx, a, text)
 }
 
-func (g *Gateway) recordSpeech(ctx context.Context, a Admission, ref string, input, output uint64) {
-	if g.Meter == nil {
-		return
+func (g *Gateway) recordSpeech(call *streamCall, a Admission, ref string, input, output uint64) error {
+	if call.lease != nil {
+		var receipt *usage.Entry
+		if g.Meter != nil && g.Meter.Store != nil {
+			receipt = call.receipt(a, usage.Speech, ref, input, 0, output)
+		}
+		return call.complete(modelstream.ProviderCompleted, receipt)
 	}
-	meterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	g.Meter.Speech(meterCtx, a.Scope, "speech_"+g.id(), a.Agent, ref, input, output, g.Now())
+	if g.Meter != nil && g.Meter.Store != nil {
+		meterCtx, cancel := context.WithTimeout(context.WithoutCancel(call.ctx), 10*time.Second)
+		defer cancel()
+		g.Meter.Speech(meterCtx, a.Scope, "speech_"+g.id(), a.Agent, ref, input, output, g.Now())
+	}
+	return nil
 }
 
-func (g *Gateway) finishSpeech(ctx context.Context, a Admission) error {
-	if err := g.CheckDeletion(context.WithoutCancel(ctx), a.Scope); err != nil {
+func (g *Gateway) finishSpeech(call *streamCall, a Admission) error {
+	if err := g.CheckDeletion(context.WithoutCancel(call.ctx), a.Scope); err != nil {
 		return err
 	}
-	return ctx.Err()
+	return call.err()
 }

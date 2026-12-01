@@ -32,6 +32,8 @@ const (
 	TopicPresence Topic = "yanshi_presence"
 	// TopicDeletions 的负载是 Session ID：它有了删除记录（ADR-0015），订阅它的事件流随之结束。
 	TopicDeletions Topic = "yanshi_deletions"
+	// TopicModelStreams 的负载是 Session ID，提示 owner 复查流的租约与取消。
+	TopicModelStreams Topic = "yanshi_model_streams"
 )
 
 // Notifier 用一条专用连接 LISTEN 通知频道，并按 (频道, 键) 把通知分发给订阅者。
