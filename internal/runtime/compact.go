@@ -9,7 +9,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/session"
@@ -247,13 +247,13 @@ func estimate(st *session.State, req *model.Request, maxToolResult int, call Cal
 //
 // 摘要请求优先以主请求的前缀开头（命中前缀缓存），此时系统指令与工具定义也占用它的预算；按此预算找不到
 // 截断点时（窗口相对工具定义很小），退回不带前缀的文本模式与原预算，usePrefix 为 false。
-func planCompaction(st *session.State, req *model.Request, cfg agentdef.Context, force bool) (through uint64, usePrefix bool) {
+func planCompaction(st *session.State, req *model.Request, cfg agentview.Context, force bool) (through uint64, usePrefix bool) {
 	return planCompactionBefore(st, st.CanCut, req, cfg, force, 0, CallRendering{})
 }
 
 // planCompactionBefore 同 planCompaction，截断点另须小于 limit（0 表示不限）：由外部循环驱动的 Run 不越过最近一条回答
 // （loopCutLimit）。预算和候选取模型视图，canCut 用完整投影检查日志能否在该处截断。
-func planCompactionBefore(st *session.State, canCut func(uint64) bool, req *model.Request, cfg agentdef.Context, force bool, limit uint64, call CallRendering) (through uint64, usePrefix bool) {
+func planCompactionBefore(st *session.State, canCut func(uint64) bool, req *model.Request, cfg agentview.Context, force bool, limit uint64, call CallRendering) (through uint64, usePrefix bool) {
 	st = redoView(st)
 	if !force && estimate(st, req, cfg.MaxToolResult, call) <= cfg.Threshold() {
 		return 0, false
@@ -305,7 +305,7 @@ func pickCut(h []*v1.Event, canCut func(uint64) bool, sizes []int, total, budget
 
 // compact 生成摘要并提交 ContextCompacted；一次 compact 是一个完整的 Step。main 非 nil 时摘要请求以它的前缀开头
 // （见 planCompaction）。view 是模型上下文依据的投影（contextView）：只看本轮时，之前的 Run 不进摘要。
-func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentdef.Def, view *session.State, through uint64, main *model.Request) error {
+func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentview.Definition, view *session.State, through uint64, main *model.Request) error {
 	view = redoView(view)
 	var hist []*v1.Event
 	for _, e := range view.History {
@@ -374,7 +374,7 @@ func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentdef.Def,
 	}
 	w.modelErrors, w.forceCompact = 0, false
 	if managed == nil {
-		w.cfg.ModelGateway.RecordRun(ctx, w.usageScope(), w.cfg.Store.IDs, agentdef.Label(w.st.Agent), in.Model, resp.Usage)
+		w.cfg.ModelGateway.RecordRun(ctx, w.usageScope(), w.cfg.Store.IDs, agentview.Label(w.st.Agent), in.Model, resp.Usage)
 	}
 	w.cfg.Logger.Info("context compacted", "session", w.st.SessionID, "run", r.ID, "through_seq", through, "events", len(hist))
 	return w.commit(ctx, &v1.Event{Payload: &v1.Event_ContextCompacted{ContextCompacted: &v1.ContextCompacted{

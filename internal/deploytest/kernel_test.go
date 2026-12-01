@@ -18,7 +18,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
@@ -26,6 +25,7 @@ import (
 	"yanshi/internal/clock"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
 	"yanshi/internal/model/script"
 	"yanshi/internal/node"

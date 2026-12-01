@@ -7,7 +7,8 @@ import (
 	"reflect"
 	"strings"
 
-	"yanshi/internal/oneshot"
+	"yanshi/internal/auth"
+	"yanshi/internal/l1/oneshot"
 )
 
 // 显式限定无 Session 的用例字段，防止把 Session 操作或断言静默忽略后误报通过。
@@ -89,7 +90,8 @@ func (in *instance) oneshotTrial(ctx context.Context, c *Case, bl, endUser strin
 			timeout = in.cfg.TurnTimeout
 		}
 		turnCtx, cancel := context.WithTimeout(ctx, timeout)
-		result, err := in.oneshots.Call(turnCtx, oneshot.Request{BusinessLine: bl, EndUser: endUser, Name: c.Oneshot, Input: t.Input})
+		identity, _ := (auth.Insecure{}).Verify("")
+		result, err := in.oneshots.Call(auth.WithPrincipal(turnCtx, identity), oneshot.Request{BusinessLine: bl, EndUser: endUser, Name: c.Oneshot, Input: t.Input})
 		cancel()
 		if result != nil {
 			tr.Tokens += result.Usage.GetInputTokens() + result.Usage.GetOutputTokens()
@@ -114,7 +116,7 @@ func (in *instance) oneshotTrial(ctx context.Context, c *Case, bl, endUser strin
 		if score > 0 {
 			tr.JudgeScore = append(tr.JudgeScore, score)
 		}
-		d, _ := in.oneshots.Registry.Get(result.Name, result.Version)
+		d, _ := in.shotDefs.Get(result.Name, result.Version)
 		checkSchema := d.HasSchema()
 		if t.Expect.OutputSchemaValid != nil {
 			checkSchema = *t.Expect.OutputSchemaValid

@@ -26,7 +26,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	adaptermcp "yanshi/internal/adapter/mcp"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/artifact/fsblob"
@@ -41,7 +41,9 @@ import (
 	"yanshi/internal/faults"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/bridge"
+	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
@@ -57,7 +59,6 @@ import (
 	"yanshi/internal/node"
 	"yanshi/internal/node/wsgateway"
 	"yanshi/internal/notify"
-	"yanshi/internal/oneshot"
 	"yanshi/internal/pg"
 	"yanshi/internal/presence"
 	"yanshi/internal/realtime"
@@ -704,8 +705,8 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		SessionKeySecret: sessionKeySecret,
 		KernelKeys:       kernelKeys,
 		Oneshots:         shots, OneshotMax: *oneshotMax, OneshotWait: *oneshotWait, OneshotDeadline: *oneshotDeadline,
-		OneshotBusinessLineMax: oneshotBusinessLineMax,
-		SandboxTools:           sbx.enabled(), DefaultTimeout: 30 * time.Minute, NodeCacheTTL: 10 * time.Second,
+		OneshotBusinessLineMax: oneshotBusinessLineMax, OperationAuth: verifier,
+		SandboxTools: sbx.enabled(), DefaultTimeout: 30 * time.Minute, NodeCacheTTL: 10 * time.Second,
 		BackgroundGrace: *backgroundGrace, BackgroundTimeout: *backgroundTimeout,
 		Moderator: moderator, Injector: injector, InjectionCheck: injection, Meter: meter, Quotas: quotas,
 		// 提醒（docs/design/m3-duplex-channel.md §9）：推送通道目前是日志桩。
@@ -990,7 +991,7 @@ func serveAdapterMux(connector *mcpcap.Connector, token string) http.Handler {
 				inv.State = &session.State{Seq: seq}
 			}
 			if maxToolResult != 0 {
-				inv.Agent = &agentdef.Def{Context: agentdef.Context{MaxToolResult: maxToolResult}}
+				inv.Agent = &agentview.Definition{Context: agentview.Context{MaxToolResult: maxToolResult}}
 			}
 		},
 	}

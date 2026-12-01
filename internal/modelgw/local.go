@@ -141,16 +141,3 @@ func (r *LocalRun) Finish(ctx context.Context, accepted bool) {
 func (g *Gateway) RecordRun(ctx context.Context, scope usage.Scope, ids ids.Generator, agent, ref string, u *v1.Usage) {
 	g.Meter.Model(ctx, scope, "use_"+ids(), agent, ref, u, g.Now())
 }
-
-// BeginOneshot 取得整次单次调用的配额与并发名额，多次生成共用。
-func (g *Gateway) BeginOneshot(ctx context.Context, a Admission, name string, limits []model.SlotReq) (Admission, func(), error) {
-	if err := g.quota(ctx, a, "oneshot"); err != nil {
-		return Admission{}, nil, err
-	}
-	release, err := g.Slots.AcquireAll(ctx, limits)
-	if err != nil {
-		return Admission{}, nil, err
-	}
-	a.oneshot = name
-	return a, release, nil
-}

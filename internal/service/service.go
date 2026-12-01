@@ -16,7 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/artifact"
 	"yanshi/internal/askuser"
 	"yanshi/internal/auth"
@@ -63,7 +63,7 @@ type Service struct {
 	Tracer          *tracing.Tracer
 	// Store 须配置 Waking：输入、审批与回答在写日志的同一事务中唤醒 Session（CommitAndWake）。
 	Store                *session.Store
-	Agents               *agentdef.Registry
+	Agents               agentview.Selector
 	AgentAccess          AgentAccess
 	ProposalReceipts     effect.ProposalReceipts
 	Effects              effect.Effects
@@ -180,7 +180,7 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 	if !req.DeleteAt.IsZero() {
 		deadline = timestamppb.New(req.DeleteAt)
 	}
-	var def *agentdef.Def
+	var def *v1.AgentRef
 	var deniedDelegation error
 	st := &session.State{SessionID: req.SessionID}
 	if keyed {
@@ -337,7 +337,7 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 	}
 	writeAttempted, commitAttempted = true, true
 	err = s.Store.Commit(ctx, st, &v1.Event{Envelope: proto.CloneOf(req.Envelope), Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
-		BusinessLine: req.BusinessLine, EndUser: req.EndUser, Agent: def.Ref(), Parent: req.Parent, DeleteAt: deadline, TimeZone: req.TimeZone,
+		BusinessLine: req.BusinessLine, EndUser: req.EndUser, Agent: def, Parent: req.Parent, DeleteAt: deadline, TimeZone: req.TimeZone,
 	}}})
 	if errors.Is(err, eventlog.ErrConflict) && (keyed || req.SessionID != "") {
 		existing, loadErr := s.Store.Load(ctx, st.SessionID)
@@ -362,29 +362,19 @@ func (s *Service) allowsCreateAgent(req CreateRequest) bool {
 	return s.AgentAccess == nil || s.AgentAccess.AllowsAgent(req.BusinessLine, req.Agent)
 }
 
-func (s *Service) resolveCreateAgent(req CreateRequest) (*agentdef.Def, error) {
-	registry := s.Agents
-	if !s.allowsCreateAgent(req) {
-		// 走空注册表的解析路径，使错误与定义不存在时完全一致。
-		registry = &agentdef.Registry{}
-	}
-	var def *agentdef.Def
-	var err error
-	// 未指定版本时按发布配置分流（docs/design/m4-agent-rollout.md §3）；撤回的版本不能指定。
-	if req.AgentVersion == "" {
-		def, err = registry.Resolve(req.Agent, req.EndUser)
-	} else {
-		ref := &v1.AgentRef{Name: req.Agent, Version: req.AgentVersion}
-		if def, err = registry.Get(ref); err == nil {
-			if _, withdrawn := registry.Withdrawn(ref); withdrawn {
-				err = fmt.Errorf("agent %s@%s is withdrawn", req.Agent, req.AgentVersion)
-			}
+func (s *Service) resolveCreateAgent(req CreateRequest) (*v1.AgentRef, error) {
+	if s.Agents == nil || !s.allowsCreateAgent(req) {
+		// 拒绝访问与定义缺失返回同一错误，避免暴露其他业务线的定义。
+		if req.AgentVersion != "" {
+			return nil, fmt.Errorf("%w: agent %s@%s not found", ErrInvalid, req.Agent, req.AgentVersion)
 		}
+		return nil, fmt.Errorf("%w: agent %q not found", ErrInvalid, req.Agent)
 	}
+	ref, err := s.Agents.Select(req.Agent, req.AgentVersion, req.EndUser)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
-	return def, nil
+	return ref, nil
 }
 
 func replayCreate(req CreateRequest, existing *session.State) (string, bool, error) {
@@ -710,7 +700,7 @@ func (s *Service) InterruptBy(ctx context.Context, sessionID, runID, by string) 
 	}
 	if interrupted != nil {
 		s.traceInterrupted(st, interrupted)
-		metrics.RunsFinished.WithLabelValues("interrupted", agentdef.Label(st.Agent)).Inc()
+		metrics.RunsFinished.WithLabelValues("interrupted", agentview.Label(st.Agent)).Inc()
 	}
 	if cancel != nil {
 		return s.cancelDispatched(ctx, st.Created.GetEndUser(), cancel)
@@ -979,7 +969,7 @@ func (s *Service) Close(ctx context.Context, sessionID, by, reason string) error
 	}
 	if interrupted != nil {
 		s.traceInterrupted(st, interrupted)
-		metrics.RunsFinished.WithLabelValues("interrupted", agentdef.Label(st.Agent)).Inc()
+		metrics.RunsFinished.WithLabelValues("interrupted", agentview.Label(st.Agent)).Inc()
 	}
 	return s.afterClose(ctx, st)
 }

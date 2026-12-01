@@ -10,6 +10,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/call/callapi"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/realtime"
@@ -35,8 +36,16 @@ func voiceHistoryFixture() ([]*v1.Event, *v1.ContextCompacted) {
 
 func TestVoicePrefixMatchesFDA2D62(t *testing.T) {
 	events, summary := voiceHistoryFixture()
-	plan := (Orchestrator{}).Prepare(callapi.CallView{Model: "fake/voice", Voice: "voice-1",
-		Instructions: " 你是语音助手。\n", History: events, Compaction: summary})
+	def := &agentdef.Def{Name: "voice", Version: "1", Model: "fake/text",
+		Call: agentdef.CallConfig{Model: "fake/voice", Voice: "voice-1", Instructions: " 你是语音助手。\n"}}
+	agents, err := agentdef.NewRegistry(def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := (Orchestrator{Agents: agents}).Prepare(callapi.CallView{Agent: def.Ref(), History: events, Compaction: summary})
+	if err != nil {
+		t.Fatal(err)
+	}
 	provider := &fake.Provider{}
 	rt := realtime.NewGateway()
 	rt.Register("fake", provider)

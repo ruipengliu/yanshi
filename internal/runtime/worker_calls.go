@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/askuser"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
@@ -43,7 +43,7 @@ const readOnlyChanged = "能力的声明在调用开始后发生了变化，没�
 
 // advanceCall 推进一次 Capability 调用的一个阶段：
 // 审批（m1 设计 §4）→ 进程内执行（m0 设计 §4）或路由派发（m1 设计 §3）。
-func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.Def, c *session.Call) error {
+func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentview.Definition, c *session.Call) error {
 	id, name := c.Call.GetCallId(), c.Call.GetCapability()
 	if c.Dispatched() {
 		return w.awaitDispatched(ctx, r, c)
@@ -267,7 +267,7 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 }
 
 // invocation 是进程内调用的输入。
-func (w *Worker) invocation(r *session.Run, def *agentdef.Def, id string, c *session.Call) capability.Invocation {
+func (w *Worker) invocation(r *session.Run, def *agentview.Definition, id string, c *session.Call) capability.Invocation {
 	return capability.Invocation{
 		SessionID: w.st.SessionID, RunID: r.ID, CallID: id, Arguments: c.Call.GetArgumentsJson(),
 		BusinessLine: w.st.Created.GetBusinessLine(), EndUser: w.st.Created.GetEndUser(), State: w.st, Agent: def,
@@ -286,7 +286,7 @@ func (w *Worker) commitExecuted(ctx context.Context, id string, res *v1.Event) e
 // tools 返回本 Run 可用的工具。委托派生的子 Session 只能用自身白名单与每个祖先白名单都允许的工具
 // （docs/design/m5-multi-agent.md §2）：委托不能借子 Agent 扩大权限。每个祖先的工具都按当前目录重新解析再按名取交
 // （设备与 MCP 的目录有缓存），之后才接入、祖先白名单也允许的设备照常可用。
-func (w *Worker) tools(ctx context.Context, def *agentdef.Def) ([]capability.Tool, error) {
+func (w *Worker) tools(ctx context.Context, def *agentview.Definition) ([]capability.Tool, error) {
 	scope := w.st.SessionTaintContext()
 	catalog := w.cfg.Catalog
 	if scope.RestrictCapabilities {
@@ -311,14 +311,14 @@ func (w *Worker) tools(ctx context.Context, def *agentdef.Def) ([]capability.Too
 	return tools, nil
 }
 
-func permittedTools(ctx context.Context, catalog *capability.Catalog, agents *agentdef.Registry, st *session.State, def *agentdef.Def) ([]capability.Tool, error) {
+func permittedTools(ctx context.Context, catalog *capability.Catalog, agents agentview.Pinned, st *session.State, def *agentview.Definition) ([]capability.Tool, error) {
 	target := capability.Target{Scope: node.Scope{BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()}, SessionID: st.SessionID}
 	tools, err := catalog.Tools(ctx, target, def.Capabilities)
 	if err != nil {
 		return nil, err
 	}
 	for _, ref := range st.Created.GetParent().GetAncestors() {
-		a, err := agents.Get(ref)
+		a, err := agents.Pinned(ref)
 		if err != nil {
 			return nil, fmt.Errorf("%w: ancestor agent %s@%s: %v", capability.ErrConfig, ref.GetName(), ref.GetVersion(), err)
 		}
@@ -355,12 +355,12 @@ func toolVersion(tool capability.Tool) *v1.CapabilityVersion {
 	return &v1.CapabilityVersion{CapabilityId: spec.Name, CapabilityVersion: fmt.Sprintf("legacy:%x", sha256.Sum256(data))}
 }
 
-func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, agents *agentdef.Registry, st *session.State) ([]*v1.CapabilityVersion, error) {
+func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, agents agentview.Directory, st *session.State) ([]*v1.CapabilityVersion, error) {
 	ref := st.Agent
-	if to, ok := agents.Withdrawn(ref); ok {
-		ref = to.Ref()
+	if to, ok := agents.Replacement(ref); ok {
+		ref = to
 	}
-	def, err := agents.Get(ref)
+	def, err := agents.Pinned(ref)
 	if err != nil {
 		return nil, err
 	}
@@ -383,7 +383,7 @@ func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, 
 }
 
 // resolve 按名称解析本 Run 可用的工具；不存在时返回 nil。
-func (w *Worker) resolve(ctx context.Context, def *agentdef.Def, name string) (*capability.Tool, error) {
+func (w *Worker) resolve(ctx context.Context, def *agentview.Definition, name string) (*capability.Tool, error) {
 	tools, err := w.tools(ctx, def)
 	if err != nil {
 		return nil, err
@@ -511,7 +511,7 @@ func (d disclosureDispatcher) Dispatch(ctx context.Context, endUser, nodeID stri
 	if st.Created == nil || st.Closed != nil || st.Created.GetEndUser() != endUser {
 		return dispatchDisclosureDenied{inv.GetCallId(), nodeID}
 	}
-	def, err := w.cfg.Agents.Get(st.Agent)
+	def, err := w.cfg.Agents.Pinned(st.Agent)
 	if err != nil {
 		return err
 	}

@@ -4,7 +4,7 @@ import (
 	"context"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/askuser"
 	"yanshi/internal/metrics"
 	"yanshi/internal/notify"
@@ -31,7 +31,7 @@ func (w *Worker) observeCommitted(events []*v1.Event) {
 		default:
 			continue
 		}
-		agent := agentdef.Label(w.st.Agent)
+		agent := agentview.Label(w.st.Agent)
 		metrics.RunsFinished.WithLabelValues(status, agent).Inc()
 		if r := w.st.Run(runID); r != nil {
 			metrics.RunDuration.WithLabelValues(status, agent).Observe(e.GetTime().AsTime().Sub(r.RequestedAt).Seconds())

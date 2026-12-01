@@ -7,7 +7,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/release"
+	"yanshi/internal/l1/release"
 )
 
 type Release = release.Release
@@ -67,6 +67,3 @@ func (r *Registry) LoadReleases(path string) (Releases, []byte, error) {
 func (r *Registry) WatchReleases(ctx context.Context, path string, loaded []byte, every time.Duration, logger *slog.Logger) {
 	release.Watch(ctx, path, loaded, every, logger, r.ParseReleases, r.SetReleases)
 }
-
-// Label 是指标与用量中标识版本的字符串 name@version。
-func Label(ref *v1.AgentRef) string { return ref.GetName() + "@" + ref.GetVersion() }

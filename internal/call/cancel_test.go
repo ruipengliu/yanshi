@@ -6,12 +6,12 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/feed"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/callorch"
 	"yanshi/internal/live"
 	"yanshi/internal/modelgw"
@@ -116,7 +116,7 @@ func TestLateFirstFrameOfCancelledSayDoesNotBlockEvidence(t *testing.T) {
 	gateway := realtime.NewGateway()
 	gateway.Register("fixture", responseProvider{rt})
 	output := make(chan *v1.CallEvent, 16)
-	m := &Manager{Service: svc, Gateway: &modelgw.Gateway{Realtime: gateway}, Orchestrator: callorch.Orchestrator{},
+	m := &Manager{Service: svc, Gateway: &modelgw.Gateway{Realtime: gateway}, Orchestrator: callorch.Orchestrator{Agents: agents}, AllowedRealtimeModels: func(*v1.AgentRef) []string { return []string{"fixture/voice"} },
 		Feed: feed.Source{Log: log, Live: live.NewMemBus()}, EvidenceWindow: 10 * time.Millisecond}
 	c, err := m.Start(ctx, StartRequest{SessionID: sid, CallID: "call", DeviceID: "phone"}, func(e *v1.CallEvent) error {
 		output <- e

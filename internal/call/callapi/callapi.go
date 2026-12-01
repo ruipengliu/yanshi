@@ -9,9 +9,9 @@ import (
 )
 
 type CallView struct {
-	Model, Voice, Instructions string
-	History                    []*v1.Event
-	Compaction                 *v1.ContextCompacted
+	Agent      *v1.AgentRef
+	History    []*v1.Event
+	Compaction *v1.ContextCompacted
 }
 
 type MediaPlan struct {
@@ -35,7 +35,7 @@ type ToolReplies struct {
 
 type Orchestrator interface {
 	ToolPolicy
-	Prepare(CallView) MediaPlan
+	Prepare(CallView) (MediaPlan, error)
 	Attach(context.Context, RunSeed, Media) Observer
 	Replies() ToolReplies
 }

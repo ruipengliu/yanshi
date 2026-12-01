@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -38,7 +39,15 @@ type Principal struct {
 	// Unrestricted 只用于 -auth none 的开发模式：信任请求中自报的身份。
 	Unrestricted bool
 	// Expires 是令牌到期时间，长连接在此刻断开；零值表示不过期。
-	Expires time.Time
+	Expires  time.Time
+	verified *verifiedIdentity
+}
+
+type verifiedIdentity struct {
+	issuer                *JWT
+	businessLine, endUser string
+	expires               time.Time
+	operationIssued       atomic.Bool
 }
 
 // Service 报告 p 是否为服务令牌。
@@ -62,7 +71,9 @@ type Verifier interface {
 // Insecure 不校验令牌，所有调用方都是 Unrestricted；只允许在回环地址上使用（docs/design/auth.md §5）。
 type Insecure struct{}
 
-func (Insecure) Verify(string) (Principal, error) { return Principal{Unrestricted: true}, nil }
+func (Insecure) Verify(string) (Principal, error) {
+	return Principal{Unrestricted: true, verified: &verifiedIdentity{}}, nil
+}
 
 // Key 是业务线登记的一把公钥。
 type Key struct {
@@ -291,6 +302,7 @@ func (v *JWT) Verify(token string) (Principal, error) {
 	default:
 		return Principal{}, fmt.Errorf("%w: unknown scope %q", ErrUnauthenticated, c.Scope)
 	}
+	p.verified = &verifiedIdentity{issuer: v, businessLine: p.BusinessLine, endUser: p.EndUser, expires: p.Expires}
 	return p, nil
 }
 

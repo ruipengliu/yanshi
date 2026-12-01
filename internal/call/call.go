@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agentview"
 	"yanshi/internal/call/callapi"
 	"yanshi/internal/feed"
 	"yanshi/internal/metrics"
@@ -27,10 +29,11 @@ import (
 type Orchestrator = callapi.Orchestrator
 
 type Manager struct {
-	Service      *service.Service
-	Gateway      *modelgw.Gateway
-	Orchestrator Orchestrator
-	Feed         feed.Source
+	Service               *service.Service
+	Gateway               *modelgw.Gateway
+	Orchestrator          Orchestrator
+	AllowedRealtimeModels func(*v1.AgentRef) []string
+	Feed                  feed.Source
 	// MaxBacklog 是上行音频积压的上限（帧），默认 15（300 ms）：网络抖动后积压的音频超出时丢弃最旧的，
 	// 使对话延迟有界。
 	MaxBacklog int
@@ -70,14 +73,11 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 	if err != nil {
 		return nil, err
 	}
-	def, err := m.Service.Agents.Get(st.Agent)
-	if err != nil {
-		return nil, err
-	}
-	if m.Orchestrator == nil || !m.Gateway.HasRealtime(def.Call.Model) {
+	if m.Orchestrator == nil || m.AllowedRealtimeModels == nil {
 		return nil, ErrNotSupported
 	}
-	view := callapi.CallView{Model: def.Call.Model, Voice: def.Call.Voice, Instructions: def.Call.Instructions}
+	allowed := m.AllowedRealtimeModels(st.Agent)
+	view := callapi.CallView{Agent: &v1.AgentRef{Name: st.Agent.GetName(), Version: st.Agent.GetVersion()}}
 	if st.Compaction != nil {
 		view.Compaction = &v1.ContextCompacted{Summary: model.TextBlocks(model.Text(st.Compaction.GetSummary()))}
 	}
@@ -86,13 +86,16 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 			view.History = append(view.History, fact)
 		}
 	}
-	plan := m.Orchestrator.Prepare(view)
-	if plan.Model == "" {
+	plan, err := m.Orchestrator.Prepare(view)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(allowed, plan.Model) || !m.Gateway.HasRealtime(plan.Model) {
 		return nil, ErrNotSupported
 	}
 	a := modelgw.Admission{
 		Scope: usage.Scope{SessionID: req.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
-		Agent: def.Name + "@" + def.Version, AllowedModels: []string{def.Call.Model},
+		Agent: agentview.Label(st.Agent), AllowedModels: allowed,
 	}
 	// 请求取消只控制握手。接通后由媒体持有者负责关闭网关会话。
 	mediaCtx, stopMedia := context.WithCancel(context.WithoutCancel(ctx))

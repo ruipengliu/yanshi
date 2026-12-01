@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/service"
 	"yanshi/internal/usage"

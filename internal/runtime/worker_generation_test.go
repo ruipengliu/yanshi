@@ -8,11 +8,11 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/live"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
@@ -104,7 +104,7 @@ func TestWorkerGenerationAfterRetryToolAndCompaction(t *testing.T) {
 	}
 	// 压缩的前缀与纯文本回退各消耗一个序号，下一轮不能复用任何一个。
 	main := &model.Request{Tools: []model.ToolSpec{{Name: "note"}}}
-	if err := w.compact(ctx, r, def, w.st, w.st.History[0].GetSeq(), main); err != nil {
+	if err := w.compact(ctx, r, def.View(), w.st, w.st.History[0].GetSeq(), main); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 12 && calls < 3; i++ {

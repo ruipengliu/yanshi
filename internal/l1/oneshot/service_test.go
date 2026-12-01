@@ -11,6 +11,7 @@ import (
 	dto "github.com/prometheus/client_model/go"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/auth"
 	"yanshi/internal/clock"
 	"yanshi/internal/ids"
 	"yanshi/internal/lifecycle"
@@ -40,7 +41,18 @@ func request() Request {
 	return Request{BusinessLine: "bl", EndUser: "u", Name: "brief", Input: "你好"}
 }
 
-func serviceFor(t *testing.T, defs ...*Def) (*Service, *usage.Mem) {
+type serviceFixture struct {
+	*Service
+	*modelgw.OperationIssuer
+	Registry *Registry
+}
+
+func (s *serviceFixture) Call(ctx context.Context, req Request) (*Result, error) {
+	identity, _ := (auth.Insecure{}).Verify("")
+	return s.OperationIssuer.Run(auth.WithPrincipal(ctx, identity), req, s.Service.Call)
+}
+
+func serviceFor(t *testing.T, defs ...*Def) (*serviceFixture, *usage.Mem) {
 	t.Helper()
 	if len(defs) == 0 {
 		defs = []*Def{definition()}
@@ -50,12 +62,24 @@ func serviceFor(t *testing.T, defs ...*Def) (*Service, *usage.Mem) {
 		t.Fatal(err)
 	}
 	uses, deletions := usage.NewMem(), lifecycle.NewMemDeletions()
-	return &Service{Registry: r, Moderator: moderation.Mock{}, Max: 4, Wait: 0, Deadline: time.Second,
+	issuer := &modelgw.OperationIssuer{
+		Auth: auth.Insecure{}, SelectVersion: r.SelectVersion, Max: 4, TTL: time.Second, Policies: map[string]map[string]modelgw.OperationPolicy{},
 		Gateway: &modelgw.Gateway{
 			Model: providerFunc(func(context.Context, *model.Request) (*model.Response, error) { return response("好"), nil }),
-			Clock: clock.Real{}, IDs: ids.Sequential("usage"), Deletions: deletions,
+			Clock: clock.Real{}, IDs: ids.Sequential("usage"), Deletions: deletions, Moderator: moderation.Mock{},
 			Meter: &usage.Meter{Store: uses, Deletions: deletions, Prices: &usage.PriceList{Models: map[string]usage.Price{"fake/model": {Input: 1, Output: 1}}}},
-		}}, uses
+		},
+	}
+	for _, def := range r.All() {
+		if issuer.Policies[def.Name] == nil {
+			issuer.Policies[def.Name] = make(map[string]modelgw.OperationPolicy)
+		}
+		issuer.Policies[def.Name][def.Version] = modelgw.OperationPolicy{
+			AllowedModels: []string{def.Model}, Concurrency: def.Concurrency, MaxCalls: 2, WorkClass: def.WorkClass,
+			MaxInputChars: def.Input.MaxChars, MaxOutputTokens: def.MaxOutputTokens, ReviewJSON: def.HasSchema(), SystemDigests: def.SystemDigests(),
+		}
+	}
+	return &serviceFixture{Service: &Service{Lookup: r.Get}, OperationIssuer: issuer, Registry: r}, uses
 }
 
 func records(t *testing.T, store usage.Store, by usage.GroupBy) []usage.Row {
@@ -68,7 +92,7 @@ func records(t *testing.T, store usage.Store, by usage.GroupBy) []usage.Row {
 	return rows
 }
 
-func markDeleted(t *testing.T, s *Service) {
+func markDeleted(t *testing.T, s *serviceFixture) {
 	t.Helper()
 	if _, err := s.Gateway.Deletions.MarkEndUser(context.Background(), &lifecycle.EndUserTombstone{BusinessLine: "bl", EndUser: "u", RequestID: "delete", RequestedAt: s.Gateway.Clock.Now()}); err != nil {
 		t.Fatal(err)
@@ -78,23 +102,23 @@ func markDeleted(t *testing.T, s *Service) {
 func TestCallChecksBeforeModel(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
-		setup func(*Service, *Request)
+		setup func(*serviceFixture, *Request)
 		want  error
 	}{
-		{"unknown", func(_ *Service, r *Request) { r.Name = "missing" }, ErrNotFound},
-		{"empty", func(_ *Service, r *Request) { r.Input = " \n" }, ErrInvalid},
-		{"long", func(_ *Service, r *Request) { r.Input = strings.Repeat("中", 101) }, ErrInvalid},
-		{"end_user", func(_ *Service, r *Request) { r.EndUser = "" }, ErrInvalid},
-		{"anonymous", func(_ *Service, r *Request) { r.EndUser = usage.Anonymous }, ErrInvalid},
-		{"business_line", func(_ *Service, r *Request) { r.BusinessLine = "" }, ErrInvalid},
-		{"barrier", func(s *Service, _ *Request) { markDeleted(t, s) }, ErrNotFound},
-		{"moderation", func(_ *Service, r *Request) { r.Input = "【违规测试】" }, moderation.ErrRejected},
-		{"moderation_unavailable", func(s *Service, _ *Request) {
-			s.Moderator = moderatorFunc(func(context.Context, moderation.Request) (moderation.Verdict, error) {
+		{"unknown", func(_ *serviceFixture, r *Request) { r.Name = "missing" }, ErrNotFound},
+		{"empty", func(_ *serviceFixture, r *Request) { r.Input = " \n" }, ErrInvalid},
+		{"long", func(_ *serviceFixture, r *Request) { r.Input = strings.Repeat("中", 101) }, ErrInvalid},
+		{"end_user", func(_ *serviceFixture, r *Request) { r.EndUser = "" }, ErrInvalid},
+		{"anonymous", func(_ *serviceFixture, r *Request) { r.EndUser = usage.Anonymous }, ErrInvalid},
+		{"business_line", func(_ *serviceFixture, r *Request) { r.BusinessLine = "" }, ErrInvalid},
+		{"barrier", func(s *serviceFixture, _ *Request) { markDeleted(t, s) }, ErrNotFound},
+		{"moderation", func(_ *serviceFixture, r *Request) { r.Input = "【违规测试】" }, moderation.ErrRejected},
+		{"moderation_unavailable", func(s *serviceFixture, _ *Request) {
+			s.Gateway.Moderator = moderatorFunc(func(context.Context, moderation.Request) (moderation.Verdict, error) {
 				return moderation.Verdict{}, errors.New("private input")
 			})
 		}, moderation.ErrUnavailable},
-		{"quota", func(s *Service, _ *Request) {
+		{"quota", func(s *serviceFixture, _ *Request) {
 			uses := usage.NewMem()
 			if err := uses.Record(context.Background(), &usage.Entry{ID: "before", BusinessLine: "bl", EndUser: "u", Kind: usage.Model, Cost: 2_000_000, At: s.Gateway.Clock.Now()}); err != nil {
 				t.Fatal(err)
@@ -221,7 +245,7 @@ func TestCallDeletionInterleavings(t *testing.T) {
 			if stage == "record" {
 				s.Gateway.Meter.Store = recordHook{Store: uses, before: erase}
 			}
-			s.Moderator = moderatorFunc(func(_ context.Context, req moderation.Request) (moderation.Verdict, error) {
+			s.Gateway.Moderator = moderatorFunc(func(_ context.Context, req moderation.Request) (moderation.Verdict, error) {
 				if stage == "output" && req.Stage == moderation.Output {
 					erase()
 				}
@@ -297,8 +321,8 @@ func TestBusyAndCancellationReleaseAllLayers(t *testing.T) {
 
 func TestDeadlineCoversInputAndRepair(t *testing.T) {
 	s, _ := serviceFor(t)
-	s.Deadline = 10 * time.Millisecond
-	s.Moderator = moderatorFunc(func(ctx context.Context, _ moderation.Request) (moderation.Verdict, error) {
+	s.TTL = 10 * time.Millisecond
+	s.Gateway.Moderator = moderatorFunc(func(ctx context.Context, _ moderation.Request) (moderation.Verdict, error) {
 		<-ctx.Done()
 		return moderation.Verdict{}, ctx.Err()
 	})
@@ -321,7 +345,7 @@ func TestDeadlineCoversInputAndRepair(t *testing.T) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	})
-	s.Deadline = 10 * time.Millisecond
+	s.TTL = 10 * time.Millisecond
 	if result, err := s.Call(context.Background(), request()); !errors.Is(err, context.DeadlineExceeded) || result.Output != nil || calls != 2 {
 		t.Fatalf("%+v %v calls %d", result, err, calls)
 	}
@@ -468,7 +492,7 @@ func TestDeclarationLimitSharedAcrossVersionsWithinBusinessLine(t *testing.T) {
 
 func TestOutputModeratesDecodedJSON(t *testing.T) {
 	s, uses := serviceFor(t, schemaDef())
-	s.Moderator = moderation.Mock{Terms: []string{"<blocked>"}}
+	s.Gateway.Moderator = moderation.Mock{Terms: []string{"<blocked>"}}
 	calls := 0
 	s.Gateway.Model = providerFunc(func(context.Context, *model.Request) (*model.Response, error) {
 		calls++
@@ -490,7 +514,7 @@ func TestOutputModerationUnavailableDoesNotRepair(t *testing.T) {
 		calls++
 		return response(`{"brief":"好"}`), nil
 	})
-	s.Moderator = moderatorFunc(func(_ context.Context, req moderation.Request) (moderation.Verdict, error) {
+	s.Gateway.Moderator = moderatorFunc(func(_ context.Context, req moderation.Request) (moderation.Verdict, error) {
 		if req.Stage == moderation.Output {
 			return moderation.Verdict{}, errors.New("private-output")
 		}

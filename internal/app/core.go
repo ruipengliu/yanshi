@@ -10,7 +10,6 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
 	"yanshi/internal/call"
@@ -27,8 +26,10 @@ import (
 	"yanshi/internal/feed"
 	"yanshi/internal/ids"
 	"yanshi/internal/janitor"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/callorch"
+	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/l1/readaloud"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/lifecycle"
@@ -39,7 +40,7 @@ import (
 	"yanshi/internal/moderation"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
-	"yanshi/internal/oneshot"
+	"yanshi/internal/oneshotapi"
 	"yanshi/internal/pg"
 	"yanshi/internal/policy"
 	"yanshi/internal/realtime"
@@ -59,7 +60,7 @@ import (
 // DefinitionAccess 提供各入口所需的定义访问检查。
 type DefinitionAccess interface {
 	service.AgentAccess
-	oneshot.Access
+	modelgw.OperationAccess
 }
 
 // Options 是装配核心对象图所需的、存储之外的全部输入：时钟与 ID、模型与各项策略。serve 从命令行参数解析出它们，
@@ -89,6 +90,7 @@ type Options struct {
 	// Oneshots 非 nil 时提供单次调用；并发与总时限零值取默认。
 	// 同时省略并发与等待时，等待取默认；显式并发配零等待表示只尝试立即获取。
 	Oneshots               *oneshot.Registry
+	OperationAuth          auth.Verifier
 	OneshotMax             int
 	OneshotWait            time.Duration
 	OneshotDeadline        time.Duration
@@ -170,7 +172,7 @@ type Core struct {
 	// Dispatch 是 Worker 的派发链：委托 → 沙箱 → 设备（node.Hub）。
 	Dispatch *delegation.Router
 	Service  *service.Service
-	Oneshots *oneshot.Service
+	Oneshots oneshotapi.Caller
 	// LoopModels 是外部循环调用模型的端点（ADR-0063）；Loops 是 *extloop.Registry 时装配，否则为 nil。
 	LoopModels   *extloop.Endpoint
 	ModelGateway *modelgw.Gateway
@@ -253,7 +255,7 @@ func NewCore(stores Stores, opts Options) *Core {
 		Local:          capability.NewRegistry(),
 		Nodes:          dir,
 		MCP:            opts.MCP,
-		Agents:         delegation.Directory{Registry: opts.Agents, Access: opts.DefinitionAccess},
+		Agents:         agentdef.Directory{Registry: opts.Agents, Access: opts.DefinitionAccess},
 		DefaultTimeout: opts.DefaultTimeout, NodeCacheTTL: opts.NodeCacheTTL, Clock: opts.Clock,
 	}
 	if opts.SandboxTools {
@@ -283,7 +285,7 @@ func NewCore(stores Stores, opts Options) *Core {
 	c.Service.Policy, c.Delegator.Policy, c.Memory.Disclosure = evaluator, evaluator, evaluator
 	orchestrator := opts.CallOrchestrator
 	if orchestrator == nil {
-		orchestrator = callorch.Orchestrator{}
+		orchestrator = callorch.Orchestrator{Agents: opts.Agents}
 	}
 	c.Service.RecoverCallTools = func(ctx context.Context, st *session.State, streamID string) (bool, error) {
 		return calltask.Recover(ctx, c.Service, st, streamID, orchestrator)
@@ -386,7 +388,7 @@ func NewCore(stores Stores, opts Options) *Core {
 	}
 	c.Speech = &speech.Service{Gateway: c.ModelGateway, Selector: selector, Logger: opts.Logger}
 	c.Calls = &call.Manager{Service: c.Service, Gateway: c.ModelGateway, Orchestrator: orchestrator,
-		Feed: c.FeedSource(), Logger: opts.Logger}
+		AllowedRealtimeModels: realtimeModelBounds(opts.Agents), Feed: c.FeedSource(), Logger: opts.Logger}
 	if opts.Oneshots != nil {
 		maxCalls, wait, deadline := opts.OneshotMax, opts.OneshotWait, opts.OneshotDeadline
 		if maxCalls == 0 {
@@ -398,8 +400,14 @@ func NewCore(stores Stores, opts Options) *Core {
 		if deadline == 0 {
 			deadline = oneshot.DefaultDeadline
 		}
-		c.Oneshots = &oneshot.Service{Registry: opts.Oneshots, Access: opts.DefinitionAccess, Gateway: c.ModelGateway, Moderator: moderator,
-			Max: maxCalls, BusinessLineMax: opts.OneshotBusinessLineMax, Wait: wait, Deadline: deadline}
+		issuer := &modelgw.OperationIssuer{
+			Gateway: c.ModelGateway, Moderator: moderator, Auth: opts.OperationAuth, Access: opts.DefinitionAccess, SelectVersion: opts.Oneshots.SelectVersion,
+			Policies: oneshotPolicies(opts.Oneshots), Max: maxCalls, BusinessLineMax: opts.OneshotBusinessLineMax, Wait: wait, TTL: deadline,
+		}
+		processor := (&oneshot.Service{Lookup: opts.Oneshots.Get}).Call
+		c.Oneshots = oneshotapi.CallerFunc(func(ctx context.Context, req oneshotapi.Request) (*oneshotapi.Result, error) {
+			return issuer.Run(ctx, req, processor)
+		})
 	}
 	reg, _ := opts.Loops.(*extloop.Registry)
 	if reg != nil || opts.KernelKeys != nil {
@@ -629,6 +637,42 @@ func (x disclosureEffects) MarkDispatchStarted(ctx context.Context, key effect.K
 	return x.Effects.MarkDispatchStarted(ctx, key, dispatch)
 }
 
+// realtimeModelBounds 按固定版本复制模型引用，Call 准入与 L1 读取的可写定义隔离。
+func realtimeModelBounds(registry *agentdef.Registry) func(*v1.AgentRef) []string {
+	models := make(map[[2]string]string)
+	if registry != nil {
+		for _, def := range registry.All() {
+			models[[2]string{def.Name, def.Version}] = def.Call.Model
+		}
+	}
+	return func(ref *v1.AgentRef) []string {
+		model := models[[2]string{ref.GetName(), ref.GetVersion()}]
+		if model == "" {
+			return nil
+		}
+		return []string{model}
+	}
+}
+
+// oneshotPolicies 由受信装配从旧 YAML 的已校验元数据生成网关策略，沿用各版本的模型与工作类别。
+func oneshotPolicies(registry *oneshot.Registry) map[string]map[string]modelgw.OperationPolicy {
+	policies := make(map[string]map[string]modelgw.OperationPolicy)
+	for _, def := range registry.All() {
+		if policies[def.Name] == nil {
+			policies[def.Name] = make(map[string]modelgw.OperationPolicy)
+		}
+		maxCalls := 1
+		if def.HasSchema() {
+			maxCalls = 2
+		}
+		policies[def.Name][def.Version] = modelgw.OperationPolicy{
+			AllowedModels: []string{def.Model}, Concurrency: def.Concurrency, MaxCalls: maxCalls, WorkClass: def.WorkClass,
+			MaxInputChars: def.Input.MaxChars, MaxOutputTokens: def.MaxOutputTokens, ReviewJSON: def.HasSchema(), SystemDigests: def.SystemDigests(),
+		}
+	}
+	return policies
+}
+
 // ExecutionOptions 提供远端决策所需的 Agent 版本和已授权的能力摘要。
 func (c *Core) ExecutionOptions(ctx context.Context, st *session.State) (service.DecideOptions, error) {
 	def, err := c.opts.Agents.Get(st.Agent)
@@ -645,7 +689,7 @@ func (c *Core) ExecutionOptions(ctx context.Context, st *session.State) (service
 		opts.AllowedModels = slices.Clone(def.Loop.Models)
 		opts.OptionalMeta["entry"] = "bridge"
 	}
-	opts.Capabilities, err = runtime.ExecutionCapabilities(ctx, c.Catalog, c.opts.Agents, st, def, c.Service.CurrentCapabilityScope)
+	opts.Capabilities, err = runtime.ExecutionCapabilities(ctx, c.Catalog, c.opts.Agents, st, def.View(), c.Service.CurrentCapabilityScope)
 	if err != nil {
 		return service.DecideOptions{}, err
 	}

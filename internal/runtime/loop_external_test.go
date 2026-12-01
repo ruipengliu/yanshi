@@ -12,12 +12,12 @@ import (
 	"yanshi/internal/policy"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
@@ -64,14 +64,18 @@ func reply(text string, state string, calls ...string) *LoopReply {
 	return r
 }
 
-func externalWorker(t *testing.T, loops Loops) (*Worker, *session.Store, string) {
+func externalWorker(t *testing.T, loops Loops, customize ...func(*agentdef.Def)) (*Worker, *session.Store, string) {
 	t.Helper()
 	ctx := context.Background()
 	sid, _ := ids.SessionID("ext", "u")
 	store := &session.Store{Log: memlog.New(), Clock: clock.Real{}, IDs: ids.Sequential("id")}
 	q := memqueue.New(clock.Real{})
-	agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "a", Version: "1", Instructions: "指令", Loop: &agentdef.LoopRef{Server: "plan"},
-		Capabilities: []string{"note", "fail"}, Context: agentdef.Context{Scope: agentdef.ScopeRun}})
+	def := &agentdef.Def{Name: "a", Version: "1", Instructions: "指令", Loop: &agentdef.LoopRef{Server: "plan"},
+		Capabilities: []string{"note", "fail"}, Context: agentdef.Context{Scope: agentdef.ScopeRun}}
+	for _, setup := range customize {
+		setup(def)
+	}
+	agents, err := agentdef.NewRegistry(def)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,12 +283,7 @@ func TestLoopCompactionKeepsLatestStep(t *testing.T) {
 // 也不把超窗的请求发给外部服务（ADR-0062 第 6 条）。
 func TestExternalLoopWithoutSummaryModelFailsOnOverflow(t *testing.T) {
 	loop := &scriptLoop{replies: []*LoopReply{reply("好", "")}}
-	w, store, sid := externalWorker(t, loopsMap{"bl/plan": loop})
-	def, err := w.cfg.Agents.Get(&v1.AgentRef{Name: "a", Version: "1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	def.Context.Window = 100
+	w, store, sid := externalWorker(t, loopsMap{"bl/plan": loop}, func(def *agentdef.Def) { def.Context.Window = 100 })
 	// 输入远超窗口：History 只有这一条输入，找不到截断点。
 	ctx := context.Background()
 	st, err := store.Load(ctx, sid)

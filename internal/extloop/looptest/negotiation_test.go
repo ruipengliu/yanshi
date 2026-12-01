@@ -10,7 +10,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/bridge"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/model/openaicompat"

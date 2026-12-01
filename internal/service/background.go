@@ -27,9 +27,9 @@ func (s *Service) backgroundInput(st *session.State, r *v1.BackgroundResult) (ev
 	if a := st.Active(); a != nil {
 		return []*v1.Event{{Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: a.ID, Input: input}}}}, false
 	}
-	if to, ok := s.Agents.Withdrawn(st.Agent); ok {
+	if to, ok := s.Agents.Replacement(st.Agent); ok {
 		events = append(events, &v1.Event{Payload: &v1.Event_AgentSwitched{AgentSwitched: &v1.AgentSwitched{
-			From: st.Agent, To: to.Ref(), Reason: "withdrawn"}}})
+			From: st.Agent, To: to, Reason: "withdrawn"}}})
 	}
 	events = append(events, &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{
 		RunId: "run_" + s.Store.IDs(), Input: input}}})

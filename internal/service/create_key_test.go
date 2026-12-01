@@ -8,11 +8,11 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/outbox"
 	"yanshi/internal/service"
@@ -48,11 +48,12 @@ func TestKeyedCreateReplay(t *testing.T) {
 	if err != nil || replay || id == "" {
 		t.Fatalf("first create = %q, %v, %v", id, replay, err)
 	}
-	rel, err := svc.Agents.ParseReleases([]byte(`a: {stable: "1", withdrawn: ["2"]}`))
+	agents := svc.Agents.(*agentdef.Registry)
+	rel, err := agents.ParseReleases([]byte(`a: {stable: "1", withdrawn: ["2"]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc.Agents.SetReleases(rel)
+	agents.SetReleases(rel)
 	if got, replay, err := svc.CreateWithReplay(ctx, req); err != nil || !replay || got != id {
 		t.Fatalf("withdrawn version replay = %q, %v, %v", got, replay, err)
 	}

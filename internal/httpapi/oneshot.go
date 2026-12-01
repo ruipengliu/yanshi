@@ -1,9 +1,12 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
 
-	"yanshi/internal/oneshot"
+	"yanshi/internal/model/operation"
+	"yanshi/internal/oneshotapi"
 )
 
 func (s *Server) oneshot(w http.ResponseWriter, r *http.Request) {
@@ -22,10 +25,21 @@ func (s *Server) oneshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.Oneshots == nil {
-		s.fail(w, oneshot.ErrNotFound)
+		s.fail(w, oneshotapi.ErrNotFound)
 		return
 	}
-	result, err := s.Oneshots.Call(r.Context(), oneshot.Request{BusinessLine: bl, EndUser: eu, Name: r.PathValue("name"), Input: req.Input})
+	// 受信入口以请求原始上下文固定这些值，L1 只收到本次请求的准入权限。
+	confirmed := oneshotapi.Request{BusinessLine: bl, EndUser: eu, Name: r.PathValue("name"), Input: req.Input}
+	result, err := s.Oneshots.Call(r.Context(), confirmed)
+	if errors.Is(err, operation.ErrIdentityExpired) {
+		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)
+		writeJSON(w, http.StatusUnauthorized, errorResponse{Error: "invalid token", Code: codeUnauthenticated})
+		return
+	}
+	if err == context.DeadlineExceeded {
+		writeJSON(w, http.StatusGatewayTimeout, errorResponse{Error: context.DeadlineExceeded.Error(), Code: codeTimeout})
+		return
+	}
 	if err != nil {
 		s.fail(w, err)
 		return

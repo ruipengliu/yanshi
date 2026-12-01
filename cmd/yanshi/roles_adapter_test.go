@@ -14,7 +14,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	adaptermcp "yanshi/internal/adapter/mcp"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/capability"
 	"yanshi/internal/session"
 )
@@ -142,7 +142,7 @@ func TestServeAdapterSplitRolesCall(t *testing.T) {
 		t.Fatalf("worker tools: %v, %v", tools, err)
 	}
 	out, err := tools[0].Local.Invoke(t.Context(), capability.Invocation{BusinessLine: "demo", EndUser: "u1", SessionID: "ses_v1_000_000_s1", Arguments: `{}`,
-		State: &session.State{Seq: 10}, Agent: &agentdef.Def{Context: agentdef.Context{MaxToolResult: 320}}})
+		State: &session.State{Seq: 10}, Agent: &agentview.Definition{Context: agentview.Context{MaxToolResult: 320}}})
 	if err != nil || len(out) != 1 || out[0].GetText().GetText() != "found" {
 		t.Fatalf("worker invocation: %v, %v", out, err)
 	}

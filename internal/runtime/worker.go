@@ -15,7 +15,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/agentview"
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
 	"yanshi/internal/decision"
@@ -70,7 +70,7 @@ type Config struct {
 	ID                     string
 	Store                  *session.Store
 	Queue                  workqueue.Queue
-	Agents                 *agentdef.Registry
+	Agents                 agentview.Directory
 	Model                  model.Provider
 	ModelGateway           *modelgw.Gateway
 	// Loop 是显式注入的旧式替身。标准循环由 ExecutionDecider 装配。
@@ -520,7 +520,7 @@ func (w *Worker) recoverCallTools(ctx context.Context) bool {
 func (w *Worker) now() time.Time { return w.cfg.Store.Clock.Now() }
 
 func (w *Worker) advance(ctx context.Context, r *session.Run) error {
-	def, err := w.cfg.Agents.Get(w.st.Agent)
+	def, err := w.cfg.Agents.Pinned(w.st.Agent)
 	if err != nil {
 		return w.fail(ctx, r, err.Error())
 	}

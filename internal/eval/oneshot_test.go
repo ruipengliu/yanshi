@@ -7,9 +7,9 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentdef"
+	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/model"
-	"yanshi/internal/oneshot"
 )
 
 type oneshotEvalModel struct{ invalid bool }
