@@ -129,7 +129,7 @@ func SummaryRequest(in SummaryInput) (*model.Request, error) {
 func renderForSummary(in SummaryInput) (string, error) {
 	var b strings.Builder
 	if len(in.Previous) > 0 {
-		fmt.Fprintf(&b, "<上一份摘要>\n%s\n</上一份摘要>\n\n", blocksText(in.Previous))
+		fmt.Fprintf(&b, "<上一份摘要>\n%s\n</上一份摘要>\n\n", in.HistoryRendering.blocksText(in.Previous))
 	}
 	b.WriteString("<对话记录>\n")
 	for _, e := range filterModelHistory(in.History, in.SupersededRuns) {
@@ -140,10 +140,10 @@ func renderForSummary(in SummaryInput) (string, error) {
 				speaker = "[平台定时]"
 			}
 			fmt.Fprintf(&b, "%s %s\n", inputSpeaker(speaker, p.RunRequested.GetFromCall(), p.RunRequested.GetInput(), in.HistoryRendering.Speaker),
-				blocksText(truncateInput(p.RunRequested.GetInput(), in.MaxToolResult)))
+				in.HistoryRendering.blocksText(truncateInput(p.RunRequested.GetInput(), in.MaxToolResult)))
 		case *v1.Event_Steered:
 			fmt.Fprintf(&b, "%s %s\n", inputSpeaker("[用户插话]", p.Steered.GetFromCall(), p.Steered.GetInput(), in.HistoryRendering.Speaker),
-				blocksText(truncateInput(p.Steered.GetInput(), in.MaxToolResult)))
+				in.HistoryRendering.blocksText(truncateInput(p.Steered.GetInput(), in.MaxToolResult)))
 		case *v1.Event_BackgroundCancelled:
 			fmt.Fprintf(&b, "%s\n", model.BackgroundCancelledText(p.BackgroundCancelled))
 		case *v1.Event_CallTranscript:
@@ -160,7 +160,7 @@ func renderForSummary(in SummaryInput) (string, error) {
 			}
 		case *v1.Event_AssistantMessage:
 			content, calls := modelVisible(p.AssistantMessage)
-			if t := blocksText(content); t != "" {
+			if t := in.HistoryRendering.blocksText(content); t != "" {
 				fmt.Fprintf(&b, "[助手] %s\n", t)
 			}
 			for _, tc := range calls {
@@ -171,11 +171,11 @@ func renderForSummary(in SummaryInput) (string, error) {
 			if p.ToolResult.GetIsError() {
 				kind = "失败"
 			}
-			blocks, err := toolResultBlocks(p.ToolResult.GetContent(), in.MaxToolResult, in.HistoryRendering.CaptureText)
+			blocks, err := toolResultBlocks(p.ToolResult.GetContent(), in.MaxToolResult, in.HistoryRendering)
 			if err != nil {
 				return "", err
 			}
-			fmt.Fprintf(&b, "[%s %s] %s\n", kind, p.ToolResult.GetCallId(), blocksText(blocks))
+			fmt.Fprintf(&b, "[%s %s] %s\n", kind, p.ToolResult.GetCallId(), in.HistoryRendering.blocksText(blocks))
 		}
 	}
 	b.WriteString("</对话记录>")
@@ -193,17 +193,15 @@ func inputSpeaker(label, fromCall string, input []*v1.ContentBlock, speaker stri
 	return label
 }
 
-func blocksText(blocks []*v1.ContentBlock) string {
+func (r HistoryRendering) blocksText(blocks []*v1.ContentBlock) string {
 	var parts []string
-	for _, c := range blocks {
+	for _, c := range r.blocks(blocks) {
 		if m := c.GetMedia(); m != nil {
 			parts = append(parts, model.DescribeMedia(m))
 		} else if u := c.GetUiContext(); u != nil {
 			parts = append(parts, model.UIContextText(u))
-		} else if a := c.GetCardAction(); a != nil {
-			parts = append(parts, model.CardActionText(a))
-		} else if r := c.GetBackgroundResult(); r != nil {
-			parts = append(parts, blocksText(model.BackgroundResultBlocks(r)))
+		} else if result := c.GetBackgroundResult(); result != nil {
+			parts = append(parts, r.blocksText(model.BackgroundResultBlocks(result)))
 		} else {
 			parts = append(parts, c.GetText().GetText())
 		}
@@ -215,9 +213,9 @@ func blocksText(blocks []*v1.ContentBlock) string {
 func eventTokens(e *v1.Event, maxToolResult int, st *session.State, render HistoryRendering) (int, error) {
 	switch p := e.GetPayload().(type) {
 	case *v1.Event_RunRequested:
-		return model.EstimateMessage(model.Message{Content: scheduledInputBlocks(st, e, maxToolResult, render.CallRendering)}), nil
+		return model.EstimateMessage(model.Message{Content: scheduledInputBlocks(st, e, maxToolResult, render)}), nil
 	case *v1.Event_Steered:
-		return model.EstimateMessage(model.Message{Content: inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult, render.InputNote)}), nil
+		return model.EstimateMessage(model.Message{Content: inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult, render)}), nil
 	case *v1.Event_BackgroundCancelled:
 		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled))}), nil
 	case *v1.Event_CallTranscript:
@@ -234,9 +232,9 @@ func eventTokens(e *v1.Event, maxToolResult int, st *session.State, render Histo
 		}
 	case *v1.Event_AssistantMessage:
 		m := p.AssistantMessage
-		return model.EstimateMessage(model.Message{Content: m.GetContent(), ToolCalls: m.GetToolCalls()}), nil
+		return model.EstimateMessage(model.Message{Content: render.blocks(m.GetContent()), ToolCalls: m.GetToolCalls()}), nil
 	case *v1.Event_ToolResult:
-		message, err := toolMessage(p.ToolResult, maxToolResult, render.CaptureText)
+		message, err := toolMessage(p.ToolResult, maxToolResult, render)
 		if err != nil {
 			return 0, err
 		}

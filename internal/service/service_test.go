@@ -9,18 +9,23 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/l1/askuser"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue/memqueue"
 )
+
+var legacyInteractionView = service.InteractionView{
+	CheckAction: card.CheckAction, ActionText: card.ActionText, RenderAnswer: askuser.RenderAnswer, AttachmentAnswer: askuser.AttachmentAnswer,
+}
 
 // TestWithdrawnVersionSwitchesAtNextRun：撤回版本后，新 Session 不再使用它、也不能指定它；
 // 已有 Session 的进行中 Run 不受影响（插话不切换），下一个 Run 开始时切换到稳定版本。
@@ -156,7 +161,7 @@ func TestAnswer(t *testing.T) {
 	agents, _ := agentdef.NewRegistry(&agentdef.Def{Name: "a", Version: "1", Model: "echo/any"})
 	mlog, mq := memlog.New(), memqueue.New(clock.Real{})
 	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clock.Real{}}
-	svc := &service.Service{Store: store, Agents: agents, Moderator: moderation.Mock{}}
+	svc := &service.Service{InteractionView: legacyInteractionView, Store: store, Agents: agents, Moderator: moderation.Mock{}}
 	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a"})
 	res, err := svc.Submit(ctx, sid, model.TextBlocks("约个会"))
 	if err != nil {

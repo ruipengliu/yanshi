@@ -8,7 +8,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/artifact"
-	"yanshi/internal/askuser"
+
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/policy"
 )
@@ -51,7 +51,7 @@ func (s *State) Pieces() []Piece {
 		if capname.IsRouted(tc.GetCapability()) {
 			external[tc.GetCallId()] = true
 		}
-		if tc.GetCapability() == askuser.Capability {
+		if tc.GetCapability() == capname.AskUserCapability {
 			questions[tc.GetCallId()] = true
 		}
 	}

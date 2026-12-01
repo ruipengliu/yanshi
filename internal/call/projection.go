@@ -4,7 +4,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/model"
 )
 
@@ -63,9 +63,9 @@ func progressEvent(e *v1.Event) *v1.Event {
 		m := p.AssistantMessage
 		msg := &v1.AssistantMessage{RunId: m.GetRunId(), Content: model.TextBlocks(model.Text(m.GetContent()))}
 		for _, tool := range m.GetToolCalls() {
-			if tool.GetCapability() == askuser.Capability {
+			if tool.GetCapability() == capname.AskUserCapability {
 				msg.ToolCalls = append(msg.ToolCalls, &v1.ToolCall{
-					CallId: tool.GetCallId(), Capability: askuser.Capability, ArgumentsJson: tool.GetArgumentsJson(),
+					CallId: tool.GetCallId(), Capability: capname.AskUserCapability, ArgumentsJson: tool.GetArgumentsJson(),
 				})
 			}
 		}
@@ -81,8 +81,8 @@ func progressEvent(e *v1.Event) *v1.Event {
 	case *v1.Event_ToolCallStarted:
 		m := p.ToolCallStarted
 		started := &v1.ToolCallStarted{RunId: m.GetRunId(), CallId: m.GetCallId()}
-		if m.GetNodeId() == askuser.NodeID {
-			started.NodeId = askuser.NodeID
+		if m.GetNodeId() == capname.UserNodeID {
+			started.NodeId = capname.UserNodeID
 		}
 		view.Payload = &v1.Event_ToolCallStarted{ToolCallStarted: started}
 	case *v1.Event_ToolResult:

@@ -19,6 +19,7 @@ import (
 	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/capture"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/model"
 	"yanshi/internal/model/openaicompat"
 	"yanshi/internal/replay"
@@ -285,7 +286,8 @@ func observeEntryA(ctx context.Context, st *session.State, c shadowCase, agents 
 		return nil, replay.ErrOriginalUnavailable
 	}
 	render := runtime.HistoryRendering{
-		CaptureText: capture.CaptureText,
+		CaptureText:    capture.CaptureText,
+		CardActionText: card.ActionText,
 		CallRendering: runtime.CallRendering{Transcript: callhistory.CallTranscriptText, Evidence: callhistory.EvidenceText,
 			InputNote: callhistory.FromCallNote, Speaker: callhistory.FromCallSpeaker},
 	}

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"google.golang.org/protobuf/proto"
+
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability/capname"
 )
@@ -143,25 +145,22 @@ func UIContextText(u *v1.UIContext) string {
 	return b.String()
 }
 
-// CardActionText 把用户在卡片上的动作呈现为给模型看的文本（docs/design/cards.md）。字段值来自用户，按用户输入对待。
-func CardActionText(a *v1.CardAction) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "[卡片动作] 用户在卡片 %s 上选择了「%s」（动作 %s）", a.GetCardId(), a.GetLabel(), a.GetAction())
-	if len(a.GetValues()) > 0 {
-		keys := make([]string, 0, len(a.GetValues()))
-		for k := range a.GetValues() {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		b.WriteString("，填写：")
-		for i, k := range keys {
-			if i > 0 {
-				b.WriteString("；")
+// ExpandCardActions 按旧请求的内容块边界展开卡片动作。渲染方只取得该动作的副本。
+func ExpandCardActions(blocks []*v1.ContentBlock, render func(*v1.CardAction) string) []*v1.ContentBlock {
+	if render == nil {
+		return blocks
+	}
+	out := blocks
+	copied := false
+	for i, block := range blocks {
+		if action := block.GetCardAction(); action != nil {
+			if !copied {
+				out, copied = slices.Clone(blocks), true
 			}
-			fmt.Fprintf(&b, "%s=%s", k, a.GetValues()[k])
+			out[i] = TextBlocks(render(proto.CloneOf(action)))[0]
 		}
 	}
-	return b.String()
+	return out
 }
 
 // InputBlocks 展开输入中的后台调用了结，使提供商只看到标准内容块。

@@ -128,7 +128,16 @@ func TestShowCardRejectsBlockedArtifact(t *testing.T) {
 	if err := meta.Create(ctx, &artifact.Meta{ID: id, SessionID: sid}); err != nil {
 		t.Fatal(err)
 	}
-	show := New(meta)
+	show := New(func(ctx context.Context, sid, id string) error {
+		m, err := meta.Get(ctx, sid, id)
+		if err != nil {
+			return err
+		}
+		if m.Blocked() {
+			return artifact.ErrNotFound
+		}
+		return nil
+	})
 	inv := capability.Invocation{SessionID: sid, CallID: "call", Arguments: `{"title":"截图","image":"artifact://image"}`}
 	if _, err := show.Invoke(ctx, inv); err != nil {
 		t.Fatalf("active artifact: %v", err)

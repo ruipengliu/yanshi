@@ -6,7 +6,7 @@ import (
 	"fmt"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/notify"
 )
@@ -54,7 +54,7 @@ func (w *World) checkNotification(ctx context.Context, n notify.Notification) er
 				return nil
 			}
 		case *v1.Event_ToolCallStarted:
-			if n.Kind == notify.Question && p.ToolCallStarted.GetCallId() == n.CallID && p.ToolCallStarted.GetNodeId() == askuser.NodeID {
+			if n.Kind == notify.Question && p.ToolCallStarted.GetCallId() == n.CallID && p.ToolCallStarted.GetNodeId() == capname.UserNodeID {
 				return nil
 			}
 		case *v1.Event_RunCompleted, *v1.Event_RunFailed:

@@ -10,7 +10,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/policy"
 	"yanshi/internal/shard"
@@ -419,8 +418,8 @@ func (s *State) apply(e *v1.Event) error {
 		if m.GetInputId() != "" && m.GetAttempt() != 0 {
 			return fmt.Errorf("input id on a worker result for call %q", m.GetCallId())
 		}
-		if len(m.GetDirectAnswerText()) != 0 && (m.GetAttempt() != 0 || c.NodeID != askuser.NodeID ||
-			c.Call.GetCapability() != askuser.Capability || m.GetIsError() || m.GetFromCall() != "" ||
+		if len(m.GetDirectAnswerText()) != 0 && (m.GetAttempt() != 0 || c.NodeID != capname.UserNodeID ||
+			c.Call.GetCapability() != capname.AskUserCapability || m.GetIsError() || m.GetFromCall() != "" ||
 			m.GetCardAction() != nil || m.GetBackgrounded() != nil) {
 			return fmt.Errorf("direct answer text on an ineligible result for call %q", m.GetCallId())
 		}
@@ -448,7 +447,7 @@ func (s *State) apply(e *v1.Event) error {
 		}
 		// 卡片动作同样只由平台写入：它只出现在用户等回答时点卡片而得的 ask_user 回答里，这条回答必有输入 ID
 		// （由动作推导）。其他结果带上它，客户端会把没有执行过的动作显示为已选。
-		if (m.GetCardAction() != nil || hasCardAction(m.GetContent())) && (m.GetAttempt() != 0 || c.NodeID != askuser.NodeID || m.GetInputId() == "") {
+		if (m.GetCardAction() != nil || hasCardAction(m.GetContent())) && (m.GetAttempt() != 0 || c.NodeID != capname.UserNodeID || m.GetInputId() == "") {
 			return fmt.Errorf("card action in the result of call %q (%s)", m.GetCallId(), c.Call.GetCapability())
 		}
 		if err := s.checkCardAction(m.GetCardAction()); err != nil {
@@ -472,7 +471,7 @@ func (s *State) apply(e *v1.Event) error {
 			return err
 		}
 		c.Done = true
-		if m.GetAttempt() == 0 && c.NodeID == askuser.NodeID {
+		if m.GetAttempt() == 0 && c.NodeID == capname.UserNodeID {
 			r.Resume = true // 用户回答了提问
 		}
 		r.StalledTakeovers = 0

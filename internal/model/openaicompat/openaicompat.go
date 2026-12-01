@@ -216,9 +216,6 @@ func content(blocks []*v1.ContentBlock, allowMedia bool) any {
 			parts = append(parts, wirePart{Type: "text", Text: k.Text.GetText()})
 		case *v1.ContentBlock_UiContext:
 			parts = append(parts, wirePart{Type: "text", Text: model.UIContextText(k.UiContext)})
-		case *v1.ContentBlock_CardAction:
-			parts = append(parts, wirePart{Type: "text", Text: model.CardActionText(k.CardAction)})
-		// Card 不发给模型：卡片是模型自己经 show_card 写的，结果中另有一行说明（card.ResultText）。
 		case *v1.ContentBlock_Media:
 			if url := imageURL(k.Media); allowMedia && url != "" {
 				parts = append(parts, wirePart{Type: "image_url", ImageURL: &wireImageURL{URL: url}})

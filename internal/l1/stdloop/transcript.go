@@ -11,6 +11,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/capture"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/schedule"
@@ -50,7 +51,7 @@ func transcript(step decisionstep.Step) []model.Message {
 	}
 
 	if c := step.Compaction; c != nil {
-		out = append(out, model.Message{Role: model.RoleUser, Content: append(model.TextBlocks(summaryPrefix), c.GetSummary()...)})
+		out = append(out, model.Message{Role: model.RoleUser, Content: append(model.TextBlocks(summaryPrefix), card.ModelBlocks(c.GetSummary())...)})
 	}
 	// 当前 Run 的召回放在它的用户输入之前，而不是系统指令里：系统指令与工具定义保持不变，Run 内只在尾部追加，
 	// 前缀缓存才能命中。该输入已被压缩进摘要时，放在摘要之后。
@@ -100,7 +101,7 @@ func transcript(step decisionstep.Step) []model.Message {
 		case *v1.Event_AssistantMessage:
 			closePending()
 			content, tcs := modelVisible(p.AssistantMessage)
-			out = append(out, model.Message{Role: model.RoleAssistant, Content: content, ToolCalls: tcs})
+			out = append(out, model.Message{Role: model.RoleAssistant, Content: card.ModelBlocks(content), ToolCalls: tcs})
 			for _, tc := range tcs {
 				pending = append(pending, tc.GetCallId())
 				calls = append(calls, tc.GetCallId())
@@ -141,7 +142,7 @@ func modelVisible(m *v1.AssistantMessage) ([]*v1.ContentBlock, []*v1.ToolCall) {
 // inputBlocks 是一条输入在模型上下文中的内容（model.InputBlocks）。后台调用的了结带着设备返回的内容，与调用结果一样
 // 截断到 maxToolResult（ADR-0035）。
 func inputBlocks(input []*v1.ContentBlock, fromCall string, maxToolResult int) []*v1.ContentBlock {
-	blocks := model.InputBlocks(truncateInput(input, maxToolResult))
+	blocks := card.ModelBlocks(model.InputBlocks(truncateInput(input, maxToolResult)))
 	if fromCall != "" {
 		blocks = append(slices.Clip(blocks), model.TextBlocks(callhistory.FromCallNote)...)
 	}
@@ -171,7 +172,7 @@ func deferUser(out, deferred *[]model.Message, pending []string, input []*v1.Con
 func toolMessage(m *v1.ToolResult, maxTokens int) model.Message {
 	// 以展开后的文本计算预算，按完整旁听片段截断。
 	blocks := m.GetContent()
-	content := model.TruncateToolResult(blocks, model.ExpandCaptures(blocks, capture.CaptureText), maxTokens)
+	content := model.TruncateToolResult(blocks, card.ModelBlocks(model.ExpandCaptures(blocks, capture.CaptureText)), maxTokens)
 	if m.GetIsError() {
 		content = append(model.TextBlocks("[error] "), content...)
 	}

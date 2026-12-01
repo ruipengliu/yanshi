@@ -3,6 +3,7 @@ package stdloop
 import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/l1/callhistory"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
 )
@@ -36,7 +37,7 @@ func eventTokens(e *v1.Event, maxToolResult int, zones map[string]string) int {
 		}
 	case *v1.Event_AssistantMessage:
 		m := p.AssistantMessage
-		return model.EstimateMessage(model.Message{Content: m.GetContent(), ToolCalls: m.GetToolCalls()})
+		return model.EstimateMessage(model.Message{Content: card.ModelBlocks(m.GetContent()), ToolCalls: m.GetToolCalls()})
 	case *v1.Event_ToolResult:
 		return model.EstimateMessage(toolMessage(p.ToolResult, maxToolResult))
 	}

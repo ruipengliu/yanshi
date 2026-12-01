@@ -18,14 +18,15 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentview"
 	"yanshi/internal/artifact"
-	"yanshi/internal/askuser"
 	"yanshi/internal/auth"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/consent"
 	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/inputindex"
 	"yanshi/internal/interaction"
+	"yanshi/internal/interactionwire"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/memory"
 	"yanshi/internal/metrics"
@@ -59,7 +60,8 @@ type AgentAccess interface {
 }
 
 type Service struct {
-	Policy *policy.Evaluator
+	InteractionView InteractionView
+	Policy          *policy.Evaluator
 	// CapabilityScope 由受信目录提供当前已授权的精确能力版本。
 	CapabilityScope func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)
 	Tracer          *tracing.Tracer
@@ -582,7 +584,8 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 	if fromCall != "" && callFact == nil && callStartedID == "" {
 		return nil, fmt.Errorf("%w: call %s is not active", ErrConflict, fromCall)
 	}
-	// 先按不可变的卡片事件补齐显示文字供审核；决策中仍须重验，因为失效集合可能改变。
+	// 解析并审核将要追加的输入。决策重算只复查这份输入绑定的持久交互。
+	checkedCardSeq := cardRow.OpenedSeq
 	input, err = s.cardAction(ctx, st, cardRow, input)
 	if err != nil {
 		return nil, err
@@ -622,10 +625,13 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 		if fromCall != "" && (st.ActiveCall == nil || st.ActiveCall.ID != fromCall) {
 			return session.Decision{}, fmt.Errorf("%w: call %s is not active", ErrConflict, fromCall)
 		}
-		// 核验必须位于去重之后、每次决策之内：重答可能刚在另一个请求中使卡片失效。
-		checkedInput, err := s.cardAction(ctx, st, cardRow, input)
-		if err != nil {
-			return session.Decision{}, err
+		if cardKey != "" {
+			if cardRow.InvalidatedSeq != 0 {
+				return session.Decision{}, fmt.Errorf("%w: card action: superseded_call", ErrConflict)
+			}
+			if cardRow.OpenedSeq == 0 || cardRow.OpenedSeq != checkedCardSeq {
+				return session.Decision{}, interaction.ErrNotReady
+			}
 		}
 		var events []*v1.Event
 		for _, c := range copies {
@@ -643,7 +649,7 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 				}
 			}
 			if waiting {
-				ev, err := typedAnswer(a, c, checkedInput)
+				ev, err := s.typedAnswer(ctx, st, a, c, input)
 				if err != nil {
 					return session.Decision{}, err
 				}
@@ -651,13 +657,16 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 				if fromCall != "" || delegated {
 					ev.GetToolResult().DirectAnswerText = nil
 				}
+				if err := s.reviewAnswer(ctx, st, ev.GetToolResult()); err != nil {
+					return session.Decision{}, err
+				}
 				res.Answered = c.Call.GetCallId()
 				events = append(events, ev)
 			} else {
-				events = append(events, &v1.Event{Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: a.ID, Input: checkedInput, InputId: inputID, FromCall: fromCall}}})
+				events = append(events, &v1.Event{Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: a.ID, Input: input, InputId: inputID, FromCall: fromCall}}})
 			}
 		} else {
-			request := &v1.RunRequested{Input: checkedInput, InputId: inputID, FromCall: fromCall}
+			request := &v1.RunRequested{Input: input, InputId: inputID, FromCall: fromCall}
 			events = append(events, s.newRunEvents(st, request)...)
 			res.RunID = request.GetRunId()
 		}
@@ -669,7 +678,7 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 			for _, e := range events {
 				if e.GetRunRequested() != nil || e.GetSteered() != nil || e.GetToolResult() != nil {
 					e.Envelope = &v1.EventEnvelope{BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(),
-						Provenance: from, ArtifactRefs: session.ArtifactRefs(checkedInput), CausalEventId: callFact.GetId()}
+						Provenance: from, ArtifactRefs: session.ArtifactRefs(input), CausalEventId: callFact.GetId()}
 				}
 			}
 		}
@@ -796,7 +805,7 @@ func (s *Service) cancelDispatched(ctx context.Context, endUser string, r *sessi
 		return nil
 	}
 	for _, c := range r.Calls {
-		if c.Dispatched() && c.NodeID != askuser.NodeID {
+		if c.Dispatched() && c.NodeID != capname.UserNodeID {
 			if err := s.Nodes.Cancel(ctx, endUser, c.NodeID, c.Call.GetCallId()); err != nil {
 				return err
 			}
@@ -864,7 +873,7 @@ func (s *Service) duplicateInput(ctx context.Context, st *session.State, inputID
 // pendingQuestion 返回 Run 中等待回答的 ask_user 提问；callID 为空时返回第一个。
 func pendingQuestion(r *session.Run, callID string) *session.Call {
 	for _, c := range r.Calls {
-		if c.Dispatched() && c.NodeID == askuser.NodeID && (callID == "" || c.Call.GetCallId() == callID) {
+		if c.Dispatched() && c.NodeID == capname.UserNodeID && (callID == "" || c.Call.GetCallId() == callID) {
 			return c
 		}
 	}
@@ -874,18 +883,14 @@ func pendingQuestion(r *session.Run, callID string) *session.Call {
 // history 返回调用在本 Session 中的记录（可能已回答、已决定或随 Run 结束）：重复的回答与决定据此返回 conflict 而不是
 // not found。Run 已移出投影时读日志，这条路径只在重复请求时走到。
 func (s *Service) history(ctx context.Context, st *session.State, callID string) (session.CallHistory, error) {
-	return s.Store.HistoryCall(ctx, st, callID, askuser.Capability)
+	return s.Store.HistoryCall(ctx, st, callID, capname.AskUserCapability)
 }
 
 // typedAnswer 把用户在对话中直接输入的内容作为对提问的回答：文字为回答文字，其余内容块（图片等）随附。
 // 输入中的卡片动作（已由 cardAction 核对、规范化）另记在结果的 card_action 中：这条输入不会写成 RunRequested 或
 // Steered，客户端只能从这里得知该动作已执行（docs/design/cards.md §5）。
-func typedAnswer(r *session.Run, c *session.Call, input []*v1.ContentBlock) (*v1.Event, error) {
-	q, err := askuser.Parse(c.Call.GetArgumentsJson())
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
-	}
-	a := &askuser.Answer{Text: strings.TrimSpace(model.Text(input))}
+func (s *Service) typedAnswer(ctx context.Context, st *session.State, r *session.Run, c *session.Call, input []*v1.ContentBlock) (*v1.Event, error) {
+	a := &interactionwire.Answer{Text: strings.TrimSpace(model.Text(input))}
 	var extra []*v1.ContentBlock
 	var action *v1.CardAction
 	for _, b := range input {
@@ -895,7 +900,10 @@ func typedAnswer(r *session.Run, c *session.Call, input []*v1.ContentBlock) (*v1
 		}
 		if ca != nil && a.Text == "" {
 			// 等回答时点了卡片上的动作：动作作为回答文字。
-			a.Text = model.CardActionText(ca)
+			if s.InteractionView.ActionText == nil {
+				return nil, ErrExecutionConfiguration
+			}
+			a.Text = s.InteractionView.ActionText(proto.CloneOf(ca))
 			continue
 		}
 		if b.GetText() == nil {
@@ -903,12 +911,13 @@ func typedAnswer(r *session.Run, c *session.Call, input []*v1.ContentBlock) (*v1
 		}
 	}
 	if a.Text == "" {
-		a.Text = "（见附件）"
+		a.Text = s.InteractionView.AttachmentAnswer
 	}
-	if err := q.Check(a); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+	text, err := s.renderAnswer(ctx, st, c, a)
+	if err != nil {
+		return nil, err
 	}
-	ev := session.ExternalResult(r.ID, c.Call.GetCallId(), askuser.Result(q, a, extra...), false)
+	ev := session.ExternalResult(r.ID, c.Call.GetCallId(), append(model.TextBlocks(text), extra...), false)
 	ev.GetToolResult().CardAction = action
 	if action == nil {
 		for _, b := range input {
@@ -922,13 +931,13 @@ func typedAnswer(r *session.Run, c *session.Call, input []*v1.ContentBlock) (*v1
 
 // Answer 记录用户在界面上对 ask_user 提问的回答（点选、填写或文字），作为该调用的结果写入日志并唤醒
 // Session（ADR-0025）。回答不合法返回 ErrInvalid；提问已被回答、超时或随 Run 结束时返回 ErrConflict。
-func (s *Service) Answer(ctx context.Context, sessionID, callID string, a *askuser.Answer) error {
+func (s *Service) Answer(ctx context.Context, sessionID, callID string, a *interactionwire.Answer) error {
 	st, err := s.Load(ctx, sessionID)
 	if err != nil {
 		return err
 	}
 	// 选项是模型给出的、已在输出时检查；用户输入的文字与填写的值按输入检查（ADR-0021）。
-	if text := a.Moderated(); text != "" {
+	if text := answerUserText(a); text != "" {
 		if err := s.moderateInput(ctx, st, model.TextBlocks(text)); err != nil {
 			return err
 		}
@@ -963,16 +972,16 @@ func (s *Service) Answer(ctx context.Context, sessionID, callID string, a *askus
 		if !waiting {
 			return session.Decision{}, fmt.Errorf("%w: question %s is no longer waiting for an answer", ErrConflict, callID)
 		}
-		q, err := askuser.Parse(c.Call.GetArgumentsJson())
+		text, err := s.renderAnswer(ctx, st, c, a)
 		if err != nil {
-			return session.Decision{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+			return session.Decision{}, err
 		}
-		if err := q.Check(a); err != nil {
-			return session.Decision{}, fmt.Errorf("%w: %v", ErrInvalid, err)
-		}
-		ev := session.ExternalResult(r.ID, c.Call.GetCallId(), askuser.Result(q, a), false)
+		ev := session.ExternalResult(r.ID, c.Call.GetCallId(), model.TextBlocks(text), false)
 		if strings.TrimSpace(a.Text) != "" {
 			ev.GetToolResult().DirectAnswerText = []string{a.Text}
+		}
+		if err := s.reviewAnswer(ctx, st, ev.GetToolResult()); err != nil {
+			return session.Decision{}, err
 		}
 		return session.Decision{Events: []*v1.Event{ev}, Wake: true}, nil
 	}))

@@ -6,8 +6,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
 	"yanshi/internal/call/callapi"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
 )
@@ -18,8 +18,8 @@ func TestRunSeedOmitsNonQuestionArguments(t *testing.T) {
 	st := &session.State{Runs: []*session.Run{{ID: "run", Calls: []*session.Call{
 		{NodeID: "device", StartedAttempts: []uint32{1},
 			Call: &v1.ToolCall{CallId: "device", Capability: "read_file", ArgumentsJson: `{"path":"private"}`}},
-		{NodeID: askuser.NodeID, StartedAttempts: []uint32{1},
-			Call: &v1.ToolCall{CallId: "ask", Capability: askuser.Capability, ArgumentsJson: questionParams}},
+		{NodeID: capname.UserNodeID, StartedAttempts: []uint32{1},
+			Call: &v1.ToolCall{CallId: "ask", Capability: capname.AskUserCapability, ArgumentsJson: questionParams}},
 		{Approval: &session.Approval{Summary: "待确认"}, Call: &v1.ToolCall{CallId: "approval"}},
 	}}}}
 	seed := runSeed(st)
@@ -30,7 +30,7 @@ func TestRunSeedOmitsNonQuestionArguments(t *testing.T) {
 	for _, pending := range seed.Calls {
 		switch pending.ID {
 		case "ask":
-			question = pending.Arguments == questionParams && pending.NodeID == askuser.NodeID
+			question = pending.Arguments == questionParams && pending.NodeID == capname.UserNodeID
 		case "approval":
 			approval = pending.AwaitingApproval && pending.ApprovalSummary == "待确认" && pending.Arguments == ""
 		default:
@@ -59,7 +59,7 @@ func TestCallObserverReceivesOnlyProgressFields(t *testing.T) {
 		RunId: "run", Content: model.TextBlocks("进展"), LoopState: []byte("private"), LoopStateVersion: "private",
 		ToolCalls: []*v1.ToolCall{
 			{CallId: "device", Capability: "read_file", ArgumentsJson: `{"path":"private"}`},
-			{CallId: "ask", Capability: askuser.Capability, ArgumentsJson: questionParams, SourceBoundArgumentsJson: "private"},
+			{CallId: "ask", Capability: capname.AskUserCapability, ArgumentsJson: questionParams, SourceBoundArgumentsJson: "private"},
 		},
 	}}}
 	// 通话来源的回答可能绕过端侧 feed 的投影，以便 L0 读取因果回执。
@@ -74,7 +74,7 @@ func TestCallObserverReceivesOnlyProgressFields(t *testing.T) {
 	want := []*v1.Event{
 		{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{
 			RunId: "run", Content: model.TextBlocks("进展"),
-			ToolCalls: []*v1.ToolCall{{CallId: "ask", Capability: askuser.Capability, ArgumentsJson: questionParams}},
+			ToolCalls: []*v1.ToolCall{{CallId: "ask", Capability: capname.AskUserCapability, ArgumentsJson: questionParams}},
 		}}},
 		{Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{RunId: "run", CallId: "ask"}}},
 	}

@@ -397,7 +397,7 @@ message AdapterCapabilitySpec {
    - **`internal/sandbox`**：控制器 Ledger 接入 `adapter` 统一抽象，实现按提供方操作句柄查询对账与进程组强杀取消。
    - **`internal/mcpcap`**：将目录发现与实际工具执行拆离，执行器迁入独立 `adapter` 进程角色独占外部凭据；MCP 配置显式声明三能力（未声明默认 `NONE`，`CallTool` 请求元信息不充当去重保证）。
    - **`internal/delegation`**：升级为子执行意图，子 `session_id` 由 `effect_id` 确定性派生实现幂等创建，创建时固化交集权限上界，显式 `artifact_refs` 交接并继承来源与污点标签。
-   - **`internal/askuser` 与 `internal/card`**：收口到 `interaction` 包与 `interactions` 表，提供载荷不透明的通用交互等待与持久跨端防重；表单结构与卡片渲染迁至 L1/L2。
+   - **卡片与问答**：`interaction` 包与 `interactions` 表提供通用等待和持久跨端防重。L1 的 `internal/l1/askuser` 与 `internal/l1/card` 持有入口 A 表单结构和模型文案。
    - **`internal/outbox` 与 `internal/service/input_status.go`**：Outbox 新增 `effect_unknown`、`effect_reconciled`、`effect_reconciled_after_close`、`interaction_pending` 信封；对外契约将物理 `shard` 抽象为不透明分区句柄与绑定范围的恢复令牌，多分区发现及 A5 `ErrEpoch` 自动恢复下沉到 L1 Outbox SDK（保留旧 `/v1/outbox` 游标兼容）。输入状态查询改读 `input_acceptances` 与效果因果边，消除 4096 条日志扫描上限。
 
 ---
@@ -442,10 +442,10 @@ message AdapterCapabilitySpec {
 |---|---|---|---|
 | `internal/memory` + `internal/consent` | 泛化 `consent`（去除 `health` 硬编码）；保留同身份域 `Grant`、访问审计与先封访问再追踪清除 | 6 类固定 Schema、健康词表、替换历史与 pgvector 自动召回迁至 L1 记忆组件或 L2 服务 | 过渡期入口 A 默认挂载兼容记忆组件并维持既有 HTTP 接口；全业务线迁出且双读等价核验无误后移除 L0 对 6 类 Schema 的依赖 |
 | `internal/capture` | 通用可信分段信封校验（来源推导、写前审核、绝对删除期限与擦除联动） | `StructuredPage`、5 分钟分片与中文页头页尾渲染模板迁至业务线适配器与 L2 | 过渡期 MCP 适配器保留 `attests_speakers` 转译为通用可信片段；业务线切换新信封后删除 `internal/capture` |
-| `internal/card` + `internal/askuser` | `interaction` 包（稳定交互 ID、持久防重、过期拒绝、外链拦截与 Redo 失效） | 卡片组件集与 `ask_user` 表单 Schema 迁至 L1/L2 UI SDK | 过渡期内置工具重写为构建在通用交互原语之上的 L1 适配工具；`event.proto` 旧字段标记弃用并保持 wire 兼容 |
+| `internal/l1/card` + `internal/l1/askuser` | 稳定交互 ID、响应权威、持久防重、期限、外链与工件校验、审核及 Redo 失效 | L1 提供入口 A 的工具、卡片 Schema、问答表单和模型文案，L2 与 UI SDK 持有业务渲染 | v1 投影兼容旧端，首批弃用 `ContentBlock.card`、`ContentBlock.card_action` 和 `ToolResult.card_action` |
 | AgentDef、发布配置和单次调用 | `biz_version` 染色、固化权限交集上界、无状态模型流网关 | `internal/l1/agentdef` 与 `internal/l1/release` 负责加载和灰度分流，`internal/l1/oneshot` 负责模板、Schema 校验与修复 | 在途执行固定旧版，仅在显式安全点接受 `StateMigrated` 迁移；旧配置加载器在无旧流量并经观察窗口后撤除 |
 | `internal/delegation` | 子会话身份、固化交集上界、`ByEndUser` 树级预算、级联取消与显式 `artifact_refs` 交接 | `agent__*` 命名、全返并行、`background_after` 占位文案与文本正则扫工件迁至 L1/L2 | 入口 A 在 L1 保留 `agent__*` 拓扑封装；入口 B 直接以通用意图表达任意并行/竞速 DAG |
-| `internal/call`（编排部分）+ `internal/speech`（文本策略部分） | L0 保留 `internal/realtime` 与 `speech.Provider` 网关接入、凭据、配额计量、流代次、播放证据、三段取消与写前审核 | `run_task` 绑定、`RecentTurns`（20 轮/300 字）、`HoldFor` 后台策略、插播排队与中文播报文案；`Speakable` Markdown 清洗、600 字截断与 `Reply` 朗读选段迁至 L1/L2 | P3 入口 A 经同进程契约注入 `internal/l1/callorch`、`internal/l1/callhistory` 与 `internal/l1/readaloud`，维持语音 HTTP/WS 兼容。跨进程实时接口留待 P4 |
+| `internal/call`（编排部分）+ `internal/speech`（文本策略部分） | L0 保留 `internal/realtime` 与 `speech.Provider` 网关接入、凭据、配额计量、流代次、播放证据、三段取消与写前审核 | `run_task` 绑定、`RecentTurns`（20 轮/300 字）、`HoldFor` 后台策略、插播排队与中文播报文案；`Speakable` Markdown 清洗、600 字截断与 `Reply` 朗读选段迁至 L1/L2 | P3 入口 A 经同进程契约注入 `internal/l1/callorch`、`internal/l1/callhistory` 与 `internal/l1/readaloud`，维持语音 HTTP/WS 兼容。gRPC 跨进程实时接口另期交付 |
 | `internal/eval` | `internal/tracing`（补 `biz_version`/`exec_epoch`/`effect_id` 因果链）与确定性事件重放底座 | 业务评测集 `evals/`、Judge 打分器与质量基线迁至 L2 | 过渡期保留 `make eval` 守护入口 A 前缀缓存命中与回归，待入口 A 仓库边界重审（ADR-0072）时整体迁出 |
 
 ---
@@ -463,6 +463,8 @@ message AdapterCapabilitySpec {
 | **P2：纵深数据流、三态存储、树预算与 L1 三入口（20 步拔线）** | P1 | 1. 落地 `input_acceptances`（`0044`）、`summary_checkpoints` / `summary_dependencies`（`0045`）、`source_revocations`（`0046`）、`execution_budgets`（`0048`）及各一致性套件；<br>2. 落地 `policy` 污点格、`AuthorizeDisclosure` 六出口门控与定时/子任务固化继承；<br>3. `internal/runtime` 内置循环降格为无特权 L1 入口 A，交付 Go 入口 B 编排 SDK，升级入口 C 桥接并同步 `sdk/python`；<br>4. 完善摘要并发防复活与擦除/删除闭环 Quint 规约。 | `summary` 失效、树预算、`policy` 门控与入口 B/C SDK 可并行 | **门禁**：<br>- `make verify`（含擦除防复活与树预算规约）与完整 `make sim` 全绿；<br>- `make looptest-adapters` 全绿；`make eval` 验证入口 A 前缀缓存命中率无退化；<br>- **通过 20 步合成流程故障拔线验收矩阵**（含纯 L1 在无数据库、无 MCP/Provider 密钥环境启动验证）；<br>- **退场**：废弃从日志扫描 4096 条查询输入状态的路径与旧循环直调分支。 |
 | **P3：全 L1 模型流网关、实时流代次与通话打断切片（黄金路径 2）** | P1 + P2(模型/披露基础) | 1. `modelgw` 统一模型流网关（合入 `internal/extloop` 模型端点、单次调用的模型执行及 `internal/speech` 无状态 ASR/TTS 网关）；<br>2. `proto/yanshi/v1/node.proto` 与 `internal/live` / `internal/call` 实现流代次、`PlaybackAck`、旧代丢弃、300ms 聚合窗口与三段取消指标；<br>3. 抽离 `internal/call` 编排策略（`run_task` / `AgentDef.Call` 绑定、20 轮/300 字裁剪、20 秒后台阈值与硬编码文案）及 `internal/speech` 朗读文本策略（`Speakable`/600 字截断/`Reply`）至 L1/L2；<br>4. `internal/sandbox/k8s` 控制通道 PGID 强杀与断线续清；<br>5. 同步升级 `sdk/web`、`sdk/nodesdk`、`sdk/mobile`。 | 模型网关、沙箱 PGID 取消与三端 SDK 播放确认可并行 | **门禁**：<br>- `make check`、`make sim`、`cd sdk/web && pnpm test`、`make mobile` 全绿；<br>- **通过黄金路径 2**（乱序/断网/杀网关/独立播放器轨迹核对/三段延迟分位）；<br>- **退场**：废弃无代次语音下行、Call 固定 `run_task` 路径及 L0 内硬编码语音上下文与朗读裁剪策略。 |
 | **P4：通用交互、旧业务模块退场、Outbox SDK 与灰度收口** | P2 + P3 | 1. 落地 `interactions`（`0049`）替代 64 条滑窗；<br>2. 迁出或退场 `card`、`askuser`、`memory` 6 类 Schema、`capture` 渲染、`agentdef` / `release` / `oneshot` 模板与业务 `evals`；<br>3. 实施 ADR-0048 三方 A2A 适配器；<br>4. 交付不透明分区 Outbox L1 SDK（经单库→多库→单库 ABA 迁槽演练）；<br>5. 影子只读回放与小流量按新建 Session 启用，经两个发布窗口无旧流量后清理旧代码并重审 ADR-0072。 | 各旧模块退场与 Outbox SDK 可并行 | **门禁**：静态依赖门禁零违例；全套 `make check`、`make sim`、`make verify`、`make looptest-adapters`、双黄金路径与 20 步拔线验收全绿；回滚开关仅停新流量分发，严禁回滚到无法解读新日志的旧二进制。 |
+
+- **P4 实施附注**：P4-0 修复删除竞态与注销复扫。P4-1 落地交互和输入接受索引。P4-2 将卡片与问答迁入 L1 并提供 v1 兼容投影。P4-3 将记忆 Schema 和召回策略迁入 L1。P4-4 将旁听片段渲染迁入 L1。P4-5 迁移定义、灰度和单次调用，并提供受限的具名操作准入。P4-6 交付 A2A 出站适配器和故障演练。P4-7 交付不透明 Outbox v2 SDK 与双库 ABA 演练。P4-8 持久化模型调用控制与终止证据。P4-9 交付只读重放、独立评测入口、影子比较及新建 Session 分流。生产仍需完成小流量验证和两个发布窗口观察，满足退场条件后物理删除旧代码并重审 [ADR-0072](../adr/0072-kernel-only-repository.md)。gRPC 跨进程实时接口、A2A 入站及生产迁槽 CLI 另期交付。
 
 ### 9.2 三大可判真核心验收规范
 

@@ -3,10 +3,14 @@ package service
 import (
 	"context"
 	"fmt"
+	"maps"
+	"unicode/utf8"
+
+	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/card"
 	"yanshi/internal/interaction"
+	"yanshi/internal/interactionwire"
 	"yanshi/internal/session"
 )
 
@@ -27,15 +31,31 @@ func (s *Service) cardAction(ctx context.Context, st *session.State, row interac
 	if err != nil {
 		return nil, err
 	}
-	checked, err := card.CheckAction(c, a)
+	if s.InteractionView.CheckAction == nil {
+		return nil, ErrExecutionConfiguration
+	}
+	checked, err := s.InteractionView.CheckAction(proto.CloneOf(c), proto.CloneOf(a))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+		return nil, s.interactionError(ctx, st, err)
+	}
+	values := maps.Clone(a.GetValues())
+	maps.DeleteFunc(values, func(_ string, value string) bool { return value == "" })
+	// 业务校验只可决定动作是否合法与取哪个显示标签，不能替换本次消费的键或用户数据。
+	if checked == nil || checked.GetCardId() != a.GetCardId() || checked.GetCallId() != a.GetCallId() ||
+		checked.GetAction() != a.GetAction() || checked.GetSeq() != a.GetSeq() || !maps.Equal(checked.GetValues(), values) {
+		return nil, ErrInvalid
 	}
 	if row.OpenedSeq == 0 {
 		return nil, interaction.ErrNotReady
 	}
+	action := &v1.CardAction{
+		CardId: a.GetCardId(), CallId: a.GetCallId(), Action: a.GetAction(), Seq: a.GetSeq(), Label: checked.GetLabel(), Values: values,
+	}
+	if !utf8.ValidString(action.GetLabel()) || proto.Size(action) > interactionwire.MaxPayloadBytes {
+		return nil, ErrInvalid
+	}
 	out := append([]*v1.ContentBlock(nil), input...)
-	out[idx] = &v1.ContentBlock{Kind: &v1.ContentBlock_CardAction{CardAction: checked}}
+	out[idx] = &v1.ContentBlock{Kind: &v1.ContentBlock_CardAction{CardAction: action}}
 	return out, nil
 }
 
@@ -56,7 +76,7 @@ func cardActionID(input []*v1.ContentBlock) (string, int, error) {
 	if idx < 0 {
 		return "", -1, nil
 	}
-	return card.InputID(input[idx].GetCardAction()), idx, nil
+	return interactionwire.CardInputID(input[idx].GetCardAction()), idx, nil
 }
 
 // findCard 直接读取索引中的卡片版本。未知动作沿用旧客户端的卡片校验与状态码。
@@ -69,7 +89,7 @@ func (s *Service) findCard(ctx context.Context, st *session.State, openedSeq uin
 		if r == nil || r.GetCallId() != a.GetCallId() || r.GetAttempt() == 0 {
 			return nil
 		}
-		if c := card.Find(r.GetContent()); c != nil && c.GetCardId() == a.GetCardId() {
+		if c := interactionwire.Card(r.GetContent()); c != nil && c.GetCardId() == a.GetCardId() {
 			return c
 		}
 		return nil

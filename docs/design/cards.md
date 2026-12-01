@@ -1,10 +1,8 @@
 # 卡片
 
-> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：[多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md)、[工件](./m2-artifacts.md) · 契约：[`event.proto`](../../proto/yanshi/v1/event.proto) `Card`、`CardAction` · ADR-0032
->
-> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
-> - 下文 `show_card` 内置能力、固定组件集（`markdown`/`image`/`facts`/`list`/`field`/`buttons`）、字段校验及面向模型的 `"[卡片动作]..."` 提示文本均属**迁移前代码基线**，按新架构全部迁出 L0 内核，归 **L2 业务 UI Schema 与 L1/适配器** 演进，不得再向 L0 新增固定卡片组件。
-> - **L0 内核保留的唯一职责**：提供载荷不透明的**通用结构化交互原语**（稳定交互 ID、持久跨端防重与过期应答拒绝——消除短滑窗重放风险）、信封 `artifact_refs` 归属隔离及全外发出口（含卡片正文/URL）的 `data_labels` 与审核控制。
+依赖 [多端双工通道](./m3-duplex-channel.md)、[端侧 SDK](./m3-client-sdks.md) 与 [工件](./m2-artifacts.md)。兼容契约见 [ADR-0032](../adr/0032-cards-as-show-card-results.md) 和 [ADR-0077](../adr/0077-durable-interactions-and-input-acceptance.md)。
+
+`internal/l1/card` 与 `internal/l1/askuser` 持有入口 A 的卡片组件、表单 Schema、字段校验和模型文案。业务线可在 L2 独立演进 UI。L0 提供受控交互，负责主体、期限、持久防重、Redo 失效、大小、外链、工件归属和审核。[内核与业务线架构](./kernel-business-architecture.md)
 
 ## 1. 目的
 
@@ -39,8 +37,8 @@ Markdown 由客户端只渲染安全的子集：不执行 HTML，链接只允许
 
 `show_card` 是进程内的内置能力，在 AgentDef 白名单中写 `show_card`。模型以 JSON 给出卡片，`body` 的元素以 `type` 区分。平台的处理分三步：
 
-1. 校验参数：上限、ID 格式、图片归属、select 的初始值必须是选项之一。不合法时把错误交还模型改正。
-2. 校验通过后，把规范化的 `Card` 与一行说明（"已展示卡片 alarm（闹钟 07:00）"）作为调用结果写入日志。
+1. L1 校验组件上限、ID 和字段类型，并核对 select 初始值。不合法时把原有错误交还模型改正。
+2. L0 从实际输出提取媒体地址与待审文字，检查字节上限、工件归属及披露权限。通过后，把规范化的 `Card` 与一行说明（“已展示卡片 alarm（闹钟 07:00）”）作为调用结果写入日志。
 3. 客户端从事件流里的结果读出卡片并渲染（`Cards` / `CardOf`）。
 
 还有三点需要注意：
@@ -65,7 +63,7 @@ SDK 的方法分别是 `submitCardAction`（网页）、`SubmitCardAction`（Go 
 
 1. 由 `call_id` 和动作推导交互键，历史输入 ID 继续随兼容事件送达。同一动作只生效一次，重复点击返回 `duplicate`。其他动作仍可点击。
 2. Redo 与来源 Run 的未消费动作失效一同提交。已接受动作优先返回原回执。动作恰好回答待决问题时，一条结果事件同时消费动作和等待，并唤醒一次。[ADR-0077](../adr/0077-durable-interactions-and-input-acceptance.md)
-3. **按日志中的那一版卡片核对。** 有 `seq` 时只读那一条事件，否则扫描日志。动作必须是卡片上的按钮或可点选的列表项。字段只能是卡片声明过的，值要符合字段类型；按按钮时必填字段要填。
+3. **按日志中的那一版卡片核对。** 优先按交互开启序号读取，旧未知动作可按客户端 `seq` 查询或回扫历史。L1 对卡片内容做字段核对。动作必须是卡片上的按钮或可点选的列表项。字段只能是卡片声明过的，值要符合字段类型；按按钮时必填字段要填。
 4. **填写显示文字。** `label` 取自卡片，客户端提交的值被忽略。模型看到的是"[卡片动作] 用户在卡片 alarm 上选择了「好的」（动作 ok），填写：repeat=工作日"。
 5. **之后与普通输入相同。** 有进行中的 Run 时并入它；Run 正在等回答时作为回答；否则开启新 Run。内容安全检查覆盖填写的值，准入与配额也照常检查。
 
@@ -79,11 +77,15 @@ SDK 的方法分别是 `submitCardAction`（网页）、`SubmitCardAction`（Go 
 - **`ask_user` 的提问**以卡片样式渲染：问题是标题，选项是可点选的列表项（带说明与配图），字段与"提交"按钮在下方。回答走 `answer`，不是卡片动作。单选且没有字段时点选即提交；有字段时点选只是选中，由"提交"把选项、字段与文字一起发出。
 - **填写的值**：同一 Run 的后续消息会让客户端重建卡片，已填写的字段按卡片（`card_id` 与 `call_id`）保存、重建时恢复，提问的选择与填写同样。开关字段没有初始值时按关闭（`false`）提交。
 
+旧 WS、SSE、HTTP 和三端 SDK 继续读取和提交原 v1 载荷。`ContentBlock.card`（4）、`ContentBlock.card_action`（5）与 `ToolResult.card_action`（8）标记弃用，沿用原字段编号、名称和 JSON 形状。旧端继续以同一游标续传，并沿用 `/answers/{call}` 和动作提交的状态码。
+
+已授权的端侧可通过 `GET /v1/sessions/{id}/stream?event_view=interactions.v1` 读取通用交互的开启（46）与响应（47）。视图保留原序号、交互 ID、版本及开启期限。受控引用、信封、摘要、响应主体和作用域留在内部事件中。
+
 ## 6. 验证
 
 | 层 | 覆盖 |
 |---|---|
-| 单元测试 | `internal/card`：参数校验、动作核对、输入 ID；`internal/service`：核对、标签、去重、并入或开新 Run、等回答时作为回答（结果带规范化的动作、内容不变）；`session.Apply` 拒绝伪造的卡片与卡片动作；SDK 的 `cardActionOf` / `CardActionOf` 覆盖三处 |
+| 单元测试 | `internal/l1/card` 与 `internal/l1/askuser` 验证 Schema、选项和动作核对，`internal/interactionwire` 保留旧输入 ID；`internal/service`：核对、标签、去重、并入或开新 Run、等回答时作为回答（结果带规范化的动作、内容不变）；`session.Apply` 拒绝伪造的卡片与卡片动作；SDK 的 `cardActionOf` / `CardActionOf` 覆盖三处 |
 | 模拟测试 | 模型随机展示卡片（含不合法的参数、替换同一 ID，有时紧接着提问），客户端随机点按钮、连点两次、等回答时点卡片（`Cards`、`CardActions`、`CardDuplicates`、`CardAnswers`）。不变量：生效的卡片动作都能从记下它的事件读出，输入 ID 由它推导 |
 | 控制台场景 | "卡片"：展示、替换、点按钮、两台设备连点只生效一次；"等回答时点卡片"：动作作为回答、另一台设备显示为已选、再点为 duplicate |
 | 评测 | `card-*`：结构化结果用卡片展示、卡片动作驱动后续操作、需要等待时用 `ask_user` 而不是卡片 |

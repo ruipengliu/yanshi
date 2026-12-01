@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
@@ -23,7 +23,7 @@ func TestSelectEnvelope(t *testing.T) {
 	}
 	ask := func() *v1.Event {
 		e := assistant("r1", 1, "q")
-		e.GetAssistantMessage().ToolCalls[0].Capability = askuser.Capability
+		e.GetAssistantMessage().ToolCalls[0].Capability = capname.AskUserCapability
 		return e
 	}
 	cases := []struct {
@@ -35,7 +35,7 @@ func TestSelectEnvelope(t *testing.T) {
 	}{
 		{"completed", base(), completed("r1", 1), outbox.RunCompleted, "r1", ""},
 		{"failed", base(), failed("r1", 1), outbox.RunFailed, "r1", ""},
-		{"question", base(ask()), routed("r1", 1, "q", askuser.NodeID), outbox.Question, "r1", "q"},
+		{"question", base(ask()), routed("r1", 1, "q", capname.UserNodeID), outbox.Question, "r1", "q"},
 		{"approval", base(assistant("r1", 1, "c")), approvalReq("r1", 1, "c"), outbox.ApprovalRequested, "r1", "c"},
 		{"closed", base(completed("r1", 1)), closed(), outbox.SessionClosed, "", ""},
 		{"background result requests", bgPrefix(), bgRequested("r2", bgBlock("c1", BackgroundReasonResult)), outbox.BackgroundSettled, "r1", "c1"},
@@ -43,7 +43,7 @@ func TestSelectEnvelope(t *testing.T) {
 		{"background result steers", bgPrefix(requested("r2")), bgSteered("r2", bgBlock("c2", BackgroundReasonResult)), outbox.BackgroundSettled, "r1", "c2"},
 		{"background timeout steers", bgPrefix(requested("r2")), bgSteered("r2", bgBlock("c2", BackgroundReasonTimeout)), outbox.BackgroundSettled, "r1", "c2"},
 		{"background cancelled", bgPrefix(), bgCancelled("c3"), outbox.BackgroundSettled, "r1", "c3"},
-		{"takeover does not ask again", base(ask(), routed("r1", 1, "q", askuser.NodeID), attempt("r1", 2)), routed("r1", 2, "q", askuser.NodeID), "", "", ""},
+		{"takeover does not ask again", base(ask(), routed("r1", 1, "q", capname.UserNodeID), attempt("r1", 2)), routed("r1", 2, "q", capname.UserNodeID), "", "", ""},
 		{"other capability", base(assistant("r1", 1, "c")), routed("r1", 1, "c", "phone"), "", "", ""},
 		{"wrong question route", base(ask()), routed("r1", 1, "q", "phone"), "", "", ""},
 		{"unstarted question", base(), ask(), "", "", ""},

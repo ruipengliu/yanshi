@@ -4,8 +4,8 @@ import (
 	"errors"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
 	"yanshi/internal/call/callapi"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/feed"
 	"yanshi/internal/live"
 	"yanshi/internal/service"
@@ -24,8 +24,8 @@ func runSeed(st *session.State) callapi.RunSeed {
 		case call.AwaitingApproval():
 			pending.AwaitingApproval = true
 			pending.ApprovalSummary = call.Approval.Summary
-		case call.NodeID == askuser.NodeID && call.Dispatched():
-			pending.NodeID = askuser.NodeID
+		case call.NodeID == capname.UserNodeID && call.Dispatched():
+			pending.NodeID = capname.UserNodeID
 			pending.Arguments = call.Call.GetArgumentsJson()
 		default:
 			continue

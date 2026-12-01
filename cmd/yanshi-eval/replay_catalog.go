@@ -8,6 +8,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentview"
 	"yanshi/internal/capability"
+	"yanshi/internal/l1/askuser"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
 	"yanshi/internal/node"
@@ -55,7 +56,8 @@ func (f *catalogFacts) tools(ctx context.Context, st *session.State, def *agentv
 	}
 	catalog := &capability.Catalog{
 		Local: capability.NewRegistry(local...), Nodes: f.Nodes, Agents: f.Agents, MCP: f.MCP,
-		DefaultTimeout: f.DefaultTimeout, AskTimeout: f.AskTimeout,
+		UserTools:      map[string]capability.UserTool{askuser.Capability: askuser.Tool()},
+		DefaultTimeout: f.DefaultTimeout, UserTimeout: f.AskTimeout,
 	}
 	if sb := f.Sandbox; sb != nil {
 		catalog.Sandbox = &capability.SandboxTools{Specs: sb.Specs, NodeID: func(string) string { return sb.NodeID }}

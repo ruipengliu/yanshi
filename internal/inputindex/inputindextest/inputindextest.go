@@ -10,8 +10,8 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/card"
 	"yanshi/internal/inputindex"
+	"yanshi/internal/interactionwire"
 )
 
 func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
@@ -28,7 +28,7 @@ func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
 		{Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: "r1", InputId: "steer"}}},
 		{Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{RunId: "r1", InputId: "answer", CallId: "call"}}},
 		{Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{RunId: "r1", InputId: "card-answer", CardAction: action}}},
-		{Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: "r1", InputId: card.InputID(action),
+		{Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: "r1", InputId: interactionwire.CardInputID(action),
 			Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_CardAction{CardAction: action}}}}}},
 		{Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: "r1", InputId: "background", FromCall: "remote"}}},
 		{Payload: run("r2", "dup")},
@@ -93,7 +93,7 @@ func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
 		if row := lookup("later", 8, 1)[0]; row.CausalRootSeq != 7 || row.Kind != "steered" {
 			t.Fatalf("steer = %+v", row)
 		}
-		for _, id := range []string{"card-answer", card.InputID(action), "background", "missing"} {
+		for _, id := range []string{"card-answer", interactionwire.CardInputID(action), "background", "missing"} {
 			lookup(id, 8, 0)
 		}
 		must(s.IndexAppend(ctx, other, 0, events[:1]))

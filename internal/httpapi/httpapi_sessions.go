@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	"yanshi/internal/askuser"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/delegation"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
@@ -155,7 +155,7 @@ func (s *Server) waitingCall(r *http.Request, endUser string, c *session.Call) *
 	case c.Dispatched() && delegation.IsNode(c.NodeID):
 		return &waitingView{Kind: "agent", CallID: c.Call.GetCallId(), Capability: c.Call.GetCapability(),
 			SessionID: delegation.ChildSession(c.NodeID), Deadline: c.Deadline}
-	case c.Dispatched() && c.NodeID == askuser.NodeID:
+	case c.Dispatched() && c.NodeID == capname.UserNodeID:
 		return &waitingView{Kind: "question", CallID: c.Call.GetCallId(), Capability: c.Call.GetCapability(), Deadline: c.Deadline}
 	case c.Dispatched():
 		v := &waitingView{Kind: "node", CallID: c.Call.GetCallId(), Capability: c.Call.GetCapability(),

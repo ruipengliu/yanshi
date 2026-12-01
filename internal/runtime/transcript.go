@@ -30,7 +30,12 @@ type CallRendering struct {
 // HistoryRendering 为历史事实提供模型可见文本。
 type HistoryRendering struct {
 	CallRendering
-	CaptureText model.CaptureFormatter
+	CaptureText    model.CaptureFormatter
+	CardActionText func(*v1.CardAction) string
+}
+
+func (r HistoryRendering) blocks(blocks []*v1.ContentBlock) []*v1.ContentBlock {
+	return model.ExpandCardActions(blocks, r.CardActionText)
 }
 
 // Transcript 把 Session 历史转换为模型上下文。
@@ -79,7 +84,7 @@ func transcript(st *session.State, maxToolResult int, through uint64, rendering 
 	}
 
 	if c := st.Compaction; c != nil {
-		out = append(out, model.Message{Role: model.RoleUser, Content: append(model.TextBlocks(summaryPrefix), c.GetSummary()...)})
+		out = append(out, model.Message{Role: model.RoleUser, Content: append(model.TextBlocks(summaryPrefix), render.blocks(c.GetSummary())...)})
 	}
 	// 当前 Run 的召回放在它的用户输入之前，而不是系统指令里：系统指令与工具定义保持不变，Run 内只在尾部追加，
 	// 前缀缓存才能命中。该输入已被压缩进摘要时，放在摘要之后。
@@ -119,9 +124,9 @@ func transcript(st *session.State, maxToolResult int, through uint64, rendering 
 				deferUser(&out, &deferred, pending, recall)
 				placed = true
 			}
-			deferUser(&out, &deferred, pending, scheduledInputBlocks(st, e, maxToolResult, call))
+			deferUser(&out, &deferred, pending, scheduledInputBlocks(st, e, maxToolResult, render))
 		case *v1.Event_Steered:
-			deferUser(&out, &deferred, pending, inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult, call.InputNote))
+			deferUser(&out, &deferred, pending, inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult, render))
 		case *v1.Event_BackgroundCancelled:
 			// 与插话一样是一条用户消息：调用进行中时推迟到结果之后（ADR-0035）。
 			deferUser(&out, &deferred, pending, model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled)))
@@ -141,14 +146,14 @@ func transcript(st *session.State, maxToolResult int, through uint64, rendering 
 		case *v1.Event_AssistantMessage:
 			closePending()
 			content, tcs := modelVisible(p.AssistantMessage)
-			out = append(out, model.Message{Role: model.RoleAssistant, Content: content, ToolCalls: tcs})
+			out = append(out, model.Message{Role: model.RoleAssistant, Content: render.blocks(content), ToolCalls: tcs})
 			for _, tc := range tcs {
 				pending = append(pending, tc.GetCallId())
 				calls = append(calls, tc.GetCallId())
 			}
 		case *v1.Event_ToolResult:
 			m := p.ToolResult
-			message, err := toolMessage(m, maxToolResult, render.CaptureText)
+			message, err := toolMessage(m, maxToolResult, render)
 			if err != nil {
 				return nil, err
 			}
@@ -209,10 +214,10 @@ func modelVisible(m *v1.AssistantMessage) ([]*v1.ContentBlock, []*v1.ToolCall) {
 
 // inputBlocks 是一条输入在模型上下文中的内容（model.InputBlocks）。后台调用的了结带着设备返回的内容，与调用结果一样
 // 截断到 maxToolResult（ADR-0035）。
-func inputBlocks(input []*v1.ContentBlock, fromCall string, maxToolResult int, note string) []*v1.ContentBlock {
-	blocks := model.InputBlocks(truncateInput(input, maxToolResult))
-	if fromCall != "" && note != "" {
-		blocks = append(slices.Clip(blocks), model.TextBlocks(note)...)
+func inputBlocks(input []*v1.ContentBlock, fromCall string, maxToolResult int, render HistoryRendering) []*v1.ContentBlock {
+	blocks := render.blocks(model.InputBlocks(truncateInput(input, maxToolResult)))
+	if fromCall != "" && render.InputNote != "" {
+		blocks = append(slices.Clip(blocks), model.TextBlocks(render.InputNote)...)
 	}
 	return blocks
 }
@@ -257,16 +262,16 @@ func expandCaptureBlocks(blocks []*v1.ContentBlock, formatter model.CaptureForma
 	return expanded, nil
 }
 
-func toolResultBlocks(blocks []*v1.ContentBlock, maxTokens int, formatter model.CaptureFormatter) ([]*v1.ContentBlock, error) {
-	expanded, err := expandCaptureBlocks(blocks, formatter)
+func toolResultBlocks(blocks []*v1.ContentBlock, maxTokens int, render HistoryRendering) ([]*v1.ContentBlock, error) {
+	expanded, err := expandCaptureBlocks(blocks, render.CaptureText)
 	if err != nil {
 		return nil, err
 	}
-	return model.TruncateToolResult(blocks, expanded, maxTokens), nil
+	return model.TruncateToolResult(blocks, render.blocks(expanded), maxTokens), nil
 }
 
-func toolMessage(m *v1.ToolResult, maxTokens int, formatter model.CaptureFormatter) (model.Message, error) {
-	content, err := toolResultBlocks(m.GetContent(), maxTokens, formatter)
+func toolMessage(m *v1.ToolResult, maxTokens int, render HistoryRendering) (model.Message, error) {
+	content, err := toolResultBlocks(m.GetContent(), maxTokens, render)
 	if err != nil {
 		return model.Message{}, err
 	}
@@ -277,9 +282,9 @@ func toolMessage(m *v1.ToolResult, maxTokens int, formatter model.CaptureFormatt
 }
 
 // scheduledInputBlocks 用事件时间作显示参照，避免跨年后改变旧 Run 的请求前缀。
-func scheduledInputBlocks(st *session.State, e *v1.Event, maxToolResult int, call CallRendering) []*v1.ContentBlock {
+func scheduledInputBlocks(st *session.State, e *v1.Event, maxToolResult int, render HistoryRendering) []*v1.ContentBlock {
 	m := e.GetRunRequested()
-	blocks := inputBlocks(m.GetInput(), m.GetFromCall(), maxToolResult, call.InputNote)
+	blocks := inputBlocks(m.GetInput(), m.GetFromCall(), maxToolResult, render)
 	if mark := m.GetSchedule(); mark != nil {
 		var loc *time.Location
 		if st != nil {

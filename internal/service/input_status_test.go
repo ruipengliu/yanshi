@@ -12,7 +12,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
-	"yanshi/internal/askuser"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/inputindex"
@@ -90,6 +90,7 @@ func TestDelegatedInputReceipt(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			s, _, parent := scheduleService(t, "UTC")
+			s.InteractionView = legacyInteractionView
 			const callID, questionID = "delegate-call", "question"
 			sid, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a",
 				Parent: &v1.ParentRef{SessionId: parent, RunId: "parent-run", CallId: callID},
@@ -113,11 +114,11 @@ func TestDelegatedInputReceipt(t *testing.T) {
 				err := s.Store.Commit(ctx, st,
 					&v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: runID, Attempt: 1}}},
 					&v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: runID, Attempt: 1,
-						ToolCalls: []*v1.ToolCall{{CallId: questionID, Capability: askuser.Capability,
+						ToolCalls: []*v1.ToolCall{{CallId: questionID, Capability: capname.AskUserCapability,
 							ArgumentsJson: `{"question":"是否继续？"}`}},
 					}}},
 					&v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{RunId: runID, Attempt: 1,
-						CallId: questionID, NodeId: askuser.NodeID,
+						CallId: questionID, NodeId: capname.UserNodeID,
 					}}},
 				)
 				if err != nil {

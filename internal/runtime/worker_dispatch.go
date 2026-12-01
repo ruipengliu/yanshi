@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
+
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/delegation"
 	"yanshi/internal/model"
@@ -21,7 +21,7 @@ import (
 // 重复投递是安全的：Node SDK 以 call_id 去重。
 func (w *Worker) awaitDispatched(ctx context.Context, r *session.Run, c *session.Call) error {
 	id := c.Call.GetCallId()
-	if c.NodeID == askuser.NodeID {
+	if c.NodeID == capname.UserNodeID {
 		// 提问不经 Inbox（ADR-0025）：回答由用户经 Service 写入，这里只等待或超时。
 		if !w.now().Before(c.Deadline) {
 			return w.commit(ctx, w.toolResult(r, id, model.TextBlocks("timed out: the user did not answer the question in time"), true))
