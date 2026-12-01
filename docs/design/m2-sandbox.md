@@ -66,6 +66,7 @@ Worker ──Dispatch(sbx_X)──▶ Inbox[sbx_X] + 沙箱队列.Enqueue(sbx_X)
 
 - **每个沙箱一个 Pod**，名称是沙箱 ID 的摘要（`sbx-<24 位十六进制>`，原 ID 记在注解 `yanshi.io/sandbox-id`）；`runtimeClassName` 来自 `-sandbox-runtime-class`（默认 `gvisor`，有 KVM 的部署可配 `kata`）。安全配置与 Docker 实现对齐，并满足 Pod Security 的 restricted：非 root、`allowPrivilegeEscalation: false`、丢弃全部 capability、`seccompProfile: RuntimeDefault`、只读根文件系统 + `/tmp` 内存卷、CPU 与内存的请求等于上限、不挂载 ServiceAccount 令牌、不注入服务地址。进程数上限没有 Pod 级字段，由沙箱节点池 kubelet 的 `podPidsLimit` 设置。
 - **工作区**：运行期间是 emptyDir。`Stop` 把工作区打包流式写入对象存储（与工件共用，键 `sbxws_<摘要>`）后删除 Pod；`Ensure` 创建 Pod 后解包恢复，再给 Pod 打上注解 `yanshi.io/restored`。没有这个注解的 Pod（恢复中途失败）不打包，以免残缺的工作区覆盖上一次的保存；对象存储的写入是原子的，打包失败时上一次的保存不变。
+- **迟到归档**：空闲回收在 `Stop` 返回后复查 Session 墓碑，查到删除后再次销毁归档和活跃记录。若对象存储在客户端 `Put` 超时且复查清理完毕后才提交，或归档在 Janitor 最后一轮 `Destroy` 后提交、控制器在复查前崩溃，仍可能留下对象。后续可将 `sandbox_activity` 改为带租约的认领记录，让接管者补做复查与清理，或对近期墓碑在短宽限后再执行一次 `Destroy`。两项方案均留待后续评估。
 - **上限**：`-sandbox-workspace-limit-mb`（默认 1024，按打包后的大小）。超过时 `Stop` 返回 `sandbox.ErrWorkspaceTooLarge`、不删除 Pod，并给 Pod 打上 `yanshi.io/oversize`；控制器的空闲回收重新记一次活跃、稍后再试；此后每次执行的 stderr 末尾提示模型删除不需要的文件。emptyDir 的硬上限是两倍，超过时 kubelet 驱逐 Pod。
 - **Pod 在 Stop 之外消失**（驱逐、节点故障）：下次 `Ensure` 重建并恢复上一次保存的工作区，其后的改动丢失。这与 Docker 命名卷不同（容器崩溃不丢工作区），是不依赖动态卷供应的代价（ADR-0053 第 6 条）。
 - **网络**：沙箱命名空间的 deny-all NetworkPolicy（`deploy/k8s/sandbox`）。构造 Provider 时检查它存在（选中全部 Pod、Ingress 与 Egress、没有规则），否则 serve 拒绝启动。

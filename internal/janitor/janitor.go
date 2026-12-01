@@ -349,26 +349,31 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 	if err != nil {
 		return err
 	}
+	endUser, businessLine := st.Created.GetEndUser(), st.Created.GetBusinessLine()
 	for _, id := range nodes {
-		info, err := j.Nodes.Get(ctx, st.Created.GetEndUser(), id)
+		info, err := j.Nodes.Get(ctx, endUser, id)
 		if errors.Is(err, node.ErrNotFound) {
 			continue // Node 已随 EndUser 注销而删除
 		} else if err != nil {
 			return err
 		}
-		if info.Scope.BusinessLine != st.Created.GetBusinessLine() {
+		if info.Scope.BusinessLine != businessLine {
 			continue // 删除后同名 Node 已在另一业务线登记，不向新 Scope 投递旧调用。
 		}
 		inv := ForgetInvoke(sid)
-		if err := j.Inbox.Put(ctx, st.Created.GetEndUser(), id, inv); err != nil {
+		if err := j.Inbox.Put(ctx, endUser, id, inv); err != nil {
 			return err
 		}
-		// 注销可能在读取设备登记后扫完。撤回此时已失去归属的清除请求。
-		if _, err := j.Nodes.Get(ctx, st.Created.GetEndUser(), id); errors.Is(err, node.ErrNotFound) {
-			if err := j.Inbox.RemoveAndDropEmptyVersion(context.WithoutCancel(ctx), st.Created.GetEndUser(), id, inv.GetCallId()); err != nil {
-				return err
-			}
-		} else if err != nil {
+		// 注销和跨业务线复用都可能发生在读取登记与投递之间。
+		info, err = j.Nodes.Get(ctx, endUser, id)
+		switch {
+		case errors.Is(err, node.ErrNotFound):
+			err = j.Inbox.RemoveAndDropEmptyVersion(context.WithoutCancel(ctx), endUser, id, inv.GetCallId())
+		case err == nil && info.Scope.BusinessLine != businessLine:
+			// 登记仍存在，Inbox 版本归新业务线的设备所有。
+			err = j.Inbox.Remove(context.WithoutCancel(ctx), endUser, id, inv.GetCallId())
+		}
+		if err != nil {
 			return err
 		}
 	}
