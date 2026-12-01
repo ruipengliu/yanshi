@@ -20,6 +20,7 @@ const (
 	BackgroundSettled          Kind = "background_settled"
 	SessionClosed              Kind = "session_closed"
 	SessionDeleted             Kind = "session_deleted"
+	InteractionPending         Kind = "interaction_pending"
 	EffectUnknown              Kind = "effect_unknown"
 	EffectReconciled           Kind = "effect_reconciled"
 	EffectReconciledAfterClose Kind = "effect_reconciled_after_close"
@@ -80,7 +81,7 @@ func Validate(e Envelope) error {
 			return fmt.Errorf("outbox: deletion contains event identity")
 		}
 	case RunCompleted, RunFailed, Question, ApprovalRequested, BackgroundSettled, SessionClosed,
-		EffectUnknown, EffectReconciled, EffectReconciledAfterClose:
+		EffectUnknown, EffectReconciled, EffectReconciledAfterClose, InteractionPending:
 		if e.Seq == 0 || e.Reason != "" || e.DeletionRequestID != "" {
 			return fmt.Errorf("outbox: invalid ordinary envelope")
 		}

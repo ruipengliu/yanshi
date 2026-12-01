@@ -20,6 +20,8 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/inputindex"
 	"yanshi/internal/inputindex/inputindextest"
+	"yanshi/internal/interaction"
+	"yanshi/internal/interaction/interactiontest"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/lifecycle/lifecycletest"
 	"yanshi/internal/memory"
@@ -108,6 +110,9 @@ func TestShardedConsistency(t *testing.T) {
 			t.Run("InputAcceptances", func(t *testing.T) {
 				inputindextest.Run(t, func(t *testing.T) inputindex.Store { return fresh(t, clock.Real{}).InputAcceptances })
 			})
+			t.Run("Interactions", func(t *testing.T) {
+				interactiontest.Run(t, func(t *testing.T) interaction.Store { return fresh(t, clock.Real{}).Interactions })
+			})
 			t.Run("Summaries", func(t *testing.T) {
 				summarytest.Run(t, func(t *testing.T) summary.Store { return fresh(t, clock.Real{}).Summaries })
 			})
@@ -157,7 +162,7 @@ func TestShardedConsistency(t *testing.T) {
 			t.Run("Waking", func(t *testing.T) {
 				eventlogtest.RunWaking(t, func(t *testing.T, c clock.Clock) eventlogtest.WakingStores {
 					s := fresh(t, c)
-					return eventlogtest.WakingStores{Log: s.Log, Queue: s.Queue, Waking: s.Waking}
+					return eventlogtest.WakingStores{Log: s.Log, Queue: s.Queue, Waking: s.Waking, Inputs: s.InputAcceptances, Interactions: s.Interactions}
 				})
 			})
 			t.Run("StableDeletion", func(t *testing.T) {

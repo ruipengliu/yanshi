@@ -34,6 +34,12 @@ _Avoid_: 超时失败（timeout 不等于未执行）
 可归因于已开始派发效果的可信回执、查询结果或取消证明，用于更新结果知识或取消处置。关闭后的合格迟到证据记为 `EffectEvidenceRecorded`，随同事务的 Outbox 信封送达业务线。[ADR-0074](docs/adr/0074-session-closed-late-effect-evidence.md)
 _Avoid_: 新输入、审批
 
+**Interaction（交互）**:
+Session 内由稳定的 `interaction_id` 标识的一次可消费等待或动作。开启、消费与失效由不可变 Event 决定。同一张卡片中的各个动作各有交互键。[ADR-0077](docs/adr/0077-durable-interactions-and-input-acceptance.md)
+
+**Input Acceptance（输入接受）**:
+带客户端 `input_id` 的普通提交被 Run 接受的事实。按 Session 查询可得原 Run、接受序号及插话或回答回执；旧历史同键多接受保留为冲突。[ADR-0077](docs/adr/0077-durable-interactions-and-input-acceptance.md)
+
 **Generation（代次）**:
 标识流式推理、实时媒体输出或外部循环步骤执行权的严格单调序号；网关与端侧按代次立即拒绝旧代次迟到输出，配合端侧播放确认证据精确界定半途打断后的历史前缀。
 _Avoid_: Attempt（Attempt 仅指 Worker 进程接管计数）

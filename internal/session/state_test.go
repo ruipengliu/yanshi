@@ -325,8 +325,8 @@ func TestInputIDs(t *testing.T) {
 	if in := st.Input("b"); in == nil || !in.Steered || in.RunID != "r1" || st.Input("a").Steered {
 		t.Fatalf("inputs = %+v", st.Inputs)
 	}
-	if _, err := Reduce(seqd(created(), withID(requested("r1"), "a"), withID(steered("r1"), "a"))); err == nil {
-		t.Fatal("duplicate input id accepted")
+	if _, err := Reduce(seqd(created(), withID(requested("r1"), "a"), withID(steered("r1"), "a"))); err != nil {
+		t.Fatalf("historical repeated input cannot replay: %v", err)
 	}
 	if _, err := Reduce(seqd(created(), requested("r1"), attempt("r1", 1), assistant("r1", 1, "c1"), withID(result("r1", 1, "c1"), "x"))); err == nil {
 		t.Fatal("input id on a worker result accepted")

@@ -46,6 +46,7 @@ const (
 	codeOneshotUnavailable    = "oneshot_unavailable"
 	codeOutboxUnavailable     = "outbox_unavailable"
 	codeOverloaded            = "overloaded"
+	codeInteractionIndex      = "interaction_index_not_ready"
 	codeInputIndexNotReady    = "input_index_not_ready"
 	codeTimeout               = "timeout"
 )
@@ -96,6 +97,9 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		status, body.Code = http.StatusConflict, codeBudgetExceeded
 	case errors.Is(err, service.ErrConflict):
 		status, body.Code = http.StatusConflict, codeConflict
+	case errors.Is(err, service.ErrInteractionIndexNotReady):
+		status, body.Code = http.StatusServiceUnavailable, codeInteractionIndex
+		w.Header().Set("Retry-After", "1")
 	case errors.Is(err, service.ErrInputIndexNotReady):
 		status, body.Code = http.StatusServiceUnavailable, codeInputIndexNotReady
 	case errors.Is(err, artifact.ErrNotFound):

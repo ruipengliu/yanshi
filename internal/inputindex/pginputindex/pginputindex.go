@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -50,17 +51,46 @@ func (s Store) Lookup(ctx context.Context, sid, id string, through uint64) ([]in
 	if joined {
 		query = tx.Query
 	}
-	rows, err := query(ctx, `SELECT accepted_seq, event_id, run_id, kind, answered_call_id, causal_root_seq, created_at
-		FROM input_acceptances WHERE session_id = $1 AND input_id = $2 AND accepted_seq <= $3
-		ORDER BY accepted_seq LIMIT 2`, sid, id, min(through, math.MaxInt64))
+	if through == 0 {
+		return nil, nil
+	}
+	if through > math.MaxInt64 {
+		return nil, inputindex.ErrNotReady
+	}
+	// 一个查询快照须同时看到水位和接受行，避免并发清理把历史命中变成首次提交。
+	rows, err := query(ctx, `SELECT coalesce(a.accepted_seq, 0), coalesce(a.event_id, ''), coalesce(a.run_id, ''),
+		coalesce(a.kind, ''), coalesce(a.answered_call_id, ''), coalesce(a.causal_root_seq, 0), a.created_at
+		FROM input_acceptance_state w
+		LEFT JOIN LATERAL (
+			SELECT accepted_seq, event_id, run_id, kind, answered_call_id, causal_root_seq, created_at
+			FROM input_acceptances
+			WHERE session_id = w.session_id AND input_id = $2 AND accepted_seq <= $3
+			ORDER BY accepted_seq LIMIT 2
+		) a ON true
+		WHERE w.session_id = $1 AND w.indexed_through_seq >= $3
+		ORDER BY a.accepted_seq`, sid, id, through)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (inputindex.Acceptance, error) {
+	hits, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (inputindex.Acceptance, error) {
 		a := inputindex.Acceptance{SessionID: sid, InputID: id}
-		err := r.Scan(&a.AcceptedSeq, &a.EventID, &a.RunID, &a.Kind, &a.AnsweredCallID, &a.CausalRootSeq, &a.CreatedAt)
+		var at *time.Time
+		err := r.Scan(&a.AcceptedSeq, &a.EventID, &a.RunID, &a.Kind, &a.AnsweredCallID, &a.CausalRootSeq, &at)
+		if at != nil {
+			a.CreatedAt = *at
+		}
 		return a, err
 	})
+	if err != nil {
+		return nil, err
+	}
+	if len(hits) == 0 {
+		return nil, inputindex.ErrNotReady
+	}
+	if hits[0].AcceptedSeq == 0 {
+		return nil, nil
+	}
+	return hits, nil
 }
 
 func (s Store) IndexAppend(ctx context.Context, sid string, expected uint64, events []*v1.Event) error {

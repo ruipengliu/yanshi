@@ -16,11 +16,10 @@ func (s *State) delegatedInput(inputID string) bool {
 	return p != nil && inputID != "" && inputID == DelegatedInputID(p.GetCallId())
 }
 
-// MaxRecentInputs 是去重窗口：客户端在结果未知时重新提交，通常在几秒内，窗口无需很大；
-// 投影随之有界。
+// MaxRecentInputs 限制投影诊断数据的体量。
 const MaxRecentInputs = 64
 
-// InputRef 记录一条带 ID 的输入的结果，重复提交时据此原样返回。
+// InputRef 记录一条带 ID 的输入摘要。
 type InputRef struct {
 	ID    string
 	RunID string
@@ -29,7 +28,7 @@ type InputRef struct {
 	Answered string
 }
 
-// Input 返回 ID 为 id 的最近输入；不在窗口内时返回 nil。
+// Input 返回 ID 为 id 的最近输入；普通提交的权威回执来自输入接受索引。
 func (s *State) Input(id string) *InputRef {
 	if id == "" {
 		return nil
@@ -42,16 +41,13 @@ func (s *State) Input(id string) *InputRef {
 	return nil
 }
 
-// recordInput 记下带 ID 的输入；窗口内重复的 ID 不合法（写入方应先去重）。
+// recordInput 保留带 ID 的近期输入，也能重放历史上已接受多次的同键输入。
 func (s *State) recordInput(ref InputRef) error {
 	if capname.IsScheduleInput(ref.ID) && s.pendingSchedule == nil {
 		return fmt.Errorf("reserved schedule input_id")
 	}
 	if ref.ID == "" {
 		return nil
-	}
-	if s.Input(ref.ID) != nil {
-		return fmt.Errorf("duplicate input id %q", ref.ID)
 	}
 	s.Inputs = append(s.Inputs, ref)
 	if n := len(s.Inputs); n > MaxRecentInputs {

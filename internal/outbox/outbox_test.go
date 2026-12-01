@@ -143,7 +143,7 @@ func TestEffectEnvelopes(t *testing.T) {
 			}
 			ctx := t.Context()
 			const sid = "session"
-			kinds := []outbox.Kind{outbox.EffectUnknown, outbox.EffectReconciled, outbox.EffectReconciledAfterClose}
+			kinds := []outbox.Kind{outbox.EffectUnknown, outbox.EffectReconciled, outbox.EffectReconciledAfterClose, outbox.InteractionPending}
 			run := outbox.Envelope{EnvelopeID: outbox.ID(sid, 1, outbox.RunCompleted), Kind: outbox.RunCompleted, SessionID: sid,
 				Seq: 1, BusinessLine: "bl", EndUser: "user"}
 			if _, err := s.Log.Append(ctx, sid, 0, []outbox.Envelope{run}, &v1.Event{Payload: &v1.Event_RunCompleted{
@@ -165,6 +165,7 @@ func TestEffectEnvelopes(t *testing.T) {
 				{nil, []outbox.Kind{outbox.RunCompleted}},
 				{kinds, kinds},
 				{[]outbox.Kind{outbox.EffectReconciledAfterClose}, []outbox.Kind{outbox.EffectReconciledAfterClose}},
+				{[]outbox.Kind{outbox.InteractionPending}, []outbox.Kind{outbox.InteractionPending}},
 			} {
 				page := outboxtest.Published(t, s.Outbox, outbox.Request{BusinessLine: "bl", Kinds: test.selection}, len(test.want))
 				var got []outbox.Kind

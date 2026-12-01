@@ -48,13 +48,12 @@ type State struct {
 	// 修改、在副本间共享；callIDs 是最近加入的，克隆时复制，满 callIDBatch 个时连同旧的并入一个新的 callIDsOld。
 	callIDsOld map[string]bool
 	callIDs    map[string]bool
-	// Inputs 是最近 MaxRecentInputs 条带 ID 的输入（旧的在前），用于去重重复提交。
+	// Inputs 是最近 MaxRecentInputs 条带 ID 的输入（旧的在前），用于诊断。提交去重由持久索引负责。
 	Inputs []InputRef
 	// ActiveCall 是进行中的 Call（语音通话，docs/design/m3-call.md），没有时为 nil。
 	ActiveCall *ActiveCall
 	// Delegated 是委托派生的子 Session 中，委托的任务（输入 ID 为 DelegatedInputID）所在的 Run；不是子 Session 或任务
-	// 尚未提交时为空。写回、撤回与重复派发都靠它找到委托 Run：去重窗口（Inputs）会被用户在子 Session 中的输入挤出
-	// （评审 §11 问题 3）。
+	// 尚未提交时为空。写回、撤回与重复派发都靠它找到委托 Run。
 	Delegated string
 	// Background 是未了结的后台调用（ADR-0035），键为调用 ID：设备离线超过宽限期、Worker 不再在 Run 中等待的路由调用。
 	// 设备结果、到期或用户取消之后移出；Session 关闭后保留（不再有事件，关闭方据此撤回投递）。

@@ -79,13 +79,9 @@ func (s *Service) readCallToolLog(ctx context.Context, st *session.State, stream
 		return log, ErrConflict
 	}
 	for end := st.Seq; end > 0; {
-		count := min(end, 128)
-		page, err := s.Store.Log.Read(ctx, st.SessionID, end-count, int(count))
+		page, err := s.readCallLogPage(ctx, st.SessionID, end)
 		if err != nil {
 			return log, err
-		}
-		if uint64(len(page)) != count {
-			return log, session.ErrGone
 		}
 		for _, e := range slices.Backward(page) {
 			if e.GetCallStarted() != nil {
@@ -114,7 +110,7 @@ func (s *Service) readCallToolLog(ctx context.Context, st *session.State, stream
 				}
 			}
 		}
-		end -= count
+		end -= uint64(len(page))
 	}
 	return log, ErrConflict
 }
@@ -133,6 +129,62 @@ func CallToolDisposition(e *v1.Event) (SubmitResult, bool) {
 		result.CallToolRejection = p.StreamToolSettled.GetDisposition()
 	}
 	return result, result.RunID != "" || result.CallToolRejection != v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_UNSPECIFIED
+}
+
+func (s *Service) readCallLogPage(ctx context.Context, sid string, end uint64) ([]*v1.Event, error) {
+	count := min(end, 128)
+	page, err := s.Store.Log.Read(ctx, sid, end-count, int(count))
+	if err == nil && uint64(len(page)) != count {
+		err = session.ErrGone
+	}
+	return page, err
+}
+
+// callInputReceipt 从指定通话实例读取最早的接受事实。未指定实例时读最近一次同 ID 的通话。
+// 标准通话工具另有因果回执，这些派生输入都不进入公开的输入接受索引。
+func (s *Service) callInputReceipt(ctx context.Context, st *session.State, callID, inputID, startedID string) (*SubmitResult, error) {
+	if inputID == "" {
+		return nil, nil
+	}
+	var accepted *v1.Event
+	var started bool
+	var readErr error
+	matches := func(fromCall, id string) bool { return fromCall == callID && id == inputID }
+scan:
+	for end := st.Seq; end > 0; {
+		page, err := s.readCallLogPage(ctx, st.SessionID, end)
+		if err != nil {
+			readErr = err
+			break
+		}
+		for _, e := range slices.Backward(page) {
+			if e.GetCallStarted().GetCallId() == callID {
+				if startedID == "" || e.GetId() == startedID {
+					started = true
+					break scan
+				}
+				// 复用 Call ID 的新实例可能已有同键回执，不能归给原实例。
+				accepted = nil
+			}
+			if e.GetCallEnded().GetCallId() == callID {
+				accepted = nil
+			}
+			request, steer, answer := e.GetRunRequested(), e.GetSteered(), e.GetToolResult()
+			if matches(request.GetFromCall(), request.GetInputId()) ||
+				matches(steer.GetFromCall(), steer.GetInputId()) || matches(answer.GetFromCall(), answer.GetInputId()) {
+				accepted = e
+			}
+		}
+		end -= uint64(len(page))
+	}
+	if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
+		return nil, err
+	}
+	if readErr != nil || !started || accepted == nil {
+		return nil, readErr
+	}
+	res, _ := CallToolDisposition(accepted)
+	return &res, nil
 }
 
 // SubmitCallTool 从已提交的工具事实派生普通任务输入；接受事件本身就是持久回执。

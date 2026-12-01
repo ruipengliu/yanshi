@@ -35,9 +35,12 @@ func (m *Mem) State(_ context.Context, sid string) (IndexState, error) {
 func (m *Mem) Lookup(_ context.Context, sid, inputID string, through uint64) ([]Acceptance, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	s := m.sessions[sid]
-	if s == nil {
+	if through == 0 {
 		return nil, nil
+	}
+	s := m.sessions[sid]
+	if s == nil || s.state.IndexedThroughSeq < through {
+		return nil, ErrNotReady
 	}
 	hits := s.hits[inputID]
 	n := sort.Search(min(len(hits), 2), func(i int) bool { return hits[i].AcceptedSeq > through })

@@ -312,7 +312,7 @@ func TestUIContextLimits(t *testing.T) {
 }
 
 // TestSubmitWithIDIsIdempotent：同一输入 ID 的重复提交返回首次的结果，不再写入（新 Run、插话、打字回答都如此）；
-// 去重窗口之外的旧 ID 不再去重。
+// 投影移出旧输入后仍返回原回执。
 func TestSubmitWithIDIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	agents, _ := agentdef.NewRegistry(&agentdef.Def{Name: "a", Version: "1", Model: "echo/any"})
@@ -349,12 +349,13 @@ func TestSubmitWithIDIsIdempotent(t *testing.T) {
 	if head() != before+2 {
 		t.Fatal("inputs without an id were deduplicated")
 	}
-	// 窗口之外的旧 ID 不再去重。
+	// 用后续输入挤出投影的近期记录。
 	for i := range session.MaxRecentInputs {
 		submit(fmt.Sprintf("fill-%d", i), "x")
 	}
-	if res := submit("in-1", "你好"); res.Duplicate {
-		t.Fatal("an id outside the window was still deduplicated")
+	before = head()
+	if res := submit("in-1", "你好"); !res.Duplicate || res.RunID != first.RunID || res.Steered || head() != before {
+		t.Fatalf("retry outside projection window: %+v, seq %d → %d", res, before, head())
 	}
 	if _, err := svc.SubmitWithID(ctx, sid, strings.Repeat("x", service.MaxInputIDLen+1), text("x")); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("overlong input id: %v", err)

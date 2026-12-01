@@ -13,6 +13,9 @@ type ActiveCall struct {
 	streamID  string
 }
 
+// StartedEventID 标识通话实例，即使客户端复用 Call ID 也能区分。
+func (c *ActiveCall) StartedEventID() string { return c.streamID }
+
 // CallRoles 是 CallTranscript.role 的合法取值。
 var CallRoles = []string{"user", "assistant"}
 

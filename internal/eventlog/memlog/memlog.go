@@ -13,15 +13,17 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/inputindex"
+	"yanshi/internal/interaction"
 	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
 )
 
 type Log struct {
-	mu       sync.Mutex
-	sessions map[string]*stream
-	outbox   *memoutbox.Store
-	inputs   inputindex.Store
+	mu           sync.Mutex
+	sessions     map[string]*stream
+	outbox       *memoutbox.Store
+	inputs       inputindex.Store
+	interactions *interaction.Mem
 }
 
 type stream struct {
@@ -37,7 +39,7 @@ func NewWithOutbox(o *memoutbox.Store) *Log {
 }
 
 func NewWithOutboxAndInputs(o *memoutbox.Store, inputs inputindex.Store) *Log {
-	return &Log{sessions: map[string]*stream{}, outbox: o, inputs: inputs}
+	return &Log{sessions: map[string]*stream{}, outbox: o, inputs: inputs, interactions: interaction.NewMem()}
 }
 
 // WithInputIndex 在装配日志时设置索引。
@@ -48,6 +50,9 @@ func (l *Log) WithInputIndex(inputs inputindex.Store) *Log {
 
 // InputIndex 提供随日志维护的索引，供直接装配内存日志的调用方复用。
 func (l *Log) InputIndex() inputindex.Store { return l.inputs }
+
+// InteractionIndex 提供随日志维护的交互索引。
+func (l *Log) InteractionIndex() interaction.Store { return l.interactions }
 
 var _ eventlog.Log = (*Log)(nil)
 
@@ -80,10 +85,13 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 		return 0, eventlog.ErrConflict
 	}
 	err := l.outbox.Commit(ctx, envelopes, func() error {
-		if l.inputs != nil && len(events) > 0 {
-			if err := l.inputs.IndexAppend(ctx, sessionID, expectedSeq, events); err != nil {
-				return err
+		if err := l.interactions.CommitAppend(sessionID, expectedSeq, events, func() error {
+			if l.inputs != nil {
+				return l.inputs.IndexAppend(ctx, sessionID, expectedSeq, events)
 			}
+			return nil
+		}); err != nil {
+			return err
 		}
 		for i, e := range events {
 			e.SessionId = sessionID
@@ -160,6 +168,9 @@ func (l *Log) Delete(ctx context.Context, sessionID string) error {
 		if err := l.inputs.DeleteSession(ctx, sessionID); err != nil {
 			return err
 		}
+	}
+	if err := l.interactions.DeleteSession(ctx, sessionID); err != nil {
+		return err
 	}
 	if s := l.sessions[sessionID]; s != nil {
 		close(s.changed) // 唤醒等待者，使其重新检查

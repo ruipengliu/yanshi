@@ -12,6 +12,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
+	"yanshi/internal/askuser"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/inputindex"
@@ -61,13 +62,86 @@ func TestInputStatusOutsideDuplicateWindow(t *testing.T) {
 		got.AcceptanceKind != "requested" || got.AcceptedSeq != 2 || got.EventID == "" || got.AsOfSeq != st.Seq {
 		t.Fatalf("old input status: %+v, %v", got, err)
 	}
-	if _, err := s.SubmitWithID(ctx, sid, "old", model.TextBlocks("再次提交")); err != nil {
+	retry, err := s.SubmitWithID(ctx, sid, "old", model.TextBlocks("再次提交"))
+	if err != nil || retry == nil || !retry.Duplicate || retry.RunID != first.RunID {
+		t.Fatalf("old input retry: %+v, %v", retry, err)
+	}
+	// 模拟旧写入者以前在滑窗外接受过同键。新服务重放它，并保留公开多接受冲突。
+	e := &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{
+		RunId: "historically-repeated", InputId: "old", Input: model.TextBlocks("历史重复提交"),
+	}}}
+	if err := s.Store.Commit(ctx, st, e); err != nil {
 		t.Fatal(err)
 	}
-	_, err = s.InputStatus(ctx, sid, "old")
-	var reason *service.ReasonError
-	if !errors.Is(err, service.ErrConflict) || !errors.As(err, &reason) || reason.Reason != "input_accepted_more_than_once" {
-		t.Fatalf("duplicate acceptance: %v", err)
+	for _, retry := range []func() error{
+		func() error { _, err := s.InputStatus(ctx, sid, "old"); return err },
+		func() error { _, err := s.SubmitWithID(ctx, sid, "old", model.TextBlocks("再次提交")); return err },
+		func() error { _, err := s.Redo(ctx, sid, "old", "anything"); return err },
+	} {
+		var reason *service.ReasonError
+		if err := retry(); !errors.Is(err, service.ErrConflict) || !errors.As(err, &reason) || reason.Reason != "input_accepted_more_than_once" {
+			t.Fatalf("duplicate acceptance: %v", err)
+		}
+	}
+}
+
+func TestDelegatedInputReceipt(t *testing.T) {
+	for _, mode := range []string{"steer", "answer"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			s, _, parent := scheduleService(t, "UTC")
+			const callID, questionID = "delegate-call", "question"
+			sid, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a",
+				Parent: &v1.ParentRef{SessionId: parent, RunId: "parent-run", CallId: callID},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			input := model.TextBlocks("继续")
+			first, err := s.Submit(ctx, sid, input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			st, err := s.Load(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delegatedRun, answered := first.RunID, ""
+			if mode == "answer" {
+				delegatedRun, answered = "", questionID
+				runID := first.RunID
+				err := s.Store.Commit(ctx, st,
+					&v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: runID, Attempt: 1}}},
+					&v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: runID, Attempt: 1,
+						ToolCalls: []*v1.ToolCall{{CallId: questionID, Capability: askuser.Capability,
+							ArgumentsJson: `{"question":"是否继续？"}`}},
+					}}},
+					&v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{RunId: runID, Attempt: 1,
+						CallId: questionID, NodeId: askuser.NodeID,
+					}}},
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			id := session.DelegatedInputID(callID)
+			for _, duplicate := range []bool{false, true} {
+				res, err := s.SubmitDelegated(ctx, sid, id, input, nil)
+				if err != nil || res == nil || res.Duplicate != duplicate || !res.Steered || res.Answered != answered || res.RunID != first.RunID {
+					t.Fatalf("duplicate=%v: %+v, %v", duplicate, res, err)
+				}
+			}
+			after, err := s.Load(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if after.Delegated != delegatedRun || after.Seq != st.Seq+1 {
+				t.Fatalf("delegate retry changed seq or projection: seq=%d delegated=%q", after.Seq, after.Delegated)
+			}
+			if status, err := s.InputStatus(ctx, sid, id); err != nil || status.Found || status.AsOfSeq != after.Seq {
+				t.Fatalf("delegated input became public: %+v, %v", status, err)
+			}
+		})
 	}
 }
 
@@ -155,7 +229,7 @@ func TestInputStatusWithdrawsBackfillOnRecheckFailure(t *testing.T) {
 	recheckErr, cleanupErr := errors.New("tombstone unavailable"), errors.New("cleanup response lost")
 	deletions := &backfillDeletionCheck{Deletions: lifecycle.NewMemDeletions()}
 	s.Deletions = deletions
-	s.InputAcceptances = inputIndexDeleteError{Store: s.InputAcceptances, err: cleanupErr}
+	s.InputAcceptances = inputIndexDeleteError{Store: inputindex.NewMem(), err: cleanupErr}
 	log := s.Store.Log
 	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(_ uint64, limit int) {
 		if limit > 0 {
@@ -413,6 +487,7 @@ func TestInputStatusLongHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	s.InputAcceptances = inputindex.NewMem()
 	log := s.Store.Log
 	reads := 0
 	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(_ uint64, limit int) {

@@ -105,6 +105,11 @@ func (w *Worker) startAttempt(ctx context.Context, r *session.Run) error {
 	err := w.cfg.Store.Commit(ctx, w.st, &v1.Event{Payload: &v1.Event_AttemptStarted{
 		AttemptStarted: &v1.AttemptStarted{RunId: r.ID, Attempt: next, WorkerId: w.cfg.ID, LiveEndpoint: w.cfg.LiveEndpoint},
 	}})
+	if errors.Is(err, session.ErrGone) {
+		span.End(tracing.Lost)
+		w.drop()
+		return nil
+	}
 	if errors.Is(err, eventlog.ErrConflict) {
 		return nil // 下一步 Sync 后重新决策
 	}

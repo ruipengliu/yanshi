@@ -29,8 +29,9 @@ func (s *Service) Redo(ctx context.Context, sessionID, inputID, expectedRunID st
 	var prev time.Time
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
 		// 即使新的 Run 已失败、又被重答或 Session 已关闭，重试仍取第一次的结果。
-		if res = duplicate(st, inputID); res != nil {
-			return session.Decision{}, nil
+		var err error
+		if res, err = s.duplicateInput(ctx, st, inputID); res != nil || err != nil {
+			return session.Decision{}, err
 		}
 		if reason := st.RedoBlocker(expectedRunID); reason != "" {
 			return session.Decision{}, &ReasonError{Err: fmt.Errorf("%w: redo: %s", ErrConflict, reason), Reason: reason}
@@ -44,6 +45,10 @@ func (s *Service) Redo(ctx context.Context, sessionID, inputID, expectedRunID st
 		}
 		// 审核位于 service 而非 RunRequested 的统一 Apply；重答仍复用该检查点，且不再次规范化原输入。
 		if err := s.checkSubmitInput(ctx, st, input, true); err != nil {
+			return session.Decision{}, err
+		}
+		// 每次重算都补齐所读前缀，旧 Run 的交互必须随本次 Redo 一起失效。
+		if _, err := s.lookupInteraction(ctx, st, ""); err != nil {
 			return session.Decision{}, err
 		}
 		request := &v1.RunRequested{InputId: inputID, Input: input, RedoOf: expectedRunID}
