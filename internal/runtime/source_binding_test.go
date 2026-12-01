@@ -12,8 +12,8 @@ import (
 	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
-	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/revocation"
 	"yanshi/internal/runtime"
@@ -125,8 +125,8 @@ func TestWorkerSourceBoundMemory(t *testing.T) {
 						err = revoke(ctx)
 						changed = true
 					case "revoked during save":
-						core.Memory.EmbedModel = "test"
-						core.Memory.Embedder = sourceWriteEmbedder(func(ctx context.Context) error {
+						core.Memory.Policy.EmbedModel = "test"
+						core.Memory.Policy.Embedder = sourceWriteEmbedder(func(ctx context.Context) error {
 							changed = true
 							return revoke(ctx)
 						})

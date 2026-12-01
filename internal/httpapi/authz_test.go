@@ -16,6 +16,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
+	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
 	"yanshi/internal/clock"
@@ -24,10 +25,11 @@ import (
 	"yanshi/internal/faults"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/l1/readaloud"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
-	"yanshi/internal/memory"
+	kernelmemory "yanshi/internal/memory"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/node"
 	"yanshi/internal/outbox/memoutbox"
@@ -38,11 +40,17 @@ import (
 	"yanshi/internal/workqueue/memqueue"
 )
 
+// authzServer 给夹具保留对注入组件的直接引用，路由仍使用生产的兼容接口。
+type authzServer struct {
+	httpapi.Server
+	Memory *memorycompat.Component
+}
+
 // authzEnv 是一个开启鉴权的 API：demo/u1 拥有一个 Session（含进行中的 Run 与一个未完成调用）、
 // 一个工件和一个 Node。
 type authzEnv struct {
 	srv      *httptest.Server
-	api      *httpapi.Server
+	api      *authzServer
 	sid, art string
 	deletion string
 	// memory 是 demo/u1 的一条 Memory（有一条读取记录）；grant 是 u1 授予 other 读取 demo 偏好的授权。
@@ -133,9 +141,12 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	if e.deletion, err = svc.DeleteEndUser(ctx, "demo", "ghost"); err != nil {
 		t.Fatal(err)
 	}
-	mems := &memory.Service{Store: memory.NewMemStore(), Grants: memory.NewMemGrants(), Clock: clk, IDs: ids.Random()}
+	mems := memorycompat.New(&kernelmemory.Authority{Store: memory.NewMemStore(), Grants: memory.NewMemGrants(), Clock: clk, IDs: ids.Random()}, &memory.Service{Clock: clk})
 	// demo 开启了健康信息；EndUser 的同意经 /consents 登记（ADR-0022 修订），闸门与 app.NewCore 的组合相同。
 	svc.HealthEnabled = func(bl string) bool { return bl == "demo" }
+	svc.ConsentEnabled = func(bl string, kind consent.Kind) bool {
+		return kind != memory.HealthConsent || svc.HealthEnabled(bl)
+	}
 	svc.Consents = consent.NewCache(consent.NewMem(), clk)
 	mems.Health = func(ctx context.Context, bl, eu string) (bool, error) {
 		if !svc.HealthEnabled(bl) {
@@ -168,9 +179,9 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 	injector := &faults.Injector{}
 	rule, _ := injector.Add(faults.Rule{Kind: faults.ModelDelay, SessionID: e.sid})
 	e.fault = rule.ID
-	e.api = &httpapi.Server{Outbox: memoutbox.New(), OutboxWait: 30 * time.Millisecond, Auth: verifier, Service: svc, Live: live.NewMemBus(), Nodes: dir, Artifacts: arts, Memory: mems, Usage: uses, Faults: injector,
+	e.api = &authzServer{Memory: mems, Server: httpapi.Server{Outbox: memoutbox.New(), OutboxWait: 30 * time.Millisecond, Auth: verifier, Service: svc, Live: live.NewMemBus(), Nodes: dir, Artifacts: arts, Memory: mems, Usage: uses, Faults: injector,
 		Speech: &speech.Service{Selector: readaloud.Policy{}, Gateway: &modelgw.Gateway{Speech: fakeSpeech{}, ASRModel: "test/asr", TTSModel: "test/tts",
-			Clock: clk, Quotas: svc.Quotas, Deletions: svc.Deletions}}}
+			Clock: clk, Quotas: svc.Quotas, Deletions: svc.Deletions}}}}
 	shots := newOneshotCore(t)
 	e.api.Oneshots = shots.Oneshots
 	e.api.Oneshots.Gateway.Deletions = svc.Deletions

@@ -7,8 +7,8 @@ import (
 
 	"yanshi/internal/eventlog"
 	"yanshi/internal/janitor"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
-	"yanshi/internal/memory"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/service"
 	"yanshi/internal/workqueue"

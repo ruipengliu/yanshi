@@ -89,7 +89,7 @@ func (s *State) apply(e *v1.Event) error {
 			return errors.New("InteractionResponded missing interaction_id or response_id")
 		}
 		if e.GetEnvelope() != nil {
-			t := policy.Merge(TaintFromEnvelope(s.compactedDisclosure), TaintFromEnvelope(e.GetEnvelope()))
+			t := policy.Merge(TaintFromEnvelope(s.compactedDisclosure), taintFromEnvelope(e.GetEnvelope(), s.Created.GetBusinessLine()))
 			if t.Restricted() {
 				s.compactedDisclosure = TaintEnvelope(s, t)
 			}
@@ -487,8 +487,17 @@ func (s *State) apply(e *v1.Event) error {
 		if r.Recalled || r.Turns > 0 {
 			return fmt.Errorf("run %s: memory recalled twice or after the first turn", r.ID)
 		}
+		required := s.legacyRecalledTaint(m.GetItems())
+		recall := TaintFromEnvelope(e.GetEnvelope())
+		if e.GetEnvelope() == nil {
+			recall = required
+		} else if e.GetEnvelope().GetBusinessLine() != s.Created.GetBusinessLine() ||
+			e.GetEnvelope().GetEndUser() != s.Created.GetEndUser() || len(recall.Mandatory) != 0 ||
+			!recallEvidencePresent(required, recall) {
+			return fmt.Errorf("run %s: invalid memory recall envelope", r.ID)
+		}
 		r.Recall, r.Recalled = m.GetItems(), true
-		recall := policy.Merge(TaintFromEnvelope(s.recalledDisclosure), s.recalledTaint(m.GetItems()))
+		recall = policy.Merge(TaintFromEnvelope(s.recalledDisclosure), recall)
 		if recall.Restricted() {
 			s.recalledDisclosure = TaintEnvelope(s, recall)
 		}

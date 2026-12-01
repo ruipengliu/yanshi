@@ -21,6 +21,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
+	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/artifact"
 	"yanshi/internal/askuser"
 	"yanshi/internal/call"
@@ -30,9 +31,9 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/extloop"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/live"
 	"yanshi/internal/mcpcap"
-	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/node"
 	"yanshi/internal/oneshot"
@@ -121,7 +122,7 @@ type instance struct {
 	svc       *service.Service
 	oneshots  *oneshot.Service
 	hub       *node.Hub
-	mems      *memory.Service
+	mems      *memorycompat.Component
 	version   map[string]string // 用例名 → 派生的 AgentDef 版本
 	workers   *workerPool
 	arts      *artifact.Service

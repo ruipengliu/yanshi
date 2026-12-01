@@ -21,6 +21,7 @@ import (
 	"yanshi/internal/decision"
 	"yanshi/internal/faults"
 	"yanshi/internal/live"
+	"yanshi/internal/memory"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
@@ -90,7 +91,9 @@ type Config struct {
 	// DecisionMade，不影响执行（docs/design/m6-decisions.md §6 第 2 步，ADR-0030）。
 	InjectionCheck decision.Decider
 	// Memory 非空且 AgentDef 配置了召回时，每个 Run 开始先召回 Memory（docs/design/m4-memory-grant.md §3）。
-	Memory Recaller
+	Memory          Recaller
+	MemoryAuthority *memory.Authority
+	SourceWrite     memory.SourceWriteVerifier
 	// Artifacts 非空时，用户消息中的图片工件会内联给模型（docs/design/m2-artifacts.md §4）。
 	Artifacts *artifact.Service
 	Live      live.Bus

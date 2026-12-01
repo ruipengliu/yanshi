@@ -41,6 +41,7 @@ func TestForbiddenImports(t *testing.T) {
 		{"internal/call/calltask/delivery.go", []string{"internal/l1/callorch"}, "L0 核心不得导入 L1"},
 		{"internal/speech/speech.go", []string{"internal/l1/readaloud"}, "L0 核心不得导入 L1"},
 		{"internal/l1/callorch/watch.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
+		{"internal/l1/memory/service.go", []string{"internal/app", "internal/service", "internal/runtime", "internal/httpapi", "internal/memory/pgmemory"}, "L1 记忆策略须经内核记忆接口访问运行时与存储"},
 		{"internal/l1/readaloud/reply.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
 		{"internal/l1/callorch/task.go", []string{"internal/service"}, "L1 语音策略不得导入 L0 服务"},
 		{"internal/l1/callhistory/history.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},

@@ -6,10 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/clock"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
-	"yanshi/internal/memory"
+	kernelmemory "yanshi/internal/memory"
 )
 
 func TestEndUserBarrierWithdrawsMemoryAndBothSidesOfGrant(t *testing.T) {
@@ -19,7 +21,7 @@ func TestEndUserBarrierWithdrawsMemoryAndBothSidesOfGrant(t *testing.T) {
 	if _, err := d.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "bl", EndUser: "u", RequestID: "r", RequestedAt: c.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	s := &memory.Service{Store: memory.NewMemStore(), Grants: memory.NewMemGrants(), Deletions: d, Clock: c, IDs: ids.Sequential("m")}
+	s := memorycompat.New(&kernelmemory.Authority{Store: memory.NewMemStore(), Grants: memory.NewMemGrants(), Deletions: d, Clock: c, IDs: ids.Sequential("m")}, &memory.Service{Clock: c})
 	if _, err := s.Save(ctx, memory.SaveRequest{BusinessLine: "bl", EndUser: "u", Category: memory.Preference, Content: "偏好简洁回答"}); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("save = %v", err)
 	}
@@ -43,7 +45,7 @@ func TestDeletionWithdrawsLateMemory(t *testing.T) {
 			ctx := context.Background()
 			c := clock.NewFake(time.Unix(1000, 0))
 			d := lifecycle.NewMemDeletions()
-			s := &memory.Service{Store: memory.NewMemStore(), Grants: memory.NewMemGrants(), Deletions: d, Clock: c, IDs: ids.Sequential("m")}
+			s := memorycompat.New(&kernelmemory.Authority{Store: memory.NewMemStore(), Grants: memory.NewMemGrants(), Deletions: d, Clock: c, IDs: ids.Sequential("m")}, &memory.Service{Clock: c})
 			before, err := s.Save(ctx, memory.SaveRequest{BusinessLine: "bl", EndUser: "u", SessionID: "ses_v1_000_000_s", CallID: "before", Category: memory.Preference, Content: "喜欢骑车"})
 			if err != nil {
 				t.Fatal(err)
@@ -79,12 +81,12 @@ type deletionDuringPut struct {
 	at        time.Time
 }
 
-func (s deletionDuringPut) Put(ctx context.Context, m *memory.Memory, v *memory.Vector) error {
+func (s deletionDuringPut) Insert(ctx context.Context, m *memory.Memory, v *memory.Vector) error {
 	// 模拟写入已经在途，删除先落盘、Memory 随后才落盘。
 	if _, err := s.deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: m.SourceSession, BusinessLine: m.BusinessLine, Reason: s.reason, RequestedAt: s.at}); err != nil {
 		return err
 	}
-	return s.Store.Put(ctx, m, v)
+	return s.Store.Insert(ctx, m, v)
 }
 
 func TestInFlightMemoryWithdrawnOnErasure(t *testing.T) {
@@ -94,7 +96,7 @@ func TestInFlightMemoryWithdrawnOnErasure(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			d := lifecycle.NewMemDeletions()
 			base := memory.NewMemStore()
-			s := &memory.Service{Store: deletionDuringPut{Store: base, deletions: d, reason: reason, at: c.Now()}, Deletions: d, Clock: c, IDs: ids.Sequential("m")}
+			s := memorycompat.New(&kernelmemory.Authority{Store: deletionDuringPut{Store: base, deletions: d, reason: reason, at: c.Now()}, Deletions: d, Clock: c, IDs: ids.Sequential("m")}, &memory.Service{Clock: c})
 			_, err := s.Save(ctx, memory.SaveRequest{BusinessLine: "bl", EndUser: "u", SessionID: "ses_v1_000_000_s", CallID: "race", Category: memory.Preference, Content: "喜欢骑车"})
 			if !errors.Is(err, memory.ErrNotFound) {
 				t.Fatalf("save = %v", err)
@@ -103,5 +105,47 @@ func TestInFlightMemoryWithdrawnOnErasure(t *testing.T) {
 				t.Fatal("in-flight memory survived deletion")
 			}
 		})
+	}
+}
+
+type putHook struct {
+	memory.Store
+	after func(context.Context, *memory.Memory) error
+}
+
+func (s putHook) Insert(ctx context.Context, m *memory.Memory, vec *memory.Vector) error {
+	if err := s.Store.Insert(ctx, m, vec); err != nil {
+		return err
+	}
+	return s.after(ctx, m)
+}
+
+func TestBoundMemoryEditorRechecksDeletionOnFailedPut(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	clk := clock.NewFake(time.Unix(100, 0))
+	store := memory.NewMemStore()
+	deletions := lifecycle.NewMemDeletions()
+	a := &kernelmemory.Authority{Store: putHook{Store: store, after: func(ctx context.Context, m *memory.Memory) error {
+		if m.BusinessLine != "owner" || m.EndUser != "u" || m.SourceCall != "real-call" {
+			t.Fatalf("写入采用了调用方自报的主体 %+v", m)
+		}
+		if _, err := deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
+			BusinessLine: m.BusinessLine, EndUser: m.EndUser, RequestID: "delete", RequestedAt: clk.Now(),
+		}); err != nil {
+			return err
+		}
+		cancel()
+		return ctx.Err()
+	}}, Deletions: deletions, Clock: clk, IDs: ids.Sequential("mem")}
+	_ = memorycompat.New(a, &memory.Service{Clock: clk})
+	editor := a.Editor(ctx, kernelmemory.Subject{BusinessLine: "owner", EndUser: "u", CallID: "real-call"})
+	result, err := editor.Save(kernelmemory.WriteRequest{BusinessLine: "fake", EndUser: "fake", CallID: "fake",
+		Category: memory.Preference, Content: "喜欢骑车"}, kernelmemory.WriteOptions{Max: 10})
+	if result != nil || !errors.Is(err, memory.ErrNotFound) {
+		t.Fatalf("写入在注销中未被撤回 %+v，%v", result, err)
+	}
+	if rows, err := store.List(t.Context(), "u", []memory.Scope{{BusinessLine: "owner"}}, memory.Everything, 10); err != nil || len(rows) != 0 {
+		t.Fatalf("写入回包失败后残留 %+v，%v", rows, err)
 	}
 }

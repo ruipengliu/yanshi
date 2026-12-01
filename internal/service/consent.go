@@ -40,7 +40,7 @@ func (s *Service) GetAuthoritativeConsent(ctx context.Context, bl, eu string, ki
 	if err := s.checkConsent(bl, eu, kind); err != nil {
 		return time.Time{}, err
 	}
-	if kind == consent.Health && !s.healthConsentEnabled(bl) {
+	if !s.consentEnabled(bl, kind) {
 		return time.Time{}, nil
 	}
 	at, err := consent.GetAuthoritative(ctx, s.Consents, bl, eu, kind)
@@ -63,19 +63,22 @@ func (s *Service) consentRevoked(ctx context.Context, bl, eu string, kind consen
 	return revoked, err
 }
 
-func (s *Service) healthConsentEnabled(bl string) bool {
-	return s.HealthEnabled != nil && s.HealthEnabled(bl)
+func (s *Service) consentEnabled(bl string, kind consent.Kind) bool {
+	if s.ConsentEnabled != nil {
+		return s.ConsentEnabled(bl, kind)
+	}
+	return kind != consent.Health
 }
 
 // PutConsent 登记 EndUser 对一类信息的单独同意（ADR-0022 修订）：业务线在自己的产品中取得同意之后调用。
-// 登记健康同意前须开启 memory.health。与 PutTier 相同，先查、后复查 EndUser 删除屏障。
+// 登记须满足已注册的业务线约束。与 PutTier 相同，先查、后复查 EndUser 删除屏障。
 // 即使写入回包丢失，也撤回可能已落盘的记录。
 func (s *Service) PutConsent(ctx context.Context, bl, eu string, kind consent.Kind) (*ConsentStatus, error) {
 	if err := s.checkConsent(bl, eu, kind); err != nil {
 		return nil, err
 	}
-	if kind == consent.Health && !s.healthConsentEnabled(bl) {
-		return nil, fmt.Errorf("%w: health information is not enabled for this business line (memory.health); a consent would have no effect", ErrInvalid)
+	if !s.consentEnabled(bl, kind) {
+		return nil, fmt.Errorf("%w: consent kind %q is not enabled for this business line; a consent would have no effect", ErrInvalid, kind)
 	}
 	deleted, err := lifecycle.EndUserDeleted(ctx, s.Deletions, bl, eu)
 	if err != nil {
@@ -134,7 +137,7 @@ func (s *Service) PutConsent(ctx context.Context, bl, eu string, kind consent.Ki
 }
 
 // DeleteConsent 撤回 EndUser 对一类信息的单独同意，权威屏障先于同意记录删除生效。
-// 是否清除已有数据由调用方决定（ADR-0022 修订第 3 条）。业务线未开启健康信息时也允许撤回健康同意。
+// 是否清除已有数据由调用方决定（ADR-0022 修订第 3 条）。关闭登记后仍允许撤回。
 func (s *Service) DeleteConsent(ctx context.Context, bl, eu string, kind consent.Kind) (*ConsentStatus, error) {
 	if err := s.checkConsent(bl, eu, kind); err != nil {
 		return nil, err

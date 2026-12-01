@@ -59,6 +59,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 			return w.fail(ctx, r, policy.ErrDenied.Error())
 		}
 		replyPolicy.Labels, replyPolicy.Destinations, replyPolicy.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
+		replyPolicy.ConsentOrigins = d.ConsentOrigins
 	}
 	tools, err := w.tools(ctx, def)
 	if errors.Is(err, capability.ErrConfig) {

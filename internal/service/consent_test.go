@@ -10,8 +10,8 @@ import (
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
-	"yanshi/internal/memory"
 	"yanshi/internal/revocation"
 	"yanshi/internal/service"
 )
@@ -275,5 +275,21 @@ func TestPutConsentConflictsWithInterleavedWithdrawal(t *testing.T) {
 				t.Fatalf("withdrawn grant authorized = %v, %v", at, err)
 			}
 		})
+	}
+}
+
+func TestUnconfiguredConsentRejectsRestrictedKind(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1000, 0))
+	cs := consent.NewMem()
+	s := &service.Service{Consents: cs, Deletions: lifecycle.NewMemDeletions()}
+	if err := cs.Put(ctx, "biz", "u", consent.Health, clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := s.GetAuthoritativeConsent(ctx, "biz", "u", consent.Health); err != nil || !at.IsZero() {
+		t.Fatalf("未装配时放行健康同意 %v，%v", at, err)
+	}
+	if _, err := s.PutConsent(ctx, "biz", "u", consent.Health); !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("未装配时接受健康同意登记 %v", err)
 	}
 }

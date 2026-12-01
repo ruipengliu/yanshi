@@ -28,7 +28,9 @@ import (
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/jcs"
+	l1memory "yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
+	"yanshi/internal/memory"
 	"yanshi/internal/outbox"
 	"yanshi/internal/outbox/memoutbox"
 	"yanshi/internal/service"
@@ -69,6 +71,7 @@ func executionService(t *testing.T) (*service.Service, string, *executionWake) {
 	s := &service.Service{
 		Store: store, Effects: ledger, ProposalReceipts: receipts, Deletions: deletions,
 		EffectApproval: effect.Approval{Clock: clk, IDs: gen},
+		SourceWrite:    memory.SourceVerifier{Classify: l1memory.SourceLabels},
 		// 这些用例单线程验证服务决策，回滚行为由持久存储的事务实现负责。
 		ExecutionTransaction: func(ctx context.Context, _ string, f func(context.Context, service.ExecutionStores) error) error {
 			return f(ctx, service.ExecutionStores{Store: store, Proposals: receipts, Effects: ledger})
@@ -732,6 +735,52 @@ func TestInteractionLifecycle(t *testing.T) {
 	}
 }
 
+func TestInteractionResponseUsesVerifiedConsentOrigin(t *testing.T) {
+	ctx := t.Context()
+	s, sid, _ := executionService(t)
+	in, resp := submitInteractionEffect(t, s, sid, "user", v1.EffectKind_EFFECT_KIND_INTERACTION, nil)
+	resp.DataLabels = []string{"consent:health", "origin:bl:foreign"}
+	if err := s.OpenInteraction(ctx, sid, in); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RespondInteraction(ctx, sid, resp); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RespondInteraction(ctx, sid, resp); err != nil {
+		t.Fatalf("重放响应失败 %v", err)
+	}
+	events, err := s.Store.Log.Read(ctx, sid, st.Seq, 2)
+	if err != nil || len(events) != 2 || events[0].GetInteractionResponded() == nil {
+		t.Fatalf("响应事件 %v，%v", events, err)
+	}
+	envelope := events[0].GetEnvelope()
+	taint := session.TaintFromEnvelope(envelope)
+	if !slices.ContainsFunc(envelope.GetMandatory(), func(c *v1.MandatoryConstraint) bool { return c.GetVersion() == 2 }) ||
+		!slices.Equal(taint.ConsentOrigins, []policy.ConsentOrigin{{Kind: consent.Health, BusinessLine: "biz"}}) {
+		t.Fatalf("响应未写入已验证的 v2 来源 %v，%+v", envelope, taint)
+	}
+	cs := consent.NewMem()
+	evaluator := &policy.Evaluator{Clock: s.Store.Clock, Consents: cs, Revocations: revocation.Checker{Store: revocation.NewMem()}}
+	if err := cs.Put(ctx, "foreign", "user", consent.Health, s.Store.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	req := policy.DisclosureRequest{Exit: policy.ExitReplyArtifact, Local: true, BusinessLine: "biz", EndUser: "user", Destination: "user",
+		AllowedLabels: taint.Labels, TaintContext: taint}
+	if _, err := evaluator.AuthorizeDisclosure(ctx, req); !errors.Is(err, policy.ErrDenied) {
+		t.Fatalf("自报业务线的同意放行了响应 %v", err)
+	}
+	if err := cs.Put(ctx, "biz", "user", consent.Health, s.Store.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if decision, err := evaluator.AuthorizeDisclosure(ctx, req); err != nil || decision.Decision != policy.Allow {
+		t.Fatalf("真实业务线同意后拒绝响应 %v，%v", decision, err)
+	}
+}
+
 type unavailableInteractionBudget struct {
 	usage.BudgetStore
 	unavailable bool
@@ -1024,5 +1073,40 @@ func requireInteractionError(t *testing.T, err, want error) {
 	t.Helper()
 	if !errors.Is(err, want) {
 		t.Fatalf("error = %v, want %v", err, want)
+	}
+}
+
+func TestProposalConsentDeclarationUsesVerifiedBusinessLine(t *testing.T) {
+	ctx := t.Context()
+	s, sid, _ := executionService(t)
+	cs := consent.NewMem()
+	s.Policy = &policy.Evaluator{Clock: s.Store.Clock, Consents: cs, Revocations: revocation.Checker{Store: revocation.NewMem()}}
+	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
+		return service.EffectPolicy{ExitKind: policy.ExitCapabilityAdapter, AdapterID: "adapter", AllowWithoutApproval: true,
+			Capability: &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
+				AllowedDataLabels: []string{"consent:health", "origin:bl:foreign"}},
+			ReconcileUntil: s.Store.Clock.Now().Add(time.Hour)}, nil
+	}
+	if err := cs.Put(ctx, "foreign", "user", consent.Health, s.Store.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	p := baseProposal()
+	params := []byte(`{"message":"ok"}`)
+	hash, err := jcs.ParamsSHA256(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Intents = []*v1.EffectIntent{{IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "1",
+		Recipient: "destination", Resource: "resource", ParamsJson: params,
+		SafetyProjection: &v1.SafetyProjection{Recipient: "destination", PayloadSha256: hash},
+		DataLabels:       []string{"consent:health", "origin:bl:foreign"}}}
+	if _, err := s.SubmitProposal(ctx, sid, p, nil); !errors.Is(err, policy.ErrDenied) {
+		t.Fatalf("提案用自报业务线替代权威主体 %v", err)
+	}
+	if err := cs.Put(ctx, "biz", "user", consent.Health, s.Store.Clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SubmitProposal(ctx, sid, p, nil); err != nil {
+		t.Fatalf("权威主体登记后仍拒绝 %v", err)
 	}
 }

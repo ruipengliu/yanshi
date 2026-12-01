@@ -14,7 +14,7 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
-	"yanshi/internal/memory"
+	kernelmemory "yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/model/echo"
 	"yanshi/internal/session"
@@ -80,10 +80,9 @@ func sessionCreated() *v1.Event {
 // brokenMemory 的召回总是失败：模拟每次都在同一处失败的 Step。
 type brokenMemory struct{}
 
-func (brokenMemory) Search(context.Context, string, string, string, int) ([]memory.Hit, error) {
+func (brokenMemory) Recall(context.Context, kernelmemory.Reader, string, int) ([]string, error) {
 	return nil, errors.New("store unavailable")
 }
-func (brokenMemory) RecordAccess(context.Context, []memory.Access) error { return nil }
 
 func TestPoisonStepFailsRunAfterBudget(t *testing.T) {
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -92,7 +91,7 @@ func TestPoisonStepFailsRunAfterBudget(t *testing.T) {
 	agents, _ := agentdef.NewRegistry(&agentdef.Def{Name: "p", Version: "1", Model: "echo/any", Memory: agentdef.MemoryConfig{Recall: 3}})
 	gw := model.NewGateway()
 	gw.Register("echo", echo.Provider{})
-	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw}, Memory: brokenMemory{},
+	w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw}, Memory: brokenMemory{}, MemoryAuthority: &kernelmemory.Authority{},
 		Catalog: &capability.Catalog{Local: capability.NewRegistry()}, StepErrorBudget: time.Minute})
 	ctx := context.Background()
 	st := &session.State{SessionID: "ses_v1_000_000_s"}

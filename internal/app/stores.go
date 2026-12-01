@@ -22,6 +22,7 @@ import (
 	"yanshi/internal/eventlog/pglog"
 	"yanshi/internal/inputindex"
 	"yanshi/internal/inputindex/pginputindex"
+	l1memory "yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/lifecycle/pglifecycle"
 	"yanshi/internal/memory"
@@ -107,7 +108,7 @@ func Memory(clk clock.Clock) Stores {
 		memTx: tx, memSummaries: summaries, InputAcceptances: inputs, Summaries: summaries, Outbox: o, Log: l, Queue: q, Waking: l.Waking(q), Dir: dir, Inbox: inbox,
 		SandboxQueue: memqueue.New(clk), Ledger: sandbox.NewMemLedger(), Activity: sandbox.NewMemActivity(),
 		ArtifactMeta: artifact.NewMemMeta(), Index: lifecycle.NewMemIndex(), Deletions: d, Effects: effects, ProposalReceipts: proposals,
-		JanitorQueue: memqueue.New(clk), Memories: memory.NewMemStore(), Grants: memory.NewMemGrants(),
+		JanitorQueue: memqueue.New(clk), Memories: l1memory.NewMemStore(), Grants: memory.NewMemGrants(),
 		Snapshots: session.NewMemSnapshots(), Usage: usage.NewMem(), Tiers: usage.NewMemTiers(), Consents: consent.NewMem(), Presence: presence.NewMem(), Push: notify.NewMemRegistry(),
 	}
 }

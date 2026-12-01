@@ -64,7 +64,6 @@ import (
 	"yanshi/internal/faults"
 	"yanshi/internal/feed"
 	"yanshi/internal/live"
-	"yanshi/internal/memory"
 	"yanshi/internal/metrics"
 	"yanshi/internal/node"
 	"yanshi/internal/oneshot"
@@ -97,7 +96,7 @@ type Server struct {
 	// Artifacts 为 nil 时不提供工件接口。
 	Artifacts *artifact.Service
 	// Memory 为 nil 时不提供 Memory 与 Grant 接口。
-	Memory *memory.Service
+	Memory Memory
 	// Usage 为 nil 时不提供用量接口；配额取自 Service.Quotas（docs/design/m4-quota-usage.md §5）。
 	Usage usage.Store
 	// Feeds 非 nil 时，本进程同一 Session 的事件流共用一个读者（feed.Hub）。

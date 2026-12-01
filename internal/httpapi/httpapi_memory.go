@@ -1,16 +1,31 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"time"
 
+	"yanshi/internal/consent"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/memory"
 	"yanshi/internal/service"
 )
+
+// Memory 是旧 HTTP 路由使用的兼容接口，由装配层注入。
+type Memory interface {
+	List(context.Context, string, string, memory.Category, string, bool, int) ([]memory.Hit, error)
+	ListBySource(context.Context, string, string, []string) ([]*memory.Memory, error)
+	Forget(context.Context, string, string, string) error
+	ForgetSession(context.Context, string) error
+	Accesses(context.Context, string, string, time.Time, int) ([]memory.Access, error)
+	ListGrants(context.Context, string, string) ([]*memory.Grant, error)
+	CreateGrant(context.Context, string, string, string, []memory.Category, time.Time) (*memory.Grant, error)
+	RevokeGrant(context.Context, string, string, string) error
+	ConsentPurger(consent.Kind) func(context.Context, string, string) (int, error)
+}
 
 func (s *Server) memoryEnabled(w http.ResponseWriter) bool {
 	if s.Memory == nil {
@@ -82,7 +97,7 @@ func (s *Server) listMemories(w http.ResponseWriter, r *http.Request) {
 		}
 		// 候选必须完整返回，不能沿用普通列表默认的 100 条截断；有效 Memory 已受每用户上限约束。
 		var items []*memory.Memory
-		items, err = s.Memory.Store.ListBySource(r.Context(), bl, eu, sources, s.Memory.Clock.Now())
+		items, err = s.Memory.ListBySource(r.Context(), bl, eu, sources)
 		for _, m := range items {
 			hits = append(hits, memory.Hit{Memory: m})
 		}
@@ -174,6 +189,7 @@ func (s *Server) memoryAccess(w http.ResponseWriter, r *http.Request) {
 		}
 		since = t
 	}
+	// 旧接口只投影 Run 的最终召回，内部候选和工具读取审计留在存储中。
 	list, err := s.Memory.Accesses(r.Context(), eu, bl, since, 500)
 	if err != nil {
 		s.fail(w, err)

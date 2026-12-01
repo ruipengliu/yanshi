@@ -46,6 +46,9 @@ worker        worker-bg     sandbox-ctl        janitor
    Prometheus：抓取各 Pod peer-addr 上的 /metrics
 ```
 
+记忆内部读取审计依赖迁移 0051。迁移先在各分片运行，再滚动更新 Worker。排序候选和工具读取写入 `memory_internal_access`。
+旧版和新版网关都从 `memory_access` 查询最终召回，可在滚动更新期间并存。
+
 ## 3. 角色
 
 | 角色 | 承担 | 扩缩信号 | 部署要点 |

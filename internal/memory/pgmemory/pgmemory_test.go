@@ -3,8 +3,8 @@ package pgmemory_test
 import (
 	"testing"
 
-	"yanshi/internal/memory"
-	"yanshi/internal/memory/memorytest"
+	"yanshi/internal/app/memorytest"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/memory/pgmemory"
 	"yanshi/internal/pg/pgtest"
 )

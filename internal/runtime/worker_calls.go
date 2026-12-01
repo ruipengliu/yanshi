@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -81,6 +82,7 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 	var boundDigest string
 	inv := w.invocation(r, def, id, c)
 	isMemorySave := name == capname.MemorySaveCapability
+	isMemoryMutation := isMemorySave || name == capname.MemoryForgetCapability
 	if isMemorySave && w.cfg.Policy != nil && w.cfg.Policy.Revocations != nil &&
 		tool.Local != nil && c.Approval == nil && !tool.RequiresApproval() &&
 		(c.SourceBindingSHA256 != "" || (!c.Started() && c.Call.GetSourceBinding() != nil && tainted(w.st))) {
@@ -128,6 +130,7 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 			return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(policy.ErrDenied.Error()), true))
 		}
 		req.Labels, req.Destinations, req.RestrictDestinations = result.Labels, result.Destinations, result.RestrictDestinations
+		req.ConsentOrigins = result.ConsentOrigins
 		if result.Decision == policy.RequireApproval {
 			gated = true
 		}
@@ -143,15 +146,30 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 				summary = approvalSummary(tool, c.Call)
 			}
 			deadline := w.now().Add(w.cfg.ApprovalTimeout)
-			return w.suspend(ctx, r, deadline, &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
+			approval := &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{
 				RunId: r.ID, Attempt: w.attempt, CallId: id, Summary: summary, Deadline: timestamppb.New(deadline),
-			}}})
+			}}}
+			if isMemoryMutation && tool.Local != nil {
+				approval.Envelope = session.TaintEnvelope(w.st, policy.TaintContext{})
+				approval.Envelope.Mandatory = []*v1.MandatoryConstraint{memoryApproval(name, inv.Arguments)}
+			}
+			return w.suspend(ctx, r, deadline, approval)
 		case c.AwaitingApproval() && !w.now().Before(c.Approval.Deadline):
 			return w.commit(ctx, w.toolResult(r, id, model.TextBlocks("approval timed out: the user did not respond; the call was not executed"), true))
 		case c.AwaitingApproval():
 			return w.suspend(ctx, r, c.Approval.Deadline)
 		case !c.Approval.Approved:
 			return w.commit(ctx, w.toolResult(r, id, model.TextBlocks("denied: the user rejected this call; it was not executed"), true))
+		}
+	}
+
+	if isMemoryMutation && tool.Local != nil && c.Approval != nil {
+		matches, err := w.memoryApprovalMatches(ctx, inv, name)
+		if err != nil {
+			return err
+		}
+		if !matches {
+			return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(policy.ErrDenied.Error()), true))
 		}
 	}
 
@@ -216,7 +234,12 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 	}
 	var out capability.Result
 	var readTaint policy.TaintContext
+	var readMu sync.Mutex
 	err = w.during(ctx, r, func(ctx context.Context) error {
+		if isMemoryMutation {
+			ctx = memory.WithToolCommand(ctx, memory.Subject{BusinessLine: inv.BusinessLine, EndUser: inv.EndUser,
+				SessionID: inv.SessionID, RunID: inv.RunID, CallID: inv.CallID}, name, inv.Arguments)
+		}
 		if req.Exit == policy.ExitMemoryScheduleWrite {
 			ctx = policy.WithWriteContext(ctx, w.st.SessionID, id, req.TaintContext)
 		}
@@ -224,6 +247,8 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 			ctx = memory.WithSourceWriteCheck(ctx, w.startedSourceWrite(r.ID, id, boundDigest))
 		}
 		ctx = policy.WithDisclosureSink(ctx, func(t policy.TaintContext) {
+			readMu.Lock()
+			defer readMu.Unlock()
 			readTaint = policy.Merge(readTaint, t)
 		})
 		var err error
@@ -249,15 +274,18 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 	case err == nil:
 		res = w.toolResult(r, id, out.Content, false)
 		res.GetToolResult().Attested = out.Page != nil
-		if readTaint.Restricted() {
-			res.Envelope = session.TaintEnvelope(w.st, readTaint)
-		}
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case errors.Is(err, errSuperseded):
 		return nil
 	default:
 		res = w.toolResult(r, id, model.TextBlocks(err.Error()), true)
+	}
+	readMu.Lock()
+	taint := readTaint
+	readMu.Unlock()
+	if taint.Restricted() {
+		res.Envelope = session.TaintEnvelope(w.st, taint)
 	}
 	if w.executed == nil {
 		w.executed = map[string]*v1.Event{}
@@ -435,7 +463,7 @@ func (w *Worker) callDisclosure(c *session.Call, tool *capability.Tool) (policy.
 		exit, local, allowUntrusted = policy.ExitInteractionCard, true, true
 	case capname.ShowCardCapability:
 		exit, local, allowUntrusted = policy.ExitInteractionCard, true, true
-	case capname.MemorySaveCapability, "memory_forget", "schedule":
+	case capname.MemorySaveCapability, capname.MemoryForgetCapability, "schedule":
 		exit, allowUntrusted = policy.ExitMemoryScheduleWrite, false
 		if name == "schedule" {
 			var args struct{ Action string }

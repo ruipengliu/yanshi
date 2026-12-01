@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -9,34 +10,62 @@ import (
 	"yanshi/internal/agentdef"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
+	"yanshi/internal/policy"
 	"yanshi/internal/session"
+	"yanshi/internal/shard"
 )
 
-// Recaller 检索 EndUser 可被业务线 reader 读取的 Memory，并记录访问（memory.Service）。
+// Recaller 排序已经绑定主体的候选，返回 ID 供内核复核。
 type Recaller interface {
-	Search(ctx context.Context, endUser, reader, text string, limit int) ([]memory.Hit, error)
-	RecordAccess(ctx context.Context, accesses []memory.Access) error
+	Recall(ctx context.Context, reader memory.Reader, text string, limit int) ([]string, error)
 }
 
-// recall 以本 Run 的输入为查询召回 Memory，并记录为 MemoryRecalled（ADR-0016）。结果为空也记录，
-// 表示本 Run 已召回过、上下文中没有 Memory。
+var errMemoryRanking = errors.New("memory ranking failed")
+
+func safeRankingError(err error) error {
+	// 排序器可能把候选正文附在错误中。只保留用于取消和重试判断的已知类别。
+	for _, category := range []error{context.Canceled, context.DeadlineExceeded, session.ErrGone, policy.ErrDenied,
+		shard.ErrUnavailable, model.ErrBusy, model.ErrTimeout, model.ErrStalled, model.ErrContextOverflow} {
+		if errors.Is(err, category) {
+			return fmt.Errorf("%w: %w", errMemoryRanking, category)
+		}
+	}
+	return errMemoryRanking
+}
+
 func (w *Worker) recall(ctx context.Context, r *session.Run, def *agentdef.Def) error {
-	hits, err := w.cfg.Memory.Search(ctx, w.st.Created.GetEndUser(), w.st.Created.GetBusinessLine(), runInput(w.st, r.ID), def.Memory.Recall)
+	if w.cfg.MemoryAuthority == nil {
+		return fmt.Errorf("recall memory: %w", policy.ErrDenied)
+	}
+	who := memory.Subject{BusinessLine: w.st.Created.GetBusinessLine(), EndUser: w.st.Created.GetEndUser(),
+		SessionID: w.st.SessionID, RunID: r.ID}
+	readCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	reader, seal := w.cfg.MemoryAuthority.OpenRecall(readCtx, who)
+	limit := def.Memory.Recall
+	// 排序器拿不到调用者的披露 sink，也无法用候选数据替代权威结果。
+	ids, rankErr := w.cfg.Memory.Recall(readCtx, reader, runInput(w.st, r.ID), limit)
+	if rankErr != nil {
+		ids = nil
+	}
+	hits, taint, err := seal(ids, limit)
+	if errors.Is(err, session.ErrGone) {
+		w.drop()
+		return nil
+	}
+	if rankErr != nil {
+		return safeRankingError(rankErr)
+	}
 	if err != nil {
-		return fmt.Errorf("recall memory: %w", err)
+		return fmt.Errorf("seal memory recall: %w", err)
 	}
 	items := make([]*v1.RecalledMemory, len(hits))
-	accesses := make([]memory.Access, len(hits))
-	for i, h := range hits {
-		items[i] = &v1.RecalledMemory{Id: h.ID, BusinessLine: h.BusinessLine, Category: string(h.Category), Content: h.Content, RecordedOn: h.Recorded}
-		accesses[i] = memory.Access{MemoryID: h.ID, Owner: h.BusinessLine, EndUser: h.EndUser,
-			Reader: w.st.Created.GetBusinessLine(), SessionID: w.st.SessionID, RunID: r.ID, At: w.now()}
+	for i, hit := range hits {
+		items[i] = &v1.RecalledMemory{Id: hit.ID, BusinessLine: hit.BusinessLine, Category: string(hit.Category),
+			Content: hit.Content, RecordedOn: hit.Recorded}
 	}
-	// 先记访问、再提交召回：宁可多记一次"可能被读取"，也不漏记。
-	if err := w.cfg.Memory.RecordAccess(ctx, accesses); err != nil {
-		return fmt.Errorf("record memory access: %w", err)
-	}
-	return w.commit(ctx, &v1.Event{Payload: &v1.Event_MemoryRecalled{MemoryRecalled: &v1.MemoryRecalled{
+	taint.Provenance = v1.Provenance_PROVENANCE_UNSPECIFIED
+	return w.commit(ctx, &v1.Event{Envelope: session.TaintEnvelope(w.st, taint), Payload: &v1.Event_MemoryRecalled{MemoryRecalled: &v1.MemoryRecalled{
 		RunId: r.ID, Attempt: w.attempt, Items: items,
 	}}})
 }

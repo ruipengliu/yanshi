@@ -10,12 +10,14 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentdef"
+	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
-	"yanshi/internal/memory"
+	"yanshi/internal/l1/memory"
+	kernelmemory "yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/node"
 	"yanshi/internal/session"
@@ -144,8 +146,9 @@ func TestMemoryPrecheckBeforeApproval(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			clk := clock.NewFake(time.Date(2026, 3, 1, 0, 0, 0, 0, time.UTC))
-			mem := &memory.Service{Store: memory.NewMemStore(), Grants: memory.NewMemGrants(), Clock: clk,
-				IDs: ids.Sequential("mem"), Health: func(_ context.Context, bl, _ string) (bool, error) { return bl == "bl" && tc.healthAllowed, nil }}
+			mem := memorycompat.New(&kernelmemory.Authority{Store: memory.NewMemStore(), Grants: memory.NewMemGrants(), Clock: clk,
+				IDs: ids.Sequential("mem")}, &memory.Service{Clock: clk})
+			mem.Health = func(_ context.Context, bl, _ string) (bool, error) { return bl == "bl" && tc.healthAllowed, nil }
 			checked := mem.Check(ctx, memory.SaveRequest{BusinessLine: "bl", EndUser: "u", SessionID: "ses_v1_000_000_s1", CallID: "c1",
 				Category: tc.category, Content: tc.content})
 			if tc.wantError == "" {
@@ -169,7 +172,7 @@ func TestMemoryPrecheckBeforeApproval(t *testing.T) {
 			gw := model.NewGateway()
 			gw.Register("v", callOnce{tool: "memory_save", args: string(args)})
 			w := New(Config{ID: "w", Store: store, Queue: q, Agents: agents, Model: gw, Loop: ModelLoop{Model: gw},
-				Catalog: &capability.Catalog{Local: capability.NewRegistry(memory.Capabilities(mem)...)}})
+				Catalog: &capability.Catalog{Local: capability.NewRegistry(mem.Capabilities()...)}})
 
 			// 待记住的内容只出现在界面上，不在用户原话中；否则即使 Check 被放到闸门之后，这个用例也可能通过。
 			ui := &v1.ContentBlock{Kind: &v1.ContentBlock_UiContext{UiContext: &v1.UIContext{Content: tc.content}}}

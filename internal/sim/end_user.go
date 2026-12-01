@@ -11,8 +11,8 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/consent"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
-	"yanshi/internal/memory"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
 	"yanshi/internal/revocation"
@@ -76,12 +76,20 @@ type barrierMemory struct {
 	w *World
 }
 
-func (s barrierMemory) Put(ctx context.Context, m *memory.Memory, v *memory.Vector) error {
+func (s barrierMemory) Insert(ctx context.Context, m *memory.Memory, v *memory.Vector) error {
+	return s.put(m, func() error { return s.Store.Insert(ctx, m, v) })
+}
+
+func (s barrierMemory) PutReplacing(ctx context.Context, m *memory.Memory, v *memory.Vector, old *memory.Memory, at time.Time) error {
+	return s.put(m, func() error { return s.Store.PutReplacing(ctx, m, v, old, at) })
+}
+
+func (s barrierMemory) put(m *memory.Memory, write func() error) error {
 	if slot, err := ids.SlotOf(m.ID); err != nil || slot != shard.Hash(m.EndUser) {
 		s.w.violations = append(s.w.violations, "memory ID lost real EndUser slot")
 	}
 	s.w.Stats.EndUserMemoryIDs++
-	return s.w.endUserWrite(func() error { return s.Store.Put(ctx, m, v) })
+	return s.w.endUserWrite(write)
 }
 
 type barrierGrants struct {
@@ -284,10 +292,10 @@ func (w *World) deleteWithEndUserWrite(user string) error {
 		_, err = w.hub.Connect(ctx, &v1.Hello{NodeId: id, BusinessLine: "bl", EndUser: user, Label: "late", ClientOnly: w.chance(0.5), PushPlatform: "sim", PushToken: "late-token"})
 		want = node.ErrNotFound
 	case 4:
-		maxPerUser := w.memories.MaxPerUser
-		w.memories.MaxPerUser = 1 << 20
+		maxPerUser := w.memories.Policy.MaxPerUser
+		w.memories.Policy.MaxPerUser = 1 << 20
 		_, err = w.memories.Save(ctx, memory.SaveRequest{BusinessLine: "bl", EndUser: user, CallID: id, Category: "preference", Content: "偏好迟到写入 " + id})
-		w.memories.MaxPerUser = maxPerUser
+		w.memories.Policy.MaxPerUser = maxPerUser
 		want = memory.ErrNotFound
 	case 5:
 		from, to := "bl", "other"
@@ -458,6 +466,9 @@ func (w *World) checkEndUserHolders(ctx context.Context, user string) error {
 		if memories, err := part.Memories.List(ctx, user, []memory.Scope{{BusinessLine: "bl"}}, memory.Everything, 1); err != nil || len(memories) != 0 {
 			return fmt.Errorf("invariant: deleted account still has memories: %v", err)
 		}
+		if audit, err := part.Memories.InternalAccesses(ctx, user, "bl", time.Time{}, 1); err != nil || len(audit) != 0 {
+			return fmt.Errorf("invariant: deleted account still has internal memory audit: %d, %v", len(audit), err)
+		}
 		if grants, err := part.Grants.List(ctx, user, "bl"); err != nil || len(grants) != 0 {
 			return fmt.Errorf("invariant: deleted account still has grants: %v", err)
 		}
@@ -493,6 +504,13 @@ func (w *World) fingerprintEndUsers(h io.Writer) {
 			fmt.Fprintf(h, "memory:%s|%s|%s|%s|%s;", m.ID, m.EndUser, m.BusinessLine, m.SourceCall, m.SupersededBy)
 		}
 		fmt.Fprintf(h, "memory-error:%v;", err)
+		audit, err := w.stores.Memories.InternalAccesses(ctx, user, "bl", time.Time{}, 1<<20)
+		entries := make([]string, 0, len(audit))
+		for _, a := range audit {
+			entries = append(entries, fmt.Sprintf("%s|%s|%s|%s|%d", a.MemoryID, a.Reader, a.SessionID, a.RunID, a.At.UnixMicro()))
+		}
+		slices.Sort(entries)
+		fmt.Fprintf(h, "memory-internal-audit:%v|%v;", entries, err)
 		grants, err := w.stores.Grants.List(ctx, user, "bl")
 		for _, g := range grants {
 			fmt.Fprintf(h, "grant:%s|%s|%s|%s|%v;", g.ID, g.EndUser, g.From, g.To, g.RevokedAt)

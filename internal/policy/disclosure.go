@@ -44,6 +44,7 @@ type DisclosureRequest struct {
 }
 
 type DisclosureDecision struct {
+	ConsentOrigins       []ConsentOrigin
 	Decision             Decision
 	RequiredApproval     bool
 	Labels               []string
@@ -174,9 +175,12 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 	if d.Decision == Deny {
 		return denied("risk hook denied disclosure")
 	}
-	if !slices.Contains(labels, "consent:health") && slices.Contains(d.Labels, "consent:health") {
-		// Hook 新加的健康分类没有既有来源绑定。
-		req.HealthOrigins = []string{""}
+	req.TaintContext = req.TaintContext.BindConsentOrigins(req.BusinessLine)
+	// 风控追加的标签由本次裁决所属业务线声明，不能借用混读材料的声明方。
+	for _, kind := range ConsentKinds(d.Labels) {
+		if !slices.Contains(labels, "consent:"+string(kind)) {
+			req.ConsentOrigins = append(slices.Clone(req.ConsentOrigins), ConsentOrigin{Kind: kind, BusinessLine: req.BusinessLine})
+		}
 	}
 	addedOrigins := slices.DeleteFunc(OriginBusinessLines(d.Labels), func(origin string) bool {
 		return slices.Contains(labels, businessLinePrefix+origin)
@@ -192,6 +196,7 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 	if err := e.checkAuthorities(ctx, req); err != nil {
 		return deny("authority check failed", err)
 	}
+	d.ConsentOrigins = slices.Clone(req.ConsentOrigins)
 	if d.RequiredApproval && req.ExplicitApproved {
 		d.Decision = Allow
 	}
@@ -209,24 +214,17 @@ func needsApproval(req DisclosureRequest, labels []string) bool {
 }
 
 func (e *Evaluator) checkAuthorities(ctx context.Context, req DisclosureRequest) error {
-	for _, kind := range ConsentKinds(req.Labels) {
-		origins := append(OriginBusinessLines(req.Labels), "")
-		if kind == consent.Health {
-			origins = req.healthOrigins()
+	checked := map[ConsentOrigin]bool{}
+	for _, origin := range req.consentOrigins() {
+		if origin.BusinessLine == "" {
+			origin.BusinessLine = req.BusinessLine
 		}
-		checked := map[string]bool{}
-		for _, origin := range origins {
-			line := origin
-			if line == "" {
-				line = req.BusinessLine
-			}
-			if checked[line] {
-				continue
-			}
-			checked[line] = true
-			if err := e.checkConsent(ctx, line, req.EndUser, kind); err != nil {
-				return err
-			}
+		if checked[origin] {
+			continue
+		}
+		checked[origin] = true
+		if err := e.checkConsent(ctx, origin.BusinessLine, req.EndUser, origin.Kind); err != nil {
+			return err
 		}
 	}
 	sources := slices.Clone(req.Sources)
@@ -326,6 +324,7 @@ func (e *Evaluator) checkSources(ctx context.Context, line, user string, src []s
 
 func cloneRequest(req DisclosureRequest) DisclosureRequest {
 	req.Labels = slices.Clone(req.Labels)
+	req.ConsentOrigins = slices.Clone(req.ConsentOrigins)
 	req.HealthOrigins = slices.Clone(req.HealthOrigins)
 	req.UnboundOrigins = slices.Clone(req.UnboundOrigins)
 	req.Destinations = slices.Clone(req.Destinations)

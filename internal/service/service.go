@@ -26,6 +26,7 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/inputindex"
 	"yanshi/internal/lifecycle"
+	"yanshi/internal/memory"
 	"yanshi/internal/metrics"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
@@ -96,10 +97,13 @@ type Service struct {
 	Quotas *usage.Quotas
 	// Tiers 与配额共用缓存，注销的固定清理路径不依赖传输层传入 remover。
 	Tiers usage.TierStore
-	// Consents 是 EndUser 的单独同意（ADR-0022 修订）。Memory 的健康信息闸门直读同意与撤回屏障。
-	// 注销的固定清理路径同样删除它。HealthEnabled 报告业务线是否开启了健康信息（配置 memory.health）。
-	Consents      consent.Store
+	// Consents 负责 EndUser 的单独同意与注销时的清除。
+	Consents consent.Store
+	// ConsentEnabled 为登记和权威读提供装配层注册的业务线约束。
+	ConsentEnabled func(string, consent.Kind) bool
+	// HealthEnabled 供兼容装配注册约束，同意入口统一调用 ConsentEnabled。
 	HealthEnabled func(businessLine string) bool
+	SourceWrite   memory.SourceWriteVerifier
 	// Admission 非空时，交互工作积压过高的业务线暂不接受新 Run（ErrOverloaded）。
 	Admission Admission
 	// RecentDevice 非空时，没有注明来源设备的输入注明 EndUser 最近在前台使用的设备（设备歧义消解，
