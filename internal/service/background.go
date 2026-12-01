@@ -10,6 +10,7 @@ import (
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/metrics"
 	"yanshi/internal/node"
+	"yanshi/internal/policy"
 	"yanshi/internal/session"
 	"yanshi/internal/tracing"
 )
@@ -47,18 +48,18 @@ func (s *Service) NodeResult(ctx context.Context, sessionID, runID, callID strin
 	if err := rejectPlatformOnly(content); err != nil {
 		return err
 	}
-	return s.routedResult(ctx, sessionID, runID, callID, content, isErr, nil, true)
+	return s.routedResult(ctx, sessionID, runID, callID, content, isErr, nil, true, nil)
 }
 
 // DelegationResult 写入委托的结果（子 Session 的 Worker 经 Delegator.Report），与 NodeResult 同样看着投影决定：父调用
 // 仍在 Run 中等待时写结果，已转入后台、尚未了结时写一条后台结果输入（ADR-0058），否则作废（session.ErrInvalid）。
 // copies 是交还给父 Session 的工件副本（ADR-0055），与结果在同一个决策中写入。内容是平台组装的子 Run 回复（含工件
-// 副本的媒体块），不经 rejectPlatformOnly。
-func (s *Service) DelegationResult(ctx context.Context, sessionID, runID, callID string, content []*v1.ContentBlock, isErr bool, copies []*v1.ArtifactCopied) error {
-	return s.routedResult(ctx, sessionID, runID, callID, content, isErr, copies, false)
+// 副本的媒体块），不经 rejectPlatformOnly。labels 由受信委托路径随结果传给父 Session。
+func (s *Service) DelegationResult(ctx context.Context, sessionID, runID, callID string, content []*v1.ContentBlock, isErr bool, copies []*v1.ArtifactCopied, labels ...string) error {
+	return s.routedResult(ctx, sessionID, runID, callID, content, isErr, copies, false, labels)
 }
 
-func (s *Service) routedResult(ctx context.Context, sessionID, runID, callID string, content []*v1.ContentBlock, isErr bool, copies []*v1.ArtifactCopied, deviceTiming bool) error {
+func (s *Service) routedResult(ctx context.Context, sessionID, runID, callID string, content []*v1.ContentBlock, isErr bool, copies []*v1.ArtifactCopied, deviceTiming bool, labels []string) error {
 	// 调用方持有跨度，只有提交成功的决策知道结果是写回 Run 还是作为后台输入送达。
 	span := tracing.FromContext(ctx)
 	if !span.Is(tracing.ToolResult) {
@@ -82,13 +83,20 @@ func (s *Service) routedResult(ctx context.Context, sessionID, runID, callID str
 		for _, c := range copies {
 			events = append(events, &v1.Event{Payload: &v1.Event_ArtifactCopied{ArtifactCopied: c}})
 		}
+		var envelope *v1.EventEnvelope
+		if len(labels) != 0 {
+			envelope = session.TaintEnvelope(st, policy.TaintContext{Labels: labels})
+		}
 		if bg := st.Background[callID]; bg != nil && st.Closed == nil {
 			input, run := s.backgroundInput(st, &v1.BackgroundResult{CallId: callID, Capability: bg.Capability,
 				Content: content, IsError: isErr, Reason: session.BackgroundReasonResult})
+			input[len(input)-1].Envelope = envelope
 			settled, newRun, prev = true, run, lastRunAt(st)
 			return session.Decision{Events: append(events, input...), Wake: true}, nil
 		}
-		return session.Decision{Events: append(events, session.ExternalResult(runID, callID, content, isErr)), Wake: true}, nil
+		result := session.ExternalResult(runID, callID, content, isErr)
+		result.Envelope = envelope
+		return session.Decision{Events: append(events, result), Wake: true}, nil
 	})
 	if span != nil {
 		span.ExtendStart(dispatched)

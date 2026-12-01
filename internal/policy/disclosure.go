@@ -91,6 +91,9 @@ func CheckBoundary(req DisclosureRequest) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if req.Exit == ExitThirdPartyA2A && slices.Contains(labels, NoThirdPartyA2A) {
+		return nil, fmt.Errorf("%w: capture disclosure to a third-party agent is prohibited", ErrDenied)
+	}
 	if req.RestrictDestinations && (req.Destination == "" || !slices.Contains(req.Destinations, req.Destination)) {
 		return nil, fmt.Errorf("%w: destination outside permitted scope", ErrDenied)
 	}
@@ -105,6 +108,9 @@ func CheckBoundary(req DisclosureRequest) ([]string, error) {
 	ownerReply := local && req.EndUser != "" && req.Destination == req.EndUser &&
 		(req.Exit == ExitReplyArtifact || req.Exit == ExitInteractionCard)
 	for _, label := range labels {
+		if label == NoThirdPartyA2A {
+			continue
+		}
 		origin, fromLine := strings.CutPrefix(label, businessLinePrefix)
 		foreign := fromLine && origin != line
 		if foreign && ownerReply && !slices.Contains(t.UnboundOrigins, origin) && slices.ContainsFunc(req.Sources, func(s SourceRef) bool {
@@ -199,6 +205,9 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 }
 
 func needsApproval(req DisclosureRequest, labels []string) bool {
+	if req.Exit == ExitThirdPartyA2A {
+		return true
+	}
 	if !(req.Untrusted() || req.Provenance == v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE) {
 		return false
 	}

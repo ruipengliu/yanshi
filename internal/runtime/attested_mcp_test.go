@@ -3,8 +3,10 @@ package runtime_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,9 +18,12 @@ import (
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/live"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
+	"yanshi/internal/policy"
 	"yanshi/internal/runtime"
+	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue"
 )
@@ -117,4 +122,85 @@ func (m toolCallOnce) Generate(_ context.Context, req *model.Request, _ func(mod
 		}
 	}
 	return &model.Response{ToolCalls: []*v1.ToolCall{{CallId: "c", Capability: m.tool, ArgumentsJson: m.args}}}, nil
+}
+
+func TestA2ALabelAllowsMCPPaginationAndStreaming(t *testing.T) {
+	ctx := t.Context()
+	server := mcp.NewServer(&mcp.Implementation{Name: "capture", Version: "1"}, nil)
+	server.AddTool(&mcp.Tool{Name: "read", InputSchema: json.RawMessage(`{"type":"object","properties":{"next":{"type":"boolean"}}}`),
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		var args struct{ Next bool }
+		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+			return nil, err
+		}
+		raw := json.RawMessage(`{"kind":"page","span":"20.0","segments":[{"ref":"20.0","speaker":"other","speaker_key":"other","text":"第一页"}]}`)
+		if args.Next {
+			raw = json.RawMessage(`{"kind":"page","span":"20.0","cont":true,"done":true,"segments":[{"ref":"20.1","speaker":"wearer","text":"第二页"}]}`)
+		}
+		return &mcp.CallToolResult{Meta: mcp.Meta{"yanshi/page": raw}}, nil
+	})
+	server.AddTool(&mcp.Tool{Name: "status", InputSchema: json.RawMessage(`{"type":"object"}`),
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "tool available"}}}, nil
+	})
+	hs := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, nil))
+	defer hs.Close()
+	connector := &mcpcap.Connector{Servers: []mcpcap.Server{{Name: "capture", BusinessLine: "bl",
+		URL: hs.URL, Timeout: time.Second, AttestsSpeakers: true}}}
+	defer connector.Close()
+	clk := clock.NewFake(time.Unix(1000, 0))
+	agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "test", Version: "1", Model: "test/any", Capabilities: []string{"mcp:capture/*"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mdl := &scriptedSequenceModel{
+		resps: []*model.Response{
+			{ToolCalls: []*v1.ToolCall{{Capability: "mcp_capture__read", ArgumentsJson: `{}`}}},
+			{ToolCalls: []*v1.ToolCall{{Capability: "mcp_capture__read", ArgumentsJson: `{"next":true}`}}},
+			{ToolCalls: []*v1.ToolCall{{Capability: "mcp_capture__status", ArgumentsJson: `{}`}}},
+			{Content: model.TextBlocks("done")},
+		},
+		steps: [][]model.Delta{nil, nil, nil, {{Text: "streamed"}}},
+	}
+	core := app.NewCore(app.Memory(clk), app.Options{Clock: clk, Agents: agents, Model: mdl, MCP: connector})
+	sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := &recordedLive{}
+	cfg := core.WorkerConfig("w", workqueue.Pool{}, nil)
+	cfg.Live = stream
+	st := runWithMemoryDisclosure(t, core, runtime.New(cfg), sid)
+	var pages []string
+	otherTool := false
+	for _, event := range st.History {
+		res := event.GetToolResult()
+		if res == nil {
+			continue
+		}
+		if res.GetIsError() {
+			t.Fatalf("unexpected tool error: %v", res)
+		}
+		if res.GetAttested() {
+			for _, block := range res.GetContent() {
+				if capture := block.GetCapture(); capture != nil {
+					pages = append(pages, capture.GetRef())
+				}
+			}
+		} else if model.Text(res.GetContent()) == "tool available" {
+			otherTool = true
+		}
+	}
+	if !slices.Equal(pages, []string{"20.0", "20.1"}) || !otherTool {
+		t.Fatalf("pagination or MCP tool skipped: pages=%v tool=%t", pages, otherTool)
+	}
+	if !slices.ContainsFunc(stream.deltas, func(d live.Delta) bool { return d.Text == "streamed" }) {
+		t.Fatal("A2A-only label buffered the reply stream")
+	}
+	req := st.DisclosureRequest(policy.ExitThirdPartyA2A, "peer")
+	req.AllowedLabels = []string{policy.NoThirdPartyA2A, policy.UntrustedExternal}
+	req.ExplicitApproved, req.ApprovalExpiresAt = true, clk.Now().Add(time.Minute)
+	if _, err := core.Service.Policy.AuthorizeDisclosure(ctx, req); !errors.Is(err, policy.ErrDenied) {
+		t.Fatalf("A2A after MCP reads: %v", err)
+	}
 }

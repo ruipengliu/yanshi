@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	NoThirdPartyA2A    = "disclosure:no_third_party_a2a"
 	UntrustedExternal  = "taint:untrusted_external"
 	ThirdParty         = "origin:third_party"
 	businessLinePrefix = "origin:bl:"
@@ -29,7 +30,7 @@ func NormalizeLabels(labels []string) ([]string, error) {
 }
 
 func validLabel(label string) bool {
-	if label == UntrustedExternal || label == ThirdParty {
+	if label == UntrustedExternal || label == ThirdParty || label == NoThirdPartyA2A {
 		return true
 	}
 	for _, prefix := range []string{"sensitivity:", "consent:", businessLinePrefix} {

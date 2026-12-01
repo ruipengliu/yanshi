@@ -14,6 +14,7 @@ import (
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/policy"
 	"yanshi/internal/session"
 	"yanshi/internal/session/snapshottest"
 )
@@ -349,7 +350,7 @@ func TestRestoredEffectDisclosuresDoNotShareMap(t *testing.T) {
 }
 
 func TestInteractionRetainsOnlyRestrictedDisclosure(t *testing.T) {
-	for _, labels := range [][]string{nil, {"sensitivity:private"}} {
+	for _, labels := range [][]string{nil, {"sensitivity:private"}, {policy.NoThirdPartyA2A}} {
 		st, err := session.Reduce([]*v1.Event{
 			{SessionId: "s", Seq: 1, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"}}},
 			{SessionId: "s", Seq: 2, Envelope: &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_PLATFORM_SYSTEM, DataLabels: labels},
@@ -361,6 +362,14 @@ func TestInteractionRetainsOnlyRestrictedDisclosure(t *testing.T) {
 		envelope := st.Snapshot().GetCompactedDisclosure()
 		if (envelope != nil) != (len(labels) > 0) || !slices.Equal(envelope.GetDataLabels(), labels) {
 			t.Fatalf("interaction with %v produced envelope %v", labels, envelope)
+		}
+		restored, err := session.FromSnapshot(st.Snapshot())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if restored.HasDisclosureConstraints() != slices.Contains(labels, "sensitivity:private") ||
+			!slices.Equal(restored.SessionTaintContext().Labels, labels) {
+			t.Fatalf("restored interaction disclosure: %+v", restored.SessionTaintContext())
 		}
 	}
 }

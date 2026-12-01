@@ -399,8 +399,8 @@ func (d *Delegator) Report(ctx context.Context, child *session.State) error {
 	if err != nil {
 		return err
 	}
+	req := child.DisclosureRequest(policy.ExitReplyArtifact, p.GetSessionId())
 	if evaluator := d.disclosureEvaluator(child); evaluator != nil && (sum.Status == session.RunCompleted || sum.Status == session.RunFailed) {
-		req := child.DisclosureRequest(policy.ExitReplyArtifact, p.GetSessionId())
 		req.Local = true
 		for _, item := range media {
 			req.ArtifactRefs = append(req.ArtifactRefs, item.GetUri())
@@ -424,15 +424,21 @@ func (d *Delegator) Report(ctx context.Context, child *session.State) error {
 		if !req.ExpiresAt.IsZero() && (parentTaint.ExpiresAt.IsZero() || parentTaint.ExpiresAt.After(req.ExpiresAt)) {
 			return d.result(ctx, p.GetSessionId(), p.GetRunId(), p.GetCallId(), policy.ErrDenied.Error(), true)
 		}
-		// 旧委托回执只传播外部来源。敏感回执的标签与来源须能由父投影继续约束。
-		protected := slices.ContainsFunc(decision.Labels, func(label string) bool { return label != policy.UntrustedExternal })
+		// 专用禁发标签可随结果写回，其他敏感标签与来源仍须能由父投影约束。
+		req.Labels = decision.Labels
+		protectedLabel := func(label string) bool { return label != policy.UntrustedExternal && label != policy.NoThirdPartyA2A }
+		protected := slices.ContainsFunc(decision.Labels, protectedLabel)
 		if slices.ContainsFunc(decision.Labels, func(label string) bool {
-			return label != policy.UntrustedExternal && !slices.Contains(parentTaint.Labels, label)
+			return protectedLabel(label) && !slices.Contains(parentTaint.Labels, label)
 		}) || (protected && slices.ContainsFunc(req.Sources, func(source policy.SourceRef) bool {
 			return (source.Kind != "input" || source.ID != InputID(p.GetCallId())) && !slices.Contains(parentTaint.Sources, source)
 		})) {
 			return d.result(ctx, p.GetSessionId(), p.GetRunId(), p.GetCallId(), policy.ErrDenied.Error(), true)
 		}
+	}
+	var inheritedLabels []string
+	if slices.Contains(req.Labels, policy.NoThirdPartyA2A) {
+		inheritedLabels = []string{policy.NoThirdPartyA2A}
 	}
 	switch sum.Status {
 	case session.RunCompleted:
@@ -440,10 +446,10 @@ func (d *Delegator) Report(ctx context.Context, child *session.State) error {
 		if err != nil || content == nil {
 			return err
 		}
-		return d.write(ctx, p.GetSessionId(), p.GetRunId(), p.GetCallId(), child.Delegated, content, false, copies)
+		return d.write(ctx, p.GetSessionId(), p.GetRunId(), p.GetCallId(), child.Delegated, content, false, copies, inheritedLabels...)
 	case session.RunFailed:
 		return d.write(ctx, p.GetSessionId(), p.GetRunId(), p.GetCallId(), child.Delegated,
-			model.TextBlocks("the delegated agent failed: "+text), true, nil)
+			model.TextBlocks("the delegated agent failed: "+text), true, nil, inheritedLabels...)
 	default:
 		return d.write(ctx, p.GetSessionId(), p.GetRunId(), p.GetCallId(), child.Delegated,
 			model.TextBlocks("the delegated task was interrupted"), true, nil)
@@ -536,7 +542,7 @@ func (d *Delegator) result(ctx context.Context, sessionID, runID, callID, text s
 // write 写入父调用的外部结果（连同复制进父 Session 的工件记录）并唤醒父 Session；父调用已转入后台时改为一条后台结果
 // 输入（ADR-0058，service.DelegationResult）。调用已有结果或已了结、Run 已终态或 Session 已删除时静默作废（作废时
 // 已复制的工件留在父 Session 中，随它删除）。
-func (d *Delegator) write(ctx context.Context, sessionID, runID, callID, childRunID string, content []*v1.ContentBlock, isErr bool, copies []*v1.ArtifactCopied) error {
+func (d *Delegator) write(ctx context.Context, sessionID, runID, callID, childRunID string, content []*v1.ContentBlock, isErr bool, copies []*v1.ArtifactCopied, labels ...string) error {
 	var span *tracing.Span
 	if d.Tracer.Enabled() {
 		span = d.Tracer.Start(tracing.ToolResult, tracing.Session(sessionID), tracing.Run(runID), tracing.Call(callID),
@@ -544,7 +550,7 @@ func (d *Delegator) write(ctx context.Context, sessionID, runID, callID, childRu
 		ctx = span.Context(ctx)
 		defer span.End(tracing.Error)
 	}
-	err := d.Service.DelegationResult(ctx, sessionID, runID, callID, content, isErr, copies)
+	err := d.Service.DelegationResult(ctx, sessionID, runID, callID, content, isErr, copies, labels...)
 	switch {
 	case errors.Is(err, session.ErrInvalid):
 		span.End(tracing.Lost)

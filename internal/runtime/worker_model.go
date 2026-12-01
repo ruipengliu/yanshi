@@ -460,5 +460,5 @@ func millis(d time.Duration) uint32 {
 }
 
 func needsStreamBuffer(labels []string) bool {
-	return slices.ContainsFunc(labels, func(l string) bool { return l != policy.UntrustedExternal })
+	return slices.ContainsFunc(labels, func(l string) bool { return l != policy.UntrustedExternal && l != policy.NoThirdPartyA2A })
 }

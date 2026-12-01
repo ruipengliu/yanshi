@@ -37,6 +37,7 @@ const (
 )
 
 func TestGoldenPath1(t *testing.T) {
+	t.Run("a2a_recipient", testA2AGolden)
 	keyed := v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	none := v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE
 	poll := v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
@@ -299,6 +300,11 @@ type goldenPath struct {
 
 func newGoldenPath(t *testing.T, idem v1.IdempotencyMode, poll v1.ReconcileMode) *goldenPath {
 	t.Helper()
+	return newGoldenPathWithStores(t, idem, poll, app.Memory)
+}
+
+func newGoldenPathWithStores(t *testing.T, idem v1.IdempotencyMode, poll v1.ReconcileMode, stores func(clock.Clock) app.Stores) *goldenPath {
+	t.Helper()
 	g := &goldenPath{t: t, clk: clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))}
 	var cancel context.CancelFunc
 	g.ctx, cancel = context.WithTimeout(t.Context(), 10*time.Second)
@@ -324,7 +330,7 @@ func newGoldenPath(t *testing.T, idem v1.IdempotencyMode, poll v1.ReconcileMode)
 	}
 	agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "payments", Version: "1", Model: "script/any"})
 	goldenMust(t, err)
-	g.stores = app.Memory(g.clk)
+	g.stores = stores(g.clk)
 	g.core = app.NewCore(g.stores, app.Options{Clock: g.clk, Agents: agents, Blobs: artifact.NewMemBlobs(), KernelKeys: keys,
 		ResolveEffect: func(_ context.Context, _ *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
 			return service.EffectPolicy{AdapterID: goldenAdapter, Capability: g.specFor(intent.CapabilityId), ReconcileUntil: g.deadline,
