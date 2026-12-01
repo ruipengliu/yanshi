@@ -7,9 +7,9 @@ import (
 	"strings"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/card"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/faults"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/model"
 	"yanshi/internal/service"
 	"yanshi/internal/session"

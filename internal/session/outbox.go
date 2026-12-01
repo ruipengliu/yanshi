@@ -5,7 +5,7 @@ import (
 	"unicode/utf8"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/outbox"
 )
 
@@ -26,7 +26,7 @@ func SelectEnvelope(before *State, e *v1.Event) *outbox.Envelope {
 			return nil
 		}
 		c := r.call(m.GetCallId())
-		if c == nil || c.Started() || c.Call.GetCapability() != askuser.Capability || m.GetNodeId() != askuser.NodeID {
+		if c == nil || c.Started() || c.Call.GetCapability() != capname.AskUserCapability || m.GetNodeId() != capname.UserNodeID {
 			return nil
 		}
 		kind, runID, callID = outbox.Question, m.GetRunId(), m.GetCallId()

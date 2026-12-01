@@ -2,6 +2,8 @@ package capability_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -9,8 +11,9 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
-	"yanshi/internal/card"
 	"yanshi/internal/clock"
+	"yanshi/internal/l1/askuser"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/l1/memory"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
@@ -89,7 +92,8 @@ func TestRoutedToolsHaveNoReadOnlyEvidence(t *testing.T) {
 	}
 	cat := &capability.Catalog{
 		Local: capability.NewRegistry(capability.ClockNow(clk)), Nodes: dir,
-		Sandbox: &capability.SandboxTools{Specs: []*v1.CapabilitySpec{spec}, NodeID: func(string) string { return "sbx_s" }},
+		UserTools: map[string]capability.UserTool{askuser.Capability: askuser.Tool()},
+		Sandbox:   &capability.SandboxTools{Specs: []*v1.CapabilitySpec{spec}, NodeID: func(string) string { return "sbx_s" }},
 	}
 	tools, err := cat.Tools(ctx, capability.Target{Scope: scope, SessionID: "ses_v1_000_000_s"}, []string{"clock_now", "ask_user", "device:*", "sandbox:*"})
 	if err != nil {
@@ -116,10 +120,11 @@ func TestToolNamesAndProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	cat := capability.Catalog{
-		Local:   capability.NewRegistry(append(memory.Capabilities(nil), card.New(nil), capability.ClockNow(clk))...),
-		Nodes:   dir,
-		Sandbox: &capability.SandboxTools{Specs: []*v1.CapabilitySpec{spec}, NodeID: sandbox.NodeID},
-		Agents:  staticAgents{{Name: "helper"}},
+		UserTools: map[string]capability.UserTool{askuser.Capability: askuser.Tool()},
+		Local:     capability.NewRegistry(append(memory.Capabilities(nil), card.New(nil), capability.ClockNow(clk))...),
+		Nodes:     dir,
+		Sandbox:   &capability.SandboxTools{Specs: []*v1.CapabilitySpec{spec}, NodeID: sandbox.NodeID},
+		Agents:    staticAgents{{Name: "helper"}},
 	}
 	tools, err := cat.Tools(ctx, capability.Target{Scope: scope, SessionID: "ses_v1_000_000_s"},
 		[]string{"device:*", "sandbox:*", "agent:*", "ask_user", "show_card", "clock_now", "memory_save", "memory_forget", "memory_search"})
@@ -168,5 +173,27 @@ func TestToolNamesAndProvenance(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Errorf("missing tool names: %v", want)
+	}
+}
+
+// 哈希从 1ff6fe4 的模型工具声明导出，包含 JSON Schema 的原始空白及属性顺序。
+func TestInteractionToolBytesMatch1ff6fe4(t *testing.T) {
+	cat := capability.Catalog{
+		Local:     capability.NewRegistry(card.New(nil)),
+		UserTools: map[string]capability.UserTool{askuser.Capability: askuser.Tool()},
+	}
+	tools, err := cat.Tools(t.Context(), capability.Target{}, []string{"ask_user", "show_card"})
+	if err != nil || len(tools) != 2 {
+		t.Fatalf("tools = %v, %v", tools, err)
+	}
+	for i, want := range []struct{ name, digest string }{
+		{"ask_user", "8c6bc697e612a22101c9725eaa9e4bbec811dc3a00f0d75bab3a7603f4988840"},
+		{"show_card", "1f463f44fe51eb48a8a006382c808bd843cc73af26f908b0f7b5b658fb46ba99"},
+	} {
+		spec := tools[i].Spec
+		got := sha256.Sum256([]byte(spec.Description + "\x00" + string(spec.InputSchema)))
+		if spec.Name != want.name || fmt.Sprintf("%x", got) != want.digest {
+			t.Errorf("tool %d = %s %x, want %s %s", i, spec.Name, got, want.name, want.digest)
+		}
 	}
 }

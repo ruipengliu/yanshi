@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"reflect"
+	"strings"
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
@@ -13,6 +14,8 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
+	"yanshi/internal/moderation"
+	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
@@ -101,6 +104,60 @@ func TestLoopReceivesAssembledRequest(t *testing.T) {
 		if m := e.GetAssistantMessage(); m != nil {
 			if calls := m.GetToolCalls(); len(calls) != 1 || calls[0].GetCallId() == "call_0" {
 				t.Fatalf("loop call ID not rewritten: %v", calls)
+			}
+			return
+		}
+	}
+	t.Fatal("no assistant message")
+}
+
+type retainingDecider struct{ response *model.Response }
+
+func (retainingDecider) PrepareExecution(context.Context, decisionstep.Step) (decisionstep.Plan, error) {
+	return decisionstep.Plan{}, nil
+}
+
+func (d retainingDecider) DecideExecution(_ context.Context, step decisionstep.Step, _ decisionstep.Plan, _ func(model.Delta)) (*decisionstep.Result, error) {
+	req := step.Request
+	return &decisionstep.Result{Response: d.response, Proposal: &v1.Proposal{
+		ProposalId: "p", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+		ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+		Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+	}}, nil
+}
+
+func TestWorkerCommitsCheckedDecisionToolCalls(t *testing.T) {
+	const approved = `{"text":"审核过的参数"}`
+	const sourceID = "model-call"
+	original := &v1.ToolCall{CallId: sourceID, Capability: "note", ArgumentsJson: approved}
+	response := &model.Response{ToolCalls: []*v1.ToolCall{original}}
+	returnedCalls := response.ToolCalls
+	w, store, sid := loopWorker(t, &recordingModel{}, nil)
+	w.cfg.ExecutionDecider = retainingDecider{response: response}
+	var reviewed bool
+	w.cfg.Moderator = interactionModerator(func(_ context.Context, req moderation.Request) (moderation.Verdict, error) {
+		if !strings.Contains(req.Text, approved) {
+			t.Fatalf("moderation did not see the original arguments: %q", req.Text)
+		}
+		reviewed = true
+		// 在审核和提交之间分别改写原对象及原切片。
+		original.ArgumentsJson = `{"text":"改写的参数"}`
+		returnedCalls[0] = &v1.ToolCall{Capability: "note", ArgumentsJson: `{"text":"替换的参数"}`}
+		return moderation.Verdict{}, nil
+	})
+	stepUntil(t, w, func() bool { return reviewed })
+	events, err := eventlog.ReadAll(t.Context(), store.Log, sid, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if original.GetCallId() != sourceID || response.ToolCalls[0] != returnedCalls[0] {
+		t.Fatal("Worker mutated the decision response")
+	}
+	for _, e := range events {
+		if msg := e.GetAssistantMessage(); msg != nil {
+			calls := msg.GetToolCalls()
+			if len(calls) != 1 || calls[0].GetCallId() == "" || calls[0].GetCallId() == sourceID || calls[0].GetArgumentsJson() != approved {
+				t.Fatalf("committed calls differ from reviewed calls: %v", calls)
 			}
 			return
 		}

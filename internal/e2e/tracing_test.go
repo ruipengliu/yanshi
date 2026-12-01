@@ -16,9 +16,9 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
-	"yanshi/internal/askuser"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
+	"yanshi/internal/interactionwire"
 	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
 	"yanshi/internal/model/script"
@@ -120,7 +120,7 @@ func TestTracingAcrossRoles(t *testing.T) {
 
 	question := awaitTrace(t, ctx, recorder, traceID, "tool.call", "ask_user")
 	if err := gateway.Service.Answer(ctx, sid, traceFields(question[len(question)-1])[tracing.FieldCall].String(),
-		&askuser.Answer{Text: "yes"}); err != nil {
+		&interactionwire.Answer{Text: "yes"}); err != nil {
 		t.Fatal(err)
 	}
 	records := awaitTrace(t, ctx, recorder, traceID, "run.end", "")

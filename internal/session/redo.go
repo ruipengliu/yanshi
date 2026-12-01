@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
+	"yanshi/internal/capability/capname"
 )
 
 // RedoBlocker 只按日志投影判断最后一个 Run 的重答资格，返回不含内容的原因类别。
@@ -49,7 +49,7 @@ func (s *State) RedoBlocker(runID string) string {
 		if c.Approval != nil {
 			return "approval_requested"
 		}
-		if c.Call.GetCapability() == askuser.Capability || c.NodeID == askuser.NodeID {
+		if c.Call.GetCapability() == capname.AskUserCapability || c.NodeID == capname.UserNodeID {
 			return "ask_user"
 		}
 		if c.IsDelegation() {

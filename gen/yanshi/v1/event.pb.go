@@ -3047,6 +3047,7 @@ func (x *ContentBlock) GetUiContext() *UIContext {
 	return nil
 }
 
+// Deprecated: Marked as deprecated in yanshi/v1/event.proto.
 func (x *ContentBlock) GetCard() *Card {
 	if x != nil {
 		if x, ok := x.Kind.(*ContentBlock_Card); ok {
@@ -3056,6 +3057,7 @@ func (x *ContentBlock) GetCard() *Card {
 	return nil
 }
 
+// Deprecated: Marked as deprecated in yanshi/v1/event.proto.
 func (x *ContentBlock) GetCardAction() *CardAction {
 	if x != nil {
 		if x, ok := x.Kind.(*ContentBlock_CardAction); ok {
@@ -3101,10 +3103,13 @@ type ContentBlock_UiContext struct {
 
 type ContentBlock_Card struct {
 	// card 只出现在 show_card 的结果中（由平台校验后写入），card_action 只出现在用户输入中。
+	//
+	// Deprecated: Marked as deprecated in yanshi/v1/event.proto.
 	Card *Card `protobuf:"bytes,4,opt,name=card,proto3,oneof"`
 }
 
 type ContentBlock_CardAction struct {
+	// Deprecated: Marked as deprecated in yanshi/v1/event.proto.
 	CardAction *CardAction `protobuf:"bytes,5,opt,name=card_action,json=cardAction,proto3,oneof"`
 }
 
@@ -5252,6 +5257,8 @@ type ToolResult struct {
 	// 用户等回答时在卡片上点了动作、这条回答由它而来时，是平台核对、规范化后的动作（与 RunRequested、Steered 输入中的
 	// 相同，见 docs/design/cards.md §4）。客户端据此把该动作显示为已选：这条输入没有写成 RunRequested 或 Steered，
 	// 只看输入的话各设备都看不到它已执行，再点却得到 duplicate。只由平台写入，模型看不到这个字段（它看的是 content）。
+	//
+	// Deprecated: Marked as deprecated in yanshi/v1/event.proto.
 	CardAction *CardAction `protobuf:"bytes,8,opt,name=card_action,json=cardAction,proto3" json:"card_action,omitempty"`
 	// 非空表示调用转入后台（ADR-0035）：路由到设备的调用已派发、设备离线超过宽限期，Worker 不再等待。content 是交给模型的
 	// 占位说明，调用在 Session 级继续等待设备，结果或到期之后作为一条输入（BackgroundResult）送达。只由 Worker 写入。
@@ -5343,6 +5350,7 @@ func (x *ToolResult) GetFromCall() string {
 	return ""
 }
 
+// Deprecated: Marked as deprecated in yanshi/v1/event.proto.
 func (x *ToolResult) GetCardAction() *CardAction {
 	if x != nil {
 		return x.CardAction
@@ -7159,14 +7167,14 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"confidence\x18\a \x01(\x02R\n" +
 	"confidence\x12\x14\n" +
 	"\x05model\x18\b \x01(\tR\x05model\x12\x16\n" +
-	"\x06shadow\x18\t \x01(\bR\x06shadow\"\x82\x03\n" +
+	"\x06shadow\x18\t \x01(\bR\x06shadow\"\x8a\x03\n" +
 	"\fContentBlock\x12%\n" +
 	"\x04text\x18\x01 \x01(\v2\x0f.yanshi.v1.TextH\x00R\x04text\x12(\n" +
 	"\x05media\x18\x02 \x01(\v2\x10.yanshi.v1.MediaH\x00R\x05media\x125\n" +
 	"\n" +
-	"ui_context\x18\x03 \x01(\v2\x14.yanshi.v1.UIContextH\x00R\tuiContext\x12%\n" +
-	"\x04card\x18\x04 \x01(\v2\x0f.yanshi.v1.CardH\x00R\x04card\x128\n" +
-	"\vcard_action\x18\x05 \x01(\v2\x15.yanshi.v1.CardActionH\x00R\n" +
+	"ui_context\x18\x03 \x01(\v2\x14.yanshi.v1.UIContextH\x00R\tuiContext\x12)\n" +
+	"\x04card\x18\x04 \x01(\v2\x0f.yanshi.v1.CardB\x02\x18\x01H\x00R\x04card\x12<\n" +
+	"\vcard_action\x18\x05 \x01(\v2\x15.yanshi.v1.CardActionB\x02\x18\x01H\x00R\n" +
 	"cardAction\x12J\n" +
 	"\x11background_result\x18\x06 \x01(\v2\x1b.yanshi.v1.BackgroundResultH\x00R\x10backgroundResult\x125\n" +
 	"\acapture\x18\a \x01(\v2\x19.yanshi.v1.CaptureSegmentH\x00R\acaptureB\x06\n" +
@@ -7333,7 +7341,7 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\anode_id\x18\x04 \x01(\tR\x06nodeId\x126\n" +
 	"\bdeadline\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\x12\x1b\n" +
 	"\tread_only\x18\x06 \x01(\bR\breadOnly\x122\n" +
-	"\x15source_binding_sha256\x18\a \x01(\tR\x13sourceBindingSha256\"\xc2\x03\n" +
+	"\x15source_binding_sha256\x18\a \x01(\tR\x13sourceBindingSha256\"\xc6\x03\n" +
 	"\n" +
 	"ToolResult\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x18\n" +
@@ -7342,8 +7350,8 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\acontent\x18\x04 \x03(\v2\x17.yanshi.v1.ContentBlockR\acontent\x12\x19\n" +
 	"\bis_error\x18\x05 \x01(\bR\aisError\x12\x19\n" +
 	"\binput_id\x18\x06 \x01(\tR\ainputId\x12\x1b\n" +
-	"\tfrom_call\x18\a \x01(\tR\bfromCall\x126\n" +
-	"\vcard_action\x18\b \x01(\v2\x15.yanshi.v1.CardActionR\n" +
+	"\tfrom_call\x18\a \x01(\tR\bfromCall\x12:\n" +
+	"\vcard_action\x18\b \x01(\v2\x15.yanshi.v1.CardActionB\x02\x18\x01R\n" +
 	"cardAction\x12;\n" +
 	"\fbackgrounded\x18\t \x01(\v2\x17.yanshi.v1.BackgroundedR\fbackgrounded\x12\x1a\n" +
 	"\battested\x18\f \x01(\bR\battested\x12,\n" +

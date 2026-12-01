@@ -35,7 +35,7 @@ _Avoid_: 超时失败（timeout 不等于未执行）
 _Avoid_: 新输入、审批
 
 **Interaction（交互）**:
-Session 内由稳定的 `interaction_id` 标识的一次可消费等待或动作。开启、消费与失效由不可变 Event 决定。同一张卡片中的各个动作各有交互键。[ADR-0077](docs/adr/0077-durable-interactions-and-input-acceptance.md)
+Session 内由稳定的 `interaction_id` 标识的一次可消费等待或动作。L0 核验主体、期限、载荷安全与持久防重，开启、消费与失效由不可变 Event 决定。同一张卡片中的各个动作各有交互键。[ADR-0077](docs/adr/0077-durable-interactions-and-input-acceptance.md)
 
 **Input Acceptance（输入接受）**:
 带客户端 `input_id` 的普通提交被 Run 接受的事实。按 Session 查询可得原 Run、接受序号及插话或回答回执；旧历史同键多接受保留为冲突。[ADR-0077](docs/adr/0077-durable-interactions-and-input-acceptance.md)
@@ -296,11 +296,11 @@ _Avoid_: 重试（那是故障后的接管）、重新生成（产品文案可�
 _Avoid_: Node（Node 提供 Capability，Worker 执行 Run）、执行器
 
 **Card（卡片）**（[设计](docs/design/cards.md)、ADR-0032、ADR-0073）:
-当前代码基线中 Agent 经内置工具 `show_card` 展示的结构化内容，随调用结果写入日志。按 ADR-0073 目标架构，卡片组件集与字段渲染 Schema 归 L2 业务领域层；L0 仅提供载荷不透明的通用结构化交互原语（稳定交互 ID、持久跨端防重与过期应答拒绝）。
+Agent 经入口 A 的 `show_card` 展示的结构化内容。随 v1 调用结果写入日志的兼容 Schema 由 L1 定义，L2 和客户端负责业务 UI，L0 对实际公开载荷做安全校验。
 _Avoid_: 富文本消息、组件、Widget
 
 **Card Action（卡片动作）**:
-当前代码基线中用户在卡片上点按钮或点选列表项并提交的输入。按 ADR-0073，参数结构校验与面向模型的提示文本归 L1/L2，L0 仅负责交互 ID 持久跨端防重、过期拒绝与来源/标签校验。
+用户在卡片上点按钮或点选列表项并提交的输入。L1 按卡片版本校验字段并生成模型文案。L0 以旧 `(call_id, action)` 映射交互键和输入 ID，统一处理审核、跨端防重和过期拒绝。
 _Avoid_: 回调、按钮事件、Postback
 
 **Fault Rule（故障规则）**（ADR-0033）:

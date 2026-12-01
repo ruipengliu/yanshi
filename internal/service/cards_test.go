@@ -9,12 +9,13 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
-	"yanshi/internal/card"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/interactionwire"
 	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/l1/askuser"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
 	"yanshi/internal/service"
@@ -29,7 +30,7 @@ func TestCardActions(t *testing.T) {
 	agents, _ := agentdef.NewRegistry(&agentdef.Def{Name: "a", Version: "1", Model: "echo/any"})
 	mlog, mq := memlog.New(), memqueue.New(clock.Real{})
 	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clock.Real{}}
-	svc := &service.Service{Store: store, Agents: agents, Moderator: moderation.Mock{}}
+	svc := &service.Service{InteractionView: legacyInteractionView, Store: store, Agents: agents, Moderator: moderation.Mock{}}
 	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a"})
 	res, err := svc.Submit(ctx, sid, model.TextBlocks("明早七点叫我"))
 	if err != nil {
@@ -131,7 +132,7 @@ func TestCardActionAnswersQuestion(t *testing.T) {
 	agents, _ := agentdef.NewRegistry(&agentdef.Def{Name: "a", Version: "1", Model: "echo/any"})
 	mlog, mq := memlog.New(), memqueue.New(clock.Real{})
 	store := &session.Store{Log: mlog, Waking: mlog.Waking(mq), IDs: ids.Sequential("id"), Clock: clock.Real{}}
-	svc := &service.Service{Store: store, Agents: agents, Moderator: moderation.Mock{}}
+	svc := &service.Service{InteractionView: legacyInteractionView, Store: store, Agents: agents, Moderator: moderation.Mock{}}
 	sid, _ := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", Agent: "a"})
 	res, err := svc.Submit(ctx, sid, model.TextBlocks("明早七点叫我"))
 	if err != nil {
@@ -179,9 +180,59 @@ func TestCardActionAnswersQuestion(t *testing.T) {
 	submitted := &v1.CardAction{CardId: "alarm", CallId: "call_card", Action: "ok", Label: "伪造的标签",
 		Values: map[string]string{"repeat": "工作日"}, Seq: cardSeq}
 	input := []*v1.ContentBlock{{Kind: &v1.ContentBlock_CardAction{CardAction: submitted}}}
+	t.Run("L0 审核填写值与最终正文", func(t *testing.T) {
+		originalView := svc.InteractionView
+		defer func() {
+			svc.InteractionView = originalView
+			svc.Moderator = moderation.Mock{}
+		}()
+		svc.InteractionView.ActionText = func(*v1.CardAction) string { return "省略填写值" }
+		svc.Moderator = moderation.Mock{Terms: []string{"工作日"}}
+		if _, err := svc.Submit(ctx, sid, input); !errors.Is(err, moderation.ErrRejected) {
+			t.Fatalf("omitted field escaped L0 review: %v", err)
+		}
+		svc.Moderator = moderation.Mock{}
+		svc.InteractionView.RenderAnswer = func(string, *interactionwire.Answer) (string, error) {
+			return `{"text":"\u3010\u8fdd\u89c4\u6d4b\u8bd5\u3011"}`, nil
+		}
+		if _, err := svc.Submit(ctx, sid, input); !errors.Is(err, moderation.ErrRejected) {
+			t.Fatalf("rendered answer escaped L0 review: %v", err)
+		}
+		if err := svc.Answer(ctx, sid, "q1", &interactionwire.Answer{Text: "正常回答"}); !errors.Is(err, moderation.ErrRejected) {
+			t.Fatalf("explicit answer escaped L0 review: %v", err)
+		}
+		svc.InteractionView.RenderAnswer = func(string, *interactionwire.Answer) (string, error) {
+			return strings.Repeat("x", interactionwire.MaxPayloadBytes), nil
+		}
+		if err := svc.Answer(ctx, sid, "q1", &interactionwire.Answer{Text: "正常回答"}); !errors.Is(err, service.ErrInvalid) {
+			t.Fatalf("oversized rendered answer escaped L0 limit: %v", err)
+		}
+		if current, err := svc.Load(ctx, sid); err != nil || current.Seq != st.Seq {
+			t.Fatalf("rejected answers changed the log: %v", err)
+		}
+	})
+	checkCount := 0
+	svc.InteractionView.CheckAction = func(c *v1.Card, a *v1.CardAction) (*v1.CardAction, error) {
+		checkCount++
+		out, err := card.CheckAction(c, a)
+		c.Buttons[0].Id = "rewritten"
+		a.CallId, a.Action = "another-call", "rewritten"
+		if checkCount > 1 && out != nil {
+			out.Label = "未经审核的重算标签"
+		}
+		return out, err
+	}
+	svc.InteractionView.ActionText = func(a *v1.CardAction) string {
+		out := card.ActionText(a)
+		a.CallId, a.Action, a.Values["repeat"] = "another-call", "rewritten", "改写"
+		return out
+	}
 	sub, err := svc.SubmitWithID(ctx, sid, "client-1", input)
 	if err != nil || sub.Answered != "q1" || sub.RunID != res.RunID {
 		t.Fatalf("card action while waiting for an answer: %+v %v", sub, err)
+	}
+	if checkCount != 1 {
+		t.Fatalf("L1 re-rendered checked action %d times", checkCount)
 	}
 	st, _ = svc.Load(ctx, sid)
 	r := st.History[len(st.History)-1].GetToolResult()
@@ -194,7 +245,7 @@ func TestCardActionAnswersQuestion(t *testing.T) {
 	}
 	// 给模型看的内容与此前相同：动作的文字作为回答文字。
 	q, _ := askuser.Parse(askArgs)
-	if got, exp := model.Text(r.GetContent()), model.Text(askuser.Result(q, &askuser.Answer{Text: model.CardActionText(want)})); got != exp {
+	if got, exp := model.Text(r.GetContent()), model.Text(askuser.Result(q, &askuser.Answer{Text: card.ActionText(want)})); got != exp {
 		t.Fatalf("answer content = %s, want %s", got, exp)
 	}
 	// 另一台设备再点同一个按钮：duplicate，回答的仍是 q1。

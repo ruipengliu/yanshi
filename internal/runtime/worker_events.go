@@ -5,7 +5,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentview"
-	"yanshi/internal/askuser"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/metrics"
 	"yanshi/internal/notify"
 	"yanshi/internal/tracing"
@@ -54,7 +54,7 @@ func (w *Worker) notifyCommitted(events []*v1.Event) {
 		case *v1.Event_ApprovalRequested:
 			n.Kind, n.RunID, n.CallID = notify.Approval, p.ApprovalRequested.GetRunId(), p.ApprovalRequested.GetCallId()
 		case *v1.Event_ToolCallStarted:
-			if p.ToolCallStarted.GetNodeId() != askuser.NodeID {
+			if p.ToolCallStarted.GetNodeId() != capname.UserNodeID {
 				continue
 			}
 			n.Kind, n.RunID, n.CallID = notify.Question, p.ToolCallStarted.GetRunId(), p.ToolCallStarted.GetCallId()

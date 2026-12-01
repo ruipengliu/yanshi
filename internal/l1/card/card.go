@@ -23,6 +23,7 @@ import (
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
+	"yanshi/internal/interactionwire"
 	"yanshi/internal/model"
 )
 
@@ -368,28 +369,42 @@ func CheckAction(c *v1.Card, a *v1.CardAction) (*v1.CardAction, error) {
 	return out, nil
 }
 
-// InputID 是卡片动作的输入 ID：同一版卡片上的同一动作推导出同一 ID，重复点击按已有输入去重。
-func InputID(a *v1.CardAction) string {
-	return "card_" + shortHash(a.GetCallId()+"\x00"+a.GetAction())
-}
+// InputID 返回旧动作的持久输入键。
+func InputID(a *v1.CardAction) string { return interactionwire.CardInputID(a) }
 
-// Find 返回结果内容中的卡片。
-func Find(content []*v1.ContentBlock) *v1.Card {
-	for _, b := range content {
-		if c := b.GetCard(); c != nil {
-			return c
-		}
-	}
-	return nil
-}
+// Find 返回兼容结果中的卡片。
+func Find(content []*v1.ContentBlock) *v1.Card { return interactionwire.Card(content) }
 
 // ResultText 是 show_card 结果中给模型看的文字（卡片本身不发给模型：内容是模型自己写的）。
 func ResultText(c *v1.Card) string {
 	return fmt.Sprintf("已展示卡片 %s（%s）", c.GetCardId(), c.GetTitle())
 }
 
-// ActionText 是卡片动作给模型看的文字。
-func ActionText(a *v1.CardAction) string { return model.CardActionText(a) }
+// ActionText 把用户在卡片上的动作呈现为给模型看的文本（docs/design/cards.md）。字段值来自用户，按用户输入对待。
+func ActionText(a *v1.CardAction) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[卡片动作] 用户在卡片 %s 上选择了「%s」（动作 %s）", a.GetCardId(), a.GetLabel(), a.GetAction())
+	if len(a.GetValues()) > 0 {
+		keys := make([]string, 0, len(a.GetValues()))
+		for k := range a.GetValues() {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		b.WriteString("，填写：")
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteString("；")
+			}
+			fmt.Fprintf(&b, "%s=%s", k, a.GetValues()[k])
+		}
+	}
+	return b.String()
+}
+
+// ModelBlocks 用一段文本呈现每个旧动作，保留内容块边界以维持提供商的请求前缀。
+func ModelBlocks(blocks []*v1.ContentBlock) []*v1.ContentBlock {
+	return model.ExpandCardActions(blocks, ActionText)
+}
 
 // Text 是卡片中可见的文字（内容安全检查与搜索用）。
 func Text(c *v1.Card) string {
@@ -419,22 +434,15 @@ func Text(c *v1.Card) string {
 	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), "\n")
 }
 
-// New 返回 show_card 能力。artifacts 为 nil 时卡片不能引用工件。
-func New(artifacts artifact.MetaStore) capability.Capability {
+// New 返回 show_card 能力。checkArtifact 为 nil 时卡片不能引用工件。
+func New(checkArtifact func(context.Context, string, string) error) capability.Capability {
 	return capability.Func{
 		S: capability.Spec{Name: Capability, Description: Description, InputSchema: json.RawMessage(InputSchema), Idempotent: true},
 		Fn: func(ctx context.Context, inv capability.Invocation) ([]*v1.ContentBlock, error) {
 			var check ImageCheck
-			if artifacts != nil {
+			if checkArtifact != nil {
 				check = func(ctx context.Context, id string) error {
-					m, err := artifacts.Get(ctx, inv.SessionID, id)
-					if err != nil {
-						return err
-					}
-					if m == nil || m.SessionID != inv.SessionID || m.Blocked() {
-						return artifact.ErrNotFound
-					}
-					return nil
+					return checkArtifact(ctx, inv.SessionID, id)
 				}
 			}
 			c, err := Parse(ctx, inv.Arguments, inv.CallID, check)

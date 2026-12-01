@@ -3,12 +3,11 @@ package inputindex
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/interactionwire"
 )
 
 var (
@@ -74,7 +73,7 @@ func Extract(st IndexState, sid string, seq uint64, e *v1.Event) (IndexState, *A
 		return st, nil
 	}
 	for _, block := range blocks {
-		if action := block.GetCardAction(); action != nil && derivedCardInput(action, hit.InputID) {
+		if action := block.GetCardAction(); action != nil && interactionwire.CardInputID(action) == hit.InputID {
 			return st, nil
 		}
 	}
@@ -83,12 +82,6 @@ func Extract(st IndexState, sid string, seq uint64, e *v1.Event) (IndexState, *A
 		hit.CausalRootSeq = st.CurrentRunSeq
 	}
 	return st, &hit
-}
-
-// 日志层沿用 card.InputID 的持久 ID 格式，避免依赖卡片能力及会话投影。
-func derivedCardInput(action *v1.CardAction, id string) bool {
-	hash := sha256.Sum256([]byte(action.GetCallId() + "\x00" + action.GetAction()))
-	return id == "card_"+hex.EncodeToString(hash[:8])
 }
 
 // ApplyPage 归约一页新增事件，允许已提交的回填页重试。

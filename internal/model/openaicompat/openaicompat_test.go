@@ -12,6 +12,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/model"
 )
 
@@ -328,5 +329,28 @@ func TestReasoningStream(t *testing.T) {
 	}
 	if resp.FinishReason != "stop" || resp.Usage.GetReasoningTokens() != 4 {
 		t.Fatalf("finish %q usage %v", resp.FinishReason, resp.Usage)
+	}
+}
+
+// 1ff6fe4 以独立文本块渲染动作，保留顺序、换行和字段排序。
+func TestCardActionModelBytesMatch1ff6fe4(t *testing.T) {
+	blocks := []*v1.ContentBlock{
+		{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "用户文字"}}},
+		{Kind: &v1.ContentBlock_CardAction{CardAction: &v1.CardAction{
+			CardId: "alarm", Action: "ok", Label: "好的", Values: map[string]string{"time": "07:00", "repeat": "工作日"},
+		}}},
+	}
+	const wantText = `"用户文字\n[卡片动作] 用户在卡片 alarm 上选择了「好的」（动作 ok），填写：repeat=工作日；time=07:00"`
+	got, err := json.Marshal(content(card.ModelBlocks(blocks), true))
+	if err != nil || string(got) != wantText {
+		t.Fatalf("plain model content = %s, %v", got, err)
+	}
+	blocks = append(blocks, &v1.ContentBlock{Kind: &v1.ContentBlock_Media{Media: &v1.Media{
+		MimeType: "image/png", Data: []byte("img"),
+	}}})
+	const wantMedia = `[{"type":"text","text":"用户文字"},{"type":"text","text":"[卡片动作] 用户在卡片 alarm 上选择了「好的」（动作 ok），填写：repeat=工作日；time=07:00"},{"type":"image_url","image_url":{"url":"data:image/png;base64,aW1n"}}]`
+	got, err = json.Marshal(content(card.ModelBlocks(blocks), true))
+	if err != nil || string(got) != wantMedia {
+		t.Fatalf("multipart model content = %s, %v", got, err)
 	}
 }

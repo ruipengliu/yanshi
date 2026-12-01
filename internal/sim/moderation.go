@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
@@ -69,6 +70,7 @@ func (w *World) checkModeration() error {
 		}
 		// 与检查点调用同一构造函数（moderation.ForInput、runtime.ModerationText），镜像不会与真实的送检文本分叉。
 		var bl string
+		questions := map[string]bool{}
 		for i, e := range events {
 			switch p := e.GetPayload().(type) {
 			case *v1.Event_SessionCreated:
@@ -86,6 +88,11 @@ func (w *World) checkModeration() error {
 					return fmt.Errorf("invariant: blocked steer reached the log of %s at seq %d", sid, e.GetSeq())
 				}
 			case *v1.Event_AssistantMessage:
+				for _, call := range p.AssistantMessage.GetToolCalls() {
+					if call.GetCapability() == capname.AskUserCapability {
+						questions[call.GetCallId()] = true
+					}
+				}
 				if w.blocked(runtime.ModerationText(p.AssistantMessage)) {
 					return fmt.Errorf("invariant: blocked output reached the log of %s at seq %d", sid, e.GetSeq())
 				}
@@ -94,7 +101,14 @@ func (w *World) checkModeration() error {
 					return fmt.Errorf("invariant: blocked call transcript reached the log of %s at seq %d", sid, e.GetSeq())
 				}
 			case *v1.Event_ToolResult:
-				if p.ToolResult.GetAttested() {
+				r := p.ToolResult
+				if content := r.GetContent(); questions[r.GetCallId()] && r.GetAttempt() == 0 && !r.GetIsError() && len(content) != 0 {
+					req := moderation.ForAnswerOutput(bl, sid, content[0].GetText().GetText())
+					if w.blocked(req.Text) {
+						return fmt.Errorf("invariant: blocked answer reached log of %s at seq %d", sid, e.GetSeq())
+					}
+				}
+				if r.GetAttested() {
 					if err := w.checkAttested(sid, e); err != nil {
 						return err
 					}

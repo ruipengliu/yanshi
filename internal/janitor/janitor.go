@@ -15,7 +15,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/artifact"
-	"yanshi/internal/askuser"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/clock"
 	"yanshi/internal/delegation"
 	"yanshi/internal/lifecycle"
@@ -341,7 +341,7 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 	seen := map[string]bool{}
 	var nodes []string
 	err := session.ScanLog(ctx, j.Store.Log, sid, func(e *v1.Event) bool {
-		if id := e.GetToolCallStarted().GetNodeId(); id != "" && !sandbox.IsNode(id) && !delegation.IsNode(id) && id != askuser.NodeID && !seen[id] {
+		if id := e.GetToolCallStarted().GetNodeId(); id != "" && !sandbox.IsNode(id) && !delegation.IsNode(id) && id != capname.UserNodeID && !seen[id] {
 			seen[id] = true
 			nodes = append(nodes, id)
 		}

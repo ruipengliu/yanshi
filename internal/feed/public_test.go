@@ -6,6 +6,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
 )
@@ -180,4 +181,60 @@ func eventWithPayloadNumber(t *testing.T, n protoreflect.FieldNumber) *v1.Event 
 	}
 	msg.Mutable(field)
 	return e
+}
+
+func TestInteractionAudienceV1(t *testing.T) {
+	at := &timestamppb.Timestamp{Seconds: 11}
+	unknown := protowire.AppendTag(nil, 99, protowire.VarintType)
+	unknown = protowire.AppendVarint(unknown, 123)
+	at.ProtoReflect().SetUnknown(unknown)
+	for _, tc := range []struct {
+		source, want *v1.Event
+	}{
+		{
+			source: &v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
+				InteractionId: "interaction", ExecId: "exec", Kind: "custom", Version: 1,
+				ResponderScope: []string{"device"}, Deadline: at, PayloadRef: "artifact://controlled",
+			}}},
+			want: &v1.Event{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
+				InteractionId: "interaction", Version: 1, Deadline: &timestamppb.Timestamp{Seconds: 11},
+			}}},
+		},
+		{
+			source: &v1.Event{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
+				InteractionId: "interaction", Version: 1, Responder: "device", ResponseId: "receipt",
+				ResponseSha256: "digest", ResponseRef: "artifact://answer",
+			}}},
+			want: &v1.Event{Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
+				InteractionId: "interaction", Version: 1,
+			}}},
+		},
+	} {
+		tc.source.Id, tc.source.SessionId, tc.source.Seq, tc.source.Time = "e", "session", 17, at
+		tc.want.Id, tc.want.SessionId, tc.want.Seq = "e", "session", 17
+		tc.want.Time = &timestamppb.Timestamp{Seconds: 11}
+		tc.source.Envelope = &v1.EventEnvelope{ArtifactRefs: []string{"artifact://internal"}}
+		tc.source.ProtoReflect().SetUnknown(unknown)
+		before := proto.CloneOf(tc.source)
+
+		if got := Public(tc.source); got != nil {
+			t.Fatalf("旧受众收到事件 %v", got)
+		}
+		if got, ok := Project(tc.source, AudienceEndUserInteractionsV1); !ok || !proto.Equal(got, tc.want) {
+			t.Fatalf("端侧投影 = %v，期望 %v", got, tc.want)
+		}
+		if got, ok := Project(tc.source, AudienceInternal); !ok || got != tc.source || !proto.Equal(got, before) {
+			t.Fatalf("内部事件受投影影响: %v", got)
+		}
+	}
+
+	for _, e := range []*v1.Event{
+		{Payload: (*v1.Event_InteractionOpened)(nil)},
+		{Payload: &v1.Event_InteractionResponded{}},
+		{Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{InteractionId: "i"}}},
+	} {
+		if got, ok := Project(e, AudienceEndUserInteractionsV1); got != nil || ok {
+			t.Fatalf("无有效交互版本的事件被放行: %v", got)
+		}
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/eventlog"
@@ -57,15 +58,20 @@ type Source struct {
 // Stream 推送 seq 大于 after 的公开已提交事件，之后持续推送新事件与增量，直到 ctx 结束、
 // Sink 返回错误或 Session 被删除（ErrDeleted）。st 是调用方已读到的投影，用来确定当前的执行进程。
 func (s Source) Stream(ctx context.Context, st *session.State, after uint64, sink Sink) error {
-	return s.stream(ctx, st, after, "", sink)
+	return s.stream(ctx, st, after, "", false, sink)
+}
+
+// StreamInteractions 供已经授权读取 Session 的端侧订阅方显式选择 v1 交互视图。
+func (s Source) StreamInteractions(ctx context.Context, st *session.State, after uint64, sink Sink) error {
+	return s.stream(ctx, st, after, "", true, sink)
 }
 
 // StreamCall 额外交付本次通话的工具事实，供持有媒体连接的中转方消费。
 func (s Source) StreamCall(ctx context.Context, st *session.State, after uint64, streamID string, sink Sink) error {
-	return s.stream(ctx, st, after, streamID, sink)
+	return s.stream(ctx, st, after, streamID, false, sink)
 }
 
-func (s Source) stream(ctx context.Context, st *session.State, after uint64, callStream string, sink Sink) (streamErr error) {
+func (s Source) stream(ctx context.Context, st *session.State, after uint64, callStream string, interactions bool, sink Sink) (streamErr error) {
 	id := st.SessionID
 	tracer := s.Tracer
 	if tracer == nil && s.Hub != nil {
@@ -244,6 +250,9 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 				return err
 			}
 			event := Public(e)
+			if event == nil && interactions {
+				event = publicInteraction(e)
+			}
 			if callFacts != nil {
 				cause := e.GetEnvelope().GetCausalEventId()
 				if fact := e.GetStreamToolRequested(); fact.GetStreamId() == callStream {
@@ -341,8 +350,9 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 type Audience string
 
 const (
-	AudienceEndUser  Audience = "end_user"
-	AudienceInternal Audience = "internal"
+	AudienceEndUser               Audience = "end_user"
+	AudienceEndUserInteractionsV1 Audience = "end_user_interactions_v1"
+	AudienceInternal              Audience = "internal"
 )
 
 // Public 返回端侧可见的事件，被拒绝的事件返回 nil。
@@ -376,6 +386,10 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 	switch aud {
 	case AudienceInternal:
 		return e, true
+	case AudienceEndUserInteractionsV1:
+		if view := publicInteraction(e); view != nil {
+			return view, true
+		}
 	case AudienceEndUser:
 	default:
 		return nil, false
@@ -425,6 +439,39 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 		m.LoopState, m.LoopStateVersion = nil, ""
 	}
 	return cp, true
+}
+
+// publicInteraction 只披露经 L0 提交的交互状态控制字段。作用域、业务类型、响应主体和受控载荷均由权威路径持有。
+func publicInteraction(e *v1.Event) *v1.Event {
+	var at *timestamppb.Timestamp
+	if stamped := e.GetTime(); stamped != nil && stamped.IsValid() {
+		at = timestamppb.New(stamped.AsTime())
+	}
+	if p, ok := e.GetPayload().(*v1.Event_InteractionOpened); ok && p != nil {
+		m := p.InteractionOpened
+		if m.GetInteractionId() == "" || m.GetVersion() == 0 {
+			return nil
+		}
+		var deadline *timestamppb.Timestamp
+		if d := m.GetDeadline(); d != nil && d.IsValid() {
+			deadline = timestamppb.New(d.AsTime())
+		}
+		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: at,
+			Payload: &v1.Event_InteractionOpened{InteractionOpened: &v1.InteractionOpened{
+				InteractionId: m.GetInteractionId(), Version: m.GetVersion(), Deadline: deadline,
+			}}}
+	}
+	if p, ok := e.GetPayload().(*v1.Event_InteractionResponded); ok && p != nil {
+		m := p.InteractionResponded
+		if m.GetInteractionId() == "" || m.GetVersion() == 0 {
+			return nil
+		}
+		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: at,
+			Payload: &v1.Event_InteractionResponded{InteractionResponded: &v1.InteractionResponded{
+				InteractionId: m.GetInteractionId(), Version: m.GetVersion(),
+			}}}
+	}
+	return nil
 }
 
 // publicStreamEvidence 只披露水位、范围及解释它们所需的元数据。受控引用和未知字段留在内部。

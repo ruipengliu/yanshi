@@ -160,7 +160,7 @@ func TestLongRunsWithFaults(t *testing.T) {
 		return run(t, s, Options{Faults: true, LongRuns: true, Sessions: 2, Ticks: 1500}).Stats
 	})
 	requireCoverage(t, total, "Compactions", "SummaryFaults", "Overflows", "AttemptsAfterCompaction", "Takeovers",
-		"Suspensions", "LongRunsCompleted", "Handoffs")
+		"Suspensions", "LongRunsCompleted", "AnswerModerationRejects", "Handoffs")
 }
 
 // TestSimulationWithoutFaultsNeverFails：没有故障时 Run 不失败、不被接管。没有故障就没有停机，移交都来自交互 Worker

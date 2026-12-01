@@ -9,7 +9,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/moderation"
 	"yanshi/internal/presence"
@@ -290,7 +290,7 @@ func (w *World) asking() string {
 		}
 		if a := st.Active(); a != nil {
 			for _, c := range a.Calls {
-				if c.Dispatched() && c.NodeID == askuser.NodeID {
+				if c.Dispatched() && c.NodeID == capname.UserNodeID {
 					return sid
 				}
 			}

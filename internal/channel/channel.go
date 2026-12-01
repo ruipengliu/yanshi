@@ -16,11 +16,11 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
 	"yanshi/internal/call"
 	"yanshi/internal/clock"
 	"yanshi/internal/feed"
 	"yanshi/internal/ids"
+	"yanshi/internal/interactionwire"
 	"yanshi/internal/live"
 	"yanshi/internal/moderation"
 	"yanshi/internal/notify"
@@ -490,7 +490,7 @@ func (h *Handler) do(ctx context.Context, id Identity, req *v1.ClientRequest, re
 	case *v1.ClientRequest_Decide:
 		return h.Service.Decide(owned(ctx, id), op.Decide.GetSessionId(), op.Decide.GetCallId(), op.Decide.GetApprove(), by)
 	case *v1.ClientRequest_Answer:
-		return h.Service.Answer(owned(ctx, id), op.Answer.GetSessionId(), op.Answer.GetCallId(), &askuser.Answer{
+		return h.Service.Answer(owned(ctx, id), op.Answer.GetSessionId(), op.Answer.GetCallId(), &interactionwire.Answer{
 			Selected: op.Answer.GetSelected(), Values: op.Answer.GetValues(), Text: op.Answer.GetText()})
 	case *v1.ClientRequest_Close:
 		return h.Service.Close(owned(ctx, id), op.Close.GetSessionId(), by, op.Close.GetReason())

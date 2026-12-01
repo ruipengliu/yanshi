@@ -2,6 +2,7 @@ package moderation_test
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
@@ -10,7 +11,7 @@ import (
 )
 
 func TestForInput(t *testing.T) {
-	action := &v1.CardAction{CardId: "card1", Action: "ok", Label: "确定"}
+	action := &v1.CardAction{CardId: "card1", Action: "ok", Label: "确定", Values: map[string]string{"x": "填写值"}}
 	input := append(model.TextBlocks("看看这个"),
 		&v1.ContentBlock{Kind: &v1.ContentBlock_CardAction{CardAction: action}},
 		&v1.ContentBlock{Kind: &v1.ContentBlock_UiContext{UiContext: &v1.UIContext{Screen: "订单详情", Ref: "order://A1", Selection: "选中", Content: "可见", Device: "phone"}}},
@@ -22,7 +23,8 @@ func TestForInput(t *testing.T) {
 	want := moderation.Request{
 		Stage: moderation.Input, BusinessLine: "bl", SessionID: "ses_v1_000_000_s1",
 		// 设备标签由平台填写，不是用户提交的内容，不送检。
-		Text:   "看看这个\n" + model.CardActionText(action) + "\n订单详情\norder://A1\n选中\n可见",
+		Text: "看看这个\n" + strings.Join([]string{action.GetCardId(), action.GetCallId(), action.GetAction(), action.GetLabel(), "x", action.GetValues()["x"]}, "\n") +
+			"\n订单详情\norder://A1\n选中\n可见",
 		Images: []moderation.Image{{ArtifactID: "art_img", MimeType: "image/png"}},
 		Audio:  []moderation.Audio{{ArtifactID: "art_voice", MimeType: "audio/wav"}},
 	}

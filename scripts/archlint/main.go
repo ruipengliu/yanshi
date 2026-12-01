@@ -149,6 +149,10 @@ func forbiddenImport(source, target string) string {
 		if inTree(source, "internal/l1/oneshot") && inTree(target, "internal/auth") {
 			return "L1 单次调用不得构造入口身份"
 		}
+		if inTree(source, "internal/l1/card", "internal/l1/askuser") &&
+			inTree(target, "internal/service", "internal/feed", "internal/runtime", "internal/httpapi", "internal/channel", "internal/auth") {
+			return "L1 交互策略不得依赖入口身份、提交或投影实现"
+		}
 		if inTree(source, "internal/l1/callorch", "internal/l1/callhistory", "internal/l1/readaloud", "internal/l1/capture") && inTree(target, "internal/service") {
 			return "L1 渲染与通话策略不得导入 L0 服务"
 		}

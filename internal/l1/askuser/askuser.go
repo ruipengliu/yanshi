@@ -17,7 +17,9 @@ import (
 	"unicode/utf8"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
+	"yanshi/internal/interactionwire"
 )
 
 const (
@@ -130,12 +132,7 @@ func Parse(args string) (*Question, error) {
 	return q, nil
 }
 
-// Answer 是用户的回答：点选的选项 ID、填写的字段值与输入的文字，可以只有其中一部分。
-type Answer struct {
-	Selected []string          `json:"selected,omitempty"`
-	Values   map[string]string `json:"values,omitempty"`
-	Text     string            `json:"text,omitempty"`
-}
+type Answer = interactionwire.Answer
 
 var (
 	dateRE = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
@@ -245,11 +242,30 @@ func Result(q *Question, a *Answer, extra ...*v1.ContentBlock) []*v1.ContentBloc
 	return append(blocks, extra...)
 }
 
-// Moderated 是回答中需要内容安全检查的文字：输入的文字与填写的值（选项是模型给出的，已在输出时检查）。
-func (a *Answer) Moderated() string {
-	parts := []string{a.Text}
-	for _, v := range a.Values {
-		parts = append(parts, v)
+// Tool 声明路由给用户的工具。等待与超时由内核推进。
+func Tool() capability.UserTool {
+	return capability.UserTool{
+		Spec: capability.Spec{Name: Capability, Description: Description, InputSchema: json.RawMessage(InputSchema),
+			Idempotent: true, Risk: v1.Risk_RISK_LOW},
+		Timeout: DefaultTimeout,
+		Validate: func(args string) error {
+			_, err := Parse(args)
+			return err
+		},
 	}
-	return strings.TrimSpace(strings.Join(parts, "\n"))
+}
+
+// AttachmentAnswer 是只含附件的自由回答在模型上下文中的文字。
+const AttachmentAnswer = "（见附件）"
+
+// RenderAnswer 核对用户提交的结构化数据，返回给模型的兼容 JSON。
+func RenderAnswer(args string, a *Answer) (string, error) {
+	q, err := Parse(args)
+	if err != nil {
+		return "", err
+	}
+	if err := q.Check(a); err != nil {
+		return "", err
+	}
+	return Result(q, a)[0].GetText().GetText(), nil
 }

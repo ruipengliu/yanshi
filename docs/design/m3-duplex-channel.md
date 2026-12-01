@@ -49,6 +49,8 @@ HostApp 实例与网关之间只保持一条 **Connection**（WebSocket，路径
 
 **续传。** SDK 为每个订阅记下最后收到的 seq。重连后自动带上它重新订阅，并丢弃 seq 不大于它的事件，所以跨重连的事件不漏、不重。
 
+**SSE 交互视图。** 通过鉴权的 `GET /v1/sessions/{id}/stream?event_view=interactions.v1` 额外推送 `InteractionOpened`（46）和 `InteractionResponded`（47）。这两类事件保留原序号、交互 ID、版本和开启期限，载荷引用与响应摘要仅供内核使用。缺省视图沿用 v1 事件集合。未知的非空视图值返回 HTTP 400。重连时沿用同一视图及 `Last-Event-ID`。
+
 ## 4. 晚加入者补齐增量
 
 此前（[跨进程实时增量](./m2-live-deltas.md) §4），订阅时正在生成的消息，开头部分收不到。现在：

@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime"
 )
@@ -21,11 +22,11 @@ import (
 func step() runtime.LoopStep {
 	return runtime.LoopStep{
 		Request: &model.Request{System: "指令", Messages: []model.Message{
-			{Role: model.RoleUser, Content: []*v1.ContentBlock{
+			{Role: model.RoleUser, Content: card.ModelBlocks([]*v1.ContentBlock{
 				{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "你好"}}},
 				{Kind: &v1.ContentBlock_CardAction{CardAction: &v1.CardAction{CardId: "k", Action: "ok", Label: "好"}}},
 				{Kind: &v1.ContentBlock_Card{Card: &v1.Card{}}},
-			}},
+			})},
 		}, Tools: []model.ToolSpec{{Name: "note", InputSchema: []byte(`{"type":"object"}`)}}},
 		SessionID: "s", RunID: "r", Attempt: 2, Turn: 3, State: []byte{0, 1, 2}, StateVersion: "v1",
 		Previous: []runtime.PreviousCall{{Call: &v1.ToolCall{CallId: "call_x", Capability: "note"}, IsError: true}},

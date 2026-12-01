@@ -391,8 +391,6 @@ func Blocks(blocks []*v1.ContentBlock, allowMedia bool) []*v1.ContentBlock {
 			out = append(out, b)
 		case *v1.ContentBlock_UiContext:
 			out = append(out, model.TextBlocks(model.UIContextText(k.UiContext))...)
-		case *v1.ContentBlock_CardAction:
-			out = append(out, model.TextBlocks(model.CardActionText(k.CardAction))...)
 		case *v1.ContentBlock_Media:
 			mt := k.Media.GetMimeType()
 			if allowMedia && len(k.Media.GetData()) > 0 && (strings.HasPrefix(mt, "image/") || strings.HasPrefix(mt, "audio/")) {

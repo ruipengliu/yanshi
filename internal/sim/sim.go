@@ -24,10 +24,8 @@ import (
 	"yanshi/internal/app"
 	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/artifact"
-	"yanshi/internal/askuser"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
-	"yanshi/internal/card"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
 	"yanshi/internal/delegation"
@@ -35,6 +33,8 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/janitor"
 	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/l1/askuser"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
@@ -180,6 +180,7 @@ type Stats struct {
 	PresenceWrites, PresenceWithdrawn int
 	// ask_user（ADR-0025）：提问、点选回答、打字回答、被拒绝的不合法回答、无人回答而超时。
 	Questions, Answers, TypedAnswers, InvalidAnswers, QuestionTimeouts int
+	AnswerModerationRejects                                            int
 	// 附带界面上下文的输入；以同一输入 ID 重试而被去重的提交。
 	UIContextInputs, DuplicateInputs int
 	// 卡片（ADR-0032）：展示的卡片，提交的卡片动作，其中因同一版卡片上的同一动作已生效而被去重的，以及 Run 等回答时
@@ -617,7 +618,7 @@ func New(opts Options) (*World, error) {
 	w.memories.Policy.MaxPerUser = 20
 	// Worker 解析工具时查询设备目录偶尔失败；Hub 的登记与上下线不受影响。
 	w.catalog.Nodes = flakyDirectory{Directory: stores.Dir, w: w}
-	w.catalog.AskTimeout = askTimeout
+	w.catalog.UserTimeout = askTimeout
 	w.delegator.BeforeCreate = w.deleteChildMidDispatch
 	w.svc.Nodes = flakyCancel{Router: w.dispatch, w: w}
 	w.hub.Queue = wakeCounter{Queue: stores.Queue, w: w}
@@ -883,7 +884,25 @@ func (w *World) answer(sid string, c *session.Call, valid bool) error {
 		return nil
 	}
 	w.tracef("answer %s %v", c.Call.GetCallId(), a.Selected)
-	return w.svc.Answer(context.Background(), sid, c.Call.GetCallId(), a)
+	ctx := context.Background()
+	err = w.svc.Answer(ctx, sid, c.Call.GetCallId(), a)
+	if w.submitModerated(err) {
+		w.Stats.AnswerModerationRejects++
+		w.tracef("answer %s rejected by moderation: %v", c.Call.GetCallId(), err)
+		st, err := w.svc.Load(ctx, sid)
+		if err != nil {
+			return err
+		}
+		if active := st.Active(); active != nil {
+			for _, pending := range active.Calls {
+				if pending.Call.GetCallId() == c.Call.GetCallId() && pending.Dispatched() {
+					return nil
+				}
+			}
+		}
+		return fmt.Errorf("invariant: rejected answer to %s consumed the question", c.Call.GetCallId())
+	}
+	return err
 }
 
 // newWorker 创建第 slot 个 Worker：0 号只认领交互工作，长任务移交给其他 Worker（ADR-0029）。

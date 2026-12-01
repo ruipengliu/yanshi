@@ -17,7 +17,6 @@ import (
 	"yanshi/internal/call/calltask"
 	"yanshi/internal/capability"
 	"yanshi/internal/capture"
-	"yanshi/internal/card"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
 	"yanshi/internal/decision"
@@ -29,9 +28,11 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/janitor"
 	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/l1/askuser"
 	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/callorch"
 	l1capture "yanshi/internal/l1/capture"
+	"yanshi/internal/l1/card"
 	l1memory "yanshi/internal/l1/memory"
 	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/l1/readaloud"
@@ -250,7 +251,10 @@ func NewCore(stores Stores, opts Options) *Core {
 	c.Memory.Health = c.healthAllowed
 	local := opts.Local
 	if local == nil {
-		local = []capability.Capability{capability.ClockNow(opts.Clock), card.New(c.Artifacts.Meta)}
+		local = []capability.Capability{capability.ClockNow(opts.Clock), card.New(func(ctx context.Context, sid, id string) error {
+			_, err := c.Artifacts.Stat(ctx, sid, id)
+			return err
+		})}
 	}
 	var dir node.Directory = stores.Dir
 	if opts.Injector != nil {
@@ -258,6 +262,7 @@ func NewCore(stores Stores, opts Options) *Core {
 	}
 	c.Catalog = &capability.Catalog{
 		Local:          capability.NewRegistry(),
+		UserTools:      map[string]capability.UserTool{askuser.Capability: askuser.Tool()},
 		Nodes:          dir,
 		MCP:            opts.MCP,
 		Agents:         agentdef.Directory{Registry: opts.Agents, Access: opts.DefinitionAccess},
@@ -273,7 +278,9 @@ func NewCore(stores Stores, opts Options) *Core {
 	if opts.Injector != nil {
 		moderator = faults.Moderator{Next: moderator, Injector: opts.Injector}
 	}
-	c.Service = &service.Service{Store: c.Store, Agents: opts.Agents, AgentAccess: opts.DefinitionAccess, Nodes: c.Dispatch, Index: stores.Index,
+	c.Service = &service.Service{InteractionView: service.InteractionView{
+		CheckAction: card.CheckAction, ActionText: card.ActionText, RenderAnswer: askuser.RenderAnswer, AttachmentAnswer: askuser.AttachmentAnswer,
+	}, Store: c.Store, Agents: opts.Agents, AgentAccess: opts.DefinitionAccess, Nodes: c.Dispatch, Index: stores.Index,
 		ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects, KernelKeys: opts.KernelKeys,
 		InputAcceptances: stores.InputAcceptances, Interactions: stores.Interactions, DisableInputBackfill: opts.DisableInputBackfill,
 		Summaries: stores.Summaries, Revocations: stores.Revocations, Budgets: stores.Budgets,
@@ -539,7 +546,8 @@ func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.Idle
 		ID:              id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, ModelGateway: c.ModelGateway, Loops: c.opts.Loops,
 		ExecutionDecider: stdloop.Loop{},
 		HistoryRendering: runtime.HistoryRendering{
-			CaptureText: l1capture.CaptureText,
+			CaptureText:    l1capture.CaptureText,
+			CardActionText: card.ActionText,
 			CallRendering: runtime.CallRendering{Transcript: callhistory.CallTranscriptText, Evidence: callhistory.EvidenceText,
 				InputNote: callhistory.FromCallNote, Speaker: callhistory.FromCallSpeaker},
 		},

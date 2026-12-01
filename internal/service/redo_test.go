@@ -13,9 +13,9 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/card"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/interaction"
+	"yanshi/internal/l1/card"
 	"yanshi/internal/model"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
@@ -48,6 +48,7 @@ func (w *redoWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint6
 func redoFixture(t *testing.T, withCard bool) (*service.Service, string, string, *v1.CardAction) {
 	t.Helper()
 	s, _, sid := scheduleService(t, "UTC")
+	s.InteractionView = legacyInteractionView
 	res, err := s.SubmitWithID(t.Context(), sid, "first", model.TextBlocks("活动建议"))
 	if err != nil {
 		t.Fatal(err)

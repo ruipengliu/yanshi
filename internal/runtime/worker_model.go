@@ -16,6 +16,8 @@ import (
 	"yanshi/internal/agentview"
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
+	"yanshi/internal/capability/capname"
+	"yanshi/internal/interactionwire"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
 	"yanshi/internal/metrics"
@@ -139,7 +141,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 		step.SessionID, step.RunID, step.Attempt, step.Turn = w.st.SessionID, r.ID, w.attempt, uint32(r.Turns+1)
 		step.EndUser, step.Agent = w.st.Created.GetEndUser(), w.st.Agent
 		step.State, step.StateVersion = r.LoopState, r.LoopStateVersion
-		step.Previous, err = previousStep(view, r.ID, def.Context.MaxToolResult, w.cfg.HistoryRendering.CaptureText)
+		step.Previous, err = previousStep(view, r.ID, def.Context.MaxToolResult, w.cfg.HistoryRendering)
 		if err != nil {
 			return w.fail(ctx, r, err.Error())
 		}
@@ -311,7 +313,15 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 	// 违规的回复替换为拒答文本、丢弃调用与思考过程，原文不写入日志。服务不可用时不放行：丢弃这条回复
 	// （其中的调用从未执行），Run 挂起、退避后重新生成并送检（ADR-0054）。
 	// 用单独的变量：err 被上面的 defer 用来记录模型调用的结果。
-	v, merr := moderation.Check(ctx, w.cfg.Moderator, moderation.ForOutput(bl, w.st.SessionID, ModerationText(msg)))
+	var v moderation.Verdict
+	var merr error
+	if slices.ContainsFunc(msg.GetToolCalls(), func(tc *v1.ToolCall) bool {
+		return tc.GetCapability() == capname.AskUserCapability && len(tc.GetArgumentsJson()) > interactionwire.MaxPayloadBytes
+	}) {
+		v.Block = true
+	} else {
+		v, merr = moderation.Check(ctx, w.cfg.Moderator, moderation.ForOutput(bl, w.st.SessionID, ModerationText(msg)))
+	}
 	if errors.Is(merr, moderation.ErrUnavailable) {
 		w.cancelGeneration(draft, "moderation")
 		return w.awaitModeration(ctx, r)
@@ -463,6 +473,13 @@ func ModerationText(m *v1.AssistantMessage) string {
 	b.WriteString(model.Text(m.GetContent()))
 	for _, tc := range m.GetToolCalls() {
 		fmt.Fprintf(&b, "\n%s %s", tc.GetCapability(), tc.GetArgumentsJson())
+		if tc.GetCapability() == capname.AskUserCapability {
+			view, _ := questionView(tc.GetArgumentsJson())
+			for _, line := range view.text {
+				b.WriteByte('\n')
+				b.WriteString(line)
+			}
+		}
 	}
 	if r := m.GetReasoning(); r != "" {
 		b.WriteString("\n" + r)

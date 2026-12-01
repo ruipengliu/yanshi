@@ -3,6 +3,9 @@ package runtime
 import (
 	"context"
 	"errors"
+	"slices"
+
+	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentview"
@@ -130,7 +133,13 @@ func standardLoopReply(req *v1.DecideRequest, result *decisionstep.Result) (*Loo
 	if p.GetControl().GetKind() != want {
 		return nil, errors.New("standard loop decision does not match the model reply")
 	}
-	return &LoopReply{Response: result.Response}, nil
+	// 调用 ID、送审和提交都使用 L0 持有的调用快照。
+	response := *result.Response
+	response.ToolCalls = slices.Clone(response.ToolCalls)
+	for i, tc := range response.ToolCalls {
+		response.ToolCalls[i] = proto.CloneOf(tc)
+	}
+	return &LoopReply{Response: &response}, nil
 }
 
 // ExecutionCapabilities 只公开仍满足祖先交集和实时能力范围的描述。

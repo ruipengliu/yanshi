@@ -275,7 +275,7 @@ func TestLoopCompactionKeepsLatestStep(t *testing.T) {
 	if got, _, err := planCompactionBefore(st, st.CanCut, req, cfg, true, limit, HistoryRendering{}); err != nil || got == 0 || got >= 6 {
 		t.Fatalf("loop cut %d, want in (0, 6)", got)
 	}
-	if prev, err := previousStep(st, "r1", 0, nil); err != nil || len(prev) != 1 || prev[0].Call.GetCallId() != "c2" || model.Text(prev[0].Content) != model.Text(big) {
+	if prev, err := previousStep(st, "r1", 0, HistoryRendering{}); err != nil || len(prev) != 1 || prev[0].Call.GetCallId() != "c2" || model.Text(prev[0].Content) != model.Text(big) {
 		t.Fatalf("previous step %+v", prev)
 	}
 }

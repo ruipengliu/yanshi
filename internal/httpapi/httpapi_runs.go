@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
+	"yanshi/internal/interactionwire"
 	"yanshi/internal/model"
 	"yanshi/internal/service"
 )
@@ -102,7 +102,7 @@ func (s *Server) interrupt(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) answer(w http.ResponseWriter, r *http.Request) {
-	var req askuser.Answer
+	var req interactionwire.Answer
 	if err := decode(r, &req); err != nil {
 		s.fail(w, err)
 		return

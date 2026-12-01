@@ -12,7 +12,6 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/clock"
 	"yanshi/internal/node"
@@ -83,10 +82,18 @@ type Tool struct {
 	Capability string
 	Timeout    time.Duration
 	// Agent 非空表示委托工具：调用派生子 Session，NodeID 按调用推导（delegation.NodeID），这里为空。
-	Agent string
+	Agent                 string
+	ValidateUserArguments func(string) error
 }
 
 func (t *Tool) RequiresApproval() bool { return t.Spec.Risk == v1.Risk_RISK_HIGH }
+
+// UserTool 是装配层登记的用户交互能力。Catalog 决定其固定路由。
+type UserTool struct {
+	Spec     Spec
+	Timeout  time.Duration
+	Validate func(string) error
+}
 
 // Catalog 解析某个 Session 可用的工具（能力路由）。
 type Catalog struct {
@@ -102,8 +109,10 @@ type Catalog struct {
 	Agents AgentSource
 	// DefaultTimeout 用于未声明超时的设备能力。
 	DefaultTimeout time.Duration
-	// AskTimeout 是 ask_user 等待回答的上限，默认 askuser.DefaultTimeout（ADR-0025）。
-	AskTimeout time.Duration
+	// UserTools 按名称登记不经 Inbox、直接路由给 EndUser 的能力。
+	UserTools map[string]UserTool
+	// UserTimeout 非零时覆盖登记的用户交互时限。
+	UserTimeout time.Duration
 	// NodeCacheTTL > 0 时缓存每个 EndUser 的 Node 列表（时间取自 Clock）：每次模型调用与每个调用的每个阶段都要解析
 	// 工具，不缓存时每次都查一次 Node 目录（延展性评审 §4.3）。代价是新登记的设备、变化的能力至多晚 TTL 可见；
 	// 工具不含在线状态（见 deviceTool），设备上下线不受影响。
@@ -181,8 +190,13 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 			sandboxGlobs = append(sandboxGlobs, g)
 			continue
 		}
-		if a == askuser.Capability {
-			out = append(out, c.askTool())
+		if user, ok := c.UserTools[a]; ok {
+			timeout := user.Timeout
+			if c.UserTimeout != 0 {
+				timeout = c.UserTimeout
+			}
+			out = append(out, Tool{Spec: user.Spec, NodeID: capname.UserNodeID, Capability: a,
+				Timeout: timeout, ValidateUserArguments: user.Validate})
 			continue
 		}
 		cp, ok := c.Local.Get(a)
@@ -246,19 +260,6 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 		}
 	}
 	return append(out, byName(devices)...), nil
-}
-
-// askTool 是 ask_user：路由到用户本人的调用（ADR-0025），不经 Inbox。
-func (c *Catalog) askTool() Tool {
-	timeout := c.AskTimeout
-	if timeout == 0 {
-		timeout = askuser.DefaultTimeout
-	}
-	return Tool{
-		Spec: Spec{Name: askuser.Capability, Description: askuser.Description, InputSchema: json.RawMessage(askuser.InputSchema),
-			Idempotent: true, Risk: v1.Risk_RISK_LOW},
-		NodeID: askuser.NodeID, Capability: askuser.Capability, Timeout: timeout,
-	}
 }
 
 // byName 按名称排序：工具定义是请求前缀的一部分，顺序不能随 Node 列表或 MCP Server 的返回顺序变化，

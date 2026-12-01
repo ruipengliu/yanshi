@@ -1,0 +1,63 @@
+[
+  {
+    "id": "event-1",
+    "session_id": "session",
+    "seq": "7",
+    "time": "2000-01-01T00:00:00Z",
+    "tool_result": {
+      "run_id": "run",
+      "attempt": 1,
+      "call_id": "show_card_call",
+      "content": [
+        {
+          "text": {
+            "text": "已展示卡片 alarm（闹钟）"
+          }
+        },
+        {
+          "card": {
+            "card_id": "alarm",
+            "call_id": "show_card_call",
+            "title": "闹钟",
+            "buttons": [
+              {
+                "id": "ok",
+                "label": "好的"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  {
+    "id": "event-2",
+    "session_id": "session",
+    "seq": "11",
+    "time": "2000-01-01T00:00:00Z",
+    "tool_result": {
+      "run_id": "run",
+      "call_id": "ask_user_call",
+      "content": [
+        {
+          "text": {
+            "text": "{\"text\":\"[卡片动作] 用户在卡片 alarm 上选择了「好的」（动作 ok）\"}"
+          }
+        },
+        {
+          "ui_context": {
+            "device": "phone"
+          }
+        }
+      ],
+      "input_id": "card_71fe5595d014cfc5",
+      "card_action": {
+        "card_id": "alarm",
+        "call_id": "show_card_call",
+        "action": "ok",
+        "label": "好的",
+        "seq": "7"
+      }
+    }
+  }
+]

@@ -25,7 +25,7 @@ const (
 // EstimateText 估算一段文本的 token 数。
 func EstimateText(s string) int { return (len(s) + bytesPerToken - 1) / bytesPerToken }
 
-// EstimateTokens 估算模型可见内容块的 token 数。调用方先展开旁听片段。
+// EstimateTokens 估算模型可见内容块的 token 数。调用方先展开业务内容块。
 func EstimateTokens(blocks []*v1.ContentBlock) int {
 	n := 0
 	for _, b := range blocks {
@@ -34,8 +34,6 @@ func EstimateTokens(blocks []*v1.ContentBlock) int {
 			n += EstimateText(k.Text.GetText())
 		case *v1.ContentBlock_UiContext:
 			n += EstimateText(UIContextText(k.UiContext))
-		case *v1.ContentBlock_CardAction:
-			n += EstimateText(CardActionText(k.CardAction))
 		case *v1.ContentBlock_BackgroundResult:
 			n += EstimateTokens(BackgroundResultBlocks(k.BackgroundResult))
 		case *v1.ContentBlock_Media:

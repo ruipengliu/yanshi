@@ -1,6 +1,9 @@
 package moderation
 
 import (
+	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 
 	v1 "yanshi/gen/yanshi/v1"
@@ -16,7 +19,10 @@ func ForInput(businessLine, sessionID string, input []*v1.ContentBlock) Request 
 	req := Request{Stage: Input, BusinessLine: businessLine, SessionID: sessionID, Text: model.Text(input)}
 	for _, b := range input {
 		if a := b.GetCardAction(); a != nil {
-			req.Text += "\n" + model.CardActionText(a)
+			req.Text += "\n" + strings.Join([]string{a.GetCardId(), a.GetCallId(), a.GetAction(), a.GetLabel()}, "\n")
+			for _, name := range slices.Sorted(maps.Keys(a.GetValues())) {
+				req.Text += "\n" + name + "\n" + a.GetValues()[name]
+			}
 		}
 		if u := b.GetUiContext(); u != nil {
 			req.Text += "\n" + strings.Join([]string{u.GetScreen(), u.GetRef(), u.GetSelection(), u.GetContent()}, "\n")
@@ -39,6 +45,27 @@ func ForInput(businessLine, sessionID string, input []*v1.ContentBlock) Request 
 // ForOutput 是模型输出的送检请求；text 由 runtime.ModerationText 从将要写入日志的消息得到。
 func ForOutput(businessLine, sessionID, text string) Request {
 	return Request{Stage: Output, BusinessLine: businessLine, SessionID: sessionID, Text: text}
+}
+
+// ForAnswerOutput 从将公开的回答正文构造送检请求，兼容 JSON 额外检查解码后的字符串。
+func ForAnswerOutput(businessLine, sessionID, text string) Request {
+	var projection strings.Builder
+	projection.WriteString(text)
+	if json.Valid([]byte(text)) {
+		dec := json.NewDecoder(strings.NewReader(text))
+		dec.UseNumber()
+		for {
+			tok, err := dec.Token()
+			if err != nil {
+				break
+			}
+			if value, ok := tok.(string); ok {
+				projection.WriteByte('\n')
+				projection.WriteString(value)
+			}
+		}
+	}
+	return ForOutput(businessLine, sessionID, projection.String())
 }
 
 // ForTranscript 是 Call 中一句话转写的送检请求：助手的话按输出检查，用户的话按输入检查。

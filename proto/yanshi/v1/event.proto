@@ -355,8 +355,8 @@ message ContentBlock {
     Media media = 2;
     UIContext ui_context = 3;
     // card 只出现在 show_card 的结果中（由平台校验后写入），card_action 只出现在用户输入中。
-    Card card = 4;
-    CardAction card_action = 5;
+    Card card = 4 [deprecated = true];
+    CardAction card_action = 5 [deprecated = true];
     // background_result 只由平台写入，是 RunRequested / Steered 中唯一的内容块（后台调用的了结，ADR-0035）。
     BackgroundResult background_result = 6;
     // capture 只出现在 attested 结果中（由平台渲染写入，docs/design/captures.md §12）：说话人是结构化字段，
@@ -670,7 +670,7 @@ message ToolResult {
   // 用户等回答时在卡片上点了动作、这条回答由它而来时，是平台核对、规范化后的动作（与 RunRequested、Steered 输入中的
   // 相同，见 docs/design/cards.md §4）。客户端据此把该动作显示为已选：这条输入没有写成 RunRequested 或 Steered，
   // 只看输入的话各设备都看不到它已执行，再点却得到 duplicate。只由平台写入，模型看不到这个字段（它看的是 content）。
-  CardAction card_action = 8;
+  CardAction card_action = 8 [deprecated = true];
   // 非空表示调用转入后台（ADR-0035）：路由到设备的调用已派发、设备离线超过宽限期，Worker 不再等待。content 是交给模型的
   // 占位说明，调用在 Session 级继续等待设备，结果或到期之后作为一条输入（BackgroundResult）送达。只由 Worker 写入。
   Backgrounded backgrounded = 9;

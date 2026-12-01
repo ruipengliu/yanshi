@@ -29,6 +29,8 @@
   - 网关上一个 Session 仍只有一个订阅，从各订阅者中最小的 seq 续传，每个订阅者各自丢弃已收到的事件；
   - 应用取消订阅而跟踪器还在时，撤下前台状态，否则网关以为用户仍在看这个 Session，不推送它的提醒。
 
+需要消费通用交互状态的 HostApp 可以直接订阅带鉴权的 SSE `/v1/sessions/{id}/stream?event_view=interactions.v1`。以事件原序号记录游标，并用 `Last-Event-ID` 和同一视图重连。三个 SDK 的 Connection 订阅沿用原有视图。[双工通道订阅](./m3-duplex-channel.md#3-订阅)
+
 ## 2. 网页（`sdk/web`）
 
 ```ts

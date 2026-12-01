@@ -14,7 +14,6 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentview"
-	"yanshi/internal/askuser"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/delegation"
@@ -76,11 +75,15 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentview
 	}
 	// 参数不合法的调用不去打扰用户，也不派发、不执行：错误作为结果交还模型，由它改正。
 	if err := checkArguments(c.Call.GetArgumentsJson()); err != nil {
-		return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(err.Error()), true))
+		return w.commit(ctx, w.callFailure(ctx, r, id, name, err.Error()))
 	}
 	req, guarded := w.callDisclosure(c, tool)
 	var boundDigest string
 	inv := w.invocation(r, def, id, c)
+	if name == capname.ShowCardCapability {
+		// 卡片只需要调用标识和参数，实际内核投影及配置无需跨边界。
+		inv.State, inv.Agent = nil, nil
+	}
 	isMemorySave := name == capname.MemorySaveCapability
 	isMemoryMutation := isMemorySave || name == capname.MemoryForgetCapability
 	if isMemorySave && w.cfg.Policy != nil && w.cfg.Policy.Revocations != nil &&
@@ -103,7 +106,7 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentview
 			checkCtx = memory.WithSourceWritePrecheck(ctx)
 		}
 		if err := ch.Check(checkCtx, inv); err != nil {
-			return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(err.Error()), true))
+			return w.commit(ctx, w.callFailure(ctx, r, id, name, err.Error()))
 		}
 	}
 
@@ -175,10 +178,15 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentview
 
 	if tool.Local == nil {
 		nodeID := tool.NodeID
-		if tool.NodeID == askuser.NodeID {
+		if tool.ValidateUserArguments != nil {
 			// 不合法的提问不去打扰用户：错误作为结果交还模型，由它改正。
-			if _, err := askuser.Parse(c.Call.GetArgumentsJson()); err != nil {
-				return w.commit(ctx, w.toolResult(r, id, model.TextBlocks(err.Error()), true))
+			if err := tool.ValidateUserArguments(c.Call.GetArgumentsJson()); err != nil {
+				return w.commit(ctx, w.callFailure(ctx, r, id, name, err.Error()))
+			}
+		}
+		if tool.NodeID == capname.UserNodeID && name == capname.AskUserCapability {
+			if err := w.checkQuestionOutput(ctx, req, inv.Arguments); err != nil {
+				return w.commit(ctx, w.callFailure(ctx, r, id, name, err.Error()))
 			}
 		}
 		if tool.Agent != "" {
@@ -195,7 +203,7 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentview
 		started := &v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{
 			RunId: r.ID, Attempt: w.attempt, CallId: id, NodeId: nodeID, Deadline: timestamppb.New(deadline), ReadOnly: tool.Spec.ReadOnly,
 		}}}
-		if nodeID != askuser.NodeID {
+		if nodeID != capname.UserNodeID {
 			return w.commit(ctx, started)
 		}
 		// 提问随 Started 提交生效，之后由另一步等待用户。
@@ -233,6 +241,7 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentview
 		span.Set(tracing.Call(id), tracing.Kind(kind))
 	}
 	var out capability.Result
+	var res *v1.Event
 	var readTaint policy.TaintContext
 	var readMu sync.Mutex
 	err = w.during(ctx, r, func(ctx context.Context) error {
@@ -264,6 +273,14 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentview
 				err = errors.New("只有登记的 MCP 工具可返回可信片段")
 			}
 		}
+		if name == capname.ShowCardCapability {
+			if err == nil {
+				res, err = w.prepareCardResult(ctx, r, id, req, out.Content)
+			}
+			if err != nil && ctx.Err() == nil && !errors.Is(err, errSuperseded) {
+				res = w.callFailure(ctx, r, id, name, err.Error())
+			}
+		}
 		return err
 	})
 	if span != nil {
@@ -273,17 +290,19 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentview
 		}
 		span.End(outcome)
 	}
-	var res *v1.Event
-	switch {
-	case err == nil:
-		res = w.toolResult(r, id, out.Content, false)
-		res.GetToolResult().Attested = out.Page != nil
-	case ctx.Err() != nil:
+	if err != nil && ctx.Err() != nil {
 		return ctx.Err()
-	case errors.Is(err, errSuperseded):
+	}
+	if errors.Is(err, errSuperseded) {
 		return nil
-	default:
-		res = w.toolResult(r, id, model.TextBlocks(err.Error()), true)
+	}
+	if res == nil {
+		if err == nil {
+			res = w.toolResult(r, id, out.Content, false)
+			res.GetToolResult().Attested = out.Page != nil
+		} else {
+			res = w.callFailure(ctx, r, id, name, err.Error())
+		}
 	}
 	readMu.Lock()
 	taint := readTaint
@@ -372,7 +391,7 @@ func authoritativeCatalog(c *capability.Catalog) *capability.Catalog {
 		return c
 	}
 	return &capability.Catalog{Local: c.Local, Nodes: c.Nodes, Sandbox: c.Sandbox, MCP: c.MCP, Agents: c.Agents,
-		DefaultTimeout: c.DefaultTimeout, AskTimeout: c.AskTimeout, Clock: c.Clock}
+		DefaultTimeout: c.DefaultTimeout, UserTools: c.UserTools, UserTimeout: c.UserTimeout, Clock: c.Clock}
 }
 
 func toolVersion(tool capability.Tool) *v1.CapabilityVersion {
@@ -401,7 +420,7 @@ func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, 
 	if err != nil && !errors.Is(err, capability.ErrConfig) {
 		// 远端目录故障时只固化能当场确认的本地能力。恢复的目录不能扩大该上界。
 		local := &capability.Catalog{Local: catalog.Local, Sandbox: catalog.Sandbox, Agents: catalog.Agents,
-			DefaultTimeout: catalog.DefaultTimeout, AskTimeout: catalog.AskTimeout, Clock: catalog.Clock}
+			DefaultTimeout: catalog.DefaultTimeout, UserTools: catalog.UserTools, UserTimeout: catalog.UserTimeout, Clock: catalog.Clock}
 		tools, err = permittedTools(ctx, local, agents, st, def)
 	}
 	if err != nil {
@@ -462,12 +481,10 @@ func (w *Worker) callDisclosure(c *session.Call, tool *capability.Tool) (policy.
 	name := tool.Spec.Name
 	exit, local := policy.ExitCapabilityAdapter, tool.Local != nil && !capname.IsMCP(name)
 	allowUntrusted := tool.Spec.ReadOnly || (!capname.IsMCP(name) && !tool.RequiresApproval())
-	switch name {
-	case askuser.Capability:
+	switch {
+	case tool.NodeID == capname.UserNodeID || name == capname.ShowCardCapability:
 		exit, local, allowUntrusted = policy.ExitInteractionCard, true, true
-	case capname.ShowCardCapability:
-		exit, local, allowUntrusted = policy.ExitInteractionCard, true, true
-	case capname.MemorySaveCapability, capname.MemoryForgetCapability, "schedule":
+	case name == capname.MemorySaveCapability || name == capname.MemoryForgetCapability || name == "schedule":
 		exit, allowUntrusted = policy.ExitMemoryScheduleWrite, false
 		if name == "schedule" {
 			var args struct{ Action string }
@@ -502,7 +519,16 @@ func (w *Worker) callDisclosure(c *session.Call, tool *capability.Tool) (policy.
 			(w.cfg.Policy != nil && len(w.cfg.Policy.Hooks) != 0)) {
 		req.ExplicitApproved, req.ApprovalExpiresAt = true, c.Approval.Deadline
 	}
-	req.ArtifactRefs = rawArgumentArtifactRefs([]byte(c.Call.GetArgumentsJson()))
+	if name == capname.AskUserCapability {
+		q, _ := questionView(c.Call.GetArgumentsJson())
+		for _, uri := range q.images {
+			if strings.HasPrefix(uri, "artifact://") {
+				req.ArtifactRefs = append(req.ArtifactRefs, uri)
+			}
+		}
+	} else {
+		req.ArtifactRefs = rawArgumentArtifactRefs([]byte(c.Call.GetArgumentsJson()))
+	}
 	return req, w.cfg.Policy != nil || w.st.HasDisclosureConstraints()
 }
 

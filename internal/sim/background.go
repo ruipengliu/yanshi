@@ -8,7 +8,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/askuser"
+
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/delegation"
 	"yanshi/internal/service"
@@ -112,7 +112,7 @@ func (w *World) questionDeadlineEdge() (bool, error) {
 			continue
 		}
 		for _, c := range a.Calls {
-			if !c.Dispatched() || c.NodeID != askuser.NodeID {
+			if !c.Dispatched() || c.NodeID != capname.UserNodeID {
 				continue
 			}
 			if d := c.Deadline.Add(time.Second).Sub(w.clock.Now()); d > 0 {

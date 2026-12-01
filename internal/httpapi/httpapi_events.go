@@ -13,6 +13,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/feed"
 	"yanshi/internal/live"
+	"yanshi/internal/service"
 )
 
 var pj = protojson.MarshalOptions{UseProtoNames: true}
@@ -68,7 +69,13 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursor := r.URL.Query().Get("after")
+	query := r.URL.Query()
+	view := query.Get("event_view")
+	if view != "" && view != "interactions.v1" {
+		s.fail(w, fmt.Errorf("%w: unknown event_view", service.ErrInvalid))
+		return
+	}
+	cursor := query.Get("after")
 	if h := r.Header.Get("Last-Event-ID"); h != "" {
 		cursor = h
 	}
@@ -94,7 +101,12 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 	}
 	src := feed.Source{Log: s.Service.Store.Log, Live: s.Live, Deletions: s.Service.Deletions, Hub: s.Feeds}
-	err = src.Stream(ctx, st, after, sseSink{w: w, f: flusher})
+	sink := sseSink{w: w, f: flusher}
+	if view == "interactions.v1" {
+		err = src.StreamInteractions(ctx, st, after, sink)
+	} else {
+		err = src.Stream(ctx, st, after, sink)
+	}
 	switch {
 	case errors.Is(err, feed.ErrDeleted):
 		fmt.Fprint(w, "event: session_deleted\ndata: {}\n\n")

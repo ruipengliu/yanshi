@@ -114,7 +114,7 @@ func checkReply(reply *LoopReply, req *model.Request) error {
 
 // previousStep 返回本 Run 最近一条回答中的调用及其结果。由外部循环驱动的 Run，压缩不越过最近一条回答
 // （loopCutLimit），因此它与其后的结果都在 History 中。
-func previousStep(st *session.State, runID string, maxToolResult int, formatter model.CaptureFormatter) ([]PreviousCall, error) {
+func previousStep(st *session.State, runID string, maxToolResult int, render HistoryRendering) ([]PreviousCall, error) {
 	var last *v1.AssistantMessage
 	results := map[string]*v1.ToolResult{}
 	for _, e := range st.History {
@@ -130,7 +130,7 @@ func previousStep(st *session.State, runID string, maxToolResult int, formatter 
 		p := PreviousCall{Call: tc}
 		if res := results[tc.GetCallId()]; res != nil {
 			// 与模型上下文中的结果相同的截断与旁听展开（toolMessage），错误另以 IsError 标记、不加文字前缀。
-			content, err := toolResultBlocks(res.GetContent(), maxToolResult, formatter)
+			content, err := toolResultBlocks(res.GetContent(), maxToolResult, render)
 			if err != nil {
 				return nil, err
 			}
