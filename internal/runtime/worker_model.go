@@ -87,7 +87,11 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		if loop == nil {
 			return w.fail(ctx, r, "execution decider is not configured")
 		}
-		req := &model.Request{Model: def.Model, System: def.Instructions, Messages: w.inlineImages(ctx, Transcript(view, def.Context.MaxToolResult, w.cfg.CallRendering))}
+		messages, err := Transcript(view, def.Context.MaxToolResult, w.cfg.HistoryRendering)
+		if err != nil {
+			return w.fail(ctx, r, err.Error())
+		}
+		req := &model.Request{Model: def.Model, System: def.Instructions, Messages: w.inlineImages(ctx, messages)}
 		decisionstep.HideSourceBindings(req.Messages)
 		for _, t := range tools {
 			req.Tools = append(req.Tools, model.ToolSpec{Name: t.Spec.Name, Description: t.Spec.Description, InputSchema: t.Spec.InputSchema})
@@ -95,13 +99,22 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		var limit uint64
 		if external {
 			// 外部循环需要保留上一步的调用和结果（ADR-0062）。
-			if def.Context.SummaryModel == "" && (w.forceCompact || estimate(view, req, def.Context.MaxToolResult, w.cfg.CallRendering) > def.Context.Threshold()) {
-				return w.fail(ctx, r, "context exceeds the window and the loop agent has no context.summary_model")
+			if def.Context.SummaryModel == "" {
+				size, err := estimate(view, req, def.Context.MaxToolResult, w.cfg.HistoryRendering)
+				if err != nil {
+					return w.fail(ctx, r, err.Error())
+				}
+				if w.forceCompact || size > def.Context.Threshold() {
+					return w.fail(ctx, r, "context exceeds the window and the loop agent has no context.summary_model")
+				}
 			}
 			limit = loopCutLimit(view, r.ID)
 		}
 		plan.Request = req
-		plan.CompactThrough, plan.UsePrefix = planCompactionBefore(view, w.st.CanCut, req, def.Context, w.forceCompact, limit, w.cfg.CallRendering)
+		plan.CompactThrough, plan.UsePrefix, err = planCompactionBefore(view, w.st.CanCut, req, def.Context, w.forceCompact, limit, w.cfg.HistoryRendering)
+		if err != nil {
+			return w.fail(ctx, r, err.Error())
+		}
 	}
 	req := plan.Request
 	if plan.CompactThrough > 0 {
@@ -129,7 +142,10 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentdef.De
 		step.SessionID, step.RunID, step.Attempt, step.Turn = w.st.SessionID, r.ID, w.attempt, uint32(r.Turns+1)
 		step.EndUser, step.Agent = w.st.Created.GetEndUser(), w.st.Agent
 		step.State, step.StateVersion = r.LoopState, r.LoopStateVersion
-		step.Previous = previousStep(view, r.ID, def.Context.MaxToolResult)
+		step.Previous, err = previousStep(view, r.ID, def.Context.MaxToolResult, w.cfg.HistoryRendering.CaptureText)
+		if err != nil {
+			return w.fail(ctx, r, err.Error())
+		}
 		step.Models = def.Loop.Models
 	}
 

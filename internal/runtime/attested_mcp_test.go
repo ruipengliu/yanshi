@@ -16,6 +16,7 @@ import (
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
+	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime"
@@ -45,7 +46,7 @@ func TestMCPPageWrittenByWorker(t *testing.T) {
 				})
 			hs := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
 			defer hs.Close()
-			connector := &mcpcap.Connector{Servers: []mcpcap.Server{{Name: "ack", BusinessLine: "bl", URL: hs.URL, Timeout: time.Second, AttestsSpeakers: tc.declared}}}
+			connector := &mcpcap.Connector{PageOptions: l1capture.MCPPageOptions, Servers: []mcpcap.Server{{Name: "ack", BusinessLine: "bl", URL: hs.URL, Timeout: time.Second, AttestsSpeakers: tc.declared}}}
 			defer connector.Close()
 			clk := clock.NewFake(time.Date(2026, 10, 23, 0, 0, 0, 0, time.UTC))
 			agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "test", Version: "1", Model: "test/m", Capabilities: []string{"mcp:ack/*"}})

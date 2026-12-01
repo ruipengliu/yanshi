@@ -8,9 +8,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
-	"time"
-	_ "time/tzdata" // 旁听的时区由 HostApp 给出；内嵌时区库只在主机没有时区库时兜底，有时以主机为准
 	"unicode/utf8"
 
 	v1 "yanshi/gen/yanshi/v1"
@@ -226,72 +223,24 @@ func BackgroundCancelledText(c *v1.BackgroundCancelled) string {
 	return fmt.Sprintf("[后台调用已取消] 用户取消了之前因设备离线转入后台的调用 %s（调用 ID %s），它不会再执行。", c.GetCapability(), c.GetCallId())
 }
 
-// CaptureText 把一段旁听转写呈现为给模型看的一行（docs/design/captures.md §5）：前缀注明当地时刻与说话人，佩戴者是用户本人。
-// 换行替换为空格，使一段话不能在文本上冒充另一行、另一个说话人（闸门与注入判断按结构化的说话人字段判断，不受影响）。
-// 没有时区时不显示时间：spoken_at 是设备时钟下的绝对时间，不知道用户所在的时区，显示出来反而会误导。
-func CaptureText(g *v1.CaptureSegment) string {
-	who := "佩戴者"
-	if g.GetSpeaker() == v1.Speaker_SPEAKER_OTHER {
-		who = "他人 " + g.GetSpeakerKey()
-		if g.GetSpeakerRef() != "" {
-			who += " @" + g.GetSpeakerRef()
-		}
-	}
-	at := ""
-	if t, ok := CaptureLocalTime(g); ok {
-		at = t.Format("15:04") + " "
-	}
-	if g.GetRedacted() {
-		return at + "[" + who + "]（这段话未通过内容安全检查，已拦截）\n"
-	}
-	return at + "[" + who + "] " + strings.NewReplacer("\r", " ", "\n", " ").Replace(g.GetText()) + "\n"
-}
+// CaptureFormatter 是把已核验的旁听片段展开成模型可见文本的策略。
+type CaptureFormatter func(*v1.CaptureSegment) string
 
-// zones 缓存已加载的时区：一页旁听有上百段，每段都解析时区数据库没有必要。
-var zones sync.Map
-
-// CaptureZone 加载 HostApp 填写的时区。空、"Local"（服务端所在的时区，与用户无关）与无法识别的名称都不算。
-func CaptureZone(name string) (*time.Location, bool) {
-	if name == "" || name == "Local" || len(name) > 64 {
-		return nil, false
-	}
-	if l, ok := zones.Load(name); ok {
-		return l.(*time.Location), true
-	}
-	l, err := time.LoadLocation(name)
-	if err != nil {
-		return nil, false
-	}
-	zones.Store(name, l)
-	return l, true
-}
-
-// CaptureLocalTime 返回一段旁听在说话人所在时区的当地时间；没有 spoken_at 或时区时 ok 为 false。
-func CaptureLocalTime(g *v1.CaptureSegment) (time.Time, bool) {
-	if g.GetSpokenAt() == nil {
-		return time.Time{}, false
-	}
-	l, ok := CaptureZone(g.GetTimeZone())
-	if !ok {
-		return time.Time{}, false
-	}
-	return g.GetSpokenAt().AsTime().In(l), true
-}
-
-// ExpandCaptures 把内容中的旁听片段展开为文本（提供商、估算与压缩摘要因此只见到文本与媒体）；没有旁听片段时原样返回。
-func ExpandCaptures(blocks []*v1.ContentBlock) []*v1.ContentBlock {
-	if !slices.ContainsFunc(blocks, func(b *v1.ContentBlock) bool { return b.GetCapture() != nil }) {
-		return blocks
-	}
-	out := make([]*v1.ContentBlock, 0, len(blocks))
-	for _, b := range blocks {
+// ExpandCaptures 保留块边界，供结果预算按完整片段计算。存在旁听块时调用者须提供 formatter。
+func ExpandCaptures(blocks []*v1.ContentBlock, formatter CaptureFormatter) []*v1.ContentBlock {
+	var out []*v1.ContentBlock
+	for i, b := range blocks {
 		if g := b.GetCapture(); g != nil {
-			out = append(out, TextBlocks(CaptureText(g))...)
-		} else {
-			out = append(out, b)
+			if out == nil {
+				out = slices.Clone(blocks)
+			}
+			out[i] = &v1.ContentBlock{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: formatter(g)}}}
 		}
 	}
-	return out
+	if out != nil {
+		return out
+	}
+	return blocks
 }
 
 // DescribeMedia 把非文本内容呈现为给模型看的一行文本，如 "[artifact art_x: chart.png, image/png, 7.6 KB]"。

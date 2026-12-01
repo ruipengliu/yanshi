@@ -10,6 +10,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/l1/callhistory"
+	"yanshi/internal/l1/capture"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/schedule"
@@ -154,7 +155,7 @@ func truncateInput(input []*v1.ContentBlock, maxToolResult int) []*v1.ContentBlo
 	}
 	r := input[0].GetBackgroundResult()
 	cp := proto.CloneOf(r)
-	cp.Content = truncateBlocks(r.GetContent(), maxToolResult)
+	cp.Content = model.TruncateBlocks(r.GetContent(), maxToolResult)
 	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_BackgroundResult{BackgroundResult: cp}}}
 }
 
@@ -168,36 +169,13 @@ func deferUser(out, deferred *[]model.Message, pending []string, input []*v1.Con
 }
 
 func toolMessage(m *v1.ToolResult, maxTokens int) model.Message {
-	// 先截断、再展开旁听片段：截断按片段估算，不会把一段话截成两半而丢掉它的说话人前缀。
-	content := model.ExpandCaptures(truncateBlocks(m.GetContent(), maxTokens))
+	// 以展开后的文本计算预算，按完整旁听片段截断。
+	blocks := m.GetContent()
+	content := model.TruncateToolResult(blocks, model.ExpandCaptures(blocks, capture.CaptureText), maxTokens)
 	if m.GetIsError() {
 		content = append(model.TextBlocks("[error] "), content...)
 	}
 	return model.Message{Role: model.RoleTool, ToolCallID: m.GetCallId(), Content: content}
-}
-
-// truncateBlocks 把内容截断到约 maxTokens 个 token（maxTokens <= 0 表示不限），并注明原始大小。
-func truncateBlocks(blocks []*v1.ContentBlock, maxTokens int) []*v1.ContentBlock {
-	total := model.EstimateTokens(blocks)
-	if maxTokens <= 0 || total <= maxTokens {
-		return blocks
-	}
-	var out []*v1.ContentBlock
-	budget := maxTokens
-	for _, b := range blocks {
-		n := model.EstimateTokens([]*v1.ContentBlock{b})
-		if n <= budget {
-			out = append(out, b)
-			budget -= n
-			continue
-		}
-		if t := b.GetText(); t != nil && budget > 0 {
-			head, _ := model.TruncateText(t.GetText(), budget)
-			out = append(out, model.TextBlocks(head)...)
-		}
-		break
-	}
-	return append(out, model.TextBlocks(fmt.Sprintf("\n[已截断：原始约 %d tokens]", total))...)
 }
 
 // scheduledInputBlocks 用事件时间作显示参照，避免跨年后改变旧 Run 的请求前缀。

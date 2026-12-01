@@ -259,18 +259,18 @@ func TestLoopCompactionKeepsLatestStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := agentdef.Context{Window: 1000, CompactAt: 0.75, KeepRecent: 0, MaxToolResult: 1000}
-	req := &model.Request{Messages: Transcript(st, cfg.MaxToolResult)}
-	if got, _ := planCompaction(st, req, cfg, true); got < 7 {
+	req := &model.Request{Messages: mustTranscript(t, st, cfg.MaxToolResult)}
+	if got, _, err := planCompaction(st, req, cfg, true); err != nil || got < 7 {
 		t.Fatalf("builtin cut %d: the test no longer exercises a cut after the latest reply", got)
 	}
 	limit := loopCutLimit(st, "r1")
 	if limit != 6 {
 		t.Fatalf("limit %d", limit)
 	}
-	if got, _ := planCompactionBefore(st, st.CanCut, req, cfg, true, limit, CallRendering{}); got == 0 || got >= 6 {
+	if got, _, err := planCompactionBefore(st, st.CanCut, req, cfg, true, limit, HistoryRendering{}); err != nil || got == 0 || got >= 6 {
 		t.Fatalf("loop cut %d, want in (0, 6)", got)
 	}
-	if prev := previousStep(st, "r1", 0); len(prev) != 1 || prev[0].Call.GetCallId() != "c2" || model.Text(prev[0].Content) != model.Text(big) {
+	if prev, err := previousStep(st, "r1", 0, nil); err != nil || len(prev) != 1 || prev[0].Call.GetCallId() != "c2" || model.Text(prev[0].Content) != model.Text(big) {
 		t.Fatalf("previous step %+v", prev)
 	}
 }

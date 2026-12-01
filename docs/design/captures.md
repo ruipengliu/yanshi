@@ -1,16 +1,14 @@
 # 旁听：attested 页与渲染器
 
-> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）**。按 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，旁听原文在业务线，内核 Capture 提交、流、读取位置与交付确认已退役。
+> 状态：已实现· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）**。按 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，旁听原文在业务线，内核 Capture 提交、流、读取位置与交付确认已退役。
 >
-> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
-> - **L0 保留职责**：原文留业务线、平台可信来源签章校验、`provenance`/`data_labels` 推导与传播、写前审核、绝对删除期限及擦除联动工作 Session 删除。
-> - **迁出 L0 的领域逻辑**：下文 `internal/capture` 对旁听领域 `StructuredPage` 的解析、字符上限与中文渲染模板（`【时段 #57.0 起】`）及 `cite_captures` 均属**迁移前代码基线**，按载荷不透明原则迁至 **L2 / 能力适配器**；§8 Retention 覆盖改为通用信封 `retention` 元数据，不再按 `AgentDef` 名称绑定。
+> L0 校验可信来源、逐段原文及引用的绑定、绝对期限与撤回，并执行写前审核。入口 A 在 `internal/l1/capture` 提供兼容渲染，包含旧 MCP 页结构、五分钟间隔、分页与中文模板。工作 Session 的 Retention 覆盖见 §8。
 >
 > 2026-11-14：ADR-0036、ADR-0039、ADR-0050 与 ADR-0037 的内核部分已整合进 [ADR-0052](../adr/0052-attested-results-and-provenance.md)，ADR-0040 已取消，ADR-0010 已被 [ADR-0053](../adr/0053-self-hosted-sandbox-isolation-baseline.md) 取代。本文引用这些 ADR 之处，现行规则以 ADR-0052、ADR-0053、ADR-0073 为准（[ADR 索引](../adr/README.md)）。
 
 ## 1. 边界
 
-业务线保存原文、切分时段、分页并判断是否进行中，在保存整理结果的同一事务中推进处理进度。内核经同业务线可信登记的 MCP Server 读取结构化页，审核后由平台渲染；服务返回的自由文字不能冒充用户原话。完整线上契约见 §12。
+业务线保存原文、切分时段、分页并判断是否进行中，在保存整理结果的同一事务中推进处理进度。同业务线可信登记的 MCP Server 提供结构化证据，L0 核验并审核逐段原文，L1 决定模型可见的排版。服务返回的自由文字不能冒充用户原话。完整线上契约见 §12。
 
 ## 2. 架构
 
@@ -26,17 +24,19 @@ HTTP、Connection 与三个 SDK 均不再提供旁听提交。原文提交接口
 
 ## 5. 渲染规则
 
-`internal/capture` 保留 `PageOptions`、`OptionsFor`、`StructuredPage`、`ParsePage`、`Render` 与纯渲染辅助函数；不再提供内置工具或从日志分页。
+`internal/l1/capture` 提供 `StructuredPage`、`PageOptions`、`ParsePage`、`Render` 与 `CaptureText`。五分钟间隔由 L1 通过 MCP 请求选项协商，业务线据此切分时段和分页。
+
+`internal/app` 装配 `capture.PageRenderer`，其方法 `DecodePage(raw json.RawMessage, maxToolResult int) (capture.Layout, error)` 从旧页读取排版参数。Worker 从登记服务的原始响应独立提取逐段证据，审核后将片段副本传给 `Layout`。L0 核对排版中的片段及顺序，使用自己持有的审核结果写入。标题、游标、编号和其他说明保留在普通文字块。入口 A 直接使用 `internal/l1/capture.CaptureText` 展开旧内容块。Worker 显式装配同一文本展开策略供预算、旧循环和摘要使用，遇到片段且缺少展开策略时拒绝结果。
 
 - 页标题为 `【时段 #57.0 起】`，续页为 `【时段 #57.0 起（续）】`。时段边界由业务线提供。
 - 每段渲染为引用、可选当地时刻、说话人及文字，如 `#57.3 10:15 [佩戴者] 明天发报价`。他人为 `[他人 other-1]`，有说话人引用时为 `[他人 other-1 @P-0012]`（`@` 前一个空格）；没有引用时输出逐字不变。拦截段保留引用等结构元数据、显示固定占位；片段换行替换为空格，防止冒充另一行。
 - 同时有说话时间与时区时，页内首段与当地日期变化处输出日期、星期及之后七天的对照。缺少时间或时区时不显示时刻。
 - 页尾区分时段结束、仍有下一时段、时段续页及已读完。`Cursor` 输出末段引用；续页附 `~时段起点`，如 `57.3~50.0`。引用属于业务线，`0.0` 合法，零值游标 `0` 表示从头。
-- 空页与进行中页不带片段；具体文字与字段见 §12。整页按未展开内容块估算 token，审核后的占位同样受预算限制。
+- 空页与进行中页不带片段；具体文字与字段见 §12。整页按展开后的文本估算 token，截断按段保留原文和说话人标注，审核后的占位同样受预算限制。
 
 ## 6. 引用与说话人核对（`cite_captures`）
 
-同业务线 MCP 登记 `cite_captures: true` 时，平台提取参数中恰为引用编号的字符串（如 `#57.3`），每次至多 200 个，去重后通过 `mcpcap.AttestedCitations` 在本 Session 已读过的可信页中解析，不把编号解释为日志位置。
+同业务线 MCP 登记 `cite_captures: true` 时，平台提取参数中恰为引用编号的字符串（如 `#57.3`），每次至多 200 个，去重后通过 `mcpcap.AttestedCitations` 在本 Session 已读过的可信页中按业务线引用解析。
 
 `_meta["yanshi/captures"]` 保持为 `[{ref, speaker: "wearer" | "other", speaker_key, speaker_ref, redacted, spoken_at, time_zone}]`；找不到时为 `{ref, missing: true}`。`speaker_ref` 为空时省略，已有 JSON 形状不变。只传说话人与时间，不传文字；业务线据此核对说话人，不能相信模型自报。引用只在本 Session 中可见。
 
@@ -77,7 +77,7 @@ retention:
 
 ## 10. 验证
 
-可信页的严格解析、预算、审核失败、来源推导、Memory 闸门、注入判断与引用解析由单元测试覆盖；模拟保留 attested 结果、拦截与错误覆盖。
+单元测试覆盖严格解析、预算、审核失败、来源推导、Memory 闸门、注入判断与引用解析。模型文本对照覆盖多个说话人、五分钟边界、部分拦截、空页和进行中页，同时校验期限到达后片段无法进入结果。模拟继续覆盖 attested 结果、拦截与错误。
 
 ## 11. 内核采集测试（已退役）
 
@@ -95,9 +95,9 @@ MCP Server 登记 `attests_speakers: true`（默认 false），且登记的 `bus
 {"limit":500,"max_chars":6000,"gap_ms":300000,"max_tool_result":0}
 ```
 
-平台默认间隔为五分钟。段数与字符上限来自 `capture.MaxLimit`、`capture.MaxChars`。这里的 limit 是平台接受的上限（500），实际页段数取模型参数（未给时 `capture.DefaultLimit`，即 200）、500 与平台上限的最小值；间隔固定为 `capture.DefaultExchangeGap`（5 分钟），不再提供 AgentDef 的间隔配置；结果预算仍取 `context.max_tool_result`，0 表示不限。
+MCP Connector 由装配点传入分页策略。默认五分钟间隔、段数与字符上限均来自 `internal/l1/capture`。这里的 limit 是平台接受的上限（500），实际页段数取模型参数（未给时 `capture.DefaultLimit`，即 200）、500 与平台上限的最小值；间隔固定为 `capture.DefaultExchangeGap`（5 分钟），不再提供 AgentDef 的间隔配置；结果预算仍取 `context.max_tool_result`，0 表示不限。
 
-响应页契约（`capture.StructuredPage`）：
+响应页契约（`internal/l1/capture.StructuredPage`）：
 
 ```json
 {
@@ -121,6 +121,8 @@ MCP Server 登记 `attests_speakers: true`（默认 false），且登记的 `bus
 
 **写日志前内容安全。** Worker 在执行 MCP 调用的同步路径内，先校验整页，再以 Input 阶段将全部片段文字换行相连送检。整页被拦截时逐段复核，只把违规段的文字清空并置 `redacted`（保留说话人、`speaker_ref` 与时间等结构元数据）；若逐段全部通过，说明违规依赖组合，整页改为占位。提供商故障时整页写为错误“旁听页的内容安全检查暂不可用，稍后再读”。审核请求带 Input、BusinessLine、SessionID 与换行拼接的 Text，不写 `ContentModerated`。不同调用重读重审，不缓存审核结论；本次已执行结果进入 Worker 的 `executed` 缓存，追加重试不再次送检。
 
-**来源与日志校验。** 成功结果由 Worker 写 `ToolResult.attested=true`，capture 块带业务线 `ref`；模型看不到标记。Apply 拒绝非 MCP、外部 attempt、路由到 Node 或错误结果的 attested 标记；capture 块只允许出现在平台写入的 attested 结果中。attested 片段校验检查说话人、键、说话人引用、文字长度与 redacted 占位关系是否合法（旧内置 Capture 事件与读取位置、交付确认消息已于 2026-11-15 删除，见 §4）。没有 `speaker_ref` 的历史记录字段按空处理。投影版本递增，旧快照作废。attested 页头是平台文字，不产生 FromExternal；佩戴者片段为 FromUser，他人原话合并成一个 FromOther Piece，Result 指向这次调用结果；拦截片段不产生依据。注入判断与 Memory 写入闸门继续按结构化说话人字段判断。
+**通用分段证明与日志校验。** L0 将同业务线登记的旧 MCP 响应转为 `capture.SegmentEvidence`。每段证据绑定业务线、EndUser、Session、原文引用、原文 SHA-256 与绝对期限。旧页沿用工作 Session 的 `delete_at` 及更早的信封期限。新读取逐段核验来源和期限。启用策略或会话带披露约束时，按 `capture` 来源类型、业务线、EndUser 与规范化引用查权威撤回记录。撤回命中、查询失败或权威未配置均拒绝整页。已写的历史副本随工作 Session 擦除，见 §9。
+
+Worker 写入 `ToolResult.attested=true`。Apply 只接受由 Worker 写入的 MCP 成功结果中的 capture 块，并复核引用、说话人、键、说话人引用、文字及占位的合法性。历史 `CaptureSegment` 仍按原协议回放。渲染器添加的普通文字无本人原话资格。佩戴者片段为 FromUser，他人原话合并成一个 FromOther Piece，其 Result 指向本次调用结果。拦截段只留占位及结构元数据。注入判断与 Memory 写入闸门继续使用结构化说话人字段。
 
 **引用解析。** 开启 `cite_captures` 的同业务线 Server 使用 `AttestedCitations`，扫描调用投影序号以内的日志，在 attested 片段中查找同编号最近一次出现。返回说话人、键、可选说话人引用、时间与是否拦截，查不到为 missing，不回退到旧 Capture 事件。投影为空时序号为 0，表示不限。扫描日志而非 History，避免压缩裁剪造成引用丢失。线上元数据见 §6。

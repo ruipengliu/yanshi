@@ -6,7 +6,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability"
-	"yanshi/internal/capture"
+	"yanshi/internal/l1/capture"
 	"yanshi/internal/model"
 )
 
@@ -37,7 +37,7 @@ func TestAttestedModelContinuesWithMemory(t *testing.T) {
 	}
 	req := &model.Request{Tools: []model.ToolSpec{{Name: simAttestedName}, {Name: "memory_save"}}, Messages: []model.Message{
 		{Role: model.RoleAssistant, ToolCalls: []*v1.ToolCall{{CallId: "page", Capability: simAttestedName}}},
-		{Role: model.RoleTool, ToolCallID: "page", Content: model.ExpandCaptures(blocks)},
+		{Role: model.RoleTool, ToolCallID: "page", Content: model.ExpandCaptures(blocks, capture.CaptureText)},
 	}}
 	resp, err := (&simModel{w: w}).Generate(ctx, req, nil)
 	if err != nil {
@@ -54,7 +54,7 @@ func TestAttestedModelContinuesWithMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req.Messages[1].Content = model.ExpandCaptures(blocks)
+	req.Messages[1].Content = model.ExpandCaptures(blocks, capture.CaptureText)
 	if attestedMemoryPrecheck(req.Messages) {
 		t.Fatal("redacted page counted as readable other speech")
 	}

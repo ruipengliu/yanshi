@@ -14,10 +14,10 @@ import (
 	"yanshi/internal/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/capability"
-	"yanshi/internal/capture"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/capture"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
 	"yanshi/internal/runtime"
@@ -137,7 +137,7 @@ func TestAttestedWorker(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if model.Text(model.ExpandCaptures(result.GetContent())) != model.Text(model.ExpandCaptures(want)) {
+			if model.Text(model.ExpandCaptures(result.GetContent(), capture.CaptureText)) != model.Text(model.ExpandCaptures(want, capture.CaptureText)) {
 				t.Fatal("unexpected rendered content")
 			}
 			for _, b := range result.GetContent() {

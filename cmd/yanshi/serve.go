@@ -42,6 +42,7 @@ import (
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
 	"yanshi/internal/l1/bridge"
+	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/live"
@@ -939,7 +940,7 @@ func configureMCPAccess(roles map[string]bool, dir, adapterURL, token string, cl
 		for _, s := range servers {
 			logger.Info("MCP server registered", "name", s.Name, "business_line", s.BusinessLine)
 		}
-		conn := &mcpcap.Connector{Servers: servers, Logger: logger}
+		conn := &mcpcap.Connector{Servers: servers, PageOptions: l1capture.MCPPageOptions, Logger: logger}
 		if roles["worker"] && len(servers) > 0 {
 			return conn, conn, nil
 		}

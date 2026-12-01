@@ -26,7 +26,6 @@ import (
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
-	"yanshi/internal/capture"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/model"
 	"yanshi/sdk/nodesdk"
@@ -152,6 +151,8 @@ func ToolName(server, tool string) string {
 // Connector 管理到各远程 MCP Server 的连接与工具缓存，实现 capability.MCPSource。
 type Connector struct {
 	Servers []Server
+	// PageOptions 提供登记了可信页的 MCP Server 所需的分页元数据。
+	PageOptions func(int) any
 	// Artifacts 非 nil 时，结果中的图片、音频保存为 Session 的工件。
 	Artifacts *artifact.Service
 	// HTTPClient 为 nil 时使用默认客户端。
@@ -375,7 +376,18 @@ func (c *Connector) call(ctx context.Context, s Server, tool string, inv capabil
 	}
 	meta := mcp.Meta{"yanshi/business_line": inv.BusinessLine, "yanshi/end_user": inv.EndUser, "yanshi/session": inv.SessionID}
 	if s.AttestsSpeakers {
-		meta["yanshi/page_options"] = capture.OptionsFor(inv)
+		if c.PageOptions == nil {
+			return capability.Result{}, fmt.Errorf("可信片段分页策略未配置")
+		}
+		var budget int
+		if inv.Agent != nil {
+			budget = inv.Agent.Context.MaxToolResult
+		}
+		options := c.PageOptions(budget)
+		if options == nil {
+			return capability.Result{}, fmt.Errorf("可信片段分页策略未返回选项")
+		}
+		meta["yanshi/page_options"] = options
 	}
 	if s.CiteCaptures && s.BusinessLine == inv.BusinessLine && c.Log != nil {
 		var through uint64

@@ -27,7 +27,7 @@ func TestTranscriptStartsWithLatestSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msgs := Transcript(st, 0)
+	msgs := mustTranscript(t, st, 0)
 	if got, want := shape(msgs), "user:"+summaryPrefix+"S assistant[c2] tool:c2"; got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
@@ -45,11 +45,11 @@ func TestTranscriptTruncatesLargeToolResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := model.Text(Transcript(st, 100)[2].Content)
+	got := model.Text(mustTranscript(t, st, 100)[2].Content)
 	if n := model.EstimateText(got); n > 120 || !strings.Contains(got, "已截断：原始约 2000 tokens") {
 		t.Fatalf("truncated result (%d tokens): %q", n, got)
 	}
-	if model.Text(Transcript(st, 0)[2].Content) != big {
+	if model.Text(mustTranscript(t, st, 0)[2].Content) != big {
 		t.Fatal("maxToolResult 0 must not truncate")
 	}
 }
@@ -75,14 +75,14 @@ func longRun(turns, size int) *session.State {
 func TestPlanCompaction(t *testing.T) {
 	cfg := agentdef.Context{Window: 1000, CompactAt: 0.75, KeepRecent: 200, MaxToolResult: 200}
 	req := func(st *session.State) *model.Request {
-		return &model.Request{Messages: Transcript(st, cfg.MaxToolResult)}
+		return &model.Request{Messages: mustTranscript(t, st, cfg.MaxToolResult)}
 	}
 
 	st := longRun(3, 50)
-	if got, _ := planCompaction(st, req(st), cfg, false); got != 0 {
+	if got, _, err := planCompaction(st, req(st), cfg, false); err != nil || got != 0 {
 		t.Fatalf("small context compacted through %d", got)
 	}
-	if got, _ := planCompaction(st, req(st), cfg, true); got == 0 {
+	if got, _, err := planCompaction(st, req(st), cfg, true); err != nil || got == 0 {
 		t.Fatal("forced compaction found no cut")
 	}
 
@@ -91,7 +91,10 @@ func TestPlanCompaction(t *testing.T) {
 	st = longRun(20, 100)
 	steps := 0
 	for {
-		through, _ := planCompaction(st, req(st), cfg, false)
+		through, _, err := planCompaction(st, req(st), cfg, false)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if through == 0 {
 			break
 		}
@@ -111,12 +114,16 @@ func TestPlanCompaction(t *testing.T) {
 	if steps < 2 {
 		t.Fatalf("compacted in %d steps, want several", steps)
 	}
-	if n := estimate(st, req(st), cfg.MaxToolResult, CallRendering{}); n > cfg.Threshold() {
+	if n, err := estimate(st, req(st), cfg.MaxToolResult, HistoryRendering{}); err != nil || n > cfg.Threshold() {
 		t.Fatalf("context still %d tokens after compaction", n)
 	}
 	kept := 0
 	for _, e := range st.History {
-		kept += eventTokens(e, cfg.MaxToolResult, nil, CallRendering{})
+		size, err := eventTokens(e, cfg.MaxToolResult, nil, HistoryRendering{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept += size
 	}
 	if kept < cfg.KeepRecent {
 		t.Fatalf("kept only %d tokens of recent history, want >= %d", kept, cfg.KeepRecent)
@@ -146,10 +153,10 @@ func TestRunScopedContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := shape(Transcript(contextView(st, runDef), 0)), "user:下午 assistant[c2] tool:c2 user:插话"; got != want {
+	if got, want := shape(mustTranscript(t, contextView(st, runDef), 0)), "user:下午 assistant[c2] tool:c2 user:插话"; got != want {
 		t.Fatalf("run scope:\n got  %s\n want %s", got, want)
 	}
-	if got := shape(Transcript(contextView(st, sessionDef), 0)); !strings.HasPrefix(got, "user:"+summaryPrefix+"S1") || !strings.Contains(got, "user:下午") {
+	if got := shape(mustTranscript(t, contextView(st, sessionDef), 0)); !strings.HasPrefix(got, "user:"+summaryPrefix+"S1") || !strings.Contains(got, "user:下午") {
 		t.Fatalf("session scope: %s", got)
 	}
 
@@ -160,7 +167,7 @@ func TestRunScopedContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := shape(Transcript(contextView(st, runDef), 0)), "user:"+summaryPrefix+"S2 assistant[c3] tool:c3"; got != want {
+	if got, want := shape(mustTranscript(t, contextView(st, runDef), 0)), "user:"+summaryPrefix+"S2 assistant[c3] tool:c3"; got != want {
 		t.Fatalf("run scope after compaction:\n got  %s\n want %s", got, want)
 	}
 }
@@ -170,12 +177,13 @@ func TestEventTokensIncludesRenderedPlaybackEvidence(t *testing.T) {
 		EvidenceVersion: 1, EndReason: "interrupted",
 	}}}
 	st := &session.State{History: []*v1.Event{e}}
-	rendering := CallRendering{Evidence: callhistory.EvidenceText}
-	msgs := Transcript(st, 0, rendering)
+	rendering := HistoryRendering{CallRendering: CallRendering{Evidence: callhistory.EvidenceText}}
+	msgs := mustTranscript(t, st, 0, rendering)
 	if len(msgs) != 1 {
 		t.Fatalf("播放证据渲染为 %d 条消息", len(msgs))
 	}
-	if got, want := eventTokens(e, 0, st, rendering), model.EstimateMessage(msgs[0]); got != want || got == 0 {
+	got, err := eventTokens(e, 0, st, rendering)
+	if want := model.EstimateMessage(msgs[0]); err != nil || got != want || got == 0 {
 		t.Fatalf("播放证据 token = %d，预期 %d", got, want)
 	}
 }

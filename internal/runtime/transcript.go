@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -26,6 +27,12 @@ type CallRendering struct {
 	Speaker    string
 }
 
+// HistoryRendering 为历史事实提供模型可见文本。
+type HistoryRendering struct {
+	CallRendering
+	CaptureText model.CaptureFormatter
+}
+
 // Transcript 把 Session 历史转换为模型上下文。
 //
 // 若发生过 Compaction，上下文以最新摘要开头，其后是摘要之后的历史（docs/design/m2-long-runs.md §2）。
@@ -34,21 +41,22 @@ type CallRendering struct {
 //   - 因 Run 中断或失败而永远不会有结果的调用，补一个"未执行"的结果。
 //
 // maxToolResult > 0 时，单条调用结果截断到约该 token 数；日志中的原文不受影响。
-func Transcript(st *session.State, maxToolResult int, rendering ...CallRendering) []model.Message {
+func Transcript(st *session.State, maxToolResult int, rendering ...HistoryRendering) ([]model.Message, error) {
 	return transcript(st, maxToolResult, math.MaxUint64, rendering...)
 }
 
 // transcriptThrough 是 Transcript 中对应 seq ≤ through 的前缀：摘要请求以它为前缀，与主请求共享前缀缓存。
 // through 须是闭合边界（session.State.CanCut），此时前缀中没有尚无结果的调用。
-func transcriptThrough(st *session.State, maxToolResult int, through uint64, rendering ...CallRendering) []model.Message {
+func transcriptThrough(st *session.State, maxToolResult int, through uint64, rendering ...HistoryRendering) ([]model.Message, error) {
 	return transcript(st, maxToolResult, through, rendering...)
 }
 
-func transcript(st *session.State, maxToolResult int, through uint64, rendering ...CallRendering) []model.Message {
-	var call CallRendering
+func transcript(st *session.State, maxToolResult int, through uint64, rendering ...HistoryRendering) ([]model.Message, error) {
+	var render HistoryRendering
 	if len(rendering) > 0 {
-		call = rendering[0]
+		render = rendering[0]
 	}
+	call := render.CallRendering
 	st = redoView(st)
 	var out, deferred []model.Message
 	var pending []string // 当前助手消息中尚无结果的调用，按顺序
@@ -140,13 +148,17 @@ func transcript(st *session.State, maxToolResult int, through uint64, rendering 
 			}
 		case *v1.Event_ToolResult:
 			m := p.ToolResult
+			message, err := toolMessage(m, maxToolResult, render.CaptureText)
+			if err != nil {
+				return nil, err
+			}
 			i := slices.Index(pending, m.GetCallId())
 			if i < 0 {
 				// 不属于当前助手消息的结果（不应出现）照旧原位写出。
-				out = append(out, toolMessage(m, maxToolResult))
+				out = append(out, message)
 				continue
 			}
-			results[m.GetCallId()] = toolMessage(m, maxToolResult)
+			results[m.GetCallId()] = message
 			pending = slices.Delete(pending, i, i+1)
 			if len(pending) == 0 {
 				flush()
@@ -161,7 +173,7 @@ func transcript(st *session.State, maxToolResult int, through uint64, rendering 
 		}
 		out = slices.Insert(out, at, model.Message{Role: model.RoleUser, Content: recall})
 	}
-	return out
+	return out, nil
 }
 
 // contextView 返回模型上下文依据的投影。AgentDef 的 context.scope 为 run 时只含当前 Run 的事件：之前的 Run 及其压缩
@@ -212,7 +224,7 @@ func truncateInput(input []*v1.ContentBlock, maxToolResult int) []*v1.ContentBlo
 		return input
 	}
 	cp := proto.Clone(r).(*v1.BackgroundResult)
-	cp.Content = truncateBlocks(r.GetContent(), maxToolResult)
+	cp.Content = model.TruncateBlocks(r.GetContent(), maxToolResult)
 	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_BackgroundResult{BackgroundResult: cp}}}
 }
 
@@ -225,37 +237,43 @@ func deferUser(out, deferred *[]model.Message, pending []string, input []*v1.Con
 	}
 }
 
-func toolMessage(m *v1.ToolResult, maxTokens int) model.Message {
-	// 先截断、再展开旁听片段：截断按片段估算，不会把一段话截成两半而丢掉它的说话人前缀。
-	content := model.ExpandCaptures(truncateBlocks(m.GetContent(), maxTokens))
+var errCaptureFormatterMissing = errors.New("可信片段文本展开策略未配置")
+
+func expandCaptureBlocks(blocks []*v1.ContentBlock, formatter model.CaptureFormatter) ([]*v1.ContentBlock, error) {
+	if formatter == nil {
+		if slices.ContainsFunc(blocks, func(b *v1.ContentBlock) bool { return b.GetCapture() != nil }) {
+			return nil, errCaptureFormatterMissing
+		}
+		return blocks, nil
+	}
+	expanded := model.ExpandCaptures(blocks, func(g *v1.CaptureSegment) string {
+		return formatter(proto.CloneOf(g))
+	})
+	for i, b := range blocks {
+		if b.GetCapture() != nil && expanded[i].GetText().GetText() == "" {
+			return nil, errors.New("可信片段文本展开结果为空")
+		}
+	}
+	return expanded, nil
+}
+
+func toolResultBlocks(blocks []*v1.ContentBlock, maxTokens int, formatter model.CaptureFormatter) ([]*v1.ContentBlock, error) {
+	expanded, err := expandCaptureBlocks(blocks, formatter)
+	if err != nil {
+		return nil, err
+	}
+	return model.TruncateToolResult(blocks, expanded, maxTokens), nil
+}
+
+func toolMessage(m *v1.ToolResult, maxTokens int, formatter model.CaptureFormatter) (model.Message, error) {
+	content, err := toolResultBlocks(m.GetContent(), maxTokens, formatter)
+	if err != nil {
+		return model.Message{}, err
+	}
 	if m.GetIsError() {
 		content = append(model.TextBlocks("[error] "), content...)
 	}
-	return model.Message{Role: model.RoleTool, ToolCallID: m.GetCallId(), Content: content}
-}
-
-// truncateBlocks 把内容截断到约 maxTokens 个 token（maxTokens <= 0 表示不限），并注明原始大小。
-func truncateBlocks(blocks []*v1.ContentBlock, maxTokens int) []*v1.ContentBlock {
-	total := model.EstimateTokens(blocks)
-	if maxTokens <= 0 || total <= maxTokens {
-		return blocks
-	}
-	var out []*v1.ContentBlock
-	budget := maxTokens
-	for _, b := range blocks {
-		n := model.EstimateTokens([]*v1.ContentBlock{b})
-		if n <= budget {
-			out = append(out, b)
-			budget -= n
-			continue
-		}
-		if t := b.GetText(); t != nil && budget > 0 {
-			head, _ := model.TruncateText(t.GetText(), budget)
-			out = append(out, model.TextBlocks(head)...)
-		}
-		break
-	}
-	return append(out, model.TextBlocks(fmt.Sprintf("\n[已截断：原始约 %d tokens]", total))...)
+	return model.Message{Role: model.RoleTool, ToolCallID: m.GetCallId(), Content: content}, nil
 }
 
 // scheduledInputBlocks 用事件时间作显示参照，避免跨年后改变旧 Run 的请求前缀。

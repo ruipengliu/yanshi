@@ -35,14 +35,20 @@ func TestWorkerScheduleParkFireAndTranscript(t *testing.T) {
 	if st.Active() == nil {
 		t.Fatal("due schedule did not request Run")
 	}
-	messages := runtime.Transcript(st, 0)
+	messages, err := runtime.Transcript(st, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	text := model.Text(messages[len(messages)-1].Content)
 	if !strings.Contains(text, "【定时 one 到点：") || !strings.HasSuffix(text, "提醒") {
 		t.Fatalf("transcript %q", text)
 	}
 	before := text
 	b.clk.Advance(366 * 24 * time.Hour)
-	messages = runtime.Transcript(st, 0)
+	messages, err = runtime.Transcript(st, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if model.Text(messages[len(messages)-1].Content) != before {
 		t.Fatal("transcript prefix changed with current time")
 	}

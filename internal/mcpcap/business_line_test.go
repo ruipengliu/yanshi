@@ -14,6 +14,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"yanshi/internal/capability"
+	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
 )
@@ -68,7 +69,7 @@ func TestSameNameServersAcrossBusinessLines(t *testing.T) {
 		t.Fatalf("duplicate registration in the same business line: %v", err)
 	}
 
-	connector := &mcpcap.Connector{Servers: servers, Log: citationNamespaceLog(t)}
+	connector := &mcpcap.Connector{PageOptions: l1capture.MCPPageOptions, Servers: servers, Log: citationNamespaceLog(t)}
 	defer connector.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

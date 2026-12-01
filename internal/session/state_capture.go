@@ -2,31 +2,22 @@ package session
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
-	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/capture"
 )
 
 // MaxCaptureText 限制可信页中每段的字符数。
-const MaxCaptureText = 2000
+const MaxCaptureText = capture.MaxText
 
-// speakerKeyRE 限制他人的说话人键：它原样出现在给模型看的文本中（"[他人 other-1]"），不能夹带别的内容。
-var speakerKeyRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+// ValidSpeakerKey 校验说话人键。
+func ValidSpeakerKey(key string) bool { return capture.ValidSpeakerKey(key) }
 
-var speakerRefRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-
-var attestedRefRE = regexp.MustCompile(`^[0-9]+\.[0-9]+$`)
-
-// ValidSpeakerKey 与可信页共用说话人键的边界，避免标注夹带文字。
-func ValidSpeakerKey(key string) bool { return speakerKeyRE.MatchString(key) }
-
-// ValidSpeakerRef 只接受他人的可选不透明引用，不据此推导来源或校验业务实体。
+// ValidSpeakerRef 只接受他人的可选不透明引用。
 func ValidSpeakerRef(speaker v1.Speaker, ref string) bool {
-	return ref == "" || speaker == v1.Speaker_SPEAKER_OTHER && speakerRefRE.MatchString(ref)
+	return capture.ValidSpeakerRef(speaker, ref)
 }
 
 // validateCaptureSegment 校验 attested 页中的每个片段：attested 标记只证明来源，不能绕过片段本身的边界。
@@ -53,12 +44,7 @@ func validateCaptureSegment(g *v1.CaptureSegment) error {
 }
 
 // ValidAttestedRef 只校验业务线引用的形状，不把它解释为日志位置。
-func ValidAttestedRef(ref string) bool {
-	a, b, ok := strings.Cut(ref, ".")
-	_, e1 := strconv.ParseUint(a, 10, 64)
-	n, e2 := strconv.Atoi(b)
-	return ok && e1 == nil && e2 == nil && n >= 0 && attestedRefRE.MatchString(ref)
-}
+func ValidAttestedRef(ref string) bool { return capture.ValidRef(ref) }
 
 func hasCapture(blocks []*v1.ContentBlock) bool {
 	return slices.ContainsFunc(blocks, func(b *v1.ContentBlock) bool { return b.GetCapture() != nil })

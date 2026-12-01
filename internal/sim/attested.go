@@ -15,7 +15,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability"
-	"yanshi/internal/capture"
+	"yanshi/internal/l1/capture"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
 )
@@ -26,8 +26,9 @@ var simAttestedName = mcpcap.ToolName("sim", "pages")
 // 随机页只在 tools/call 请求内生成，Worker 等待响应后才推进下一步，不引入后台随机动作。
 func newSimAttestedConnector(w *World) *mcpcap.Connector {
 	return &mcpcap.Connector{
-		Servers:    []mcpcap.Server{{Name: "sim", BusinessLine: "bl", URL: "http://sim.invalid/mcp", Timeout: time.Minute, AttestsSpeakers: true}},
-		HTTPClient: &http.Client{Transport: simPageTransport{w}},
+		PageOptions: capture.MCPPageOptions,
+		Servers:     []mcpcap.Server{{Name: "sim", BusinessLine: "bl", URL: "http://sim.invalid/mcp", Timeout: time.Minute, AttestsSpeakers: true}},
+		HTTPClient:  &http.Client{Transport: simPageTransport{w}},
 		// 工具列表固定，刷新不消耗随机数；较长缓存减少重复发现。
 		CacheTTL: 24 * time.Hour,
 	}

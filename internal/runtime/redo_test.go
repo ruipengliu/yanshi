@@ -67,7 +67,7 @@ func TestRedoAllModelViewsAndEstimation(t *testing.T) {
 		t.Run(scope, func(t *testing.T) {
 			def := &agentdef.Def{Context: agentdef.Context{Scope: scope, Window: 10000, CompactAt: 0.75, KeepRecent: 1}}
 			view := contextView(st, def)
-			messages := Transcript(view, 0)
+			messages := mustTranscript(t, view, 0)
 			text := redoMessagesText(messages)
 			for _, hidden := range []string{"hidden-assistant", "hidden-call", "hidden-argument", "hidden-result", "hidden-final"} {
 				if strings.Contains(text, hidden) {
@@ -83,19 +83,19 @@ func TestRedoAllModelViewsAndEstimation(t *testing.T) {
 				}
 			}
 			req := &model.Request{Messages: messages}
-			if got := estimate(view, req, 0, CallRendering{}); got != model.EstimateRequest(req) {
+			if got, err := estimate(view, req, 0, HistoryRendering{}); err != nil || got != model.EstimateRequest(req) {
 				t.Fatalf("old usage calibrated estimate: %d", got)
 			}
 		})
 	}
 	// 截点在重答事件之前，也须知道完整投影中的替代关系。
 	through := st.Active().RequestedSeq - 1
-	prefix := transcriptThrough(st, 0, through)
+	prefix := mustTranscriptThrough(t, st, 0, through)
 	if text := redoMessagesText(prefix); strings.Contains(text, "hidden-") || strings.Contains(text, "same question") || !strings.Contains(text, "earlier reply") {
 		t.Fatalf("old answer in prefix: %s", text)
 	}
-	cut, _ := planCompaction(st, &model.Request{Messages: Transcript(st, 0)}, agentdef.Context{Window: 10000, CompactAt: 0.75, KeepRecent: 1}, true)
-	if cut == 0 {
+	cut, _, err := planCompaction(st, &model.Request{Messages: mustTranscript(t, st, 0)}, agentdef.Context{Window: 10000, CompactAt: 0.75, KeepRecent: 1}, true)
+	if err != nil || cut == 0 {
 		t.Fatal("expected an earlier prefix cut")
 	}
 	for _, e := range st.History {
@@ -135,7 +135,7 @@ func TestRedoSummaryPrefixAndTextFallback(t *testing.T) {
 		}
 	}
 	in := SummaryInput{History: history, SupersededRuns: st.SupersededRuns, TargetTokens: 100,
-		Prefix: &model.Request{System: "stable system", Tools: []model.ToolSpec{{Name: "read"}}, Messages: transcriptThrough(st, 0, through)}}
+		Prefix: &model.Request{System: "stable system", Tools: []model.ToolSpec{{Name: "read"}}, Messages: mustTranscriptThrough(t, st, 0, through)}}
 	for _, fallback := range []bool{false, true} {
 		f := &fakeSummarizer{toolOnly: fallback}
 		if _, err := (ModelCompactor{Model: f}).Summarize(context.Background(), in); err != nil {
@@ -182,7 +182,10 @@ func TestRedoCompactionKeepsHiddenToolCallPairedAcrossPlaybackFinal(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtimeCut, _ := planCompaction(st, plan.Request, def.Context, true)
+	runtimeCut, _, err := planCompaction(st, plan.Request, def.Context, true)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name string
 		cut  uint64

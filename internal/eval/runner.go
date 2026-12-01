@@ -30,6 +30,7 @@ import (
 	"yanshi/internal/eventlog"
 	"yanshi/internal/extloop"
 	"yanshi/internal/ids"
+	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/live"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/memory"
@@ -379,7 +380,7 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 		}
 	}
 	if len(servers) > 0 {
-		in.mcp = &mcpcap.Connector{Servers: servers, Artifacts: core.Artifacts, Log: st.Log, Logger: cfg.Logger}
+		in.mcp = &mcpcap.Connector{Servers: servers, PageOptions: l1capture.MCPPageOptions, Artifacts: core.Artifacts, Log: st.Log, Logger: cfg.Logger}
 		core.Catalog.MCP = in.mcp
 	}
 	for range 2 * cfg.Parallel {

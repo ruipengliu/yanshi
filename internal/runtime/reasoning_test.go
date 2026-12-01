@@ -124,7 +124,10 @@ func TestReasoningNotSummarized(t *testing.T) {
 		{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{RunId: "r1", Content: model.TextBlocks("七点"),
 			ToolCalls: []*v1.ToolCall{{CallId: "c1", Capability: "clock", ArgumentsJson: `{}`}}, Reasoning: "用户在问时间"}}},
 	}}
-	got := renderForSummary(in)
+	got, err := renderForSummary(in)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if strings.Contains(got, "用户在问时间") {
 		t.Fatalf("reasoning reached the summary input: %s", got)
 	}

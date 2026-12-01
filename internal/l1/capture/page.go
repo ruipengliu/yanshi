@@ -8,12 +8,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability"
+	evidence "yanshi/internal/capture"
 	"yanshi/internal/model"
-	"yanshi/internal/session"
 )
 
 // DefaultExchangeGap 固定为五分钟；业务线分页与平台参数保持一致，不再由 AgentDef 配置。
@@ -28,13 +26,39 @@ type PageOptions struct {
 }
 
 func OptionsFor(inv capability.Invocation) PageOptions {
-	gap := DefaultExchangeGap
-	o := PageOptions{Limit: MaxLimit, MaxChars: MaxChars, GapMS: gap.Milliseconds()}
+	var budget int
 	if inv.Agent != nil {
-		o.MaxToolResult = inv.Agent.Context.MaxToolResult
+		budget = inv.Agent.Context.MaxToolResult
 	}
-	return o
+	return pageOptions(budget)
 }
+
+func pageOptions(budget int) PageOptions {
+	return PageOptions{Limit: MaxLimit, MaxChars: MaxChars, GapMS: DefaultExchangeGap.Milliseconds(), MaxToolResult: budget}
+}
+
+// Renderer 提供入口 A 的旧 MCP 页兼容实现。
+type Renderer struct{}
+
+func (Renderer) DecodePage(raw json.RawMessage, maxToolResult int) (evidence.Layout, error) {
+	page, err := ParsePage(raw, pageOptions(maxToolResult))
+	if err != nil {
+		return nil, err
+	}
+	if _, _, err := Render(page, maxToolResult); err != nil {
+		return nil, err
+	}
+	page.Segments = nil
+	return func(approved []*v1.CaptureSegment) ([]*v1.ContentBlock, error) {
+		layout := page
+		layout.Segments = approved
+		blocks, _, err := Render(layout, maxToolResult)
+		return blocks, err
+	}, nil
+}
+
+// MCPPageOptions 返回旧 MCP 请求的分页元数据。
+func MCPPageOptions(budget int) any { return pageOptions(budget) }
 
 // StructuredPage 是可信 MCP 页的线上契约；不给业务线提供填写页头或游标的入口。
 type StructuredPage struct {
@@ -48,15 +72,7 @@ type StructuredPage struct {
 	TimeZone string        `json:"time_zone,omitempty"`
 }
 
-type PageSegment struct {
-	Ref        string `json:"ref"`
-	Speaker    string `json:"speaker"`
-	SpeakerKey string `json:"speaker_key,omitempty"`
-	SpeakerRef string `json:"speaker_ref,omitempty"`
-	Text       string `json:"text"`
-	SpokenAt   string `json:"spoken_at,omitempty"`
-	TimeZone   string `json:"time_zone,omitempty"`
-}
+type PageSegment = evidence.LegacySegment
 
 // RenderPage 是校验后的页。片段只在 Worker 审核时改成占位，业务线不能自报已审核。
 type RenderPage struct {
@@ -89,7 +105,7 @@ func ParsePage(raw json.RawMessage, o PageOptions) (RenderPage, error) {
 		return p, invalidPage("段数")
 	}
 	if wire.TimeZone != "" {
-		if _, ok := model.CaptureZone(wire.TimeZone); !ok {
+		if _, ok := CaptureZone(wire.TimeZone); !ok {
 			return p, invalidPage("时区")
 		}
 	}
@@ -113,7 +129,7 @@ func ParsePage(raw json.RawMessage, o PageOptions) (RenderPage, error) {
 		}
 		// 无额外时区时 RFC3339 的显式偏移即末段当地时间。
 		if wire.TimeZone != "" {
-			zone, ok := model.CaptureZone(wire.TimeZone)
+			zone, ok := CaptureZone(wire.TimeZone)
 			if !ok {
 				return p, invalidPage("时区")
 			}
@@ -136,44 +152,17 @@ func ParsePage(raw json.RawMessage, o PageOptions) (RenderPage, error) {
 			return p, invalidPage("时段引用")
 		}
 		prev = ref
-		g := &v1.CaptureSegment{Ref: ref.String(), Text: s.Text, SpeakerKey: s.SpeakerKey, SpeakerRef: s.SpeakerRef, TimeZone: s.TimeZone}
-		switch s.Speaker {
-		case "wearer":
-			g.Speaker = v1.Speaker_SPEAKER_WEARER
-			if s.SpeakerKey != "" {
-				return p, invalidPage("说话人键")
-			}
-		case "other":
-			g.Speaker = v1.Speaker_SPEAKER_OTHER
-			if !session.ValidSpeakerKey(s.SpeakerKey) {
-				return p, invalidPage("说话人键")
-			}
-		default:
-			return p, invalidPage("说话人")
-		}
-		if !session.ValidSpeakerRef(g.GetSpeaker(), g.GetSpeakerRef()) {
-			return p, invalidPage("说话人引用")
-		}
-		if s.Text == "" || utf8.RuneCountInString(s.Text) > session.MaxCaptureText {
-			return p, invalidPage("片段文字")
-		}
-		if s.SpokenAt != "" {
-			at, err := time.Parse(time.RFC3339Nano, s.SpokenAt)
-			if err != nil {
-				return p, invalidPage("说话时间")
-			}
-			g.SpokenAt = timestamppb.New(at)
-			if g.SpokenAt.CheckValid() != nil {
-				return p, invalidPage("说话时间")
-			}
+		g, err := s.CaptureSegment()
+		if err != nil {
+			return p, err
 		}
 		if s.TimeZone != "" {
-			if _, ok := model.CaptureZone(s.TimeZone); !ok {
+			if _, ok := CaptureZone(s.TimeZone); !ok {
 				return p, invalidPage("时区")
 			}
 		}
 		// max_chars 约束切页，沿用冻结的分页检查顺序；真正的结果预算由 Render 兜底。
-		n := utf8.RuneCountInString("#" + ref.String() + " " + model.CaptureText(g))
+		n := utf8.RuneCountInString("#" + ref.String() + " " + CaptureText(g))
 		if i > 0 && chars+n > o.MaxChars {
 			return p, invalidPage("字符上限")
 		}
@@ -199,7 +188,7 @@ func Render(p RenderPage, maxToolResult int) ([]*v1.ContentBlock, Cursor, error)
 		segs[i] = segment{ref: ref, g: g}
 	}
 	blocks, next := renderPage(p.Kind, p.Span, p.Cont, p.Done, p.Ended, segs, p.LastAt)
-	if maxToolResult > 0 && model.EstimateTokens(blocks) > maxToolResult {
+	if maxToolResult > 0 && model.EstimateTokens(model.ExpandCaptures(blocks, CaptureText)) > maxToolResult {
 		return nil, Cursor{}, pageBudgetError(maxToolResult)
 	}
 	return blocks, next, nil
@@ -207,7 +196,7 @@ func Render(p RenderPage, maxToolResult int) ([]*v1.ContentBlock, Cursor, error)
 
 func renderSegment(s segment, day string) ([]*v1.ContentBlock, string) {
 	var out []*v1.ContentBlock
-	if t, ok := model.CaptureLocalTime(s.g); ok && t.Format(time.DateOnly) != day {
+	if t, ok := CaptureLocalTime(s.g); ok && t.Format(time.DateOnly) != day {
 		day = t.Format(time.DateOnly)
 		out = append(out, model.TextBlocks(dayHeader(t))...)
 	}

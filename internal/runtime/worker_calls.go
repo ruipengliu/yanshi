@@ -233,7 +233,11 @@ func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentdef.
 			out.Content, err = cp.Invoke(ctx, inv)
 		}
 		if err == nil && out.Page != nil {
-			out.Content, err = w.attestedPage(ctx, inv, out.Page)
+			if capname.IsMCP(name) {
+				out.Content, err = w.attestedPage(ctx, inv, out.Page)
+			} else {
+				err = errors.New("只有登记的 MCP 工具可返回可信片段")
+			}
 		}
 		return err
 	})

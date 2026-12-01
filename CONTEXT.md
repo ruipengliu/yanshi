@@ -217,7 +217,7 @@ L1/L2 组装模型上下文时使用的有损摘要，记录覆盖区间、直�
 _Avoid_: 恢复检查点、精确恢复快照
 
 **Capture（旁听）**:
-EndUser 与他人的日常对话转写，带结构化说话人标签，不是对 Agent 说的话。原文由业务线保存，内核只接收可信结构化页并在写日志前审核；佩戴者的话可作用户原话，他人的话按外部内容处理。原文副本随工作 Session 删除。旧的内核 CaptureAppended 事件已删除，旁听片段只出现在 attested 结果中（ADR-0052）。
+EndUser 与他人的日常对话转写，带结构化说话人标签，不是对 Agent 说的话。原文由业务线保存，内核只采信登记来源提供的分段证据并在写日志前审核；佩戴者的话可作用户原话，他人的话按外部内容处理。原文副本随工作 Session 删除。旧的内核 CaptureAppended 事件已删除，旁听片段只出现在 attested 结果中（ADR-0052）。
 _Avoid_: 录音、输入（指它时）、CallTranscript（那是 Call 的转写）
 
 **Erasure（擦除）**（ADR-0052）:
@@ -229,7 +229,7 @@ EndUser 对一段旁听文字的纠正。原文存放在业务线，纠正是业
 _Avoid_: 编辑、覆盖
 
 **Attested result（可信结构化片段）**（ADR-0052）:
-`attests_speakers: true` 登记的同业务线 MCP Server 返回的结构化旁听页（片段的引用、说话人、时间、文字与页的元数据）。由平台用旁听渲染器渲染并在 ToolResult 上记下 attested 标记，按结构化说话人推导来源；写日志前经内容安全检查。
+`attests_speakers: true` 登记的同业务线 MCP Server 返回的结构化旁听页（片段的引用、说话人、时间、文字与页的元数据）。L0 绑定并审核原文，每段证据含调用范围、引用、原文摘要和绝对期限。入口 A 按 L1 的旁听渲染器排版，Worker 在 ToolResult 上写 attested 标记，按结构化说话人推导来源。
 _Avoid_: 业务线返回的旁听文字、可信结果（不指明结构化时）
 
 **ContentBlock（内容块）**:
