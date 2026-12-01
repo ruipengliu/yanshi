@@ -6,7 +6,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/memory"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
 	"yanshi/internal/presence"
@@ -80,6 +80,8 @@ func TestDeletionResidueInterleavings(t *testing.T) {
 	must(err)
 	must(w.stores.Inbox.Put(ctx, eu, "late", &v1.Invoke{CallId: "late"}))
 	must(w.stores.Memories.Put(ctx, &memory.Memory{ID: "late", BusinessLine: "bl", EndUser: eu, Category: memory.Profile, CreatedAt: at, UpdatedAt: at}, nil))
+	must(w.stores.Memories.RecordAccess(ctx, []memory.Access{{MemoryID: "late", EndUser: eu, Owner: "bl", Reader: "bl",
+		SessionID: sid, RunID: "r", At: at, InternalRead: true}}))
 	must(w.stores.Push.Register(ctx, &notify.Device{BusinessLine: "bl", EndUser: eu, DeviceID: "late", Token: "token"}, at))
 	must(w.stores.Usage.Record(ctx, &usage.Entry{ID: "late", BusinessLine: "bl", EndUser: eu, Kind: usage.Model, Cost: 7, At: at}))
 	w.deletedUsers = append(w.deletedUsers, eu)

@@ -138,6 +138,10 @@ func forbiddenImport(source, target string) string {
 			return "L0 披露裁决不得依赖上层包"
 		}
 	case isL1(source):
+		if inTree(target, "internal/app", "internal/memory/pgmemory") ||
+			inTree(source, "internal/l1/memory") && inTree(target, "internal/service", "internal/runtime", "internal/httpapi") {
+			return "L1 记忆策略须经内核记忆接口访问运行时与存储"
+		}
 		if inTree(source, "internal/l1/oneshot") && inTree(target, "internal/auth") {
 			return "L1 单次调用不得构造入口身份"
 		}

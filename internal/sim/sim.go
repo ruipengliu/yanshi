@@ -22,6 +22,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/app"
+	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/artifact"
 	"yanshi/internal/askuser"
 	"yanshi/internal/capability"
@@ -36,7 +37,6 @@ import (
 	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/mcpcap"
-	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
 	"yanshi/internal/node"
@@ -405,7 +405,7 @@ type World struct {
 	index        lifecycle.Index
 	deletions    lifecycle.Deletions
 	janitorQueue workqueue.Queue
-	memories     *memory.Service
+	memories     *memorycompat.Component
 	presence     *presence.Service
 	push         notify.Registry
 	notifier     *notify.Notifier
@@ -614,7 +614,7 @@ func New(opts Options) (*World, error) {
 	}
 	// 快照每 5 条写一次，使加载几乎总是走"快照 + 剩余日志"的路径。
 	w.store.SnapshotEvery = 5
-	w.memories.MaxPerUser = 20
+	w.memories.Policy.MaxPerUser = 20
 	// Worker 解析工具时查询设备目录偶尔失败；Hub 的登记与上下线不受影响。
 	w.catalog.Nodes = flakyDirectory{Directory: stores.Dir, w: w}
 	w.catalog.AskTimeout = askTimeout

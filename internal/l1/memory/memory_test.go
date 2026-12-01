@@ -14,12 +14,14 @@ import (
 	"yanshi/internal/policy"
 	"yanshi/internal/revocation"
 
+	"yanshi/internal/app/memorycompat"
+	"yanshi/internal/app/memorytest"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/ids"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
-	"yanshi/internal/memory"
-	"yanshi/internal/memory/memorytest"
+	kernelmemory "yanshi/internal/memory"
 	"yanshi/internal/model"
 )
 
@@ -42,9 +44,9 @@ func TestTextSimilarity(t *testing.T) {
 	}
 }
 
-func newService(clk clock.Clock) (*memory.Service, *memory.MemStore) {
+func newService(clk clock.Clock) (*memorycompat.Component, *memory.MemStore) {
 	st := memory.NewMemStore()
-	return &memory.Service{Store: st, Grants: memory.NewMemGrants(), Clock: clk, IDs: ids.Sequential("x"), MaxPerUser: 3}, st
+	return memorycompat.New(&kernelmemory.Authority{Store: st, Grants: memory.NewMemGrants(), Clock: clk, IDs: ids.Sequential("x")}, &memory.Service{Clock: clk, MaxPerUser: 3}), st
 }
 
 func TestSaveValidatesAndIsIdempotent(t *testing.T) {
@@ -114,7 +116,7 @@ func TestValidityAndHistory(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Date(2026, 10, 20, 2, 0, 0, 0, time.UTC)) // 当地 10-20 10:00
 	s, st := newService(clk)
-	s.MaxPerUser = 100
+	s.Policy.MaxPerUser = 100
 	save := func(call string, cat memory.Category, content, replaces, until string) (*memory.Memory, error) {
 		return s.Save(ctx, memory.SaveRequest{BusinessLine: "a", EndUser: "u", CallID: call, Category: cat, Content: content, Replaces: replaces, ValidUntil: until})
 	}
@@ -152,7 +154,7 @@ func TestValidityAndHistory(t *testing.T) {
 	if got := contents(hits); len(got) != 4 {
 		t.Fatalf("history = %v", got)
 	}
-	out, err := memory.Capabilities(s)[2].Invoke(ctx, capability.Invocation{BusinessLine: "a", EndUser: "u", Arguments: `{"query":"住","history":true}`})
+	out, err := s.Capabilities()[2].Invoke(ctx, capability.Invocation{BusinessLine: "a", EndUser: "u", Arguments: `{"query":"住","history":true}`})
 	if text := model.Text(out); err != nil || !strings.Contains(text, fmt.Sprintf("用户常住北京（%s，2026-10-20 记，2026-10-20 被 %s 取代）", memoryID("bj"), memoryID("sh"))) ||
 		!strings.Contains(text, fmt.Sprintf("用户周三去杭州出差（%s，2026-10-20 记，2026-10-21 后已过期）", memoryID("trip"))) {
 		t.Fatalf("memory_search history = %q, %v", text, err)
@@ -177,7 +179,7 @@ func TestValidityAndHistory(t *testing.T) {
 func TestSaveSkipsDuplicates(t *testing.T) {
 	ctx := context.Background()
 	s, st := newService(clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)))
-	s.MaxPerUser = 100
+	s.Policy.MaxPerUser = 100
 	save := func(call string, cat memory.Category, content string) string {
 		t.Helper()
 		m, err := s.Save(ctx, memory.SaveRequest{BusinessLine: "a", EndUser: "u", CallID: call, Category: cat, Content: content})
@@ -237,9 +239,9 @@ func TestGrantsControlCrossLineRecall(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	clk := clock.NewFake(t0)
-	setup := func() *memory.Service {
+	setup := func() *memorycompat.Component {
 		s, _ := newService(clk)
-		s.MaxPerUser = 100
+		s.Policy.MaxPerUser = 100
 		for call, r := range map[string]memory.SaveRequest{
 			"own":  {BusinessLine: "b", Category: memory.Plan, Content: "B 自己的"},
 			"pref": {BusinessLine: "a", Category: memory.Preference, Content: "A 的偏好"},
@@ -253,7 +255,7 @@ func TestGrantsControlCrossLineRecall(t *testing.T) {
 		}
 		return s
 	}
-	visible := func(s *memory.Service) map[string]bool {
+	visible := func(s *memorycompat.Component) map[string]bool {
 		hits, err := s.Search(ctx, "u", "b", "", 100)
 		if err != nil {
 			t.Fatal(err)
@@ -266,21 +268,21 @@ func TestGrantsControlCrossLineRecall(t *testing.T) {
 	}
 	prefs := []memory.Category{memory.Preference}
 	cases := map[string]struct {
-		grant func(s *memory.Service)
+		grant func(s *memorycompat.Component)
 		want  map[string]bool
 	}{
-		"no grant": {func(*memory.Service) {}, map[string]bool{"own": true}},
-		"active preference grant": {func(s *memory.Service) { _, _ = s.CreateGrant(ctx, "u", "a", "b", prefs, time.Time{}) },
+		"no grant": {func(*memorycompat.Component) {}, map[string]bool{"own": true}},
+		"active preference grant": {func(s *memorycompat.Component) { _, _ = s.CreateGrant(ctx, "u", "a", "b", prefs, time.Time{}) },
 			map[string]bool{"own": true, "pref": true}},
-		"grant to another reader": {func(s *memory.Service) { _, _ = s.CreateGrant(ctx, "u", "a", "c", prefs, time.Time{}) },
+		"grant to another reader": {func(s *memorycompat.Component) { _, _ = s.CreateGrant(ctx, "u", "a", "c", prefs, time.Time{}) },
 			map[string]bool{"own": true}},
-		"expired": {func(s *memory.Service) { _, _ = s.CreateGrant(ctx, "u", "a", "b", prefs, t0) },
+		"expired": {func(s *memorycompat.Component) { _, _ = s.CreateGrant(ctx, "u", "a", "b", prefs, t0) },
 			map[string]bool{"own": true}},
-		"revoked": {func(s *memory.Service) {
+		"revoked": {func(s *memorycompat.Component) {
 			g, _ := s.CreateGrant(ctx, "u", "a", "b", prefs, time.Time{})
 			_ = s.Grants.Revoke(ctx, "u", g.ID, t0)
 		}, map[string]bool{"own": true}},
-		"two grants union categories": {func(s *memory.Service) {
+		"two grants union categories": {func(s *memorycompat.Component) {
 			_, _ = s.CreateGrant(ctx, "u", "a", "b", prefs, time.Time{})
 			_, _ = s.CreateGrant(ctx, "u", "a", "b", []memory.Category{memory.Relationship}, time.Time{})
 		}, map[string]bool{"own": true, "pref": true, "rel": true}},
@@ -307,7 +309,7 @@ func TestGrantsControlCrossLineRecall(t *testing.T) {
 func TestHealthRequiresBusinessLineConsent(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newService(clock.Real{})
-	s.MaxPerUser = 10
+	s.Policy.MaxPerUser = 10
 	enabled := map[string]bool{"clinic": true}
 	s.Health = func(_ context.Context, bl, _ string) (bool, error) { return enabled[bl], nil }
 
@@ -355,7 +357,7 @@ func TestHealthRequiresBusinessLineConsent(t *testing.T) {
 func TestHealthPerEndUserConsent(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newService(clock.Real{})
-	s.MaxPerUser = 10
+	s.Policy.MaxPerUser = 10
 	consented := map[[2]string]bool{{"clinic", "u"}: true}
 	s.Health = func(_ context.Context, bl, eu string) (bool, error) { return consented[[2]string{bl, eu}], nil }
 	health := func(eu, call, content string) error {
@@ -491,7 +493,7 @@ func TestForgetCategory(t *testing.T) {
 func TestHealthByContent(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newService(clock.Real{})
-	s.MaxPerUser = 20
+	s.Policy.MaxPerUser = 20
 	s.Health = func(_ context.Context, bl, _ string) (bool, error) { return bl == "clinic", nil }
 	n := 0
 	save := func(bl string, c memory.Category, content string) error {
@@ -573,7 +575,7 @@ func TestGrantsIdentityDomain(t *testing.T) {
 	t0 := time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC)
 	clk := clock.NewFake(t0)
 	s, _ := newService(clk)
-	s.MaxPerUser = 100
+	s.Policy.MaxPerUser = 100
 
 	domains := map[string]string{
 		"a":     "corp-secret-domain",

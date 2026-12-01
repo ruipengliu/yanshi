@@ -5,8 +5,10 @@ import (
 	"errors"
 	"testing"
 
+	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/clock"
-	"yanshi/internal/memory"
+	"yanshi/internal/l1/memory"
+	kernelmemory "yanshi/internal/memory"
 )
 
 type mismatchedMemory struct {
@@ -29,7 +31,7 @@ func TestSaveChecksOwnershipEvenOnIdempotentHit(t *testing.T) {
 	} {
 		row := &memory.Memory{ID: "mem_" + r.CallID, EndUser: r.EndUser, BusinessLine: r.BusinessLine, SourceSession: r.SessionID, SourceCall: r.CallID}
 		change(row)
-		s := &memory.Service{Store: mismatchedMemory{Store: memory.NewMemStore(), row: row}, Clock: clock.Real{}}
+		s := memorycompat.New(&kernelmemory.Authority{Store: mismatchedMemory{Store: memory.NewMemStore(), row: row}, Clock: clock.Real{}}, &memory.Service{Clock: clock.Real{}})
 		if got, err := s.Save(ctx, r); !errors.Is(err, memory.ErrRejected) || got != nil {
 			t.Fatalf("idempotent hit returned another invocation: %+v, %v", got, err)
 		}

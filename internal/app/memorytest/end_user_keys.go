@@ -8,9 +8,11 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/clock"
 	idgen "yanshi/internal/ids"
-	"yanshi/internal/memory"
+	"yanshi/internal/l1/memory"
+	kernelmemory "yanshi/internal/memory"
 	"yanshi/internal/shard"
 )
 
@@ -66,7 +68,7 @@ func grantEndUserKeys(t *testing.T, g memory.Grants) {
 	if err := g.Revoke(ctx, "other", grant.ID, t0); err != nil {
 		t.Fatal(err)
 	}
-	svc := &memory.Service{Grants: g, Clock: clock.NewFake(t0)}
+	svc := &kernelmemory.Authority{Grants: g, Clock: clock.NewFake(t0)}
 	if err := svc.RevokeGrant(ctx, "u", "unrelated", grant.ID); !errors.Is(err, memory.ErrNotFound) {
 		t.Fatalf("wrong business line revoke: %v", err)
 	}
@@ -81,10 +83,11 @@ func grantEndUserKeys(t *testing.T, g memory.Grants) {
 func saveEndUserIDs(t *testing.T, store memory.Store) {
 	ctx := context.Background()
 	calls := 0
-	svc := &memory.Service{Store: store, Grants: memory.NewMemGrants(), Clock: clock.NewFake(t0), IDs: func() string {
+	clk := clock.NewFake(t0)
+	svc := memorycompat.New(&kernelmemory.Authority{Store: store, Grants: memory.NewMemGrants(), Clock: clk, IDs: func() string {
 		calls++
 		return fmt.Sprintf("token-%d", calls)
-	}}
+	}}, &memory.Service{Clock: clk})
 	user := "u"
 	other := ""
 	for i := 0; i < 100000; i++ {
@@ -138,7 +141,8 @@ func saveEndUserIDs(t *testing.T, store memory.Store) {
 // saveRetry：同一调用重试时返回已落盘的原对象，不另建一份；同一 ID 的行若记录的是另一次调用，不能当作重试返回。
 func saveRetry(t *testing.T, store memory.Store) {
 	ctx := context.Background()
-	svc := &memory.Service{Store: store, Clock: clock.NewFake(t0), IDs: idgen.Sequential("unused")}
+	clk := clock.NewFake(t0)
+	svc := memorycompat.New(&kernelmemory.Authority{Store: store, Clock: clk, IDs: idgen.Sequential("unused")}, &memory.Service{Clock: clk})
 	r := memory.SaveRequest{BusinessLine: "a", EndUser: "u", SessionID: sid("s"), CallID: "retry/调用", Category: memory.Preference, Content: "喜欢骑车"}
 	first, err := svc.Save(ctx, r)
 	if err != nil {

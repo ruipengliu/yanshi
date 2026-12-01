@@ -19,7 +19,9 @@ type SourceRef struct {
 type TaintContext struct {
 	Provenance v1.Provenance
 	Labels     []string
-	// HealthOrigins 绑定混读之前的健康信息来源，空字符串表示需核对本业务线。
+	// ConsentOrigins 在混读和持久化之前绑定标签声明方。
+	ConsentOrigins []ConsentOrigin `json:",omitempty"`
+	// HealthOrigins 只用于读取历史的统一效果披露证据。
 	HealthOrigins []string `json:",omitempty"`
 	// UnboundOrigins 保留未绑定到记忆授权的来源，避免同来源的已授权记忆覆盖它。
 	UnboundOrigins       []string `json:",omitempty"`
@@ -97,9 +99,11 @@ func Merge(a, b TaintContext) TaintContext {
 	}
 	slices.Sort(out.Labels)
 	out.Labels = slices.Compact(out.Labels)
-	out.HealthOrigins = slices.Concat(a.healthOrigins(), b.healthOrigins())
-	slices.Sort(out.HealthOrigins)
-	out.HealthOrigins = slices.Compact(out.HealthOrigins)
+	out.ConsentOrigins = slices.Concat(a.consentOrigins(), b.consentOrigins())
+	slices.SortFunc(out.ConsentOrigins, func(a, b ConsentOrigin) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.BusinessLine, b.BusinessLine))
+	})
+	out.ConsentOrigins = slices.Compact(out.ConsentOrigins)
 	out.UnboundOrigins = slices.Concat(a.unboundOrigins(), b.unboundOrigins())
 	slices.Sort(out.UnboundOrigins)
 	out.UnboundOrigins = slices.Compact(out.UnboundOrigins)
@@ -120,25 +124,6 @@ func Merge(a, b TaintContext) TaintContext {
 	})
 	out.Sources = slices.Compact(out.Sources)
 	return out
-}
-
-func (t TaintContext) healthOrigins() []string {
-	if !slices.Contains(t.Labels, "consent:health") {
-		return nil
-	}
-	if len(t.HealthOrigins) != 0 {
-		return t.HealthOrigins
-	}
-	if lines := OriginBusinessLines(t.Labels); len(lines) != 0 {
-		if slices.ContainsFunc(t.Sources, func(src SourceRef) bool {
-			// 旧记录只会为健康记忆保留本业务线的记忆来源。
-			return src.Kind == "memory" && (src.BusinessLine == "" || src.BusinessLine == src.VersionRef)
-		}) {
-			return append(lines, "")
-		}
-		return lines
-	}
-	return []string{""}
 }
 
 func (t TaintContext) unboundOrigins() []string {

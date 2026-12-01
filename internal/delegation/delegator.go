@@ -133,6 +133,7 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Invoke)
 			return d.result(ctx, parent.SessionID, inv.GetRunId(), inv.GetCallId(), policy.ErrDenied.Error(), true)
 		}
 		req.Labels, req.Destinations, req.RestrictDestinations = decision.Labels, decision.Destinations, decision.RestrictDestinations
+		req.ConsentOrigins = decision.ConsentOrigins
 	}
 	taint := policy.Merge(req.TaintContext, policy.TaintContext{Provenance: v1.Provenance_PROVENANCE_MODEL_RELAY})
 	if evaluator != nil && evaluator.Revocations != nil {
@@ -428,6 +429,8 @@ func (d *Delegator) Report(ctx context.Context, child *session.State) error {
 		protected := slices.ContainsFunc(decision.Labels, protectedLabel)
 		if slices.ContainsFunc(decision.Labels, func(label string) bool {
 			return protectedLabel(label) && !slices.Contains(parentTaint.Labels, label)
+		}) || slices.ContainsFunc(decision.ConsentOrigins, func(origin policy.ConsentOrigin) bool {
+			return !slices.Contains(parentTaint.ConsentOrigins, origin)
 		}) || (protected && slices.ContainsFunc(req.Sources, func(source policy.SourceRef) bool {
 			return (source.Kind != "input" || source.ID != InputID(p.GetCallId())) && !slices.Contains(parentTaint.Sources, source)
 		})) {

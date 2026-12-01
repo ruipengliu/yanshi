@@ -1555,7 +1555,8 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		var envelope *v1.EventEnvelope
 		if len(labels) > 0 || provenance != v1.Provenance_PROVENANCE_USER_DIRECT {
 			envelope = executionEnvelope(st, exec)
-			envelope.Provenance, envelope.DataLabels = provenance, labels
+			declared := session.TaintEnvelope(st, policy.DeclareConsentLabels(labels, st.Created.GetBusinessLine()))
+			envelope.Provenance, envelope.DataLabels, envelope.Mandatory = provenance, declared.DataLabels, declared.Mandatory
 		}
 		return session.Decision{Wake: true, Events: []*v1.Event{
 			{Envelope: envelope, Payload: &v1.Event_InteractionResponded{InteractionResponded: response}},
@@ -1952,6 +1953,7 @@ func effectCancellation(cancel effect.CancelDisposition) v1.CancelDisposition {
 }
 
 type disclosureBinding struct {
+	ConsentVersion      uint32 `json:",omitempty"`
 	Exit                policy.ExitKind
 	Kind                v1.EffectKind
 	Taint               policy.TaintContext
@@ -2045,11 +2047,11 @@ func effectIntentExit(st *session.State, intent *v1.EffectIntent, rules EffectPo
 
 func (s *Service) verifyEffectSource(ctx context.Context, st *session.State, exec *session.Execution, id string,
 	intent *v1.EffectIntent, rules EffectPolicy, binding disclosureBinding, params []byte) (policy.TaintContext, string, error) {
-	if exec == nil || !localMemoryEffect(st, intent, rules) || binding.Exit != policy.ExitMemoryScheduleWrite ||
+	if s.SourceWrite == nil || exec == nil || !localMemoryEffect(st, intent, rules) || binding.Exit != policy.ExitMemoryScheduleWrite ||
 		rules.Capability.GetRequiresPrepare() || intent.GetCompensationOf() != "" {
 		return policy.TaintContext{}, "", policy.ErrDenied
 	}
-	return memory.VerifySourceWrite(ctx, s.Store, st, memory.SourceWrite{
+	return s.SourceWrite.VerifySourceWrite(ctx, s.Store, st, memory.SourceWrite{
 		RunID: exec.SourceRunID, CommandID: id, Destination: intent.GetRecipient(), Resource: intent.GetResource(),
 		Capability: &v1.CapabilityVersion{CapabilityId: rules.Capability.GetCapabilityId(), CapabilityVersion: rules.Capability.GetCapabilityVersion()},
 		Binding:    binding.SourceBinding, ConsumedSeq: binding.SourceConsumedSeq, Digest: binding.SourceBindingSHA256,
@@ -2095,7 +2097,7 @@ func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p 
 			return nil, err
 		}
 		exit := effectIntentExit(st, intent, rules)
-		binding := disclosureBinding{Exit: exit, Kind: intent.GetKind()}
+		binding := disclosureBinding{Exit: exit, Kind: intent.GetKind(), ConsentVersion: 2}
 		source := base
 		if intent.GetSourceBinding() != nil {
 			id, err := proposalEffectID(st.SessionID, p, digest, intent, rules)
@@ -2124,7 +2126,9 @@ func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p 
 				return nil, err
 			}
 		}
-		t := policy.Merge(source, policy.TaintContext{Labels: intent.GetDataLabels(), Mandatory: slices.Concat(p.GetMandatory(), intent.GetMandatory())})
+		declared := policy.DeclareConsentLabels(intent.GetDataLabels(), st.Created.GetBusinessLine())
+		declared.Mandatory = slices.Concat(p.GetMandatory(), intent.GetMandatory())
+		t := policy.Merge(source, declared)
 		t = policy.Merge(t, policy.TaintContext{Destinations: rules.AllowedDestinations, RestrictDestinations: rules.AllowedDestinations != nil})
 		req := effectDisclosureRequest(st, intent, rules, t, exit)
 		req.MandatoryValidator = mandatory
@@ -2134,6 +2138,7 @@ func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p 
 			return nil, err
 		}
 		t.Labels, t.Destinations, t.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
+		t.ConsentOrigins = d.ConsentOrigins
 		// L1 的强制字段已在严格解码与门控中解释；派发重新核对内核继承约束。
 		t.Mandatory = source.Mandatory
 		binding.Taint, binding.ArtifactRefs = t, req.ArtifactRefs
@@ -2173,6 +2178,18 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 	}
 	binding := disclosureBinding{Exit: policy.ExitCapabilityAdapter, Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY}
 	if len(data) != 0 && json.Unmarshal(data, &binding) != nil {
+		return 0, policy.ErrDenied
+	}
+	switch binding.ConsentVersion {
+	case 0:
+		if len(binding.Taint.ConsentOrigins) == 0 {
+			binding.Taint = binding.Taint.BindLegacyConsentOrigins(st.Created.GetBusinessLine())
+		}
+	case 2:
+		if !policy.ValidConsentOrigins(binding.Taint.Labels, binding.Taint.ConsentOrigins) {
+			return 0, policy.ErrDenied
+		}
+	default:
 		return 0, policy.ErrDenied
 	}
 	if s.ResolveEffect == nil {

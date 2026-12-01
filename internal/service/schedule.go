@@ -290,6 +290,7 @@ func (s *Service) scheduleDisclosure(ctx context.Context, st *session.State, ite
 			return nil, errors.Join(policy.ErrDenied, errors.New("schedule requires explicit approval"))
 		}
 		req.Labels, req.Destinations, req.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
+		req.ConsentOrigins = d.ConsentOrigins
 	}
 	if item != nil || !req.Untrusted() {
 		req.Provenance = v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE

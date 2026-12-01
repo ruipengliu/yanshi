@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yanshi/internal/memory"
@@ -34,21 +35,81 @@ func vectorText(v []float32) string {
 }
 
 func (s Store) Put(ctx context.Context, m *memory.Memory, vec *memory.Vector) error {
+	_, err := put(ctx, s.Pool, m, vec, `ON CONFLICT (id) DO UPDATE SET business_line = $2, end_user = $3,
+		category = $4, content = $5, source_session = $6, source_call = $7, created_at = $8, updated_at = $9,
+		embedding = $10::text::public.vector, embedding_model = $11, superseded_by = $12, superseded_at = $13, valid_until = $14`)
+	return err
+}
+
+func (s Store) Insert(ctx context.Context, m *memory.Memory, vec *memory.Vector) error {
+	return insert(ctx, s.Pool, m, vec)
+}
+
+func (s Store) PutReplacing(ctx context.Context, m *memory.Memory, vec *memory.Vector, old *memory.Memory, at time.Time) error {
+	return s.withUserLock(ctx, m.EndUser, func(tx pgx.Tx) error {
+		if err := insert(ctx, tx, m, vec); err != nil {
+			return err
+		}
+		return replace(ctx, tx, old, m, at)
+	})
+}
+
+func (s Store) ReplaceWithExisting(ctx context.Context, old, replacement *memory.Memory, at time.Time) error {
+	return s.withUserLock(ctx, replacement.EndUser, func(tx pgx.Tx) error {
+		var id string
+		err := tx.QueryRow(ctx, `SELECT id FROM memories WHERE id = $1 AND end_user = $2 AND business_line = $3
+			AND category = $4 AND superseded_by = '' AND (valid_until IS NULL OR valid_until > $5) FOR UPDATE`,
+			replacement.ID, replacement.EndUser, replacement.BusinessLine, replacement.Category, at).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return memory.ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return replace(ctx, tx, old, replacement, at)
+	})
+}
+
+func replace(ctx context.Context, tx pgx.Tx, old, next *memory.Memory, at time.Time) error {
+	if old.ID == next.ID {
+		return memory.ErrNotFound
+	}
+	tag, err := tx.Exec(ctx, `UPDATE memories SET superseded_by = $4, superseded_at = $5 WHERE id = $1 AND end_user = $2
+		AND business_line = $3 AND category = $6 AND superseded_by = '' AND (valid_until IS NULL OR valid_until > $5)`,
+		old.ID, next.EndUser, next.BusinessLine, next.ID, at, old.Category)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return memory.ErrNotFound
+	}
+	return nil
+}
+
+type executor interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}
+
+func insert(ctx context.Context, db executor, m *memory.Memory, vec *memory.Vector) error {
+	tag, err := put(ctx, db, m, vec, `ON CONFLICT (id) DO NOTHING`)
+	if err == nil && tag.RowsAffected() == 0 {
+		return memory.ErrAlreadyExists
+	}
+	return err
+}
+
+func put(ctx context.Context, db executor, m *memory.Memory, vec *memory.Vector, conflict string) (pgconn.CommandTag, error) {
 	var emb, model *string
 	if vec != nil {
 		t := vectorText(vec.Values)
 		emb, model = &t, &vec.Model
 	}
-	_, err := s.Pool.Exec(ctx, `
+	return db.Exec(ctx, `
 		INSERT INTO memories (id, business_line, end_user, category, content, source_session, source_call, created_at, updated_at, embedding, embedding_model,
 			superseded_by, superseded_at, valid_until)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::public.vector, $11, $12, $13, $14)
-		ON CONFLICT (id) DO UPDATE SET business_line = $2, end_user = $3, category = $4, content = $5, source_session = $6,
-			source_call = $7, created_at = $8, updated_at = $9, embedding = $10::text::public.vector, embedding_model = $11,
-			superseded_by = $12, superseded_at = $13, valid_until = $14`,
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::public.vector, $11, $12, $13, $14) `+conflict,
 		m.ID, m.BusinessLine, m.EndUser, string(m.Category), m.Content, m.SourceSession, m.SourceCall, m.CreatedAt, m.UpdatedAt, emb, model,
 		m.SupersededBy, nullTime(m.SupersededAt), nullTime(m.ValidUntil))
-	return err
 }
 
 const cols = `id, business_line, end_user, category, content, source_session, source_call, created_at, updated_at, superseded_by, superseded_at, valid_until`
@@ -107,15 +168,10 @@ func (s Store) Count(ctx context.Context, businessLine, endUser string, at time.
 }
 
 func (s Store) Supersede(ctx context.Context, endUser, id, by string, at time.Time) error {
-	_, err := s.Pool.Exec(ctx, `UPDATE memories SET superseded_by = $2, superseded_at = $3 WHERE end_user = $4 AND id = $1`, id, by, at, endUser)
-	return err
-}
-
-func (s Store) Purge(ctx context.Context, businessLine, endUser string, supersededBefore, expiredBefore time.Time) error {
-	_, err := s.Pool.Exec(ctx, `DELETE FROM memories WHERE business_line = $1 AND end_user = $2
-		AND ((superseded_by <> '' AND superseded_at < $3) OR (valid_until IS NOT NULL AND valid_until < $4))`,
-		businessLine, endUser, supersededBefore, expiredBefore)
-	return err
+	return s.withUserLock(ctx, endUser, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE memories SET superseded_by = $2, superseded_at = $3 WHERE end_user = $4 AND id = $1`, id, by, at, endUser)
+		return err
+	})
 }
 
 // scopeFilter 把可读范围编码为两个并列数组参数：业务线与逗号分隔的类别（空串表示全部类别）。
@@ -192,19 +248,49 @@ func (s Store) DeleteEndUser(ctx context.Context, businessLine, endUser string) 
 }
 
 func (s Store) RecordAccess(ctx context.Context, accesses []memory.Access) error {
-	// 一批来自同一 EndUser 的一次召回；保留原有批写原子性，存在性检查仍核对真实归属。
+	if len(accesses) == 0 {
+		return nil
+	}
+	// 保留原有批写原子性，存在性检查仍核对真实归属。审计行的外键会锁住被引用的 Memory，
+	// 先取与整链删除相同的 EndUser 咨询锁，使两者串行，避免按相反顺序锁行而死锁。
+	users := make([]string, len(accesses))
+	for i, a := range accesses {
+		users[i] = a.EndUser
+	}
+	return pg.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := lockUsers(ctx, tx, users...); err != nil {
+			return err
+		}
+		return tx.SendBatch(ctx, accessBatch(accesses)).Close()
+	})
+}
+
+func accessBatch(accesses []memory.Access) *pgx.Batch {
 	batch := &pgx.Batch{}
 	for _, a := range accesses {
-		batch.Queue(`INSERT INTO memory_access (memory_id, owner_line, end_user, reader_line, session_id, run_id, at)
+		table := "memory_access"
+		if a.InternalRead {
+			table = "memory_internal_access"
+		}
+		batch.Queue(`INSERT INTO `+table+` (memory_id, owner_line, end_user, reader_line, session_id, run_id, at)
 			SELECT $1, $2, $3, $4, $5, $6, $7 WHERE EXISTS (SELECT 1 FROM memories WHERE end_user = $3 AND business_line = $2 AND id = $1)`,
 			a.MemoryID, a.Owner, a.EndUser, a.Reader, a.SessionID, a.RunID, a.At)
 	}
-	return s.Pool.SendBatch(ctx, batch).Close()
+	return batch
 }
 
 func (s Store) Accesses(ctx context.Context, endUser, owner string, since time.Time, limit int) ([]memory.Access, error) {
-	rows, err := s.Pool.Query(ctx, `SELECT memory_id, owner_line, end_user, reader_line, session_id, run_id, at FROM memory_access
-		WHERE end_user = $1 AND owner_line = $2 AND at >= $3 ORDER BY at DESC, memory_id LIMIT $4`, endUser, owner, since, limit)
+	return s.accesses(ctx, endUser, owner, since, limit, "memory_access", false)
+}
+
+func (s Store) InternalAccesses(ctx context.Context, endUser, owner string, since time.Time, limit int) ([]memory.Access, error) {
+	return s.accesses(ctx, endUser, owner, since, limit, "memory_internal_access", true)
+}
+
+func (s Store) accesses(ctx context.Context, endUser, owner string, since time.Time, limit int, table string, internal bool) ([]memory.Access, error) {
+	rows, err := s.Pool.Query(ctx, `SELECT memory_id, owner_line, end_user, reader_line, session_id, run_id, at FROM `+table+`
+		WHERE end_user = $1 AND owner_line = $2 AND at >= $3
+		ORDER BY at DESC, memory_id LIMIT $4`, endUser, owner, since, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -212,6 +298,7 @@ func (s Store) Accesses(ctx context.Context, endUser, owner string, since time.T
 		var a memory.Access
 		err := row.Scan(&a.MemoryID, &a.Owner, &a.EndUser, &a.Reader, &a.SessionID, &a.RunID, &a.At)
 		a.At = a.At.UTC()
+		a.InternalRead = internal
 		return a, err
 	})
 }

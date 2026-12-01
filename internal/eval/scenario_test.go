@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"yanshi/internal/l1/agentdef"
-	"yanshi/internal/memory"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/model"
 )
 

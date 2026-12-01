@@ -9,7 +9,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
-	"yanshi/internal/policy"
+	kernel "yanshi/internal/memory"
 )
 
 func text(s string) []*v1.ContentBlock {
@@ -70,8 +70,6 @@ func Capabilities(s *Service) []capability.Capability {
 					return nil, err
 				}
 				if m.ID != expected {
-					// 去重回执带回已有记忆的正文，须继承这次实际读取的约束。
-					policy.RecordRead(ctx, memoryTaint(req.BusinessLine, m))
 					if req.Replaces != "" {
 						return text("已删除 " + req.Replaces + "；" + m.Content + " 已经记着（" + m.ID + "）"), nil
 					}
@@ -103,16 +101,18 @@ func Capabilities(s *Service) []capability.Capability {
 				Idempotent:  true,
 			},
 			Fn: func(ctx context.Context, inv capability.Invocation) ([]*v1.ContentBlock, error) {
-				var in struct {
-					ID string `json:"id"`
-				}
-				if err := json.Unmarshal([]byte(inv.Arguments), &in); err != nil {
-					return nil, fmt.Errorf("invalid arguments: %w", err)
-				}
-				if err := s.Forget(ctx, inv.BusinessLine, inv.EndUser, in.ID); err != nil {
+				id, err := ForgetTarget(inv.Arguments)
+				if err != nil {
 					return nil, err
 				}
-				return text("已删除 " + in.ID), nil
+				forget := kernel.ForgetterFromContext(ctx)
+				if forget == nil {
+					return nil, ErrRejected
+				}
+				if err := forget.Forget(id); err != nil {
+					return nil, err
+				}
+				return text("已删除 " + id), nil
 			},
 		},
 		capability.Func{
@@ -133,11 +133,7 @@ func Capabilities(s *Service) []capability.Capability {
 				if err := json.Unmarshal([]byte(inv.Arguments), &in); err != nil {
 					return nil, fmt.Errorf("invalid arguments: %w", err)
 				}
-				search := s.Search
-				if in.History {
-					search = s.SearchHistory
-				}
-				hits, err := search(ctx, inv.EndUser, inv.BusinessLine, in.Query, 10)
+				hits, err := s.Search(ctx, in.Query, 10, in.History)
 				if err != nil {
 					return nil, err
 				}
@@ -156,6 +152,28 @@ func Capabilities(s *Service) []capability.Capability {
 			},
 		},
 	}
+}
+
+// SaveCommand 从受理的工具参数提取内核需要绑定的写入字段。
+func (s *Service) SaveCommand(ctx context.Context, inv capability.Invocation) (kernel.WriteRequest, kernel.WriteOptions, error) {
+	r, err := saveRequest(inv)
+	if err != nil {
+		return kernel.WriteRequest{}, kernel.WriteOptions{}, err
+	}
+	content, until, err := s.normalizeWrite(r, kernel.BoundSourceWrite(ctx))
+	w := r.writeRequest()
+	w.Content = content
+	return w, kernel.WriteOptions{Replaces: r.Replaces, ValidUntil: until}, err
+}
+
+func ForgetTarget(args string) (string, error) {
+	var in struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(args), &in); err != nil {
+		return "", fmt.Errorf("invalid arguments: %w", err)
+	}
+	return in.ID, nil
 }
 
 // saveRequest 解析 memory_save 的参数。

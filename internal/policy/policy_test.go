@@ -282,9 +282,8 @@ func TestHealthConsentTracksOwnersBeforeMerge(t *testing.T) {
 		CheckMemorySource: func(context.Context, string, string, summary.SourceVersion) (bool, string, error) {
 			return false, "", nil
 		}}
-	health := policy.TaintContext{Labels: []string{"origin:bl:health-owner", "consent:health"}, Sources: []policy.SourceRef{
-		{BusinessLine: "health-owner", Kind: "memory", ID: "health", VersionRef: "reader"},
-	}}
+	health := policy.DeclareConsentLabels([]string{"origin:bl:health-owner", "consent:health"}, "health-owner")
+	health.Sources = []policy.SourceRef{{BusinessLine: "health-owner", Kind: "memory", ID: "health", VersionRef: "reader"}}
 	ordinary := policy.TaintContext{Labels: []string{"origin:bl:other"}, Sources: []policy.SourceRef{
 		{BusinessLine: "other", Kind: "memory", ID: "ordinary", VersionRef: "reader"},
 	}}

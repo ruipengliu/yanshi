@@ -10,8 +10,8 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability/capname"
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/l1/stdloop"
-	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/revocation"
 	"yanshi/internal/runtime"

@@ -9,11 +9,63 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/app"
+	"yanshi/internal/clock"
 	"yanshi/internal/consent"
 	"yanshi/internal/httpapi"
-	"yanshi/internal/memory"
+	"yanshi/internal/l1/memory"
+	"yanshi/internal/pg/pgtest"
 	"yanshi/internal/service"
 )
+
+func TestPGMemoryRetentionClearsExpiredHealthPredecessors(t *testing.T) {
+	ctx := t.Context()
+	pool, _ := pgtest.Fresh(t)
+	clk := clock.NewFake(time.Unix(1800000000, 0))
+	stores := app.Postgres(pool, nil, clk)
+	core := app.NewCore(stores, app.Options{Clock: clk, HealthAllowed: func(string) bool { return true }})
+	if _, err := core.Service.PutConsent(ctx, "demo", "u", consent.Health); err != nil {
+		t.Fatal(err)
+	}
+	now := clk.Now()
+	for _, row := range []memory.Memory{
+		{ID: "old", Category: memory.Profile, SupersededBy: "middle", SupersededAt: now.Add(-31 * 24 * time.Hour)},
+		{ID: "middle", Category: memory.Preference, SupersededBy: "expired-health", SupersededAt: now.Add(-31 * 24 * time.Hour)},
+		{ID: "expired-health", Category: memory.Health, ValidUntil: now.Add(-31 * 24 * time.Hour)},
+		{ID: "remaining-old", Category: memory.Profile, SupersededBy: "remaining-health", SupersededAt: now},
+		{ID: "remaining-health", Category: memory.Health},
+	} {
+		row.BusinessLine, row.EndUser, row.CreatedAt, row.UpdatedAt = "demo", "u", now, now
+		row.Content = "历史条目 " + row.ID
+		if err := stores.Memories.Put(ctx, &row, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := core.Memory.Save(ctx, memory.SaveRequest{BusinessLine: "demo", EndUser: "u", CallID: "sweep",
+		Category: memory.Preference, Content: "偏好无糖茶"}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := core.Memory.List(ctx, "demo", "u", "", "", true, 10)
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("写入清扫后所有者历史应保留另一条链与新写入：%d，%v", len(rows), err)
+	}
+	for _, id := range []string{"old", "middle", "expired-health"} {
+		if _, err := stores.Memories.Get(ctx, "u", id); !errors.Is(err, memory.ErrNotFound) {
+			t.Fatalf("清扫残留 %s：%v", id, err)
+		}
+	}
+	server := &httpapi.Server{Service: core.Service, Memory: core.Memory}
+	w := httptest.NewRecorder()
+	server.Handler().ServeHTTP(w, httptest.NewRequest(http.MethodDelete, "/v1/end_users/u/consents/health?business_line=demo&purge=true", nil))
+	var status service.ConsentStatus
+	if err := json.Unmarshal(w.Body.Bytes(), &status); err != nil || w.Code != http.StatusOK || status.Purged == nil || *status.Purged != 2 {
+		t.Fatalf("撤回并清除 = %d %s，%v", w.Code, w.Body.String(), err)
+	}
+	rows, err = core.Memory.List(ctx, "demo", "u", "", "", true, 10)
+	if err != nil || len(rows) != 1 || rows[0].Content != "偏好无糖茶" {
+		t.Fatalf("撤回后历史 = %d，%v", len(rows), err)
+	}
+}
 
 // TestConsentHTTP：业务线服务端登记与撤回 EndUser 对健康信息的单独同意（ADR-0022 修订）。只接受服务令牌；登记之后健康信息
 // 才能写入，撤回立即停止，purge 一并删除；注销账号删除同意记录，之后的登记按删除屏障返回 404。

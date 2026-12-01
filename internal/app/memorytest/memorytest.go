@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"yanshi/internal/memory"
+	"yanshi/internal/l1/memory"
 )
 
 var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -272,6 +272,43 @@ func RunAccess(t *testing.T, newStore func(t *testing.T) memory.Store) {
 		_ = s.DeleteSession(ctx, sid("s1"))
 		if got, _ := s.Accesses(ctx, "u", "a", t0, 10); len(got) != 0 {
 			t.Fatalf("accesses outlived their memory: %+v", got)
+		}
+	})
+	t.Run("InternalReadIsolationAndEndUserDeletion", func(t *testing.T) {
+		s := newStore(t)
+		for _, m := range []*memory.Memory{
+			mem("owner", "a", "u", memory.Preference, "x", "s1", t0),
+			mem("other", "b", "u", memory.Preference, "y", "s2", t0),
+		} {
+			if err := s.Put(ctx, m, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		a := memory.Access{MemoryID: "owner", Owner: "a", EndUser: "u", Reader: "b", SessionID: sid("sr"), RunID: "r", At: t0, InternalRead: true}
+		other := a
+		other.MemoryID, other.Owner = "other", "b"
+		wrong := a
+		wrong.EndUser = "other"
+		if err := s.RecordAccess(ctx, []memory.Access{a, other, wrong}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Accesses(ctx, "u", "a", t0, 10); err != nil || len(got) != 0 {
+			t.Fatalf("内部审计进入最终召回：%+v，%v", got, err)
+		}
+		if got, err := s.InternalAccesses(ctx, "u", "a", t0, 10); err != nil || !slices.Equal(got, []memory.Access{a}) {
+			t.Fatalf("内部审计：%+v，%v", got, err)
+		}
+		if got, err := s.InternalAccesses(ctx, wrong.EndUser, "a", t0, 10); err != nil || len(got) != 0 {
+			t.Fatalf("内部审计错归用户：%+v，%v", got, err)
+		}
+		if err := s.DeleteEndUser(ctx, "a", "u"); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.InternalAccesses(ctx, "u", "a", t0, 10); err != nil || len(got) != 0 {
+			t.Fatalf("注销后内部审计残留：%+v，%v", got, err)
+		}
+		if got, err := s.InternalAccesses(ctx, "u", "b", t0, 10); err != nil || !slices.Equal(got, []memory.Access{other}) {
+			t.Fatalf("注销错删其他业务线审计：%+v，%v", got, err)
 		}
 	})
 }

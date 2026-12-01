@@ -62,6 +62,10 @@ _Avoid_: 租户（泛指时）、客户、应用
 使用某条业务线产品的自然人；同一 EndUser 可同时使用多条业务线。
 _Avoid_: 用户（有歧义时）、账号、客户
 
+**ConsentOrigin（同意标签来源）**:
+声明数据须取得某类单独同意的 BusinessLine。混读同一类别的多个来源时，每个声明方都须有权威同意。转交或合并数据沿用原声明方。
+_Avoid_: 读取方、目标业务线
+
 **IdentityDomain（身份域）**（ADR-0064）:
 共享同一套 EndUser 账号体系的一组 BusinessLine 的声明标识，配置在业务线的 `identity_domain` 字段中。跨业务线的 Memory Grant 只在声明了相同非空身份域的两条已登记业务线之间创建与生效；为空表示独占，不与任何其他业务线共享。
 _Avoid_: 租户组、单元（一个单元可以承载多个互不共享的身份域）
@@ -336,14 +340,14 @@ _Avoid_: 兼容库、槽位 0（它不等于控制库）
 ## 个性化与治理
 
 **Memory（记忆）**:
-关于某个 EndUser、跨 Session 留存的个性化信息；默认归属产生它的 BusinessLine。按 ADR-0073，L0 仅负责隔离边界、Consent、Grant、访问审计与“先封访问再追踪清除”；记忆 Schema、提炼、去重、召回与冲突消解归 L1/L2。
+关于某个 EndUser、跨 Session 留存的个性化信息；默认归属产生它的 BusinessLine。按 ADR-0073，L0 仅负责隔离边界、Consent、Grant、访问审计与“先封访问再追踪清除”；记忆 Schema、提炼、去重、召回与冲突消解归 L1/L2。入口 A 的六类记忆由 L1 兼容组件提供。
 
 **来源绑定写入（SourceBinding）**:
 以本 Run 已消费的日志事件、块选择器、原文字节摘要及规则版本约束最终写入命令。内核在接受及执行时核对同一来源和命令，再用来源信封与会话刚性边界裁决披露。见 ADR-0075。
 _Avoid_: 画像、上下文、知识库
 
 **Recall（召回）**:
-当前代码基线中 Run 开始时检索 EndUser 的 Memory 并写入 `MemoryRecalled` Event 的步骤（ADR-0016）。按 ADR-0073，自动召回与上下文注入策略归 L1/L2，L0 仅校验 Grant/Consent 授权与记录受管访问审计。
+入口 A 在 Run 开始时由 L1 检索 EndUser 的 Memory，L0 记录受管访问审计和 `MemoryRecalled` Event（ADR-0016）。当前 Run 的召回随该 Run 的输入进入模型上下文。
 _Avoid_: 注入、加载（泛指时）
 
 **Grant（授权）**:

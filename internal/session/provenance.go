@@ -188,33 +188,46 @@ const inheritedDisclosureConstraint = "kernel.inherited_disclosure"
 const EffectDisclosuresConstraint = "kernel.effect_disclosures"
 
 type inheritedDisclosure struct {
-	RestrictCapabilities bool               `json:"restrict_capabilities,omitempty"`
-	RestrictDestinations bool               `json:"restrict_destinations,omitempty"`
-	Destinations         []string           `json:"destinations,omitempty"`
-	Sources              []policy.SourceRef `json:"sources,omitempty"`
-	HealthOrigins        []string           `json:"health_origins,omitempty"`
-	UnboundOrigins       []string           `json:"unbound_origins,omitempty"`
+	RestrictCapabilities bool                   `json:"restrict_capabilities,omitempty"`
+	RestrictDestinations bool                   `json:"restrict_destinations,omitempty"`
+	Destinations         []string               `json:"destinations,omitempty"`
+	Sources              []policy.SourceRef     `json:"sources,omitempty"`
+	HealthOrigins        []string               `json:"health_origins,omitempty"`
+	ConsentOrigins       []policy.ConsentOrigin `json:"consent_origins,omitempty"`
+	UnboundOrigins       []string               `json:"unbound_origins,omitempty"`
 }
 
 func TaintFromEnvelope(e *v1.EventEnvelope) policy.TaintContext {
+	return taintFromEnvelope(e, "")
+}
+
+func taintFromEnvelope(e *v1.EventEnvelope, legacyResponseLine string) policy.TaintContext {
 	t := policy.TaintContext{Provenance: e.GetProvenance(), Labels: e.GetDataLabels(), ExpiresAt: fromTS(e.GetRetention()),
 		CapabilityScope: e.GetCapabilityScope(), RestrictCapabilities: len(e.GetCapabilityScope()) > 0}
 	if e.GetRetention() != nil && e.GetRetention().CheckValid() != nil {
 		t.Mandatory = append(t.Mandatory, &v1.MandatoryConstraint{})
 	}
-	seen := false
+	seen, versioned := false, false
 	for _, c := range e.GetMandatory() {
 		var meta inheritedDisclosure
 		raw := c.GetValue()
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()
-		if c.GetKind() == inheritedDisclosureConstraint && c.GetVersion() == 1 && !seen &&
-			len(raw) != 0 && raw[0] == '{' && json.Valid(raw) && decoder.Decode(&meta) == nil {
+		isDisclosure := c.GetKind() == inheritedDisclosureConstraint
+		if isDisclosure && c.GetVersion() >= 2 {
+			versioned = true
+		}
+		if isDisclosure && !seen && len(raw) != 0 && raw[0] == '{' && json.Valid(raw) && decoder.Decode(&meta) == nil &&
+			(c.GetVersion() == 1 && meta.ConsentOrigins == nil ||
+				c.GetVersion() == 2 && meta.HealthOrigins == nil && policy.ValidConsentOrigins(t.Labels, meta.ConsentOrigins)) {
 			seen = true
 			t.RestrictCapabilities = t.RestrictCapabilities || meta.RestrictCapabilities
 			t.RestrictDestinations, t.Destinations = meta.RestrictDestinations, meta.Destinations
 			t.Sources = append(t.Sources, meta.Sources...)
-			t.HealthOrigins, t.UnboundOrigins = meta.HealthOrigins, meta.UnboundOrigins
+			t.ConsentOrigins, t.UnboundOrigins = meta.ConsentOrigins, meta.UnboundOrigins
+			t.HealthOrigins = meta.HealthOrigins
+		} else if isDisclosure && c.GetVersion() >= 2 {
+			t.Mandatory = append(t.Mandatory, &v1.MandatoryConstraint{})
 		} else {
 			t.Mandatory = append(t.Mandatory, c)
 		}
@@ -227,18 +240,32 @@ func TaintFromEnvelope(e *v1.EventEnvelope) policy.TaintContext {
 			t.Sources = append(t.Sources, policy.SourceRef{Kind: "artifact", ID: id, VersionRef: ref})
 		}
 	}
-	return t
+	if versioned {
+		// 损坏的 v2 元数据留在 Mandatory 中，由权威裁决拒绝，且不会回落到历史来源推导。
+		return t
+	}
+	if legacyResponseLine != "" {
+		// 旧交互响应的标签由已验证的会话主体提交，业务线标签可由响应方自报。
+		t.ConsentOrigins = policy.DeclareConsentLabels(t.Labels, legacyResponseLine).ConsentOrigins
+		t.HealthOrigins = nil
+		return t
+	}
+	return t.BindLegacyConsentOrigins(e.GetBusinessLine())
 }
 
 func TaintEnvelope(st *State, t policy.TaintContext) *v1.EventEnvelope {
-	t = policy.Merge(t, policy.TaintContext{})
+	t = policy.Merge(t, policy.TaintContext{}).BindConsentOrigins(st.Created.GetBusinessLine())
 	e := &v1.EventEnvelope{BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(),
 		Provenance: t.Provenance, DataLabels: t.Labels, Retention: ts(t.ExpiresAt), CapabilityScope: t.CapabilityScope,
 		Mandatory: slices.Clone(t.Mandatory)}
-	if t.RestrictDestinations || t.RestrictCapabilities || len(t.Sources) > 0 || len(t.HealthOrigins) > 0 || len(t.UnboundOrigins) > 0 {
+	if t.RestrictDestinations || t.RestrictCapabilities || len(t.Sources) > 0 || len(t.ConsentOrigins) > 0 || len(t.UnboundOrigins) > 0 {
+		version := uint32(1)
+		if len(t.ConsentOrigins) != 0 {
+			version = 2
+		}
 		value, _ := json.Marshal(inheritedDisclosure{RestrictCapabilities: t.RestrictCapabilities, RestrictDestinations: t.RestrictDestinations,
-			Destinations: t.Destinations, Sources: t.Sources, HealthOrigins: t.HealthOrigins, UnboundOrigins: t.UnboundOrigins})
-		e.Mandatory = append(e.Mandatory, &v1.MandatoryConstraint{Kind: inheritedDisclosureConstraint, Version: 1, Value: value})
+			Destinations: t.Destinations, Sources: t.Sources, ConsentOrigins: t.ConsentOrigins, UnboundOrigins: t.UnboundOrigins})
+		e.Mandatory = append(e.Mandatory, &v1.MandatoryConstraint{Kind: inheritedDisclosureConstraint, Version: version, Value: value})
 	}
 	return e
 }
@@ -316,7 +343,8 @@ func (s *State) historyTaint() policy.TaintContext {
 	return policy.Merge(t, policy.TaintContext{})
 }
 
-func (s *State) recalledTaint(items []*v1.RecalledMemory) policy.TaintContext {
+// legacyRecalledTaint 回放尚未带来源信封的 MemoryRecalled 事件。
+func (s *State) legacyRecalledTaint(items []*v1.RecalledMemory) policy.TaintContext {
 	var out policy.TaintContext
 	for _, m := range items {
 		var item policy.TaintContext
@@ -325,8 +353,9 @@ func (s *State) recalledTaint(items []*v1.RecalledMemory) policy.TaintContext {
 			item.Labels = append(item.Labels, "origin:bl:"+line)
 		}
 		if m.GetCategory() == "health" {
-			item.Labels = append(item.Labels, "sensitivity:health", "consent:health")
-			item.HealthOrigins = []string{line}
+			declared := policy.DeclareConsentLabels([]string{"sensitivity:health", "consent:health"}, line)
+			item.Labels = append(item.Labels, declared.Labels...)
+			item.ConsentOrigins = declared.ConsentOrigins
 		}
 		if m.GetId() != "" && (m.GetCategory() == "health" || (line != "" && line != s.Created.GetBusinessLine())) {
 			item.Sources = []policy.SourceRef{{BusinessLine: line, Kind: "memory", ID: m.GetId(), VersionRef: s.Created.GetBusinessLine()}}
@@ -334,6 +363,13 @@ func (s *State) recalledTaint(items []*v1.RecalledMemory) policy.TaintContext {
 		out = policy.Merge(out, item)
 	}
 	return out
+}
+
+// recallEvidencePresent 拦截有信封却丢失兼容召回来源的持久事实。
+func recallEvidencePresent(required, actual policy.TaintContext) bool {
+	return !slices.ContainsFunc(required.Labels, func(label string) bool { return !slices.Contains(actual.Labels, label) }) &&
+		!slices.ContainsFunc(required.ConsentOrigins, func(origin policy.ConsentOrigin) bool { return !slices.Contains(actual.ConsentOrigins, origin) }) &&
+		!slices.ContainsFunc(required.Sources, func(source policy.SourceRef) bool { return !slices.Contains(actual.Sources, source) })
 }
 
 func (s *State) DisclosureRequest(exit policy.ExitKind, destination string) policy.DisclosureRequest {

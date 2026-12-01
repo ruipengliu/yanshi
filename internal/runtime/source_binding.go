@@ -12,7 +12,10 @@ import (
 
 func (w *Worker) sourceWriteDisclosure(ctx context.Context, r *session.Run, c *session.Call, tool *capability.Tool, params []byte) (policy.DisclosureRequest, string, error) {
 	version := toolVersion(*tool)
-	t, digest, err := memory.VerifySourceWrite(ctx, w.cfg.Store, w.st, memory.SourceWrite{
+	if w.cfg.SourceWrite == nil {
+		return policy.DisclosureRequest{}, "", policy.ErrDenied
+	}
+	t, digest, err := w.cfg.SourceWrite.VerifySourceWrite(ctx, w.cfg.Store, w.st, memory.SourceWrite{
 		RunID: r.ID, CommandID: c.Call.GetCallId(), Destination: "memory", Capability: version,
 		Binding: c.Call.GetSourceBinding(), ConsumedSeq: c.SourceConsumedSeq, Digest: c.SourceBindingSHA256,
 		ModelParams: []byte(c.Call.GetArgumentsJson()), Params: params,
@@ -33,10 +36,10 @@ func rawArgumentArtifactRefs(params []byte) []string {
 	return argumentArtifactRefs(args)
 }
 
-func (w *Worker) startedSourceWrite(runID, callID, digest string) func(context.Context, memory.SaveRequest) (policy.DisclosureRequest, error) {
-	return func(ctx context.Context, save memory.SaveRequest) (policy.DisclosureRequest, error) {
+func (w *Worker) startedSourceWrite(runID, callID, digest string) func(context.Context, memory.WriteRequest) (policy.DisclosureRequest, error) {
+	return func(ctx context.Context, save memory.WriteRequest) (policy.DisclosureRequest, error) {
 		var empty policy.DisclosureRequest
-		if save.SessionID != w.st.SessionID || save.CallID != callID || save.Replaces != "" || save.ValidUntil != "" || !save.At.IsZero() {
+		if save.SessionID != w.st.SessionID || save.CallID != callID || save.HasOptions {
 			return empty, policy.ErrDenied
 		}
 		st, err := w.cfg.Store.Load(ctx, save.SessionID)

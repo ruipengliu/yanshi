@@ -41,13 +41,13 @@
 | [0013](0013-live-deltas-pulled-from-executing-process.md) | 实时增量从执行进程拉取 | accepted（现行技术选择；2026-11-29 补代次与确认边界见 0073） | 已实现 | 二 | 进程间无法直连；连接数超线性 | 边界补充见 0073 | |
 | [0014](0014-business-line-signed-tokens.md) | 业务线签发身份令牌，L0 分域签发步令牌与审批凭证 | accepted（2026-11-29 修订签发边界） | 身份验签与 v1 步令牌已实现，Ed25519 密钥环与新凭证待实施 | 二 | 需统一身份或业务线无法签发身份令牌、须即时吊销身份令牌、内核密钥隔离或公钥轮换无法满足要求 | v1 步令牌由 0063 部分修订，P0 按 0073 定稿并同步 0063，跨线 Grant 身份域见 0064 | |
 | [0015](0015-session-deletion-by-physical-removal.md) | Session 物理删除 | 已修订（ADR-0050，现 ADR-0052。摘要级联失效与清除证据边界见 0073） | 已实现 | 一 | 备份须即时失效、Session 内部分删除的法定要求 | 0074 确认删除墓碑先于关闭后证据 | |
-| [0016](0016-memory-recall-as-event-and-category-grants.md) | 召回记为 Event，按类别授权 | 已修订（ADR-0022；2026-11-29 方向修订：Schema 与召回迁至 L1/L2，见 0073） | 已实现（待按 0073 迁移） | 二 | 新分类；以 EndUser 为单位的授权 | 方向修订见 0073 | |
+| [0016](0016-memory-recall-as-event-and-category-grants.md) | 召回记为 Event，按类别授权 | 已修订（ADR-0022；2026-11-29 方向修订：Schema 与召回迁至 L1/L2，见 0073） | 入口 A 兼容组件已迁至 L1 | 二 | 新分类；以 EndUser 为单位的授权 | 方向修订见 0073 | |
 | [0017](0017-mcp-servers-as-capability-providers.md) | MCP Server 作能力提供者 | accepted（2026-11-29 补能力适配器、凭据收口与三态对账见 0073） | 已实现 | 三 | 三方 MCP 需按用户 OAuth 且业务线无法代理；需云端 stdio | 边界补充见 0073 | |
 | [0018](0018-evaluation-with-fixed-suites-and-cross-family-judge.md) | 固定用例集与跨系列评分 | 已修订（2026-10-11；2026-11-29 方向修订：业务评测迁至 L2，L0 留重放底座，见 0073） | 已实现（待按 0073 迁移） | 三 | 评分模型或与人工一致性漂移；耗时跟不上改动 | 方向修订见 0073 | |
 | [0019](0019-usage-metered-outside-the-log-with-soft-quotas.md) | 用量在日志之外计量，软配额 | accepted | 已实现 | 二 | 对账差额超容忍度；硬配额需求 | — | |
 | [0020](0020-agent-rollout-by-end-user-with-switch-events.md) | AgentDef 按 EndUser 灰度 | accepted（2026-11-29 方向修订：灰度策略迁至 L2，L0 仅留 `biz_version` 染色，见 0073） | 已实现（待按 0073 迁移） | 三 | 需多进程即时一致；需按 EndUser 外的维度分流；需业务方自助发布 | 方向修订见 0073 | |
 | [0021](0021-moderation-before-the-log-fail-closed.md) | 内容安全在写日志前，失败即拒 | 已修订（ADR-0052、ADR-0054；2026-11-29 补流代次与全出口边界见 0073） | 部分实现（提供商为模拟） | 二 | 审核故障超过等待上限；流式草稿的监管要求 | — | |
-| [0022](0022-health-memories-behind-business-line-consent.md) | 健康类 Memory 须单独同意 | 已修订（2026-11-19；2026-11-29 方向修订：L0 泛化为通用 Consent 与 `data_labels`，见 0073） | 已实现（待按 0073 泛化） | 二 | 健康之外的敏感类别；评测显示写入指令不可靠 | 方向修订见 0073 | |
+| [0022](0022-health-memories-behind-business-line-consent.md) | 健康类 Memory 须单独同意 | 已修订（2026-11-19；2026-11-29 方向修订：L0 泛化为通用 Consent 与 `data_labels`，见 0073） | 已实现通用 Consent 与声明方绑定 | 二 | 新的权威同意主体；评测显示写入指令不可靠 | 方向修订见 0073 | |
 | [0023](0023-memory-write-gate.md) | Memory 写入闸门 | 已修订（2026-11-14；0073、0075） | 已实现 | 二 | 多语言业务线；误报漏报越过阈值 | 来源绑定见 0075 | |
 | [0024](0024-one-connection-per-host-app.md) | 每个 HostApp 一条 Connection | 已修订（2026-11-14；2026-11-29 补流代次与终端确认见 0073） | 已实现 | 二 | 媒体之外仍需第二条长连接 | — | |
 | [0025](0025-questions-as-calls-routed-to-the-user.md) | 提问是路由到用户的调用 | accepted（2026-11-29 方向修订：L0 泛化为通用结构化交互原语，见 0073） | 已实现 | 二 | 需他人回答；需富交互 | 方向修订见 0073 | |

@@ -16,6 +16,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
+	"yanshi/internal/consent"
 	"yanshi/internal/effect"
 	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
@@ -267,7 +268,7 @@ func TestDelegationUsesParentApproval(t *testing.T) {
 }
 
 func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
-	for _, constraint := range []string{"none", "destination", "retention", "a2a"} {
+	for _, constraint := range []string{"none", "destination", "retention", "a2a", "consent-origin"} {
 		t.Run(constraint, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(100, 0))
@@ -275,6 +276,23 @@ func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
 			parent, err := core.Service.Load(ctx, inv.GetSessionId())
 			if err != nil {
 				t.Fatal(err)
+			}
+			if constraint == "consent-origin" {
+				line, user := parent.Created.GetBusinessLine(), parent.Created.GetEndUser()
+				for _, owner := range []string{line, "another"} {
+					if err := core.Stores.Consents.Put(ctx, owner, user, consent.Kind("medical"), clk.Now()); err != nil {
+						t.Fatal(err)
+					}
+				}
+				env := session.TaintEnvelope(parent, policy.DeclareConsentLabels([]string{"consent:medical"}, line))
+				if err := core.Store.Commit(ctx, parent, &v1.Event{Envelope: env, Payload: &v1.Event_Steered{Steered: &v1.Steered{
+					RunId: inv.GetRunId(), Input: model.TextBlocks("补充说明"),
+				}}}); err != nil {
+					t.Fatal(err)
+				}
+				if origins := parent.SessionTaintContext().ConsentOrigins; len(origins) != 1 || origins[0].BusinessLine != line {
+					t.Fatalf("父级同意来源 %v", origins)
+				}
 			}
 			if err := core.Store.Commit(ctx, parent, &v1.Event{Payload: &v1.Event_ToolCallStarted{ToolCallStarted: &v1.ToolCallStarted{
 				RunId: inv.GetRunId(), Attempt: 1, CallId: inv.GetCallId(), NodeId: delegation.NodeID(cid), Deadline: inv.GetDeadline(),
@@ -296,6 +314,8 @@ func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
 				taint.ExpiresAt = clk.Now().Add(time.Minute)
 			case "a2a":
 				taint.Labels = []string{policy.NoThirdPartyA2A}
+			case "consent-origin":
+				taint = policy.DeclareConsentLabels([]string{"consent:medical"}, "another")
 			}
 			rid := child.Delegated
 			if err := core.Store.Commit(ctx, child,
@@ -307,6 +327,14 @@ func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
 			); err != nil {
 				t.Fatal(err)
 			}
+			if constraint == "consent-origin" {
+				req := child.DisclosureRequest(policy.ExitReplyArtifact, parent.SessionID)
+				req.Local = true
+				decision, err := core.Service.Policy.AuthorizeDisclosure(ctx, req)
+				if err != nil || decision.Decision != policy.Allow || len(decision.ConsentOrigins) != 2 {
+					t.Fatalf("子级披露应独立获准，并有两个同意来源 %+v，%v", decision, err)
+				}
+			}
 			if err := core.Delegator.Report(ctx, child); err != nil {
 				t.Fatal(err)
 			}
@@ -316,7 +344,7 @@ func TestDelegationReportKeepsChildDisclosureRestrictions(t *testing.T) {
 			}
 			res := parent.History[len(parent.History)-1].GetToolResult()
 			want := "子任务结果"
-			blocked := constraint == "destination" || constraint == "retention"
+			blocked := constraint != "none" && constraint != "a2a"
 			if blocked {
 				want = policy.ErrDenied.Error()
 			}

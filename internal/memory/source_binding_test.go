@@ -16,6 +16,7 @@ import (
 )
 
 func TestVerifySourceWrite(t *testing.T) {
+	verifier := SourceVerifier{Classify: func(category Category, _ string) ([]string, bool) { return nil, category == "preference" }}
 	const source = "  我喜欢无糖茶。\n"
 	const runID = "run"
 	sourceEvent := func() *v1.Event {
@@ -102,7 +103,10 @@ func TestVerifySourceWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			store := &session.Store{Log: log}
-			_, digest, err := VerifySourceWrite(ctx, store, st, w)
+			if _, _, err := (SourceVerifier{}).VerifySourceWrite(ctx, store, st, w); !errors.Is(err, policy.ErrDenied) {
+				t.Fatalf("source binding without classifier: %v", err)
+			}
+			_, digest, err := verifier.VerifySourceWrite(ctx, store, st, w)
 			if !tc.allow {
 				if !errors.Is(err, policy.ErrDenied) {
 					t.Fatalf("invalid binding: %v", err)
@@ -114,7 +118,7 @@ func TestVerifySourceWrite(t *testing.T) {
 			}
 			w.Digest = digest
 			w.CommandID = "another command"
-			if _, _, err := VerifySourceWrite(ctx, store, st, w); !errors.Is(err, policy.ErrDenied) {
+			if _, _, err := verifier.VerifySourceWrite(ctx, store, st, w); !errors.Is(err, policy.ErrDenied) {
 				t.Fatalf("reused digest on another command: %v", err)
 			}
 		})

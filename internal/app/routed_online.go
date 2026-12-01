@@ -506,6 +506,26 @@ func (x routedMemories) Delete(ctx context.Context, endUser, id string) error {
 	return s.Memories.Delete(ctx, endUser, id)
 }
 
+func (x routedMemories) ForgetChain(ctx context.Context, businessLine, endUser, id string) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, endUser)
+	if err != nil {
+		return err
+	}
+	return s.Memories.ForgetChain(ctx, businessLine, endUser, id)
+}
+
+func (x routedMemories) EraseCategory(ctx context.Context, businessLine, endUser string, category memory.Category) (int, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, endUser)
+	if err != nil {
+		return 0, err
+	}
+	return s.Memories.EraseCategory(ctx, businessLine, endUser, category)
+}
+
 func (x routedMemories) Count(ctx context.Context, businessLine, endUser string, at time.Time) (int, error) {
 	ctx, cancel := x.r.attempt(ctx)
 	defer cancel()
@@ -596,6 +616,16 @@ func (x routedMemories) Accesses(ctx context.Context, endUser, owner string, sin
 	return s.Memories.Accesses(ctx, endUser, owner, since, limit)
 }
 
+func (x routedMemories) InternalAccesses(ctx context.Context, endUser, owner string, since time.Time, limit int) ([]memory.Access, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, endUser)
+	if err != nil {
+		return nil, err
+	}
+	return s.Memories.InternalAccesses(ctx, endUser, owner, since, limit)
+}
+
 func (x routedMemories) Put(ctx context.Context, m *memory.Memory, vec *memory.Vector) error {
 	ctx, cancel := x.r.attempt(ctx)
 	defer cancel()
@@ -604,6 +634,36 @@ func (x routedMemories) Put(ctx context.Context, m *memory.Memory, vec *memory.V
 		return err
 	}
 	return s.Memories.Put(ctx, m, vec)
+}
+
+func (x routedMemories) Insert(ctx context.Context, m *memory.Memory, vec *memory.Vector) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, m.EndUser)
+	if err != nil {
+		return err
+	}
+	return s.Memories.Insert(ctx, m, vec)
+}
+
+func (x routedMemories) PutReplacing(ctx context.Context, m *memory.Memory, vec *memory.Vector, old *memory.Memory, at time.Time) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, m.EndUser)
+	if err != nil {
+		return err
+	}
+	return s.Memories.PutReplacing(ctx, m, vec, old, at)
+}
+
+func (x routedMemories) ReplaceWithExisting(ctx context.Context, old, replacement *memory.Memory, at time.Time) error {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, replacement.EndUser)
+	if err != nil {
+		return err
+	}
+	return s.Memories.ReplaceWithExisting(ctx, old, replacement, at)
 }
 
 type routedGrants struct{ r *storeRouter }

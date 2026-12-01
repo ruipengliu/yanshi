@@ -1,12 +1,12 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
 
 	"yanshi/internal/consent"
-	"yanshi/internal/memory"
 	"yanshi/internal/service"
 )
 
@@ -25,9 +25,7 @@ func (s *Server) putConsent(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, status)
 }
 
-// deleteConsent 撤回同意，健康同意可通过 purge=true 一并删除该用户在本业务线的健康 Memory。
-// 先撤回，再删除。
-// 删除之后不会再有本进程的新写入（其他进程至多 consent.CacheTTL 后停止写入）。
+// deleteConsent 先落权威撤回屏障，再按登记的清除承诺处理 purge=true。
 func (s *Server) deleteConsent(w http.ResponseWriter, r *http.Request) {
 	bl, ok := s.consentBusinessLine(w, r)
 	if !ok {
@@ -42,21 +40,25 @@ func (s *Server) deleteConsent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	eu, kind := r.PathValue("id"), consent.Kind(r.PathValue("kind"))
-	if purge && kind != consent.Health {
-		s.fail(w, fmt.Errorf("%w: purge is only supported for health consent", service.ErrInvalid))
-		return
-	}
-	if purge && s.Memory == nil {
-		s.fail(w, fmt.Errorf("%w: memory is not configured", service.ErrInvalid))
-		return
+	var erase func(context.Context, string, string) (int, error)
+	if purge {
+		if s.Memory == nil {
+			s.fail(w, fmt.Errorf("%w: memory is not configured", service.ErrInvalid))
+			return
+		}
+		erase = s.Memory.ConsentPurger(kind)
+		if erase == nil {
+			s.fail(w, fmt.Errorf("%w: purge is not supported for consent kind %q", service.ErrInvalid, kind))
+			return
+		}
 	}
 	status, err := s.Service.DeleteConsent(r.Context(), bl, eu, kind)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	if purge {
-		n, err := s.Memory.ForgetCategory(r.Context(), bl, eu, memory.Health)
+	if erase != nil {
+		n, err := erase(r.Context(), bl, eu)
 		if err != nil {
 			s.fail(w, err)
 			return

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
 	"yanshi/internal/call"
@@ -31,6 +32,7 @@ import (
 	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/callorch"
 	l1capture "yanshi/internal/l1/capture"
+	l1memory "yanshi/internal/l1/memory"
 	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/l1/readaloud"
 	"yanshi/internal/l1/stdloop"
@@ -147,7 +149,7 @@ type Options struct {
 	// IdentityDomain 返回业务线声明的 EndUser 身份域与是否已登记（ADR-0064）；domain 为空表示独占身份域。
 	// nil 表示不做身份域检查（-auth none 开发模式、评测与模拟测试）。
 	IdentityDomain func(businessLine string) (domain string, known bool)
-	Embedder       memory.Embedder
+	Embedder       l1memory.Embedder
 	EmbedModel     string
 	// Live 是本进程的增量总线，LiveEndpoint 是供其他进程拉取增量的内部地址（ADR-0013）。
 	Live         live.Bus
@@ -169,7 +171,7 @@ type Core struct {
 	Store     *session.Store
 	Artifacts *artifact.Service
 	Hub       *node.Hub
-	Memory    *memory.Service
+	Memory    *memorycompat.Component
 	Catalog   *capability.Catalog
 	Delegator *delegation.Delegator
 	// Dispatch 是 Worker 的派发链：委托 → 沙箱 → 设备（node.Hub）。
@@ -241,11 +243,10 @@ func NewCore(stores Stores, opts Options) *Core {
 			Logger: opts.Logger}
 	}
 	// Memory（docs/design/m4-memory-grant.md）：Agent 通过能力读写，Run 开始时召回。
-	c.Memory = &memory.Service{Store: stores.Memories, Grants: stores.Grants, Deletions: stores.Deletions, Clock: opts.Clock,
-		IDs: opts.IDs("mem"), Embedder: opts.Embedder, EmbedModel: opts.EmbedModel, IdentityDomain: opts.IdentityDomain}
-	if opts.HealthAllowed != nil {
-		c.Memory.Health = c.healthAllowed
-	}
+	c.Memory = memorycompat.New(&memory.Authority{Store: stores.Memories, Grants: stores.Grants, Deletions: stores.Deletions,
+		Clock: opts.Clock, IDs: opts.IDs("mem"), IdentityDomain: opts.IdentityDomain},
+		&l1memory.Service{Clock: opts.Clock, Embedder: opts.Embedder, EmbedModel: opts.EmbedModel})
+	c.Memory.Health = c.healthAllowed
 	local := opts.Local
 	if local == nil {
 		local = []capability.Capability{capability.ClockNow(opts.Clock), card.New(c.Artifacts.Meta)}
@@ -278,8 +279,14 @@ func NewCore(stores Stores, opts Options) *Core {
 		RevocationChecker:    opts.Revocations,
 		ExecutionTransaction: opts.ExecutionTransaction, EffectApproval: opts.EffectApproval, ResolveEffect: opts.ResolveEffect,
 		Deletions: stores.Deletions, Janitor: stores.JanitorQueue, CallPresence: stores.Presence, Quotas: opts.Quotas, Tiers: tiers, Moderator: moderator, Artifacts: c.Artifacts,
-		Consents: consents, HealthEnabled: opts.HealthAllowed, SessionKeySecret: opts.SessionKeySecret, Tracer: opts.Tracer}
-	evaluator := &policy.Evaluator{Consents: disclosureConsents{Store: stores.Consents, healthAllowed: opts.HealthAllowed, healthEveryone: opts.HealthEveryone},
+		Consents: consents, HealthEnabled: opts.HealthAllowed, SourceWrite: memory.SourceVerifier{Classify: l1memory.SourceLabels}, SessionKeySecret: opts.SessionKeySecret, Tracer: opts.Tracer}
+	c.Service.ConsentEnabled = func(bl string, kind consent.Kind) bool {
+		return kind != l1memory.HealthConsent || c.Service.HealthEnabled != nil && c.Service.HealthEnabled(bl)
+	}
+	evaluator := &policy.Evaluator{Consents: disclosureConsents{Store: stores.Consents, enabled: c.Service.ConsentEnabled,
+		synthetic: func(bl string, kind consent.Kind) bool {
+			return opts.HealthEveryone && kind == l1memory.HealthConsent && c.Service.ConsentEnabled(bl, kind)
+		}},
 		Clock: opts.Clock, Hooks: opts.DisclosureHooks, CheckMemorySource: c.checkMemoryDisclosureSource,
 		CheckContext: func(ctx context.Context) error { return pg.CheckPool(ctx, nil) }}
 	if stores.ArtifactMeta != nil {
@@ -379,15 +386,7 @@ func NewCore(stores Stores, opts Options) *Core {
 			}
 			return c.Hub.DeleteEndUser(ctx, bl, eu)
 		}},
-		lifecycle.EndUserHolder{Name: "memory", Delete: func(ctx context.Context, bl, eu string) error {
-			if c.Memory.Store != nil {
-				return c.Memory.DeleteEndUser(ctx, bl, eu)
-			}
-			if c.Memory.Grants != nil {
-				return c.Memory.Grants.DeleteBusinessLine(ctx, eu, bl)
-			}
-			return nil
-		}},
+		lifecycle.EndUserHolder{Name: "memory", Delete: c.Memory.Authority.DeleteEndUser},
 		lifecycle.EndUserHolder{Name: "usage", Delete: func(ctx context.Context, bl, eu string) error {
 			if c.Stores.Usage == nil {
 				return nil
@@ -457,7 +456,7 @@ func NewCore(stores Stores, opts Options) *Core {
 			c.LoopModels.Access = opts.DefinitionAccess
 		}
 	}
-	local = append(append([]capability.Capability{}, local...), memory.Capabilities(c.Memory)...)
+	local = append(append([]capability.Capability{}, local...), c.Memory.Capabilities()...)
 	c.Catalog.Local = capability.NewRegistry(append(local, c.Service.ScheduleCapability())...)
 	c.Delegator.Service = c.Service
 	// 设备结果经 Service 写入：调用已转入后台时，结果是一条输入（ADR-0035）。
@@ -466,11 +465,11 @@ func NewCore(stores Stores, opts Options) *Core {
 	return c
 }
 
-// disclosureConsents 将健康配置约束应用到权威读，写入口仍由 Service 管理。
+// disclosureConsents 对权威读应用已登记的业务线约束。
 type disclosureConsents struct {
 	consent.Store
-	healthAllowed  func(string) bool
-	healthEveryone bool
+	enabled   func(string, consent.Kind) bool
+	synthetic func(string, consent.Kind) bool
 }
 
 func (s disclosureConsents) Get(ctx context.Context, bl, eu string, kind consent.Kind) (time.Time, error) {
@@ -481,13 +480,11 @@ func (s disclosureConsents) GetAuthoritative(ctx context.Context, bl, eu string,
 	if err := ctx.Err(); err != nil {
 		return time.Time{}, err
 	}
-	if kind == consent.Health {
-		if s.healthAllowed == nil || !s.healthAllowed(bl) {
-			return time.Time{}, nil
-		}
-		if s.healthEveryone {
-			return time.Unix(0, 0), nil
-		}
+	if !s.enabled(bl, kind) {
+		return time.Time{}, nil
+	}
+	if s.IsSyntheticConsent(bl, kind) {
+		return time.Unix(0, 0), nil
 	}
 	if s.Store == nil {
 		return time.Time{}, nil
@@ -496,13 +493,13 @@ func (s disclosureConsents) GetAuthoritative(ctx context.Context, bl, eu string,
 }
 
 func (s disclosureConsents) IsSyntheticConsent(bl string, kind consent.Kind) bool {
-	return kind == consent.Health && s.healthEveryone && s.healthAllowed != nil && s.healthAllowed(bl)
+	return s.synthetic(bl, kind)
 }
 
 // healthAllowed 是 Memory 的健康信息闸门（ADR-0022 修订）：业务线开启，且该 EndUser 已同意（或开发模式与评测视为都已同意）。
 // 每次披露都经当前 Service 权威复核，撤回须跨进程立即生效。
 func (c *Core) healthAllowed(ctx context.Context, businessLine, endUser string) (bool, error) {
-	if c.opts.HealthAllowed == nil || !c.opts.HealthAllowed(businessLine) {
+	if !c.Service.ConsentEnabled(businessLine, l1memory.HealthConsent) {
 		return false, nil
 	}
 	if c.opts.HealthEveryone {
@@ -512,17 +509,17 @@ func (c *Core) healthAllowed(ctx context.Context, businessLine, endUser string) 
 		return false, nil
 	}
 	if c.Service.Deletions != nil {
-		at, err := c.Service.GetAuthoritativeConsent(ctx, businessLine, endUser, consent.Health)
+		at, err := c.Service.GetAuthoritativeConsent(ctx, businessLine, endUser, l1memory.HealthConsent)
 		return err == nil && !at.IsZero(), err
 	}
-	at, err := consent.GetAuthoritative(ctx, c.Service.Consents, businessLine, endUser, consent.Health)
+	at, err := consent.GetAuthoritative(ctx, c.Service.Consents, businessLine, endUser, l1memory.HealthConsent)
 	if err != nil || at.IsZero() {
 		return false, err
 	}
 	if c.Service.Revocations != nil {
 		checker := revocation.Checker{Store: c.Service.Revocations}
 		revoked, _, err := checker.IsRevoked(ctx, businessLine, endUser, []summary.SourceVersion{{
-			Kind: "consent", ID: string(consent.Health), Epoch: uint64(max(0, at.UnixMicro())),
+			Kind: "consent", ID: string(l1memory.HealthConsent), Epoch: uint64(max(0, at.UnixMicro())),
 		}})
 		return err == nil && !revoked, err
 	}
@@ -550,7 +547,7 @@ func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.Idle
 		},
 		Policy: c.Service.Policy, CurrentCapabilityScope: c.Service.CurrentCapabilityScope,
 		Catalog: c.Catalog, Dispatch: c.Dispatch, Delegation: c.Delegator, InjectionCheck: c.opts.InjectionCheck,
-		Artifacts: c.Artifacts, Memory: c.Memory, Live: c.opts.Live, LiveEndpoint: c.opts.LiveEndpoint, Logger: c.opts.Logger,
+		Artifacts: c.Artifacts, Memory: c.Memory.Policy, MemoryAuthority: c.Memory.Authority, SourceWrite: c.Service.SourceWrite, Live: c.opts.Live, LiveEndpoint: c.opts.LiveEndpoint, Logger: c.opts.Logger,
 		Tracer:   c.opts.Tracer,
 		LeaseTTL: c.opts.LeaseTTL, Heartbeat: c.opts.LeaseTTL / 3, Idle: idle, Pool: pool,
 		Meter: c.opts.Meter, Quotas: c.opts.Quotas, Moderator: c.Service.Moderator,
@@ -637,30 +634,7 @@ func (c *Core) checkArtifactDisclosureSource(ctx context.Context, _, _ string, s
 }
 
 func (c *Core) checkMemoryDisclosureSource(ctx context.Context, bl, eu string, src summary.SourceVersion) (bool, string, error) {
-	if c.Memory.Store == nil {
-		return true, "source_erased", nil
-	}
-	m, err := c.Memory.Store.Get(ctx, eu, src.ID)
-	if errors.Is(err, memory.ErrNotFound) || (err == nil && (m == nil || m.BusinessLine != bl || m.EndUser != eu)) {
-		return true, "source_erased", nil
-	}
-	if err != nil {
-		return false, "", err
-	}
-	reader := src.VersionRef
-	if reader == "" || reader == bl {
-		return false, "", nil
-	}
-	scopes, err := c.Memory.Scopes(ctx, eu, reader, c.opts.Clock.Now())
-	if err != nil {
-		return false, "", err
-	}
-	for _, scope := range scopes {
-		if scope.BusinessLine == bl && slices.Contains(scope.Categories, m.Category) {
-			return false, "", nil
-		}
-	}
-	return true, "memory_grant_withdrawn", nil
+	return c.Memory.Authority.CheckSource(ctx, bl, eu, src)
 }
 
 type disclosureEffects struct {

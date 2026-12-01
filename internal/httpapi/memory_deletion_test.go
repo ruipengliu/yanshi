@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
-	"yanshi/internal/memory"
 )
 
 // 删除记录而非已清空的投影提供授权依据；拒绝访问时不能顺带清掉保留的 Memory。

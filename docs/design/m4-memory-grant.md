@@ -1,10 +1,8 @@
 # M4 Memory 与 Grant
 
-> 状态：已实现（当前代码基线）· **目标架构演进方向见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)（2026-11-29）** · 依赖：ADR-0003、[Session 生命周期](./m2-session-lifecycle.md)（ADR-0015）、[鉴权](./auth.md) · ADR-0016
+> 状态：已实现。依赖 [Session 生命周期](./m2-session-lifecycle.md)（ADR-0015）、[鉴权](./auth.md)、ADR-0003 与 ADR-0016。
 >
-> **架构方向调整（2026-11-29，以 ADR-0073 为准）**：
-> - **L0 保留职责**：跨业务线隔离与同身份域 Grant（ADR-0064）、按 EndUser 单独同意（Consent，泛化为不绑定具体业务分类的通用 `data_labels` 门控）、受管访问审计、基于 `provenance`/`data_labels` 的安全出口约束以及“先封访问再追踪清除”（含清除证据边界）。
-> - **迁至 L1/L2 的部分**：下文 §2 的固定 6 类 Schema、§3/§5 的 `memory_save`/`memory_forget`/`memory_search`、Dice 0.85 去重、健康词表与二元组启发式、Run 自动召回拼接上下文、以及 §11 的 `superseded_by`/`valid_until` 冲突消解均属**迁移前代码基线**，目标架构下全部归 L1/L2 业务演进。
+> 入口 A 默认装配 `internal/l1/memory`。该组件负责六类 Schema、工具参数与文案、健康词表、Dice 去重、替换历史、有效期和召回排序。L0 提供同身份域 Grant、权威 Consent、访问审计、来源绑定核验与先封读再清除的契约。见 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)。
 
 ## 1. 目标
 
@@ -22,7 +20,7 @@
 ```
 Memory {
   id, business_line (所有者), end_user,
-  category,              // 见下表，平台固定
+  category,              // 见下表，入口 A 兼容 Schema
   content,               // 一句自然语言陈述，如"偏好简洁的回答"
   source_session, source_call,   // 由哪个 Session 的哪次调用写入
   created_at, updated_at,
@@ -42,17 +40,19 @@ Memory {
 **健康信息按业务线开启、按 EndUser 单独同意（ADR-0022 及其 2026-11-19 修订）**。过敏、饮食禁忌、慢性病与用药关系到安全，助手应当记住；但它们属于敏感个人信息，按个人信息保护的要求需要用户的单独同意，并允许撤回。业务线在配置中声明 `memory: {health: true}`，表示它有取得单独同意的流程；每个 EndUser 同意后，业务线再以服务令牌登记：
 
 - `PUT /v1/end_users/{id}/consents/health` 登记同意，返回 `{kind, granted_at}`；`granted_at` 是平台侧可出示的同意记录，重复登记保留最初的时间。业务线未开启时 400，用户令牌 403。`DELETE` 撤回，`?purge=true` 一并删除该用户在本业务线的健康 Memory（连同被它们取代的、以别的类别记下的同一件事），返回删除条数。
-- 存储同档位（[M7](./m7-kernel-primitives.md) §8）：表 `end_user_consents(business_line, end_user, kind, granted_at)`，主键 `(business_line, end_user, kind)`，分片键为 EndUser；`kind` 目前只有 `health`，为将来的敏感类别留位置。登记"先查、后复查"EndUser 删除屏障，注销账号时删除（`Service.DeleteEndUser` 的固定清理路径与 Janitor 的到期再清理）。实现在 `internal/consent`（一致性套件 `consenttest`）。
+- 存储同档位（[M7](./m7-kernel-primitives.md) §8）：表 `end_user_consents(business_line, end_user, kind, granted_at)`，主键 `(business_line, end_user, kind)`，分片键为 EndUser；`kind` 是通用标识。入口 A 的 Memory 注册 `health` 的业务线开关与清除回调。登记"先查、后复查"EndUser 删除屏障，注销账号时删除（`Service.DeleteEndUser` 的固定清理路径与 Janitor 的到期再清理）。实现在 `internal/consent`（一致性套件 `consenttest`）。
 - `source_revocations` 是按 EndUser 查询的权威撤回屏障。写入撤回版本后，跨进程的后续记忆读写与披露立即据此失效，授权放行无正向 TTL 缓存。`purge` 先撤回、再删除。见 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)。
-- 健康信息可用，当且仅当业务线开启且该 EndUser 已登记同意（`app.Core` 组合为 `memory.Service.Health`）。不可用时写入 `health` 类别被拒绝（工具返回原因，助手告诉用户无法记住；业务线未开启与该用户未同意给模型看的原因相同）；召回与检索也不包含该类别。只有健康信息的写入才读同意记录；预检查（`Check`）读不到同意记录时不下结论，由写入时再判断，读失败即写入失败。
-- **按内容认定，不只看类别。** 类别是模型自报的：家人的血压写成 `relationship` 曾绕过同意。内容中出现健康信息用词（`internal/memory/health.go`：过敏、血压、用药、失眠、焦虑、怀孕等）时，不论关于谁，都只能写入 `health`：未开启的业务线一律拒绝，并告诉 Agent 不要换个类别或说法；开启的业务线要求改用 `health` 重写。用词只收几乎只指身心健康的（不收"医生""感冒""压力"），宁可漏掉也不误伤；换个说法的健康信息仍靠写入指令。这是只收紧的规则，判断在写入时做、不回溯已有的记忆；同一件事之前以别的类别记下的，改写为 `health` 时不按重复处理，新的照常写入、旧的失效（§11）。这些检查不依赖存储（`memory.Service.Check`），Worker 在审批与写入闸门之前先做（[M0](./m0-core-primitives.md) §4）：注定被拒绝的写入不让用户批准一次无用的调用，后台整理也不因此挂起。
+- `consent:<kind>` 的声明方在混读前绑定。兼容 Memory 行的 `category` 和 `business_line` 持久确定原始类型与声明方。L0 写入闸门拒绝该表示无法还原的标签或其他业务线的声明。召回、调用结果与继承信封持久记录 `kernel.inherited_disclosure` v2 中的 `consent_origins`（`kind`、`business_line`）。混读只合并已有约束，读取方的同意不能替代原声明方的同意。旧日志中的健康来源元数据与无信封的召回事件继续可回放。
+- 回放没有 v2 来源的交互响应时，按 Session 已验证的业务线绑定其单独同意标签。响应中的自报业务线标签不改变该声明方。
+- 健康信息可用，当且仅当业务线开启且该 EndUser 已登记同意（装配层注册到 `memory.Authority`）。不可用时写入 `health` 类别被拒绝（工具返回原因，助手告诉用户无法记住；业务线未开启与该用户未同意给模型看的原因相同）；召回与检索也不包含该类别。只有健康信息的写入才读同意记录；预检查（`Check`）读不到同意记录时不下结论，由写入时再判断，读失败即写入失败。
+- **按内容认定，不只看类别。** 类别是模型自报的：家人的血压写成 `relationship` 曾绕过同意。内容中出现健康信息用词（`internal/l1/memory/health.go`：过敏、血压、用药、失眠、焦虑、怀孕等）时，不论关于谁，都只能写入 `health`：未开启的业务线一律拒绝，并告诉 Agent 不要换个类别或说法；开启的业务线要求改用 `health` 重写。用词只收几乎只指身心健康的（不收"医生""感冒""压力"），宁可漏掉也不误伤；换个说法的健康信息仍靠写入指令。这是只收紧的规则，判断在写入时做、不回溯已有的记忆；同一件事之前以别的类别记下的，改写为 `health` 时不按重复处理，新的照常写入、旧的失效（§11）。这些检查不依赖存储（`memory.Service.Check`），Worker 在审批与写入闸门之前先做（[M0](./m0-core-primitives.md) §4）：注定被拒绝的写入不让用户批准一次无用的调用，后台整理也不因此挂起。
 - 跨业务线读取时，只有写入方业务线已开启、且已为该 EndUser 登记同意，健康信息才能经 Grant 被读取——即使用户授权了 `health` 类别。读取方业务线自己是否开启不影响。
 - 关闭开关或撤回同意后，已有的健康信息不再被召回或检索，但默认不删除（用户可能暂时撤回、之后重新同意）；它们仍可经 `GET /v1/memories` 列出与删除，或撤回时带 `?purge=true` 一并删除。
 - `-auth none` 的开发模式与评测视为业务线已开启、所有 EndUser 都已同意（`app.Options.HealthEveryone`）：没有业务线服务端来登记。
 
 **其他敏感个人信息不存储**（金融账户、身份证件、精确位置、未成年人信息等）：写入指令中明确禁止，证件号与银行卡号由平台直接拒绝。
 
-类别是平台固定的分类，原因有两个：一是授权可以按类别进行（§4）；二是 EndUser 在界面上能看懂"允许 B 读取你在 A 中的偏好"。
+入口 A 的兼容分类供 Grant 与用户界面使用，原因有两个：一是授权可以按类别进行（§4）；二是 EndUser 在界面上能看懂"允许 B 读取你在 A 中的偏好"。
 
 ## 3. 写入与读取
 
@@ -66,7 +66,7 @@ Agent 通过进程内的能力写入和删除 Memory（能力名用单下划线�
 Agent 能否写入由能力白名单中是否包含 `memory_save` 决定，与其他能力一致；AgentDef 的 `memory.recall` 配置召回条数。
 
 - 写入是调用，所以天然记录在日志里（`ToolCallStarted` / `ToolResult`）：何时、因为哪句话写了什么，都可以审计。
-- Memory ID 由真实 EndUser、业务线、来源 Session 与完整 `call_id` 的确定性摘要派生，并嵌 EndUser 槽位；无调用 ID 时随机生成。重试先按真实 EndUser 查旧 `mem_<call_id>`，再查新 ID，幂等命中须核对完整归属（ADR-0051 C3b）。原相似内容去重规则不变。
+- Memory ID 由真实 EndUser、业务线、来源 Session 与完整 `call_id` 的确定性摘要派生，并嵌 EndUser 槽位。无调用 ID 时随机生成。受管新建只插入，遇到同 ID 时回读核对完整归属、类别与正文（ADR-0051 C3b）。同一调用的同内容重试返回原记录，原记录已被替换时返回冲突。
 - **几乎相同的不再写入**：同一 EndUser 与业务线中已有一条文本相似度（字符二元组的 Dice 系数）不低于 0.85、且号码与邮箱等字母数字串完全相同的 Memory 时，`memory_save` 不再写入，返回已有那条的 ID 并告诉 Agent"没有重复写入"；带 `replaces` 时仍把被替换的那条标为失效。不限于同一类别：同一句话归到另一个类别（"不吃香菜"写成 `health`）也是重复。同一信息可能被多次提取，重复的条目会占满上限、挤占召回。阈值只合并标点、空白与个别字的差别；"吃"与"不吃"、只差一位的号码都照常写入。合并后的事实只归属最早写入它的 Session：删除那个 Session 时它随之删除，即使之后的 Session 也提到过。
 - **写入后列出同类别的已有记忆**：新写入一条（没有 `replaces`）后，结果中列出同类别中最相近的至多 5 条已有记忆，并提示"如果刚记住的这条取代了其中某条，再调用一次 `memory_save`，content 不变，`replaces` 填旧的 ID"。这次调用命中上一条的去重，只把旧的那条标为失效。Agent 常常不先查就写（"搬到上海了"与"常住北京"并存），这是它看到旧记忆的最后机会，做法同 mem0 写入前检索相似记忆、再决定新增或更新。排序用文本相似度，不调用嵌入模型。
 
@@ -78,22 +78,22 @@ Agent 能否写入由能力白名单中是否包含 `memory_save` 决定，与�
 
 - L1 根据相似度查找唯一候选，并另记最终命令。模型看到的工具声明、转录和原调用参数保持原样。
 - 可引用的来源包括 `RunRequested` 或 `Steered` 的直接文本块、`ask_user` 的自由键入文本。首版排除跨 Run、界面上下文、后台结果、定时、委托、重答副本、通话、卡片、选项标签和旁听内容。带 `replaces`、`valid_until` 或未知字段的写入继续按整个 Session 裁决。
-- 最终 `content` 必须等于整块原文。内核核对字节与 SHA-256，保留能力和目的端上界、强制约束、最早到期与健康同意。调用开始和提案接受时固化命令摘要；写入、接管和派发从日志重验，并查询来源撤回和删除状态。
+- 最终 `content` 必须等于整块原文。内核核对字节与 SHA-256，保留能力和目的端上界、强制约束、最早到期与健康同意。调用开始和提案接受时固化命令摘要。Worker 和统一效果入口通过 L0 的 `SourceWriteVerifier` 重验原日志，使用装配时注册的分类策略叠加标签，再查询来源撤回和删除状态。
 - 已请求的审批继续走完；已开始的调用无法补请求审批。发现投毒后，业务线仍可用 `DELETE /v1/sessions/{id}/memories` 撤销该 Session 写入的记忆。
 
 ### 读取：Run 开始时自动召回，并记录为 Event
 
 Worker 开始每个 Run 时：
 
-1. 以本次输入为查询，从**本业务线的 Memory**加上**经 Grant 可读的其他业务线 Memory**中检索 top-k；
-2. 把结果作为 `MemoryRecalled{run_id, items: [{id, business_line, category, content}]}` 追加到日志；
+1. 用 L0 已绑定 Session、Run 和 EndUser 的读接口获取候选。L0 执行 Grant、Consent 与封读复查，并审计交给排序器的候选。L1 以本次输入排序并返回 top-k ID。
+2. L0 按候选 ID 与当前主体重新读取、鉴权并生成来源信封，再把权威正文作为 `MemoryRecalled{run_id, items: [{id, business_line, category, content}]}` 追加到日志。
 3. 组装上下文时，把**当前 Run** 的召回结果放进系统指令之后的一段"关于用户的已知信息"。之前 Run 的召回不进入上下文。
 
 为什么要记录为 Event：检索结果会随时间变化，只有记在日志里，接管、回放和评测看到的上下文才一致（ADR-0004）。它同时也是**访问记录**：EndUser 可以看到哪个业务线在什么时候用了哪些 Memory。
 
 另外提供 `memory_search{query, history?}` 供 Agent 主动查询，结果作为普通的调用结果记录；`history` 为 true 时包含失效与过期的（§11）。召回与检索都只含有效的 Memory，并注明记录日期。
 
-召回时还写入一条**访问索引**（Memory ID、读取方业务线、Session、时间，不含内容），供 `GET /v1/memories/access` 查询。访问索引在提交召回事件**之前**写入：宁可多记一次"可能被读取"，也不漏记。访问索引随 Memory 删除。
+L0 在受管正文交给排序器或工具前写入 `memory_internal_access` 审计（Memory ID、读取方业务线、Session、Run、时间）。最终召回单独写入 `memory_access`，供 `GET /v1/memories/access` 查询。
 
 ## 4. Grant
 
@@ -102,7 +102,7 @@ Grant { id, end_user, from_business_line, to_business_line, categories[], create
 ```
 
 - 授权粒度是**业务线对加类别**：EndUser 允许业务线 B 读取自己在业务线 A 中某些类别的 Memory。
-- **只在同身份域内创建与生效（ADR-0064）**：`from` 与 `to` 必须都已在业务线配置中登记，且声明了相同的非空 `identity_domain`；未声明身份域的业务线默认独占，不与任何其他业务线同域（即便另一方把 `identity_domain` 显式写成前者的业务线名）。判定放在 `memory.Service`，所有入口统一经过它；不满足时创建返回 400（错误只含业务线名），`Scopes`（召回与 `memory_search`）与 `ListGrants` 实时跳过配置变更后不再同域或未登记的旧授权，撤销（`RevokeGrant`）不受影响。`-auth none` 开发模式、评测与模拟测试不做身份域检查。
+- **只在同身份域内创建与生效（ADR-0064）**：`from` 与 `to` 必须都已在业务线配置中登记，且声明了相同的非空 `identity_domain`；未声明身份域的业务线默认独占，不与任何其他业务线同域（即便另一方把 `identity_domain` 显式写成前者的业务线名）。判定放在 L0 的 `memory.Authority`，所有入口统一经过它；不满足时创建返回 400（错误只含业务线名），`Scopes`（召回与 `memory_search`）与 `ListGrants` 实时跳过配置变更后不再同域或未登记的旧授权，撤销（`RevokeGrant`）不受影响。`-auth none` 开发模式、评测与模拟测试不做身份域检查。
 - **只能由 EndUser 本人创建**：需要用户令牌，并且令牌的业务线是 A 或 B 之一。具体由哪一侧的 App 发起授权界面，属于产品层的问题。
 - **撤销立即生效**：检索时实时检查 Grant，不做缓存。已经写入 B 侧日志的召回记录（`MemoryRecalled`）不会被删除，因为它们是 B 侧对话历史的一部分，随 B 侧 Session 的删除而删除。但它们不会进入之后的 Run：每个 Run 都重新召回，而之前 Run 的召回本来就不进入上下文（§3）。所以撤销最晚从下一个 Run 起生效，这一点会写进用户协议。
 - 授权只能读，不能写：B 写下的 Memory 永远归属 B。
@@ -125,6 +125,8 @@ Grant { id, end_user, from_business_line, to_business_line, categories[], create
 | `GET /v1/grants`、`POST /v1/grants`、`DELETE /v1/grants/{id}` | 仅用户令牌（本人） | 查看、创建、撤销授权 |
 | `GET /v1/memories/access?since=` | 用户：自己的 | 访问记录：哪个业务线在什么时候召回了哪些 Memory |
 
+旧访问接口只列入 Run 的最终召回。排序候选与工具读取的正文另记内部审计，随对应记忆清除。
+
 来源候选查询不要求 Session 仍存在：erasure 后 `SourceSession` 保持原值，业务线等删除完成后可以合并当天用过的所有工作 Session 查候选。重复来源不会重复返回结果，未知来源返回空集合。查询只含未被取代、未过期、未删除的 Memory，返回字段与普通列表相同，包含健康类别以便用户决定；它不通过 Grant 跨业务线读取。
 
 为避免普通列表默认 100 条的截断漏掉候选，此查询返回所有匹配项，不接受 `limit`、非空 `q`、非空 `category` 或 `history=true`，组合使用返回 400；空来源或超过 32 个参数同样返回 400。使用 `memory.Store.ListBySource`，内存与 PostgreSQL 语义一致，数据库按 EndUser 与 BusinessLine 过滤，复用 `memories_owner` 索引。
@@ -136,10 +138,13 @@ Grant { id, end_user, from_business_line, to_business_line, categories[], create
 - **按保留期到期删除 Session**（删除原因 `retention`）：由该 Session 写入的 Memory **保留**（ADR-0052）。到期清理不是用户的删除意图；旁听 Session 只保留 7 天，每晚整理时写下的偏好与沟通习惯不应随原话一起消失（[旁听](./captures.md) §9）。Memory 的登记为 `KeepOnRetention`（`app.SessionData`），该字段亦用于擦除原因；Janitor 按删除记录的原因跳过它；委托派生的子 Session 随父 Session 一起按保留期删除时同样保留。用户可以经 `GET /v1/memories` 列出与删除它们。
 - **擦除工作 Session**（`erasure`，ADR-0052）：同样保留既有 Memory，子 Session 同因删除；绝对期限 `delete_at` 到期则按 `retention` 删除。两种原因都不豁免迟到的新写入：`lifecycle.Recheck` 按新 Memory ID 撤回，不删除该 Session 的其他既有 Memory。
 - **删除已清理 Session 的来源 Memory**：`DELETE /v1/sessions/{id}/memories` 在 Session 已不存在时，允许同业务线的服务令牌按删除记录授权并幂等删除；用户令牌、没有删除记录或业务线不符仍返回 404。unrestricted 开发模式须带 `business_line`；仍存在的 Session 保持原有权限。删除按 `source_session` 访问 Memory，不依赖 Session 投影或 EndUser。
-- 访问记录保存在召回方的 Session 日志中，随该 Session 删除；另外有一张不含内容的访问索引（memory_id、业务线、时间），删除 Memory 时一起删除。
+- 召回事件随读取方 Session 删除。最终召回索引与内部读取审计均按 EndUser 分片，删除对应 Memory 时级联清除。
+
+数据集移交业务方后，L0 仍维护授权与擦除屏障，并登记负责清除的存储处理方。数据持有方按注销、来源 Session 删除与同意撤回的约定擦除正文、向量、索引以及派生副本，并返回清除证据。切换前后每个数据集只有一个写入主，读端按同一授权视图核对。当前兼容组件继续用既有存储与清理登记。
 
 ## 8. 测试
 
+- 双读对照在内存与 PG 校验授权拒绝、召回次序、历史与擦除结果。Worker 对照锁定模型请求中召回文本的字节内容和位置。
 - 一致性套件 `memorytest`：内存与 PG 实现；类别过滤、上限、按 Session 删除、按 EndUser 删除、Grant 生效与撤销。
 - **授权矩阵扩展**：新接口 × 调用方；另外有"跨业务线召回"矩阵：不同的 Grant 状态（无、有效、过期、已撤销、类别不符）× 召回结果。
 - 模拟测试：召回事件参与确定性回放；删除 Session 或注销账号后，Memory 也必须满足"删干净、不复活"的不变量。
@@ -174,14 +179,14 @@ Memory 与 Grant 存储（内存 / PostgreSQL + pgvector）、`Embedder`、召�
 | `superseded_by`、`superseded_at` | 被哪条 Memory、在何时取代。非空即"已失效"。 |
 | `valid_until` | 有效期的最后一天（当地日期），可空。过了这一天即"已过期"。 |
 
-- **替换只标记失效。** `memory_save{replaces}` 写入新的一条，把旧的标为被它取代，不删除。替换仍只限同类别。
+- **替换只标记失效。** `memory_save{replaces}` 仅允许同类别替换。新记录与旧记录的失效关系原子写入。兼容去重可以把同一事实从普通类别改记为健康类别，历史记录沿替换链继承更严的标签与同意要求。
 - **有效期由写入方给出。** `memory_save` 新增可选参数 `valid_until`（YYYY-MM-DD），用于带日期的计划与临时状态（"下周三出差"写到出差那天）。不写即长期有效。平台不推断有效期。
 - **有效的才参与召回与检索。** 召回（§3）、`memory_search`、去重与"写入后列出同类别的已有记忆"都只看有效的（没有失效、没有过期）。Grant 授出的也只有有效的。
 - **历史可以查。** `memory_search{query, history: true}` 同时返回失效与过期的，注明"（10-22 被 mem_x 取代）"或"（10-25 已过期）"，供回答"以前""上次"一类的问题。
 - **召回带上日期。** 召回与检索的每条都注明记录日期，如 `- [profile] 用户搬到上海了（mem_x，10-22 记）`，模型据此判断新旧。这是给模型看的文本，须有评测覆盖。
 - **上限只算有效的。** 每人每业务线 500 条（§5）只计有效的 Memory。
-- **历史有期限。** 失效满 180 天、过期满 30 天的 Memory 被清除。清除在同一 EndUser、同一业务线写入时顺带进行（一条 SQL、一个键，ADR-0028），不新增后台任务。
-- **删除照旧。** 用户要求忘记（`memory_forget`、`DELETE /v1/memories/{id}`）时删除这条，以及被它取代的整条链，"忘掉"包括它的历史。按 Session 删除、注销账号同样删除失效与过期的。按保留期删除 Session 时照旧保留（§7）。
+- **历史有期限。** 失效满 180 天、过期满 30 天的 Memory 在同一 EndUser、同一业务线写入时顺带清除（ADR-0028）。清除一条记录时一并删除其失效前驱，避免过期的敏感后继删除后残留曾以普通类别记录的正文。整链遗忘、类别擦除、保留期清扫与替换在存储内串行化。
+- **忘记整条链。** `memory_forget`、`DELETE /v1/memories/{id}` 与按同意类别擦除都在同一业务线和 EndUser 内跨类别清除替换链。按 Session 删除、注销账号同样删除失效与过期的记录。按保留期删除 Session 时照旧保留（§7）。
 - **用户能看到。** `GET /v1/memories` 默认只列有效的，`?history=true` 同时列出失效与过期的，带取代关系与日期。
 
 ### 存储
