@@ -19,6 +19,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"yanshi/internal/commandconfig"
+
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
@@ -67,7 +69,7 @@ func benchCmd(args []string) error {
 			followers: &followers, businessLine: "bench", endUser: fmt.Sprintf("bench-%d", i)}
 		if signing != nil {
 			u.businessLine = signing.BusinessLine
-			u.token = signer(signing, "yanshi", u.endUser, 24*time.Hour)
+			u.token = commandconfig.Signer(signing, "yanshi", u.endUser, 24*time.Hour)
 		}
 		u.cur.Store(int64(i))
 		return u

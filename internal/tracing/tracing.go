@@ -31,6 +31,9 @@ const (
 	FieldKind         = "kind"
 	FieldTurn         = "turn"
 	FieldDeltas       = "deltas"
+	FieldBizVersion   = "biz_version"
+	FieldExecEpoch    = "exec_epoch"
+	FieldEffectID     = "effect_id"
 	FieldFirstDelta   = "first_delta_ms"
 )
 
@@ -52,12 +55,20 @@ const (
 	LoopStep
 	LoopModel
 	LiveStream
+	ProposalCommit
+	EffectCommit
+	EffectDispatch
+	EffectReconcile
+	EffectReconcileAttempt
+	InteractionOpen
+	InteractionRespond
 )
 
 var names = [...]string{
 	"run.submit", "queue.claim", "run.attempt", "model.call", "model.admission", "run.end",
 	"tool.call", "node.deliver", "tool.result", "sandbox.exec", "sandbox.prepare", "sandbox.run",
-	"loop.step", "loop.model", "live.stream",
+	"loop.step", "loop.model", "live.stream", "proposal.commit", "effect.commit", "effect.dispatch", "effect.reconcile",
+	"effect.reconcile.attempt", "interaction.open", "interaction.respond",
 }
 
 type Outcome uint8
@@ -75,11 +86,12 @@ const (
 	Timeout
 	Dispatched
 	Backgrounded
+	NoEvidence
 )
 
 var outcomes = [...]string{
 	"ok", "done", "failed", "handoff", "suspended", "lost", "interrupted", "error", "canceled", "timeout",
-	"dispatched", "backgrounded",
+	"dispatched", "backgrounded", "no_evidence",
 }
 
 type ToolKind uint8
@@ -113,6 +125,10 @@ func Run(id string) Attribute     { return Attribute{slog.String(FieldRun, id)} 
 func Call(id string) Attribute    { return Attribute{slog.String(FieldCall, id)} }
 func Worker(id string) Attribute  { return Attribute{slog.String(FieldWorker, id)} }
 func Attempt(n uint32) Attribute  { return Attribute{slog.Uint64(FieldAttempt, uint64(n))} }
+
+func BizVersion(id string) Attribute { return Attribute{slog.String(FieldBizVersion, id)} }
+func ExecEpoch(n uint64) Attribute   { return Attribute{slog.Uint64(FieldExecEpoch, n)} }
+func EffectID(id string) Attribute   { return Attribute{slog.String(FieldEffectID, id)} }
 
 func Count(name CountName, n int) Attribute {
 	if int(name) < len(counts) {
@@ -224,7 +240,7 @@ func (s *Span) Child(name Name) *Span {
 	child.traceID, child.parent = s.traceID, nonzeroHex(s.id[:])
 	for _, attr := range s.attrs {
 		switch attr.Key {
-		case FieldSession, FieldRun, FieldAttempt, FieldCall, FieldWorker, FieldKind:
+		case FieldSession, FieldRun, FieldAttempt, FieldCall, FieldWorker, FieldKind, FieldBizVersion, FieldExecEpoch, FieldEffectID:
 			child.attrs = append(child.attrs, attr)
 		}
 	}

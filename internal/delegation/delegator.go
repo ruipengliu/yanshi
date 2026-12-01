@@ -159,9 +159,11 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v1.Invoke)
 		}
 		taint = policy.Merge(taint, policy.TaintContext{CapabilityScope: policy.IntersectCapabilityScope(current, childScope), RestrictCapabilities: true})
 	}
+	envelope := session.TaintEnvelope(parent, taint)
+	envelope.BizVersion = parent.CreatedEnvelope.GetBizVersion()
 	_, err = svc.Create(ctx, service.CreateRequest{
 		DeleteAt:  taint.ExpiresAt,
-		Envelope:  session.TaintEnvelope(parent, taint),
+		Envelope:  envelope,
 		TimeZone:  parent.Created.GetTimeZone(),
 		SessionID: child, BusinessLine: parent.Created.GetBusinessLine(), EndUser: parent.Created.GetEndUser(), Agent: inv.GetCapability(),
 		Parent: &v1.ParentRef{SessionId: inv.GetSessionId(), RunId: inv.GetRunId(), CallId: inv.GetCallId(), Ancestors: ancestors},

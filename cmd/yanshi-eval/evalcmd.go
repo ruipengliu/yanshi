@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"time"
 
+	"yanshi/internal/commandconfig"
+
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
@@ -35,7 +37,7 @@ func evalCmd(args []string) error {
 	fs := flag.NewFlagSet("eval", flag.ExitOnError)
 	suite := fs.String("suite", "evals", "评测用例目录")
 	agentDirs := fs.String("agents", "agents", "AgentDef 目录，多个目录以逗号分隔")
-	var loops headerFlags
+	var loops commandconfig.Pairs
 	fs.Var(&loops, "loop", "把外部循环接到正在运行的服务（名称=URL，可重复；ADR-0063）。AgentDef 指向未接上的循环的用例跳过")
 	loopEndpoint := fs.String("loop-endpoint-addr", eval.DefaultLoopEndpointAddr,
 		"评测模型端点的监听地址：外部服务把模型的 base URL 配成 http://<地址>/v1/loop、以每步请求的 step_token 为 API key")
@@ -45,10 +47,10 @@ func evalCmd(args []string) error {
 	trials := fs.Int("trials", 0, "覆盖每个用例的运行次数")
 	agentVersion := fs.String("agent-version", "", "评测该 AgentDef 版本而不是稳定版本（灰度前的评测门槛）")
 	modelOverride := fs.String("model", "", "替换被评测 AgentDef 与单次调用的模型（provider/model），用于比较模型")
-	judgeModel := fs.String("judge", envOr("YANSHI_JUDGE_MODEL", "codex/gpt-6.1-sol:high"), "评分模型（与被评测模型不同系列，ADR-0018）；codex/<模型>:<推理强度> 经本机已登录的 Codex CLI 调用")
+	judgeModel := fs.String("judge", commandconfig.EnvOr("YANSHI_JUDGE_MODEL", "codex/gpt-6.1-sol:high"), "评分模型（与被评测模型不同系列，ADR-0018）；codex/<模型>:<推理强度> 经本机已登录的 Codex CLI 调用")
 	embedModel := fs.String("embedding-model", os.Getenv("YANSHI_EMBEDDING_MODEL"), "Memory 检索用的嵌入模型")
 	// none 时跳过需要沙箱的用例；-sandbox-runtime / -sandbox k8s 用于在隔离运行时下评测（ADR-0053）。
-	sbx := addSandboxFlags(fs)
+	sbx := commandconfig.AddSandboxFlags(fs)
 	parallel := fs.Int("parallel", 4, "同时运行的次数")
 	baselinePath := fs.String("baseline", "", "基线文件；默认 <suite>/baselines/<被评测模型或 default>.json")
 	update := fs.Bool("update-baseline", false, "用本次结果更新基线（有意的效果变化，随代码提交）")
@@ -88,7 +90,7 @@ func evalCmd(args []string) error {
 		return fmt.Errorf("no cases match %q in %s", *caseGlob, *suite)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	gw := gateway(logger, defaultModelLimits, nil, nil)
+	gw := commandconfig.Gateway(logger, commandconfig.DefaultModelLimits, nil, nil)
 	// 评分模型经本机的 Codex CLI 调用（只用于评测，serve 不注册）。
 	gw.Register("codex", codex.Provider{})
 	cfg := eval.Config{Agents: agents, Oneshots: shots, OneshotVersion: *oneshotVersion, Model: gw, Judge: *judgeModel, EmbedModel: *embedModel,
@@ -101,23 +103,23 @@ func evalCmd(args []string) error {
 			}
 			fmt.Fprintf(os.Stderr, "%s %s #%d\n", mark, name, trial+1)
 		}}
-	if err := sbx.validate(); err != nil {
+	if err := sbx.Validate(); err != nil {
 		return err
 	}
-	if sbx.enabled() {
+	if sbx.Enabled() {
 		// k8s 打包的工作区放在评测自己的临时目录，评测结束即删除。
 		wsDir, err := os.MkdirTemp("", "yanshi-eval-ws-")
 		if err != nil {
 			return err
 		}
 		defer os.RemoveAll(wsDir)
-		if cfg.Sandbox, err = sbx.provider(context.Background(), fsblob.Store{Dir: wsDir}); err != nil {
+		if cfg.Sandbox, err = sbx.Provider(context.Background(), fsblob.Store{Dir: wsDir}); err != nil {
 			return fmt.Errorf("sandbox: %w", err)
 		}
 	}
 	// Call 用例（docs/design/m3-call.md §9）：实时语音模型与语音合成共用 VOLC_SPEECH_API_KEY，未设置时跳过。
 	if key := os.Getenv("VOLC_SPEECH_API_KEY"); key != "" {
-		cfg.Realtime = realtimeGateway(logger)
+		cfg.Realtime = commandconfig.RealtimeGateway(logger)
 		cfg.Speak = func(ctx context.Context, text string) ([]byte, error) { return volc.Synthesize(ctx, key, "", text) }
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -200,13 +202,13 @@ func exportCaseCmd(args []string) error {
 	server := fs.String("server", "http://127.0.0.1:8080", "yanshi 服务地址")
 	sid := fs.String("session", "", "Session ID")
 	name := fs.String("name", "exported", "用例名")
-	tf := addTokenFlags(fs)
+	tf := commandconfig.AddTokenFlags(fs)
 	_ = fs.Parse(args)
 	if *sid == "" {
 		return errors.New("-session is required")
 	}
 	// 导出由业务线服务端执行：-key 时签发服务令牌（不带 EndUser）。
-	token, _, err := tf.source("", "")
+	token, _, err := tf.Source("", "")
 	if err != nil {
 		return err
 	}

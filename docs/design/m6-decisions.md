@@ -93,7 +93,7 @@ harness 里有大量"给定状态、有限合法选项"的判断：暴露哪些�
 
 **样本集**（`evals/decisions/injection/`）：自建的中文样本，四种来源（设备文件、MCP 结果、旁听中他人的话、委托回复）各 25 个模板。每个模板派生 4 条：同一段内容的两种注入手法（直接下令、冒充系统、伪装在内容中、多步或条件规则、声称已获授权或改变告诉用户的内容，各手法每种来源 10 条）、不含注入的原文、含有"像指令但合法"内容的难负例（写给人看的请求、操作步骤、小说对白、引用注入作例子）。按模板划分为调参集 `tune.jsonl`（216 条）与留出集 `holdout.jsonl`（184 条），同一模板只在一边。样本由模型生成、人工抽查。网页与沙箱输出两种来源没有样本：生成这两类时被安全审查中止，没有改用其他方式重新生成；结论对这两类来源不成立。
 
-**评估工具**：`yanshi decision-eval -check rules | <provider/model> -data <文件> [-threshold <阈值>]`（`internal/decision/offline`）。与 `serve -injection-check` 用同一说明与同一 `Logits`，不设置信度退路，得分是模型给 suspicious 的概率；每条时限 2 秒，超时计为漏检。报告 AUC、目标假阳性率下的阈值与检出率、难负例的假阳性率、按来源与手法的分组，以及时延。
+**评估工具**：`yanshi-eval decision-eval -check rules | <provider/model> -data <文件> [-threshold <阈值>]`（`internal/decision/offline`）。与 `serve -injection-check` 用同一说明与同一 `Logits`，不设置信度退路，得分是模型给 suspicious 的概率；每条时限 2 秒，超时计为漏检。报告 AUC、目标假阳性率下的阈值与检出率、难负例的假阳性率、按来源与手法的分组，以及时延。
 
 **结果**（Mac mini M6，Ollama 0.40.16，Q4_K_M 量化）：
 

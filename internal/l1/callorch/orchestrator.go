@@ -12,6 +12,7 @@ import (
 	"yanshi/internal/call/callapi"
 	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/callhistory"
+	"yanshi/internal/metrics"
 	"yanshi/internal/moderation"
 	"yanshi/internal/realtime"
 )
@@ -27,6 +28,7 @@ func (o Orchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, error) 
 	if err != nil {
 		return callapi.MediaPlan{}, err
 	}
+	metrics.RecordLegacyPath(metrics.LegacyAgentDefCall)
 	return callapi.MediaPlan{Model: def.Call.Model, Config: realtime.Config{
 		Instructions: def.Call.Instructions, Voice: def.Call.Voice,
 		Tools: []realtime.Tool{runTaskTool}, History: callhistory.RecentTurns(view.History, view.Compaction),

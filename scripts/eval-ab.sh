@@ -4,7 +4,7 @@
 #
 #   scripts/eval-ab.sh <BASE> [EVAL_FLAGS...]
 #
-# BASE 为空时取基线记录的提交（yanshi eval-ab -print-base）。对照提交优先用 make eval-kernel，
+# BASE 为空时取基线记录的提交（yanshi-eval eval-ab -print-base）。对照提交优先用 make eval-kernel，
 # 对照提交的 Makefile 没有该目标时改用 make eval（旧提交只有一个评测目标）。两边各用自己的 Makefile、
 # AgentDef 与用例，EVAL_FLAGS 相同。消耗约两倍的 token 与时间：两边依次运行，并发与 make eval 相同。
 # 结果在 eval-results/ab-<时间>/：base/、current/ 是两边的报告，ab.md 是归类。
@@ -33,7 +33,7 @@ elif ! root=$(git rev-parse --show-toplevel 2>/dev/null); then
 fi
 cd "$root"
 if [ -z "$base" ]; then
-  base=$(./bin/yanshi eval-ab -print-base evals/baselines/default.json)
+  base=$(./bin/yanshi-eval eval-ab -print-base evals/baselines/default.json)
 fi
 if [ -z "$base_src" ]; then
   base=$(git rev-parse --verify --quiet "$base^{commit}") || { echo "eval-ab: 找不到提交 ${given:-$base}" >&2; exit 2; }
@@ -69,7 +69,7 @@ make -C "$root" eval EVAL_FLAGS="$flags -out $(printf %q "$out/current")" ||
   echo "eval-ab: 当前代码的评测以非零状态结束" >&2
 
 status=0
-./bin/yanshi eval-ab -base "$out/base" -current "$out/current" -base-commit "$base" >"$out/ab.md" || status=$?
+./bin/yanshi-eval eval-ab -base "$out/base" -current "$out/current" -base-commit "$base" >"$out/ab.md" || status=$?
 cat "$out/ab.md"
 echo "eval-ab: 归类 $out/ab.md" >&2
 exit $status

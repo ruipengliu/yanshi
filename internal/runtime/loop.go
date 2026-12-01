@@ -70,13 +70,16 @@ type Loops interface {
 // ErrLoopNotRegistered 表示 AgentDef 指向的外部循环在 Session 的业务线中没有登记：配置错误，Run 失败。
 var ErrLoopNotRegistered = errors.New("external loop is not registered for this business line")
 
-// ModelLoop 使用按旧契约组装的请求直接调用模型，供过渡期对照测试。
+// ModelLoop 使用按旧契约组装的请求和受管模型准入，供固定在旧实现的 Session 与对照测试使用。
 type ModelLoop struct{ Model model.Provider }
 
 func (l ModelLoop) Decide(ctx context.Context, step LoopStep, onDelta func(model.Delta)) (*LoopReply, error) {
 	resp, err := l.Model.Generate(ctx, step.Request, onDelta)
 	if err != nil {
 		return nil, err
+	}
+	if resp == nil {
+		return nil, errors.New("empty model response")
 	}
 	return &LoopReply{Response: resp}, nil
 }

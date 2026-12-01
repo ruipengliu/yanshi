@@ -1074,10 +1074,7 @@ func (r plugpullRecovery) Cancel(context.Context, effect.Effect) (*effect.Eviden
 
 func (p *plugpullRun) reconciler(arrived, release chan struct{}) effect.Reconciler {
 	return effect.Reconciler{Clock: p.clk, Effects: p.stores.Effects, Adapter: plugpullRecovery{run: p, arrived: arrived, release: release},
-		SessionOpen: func(ctx context.Context, sid string) (bool, error) {
-			st, err := p.svc.Load(ctx, sid)
-			return err == nil && st.Closed == nil, err
-		},
+		SessionStatus: p.svc.EffectSessionStatus, Tracer: p.svc.Tracer,
 		AuthorizeDispatch: func(ctx context.Context, row effect.Effect) (effect.VerifiedApproval, error) {
 			if err := p.svc.AuthorizeEffectRetry(ctx, row.Key); err != nil {
 				return effect.VerifiedApproval{}, err

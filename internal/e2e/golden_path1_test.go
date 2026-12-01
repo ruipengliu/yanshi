@@ -504,11 +504,8 @@ func (g *goldenPath) requestCancel(p goldenPayment) {
 func (g *goldenPath) reconciler(p goldenPayment, holdRetry func(context.Context) error, onSuccess func(bool)) effect.Reconciler {
 	return effect.Reconciler{
 		Clock: g.clk, Effects: g.stores.Effects,
-		Adapter: goldenRecovery{receiver: g.receiver, spec: g.specFor(p.command.CapabilityID), payment: p, holdRetry: holdRetry},
-		SessionOpen: func(ctx context.Context, sid string) (bool, error) {
-			st, err := g.svc.Load(ctx, sid)
-			return err == nil && st.Closed == nil, err
-		},
+		Adapter:       goldenRecovery{receiver: g.receiver, spec: g.specFor(p.command.CapabilityID), payment: p, holdRetry: holdRetry},
+		SessionStatus: g.svc.EffectSessionStatus, Tracer: g.svc.Tracer,
 		AuthorizeDispatch: func(ctx context.Context, row effect.Effect) (effect.VerifiedApproval, error) {
 			if row.Key != p.command.Key || row.ApprovalProofID != p.proof.ID {
 				return effect.VerifiedApproval{}, effect.ErrInvalid

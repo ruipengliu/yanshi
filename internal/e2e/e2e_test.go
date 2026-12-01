@@ -111,10 +111,11 @@ type stores struct {
 	voice   *fake.Provider
 	holdFor time.Duration
 	// moderator 非 nil 时检查输入与 Call 的转写。
-	moderator      moderation.Moderator
-	onModelRequest func(*model.Request)
-	onLiveBus      func(live.Bus)
-	clock          clock.Clock
+	moderator             moderation.Moderator
+	onModelRequest        func(*model.Request)
+	onLiveBus             func(live.Bus)
+	selectCreationVersion func(businessLine, endUser string) string
+	clock                 clock.Clock
 	// backgroundTimeout 是后台调用的时限（ADR-0035），0 为 1 分钟。
 	backgroundTimeout time.Duration
 }
@@ -199,6 +200,9 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 		Live: bus, LiveEndpoint: peerSrv.URL, LeaseTTL: 5 * time.Second,
 	})
 	svc, hub := core.Service, core.Hub
+	if st.selectCreationVersion != nil {
+		svc.SelectCreationVersion = st.selectCreationVersion
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)

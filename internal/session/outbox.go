@@ -98,3 +98,16 @@ func selectEnvelopes(st *State, events []*v1.Event) ([]outbox.Envelope, error) {
 	}
 	return envelopes, nil
 }
+
+// ReplayOutboxIDs 按与在线提交相同的信封规则重建前缀中的 Outbox ID。
+func ReplayOutboxIDs(events []*v1.Event) ([]string, error) {
+	envelopes, err := selectEnvelopes(&State{}, events)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, len(envelopes))
+	for i, envelope := range envelopes {
+		ids[i] = envelope.EnvelopeID
+	}
+	return ids, nil
+}

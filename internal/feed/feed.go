@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -347,7 +348,24 @@ const (
 // Public 返回端侧可见的事件，被拒绝的事件返回 nil。
 func Public(e *v1.Event) *v1.Event {
 	pub, _ := Project(e, AudienceEndUser)
+	if pub != nil && legacyCardEvent(pub) {
+		metrics.RecordLegacyPath(metrics.LegacyCardEvent)
+	}
 	return pub
+}
+
+func legacyCardEvent(e *v1.Event) bool {
+	if e.GetToolResult().GetCardAction() != nil {
+		return true
+	}
+	return slices.ContainsFunc(e.GetAssistantMessage().GetContent(), legacyCardBlock) ||
+		slices.ContainsFunc(e.GetToolResult().GetContent(), legacyCardBlock) ||
+		slices.ContainsFunc(e.GetRunRequested().GetInput(), legacyCardBlock) ||
+		slices.ContainsFunc(e.GetSteered().GetInput(), legacyCardBlock)
+}
+
+func legacyCardBlock(block *v1.ContentBlock) bool {
+	return block.GetCard() != nil || block.GetCardAction() != nil
 }
 
 // Project 按受众投影不可变事件。内部受众仅供可信调用方使用。

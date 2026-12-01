@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"yanshi/internal/commandconfig"
+
 	"yanshi/internal/eval"
 	"yanshi/internal/model"
 )
@@ -29,28 +31,28 @@ func stampProvenance(rep *eval.Report) {
 			used[name] = true
 		}
 	}
-	for _, e := range openAIEndpoints() {
-		if used[e.name] {
+	for _, e := range commandconfig.OpenAIEndpoints() {
+		if used[e.Name] {
 			if p.Endpoints == nil {
 				p.Endpoints = map[string]string{}
 			}
 			// 基线随仓库提交：去掉地址中可能带的凭据与查询参数。
-			base := e.base
+			base := e.Base
 			if u, err := url.Parse(base); err == nil {
 				u.User, u.RawQuery = nil, ""
 				base = u.String()
 			}
-			p.Endpoints[e.name] = base
+			p.Endpoints[e.Name] = base
 		}
 	}
 }
 
 // evalABCmd 是 make eval-ab 的两步（scripts/eval-ab.sh，m4-eval.md §4）：
 //
-//	yanshi eval-ab -print-base <基线文件>...                       打印基线记录的提交（默认的对照提交）
-//	yanshi eval-ab -base <目录> -current <目录> [-base-commit <提交>]  把当前的回归按对照提交的结果归类
+//	yanshi-eval eval-ab -print-base <基线文件>...                       打印基线记录的提交（默认的对照提交）
+//	yanshi-eval eval-ab -base <目录> -current <目录> [-base-commit <提交>]  把当前的回归按对照提交的结果归类
 //
-// 目录是 yanshi eval -out 的输出目录（每个用例集一份 <时间>/report.json）。当前的报告记着它比较的基线，
+// 目录是 yanshi-eval eval -out 的输出目录（每个用例集一份 <时间>/report.json）。当前的报告记着它比较的基线，
 // 对照提交的结果与同一基线比较；有只在当前回归或无法区分的用例时以非零状态退出。
 func evalABCmd(args []string) error {
 	fs := flag.NewFlagSet("eval-ab", flag.ExitOnError)
@@ -119,7 +121,7 @@ func evalABCmd(args []string) error {
 	return nil
 }
 
-// loadReports 读取 yanshi eval -out 目录下各次运行的 report.json（按时间排序）。
+// loadReports 读取 yanshi-eval eval -out 目录下各次运行的 report.json（按时间排序）。
 func loadReports(dir string) ([]*eval.Report, error) {
 	paths, err := filepath.Glob(filepath.Join(dir, "*", "report.json"))
 	if err != nil {

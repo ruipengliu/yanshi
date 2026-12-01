@@ -332,10 +332,7 @@ func (h *a2aFixture) advance(duration time.Duration) {
 func (h *a2aFixture) recover() error {
 	r := effect.Reconciler{Clock: h.clk, Effects: h.stores.Effects, Adapter: h.client(),
 		RecordEvidence: h.svc.RecordEffectEvidence, OnOutcome: func(context.Context, effect.Effect, bool) {},
-		SessionOpen: func(ctx context.Context, sid string) (bool, error) {
-			st, err := h.svc.Load(ctx, sid)
-			return err == nil && st.Closed == nil, err
-		},
+		SessionStatus: h.svc.EffectSessionStatus, Tracer: h.svc.Tracer,
 		AuthorizeDispatch: func(ctx context.Context, row effect.Effect) (effect.VerifiedApproval, error) {
 			if err := h.svc.AuthorizeEffectRetry(ctx, row.Key); err != nil {
 				if errors.Is(err, policy.ErrDenied) {

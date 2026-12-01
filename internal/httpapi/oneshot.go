@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 
+	"yanshi/internal/metrics"
 	"yanshi/internal/model/operation"
 	"yanshi/internal/oneshotapi"
 )
@@ -30,6 +31,7 @@ func (s *Server) oneshot(w http.ResponseWriter, r *http.Request) {
 	}
 	// 受信入口以请求原始上下文固定这些值，L1 只收到本次请求的准入权限。
 	confirmed := oneshotapi.Request{BusinessLine: bl, EndUser: eu, Name: r.PathValue("name"), Input: req.Input}
+	metrics.RecordLegacyPath(metrics.LegacyOneshotRoute)
 	result, err := s.Oneshots.Call(r.Context(), confirmed)
 	if errors.Is(err, operation.ErrIdentityExpired) {
 		w.Header().Set("WWW-Authenticate", `Bearer error="invalid_token"`)

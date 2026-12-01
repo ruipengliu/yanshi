@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 
+	"yanshi/internal/commandconfig"
+
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/sdk/nodesdk"
 )
@@ -31,10 +33,10 @@ func nodeCmd(args []string) error {
 	state := fs.String("state", filepath.Join(userConfigDir(), "yanshi", "node"), "节点状态目录（node_id 与调用账本）")
 	var mcpServers multiFlag
 	fs.Var(&mcpServers, "mcp", "把本机 stdio 型 MCP Server 桥接为设备能力，格式 name=command，可重复（docs/design/m5-mcp.md §5）")
-	tf := addTokenFlags(fs)
+	tf := commandconfig.AddTokenFlags(fs)
 	_ = fs.Parse(args)
 
-	token, businessLine, err := tf.source(*bl, *user)
+	token, businessLine, err := tf.Source(*bl, *user)
 	if err != nil {
 		return err
 	}

@@ -129,6 +129,12 @@ type checkingDecider struct {
 	stdloop.Loop
 	t        *testing.T
 	provider model.Provider
+	prepared bool
+}
+
+func (d *checkingDecider) PrepareExecution(ctx context.Context, step decisionstep.Step) (decisionstep.Plan, error) {
+	d.prepared = true
+	return d.Loop.PrepareExecution(ctx, step)
 }
 
 func (d *checkingDecider) DecideExecution(ctx context.Context, step decisionstep.Step, plan decisionstep.Plan, onDelta func(model.Delta)) (*decisionstep.Result, error) {
@@ -155,11 +161,19 @@ func (d *checkingDecider) DecideExecution(ctx context.Context, step decisionstep
 	return result, err
 }
 
+type failingCandidate struct {
+	stdloop.Loop
+}
+
+func (failingCandidate) DecideExecution(context.Context, decisionstep.Step, decisionstep.Plan, func(model.Delta)) (*decisionstep.Result, error) {
+	return nil, errors.New("candidate decision unavailable")
+}
+
 func TestH1WorkerModelRequestAndStoreOperations(t *testing.T) {
 	type measurement struct {
 		reads, commits int
 	}
-	run := func(useStandard bool) ([]byte, []measurement) {
+	run := func(t *testing.T, useStandard bool, binding string) ([]byte, []measurement) {
 		t.Helper()
 		ctx := t.Context()
 		clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -178,7 +192,7 @@ func TestH1WorkerModelRequestAndStoreOperations(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := store.Commit(ctx, &session.State{SessionID: sid},
-			&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user", Agent: a.Ref()}}},
+			&v1.Event{Envelope: &v1.EventEnvelope{BizVersion: binding}, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user", Agent: a.Ref()}}},
 			&v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "run", Input: model.TextBlocks("待处理")}}},
 		); err != nil {
 			t.Fatal(err)
@@ -207,6 +221,9 @@ func TestH1WorkerModelRequestAndStoreOperations(t *testing.T) {
 		decider := &checkingDecider{t: t}
 		if useStandard {
 			cfg.ExecutionDecider = decider
+			if binding == runtime.EntryALegacy {
+				cfg.ExecutionDecider = failingCandidate{}
+			}
 		} else {
 			cfg.Loop = directLoop{runtime.ModelLoop{Model: provider}}
 		}
@@ -222,7 +239,10 @@ func TestH1WorkerModelRequestAndStoreOperations(t *testing.T) {
 		if len(requests) != 1 {
 			t.Fatalf("unexpected model calls: %d", len(requests))
 		}
-		if useStandard {
+		if useStandard && binding != runtime.EntryALegacy {
+			if !decider.prepared {
+				t.Fatal("worker did not use the bound request builder")
+			}
 			if _, err := decider.provider.Generate(context.WithoutCancel(ctx), &model.Request{Model: a.Model}, nil); !errors.Is(err, modelgw.ErrExpired) {
 				t.Fatalf("跨步复用句柄返回 %v", err)
 			}
@@ -234,10 +254,20 @@ func TestH1WorkerModelRequestAndStoreOperations(t *testing.T) {
 		if got := deletions.reads.Load(); got != 2 {
 			t.Fatalf("墓碑查询 %d 次，预期仅有计量写后查 Session 和 EndUser 各一次", got)
 		}
+		st, err := store.Load(ctx, sid)
+		if err != nil || st.Run("run") == nil || st.Run("run").Status != session.RunCompleted {
+			t.Fatalf("run did not complete: %v", err)
+		}
 		return <-requests, steps
 	}
-	old, oldSteps := run(false)
-	current, currentSteps := run(true)
+	old, oldSteps := run(t, false, "")
+	current, currentSteps := run(t, true, runtime.EntryAStandard)
+	t.Run("LegacyCompletesWithFailingCandidate", func(t *testing.T) {
+		boundOld, boundOldSteps := run(t, true, runtime.EntryALegacy)
+		if !bytes.Equal(old, boundOld) || !slices.Equal(oldSteps, boundOldSteps) {
+			t.Fatal("legacy binding changed the request or store operations")
+		}
+	})
 	if !bytes.Equal(old, current) || !slices.Equal(oldSteps, currentSteps) || oldSteps[len(oldSteps)-1].commits == 0 {
 		t.Fatalf("model request or store operations changed: old=%v current=%v", oldSteps, currentSteps)
 	}

@@ -139,16 +139,16 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 
 ## 3. 运行
 
-`make eval` 运行内核用例集。通过 `EVAL_FLAGS` 传递参数，默认使用 `-sandbox docker`，先用 `make sandbox-image` 构建默认镜像。默认评分器使用本机已登录的 Codex CLI，运行 `call-*` 用例还需要 `VOLC_SPEECH_API_KEY`。
+`make eval` 构建并使用独立的 `bin/yanshi-eval` 运行内核用例集。通过 `EVAL_FLAGS` 传递参数，默认使用 `-sandbox docker`，先用 `make sandbox-image` 构建默认镜像。默认评分器使用本机已登录的 Codex CLI，运行 `call-*` 用例还需要 `VOLC_SPEECH_API_KEY`。
 
-`yanshi eval -suite <目录> [-model ark/…] [-case glob] [-trials N] [-judge …] [-sandbox docker] [-baseline …] [-update-baseline]` 默认使用根目录的 `agents/` 与 `oneshots/`。入口见 [evalcmd.go](../../cmd/yanshi/evalcmd.go)。
+`yanshi-eval eval -suite <目录> [-model ark/…] [-case glob] [-trials N] [-judge …] [-sandbox docker] [-baseline …] [-update-baseline]` 默认使用根目录的 `agents/` 与 `oneshots/`。入口见 [evalcmd.go](../../cmd/yanshi-eval/evalcmd.go)。
 
 - **进程内运行**：内存存储、真实的模型网关。虚拟设备是一个进程内的 Node，与 e2e 一样经 Hub 和 Inbox 路由。`-sandbox none` 跳过 `requires: [sandbox]` 的用例。配置沙箱时，运行结束后销毁本次创建的沙箱，含子 Session 的沙箱，失败打印对应 ID。
 - **用例隔离**：每个用例的每次运行都使用新的 EndUser，互不影响。
 - **`-model`**：覆盖 AgentDef 的模型，用来在同一评测集上比较不同模型。
 - **外部循环**（2026-11-25，ADR-0063）：`-loop 名称=URL`（可重复）把 AgentDef 的 `loop.server` 接到正在运行的服务，评测为两条评测业务线登记它、生成步令牌密钥，并在 `-loop-endpoint-addr`（默认 `127.0.0.1:18472`）上开内核的模型端点；服务把模型的 base URL 配成 `http://<地址>/v1/loop`、以步令牌为 API key、用请求 `models` 中的模型。`-model` 替换 `loop.models`，服务因此换用评测的模型。经端点的调用按 Session 计入 token 与缓存命中。指向未接上的循环的用例跳过；没有声明 `loop.models` 的外部循环自带模型，`-model` 对它不起作用。业务线的外部循环 AgentDef 与用例放在业务线自己的目录，用 `-agents` 与 `-suite` 指定（内核的 `agents/` 里放外部循环的 AgentDef，`serve` 的启动检查会要求它有登记）。`make eval-loop`（`LOOP_FRAMEWORK=pydantic|langgraph`）是内核自己的冒烟评测：`evals/loop` 的四个用例（一步调用、读设备文件、写文件须审批、跨 Run 的对话）由 `sdk/python` 的参考适配经端点调用真实模型；改动内核模型端点或外部循环的上下文组装后运行。
 
-火山方舟模型读取 `ARK_API_KEY`，模型以用例使用的 AgentDef 或单次调用声明为准。Makefile 的用例集入口默认传入与基线一致的嵌入模型 `ark/doubao-embedding-vision-251215`。直接调用 `yanshi eval` 时由 `-embedding-model` 或 `YANSHI_EMBEDDING_MODEL` 指定，留空使用文本相似度。何时重跑见 [AGENTS.md](../../AGENTS.md#不变量)。
+火山方舟模型读取 `ARK_API_KEY`，模型以用例使用的 AgentDef 或单次调用声明为准。Makefile 的用例集入口默认传入与基线一致的嵌入模型 `ark/doubao-embedding-vision-251215`。直接调用 `yanshi-eval eval` 时由 `-embedding-model` 或 `YANSHI_EMBEDDING_MODEL` 指定，留空使用文本相似度。何时重跑见 [AGENTS.md](../../AGENTS.md#不变量)。
 
 `make eval-ab [BASE=<提交>]` 用对照提交自己的 Makefile、AgentDef 和用例运行内核评测。两边共用 `EVAL_FLAGS`。默认从 `evals/baselines/default.json` 选择 `BASE`，没有来源记录时显式指定。无 `.git` 的同步目录还须传入已同步的 `BASE_SRC`。可用 `-case` 复跑有回归的用例，结果见 `eval-results/ab-<时间>/`。[运行脚本](../../scripts/eval-ab.sh)
 
@@ -164,7 +164,7 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 
 旧字段 `avg_tokens`、`avg_seconds`、`avg_calls`、`avg_compactions`、`avg_takeovers`、`cache_hit` 保留全部 trial 的原口径，供旧工具读取。新增字段缺失表示未知，不推算完成数，也不据此报告样本回归；旧基线仍可读，已有数值不手工改写。旧报告的 `judge_avg: 0` 无法判断是否曾有评分样本，读取时保留原值。
 
-默认基线随仓库提交，位于 `evals/baselines/default.json`。使用 `-model` 时，按 [evalcmd.go](../../cmd/yanshi/evalcmd.go) 的命名规则在用例集的 `baselines/` 下查找对应模型的基线。以下情况标为**回归**，并以非零状态退出。
+默认基线随仓库提交，位于 `evals/baselines/default.json`。使用 `-model` 时，按 [evalcmd.go](../../cmd/yanshi-eval/evalcmd.go) 的命名规则在用例集的 `baselines/` 下查找对应模型的基线。以下情况标为**回归**，并以非零状态退出。
 
 - 某用例的通过率比基线降低至少 0.34。两边都运行 3 次时，多失败 2 次才达到该阈值；
 - 评分平均值下降 0.5 以上，或基线有正评分而本次评分缺失；
@@ -175,15 +175,15 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 
 **来源**：报告与 `-update-baseline` 写入的基线带 `provenance`：日期、git 提交与是否有未提交改动（`dirty`）、实际调用的模型（`models`：引用 `ref`、提供商回报的模型 ID `served`、调用次数，评分模型标 `judge`）与所用提供商的 base URL（不含凭据）。分次更新的基线有多个来源，各自用 `cases` 列出出自它的用例。旧格式的报告与基线照常读取。比较输出开头给出基线与本次的来源；两边模型不同或基线没有记录模型时，提醒回归可能来自模型漂移。提供商在同一模型 ID 下静默更新时这一检查发现不了，需要 A/B 对照。
 
-**A/B 归类**（`yanshi eval-ab -base <目录> -current <目录>`）：当前与对照提交的结果各自与同一基线比较，每个回归用例归为**两边都回归**（模型或波动）、**只在当前回归**（代码）或**对照未运行**；后两类存在时以非零状态退出。归类沿用本节的阈值，单次 A/B 仍受波动影响，"只在当前回归"的用例还要看失败示例确认。
+**A/B 归类**（`yanshi-eval eval-ab -base <目录> -current <目录>`）：当前与对照提交的结果各自与同一基线比较，每个回归用例归为**两边都回归**（模型或波动）、**只在当前回归**（代码）或**对照未运行**；后两类存在时以非零状态退出。归类沿用本节的阈值，单次 A/B 仍受波动影响，"只在当前回归"的用例还要看失败示例确认。
 
 `-logs` 同时保存每次运行的 Session 日志（`logs/<用例>-<序号>.jsonl`），用于查看压缩摘要、调用顺序等过程；评测数据是合成的，不含个人数据。报告中的分项指标显示均值、标准差与有效样本数/预期运行次数（`n`/`expected`，预期取该用例的 `trials`）。旧报告缺少 `expected` 时显示「—」。只比较本次选择且未跳过的用例，保留部分评测的使用方式。
 
 ## 5. 从线上 Session 导出用例
 
-不直接回放线上 Session：那属于对个人信息的再处理（ADR-0015）。
+导出线上 Session 属于对个人信息的再处理（ADR-0015）。
 
-提供 `yanshi export-case -session <id>`，使用业务线服务令牌，把一个 Session 的用户输入导出为用例骨架（YAML）。这个骨架需要人工补充断言，并在**取得用户同意、完成脱敏后**才能加入评测集。设备结果不随用例导出，需要按虚拟设备的格式另行准备文件。
+提供 `yanshi-eval export-case -session <id>`，使用业务线服务令牌，把一个 Session 的用户输入导出为用例骨架（YAML）。这个骨架需要人工补充断言，并在**取得用户同意、完成脱敏后**才能加入评测集。设备结果不随用例导出，需要按虚拟设备的格式另行准备文件。
 
 ## 6. 初始评测集
 
@@ -258,3 +258,24 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 ## 11. 换用火山方舟（2026-10-11）
 
 被评测模型为火山方舟 `doubao-seed-2-1-lite-260915:minimal`，嵌入模型为 `doubao-embedding-vision-251215`，评分模型为 Codex `gpt-6.1-sol:high`。各 Agent 的思考强度取 `minimal`，以响应速度为先：`low` 先思考约 27 秒才出正文，`minimal` 首字约 0.7 秒；代价是部分多步用例的通过率下降，需要算账、多步规划的 Agent（如研究员）是首先考虑单独提高思考强度的对象。
+
+## 12. 影子回放
+
+首轮签收以 `7c1df3e` 之后首个包含 `replay-observe` 的构建为基线。在基线和候选工作树分别运行 `make build-yanshi-eval`，登记两侧源码提交与二进制摘要。保留构建、各自的固定 AgentDef 目录、观察文件及比较报告，让签收可以复现。用同一份授权夹具和至少 32 字节的随机摘要密钥分别观察。
+
+```sh
+umask 077
+baseline/yanshi-eval replay-observe -input facts.jsonl -key-file replay.key -agents baseline/agents > baseline.json
+candidate/yanshi-eval replay-observe -input facts.jsonl -key-file replay.key -agents candidate/agents > candidate.json
+candidate/yanshi-eval replay-shadow -baseline baseline.json -candidate candidate.json
+```
+
+观察文件记录 schema 版本、实际二进制 SHA-256、投影版本和逐样本创建绑定。默认 `-implementation bound` 按创建信封选请求构造器。演练指定入口 A 实现时，可传 `entry-a/legacy-v1` 或 `entry-a/standard-v1`，仍保留原创建绑定。逐项观察以按字段加域的 HMAC 存档，派发阶段使用经过摘要处理的键。报告仅包含版本和汇总计数。差异或不可比较项使比较命令以非零状态退出。
+
+授权夹具每行固定 `session_id`、`through_seq` 和 `status`。可读取时填 `available` 并提供从序号 1 起连续到完整提交边界的 `events`（Event 的 Protobuf JSON）。授权源将删除、撤权和缺少原文分别标为 `deleted`、`revoked`、`original_unavailable`，此时省略原始材料。每次观察前由材料持有方复核授权、删除和撤权屏障及保留期限。夹具、摘要密钥和结果继承授权源的归属、访问与擦除边界。
+
+入口 A 的模型步骤提供 `catalog`（当时的本地声明 `local`、设备 `nodes`、可委托 Agent `agents`、MCP 登记及原始声明 `mcp`、可选沙箱 `sandbox`、设备和提问默认时限）。受能力范围约束时提供 `current_scope`。两侧按自身 AgentDef、祖先定义和录制权限，经线上筛选构建工具列表。还可记录 `media`（工件 ID 到 base64 字节）和 `force_compact`。工具结果、召回和 ID 取自日志。交互是否过期以截点事件的时间判断。
+
+在授权采集时可附同一水位的 `ledger`，含 `through_seq` 及按效果 ID 索引的 `effects`。派发前保留 `plan`（`bound`、`allow_without_approval`、`requires_approval` 三个布尔值）及 `approval`（`none` 表示没有已录的审批，`verified` 表示该效果的批准证据已核验）。两侧各自经在线状态机推导派发阶段。已派发的效果由日志重建，缺少派发前输入事实时该轴记为不可比较。未显式指定截止时间的交互使用该效果采集的 `reconcile_until`。两侧共同缺少原文时记录跳过原因。单侧无法解释已录版本时计版本差异。
+
+发布签收同时登记样本覆盖、跳过原因与不可比较项，见 [ADR-0072](../adr/0072-kernel-only-repository.md)。

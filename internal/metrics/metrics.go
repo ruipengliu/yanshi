@@ -18,6 +18,9 @@ var Registry = prometheus.NewRegistry()
 
 func init() {
 	Registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}), pools)
+	for i, path := range legacyPathNames {
+		legacyPathCounters[i] = legacyPathHits.WithLabelValues(path)
+	}
 }
 
 func counter(name, help string, labels ...string) *prometheus.CounterVec {
@@ -49,6 +52,33 @@ var (
 	latency     = prometheus.ExponentialBuckets(0.001, 2, 17)
 	runDuration = prometheus.ExponentialBuckets(0.05, 2, 18)
 )
+
+// LegacyPath 只接受仓内已登记的兼容路径，避免用租户或调用参数扩展标签。
+type LegacyPath uint8
+
+const (
+	LegacyCardEvent LegacyPath = iota
+	LegacyOneshotRoute
+	LegacyAgentDefCall
+	LegacyOutboxV1
+	LegacyMCPAttestsSpeakers
+	LegacyEntryA
+)
+
+var legacyPathNames = [...]string{
+	"card_event", "oneshot_route", "agent_def_call", "outbox_v1_cursor", "mcp_attests_speakers",
+	"entry_a",
+}
+
+var legacyPathHits = counter("legacy_path_hits_total", "在线兼容路径命中次数。", "path")
+
+var legacyPathCounters [len(legacyPathNames)]prometheus.Counter
+
+func RecordLegacyPath(path LegacyPath) {
+	if int(path) < len(legacyPathCounters) {
+		legacyPathCounters[path].Inc()
+	}
+}
 
 var (
 	OutboxWatermarkLag      = gaugeVec("outbox_watermark_lag_transactions", "当前事务上界与安全水位的距离。", "shard")

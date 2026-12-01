@@ -57,7 +57,7 @@ assistant:
 
 ## 6. 评测门槛
 
-`yanshi eval -agent-version <v>` 评测尚未成为默认的版本（各用例的 Agent 使用该版本）。AGENTS.md 规定：进入灰度或成为稳定版本之前，该版本必须通过 `make eval` 并与基线比较。评审时检查。运行时不强制。
+`yanshi-eval eval -agent-version <v>` 评测尚未成为默认的版本（各用例的 Agent 使用该版本）。AGENTS.md 规定：进入灰度或成为稳定版本之前，该版本必须通过 `make eval` 并与基线比较。评审时检查。运行时不强制。
 
 ## 7. 验证
 
@@ -72,4 +72,12 @@ assistant:
 
 Oneshot 定义与同目录的 `releases.yaml` 沿用同一结构。stable、canary（version、percent、end_users）与 withdrawn 的校验、散列分流、文件热加载共用 `internal/l1/release`。按声明名与 EndUser 稳定分流，未配置发布时使用按文件名排序最后加载的版本。声明的全部版本只在启动时加载；每 10 秒热加载发布选择，错误配置保留原值，使用既有发布错误指标。
 
-单次调用没有 Session：每次请求独立选择一次版本，修复调用沿用本次选择与同一个[具名操作句柄](../adr/0078-model-call-ownership-and-admission.md)。撤回只影响后续请求，不中断在途调用。同名各版本 concurrency 须一致，因为它们共享声明并发名额。发布前用 `yanshi eval -suite <用例目录> -oneshots <声明目录> -oneshot-version <版本>` 与基线比较，无回归后才能进入灰度或 stable；`-agent-version` 不影响单次调用。用量按 oneshot 的 name@version 汇总，和 AgentDef 归属分开。
+单次调用没有 Session：每次请求独立选择一次版本，修复调用沿用本次选择与同一个[具名操作句柄](../adr/0078-model-call-ownership-and-admission.md)。撤回只影响后续请求，不中断在途调用。同名各版本 concurrency 须一致，因为它们共享声明并发名额。发布前用 `yanshi-eval eval -suite <用例目录> -oneshots <声明目录> -oneshot-version <版本>` 与基线比较，无回归后才能进入灰度或 stable；`-agent-version` 不影响单次调用。用量按 oneshot 的 name@version 汇总，和 AgentDef 归属分开。
+
+## 10. 入口 A 实现的创建分流
+
+发布配置通过 `yanshi serve -entry-a-rollout 业务线=百分比` 注册，可重复用于多个业务线。按业务线与 EndUser 的组合稳定取桶。已登记业务线中，标准路径接收命中比例的首次创建，其余首次创建固定到旧请求构造路径。未登记业务线以及没有创建绑定的历史会话沿用标准路径。
+
+`SessionCreated` 的 `EventEnvelope.biz_version` 记录 `entry-a/legacy-v1` 或 `entry-a/standard-v1`。绑定同时选择请求构造和决策实现，两条路径共用模型准入、安全裁决和持久写入。创建键重试以日志为准，委托子 Session 继承父 Session 的绑定，Run 推进、挂起恢复和跨端重连读取已有投影。回滚时保留业务线登记并将百分比置为 `0`，该操作只停止标准路径的新分配。独立的 AgentDef 版本仍遵循 §3–4。
+
+`yanshi_legacy_path_hits_total{path=…}` 记录线上旧入口 A 请求构造、用户可见旧卡片事件、单次调用兼容路由、`AgentDef.Call` 读取、Outbox v1 读取与 MCP `attests_speakers` 转译命中。影子比较使用纯投影。发布窗口的签收与退场证据见 [ADR-0072](../adr/0072-kernel-only-repository.md)。

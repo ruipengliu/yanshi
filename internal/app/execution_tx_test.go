@@ -442,9 +442,9 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			outcomes := 0
 			reconciler := effect.Reconciler{
 				Clock: clk, Effects: stores.Effects, Adapter: executionPoller{evidence},
-				SessionOpen: func(ctx context.Context, sid string) (bool, error) {
-					st, err := core.Store.Load(ctx, sid)
-					return err == nil && st.Closed == nil, err
+				SessionStatus: func(ctx context.Context, row effect.Effect) (effect.SessionStatus, error) {
+					st, err := core.Store.Load(ctx, row.SessionID)
+					return effect.SessionStatus{Open: err == nil && st.Closed == nil}, err
 				},
 				RecordEvidence: s.RecordEffectEvidence,
 				OnOutcome: func(_ context.Context, row effect.Effect, closed bool) {
@@ -962,7 +962,9 @@ func TestReconcilerPollsFirstDeliveryWhenDisclosureRejectsRetry(t *testing.T) {
 				Clock: clk, Effects: core.Stores.Effects,
 				Adapter: executionPoller{effect.Evidence{Key: key, ReceiverReceiptID: "first-receipt", AdapterID: first.AdapterID,
 					Recipient: first.Recipient, DispatchEpoch: first.DispatchEpoch, ParamsSHA256: first.ParamsSHA256, Outcome: effect.Succeeded}},
-				SessionOpen:    func(context.Context, string) (bool, error) { return true, nil },
+				SessionStatus: func(context.Context, effect.Effect) (effect.SessionStatus, error) {
+					return effect.SessionStatus{Open: true}, nil
+				},
 				RecordEvidence: svc.RecordEffectEvidence,
 				OnOutcome:      func(context.Context, effect.Effect, bool) {},
 			}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,9 +13,11 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/delegation"
 	"yanshi/internal/ids"
+	"yanshi/internal/runtime"
 	"yanshi/internal/session"
 	"yanshi/sdk/nodesdk"
 )
@@ -53,6 +56,75 @@ func TestDelegationRoundTrip(t *testing.T) {
 	e.do(http.MethodGet, "/v1/sessions/"+child, nil, &view)
 	if view.Parent.SessionID != sid {
 		t.Fatalf("child parent = %+v", view.Parent)
+	}
+}
+
+func TestEntryARolloutResumesAndDelegatesAcrossReconnect(t *testing.T) {
+	ctx := t.Context()
+	st := memStores()
+	var percent atomic.Uint32
+	percent.Store(100)
+	st.selectCreationVersion = func(bl, user string) string {
+		return app.EntryARollout{"bl": uint8(percent.Load())}.SelectImplementation(bl, user)
+	}
+	e := &env{t: t, srv: instance(t, st, 2, true)}
+	var connects atomic.Int32
+	short := func(context.Context) (string, error) { return blKey.Sign("yanshi", "u", 2*time.Second, time.Now()) }
+	phone := e.startClient("phone", short, func() { connects.Add(1) })
+	sid, err := phone.CreateSession(ctx, "dev", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rec recorder
+	phone.Subscribe(sid, 0, &rec)
+	runID, _, err := phone.SubmitText(ctx, sid, "ask 继续吗？| 是 | 否\n"+`call agent__helper {"task":"继续"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait := e.until(sid, func(v sessionView) bool {
+		return len(v.Runs) == 1 && v.Runs[0].Status == "suspended" && v.Runs[0].Waiting != nil
+	})
+	if wait.Runs[0].Waiting.Kind != "question" {
+		t.Fatalf("unexpected wait: %+v", wait.Runs[0].Waiting)
+	}
+	percent.Store(0)
+	before := connects.Load()
+	eventually(t, "reconnect after disabling assignment", 8*time.Second, func() bool { return connects.Load() > before })
+	pc := e.startClient("pc", userToken, nil)
+	if err := pc.Answer(ctx, sid, wait.Runs[0].Waiting.CallID, []string{"1"}, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "original run completes after reconnect", 5*time.Second, func() bool { return rec.completed(1) })
+	events, _, _ := rec.snapshot()
+	child := ""
+	for i, e := range events {
+		if e.GetSeq() != uint64(i+1) {
+			t.Fatalf("non-contiguous feed at %d: %d", i, e.GetSeq())
+		}
+		for _, call := range e.GetAssistantMessage().GetToolCalls() {
+			if call.GetCapability() == "agent__helper" {
+				child, err = delegation.ChildSessionID(sid, call.GetCallId(), "u")
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	if child == "" || !slices.ContainsFunc(events, func(e *v1.Event) bool { return e.GetRunCompleted().GetRunId() == runID }) {
+		t.Fatal("resumed run did not delegate and complete")
+	}
+	newRoot, err := pc.CreateSession(ctx, "dev", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, version := range map[string]string{sid: runtime.EntryAStandard, child: runtime.EntryAStandard, newRoot: runtime.EntryALegacy} {
+		first, err := st.Log.Read(ctx, id, 0, 1)
+		if err != nil || len(first) != 1 || first[0].GetEnvelope().GetBizVersion() != version {
+			t.Fatalf("unexpected creation binding for %s: %v", id, err)
+		}
+		if id == child && first[0].GetSessionCreated().GetParent().GetSessionId() != sid {
+			t.Fatal("unexpected parent")
+		}
 	}
 }
 

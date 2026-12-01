@@ -12,6 +12,7 @@ import (
 	"yanshi/internal/agentview"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
+	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/session"
 )
 
@@ -82,27 +83,45 @@ const summaryInstructions = summaryHeader + `你负责压缩一个 Agent 的对�
 type ModelCompactor struct{ Model model.Provider }
 
 func (c ModelCompactor) Summarize(ctx context.Context, in SummaryInput) (*model.Response, error) {
-	if p := in.Prefix; p != nil {
-		// 前缀模式：保留工具定义（去掉它们会改变前缀，缓存失效；tool_choice=none 在 TokenHub 上同样会去掉工具），
-		// 靠指令要求不调用工具。模型仍然只给出调用、没有文本时，退回文本模式。
-		msgs := append(slices.Clone(p.Messages), model.Message{Role: model.RoleUser, Content: model.TextBlocks(fmt.Sprintf(summaryFollowUp, in.TargetTokens))})
-		resp, err := c.Model.Generate(ctx, &model.Request{Model: in.Model, System: p.System, Tools: p.Tools, Messages: msgs}, nil)
-		if err != nil || resp == nil || model.Text(resp.Content) != "" {
-			if resp != nil {
-				resp.ToolCalls = nil
-			}
-			return resp, err
+	req, err := SummaryRequest(in)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := c.Model.Generate(ctx, req, nil)
+	if in.Prefix == nil {
+		return resp, err
+	}
+	if err != nil || resp == nil || model.Text(resp.Content) != "" {
+		if resp != nil {
+			resp.ToolCalls = nil
 		}
+		return resp, err
+	}
+	// 模型只给出调用而没有文本时，退回文本模式。
+	in.Prefix = nil
+	req, err = SummaryRequest(in)
+	if err != nil {
+		return nil, err
+	}
+	return c.Model.Generate(ctx, req, nil)
+}
+
+// SummaryRequest 构造一次摘要请求，线上 Compactor 与影子回放共用。
+func SummaryRequest(in SummaryInput) (*model.Request, error) {
+	if p := in.Prefix; p != nil {
+		// 保留工具定义以命中前缀缓存，靠指令要求模型不调用工具。
+		msgs := append(slices.Clone(p.Messages), model.Message{Role: model.RoleUser, Content: model.TextBlocks(fmt.Sprintf(summaryFollowUp, in.TargetTokens))})
+		return &model.Request{Model: in.Model, System: p.System, Tools: p.Tools, Messages: msgs}, nil
 	}
 	text, err := renderForSummary(in)
 	if err != nil {
 		return nil, err
 	}
-	return c.Model.Generate(ctx, &model.Request{
+	return &model.Request{
 		Model:    in.Model,
 		System:   fmt.Sprintf(summaryInstructions, in.TargetTokens),
 		Messages: []model.Message{{Role: model.RoleUser, Content: model.TextBlocks(text)}},
-	}, nil)
+	}, nil
 }
 
 // renderForSummary 把历史渲染为纯文本。不使用结构化的工具消息，因为被压缩的历史可能含有
@@ -327,9 +346,18 @@ func pickCut(h []*v1.Event, canCut func(uint64) bool, sizes []int, total, budget
 	return best
 }
 
-// compact 生成摘要并提交 ContextCompacted；一次 compact 是一个完整的 Step。main 非 nil 时摘要请求以它的前缀开头
-// （见 planCompaction）。view 是模型上下文依据的投影（contextView）：只看本轮时，之前的 Run 不进摘要。
-func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentview.Definition, view *session.State, through uint64, main *model.Request) error {
+// PrepareEntryASummary 从已录前缀构造与 Worker 相同的摘要输入。
+func PrepareEntryASummary(ctx context.Context, st *session.State, def *agentview.Definition, plan decisionstep.Plan,
+	render HistoryRendering, read decisionstep.MediaReader) (SummaryInput, error) {
+	var prefix *model.Request
+	if plan.UsePrefix {
+		prefix = plan.Request
+	}
+	return summaryInput(ctx, def, contextView(st, def), plan.CompactThrough, prefix, render, read)
+}
+
+func summaryInput(ctx context.Context, def *agentview.Definition, view *session.State, through uint64, main *model.Request,
+	render HistoryRendering, read decisionstep.MediaReader) (SummaryInput, error) {
 	view = redoView(view)
 	var hist []*v1.Event
 	for _, e := range view.History {
@@ -338,23 +366,32 @@ func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentview.Def
 		}
 		hist = append(hist, e)
 	}
-	in := SummaryInput{HistoryRendering: w.cfg.HistoryRendering,
+	in := SummaryInput{HistoryRendering: render,
 		Model: def.Model, Previous: view.Compaction.GetSummary(), History: hist, SupersededRuns: view.SupersededRuns,
 		MaxToolResult: def.Context.MaxToolResult, TargetTokens: def.Context.Window / 16,
 	}
 	if main != nil {
-		messages, err := transcriptThrough(view, def.Context.MaxToolResult, through, w.cfg.HistoryRendering)
+		messages, err := transcriptThrough(view, def.Context.MaxToolResult, through, render)
 		if err != nil {
-			return w.fail(ctx, r, err.Error())
+			return SummaryInput{}, err
 		}
-		in.Prefix = &model.Request{System: main.System, Tools: main.Tools, Messages: w.inlineImages(ctx, messages)}
+		in.Prefix = &model.Request{System: main.System, Tools: main.Tools, Messages: inlineImages(ctx, messages, read)}
 	}
 	if def.Context.SummaryModel != "" {
 		in.Model = def.Context.SummaryModel
 	}
+	return in, nil
+}
+
+// compact 生成摘要并提交 ContextCompacted；一次 compact 是一个完整的 Step。main 非 nil 时摘要请求以它的前缀开头
+// （见 planCompaction）。view 是模型上下文依据的投影（contextView）：只看本轮时，之前的 Run 不进摘要。
+func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentview.Definition, view *session.State, through uint64, main *model.Request) error {
+	in, err := summaryInput(ctx, def, view, through, main, w.cfg.HistoryRendering, w.mediaReader())
+	if err != nil {
+		return w.fail(ctx, r, err.Error())
+	}
 	var resp *model.Response
 	start := time.Now()
-	var err error
 	defer func() { observeModel("summary", start, resp, err) }()
 	var managed *modelgw.LocalRun
 	err = w.during(ctx, r, func(ctx context.Context) error {
@@ -403,7 +440,7 @@ func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentview.Def
 	if managed == nil {
 		w.cfg.ModelGateway.RecordRun(ctx, w.usageScope(), w.cfg.Store.IDs, agentview.Label(w.st.Agent), in.Model, resp.Usage)
 	}
-	w.cfg.Logger.Info("context compacted", "session", w.st.SessionID, "run", r.ID, "through_seq", through, "events", len(hist))
+	w.cfg.Logger.Info("context compacted", "session", w.st.SessionID, "run", r.ID, "through_seq", through, "events", len(in.History))
 	return w.commit(ctx, &v1.Event{Payload: &v1.Event_ContextCompacted{ContextCompacted: &v1.ContextCompacted{
 		RunId: r.ID, Attempt: w.attempt, ThroughSeq: through, Summary: resp.Content, Model: resp.Model, Usage: resp.Usage,
 	}}})

@@ -11,6 +11,7 @@ import (
 	"yanshi/internal/clock"
 	"yanshi/internal/effect"
 	"yanshi/internal/ids"
+	"yanshi/internal/tracing"
 )
 
 type fakeAdapter struct {
@@ -59,8 +60,10 @@ func reconcilerFixture(t *testing.T) (effect.Reconciler, effect.Effect, *clock.F
 	a := &fakeAdapter{}
 	ledger, _ := effect.NewMem(c, nil)
 	return effect.Reconciler{Clock: c, Effects: ledger, Adapter: a,
-		SessionOpen: func(context.Context, string) (bool, error) { return true, nil },
-		OnOutcome:   func(context.Context, effect.Effect, bool) {},
+		SessionStatus: func(context.Context, effect.Effect) (effect.SessionStatus, error) {
+			return effect.SessionStatus{Open: true}, nil
+		},
+		OnOutcome: func(context.Context, effect.Effect, bool) {},
 	}, e, c, a
 }
 
@@ -155,7 +158,7 @@ func TestReconcilerOnlyPollsAfterClose(t *testing.T) {
 	e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	e.IdempotencyWindowSeconds = 20
 	e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
-	r.SessionOpen = func(context.Context, string) (bool, error) { return false, nil }
+	r.SessionStatus = func(context.Context, effect.Effect) (effect.SessionStatus, error) { return effect.SessionStatus{}, nil }
 	calls := 0
 	r.OnOutcome = func(_ context.Context, e effect.Effect, closed bool) {
 		calls++
@@ -175,7 +178,7 @@ func TestReconcilerRoutesEvidence(t *testing.T) {
 	r, e, c, a := reconcilerFixture(t)
 	e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 	e.ReconcileUntil = c.Now().Add(time.Minute)
-	r.SessionOpen = func(context.Context, string) (bool, error) { return false, nil }
+	r.SessionStatus = func(context.Context, effect.Effect) (effect.SessionStatus, error) { return effect.SessionStatus{}, nil }
 	var returned *effect.Evidence
 	a.poll = func(e effect.Effect) *effect.Evidence {
 		returned = reconcileEvidence(e, effect.Succeeded)
@@ -221,11 +224,11 @@ func TestReconcilerPersistsEvidenceAtDispatchDeadline(t *testing.T) {
 	const remaining = 20 * time.Millisecond
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	r.SessionOpen = func(got context.Context, _ string) (bool, error) {
+	r.SessionStatus = func(got context.Context, _ effect.Effect) (effect.SessionStatus, error) {
 		if got != ctx {
-			t.Error("SessionOpen did not receive the outer context")
+			t.Error("SessionStatus did not receive the outer context")
 		}
-		return true, got.Err()
+		return effect.SessionStatus{Open: true}, got.Err()
 	}
 	r.AuthorizeDispatch = func(got context.Context, _ effect.Effect) (effect.VerifiedApproval, error) {
 		if got != ctx {
@@ -289,12 +292,12 @@ func TestReconcilerKeepsScheduleOnTransientRetryError(t *testing.T) {
 				if stage == "check_open_before_send" {
 					failAt = 3
 				}
-				r.SessionOpen = func(context.Context, string) (bool, error) {
+				r.SessionStatus = func(context.Context, effect.Effect) (effect.SessionStatus, error) {
 					calls++
 					if calls == failAt {
-						return false, transient
+						return effect.SessionStatus{}, transient
 					}
-					return true, nil
+					return effect.SessionStatus{Open: true}, nil
 				}
 			case "mark":
 				r.Effects = &failingMark{Effects: r.Effects, err: transient}
@@ -346,7 +349,9 @@ func TestReconcilerUsesRefreshedClosedStateForPoll(t *testing.T) {
 	e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 	e.AcceptsLateEvidence = false
 	open := true
-	r.SessionOpen = func(context.Context, string) (bool, error) { return open, nil }
+	r.SessionStatus = func(context.Context, effect.Effect) (effect.SessionStatus, error) {
+		return effect.SessionStatus{Open: open}, nil
+	}
 	r.AuthorizeDispatch = func(context.Context, effect.Effect) (effect.VerifiedApproval, error) {
 		open = false
 		return effect.VerifiedApproval{}, nil
@@ -355,5 +360,31 @@ func TestReconcilerUsesRefreshedClosedStateForPoll(t *testing.T) {
 	must(t, r.Step(t.Context(), 1))
 	if len(a.dispatched) != 0 || len(a.polled) != 0 {
 		t.Fatalf("closed effect was contacted: dispatched=%d polled=%d", len(a.dispatched), len(a.polled))
+	}
+}
+
+// 适配器预算由效果截止时间决定，开启追踪不得延长它。
+func TestReconcilerBudgetFollowsEffectDeadline(t *testing.T) {
+	for _, traced := range []bool{false, true} {
+		r, e, _, a := reconcilerFixture(t)
+		if traced {
+			r.Tracer, _ = tracing.NewRecorder()
+		}
+		e.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+		e.IdempotencyWindowSeconds = 1
+		var budget time.Duration
+		a.dispatch = func(ctx context.Context, _ effect.Effect) (*effect.Evidence, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Fatal("适配器调用缺少截止时间")
+			}
+			budget = time.Until(deadline)
+			return nil, nil
+		}
+		start(t, r, e)
+		must(t, r.Step(t.Context(), 1))
+		if len(a.dispatched) != 1 || budget <= 0 || budget > time.Second {
+			t.Fatalf("traced=%v dispatched=%d budget=%v", traced, len(a.dispatched), budget)
+		}
 	}
 }

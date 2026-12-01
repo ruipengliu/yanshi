@@ -274,8 +274,13 @@ func encode(req *model.Request) *wireRequest {
 	return w
 }
 
+// EncodeRequest 序列化 Chat Completions 请求，供调用路径和离线字节比较共用。
+func EncodeRequest(req *model.Request) ([]byte, error) {
+	return json.Marshal(encode(req))
+}
+
 func (p *Provider) Generate(ctx context.Context, req *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
-	body, err := json.Marshal(encode(req))
+	body, err := EncodeRequest(req)
 	if err != nil {
 		return nil, err
 	}
