@@ -130,7 +130,7 @@ session_deleted 不是已有 Event。它在 `pglifecycle.Deletions.Mark` 写删�
 
 - 每行显式保存写入事务的 xid8（pg_current_xact_id()）及唯一行号 id。读取在同一快照内计算 xmin，只返回 xid8 < xmin 的行，按 (xid8, id) 排序；bigserial 只作同 xid 内排序，不能独自充当提交顺序。
 - 小于该快照 xmin 的事务已经提交可见或回滚，尚未结束的事务都在水位及以上，因此晚提交不会被游标越过。语义依据见 [PostgreSQL 快照函数](https://www.postgresql.org/docs/16/functions-info.html#FUNCTIONS-TXID-SNAPSHOT)。
-- 游标版本化且不透明，逻辑字段为 {business_line, shard, stream_epoch, filter_version, xid8, id}；校验业务线、分片、流世代与过滤版本。改变过滤条件须重新建立消费位置，不能沿用旧过滤器的进度。换世代或低于保留地板须明确返回错误。
+- 游标版本化并绑定业务线、分区、流世代与过滤版本。v2 用认证加密封装存储游标。改变过滤条件须重新建立消费位置，不能沿用旧过滤器的进度。换世代或低于保留地板须明确返回错误。
 - 空结果也返回安全扫描进度，包括没有本业务线匹配行的情况；分页不能越过尚未返回的匹配行。接口提供各分片当前安全起点，供 §6.5 取得 H。
 - 长轮询以 NOTIFY 提示加周期复查实现。阻塞水位的事务结束时可能没有本业务线的新通知，不能只等 NOTIFY。
 - 监控水位滞后、最老事务、消费者延迟与保留空间，配置事务超时约束；长事务拖住发布时不能跳过水位。
@@ -144,6 +144,8 @@ session_deleted 不是已有 Event。它在 `pglifecycle.Deletions.Mark` 写删�
 每分片独立水位、检查点、地板、世代与消费进度。健康分片的独立读写、队列认领和出站消费继续；依赖失联分片的全局汇总有界失败并明确返回不可用，不能将缺失用量当零或把部分结果当完整结果。就绪与入口支持部分可服务，不把全部分片健康简单做 AND；健康分片上的 Run 若触及全局配额也遵守此规则（Q118）。
 
 ### HTTP 与存储契约
+
+#### v1 兼容接口
 
 `GET /v1/outbox?shard=0&after=<cursor>&kinds=question,run_completed&limit=100`：
 
@@ -165,6 +167,25 @@ session_deleted 不是已有 Event。它在 `pglifecycle.Deletions.Mark` 写删�
 | 409 | `conflict` | `outbox_filter_changed` | 使用新过滤集合重新建立消费位置 |
 | 410 | `gone` | `outbox_epoch_changed` / `outbox_cursor_expired` | 按 §6.5 重建位置 |
 | 503 | `outbox_unavailable` | — | 保留已有进度，稍后重试 |
+
+#### v2 逻辑分区接口
+
+下列操作只接受业务线服务令牌。过滤集沿用 v1 规范化与默认值。契约定义在
+[`outbox.proto`](../../proto/yanshi/v2/outbox.proto)，HTTP 使用 snake_case 的 Protobuf JSON。
+
+| 操作 | 路径 | 响应 |
+|---|---|---|
+| 发现 | `GET /v2/outbox/partitions` | 拓扑版本、单分区模式、每个分区的稳定句柄、可用状态与安全起点 H |
+| 读取 | `GET /v2/outbox/partitions/{handle}/events?token=&limit=` | 一页信封及下一位置。省略令牌从保留地板开始 |
+| 补读 | `GET /v2/outbox/partitions/{handle}/recovery?token=` | 按 `end_user`、`after_session` 列举本分区会话，或按 `session_id`、`after_seq`、`snapshot_seq` 读取公开事实 |
+
+发现列出所有配置分区，暂时失联的分区没有 H。恢复分页复用同一个 H；单个 Session 的首次事实补读取日志上界 `snapshot_seq`，后续页固定该上界。应用持久化 `through_seq`，其中包含被公开视图隐藏的事件位置。列表的空页仍可能带有下一位置。
+
+点读本分区的不可访问 Session 返回 404。会话归属其他分区时返回 `out_of_partition`，SDK 继续按当前拓扑检查。未知分区返回 `404 outbox_unknown_partition`；错误业务线、错误过滤集或篡改令牌无法通过绑定校验。世代变化与保留地板过期用两种 410 标识。短期故障返回 503 并保留进度。
+
+网关通过 `-outbox-v2-keys`（或 `YANSHI_OUTBOX_V2_KEYS`）读取共享 JSON 配置。字段为 `active_kid`、`keys`（从 kid 到 Base64 编码 32 字节密钥的映射）以及 `partition_key`（独立的 Base64 编码 32 字节密钥）。轮换时先在所有网关加入新读密钥，再切换签发者，保留旧读密钥到现有消费者更新游标。句柄密钥保持稳定。缺少配置时 v2 返回 503，v1 沿用分片原有游标密钥。
+
+#### 存储实现
 
 PG 每次读取使用一个短的 `REPEATABLE READ READ ONLY` 事务，先在该快照读 `outbox_stream` 及 `pg_snapshot_xmin(pg_current_snapshot())`，随后执行：
 
@@ -198,26 +219,20 @@ Janitor 默认每分钟调用维护，每轮至多删除 1000 行：取得元数
 
 ### 6.5 游标过期恢复
 
-不新增内核目录或删除记录枚举接口。应用拥有账号清单，恢复复用按 EndUser 列 Session 的现有接口，但须增加按不可变 session_id 的稳定分页模式，memory 与 PG 契约一致；默认产品排序仍按最近输入。必要时在现有索引表增加 (business_line, end_user, session_id) 索引。用可变 LastInputAt 翻页会使未扫描项因 Touch 移到游标前，不能用于完整对账。
+应用通过 [Go Outbox SDK](../../sdk/go/outbox/checkpoint.go) 注入账号枚举与事务性 checkpoint。SDK 为每个分区独立推进以下步骤。
 
-1. 取得各分片当前安全起点组成的 H。
-2. 从应用账号表稳定分页枚举 owner，包括必要的注销中恢复状态。
-3. 每个 owner 用稳定 Session ID 顺序列出 Session（包括已关闭的），从各自保存的 seq 补读事件。
-4. 列出后读取 404 的项按已不可访问处理；它可能已逻辑删除，也可能是创建失败留下的空索引。
-5. 已知 Session 未出现在本轮列表中只能视为待确认，必须以删除信封或逐 ID 读取的 404 确认，不能直接判删。
-6. 从 H 追赶出站流并去重；若 H 已过期，重新开始恢复。
+1. 重新发现可用分区并持久化 H，开始新的恢复轮次。
+2. 以稳定的账号顺序分页列举 Session，按不可变 Session ID 排序并包含已关闭会话。从每个 Session 已存的 seq 补读事实。
+3. 对已知且未确认的 Session 逐 ID 读取。只在收到删除信封或逐 ID 得到 404 后记为已不可访问。
+4. 从 H 追赶出站流，将业务处理、`envelope_id` 去重和下一游标在同一应用事务中提交。H 过期或分区换代后重新恢复。
 
-调用方在自己的存储中记录新增账号和 Session。恢复只保证选定运行事件与当前可访问状态收敛，不承诺补发所有历史通知，也不是全部历史输入的完整变更流。读取内容得到 404 时取消相关发送，不无限重试；已过时的提醒与审批不再推送。
+全局拓扑版本用于重新发现和识别退役。暂时不可用保留 checkpoint 并重试；退役停止轮询，再加入时从新 H 恢复。单库与多库的轮次分别记录，只有单库自身的本轮访问记录可以跳过单库逐 ID 确认。对账的槽位判断由服务端执行；v1 调用方仍可按原有分片视图工作。
 
-#### 多分片消费与恢复
-
-每个分片独立保存安全起点 H、已提交的游标和恢复进度，并独立轮询与退避。对账用公开槽位表选择应补读的 Session。进度提交应与信封去重和接收状态同事务进行，确保回包丢失或进程重启后能从已提交的位置恢复。完整日志的进度按补读结果推进，稀疏信封只登记已知 Session。
-
-游标过期、世代或过滤集变化时重新取 H 并对账。分片移出配置时停止对应读取并清理进度。同一编号重新加入时取新的 H。源数据清理、换代和滚动部署的顺序见 [ADR-0046](../adr/0046-business-line-outbox.md)；消费端可核对部署摘要以补充世代检查。
+恢复保证选定事实与当前可访问状态收敛。没有追平就迁槽时，尚未送达的删除信封会随源端出站行清除；逐 ID 的 404 可以确认删除，删除原因和请求 ID 只能从曾送达的删除信封取得。迁槽顺序见 [ADR-0046](../adr/0046-business-line-outbox.md)。
 
 ### 6.6 验收与实时事件流
 
-出站流的一致性套件同时覆盖内存与 PG；PG 另测乱序提交、回滚、同 xid 多行、长事务卡水位、空流、过滤变更、保留地板与明确过期错误。`internal/sim` 检查登记事件与普通信封对应、失败提交无信封、删除收敛后只剩允许保留的删除信封，以及消费者崩溃、重读与按 envelope_id 去重后恰好一次。迁槽顺序与过期恢复有 [Quint 模型](../formal-verification/a5-slot-migration/slot_migration.qnt)。
+出站流的一致性套件同时覆盖内存与 PG；PG 另测乱序提交、回滚、同 xid 多行、长事务卡水位、空流、过滤变更、保留地板与明确过期错误。`internal/sim` 检查登记事件与普通信封对应、失败提交无信封、删除收敛后只剩允许保留的删除信封，以及消费者崩溃、重读与按 envelope_id 去重后恰好一次。PG 双库 ABA 演练覆盖游标失效、长事务水位、未追平、掉线、回包丢失及源端清理，真实 SDK 轨迹在 [A5 规约](../formal-verification/a5-slot-migration/README.md) 中回放。
 
 当前线程的实时体验继续由 `feed.Source.Stream` 提供日志续传与实时草稿。出站流不转发 token 增量，也不进入聊天首字路径。
 

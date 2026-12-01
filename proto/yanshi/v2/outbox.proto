@@ -1,0 +1,101 @@
+syntax = "proto3";
+
+package yanshi.v2;
+
+import "yanshi/v1/event.proto";
+
+option go_package = "yanshi/gen/yanshi/v2;yanshiv2";
+
+enum OutboxPartitionStatus {
+  OUTBOX_PARTITION_STATUS_UNSPECIFIED = 0;
+  OUTBOX_PARTITION_STATUS_READY = 1;
+  OUTBOX_PARTITION_STATUS_UNAVAILABLE = 2;
+}
+
+message OutboxPartition {
+  string handle = 1;
+  OutboxPartitionStatus status = 2;
+  // 安全起点 H；暂不可用的分区省略此字段。
+  string recovery_token = 3;
+}
+
+// GET /v2/outbox/partitions，仅业务线服务令牌。
+message DiscoverOutboxRequest {
+  string business_line = 1;
+  repeated string kinds = 2;
+}
+
+message DiscoverOutboxResponse {
+  string topology_version = 1;
+  bool single_partition = 2;
+  repeated OutboxPartition partitions = 3;
+}
+
+// GET /v2/outbox/partitions/{handle}/events，token 是 H 或上次读取返回的位置。
+message ReadOutboxRequest {
+  string business_line = 1;
+  repeated string kinds = 2;
+  string handle = 3;
+  string token = 4;
+  uint32 limit = 5;
+}
+
+message OutboxEnvelope {
+  string envelope_id = 1;
+  string business_line = 2;
+  string end_user = 3;
+  string session_id = 4;
+  uint64 seq = 5;
+  string kind = 6;
+  string run_id = 7;
+  string call_id = 8;
+  string agent = 9;
+  string agent_version = 10;
+  string reason = 11;
+  string deletion_request_id = 12;
+}
+
+message ReadOutboxResponse {
+  repeated OutboxEnvelope events = 1;
+  string next_token = 2;
+}
+
+// GET /v2/outbox/partitions/{handle}/recovery。从 H 开始恢复；分页期间复用同一个 H。
+message RecoverOutboxRequest {
+  string business_line = 1;
+  repeated string kinds = 2;
+  string handle = 3;
+  string token = 4;
+  uint32 limit = 5;
+  oneof target {
+    RecoverOutboxAccount account = 6;
+    RecoverOutboxSession session = 7;
+  }
+}
+
+// 查询参数 end_user、after_session。按不可变 ID 分页，包含已关闭 Session。
+message RecoverOutboxAccount {
+  string end_user = 1;
+  string after_session = 2;
+}
+
+// 查询参数 session_id、after_seq、snapshot_seq。只读取本分区的公开事实。
+// 本分区的 Session 不可访问时返回 404；不归本分区时返回 out_of_partition。
+message RecoverOutboxSession {
+  string session_id = 1;
+  uint64 after_seq = 2;
+  uint64 snapshot_seq = 3;
+}
+
+message RecoverOutboxResponse {
+  repeated string session_ids = 1;
+  // 归属过滤可能产生空页，有 next_session 时仍须继续。
+  string next_session = 2;
+  repeated yanshi.v1.Event facts = 3;
+  // 原日志的扫描位置，包括未公开的事件。
+  uint64 through_seq = 4;
+  bool more = 5;
+  bool out_of_partition = 6;
+  // 首次补读时取得，后续页固定同一上界。
+  uint64 snapshot_seq = 7;
+}

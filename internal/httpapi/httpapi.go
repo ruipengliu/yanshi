@@ -75,6 +75,8 @@ import (
 
 type Server struct {
 	Outbox outbox.Reader
+	// OutboxTokens 是各网关共享的 v2 令牌密钥环。
+	OutboxTokens *outbox.TokenCodec
 	// OutboxWait 默认 25 秒；OutboxRecheck 默认 1 秒，独立于通知以保证水位推进后的活性。
 	OutboxWait    time.Duration
 	OutboxRecheck time.Duration
@@ -114,6 +116,9 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 	routes := map[string]http.HandlerFunc{
 		"GET /v1/outbox":                                   s.readOutbox,
 		"GET /v1/outbox/shards":                            s.outboxShards,
+		"GET /v2/outbox/partitions":                        s.discoverOutboxV2,
+		"GET /v2/outbox/partitions/{handle}/events":        s.readOutboxV2,
+		"GET /v2/outbox/partitions/{handle}/recovery":      s.recoverOutboxV2,
 		"POST /v1/oneshots/{name}":                         s.oneshot,
 		"POST /v1/sessions":                                s.create,
 		"GET /v1/sessions":                                 s.list,
@@ -187,7 +192,9 @@ func (s *Server) Handler() http.Handler {
 		api.Handle(p, instrument(p, h))
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/v1/", auth.Middleware(v, api))
+	authenticated := auth.Middleware(v, api)
+	mux.Handle("/v1/", authenticated)
+	mux.Handle("/v2/outbox/", authenticated)
 	if s.LoopModels != nil {
 		p := "POST " + extloop.EndpointPath
 		mux.Handle(p, instrument(p, s.LoopModels.ServeHTTP))

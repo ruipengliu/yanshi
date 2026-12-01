@@ -30,6 +30,7 @@ import (
 	"yanshi/internal/memory"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/node"
+	"yanshi/internal/outbox"
 	"yanshi/internal/outbox/memoutbox"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
@@ -172,6 +173,14 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 		Speech: &speech.Service{Selector: readaloud.Policy{}, Gateway: &modelgw.Gateway{Speech: fakeSpeech{}, ASRModel: "test/asr", TTSModel: "test/tts",
 			Clock: clk, Quotas: svc.Quotas, Deletions: svc.Deletions}}}
 	shots := newOneshotCore(t)
+	var tokenErr error
+	e.api.OutboxTokens, tokenErr = outbox.NewTokenCodec(outbox.TokenConfig{
+		ActiveKID: "test", Keys: map[string][]byte{"test": bytes.Repeat([]byte{1}, 32)},
+		PartitionKey: bytes.Repeat([]byte{2}, 32),
+	})
+	if tokenErr != nil {
+		t.Fatal(tokenErr)
+	}
 	e.api.Oneshots = shots.Oneshots
 	e.api.Oneshots.Gateway.Deletions = svc.Deletions
 	e.api.Oneshots.Gateway.Quotas = svc.Quotas
@@ -298,7 +307,11 @@ type routeCase struct {
 func (e *authzEnv) cases() map[string]routeCase {
 	s, a := "/v1/sessions/"+e.sid, "/v1/artifacts/"+e.art
 	run := ""
+	base := "/v2/outbox/partitions/" + e.api.OutboxTokens.Handle("demo", 0)
 	return map[string]routeCase{
+		"GET /v2/outbox/partitions":                        {http.MethodGet, "/v2/outbox/partitions", nil, http.StatusOK},
+		"GET /v2/outbox/partitions/{handle}/events":        {http.MethodGet, base + "/events", nil, http.StatusOK},
+		"GET /v2/outbox/partitions/{handle}/recovery":      {http.MethodGet, base + "/recovery?end_user=u1", nil, http.StatusBadRequest},
 		"GET /v1/outbox":                                   {"GET", "/v1/outbox", nil, http.StatusOK},
 		"GET /v1/outbox/shards":                            {"GET", "/v1/outbox/shards", nil, http.StatusOK},
 		"POST /v1/oneshots/{name}":                         {"POST", "/v1/oneshots/brief", map[string]string{"end_user": "u1", "input": "原文"}, http.StatusOK},
@@ -382,6 +395,20 @@ func TestAuthorizationMatrix(t *testing.T) {
 				case principal == "":
 					if code != http.StatusUnauthorized {
 						t.Fatalf("anonymous got %d, want 401", code)
+					}
+				case strings.HasPrefix(route, "GET /v2/outbox/"):
+					want := http.StatusForbidden
+					if principal == "demo/" {
+						want = c.ok
+					}
+					if principal == "other/" {
+						want = http.StatusNotFound
+						if route == "GET /v2/outbox/partitions" {
+							want = http.StatusOK
+						}
+					}
+					if code != want {
+						t.Fatalf("got %d (%s), want %d", code, body, want)
 					}
 				case route == "GET /v1/outbox" || route == "GET /v1/outbox/shards":
 					want := http.StatusForbidden
