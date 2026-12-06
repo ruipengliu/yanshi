@@ -155,6 +155,7 @@ func (s *Server) readOutboxV2(w http.ResponseWriter, r *http.Request) {
 			EnvelopeId: e.EnvelopeID, BusinessLine: e.BusinessLine, EndUser: e.EndUser, SessionId: e.SessionID,
 			Seq: e.Seq, Kind: string(e.Kind), RunId: e.RunID, CallId: e.CallID, Agent: e.Agent,
 			AgentVersion: e.AgentVersion, Reason: e.Reason, DeletionRequestId: e.DeletionRequestID,
+			ProposalId: e.ProposalID, EffectId: e.EffectID,
 		})
 	}
 	s.writeOutboxV2(w, response)

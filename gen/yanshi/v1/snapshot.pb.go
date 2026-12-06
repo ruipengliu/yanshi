@@ -370,6 +370,8 @@ type ExecutionSnapshot struct {
 	ResumeAt         *timestamppb.Timestamp `protobuf:"bytes,14,opt,name=resume_at,json=resumeAt,proto3" json:"resume_at,omitempty"`
 	FailureCode      string                 `protobuf:"bytes,15,opt,name=failure_code,json=failureCode,proto3" json:"failure_code,omitempty"`
 	SourceRunId      string                 `protobuf:"bytes,16,opt,name=source_run_id,json=sourceRunId,proto3" json:"source_run_id,omitempty"`
+	StartSeq         uint64                 `protobuf:"varint,17,opt,name=start_seq,json=startSeq,proto3" json:"start_seq,omitempty"`
+	EffectIds        []string               `protobuf:"bytes,18,rep,name=effect_ids,json=effectIds,proto3" json:"effect_ids,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -516,11 +518,26 @@ func (x *ExecutionSnapshot) GetSourceRunId() string {
 	return ""
 }
 
+func (x *ExecutionSnapshot) GetStartSeq() uint64 {
+	if x != nil {
+		return x.StartSeq
+	}
+	return 0
+}
+
+func (x *ExecutionSnapshot) GetEffectIds() []string {
+	if x != nil {
+		return x.EffectIds
+	}
+	return nil
+}
+
 type EffectStateSnapshot struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	EffectId          string                 `protobuf:"bytes,1,opt,name=effect_id,json=effectId,proto3" json:"effect_id,omitempty"`
 	OutcomeKnowledge  OutcomeKnowledge       `protobuf:"varint,2,opt,name=outcome_knowledge,json=outcomeKnowledge,proto3,enum=yanshi.v1.OutcomeKnowledge" json:"outcome_knowledge,omitempty"`
 	CancelDisposition CancelDisposition      `protobuf:"varint,3,opt,name=cancel_disposition,json=cancelDisposition,proto3,enum=yanshi.v1.CancelDisposition" json:"cancel_disposition,omitempty"`
+	OutcomeSeq        uint64                 `protobuf:"varint,4,opt,name=outcome_seq,json=outcomeSeq,proto3" json:"outcome_seq,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -574,6 +591,13 @@ func (x *EffectStateSnapshot) GetCancelDisposition() CancelDisposition {
 		return x.CancelDisposition
 	}
 	return CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED
+}
+
+func (x *EffectStateSnapshot) GetOutcomeSeq() uint64 {
+	if x != nil {
+		return x.OutcomeSeq
+	}
+	return 0
 }
 
 type BackgroundCallSnapshot struct {
@@ -1432,7 +1456,7 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x02 \x01(\x04R\n" +
 	"generation\x121\n" +
-	"\x15provider_tool_call_id\x18\x03 \x01(\tR\x12providerToolCallId\"\xeb\x04\n" +
+	"\x15provider_tool_call_id\x18\x03 \x01(\tR\x12providerToolCallId\"\xa7\x05\n" +
 	"\x11ExecutionSnapshot\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x1f\n" +
 	"\vbiz_version\x18\x02 \x01(\tR\n" +
@@ -1453,11 +1477,16 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\x0fwait_effect_ids\x18\r \x03(\tR\rwaitEffectIds\x127\n" +
 	"\tresume_at\x18\x0e \x01(\v2\x1a.google.protobuf.TimestampR\bresumeAt\x12!\n" +
 	"\ffailure_code\x18\x0f \x01(\tR\vfailureCode\x12\"\n" +
-	"\rsource_run_id\x18\x10 \x01(\tR\vsourceRunId\"\xc9\x01\n" +
+	"\rsource_run_id\x18\x10 \x01(\tR\vsourceRunId\x12\x1b\n" +
+	"\tstart_seq\x18\x11 \x01(\x04R\bstartSeq\x12\x1d\n" +
+	"\n" +
+	"effect_ids\x18\x12 \x03(\tR\teffectIds\"\xea\x01\n" +
 	"\x13EffectStateSnapshot\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12H\n" +
 	"\x11outcome_knowledge\x18\x02 \x01(\x0e2\x1b.yanshi.v1.OutcomeKnowledgeR\x10outcomeKnowledge\x12K\n" +
-	"\x12cancel_disposition\x18\x03 \x01(\x0e2\x1c.yanshi.v1.CancelDispositionR\x11cancelDisposition\"\xb9\x01\n" +
+	"\x12cancel_disposition\x18\x03 \x01(\x0e2\x1c.yanshi.v1.CancelDispositionR\x11cancelDisposition\x12\x1f\n" +
+	"\voutcome_seq\x18\x04 \x01(\x04R\n" +
+	"outcomeSeq\"\xb9\x01\n" +
 	"\x16BackgroundCallSnapshot\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x15\n" +
 	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x17\n" +

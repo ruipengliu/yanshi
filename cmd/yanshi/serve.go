@@ -337,7 +337,8 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	blDir := fs.String("businesslines", "businesslines", "业务线公钥配置目录（auth=jwt；yanshi keygen 生成开发配置）")
 	audience := fs.String("auth-audience", "yanshi", "本部署的标识，令牌的 aud 须包含它")
 	pricing := fs.String("pricing", "pricing.yaml", "价格表（docs/design/m4-quota-usage.md §2）；不存在时用量只计 token、不折算金额")
-	moderationKind := fs.String("moderation", "mock", "内容安全提供商（docs/design/m4-moderation.md）：mock（关键词，仅开发测试；上线前须接入真实提供商）| none；逗号分隔为容灾链，如 a,b")
+	moderationKind := fs.String("moderation", "mock", "内容安全提供商（docs/design/m4-moderation.md）：mock（关键词，仅开发测试；上线前须接入真实提供商）| http（Webhook，配合 -moderation-url 或 YANSHI_MODERATION_URL）| none；逗号分隔为容灾链，如 http,mock")
+	moderationURL := fs.String("moderation-url", os.Getenv("YANSHI_MODERATION_URL"), "-moderation 包含 http 时的审核 Webhook 地址")
 	moderationTerms := fs.String("moderation-terms", "", "mock 提供商的关键词文件（每行一个）；默认只含测试标记词")
 	moderationTimeout := fs.Duration("moderation-timeout", 3*time.Second, "-moderation 为容灾链（逗号分隔）时，每个提供商的时限：超时或出错才改问下一个")
 	injectionCheck := fs.String("injection-check", "off", "以影子模式判断外部调用结果是否含提示注入（docs/design/m6-decisions.md）：off | rules | <provider/model>（返回 logprobs 的自托管小模型，置信度不足时退回规则）；只记录 DecisionMade，不影响执行")
@@ -561,19 +562,24 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		return err
 	}
 	var kernelKeys *auth.KernelKeyring
-	if roles["gateway"] && *kernelStepKeys != "" {
+	if (roles["gateway"] || roles["worker"]) && *kernelStepKeys != "" {
 		kernelKeys, err = loadExecutionStepKeys(*kernelStepKeys, clk)
 		if err != nil {
 			return err
 		}
 	}
 	var definitionAccess app.DefinitionAccess
+	var clientAccess *auth.ClientAccess
 	if *authMode == "jwt" {
 		access, err := auth.NewDefinitionAccess(lines)
 		if err != nil {
 			return err
 		}
 		definitionAccess = access
+		clientAccess, err = auth.NewClientAccess(lines)
+		if err != nil {
+			return err
+		}
 	}
 	if *authMode == "none" && !loopback(*addr) {
 		logger.Warn("-auth none on a non-loopback address (-insecure-remote): anyone on this network can act as any user; debugging only", "addr", *addr)
@@ -641,11 +647,16 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	if err := checkLoopAgents(lines, agents, loopServers, logger); err != nil {
 		return fmt.Errorf("loops: %w", err)
 	}
+	if roles["gateway"] || roles["worker"] {
+		if err := checkV2LoopStepKeys(agents, loopServers, kernelKeys, *authMode, logger); err != nil {
+			return fmt.Errorf("loops: %w", err)
+		}
+	}
 	meter, quotas, err := metering(*pricing, lines, agents, loopServers, b, logger, shots)
 	if err != nil {
 		return err
 	}
-	moderator, err := moderatorFor(*moderationKind, *moderationTerms, *moderationTimeout, logger)
+	moderator, err := moderatorFor(*moderationKind, *moderationURL, *moderationTerms, *moderationTimeout, logger)
 	if err != nil {
 		return err
 	}
@@ -697,7 +708,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		opts.LoopModelMax = *loopModelMax
 		opts.Loops = extloop.NewRegistry(loopServers, nil)
 		for _, s := range loopServers {
-			logger.Info("loop registered", "name", s.Name, "business_line", s.BusinessLine, "url", s.URL)
+			logger.Info("loop registered", "name", s.Name, "business_line", s.BusinessLine, "protocol", s.Protocol, "url", s.URL)
 		}
 	}
 	core := app.NewCore(b.Stores, opts)
@@ -783,9 +794,15 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		if i < *interactiveWorkers {
 			pool.MinPriority, gate = workqueue.Interactive, interactiveIdle
 		}
-		w := runtime.New(core.WorkerConfig(fmt.Sprintf("%s-worker-%d", proc, i), pool, gate))
+		wcfg := core.WorkerConfig(fmt.Sprintf("%s-worker-%d", proc, i), pool, gate)
+		wcfg.ExecutionBackoff = 100 * time.Millisecond
+		w := runtime.New(wcfg)
 		wg.Add(1)
 		go func() { defer wg.Done(); w.Run(ctx) }()
+	}
+	if roles["worker"] && core.Stores.Effects != nil {
+		wg.Add(1)
+		go func() { defer wg.Done(); core.RunReconciler(ctx, time.Second, 16) }()
 	}
 
 	// 只有执行沙箱调用（sandbox）与销毁工作区（janitor）的角色需要 Provider：其余角色只登记沙箱工具，
@@ -831,7 +848,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	feeds := source.Hub
 	core.Calls.PlaybackGrace = *callPlaybackGrace
 	connGW := &wsgateway.Gateway{Hub: hub, Channel: &channel.Handler{Service: svc, Live: bus, Feeds: feeds,
-		Presence: &presence.Service{Store: b.Presence, Deletions: b.Deletions, Clock: clk}, Push: b.Push, Calls: core.Calls, Clock: clk, Logger: logger}, Logger: logger}
+		Presence: &presence.Service{Store: b.Presence, Deletions: b.Deletions, Clock: clk}, Push: b.Push, Calls: core.Calls, Clock: clk, Logger: logger, ClientAccess: clientAccess}, Logger: logger}
 	// 同一条连接兼任 Node 与会话客户端（ADR-0024）；/v1/nodes/connect 是早期路径，保留兼容。
 	mux.Handle("/v1/connect", connGW)
 	mux.Handle("/v1/nodes/connect", connGW)
@@ -841,7 +858,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	mux.Handle("/console/", webui.Handler())
 	mux.Handle("/sdk/yanshi.js", webui.Handler())
 	mux.Handle("GET /readyz", ready)
-	api := &httpapi.Server{Auth: verifier, Service: svc, Outbox: core.Stores.Outbox, OutboxTokens: outboxTokens, Oneshots: core.Oneshots, Live: bus, Nodes: dir, Artifacts: arts, Memory: mems, Usage: b.Usage, Feeds: feeds, Faults: injector,
+	api := &httpapi.Server{Auth: verifier, ClientAccess: clientAccess, Service: svc, Outbox: core.Stores.Outbox, OutboxTokens: outboxTokens, Oneshots: core.Oneshots, Live: bus, Nodes: dir, Artifacts: arts, Memory: mems, Usage: b.Usage, Feeds: feeds, Faults: injector,
 		Speech: core.Speech, Logger: logger,
 		ExecutionNegotiation: bridge.StandardProfile(bridge.TierL0Mediated).HTTPHandler(),
 		ExecutionOptions:     core.ExecutionOptions}
@@ -1131,17 +1148,17 @@ func metering(path string, lines []auth.BusinessLine, agents *agentdef.Registry,
 // moderatorFor 选择内容安全提供商。kinds 以逗号分隔时为容灾链（moderation.Failover）：前一个超时（timeout）或出错
 // 才改问下一个，各提供商须故障域独立、经合规确认等价（延展性评审 §8.2）。目前只有模拟实现：它没有真实的识别
 // 能力，启动时打印警告并置指标，上线前须接入真实提供商（docs/design/m4-moderation.md）。
-func moderatorFor(kinds, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
+func moderatorFor(kinds, endpointURL, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
 	names := strings.Split(kinds, ",")
 	if len(names) == 1 {
-		return moderatorOf(names[0], termsPath, logger)
+		return moderatorOf(names[0], endpointURL, termsPath, timeout, logger)
 	}
 	f := moderation.Failover{Names: names, Timeout: timeout}
 	for _, k := range names {
 		if k == "none" {
 			return nil, fmt.Errorf("-moderation %s: none cannot be part of a failover chain", kinds)
 		}
-		m, err := moderatorOf(k, termsPath, logger)
+		m, err := moderatorOf(k, endpointURL, termsPath, timeout, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -1151,7 +1168,7 @@ func moderatorFor(kinds, termsPath string, timeout time.Duration, logger *slog.L
 	return f, nil
 }
 
-func moderatorOf(kind, termsPath string, logger *slog.Logger) (moderation.Moderator, error) {
+func moderatorOf(kind, endpointURL, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
 	switch kind {
 	case "none":
 		logger.Warn("content moderation is disabled (-moderation none): not allowed in production")
@@ -1168,8 +1185,19 @@ func moderatorOf(kind, termsPath string, logger *slog.Logger) (moderation.Modera
 		metrics.ModerationMock.Set(1)
 		logger.Warn("content moderation uses the MOCK provider (keyword list): replace it with a real provider before launch", "terms", len(m.Terms))
 		return m, nil
+	case "http":
+		u, err := url.Parse(endpointURL)
+		if err != nil || endpointURL == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return nil, errors.New("-moderation http requires an http(s) -moderation-url or YANSHI_MODERATION_URL")
+		}
+		var headers map[string]string
+		if tok := os.Getenv("YANSHI_MODERATION_TOKEN"); tok != "" {
+			headers = map[string]string{"Authorization": "Bearer " + tok}
+		}
+		logger.Info("content moderation uses HTTP webhook", "timeout", timeout)
+		return moderation.HTTP{URL: endpointURL, Headers: headers, Timeout: timeout}, nil
 	}
-	return nil, fmt.Errorf("unknown moderation provider %q (mock | none)", kind)
+	return nil, fmt.Errorf("unknown moderation provider %q (mock | http | none)", kind)
 }
 
 // decision.InjectionPrompt 是注入检测小模型的说明（docs/design/m6-decisions.md §3）。

@@ -407,7 +407,8 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 		*v1.Event_CallStarted, *v1.Event_CallTranscript, *v1.Event_CallEnded,
 		*v1.Event_DecisionMade, *v1.Event_BackgroundCancelled, *v1.Event_ScheduleCreated,
 		*v1.Event_ScheduleCancelled, *v1.Event_ScheduleFired, *v1.Event_ScheduleSkipped,
-		*v1.Event_ArtifactCopied, *v1.Event_StreamEvidenceRecorded:
+		*v1.Event_ArtifactCopied, *v1.Event_StreamEvidenceRecorded,
+		*v1.Event_OutputDelivered, *v1.Event_OutputBlocked:
 	default:
 		return nil, false
 	}
@@ -415,12 +416,37 @@ func Project(e *v1.Event, aud Audience) (*v1.Event, bool) {
 	if reflect.ValueOf(payload).IsNil() {
 		return nil, false
 	}
-	if p, ok := payload.(*v1.Event_StreamEvidenceRecorded); ok {
+	switch p := payload.(type) {
+	case *v1.Event_StreamEvidenceRecorded:
 		if p.StreamEvidenceRecorded == nil {
 			return nil, false
 		}
 		return &v1.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
 			Payload: &v1.Event_StreamEvidenceRecorded{StreamEvidenceRecorded: publicStreamEvidence(p.StreamEvidenceRecorded)}}, true
+	case *v1.Event_OutputDelivered:
+		if p.OutputDelivered == nil {
+			return nil, false
+		}
+		m := p.OutputDelivered
+		return &v1.Event{
+			Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
+			Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
+				RunId: m.GetRunId(), ProposalId: m.GetProposalId(), EffectId: m.GetEffectId(),
+				ParamsJson: slices.Clone(m.GetParamsJson()),
+			}},
+		}, true
+	case *v1.Event_OutputBlocked:
+		if p.OutputBlocked == nil {
+			return nil, false
+		}
+		m := p.OutputBlocked
+		return &v1.Event{
+			Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: e.GetTime(),
+			Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
+				RunId: m.GetRunId(), Attempt: m.GetAttempt(), ProposalId: m.GetProposalId(),
+				EffectId: m.GetEffectId(), Reason: m.GetReason(), Labels: slices.Clone(m.GetLabels()),
+			}},
+		}, true
 	}
 
 	// 信封、进程地址与循环状态仅供内部使用。二进制端侧通道也不得转发未知的顶层字段。

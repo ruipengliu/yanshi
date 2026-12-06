@@ -336,6 +336,8 @@ type OutboxEnvelope struct {
 	AgentVersion      string                 `protobuf:"bytes,10,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
 	Reason            string                 `protobuf:"bytes,11,opt,name=reason,proto3" json:"reason,omitempty"`
 	DeletionRequestId string                 `protobuf:"bytes,12,opt,name=deletion_request_id,json=deletionRequestId,proto3" json:"deletion_request_id,omitempty"`
+	ProposalId        string                 `protobuf:"bytes,13,opt,name=proposal_id,json=proposalId,proto3" json:"proposal_id,omitempty"`
+	EffectId          string                 `protobuf:"bytes,14,opt,name=effect_id,json=effectId,proto3" json:"effect_id,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -450,6 +452,20 @@ func (x *OutboxEnvelope) GetReason() string {
 func (x *OutboxEnvelope) GetDeletionRequestId() string {
 	if x != nil {
 		return x.DeletionRequestId
+	}
+	return ""
+}
+
+func (x *OutboxEnvelope) GetProposalId() string {
+	if x != nil {
+		return x.ProposalId
+	}
+	return ""
+}
+
+func (x *OutboxEnvelope) GetEffectId() string {
+	if x != nil {
+		return x.EffectId
 	}
 	return ""
 }
@@ -862,7 +878,7 @@ const file_yanshi_v2_outbox_proto_rawDesc = "" +
 	"\x05kinds\x18\x02 \x03(\tR\x05kinds\x12\x16\n" +
 	"\x06handle\x18\x03 \x01(\tR\x06handle\x12\x14\n" +
 	"\x05token\x18\x04 \x01(\tR\x05token\x12\x14\n" +
-	"\x05limit\x18\x05 \x01(\rR\x05limit\"\xe9\x02\n" +
+	"\x05limit\x18\x05 \x01(\rR\x05limit\"\xa7\x03\n" +
 	"\x0eOutboxEnvelope\x12\x1f\n" +
 	"\venvelope_id\x18\x01 \x01(\tR\n" +
 	"envelopeId\x12#\n" +
@@ -878,7 +894,10 @@ const file_yanshi_v2_outbox_proto_rawDesc = "" +
 	"\ragent_version\x18\n" +
 	" \x01(\tR\fagentVersion\x12\x16\n" +
 	"\x06reason\x18\v \x01(\tR\x06reason\x12.\n" +
-	"\x13deletion_request_id\x18\f \x01(\tR\x11deletionRequestId\"f\n" +
+	"\x13deletion_request_id\x18\f \x01(\tR\x11deletionRequestId\x12\x1f\n" +
+	"\vproposal_id\x18\r \x01(\tR\n" +
+	"proposalId\x12\x1b\n" +
+	"\teffect_id\x18\x0e \x01(\tR\beffectId\"f\n" +
 	"\x12ReadOutboxResponse\x121\n" +
 	"\x06events\x18\x01 \x03(\v2\x19.yanshi.v2.OutboxEnvelopeR\x06events\x12\x1d\n" +
 	"\n" +

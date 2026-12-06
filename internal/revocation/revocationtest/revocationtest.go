@@ -51,6 +51,21 @@ func Run(t *testing.T, newStore func(*testing.T) revocation.Store) {
 	if exists, err := s.HasSessionForEndUser(ctx, key.EndUser, row.SessionID); exists || err != nil {
 		t.Fatalf("session residue = %v, %v", exists, err)
 	}
+	// 不绑定 session_id 的删会话屏障（例如 starnook.session）在物理删会话后必须继续存活。
+	sessKey := revocation.Key{BusinessLine: "bl", EndUser: "eu", Kind: "starnook.session", ID: "sess-a"}
+	sessBarrier := revocation.Record{Key: sessKey, SessionID: "", MinValidEpoch: math.MaxInt64, RevokedAt: now, UpdatedAt: now, Reason: "session_deleted"}
+	if _, err := s.Revoke(ctx, sessBarrier); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteSessionForEndUser(ctx, sessKey.EndUser, "sess-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := s.Get(ctx, sessKey); err != nil || !found {
+		t.Fatalf("unbound session barrier deleted prematurely: found=%v err=%v", found, err)
+	}
+	if revoked, reason, err := checker.CheckAuthoritative(ctx, "bl", "eu", []summary.SourceVersion{{Kind: sessKey.Kind, ID: sessKey.ID, Epoch: 1}}); err != nil || !revoked || reason != "session_deleted" {
+		t.Fatalf("unbound session barrier check = %v, %q, %v; want true", revoked, reason, err)
+	}
 	row.SessionID = ""
 	if _, err := s.Revoke(ctx, row); err != nil {
 		t.Fatal(err)

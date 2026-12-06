@@ -79,12 +79,15 @@ message ExecutionSnapshot {
   google.protobuf.Timestamp resume_at = 14;
   string failure_code = 15;
   string source_run_id = 16;
+  uint64 start_seq = 17;
+  repeated string effect_ids = 18;
 }
 
 message EffectStateSnapshot {
   string effect_id = 1;
   OutcomeKnowledge outcome_knowledge = 2;
   CancelDisposition cancel_disposition = 3;
+  uint64 outcome_seq = 4;
 }
 
 message BackgroundCallSnapshot {

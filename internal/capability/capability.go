@@ -7,6 +7,7 @@ package capability
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 
@@ -14,6 +15,19 @@ import (
 	"yanshi/internal/agentview"
 	"yanshi/internal/session"
 )
+
+// ToolError 表示接收方或工具自身明确返回的功能错误（如 MCP CallToolResult.IsError），区别于网络或解码失败。
+type ToolError struct {
+	Message string
+}
+
+func (e *ToolError) Error() string { return e.Message }
+
+// IsToolError 报告错误是否为接收方明确返回的结果错误。
+func IsToolError(err error) bool {
+	var te *ToolError
+	return errors.As(err, &te)
+}
 
 type Spec struct {
 	// Name 须匹配 ^[a-zA-Z0-9_-]+$（模型工具名约束）。

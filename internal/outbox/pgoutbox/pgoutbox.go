@@ -24,18 +24,20 @@ func Insert(ctx context.Context, tx pgx.Tx, envelopes []outbox.Envelope, notifie
 		if err := outbox.Validate(e); err != nil {
 			return err
 		}
-		var seq, endUser, runID, callID, agent, version, reason, request any
+		var seq, endUser, runID, callID, agent, version, reason, request, proposalID, effectID any
 		if e.Kind == outbox.SessionDeleted {
 			reason, request = e.Reason, optional(e.DeletionRequestID)
 		} else {
 			seq, endUser = int64(e.Seq), e.EndUser
 			runID, callID = optional(e.RunID), optional(e.CallID)
 			agent, version = optional(e.Agent), optional(e.AgentVersion)
+			reason = optional(e.Reason)
+			proposalID, effectID = optional(e.ProposalID), optional(e.EffectID)
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO outbox
-			(envelope_id, business_line, session_id, seq, kind, end_user, run_id, call_id, agent, agent_version, reason, deletion_request_id)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-			e.EnvelopeID, e.BusinessLine, e.SessionID, seq, string(e.Kind), endUser, runID, callID, agent, version, reason, request)
+			(envelope_id, business_line, session_id, seq, kind, end_user, run_id, call_id, agent, agent_version, reason, deletion_request_id, proposal_id, effect_id)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+			e.EnvelopeID, e.BusinessLine, e.SessionID, seq, string(e.Kind), endUser, runID, callID, agent, version, reason, request, proposalID, effectID)
 		if err != nil {
 			return err
 		}
@@ -68,14 +70,14 @@ func optional(s string) any {
 func (s Store) List(ctx context.Context, businessLine string) ([]outbox.Envelope, error) {
 	rows, err := s.Pool.Query(ctx, `SELECT envelope_id, business_line, session_id, coalesce(seq,0), kind,
 		coalesce(end_user,''), coalesce(run_id,''), coalesce(call_id,''), coalesce(agent,''), coalesce(agent_version,''),
-		coalesce(reason,''), coalesce(deletion_request_id,'') FROM outbox WHERE business_line=$1 ORDER BY id`, businessLine)
+		coalesce(reason,''), coalesce(deletion_request_id,''), coalesce(proposal_id,''), coalesce(effect_id,'') FROM outbox WHERE business_line=$1 ORDER BY id`, businessLine)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (outbox.Envelope, error) {
 		var e outbox.Envelope
 		err := r.Scan(&e.EnvelopeID, &e.BusinessLine, &e.SessionID, &e.Seq, &e.Kind, &e.EndUser,
-			&e.RunID, &e.CallID, &e.Agent, &e.AgentVersion, &e.Reason, &e.DeletionRequestID)
+			&e.RunID, &e.CallID, &e.Agent, &e.AgentVersion, &e.Reason, &e.DeletionRequestID, &e.ProposalID, &e.EffectID)
 		return e, err
 	})
 }

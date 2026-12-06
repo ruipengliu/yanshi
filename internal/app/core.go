@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"yanshi/internal/janitor"
 	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/askuser"
+	"yanshi/internal/l1/bridge"
 	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/l1/callorch"
 	l1capture "yanshi/internal/l1/capture"
@@ -80,6 +82,7 @@ type Options struct {
 	ExecutionTransaction service.ExecutionTransaction
 	EffectApproval       effect.Approval
 	ResolveEffect        service.EffectPolicyResolver
+	EffectAdapters       map[string]effect.AdapterClient
 	// ExecutionTarget 提供部署配置中已授权能力的默认目的端与资源，可返回两个空串表示无默认值。
 	// 提案提交时仍由 ResolveEffect 核对实际目的端、资源和操作范围。
 	ExecutionTarget func(ctx context.Context, st *session.State, capabilityID string) (recipient, resource string, err error)
@@ -121,6 +124,8 @@ type Options struct {
 	LoopModelMax int
 	// Loops 解析 AgentDef 指向的外部循环登记（ADR-0062，extloop.Registry）；nil 时这样的 Run 以配置错误失败。
 	Loops runtime.Loops
+	// ExecutionLoops 解析 protocol: v2 的外部循环登记；nil 且 Loops 为 *extloop.Registry 时自动构建。
+	ExecutionLoops runtime.ExecutionLoops
 	// DefaultTimeout 用于未声明超时的设备能力；NodeCacheTTL > 0 时缓存每个 EndUser 的 Node 列表（capability.Catalog）。
 	DefaultTimeout time.Duration
 	NodeCacheTTL   time.Duration
@@ -181,10 +186,11 @@ type Core struct {
 	Service  *service.Service
 	Oneshots oneshotapi.Caller
 	// LoopModels 是外部循环调用模型的端点（ADR-0063）；Loops 是 *extloop.Registry 时装配，否则为 nil。
-	LoopModels   *extloop.Endpoint
-	ModelGateway *modelgw.Gateway
-	Calls        *call.Manager
-	Speech       *speech.Service
+	LoopModels     *extloop.Endpoint
+	ExecutionLoops runtime.ExecutionLoops
+	ModelGateway   *modelgw.Gateway
+	Calls          *call.Manager
+	Speech         *speech.Service
 	// EndUserData 与首次注销共用清理入口，宽限期结束前由 Janitor 再清一遍。
 	EndUserData []lifecycle.EndUserHolder
 	// Notifier 为 nil 表示没有配置推送通道。
@@ -301,6 +307,9 @@ func NewCore(stores Stores, opts Options) *Core {
 		evaluator.ArtifactBlocked = c.Artifacts.Stat
 	}
 	c.Service.Policy, c.Delegator.Policy, c.Memory.Disclosure = evaluator, evaluator, evaluator
+	if c.Service.ResolveEffect == nil {
+		c.Service.ResolveEffect = c.ResolveEffect
+	}
 	orchestrator := opts.CallOrchestrator
 	if orchestrator == nil {
 		orchestrator = callorch.Orchestrator{Agents: opts.Agents}
@@ -452,6 +461,11 @@ func NewCore(stores Stores, opts Options) *Core {
 		})
 	}
 	reg, _ := opts.Loops.(*extloop.Registry)
+	if opts.ExecutionLoops != nil {
+		c.ExecutionLoops = opts.ExecutionLoops
+	} else if reg != nil {
+		c.ExecutionLoops = newV2LoopRegistry(reg, opts.Logger)
+	}
 	if reg != nil || opts.KernelKeys != nil {
 		c.LoopModels = &extloop.Endpoint{Agents: opts.Agents, Gateway: c.ModelGateway, IDs: opts.IDs("use"), Logger: opts.Logger, Tracer: opts.Tracer}
 		if reg != nil {
@@ -469,6 +483,7 @@ func NewCore(stores Stores, opts Options) *Core {
 	c.Delegator.Service = c.Service
 	// 设备结果经 Service 写入：调用已转入后台时，结果是一条输入（ADR-0035）。
 	c.Hub.Results = c.Service
+	c.Hub.LateResults = c.Service
 	c.Hub.Queue = stores.Queue
 	return c
 }
@@ -544,6 +559,8 @@ func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.Idle
 	cfg := runtime.Config{
 		CaptureRenderer: renderer,
 		ID:              id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, ModelGateway: c.ModelGateway, Loops: c.opts.Loops,
+		ExecutionLoops:   c.ExecutionLoops,
+		ExecutionService: executionServiceAdapter{core: c},
 		ExecutionDecider: stdloop.Loop{},
 		HistoryRendering: runtime.HistoryRendering{
 			CaptureText:    l1capture.CaptureText,
@@ -773,4 +790,98 @@ func (c *Core) executionModelGrant(ctx context.Context, token string) (extloop.E
 		RunID:        st.Executions[binding.ExecID].SourceRunID,
 		BusinessLine: binding.BusinessLine, EndUser: binding.EndUser, Agent: st.Agent, ExpiresAt: lifetime.ExpiresAt,
 		AllowedModels: ExecutionModels(def), AllowedSpeech: []string{c.ModelGateway.ASRModel, c.ModelGateway.TTSModel}}, nil
+}
+
+type executionServiceAdapter struct {
+	core *Core
+}
+
+func (a executionServiceAdapter) BuildDecideRequest(ctx context.Context, st *session.State, execID string) (*v1.DecideRequest, error) {
+	opts, err := a.core.ExecutionOptions(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	return a.core.Service.BuildDecideRequest(ctx, st, execID, opts)
+}
+
+func (a executionServiceAdapter) SubmitProposal(ctx context.Context, sid string, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
+	return a.core.Service.SubmitProposal(ctx, sid, p, nil)
+}
+
+func (a executionServiceAdapter) DispatchPendingEffect(ctx context.Context, st *session.State, execID, runID string, attempt uint32) (bool, error) {
+	return a.core.DispatchPendingEffect(ctx, st, execID, runID, attempt)
+}
+
+type v2LoopKey struct {
+	businessLine, name string
+}
+
+type v2LoopRegistry struct {
+	clients map[v2LoopKey]*v2LoopClient
+}
+
+type v2LoopClient struct {
+	server extloop.Server
+	bridge bridge.Client
+}
+
+func newV2LoopRegistry(reg *extloop.Registry, logger *slog.Logger) *v2LoopRegistry {
+	out := &v2LoopRegistry{clients: map[v2LoopKey]*v2LoopClient{}}
+	for _, s := range reg.Servers() {
+		if !s.IsV2() {
+			continue
+		}
+		srv := s
+		out.clients[v2LoopKey{srv.BusinessLine, srv.Name}] = &v2LoopClient{
+			server: srv,
+			bridge: bridge.Client{
+				URL:     srv.URL,
+				Headers: maps.Clone(srv.Headers),
+				HTTP:    reg.HTTPClient(),
+				Profile: bridge.StandardProfile(bridge.TierL0Mediated),
+				Audit: func(ctx context.Context, a bridge.Audit) {
+					if logger != nil {
+						logger.InfoContext(ctx, "external execution decision",
+							"business_line", srv.BusinessLine, "loop", srv.Name,
+							"session", a.SessionID, "execution", a.ExecID,
+							"guarantee_tier", a.GuaranteeTier, bridge.UnmanagedEffects, a.UnmanagedSideEffectsPossible)
+					}
+				},
+			},
+		}
+	}
+	return out
+}
+
+func (r *v2LoopRegistry) ExecutionLoop(businessLine, name string) (runtime.ExecutionLoop, bool, error) {
+	if r == nil {
+		return nil, false, nil
+	}
+	c, ok := r.clients[v2LoopKey{businessLine, name}]
+	if !ok {
+		return nil, false, nil
+	}
+	return c, true, nil
+}
+
+func (c *v2LoopClient) Decide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+	return c.bridge.HandleDecide(ctx, req)
+}
+
+func (c *v2LoopClient) Timeout() time.Duration {
+	if c.server.Timeout <= 0 {
+		return extloop.DefaultTimeout
+	}
+	return c.server.Timeout
+}
+
+func (c *v2LoopClient) MaxBarrierRetries() int {
+	if c.server.MaxBarrierRetries <= 0 {
+		return extloop.DefaultMaxBarrierRetries
+	}
+	return c.server.MaxBarrierRetries
+}
+
+func (c *v2LoopClient) Debounce() time.Duration {
+	return c.server.Debounce
 }

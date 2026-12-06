@@ -354,6 +354,16 @@ func (x routedIndex) ListStable(ctx context.Context, businessLine, endUser, curs
 	return s.Index.ListStable(ctx, businessLine, endUser, cursor, limit)
 }
 
+func (x routedIndex) ListStableVisible(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*lifecycle.Session, string, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, endUser)
+	if err != nil {
+		return nil, "", err
+	}
+	return s.Index.ListStableVisible(ctx, businessLine, endUser, cursor, limit)
+}
+
 func (x routedIndex) IDsOf(ctx context.Context, businessLine, endUser string) ([]string, error) {
 	ctx, cancel := x.r.attempt(ctx)
 	defer cancel()

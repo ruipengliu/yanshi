@@ -81,6 +81,12 @@ type Config struct {
 	ExecutionDecider ExecutionDecider
 	// Loops 解析 AgentDef 指向的外部循环登记（ADR-0062）；nil 时这样的 AgentDef 的 Run 以配置错误失败。
 	Loops Loops
+	// ExecutionLoops 解析 protocol: v2 的外部循环登记；nil 时所有外部循环走 v1 路径。
+	ExecutionLoops ExecutionLoops
+	// ExecutionService 提供构建 DecideRequest 与提交 Proposal 的 L0 服务能力。
+	ExecutionService ExecutionService
+	// ExecutionBackoff 是外部 v2 Decider 瞬态失败或无进展冲突重算时的基础退避等待。
+	ExecutionBackoff time.Duration
 	// Compactor 生成上下文压缩摘要；nil 时使用以 Model 为后端的 ModelCompactor。
 	Compactor        Compactor
 	HistoryRendering HistoryRendering
@@ -245,6 +251,12 @@ type Worker struct {
 	// executed 是本 Attempt 已执行完、结果尚未写入日志的进程内调用（按 call_id）：写入失败后下一步只重试写入，
 	// 不再执行，否则非幂等的能力（如已批准的 MCP 写操作）会再次产生副作用。
 	executed map[string]*v1.Event
+
+	// barrierRunID / barrierStateRev / barrierRetries 跟踪 v2 执行在同一 StateRev 下因
+	// COMMIT_BARRIER_NO_UNCONSUMED_FACTS 冲突触发的连续重算次数，防止连续插话引发活锁。
+	barrierRunID    string
+	barrierStateRev uint64
+	barrierRetries  int
 
 	// killed 由 Kill 置位：Run 立即退出、不移交；kill 取消进行中的这一步。
 	killed atomic.Bool
@@ -533,6 +545,15 @@ func (w *Worker) advance(ctx context.Context, r *session.Run) error {
 	def, err := ResolveRunAgent(w.cfg.Agents, w.st)
 	if err != nil {
 		return w.fail(ctx, r, err.Error())
+	}
+	if def.Loop != nil && w.cfg.ExecutionLoops != nil {
+		v2Loop, ok, err := w.cfg.ExecutionLoops.ExecutionLoop(w.st.Created.GetBusinessLine(), def.Loop.Server)
+		if err != nil {
+			return w.fail(ctx, r, fmt.Sprintf("loop %s: %v", def.Loop.Server, err))
+		}
+		if ok {
+			return w.advanceExecutionV2(ctx, r, def, v2Loop)
+		}
 	}
 	if front := r.DelegationFront(); len(front) > 0 {
 		return w.advanceDelegations(ctx, r, def, front)

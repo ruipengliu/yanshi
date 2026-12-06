@@ -140,6 +140,8 @@ type CreateRequest struct {
 	AgentVersion string
 	// IdempotencyKey 在业务线与 EndUser 内标识一次创建，与 SessionID 互斥。
 	IdempotencyKey string
+	// HiddenFromList 为 true 时，该 Session 不出现在默认 GET /v1/sessions 列表中；直达 ID 与服务恢复分页仍可见。
+	HiddenFromList bool
 	// SessionID 只供内部调用指定（委托派生与测试）；HTTP / Connection 不接受指定 ID。
 	// 必须带版本并匹配真实 EndUser 的槽位（ADR-0051）。Parent 记录委托来处。
 	SessionID string
@@ -334,7 +336,7 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 		now := s.Store.Clock.Now()
 		writeAttempted = true
 		if err := s.Index.Put(ctx, &lifecycle.Session{ID: st.SessionID, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
-			Agent: def.Name, CreatedAt: now, LastInputAt: now, DeleteAt: req.DeleteAt}); err != nil {
+			Agent: def.Name, CreatedAt: now, LastInputAt: now, DeleteAt: req.DeleteAt, HiddenFromList: req.HiddenFromList}); err != nil {
 			return "", false, err
 		}
 		if keyed {
@@ -349,7 +351,8 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 				return "", false, err
 			}
 			if indexed.BusinessLine != req.BusinessLine || indexed.EndUser != req.EndUser ||
-				indexed.Agent != req.Agent || !sameCreateDeadline(indexed.DeleteAt, req.DeleteAt) {
+				indexed.Agent != req.Agent || !sameCreateDeadline(indexed.DeleteAt, req.DeleteAt) ||
+				indexed.HiddenFromList != req.HiddenFromList {
 				return "", false, ErrConflict
 			}
 		}
@@ -357,6 +360,7 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 	writeAttempted, commitAttempted = true, true
 	err = s.Store.Commit(ctx, st, &v1.Event{Envelope: envelope, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
 		BusinessLine: req.BusinessLine, EndUser: req.EndUser, Agent: def, Parent: req.Parent, DeleteAt: deadline, TimeZone: req.TimeZone,
+		HiddenFromList: req.HiddenFromList,
 	}}})
 	if errors.Is(err, eventlog.ErrConflict) && (keyed || req.SessionID != "") {
 		existing, loadErr := s.Store.Load(ctx, st.SessionID)
@@ -401,6 +405,7 @@ func replayCreate(req CreateRequest, existing *session.State) (string, bool, err
 	owned := createOwnerMatches(req, created)
 	if req.IdempotencyKey != "" {
 		if owned && created.GetAgent().GetName() == req.Agent && created.GetTimeZone() == req.TimeZone &&
+			created.GetHiddenFromList() == req.HiddenFromList &&
 			(req.AgentVersion == "" || created.GetAgent().GetVersion() == req.AgentVersion) {
 			var deadline time.Time
 			if at := created.GetDeleteAt(); at != nil {
@@ -754,7 +759,10 @@ func (s *Service) InterruptBy(ctx context.Context, sessionID, runID, by string) 
 		metrics.RunsFinished.WithLabelValues("interrupted", agentview.Label(st.Agent)).Inc()
 	}
 	if cancel != nil {
-		return s.cancelDispatched(ctx, st.Created.GetEndUser(), cancel)
+		return errors.Join(
+			s.cancelDispatched(ctx, st.Created.GetEndUser(), cancel),
+			s.cancelExecutionEffects(ctx, st, runID, "interrupted"),
+		)
 	}
 	return nil
 }
@@ -1290,6 +1298,14 @@ func (s *Service) normalizeMedia(ctx context.Context, sessionID string, input []
 // moderateInput 检查用户输入（文本、界面上下文、图片与语音消息工件）。违规返回 ErrRejected，服务不可用返回 ErrUnavailable：都不写日志。
 func (s *Service) moderateInput(ctx context.Context, st *session.State, input []*v1.ContentBlock) error {
 	return s.moderate(ctx, moderation.ForInput(st.Created.GetBusinessLine(), st.SessionID, input))
+}
+
+// ModerateInteractionBlocks 对交互响应（写日志及内联工件写入之前）执行写前输入内容安全检查。
+func (s *Service) ModerateInteractionBlocks(ctx context.Context, st *session.State, blocks []*v1.ContentBlock) error {
+	if s == nil {
+		return ErrExecutionConfiguration
+	}
+	return s.moderateInput(ctx, st, blocks)
 }
 
 // CurrentCapabilityScope 逐层复查当前授权。祖先的历史版本仍由目录的普通交集约束。

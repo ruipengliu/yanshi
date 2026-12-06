@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -20,7 +22,17 @@ var pj = protojson.MarshalOptions{UseProtoNames: true}
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := s.session(w, r); !ok {
+	st, ok := s.session(w, r)
+	if !ok {
+		return
+	}
+	excludeSuperseded := false
+	switch r.URL.Query().Get("exclude_superseded") {
+	case "", "false", "0":
+	case "true", "1":
+		excludeSuperseded = true
+	default:
+		s.fail(w, fmt.Errorf("%w: invalid exclude_superseded", service.ErrInvalid))
 		return
 	}
 	after, err := parseUint(r.URL.Query().Get("after"))
@@ -45,6 +57,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, e := range events {
+			if excludeSuperseded && st.EventSuperseded(e) {
+				continue
+			}
 			pub := feed.Public(e)
 			if pub == nil {
 				continue
@@ -61,7 +76,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		cursor = events[len(events)-1].GetSeq()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": out})
+	res := map[string]any{"events": out}
+	if len(st.SupersededRuns) > 0 {
+		res["superseded_runs"] = slices.Sorted(maps.Keys(st.SupersededRuns))
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) stream(w http.ResponseWriter, r *http.Request) {

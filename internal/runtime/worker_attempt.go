@@ -120,6 +120,7 @@ func (w *Worker) startAttempt(ctx context.Context, r *session.Run) error {
 	w.generationSeq = 0
 	w.attemptSpan = span
 	w.executed = nil
+	w.barrierRunID, w.barrierStateRev, w.barrierRetries = "", 0, 0
 	metrics.Attempts.WithLabelValues(kind).Inc()
 	w.cfg.Logger.Info("attempt started", "worker", w.cfg.ID, "session", w.st.SessionID, "run", r.ID, "attempt", next)
 	return nil

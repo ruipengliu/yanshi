@@ -192,3 +192,114 @@ func TestExecutionRejectsInvalidControl(t *testing.T) {
 		})
 	}
 }
+
+func TestExecutionStartSeqAndSnapshot(t *testing.T) {
+	_, st, _, _ := scheduleProjection(t)
+	for range 3 {
+		if err := applyNext(st, &v1.Event{Payload: &v1.Event_SummaryCheckpointInvalidated{
+			SummaryCheckpointInvalidated: &v1.SummaryCheckpointInvalidated{SummaryId: "sum-old", Reason: "test"},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	baseSeq := st.Seq
+
+	// 未来 start_seq 不得写入。
+	badFuture := p0Events()[0]
+	badFuture.GetExecutionStarted().StartSeq = baseSeq + 2
+	if err := applyNext(st, badFuture); err == nil {
+		t.Fatal("accepted ExecutionStarted with future start_seq")
+	}
+
+	// start_seq = baseSeq 时，ConsumedSeq 初始化为 baseSeq - 1，保证从 start_seq（含）起扫描。
+	start := p0Events()[0]
+	start.GetExecutionStarted().StartSeq = baseSeq
+	if err := applyNext(st, start); err != nil {
+		t.Fatal(err)
+	}
+	exec := st.Executions["exec"]
+	if exec.StartSeq != baseSeq || exec.ConsumedSeq != baseSeq-1 {
+		t.Fatalf("start_seq/consumed_seq = %d/%d, want %d/%d", exec.StartSeq, exec.ConsumedSeq, baseSeq, baseSeq-1)
+	}
+
+	accepted := p0Events()[1]
+	accepted.GetProposalAccepted().ConsumedSeq = st.Seq
+	if err := applyNext(st, accepted); err != nil {
+		t.Fatal(err)
+	}
+
+	restored, err := session.FromSnapshot(st.Snapshot())
+	if err != nil || !session.Equal(st, restored) {
+		t.Fatalf("snapshot mismatch: %v", err)
+	}
+	if restored.Executions["exec"].StartSeq != baseSeq {
+		t.Fatalf("restored start_seq = %d, want %d", restored.Executions["exec"].StartSeq, baseSeq)
+	}
+
+	// 接管不可篡改已记录的 start_seq，且保留 ConsumedSeq。
+	tampered := proto.CloneOf(start)
+	tampered.GetExecutionStarted().ExecEpoch = 2
+	tampered.GetExecutionStarted().StartSeq = baseSeq - 1
+	if err := applyNext(restored, tampered); err == nil {
+		t.Fatal("takeover changed start_seq")
+	}
+
+	takeover := proto.CloneOf(start)
+	takeover.GetExecutionStarted().ExecEpoch = 2
+	if err := applyNext(restored, takeover); err != nil {
+		t.Fatal(err)
+	}
+	if restored.Executions["exec"].ConsumedSeq != accepted.GetProposalAccepted().GetConsumedSeq() ||
+		restored.Executions["exec"].StartSeq != baseSeq {
+		t.Fatalf("takeover altered consumed/start seq: %+v", restored.Executions["exec"])
+	}
+}
+
+func TestExecutionInterruptAndSnapshot(t *testing.T) {
+	_, st, _, _ := scheduleProjection(t)
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_RunRequested{
+		RunRequested: &v1.RunRequested{RunId: "r-int"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: "r-int", BizVersion: "v1", ExecEpoch: 1, RunId: "r-int", StartSeq: st.Seq},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	accepted := p0Events()[1]
+	accepted.GetProposalAccepted().ExecId = "r-int"
+	accepted.GetProposalAccepted().ConsumedSeq = st.Seq
+	accepted.GetProposalAccepted().EffectIds = []string{"eff-pending"}
+	accepted.GetProposalAccepted().ControlKind = v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+	accepted.GetProposalAccepted().WaitEffectIds = []string{"eff-pending"}
+	if err := applyNext(st, accepted); err != nil {
+		t.Fatal(err)
+	}
+
+	exec := st.Executions["r-int"]
+	if !slices.Equal(exec.EffectIDs, []string{"eff-pending"}) || !slices.Equal(exec.PendingEffectIDs(st), []string{"eff-pending"}) {
+		t.Fatalf("unexpected pending effects: %+v", exec)
+	}
+	if len(st.RunExecutions("r-int")) != 1 {
+		t.Fatalf("expected 1 execution for r-int")
+	}
+
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_RunInterrupted{
+		RunInterrupted: &v1.RunInterrupted{RunId: "r-int", By: "user"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	exec = st.Executions["r-int"]
+	if exec.Active || exec.Status != session.ExecutionInterrupted || exec.ExecEpoch != 2 || len(exec.WaitEffectIDs) != 0 {
+		t.Fatalf("unexpected interrupted execution: %+v", exec)
+	}
+
+	restored, err := session.FromSnapshot(st.Snapshot())
+	if err != nil || !session.Equal(st, restored) {
+		t.Fatalf("snapshot mismatch after interrupt: %v", err)
+	}
+	if !slices.Equal(restored.Executions["r-int"].EffectIDs, []string{"eff-pending"}) {
+		t.Fatalf("restored EffectIDs mismatch: %v", restored.Executions["r-int"].EffectIDs)
+	}
+}

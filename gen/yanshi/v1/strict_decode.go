@@ -3,6 +3,7 @@ package yanshiv1
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -88,6 +89,11 @@ func validateIntent(intent *EffectIntent, mandatory MandatoryValidator) error {
 	case EffectKind_EFFECT_KIND_CANCEL:
 		if intent.GetTargetEffectId() == "" {
 			return errors.New("cancel intent requires target_effect_id")
+		}
+	}
+	for _, dep := range intent.GetSourceDependencies() {
+		if dep.GetSourceKind() == "" || dep.GetSourceId() == "" || dep.GetSourceEpoch() > math.MaxInt64 {
+			return errors.New("source dependency requires source_kind, source_id and non-negative int64 epoch")
 		}
 	}
 	return validateMandatory(intent.GetMandatory(), mandatory)

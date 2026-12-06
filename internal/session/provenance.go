@@ -184,7 +184,9 @@ func blockText(blocks []*v1.ContentBlock) string {
 }
 
 // 信封的强制元数据使旧读者无法忽略继承的空权限上界、目的端和撤回依赖。
-const inheritedDisclosureConstraint = "kernel.inherited_disclosure"
+// InheritedDisclosureConstraint 保存 L0 内部序列化后的会话披露继承状态，供日志重放使用。
+const InheritedDisclosureConstraint = "kernel.inherited_disclosure"
+const inheritedDisclosureConstraint = InheritedDisclosureConstraint
 const EffectDisclosuresConstraint = "kernel.effect_disclosures"
 
 type inheritedDisclosure struct {

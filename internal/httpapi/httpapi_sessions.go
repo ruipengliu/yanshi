@@ -35,10 +35,17 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		DeleteAt       json.RawMessage `json:"delete_at"`
 		TimeZone       string          `json:"time_zone"`
 		IdempotencyKey json.RawMessage `json:"idempotency_key"`
+		HiddenFromList bool            `json:"hidden_from_list"`
 	}
 	if err := decode(r, &req); err != nil {
 		s.fail(w, err)
 		return
+	}
+	if req.HiddenFromList {
+		if p := principal(r); !p.Service() && !p.Unrestricted {
+			s.fail(w, fmt.Errorf("%w: hidden_from_list requires a service token", errForbidden))
+			return
+		}
 	}
 	var deleteAt time.Time
 	if len(req.DeleteAt) > 0 {
@@ -65,7 +72,7 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	id, replay, err := s.Service.CreateWithReplay(r.Context(), service.CreateRequest{
 		BusinessLine: bl, EndUser: eu, Agent: req.Agent, AgentVersion: req.AgentVersion, DeleteAt: deleteAt, TimeZone: req.TimeZone,
-		IdempotencyKey: key,
+		HiddenFromList: req.HiddenFromList, IdempotencyKey: key,
 	})
 	if err != nil {
 		s.fail(w, err)
@@ -250,11 +257,16 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	if limit == 0 || limit > 200 {
 		limit = 50
 	}
+	includeHidden := p.Service() || p.Unrestricted
 	list := s.Service.Index.List
 	switch q.Get("order") {
 	case "", "recent":
 	case "session_id":
-		list = s.Service.Index.ListStable
+		if includeHidden {
+			list = s.Service.Index.ListStable
+		} else {
+			list = s.Service.Index.ListStableVisible
+		}
 	default:
 		s.fail(w, fmt.Errorf("%w: unknown session order", service.ErrInvalid))
 		return

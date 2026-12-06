@@ -104,6 +104,16 @@ func (s *State) supersede(runID string) {
 			s.SupersededCardCalls[m.GetCallId()] = true
 		}
 	}
+	for id, exec := range s.Executions {
+		if !exec.Active || (exec.SourceRunID != runID && exec.ExecID != runID) {
+			continue
+		}
+		closed := *exec
+		closed.Active = false
+		closed.Status = ExecutionClosed
+		closed.WaitEffectIDs = nil
+		s.Executions[id] = &closed
+	}
 }
 
 func hasCardAction(blocks []*v1.ContentBlock) bool {

@@ -68,9 +68,10 @@ type invokeRequest struct {
 }
 
 type invokeResponse struct {
-	Content []json.RawMessage `json:"content,omitempty"`
-	Page    json.RawMessage   `json:"page,omitempty"`
-	Error   *string           `json:"error,omitempty"`
+	Content     []json.RawMessage `json:"content,omitempty"`
+	Page        json.RawMessage   `json:"page,omitempty"`
+	Error       *string           `json:"error,omitempty"`
+	IsToolError bool              `json:"is_tool_error,omitempty"`
 }
 
 type remoteTool struct {

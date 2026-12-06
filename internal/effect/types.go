@@ -24,6 +24,17 @@ var (
 // ThirdPartyA2AAdapterID 固定第三方 Agent 的受信出口类别。
 const ThirdPartyA2AAdapterID = "a2a"
 
+// L0 内置效果派发器标识。
+const (
+	OutputAdapterID         = "output"
+	CapabilityAdapterID     = "capability"
+	InteractionAdapterID    = "interaction"
+	ScheduleAdapterID       = "schedule"
+	ChildExecutionAdapterID = "child_execution"
+	CancelAdapterID         = "cancel"
+	NodeAdapterID           = "node"
+)
+
 type DispatchStage string
 
 const (
@@ -104,15 +115,21 @@ type Effect struct {
 	OutcomeKnowledge                                   OutcomeKnowledge
 	CancelDisposition                                  CancelDisposition
 	ParamsSHA256, ProjectionSHA256, ApprovalProofID    string
+	ApprovalProofToken, ApprovalApprover               string
+	ApprovalRevocationEpoch                            uint64
 	ApprovalConsumed                                   bool
 	DeliveryNo, DispatchEpoch                          int64
 	Recipient, Resource, CompensationOf                string
+	TargetEffectID                                     string
 	NextReconcileAt, ReconcileUntil                    time.Time
 	LastRetryClaim                                     int64
 	ReconcileClaim                                     int64
 	ReconcileLeaseUntil                                time.Time
 	AcceptsLateEvidence                                bool
 	DispatchedAt, UpdatedAt, CreatedAt                 time.Time
+	ProposalID                                         string
+	ParamsJSON                                         string
+	SafetyProjectionProto                              string
 }
 
 func sameSlot(sid, id string) bool {
@@ -175,6 +192,9 @@ type Evidence struct {
 	Outcome                                               OutcomeKnowledge
 	CancellationVerified                                  bool
 	EvidenceRef                                           string
+	EvidenceSHA256                                        string
+	EvidenceMediaType                                     string
+	Labels                                                []string
 	AfterClose                                            bool
 }
 

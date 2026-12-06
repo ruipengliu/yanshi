@@ -26,19 +26,36 @@ import (
 	"yanshi/internal/runtime"
 )
 
+const (
+	// ProtocolV1 是旧版整步外置循环协议。
+	ProtocolV1 = "v1"
+	// ProtocolV2 是基于 Proposal / EffectLedger 的原生 L0/L1 执行协议。
+	ProtocolV2 = "v2"
+	// DefaultMaxBarrierRetries 是 v2 外部循环在单次决策内遇到未消费事实时默认的最大重算次数。
+	DefaultMaxBarrierRetries = 3
+)
+
 // Server 是一个外部循环的登记（loops/*.yaml）。以 (业务线, 名称) 为键，只属于一条业务线，且只能是该业务线自己运营的
 // 服务：请求带着完整的上下文视图（ADR-0062 第 7 条）。
 type Server struct {
 	Name         string            `yaml:"name"`
 	BusinessLine string            `yaml:"business_line"`
+	Protocol     string            `yaml:"protocol"`
 	URL          string            `yaml:"url"`
 	Headers      map[string]string `yaml:"headers"`
 	// Timeout 是一步的时限（含流式输出），默认 60 秒。
 	Timeout time.Duration `yaml:"timeout"`
+	// MaxBarrierRetries 是 v2 循环遇到 COMMIT_BARRIER_NO_UNCONSUMED_FACTS 冲突时允许重算的次数上限（默认 3）。
+	MaxBarrierRetries int `yaml:"max_barrier_retries"`
+	// Debounce 是 v2 循环因插话冲突触发重算前的短防抖等待窗口（0 表示不等待）。
+	Debounce time.Duration `yaml:"debounce"`
 	// TokenKeys 是签发步令牌的 HMAC 密钥（ADR-0063 第 2 条），密钥与请求头一样以 ${VAR} 从环境变量注入。
-	// 为空时请求不带步令牌，这个循环不能调用内核的模型端点。
+	// 为空时请求不带步令牌，v1 循环不能调用内核的模型端点；v2 循环使用 L0 Ed25519 步令牌，不依赖此字段。
 	TokenKeys []TokenKey `yaml:"token_keys"`
 }
+
+// IsV2 报告该外部循环是否采用原生 v2 Execution 协议。
+func (s Server) IsV2() bool { return s.Protocol == ProtocolV2 }
 
 type key struct{ businessLine, name string }
 
@@ -95,6 +112,22 @@ func parse(b []byte, getenv func(string) string) (Server, error) {
 	if s.Timeout <= 0 {
 		s.Timeout = DefaultTimeout
 	}
+	switch s.Protocol {
+	case "", ProtocolV1:
+		s.Protocol = ProtocolV1
+	case ProtocolV2:
+	default:
+		return Server{}, fmt.Errorf("unknown protocol %q (v1 | v2)", s.Protocol)
+	}
+	if s.MaxBarrierRetries < 0 {
+		return Server{}, errors.New("max_barrier_retries must be non-negative")
+	}
+	if s.Debounce < 0 {
+		return Server{}, errors.New("debounce must be non-negative")
+	}
+	if s.IsV2() && s.MaxBarrierRetries == 0 {
+		s.MaxBarrierRetries = DefaultMaxBarrierRetries
+	}
 	expand := func(v string) (string, []string) {
 		var missing []string
 		return varRE.ReplaceAllStringFunc(v, func(m string) string {
@@ -131,7 +164,8 @@ func parse(b []byte, getenv func(string) string) (Server, error) {
 
 // Registry 按 (业务线, 名称) 解析外部循环（runtime.Loops）。
 type Registry struct {
-	clients map[key]*Client
+	clients    map[key]*Client
+	httpClient *http.Client
 }
 
 // NewRegistry 为每个登记建一个客户端。hc 为 nil 时使用不跟随重定向的默认客户端：外部地址只来自显式的登记（ADR-0001）。
@@ -139,15 +173,24 @@ func NewRegistry(servers []Server, hc *http.Client) *Registry {
 	if hc == nil {
 		hc = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
-	r := &Registry{clients: map[key]*Client{}}
+	r := &Registry{clients: map[key]*Client{}, httpClient: hc}
 	for _, s := range servers {
 		if s.Timeout <= 0 {
 			s.Timeout = DefaultTimeout
+		}
+		if s.Protocol == "" {
+			s.Protocol = ProtocolV1
+		}
+		if s.IsV2() && s.MaxBarrierRetries == 0 {
+			s.MaxBarrierRetries = DefaultMaxBarrierRetries
 		}
 		r.clients[key{s.BusinessLine, s.Name}] = &Client{Server: s, HTTP: hc}
 	}
 	return r
 }
+
+// HTTPClient 返回 Registry 配置的 HTTP 客户端（不跟随重定向），供上层构建 v2 Bridge 客户端复用。
+func (r *Registry) HTTPClient() *http.Client { return r.httpClient }
 
 // Keys 返回登记的步令牌密钥与一步的时限；没有这个登记时为空（KeyLookup，模型端点据此验证步令牌）。
 func (r *Registry) Keys(businessLine, name string) ([]TokenKey, time.Duration) {
@@ -161,6 +204,9 @@ func (r *Registry) Loop(businessLine, name string) (runtime.Loop, error) {
 	c, ok := r.clients[key{businessLine, name}]
 	if !ok {
 		return nil, runtime.ErrLoopNotRegistered
+	}
+	if c.Server.IsV2() {
+		return nil, fmt.Errorf("%w: loop %q uses protocol v2", runtime.ErrLoopNotRegistered, name)
 	}
 	return c, nil
 }

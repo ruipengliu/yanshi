@@ -69,6 +69,7 @@ type VerifiedApproval struct {
 	binding ApprovalBinding
 	life    auth.KernelTokenLifetime
 	stage   verificationStage
+	token   string
 }
 
 func (v VerifiedApproval) matches(e Effect, stage verificationStage, now time.Time) error {
@@ -298,5 +299,5 @@ func (a Approval) verify(ctx context.Context, v ProofVerifier, token string, in 
 	if !sameSlot(in.SessionID, life.JTI) || life.ExpiresAt.Sub(life.IssuedAt) > MaxApprovalTTL {
 		return VerifiedApproval{}, auth.ErrInvalidKernelToken
 	}
-	return VerifiedApproval{in.ApprovalTarget, b, life, stage}, nil
+	return VerifiedApproval{in.ApprovalTarget, b, life, stage, token}, nil
 }

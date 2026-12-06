@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -213,5 +214,44 @@ func TestDecideWireInProcess(t *testing.T) {
 	p, err := c.DecideWire(t.Context(), &v1.LoopStepRequest{StepToken: "bound-token"}, func(d model.Delta) { draft += d.Text })
 	if err != nil || draft != "draft" || model.Text(p.GetContent()) != "done" {
 		t.Fatalf("v1 response = %v, delta = %q, err = %v", p, draft, err)
+	}
+}
+
+func TestProtocolV2ParsingAndRegistry(t *testing.T) {
+	srv, err := parse([]byte("name: companion\nbusiness_line: biz\nprotocol: v2\nurl: https://v2.example\ndebounce: 25ms\n"), os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !srv.IsV2() || srv.MaxBarrierRetries != DefaultMaxBarrierRetries || srv.Debounce != 25*time.Millisecond {
+		t.Fatalf("unexpected v2 server: %+v", srv)
+	}
+
+	v1Srv, err := parse([]byte("name: legacy\nbusiness_line: biz\nurl: https://v1.example\n"), os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v1Srv.IsV2() || v1Srv.Protocol != ProtocolV1 {
+		t.Fatalf("expected v1 default, got %+v", v1Srv)
+	}
+
+	for _, bad := range []string{
+		"name: bad\nbusiness_line: biz\nprotocol: v3\nurl: https://x\n",
+		"name: bad\nbusiness_line: biz\nprotocol: v2\nmax_barrier_retries: -1\nurl: https://x\n",
+		"name: bad\nbusiness_line: biz\nprotocol: v2\ndebounce: -5ms\nurl: https://x\n",
+	} {
+		if _, err := parse([]byte(bad), os.Getenv); err == nil {
+			t.Fatalf("accepted invalid config:\n%s", bad)
+		}
+	}
+
+	reg := NewRegistry([]Server{srv, v1Srv}, nil)
+	if _, err := reg.Loop("biz", "companion"); !errors.Is(err, runtime.ErrLoopNotRegistered) {
+		t.Fatalf("expected v1 Loop() to reject v2 registration, got %v", err)
+	}
+	if _, err := reg.Loop("biz", "legacy"); err != nil {
+		t.Fatalf("v1 Loop() rejected legacy registration: %v", err)
+	}
+	if len(reg.Servers()) != 2 {
+		t.Fatalf("expected both servers returned from Servers(), got %d", len(reg.Servers()))
 	}
 }

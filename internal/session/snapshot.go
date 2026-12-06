@@ -17,7 +17,7 @@ import (
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增：旧快照随之作废，
 // 加载退回完整回放，因此快照永远不会与当前代码的投影结果不一致。
-const ProjectionVersion = 41
+const ProjectionVersion = 45
 
 // Snapshots 存放每个 Session 最新的投影快照。快照只是加速加载的缓存，删除或丢失都不影响正确性。
 type Snapshots interface {
@@ -66,10 +66,10 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 		item := &v1.ExecutionSnapshot{
 			ExecId: exec.ExecID, RootExecId: exec.RootExecID, BizVersion: exec.BizVersion, ExecEpoch: exec.ExecEpoch, StateRev: exec.StateRev,
 			SourceRunId: exec.SourceRunID,
-			ConsumedSeq: exec.ConsumedSeq, ExactSnapshot: slices.Clone(exec.ExactSnapshot),
+			ConsumedSeq: exec.ConsumedSeq, StartSeq: exec.StartSeq, ExactSnapshot: slices.Clone(exec.ExactSnapshot),
 			ExactSnapshotRef: exec.ExactSnapshotRef, BizStateVersion: exec.BizStateVersion,
 			Active: exec.Active, Status: string(exec.Status),
-			ControlKind: exec.ControlKind, WaitEffectIds: slices.Clone(exec.WaitEffectIDs), ResumeAt: ts(exec.ResumeAt), FailureCode: exec.FailureCode,
+			ControlKind: exec.ControlKind, WaitEffectIds: slices.Clone(exec.WaitEffectIDs), EffectIds: slices.Clone(exec.EffectIDs), ResumeAt: ts(exec.ResumeAt), FailureCode: exec.FailureCode,
 		}
 		snap.Executions = append(snap.Executions, item)
 	}
@@ -82,7 +82,7 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 	slices.Sort(snap.DispatchedEffects)
 	for id, track := range s.EffectStates {
 		snap.EffectStates = append(snap.EffectStates, &v1.EffectStateSnapshot{
-			EffectId: id, OutcomeKnowledge: track.OutcomeKnowledge, CancelDisposition: track.CancelDisposition,
+			EffectId: id, OutcomeKnowledge: track.OutcomeKnowledge, CancelDisposition: track.CancelDisposition, OutcomeSeq: track.OutcomeSeq,
 		})
 	}
 	slices.SortFunc(snap.EffectStates, func(a, b *v1.EffectStateSnapshot) int { return strings.Compare(a.GetEffectId(), b.GetEffectId()) })
@@ -180,10 +180,10 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 			s.Executions[exec.GetExecId()] = &Execution{
 				ExecID: exec.GetExecId(), RootExecID: root, BizVersion: exec.GetBizVersion(), ExecEpoch: exec.GetExecEpoch(),
 				SourceRunID: exec.GetSourceRunId(),
-				StateRev:    exec.GetStateRev(), ConsumedSeq: exec.GetConsumedSeq(), ExactSnapshot: slices.Clone(exec.GetExactSnapshot()),
+				StateRev:    exec.GetStateRev(), ConsumedSeq: exec.GetConsumedSeq(), StartSeq: exec.GetStartSeq(), ExactSnapshot: slices.Clone(exec.GetExactSnapshot()),
 				ExactSnapshotRef: exec.GetExactSnapshotRef(), BizStateVersion: exec.GetBizStateVersion(),
 				Active: exec.GetActive(), Status: ExecutionStatus(exec.GetStatus()),
-				ControlKind: exec.GetControlKind(), WaitEffectIDs: slices.Clone(exec.GetWaitEffectIds()), ResumeAt: fromTS(exec.GetResumeAt()), FailureCode: exec.GetFailureCode(),
+				ControlKind: exec.GetControlKind(), WaitEffectIDs: slices.Clone(exec.GetWaitEffectIds()), EffectIDs: slices.Clone(exec.GetEffectIds()), ResumeAt: fromTS(exec.GetResumeAt()), FailureCode: exec.GetFailureCode(),
 			}
 		}
 	}
@@ -194,7 +194,7 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 		}
 	}
 	for _, track := range snap.GetEffectStates() {
-		s.setEffectTrack(track.GetEffectId(), EffectTrack{track.GetOutcomeKnowledge(), track.GetCancelDisposition()})
+		s.setEffectTrack(track.GetEffectId(), EffectTrack{track.GetOutcomeKnowledge(), track.GetCancelDisposition(), track.GetOutcomeSeq()})
 	}
 	if len(snap.GetSupersededRuns()) > 0 {
 		s.SupersededRuns = map[string]bool{}

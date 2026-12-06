@@ -417,7 +417,7 @@ func (c *Connector) call(ctx context.Context, s Server, tool string, inv capabil
 	if s.AttestsSpeakers && s.BusinessLine == inv.BusinessLine {
 		if value, ok := res.Meta["yanshi/page"]; ok {
 			if res.IsError {
-				return capability.Result{}, fmt.Errorf("业务线返回的旁听页无效：调用失败")
+				return capability.Result{}, &capability.ToolError{Message: "业务线返回的旁听页无效：调用失败"}
 			}
 			raw, err := json.Marshal(value)
 			if err != nil {
@@ -445,7 +445,7 @@ func (c *Connector) call(ctx context.Context, s Server, tool string, inv capabil
 		for _, x := range content {
 			b.WriteString(x.GetText().GetText())
 		}
-		return capability.Result{}, fmt.Errorf("%s", b.String())
+		return capability.Result{Content: content}, &capability.ToolError{Message: b.String()}
 	}
 	out := capability.Result{Content: content}
 	return out, nil

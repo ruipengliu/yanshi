@@ -147,7 +147,7 @@ func (h Handler) invoke(w http.ResponseWriter, r *http.Request) {
 	result, err := invokeTool(r.Context(), target, inv)
 	if err != nil {
 		message := err.Error()
-		writeJSON(w, invokeResponse{Error: &message})
+		writeJSON(w, invokeResponse{Error: &message, IsToolError: capability.IsToolError(err)})
 		return
 	}
 	out := invokeResponse{Page: result.Page}
@@ -215,6 +215,9 @@ func (s *RemoteSource) invoke(ctx context.Context, request invokeRequest) (capab
 		return capability.Result{}, err
 	}
 	if response.Error != nil {
+		if response.IsToolError {
+			return capability.Result{}, &capability.ToolError{Message: *response.Error}
+		}
 		return capability.Result{}, errors.New(*response.Error)
 	}
 	result := capability.Result{Page: response.Page}

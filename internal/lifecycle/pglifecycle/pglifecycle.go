@@ -33,9 +33,9 @@ func (x Index) Put(ctx context.Context, s *lifecycle.Session) error {
 		nextDue = &s.NextDue
 	}
 	_, err := x.Pool.Exec(ctx, `
-		INSERT INTO sessions (session_id, business_line, end_user, agent, created_at, last_input_at, delete_at, next_due)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (session_id) DO NOTHING`,
-		s.ID, s.BusinessLine, s.EndUser, s.Agent, s.CreatedAt, s.LastInputAt, deadline, nextDue)
+		INSERT INTO sessions (session_id, business_line, end_user, agent, created_at, last_input_at, delete_at, next_due, hidden_from_list)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (session_id) DO NOTHING`,
+		s.ID, s.BusinessLine, s.EndUser, s.Agent, s.CreatedAt, s.LastInputAt, deadline, nextDue, s.HiddenFromList)
 	return err
 }
 
@@ -63,12 +63,12 @@ func (x Index) MarkClosed(ctx context.Context, endUser, id string, at time.Time)
 	return err
 }
 
-const columns = `session_id, business_line, end_user, agent, created_at, last_input_at, closed_at, delete_at, next_due`
+const columns = `session_id, business_line, end_user, agent, created_at, last_input_at, closed_at, delete_at, next_due, hidden_from_list`
 
 func scan(row pgx.CollectableRow) (*lifecycle.Session, error) {
 	s := &lifecycle.Session{}
 	var closed, deadline, nextDue *time.Time
-	if err := row.Scan(&s.ID, &s.BusinessLine, &s.EndUser, &s.Agent, &s.CreatedAt, &s.LastInputAt, &closed, &deadline, &nextDue); err != nil {
+	if err := row.Scan(&s.ID, &s.BusinessLine, &s.EndUser, &s.Agent, &s.CreatedAt, &s.LastInputAt, &closed, &deadline, &nextDue, &s.HiddenFromList); err != nil {
 		return nil, err
 	}
 	s.CreatedAt, s.LastInputAt = s.CreatedAt.UTC(), s.LastInputAt.UTC()
@@ -97,7 +97,7 @@ func (x Index) Get(ctx context.Context, endUser, id string) (*lifecycle.Session,
 }
 
 func (x Index) List(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*lifecycle.Session, string, error) {
-	q := `SELECT ` + columns + ` FROM sessions WHERE business_line = $1 AND ($2 = '' OR end_user = $2)`
+	q := `SELECT ` + columns + ` FROM sessions WHERE business_line = $1 AND ($2 = '' OR end_user = $2) AND NOT hidden_from_list`
 	args := []any{businessLine, endUser, limit + 1}
 	if cursor != "" {
 		t, id, err := lifecycle.DecodeCursor(cursor)
@@ -122,12 +122,23 @@ func (x Index) List(ctx context.Context, businessLine, endUser, cursor string, l
 }
 
 func (x Index) ListStable(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*lifecycle.Session, string, error) {
+	return x.listStableFiltered(ctx, businessLine, endUser, cursor, limit, false)
+}
+
+func (x Index) ListStableVisible(ctx context.Context, businessLine, endUser, cursor string, limit int) ([]*lifecycle.Session, string, error) {
+	return x.listStableFiltered(ctx, businessLine, endUser, cursor, limit, true)
+}
+
+func (x Index) listStableFiltered(ctx context.Context, businessLine, endUser, cursor string, limit int, excludeHidden bool) ([]*lifecycle.Session, string, error) {
 	if businessLine == "" || endUser == "" || limit < 1 || limit > 200 {
 		return nil, "", errors.New("lifecycle: invalid stable list scope or limit")
 	}
-	rows, err := x.Pool.Query(ctx, `SELECT `+columns+` FROM sessions
-		WHERE business_line=$1 AND end_user=$2 AND session_id COLLATE "C">$3
-		ORDER BY session_id COLLATE "C" LIMIT $4`, businessLine, endUser, cursor, limit+1)
+	q := `SELECT ` + columns + ` FROM sessions WHERE business_line=$1 AND end_user=$2 AND session_id COLLATE "C">$3`
+	if excludeHidden {
+		q += ` AND NOT hidden_from_list`
+	}
+	q += ` ORDER BY session_id COLLATE "C" LIMIT $4`
+	rows, err := x.Pool.Query(ctx, q, businessLine, endUser, cursor, limit+1)
 	if err != nil {
 		return nil, "", err
 	}

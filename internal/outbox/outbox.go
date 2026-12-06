@@ -24,6 +24,8 @@ const (
 	EffectUnknown              Kind = "effect_unknown"
 	EffectReconciled           Kind = "effect_reconciled"
 	EffectReconciledAfterClose Kind = "effect_reconciled_after_close"
+	OutputDelivered            Kind = "output_delivered"
+	OutputBlocked              Kind = "output_blocked"
 )
 
 // Envelope 不含内容；删除信封的 Seq 为零、EndUser 与 Agent 为空。
@@ -41,6 +43,8 @@ type Envelope struct {
 	AgentVersion      string `json:"agent_version,omitempty"`
 	Reason            string `json:"reason,omitempty"`
 	DeletionRequestID string `json:"deletion_request_id,omitempty"`
+	ProposalID        string `json:"proposal_id,omitempty"`
+	EffectID          string `json:"effect_id,omitempty"`
 }
 
 // ID 不消耗执行路径的 ID 生成器，故新增出站存储不改变模拟种子的轨迹。
@@ -70,20 +74,31 @@ func Validate(e Envelope) error {
 	if e.SessionID == "" || e.EnvelopeID != ID(e.SessionID, e.Seq, e.Kind) {
 		return fmt.Errorf("outbox: invalid envelope identity")
 	}
-	for _, s := range []string{e.BusinessLine, e.EndUser, e.SessionID, e.RunID, e.CallID, e.Agent, e.AgentVersion, e.Reason, e.DeletionRequestID} {
+	for _, s := range []string{e.BusinessLine, e.EndUser, e.SessionID, e.RunID, e.CallID, e.Agent, e.AgentVersion, e.Reason, e.DeletionRequestID, e.ProposalID, e.EffectID} {
 		if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
 			return fmt.Errorf("outbox: invalid text encoding")
 		}
 	}
 	switch e.Kind {
 	case SessionDeleted:
-		if e.Seq != 0 || e.EndUser != "" || e.RunID != "" || e.CallID != "" || e.Agent != "" || e.AgentVersion != "" {
+		if e.Seq != 0 || e.EndUser != "" || e.RunID != "" || e.CallID != "" || e.Agent != "" || e.AgentVersion != "" ||
+			e.ProposalID != "" || e.EffectID != "" {
 			return fmt.Errorf("outbox: deletion contains event identity")
 		}
 	case RunCompleted, RunFailed, Question, ApprovalRequested, BackgroundSettled, SessionClosed,
 		EffectUnknown, EffectReconciled, EffectReconciledAfterClose, InteractionPending:
-		if e.Seq == 0 || e.Reason != "" || e.DeletionRequestID != "" {
+		if e.Seq == 0 || e.Reason != "" || e.DeletionRequestID != "" || e.ProposalID != "" || e.EffectID != "" {
 			return fmt.Errorf("outbox: invalid ordinary envelope")
+		}
+	case OutputDelivered:
+		if e.Seq == 0 || e.RunID == "" || e.ProposalID == "" || e.EffectID == "" ||
+			e.CallID != "" || e.Reason != "" || e.DeletionRequestID != "" {
+			return fmt.Errorf("outbox: invalid output_delivered envelope")
+		}
+	case OutputBlocked:
+		if e.Seq == 0 || e.RunID == "" || e.Reason == "" ||
+			e.CallID != "" || e.DeletionRequestID != "" {
+			return fmt.Errorf("outbox: invalid output_blocked envelope")
 		}
 	default:
 		return fmt.Errorf("outbox: unknown kind")

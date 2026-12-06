@@ -109,7 +109,7 @@ func (x *MemIndex) List(_ context.Context, businessLine, endUser, cursor string,
 	}
 	x.mu.Lock()
 	all := x.sorted(func(s *Session) bool {
-		return s.BusinessLine == businessLine && (endUser == "" || s.EndUser == endUser) && (cursor == "" || before(s, ct, cid))
+		return s.BusinessLine == businessLine && (endUser == "" || s.EndUser == endUser) && !s.HiddenFromList && (cursor == "" || before(s, ct, cid))
 	})
 	x.mu.Unlock()
 	if len(all) <= limit {
@@ -119,6 +119,14 @@ func (x *MemIndex) List(_ context.Context, businessLine, endUser, cursor string,
 }
 
 func (x *MemIndex) ListStable(_ context.Context, businessLine, endUser, cursor string, limit int) ([]*Session, string, error) {
+	return x.listStableFiltered(businessLine, endUser, cursor, limit, false)
+}
+
+func (x *MemIndex) ListStableVisible(_ context.Context, businessLine, endUser, cursor string, limit int) ([]*Session, string, error) {
+	return x.listStableFiltered(businessLine, endUser, cursor, limit, true)
+}
+
+func (x *MemIndex) listStableFiltered(businessLine, endUser, cursor string, limit int, excludeHidden bool) ([]*Session, string, error) {
 	if businessLine == "" || endUser == "" || limit < 1 || limit > 200 {
 		return nil, "", errors.New("lifecycle: invalid stable list scope or limit")
 	}
@@ -126,7 +134,7 @@ func (x *MemIndex) ListStable(_ context.Context, businessLine, endUser, cursor s
 	defer x.mu.Unlock()
 	page := []*Session{}
 	for _, s := range x.m {
-		if s.BusinessLine == businessLine && s.EndUser == endUser && s.ID > cursor {
+		if s.BusinessLine == businessLine && s.EndUser == endUser && s.ID > cursor && (!excludeHidden || !s.HiddenFromList) {
 			cp := *s
 			page = append(page, &cp)
 		}

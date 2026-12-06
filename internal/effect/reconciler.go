@@ -43,6 +43,9 @@ type Reconciler struct {
 	AuthorizeDispatch func(context.Context, Effect) (VerifiedApproval, error)
 	// RecordEvidence 可将证据交给同时提交账本、事件与 Outbox 的入口。
 	RecordEvidence func(context.Context, Evidence) error
+	// FinishUnknown 在截止时间到达或无法继续对账时原子完成向 Unknown 的转移及事件发布。
+	// 返回非 nil 错误时不得吞错或清除对账调度。
+	FinishUnknown func(context.Context, Effect, int64) (Effect, error)
 	// OnOutcome 接收新增未知或终局知识以及已验证的取消处置。
 	OnOutcome func(context.Context, Effect, bool)
 }
@@ -231,6 +234,11 @@ func (r Reconciler) call(ctx context.Context, e Effect, status SessionStatus, de
 }
 
 func (r Reconciler) finish(ctx context.Context, e Effect, next time.Time, closed bool) error {
+	now := r.Clock.Now()
+	if (next.IsZero() || !now.Before(e.ReconcileUntil)) && r.FinishUnknown != nil {
+		_, err := r.FinishUnknown(ctx, e, e.ReconcileClaim)
+		return err
+	}
 	updated, err := r.Effects.FinishReconcile(ctx, e.Key, e.ReconcileClaim, next)
 	if err != nil {
 		return err

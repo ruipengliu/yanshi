@@ -72,6 +72,8 @@ func (c Client) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Pr
 	return c.Decide(ctx, req, nil)
 }
 
+var ErrInvalidProposal = errors.New("execution loop returned invalid proposal")
+
 func (c Client) Decide(ctx context.Context, req *v1.DecideRequest, onDelta func(model.Delta)) (*v1.Proposal, error) {
 	if err := orchestrator.ValidateDecide(req); err != nil {
 		return nil, err
@@ -106,6 +108,9 @@ func (c Client) Decide(ctx context.Context, req *v1.DecideRequest, onDelta func(
 				return nil, &orchestrator.StatusError{Status: status}
 			}
 			out, err = v1.DecodeProposalJSON(raw, c.Mandatory)
+			if err != nil {
+				return nil, fmt.Errorf("%w: %w", ErrInvalidProposal, err)
+			}
 		}
 	}
 	if err != nil {

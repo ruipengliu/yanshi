@@ -7,6 +7,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/effect"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/metrics"
 	"yanshi/internal/node"
@@ -48,6 +49,22 @@ func (s *Service) NodeResult(ctx context.Context, sessionID, runID, callID strin
 	if err := rejectPlatformOnly(content); err != nil {
 		return err
 	}
+	if sid, effID, ok := ParseNodeEffectCallID(callID); ok && sid == sessionID && s.Effects != nil {
+		if err := s.checkExecutionDeletion(ctx, sessionID); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return session.ErrGone
+			}
+			return err
+		}
+		row, err := s.Effects.Get(ctx, effect.Key{SessionID: sessionID, EffectID: effID})
+		if err != nil {
+			if errors.Is(err, effect.ErrNotFound) {
+				return session.ErrInvalid
+			}
+			return err
+		}
+		return s.recordNodeEffectResult(ctx, row, row.Recipient, content, isErr)
+	}
 	return s.routedResult(ctx, sessionID, runID, callID, content, isErr, nil, true, nil)
 }
 
@@ -71,6 +88,40 @@ func (s *Service) routedResult(ctx context.Context, sessionID, runID, callID str
 	}
 	if st.Created == nil {
 		return session.ErrGone
+	}
+	if !deviceTiming && s.Effects != nil && st.DispatchedEffects[callID] {
+		row, err := s.Effects.Get(ctx, effect.Key{SessionID: sessionID, EffectID: callID})
+		if err != nil {
+			return err
+		}
+		outcome := effect.Succeeded
+		if isErr {
+			outcome = effect.FailedConfirmed
+		}
+		ref, sha, mediaType, artErr := s.StoreEffectResultArtifact(ctx, sessionID, row.EffectID, row.DeliveryNo, &v1.EffectResultBody{
+			Content: content,
+			IsError: isErr,
+		})
+		if artErr != nil {
+			return artErr
+		}
+		var preEvents []*v1.Event
+		for _, c := range copies {
+			preEvents = append(preEvents, &v1.Event{Payload: &v1.Event_ArtifactCopied{ArtifactCopied: c}})
+		}
+		return s.recordEffectEvidenceWithEvents(ctx, effect.Evidence{
+			Key:               row.Key,
+			AdapterID:         row.AdapterID,
+			Recipient:         row.Recipient,
+			ParamsSHA256:      row.ParamsSHA256,
+			DispatchEpoch:     row.DispatchEpoch,
+			ReceiverReceiptID: "child:" + callID,
+			Outcome:           outcome,
+			EvidenceRef:       ref,
+			EvidenceSHA256:    sha,
+			EvidenceMediaType: mediaType,
+			Labels:            labels,
+		}, preEvents)
 	}
 	var prev, dispatched time.Time
 	settled, newRun := false, false

@@ -30,7 +30,7 @@ func checkLoopAgents(lines []auth.BusinessLine, agents *agentdef.Registry, loops
 	for _, s := range loops {
 		registered[key{s.BusinessLine, s.Name}] = true
 		anywhere[s.Name] = true
-		if len(s.TokenKeys) == 0 {
+		if !s.IsV2() && len(s.TokenKeys) == 0 {
 			keyless = append(keyless, s)
 		}
 	}
@@ -67,4 +67,25 @@ func checkLoopAgents(lines []auth.BusinessLine, agents *agentdef.Registry, loops
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// checkV2LoopStepKeys 检查声明了 loop.models 的 protocol: v2 外部循环在严格鉴权模式下是否具备 Ed25519 步令牌密钥。
+func checkV2LoopStepKeys(agents *agentdef.Registry, loops []extloop.Server, keys *auth.KernelKeyring, authMode string, logger *slog.Logger) error {
+	needsModel := map[string]bool{}
+	for _, d := range agents.All() {
+		if d.Loop != nil && len(d.Loop.Models) > 0 {
+			needsModel[d.Loop.Server] = true
+		}
+	}
+	for _, s := range loops {
+		if !s.IsV2() || !needsModel[s.Name] || keys != nil {
+			continue
+		}
+		if authMode == "jwt" {
+			return fmt.Errorf("v2 loop %q of business line %q requires -kernel-step-keys when agents declare loop.models", s.Name, s.BusinessLine)
+		}
+		logger.Warn("v2 loop uses loop.models without -kernel-step-keys; step tokens will be omitted",
+			"business_line", s.BusinessLine, "loop", s.Name)
+	}
+	return nil
 }

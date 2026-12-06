@@ -16,6 +16,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/auth"
 	"yanshi/internal/call"
 	"yanshi/internal/clock"
 	"yanshi/internal/feed"
@@ -68,8 +69,15 @@ type Handler struct {
 	Feeds *feed.Hub
 	Clock clock.Clock
 	// IDs 生成连接 ID，默认随机。
-	IDs    ids.Generator
-	Logger *slog.Logger
+	IDs          ids.Generator
+	Logger       *slog.Logger
+	ClientAccess *auth.ClientAccess
+}
+
+var errForbidden = errors.New("forbidden")
+
+func clientPrincipal(id Identity) auth.Principal {
+	return auth.Principal{BusinessLine: id.BusinessLine, EndUser: id.EndUser}
 }
 
 func (h *Handler) log() *slog.Logger {
@@ -274,6 +282,10 @@ func (c *Conn) Handle(m *v1.NodeMessage) bool {
 
 func (c *Conn) subscribe(sub *v1.Subscribe) {
 	sid := sub.GetSessionId()
+	if c.h.ClientAccess != nil && !c.h.ClientAccess.AllowsRoute(clientPrincipal(c.id), auth.RouteSessionsStream) {
+		c.ended(sid, "forbidden")
+		return
+	}
 	c.mu.Lock()
 	old := c.subs[sid]
 	if old != nil {
@@ -466,14 +478,21 @@ func (h *Handler) Request(ctx context.Context, id Identity, req *v1.ClientReques
 
 func (h *Handler) do(ctx context.Context, id Identity, req *v1.ClientRequest, resp *v1.ClientResponse) error {
 	by := "end_user:" + id.EndUser
+	p := clientPrincipal(id)
 	switch op := req.GetOp().(type) {
 	case *v1.ClientRequest_CreateSession:
+		if h.ClientAccess != nil && !h.ClientAccess.AllowsSessionCreation(p) {
+			return fmt.Errorf("%w: session creation forbidden for client token", errForbidden)
+		}
 		sid, err := h.Service.Create(ctx, service.CreateRequest{BusinessLine: id.BusinessLine, EndUser: id.EndUser,
 			Agent: op.CreateSession.GetAgent(), AgentVersion: op.CreateSession.GetAgentVersion(),
 			IdempotencyKey: op.CreateSession.GetIdempotencyKey()})
 		resp.SessionId = sid
 		return err
 	case *v1.ClientRequest_Submit:
+		if h.ClientAccess != nil && !h.ClientAccess.AllowsRoute(p, auth.RouteSessionsInput) {
+			return fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsInput)
+		}
 		input := op.Submit.GetInput()
 		if id.Label != "" {
 			// 网关注明来源设备（覆盖客户端自报的值）：设备歧义消解的第一顺位（docs/design/m6-decisions.md §3）。
@@ -486,15 +505,30 @@ func (h *Handler) do(ctx context.Context, id Identity, req *v1.ClientRequest, re
 		resp.RunId, resp.Steered, resp.Answered, resp.Duplicate = res.RunID, res.Steered, res.Answered, res.Duplicate
 		return nil
 	case *v1.ClientRequest_Interrupt:
+		if h.ClientAccess != nil && !h.ClientAccess.AllowsRoute(p, auth.RouteSessionsInterrupt) {
+			return fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsInterrupt)
+		}
 		return h.Service.Interrupt(owned(ctx, id), op.Interrupt.GetSessionId(), op.Interrupt.GetRunId())
 	case *v1.ClientRequest_Decide:
+		if h.ClientAccess != nil && !h.ClientAccess.AllowsRoute(p, auth.RouteSessionsApprovals) {
+			return fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsApprovals)
+		}
 		return h.Service.Decide(owned(ctx, id), op.Decide.GetSessionId(), op.Decide.GetCallId(), op.Decide.GetApprove(), by)
 	case *v1.ClientRequest_Answer:
+		if h.ClientAccess != nil && !h.ClientAccess.AllowsRoute(p, auth.RouteSessionsAnswers) {
+			return fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsAnswers)
+		}
 		return h.Service.Answer(owned(ctx, id), op.Answer.GetSessionId(), op.Answer.GetCallId(), &interactionwire.Answer{
 			Selected: op.Answer.GetSelected(), Values: op.Answer.GetValues(), Text: op.Answer.GetText()})
 	case *v1.ClientRequest_Close:
+		if h.ClientAccess != nil && !h.ClientAccess.AllowsRoute(p, auth.RouteSessionsClose) {
+			return fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsClose)
+		}
 		return h.Service.Close(owned(ctx, id), op.Close.GetSessionId(), by, op.Close.GetReason())
 	case *v1.ClientRequest_CancelBackground:
+		if h.ClientAccess != nil && !h.ClientAccess.AllowsRoute(p, auth.RouteSessionsBackground) {
+			return fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsBackground)
+		}
 		return h.Service.CancelBackground(owned(ctx, id), op.CancelBackground.GetSessionId(), op.CancelBackground.GetCallId(), by)
 	}
 	return fmt.Errorf("%w: unknown request", service.ErrInvalid)
@@ -524,6 +558,10 @@ func (c *Conn) startCall(m *v1.CallStart) {
 	fail := func(err error) {
 		_ = c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_CallEvent{CallEvent: &v1.CallEvent{CallId: m.GetCallId(),
 			Kind: &v1.CallEvent_Error{Error: c.h.clientError(err)}}}})
+	}
+	if c.h.ClientAccess != nil && !c.h.ClientAccess.AllowsRoute(clientPrincipal(c.id), auth.RouteSessionsSpeech) {
+		fail(fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsSpeech))
+		return
 	}
 	if c.h.Calls == nil {
 		fail(call.ErrNotSupported)
@@ -622,6 +660,8 @@ func (h *Handler) clientError(err error) *v1.ClientError {
 	case errors.Is(err, service.ErrNotFound), errors.Is(err, shard.ErrInvalidID):
 		// 无法解析的 ID 不可能指向任何对象，按不存在处理。
 		e.Code = "not_found"
+	case errors.Is(err, errForbidden):
+		e.Code = "forbidden"
 	case errors.Is(err, service.ErrInvalid):
 		e.Code = "invalid"
 	case errors.Is(err, service.ErrConflict):

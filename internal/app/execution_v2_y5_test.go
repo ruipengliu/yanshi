@@ -1,0 +1,1085 @@
+package app_test
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v1 "yanshi/gen/yanshi/v1"
+	adaptermcp "yanshi/internal/adapter/mcp"
+	"yanshi/internal/app"
+	"yanshi/internal/artifact"
+	"yanshi/internal/auth"
+	"yanshi/internal/capability"
+	"yanshi/internal/clock"
+	"yanshi/internal/effect"
+	"yanshi/internal/extloop"
+	"yanshi/internal/ids"
+	"yanshi/internal/jcs"
+	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/lifecycle"
+	"yanshi/internal/mcpcap"
+	"yanshi/internal/model"
+	"yanshi/internal/model/echo"
+	"yanshi/internal/node"
+	"yanshi/internal/outbox"
+	"yanshi/internal/pg/pgtest"
+	"yanshi/internal/policy"
+	"yanshi/internal/runtime"
+	"yanshi/internal/service"
+	"yanshi/internal/session"
+	"yanshi/internal/workqueue"
+	"yanshi/sdk/nodesdk"
+)
+
+type y5AdapterStub struct {
+	mu         sync.Mutex
+	dispatched []effect.Effect
+	polled     []effect.Effect
+	cancelled  []effect.Effect
+	onDispatch func(context.Context, effect.Effect) (*effect.Evidence, error)
+	onPoll     func(context.Context, effect.Effect) (*effect.Evidence, error)
+	onCancel   func(context.Context, effect.Effect) (*effect.Evidence, error)
+}
+
+func (a *y5AdapterStub) Dispatch(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
+	a.mu.Lock()
+	a.dispatched = append(a.dispatched, e)
+	fn := a.onDispatch
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, e)
+	}
+	return nil, nil
+}
+
+func (a *y5AdapterStub) Reconcile(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
+	a.mu.Lock()
+	a.polled = append(a.polled, e)
+	fn := a.onPoll
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, e)
+	}
+	return nil, nil
+}
+
+func (a *y5AdapterStub) Cancel(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
+	a.mu.Lock()
+	a.cancelled = append(a.cancelled, e)
+	fn := a.onCancel
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, e)
+	}
+	return nil, nil
+}
+
+func makeBoundIntent(t *testing.T, id string, kind v1.EffectKind, capID, capVer, recipient, resource string, params any) *v1.EffectIntent {
+	t.Helper()
+	raw, err := json.Marshal(params)
+	executionMust(t, err)
+	sha, err := jcs.ParamsSHA256(raw)
+	executionMust(t, err)
+	return &v1.EffectIntent{
+		IntentId:          id,
+		Kind:              kind,
+		CapabilityId:      capID,
+		CapabilityVersion: capVer,
+		Recipient:         recipient,
+		Resource:          resource,
+		ParamsJson:        raw,
+		SafetyProjection: &v1.SafetyProjection{
+			Recipient:     recipient,
+			PayloadSha256: sha,
+			Texts:         []string{id + ":" + resource},
+		},
+	}
+}
+
+func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *testing.T) {
+	clk := clock.NewFake(time.Unix(1700000000, 0))
+	agents, err := agentdef.NewRegistry(
+		&agentdef.Def{
+			Name: "parent", Version: "1",
+			Loop:    &agentdef.LoopRef{Server: "main"},
+			Context: agentdef.Context{Scope: agentdef.ScopeRun},
+		},
+		&agentdef.Def{
+			Name: "helper", Version: "1", Model: "echo/any",
+			Context: agentdef.Context{Scope: agentdef.ScopeRun},
+		},
+	)
+	executionMust(t, err)
+
+	var stepNum atomic.Int32
+	var interactionEffID, scheduleEffID, childEffID, cancelEffID string
+	var gotChildSuccess atomic.Bool
+	mux := v2DecideMux(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+		n := stepNum.Add(1)
+		switch n {
+		case 1:
+			// 并行提出 SCHEDULE + CHILD_EXECUTION + INTERACTION，等待全部结算。
+			schedIntent := makeBoundIntent(t, "sched-1", v1.EffectKind_EFFECT_KIND_SCHEDULE, "", "", "user", "daily-reminder", map[string]any{
+				"action":      "create",
+				"schedule_id": "daily-reminder",
+				"text":        "喝水提醒",
+				"time_zone":   "UTC",
+				"rrule":       "FREQ=DAILY;BYHOUR=9;BYMINUTE=0",
+			})
+			childIntent := makeBoundIntent(t, "child-1", v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, "", "", "helper", "summarize this task", map[string]any{
+				"agent": "helper",
+				"task":  "summarize this task",
+			})
+			interIntent := makeBoundIntent(t, "inter-1", v1.EffectKind_EFFECT_KIND_INTERACTION, "", "", "user", "confirm://action", map[string]any{
+				"kind":    "confirm",
+				"version": 1,
+			})
+			return &v1.Proposal{
+				ProposalId: "prop-1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+				Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+				Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+				Intents: []*v1.EffectIntent{schedIntent, childIntent, interIntent},
+			}, nil
+		case 2:
+			for _, ev := range req.GetNewFacts() {
+				if e := ev.GetEffectEvidenceRecorded(); e != nil && e.GetEffectId() == childEffID &&
+					e.GetOutcomeKnowledge() == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+					gotChildSuccess.Store(true)
+				}
+			}
+			// 提交一个等待取消的长效果 + 随后的 OUTPUT 并完成。
+			return &v1.Proposal{
+				ProposalId: "prop-2", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+				Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+				Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Intents: []*v1.EffectIntent{
+					makeOutputIntent(t, "final-out", "user", "all non-output effects converged"),
+				},
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected decide call %d", n)
+		}
+	})
+	hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec.Result(), nil
+	})}
+	loops := extloop.NewRegistry([]extloop.Server{{
+		Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://v2.allkinds.test",
+	}}, hc)
+
+	stores := app.Memory(clk)
+	// 不传 opts.ResolveEffect，验证生产默认 Core.ResolveEffect 路由全类型效果。
+	core := app.NewCore(stores, app.Options{
+		Clock: clk, IDs: ids.Sequential, Agents: agents, Model: echo.Provider{}, Blobs: artifact.NewMemBlobs(), Loops: loops,
+	})
+
+	sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "parent"})
+	executionMust(t, err)
+	sub, err := core.Service.Submit(t.Context(), sid, model.TextBlocks("run all"))
+	executionMust(t, err)
+
+	w := runtime.New(core.WorkerConfig("w1", workqueue.Pool{}, nil))
+	// 先推几步完成第 1 轮调度与子会话派发、以及子会话执行与 INTERACTION 开启。
+	runWorkerSteps(t, w, 25, func() bool {
+		st, err := core.Service.Load(t.Context(), sid)
+		executionMust(t, err)
+		exec := st.Executions[sub.RunID]
+		if exec == nil || len(exec.EffectIDs) < 3 {
+			return false
+		}
+		scheduleEffID, childEffID, interactionEffID = exec.EffectIDs[0], exec.EffectIDs[1], exec.EffectIDs[2]
+		return st.Schedules["daily-reminder"] != nil &&
+			st.EffectStates[childEffID].OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED &&
+			st.DispatchedEffects[interactionEffID]
+	})
+
+	// 响应 INTERACTION，唤醒父 Execution 进入第 2 轮 Decide 并发送 OUTPUT。
+	respDigest := sha256.Sum256([]byte(`{"approved":true}`))
+	executionMust(t, core.Service.RespondInteraction(t.Context(), sid, service.InteractionResponse{
+		EffectID: interactionEffID, InteractionID: interactionEffID, ResponseID: "resp-1", Responder: "user",
+		Version: 1, ResponseSHA256: hex.EncodeToString(respDigest[:]), Provenance: v1.Provenance_PROVENANCE_USER_DIRECT,
+	}))
+
+	runWorkerSteps(t, w, 15, func() bool {
+		st, err := core.Service.Load(t.Context(), sid)
+		executionMust(t, err)
+		r := st.Run(sub.RunID)
+		return r != nil && r.Status == session.RunCompleted
+	})
+	if !gotChildSuccess.Load() {
+		t.Fatal("parent Decide did not receive child execution Succeeded evidence")
+	}
+	if scheduleEffID == "" {
+		t.Fatal("expected schedule effect ID")
+	}
+
+	// 单独验证 EFFECT_KIND_CANCEL：对新提交但未派发的高危效果执行取消效果。
+	sub2, err := core.Service.Submit(t.Context(), sid, model.TextBlocks("cancel test"))
+	executionMust(t, err)
+	st2, err := core.Service.Load(t.Context(), sid)
+	executionMust(t, err)
+	executionMust(t, core.Store.Commit(t.Context(), st2, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: sub2.RunID, BizVersion: "1", ExecEpoch: 1, RunId: sub2.RunID, StartSeq: st2.Seq},
+	}}))
+	pendingSched := makeBoundIntent(t, "sched-cancel-target", v1.EffectKind_EFFECT_KIND_SCHEDULE, "", "", "user", "cancel-target", map[string]any{
+		"action": "create", "schedule_id": "cancel-target", "text": "temp", "time_zone": "UTC", "rrule": "FREQ=DAILY;BYHOUR=10;BYMINUTE=0",
+	})
+	pTarget, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
+		ProposalId: "prop-target", ExecId: sub2.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st2.Seq,
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+		Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Intents: []*v1.EffectIntent{pendingSched},
+	}, nil)
+	executionMust(t, err)
+	targetID := pTarget.GetEffectIdsByIntent()["sched-cancel-target"]
+	st2b, err := core.Service.Load(t.Context(), sid)
+	executionMust(t, err)
+	cancelIntent := makeBoundIntent(t, "cancel-target-eff", v1.EffectKind_EFFECT_KIND_CANCEL, "", "", "user", targetID, map[string]any{"target_effect_id": targetID})
+	cancelIntent.TargetEffectId = targetID
+	pCancel, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
+		ProposalId: "prop-cancel", ExecId: sub2.RunID, ExecEpoch: 1, ExpectedStateRev: st2b.Executions[sub2.RunID].StateRev, ConsumedSeq: st2b.Seq,
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+		Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Intents: []*v1.EffectIntent{cancelIntent},
+	}, nil)
+	executionMust(t, err)
+	cancelEffID = pCancel.GetEffectIdsByIntent()["cancel-target-eff"]
+	executionMust(t, core.Service.DispatchCancelEffect(t.Context(), sid, cancelEffID))
+	targetRow, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: targetID})
+	executionMust(t, err)
+	if targetRow.CancelDisposition != effect.CancelledBeforeDispatch {
+		t.Fatalf("expected target effect CancelledBeforeDispatch, got %s", targetRow.CancelDisposition)
+	}
+	cancelRow, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: cancelEffID})
+	executionMust(t, err)
+	if cancelRow.OutcomeKnowledge != effect.Succeeded {
+		t.Fatalf("expected cancel effect Succeeded, got %s", cancelRow.OutcomeKnowledge)
+	}
+}
+
+func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
+	for _, mode := range []string{"memory", "postgres"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			clk := clock.NewFake(time.Unix(1700000000, 0))
+			stores := app.Memory(clk)
+			if mode == "postgres" {
+				pool, notifier := pgtest.FreshDatabase(t)
+				cfg := pool.Config()
+				cfg.MaxConns = 4
+				limited, err := pgxpool.NewWithConfig(ctx, cfg)
+				executionMust(t, err)
+				t.Cleanup(limited.Close)
+				stores = app.Postgres(limited, notifier, clk)
+			}
+
+			agents, err := agentdef.NewRegistry(&agentdef.Def{
+				Name: "companion", Version: "1",
+				Loop:    &agentdef.LoopRef{Server: "main"},
+				Context: agentdef.Context{Scope: agentdef.ScopeRun},
+			})
+			executionMust(t, err)
+
+			stubA := &y5AdapterStub{}
+			stubB := &y5AdapterStub{}
+			var turn atomic.Int32
+			var joinedEvidenceCount int
+			var wokeAfterTimer atomic.Bool
+			resumeAt := clk.Now().Add(5 * time.Minute)
+
+			mux := v2DecideMux(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+				switch turn.Add(1) {
+				case 1:
+					return &v1.Proposal{
+						ProposalId: "prop-parallel", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+						ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+						Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+						Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+						Intents: []*v1.EffectIntent{
+							makeBoundIntent(t, "branch-a", v1.EffectKind_EFFECT_KIND_CAPABILITY, "branch_a", "v1", "adapter-a", "res-a", map[string]any{"n": 1}),
+							makeBoundIntent(t, "branch-b", v1.EffectKind_EFFECT_KIND_CAPABILITY, "branch_b", "v1", "adapter-b", "res-b", map[string]any{"n": 2}),
+						},
+					}, nil
+				case 2:
+					for _, ev := range req.GetNewFacts() {
+						if ev.GetEffectEvidenceRecorded() != nil {
+							joinedEvidenceCount++
+						}
+					}
+					return &v1.Proposal{
+						ProposalId: "prop-timer", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+						ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+						Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+						Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER, ResumeAt: timestamppb.New(resumeAt)},
+					}, nil
+				case 3:
+					if !clk.Now().Before(resumeAt) {
+						wokeAfterTimer.Store(true)
+					}
+					return &v1.Proposal{
+						ProposalId: "prop-done", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+						ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+						Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+						Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+						Intents: []*v1.EffectIntent{makeOutputIntent(t, "done-out", "user", "parallel and timer ok")},
+					}, nil
+				default:
+					return nil, errors.New("unexpected decide turn")
+				}
+			})
+			hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				return rec.Result(), nil
+			})}
+			loops := extloop.NewRegistry([]extloop.Server{{
+				Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://v2.wait-" + mode + ".test",
+			}}, hc)
+
+			core := app.NewCore(stores, app.Options{
+				Clock: clk, IDs: ids.Sequential, Agents: agents, Blobs: artifact.NewMemBlobs(), Loops: loops,
+				EffectAdapters: map[string]effect.AdapterClient{"adapter-a": stubA, "adapter-b": stubB},
+			})
+
+			sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "companion"})
+			executionMust(t, err)
+			sub, err := core.Service.Submit(ctx, sid, model.TextBlocks("go"))
+			executionMust(t, err)
+
+			w := runtime.New(core.WorkerConfig("w1", workqueue.Pool{}, nil))
+			runWorkerSteps(t, w, 15, func() bool {
+				st, err := core.Service.Load(ctx, sid)
+				executionMust(t, err)
+				r := st.Run(sub.RunID)
+				stubA.mu.Lock()
+				da := len(stubA.dispatched)
+				stubA.mu.Unlock()
+				stubB.mu.Lock()
+				db := len(stubB.dispatched)
+				stubB.mu.Unlock()
+				return r != nil && r.Status == session.RunSuspended && da == 1 && db == 1
+			})
+
+			// 先结算 branch-a：仍有 branch-b 未结算，不能提前进入第 2 轮 Decide。
+			rowA := stubA.dispatched[0]
+			executionMust(t, core.Service.RecordEffectEvidence(ctx, effect.Evidence{
+				Key: rowA.Key, AdapterID: rowA.AdapterID, Recipient: rowA.Recipient,
+				ParamsSHA256: rowA.ParamsSHA256, DispatchEpoch: rowA.DispatchEpoch,
+				ReceiverReceiptID: "rcpt-a", Outcome: effect.Succeeded,
+			}))
+			runWorkerSteps(t, w, 5, func() bool {
+				st, err := core.Service.Load(ctx, sid)
+				executionMust(t, err)
+				r := st.Run(sub.RunID)
+				return r != nil && r.Status == session.RunSuspended
+			})
+			if turn.Load() != 1 {
+				t.Fatalf("expected decide not called with only 1 of 2 branches settled, turn=%d", turn.Load())
+			}
+
+			// 再结算 branch-b：两分支汇合后进入第 2 轮 Decide，然后提交 WAIT_TIMER 并持久停放。
+			rowB := stubB.dispatched[0]
+			executionMust(t, core.Service.RecordEffectEvidence(ctx, effect.Evidence{
+				Key: rowB.Key, AdapterID: rowB.AdapterID, Recipient: rowB.Recipient,
+				ParamsSHA256: rowB.ParamsSHA256, DispatchEpoch: rowB.DispatchEpoch,
+				ReceiverReceiptID: "rcpt-b", Outcome: effect.Succeeded,
+			}))
+			runWorkerSteps(t, w, 10, func() bool {
+				st, err := core.Service.Load(ctx, sid)
+				executionMust(t, err)
+				r := st.Run(sub.RunID)
+				exec := st.Executions[sub.RunID]
+				return turn.Load() == 2 && r != nil && r.Status == session.RunSuspended &&
+					exec != nil && exec.Status == session.ExecutionWaiting && !exec.ResumeAt.IsZero()
+			})
+
+			// 到点前不得提前唤醒。
+			clk.Advance(4 * time.Minute)
+			_, _ = w.Step(ctx)
+			if turn.Load() != 2 {
+				t.Fatalf("WAIT_TIMER woke prematurely before resume_at")
+			}
+
+			// 越过 resume_at 后唤醒进入第 3 轮并完成 OUTPUT。
+			clk.Advance(2 * time.Minute)
+			runWorkerSteps(t, w, 10, func() bool {
+				st, err := core.Service.Load(ctx, sid)
+				executionMust(t, err)
+				r := st.Run(sub.RunID)
+				return r != nil && r.Status == session.RunCompleted
+			})
+			if joinedEvidenceCount != 2 || !wokeAfterTimer.Load() {
+				t.Fatalf("joined=%d wokeAfterTimer=%v", joinedEvidenceCount, wokeAfterTimer.Load())
+			}
+		})
+	}
+}
+
+func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
+	t.Run("no_proof_zero_retry_honest_unknown_wakes_wait_effects", func(t *testing.T) {
+		clk := clock.NewFake(time.Unix(1700000000, 0))
+		agents, err := agentdef.NewRegistry(&agentdef.Def{
+			Name: "companion", Version: "1",
+			Loop:    &agentdef.LoopRef{Server: "main"},
+			Context: agentdef.Context{Scope: agentdef.ScopeRun},
+		})
+		executionMust(t, err)
+
+		noProofStub := &y5AdapterStub{
+			onDispatch: func(_ context.Context, _ effect.Effect) (*effect.Evidence, error) {
+				return nil, nil // 丢回执 / Worker 强杀
+			},
+		}
+		var sawUnknownFact atomic.Bool
+		var turn atomic.Int32
+		mux := v2DecideMux(func(_ context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+			if turn.Add(1) == 1 {
+				return &v1.Proposal{
+					ProposalId: "prop-unknown-1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+					ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+					Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+					Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+					Intents: []*v1.EffectIntent{
+						makeBoundIntent(t, "wire-transfer", v1.EffectKind_EFFECT_KIND_CAPABILITY, "wire", "v1", "no-proof", "acct-1", map[string]any{"amt": 100}),
+					},
+				}, nil
+			}
+			for _, ev := range req.GetNewFacts() {
+				if e := ev.GetEffectEvidenceRecorded(); e != nil && e.GetOutcomeKnowledge() == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
+					sawUnknownFact.Store(true)
+				}
+			}
+			return &v1.Proposal{
+				ProposalId: "prop-unknown-2", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+				Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+				Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Intents: []*v1.EffectIntent{makeOutputIntent(t, "out-unknown", "user", "transfer outcome is unknown; please check bank statement")},
+			}, nil
+		})
+		hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			return rec.Result(), nil
+		})}
+		loops := extloop.NewRegistry([]extloop.Server{{
+			Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://v2.noproof.test",
+		}}, hc)
+		stores := app.Memory(clk)
+		core := app.NewCore(stores, app.Options{
+			Clock: clk, IDs: ids.Sequential, Agents: agents, Blobs: artifact.NewMemBlobs(), Loops: loops,
+			EffectAdapters: map[string]effect.AdapterClient{"no-proof": noProofStub},
+		})
+
+		sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "companion"})
+		executionMust(t, err)
+		sub, err := core.Service.Submit(t.Context(), sid, model.TextBlocks("pay"))
+		executionMust(t, err)
+
+		w := runtime.New(core.WorkerConfig("w1", workqueue.Pool{}, nil))
+		runWorkerSteps(t, w, 10, func() bool {
+			st, err := core.Service.Load(t.Context(), sid)
+			executionMust(t, err)
+			r := st.Run(sub.RunID)
+			return r != nil && r.Status == session.RunSuspended && len(noProofStub.dispatched) == 1
+		})
+
+		// 运行对账器：无证明能力自动重投为 0，并诚实暴露 OUTCOME_KNOWLEDGE_UNKNOWN 唤醒等待方。
+		clk.Advance(time.Hour)
+		reconciler := core.Reconciler(nil)
+		executionMust(t, reconciler.Step(t.Context(), 10))
+		if len(noProofStub.dispatched) != 1 || len(noProofStub.polled) != 0 {
+			t.Fatalf("no-proof adapter unexpectedly retried or polled: dispatched=%d polled=%d", len(noProofStub.dispatched), len(noProofStub.polled))
+		}
+		effID := noProofStub.dispatched[0].EffectID
+		row, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effID})
+		executionMust(t, err)
+		if row.OutcomeKnowledge != effect.Unknown || row.DeliveryNo != 1 {
+			t.Fatalf("expected Unknown/DeliveryNo=1, got %+v", row)
+		}
+
+		runWorkerSteps(t, w, 10, func() bool {
+			st, err := core.Service.Load(t.Context(), sid)
+			executionMust(t, err)
+			r := st.Run(sub.RunID)
+			return r != nil && r.Status == session.RunCompleted
+		})
+		if !sawUnknownFact.Load() {
+			t.Fatal("expected L1 Decide to receive OUTCOME_KNOWLEDGE_UNKNOWN")
+		}
+		events, err := stores.Log.Read(t.Context(), sid, 0, 100)
+		executionMust(t, err)
+		var sawDelivered bool
+		for _, ev := range events {
+			if ev.GetOutputDelivered() != nil {
+				sawDelivered = true
+			}
+		}
+		if !sawDelivered {
+			t.Fatal("expected recovery OUTPUT to be delivered before completing run after consumed UNKNOWN")
+		}
+	})
+
+	t.Run("idempotent_retry_and_poll_after_close_and_conflicted_review", func(t *testing.T) {
+		clk := clock.NewFake(time.Unix(1700000000, 0))
+		agents, err := agentdef.NewRegistry(&agentdef.Def{
+			Name: "companion", Version: "1",
+			Loop:    &agentdef.LoopRef{Server: "main"},
+			Context: agentdef.Context{Scope: agentdef.ScopeRun},
+		})
+		executionMust(t, err)
+
+		pollerStub := &y5AdapterStub{}
+		retryStub := &y5AdapterStub{}
+		pollerStub.onPoll = func(_ context.Context, e effect.Effect) (*effect.Evidence, error) {
+			return &effect.Evidence{
+				Key: e.Key, AdapterID: e.AdapterID, Recipient: e.Recipient,
+				ParamsSHA256: e.ParamsSHA256, DispatchEpoch: e.DispatchEpoch,
+				ReceiverReceiptID: "poll-ok", Outcome: effect.Succeeded,
+			}, nil
+		}
+		retryStub.onCancel = func(_ context.Context, e effect.Effect) (*effect.Evidence, error) {
+			return &effect.Evidence{
+				Key: e.Key, AdapterID: e.AdapterID, Recipient: e.Recipient,
+				ParamsSHA256: e.ParamsSHA256, DispatchEpoch: e.DispatchEpoch,
+				ReceiverReceiptID: "cancel-ack", Outcome: effect.FailedConfirmed,
+				CancellationVerified: true, EvidenceRef: "proof://cancelled",
+			}, nil
+		}
+
+		stores := app.Memory(clk)
+		core := app.NewCore(stores, app.Options{
+			Clock: clk, IDs: ids.Sequential, Agents: agents, Blobs: artifact.NewMemBlobs(),
+			EffectAdapters: map[string]effect.AdapterClient{"poller": pollerStub, "retrier": retryStub},
+			ResolveEffect: func(_ context.Context, st *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
+				switch intent.GetRecipient() {
+				case "poller":
+					return service.EffectPolicy{
+						ExitKind: policy.ExitCapabilityAdapter, LocalDestination: true, DestinationBusinessLine: st.Created.GetBusinessLine(),
+						AdapterID: "poller", AllowWithoutApproval: true, ReconcileUntil: clk.Now().Add(time.Hour),
+						Capability: &v1.AdapterCapabilitySpec{
+							CapabilityId: intent.GetCapabilityId(), CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
+							ReconcileMode: v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
+						},
+					}, nil
+				default:
+					return service.EffectPolicy{
+						ExitKind: policy.ExitCapabilityAdapter, LocalDestination: true, DestinationBusinessLine: st.Created.GetBusinessLine(),
+						AdapterID: "retrier", AllowWithoutApproval: true, ReconcileUntil: clk.Now().Add(time.Hour),
+						Capability: &v1.AdapterCapabilitySpec{
+							CapabilityId: intent.GetCapabilityId(), CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
+							IdempotencyMode: v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 120,
+							ReconcileMode: v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, CancelMode: v1.CancelMode_CANCEL_MODE_REQUEST,
+						},
+					}, nil
+				}
+			},
+		})
+
+		sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "companion"})
+		executionMust(t, err)
+		sub, err := core.Service.Submit(t.Context(), sid, model.TextBlocks("reconcile"))
+		executionMust(t, err)
+		st0, err := core.Service.Load(t.Context(), sid)
+		executionMust(t, err)
+		executionMust(t, core.Store.Commit(t.Context(), st0, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+			ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.RunID, BizVersion: "1", ExecEpoch: 1, RunId: sub.RunID, StartSeq: st0.Seq},
+		}}))
+		intentPoll := makeBoundIntent(t, "eff-poll", v1.EffectKind_EFFECT_KIND_CAPABILITY, "charge", "v1", "poller", "order-1", map[string]any{"id": "o1"})
+		intentRetry := makeBoundIntent(t, "eff-retry", v1.EffectKind_EFFECT_KIND_CAPABILITY, "notify", "v1", "retrier", "msg-1", map[string]any{"id": "m1"})
+		prop, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
+			ProposalId: "prop-reconcile", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
+			Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+			Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+			Intents: []*v1.EffectIntent{intentPoll, intentRetry},
+		}, nil)
+		executionMust(t, err)
+
+		effRetryID := prop.GetEffectIdsByIntent()["eff-retry"]
+		effPollID := prop.GetEffectIdsByIntent()["eff-poll"]
+		stLoaded, err := core.Service.Load(t.Context(), sid)
+		executionMust(t, err)
+		_, err = core.DispatchPendingEffect(t.Context(), stLoaded, sub.RunID, sub.RunID, 1)
+		executionMust(t, err)
+		_, err = core.DispatchPendingEffect(t.Context(), stLoaded, sub.RunID, sub.RunID, 1)
+		executionMust(t, err)
+
+		// 幂等适配器去重窗内重投一次。
+		clk.Advance(time.Minute)
+		reconciler := core.Reconciler(nil)
+		executionMust(t, reconciler.Step(t.Context(), 10))
+		if len(retryStub.dispatched) != 2 || retryStub.dispatched[0].EffectID != effRetryID || retryStub.dispatched[1].EffectID != effRetryID {
+			t.Fatalf("expected keyed retry with identical EffectID, got %+v", retryStub.dispatched)
+		}
+
+		// 并发取消 retry 效果：对账器停止重投并走 Cancel 验证取消证明。
+		executionMust(t, core.Service.CancelEffect(t.Context(), sid, effRetryID))
+		clk.Advance(5 * time.Second)
+		executionMust(t, reconciler.Step(t.Context(), 10))
+		rowRetry, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effRetryID})
+		executionMust(t, err)
+		if len(retryStub.dispatched) != 2 || rowRetry.CancelDisposition != effect.CancellationAcknowledged || rowRetry.OutcomeKnowledge != effect.FailedConfirmed {
+			t.Fatalf("expected cancel acknowledged & no further retries: dispatched=%d row=%+v", len(retryStub.dispatched), rowRetry)
+		}
+
+		// 关闭 Session 后，对账器继续轮询可查询适配器并写 EffectReconciledAfterClose。
+		executionMust(t, core.Service.Close(t.Context(), sid, "user", "done"))
+		clk.Advance(10 * time.Second)
+		executionMust(t, reconciler.Step(t.Context(), 10))
+		rowPoll, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effPollID})
+		executionMust(t, err)
+		if rowPoll.OutcomeKnowledge != effect.Succeeded {
+			t.Fatalf("expected polled outcome Succeeded after close, got %+v", rowPoll)
+		}
+
+		// 矛盾迟到终态证据 -> 进入 ConflictedReview。
+		executionMust(t, core.Service.RecordEffectEvidence(t.Context(), effect.Evidence{
+			Key: rowPoll.Key, AdapterID: rowPoll.AdapterID, Recipient: rowPoll.Recipient,
+			ParamsSHA256: rowPoll.ParamsSHA256, DispatchEpoch: rowPoll.DispatchEpoch,
+			ReceiverReceiptID: "contradict-fail", Outcome: effect.FailedConfirmed,
+		}))
+		rowConflict, err := stores.Effects.Get(t.Context(), rowPoll.Key)
+		executionMust(t, err)
+		if rowConflict.OutcomeKnowledge != effect.ConflictedReview {
+			t.Fatalf("expected ConflictedReview on contradictory terminal evidence, got %+v", rowConflict)
+		}
+		envelopes, err := stores.Outbox.List(t.Context(), "biz")
+		executionMust(t, err)
+		var sawAfterClose bool
+		for _, env := range envelopes {
+			if env.Kind == outbox.EffectReconciledAfterClose && env.CallID == effPollID {
+				sawAfterClose = true
+			}
+		}
+		if !sawAfterClose {
+			t.Fatalf("expected EffectReconciledAfterClose in outbox, got %+v", envelopes)
+		}
+	})
+}
+
+func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
+	clk := clock.NewFake(time.Unix(1700000000, 0))
+	keys, err := auth.NewKernelKeyring(clk, time.Hour)
+	executionMust(t, err)
+	executionMust(t, keys.GenerateKey(auth.PurposeApprovalProof, "biz", "approval-1"))
+	executionMust(t, keys.GenerateKey(auth.PurposeStepToken, "biz", "step-1"))
+
+	agents, err := agentdef.NewRegistry(&agentdef.Def{
+		Name: "companion", Version: "1",
+		Loop:         &agentdef.LoopRef{Server: "main"},
+		Capabilities: []string{"transfer"},
+		Context:      agentdef.Context{Scope: agentdef.ScopeRun},
+	})
+	executionMust(t, err)
+
+	var dispatched atomic.Int32
+	highRiskCap := capability.Func{
+		S: capability.Spec{Name: "transfer", Risk: v1.Risk_RISK_HIGH},
+		Fn: func(_ context.Context, _ capability.Invocation) ([]*v1.ContentBlock, error) {
+			dispatched.Add(1)
+			return model.TextBlocks("transferred"), nil
+		},
+	}
+
+	stores := app.Memory(clk)
+	core := app.NewCore(stores, app.Options{
+		Clock: clk, IDs: ids.Sequential, KernelKeys: keys, Agents: agents,
+		Blobs: artifact.NewMemBlobs(), Local: []capability.Capability{highRiskCap},
+	})
+
+	sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "companion"})
+	executionMust(t, err)
+	sub, err := core.Service.Submit(t.Context(), sid, model.TextBlocks("send $100"))
+	executionMust(t, err)
+	st0, err := core.Service.Load(t.Context(), sid)
+	executionMust(t, err)
+	executionMust(t, core.Store.Commit(t.Context(), st0, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.RunID, BizVersion: "1", ExecEpoch: 1, RunId: sub.RunID, StartSeq: st0.Seq},
+	}}))
+
+	def, err := agents.Get(st0.Agent)
+	executionMust(t, err)
+	caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, agents, st0, def.View(), core.Service.CurrentCapabilityScope)
+	executionMust(t, err)
+	var transferVer string
+	for _, cp := range caps {
+		if cp.GetCapabilityId() == "transfer" {
+			transferVer = cp.GetCapabilityVersion()
+		}
+	}
+	if transferVer == "" {
+		t.Fatalf("missing transfer capability in %+v", caps)
+	}
+	intent := makeBoundIntent(t, "eff-high", v1.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", transferVer, "bank", "acct-dst", map[string]any{"amount": "100"})
+	intent.SourceDependencies = []*v1.SourceVersion{{SourceKind: "starnook.memory", SourceId: "mem-auth", SourceEpoch: 2}}
+	prop, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
+		ProposalId: "prop-high", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+		Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Intents: []*v1.EffectIntent{intent},
+	}, nil)
+	executionMust(t, err)
+	effID := prop.GetEffectIdsByIntent()["eff-high"]
+
+	// 高危效果初始必须为 AwaitingApproval，DispatchPendingEffect 绝不无凭证自动派发。
+	stLoaded, err := core.Service.Load(t.Context(), sid)
+	executionMust(t, err)
+	handled, err := core.DispatchPendingEffect(t.Context(), stLoaded, sub.RunID, sub.RunID, 1)
+	executionMust(t, err)
+	if handled || dispatched.Load() != 0 {
+		t.Fatalf("high-risk effect dispatched without approval: handled=%v count=%d", handled, dispatched.Load())
+	}
+
+	// 1. 步令牌冒充 ApprovalProof 必须被拒。
+	stepTok, err := keys.SignStepToken("biz", auth.StepTokenBinding{
+		Audience: service.ExecutionModelAudience, SessionID: sid, ExecID: sub.RunID, ExecEpoch: 1, BusinessLine: "biz", EndUser: "user",
+	}, auth.KernelTokenLifetime{JTI: "step_jti", IssuedAt: clk.Now(), ExpiresAt: clk.Now().Add(time.Minute)})
+	executionMust(t, err)
+	adapter := service.EffectDispatchAdapter{
+		ID:      effect.CapabilityAdapterID,
+		Command: effect.ApprovalInput{ParamsJSON: intent.GetParamsJson(), Projection: intent.GetSafetyProjection()},
+		Dispatch: func(_ context.Context, row effect.Effect, _ effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
+			return &effect.Evidence{
+				Key: row.Key, AdapterID: row.AdapterID, Recipient: row.Recipient,
+				ParamsSHA256: row.ParamsSHA256, DispatchEpoch: row.DispatchEpoch,
+				ReceiverReceiptID: "high-1", Outcome: effect.Succeeded,
+			}, nil
+		},
+	}
+	if err := core.Service.DispatchEffect(t.Context(), sid, effID, adapter, effect.ApprovalProof{Token: stepTok}); err == nil {
+		t.Fatal("accepted step_token substituted as ApprovalProof")
+	}
+
+	// 2. 签发合规 Ed25519 ApprovalProof 并用 JWKS 公钥验证。
+	proof, err := core.Service.ApproveEffect(t.Context(), sid, effID, "user", adapter.Command, effect.MaxApprovalTTL)
+	executionMust(t, err)
+	jwksVerifier, err := auth.NewKernelVerifierFromJWKS(clk, effect.MaxApprovalTTL, keys.JWKS())
+	executionMust(t, err)
+	cmdWithTarget := adapter.Command
+	rowApproved, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effID})
+	executionMust(t, err)
+	cmdWithTarget.ApprovalTarget = effect.ApprovalTarget{
+		Key: rowApproved.Key, Audience: effect.CapabilityAdapterID, Domain: "biz",
+		CapabilityID: "transfer", CapabilityVersion: transferVer, Recipient: "bank", Resource: "acct-dst", Approver: "user",
+	}
+	cmdWithTarget.Approver = "user"
+	if _, err := core.Service.EffectApproval.VerifyDispatch(t.Context(), jwksVerifier, proof.Token, cmdWithTarget); err != nil {
+		t.Fatalf("JWKS verifier failed valid ApprovalProof: %v", err)
+	}
+
+	// 3. 参数篡改、换目标必须被拒。
+	tampered := adapter
+	tampered.Command.ParamsJSON = []byte(`{"amount":"9999"}`)
+	if err := core.Service.DispatchEffect(t.Context(), sid, effID, tampered, proof); err == nil {
+		t.Fatal("accepted tampered params_json")
+	}
+	swappedTarget := adapter
+	swappedTarget.Command.Approver = "attacker"
+	if err := core.Service.DispatchEffect(t.Context(), sid, effID, swappedTarget, proof); err == nil {
+		t.Fatal("accepted swapped approver target")
+	}
+
+	// 4. 在途来源被撤回时，即便持有效 ApprovalProof 仍须在派发前复查被拒。
+	_, err = core.Service.RevokeSource(t.Context(), service.RevokeSourceRequest{
+		BusinessLine: "biz", EndUser: "user", Kind: "starnook.memory", ID: "mem-auth", MinValidEpoch: 3, Reason: "revoked",
+	})
+	executionMust(t, err)
+	if err := core.Service.DispatchEffect(t.Context(), sid, effID, adapter, proof); !errors.Is(err, policy.ErrDenied) {
+		t.Fatalf("expected policy.ErrDenied after midflight revocation, got %v", err)
+	}
+
+	// 5. 对全新高危效果验证正常批准派发 + (effect_id, jti) 防重放 + 过期拒绝。
+	sid2, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "companion"})
+	executionMust(t, err)
+	sub2, err := core.Service.Submit(t.Context(), sid2, model.TextBlocks("send $50"))
+	executionMust(t, err)
+	st1, err := core.Service.Load(t.Context(), sid2)
+	executionMust(t, err)
+	executionMust(t, core.Store.Commit(t.Context(), st1, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: sub2.RunID, BizVersion: "1", ExecEpoch: 1, RunId: sub2.RunID, StartSeq: st1.Seq},
+	}}))
+	intent2 := makeBoundIntent(t, "eff-high-2", v1.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", transferVer, "bank", "acct-dst", map[string]any{"amount": "50"})
+	prop2, err := core.Service.SubmitProposal(t.Context(), sid2, &v1.Proposal{
+		ProposalId: "prop-high-2", ExecId: sub2.RunID, ExecEpoch: 1, ExpectedStateRev: st1.Executions[sub2.RunID].StateRev, ConsumedSeq: st1.Seq,
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+		Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Intents: []*v1.EffectIntent{intent2},
+	}, nil)
+	executionMust(t, err)
+	eff2 := prop2.GetEffectIdsByIntent()["eff-high-2"]
+	adapter2 := service.EffectDispatchAdapter{
+		ID:      effect.CapabilityAdapterID,
+		Command: effect.ApprovalInput{ParamsJSON: intent2.GetParamsJson(), Projection: intent2.GetSafetyProjection(), Approver: "user"},
+		Dispatch: func(_ context.Context, row effect.Effect, cmd effect.ApprovalInput, gotProof effect.ApprovalProof) (*effect.Evidence, error) {
+			vExec, err := core.Service.EffectApproval.VerifyExecution(t.Context(), jwksVerifier, gotProof.Token, cmd)
+			if err != nil {
+				return nil, err
+			}
+			if err := stores.Effects.ConsumeApproval(t.Context(), row.Key, vExec); err != nil {
+				return nil, err
+			}
+			// 同一 (effect_id, jti) 重放消费必须被 ErrReplay 拒绝。
+			if replayErr := stores.Effects.ConsumeApproval(t.Context(), row.Key, vExec); !errors.Is(replayErr, effect.ErrReplay) {
+				return nil, fmt.Errorf("expected ErrReplay on second ConsumeApproval, got %v", replayErr)
+			}
+			return &effect.Evidence{
+				Key: row.Key, AdapterID: row.AdapterID, Recipient: row.Recipient,
+				ParamsSHA256: row.ParamsSHA256, DispatchEpoch: row.DispatchEpoch,
+				ReceiverReceiptID: "high-2", Outcome: effect.Succeeded,
+			}, nil
+		},
+	}
+	proof2, err := core.Service.ApproveEffect(t.Context(), sid2, eff2, "user", adapter2.Command, effect.MaxApprovalTTL)
+	executionMust(t, err)
+	adapter2.Command.ApprovalTarget.Approver = "user"
+	executionMust(t, core.Service.DispatchEffect(t.Context(), sid2, eff2, adapter2, proof2))
+
+	// 推进超过 MaxApprovalTTL 后 VerifyExecution 拒绝过期凭证。
+	clk.Advance(effect.MaxApprovalTTL + time.Second)
+	row2, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid2, EffectID: eff2})
+	executionMust(t, err)
+	cmd2 := adapter2.Command
+	cmd2.ApprovalTarget = effect.ApprovalTarget{
+		Key: row2.Key, Audience: effect.CapabilityAdapterID, Domain: "biz",
+		CapabilityID: "transfer", CapabilityVersion: transferVer, Recipient: "bank", Resource: "acct-dst", Approver: "user",
+	}
+	if _, err := core.Service.EffectApproval.VerifyExecution(t.Context(), jwksVerifier, proof2.Token, cmd2); err == nil {
+		t.Fatal("accepted expired ApprovalProof")
+	}
+}
+
+func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *testing.T) {
+	t.Run("node_deadline_and_hub_late_result", func(t *testing.T) {
+		clk := clock.NewFake(time.Unix(1700000000, 0))
+		execCalls := 0
+		executor := nodesdk.NewExecutor(nodesdk.NewMemLedger(), nodesdk.Capability{
+			Spec: &v1.CapabilitySpec{Name: "camera_snap", Risk: v1.Risk_RISK_LOW},
+			Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+				execCalls++
+				return model.TextBlocks("snapped"), nil
+			},
+		})
+		executor.Now = clk.Now
+
+		// 1. Expired deadline on Invoke must not execute handler.
+		expiredRes, err := executor.Execute(t.Context(), &v1.Invoke{
+			CallId: "expired-1", Capability: "camera_snap", ArgumentsJson: `{}`,
+			Deadline: timestamppb.New(clk.Now().Add(-time.Second)),
+		})
+		executionMust(t, err)
+		if !expiredRes.GetIsError() || execCalls != 0 {
+			t.Fatalf("expected deadline error without executing handler: res=%+v calls=%d", expiredRes, execCalls)
+		}
+
+		// 2. Hub.Result normal + late Inbox withdrawal -> LateNodeResult settles Effect!
+		agents, err := agentdef.NewRegistry(&agentdef.Def{
+			Name: "companion", Version: "1",
+			Loop:         &agentdef.LoopRef{Server: "main"},
+			Capabilities: []string{"device:*"},
+			Context:      agentdef.Context{Scope: agentdef.ScopeRun},
+		})
+		executionMust(t, err)
+		stores := app.Memory(clk)
+		core := app.NewCore(stores, app.Options{
+			Clock: clk, IDs: ids.Sequential, Agents: agents, Blobs: artifact.NewMemBlobs(), NodeAuth: node.InsecureDevAuth{},
+		})
+		_, err = core.Hub.Connect(t.Context(), &v1.Hello{
+			NodeId: "phone-1", Label: "phone", BusinessLine: "local", EndUser: "local",
+			Capabilities: []*v1.CapabilitySpec{{Name: "camera_snap", Risk: v1.Risk_RISK_LOW}},
+		})
+		executionMust(t, err)
+
+		sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "local", EndUser: "local", Agent: "companion"})
+		executionMust(t, err)
+		sub, err := core.Service.Submit(t.Context(), sid, model.TextBlocks("take photo"))
+		executionMust(t, err)
+		st0, err := core.Service.Load(t.Context(), sid)
+		executionMust(t, err)
+		executionMust(t, core.Store.Commit(t.Context(), st0, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+			ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.RunID, BizVersion: "1", ExecEpoch: 1, RunId: sub.RunID, StartSeq: st0.Seq},
+		}}))
+		def, err := agents.Get(st0.Agent)
+		executionMust(t, err)
+		caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, agents, st0, def.View(), core.Service.CurrentCapabilityScope)
+		executionMust(t, err)
+		var camVer string
+		for _, cp := range caps {
+			if cp.GetCapabilityId() == "phone__camera_snap" {
+				camVer = cp.GetCapabilityVersion()
+			}
+		}
+		if camVer == "" {
+			t.Fatalf("missing phone__camera_snap capability in %+v", caps)
+		}
+		nodeIntent := makeBoundIntent(t, "eff-node", v1.EffectKind_EFFECT_KIND_CAPABILITY, "phone__camera_snap", camVer, "phone-1", "camera://rear", map[string]any{"res": "1080p"})
+		prop, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
+			ProposalId: "prop-node", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
+			Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+			Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+			Intents: []*v1.EffectIntent{nodeIntent},
+		}, nil)
+		executionMust(t, err)
+		effID := prop.GetEffectIdsByIntent()["eff-node"]
+
+		st1, err := core.Service.Load(t.Context(), sid)
+		executionMust(t, err)
+		handled, err := core.DispatchPendingEffect(t.Context(), st1, sub.RunID, sub.RunID, 1)
+		executionMust(t, err)
+		if !handled {
+			t.Fatal("expected Node effect to be dispatched")
+		}
+		pending, _, err := core.Hub.Inbox.Pending(t.Context(), "local", "phone-1")
+		executionMust(t, err)
+		if len(pending) != 1 || pending[0].GetCallId() != service.NodeEffectCallID(sid, effID) {
+			t.Fatalf("unexpected node inbox pending: %+v", pending)
+		}
+
+		// 模拟 Inbox 已撤回并闭会话，端侧重传结果 via Hub.Result -> Hub.LateResults -> RecordEffectEvidence(AfterClose)。
+		executionMust(t, core.Hub.Inbox.Remove(t.Context(), "local", "phone-1", pending[0].GetCallId()))
+		executionMust(t, core.Service.Close(t.Context(), sid, "local", "closed_early"))
+
+		res, err := executor.Execute(t.Context(), pending[0])
+		executionMust(t, err)
+		executionMust(t, core.Hub.Result(t.Context(), "local", "phone-1", res))
+
+		row, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effID})
+		executionMust(t, err)
+		if row.OutcomeKnowledge != effect.Succeeded || execCalls != 1 {
+			t.Fatalf("expected late Hub.Result to settle effect Succeeded, row=%+v calls=%d", row, execCalls)
+		}
+
+		// 若会话已标记删除墓碑，LateNodeResult 必须被安全丢弃而不返回瞬时错误。
+		executionMust(t, core.Service.Delete(t.Context(), sid, lifecycle.ReasonErasure, "del-late"))
+		executionMust(t, core.Hub.Result(t.Context(), "local", "phone-1", res))
+	})
+
+	t.Run("split_adapter_worker_mcp_capability", func(t *testing.T) {
+		clk := clock.NewFake(time.Unix(1700000000, 0))
+		const internalToken = "split-adapter-secret"
+		const upstreamSecret = "upstream-oauth-secret"
+
+		mcpBackend := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "crm", Version: "1"}, nil)
+		mcpBackend.AddTool(&mcpsdk.Tool{Name: "lookup", InputSchema: json.RawMessage(`{"type":"object"}`), Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: true}},
+			func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+				if req.Params.Meta["yanshi/end_user"] != "u1" {
+					return nil, errors.New("missing end_user metadata")
+				}
+				return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "customer-ok"}}}, nil
+			})
+		upstreamHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return mcpBackend }, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+		upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+upstreamSecret {
+				t.Errorf("adapter failed to inject upstream secret")
+			}
+			upstreamHandler.ServeHTTP(w, r)
+		}))
+		defer upstreamSrv.Close()
+
+		connector := &mcpcap.Connector{
+			Servers: []mcpcap.Server{{
+				Name: "crm", BusinessLine: "biz", URL: upstreamSrv.URL, Timeout: 5 * time.Second,
+				Headers: map[string]string{"Authorization": "Bearer " + upstreamSecret},
+			}},
+			Artifacts: &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(), IDs: ids.Random(), Clock: clk},
+		}
+		defer connector.Close()
+
+		adapterSrv := httptest.NewServer(adaptermcp.Handler{Token: internalToken, Source: connector})
+		defer adapterSrv.Close()
+
+		remoteMCP, err := adaptermcp.NewRemoteSource(adapterSrv.URL, internalToken, &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.Contains(r.Header.Get("Authorization"), upstreamSecret) {
+					t.Errorf("worker leaked upstream secret")
+				}
+				return http.DefaultTransport.RoundTrip(r)
+			}),
+		})
+		executionMust(t, err)
+
+		mcpTools, err := remoteMCP.Tools(t.Context(), "biz", []string{"crm/*"})
+		executionMust(t, err)
+		if len(mcpTools) != 1 || mcpTools[0].Spec.Name != "mcp_crm__lookup" {
+			t.Fatalf("unexpected remoteMCP tools: %+v", mcpTools)
+		}
+
+		agents, err := agentdef.NewRegistry(&agentdef.Def{
+			Name: "companion", Version: "1",
+			Loop:         &agentdef.LoopRef{Server: "main"},
+			Capabilities: []string{"mcp:crm/*"},
+			Context:      agentdef.Context{Scope: agentdef.ScopeRun},
+		})
+		executionMust(t, err)
+
+		stores := app.Memory(clk)
+		core := app.NewCore(stores, app.Options{
+			Clock: clk, IDs: ids.Sequential, Agents: agents, MCP: remoteMCP, Blobs: artifact.NewMemBlobs(),
+		})
+
+		sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "u1", Agent: "companion"})
+		executionMust(t, err)
+		sub, err := core.Service.Submit(t.Context(), sid, model.TextBlocks("lookup crm"))
+		executionMust(t, err)
+		st0, err := core.Service.Load(t.Context(), sid)
+		executionMust(t, err)
+		executionMust(t, core.Store.Commit(t.Context(), st0, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+			ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.RunID, BizVersion: "1", ExecEpoch: 1, RunId: sub.RunID, StartSeq: st0.Seq},
+		}}))
+
+		def, err := agents.Get(st0.Agent)
+		executionMust(t, err)
+		caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, agents, st0, def.View(), core.Service.CurrentCapabilityScope)
+		executionMust(t, err)
+		var mcpVer string
+		for _, cp := range caps {
+			if cp.GetCapabilityId() == "mcp_crm__lookup" {
+				mcpVer = cp.GetCapabilityVersion()
+			}
+		}
+		if mcpVer == "" {
+			t.Fatalf("missing mcp_crm__lookup capability in %+v", caps)
+		}
+		mcpIntent := makeBoundIntent(t, "eff-mcp", v1.EffectKind_EFFECT_KIND_CAPABILITY, "mcp_crm__lookup", mcpVer, "crm", "crm/lookup", map[string]any{"q": "u1"})
+		prop, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
+			ProposalId: "prop-mcp", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
+			Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+			Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+			Intents: []*v1.EffectIntent{mcpIntent},
+		}, nil)
+		executionMust(t, err)
+		effID := prop.GetEffectIdsByIntent()["eff-mcp"]
+
+		st1, err := core.Service.Load(t.Context(), sid)
+		executionMust(t, err)
+		handled, err := core.DispatchPendingEffect(t.Context(), st1, sub.RunID, sub.RunID, 1)
+		executionMust(t, err)
+		if !handled {
+			t.Fatal("expected split worker->adapter MCP dispatch to handle effect")
+		}
+		row, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effID})
+		executionMust(t, err)
+		if row.OutcomeKnowledge != effect.Succeeded {
+			t.Fatalf("expected MCP effect Succeeded via remote adapter, got %+v", row)
+		}
+	})
+}

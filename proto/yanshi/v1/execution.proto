@@ -45,6 +45,23 @@ message DecideRequest {
   repeated string allowed_models = 15;
   repeated string active_data_labels = 16;
   map<string, string> optional_meta = 17;
+  repeated EffectResultView effect_results = 18;
+}
+
+message EffectResultBody {
+  repeated ContentBlock content = 1;
+  bool is_error = 2;
+  bytes page_json = 3;
+  bool truncated = 4;
+}
+
+message EffectResultView {
+  string effect_id = 1;
+  string evidence_ref = 2;
+  string evidence_sha256 = 3;
+  string evidence_media_type = 4;
+  EffectResultBody inline_body = 5;
+  bool inline_omitted = 6;
 }
 
 message Proposal {
@@ -102,6 +119,8 @@ message EffectIntent {
   SourceBinding source_binding = 15;
   // 有来源绑定时保留模型原参，params_json 单独记录最终命令。
   bytes model_params_json = 16;
+  // 外部业务线声明的来源版本依赖（须使用命名空间 kind，禁止使用内置保留 kind）。
+  repeated SourceVersion source_dependencies = 17;
 }
 
 message SafetyProjection {

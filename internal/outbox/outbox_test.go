@@ -179,3 +179,88 @@ func TestEffectEnvelopes(t *testing.T) {
 		})
 	}
 }
+
+func TestOutputEnvelopes(t *testing.T) {
+	const sid = "ses_v1_000_000_out"
+	for _, backend := range []string{"memory", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			s := app.Memory(clock.Real{})
+			if backend == "postgres" {
+				pool, notifier := pgtest.Fresh(t)
+				s = app.Postgres(pool, notifier, clock.Real{})
+			}
+			ctx := t.Context()
+			run := outbox.Envelope{
+				EnvelopeID: outbox.ID(sid, 1, outbox.RunCompleted), Kind: outbox.RunCompleted,
+				SessionID: sid, Seq: 1, BusinessLine: "bl", EndUser: "user", RunID: "run-1",
+			}
+			delivered := outbox.Envelope{
+				EnvelopeID: outbox.ID(sid, 2, outbox.OutputDelivered), Kind: outbox.OutputDelivered,
+				SessionID: sid, Seq: 2, BusinessLine: "bl", EndUser: "user",
+				RunID: "run-1", ProposalID: "prop-1", EffectID: "eff-1",
+			}
+			blockedModeration := outbox.Envelope{
+				EnvelopeID: outbox.ID(sid, 3, outbox.OutputBlocked), Kind: outbox.OutputBlocked,
+				SessionID: sid, Seq: 3, BusinessLine: "bl", EndUser: "user",
+				RunID: "run-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
+			}
+			blockedBarrier := outbox.Envelope{
+				EnvelopeID: outbox.ID(sid, 4, outbox.OutputBlocked), Kind: outbox.OutputBlocked,
+				SessionID: sid, Seq: 4, BusinessLine: "bl", EndUser: "user",
+				RunID: "run-3", Reason: "barrier_exhausted",
+			}
+			if _, err := s.Log.Append(ctx, sid, 0, []outbox.Envelope{run}, &v1.Event{Payload: &v1.Event_RunCompleted{
+				RunCompleted: &v1.RunCompleted{RunId: "run-1", Attempt: 1},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Log.Append(ctx, sid, 1, []outbox.Envelope{delivered}, &v1.Event{Payload: &v1.Event_OutputDelivered{
+				OutputDelivered: &v1.OutputDelivered{RunId: "run-1", ProposalId: "prop-1", EffectId: "eff-1", ParamsJson: []byte(`{"text":"hi"}`)},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Log.Append(ctx, sid, 2, []outbox.Envelope{blockedModeration}, &v1.Event{Payload: &v1.Event_OutputBlocked{
+				OutputBlocked: &v1.OutputBlocked{RunId: "run-2", Attempt: 1, ProposalId: "prop-2", EffectId: "eff-2", Reason: "moderation_blocked"},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Log.Append(ctx, sid, 3, []outbox.Envelope{blockedBarrier}, &v1.Event{Payload: &v1.Event_OutputBlocked{
+				OutputBlocked: &v1.OutputBlocked{RunId: "run-3", Attempt: 1, Reason: "barrier_exhausted"},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+
+			// 默认游标类型不得包含 output_delivered / output_blocked，保证历史游标向后兼容。
+			defaultPage := outboxtest.Published(t, s.Outbox, outbox.Request{BusinessLine: "bl"}, 1)
+			if len(defaultPage.Events) != 1 || defaultPage.Events[0].Kind != outbox.RunCompleted {
+				t.Fatalf("default stream = %+v", defaultPage.Events)
+			}
+			want := []outbox.Envelope{delivered, blockedModeration, blockedBarrier}
+			gotPage := outboxtest.Published(t, s.Outbox, outbox.Request{
+				BusinessLine: "bl",
+				Kinds:        []outbox.Kind{outbox.OutputDelivered, outbox.OutputBlocked},
+			}, len(want))
+			if !slices.Equal(gotPage.Events, want) {
+				t.Fatalf("output stream = %+v, want %+v", gotPage.Events, want)
+			}
+			listed, err := s.Outbox.List(ctx, "bl")
+			if err != nil || !slices.Equal(listed, append([]outbox.Envelope{run}, want...)) {
+				t.Fatalf("list = %+v, err=%v", listed, err)
+			}
+		})
+	}
+
+	invalid := []outbox.Envelope{
+		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputDelivered, RunID: "r", EffectID: "e"},
+		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputDelivered, RunID: "r", ProposalID: "p"},
+		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputDelivered, RunID: "r", ProposalID: "p", EffectID: "e", Reason: "bad"},
+		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputBlocked, RunID: "r"},
+		{EnvelopeID: outbox.ID(sid, 1, outbox.RunCompleted), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.RunCompleted, RunID: "r", ProposalID: "p"},
+		{EnvelopeID: outbox.ID(sid, 0, outbox.SessionDeleted), BusinessLine: "bl", SessionID: sid, Kind: outbox.SessionDeleted, Reason: "service", EffectID: "e"},
+	}
+	for i, env := range invalid {
+		if err := outbox.Validate(env); err == nil {
+			t.Fatalf("invalid case %d accepted: %+v", i, env)
+		}
+	}
+}

@@ -92,8 +92,9 @@ func TestPublicStripsPrivateFields(t *testing.T) {
 func TestPublicRejectsUnlistedPayloads(t *testing.T) {
 	fields := (&v1.Event{}).ProtoReflect().Descriptor().Oneofs().ByName("payload").Fields()
 	for i := range fields.Len() {
-		n := fields.Get(i).Number()
-		if n <= 38 || fields.Get(i).Name() == "stream_evidence_recorded" {
+		f := fields.Get(i)
+		n := f.Number()
+		if n <= 38 || f.Name() == "stream_evidence_recorded" || f.Name() == "output_delivered" || f.Name() == "output_blocked" {
 			continue
 		}
 		e := eventWithPayloadNumber(t, n)
@@ -236,5 +237,50 @@ func TestInteractionAudienceV1(t *testing.T) {
 		if got, ok := Project(e, AudienceEndUserInteractionsV1); got != nil || ok {
 			t.Fatalf("无有效交互版本的事件被放行: %v", got)
 		}
+	}
+}
+
+func TestPublicProjectsOutputEvents(t *testing.T) {
+	unknown := protowire.AppendString(protowire.AppendTag(nil, 100, protowire.BytesType), "private")
+	env := &v1.EventEnvelope{ExecId: "exec-private", Subject: "internal-sub"}
+
+	delivered := &v1.Event{
+		Id: "e1", SessionId: "ses", Seq: 5, Envelope: env,
+		Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
+			RunId: "run_1", ProposalId: "prop_1", EffectId: "eff_1", ParamsJson: []byte(`{"text":"hello"}`),
+		}},
+	}
+	delivered.GetOutputDelivered().ProtoReflect().SetUnknown(unknown)
+	delivered.ProtoReflect().SetUnknown(unknown)
+
+	pubDelivered := Public(delivered)
+	wantDelivered := &v1.Event{
+		Id: "e1", SessionId: "ses", Seq: 5,
+		Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
+			RunId: "run_1", ProposalId: "prop_1", EffectId: "eff_1", ParamsJson: []byte(`{"text":"hello"}`),
+		}},
+	}
+	if !proto.Equal(pubDelivered, wantDelivered) || len(pubDelivered.GetOutputDelivered().ProtoReflect().GetUnknown()) != 0 {
+		t.Fatalf("unexpected public OutputDelivered: got=%v want=%v", pubDelivered, wantDelivered)
+	}
+
+	blocked := &v1.Event{
+		Id: "e2", SessionId: "ses", Seq: 6, Envelope: env,
+		Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
+			RunId: "run_1", Attempt: 1, ProposalId: "prop_1", EffectId: "eff_1",
+			Reason: "moderation_blocked", Labels: []string{"unsafe"},
+		}},
+	}
+	blocked.GetOutputBlocked().ProtoReflect().SetUnknown(unknown)
+	pubBlocked := Public(blocked)
+	wantBlocked := &v1.Event{
+		Id: "e2", SessionId: "ses", Seq: 6,
+		Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
+			RunId: "run_1", Attempt: 1, ProposalId: "prop_1", EffectId: "eff_1",
+			Reason: "moderation_blocked", Labels: []string{"unsafe"},
+		}},
+	}
+	if !proto.Equal(pubBlocked, wantBlocked) || len(pubBlocked.GetOutputBlocked().ProtoReflect().GetUnknown()) != 0 {
+		t.Fatalf("unexpected public OutputBlocked: got=%v want=%v", pubBlocked, wantBlocked)
 	}
 }

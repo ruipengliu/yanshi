@@ -222,3 +222,81 @@ func TestSubscriptionLimit(t *testing.T) {
 		return out.find(func(m *v1.GatewayMessage) bool { return m.GetSubscriptionEnded().GetReason() == "limit" })
 	})
 }
+
+func TestChannelClientAccessHardening(t *testing.T) {
+	h, _, sid := setup(t)
+	access, err := auth.NewClientAccess([]auth.BusinessLine{
+		{
+			Name:                       "bl",
+			SessionCreationServiceOnly: true,
+			ClientRoutes: auth.ClientRouteSettings{
+				Allow: []string{auth.RouteSessionsInput, auth.RouteSessionsStream},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ClientAccess = access
+
+	ctx := context.Background()
+	resp := h.Request(ctx, me, &v1.ClientRequest{
+		RequestId: "req-create",
+		Op:        &v1.ClientRequest_CreateSession{CreateSession: &v1.CreateSession{Agent: "a"}},
+	})
+	if resp.GetError() == nil || resp.GetError().GetCode() != "forbidden" {
+		t.Fatalf("CreateSession expected forbidden, got %+v", resp.GetError())
+	}
+
+	// 允许的操作正常执行：Submit
+	resp = h.Request(ctx, me, &v1.ClientRequest{
+		RequestId: "req-submit",
+		Op: &v1.ClientRequest_Submit{Submit: &v1.SubmitInput{
+			SessionId: sid,
+			Input:     []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "hi"}}}},
+		}},
+	})
+	if resp.GetError() != nil || resp.GetRunId() == "" {
+		t.Fatalf("allowed Submit failed: %+v", resp)
+	}
+
+	// 未授权的 Interrupt / Close / Decide / Answer / CancelBackground 全部被拒。
+	for _, tc := range []struct {
+		name string
+		op   *v1.ClientRequest
+	}{
+		{"interrupt", &v1.ClientRequest{RequestId: "r-int", Op: &v1.ClientRequest_Interrupt{Interrupt: &v1.InterruptRun{SessionId: sid, RunId: resp.GetRunId()}}}},
+		{"close", &v1.ClientRequest{RequestId: "r-cls", Op: &v1.ClientRequest_Close{Close: &v1.CloseSession{SessionId: sid}}}},
+		{"decide", &v1.ClientRequest{RequestId: "r-dec", Op: &v1.ClientRequest_Decide{Decide: &v1.DecideApproval{SessionId: sid, CallId: "c1", Approve: true}}}},
+		{"answer", &v1.ClientRequest{RequestId: "r-ans", Op: &v1.ClientRequest_Answer{Answer: &v1.AnswerQuestion{SessionId: sid, CallId: "q1", Text: "ok"}}}},
+		{"cancel_bg", &v1.ClientRequest{RequestId: "r-bg", Op: &v1.ClientRequest_CancelBackground{CancelBackground: &v1.CancelBackground{SessionId: sid, CallId: "b1"}}}},
+	} {
+		r := h.Request(ctx, me, tc.op)
+		if r.GetError() == nil || r.GetError().GetCode() != "forbidden" {
+			t.Fatalf("%s expected forbidden, got %+v", tc.name, r.GetError())
+		}
+	}
+
+	// 未授予 sessions.stream 时订阅直接以 forbidden 结束。
+	accessNoStream, err := auth.NewClientAccess([]auth.BusinessLine{
+		{Name: "bl", ClientRoutes: auth.ClientRouteSettings{Allow: []string{auth.RouteSessionsInput}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.ClientAccess = accessNoStream
+	var out outbox
+	c := h.Open(ctx, me, out.send)
+	defer c.Close()
+	c.Handle(subscribe(sid))
+	eventually(t, "forbidden subscription end", func() bool {
+		return out.find(func(m *v1.GatewayMessage) bool { return m.GetSubscriptionEnded().GetReason() == "forbidden" })
+	})
+	// CallStart 在未授予 sessions.speech 时同样返回 forbidden。
+	c.Handle(&v1.NodeMessage{Msg: &v1.NodeMessage_CallStart{CallStart: &v1.CallStart{SessionId: sid, CallId: "call-1"}}})
+	eventually(t, "forbidden call error", func() bool {
+		return out.find(func(m *v1.GatewayMessage) bool {
+			return m.GetCallEvent().GetError().GetCode() == "forbidden"
+		})
+	})
+}

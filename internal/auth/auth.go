@@ -5,6 +5,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -14,6 +15,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -100,6 +102,10 @@ type BusinessLine struct {
 	Memory   MemorySettings  `yaml:"memory,omitempty"`
 	Agents   AgentSettings   `yaml:"agents,omitempty"`
 	Oneshots OneshotSettings `yaml:"oneshots,omitempty"`
+	// SessionCreationServiceOnly 为 true 时，禁止用户令牌通过 HTTP 或双工通道自建 Session，仅服务令牌可创建。
+	SessionCreationServiceOnly bool `yaml:"session_creation_service_only,omitempty"`
+	// ClientRoutes 限制端侧用户令牌可访问的路由能力组；未配置时兼容旧行为，配置后采用默认拒绝（Fail-closed）白名单。
+	ClientRoutes ClientRouteSettings `yaml:"client_routes,omitempty"`
 }
 
 // AgentSettings 声明业务线可用的 AgentDef 名称。
@@ -133,7 +139,12 @@ func LoadDir(dir string) ([]BusinessLine, error) {
 			return nil, err
 		}
 		var bl BusinessLine
-		if err := yaml.Unmarshal(b, &bl); err != nil {
+		dec := yaml.NewDecoder(bytes.NewReader(b))
+		dec.KnownFields(true)
+		if err := dec.Decode(&bl); err != nil && !errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		if err := bl.ClientRoutes.Validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
 		if err := validateIdentityDomain(bl.IdentityDomain); err != nil {

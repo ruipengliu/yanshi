@@ -123,19 +123,32 @@ func lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) error {
 const columns = `session_id, effect_id, exec_id, adapter_id, capability_id, capability_version,
 	idempotency_mode, idempotency_window_seconds, reconcile_mode, cancel_mode, dispatch_stage,
 	outcome_knowledge, cancel_disposition, params_sha256, projection_sha256, approval_proof_id,
-	approval_consumed, delivery_no, dispatch_epoch, recipient, resource, compensation_of,
+	approval_proof_token, approval_approver, approval_revocation_epoch,
+	approval_consumed, delivery_no, dispatch_epoch, recipient, resource, compensation_of, target_effect_id,
 	next_reconcile_at, reconcile_until, reconcile_claim, last_retry_claim, reconcile_lease_until, accepts_late_evidence,
-	dispatched_at, updated_at, created_at`
+	dispatched_at, updated_at, created_at, proposal_id, params_json, safety_projection_proto`
 
 func scanEffect(row pgx.Row) (effect.Effect, error) {
 	var e effect.Effect
 	var next, leased, dispatched *time.Time
+	var paramsJSON, safetyProjection []byte
+	var revocationEpoch int64
 	err := row.Scan(&e.SessionID, &e.EffectID, &e.ExecID, &e.AdapterID, &e.CapabilityID, &e.CapabilityVersion,
 		&e.IdempotencyMode, &e.IdempotencyWindowSeconds, &e.ReconcileMode, &e.CancelMode, &e.DispatchStage,
 		&e.OutcomeKnowledge, &e.CancelDisposition, &e.ParamsSHA256, &e.ProjectionSHA256, &e.ApprovalProofID,
-		&e.ApprovalConsumed, &e.DeliveryNo, &e.DispatchEpoch, &e.Recipient, &e.Resource, &e.CompensationOf,
+		&e.ApprovalProofToken, &e.ApprovalApprover, &revocationEpoch,
+		&e.ApprovalConsumed, &e.DeliveryNo, &e.DispatchEpoch, &e.Recipient, &e.Resource, &e.CompensationOf, &e.TargetEffectID,
 		&next, &e.ReconcileUntil, &e.ReconcileClaim, &e.LastRetryClaim, &leased, &e.AcceptsLateEvidence,
-		&dispatched, &e.UpdatedAt, &e.CreatedAt)
+		&dispatched, &e.UpdatedAt, &e.CreatedAt, &e.ProposalID, &paramsJSON, &safetyProjection)
+	if revocationEpoch > 0 {
+		e.ApprovalRevocationEpoch = uint64(revocationEpoch)
+	}
+	if len(paramsJSON) > 0 {
+		e.ParamsJSON = string(paramsJSON)
+	}
+	if len(safetyProjection) > 0 {
+		e.SafetyProjectionProto = string(safetyProjection)
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return e, effect.ErrNotFound
 	}
@@ -159,19 +172,28 @@ func nullable(t time.Time) any {
 	return t
 }
 
+func nullableBytes(s string) []byte {
+	if s == "" {
+		return nil
+	}
+	return []byte(s)
+}
+
 func (b backend) Insert(ctx context.Context, e effect.Effect) error {
 	return b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := lockLiveSession(ctx, tx, e.SessionID); err != nil {
 			return err
 		}
 		tag, err := pg.Exec(ctx, b.pool, `INSERT INTO effects (`+columns+`)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,
-				NULL,$23,0,0,NULL,$24,NULL,$25,$26) ON CONFLICT DO NOTHING`,
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
+				NULL,$27,0,0,NULL,$28,NULL,$29,$30,$31,$32,$33) ON CONFLICT DO NOTHING`,
 			e.SessionID, e.EffectID, e.ExecID, e.AdapterID, e.CapabilityID, e.CapabilityVersion,
 			e.IdempotencyMode, int64(e.IdempotencyWindowSeconds), e.ReconcileMode, e.CancelMode, e.DispatchStage,
 			e.OutcomeKnowledge, e.CancelDisposition, e.ParamsSHA256, e.ProjectionSHA256, e.ApprovalProofID,
-			e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, e.Recipient, e.Resource, e.CompensationOf,
-			e.ReconcileUntil, e.AcceptsLateEvidence, e.UpdatedAt, e.CreatedAt)
+			e.ApprovalProofToken, e.ApprovalApprover, int64(e.ApprovalRevocationEpoch),
+			e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, e.Recipient, e.Resource, e.CompensationOf, e.TargetEffectID,
+			e.ReconcileUntil, e.AcceptsLateEvidence, e.UpdatedAt, e.CreatedAt,
+			e.ProposalID, nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto))
 		if err == nil && tag.RowsAffected() == 0 {
 			return effect.ErrConflict
 		}
@@ -228,10 +250,15 @@ func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effe
 		}
 		if e != before {
 			_, err = pg.Exec(ctx, b.pool, `UPDATE effects SET dispatch_stage=$3,outcome_knowledge=$4,cancel_disposition=$5,
-				approval_proof_id=$6,approval_consumed=$7,delivery_no=$8,dispatch_epoch=$9,next_reconcile_at=$10,
-				reconcile_lease_until=$11,dispatched_at=$12,updated_at=$13,last_retry_claim=$14 WHERE session_id=$1 AND effect_id=$2`,
-				e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition, e.ApprovalProofID, e.ApprovalConsumed,
-				e.DeliveryNo, e.DispatchEpoch, nullable(e.NextReconcileAt), nullable(e.ReconcileLeaseUntil), nullable(e.DispatchedAt), e.UpdatedAt, e.LastRetryClaim)
+				approval_proof_id=$6,approval_proof_token=$7,approval_approver=$8,approval_revocation_epoch=$9,
+				approval_consumed=$10,delivery_no=$11,dispatch_epoch=$12,next_reconcile_at=$13,
+				reconcile_lease_until=$14,dispatched_at=$15,updated_at=$16,last_retry_claim=$17,
+				params_json=$18,safety_projection_proto=$19,target_effect_id=$20 WHERE session_id=$1 AND effect_id=$2`,
+				e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition,
+				e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, int64(e.ApprovalRevocationEpoch),
+				e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, nullable(e.NextReconcileAt), nullable(e.ReconcileLeaseUntil),
+				nullable(e.DispatchedAt), e.UpdatedAt, e.LastRetryClaim,
+				nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto), e.TargetEffectID)
 		}
 		result = e
 		return err

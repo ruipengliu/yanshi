@@ -269,3 +269,50 @@ func TestOutboxLongPollStopsAtTokenExpiry(t *testing.T) {
 		t.Fatalf("expired token got %d %s %v", w.Code, w.Body, w.Header())
 	}
 }
+
+func TestOutboxV2OutputEnvelopesSerialization(t *testing.T) {
+	e := newAuthzEnv(t)
+	store := e.api.Outbox.(*memoutbox.Store)
+	delivered := outbox.Envelope{
+		EnvelopeID: outbox.ID("ses_v1_000_000_o", 1, outbox.OutputDelivered), BusinessLine: "demo", EndUser: "u1",
+		SessionID: "ses_v1_000_000_o", Seq: 1, Kind: outbox.OutputDelivered,
+		RunID: "run-1", ProposalID: "prop-1", EffectID: "eff-1",
+	}
+	blocked := outbox.Envelope{
+		EnvelopeID: outbox.ID("ses_v1_000_000_o", 2, outbox.OutputBlocked), BusinessLine: "demo", EndUser: "u1",
+		SessionID: "ses_v1_000_000_o", Seq: 2, Kind: outbox.OutputBlocked,
+		RunID: "run-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
+	}
+	if err := store.Commit(context.Background(), []outbox.Envelope{delivered, blocked}, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	handle := e.api.OutboxTokens.Handle("demo", 0)
+	code, body := e.do(t, http.MethodGet, "/v2/outbox/partitions/"+handle+"/events?kinds=output_delivered,output_blocked", e.token(t, "demo/", time.Hour), nil)
+	if code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", code, body)
+	}
+	var resp struct {
+		Events []struct {
+			EnvelopeID string `json:"envelope_id"`
+			Kind       string `json:"kind"`
+			RunID      string `json:"run_id"`
+			ProposalID string `json:"proposal_id"`
+			EffectID   string `json:"effect_id"`
+			Reason     string `json:"reason"`
+		} `json:"events"`
+	}
+	if err := json.Unmarshal([]byte(body), &resp); err != nil {
+		t.Fatalf("unmarshal failed: %v %s", err, body)
+	}
+	if len(resp.Events) != 2 {
+		t.Fatalf("got %d events, want 2: %s", len(resp.Events), body)
+	}
+	if resp.Events[0].Kind != "output_delivered" || resp.Events[0].RunID != "run-1" ||
+		resp.Events[0].ProposalID != "prop-1" || resp.Events[0].EffectID != "eff-1" || resp.Events[0].Reason != "" {
+		t.Fatalf("unexpected output_delivered payload: %+v", resp.Events[0])
+	}
+	if resp.Events[1].Kind != "output_blocked" || resp.Events[1].RunID != "run-2" ||
+		resp.Events[1].ProposalID != "prop-2" || resp.Events[1].EffectID != "eff-2" || resp.Events[1].Reason != "moderation_blocked" {
+		t.Fatalf("unexpected output_blocked payload: %+v", resp.Events[1])
+	}
+}

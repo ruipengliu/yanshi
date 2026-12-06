@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/auth"
 	"yanshi/internal/interactionwire"
 	"yanshi/internal/model"
 	"yanshi/internal/service"
@@ -41,12 +42,20 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 	var res *service.SubmitResult
 	var err error
 	if req.Redo {
+		if s.ClientAccess != nil && !s.ClientAccess.AllowsRoute(principal(r), auth.RouteSessionsRedo) {
+			s.fail(w, fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsRedo))
+			return
+		}
 		if len(req.Text) > 0 || len(req.Content) > 0 || len(req.Input) > 0 {
 			s.fail(w, fmt.Errorf("%w: redo and input content are mutually exclusive", service.ErrInvalid))
 			return
 		}
 		res, err = s.Service.Redo(owned(r), r.PathValue("id"), req.InputID, req.ExpectedRunID)
 	} else {
+		if s.ClientAccess != nil && !s.ClientAccess.AllowsRoute(principal(r), auth.RouteSessionsInput) {
+			s.fail(w, fmt.Errorf("%w: route group %q forbidden for client token", errForbidden, auth.RouteSessionsInput))
+			return
+		}
 		if req.ExpectedRunID != "" {
 			s.fail(w, fmt.Errorf("%w: expected_run_id requires redo", service.ErrInvalid))
 			return

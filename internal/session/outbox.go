@@ -13,7 +13,7 @@ import (
 // 不读索引，不分配随机 ID，也不改变投影，使重放、快照恢复与冲突重试得到同一结果。
 func SelectEnvelope(before *State, e *v1.Event) *outbox.Envelope {
 	var kind outbox.Kind
-	var runID, callID string
+	var runID, callID, proposalID, effectID, reason string
 	switch p := e.GetPayload().(type) {
 	case *v1.Event_RunCompleted:
 		kind, runID = outbox.RunCompleted, p.RunCompleted.GetRunId()
@@ -68,6 +68,14 @@ func SelectEnvelope(before *State, e *v1.Event) *outbox.Envelope {
 				kind = outbox.EffectReconciled
 			}
 		}
+	case *v1.Event_OutputDelivered:
+		m := p.OutputDelivered
+		kind = outbox.OutputDelivered
+		runID, proposalID, effectID = m.GetRunId(), m.GetProposalId(), m.GetEffectId()
+	case *v1.Event_OutputBlocked:
+		m := p.OutputBlocked
+		kind = outbox.OutputBlocked
+		runID, proposalID, effectID, reason = m.GetRunId(), m.GetProposalId(), m.GetEffectId(), m.GetReason()
 	}
 	if kind == "" || before.Created == nil {
 		return nil
@@ -82,6 +90,7 @@ func SelectEnvelope(before *State, e *v1.Event) *outbox.Envelope {
 		BusinessLine: before.Created.GetBusinessLine(), EndUser: before.Created.GetEndUser(),
 		SessionID: before.SessionID, Seq: e.GetSeq(), Kind: kind, RunID: runID, CallID: callID,
 		Agent: before.Agent.GetName(), AgentVersion: before.Agent.GetVersion(),
+		Reason: reason, ProposalID: proposalID, EffectID: effectID,
 	}
 }
 

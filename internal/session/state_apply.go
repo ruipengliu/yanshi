@@ -572,18 +572,47 @@ func (s *State) apply(e *v1.Event) error {
 		r.Status = RunCompleted
 
 	case *v1.Event_RunFailed:
-		r, err := s.fencedRun(p.RunFailed.GetRunId(), p.RunFailed.GetAttempt())
+		runID := p.RunFailed.GetRunId()
+		r, err := s.fencedRun(runID, p.RunFailed.GetAttempt())
 		if err != nil {
 			return err
 		}
 		r.Status = RunFailed
+		s.closeRunExecutions(runID, ExecutionFailed, p.RunFailed.GetReason())
 
 	case *v1.Event_RunInterrupted:
-		r, err := s.activeRun(p.RunInterrupted.GetRunId())
+		runID := p.RunInterrupted.GetRunId()
+		r, err := s.activeRun(runID)
 		if err != nil {
 			return err
 		}
 		r.Status = RunInterrupted
+		s.closeRunExecutions(runID, ExecutionInterrupted, "")
+
+	case *v1.Event_OutputDelivered:
+		m := p.OutputDelivered
+		if m.GetRunId() == "" || m.GetProposalId() == "" || m.GetEffectId() == "" || len(m.GetParamsJson()) == 0 {
+			return errors.New("OutputDelivered missing run_id, proposal_id, effect_id or params_json")
+		}
+		if _, err := s.activeRun(m.GetRunId()); err != nil {
+			return err
+		}
+		if !s.DispatchedEffects[m.GetEffectId()] {
+			return fmt.Errorf("OutputDelivered references undispatched effect %q", m.GetEffectId())
+		}
+
+	case *v1.Event_OutputBlocked:
+		m := p.OutputBlocked
+		if m.GetRunId() == "" || m.GetReason() == "" {
+			return errors.New("OutputBlocked missing run_id or reason")
+		}
+		r := s.Run(m.GetRunId())
+		if r == nil {
+			return fmt.Errorf("OutputBlocked for unknown run %q", m.GetRunId())
+		}
+		if r.Status.Terminal() && r.Status != RunInterrupted {
+			return fmt.Errorf("OutputBlocked for terminal run %q (%s)", m.GetRunId(), r.Status)
+		}
 
 	default:
 		return fmt.Errorf("unknown payload %T", p)

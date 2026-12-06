@@ -65,6 +65,8 @@ message Event {
     // 实时模型发出的工具请求事实，供 L1 路由。
     StreamToolRequested stream_tool_requested = 49;
     StreamToolSettled stream_tool_settled = 50;
+    OutputDelivered output_delivered = 51;
+    OutputBlocked output_blocked = 52;
   }
 }
 
@@ -115,6 +117,8 @@ message ExecutionStarted {
   string root_exec_id = 4;
   string parent_exec_id = 5;
   string run_id = 6;
+  // 本次执行应消费的首条事件序号（包含本序号；为 0 表示从日志开头消费）。
+  uint64 start_seq = 7;
 }
 
 enum ExecutionControlKind {
@@ -186,6 +190,8 @@ message EffectEvidenceRecorded {
   CancelDisposition cancel_disposition = 5;
   string evidence_ref = 6;
   uint64 dispatch_epoch = 7;
+  string evidence_sha256 = 8;
+  string evidence_media_type = 9;
 }
 
 message SourceVersion {
@@ -522,6 +528,8 @@ message SessionCreated {
   // 原文副本的绝对删除期限；委托派生的子 Session 同寿（ADR-0052）。
   google.protobuf.Timestamp delete_at = 5;
   string time_zone = 6;
+  // 为 true 时该 Session 对默认列表（GET /v1/sessions）隐藏，但仍保留在按 ID 直达访问、服务恢复分页与删除生命周期中。
+  bool hidden_from_list = 7;
 }
 
 // ParentRef 是子 Session 的来处：父 Session 中的哪个 Run、哪次调用派生了它。
@@ -897,4 +905,24 @@ message ScheduleSkipped {
 message ScheduleMark {
   string schedule_id = 1;
   google.protobuf.Timestamp due_at = 2;
+}
+
+// OutputDelivered 是经写前审核与披露复查通过后，原子送达端侧的 v2 输出事件。
+message OutputDelivered {
+  string run_id = 1;
+  string proposal_id = 2;
+  string effect_id = 3;
+  // 业务线不透明的结构化输出负载（JSON），由内核原样透传给端侧。
+  bytes params_json = 4;
+}
+
+// OutputBlocked 记录 v2 输出在送达端侧前被拦截的事实（不含违禁原文）。
+message OutputBlocked {
+  string run_id = 1;
+  uint32 attempt = 2;
+  string proposal_id = 3;
+  string effect_id = 4;
+  // 稳定阻断原因码，如 "moderation_blocked"、"source_revoked"、"barrier_exhausted"、"interrupted"。
+  string reason = 5;
+  repeated string labels = 6;
 }

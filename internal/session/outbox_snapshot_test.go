@@ -80,3 +80,37 @@ func TestEffectEnvelopeSelectionAfterSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestOutputEnvelopeSelectionAfterSnapshot(t *testing.T) {
+	_, st, _, _ := scheduleProjection(t)
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "r1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyNext(st, &v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: "r1", Attempt: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyNext(st, p0Events()[2]); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := session.FromSnapshot(st.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []*v1.Event{
+		{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{
+			RunId: "r1", ProposalId: "p1", EffectId: "effect", ParamsJson: []byte(`{"text":"ok"}`),
+		}}},
+		{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
+			RunId: "r1", Attempt: 1, ProposalId: "p1", EffectId: "effect", Reason: "moderation_blocked",
+		}}},
+	} {
+		e.SessionId, e.Seq = st.SessionID, st.Seq+1
+		env := session.SelectEnvelope(st, e)
+		if !reflect.DeepEqual(env, session.SelectEnvelope(restored, e)) {
+			t.Fatalf("snapshot changed output selection for %T", e.GetPayload())
+		}
+		if env == nil || env.ProposalID != "p1" || env.EffectID != "effect" {
+			t.Fatalf("unexpected output envelope: %+v", env)
+		}
+	}
+}

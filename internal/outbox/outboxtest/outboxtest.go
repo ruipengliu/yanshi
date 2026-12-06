@@ -169,6 +169,35 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 				}
 				assertEmpty(t, s)
 			})
+			t.Run("OutputDeliveredAndBlockedEnvelopes", func(t *testing.T) {
+				s := fresh(t)
+				del := outbox.Envelope{
+					EnvelopeID: outbox.ID("ses_v1_000_000_s", 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u",
+					SessionID: "ses_v1_000_000_s", Seq: 1, Kind: outbox.OutputDelivered,
+					RunID: "r1", ProposalID: "p1", EffectID: "e1", Agent: "agent", AgentVersion: "v1",
+				}
+				blk := outbox.Envelope{
+					EnvelopeID: outbox.ID("ses_v1_000_000_s", 2, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u",
+					SessionID: "ses_v1_000_000_s", Seq: 2, Kind: outbox.OutputBlocked,
+					RunID: "r1", ProposalID: "p2", EffectID: "e2", Reason: "moderation_blocked", Agent: "agent", AgentVersion: "v1",
+				}
+				bad := outbox.Envelope{
+					EnvelopeID: outbox.ID("ses_v1_000_000_s", 3, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u",
+					SessionID: "ses_v1_000_000_s", Seq: 3, Kind: outbox.OutputBlocked, RunID: "r1",
+				}
+				if err := appendEvents(ctx, s, "ses_v1_000_000_s", 0, []outbox.Envelope{del, blk},
+					&v1.Event{Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{RunId: "r1", ProposalId: "p1", EffectId: "e1", ParamsJson: []byte(`{}`)}}},
+					&v1.Event{Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{RunId: "r1", ProposalId: "p2", EffectId: "e2", Reason: "moderation_blocked"}}},
+				); err != nil {
+					t.Fatal(err)
+				}
+				if err := appendEvents(ctx, s, "ses_v1_000_000_s", 2, []outbox.Envelope{bad}, event()); err == nil {
+					t.Fatal("invalid output_blocked envelope accepted")
+				}
+				if got := list(t, s, "bl"); !reflect.DeepEqual(got, []outbox.Envelope{del, blk}) {
+					t.Fatalf("envelopes = %+v", got)
+				}
+			})
 		})
 	}
 	t.Run("OrderIsolationAndCopies", func(t *testing.T) {

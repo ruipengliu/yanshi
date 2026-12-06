@@ -53,6 +53,8 @@ message OutboxEnvelope {
   string agent_version = 10;
   string reason = 11;
   string deletion_request_id = 12;
+  string proposal_id = 13;
+  string effect_id = 14;
 }
 
 message ReadOutboxResponse {

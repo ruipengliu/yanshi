@@ -10,6 +10,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentview"
 	"yanshi/internal/capability"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/runtime/decisionstep"
@@ -142,18 +143,36 @@ func standardLoopReply(req *v1.DecideRequest, result *decisionstep.Result) (*Loo
 	return &LoopReply{Response: &response}, nil
 }
 
-// ExecutionCapabilities 只公开仍满足祖先交集和实时能力范围的描述。
-func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, agents agentview.Directory, st *session.State, def *agentview.Definition,
-	current func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)) ([]*v1.CapabilitySummary, error) {
+// ToolVersion 返回目录能力在 v2 执行契约中对应的权威版本描述。
+func ToolVersion(tool capability.Tool) *v1.CapabilityVersion {
+	return toolVersion(tool)
+}
+
+// DispatchableExecutionTools 返回 v2 执行契约可公开、可派发的能力清单：
+// 严格执行权威目录、祖先交集、实时能力范围收窄，并 fail-closed 过滤掉沙箱工具（v2 暂不支持）。
+func DispatchableExecutionTools(ctx context.Context, catalog *capability.Catalog, agents agentview.Directory, st *session.State, def *agentview.Definition,
+	current func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)) ([]capability.Tool, error) {
 	worker := Worker{st: st, cfg: Config{Agents: agents, Catalog: catalog, CurrentCapabilityScope: current}}
 	tools, err := worker.tools(ctx, def)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(tools, func(t capability.Tool) bool {
+		return capname.IsSandboxNode(t.NodeID)
+	}), nil
+}
+
+// ExecutionCapabilities 只公开仍满足祖先交集、实时能力范围与 v2 可派发规则的描述。
+func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, agents agentview.Directory, st *session.State, def *agentview.Definition,
+	current func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)) ([]*v1.CapabilitySummary, error) {
+	tools, err := DispatchableExecutionTools(ctx, catalog, agents, st, def, current)
 	if err != nil {
 		return nil, err
 	}
 	var summaries []*v1.CapabilitySummary
 	for _, tool := range tools {
 		summaries = append(summaries, &v1.CapabilitySummary{
-			CapabilityId: tool.Spec.Name, CapabilityVersion: toolVersion(tool).GetCapabilityVersion(),
+			CapabilityId: tool.Spec.Name, CapabilityVersion: ToolVersion(tool).GetCapabilityVersion(),
 			Description: tool.Spec.Description, ParamsSchemaJson: tool.Spec.InputSchema,
 		})
 	}

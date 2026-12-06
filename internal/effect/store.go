@@ -132,7 +132,7 @@ func (l *Ledger) Create(ctx context.Context, e Effect) (Effect, error) {
 		return Effect{}, err
 	}
 	e.OutcomeKnowledge, e.CancelDisposition = Pending, CancelNone
-	e.ApprovalProofID, e.ApprovalConsumed = "", false
+	e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, e.ApprovalRevocationEpoch, e.ApprovalConsumed = "", "", "", 0, false
 	e.DeliveryNo, e.DispatchEpoch, e.ReconcileClaim, e.LastRetryClaim = 0, 0, 0, 0
 	e.DispatchedAt, e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}, time.Time{}
 	e.CreatedAt, e.UpdatedAt = now, now
@@ -185,6 +185,7 @@ func (l *Ledger) Approve(ctx context.Context, key Key, proof VerifiedApproval) (
 			return err
 		}
 		e.DispatchStage, e.ApprovalProofID = stage, proof.life.JTI
+		e.ApprovalProofToken, e.ApprovalApprover, e.ApprovalRevocationEpoch = proof.token, proof.target.Approver, proof.target.RevocationEpoch
 		return nil
 	})
 }
@@ -260,6 +261,7 @@ func (l *Ledger) RequestCancel(ctx context.Context, key Key) (Effect, error) {
 		}
 		if e.DispatchStage != DispatchStarted {
 			e.CancelDisposition, e.OutcomeKnowledge = CancelledBeforeDispatch, FailedConfirmed
+			e.ParamsJSON, e.SafetyProjectionProto, e.ApprovalProofToken = "", "", ""
 			return nil
 		}
 		e.CancelDisposition = CancelRequested
@@ -313,6 +315,7 @@ func (l *Ledger) RecordEvidence(ctx context.Context, evidence Evidence) (Effect,
 		}
 		if e.OutcomeKnowledge.terminal() {
 			e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}
+			e.ParamsJSON, e.SafetyProjectionProto, e.ApprovalProofToken = "", "", ""
 		}
 		return nil
 	})
