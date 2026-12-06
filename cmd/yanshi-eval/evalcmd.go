@@ -46,6 +46,7 @@ func evalCmd(args []string) error {
 	caseGlob := fs.String("case", "*", "只运行名称匹配的用例")
 	trials := fs.Int("trials", 0, "覆盖每个用例的运行次数")
 	agentVersion := fs.String("agent-version", "", "评测该 AgentDef 版本而不是稳定版本（灰度前的评测门槛）")
+	providersPath := fs.String("providers", "", "附加 OpenAI 兼容模型提供商的 YAML 配置文件")
 	modelOverride := fs.String("model", "", "替换被评测 AgentDef 与单次调用的模型（provider/model），用于比较模型")
 	judgeModel := fs.String("judge", commandconfig.EnvOr("YANSHI_JUDGE_MODEL", "codex/gpt-6.1-sol:high"), "评分模型（与被评测模型不同系列，ADR-0018）；codex/<模型>:<推理强度> 经本机已登录的 Codex CLI 调用")
 	embedModel := fs.String("embedding-model", os.Getenv("YANSHI_EMBEDDING_MODEL"), "Memory 检索用的嵌入模型")
@@ -58,6 +59,14 @@ func evalCmd(args []string) error {
 	keepLogs := fs.Bool("logs", false, "同时保存每次运行的 Session 日志（<out>/<时间>/logs/），查看压缩摘要与调用过程")
 	_ = fs.Parse(args)
 
+	providers, err := commandconfig.LoadProviders(*providersPath)
+	if err != nil {
+		return err
+	}
+	limits, err := providers.ModelLimits(commandconfig.DefaultModelLimits, false, nil)
+	if err != nil {
+		return err
+	}
 	agents, agentFiles, err := agentdef.LoadDirs(strings.Split(*agentDirs, ","))
 	if err != nil {
 		return err
@@ -90,7 +99,7 @@ func evalCmd(args []string) error {
 		return fmt.Errorf("no cases match %q in %s", *caseGlob, *suite)
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	gw := commandconfig.Gateway(logger, commandconfig.DefaultModelLimits, nil, nil)
+	gw := providers.Gateway(logger, commandconfig.DefaultModelLimits, limits, nil)
 	// 评分模型经本机的 Codex CLI 调用（只用于评测，serve 不注册）。
 	gw.Register("codex", codex.Provider{})
 	cfg := eval.Config{Agents: agents, Oneshots: shots, OneshotVersion: *oneshotVersion, Model: gw, Judge: *judgeModel, EmbedModel: *embedModel,
@@ -145,7 +154,7 @@ func evalCmd(args []string) error {
 		}
 		*baselinePath = filepath.Join(*suite, "baselines", name+".json")
 	}
-	stampProvenance(rep)
+	stampProvenance(rep, providers)
 	rep.Baseline = *baselinePath
 	baseline, err := eval.LoadReport(*baselinePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {

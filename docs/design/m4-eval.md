@@ -141,11 +141,11 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 
 `make eval` 构建并使用独立的 `bin/yanshi-eval` 运行内核用例集。通过 `EVAL_FLAGS` 传递参数，默认使用 `-sandbox docker`，先用 `make sandbox-image` 构建默认镜像。默认评分器使用本机已登录的 Codex CLI，运行 `call-*` 用例还需要 `VOLC_SPEECH_API_KEY`。
 
-`yanshi-eval eval -suite <目录> [-model ark/…] [-case glob] [-trials N] [-judge …] [-sandbox docker] [-baseline …] [-update-baseline]` 默认使用根目录的 `agents/` 与 `oneshots/`。入口见 [evalcmd.go](../../cmd/yanshi-eval/evalcmd.go)。
+`yanshi-eval eval -suite <目录> [-providers providers.yaml] [-model provider/…] [-case glob] [-trials N] [-judge …] [-sandbox docker] [-baseline …] [-update-baseline]` 默认使用根目录的 `agents/` 与 `oneshots/`。入口见 [evalcmd.go](../../cmd/yanshi-eval/evalcmd.go)。
 
 - **进程内运行**：内存存储、真实的模型网关。虚拟设备是一个进程内的 Node，与 e2e 一样经 Hub 和 Inbox 路由。`-sandbox none` 跳过 `requires: [sandbox]` 的用例。配置沙箱时，运行结束后销毁本次创建的沙箱，含子 Session 的沙箱，失败打印对应 ID。
 - **用例隔离**：每个用例的每次运行都使用新的 EndUser，互不影响。
-- **`-model`**：覆盖 AgentDef 的模型，用来在同一评测集上比较不同模型。
+- **`-model`**：覆盖 AgentDef 与单次调用声明的模型，用来在同一评测集上比较不同模型。自定义提供商使用与 `serve` 相同的 `-providers` 配置与 `provider/model` 引用。见[提供商配置](./model-calls.md#1-提供商配置)。
 - **外部循环**（2026-11-25，ADR-0063）：`-loop 名称=URL`（可重复）把 AgentDef 的 `loop.server` 接到正在运行的服务，评测为两条评测业务线登记它、生成步令牌密钥，并在 `-loop-endpoint-addr`（默认 `127.0.0.1:18472`）上开内核的模型端点；服务把模型的 base URL 配成 `http://<地址>/v1/loop`、以步令牌为 API key、用请求 `models` 中的模型。`-model` 替换 `loop.models`，服务因此换用评测的模型。经端点的调用按 Session 计入 token 与缓存命中。指向未接上的循环的用例跳过；没有声明 `loop.models` 的外部循环自带模型，`-model` 对它不起作用。业务线的外部循环 AgentDef 与用例放在业务线自己的目录，用 `-agents` 与 `-suite` 指定（内核的 `agents/` 里放外部循环的 AgentDef，`serve` 的启动检查会要求它有登记）。`make eval-loop`（`LOOP_FRAMEWORK=pydantic|langgraph`）是内核自己的冒烟评测：`evals/loop` 的四个用例（一步调用、读设备文件、写文件须审批、跨 Run 的对话）由 `sdk/python` 的参考适配经端点调用真实模型；改动内核模型端点或外部循环的上下文组装后运行。
 
 火山方舟模型读取 `ARK_API_KEY`，模型以用例使用的 AgentDef 或单次调用声明为准。Makefile 的用例集入口默认传入与基线一致的嵌入模型 `ark/doubao-embedding-vision-251215`。直接调用 `yanshi-eval eval` 时由 `-embedding-model` 或 `YANSHI_EMBEDDING_MODEL` 指定，留空使用文本相似度。何时重跑见 [AGENTS.md](../../AGENTS.md#不变量)。

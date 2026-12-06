@@ -41,6 +41,11 @@ type modelGatewayFixture struct {
 
 func newModelGatewayFixture(t *testing.T, provider model.Provider) *modelGatewayFixture {
 	t.Helper()
+	return newModelGatewayFixtureForRef(t, provider, "test/chat")
+}
+
+func newModelGatewayFixtureForRef(t *testing.T, provider model.Provider, ref string) *modelGatewayFixture {
+	t.Helper()
 	clk := clock.NewFake(time.Now())
 	keys, err := auth.NewKernelKeyring(clk, 0)
 	if err != nil {
@@ -49,7 +54,7 @@ func newModelGatewayFixture(t *testing.T, provider model.Provider) *modelGateway
 	if err := keys.GenerateKey(auth.PurposeStepToken, "biz", "test-step"); err != nil {
 		t.Fatal(err)
 	}
-	def := &agentdef.Def{Name: "agent", Version: "1", Model: "test/chat", Context: agentdef.Context{SummaryModel: "test/summary"}}
+	def := &agentdef.Def{Name: "agent", Version: "1", Model: ref, Context: agentdef.Context{SummaryModel: "test/summary"}}
 	agents, err := agentdef.NewRegistry(def)
 	if err != nil {
 		t.Fatal(err)
@@ -384,9 +389,19 @@ func TestModelGatewaySpeechAndCancel(t *testing.T) {
 }
 
 func TestL1CallsModelGateway(t *testing.T) {
-	f := newModelGatewayFixture(t, testModel(func(_ context.Context, req *model.Request, _ func(model.Delta)) (*model.Response, error) {
+	for _, ref := range []string{"test/chat", "openrouter/vendor/chat:low"} {
+		t.Run(ref, func(t *testing.T) { testL1CallsModelGateway(t, ref) })
+	}
+}
+
+func testL1CallsModelGateway(t *testing.T, ref string) {
+	t.Helper()
+	f := newModelGatewayFixtureForRef(t, testModel(func(_ context.Context, req *model.Request, _ func(model.Delta)) (*model.Response, error) {
+		if req.Model != ref {
+			t.Errorf("L1 模型引用 %q，期望 %q", req.Model, ref)
+		}
 		return &model.Response{Content: model.TextBlocks("远端"), Usage: &v1.Usage{InputTokens: 2}}, nil
-	}))
+	}), ref)
 	requests := make(chan string, 2)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests <- r.URL.Path
@@ -418,5 +433,5 @@ func TestL1CallsModelGateway(t *testing.T) {
 	if got := <-requests; got != modelChat {
 		t.Fatalf("L1 模型路径 %s", got)
 	}
-	checkModelUsage(t, f, map[string]int64{"test/chat": 1})
+	checkModelUsage(t, f, map[string]int64{ref: 1})
 }

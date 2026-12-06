@@ -13,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +33,14 @@ type Provider struct {
 	// BaseURL 不含 /chat/completions 后缀。
 	BaseURL string
 	APIKey  string
+	// Headers 是额外的默认请求头。设置 APIKey 时由它生成 Authorization。
+	Headers map[string]string
+	// EffortSuffixes 为模型 ID 后缀指定上游 reasoning_effort，优先于内置映射。
+	EffortSuffixes map[string]string
+	// PreserveModelID 用于转发到内核网关，提供商由内核选择并解释完整引用的后缀。
+	PreserveModelID bool
+	// ProtectEndpoint 对配置文件中的端点禁用重定向，并去除传输错误中的 URL 凭据。
+	ProtectEndpoint bool
 	// Client 为 nil 时使用 DefaultClient。
 	Client *http.Client
 	// StallTimeout 是流式响应两次收到数据之间的最长间隔（默认 2 分钟），超过时以 model.ErrStalled 结束：
@@ -52,11 +61,86 @@ var DefaultClient = &http.Client{Transport: &http.Transport{
 	ForceAttemptHTTP2:     true,
 }}
 
-func (p *Provider) client() *http.Client {
-	if p.Client != nil {
-		return p.Client
+func (p *Provider) endpoint(path string) string {
+	base := p.BaseURL
+	if p.ProtectEndpoint {
+		if i := strings.IndexAny(base, "?#"); i >= 0 {
+			return strings.TrimRight(base[:i], "/") + path + base[i:]
+		}
 	}
-	return DefaultClient
+	return strings.TrimRight(base, "/") + path
+}
+
+func (p *Provider) setHeaders(req *http.Request) {
+	for name, value := range p.Headers {
+		req.Header.Set(name, value)
+	}
+	if p.APIKey != "" {
+		req.Header.Set("Authorization", "Bearer "+p.APIKey)
+	}
+}
+
+func (p *Provider) client() *http.Client {
+	c := p.Client
+	if c == nil {
+		c = DefaultClient
+	}
+	if !p.ProtectEndpoint {
+		return c
+	}
+	protected := *c
+	base := c.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	protected.Transport = noRedirectTransport{base: base}
+	return &protected
+}
+
+type noRedirectTransport struct {
+	base http.RoundTripper
+}
+
+func (t noRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		// Client 在调用 CheckRedirect 前解析 Location，坏地址可能被写进错误。
+		resp.Header.Del("Location")
+	}
+	return resp, err
+}
+
+// RedactEndpointURL 去除可能携带凭据的 URL 部分。解析失败时省略地址。
+func RedactEndpointURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
+}
+
+func (p *Provider) transportError(err error, requestURL string) error {
+	var urlErr *url.Error
+	if p.ProtectEndpoint && errors.As(err, &urlErr) {
+		clean := *urlErr
+		// net/http 可能已解码错误地址中的用户名，只使用原请求地址。
+		clean.URL = RedactEndpointURL(requestURL)
+		return &clean
+	}
+	return err
+}
+
+func (p *Provider) do(req *http.Request, modelID string) (*http.Response, error) {
+	resp, err := p.client().Do(req)
+	if err != nil {
+		return nil, p.transportError(err, req.URL.String())
+	}
+	if p.ProtectEndpoint && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		_ = resp.Body.Close()
+		return nil, &model.ProviderError{Model: modelID, Status: resp.StatusCode}
+	}
+	return resp, nil
 }
 
 // stallReader 每收到数据就推迟定时器；定时器触发时请求被取消，阻塞的读取随之返回。
@@ -139,8 +223,19 @@ var efforts = map[string]bool{"none": true, "minimal": true, "low": true, "mediu
 // SplitEffort 拆开 "doubao-seed-2-1-lite-260915:minimal" 形式的模型 ID。思考强度是 AgentDef 的选择
 // （docs/design/model-calls.md §4），按评测结果选取：强度越低首字越快，但过低时模型不按指令使用工具。
 func SplitEffort(modelID string) (id, effort string) {
-	if i := strings.LastIndexByte(modelID, ':'); i > 0 && efforts[modelID[i+1:]] {
-		return modelID[:i], modelID[i+1:]
+	return SplitEffortWithSuffixes(modelID, nil)
+}
+
+// SplitEffortWithSuffixes 根据供应商的映射与内置集合拆分模型 ID，供请求编码与计价共用。
+func SplitEffortWithSuffixes(modelID string, suffixes map[string]string) (id, effort string) {
+	if i := strings.LastIndexByte(modelID, ':'); i > 0 {
+		suffix := modelID[i+1:]
+		if value, ok := suffixes[suffix]; ok {
+			return modelID[:i], value
+		}
+		if efforts[suffix] {
+			return modelID[:i], suffix
+		}
 	}
 	return modelID, ""
 }
@@ -273,26 +368,35 @@ func encode(req *model.Request) *wireRequest {
 
 // EncodeRequest 序列化 Chat Completions 请求，供调用路径和离线字节比较共用。
 func EncodeRequest(req *model.Request) ([]byte, error) {
-	return json.Marshal(encode(req))
+	return (&Provider{}).encodeRequest(req)
+}
+
+func (p *Provider) encodeRequest(req *model.Request) ([]byte, error) {
+	wire := encode(req)
+	if p.PreserveModelID {
+		wire.Model, wire.ReasoningEffort = req.Model, ""
+	} else if len(p.EffortSuffixes) != 0 {
+		wire.Model, wire.ReasoningEffort = SplitEffortWithSuffixes(req.Model, p.EffortSuffixes)
+	}
+	return json.Marshal(wire)
 }
 
 func (p *Provider) Generate(ctx context.Context, req *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
-	body, err := EncodeRequest(req)
+	body, err := p.encodeRequest(req)
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
+	endpoint := p.endpoint("/chat/completions")
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, p.transportError(err, endpoint)
 	}
 	hreq.Header.Set("Content-Type", "application/json")
 	hreq.Header.Set("Accept", "text/event-stream")
-	if p.APIKey != "" {
-		hreq.Header.Set("Authorization", "Bearer "+p.APIKey)
-	}
-	resp, err := p.client().Do(hreq)
+	p.setHeaders(hreq)
+	resp, err := p.do(hreq, req.Model)
 	if err != nil {
 		return nil, err
 	}
@@ -536,15 +640,14 @@ func (p *Provider) multimodalEmbedOne(ctx context.Context, modelID, text string)
 
 // postEmbed 发出嵌入请求；非 200 时返回 ProviderError（不含正文：它可能回显输入）。
 func (p *Provider) postEmbed(ctx context.Context, path, modelID string, body []byte) (*http.Response, error) {
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(p.BaseURL, "/")+path, bytes.NewReader(body))
+	endpoint := p.endpoint(path)
+	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, err
+		return nil, p.transportError(err, endpoint)
 	}
 	hreq.Header.Set("Content-Type", "application/json")
-	if p.APIKey != "" {
-		hreq.Header.Set("Authorization", "Bearer "+p.APIKey)
-	}
-	resp, err := p.client().Do(hreq)
+	p.setHeaders(hreq)
+	resp, err := p.do(hreq, modelID)
 	if err != nil {
 		return nil, err
 	}

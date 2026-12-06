@@ -72,7 +72,9 @@ context:
   summary_model: ark/doubao-seed-2-1-lite-260915:minimal  # 默认 scope: session 时必填
 ```
 
-登记与远程 MCP 相同（`extloop.Server`，目录由 `serve -loops` 指定，默认 `loops/`）：`name`、`business_line`、`url`、`headers`（`${VAR}` 从环境变量注入）、`timeout`、`token_keys`（签发步令牌的 HMAC 密钥，`kid` 与 `secret`，同样从环境变量注入；2026-11-25，ADR-0063 第 2 条）。启动时核对 AgentDef 与登记（`cmd/yanshi/loops.go`）：AgentDef 指向的循环在任何业务线都没有登记、业务线按名称允许了 AgentDef 却没有登记它的循环、声明了 `loop.models` 的 AgentDef 指向的登记没有 `token_keys`，都使启动失败。只有同一业务线的 Session 能用这个循环，否则 Run 以配置错误失败。登记的服务须由该业务线自己运营；三方开发的 Agent 经出站能力接入（2026-11-24，ADR-0062 第 7 条）。
+登记与远程 MCP 相同（`extloop.Server`，目录由 `serve -loops` 指定，默认 `loops/`）：`name`、`business_line`、`url`、`headers`（两者均支持从环境变量注入 `${VAR}`）、`timeout`、`token_keys`（签发步令牌的 HMAC 密钥，`kid` 与 `secret`，同样从环境变量注入；2026-11-25，ADR-0063 第 2 条）。启动时核对 AgentDef 与登记（`cmd/yanshi/loops.go`）：AgentDef 指向的循环在任何业务线都没有登记、业务线按名称允许了 AgentDef 却没有登记它的循环、声明了 `loop.models` 的 AgentDef 指向的登记没有 `token_keys`，都使启动失败。只有同一业务线的 Session 能用这个循环，否则 Run 以配置错误失败。登记的服务须由该业务线自己运营；三方开发的 Agent 经出站能力接入（2026-11-24，ADR-0062 第 7 条）。
+
+例如可写 `url: "${LOOP_ORIGIN}/decide"`。URL 中的变量名须匹配 `[A-Za-z_][A-Za-z0-9_]*`，变量缺失或为空，或展开后的地址不是有效的 HTTP(S) URL，都会拒绝启动。
 
 **每一步一问。** 内置循环中"调用模型"的那一步，换成调用业务线的服务；其余步骤不变。平台照常组装上下文（含召回与压缩）、照常执行调用。线上契约见 [`loop.proto`](../../proto/yanshi/v1/loop.proto) 与 [ADR-0062](../adr/0062-external-loop-contract.md)（`LoopStepRequest` / `LoopStepResponse`，经 HTTP 以 JSON 或 `application/x-ndjson` 传输；含 `state_version`、"上一步"、结果 `is_error` 与 `step_token`）。
 

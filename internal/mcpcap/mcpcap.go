@@ -28,6 +28,7 @@ import (
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
+	"yanshi/internal/configenv"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/model"
 	"yanshi/sdk/nodesdk"
@@ -61,7 +62,7 @@ func (s Server) key() serverKey { return serverKey{s.BusinessLine, s.Name} }
 
 var varRE = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
 
-// LoadDir 读取 dir 下所有 *.yaml 登记；目录不存在时返回空。请求头中的 ${VAR} 从环境变量注入，
+// LoadDir 读取 dir 下所有 *.yaml 登记；目录不存在时返回空。URL 和请求头中的 ${VAR} 从环境变量注入，
 // 使凭证不以明文出现在登记文件中。
 func LoadDir(dir string) ([]Server, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
@@ -106,6 +107,11 @@ func (s *Server) validate(getenv func(string) string) error {
 	if !capname.IsMCPServer(s.Name) {
 		return fmt.Errorf("name %q must match %s", s.Name, capname.MCPServerPattern)
 	}
+	url, err := configenv.ExpandURL(s.URL, getenv)
+	if err != nil {
+		return fmt.Errorf("MCP server %q: %w", s.Name, err)
+	}
+	s.URL = url
 	if s.BusinessLine == "" || !(strings.HasPrefix(s.URL, "https://") || strings.HasPrefix(s.URL, "http://")) {
 		return fmt.Errorf("business_line and an http(s) url are required")
 	}

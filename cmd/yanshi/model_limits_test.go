@@ -34,7 +34,7 @@ func TestConfigureModelLimits(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			l := commandconfig.DefaultModelLimits
 			l.MaxConcurrency, l.MinBackground = tc.max, tc.min
-			got, err := configureModelLimits(l, tc.set)
+			got, err := commandconfig.ConfigureModelLimits(l, tc.set)
 			if (err != nil) != tc.invalid || got.MinBackground != tc.want {
 				t.Fatalf("limits %+v, err %v", got, err)
 			}
@@ -60,7 +60,7 @@ func TestConfigureProviderModelLimits(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := configureProviderModelLimits(global, false, specs)
+	got, err := (commandconfig.Providers{}).ModelLimits(global, false, specs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestConfigureProviderModelLimits(t *testing.T) {
 		t.Fatalf("provider limits %+v, want ark=%+v tokenhub=%+v local=%+v", got, ark, tokenhub, local)
 	}
 
-	got, err = configureProviderModelLimits(global, true, []string{"ark:concurrency=17", "local:concurrency=1", "local:min-background=0"})
+	got, err = (commandconfig.Providers{}).ModelLimits(global, true, []string{"ark:concurrency=17", "local:concurrency=1", "local:min-background=0"})
 	ark.MinBackground, ark.RPS = 2, 10
 	if err != nil || got["ark"] != ark || got["local"] != local {
 		t.Fatalf("explicit global minimum: limits %+v, err %v, want ark=%+v local=%+v", got, err, ark, local)

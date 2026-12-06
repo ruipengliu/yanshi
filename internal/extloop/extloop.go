@@ -22,6 +22,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/configenv"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime"
 )
@@ -68,7 +69,7 @@ var (
 // DefaultTimeout 是一步的默认时限。
 const DefaultTimeout = 60 * time.Second
 
-// LoadDir 读取 dir 下所有 *.yaml 登记；目录不存在时返回空。请求头中的 ${VAR} 从环境变量注入，凭证不以明文出现在登记中。
+// LoadDir 读取 dir 下所有 *.yaml 登记；目录不存在时返回空。URL 和请求头中的 ${VAR} 从环境变量注入，凭证不以明文出现在登记中。
 func LoadDir(dir string) ([]Server, error) {
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil {
@@ -106,6 +107,11 @@ func parse(b []byte, getenv func(string) string) (Server, error) {
 	if !nameRE.MatchString(s.Name) {
 		return Server{}, fmt.Errorf("name %q must match %s", s.Name, nameRE)
 	}
+	url, err := configenv.ExpandURL(s.URL, getenv)
+	if err != nil {
+		return Server{}, fmt.Errorf("loop %q: %w", s.Name, err)
+	}
+	s.URL = url
 	if s.BusinessLine == "" || !(strings.HasPrefix(s.URL, "https://") || strings.HasPrefix(s.URL, "http://")) {
 		return Server{}, errors.New("business_line and an http(s) url are required")
 	}

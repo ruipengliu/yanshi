@@ -27,6 +27,7 @@ import (
 // 超时计为漏检。
 func decisionEvalCmd(args []string) error {
 	fs := flag.NewFlagSet("decision-eval", flag.ExitOnError)
+	providersPath := fs.String("providers", "", "附加 OpenAI 兼容模型提供商的 YAML 配置文件")
 	check := fs.String("check", "rules", "判断器：rules | <provider/model>（返回 logprobs 的端点，如 local/qwen3-4b）")
 	data := fs.String("data", "evals/decisions/injection/tune.jsonl", "样本文件（JSONL），逗号分隔可给多个；阈值只在调参集上确定，留出集只报告最终数字")
 	targets := fs.String("fpr", "0.005,0.01,0.02,0.05", "目标假阳性率，逗号分隔")
@@ -35,6 +36,15 @@ func decisionEvalCmd(args []string) error {
 	out := fs.String("out", "", "把报告与逐条得分写成 JSON")
 	fs.Parse(args)
 
+	providers, err := commandconfig.LoadProviders(*providersPath)
+	if err != nil {
+		return err
+	}
+	defaults := model.Limits{}
+	limits, err := providers.ModelLimits(defaults, false, nil)
+	if err != nil {
+		return err
+	}
 	var fpr []float64
 	for _, f := range strings.Split(*targets, ",") {
 		if f = strings.TrimSpace(f); f == "" {
@@ -64,7 +74,7 @@ func decisionEvalCmd(args []string) error {
 		d = decision.InjectionRules{}
 	case strings.Contains(*check, "/"):
 		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-		gw := commandconfig.Gateway(logger, model.Limits{}, nil, nil)
+		gw := providers.Gateway(logger, defaults, limits, nil)
 		d = decision.Guarded{Timeout: *timeout, Decider: &decision.Logits{Provider: gw, Model: *check,
 			Prompts: map[string]string{decision.ToolResultInjection: decision.InjectionPrompt}}}
 	default:

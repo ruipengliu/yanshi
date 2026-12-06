@@ -4,7 +4,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 
@@ -15,7 +14,7 @@ import (
 )
 
 // stampProvenance 补上评测本身不读的来源：当前提交与用到的提供商地址（m4-eval.md §4）。
-func stampProvenance(rep *eval.Report) {
+func stampProvenance(rep *eval.Report, providers commandconfig.Providers) {
 	if len(rep.Provenance) == 0 {
 		return
 	}
@@ -31,18 +30,12 @@ func stampProvenance(rep *eval.Report) {
 			used[name] = true
 		}
 	}
-	for _, e := range commandconfig.OpenAIEndpoints() {
+	for _, e := range providers.OpenAIEndpoints() {
 		if used[e.Name] {
 			if p.Endpoints == nil {
 				p.Endpoints = map[string]string{}
 			}
-			// 基线随仓库提交：去掉地址中可能带的凭据与查询参数。
-			base := e.Base
-			if u, err := url.Parse(base); err == nil {
-				u.User, u.RawQuery = nil, ""
-				base = u.String()
-			}
-			p.Endpoints[e.Name] = base
+			p.Endpoints[e.Name] = e.ReportBaseURL()
 		}
 	}
 }

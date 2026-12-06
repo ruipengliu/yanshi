@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"yanshi/internal/commandconfig"
 	"yanshi/internal/eval"
 )
 
@@ -63,7 +64,7 @@ func TestStampProvenance(t *testing.T) {
 	// 在 git 工作区中取 HEAD；经 dev 同步的源码不含 .git，取 dev 传入的提交。
 	t.Setenv("YANSHI_SOURCE_COMMIT", "feedface")
 	rep := &eval.Report{Provenance: []eval.Provenance{{Models: []eval.ModelUse{{Ref: "ark/doubao", Calls: 1}, {Ref: "codex/gpt", Judge: true}}}}}
-	stampProvenance(rep)
+	stampProvenance(rep, commandconfig.Providers{})
 	p := rep.Provenance[0]
 	// 只记用到的提供商，且不带凭据；记下了提交。
 	if len(p.Endpoints) != 1 || p.Endpoints["ark"] != "https://ark.example/api/v3" || p.Commit == "" {

@@ -142,6 +142,8 @@ type PriceList struct {
 	} `yaml:"sandbox"`
 	// Loops 是外部循环每一步的价格，键是登记的 "<业务线>/<名称>"（ADR-0062）。
 	Loops map[string]LoopPrice `yaml:"loops"`
+	// CustomModelBase 返回自定义供应商的价格回退键。第二个返回值为 false 时沿用原有规则。
+	CustomModelBase func(string) (string, bool) `yaml:"-"`
 }
 
 // LoopPrice 是外部循环的单价。
@@ -189,6 +191,12 @@ func (p *PriceList) Has(model string) bool {
 func (p *PriceList) price(model string) (Price, bool) {
 	if pr, ok := p.Models[model]; ok {
 		return pr, true
+	}
+	if p.CustomModelBase != nil {
+		if base, custom := p.CustomModelBase(model); custom {
+			pr, ok := p.Models[base]
+			return pr, ok
+		}
 	}
 	if i := strings.LastIndexByte(model, ':'); i > 0 {
 		pr, ok := p.Models[model[:i]]

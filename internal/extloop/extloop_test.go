@@ -255,3 +255,42 @@ func TestProtocolV2ParsingAndRegistry(t *testing.T) {
 		t.Fatalf("expected both servers returned from Servers(), got %d", len(reg.Servers()))
 	}
 }
+
+func TestLoadDirExpandsLoopURL(t *testing.T) {
+	t.Setenv("YANSHI_TEST_LOOP_ORIGIN", "https://internal.example")
+	t.Setenv("YANSHI_TEST_LOOP_PATH", "decide")
+	t.Setenv("YANSHI_TEST_LOOP_BAD_ORIGIN", "https://bad host/x")
+	t.Setenv("YANSHI_TEST_LOOP_EMPTY", "")
+	for _, tc := range []struct {
+		name, input, want, problem string
+	}{
+		{name: "expanded", input: "${YANSHI_TEST_LOOP_ORIGIN}/${YANSHI_TEST_LOOP_PATH}", want: "https://internal.example/decide"},
+		{name: "missing", input: "${YANSHI_TEST_LOOP_ORIGIN}/${YANSHI_TEST_LOOP_UNSET}", problem: "YANSHI_TEST_LOOP_UNSET"},
+		{name: "empty", input: "${YANSHI_TEST_LOOP_ORIGIN}/${YANSHI_TEST_LOOP_EMPTY}", problem: "YANSHI_TEST_LOOP_EMPTY"},
+		{name: "invalid expanded host", input: "${YANSHI_TEST_LOOP_BAD_ORIGIN}", problem: "YANSHI_TEST_LOOP_BAD_ORIGIN"},
+		{name: "unchanged static host validation", input: "https://bad host/x", want: "https://bad host/x"},
+		{name: "literal", input: "https://literal.example/$YANSHI_TEST_LOOP_PATH", want: "https://literal.example/$YANSHI_TEST_LOOP_PATH"},
+		{name: "default syntax", input: "${YANSHI_TEST_LOOP_ORIGIN}/${YANSHI_TEST_LOOP_PATH:-backup}", problem: "invalid"},
+		{name: "nested syntax", input: "${YANSHI_TEST_LOOP_ORIGIN}/${${YANSHI_TEST_LOOP_PATH}}", problem: "invalid"},
+		{name: "original URL validation", input: "${YANSHI_TEST_LOOP_PATH}", problem: "http(s) url"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			file := filepath.Join(dir, "loop.yaml")
+			input := "name: plan\nbusiness_line: demo\nurl: '" + tc.input + "'\n"
+			if err := os.WriteFile(file, []byte(input), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got, err := LoadDir(dir)
+			if tc.problem != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.problem) || !strings.Contains(err.Error(), file) || (strings.Contains(err.Error(), "internal.example") || strings.Contains(err.Error(), "bad host")) {
+					t.Fatalf("LoadDir error = %v, want %q and the file path without expanded values", err, tc.problem)
+				}
+				return
+			}
+			if err != nil || len(got) != 1 || got[0].URL != tc.want {
+				t.Fatalf("LoadDir = %+v, %v, want URL %q", got, err, tc.want)
+			}
+		})
+	}
+}

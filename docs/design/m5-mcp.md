@@ -27,7 +27,7 @@ MCP（Model Context Protocol）Server 是现成的工具生态。yanshi 把它�
 ```yaml
 name: crm                      # 工具名前缀，[a-z0-9-]
 business_line: demo            # 只有该业务线的 Session 可以使用
-url: https://crm.example.com/mcp
+url: "${CRM_MCP_ORIGIN}/mcp"
 headers:                       # 业务线级凭证；${VAR} 从环境变量注入，不写明文
   Authorization: "Bearer ${CRM_MCP_TOKEN}"
 timeout: 30s
@@ -44,6 +44,7 @@ attests_speakers: false         # 可选：采信同业务线结构化旁听页�
 - **工具发现**：启动时调用 `tools/list`，结果缓存 5 分钟。调用时发现工具不存在，会立即刷新一次缓存。
 - **旁听引用**：开启 `cite_captures` 时，调用参数中恰为引用编号的字符串（如 `"#57.3"`）由平台按发起调用的 Session 的日志解析，`_meta["yanshi/captures"]` 带上被引用片段的说话人（`wearer` 或 `other`、`speaker_key`、是否拦截），不带文字；本 Session 中没有的编号为 `missing`。业务线据此核对承诺人，而不是相信模型自报（ADR-0052）。
 - **可信结构化旁听页**：`attests_speakers` 只对同业务线生效。请求附 `yanshi/page_options`，结果页取 `yanshi/page`；有页时丢弃业务线 content，由 Worker 校验、审核、渲染并写 attested 标记。完整线上契约见 [旁听](./captures.md) §12。`cite_captures` 只对同业务线生效，在调用投影之前的 attested 结果中查找最近出现的业务线引用，查不到为 missing，不回退到旧内核日志位置。旧登记的 acks 字段按现有宽松 YAML 解析规则忽略，不再采信回执。
+- `url` 支持 `${VAR}`，变量名须匹配 `[A-Za-z_][A-Za-z0-9_]*`。变量缺失或为空，或展开后的地址不是有效的 HTTP(S) URL，都会拒绝启动。静态 HTTP(S) URL 也可直接登记。
 - **出网白名单**：yanshi 只连接登记过的 URL，模型无法指定任意地址。私有化部署中，这些 URL 就是需要放通的外联项（ADR-0001）。
 
 ## 3. 调用语义

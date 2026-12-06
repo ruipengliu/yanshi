@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -16,7 +15,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -182,78 +180,6 @@ func migrateCmd(args []string) error {
 	return nil
 }
 
-// configureModelLimits 区分未设置与显式 0，让部署可以关闭最低份额而保留默认推导。
-func configureModelLimits(l model.Limits, minBackgroundSet bool) (model.Limits, error) {
-	if !minBackgroundSet {
-		l.MinBackground = 0
-		if l.MaxConcurrency > 0 {
-			l.MinBackground = l.MaxConcurrency / 8
-			if l.MaxConcurrency%8 != 0 {
-				l.MinBackground++
-			}
-		}
-	}
-	return l, l.Validate()
-}
-
-func configureProviderModelLimits(defaults model.Limits, minBackgroundSet bool, specs []string) (map[string]model.Limits, error) {
-	guarded := []string{"bench", "ark", "tokenhub", "local"}
-	limits := make(map[string]model.Limits)
-	providerMinSet := make(map[string]bool)
-	for _, spec := range specs {
-		name, fields, ok := strings.Cut(spec, ":")
-		if !ok {
-			return nil, fmt.Errorf("-model-limit %q: want provider:key=value[,key=value...]", spec)
-		}
-		if !slices.Contains(guarded, name) {
-			return nil, fmt.Errorf("-model-limit: unknown guarded provider %q (bench | ark | tokenhub | local)", name)
-		}
-		l, exists := limits[name]
-		if !exists {
-			l = defaults
-		}
-		for _, field := range strings.Split(fields, ",") {
-			key, value, ok := strings.Cut(field, "=")
-			if !ok || value == "" {
-				return nil, fmt.Errorf("-model-limit %s: want key=value, got %q", name, field)
-			}
-			var err error
-			switch key {
-			case "concurrency":
-				l.MaxConcurrency, err = strconv.Atoi(value)
-				if err != nil || l.MaxConcurrency < 0 {
-					return nil, fmt.Errorf("-model-limit %s: concurrency must be a non-negative integer, got %q", name, value)
-				}
-			case "min-background":
-				l.MinBackground, err = strconv.Atoi(value)
-				if err != nil {
-					return nil, fmt.Errorf("-model-limit %s: min-background must be an integer, got %q", name, value)
-				}
-				providerMinSet[name] = true
-			case "rps":
-				l.RPS, err = strconv.ParseFloat(value, 64)
-				if err != nil || l.RPS < 0 || math.IsNaN(l.RPS) || math.IsInf(l.RPS, 0) {
-					return nil, fmt.Errorf("-model-limit %s: rps must be a finite non-negative number, got %q", name, value)
-				}
-			default:
-				return nil, fmt.Errorf("-model-limit %s: unknown key %q", name, key)
-			}
-		}
-		limits[name] = l
-	}
-	for _, name := range guarded {
-		if l, ok := limits[name]; ok {
-			// 合并完同一提供商的所有参数后，才按最终并发推导默认份额。
-			resolved, err := configureModelLimits(l, minBackgroundSet || providerMinSet[name])
-			if err != nil {
-				return nil, fmt.Errorf("-model-limit %s: %w", name, err)
-			}
-			limits[name] = resolved
-		}
-	}
-	return limits, nil
-}
-
 func serveLogger(out io.Writer, format string) (*slog.Logger, error) {
 	switch format {
 	case "text":
@@ -349,6 +275,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	backgroundGrace := fs.Duration("background-grace", runtime.DefaultBackgroundGrace, "调用离线设备时，设备离线超过它就把调用转入后台、Run 不再等待（ADR-0035）；负数表示不转后台，Run 挂起到调用的截止时间")
 	backgroundTimeout := fs.Duration("background-timeout", runtime.DefaultBackgroundTimeout, "后台调用等待设备上线的时限，到期撤回并告诉用户没有办成（ADR-0035）")
 	callPlaybackGrace := fs.Duration("call-playback-grace", 0, "通话预计播放结束时留给排队与传输的宽限，0 使用默认 1 秒")
+	providersPath := fs.String("providers", "", "附加 OpenAI 兼容模型提供商的 YAML 配置文件")
 	modelLimits := commandconfig.DefaultModelLimits
 	fs.DurationVar(&modelLimits.Timeout, "model-timeout", modelLimits.Timeout, "一次模型调用的时限（不含排队与重试等待）")
 	fs.DurationVar(&modelLimits.Deadline, "model-deadline", modelLimits.Deadline, "一次模型调用的总时限：在准入处排队、每次尝试与重试前的等待都计入；0 表示不限")
@@ -359,6 +286,10 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	var modelLimitSpecs multiFlag
 	fs.Var(&modelLimitSpecs, "model-limit", "覆盖指定提供商的准入参数，格式 provider:key=value[,key=value...]（可重复）；键为 concurrency、min-background、rps")
 	_ = fs.Parse(args)
+	providers, err := commandconfig.LoadProviders(*providersPath)
+	if err != nil {
+		return err
+	}
 	if *callPlaybackGrace < 0 {
 		return fmt.Errorf("call-playback-grace must be non-negative")
 	}
@@ -401,11 +332,11 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 			minBackgroundSet = true
 		}
 	})
-	modelLimits, err = configureModelLimits(modelLimits, minBackgroundSet)
+	modelLimits, err = commandconfig.ConfigureModelLimits(modelLimits, minBackgroundSet)
 	if err != nil {
 		return err
 	}
-	providerLimits, err := configureProviderModelLimits(modelLimits, minBackgroundSet, modelLimitSpecs)
+	providerLimits, err := providers.ModelLimits(modelLimits, minBackgroundSet, modelLimitSpecs)
 	if err != nil {
 		return err
 	}
@@ -639,7 +570,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		injector = &faults.Injector{}
 		logger.Warn("fault injection enabled (-faults): debug deployments only")
 	}
-	gw := commandconfig.Gateway(logger, modelLimits, providerLimits, injector)
+	gw := providers.Gateway(logger, modelLimits, providerLimits, injector)
 	loopServers, err := extloop.LoadDir(*loopsDir)
 	if err != nil {
 		return fmt.Errorf("load loops: %w", err)
@@ -652,7 +583,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 			return fmt.Errorf("loops: %w", err)
 		}
 	}
-	meter, quotas, err := metering(*pricing, lines, agents, loopServers, b, logger, shots)
+	meter, quotas, err := metering(*pricing, lines, agents, loopServers, b, logger, providers, *injectionCheck, shots)
 	if err != nil {
 		return err
 	}
@@ -1091,14 +1022,18 @@ func loopback(addr string) bool {
 }
 
 // metering 加载价格表并汇总各业务线的配额（docs/design/m4-quota-usage.md）。任一业务线配置了配额时，
-// 所有 AgentDef（含外部循环经内核端点可用的模型）与单次调用声明引用的模型、所有登记的外部循环都必须有价格：没有价格的等于不受配额约束。
-func metering(path string, lines []auth.BusinessLine, agents *agentdef.Registry, loops []extloop.Server, b *storage, logger *slog.Logger, registries ...*oneshot.Registry) (*usage.Meter, *usage.Quotas, error) {
+// 所有 AgentDef（含外部循环经内核端点可用的模型）与单次调用声明引用的模型、所有登记的外部循环都必须有价格。
+// 自定义提供商的模型即使没有业务线配额也须定价。
+func metering(path string, lines []auth.BusinessLine, agents *agentdef.Registry, loops []extloop.Server, b *storage, logger *slog.Logger, providers commandconfig.Providers, injectionModel string, registries ...*oneshot.Registry) (*usage.Meter, *usage.Quotas, error) {
 	prices, err := usage.LoadPriceList(path)
 	if errors.Is(err, os.ErrNotExist) {
 		prices, err = nil, nil
 	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("load price list: %w", err)
+	}
+	if prices != nil {
+		prices.CustomModelBase = providers.CustomModelBase
 	}
 	limits := map[string]usage.Limits{}
 	for _, bl := range lines {
@@ -1107,15 +1042,18 @@ func metering(path string, lines []auth.BusinessLine, agents *agentdef.Registry,
 		}
 	}
 	var missing []string
+	checkPrice := func(ref string) {
+		if ref != "" && !prices.Has(ref) && !slices.Contains(missing, ref) {
+			missing = append(missing, ref)
+		}
+	}
 	for _, d := range agents.All() {
 		models := []string{d.Model, d.Context.SummaryModel, d.Call.Model}
 		if d.Loop != nil {
 			models = append(models, d.Loop.Models...) // 经内核模型端点的调用（ADR-0063 第 4 条）
 		}
 		for _, m := range models {
-			if m != "" && !prices.Has(m) && !slices.Contains(missing, m) {
-				missing = append(missing, m)
-			}
+			checkPrice(m)
 		}
 	}
 	// 外部循环按步计价（ADR-0062 Consequences），键是登记的 "<业务线>/<名称>"。
@@ -1126,14 +1064,24 @@ func metering(path string, lines []auth.BusinessLine, agents *agentdef.Registry,
 	}
 	for _, registry := range registries {
 		for _, d := range registry.All() {
-			if !prices.Has(d.Model) && !slices.Contains(missing, d.Model) {
-				missing = append(missing, d.Model)
-			}
+			checkPrice(d.Model)
 		}
+	}
+	if providers.HasCustomModel(injectionModel) {
+		checkPrice(injectionModel)
 	}
 	if len(missing) > 0 {
 		if len(limits) > 0 {
 			return nil, nil, fmt.Errorf("quotas are configured but %s has no price for %v", path, missing)
+		}
+		var custom []string
+		for _, ref := range missing {
+			if providers.HasCustomModel(ref) {
+				custom = append(custom, ref)
+			}
+		}
+		if len(custom) > 0 {
+			return nil, nil, fmt.Errorf("%s has no price for custom provider models %v", path, custom)
 		}
 		logger.Warn("models without price: usage is recorded at zero cost", "models", missing)
 	}
@@ -1337,8 +1285,13 @@ func l1Mux(agents *agentdef.Registry, kernelURL, bridgeURL, token string, logger
 		if err != nil || def.Loop != nil || def.Version != req.GetBizVersion() || !slices.Equal(req.GetAllowedModels(), app.ExecutionModels(def)) {
 			return nil, errors.New("invalid standard loop configuration")
 		}
+		// 自定义提供商的后缀由内核解析，L1 必须把授权中的引用完整转发。
+		preserveModelID := slices.ContainsFunc(req.GetAllowedModels(), func(ref string) bool {
+			return !commandconfig.IsBuiltinModelRef(ref)
+		})
 		provider := model.Provider(&openaicompat.Provider{
 			BaseURL: strings.TrimRight(kernelURL, "/") + extloop.ModelBasePath, APIKey: req.GetStepToken(), Client: &remoteModel,
+			PreserveModelID: preserveModelID,
 		})
 		if strings.HasPrefix(def.Model, "echo/") && kernelURL == "" {
 			gw := model.NewGateway()

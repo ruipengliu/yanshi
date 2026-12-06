@@ -10,7 +10,32 @@
 
 ## 1. 提供商配置
 
-AgentDef 用 `provider/model` 选择模型。`ark` 设置 `ARK_API_KEY`，`tokenhub` 设置 `TOKENHUB_API_KEY`，私有化 OpenAI 兼容服务 `local` 设置 `YANSHI_LOCAL_BASE_URL`。端点与可选凭据见 [网关装配](../../cmd/yanshi/serve.go#L251)。
+AgentDef 用 `provider/model` 选择模型。`ark` 设置 `ARK_API_KEY`，`tokenhub` 设置 `TOKENHUB_API_KEY`，私有化 OpenAI 兼容服务 `local` 设置 `YANSHI_LOCAL_BASE_URL`。端点与可选凭据见 [网关装配](../../internal/commandconfig/models.go)。
+
+部署可以用 `yanshi serve -providers providers.yaml` 与 `yanshi-eval eval -providers providers.yaml` 注册附加的 OpenAI 兼容提供商。示例文件注册了两个提供商。
+
+```yaml
+providers:
+  - name: openrouter
+    base_url: https://openrouter.example/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    headers:
+      X-Client: yanshi
+    effort_suffixes:
+      fast: minimal
+    concurrency: 16
+    min_background: 2
+    rps: 8
+    timeout: 30s
+  - name: gemini-gw
+    base_url: http://gemini-gw.internal/v1
+```
+
+- `name` 唯一，须避开内置名称（`ark`、`tokenhub`、`local`、`bench`、`echo`、`script`、`codex` 和实时语音使用的 `volc`），且不能含空白、`/` 或 `:`。用 `openrouter/vendor/model:fast` 这类引用选择自定义模型，模型部分可以包含 `/`。
+- `base_url` 必须是 HTTP(S) 接口的根地址，客户端追加 `/chat/completions` 或嵌入端点路径。配置 `api_key_env` 时，必须填写非空的环境变量名，变量值用作 Bearer 凭据且必须非空。省略该字段时，客户端不自动设置鉴权头。可选 `headers` 提供请求头，大小写不敏感的重名和保留头 `Authorization`、`Content-Type`、`Accept`、`Content-Length`、`Host` 会使启动失败。自定义供应商的客户端拒绝重定向。YAML 中的未知字段会导致启动失败。
+- `effort_suffixes` 将模型 ID 最后一个冒号后的自定义后缀映射成发给上游的 `reasoning_effort`，并从上游模型 ID 中移除该后缀。该映射优先于内置后缀，未匹配时沿用 §4 的规则。
+- `concurrency`、`min_background`、`rps`、`timeout` 可独立设置，省略时使用默认值，见 §2 和 §5。`timeout` 是单次尝试的时限（如 `30s`），`0s` 表示不设单次时限。
+- `serve` 启动时检查声明中引用的自定义提供商模型是否已在 `pricing.yaml` 中定价，见[配额与用量](./m4-quota-usage.md#价格表)。
 
 Memory 向量检索由 `serve -embedding-model` 或 `YANSHI_EMBEDDING_MODEL` 配置，留空时使用文本相似度。
 
@@ -57,7 +82,7 @@ Memory 向量检索由 `serve -embedding-model` 或 `YANSHI_EMBEDDING_MODEL` 配
 
 ## 5. 提供商准入配置与边界
 
-- `serve -model-limit <provider>:<key>=<value>[,<key>=<value>…]` 可重复，支持 `ark`、`tokenhub`、`local`、`bench`。例如 `-model-limit ark:concurrency=16,rps=8 -model-limit local:concurrency=1,min-background=0`。键为 `concurrency`、`min-background`、`rps`。未覆盖的值取全局参数，同一提供商的同一键以最后一次为准。全局和提供商均未显式设置 `min-background` 时，按该提供商的并发上限推导默认份额。
+- `serve -model-limit <provider>:<key>=<value>[,<key>=<value>…]` 可重复，支持 `ark`、`tokenhub`、`local`、`bench` 和 `-providers` 声明的名称。例如 `-model-limit ark:concurrency=16,rps=8 -model-limit openrouter:concurrency=1,min-background=0`。键为 `concurrency`、`min-background`、`rps`。优先级从高到低依次为 `-model-limit`、供应商 YAML、全局参数。重复指定同一键时取最后一次。各层均未显式设置后台最低份额时，按最终并发上限推导。
 - 同时限制并发和 RPS 时，调用先按类别取得并发名额，再持有名额等待令牌。并发门外的调用尚不能消耗令牌，已有名额的调用共用提供商的令牌桶。RPS 成为瓶颈时，部分名额会用在等待令牌上。只限制 RPS 时，四类调用直接竞争令牌，令牌桶无类别优先级。
 - 单次调用的启动校验读取全局 `-model-concurrency`。部署按提供商覆盖并发时，仍须满足 §2 的单次调用容量约束。
 - 准入与单次调用的按键上限仍是单进程的。多进程须按持有提供商的进程数静态分摊账号并发与 RPS，并分摊单次调用上限；扩缩容时联动配置，不能把每个进程的最低份额当成全局保证。共享令牌服务尚未实现。

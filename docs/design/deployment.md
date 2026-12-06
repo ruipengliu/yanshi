@@ -104,7 +104,7 @@ worker        worker-bg     sandbox-ctl        janitor
 
 - 扩缩信号：模型准入等待（`yanshi_model_admission_wait_seconds`）、连接数（`yanshi_nodes_connected`、`yanshi_live_peer_streams`）、握手拒绝（`yanshi_handshakes_rejected_total`）、认领结果（`yanshi_queue_claims_total`）。队列等待与积压：`yanshi_queue_wait_seconds{queue, priority}`（认领时观察，工作变为可认领到被认领的时长），`yanshi_queue_ready{queue, business_line, priority}` 与 `yanshi_queue_oldest_wait_seconds`（Janitor 所在进程每 15 秒统计）。它们也是 Submit 准入阈值的依据（`-admission-max-wait`，评审 §8.4 第 5 项）。
 - 单元容量上限由 PostgreSQL 分片数与通知投递次数决定（评审 §8.3）。生产单元上线即分 8 片（每片 128 槽、一个独立 PostgreSQL 实例，初期可多片共用主机）；扩容是把整片搬到新主机，即为该片在新主机建同步备库后按 §10 的步骤提升，槽位表不变，只冻结该片（[ADR-0051](../adr/0051-shard-slots-and-id-location.md) §5.4）。8 片都已独占实例仍不够时，才需要按槽位搬行的迁槽工具；容量矩阵与准入阈值由评审 §8.4 第 4 项的压测给出，在目标环境实测后填入部署清单。
-- 模型账号的并发与 RPS 在进程间静态分摊。`-model-concurrency`、`-model-rps` 按账号上限除以持有该提供商的进程数配置，可用 `-model-limit` 按提供商覆盖（[模型调用](./model-calls.md) §5）。弹性扩容时须随副本数联动。
+- 模型账号的并发与 RPS 在进程间静态分摊。`-model-concurrency`、`-model-rps` 按账号上限除以持有该提供商的进程数配置，可用 `-model-limit` 按提供商覆盖，也可以在 `-providers` 文件中为自定义提供商配置进程限额（[模型调用](./model-calls.md) §5）。弹性扩容时须随副本数联动。
 
 Janitor 的 Sweep 同时把 Horizon 内的远期停放移回工作队列（[M7 §5.4](./m7-kernel-primitives.md#54-语义)）。默认 Horizon 一小时、Sweep 每分钟；每批 1000 项，每批重新取当前时间，直到不足一批或时间预算用尽。一次 Sweep 的全部队列迁移共用 `Janitor.PromoteBudget`，默认 SweepEvery 的一半（30 秒），可通过字段设置；在批次边界检查预算，允许已开始的一批完成。Horizon 须覆盖多轮扫描与重试。Janitor 停摆超过 Horizon，或积压长期超过预算内的迁移能力，会导致定时晚到；恢复后继续迁移，不会提前执行。
 
@@ -199,13 +199,13 @@ Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，
 | -oneshot-wait | 2s | 每一层并发名额独立的等待上限，0 为只尝试立即获取，负值拒绝 |
 | -oneshot-deadline | 60s | 从声明校验之前开始的总时限，含审核、排队与一次 Schema 修复；必须为正 |
 
-业务线 YAML 可写 `oneshots: {max_concurrency: 4}`；0 表示只受合计及声明上限限制。三层都是进程内上限，分角色或多副本部署必须按提供商账号容量静态分摊，扩缩容时联动配置。只部署 gateway 也会调用模型，因此应计入持有提供商的进程数。声明模型在配有 Quota 时必须有价格；发布选择每 10 秒热加载，声明、并发及业务线设置修改需重启。
+业务线 YAML 可写 `oneshots: {max_concurrency: 4}`；0 表示只受合计及声明上限限制。三层都是进程内上限，分角色或多副本部署必须按提供商账号容量静态分摊，扩缩容时联动配置。只部署 gateway 也会调用模型，因此应计入持有提供商的进程数。声明模型在配置了业务线配额或引用自定义提供商时必须有价格；发布选择每 10 秒热加载，声明、并发及业务线设置修改需重启。
 
 ## 9a. 外部循环的模型端点与步令牌（2026-11-25，ADR-0063）
 
 外部循环经内核模型端点调用模型时，步令牌由 worker 签发、由 gateway 验证（`POST /v1/loop/chat/completions`，不经业务线令牌的中间件），不新增进程角色。
 
-- **两个角色读同一份登记。** worker 与 gateway 都须挂载同一个 `-loops` 目录（`loops/*.yaml`）并注入相同的 `token_keys` 环境变量；只有一边有密钥时，令牌要么不签发、要么验不过（401）。密钥放在密钥存储中（K8s Secret），登记里只能写 `${VAR}`（明文的 `secret` 拒绝加载）；每把密钥至少 32 个随机字节的编码（如 `openssl rand -base64 32`）。
+- **两个角色读同一份登记。** worker 与 gateway 都须挂载同一个 `-loops` 目录（`loops/*.yaml`）并注入登记所引用的 URL、请求头与 `token_keys` 环境变量；只有一边有密钥时，令牌要么不签发、要么验不过（401）。密钥放在密钥存储中（K8s Secret），登记里只能写 `${VAR}`（明文的 `secret` 拒绝加载）；每把密钥至少 32 个随机字节的编码（如 `openssl rand -base64 32`）。
 - **轮换分两次发布。** 两个角色各读自己的登记、只在启动时读：先在所有进程加上新钥（排在后面），全部滚动完成后再发布一次把它置首；等旧令牌过期（一步的时限，默认 60 秒）后删旧钥。一次发布里"加新钥并置首"会让先升级的 worker 签发尚未升级的 gateway 不认识的令牌。
 - **并发。** `-loop-model-concurrency`（默认 8）是本进程经端点调用的合计并发上限，`-model-concurrency` 大于 0 时必须严格小于它；同一步（同一张令牌）至多 2 个并发调用；排队超过 2 秒返回 503 `busy`。与单次调用一样是进程内上限，多副本部署按提供商账号容量静态分摊（端点的调用与 Run 的交互调用同类准入，上限给内置循环留出名额）。
 - **网络。** 端点只给业务线登记的外部服务用：入口上只对业务线的网络开放 `/v1/loop/`，不经公网入口。
