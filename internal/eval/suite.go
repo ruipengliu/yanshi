@@ -261,7 +261,7 @@ func LoadSuite(dir string) ([]*Case, error) {
 		return nil, err
 	}
 	var out []*Case
-	seen, agents := map[string]bool{}, map[string]bool{}
+	seen := map[string]bool{}
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
@@ -310,9 +310,10 @@ func LoadSuite(dir string) ([]*Case, error) {
 				return nil, fmt.Errorf("%s: turn %d awaits a background result and cannot also submit input", f, i+1)
 			}
 		}
+		agents := map[string]bool{}
 		for _, a := range c.Setup.Agents {
 			if agents[a.Name] {
-				return nil, fmt.Errorf("%s: agent %q is defined by another case", f, a.Name)
+				return nil, fmt.Errorf("%s: agent %q is defined twice in this case", f, a.Name)
 			}
 			agents[a.Name] = true
 		}

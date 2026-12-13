@@ -3,10 +3,12 @@ package eval
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/model"
 )
@@ -97,5 +99,76 @@ func TestSwitchToMissingLoopSkipsWholeCase(t *testing.T) {
 	rep, err := Run(t.Context(), cfg, cases[1:])
 	if err != nil || len(rep.Cases) != 1 || !strings.Contains(rep.Cases[0].Skipped, "unavailable") {
 		t.Fatalf("切换轮次的外部循环缺失应跳过: %+v, %v", rep, err)
+	}
+}
+
+// 委托必须走评测的默认版本，不能选到另一个用例为主 Agent 派生的临时版本。
+func TestDelegationKeepsStableVersion(t *testing.T) {
+	cfg, cases := candidateSuite(t)
+	cfg.ModelOverride = "fake/changed"
+	cases[0].Capabilities = []string{"agent:custom"}
+	reg, versions, err := derive(cfg, cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := reg.Resolve("assistant", "eval-user")
+	if err != nil || child.Version != "1" || child.Model != cfg.ModelOverride || len(child.Capabilities) != 0 {
+		t.Fatalf("委托版本或能力不符: %+v, %v", child, err)
+	}
+	parent, err := reg.Get(&v1.AgentRef{Name: "assistant", Version: versions.derived("direct", "assistant")})
+	if err != nil || parent.Instructions != "candidate" || parent.Model != cfg.ModelOverride || !slices.Equal(parent.Capabilities, cases[0].Capabilities) {
+		t.Fatalf("主 Agent 派生错误: %+v, %v", parent, err)
+	}
+	stable, err := cfg.Agents.Default("assistant")
+	if err != nil || stable.Model != "fake/any" || len(stable.Capabilities) != 0 {
+		t.Fatalf("改写了原始 Agent: %+v, %v", stable, err)
+	}
+}
+
+type delegateEcho struct{}
+
+func (delegateEcho) Generate(ctx context.Context, req *model.Request, emit func(model.Delta)) (*model.Response, error) {
+	if req.System == "candidate" {
+		return script{}.Generate(ctx, req, emit)
+	}
+	return versionEcho{}.Generate(ctx, req, emit)
+}
+
+func TestIsolatedSpecialists(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{"north", "south"} {
+		writeCase(t, dir, name, `name: `+name+`
+trials: 2
+capabilities: ["agent:reviewer"]
+setup:
+  agents: [{name: reviewer, instructions: "`+name+`", description: 核验材料}]
+turns:
+  - input: 'call agent__reviewer {"task":"核验材料"}'
+    expect:
+      calls: ["agent__reviewer"]
+      reply_contains: ["`+name+`"]
+`)
+	}
+	cases, err := LoadSuite(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := candidateSuite(t)
+	cfg.Parallel = 4
+	gw := model.NewGateway()
+	gw.Register("fake", delegateEcho{})
+	cfg.Model = gw
+	rep, err := Run(t.Context(), cfg, cases)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range rep.Cases {
+		if c.Passed != 2 {
+			t.Fatalf("同名专员相互影响: %+v", c)
+		}
+	}
+	writeCase(t, dir, "dup", "name: dup\nsetup: {agents: [{name: a}, {name: a}]}\nturns: [{input: hi}]\n")
+	if _, err := LoadSuite(dir); err == nil {
+		t.Fatal("允许同一用例重复声明专员")
 	}
 }

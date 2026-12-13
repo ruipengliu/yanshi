@@ -228,8 +228,9 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 		}
 		defer stop()
 	}
-	// 拨钟会影响租约与停放，不能让并行 trial 共用偏移。
-	shared := slices.DeleteFunc(slices.Clone(cases), isolatedClock)
+	// 拨钟会影响租约与停放，用例自带的专员也只能在本用例中被委托。
+	isolated := func(c *Case) bool { return c.Oneshot == "" && (isolatedClock(c) || len(c.Setup.Agents) > 0) }
+	shared := slices.DeleteFunc(slices.Clone(cases), isolated)
 	var in *instance
 	if len(shared) > 0 {
 		var err error
@@ -286,7 +287,7 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			var tr TrialResult
-			if isolatedClock(cases[j.c]) {
+			if isolated(cases[j.c]) {
 				tr = isolatedTrial(runCtx, cfg, cases[j.c], j.trial)
 			} else {
 				tr = in.trial(ctx, cases[j.c], j.trial)
@@ -478,8 +479,23 @@ func (cfg Config) agentForCase(name, version string) (*agentdef.Def, error) {
 // derive 为每个用例派生 AgentDef，应用用例的上下文覆盖与 ModelOverride。
 func derive(cfg Config, cases []*Case) (*agentdef.Registry, caseVersions, error) {
 	var defs []*agentdef.Def
+	// 主 Agent 用显式版本，委托按名称选择。固定原注册表的默认版本，防止派生定义
+	// 因最后加载而接到其他用例的委托，也避免评测用户进入线上灰度。
+	defaults := agentdef.Releases{}
 	if cfg.Agents != nil {
-		defs = cfg.Agents.All()
+		for _, def := range cfg.Agents.All() {
+			if _, ok := defaults[def.Name]; ok {
+				continue
+			}
+			base, err := cfg.Agents.Default(def.Name)
+			if err != nil {
+				return nil, nil, err
+			}
+			d := *base
+			overrideModel(&d, cfg.ModelOverride)
+			defs = append(defs, &d)
+			defaults[d.Name] = agentdef.Release{Stable: d.Version}
+		}
 	}
 	versions := caseVersions{}
 	for _, c := range cases {
@@ -514,14 +530,23 @@ func derive(cfg Config, cases []*Case) (*agentdef.Registry, caseVersions, error)
 			overrideModel(&o, cfg.ModelOverride)
 			defs = append(defs, &o)
 		}
+		// 全套用例预检和共享实例不加载其他用例私有的专员。
+		if len(cases) != 1 {
+			continue
+		}
 		for _, a := range c.Setup.Agents {
+			defaults[a.Name] = agentdef.Release{Stable: "eval"}
 			defs = append(defs, &agentdef.Def{Name: a.Name, Version: "eval", Description: a.Description, Instructions: a.Instructions,
 				Model: d.Model, Capabilities: a.Capabilities, MaxTurns: base.MaxTurns, Context: base.Context,
 				Delegation: agentdef.DelegationConfig{BackgroundAfter: a.BackgroundAfter}})
 		}
 	}
 	reg, err := agentdef.NewRegistry(defs...)
-	return reg, versions, err
+	if err != nil {
+		return nil, nil, err
+	}
+	reg.SetReleases(defaults)
+	return reg, versions, nil
 }
 
 // TrialResult 是一个用例的一次运行。
