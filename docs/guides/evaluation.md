@@ -205,7 +205,7 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 - `tasks`：本轮派生任务（run_task）次数的范围；
 - `task_contains`：某个任务的内容包含给定文本。
 
-`reply` 是语音模型说出的话（转写）。没有配置 `VOLC_SPEECH_API_KEY` 时跳过。
+`reply` 只计入收到同一回复、同一代次结束帧的完整助手转写，打断时丢弃尚未完成的回复。它不证明设备实际播放。超时报告分别给出用户整句数、完成回复数、音频片数和仍在等待的状态。没有配置 `VOLC_SPEECH_API_KEY` 时跳过。
 
 | 用例 | 检验 |
 |---|---|

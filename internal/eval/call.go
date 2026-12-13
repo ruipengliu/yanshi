@@ -24,14 +24,46 @@ const callQuiet = 3 * time.Second
 
 // callRecorder 收集一次 Call 发给设备的消息。
 type callRecorder struct {
-	mu        sync.Mutex
-	users     []string // 用户的整句
-	replies   []string // 助手的整句
-	busy      bool     // 有进行中的回复
-	activity  time.Time
-	runs      map[string]bool // 派生任务所在的 Run
-	ended     string
-	failedErr error
+	mu            sync.Mutex
+	users         []string // 用户的整句
+	replies       []string // 助手的整句
+	pending       *callReply
+	closedThrough uint64 // 已结束或被打断的输出代次
+	audioChunks   int
+	activity      time.Time
+	runs          map[string]bool // 派生任务所在的 Run
+	ended         string
+}
+
+type callReply struct {
+	id         string
+	generation uint64
+	final      string
+}
+
+// 评测直接接收 Call 的串行输出。完整转写可能先于最后一片音频，须等同一回复的结束帧。
+func (r *callRecorder) receive(id string, generation uint64) *callReply {
+	if generation != 0 && generation <= r.closedThrough {
+		return nil
+	}
+	if r.pending == nil || generation > r.pending.generation {
+		r.pending = &callReply{id: id, generation: generation}
+	}
+	if r.pending.id != id || r.pending.generation != generation {
+		return nil
+	}
+	return r.pending
+}
+
+func (r *callRecorder) finish(complete bool) {
+	if r.pending == nil {
+		return
+	}
+	if complete && r.pending.final != "" {
+		r.replies = append(r.replies, r.pending.final)
+	}
+	r.closedThrough = max(r.closedThrough, r.pending.generation)
+	r.pending = nil
 }
 
 func (r *callRecorder) out(e *v1.CallEvent) error {
@@ -40,20 +72,25 @@ func (r *callRecorder) out(e *v1.CallEvent) error {
 	r.activity = time.Now()
 	switch k := e.GetKind().(type) {
 	case *v1.CallEvent_Text:
-		if k.Text.GetRole() == "assistant" {
-			r.busy = true
+		if k.Text.GetRole() == "user" && k.Text.GetFinal() {
+			r.users = append(r.users, k.Text.GetText())
 		}
-		if k.Text.GetFinal() {
-			if k.Text.GetRole() == "user" {
-				r.users = append(r.users, k.Text.GetText())
-			} else {
-				r.replies = append(r.replies, k.Text.GetText())
+		if k.Text.GetRole() == "assistant" {
+			if p := r.receive(k.Text.GetResponseId(), k.Text.GetGeneration()); p != nil && k.Text.GetFinal() {
+				p.final = k.Text.GetText()
 			}
 		}
 	case *v1.CallEvent_Audio:
-		r.busy = true
+		if r.receive(k.Audio.GetResponseId(), k.Audio.GetGeneration()) != nil {
+			r.audioChunks++
+		}
+	case *v1.CallEvent_Speech:
+		// 评测没有协商播放回执，网关以 CallSpeech 通知当前回复被打断。
+		r.finish(false)
 	case *v1.CallEvent_ResponseDone:
-		r.busy = false
+		if p := r.pending; p != nil && p.id == k.ResponseDone.GetResponseId() && p.generation == k.ResponseDone.GetGeneration() {
+			r.finish(true)
+		}
 	case *v1.CallEvent_Task:
 		r.runs[k.Task.GetRunId()] = true
 	case *v1.CallEvent_Ended:
@@ -83,7 +120,7 @@ func (in *instance) callTurn(ctx context.Context, c *call.Call, rec *callRecorde
 	}
 	after := st.Seq
 	rec.mu.Lock()
-	users, replies := len(rec.users), len(rec.replies)
+	users, replies, audio := len(rec.users), len(rec.replies), rec.audioChunks
 	rec.mu.Unlock()
 	// 按实时节奏送入：一次全部送入会超过网关的积压上限而被丢弃。
 	tick := time.NewTicker(20 * time.Millisecond)
@@ -125,8 +162,9 @@ func (in *instance) callTurn(ctx context.Context, c *call.Call, rec *callRecorde
 			}
 		}
 		rec.mu.Lock()
-		heard := len(rec.users) > users && len(rec.replies) > replies
-		quiet := !rec.busy && time.Since(rec.activity) > callQuiet
+		userFinals, completedReplies, audioChunks := len(rec.users)-users, len(rec.replies)-replies, rec.audioChunks-audio
+		pending := rec.pending != nil
+		quiet := !pending && time.Since(rec.activity) > callQuiet
 		ended := rec.ended
 		running := false
 		for id := range rec.runs {
@@ -138,11 +176,12 @@ func (in *instance) callTurn(ctx context.Context, c *call.Call, rec *callRecorde
 		if ended != "" {
 			return nil, fmt.Errorf("call ended: %s", ended)
 		}
-		if heard && quiet && !running {
+		if userFinals > 0 && completedReplies > 0 && quiet && !running {
 			break
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("call turn did not settle within %s (heard %v, quiet %v, running %v)", timeout, heard, quiet, running)
+			return nil, fmt.Errorf("call turn did not settle within %s (user_finals=%d completed_replies=%d audio_chunks=%d pending=%t quiet=%t running=%t)",
+				timeout, userFinals, completedReplies, audioChunks, pending, quiet, running)
 		}
 	}
 	events, err := eventlog.ReadAll(ctx, in.svc.Store.Log, sid, after)
