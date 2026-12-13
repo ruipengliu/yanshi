@@ -192,7 +192,7 @@ func (s *Service) SubmitCallTool(ctx context.Context, sid string, fact *v1.Event
 	if fact.GetId() == "" || fact.GetSessionId() != sid || fact.GetStreamToolRequested().GetStreamId() == "" {
 		return nil, ErrInvalid
 	}
-	result, err := s.submitInput(ctx, sid, "", "", model.TextBlocks(text), false, nil, fact)
+	result, err := s.submitInput(ctx, sid, submittedInput{blocks: model.TextBlocks(text), callFact: fact})
 	switch {
 	case errors.Is(err, moderation.ErrRejected):
 		return s.RejectCallTool(ctx, sid, fact, v1.StreamToolDisposition_STREAM_TOOL_DISPOSITION_REJECTED_BY_MODERATION)
