@@ -250,19 +250,19 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 			return "", false, deniedDelegation
 		}
 	}
-	writeAttempted := false
-	commitAttempted := false
-	ownedExisting := false
+	mayHaveWritten := false
+	uncertainCommit := false
+	ownedExisting := deniedDelegation != nil // 上面已经核对过重投委托的归属。
 	// 索引与日志都可能和注销交错；所有返回路径（含指定 ID 的幂等重试）统一复查。
 	defer func() {
 		checkCtx := ctx
-		if keyed && writeAttempted {
+		if keyed && mayHaveWritten {
 			// 连接可能在写入之后、回包之前断开；仍须读屏障，断线重试才能取得已写入的 Session。
 			checkCtx = context.WithoutCancel(ctx)
 		}
 		withdraw := func(ctx context.Context, b *lifecycle.EndUserTombstone) error {
 			// 首次创建可能在复查前崩溃，重放确认归属后也须把 Session 纳入已发现的注销。
-			if keyed && !writeAttempted && !ownedExisting {
+			if !mayHaveWritten && !ownedExisting {
 				return nil
 			}
 			var trackErr error
@@ -274,14 +274,12 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 			return errors.Join(trackErr, s.markDeletion(ctx, st.SessionID, req.BusinessLine, "account_deletion", requestID))
 		}
 		gone, checkErr := lifecycle.RecheckEndUser(checkCtx, s.Deletions, req.BusinessLine, req.EndUser, withdraw)
-		// 带键创建追加日志时出错（可能已经提交），st.Created 无法确认本次是否写入：按写入处理，安全优先。
-		// 冲突后的重放不算本次写入，由写入方自己的复查负责。
-		if checkErr != nil && !gone && ((!keyed && req.SessionID == "") || st.Created != nil || (keyed && commitAttempted && !replay)) {
+		if checkErr != nil && !gone && ((!keyed && req.SessionID == "") || st.Created != nil || uncertainCommit) {
 			// 无法确认屏障时撤回本次新建；指定 ID 的幂等重试不因一次读取故障删除已有 Session。
 			checkErr = errors.Join(checkErr, withdraw(context.WithoutCancel(ctx), nil))
 		}
 		sessionGone, sessionErr := lifecycle.Recheck(checkCtx, s.Deletions, st.SessionID, func(ctx context.Context) error {
-			if keyed && !writeAttempted {
+			if !mayHaveWritten {
 				return nil
 			}
 			return s.withdrawCreatedSession(ctx, req.EndUser, st.SessionID)
@@ -336,37 +334,46 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 	// 反过来则会出现索引之外的 Session，按 EndUser 删除时会被遗漏。
 	if s.Index != nil {
 		now := s.Store.Clock.Now()
-		writeAttempted = true
+		mayHaveWritten = true
 		if err := s.Index.Put(ctx, &lifecycle.Session{ID: st.SessionID, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
 			Agent: def.Name, CreatedAt: now, LastInputAt: now, DeleteAt: req.DeleteAt, HiddenFromList: req.HiddenFromList}); err != nil {
 			return "", false, err
 		}
-		if keyed {
+		if keyed || req.SessionID != "" {
 			// Put 可能沿用半成品或并发请求写入的索引；以读回的绑定为准。
 			indexed, err := s.Index.Get(ctx, req.EndUser, st.SessionID)
 			if errors.Is(err, lifecycle.ErrNotFound) {
 				// 索引按真实 EndUser 读取。Put 后仍不可见的行可能已被别的 EndUser 占用；
 				// 若是删除刚清掉了索引，defer 中的复查会返回 not_found。
+				mayHaveWritten = false
 				return "", false, ErrConflict
 			}
 			if err != nil {
 				return "", false, err
 			}
-			if indexed.BusinessLine != req.BusinessLine || indexed.EndUser != req.EndUser ||
-				indexed.Agent != req.Agent || !sameCreateDeadline(indexed.DeleteAt, req.DeleteAt) ||
-				indexed.HiddenFromList != req.HiddenFromList {
+			if indexed.BusinessLine != req.BusinessLine || indexed.EndUser != req.EndUser {
+				// Put 对已有行无操作；本次注销不能连带撤回其他归属的索引。
+				mayHaveWritten = false
+				return "", false, ErrConflict
+			}
+			if keyed && (indexed.Agent != req.Agent || !sameCreateDeadline(indexed.DeleteAt, req.DeleteAt) ||
+				indexed.HiddenFromList != req.HiddenFromList) {
 				return "", false, ErrConflict
 			}
 		}
 	}
-	writeAttempted, commitAttempted = true, true
+	mayHaveWritten = true
 	err = s.Store.Commit(ctx, st, &v1.Event{Envelope: envelope, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{
 		BusinessLine: req.BusinessLine, EndUser: req.EndUser, Agent: def, Parent: req.Parent, DeleteAt: deadline, TimeZone: req.TimeZone,
 		HiddenFromList: req.HiddenFromList,
 	}}})
 	if errors.Is(err, eventlog.ErrConflict) && (keyed || req.SessionID != "") {
+		// 冲突已确定本次没有追加。即使读回失败或参数不一致，也不能在屏障读故障时撤回胜者。
 		existing, loadErr := s.Store.Load(ctx, st.SessionID)
 		if loadErr == nil {
+			if existing.Created != nil && !createOwnerMatches(req, existing.Created) {
+				mayHaveWritten = false
+			}
 			return replayCreate(req, existing)
 		}
 		if keyed {
@@ -376,6 +383,8 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 	}
 	if err != nil {
 		if keyed {
+			// 其余存储错误可能发生在提交之后，st.Created 仍为空，复查失败时也要撤回。
+			uncertainCommit = !errors.Is(err, session.ErrInvalid)
 			err = gone(st.SessionID, err)
 		}
 		return "", false, err
