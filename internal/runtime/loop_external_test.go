@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"yanshi/internal/policy"
-
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
 	l1capture "yanshi/internal/agent/capture"
@@ -21,7 +19,9 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
+	"yanshi/internal/policy"
 	"yanshi/internal/session"
+	"yanshi/internal/summary"
 	"yanshi/internal/tracing"
 	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
@@ -49,6 +49,8 @@ func (m loopsMap) Loop(businessLine, name string) (Loop, error) {
 	}
 	return nil, ErrLoopNotRegistered
 }
+
+func (loopsMap) DeviceResults(string, string) []string { return nil }
 
 type failingCap string
 
@@ -420,6 +422,70 @@ func TestExternalLoopAllowsWearerCaptureWithA2ALabel(t *testing.T) {
 			events := runToEnd(t, w, store, sid)
 			if len(loop.steps) == 0 || events[len(events)-1].GetRunCompleted() == nil {
 				t.Fatal("external loop did not complete after wearer capture")
+			}
+		})
+	}
+}
+
+type deviceResultLoops struct{ loopsMap }
+
+func (deviceResultLoops) DeviceResults(string, string) []string { return []string{"pc__read_file"} }
+
+func TestLoopDeviceDisclosureRequiresEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*session.State)
+		allow   bool
+	}{
+		{"registered", func(*session.State) {}, true},
+		{"other_loop", func(st *session.State) { st.History[0].GetAssistantMessage().Model = "loop/other" }, false},
+		{"other_device", func(st *session.State) { st.Runs[0].Calls[0].Call.Capability = "phone__read_file" }, false},
+		{"missing_dispatch", func(st *session.State) { st.Runs[0].Calls[0].StartedAttempts = nil }, false},
+		{"background", func(st *session.State) { st.Runs[0].Calls[0].Background = true }, false},
+		{"sandbox", func(st *session.State) { st.Runs[0].Calls[0].NodeID = "sbx_test" }, false},
+		{"media", func(st *session.State) {
+			st.History[1].GetToolResult().Content = []*v1.ContentBlock{{Kind: &v1.ContentBlock_Media{Media: &v1.Media{Uri: "artifact://abc"}}}}
+		}, false},
+		{"mixed", func(st *session.State) {
+			st.History = append(st.History, &v1.Event{Envelope: &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_OTHER_SPEAKER}, Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: "run", Input: model.TextBlocks("来自旁听")}}})
+		}, false},
+		{"origin", func(st *session.State) {
+			st.CreatedEnvelope = &v1.EventEnvelope{Provenance: v1.Provenance_PROVENANCE_MODEL_RELAY}
+		}, false},
+		{"sensitive", func(st *session.State) {
+			st.CreatedEnvelope = &v1.EventEnvelope{DataLabels: []string{"sensitivity:health"}}
+		}, false},
+		{"destination", func(st *session.State) {
+			st.CreatedEnvelope = session.TaintEnvelope(st, policy.TaintContext{RestrictDestinations: true, Destinations: []string{"other"}})
+		}, false},
+		{"revoked", func(st *session.State) {
+			st.CreatedEnvelope = session.TaintEnvelope(st, policy.TaintContext{Sources: []policy.SourceRef{{Kind: "input", ID: "withdrawn"}}})
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &v1.ToolCall{CallId: "call", Capability: "pc__read_file"}
+			msg := &v1.AssistantMessage{RunId: "run", Model: "loop/plan", ToolCalls: []*v1.ToolCall{c}}
+			st := &session.State{SessionID: "session", Created: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u"},
+				Runs:    []*session.Run{{ID: "run", Calls: []*session.Call{{Call: c, StartedAttempts: []uint32{1}, NodeID: "pc", Done: true}}}},
+				History: []*v1.Event{{Payload: &v1.Event_AssistantMessage{AssistantMessage: msg}}, session.ExternalResult("run", "call", model.TextBlocks("结果"), false)},
+			}
+			tc.prepare(st)
+			before := len(st.History)
+			var checked bool
+			revocations := testCaptureRevocations(func(_ context.Context, bl, eu string, sources []summary.SourceVersion) (bool, string, error) {
+				checked = bl == "bl" && eu == "u" && len(sources) == 1 && sources[0].ID == "withdrawn"
+				return true, "withdrawn", nil
+			})
+			w := &Worker{st: st, cfg: Config{Loops: deviceResultLoops{}, Policy: &policy.Evaluator{Revocations: revocations}}}
+			err := w.authorizeLoopDisclosure(t.Context(), "plan", st.History)
+			if (err == nil) != tc.allow || err != nil && !errors.Is(err, policy.ErrDenied) {
+				t.Fatalf("披露结果 %v", err)
+			}
+			if tc.name == "revoked" && !checked {
+				t.Fatal("未核实权威撤回")
+			}
+			if len(st.History) != before || !st.SessionTaintContext().Untrusted() {
+				t.Fatal("修改了原始历史或来源标签")
 			}
 		})
 	}

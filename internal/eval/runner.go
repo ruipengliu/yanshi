@@ -88,6 +88,8 @@ type Config struct {
 	Progress func(caseName string, trial int, passed bool)
 	// Loops 把外部循环的名称接到正在运行的服务（URL）；AgentDef 指向未接上的循环的用例跳过（loops.go）。
 	Loops map[string]string
+	// LoopDeviceResults 是评测给各自营循环的设备结果授权，规则与生产登记相同。
+	LoopDeviceResults map[string][]string
 	// LoopEndpointAddr 是评测模型端点的监听地址，默认 DefaultLoopEndpointAddr；只在 Loops 非空时监听。
 	LoopEndpointAddr string
 
@@ -189,6 +191,14 @@ func (c *Config) defaults() {
 
 // Run 运行用例集，返回报告。单个用例出错（而非断言失败）时记为失败并继续。
 func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
+	for name, tools := range cfg.LoopDeviceResults {
+		if _, ok := cfg.Loops[name]; !ok {
+			return nil, fmt.Errorf("device results for unregistered loop %q", name)
+		}
+		if err := (extloop.Server{DeviceResults: tools}).ValidateDeviceResults(); err != nil {
+			return nil, err
+		}
+	}
 	cfg.defaults()
 	cfg.models = newModelLog(cfg.Model)
 	// 评测实例（Worker、沙箱控制器）只活到本次运行结束。存储在内存中，进程退出后没有 Janitor 回收沙箱，

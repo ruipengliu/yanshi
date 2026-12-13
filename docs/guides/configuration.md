@@ -70,6 +70,14 @@ Memory 向量检索由 `serve -embedding-model` 或 `YANSHI_EMBEDDING_MODEL` 配
 
 按 [ADR-0063](../adr/0063-loop-model-gateway-and-step-token.md) 区分新旧端点。登记只确定服务归属。向外部循环发送上下文前仍检查披露授权，设备结果等受限内容可能阻止下一步。只有已登记的 v1 兼容配置可使用共享的 `token_keys`。接入时运行 `make looptest-adapters`，参考 [Python 示例](../../sdk/python/README.md) 和 [启动校验](../../cmd/yanshi/loops.go)。
 
+若自营 v1 循环需要用设备结果继续决策，可由平台在该业务线的循环登记里逐项指定允许回传的设备工具。示例只适用于已确认结果适合共享的工具。
+
+```yaml
+device_results: [macbook__list_files, macbook__read_file]
+```
+
+只接受完整工具名。限该循环发起、有设备派发证据的前台文本结果。未登记、无法核实调用来源、混入其他不可信来源、带敏感标签或授权失效时仍拒绝。结果保留外部来源标记，设备调用本身仍须满足能力范围和审批要求。此配置不适用于 v2、MCP、沙箱与委托。
+
 ## 远程 MCP
 
 业务线在 `mcp/*.yaml` 中登记 MCP Server，与 AgentDef 一样是版本化的声明：

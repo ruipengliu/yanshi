@@ -74,7 +74,7 @@ func loopServers(cfg Config) []extloop.Server {
 	var out []extloop.Server
 	for name, url := range cfg.Loops {
 		for _, bl := range []string{BusinessLine, NoHealthBusinessLine} {
-			out = append(out, extloop.Server{Name: name, BusinessLine: bl, URL: url, TokenKeys: []extloop.TokenKey{cfg.loops.key}})
+			out = append(out, extloop.Server{Name: name, BusinessLine: bl, URL: url, DeviceResults: cfg.LoopDeviceResults[name], TokenKeys: []extloop.TokenKey{cfg.loops.key}})
 		}
 	}
 	return out

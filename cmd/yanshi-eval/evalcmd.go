@@ -37,7 +37,8 @@ func evalCmd(args []string) error {
 	fs := flag.NewFlagSet("eval", flag.ExitOnError)
 	suite := fs.String("suite", "evals", "评测用例目录")
 	agentDirs := fs.String("agents", "agents", "AgentDef 目录，多个目录以逗号分隔")
-	var loops commandconfig.Pairs
+	var loops, deviceResults commandconfig.Pairs
+	fs.Var(&deviceResults, "loop-device-results", "准许指定循环接收非敏感设备文本结果（循环名=工具名,工具名；每个循环单独指定）")
 	fs.Var(&loops, "loop", "把外部循环接到正在运行的服务（名称=URL，可重复；ADR-0063）。AgentDef 指向未接上的循环的用例跳过")
 	loopEndpoint := fs.String("loop-endpoint-addr", eval.DefaultLoopEndpointAddr,
 		"评测模型端点的监听地址：外部服务把模型的 base URL 配成 http://<地址>/v1/loop、以每步请求的 step_token 为 API key")
@@ -112,6 +113,10 @@ func evalCmd(args []string) error {
 			}
 			fmt.Fprintf(os.Stderr, "%s %s #%d\n", mark, name, trial+1)
 		}}
+	cfg.LoopDeviceResults = make(map[string][]string, len(deviceResults))
+	for name, list := range deviceResults {
+		cfg.LoopDeviceResults[name] = strings.Split(list, ",")
+	}
 	if err := sbx.Validate(); err != nil {
 		return err
 	}

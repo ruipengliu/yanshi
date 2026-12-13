@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,5 +157,67 @@ func TestLoopSuiteLoads(t *testing.T) {
 		if d.Loop == nil || len(d.Loop.Models) == 0 {
 			t.Fatalf("case %s: agent %s is not a loop agent with loop.models", c.Name, c.Agent)
 		}
+	}
+}
+
+// 走实际的外部循环、设备与披露检查。脚本第二步只能根据收到的设备结果作答。
+func TestExternalLoopDeviceResult(t *testing.T) {
+	var received atomic.Int32
+	loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var req v1.LoopStepRequest
+		if err := protojson.Unmarshal(b, &req); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		resp := &v1.LoopStepResponse{}
+		if req.Turn == 1 {
+			resp.ToolCalls = []*v1.ToolCall{{Capability: "macbook__read_file", ArgumentsJson: `{"path":"note.txt"}`}}
+		} else if results := req.GetPrevious().GetResults(); len(results) == 1 && !results[0].GetIsError() {
+			received.Add(1)
+			resp.Content = results[0].GetContent()
+		}
+		out, _ := protojson.Marshal(resp)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(out)
+	}))
+	defer loop.Close()
+	agents, err := agentdef.NewRegistry(&agentdef.Def{
+		Name: "looper", Version: "1", Loop: &agentdef.LoopRef{Server: "plan"},
+		Capabilities: []string{"device:*"}, Context: agentdef.Context{Scope: agentdef.ScopeRun},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		tools   []string
+		allowed bool
+	}{
+		{"default", nil, false},
+		{"other", []string{"macbook__write_file"}, false},
+		{"allowed", []string{"macbook__read_file"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			received.Store(0)
+			expect := Expect{Calls: []string{"macbook__read_file"}, Status: "failed"}
+			if tc.allowed {
+				expect.Status = "completed"
+				expect.ReplyContains = []string{"下周五"}
+			}
+			c := &Case{Name: "device", Agent: "looper", Trials: 1, Turns: []Turn{{Input: "读 note.txt", Expect: expect}}}
+			c.Setup.Device = &DeviceSetup{Label: "macbook", Files: map[string]string{"note.txt": "下周五"}}
+			rep, err := Run(t.Context(), Config{
+				Agents: agents, Model: model.NewGateway(), TurnTimeout: 3 * time.Second,
+				Loops: map[string]string{"plan": loop.URL}, LoopEndpointAddr: freeAddr(t),
+				LoopDeviceResults: map[string][]string{"plan": tc.tools},
+			}, []*Case{c})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Cases[0].Passed != 1 || (received.Load() == 1) != tc.allowed || received.Load() > 1 {
+				t.Fatalf("回传次数 %d，失败 %v", received.Load(), rep.Cases[0].Samples)
+			}
+		})
 	}
 }

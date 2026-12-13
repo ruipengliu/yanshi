@@ -24,4 +24,5 @@ for _ in $(seq 1 100); do
 	curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break
 	sleep 0.1
 done
-./bin/yanshi-eval eval -suite evals/loop -agents evals/loop/agents -loop "ref=http://127.0.0.1:$PORT" "$@"
+./bin/yanshi-eval eval -suite evals/loop -agents evals/loop/agents -loop "ref=http://127.0.0.1:$PORT" \
+    -loop-device-results "ref=macbook__list_files,macbook__read_file,macbook__write_file" "$@"

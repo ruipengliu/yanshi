@@ -294,3 +294,26 @@ func TestLoadDirExpandsLoopURL(t *testing.T) {
 		})
 	}
 }
+
+func TestDeviceResultsRegistration(t *testing.T) {
+	const base = "name: plan\nbusiness_line: bl\nurl: https://loop.example\n"
+	for _, invalid := range []string{"device_results: ['pc__*']", "device_results: [agent__work]", "device_results: [sandbox__work]", "device_results: [mcp_crm__work]", "device_results: [read_file]", "protocol: v2\ndevice_results: [pc__work]"} {
+		if _, err := parse([]byte(base+invalid), os.Getenv); err == nil {
+			t.Errorf("接受无效配置 %q", invalid)
+		}
+	}
+	s, err := parse([]byte(base+"device_results: [pc__read_file]"), os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewRegistry([]Server{s}, nil)
+	if len(registry.DeviceResults("other", "plan")) != 0 || len(registry.DeviceResults("bl", "other")) != 0 {
+		t.Fatal("授权跨登记生效")
+	}
+	s.DeviceResults[0] = "changed"
+	registry.Servers()[0].DeviceResults[0] = "changed"
+	registry.DeviceResults("bl", "plan")[0] = "changed"
+	if got := registry.DeviceResults("bl", "plan"); len(got) != 1 || got[0] != "pc__read_file" {
+		t.Fatalf("登记被更改 %q", got)
+	}
+}
