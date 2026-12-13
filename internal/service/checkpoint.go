@@ -12,7 +12,7 @@ import (
 )
 
 // 统一检查点（ADR-0062）：所有写进日志的入口按同一顺序检查——拒绝平台专属内容、去重、
-// 规范化、内容安全、准入与配额，最后经 session.Store.Update 决定并追加。每个入口按自己的语义组合下面的步骤；
+// 规范化、内容安全，再经 session.Store.Update 决定是否开启新 Run、检查准入与配额并追加。每个入口按自己的语义组合下面的步骤；
 // 新的入口复用它们，而不是再写一遍。
 
 // rejectPlatformOnly 拒绝客户端提交中只能由平台写入的内容块：后台调用的了结（ADR-0035）会被当作设备的结果送给模型；
@@ -75,24 +75,23 @@ func checkInputID(inputID string) error {
 	return nil
 }
 
-// checkSubmitInput 共用输入审核与新 Run 的准入、配额；插话的配额由下一次模型调用检查。
-func (s *Service) checkSubmitInput(ctx context.Context, st *session.State, input []*v1.ContentBlock, admission bool) error {
-	if err := s.moderateInput(ctx, st, input); err != nil {
-		return err
+// newRunEvents 只在决定开启新 Run 的那次重算中检查准入和配额。插话在冲突后可能变成新 Run。
+// 重答与普通输入都在同一批事件中切换已撤回的版本。
+func (s *Service) newRunEvents(ctx context.Context, st *session.State, request *v1.RunRequested, admission bool) ([]*v1.Event, error) {
+	if err := s.admitRun(ctx, st, admission); err != nil {
+		return nil, err
 	}
-	if st.Active() == nil {
-		return s.admitRun(ctx, st, admission)
+	if request.GetRedoOf() != "" {
+		// 补齐所读前缀，旧 Run 的交互必须与本次重答一起失效。
+		if _, err := s.lookupInteraction(ctx, st, ""); err != nil {
+			return nil, err
+		}
 	}
-	return nil
-}
-
-// newRunEvents 使普通输入与重答共用撤回版本切换，切换与新 Run 一起提交。
-func (s *Service) newRunEvents(st *session.State, request *v1.RunRequested) []*v1.Event {
 	request.RunId = "run_" + s.Store.IDs()
 	var events []*v1.Event
 	if to, ok := s.Agents.Replacement(st.Agent); ok {
 		events = append(events, &v1.Event{Payload: &v1.Event_AgentSwitched{AgentSwitched: &v1.AgentSwitched{
 			From: st.Agent, To: to, Reason: "withdrawn"}}})
 	}
-	return append(events, &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: request}})
+	return append(events, &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: request}}), nil
 }

@@ -270,7 +270,7 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 			input = WithDevice(input, d, false)
 		}
 	}
-	if err := s.checkSubmitInput(ctx, st, input, !delegated); err != nil {
+	if err := s.moderateInput(ctx, st, input); err != nil {
 		return nil, err
 	}
 	var res *SubmitResult
@@ -336,7 +336,11 @@ func (s *Service) submitInput(ctx context.Context, sessionID, inputID, fromCall 
 			}
 		} else {
 			request := &v1.RunRequested{Input: input, InputId: inputID, FromCall: fromCall}
-			events = append(events, s.newRunEvents(st, request)...)
+			next, err := s.newRunEvents(ctx, st, request, !delegated)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			events = append(events, next...)
 			res.RunID = request.GetRunId()
 		}
 		if callFact != nil || s.Policy != nil && s.Policy.Revocations != nil {

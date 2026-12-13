@@ -44,15 +44,14 @@ func (s *Service) Redo(ctx context.Context, sessionID, inputID, expectedRunID st
 			}
 		}
 		// 审核位于 service 而非 RunRequested 的统一 Apply；重答仍复用该检查点，且不再次规范化原输入。
-		if err := s.checkSubmitInput(ctx, st, input, true); err != nil {
-			return session.Decision{}, err
-		}
-		// 每次重算都补齐所读前缀，旧 Run 的交互必须随本次 Redo 一起失效。
-		if _, err := s.lookupInteraction(ctx, st, ""); err != nil {
+		if err := s.moderateInput(ctx, st, input); err != nil {
 			return session.Decision{}, err
 		}
 		request := &v1.RunRequested{InputId: inputID, Input: input, RedoOf: expectedRunID}
-		events := s.newRunEvents(st, request)
+		events, err := s.newRunEvents(ctx, st, request, true)
+		if err != nil {
+			return session.Decision{}, err
+		}
 		res = &SubmitResult{RunID: request.GetRunId()}
 		prev = lastRunAt(st)
 		return session.Decision{Events: events, Wake: true}, nil

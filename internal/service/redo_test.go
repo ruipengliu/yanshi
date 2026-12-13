@@ -22,14 +22,14 @@ import (
 	"yanshi/internal/workqueue"
 )
 
-type redoWaking struct {
+type hookedWaking struct {
 	eventlog.WakingLog
 	before func()
 	lose   bool
 	calls  int
 }
 
-func (w *redoWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+func (w *hookedWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
 	if hook := w.before; hook != nil {
 		w.before = nil
 		hook()
@@ -80,7 +80,7 @@ func redoFixture(t *testing.T, withCard bool) (*service.Service, string, string,
 
 func TestRedoLostResponseAndDuplicateAfterClose(t *testing.T) {
 	s, sid, original, _ := redoFixture(t, false)
-	w := &redoWaking{WakingLog: s.Store.Waking, lose: true}
+	w := &hookedWaking{WakingLog: s.Store.Waking, lose: true}
 	s.Store.Waking = w
 	if _, err := s.Redo(t.Context(), sid, "redo-id", original); err == nil {
 		t.Fatal("expected lost response")
@@ -185,7 +185,7 @@ func TestRedoRechecksEveryDecision(t *testing.T) {
 				}
 			}
 			var winner *service.SubmitResult
-			w := &redoWaking{WakingLog: s.Store.Waking}
+			w := &hookedWaking{WakingLog: s.Store.Waking}
 			w.before = func() {
 				var err error
 				switch competitor {
@@ -246,7 +246,7 @@ func TestRedoRechecksEveryDecision(t *testing.T) {
 func TestInputRacingRedoBecomesSteer(t *testing.T) {
 	s, sid, original, _ := redoFixture(t, false)
 	var winner *service.SubmitResult
-	w := &redoWaking{WakingLog: s.Store.Waking}
+	w := &hookedWaking{WakingLog: s.Store.Waking}
 	w.before = func() {
 		var err error
 		winner, err = s.Redo(t.Context(), sid, "redo", original)
@@ -275,7 +275,7 @@ func TestRedoInvalidatesCardActionsOnBothLookupPaths(t *testing.T) {
 					}
 				}
 				if race {
-					s.Store.Waking = &redoWaking{WakingLog: s.Store.Waking, before: redo}
+					s.Store.Waking = &hookedWaking{WakingLog: s.Store.Waking, before: redo}
 				} else {
 					redo()
 				}
