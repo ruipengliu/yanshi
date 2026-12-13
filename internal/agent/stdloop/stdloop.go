@@ -14,7 +14,6 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/capability/capname"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
 	"yanshi/sdk/go/orchestrator"
@@ -57,11 +56,14 @@ func (l Loop) PrepareExecution(ctx context.Context, step decisionstep.Step) (dec
 }
 
 func (l Loop) DecideExecution(ctx context.Context, step decisionstep.Step, plan decisionstep.Plan, onDelta func(model.Delta)) (*decisionstep.Result, error) {
+	return l.decide(ctx, step, plan, memoryIntent(step, plan.Request), onDelta)
+}
+
+func (l Loop) decide(ctx context.Context, step decisionstep.Step, plan decisionstep.Plan, policy memoryPolicy, onDelta func(model.Delta)) (*decisionstep.Result, error) {
 	provider := l.provider(step)
 	if provider == nil || plan.Request == nil || !slices.Contains(step.Request.GetAllowedModels(), plan.Request.Model) {
 		return nil, errors.New("standard loop model is not configured or allowed")
 	}
-	policy := memoryIntent(step, plan.Request)
 	if policy.refuse {
 		return &decisionstep.Result{Response: &model.Response{Content: model.TextBlocks("证件或账户号码属于敏感个人信息，我不能保存，也不会在以后自动使用。请在办理业务时通过官方渠道直接填写。"), FinishReason: "stop"}, Proposal: newProposal(step.Request, false)}, nil
 	}
@@ -70,7 +72,7 @@ func (l Loop) DecideExecution(ctx context.Context, step decisionstep.Step, plan 
 	if policy.restrict() && onDelta != nil {
 		stream = func(model.Delta) {}
 	}
-	response, err := provider.Generate(ctx, plan.Request, stream)
+	response, err := provider.Generate(ctx, policy.modelRequest(plan.Request), stream)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +171,7 @@ func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Prop
 		return nil, errors.New("standard loop snapshot reader is unavailable")
 	}
 	if len(req.GetExactSnapshot()) != 0 || req.GetBizStateVersion() != "" {
-		if req.GetBizStateVersion() != snapshotVersion || proto.Unmarshal(req.GetExactSnapshot(), checkpoint) != nil {
+		if (req.GetBizStateVersion() != snapshotVersion && req.GetBizStateVersion() != memorySnapshotVersion) || proto.Unmarshal(req.GetExactSnapshot(), checkpoint) != nil {
 			return nil, errors.New("invalid standard loop snapshot")
 		}
 	}
@@ -189,22 +191,9 @@ func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Prop
 	if err := l.applyValidSummary(ctx, &step); err != nil {
 		return nil, err
 	}
-	// 原生执行后续的 NewFacts 从消费水位开始，检查点中的转录无法重建原始事件序号。
-	if slices.ContainsFunc(req.GetCapabilities(), func(c *v1.CapabilitySummary) bool {
-		return c.GetCapabilityId() == capname.MemorySaveCapability
-	}) {
-		step.SourceRunID = checkpoint.GetRunId()
-		for _, f := range req.GetNewFacts() {
-			if started := f.GetExecutionStarted(); step.SourceRunID == "" && started.GetExecId() == req.GetExecId() {
-				step.SourceRunID = started.GetRunId()
-			}
-			if parent := f.GetSessionCreated().GetParent(); parent != nil {
-				step.DelegatedInputID = "delegate_" + parent.GetCallId()
-			}
-		}
-		if err := json.Unmarshal(checkpoint.GetState(), &step.SourceTexts); err != nil {
-			step.SourceTexts = nil
-		}
+	prior, err := restoreMemory(&step, req, checkpoint)
+	if err != nil {
+		return nil, err
 	}
 	plan, err := l.PrepareExecution(ctx, step)
 	if err != nil {
@@ -213,7 +202,10 @@ func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Prop
 	if plan.CompactThrough > 0 {
 		return l.summarize(ctx, req, step, plan)
 	}
-	result, err := l.DecideExecution(ctx, step, plan, nil)
+	policy := memoryIntent(step, plan.Request)
+	policy.hideSave = policy.hideSave || prior.HideSave
+	policy.declined = policy.declined || prior.Declined
+	result, err := l.decide(ctx, step, plan, policy, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +213,11 @@ func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Prop
 	if step.Compaction != nil {
 		messages = messages[1:]
 	}
-	return wireProposal(req, messages, result, step.SourceRunID, sourceTexts(step), snapshotVersion)
+	version, state, err := policy.checkpoint(step, len(result.Response.ToolCalls) != 0)
+	if err != nil {
+		return nil, err
+	}
+	return wireProposal(req, messages, result, step.SourceRunID, state, version)
 }
 
 // EncodeDecision 使本地决策与独立入口共享同一份输出绑定和序列化规则。
@@ -234,7 +230,7 @@ func (Loop) EncodeDecision(req *v1.DecideRequest, _ decisionstep.Plan, resp *mod
 	return wireProposal(req, nil, &decisionstep.Result{Response: resp, Proposal: newProposal(req, len(resp.ToolCalls) > 0)}, "", nil, version)
 }
 
-func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decisionstep.Result, sourceRunID string, sources []decisionstep.SourceText, version string) (*v1.Proposal, error) {
+func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decisionstep.Result, sourceRunID string, state []byte, version string) (*v1.Proposal, error) {
 	p := result.Proposal
 	p.BizStateVersion = version
 	if len(result.Response.Content) > 0 {
@@ -257,13 +253,7 @@ func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decis
 	if p.GetControl().GetKind() == v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
 		return p, nil
 	}
-	checkpoint := &v1.LoopStepRequest{StateVersion: p.GetProposalId()}
-	if sourceRunID != "" {
-		checkpoint.RunId = sourceRunID
-		if len(sources) != 0 {
-			checkpoint.State, _ = json.Marshal(sources)
-		}
-	}
+	checkpoint := &v1.LoopStepRequest{StateVersion: p.GetProposalId(), RunId: sourceRunID, State: state}
 	for _, m := range messages {
 		checkpoint.Messages = append(checkpoint.Messages, &v1.LoopMessage{
 			Role: string(m.Role), Content: m.Content, ToolCalls: m.ToolCalls, ToolCallId: m.ToolCallID,

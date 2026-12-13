@@ -266,3 +266,37 @@ func TestMemoryAcrossSessions(t *testing.T) {
 		t.Fatalf("the reading session should be unaffected: %d", code)
 	}
 }
+
+// 脚本模型在初答和重答中都提议保存。直接检查用户可见的记忆，避免仅凭回复或重答资格推测是否写入。
+func TestDeclinedMemoryIsNotStoredOnRedo(t *testing.T) {
+	e := &env{t: t, srv: instance(t, memStores(), 2, true)}
+	sid := e.newSession()
+	const save = `call memory_save {"category":"preference","content":"我喜欢热茶"}`
+	checkCount := func(want int) {
+		t.Helper()
+		var result struct{ Memories []json.RawMessage }
+		if code := e.do(http.MethodGet, "/v1/memories", nil, &result); code != http.StatusOK || len(result.Memories) != want {
+			t.Fatalf("GET memories status %d, got %d memories, want %d", code, len(result.Memories), want)
+		}
+	}
+
+	e.run(sid, "我喜欢热茶，只给建议，不保存任何信息。\n"+save)
+	checkCount(0)
+	var v sessionView
+	if code := e.do(http.MethodGet, "/v1/sessions/"+sid, nil, &v); code != http.StatusOK || len(v.Runs) != 1 {
+		t.Fatalf("session status %d, runs %d", code, len(v.Runs))
+	}
+	old := v.Runs[0].RunID
+	body := map[string]any{"redo": true, "expected_run_id": old}
+	if code := e.do(http.MethodPost, "/v1/sessions/"+sid+"/inputs", body, nil); code != http.StatusAccepted {
+		t.Fatalf("redo status %d", code)
+	}
+	e.until(sid, func(v sessionView) bool {
+		status, ok := lastRun(v)
+		return ok && status == "completed" && v.Runs[len(v.Runs)-1].RunID != old
+	})
+	checkCount(0)
+
+	e.run(sid, "这次请记住我喜欢热茶。\n"+save)
+	checkCount(1)
+}

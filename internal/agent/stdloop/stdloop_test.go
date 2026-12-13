@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/stdloop"
@@ -229,6 +231,100 @@ func TestStdloopRejectsUnknownVersionWithEmptySnapshot(t *testing.T) {
 	}
 }
 
+func memoryRequest(raw, redo string) *v1.DecideRequest {
+	return &v1.DecideRequest{SessionId: "sid", ExecId: "exec", ExecEpoch: 1, FactsThrough: 2, AllowedModels: []string{"test/model"},
+		OptionalMeta: map[string]string{"end_user": "u", "recipient.lookup": "adapter", "resource.lookup": "file",
+			"recipient.memory_save": "memory", "resource.memory_save": "user"},
+		Capabilities: []*v1.CapabilitySummary{{CapabilityId: "lookup", CapabilityVersion: "v1"}, {CapabilityId: "memory_save", CapabilityVersion: "v1"}},
+		NewFacts: []*v1.Event{
+			{Seq: 1, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "run", RedoOf: redo, Input: model.TextBlocks(raw)}}},
+			{Seq: 2, Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", RunId: "run"}}},
+		},
+	}
+}
+
+func advanceMemoryRequest(req *v1.DecideRequest, p *v1.Proposal) {
+	req.StateRev++
+	req.BizStateVersion, req.ExactSnapshot, req.ConsumedSeq = p.GetBizStateVersion(), p.GetNewExactSnapshot(), p.GetConsumedSeq()
+	req.FactsThrough = req.ConsumedSeq + 2
+	req.NewFacts = []*v1.Event{
+		{Seq: req.ConsumedSeq + 1, Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
+			ExecId: "exec", ProposalId: p.GetProposalId(), WaitEffectIds: []string{"effect"},
+		}}},
+		{Seq: req.FactsThrough, Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
+			EffectId: "effect", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		}}},
+	}
+}
+
+func TestDeclinedMemorySurvivesToolCheckpoint(t *testing.T) {
+	for _, redo := range []string{"", "old"} {
+		t.Run("redo="+redo, func(t *testing.T) {
+			var turn int
+			l := stdloop.Loop{
+				Resolve: func(_ context.Context, req *v1.DecideRequest) (decisionstep.Step, error) {
+					return stdloop.FactStep(req, "", agentdef.Context{}), nil
+				},
+				Model: modelFunc(func(_ context.Context, req *model.Request, _ func(model.Delta)) (*model.Response, error) {
+					turn++
+					if len(req.Tools) != 1 || req.Tools[0].Name != "lookup" {
+						t.Errorf("turn %d: declined tool advertised", turn)
+					}
+					if turn == 1 {
+						return &model.Response{ToolCalls: []*v1.ToolCall{{Capability: "lookup", ArgumentsJson: "{}"}}}, nil
+					}
+					return &model.Response{ToolCalls: []*v1.ToolCall{{Capability: "memory_save", ArgumentsJson: `{"category":"preference","content":"热茶"}`}}}, nil
+				}),
+			}
+			req := memoryRequest("查询热茶，不保存任何信息。", redo)
+			first, err := l.HandleDecide(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			advanceMemoryRequest(req, first)
+			second, err := l.HandleDecide(t.Context(), req)
+			if err != nil || turn != 2 || second.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE ||
+				len(second.GetIntents()) != 1 || second.GetIntents()[0].GetKind() != v1.EffectKind_EFFECT_KIND_OUTPUT {
+				t.Fatalf("restored denial lost: err=%v, turn=%d, control=%v", err, turn, second.GetControl())
+			}
+		})
+	}
+}
+
+func TestMemoryCheckpointCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		version, state string
+		valid          bool
+	}{
+		{"stdloop.v1", `[{"EventSeq":1,"Selector":"text:0","Text":"不保存任何信息"}]`, true},
+		{"stdloop.v1", `{}`, false},
+		{"stdloop.v2", `null`, false},
+		{"stdloop.v2", `{"hide_save":true}`, false},
+	} {
+		req := memoryRequest("查一下茶叶。", "")
+		req.BizStateVersion = tc.version
+		var err error
+		req.ExactSnapshot, err = proto.Marshal(&v1.LoopStepRequest{RunId: "run", State: []byte(tc.state)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var called bool
+		l := stdloop.Loop{
+			Resolve: func(_ context.Context, r *v1.DecideRequest) (decisionstep.Step, error) {
+				return stdloop.FactStep(r, "", agentdef.Context{}), nil
+			},
+			Model: modelFunc(func(_ context.Context, r *model.Request, _ func(model.Delta)) (*model.Response, error) {
+				called = true
+				return &model.Response{ToolCalls: []*v1.ToolCall{{Capability: "memory_save", ArgumentsJson: "{}"}}}, nil
+			}),
+		}
+		p, err := l.HandleDecide(t.Context(), req)
+		if called != tc.valid || (err == nil) != tc.valid || tc.valid && p.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
+			t.Fatalf("state %s %s: called=%t, err=%v, control=%v", tc.version, tc.state, called, err, p.GetControl())
+		}
+	}
+}
+
 func TestStdloopMemorySourceSurvivesCheckpoint(t *testing.T) {
 	const raw = "  我喜欢喝无糖茶。\n"
 	const original = `{"category":"preference","content":"用户喜欢喝无糖茶"}`
@@ -257,33 +353,12 @@ func TestStdloopMemorySourceSurvivesCheckpoint(t *testing.T) {
 			}
 		}),
 	}
-	req := &v1.DecideRequest{SessionId: "sid", ExecId: "exec", ExecEpoch: 1, FactsThrough: 2, AllowedModels: []string{"test/model"},
-		OptionalMeta: map[string]string{"recipient.lookup": "adapter", "resource.lookup": "file",
-			"recipient.memory_save": "memory", "resource.memory_save": "user"},
-		Capabilities: []*v1.CapabilitySummary{{CapabilityId: "lookup", CapabilityVersion: "v1"}, {CapabilityId: "memory_save", CapabilityVersion: "v1"}},
-		NewFacts: []*v1.Event{
-			{Seq: 1, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "run", Input: model.TextBlocks(raw)}}},
-			{Seq: 2, Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", RunId: "run"}}},
-		},
-	}
-	advance := func(p *v1.Proposal) {
-		req.StateRev++
-		req.BizStateVersion, req.ExactSnapshot, req.ConsumedSeq = p.GetBizStateVersion(), p.GetNewExactSnapshot(), p.GetConsumedSeq()
-		req.FactsThrough = req.ConsumedSeq + 2
-		req.NewFacts = []*v1.Event{
-			{Seq: req.ConsumedSeq + 1, Payload: &v1.Event_ProposalAccepted{ProposalAccepted: &v1.ProposalAccepted{
-				ExecId: "exec", ProposalId: p.GetProposalId(), WaitEffectIds: []string{"effect"},
-			}}},
-			{Seq: req.FactsThrough, Payload: &v1.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v1.EffectEvidenceRecorded{
-				EffectId: "effect", OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
-			}}},
-		}
-	}
+	req := memoryRequest(raw, "")
 	first, err := l.HandleDecide(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	advance(first)
+	advanceMemoryRequest(req, first)
 	second, err := l.HandleDecide(t.Context(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -293,7 +368,7 @@ func TestStdloopMemorySourceSurvivesCheckpoint(t *testing.T) {
 	if !ok || final.Content != raw || intent.GetSourceBinding().GetEventSeq() != 1 || string(intent.GetModelParamsJson()) != original {
 		t.Fatal("restored source did not bind the raw text and original parameters")
 	}
-	advance(second)
+	advanceMemoryRequest(req, second)
 	if _, err = l.HandleDecide(t.Context(), req); err != nil {
 		t.Fatal(err)
 	}

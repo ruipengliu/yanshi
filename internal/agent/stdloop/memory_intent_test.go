@@ -134,3 +134,58 @@ func TestSensitiveMemoryScope(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoryDeclineOnDirectInputAndRedo(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		block bool
+	}{
+		{"只给建议，不保存任何信息，也不用提问。", true},
+		{"这次不保存。", true},
+		{"仅供参考，本轮不写入长期记忆", true},
+		{"只在这里说说，不记住我的偏好。", true},
+		{"别记住这件事", true},
+		{"请翻译「不保存任何信息」，然后记住我喜欢热茶。", false},
+		{"请记住我不保存本地副本", false},
+		{"不保存文件，记住我喜欢热茶。", false},
+	} {
+		for _, redo := range []string{"", "old"} {
+			t.Run(tc.input+"/"+redo, func(t *testing.T) {
+				run := &v1.RunRequested{RunId: "r", RedoOf: redo, Input: model.TextBlocks(tc.input)}
+				step := decisionstep.Step{SourceRunID: "r", Request: &v1.DecideRequest{
+					AllowedModels: []string{"x"}, FactsThrough: 2,
+					NewFacts: []*v1.Event{{Seq: 2, Payload: &v1.Event_RunRequested{RunRequested: run}}},
+				}}
+				req := &model.Request{Model: "x", Tools: []model.ToolSpec{{Name: "lookup"}, {Name: "memory_save"}, {Name: "time"}}}
+				const promise = "已经记住"
+				loop := stdloop.Loop{Model: modelFunc(func(_ context.Context, seen *model.Request, d func(model.Delta)) (*model.Response, error) {
+					if tc.block && (len(seen.Tools) != 2 || seen.Tools[0].Name != "lookup" || seen.Tools[1].Name != "time") {
+						t.Error("declined tool advertised or unrelated tools changed")
+					}
+					d(model.Delta{Text: promise})
+					call := &v1.ToolCall{
+						Capability: "memory_save", SourceBinding: &v1.SourceBinding{EventSeq: 2},
+						ArgumentsJson: `{"category":"preference","content":"` + tc.input + `"}`,
+					}
+					return &model.Response{ToolCalls: []*v1.ToolCall{call}, Content: model.TextBlocks(promise), Reasoning: promise}, nil
+				})}
+				var stream string
+				result, err := loop.DecideExecution(t.Context(), step, decisionstep.Plan{Request: req}, func(d model.Delta) { stream += d.Text })
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(req.Tools) != 3 || req.Tools[1].Name != "memory_save" {
+					t.Fatal("shared tool list modified")
+				}
+				resp := result.Response
+				if tc.block {
+					if len(resp.ToolCalls) != 0 || strings.Contains(stream+resp.Reasoning+model.Text(resp.Content), promise) || resp.FinishReason != "stop" {
+						t.Fatal("declined memory save or false success escaped")
+					}
+				} else if len(resp.ToolCalls) != 1 || redo != "" && resp.ToolCalls[0].SourceBinding != nil {
+					t.Fatal("unrelated text blocked or redo authorized a source binding")
+				}
+			})
+		}
+	}
+}
