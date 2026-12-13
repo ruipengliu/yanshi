@@ -32,7 +32,7 @@ type Gateway struct {
 	PingInterval time.Duration
 	// MaxHandshakes 是同时进行的接入握手（读 Hello、鉴权、登记 Node）上限，默认 128；HandshakeWait 是排队的上限，
 	// 默认 2 秒，超过时以 503 拒绝，Retry-After 为带抖动的 2～10 秒。网关滚动重启时成批的连接同时重连，而登记 Node
-	// 是一次数据库事务：不限制时重连风暴会压垮数据库（延展性评审 §4.5）。
+	// 是一次数据库事务：不限制时重连风暴会压垮数据库。
 	MaxHandshakes int
 	HandshakeWait time.Duration
 

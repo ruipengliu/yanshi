@@ -24,7 +24,7 @@ type WakingStores struct {
 	Interactions interaction.Store
 }
 
-// RunWaking 是 eventlog.WakingLog 的组合套件（延展性评审 §8.2）：追加与入队同时生效或同时不生效，
+// RunWaking 是 eventlog.WakingLog 的组合套件：追加与入队同时生效或同时不生效，
 // 并与认领、挂起、释放、删除正确交错。每个用例获得全新的存储与虚拟时钟。
 func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingStores) {
 	ctx := context.Background()

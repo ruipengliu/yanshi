@@ -43,7 +43,7 @@ type SessionSnapshot struct {
 	CallIds []string `protobuf:"bytes,10,rep,name=call_ids,json=callIds,proto3" json:"call_ids,omitempty"`
 	// Session 当前使用的 AgentDef 版本（SessionCreated 固定，AgentSwitched 改变）。
 	Agent *AgentRef `protobuf:"bytes,11,opt,name=agent,proto3" json:"agent,omitempty"`
-	// 最近的输入 ID 及其结果，用于去重（session.MaxRecentInputs）。
+	// 仅保留近期输入供诊断。普通输入去重依赖持久接受索引（ADR-0077）。
 	Inputs []*InputSnapshot `protobuf:"bytes,12,rep,name=inputs,proto3" json:"inputs,omitempty"`
 	// 进行中的 Call；没有时为空。
 	ActiveCall *ActiveCallSnapshot `protobuf:"bytes,13,opt,name=active_call,json=activeCall,proto3" json:"active_call,omitempty"`

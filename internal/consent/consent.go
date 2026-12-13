@@ -1,4 +1,4 @@
-// Package consent 保存业务线登记的 EndUser 单独同意（ADR-0022 修订）：处理某类敏感个人信息之前，业务线在自己的产品中
+// Package consent 保存业务线登记的 EndUser 单独同意（ADR-0022）：处理某类敏感个人信息之前，业务线在自己的产品中
 // 取得用户同意，再经 API 登记；撤回时删除登记。
 package consent
 

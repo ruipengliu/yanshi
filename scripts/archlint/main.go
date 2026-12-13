@@ -1,4 +1,4 @@
-// archlint 检查 Go 包的分层依赖边界，规则见内核与业务线架构 §8.1。
+// archlint 检查 Go 包的分层依赖边界，依赖方向见 ADR-0072、ADR-0073。
 package main
 
 import (

@@ -361,7 +361,7 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		w.drop()
 		w.lease, w.renewed = l, w.now()
 	} else if w.now().Sub(w.renewed) >= w.cfg.LeaseTTL/3 {
-		// 距上次续约不足 TTL/3 时租约必然仍有效，跳过续约以减少每步的数据库往返（m2-scale-test）。
+		// 距上次续约不足 TTL/3 时租约必然仍有效，跳过续约以减少每步的数据库往返。
 		if err := w.cfg.Queue.Renew(ctx, w.lease, w.cfg.LeaseTTL); err != nil {
 			w.drop()
 			if errors.Is(err, workqueue.ErrLeaseLost) {

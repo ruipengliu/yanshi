@@ -4,9 +4,10 @@
 
 // 外部循环的一步（ADR-0041、ADR-0062）：业务线登记的服务替代内置循环中"调用模型"的那一步。
 // 平台以 HTTP POST 发送 LoopStepRequest 的 JSON（protojson），外部服务回答 LoopStepResponse 的 JSON；
-// 响应的 Content-Type 为 application/x-ndjson 时逐行给出 LoopStreamLine，最后一行必须是 response（ADR-0056 Q7）。
+// 响应的 Content-Type 为 application/x-ndjson 时逐行给出 LoopStreamLine，最后一行必须是 response（ADR-0056）。
 // JSON 按 protojson 的规则：字段名为 lowerCamelCase（解析时也接受原名），bytes 为 base64，64 位整数为字符串；
-// 平台发出的请求含零值字段，回答中未知的字段被忽略。语义刻意与 AG-UI 1.0 对齐，对应关系见 ADR-0062。
+// 平台发出的请求含零值字段。v1 解析器忽略未知字段，扩展字段只能表达可选信息。
+// 强制约束须经显式协商，不能依赖 v1 解析器识别（ADR-0062、ADR-0073）。
 // 修改须保持向后兼容（buf breaking）。
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
@@ -102,8 +103,8 @@ export type LoopStepRequest = Message<"yanshi.v1.LoopStepRequest"> & {
   previous?: LoopPreviousStep | undefined;
 
   /**
-   * 步令牌（ADR-0063 第 2 条）：平台以这个循环登记的 HMAC 密钥签发的 JWT（HS256，头中带 kid），有效期与这一步的时限相同。
-   * 外部服务把它当作 API key 调用内核的模型端点；也可以用同一把密钥验证，转交给业务线自己的接口。
+   * 已登记 v1 端点的步令牌（ADR-0063）：平台以这个循环登记的 HMAC 密钥签发的 JWT（HS256，头中带 kid），有效期与这一步的时限相同。
+   * 仅用于本步获准的 v1 调用，不授予 v2 网关访问权或高危操作权限。
    * 登记没有配置密钥时为空。令牌只在这一步有效，不要保存或在之后的步中复用。
    *
    * @generated from field: string step_token = 13;
@@ -274,7 +275,7 @@ export type LoopStepResponse = Message<"yanshi.v1.LoopStepResponse"> & {
 
   /**
    * 外部服务给自己的不透明状态（解码后至多 64 KiB）与版本，随这一步的 AssistantMessage 写入日志，
-   * 同一 Run 的下一步原样带回；不交给模型，也不发给客户端（ADR-0062 第 2 条、ADR-0056 第 7 条）。
+   * 同一 Run 的下一步原样带回；不交给模型，也不发给客户端（ADR-0062 第 2 条）。
    *
    * @generated from field: bytes state = 3;
    */
@@ -293,7 +294,7 @@ export type LoopStepResponse = Message<"yanshi.v1.LoopStepResponse"> & {
   reasoning: string;
 
   /**
-   * 外部服务自己调用模型的用量（ADR-0056 Q6）：费用为 0、不计入配额，只用于报表；报表能按 Kind 分开之前平台不记录它。
+   * 外部服务自报的用量不计入平台报表或配额。经平台模型端点的调用独立计量（ADR-0062、ADR-0063）。
    *
    * @generated from field: repeated yanshi.v1.LoopReportedUsage reported_usage = 6;
    */
@@ -346,7 +347,7 @@ export type LoopStreamLine = Message<"yanshi.v1.LoopStreamLine"> & {
     case: "delta";
   } | {
     /**
-     * 最后一行：完整的回答。缺少它时这一步失败（ADR-0056 Q7）。
+     * 最后一行：完整的回答。缺少它时这一步失败（ADR-0056）。
      *
      * @generated from field: yanshi.v1.LoopStepResponse response = 2;
      */

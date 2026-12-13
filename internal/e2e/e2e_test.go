@@ -1,4 +1,4 @@
-// Package e2e 在真实 HTTP/WebSocket 传输上验证 M1 的端到端流程：
+// Package e2e 在真实 HTTP/WebSocket 传输上验证端到端流程。
 // 设备离线时 Run 挂起、设备上线后恢复，以及高风险调用的审批。
 package e2e
 

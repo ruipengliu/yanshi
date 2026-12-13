@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Q81：同机、同一固定问答到达计划；只验收并发瓶颈且 RPS 不受限的负载。
+# 同机、同一固定问答到达计划，只验收并发瓶颈且 RPS 不受限的负载。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${YANSHI_BENCH_TTFT:-} != 1 ]]; then

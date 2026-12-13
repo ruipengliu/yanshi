@@ -154,7 +154,7 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 		t.Fatal(err)
 	}
 	mems := memorycompat.New(&kernelmemory.Authority{Store: memory.NewMemStore(), Grants: memory.NewMemGrants(), Clock: clk, IDs: ids.Random()}, &memory.Service{Clock: clk})
-	// demo 开启了健康信息；EndUser 的同意经 /consents 登记（ADR-0022 修订），闸门与 app.NewCore 的组合相同。
+	// demo 开启了健康信息；EndUser 的同意经 /consents 登记（ADR-0022），闸门与 app.NewCore 的组合相同。
 	svc.HealthEnabled = func(bl string) bool { return bl == "demo" }
 	svc.ConsentEnabled = func(bl string, kind consent.Kind) bool {
 		return kind != memory.HealthConsent || svc.HealthEnabled(bl)

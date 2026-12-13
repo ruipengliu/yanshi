@@ -69,7 +69,7 @@ AgentDef 的 `model` 选择提供商与模型。`serve -agents` 可加载多个 
 
 ## HTTP API
 
-接口见 [HTTP API 包注释](internal/httpapi/httpapi.go)。使用默认的本地服务，先创建 Session。
+接口见 [HTTP 路由](internal/httpapi/httpapi.go)，授权与重试见[接入指南](docs/guides/api.md)。使用默认的本地服务，先创建 Session。
 
 ```sh
 curl -fsS http://127.0.0.1:8080/v1/sessions -H 'Content-Type: application/json' \
@@ -94,11 +94,11 @@ curl -fsSN "http://127.0.0.1:8080/v1/sessions/$SID/stream" # SSE，支持 Last-E
 
 ## AgentDef 灰度
 
-`agents/releases.yaml` 声明每个 Agent 的稳定版本、灰度版本与比例、撤回的版本，`serve` 每 10 秒重新加载（[接入指南](docs/guides/configuration.md)）。新版本先评测：`make eval EVAL_FLAGS="-sandbox docker -agent-version 2"`；按版本比较：指标的 `agent` 标签与 `GET /v1/usage?group_by=agent`。
+各定义目录中的 `releases.yaml` 声明稳定版、灰度范围和撤回版本。多目录配置整组校验通过后才生效。新版本先[评测](docs/guides/evaluation.md)，再按[发布配置](docs/guides/configuration.md)灰度。
 
 ## 压测与指标
 
-`scripts/bench.sh` 在全新数据库上启动多个进程并压测（见[设计与结果](docs/operations/benchmarks.md)），例如 `POOL=20 P=4 W=32 S=256 scripts/bench.sh`。Prometheus 指标在内部监听地址（`-peer-addr`）的 `/metrics` 上。
+`scripts/bench.sh` 在全新数据库上启动多个进程并压测（见[压测方法与实测记录](docs/operations/benchmarks.md)），例如 `POOL=20 P=4 W=32 S=256 scripts/bench.sh`。Prometheus 指标在内部监听地址（`-peer-addr`）的 `/metrics` 上。
 
 ## 评测
 
@@ -108,7 +108,7 @@ curl -fsSN "http://127.0.0.1:8080/v1/sessions/$SID/stream" # SSE，支持 Last-E
 
 Go 版本见 [go.mod](go.mod)。提交前按[分级验证](AGENTS.md#分级验证)选择检查。纯文档或普通注释运行 `make check-docs` 即可。开发分支可用 `make check-local PKGS="./scripts/docrefs"` 检查 Go 改动，将示例包替换为实际受影响的包和调用方。
 
-完整开发环境需要 Docker（含 Compose）、Node.js 和 pnpm，运行 `make tools` 安装 Go 工具。代码合入或直接提交到 `main` 前运行 `make check`，覆盖静态检查、网页 SDK、Go 测试和默认规模的确定性模拟。涉及执行语义时另跑完整 `make sim`。
+完整开发环境需要 Docker（含 Compose）、Node.js 和 pnpm，运行 `make tools` 安装 Go 工具。合入时的检查范围和专项验证见 [AGENTS.md](AGENTS.md#分级验证)。
 
 ## 文档导航
 

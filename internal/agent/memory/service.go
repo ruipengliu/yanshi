@@ -21,7 +21,7 @@ type Embedder interface {
 	Embed(ctx context.Context, model string, texts []string) ([][]float32, error)
 }
 
-// DefaultMaxPerUser 是每个 EndUser 在每个业务线的 Memory 上限（§5）。
+// DefaultMaxPerUser 是每个 EndUser 在每个业务线的 Memory 上限。
 const DefaultMaxPerUser = 500
 
 // MaxContentRunes 是单条 Memory 的长度上限：Memory 应是一句陈述，而不是文档。
@@ -102,7 +102,7 @@ func (r SaveRequest) writeRequest() kernel.WriteRequest {
 }
 
 const (
-	// KeepSuperseded 与 KeepExpired 是失效、过期的 Memory 作为历史保留的时长（§11）。
+	// KeepSuperseded 与 KeepExpired 是失效、过期的 Memory 作为历史保留的时长。
 	KeepSuperseded = 180 * 24 * time.Hour
 	KeepExpired    = 30 * 24 * time.Hour
 )
@@ -205,7 +205,7 @@ func (s *Service) check(ctx context.Context, r SaveRequest, whole bool) (content
 	}
 	switch {
 	case !allowed:
-		// 业务线未开启与该 EndUser 未同意（或已撤回）用同一个原因：给模型看的文本不区分两者（ADR-0022 修订）。
+		// 业务线未开启与该 EndUser 未同意（或已撤回）用同一个原因：给模型看的文本不区分两者（ADR-0022）。
 		what := "health information"
 		if term != "" {
 			what = fmt.Sprintf("%q is health information (about anyone, including family members), which", term)

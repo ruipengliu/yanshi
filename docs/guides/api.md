@@ -86,9 +86,11 @@ HTTP API 路由返回的 JSON 错误包含 `error`（供人阅读的现有文本
 
 ## 输入状态
 
+向 `POST /v1/sessions/{id}/inputs` 提交普通输入时，为每次输入生成独立的 `input_id`。丢失响应后以同一 ID 和原内容重试。Session 内的持久接受索引保留首次回执，跨重连和进程重启有效。省略 ID 时每次提交单独处理。接受回执只说明输入已进入 Run，外部动作是否完成须查执行证据。
+
 `GET /v1/sessions/{id}/inputs?input_id=…` 与 `GET /v1/sessions/{id}/events` 接受相同的令牌。客户端提供写入日志的 `input_id`，长度为 1 至 128 字节。缺少 ID 或长度无效返回 `400 invalid_argument`。Session 不存在、归属不符或已标记删除均返回 `404 not_found`，关闭的 Session 仍可查询。
 
-查询覆盖至本次投影的日志位置 `as_of_seq`。未命中返回 `200 {"found":false,"as_of_seq":"…"}`。命中返回 200，含 `found: true`、`as_of_seq`、`input_id`、`run_id`、`event_id`、`accepted_seq` 及 `acceptance_kind`。序号与 Events 的 `seq` 一样用十进制字符串。接受类型为 `requested`（含重答）、`steered` 或 `answered`（另有 `answered_call_id`）。同一 ID 多次公开接受时返回 `409 conflict`，`reason` 为 `input_accepted_more_than_once`。首版仅支持按 `input_id` 查询。
+查询覆盖至本次投影的日志位置 `as_of_seq`。未命中返回 `200 {"found":false,"as_of_seq":"…"}`。命中返回 200，含 `found: true`、`as_of_seq`、`input_id`、`run_id`、`event_id`、`accepted_seq` 及 `acceptance_kind`。序号与 Events 的 `seq` 一样用十进制字符串。接受类型为 `requested`（含重答）、`steered` 或 `answered`（另有 `answered_call_id`）。同一 ID 多次公开接受时返回 `409 conflict`，`reason` 为 `input_accepted_more_than_once`。
 
 命中同时返回 `run_status`（`queued`、`running`、`suspended`、`completed`、`failed`、`interrupted`）、`attempt_count` 与 `takeover_count`。后者只计 Run 在 `running` 时开始的 Attempt。`calls` 对整个 Run 按 `call_id` 统计至少一次以 `read_only=false` 开始的调用，旧记录缺字段也按 false 解释：
 
@@ -103,7 +105,7 @@ HTTP API 路由返回的 JSON 错误包含 `error`（供人阅读的现有文本
 
 平台派生的接受事件视为未命中。定时 ID 按 `capname.IsScheduleInput` 判定，委托 ID 按当前 Session 的父调用和 `session.DelegatedInputID` 匹配，卡片动作按 `card.InputID` 或回答的 `ToolResult.card_action` 识别，Call 派生输入按事件的 `from_call` 识别。后台结果投递没有 `input_id`。
 
-服务通过 `input_acceptances` 索引定位已接受输入及其 Run，再读取该 Run 所需的证据。索引未覆盖 `as_of_seq` 时，服务尝试同步回填。索引未装配、禁用回填或回填后仍未到达查询上界时，返回 `503 input_index_not_ready`。`as_of_seq` 之后仍可接受同一输入。调用方依据自身的业务证据决定如何处理提交结果未知的情形。
+服务通过 `input_acceptances` 索引定位已接受输入及其 Run，再读取该 Run 所需的证据。索引未覆盖 `as_of_seq` 时，服务尝试同步回填。索引未装配、禁用回填或回填后仍未到达查询上界时，返回 `503 input_index_not_ready`。未命中只覆盖该序号之前及该序号上的事件，不能排除在途请求稍后被接受。
 
 ## 重答
 
@@ -124,7 +126,7 @@ HTTP API 路由返回的 JSON 错误包含 `error`（供人阅读的现有文本
 
 ## 记忆同意与跨线授权
 
-**健康信息按业务线开启、按 EndUser 单独同意（ADR-0022 及其 2026-11-19 修订）**。过敏、饮食禁忌、慢性病与用药关系到安全，助手应当记住；但它们属于敏感个人信息，按个人信息保护的要求需要用户的单独同意，并允许撤回。业务线在配置中声明 `memory: {health: true}`，表示它有取得单独同意的流程；每个 EndUser 同意后，业务线再以服务令牌登记：
+**健康信息按业务线开启、按 EndUser 单独同意（ADR-0022）。** 业务线在配置中声明 `memory: {health: true}` 表示提供取得同意的流程。每个 EndUser 同意后，业务线还须以服务令牌登记。
 
 - `PUT /v1/end_users/{id}/consents/health` 登记同意，返回 `{kind, granted_at}`；`granted_at` 是平台侧可出示的同意记录，重复登记保留最初的时间。业务线未开启时 400，用户令牌 403。`DELETE` 撤回，`?purge=true` 一并删除该用户在本业务线的健康 Memory（连同被它们取代的、以别的类别记下的同一件事），返回删除条数。
 

@@ -283,7 +283,7 @@ func TestDelegationCascades(t *testing.T) {
 }
 
 // 中断父 Run 时撤回委托失败（例如存储故障，客户端没有重试），子 Run 成了没人等的孤儿：子 Worker 在下一次调用模型
-// 之前发现父调用不再等待，自行中断（评审 §11 问题 10）。这里绕过 Service 直接写父 Run 的中断，相当于撤回丢失。
+// 之前发现父调用不再等待，自行中断。这里绕过 Service 直接写父 Run 的中断，相当于撤回丢失。
 func TestDelegationOrphanStops(t *testing.T) {
 	st := memStores()
 	e := &env{t: t, srv: instance(t, st, 2, true)}

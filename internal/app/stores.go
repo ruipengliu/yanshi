@@ -1,5 +1,4 @@
-// Package app 是装配：一整套存储实现由这里构造，serve、模拟测试、评测与 e2e 测试都经它取得存储
-// （延展性评审 §9.1）。新增一种存储实现（如 ADR-0028 的分片层）只改这里与存储包本身。
+// Package app 统一装配存储和跨模块策略，供服务、模拟、评测与端到端测试共用。
 package app
 
 import (
@@ -94,7 +93,7 @@ type Stores struct {
 	Snapshots session.Snapshots
 	Usage     usage.Store
 	Tiers     usage.TierStore
-	// Consents 是 EndUser 的单独同意（ADR-0022 修订）。
+	// Consents 是 EndUser 的单独同意（ADR-0022）。
 	Consents consent.Store
 	Presence presence.Store
 	Push     notify.Registry

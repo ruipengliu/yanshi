@@ -39,7 +39,6 @@ func TestMediaMustBeOwnArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 伪造的槽位提示会定位到另一库，不能代替读出元数据后的真实归属校验。
-	// C1 只验证定位纯函数与既有授权路径，实际多库适配留给 C4/C5。
 	forged := "art_v1_000_forged"
 	table, err := shard.NewTable(shard.Config{Shards: []int{0, 1}, Ranges: []shard.Range{{First: 0, Last: 1023, Shard: 1}}})
 	if err != nil {

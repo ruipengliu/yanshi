@@ -157,7 +157,7 @@ type Options struct {
 	// 开启的业务线中，还须业务线为 EndUser 登记同意（Stores.Consents）才可用；nil 表示一律未开启。
 	HealthAllowed func(businessLine string) bool
 	// HealthEveryone 视开启健康信息的业务线中所有 EndUser 都已同意：-auth none 的开发模式与评测没有业务线服务端来登记
-	// （ADR-0022 修订第 4 条）。
+	// （ADR-0022第 4 条）。
 	HealthEveryone bool
 	// IdentityDomain 返回业务线声明的 EndUser 身份域与是否已登记（ADR-0064）；domain 为空表示独占身份域。
 	// nil 表示不做身份域检查（-auth none 开发模式、评测与模拟测试）。
@@ -537,7 +537,7 @@ func (s disclosureConsents) IsSyntheticConsent(bl string, kind consent.Kind) boo
 	return s.synthetic(bl, kind)
 }
 
-// healthAllowed 是 Memory 的健康信息闸门（ADR-0022 修订）：业务线开启，且该 EndUser 已同意（或开发模式与评测视为都已同意）。
+// healthAllowed 是 Memory 的健康信息闸门（ADR-0022）：业务线开启，且该 EndUser 已同意（或开发模式与评测视为都已同意）。
 // 每次披露都经当前 Service 权威复核，撤回须跨进程立即生效。
 func (c *Core) healthAllowed(ctx context.Context, businessLine, endUser string) (bool, error) {
 	if !c.Service.ConsentEnabled(businessLine, l1memory.HealthConsent) {

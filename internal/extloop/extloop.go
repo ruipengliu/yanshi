@@ -253,7 +253,7 @@ var (
 )
 
 // Decide 请求外部服务决定一步。连接层不重试：已输出过增量的步重试会让订阅者看到两份，失败交给 Worker
-// 下一步重新请求（ADR-0056 第 6 条）。错误信息只含状态码与结构错误，不含回答内容（日志只记 ID）。
+// 下一步重新请求（ADR-0056）。错误信息只含状态码与结构错误，不含回答内容（日志只记 ID）。
 func (c *Client) Decide(ctx context.Context, step runtime.LoopStep, onDelta func(model.Delta)) (_ *runtime.LoopReply, err error) {
 	wire := Request(step)
 	now := time.Now
@@ -321,7 +321,7 @@ func (c *Client) DecideWire(ctx context.Context, wire *v1.LoopStepRequest, onDel
 }
 
 // ReadResponse 按 Content-Type 读取并解析外部循环的回答：application/x-ndjson 逐行读取流式增量，最后一行
-// 必须是完整的回答（ADR-0056 Q7）；其余按单个 protojson 解析。错误信息只含结构错误，不含回答内容。
+// 必须是完整的回答（ADR-0056）；其余按单个 protojson 解析。错误信息只含结构错误，不含回答内容。
 func ReadResponse(resp *http.Response, onDelta func(model.Delta)) (*v1.LoopStepResponse, error) {
 	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == ndjson {
 		return readStream(&capped{r: resp.Body, n: maxResponse}, onDelta)
@@ -363,7 +363,7 @@ func (c *capped) Read(p []byte) (int, error) {
 
 var errTooLarge = errors.New("response too large")
 
-// readStream 读取 NDJSON：增量行交给 onDelta，最后一行必须是完整的回答（ADR-0056 Q7）。
+// readStream 读取 NDJSON：增量行交给 onDelta，最后一行必须是完整的回答（ADR-0056）。
 func readStream(r io.Reader, onDelta func(model.Delta)) (*v1.LoopStepResponse, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), maxResponse)

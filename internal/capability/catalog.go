@@ -114,7 +114,7 @@ type Catalog struct {
 	// UserTimeout 非零时覆盖登记的用户交互时限。
 	UserTimeout time.Duration
 	// NodeCacheTTL > 0 时缓存每个 EndUser 的 Node 列表（时间取自 Clock）：每次模型调用与每个调用的每个阶段都要解析
-	// 工具，不缓存时每次都查一次 Node 目录（延展性评审 §4.3）。代价是新登记的设备、变化的能力至多晚 TTL 可见；
+	// 工具，不缓存时每次都查一次 Node 目录。代价是新登记的设备、变化的能力至多晚 TTL 可见；
 	// 工具不含在线状态（见 deviceTool），设备上下线不受影响。
 	NodeCacheTTL time.Duration
 	Clock        clock.Clock

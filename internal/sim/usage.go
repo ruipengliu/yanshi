@@ -86,7 +86,7 @@ func (w *World) deleteAccount() error {
 	}
 	w.Stats.AccountDeletions++
 	w.deletedUsers = append(w.deletedUsers, user)
-	// 注销后业务 App 登出，清除设备本地记录；服务端不再向已删除的 Node 投递清除调用（生命周期 §3.5）。
+	// 注销后业务 App 登出，清除设备本地记录；服务端不再向已删除的 Node 投递清除调用。
 	for _, n := range w.nodes {
 		if n.hello.GetEndUser() != user {
 			continue

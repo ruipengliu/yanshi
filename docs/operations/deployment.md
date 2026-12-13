@@ -6,7 +6,8 @@
 
 - **进程边界沿扩缩容维度、权限与故障域划分；包边界沿领域划分。** 同一个镜像、同一套包，按角色裁剪后以不同的 Deployment 运行。不按领域拆服务（Session、Memory、用量……）。
 - **单进程形态长期保留**（ADR-0001、章程原则 9）：开发、模拟测试与小规模私有化部署都运行全部角色；生产形态只是把角色分到不同进程，执行语义不变，`internal/sim` 仍然覆盖它。
-- **单元（cell）是一组部署在同一套存储上的业务线**。Token、配额、内容安全、保留策略都以 BusinessLine 为单位，当前基线中 AgentDef 与 Oneshot 由业务线配置的 `agents.allow`、`oneshots.allow` 声明可用范围、MCP Server 以 (业务线, 名称) 为键（ADR-0060；按 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md) 取代 ADR-0071：同一单元内的自家业务线之间按防误用与防串数据隔离，不受信任方独立部署单元；同时在 L1 决策运行时与 L0 效果执行出口之间强制凭据收口与不可绕过审批，且定义与灰度配置目标归属 L1/L2）；单元内按 Session 与 EndUser 两类键分片 PostgreSQL（ADR-0028、ADR-0051），EndUser 键不加业务线，同一 EndUser 的跨业务线 Memory / Grant 因此在同一个库（章程 G4、ADR-0003）。**同处一个单元不自动等价于共享 EndUser 身份**：每条业务线通过 `identity_domain` 显式声明所属身份域，跨业务线的 Memory Grant 只在声明了相同非空身份域的两条已登记业务线之间创建与生效，未声明的业务线默认独占（[ADR-0064](../adr/0064-identity-domains-for-cross-line-grants.md)）。一个 Session 只属于一个单元，入口按业务线路由到它所在的单元，不做跨单元双活。
+- **单元（cell）共用一套存储。** 入口按业务线路由，Session 只属于一个单元。自家业务线通过令牌、配额、审核、保留策略和定义白名单隔离。MCP Server 按业务线和名称寻址。互不信任的业务方须分开部署（ADR-0060、0073）。
+- **身份共享须显式声明。** 按 Session 和 EndUser 对 PostgreSQL 分片。EndUser 键不含业务线，便于同一用户的 Memory 和 Grant 同库访问（ADR-0028、0051）。跨业务线 Grant 只在声明了相同非空 `identity_domain` 的两条已登记业务线之间创建与生效，未声明时默认独占（[ADR-0064](../adr/0064-identity-domains-for-cross-line-grants.md)）。
   - **默认所有业务线在同一个单元。** 只有不与其他业务线共享基础设施或需要独立部署边界的业务线（例如私有化客户的独立部署）才单独成为一个单元；需要共享 Memory 的业务线既须同处一个单元，又须声明相同的非空身份域。
   - **按业务线拆单元可以作为扩容手段**，代价是分属不同单元的业务线之间不能共享 Memory / Grant：内核没有跨单元的召回与授权路径。需要共享 Memory 的业务线被迫拆开时，重审 ADR-0028、ADR-0051。
   - **定义名称**：AgentDef 与 Oneshot 的名称在一个内核中唯一（定义文件不写业务线），两条业务线各自的私有定义以名称前缀区分；MCP Server 名称只需在业务线内唯一（ADR-0060）。
@@ -33,7 +34,7 @@ worker        worker-bg     sandbox-ctl        janitor
    PostgreSQL：主 + 同步备（Patroni 或等价方案）× 分片数
    PgBouncer 事务池（SQL）· 直连（LISTEN、迁移的 advisory lock）
    S3 兼容对象存储（工件；工作区归档）
-   外联（ADR-0001 显式列出、可替换）：模型提供商、内容安全提供商、推送通道
+   外联按配置显式列出，可关闭或替换（ADR-0001）
    migrate Job：滚动发布前执行 `yanshi migrate`；serve 以 -migrate=false 启动
    Prometheus：抓取各 Pod peer-addr 上的 /metrics
 ```
@@ -48,7 +49,7 @@ worker        worker-bg     sandbox-ctl        janitor
 | gateway | HTTP API、Connection、SSE、Call 中转、peer 服务 | 连接数、握手速率、Call 并发 | headless Service 使 `-peer-advertise` 得到稳定的 Pod IP；PodDisruptionBudget 限制同时下线数；终止宽限期 > `-drain-timeout` |
 | worker（交互池，`-worker-pool=interactive`） | 只认领 Interactive 工作（ADR-0029） | 交互队列的等待时长 | 实例小而多，保证首字延迟；长任务在两步之间移交给后台池 |
 | worker（后台池，`-worker-pool=any`） | 认领任意工作，承接长任务 | 后台队列深度、模型并发余量 | Worker 数可以很大（goroutine 便宜），实际受 `-model-concurrency` 与提供商账号上限约束；`-drain-timeout` 内完成当前步后以 handoff 移交 |
-| sandbox | 沙箱控制器 | 沙箱队列深度 | 单独节点池 + gVisor 的 RuntimeClass（有 KVM 的部署可改用 Kata；ADR-0053 的 2026-11-21 选型结论）；只有这个角色（与 Janitor，后者销毁关闭 Session 的沙箱）持有沙箱命名空间内的 K8s API 权限，不挂载节点的 `docker.sock`（ADR-0008：受信控制器与不可信沙箱不同 Pod，网关与 Worker 不碰沙箱）。所有角色都带 `-sandbox=k8s`：没有它，Worker 不登记沙箱工具、Janitor 不销毁工作区；只有 sandbox 与 janitor 角色构造 Provider |
+| sandbox | 沙箱控制器 | 沙箱队列深度 | 单独节点池 + gVisor 的 RuntimeClass（有 KVM 的部署可改用 Kata；ADR-0053）；只有这个角色（与 Janitor，后者销毁关闭 Session 的沙箱）持有沙箱命名空间内的 K8s API 权限，不挂载节点的 `docker.sock`（ADR-0008：受信控制器与不可信沙箱不同 Pod，网关与 Worker 不碰沙箱）。所有角色都带 `-sandbox=k8s`：没有它，Worker 不登记沙箱工具、Janitor 不销毁工作区；只有 sandbox 与 janitor 角色构造 Provider |
 | janitor | 关闭、删除、保留策略、清理、远期停放迁移 | 固定 1～2 个 | 靠租约互斥；小规模部署可并入 worker-bg |
 | adapter | 连接外部能力 | 请求量、超时与待对账数量 | 隔离 MCP 登记与执行凭据。三方出站按[接入指南](../guides/a2a.md)单独部署 |
 | l1 | 用户态决策 | 决策耗时与并发 | 仅挂载所需业务配置，不分发内核签发私钥或高危执行凭据 |
@@ -69,7 +70,7 @@ worker        worker-bg     sandbox-ctl        janitor
   - span 结束时记录 `name`、已知的 `trace_id`、`span_id`、可空的 `parent_span_id`、`start`（RFC3339Nano）、`duration_ms`、`outcome` 及该环节已有的 ID、计数与耗时。工具和跨角色环节包括 `tool.call`、`node.deliver`、`tool.result`、`sandbox.exec`、`sandbox.prepare`、`sandbox.run`、`loop.step`、`loop.model` 与 `live.stream`。见 [ADR-0065](../adr/0065-run-tracing-as-structured-span-logs.md)。
 - **配置分发。** AgentDef、Oneshot、发布配置、业务线公钥、价格表、MCP 登记以挂载卷（ConfigMap/Secret）分发，所有进程使用同一套配置。`-agents` 与 `-oneshots` 各接受逗号分隔的目录，默认分别为 `agents` 与 `oneshots`。多目录部署须挂载所列目录。同一类定义的同名版本必须集中在同一目录，跨目录重名时启动报错。每个目录的 `releases.yaml` 只列本目录的定义。进程每 10 秒合并发布配置，任一目录的配置读取或校验失败时保留整组上一版配置。
 - **建会话幂等密钥。** 网关（单进程模式即全部角色）从 Secret 注入 `YANSHI_SESSION_KEY_SECRET`（或 `-session-key-secret-file`，至少 32 字节），同一单元内的网关必须相同；`-auth jwt` 下网关缺少密钥即启动失败（SDK 每次创建都带键）；`-auth none` 时使用固定的开发密钥。不做例行轮换：轮换后跨越轮换的重试会再创建一个 Session（ADR-0059）。
-- **外联。** 模型提供商、内容安全提供商、推送通道是仅有的出网依赖，按 ADR-0001 在部署清单中显式列出、可关闭或替换；网络策略默认禁止其他出网。
+- **外联。** 按 ADR-0001 逐项登记启用的外部服务，包括模型、内容审核、语音、推送以及 MCP、A2A 和外部循环使用的端点。出网策略默认拒绝，按实际配置放行。各项外联应可关闭或替换。
 
 ## 5. 角色隔离
 
@@ -149,7 +150,7 @@ Janitor 的 Sweep 同时把 Horizon 内的远期停放移回工作队列（[定�
 
 三类队列公平轮转，各库一次 Claim 尝试默认最多一秒；空库或失败库之后继续尝试，全部为空才返回空队列。租约携带来源分片，Renew / Park / Release 回到原库并复核 Session 定位与来源一致。各库的入队通知合并给等待方，转发随进程上下文取消。Waking 在选定分片内原子写日志、队列与信封；`pg.WithTx` 遇到另一 pool 的路由或 `pg.Exec` 报错，不能静默跨库独立提交。
 
-Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，起点轮转。分类完整见 [ADR-0051](../adr/0051-shard-slots-and-id-location.md) §6：清理与保留候选允许健康片继续；List、Stats、Report、CountRequest、跨库 Inbox/Memory 清理必须全片成功。候选扫描保存每路径/每片的环扫位置，失败不推进，重启重扫；删除、队列提升和出站地板本身是持久进度。单批至多每片 limit，不丢弃已推进位置对应的行。多片 Janitor 累计错误后继续独立阶段与其他候选；某一删除步骤或注销屏障仍须所有依赖完成后才确认。
+Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，起点轮转。路径登记见 [`pg.Tables`](../../internal/pg/shards.go)，结果完整性的要求见 [ADR-0051](../adr/0051-shard-slots-and-id-location.md) §6：清理与保留候选允许健康片继续；List、Stats、Report、CountRequest、跨库 Inbox/Memory 清理必须全片成功。候选扫描保存每路径/每片的环扫位置，失败不推进，重启重扫；删除、队列提升和出站地板本身是持久进度。单批至多每片 limit，不丢弃已推进位置对应的行。多片 Janitor 累计错误后继续独立阶段与其他候选；某一删除步骤或注销屏障仍须所有依赖完成后才确认。
 
 业务线 Spent 缓存完整部分和，键含 `Identity()` 的版本和摘要、统计窗口及业务线，值含全部分片、截至时间和到期时间。默认有效期 15 秒，从扫描开始计算，最多 1024 项；只有全片成功才发布。有效完整缓存可跨短暂失联使用，到期且缺片返回不可用，不补零。EndUser 直接读取其所属片。Report 不用配额缓存。静态映射重新装配会丢弃旧缓存。软配额的超出窗口包含缓存期内新增费用；它不是额度预留。
 
@@ -169,7 +170,7 @@ Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，
 
 ### 到期表的首次升级与回滚
 
-远期停放的到期表（work_dues）首次上线采用停写后一次性替换，已完成；旧版本不认识 work_dues，不能与新写入者混跑。回滚到这样的版本之前，须先停止流量与全部队列写入者，用新版本的一次性维护进程反复调用 `Queue.Promote`（before 设为覆盖全部 due_at 的远未来）把到期表移回 work_items，确认 `SELECT count(*) FROM work_dues` 为零后再启动旧版本；不能用 Enqueue 代替（会丢失 ord 与 parked_until、提前唤醒），不回退 schema。
+引入远期停放表 `work_dues` 时须停写切换。不能混跑不识别该表的旧版本与新写入者。回滚到这样的版本之前，须先停止流量与全部队列写入者，用新版本的一次性维护进程反复调用 `Queue.Promote`（before 设为覆盖全部 due_at 的远未来）把到期表移回 work_items，确认 `SELECT count(*) FROM work_dues` 为零后再启动旧版本；不能用 Enqueue 代替（会丢失 ord 与 parked_until、提前唤醒），不回退 schema。
 
 ## 9. 单次调用部署参数
 
@@ -196,7 +197,7 @@ Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，
 - **网络。** 端点只给业务线登记的外部服务用：入口上只对业务线的网络开放 `/v1/loop/`，不经公网入口。
 - **告警。** 这个路由的 401 突增（密钥不一致或有人试探）与 503 `busy`（并发上限过低或被单个外部服务占满），见 `yanshi_http_requests_total` 的 `route` 与 `code` 标签。
 
-## 10. P4-C6：隔离同步主备切换与容量
+## 10. 隔离同步主备切换与容量
 
 ### 10.1 环境、持久性与代理
 

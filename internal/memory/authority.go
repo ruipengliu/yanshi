@@ -193,7 +193,7 @@ func (s Authority) CreateGrant(ctx context.Context, endUser, from, to string, ca
 	return g, nil
 }
 
-// DeleteEndUser 删除 EndUser 在业务线中的全部 Memory，以及涉及该业务线的全部授权（注销账号，§7）。
+// DeleteEndUser 删除 EndUser 在业务线中的全部 Memory，以及涉及该业务线的全部授权（注销账号）。
 func (s Authority) DeleteEndUser(ctx context.Context, businessLine, endUser string) error {
 	if s.Store != nil {
 		if err := s.Store.DeleteEndUser(ctx, businessLine, endUser); err != nil {

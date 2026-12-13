@@ -258,7 +258,7 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 		s.Inputs = append(s.Inputs, InputRef{ID: in.GetId(), RunID: in.GetRunId(), Steered: in.GetSteered(), Answered: in.GetAnswered()})
 	}
 	if c := snap.GetActiveCall(); c != nil {
-		// P3 开发期间的快照可能把通话尾段混入历史；遇到该格式时由 Store 从日志重建。
+		// 缺少流标识的旧快照可能把通话尾段混入历史，须由 Store 从日志重建。
 		if c.GetStreamId() == "" && slices.ContainsFunc(s.History, func(e *v1.Event) bool { return e.GetCallStarted() != nil }) {
 			return nil, fmt.Errorf("snapshot uses legacy active call history")
 		}

@@ -299,7 +299,7 @@ func TestSessionClosedIsTerminal(t *testing.T) {
 	}
 }
 
-// TestInputIDs：窗口内重复的输入 ID 不合法；调用结果只有外部结果（打字回答）可以带输入 ID；窗口有界。
+// 投影须能回放历史同键输入，近期记录仅供诊断。Worker 的工具结果不能伪装成用户输入。
 func TestInputIDs(t *testing.T) {
 	withID := func(e *v1.Event, id string) *v1.Event {
 		switch p := e.GetPayload().(type) {
@@ -449,7 +449,7 @@ func TestWorkClass(t *testing.T) {
 	}
 }
 
-// 投影有界（延展性评审 §8.3）：旧 Run 只剩摘要，克隆只复制最近的调用 ID；运行 ID 与调用 ID 的唯一性仍对全部历史检查。
+// 投影有界：旧 Run 只剩摘要，克隆只复制最近的调用 ID；运行 ID 与调用 ID 的唯一性仍对全部历史检查。
 func TestBoundedProjection(t *testing.T) {
 	events := []*v1.Event{created()}
 	const runs = 40
@@ -487,7 +487,7 @@ func TestBoundedProjection(t *testing.T) {
 	}
 }
 
-// 历史扩大十倍时，每次提交的校验（克隆加应用）代价不随之线性增长（延展性评审 §8.4 第 2 项）。
+// 历史扩大十倍时，每次提交的校验（克隆加应用）代价不随之线性增长。
 func TestCheckCostIndependentOfHistory(t *testing.T) {
 	stateWith := func(runs int) *State {
 		events := []*v1.Event{created()}
@@ -528,7 +528,7 @@ func TestCheckCostIndependentOfHistory(t *testing.T) {
 	}
 }
 
-// 委托 Run 记在投影的固定位置，不随去重窗口淘汰；快照恢复后不变（评审 §11 问题 3）。
+// 委托 Run 记在投影的固定位置，不随近期输入淘汰；快照恢复后不变。
 func TestDelegatedRunOutlivesInputWindow(t *testing.T) {
 	child := &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u",
 		Parent: &v1.ParentRef{SessionId: "ses_v1_000_000_p", RunId: "pr", CallId: "pc"}}}}

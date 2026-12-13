@@ -4,11 +4,11 @@ status: accepted（2026-11-29 修订）
 
 # 由业务线签发短期身份令牌，yanshi 只验签
 
-> **P0 修订（2026-11-29）。** 用户与服务身份令牌由业务线签发，yanshi 只验签，严禁签发这两类身份令牌。L0 获准持有按用途（`step_token` 与 `approval_proof`）及隔离域分开的 Ed25519 非对称私钥环，经私有化环境的本地 Secret 或文件挂载，仅用于签发 v2 步令牌与参数绑定审批凭证，并通过 JWKS 或公钥包向验签方分发公钥。[ADR-0073](0073-kernel-business-layering-and-interaction.md)
+> **签发边界（2026-11-29）。** 用户与服务身份令牌由业务线签发，yanshi 只验签，严禁签发这两类身份令牌。L0 获准持有按用途（`step_token` 与 `approval_proof`）及隔离域分开的 Ed25519 非对称私钥环，经私有化环境的本地 Secret 或文件挂载，仅用于签发 v2 步令牌与参数绑定审批凭证，并通过 JWKS 或公钥包向验签方分发公钥。[ADR-0073](0073-kernel-business-layering-and-interaction.md)
 >
-> **v1 过渡兼容。** 2026-11-25 已实现的按循环登记 HMAC 签发的 HS256 步令牌，仅限过渡期已登记的 v1 端点接受。v2 模型流网关与所有高危能力适配器均拒绝 HS256 步令牌。[ADR-0063](0063-loop-model-gateway-and-step-token.md)
+> **v1 过渡兼容。** 按循环登记的 HMAC 密钥签发的 HS256 步令牌，仅限过渡期已登记的 v1 端点接受。v2 模型流网关与所有高危能力适配器均拒绝 HS256 步令牌。[ADR-0063](0063-loop-model-gateway-and-step-token.md)
 >
-> **补充说明（2026-11-26，已实现）。** 为防止不同账号体系的 `sub` 撞号导致跨业务线 Memory 串人，业务线须在配置中显式声明相同的非空身份域（`identity_domain`）才能互相创建与生效 Memory Grant。[ADR-0064](0064-identity-domains-for-cross-line-grants.md)
+> **身份域（2026-11-26）。** 为防止不同账号体系的 `sub` 撞号导致跨业务线 Memory 串人，业务线须在配置中显式声明相同的非空身份域（`identity_domain`）才能互相创建与生效 Memory Grant。[ADR-0064](0064-identity-domains-for-cross-line-grants.md)
 
 端侧 SDK 与业务线服务端都使用身份 JWT 访问 yanshi。业务线用自己的私钥签发用户令牌与服务令牌。用户令牌有效期较短，标明 BusinessLine 与 EndUser，服务令牌只标明 BusinessLine。yanshi 按业务线配置的公钥验签，并据此决定可访问的 Session、Node 与 Artifact。
 

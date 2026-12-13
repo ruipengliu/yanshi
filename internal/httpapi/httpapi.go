@@ -1,52 +1,8 @@
-// Package httpapi 以 HTTP/JSON + SSE 暴露 Session 操作。
+// Package httpapi 通过 HTTP/JSON 与 SSE 提供会话及业务接口。
 //
-//	GET /v1/outbox?shard=0&after=&kinds=&limit=        本业务线的出站流（仅服务令牌，长轮询）
-//	GET /v1/outbox/shards                            分片与安全起点 H（仅服务令牌）
-//	POST /v1/oneshots/{name}                       无 Session 的单次调用（含 end_user 与 input）
-//	POST /v1/loop/chat/completions                 外部循环的模型端点（OpenAI 兼容，只认步令牌，不经令牌中间件；ADR-0063）
-//	POST /v1/sessions                              创建 Session（可设 IANA time_zone；delete_at 为 RFC3339，仅服务令牌）
-//	GET  /v1/sessions?end_user=&cursor=&limit=     列出 Session（按最近输入倒序）
-//	GET  /v1/sessions/{id}                         Session 投影
-//	POST /v1/sessions/{id}/close                   关闭 Session（不可逆）
-//	DELETE /v1/sessions/{id}                       删除 Session（异步，202；reason=erasure 仅服务令牌）
-//	DELETE /v1/end_users/{id}                      删除 EndUser 的全部数据（仅服务令牌，异步，202）
-//	GET  /v1/sessions/{id}/deletion                单个 Session 的删除进度（仅服务令牌，按删除记录授权）
-//	GET  /v1/deletions/{id}                        删除请求的进度（仅服务令牌）
-//	GET  /v1/memories?category=&q=&end_user=       本业务线的 Memory（重复 source_session 查询有效候选，仅服务令牌，最多 32 个）
-//	DELETE /v1/memories/{id}                       删除一条 Memory
-//	DELETE /v1/sessions/{id}/memories              删除该 Session 写入的全部 Memory（仅服务令牌；Session 已删时按删除记录授权）
-//	GET  /v1/memories/access?since=&end_user=      本业务线 Memory 的读取记录
-//	GET  /v1/grants                                EndUser 涉及本业务线的授权（仅用户令牌）
-//	POST /v1/grants                                创建授权 {"from","to","categories","expires_at"}（仅用户令牌）
-//	DELETE /v1/grants/{id}                         撤销授权（仅用户令牌）
-//	POST /v1/sessions/{id}/schedules                 创建定时
-//	GET /v1/sessions/{id}/schedules                  列出有效定时
-//	DELETE /v1/sessions/{id}/schedules/{schedule_id}  取消定时
-//	POST /v1/sessions/{id}/inputs                  提交输入（input_id 在最近 64 条带 ID 的输入内去重；内容安全拒绝 422、不可用 503）
-//	GET  /v1/sessions/{id}/inputs?input_id=         查询输入接受、Run 状态与调用证据
-//	POST /v1/sessions/{id}/runs/{run}/interrupt    中断 Run
-//	POST /v1/sessions/{id}/transcriptions          识别一段录音（请求体为音频）→ {"text"}；不写日志，文字由调用方作为输入提交（docs/guides/speech.md）
-//	POST /v1/sessions/{id}/runs/{run}/speech       把 Run 的回复合成为语音（audio/wav）；未配置语音提供商时 501
-//	GET  /v1/sessions/{id}/events?after=N&limit=M  已提交事件（JSON）
-//	GET  /v1/sessions/{id}/stream?after=N          已提交事件 + 实时增量（SSE，支持 Last-Event-ID 续传）
-//	POST /v1/sessions/{id}/approvals/{call}        审批决定 {"approve": bool}
-//	POST /v1/sessions/{id}/answers/{call}          回答 ask_user 提问 {"selected": [...], "values": {...}, "text": ""}（ADR-0025）
-//	GET  /v1/nodes?business_line=&end_user=        EndUser 的 Node 列表
-//	POST /v1/sessions/{id}/artifacts?name=         上传工件（请求体为文件内容，Content-Type 为 MIME 类型）
-//	GET  /v1/sessions/{id}/artifacts               Session 的工件列表
-//	GET  /v1/artifacts/{id}                        下载工件
-//	GET  /v1/artifacts/{id}/meta                   工件元数据
-//	PUT  /v1/end_users/{id}/tier                   设置档位（仅服务令牌）
-//	DELETE /v1/end_users/{id}/tier                 恢复默认档位（仅服务令牌）
-//	PUT  /v1/end_users/{id}/consents/{kind}        登记 EndUser 的单独同意，kind 目前只有 health（仅服务令牌，ADR-0022）
-//	DELETE /v1/end_users/{id}/consents/{kind}?purge= 撤回同意；purge=true 一并删除该用户在本业务线的健康 Memory（仅服务令牌）
-//	POST /v1/revocations                           为外部来源写入或推进权威版本屏障（仅服务令牌；须使用命名空间 kind）
-//	GET  /v1/quota?end_user=                       当前周期的配额与已用（ADR-0019）
-//	GET  /v1/usage?from=&to=&group_by=&end_user=   用量汇总（day | end_user | model | agent | oneshot；金额单位：微元）
-//	/v1/debug/*                                    故障注入与进程指标，只在 serve -faults 时提供（debug.go）
-//
-// JWT 模式下，业务 API 核验业务线签发的 Bearer 令牌，并按资源归属授权；外部循环模型端点独立核验步令牌。
-// 探针直接提供存活或就绪状态。详见 docs/guides/api.md。
+// 业务路由由 Server.routes 注册，Server.Handler 另装配模型端点、公钥和探针。
+// JWT 模式下，业务接口校验业务线签发的身份令牌与资源归属，模型端点独立校验步令牌。
+// 重试、错误和恢复语义见 docs/guides/api.md。
 package httpapi
 
 import (

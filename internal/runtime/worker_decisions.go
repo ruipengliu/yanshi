@@ -49,7 +49,7 @@ const judgeStepBudget = 4 * time.Second
 
 // judgeResults 判断调用结果是否含注入，记为影子模式的 DecisionMade（只记录、不影响执行）。判断不可用时同样记录，
 // 选项为空（走默认路径），不在下一步重试。判断与模型调用一样在 during 中进行：期间续约，本 Attempt 被接管或
-// 中断时作废（评审 §11 问题 5）。
+// 中断时作废。
 func (w *Worker) judgeResults(ctx context.Context, r *session.Run, results []session.Piece) error {
 	var events []*v1.Event
 	err := w.during(ctx, r, func(ctx context.Context) error {

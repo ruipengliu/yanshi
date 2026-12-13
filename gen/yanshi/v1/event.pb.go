@@ -5221,7 +5221,7 @@ func (x *AssistantMessage) GetSourceConsumedSeq() uint64 {
 }
 
 // ToolCallStarted 在执行 Capability 之前落盘，用于故障恢复时判断调用是否可能已产生副作用。
-// node_id 非空表示路由调用：已派发到该 Node 的 Inbox，结果异步返回（见 m1 设计 §3）。
+// node_id 非空表示路由调用。此事件记录目标，不证明对端已收到或执行。
 type ToolCallStarted struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	RunId   string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
@@ -6044,7 +6044,8 @@ func (x *ContextCompacted) GetUsage() *Usage {
 }
 
 // SessionClosed 是 Session 的终态：之后不再接收任何输入与 Run 事件（ADR-0074）。
-// 关闭不可逆；对话与工件仍可查看，沙箱工作区随之销毁。定时到点后只允许追加 reason=closed 的 ScheduleSkipped。
+// 关闭后仅允许追加 reason=closed 的 ScheduleSkipped 和已开始派发效果的合格迟到证据 EffectEvidenceRecorded。
+// 对话与工件仍可查看，沙箱工作区随关闭销毁。删除墓碑优先于上述例外。
 type SessionClosed struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 关闭方，如 "end_user:u1"、"service:demo"、"retention"。

@@ -8,24 +8,18 @@ status: accepted
 
 ## 决定
 
-**两类键，外加不分片的全局表。** 每张表登记在 `pg.Tables`（`internal/pg/shards.go`）中，`TestEveryTableHasShardKey` 检查迁移中的每张表都已登记，且键所在的列存在。
-
-| 键 | 表 |
-|---|---|
-| Session（`session_id`） | Event 日志、投影快照、工作队列与 Janitor 队列、工件元数据、Presence、删除记录；沙箱的队列、账本与活跃时间（键由沙箱 Node ID `sbx_<Session ID>` 推导） |
-| EndUser（`end_user`） | Node 目录与 Inbox（键是 Node 的所属 EndUser）、Session 索引、Memory、Grant 与访问记录、用量、推送设备 |
-| 全局 | 删除请求（不含 EndUser，ADR-0015） |
+按 Session 或 EndUser 分片，少量控制数据使用全局表。表名、键列、派生方式和例外路径统一登记在 [`pg.Tables`](../../internal/pg/shards.go)。`TestEveryTableHasShardKey` 检查表和键列的登记，并要求 `Gaps` 为空。
 
 - EndUser 键不含业务线。Grant 让一条业务线读取同一 EndUser 在另一条业务线的 Memory（ADR-0003）；按 `(业务线, EndUser)` 分片，召回与注销账号就要跨分片。
 - 键经哈希映射到固定数量的槽位，槽位再映射到分片。扩容迁移的是槽位，不改变任何键的哈希。
-- 固定算法、1024 槽、带版本 ID 的双键定位与停写迁移规则见 [ADR-0051](0051-shard-slots-and-id-location.md)。（2026-11-14 修订：原写"C1 仅实现格式与纯函数，多库装配另行完成"；按键的多库装配已实现，见 `app.ParseShardConfig` 与 ADR-0051 §8。2026-11-15：旧 ID 兼容库 0 已删除，所有 ID 都须带版本。）
+- 固定算法、1024 槽、带版本的双键定位与停写迁移见 [ADR-0051](0051-shard-slots-and-id-location.md)。
 
-**访问规则：**
+### 访问规则
 
 1. 在线路径按键访问表：查询条件中包含键的等值条件。
-2. 不按键的访问（按其他列查询、按时间扫描、队列认领）分片后要遍历所有分片，只允许出现在三类路径中：Janitor 的删除与保留策略、按时间的清理、低频的业务线服务端查询。每张表的这类路径登记在 `Offline` 中。
-3. 一条 SQL、一个事务只涉及一个键。跨键的效果靠可重复的多步写入完成，例如先写日志再写 Inbox（ADR-0004）；目前已经如此。
-4. 新的存储接口在参数中带上键。在线路径中只凭对象自身 ID 访问的地方登记在 `Gaps` 中。（2026-11-14 修订：`Gaps` 已为空，原列出的工件、Memory、Grant、Session 索引、Presence、Node / Inbox 的缺口均已补齐；裸 ID 的定位只登记在 `Locate` 中，见 ADR-0051 §8。）
+2. 跨片扫描只允许用于登记在 `Offline` 中的任务，如队列认领、后台清理和业务线汇总。逐片限制并发与耗时，区分可独立执行的工作和必须得到完整结果的查询。
+3. 一条 SQL、一个事务只涉及一个键。跨键的效果靠可重复的多步写入完成，例如先写日志再写 Inbox（ADR-0004）。
+4. 存储接口应携带分片键。必须以裸 ID 寻址的入口登记在 `Locate` 中，只定位一个库，读出真实归属后再鉴权。
 5. 通知频道按分片命名（`pg.Notifier.Channel`）：频道名由主题与键的哈希分片决定，进程只 LISTEN 有订阅者的频道，每条通知只送到关心它的进程。分片数（`serve -notify-shards`）为 1 时频道名就是主题名。
 
 ## Considered Options
@@ -36,10 +30,10 @@ status: accepted
 
 ## Consequences
 
-- 分片层已经实现（2026-11-14 修订：原写"现在不分片"）：`eventlog.Log`、`workqueue.Queue` 等接口不变，按键路由到各分片，并通过一致性套件与差分模拟测试（ADR-0051 §8）。单库部署即全部槽位在库 0。
+- 单库部署把全部槽位映射到库 0，多库按键路由。两种部署共用存储接口和一致性套件。
 - 队列认领在每个分片内进行：分片后每个分片有自己的队列，认领方轮流认领。
 - 业务线级的汇总变成各分片的部分和：用量的业务线合计行由每个分片各自累计，业务线配额检查汇总各分片，在线路径上须缓存（配额是软限制，ADR-0019）。
-- `node_id` 在 EndUser 内唯一，Inbox 与路由按 `(EndUser, Node ID)` 寻址（ADR-0051 C3a 已实现）；业务线仍是 Scope 的授权条件。
+- `node_id` 在 EndUser 内唯一，Inbox 与路由按 `(EndUser, Node ID)` 寻址；业务线仍是 Scope 的授权条件。
 - 新增表时，先在 `pg.Tables` 登记键与离线路径；需要跨键查询时说明属于哪一类离线路径。
 
 ## 重审条件

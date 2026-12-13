@@ -18,7 +18,7 @@ import (
 var ErrNotFound = errors.New("lifecycle: not found")
 
 // TouchEvery 是 Session 索引中最后输入时间的精度：与上一个 Run 落在同一个 TouchEvery 时段内的输入不更新索引，
-// 省掉连续对话中每个 Run 的一次写入（延展性评审 §4.3）。索引因此至多滞后 TouchEvery，按空闲时长关闭的保留策略
+// 省掉连续对话中每个 Run 的一次写入。索引因此至多滞后 TouchEvery，按空闲时长关闭的保留策略
 // 多等这么久，不会提前关闭。
 const TouchEvery = time.Minute
 
@@ -183,8 +183,7 @@ type Deletions interface {
 }
 
 // Watcher 是 Deletions 的可选接口：WaitDeleted 阻塞到 Session 有删除记录为止（返回 nil），或 ctx 结束。
-// 事件流据此在 Session 删除时主动结束，而不必每隔一段时间查询一次删除记录：订阅者多时，周期查询本身就是可观的负载
-// （延展性评审 §4.3）。
+// 事件流据此在 Session 删除时主动结束，而不必每隔一段时间查询一次删除记录：订阅者多时，周期查询本身就是可观的负载。
 type Watcher interface {
 	WaitDeleted(ctx context.Context, sessionID string) error
 }

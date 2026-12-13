@@ -26,7 +26,7 @@ message SessionSnapshot {
   repeated string call_ids = 10;
   // Session 当前使用的 AgentDef 版本（SessionCreated 固定，AgentSwitched 改变）。
   AgentRef agent = 11;
-  // 最近的输入 ID 及其结果，用于去重（session.MaxRecentInputs）。
+  // 仅保留近期输入供诊断。普通输入去重依赖持久接受索引（ADR-0077）。
   repeated InputSnapshot inputs = 12;
   // 进行中的 Call；没有时为空。
   ActiveCallSnapshot active_call = 13;

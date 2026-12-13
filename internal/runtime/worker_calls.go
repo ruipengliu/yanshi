@@ -42,7 +42,7 @@ func (w *Worker) target() capability.Target {
 const readOnlyChanged = "能力的声明在调用开始后发生了变化，没有执行；请重新发起调用"
 
 // advanceCall 推进一次 Capability 调用的一个阶段：
-// 审批（m1 设计 §4）→ 进程内执行（m0 设计 §4）或路由派发（m1 设计 §3）。
+// 审批→ 进程内执行或路由派发。
 func (w *Worker) advanceCall(ctx context.Context, r *session.Run, def *agentview.Definition, c *session.Call) error {
 	id, name := c.Call.GetCallId(), c.Call.GetCapability()
 	if c.Dispatched() {

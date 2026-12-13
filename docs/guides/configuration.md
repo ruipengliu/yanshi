@@ -68,7 +68,7 @@ Memory 向量检索由 `serve -embedding-model` 或 `YANSHI_EMBEDDING_MODEL` 配
 
 在 `serve -loops` 指向的目录（默认 `loops/`）中登记业务线自营的外部服务。设置 `name`、`business_line`、`url`、`headers` 和 `timeout`。URL 和请求头都支持从环境变量展开 `${VAR}`，部署前确认变量可用。业务线和名称须与 AgentDef 的授权范围及 `loop.server` 一致。
 
-按 [ADR-0063](../adr/0063-loop-model-gateway-and-step-token.md) 区分新旧端点。只有已登记的 v1 兼容配置可使用共享的 `token_keys`。接入时运行 `make looptest-adapters`，参考 [Python 示例](../../sdk/python/README.md) 和 [启动校验](../../cmd/yanshi/loops.go)。
+按 [ADR-0063](../adr/0063-loop-model-gateway-and-step-token.md) 区分新旧端点。登记只确定服务归属。向外部循环发送上下文前仍检查披露授权，设备结果等受限内容可能阻止下一步。只有已登记的 v1 兼容配置可使用共享的 `token_keys`。接入时运行 `make looptest-adapters`，参考 [Python 示例](../../sdk/python/README.md) 和 [启动校验](../../cmd/yanshi/loops.go)。
 
 ## 远程 MCP
 

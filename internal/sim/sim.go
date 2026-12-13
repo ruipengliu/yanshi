@@ -143,8 +143,8 @@ type Stats struct {
 	// ResumedClaims 是以恢复名额认领的长任务（用户刚做出审批或回答，ADR-0029）。
 	ResumedClaims int
 	// 委托（ADR-0031）：创建的子 Session，子 Run 写回父调用的结果（完成、失败或中断）。
-	// ChildDeletionRaces 是重新派发时、在检查删除记录与创建子 Session 之间删除并清理完子 Session 的次数（评审 §11 问题 2）。
-	// CascadeFaults 是中断或关闭父 Session 后撤回委托失败的次数（评审 §11 问题 10）：客户端有时重试、有时放弃，
+	// ChildDeletionRaces 是重新派发时、在检查删除记录与创建子 Session 之间删除并清理完子 Session 的次数。
+	// CascadeFaults 是中断或关闭父 Session 后撤回委托失败的次数：客户端有时重试、有时放弃，
 	// 放弃时子 Run 由子 Worker 在下一次调用模型前停下（Delegator.Reconcile；模拟中的 Run 很短，这条路径由
 	// e2e 的 TestDelegationOrphanStops 覆盖）。
 	Delegations, DelegationResults, ChildDeletionRaces, CascadeFaults int
@@ -155,7 +155,7 @@ type Stats struct {
 	AttachedInputs, NamedArtifacts, ArtifactHandoffs, ArtifactHandbacks int
 	// 判断（ADR-0030）：记录的判断，其中判断不可用、走默认路径的。
 	Decisions, DecisionFallbacks int
-	// PastRuns 是移出投影、只剩摘要的终态 Run（有界投影，延展性评审 §8.3）。
+	// PastRuns 是移出投影、只剩摘要的终态 Run（有界投影）。
 	PastRuns int
 	// 配额：因配额挂起的次数、提交时被拒绝的次数、挂起后恢复并结束的 Run；注销账号的次数。
 	QuotaSuspensions, QuotaRejections, QuotaResumes, AccountDeletions int
@@ -167,7 +167,7 @@ type Stats struct {
 	TiersWithdrawn                                 int
 	TierWriterCrashes                              int
 	TierCrashRecoveries                            int
-	// 健康信息的单独同意（ADR-0022 修订）随档位场景开启：登记次数，注销交错中登记被屏障撤回的次数。
+	// 健康信息的单独同意（ADR-0022）随档位场景开启：登记次数，注销交错中登记被屏障撤回的次数。
 	ConsentsSet, ConsentsWithdrawn int
 	// 灰度：撤回版本后在下一个 Run 切换到稳定版本的次数。
 	AgentSwitches int
@@ -286,7 +286,7 @@ func (l flakyWaking) AppendAndEnqueue(ctx context.Context, sid string, expected 
 	return head, l.w.interleave()
 }
 
-// errDirectoryDown 是注入的设备目录故障：暂时性的，不能使 Run 立即失败（延展性评审 §8.1）。
+// errDirectoryDown 是注入的设备目录故障：暂时性的，不能使 Run 立即失败。
 var errDirectoryDown = errors.New("sim: node directory unavailable")
 
 // flakyDirectory 让 Worker 解析工具时查询设备目录偶尔失败。
@@ -1523,7 +1523,7 @@ func (w *World) CheckInvariants() error {
 		if pending != nil {
 			return pending
 		}
-		// 投影有界（延展性评审 §8.3）：保留明细的 Run 至多 KeepRuns+1 个，其余只剩摘要，摘要与 Run 合起来覆盖全部 Run。
+		// 投影有界：保留明细的 Run 至多 KeepRuns+1 个，其余只剩摘要，摘要与 Run 合起来覆盖全部 Run。
 		if len(st.Runs) > session.KeepRuns+1 {
 			return fmt.Errorf("invariant: %s keeps %d runs in full, limit %d", sid, len(st.Runs), session.KeepRuns+1)
 		}

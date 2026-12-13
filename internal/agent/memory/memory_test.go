@@ -357,7 +357,7 @@ func TestHealthRequiresBusinessLineConsent(t *testing.T) {
 }
 
 // TestHealthPerEndUserConsent：业务线开启健康信息之后，仍只对已登记单独同意的 EndUser 写入、召回、检索；经 Grant 读取时
-// 看写入方业务线对该 EndUser 的同意（ADR-0022 修订）。
+// 看写入方业务线对该 EndUser 的同意（ADR-0022）。
 func TestHealthPerEndUserConsent(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newService(clock.Real{})
@@ -492,7 +492,7 @@ func TestForgetCategory(t *testing.T) {
 }
 
 // TestHealthByContent：类别是模型自报的，健康信息（包括他人的）写成其他类别时同样受业务线的同意约束：
-// 未开启的业务线一律拒绝，开启的业务线要求改用 health（工作日评审 F3：母亲的血压以 relationship 写入）。
+// 未开启的业务线一律拒绝，开启的业务线要求改用 health，避免从 relationship 类别写入亲属健康信息。
 // Check 与 Save 的结论相同：Worker 据此在审批之前拒绝。
 func TestHealthByContent(t *testing.T) {
 	ctx := context.Background()

@@ -47,10 +47,8 @@ lint: lint-go web-deps
 	PATH=$(GOBIN):$$PATH buf lint
 	cd sdk/web && pnpm lint
 
-# internal/sim 的全部种子不在竞争检测下跑：World 由测试确定性地逐步推进，其中的并发部分（如 Worker 操作期间的监视
-# goroutine）由所在包的单元测试与 e2e 在 -race 下覆盖；竞争检测在这里却让它慢十几倍（种子并行后仍需约 2.5 分钟，
-# 不带 -race 约 40 秒）。竞争检测在 sim 上真正能查的是并行的 World 之间是否共享了可变状态：确定性测试同时运行
-# 几个 World，留在 -race 下检查这一点（同时也查到这几个 World 内部的监视 goroutine）。
+# 全量种子由确定性调度推进。另以 -race 并行运行确定性用例，检查不同 World 是否共享可变状态。
+
 test: deps-up web
 	go test -race $$(go list ./... | grep -v '^yanshi/internal/sim$$')
 	go test ./internal/sim
@@ -92,26 +90,22 @@ mobile: build/swift-protobuf/Package.swift
 	scripts/mobile-smoke-ios.sh
 
 # 更多种子的确定性模拟测试，含 PostgreSQL 单库与双库差分测试。
-# 2026-11-22 在 Mac mini（12 核）上实测 623 秒（此前 1092 秒）：PG 差分主要在等数据库往返，与吃 CPU 的内存模拟
-# 在顶层并行、重叠运行；PG 种子至多 16 个、双库至多 16 对同时运行（开发库 max_connections 300）；GOGC=400 让内存
-# 模拟的 CPU 时间少约三分之一，峰值内存约 1.5 GB。关键路径仍是双库差分（每对 10–80 秒）。
+# PG 差分与内存模拟并行。调整并行度前需核对开发库的连接上限。
+
 SIM_SEEDS ?= 2000
 SIM_PGSEEDS ?= 100
 SIM_SHARDSEEDS ?= 100
 sim: deps-up
 	GOGC=400 go test ./internal/sim -sim.seeds=$(SIM_SEEDS) -sim.pgseeds=$(SIM_PGSEEDS) -sim.shardseeds=$(SIM_SHARDSEEDS) -timeout 30m
 
-# 中途验收：改动执行语义的过程中快速回归，种子数为 make sim 的五分之一（实测约 2.5 分钟）。罕见路径在这个规模下只命中
-# 个位数次，合入前仍须跑完整的 make sim。
+# 执行语义改动在开发分支用较少种子快速回归，合入前按 AGENTS.md 跑完整模拟。
+
 sim-quick:
 	$(MAKE) sim SIM_SEEDS=400 SIM_PGSEEDS=20 SIM_SHARDSEEDS=20
 
-# 形式化验证（docs/formal-verification）：lifecycle.Recheck 的 Quint 规约做类型检查、单元测试、随机模拟与 Apalache
-# 有界验证，两个变异规约须被查出违例，再导出真实 Go 实现的删查交错轨迹在规约上回放；A5 迁槽即换代的规约检验
-# ADR-0046 的迁槽顺序并用反例检验出站消费者恢复；外部循环规约检验 ADR-0062 的提交、重试与接管。
-# 后续规约检验统一提交与效果对账、擦除屏障与树级预算，以及 ADR-0076 的播放证据窗口。不在 check 中：
-# 需要 Node.js、pnpm 与 JDK 17 或更新（Apalache，首次运行时 Quint 下载约 117 MB 到 ~/.quint），且只覆盖已建模的协议。
-# 2026-11-23 在 Mac mini 上实测约 355 秒（前两部分各约 42 秒、315 秒）；外部循环约 45 秒（2026-11-24）。
+# 形式化验证覆盖的协议、验证方法和证据边界见 docs/formal-verification/README.md。
+# 此目标独立于 check，需要 Node.js、pnpm 和 JDK 17 或更新版本。
+
 verify:
 	@java -version >/dev/null 2>&1 || { echo 'make verify 需要 JDK 17 或更新（Apalache）：java -version 失败'; exit 1; }
 	# 构建脚本的放行以各目录的 pnpm-workspace.yaml 为准；环境变量会整体覆盖它，pnpm exec 运行前的依赖检查也读它，整段去掉。

@@ -89,7 +89,7 @@ export type SessionSnapshot = Message<"yanshi.v1.SessionSnapshot"> & {
   agent?: AgentRef | undefined;
 
   /**
-   * 最近的输入 ID 及其结果，用于去重（session.MaxRecentInputs）。
+   * 仅保留近期输入供诊断。普通输入去重依赖持久接受索引（ADR-0077）。
    *
    * @generated from field: repeated yanshi.v1.InputSnapshot inputs = 12;
    */

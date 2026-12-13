@@ -46,8 +46,7 @@ type plan struct {
 	stream int
 	think  int
 	text   string
-	// together：剩下的调用在同一次模型调用中一起返回。用于检查 Worker 按顺序推进同一轮的多个调用时客户端的表现
-	// （例如委托与 ask_user 同一轮：提问要等委托结束才派发）。
+	// together 在同一轮返回多个调用，便于检查相邻委托并行和后续提问延迟派发时的客户端行为。
 	together bool
 }
 

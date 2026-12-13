@@ -11,7 +11,7 @@ option go_package = "yanshi/gen/yanshi/v1;yanshiv1";
 
 // Event 是 Session 日志中只追加、不可修改的一条记录。
 message Event {
-  // ADR-0050 退役的旁听事件 CaptureAppended，上线前删除（ADR-0052）；编号与名称保留，不再复用。
+  // 旧旁听事件 CaptureAppended 的编号与名称保留，禁止复用（ADR-0052）。
   reserved 33;
   reserved "capture_appended";
   // 全局唯一 ID。
@@ -649,7 +649,7 @@ message AssistantMessage {
 }
 
 // ToolCallStarted 在执行 Capability 之前落盘，用于故障恢复时判断调用是否可能已产生副作用。
-// node_id 非空表示路由调用：已派发到该 Node 的 Inbox，结果异步返回（见 m1 设计 §3）。
+// node_id 非空表示路由调用。此事件记录目标，不证明对端已收到或执行。
 message ToolCallStarted {
   string run_id = 1;
   uint32 attempt = 2;
@@ -664,7 +664,7 @@ message ToolCallStarted {
 }
 
 message ToolResult {
-  // ADR-0050 退役的读取位置与交付确认，上线前删除（ADR-0052）；编号与名称保留，不再复用。
+  // 旧读取位置与交付确认的编号和名称保留，禁止复用（ADR-0052）。
   reserved 10, 11;
   reserved "capture_read", "capture_ack";
   string run_id = 1;
@@ -766,7 +766,8 @@ message ContextCompacted {
 }
 
 // SessionClosed 是 Session 的终态：之后不再接收任何输入与 Run 事件（ADR-0074）。
-// 关闭不可逆；对话与工件仍可查看，沙箱工作区随之销毁。定时到点后只允许追加 reason=closed 的 ScheduleSkipped。
+// 关闭后仅允许追加 reason=closed 的 ScheduleSkipped 和已开始派发效果的合格迟到证据 EffectEvidenceRecorded。
+// 对话与工件仍可查看，沙箱工作区随关闭销毁。删除墓碑优先于上述例外。
 message SessionClosed {
   // 关闭方，如 "end_user:u1"、"service:demo"、"retention"。
   string by = 1;

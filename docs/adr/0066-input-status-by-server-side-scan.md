@@ -4,7 +4,7 @@ status: accepted（查询机制由 ADR-0077 修订）
 
 # 按输入 ID 查询接受证据
 
-2026-12-13 整理。保留公开查询、历史冲突和读取上界保证。原先限量扫描整个 Session 的方案已由 [ADR-0077](0077-durable-interactions-and-input-acceptance.md) 的持久接受索引取代。
+公开查询、历史冲突和读取上界遵循本决定。查询使用 [ADR-0077](0077-durable-interactions-and-input-acceptance.md) 的持久接受索引。
 
 ## 决定
 

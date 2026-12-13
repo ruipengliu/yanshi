@@ -85,8 +85,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Bus 是跨进程的 live.Bus：发布只写本进程；订阅合并本进程的增量与当前 Attempt 执行进程的增量。
-// 同一 Session 在本进程的多个订阅（同一用户的几台设备、HTTP 与 Connection）共用一条到执行进程的拉取连接
-// （延展性评审 §4.5）。
+// 同一 Session 在本进程的多个订阅（同一用户的几台设备、HTTP 与 Connection）共用一条到执行进程的拉取连接。
 type Bus struct {
 	Local *live.MemBus
 	Log   eventlog.Log

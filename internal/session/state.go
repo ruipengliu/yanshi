@@ -25,8 +25,8 @@ type State struct {
 	// Agent 是当前使用的 AgentDef 版本：创建时取自 SessionCreated，撤回版本时由 AgentSwitched 改变
 	// （ADR-0020）。读取版本一律用它，而不是 Created.Agent。
 	Agent *v1.AgentRef
-	// Runs 是最近的 Run（完整），至多 KeepRuns+1 个：新 Run 请求时只留最近 KeepRuns 个旧 Run。更早的终态 Run 只留摘要（Past）：投影、克隆与快照的代价
-	// 因此不随 Session 的历史增长（延展性评审 §8.3）。需要更早调用明细的少数路径读日志（HistoryCall）。
+	// Runs 只保留最近的 Run 明细，避免克隆整个调用历史。更早的终态 Run 只保留摘要，
+	// 需要历史调用明细时通过 HistoryCall 查日志。
 	Runs []*Run
 	// Past 是更早的终态 Run 的摘要，按请求顺序。条目不再修改，在副本间共享。
 	Past []RunSummary
@@ -55,8 +55,8 @@ type State struct {
 	// Delegated 是委托派生的子 Session 中，委托的任务（输入 ID 为 DelegatedInputID）所在的 Run；不是子 Session 或任务
 	// 尚未提交时为空。写回、撤回与重复派发都靠它找到委托 Run。
 	Delegated string
-	// Background 是未了结的后台调用（ADR-0035），键为调用 ID：设备离线超过宽限期、Worker 不再在 Run 中等待的路由调用。
-	// 设备结果、到期或用户取消之后移出；Session 关闭后保留（不再有事件，关闭方据此撤回投递）。
+	// Background 按调用 ID 记录未了结的后台调用，包括离线设备与后台委托（ADR-0035、0058）。
+	// 结果、到期或取消使调用移出。Session 关闭时保留清单，供关闭方撤回投递。
 	Background map[string]*BackgroundCall
 	// 失效声明仍保留，以保证 ID 不复用及创建重试幂等。
 	Schedules  map[string]*Schedule

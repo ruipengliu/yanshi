@@ -1089,8 +1089,7 @@ export class SessionView {
 
   /**
    * 待回答的 ask_user 提问：{callId, runId, question, options, multiple, fields}。提问派发给用户
-   * （ToolCallStarted{node_id: "@user"}）之后才算待回答：Worker 按顺序一次推进一个调用，模型同一轮返回"委托 + ask_user"
-   * 时，提问要等委托结束才派发，在那之前回答会被服务端拒绝。
+   * （ToolCallStarted{node_id: "@user"}）之后才可回答。模型同轮提出的问题可能还在等待前序委托。
    */
   pendingQuestions() {
     const resulted = new Set(this.payloads("tool_result").map((p) => p.call_id));

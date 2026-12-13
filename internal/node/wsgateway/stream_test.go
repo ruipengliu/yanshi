@@ -34,7 +34,7 @@ import (
 
 func preP3GatewayDescriptor(t *testing.T) protoreflect.MessageDescriptor {
 	t.Helper()
-	// 从 P3 前 914ee55 的生成代码提取原始 event.proto 和 node.proto 描述符。
+	// 从提交 914ee55 的生成代码提取原始 event.proto 和 node.proto 描述符。
 	f, err := os.Open("testdata/pre_p3_descriptors.pb.gz")
 	if err != nil {
 		t.Fatal(err)

@@ -125,7 +125,7 @@ func TestRemoteMCPTaintGatedApproval(t *testing.T) {
 	}
 }
 
-// TestDeviceMCPBridge：电脑端 SDK 把本机 MCP Server 桥接为设备能力，经 Inbox 路由执行（§5）。
+// TestDeviceMCPBridge：电脑端 SDK 把本机 MCP Server 桥接为设备能力，经 Inbox 路由执行。
 func TestDeviceMCPBridge(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

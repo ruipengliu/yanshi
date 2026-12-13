@@ -102,7 +102,7 @@ func (e *editor) Save(r WriteRequest, o WriteOptions) (saved *Memory, err error)
 		}
 		old = m
 	}
-	// 失效、过期太久的历史在同一 EndUser 写入时顺带清除（§11）：一条 SQL、一个键，不需要后台任务。
+	// 失效、过期太久的历史在同一 EndUser 写入时顺带清除：一条 SQL、一个键，不需要后台任务。
 	now := s.Clock.Now()
 	// 已有几乎相同的一条：不再写入。替换时只把被替换的那条标为失效（"把 X 换成已经记着的 C"就是让 X 失效）。
 	d, err := e.duplicate(r, old, o.Max)

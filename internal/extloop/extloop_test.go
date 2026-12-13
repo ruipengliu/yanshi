@@ -93,7 +93,7 @@ func TestDecideNDJSON(t *testing.T) {
 	}
 }
 
-// 流式缺少最后一行、最后一行之后还有内容、状态码不是 200、无法解析：这一步失败（ADR-0056 Q7、ADR-0062 第 4 条）。
+// 流式缺少最后一行、最后一行之后还有内容、状态码不是 200、无法解析：这一步失败（ADR-0056、ADR-0062 第 4 条）。
 // 错误信息不含回答内容。
 func TestDecideFailures(t *testing.T) {
 	for name, h := range map[string]http.HandlerFunc{

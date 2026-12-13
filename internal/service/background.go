@@ -23,7 +23,7 @@ import (
 // backgroundInput 返回把后台调用的了结写成一条输入的事件：有活跃 Run 时并入它（Steered），否则开启新 Run（RunRequested，
 // 当前版本已撤回时同批写 AgentSwitched，ADR-0020）。活跃 Run 正在等用户回答提问时同样只是插话：结果不是用户的回答。
 // 不经准入与配额检查：它不是新的交互请求，在入口拦下结果就丢了；新 Run 在调用模型之前由 Worker 的配额检查挂起。
-// 设备内容不做内容安全检查，与调用结果一致。
+// 设备结果沿用工具结果的来源，不能按用户原话处理。
 func (s *Service) backgroundInput(st *session.State, r *v1.BackgroundResult) (events []*v1.Event, newRun bool) {
 	input := []*v1.ContentBlock{{Kind: &v1.ContentBlock_BackgroundResult{BackgroundResult: r}}}
 	if a := st.Active(); a != nil {
@@ -182,7 +182,7 @@ func (s *Service) routedResult(ctx context.Context, sessionID, runID, callID str
 	return s.touch(ctx, st.Created.GetEndUser(), sessionID, prev)
 }
 
-// ExpireBackground 了结到截止时间仍无结果的后台调用（Worker）：写入 reason = timeout 的后台结果输入，由模型告诉用户没有办成。
+// ExpireBackground 记录平台等待超时。超时本身不能证明设备未执行（ADR-0035）。
 // 调用方先撤回投递（Inbox），再调用它：撤回之后设备的结果不再写入，二者不会都生效。调用已了结或尚未到期时不写入。
 // st 随之同步。Worker 持有 Session 的租约、随后自己推进，所以不唤醒。
 func (s *Service) ExpireBackground(ctx context.Context, st *session.State, callID string) error {

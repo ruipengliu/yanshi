@@ -153,7 +153,7 @@ func (s *Store) Commit(ctx context.Context, st *State, events ...*v1.Event) erro
 // ErrNoWaking 表示 Store 没有配置 Waking：CommitAndWake 不退回"先追加、再入队"两步。
 var ErrNoWaking = errors.New("session: store has no waking log")
 
-// CommitAndWake 与 Commit 相同，并在追加的同一事务中把 Session 以写入后的工作类别入队（延展性评审 §8.2）。
+// CommitAndWake 与 Commit 相同，并在追加的同一事务中把 Session 以写入后的工作类别入队。
 // 用于需要 Worker 随后推进的外部写入：输入、审批、回答、Node 结果。Worker 自己的提交不用它：Worker 提交
 // RunSuspended 后紧接着 Park，此时入队会使 Park 失效。
 func (s *Store) CommitAndWake(ctx context.Context, st *State, events ...*v1.Event) error {

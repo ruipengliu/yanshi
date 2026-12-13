@@ -29,7 +29,6 @@ const (
 	// 是字数，价格表按每百万秒、每百万字配置。
 	Speech Kind = "speech"
 	// Loop 是外部循环的一步（ADR-0062）：按步计价，计入配额与计费；Model 是登记的键 "<业务线>/<名称>"。
-	// 外部服务自报的用量（ADR-0056 Q6 的 loop_reported）等报表能按 Kind 分开后再记录。
 	Loop Kind = "loop"
 )
 

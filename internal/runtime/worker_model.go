@@ -317,8 +317,8 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 	}
 	resp = reply.Response
 	w.modelErrors = 0
-	// 外部循环在写日志之前按步计量（ADR-0019）。它自报的模型用量（ADR-0056 Q6）暂不记录：用量报表还不能按 Kind 分开，混入会把自报的 token
-	// 算进模型调用；且自报的模型名是外部服务填写的任意文本，用量记录不随 Session 删除。
+	// 外部循环只按已登记的步和网关调用计量。自报用量可能重复，且自报的模型名
+	// 可能含任意文本，不能写入不随 Session 删除的用量记录（ADR-0062）。
 	agent := agentview.Label(w.st.Agent)
 	if external {
 		w.cfg.Meter.Loop(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agent, bl+"/"+def.Loop.Server, w.now())

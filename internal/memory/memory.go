@@ -26,12 +26,12 @@ type Memory struct {
 	EndUser      string
 	Category     Category
 	Content      string
-	// SourceSession 与 SourceCall 记录由哪个 Session 的哪次调用写入；普通删除该 Session 时一并删除，retention 与 erasure 保留（§7）。
+	// SourceSession 与 SourceCall 记录由哪个 Session 的哪次调用写入；普通删除该 Session 时一并删除，retention 与 erasure 保留。
 	SourceSession string
 	SourceCall    string
 	CreatedAt     time.Time
 	UpdatedAt     time.Time
-	// SupersededBy 与 SupersededAt 非空时，这条已被另一条取代、失效（§11，ADR-0038）。
+	// SupersededBy 与 SupersededAt 非空时，这条已被另一条取代、失效（ADR-0038）。
 	SupersededBy string
 	SupersededAt time.Time
 	// ValidUntil 非零时是过期的时刻：有效期最后一天结束时。
@@ -69,7 +69,7 @@ func (s Scope) Allows(m *Memory) bool {
 type Hit struct {
 	*Memory
 	Score float64
-	// Recorded 是记录日期（当地，YYYY-MM-DD），由 Service 的检索填写：召回与检索的结果据此注明新旧（§11）。
+	// Recorded 是记录日期（当地，YYYY-MM-DD），由 Service 的检索填写：召回与检索的结果据此注明新旧。
 	Recorded string
 }
 

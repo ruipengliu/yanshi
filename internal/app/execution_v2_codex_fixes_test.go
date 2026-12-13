@@ -39,10 +39,6 @@ import (
 	"yanshi/internal/workqueue"
 )
 
-// TestExecutionV2CodexP1OutputAndDebounceHardening 覆盖 Codex P1 #1/#2/#3：
-// 1. OUTPUT 真实载荷逃逸 SafetyProjection.texts 时阻断派发；
-// 2. Moderation 检查窗口期发生来源撤回时，审核后复查阻断交付；
-// 3. v2 防抖窗口内新到达被拒绝的污点事实时，防抖后重验披露阻止调用 Decide。
 func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 	t.Run("p1_1_output_blocks_unprojected_params_payload", func(t *testing.T) {
 		clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -232,7 +228,6 @@ func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 	})
 }
 
-// TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox 覆盖 Codex P1 #4/#5 + P2 #2 (Q4)。
 func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	agents, err := agentdef.NewRegistry(
@@ -262,7 +257,7 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 		Clock: clk, IDs: ids.Sequential, Agents: agents, Blobs: artifact.NewMemBlobs(),
 		SandboxTools: true, Local: []capability.Capability{localSafe, localExtra},
 	})
-	// 注入一个 sandbox 工具确认 ExecutionCapabilities 与 ResolveEffect 一并过滤拒绝（Q4 Option A）。
+	// 注入一个 sandbox 工具确认 ExecutionCapabilities 与 ResolveEffect 一并过滤拒绝。
 	core.Catalog.Sandbox = &capability.SandboxTools{Specs: sandbox.Specs(), NodeID: sandbox.NodeID}
 
 	sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "parent"})
@@ -292,7 +287,6 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 		t.Fatalf("missing safe_cap from ExecutionCapabilities")
 	}
 
-	// Q4: 提案显式请求沙箱能力 -> fail-closed 拒绝。
 	sandboxIntent := makeBoundIntent(t, "sbx", v1.EffectKind_EFFECT_KIND_CAPABILITY, "sandbox__run_python", "v1", "sandbox", "sbx://1", map[string]any{"code": "print(1)"})
 	if _, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
 		ProposalId: "p-sbx", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
@@ -303,7 +297,6 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 		t.Fatalf("expected sandbox proposal to fail closed with ErrInvalid, got %v", err)
 	}
 
-	// P1 #4: 版本不匹配也被拒绝。
 	badVer := makeBoundIntent(t, "bad-ver", v1.EffectKind_EFFECT_KIND_CAPABILITY, "safe_cap", "legacy:wrong", "local", "safe_cap", map[string]any{})
 	if _, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
 		ProposalId: "p-ver", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
@@ -314,7 +307,7 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 		t.Fatalf("expected mismatched capability_version to fail closed, got %v", err)
 	}
 
-	// P1 #5: MaxDepth=1 时禁止再发起 CHILD_EXECUTION。
+	// MaxDepth=1 时禁止再发起 CHILD_EXECUTION。
 	childIntent := makeBoundIntent(t, "ch-1", v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, "child_execution", "v1", "depth2", "task-1", map[string]any{"agent": "depth2", "task": "sub"})
 	if _, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
 		ProposalId: "p-depth", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
@@ -357,7 +350,6 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	}
 }
 
-// TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget 覆盖 P1 #6/#7/#8 与 P2 #1。
 func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	keys, err := auth.NewKernelKeyring(clk, time.Hour)
@@ -383,7 +375,7 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 		Blobs: artifact.NewMemBlobs(), Local: []capability.Capability{highCap},
 	})
 
-	// P1 #8: 通过 ApproveEffect 签发并持久化凭证后，DispatchPendingEffect 能真正完成派发并携带证明。
+	// 通过 ApproveEffect 签发并持久化凭证后，DispatchPendingEffect 能真正完成派发并携带证明。
 	sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "companion"})
 	executionMust(t, err)
 	sub, err := core.Service.Submit(t.Context(), sid, model.TextBlocks("do high"))
@@ -422,7 +414,7 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 		t.Fatalf("expected DispatchPendingEffect to dispatch approved effect, handled=%v calls=%d", handled, highCalls.Load())
 	}
 
-	// P1 #6 & #7: Run 被打断后，OpenInteraction / DispatchEffect / BuildDecideRequest / SubmitProposal 均必须返回 ErrConflict。
+	// Run 被打断后，OpenInteraction / DispatchEffect / BuildDecideRequest / SubmitProposal 均必须返回 ErrConflict。
 	sidInt, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "companion"})
 	executionMust(t, err)
 	subInt, err := core.Service.Submit(t.Context(), sidInt, model.TextBlocks("interrupt"))
@@ -442,7 +434,7 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 	executionMust(t, err)
 	effInt := pInt.GetEffectIdsByIntent()["eff-int"]
 
-	// P2 #1: target_effect_id 与 params_json 不一致时拒绝，持久化后再派发取消时能重建 TargetEffectID。
+	// target_effect_id 与 params_json 不一致时拒绝，持久化后再派发取消时能重建 TargetEffectID。
 	badCancel := makeBoundIntent(t, "cancel-bad", v1.EffectKind_EFFECT_KIND_CANCEL, "cancel", "v1", "user", "cancel://1", map[string]any{"target_effect_id": "other-eff"})
 	badCancel.TargetEffectId = effInt
 	stInt1, err := core.Service.Load(t.Context(), sidInt)
@@ -463,7 +455,6 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 	}
 }
 
-// TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP 覆盖 P1 #9/#10/#11/#12 与 Q1。
 func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	agents, err := agentdef.NewRegistry(&agentdef.Def{
@@ -473,7 +464,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 	})
 	executionMust(t, err)
 
-	// P1 #12: 非只读 MCP 写入传输故障不记为 FailedConfirmed，而 MCP IsError 记为 FailedConfirmed。
+	// 非只读 MCP 写入传输故障不记为 FailedConfirmed，而 MCP IsError 记为 FailedConfirmed。
 	var mcpMode atomic.Int32 // 1 = tool IsError, 2 = ok, 3 = closed server transport err
 	mcpFalse := false
 	mcpSrv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "crm", Version: "1"}, nil)
@@ -533,7 +524,6 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 		vers[cp.GetCapabilityId()] = cp.GetCapabilityVersion()
 	}
 
-	// Q1 + P1 #9 & #10: 同时提交本地能力与端侧节点意图。
 	echoIntent := makeBoundIntent(t, "eff-echo", v1.EffectKind_EFFECT_KIND_CAPABILITY, "echo_cap", vers["echo_cap"], "local", "echo://1", map[string]any{})
 	nodeIntent := makeBoundIntent(t, "eff-node", v1.EffectKind_EFFECT_KIND_CAPABILITY, "phone__ping", vers["phone__ping"], "phone-1", "node://phone-1/ping", map[string]any{})
 	mcpErrIntent := makeBoundIntent(t, "eff-mcp-err", v1.EffectKind_EFFECT_KIND_CAPABILITY, "mcp_crm__write_item", vers["mcp_crm__write_item"], "crm", "crm://write/1", map[string]any{"v": 1})
@@ -556,7 +546,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 		}
 	}
 
-	// P1 #10: Node 异步效果 NextReconcileAt 应等于 ReconcileUntil（超过 5s 后推进仍保持 Pending）。
+	// Node 异步效果 NextReconcileAt 应等于 ReconcileUntil（超过 5s 后推进仍保持 Pending）。
 	nodeEffID := prop.GetEffectIdsByIntent()["eff-node"]
 	nodeRow, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: nodeEffID})
 	executionMust(t, err)
@@ -571,7 +561,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 		t.Fatalf("expected async node to remain Pending at 10s, got %s", nodeRowAfter10s.OutcomeKnowledge)
 	}
 
-	// 端侧节点返回结构化内容并检验 DecideRequest.EffectResults 是否正确加载三处结果（Q1）。
+	// 端侧节点返回结构化内容并检验 DecideRequest.EffectResults 是否正确加载三处结果。
 	pending, _, err := core.Hub.Inbox.Pending(t.Context(), "user", "phone-1")
 	executionMust(t, err)
 	executionMust(t, core.Hub.Result(t.Context(), "user", "phone-1", &v1.InvokeResult{
@@ -599,7 +589,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 		}
 	}
 
-	// 验证 P1 #12：非只读 MCP 发生传输断开错误时不伪造 FailedConfirmed，保持 Pending 等待对账。
+	// 非只读 MCP 发生传输断开错误时不伪造 FailedConfirmed，保持 Pending 等待对账。
 	mcpTransportErr := makeBoundIntent(t, "eff-mcp-net", v1.EffectKind_EFFECT_KIND_CAPABILITY, "mcp_crm__write_item", vers["mcp_crm__write_item"], "crm", "crm://write/2", map[string]any{"v": 2})
 	stReady2, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
@@ -625,7 +615,6 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 	}
 }
 
-// TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes 覆盖 P1 #11 与 P2 #4/#5/#7。
 func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 	t.Run("p1_11_finish_unknown_atomic_rollback_on_event_log_failure", func(t *testing.T) {
 		clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -766,7 +755,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 		})
 		executionMust(t, err)
 
-		// 1. P2 #5: 提案被内核连续拒绝会累加 modelErrors 直到达到 MaxModelErrors 结束 Run。
+		// 提案被内核连续拒绝会累加 modelErrors 直到达到 MaxModelErrors 结束 Run。
 		loopsRej := extloop.NewRegistry([]extloop.Server{{
 			Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://v2.p2-5.test",
 		}}, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -804,7 +793,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 			t.Fatalf("expected RunFailed after repeated rejected proposals, got %v", stRej.Run(subRej.RunID).Status)
 		}
 
-		// 2. P2 #7: 外部畸形提案字段原文不得泄露到 RunFailed.reason。
+		// 外部畸形提案字段原文不得泄露到 RunFailed.reason。
 		const secretLeak = "RAW_PROPOSAL_SECRET_XYZ"
 		loopsMal := extloop.NewRegistry([]extloop.Server{{
 			Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://v2.p2-7.test",

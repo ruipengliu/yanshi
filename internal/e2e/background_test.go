@@ -119,7 +119,7 @@ func TestCancelBackgroundOverConnection(t *testing.T) {
 	}
 }
 
-// 后台时限到期：撤回投递，新 Run 告诉用户没办成；设备之后上线也不执行。
+// 后台时限到期：撤回投递并开启新 Run。此用例中的设备始终离线，之后上线也不执行。
 func TestBackgroundTimeoutE2E(t *testing.T) {
 	st := memStores()
 	st.backgroundTimeout = 2 * time.Second

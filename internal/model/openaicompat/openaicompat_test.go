@@ -280,7 +280,7 @@ func TestRetryAfterIsReported(t *testing.T) {
 	}
 }
 
-// 请求 TopLogprobs 时发送 logprobs 参数，并读回各输出位置上的候选 token 概率（判断用的小模型，m6-decisions §4）。
+// 请求 TopLogprobs 时发送 logprobs 参数，并读回各输出位置上的候选 token 概率（判断用的小模型）。
 func TestLogprobs(t *testing.T) {
 	var got wireRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

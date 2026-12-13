@@ -66,7 +66,7 @@ func TestDelegationLimits(t *testing.T) {
 	if reason := w.delegationRefused(&session.Run{}, def, call); !strings.Contains(reason, "depth") {
 		t.Fatalf("delegation beyond max depth: %q", reason)
 	}
-	// 上限含本层：max_depth 为 2 时顶层可以委托，第 2 层的子 Session 不能再委托（评审 §11 问题 9）。
+	// 上限含本层：max_depth 为 2 时顶层可以委托，第 2 层的子 Session 不能再委托。
 	two := *def
 	two.Delegation.MaxDepth = 2
 	if reason := w.delegationRefused(&session.Run{}, &two, call); !strings.Contains(reason, "depth 3") {

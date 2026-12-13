@@ -2,7 +2,7 @@
 
 yanshi 是承载多条 C 端业务线的分布式 Agent 运行时基础设施。本文件是内核术语表：内核的代码、注释、文档使用同一套名词。
 
-本文以 [内核与业务线架构](docs/architecture.md) 与 [ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md) 确立的四部分分层为准：标注内核（L0）核心概念，并对当前代码基线仍驻留仓库、目标架构下归属 L1/L2 的概念标明分层归属与演进方向。
+分层依据见[架构总纲](docs/architecture.md)与 [ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)。
 
 ## 架构分层与契约（ADR-0073）
 
@@ -40,9 +40,8 @@ Session 内由稳定的 `interaction_id` 标识的一次可消费等待或动作
 **Input Acceptance（输入接受）**:
 带客户端 `input_id` 的普通提交被 Run 接受的事实。按 Session 查询可得原 Run、接受序号及插话或回答回执；旧历史同键多接受保留为冲突。[ADR-0077](docs/adr/0077-durable-interactions-and-input-acceptance.md)
 
-**Generation（代次）**:
-标识流式推理、实时媒体输出或外部循环步骤执行权的严格单调序号；网关与端侧按代次立即拒绝旧代次迟到输出，配合端侧播放确认证据精确界定半途打断后的历史前缀。
-_Avoid_: Attempt（Attempt 仅指 Worker 进程接管计数）
+**执行代次（Execution Epoch）**:
+同一 `exec_id` 的执行权版本 `exec_epoch`。接管后旧代次不能再提交提案。校验执行权时须区分 Worker 的 Attempt、终端输出的流代次和模型流所有权代次（ADR-0063、0076、0078）。
 
 **DataLabel（数据流标签）**:
 L0 在信封上维护的来源与敏感分类污点标记；模型混读多来源时保守继承，外发出口（正文、附件、URL、卡片、工具与外部 Agent）据以执行目的端与意图绑定控制。
@@ -109,7 +108,7 @@ _Avoid_: 通道、长链接、Socket
 _Avoid_: 在线状态（指 Node 是否连接时）、已读
 
 **Question（提问）**:
-Agent 经 `ask_user` 向 EndUser 提出的、可点选或填写的问题；Run 挂起等待，回答作为该调用的结果回到 Run。
+入口 A 通过 `ask_user` 向 EndUser 提出的可点选或填写的问题。调用派发到 `@user` 后才可回答，回答作为该调用的结果回到 Run（ADR-0025）。
 _Avoid_: 表单、弹窗、确认框（与 Approval 区分）
 
 **UIContext（界面上下文）**:
@@ -158,23 +157,19 @@ _Avoid_: 中断、删除
 Session 内由一次输入触发的一段执行，可被插话与中断，终态为 completed、failed 或 interrupted。一个 Session 同一时刻至多一个未终态的 Run。
 _Avoid_: 任务、Job、Turn
 
-**Trigger（触发）**（已取消，见 ADR-0052）:
-原先设计为内核按流静默开启 Run；现由业务线判断旁听静默并提交固定整理输入。按钟点的定时见 Schedule。
-_Avoid_: 定时任务、cron、事件订阅
-
 **Schedule（定时）**（ADR-0045）:
-属于一个 Session、按钟点开启 Run 的声明：一次性或周期，时区由创建方给出（默认取 Session 的时区），没有静默窗口。经 HTTP 或 Agent 的 `schedule` 能力创建；到期时平台写入输入，来源是平台，不是用户原话。只在本 Session 内开启 Run。
+属于 Session 的一次性或周期性定时声明。到期时向原 Session 提交平台来源的输入，保留创建时的来源与授权上界。旁听静默由业务线判断（ADR-0052）。
 _Avoid_: cron、定时任务、提醒（指业务线按承诺期限推送时）
 
-**Oneshot（单次调用）**（ADR-0047）:
-没有 Session 的一次模型调用：声明式的提示词与输出结构，一次输入、一次输出，没有工具与状态；照常计量、配额与内容安全，不写日志、不存结果。输入只收文字。
+**Oneshot（单次调用）**（ADR-0047、0078）:
+无 Session 的一次具名请求。只收文本并按声明返回结果，允许受限的结构修复重试。无工具和会话历史，仍受计量、配额与内容审核约束。
 _Avoid_: 函数调用、补全接口、Task
 
 **具名操作句柄（Named Operation Handle）**:
 L0 为一次无 Session 请求授予的临时模型调用权限，绑定业务线、EndUser、具名操作、版本、一个模型、期限和调用次数。入口 A 的单次调用和 Schema 修复共用同一个句柄及并发名额。
 
 **Outbox（出站流）**（ADR-0046）:
-业务线服务端按逻辑分区游标拉取的选定运行事件信封序列；至少一次，内容按 ID 读事件。用于没有在线客户端时可靠发现回复、提问与审批、维护跨 Session 收件箱、渠道转发及停机后续消费。普通信封与事件原子提交，删除信封与删除记录原子提交；不承担业务事实接受或实时增量。P4 的范围与恢复协议见设计 §6。
+业务线服务端按分片和代次拉取的事件信封序列，至少一次交付。消费方按 ID 读取事件，用于离线追赶、收件箱和渠道转发。普通信封与事件原子提交，删除信封与删除记录原子提交。游标恢复与换代见 [ADR-0046](docs/adr/0046-business-line-outbox.md)。
 _Avoid_: webhook、消息队列、事件订阅
 
 **Outbox partition（出站逻辑分区）**（ADR-0046）:
@@ -185,7 +180,7 @@ _Avoid_: webhook、消息队列、事件订阅
 _Avoid_: Event（删除信封不是事件）、通知正文
 
 **Loop（循环）**（ADR-0041、ADR-0073）:
-当前代码基线中决定 Run 每一步做什么的组件（内置循环调用模型，外部循环请求业务线服务，仅决策、平台执行）；按 ADR-0073 目标架构，升级为无特权 L1 用户态运行时的三类入口（托管标准循环 / 持久编排 SDK / 外部循环桥接），底层统一到 `Decide → Proposal → Dispatch → Fact` 契约。
+决定 Run 下一步动作的 L1 组件。托管标准循环、持久编排 SDK 与外部循环桥接共用 L0 的提交和效果契约。
 _Avoid_: 策略（那是 Policy）、插件、编排
 
 **Step Token（步令牌）**（ADR-0063）:
@@ -214,7 +209,7 @@ _Avoid_: 实时会话、语音模式、Live
 同一模型流控制记录的租约封代编号。清扫方在租约过期后递增此编号并结清孤儿流。它与 L1 执行代次和端侧输出代次独立。[ADR-0078](docs/adr/0078-model-call-ownership-and-admission.md)
 
 **播放证据（Playback Evidence）**:
-以源音频采样为单位，分别记录生成、发送、终端接收、确认已播与可能已播的水位。水位缺省表示无证据，零表示已知为零。句段须经审核，并有证据证明完整播放。[ADR-0076](docs/adr/0076-stream-generation-and-playback-evidence.md)
+以源音频采样为单位，分别记录生成、发送、终端接收、确认已播与可能已播的水位。缺省表示无证据，零表示已知为零。助手转写只有在相应范围已确认播放并通过审核时才可标为 `CONFIRMED`。缺少消费水位时适用 [ADR-0076](docs/adr/0076-stream-generation-and-playback-evidence.md) 的 `UNVERIFIED` 条件。
 
 **通话媒体计划（MediaPlan）**:
 L1 通话编排器从授权事实与公开配置选择的实时模型、音色、工具与初始历史。L0 核验模型准入，通过模型流网关打开媒体会话。
@@ -252,7 +247,7 @@ EndUser 删除一天中的部分谈话：业务线删除原文、按依据级联
 _Avoid_: 删除（指整个 Session 时）、屏蔽、隐藏
 
 **CaptureCorrection（原文修订）**（业务线的操作，内核没有对应原语，ADR-0052）:
-EndUser 对一段旁听文字的纠正。原文存放在业务线，纠正是业务库中原文的修订，内核没有对应的 Event；纠正前的文字在日志中仍可作为依据，要撤回只能删除工作 Session。
+EndUser 对旁听文字的纠正由业务线修订原文。日志中的历史副本不随之改写。使用时仍须复核来源版本、撤回与期限，依赖旧版本的摘要须失效（ADR-0052、0073）。
 _Avoid_: 编辑、覆盖
 
 **Attested result（可信结构化片段）**（ADR-0052）:
@@ -264,7 +259,7 @@ Event 中承载一段多模态内容（文本、图片、音频、视频、文�
 _Avoid_: 消息体、Part
 
 **Compaction（上下文压缩）**:
-当前代码基线中把 Session 较早历史摘要为 `ContextCompacted` Event 的机制（ADR-0012）。按 ADR-0073 目标架构，长会话内部严格解耦不可变事件历史、精确恢复快照（L0/L1 无损运行态）与有损摘要检查点（L1/L2 上下文策略，记录覆盖区间与来源依赖，原文删除或更正时级联失效，绝不污染精确恢复态）。
+把 Session 早期历史压缩成供模型使用的有损摘要（ADR-0012）。记录覆盖范围与来源依赖，来源被删除或更正后须失效。恢复执行仍依赖事件历史和精确快照（ADR-0073）。
 _Avoid_: 截断、记忆（与 Memory 区分：Compaction 只作用于本 Session 的模型上下文）
 
 **Artifact（工件）**:
@@ -280,7 +275,7 @@ Run 等待外部条件（审批、设备结果）时，当前 Attempt 正常结�
 _Avoid_: 暂停、阻塞、睡眠
 
 **Background Call（后台调用）**（ADR-0035）:
-路由到设备的调用在设备离线超过宽限期（默认 20 秒）后，Run 不再等它（委托超过目标 AgentDef 的 `delegation.background_after`，默认 60 秒，同样转入后台，至多到委托的截止时间，ADR-0058）：模型得到"已排队"的结果，Run 照常继续，调用在 Session 级等待设备上线，至多到后台时限（默认 24 小时）。设备的结果或到期作为一条输入送达（有进行中的 Run 时并入，否则开启新 Run），用户也可以单独取消它。每个后台调用至多了结一次。
+设备离线超过宽限期，或委托达到后台阈值后，Run 可继续推进，Session 独立跟踪该调用。结果或到期作为输入送达，每个调用至多结清一次。到期仅表示停止等待，不能证明对端未执行（ADR-0035、0058）。
 _Avoid_: 异步任务、离线队列、延迟调用
 
 **Steer（插话）**:
@@ -324,7 +319,7 @@ Worker 主动结束自己的 Attempt，把 Run 交给其他 Worker：以 `handof
 _Avoid_: 迁移、转交、让出
 
 **长任务**:
-活跃 Run 已经做了很多工作：模型回合与上下文压缩合计达到 6 次，或累计输出达到 16000 token（ADR-0029）。按已做的工作判定，不按经过的时间；它的工作以 Background 优先级排队，只由通用 Worker 认领。
+按已完成的工作量达到后台调度阈值的 Run。标准循环累计模型回合、上下文压缩与输出 token，阈值见 [`workqueue.Classify`](internal/workqueue/workqueue.go)。长任务由通用 Worker 认领（ADR-0029）。
 _Avoid_: 慢任务、后台任务
 
 **恢复名额**:
@@ -342,28 +337,28 @@ _Avoid_: 槽位（槽位是映射单位）、业务线（业务线不是内核�
 _Avoid_: 分片号、库号
 
 **Control shard（控制库）**:
-分片号为 0 的库，保存不含 EndUser 的单元控制数据（删除请求）；槽位表必须登记它。旧格式 ID 的兼容库含义已于 2026-11-15 删除（ADR-0051）。
+分片号为 0 的库，保存删除请求等单元控制数据。槽位表必须登记它。无效或无版本的持久 ID 不可回退到该库（ADR-0051）。
 _Avoid_: 兼容库、槽位 0（它不等于控制库）
 
 ## 个性化与治理
 
 **Memory（记忆）**:
-关于某个 EndUser、跨 Session 留存的个性化信息；默认归属产生它的 BusinessLine。按 ADR-0073，L0 仅负责隔离边界、Consent、Grant、访问审计与“先封访问再追踪清除”；记忆 Schema、提炼、去重、召回与冲突消解归 L1/L2。入口 A 的六类记忆由 L1 兼容组件提供。
+跨 Session 留存的个性化信息，默认归属产生它的 BusinessLine。L0 管理隔离、Consent、Grant、审计与擦除屏障，L1/L2 定义分类、提炼、去重、召回与冲突处理。
+_Avoid_: 画像、上下文、知识库
 
 **来源绑定写入（SourceBinding）**:
 以本 Run 已消费的日志事件、块选择器、原文字节摘要及规则版本约束最终写入命令。内核在接受及执行时核对同一来源和命令，再用来源信封与会话刚性边界裁决披露。见 ADR-0075。
-_Avoid_: 画像、上下文、知识库
 
 **Recall（召回）**:
 入口 A 在 Run 开始时由 L1 检索 EndUser 的 Memory，L0 记录受管访问审计和 `MemoryRecalled` Event（ADR-0016）。当前 Run 的召回随该 Run 的输入进入模型上下文。
 _Avoid_: 注入、加载（泛指时）
 
 **Grant（授权）**:
-EndUser 显式同意某个 BusinessLine 读取其在另一 BusinessLine 下的 Memory。
+EndUser 允许同一身份域中的另一条已登记业务线读取其在来源业务线中指定类别的 Memory。可撤销或设定期限，敏感类别还须满足来源方的 Consent（ADR-0064）。
 _Avoid_: 共享、权限
 
-**Consent（单独同意）**（ADR-0022 修订、ADR-0073）:
-EndUser 对某类敏感个人信息的单独同意（当前代码基线用于健康信息，按 ADR-0073 泛化为不绑定具体业务分类的通用 Consent + `data_labels` 门控）：由 BusinessLine 取得并登记，撤回即刻封锁受管访问。
+**Consent（单独同意）**（ADR-0022、ADR-0073）:
+由 BusinessLine 为 EndUser 登记的单独同意，按类别和声明方核验。撤回时立即封锁相应的受管访问。开启业务线功能不能代替个人同意。
 _Avoid_: 授权（那是 Grant）、审批（那是 Approval）、opt-in、开关（指业务线配置时）
 
 **Approval（审批）**:
@@ -383,7 +378,7 @@ L0 按用途（`step_token` 与 `approval_proof`）及隔离域（单元、业�
 _Avoid_: 业务线身份签发密钥、共享密钥
 
 **Retention（保留策略）**:
-BusinessLine 为其 Session 声明的保留期限：最后一次输入后多久自动关闭、关闭后多久自动删除。可按 AgentDef 名称覆盖，使同一业务线中短期保留的 Session（如旁听 Session）与长期保留的 Session（如业务线按主题长期归集摘要的 Session）并存。
+业务线为 Session 定义的闲置关闭与关闭后删除期限，可按 AgentDef 覆盖。另有绝对删除期限时取较早者。按保留期删除 Session 时保留已提炼的 Memory（ADR-0052）。
 _Avoid_: 过期策略、TTL（泛指时）
 
 **Usage（用量）**:

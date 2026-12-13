@@ -4,7 +4,7 @@ status: accepted
 
 # 来源绑定写入
 
-会话读过外部内容后，整个 Session 的污点会让本人亲口陈述的新增 Memory 也进入审批。[ADR-0023](0023-memory-write-gate.md) 的相似度判定可以定位证据。免审写入需要可从日志复核的来源与命令，沿用 [ADR-0073](0073-kernel-business-layering-and-interaction.md) 的出口裁决。
+会话出现外部内容后，用户亲口陈述的新增 Memory 也可能进入审批（[ADR-0023](0023-memory-write-gate.md)）。要缩小审批范围，须能从日志复核来源与命令，且仍须通过 [ADR-0073](0073-kernel-business-layering-and-interaction.md) 的出口裁决。
 
 ## 决定
 

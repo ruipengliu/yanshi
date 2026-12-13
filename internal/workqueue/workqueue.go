@@ -20,7 +20,7 @@ var (
 )
 
 // Priority 是工作的优先级（ADR-0029）：同一队列中先认领优先级高的工作，同一优先级内按入队顺序。
-// 顺序只在一个分片内成立（延展性评审 §8.2）：分片后（ADR-0028）每个分片一个队列，跨分片没有全局顺序，
+// 顺序只在一个分片内成立：分片后（ADR-0028）每个分片一个队列，跨分片没有全局顺序，
 // 只保证各分片都有人认领、不饿死。
 type Priority int16
 
@@ -141,8 +141,8 @@ type Queue interface {
 }
 
 // ReturnedClass 是归还租约后项的类别。通常是持有者给的 lease.Class；例外是租约期间有人以 Resumed 入队
-// （用户刚做出审批或回答）而持有者给的是 Background：持有者的投影多半还没读到那条审批，按它写回会丢掉恢复名额
-// （评审 §11 问题 7）。名额由下一次 AttemptStarted 消费，那时的入队或归还会把类别降回 Background。
+// （用户刚做出审批或回答）而持有者给的是 Background：持有者的投影多半还没读到那条审批，按它写回会丢掉恢复名额。
+// 名额由下一次 AttemptStarted 消费，那时的入队或归还会把类别降回 Background。
 func ReturnedClass(queued, lease Class, enqueuedDuringLease bool) Class {
 	if enqueuedDuringLease && queued.Priority == Resumed && lease.Priority == Background && queued.BusinessLine == lease.BusinessLine {
 		return queued

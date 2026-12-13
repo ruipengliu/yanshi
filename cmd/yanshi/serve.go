@@ -630,7 +630,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		// 提醒（ADR-0024）：推送通道目前是日志桩。
 		Pusher:        notify.LogPusher{Logger: logger},
 		HealthAllowed: healthAllowed(*authMode, lines),
-		// -auth none 没有业务线服务端来登记同意，视为所有 EndUser 都已同意（ADR-0022 修订第 4 条）。
+		// -auth none 没有业务线服务端来登记同意，视为所有 EndUser 都已同意（ADR-0022第 4 条）。
 		HealthEveryone: *authMode == "none",
 		IdentityDomain: identityDomain(*authMode, lines),
 		Live:           bus, LiveEndpoint: liveEndpoint, LeaseTTL: *leaseTTL, DrainTimeout: *drainTimeout, Logger: logger,
@@ -771,7 +771,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	}
 
 	mux := http.NewServeMux()
-	// 本进程同一 Session 的事件流（SSE、Connection 订阅、Call）共用一个读者（延展性评审 §8.2）。
+	// 本进程同一 Session 的事件流（SSE、Connection 订阅、Call）共用一个读者。
 	feeds := core.Calls.Feed.Hub
 	core.Calls.PlaybackGrace = *callPlaybackGrace
 	connGW := &wsgateway.Gateway{Hub: hub, Channel: &channel.Handler{Service: svc, Live: bus, Feeds: feeds,
@@ -779,7 +779,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	// 同一条连接兼任 Node 与会话客户端（ADR-0024）；/v1/nodes/connect 是早期路径，保留兼容。
 	mux.Handle("/v1/connect", connGW)
 	mux.Handle("/v1/nodes/connect", connGW)
-	// 调试控制台（开发与演示，docs/guides/console.md）；/call 是并入控制台之前的通话页，重定向到 /console。
+	// 调试控制台（开发与演示，docs/guides/console.md）；/call 重定向到 /console。
 	mux.Handle("/call", webui.Handler())
 	mux.Handle("/console", webui.Handler())
 	mux.Handle("/console/", webui.Handler())
@@ -1091,9 +1091,8 @@ func metering(path string, lines []auth.BusinessLine, agents *agentdef.Registry,
 	return &usage.Meter{Store: spent, Prices: prices, Deletions: b.Deletions, Logger: logger}, &usage.Quotas{Store: spent, Limits: limits}, nil
 }
 
-// moderatorFor 选择内容安全提供商。kinds 以逗号分隔时为容灾链（moderation.Failover）：前一个超时（timeout）或出错
-// 才改问下一个，各提供商须故障域独立、经合规确认等价（延展性评审 §8.2）。目前只有模拟实现：它没有真实的识别
-// 能力，启动时打印警告并置指标，上线前须接入真实提供商（ADR-0021）。
+// moderatorFor 按配置顺序组装审核链。仅在超时或出错时切换，明确拒绝不可绕过。
+// 各提供商须独立且审核标准等价，生产链路不得以 mock 兜底（ADR-0021）。
 func moderatorFor(kinds, endpointURL, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
 	names := strings.Split(kinds, ",")
 	if len(names) == 1 {

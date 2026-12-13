@@ -58,10 +58,10 @@ type Calls interface {
 type Handler struct {
 	Service *service.Service
 	Live    live.Bus
-	// Presence 为 nil 时不记录、不推送在场（§6）。
+	// Presence 为 nil 时不记录、不推送在场。
 	Presence *presence.Service
 	// Push 非 nil 时，设备在前台使用（聚焦 Session、提交输入、审批、回答、中断）时更新其最近使用时间，
-	// 提醒据此选择设备（§9）。
+	// 提醒据此选择设备。
 	Push notify.Registry
 	// Calls 为 nil 时不支持 Call（ADR-0076）。
 	Calls Calls

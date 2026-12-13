@@ -1,6 +1,6 @@
 # yanshi 项目章程
 
-> 状态：草案 v0.3（2026-11-29，按 [内核与业务线架构](architecture.md) 与 [ADR-0073](./adr/0073-kernel-business-layering-and-interaction.md) 对齐四部分分层与交互契约；v0.2 为 2026-11-14，v0.1 为 2026-10-08）· 术语以 [GLOSSARY.md](../GLOSSARY.md) 为准 · 关键决策见 [ADR 索引](./adr/README.md)
+> 草案 v0.3。本文描述项目目标。术语见[术语表](../GLOSSARY.md)，分层与验收见[架构总纲](architecture.md)，决策状态见 [ADR 索引](adr/README.md)。
 
 ## 1. 定位
 

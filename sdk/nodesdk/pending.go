@@ -112,8 +112,8 @@ type trackedDelegation struct {
 type tracked struct {
 	sessionID, agent, via string
 	calls                 map[string]trackedCall
-	// asked 是 AssistantMessage 中尚未派发的提问：Worker 按顺序一次推进一个调用，模型同一轮返回"委托 + ask_user"时，
-	// 提问要等委托结束才派发（ToolCallStarted{node_id: "@user"}）。在那之前它不能回答，也不算待回答。
+	// asked 保存模型已提出但尚未派发的提问。只有收到匹配的
+	// ToolCallStarted{node_id: "@user"} 后才可回答，前序委托可能仍在等待。
 	asked       []trackedQuestion
 	questions   []trackedQuestion
 	approvals   []trackedApproval

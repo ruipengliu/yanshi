@@ -18,7 +18,7 @@ var (
 )
 
 // Run 对 newQueue 返回的实现运行全部用例；每个用例获得全新的队列与虚拟时钟。用例中的顺序断言都在一个分片内：
-// 分片的实现按键路由时，以同一分片的键运行本套件（契约是分片内有序，延展性评审 §8.2）。
+// 分片的实现按键路由时，以同一分片的键运行本套件（契约是分片内有序）。
 func Run(t *testing.T, newQueue func(t *testing.T, c clock.Clock) workqueue.Queue) {
 	ctx := context.Background()
 	advance := func(t *testing.T, c *clock.Fake, q workqueue.Queue, d time.Duration) {
@@ -256,7 +256,7 @@ func Run(t *testing.T, newQueue func(t *testing.T, c clock.Clock) workqueue.Queu
 	})
 
 	// 租约期间有人以 Resumed 入队（用户刚做出审批），持有者按尚未读到审批的投影以 Background 归还：恢复名额保留
-	// （workqueue.ReturnedClass，评审 §11 问题 7）。没有这次入队时，持有者给的类别照常生效。
+	// （workqueue.ReturnedClass）。没有这次入队时，持有者给的类别照常生效。
 	t.Run("ReturnKeepsResumedEnqueuedDuringLease", func(t *testing.T) {
 		resumed := workqueue.Class{BusinessLine: "bl", Priority: workqueue.Resumed}
 		resumedOnly := workqueue.Pool{MinPriority: workqueue.Resumed}

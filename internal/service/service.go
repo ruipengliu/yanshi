@@ -274,7 +274,7 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 			return errors.Join(trackErr, s.markDeletion(ctx, st.SessionID, req.BusinessLine, "account_deletion", requestID))
 		}
 		gone, checkErr := lifecycle.RecheckEndUser(checkCtx, s.Deletions, req.BusinessLine, req.EndUser, withdraw)
-		// 带键创建追加日志时出错（可能已经提交），st.Created 无法确认本次是否写入：按写入处理，安全优先（设计 §5.1）。
+		// 带键创建追加日志时出错（可能已经提交），st.Created 无法确认本次是否写入：按写入处理，安全优先。
 		// 冲突后的重放不算本次写入，由写入方自己的复查负责。
 		if checkErr != nil && !gone && ((!keyed && req.SessionID == "") || st.Created != nil || (keyed && commitAttempted && !replay)) {
 			// 无法确认屏障时撤回本次新建；指定 ID 的幂等重试不因一次读取故障删除已有 Session。
@@ -468,7 +468,7 @@ type accessKey struct{}
 
 // WithAccess 使 ctx 中的 Service 调用只作用于 allows 允许的 Session（按业务线与 EndUser），其余一律视为不存在
 // （ErrNotFound）。入口（HTTP API、Connection）以此校验归属，而不是先读一遍 Session 再调用：每次读取是快照、
-// 日志与删除记录三次查询（延展性评审 §4.3）。
+// 日志与删除记录三次查询。
 func WithAccess(ctx context.Context, allows func(businessLine, endUser string) bool) context.Context {
 	return context.WithValue(ctx, accessKey{}, allows)
 }
@@ -722,7 +722,7 @@ func (s *Service) Interrupt(ctx context.Context, sessionID, runID string) error 
 
 // InterruptBy 中断 Run，by 是中断方（RunInterrupted.by，如 "user"、委托级联的 "parent"）。中断之后撤回 Run 中已派发、
 // 未完成的路由调用；撤回失败时返回错误，重试同一请求会再撤回一次（Run 已终态，不再写入）：否则被中断的父 Run 的
-// 子 Run 会一直跑下去（评审 §11 问题 10）。
+// 子 Run 会一直跑下去。
 func (s *Service) InterruptBy(ctx context.Context, sessionID, runID, by string) error {
 	st, err := s.Load(ctx, sessionID)
 	if err != nil {

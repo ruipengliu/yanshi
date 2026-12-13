@@ -334,7 +334,7 @@ func (d *Delegator) Cancel(ctx context.Context, nodeID, callID string) error {
 
 // Reconcile 在子 Session 的委托 Run 进行中、父调用却不再等待（父调用已有结果、父 Run 已终态或父 Session 已删除）时
 // 中断委托 Run，返回 true。撤回委托（Cancel）是尽力而为的：撤回失败时子 Run 本会一直跑下去、白白消耗配额，
-// 由子 Worker 在每次调用模型之前自己发现（评审 §11 问题 10）。读父 Session 出错时不中断：这只是清理，不能因为
+// 由子 Worker 在每次调用模型之前自己发现。读父 Session 出错时不中断：这只是清理，不能因为
 // 存储抖动误停仍有人等待的任务。
 func (d *Delegator) Reconcile(ctx context.Context, child *session.State) (bool, error) {
 	p := child.Created.GetParent()

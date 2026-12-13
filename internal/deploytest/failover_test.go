@@ -638,7 +638,7 @@ func (e *environment) verifyInputLoad(sid string, attempts []inputAttempt) {
 		if attempt.Status != 202 && attempt.Status != 503 && attempt.Status != 0 {
 			e.t.Fatalf("unexpected load status: %d", attempt.Status)
 		}
-		// 平台近期去重窗口有界；先对账完整日志，不能把任意久远的重投当永久幂等。
+		// 先核对完整日志再重试，避免重提掩盖切换时丢失的已确认输入。
 		if run, ok := known[attempt.ID]; ok {
 			if attempt.Status == 202 && run != attempt.Run {
 				e.t.Fatal("confirmed input changed Run")

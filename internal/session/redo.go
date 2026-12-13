@@ -27,7 +27,7 @@ func (s *State) RedoBlocker(runID string) string {
 	if s.Created.GetParent() != nil {
 		return "delegated_session"
 	}
-	// TODO：三方入站 Session 尚无入口；接入时按结构化来源拒绝重答。
+	// 只允许对用户直接提交的输入重答，平台派生输入不能冒充用户授权。
 	if r.Request == nil || r.RequestedSeq == 0 || r.Request.GetFromCall() != "" || r.Request.GetSchedule() != nil || s.delegatedInput(r.Request.GetInputId()) {
 		return "platform_input"
 	}

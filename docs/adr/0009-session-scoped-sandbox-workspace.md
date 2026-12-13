@@ -9,7 +9,7 @@ status: accepted
 ## Consequences
 
 - 同一沙箱内的调用串行执行（由沙箱租约保证）。
-- 工作区的持久化方式随实现而变：开发用 Docker 命名卷，生产（ADR-0010）用持久卷或快照。
+- 工作区随 Session 保留和清理，需独立于沙箱计算资源的生命周期。生产隔离与持久卷要求见 [ADR-0053](0053-self-hosted-sandbox-isolation-baseline.md)。
 
 ## 重审条件
 

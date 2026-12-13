@@ -79,7 +79,7 @@ func validTarget(t Target) bool {
 	return false
 }
 
-// Identity 供 C5 就绪检查比较各进程使用的是同一份槽位表。
+// Identity 供就绪检查比较各进程使用的是同一份槽位表。
 func (l Locator) Identity() (version, digest string) { return l.version, l.digest() }
 
 // Shards 返回登记分片的有序副本；稳定编号不是数组下标。

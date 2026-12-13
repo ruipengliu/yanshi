@@ -241,7 +241,7 @@ func TestLateWorkerStillBackgrounds(t *testing.T) {
 	}
 }
 
-// 到期：撤回投递，到期的后台结果开启新 Run 告诉用户没办成；Run 进行中时并入它。
+// 到期：撤回投递，到期的后台结果开启新 Run；Run 进行中时并入它。
 func TestBackgroundTimeout(t *testing.T) {
 	b := newBgWorld(t, func(o *app.Options) { o.BackgroundTimeout = time.Hour })
 	b.submit("call read_file {}")
@@ -338,7 +338,7 @@ func TestCloseWithdrawsBackgroundCalls(t *testing.T) {
 	b.drain()
 }
 
-// 宽限期为负时不转后台：Run 挂起到调用的截止时间（原来的行为）。
+// 宽限期为负时不转后台：Run 挂起到调用的截止时间。
 func TestBackgroundDisabled(t *testing.T) {
 	b := newBgWorld(t, func(o *app.Options) { o.BackgroundGrace = -1 })
 	b.submit("call read_file {}")

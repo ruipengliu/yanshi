@@ -8,8 +8,8 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 )
 
-// BackgroundCall 是一个未了结的后台调用（ADR-0035）：设备离线超过宽限期，Run 不再等它；设备上线后执行，结果作为一条
-// 输入送达，到 Deadline 仍未执行则撤回。
+// BackgroundCall 是未了结的后台设备调用或委托（ADR-0035、0058）。
+// Deadline 表示平台等待的截止时间，到期不能证明对端未执行。
 type BackgroundCall struct {
 	CallID     string
 	Capability string
@@ -21,7 +21,7 @@ type BackgroundCall struct {
 
 // BackgroundCalls 从一个 Session 的事件里跟踪未了结的后台调用（与网页 SDK 的 BackgroundCalls 同义）：
 //   - 带 backgrounded 的 ToolResult：调用转入后台；
-//   - 输入（RunRequested、Steered）中的 background_result：设备结果或到期，了结；
+//   - 输入（RunRequested、Steered）中的 background_result：设备结果、委托结果或到期，了结；
 //   - BackgroundCancelled：取消，了结。
 //
 // 喂给它的事件要从 seq 0 开始，否则看不到续传位置之前转入后台的调用。不是并发安全的：在 SessionHandler 中调用。

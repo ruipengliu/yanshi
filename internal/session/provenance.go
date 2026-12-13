@@ -19,7 +19,7 @@ import (
 type Provenance uint8
 
 const (
-	// FromUser 是 EndUser 本人的话：输入、插话、对提问的回答、通话中用户说的话、旁听中佩戴者的话。可以作为写入 Memory 的依据。
+	// FromUser 表示本人来源，包括佩戴者的旁听片段与通话输入。免审写入另须验证直接输入绑定（ADR-0075）。
 	FromUser Provenance = iota + 1
 	// FromOther 是旁听中他人的话（ADR-0052）：外部内容，需要注入判断。
 	FromOther
@@ -36,7 +36,7 @@ const (
 // 使写入闸门不会把创建方的文字当作用户在到点时亲口说的。
 type Piece struct {
 	From Provenance
-	// Text 是这段内容的文字：依据比对（FromUser）与注入判断（调用结果）用它。旁听结果中他人的话合成一段。
+	// Text 是分段文字。旁听结果中他人的话合并成一段，供注入判断使用。
 	Text string
 	// Result 非空表示这段内容来自一个调用结果（含后台调用迟到的结果，合成为 ToolResult）；注入判断只判断调用结果。
 	Result *v1.ToolResult

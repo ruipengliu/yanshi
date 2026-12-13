@@ -99,7 +99,7 @@ func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 		return resp.StatusCode, buf.String()
 	}
 
-	// 创建一个公开交互 Session（带 u1 的 2 条可见会话 + 1 条隐藏会话以测 P2 #6）。
+	// 创建一个公开交互 Session（含 u1 的 2 条可见会话和 1 条隐藏会话）。
 	sidHidden, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "demo", EndUser: "u1", Agent: "echo", HiddenFromList: true})
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 		t.Fatalf("expected 409 on conflicting payload, got %d", code)
 	}
 
-	// 5. P2 #6: 非服务令牌按 order=session_id&limit=1 分页必须在分页游标之前过滤 hidden_from_list，不返回空页。
+	// 5. 非服务令牌按 order=session_id&limit=1 分页必须在分页游标之前过滤 hidden_from_list，不返回空页。
 	reqUser, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/sessions?order=session_id&limit=1", nil)
 	reqUser.Header.Set("Authorization", "Bearer "+userTok)
 	resUser, err := srv.Client().Do(reqUser)

@@ -1515,8 +1515,9 @@ func (x *LiveDelta) GetStreamId() string {
 }
 
 // ClientRequest 是会话客户端的操作；每个请求恰有一个 ClientResponse。
-// 连接断开时结果未知：带 input_id 的提交可以原样重试（按 ID 去重）；中断、关闭重复执行是无操作，审批、回答、取消后台调用
-// 重复执行返回 conflict，都不会产生重复效果；重试创建 Session 会再创建一个。
+// 响应丢失时，普通输入沿用 input_id，建会话沿用 idempotency_key 和创建参数。
+// 无键创建可能生成新 Session。request_id 只关联本连接上的请求与响应。
+// 中断、关闭可重复，已处理的审批、回答和后台取消可能返回 conflict。
 type ClientRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 由客户端生成，在本连接内唯一；响应原样带回。
@@ -1693,7 +1694,7 @@ type CreateSession struct {
 	Agent string                 `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
 	// 为空时按发布配置分流。
 	AgentVersion string `protobuf:"bytes,2,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
-	// 非空时创建幂等：同一 EndUser 以同一键重复创建，返回同一个 Session（ADR-0059）。
+	// 同一业务线、EndUser 和键标识一次创建意图。重试须保持参数一致（ADR-0059）。
 	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -1755,7 +1756,7 @@ type SubmitInput struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	Input     []*ContentBlock        `protobuf:"bytes,2,rep,name=input,proto3" json:"input,omitempty"`
-	// 客户端为这条输入生成的 ID（建议每条输入一个随机值，最长 128 字符）。连接断开、结果未知时，
+	// 客户端为这条输入生成的 ID（建议每条输入一个随机值，最长 128 字节）。连接断开、结果未知时，
 	// 以同一 ID 重新提交是安全的：已生效的输入返回首次的结果（duplicate = true），不会重复写入。
 	InputId       string `protobuf:"bytes,3,opt,name=input_id,json=inputId,proto3" json:"input_id,omitempty"`
 	unknownFields protoimpl.UnknownFields

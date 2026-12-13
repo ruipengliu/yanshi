@@ -360,7 +360,7 @@ func (w *World) deleteWithTierWrite(user string, crash bool) error {
 	return nil
 }
 
-// deleteWithConsentWrite 让同意的登记与注销交错（ADR-0022 修订）：登记"先查、后复查"屏障，注销之后不能留下同意记录。
+// deleteWithConsentWrite 让同意的登记与注销交错（ADR-0022）：登记"先查、后复查"屏障，注销之后不能留下同意记录。
 func (w *World) deleteWithConsentWrite(user string) error {
 	ctx := context.Background()
 	remove := func() error {

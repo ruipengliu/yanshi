@@ -2,17 +2,17 @@
 /**
  * yanshi 外部循环：一步的提交、重试与接管（ADR-0041、ADR-0062 第 2–5 条）。
  *
- * 外部循环尚未实现，本规约检验 ADR-0062 写下的协议，不是代码；实现时补上由模型调度驱动的 Go 场景（验证方案第 3 节）。
+ * 本规约验证 ADR-0062 的抽象协议。实现行为另由 Go 测试和适配器一致性套件覆盖。
  * 模型里与现有实现对应的部分：
  *   - 提交以 Attempt 隔离：Worker 只在投影中仍持有本 Attempt 时追加，冲突后同步再决定：
- *     internal/runtime/worker.go 的 tryCommit 与 owns；Apply 的 fencedRun 再查一次。
+ *     internal/runtime/worker_attempt.go 的 tryCommit 与 owns；Apply 的 fencedRun 再查一次。
  *   - 开始、挂起后恢复与接管都是一条 AttemptStarted，Attempt 号加一：Worker.startAttempt。
  *   - 回答写入日志之前送检：审核不可用时回答丢弃、Run 挂起（ADR-0054）；拦截时以拒答替换回复、丢弃调用并结束 Run：
  *     Worker.callModel 的内容安全段。外部循环的状态在拦截时不写入（ADR-0062 第 5 条）。
  *   - 不合法的回答与模型错误同口径：同一 Attempt 连续出错达到上限时 Run 失败：Worker.modelFailed、MaxModelErrors。
  *   - 调用只来自已写入日志的回答，由持有 Attempt 的 Worker 执行：Worker.advanceCall。
  *   - 压缩的截断点在闭合边界上（session.State.CanCut）、不含最后一个事件（runtime.pickCut），调用进行中不压缩。
- *     外部循环另加"不越过本 Run 最近一条回答"（ADR-0062 第 5 条，新增）。
+ *     外部循环另加"不越过本 Run 最近一条回答"（ADR-0062 第 5 条）。
  *
  * 抽象：
  *   - 一个 Session，至多两个先后进行的 Run（第二个在第一个终态后由新输入开启；重答对状态的要求与新 Run 相同）。
@@ -475,7 +475,7 @@ module external_loop {
     })
   })
 
-  // 由外部循环驱动的活跃 Run：最近一条回答保留原文，没有进入摘要（ADR-0062 第 5 条，新增）。
+  // 由外部循环驱动的活跃 Run：最近一条回答保留原文，没有进入摘要（ADR-0062 第 5 条）。
   val invLatestStepRaw: bool = (active > 0 and lastAmIdx(active) >= 0) implies through < lastAmIdx(active)
 
   val allInvariants: bool = and {

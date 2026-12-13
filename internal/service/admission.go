@@ -21,7 +21,7 @@ type OverloadedError struct{ RetryAt time.Time }
 func (e *OverloadedError) Error() string { return ErrOverloaded.Error() }
 func (e *OverloadedError) Unwrap() error { return ErrOverloaded }
 
-// Admission 决定是否接受新 Run（延展性评审 §8.4 第 5 项）。只拦新 Run：插话、带同一输入 ID 的重试、中断、
+// Admission 决定是否接受新 Run。只拦新 Run：插话、带同一输入 ID 的重试、中断、
 // 审批与回答都属于进行中的工作，照常接受，积压时它们的容量由此留出。
 type Admission interface {
 	Admit(ctx context.Context, businessLine string) error

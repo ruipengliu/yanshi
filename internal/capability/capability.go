@@ -1,7 +1,4 @@
-// Package capability 定义 Agent 可调用的 Capability。
-//
-// M0 只有进程内 Capability；M1 起由能力路由把调用分发到 Device、Sandbox 等 Node，
-// 但对运行时暴露的仍是这里的接口。
+// Package capability 定义 Agent 可调用的能力及其执行约束。
 package capability
 
 import (

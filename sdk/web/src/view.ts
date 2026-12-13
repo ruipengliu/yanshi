@@ -194,8 +194,8 @@ export function questionOf(call: ToolCall): Question | undefined {
 /**
  * Asked 记下 AssistantMessage 中的提问，派发（ToolCallStarted{node_id: "@user"}）之后才算待回答。
  *
- * Worker 按顺序一次推进一个调用：模型同一轮返回"委托 + ask_user"时，提问要等委托结束才派发。在那之前它不能回答
- * （服务端只接受已派发的提问），输入框的文字也不该因为它而不去回答子 Agent 的提问。
+ * 父 Session 仍在等待前序委托时，后面的提问可能尚未派发。未派发的问题不能回答，
+ * 也不能阻止输入框的文字被用来回答子 Agent 已派发的提问。
  */
 class Asked {
   readonly asked = new Map<string, { question: Question; runId: string }>();
@@ -331,7 +331,7 @@ export function cardActionOf(e: Event): CardAction | undefined {
   return undefined;
 }
 
-/** 未了结的后台调用（ADR-0035）：设备离线超过宽限期，Run 不再等它；设备上线后执行，结果作为一条输入送达。 */
+/** 未了结的后台设备调用或委托（ADR-0035、0058）。结果作为输入送达。 */
 export interface BackgroundCall {
   callId: string;
   /** 模型看到的工具名，如 "phone__take_photo"。 */
@@ -339,14 +339,14 @@ export interface BackgroundCall {
   nodeId: string;
   /** 发起调用的 Run。 */
   runId: string;
-  /** 截止时间（毫秒）：到期仍未执行则撤回，并告诉用户没有办成。 */
+  /** 等待截止时间（毫秒）。到期不能证明对端未执行。 */
   deadline: number;
 }
 
 /**
  * BackgroundCalls 跟踪一个 Session 中未了结的后台调用（ADR-0035），界面据此列出它们并提供取消（Client.cancelBackground）：
  *   - 带 backgrounded 的 ToolResult：调用转入后台（它的内容是交给模型的占位说明）；
- *   - 输入（RunRequested、Steered）中的 backgroundResult：设备结果或到期，了结（见 backgroundResultOf）；
+ *   - 输入（RunRequested、Steered）中的 backgroundResult：设备结果、委托结果或到期，了结（见 backgroundResultOf）；
  *   - BackgroundCancelled：取消，了结。
  *
  * 和 Draft、PendingQuestions 一样，喂给它的事件要从 seq 0 开始。Go SDK 中是等价的 nodesdk.BackgroundCalls。

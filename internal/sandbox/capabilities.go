@@ -21,7 +21,7 @@ const (
 	OutputLimit = 16 << 10
 	// ReadLimit 是 read_file 的上限。
 	ReadLimit = 64 << 10
-	// DefaultExecTimeout 与 MaxExecTimeout 约束单次执行时长（S1：代码解释器定位）。
+	// DefaultExecTimeout 与 MaxExecTimeout 约束单次执行时长。
 	DefaultExecTimeout = 60 * time.Second
 	MaxExecTimeout     = 5 * time.Minute
 	// CallTimeout 是路由调用的结果截止时长，含排队与沙箱创建。

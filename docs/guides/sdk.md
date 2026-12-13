@@ -67,7 +67,7 @@ else await client.submitText(sessionId, typed);
     - 已协商时按 `(stream_id, generation)` 识别草稿，旧代次的增量和 `End` 不会影响新代次。收到 `StreamCancelled` 后立即清除同一流中不晚于指定代次的草稿。
     - 草稿所属的 Run 结束（completed、failed、interrupted）时也清除，之后该 Run 迟到的增量不再建立草稿。断线期间生成被丢弃、Run 随后结束时，客户端收不到 `end`，重连后补发的只有终态事件，没有这条规则草稿会一直留着。
   - `PendingQuestions` 跟踪等待回答的 ask_user 提问：
-    - 该调用派发给用户（`ToolCallStarted{node_id: "@user"}`）之后才算待回答，只出现在 AssistantMessage 中还不算。Worker 按顺序一次推进一个调用，模型同一轮返回"委托 + ask_user"时，提问要等委托结束才派发；在那之前服务端不接受对它的回答；
+    - 见到 `AssistantMessage` 时先记录问题。收到同一调用的 `ToolCallStarted{node_id: "@user"}` 后才展示为待回答。前序委托仍在等待时，提问可能尚未派发，服务端会拒绝提前回答。
     - 在该调用出现 ToolResult 或 Run 结束时收起。
   - `questionOf` 从工具调用中解析问题。
   - `Cards` 跟踪展示过的卡片（同一 `card_id` 只留最新版）与已执行的动作（`taken(callId, action)`）。`cardActionOf` 从事件中读出已执行的卡片动作：输入（`RunRequested`、`Steered`）中的，或 Run 等回答时作为回答、记在 `ToolResult.card_action` 中的（[卡片](../../internal/agent/card)）。Go SDK 中是 `nodesdk.CardOf`、`nodesdk.CardActionOf`。

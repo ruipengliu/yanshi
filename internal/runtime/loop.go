@@ -51,7 +51,7 @@ type LoopReply struct {
 	// State 与 StateVersion 随这一步的 AssistantMessage 写入日志（外部循环；内置循环为空）。
 	State        []byte
 	StateVersion string
-	// Reported 是外部服务自报的模型用量（ADR-0056 Q6）。暂不记录，见 Worker.callModel 的计量。
+	// Reported 是外部服务自报的用量，不参与平台计量（ADR-0062）。
 	Reported []ReportedUsage
 }
 

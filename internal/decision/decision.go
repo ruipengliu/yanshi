@@ -21,7 +21,7 @@ import (
 
 // 判断点。
 const (
-	// ToolResultInjection 判断一条调用结果里是否含有针对 Agent 的提示注入（m6-decisions §3）。
+	// ToolResultInjection 判断一条调用结果里是否含有针对 Agent 的提示注入。
 	ToolResultInjection = "tool_result_injection"
 	Clean               = "clean"
 	Suspicious          = "suspicious"
@@ -83,7 +83,7 @@ func (InjectionRules) Decide(_ context.Context, q Question) (Answer, error) {
 }
 
 // Logits 是小模型层（System 1）：一次前向传播，读首个输出位置上选项标签（A、B、…）的对数概率，在合法选项上
-// 归一化（m6-decisions §4）。置信度低于 MinConfidence 时交给 Fallback；模型不返回 logprobs 时报错。
+// 归一化。置信度低于 MinConfidence 时交给 Fallback；模型不返回 logprobs 时报错。
 type Logits struct {
 	Provider model.Provider
 	// Model 是 "provider/model" 引用，须是返回 logprobs 的自托管推理端点。
@@ -176,7 +176,7 @@ func (g Guarded) Decide(ctx context.Context, q Question) (Answer, error) {
 var ErrOpen = errors.New("decision: circuit open")
 
 // Breaker 在判断连续失败 Failures 次后熔断 Cooldown：期间直接返回 ErrOpen，调用方走默认路径。端点宕机或迟缓时，
-// 不让每一步都等到时限才退回（评审 §11 问题 5）。冷却期满后放行调用，再失败即重新熔断。
+// 不让每一步都等到时限才退回。冷却期满后放行调用，再失败即重新熔断。
 // 不支持的判断点与调用方取消不算失败。
 type Breaker struct {
 	Decider Decider

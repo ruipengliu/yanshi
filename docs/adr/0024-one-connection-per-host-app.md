@@ -4,14 +4,9 @@ status: accepted
 
 # 每个 HostApp 实例一条 Connection，兼任 Node 与会话客户端
 
-> **边界补充（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：单连接控制面复用原则继续有效；按新架构，双工边缘通道作为 L0 一等标准设施，须统一补齐持久交互游标续传与防重、临时媒体流代次（`generation`）与显式缺口、以及终端送达/播放确认证据语义。
+HostApp 用一条 WebSocket 承担控制面与事件流，复用身份、令牌过期、保活与重连逻辑。它可作为 Node 声明能力并执行调用，也可订阅 Session、提交输入与审批。会话客户端与 HTTP/SSE 共用 `service` 和 `feed`。持久交互的恢复与防重见 [ADR-0077](0077-durable-interactions-and-input-acceptance.md)。
 
-HostApp 与网关之间只保持一条 WebSocket（Connection）。（2026-11-14 修订："一条 Connection"约束的是控制面与事件流——Node 角色、会话客户端、订阅与输入。Call 的实时媒体可以另开通道，其鉴权与生命周期须从这条 Connection 派生；这只是放开口子，在另立 ADR 设计媒体通道之前，现有实现照旧经这条 Connection 传送媒体（ADR-0027）。）它既可以作为 Node 声明 Capability、执行调用，也可以作为会话客户端订阅 Session、提交输入与审批。会话客户端角色复用 HTTP API 背后的 `service` 与事件流（`feed`），HTTP 与 SSE 保留。
-
-我们没有为会话客户端另开一条连接，原因有两点：
-
-- 手机上每多一条长连接，就多一份保活耗电和一次唤醒后的重连。推送唤醒之后，一条连接恢复，Node 与界面就同时恢复。
-- 身份、令牌到期断开、重连退避这些逻辑只需要实现一次。
+Call 媒体也经该连接转发（ADR-0027），流代次、缺口与播放回报按 [ADR-0076](0076-stream-generation-and-playback-evidence.md) 协商。若另设媒体通道，须从这条 Connection 派生鉴权和生命周期。
 
 ## Consequences
 

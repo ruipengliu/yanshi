@@ -16,7 +16,7 @@ import (
 	"yanshi/internal/tracing"
 )
 
-// 调用提供商的约束（延展性评审 §4.2）：每次调用有时限；可重试的失败（限流、服务端错误、连接中断）以带抖动的
+// 调用提供商的约束：每次调用有时限；可重试的失败（限流、服务端错误、连接中断）以带抖动的
 // 指数退避重试；每个提供商一个准入器，限制并发与发起速率，排队时交互调用优先（ADR-0029）。
 // 没有这些，上游卡住时 Worker 永远持有租约，Run 停在 running；配额触顶时所有 Worker 一齐重试，加剧拥塞。
 
@@ -30,7 +30,7 @@ var ErrStalled = errors.New("model stream stalled")
 type Limits struct {
 	// Timeout 是一次调用（不含排队与重试等待）的时限。
 	Timeout time.Duration
-	// Deadline 是整个调用的总时限：在速率与并发上限处的排队、每次尝试、重试前的等待都计入（延展性评审 §8.2）。
+	// Deadline 是整个调用的总时限：在速率与并发上限处的排队、每次尝试、重试前的等待都计入。
 	// 到期返回 ErrTimeout；剩余时间不够等到下一次重试时（如 Retry-After 更长）立即放弃。0 表示不限。
 	Deadline time.Duration
 	// MaxConcurrency 是同时进行的调用上限。

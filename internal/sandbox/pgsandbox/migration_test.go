@@ -20,7 +20,7 @@ func TestLedgerMigrationPreservesStartedAndRequiresSession(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			pool, _ := pgtest.Fresh(t)
-			// 在隔离 schema 恢复 C1 的账本约束，放入在途调用后应用真实新增迁移。
+			// 在隔离 schema 恢复迁移前的账本约束，放入在途调用后应用真实新增迁移。
 			_, err := pool.Exec(ctx, `
 				ALTER TABLE sandbox_ledger DROP CONSTRAINT sandbox_ledger_pkey;
 				ALTER TABLE sandbox_ledger ALTER COLUMN session_id DROP NOT NULL;

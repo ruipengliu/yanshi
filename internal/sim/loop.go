@@ -109,7 +109,7 @@ func (w *World) serveLoop(hr *http.Request) (*http.Response, error) {
 	out := &v1.LoopStepResponse{
 		Content: resp.Content, ToolCalls: resp.ToolCalls,
 		State: loopState(req.GetRunId(), k, w.loopRNG.IntN(512)), StateVersion: fmt.Sprintf("v%d", k),
-		// 自报的用量平台暂不记录（ADR-0062）；照样发送，检验它不进入用量与日志。
+		// 平台不记录自报用量（ADR-0062）；照样发送，检验它不进入用量与日志。
 		ReportedUsage: []*v1.LoopReportedUsage{{Model: "sim/inner", Usage: resp.Usage}},
 	}
 	if w.faults && w.loopRNG.Float64() < 0.05 {
@@ -124,7 +124,7 @@ func (w *World) serveLoop(hr *http.Request) (*http.Response, error) {
 		case 2:
 			out.State = bytes.Repeat([]byte("s"), session.MaxLoopState+1)
 		case 3:
-			// 流式回答缺少最后一行（ADR-0056 Q7）。
+			// 流式回答缺少最后一行（ADR-0056）。
 			return loopResponse(hr, http.StatusOK, "application/x-ndjson", []byte(`{"delta":{"text":"半句"}}`+"\n")), nil
 		case 4:
 			return loopResponse(hr, http.StatusOK, "application/json", []byte(`{"content":"不是内容块"}`)), nil
@@ -359,7 +359,7 @@ func (w *World) nestedStep(j int) error {
 // checkLoopLog 检查外部循环驱动的日志：
 //   - 每个 Run 中第 k 条回答带第 k 步的状态与版本，且属于本 Run：状态链连续、不跨 Run，不合法与迟到的回答没有写入；
 //   - 被内容安全拦截的回答不带状态，且是该 Run 的最后一条回答（ADR-0062 第 5 条）；
-//   - 对外事件流中没有状态（feed.Public，ADR-0056 第 7 条）。
+//   - 对外事件流中没有状态（feed.Public，ADR-0062 第 2 条）。
 func checkLoopLog(sid string, events []*v1.Event) error {
 	turns, blocked, ended := map[string]int{}, map[string]bool{}, map[string]bool{}
 	for _, e := range events {

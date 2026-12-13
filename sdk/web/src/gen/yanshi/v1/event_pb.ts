@@ -2415,7 +2415,7 @@ export const AssistantMessageSchema: GenMessage<AssistantMessage> = /*@__PURE__*
 
 /**
  * ToolCallStarted 在执行 Capability 之前落盘，用于故障恢复时判断调用是否可能已产生副作用。
- * node_id 非空表示路由调用：已派发到该 Node 的 Inbox，结果异步返回（见 m1 设计 §3）。
+ * node_id 非空表示路由调用。此事件记录目标，不证明对端已收到或执行。
  *
  * @generated from message yanshi.v1.ToolCallStarted
  */
@@ -2848,7 +2848,8 @@ export const ContextCompactedSchema: GenMessage<ContextCompacted> = /*@__PURE__*
 
 /**
  * SessionClosed 是 Session 的终态：之后不再接收任何输入与 Run 事件（ADR-0074）。
- * 关闭不可逆；对话与工件仍可查看，沙箱工作区随之销毁。定时到点后只允许追加 reason=closed 的 ScheduleSkipped。
+ * 关闭后仅允许追加 reason=closed 的 ScheduleSkipped 和已开始派发效果的合格迟到证据 EffectEvidenceRecorded。
+ * 对话与工件仍可查看，沙箱工作区随关闭销毁。删除墓碑优先于上述例外。
  *
  * @generated from message yanshi.v1.SessionClosed
  */

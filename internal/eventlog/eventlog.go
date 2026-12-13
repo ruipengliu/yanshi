@@ -47,7 +47,7 @@ type HeadHinter interface {
 	HeadHint(sessionID string) (head uint64, ok bool)
 }
 
-// WakingLog 在追加的同一事务中把 Session 放入工作队列（延展性评审 §8.2）。外部写入（输入、审批、回答、
+// WakingLog 在追加的同一事务中把 Session 放入工作队列。外部写入（输入、审批、回答、
 // Node 结果）之后必须有 Worker 推进 Session；追加与入队分两步时，二者之间崩溃会使 Run 停在原地，直到下一次输入。
 //
 // 实现只能把与自己同一存储的日志与队列组合起来（memlog 与 memqueue、pglog 与 pgqueue），

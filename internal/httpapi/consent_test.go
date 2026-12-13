@@ -67,7 +67,7 @@ func TestPGMemoryRetentionClearsExpiredHealthPredecessors(t *testing.T) {
 	}
 }
 
-// TestConsentHTTP：业务线服务端登记与撤回 EndUser 对健康信息的单独同意（ADR-0022 修订）。只接受服务令牌；登记之后健康信息
+// TestConsentHTTP：业务线服务端登记与撤回 EndUser 对健康信息的单独同意（ADR-0022）。只接受服务令牌；登记之后健康信息
 // 才能写入，撤回立即停止，purge 一并删除；注销账号删除同意记录，之后的登记按删除屏障返回 404。
 func TestConsentHTTP(t *testing.T) {
 	e := newAuthzFixture(t)

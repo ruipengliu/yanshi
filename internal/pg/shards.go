@@ -26,9 +26,9 @@ type TableKey struct {
 	// Offline 是不按键访问这张表的路径：Janitor 的删除与保留策略、按时间的清理、低频的业务线服务端查询。
 	// 分片后它们遍历所有分片。
 	Offline []string
-	// Gaps 是在线路径中只凭对象自身 ID 访问、接口尚未带上键的地方。分片层投入使用之前须补上键参数。
+	// Gaps 表示在线路径缺少分片键。TestEveryTableHasShardKey 要求该列表为空。
 	Gaps []string
-	// Locate 是接口已明确保留的单库定位路径；C4 接定位适配，C5 接库，不逐库试探。
+	// Locate 登记可由裸 ID 定位到唯一库的入口。仍须读取真实归属后鉴权。
 	Locate []string
 }
 

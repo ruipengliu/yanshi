@@ -4,7 +4,7 @@ status: accepted
 
 # 流式外部循环与上下文策略边界
 
-2026-12-13 整理。原 A 期的内核上下文筛选 RPC 已废止。选择、排序、裁剪与摘要归 L1/L2，受 [ADR-0073](0073-kernel-business-layering-and-interaction.md) 的来源、授权与撤回约束。B 期保留下列流式保证。
+2026-12-13 整理。上下文选择、排序、裁剪和摘要归 L1/L2，受 [ADR-0073](0073-kernel-business-layering-and-interaction.md) 的来源、授权与撤回约束。
 
 ## 决定
 

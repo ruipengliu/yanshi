@@ -1,18 +1,18 @@
 ---
-status: accepted（2026-11-29 方向修订：见 ADR-0073）
+status: accepted
 ---
 
 # 卡片是 show_card 的结果，卡片动作是一条输入
 
 入口 A 的内置 `show_card`、固定组件 Schema、字段校验和模型文案由 L1 持有，端侧与 L2 持有渲染与业务扩展。L0 守住受控载荷的大小、审核、外链和工件归属，同时按 [ADR-0077](0077-durable-interactions-and-input-acceptance.md) 管理交互键、主体、期限、防重及失效。[ADR-0073](0073-kernel-business-layering-and-interaction.md)
 
-P4 首批弃用 `ContentBlock.card=4`、`ContentBlock.card_action=5` 和 `ToolResult.card_action=8`。历史回放及旧 HTTP、WS、SSE 与 SDK 继续使用原 v1 载荷。显式选择 v1 交互 feed 视图的调用方可以读取 46/47 的安全控制字段。
+[事件协议](../../proto/yanshi/v1/event.proto) 将卡片与动作字段标记为弃用。旧 HTTP、WS、SSE、SDK 和历史回放仍须兼容 v1 载荷。新交互优先使用 ADR-0077 的持久交互契约。
 
 C 端对话需要比纯文本更丰富的呈现：图文混排的结果（日程、行程、对比）、可点选的后续操作、可填写的表单。这些要能在三个 SDK、多台设备上一致地出现，被模型理解，并且同其他交互一样经过校验、内容安全与去重。
 
 ## 决定
 
-1. **卡片是契约中的内容块。** `event.proto` 新增 `ContentBlock.card`（`Card`：标题、副标题、头图，正文元素为 Markdown、图片、键值、列表、字段，加按钮）与 `ContentBlock.card_action`。组件集合小而固定，由客户端自行渲染；Markdown 只渲染安全的子集。
+1. **兼容卡片是内容块。** 组件与字段见[事件协议](../../proto/yanshi/v1/event.proto)。客户端只渲染 Markdown 的安全子集。
 2. **模型经内置工具 `show_card` 展示卡片。** 卡片是工具参数：与其他调用参数一样在写日志之前做内容安全检查（ADR-0021）。L1 规范化卡片，L0 从实际结果提取安全字段并检查后写入日志；`session.Apply` 只接受 `show_card` 的、由 Worker 写入的结果中带卡片，用户输入与设备结果中的卡片一律拒绝。
 3. **卡片不阻塞 Run。** 展示即返回；需要等用户选择才能继续的，仍用 `ask_user`（ADR-0025）。阻塞等待用户只有一条路径，挂起与恢复的语义不变。`ask_user` 的选项可以带配图，客户端以卡片样式渲染提问。
 4. **卡片动作是一条输入。** 用户点按钮或点选列表项时，客户端提交带 `CardAction` 的输入：有进行中的 Run 时并入（Steer），否则开启新 Run；Run 正在等回答时作为回答。平台按日志中的那一版卡片核对动作与字段、填写动作的显示文字（客户端提交的被忽略），并以 `call_id` 与动作推导输入 ID：同一版卡片上的同一动作只生效一次，与点了几次、在几台设备上点无关。
@@ -28,8 +28,8 @@ C 端对话需要比纯文本更丰富的呈现：图文混排的结果（日程
 
 ## Consequences
 
-- 卡片动作的核对要读卡片：客户端带上收到卡片的事件序号时读一条事件，否则扫描日志（罕见）。
-- 每个动作按旧 `(call_id, action)` 映射持久交互键；重复点击返回首次回执。重答失效未消费动作见 [ADR-0077](0077-durable-interactions-and-input-acceptance.md)。
+- [动作核验](../../internal/service/cards.go)按交互记录定位展示时的卡片。已消费的动作先返回原回执，未消费的动作还须检查是否已失效。
+- 每个 `(call_id, action)` 独立防重，消费单个动作不会消费其他动作。重答失效未消费动作见 [ADR-0077](0077-durable-interactions-and-input-acceptance.md)。
 - 内容安全提供商须检查卡片文字（作为调用参数）与卡片动作中填写的值（作为输入）。
 - 模型看不到卡片本身：结果中另有一行说明（"已展示卡片 …"），卡片内容就是它自己写的参数，不再重复占用上下文。
 
