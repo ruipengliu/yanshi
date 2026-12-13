@@ -908,7 +908,11 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 			if runID == "" {
 				runID = exec.ExecID
 			}
-			approvalEvents = append(approvalEvents, &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{CallId: created.EffectID, RunId: runID, Summary: summary, Deadline: timestamppb.New(created.CreatedAt.Add(time.Hour))}}})
+			deadline := created.CreatedAt.Add(time.Hour)
+			if created.ReconcileUntil.Before(deadline) {
+				deadline = created.ReconcileUntil
+			}
+			approvalEvents = append(approvalEvents, &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{CallId: created.EffectID, RunId: runID, Summary: summary, Deadline: timestamppb.New(deadline)}}})
 		}
 		if err != nil {
 			return session.Decision{}, err

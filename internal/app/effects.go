@@ -323,6 +323,15 @@ func (c *Core) DispatchPendingEffect(ctx context.Context, st *session.State, exe
 		if err != nil {
 			return false, err
 		}
+		if row.DispatchStage == effect.AwaitingApproval && st.Closed == nil {
+			if a := st.EffectStates[effectID].Approval; a != nil && !c.now().Before(a.Deadline.AsTime()) {
+				err := c.Service.ExpireEffectApproval(ctx, sid, effectID)
+				if errors.Is(err, service.ErrConflict) {
+					return true, c.Store.Sync(ctx, st)
+				}
+				return true, err
+			}
+		}
 		if row.DispatchStage != effect.Ready || row.OutcomeKnowledge != effect.Pending || row.CancelDisposition != effect.CancelNone {
 			continue
 		}

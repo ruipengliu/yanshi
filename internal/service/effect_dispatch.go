@@ -464,6 +464,11 @@ func approvalSummary(row effect.Effect) (string, error) {
 	return string(raw), err
 }
 
+// ExpireEffectApproval 和用户决定争用同一事务。过期仅能终止尚未获批的效果。
+func (s *Service) ExpireEffectApproval(ctx context.Context, sid, id string) error {
+	return s.decideEffect(ctx, sid, id, false, "timeout")
+}
+
 func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool, by string) error {
 	key := effect.Key{SessionID: sid, EffectID: id}
 	return s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
@@ -472,7 +477,8 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 			return session.Decision{}, nil
 		}
 		a := tr.Approval
-		if a == nil || st.Closed != nil || !s.Store.Clock.Now().Before(a.Deadline.AsTime()) {
+		expired := !s.Store.Clock.Now().Before(a.GetDeadline().AsTime())
+		if a == nil || st.Closed != nil || (by == "timeout") != expired {
 			return session.Decision{}, ErrConflict
 		}
 		if r := st.Run(a.RunId); r != nil && r.Status.Terminal() {
@@ -508,7 +514,11 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 			if _, err = stores.Effects.RequestCancel(ctx, key); err != nil {
 				return session.Decision{}, err
 			}
-			events = append(events, &v1.Event{Envelope: executionEnvelope(st, st.Executions[row.ExecID]), Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: id, Reason: "approval_denied"}}})
+			reason := "approval_denied"
+			if by == "timeout" {
+				reason = "approval_timeout"
+			}
+			events = append(events, &v1.Event{Envelope: executionEnvelope(st, st.Executions[row.ExecID]), Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: id, Reason: reason}}})
 		}
 		return session.Decision{Events: events, Wake: true}, nil
 	})

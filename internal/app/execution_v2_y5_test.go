@@ -1094,8 +1094,9 @@ func (approvalUser) Verify(string) (auth.Principal, error) {
 
 func TestPublicEffectApproval(t *testing.T) {
 	for _, pg := range []bool{false, true} {
-		for _, approve := range []bool{false, true} {
-			t.Run(fmt.Sprintf("pg=%v/approve=%v", pg, approve), func(t *testing.T) {
+		for _, mode := range []string{"approve", "reject", "deadline", "late", "rollback", "lost_reply", "before_wake", "race"} {
+			t.Run(fmt.Sprintf("pg=%v/%s", pg, mode), func(t *testing.T) {
+				approve := mode != "reject"
 				clk := clock.NewFake(time.Unix(1700000000, 0))
 				keys, err := auth.NewKernelKeyring(clk, time.Hour)
 				executionMust(t, err)
@@ -1173,6 +1174,89 @@ func TestPublicEffectApproval(t *testing.T) {
 					return w
 				}
 				before := request("GET", "", "")
+				if mode == "deadline" || mode == "late" {
+					st, err := core.Service.Load(t.Context(), sid)
+					executionMust(t, err)
+					deadline := st.EffectStates[effID].Approval.Deadline.AsTime()
+					clk.Advance(deadline.Sub(clk.Now()) - time.Microsecond)
+					handled, err := core.DispatchPendingEffect(t.Context(), st, sub.RunID, sub.RunID, 1)
+					executionMust(t, err)
+					if handled {
+						t.Fatal("premature timeout")
+					}
+					clk.Advance(time.Microsecond)
+					if mode == "late" {
+						clk.Advance(time.Hour)
+					}
+					handled, err = core.DispatchPendingEffect(t.Context(), st, sub.RunID, sub.RunID, 1)
+					executionMust(t, err)
+					if !handled {
+						t.Fatal("expired effect still pending")
+					}
+					if request("POST", "/approvals/"+effID, `{"approve":true}`).Code != 409 {
+						t.Fatal("late approval")
+					}
+					st, err = core.Service.Load(t.Context(), sid)
+					executionMust(t, err)
+					if ready, _ := st.Executions[sub.RunID].ReadyToResume(st, clk.Now()); !ready || dispatched.Load() != 0 || st.EffectStates[effID].Decision.GetBy() != "timeout" {
+						t.Fatal("timeout did not unblock execution")
+					}
+					return
+				}
+				if mode == "race" {
+					var wg sync.WaitGroup
+					for _, op := range []func() error{
+						func() error { return core.Service.Decide(t.Context(), sid, effID, true, "end_user:user") },
+						func() error { return core.Service.Decide(t.Context(), sid, effID, false, "end_user:user") },
+						func() error { return core.Service.CancelEffect(t.Context(), sid, effID) },
+						func() error { return core.Service.ExpireEffectApproval(t.Context(), sid, effID) },
+					} {
+						wg.Go(func() {
+							if e := op(); e != nil && !errors.Is(e, service.ErrConflict) {
+								t.Errorf("race: %v", e)
+							}
+						})
+					}
+					wg.Wait()
+					st, err := core.Service.Load(t.Context(), sid)
+					executionMust(t, err)
+					if tr := st.EffectStates[effID]; tr.Approval != nil || tr.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED || tr.Decision.GetBy() == "timeout" || dispatched.Load() != 0 {
+						t.Fatal("inconsistent race result")
+					}
+					return
+				}
+				if mode == "rollback" || mode == "lost_reply" || mode == "before_wake" {
+					tx := core.Service.ExecutionTransaction
+					crash := errors.New("crash")
+					core.Service.ExecutionTransaction = func(ctx context.Context, id string, fn func(context.Context, service.ExecutionStores) error) error {
+						err := tx(ctx, id, func(ctx context.Context, stores service.ExecutionStores) error {
+							if mode == "before_wake" {
+								copyStore := *stores.Store
+								copyStore.Waking = crashApprovalWake{}
+								stores.Store = &copyStore
+							}
+							if err := fn(ctx, stores); err != nil {
+								return err
+							}
+							if mode == "rollback" {
+								return crash
+							}
+							return nil
+						})
+						if err != nil {
+							return err
+						}
+						return crash
+					}
+					if request("POST", "/approvals/"+effID, `{"approve":true}`).Code < 500 {
+						t.Fatal("fault missing")
+					}
+					core.Service.ExecutionTransaction = tx
+					if strings.Contains(request("GET", "", "").Body.String(), effID) != (mode != "lost_reply") {
+						t.Fatal("non-atomic decision")
+					}
+				}
+
 				ch := channel.Handler{Service: core.Service}
 				decide := func(allow bool) *v1.ClientError {
 					return ch.Request(t.Context(), channel.Identity{BusinessLine: "biz", EndUser: "user", DeviceID: "phone"}, &v1.ClientRequest{Op: &v1.ClientRequest_Decide{Decide: &v1.DecideApproval{SessionId: sid, CallId: effID, Approve: allow}}}).Error
@@ -1209,4 +1293,10 @@ func TestPublicEffectApproval(t *testing.T) {
 			})
 		}
 	}
+}
+
+type crashApprovalWake struct{}
+
+func (crashApprovalWake) AppendAndEnqueue(context.Context, string, uint64, workqueue.Class, []outbox.Envelope, ...*v1.Event) (uint64, error) {
+	return 0, errors.New("crash before wake")
 }

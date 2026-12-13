@@ -111,7 +111,7 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 			if parkUntil.IsZero() {
 				parkUntil = w.now().Add(w.cfg.ApprovalTimeout)
 			}
-			return w.suspend(ctx, r, parkUntil)
+			return w.suspendExecution(ctx, r, exec, parkUntil)
 		}
 	}
 	if def.MaxTurns > 0 && exec.StateRev >= uint64(def.MaxTurns) {
@@ -272,7 +272,7 @@ func (w *Worker) settleExecutionV2State(ctx context.Context, r *session.Run, exe
 			if handled || err != nil {
 				return err
 			}
-			return w.suspend(ctx, r, w.now().Add(w.cfg.ApprovalTimeout))
+			return w.suspendExecution(ctx, r, exec, w.now().Add(w.cfg.ApprovalTimeout))
 		}
 		if len(exec.UnhandledFailedEffects(w.st)) > 0 {
 			return w.fail(ctx, r, exec.UnhandledFailedEffectReason(w.st))
@@ -301,7 +301,7 @@ func (w *Worker) settleExecutionV2State(ctx context.Context, r *session.Run, exe
 			if parkUntil.IsZero() {
 				parkUntil = w.now().Add(w.cfg.ApprovalTimeout)
 			}
-			return w.suspend(ctx, r, parkUntil)
+			return w.suspendExecution(ctx, r, exec, parkUntil)
 		}
 		return nil
 	default:
@@ -536,4 +536,14 @@ func sanitizeV2Error(err error) error {
 		return errors.New("external execution loop step failed")
 	}
 	return err
+}
+
+// 接管与插话不能延长已持久化的审批截止时间。
+func (w *Worker) suspendExecution(ctx context.Context, r *session.Run, exec *session.Execution, until time.Time) error {
+	for _, id := range exec.PendingEffectIDs(w.st) {
+		if a := w.st.EffectStates[id].Approval; a != nil && a.Deadline.AsTime().Before(until) {
+			until = a.Deadline.AsTime()
+		}
+	}
+	return w.suspend(ctx, r, until)
 }
