@@ -203,7 +203,7 @@ func (c *Core) resolveCapabilityEffect(ctx context.Context, st *session.State, i
 		CapabilityVersion:    capVer,
 		CanonicalizerVersion: "jcs",
 	}
-	if tool.Spec.Idempotent {
+	if supportsCatalogRetry(tool) {
 		spec.IdempotencyMode = v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 		spec.IdempotencyWindowSeconds = defaultCapabilityIdempotencyWindowSeconds
 	}
@@ -386,7 +386,7 @@ func (c *Core) dispatchReadyEffect(ctx context.Context, st *session.State, row e
 				},
 			}, service.ApprovalProofFromEffect(row))
 		}
-		return false, nil
+		return false, service.ErrExecutionConfiguration
 	}
 }
 
@@ -507,72 +507,109 @@ func (c *Core) dispatchCatalogCapabilityEffect(ctx context.Context, st *session.
 		ID:      effect.CapabilityAdapterID,
 		Command: cmd,
 		Dispatch: func(callCtx context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
-			inv := capability.Invocation{
-				SessionID:    st.SessionID,
-				RunID:        runID,
-				CallID:       sent.EffectID,
-				Arguments:    row.ParamsJSON,
-				BusinessLine: st.Created.GetBusinessLine(),
-				EndUser:      st.Created.GetEndUser(),
-				State:        st,
-			}
-			var res capability.Result
-			var execErr error
-			if ri, ok := tool.Local.(capability.ResultInvoker); ok {
-				res, execErr = ri.InvokeResult(callCtx, inv)
-			} else {
-				res.Content, execErr = tool.Local.Invoke(callCtx, inv)
-			}
-			if errors.Is(execErr, context.Canceled) || errors.Is(execErr, context.DeadlineExceeded) {
-				return nil, execErr
-			}
-			if execErr != nil && !tool.Spec.ReadOnly && !capability.IsToolError(execErr) && capname.IsMCP(tool.Spec.Name) {
-				// 非只读 MCP 写入若仅因连接/超时/解码失败，结果是否已在远端生效未知，绝不能伪造 FailedConfirmed。
-				return nil, execErr
-			}
-			outcome := effect.Succeeded
-			isErr := false
-			if execErr != nil {
-				outcome = effect.FailedConfirmed
-				isErr = true
-				if len(res.Content) == 0 {
-					res.Content = model.TextBlocks(execErr.Error())
-				}
-			}
-			ref, sha, mediaType, artErr := c.Service.StoreEffectResultArtifact(context.WithoutCancel(callCtx), sent.SessionID, sent.EffectID, sent.DeliveryNo, &v1.EffectResultBody{
-				Content:  res.Content,
-				IsError:  isErr,
-				PageJson: res.Page,
-			})
-			if artErr != nil {
-				return nil, artErr
-			}
-			return &effect.Evidence{
-				Key:               sent.Key,
-				AdapterID:         sent.AdapterID,
-				Recipient:         sent.Recipient,
-				ParamsSHA256:      sent.ParamsSHA256,
-				DispatchEpoch:     sent.DispatchEpoch,
-				ReceiverReceiptID: "cap:" + sent.EffectID,
-				Outcome:           outcome,
-				EvidenceRef:       ref,
-				EvidenceSHA256:    sha,
-				EvidenceMediaType: mediaType,
-			}, nil
+			return c.invokeCatalog(callCtx, st, tool, runID, sent)
 		},
 	}, service.ApprovalProofFromEffect(row))
 }
 
+func (c *Core) invokeCatalog(callCtx context.Context, st *session.State, tool capability.Tool, runID string, sent effect.Effect) (*effect.Evidence, error) {
+	inv := capability.Invocation{
+		SessionID:    st.SessionID,
+		RunID:        runID,
+		CallID:       sent.EffectID,
+		Arguments:    sent.ParamsJSON,
+		BusinessLine: st.Created.GetBusinessLine(),
+		EndUser:      st.Created.GetEndUser(),
+		State:        st,
+	}
+	var res capability.Result
+	var execErr error
+	if ri, ok := tool.Local.(capability.ResultInvoker); ok {
+		res, execErr = ri.InvokeResult(callCtx, inv)
+	} else {
+		res.Content, execErr = tool.Local.Invoke(callCtx, inv)
+	}
+	if errors.Is(execErr, context.Canceled) || errors.Is(execErr, context.DeadlineExceeded) {
+		return nil, execErr
+	}
+	if execErr != nil && !tool.Spec.ReadOnly && !capability.IsToolError(execErr) && capname.IsMCP(tool.Spec.Name) {
+		// 非只读 MCP 写入若仅因连接/超时/解码失败，结果是否已在远端生效未知，绝不能伪造 FailedConfirmed。
+		return nil, execErr
+	}
+	outcome := effect.Succeeded
+	isErr := false
+	if execErr != nil {
+		outcome = effect.FailedConfirmed
+		isErr = true
+		if len(res.Content) == 0 {
+			res.Content = model.TextBlocks(execErr.Error())
+		}
+	}
+	ref, sha, mediaType, artErr := c.Service.StoreEffectResultArtifact(context.WithoutCancel(callCtx), sent.SessionID, sent.EffectID, sent.DeliveryNo, &v1.EffectResultBody{
+		Content:  res.Content,
+		IsError:  isErr,
+		PageJson: res.Page,
+	})
+	if artErr != nil {
+		return nil, artErr
+	}
+	return &effect.Evidence{
+		Key:               sent.Key,
+		AdapterID:         sent.AdapterID,
+		Recipient:         sent.Recipient,
+		ParamsSHA256:      sent.ParamsSHA256,
+		DispatchEpoch:     sent.DispatchEpoch,
+		ReceiverReceiptID: "cap:" + sent.EffectID,
+		Outcome:           outcome,
+		EvidenceRef:       ref,
+		EvidenceSHA256:    sha,
+		EvidenceMediaType: mediaType,
+	}, nil
+}
+
+// MCP 提示和设备声明没有承诺按 Effect ID 去重的窗口。
+func supportsCatalogRetry(tool capability.Tool) bool {
+	return tool.Local != nil && tool.NodeID == "" && tool.Spec.Idempotent && !capname.IsMCP(tool.Spec.Name)
+}
+
+func (c *Core) retryTool(ctx context.Context, e effect.Effect) (*session.State, capability.Tool, error) {
+	st, err := c.Service.Load(ctx, e.SessionID)
+	if err != nil {
+		return nil, capability.Tool{}, err
+	}
+	tool, ok, err := c.findCatalogTool(ctx, st, e.CapabilityID, e.CapabilityVersion, e.Recipient)
+	if err != nil {
+		return nil, capability.Tool{}, err
+	}
+	if !ok || !supportsCatalogRetry(tool) {
+		return nil, capability.Tool{}, service.ErrExecutionConfiguration
+	}
+	return st, tool, nil
+}
+
 // Reconciler 返回绑定到 Core 存储、适配器与会话状态的效果账本对账器。
 func (c *Core) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
+	a := compositeEffectAdapter{core: c, adapters: c.opts.EffectAdapters, fallback: adapter}
 	return effect.Reconciler{
-		Clock:             c.Store.Clock,
-		Effects:           c.Stores.Effects,
-		Adapter:           compositeEffectAdapter{adapters: c.opts.EffectAdapters, fallback: adapter},
-		Tracer:            c.opts.Tracer,
-		AuthorizeDispatch: c.Service.AuthorizeEffectDispatch,
-		RecordEvidence:    c.Service.RecordEffectEvidence,
-		FinishUnknown:     c.Service.FinishUnknownEffect,
+		Clock:   c.Store.Clock,
+		Effects: c.Stores.Effects,
+		Adapter: a,
+		Tracer:  c.opts.Tracer,
+		AuthorizeDispatch: func(ctx context.Context, e effect.Effect) (effect.VerifiedApproval, error) {
+			if e.AdapterID == effect.CapabilityAdapterID {
+				if _, _, err := c.retryTool(ctx, e); err != nil {
+					return effect.VerifiedApproval{}, err
+				}
+			} else if a.client(e.AdapterID) == nil {
+				return effect.VerifiedApproval{}, service.ErrExecutionConfiguration
+			}
+			if err := c.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
+				return effect.VerifiedApproval{}, err
+			}
+			return c.Service.AuthorizeEffectDispatch(ctx, e)
+		},
+		RecordEvidence: c.Service.RecordEffectEvidence,
+		FinishUnknown:  c.Service.FinishUnknownEffect,
 		SessionStatus: func(ctx context.Context, row effect.Effect) (effect.SessionStatus, error) {
 			st, err := c.Store.Load(ctx, row.SessionID)
 			if err != nil {
@@ -615,6 +652,7 @@ func (c *Core) RunReconciler(ctx context.Context, interval time.Duration, batch 
 }
 
 type compositeEffectAdapter struct {
+	core     *Core
 	adapters map[string]effect.AdapterClient
 	fallback effect.AdapterClient
 }
@@ -627,24 +665,44 @@ func (a compositeEffectAdapter) client(id string) effect.AdapterClient {
 }
 
 func (a compositeEffectAdapter) Dispatch(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
+	if e.AdapterID == effect.CapabilityAdapterID {
+		st, tool, err := a.core.retryTool(ctx, e)
+		if err != nil {
+			return nil, err
+		}
+		runID := e.ExecID
+		if ex := st.Executions[e.ExecID]; ex != nil && ex.SourceRunID != "" {
+			runID = ex.SourceRunID
+		}
+		if !a.core.now().Before(e.RetryDeadline()) {
+			return nil, context.DeadlineExceeded
+		}
+		if err := a.core.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
+			return nil, err
+		}
+		return a.core.invokeCatalog(ctx, st, tool, runID, e)
+	}
 	if c := a.client(e.AdapterID); c != nil {
+		if err := a.core.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
+			return nil, err
+		}
 		return c.Dispatch(ctx, e)
 	}
-	return nil, nil
+	return nil, service.ErrExecutionConfiguration
 }
 
 func (a compositeEffectAdapter) Reconcile(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
 	if c := a.client(e.AdapterID); c != nil {
 		return c.Reconcile(ctx, e)
 	}
-	return nil, nil
+	return nil, service.ErrExecutionConfiguration
 }
 
 func (a compositeEffectAdapter) Cancel(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
 	if c := a.client(e.AdapterID); c != nil {
 		return c.Cancel(ctx, e)
 	}
-	return nil, nil
+	return nil, service.ErrExecutionConfiguration
 }
 
 func (c *Core) now() time.Time {

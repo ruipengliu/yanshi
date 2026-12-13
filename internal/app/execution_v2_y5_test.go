@@ -1094,7 +1094,7 @@ func (approvalUser) Verify(string) (auth.Principal, error) {
 
 func TestPublicEffectApproval(t *testing.T) {
 	for _, pg := range []bool{false, true} {
-		for _, mode := range []string{"approve", "reject", "deadline", "late", "rollback", "lost_reply", "before_wake", "race"} {
+		for _, mode := range []string{"approve", "reject", "deadline", "late", "rollback", "lost_reply", "before_wake", "race", "retry"} {
 			t.Run(fmt.Sprintf("pg=%v/%s", pg, mode), func(t *testing.T) {
 				approve := mode != "reject"
 				clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -1112,10 +1112,14 @@ func TestPublicEffectApproval(t *testing.T) {
 				executionMust(t, err)
 
 				var dispatched atomic.Int32
+				seen := map[string]int{}
 				highRiskCap := capability.Func{
-					S: capability.Spec{Name: "transfer", Risk: v1.Risk_RISK_HIGH},
-					Fn: func(_ context.Context, _ capability.Invocation) ([]*v1.ContentBlock, error) {
-						dispatched.Add(1)
+					S: capability.Spec{Name: "transfer", Risk: v1.Risk_RISK_HIGH, Idempotent: mode == "retry"},
+					Fn: func(_ context.Context, inv capability.Invocation) ([]*v1.ContentBlock, error) {
+						seen[inv.CallID]++
+						if dispatched.Add(1) == 1 && mode == "retry" {
+							return nil, context.DeadlineExceeded
+						}
 						return model.TextBlocks("transferred"), nil
 					},
 				}
@@ -1284,6 +1288,22 @@ func TestPublicEffectApproval(t *testing.T) {
 				st, err := core.Service.Load(t.Context(), sid)
 				executionMust(t, err)
 				_, err = core.DispatchPendingEffect(t.Context(), st, sub.RunID, sub.RunID, 1)
+				if mode == "retry" {
+					if !errors.Is(err, context.DeadlineExceeded) {
+						t.Fatalf("first dispatch: %v", err)
+					}
+					key := effect.Key{SessionID: sid, EffectID: effID}
+					row, err := stores.Effects.Get(t.Context(), key)
+					executionMust(t, err)
+					clk.Advance(row.NextReconcileAt.Sub(clk.Now()))
+					executionMust(t, core.Reconciler(nil).Step(t.Context(), 1))
+					row, err = stores.Effects.Get(t.Context(), key)
+					executionMust(t, err)
+					if len(seen) != 1 || seen[effID] != 2 || row.OutcomeKnowledge != effect.Succeeded {
+						t.Fatalf("deliveries=%d received=%d outcome=%s", row.DeliveryNo, dispatched.Load(), row.OutcomeKnowledge)
+					}
+					return
+				}
 				executionMust(t, err)
 				row, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effID})
 				executionMust(t, err)

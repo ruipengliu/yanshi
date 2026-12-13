@@ -881,8 +881,10 @@ func TestExecutionV2SessionClosedAndDeletionStopWakeup(t *testing.T) {
 		Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://v2.close-del.test",
 	}}, hc)
 	stores := app.Memory(clk)
+	receiver := &y5AdapterStub{}
 	core := app.NewCore(stores, app.Options{
 		Clock: clk, IDs: ids.Sequential, Agents: agents, Blobs: artifact.NewMemBlobs(), Loops: loops,
+		EffectAdapters: map[string]effect.AdapterClient{"custom-cap": receiver},
 		ResolveEffect: func(_ context.Context, _ *session.State, _ *v1.EffectIntent) (service.EffectPolicy, error) {
 			return service.EffectPolicy{
 				ExitKind: policy.ExitCapabilityAdapter, LocalDestination: true, DestinationBusinessLine: "biz",
@@ -912,18 +914,10 @@ func TestExecutionV2SessionClosedAndDeletionStopWakeup(t *testing.T) {
 	executionMust(t, err)
 	effID := st.Executions[sub.RunID].PendingEffectIDs(st)[0]
 
-	// 先经 DispatchEffect 原子落盘 EffectDispatched 并进入等待回执状态（Dispatch 返回 nil,nil 模拟异步投递），
-	// 以便验证 SessionClosed 后的受控迟到证据。
-	var dispatchedRow effect.Effect
-	executionMust(t, core.Service.DispatchEffect(t.Context(), sid, effID, service.EffectDispatchAdapter{
-		ID:      "custom-cap",
-		Command: effect.ApprovalInput{ParamsJSON: capIntent.GetParamsJson(), Projection: capIntent.GetSafetyProjection()},
-		Dispatch: func(_ context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
-			dispatchedRow = sent
-			return nil, nil
-		},
-	}, effect.ApprovalProof{}))
-
+	if len(receiver.dispatched) != 1 || receiver.dispatched[0].EffectID != effID {
+		t.Fatal("expected exactly one delivery before close")
+	}
+	dispatchedRow := receiver.dispatched[0]
 	executionMust(t, core.Service.Close(t.Context(), sid, "user", "done"))
 	callsBeforeClose := decideCalls.Load()
 
