@@ -64,10 +64,26 @@ func TestStampProvenance(t *testing.T) {
 	// 在 git 工作区中取 HEAD；经 dev 同步的源码不含 .git，取 dev 传入的提交。
 	t.Setenv("YANSHI_SOURCE_COMMIT", "feedface")
 	rep := &eval.Report{Provenance: []eval.Provenance{{Models: []eval.ModelUse{{Ref: "ark/doubao", Calls: 1}, {Ref: "codex/gpt", Judge: true}}}}}
-	stampProvenance(rep, commandconfig.Providers{})
+	stampProvenance(rep, commandconfig.Providers{}, readSourceRevision())
 	p := rep.Provenance[0]
 	// 只记用到的提供商，且不带凭据；记下了提交。
 	if len(p.Endpoints) != 1 || p.Endpoints["ark"] != "https://ark.example/api/v3" || p.Commit == "" {
 		t.Fatalf("provenance: %+v", p)
+	}
+}
+
+func TestStampKeepsStartingRevision(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("YANSHI_SOURCE_COMMIT", "new")
+	t.Setenv("YANSHI_SOURCE_DIRTY", "")
+	for _, tc := range []struct {
+		from                string
+		wasDirty, wantDirty bool
+	}{{"old", false, true}, {"new", false, false}, {"new", true, true}} {
+		rep := &eval.Report{Provenance: []eval.Provenance{{}}}
+		stampProvenance(rep, commandconfig.Providers{}, sourceRevision{commit: tc.from, dirty: tc.wasDirty})
+		if p := rep.Provenance[0]; p.Commit != tc.from || p.Dirty != tc.wantDirty {
+			t.Fatalf("开始来源 %v，报告 %+v", tc, p)
+		}
 	}
 }

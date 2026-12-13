@@ -13,17 +13,28 @@ import (
 	"yanshi/internal/model"
 )
 
-// stampProvenance 补上评测本身不读的来源：当前提交与用到的提供商地址（docs/guides/evaluation.md）。
-func stampProvenance(rep *eval.Report, providers commandconfig.Providers) {
+type sourceRevision struct {
+	commit string
+	dirty  bool
+}
+
+func readSourceRevision() sourceRevision {
+	commit, dirty := eval.GitRevision(".")
+	if commit == "" {
+		// 经 dev 同步的源码不含 .git，使用同步方传入的来源。
+		commit, dirty = os.Getenv("YANSHI_SOURCE_COMMIT"), os.Getenv("YANSHI_SOURCE_DIRTY") != ""
+	}
+	return sourceRevision{commit: commit, dirty: dirty}
+}
+
+// 加载配置前固定版本。长评测期间若另有提交，不能把结果归给结束时的 HEAD。
+func stampProvenance(rep *eval.Report, providers commandconfig.Providers, start sourceRevision) {
 	if len(rep.Provenance) == 0 {
 		return
 	}
 	p := &rep.Provenance[0]
-	p.Commit, p.Dirty = eval.GitRevision(".")
-	if p.Commit == "" {
-		// 经 dev 同步到 Mac mini 的源码不含 .git，dev 从本机的工作区传入提交与是否有未提交的改动。
-		p.Commit, p.Dirty = os.Getenv("YANSHI_SOURCE_COMMIT"), os.Getenv("YANSHI_SOURCE_DIRTY") != ""
-	}
+	end := readSourceRevision()
+	p.Commit, p.Dirty = start.commit, start.dirty || end.dirty || end.commit != start.commit
 	used := map[string]bool{}
 	for _, m := range p.Models {
 		if name, _, err := model.SplitRef(m.Ref); err == nil {

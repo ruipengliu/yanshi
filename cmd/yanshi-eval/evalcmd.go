@@ -37,7 +37,8 @@ func evalCmd(args []string) error {
 	fs := flag.NewFlagSet("eval", flag.ExitOnError)
 	suite := fs.String("suite", "evals", "评测用例目录")
 	agentDirs := fs.String("agents", "agents", "AgentDef 目录，多个目录以逗号分隔")
-	var loops, deviceResults commandconfig.Pairs
+	var loops, deviceResults, candidates commandconfig.Pairs
+	fs.Var(&candidates, "agent-candidate", "评测指定 AgentDef 候选版本（名称=版本，可重复），其他 Agent 保持默认版本")
 	fs.Var(&deviceResults, "loop-device-results", "准许指定循环接收非敏感设备文本结果（循环名=工具名,工具名；每个循环单独指定）")
 	fs.Var(&loops, "loop", "把外部循环接到正在运行的服务（名称=URL，可重复；ADR-0063）。AgentDef 指向未接上的循环的用例跳过")
 	loopEndpoint := fs.String("loop-endpoint-addr", eval.DefaultLoopEndpointAddr,
@@ -60,6 +61,7 @@ func evalCmd(args []string) error {
 	keepLogs := fs.Bool("logs", false, "同时保存每次运行的 Session 日志（<out>/<时间>/logs/），查看压缩摘要与调用过程")
 	_ = fs.Parse(args)
 
+	startRevision := readSourceRevision()
 	providers, err := commandconfig.LoadProviders(*providersPath)
 	if err != nil {
 		return err
@@ -104,7 +106,7 @@ func evalCmd(args []string) error {
 	// 评分模型经本机的 Codex CLI 调用（只用于评测，serve 不注册）。
 	gw.Register("codex", codex.Provider{})
 	cfg := eval.Config{Agents: agents, Oneshots: shots, OneshotVersion: *oneshotVersion, Model: gw, Judge: *judgeModel, EmbedModel: *embedModel,
-		ModelOverride: *modelOverride, AgentVersion: *agentVersion, Trials: *trials, Parallel: *parallel, Logger: logger,
+		ModelOverride: *modelOverride, AgentVersion: *agentVersion, AgentCandidates: candidates, Trials: *trials, Parallel: *parallel, Logger: logger,
 		Loops: loops, LoopEndpointAddr: *loopEndpoint,
 		Progress: func(name string, trial int, passed bool) {
 			mark := "✓"
@@ -159,7 +161,7 @@ func evalCmd(args []string) error {
 		}
 		*baselinePath = filepath.Join(*suite, "baselines", name+".json")
 	}
-	stampProvenance(rep, providers)
+	stampProvenance(rep, providers, startRevision)
 	rep.Baseline = *baselinePath
 	baseline, err := eval.LoadReport(*baselinePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
