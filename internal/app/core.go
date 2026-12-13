@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"google.golang.org/protobuf/proto"
 	"log/slog"
 	"maps"
 	"slices"
@@ -74,6 +75,8 @@ type DefinitionAccess interface {
 // 模拟测试、评测与 e2e 测试给出各自的替身。可失败的工作（打开存储、加载 MCP 服务器、解析参数）都在调用方完成后再
 // 传入，因此 NewCore 不返回错误。
 type Options struct {
+	// AcceptRelay 由平台逐目的端准入非敏感的委托转述。其余标签、权限交集与审批要求仍须满足。
+	AcceptRelay func(businessLine, destination string) bool
 	// ManagedCallLimits 按业务线限制每棵执行树的受管能力调用次数。缺省不限制，显式零拒绝所有调用。
 	ManagedCallLimits    map[string]int64
 	CaptureRenderer      capture.PageRenderer
@@ -313,12 +316,16 @@ func NewCore(stores Stores, opts Options) *Core {
 	if c.Service.ResolveEffect == nil {
 		c.Service.ResolveEffect = c.ResolveEffect
 	}
-	if len(opts.ManagedCallLimits) > 0 {
+	if len(opts.ManagedCallLimits) > 0 || opts.AcceptRelay != nil {
 		resolve := c.Service.ResolveEffect
 		c.Service.ResolveEffect = func(ctx context.Context, st *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
 			rules, err := resolve(ctx, st, intent)
 			if err != nil {
 				return rules, err
+			}
+			if st.Created.GetParent() != nil && rules.AllowUntrusted && opts.AcceptRelay != nil && opts.AcceptRelay(st.Created.BusinessLine, intent.Recipient) && rules.Capability != nil {
+				rules.Capability = proto.CloneOf(rules.Capability)
+				rules.Capability.AllowedDataLabels = append(rules.Capability.AllowedDataLabels, policy.UntrustedExternal)
 			}
 			if _, ok := opts.ManagedCallLimits[st.Created.GetBusinessLine()]; ok && intent.GetKind() == v1.EffectKind_EFFECT_KIND_CAPABILITY {
 				if c.Service.Budgets == nil {
@@ -581,7 +588,7 @@ func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.Idle
 	cfg := runtime.Config{
 		CaptureRenderer: renderer,
 		ID:              id, Store: c.Store, Queue: c.Stores.Queue, Agents: c.opts.Agents, ModelGateway: c.ModelGateway, Loops: c.opts.Loops,
-		ExecutionLoops:   c.ExecutionLoops,
+		ExecutionLoops: c.ExecutionLoops, AcceptRelay: c.opts.AcceptRelay,
 		ExecutionService: executionServiceAdapter{core: c},
 		ExecutionDecider: stdloop.Loop{},
 		HistoryRendering: runtime.HistoryRendering{
@@ -816,6 +823,32 @@ func (c *Core) executionModelGrant(ctx context.Context, token string) (extloop.E
 
 type executionServiceAdapter struct {
 	core *Core
+}
+
+// ExecutionRoot 只读平台创建的父引用和父分片权威投影。读取失败时禁止给子任务另发额度。
+func (a executionServiceAdapter) ExecutionRoot(ctx context.Context, st *session.State, id string) (string, error) {
+	parent := st.Created.GetParent()
+	if parent == nil {
+		return id, nil
+	}
+	p, err := a.core.Service.Load(ctx, parent.SessionId)
+	if err != nil {
+		return "", err
+	}
+	expected, err := delegation.ChildSessionID(p.SessionID, parent.CallId, p.Created.EndUser)
+	if err != nil || expected != st.SessionID || p.Created.EndUser != st.Created.EndUser || p.Created.BusinessLine != st.Created.BusinessLine || p.Closed != nil {
+		return "", service.ErrConflict
+	}
+	if ex := p.Executions[parent.RunId]; ex != nil {
+		if !p.DispatchedEffects[parent.CallId] || !slices.Contains(ex.EffectIDs, parent.CallId) {
+			return "", service.ErrConflict
+		}
+		return ex.RootExecID, nil
+	}
+	if _, limited := a.core.opts.ManagedCallLimits[st.Created.BusinessLine]; limited {
+		return "", service.ErrExecutionConfiguration
+	}
+	return id, nil
 }
 
 func (a executionServiceAdapter) BuildDecideRequest(ctx context.Context, st *session.State, execID string) (*v1.DecideRequest, error) {

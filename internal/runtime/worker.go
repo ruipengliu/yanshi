@@ -67,6 +67,7 @@ type Reporter interface {
 }
 
 type Config struct {
+	AcceptRelay            func(string, string) bool
 	CaptureRenderer        capture.PageRenderer
 	Policy                 *policy.Evaluator
 	CurrentCapabilityScope func(context.Context, *session.State) ([]*v1.CapabilityVersion, error)

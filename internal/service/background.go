@@ -104,6 +104,10 @@ func (s *Service) routedResult(ctx context.Context, sessionID, runID, callID str
 		if isErr {
 			outcome = effect.FailedConfirmed
 		}
+		// 子 Worker 接管可能重复报告同一终态。避免为同一回执再生成不同的工件引用。
+		if row.AdapterID == effect.ChildExecutionAdapterID && row.OutcomeKnowledge == outcome {
+			return nil
+		}
 		ref, sha, mediaType, artErr := s.StoreEffectResultArtifact(ctx, sessionID, row.EffectID, row.DeliveryNo, &v1.EffectResultBody{
 			Content: content,
 			IsError: isErr,

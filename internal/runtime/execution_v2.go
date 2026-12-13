@@ -36,6 +36,7 @@ type ExecutionLoops interface {
 
 // ExecutionService 是 Worker 驱动 v2 执行所需的 L0 服务子集。
 type ExecutionService interface {
+	ExecutionRoot(context.Context, *session.State, string) (string, error)
 	BuildDecideRequest(ctx context.Context, st *session.State, execID string) (*v1.DecideRequest, error)
 	SubmitProposal(ctx context.Context, sid string, p *v1.Proposal) (*v1.SubmitProposalResponse, error)
 	DispatchPendingEffect(ctx context.Context, st *session.State, execID, runID string, attempt uint32) (bool, error)
@@ -74,15 +75,19 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 	execID := r.ID
 	exec := w.st.Executions[execID]
 	if exec == nil {
+		root, err := w.cfg.ExecutionService.ExecutionRoot(ctx, w.st, execID)
+		if err != nil {
+			return err
+		}
 		bizVersion := def.Version
 		if bizVersion == "" {
 			bizVersion = "1"
 		}
-		_, err := w.tryCommit(ctx, &v1.Event{
+		_, err = w.tryCommit(ctx, &v1.Event{
 			Envelope: w.executionEnvelope(execID, uint64(w.attempt), bizVersion),
 			Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 				ExecId: execID, ExecEpoch: uint64(w.attempt), BizVersion: bizVersion,
-				RootExecId: execID, RunId: r.ID, StartSeq: r.RequestedSeq,
+				RootExecId: root, RunId: r.ID, StartSeq: r.RequestedSeq,
 			}},
 		})
 		return err
@@ -478,6 +483,10 @@ func (w *Worker) authorizeV2Disclosure(ctx context.Context, def *agentview.Defin
 	bl := w.st.Created.GetBusinessLine()
 	dest := bl + "/" + def.Loop.Server
 	base := w.st.DisclosureRequest(policy.ExitExternalLoop, dest)
+	if w.st.Created.GetParent() != nil && w.cfg.AcceptRelay != nil && w.cfg.AcceptRelay(bl, dest) {
+		base.AllowUntrusted = true
+		base.AllowedLabels = []string{policy.UntrustedExternal}
+	}
 	for _, fact := range w.st.History {
 		base.ArtifactRefs = append(base.ArtifactRefs, session.EventArtifactRefs(fact)...)
 	}
