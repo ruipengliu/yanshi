@@ -2,11 +2,12 @@
 package orchestrator
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"maps"
@@ -53,6 +54,9 @@ func (w *Workflow) Step(key string, run StepFunc) *Workflow {
 }
 
 func (w *Workflow) Branch(key string, choose func(*StepContext) (string, error)) *Workflow {
+	if choose == nil {
+		return w.Step(key, nil)
+	}
 	return w.Step(key, func(ctx *StepContext) error {
 		next, err := choose(ctx)
 		if err != nil {
@@ -66,11 +70,13 @@ func (w *Workflow) Branch(key string, choose func(*StepContext) (string, error))
 func (w *Workflow) Parallel(key string, branches map[string]StepFunc) *Workflow {
 	branches = maps.Clone(branches)
 	keys := slices.Sorted(maps.Keys(branches))
+	if len(keys) == 0 || slices.ContainsFunc(keys, func(name string) bool {
+		return name == "" || branches[name] == nil
+	}) {
+		return w.Step(key, nil)
+	}
 	return w.Step(key, func(ctx *StepContext) error {
 		for _, name := range keys {
-			if name == "" || branches[name] == nil {
-				return errors.New("invalid parallel branch")
-			}
 			ctx.branch = name
 			if err := branches[name](ctx); err != nil {
 				return err
@@ -115,6 +121,10 @@ func (s *StepContext) Set(key string, value any) error {
 	raw, err := json.Marshal(value)
 	if err != nil {
 		return err
+	}
+	// 自定义 MarshalJSON 和 RawMessage 也必须可由下一步严格解码。
+	if !jsontext.Value(raw).IsValid() {
+		return errors.New("invalid workflow value")
 	}
 	s.state.Values[key] = raw
 	return nil
@@ -284,7 +294,7 @@ func (r Runner) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Pr
 		}
 		keys[step.key] = true
 	}
-	state, err := r.restore(ctx, req)
+	state, err := r.restore(ctx, req, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -343,14 +353,13 @@ func (r Runner) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Pr
 	return proposal, nil
 }
 
-func (r Runner) restore(ctx context.Context, req *v1.DecideRequest) (*checkpoint, error) {
-	state := &checkpoint{Completed: map[string]bool{}, Values: map[string]json.RawMessage{}, Effects: map[string]string{}}
+func (r Runner) restore(ctx context.Context, req *v1.DecideRequest, keys map[string]bool) (*checkpoint, error) {
 	raw := req.GetExactSnapshot()
 	ref := req.GetExactSnapshotArtifactRef()
 	if req.GetStateRev() == 0 && len(raw) == 0 && ref == "" && req.GetBizStateVersion() == "" {
-		return state, nil
+		return &checkpoint{Completed: map[string]bool{}, Values: map[string]json.RawMessage{}, Effects: map[string]string{}}, nil
 	}
-	if req.GetBizStateVersion() != r.Workflow.BizStateVersion || (len(raw) == 0) == (ref == "") {
+	if req.GetStateRev() == 0 || req.GetBizStateVersion() != r.Workflow.BizStateVersion || (len(raw) == 0) == (ref == "") {
 		return nil, errors.New("missing workflow snapshot or unsupported state version")
 	}
 	if ref != "" {
@@ -367,27 +376,53 @@ func (r Runner) restore(ctx context.Context, req *v1.DecideRequest) (*checkpoint
 			return nil, err
 		}
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if !json.Valid(raw) || decoder.Decode(state) != nil || state.Completed == nil || state.Values == nil || state.Effects == nil {
+	// 第一步的合法游标是 0。缺失或 null 必须保留负哨兵，不能静默重跑第一步。
+	state := &checkpoint{Cursor: -1, Effects: map[string]string{}}
+	err := jsonv2.Unmarshal(raw, state, jsonv2.RejectUnknownMembers(true), json.MergeWithLegacySemantics(true))
+	if err != nil || state.ProposalID == "" || len(state.Completed) == 0 || state.Values == nil || state.Effects == nil {
 		return nil, errors.New("invalid workflow snapshot")
 	}
-	for _, fact := range req.GetNewFacts() {
-		p := fact.GetProposalAccepted()
-		if p == nil || p.GetExecId() != req.GetExecId() || p.GetProposalId() != state.ProposalID || p.GetStateRev() != req.GetStateRev() {
-			continue
+	for key, done := range state.Completed {
+		if !done || !keys[key] {
+			return nil, errors.New("invalid completed workflow step")
 		}
-		if len(p.GetEffectIds()) != len(state.Pending) {
-			return nil, errors.New("workflow receipt does not match pending intents")
-		}
-		for i, key := range state.Pending {
-			state.Effects[key] = p.GetEffectIds()[i]
-		}
-		state.Pending = nil
-		break
 	}
-	if len(state.Pending) != 0 {
-		return nil, errors.New("missing accepted effect mapping")
+	if err := state.bindEffects(req); err != nil {
+		return nil, err
 	}
 	return state, nil
+}
+
+// 每次提交的接受事件都在提案消费水位之后。没有待处理效果时也要验证恢复的修订。
+func (state *checkpoint) bindEffects(req *v1.DecideRequest) error {
+	var receipt *v1.ProposalAccepted
+	for _, fact := range req.GetNewFacts() {
+		p := fact.GetProposalAccepted()
+		if p == nil || p.GetExecId() != req.GetExecId() || p.GetStateRev() != req.GetStateRev() {
+			continue
+		}
+		if receipt != nil || p.GetProposalId() != state.ProposalID {
+			return errors.New("ambiguous or mismatched workflow receipt")
+		}
+		receipt = p
+	}
+	if receipt == nil || len(receipt.GetEffectIds()) != len(state.Pending) {
+		return errors.New("missing workflow receipt or mismatched pending intents")
+	}
+	seen := make(map[string]bool, len(state.Effects)+len(state.Pending))
+	for key, id := range state.Effects {
+		if key == "" || id == "" || seen[id] {
+			return errors.New("invalid workflow effect mapping")
+		}
+		seen[id] = true
+	}
+	for i, key := range state.Pending {
+		id := receipt.GetEffectIds()[i]
+		if key == "" || id == "" || state.Effects[key] != "" || seen[id] {
+			return errors.New("invalid pending effect mapping")
+		}
+		state.Effects[key], seen[id] = id, true
+	}
+	state.Pending = nil
+	return nil
 }
