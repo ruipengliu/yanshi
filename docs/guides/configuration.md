@@ -1,6 +1,6 @@
 # 配置模型、工具与发布
 
-先按[身份指南](api.md)准备业务线配置。最小示例见 [agents](../../agents/)、[价格表](../../pricing.yaml) 和 [业务线](../../businesslines/)。每个部署的实际参数以 `yanshi serve -h` 为准。
+先按[身份指南](api.md)准备业务线配置。最小示例见 [agents](../../agents/)、[价格表](../../pricing.yaml) 和 [业务线配置模板](../../deploy/k8s/overlays/example/businesslines/example.yaml)。模板未填公钥，本地开发用 `yanshi keygen -business-line demo` 生成配置。每个部署的实际参数以 `yanshi serve -h` 为准。
 
 ## 执行审批密钥
 
