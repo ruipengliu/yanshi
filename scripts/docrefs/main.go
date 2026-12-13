@@ -243,7 +243,7 @@ func checkLink(mdFile, target string) string {
 }
 
 func docFiles() ([]string, error) {
-	files := []string{"AGENTS.md", "CODING_STANDARDS.md", "CONTEXT.md", "README.md"}
+	files := []string{"AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md", "README.md"}
 	err := filepath.WalkDir("docs", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err

@@ -46,8 +46,8 @@ func TestNestedModules(t *testing.T) {
 func TestKernelDocs(t *testing.T) {
 	t.Chdir(t.TempDir())
 	want := []string{
-		"AGENTS.md", "CODING_STANDARDS.md", "CONTEXT.md", "README.md",
-		"docs/operations/deployment.md", "docs/proposals/example.md",
+		"AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md", "README.md",
+		"docs/agents/domain.md", "docs/operations/deployment.md", "docs/proposals/example.md",
 	}
 	for _, path := range want {
 		writeFixture(t, path, "# 文档\n")
@@ -59,7 +59,7 @@ func TestKernelDocs(t *testing.T) {
 	if !slices.Equal(files, want) {
 		t.Fatalf("扫描文件 = %v，预期 %v", files, want)
 	}
-	if msg := checkLink("docs/operations/deployment.md", "../../CONTEXT.md"); msg != "" {
+	if msg := checkLink("docs/operations/deployment.md", "../../GLOSSARY.md"); msg != "" {
 		t.Fatal(msg)
 	}
 }

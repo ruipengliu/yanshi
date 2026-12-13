@@ -5,7 +5,7 @@
 ## 先读
 
 - **本机环境**：若本工作树或主工作树存在 `.local/macmini/README.md`，开发、构建或测试前必须先读并遵循；优先用 `dev` 同步并在 Mac mini（OrbStack）执行，该目录不提交 Git，缺失时不假定远程就绪。
-- 项目目标见 [章程](docs/charter.md)。改动分层、扩展接口、内核与业务交互或评估能力归属前，先读 [架构总纲](docs/architecture.md) 与 [ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)（取代 ADR-0071）。决策状态、取代关系与重审条件见 [ADR 索引](docs/adr/README.md)。新增或变更内核概念先更新 [术语](CONTEXT.md)。
+- 项目目标见 [章程](docs/charter.md)。改动分层、扩展接口、内核与业务交互或评估能力归属前，先读 [架构总纲](docs/architecture.md) 与 [ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)（取代 ADR-0071）。决策状态、取代关系与重审条件见 [ADR 索引](docs/adr/README.md)。新增或变更内核概念先更新 [术语](GLOSSARY.md)。
 - 当前实现以代码为准。改动前读相关实现、调用方、相邻测试与适用的 ADR。对外及持久化协议查 `proto/`，HTTP 入口查 `internal/httpapi`，表结构按顺序查 `internal/pg/migrations`。行为保证用测试、一致性套件及形式化模型验证。发现实现违反有效决策或不变量时，先核实偏差，勿据此放宽约束。
 
 ## 分级验证

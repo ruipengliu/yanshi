@@ -1,6 +1,6 @@
 # yanshi
 
-分布式 Agent 运行时内核，提供公开协议、SDK 和独立部署入口。见 [项目章程](docs/charter.md)、[内核与业务线架构](docs/architecture.md) 与 [术语表](CONTEXT.md)。
+分布式 Agent 运行时内核，提供公开协议、SDK 和独立部署入口。见 [项目章程](docs/charter.md)、[内核与业务线架构](docs/architecture.md) 与 [术语表](GLOSSARY.md)。
 
 ## 快速开始
 
