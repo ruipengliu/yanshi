@@ -80,44 +80,68 @@ func provenanceRank(p v1.Provenance) int {
 
 // Merge 保留不认识的标签和来源值，交给门控拒绝；投影重放不能丢掉这些证据。
 func Merge(a, b TaintContext) TaintContext {
-	out := TaintContext{Provenance: a.Provenance,
-		ExpiresAt:         earliest(a.ExpiresAt, b.ExpiresAt),
-		ApprovalExpiresAt: earliest(a.ApprovalExpiresAt, b.ApprovalExpiresAt),
-		ExplicitApproved:  a.ExplicitApproved && b.ExplicitApproved,
-		Mandatory:         slices.Concat(a.Mandatory, b.Mandatory),
+	var combined TaintAccumulator
+	combined.value.Sources = slices.Grow(combined.value.Sources, len(a.Sources)+len(b.Sources))
+	combined.Add(a)
+	combined.Add(b)
+	return combined.Take()
+}
+
+// TaintAccumulator 逐条绑定来源，最后统一去重，避免为每条历史事件复制此前全部来源。
+// 零值可用，开始归并后不可复制。
+type TaintAccumulator struct {
+	value TaintContext
+	seen  bool
+}
+
+// Add 在混读之前确定每条记录的同意来源与未绑定来源，避免同一业务线的记忆
+// 替另一条记录提供并不存在的同意。
+func (m *TaintAccumulator) Add(part TaintContext) {
+	out := &m.value
+	out.ExplicitApproved = (!m.seen || out.ExplicitApproved) && part.ExplicitApproved
+	m.seen = true
+	out.ExpiresAt = earliest(out.ExpiresAt, part.ExpiresAt)
+	out.ApprovalExpiresAt = earliest(out.ApprovalExpiresAt, part.ApprovalExpiresAt)
+	out.Mandatory = append(out.Mandatory, part.Mandatory...)
+	out.Sources = append(out.Sources, part.Sources...)
+	out.Labels = append(out.Labels, part.Labels...)
+	out.ConsentOrigins = append(out.ConsentOrigins, part.consentOrigins()...)
+	out.UnboundOrigins = append(out.UnboundOrigins, part.unboundOrigins()...)
+	if ar, br := provenanceRank(out.Provenance), provenanceRank(part.Provenance); br > ar || (ar == br && part.Provenance > out.Provenance) {
+		out.Provenance = part.Provenance
 	}
-	if ar, br := provenanceRank(a.Provenance), provenanceRank(b.Provenance); br > ar || (ar == br && b.Provenance > a.Provenance) {
-		out.Provenance = b.Provenance
-	}
-	out.Labels = slices.Concat(a.Labels, b.Labels)
-	if ExternalProvenance(a.Provenance) || ExternalProvenance(b.Provenance) {
+	if ExternalProvenance(part.Provenance) {
 		out.Labels = append(out.Labels, UntrustedExternal)
 	}
 	// 来源排序可能让网页覆盖旁听枚举，A2A 禁发标签须在合并时留下。
-	if a.Provenance == v1.Provenance_PROVENANCE_OTHER_SPEAKER || b.Provenance == v1.Provenance_PROVENANCE_OTHER_SPEAKER {
+	if part.Provenance == v1.Provenance_PROVENANCE_OTHER_SPEAKER {
 		out.Labels = append(out.Labels, NoThirdPartyA2A)
 	}
+	if !out.RestrictDestinations || part.RestrictDestinations {
+		out.Destinations, out.RestrictDestinations = intersect(out.Destinations, out.RestrictDestinations, part.Destinations, part.RestrictDestinations)
+	}
+	if part.RestrictCapabilities {
+		ceiling := out.CapabilityScope
+		if !out.RestrictCapabilities {
+			ceiling = part.CapabilityScope
+		}
+		out.CapabilityScope = IntersectCapabilityScope(ceiling, part.CapabilityScope)
+		out.RestrictCapabilities = true
+	}
+}
+
+// Take 交出独立的合并结果并复位。空集合不构成显式批准。
+func (m *TaintAccumulator) Take() TaintContext {
+	out := m.value
+	*m = TaintAccumulator{}
 	slices.Sort(out.Labels)
 	out.Labels = slices.Compact(out.Labels)
-	out.ConsentOrigins = slices.Concat(a.consentOrigins(), b.consentOrigins())
 	slices.SortFunc(out.ConsentOrigins, func(a, b ConsentOrigin) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.BusinessLine, b.BusinessLine))
 	})
 	out.ConsentOrigins = slices.Compact(out.ConsentOrigins)
-	out.UnboundOrigins = slices.Concat(a.unboundOrigins(), b.unboundOrigins())
 	slices.Sort(out.UnboundOrigins)
 	out.UnboundOrigins = slices.Compact(out.UnboundOrigins)
-	out.Destinations, out.RestrictDestinations = intersect(a.Destinations, a.RestrictDestinations, b.Destinations, b.RestrictDestinations)
-	out.RestrictCapabilities = a.RestrictCapabilities || b.RestrictCapabilities
-	switch {
-	case a.RestrictCapabilities && b.RestrictCapabilities:
-		out.CapabilityScope = IntersectCapabilityScope(a.CapabilityScope, b.CapabilityScope)
-	case a.RestrictCapabilities:
-		out.CapabilityScope = IntersectCapabilityScope(a.CapabilityScope, a.CapabilityScope)
-	case b.RestrictCapabilities:
-		out.CapabilityScope = IntersectCapabilityScope(b.CapabilityScope, b.CapabilityScope)
-	}
-	out.Sources = slices.Concat(a.Sources, b.Sources)
 	slices.SortFunc(out.Sources, func(a, b SourceRef) int {
 		return cmp.Or(cmp.Compare(a.BusinessLine, b.BusinessLine), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID),
 			cmp.Compare(a.Epoch, b.Epoch), cmp.Compare(a.VersionRef, b.VersionRef))

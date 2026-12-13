@@ -46,6 +46,12 @@ type Piece struct {
 
 // Pieces 按 History 的顺序给出上下文中带来源的内容，定时输入由事件标记推导为平台定时。
 func (s *State) Pieces() []Piece {
+	var out []Piece
+	s.visitPieces(func(piece Piece) { out = append(out, piece) })
+	return out
+}
+
+func (s *State) visitPieces(emit func(Piece)) {
 	external, questions := map[string]bool{}, map[string]bool{}
 	mark := func(tc *v1.ToolCall) {
 		if capname.IsRouted(tc.GetCapability()) {
@@ -64,7 +70,6 @@ func (s *State) Pieces() []Piece {
 	if p := s.Created.GetParent(); p != nil {
 		delegated = DelegatedInputID(p.GetCallId())
 	}
-	var out []Piece
 	input := func(e *v1.Event, runID string, blocks []*v1.ContentBlock, relay bool) {
 		if text := blockText(blocks); text != "" {
 			from := FromUser
@@ -81,12 +86,14 @@ func (s *State) Pieces() []Piece {
 					from = FromExternal
 				}
 			}
-			out = append(out, Piece{From: from, Text: text})
+			emit(Piece{From: from, Text: text})
 		}
-		out = append(out, uiPieces(blocks)...)
+		for _, piece := range uiPieces(blocks) {
+			emit(piece)
+		}
 		// 后台调用迟到的结果带着设备返回的内容（ADR-0035），与设备调用的结果一样是外部内容；到期没有内容。
 		if b := BackgroundInput(blocks); b.GetReason() == BackgroundReasonResult {
-			out = append(out, Piece{From: FromExternal, Text: blockText(b.GetContent()), Result: &v1.ToolResult{
+			emit(Piece{From: FromExternal, Text: blockText(b.GetContent()), Result: &v1.ToolResult{
 				RunId: runID, CallId: b.GetCallId(), Content: b.GetContent(), IsError: b.GetIsError()}})
 		}
 	}
@@ -103,7 +110,7 @@ func (s *State) Pieces() []Piece {
 				if t.Untrusted() || TaintFromEnvelope(s.CreatedEnvelope).Untrusted() {
 					piece.Result = &v1.ToolResult{RunId: m.GetRunId(), CallId: m.GetInputId(), Content: m.GetInput()}
 				}
-				out = append(out, piece)
+				emit(piece)
 			} else {
 				input(e, m.GetRunId(), m.GetInput(), m.GetFromCall() != "" || (delegated != "" && m.GetInputId() == delegated))
 			}
@@ -112,18 +119,19 @@ func (s *State) Pieces() []Piece {
 			input(e, m.GetRunId(), m.GetInput(), m.GetFromCall() != "")
 		case *v1.Event_CallTranscript:
 			if p.CallTranscript.GetRole() == "user" {
-				out = append(out, Piece{From: FromUser, Text: p.CallTranscript.GetText()})
+				emit(Piece{From: FromUser, Text: p.CallTranscript.GetText()})
 			}
 		case *v1.Event_AssistantMessage:
 			for _, tc := range p.AssistantMessage.GetToolCalls() {
 				mark(tc)
 			}
 		case *v1.Event_ToolResult:
-			out = append(out, resultPieces(p.ToolResult, external[p.ToolResult.GetCallId()] || TaintFromEnvelope(e.GetEnvelope()).Untrusted(),
-				questions[p.ToolResult.GetCallId()])...)
+			for _, piece := range resultPieces(p.ToolResult, external[p.ToolResult.GetCallId()] || TaintFromEnvelope(e.GetEnvelope()).Untrusted(),
+				questions[p.ToolResult.GetCallId()]) {
+				emit(piece)
+			}
 		}
 	}
-	return out
 }
 
 func resultPieces(m *v1.ToolResult, external, question bool) []Piece {
@@ -176,6 +184,9 @@ func uiPieces(blocks []*v1.ContentBlock) []Piece {
 
 // blockText 是内容块中文本块的拼接（与 model.Text 相同；session 不依赖 model）。
 func blockText(blocks []*v1.ContentBlock) string {
+	if len(blocks) == 1 {
+		return blocks[0].GetText().GetText()
+	}
 	var b strings.Builder
 	for _, c := range blocks {
 		b.WriteString(c.GetText().GetText())
@@ -303,7 +314,7 @@ func (s *State) MemoryWriteTainted() bool {
 }
 
 func (s *State) historyTaint() policy.TaintContext {
-	var t policy.TaintContext
+	var parts policy.TaintAccumulator
 	for _, e := range s.History {
 		part := historyEventTaint(e)
 		var id string
@@ -324,9 +335,10 @@ func (s *State) historyTaint() policy.TaintContext {
 		if id != "" && !capname.IsScheduleInput(id) && (e.GetEnvelope() != nil || part.Untrusted()) {
 			part.Sources = append(part.Sources, policy.SourceRef{Kind: "input", ID: id})
 		}
-		t = policy.Merge(t, part)
+		parts.Add(part)
 	}
-	for _, p := range s.Pieces() {
+	t := parts.Take()
+	s.visitPieces(func(p Piece) {
 		var from v1.Provenance
 		switch p.From {
 		case FromUser:
@@ -340,14 +352,16 @@ func (s *State) historyTaint() policy.TaintContext {
 		case FromSchedule:
 			from = v1.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE
 		}
-		t.Provenance = policy.Merge(policy.TaintContext{Provenance: t.Provenance}, policy.TaintContext{Provenance: from}).Provenance
-	}
+		if t.Provenance != from {
+			t.Provenance = policy.Merge(policy.TaintContext{Provenance: t.Provenance}, policy.TaintContext{Provenance: from}).Provenance
+		}
+	})
 	return policy.Merge(t, policy.TaintContext{})
 }
 
 // legacyRecalledTaint 回放尚未带来源信封的 MemoryRecalled 事件。
 func (s *State) legacyRecalledTaint(items []*v1.RecalledMemory) policy.TaintContext {
-	var out policy.TaintContext
+	var out policy.TaintAccumulator
 	for _, m := range items {
 		var item policy.TaintContext
 		line := m.GetBusinessLine()
@@ -362,9 +376,9 @@ func (s *State) legacyRecalledTaint(items []*v1.RecalledMemory) policy.TaintCont
 		if m.GetId() != "" && (m.GetCategory() == "health" || (line != "" && line != s.Created.GetBusinessLine())) {
 			item.Sources = []policy.SourceRef{{BusinessLine: line, Kind: "memory", ID: m.GetId(), VersionRef: s.Created.GetBusinessLine()}}
 		}
-		out = policy.Merge(out, item)
+		out.Add(item)
 	}
-	return out
+	return out.Take()
 }
 
 // recallEvidencePresent 拦截有信封却丢失兼容召回来源的持久事实。

@@ -42,3 +42,26 @@ func BenchmarkCheck(b *testing.B) {
 		})
 	}
 }
+
+// 历史输入分别绑定可撤回来源，长会话不应在每条事件上重新复制此前所有来源。
+func BenchmarkSessionTaintContext(b *testing.B) {
+	for _, n := range []int{1, 32, 256, 1024} {
+		st := &State{Created: &v1.SessionCreated{BusinessLine: "shop"}}
+		for i := range n {
+			id := fmt.Sprintf("input-%06d", n-i)
+			st.History = append(st.History,
+				&v1.Event{Envelope: &v1.EventEnvelope{BusinessLine: "shop", Provenance: v1.Provenance_PROVENANCE_USER_DIRECT},
+					Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{InputId: id, Input: textBlocks("用户输入")}}},
+				&v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: &v1.AssistantMessage{}}},
+			)
+		}
+		b.Run(fmt.Sprint(n, "inputs"), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if len(st.SessionTaintContext().Sources) != n {
+					b.Fatal("输入来源丢失")
+				}
+			}
+		})
+	}
+}
