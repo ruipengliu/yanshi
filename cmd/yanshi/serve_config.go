@@ -41,6 +41,7 @@ func parseRoles(list string) (map[string]bool, error) {
 
 // serveConfig 保存进程参数。解析和校验在打开数据库、迁移与启动后台任务前完成。
 type serveConfig struct {
+	production                                      bool
 	shards, addr, rolesFlag, agentDirs, oneshotDirs string
 	benchUnreserved                                 bool
 	oneshotMax, loopModelMax                        int
@@ -89,6 +90,7 @@ type serveConfig struct {
 func parseServeConfig(args []string) (*serveConfig, error) {
 	var cfg serveConfig
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	fs.BoolVar(&cfg.production, "production", false, "启用生产部署配置检查，在连接存储和启动工作进程前拒绝开发配置")
 	fs.StringVar(&cfg.shards, "shards", os.Getenv("YANSHI_SHARDS"), "所有角色共用的分片部署配置 JSON（要求 storage=postgres）")
 	fs.StringVar(&cfg.addr, "addr", "127.0.0.1:8080", "HTTP 监听地址")
 	fs.StringVar(&cfg.rolesFlag, "roles", strings.Join(allRoles, ","), "本进程承担的角色（docs/operations/deployment.md）：gateway（HTTP API、Connection、Call）、worker、sandbox（沙箱控制器）、janitor、adapter、l1；全部角色等价于单进程部署")
@@ -187,6 +189,16 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	if cfg.a2aConfig != "" && !cfg.roles["adapter"] {
 		return nil, errors.New("-a2a-config requires adapter role")
 	}
+	if cfg.production {
+		switch {
+		case cfg.faultsOn:
+			return nil, errors.New("-production forbids -faults")
+		case cfg.insecureRemote:
+			return nil, errors.New("-production forbids -insecure-remote")
+		case cfg.benchUnreserved:
+			return nil, errors.New("-production forbids -bench-oneshot-unreserved")
+		}
+	}
 	// 独立 L1 与纯 A2A 适配器不装配内核存储、Worker 或沙箱。
 	if len(cfg.roles) == 1 && (cfg.roles["l1"] || cfg.a2aConfig != "") {
 		return &cfg, nil
@@ -200,6 +212,11 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 func (cfg *serveConfig) configureRuntime() error {
 	if err := cfg.sbx.Validate(); err != nil {
 		return err
+	}
+	if cfg.production {
+		if err := cfg.validateProduction(); err != nil {
+			return err
+		}
 	}
 	if cfg.blobKind != "fs" && cfg.blobKind != "s3" {
 		return fmt.Errorf("unknown blob store %q (fs | s3)", cfg.blobKind)
@@ -255,4 +272,34 @@ func (cfg *serveConfig) configureWorkers() error {
 		return fmt.Errorf("unknown -worker-pool %q (mixed | interactive | any)", cfg.workerPool)
 	}
 	return nil
+}
+
+// validateProduction 在任何存储连接与迁移前拦截开发默认值。外部服务可用性由部署验收确认。
+func (cfg *serveConfig) validateProduction() error {
+	switch {
+	case cfg.authMode != "jwt":
+		return errors.New("-production requires -auth=jwt")
+	case cfg.storageKind != "postgres":
+		return errors.New("-production requires -storage=postgres")
+	case cfg.shards == "" && (cfg.dsn == devPGDSN || strings.TrimSpace(cfg.dsn) == ""):
+		return errors.New("-production requires -shards or a deployment -pg-dsn")
+	case cfg.migrate:
+		return errors.New("-production requires -migrate=false and a separate migrate job")
+	case cfg.blobKind != "s3":
+		return errors.New("-production requires -blob=s3")
+	case cfg.moderationKind != "http":
+		return errors.New("-production requires -moderation=http without mock or disabled fallback")
+	case strings.TrimSpace(cfg.moderationURL) == "":
+		return errors.New("-production requires -moderation-url or YANSHI_MODERATION_URL")
+	}
+	required := []string{"YANSHI_S3_ACCESS_KEY", "YANSHI_S3_SECRET_KEY"}
+	if cfg.peerAddr != "" && cfg.peerAddr != "off" && !loopback(cfg.peerAddr) {
+		required = append(required, "YANSHI_PEER_TOKEN")
+	}
+	for _, name := range required {
+		if strings.TrimSpace(os.Getenv(name)) == "" {
+			return fmt.Errorf("-production requires %s", name)
+		}
+	}
+	return cfg.sbx.ValidateProduction()
 }

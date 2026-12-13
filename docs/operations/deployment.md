@@ -83,6 +83,10 @@ worker        worker-bg     sandbox-ctl        janitor
 
 ## 6. 部署入口与验收
 
+Kubernetes 基础清单启用 `serve -production`。单进程生产部署也应显式开启。启动前按[参数检查](../../cmd/yanshi/serve_config.go)核对 JWT、独立迁移的 PostgreSQL、S3、真实 HTTP 审核和沙箱隔离。非回环 peer 还须配置同一单元共享的 `YANSHI_PEER_TOKEN`。独立 L1 和纯 A2A 适配器无需内核存储配置。调试、故障注入和压测专用开关仅用于开发环境。
+
+示例 overlay 的地址、密钥与业务线公钥需替换。基础清单的 S3 使用 HTTPS，审核地址由 `YANSHI_MODERATION_URL` 注入。配置检查无法证明外部服务可用。发布前应在预发布环境验证工件往返、审核允许与拒绝，并确认审核超时时请求被拒绝。
+
 | 改动 | 说明 | 验收 |
 |---|---|---|
 | 角色开关 | `serve -roles gateway,worker,sandbox,janitor` 是角色子集示例。省略参数默认全部；没有 gateway 的进程不监听 `-addr`，存活与就绪检查在 `-peer-addr` 上；没有 worker 时 Worker 数为 0；没有 sandbox 时沙箱工具照常登记、调用由其他进程的控制器执行。存储由装配包 `internal/app` 构造，核心对象图由 `app.NewCore` 构造：serve、模拟测试、评测与 e2e 测试共用同一张图，serve 只决定每个角色起多少个 Worker、控制器与 Janitor | 任一角色组合都能启动；全部角色等价于原来的 serve；已验证"只有 gateway"与"只有 worker、janitor"的两个进程共用 PostgreSQL 完成 Run |
