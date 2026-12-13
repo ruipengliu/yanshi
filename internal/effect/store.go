@@ -18,6 +18,7 @@ type ProposalReceipts interface {
 }
 
 type Effects interface {
+	ReconcileStats(context.Context) (ReconcileStats, error)
 	SessionChecker
 	Create(context.Context, Effect) (Effect, error)
 	Get(context.Context, Key) (Effect, error)
@@ -39,6 +40,7 @@ type SessionChecker interface {
 
 // Backend 将转移与证据插入放在同一把行锁或内存锁下。Update 的回调失败时须回滚。
 type Backend interface {
+	ReconcileStats(context.Context) (ReconcileStats, error)
 	SessionChecker
 	Insert(context.Context, Effect) error
 	Get(context.Context, Key) (Effect, error)
@@ -367,4 +369,14 @@ func minTime(a, b time.Time) time.Time {
 		return b
 	}
 	return a
+}
+
+// ReconcileStats 按派发时间统计未结清效果。采样不参与调度。
+type ReconcileStats struct {
+	Pending, Unknown int64
+	Oldest           time.Time
+}
+
+func (l *Ledger) ReconcileStats(ctx context.Context) (ReconcileStats, error) {
+	return l.backend.ReconcileStats(ctx)
 }

@@ -3,8 +3,11 @@ package effect_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
+	"yanshi/internal/effect/pgeffect"
+	"yanshi/internal/pg/pgtest"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/auth"
@@ -386,5 +389,56 @@ func TestReconcilerBudgetFollowsEffectDeadline(t *testing.T) {
 		if len(a.dispatched) != 1 || budget <= 0 || budget > time.Second {
 			t.Fatalf("traced=%v dispatched=%d budget=%v", traced, len(a.dispatched), budget)
 		}
+	}
+}
+
+func TestReconcileSlowBatch(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		t.Run(fmt.Sprintf("pg=%v", pg), func(t *testing.T) {
+			r, e, c, a := reconcilerFixture(t)
+			if pg {
+				pool, _ := pgtest.FreshDatabase(t)
+				r.Effects, _ = pgeffect.New(pool, c, nil)
+			}
+			gen := ids.Sequential("batch")
+			e.ReconcileUntil = c.Now().Add(time.Hour)
+			e.ReconcileMode = v1.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+			for range 16 {
+				key, err := effect.NewKey(gen, e.SessionID)
+				must(t, err)
+				e.Key = key
+				start(t, r, e)
+			}
+			stats, err := r.Effects.ReconcileStats(t.Context())
+			must(t, err)
+			if stats.Pending != 16 || !stats.Oldest.Equal(c.Now()) {
+				t.Fatalf("pending %+v", stats)
+			}
+			abandoned, err := r.Effects.ClaimDueReconciles(t.Context(), 30*time.Second, 16)
+			must(t, err)
+			must(t, r.Step(t.Context(), 16))
+			if len(abandoned) != 16 || len(a.polled) != 0 {
+				t.Fatal("overlapping claims")
+			}
+			c.Advance(30 * time.Second)
+			seen := map[string]int{}
+			a.poll = func(row effect.Effect) *effect.Evidence {
+				seen[row.EffectID]++
+				c.Advance(4 * time.Second)
+				return reconcileEvidence(row, effect.Succeeded)
+			}
+			must(t, r.Step(t.Context(), 16))
+			if _, err := r.Effects.FinishReconcile(t.Context(), abandoned[0].Key, abandoned[0].ReconcileClaim, time.Time{}); !errors.Is(err, effect.ErrClaimLost) {
+				t.Fatalf("stale lease: %v", err)
+			}
+			stats, err = r.Effects.ReconcileStats(t.Context())
+			must(t, err)
+			if stats.Pending != 0 || stats.Unknown != 0 {
+				t.Fatalf("unsettled %+v", stats)
+			}
+			if len(seen) != 16 || len(a.polled) != 16 {
+				t.Fatalf("queried %d distinct effects in %d polls", len(seen), len(a.polled))
+			}
+		})
 	}
 }

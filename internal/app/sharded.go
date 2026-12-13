@@ -221,3 +221,23 @@ func (x routedEffects) ClaimDueReconciles(ctx context.Context, lease time.Durati
 	}
 	return rows, errors.Join(errs...)
 }
+
+func (x routedEffects) ReconcileStats(ctx context.Context) (effect.ReconcileStats, error) {
+	var total effect.ReconcileStats
+	for _, id := range x.r.ids {
+		s, err := x.r.at(ctx, id)
+		if err != nil {
+			return total, err
+		}
+		stats, err := s.Effects.ReconcileStats(ctx)
+		if err != nil {
+			return total, err
+		}
+		total.Pending += stats.Pending
+		total.Unknown += stats.Unknown
+		if !stats.Oldest.IsZero() && (total.Oldest.IsZero() || stats.Oldest.Before(total.Oldest)) {
+			total.Oldest = stats.Oldest
+		}
+	}
+	return total, nil
+}

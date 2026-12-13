@@ -8,6 +8,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/auth"
 	"yanshi/internal/clock"
+	"yanshi/internal/metrics"
 	"yanshi/internal/tracing"
 )
 
@@ -54,12 +55,30 @@ func (r Reconciler) Step(ctx context.Context, limit int) error {
 	if r.Clock == nil || r.Effects == nil || r.Adapter == nil || r.SessionStatus == nil || r.OnOutcome == nil {
 		return ErrInvalid
 	}
-	rows, claimErr := r.Effects.ClaimDueReconciles(ctx, reconcileLease, limit)
-	errs := []error{claimErr}
-	for _, e := range rows {
-		err := r.step(ctx, e)
-		if err != nil && !errors.Is(err, ErrClaimLost) && !errors.Is(err, ErrDeleted) && !errors.Is(err, ErrNotFound) {
+	if limit <= 0 {
+		return ErrInvalid
+	}
+	var errs []error
+	// 每个执行槽只在空闲时认领，排队时间不占租约。
+	for range limit {
+		rows, err := r.Effects.ClaimDueReconciles(ctx, reconcileLease, 1)
+		if err != nil {
+			metrics.ReconcileErrors.WithLabelValues("claim").Inc()
 			errs = append(errs, err)
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for _, row := range rows {
+			err := r.step(ctx, row)
+			switch {
+			case err == nil, errors.Is(err, ErrDeleted), errors.Is(err, ErrNotFound):
+			case errors.Is(err, ErrClaimLost):
+				metrics.ReconcileErrors.WithLabelValues("lease_lost").Inc()
+			default:
+				metrics.ReconcileErrors.WithLabelValues("process").Inc()
+				errs = append(errs, err)
+			}
 		}
 	}
 	return errors.Join(errs...)

@@ -10,11 +10,13 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"sync"
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/delegation"
 	"yanshi/internal/effect"
+	"yanshi/internal/metrics"
 	"yanshi/internal/model"
 	"yanshi/internal/policy"
 	"yanshi/internal/runtime"
@@ -641,8 +643,40 @@ func (c *Core) RunReconciler(ctx context.Context, interval time.Duration, batch 
 	r := c.Reconciler(nil)
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	var sampled time.Time
 	for {
-		_ = r.Step(ctx, batch)
+		var workers sync.WaitGroup
+		slots := min(4, batch)
+		for i := range slots {
+			limit := batch / slots
+			if i < batch%slots {
+				limit++
+			}
+			workers.Go(func() {
+				if err := r.Step(ctx, limit); err != nil {
+					metrics.ReconcileErrors.WithLabelValues("batch").Inc()
+				}
+			})
+		}
+		workers.Wait()
+		now := c.now()
+		if sampled.IsZero() || now.Sub(sampled) >= time.Minute {
+			sampled = now
+			sampleCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			stats, err := r.Effects.ReconcileStats(sampleCtx)
+			cancel()
+			if err != nil {
+				metrics.ReconcileErrors.WithLabelValues("sample").Inc()
+			} else {
+				metrics.ReconcilePending.Set(float64(stats.Pending))
+				metrics.ReconcileUnknown.Set(float64(stats.Unknown))
+				age := 0.0
+				if !stats.Oldest.IsZero() {
+					age = max(0, now.Sub(stats.Oldest).Seconds())
+				}
+				metrics.ReconcileOldest.Set(age)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return

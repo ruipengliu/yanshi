@@ -327,3 +327,24 @@ func (m *memProposals) deleteSession(sid string) {
 		}
 	}
 }
+
+func (m *memEffects) ReconcileStats(ctx context.Context) (ReconcileStats, error) {
+	unlock, err := m.tx.lock(ctx, "")
+	if err != nil {
+		return ReconcileStats{}, err
+	}
+	defer unlock()
+	var stats ReconcileStats
+	for _, e := range m.effects {
+		if e.OutcomeKnowledge == Unknown {
+			stats.Unknown++
+		}
+		if e.DispatchStage == DispatchStarted && !e.NextReconcileAt.IsZero() {
+			stats.Pending++
+			if stats.Oldest.IsZero() || e.DispatchedAt.Before(stats.Oldest) {
+				stats.Oldest = e.DispatchedAt
+			}
+		}
+	}
+	return stats, nil
+}

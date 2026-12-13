@@ -158,3 +158,10 @@ func Since(t time.Time) float64 { return time.Since(t).Seconds() }
 
 // Handler 以 Prometheus 文本格式输出全部指标。
 func Handler() http.Handler { return promhttp.HandlerFor(Registry, promhttp.HandlerOpts{}) }
+
+var (
+	ReconcileErrors  = counter("effect_reconcile_errors_total", "Effect reconciliation failures by stage.", "stage")
+	ReconcilePending = gauge("effect_reconcile_pending", "Effects scheduled for reconciliation.")
+	ReconcileUnknown = gauge("effect_reconcile_unknown", "Effects with unknown outcomes.")
+	ReconcileOldest  = gauge("effect_reconcile_oldest_seconds", "Age of oldest pending dispatch in seconds.")
+)

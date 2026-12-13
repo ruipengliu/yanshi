@@ -375,3 +375,14 @@ func (p proposals) DeleteSession(ctx context.Context, sid string) error {
 func (p proposals) HasSession(ctx context.Context, sid string) (bool, error) {
 	return p.hasSession(ctx, sid, `SELECT EXISTS (SELECT 1 FROM proposal_receipts WHERE session_id=$1)`)
 }
+
+func (b backend) ReconcileStats(ctx context.Context) (effect.ReconcileStats, error) {
+	var out effect.ReconcileStats
+	var oldest *time.Time
+	err := b.pool.QueryRow(ctx, `SELECT count(next_reconcile_at),count(*) FILTER(WHERE outcome_knowledge='unknown'),
+ min(dispatched_at) FILTER(WHERE next_reconcile_at IS NOT NULL) FROM effects WHERE dispatch_stage='dispatch_started'`).Scan(&out.Pending, &out.Unknown, &oldest)
+	if oldest != nil {
+		out.Oldest = *oldest
+	}
+	return out, err
+}
