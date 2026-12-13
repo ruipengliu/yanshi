@@ -7,7 +7,7 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-docs check-observability check-local gen lint lint-go test sim sim-quick verify looptest-adapters eval eval-kernel eval-ab eval-loop build build-yanshi build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
+.PHONY: check check-docs check-observability check-local gen lint lint-go test sim sim-quick verify looptest-adapters smoke-entrypoints eval eval-kernel eval-ab eval-loop build build-yanshi build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
 
 # 默认目标保留主线的完整检查。分支开发按 AGENTS.md 选择下列目标。
 check: lint test
@@ -125,6 +125,12 @@ verify:
 # 改动 loop.proto、回答校验或 looptest 的场景之后运行。
 looptest-adapters:
 	bash sdk/python/scripts/looptest-adapters.sh
+
+# 在临时目录用 echo 和一次性步令牌密钥验证三种入口，无需真实模型。
+smoke-entrypoints: build-yanshi
+	go test ./internal/e2e -count=1 -run '^TestPlugPull20StepMatrix$$/^memory$$'
+	cd sdk/python && uv sync --frozen --quiet
+	sdk/python/.venv/bin/python sdk/python/scripts/smoke-entrypoints.py
 
 # 评测（docs/guides/evaluation.md）：消耗真实 token，不在 check 中；需要 ARK_API_KEY（火山方舟）。
 # 改动模型、提示词、AgentDef 或召回、压缩、Memory、MCP 中给模型的文本时必须运行。
