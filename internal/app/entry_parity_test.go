@@ -1,0 +1,197 @@
+package app_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/app"
+	"yanshi/internal/artifact"
+	"yanshi/internal/capability"
+	"yanshi/internal/clock"
+	"yanshi/internal/extloop"
+	"yanshi/internal/ids"
+	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/l1/stdloop"
+	"yanshi/internal/model"
+	"yanshi/internal/moderation"
+	"yanshi/internal/runtime"
+	"yanshi/internal/runtime/decisionstep"
+	"yanshi/internal/service"
+	"yanshi/internal/session"
+	"yanshi/internal/workqueue"
+)
+
+type parityProvider func(*model.Request) *model.Response
+
+func (p parityProvider) Generate(_ context.Context, r *model.Request, delta func(model.Delta)) (*model.Response, error) {
+	out := p(r)
+	if delta != nil {
+		delta(model.Delta{Text: model.Text(out.Content)})
+	}
+	return out, nil
+}
+
+type observation struct {
+	trace  []string
+	status session.RunStatus
+}
+
+func TestEntryParity(t *testing.T) {
+	for _, name := range []string{"text", "tool", "block", "interject", "interrupt", "takeover"} {
+		t.Run(name, func(t *testing.T) {
+			for _, lane := range []string{"standard", "v2"} {
+				t.Run(lane, func(t *testing.T) {
+					want := observation{[]string{"reply"}, session.RunCompleted}
+					switch name {
+					case "interrupt":
+						want = observation{nil, session.RunInterrupted}
+					case "interject":
+						// 标准循环允许已经开始的推理提交，v2 以消费水位为屏障。
+						if lane == "standard" {
+							want.trace = []string{"stale"}
+						}
+					case "tool":
+						want.trace = []string{"invoke", "receipt", "reply"}
+					case "block":
+						// 标准循环展示固定拒答，远端 v2 丢弃被拦截的输出并结束为失败。
+						want.trace = []string{"refusal"}
+						if lane == "v2" {
+							want = observation{nil, session.RunFailed}
+						}
+					}
+					if got := observeEntry(t, name, lane); !reflect.DeepEqual(got, want) {
+						t.Fatalf("trace=%v status=%v, want %v %v", got.trace, got.status, want.trace, want.status)
+					}
+				})
+			}
+		})
+	}
+}
+func observeEntry(t *testing.T, name, lane string) observation {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1700000000, 0))
+	def := &agentdef.Def{Name: "assistant", Version: "1", Model: "echo/any", Context: agentdef.Context{Scope: agentdef.ScopeRun}}
+	if lane == "v2" {
+		def.Loop = &agentdef.LoopRef{Server: "main", Models: []string{def.Model}}
+		def.Model = ""
+	}
+	var got observation
+	record := func(s string) { got.trace = append(got.trace, s) }
+	if name == "tool" {
+		def.Capabilities = []string{"read"}
+	}
+	agents, err := agentdef.NewRegistry(def)
+	executionMust(t, err)
+	var inject func()
+	count := 0
+	provider := parityProvider(func(req *model.Request) *model.Response {
+		count++
+		if count == 1 && inject != nil {
+			inject()
+		}
+		if name == "tool" {
+			if count == 1 {
+				return &model.Response{ToolCalls: []*v1.ToolCall{{Capability: "read", ArgumentsJson: `{"n":1}`}}}
+			}
+			for i, m := range req.Messages {
+				if m.Role == model.RoleTool && (model.Text(m.Content) == "ok" && lane == "standard" || lane == "v2" && strings.Contains(model.Text(m.Content), "OUTCOME_KNOWLEDGE_SUCCEEDED")) && i > 0 && len(req.Messages[i-1].ToolCalls) == 1 && req.Messages[i-1].ToolCalls[0].CallId == m.ToolCallID && m.ToolCallID != "" {
+					record("receipt")
+				}
+			}
+		}
+		text := "answer"
+		if name == "interject" && model.Text(req.Messages[len(req.Messages)-1].Content) != "second" {
+			text = "stale"
+		}
+		return &model.Response{Content: model.TextBlocks(text)}
+	})
+	loop := stdloop.Loop{Model: provider, Resolve: func(_ context.Context, r *v1.DecideRequest) (decisionstep.Step, error) {
+		return decisionstep.Step{Request: r, RunID: r.ExecId, Context: def.View().Context}, nil
+	}}
+	mux := v2DecideMux(loop.HandleDecide)
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, r)
+		return w.Result(), nil
+	})}
+	loops := extloop.NewRegistry([]extloop.Server{{Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://parity.test"}}, hc)
+	receiver := capability.Func{S: capability.Spec{Name: "read", ReadOnly: true, Risk: v1.Risk_RISK_LOW, InputSchema: []byte(`{"type":"object"}`)}, Fn: func(_ context.Context, in capability.Invocation) ([]*v1.ContentBlock, error) {
+		if in.Arguments != `{"n":1}` {
+			record("bad-args")
+		}
+		record("invoke")
+		return model.TextBlocks("ok"), nil
+	}}
+	stores := app.Memory(clk)
+	opts := app.Options{Clock: clk, IDs: ids.Sequential, Agents: agents, Model: provider, Loops: loops, Blobs: artifact.NewMemBlobs(), Local: []capability.Capability{receiver}, ExecutionTarget: func(context.Context, *session.State, string) (string, string, error) { return "receiver", "item", nil }, Moderator: funcModerator(func(_ context.Context, r moderation.Request) (moderation.Verdict, error) {
+		return moderation.Verdict{Block: name == "block" && r.Stage == moderation.Output}, nil
+	})}
+	core := app.NewCore(stores, opts)
+	sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "assistant"})
+	executionMust(t, err)
+	sub, err := core.Service.Submit(ctx, sid, model.TextBlocks("first"))
+	executionMust(t, err)
+	inject = func() {
+		switch name {
+		case "interject":
+			_, err = core.Service.Submit(ctx, sid, model.TextBlocks("second"))
+		case "interrupt":
+			err = core.Service.Interrupt(ctx, sid, sub.RunID)
+		}
+		if err != nil {
+			record("inject-error")
+		}
+	}
+	worker := runtime.New(core.WorkerConfig("worker", workqueue.Pool{}, nil))
+	for i := range 25 {
+		did, err := worker.Step(ctx)
+		// 中断可能先于远端提交完成，仍须检查最终状态与零交付。
+		if name == "interrupt" && errors.Is(err, service.ErrConflict) {
+			break
+		}
+		executionMust(t, err)
+		if i == 0 && name == "takeover" {
+			clk.Advance(time.Minute)
+			worker = runtime.New(core.WorkerConfig("other", workqueue.Pool{}, nil))
+		}
+		if !did {
+			break
+		}
+	}
+	st, err := core.Service.Load(ctx, sid)
+	executionMust(t, err)
+	got.status = st.Run(sub.RunID).Status
+	events, err := stores.Log.Read(ctx, sid, 0, 100)
+	executionMust(t, err)
+	for _, e := range events {
+		var text string
+		if a := e.GetAssistantMessage(); a != nil && len(a.ToolCalls) == 0 {
+			text = model.Text(a.Content)
+		} else if d := e.GetOutputDelivered(); d != nil {
+			var out struct{ Text string }
+			executionMust(t, json.Unmarshal(d.ParamsJson, &out))
+			text = out.Text
+		} else {
+			continue
+		}
+		switch text {
+		case "stale":
+			record("stale")
+		case "answer":
+			record("reply")
+		case moderation.Refusal:
+			record("refusal")
+		default:
+			record("unexpected")
+		}
+	}
+	return got
+}
