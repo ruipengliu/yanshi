@@ -1,6 +1,7 @@
 package stdloop
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -97,6 +98,12 @@ func transcript(step decisionstep.Step) []model.Message {
 		case *v1.Event_StreamEvidenceRecorded:
 			if text := callhistory.EvidenceText(p.StreamEvidenceRecorded); text != "" {
 				deferUser(&out, &deferred, pending, model.TextBlocks(text))
+			}
+		case *v1.Event_OutputDelivered:
+			var body struct{ Text *string }
+			if json.Unmarshal(p.OutputDelivered.ParamsJson, &body) == nil && body.Text != nil {
+				closePending()
+				out = append(out, model.Message{Role: model.RoleAssistant, Content: model.TextBlocks(*body.Text)})
 			}
 		case *v1.Event_AssistantMessage:
 			closePending()

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,7 +31,7 @@ import (
 	"yanshi/internal/tracing"
 )
 
-func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.Definition) error {
+func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.Definition, unified *v1.DecideRequest) error {
 	if p, err := w.overQuota(ctx, "run"); err != nil || p != nil {
 		if err != nil {
 			return err
@@ -78,7 +79,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 	decider := w.cfg.ExecutionDecider
 	version := w.st.CreatedEnvelope.GetBizVersion()
 	legacy := !external && version == EntryALegacy
-	if !external && !legacy && version != "" && version != EntryAStandard {
+	if !external && !legacy && version != "" && version != EntryAStandard && version != EntryAUnifiedText {
 		return w.fail(ctx, r, "unknown entry A implementation version")
 	}
 	if legacy {
@@ -91,6 +92,25 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 		// L1 可读到请求指针，回执核对必须使用 L0 发出时的修订号。
 		expectedRevision.ExecId, expectedRevision.ExecEpoch = r.ID, uint64(w.attempt)
 		expectedRevision.StateRev, expectedRevision.FactsThrough = uint64(r.Turns), view.Seq
+	}
+	if unified != nil {
+		if !useDecider || len(tools) > 0 {
+			return w.fail(ctx, r, "unsupported unified decision")
+		}
+		expectedRevision.StateRev = unified.StateRev
+		input.Request.StateRev = unified.StateRev
+		input.Request.OptionalMeta = unified.OptionalMeta
+		// 当前上下文已处理重答、压缩和 Run 范围，只补回相同范围内的持久输出。
+		if len(view.History) > 0 {
+			facts := slices.Clone(view.History)
+			for _, e := range unified.NewFacts {
+				if out := e.GetOutputDelivered(); out != nil && e.Seq >= view.History[0].Seq && !w.st.SupersededRuns[out.RunId] {
+					facts = append(facts, e)
+				}
+			}
+			slices.SortStableFunc(facts, func(a, b *v1.Event) int { return cmp.Compare(a.Seq, b.Seq) })
+			input.Request.NewFacts = facts
+		}
 	}
 	if useDecider {
 		plan, err = decider.PrepareExecution(ctx, input)
@@ -293,6 +313,20 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 		}
 	}
 
+	if unified != nil {
+		encoder, ok := decider.(interface {
+			EncodeDecision(*v1.DecideRequest, decisionstep.Plan, *model.Response) (*v1.Proposal, error)
+		})
+		if !ok || len(resp.ToolCalls) > 0 || len(resp.Content) == 0 {
+			return w.fail(ctx, r, "invalid unified reply")
+		}
+		proposal, encodeErr := encoder.EncodeDecision(unified, plan, resp)
+		if encodeErr != nil {
+			return w.fail(ctx, r, "cannot encode unified reply")
+		}
+		endDraft()
+		return w.commitDecision(ctx, r, w.st.Executions[r.ID], proposal, 3)
+	}
 	// 模型给出的调用 ID 可能为空或跨轮、跨 Run 重复；一律改写为全局唯一 ID，
 	// 使其可作为下游幂等键。改写后的 ID 随事件落盘，后续上下文都使用它。
 	// 新 ID 继承 Session 的槽位（ADR-0051）；存储访问仍须带真实 Session，不凭 ID 外形定位。

@@ -20,6 +20,7 @@ import (
 	"yanshi/internal/ids"
 	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/stdloop"
+	"yanshi/internal/live"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
 	"yanshi/internal/runtime"
@@ -39,6 +40,52 @@ func (p parityProvider) Generate(_ context.Context, r *model.Request, delta func
 	return out, nil
 }
 
+type draftProbe struct {
+	live.Discard
+	chunks int
+}
+
+func (p *draftProbe) Publish(d live.Delta) {
+	if d.Text != "" && !d.End {
+		p.chunks++
+	}
+}
+
+var errStopWorker = errors.New("simulated worker exit")
+
+type crashDecision struct {
+	runtime.ExecutionService
+	at string
+}
+
+func (c crashDecision) SubmitProposal(ctx context.Context, sid string, p *v1.Proposal) (*v1.SubmitProposalResponse, error) {
+	if c.at == "before" {
+		return nil, errStopWorker
+	}
+	resp, err := c.ExecutionService.SubmitProposal(ctx, sid, p)
+	if err == nil && c.at == "lost" {
+		return nil, errStopWorker
+	}
+	return resp, err
+}
+func TestUnifiedHistory(t *testing.T) {
+	got := observeEntry(t, "history", "unified")
+	if !reflect.DeepEqual(got, observation{[]string{"reply", "reply"}, session.RunCompleted}) {
+		t.Fatal("unexpected history", got)
+	}
+}
+
+func TestUnifiedOutputRecovery(t *testing.T) {
+	for _, at := range []string{"before", "lost", "delivered"} {
+		t.Run(at, func(t *testing.T) {
+			got := observeEntry(t, at, "unified")
+			if !reflect.DeepEqual(got, observation{[]string{"reply"}, session.RunCompleted}) {
+				t.Fatal("unexpected recovery trace", got)
+			}
+		})
+	}
+}
+
 type observation struct {
 	trace  []string
 	status session.RunStatus
@@ -47,7 +94,7 @@ type observation struct {
 func TestEntryParity(t *testing.T) {
 	for _, name := range []string{"text", "tool", "block", "interject", "interrupt", "takeover"} {
 		t.Run(name, func(t *testing.T) {
-			for _, lane := range []string{"standard", "v2"} {
+			for _, lane := range []string{"standard", "v2", "unified"} {
 				t.Run(lane, func(t *testing.T) {
 					want := observation{[]string{"reply"}, session.RunCompleted}
 					switch name {
@@ -63,7 +110,7 @@ func TestEntryParity(t *testing.T) {
 					case "block":
 						// 标准循环展示固定拒答，远端 v2 丢弃被拦截的输出并结束为失败。
 						want.trace = []string{"refusal"}
-						if lane == "v2" {
+						if lane != "standard" {
 							want = observation{nil, session.RunFailed}
 						}
 					}
@@ -79,6 +126,9 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Unix(1700000000, 0))
 	def := &agentdef.Def{Name: "assistant", Version: "1", Model: "echo/any", Context: agentdef.Context{Scope: agentdef.ScopeRun}}
+	if name == "history" {
+		def.Context.Scope = ""
+	}
 	if lane == "v2" {
 		def.Loop = &agentdef.LoopRef{Server: "main", Models: []string{def.Model}}
 		def.Model = ""
@@ -94,6 +144,9 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	count := 0
 	provider := parityProvider(func(req *model.Request) *model.Response {
 		count++
+		if name == "history" && count == 2 && (len(req.Messages) != 3 || req.Messages[1].Role != model.RoleAssistant || model.Text(req.Messages[1].Content) != "answer") {
+			record("lost-history")
+		}
 		if count == 1 && inject != nil {
 			inject()
 		}
@@ -102,7 +155,7 @@ func observeEntry(t *testing.T, name, lane string) observation {
 				return &model.Response{ToolCalls: []*v1.ToolCall{{Capability: "read", ArgumentsJson: `{"n":1}`}}}
 			}
 			for i, m := range req.Messages {
-				if m.Role == model.RoleTool && (model.Text(m.Content) == "ok" && lane == "standard" || lane == "v2" && strings.Contains(model.Text(m.Content), "OUTCOME_KNOWLEDGE_SUCCEEDED")) && i > 0 && len(req.Messages[i-1].ToolCalls) == 1 && req.Messages[i-1].ToolCalls[0].CallId == m.ToolCallID && m.ToolCallID != "" {
+				if m.Role == model.RoleTool && (model.Text(m.Content) == "ok" && lane != "v2" || lane == "v2" && strings.Contains(model.Text(m.Content), "OUTCOME_KNOWLEDGE_SUCCEEDED")) && i > 0 && len(req.Messages[i-1].ToolCalls) == 1 && req.Messages[i-1].ToolCalls[0].CallId == m.ToolCallID && m.ToolCallID != "" {
 					record("receipt")
 				}
 			}
@@ -134,9 +187,19 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	opts := app.Options{Clock: clk, IDs: ids.Sequential, Agents: agents, Model: provider, Loops: loops, Blobs: artifact.NewMemBlobs(), Local: []capability.Capability{receiver}, ExecutionTarget: func(context.Context, *session.State, string) (string, string, error) { return "receiver", "item", nil }, Moderator: funcModerator(func(_ context.Context, r moderation.Request) (moderation.Verdict, error) {
 		return moderation.Verdict{Block: name == "block" && r.Stage == moderation.Output}, nil
 	})}
+	if lane == "unified" {
+		opts.UnifiedText = app.EntryARollout{"biz": 100}
+	}
+	probe := new(draftProbe)
+	opts.Live = probe
 	core := app.NewCore(stores, opts)
 	sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "assistant"})
 	executionMust(t, err)
+	if lane == "unified" {
+		// 创建后立即撤回灰度，已创建的会话仍须走同一条路径。
+		opts.UnifiedText = nil
+		core = app.NewCore(stores, opts)
+	}
 	sub, err := core.Service.Submit(ctx, sid, model.TextBlocks("first"))
 	executionMust(t, err)
 	inject = func() {
@@ -150,17 +213,35 @@ func observeEntry(t *testing.T, name, lane string) observation {
 			record("inject-error")
 		}
 	}
-	worker := runtime.New(core.WorkerConfig("worker", workqueue.Pool{}, nil))
+	cfg := core.WorkerConfig("worker", workqueue.Pool{}, nil)
+	if name == "before" || name == "lost" {
+		cfg.ExecutionService = crashDecision{cfg.ExecutionService, name}
+	}
+	worker := runtime.New(cfg)
+	restarted := false
 	for i := range 25 {
 		did, err := worker.Step(ctx)
+		if !restarted && (errors.Is(err, errStopWorker) || name == "lost" && count == 1 || name == "delivered" && count == 1) {
+			restarted = true
+			clk.Advance(time.Minute)
+			worker = runtime.New(core.WorkerConfig("replacement", workqueue.Pool{}, nil))
+			if err == nil || errors.Is(err, errStopWorker) {
+				continue
+			}
+		}
 		// 中断可能先于远端提交完成，仍须检查最终状态与零交付。
 		if name == "interrupt" && errors.Is(err, service.ErrConflict) {
 			break
 		}
 		executionMust(t, err)
-		if i == 0 && name == "takeover" {
+		if (i == 0 && lane != "unified" || i == 2 && lane == "unified") && name == "takeover" {
 			clk.Advance(time.Minute)
 			worker = runtime.New(core.WorkerConfig("other", workqueue.Pool{}, nil))
+		}
+		if !did && name == "history" && count == 1 {
+			_, err = core.Service.Submit(ctx, sid, model.TextBlocks("next"))
+			executionMust(t, err)
+			continue
 		}
 		if !did {
 			break
@@ -169,6 +250,18 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	st, err := core.Service.Load(ctx, sid)
 	executionMust(t, err)
 	got.status = st.Run(sub.RunID).Status
+	if lane == "unified" && (st.Executions[sub.RunID] != nil) != (name != "tool") {
+		t.Fatal("unexpected execution path")
+	}
+	if name == "text" && lane == "unified" && probe.chunks != 1 {
+		t.Fatal("missing draft")
+	}
+	if name == "before" && count != 2 {
+		t.Fatal("missing inference after uncommitted proposal")
+	}
+	if (name == "takeover" || name == "lost" || name == "delivered") && count != 1 {
+		t.Fatal("unexpected repeated inference")
+	}
 	events, err := stores.Log.Read(ctx, sid, 0, 100)
 	executionMust(t, err)
 	for _, e := range events {

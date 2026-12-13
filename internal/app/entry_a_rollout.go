@@ -36,3 +36,12 @@ func (r EntryARollout) SelectImplementation(line, endUser string) string {
 	}
 	return runtime.EntryALegacy
 }
+
+// 只在创建 Session 时取桶，已选旧实现的用户不参与下一轮灰度。
+func (o Options) creationVersion(line, user string) string {
+	version := o.EntryARollout.SelectImplementation(line, user)
+	if version == runtime.EntryAStandard && o.UnifiedText[line] > 0 && o.UnifiedText.SelectImplementation(line, user) == runtime.EntryAStandard {
+		return runtime.EntryAUnifiedText
+	}
+	return version
+}

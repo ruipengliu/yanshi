@@ -156,6 +156,11 @@ func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Prop
 	return wireProposal(req, messages, result, step.SourceRunID, sourceTexts(step))
 }
 
+// EncodeDecision 使本地决策与独立入口共享同一份输出绑定和序列化规则。
+func (Loop) EncodeDecision(req *v1.DecideRequest, plan decisionstep.Plan, resp *model.Response) (*v1.Proposal, error) {
+	return wireProposal(req, plan.Request.Messages, &decisionstep.Result{Response: resp, Proposal: newProposal(req, len(resp.ToolCalls) > 0)}, "", nil)
+}
+
 func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decisionstep.Result, sourceRunID string, sources []decisionstep.SourceText) (*v1.Proposal, error) {
 	p := result.Proposal
 	p.BizStateVersion = snapshotVersion

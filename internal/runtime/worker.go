@@ -579,5 +579,8 @@ func (w *Worker) advance(ctx context.Context, r *session.Run) error {
 			return w.judgeResults(ctx, r, pending)
 		}
 	}
-	return w.callModel(ctx, r, def)
+	if def.Loop == nil && w.st.CreatedEnvelope.GetBizVersion() == EntryAUnifiedText && len(def.Capabilities) == 0 {
+		return w.advanceExecutionV2(ctx, r, def, nil)
+	}
+	return w.callModel(ctx, r, def, nil)
 }

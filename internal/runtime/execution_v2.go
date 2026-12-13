@@ -79,6 +79,13 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 		if err != nil {
 			return err
 		}
+		startSeq := r.RequestedSeq
+		// 本地跨 Run 上下文需要从未压缩的历史起点补齐输出，不能只取本轮增量。
+		if loop == nil && def.Context.Scope != agentview.ScopeRun {
+			if history := contextView(w.st, def).History; len(history) > 0 {
+				startSeq = history[0].Seq
+			}
+		}
 		bizVersion := def.Version
 		if bizVersion == "" {
 			bizVersion = "1"
@@ -87,7 +94,7 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 			Envelope: w.executionEnvelope(execID, uint64(w.attempt), bizVersion),
 			Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 				ExecId: execID, ExecEpoch: uint64(w.attempt), BizVersion: bizVersion,
-				RootExecId: root, RunId: r.ID, StartSeq: r.RequestedSeq,
+				RootExecId: root, RunId: r.ID, StartSeq: startSeq,
 			}},
 		})
 		return err
@@ -131,6 +138,10 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 	}
 	if err != nil {
 		return err
+	}
+	if loop == nil {
+		// 进程内入口沿用本机模型准入、流式草稿与用量归属。
+		return w.callModel(ctx, r, def, req)
 	}
 	if err := w.authorizeV2Disclosure(ctx, def, req); err != nil {
 		if errors.Is(err, policy.ErrDenied) {
@@ -214,6 +225,11 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 		w.cfg.Meter.Loop(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agentview.Label(w.st.Agent), bl+"/"+def.Loop.Server, w.now())
 	}
 
+	return w.commitDecision(ctx, r, exec, proposal, loop.MaxBarrierRetries())
+}
+
+func (w *Worker) commitDecision(ctx context.Context, r *session.Run, exec *session.Execution, proposal *v1.Proposal, retries int) error {
+	execID := exec.ExecID
 	resp, err := w.cfg.ExecutionService.SubmitProposal(ctx, w.st.SessionID, proposal)
 	if errors.Is(err, usage.ErrBudgetExceeded) {
 		return w.failExecutionV2(ctx, r, exec, "budget_exceeded", usage.ErrBudgetExceeded.Error())
@@ -224,7 +240,7 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 			w.barrierRunID, w.barrierStateRev, w.barrierRetries = r.ID, exec.StateRev, 0
 		}
 		w.barrierRetries++
-		if w.barrierRetries <= loop.MaxBarrierRetries() {
+		if w.barrierRetries <= retries {
 			return w.cfg.Store.Sync(ctx, w.st)
 		}
 		return w.exhaustBarrier(ctx, r, exec)
@@ -237,6 +253,13 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 		return w.fail(ctx, r, err.Error())
 	}
 	if err != nil {
+		// 回包丢失或并发中断时以持久状态为准，避免重做已接受的决策。
+		if syncErr := w.cfg.Store.Sync(ctx, w.st); syncErr != nil {
+			return syncErr
+		}
+		if cur := w.st.Executions[execID]; cur == nil || !cur.Active || cur.StateRev != proposal.ExpectedStateRev || cur.ExecEpoch != proposal.ExecEpoch {
+			return nil
+		}
 		return w.modelFailed(ctx, r, "loop", sanitizeV2Error(err))
 	}
 	if resp.GetStatus() != v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED {

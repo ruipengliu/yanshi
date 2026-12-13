@@ -18,8 +18,9 @@ import (
 )
 
 const (
-	EntryALegacy   = "entry-a/legacy-v1"
-	EntryAStandard = "entry-a/standard-v1"
+	EntryAUnifiedText = "entry-a/text-v2"
+	EntryALegacy      = "entry-a/legacy-v1"
+	EntryAStandard    = "entry-a/standard-v1"
 )
 
 type ExecutionPreparer interface {
