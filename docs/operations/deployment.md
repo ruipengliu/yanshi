@@ -90,6 +90,20 @@ worker        worker-bg     sandbox-ctl        janitor
 | 就绪探针 | `/healthz` 报告进程存活；`/readyz` 按存储模式与进程角色检查数据库、通知连接及迁移，规则见 §8 | 滚动发布时流量发往就绪副本 |
 | 部署清单 | Kustomize：`deploy/k8s/base`（网关、Worker、沙箱控制器、Janitor、migrate Job、网关的 Service 与 PDB、网络策略、各角色共用的探针与配置挂载），`deploy/k8s/overlays/example`（以仓库中的开发配置生成 ConfigMap，密钥为占位值）；沙箱另有集群级的 `deploy/k8s/cluster`（RuntimeClass）与每单元的 `deploy/k8s/sandbox`（沙箱命名空间、deny-all、控制器的 Role），单独应用（单元 overlay 的 namespace 会覆盖其中的命名空间）；镜像 `deploy/Dockerfile`。交互池与后台池是两个 Deployment（`-worker-pool interactive` 与 `any`） | 清单可审查（`kubectl kustomize --load-restrictor LoadRestrictionsNone deploy/k8s/overlays/example`）；在目标环境验证无外网部署，独立 adapter 或 L1 需另配工作负载 |
 
+### 6.1 监控与告警验收
+
+1. 在仓库根目录用 `make check-observability` 校验真实指标、查询和故障样例。需 jq 和 Docker，离线可设 `PROMTOOL` 指向本机 promtool 3.5.0 的绝对路径。
+2. 本机以 `serve -peer-addr 127.0.0.1:7070` 固定内部端口，用 [Prometheus 配置](../../deploy/observability/prometheus.yaml) 采集。生产把[告警规则](../../deploy/observability/rules.yaml)加入规则目录，每个副本单独抓取内部 `peer` 端口的 `/metrics`，设置 `job="yanshi"`、稳定的单元名 `cell` 和角色 `role`（对应 Pod 的 `app.kubernetes.io/component`）。不要经负载均衡抓取或向公网开放该端口。
+3. 在 Grafana 导入[运行时看板](../../deploy/observability/dashboard.json)，选择数据源及单元。对照编排系统核实所有角色的健康副本数，在预发布向已有会话提交一次输入，确认状态码和用时有样本。将 `critical` 接入值班渠道、`warning` 接入工单，演练停采和恢复并确认通知送达。
+
+输入受理可用性的建议起点是滚动 30 天 99.9%，按单元用 `POST /v1/sessions/{id}/inputs` 的 2xx 除以 2xx 与 5xx 之和。429 及其他 4xx 单列，503 计作失败。此口径不覆盖到达网关之前的失败或 Run 最终效果，须另配外部探测。无请求不出可用率，采集不足 30 天时仅展示已有样本；核算前检查留存与采集中断。阈值需按目标环境的流量和服务承诺校准。
+
+| 信号 | 首先排查 |
+|---|---|
+| 5 分钟和 1 小时错误率同时超过 1.44% 或 0.6% | 对照状态码、发布、分片就绪与连接池。快速告警要求 5 分钟估算至少 100 次请求且持续 2 分钟，慢速要求每小时至少 20 次且持续 30 分钟。低流量单元用外部探测补足 |
+| 交互排队、对账积压、结果未知 | 核对业务线与 Worker 覆盖、模型准入和下游回执。共享账本多副本取最大值。未知结果先查接收方证据，禁止盲目重投 |
+| 仍使用模拟审核、采集标签或目标缺失 | 暂停放量，核对审核配置、服务发现及网络策略。规则可发现最近一小时内消失的角色，长期缺失及从未启动的角色须对照期望副本数 |
+
 ## 7. 容量与扩缩
 
 - 扩缩信号：模型准入等待（`yanshi_model_admission_wait_seconds`）、连接数（`yanshi_nodes_connected`、`yanshi_live_peer_streams`）、握手拒绝（`yanshi_handshakes_rejected_total`）、认领结果（`yanshi_queue_claims_total`）。队列等待与积压：`yanshi_queue_wait_seconds{queue, priority}`（认领时观察，工作变为可认领到被认领的时长），`yanshi_queue_ready{queue, business_line, priority}` 与 `yanshi_queue_oldest_wait_seconds`（Janitor 所在进程每 15 秒统计）。它们也是 Submit 准入阈值的依据（`-admission-max-wait`）。

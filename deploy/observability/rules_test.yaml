@@ -1,0 +1,138 @@
+fuzzy_compare: true
+rule_files:
+  - rules.yaml
+evaluation_interval: 1m
+tests:
+  - name: 区分成功、无请求、客户端拒绝和服务端错误
+    interval: 1m
+    input_series:
+      - series: 'up{job="yanshi",cell="a",role="gateway"}'
+        values: '1x65'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v1/sessions/{id}/inputs",code="202",instance="a1"}'
+        values: '0+480x65'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v1/sessions/{id}/inputs",code="202",instance="a2"}'
+        values: '0+480x65'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v1/sessions/{id}/inputs",code="503",instance="a1"}'
+        values: '0+40x65'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v1/sessions/{id}/inputs",code="429"}'
+        values: '0+9000x65'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="b",route="POST /v1/sessions/{id}/inputs",code="202"}'
+        values: '0+100x65'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="b",route="GET /v1/sessions/{id}/inputs",code="500"}'
+        values: '0+9000x65'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="idle",route="POST /v1/sessions/{id}/inputs",code="202"}'
+        values: '17x65'
+      - series: 'yanshi_http_requests_total{job="other",cell="b",route="POST /v1/sessions/{id}/inputs",code="500"}'
+        values: '0+9000x65'
+    promql_expr_test:
+      - expr: 'cell:yanshi_input_errors:ratio5m'
+        eval_time: 65m
+        exp_samples:
+          - labels: 'cell:yanshi_input_errors:ratio5m{cell="a"}'
+            value: 0.04
+          - labels: 'cell:yanshi_input_errors:ratio5m{cell="b"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: YanshiInputErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: {cell: a, severity: critical}
+            exp_annotations: {summary: '单元 a 输入接口错误预算消耗过快'}
+      - eval_time: 65m
+        alertname: YanshiInputPersistentFailures
+        exp_alerts:
+          - exp_labels: {cell: a, severity: warning}
+            exp_annotations: {summary: '单元 a 输入接口持续出现服务端错误'}
+  - name: 已恢复和稀疏请求不触发快速消耗告警
+    interval: 1m
+    input_series:
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="recovered",route="POST /v1/sessions/{id}/inputs",code="500"}'
+        values: '0+100x55 5500x10'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="recovered",route="POST /v1/sessions/{id}/inputs",code="202"}'
+        values: '0+100x65'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="sparse",route="POST /v1/sessions/{id}/inputs",code="503"}'
+        values: '0+1x65'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: YanshiInputErrorBudgetBurn
+        exp_alerts: []
+      - eval_time: 65m
+        alertname: YanshiInputPersistentFailures
+        exp_alerts:
+          - exp_labels: {cell: sparse, severity: warning}
+            exp_annotations: {summary: '单元 sparse 输入接口持续出现服务端错误'}
+  - name: 积压和对账按单元去重，采集缺失单独报告
+    interval: 1m
+    input_series:
+      - series: 'up{job="yanshi",cell="a",role="gateway"}'
+        values: '0x10'
+      - series: 'up{job="yanshi",role="worker"}'
+        values: '1x10'
+      - series: 'yanshi_queue_oldest_wait_seconds{job="yanshi",cell="a",business_line="shop",priority="interactive",queue="sessions"}'
+        values: '7x10'
+      - series: 'yanshi_queue_oldest_wait_seconds{job="yanshi",cell="b",business_line="other",priority="background",queue="sessions"}'
+        values: '90x10'
+      - series: 'yanshi_effect_reconcile_oldest_seconds{job="yanshi",cell="a"}'
+        values: '400x10'
+      - series: 'yanshi_effect_reconcile_unknown{job="yanshi",cell="a",instance="a1"}'
+        values: '1x10'
+      - series: 'yanshi_effect_reconcile_unknown{job="yanshi",cell="a",instance="a2"}'
+        values: '1x10'
+      - series: 'yanshi_moderation_mock{job="yanshi",cell="b"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: YanshiInteractiveQueueStalled
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: YanshiInteractiveQueueStalled
+        exp_alerts:
+          - exp_labels: {cell: a, business_line: shop, severity: critical}
+            exp_annotations: {summary: '单元 a 业务线 shop 交互任务持续积压'}
+      - eval_time: 10m
+        alertname: YanshiReconciliationDelayed
+        exp_alerts:
+          - exp_labels: {cell: a, severity: warning}
+            exp_annotations: {summary: '单元 a 副作用对账超时'}
+      - eval_time: 10m
+        alertname: YanshiUnknownEffect
+        exp_alerts:
+          - exp_labels: {cell: a, severity: warning}
+            exp_annotations: {summary: '单元 a 存在结果未知的外部动作，需核查接收方证据'}
+      - eval_time: 10m
+        alertname: YanshiScrapeUnavailable
+        exp_alerts:
+          - exp_labels: {cell: a, role: gateway, severity: critical}
+            exp_annotations: {summary: '运行时角色指标采集不可用'}
+      - eval_time: 10m
+        alertname: YanshiMissingScrapeLabels
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: '运行时采集目标缺少 cell 或 role 标签'}
+      - eval_time: 10m
+        alertname: YanshiModerationMock
+        exp_alerts:
+          - exp_labels: {cell: b, severity: critical}
+            exp_annotations: {summary: '单元 b 仍启用模拟内容审核'}
+  - name: 完全没有抓取目标
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: YanshiScrapeUnavailable
+        exp_alerts:
+          - exp_labels: {job: yanshi, severity: critical}
+            exp_annotations: {summary: '运行时角色指标采集不可用'}
+  - name: 整个角色从服务发现消失，其他角色和正常轮换的副本不受影响
+    interval: 1m
+    input_series:
+      - series: 'up{job="yanshi",cell="east",role="worker"}'
+        values: '1x5 stale'
+      - series: 'up{job="yanshi",cell="east",role="gateway",instance="old"}'
+        values: '1x5 stale'
+      - series: 'up{job="yanshi",cell="east",role="gateway",instance="new"}'
+        values: '_ _ _ _ _ 1x6'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: YanshiScrapeUnavailable
+        exp_alerts:
+          - exp_labels: {cell: east, role: worker, severity: critical}
+            exp_annotations: {summary: '运行时角色指标采集不可用'}
