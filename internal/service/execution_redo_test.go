@@ -1,7 +1,9 @@
 package service_test
 
 import (
+	"context"
 	"errors"
+	"net/http/httptest"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -9,6 +11,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/model"
 	"yanshi/internal/service"
+	"yanshi/sdk/go/orchestrator"
 )
 
 // 提案冲突和重新决策都向同一个执行返回仍然有效的事实。重答保留日志序号，
@@ -44,6 +47,23 @@ func TestProposalConflictAfterRedo(t *testing.T) {
 	if len(want) != 1 || want[0].GetRunRequested().GetRunId() != "second" {
 		t.Fatalf("重答后决策事实错误: %v", want)
 	}
+	hidden := &v1.SupersededFactRange{FromSeq: consumed + 1, ThroughSeq: st.Seq - 1}
+	if len(req.SupersededFacts) != 1 || !proto.Equal(req.SupersededFacts[0], hidden) {
+		t.Fatalf("重答区间错误: %v", req.SupersededFacts)
+	}
+	server := httptest.NewServer(orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, got *v1.DecideRequest) (*v1.Proposal, error) {
+		if !proto.Equal(got, req) {
+			t.Error("决策视图在 HTTP 往返中发生变化")
+		}
+		p := baseProposal()
+		p.ConsumedSeq = got.FactsThrough
+		return p, nil
+	}), "", nil))
+	defer server.Close()
+	client := orchestrator.Client{URL: server.URL}
+	if p, err := client.HandleDecide(ctx, req); err != nil || p.GetConsumedSeq() != st.Seq {
+		t.Fatalf("编排 SDK 无法接收重答后的决策请求: %v", err)
+	}
 	for _, name := range []string{"terminal", "effect"} {
 		t.Run(name, func(t *testing.T) {
 			p := baseProposal()
@@ -55,6 +75,7 @@ func TestProposalConflictAfterRedo(t *testing.T) {
 			res, err := s.SubmitProposal(ctx, sid, p, nil)
 			if !errors.Is(err, service.ErrConflict) || res.GetRejectionCode() != "unconsumed_facts" ||
 				res.GetFactsThrough() != st.Seq || res.GetStateRev() != req.StateRev ||
+				len(res.GetSupersededFacts()) != 1 || !proto.Equal(res.SupersededFacts[0], hidden) ||
 				len(res.GetNewFacts()) != 1 || !proto.Equal(res.NewFacts[0], want[0]) {
 				t.Fatalf("重答后冲突返回 %d 条事实，日志上界 %d，错误 %v", len(res.GetNewFacts()), res.GetFactsThrough(), err)
 			}

@@ -144,10 +144,26 @@ def decode_step(raw: bytes) -> tuple[dict[str, Any], Step, list[dict[str, Any]]]
     if req.get("exactSnapshotArtifactRef"):
         raise ValueError("snapshot reader is unavailable")
     facts = req.get("newFacts", [])
-    for fact in facts:
-        seq += 1
-        if fact.get("seq") != seq or fact.get("sessionId") != session_id or fact.get("envelope", {}).get("mandatory"):
+    # 重答区间与可见事件必须无重叠地覆盖原始窗口，不展开大区间。
+    hidden = iter(req.get("supersededFacts", []))
+    span = next(hidden, None)
+    index = 0
+    while index < len(facts) or span is not None:
+        if seq >= through:
+            raise ValueError("facts exceed upper bound")
+        if span is not None and span.get("fromSeq") == seq + 1:
+            end = span.get("throughSeq", 0)
+            if not seq < end <= through:
+                raise ValueError("invalid superseded fact range")
+            seq, span = end, next(hidden, None)
+            continue
+        if index == len(facts):
+            raise ValueError("invalid fact range")
+        fact = facts[index]
+        if fact.get("seq") != seq + 1 or fact.get("sessionId") != session_id or fact.get("envelope", {}).get("mandatory"):
             raise ValueError("invalid fact binding or unsupported mandatory constraint")
+        seq += 1
+        index += 1
     if seq != through:
         raise ValueError("incomplete fact range")
 

@@ -80,12 +80,25 @@ func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, th
 	return facts, nil
 }
 
-// executionFacts 已经从日志页复制出私有切片，筛除旧事实不影响持久历史。
-func filterSupersededFacts(st *session.State, facts []*v1.Event) []*v1.Event {
+// 仅在完整日志通过序号校验后标记重答区间，不能把缺页解释为重答。
+// executionFacts 已经复制出私有切片，筛除旧事实不影响持久历史。
+func filterSupersededFacts(st *session.State, facts []*v1.Event) ([]*v1.Event, []*v1.SupersededFactRange) {
 	if len(st.SupersededRuns) == 0 {
-		return facts
+		return facts, nil
 	}
-	return slices.DeleteFunc(facts, st.EventSuperseded)
+	var hidden []*v1.SupersededFactRange
+	visible := slices.DeleteFunc(facts, func(e *v1.Event) bool {
+		if !st.EventSuperseded(e) {
+			return false
+		}
+		if n := len(hidden); n != 0 && hidden[n-1].ThroughSeq == e.Seq-1 {
+			hidden[n-1].ThroughSeq = e.Seq
+		} else {
+			hidden = append(hidden, &v1.SupersededFactRange{FromSeq: e.Seq, ThroughSeq: e.Seq})
+		}
+		return true
+	})
+	return visible, hidden
 }
 
 func activeFactLabels(st *session.State, facts []*v1.Event) ([]string, error) {
@@ -116,9 +129,10 @@ func checkCommitBarrier(ctx context.Context, log eventlog.Log, st *session.State
 	if !allFacts && !slices.ContainsFunc(facts, isExecutionControlFact) {
 		return nil, nil
 	}
+	visible, hidden := filterSupersededFacts(st, facts)
 	return &v1.SubmitProposalResponse{
 		Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT, RejectionCode: "unconsumed_facts",
-		FactsThrough: st.Seq, StateRev: exec.StateRev, NewFacts: filterSupersededFacts(st, facts),
+		FactsThrough: st.Seq, StateRev: exec.StateRev, NewFacts: visible, SupersededFacts: hidden,
 	}, ErrConflict
 }
 

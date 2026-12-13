@@ -428,8 +428,10 @@ type DecideRequest struct {
 	ActiveDataLabels []string                 `protobuf:"bytes,16,rep,name=active_data_labels,json=activeDataLabels,proto3" json:"active_data_labels,omitempty"`
 	OptionalMeta     map[string]string        `protobuf:"bytes,17,rep,name=optional_meta,json=optionalMeta,proto3" json:"optional_meta,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	EffectResults    []*EffectResultView      `protobuf:"bytes,18,rep,name=effect_results,json=effectResults,proto3" json:"effect_results,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// 与 new_facts 各自按原序排列，无重叠地覆盖 (consumed_seq, facts_through]。
+	SupersededFacts []*SupersededFactRange `protobuf:"bytes,19,rep,name=superseded_facts,json=supersededFacts,proto3" json:"superseded_facts,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *DecideRequest) Reset() {
@@ -584,6 +586,13 @@ func (x *DecideRequest) GetOptionalMeta() map[string]string {
 func (x *DecideRequest) GetEffectResults() []*EffectResultView {
 	if x != nil {
 		return x.EffectResults
+	}
+	return nil
+}
+
+func (x *DecideRequest) GetSupersededFacts() []*SupersededFactRange {
+	if x != nil {
+		return x.SupersededFacts
 	}
 	return nil
 }
@@ -1395,8 +1404,10 @@ type SubmitProposalResponse struct {
 	FactsThrough      uint64                 `protobuf:"varint,5,opt,name=facts_through,json=factsThrough,proto3" json:"facts_through,omitempty"`
 	NewFacts          []*Event               `protobuf:"bytes,6,rep,name=new_facts,json=newFacts,proto3" json:"new_facts,omitempty"`
 	RejectionCode     string                 `protobuf:"bytes,7,opt,name=rejection_code,json=rejectionCode,proto3" json:"rejection_code,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// 冲突时相对提案的 consumed_seq，与重新决策使用相同的可见性规则。
+	SupersededFacts []*SupersededFactRange `protobuf:"bytes,8,rep,name=superseded_facts,json=supersededFacts,proto3" json:"superseded_facts,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SubmitProposalResponse) Reset() {
@@ -1476,6 +1487,13 @@ func (x *SubmitProposalResponse) GetRejectionCode() string {
 		return x.RejectionCode
 	}
 	return ""
+}
+
+func (x *SubmitProposalResponse) GetSupersededFacts() []*SupersededFactRange {
+	if x != nil {
+		return x.SupersededFacts
+	}
+	return nil
 }
 
 type Fact struct {
@@ -1562,6 +1580,59 @@ func (x *Fact) GetCancelDisposition() CancelDisposition {
 	return CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED
 }
 
+// 仅表示被重答替代而从决策视图中移除的连续事实，包含两个端点。
+type SupersededFactRange struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	FromSeq       uint64                 `protobuf:"varint,1,opt,name=from_seq,json=fromSeq,proto3" json:"from_seq,omitempty"`
+	ThroughSeq    uint64                 `protobuf:"varint,2,opt,name=through_seq,json=throughSeq,proto3" json:"through_seq,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SupersededFactRange) Reset() {
+	*x = SupersededFactRange{}
+	mi := &file_yanshi_v1_execution_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SupersededFactRange) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SupersededFactRange) ProtoMessage() {}
+
+func (x *SupersededFactRange) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v1_execution_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SupersededFactRange.ProtoReflect.Descriptor instead.
+func (*SupersededFactRange) Descriptor() ([]byte, []int) {
+	return file_yanshi_v1_execution_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *SupersededFactRange) GetFromSeq() uint64 {
+	if x != nil {
+		return x.FromSeq
+	}
+	return 0
+}
+
+func (x *SupersededFactRange) GetThroughSeq() uint64 {
+	if x != nil {
+		return x.ThroughSeq
+	}
+	return 0
+}
+
 var File_yanshi_v1_execution_proto protoreflect.FileDescriptor
 
 const file_yanshi_v1_execution_proto_rawDesc = "" +
@@ -1579,7 +1650,7 @@ const file_yanshi_v1_execution_proto_rawDesc = "" +
 	"\x19supported_mandatory_kinds\x18\x03 \x03(\tR\x17supportedMandatoryKinds\x12%\n" +
 	"\x0eguarantee_tier\x18\x04 \x01(\tR\rguaranteeTier\x12-\n" +
 	"\x12required_semantics\x18\x05 \x03(\tR\x11requiredSemantics\x12%\n" +
-	"\x0erejection_code\x18\x06 \x01(\tR\rrejectionCode\"\x84\a\n" +
+	"\x0erejection_code\x18\x06 \x01(\tR\rrejectionCode\"\xcf\a\n" +
 	"\rDecideRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
@@ -1603,7 +1674,8 @@ const file_yanshi_v1_execution_proto_rawDesc = "" +
 	"\x0eallowed_models\x18\x0f \x03(\tR\rallowedModels\x12,\n" +
 	"\x12active_data_labels\x18\x10 \x03(\tR\x10activeDataLabels\x12O\n" +
 	"\roptional_meta\x18\x11 \x03(\v2*.yanshi.v1.DecideRequest.OptionalMetaEntryR\foptionalMeta\x12B\n" +
-	"\x0eeffect_results\x18\x12 \x03(\v2\x1b.yanshi.v1.EffectResultViewR\reffectResults\x1a?\n" +
+	"\x0eeffect_results\x18\x12 \x03(\v2\x1b.yanshi.v1.EffectResultViewR\reffectResults\x12I\n" +
+	"\x10superseded_facts\x18\x13 \x03(\v2\x1e.yanshi.v1.SupersededFactRangeR\x0fsupersededFacts\x1a?\n" +
 	"\x11OptionalMetaEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\x9b\x01\n" +
@@ -1695,7 +1767,7 @@ const file_yanshi_v1_execution_proto_rawDesc = "" +
 	"\n" +
 	"effect_ids\x18\x02 \x03(\tR\teffectIds\x127\n" +
 	"\tresume_at\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\bresumeAt\x12!\n" +
-	"\ffailure_code\x18\x04 \x01(\tR\vfailureCode\"\xbd\x03\n" +
+	"\ffailure_code\x18\x04 \x01(\tR\vfailureCode\"\x88\x04\n" +
 	"\x16SubmitProposalResponse\x127\n" +
 	"\x06status\x18\x01 \x01(\x0e2\x1f.yanshi.v1.SubmitProposalStatusR\x06status\x12!\n" +
 	"\faccepted_seq\x18\x02 \x01(\x04R\vacceptedSeq\x12\x1b\n" +
@@ -1703,7 +1775,8 @@ const file_yanshi_v1_execution_proto_rawDesc = "" +
 	"\x14effect_ids_by_intent\x18\x04 \x03(\v28.yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntryR\x11effectIdsByIntent\x12#\n" +
 	"\rfacts_through\x18\x05 \x01(\x04R\ffactsThrough\x12-\n" +
 	"\tnew_facts\x18\x06 \x03(\v2\x10.yanshi.v1.EventR\bnewFacts\x12%\n" +
-	"\x0erejection_code\x18\a \x01(\tR\rrejectionCode\x1aD\n" +
+	"\x0erejection_code\x18\a \x01(\tR\rrejectionCode\x12I\n" +
+	"\x10superseded_facts\x18\b \x03(\v2\x1e.yanshi.v1.SupersededFactRangeR\x0fsupersededFacts\x1aD\n" +
 	"\x16EffectIdsByIntentEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xad\x02\n" +
@@ -1715,7 +1788,11 @@ const file_yanshi_v1_execution_proto_rawDesc = "" +
 	"provenance\x18\x04 \x01(\x0e2\x15.yanshi.v1.ProvenanceR\n" +
 	"provenance\x12!\n" +
 	"\fevidence_ref\x18\x05 \x01(\tR\vevidenceRef\x12K\n" +
-	"\x12cancel_disposition\x18\x06 \x01(\x0e2\x1c.yanshi.v1.CancelDispositionR\x11cancelDisposition*\xa6\x01\n" +
+	"\x12cancel_disposition\x18\x06 \x01(\x0e2\x1c.yanshi.v1.CancelDispositionR\x11cancelDisposition\"Q\n" +
+	"\x13SupersededFactRange\x12\x19\n" +
+	"\bfrom_seq\x18\x01 \x01(\x04R\afromSeq\x12\x1f\n" +
+	"\vthrough_seq\x18\x02 \x01(\x04R\n" +
+	"throughSeq*\xa6\x01\n" +
 	"\rCommitBarrier\x12\x1e\n" +
 	"\x1aCOMMIT_BARRIER_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19COMMIT_BARRIER_STATE_ONLY\x10\x01\x12&\n" +
@@ -1756,7 +1833,7 @@ func file_yanshi_v1_execution_proto_rawDescGZIP() []byte {
 }
 
 var file_yanshi_v1_execution_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_yanshi_v1_execution_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_yanshi_v1_execution_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_yanshi_v1_execution_proto_goTypes = []any{
 	(CommitBarrier)(0),             // 0: yanshi.v1.CommitBarrier
 	(EffectKind)(0),                // 1: yanshi.v1.EffectKind
@@ -1775,55 +1852,58 @@ var file_yanshi_v1_execution_proto_goTypes = []any{
 	(*WaitOrDone)(nil),             // 14: yanshi.v1.WaitOrDone
 	(*SubmitProposalResponse)(nil), // 15: yanshi.v1.SubmitProposalResponse
 	(*Fact)(nil),                   // 16: yanshi.v1.Fact
-	nil,                            // 17: yanshi.v1.DecideRequest.OptionalMetaEntry
-	nil,                            // 18: yanshi.v1.Proposal.OptionalMetaEntry
-	nil,                            // 19: yanshi.v1.EffectIntent.OptionalMetaEntry
-	nil,                            // 20: yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntry
-	(*Event)(nil),                  // 21: yanshi.v1.Event
-	(*SummaryCheckpointMeta)(nil),  // 22: yanshi.v1.SummaryCheckpointMeta
-	(*ContentBlock)(nil),           // 23: yanshi.v1.ContentBlock
-	(*MandatoryConstraint)(nil),    // 24: yanshi.v1.MandatoryConstraint
-	(*SourceBinding)(nil),          // 25: yanshi.v1.SourceBinding
-	(*SourceVersion)(nil),          // 26: yanshi.v1.SourceVersion
-	(*timestamppb.Timestamp)(nil),  // 27: google.protobuf.Timestamp
-	(OutcomeKnowledge)(0),          // 28: yanshi.v1.OutcomeKnowledge
-	(Provenance)(0),                // 29: yanshi.v1.Provenance
-	(CancelDisposition)(0),         // 30: yanshi.v1.CancelDisposition
+	(*SupersededFactRange)(nil),    // 17: yanshi.v1.SupersededFactRange
+	nil,                            // 18: yanshi.v1.DecideRequest.OptionalMetaEntry
+	nil,                            // 19: yanshi.v1.Proposal.OptionalMetaEntry
+	nil,                            // 20: yanshi.v1.EffectIntent.OptionalMetaEntry
+	nil,                            // 21: yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntry
+	(*Event)(nil),                  // 22: yanshi.v1.Event
+	(*SummaryCheckpointMeta)(nil),  // 23: yanshi.v1.SummaryCheckpointMeta
+	(*ContentBlock)(nil),           // 24: yanshi.v1.ContentBlock
+	(*MandatoryConstraint)(nil),    // 25: yanshi.v1.MandatoryConstraint
+	(*SourceBinding)(nil),          // 26: yanshi.v1.SourceBinding
+	(*SourceVersion)(nil),          // 27: yanshi.v1.SourceVersion
+	(*timestamppb.Timestamp)(nil),  // 28: google.protobuf.Timestamp
+	(OutcomeKnowledge)(0),          // 29: yanshi.v1.OutcomeKnowledge
+	(Provenance)(0),                // 30: yanshi.v1.Provenance
+	(CancelDisposition)(0),         // 31: yanshi.v1.CancelDisposition
 }
 var file_yanshi_v1_execution_proto_depIdxs = []int32{
-	21, // 0: yanshi.v1.DecideRequest.new_facts:type_name -> yanshi.v1.Event
-	22, // 1: yanshi.v1.DecideRequest.valid_summaries:type_name -> yanshi.v1.SummaryCheckpointMeta
+	22, // 0: yanshi.v1.DecideRequest.new_facts:type_name -> yanshi.v1.Event
+	23, // 1: yanshi.v1.DecideRequest.valid_summaries:type_name -> yanshi.v1.SummaryCheckpointMeta
 	13, // 2: yanshi.v1.DecideRequest.capabilities:type_name -> yanshi.v1.CapabilitySummary
-	17, // 3: yanshi.v1.DecideRequest.optional_meta:type_name -> yanshi.v1.DecideRequest.OptionalMetaEntry
+	18, // 3: yanshi.v1.DecideRequest.optional_meta:type_name -> yanshi.v1.DecideRequest.OptionalMetaEntry
 	8,  // 4: yanshi.v1.DecideRequest.effect_results:type_name -> yanshi.v1.EffectResultView
-	23, // 5: yanshi.v1.EffectResultBody.content:type_name -> yanshi.v1.ContentBlock
-	7,  // 6: yanshi.v1.EffectResultView.inline_body:type_name -> yanshi.v1.EffectResultBody
-	0,  // 7: yanshi.v1.Proposal.barrier:type_name -> yanshi.v1.CommitBarrier
-	10, // 8: yanshi.v1.Proposal.intents:type_name -> yanshi.v1.EffectIntent
-	12, // 9: yanshi.v1.Proposal.summaries:type_name -> yanshi.v1.SummaryProposal
-	14, // 10: yanshi.v1.Proposal.control:type_name -> yanshi.v1.WaitOrDone
-	24, // 11: yanshi.v1.Proposal.mandatory:type_name -> yanshi.v1.MandatoryConstraint
-	18, // 12: yanshi.v1.Proposal.optional_meta:type_name -> yanshi.v1.Proposal.OptionalMetaEntry
-	1,  // 13: yanshi.v1.EffectIntent.kind:type_name -> yanshi.v1.EffectKind
-	11, // 14: yanshi.v1.EffectIntent.safety_projection:type_name -> yanshi.v1.SafetyProjection
-	24, // 15: yanshi.v1.EffectIntent.mandatory:type_name -> yanshi.v1.MandatoryConstraint
-	19, // 16: yanshi.v1.EffectIntent.optional_meta:type_name -> yanshi.v1.EffectIntent.OptionalMetaEntry
-	25, // 17: yanshi.v1.EffectIntent.source_binding:type_name -> yanshi.v1.SourceBinding
-	26, // 18: yanshi.v1.EffectIntent.source_dependencies:type_name -> yanshi.v1.SourceVersion
-	26, // 19: yanshi.v1.SummaryProposal.source_dependencies:type_name -> yanshi.v1.SourceVersion
-	2,  // 20: yanshi.v1.WaitOrDone.kind:type_name -> yanshi.v1.WaitOrDoneKind
-	27, // 21: yanshi.v1.WaitOrDone.resume_at:type_name -> google.protobuf.Timestamp
-	3,  // 22: yanshi.v1.SubmitProposalResponse.status:type_name -> yanshi.v1.SubmitProposalStatus
-	20, // 23: yanshi.v1.SubmitProposalResponse.effect_ids_by_intent:type_name -> yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntry
-	21, // 24: yanshi.v1.SubmitProposalResponse.new_facts:type_name -> yanshi.v1.Event
-	28, // 25: yanshi.v1.Fact.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
-	29, // 26: yanshi.v1.Fact.provenance:type_name -> yanshi.v1.Provenance
-	30, // 27: yanshi.v1.Fact.cancel_disposition:type_name -> yanshi.v1.CancelDisposition
-	28, // [28:28] is the sub-list for method output_type
-	28, // [28:28] is the sub-list for method input_type
-	28, // [28:28] is the sub-list for extension type_name
-	28, // [28:28] is the sub-list for extension extendee
-	0,  // [0:28] is the sub-list for field type_name
+	17, // 5: yanshi.v1.DecideRequest.superseded_facts:type_name -> yanshi.v1.SupersededFactRange
+	24, // 6: yanshi.v1.EffectResultBody.content:type_name -> yanshi.v1.ContentBlock
+	7,  // 7: yanshi.v1.EffectResultView.inline_body:type_name -> yanshi.v1.EffectResultBody
+	0,  // 8: yanshi.v1.Proposal.barrier:type_name -> yanshi.v1.CommitBarrier
+	10, // 9: yanshi.v1.Proposal.intents:type_name -> yanshi.v1.EffectIntent
+	12, // 10: yanshi.v1.Proposal.summaries:type_name -> yanshi.v1.SummaryProposal
+	14, // 11: yanshi.v1.Proposal.control:type_name -> yanshi.v1.WaitOrDone
+	25, // 12: yanshi.v1.Proposal.mandatory:type_name -> yanshi.v1.MandatoryConstraint
+	19, // 13: yanshi.v1.Proposal.optional_meta:type_name -> yanshi.v1.Proposal.OptionalMetaEntry
+	1,  // 14: yanshi.v1.EffectIntent.kind:type_name -> yanshi.v1.EffectKind
+	11, // 15: yanshi.v1.EffectIntent.safety_projection:type_name -> yanshi.v1.SafetyProjection
+	25, // 16: yanshi.v1.EffectIntent.mandatory:type_name -> yanshi.v1.MandatoryConstraint
+	20, // 17: yanshi.v1.EffectIntent.optional_meta:type_name -> yanshi.v1.EffectIntent.OptionalMetaEntry
+	26, // 18: yanshi.v1.EffectIntent.source_binding:type_name -> yanshi.v1.SourceBinding
+	27, // 19: yanshi.v1.EffectIntent.source_dependencies:type_name -> yanshi.v1.SourceVersion
+	27, // 20: yanshi.v1.SummaryProposal.source_dependencies:type_name -> yanshi.v1.SourceVersion
+	2,  // 21: yanshi.v1.WaitOrDone.kind:type_name -> yanshi.v1.WaitOrDoneKind
+	28, // 22: yanshi.v1.WaitOrDone.resume_at:type_name -> google.protobuf.Timestamp
+	3,  // 23: yanshi.v1.SubmitProposalResponse.status:type_name -> yanshi.v1.SubmitProposalStatus
+	21, // 24: yanshi.v1.SubmitProposalResponse.effect_ids_by_intent:type_name -> yanshi.v1.SubmitProposalResponse.EffectIdsByIntentEntry
+	22, // 25: yanshi.v1.SubmitProposalResponse.new_facts:type_name -> yanshi.v1.Event
+	17, // 26: yanshi.v1.SubmitProposalResponse.superseded_facts:type_name -> yanshi.v1.SupersededFactRange
+	29, // 27: yanshi.v1.Fact.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
+	30, // 28: yanshi.v1.Fact.provenance:type_name -> yanshi.v1.Provenance
+	31, // 29: yanshi.v1.Fact.cancel_disposition:type_name -> yanshi.v1.CancelDisposition
+	30, // [30:30] is the sub-list for method output_type
+	30, // [30:30] is the sub-list for method input_type
+	30, // [30:30] is the sub-list for extension type_name
+	30, // [30:30] is the sub-list for extension extendee
+	0,  // [0:30] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_execution_proto_init() }
@@ -1838,7 +1918,7 @@ func file_yanshi_v1_execution_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v1_execution_proto_rawDesc), len(file_yanshi_v1_execution_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   17,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

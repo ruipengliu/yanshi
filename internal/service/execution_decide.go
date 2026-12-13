@@ -81,9 +81,8 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	if err != nil {
 		return nil, err
 	}
-	facts = filterSupersededFacts(st, facts)
-	req.NewFacts = facts
-	req.ActiveDataLabels, err = activeFactLabels(st, facts)
+	req.NewFacts, req.SupersededFacts = filterSupersededFacts(st, facts)
+	req.ActiveDataLabels, err = activeFactLabels(st, req.NewFacts)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +90,7 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	if err != nil {
 		return nil, err
 	}
-	req.EffectResults, err = s.populateEffectResultViews(ctx, st, facts)
+	req.EffectResults, err = s.populateEffectResultViews(ctx, st, req.NewFacts)
 	if err != nil {
 		return nil, err
 	}

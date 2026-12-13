@@ -46,14 +46,28 @@ func ValidateDecide(req *v1.DecideRequest) error {
 		len(req.GetExactSnapshot()) > MaxExactSnapshotBytes {
 		return errors.New("invalid decide envelope")
 	}
-	seq := req.GetConsumedSeq()
-	for _, fact := range req.GetNewFacts() {
-		if seq == req.GetFactsThrough() || fact.GetSeq() != seq+1 || fact.GetSessionId() != req.GetSessionId() {
+	// 按原始序号合并可见事实和重答区间。每步必须恰好接上前一个序号，
+	// 不逐项展开区间，也不允许未声明的空洞、重复或乱序。
+	seq, through := req.GetConsumedSeq(), req.GetFactsThrough()
+	facts, hidden := req.GetNewFacts(), req.GetSupersededFacts()
+	for len(facts) > 0 || len(hidden) > 0 {
+		if seq >= through {
+			return errors.New("decide facts exceed upper bound")
+		}
+		if len(hidden) > 0 && hidden[0].GetFromSeq() == seq+1 {
+			end := hidden[0].GetThroughSeq()
+			if end <= seq || end > through {
+				return errors.New("invalid superseded fact range")
+			}
+			seq, hidden = end, hidden[1:]
+			continue
+		}
+		if len(facts) == 0 || facts[0].GetSeq() != seq+1 || facts[0].GetSessionId() != req.GetSessionId() {
 			return errors.New("invalid decide fact sequence")
 		}
-		seq++
+		seq, facts = seq+1, facts[1:]
 	}
-	if seq != req.GetFactsThrough() {
+	if seq != through {
 		return errors.New("incomplete decide fact sequence")
 	}
 	return nil

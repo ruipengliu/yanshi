@@ -203,6 +203,7 @@ MESSAGES = {
         "allowedModels": ("[]string", ""),
         "activeDataLabels": ("[]string", ""),
         "optionalMeta": ("map", ""),
+        "supersededFacts": ("[]SupersededFactRange", ""),
     },
     "DecisionMade": {
         "runId": ("string", ""),
@@ -474,6 +475,10 @@ MESSAGES = {
         "confirmedContentRef": ("string", ""),
     },
     "StreamSequenceRange": {
+        "fromSeq": ("uint64", ""),
+        "throughSeq": ("uint64", ""),
+    },
+    "SupersededFactRange": {
         "fromSeq": ("uint64", ""),
         "throughSeq": ("uint64", ""),
     },
