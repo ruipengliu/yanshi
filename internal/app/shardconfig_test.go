@@ -32,6 +32,12 @@ func TestShardDeploymentConfig(t *testing.T) {
 		{"duplicate shard", `"id":7`, `"id":0`},
 		{"missing id", `"id":7,`, ``},
 		{"unknown field", `"databases":`, `"other":0,"databases":`},
+		{"missing control shard", `"shard":0`, `"shard":null`},
+		{"missing range start", `"first":0,`, ``},
+		{"case duplicate id", `"id":7`, `"id":0,"ID":7`},
+		{"case duplicate version", `"version":`, `"Version":"old","version":`},
+		{"case duplicate dsn", `"sql_dsn":`, `"SQL_DSN":"other","sql_dsn":`},
+		{"delimiter alias", `"sql_dsn":`, `"sqldsn":`},
 		{"duplicate field", `"id":7`, `"id":7,"id":7`},
 	} {
 		t.Run(change.name, func(t *testing.T) {
