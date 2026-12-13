@@ -308,7 +308,7 @@ func (c *Call) accept(g uint64) *playback {
 	}
 	if g > c.generation {
 		if old := c.playbacks[c.generation]; old != nil {
-			old.abandonPending()
+			old.releasePending()
 		}
 		c.generation = g
 		c.forgetSettled()
@@ -353,7 +353,7 @@ func (c *Call) beginCancel(cancel *v1.StreamCancelled) bool {
 	}
 	p = c.playback(g)
 	p.cancel, p.cancelAt = cancel, time.Now()
-	p.abandonPending()
+	p.releasePending()
 	return true
 }
 

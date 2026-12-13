@@ -96,6 +96,7 @@ else await client.submitText(sessionId, typed);
 - 协商后，网页 `onAudio(pcm, responseId, chunk, call)` 提供源采样区间与片号，`onResponseDone(responseId, done, call)` 提供本代的总片数和总采样数。Go 宿主从 `OnEvent(call, event)` 读取这些数据。Go 的 `StreamCancellationHandler` 可选接口接收文本流取消，宿主按 Run ID 匹配草稿。
 - 当播放器实际消费音频后调用网页 `call.reportConsumed(generation, through)` 或 Go `call.ReportConsumed(generation, through)`。两个参数均为网页 `bigint` 或 Go `uint64`。水位是源音频连续前缀内首个尚未消费的采样，重采样时须换算回源采样，有缺片时停在缺口之前。调用返回是否接受。宿主确认没有播放时，可以显式报告 0。
 - 收到 `ResponseDone`，且播放器实际排空并保证本代不会继续消费时，调用 `playbackDrained(generation)` / `PlaybackDrained(generation)`。收到远端或本地取消通知时，立即停止并清空该代的排程，报告最后的消费水位，再调用 `playbackStopped(generation)` / `PlaybackStopped(generation)`。Go 的本地 `Interrupt` 在调用线程同步发出停播回调，宿主要与播放排程串行处理。控制台从 `AudioContext.currentTime` 换算消费量，停播时先截断计数并移除本代和更早代次的排程，再调用 `stop()`。旧代只回报消费水位，避免把截断当作排空。
+- Go、移动端与网页 SDK 按片号暂存乱序音频。等待达到 128 片或 1 MiB PCM 后按序交付暂存片，跳过仍未到达的片段，迟到片不再倒插。接收和消费的连续水位不能越过第一个缺口。单代超过 128 个缺口区间时只报告前 128 个，不声明 `final`。
 - SDK 每 100 ms 合并回报累计水位及闭区间缺片，按代次递增 `ack_seq`。终态回报紧随宿主确认与相关打断控制，挂断前冲刷待发回报。只有宿主确认排空或停播清队，而且 SDK 知道本代总片数及全部缺片时，ACK 才带 `final`。取消先于总片数到达时只上报已有的水位、缺口与停播耗时，由服务端聚合窗口完成结算。
 - 未协商消费回报、宿主不能读取真实消费位置，或宿主尚未报告任何消费水位时，播放证据不可用，ACK 的 `played_through` 缺省。音频交付、入队、生成结束均不会推进该水位。
 

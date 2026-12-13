@@ -1012,7 +1012,7 @@ export class Call {
   #accept(generation: bigint): Playback | undefined {
     if (generation <= this.#cancelledThrough || generation < this.#generation) return;
     if (generation > this.#generation) {
-      this.#playbacks.get(this.#generation)?.abandonPending();
+      this.#playbacks.get(this.#generation)?.releasePending();
       this.#generation = generation;
       this.#forgetSettled();
     }
@@ -1045,7 +1045,7 @@ export class Call {
     const p = known ?? this.#playback(g);
     p.cancel = cancel;
     p.cancelAt = this.#playbackNow();
-    p.abandonPending();
+    p.releasePending();
     return true;
   }
 
