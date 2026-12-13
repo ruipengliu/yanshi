@@ -64,17 +64,19 @@ func (l Loop) summarize(ctx context.Context, req *v1.DecideRequest, step decisio
 		return nil, errors.New("summary model is not allowed")
 	}
 	modelReq := &model.Request{Model: m, System: plan.Request.System, Tools: plan.Request.Tools, Messages: transcript(step)}
-	if !plan.UsePrefix {
-		modelReq.System, modelReq.Tools = "", nil
+	decisionstep.HideSourceBindings(modelReq.Messages)
+	prompts := SummaryPrompts(step.Context.Window / 16)
+	if plan.UsePrefix {
+		modelReq.Messages = append(modelReq.Messages, model.Message{Role: model.RoleUser, Content: model.TextBlocks(prompts.Prefix)})
+	} else {
+		modelReq.System, modelReq.Tools = prompts.Text, nil
 	}
-	modelReq.Messages = append(modelReq.Messages, model.Message{Role: model.RoleUser,
-		Content: model.TextBlocks(SummaryPrompts(step.Context.Window / 16).Text)})
 	answer, err := provider.Generate(ctx, modelReq, nil)
 	if err != nil {
 		return nil, err
 	}
-	if answer == nil || model.Text(answer.Content) == "" {
-		return nil, errors.New("empty summary")
+	if err := decisionstep.ValidateSummary(answer); err != nil {
+		return nil, err
 	}
 	p := newProposal(req, false)
 	p.Control.Kind = v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE

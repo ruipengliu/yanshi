@@ -40,6 +40,30 @@ func (s *summaryIO) Publish(_ context.Context, _ *v1.DecideRequest, id string, t
 	return &v1.SummaryProposal{SummaryId: id, StrategyVersion: "stdloop.v1", FromSeq: 1, ThroughSeq: through, SummaryRef: s.ref}, nil
 }
 
+func managedSummaryRequest() *v1.DecideRequest {
+	return &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "v1", ExecEpoch: 1, FactsThrough: 2, AllowedModels: []string{"test/model"},
+		OptionalMeta: map[string]string{"end_user": "user"}, NewFacts: []*v1.Event{
+			{SessionId: "s", Seq: 1, Payload: &v1.Event_Steered{Steered: &v1.Steered{Input: model.TextBlocks("older input")}}},
+			{SessionId: "s", Seq: 2, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "e", Input: model.TextBlocks("active input")}}},
+		}}
+}
+
+func TestInvalidSummaryCannotAdvanceManagedCheckpoint(t *testing.T) {
+	summaries := &summaryIO{}
+	run := stdloop.Loop{Summaries: summaries,
+		Model: modelFunc(func(_ context.Context, _ *model.Request, _ func(model.Delta)) (*model.Response, error) {
+			return &model.Response{Content: model.TextBlocks("我先核对数据。"), ToolCalls: []*v1.ToolCall{{Capability: "calc"}}}, nil
+		}),
+		Resolve: func(_ context.Context, req *v1.DecideRequest) (decisionstep.Step, error) {
+			step := stdloop.FactStep(req, "instructions", agentdef.Context{Window: 8192, CompactAt: 0.75, KeepRecent: 32})
+			step.ForceCompact = true
+			return step, nil
+		}}
+	if p, err := run.HandleDecide(t.Context(), managedSummaryRequest()); err == nil || len(p.GetSummaries()) != 0 || summaries.ref != "" {
+		t.Fatalf("未完成的摘要不能发布: %+v, %v", p, err)
+	}
+}
+
 func TestStdloopManagedSummaryKeepsExactStateSeparate(t *testing.T) {
 	summaries := &summaryIO{}
 	cfg := agentdef.Context{Window: 8192, CompactAt: 0.75, KeepRecent: 32}
@@ -70,11 +94,7 @@ func TestStdloopManagedSummaryKeepsExactStateSeparate(t *testing.T) {
 			return step, nil
 		}}
 
-	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "v1", ExecEpoch: 1, FactsThrough: 2, AllowedModels: []string{"test/model"},
-		OptionalMeta: map[string]string{"end_user": "user"}, NewFacts: []*v1.Event{
-			{SessionId: "s", Seq: 1, Payload: &v1.Event_Steered{Steered: &v1.Steered{Input: model.TextBlocks("older input")}}},
-			{SessionId: "s", Seq: 2, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "e", Input: model.TextBlocks("active input")}}},
-		}}
+	req := managedSummaryRequest()
 	p, err := run.HandleDecide(t.Context(), req)
 	if err != nil || p.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE ||
 		len(p.GetSummaries()) != 1 || p.GetSummaries()[0].GetThroughSeq() != 1 || len(p.GetNewExactSnapshot()) != 0 {

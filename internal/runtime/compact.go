@@ -95,22 +95,24 @@ func (c ModelCompactor) Summarize(ctx context.Context, in SummaryInput) (*model.
 		return nil, err
 	}
 	resp, err := c.Model.Generate(ctx, req, nil)
-	if in.Prefix == nil {
+	if err != nil {
 		return resp, err
 	}
-	if err != nil || resp == nil || model.Text(resp.Content) != "" {
-		if resp != nil {
-			resp.ToolCalls = nil
-		}
+	err = decisionstep.ValidateSummary(resp)
+	if err == nil || in.Prefix == nil || (resp != nil && resp.FinishReason == "content_filter") {
 		return resp, err
 	}
-	// 模型只给出调用而没有文本时，退回文本模式。
+	// 前缀保留工具定义。即使调用前有文字，也只允许用无工具的文本请求补一次摘要。
 	in.Prefix = nil
 	req, err = SummaryRequest(in)
 	if err != nil {
 		return nil, err
 	}
-	return c.Model.Generate(ctx, req, nil)
+	resp, err = c.Model.Generate(ctx, req, nil)
+	if err != nil {
+		return resp, err
+	}
+	return resp, decisionstep.ValidateSummary(resp)
 }
 
 // SummaryRequest 构造一次摘要请求，线上 Compactor 与影子回放共用。
@@ -407,8 +409,8 @@ func (w *Worker) compact(ctx context.Context, r *session.Run, def *agentview.Def
 			defer watchGeneration(ctx, func() { w.cfg.ModelGateway.Cancel(generation.StreamKey(), generation.Generation) })()
 		}
 		resp, err = compactor.Summarize(ctx, in)
-		if err == nil && (resp == nil || model.Text(resp.Content) == "") {
-			err = errors.New("empty summary")
+		if err == nil {
+			err = decisionstep.ValidateSummary(resp)
 		}
 		return err
 	})
