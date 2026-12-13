@@ -30,39 +30,39 @@ func TestForbiddenImports(t *testing.T) {
 		"internal/pg/migrate", "internal/eventlog", "internal/workqueue/queue", "internal/lifecycle",
 		"internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/interaction", "internal/summary/pgsummary", "internal/revocation/pgrevocation", "internal/policy/sub",
 	}
-	l1Imports := []string{"internal/l1", "sdk/go/orchestrator/replay"}
+	l1Imports := []string{"internal/agent", "sdk/go/orchestrator/replay"}
 	type importCase struct {
 		file    string
 		imports []string
 		reason  string
 	}
 	cases := []importCase{
-		{"internal/call/call.go", []string{"internal/l1/callorch"}, "L0 核心不得导入 L1"},
-		{"internal/call/calltask/delivery.go", []string{"internal/l1/callorch"}, "L0 核心不得导入 L1"},
-		{"internal/speech/speech.go", []string{"internal/l1/readaloud"}, "L0 核心不得导入 L1"},
-		{"internal/l1/callorch/watch.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
-		{"internal/l1/memory/service.go", []string{"internal/app", "internal/service", "internal/runtime", "internal/httpapi", "internal/memory/pgmemory"}, "L1 记忆策略须经内核记忆接口访问运行时与存储"},
-		{"internal/l1/readaloud/reply.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
-		{"internal/l1/callorch/task.go", []string{"internal/service"}, "L1 渲染与通话策略不得导入 L0 服务"},
-		{"internal/l1/callhistory/history.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
-		{"internal/l1/callhistory/facts.go", []string{"internal/service"}, "L1 渲染与通话策略不得导入 L0 服务"},
-		{"internal/l1/readaloud/review.go", []string{"internal/service/sub"}, "L1 渲染与通话策略不得导入 L0 服务"},
-		{"internal/service/cards.go", []string{"internal/l1/card", "internal/l1/askuser"}, "L0 核心不得导入 L1"},
-		{"internal/capability/catalog.go", []string{"internal/l1/askuser"}, "L0 核心不得导入 L1"},
-		{"internal/feed/feed.go", []string{"internal/l1/card"}, "L0 核心不得导入 L1"},
-		{"internal/l1/card/card.go", []string{"internal/service", "internal/feed", "internal/httpapi"}, "L1 交互策略不得依赖入口身份、提交或投影实现"},
-		{"internal/l1/askuser/askuser.go", []string{"internal/auth", "internal/runtime", "internal/channel"}, "L1 交互策略不得依赖入口身份、提交或投影实现"},
-		{"internal/l1/capture/page.go", []string{"internal/service"}, "L1 渲染与通话策略不得导入 L0 服务"},
-		{"internal/modelgw/gateway.go", []string{"internal/l1/stdloop"}, "L0 核心不得导入 L1"},
+		{"internal/call/call.go", []string{"internal/agent/callorch"}, "L0 核心不得导入 L1"},
+		{"internal/call/calltask/delivery.go", []string{"internal/agent/callorch"}, "L0 核心不得导入 L1"},
+		{"internal/speech/speech.go", []string{"internal/agent/readaloud"}, "L0 核心不得导入 L1"},
+		{"internal/agent/callorch/watch.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
+		{"internal/agent/memory/service.go", []string{"internal/app", "internal/service", "internal/runtime", "internal/httpapi", "internal/memory/pgmemory"}, "L1 记忆策略须经内核记忆接口访问运行时与存储"},
+		{"internal/agent/readaloud/reply.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
+		{"internal/agent/callorch/task.go", []string{"internal/service"}, "L1 渲染与通话策略不得导入 L0 服务"},
+		{"internal/agent/callhistory/history.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
+		{"internal/agent/callhistory/facts.go", []string{"internal/service"}, "L1 渲染与通话策略不得导入 L0 服务"},
+		{"internal/agent/readaloud/review.go", []string{"internal/service/sub"}, "L1 渲染与通话策略不得导入 L0 服务"},
+		{"internal/service/cards.go", []string{"internal/agent/card", "internal/agent/askuser"}, "L0 核心不得导入 L1"},
+		{"internal/capability/catalog.go", []string{"internal/agent/askuser"}, "L0 核心不得导入 L1"},
+		{"internal/feed/feed.go", []string{"internal/agent/card"}, "L0 核心不得导入 L1"},
+		{"internal/agent/card/card.go", []string{"internal/service", "internal/feed", "internal/httpapi"}, "L1 交互策略不得依赖入口身份、提交或投影实现"},
+		{"internal/agent/askuser/askuser.go", []string{"internal/auth", "internal/runtime", "internal/channel"}, "L1 交互策略不得依赖入口身份、提交或投影实现"},
+		{"internal/agent/capture/page.go", []string{"internal/service"}, "L1 渲染与通话策略不得导入 L0 服务"},
+		{"internal/modelgw/gateway.go", []string{"internal/agent/stdloop"}, "L0 核心不得导入 L1"},
 		{"internal/modelgw/speech.go", []string{"internal/adapter", "internal/adapter/device"}, "L0 核心不得导入能力适配器"},
-		{"internal/l1/stdloop/model.go", []string{"internal/modelgw", "internal/modelgw/sub"}, "L1 不得导入模型流网关实现"},
-		{"internal/runtime/worker.go", []string{"internal/l1/stdloop", "sdk/go/orchestrator"}, "L0 核心不得导入 L1"},
+		{"internal/agent/stdloop/model.go", []string{"internal/modelgw", "internal/modelgw/sub"}, "L1 不得导入模型流网关实现"},
+		{"internal/runtime/worker.go", []string{"internal/agent/stdloop", "sdk/go/orchestrator"}, "L0 核心不得导入 L1"},
 		{"internal/application/config.go", []string{"internal/adapter", "internal/adapter/httpapi"}, "L0 核心不得导入能力适配器"},
 		{"internal/policy/disclosure.go", []string{"internal/session", "internal/service", "internal/runtime", "internal/delegation",
-			"internal/memory", "internal/l1", "internal/adapter"}, "L0 披露裁决不得依赖上层包"},
-		{"internal/l1/loop.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
+			"internal/memory", "internal/agent", "internal/adapter"}, "L0 披露裁决不得依赖上层包"},
+		{"internal/agent/loop.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
 		{"sdk/go/orchestrator/replay/store.go", l1Storage, "L1 不得导入 L0 底层存储与裁决包"},
-		{"internal/l1/stdloop/adapter.go", []string{"internal/adapter", "internal/adapter/device"}, "L1 不得导入能力适配器"},
+		{"internal/agent/stdloop/adapter.go", []string{"internal/adapter", "internal/adapter/device"}, "L1 不得导入能力适配器"},
 		{"sdk/go/orchestrator/replay/adapter.go", []string{"internal/adapter/device"}, "L1 不得导入能力适配器"},
 		{"internal/adapter/device/run.go", l1Imports, "能力适配器不得导入 L1"},
 		{"sdk/nodesdk/run.go", l1Imports, "能力适配器不得导入 L1"},
@@ -75,20 +75,20 @@ func TestForbiddenImports(t *testing.T) {
 		{"cmd/yanshi/serve.go", []string{"examples/l2"}, "生产包不得导入 L2 示例"},
 		{"cmd/yanshi/roles/serve.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"},
 		{"internal/runtime/example.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"},
-		{"internal/l1/example.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"},
+		{"internal/agent/example.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"},
 		{"internal/adapter/example.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"},
 		{"sdk/go/orchestrator/example.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"},
 		{"sdk/nodesdk/example.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"},
 		{"sdk/other/example.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"},
-		{"internal/runtime/gen/sub.go", []string{"internal/l1"}, "L0 核心不得导入 L1"},
-		{"internal/runtime/build/sub.go", []string{"internal/l1"}, "L0 核心不得导入 L1"},
-		{"internal/runtime/bin/sub.go", []string{"internal/l1"}, "L0 核心不得导入 L1"},
+		{"internal/runtime/gen/sub.go", []string{"internal/agent"}, "L0 核心不得导入 L1"},
+		{"internal/runtime/build/sub.go", []string{"internal/agent"}, "L0 核心不得导入 L1"},
+		{"internal/runtime/bin/sub.go", []string{"internal/agent"}, "L0 核心不得导入 L1"},
 	}
-	cases = append(cases, importCase{"internal/l1/oneshot/service.go", []string{"internal/auth"}, "L1 单次调用不得构造入口身份"})
+	cases = append(cases, importCase{"internal/agent/oneshot/service.go", []string{"internal/auth"}, "L1 单次调用不得构造入口身份"})
 	for _, dir := range []string{"service", "runtime", "call", "capability", "delegation", "modelgw"} {
 		cases = append(cases, importCase{
 			"internal/" + dir + "/definitions.go",
-			[]string{"internal/agentdef", "internal/release", "internal/oneshot", "internal/l1/agentdef", "internal/l1/release", "internal/l1/oneshot"},
+			[]string{"internal/agentdef", "internal/release", "internal/oneshot", "internal/agent/agentdef", "internal/agent/release", "internal/agent/oneshot"},
 			"L0 只经契约读取固定版本与准入上界",
 		})
 	}
@@ -121,23 +121,23 @@ func TestAllowedImports(t *testing.T) {
 			fixtureModule + "/internal/l10",
 			fixtureModule + "/internal/adaptertools",
 			fixtureModule + "/examples/l20",
-			fixtureModule + "-other/internal/l1",
+			fixtureModule + "-other/internal/agent",
 			"fmt",
 		},
-		"internal/l1/oneshot/service.go":    {fixtureModule + "/internal/model/operation", fixtureModule + "/internal/oneshotapi"},
-		"internal/l1/loop.go":               {fixtureModule + "/internal/model", fixtureModule + "/internal/pgtest"},
+		"internal/agent/oneshot/service.go": {fixtureModule + "/internal/model/operation", fixtureModule + "/internal/oneshotapi"},
+		"internal/agent/loop.go":            {fixtureModule + "/internal/model", fixtureModule + "/internal/pgtest"},
 		"sdk/go/orchestrator/loop.go":       {fixtureModule + "/gen/yanshi/v1"},
 		"internal/adapter/device/bridge.go": {fixtureModule + "/internal/clock", fixtureModule + "/internal/effect"},
 		"sdk/nodesdk/proof.go":              {fixtureModule + "/internal/effect/proof"},
 		"sdk/mobile/proof.go":               {fixtureModule + "/internal/effect"},
-		"cmd/yanshi/serve.go":               {fixtureModule + "/internal/app", fixtureModule + "/internal/l1"},
+		"cmd/yanshi/serve.go":               {fixtureModule + "/internal/app", fixtureModule + "/internal/agent"},
 		"cmd/yanshi-tool/main.go":           {fixtureModule + "/examples/l2/golden_paths"},
 		"examples/l2/golden_paths/main.go":  {fixtureModule + "/sdk/go/orchestrator"},
 	} {
 		writeImportFixture(t, root, path, imports...)
 	}
 	for _, dir := range []string{"app", "e2e", "sim", "eval", "deploytest"} {
-		writeImportFixture(t, root, "internal/"+dir+"/roles/compose.go", fixtureModule+"/internal/l1", fixtureModule+"/internal/adapter")
+		writeImportFixture(t, root, "internal/"+dir+"/roles/compose.go", fixtureModule+"/internal/agent", fixtureModule+"/internal/adapter")
 	}
 	checkFixture(t, root, nil)
 }
@@ -192,29 +192,19 @@ func writeFixture(t *testing.T, root, name, content string) {
 	}
 }
 
-// 在过渡期对每一条现有模块限制比较新旧路径，不能因移动目录改变诊断。
-func TestAgentTransition(t *testing.T) {
-	for _, pair := range [][2]string{
-		{"internal/runtime", "internal/l1/stdloop"},
-		{"internal/policy", "internal/l1/card"},
-		{"internal/service", "internal/l1/agentdef"},
-		{"internal/l1/stdloop", "internal/pg"},
-		{"internal/l1/stdloop", "internal/adapter/http"},
-		{"internal/l1/memory", "internal/runtime"},
-		{"internal/l1/card", "internal/auth"},
-		{"internal/l1/oneshot", "internal/auth"},
-		{"internal/l1/callhistory", "internal/service"},
-		{"internal/app", "internal/l1/release"},
-		{"internal/l1/stdloop", "internal/l1/card"},
-		{"internal/runtime", "internal/agentview"},
-	} {
-		want := forbiddenImport(pair[0], pair[1])
-		for _, source := range []string{pair[0], strings.Replace(pair[0], "internal/l1", "internal/agent", 1)} {
-			for _, target := range []string{pair[1], strings.Replace(pair[1], "internal/l1", "internal/agent", 1)} {
-				if got := forbiddenImport(source, target); got != want {
-					t.Errorf("%s -> %s: %q, want %q", source, target, got, want)
-				}
-			}
+func TestRemovedAgentPath(t *testing.T) {
+	root := t.TempDir()
+	writeFixture(t, root, "go.mod", "module "+fixtureModule+"\n")
+	writeImportFixture(t, root, "internal/app/wiring.go", fixtureModule+"/internal/l1/stdloop")
+	writeImportFixture(t, root, "internal/app/wiring_test.go", fixtureModule+"/internal/l1")
+	writeFixture(t, root, "internal/l1/empty.go", "package retired\n")
+	got, err := checkImports(root)
+	if err != nil || len(got) != 3 {
+		t.Fatalf("目录、生产导入和测试导入应分别拒绝: %v, %v", got, err)
+	}
+	for _, v := range got {
+		if !strings.Contains(v, "internal/l1") {
+			t.Fatal(v)
 		}
 	}
 }
