@@ -38,6 +38,43 @@ type Gateway struct {
 
 	once  sync.Once
 	slots chan struct{}
+
+	mu          sync.Mutex
+	stopping    bool
+	active      map[*conn]context.CancelFunc
+	connections sync.WaitGroup
+}
+
+// Shutdown 封住新握手，取消并等待已接入的连接。HTTP Server.Shutdown 不会处理升级后的 WebSocket。
+func (g *Gateway) Shutdown() {
+	g.mu.Lock()
+	g.stopping = true
+	for _, cancel := range g.active {
+		cancel()
+	}
+	g.mu.Unlock()
+	g.connections.Wait()
+}
+
+func (g *Gateway) track(c *conn, cancel context.CancelFunc) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopping {
+		return false
+	}
+	if g.active == nil {
+		g.active = make(map[*conn]context.CancelFunc)
+	}
+	g.active[c] = cancel
+	g.connections.Add(1)
+	return true
+}
+
+func (g *Gateway) untrack(c *conn) {
+	g.mu.Lock()
+	delete(g.active, c)
+	g.mu.Unlock()
+	g.connections.Done()
 }
 
 // admit 取得一个握手名额；排队超过 HandshakeWait 时返回 false。
@@ -131,7 +168,15 @@ func decodeNode(typ websocket.MessageType, b []byte) (*v1.NodeMessage, error) {
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	handshakeDone, ok := g.admit(r.Context())
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	c := &conn{}
+	if !g.track(c, cancel) {
+		http.Error(w, "gateway shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	defer g.untrack(c)
+	handshakeDone, ok := g.admit(ctx)
 	if !ok {
 		metrics.HandshakesRejected.WithLabelValues().Inc()
 		w.Header().Set("Retry-After", strconv.Itoa(2+rand.IntN(9)))
@@ -145,9 +190,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer ws.CloseNow()
 	ws.SetReadLimit(16 << 20)
-	c := &conn{ws: ws}
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
+	c.ws = ws
 
 	hctx, hcancel := context.WithTimeout(ctx, 10*time.Second)
 	typ, b, err := ws.Read(hctx)
@@ -158,6 +201,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		first, err = decodeNode(typ, b)
 	}
 	if err != nil || first.GetHello() == nil {
+		if ctx.Err() != nil {
+			return
+		}
 		ws.Close(websocket.StatusPolicyViolation, "expected hello")
 		return
 	}
@@ -169,7 +215,11 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !nc.ClientOnly {
 		// 断开时用独立 context 标记离线，避免请求 context 已取消导致漏标。
-		defer g.Hub.Disconnect(context.WithoutCancel(ctx), nc)
+		defer func() {
+			offline, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer stop()
+			g.Hub.Disconnect(offline, nc)
+		}()
 		metrics.NodesConnected.Inc()
 		defer metrics.NodesConnected.Dec()
 	}
@@ -187,30 +237,33 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind(), StreamFeatures: c.features},
 			func(m *v1.GatewayMessage) error { return c.send(ctx, m) })
 		handle, channelDone = cc.Handle, cc.Done()
-		// 先于 ws.CloseNow 执行（defer 后进先出）：等订阅与请求退出后再关闭连接。
 		defer cc.Close()
-		defer cancel()
 	}
 
+	// 先停读写再关闭会话客户端，避免 Handle 与 Close 并发启动和等待订阅。
+	// 离线登记与存储关闭都要等收件箱、回执及心跳协程退出。
+	var pumps sync.WaitGroup
+	defer pumps.Wait()
+	defer cancel()
 	errc := make(chan error, 4)
 	if !nc.Expires.IsZero() {
 		// 令牌到期即断开，SDK 取新令牌重连（docs/guides/api.md）。
 		t := time.NewTimer(time.Until(nc.Expires))
 		defer t.Stop()
-		go func() {
+		pumps.Go(func() {
 			select {
 			case <-t.C:
 				ws.Close(websocket.StatusPolicyViolation, "token expired")
 				errc <- errors.New("token expired")
 			case <-ctx.Done():
 			}
-		}()
+		})
 	}
 	if !nc.ClientOnly {
-		go func() { errc <- g.deliver(ctx, c, nc.EndUser, nc.NodeID) }()
+		pumps.Go(func() { errc <- g.deliver(ctx, c, nc.EndUser, nc.NodeID) })
 	}
-	go func() { errc <- g.receive(ctx, c, nc, handle) }()
-	go func() { errc <- g.keepalive(ctx, ws) }()
+	pumps.Go(func() { errc <- g.receive(ctx, c, nc, handle) })
+	pumps.Go(func() { errc <- g.keepalive(ctx, ws) })
 	select {
 	case err = <-errc:
 	case <-channelDone:

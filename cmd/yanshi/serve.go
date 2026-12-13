@@ -679,6 +679,10 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		"interactive_workers", cfg.interactiveWorkers, "storage", cfg.storageKind, "blob", cfg.blobKind, "live_endpoint", liveEndpoint)
 	var serveErr error
 	if gateway != nil {
+		wg.Go(func() {
+			<-ctx.Done()
+			connGW.Shutdown()
+		})
 		serveErr = serveHTTP(ctx, srv, gateway)
 		stop()
 	} else {
