@@ -1,6 +1,6 @@
 # 编码与文档规范
 
-评审时逐条检查。能机械检查的规则已在 `make lint` 中（gofmt、`go vet`、`buf lint`、`scripts/docrefs`、`sdk/web` 的 `prettier --check`），这里只列需要判断的。
+评审时逐条检查，验证范围按[分级验证](AGENTS.md#分级验证)确定。完整静态检查见 `make lint`（gofmt、`go vet`、`buf lint`、`scripts/docrefs`、`scripts/archlint`、`sdk/web` 的 `prettier --check`），这里只列需要判断的。
 
 ## 代码
 

@@ -7,9 +7,18 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check gen lint test sim sim-quick verify looptest-adapters eval eval-kernel eval-ab eval-loop build build-yanshi build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
+.PHONY: check check-docs check-local gen lint lint-go test sim sim-quick verify looptest-adapters eval eval-kernel eval-ab eval-loop build build-yanshi build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
 
+# 默认目标保留主线的完整检查。分支开发按 AGENTS.md 选择下列目标。
 check: lint test
+
+check-docs:
+	go run ./scripts/docrefs
+
+# 显式选择受影响的包及调用方。沿用集成测试开关，需要存储或沙箱时先运行 make deps-up。
+check-local: lint-go
+	@test -n "$(strip $(PKGS))" || { echo '请指定受影响的 Go 包，例如 make check-local PKGS="./scripts/docrefs ./scripts/archlint"' >&2; exit 2; }
+	go test -race $(PKGS)
 
 tools:
 	go install github.com/bufbuild/buf/cmd/buf@v1.50.0
@@ -29,11 +38,12 @@ deps-down:
 gen: web-deps
 	PATH=$(GOBIN):$$PATH buf generate
 
-lint: web-deps
+lint-go: check-docs
 	test -z "$$(gofmt -l internal cmd sdk scripts)" || (gofmt -l internal cmd sdk scripts; exit 1)
 	go vet ./...
-	go run ./scripts/docrefs
 	go run ./scripts/archlint
+
+lint: lint-go web-deps
 	PATH=$(GOBIN):$$PATH buf lint
 	cd sdk/web && pnpm lint
 

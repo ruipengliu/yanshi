@@ -106,7 +106,9 @@ curl -fsSN "http://127.0.0.1:8080/v1/sessions/$SID/stream" # SSE，支持 Last-E
 
 ## 开发
 
-Go 版本见 [go.mod](go.mod)。安装 Docker（含 Compose）、Node.js 和 pnpm 后，运行 `make tools` 安装 Go 工具，再运行 `make check`。入口包含格式、静态检查、文档引用、网页 SDK、Go 测试及默认规模的确定性模拟。面向 Agent 的环境与开发约定见 [AGENTS.md](AGENTS.md)。
+Go 版本见 [go.mod](go.mod)。提交前按[分级验证](AGENTS.md#分级验证)选择检查。纯文档或普通注释运行 `make check-docs` 即可。开发分支可用 `make check-local PKGS="./scripts/docrefs"` 检查 Go 改动，将示例包替换为实际受影响的包和调用方。
+
+完整开发环境需要 Docker（含 Compose）、Node.js 和 pnpm，运行 `make tools` 安装 Go 工具。代码合入或直接提交到 `main` 前运行 `make check`，覆盖静态检查、网页 SDK、Go 测试和默认规模的确定性模拟。涉及执行语义时另跑完整 `make sim`。
 
 ## 文档导航
 
