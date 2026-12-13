@@ -202,6 +202,10 @@ func TestSnapshotAtEveryPositionMatchesReplay(t *testing.T) {
 		if !session.Equal(st, full) {
 			t.Fatalf("snapshot at %d diverges from replay", k)
 		}
+		store := &session.Store{Log: log, Snapshots: fixedSnapshot{session.NewMemSnapshots(), snap}}
+		if loaded, err := store.Load(ctx, "s"); err != nil || !session.Equal(loaded, full) {
+			t.Fatalf("从第 %d 条快照恢复的结果与完整回放不符，err=%v", k, err)
+		}
 	}
 	store := &session.Store{Log: log, IDs: ids.Sequential("e"), Clock: clock.Real{}, Snapshots: session.NewMemSnapshots(), SnapshotEvery: 1}
 	for range 2 { // 第一次写快照，第二次从快照加载
@@ -381,5 +385,73 @@ func TestInteractionRetainsOnlyRestrictedDisclosure(t *testing.T) {
 			!slices.Equal(restored.SessionTaintContext().Labels, labels) {
 			t.Fatalf("restored interaction disclosure: %+v", restored.SessionTaintContext())
 		}
+	}
+}
+
+type recordedReads struct {
+	*memlog.Log
+	reads []uint64
+}
+
+func (l *recordedReads) Read(ctx context.Context, id string, after uint64, limit int) ([]*v1.Event, error) {
+	l.reads = append(l.reads, after)
+	return l.Log.Read(ctx, id, after, limit)
+}
+
+type fixedSnapshot struct {
+	session.Snapshots
+	snap *v1.SessionSnapshot
+}
+
+func (s fixedSnapshot) Get(context.Context, string) (*v1.SessionSnapshot, error) {
+	return s.snap, nil
+}
+
+func TestLoadSnapshotChecksIdentityAndReadsAnchorWithTail(t *testing.T) {
+	ctx := t.Context()
+	log := &recordedReads{Log: memlog.New()}
+	events := richLog()
+	if _, err := log.Append(ctx, "s", 0, nil, events...); err != nil {
+		t.Fatal(err)
+	}
+	full, err := session.Reduce(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		snapshotAt int
+		change     func(*v1.SessionSnapshot)
+		want       []uint64
+	}{
+		{"tail", 3, nil, []uint64{2}},
+		{"head", len(events), nil, []uint64{uint64(len(events) - 1)}},
+		{"foreign", 3, func(s *v1.SessionSnapshot) { s.SessionId = "other" }, []uint64{0}},
+		{"missing-creation", 3, func(s *v1.SessionSnapshot) { s.Created = nil }, []uint64{0}},
+		{"stale-version", 3, func(s *v1.SessionSnapshot) { s.Version-- }, []uint64{0}},
+		{"missing-anchor", 3, func(s *v1.SessionSnapshot) { s.Seq = uint64(len(events) + 1) }, []uint64{uint64(len(events)), 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log.reads = nil
+			prefix, err := session.Reduce(events[:tc.snapshotAt])
+			if err != nil {
+				t.Fatal(err)
+			}
+			snap := prefix.Snapshot()
+			if tc.change != nil {
+				tc.change(snap)
+			}
+			store := &session.Store{Log: log, Snapshots: fixedSnapshot{session.NewMemSnapshots(), snap}}
+			st, err := store.Load(ctx, "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !session.Equal(st, full) || st.SessionID != "s" {
+				t.Fatalf("恢复结果偏离日志，session=%q seq=%d", st.SessionID, st.Seq)
+			}
+			if !slices.Equal(log.reads, tc.want) {
+				t.Fatalf("读取起点 %v，期望 %v", log.reads, tc.want)
+			}
+		})
 	}
 }
