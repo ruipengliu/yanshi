@@ -122,11 +122,7 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	}
 	facts = filterSupersededFacts(st, facts)
 	req.NewFacts = facts
-	taint := st.SessionTaintContext()
-	for _, fact := range facts {
-		taint = policy.Merge(taint, session.TaintFromEnvelope(fact.GetEnvelope()))
-	}
-	req.ActiveDataLabels, err = policy.NormalizeLabels(taint.Labels)
+	req.ActiveDataLabels, err = activeFactLabels(st, facts)
 	if err != nil {
 		return nil, err
 	}
@@ -284,54 +280,6 @@ func summaryMeta(c summary.Checkpoint) *v1.SummaryCheckpointMeta {
 	return m
 }
 
-func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, through uint64) ([]*v1.Event, error) {
-	var facts []*v1.Event
-	for after < through {
-		page, err := log.Read(ctx, sid, after, int(min(through-after, 512)))
-		if err != nil {
-			return nil, err
-		}
-		if len(page) == 0 {
-			return nil, session.ErrGone
-		}
-		facts = slices.Grow(facts, len(page))
-		for _, e := range page {
-			if e.GetSeq() != after+1 || e.GetSeq() > through || e.GetSessionId() != sid {
-				return nil, fmt.Errorf("execution facts: invalid sequence at %d", after)
-			}
-			after = e.GetSeq()
-			fact := cloneExecutionFact(e)
-			if envelope := fact.GetEnvelope(); envelope != nil {
-				envelope.Mandatory = slices.DeleteFunc(envelope.Mandatory, func(c *v1.MandatoryConstraint) bool {
-					return c.GetKind() == session.EffectDisclosuresConstraint || c.GetKind() == session.InheritedDisclosureConstraint
-				})
-			}
-			if m := fact.GetSummaryCheckpointRecorded().GetSummary(); m != nil {
-				// 事件序列可重放；摘要引用须从实时检查过有效性的 ValidSummaries 获取。
-				m.SummaryRef, m.SourceDependencies = "", nil
-			}
-			if a := fact.GetAttemptStarted(); a != nil {
-				a.LiveEndpoint = ""
-			}
-			facts = append(facts, fact)
-		}
-	}
-	return facts, nil
-}
-
-func filterSupersededFacts(st *session.State, facts []*v1.Event) []*v1.Event {
-	if st == nil || len(st.SupersededRuns) == 0 || len(facts) == 0 {
-		return facts
-	}
-	out := make([]*v1.Event, 0, len(facts))
-	for _, fact := range facts {
-		if !st.EventSuperseded(fact) {
-			out = append(out, fact)
-		}
-	}
-	return out
-}
-
 func (s *Service) SubmitProposalJSON(ctx context.Context, sid string, raw []byte, mandatory v1.MandatoryValidator) (*v1.SubmitProposalResponse, error) {
 	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
 		return nil, err
@@ -403,8 +351,7 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal
 		return nil, err
 	}
 
-	var earlyConflict *v1.SubmitProposalResponse
-	preflight, err := s.precheckProposalDisclosure(ctx, sid, p, digest, mandatory, &earlyConflict)
+	preflight, earlyConflict, err := s.precheckProposalDisclosure(ctx, sid, p, digest, mandatory)
 	if err != nil {
 		return earlyConflict, err
 	}
@@ -446,13 +393,9 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal
 			return session.Decision{}, err
 		}
 		setExecutionTrace(span, exec)
-		facts, err := checkCommitBarrier(ctx, stores.Store.Log, st, p)
+		result, err = checkCommitBarrier(ctx, stores.Store.Log, st, exec, p)
 		if err != nil {
-			if errors.Is(err, ErrConflict) {
-				rejected = true
-				result = &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT,
-					FactsThrough: st.Seq, StateRev: exec.StateRev, NewFacts: facts, RejectionCode: "unconsumed_facts"}
-			}
+			rejected = errors.Is(err, ErrConflict)
 			return session.Decision{}, err
 		}
 		if preflight != nil && st.Seq != preflight.seq {
@@ -765,37 +708,6 @@ func lookupProposal(ctx context.Context, receipts effect.ProposalReceipts, sid, 
 		return nil, fmt.Errorf("decode proposal receipt: %w", err)
 	}
 	return result, nil
-}
-
-func checkCommitBarrier(ctx context.Context, log eventlog.Log, st *session.State, p *v1.Proposal) ([]*v1.Event, error) {
-	barrier := p.GetBarrier()
-	// 终结和等待需要稳定的日志上界。首版保守地对所有效果应用控制屏障。
-	allFacts := barrier == v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS ||
-		p.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE
-	controls := barrier == v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS || len(p.GetIntents()) != 0
-	if p.GetConsumedSeq() == st.Seq || (!allFacts && !controls) {
-		return nil, nil
-	}
-	facts, err := executionFacts(ctx, log, st.SessionID, p.GetConsumedSeq(), st.Seq)
-	if err != nil {
-		return nil, err
-	}
-	if allFacts || slices.ContainsFunc(facts, isExecutionControlFact) {
-		return facts, ErrConflict
-	}
-	return nil, nil
-}
-
-func isExecutionControlFact(e *v1.Event) bool {
-	switch e.GetPayload().(type) {
-	case *v1.Event_RunRequested, *v1.Event_Steered, *v1.Event_RunInterrupted, *v1.Event_SessionClosed,
-		*v1.Event_EffectCancelRequested, *v1.Event_InteractionResponded, *v1.Event_ApprovalDecided,
-		*v1.Event_AgentSwitched, *v1.Event_ScheduleCancelled, *v1.Event_BackgroundCancelled,
-		*v1.Event_SummaryCheckpointInvalidated:
-		return true
-	default:
-		return false
-	}
 }
 
 type publishedSummary struct {
@@ -2394,32 +2306,32 @@ func (s *Service) verifyEffectSource(ctx context.Context, st *session.State, exe
 	})
 }
 
-func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p *v1.Proposal, digest string, mandatory v1.MandatoryValidator, conflict **v1.SubmitProposalResponse) (*proposalDisclosure, error) {
+func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p *v1.Proposal, digest string, mandatory v1.MandatoryValidator) (*proposalDisclosure, *v1.SubmitProposalResponse, error) {
 	if len(p.GetIntents()) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if s.Store == nil || s.Store.Log == nil {
-		return nil, ErrExecutionConfiguration
+		return nil, nil, ErrExecutionConfiguration
 	}
 	if err := pg.CheckPool(ctx, nil); err != nil {
-		return nil, errors.Join(policy.ErrDenied, err)
+		return nil, nil, errors.Join(policy.ErrDenied, err)
 	}
 	st, err := s.Load(ctx, sid)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	exec, err := s.proposalExecution(st, p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	facts, err := checkCommitBarrier(ctx, s.Store.Log, st, p)
-	if err != nil {
-		if errors.Is(err, ErrConflict) {
-			*conflict = &v1.SubmitProposalResponse{Status: v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT,
-				FactsThrough: st.Seq, StateRev: exec.StateRev, NewFacts: facts, RejectionCode: "unconsumed_facts"}
-		}
-		return nil, err
+	if conflict, err := checkCommitBarrier(ctx, s.Store.Log, st, exec, p); err != nil {
+		return nil, conflict, err
 	}
+	checked, err := s.checkProposalIntents(ctx, st, exec, p, digest, mandatory)
+	return checked, nil, err
+}
+
+func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, exec *session.Execution, p *v1.Proposal, digest string, mandatory v1.MandatoryValidator) (*proposalDisclosure, error) {
 	if s.ResolveEffect == nil {
 		return nil, ErrExecutionConfiguration
 	}
