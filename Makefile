@@ -38,9 +38,10 @@ deps-up:
 deps-down:
 	docker compose down
 
-# Go 与 TypeScript（sdk/web）的消息类型；TypeScript 的生成插件随 sdk/web 的开发依赖安装。
+# Go、TypeScript 消息类型与 Python 严格解码表。TypeScript 插件随 sdk/web 的开发依赖安装。
 gen: web-deps
 	PATH=$(GOBIN):$$PATH buf generate
+	go run ./scripts/loopwire
 
 lint-go: check-docs
 	test -z "$$(gofmt -l internal cmd sdk scripts)" || (gofmt -l internal cmd sdk scripts; exit 1)

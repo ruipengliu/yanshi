@@ -54,6 +54,7 @@ if [[ ${1:-} == restart ]]; then
 fi
 
 (cd "$PY_DIR" && uv sync --frozen --quiet)
+(cd "$ROOT" && "$PY" -m unittest discover -s sdk/python/tests)
 (cd "$ROOT" && go build -o bin/yanshi ./cmd/yanshi)
 
 status=0

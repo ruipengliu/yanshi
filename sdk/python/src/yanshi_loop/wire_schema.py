@@ -1,4 +1,4 @@
-# 线上消息字段对应 proto/yanshi/v1/{execution,event}.proto。
+# 由 make gen 从 proto/yanshi/v1/ 生成，请勿手改。
 MESSAGES = {
     "AgentRef": {
         "name": ("string", ""),
@@ -41,6 +41,7 @@ MESSAGES = {
         "finishReason": ("string", ""),
         "loopState": ("bytes", ""),
         "loopStateVersion": ("string", ""),
+        "sourceConsumedSeq": ("uint64", ""),
     },
     "AttemptStarted": {
         "runId": ("string", ""),
@@ -79,6 +80,7 @@ MESSAGES = {
         "role": ("string", ""),
         "text": ("string", ""),
         "interrupted": ("bool", ""),
+        "playback": ("CallTranscript.Playback", ""),
     },
     "CapabilitySummary": {
         "capabilityId": ("string", ""),
@@ -162,6 +164,11 @@ MESSAGES = {
     "CardMarkdown": {
         "text": ("string", ""),
     },
+    "ConfirmedStreamSegment": {
+        "startSample": ("uint64", ""),
+        "endSample": ("uint64", ""),
+        "contentRef": ("string", ""),
+    },
     "ContentBlock": {
         "text": ("Text", "kind"),
         "media": ("Media", "kind"),
@@ -203,6 +210,7 @@ MESSAGES = {
         "allowedModels": ("[]string", ""),
         "activeDataLabels": ("[]string", ""),
         "optionalMeta": ("map", ""),
+        "effectResults": ("[]EffectResultView", ""),
         "supersededFacts": ("[]SupersededFactRange", ""),
     },
     "DecisionMade": {
@@ -238,6 +246,22 @@ MESSAGES = {
         "cancelDisposition": ("CancelDisposition", ""),
         "evidenceRef": ("string", ""),
         "dispatchEpoch": ("uint64", ""),
+        "evidenceSha256": ("string", ""),
+        "evidenceMediaType": ("string", ""),
+    },
+    "EffectResultBody": {
+        "content": ("[]ContentBlock", ""),
+        "isError": ("bool", ""),
+        "pageJson": ("bytes", ""),
+        "truncated": ("bool", ""),
+    },
+    "EffectResultView": {
+        "effectId": ("string", ""),
+        "evidenceRef": ("string", ""),
+        "evidenceSha256": ("string", ""),
+        "evidenceMediaType": ("string", ""),
+        "inlineBody": ("EffectResultBody", ""),
+        "inlineOmitted": ("bool", ""),
     },
     "Event": {
         "id": ("string", ""),
@@ -283,6 +307,10 @@ MESSAGES = {
         "interactionOpened": ("InteractionOpened", "payload"),
         "interactionResponded": ("InteractionResponded", "payload"),
         "streamEvidenceRecorded": ("StreamEvidenceRecorded", "payload"),
+        "streamToolRequested": ("StreamToolRequested", "payload"),
+        "streamToolSettled": ("StreamToolSettled", "payload"),
+        "outputDelivered": ("OutputDelivered", "payload"),
+        "outputBlocked": ("OutputBlocked", "payload"),
     },
     "EventEnvelope": {
         "execId": ("string", ""),
@@ -300,6 +328,10 @@ MESSAGES = {
         "subject": ("string", ""),
         "causalEventId": ("string", ""),
     },
+    "ExecutionCallBudget": {
+        "version": ("uint32", ""),
+        "limit": ("int64", ""),
+    },
     "ExecutionStarted": {
         "execId": ("string", ""),
         "execEpoch": ("uint64", ""),
@@ -307,6 +339,8 @@ MESSAGES = {
         "rootExecId": ("string", ""),
         "parentExecId": ("string", ""),
         "runId": ("string", ""),
+        "startSeq": ("uint64", ""),
+        "callBudget": ("ExecutionCallBudget", ""),
     },
     "InteractionOpened": {
         "interactionId": ("string", ""),
@@ -348,6 +382,20 @@ MESSAGES = {
         "supportedMandatoryKinds": ("[]string", ""),
         "guaranteeTier": ("string", ""),
         "requiredSemantics": ("[]string", ""),
+    },
+    "OutputBlocked": {
+        "runId": ("string", ""),
+        "attempt": ("uint32", ""),
+        "proposalId": ("string", ""),
+        "effectId": ("string", ""),
+        "reason": ("string", ""),
+        "labels": ("[]string", ""),
+    },
+    "OutputDelivered": {
+        "runId": ("string", ""),
+        "proposalId": ("string", ""),
+        "effectId": ("string", ""),
+        "paramsJson": ("bytes", ""),
     },
     "ParentRef": {
         "sessionId": ("string", ""),
@@ -449,6 +497,13 @@ MESSAGES = {
         "parent": ("ParentRef", ""),
         "deleteAt": ("Timestamp", ""),
         "timeZone": ("string", ""),
+        "hiddenFromList": ("bool", ""),
+    },
+    "SourceBinding": {
+        "eventSeq": ("uint64", ""),
+        "selector": ("string", ""),
+        "sourceSha256": ("string", ""),
+        "ruleVersion": ("uint32", ""),
     },
     "SourceVersion": {
         "sourceKind": ("string", ""),
@@ -466,21 +521,38 @@ MESSAGES = {
         "streamId": ("string", ""),
         "generation": ("uint64", ""),
         "terminalId": ("string", ""),
-        "generatedThrough": ("uint64", "_generated_through"),
-        "sentThrough": ("uint64", "_sent_through"),
-        "receivedThrough": ("uint64", "_received_through"),
-        "playedThrough": ("uint64", "_played_through"),
-        "possiblyPlayedThrough": ("uint64", "_possibly_played_through"),
+        "generatedThrough": ("uint64", ""),
+        "sentThrough": ("uint64", ""),
+        "receivedThrough": ("uint64", ""),
+        "playedThrough": ("uint64", ""),
+        "possiblyPlayedThrough": ("uint64", ""),
         "missingChunks": ("[]StreamSequenceRange", ""),
         "confirmedContentRef": ("string", ""),
+        "evidenceVersion": ("uint32", ""),
+        "playbackCapability": ("PlaybackCapability", ""),
+        "sampleRateHz": ("uint32", ""),
+        "endReason": ("string", ""),
+        "upperUnknown": ("bool", ""),
+        "confirmedSegments": ("[]ConfirmedStreamSegment", ""),
+        "hasReliableAlignment": ("bool", ""),
     },
     "StreamSequenceRange": {
         "fromSeq": ("uint64", ""),
         "throughSeq": ("uint64", ""),
     },
-    "SupersededFactRange": {
-        "fromSeq": ("uint64", ""),
-        "throughSeq": ("uint64", ""),
+    "StreamToolRequested": {
+        "streamId": ("string", ""),
+        "generation": ("uint64", ""),
+        "providerToolCallId": ("string", ""),
+        "toolName": ("string", ""),
+        "params": ("bytes", ""),
+        "provenance": ("Provenance", ""),
+    },
+    "StreamToolSettled": {
+        "streamId": ("string", ""),
+        "generation": ("uint64", ""),
+        "providerToolCallId": ("string", ""),
+        "disposition": ("StreamToolDisposition", ""),
     },
     "SummaryCheckpointInvalidated": {
         "summaryId": ("string", ""),
@@ -500,6 +572,10 @@ MESSAGES = {
     "SummaryCheckpointRecorded": {
         "summary": ("SummaryCheckpointMeta", ""),
     },
+    "SupersededFactRange": {
+        "fromSeq": ("uint64", ""),
+        "throughSeq": ("uint64", ""),
+    },
     "Text": {
         "text": ("string", ""),
     },
@@ -507,6 +583,8 @@ MESSAGES = {
         "callId": ("string", ""),
         "capability": ("string", ""),
         "argumentsJson": ("string", ""),
+        "sourceBinding": ("SourceBinding", ""),
+        "sourceBoundArgumentsJson": ("string", ""),
     },
     "ToolCallStarted": {
         "runId": ("string", ""),
@@ -515,6 +593,7 @@ MESSAGES = {
         "nodeId": ("string", ""),
         "deadline": ("Timestamp", ""),
         "readOnly": ("bool", ""),
+        "sourceBindingSha256": ("string", ""),
     },
     "ToolResult": {
         "runId": ("string", ""),
@@ -527,6 +606,7 @@ MESSAGES = {
         "cardAction": ("CardAction", ""),
         "backgrounded": ("Backgrounded", ""),
         "attested": ("bool", ""),
+        "directAnswerText": ("[]string", ""),
     },
     "UIContext": {
         "screen": ("string", ""),
@@ -544,9 +624,12 @@ MESSAGES = {
 }
 
 ENUMS = {
+    "CallTranscript.Playback": {"PLAYBACK_UNSPECIFIED": 0, "PLAYBACK_CONFIRMED": 1, "PLAYBACK_UNVERIFIED": 2},
     "CancelDisposition": {"CANCEL_DISPOSITION_UNSPECIFIED": 0, "CANCEL_DISPOSITION_NONE": 1, "CANCEL_DISPOSITION_CANCEL_REQUESTED": 2, "CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH": 3, "CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED": 4},
     "ExecutionControlKind": {"EXECUTION_CONTROL_KIND_UNSPECIFIED": 0, "EXECUTION_CONTROL_KIND_CONTINUE": 1, "EXECUTION_CONTROL_KIND_WAIT_EFFECTS": 2, "EXECUTION_CONTROL_KIND_WAIT_TIMER": 3, "EXECUTION_CONTROL_KIND_DONE": 4, "EXECUTION_CONTROL_KIND_FAIL": 5},
     "OutcomeKnowledge": {"OUTCOME_KNOWLEDGE_UNSPECIFIED": 0, "OUTCOME_KNOWLEDGE_PENDING": 1, "OUTCOME_KNOWLEDGE_SUCCEEDED": 2, "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED": 3, "OUTCOME_KNOWLEDGE_UNKNOWN": 4, "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW": 5},
+    "PlaybackCapability": {"PLAYBACK_CAPABILITY_UNSPECIFIED": 0, "PLAYBACK_CAPABILITY_NEGOTIATED_NO_ACK": 1, "PLAYBACK_CAPABILITY_CONFIRMED": 2},
     "Provenance": {"PROVENANCE_UNSPECIFIED": 0, "PROVENANCE_USER_DIRECT": 1, "PROVENANCE_USER_APPROVED_SCHEDULE": 2, "PROVENANCE_PLATFORM_SYSTEM": 3, "PROVENANCE_EXTERNAL_UNTRUSTED": 4, "PROVENANCE_OTHER_SPEAKER": 5, "PROVENANCE_MODEL_RELAY": 6},
     "Speaker": {"SPEAKER_UNSPECIFIED": 0, "SPEAKER_WEARER": 1, "SPEAKER_OTHER": 2},
+    "StreamToolDisposition": {"STREAM_TOOL_DISPOSITION_UNSPECIFIED": 0, "STREAM_TOOL_DISPOSITION_REJECTED_BY_MODERATION": 1, "STREAM_TOOL_DISPOSITION_INVALID_PARAMS": 2},
 }

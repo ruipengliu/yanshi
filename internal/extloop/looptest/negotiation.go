@@ -107,13 +107,18 @@ func runV2Decide(ctx context.Context, r *runner) (Status, string) {
 		return StatusFail, err.Error()
 	}
 	req := &v1.DecideRequest{
-		SessionId: legacy.GetSessionId(), ExecId: legacy.GetRunId(), BizVersion: "looptest", ExecEpoch: 1, FactsThrough: 4,
+		SessionId: legacy.GetSessionId(), ExecId: legacy.GetRunId(), BizVersion: "looptest", ExecEpoch: 1, FactsThrough: 5,
 		SupersededFacts: []*v1.SupersededFactRange{{FromSeq: 1, ThroughSeq: 3}},
 		StepToken:       legacy.GetStepToken(), AllowedModels: legacy.GetModels(),
 		OptionalMeta: map[string]string{"system": legacy.GetSystem(), "unknown_optional_field": "accepted", "end_user": "looptest-user"},
 		NewFacts: []*v1.Event{{
 			SessionId: legacy.GetSessionId(), Seq: 4, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{
 				RunId: legacy.GetRunId(), Input: model.TextBlocks("请回答。"),
+			}},
+		}, {
+			SessionId: legacy.GetSessionId(), Seq: 5, Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
+				ExecId: legacy.GetRunId(), ExecEpoch: 1, BizVersion: "looptest", StartSeq: 4,
+				CallBudget: &v1.ExecutionCallBudget{Version: 1, Limit: proto.Int64(0)},
 			}},
 		}},
 	}
