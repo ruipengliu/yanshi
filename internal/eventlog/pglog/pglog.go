@@ -13,6 +13,7 @@ import (
 	"yanshi/internal/outbox/pgoutbox"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 
@@ -220,9 +221,12 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 	if err != nil {
 		return nil, err
 	}
-	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v1.Event, error) {
-		var b []byte
-		if err := r.Scan(&b); err != nil {
+	// DriverBytes 借用当前行，必须在 Next 或 Close 前解码。仅返回由
+	// proto.Unmarshal 持有数据的事件，避免每行再复制整段序列化内容。
+	var b pgtype.DriverBytes
+	dest := []any{&b}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v1.Event, error) {
+		if err := r.Scan(dest...); err != nil {
 			return nil, err
 		}
 		e := &v1.Event{}
@@ -231,7 +235,6 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 		}
 		return e, nil
 	})
-	return out, err
 }
 
 func (l *Log) head(ctx context.Context, sessionID string) (uint64, error) {
