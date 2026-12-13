@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/commandconfig"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
 )
 

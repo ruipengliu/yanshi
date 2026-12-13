@@ -9,8 +9,8 @@ import (
 	"unicode/utf8"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/capability/capname"
-	"yanshi/internal/l1/memory"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/model"
 	"yanshi/internal/revocation"

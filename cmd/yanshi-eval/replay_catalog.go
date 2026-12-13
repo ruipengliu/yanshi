@@ -6,9 +6,9 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/askuser"
 	"yanshi/internal/agentview"
 	"yanshi/internal/capability"
-	"yanshi/internal/l1/askuser"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
 	"yanshi/internal/node"

@@ -10,11 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"yanshi/internal/agent/agentdef"
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/httpapi"
-	"yanshi/internal/l1/agentdef"
-	"yanshi/internal/l1/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/pg/pgtest"
 	"yanshi/internal/runtime"

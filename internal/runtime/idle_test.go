@@ -8,12 +8,12 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
-	"yanshi/internal/l1/agentdef"
 	kernelmemory "yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/model/echo"

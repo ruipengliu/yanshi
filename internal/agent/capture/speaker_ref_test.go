@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/l1/capture"
+	"yanshi/internal/agent/capture"
 	"yanshi/internal/model"
 )
 

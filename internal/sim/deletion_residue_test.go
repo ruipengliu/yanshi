@@ -6,7 +6,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/l1/memory"
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
 	"yanshi/internal/presence"

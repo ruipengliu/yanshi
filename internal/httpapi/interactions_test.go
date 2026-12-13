@@ -12,6 +12,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
@@ -20,7 +21,6 @@ import (
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
 	"yanshi/internal/jcs"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/moderation"
 	"yanshi/internal/policy"
 	"yanshi/internal/service"

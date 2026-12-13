@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/agent/agentdef"
 )
 
 func definition() *Def {

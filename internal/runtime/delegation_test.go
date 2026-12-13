@@ -8,8 +8,8 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/capability"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/session"
 )
 

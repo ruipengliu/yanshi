@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/service"
 	"yanshi/internal/session"

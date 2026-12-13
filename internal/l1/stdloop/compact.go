@@ -3,7 +3,7 @@ package stdloop
 import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/callhistory"
-	"yanshi/internal/l1/card"
+	"yanshi/internal/agent/card"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
 )

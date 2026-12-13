@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/janitor"
-	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/modelgw/modelstream"
 	"yanshi/internal/sandbox"

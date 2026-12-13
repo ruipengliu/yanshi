@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/callhistory"
 	"yanshi/internal/agentview"
-	"yanshi/internal/l1/callhistory"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
 )

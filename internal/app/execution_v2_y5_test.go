@@ -21,6 +21,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	adaptermcp "yanshi/internal/adapter/mcp"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
@@ -32,7 +33,6 @@ import (
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
 	"yanshi/internal/jcs"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"

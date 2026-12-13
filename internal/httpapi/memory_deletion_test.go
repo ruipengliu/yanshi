@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"yanshi/internal/l1/memory"
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/lifecycle"
 )
 

@@ -16,6 +16,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	v2 "yanshi/gen/yanshi/v2"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/clock"
@@ -23,7 +24,6 @@ import (
 	"yanshi/internal/extloop"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
 	"yanshi/internal/outbox"

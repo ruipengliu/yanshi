@@ -11,9 +11,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	v1 "yanshi/gen/yanshi/v1"
+	l1capture "yanshi/internal/agent/capture"
 	"yanshi/internal/capability"
 	"yanshi/internal/eventlog"
-	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
 	"yanshi/internal/session"

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"yanshi/internal/l1/memory"
+	"yanshi/internal/agent/memory"
 )
 
 var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

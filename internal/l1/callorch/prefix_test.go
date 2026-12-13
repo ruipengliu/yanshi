@@ -9,8 +9,8 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/call/callapi"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/realtime"

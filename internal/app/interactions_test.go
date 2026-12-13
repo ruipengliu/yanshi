@@ -16,6 +16,8 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/agentdef"
+	"yanshi/internal/agent/card"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/clock"
@@ -24,8 +26,6 @@ import (
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
 	"yanshi/internal/interaction"
-	"yanshi/internal/l1/agentdef"
-	"yanshi/internal/l1/card"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/outbox"

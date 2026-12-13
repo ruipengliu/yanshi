@@ -15,7 +15,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/l1/card"
+	"yanshi/internal/agent/card"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime"
 )

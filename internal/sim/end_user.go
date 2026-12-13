@@ -9,9 +9,9 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/consent"
 	"yanshi/internal/ids"
-	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"

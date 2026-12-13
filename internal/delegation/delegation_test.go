@@ -14,11 +14,11 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
 	"yanshi/internal/effect"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/model"
 	"yanshi/internal/policy"
 	"yanshi/internal/service"

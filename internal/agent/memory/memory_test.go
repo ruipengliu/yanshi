@@ -14,12 +14,12 @@ import (
 	"yanshi/internal/policy"
 	"yanshi/internal/revocation"
 
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/app/memorytest"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/ids"
-	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
 	kernelmemory "yanshi/internal/memory"
 	"yanshi/internal/model"

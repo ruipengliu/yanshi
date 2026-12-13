@@ -6,9 +6,9 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/capability"
 	"yanshi/internal/eventlog/memlog"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/outbox"
 	"yanshi/internal/outbox/memoutbox"

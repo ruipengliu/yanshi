@@ -14,6 +14,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	adaptercore "yanshi/internal/adapter/core"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
@@ -21,7 +22,6 @@ import (
 	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/jcs"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/outbox"
 	"yanshi/internal/service"
 	"yanshi/internal/session"

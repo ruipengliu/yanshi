@@ -11,11 +11,11 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
+	l1capture "yanshi/internal/agent/capture"
 	"yanshi/internal/agentview"
 	"yanshi/internal/capability"
 	"yanshi/internal/capture"
 	"yanshi/internal/clock"
-	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/policy"
 	"yanshi/internal/session"
 	"yanshi/internal/summary"

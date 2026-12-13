@@ -13,11 +13,11 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	v1 "yanshi/gen/yanshi/v1"
+	l1capture "yanshi/internal/agent/capture"
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
 	"yanshi/internal/ids"
-	l1capture "yanshi/internal/l1/capture"
 	"yanshi/internal/mcpcap"
 )
 

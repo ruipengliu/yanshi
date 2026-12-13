@@ -7,10 +7,10 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	l1 "yanshi/internal/agent/memory"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/consent"
-	l1 "yanshi/internal/l1/memory"
 	"yanshi/internal/memory"
 )
 

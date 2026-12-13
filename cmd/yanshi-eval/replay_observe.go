@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/l1/agentdef"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/replay"
 	"yanshi/internal/runtime"

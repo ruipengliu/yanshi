@@ -9,10 +9,10 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/agentdef"
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
-	"yanshi/internal/l1/agentdef"
-	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/revocation"

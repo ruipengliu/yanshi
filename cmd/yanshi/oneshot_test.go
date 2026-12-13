@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/auth"
 	"yanshi/internal/commandconfig"
 	"yanshi/internal/extloop"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/usage"
 )

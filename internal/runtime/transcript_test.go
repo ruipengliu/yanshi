@@ -8,7 +8,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/l1/callhistory"
+	"yanshi/internal/agent/callhistory"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
 )

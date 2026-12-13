@@ -36,7 +36,7 @@
 | 拍照 | 文件选择加 `capture`：手机上直接打开相机 |
 | 按住说话 | 按住 🎤 录音，在浏览器中编码为 16 kHz 的 WAV，松开后经服务端识别成文字、作为文字输入发出；这一轮完成时把回复合成语音播放，🔊 停止，再次按住说话时打断（[按住说话](speech.md)）。模型只看到文字。需要 `VOLC_SPEECH_API_KEY` |
 | 界面上下文 | 可选：随下一条消息附上界面与可见内容（`UIContext`） |
-| 卡片动作 | 点卡片上的按钮或列表项（`CardAction`，[卡片](../../internal/l1/card)） |
+| 卡片动作 | 点卡片上的按钮或列表项（`CardAction`，[卡片](../../internal/agent/card)） |
 | 通话 | 📞：经同一条 Connection 的 `CallStart` / `CallAudio`，上行 16 kHz、下行按到达顺序播放，说话时打断（[Call](speech.md)）。设备断开时通话在本地结束，停止采集与播放。需要 `VOLC_SPEECH_API_KEY`，且 AgentDef 配置了 `call`（`concierge`、`assistant`）；其余 Agent 被拒绝时提示可通话的 Agent |
 
 发送失败（被拒绝、超时、断线后结果未知）时：

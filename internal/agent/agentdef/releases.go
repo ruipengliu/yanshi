@@ -7,7 +7,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/l1/release"
+	"yanshi/internal/agent/release"
 )
 
 type Release = release.Release

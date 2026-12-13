@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/clock"
 	idgen "yanshi/internal/ids"
-	"yanshi/internal/l1/memory"
 	kernelmemory "yanshi/internal/memory"
 	"yanshi/internal/shard"
 )

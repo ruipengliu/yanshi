@@ -70,7 +70,7 @@ else await client.submitText(sessionId, typed);
     - 该调用派发给用户（`ToolCallStarted{node_id: "@user"}`）之后才算待回答，只出现在 AssistantMessage 中还不算。Worker 按顺序一次推进一个调用，模型同一轮返回"委托 + ask_user"时，提问要等委托结束才派发；在那之前服务端不接受对它的回答；
     - 在该调用出现 ToolResult 或 Run 结束时收起。
   - `questionOf` 从工具调用中解析问题。
-  - `Cards` 跟踪展示过的卡片（同一 `card_id` 只留最新版）与已执行的动作（`taken(callId, action)`）。`cardActionOf` 从事件中读出已执行的卡片动作：输入（`RunRequested`、`Steered`）中的，或 Run 等回答时作为回答、记在 `ToolResult.card_action` 中的（[卡片](../../internal/l1/card)）。Go SDK 中是 `nodesdk.CardOf`、`nodesdk.CardActionOf`。
+  - `Cards` 跟踪展示过的卡片（同一 `card_id` 只留最新版）与已执行的动作（`taken(callId, action)`）。`cardActionOf` 从事件中读出已执行的卡片动作：输入（`RunRequested`、`Steered`）中的，或 Run 等回答时作为回答、记在 `ToolResult.card_action` 中的（[卡片](../../internal/agent/card)）。Go SDK 中是 `nodesdk.CardOf`、`nodesdk.CardActionOf`。
   - `BackgroundCalls` 跟踪未了结的后台调用（ADR-0035，[设备 SDK](../../sdk/nodesdk)）：带 `backgrounded` 的 `ToolResult` 使调用转入后台；输入中的 `backgroundResult`（设备结果或到期）与 `BackgroundCancelled` 了结它。界面据此列出它们，`client.cancelBackground(sessionId, callId)` 取消（已了结时为 `conflict`）。`backgroundResultOf` 从 `RunRequested` 或 `Steered` 中读出后台调用的了结：它是平台送达的说明，不要渲染成用户的气泡。Go SDK 中是 `nodesdk.BackgroundCalls`、`nodesdk.BackgroundResultOf` 与 `Client.CancelBackground`。
   - `PendingTracker` 跟踪顶层 Session 及其进行中的委托（递归）里等待用户的提问与审批（[委托](../../internal/delegation)）。
     - 顶层 Session 的事件由应用喂给它。被跟踪的 Session 出现委托时，它经 Client 从头订阅子 Session；委托调用出现结果、或所在 Run 结束时，退订并收起其下的待处理项。

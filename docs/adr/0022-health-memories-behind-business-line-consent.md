@@ -4,7 +4,7 @@ status: 已修订（2026-11-19：按 EndUser 的单独同意；2026-11-29 方向
 
 # 健康信息作为单独的 Memory 类别，按业务线的单独同意开启
 
-> **分层修订（[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**。入口 A 的 `health` 类别、健康词表和工具描述属 L1。装配层注册该类别的同意要求、业务线开关和可选擦除处理。L0 按 `consent:<kind>` 检查权威单独同意，并维护撤回屏障。参见 [记忆兼容组件](../../internal/l1/memory/)。
+> **分层修订（[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**。入口 A 的 `health` 类别、健康词表和工具描述属 L1。装配层注册该类别的同意要求、业务线开关和可选擦除处理。L0 按 `consent:<kind>` 检查权威单独同意，并维护撤回屏障。参见 [记忆兼容组件](../../internal/agent/memory/)。
 
 Memory 增加 `health` 类别（过敏、饮食禁忌、慢性病与用药等）。业务线在配置中声明 `memory.health: true`，表示已在产品流程中取得用户对健康信息的单独同意；只有这样的业务线能写入该类别，召回与检索也只在开启时包含它。经 Grant 跨业务线读取时，还要求写入方业务线已开启。这修订了 ADR-0016 中"敏感个人信息不在任何类别中、平台拒绝写入"的约定。
 

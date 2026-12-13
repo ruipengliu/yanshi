@@ -19,7 +19,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"gopkg.in/yaml.v3"
 
-	"yanshi/internal/l1/release"
+	"yanshi/internal/agent/release"
 	"yanshi/internal/model"
 	"yanshi/internal/oneshotapi"
 )

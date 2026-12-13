@@ -5,9 +5,9 @@ import (
 	"errors"
 	"testing"
 
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/app/memorycompat"
 	"yanshi/internal/clock"
-	"yanshi/internal/l1/memory"
 	kernelmemory "yanshi/internal/memory"
 )
 

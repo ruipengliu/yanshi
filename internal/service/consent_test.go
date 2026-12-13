@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
-	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/revocation"
 	"yanshi/internal/service"

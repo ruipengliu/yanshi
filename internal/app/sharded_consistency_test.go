@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/app"
 	"yanshi/internal/app/memorytest"
 	"yanshi/internal/artifact"
@@ -23,7 +24,6 @@ import (
 	"yanshi/internal/inputindex/inputindextest"
 	"yanshi/internal/interaction"
 	"yanshi/internal/interaction/interactiontest"
-	"yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/lifecycle/lifecycletest"
 	"yanshi/internal/node"

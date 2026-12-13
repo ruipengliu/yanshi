@@ -6,10 +6,10 @@ import (
 	"strings"
 	"testing"
 
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/auth"
 	"yanshi/internal/clock"
 	"yanshi/internal/extloop"
-	"yanshi/internal/l1/agentdef"
 )
 
 func TestCheckLoopAgents(t *testing.T) {

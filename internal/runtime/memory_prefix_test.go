@@ -5,11 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/agent/agentdef"
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
-	"yanshi/internal/l1/agentdef"
-	"yanshi/internal/l1/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/policy"
 	"yanshi/internal/runtime"

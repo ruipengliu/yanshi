@@ -18,8 +18,8 @@ import (
 	"gopkg.in/yaml.v3"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/release"
 	"yanshi/internal/agentview"
-	"yanshi/internal/l1/release"
 )
 
 type Def struct {

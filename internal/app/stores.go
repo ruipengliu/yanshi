@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	v1 "yanshi/gen/yanshi/v1"
+	l1memory "yanshi/internal/agent/memory"
 	"yanshi/internal/artifact"
 	"yanshi/internal/artifact/pgartifact"
 	"yanshi/internal/clock"
@@ -24,7 +25,6 @@ import (
 	"yanshi/internal/inputindex/pginputindex"
 	"yanshi/internal/interaction"
 	"yanshi/internal/interaction/pginteraction"
-	l1memory "yanshi/internal/l1/memory"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/lifecycle/pglifecycle"
 	"yanshi/internal/memory"

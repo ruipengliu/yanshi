@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/consent"
 	"yanshi/internal/ids"
-	"yanshi/internal/l1/memory"
 	kernelmemory "yanshi/internal/memory"
 	"yanshi/internal/pg"
 	"yanshi/internal/pg/pgtest"

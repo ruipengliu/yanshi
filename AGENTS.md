@@ -40,13 +40,13 @@
 | 沙箱、工件 | `internal/sandbox`、`internal/artifact` | ADR-0008、0053、0011。沙箱内无受信组件，生产用 K8s + RuntimeClass。新 Provider 须过 `sandboxtest.RunProvider`，集成测试开关 `YANSHI_TEST_K8S`。工件按 Session 隔离，日志只放 `artifact://` 引用 |
 | 连接、端侧 SDK | `proto/yanshi/v1/node.proto`、`internal/channel`、`internal/feed`、[接入指南](docs/guides/sdk.md) | ADR-0024、0025、0059。请求走 `service`，建会话按幂等键派生 ID，`ask_user` 直达用户。改 `sdk/nodesdk`、`sdk/mobile` 或 `node.proto` 后跑 `make mobile` |
 | 控制台、故障注入 | `internal/webui/static/console`、`internal/model/script`、`internal/faults`、[操作指南](docs/guides/console.md) | 新增多端语义补 `scenarios.js`。故障注入与 `/v1/debug/*` 只在 `serve -faults` 装配（ADR-0033） |
-| 卡片、问答、语音、通话 | `internal/l1/card`、`internal/l1/askuser`、`internal/speech`、`internal/call`、`internal/realtime` | ADR-0032、0073、0076、0077。真实语音需 `VOLC_SPEECH_API_KEY`，Volc Go 集成测试另设 `YANSHI_TEST_VOLC=1` |
-| 可信片段、来源、检查点 | `internal/capture`、`internal/l1/capture`、`session.Provenance`、`internal/service/checkpoint.go` | ADR-0052、0075。覆盖 Retention、`speaker_ref` 和撤回 |
+| 卡片、问答、语音、通话 | `internal/agent/card`、`internal/agent/askuser`、`internal/speech`、`internal/call`、`internal/realtime` | ADR-0032、0073、0076、0077。真实语音需 `VOLC_SPEECH_API_KEY`，Volc Go 集成测试另设 `YANSHI_TEST_VOLC=1` |
+| 可信片段、来源、检查点 | `internal/capture`、`internal/agent/capture`、`session.Provenance`、`internal/service/checkpoint.go` | ADR-0052、0075。覆盖 Retention、`speaker_ref` 和撤回 |
 | 定时、出站、单次调用、档位、三方 | `internal/schedule`、`internal/outbox`、`internal/l1/oneshot`、`internal/usage`、`internal/adapter/a2a` | ADR-0045、0046、0047、0048、0078。核对 EndUser 注销屏障 |
 | 外部循环、模型 | `internal/extloop`、`internal/model`、`internal/modelgw`、[Python 适配](sdk/python/README.md) | ADR-0041、0062、0063、0078。已输出增量不在提供商层重试。外部循环契约改后同步 `internal/extloop/looptest` 并跑 `make looptest-adapters` |
 | 委托、判断、MCP | `internal/delegation`、`internal/decision`、`internal/mcpcap` | 委托权限取祖先交集（ADR-0031、0055、0058、0060）。判断只收紧，失败走默认（ADR-0030）。云端禁 stdio，未标只读默认需审批（ADR-0017、0061） |
-| 生命周期、Memory、授权 | `internal/lifecycle`、`internal/janitor`、`internal/l1/memory`、`internal/memory`、`internal/consent` | 新增 Session 数据存放点登记 `app.SessionData`，写入口用 `lifecycle.Recheck`，进模拟删除不变量（ADR-0015）。Memory 见 ADR-0022、0023、0038、0064 |
-| 灰度、审核、计量 | `internal/l1/agentdef`、`internal/l1/release`、`internal/agentview`、`internal/moderation`、`internal/usage` | ADR-0020、0021、0054、0019。读投影 `State.Agent`，发布前跑 `make eval EVAL_FLAGS="-sandbox docker -agent-version <版本>"` |
+| 生命周期、Memory、授权 | `internal/lifecycle`、`internal/janitor`、`internal/agent/memory`、`internal/memory`、`internal/consent` | 新增 Session 数据存放点登记 `app.SessionData`，写入口用 `lifecycle.Recheck`，进模拟删除不变量（ADR-0015）。Memory 见 ADR-0022、0023、0038、0064 |
+| 灰度、审核、计量 | `internal/agent/agentdef`、`internal/agent/release`、`internal/agentview`、`internal/moderation`、`internal/usage` | ADR-0020、0021、0054、0019。读投影 `State.Agent`，发布前跑 `make eval EVAL_FLAGS="-sandbox docker -agent-version <版本>"` |
 | 进程、部署 | `cmd/yanshi`、`internal/app`、[部署手册](docs/operations/deployment.md) | 保持全角色单进程可运行 |
 
 ## 不变量

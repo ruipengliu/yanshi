@@ -326,7 +326,7 @@ retention:
       delete_after_close: 168h
 ```
 
-按 AgentDef 覆盖使短期保留的 Session（如旁听，[旁听](../../internal/l1/capture)）与长期保留的 Session 并存于同一业务线：Janitor 先按每个覆盖查询该 AgentDef 的 Session，再以业务线的值查询其余 AgentDef 的（`lifecycle.Retention.Rules`）。按保留期删除的原因是 `retention`，此时 Session 写入的 Memory 保留（ADR-0052，[Memory](../adr/0016-memory-recall-as-event-and-category-grants.md)）。
+按 AgentDef 覆盖使短期保留的 Session（如旁听，[旁听](../../internal/agent/capture)）与长期保留的 Session 并存于同一业务线：Janitor 先按每个覆盖查询该 AgentDef 的 Session，再以业务线的值查询其余 AgentDef 的（`lifecycle.Retention.Rules`）。按保留期删除的原因是 `retention`，此时 Session 写入的 Memory 保留（ADR-0052，[Memory](../adr/0016-memory-recall-as-event-and-category-grants.md)）。
 
 由 Janitor 周期性地按 Session 索引扫描执行。平台不设默认值：保留多久是业务线的合规决策。
 

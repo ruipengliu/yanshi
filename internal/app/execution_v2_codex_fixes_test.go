@@ -14,6 +14,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
@@ -24,7 +25,6 @@ import (
 	"yanshi/internal/extloop"
 	"yanshi/internal/ids"
 	"yanshi/internal/jcs"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"

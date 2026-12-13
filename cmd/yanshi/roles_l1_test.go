@@ -14,6 +14,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/auth"
 	"yanshi/internal/clock"
@@ -21,7 +22,6 @@ import (
 	"yanshi/internal/extloop"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
-	"yanshi/internal/l1/agentdef"
 	"yanshi/internal/l1/bridge"
 	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/model"
