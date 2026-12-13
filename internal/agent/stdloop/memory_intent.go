@@ -42,22 +42,31 @@ func memoryIntent(step decisionstep.Step, req *model.Request) memoryPolicy {
 		p.inspect(src.Text)
 	}
 	// 仅初始输入决定整轮工具列表。中途插话仍能否决写入，但不改已发出的请求前缀。
-	// 重答副本可以延续拒绝，不能成为新的保存请求或绑定来源。
-	for _, e := range step.Request.GetNewFacts() {
-		run := e.GetRunRequested()
-		if run == nil || step.SourceRunID == "" || run.GetRunId() != step.SourceRunID ||
-			e.GetSeq() > step.Request.GetFactsThrough() || (!p.declined && run.GetRedoOf() == "") {
-			continue
-		}
+	// 重答副本和已经压缩的原文只能延续拒绝，不能成为新的保存请求或绑定来源。
+	if run := initialRequest(step); run != nil && (p.declined || run.GetRedoOf() != "" || step.CompactedRequest != nil) {
 		var initial memoryPolicy
 		for _, block := range run.GetInput() {
 			initial.inspect(block.GetText().GetText())
 		}
 		p.hideSave = initial.declined
 		p.declined = p.declined || initial.declined
-		break
 	}
 	return p
+}
+
+func initialRequest(step decisionstep.Step) *v1.RunRequested {
+	if step.SourceRunID == "" {
+		return nil
+	}
+	if step.CompactedRequest.GetRunId() == step.SourceRunID {
+		return step.CompactedRequest
+	}
+	for _, e := range step.Request.GetNewFacts() {
+		if run := e.GetRunRequested(); run.GetRunId() == step.SourceRunID && e.GetSeq() <= step.Request.GetFactsThrough() {
+			return run
+		}
+	}
+	return nil
 }
 
 func (p memoryPolicy) modelRequest(req *model.Request) *model.Request {

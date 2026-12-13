@@ -110,6 +110,9 @@ func buildExecutionStep(st, view *session.State, r *session.Run, def *agentview.
 		Compaction: view.Compaction, CompactedAt: view.CompactedAt, SourceRunID: r.ID,
 		Recall: r.Recall, BusinessLine: view.Created.GetBusinessLine(),
 	}
+	if r.RequestedSeq > 0 && r.RequestedSeq <= view.Compaction.GetThroughSeq() {
+		step.CompactedRequest = r.Request
+	}
 	if parent := view.Created.GetParent(); parent != nil {
 		step.DelegatedInputID = session.DelegatedInputID(parent.GetCallId())
 	}
