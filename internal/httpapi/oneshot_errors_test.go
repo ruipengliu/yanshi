@@ -15,11 +15,11 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/oneshot"
 	"yanshi/internal/app"
 	"yanshi/internal/auth"
 	"yanshi/internal/clock"
 	"yanshi/internal/faults"
-	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/model/operation"

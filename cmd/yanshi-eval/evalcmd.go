@@ -24,9 +24,9 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
+	"yanshi/internal/agent/oneshot"
 	"yanshi/internal/artifact/fsblob"
 	"yanshi/internal/eval"
-	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/model"
 	"yanshi/internal/model/codex"
 	"yanshi/internal/realtime/volc"

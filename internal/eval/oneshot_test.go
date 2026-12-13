@@ -8,7 +8,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
-	"yanshi/internal/l1/oneshot"
+	"yanshi/internal/agent/oneshot"
 	"yanshi/internal/model"
 )
 

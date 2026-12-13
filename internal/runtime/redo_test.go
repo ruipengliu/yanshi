@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/stdloop"
 	"yanshi/internal/agentview"
-	"yanshi/internal/l1/stdloop"
 	"yanshi/internal/model"
 	"yanshi/internal/session"
 )

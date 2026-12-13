@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/l1/stdloop"
+	"yanshi/internal/agent/stdloop"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
 	"yanshi/sdk/go/orchestrator"

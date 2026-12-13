@@ -11,8 +11,8 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
-	"yanshi/internal/l1/bridge"
-	"yanshi/internal/l1/stdloop"
+	"yanshi/internal/agent/bridge"
+	"yanshi/internal/agent/stdloop"
 	"yanshi/internal/model/openaicompat"
 	"yanshi/internal/runtime/decisionstep"
 	"yanshi/sdk/go/orchestrator"

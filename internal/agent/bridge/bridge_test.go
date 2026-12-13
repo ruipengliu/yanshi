@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/l1/bridge"
+	"yanshi/internal/agent/bridge"
 	"yanshi/internal/model"
 	"yanshi/sdk/go/orchestrator"
 )

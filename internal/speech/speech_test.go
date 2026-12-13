@@ -12,10 +12,10 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
+	"yanshi/internal/agent/readaloud"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
-	"yanshi/internal/l1/readaloud"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"

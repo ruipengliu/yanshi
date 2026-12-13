@@ -9,10 +9,10 @@ import (
 	"testing"
 
 	"yanshi/internal/agent/agentdef"
+	"yanshi/internal/agent/oneshot"
 	"yanshi/internal/auth"
 	"yanshi/internal/commandconfig"
 	"yanshi/internal/extloop"
-	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/usage"
 )
 

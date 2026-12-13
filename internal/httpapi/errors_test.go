@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"yanshi/internal/agent/memory"
+	"yanshi/internal/agent/oneshot"
 	"yanshi/internal/artifact"
-	"yanshi/internal/l1/oneshot"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/moderation"

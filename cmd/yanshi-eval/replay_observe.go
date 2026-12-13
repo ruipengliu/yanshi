@@ -15,7 +15,7 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
-	"yanshi/internal/l1/stdloop"
+	"yanshi/internal/agent/stdloop"
 	"yanshi/internal/replay"
 	"yanshi/internal/runtime"
 	"yanshi/internal/session"

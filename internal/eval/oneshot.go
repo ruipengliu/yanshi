@@ -7,8 +7,8 @@ import (
 	"reflect"
 	"strings"
 
+	"yanshi/internal/agent/oneshot"
 	"yanshi/internal/auth"
-	"yanshi/internal/l1/oneshot"
 )
 
 // 显式限定无 Session 的用例字段，防止把 Session 操作或断言静默忽略后误报通过。
