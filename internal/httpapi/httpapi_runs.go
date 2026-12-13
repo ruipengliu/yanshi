@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -146,7 +147,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 审批记录的决定者取自令牌，而不是请求中自报的值。
-	if p := principal(r); !p.Unrestricted || req.By == "" {
+	if p := principal(r); !p.Unrestricted || req.By == "" || strings.HasPrefix(req.By, "end_user:") {
 		req.By = actor(p)
 	}
 	if err := s.Service.Decide(owned(r), r.PathValue("id"), r.PathValue("call"), *req.Approve, req.By); err != nil {

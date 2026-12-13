@@ -246,7 +246,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 		"InputRef":       {"ID", "RunID", "Steered", "Answered"},
 		"ActiveCall":     {"ID", "DeviceID", "StartedAt", "streamID"},
 		"Execution":      {"ExecID", "RootExecID", "BizVersion", "SourceRunID", "ExecEpoch", "StateRev", "ConsumedSeq", "StartSeq", "ExactSnapshot", "ExactSnapshotRef", "BizStateVersion", "Active", "Status", "ControlKind", "WaitEffectIDs", "EffectIDs", "ResumeAt", "FailureCode"},
-		"EffectTrack":    {"OutcomeKnowledge", "CancelDisposition", "OutcomeSeq"},
+		"EffectTrack":    {"Approval", "Decision", "OutcomeKnowledge", "CancelDisposition", "OutcomeSeq"},
 	}
 	for _, v := range []any{session.State{}, session.RunSummary{}, session.Run{}, session.Call{}, session.Approval{}, session.InputRef{}, session.ActiveCall{}, session.BackgroundCall{}, session.Schedule{}, session.Execution{}, session.EffectTrack{}} {
 		typ := reflect.TypeOf(v)

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"yanshi/internal/capability/capname"
@@ -190,6 +192,24 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 		runs = append(runs, runView{RunID: run.ID, Status: run.Status.String(), Attempt: run.Attempt, Turns: run.Turns,
 			Waiting: s.waiting(r, st.Created.GetEndUser(), run), WaitingAll: s.waitingAll(r, st.Created.GetEndUser(), run),
 			FromBackground: run.FromBackground})
+	}
+	if r := st.Active(); r != nil && st.Closed == nil {
+		var pending []*waitingView
+		for _, tr := range st.EffectStates {
+			if a := tr.Approval; a != nil && a.RunId == r.ID {
+				pending = append(pending, &waitingView{Kind: "approval", CallID: a.CallId, Summary: a.Summary, Deadline: a.Deadline.AsTime()})
+			}
+		}
+		slices.SortFunc(pending, func(a, b *waitingView) int { return strings.Compare(a.CallID, b.CallID) })
+		if len(pending) > 0 {
+			for i := range runs {
+				if runs[i].RunID == r.ID {
+					runs[i].Waiting = pending[0]
+					runs[i].WaitingAll = pending
+					break
+				}
+			}
+		}
 	}
 	background := []backgroundView{}
 	for _, b := range st.OpenBackground() {

@@ -307,6 +307,14 @@ func (s *State) apply(e *v1.Event) error {
 
 	case *v1.Event_ApprovalRequested:
 		m := p.ApprovalRequested
+		if tr, ok := s.EffectStates[m.GetCallId()]; ok {
+			if tr.Approval != nil || tr.Decision != nil || s.DispatchedEffects[m.CallId] || tr.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_NONE || !m.Deadline.IsValid() {
+				return fmt.Errorf("invalid effect approval request")
+			}
+			tr.Approval = m
+			s.setEffectTrack(m.CallId, tr)
+			break
+		}
 		r, err := s.fencedRun(m.GetRunId(), m.GetAttempt())
 		if err != nil {
 			return err
@@ -319,6 +327,18 @@ func (s *State) apply(e *v1.Event) error {
 
 	case *v1.Event_ApprovalDecided:
 		m := p.ApprovalDecided
+		if tr, ok := s.EffectStates[m.GetCallId()]; ok {
+			if tr.Approval == nil || tr.Approval.RunId != m.RunId || tr.Decision != nil {
+				return fmt.Errorf("invalid effect decision")
+			}
+			tr.Decision = m
+			tr.Approval = nil
+			s.setEffectTrack(m.CallId, tr)
+			if r := s.Active(); r != nil && r.ID == m.RunId {
+				r.Resume = true
+			}
+			break
+		}
 		r, err := s.activeRun(m.GetRunId())
 		if err != nil {
 			return err

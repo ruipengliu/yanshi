@@ -88,6 +88,8 @@ message EffectStateSnapshot {
   OutcomeKnowledge outcome_knowledge = 2;
   CancelDisposition cancel_disposition = 3;
   uint64 outcome_seq = 4;
+  ApprovalRequested approval = 5;
+  ApprovalDecided decision = 6;
 }
 
 message BackgroundCallSnapshot {

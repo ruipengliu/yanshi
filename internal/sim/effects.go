@@ -218,11 +218,11 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 			if row.ApprovalProofID != proof.ID || proof != e.proof || in.Key != key {
 				return nil, fmt.Errorf("invariant: first dispatch changed the approval or effect identity")
 			}
-			events, err := w.log.Read(ctx, sid, e.accepted.AcceptedSeq, 1)
+			events, err := w.log.Read(ctx, sid, e.accepted.AcceptedSeq, 2)
 			if err != nil {
 				return nil, err
 			}
-			if len(events) != 1 || events[0].GetEffectDispatched().GetEffectId() != row.EffectID {
+			if len(events) != 2 || events[0].GetApprovalRequested().GetCallId() != row.EffectID || events[1].GetEffectDispatched().GetEffectId() != row.EffectID {
 				return nil, fmt.Errorf("invariant: effect %s sent before dispatch commit", row.EffectID)
 			}
 			e.calls++

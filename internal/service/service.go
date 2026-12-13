@@ -1001,6 +1001,12 @@ func (s *Service) Decide(ctx context.Context, sessionID, callID string, approved
 	if err != nil {
 		return err
 	}
+	if _, ok := st.EffectStates[callID]; ok {
+		if by != "end_user:"+st.Created.GetEndUser() {
+			return ErrInvalid
+		}
+		return s.decideEffect(ctx, sessionID, callID, approved, by)
+	}
 	return gone(sessionID, s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
 		a := st.Active()
 		var call *session.Call

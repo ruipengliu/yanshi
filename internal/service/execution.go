@@ -898,8 +898,19 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 	if err != nil {
 		return session.Decision{}, err
 	}
+	var approvalEvents []*v1.Event
 	for _, row := range rows {
-		if _, err := stores.Effects.Create(ctx, row); err != nil {
+		created, err := stores.Effects.Create(ctx, row)
+		if err == nil && created.DispatchStage == effect.AwaitingApproval && created.SafetyProjectionProto != "" {
+			var summary string
+			summary, err = approvalSummary(created)
+			runID := exec.SourceRunID
+			if runID == "" {
+				runID = exec.ExecID
+			}
+			approvalEvents = append(approvalEvents, &v1.Event{Payload: &v1.Event_ApprovalRequested{ApprovalRequested: &v1.ApprovalRequested{CallId: created.EffectID, RunId: runID, Summary: summary, Deadline: timestamppb.New(created.CreatedAt.Add(time.Hour))}}})
+		}
+		if err != nil {
 			return session.Decision{}, err
 		}
 	}
@@ -939,7 +950,7 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 	kind := accepted.GetControlKind()
 	wake := len(rows) > 0 || kind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE ||
 		kind == v1.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER
-	return session.Decision{Events: append([]*v1.Event{event}, summaryEvents...), Wake: wake}, nil
+	return session.Decision{Events: append(append([]*v1.Event{event}, summaryEvents...), approvalEvents...), Wake: wake}, nil
 }
 
 func recordProposalControl(accepted *v1.ProposalAccepted, control *v1.WaitOrDone, mapping map[string]string, existing map[string]session.EffectTrack) error {

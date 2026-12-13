@@ -25,9 +25,11 @@ import (
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
 	"yanshi/internal/capability"
+	"yanshi/internal/channel"
 	"yanshi/internal/clock"
 	"yanshi/internal/effect"
 	"yanshi/internal/extloop"
+	"yanshi/internal/httpapi"
 	"yanshi/internal/ids"
 	"yanshi/internal/jcs"
 	"yanshi/internal/l1/agentdef"
@@ -1082,4 +1084,129 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 			t.Fatalf("expected MCP effect Succeeded via remote adapter, got %+v", row)
 		}
 	})
+}
+
+type approvalUser struct{}
+
+func (approvalUser) Verify(string) (auth.Principal, error) {
+	return auth.Principal{BusinessLine: "biz", EndUser: "user"}, nil
+}
+
+func TestPublicEffectApproval(t *testing.T) {
+	for _, pg := range []bool{false, true} {
+		for _, approve := range []bool{false, true} {
+			t.Run(fmt.Sprintf("pg=%v/approve=%v", pg, approve), func(t *testing.T) {
+				clk := clock.NewFake(time.Unix(1700000000, 0))
+				keys, err := auth.NewKernelKeyring(clk, time.Hour)
+				executionMust(t, err)
+				executionMust(t, keys.GenerateKey(auth.PurposeApprovalProof, "biz", "approval-1"))
+				executionMust(t, keys.GenerateKey(auth.PurposeStepToken, "biz", "step-1"))
+
+				agents, err := agentdef.NewRegistry(&agentdef.Def{
+					Name: "companion", Version: "1",
+					Loop:         &agentdef.LoopRef{Server: "main"},
+					Capabilities: []string{"transfer"},
+					Context:      agentdef.Context{Scope: agentdef.ScopeRun},
+				})
+				executionMust(t, err)
+
+				var dispatched atomic.Int32
+				highRiskCap := capability.Func{
+					S: capability.Spec{Name: "transfer", Risk: v1.Risk_RISK_HIGH},
+					Fn: func(_ context.Context, _ capability.Invocation) ([]*v1.ContentBlock, error) {
+						dispatched.Add(1)
+						return model.TextBlocks("transferred"), nil
+					},
+				}
+
+				stores := app.Memory(clk)
+				if pg {
+					pool, n := pgtest.FreshDatabase(t)
+					stores = app.Postgres(pool, n, clk)
+				}
+				core := app.NewCore(stores, app.Options{
+					Clock: clk, IDs: ids.Sequential, KernelKeys: keys, Agents: agents,
+					Blobs: artifact.NewMemBlobs(), Local: []capability.Capability{highRiskCap},
+				})
+
+				sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "companion"})
+				executionMust(t, err)
+				sub, err := core.Service.Submit(t.Context(), sid, model.TextBlocks("send $100"))
+				executionMust(t, err)
+				st0, err := core.Service.Load(t.Context(), sid)
+				executionMust(t, err)
+				executionMust(t, core.Store.Commit(t.Context(), st0, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+					ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.RunID, BizVersion: "1", ExecEpoch: 1, RunId: sub.RunID, StartSeq: st0.Seq},
+				}}))
+
+				def, err := agents.Get(st0.Agent)
+				executionMust(t, err)
+				caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, agents, st0, def.View(), core.Service.CurrentCapabilityScope)
+				executionMust(t, err)
+				var transferVer string
+				for _, cp := range caps {
+					if cp.GetCapabilityId() == "transfer" {
+						transferVer = cp.GetCapabilityVersion()
+					}
+				}
+				if transferVer == "" {
+					t.Fatalf("missing transfer capability in %+v", caps)
+				}
+				intent := makeBoundIntent(t, "eff-high", v1.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", transferVer, "bank", "acct-dst", map[string]any{"amount": "100"})
+				intent.SourceDependencies = []*v1.SourceVersion{{SourceKind: "starnook.memory", SourceId: "mem-auth", SourceEpoch: 2}}
+				prop, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
+					ProposalId: "prop-high", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
+					Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+					Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+					Intents: []*v1.EffectIntent{intent},
+				}, nil)
+				executionMust(t, err)
+				effID := prop.GetEffectIdsByIntent()["eff-high"]
+
+				api := (&httpapi.Server{Service: core.Service, Auth: approvalUser{}}).Handler()
+				request := func(method, path, body string) *httptest.ResponseRecorder {
+					w := httptest.NewRecorder()
+					r := httptest.NewRequest(method, "/v1/sessions/"+sid+path, strings.NewReader(body))
+					r.Header.Set("Authorization", "Bearer test")
+					r.Header.Set("Content-Type", "application/json")
+					api.ServeHTTP(w, r)
+					return w
+				}
+				before := request("GET", "", "")
+				ch := channel.Handler{Service: core.Service}
+				decide := func(allow bool) *v1.ClientError {
+					return ch.Request(t.Context(), channel.Identity{BusinessLine: "biz", EndUser: "user", DeviceID: "phone"}, &v1.ClientRequest{Op: &v1.ClientRequest_Decide{Decide: &v1.DecideApproval{SessionId: sid, CallId: effID, Approve: allow}}}).Error
+				}
+				if pg {
+					if e := decide(approve); e != nil {
+						t.Fatal(e)
+					}
+				}
+				for range 2 {
+					w := request("POST", "/approvals/"+effID, fmt.Sprintf(`{"approve":%v,"by":"spoof"}`, approve))
+					if w.Code != 204 {
+						t.Fatalf("decision %d %s", w.Code, w.Body)
+					}
+				}
+				if e := decide(approve); e != nil {
+					t.Fatal(e)
+				}
+				if e := decide(!approve); e == nil {
+					t.Fatal("accepted conflicting decision")
+				}
+				if !strings.Contains(before.Body.String(), effID) || !strings.Contains(before.Body.String(), "acct-dst") || strings.Contains(request("GET", "", "").Body.String(), effID) {
+					t.Fatal("pending approval did not converge")
+				}
+				st, err := core.Service.Load(t.Context(), sid)
+				executionMust(t, err)
+				_, err = core.DispatchPendingEffect(t.Context(), st, sub.RunID, sub.RunID, 1)
+				executionMust(t, err)
+				row, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effID})
+				executionMust(t, err)
+				if approve && (row.ApprovalApprover != "end_user:user" || dispatched.Load() != 1) || !approve && (dispatched.Load() != 0 || row.CancelDisposition != effect.CancelledBeforeDispatch) {
+					t.Fatal("wrong approval result")
+				}
+			})
+		}
+	}
 }

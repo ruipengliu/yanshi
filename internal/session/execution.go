@@ -86,6 +86,8 @@ func (e *Execution) ReadyToResume(st *State, now time.Time) (ready bool, parkUnt
 }
 
 type EffectTrack struct {
+	Approval          *v1.ApprovalRequested
+	Decision          *v1.ApprovalDecided
 	OutcomeKnowledge  v1.OutcomeKnowledge
 	CancelDisposition v1.CancelDisposition
 	OutcomeSeq        uint64
@@ -158,7 +160,7 @@ func (s *State) applyExecution(e *v1.Event) error {
 		if s.DispatchedEffects[id] {
 			track.CancelDisposition = v1.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED
 		} else {
-			track = EffectTrack{
+			track = EffectTrack{Decision: track.Decision,
 				OutcomeKnowledge:  v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
 				CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH,
 				OutcomeSeq:        e.GetSeq(),

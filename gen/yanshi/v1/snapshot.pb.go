@@ -538,6 +538,8 @@ type EffectStateSnapshot struct {
 	OutcomeKnowledge  OutcomeKnowledge       `protobuf:"varint,2,opt,name=outcome_knowledge,json=outcomeKnowledge,proto3,enum=yanshi.v1.OutcomeKnowledge" json:"outcome_knowledge,omitempty"`
 	CancelDisposition CancelDisposition      `protobuf:"varint,3,opt,name=cancel_disposition,json=cancelDisposition,proto3,enum=yanshi.v1.CancelDisposition" json:"cancel_disposition,omitempty"`
 	OutcomeSeq        uint64                 `protobuf:"varint,4,opt,name=outcome_seq,json=outcomeSeq,proto3" json:"outcome_seq,omitempty"`
+	Approval          *ApprovalRequested     `protobuf:"bytes,5,opt,name=approval,proto3" json:"approval,omitempty"`
+	Decision          *ApprovalDecided       `protobuf:"bytes,6,opt,name=decision,proto3" json:"decision,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -598,6 +600,20 @@ func (x *EffectStateSnapshot) GetOutcomeSeq() uint64 {
 		return x.OutcomeSeq
 	}
 	return 0
+}
+
+func (x *EffectStateSnapshot) GetApproval() *ApprovalRequested {
+	if x != nil {
+		return x.Approval
+	}
+	return nil
+}
+
+func (x *EffectStateSnapshot) GetDecision() *ApprovalDecided {
+	if x != nil {
+		return x.Decision
+	}
+	return nil
 }
 
 type BackgroundCallSnapshot struct {
@@ -1480,13 +1496,15 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\rsource_run_id\x18\x10 \x01(\tR\vsourceRunId\x12\x1b\n" +
 	"\tstart_seq\x18\x11 \x01(\x04R\bstartSeq\x12\x1d\n" +
 	"\n" +
-	"effect_ids\x18\x12 \x03(\tR\teffectIds\"\xea\x01\n" +
+	"effect_ids\x18\x12 \x03(\tR\teffectIds\"\xdc\x02\n" +
 	"\x13EffectStateSnapshot\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12H\n" +
 	"\x11outcome_knowledge\x18\x02 \x01(\x0e2\x1b.yanshi.v1.OutcomeKnowledgeR\x10outcomeKnowledge\x12K\n" +
 	"\x12cancel_disposition\x18\x03 \x01(\x0e2\x1c.yanshi.v1.CancelDispositionR\x11cancelDisposition\x12\x1f\n" +
 	"\voutcome_seq\x18\x04 \x01(\x04R\n" +
-	"outcomeSeq\"\xb9\x01\n" +
+	"outcomeSeq\x128\n" +
+	"\bapproval\x18\x05 \x01(\v2\x1c.yanshi.v1.ApprovalRequestedR\bapproval\x126\n" +
+	"\bdecision\x18\x06 \x01(\v2\x1a.yanshi.v1.ApprovalDecidedR\bdecision\"\xb9\x01\n" +
 	"\x16BackgroundCallSnapshot\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x15\n" +
 	"\x06run_id\x18\x02 \x01(\tR\x05runId\x12\x17\n" +
@@ -1609,10 +1627,12 @@ var file_yanshi_v1_snapshot_proto_goTypes = []any{
 	(*timestamppb.Timestamp)(nil),  // 21: google.protobuf.Timestamp
 	(OutcomeKnowledge)(0),          // 22: yanshi.v1.OutcomeKnowledge
 	(CancelDisposition)(0),         // 23: yanshi.v1.CancelDisposition
-	(*RecalledMemory)(nil),         // 24: yanshi.v1.RecalledMemory
-	(*RunRequested)(nil),           // 25: yanshi.v1.RunRequested
-	(*ToolCall)(nil),               // 26: yanshi.v1.ToolCall
-	(*ScheduleCreated)(nil),        // 27: yanshi.v1.ScheduleCreated
+	(*ApprovalRequested)(nil),      // 24: yanshi.v1.ApprovalRequested
+	(*ApprovalDecided)(nil),        // 25: yanshi.v1.ApprovalDecided
+	(*RecalledMemory)(nil),         // 26: yanshi.v1.RecalledMemory
+	(*RunRequested)(nil),           // 27: yanshi.v1.RunRequested
+	(*ToolCall)(nil),               // 28: yanshi.v1.ToolCall
+	(*ScheduleCreated)(nil),        // 29: yanshi.v1.ScheduleCreated
 }
 var file_yanshi_v1_snapshot_proto_depIdxs = []int32{
 	14, // 0: yanshi.v1.SessionSnapshot.created:type_name -> yanshi.v1.SessionCreated
@@ -1637,31 +1657,33 @@ var file_yanshi_v1_snapshot_proto_depIdxs = []int32{
 	21, // 19: yanshi.v1.ExecutionSnapshot.resume_at:type_name -> google.protobuf.Timestamp
 	22, // 20: yanshi.v1.EffectStateSnapshot.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
 	23, // 21: yanshi.v1.EffectStateSnapshot.cancel_disposition:type_name -> yanshi.v1.CancelDisposition
-	21, // 22: yanshi.v1.BackgroundCallSnapshot.deadline:type_name -> google.protobuf.Timestamp
-	21, // 23: yanshi.v1.PastRunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
-	21, // 24: yanshi.v1.ActiveCallSnapshot.started_at:type_name -> google.protobuf.Timestamp
-	17, // 25: yanshi.v1.ActiveCallSnapshot.pending_tool_requests:type_name -> yanshi.v1.Event
-	21, // 26: yanshi.v1.RunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
-	24, // 27: yanshi.v1.RunSnapshot.recall:type_name -> yanshi.v1.RecalledMemory
-	9,  // 28: yanshi.v1.RunSnapshot.calls:type_name -> yanshi.v1.CallSnapshot
-	21, // 29: yanshi.v1.RunSnapshot.suspended_until:type_name -> google.protobuf.Timestamp
-	13, // 30: yanshi.v1.RunSnapshot.decisions:type_name -> yanshi.v1.RunSnapshot.DecisionsEntry
-	25, // 31: yanshi.v1.RunSnapshot.request:type_name -> yanshi.v1.RunRequested
-	21, // 32: yanshi.v1.RunSnapshot.moderation_wait_since:type_name -> google.protobuf.Timestamp
-	26, // 33: yanshi.v1.CallSnapshot.call:type_name -> yanshi.v1.ToolCall
-	21, // 34: yanshi.v1.CallSnapshot.deadline:type_name -> google.protobuf.Timestamp
-	10, // 35: yanshi.v1.CallSnapshot.approval:type_name -> yanshi.v1.ApprovalSnapshot
-	21, // 36: yanshi.v1.CallSnapshot.dispatched_at:type_name -> google.protobuf.Timestamp
-	21, // 37: yanshi.v1.ApprovalSnapshot.deadline:type_name -> google.protobuf.Timestamp
-	27, // 38: yanshi.v1.ScheduleSnapshot.created:type_name -> yanshi.v1.ScheduleCreated
-	21, // 39: yanshi.v1.ScheduleSnapshot.last:type_name -> google.protobuf.Timestamp
-	21, // 40: yanshi.v1.ScheduleSnapshot.next_due:type_name -> google.protobuf.Timestamp
-	19, // 41: yanshi.v1.ScheduleSnapshot.envelope:type_name -> yanshi.v1.EventEnvelope
-	42, // [42:42] is the sub-list for method output_type
-	42, // [42:42] is the sub-list for method input_type
-	42, // [42:42] is the sub-list for extension type_name
-	42, // [42:42] is the sub-list for extension extendee
-	0,  // [0:42] is the sub-list for field type_name
+	24, // 22: yanshi.v1.EffectStateSnapshot.approval:type_name -> yanshi.v1.ApprovalRequested
+	25, // 23: yanshi.v1.EffectStateSnapshot.decision:type_name -> yanshi.v1.ApprovalDecided
+	21, // 24: yanshi.v1.BackgroundCallSnapshot.deadline:type_name -> google.protobuf.Timestamp
+	21, // 25: yanshi.v1.PastRunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
+	21, // 26: yanshi.v1.ActiveCallSnapshot.started_at:type_name -> google.protobuf.Timestamp
+	17, // 27: yanshi.v1.ActiveCallSnapshot.pending_tool_requests:type_name -> yanshi.v1.Event
+	21, // 28: yanshi.v1.RunSnapshot.requested_at:type_name -> google.protobuf.Timestamp
+	26, // 29: yanshi.v1.RunSnapshot.recall:type_name -> yanshi.v1.RecalledMemory
+	9,  // 30: yanshi.v1.RunSnapshot.calls:type_name -> yanshi.v1.CallSnapshot
+	21, // 31: yanshi.v1.RunSnapshot.suspended_until:type_name -> google.protobuf.Timestamp
+	13, // 32: yanshi.v1.RunSnapshot.decisions:type_name -> yanshi.v1.RunSnapshot.DecisionsEntry
+	27, // 33: yanshi.v1.RunSnapshot.request:type_name -> yanshi.v1.RunRequested
+	21, // 34: yanshi.v1.RunSnapshot.moderation_wait_since:type_name -> google.protobuf.Timestamp
+	28, // 35: yanshi.v1.CallSnapshot.call:type_name -> yanshi.v1.ToolCall
+	21, // 36: yanshi.v1.CallSnapshot.deadline:type_name -> google.protobuf.Timestamp
+	10, // 37: yanshi.v1.CallSnapshot.approval:type_name -> yanshi.v1.ApprovalSnapshot
+	21, // 38: yanshi.v1.CallSnapshot.dispatched_at:type_name -> google.protobuf.Timestamp
+	21, // 39: yanshi.v1.ApprovalSnapshot.deadline:type_name -> google.protobuf.Timestamp
+	29, // 40: yanshi.v1.ScheduleSnapshot.created:type_name -> yanshi.v1.ScheduleCreated
+	21, // 41: yanshi.v1.ScheduleSnapshot.last:type_name -> google.protobuf.Timestamp
+	21, // 42: yanshi.v1.ScheduleSnapshot.next_due:type_name -> google.protobuf.Timestamp
+	19, // 43: yanshi.v1.ScheduleSnapshot.envelope:type_name -> yanshi.v1.EventEnvelope
+	44, // [44:44] is the sub-list for method output_type
+	44, // [44:44] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_snapshot_proto_init() }

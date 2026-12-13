@@ -17,7 +17,7 @@ import (
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增：旧快照随之作废，
 // 加载退回完整回放，因此快照永远不会与当前代码的投影结果不一致。
-const ProjectionVersion = 45
+const ProjectionVersion = 46
 
 // Snapshots 存放每个 Session 最新的投影快照。快照只是加速加载的缓存，删除或丢失都不影响正确性。
 type Snapshots interface {
@@ -82,7 +82,7 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 	slices.Sort(snap.DispatchedEffects)
 	for id, track := range s.EffectStates {
 		snap.EffectStates = append(snap.EffectStates, &v1.EffectStateSnapshot{
-			EffectId: id, OutcomeKnowledge: track.OutcomeKnowledge, CancelDisposition: track.CancelDisposition, OutcomeSeq: track.OutcomeSeq,
+			EffectId: id, OutcomeKnowledge: track.OutcomeKnowledge, CancelDisposition: track.CancelDisposition, OutcomeSeq: track.OutcomeSeq, Approval: track.Approval, Decision: track.Decision,
 		})
 	}
 	slices.SortFunc(snap.EffectStates, func(a, b *v1.EffectStateSnapshot) int { return strings.Compare(a.GetEffectId(), b.GetEffectId()) })
@@ -194,7 +194,7 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 		}
 	}
 	for _, track := range snap.GetEffectStates() {
-		s.setEffectTrack(track.GetEffectId(), EffectTrack{track.GetOutcomeKnowledge(), track.GetCancelDisposition(), track.GetOutcomeSeq()})
+		s.setEffectTrack(track.GetEffectId(), EffectTrack{track.GetApproval(), track.GetDecision(), track.GetOutcomeKnowledge(), track.GetCancelDisposition(), track.GetOutcomeSeq()})
 	}
 	if len(snap.GetSupersededRuns()) > 0 {
 		s.SupersededRuns = map[string]bool{}

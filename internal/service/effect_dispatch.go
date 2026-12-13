@@ -453,3 +453,63 @@ func (s *Service) recordNodeEffectResult(ctx context.Context, row effect.Effect,
 		return err
 	}
 }
+
+// 只展示已校验的安全投影，原始命令和执行快照不得进入公开事件。
+func approvalSummary(row effect.Effect) (string, error) {
+	var p v1.SafetyProjection
+	if err := proto.Unmarshal([]byte(row.SafetyProjectionProto), &p); err != nil {
+		return "", ErrInvalid
+	}
+	raw, err := json.Marshal(map[string]any{"capability": row.CapabilityID, "version": row.CapabilityVersion, "recipient": row.Recipient, "resource": row.Resource, "texts": p.GetTexts(), "artifact_refs": p.GetArtifactRefs(), "external_urls": p.GetExternalUrls(), "params_sha256": row.ParamsSHA256, "projection_sha256": row.ProjectionSHA256})
+	return string(raw), err
+}
+
+func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool, by string) error {
+	key := effect.Key{SessionID: sid, EffectID: id}
+	return s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		tr := st.EffectStates[id]
+		if d := tr.Decision; d != nil && d.Approved == approve && d.By == by {
+			return session.Decision{}, nil
+		}
+		a := tr.Approval
+		if a == nil || st.Closed != nil || !s.Store.Clock.Now().Before(a.Deadline.AsTime()) {
+			return session.Decision{}, ErrConflict
+		}
+		if r := st.Run(a.RunId); r != nil && r.Status.Terminal() {
+			return session.Decision{}, ErrConflict
+		}
+		row, err := stores.Effects.Get(ctx, key)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		summary, err := approvalSummary(row)
+		if err != nil || summary != a.Summary || row.DispatchStage != effect.AwaitingApproval || row.CancelDisposition != effect.CancelNone {
+			return session.Decision{}, ErrConflict
+		}
+		events := []*v1.Event{{Payload: &v1.Event_ApprovalDecided{ApprovalDecided: &v1.ApprovalDecided{RunId: a.RunId, CallId: id, Approved: approve, By: by}}}}
+		if approve {
+			p := &v1.SafetyProjection{}
+			if err := proto.Unmarshal([]byte(row.SafetyProjectionProto), p); err != nil {
+				return session.Decision{}, err
+			}
+			cmd := effect.ApprovalInput{ApprovalTarget: approvalTarget(st, row, by, 0), ParamsJSON: []byte(row.ParamsJSON), Projection: p}
+			proof, err := s.EffectApproval.Sign(ctx, s.KernelKeys, cmd, effect.MaxApprovalTTL)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			verified, err := s.EffectApproval.VerifyApproval(ctx, s.KernelKeys, proof.Token, cmd)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			if _, err = stores.Effects.Approve(ctx, key, verified); err != nil {
+				return session.Decision{}, err
+			}
+		} else {
+			if _, err = stores.Effects.RequestCancel(ctx, key); err != nil {
+				return session.Decision{}, err
+			}
+			events = append(events, &v1.Event{Envelope: executionEnvelope(st, st.Executions[row.ExecID]), Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: id, Reason: "approval_denied"}}})
+		}
+		return session.Decision{Events: events, Wake: true}, nil
+	})
+}
