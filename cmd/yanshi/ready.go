@@ -14,8 +14,9 @@ import (
 // readiness 是就绪检查（docs/operations/deployment.md）：数据库可达、本进程的 LISTEN 连接已建立、迁移已全部应用。
 // 滚动发布时流量不会打到尚未监听通知的进程。/healthz 只表示进程活着（存活检查），不查依赖。
 type readiness struct {
-	st    *storage
-	roles map[string]bool
+	st      *storage
+	roles   map[string]bool
+	serving func() bool
 
 	mu sync.Mutex
 	// migrated 是最近一次确认迁移已全部应用的时刻：迁移只在发布时变化，每分钟复查一次即可。
@@ -54,6 +55,10 @@ func (r *readiness) check(ctx context.Context) error {
 }
 
 func (r *readiness) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if r.serving != nil && !r.serving() {
+		http.Error(w, "not accepting work", http.StatusServiceUnavailable)
+		return
+	}
 	if r.st.routingDigest != "" {
 		w.Header().Set("X-Yanshi-Routing", r.st.routingDigest)
 	}

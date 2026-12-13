@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -449,6 +450,15 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	if err != nil {
 		return err
 	}
+	// 在迁移或启动后台任务前占用网关端口。启动失败时不能留下仍在认领工作的 Worker。
+	var gateway net.Listener
+	if roles["gateway"] {
+		gateway, err = net.Listen("tcp", cmp.Or(cfg.addr, ":http"))
+		if err != nil {
+			return fmt.Errorf("gateway listen: %w", err)
+		}
+		defer gateway.Close()
+	}
 	var b *storage
 	var closeStorage func()
 	if cfg.shards != "" {
@@ -461,7 +471,8 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	}
 	defer closeStorage()
 	meter, quotas := b.metering(prices, limits, logger)
-	ready := &readiness{st: b, roles: roles}
+	var started atomic.Bool
+	ready := &readiness{st: b, roles: roles, serving: func() bool { return started.Load() && ctx.Err() == nil }}
 	var blobs artifact.BlobStore
 	switch cfg.blobKind {
 	case "fs":
@@ -475,6 +486,14 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 			return fmt.Errorf("connect s3: %w", err)
 		}
 		blobs = s3
+	}
+	// 只有执行沙箱调用（sandbox）与销毁工作区（janitor）的角色需要 Provider：其余角色只登记沙箱工具，
+	// 不持有沙箱的权限（ADR-0008；K8s 下只有这两个角色绑定沙箱命名空间的 ServiceAccount）。
+	var provider sandbox.Provider
+	if cfg.sbx.Enabled() && (roles["sandbox"] || roles["janitor"]) {
+		if provider, err = cfg.sbx.Provider(ctx, blobs); err != nil {
+			return fmt.Errorf("sandbox: %w", err)
+		}
 	}
 	// 进程 ID 使 Worker 与控制器的 ID 在多进程部署中唯一，日志中的 worker_id 可以对应到进程。
 	proc := ids.Random()()[:8]
@@ -594,14 +613,6 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		wg.Go(func() { core.RunReconciler(ctx, time.Second, 16) })
 	}
 
-	// 只有执行沙箱调用（sandbox）与销毁工作区（janitor）的角色需要 Provider：其余角色只登记沙箱工具，
-	// 不持有沙箱的权限（ADR-0008；K8s 下只有这两个角色绑定沙箱命名空间的 ServiceAccount）。
-	var provider sandbox.Provider
-	if cfg.sbx.Enabled() && (roles["sandbox"] || roles["janitor"]) {
-		if provider, err = cfg.sbx.Provider(ctx, blobs); err != nil {
-			return fmt.Errorf("sandbox: %w", err)
-		}
-	}
 	if provider != nil {
 		sbxIdle := &workqueue.IdleGate{}
 		if s, ok := b.SandboxQueue.(workqueue.Signaler); ok {
@@ -659,12 +670,6 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdown)
-	}()
 	l1Errors := make(chan error, 1)
 	if l1Handler != nil {
 		go func() {
@@ -673,20 +678,21 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 			stop()
 		}()
 	}
+	started.Store(true)
 	logger.Info("yanshi serving", "roles", cfg.rolesFlag, "addr", cfg.addr, "auth", cfg.authMode, "process", proc, "workers", cfg.workers,
 		"interactive_workers", cfg.interactiveWorkers, "storage", cfg.storageKind, "blob", cfg.blobKind, "live_endpoint", liveEndpoint)
-	if roles["gateway"] {
-		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
+	var serveErr error
+	if gateway != nil {
+		serveErr = serveHTTP(ctx, srv, gateway)
+		stop()
 	} else {
-		<-ctx.Done() // 没有对外接口：存活与就绪检查在内部地址（-peer-addr）上
+		<-ctx.Done()
 	}
 	wg.Wait()
 	if l1Handler != nil {
-		return <-l1Errors
+		return errors.Join(serveErr, <-l1Errors)
 	}
-	return nil
+	return serveErr
 }
 
 func configureMCPAccess(roles map[string]bool, dir, adapterURL, token string, client *http.Client, logger *slog.Logger) (capability.MCPSource, *mcpcap.Connector, error) {
@@ -773,13 +779,7 @@ func startAdapter(addr, token string, handler http.Handler, logger *slog.Logger)
 		}
 	}()
 	logger.Info("adapter serving", "addr", ln.Addr().String())
-	return func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(ctx); err != nil {
-			_ = srv.Close()
-		}
-	}, nil
+	return func() { shutdownHTTP(srv) }, nil
 }
 
 // startPeer 在内部地址上提供本进程的实时增量，并返回跨进程的 live.Bus 与本进程的地址（ADR-0013）。
@@ -1167,16 +1167,5 @@ func runL1Server(ctx context.Context, addr string, handler http.Handler) error {
 		return err
 	}
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second}
-	stop := context.AfterFunc(ctx, func() {
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := srv.Shutdown(shutdown); err != nil {
-			_ = srv.Close()
-		}
-	})
-	defer stop()
-	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	return nil
+	return serveHTTP(ctx, srv, ln)
 }
