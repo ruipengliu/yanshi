@@ -579,58 +579,57 @@ func (c *Conn) startCall(m *v1.CallStart) {
 	slot := &callSlot{id: m.GetCallId(), cancel: cancel}
 	c.call = slot
 	c.mu.Unlock()
-	release := func() {
+	release := func() bool {
 		c.mu.Lock()
+		defer c.mu.Unlock()
 		if c.call == slot {
 			c.call = nil
 		}
-		c.mu.Unlock()
+		return slot.hungUp
 	}
 	c.wg.Go(func() {
 		defer cancel()
-		hungUp := func() bool {
-			c.mu.Lock()
-			defer c.mu.Unlock()
-			return slot.hungUp
-		}
-		if _, err := c.h.load(ctx, c.id, m.GetSessionId()); err != nil {
-			release()
-			if !hungUp() {
-				fail(err)
-			}
-			return
-		}
 		out := func(e *v1.CallEvent) error {
+			if e.GetEnded() != nil {
+				// 设备一收到 Ended 就能再次拨号，旧通话仍由下方的 Done 等待收尾。
+				release()
+			}
 			return c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_CallEvent{CallEvent: e}})
 		}
 		req := call.StartRequest{SessionID: m.GetSessionId(), CallID: m.GetCallId(), DeviceID: c.id.DeviceID,
 			Features: intersectStreamFeatures(c.id.StreamFeatures, m.GetPlayerFeatures())}
+		// 设备在 Ready 后可以立即上行。等 Start 返回再登记会丢掉第一帧或控制消息。
+		req.Connected = func(cl *call.Call) {
+			c.mu.Lock()
+			slot.c = cl
+			hungUp := slot.hungUp
+			c.mu.Unlock()
+			// 开始期间连接断开或设备挂断，原处理路径可能还看不到这个 Call。
+			switch {
+			case c.ctx.Err() != nil:
+				cl.End(service.CallEndDisconnected)
+			case hungUp:
+				cl.End(service.CallEndHangup)
+			}
+		}
 		if req.Features != nil {
 			req.Cancelled = func(cancelled *v1.StreamCancelled) error {
 				return c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_StreamCancelled{StreamCancelled: cancelled}})
 			}
 		}
-		cl, err := c.h.Calls.Start(ctx, req, out)
+		var cl *call.Call
+		_, err := c.h.load(ctx, c.id, m.GetSessionId())
+		if err == nil {
+			cl, err = c.h.Calls.Start(ctx, req, out)
+		}
 		if err != nil {
-			release()
-			if hungUp() {
-				// 设备在接通前挂断：开始被取消，没有产生 Call，告知它已结束即可。
+			if release() {
+				// 归属校验与模型握手都可能被设备取消，未接通也要通知设备结束。
 				_ = out(&v1.CallEvent{CallId: m.GetCallId(), Kind: &v1.CallEvent_Ended{Ended: &v1.CallEnded{CallId: m.GetCallId(), Reason: service.CallEndHangup}}})
 			} else {
 				fail(err)
 			}
 			return
-		}
-		c.mu.Lock()
-		slot.c = cl
-		c.mu.Unlock()
-		switch {
-		case c.ctx.Err() != nil:
-			// 连接在开始期间断开：Close 看不到这个 Call，由这里挂断。
-			cl.End(service.CallEndDisconnected)
-		case hungUp():
-			// 挂断与接通交错：开始已经成功，接通后立即挂断。
-			cl.End(service.CallEndHangup)
 		}
 		<-cl.Done()
 		release()
