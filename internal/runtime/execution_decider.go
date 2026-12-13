@@ -35,13 +35,47 @@ type ExecutionDecider interface {
 	DecideExecution(context.Context, decisionstep.Step, decisionstep.Plan, func(model.Delta)) (*decisionstep.Result, error)
 }
 
-func (w *Worker) executionStep(view *session.State, r *session.Run, def *agentview.Definition, tools []capability.Tool) decisionstep.Step {
-	specs := make([]model.ToolSpec, 0, len(tools))
-	for _, tool := range tools {
-		specs = append(specs, model.ToolSpec{
-			Name: tool.Spec.Name, Description: tool.Spec.Description, InputSchema: tool.Spec.InputSchema,
-		})
+type modelPath uint8
+
+const (
+	unknownModelPath modelPath = iota
+	legacyModelPath
+	standardModelPath
+	externalModelPath
+)
+
+// advanceModel 只按创建时的绑定分流。外部 v2 已在 advance 入口接管，
+// 外部 v1 不受入口 A 灰度影响。旧会话的空版本沿用当前装配。
+func (w *Worker) advanceModel(ctx context.Context, r *session.Run, def *agentview.Definition) error {
+	if def.Loop != nil {
+		return w.callModel(ctx, r, def, externalModelPath, nil)
 	}
+	switch version := w.st.CreatedEnvelope.GetBizVersion(); version {
+	case EntryALegacy:
+		return w.callModel(ctx, r, def, legacyModelPath, nil)
+	case EntryAUnifiedText, EntryAUnifiedRead:
+		// 已经启动的统一执行必须按原契约恢复。只有首轮可以按目录选择只读路径。
+		if w.st.Executions[r.ID] != nil || len(def.Capabilities) == 0 {
+			return w.advanceExecutionV2(ctx, r, def, nil)
+		}
+		if version == EntryAUnifiedRead && r.Turns == 0 {
+			tools, err := w.tools(ctx, def)
+			if err != nil {
+				return err
+			}
+			if eligibleReads(def, tools) {
+				return w.advanceExecutionV2(ctx, r, def, nil)
+			}
+		}
+	case "", EntryAStandard:
+	default:
+		// 沿用配额、披露和目录检查的失败优先级。
+		return w.callModel(ctx, r, def, unknownModelPath, nil)
+	}
+	return w.callModel(ctx, r, def, standardModelPath, nil)
+}
+
+func (w *Worker) executionStep(view *session.State, r *session.Run, def *agentview.Definition, specs []model.ToolSpec) decisionstep.Step {
 	return buildExecutionStep(w.st, view, r, def, specs, w.attempt, w.forceCompact, w.mediaReader())
 }
 

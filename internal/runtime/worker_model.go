@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentview"
 	"yanshi/internal/artifact"
@@ -30,16 +28,12 @@ import (
 	"yanshi/internal/tracing"
 )
 
-func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.Definition, unified *v1.DecideRequest) error {
-	if p, err := w.overQuota(ctx, "run"); err != nil || p != nil {
-		if err != nil {
-			return err
-		}
-		return w.suspendWith(ctx, &v1.RunSuspended{RunId: r.ID, Attempt: w.attempt, Reason: p.Reason(), Until: timestamppb.New(p.ResetAt)},
-			w.quotaPark(p))
+func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.Definition, path modelPath, unified *v1.DecideRequest) error {
+	if stopped, err := w.suspendOverQuota(ctx, r); err != nil || stopped {
+		return err
 	}
 	// 外部循环（ADR-0062）：按 Session 的业务线解析登记，没有登记是配置错误。
-	loop, external := w.cfg.Loop, def.Loop != nil
+	loop, external := w.cfg.Loop, path == externalModelPath
 	bl := w.st.Created.GetBusinessLine()
 	if external {
 		var err error
@@ -75,25 +69,33 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 	var input decisionstep.Step
 	var expectedRevision v1.DecideRequest
 	var plan decisionstep.Plan
-	decider := w.cfg.ExecutionDecider
-	version := w.st.CreatedEnvelope.GetBizVersion()
-	legacy := !external && version == EntryALegacy
-	if !external && !legacy && version != "" && version != EntryAStandard && version != EntryAUnifiedText && version != EntryAUnifiedRead {
-		return w.fail(ctx, r, "unknown entry A implementation version")
-	}
-	if legacy {
+	var decider ExecutionDecider
+	switch path {
+	case legacyModelPath:
 		metrics.RecordLegacyPath(metrics.LegacyEntryA)
 		loop = ModelLoop{}
+	case standardModelPath:
+		decider = w.cfg.ExecutionDecider
+	case externalModelPath:
+	// 已按业务线解析。
+	default:
+		return w.fail(ctx, r, "unknown entry A implementation version")
 	}
-	useDecider := !external && !legacy && decider != nil
-	if useDecider {
-		input = w.executionStep(view, r, def, tools)
+	var specs []model.ToolSpec
+	if len(tools) > 0 {
+		specs = make([]model.ToolSpec, len(tools))
+		for i, t := range tools {
+			specs[i] = model.ToolSpec{Name: t.Spec.Name, Description: t.Spec.Description, InputSchema: t.Spec.InputSchema}
+		}
+	}
+	if decider != nil {
+		input = w.executionStep(view, r, def, specs)
 		// L1 可读到请求指针，回执核对必须使用 L0 发出时的修订号。
 		expectedRevision.ExecId, expectedRevision.ExecEpoch = r.ID, uint64(w.attempt)
 		expectedRevision.StateRev, expectedRevision.FactsThrough = uint64(r.Turns), view.Seq
 	}
 	if unified != nil {
-		if !useDecider || len(def.Capabilities) > 0 && !eligibleReads(def, tools) {
+		if decider == nil || len(def.Capabilities) > 0 && !eligibleReads(def, tools) {
 			return w.fail(ctx, r, "unsupported unified decision")
 		}
 		expectedRevision.StateRev = unified.StateRev
@@ -125,7 +127,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 			}
 		}
 	}
-	if useDecider {
+	if decider != nil {
 		plan, err = decider.PrepareExecution(ctx, input)
 		if err != nil {
 			return w.modelFailed(ctx, r, "model", err)
@@ -133,10 +135,6 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 	} else {
 		if loop == nil {
 			return w.fail(ctx, r, "execution decider is not configured")
-		}
-		var specs []model.ToolSpec
-		for _, t := range tools {
-			specs = append(specs, model.ToolSpec{Name: t.Spec.Name, Description: t.Spec.Description, InputSchema: t.Spec.InputSchema})
 		}
 		var limit uint64
 		if external {
@@ -276,7 +274,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 				loop = legacy
 			}
 		}
-		if useDecider {
+		if decider != nil {
 			var result *decisionstep.Result
 			result, err = decider.DecideExecution(span.Context(callCtx), input, plan, onDelta)
 			if err == nil {
@@ -324,7 +322,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 	agent := agentview.Label(w.st.Agent)
 	if external {
 		w.cfg.Meter.Loop(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agent, bl+"/"+def.Loop.Server, w.now())
-	} else if !useDecider {
+	} else if decider == nil {
 		if _, standard := loop.(ModelLoop); !standard {
 			// 显式注入的整步替身仍以它返回的用量计量。
 			w.cfg.ModelGateway.RecordRun(ctx, w.usageScope(), w.cfg.Store.IDs, agent, def.Model, resp.Usage)
@@ -342,7 +340,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 		}
 	}
 	msg := newAssistantMessage(r.ID, w.attempt, resp, w.now().Sub(called), firstToken)
-	if useDecider {
+	if decider != nil {
 		msg.SourceConsumedSeq = view.Seq
 	}
 	if external {
@@ -443,14 +441,8 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 	return w.commit(ctx, events...)
 }
 
-// inlineImageLimit 是内联给模型的单个图片或音频的上限（16kHz 单声道 WAV 约两分钟）。
-const inlineImageLimit = 4 << 20
-
-// inlinable 报告用户消息中的媒体是否内联给模型：图片与音频（语音消息）。是否真的以图片、音频发送由提供商决定，
-// 不支持的格式仍呈现为描述文本。
-func inlinable(mime string) bool {
-	return strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "audio/")
-}
+// 旧循环沿用受管媒体的单次读取上限。
+const inlineMediaLimit = 4 << 20
 
 func prepareLegacyRequest(ctx context.Context, st, view *session.State, def *agentview.Definition, tools []model.ToolSpec,
 	forceCompact bool, limit uint64, render HistoryRendering, read decisionstep.MediaReader) (decisionstep.Plan, error) {
@@ -458,7 +450,8 @@ func prepareLegacyRequest(ctx context.Context, st, view *session.State, def *age
 	if err != nil {
 		return decisionstep.Plan{}, err
 	}
-	req := &model.Request{Model: def.Model, System: def.Instructions, Messages: inlineImages(ctx, messages, read), Tools: tools}
+	model.InlineUserMedia(ctx, messages, inlineMediaLimit, read)
+	req := &model.Request{Model: def.Model, System: def.Instructions, Messages: messages, Tools: tools}
 	decisionstep.HideSourceBindings(req.Messages)
 	if def.Loop != nil && def.Context.SummaryModel == "" {
 		size, err := estimate(view, req, def.Context.MaxToolResult, render)
@@ -473,37 +466,6 @@ func prepareLegacyRequest(ctx context.Context, st, view *session.State, def *age
 	return decisionstep.Plan{Request: req, CompactThrough: through, UsePrefix: usePrefix}, err
 }
 
-// inlineImages 把用户消息中的图片与音频工件读出并内联；读取失败或过大时保留原引用（模型看到描述文本）。
-func inlineImages(ctx context.Context, msgs []model.Message, read decisionstep.MediaReader) []model.Message {
-	if read == nil {
-		return msgs
-	}
-	for i, m := range msgs {
-		if m.Role != model.RoleUser {
-			continue
-		}
-		var blocks []*v1.ContentBlock
-		for _, b := range m.Content {
-			media := b.GetMedia()
-			id, ok := artifact.ParseURI(media.GetUri())
-			if !ok || !inlinable(media.GetMimeType()) || media.GetSize() > inlineImageLimit {
-				blocks = append(blocks, b)
-				continue
-			}
-			data, err := read(ctx, id)
-			if err != nil {
-				blocks = append(blocks, b)
-				continue
-			}
-			blocks = append(blocks, &v1.ContentBlock{Kind: &v1.ContentBlock_Media{Media: &v1.Media{
-				MimeType: media.GetMimeType(), Name: media.GetName(), Size: media.GetSize(), Uri: media.GetUri(), Data: data,
-			}}})
-		}
-		msgs[i].Content = blocks
-	}
-	return msgs
-}
-
 func (w *Worker) readArtifact(ctx context.Context, id string) ([]byte, error) {
 	m, rc, err := w.cfg.Artifacts.Open(ctx, w.st.SessionID, id)
 	if err != nil {
@@ -514,7 +476,7 @@ func (w *Worker) readArtifact(ctx context.Context, id string) ([]byte, error) {
 	if m.SessionID != w.st.SessionID {
 		return nil, artifact.ErrNotFound
 	}
-	return io.ReadAll(io.LimitReader(rc, inlineImageLimit))
+	return io.ReadAll(io.LimitReader(rc, inlineMediaLimit))
 }
 
 // modelFailed 处理模型调用（含摘要）的失败：连续失败达到上限则 RunFailed，否则留待下一步重试。

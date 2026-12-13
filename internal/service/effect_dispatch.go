@@ -153,7 +153,7 @@ func (s *Service) AuthorizeEffectDispatch(ctx context.Context, row effect.Effect
 	if err != nil {
 		return effect.VerifiedApproval{}, err
 	}
-	cmd, err := approvalInputFromEffect(st, row)
+	cmd, err := ApprovalInputFromEffect(st, row)
 	if err != nil {
 		return effect.VerifiedApproval{}, err
 	}
@@ -161,8 +161,8 @@ func (s *Service) AuthorizeEffectDispatch(ctx context.Context, row effect.Effect
 	return s.EffectApproval.VerifyDispatch(ctx, s.KernelKeys, proof.Token, cmd)
 }
 
-// approvalInputFromEffect 从持久化的 Effect 行重建通用派发校验命令。
-func approvalInputFromEffect(st *session.State, row effect.Effect) (effect.ApprovalInput, error) {
+// ApprovalInputFromEffect 从持久化的 Effect 行重建通用派发校验命令。
+func ApprovalInputFromEffect(st *session.State, row effect.Effect) (effect.ApprovalInput, error) {
 	cmd := effect.ApprovalInput{
 		ApprovalTarget: approvalTarget(st, row, row.ApprovalApprover, row.ApprovalRevocationEpoch),
 		ParamsJSON:     []byte(row.ParamsJSON),
@@ -262,7 +262,7 @@ func (s *Service) DispatchScheduleEffect(ctx context.Context, sid, effectID stri
 	if params.By == "" {
 		params.By = "service"
 	}
-	cmd, err := approvalInputFromEffect(st, row)
+	cmd, err := ApprovalInputFromEffect(st, row)
 	if err != nil {
 		return err
 	}
@@ -344,7 +344,7 @@ func (s *Service) DispatchCancelEffect(ctx context.Context, sid, effectID string
 	if targetID == "" {
 		targetID = row.Resource
 	}
-	cmd, err := approvalInputFromEffect(st, row)
+	cmd, err := ApprovalInputFromEffect(st, row)
 	if err != nil {
 		return err
 	}
@@ -640,7 +640,7 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 
 	// 否决已在同分片事务中确认未执行。复用取消重放路径，重复请求可补齐跨分片释放。
 	if err == nil && !approve && isBudgetedEffect(id) {
-		return s.cancelEffect(context.WithoutCancel(ctx), sid, id, "")
+		return s.CancelEffect(context.WithoutCancel(ctx), sid, id)
 	}
 	return err
 }

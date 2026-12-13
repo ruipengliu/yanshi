@@ -3,7 +3,6 @@ package feed
 import (
 	"context"
 	"sync"
-	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/eventlog"
@@ -22,8 +21,7 @@ type Hub struct {
 }
 
 type shared struct {
-	// pos 是读者已读到并分发的位置。
-	pos  uint64
+	done chan struct{}
 	subs map[*follower]struct{}
 	stop context.CancelFunc
 }
@@ -48,52 +46,44 @@ func (h *Hub) join(id string, after uint64) (*follower, func()) {
 	sh := h.sessions[id]
 	if sh == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		sh = &shared{pos: after, subs: map[*follower]struct{}{}, stop: cancel}
+		sh = &shared{done: make(chan struct{}), subs: map[*follower]struct{}{}, stop: cancel}
 		h.sessions[id] = sh
-		go h.read(ctx, id, sh)
+		go h.read(ctx, id, after, sh)
 	}
 	sh.subs[f] = struct{}{}
 	return f, func() {
 		h.mu.Lock()
-		defer h.mu.Unlock()
 		delete(sh.subs, f)
-		if len(sh.subs) == 0 && h.sessions[id] == sh {
+		last := len(sh.subs) == 0 && h.sessions[id] == sh
+		if last {
 			delete(h.sessions, id)
+		}
+		h.mu.Unlock()
+		if last {
 			sh.stop()
+			<-sh.done
 		}
 	}
 }
 
 // read 是 Session 的读者。等待或读取出错（如数据库短暂不可用）时退避后从同一位置重试。
-func (h *Hub) read(ctx context.Context, id string, sh *shared) {
+func (h *Hub) read(ctx context.Context, id string, pos uint64, sh *shared) {
+	defer close(sh.done)
 	backoff := waitRetryMin
-	for {
-		h.mu.Lock()
-		pos := sh.pos
-		h.mu.Unlock()
-		_, err := h.Log.Wait(ctx, id, pos)
+	for ctx.Err() == nil {
+		head, err := h.Log.Wait(ctx, id, pos)
 		var events []*v1.Event
-		if err == nil {
+		if err == nil && head > pos && ctx.Err() == nil {
 			events, err = eventlog.ReadAll(ctx, h.Log, id, pos)
 		}
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(2*backoff, waitRetryMax)
+		// 删除后缓存的通知可能仍指向旧水位。空读时也要退避，不能跳过尚未读到的事件。
+		if err != nil || len(events) == 0 || events[len(events)-1].GetSeq() <= pos {
+			backoff = waitRetry(ctx, backoff)
 			continue
 		}
 		backoff = waitRetryMin
-		if len(events) == 0 {
-			continue
-		}
+		pos = events[len(events)-1].GetSeq()
 		h.mu.Lock()
-		sh.pos = events[len(events)-1].GetSeq()
 		for f := range sh.subs {
 			select {
 			case f.batches <- events:

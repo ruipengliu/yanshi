@@ -148,10 +148,10 @@ func renderForSummary(in SummaryInput) (string, error) {
 				speaker = "[平台定时]"
 			}
 			fmt.Fprintf(&b, "%s %s\n", inputSpeaker(speaker, p.RunRequested.GetFromCall(), p.RunRequested.GetInput(), in.HistoryRendering.Speaker),
-				in.HistoryRendering.blocksText(truncateInput(p.RunRequested.GetInput(), in.MaxToolResult)))
+				in.HistoryRendering.blocksText(model.TruncateBackgroundResult(p.RunRequested.GetInput(), in.MaxToolResult)))
 		case *v1.Event_Steered:
 			fmt.Fprintf(&b, "%s %s\n", inputSpeaker("[用户插话]", p.Steered.GetFromCall(), p.Steered.GetInput(), in.HistoryRendering.Speaker),
-				in.HistoryRendering.blocksText(truncateInput(p.Steered.GetInput(), in.MaxToolResult)))
+				in.HistoryRendering.blocksText(model.TruncateBackgroundResult(p.Steered.GetInput(), in.MaxToolResult)))
 		case *v1.Event_BackgroundCancelled:
 			fmt.Fprintf(&b, "%s\n", model.BackgroundCancelledText(p.BackgroundCancelled))
 		case *v1.Event_CallTranscript:
@@ -223,40 +223,11 @@ func (r HistoryRendering) blocksText(blocks []*v1.ContentBlock) string {
 
 // eventTokens 估算一个历史事件在模型上下文中占用的 token 数，与 Transcript 的呈现一致。
 func eventTokens(e *v1.Event, maxToolResult int, st *session.State, render HistoryRendering) (int, error) {
-	switch p := e.GetPayload().(type) {
-	case *v1.Event_RunRequested:
-		return model.EstimateMessage(model.Message{Content: scheduledInputBlocks(st, e, maxToolResult, render)}), nil
-	case *v1.Event_Steered:
-		return model.EstimateMessage(model.Message{Content: inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult, render)}), nil
-	case *v1.Event_BackgroundCancelled:
-		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled))}), nil
-	case *v1.Event_CallTranscript:
-		if render.Transcript != nil {
-			if text := render.Transcript(p.CallTranscript); text != "" {
-				return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)}), nil
-			}
-		}
-	case *v1.Event_StreamEvidenceRecorded:
-		if render.Evidence != nil {
-			if text := render.Evidence(p.StreamEvidenceRecorded); text != "" {
-				return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)}), nil
-			}
-		}
-	case *v1.Event_OutputDelivered:
-		if text := render.delivered(p.OutputDelivered); text != "" {
-			return model.EstimateMessage(model.Message{Role: model.RoleAssistant, Content: model.TextBlocks(text)}), nil
-		}
-	case *v1.Event_AssistantMessage:
-		m := p.AssistantMessage
-		return model.EstimateMessage(model.Message{Content: render.blocks(m.GetContent()), ToolCalls: m.GetToolCalls()}), nil
-	case *v1.Event_ToolResult:
-		message, err := toolMessage(p.ToolResult, maxToolResult, render)
-		if err != nil {
-			return 0, err
-		}
-		return model.EstimateMessage(message), nil
+	m, err := eventMessage(e, maxToolResult, st, render)
+	if err != nil || m.Role == "" {
+		return 0, err
 	}
-	return 0, nil
+	return model.EstimateMessage(m), nil
 }
 
 // estimate 估算 req 的大小。若压缩之后有过模型调用，用其真实用量校准：
@@ -388,7 +359,8 @@ func summaryInput(ctx context.Context, def *agentview.Definition, view *session.
 		if err != nil {
 			return SummaryInput{}, err
 		}
-		in.Prefix = &model.Request{System: main.System, Tools: main.Tools, Messages: inlineImages(ctx, messages, read)}
+		model.InlineUserMedia(ctx, messages, inlineMediaLimit, read)
+		in.Prefix = &model.Request{System: main.System, Tools: main.Tools, Messages: messages}
 	}
 	if def.Context.SummaryModel != "" {
 		in.Model = def.Context.SummaryModel

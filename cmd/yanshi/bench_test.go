@@ -10,12 +10,82 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"yanshi/internal/auth"
+	"yanshi/internal/clock"
 	"yanshi/internal/commandconfig"
-
 	"yanshi/internal/model"
 )
+
+func TestBenchDevTokenRenewal(t *testing.T) {
+	key, err := auth.GenerateDevKey("demo", "demo-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := key.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifier, err := auth.NewJWT("yanshi", clock.Real{}, line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		u := &benchUser{endUser: "bench-0"}
+		u.useSigningKey(key)
+		for _, delay := range []time.Duration{0, time.Hour} {
+			time.Sleep(delay)
+			req := httptest.NewRequest(http.MethodPost, "/v1/sessions", nil)
+			if err := u.authorize(req); err != nil {
+				t.Fatal(err)
+			}
+			p, err := verifier.Verify(auth.BearerToken(req))
+			if err != nil || p.BusinessLine != u.businessLine || p.EndUser != u.endUser || time.Until(p.Expires) != time.Hour {
+				t.Fatal("压测令牌未通过开发业务线验签或未按期续签")
+			}
+		}
+	})
+}
+
+func TestBenchStreamReconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name, tail, node string
+		failures         int
+	}{
+		{"expired", "event: token_expired\ndata: {}\n\n", "/a", 0},
+		{"EOF", "", "/b", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if auth.BearerToken(r) == "first" {
+					fmt.Fprint(w, "id: 42\nevent: event\ndata: {}\n\n", tc.tail)
+					return
+				}
+				if r.URL.Path != tc.node+"/v1/sessions/s/stream" || r.Header.Get("Last-Event-ID") != "42" || auth.BearerToken(r) != "next" {
+					t.Error("续接节点、游标或令牌错误")
+				}
+				cancel()
+			}))
+			defer srv.Close()
+			u := &benchUser{urls: []string{srv.URL + "/a", srv.URL + "/b"}, rec: &benchRecorder{}}
+			token := "first"
+			u.token = func(context.Context) (string, error) {
+				current := token
+				token = "next"
+				return current, nil
+			}
+			start := time.Now()
+			u.follow(ctx, "s", nil, nil)
+			if ctx.Err() != context.Canceled || time.Since(start) < 200*time.Millisecond || u.rec.errs["stream"] != tc.failures {
+				t.Fatalf("续接或退避异常，stream 故障次数 %d", u.rec.errs["stream"])
+			}
+		})
+	}
+}
 
 func TestBenchFirstBodyDelta(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

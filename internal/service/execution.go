@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -293,15 +294,13 @@ func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, th
 		if len(page) == 0 {
 			return nil, session.ErrGone
 		}
+		facts = slices.Grow(facts, len(page))
 		for _, e := range page {
 			if e.GetSeq() != after+1 || e.GetSeq() > through || e.GetSessionId() != sid {
 				return nil, fmt.Errorf("execution facts: invalid sequence at %d", after)
 			}
 			after = e.GetSeq()
-			fact := proto.CloneOf(e)
-			if p := fact.GetProposalAccepted(); p != nil {
-				p.ExactSnapshot, p.ExactSnapshotArtifactRef, p.BizStateVersion = nil, "", ""
-			}
+			fact := cloneExecutionFact(e)
 			if envelope := fact.GetEnvelope(); envelope != nil {
 				envelope.Mandatory = slices.DeleteFunc(envelope.Mandatory, func(c *v1.MandatoryConstraint) bool {
 					return c.GetKind() == session.EffectDisclosuresConstraint || c.GetKind() == session.InheritedDisclosureConstraint
@@ -310,9 +309,6 @@ func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, th
 			if m := fact.GetSummaryCheckpointRecorded().GetSummary(); m != nil {
 				// 事件序列可重放；摘要引用须从实时检查过有效性的 ValidSummaries 获取。
 				m.SummaryRef, m.SourceDependencies = "", nil
-			}
-			if m := fact.GetAssistantMessage(); m != nil {
-				m.LoopState, m.LoopStateVersion = nil, ""
 			}
 			if a := fact.GetAttemptStarted(); a != nil {
 				a.LiveEndpoint = ""
@@ -385,14 +381,22 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid session_id", ErrInvalid)
 	}
-	if result, err := lookupProposal(ctx, s.ProposalReceipts, sid, receiptID, digest); result != nil || err != nil {
-		if err == nil {
-			err = s.checkExecutionDeletion(ctx, sid)
+	// 预留失败也可能是并行提交已经完成。只有查到正式回执才能覆盖预留错误。
+	replay := func(reserveErr error) (*v1.SubmitProposalResponse, error) {
+		result, err := lookupProposal(ctx, s.ProposalReceipts, sid, receiptID, digest)
+		if result == nil {
+			if reserveErr != nil {
+				err = errors.Join(reserveErr, err)
+			}
+			return nil, err
 		}
-		if err != nil {
+		if err := s.checkExecutionDeletion(ctx, sid); err != nil {
 			return nil, err
 		}
 		return result, nil
+	}
+	if result, err := replay(nil); result != nil || err != nil {
+		return result, err
 	}
 
 	if err := s.precheckProposalSummaries(ctx, sid, p.GetSummaries()); err != nil {
@@ -406,15 +410,7 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v1.Proposal
 	}
 	requests, funded, err := s.reserveProposalBudget(ctx, sid, p, receiptID, digest, preflight)
 	if err != nil {
-		// 并行的同提案可能在预查结束前已提交。
-		replay, readErr := lookupProposal(ctx, s.ProposalReceipts, sid, receiptID, digest)
-		if readErr == nil && replay != nil {
-			if err := s.checkExecutionDeletion(ctx, sid); err != nil {
-				return nil, err
-			}
-			return replay, nil
-		}
-		return nil, errors.Join(err, readErr)
+		return replay(err)
 	}
 	fenceID, err := executionID("prop", sid, "budget_rejected", receiptID, digest)
 	if err != nil {
@@ -654,14 +650,9 @@ func (s *Service) reserveProposalBudget(ctx context.Context, sid string, p *v1.P
 	if err != nil {
 		return nil, false, err
 	}
-	for _, row := range rows {
-		if row.State != usage.BudgetReserved {
-			// 同提案的另一轮可能已提交并完成了效果。进入 Session 事务读取正式回执，
-			// 但绝不让已释放的预留支持新的接受。
-			return requests, false, nil
-		}
-	}
-	return requests, true, nil
+	// 并行提交可能已完成。仍进事务查正式回执，但已释放的预留不能支持新的接受。
+	funded := !slices.ContainsFunc(rows, func(r usage.BudgetReservation) bool { return r.State != usage.BudgetReserved })
+	return requests, funded, nil
 }
 
 func (s *Service) releaseRejectedBudget(ctx context.Context, sid, receiptID, fenceID, digest string,
@@ -997,10 +988,7 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 		created, err := stores.Effects.Create(ctx, row)
 		if err == nil && created.DispatchStage == effect.AwaitingApproval && created.SafetyProjectionProto != "" {
 			var summary string
-			runID := exec.SourceRunID
-			if runID == "" {
-				runID = exec.ExecID
-			}
+			runID := cmp.Or(exec.SourceRunID, exec.ExecID)
 			deadline := created.CreatedAt.Add(time.Hour)
 			if created.ReconcileUntil.Before(deadline) {
 				deadline = created.ReconcileUntil
@@ -1715,7 +1703,7 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		}
 		var verified effect.VerifiedApproval
 		if row.ApprovalProofID != "" {
-			cmd, cmdErr := approvalInputFromEffect(st, row)
+			cmd, cmdErr := ApprovalInputFromEffect(st, row)
 			if cmdErr != nil {
 				return session.Decision{}, cmdErr
 			}
@@ -1764,10 +1752,9 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 	key := effect.Key{SessionID: sid, EffectID: resp.EffectID}
 	span := s.Tracer.Start(tracing.InteractionRespond, tracing.Session(sid), tracing.EffectID(resp.EffectID))
 	defer func() { span.End(model.TraceOutcome(err)) }()
-	var budget usage.BudgetKey
-	var committed effect.Effect
+	var budget effectSettlement
 	err = s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, stores ExecutionStores, st *session.State, indexed interaction.Row) (session.Decision, error) {
-		budget, committed = usage.BudgetKey{}, effect.Effect{}
+		budget = effectSettlement{}
 		if st.Closed != nil && indexed.RespondedSeq == 0 {
 			return session.Decision{}, ErrConflict
 		}
@@ -1813,10 +1800,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 				!interactionResponseTaintMatches(prior.GetEnvelope(), provenance, labels) {
 				return session.Decision{}, ErrConflict
 			}
-			if isBudgetedEffect(key.EffectID) {
-				budget, committed = executionBudgetKey(st, exec), row
-			}
-			return session.Decision{}, nil
+			return session.Decision{}, budget.capture(st, row)
 		}
 		track, ok := st.EffectStates[key.EffectID]
 		if !ok || !st.DispatchedEffects[key.EffectID] ||
@@ -1851,8 +1835,8 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		if !inserted || row.OutcomeKnowledge != effect.Succeeded || row.CancelDisposition != effect.CancelNone {
 			return session.Decision{}, ErrConflict
 		}
-		if isBudgetedEffect(key.EffectID) {
-			budget, committed = executionBudgetKey(st, exec), row
+		if err := budget.capture(st, row); err != nil {
+			return session.Decision{}, err
 		}
 		var envelope *v1.EventEnvelope
 		if len(labels) > 0 || provenance != v1.Provenance_PROVENANCE_USER_DIRECT {
@@ -1869,22 +1853,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 			}}},
 		}}, nil
 	})
-	if !budget.Valid() || errors.Is(err, session.ErrGone) {
-		return err
-	}
-	post := context.WithoutCancel(ctx)
-	if err != nil {
-		// 事务回包可能丢失。回读确认已经成功后才结算预算。
-		current, readErr := s.Effects.Get(post, committed.Key)
-		if readErr != nil {
-			return errors.Join(err, readErr)
-		}
-		committed = current
-	}
-	if committed.OutcomeKnowledge == effect.Succeeded {
-		return errors.Join(err, s.reconcileEffectBudget(post, budget, committed, effect.Succeeded))
-	}
-	return err
+	return s.settleEvidence(ctx, &budget, nil, err)
 }
 
 func interactionEffectError(err error) error {
@@ -1990,7 +1959,7 @@ func (s *Service) effectBudgetRows(ctx context.Context, k usage.BudgetKey, key e
 
 // CancelEffect 先提交取消事实，只有确认未派发才能释放占用。重复请求继续补做对账。
 func (s *Service) CancelEffect(ctx context.Context, sid, effectID string) error {
-	return s.cancelEffect(ctx, sid, effectID, "")
+	return s.cancelEffectWithProof(ctx, sid, effectID, "", "")
 }
 
 func (s *Service) cancelExecutionEffects(ctx context.Context, st *session.State, runID, reason string) error {
@@ -2000,16 +1969,12 @@ func (s *Service) cancelExecutionEffects(ctx context.Context, st *session.State,
 	var errs []error
 	for _, exec := range st.RunExecutions(runID) {
 		for _, effectID := range exec.PendingEffectIDs(st) {
-			if err := s.cancelEffect(ctx, st.SessionID, effectID, reason); err != nil {
+			if err := s.cancelEffectWithProof(ctx, st.SessionID, effectID, reason, ""); err != nil {
 				errs = append(errs, err)
 			}
 		}
 	}
 	return errors.Join(errs...)
-}
-
-func (s *Service) cancelEffect(ctx context.Context, sid, effectID, reason string) error {
-	return s.cancelEffectWithProof(ctx, sid, effectID, reason, "")
 }
 
 // CancelExpiredApproval 仅消费账本上已过期、尚未派发的批准。并发派发获胜时继续走对账。
@@ -2038,10 +2003,9 @@ func (s *Service) CancelExpiredApproval(ctx context.Context, key effect.Key) err
 
 func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reason, proofID string) error {
 	key := effect.Key{SessionID: sid, EffectID: effectID}
-	var cancelled effect.Effect
-	var budget usage.BudgetKey
+	var budget effectSettlement
 	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		cancelled, budget = effect.Effect{}, usage.BudgetKey{}
+		budget = effectSettlement{}
 		track, exists := st.EffectStates[effectID]
 		if !exists {
 			return session.Decision{}, ErrNotFound
@@ -2069,14 +2033,10 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 		if err != nil {
 			return session.Decision{}, err
 		}
-		cancelled = row
-		exec := st.Executions[row.ExecID]
-		if isBudgetedEffect(effectID) {
-			if exec == nil {
-				return session.Decision{}, ErrExecutionConfiguration
-			}
-			budget = executionBudgetKey(st, exec)
+		if err := budget.capture(st, row); err != nil {
+			return session.Decision{}, err
 		}
+		exec := st.Executions[row.ExecID]
 		if isReplay {
 			return session.Decision{}, nil
 		}
@@ -2086,29 +2046,22 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 			Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: effectID, Reason: reason}},
 		}}
 		if row.AdapterID == effect.OutputAdapterID && row.CancelDisposition == effect.CancelledBeforeDispatch && exec != nil {
-			runID := exec.SourceRunID
-			if runID == "" {
-				runID = exec.ExecID
-			}
+			runID := cmp.Or(exec.SourceRunID, exec.ExecID)
 			if r := st.Run(runID); r != nil && (!r.Status.Terminal() || r.Status == session.RunInterrupted) {
-				blockReason := reason
-				if blockReason == "" {
-					blockReason = "interrupted"
-				}
 				events = append(events, &v1.Event{
 					Envelope: env,
 					Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-						RunId: runID, Attempt: r.Attempt, ProposalId: row.ProposalID, EffectId: effectID, Reason: blockReason,
+						RunId: runID, Attempt: r.Attempt, ProposalId: row.ProposalID, EffectId: effectID, Reason: cmp.Or(reason, "interrupted"),
 					}},
 				})
 			}
 		}
 		return session.Decision{Events: events, Wake: true}, nil
 	})
-	if err == nil && budget.Valid() && cancelled.CancelDisposition == effect.CancelledBeforeDispatch {
-		return s.reconcileEffectBudget(context.WithoutCancel(ctx), budget, cancelled, effect.Pending)
+	if budget.row.CancelDisposition != effect.CancelledBeforeDispatch {
+		return err
 	}
-	return err
+	return s.settleCommitted(ctx, &budget, err)
 }
 
 const effectCallTimeout = 5 * time.Second
@@ -2179,10 +2132,9 @@ func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.
 	}
 	span := s.Tracer.Start(tracing.EffectReconcile, tracing.Session(ev.SessionID), tracing.EffectID(ev.EffectID))
 	defer func() { span.End(model.TraceOutcome(err)) }()
-	var budget usage.BudgetKey
-	var committed effect.Effect
+	var budget effectSettlement
 	err = s.updateExecution(ctx, ev.SessionID, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		budget, committed = usage.BudgetKey{}, effect.Effect{}
+		budget = effectSettlement{}
 		if !st.DispatchedEffects[ev.EffectID] {
 			return session.Decision{}, effect.ErrTransition
 		}
@@ -2197,12 +2149,8 @@ func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.
 		}
 		exec := st.Executions[row.ExecID]
 		setExecutionTrace(span, exec)
-		if isBudgetedEffect(row.EffectID) {
-			if exec == nil {
-				return session.Decision{}, ErrExecutionConfiguration
-			}
-			budget = executionBudgetKey(st, exec)
-			committed = row
+		if err := budget.capture(st, row); err != nil {
+			return session.Decision{}, err
 		}
 		if !inserted {
 			return session.Decision{}, nil
@@ -2246,19 +2194,7 @@ func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.
 		return session.Decision{Events: events, Wake: wake}, nil
 	})
 
-	if !budget.Valid() || errors.Is(err, session.ErrGone) {
-		return err
-	}
-	post := context.WithoutCancel(ctx)
-	if err != nil {
-		// 事务回包可能丢失。只有独立读到持久的结果才补对账。
-		current, readErr := s.Effects.Get(post, committed.Key)
-		if readErr != nil {
-			return errors.Join(err, readErr)
-		}
-		return errors.Join(err, s.reconcileEffectBudget(post, budget, current, effect.Pending))
-	}
-	return s.reconcileEffectBudget(post, budget, committed, ev.Outcome)
+	return s.settleEvidence(ctx, &budget, &ev, err)
 }
 
 // HoldUnknownEffectBudget 补记对账器直接写下的未知结论。会话关闭后也要保留占用。
@@ -2286,52 +2222,7 @@ func (s *Service) replayEffectBudget(ctx context.Context, st *session.State, row
 	if exec == nil {
 		return ErrExecutionConfiguration
 	}
-	return s.reconcileEffectBudget(ctx, executionBudgetKey(st, exec), row, row.OutcomeKnowledge)
-}
-
-func (s *Service) reconcileEffectBudget(ctx context.Context, k usage.BudgetKey, row effect.Effect, incoming effect.OutcomeKnowledge) error {
-	outcome := row.OutcomeKnowledge
-	if outcome == effect.Pending && incoming == effect.Unknown {
-		outcome = effect.Unknown
-	}
-	if outcome == effect.Pending {
-		return nil
-	}
-	rows, err := s.effectBudgetRows(ctx, k, row.Key)
-	if err != nil {
-		return err
-	}
-	for _, r := range rows {
-		err = errors.Join(err, s.applyBudgetOutcome(ctx, row, outcome, r))
-	}
-	return err
-}
-
-func (s *Service) applyBudgetOutcome(ctx context.Context, row effect.Effect, outcome effect.OutcomeKnowledge, r usage.BudgetReservation) error {
-	if row.CancelDisposition == effect.CancelledBeforeDispatch && outcome == effect.FailedConfirmed && row.DeliveryNo == 0 && row.DispatchStage != effect.DispatchStarted {
-		_, err := s.Budgets.ReleaseUnstarted(ctx, r.BudgetReservationKey, s.Store.Clock.Now())
-		return err
-	}
-	var updateErr error
-	switch outcome {
-	case effect.Succeeded, effect.FailedConfirmed:
-		if row.DispatchStage != effect.DispatchStarted || row.CancelDisposition == effect.CancelledBeforeDispatch {
-			return usage.ErrBudgetConflict
-		}
-		amount := int64(0)
-		// 调用次数按派发计费，业务失败也已占用接收方。其他维度保留原结算规则。
-		if outcome == effect.Succeeded || r.Dimension == "calls" {
-			amount = r.ReservedAmount
-		}
-		_, updateErr = s.Budgets.Settle(ctx, r.BudgetReservationKey, amount, s.Store.Clock.Now())
-	case effect.Unknown, effect.ConflictedReview:
-		current, markErr := s.Budgets.MarkUnknown(ctx, r.BudgetReservationKey, s.Store.Clock.Now())
-		// 迟到的未知通知可能和真实回执的结清并行。
-		if !errors.Is(markErr, usage.ErrBudgetTransition) || current.State != usage.BudgetSettled {
-			updateErr = markErr
-		}
-	}
-	return updateErr
+	return s.reconcileEffectBudget(ctx, executionBudgetKey(st, exec), &row)
 }
 
 func effectKnowledge(outcome effect.OutcomeKnowledge) v1.OutcomeKnowledge {

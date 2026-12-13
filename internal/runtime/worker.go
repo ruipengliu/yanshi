@@ -580,20 +580,5 @@ func (w *Worker) advance(ctx context.Context, r *session.Run) error {
 			return w.judgeResults(ctx, r, pending)
 		}
 	}
-	version := w.st.CreatedEnvelope.GetBizVersion()
-	if def.Loop == nil && (version == EntryAUnifiedText || version == EntryAUnifiedRead) {
-		if w.st.Executions[r.ID] != nil || len(def.Capabilities) == 0 {
-			return w.advanceExecutionV2(ctx, r, def, nil)
-		}
-		if version == EntryAUnifiedRead && r.Turns == 0 {
-			tools, err := w.tools(ctx, def)
-			if err != nil {
-				return err
-			}
-			if eligibleReads(def, tools) {
-				return w.advanceExecutionV2(ctx, r, def, nil)
-			}
-		}
-	}
-	return w.callModel(ctx, r, def, nil)
+	return w.advanceModel(ctx, r, def)
 }

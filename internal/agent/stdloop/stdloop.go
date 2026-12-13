@@ -47,9 +47,7 @@ func (l Loop) PrepareExecution(ctx context.Context, step decisionstep.Step) (dec
 		}
 		slices.SortStableFunc(req.Tools, func(a, b model.ToolSpec) int { return strings.Compare(a.Name, b.Name) })
 	}
-	if step.ReadMedia != nil {
-		inlineMedia(ctx, req.Messages, step.ReadMedia)
-	}
+	model.InlineUserMedia(ctx, req.Messages, 4<<20, step.ReadMedia)
 	through, usePrefix := planCompaction(step, req)
 	plan := decisionstep.Plan{Request: req, CompactThrough: through, UsePrefix: usePrefix}
 	if through > 0 && step.Resume != nil {
@@ -431,28 +429,4 @@ func restoreToolFacts(messages []*v1.LoopMessage, proposalID string, req *v1.Dec
 		}}})
 	}
 	return previous, nil
-}
-
-func inlineMedia(ctx context.Context, messages []model.Message, read decisionstep.MediaReader) {
-	for i, msg := range messages {
-		if msg.Role != model.RoleUser {
-			continue
-		}
-		var blocks []*v1.ContentBlock
-		for _, b := range msg.Content {
-			media := b.GetMedia()
-			id, ok := strings.CutPrefix(media.GetUri(), "artifact://")
-			mime := media.GetMimeType()
-			if ok && id != "" && media.GetSize() <= 4<<20 &&
-				(strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "audio/")) {
-				if data, err := read(ctx, id); err == nil {
-					b = &v1.ContentBlock{Kind: &v1.ContentBlock_Media{Media: &v1.Media{
-						MimeType: mime, Name: media.GetName(), Size: media.GetSize(), Uri: media.GetUri(), Data: data,
-					}}}
-				}
-			}
-			blocks = append(blocks, b)
-		}
-		messages[i].Content = blocks
-	}
 }

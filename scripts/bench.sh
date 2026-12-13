@@ -62,7 +62,8 @@ fi
 
 echo "P=$P W=$W S=$S duration=$DURATION agent=$AGENT api=${#servers[@]} → $OUT" >&2
 # 只统计压测期间的语句（不含迁移与启动）。
-docker compose exec -T postgres psql -q -U yanshi -d "$DB" -c "SELECT pg_stat_statements_reset()" >/dev/null
+docker compose exec -T postgres psql -q -U yanshi -d "$DB" -c "
+  SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = current_database()), 0)" >/dev/null
 if [ "$S" = 0 ]; then
   # 空闲实验（E3）：不施加负载，只观察空闲 Worker 的开销。
   sleep "${DURATION%s}"
@@ -84,11 +85,13 @@ STATEMENTS=$(docker compose exec -T postgres psql -U yanshi -d "$DB" -Atc "
 for i in $(seq 0 $((P - 1))); do
   curl -sf "127.0.0.1:$((18400 + i))/metrics" >"$OUT/metrics-$i.txt" 2>/dev/null || true
 done
-python3 - "$OUT/bench.json" "$STATEMENTS" <<'EOF'
+python3 - "$OUT/bench.json" "$STATEMENTS" "$S" <<'EOF'
 import json, sys
 d = json.load(open(sys.argv[1]))
 done = d['Runs'].get('completed', 0)
 per_run = f"{int(sys.argv[2]) / done:.1f}" if done else "-"
 print(f"runs/s={d['RunsPerSecond']:.1f}  runs={d['Runs']}  latency={d['LatencyMs']}  ttft_p50={d['TTFTMs'] and d['TTFTMs']['p50']}  errors={d['Errors']}")
 print(f"statements={sys.argv[2]}  per_run={per_run}")
+if sys.argv[3] != "0" and not done:
+    sys.exit(f"压测失败：采样期间没有完成的 Run，详见 {sys.argv[1]}")
 EOF

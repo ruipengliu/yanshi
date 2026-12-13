@@ -8,8 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentview"
 	"yanshi/internal/eventlog"
@@ -49,12 +47,8 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 	if w.st.Closed != nil {
 		return nil
 	}
-	if p, err := w.overQuota(ctx, "run"); err != nil || p != nil {
-		if err != nil {
-			return err
-		}
-		return w.suspendWith(ctx, &v1.RunSuspended{RunId: r.ID, Attempt: w.attempt, Reason: p.Reason(), Until: timestamppb.New(p.ResetAt)},
-			w.quotaPark(p))
+	if stopped, err := w.suspendOverQuota(ctx, r); err != nil || stopped {
+		return err
 	}
 	if w.st.Created.GetParent() != nil && w.cfg.Delegation != nil {
 		if stopped, err := w.cfg.Delegation.Reconcile(ctx, w.st); err != nil || stopped {
@@ -74,32 +68,26 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 
 	execID := r.ID
 	exec := w.st.Executions[execID]
-	if exec == nil {
-		root, budget, err := w.cfg.ExecutionService.ExecutionRoot(ctx, w.st, execID)
-		if err != nil {
-			return err
+	if exec == nil || exec.Active && exec.ExecEpoch < uint64(w.attempt) {
+		started := &v1.ExecutionStarted{ExecId: execID, ExecEpoch: uint64(w.attempt), RunId: r.ID}
+		if exec == nil {
+			root, budget, err := w.cfg.ExecutionService.ExecutionRoot(ctx, w.st, execID)
+			if err != nil {
+				return err
+			}
+			started.RootExecId, started.CallBudget = root, budget
+			started.StartSeq, started.BizVersion = r.RequestedSeq, def.Version
+			if started.BizVersion == "" {
+				started.BizVersion = "1"
+			}
+		} else {
+			// 接管只更换代次，不按当前配置重算根执行、预算或起点。
+			started.RootExecId, started.CallBudget = exec.RootExecID, exec.CallBudget
+			started.StartSeq, started.BizVersion = exec.StartSeq, exec.BizVersion
 		}
-		startSeq := r.RequestedSeq
-		bizVersion := def.Version
-		if bizVersion == "" {
-			bizVersion = "1"
-		}
-		_, err = w.tryCommit(ctx, &v1.Event{
-			Envelope: w.executionEnvelope(execID, uint64(w.attempt), bizVersion),
-			Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
-				ExecId: execID, ExecEpoch: uint64(w.attempt), BizVersion: bizVersion,
-				RootExecId: root, CallBudget: budget, RunId: r.ID, StartSeq: startSeq,
-			}},
-		})
-		return err
-	}
-	if exec.Active && exec.ExecEpoch < uint64(w.attempt) {
 		_, err := w.tryCommit(ctx, &v1.Event{
-			Envelope: w.executionEnvelope(execID, uint64(w.attempt), exec.BizVersion),
-			Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
-				ExecId: execID, ExecEpoch: uint64(w.attempt), BizVersion: exec.BizVersion,
-				RootExecId: exec.RootExecID, CallBudget: exec.CallBudget, RunId: r.ID, StartSeq: exec.StartSeq,
-			}},
+			Envelope: w.executionEnvelope(execID, started.ExecEpoch, started.BizVersion),
+			Payload:  &v1.Event_ExecutionStarted{ExecutionStarted: started},
 		})
 		return err
 	}
@@ -135,7 +123,11 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 	}
 	if loop == nil {
 		// 进程内入口沿用本机模型准入、流式草稿与用量归属。
-		return w.callModel(ctx, r, def, req)
+		path := standardModelPath
+		if def.Loop != nil {
+			path = externalModelPath
+		}
+		return w.callModel(ctx, r, def, path, req)
 	}
 	if err := w.authorizeV2Disclosure(ctx, def, req); err != nil {
 		if errors.Is(err, policy.ErrDenied) {

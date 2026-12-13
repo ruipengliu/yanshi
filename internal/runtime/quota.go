@@ -4,6 +4,10 @@ import (
 	"context"
 	"time"
 
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/session"
 	"yanshi/internal/usage"
 )
 
@@ -33,4 +37,13 @@ func (w *Worker) reparkOverQuota(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return true, w.park(ctx, w.quotaPark(p))
+}
+
+// suspendOverQuota 在推进执行和实际推理之前分别复查，挂起成功也须停止本步。
+func (w *Worker) suspendOverQuota(ctx context.Context, r *session.Run) (bool, error) {
+	p, err := w.overQuota(ctx, "run")
+	if err != nil || p == nil {
+		return false, err
+	}
+	return true, w.suspendWith(ctx, &v1.RunSuspended{RunId: r.ID, Attempt: w.attempt, Reason: p.Reason(), Until: timestamppb.New(p.ResetAt)}, w.quotaPark(p))
 }

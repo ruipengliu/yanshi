@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/pem"
@@ -372,7 +373,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	if err != nil {
 		return err
 	}
-	if roles["adapter"] && *a2aConfig != "" && len(roles) == 1 {
+	if *a2aConfig != "" && len(roles) == 1 {
 		if len(mcpConn.Servers) != 0 {
 			return errors.New("run an independent A2A adapter with an empty MCP directory")
 		}
@@ -553,7 +554,6 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	if err := sbx.Validate(); err != nil {
 		return err
 	}
-	queue := b.Queue
 	// 进程 ID 使 Worker 与控制器的 ID 在多进程部署中唯一，日志中的 worker_id 可以对应到进程。
 	proc := ids.Random()()[:8]
 	var bus live.Bus = live.NewMemBusWithDeletions(ctx, b.Deletions)
@@ -603,10 +603,6 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	if err != nil {
 		return err
 	}
-	oneshotBusinessLineMax := map[string]int{}
-	for _, bl := range lines {
-		oneshotBusinessLineMax[bl.Name] = bl.Oneshots.MaxConcurrency
-	}
 	readRollout, err := app.ParseEntryARollout(readFlags)
 	if err != nil {
 		return err
@@ -619,23 +615,16 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	if err != nil {
 		return err
 	}
-	managedCallLimits := make(map[string]int64)
-	for _, line := range lines {
-		if line.ManagedCallLimit != nil {
-			managedCallLimits[line.Name] = *line.ManagedCallLimit
-		}
-	}
 	opts := app.Options{
-		ManagedCallLimits: managedCallLimits,
-		EntryARollout:     entryARollout, UnifiedText: textRollout, UnifiedRead: readRollout,
+		EntryARollout: entryARollout, UnifiedText: textRollout, UnifiedRead: readRollout,
 		Clock: clk, Agents: agents, Model: gw, Blobs: blobs, NodeAuth: nodeAuth,
 		MCP:              mcpSource,
 		DefinitionAccess: definitionAccess,
 		SessionKeySecret: sessionKeySecret,
 		KernelKeys:       kernelKeys,
 		Oneshots:         shots, OneshotMax: *oneshotMax, OneshotWait: *oneshotWait, OneshotDeadline: *oneshotDeadline,
-		OneshotBusinessLineMax: oneshotBusinessLineMax, OperationAuth: verifier,
-		SandboxTools: sbx.Enabled(), DefaultTimeout: 30 * time.Minute, NodeCacheTTL: 10 * time.Second,
+		OperationAuth: verifier,
+		SandboxTools:  sbx.Enabled(), DefaultTimeout: 30 * time.Minute, NodeCacheTTL: 10 * time.Second,
 		BackgroundGrace: *backgroundGrace, BackgroundTimeout: *backgroundTimeout,
 		Moderator: moderator, Injector: injector, InjectionCheck: injection, Meter: meter, Quotas: quotas,
 		// 提醒（ADR-0024）：推送通道目前是日志桩。
@@ -647,6 +636,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		Live:           bus, LiveEndpoint: liveEndpoint, LeaseTTL: *leaseTTL, DrainTimeout: *drainTimeout, Logger: logger,
 		Tracer: tracer,
 	}
+	configureLineLimits(&opts, lines)
 	if *embedModel != "" {
 		opts.Embedder, opts.EmbedModel = gw, *embedModel
 	}
@@ -671,10 +661,8 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		mcpConn.Artifacts, mcpConn.Log = arts, b.Stores.Log
 		defer mcpConn.Close()
 	}
-	if roles["adapter"] && *a2aConfig != "" {
-		if listenAdapter == "" {
-			listenAdapter = "127.0.0.1:8081"
-		}
+	if *a2aConfig != "" {
+		listenAdapter = cmp.Or(listenAdapter, defaultAdapterAddr)
 	}
 	if listenAdapter != "" {
 		handler := http.NewServeMux()
@@ -709,21 +697,13 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 
 	var wg sync.WaitGroup
 	if shots != nil {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			shotFiles.Watch(ctx, shotsLoaded, 10*time.Second, logger, shots.SetReleases)
-		}()
+		wg.Go(func() { shotFiles.Watch(ctx, shotsLoaded, 10*time.Second, logger, shots.SetReleases) })
 	}
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		agentFiles.Watch(ctx, releasesLoaded, 10*time.Second, logger, agents.SetReleases)
-	}()
+	wg.Go(func() { agentFiles.Watch(ctx, releasesLoaded, 10*time.Second, logger, agents.SetReleases) })
 	// 本进程同一池的 Worker 共享空闲门控：空闲时只有一个 Worker 轮询队列，入队信号到达时立即认领。
 	// 交互 Worker 与其余 Worker 各用一个门控（workqueue.Fanout）。
 	idle, interactiveIdle := &workqueue.IdleGate{}, &workqueue.IdleGate{}
-	if s, ok := queue.(workqueue.Signaler); ok {
+	if s, ok := b.Queue.(workqueue.Signaler); ok {
 		ready := workqueue.Fanout(ctx, s.Ready(), 2)
 		idle.Ready, interactiveIdle.Ready = ready[0], ready[1]
 	}
@@ -751,12 +731,10 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		wcfg := core.WorkerConfig(fmt.Sprintf("%s-worker-%d", proc, i), pool, gate)
 		wcfg.ExecutionBackoff = 100 * time.Millisecond
 		w := runtime.New(wcfg)
-		wg.Add(1)
-		go func() { defer wg.Done(); w.Run(ctx) }()
+		wg.Go(func() { w.Run(ctx) })
 	}
 	if roles["worker"] && core.Stores.Effects != nil {
-		wg.Add(1)
-		go func() { defer wg.Done(); core.RunReconciler(ctx, time.Second, 16) }()
+		wg.Go(func() { core.RunReconciler(ctx, time.Second, 16) })
 	}
 
 	// 只有执行沙箱调用（sandbox）与销毁工作区（janitor）的角色需要 Provider：其余角色只登记沙箱工具，
@@ -777,29 +755,24 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		}
 		for i := range *controllers {
 			c := core.ControllerConfig(fmt.Sprintf("%s-sandbox-%d", proc, i), provider, sbxIdle)
-			wg.Add(1)
-			go func() { defer wg.Done(); c.Run(ctx) }()
+			wg.Go(func() { c.Run(ctx) })
 		}
 		logger.Info("sandbox enabled", sbx.Describe()...)
 	}
 
 	// Janitor 回收已关闭与已删除 Session 的资源，并执行各业务线的保留策略（ADR-0015）。
-	retention := map[string]lifecycle.Retention{}
-	for _, bl := range lines {
-		retention[bl.Name] = bl.Retention
-	}
-	jan := core.Janitor(proc+"-janitor", provider, retention, *usageRetention)
-	wg.Add(1)
 	if roles["janitor"] {
-		go func() { defer wg.Done(); jan.Run(ctx) }()
-	} else {
-		wg.Done()
+		retention := map[string]lifecycle.Retention{}
+		for _, bl := range lines {
+			retention[bl.Name] = bl.Retention
+		}
+		jan := core.Janitor(proc+"-janitor", provider, retention, *usageRetention)
+		wg.Go(func() { jan.Run(ctx) })
 	}
 
 	mux := http.NewServeMux()
 	// 本进程同一 Session 的事件流（SSE、Connection 订阅、Call）共用一个读者（延展性评审 §8.2）。
-	source := core.Calls.Feed
-	feeds := source.Hub
+	feeds := core.Calls.Feed.Hub
 	core.Calls.PlaybackGrace = *callPlaybackGrace
 	connGW := &wsgateway.Gateway{Hub: hub, Channel: &channel.Handler{Service: svc, Live: bus, Feeds: feeds,
 		Presence: &presence.Service{Store: b.Presence, Deletions: b.Deletions, Clock: clk}, Push: b.Push, Calls: core.Calls, Clock: clk, Logger: logger, ClientAccess: clientAccess}, Logger: logger}
@@ -917,6 +890,8 @@ func configureMCPAccess(roles map[string]bool, dir, adapterURL, token string, cl
 	return nil, nil, nil
 }
 
+const defaultAdapterAddr = "127.0.0.1:8081"
+
 func adapterListenAddr(roles map[string]bool, addr, token string) (string, error) {
 	if !roles["adapter"] {
 		if addr != "" {
@@ -925,7 +900,7 @@ func adapterListenAddr(roles map[string]bool, addr, token string) (string, error
 		return "", nil
 	}
 	if addr == "" && !roles["worker"] {
-		addr = "127.0.0.1:8081"
+		addr = defaultAdapterAddr
 	}
 	if addr != "" && !loopback(addr) && token == "" {
 		return "", errors.New("non-loopback -adapter-addr requires YANSHI_ADAPTER_TOKEN")
@@ -1188,6 +1163,18 @@ func injectionDecider(kind string, gw *model.Gateway, clk clock.Clock) (decision
 	// 熔断在时限之外：超时也算一次失败，端点迟缓时很快停止调用。
 	return &decision.Breaker{Clock: clk, Decider: decision.Guarded{Decider: &decision.Logits{Provider: gw, Model: kind, MinConfidence: 0.7,
 		Fallback: decision.InjectionRules{}, Prompts: map[string]string{decision.ToolResultInjection: decision.InjectionPrompt}}}}, nil
+}
+
+// 受管调用上限未配置时不限额，显式零则禁止调用。
+func configureLineLimits(opts *app.Options, lines []auth.BusinessLine) {
+	opts.ManagedCallLimits = make(map[string]int64)
+	opts.OneshotBusinessLineMax = make(map[string]int)
+	for _, line := range lines {
+		opts.OneshotBusinessLineMax[line.Name] = line.Oneshots.MaxConcurrency
+		if line.ManagedCallLimit != nil {
+			opts.ManagedCallLimits[line.Name] = *line.ManagedCallLimit
+		}
+	}
 }
 
 // healthAllowed 返回各业务线是否开启健康信息（ADR-0022）：业务线配置 memory.health 声明有取得单独同意的流程，

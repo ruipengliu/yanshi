@@ -274,7 +274,6 @@ func NewCore(stores Stores, opts Options) *Core {
 		dir = faults.Directory{Directory: dir, Injector: opts.Injector}
 	}
 	c.Catalog = &capability.Catalog{
-		Local:          capability.NewRegistry(),
 		UserTools:      map[string]capability.UserTool{askuser.Capability: askuser.Tool()},
 		Nodes:          dir,
 		MCP:            opts.MCP,
@@ -325,7 +324,7 @@ func NewCore(stores Stores, opts Options) *Core {
 			if err != nil {
 				return rules, err
 			}
-			if st.Created.GetParent() != nil && rules.AllowUntrusted && opts.AcceptRelay != nil && opts.AcceptRelay(st.Created.BusinessLine, intent.Recipient) && rules.Capability != nil {
+			if st.Created.GetParent() != nil && rules.AllowUntrusted && opts.AcceptRelay(st.Created.BusinessLine, intent.Recipient) && rules.Capability != nil {
 				rules.Capability = proto.CloneOf(rules.Capability)
 				rules.Capability.AllowedDataLabels = append(rules.Capability.AllowedDataLabels, policy.UntrustedExternal)
 			}
@@ -414,7 +413,6 @@ func NewCore(stores Stores, opts Options) *Core {
 		}})
 		if stores.Effects != nil {
 			c.Stores.Effects = budgetReconcileEffects{Effects: stores.Effects, holdUnknown: c.Service.HoldUnknownEffectBudget}
-			c.Service.Effects = c.Stores.Effects
 		}
 	}
 
@@ -496,9 +494,7 @@ func NewCore(stores Stores, opts Options) *Core {
 		if opts.KernelKeys != nil {
 			c.LoopModels.AuthorizeExecution = c.executionModelGrant
 		}
-		if opts.DefinitionAccess != nil {
-			c.LoopModels.Access = opts.DefinitionAccess
-		}
+		c.LoopModels.Access = opts.DefinitionAccess
 	}
 	local = append(append([]capability.Capability{}, local...), c.Memory.Capabilities()...)
 	c.Catalog.Local = capability.NewRegistry(append(local, c.Service.ScheduleCapability())...)
@@ -768,10 +764,8 @@ func (c *Core) ExecutionOptions(ctx context.Context, st *session.State) (service
 		"agent_name": def.Name, "agent_version": def.Version, "system": def.Instructions,
 		"end_user": st.Created.GetEndUser(),
 	}}
-	if def.Loop == nil {
-		opts.AllowedModels = ExecutionModels(def)
-	} else {
-		opts.AllowedModels = slices.Clone(def.Loop.Models)
+	opts.AllowedModels = ExecutionModels(def)
+	if def.Loop != nil {
 		opts.OptionalMeta["entry"] = "bridge"
 	}
 	opts.Capabilities, err = runtime.ExecutionCapabilities(ctx, c.Catalog, c.opts.Agents, st, def.View(), c.Service.CurrentCapabilityScope)
@@ -898,23 +892,20 @@ type v2LoopKey struct {
 	businessLine, name string
 }
 
-type v2LoopRegistry struct {
-	clients map[v2LoopKey]*v2LoopClient
-}
+type v2LoopRegistry map[v2LoopKey]runtime.ExecutionLoop
 
 type v2LoopClient struct {
 	server extloop.Server
 	bridge bridge.Client
 }
 
-func newV2LoopRegistry(reg *extloop.Registry, logger *slog.Logger) *v2LoopRegistry {
-	out := &v2LoopRegistry{clients: map[v2LoopKey]*v2LoopClient{}}
-	for _, s := range reg.Servers() {
-		if !s.IsV2() {
+func newV2LoopRegistry(reg *extloop.Registry, logger *slog.Logger) v2LoopRegistry {
+	out := make(v2LoopRegistry)
+	for _, srv := range reg.Servers() {
+		if !srv.IsV2() {
 			continue
 		}
-		srv := s
-		out.clients[v2LoopKey{srv.BusinessLine, srv.Name}] = &v2LoopClient{
+		out[v2LoopKey{srv.BusinessLine, srv.Name}] = &v2LoopClient{
 			server: srv,
 			bridge: bridge.Client{
 				URL:     srv.URL,
@@ -935,15 +926,9 @@ func newV2LoopRegistry(reg *extloop.Registry, logger *slog.Logger) *v2LoopRegist
 	return out
 }
 
-func (r *v2LoopRegistry) ExecutionLoop(businessLine, name string) (runtime.ExecutionLoop, bool, error) {
-	if r == nil {
-		return nil, false, nil
-	}
-	c, ok := r.clients[v2LoopKey{businessLine, name}]
-	if !ok {
-		return nil, false, nil
-	}
-	return c, true, nil
+func (r v2LoopRegistry) ExecutionLoop(businessLine, name string) (runtime.ExecutionLoop, bool, error) {
+	c, ok := r[v2LoopKey{businessLine, name}]
+	return c, ok, nil
 }
 
 func (c *v2LoopClient) Decide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
@@ -951,14 +936,11 @@ func (c *v2LoopClient) Decide(ctx context.Context, req *v1.DecideRequest) (*v1.P
 }
 
 func (c *v2LoopClient) Timeout() time.Duration {
-	if c.server.Timeout <= 0 {
-		return extloop.DefaultTimeout
-	}
 	return c.server.Timeout
 }
 
 func (c *v2LoopClient) MaxBarrierRetries() int {
-	if c.server.MaxBarrierRetries <= 0 {
+	if c.server.MaxBarrierRetries < 0 {
 		return extloop.DefaultMaxBarrierRetries
 	}
 	return c.server.MaxBarrierRetries

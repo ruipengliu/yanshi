@@ -18,7 +18,6 @@ import (
 	"yanshi/internal/moderation"
 	"yanshi/internal/policy"
 	"yanshi/internal/session"
-	"yanshi/internal/usage"
 )
 
 // DeliverPendingOutput 尝试派发当前 Execution 名下一个处于 pending 的内置 OUTPUT 效果。
@@ -148,15 +147,14 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID, runID 
 	}
 	checkedAt = recheckedAt
 
-	var budget usage.BudgetKey
+	var budget effectSettlement
 	if isBudgetedEffect(effectID) {
 		if exec := st.Executions[row.ExecID]; exec != nil && s.Budgets != nil {
-			budget = executionBudgetKey(st, exec)
+			budget.key = executionBudgetKey(st, exec)
 		}
 	}
-	var committed effect.Effect
 	err = s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		committed = effect.Effect{}
+		budget.row = effect.Effect{}
 		curRun := st.Run(runID)
 		if st.Closed != nil || st.Seq != checkedAt || st.DispatchedEffects[effectID] ||
 			curRun == nil || curRun.Status != session.RunRunning || curRun.Attempt != attempt {
@@ -198,7 +196,7 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID, runID 
 		if err != nil {
 			return session.Decision{}, err
 		}
-		committed = settled
+		budget.row = settled
 
 		exec := st.Executions[curRow.ExecID]
 		env := executionEnvelope(st, exec)
@@ -246,13 +244,7 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID, runID 
 		}
 		return session.Decision{Events: events}, nil
 	})
-	if err != nil {
-		return err
-	}
-	if budget.Valid() {
-		return s.reconcileEffectBudget(context.WithoutCancel(ctx), budget, committed, effect.Succeeded)
-	}
-	return nil
+	return s.settleCommitted(ctx, &budget, err)
 }
 
 func (s *Service) blockOutputEffect(ctx context.Context, sid, effectID, execID, runID string, attempt uint32, proposalID, reason string, labels []string) error {

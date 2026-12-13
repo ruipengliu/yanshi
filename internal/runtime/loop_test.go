@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func (l *recordingLoop) Decide(_ context.Context, step LoopStep, _ func(model.De
 	return &LoopReply{Response: &model.Response{ToolCalls: []*v1.ToolCall{{CallId: "call_0", Capability: "note", ArgumentsJson: `{}`}}}}, nil
 }
 
-func loopWorker(t *testing.T, m model.Provider, loop Loop) (*Worker, *session.Store, string) {
+func loopWorker(t *testing.T, m model.Provider, loop Loop, version string) (*Worker, *session.Store, string) {
 	t.Helper()
 	ctx := context.Background()
 	sid, _ := ids.SessionID("loop", "u")
@@ -48,7 +49,7 @@ func loopWorker(t *testing.T, m model.Provider, loop Loop) (*Worker, *session.St
 		t.Fatal(err)
 	}
 	if err := store.Commit(ctx, &session.State{SessionID: sid},
-		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Agent: &v1.AgentRef{Name: "a", Version: "1"}}}},
+		&v1.Event{Envelope: &v1.EventEnvelope{BizVersion: version}, Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: "u", Agent: &v1.AgentRef{Name: "a", Version: "1"}}}},
 		&v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "r", Input: model.TextBlocks("work")}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -79,12 +80,12 @@ func stepUntil(t *testing.T, w *Worker, done func() bool) {
 func TestLoopReceivesAssembledRequest(t *testing.T) {
 	ctx := context.Background()
 	builtin := &recordingModel{}
-	w, _, _ := loopWorker(t, builtin, ModelLoop{Model: builtin})
+	w, _, _ := loopWorker(t, builtin, ModelLoop{Model: builtin}, "")
 	stepUntil(t, w, func() bool { return len(builtin.got) > 0 })
 
 	unused := &recordingModel{}
 	loop := &recordingLoop{}
-	w, store, sid := loopWorker(t, unused, loop)
+	w, store, sid := loopWorker(t, unused, loop, "")
 	stepUntil(t, w, func() bool { return len(loop.got) > 0 })
 
 	if len(builtin.got) != 1 || len(loop.got) != 1 {
@@ -132,7 +133,7 @@ func TestWorkerCommitsCheckedDecisionToolCalls(t *testing.T) {
 	original := &v1.ToolCall{CallId: sourceID, Capability: "note", ArgumentsJson: approved}
 	response := &model.Response{ToolCalls: []*v1.ToolCall{original}}
 	returnedCalls := response.ToolCalls
-	w, store, sid := loopWorker(t, &recordingModel{}, nil)
+	w, store, sid := loopWorker(t, &recordingModel{}, nil, "")
 	w.cfg.ExecutionDecider = retainingDecider{response: response}
 	var reviewed bool
 	w.cfg.Moderator = interactionModerator(func(_ context.Context, req moderation.Request) (moderation.Verdict, error) {
@@ -163,4 +164,52 @@ func TestWorkerCommitsCheckedDecisionToolCalls(t *testing.T) {
 		}
 	}
 	t.Fatal("no assistant message")
+}
+
+// 目录含非只读能力时，两种统一入口仍使用标准决策。准备失败须按模型错误重试，
+// 不得回退到已注入的旧循环，也不得为未知版本启动推理。
+func TestEntryVersionPreparationFailure(t *testing.T) {
+	for _, version := range []string{"", EntryAStandard, EntryAUnifiedText, EntryAUnifiedRead, "entry-a/future"} {
+		t.Run("version="+version, func(t *testing.T) {
+			fallback := &recordingLoop{}
+			w, store, sid := loopWorker(t, &recordingModel{}, fallback, version)
+			d := &unavailableDecider{}
+			w.cfg.ExecutionDecider = d
+			w.cfg.MaxModelErrors = 2
+			wantCalls, wantReason := 2, "model error: unavailable"
+			if version == "entry-a/future" {
+				wantCalls, wantReason = 0, "unknown entry A implementation version"
+			}
+			for range 5 {
+				_, err := w.Step(t.Context())
+				if err != nil && err.Error() != "model: unavailable" {
+					t.Fatal(err)
+				}
+				st, err := store.Load(t.Context(), sid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if st.Active() == nil {
+					break
+				}
+			}
+			events, err := eventlog.ReadAll(t.Context(), store.Log, sid, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := events[len(events)-1].GetRunFailed().GetReason(); got != wantReason || d.calls != wantCalls || len(fallback.got) != 0 {
+				t.Fatalf("原因 %q，准备 %d 次，旧循环 %d 次", got, d.calls, len(fallback.got))
+			}
+		})
+	}
+}
+
+type unavailableDecider struct {
+	retainingDecider
+	calls int
+}
+
+func (d *unavailableDecider) PrepareExecution(context.Context, decisionstep.Step) (decisionstep.Plan, error) {
+	d.calls++
+	return decisionstep.Plan{}, errors.New("unavailable")
 }

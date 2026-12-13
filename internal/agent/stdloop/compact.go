@@ -4,8 +4,6 @@ import (
 	"fmt"
 
 	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agent/callhistory"
-	"yanshi/internal/agent/card"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
 )
@@ -42,30 +40,11 @@ func SummaryPrompts(target int) decisionstep.SummaryPrompts {
 
 // eventTokens 估算一个历史事件在模型上下文中占用的 token 数，与 Transcript 的呈现一致。
 func eventTokens(e *v1.Event, maxToolResult int, zones map[string]string) int {
-	switch p := e.GetPayload().(type) {
-	case *v1.Event_RunRequested:
-		return model.EstimateMessage(model.Message{Content: scheduledInputBlocks(zones, e, maxToolResult)})
-	case *v1.Event_Steered:
-		return model.EstimateMessage(model.Message{Content: inputBlocks(p.Steered.GetInput(), p.Steered.GetFromCall(), maxToolResult)})
-	case *v1.Event_BackgroundCancelled:
-		return model.EstimateMessage(model.Message{Content: model.TextBlocks(model.BackgroundCancelledText(p.BackgroundCancelled))})
-	case *v1.Event_CallTranscript:
-		return model.EstimateMessage(model.Message{Content: model.TextBlocks(callhistory.CallTranscriptText(p.CallTranscript))})
-	case *v1.Event_StreamEvidenceRecorded:
-		if text := callhistory.EvidenceText(p.StreamEvidenceRecorded); text != "" {
-			return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)})
-		}
-	case *v1.Event_OutputDelivered:
-		if text := DeliveredText(p.OutputDelivered); text != "" {
-			return model.EstimateMessage(model.Message{Role: model.RoleAssistant, Content: model.TextBlocks(text)})
-		}
-	case *v1.Event_AssistantMessage:
-		m := p.AssistantMessage
-		return model.EstimateMessage(model.Message{Content: card.ModelBlocks(m.GetContent()), ToolCalls: m.GetToolCalls()})
-	case *v1.Event_ToolResult:
-		return model.EstimateMessage(toolMessage(p.ToolResult, maxToolResult))
+	m := eventMessage(e, maxToolResult, zones)
+	if m.Role == "" {
+		return 0
 	}
-	return 0
+	return model.EstimateMessage(m)
 }
 
 // estimate 估算 req 的大小。若压缩之后有过模型调用，用其真实用量校准：

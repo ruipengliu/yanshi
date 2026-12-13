@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"sync"
@@ -434,7 +433,7 @@ func (c *Core) dispatchReadyEffect(ctx context.Context, st *session.State, row e
 		return true, c.dispatchCatalogCapabilityEffect(ctx, st, row, runID)
 	default:
 		if custom := c.opts.EffectAdapters[row.AdapterID]; custom != nil {
-			cmd, err := approvalInputForRow(st, row)
+			cmd, err := service.ApprovalInputFromEffect(st, row)
 			if err != nil {
 				return true, err
 			}
@@ -454,7 +453,7 @@ func (c *Core) dispatchChildExecutionEffect(ctx context.Context, st *session.Sta
 	if err := c.checkChildDelegationLimits(ctx, st, row.EffectID); err != nil {
 		return err
 	}
-	cmd, err := approvalInputForRow(st, row)
+	cmd, err := service.ApprovalInputFromEffect(st, row)
 	if err != nil {
 		return err
 	}
@@ -512,7 +511,7 @@ func (c *Core) dispatchChildExecutionEffect(ctx context.Context, st *session.Sta
 }
 
 func (c *Core) dispatchNodeCapabilityEffect(ctx context.Context, st *session.State, row effect.Effect, runID string) error {
-	cmd, err := approvalInputForRow(st, row)
+	cmd, err := service.ApprovalInputFromEffect(st, row)
 	if err != nil {
 		return err
 	}
@@ -562,7 +561,7 @@ func (c *Core) dispatchCatalogCapabilityEffect(ctx context.Context, st *session.
 		}
 		return fmt.Errorf("%w: capability %q has no executable local/MCP provider", service.ErrInvalid, row.CapabilityID)
 	}
-	cmd, err := approvalInputForRow(st, row)
+	cmd, err := service.ApprovalInputFromEffect(st, row)
 	if err != nil {
 		return err
 	}
@@ -822,31 +821,6 @@ func (c *Core) now() time.Time {
 		return c.Store.Clock.Now()
 	}
 	return time.Now()
-}
-
-func approvalInputForRow(st *session.State, row effect.Effect) (effect.ApprovalInput, error) {
-	cmd := effect.ApprovalInput{
-		ApprovalTarget: effect.ApprovalTarget{
-			Key:               row.Key,
-			Audience:          row.AdapterID,
-			Domain:            st.Created.GetBusinessLine(),
-			CapabilityID:      row.CapabilityID,
-			CapabilityVersion: row.CapabilityVersion,
-			Recipient:         row.Recipient,
-			Resource:          row.Resource,
-			Approver:          row.ApprovalApprover,
-			RevocationEpoch:   row.ApprovalRevocationEpoch,
-		},
-		ParamsJSON: []byte(row.ParamsJSON),
-	}
-	if len(row.SafetyProjectionProto) > 0 {
-		proj := &v1.SafetyProjection{}
-		if err := proto.Unmarshal([]byte(row.SafetyProjectionProto), proj); err != nil {
-			return effect.ApprovalInput{}, fmt.Errorf("%w: invalid safety projection", service.ErrInvalid)
-		}
-		cmd.Projection = proj
-	}
-	return cmd, nil
 }
 
 func fallbackStr(v, def string) string {

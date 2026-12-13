@@ -172,7 +172,19 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 		return outputs[run]
 	}
 
+	// 慢端写出期间可能收到删除通知，批内也要停止后续交付。
+	stopped := func() error {
+		select {
+		case <-deleted:
+			return ErrDeleted
+		default:
+			return ctx.Err()
+		}
+	}
 	writeDelta := func(f *output, d live.Delta) error {
+		if err := stopped(); err != nil {
+			return err
+		}
 		if d.CancelID == "" && d.Generation != 0 && (closed || f.terminal || d.Attempt < f.attempt) {
 			return nil
 		}
@@ -273,6 +285,9 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 				}
 			}
 			if event != nil {
+				if err := stopped(); err != nil {
+					return err
+				}
 				if err := sink.Event(event); err != nil {
 					return err
 				}
@@ -291,6 +306,9 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 	read := true
 	for {
 		if read {
+			if err := stopped(); err != nil {
+				return err
+			}
 			events, err := eventlog.ReadAll(ctx, s.Log, id, after)
 			if err != nil {
 				return err
@@ -520,21 +538,22 @@ func publicStreamEvidence(m *v1.StreamEvidenceRecorded) *v1.StreamEvidenceRecord
 	return cp
 }
 
-// waitDeleted 在 Session 有删除记录时关闭 deleted。等待出错时退避后重试，与 waitHeads 相同。
+func waitRetry(ctx context.Context, backoff time.Duration) time.Duration {
+	select {
+	case <-ctx.Done():
+	case <-time.After(backoff):
+	}
+	return min(2*backoff, waitRetryMax)
+}
+
 func waitDeleted(ctx context.Context, w lifecycle.Watcher, id string, deleted chan<- struct{}) {
 	backoff := waitRetryMin
-	for {
-		err := w.WaitDeleted(ctx, id)
-		if err == nil {
+	for ctx.Err() == nil {
+		if w.WaitDeleted(ctx, id) == nil {
 			close(deleted)
 			return
 		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(backoff):
-		}
-		backoff = min(2*backoff, waitRetryMax)
+		backoff = waitRetry(ctx, backoff)
 	}
 }
 
@@ -542,15 +561,10 @@ func waitDeleted(ctx context.Context, w lifecycle.Watcher, id string, deleted ch
 // 它是流推进的唯一来源，退出会让连接看似健康、却再也收不到新事件。重试从同一位置等待，期间追加的事件不会漏掉。
 func waitHeads(ctx context.Context, log eventlog.Log, id string, after uint64, heads chan<- struct{}) {
 	backoff := waitRetryMin
-	for {
+	for ctx.Err() == nil {
 		head, err := log.Wait(ctx, id, after)
-		if err != nil {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(backoff):
-			}
-			backoff = min(2*backoff, waitRetryMax)
+		if err != nil || head <= after {
+			backoff = waitRetry(ctx, backoff)
 			continue
 		}
 		backoff = waitRetryMin

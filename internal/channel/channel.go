@@ -103,8 +103,8 @@ type Conn struct {
 	subs map[string]*subscription
 	// touched 是最近一次更新推送设备最近使用时间的时刻，用于限频。
 	touched time.Time
-	// last 是每个 Session 最近一次的订阅（含已退订、尚未退出的）：新订阅须等它退出后再写在场记录。
-	last map[string]*subscription
+	// 退订会立即释放 subs 名额，旧订阅撤下在场记录前仍由同一循环负责重订。
+	running map[string]bool
 	// call 是本连接正在进行（或正在开始）的 Call；一条连接同一时刻至多一个。
 	call *callSlot
 }
@@ -119,10 +119,10 @@ type callSlot struct {
 }
 
 type subscription struct {
+	after uint64
+	// 以下由 Conn.mu 保护。尚未开始的订阅无需取消，直接替换即可。
 	cancel context.CancelFunc
-	// done 在订阅的 goroutine 退出（含撤下在场记录）后关闭。
-	done chan struct{}
-	// 以下由 Conn.mu 保护。joined 表示已通过授权并写入在场记录，此后 Activity 才写入存储。
+	// joined 表示订阅已通过授权，此后 Activity 才写入存储。
 	joined      bool
 	focused     bool
 	typingUntil time.Time
@@ -143,10 +143,9 @@ func (h *Handler) Open(ctx context.Context, id Identity, send func(*v1.GatewayMe
 		gen = ids.Random()
 	}
 	c := &Conn{h: h, id: id, connID: "conn_" + gen(), send: send, ctx: ctx, cancel: cancel,
-		inflight: make(chan struct{}, maxInflight), subs: map[string]*subscription{}, last: map[string]*subscription{}}
+		inflight: make(chan struct{}, maxInflight), subs: map[string]*subscription{}, running: map[string]bool{}}
 	if h.Presence != nil {
-		c.wg.Add(1)
-		go func() { defer c.wg.Done(); c.heartbeat() }()
+		c.wg.Go(c.heartbeat)
 	}
 	return c
 }
@@ -259,12 +258,10 @@ func (c *Conn) Handle(m *v1.NodeMessage) bool {
 		case <-c.ctx.Done():
 			return true
 		}
-		c.wg.Add(1)
-		go func() {
-			defer c.wg.Done()
+		c.wg.Go(func() {
 			defer func() { <-c.inflight }()
 			_ = c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Response{Response: c.h.Request(c.ctx, c.id, m.Request)}})
-		}()
+		})
 	default:
 		return false
 	}
@@ -278,58 +275,62 @@ func (c *Conn) subscribe(sub *v1.Subscribe) {
 		return
 	}
 	c.mu.Lock()
-	old := c.subs[sid]
-	if old != nil {
-		// 重复订阅以新的 after_seq 重新开始。
-		old.cancel()
+	s := &subscription{after: sub.GetAfterSeq()}
+	if old := c.subs[sid]; old != nil {
+		// 重复订阅沿用设备状态，退订后重订则从空状态开始。
+		s.focused, s.typingUntil = old.focused, old.typingUntil
+		if old.cancel != nil {
+			old.cancel()
+		}
 	} else if len(c.subs) >= MaxSubscriptions {
 		c.mu.Unlock()
 		c.ended(sid, "limit")
 		return
 	}
-	ctx, cancel := context.WithCancel(c.ctx)
-	s := &subscription{cancel: cancel, done: make(chan struct{})}
-	if old != nil {
-		// 沿用旧订阅的设备状态。
-		s.focused, s.typingUntil = old.focused, old.typingUntil
+	c.subs[sid] = s
+	if !c.running[sid] {
+		c.running[sid] = true
+		c.wg.Go(func() { c.runSubscription(sid) })
 	}
-	prev := c.last[sid]
-	c.subs[sid], c.last[sid] = s, s
 	c.mu.Unlock()
+}
 
-	c.wg.Add(1)
-	go func() {
-		defer c.wg.Done()
-		defer close(s.done)
-		// 等上一个订阅（被取代或已退订）退出：它撤下在场记录用的是同一个 (Session, 连接) 键，不能晚于新订阅写入。
-		if prev != nil {
-			<-prev.done
+// 同一个 (Session, 连接) 共用在场键。等 stream 撤下旧记录再取最新订阅，跳过期间的所有中间代。
+func (c *Conn) runSubscription(sid string) {
+	for {
+		c.mu.Lock()
+		s := c.subs[sid]
+		if s == nil || c.ctx.Err() != nil {
+			delete(c.subs, sid)
+			delete(c.running, sid)
+			c.mu.Unlock()
+			return
 		}
-		reason := c.stream(ctx, s, sid, sub.GetAfterSeq())
+		ctx, cancel := context.WithCancel(c.ctx)
+		s.cancel = cancel
+		c.mu.Unlock()
+
+		reason := c.stream(ctx, s, sid)
+		cancel()
 		c.mu.Lock()
 		mine := c.subs[sid] == s
 		if mine {
 			delete(c.subs, sid)
 		}
-		if c.last[sid] == s {
-			delete(c.last, sid)
-		}
 		c.mu.Unlock()
-		cancel()
-		// 被取消（退订、被新订阅取代、连接关闭）时不通知。
-		if reason != "" && mine && c.ctx.Err() == nil {
+		if mine && reason != "" && c.ctx.Err() == nil {
 			c.ended(sid, reason)
 		}
-	}()
+	}
 }
 
 func (c *Conn) unsubscribe(sid string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if s := c.subs[sid]; s != nil {
+	if s := c.subs[sid]; s != nil && s.cancel != nil {
 		s.cancel()
-		delete(c.subs, sid)
 	}
+	delete(c.subs, sid)
 }
 
 func (c *Conn) ended(sid, reason string) {
@@ -338,7 +339,7 @@ func (c *Conn) ended(sid, reason string) {
 }
 
 // stream 推送一个订阅直到结束，返回结束原因；被取消时返回空串。
-func (c *Conn) stream(ctx context.Context, s *subscription, sid string, after uint64) string {
+func (c *Conn) stream(ctx context.Context, s *subscription, sid string) string {
 	h := c.h
 	st, err := h.load(ctx, c.id, sid)
 	if errors.Is(err, service.ErrNotFound) || errors.Is(err, shard.ErrInvalidID) {
@@ -356,17 +357,17 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string, after ui
 	if err == nil {
 		sink := &sink{send: c.send, features: c.id.StreamFeatures}
 		src := feed.Source{Log: h.Service.Store.Log, Live: h.Live, Deletions: h.Service.Deletions, Hub: h.Feeds}
-		if h.Presence == nil {
-			err = src.Stream(ctx, st, after, sink)
-		} else {
-			// 事件流与在场推送并行；任一结束则两者都结束。
-			pctx, cancel := context.WithCancel(ctx)
-			done := make(chan struct{})
-			go func() { defer close(done); c.pushPresence(pctx, sid) }()
-			err = src.Stream(pctx, st, after, sink)
-			cancel()
-			<-done
+		streamCtx := ctx
+		if h.Presence != nil {
+			// 在场发送失败也要停止事件流，撤下记录前先等两者退出。
+			var cancel context.CancelFunc
+			streamCtx, cancel = context.WithCancel(ctx)
+			var wg sync.WaitGroup
+			wg.Go(func() { defer cancel(); c.pushPresence(streamCtx, sid) })
+			defer wg.Wait()
+			defer cancel()
 		}
+		err = src.Stream(streamCtx, st, s.after, sink)
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -585,9 +586,7 @@ func (c *Conn) startCall(m *v1.CallStart) {
 		}
 		c.mu.Unlock()
 	}
-	c.wg.Add(1)
-	go func() {
-		defer c.wg.Done()
+	c.wg.Go(func() {
 		defer cancel()
 		hungUp := func() bool {
 			c.mu.Lock()
@@ -635,7 +634,7 @@ func (c *Conn) startCall(m *v1.CallStart) {
 		}
 		<-cl.Done()
 		release()
-	}()
+	})
 }
 
 // hangUpStarting 挂断本连接上正在开始、尚未接通的 Call：取消开始（打开语音模型、写入 CallStarted），
@@ -745,13 +744,11 @@ func (c *Conn) pushPresence(ctx context.Context, sid string) {
 			if ctx.Err() == nil {
 				c.h.log().Warn("presence list failed", "session", sid, "err", err)
 			}
-			if !sleep(ctx, time.Second) {
-				return
-			}
+			waitPresenceRetry(ctx)
 			continue
 		}
 		viewers := presence.Viewers(entries, now)
-		if !sent || !sameViewers(last, viewers) {
+		if !sent || !slices.EqualFunc(last, viewers, func(a, b *v1.Viewer) bool { return proto.Equal(a, b) }) {
 			if c.send(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Presence{Presence: &v1.Presence{SessionId: sid, Viewers: viewers}}}) != nil {
 				return
 			}
@@ -761,20 +758,19 @@ func (c *Conn) pushPresence(ctx context.Context, sid string) {
 		if next := presence.NextChange(entries, now); !next.IsZero() {
 			wctx, cancel = context.WithDeadline(ctx, next)
 		}
-		_ = store.Wait(wctx, sid, version)
+		err = store.Wait(wctx, sid, version)
+		// 到期应立即重算在场列表，存储故障则与 List 一样退避。
+		failed := err != nil && wctx.Err() == nil
 		cancel()
+		if failed {
+			waitPresenceRetry(ctx)
+		}
 	}
 }
 
-func sameViewers(a, b []*v1.Viewer) bool {
-	return slices.EqualFunc(a, b, func(x, y *v1.Viewer) bool { return proto.Equal(x, y) })
-}
-
-func sleep(ctx context.Context, d time.Duration) bool {
+func waitPresenceRetry(ctx context.Context) {
 	select {
 	case <-ctx.Done():
-		return false
-	case <-time.After(d):
-		return true
+	case <-time.After(time.Second):
 	}
 }

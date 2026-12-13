@@ -68,8 +68,7 @@ func benchCmd(args []string) error {
 		u := &benchUser{urls: urls, agent: *agent, timeout: *runTimeout, rec: rec,
 			followers: &followers, businessLine: "bench", endUser: fmt.Sprintf("bench-%d", i)}
 		if signing != nil {
-			u.businessLine = signing.BusinessLine
-			u.token = commandconfig.Signer(signing, "yanshi", u.endUser, 24*time.Hour)
+			u.useSigningKey(signing)
 		}
 		u.cur.Store(int64(i))
 		return u
@@ -252,6 +251,11 @@ func (u *benchUser) doAt(ctx context.Context, base, method, path string, body an
 	return nil
 }
 
+func (u *benchUser) useSigningKey(key *auth.SigningKey) {
+	u.businessLine = key.BusinessLine
+	u.token = commandconfig.Signer(key, "yanshi", u.endUser, time.Hour)
+}
+
 func (u *benchUser) authorize(req *http.Request) error {
 	if u.token == nil {
 		return nil
@@ -380,8 +384,11 @@ func (u *benchUser) follow(ctx context.Context, sid string, out chan<- benchSign
 		if ctx.Err() != nil {
 			return
 		}
-		u.failover(base)
-		u.rec.fail("stream", err)
+		if err != nil {
+			u.failover(base)
+			u.rec.fail("stream", err)
+		}
+		// 正常续签也保留间隔，避免服务端连续通知到期时忙循环。
 		time.Sleep(200 * time.Millisecond)
 	}
 }
@@ -427,6 +434,8 @@ func (u *benchUser) followOnce(ctx context.Context, base, sid string, last *stri
 		} else if data, ok := strings.CutPrefix(line, "data: "); ok {
 			now := time.Now()
 			switch kind {
+			case "token_expired":
+				return nil
 			case "delta":
 				var d struct {
 					RunID string `json:"run_id"`
