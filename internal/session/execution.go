@@ -167,6 +167,7 @@ func (s *State) applyExecution(e *v1.Event) error {
 			}
 		}
 		s.setEffectTrack(id, track)
+		s.trimEffectOwner(e.GetEnvelope().GetExecId(), id)
 	case *v1.Event_EffectEvidenceRecorded:
 		m := p.EffectEvidenceRecorded
 		id := m.GetEffectId()
@@ -187,6 +188,7 @@ func (s *State) applyExecution(e *v1.Event) error {
 			track.CancelDisposition = m.GetCancelDisposition()
 		}
 		s.setEffectTrack(id, track)
+		s.trimEffectOwner(e.GetEnvelope().GetExecId(), id)
 	}
 	return nil
 }
@@ -243,15 +245,17 @@ func (s *State) applyProposalAccepted(m *v1.ProposalAccepted) error {
 		return fmt.Errorf("ProposalAccepted has unknown control_kind %d", next.ControlKind)
 	}
 	next.StateRev, next.ConsumedSeq = m.GetStateRev(), m.GetConsumedSeq()
-	next.ExactSnapshot, next.ExactSnapshotRef = slices.Clone(m.GetExactSnapshot()), m.GetExactSnapshotArtifactRef()
+	next.ExactSnapshot, next.ExactSnapshotRef = m.GetExactSnapshot(), m.GetExactSnapshotArtifactRef()
 	next.BizStateVersion = m.GetBizStateVersion()
 	if len(m.GetEffectIds()) > 0 {
 		next.EffectIDs = append(slices.Clone(exec.EffectIDs), m.GetEffectIds()...)
 	}
-	s.setExecution(id, next)
 	for effectID := range effects {
 		s.setEffectTrack(effectID, pendingEffect)
 	}
+	next.trimSettled(s)
+	next.ExactSnapshot = slices.Clone(next.ExactSnapshot)
+	s.setExecution(id, next)
 	return nil
 }
 
@@ -419,4 +423,39 @@ func (s *State) closeRunExecutions(runID string, status ExecutionStatus, failure
 		closed.WaitEffectIDs, closed.ResumeAt = nil, time.Time{}
 		s.Executions[id] = &closed
 	}
+}
+
+// 只回收无需恢复的终态正文。未知与冲突仍可能需要对账，事件原件和效果索引始终保留。
+func (e *Execution) trimSettled(s *State) {
+	if e.Status != ExecutionDone && e.Status != ExecutionFailed {
+		return
+	}
+	for _, id := range e.EffectIDs {
+		switch s.EffectStates[id].OutcomeKnowledge {
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED, v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+		default:
+			return
+		}
+	}
+	e.ExactSnapshot = nil
+	e.ExactSnapshotRef = ""
+}
+
+func (s *State) trimEffectOwner(execID, id string) {
+	if execID == "" {
+		// 兼容没有执行信封的早期记录。
+		for key, e := range s.Executions {
+			if slices.Contains(e.EffectIDs, id) {
+				execID = key
+				break
+			}
+		}
+	}
+	e := s.Executions[execID]
+	if e == nil || e.Active || len(e.ExactSnapshot) == 0 && e.ExactSnapshotRef == "" {
+		return
+	}
+	next := *e
+	next.trimSettled(s)
+	s.setExecution(execID, next)
 }
