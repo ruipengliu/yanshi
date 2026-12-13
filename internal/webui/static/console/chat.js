@@ -51,19 +51,13 @@ export function toolLabel(capability) {
   return { icon: TOOL_ICON[cap] ?? "🔧", name: cap, target, delegate: false };
 }
 
-/**
- * callIndex 汇总每个调用的进展：call_id → {capability, args, runId, attempt, asked, started, startedAt, nodeId,
- * executions, done, error, result, blocks, doneAt, approval, summary, runEnded}。runEnded 是所属 Run 的终态
- * （run_completed、run_failed、run_interrupted），Run 尚未结束时为空。
- *
- * 转入后台的调用（ADR-0035）另有 background（Run 中的结果只是占位说明）、bgDeadline、bgAt（转入后台的时刻），了结后有
- * bgSettled（result、timeout、cancelled）与 bgSettledAt；设备结果送达时 done、error、result、blocks 换成设备的结果。
- */
+/** 按 call_id 汇总进展。后台占位只让 Run 继续，收到实际结果才置 done（ADR-0035、0058）。 */
 export function callIndex(view) {
   const out = new Map();
   const ended = new Map();
+  const result = (r, t) => ({ done: true, error: !!r.is_error, result: textOf(r.content), blocks: r.content, settledAt: t });
   const get = (id) => {
-    if (!out.has(id)) out.set(id, { executions: 0 });
+    if (!out.has(id)) out.set(id, { starts: 0 });
     return out.get(id);
   };
   for (const e of view.events) {
@@ -80,19 +74,20 @@ export function callIndex(view) {
         });
     } else if (kind === "tool_call_started") {
       const c = get(p.call_id);
-      c.executions++;
+      c.starts++;
       Object.assign(c, { started: true, startedAt: c.startedAt ?? t, nodeId: p.node_id ?? "", attempt: p.attempt ?? c.attempt });
     } else if (kind === "tool_result") {
-      Object.assign(get(p.call_id), { done: true, error: !!p.is_error, result: textOf(p.content), blocks: p.content, doneAt: t });
       if (p.backgrounded) Object.assign(get(p.call_id), { background: true, bgDeadline: p.backgrounded.deadline, bgAt: t });
-    } else if (kind === "background_cancelled") Object.assign(get(p.call_id), { bgSettled: "cancelled", bgSettledAt: t });
-    else if (backgroundResultOf(e)) {
+      else Object.assign(get(p.call_id), result(p, t));
+    } else if (kind === "background_cancelled") Object.assign(get(p.call_id), { bgSettled: "cancelled", settledAt: t });
+    else if (kind === "run_requested" || kind === "steered") {
       const r = backgroundResultOf(e);
+      if (!r) continue;
       const c = get(r.call_id);
-      Object.assign(c, { bgSettled: r.reason || "result", bgSettledAt: t });
-      if (r.reason !== "timeout") Object.assign(c, { error: !!r.is_error, result: textOf(r.content), blocks: r.content, doneAt: t });
-    }
-    else if (kind === "approval_requested") Object.assign(get(p.call_id), { approval: "pending", summary: p.summary, approvalAt: t });
+      c.bgSettled = r.reason || "result";
+      if (c.bgSettled === "result") Object.assign(c, result(r, t));
+      else c.settledAt = t;
+    } else if (kind === "approval_requested") Object.assign(get(p.call_id), { approval: "pending", summary: p.summary, approvalAt: t });
     else if (kind === "approval_decided") Object.assign(get(p.call_id), { approval: p.approved ? "approved" : "denied", decidedAt: t });
     else if (kind === "run_completed" || kind === "run_failed" || kind === "run_interrupted") ended.set(p.run_id, kind);
   }
@@ -100,12 +95,8 @@ export function callIndex(view) {
   return out;
 }
 
-/**
- * 调用的状态：queued、running、approval、denied、error、done、aborted。Run 中断或失败时，还没有结果的调用不会再有结果：
- * 显示为 aborted（已终止），而不是一直"执行中""待审批"。已有结果的调用保留原状态。
- */
+/** 后台调用可在原 Run 结束后收到结果、到期或取消。 */
 export function callState(st = {}) {
-  // 后台调用（ADR-0035）：Run 不再等它；了结之前在后台排队，之后是设备的结果、到期或取消。
   if (st.background) {
     if (!st.bgSettled) return "background";
     if (st.bgSettled === "result") return st.error ? "error" : "done";
@@ -119,7 +110,7 @@ export function callState(st = {}) {
   return "queued";
 }
 
-const STATE_TEXT = {
+export const STATE_TEXT = {
   queued: "排队",
   running: "执行中",
   approval: "待审批",
@@ -127,12 +118,26 @@ const STATE_TEXT = {
   error: "出错",
   done: "完成",
   aborted: "已终止",
-  background: "后台排队中",
-  expired: "已到期，未执行",
+  background: "后台等待结果",
+  expired: "等待超时，结果未知",
   cancelled: "已取消",
 };
 
-/** 后台调用的了结（ADR-0035）在对话中的说明：设备结果、到期与取消都是平台的消息，不是用户的气泡。 */
+/** 折叠后保留每种未成功状态，避免超时被同组其他调用的进度掩盖。 */
+export function callGroupStatus(states) {
+  const counts = new Map();
+  for (const state of states) {
+    if (state === "done") continue;
+    counts.set(state, (counts.get(state) ?? 0) + 1);
+  }
+  if (!counts.size) return { summary: "全部完成", cls: "done", live: false };
+  const live = ["running", "queued", "approval", "background"].some((s) => counts.has(s));
+  const failed = counts.has("error") || counts.has("denied");
+  const summary = Array.from(counts, ([s, n]) => `${n} 个${s === "expired" ? "结果未知" : STATE_TEXT[s]}`).join(" · ");
+  const cls = failed ? "error" : counts.has("expired") ? "expired" : live ? "running" : "aborted";
+  return { summary, cls, live };
+}
+
 function backgroundNote(icon, cls, text, extra) {
   return h("div", { class: `bg-note ${cls}` }, h("span", { class: "bg-icon" }, icon), h("div", { class: "bg-text" }, text, extra));
 }
@@ -433,17 +438,14 @@ export class ChatPanel {
             }
           }
           if (p.backgrounded) {
-            // 转入后台（ADR-0035、ADR-0058）：模型拿到的是占位说明，Run 照常继续；设备上线后执行（或被委托的 Agent
-            // 做完），结果另作一条消息送达。
             const l = toolLabel(calls.get(p.call_id)?.capability ?? "");
-            const delegated = p.backgrounded.node_id?.startsWith("@agent/");
             turnFor(p.run_id, e).append(
               backgroundNote(
                 "📮",
                 "queued",
-                delegated
-                  ? `${l.name} 仍在进行，已转入后台：完成后结果稍后送达`
-                  : `设备 ${l.target || "?"} 离线，${l.name} 已转入后台：设备上线后执行，结果稍后送达`,
+                l.delegate
+                  ? `${l.name} 仍在进行，已转入后台等待结果`
+                  : `设备 ${l.target || "?"} 离线，${l.name} 已转入后台等待结果`,
                 h("small", {}, " · 截止 ", clock(p.backgrounded.deadline)),
               ),
             );
@@ -581,13 +583,15 @@ export class ChatPanel {
   callGroup(tools, calls, runId, key) {
     const sel = this.ctx.selected?.();
     const runCalls = [...calls.values()].filter((c) => c.runId === runId);
-    const rows = tools.map((c) => {
-      const st = calls.get(c.call_id) ?? {};
-      const state = callState(st);
+    const entries = tools.map((c) => calls.get(c.call_id) ?? {});
+    const states = entries.map(callState);
+    const rows = tools.map((c, i) => {
+      const st = entries[i];
+      const state = states[i];
       const retried =
         state === "error" && runCalls.some((o) => o.capability === c.capability && o.askedAt > st.askedAt && o.done && !o.error);
       const l = toolLabel(c.capability);
-      const took = st.doneAt && st.askedAt ? dur(st.doneAt - st.askedAt) : "";
+      const took = st.settledAt && st.askedAt ? dur(st.settledAt - st.askedAt) : "";
       return h(
         "button",
         {
@@ -608,20 +612,15 @@ export class ChatPanel {
       );
     });
     if (rows.length === 1) return h("div", { class: "calls single" }, rows);
-    const states = tools.map((c) => callState(calls.get(c.call_id)));
-    const live = states.filter((s) => s === "running" || s === "queued" || s === "approval").length;
-    const errs = states.filter((s) => s === "error" || s === "denied").length;
-    const aborted = states.filter((s) => s === "aborted").length;
-    const span = (() => {
-      const xs = tools.map((c) => calls.get(c.call_id)).filter((s) => s?.doneAt);
-      return xs.length ? dur(Math.max(...xs.map((s) => s.doneAt)) - Math.min(...xs.map((s) => s.askedAt))) : "";
-    })();
-    const summary = live ? `${live} 个进行中` : errs ? `${errs} 个出错` : aborted ? `${aborted} 个已终止` : "全部完成";
-    const groupOpen = this.openState.has(key) ? this.openState.get(key) : live > 0 || tools.some((c) => sel?.callId === c.call_id);
+    const { summary, cls, live } = callGroupStatus(states);
+    const span = entries.every((s) => s.askedAt && s.settledAt)
+      ? dur(Math.max(...entries.map((s) => s.settledAt)) - Math.min(...entries.map((s) => s.askedAt)))
+      : "";
+    const groupOpen = this.openState.has(key) ? this.openState.get(key) : live || tools.some((c) => sel?.callId === c.call_id);
     return h(
       "details",
       {
-        class: `calls ${live ? "running" : errs ? "error" : aborted ? "aborted" : "done"}`,
+        class: `calls ${cls}`,
         open: groupOpen,
         // 程序展开的（进行中、选中）标记为 auto：插入后触发的 toggle 事件不算用户的选择。
         dataset: { key, ...(groupOpen && !this.openState.has(key) ? { auto: "1" } : {}) },
@@ -702,17 +701,17 @@ export class ChatPanel {
     );
   }
 
-  /** 后台调用的了结（设备结果或到期）：平台送达的说明，带设备返回的内容；不是用户说的话。 */
+  /** 后台结果和到期通知均由平台送达。 */
   backgroundSettled(bg, p, e) {
     const l = toolLabel(bg.capability);
     const name = `${l.name}${l.target ? ` @${l.target}` : ""}`;
     const tail = h("small", {}, " · ", p.run_id && e.run_requested ? "开启新的一轮 · " : "并入进行中的一轮 · ", clock(e.time));
-    if (bg.reason === "timeout") return backgroundNote("⌛", "expired", `后台调用 ${name} 到期：设备一直未上线，没有执行`, tail);
+    if (bg.reason === "timeout") return backgroundNote("⌛", "expired", `${name} ${STATE_TEXT.expired}。请先核实，避免重复操作。`, tail);
     const media = (bg.content ?? []).filter((b) => b.media).map((b) => this.media(b.media));
     return backgroundNote(
       bg.is_error ? "⚠️" : "📬",
       bg.is_error ? "error" : "result",
-      `设备返回了后台调用 ${name} 的${bg.is_error ? "错误" : "结果"}`,
+      `${name} 返回了${bg.is_error ? "错误" : "结果"}`,
       h("div", {}, tail, textOf(bg.content) ? h("div", { class: "bg-result" }, textOf(bg.content)) : null, media),
     );
   }
@@ -770,12 +769,12 @@ export class ChatPanel {
     fill(this.pending, out);
   }
 
-  /** backgroundList 列出未了结的后台调用（ADR-0035），每个带"取消"按钮：取消后设备上线也不执行，不开启新 Run。 */
+  /** 列出仍在等待结果的后台调用。 */
   backgroundList(calls) {
     return h(
       "div",
       { class: "background-calls" },
-      h("div", { class: "bg-heading" }, `📮 ${calls.length} 个后台调用等待设备上线`),
+      h("div", { class: "bg-heading" }, `📮 ${calls.length} 个后台调用正在等待结果`),
       calls.map((c) => {
         const l = toolLabel(c.capability);
         const cancel = h("button", { class: "btn small danger", type: "button" }, "取消");

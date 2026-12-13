@@ -8,7 +8,7 @@
 //   指标    本进程的 yanshi_* 指标（/v1/debug/stats）。
 //   验证    验证场景（scenarios.js）。
 
-import { modelLine, splitTool } from "./chat.js";
+import { STATE_TEXT, modelLine, splitTool } from "./chat.js";
 import { backgroundResultOf, deliveredText, payloadOf, textOf } from "./device.js";
 import { SCENARIOS } from "./scenarios.js";
 import { clock, fill, h, hue, jsonView, short, toast } from "./ui.js";
@@ -980,7 +980,7 @@ function timelineItems(view, events, opts) {
             e,
             "bg",
             0,
-            h("b", {}, bg.reason === "timeout" ? "后台调用到期 " : bg.is_error ? "后台结果（错误） " : "后台结果 "),
+            h("b", {}, bg.reason === "timeout" ? `后台${STATE_TEXT.expired} ` : bg.is_error ? "后台结果（错误） " : "后台结果 "),
             h("code", {}, bg.capability),
             h("span", { class: "muted" }, where),
             " ",
@@ -1138,7 +1138,7 @@ export function summarize(kind, p) {
     case "run_requested":
     case "steered": {
       const bg = (p.input ?? []).length === 1 ? p.input[0].background_result : undefined;
-      if (bg) return `[${bg.reason === "timeout" ? "后台调用到期" : "后台结果"} ${bg.capability}] ${textOf(bg.content).slice(0, 80)}`;
+      if (bg) return `[后台${bg.reason === "timeout" ? STATE_TEXT.expired : "结果"} ${bg.capability}] ${textOf(bg.content).slice(0, 80)}`;
       return inputText(p.input);
     }
     case "background_cancelled":
@@ -1183,8 +1183,10 @@ function stateSummary(q, json) {
           `Run ${short(r.run_id)}`,
           `${r.status}${r.waiting ? ` · 等待：${JSON.stringify(r.waiting)}` : ""}${r.from_background ? ` · 由后台调用 ${short(r.from_background)} 开启` : ""}`,
         );
-      for (const b of json.background ?? [])
-        kv(`后台 ${short(b.call_id)}`, `${b.capability} · 设备${b.node_online ? "在线" : "离线"} · 截止 ${clock(b.deadline)}`);
+      for (const b of json.background ?? []) {
+        const device = b.node_online == null ? "" : b.node_online ? " · 设备在线" : " · 设备离线";
+        kv(`后台 ${short(b.call_id)}`, `${b.capability}${device} · 截止 ${clock(b.deadline)}`);
+      }
       if (json.parent) kv("父 Session", short(json.parent.session_id));
       break;
     }

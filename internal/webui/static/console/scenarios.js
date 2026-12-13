@@ -4,6 +4,7 @@
 // 浏览器中由控制台的"验证"页运行；make check 中由 internal/e2e 的 TestConsoleScenarios 以 Node.js 运行
 // （internal/webui/testdata/run-scenarios.mjs）。不依赖 DOM。
 
+import { callGroupStatus, callIndex, callState } from "./chat.js";
 import {
   DEFAULT_FILES,
   DEVICE_PRESETS,
@@ -537,6 +538,29 @@ export const SCENARIOS = [
       const after = await c.http("GET", `/v1/sessions/${sid}`);
       c.check(after.json?.runs?.find((x) => x.run_id === late.run_id)?.from_background === bg.call_id, "这一轮注明由后台调用开启");
       return { sessionId: sid };
+    },
+  },
+  {
+    id: "background-timeout",
+    title: "后台等待超时，结果未知",
+    description: "离线回放设备调用与委托到期的事件，检查单项与折叠分组都保留未知状态。",
+    async run(c) {
+      for (const [kind, capability] of [["run_requested", "mac__write_file"], ["steered", "agent__helper"]]) {
+        const call = { call_id: "c", capability };
+        const events = [
+          { assistant_message: { run_id: "r", tool_calls: [call] } },
+          { tool_call_started: { call_id: "c" } },
+          { tool_result: { call_id: "c", backgrounded: {}, content: [{ text: { text: "queued" } }] } },
+          { run_completed: { run_id: "r" } },
+        ];
+        const queued = callIndex({ events }).get("c");
+        c.check(callState(queued) === "background" && !queued.done, `${capability} 转入后台，占位说明不算结果`);
+        events.push({ [kind]: { run_id: "next", input: [{ background_result: { ...call, reason: "timeout" } }] } });
+        const expired = callIndex({ events }).get("c");
+        c.check(callState(expired) === "expired" && !expired.result && !expired.done, `${kind} 到期后没有可展示的执行结果`);
+        const group = callGroupStatus(["done", callState(expired)]);
+        c.check(group.cls !== "done" && group.summary.includes("结果未知"), "同组调用成功时，折叠后仍显示结果未知");
+      }
     },
   },
   {

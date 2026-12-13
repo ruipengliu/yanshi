@@ -137,7 +137,7 @@ func TestBackgroundTimeoutE2E(t *testing.T) {
 	if bv.Runs[1].FromBackground == "" {
 		t.Fatalf("runs = %+v", bv.Runs)
 	}
-	if got := e.lastAssistantText(sid); !strings.Contains(got, "[后台调用到期]") {
+	if got := e.lastAssistantText(sid); !strings.Contains(got, "[后台调用到期]") || !strings.Contains(got, "结果未知") {
 		t.Fatalf("assistant = %q", got)
 	}
 	defer e.startNode(ledger)()

@@ -815,7 +815,9 @@ button.copy {
 .calls.done .group-state {
   color: var(--ok);
 }
-.calls.running .group-state {
+.calls.running .group-state,
+.calls.expired .group-state,
+.call-row.expired .row-status {
   color: var(--warn);
 }
 .calls.error .group-state {
@@ -880,11 +882,9 @@ button.copy {
 .call-row.aborted .row-status {
   color: var(--muted);
 }
-/* 后台调用（ADR-0035）：Run 不再等它，设备上线后执行。 */
 .call-row.background .row-status {
   color: var(--accent);
 }
-.call-row.expired .row-status,
 .call-row.cancelled .row-status {
   color: var(--muted);
 }
@@ -909,7 +909,10 @@ button.copy {
   background: var(--bad-soft);
   border-left-color: var(--bad);
 }
-.bg-note.expired,
+.bg-note.expired {
+  background: var(--warn-soft);
+  border-left-color: var(--warn);
+}
 .bg-note.cancelled {
   background: #f4f5f8;
   border-left-color: var(--muted);

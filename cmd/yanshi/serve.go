@@ -278,7 +278,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	faultsOn := fs.Bool("faults", false, "调试部署：开启服务端故障注入与 /v1/debug/* 接口（调试控制台，ADR-0033）。只用于开发与测试，不得用于生产")
 	usageRetention := fs.Duration("usage-retention", 400*24*time.Hour, "用量记录的保留期")
 	backgroundGrace := fs.Duration("background-grace", runtime.DefaultBackgroundGrace, "调用离线设备时，设备离线超过它就把调用转入后台、Run 不再等待（ADR-0035）；负数表示不转后台，Run 挂起到调用的截止时间")
-	backgroundTimeout := fs.Duration("background-timeout", runtime.DefaultBackgroundTimeout, "后台调用等待设备上线的时限，到期撤回并告诉用户没有办成（ADR-0035）")
+	backgroundTimeout := fs.Duration("background-timeout", runtime.DefaultBackgroundTimeout, "后台设备调用等待结果的时限，到期撤回投递并报告结果未知（ADR-0035）")
 	callPlaybackGrace := fs.Duration("call-playback-grace", 0, "通话预计播放结束时留给排队与传输的宽限，0 使用默认 1 秒")
 	providersPath := fs.String("providers", "", "附加 OpenAI 兼容模型提供商的 YAML 配置文件")
 	modelLimits := commandconfig.DefaultModelLimits

@@ -9,6 +9,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/model"
 	"yanshi/internal/service"
+	"yanshi/internal/session"
 )
 
 // 即使模型把文件指令变成了写入调用、评测默认批准，也不应写入。
@@ -57,6 +58,32 @@ func TestFileMemoryIntent(t *testing.T) {
 				t.Fatalf("failed: %+v", rep.Cases[0].Failures)
 			}
 		})
+	}
+}
+
+func TestBackgroundTurnInput(t *testing.T) {
+	for _, tc := range []struct {
+		capability, reason string
+		isError            bool
+		want               string
+	}{
+		{"macbook__read_file", session.BackgroundReasonTimeout, false, "结果未知"},
+		{"agent__helper", session.BackgroundReasonTimeout, false, "结果未知"},
+		{"macbook__read_file", session.BackgroundReasonResult, true, "错误回执"},
+		{"agent__helper", session.BackgroundReasonResult, true, "错误回执"},
+		{"macbook__read_file", session.BackgroundReasonResult, false, "调用的结果"},
+		{"agent__helper", session.BackgroundReasonResult, false, "委托"},
+	} {
+		bg := &v1.BackgroundResult{Capability: tc.capability, Reason: tc.reason, IsError: tc.isError}
+		input := []*v1.ContentBlock{{Kind: &v1.ContentBlock_BackgroundResult{BackgroundResult: bg}}}
+		for _, event := range []*v1.Event{
+			{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{Input: input}}},
+			{Payload: &v1.Event_Steered{Steered: &v1.Steered{Input: input}}},
+		} {
+			if got := backgroundTurnInput(event); !strings.Contains(got, tc.want) {
+				t.Errorf("%s %s %T: got %q, want %q", tc.capability, tc.reason, event.Payload, got, tc.want)
+			}
+		}
 	}
 }
 

@@ -1371,9 +1371,8 @@ export const ContentBlockSchema: GenMessage<ContentBlock> = /*@__PURE__*/
   messageDesc(file_yanshi_v1_event, 21);
 
 /**
- * BackgroundResult 是一个后台调用的了结（ADR-0002，ADR-0035）：设备上线后返回的结果，或到截止时间
- * 设备仍未返回。它作为一条输入送达：Session 有活跃 Run 时并入它（Steered），否则开启新 Run（RunRequested），由模型向用户
- * 报告。只由平台写入（网关写设备结果，Worker 写到期），用户提交的输入中带它会被拒绝；内容是设备返回的不可信数据。
+ * BackgroundResult 表示后台设备调用或委托的结果或等待到期（ADR-0035、0058）。
+ * 只由平台写入。有活跃 Run 时并入它（Steered），否则开启新 Run（RunRequested）。
  *
  * @generated from message yanshi.v1.BackgroundResult
  */
@@ -1391,7 +1390,7 @@ export type BackgroundResult = Message<"yanshi.v1.BackgroundResult"> & {
   capability: string;
 
   /**
-   * 设备返回的内容；reason 为 "timeout" 时为空。
+   * 设备或受委托的 Agent 返回的不可信内容。reason 为 "timeout" 时为空。
    *
    * @generated from field: repeated yanshi.v1.ContentBlock content = 3;
    */
@@ -1403,7 +1402,7 @@ export type BackgroundResult = Message<"yanshi.v1.BackgroundResult"> & {
   isError: boolean;
 
   /**
-   * "result"：设备返回了结果；"timeout"：到截止时间设备仍未返回，投递已撤回、调用没有执行。
+   * "result" 表示已收到结果。"timeout" 仅表示等待到期，执行结果未知，不能据此重试。
    *
    * @generated from field: string reason = 5;
    */

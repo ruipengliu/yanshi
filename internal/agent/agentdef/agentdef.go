@@ -144,7 +144,7 @@ func (d *Def) validate() error {
 	}
 	for _, name := range d.Capabilities {
 		if name == "captures" {
-			return fmt.Errorf("agent %s@%s: captures is retired (ADR-0050); use a business-line MCP tool", d.Name, d.Version)
+			return fmt.Errorf("agent %s@%s: captures is retired (ADR-0052); use a business-line MCP tool", d.Name, d.Version)
 		}
 	}
 	return nil

@@ -700,6 +700,7 @@ func (in *instance) turn(ctx context.Context, sid string, turn Turn, timeout tim
 	}
 	deadline := time.Now().Add(timeout)
 	var runID string
+	input := turn.Input
 	defer func() {
 		if err == nil || runID == "" {
 			return
@@ -712,7 +713,7 @@ func (in *instance) turn(ctx context.Context, sid string, turn Turn, timeout tim
 		}
 		if obs == nil {
 			if events, readErr := eventlog.ReadAll(cleanup, in.svc.Store.Log, sid, after); readErr == nil {
-				obs = &observation{input: turn.Input, status: "interrupted"}
+				obs = &observation{input: input, status: "interrupted"}
 				if turn.AdvanceToNextSchedule {
 					events = scheduledRunEvents(events, runID)
 				}
@@ -724,10 +725,11 @@ func (in *instance) turn(ctx context.Context, sid string, turn Turn, timeout tim
 		}
 	}()
 	if turn.AwaitBackground {
-		var seq uint64
-		runID, seq, err = in.awaitBackground(ctx, sid, deadline, previousRunID...)
-		if err == nil && seq <= after {
-			after = seq - 1 // 本轮开始之前就已送达：从它开始收集本轮的事件
+		var event *v1.Event
+		runID, event, err = in.awaitBackground(ctx, sid, deadline, previousRunID...)
+		if err == nil {
+			input = backgroundTurnInput(event)
+			after = min(after, event.GetSeq()-1) // 也收集本轮开始前已经送达的事件
 		}
 	} else {
 		submitCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -806,20 +808,10 @@ func (in *instance) turn(ctx context.Context, sid string, turn Turn, timeout tim
 	if turn.AdvanceToNextSchedule {
 		events = scheduledRunEvents(events, runID)
 	}
-	input := turn.Input
 	if turn.Redo {
 		for _, e := range events {
 			if r := e.GetRunRequested(); r.GetRunId() == runID {
 				input = model.Text(r.GetInput())
-				break
-			}
-		}
-	}
-	if turn.AwaitBackground {
-		input = "（用户没有输入：设备上线后，之前转入后台的调用的结果由平台送达）"
-		for _, e := range events {
-			if r := session.BackgroundInput(e.GetRunRequested().GetInput()); r != nil && capname.IsDelegation(r.GetCapability()) {
-				input = "（用户没有输入：之前转入后台的委托完成了，它的结果由平台送达）"
 				break
 			}
 		}
@@ -906,13 +898,31 @@ func (in *instance) submitTurn(ctx context.Context, sid string, turn Turn, previ
 	return res.RunID, nil
 }
 
-func (in *instance) awaitBackground(ctx context.Context, sid string, deadline time.Time, previousRunID ...string) (string, uint64, error) {
+// 评分依据本轮实际等到的事件。同一段日志可能包含其他调用的结果。
+func backgroundTurnInput(event *v1.Event) string {
+	r := session.BackgroundInput(event.GetRunRequested().GetInput())
+	if r == nil {
+		r = session.BackgroundInput(event.GetSteered().GetInput())
+	}
+	if r.GetReason() == session.BackgroundReasonTimeout {
+		return "（用户没有输入，平台通知后台任务等待超时，执行结果未知）"
+	}
+	if r.GetIsError() {
+		return "（用户没有输入，平台送达了后台任务的错误回执）"
+	}
+	if capname.IsDelegation(r.GetCapability()) {
+		return "（用户没有输入：之前转入后台的委托完成了，它的结果由平台送达）"
+	}
+	return "（用户没有输入：设备上线后，之前转入后台的调用的结果由平台送达）"
+}
+
+func (in *instance) awaitBackground(ctx context.Context, sid string, deadline time.Time, previousRunID ...string) (string, *v1.Event, error) {
 	// 从头找尚未被前面的轮次检查过的后台结果：它可能在上一轮结束之后、本轮开始之前就已送达（后台委托的子 Run
 	// 恰在上一轮收尾时完成），只从本轮开始的位置找会漏掉它。并入上一轮 Run 的已由那一轮检查过。
 	for {
 		events, err := eventlog.ReadAll(ctx, in.svc.Store.Log, sid, 0)
 		if err != nil {
-			return "", 0, err
+			return "", nil, err
 		}
 		for _, e := range events {
 			key := fmt.Sprintf("%s/%d", sid, e.GetSeq())
@@ -937,28 +947,28 @@ func (in *instance) awaitBackground(ctx context.Context, sid string, deadline ti
 			if seen {
 				continue
 			}
-			return runID, e.GetSeq(), nil
+			return runID, e, nil
 		}
 		// 与上面的结果扫描使用同一日志前缀，避免刚送达的结果从两次读取之间漏掉。
 		st, err := session.Reduce(events)
 		if err != nil {
-			return "", 0, err
+			return "", nil, err
 		}
 		if len(st.Background) == 0 {
 			active := st.Active()
 			if active == nil {
-				return "", 0, errors.New("no background task pending and no unconsumed background result")
+				return "", nil, errors.New("no background task pending and no unconsumed background result")
 			}
 			if slices.Contains(previousRunID, active.ID) && pendingQuestion(active, nil) != nil {
-				return "", 0, errors.New("no background task started: previous run has a pending question")
+				return "", nil, errors.New("no background task started: previous run has a pending question")
 			}
 		}
 		if time.Now().After(deadline) {
-			return "", 0, errors.New("no background result arrived in time")
+			return "", nil, errors.New("no background result arrived in time")
 		}
 		select {
 		case <-ctx.Done():
-			return "", 0, ctx.Err()
+			return "", nil, ctx.Err()
 		case <-time.After(200 * time.Millisecond):
 		}
 	}

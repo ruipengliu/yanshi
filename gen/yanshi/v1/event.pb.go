@@ -3204,18 +3204,17 @@ func (*ContentBlock_BackgroundResult) isContentBlock_Kind() {}
 
 func (*ContentBlock_Capture) isContentBlock_Kind() {}
 
-// BackgroundResult 是一个后台调用的了结（ADR-0002，ADR-0035）：设备上线后返回的结果，或到截止时间
-// 设备仍未返回。它作为一条输入送达：Session 有活跃 Run 时并入它（Steered），否则开启新 Run（RunRequested），由模型向用户
-// 报告。只由平台写入（网关写设备结果，Worker 写到期），用户提交的输入中带它会被拒绝；内容是设备返回的不可信数据。
+// BackgroundResult 表示后台设备调用或委托的结果或等待到期（ADR-0035、0058）。
+// 只由平台写入。有活跃 Run 时并入它（Steered），否则开启新 Run（RunRequested）。
 type BackgroundResult struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	CallId string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
 	// 模型看到的工具名，如 "phone__take_photo"。
 	Capability string `protobuf:"bytes,2,opt,name=capability,proto3" json:"capability,omitempty"`
-	// 设备返回的内容；reason 为 "timeout" 时为空。
+	// 设备或受委托的 Agent 返回的不可信内容。reason 为 "timeout" 时为空。
 	Content []*ContentBlock `protobuf:"bytes,3,rep,name=content,proto3" json:"content,omitempty"`
 	IsError bool            `protobuf:"varint,4,opt,name=is_error,json=isError,proto3" json:"is_error,omitempty"`
-	// "result"：设备返回了结果；"timeout"：到截止时间设备仍未返回，投递已撤回、调用没有执行。
+	// "result" 表示已收到结果。"timeout" 仅表示等待到期，执行结果未知，不能据此重试。
 	Reason        string `protobuf:"bytes,5,opt,name=reason,proto3" json:"reason,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

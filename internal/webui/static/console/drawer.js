@@ -1,27 +1,14 @@
 // 详情抽屉："对话"视图右侧，显示选中的调用、模型调用或卡片的全部信息（docs/guides/console.md）。
-//   调用      状态、所属 Attempt、路由目标（设备、子 Session、用户本人）、执行次数、审批；各步的时间（相对模型发起调用）；
+//   调用      状态、所属 Attempt、路由目标（设备、子 Session、用户本人）、发起记录、审批；各步的时间（相对模型发起调用）；
 //            参数与结果。
 //   模型调用  模型、token（输入、缓存、输出、思考）、首字延迟与耗时、结束原因；思考过程与回复全文；发起的调用。
 //   卡片      每一版（调用、时间）与已执行的动作；最新一版的 JSON。
 
-import { callIndex, callState, modelLine, toolLabel } from "./chat.js";
+import { STATE_TEXT, callIndex, callState, modelLine, toolLabel } from "./chat.js";
 import { cardActionOf, payloadOf, textOf } from "./device.js";
 import { clock, dur, h, jsonView, num, short } from "./ui.js";
 
-const STATE = {
-  queued: ["排队", ""],
-  running: ["执行中", "warn"],
-  approval: ["待审批", "warn"],
-  denied: ["已拒绝", "bad"],
-  error: ["出错", "bad"],
-  done: ["完成", "ok"],
-  // 所属 Run 已中断或失败，这个调用不会再有结果。
-  aborted: ["已终止", ""],
-  // 后台调用（ADR-0035）：设备离线超过宽限期，Run 不再等它。
-  background: ["后台排队中", "warn"],
-  expired: ["已到期，未执行", ""],
-  cancelled: ["已取消", ""],
-};
+const STATE_CLASS = { running: "warn", approval: "warn", background: "warn", expired: "warn", denied: "bad", error: "bad", done: "ok" };
 
 /**
  * renderDrawer 返回抽屉内容。ctx：{view, childView(sid), openSession(sid), onSelect(sel), onTimeline(runId), close()}。
@@ -63,8 +50,7 @@ function overview(rows) {
 }
 
 function pill(state) {
-  const [text, cls] = STATE[state] ?? [state, ""];
-  return h("span", { class: `status-pill ${cls}` }, text);
+  return h("span", { class: `status-pill ${STATE_CLASS[state] ?? ""}` }, STATE_TEXT[state] ?? state);
 }
 
 function steps(list) {
@@ -117,14 +103,8 @@ function callDetail(callId, ctx) {
         ["能力", h("code", {}, st.capability)],
         ["所属 Attempt", h("span", { class: "chip mono" }, `A${st.attempt ?? 0}`)],
         ["路由到", route],
-        [
-          "执行",
-          st.executions > 1 ? h("span", { class: "warn" }, `${st.executions} 次（重新投递或接管后重新执行）`) : `${st.executions || 0} 次`,
-        ],
-        st.background && [
-          "后台",
-          `${{ result: "设备结果已送达", timeout: "已到期，未执行", cancelled: "已取消" }[st.bgSettled] ?? "等待设备上线"} · 截止 ${clock(st.bgDeadline)}`,
-        ],
+        ["发起记录", `${st.starts} 次`],
+        st.background && ["后台截止", clock(st.bgDeadline)],
         st.approval && [
           "审批",
           `${{ pending: "等待中", approved: "已批准", denied: "已拒绝" }[st.approval]}${st.summary ? ` · ${st.summary}` : ""}`,
@@ -148,12 +128,12 @@ function callDetail(callId, ctx) {
         ],
         st.background && ["转入后台（Run 继续）", st.bgAt, t0, "warn"],
         st.background && st.bgSettled && [
-          { result: "设备结果送达", timeout: "到期", cancelled: "取消" }[st.bgSettled],
-          st.bgSettledAt,
+          st.bgSettled === "result" ? "结果送达" : STATE_TEXT[state],
+          st.settledAt,
           t0,
-          st.bgSettled === "result" && !st.error ? "ok" : "",
+          STATE_CLASS[state] ?? "",
         ],
-        st.doneAt && !st.background && [st.error ? "结果（错误）" : "结果写回", st.doneAt, t0, st.error ? "bad" : "ok"],
+        st.settledAt && !st.background && [st.error ? "结果（错误）" : "结果写回", st.settledAt, t0, st.error ? "bad" : "ok"],
       ]),
     ),
     section("参数", null, jsonView(st.args ?? "{}")),

@@ -20,6 +20,7 @@ import (
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue"
+	"yanshi/sdk/nodesdk"
 )
 
 // bgWorld 是后台调用测试的世界（ADR-0035）：内存存储、虚拟时钟、脚本化模型，一台登记过 read_file 的设备。
@@ -241,7 +242,7 @@ func TestLateWorkerStillBackgrounds(t *testing.T) {
 	}
 }
 
-// 到期：撤回投递，到期的后台结果开启新 Run；Run 进行中时并入它。
+// 设备已执行但回执滞留。平台到期时只能报告结果未知，撤回投递也不能撤销已经发生的执行。
 func TestBackgroundTimeout(t *testing.T) {
 	b := newBgWorld(t, func(o *app.Options) { o.BackgroundTimeout = time.Hour })
 	b.submit("call read_file {}")
@@ -251,22 +252,46 @@ func TestBackgroundTimeout(t *testing.T) {
 	if len(b.state().OpenBackground()) != 1 {
 		t.Fatal("not backgrounded")
 	}
+	b.connect()
+	pending := b.inbox()
+	if len(pending) != 1 {
+		t.Fatalf("pending = %v", pending)
+	}
+	executor := nodesdk.NewExecutor(nodesdk.NewMemLedger(), nodesdk.Capability{
+		Spec: &v1.CapabilitySpec{Name: "read_file"},
+		Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+			return model.TextBlocks("文件已读取"), nil
+		},
+	})
+	executor.Now = b.clk.Now
+	receipt, err := executor.Execute(b.ctx, pending[0])
+	if err != nil || receipt.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+		t.Fatalf("device result = %v, err = %v", receipt, err)
+	}
+	b.disconnect()
 	b.clk.Advance(time.Hour)
 	b.drain()
 	st := b.state()
 	if len(st.Background) != 0 || len(b.inbox()) != 0 {
 		t.Fatalf("background %v, inbox %v", st.Background, b.inbox())
 	}
-	if got := b.reply(); !strings.Contains(got, "[后台调用到期]") {
+	if got := b.reply(); !strings.Contains(got, "[后台调用到期]") || !strings.Contains(got, "结果未知") {
 		t.Fatalf("reply = %q", got)
 	}
 	if last := st.Runs[len(st.Runs)-1]; last.FromBackground == "" || last.Status != session.RunCompleted {
 		t.Fatalf("last run = %+v", last)
 	}
-	// 设备之后上线，已撤回的调用不再投递，迟到的结果作废。
+	// 设备重连时不再投递，补交回执也不能让同一个后台调用再次开启 Run。
 	b.connect()
 	if len(b.inbox()) != 0 {
 		t.Fatal("expired call still in the inbox")
+	}
+	if err := b.core.Hub.Result(b.ctx, "u", "dev1", receipt); err != nil {
+		t.Fatal(err)
+	}
+	b.drain()
+	if got := len(b.state().Runs); got != len(st.Runs) {
+		t.Fatalf("late receipt started another run: %d runs", got)
 	}
 }
 

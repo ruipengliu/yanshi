@@ -8,8 +8,11 @@ import (
 )
 
 func TestRetiredCaptureConfiguration(t *testing.T) {
-	if _, err := NewRegistry(&Def{Name: "a", Version: "1", Model: "echo/any", Capabilities: []string{"captures"}}); err == nil || !strings.Contains(err.Error(), "retired") {
-		t.Fatalf("retired capability: %v", err)
+	_, err := NewRegistry(&Def{Name: "a", Version: "1", Model: "echo/any", Capabilities: []string{"captures"}})
+	for _, want := range []string{"captures is retired", "ADR-0052", "MCP"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("retired capability: got %v, want %q", err, want)
+		}
 	}
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "a.yaml"), []byte("name: a\nversion: '1'\nmodel: echo/any\nstreams: []\n"), 0600); err != nil {
