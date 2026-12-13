@@ -77,6 +77,7 @@ worker        worker-bg     sandbox-ctl        janitor
 
 - 分离 MCP 时将登记目录与凭据只挂到 adapter。用 `-adapter-addr` 指定内部监听地址，Worker 用 `-adapter-url` 或 `YANSHI_ADAPTER_URL` 连接。非回环监听须配置 `YANSHI_ADAPTER_TOKEN`。
 - 独立 L1 用 `-l1-addr` 监听，非回环地址须配置 `YANSHI_L1_TOKEN`。用 `-kernel-url` 或 `YANSHI_KERNEL_URL` 指向内核模型端点。v2 步令牌签发侧通过 `-kernel-step-keys` 加载各业务线的 PKCS#8 密钥。
+- 统一提交默认关闭。在标准循环分组中，按业务线设置 `-entry-a-unified-text 业务线=百分比` 可迁移无工具回复。`-entry-a-unified-read 业务线=百分比` 包含文本迁移，优先取桶，另纳入 `scope: run` 下全部显式列出、低风险且声明只读的本地工具。外部循环、混合写入、MCP 与设备保留原路。撤回参数只改变新会话，所有 Worker 须先部署支持固定版本的实现。工具检查点受 64 KiB 内联上限约束，单次模型回复须将工具请求与最终文本分开。
 - 入口 A 的新会话流量按 `-entry-a-rollout 业务线=百分比` 分配。与 AgentDef 版本灰度分别核对。切换前后按 [ADR-0072](../adr/0072-kernel-only-repository.md) 留存验证证据。
 
 ## 6. 部署入口与验收

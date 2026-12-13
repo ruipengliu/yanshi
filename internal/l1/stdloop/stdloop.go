@@ -28,6 +28,23 @@ type Loop struct {
 }
 
 func (l Loop) PrepareExecution(ctx context.Context, step decisionstep.Step) (decisionstep.Plan, error) {
+	if req := step.Resume; req != nil {
+		checkpoint := new(v1.LoopStepRequest)
+		if req.BizStateVersion != snapshotVersion || proto.Unmarshal(req.ExactSnapshot, checkpoint) != nil {
+			return decisionstep.Plan{}, errors.New("invalid local checkpoint")
+		}
+		facts, err := restoreToolFacts(checkpoint.Messages, checkpoint.StateVersion, req, true)
+		if err != nil {
+			return decisionstep.Plan{}, err
+		}
+		view := proto.CloneOf(step.Request)
+		view.NewFacts = append(facts, req.NewFacts...)
+		slices.SortStableFunc(view.NewFacts, func(a, b *v1.Event) int { return cmp.Compare(a.Seq, b.Seq) })
+		step.Request = view
+		// 检查点已包括原始前缀，不能再次插入召回与摘要。
+		step.Recall = nil
+		step.Compaction = nil
+	}
 	models := step.Request.GetAllowedModels()
 	if len(models) == 0 || models[0] == "" {
 		return decisionstep.Plan{}, errors.New("standard loop requires an allowed model")
@@ -270,6 +287,10 @@ func RestoreFacts(messages []*v1.LoopMessage, proposalID string, req *v1.DecideR
 }
 
 func restoreCheckpoint(messages []*v1.LoopMessage, proposalID string, req *v1.DecideRequest) ([]*v1.Event, error) {
+	return restoreToolFacts(messages, proposalID, req, false)
+}
+
+func restoreToolFacts(messages []*v1.LoopMessage, proposalID string, req *v1.DecideRequest, inline bool) ([]*v1.Event, error) {
 	if len(messages) == 0 || proposalID == "" {
 		return nil, errors.New("invalid model checkpoint")
 	}
@@ -336,6 +357,14 @@ func restoreCheckpoint(messages []*v1.LoopMessage, proposalID string, req *v1.De
 		content := model.TextBlocks(fmt.Sprintf("effect %s: %s", id, outcome.GetOutcomeKnowledge()))
 		if ref := outcome.GetEvidenceRef(); ref != "" {
 			content = append(content, model.TextBlocks(ref)...)
+		}
+		if inline && outcome.OutcomeKnowledge == v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+			for _, view := range req.GetEffectResults() {
+				if view.EffectId == id && view.EvidenceRef == outcome.EvidenceRef && view.EvidenceSha256 == outcome.EvidenceSha256 && view.InlineBody != nil && !view.InlineOmitted {
+					content = view.InlineBody.Content
+					break
+				}
+			}
 		}
 		previous = append(previous, &v1.Event{Seq: fact.GetSeq(), Payload: &v1.Event_ToolResult{ToolResult: &v1.ToolResult{
 			CallId: calls[i].GetCallId(), Content: content,

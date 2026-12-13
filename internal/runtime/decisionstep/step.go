@@ -14,6 +14,8 @@ type MediaReader func(context.Context, string) ([]byte, error)
 
 type Step struct {
 	Request *v1.DecideRequest
+	// Resume 指向本机统一提交的受管检查点与增量结果。
+	Resume *v1.DecideRequest
 	// Model 是 L0 发给同进程决策的当步模型调用权限。
 	Model            model.Provider
 	Tools            []model.ToolSpec

@@ -234,7 +234,8 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	notifyShards := fs.Int("notify-shards", 1, "PostgreSQL 通知的分片数（ADR-0028）：进程只 LISTEN 有订阅者的分片频道；所有进程须一致")
 	migrate := fs.Bool("migrate", true, "启动时应用 PostgreSQL 迁移；生产中由 yanshi migrate 任务执行，serve 置 false 时只检查迁移都已应用")
 	sbx := commandconfig.AddSandboxFlags(fs)
-	var entryARolloutFlags, textFlags commandconfig.Pairs
+	var entryARolloutFlags, textFlags, readFlags commandconfig.Pairs
+	fs.Var(&readFlags, "entry-a-unified-read", "新会话只读工具统一提交比例（业务线=0–100，可重复）")
 	fs.Var(&textFlags, "entry-a-unified-text", "新会话纯文本统一提交比例（业务线=0–100，可重复）")
 	fs.Var(&entryARolloutFlags, "entry-a-rollout", "按业务线登记新建 Session 标准循环比例（业务线=0–100，可重复）")
 
@@ -600,6 +601,10 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	for _, bl := range lines {
 		oneshotBusinessLineMax[bl.Name] = bl.Oneshots.MaxConcurrency
 	}
+	readRollout, err := app.ParseEntryARollout(readFlags)
+	if err != nil {
+		return err
+	}
 	textRollout, err := app.ParseEntryARollout(textFlags)
 	if err != nil {
 		return err
@@ -609,7 +614,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		return err
 	}
 	opts := app.Options{
-		EntryARollout: entryARollout, UnifiedText: textRollout,
+		EntryARollout: entryARollout, UnifiedText: textRollout, UnifiedRead: readRollout,
 		Clock: clk, Agents: agents, Model: gw, Blobs: blobs, NodeAuth: nodeAuth,
 		MCP:              mcpSource,
 		DefinitionAccess: definitionAccess,

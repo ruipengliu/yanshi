@@ -98,9 +98,9 @@ type Options struct {
 	IDs    func(prefix string) ids.Generator
 	Agents *agentdef.Registry
 	// DefinitionAccess 只用于新建 Session、委托与单次调用；nil 时开放全部定义。
-	DefinitionAccess DefinitionAccess
-	EntryARollout    EntryARollout
-	UnifiedText      EntryARollout
+	DefinitionAccess         DefinitionAccess
+	EntryARollout            EntryARollout
+	UnifiedText, UnifiedRead EntryARollout
 	// SessionKeySecret 须在同一单元内的网关间一致；空值禁用带键的创建。
 	SessionKeySecret []byte
 	// Oneshots 非 nil 时提供单次调用；并发与总时限零值取默认。
@@ -869,6 +869,17 @@ func (a executionServiceAdapter) BuildDecideRequest(ctx context.Context, st *ses
 	opts, err := a.core.ExecutionOptions(ctx, st)
 	if err != nil {
 		return nil, err
+	}
+	if st.CreatedEnvelope.GetBizVersion() == runtime.EntryAUnifiedRead && opts.OptionalMeta["entry"] != "bridge" {
+		for _, cap := range opts.Capabilities {
+			id := cap.GetCapabilityId()
+			// 本机目录有独立的受信目标，不能从模型参数或远端适配器登记推导。
+			if _, reserved := a.core.opts.EffectAdapters[effect.CapabilityAdapterID]; reserved {
+				return nil, service.ErrExecutionConfiguration
+			}
+			opts.OptionalMeta["recipient."+id] = effect.CapabilityAdapterID
+			opts.OptionalMeta["resource."+id] = id
+		}
 	}
 	return a.core.Service.BuildDecideRequest(ctx, st, execID, opts)
 }

@@ -79,7 +79,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 	decider := w.cfg.ExecutionDecider
 	version := w.st.CreatedEnvelope.GetBizVersion()
 	legacy := !external && version == EntryALegacy
-	if !external && !legacy && version != "" && version != EntryAStandard && version != EntryAUnifiedText {
+	if !external && !legacy && version != "" && version != EntryAStandard && version != EntryAUnifiedText && version != EntryAUnifiedRead {
 		return w.fail(ctx, r, "unknown entry A implementation version")
 	}
 	if legacy {
@@ -94,12 +94,15 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 		expectedRevision.StateRev, expectedRevision.FactsThrough = uint64(r.Turns), view.Seq
 	}
 	if unified != nil {
-		if !useDecider || len(tools) > 0 {
+		if !useDecider || len(def.Capabilities) > 0 && !eligibleReads(def, tools) {
 			return w.fail(ctx, r, "unsupported unified decision")
 		}
 		expectedRevision.StateRev = unified.StateRev
 		input.Request.StateRev = unified.StateRev
 		input.Request.OptionalMeta = unified.OptionalMeta
+		if unified.StateRev > 0 {
+			input.Resume = unified
+		}
 		// 当前上下文已处理重答、压缩和 Run 范围，只补回相同范围内的持久输出。
 		if len(view.History) > 0 {
 			facts := slices.Clone(view.History)
@@ -317,7 +320,7 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 		encoder, ok := decider.(interface {
 			EncodeDecision(*v1.DecideRequest, decisionstep.Plan, *model.Response) (*v1.Proposal, error)
 		})
-		if !ok || len(resp.ToolCalls) > 0 || len(resp.Content) == 0 {
+		if !ok || len(resp.ToolCalls) > 0 && (len(resp.Content) > 0 || checkReply(reply, req) != nil) || len(resp.ToolCalls) == 0 && len(resp.Content) == 0 {
 			return w.fail(ctx, r, "invalid unified reply")
 		}
 		proposal, encodeErr := encoder.EncodeDecision(unified, plan, resp)

@@ -18,6 +18,7 @@ import (
 )
 
 const (
+	EntryAUnifiedRead = "entry-a/read-v2"
 	EntryAUnifiedText = "entry-a/text-v2"
 	EntryALegacy      = "entry-a/legacy-v1"
 	EntryAStandard    = "entry-a/standard-v1"
@@ -178,4 +179,17 @@ func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, age
 		})
 	}
 	return summaries, nil
+}
+
+// 第一批只迁移显式列出的本地低风险读取。目录缺项、动态通配和混合写入仍走原路径。
+func eligibleReads(def *agentview.Definition, tools []capability.Tool) bool {
+	if def.Context.Scope != agentview.ScopeRun || len(tools) == 0 || len(def.Capabilities) != len(tools) {
+		return false
+	}
+	for _, t := range tools {
+		if t.Local == nil || t.NodeID != "" || t.Agent != "" || capname.IsMCP(t.Spec.Name) || !t.Spec.ReadOnly || t.Spec.Risk != v1.Risk_RISK_LOW || !slices.Contains(def.Capabilities, t.Spec.Name) {
+			return false
+		}
+	}
+	return true
 }

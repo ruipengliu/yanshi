@@ -75,6 +75,21 @@ func TestUnifiedHistory(t *testing.T) {
 	}
 }
 
+func TestReadOnlyEntry(t *testing.T) {
+	for _, name := range []string{"tool", "mixed", "undeclared", "receipt-takeover", "tool-interrupt"} {
+		t.Run(name, func(t *testing.T) {
+			got := observeEntry(t, name, "read")
+			want := observation{[]string{"invoke", "receipt", "reply"}, session.RunCompleted}
+			if name == "tool-interrupt" {
+				want = observation{[]string{"invoke"}, session.RunInterrupted}
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("trace=%v status=%v", got.trace, got.status)
+			}
+		})
+	}
+}
+
 func TestUnifiedOutputRecovery(t *testing.T) {
 	for _, at := range []string{"before", "lost", "delivered"} {
 		t.Run(at, func(t *testing.T) {
@@ -135,8 +150,12 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	}
 	var got observation
 	record := func(s string) { got.trace = append(got.trace, s) }
-	if name == "tool" {
+	tool := name == "tool" || lane == "read"
+	if tool {
 		def.Capabilities = []string{"read"}
+	}
+	if name == "mixed" {
+		def.Capabilities = append(def.Capabilities, "write")
 	}
 	agents, err := agentdef.NewRegistry(def)
 	executionMust(t, err)
@@ -150,7 +169,7 @@ func observeEntry(t *testing.T, name, lane string) observation {
 		if count == 1 && inject != nil {
 			inject()
 		}
-		if name == "tool" {
+		if tool {
 			if count == 1 {
 				return &model.Response{ToolCalls: []*v1.ToolCall{{Capability: "read", ArgumentsJson: `{"n":1}`}}}
 			}
@@ -176,7 +195,7 @@ func observeEntry(t *testing.T, name, lane string) observation {
 		return w.Result(), nil
 	})}
 	loops := extloop.NewRegistry([]extloop.Server{{Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://parity.test"}}, hc)
-	receiver := capability.Func{S: capability.Spec{Name: "read", ReadOnly: true, Risk: v1.Risk_RISK_LOW, InputSchema: []byte(`{"type":"object"}`)}, Fn: func(_ context.Context, in capability.Invocation) ([]*v1.ContentBlock, error) {
+	receiver := capability.Func{S: capability.Spec{Name: "read", ReadOnly: name != "undeclared", Risk: v1.Risk_RISK_LOW, InputSchema: []byte(`{"type":"object"}`)}, Fn: func(_ context.Context, in capability.Invocation) ([]*v1.ContentBlock, error) {
 		if in.Arguments != `{"n":1}` {
 			record("bad-args")
 		}
@@ -190,12 +209,18 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	if lane == "unified" {
 		opts.UnifiedText = app.EntryARollout{"biz": 100}
 	}
+	if lane == "read" {
+		opts.UnifiedRead = app.EntryARollout{"biz": 100}
+		opts.ExecutionTarget = nil
+		opts.Local = append(opts.Local, capability.Func{S: capability.Spec{Name: "write", Risk: v1.Risk_RISK_LOW}})
+	}
 	probe := new(draftProbe)
 	opts.Live = probe
 	core := app.NewCore(stores, opts)
 	sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "assistant"})
 	executionMust(t, err)
-	if lane == "unified" {
+	if lane == "unified" || lane == "read" {
+		opts.UnifiedRead = nil
 		// 创建后立即撤回灰度，已创建的会话仍须走同一条路径。
 		opts.UnifiedText = nil
 		core = app.NewCore(stores, opts)
@@ -221,6 +246,16 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	restarted := false
 	for i := range 25 {
 		did, err := worker.Step(ctx)
+		if !restarted && (name == "receipt-takeover" || name == "tool-interrupt") && len(got.trace) == 1 {
+			executionMust(t, err)
+			restarted = true
+			if name == "tool-interrupt" {
+				executionMust(t, core.Service.Interrupt(ctx, sid, sub.RunID))
+			}
+			clk.Advance(time.Minute)
+			worker = runtime.New(core.WorkerConfig("replacement", workqueue.Pool{}, nil))
+			continue
+		}
 		if !restarted && (errors.Is(err, errStopWorker) || name == "lost" && count == 1 || name == "delivered" && count == 1) {
 			restarted = true
 			clk.Advance(time.Minute)
@@ -250,6 +285,9 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	st, err := core.Service.Load(ctx, sid)
 	executionMust(t, err)
 	got.status = st.Run(sub.RunID).Status
+	if lane == "read" && (st.Executions[sub.RunID] != nil) != (name != "mixed" && name != "undeclared") {
+		t.Fatal("unexpected read path")
+	}
 	if lane == "unified" && (st.Executions[sub.RunID] != nil) != (name != "tool") {
 		t.Fatal("unexpected execution path")
 	}
