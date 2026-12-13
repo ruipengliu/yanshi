@@ -18,6 +18,7 @@ import (
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"
+	"yanshi/internal/effect"
 	"yanshi/internal/extloop"
 	"yanshi/internal/ids"
 	"yanshi/internal/live"
@@ -76,10 +77,13 @@ func TestUnifiedHistory(t *testing.T) {
 }
 
 func TestReadOnlyEntry(t *testing.T) {
-	for _, name := range []string{"tool", "mixed", "undeclared", "receipt-takeover", "tool-interrupt"} {
+	for _, name := range []string{"tool", "mixed", "undeclared", "receipt-takeover", "tool-interrupt", "lost-receipt"} {
 		t.Run(name, func(t *testing.T) {
 			got := observeEntry(t, name, "read")
 			want := observation{[]string{"invoke", "receipt", "reply"}, session.RunCompleted}
+			if name == "lost-receipt" {
+				want.trace = []string{"invoke", "unknown", "reply"}
+			}
 			if name == "tool-interrupt" {
 				want = observation{[]string{"invoke"}, session.RunInterrupted}
 			}
@@ -174,6 +178,9 @@ func observeEntry(t *testing.T, name, lane string) observation {
 				return &model.Response{ToolCalls: []*v1.ToolCall{{Capability: "read", ArgumentsJson: `{"n":1}`}}}
 			}
 			for i, m := range req.Messages {
+				if m.Role == model.RoleTool && strings.Contains(model.Text(m.Content), "OUTCOME_KNOWLEDGE_UNKNOWN") {
+					record("unknown")
+				}
 				if m.Role == model.RoleTool && (model.Text(m.Content) == "ok" && lane != "v2" || lane == "v2" && strings.Contains(model.Text(m.Content), "OUTCOME_KNOWLEDGE_SUCCEEDED")) && i > 0 && len(req.Messages[i-1].ToolCalls) == 1 && req.Messages[i-1].ToolCalls[0].CallId == m.ToolCallID && m.ToolCallID != "" {
 					record("receipt")
 				}
@@ -195,11 +202,16 @@ func observeEntry(t *testing.T, name, lane string) observation {
 		return w.Result(), nil
 	})}
 	loops := extloop.NewRegistry([]extloop.Server{{Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://parity.test"}}, hc)
+	var deliveredID string
 	receiver := capability.Func{S: capability.Spec{Name: "read", ReadOnly: name != "undeclared", Risk: v1.Risk_RISK_LOW, InputSchema: []byte(`{"type":"object"}`)}, Fn: func(_ context.Context, in capability.Invocation) ([]*v1.ContentBlock, error) {
 		if in.Arguments != `{"n":1}` {
 			record("bad-args")
 		}
 		record("invoke")
+		if name == "lost-receipt" {
+			deliveredID = in.CallID
+			return nil, context.DeadlineExceeded
+		}
 		return model.TextBlocks("ok"), nil
 	}}
 	stores := app.Memory(clk)
@@ -211,6 +223,7 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	}
 	if lane == "read" {
 		opts.UnifiedRead = app.EntryARollout{"biz": 100}
+		opts.ManagedCallLimits = map[string]int64{"biz": 1}
 		opts.ExecutionTarget = nil
 		opts.Local = append(opts.Local, capability.Func{S: capability.Spec{Name: "write", Risk: v1.Risk_RISK_LOW}})
 	}
@@ -246,6 +259,24 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	restarted := false
 	for i := range 25 {
 		did, err := worker.Step(ctx)
+		if !restarted && name == "lost-receipt" && deliveredID != "" {
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expected timeout, got %v", err)
+			}
+			key := effect.Key{SessionID: sid, EffectID: deliveredID}
+			row, err := stores.Effects.Get(ctx, key)
+			executionMust(t, err)
+			clk.Advance(row.NextReconcileAt.Sub(clk.Now()) + time.Minute)
+			executionMust(t, core.Reconciler(nil).Step(ctx, 1))
+			row, err = stores.Effects.Get(ctx, key)
+			executionMust(t, err)
+			if row.DeliveryNo != 1 || row.OutcomeKnowledge != effect.Unknown {
+				t.Fatalf("delivery=%d outcome=%s", row.DeliveryNo, row.OutcomeKnowledge)
+			}
+			restarted = true
+			worker = runtime.New(core.WorkerConfig("replacement", workqueue.Pool{}, nil))
+			continue
+		}
 		if !restarted && (name == "receipt-takeover" || name == "tool-interrupt") && len(got.trace) == 1 {
 			executionMust(t, err)
 			restarted = true
@@ -287,6 +318,17 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	got.status = st.Run(sub.RunID).Status
 	if lane == "read" && (st.Executions[sub.RunID] != nil) != (name != "mixed" && name != "undeclared") {
 		t.Fatal("unexpected read path")
+	}
+	if lane == "read" && st.Executions[sub.RunID] != nil {
+		b, err := stores.Budgets.GetBudget(ctx, "biz", "user", sub.RunID)
+		executionMust(t, err)
+		held := int64(0)
+		if name == "lost-receipt" {
+			held = 1
+		}
+		if b.Reserved["calls"] != held || b.Consumed["calls"] != 1-held {
+			t.Fatalf("reserved=%d consumed=%d", b.Reserved["calls"], b.Consumed["calls"])
+		}
 	}
 	if lane == "unified" && (st.Executions[sub.RunID] != nil) != (name != "tool") {
 		t.Fatal("unexpected execution path")
