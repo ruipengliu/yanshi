@@ -13,6 +13,7 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: worker}
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: yanshi
           image: yanshi
@@ -35,6 +36,7 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: worker-bg}
     spec:
+      automountServiceAccountToken: false
       containers:
         - name: yanshi
           image: yanshi
