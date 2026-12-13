@@ -17,6 +17,7 @@ import (
 	"yanshi/internal/moderation"
 	"yanshi/internal/policy"
 	"yanshi/internal/session"
+	"yanshi/internal/usage"
 )
 
 // ExecutionLoop 是单个外部 v2 Decider 的调用契约。
@@ -209,6 +210,9 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 	}
 
 	resp, err := w.cfg.ExecutionService.SubmitProposal(ctx, w.st.SessionID, proposal)
+	if errors.Is(err, usage.ErrBudgetExceeded) {
+		return w.failExecutionV2(ctx, r, exec, "budget_exceeded", usage.ErrBudgetExceeded.Error())
+	}
 	if resp != nil && resp.GetStatus() == v1.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT &&
 		resp.GetRejectionCode() == "unconsumed_facts" {
 		if w.barrierRunID != r.ID || w.barrierStateRev != exec.StateRev {

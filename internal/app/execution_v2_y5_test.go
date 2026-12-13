@@ -279,13 +279,13 @@ func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *te
 }
 
 func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
-	for _, mode := range []string{"memory", "postgres"} {
+	for _, mode := range []string{"memory", "postgres", "insufficient", "postgres-insufficient"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			clk := clock.NewFake(time.Unix(1700000000, 0))
 			stores := app.Memory(clk)
-			if mode == "postgres" {
+			if strings.HasPrefix(mode, "postgres") {
 				pool, notifier := pgtest.FreshDatabase(t)
 				cfg := pool.Config()
 				cfg.MaxConns = 4
@@ -358,9 +358,14 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 				Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://v2.wait-" + mode + ".test",
 			}}, hc)
 
+			limit := int64(2)
+			if strings.HasSuffix(mode, "insufficient") {
+				limit = 1
+			}
 			core := app.NewCore(stores, app.Options{
 				Clock: clk, IDs: ids.Sequential, Agents: agents, Blobs: artifact.NewMemBlobs(), Loops: loops,
-				EffectAdapters: map[string]effect.AdapterClient{"adapter-a": stubA, "adapter-b": stubB},
+				ManagedCallLimits: map[string]int64{"biz": limit},
+				EffectAdapters:    map[string]effect.AdapterClient{"adapter-a": stubA, "adapter-b": stubB},
 			})
 
 			sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "companion"})
@@ -369,6 +374,19 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 			executionMust(t, err)
 
 			w := runtime.New(core.WorkerConfig("w1", workqueue.Pool{}, nil))
+			if limit == 1 {
+				runWorkerSteps(t, w, 12, func() bool {
+					st, err := core.Service.Load(ctx, sid)
+					executionMust(t, err)
+					return st.Run(sub.RunID).Status == session.RunFailed
+				})
+				b, err := stores.Budgets.GetBudget(ctx, "biz", "user", sub.RunID)
+				executionMust(t, err)
+				if b.Reserved["calls"]+b.Consumed["calls"] != 0 || len(stubA.dispatched)+len(stubB.dispatched) != 0 || turn.Load() != 1 {
+					t.Fatal("batch exceeded hard limit or retried")
+				}
+				return
+			}
 			runWorkerSteps(t, w, 15, func() bool {
 				st, err := core.Service.Load(ctx, sid)
 				executionMust(t, err)
@@ -382,6 +400,11 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 				return r != nil && r.Status == session.RunSuspended && da == 1 && db == 1
 			})
 
+			budget, err := stores.Budgets.GetBudget(ctx, "biz", "user", sub.RunID)
+			executionMust(t, err)
+			if budget.Reserved["calls"] != 2 || budget.RootSessionID != sid {
+				t.Fatalf("reserved=%v", budget.Reserved)
+			}
 			// 先结算 branch-a：仍有 branch-b 未结算，不能提前进入第 2 轮 Decide。
 			rowA := stubA.dispatched[0]
 			executionMust(t, core.Service.RecordEffectEvidence(ctx, effect.Evidence{
@@ -430,6 +453,11 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 				r := st.Run(sub.RunID)
 				return r != nil && r.Status == session.RunCompleted
 			})
+			budget, err = stores.Budgets.GetBudget(ctx, "biz", "user", sub.RunID)
+			executionMust(t, err)
+			if budget.Consumed["calls"] != 2 || budget.Reserved["calls"] != 0 {
+				t.Fatalf("settled=%v reserved=%v", budget.Consumed, budget.Reserved)
+			}
 			if joinedEvidenceCount != 2 || !wokeAfterTimer.Load() {
 				t.Fatalf("joined=%d wokeAfterTimer=%v", joinedEvidenceCount, wokeAfterTimer.Load())
 			}

@@ -490,7 +490,7 @@ func (s *Service) ExpireEffectApproval(ctx context.Context, sid, id string) erro
 
 func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool, by string) error {
 	key := effect.Key{SessionID: sid, EffectID: id}
-	return s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		tr := st.EffectStates[id]
 		if d := tr.Decision; d != nil && d.Approved == approve && d.By == by {
 			return session.Decision{}, nil
@@ -541,6 +541,12 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 		}
 		return session.Decision{Events: events, Wake: true}, nil
 	})
+
+	// 否决已在同分片事务中确认未执行。复用取消重放路径，重复请求可补齐跨分片释放。
+	if err == nil && !approve && isBudgetedEffect(id) {
+		return s.cancelEffect(context.WithoutCancel(ctx), sid, id, "")
+	}
+	return err
 }
 
 // RecheckEffectRetry 在重投落盘前和实际发送前核对跨分片预算、披露与取消屏障。

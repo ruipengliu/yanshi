@@ -74,6 +74,8 @@ type DefinitionAccess interface {
 // 模拟测试、评测与 e2e 测试给出各自的替身。可失败的工作（打开存储、加载 MCP 服务器、解析参数）都在调用方完成后再
 // 传入，因此 NewCore 不返回错误。
 type Options struct {
+	// ManagedCallLimits 按业务线限制每棵执行树的受管能力调用次数。缺省不限制，显式零拒绝所有调用。
+	ManagedCallLimits    map[string]int64
 	CaptureRenderer      capture.PageRenderer
 	DisclosureHooks      []policy.RiskHook
 	DisableInputBackfill bool
@@ -201,6 +203,7 @@ type Core struct {
 
 // NewCore 装配核心对象图。
 func NewCore(stores Stores, opts Options) *Core {
+	opts.ManagedCallLimits = maps.Clone(opts.ManagedCallLimits)
 	if opts.EndUserGrace <= 0 {
 		opts.EndUserGrace = lifecycle.DefaultEndUserGrace
 	}
@@ -309,6 +312,25 @@ func NewCore(stores Stores, opts Options) *Core {
 	c.Service.Policy, c.Delegator.Policy, c.Memory.Disclosure = evaluator, evaluator, evaluator
 	if c.Service.ResolveEffect == nil {
 		c.Service.ResolveEffect = c.ResolveEffect
+	}
+	if len(opts.ManagedCallLimits) > 0 {
+		resolve := c.Service.ResolveEffect
+		c.Service.ResolveEffect = func(ctx context.Context, st *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
+			rules, err := resolve(ctx, st, intent)
+			if err != nil {
+				return rules, err
+			}
+			if _, ok := opts.ManagedCallLimits[st.Created.GetBusinessLine()]; ok && intent.GetKind() == v1.EffectKind_EFFECT_KIND_CAPABILITY {
+				if c.Service.Budgets == nil {
+					return rules, service.ErrExecutionConfiguration
+				}
+				charges := make(map[string]int64)
+				maps.Copy(charges, rules.BudgetCharges)
+				charges["calls"] = 1
+				rules.BudgetCharges = charges
+			}
+			return rules, nil
+		}
 	}
 	orchestrator := opts.CallOrchestrator
 	if orchestrator == nil {
@@ -797,6 +819,19 @@ type executionServiceAdapter struct {
 }
 
 func (a executionServiceAdapter) BuildDecideRequest(ctx context.Context, st *session.State, execID string) (*v1.DecideRequest, error) {
+	bl := st.Created.GetBusinessLine()
+	if limit, ok := a.core.opts.ManagedCallLimits[bl]; ok {
+		ex := st.Executions[execID]
+		budgets := a.core.Service.Budgets
+		if ex == nil || budgets == nil {
+			return nil, service.ErrExecutionConfiguration
+		}
+		if ex.RootExecID == execID {
+			if err := budgets.InitBudget(ctx, bl, st.Created.GetEndUser(), execID, st.SessionID, map[string]int64{"calls": limit}, a.core.now()); err != nil {
+				return nil, err
+			}
+		}
+	}
 	opts, err := a.core.ExecutionOptions(ctx, st)
 	if err != nil {
 		return nil, err
