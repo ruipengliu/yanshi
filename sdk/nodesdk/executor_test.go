@@ -241,3 +241,20 @@ func TestExecutorStartedAndCompletedStatus(t *testing.T) {
 		})
 	}
 }
+
+func TestCrashBeforeCapabilityRemoval(t *testing.T) {
+	for name, ledger := range ledgers(t) {
+		t.Run(name, func(t *testing.T) {
+			if err := ledger.Put("lost", &Record{State: StateStarted}); err != nil {
+				t.Fatal(err)
+			}
+			// 升级后能力被移除，无法据此证明旧版本没有执行。
+			for range 2 {
+				result, err := NewExecutor(ledger).Execute(t.Context(), &v1.Invoke{CallId: "lost", Capability: "removed"})
+				if err != nil || result.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
+					t.Fatalf("outcome=%v err=%v", result.GetOutcomeKnowledge(), err)
+				}
+			}
+		})
+	}
+}

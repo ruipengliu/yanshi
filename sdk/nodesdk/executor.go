@@ -178,11 +178,11 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 	case rec.State == StateNew && inv.GetDeadline() != nil && !e.now().Before(inv.GetDeadline().AsTime()):
 		// 直接保存确认未执行的终态，重投和对账都看到同一结果。
 		res = errorResult(id, "deadline exceeded before execution; the call was not executed")
-	case !ok:
-		res = errorResult(id, fmt.Sprintf("capability %q is not provided by this node", inv.GetCapability()))
-	case rec.State == StateStarted && !c.Spec.GetIdempotent():
+	case rec.State == StateStarted && (!ok || !c.Spec.GetIdempotent()):
 		res = errorResult(id, "outcome unknown: the app stopped while executing this call; it was not retried")
 		res.OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
+	case !ok:
+		res = errorResult(id, fmt.Sprintf("capability %q is not provided by this node", inv.GetCapability()))
 	default:
 		if err := e.ledger.Put(id, &Record{State: StateStarted, SessionID: sid, UpdatedAt: e.now()}); err != nil {
 			return nil, err
