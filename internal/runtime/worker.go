@@ -2,7 +2,7 @@
 //
 // Worker 以 Step 为单位推进：每次 Step 同步完成一件事（认领、开始 Attempt、
 // 一次模型调用、一次 Capability 调用的一个阶段），内部不启动影响结果的 goroutine，
-// 以便确定性模拟测试在任意两步之间注入故障。语义见 docs/design/m0-core-primitives.md。
+// 以便确定性模拟测试在任意两步之间注入故障。语义见 ADR-0004。
 package runtime
 
 import (
@@ -59,7 +59,7 @@ type BackgroundSettler interface {
 	ExpireBackground(ctx context.Context, st *session.State, callID string) error
 }
 
-// Reporter 把委托派生的子 Session 中 Run 的终态写回父调用（delegation.Delegator，docs/design/m5-multi-agent.md）。
+// Reporter 把委托派生的子 Session 中 Run 的终态写回父调用（delegation.Delegator，ADR-0031）。
 type Reporter interface {
 	Report(ctx context.Context, child *session.State) error
 	// Reconcile 在父调用不再等待时中断子 Session 中进行中的委托 Run，返回 true 表示已中断。
@@ -96,13 +96,13 @@ type Config struct {
 	// Delegation 非空时，委托派生的子 Session 在 Run 结束后把终态写回父调用。
 	Delegation Reporter
 	// InjectionCheck 非空时，以影子模式判断来自外部的调用结果（设备、沙箱、MCP、委托）是否含提示注入，结果记为
-	// DecisionMade，不影响执行（docs/design/m6-decisions.md §6 第 2 步，ADR-0030）。
+	// DecisionMade，不影响执行（ADR-0030）。
 	InjectionCheck decision.Decider
-	// Memory 非空且 AgentDef 配置了召回时，每个 Run 开始先召回 Memory（docs/design/m4-memory-grant.md §3）。
+	// Memory 非空且 AgentDef 配置了召回时，每个 Run 开始先召回 Memory（ADR-0016）。
 	Memory          Recaller
 	MemoryAuthority *memory.Authority
 	SourceWrite     memory.SourceWriteVerifier
-	// Artifacts 非空时，用户消息中的图片工件会内联给模型（docs/design/m2-artifacts.md §4）。
+	// Artifacts 非空时，用户消息中的图片工件会内联给模型（ADR-0011）。
 	Artifacts *artifact.Service
 	Live      live.Bus
 	// LiveEndpoint 是本进程的内部地址，写入 AttemptStarted，供其他进程拉取增量（ADR-0013）。
@@ -115,7 +115,7 @@ type Config struct {
 	// 模拟测试置 0。
 	Heartbeat time.Duration
 	// MaxTakeovers 是一个 Run 在没有进展的情况下最多被连续接管的次数，超过则 RunFailed
-	// （docs/design/m2-long-runs.md §6）。从挂起恢复不计入。
+	// （ADR-0012）。从挂起恢复不计入。
 	MaxTakeovers int
 	// ApprovalTimeout 是审批的等待时长。
 	ApprovalTimeout time.Duration
@@ -134,10 +134,10 @@ type Config struct {
 	// DrainTimeout 是优雅停机时等待当前这一步完成的上限（默认 20 秒），之后取消它并移交 Run。
 	DrainTimeout time.Duration
 	// Meter 记录外部循环按步用量；Quotas 是独立构造 Worker 时的配额配置
-	// （docs/design/m4-quota-usage.md）。
+	// （ADR-0019）。
 	Meter  *usage.Meter
 	Quotas *usage.Quotas
-	// Moderator 非空时，模型输出（回复文本与调用参数）在写日志之前检查（docs/design/m4-moderation.md）。
+	// Moderator 非空时，模型输出（回复文本与调用参数）在写日志之前检查（ADR-0021）。
 	Moderator moderation.Moderator
 	// QuotaRecheck 是因配额挂起的 Run 重新检查的最长间隔（默认 10 分钟），使调高配额后及时恢复。
 	QuotaRecheck time.Duration
@@ -148,7 +148,7 @@ type Config struct {
 	ModerationRetryMax time.Duration
 	ModerationWaitMax  time.Duration
 	// Notify 非空时，写入需要 EndUser 注意的事件之后发出提醒：待审批、待回答的提问、持续超过
-	// NotifyRunsAfter（默认 2 分钟）的 Run 结束（docs/design/m3-duplex-channel.md §9）。
+	// NotifyRunsAfter（默认 2 分钟）的 Run 结束（ADR-0024）。
 	Notify          Notifier
 	NotifyRunsAfter time.Duration
 	// Faults 非空时按规则注入 Worker 崩溃（serve -faults 的调试部署，ADR-0033）；模型、内容安全与设备目录的故障

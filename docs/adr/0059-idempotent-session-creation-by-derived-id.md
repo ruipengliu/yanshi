@@ -4,7 +4,7 @@ status: accepted（2026-11-22 定稿）
 
 # 建会话以幂等键派生 Session ID
 
-> **已定稿（2026-11-22），随本次提交实施。** 来源：[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §5 A1。设计与流程细节见[建会话幂等](../design/session-create-idempotency.md)；本 ADR 只记录难以逆转的部分。
+> 请求示例与重试注意事项见 [HTTP 接入](../guides/api.md)。
 
 没有幂等键时，回包丢失会让调用方无法确定 Session 是否已创建。确定性派生 ID 使任意经不可靠网络调用创建接口的客户端都能按同一键重试。
 

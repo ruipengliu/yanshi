@@ -1,4 +1,4 @@
-// 会话客户端（docs/design/m3-duplex-channel.md）：经一条 WebSocket 订阅 Session 的事件流，
+// 会话客户端（ADR-0024）：经一条 WebSocket 订阅 Session 的事件流，
 // 并提交输入、中断、审批、回答提问。网页不提供 Capability，连接只作会话客户端（Hello.client_only，ADR-0024）。
 //
 // 语义与 Go SDK（sdk/nodesdk）一致：
@@ -56,7 +56,7 @@ export interface ClientConfig {
   deviceId: string;
   /**
    * 返回业务线签发的用户令牌，每次连接时调用；令牌到期时网关断开连接，SDK 重连并重新取令牌
-   * （docs/design/auth.md §4）。
+   * （docs/guides/api.md）。
    */
   tokenSource?: () => string | Promise<string>;
   /** 固定令牌，仅在 tokenSource 为空时使用（开发）。 */
@@ -559,7 +559,7 @@ export class Client {
   }
 
   /**
-   * 在 Session 中开始一次 Call（全双工语音通话，docs/design/m3-call.md），接通（CallReady）后返回。
+   * 在 Session 中开始一次 Call（全双工语音通话，ADR-0076），接通（CallReady）后返回。
    * 同一 Session 中已有进行中的 Call 时，旧的随之结束；一条连接同一时刻至多一个 Call。
    * 失败（Session 不存在、Agent 不支持通话、配额用尽等）时以 RequestError 拒绝。
    */
@@ -658,7 +658,7 @@ export class Client {
   }
 
   /**
-   * 提交用户在卡片上的动作（点按钮或点选列表项，docs/design/cards.md §4），values 是卡片上字段的填写值。
+   * 提交用户在卡片上的动作（点按钮或点选列表项，ADR-0077），values 是卡片上字段的填写值。
    * 有进行中的 Run 时并入它，否则开启新 Run；同一版卡片上的同一动作只生效一次（重复点击返回 duplicate）。
    * seq 是收到这一版卡片的事件序号（见 Cards），平台据此直接读取卡片。
    */

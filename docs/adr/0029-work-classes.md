@@ -6,7 +6,7 @@ status: accepted
 
 > **方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：按业务线与优先级分级认领及优雅移交的 L0 调度机制继续有效；按新架构，优先级判定不再耦合内置循环的 `AssistantMessage`/`ContextCompacted` 事件计数，改为依据 L0 信封显式优先级或网关预算消耗判定。
 
-工作队列原来是全局先进先出：`Claim` 没有"认领谁的工作"的参数。多条业务线接入后，无法给某条业务线专用 Worker；小时级的长 Run 与需要低首字延迟的问答（章程 G3、G6）也只能排在同一条队伍里。等所有队列实现都写定再加这个参数，就要同时改动每个实现与模拟测试。所以现在把类别放进接口（[延展性评审](../review/2026-10-11-scalability-review.md) §3.2）。
+工作队列原来是全局先进先出：`Claim` 没有"认领谁的工作"的参数。多条业务线接入后，无法给某条业务线专用 Worker；小时级的长 Run 与需要低首字延迟的问答（章程 G3、G6）也只能排在同一条队伍里。等所有队列实现都写定再加这个参数，就要同时改动每个实现与模拟测试。所以现在把类别放进接口。
 
 ## 决定
 
@@ -30,11 +30,8 @@ status: accepted
 - 交互 Worker 移交长任务时会多写一对事件（`RunSuspended` 与之后的 `AttemptStarted`）。每个长任务至多移交一次：之后的唤醒以 `Background` 类别入队，只有通用 Worker 认领。
 - 客户端看到短暂的挂起。`handoff` 不是在等审批、设备或配额，等待视图不显示它。
 - 沙箱队列沿用 Session 的类别（Worker 派发时带上），Janitor 队列一律为 `Background`。
-- Submit 准入（按队列深度或等待时长拒绝）尚未实现。准入阈值要依据队列深度与等待时长的指标来定。
 
 ## 修订（2026-10-11）：按服务量判定，审批后的恢复名额
-
-依据[延展性评审](../review/2026-10-11-scalability-review.md) §8.2。
 
 - **长任务按服务量判定**（`workqueue.Classify`）：模型回合（已提交的 `AssistantMessage`）与上下文压缩（`ContextCompacted`）合计达到 `LongRunTurns`（6），或累计输出 token 达到 `LongRunOutputTokens`（16000）。压缩同样是一次模型调用；回合不多但每回合都很长的 Run（如撰写长文）同样长时间占用 Worker。阈值是代码常量，同一版本对同一段日志总给出同样的类别。
 - **恢复名额。** 用户做出审批或回答（`ApprovalDecided`、对 ask_user 的外部结果）后，Run 得到一个不可叠加的恢复名额（`session.Run.Resume`），由下一个 `AttemptStarted` 消费，按事件重放。有名额的长任务以 `Resumed` 优先级入队：介于 `Background` 与 `Interactive` 之间，只提高它在后台池中的认领次序，交互 Worker 不认领它，因此"每个长任务至多移交一次"不变。用户刚做出决定，多半还在等结果。

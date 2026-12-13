@@ -4,9 +4,9 @@ status: accepted（2026-11-26 定稿）
 
 # 业务线声明身份域，限制跨业务线 Memory Grant
 
-> **已定稿（2026-11-26），随本次提交实施。** 来源：[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §8 第 1 条。补充约束 [ADR-0003](0003-memory-owned-by-business-line-shared-by-grant.md) 的跨业务线 Grant 条件与 [ADR-0014](0014-business-line-signed-tokens.md) 的跨业务线身份边界；同步修订 [部署](../design/deployment.md) §1、[M4 Memory 与 Grant](../design/m4-memory-grant.md) §1 与 §4、[鉴权](../design/auth.md) §2。
+> **已定稿（2026-11-26），随本次提交实施。** 补充约束 [ADR-0003](0003-memory-owned-by-business-line-shared-by-grant.md) 的跨业务线 Grant 条件与 [ADR-0014](0014-business-line-signed-tokens.md) 的跨业务线身份边界。
 
-部署单元允许承载多条业务线，其中 EndUser 的 Memory 与 Grant 按 EndUser 分片以便跨业务线共享（[部署](../design/deployment.md) §1、ADR-0003）。但令牌由各业务线分别签发（ADR-0014），内核直接取 JWT 的 `sub` 作为 EndUser（`internal/auth/auth.go`）。其他按 EndUser 存储的表（consent、usage、tier、push、session）主键都包含业务线，不跨线；唯有 Memory Grant 跨业务线生效。如果第二条业务线使用独立的本地用户 ID 且与第一条撞号，跨业务线 Grant 就会把业务线 A 的 EndUser 关联到业务线 B 的另一个人的 Memory，而且 `CreateGrant` 此前只检查 `from` 与 `to` 非空且不同，未登记的业务线名也会被接受。
+部署单元允许承载多条业务线，其中 EndUser 的 Memory 与 Grant 按 EndUser 分片以便跨业务线共享（[部署](../operations/deployment.md) §1、ADR-0003）。但令牌由各业务线分别签发（ADR-0014），内核直接取 JWT 的 `sub` 作为 EndUser（`internal/auth/auth.go`）。其他按 EndUser 存储的表（consent、usage、tier、push、session）主键都包含业务线，不跨线；唯有 Memory Grant 跨业务线生效。如果第二条业务线使用独立的本地用户 ID 且与第一条撞号，跨业务线 Grant 就会把业务线 A 的 EndUser 关联到业务线 B 的另一个人的 Memory，而且 `CreateGrant` 此前只检查 `from` 与 `to` 非空且不同，未登记的业务线名也会被接受。
 
 ## 决定
 

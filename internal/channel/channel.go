@@ -1,4 +1,4 @@
-// Package channel 是 Connection 的会话客户端角色（docs/design/m3-duplex-channel.md，ADR-0024）：
+// Package channel 是 Connection 的会话客户端角色（ADR-0024）：
 // 在同一条连接上订阅多个 Session 的事件流，并执行客户端请求（创建 Session、输入、中断、审批、关闭）。
 // 它与传输无关：wsgateway 负责收发帧，测试可以直接驱动 Conn。
 package channel
@@ -63,7 +63,7 @@ type Handler struct {
 	// Push 非 nil 时，设备在前台使用（聚焦 Session、提交输入、审批、回答、中断）时更新其最近使用时间，
 	// 提醒据此选择设备（§9）。
 	Push notify.Registry
-	// Calls 为 nil 时不支持 Call（docs/design/m3-call.md）。
+	// Calls 为 nil 时不支持 Call（ADR-0076）。
 	Calls Calls
 	// Feeds 非 nil 时，本进程同一 Session 的事件流共用一个读者（feed.Hub）。
 	Feeds *feed.Hub
@@ -495,7 +495,7 @@ func (h *Handler) do(ctx context.Context, id Identity, req *v1.ClientRequest, re
 		}
 		input := op.Submit.GetInput()
 		if id.Label != "" {
-			// 网关注明来源设备（覆盖客户端自报的值）：设备歧义消解的第一顺位（docs/design/m6-decisions.md §3）。
+			// 网关注明来源设备（覆盖客户端自报的值）：设备歧义消解的第一顺位（ADR-0030）。
 			input = service.WithDevice(input, id.Label, true)
 		}
 		res, err := h.Service.SubmitWithID(owned(ctx, id), op.Submit.GetSessionId(), op.Submit.GetInputId(), input)

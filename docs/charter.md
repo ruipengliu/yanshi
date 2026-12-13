@@ -1,6 +1,6 @@
 # yanshi 项目章程
 
-> 状态：草案 v0.3（2026-11-29，按 [内核与业务线架构](./design/kernel-business-architecture.md) 与 [ADR-0073](./adr/0073-kernel-business-layering-and-interaction.md) 对齐四部分分层与交互契约；v0.2 为 2026-11-14，v0.1 为 2026-10-08）· 术语以 [CONTEXT.md](../CONTEXT.md) 为准 · 关键决策见 [ADR 索引](./adr/README.md)
+> 状态：草案 v0.3（2026-11-29，按 [内核与业务线架构](architecture.md) 与 [ADR-0073](./adr/0073-kernel-business-layering-and-interaction.md) 对齐四部分分层与交互契约；v0.2 为 2026-11-14，v0.1 为 2026-10-08）· 术语以 [CONTEXT.md](../CONTEXT.md) 为准 · 关键决策见 [ADR 索引](./adr/README.md)
 
 ## 1. 定位
 
@@ -40,7 +40,7 @@ yanshi 是公司内部的**分布式 Agent 运行时基础设施**，承载多�
 ## 5. 设计原则
 
 1. **变与不变分离（故障/安全责任划界）**：L0 只承诺语义稳定、不可绕过的机制与系统不变量（身份授权、并发提交、持久等待、副作用三态对账、安全隔离与一等标准设施）；Agent 循环、编排拓扑、上下文工程、记忆 Schema、卡片 UI 与评测均归 L1/L2 可替换演化；**复用量本身不足以升入内核**（ADR-0073）。
-2. **薄 harness 与载荷不透明**：不把当下模型的缺陷或单条业务线的领域结构固化进内核；L0 只校验信封，对业务状态、卡片、工具参数与记忆正文保持不透明。
+2. **薄 harness 与载荷不透明**：不把当下模型的缺陷或单条业务线的领域结构固化进内核；L0 校验信封和与实际输出同源的安全投影，对业务状态、卡片、工具参数与记忆正文保持不透明。
 3. **Event 日志与三态解耦**：Event 日志记录不可变事实（ADR-0004）；长会话内部将不可变事实历史、精确恢复快照（小体量无损运行态）与有损摘要检查点（仅服务上下文且带删除失效依赖）严格分开；跨任务业务主数据归领域系统独有，严禁双写（ADR-0073）。
 4. **设备即节点（能力适配器契约）**：手机、电脑是执行网络中的 Node，与云端 Sandbox、私有 API 与外部服务在 L0 眼中同为受控能力提供者，均须显式声明幂等、对账与取消能力（ADR-0002、ADR-0073）。
 5. **快慢分离与外部可观察效果分层**：实时交互（Call / 热路径流）走低延迟代次流通道，耗时工作交给后台 Run，两者按端侧确认证据与三段取消协同（ADR-0005、ADR-0073）。
@@ -64,23 +64,11 @@ yanshi 是公司内部的**分布式 Agent 运行时基础设施**，承载多�
 
 覆盖：Call 全双工、端侧 VAD/回声消除、用户随时打断 → Call 中派生后台 Run 操作电脑 → 结果语音播报 → 跨端状态一致。
 
-## 7. 分层架构（概览）
+## 7. 架构与验收
 
-详见 [内核与业务线架构](./design/kernel-business-architecture.md) 与 [ADR-0073](./adr/0073-kernel-business-layering-and-interaction.md)：
+[架构总纲](architecture.md) 规定分层边界、三类接入方式和故障验收路径。重审依据见 [ADR 索引](adr/README.md)。
 
-```text
-L2 业务领域层   领域状态机与规则 · Prompt 与上下文价值判断 · 记忆 Schema/召回 · 卡片/UI 体验 · 业务评测与灰度
-L1 用户态运行时 无特权、可替换、三类入口共存（托管标准循环 / 持久编排 SDK / 外部循环桥接）· 共享编排与上下文组件
-══════════════════════════════ 统一异步提交与效果契约（Decide → Proposal → Dispatch → Fact） ══════════════════════════════
-L0 可信执行内核 裁决核心：身份与能力衰减 · 并发提交 · 持久等待 · 效果账本与三态对账 · 凭据/数据流出口安全 · 预算审计
-   + 一等设施   标准设施：双工边缘通道（游标/终端确认） · 模型流网关（代次/取消/缓存） · 工件存储 · 不可信沙箱
-────────────────────────────── 能力适配器契约（显式声明幂等 / 可查询对账 / 取消与凭据边界） ──────────────────────────────
-能力适配器      私有业务 API · 端侧 Device/HostApp · MCP Server · 三方外部系统
-```
-
-## 8. 成功标准
-
-具体数值待基准测试后确定，此处先定义"怎么算成功"；验收负载与阈值从[扩容压测](./design/m2-scale-test.md)在目标环境实测后补入，不在章程中预设（v0.2）：
+在目标环境按[压测手册](operations/benchmarks.md)确定验收负载与阈值。
 
 - **线性扩容**：Worker 数量翻倍，吞吐近似翻倍，无单点瓶颈。
 - **故障透明与拔线可答**：随机杀掉任意业务进程、Worker 或网关实例，业务作者只需解释领域分支与补偿语义；平台能独立回答已批准动作是否重发、哪些流式内容已播或可能已播、由谁接管、哪些动作处于结果未知。
@@ -88,28 +76,3 @@ L0 可信执行内核 裁决核心：身份与能力衰减 · 并发提交 · �
 - **接入成本与边界稳定**：轻业务经 L1 入口 A 极速上线，复杂业务平滑下沉至入口 B/C，业务改规则/阈值/Prompt/卡片无需内核发版，亦无需在业务侧自建重试队列或并发锁。
 - **私有化**：一套部署制品可在无外网 K8s 集群完成部署；单二进制模式可跑通两个北极星场景。
 - **Agent 可开发**：任一模块可独立构建、测试；Agent 仅凭仓库内文档与契约即可完成模块级改动。
-
-## 9. 里程碑（不含日期）
-
-| 里程碑 | 内容 |
-|---|---|
-| M0 骨架 ✅ | 单二进制模式；Session / Run / Event 原语；模型网关（火山）；文本问答；确定性模拟测试框架（见 [设计](./design/m0-core-primitives.md)） |
-| M1 设备即节点 🟡 | 设备节点协议 ✅；Go SDK ✅（[移动端 gomobile 绑定](./design/m3-client-sdks.md) ✅，iOS 实测，Android 仅编译检查）；能力路由 ✅；Approval ✅；离线挂起 ✅；推送唤醒（仅桩）；见 [设计](./design/m1-device-nodes.md) |
-| M2 长任务与执行 🟡 | Sandbox 代码执行（S1 ✅ Docker 实现、代码解释器；S2 ✅ [工件存储](./design/m2-artifacts.md)，场景 A 数据通路已通；S3 预热池、S4 ✅ 生产 Provider（K8s + RuntimeClass，默认 gVisor，ADR-0053），见 [设计](./design/m2-sandbox.md)）；小时级 Run（[上下文压缩与无进展接管上限](./design/m2-long-runs.md) ✅，经长 Run 模拟验证；真实模型下 40 份文件、3 次压缩与 1 次接管后结果正确，固定为评测用例）；多 Worker 水平扩展（多进程共享 PostgreSQL ✅）与[扩容压测](./design/m2-scale-test.md) ✅（1→4 进程 3.67×，kill -9 不丢 Run）；[跨进程实时增量](./design/m2-live-deltas.md) ✅；[鉴权](./design/auth.md) ✅（业务线签发令牌）；[Session 生命周期与数据删除](./design/m2-session-lifecycle.md) ✅；跑通场景 A（文字版已用真实模型跑通：读电脑文件 → 沙箱处理 → Memory 识别同事 → 审批后写回电脑；按住说话语音输入已实现，见 [语音](./design/speech.md)，推送唤醒仍为桩） |
-| M3 实时 🟡 | [多端双工通道](./design/m3-duplex-channel.md)（一条 Connection 兼任 Node 与会话客户端 ✅、晚加入者补齐增量 ✅、在场 ✅、Agent 提问（ask_user）✅、界面上下文 ✅、输入去重 ✅、提醒 ✅（推送通道为桩））；[端侧 SDK](./design/m3-client-sdks.md) ✅（网页 TypeScript、移动端绑定）；[Call](./design/m3-call.md) ✅（豆包 Seeduplex 经网关中转、run_task 派生 Run 并回注、网页通话页；场景 B 以合成语音评测跑通：读电脑文件并口语转述、改写经审批写回）；Go 与移动端 SDK 的通话接口、语音审批、Opus 与弱网待做 |
-| M4 个性化与治理 🟡 | [Memory 与 Grant](./design/m4-memory-grant.md) ✅（已用真实模型验证）；[评测](./design/m4-eval.md) ✅（固定用例集 + 基线，线上回放只经导出）；[配额与用量计量](./design/m4-quota-usage.md) ✅（业务线月度 + EndUser 日度，按价格折算，超额挂起）；[AgentDef 灰度](./design/m4-agent-rollout.md) ✅（按 EndUser 稳定分流，撤回版本在下一个 Run 切换）；[内容安全](./design/m4-moderation.md) 🟡（检查点已实现，提供商为模拟实现，上线前接入真实提供商） |
-| M5 生态 🟡 | 注册中心；声明式 AgentDef 规范；[MCP 适配](./design/m5-mcp.md) ✅（远程 HTTP 与设备端桥接；A2A 待做）；跨节点多 Agent 编排：[委托](./design/m5-multi-agent.md) ✅（Agent 即 Capability、派生子 Session，ADR-0031；注册中心与 A2A 待做）；[判断分层](./design/m6-decisions.md) 🟡（ADR-0030；设备歧义消解的规则层、调用结果注入检测的影子模式已实现，工具折叠待做）；[输入、触发与外部循环](./design/m5-inputs-triggers-loops.md) ✅（外部循环与内核模型端点、一致性套件与参考适配，ADR-0041、ADR-0062、ADR-0063）；建会话幂等 ✅（ADR-0059）、业务线定义访问 ✅（ADR-0060）、结构化追踪 ✅（ADR-0065） |
-| M7 内核扩展 🟡 | [内核原语](./design/m7-kernel-primitives.md)：定时、出站流、单次调用、档位与重答；[可信片段](./design/captures.md)：内核采信结构化页，业务线负责原文（ADR-0052）；[Agent 生态](./design/m7-agent-ecosystem.md)：A2A 与三方托管处于设计阶段（ADR-0048） |
-
-## 10. 待决架构问题
-
-| 问题 | 备注 |
-|---|---|
-| ~~Event 日志存储选型~~ | 已定 PostgreSQL 并实现：[ADR-0007](./adr/0007-postgresql-as-storage-baseline.md) |
-| ~~持久执行：自研 vs Temporal~~ | M0 已按 ADR-0004 自研（日志 fencing + 租约队列），经确定性模拟验证 |
-| ~~设备节点协议~~ | M1 已定：WebSocket + protobuf，SDK 以 call_id 去重（[设计](./design/m1-device-nodes.md)） |
-| ~~端侧 SDK 实现方式~~ | 已定：手机与电脑共享 Go 核心（gomobile），网页按协议以 TypeScript 实现，消息类型一律从契约生成（[ADR-0026](./adr/0026-client-sdks-share-the-contract.md)） |
-| ~~Sandbox 隔离方案~~ | 自托管隔离是基线（私有化为硬约束），云厂商沙箱只作为公有云部署可选的 Provider；按安全边界、IDC 可部署性、运维成本与压测比较后（2026-11-21），默认 gVisor（不依赖 KVM），有 KVM 的部署可选 Kata，均经 RuntimeClass 配置，见 [ADR-0053](./adr/0053-self-hosted-sandbox-isolation-baseline.md) |
-| 弱网 Call | 设备经 Connection 送 PCM 到网关，由网关中转到实时语音模型。达到 [ADR-0027](./adr/0027-call-relayed-through-the-gateway.md) 的重审条件时评估 Opus 或独立媒体通道 |
-| 私有化下的模型接入 | 火山私有化方案与开源模型自托管推理服务的统一网关抽象 |
-| ~~Memory 的数据模型与 Grant 粒度~~ | 已定：业务线对加类别授权，召回记录为 Event（[设计](./design/m4-memory-grant.md)，ADR-0016） |

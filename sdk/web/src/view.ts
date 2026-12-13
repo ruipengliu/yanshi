@@ -1,5 +1,5 @@
-// 渲染 Session 的辅助：正在生成的草稿、ask_user 提问、卡片（docs/design/m3-duplex-channel.md §4、§7），
-// 进行中的委托里等待用户的提问与审批（docs/design/m5-multi-agent.md §4），以及未了结的后台调用（ADR-0035）。
+// 渲染 Session 的辅助：正在生成的草稿、ask_user 提问、卡片（ADR-0024），
+// 进行中的委托里等待用户的提问与审批（ADR-0031），以及未了结的后台调用（ADR-0035）。
 
 import type { Client } from "./client.js";
 import type { BackgroundResult, Card, CardAction, Event, ToolCall } from "./gen/yanshi/v1/event_pb.js";
@@ -253,7 +253,7 @@ export interface CardVersion {
 }
 
 /**
- * Cards 跟踪一个 Session 中展示过的卡片（docs/design/cards.md）：卡片随 show_card 的结果出现，同一 card_id
+ * Cards 跟踪一个 Session 中展示过的卡片（ADR-0032）：卡片随 show_card 的结果出现，同一 card_id
  * 再次展示时替换前一版，只保留最新版。cards 按卡片第一次出现的顺序排列。
  *
  * 它同时跟踪已执行的卡片动作（任一设备提交的，见 cardActionOf），界面据此把按钮显示为已选：同一版卡片上的同一动作
@@ -303,7 +303,7 @@ export function cardOf(e: Event): Card | undefined {
 }
 
 /**
- * 返回事件记下的、已执行的卡片动作（平台核对、规范化后的，docs/design/cards.md §5）；没有时返回 undefined。
+ * 返回事件记下的、已执行的卡片动作（平台核对、规范化后的，ADR-0032）；没有时返回 undefined。
  * 卡片动作作为输入时在 RunRequested 或 Steered 的输入中；Run 正在等 ask_user 的回答时，它成为回答，记在 ToolResult 的
  * cardAction 中。三处都要看：否则作为回答的动作在各设备上都不显示为已选，再点却得到 duplicate。
  */
@@ -386,7 +386,7 @@ export function backgroundResultOf(e: Event): BackgroundResult | undefined {
   return rest.length === 0 && b?.kind.case === "backgroundResult" ? b.kind.value : undefined;
 }
 
-/** 委托调用的 ToolCallStarted.node_id 前缀：其后是子 Session 的 ID（docs/design/m5-multi-agent.md §4）。 */
+/** 委托调用的 ToolCallStarted.node_id 前缀：其后是子 Session 的 ID（ADR-0031）。 */
 export const AGENT_NODE_PREFIX = "@agent/";
 
 interface PendingBase {
@@ -455,7 +455,7 @@ class Tracked {
  * PendingTracker 跟踪一个顶层 Session 及其进行中的委托（递归）里等待用户的提问与审批。
  *
  * 委托出去的子 Run 的 ask_user 与审批路由到用户本人，却写在子 Session 的日志里：客户端只看顶层 Session 时看不到，
- * 父 Run 就一直等着委托直到超时（docs/design/m5-multi-agent.md §4）。所以：
+ * 父 Run 就一直等着委托直到超时（ADR-0031）。所以：
  *   - 顶层 Session 的事件由应用喂给 onEvent（和 Draft、PendingQuestions 一样，从 seq 0 开始）；
  *   - 被跟踪的 Session 出现委托（ToolCallStarted 的 node_id 为 "@agent/<子 Session>"）时，经 Client 订阅子 Session
  *     的完整历史；该委托调用出现 ToolResult、或它所在的 Run 结束时，取消订阅并收起子 Session（及其后代）的待处理项；

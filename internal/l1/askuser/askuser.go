@@ -1,4 +1,4 @@
-// Package askuser 是 Agent 生成的交互式提问（docs/design/m3-duplex-channel.md §7，ADR-0025）。
+// Package askuser 是 Agent 生成的交互式提问（ADR-0025）。
 //
 // 模型调用 ask_user 给出问题、可点选的选项与要填写的字段；它是一次路由到用户本人的调用：
 // Worker 记下 ToolCallStarted（NodeID 为 NodeID）后挂起 Run，不经任何 Inbox。用户在任一设备上
@@ -59,7 +59,7 @@ type Option struct {
 	ID          string `json:"id"`
 	Label       string `json:"label"`
 	Description string `json:"description,omitempty"`
-	// Image 是选项的配图（客户端以卡片样式渲染提问，docs/design/cards.md §5）：artifact://<id> 或 icon:<名称>。
+	// Image 是选项的配图（客户端以卡片样式渲染提问，ADR-0032）：artifact://<id> 或 icon:<名称>。
 	Image string `json:"image,omitempty"`
 }
 

@@ -232,7 +232,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 	})
 }
 
-// RetentionByAgent：保留策略按 AgentDef 覆盖（docs/design/captures.md §8）。只含某个 AgentDef 与排除若干 AgentDef 的查询
+// RetentionByAgent：保留策略按 AgentDef 覆盖（ADR-0052）。只含某个 AgentDef 与排除若干 AgentDef 的查询
 // 互补，一个 Session 恰好落在一条规则中。
 func runRetentionByAgent(t *testing.T, x lifecycle.Index) {
 	ctx := context.Background()

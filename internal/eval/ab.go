@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// ABClass 是 A/B 对照中一个回归用例的归类（make eval-ab，m4-eval.md §4）。
+// ABClass 是 A/B 对照中一个回归用例的归类（make eval-ab，docs/guides/evaluation.md）。
 type ABClass int
 
 const (

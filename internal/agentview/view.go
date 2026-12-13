@@ -80,7 +80,7 @@ type Context struct {
 	// SummaryModel 是生成摘要的模型引用，留空表示与 Def.Model 相同；外部循环的 AgentDef 没有 Model，见 Def.validate。
 	SummaryModel string `yaml:"summary_model"`
 	// Scope 是模型上下文的范围：ScopeSession（默认）含整个 Session 的历史；ScopeRun 只含当前 Run 的事件，供每次输入
-	// 彼此独立、靠外部状态衔接的 Agent（docs/design/m2-long-runs.md §2）。
+	// 彼此独立、靠外部状态衔接的 Agent（ADR-0012）。
 	Scope string `yaml:"scope"`
 }
 

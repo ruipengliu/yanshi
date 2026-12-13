@@ -18,12 +18,12 @@ const TTSURL = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
 const TTSVoice = "zh_female_vv_uranus_bigtts"
 
 // Synthesize 把 text 合成为 PCM 16 位、单声道、16 kHz 的语音。用于评测：以文字写用例，合成为"用户说的话"
-// 送入 Call（docs/design/m3-call.md §9）。与实时语音使用同一个 API Key。
+// 送入 Call（ADR-0076）。与实时语音使用同一个 API Key。
 func Synthesize(ctx context.Context, apiKey, voice, text string) ([]byte, error) {
 	return SynthesizeRate(ctx, apiKey, voice, text, 16000)
 }
 
-// SynthesizeRate 同 Synthesize，采样率为 rate（播报回复用 24 kHz，docs/design/speech.md）。
+// SynthesizeRate 同 Synthesize，采样率为 rate（播报回复用 24 kHz，docs/guides/speech.md）。
 func SynthesizeRate(ctx context.Context, apiKey, voice, text string, rate int) ([]byte, error) {
 	if voice == "" {
 		voice = TTSVoice

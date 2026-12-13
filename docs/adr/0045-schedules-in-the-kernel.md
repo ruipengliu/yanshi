@@ -12,8 +12,6 @@ status: accepted（由 ADR-0050 修订：去掉 `window.stream`；再由 P2 的�
 
 ## 决定
 
-（设计见 `docs/design/m7-kernel-primitives.md` §5）
-
 - 定时属于一个 Session：由 Agent 经内置能力 `schedule` 创建，或由业务线经 HTTP 创建；一次性（`at`）或周期（RRULE 子集），时区由创建方显式给出。
 - 没有窗口：静默判断依据原文，原文在业务线（ADR-0050），当天整理由业务线提交固定指令。时区默认取创建 Session 时给出的 `time_zone`。
 - 记为 Event（`ScheduleCreated`、`ScheduleCancelled`、`ScheduleFired`），投影记下下次到期时间；唤醒复用 Worker 的停放：Session 没有活跃 Run 时，Worker 把它在工作队列中停放到最早的到期时间，与 ADR-0035 的后台调用同一机制（`State.NextScheduleDue`）。到期时 Worker 写入带定时标记的 `RunRequested`，**来源为平台**，客户端不能伪造该标记。（2026-11-14 修订：原写"复用后台调用与触发的停放（ADR-0035、ADR-0040）"；ADR-0040 的触发没有实施，停放只依赖 ADR-0035。）

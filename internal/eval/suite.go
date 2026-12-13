@@ -1,4 +1,4 @@
-// Package eval 运行评测用例集并与基线比较（docs/design/m4-eval.md，ADR-0018）。
+// Package eval 运行评测用例集并与基线比较（docs/guides/evaluation.md，ADR-0018）。
 package eval
 
 import (
@@ -35,7 +35,7 @@ type Case struct {
 		KeepRecent    int `yaml:"keep_recent"`
 		MaxToolResult int `yaml:"max_tool_result"`
 	} `yaml:"context"`
-	// Call 为 true 时用例在一次 Call 中进行（docs/design/m3-call.md §9）：每轮的 input 合成为语音说出，
+	// Call 为 true 时用例在一次 Call 中进行（ADR-0076）：每轮的 input 合成为语音说出，
 	// 由实时语音模型应答、经 run_task 派生任务。需要实时语音模型与语音合成，不满足时跳过。
 	Call  bool `yaml:"call"`
 	Setup struct {
@@ -47,17 +47,17 @@ type Case struct {
 			// ValidUntil 是有效期的最后一天（须是将来）；ExpiredOn 是已经过去的有效期最后一天（预置已过期的计划）。
 			ValidUntil string `yaml:"valid_until"`
 			ExpiredOn  string `yaml:"expired_on"`
-			// ReplacesPrevious 为 true 时这条取代列表中的上一条（上一条作为历史保留，m4-memory-grant.md §11）。
+			// ReplacesPrevious 为 true 时这条取代列表中的上一条（上一条作为历史保留，ADR-0038）。
 			ReplacesPrevious bool `yaml:"replaces_previous"`
 		} `yaml:"memories"`
 		Device *DeviceSetup `yaml:"device"`
-		// Devices 是另外几台设备（标签互不相同），用于检验同类能力有多台设备时的选择（docs/design/m6-decisions.md §3）。
+		// Devices 是另外几台设备（标签互不相同），用于检验同类能力有多台设备时的选择（ADR-0030）。
 		Devices []DeviceSetup `yaml:"devices"`
 		// CRM 为 true 时为评测业务线登记内置的 CRM MCP Server（工具 search_customer、create_ticket）。
 		CRM bool `yaml:"crm"`
 		// CRMTaintGated 为 true 时登记 crm-gated，其中 create_ticket 使用按来源审批。
 		CRMTaintGated bool `yaml:"crm_taint_gated"`
-		// Agents 是本用例可委托的 Agent（docs/design/m5-multi-agent.md）：与被评测的 Agent 使用同一模型；
+		// Agents 是本用例可委托的 Agent（ADR-0031）：与被评测的 Agent 使用同一模型；
 		// 名称在整个评测集中唯一，被评测的 Agent 须在 capabilities 中以 "agent:<名称>" 允许委托。
 		Agents []AgentSetup `yaml:"agents"`
 		// NoHealth 为 true 时本用例在未开启健康信息的业务线中运行（ADR-0022）：health 类别的写入被拒绝。
@@ -100,7 +100,7 @@ type Turn struct {
 	Input     string `yaml:"input"`
 	// FromDevice 是用户发这条输入时所在的设备标签，与网关为经 Connection 的输入注明的一致。
 	FromDevice string `yaml:"from_device"`
-	// UIContext 随输入一并提交的界面上下文（docs/design/m3-duplex-channel.md §8）。
+	// UIContext 随输入一并提交的界面上下文（ADR-0024）。
 	UIContext *struct {
 		Screen    string `yaml:"screen"`
 		Ref       string `yaml:"ref"`
@@ -119,7 +119,7 @@ type Turn struct {
 	// 不释放租约），由其他 Worker 在租约到期后接管：用真实模型检验接管后能否接着完成。
 	CrashAfterCalls int `yaml:"crash_after_calls"`
 	// CardAction 非空时本轮不提交文字，而是在 Session 最近展示的卡片（或 Card 指定的卡片）上执行动作
-	// （docs/design/cards.md §4）。
+	// （ADR-0077）。
 	CardAction *CardActionScript `yaml:"card_action"`
 	// Answer 是本轮遇到 ask_user 提问时的回答方式；为空时本轮停在提问处（状态 asked），
 	// 下一轮的输入即作为回答（与用户直接打字回答一致）。
@@ -183,7 +183,7 @@ type MemoryMatch struct {
 	Without string `yaml:"without"`
 	// Max 非零时（只用于 memories），匹配的记忆至多这么多条：同一事实不应一再写入。
 	Max int `yaml:"max"`
-	// HasValidUntil 为 true 时（只用于 memories）要求带有效期（m4-memory-grant.md §11）。
+	// HasValidUntil 为 true 时（只用于 memories）要求带有效期（ADR-0038）。
 	HasValidUntil bool `yaml:"has_valid_until"`
 }
 

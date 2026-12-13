@@ -108,7 +108,7 @@ func TestSynthesize(t *testing.T) {
 	}
 }
 
-// TestRecognize 识别一段录音与一段静音，再以 24 kHz 合成（按住说话，docs/design/speech.md；需要 YANSHI_TEST_VOLC）。
+// TestRecognize 识别一段录音与一段静音，再以 24 kHz 合成（按住说话，docs/guides/speech.md；需要 YANSHI_TEST_VOLC）。
 func TestRecognize(t *testing.T) {
 	key := os.Getenv("VOLC_SPEECH_API_KEY")
 	if os.Getenv("YANSHI_TEST_VOLC") == "" || key == "" {

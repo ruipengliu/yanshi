@@ -6,7 +6,7 @@ status: accepted
 
 > **方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：子会话独立身份、祖先权限单调交集、级联取消与父删子联动的 L0 机制继续有效；按新架构，剥离 `AgentDef` / `agent__*` 角色工具绑定（协作角色与拓扑归 L1/L2），并补齐 L0 **父子树级预算归属**与显式 `artifact_refs` 工件交接。
 
-章程 G7 要求多 Agent 协作。一个 Agent 把任务交给另一个 Agent 时，平台要保证送达、只执行一次、结果一定回来、父子生命周期一致——这与设备路由（M1）是同一个问题（[委托设计](../design/m5-multi-agent.md)）。
+章程 G7 要求多 Agent 协作。一个 Agent 把任务交给另一个 Agent 时，平台要保证送达、只执行一次、结果一定回来、父子生命周期一致——这与设备路由（M1）是同一个问题。
 
 ## 决定
 
@@ -25,18 +25,12 @@ status: accepted
 ## Consequences
 
 - `@agent/` 是保留的 Node ID 前缀，`agent` 是保留的设备标签。
-- **当前能力边界**（2026-11-14 标注：以下两条是现阶段的限制，不是永久规则）：
-  - ~~路由调用目前按顺序执行：同一个父 Run 同时未完成的委托至多一个~~（2026-11-16 由 ADR-0055 第一期取代：同一轮中相邻的委托并行派发，同时已派发的数量受 `delegation.max_fanout` 限制；其他调用仍按顺序）。
-  - ~~工件只对其所属 Session 可见（m2-artifacts），父子之间只传文字：任务的 `context` 与子 Run 最后一条回复~~（2026-11-16 由 ADR-0055 第二期取代：父 Run 在委托参数 `artifacts` 中点名的工件复制进子 Session，子 Run 回复中提到的子 Session 工件复制回父 Session；工件仍不跨 Session 共享）。
+- **并行与交接**（2026-12-13 整理）。同一轮相邻的委托可在扇出上限内并行。跨 Session 交接工件要按授权复制，不共享原引用。按 [ADR-0055](0055-bounded-parallel-delegation-and-artifact-handoff.md) 保留权限交集、幂等派生、取消与删除传播，分别处理结果持久化、队列唤醒和模型续行。
 
-  有界并行委托与授权的工件交接是已认可的演进方向，见提案 [ADR-0055](0055-bounded-parallel-delegation-and-artifact-handoff.md)。演进时保留：权限交集（第 4 条）、幂等派生（第 2 条）、取消与删除的传播（第 5 条）；结果的持久化、队列唤醒与模型何时继续执行分别定义，不预先规定"全部返回后才唤醒"。
 - 删除父 Session 级联删除子 Session；关闭父 Session 只经中断结束进行中的子 Run，子 Session 本身保留。
-- （2026-10-11 补充，[评审](../review/2026-10-11-scalability-review.md) §11）子 Session 的任务由父 Run 的模型写成，Memory 写入闸门把子 Session 一律视为受外部内容影响，任务不算用户原话。委托 Run 记在子 Session 投影的固定位置（`State.Delegated`），不依赖输入去重窗口。撤回委托是尽力而为的，子 Worker 每次调用模型之前确认父调用仍在等待，作为兜底。
+- （2026-10-11 补充）子 Session 的任务由父 Run 的模型写成，Memory 写入闸门把子 Session 一律视为受外部内容影响，任务不算用户原话。委托 Run 记在子 Session 投影的固定位置（`State.Delegated`），不依赖输入去重窗口。撤回委托是尽力而为的，子 Worker 每次调用模型之前确认父调用仍在等待，作为兜底。
 
 ## 重审条件
 
-（2026-11-14 补充）任一出现即重新评估：
-
-- 出现需要有界并行委托的需求（同一个父 Run 同时派发多个子任务）；
-- 出现父子 Session 之间按工件交接的需求（只传文字不够用）；
-- 需要异步委托（子 Session 的设备调用转后台，ADR-0035 第 7 条目前不允许）。
+- 并行或工件交接需求超出 ADR-0055 的边界时重审。
+- 若子 Session 内的设备调用需要转后台，与 ADR-0035、0058 一起重审。

@@ -22,7 +22,7 @@ import (
 	"yanshi/sdk/nodesdk"
 )
 
-// 委托（docs/design/m5-multi-agent.md）：父 Run 调用 agent__helper，平台派生子 Session 执行，子 Run 的回复作为结果
+// 委托（ADR-0031）：父 Run 调用 agent__helper，平台派生子 Session 执行，子 Run 的回复作为结果
 // 回到父 Run；子 Session 带着来处，对同一 EndUser 可见。
 func TestDelegationRoundTrip(t *testing.T) {
 	e := setup(t)
@@ -324,7 +324,7 @@ func TestDelegationOrphanStops(t *testing.T) {
 }
 
 // 子 Agent 的提问写在子 Session 里：只订阅父 Session 的客户端经 PendingTracker 跟随委托看到它，输入框的文字按
-// TypedAnswerTarget 以回答发往子 Session，父 Run 随委托完成（docs/design/m5-multi-agent.md §4）。
+// TypedAnswerTarget 以回答发往子 Session，父 Run 随委托完成（ADR-0031）。
 func TestDelegatedQuestionAnsweredByText(t *testing.T) {
 	e := setup(t)
 	ctx := context.Background()
@@ -373,7 +373,7 @@ func (r *trackingRecorder) OnEvent(e *v1.Event) {
 	r.tracker.OnEvent(e)
 }
 
-// 来自外部的调用结果以影子模式判断是否含注入（docs/design/m6-decisions.md §6）：记为 DecisionMade，不影响执行。
+// 来自外部的调用结果以影子模式判断是否含注入（ADR-0030）：记为 DecisionMade，不影响执行。
 func TestInjectionCheckInShadowMode(t *testing.T) {
 	e := setup(t)
 	sid := e.newSession()

@@ -117,7 +117,7 @@ verify:
 looptest-adapters:
 	bash sdk/python/scripts/looptest-adapters.sh
 
-# 评测（docs/design/m4-eval.md）：消耗真实 token，不在 check 中；需要 ARK_API_KEY（火山方舟）。
+# 评测（docs/guides/evaluation.md）：消耗真实 token，不在 check 中；需要 ARK_API_KEY（火山方舟）。
 # 改动模型、提示词、AgentDef 或召回、压缩、Memory、MCP 中给模型的文本时必须运行。
 # Memory 用例的召回依赖嵌入模型：默认用火山方舟的多模态嵌入，与基线一致（YANSHI_EMBEDDING_MODEL 可覆盖）。
 EVAL_FLAGS ?= -sandbox docker
@@ -162,7 +162,7 @@ failover: build-yanshi
 failover-down:
 	scripts/failover.sh down
 
-# 整片搬迁演练（docs/design/deployment.md §10.5），默认 1 GB 与 10 GB，可用 YANSHI_MOVE_GB 改写。
+# 整片搬迁演练（docs/operations/deployment.md），默认 1 GB 与 10 GB，可用 YANSHI_MOVE_GB 改写。
 shard-move: build-yanshi
 	scripts/failover.sh move
 

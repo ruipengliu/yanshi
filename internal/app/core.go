@@ -246,11 +246,11 @@ func NewCore(stores Stores, opts Options) *Core {
 		c.Hub.Waker = node.LogWaker{Logger: opts.Logger}
 	}
 	if opts.Pusher != nil {
-		// 提醒（docs/design/m3-duplex-channel.md §9）
+		// 提醒（ADR-0024）
 		c.Notifier = &notify.Notifier{Registry: stores.Push, Presence: stores.Presence, Pusher: opts.Pusher, Clock: opts.Clock,
 			Logger: opts.Logger}
 	}
-	// Memory（docs/design/m4-memory-grant.md）：Agent 通过能力读写，Run 开始时召回。
+	// Memory（ADR-0016）：Agent 通过能力读写，Run 开始时召回。
 	c.Memory = memorycompat.New(&memory.Authority{Store: stores.Memories, Grants: stores.Grants, Deletions: stores.Deletions,
 		Clock: opts.Clock, IDs: opts.IDs("mem"), IdentityDomain: opts.IdentityDomain},
 		&l1memory.Service{Clock: opts.Clock, Embedder: opts.Embedder, EmbedModel: opts.EmbedModel})
@@ -277,7 +277,7 @@ func NewCore(stores Stores, opts Options) *Core {
 	if opts.SandboxTools {
 		c.Catalog.Sandbox = &capability.SandboxTools{Specs: sandbox.Specs(), NodeID: sandbox.NodeID}
 	}
-	// 委托（docs/design/m5-multi-agent.md）：Agent 是一种 Capability，派发目标是由调用派生的子 Session。
+	// 委托（ADR-0031）：Agent 是一种 Capability，派发目标是由调用派生的子 Session。
 	c.Delegator = &delegation.Delegator{Artifacts: c.Artifacts, Logger: opts.Logger, Tracer: opts.Tracer}
 	c.Dispatch = &delegation.Router{Next: &sandbox.Router{Hub: c.Hub, Queue: stores.SandboxQueue}, Delegator: c.Delegator}
 	moderator := opts.Moderator
@@ -607,7 +607,7 @@ func (c *Core) FeedSource() feed.Source {
 		Hub: &feed.Hub{Log: c.Stores.Log, Tracer: c.opts.Tracer}, Tracer: c.opts.Tracer}
 }
 
-// Janitor 返回 Janitor：回收已关闭与已删除 Session 的资源，执行各业务线的保留策略（docs/design/m2-session-lifecycle.md）。
+// Janitor 返回 Janitor：回收已关闭与已删除 Session 的资源，执行各业务线的保留策略（ADR-0015）。
 // provider 为 nil 表示本进程没有沙箱，工作区无需销毁。
 func (c *Core) Janitor(id string, provider sandbox.Provider, retention map[string]lifecycle.Retention, usageRetention time.Duration) *janitor.Janitor {
 	workspaces := sandbox.Workspaces{Queue: c.Stores.SandboxQueue, Provider: provider, Activity: c.Stores.Activity}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A/B 评测（docs/design/m4-eval.md §4，make eval-ab）：在临时 git worktree 中检出对照提交，跑同样的评测，
+# A/B 评测（docs/guides/evaluation.md，make eval-ab）：在临时 git worktree 中检出对照提交，跑同样的评测，
 # 再在当前工作区跑一遍，把当前相对基线的每个回归用例分成"两边都回归（模型或波动）"与"只在当前回归（代码）"。
 #
 #   scripts/eval-ab.sh <BASE> [EVAL_FLAGS...]

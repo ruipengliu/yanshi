@@ -1,4 +1,4 @@
-// @yanshi/client：yanshi 的网页与 JavaScript 会话客户端（docs/design/m3-duplex-channel.md）。
+// @yanshi/client：yanshi 的网页与 JavaScript 会话客户端（ADR-0024）。
 
 export * from "./client.js";
 export * from "./view.js";

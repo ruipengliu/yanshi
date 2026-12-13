@@ -6,7 +6,7 @@
 //
 // 文档是智能体判断的依据：重命名或删除标识符后留在文档里的旧名会误导下一次改动，所以在 lint 中拦下；
 // 只写旧 ADR 编号的引用会让读者照已失效的规则改动。
-// docs/review 是评审当时的记录，不检查；ADR 正文、提案与形式化验证报告是当时的记录，不检查 ADR 引用。
+// 提案会指导后续开发，须检查 ADR 引用。仅 ADR 目录与形式化验证记录允许引用历史编号。
 package main
 
 import (
@@ -243,12 +243,12 @@ func checkLink(mdFile, target string) string {
 }
 
 func docFiles() ([]string, error) {
-	files := []string{"AGENTS.md", "CONTEXT.md", "README.md"}
+	files := []string{"AGENTS.md", "CODING_STANDARDS.md", "CONTEXT.md", "README.md"}
 	err := filepath.WalkDir("docs", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (path == filepath.Join("docs", "review") || skipDirs[d.Name()]) {
+		if d.IsDir() && skipDirs[d.Name()] {
 			return filepath.SkipDir
 		}
 		if !d.IsDir() && strings.HasSuffix(path, ".md") {
@@ -337,7 +337,7 @@ func mentions(line, num string) bool {
 }
 
 // adrHistory 是只记录当时情况的文档目录，ADR 引用不检查。
-var adrHistory = []string{"docs/adr/", "docs/proposals/", "docs/formal-verification/"}
+var adrHistory = []string{"docs/adr/", "docs/formal-verification/"}
 
 func historical(path string) bool {
 	path = filepath.ToSlash(path)

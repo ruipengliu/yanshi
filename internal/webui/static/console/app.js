@@ -1,4 +1,4 @@
-// 调试控制台（docs/design/console.md）：三个视图共用一组模拟设备与当前 Session。
+// 调试控制台（docs/guides/console.md）：三个视图共用一组模拟设备与当前 Session。
 //   对话     一台设备（默认是网页客户端）全屏展示聊天：语音、图片与文件、卡片、审批与提问、通话。
 //   设备     每个 EndUser 的手机、电脑、手表、音箱、车机与网页：在线 / 离线 / 断网 / 崩溃，模拟应用的状态，能力的执行方式，
 //           调用账本；每台设备有自己的迷你对话，同一 Session 多端同步。
@@ -281,7 +281,7 @@ function ensureSubscribed(entry) {
   if (S.sid && entry.rec.user === S.user) viewOf(entry, S.sid);
 }
 
-/** 子 Session 的视图（委托，docs/design/m5-multi-agent.md）：在"对话"设备上订阅，供时间线与调用条展示。 */
+/** 子 Session 的视图（委托，ADR-0031）：在"对话"设备上订阅，供时间线与调用条展示。 */
 function childView(sid) {
   return viewOf(chatEntry(), sid);
 }

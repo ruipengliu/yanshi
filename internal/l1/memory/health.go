@@ -2,7 +2,7 @@ package memory
 
 import "strings"
 
-// healthTerms 是认定一条 Memory 属于健康信息的用词（ADR-0022，docs/design/m4-memory-grant.md §2）。类别由模型自报，
+// healthTerms 是认定一条 Memory 属于健康信息的用词（ADR-0022，ADR-0016）。类别由模型自报，
 // 健康信息写成 relationship、preference 就绕过了业务线的同意；内容中出现这些词时只能写入 health 类别。
 //
 // 只收在"关于人的一句陈述"中几乎只指身心健康的词，宁可漏掉也不误伤：误判会让正常的记忆被拒绝或被归进 health

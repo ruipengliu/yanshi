@@ -1,4 +1,4 @@
-// Package webui 是 serve 提供的网页：/console 调试控制台（docs/design/console.md）。它在一个页面里模拟多台设备
+// Package webui 是 serve 提供的网页：/console 调试控制台（docs/guides/console.md）。它在一个页面里模拟多台设备
 // （Node 与会话客户端）接入网关：对话（语音、图片、卡片、通话）、设备（在线状态、模拟应用、能力的执行方式）、
 // 控制台（时间线、事件、帧、故障注入、指标、验证场景）。
 //

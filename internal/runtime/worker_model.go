@@ -467,7 +467,7 @@ func newAssistantMessage(runID string, attempt uint32, resp *model.Response, dur
 
 // ModerationText 是送检的模型输出：回复文本加每个调用的能力名与参数，再加思考过程。调用参数可能携带以用户名义发出的内容
 // （消息、写入的文件、保存的 Memory），同样需要检查。思考过程同样给人看（ADR-0034），以写入日志、展示给人的
-// 形式（截断后）检查；流式推送的草稿按设计不检查（docs/design/m4-moderation.md §3 流式草稿）。
+// 形式（截断后）检查；流式推送的草稿按设计不检查（ADR-0021 流式草稿）。
 func ModerationText(m *v1.AssistantMessage) string {
 	var b strings.Builder
 	b.WriteString(model.Text(m.GetContent()))

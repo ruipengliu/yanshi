@@ -45,18 +45,21 @@ func TestNestedModules(t *testing.T) {
 
 func TestKernelDocs(t *testing.T) {
 	t.Chdir(t.TempDir())
-	for _, path := range []string{"AGENTS.md", "CONTEXT.md", "README.md", "docs/design/deployment.md", "docs/review/history.md"} {
+	want := []string{
+		"AGENTS.md", "CODING_STANDARDS.md", "CONTEXT.md", "README.md",
+		"docs/operations/deployment.md", "docs/proposals/example.md",
+	}
+	for _, path := range want {
 		writeFixture(t, path, "# 文档\n")
 	}
 	files, err := docFiles()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"AGENTS.md", "CONTEXT.md", "README.md", "docs/design/deployment.md"}
 	if !slices.Equal(files, want) {
 		t.Fatalf("扫描文件 = %v，预期 %v", files, want)
 	}
-	if msg := checkLink("docs/design/deployment.md", "../../CONTEXT.md"); msg != "" {
+	if msg := checkLink("docs/operations/deployment.md", "../../CONTEXT.md"); msg != "" {
 		t.Fatal(msg)
 	}
 }
@@ -98,8 +101,8 @@ func TestSupersededADRs(t *testing.T) {
 			t.Errorf("%q 应报告引用了已取代的 ADR", line)
 		}
 	}
-	if !historical("docs/adr/0050-x.md") || historical("docs/design/m7.md") {
-		t.Error("ADR 正文是历史记录，设计文档不是")
+	if !historical("docs/adr/0050-x.md") || historical("docs/proposals/example.md") || historical("docs/guides/api.md") {
+		t.Error("ADR 正文允许历史编号，提案与指南须检查现行 ADR")
 	}
 }
 

@@ -2,7 +2,7 @@
 // @generated from file yanshi/v1/snapshot.proto (package yanshi.v1, syntax proto3)
 /* eslint-disable */
 
-// Session 投影的快照（docs/design/m2-scale-test.md §6）：只是加速加载的缓存，不是事实源。
+// Session 投影的快照（docs/operations/benchmarks.md）：只是加速加载的缓存，不是事实源。
 // 投影语义变化时递增 version，旧快照作废，退回完整回放。
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";

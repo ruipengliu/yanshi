@@ -42,7 +42,7 @@ func CallPlaybackLabel(t *v1.CallTranscript) string {
 	return ""
 }
 
-// CallTranscriptText 把 Call 中的一句话呈现为给模型看的文本（docs/design/m3-call.md §4）：
+// CallTranscriptText 把 Call 中的一句话呈现为给模型看的文本（ADR-0076）：
 // 通话内容以用户消息的形式进入上下文，前缀注明来自语音通话与说话的一方。
 func CallTranscriptText(t *v1.CallTranscript) string {
 	who := "用户"
@@ -56,7 +56,7 @@ func CallTranscriptText(t *v1.CallTranscript) string {
 	return fmt.Sprintf("[语音通话] %s%s：%s", who, CallPlaybackLabel(t), text)
 }
 
-// FromCallNote 附在 Call 中派生的任务之后（docs/design/m3-call.md §5）：任务由通话中的语音助手转述，
+// FromCallNote 附在 Call 中派生的任务之后（ADR-0027）：任务由通话中的语音助手转述，
 // 最终回复会被朗读给用户。
 const FromCallNote = "\n[这条任务由语音通话中的语音助手转述，你的最终回复会被朗读给用户：用一两句口语说出结果，不要用 Markdown、列表、表格或链接；细节已经保存在对话中时，提一句即可]"
 

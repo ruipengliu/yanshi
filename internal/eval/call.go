@@ -15,7 +15,7 @@ import (
 	"yanshi/internal/service"
 )
 
-// Call 用例（docs/design/m3-call.md §9）：每轮的 input 经语音合成成为"用户说的话"，按实时节奏送入一次真实的 Call，
+// Call 用例（ADR-0076）：每轮的 input 经语音合成成为"用户说的话"，按实时节奏送入一次真实的 Call，
 // 由实时语音模型应答；需要做事时经 run_task 派生 Run（被评测的 AgentDef 与文字用例相同）。一轮在通话安静下来、
 // 本轮派生的 Run 都已结束之后结束。
 

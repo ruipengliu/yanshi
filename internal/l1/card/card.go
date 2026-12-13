@@ -1,4 +1,4 @@
-// Package card 是 Agent 展示给用户的卡片（docs/design/cards.md，ADR-0032）。
+// Package card 是 Agent 展示给用户的卡片（ADR-0032）。
 //
 // 模型调用内置工具 show_card 给出卡片；平台校验后把规范化的卡片（v1.Card）作为调用结果写入日志，客户端据此渲染。
 // 卡片不阻塞 Run。用户点按钮、点选列表项时，客户端提交一条带 CardAction 的输入：平台按日志中的卡片核对动作与
@@ -380,7 +380,7 @@ func ResultText(c *v1.Card) string {
 	return fmt.Sprintf("已展示卡片 %s（%s）", c.GetCardId(), c.GetTitle())
 }
 
-// ActionText 把用户在卡片上的动作呈现为给模型看的文本（docs/design/cards.md）。字段值来自用户，按用户输入对待。
+// ActionText 把用户在卡片上的动作呈现为给模型看的文本（ADR-0032）。字段值来自用户，按用户输入对待。
 func ActionText(a *v1.CardAction) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "[卡片动作] 用户在卡片 %s 上选择了「%s」（动作 %s）", a.GetCardId(), a.GetLabel(), a.GetAction())

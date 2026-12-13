@@ -20,5 +20,5 @@ status: accepted
 
 （2026-11-19 补充）任一出现即重新评估：
 
-- 第三方 MCP Server 需要按用户 OAuth，且业务线无法代理（现在业务线自己的 MCP Server 可凭 `X-Yanshi-End-User` 保管用户令牌，见 `docs/design/m5-mcp.md`）；
+- 第三方 MCP Server 需要按用户 OAuth，且业务线无法代理（现在业务线自己的 MCP Server 可凭 `X-Yanshi-End-User` 保管用户令牌，见 `docs/guides/configuration.md`）；
 - 需要在云端运行 stdio 型 MCP Server。

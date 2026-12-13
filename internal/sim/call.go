@@ -18,7 +18,7 @@ import (
 	"yanshi/internal/usage"
 )
 
-// Call 的模拟（docs/design/m3-call.md）：模拟中转 Call 的进程经 service 写入的日志——开始（可能取代旧 Call）、
+// Call 的模拟（ADR-0076）：模拟中转 Call 的进程经 service 写入的日志——开始（可能取代旧 Call）、
 // 双方的转写、持久工具事实与派生任务（可能从事实重放）、结束。中转进程对"哪个 Call 在进行中"的认识可能过时：
 // 被新 Call 取代、Session 被关闭或删除之后，它的写入须被拒绝（ErrConflict / ErrNotFound），而不是写进日志。
 // 日志的合法性由 CheckInvariants 的完整回放检查，转写的内容安全由 checkModeration 检查。

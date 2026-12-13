@@ -121,7 +121,7 @@ func TestBlockedWriteDoesNotBlockTheClient(t *testing.T) {
 	}
 }
 
-// CardActionOf 覆盖卡片动作被记下的三处：开启新 Run、并入进行中的 Run、作为提问的回答（docs/design/cards.md §5）。
+// CardActionOf 覆盖卡片动作被记下的三处：开启新 Run、并入进行中的 Run、作为提问的回答（ADR-0032）。
 func TestCardActionOf(t *testing.T) {
 	a := &v1.CardAction{CardId: "alarm", CallId: "call_card", Action: "ok", Label: "好的"}
 	block := []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "x"}}}, {Kind: &v1.ContentBlock_CardAction{CardAction: a}}}

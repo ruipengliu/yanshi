@@ -9,7 +9,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 )
 
-// CaptureText 把一段旁听转写呈现为给模型看的一行（docs/design/captures.md §5）：前缀注明当地时刻与说话人，佩戴者是用户本人。
+// CaptureText 把一段旁听转写呈现为给模型看的一行（ADR-0052）：前缀注明当地时刻与说话人，佩戴者是用户本人。
 // 换行替换为空格，使一段话不能在文本上冒充另一行、另一个说话人（闸门与注入判断按结构化的说话人字段判断，不受影响）。
 // 没有时区时不显示时间：spoken_at 是设备时钟下的绝对时间，不知道用户所在的时区，显示出来反而会误导。
 func CaptureText(g *v1.CaptureSegment) string {

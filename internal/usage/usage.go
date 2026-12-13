@@ -1,5 +1,5 @@
 // Package usage 计量模型调用与沙箱执行的用量，并施加业务线与 EndUser 两层配额
-// （docs/design/m4-quota-usage.md，ADR-0019）。
+// （ADR-0019）。
 //
 // 用量独立于 Event 日志保存：Session 会被物理删除，而结算需要在删除之后仍可核对。
 // 因此记录中不含 Session、Run 与任何内容，只有业务线、EndUser 与数量。
@@ -23,9 +23,9 @@ type Kind string
 const (
 	Model   Kind = "model"
 	Sandbox Kind = "sandbox"
-	// Call 是 Call 中实时语音模型的用量（docs/design/m3-call.md §7）。
+	// Call 是 Call 中实时语音模型的用量（ADR-0076）。
 	Call Kind = "call"
-	// Speech 是按住说话的语音识别与播报（docs/design/speech.md）：识别的输入"token"是音频秒数，播报的输出"token"
+	// Speech 是按住说话的语音识别与播报（docs/guides/speech.md）：识别的输入"token"是音频秒数，播报的输出"token"
 	// 是字数，价格表按每百万秒、每百万字配置。
 	Speech Kind = "speech"
 	// Loop 是外部循环的一步（ADR-0062）：按步计价，计入配额与计费；Model 是登记的键 "<业务线>/<名称>"。

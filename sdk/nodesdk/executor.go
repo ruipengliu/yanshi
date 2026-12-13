@@ -1,7 +1,7 @@
 // Package nodesdk 是嵌入 HostApp 的设备端 SDK：把本地能力作为 Node 接入 yanshi。
 //
 // HostApp 只需声明 Capability 并提供处理函数；SDK 负责连接、断线重连，
-// 以及以 call_id 为键的去重执行，保证重复投递不会重复执行（docs/design/m1-device-nodes.md §3）。
+// 以及以 call_id 为键的去重执行，保证重复投递不会重复执行（ADR-0002）。
 package nodesdk
 
 import (
@@ -47,7 +47,7 @@ const (
 type Record struct {
 	State  State
 	Result *v1.InvokeResult
-	// SessionID 与 UpdatedAt 用于按 Session 清除与按保留期清理（docs/design/m2-session-lifecycle.md §3.5）。
+	// SessionID 与 UpdatedAt 用于按 Session 清除与按保留期清理（ADR-0015）。
 	SessionID string
 	UpdatedAt time.Time
 }
@@ -67,7 +67,7 @@ type Ledger interface {
 }
 
 // ForgetCapability 是保留的能力名：平台以它投递"清除某 Session 的本地记录"，
-// 复用 Inbox 的离线投递与重试（docs/design/m2-session-lifecycle.md §3.5）。
+// 复用 Inbox 的离线投递与重试（ADR-0015）。
 const ForgetCapability = "__forget_session"
 
 // DefaultLedgerRetention 是设备端账本记录的默认保留期。

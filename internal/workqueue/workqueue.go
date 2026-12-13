@@ -1,7 +1,7 @@
 // Package workqueue 定义按 Session 发放租约的工作队列。
 //
 // 队列只负责活性（让某个 Worker 去推进某个 Session），不负责正确性：
-// 正确性由 Event 日志的 Attempt fencing 保证（docs/design/m0-core-primitives.md §3）。
+// 正确性由 Event 日志的 Attempt fencing 保证（ADR-0004）。
 package workqueue
 
 import (

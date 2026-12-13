@@ -7,7 +7,7 @@ import (
 )
 
 // IdleGate 让同一进程中同一时刻至多一个空闲消费者（Worker、沙箱控制器）轮询工作队列
-// （docs/design/m2-scale-test.md §5）。
+// （docs/operations/benchmarks.md）。
 //
 // 不加门控时，每个空闲 Worker 各自每 IdleWait 认领一次，空闲开销与 Worker 总数成正比。
 // 加门控后，持有门控的 Worker 在入队信号到达时立即认领，否则指数退避轮询（兜底挂起到期与租约过期）；

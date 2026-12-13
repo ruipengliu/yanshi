@@ -24,7 +24,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 		Schedule      json.RawMessage `json:"schedule"`
 		// Content 是 ContentBlock 的 JSON 数组；与 Text 同时给出时 Text 在前。
 		Content json.RawMessage `json:"content"`
-		// InputID 是客户端生成的输入 ID：超时等结果未知时以同一 ID 重试是安全的（docs/design/m3-duplex-channel.md §5）。
+		// InputID 是客户端生成的输入 ID：超时等结果未知时以同一 ID 重试是安全的（ADR-0077）。
 		InputID string `json:"input_id"`
 	}
 	if err := decode(r, &req); err != nil {

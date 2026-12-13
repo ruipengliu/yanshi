@@ -42,7 +42,7 @@ func Open(ctx context.Context, dsn, schema string) (*pgxpool.Pool, error) {
 }
 
 // OpenDirect 打开直连 PostgreSQL 的小连接池，供 LISTEN（Notifier）与迁移锁使用：经 PgBouncer 事务池的连接
-// 不保留会话状态，LISTEN 与会话级 advisory lock 在其上不可用（docs/design/deployment.md §4）。
+// 不保留会话状态，LISTEN 与会话级 advisory lock 在其上不可用（docs/operations/deployment.md）。
 func OpenDirect(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
@@ -115,7 +115,7 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 	return out, nil
 }
 
-// Migrate 应用尚未应用的迁移（docs/design/m2-scale-test.md §6）。生产部署中由独立的 yanshi migrate 任务执行，
+// Migrate 应用尚未应用的迁移（docs/operations/benchmarks.md）。生产部署中由独立的 yanshi migrate 任务执行，
 // serve 以 -migrate=false 启动、只检查（Pending）；开发时 serve 启动时自行迁移。
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error { return MigrateFS(ctx, pool, migrations) }
 

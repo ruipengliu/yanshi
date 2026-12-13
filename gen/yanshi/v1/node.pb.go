@@ -6,8 +6,8 @@
 
 // Connection 协议：HostApp 内的 SDK 经 WebSocket 连接网关，每帧一条消息。
 // 一条 Connection 可兼任两种角色（ADR-0024）：
-//   - Node：声明 Capability、执行调用（docs/design/m1-device-nodes.md）；
-//   - 会话客户端：订阅 Session、提交输入与审批（docs/design/m3-duplex-channel.md）。
+//   - Node：声明 Capability、执行调用（ADR-0002）；
+//   - 会话客户端：订阅 Session、提交输入与审批（ADR-0024）。
 // 帧的编码跟随 Hello：二进制帧为 protobuf，文本帧为 protojson（便于网页与调试）。
 
 package yanshiv1
@@ -748,7 +748,7 @@ type Hello struct {
 	// 为 true 时只作会话客户端，不登记为 Node（如网页）；此时 capabilities 须为空。
 	ClientOnly bool `protobuf:"varint,10,opt,name=client_only,json=clientOnly,proto3" json:"client_only,omitempty"`
 	// 推送通道（如 "apns"、"fcm" 或厂商名）与该通道的设备令牌。给出时登记该设备接收提醒
-	// （docs/design/m3-duplex-channel.md §9）；令牌变化时重新连接即可更新。
+	// （ADR-0024）；令牌变化时重新连接即可更新。
 	PushPlatform string `protobuf:"bytes,11,opt,name=push_platform,json=pushPlatform,proto3" json:"push_platform,omitempty"`
 	PushToken    string `protobuf:"bytes,12,opt,name=push_token,json=pushToken,proto3" json:"push_token,omitempty"`
 	// 客户端声明的能力；缺省或版本为 0 时使用旧协议。
@@ -1684,7 +1684,7 @@ type CreateSession struct {
 	Agent string                 `protobuf:"bytes,1,opt,name=agent,proto3" json:"agent,omitempty"`
 	// 为空时按发布配置分流。
 	AgentVersion string `protobuf:"bytes,2,opt,name=agent_version,json=agentVersion,proto3" json:"agent_version,omitempty"`
-	// 非空时创建幂等：同一 EndUser 以同一键重复创建，返回同一个 Session（docs/design/session-create-idempotency.md）。
+	// 非空时创建幂等：同一 EndUser 以同一键重复创建，返回同一个 Session（ADR-0059）。
 	IdempotencyKey string `protobuf:"bytes,3,opt,name=idempotency_key,json=idempotencyKey,proto3" json:"idempotency_key,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
@@ -1968,7 +1968,7 @@ func (x *CloseSession) GetReason() string {
 	return ""
 }
 
-// AnswerQuestion 回答 Agent 的 ask_user 提问（docs/design/m3-duplex-channel.md §7，ADR-0025）。
+// AnswerQuestion 回答 Agent 的 ask_user 提问（ADR-0025）。
 // 问题、选项与字段见该调用的参数；可以只给出其中一部分（例如只输入文字）。
 type AnswerQuestion struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
@@ -2262,7 +2262,7 @@ func (x *ClientError) GetRetryAt() *timestamppb.Timestamp {
 	return nil
 }
 
-// Activity 报告本设备在一个已订阅 Session 中的状态，供其他设备显示在场（docs/design/m3-duplex-channel.md §6）。
+// Activity 报告本设备在一个已订阅 Session 中的状态，供其他设备显示在场（ADR-0024）。
 // 对未订阅的 Session 无效。
 type Activity struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`

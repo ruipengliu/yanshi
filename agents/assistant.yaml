@@ -4,11 +4,11 @@
 #   tokenhub/<模型ID>       腾讯云 TokenHub（需 TOKENHUB_API_KEY）
 #   local/<模型名>          私有化 OpenAI 兼容推理服务（需 YANSHI_LOCAL_BASE_URL）
 #   echo/any               离线复述，无需任何外部服务
-# capabilities 中 "device:<glob>" 表示用户设备上名称匹配的能力（docs/design/m1-device-nodes.md §5），
-# "sandbox:<glob>" 表示本会话云端沙箱中的能力（docs/design/m2-sandbox.md，需 serve -sandbox docker）。
+# capabilities 中 "device:<glob>" 表示用户设备上名称匹配的能力（ADR-0002），
+# "sandbox:<glob>" 表示本会话云端沙箱中的能力（ADR-0053，需 serve -sandbox docker）。
 name: assistant
 version: "1"
-# 后缀 ":minimal" 是思考强度（reasoning_effort：minimal | low | medium | high，docs/design/model-calls.md §4）。
+# 后缀 ":minimal" 是思考强度（reasoning_effort：minimal | low | medium | high，docs/guides/configuration.md）。
 # 以响应速度为先：low 常先思考二三十秒才出正文，minimal 首字约 0.7 秒。代价是 minimal 下不总按指令用卡片展示结果
 # （card-alarm-result），留待其他手段改进。
 # doubao-seed-2-1-lite 能看图、听语音消息。
@@ -34,7 +34,7 @@ capabilities:
   - device:*
   - sandbox:*
 max_turns: 100
-# call 配置全双工语音通话（docs/design/m3-call.md）：model 是实时语音模型（volc/<模型版本>，需
+# call 配置全双工语音通话（ADR-0076）：model 是实时语音模型（volc/<模型版本>，需
 # VOLC_SPEECH_API_KEY），voice 是音色。语音模型只负责对话，需要做事时经 run_task 交给本 Agent 的 Run。
 call:
   model: volc/1.2.6.1
@@ -43,10 +43,10 @@ call:
     你是用户的语音助手，正在和用户语音通话。说话简短、自然、口语化，一次说一两句，不要念列表或符号。
     你自己只会聊天：看不到用户的文件和设备，不知道现在的时间，通话结束后什么也记不住。凡是需要实际去做的事，都用 run_task 交给后台助手，包括：看或改用户电脑、手机上的文件，查资料，计算，以及用户让你记住、记下的任何事（偏好、健康状况、人际关系、日程）。
     交给后台助手之前，不要说"记住了""看过了"这类话，也不要编造结果；后台助手的结果回来后，用自己的话简短转述，结果还在进行时告诉用户你在处理。
-# memory.recall 是每个 Run 开始时召回的 Memory 条数（docs/design/m4-memory-grant.md §3）。
+# memory.recall 是每个 Run 开始时召回的 Memory 条数（ADR-0016）。
 memory:
   recall: 8
-# context 控制上下文压缩（docs/design/m2-long-runs.md §4）。
+# context 控制上下文压缩（ADR-0012）。
 context:
   window: 128000   # 保守取值：实测窗口不小于 200k，压缩早一些只会更省
   compact_at: 0.75

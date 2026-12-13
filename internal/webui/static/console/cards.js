@@ -1,4 +1,4 @@
-// 卡片、提问与审批的渲染（docs/design/cards.md §5，参考实现）。卡片的数据是 protojson 的 Card（snake_case）。
+// 卡片、提问与审批的渲染（ADR-0032，参考实现）。卡片的数据是 protojson 的 Card（snake_case）。
 
 import { render as markdown } from "./markdown.js";
 import { h } from "./ui.js";
@@ -188,7 +188,7 @@ function field(f, values, disabled) {
 }
 
 /**
- * renderQuestion 以卡片样式渲染 ask_user 提问（ADR-0025，docs/design/cards.md §5）：选项是可点选的条目（带说明与配图），
+ * renderQuestion 以卡片样式渲染 ask_user 提问（ADR-0025，ADR-0032）：选项是可点选的条目（带说明与配图），
  * 字段与"提交"在下方。onAnswer({selected, values, text}) 提交回答。
  *
  * 单选且没有字段时点选即提交；有字段时点选只是选中（单选互斥），由"提交"把选项、字段与文字一起发出，否则选了选项就

@@ -24,7 +24,7 @@ import (
 )
 
 // TestCardActions：卡片动作按日志中的那一版卡片核对，标签由平台填写；同一版卡片上的同一动作只生效一次；Run 进行中时
-// 并入它，Run 结束后开启新 Run；用户输入中不能带卡片本身（docs/design/cards.md §4）。
+// 并入它，Run 结束后开启新 Run；用户输入中不能带卡片本身（ADR-0077）。
 func TestCardActions(t *testing.T) {
 	ctx := context.Background()
 	agents, _ := agentdef.NewRegistry(&agentdef.Def{Name: "a", Version: "1", Model: "echo/any"})
@@ -124,7 +124,7 @@ func TestCardActions(t *testing.T) {
 	}
 }
 
-// TestCardActionAnswersQuestion：Run 等回答时点卡片上的动作，动作作为提问的回答（docs/design/cards.md §4）。这条输入
+// TestCardActionAnswersQuestion：Run 等回答时点卡片上的动作，动作作为提问的回答（ADR-0077）。这条输入
 // 没有写成 RunRequested 或 Steered，所以回答的结果里另记规范化后的动作（ToolResult.card_action）：客户端据此把它显示为
 // 已选，否则各设备都看不到它已执行，再点却得到 duplicate。给模型看的内容不变。卡片动作只由平台写入（session.Apply）。
 func TestCardActionAnswersQuestion(t *testing.T) {

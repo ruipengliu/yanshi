@@ -7,7 +7,7 @@ import (
 	"yanshi/internal/capability/capname"
 )
 
-// DelegatedInputID 是委托给子 Session 的任务的输入 ID（docs/design/m5-multi-agent.md §4）。
+// DelegatedInputID 是委托给子 Session 的任务的输入 ID（ADR-0031）。
 func DelegatedInputID(callID string) string { return "delegate_" + callID }
 
 // delegatedInput 报告 inputID 是否是本 Session 的委托任务。

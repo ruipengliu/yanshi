@@ -1120,7 +1120,7 @@ export class ChatPanel {
     if (r.duplicate) toast("这个动作已经执行过（同一版卡片上的同一动作只生效一次）");
   }
 
-  // —— 按住说话（docs/design/speech.md）：录音识别成文字发出，这一轮的回复读出来。模型只看到文字 ——
+  // —— 按住说话（docs/guides/speech.md）：录音识别成文字发出，这一轮的回复读出来。模型只看到文字 ——
 
   async startVoice() {
     if (this.recorder) return;

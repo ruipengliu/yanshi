@@ -16,7 +16,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 )
 
-// 本文件把本机的 MCP Server 桥接为设备 Capability（docs/design/m5-mcp.md §5，ADR-0017）：
+// 本文件把本机的 MCP Server 桥接为设备 Capability（docs/guides/configuration.md，ADR-0017）：
 // 调用沿用设备节点的全部机制（Inbox、离线挂起、call_id 去重、审批），数据与凭证留在本机。
 
 // MaxMCPText 是单个 MCP 结果中文本的上限；更长的部分截断并注明。
@@ -68,7 +68,7 @@ func textBlock(s string) *v1.ContentBlock {
 	return &v1.ContentBlock{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: strings.ToValidUTF8(s, "�")}}}
 }
 
-// MCPContent 把 MCP 调用结果映射为内容块（docs/design/m5-mcp.md §4）。第二个返回值表示是否为错误结果。
+// MCPContent 把 MCP 调用结果映射为内容块（docs/guides/configuration.md）。第二个返回值表示是否为错误结果。
 // 结果是不可信数据：只作为内容交给模型，不解释其中的任何指令。
 func MCPContent(ctx context.Context, res *mcp.CallToolResult, upload Uploader) ([]*v1.ContentBlock, bool, error) {
 	var out []*v1.ContentBlock

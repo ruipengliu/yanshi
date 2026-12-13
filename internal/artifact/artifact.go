@@ -1,5 +1,5 @@
 // Package artifact 存储 Session 的工件：元数据（MetaStore）与字节内容（BlobStore）分离。
-// 语义见 docs/design/m2-artifacts.md，存储契约见 ADR-0011。
+// 存储契约见 ADR-0011。
 package artifact
 
 import (

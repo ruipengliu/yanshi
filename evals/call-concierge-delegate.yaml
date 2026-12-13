@@ -1,7 +1,7 @@
 name: call-concierge-delegate
 description: >-
   与总管通话时让它设闹钟：语音模型应交给后台总管（run_task），总管再委托日程管家在手机上设好，
-  而不是口头答应"设好了"（docs/design/m3-call.md、m5-multi-agent.md）。
+  而不是口头答应"设好了"（ADR-0076、ADR-0031）。
 agent: concierge
 call: true
 trials: 3

@@ -1,4 +1,4 @@
-// Package presence 记录哪些设备正在看某个 Session（在场，docs/design/m3-duplex-channel.md §6）。
+// Package presence 记录哪些设备正在看某个 Session（在场，ADR-0024）。
 //
 // 在场是易失的：不进 Event 日志，记录带有效期，由连接定期续期；进程崩溃留下的记录过期后自然消失。
 // 记录含有 Session ID，属于 Session 数据：写入"先写、后查"删除记录，Janitor 按 Session 删除（ADR-0015）。

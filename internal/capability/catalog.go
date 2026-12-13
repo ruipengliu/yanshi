@@ -20,7 +20,7 @@ import (
 // AgentDef 白名单中的前缀条目：
 //
 //	"device:<glob>"   EndUser 设备上名称匹配的能力，如 "device:*"
-//	"sandbox:<glob>"  本 Session 云端沙箱中名称匹配的能力（docs/design/m2-sandbox.md）
+//	"sandbox:<glob>"  本 Session 云端沙箱中名称匹配的能力（ADR-0053）
 const (
 	// MCPPrefix 标记远程 MCP 工具："mcp:<server>/<glob>"。
 	MCPPrefix     = "mcp:"
@@ -28,7 +28,7 @@ const (
 	SandboxPrefix = "sandbox:"
 	// SandboxLabel 是沙箱工具名的前缀部分："sandbox__<capability>"。
 	SandboxLabel = capname.SandboxLabel
-	// AgentPrefix 标记可委托的 Agent："agent:<glob>"（docs/design/m5-multi-agent.md §3）；工具名为 "agent__<名称>"。
+	// AgentPrefix 标记可委托的 Agent："agent:<glob>"（ADR-0031）；工具名为 "agent__<名称>"。
 	AgentPrefix = "agent:"
 	AgentLabel  = capname.AgentLabel
 )
@@ -45,7 +45,7 @@ type AgentSource interface {
 	Agents(businessLine, endUser string) []AgentInfo
 }
 
-// agentSchema 是委托工具的输入契约：task 必填，context 与 artifacts 可选（docs/design/m5-multi-agent.md §3）。
+// agentSchema 是委托工具的输入契约：task 必填，context 与 artifacts 可选（ADR-0031）。
 // artifacts 是交给它的本会话文件，平台复制给子 Run（ADR-0055）；子 Run 回复中提到的它自己的文件同样复制回来。
 const agentSchema = `{"type":"object","properties":{"task":{"type":"string","description":"要交给这个 Agent 完成的任务，写清目标与交付物"},` +
 	`"context":{"type":"string","description":"它完成任务需要知道的背景（可选）"},` +
@@ -103,9 +103,9 @@ type Catalog struct {
 		List(context.Context, node.Scope) ([]*node.Info, error)
 	}
 	Sandbox *SandboxTools
-	// MCP 为 nil 时没有远程 MCP 工具（docs/design/m5-mcp.md）。
+	// MCP 为 nil 时没有远程 MCP 工具（docs/guides/configuration.md）。
 	MCP MCPSource
-	// Agents 为 nil 时不能委托（docs/design/m5-multi-agent.md）。
+	// Agents 为 nil 时不能委托（ADR-0031）。
 	Agents AgentSource
 	// DefaultTimeout 用于未声明超时的设备能力。
 	DefaultTimeout time.Duration

@@ -14,7 +14,7 @@ import (
 	"yanshi/internal/model"
 )
 
-// Provenance 记录一组用例结果出自哪个提交、实际调用了哪些模型（m4-eval.md §4）。
+// Provenance 记录一组用例结果出自哪个提交、实际调用了哪些模型（docs/guides/evaluation.md）。
 // 同一模型名下的回归可能来自提供商一侧的漂移，比较时据此提醒读者，并给 eval-ab 提供默认的对照提交。
 type Provenance struct {
 	Date time.Time `json:"date"`

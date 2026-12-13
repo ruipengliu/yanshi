@@ -31,7 +31,7 @@ type Controller struct {
 	Artifacts *artifact.Service
 	// Lifecycle 非 nil 时，创建沙箱后复查 Session 是否已关闭或删除，是则销毁（ADR-0015）。
 	Lifecycle *lifecycle.Guard
-	// Meter 非空时按执行时长记录用量（需要 Lifecycle 的索引查得 Session 的归属，docs/design/m4-quota-usage.md §2）。
+	// Meter 非空时按执行时长记录用量（需要 Lifecycle 的索引查得 Session 的归属，ADR-0019）。
 	Meter  *usage.Meter
 	Clock  clock.Clock
 	Logger *slog.Logger

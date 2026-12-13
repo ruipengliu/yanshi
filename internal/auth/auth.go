@@ -70,7 +70,7 @@ type Verifier interface {
 	Verify(token string) (Principal, error)
 }
 
-// Insecure 不校验令牌，所有调用方都是 Unrestricted；只允许在回环地址上使用（docs/design/auth.md §5）。
+// Insecure 不校验令牌，所有调用方都是 Unrestricted；只允许在回环地址上使用（docs/guides/api.md）。
 type Insecure struct{}
 
 func (Insecure) Verify(string) (Principal, error) {
@@ -94,11 +94,11 @@ type BusinessLine struct {
 	Keys           []Key  `yaml:"keys"`
 	// MaxTTL 是令牌允许的最长有效期，默认 1 小时。
 	MaxTTL time.Duration `yaml:"max_ttl"`
-	// Retention 是该业务线 Session 的保留策略（docs/design/m2-session-lifecycle.md §5）。
+	// Retention 是该业务线 Session 的保留策略（ADR-0015）。
 	Retention lifecycle.Retention `yaml:"retention"`
-	// Quota 是该业务线的配额（docs/design/m4-quota-usage.md §3）。
+	// Quota 是该业务线的配额（ADR-0019）。
 	Quota usage.Limits `yaml:"quota,omitempty"`
-	// Memory 是该业务线的 Memory 设置（docs/design/m4-memory-grant.md §3）。
+	// Memory 是该业务线的 Memory 设置（ADR-0016）。
 	Memory   MemorySettings  `yaml:"memory,omitempty"`
 	Agents   AgentSettings   `yaml:"agents,omitempty"`
 	Oneshots OneshotSettings `yaml:"oneshots,omitempty"`

@@ -16,7 +16,7 @@ import (
 	"yanshi/internal/workqueue"
 )
 
-// Session 生命周期的模拟（docs/design/m2-session-lifecycle.md §7）：随机关闭与删除 Session——
+// Session 生命周期的模拟（ADR-0015）：随机关闭与删除 Session——
 // 可能发生在 Run 进行中、设备执行中、沙箱执行中——并在 Janitor 的任意清理阶段注入崩溃。
 // 被关闭或删除的 Session 由同一 EndUser 的新 Session 替换，使其余路径的覆盖不受影响。
 

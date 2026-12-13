@@ -1,4 +1,4 @@
-# yanshi 代码解释器沙箱镜像（docs/design/m2-sandbox.md）。只包含不可信代码的运行环境，不含任何平台组件（ADR-0008）。
+# yanshi 代码解释器沙箱镜像（ADR-0053）。只包含不可信代码的运行环境，不含任何平台组件（ADR-0008）。
 FROM python:3.12-slim
 
 RUN apt-get update \

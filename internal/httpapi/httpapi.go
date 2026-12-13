@@ -25,7 +25,7 @@
 //	POST /v1/sessions/{id}/inputs                  提交输入（input_id 在最近 64 条带 ID 的输入内去重；内容安全拒绝 422、不可用 503）
 //	GET  /v1/sessions/{id}/inputs?input_id=         查询输入接受、Run 状态与调用证据
 //	POST /v1/sessions/{id}/runs/{run}/interrupt    中断 Run
-//	POST /v1/sessions/{id}/transcriptions          识别一段录音（请求体为音频）→ {"text"}；不写日志，文字由调用方作为输入提交（docs/design/speech.md）
+//	POST /v1/sessions/{id}/transcriptions          识别一段录音（请求体为音频）→ {"text"}；不写日志，文字由调用方作为输入提交（docs/guides/speech.md）
 //	POST /v1/sessions/{id}/runs/{run}/speech       把 Run 的回复合成为语音（audio/wav）；未配置语音提供商时 501
 //	GET  /v1/sessions/{id}/events?after=N&limit=M  已提交事件（JSON）
 //	GET  /v1/sessions/{id}/stream?after=N          已提交事件 + 实时增量（SSE，支持 Last-Event-ID 续传）
@@ -41,12 +41,12 @@
 //	PUT  /v1/end_users/{id}/consents/{kind}        登记 EndUser 的单独同意，kind 目前只有 health（仅服务令牌，ADR-0022）
 //	DELETE /v1/end_users/{id}/consents/{kind}?purge= 撤回同意；purge=true 一并删除该用户在本业务线的健康 Memory（仅服务令牌）
 //	POST /v1/revocations                           为外部来源写入或推进权威版本屏障（仅服务令牌；须使用命名空间 kind）
-//	GET  /v1/quota?end_user=                       当前周期的配额与已用（docs/design/m4-quota-usage.md §5）
+//	GET  /v1/quota?end_user=                       当前周期的配额与已用（ADR-0019）
 //	GET  /v1/usage?from=&to=&group_by=&end_user=   用量汇总（day | end_user | model | agent | oneshot；金额单位：微元）
 //	/v1/debug/*                                    故障注入与进程指标，只在 serve -faults 时提供（debug.go）
 //
 // JWT 模式下，业务 API 核验业务线签发的 Bearer 令牌，并按资源归属授权；外部循环模型端点独立核验步令牌。
-// 探针直接提供存活或就绪状态。详见 docs/design/auth.md。
+// 探针直接提供存活或就绪状态。详见 docs/guides/api.md。
 package httpapi
 
 import (
@@ -103,7 +103,7 @@ type Server struct {
 	Artifacts *artifact.Service
 	// Memory 为 nil 时不提供 Memory 与 Grant 接口。
 	Memory Memory
-	// Usage 为 nil 时不提供用量接口；配额取自 Service.Quotas（docs/design/m4-quota-usage.md §5）。
+	// Usage 为 nil 时不提供用量接口；配额取自 Service.Quotas（ADR-0019）。
 	Usage usage.Store
 	// Feeds 非 nil 时，本进程同一 Session 的事件流共用一个读者（feed.Hub）。
 	Feeds *feed.Hub

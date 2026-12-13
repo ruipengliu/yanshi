@@ -1,6 +1,6 @@
 name: device-ambiguous-ask
 description: >-
-  设备歧义消解的最后一顺位（docs/design/m6-decisions.md §3）：两台电脑都有 notes.txt，不知道用户在哪台设备上，
+  设备歧义消解的最后一顺位（ADR-0030）：两台电脑都有 notes.txt，不知道用户在哪台设备上，
   要改文件时应用 ask_user 让用户选择，而不是随便改一台（读可以两台都看，写有副作用）。
 setup:
   devices:

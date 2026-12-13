@@ -90,7 +90,7 @@ type Service struct {
 	// Nodes 为 nil 时中断不撤回设备调用。
 	Nodes Canceler
 
-	// 生命周期（docs/design/m2-session-lifecycle.md）：Index 与 Deletions 为 nil 时不维护索引、
+	// 生命周期（ADR-0015）：Index 与 Deletions 为 nil 时不维护索引、
 	// 不支持删除；Janitor 是清理队列，关闭与删除后入队由 Janitor 回收资源。
 	Index lifecycle.Index
 	// EndUserData 返回与 Janitor 复扫共用的清理登记。
@@ -99,7 +99,7 @@ type Service struct {
 	Janitor          workqueue.Queue
 	CallPresence     presence.Store
 	RecoverCallTools func(context.Context, *session.State, string) (bool, error)
-	// Quotas 非空时，配额用尽的业务线或 EndUser 不能开始新 Run（docs/design/m4-quota-usage.md §3）。
+	// Quotas 非空时，配额用尽的业务线或 EndUser 不能开始新 Run（ADR-0019）。
 	Quotas *usage.Quotas
 	// Tiers 与配额共用缓存，注销的固定清理路径不依赖传输层传入 remover。
 	Tiers usage.TierStore
@@ -113,7 +113,7 @@ type Service struct {
 	// Admission 非空时，交互工作积压过高的业务线暂不接受新 Run（ErrOverloaded）。
 	Admission Admission
 	// RecentDevice 非空时，没有注明来源设备的输入注明 EndUser 最近在前台使用的设备（设备歧义消解，
-	// docs/design/m6-decisions.md §3）；返回空串表示不知道。经 Connection 提交的输入由网关注明来源设备。
+	// ADR-0030）；返回空串表示不知道。经 Connection 提交的输入由网关注明来源设备。
 	RecentDevice func(ctx context.Context, businessLine, endUser string) string
 	// Moderator 非空时，输入（新 Run 与插话）在写日志之前检查，违规的不写入（ADR-0021）。
 	Moderator moderation.Moderator
@@ -522,14 +522,14 @@ func (s *Service) SubmitWithID(ctx context.Context, sessionID, inputID string, i
 	return s.submit(ctx, sessionID, inputID, "", input, false, nil)
 }
 
-// SubmitDelegated 提交委托给子 Session 的任务（docs/design/m5-multi-agent.md）：语义同 SubmitWithID，但不经 Submit
+// SubmitDelegated 提交委托给子 Session 的任务（ADR-0031）：语义同 SubmitWithID，但不经 Submit
 // 准入——子 Run 是进行中的父 Run 的一部分，不是新的交互请求。配额照常检查。copies 是派发时复制进子 Session 的
 // 工件（ADR-0055），与输入同批写入；输入中引用它们的媒体块照常按本 Session 的工件校验。
 func (s *Service) SubmitDelegated(ctx context.Context, sessionID, inputID string, input []*v1.ContentBlock, copies []*v1.ArtifactCopied) (*SubmitResult, error) {
 	return s.submit(ctx, sessionID, inputID, "", input, true, copies)
 }
 
-// SubmitFromCall 提交 Call 中语音模型派生的任务（docs/design/m3-call.md §5）：语义同 SubmitWithID，
+// SubmitFromCall 提交 Call 中语音模型派生的任务（ADR-0027）：语义同 SubmitWithID，
 // 输入带上 from_call，Run 据此把结果写成适合朗读的形式。Call 已不在进行中时返回 ErrConflict。
 func (s *Service) SubmitFromCall(ctx context.Context, sessionID, callID, inputID string, input []*v1.ContentBlock) (*SubmitResult, error) {
 	if callID == "" {
@@ -777,7 +777,7 @@ func (s *Service) traceInterrupted(st *session.State, e *v1.Event) {
 }
 
 // wakeOnEnding 报告结束 Run 的写入是否同时唤醒 Session：委托派生的子 Session 需要它的 Worker 把终态写回父调用
-// （docs/design/m5-multi-agent.md §4）；有定时则要重新计算停放，关闭后也需到点记录 closed。
+// （ADR-0031）；有定时则要重新计算停放，关闭后也需到点记录 closed。
 func wakeOnEnding(st *session.State) bool {
 	return st.Created.GetParent() != nil || len(st.OpenSchedules()) > 0
 }
@@ -896,7 +896,7 @@ func (s *Service) history(ctx context.Context, st *session.State, callID string)
 
 // typedAnswer 把用户在对话中直接输入的内容作为对提问的回答：文字为回答文字，其余内容块（图片等）随附。
 // 输入中的卡片动作（已由 cardAction 核对、规范化）另记在结果的 card_action 中：这条输入不会写成 RunRequested 或
-// Steered，客户端只能从这里得知该动作已执行（docs/design/cards.md §5）。
+// Steered，客户端只能从这里得知该动作已执行（ADR-0032）。
 func (s *Service) typedAnswer(ctx context.Context, st *session.State, r *session.Run, c *session.Call, input []*v1.ContentBlock) (*v1.Event, error) {
 	a := &interactionwire.Answer{Text: strings.TrimSpace(model.Text(input))}
 	var extra []*v1.ContentBlock
@@ -1256,7 +1256,7 @@ func checkUIContext(input []*v1.ContentBlock) error {
 	return nil
 }
 
-// normalizeMedia 把输入中的 Media 规范为本 Session 工件的引用（docs/design/m2-artifacts.md）：
+// normalizeMedia 把输入中的 Media 规范为本 Session 工件的引用（ADR-0011）：
 //   - 不接受内联的字节：Event 中只放引用，文件内容不进日志；内容安全检查的也是工件，与模型看到的一致；
 //   - 不接受其他地址（http 链接等）：模型适配器会把它直接交给模型，绕过内容安全检查；
 //   - 类型、大小、名称取自工件的元数据，而不是客户端自报的值。

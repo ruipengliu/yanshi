@@ -19,7 +19,7 @@ import (
 	"yanshi/internal/service"
 )
 
-// 委托的模拟（docs/design/m5-multi-agent.md §6）：sim Agent 可以委托给自己（agent__sim），子 Session 中的 Run 照常
+// 委托的模拟（ADR-0031）：sim Agent 可以委托给自己（agent__sim），子 Session 中的 Run 照常
 // 经历故障、审批、提问、设备调用与再委托。子 Session 由父日志中的委托目标发现，审批、中断、收敛与删除检查都覆盖它们。
 
 // discoverChildren 找出已知 Session 委托派生的子 Session（包括子的子）。
@@ -228,7 +228,7 @@ func checkFanout(sid string, events []*v1.Event) (parallel int, err error) {
 	return parallel, nil
 }
 
-// simDecider 是模拟的判断器（docs/design/m6-decisions.md）：按随机源给出选项，故障注入时可能失败或让 Worker 崩溃。
+// simDecider 是模拟的判断器（ADR-0030）：按随机源给出选项，故障注入时可能失败或让 Worker 崩溃。
 type simDecider struct{ w *World }
 
 func (d simDecider) Decide(ctx context.Context, q decision.Question) (decision.Answer, error) {

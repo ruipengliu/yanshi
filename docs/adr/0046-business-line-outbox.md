@@ -12,8 +12,6 @@ status: accepted（由 ADR-0050 及 P4 的 Q105、Q106 修订；2026-11-22 补�
 
 ## 决定
 
-（设计见 [M7 内核补充](../design/m7-kernel-primitives.md) §6）
-
 - `/v1/outbox` 与 `/v1/outbox/shards` 保留原有请求、响应、HMAC 游标、错误码与默认过滤集。默认包含 run_completed、run_failed、question、approval_requested、background_settled、session_closed、session_deleted。
 - **只含 ID 与运行元数据**，不含正文或调用参数；内容按 Session 与事件序号读取。出站流不成为新的内容存储。
 - 普通信封在 `session.Store.commit` 统一派生，覆盖 pglog 的 Append 与 AppendAndEnqueue 两条路径，与事件同事务提交。删除信封在 `pglifecycle.Deletions.Mark` 写删除记录的同一事务产生，表示逻辑删除；没有 EndUser 与 Event seq，使用稳定独立信封 ID。
@@ -42,7 +40,7 @@ status: accepted（由 ADR-0050 及 P4 的 Q105、Q106 修订；2026-11-22 补�
 
 ## 迁槽与游标（2026-11-22 补充，评审 A5）
 
-来源：[架构评估评审](../review/2026-11-22-architecture-evaluation-review.md) §5 A5、§6 R7。整片搬迁（ADR-0051 §5.4）用物理复制，`xid8`、流世代、游标与地板原样保留，不涉及本节。本节只约束改变槽位表的停写迁槽；迁槽工具仍按 ADR-0051 §5.4 推迟，本节是它实现时必须遵守的契约。
+整片搬迁（ADR-0051 §5.4）用物理复制，`xid8`、流世代、游标与地板原样保留，不涉及本节。本节只约束改变槽位表的停写迁槽；迁槽工具仍按 ADR-0051 §5.4 推迟，本节是它实现时必须遵守的契约。
 
 **决定：迁槽即换代，游标不映射。**
 

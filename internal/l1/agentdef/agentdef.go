@@ -26,7 +26,7 @@ type Def struct {
 	Name    string `yaml:"name"`
 	Version string `yaml:"version"`
 	// Description 一两句话说明这个 Agent 擅长什么、不做什么；其他 Agent 委托给它时，它是工具说明
-	// （docs/design/m5-multi-agent.md §3）。
+	// （ADR-0031）。
 	Description string `yaml:"description"`
 	// Instructions 是系统指令。
 	Instructions string `yaml:"instructions"`
@@ -37,14 +37,14 @@ type Def struct {
 	Capabilities []string `yaml:"capabilities"`
 	// MaxTurns 限制一个 Run 内模型调用的次数。
 	MaxTurns int `yaml:"max_turns"`
-	// Context 控制上下文窗口与压缩（docs/design/m2-long-runs.md §4）。
+	// Context 控制上下文窗口与压缩（ADR-0012）。
 	Context Context `yaml:"context"`
-	// Memory 控制 Run 开始时的召回（docs/design/m4-memory-grant.md §3）。能否写入由能力白名单中
+	// Memory 控制 Run 开始时的召回（ADR-0016）。能否写入由能力白名单中
 	// 是否包含 memory_save 决定。
 	Memory MemoryConfig `yaml:"memory"`
-	// Call 配置 Session 中的 Call（全双工语音通话，docs/design/m3-call.md）；Model 为空表示不支持通话。
+	// Call 配置 Session 中的 Call（全双工语音通话，ADR-0076）；Model 为空表示不支持通话。
 	Call CallConfig `yaml:"call"`
-	// Delegation 是委托的限制（docs/design/m5-multi-agent.md §4）。
+	// Delegation 是委托的限制（ADR-0031）。
 	Delegation DelegationConfig `yaml:"delegation"`
 }
 

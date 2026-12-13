@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: yanshi/v1/snapshot.proto
 
-// Session 投影的快照（docs/design/m2-scale-test.md §6）：只是加速加载的缓存，不是事实源。
+// Session 投影的快照（docs/operations/benchmarks.md）：只是加速加载的缓存，不是事实源。
 // 投影语义变化时递增 version，旧快照作废，退回完整回放。
 
 package yanshiv1

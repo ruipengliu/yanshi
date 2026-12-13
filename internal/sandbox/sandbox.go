@@ -1,5 +1,5 @@
 // Package sandbox 实现云端代码沙箱：每个 Session 一个，以虚拟 Node 的身份接入（ADR-0008、0009）。
-// 语义见 docs/design/m2-sandbox.md。
+// 语义见 ADR-0053。
 package sandbox
 
 import (

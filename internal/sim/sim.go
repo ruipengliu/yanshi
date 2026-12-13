@@ -1,4 +1,4 @@
-// Package sim 是确定性模拟测试框架（docs/design/m0-core-primitives.md §6）。
+// Package sim 是确定性模拟测试框架（ADR-0004）。
 //
 // 一个 World 内的组件共享虚拟时钟，新增独立场景使用从种子派生的随机流，并在单个 goroutine 中
 // 按随机交错推进 Worker 与客户端，同时注入故障。同一种子必然产生同一条执行轨迹。
@@ -69,7 +69,7 @@ type Options struct {
 	// Faults 为 false 时不注入任何故障。
 	Faults bool
 	// LongRuns 让脚本化模型在一个 Run 内持续调用工具上百轮，并降低中断频率，
-	// 用于检验小时级 Run 的上下文压缩与恢复（docs/design/m2-long-runs.md §8）。
+	// 用于检验小时级 Run 的上下文压缩与恢复（ADR-0012）。
 	LongRuns bool
 	// Attested 在普通工具调用中穿插可信 MCP 页与读取后的 Memory 预检查，沿用 Worker 故障与内容安全提供商。
 	Attested bool
@@ -140,7 +140,7 @@ type Stats struct {
 	CatalogFaults int
 	// ResumedClaims 是以恢复名额认领的长任务（用户刚做出审批或回答，ADR-0029）。
 	ResumedClaims int
-	// 委托（docs/design/m5-multi-agent.md）：创建的子 Session，子 Run 写回父调用的结果（完成、失败或中断）。
+	// 委托（ADR-0031）：创建的子 Session，子 Run 写回父调用的结果（完成、失败或中断）。
 	// ChildDeletionRaces 是重新派发时、在检查删除记录与创建子 Session 之间删除并清理完子 Session 的次数（评审 §11 问题 2）。
 	// CascadeFaults 是中断或关闭父 Session 后撤回委托失败的次数（评审 §11 问题 10）：客户端有时重试、有时放弃，
 	// 放弃时子 Run 由子 Worker 在下一次调用模型前停下（Delegator.Reconcile；模拟中的 Run 很短，这条路径由
@@ -151,7 +151,7 @@ type Stats struct {
 	// 工件交接（ADR-0055）：带附件的输入，复制进子 Session 的父工件（ArtifactHandoffs）与复制回父 Session 的子工件
 	// （ArtifactHandbacks）。
 	AttachedInputs, NamedArtifacts, ArtifactHandoffs, ArtifactHandbacks int
-	// 判断（docs/design/m6-decisions.md）：记录的判断，其中判断不可用、走默认路径的。
+	// 判断（ADR-0030）：记录的判断，其中判断不可用、走默认路径的。
 	Decisions, DecisionFallbacks int
 	// PastRuns 是移出投影、只剩摘要的终态 Run（有界投影，延展性评审 §8.3）。
 	PastRuns int
@@ -513,9 +513,9 @@ func New(opts Options) (*World, error) {
 	if opts.LongRuns {
 		maxTurns = 120
 	}
-	// 两个版本，配合随机的灰度与撤回（docs/design/m4-agent-rollout.md §7）。
+	// 两个版本，配合随机的灰度与撤回（ADR-0020）。
 	var defs []*agentdef.Def
-	// 版本 2 只看本轮（context.scope: run，docs/design/m2-long-runs.md §2）：同一批 Session 在两个版本之间切换，
+	// 版本 2 只看本轮（context.scope: run，ADR-0012）：同一批 Session 在两个版本之间切换，
 	// 两种上下文都受调用配对、确定性回放与压缩的同一组不变量检查。
 	for _, v := range []string{"1", "2"} {
 		ctxCfg := simContext
@@ -864,7 +864,7 @@ func (w *World) answer(sid string, c *session.Call, valid bool) error {
 	if err != nil {
 		return fmt.Errorf("invariant: question %s was asked with invalid arguments: %w", c.Call.GetCallId(), err)
 	}
-	// 有时点卡片上的按钮：Run 等回答时，卡片动作就是回答（docs/design/cards.md §4）。同一动作已生效过时得到
+	// 有时点卡片上的按钮：Run 等回答时，卡片动作就是回答（ADR-0077）。同一动作已生效过时得到
 	// duplicate，提问仍在等。点按钮是合法的回答，收尾阶段（valid）也点：多数提问在收尾时才得到回答，只在
 	// 前段点时这条路径在数百个种子中只出现一两次。
 	if w.chance(0.5) {
@@ -1314,7 +1314,7 @@ func (w *World) retryUncertain(sid, inputID string, input []*v1.ContentBlock, wr
 }
 
 // retrySubmit 模拟"响应丢失后以同一输入 ID 重试"：其间可能有 Worker 推进了 Run；重试必须返回首次的结果，
-// 且不写入任何事件（docs/design/m3-duplex-channel.md §5）。
+// 且不写入任何事件（ADR-0077）。
 func (w *World) retrySubmit(sid, inputID string, input []*v1.ContentBlock, first *service.SubmitResult) error {
 	if w.chance(0.5) {
 		if err := w.stepWorker(w.rng.IntN(len(w.workers))); err != nil {
@@ -1607,7 +1607,7 @@ func (w *World) CheckInvariants() error {
 	return w.checkDeleted(false)
 }
 
-// checkCardActions 检查生效的卡片动作在日志中对客户端可见（docs/design/cards.md §5）：无论成为新 Run、插话还是
+// checkCardActions 检查生效的卡片动作在日志中对客户端可见（ADR-0032）：无论成为新 Run、插话还是
 // 提问的回答，记下它的事件都带着规范化后的动作（CardActionOf），客户端据此把它显示为已选；否则再点得到 duplicate，
 // 界面上却从没显示过它已执行。带动作的事件，其输入 ID 都由该动作推导，标签由平台填写。
 func checkCardActions(sid string, events []*v1.Event, inputs map[string]*v1.Event, submitted map[string]*v1.CardAction) error {
@@ -2090,7 +2090,7 @@ func (m *simModel) Generate(ctx context.Context, req *model.Request, onDelta fun
 			}
 			resp.ToolCalls = append(resp.ToolCalls, &v1.ToolCall{CallId: id, Capability: name, ArgumentsJson: w.toolArgs(name, req.Messages...)})
 		}
-		// 提问之前有时先展示一张卡片：用户可能在等回答时点卡片上的按钮，这个动作就是回答（docs/design/cards.md §4）。
+		// 提问之前有时先展示一张卡片：用户可能在等回答时点卡片上的按钮，这个动作就是回答（ADR-0077）。
 		// 否则同一 Session 里很少既有卡片又有待回答的提问。提问与其他调用同批时也展示：只在单独提问时展示，
 		// 这条路径在数百个种子中只出现一两次。
 		asks := slices.ContainsFunc(resp.ToolCalls, func(c *v1.ToolCall) bool { return c.GetCapability() == askuser.Capability })

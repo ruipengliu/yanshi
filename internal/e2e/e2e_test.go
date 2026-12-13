@@ -151,7 +151,7 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 		Capabilities: []string{"ask_user", "show_card", "memory_save", "memory_forget", "memory_search", "device:*", "sandbox:*", "mcp:*/*", "agent:helper", "agent:slowhelper"},
 		Memory:       agentdef.MemoryConfig{Recall: 5},
 		Call:         agentdef.CallConfig{Model: "fake/voice", Voice: "v1", Instructions: "你是语音助手"}},
-		// helper 是委托的目标（docs/design/m5-multi-agent.md）。
+		// helper 是委托的目标（ADR-0031）。
 		&agentdef.Def{Name: "helper", Version: "1", Model: "script/any", Description: "把输入复述一遍的助手",
 			Capabilities: []string{"ask_user", "device:*"}},
 		// slowhelper 与 helper 相同，只是委托 300 毫秒后就转入后台（ADR-0058）。

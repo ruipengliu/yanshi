@@ -40,7 +40,7 @@ func (r HistoryRendering) blocks(blocks []*v1.ContentBlock) []*v1.ContentBlock {
 
 // Transcript 把 Session 历史转换为模型上下文。
 //
-// 若发生过 Compaction，上下文以最新摘要开头，其后是摘要之后的历史（docs/design/m2-long-runs.md §2）。
+// 若发生过 Compaction，上下文以最新摘要开头，其后是摘要之后的历史（ADR-0012）。
 // 模型接口要求带 tool_calls 的助手消息之后紧跟全部调用结果，因此：
 //   - 调用进行中到达的用户输入（Steered 或新 Run）被推迟到结果之后；
 //   - 因 Run 中断或失败而永远不会有结果的调用，补一个"未执行"的结果。
@@ -182,7 +182,7 @@ func transcript(st *session.State, maxToolResult int, through uint64, rendering 
 }
 
 // contextView 返回模型上下文依据的投影。AgentDef 的 context.scope 为 run 时只含当前 Run 的事件：之前的 Run 及其压缩
-// 摘要都不进入上下文（docs/design/m2-long-runs.md §2）。写入闸门与注入判断不用它，照旧按整个 Session 判断，只会更严。
+// 摘要都不进入上下文（ADR-0012）。写入闸门与注入判断不用它，照旧按整个 Session 判断，只会更严。
 // 返回的是浅拷贝：History 是新切片，其余字段与 st 共享，调用方只读。
 func contextView(st *session.State, def *agentview.Definition) *session.State {
 	st = redoView(st)

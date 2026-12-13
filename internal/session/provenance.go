@@ -13,7 +13,7 @@ import (
 	"yanshi/internal/policy"
 )
 
-// Provenance 是一段内容的来源（ADR-0052，docs/design/m5-inputs-triggers-loops.md §3）：由谁产生、是不是对 Agent 说的。
+// Provenance 是一段内容的来源（ADR-0052，ADR-0062）：由谁产生、是不是对 Agent 说的。
 // 它由平台从事件推导（Pieces），不由写入方填写：存储的来源字段可以被自报，推导只认平台写入的事件。唯一推导不出的
 // 旁听说话人是结构化字段，只由 attested 的结果写入（Apply 拒绝其他结果中的旁听片段）。Memory 写入闸门与注入判断都只看它。
 type Provenance uint8
@@ -25,8 +25,8 @@ const (
 	FromOther
 	// FromExternal 是设备、沙箱、MCP、委托的调用结果，后台调用迟到的结果，以及可能含第三方内容的界面上下文。
 	FromExternal
-	// FromRelay 是别的模型写成、作为输入进入的内容：通话中语音模型的转述（docs/design/m3-call.md §6）、委托的任务
-	// （docs/design/m5-multi-agent.md §8）。不是用户的原话，可能转述了外部内容。
+	// FromRelay 是别的模型写成、作为输入进入的内容：通话中语音模型的转述（ADR-0023）、委托的任务
+	// （ADR-0031）。不是用户的原话，可能转述了外部内容。
 	FromRelay
 	// FromSchedule 是平台定时：不是用户依据，也不是供注入判断的外部内容。
 	FromSchedule
@@ -162,7 +162,7 @@ func resultPieces(m *v1.ToolResult, external, question bool) []Piece {
 	return append(out, uiPieces(m.GetContent())...)
 }
 
-// uiPieces 是输入或回答附带的界面上下文（可能含第三方内容，docs/design/m3-duplex-channel.md §8）。只注明了用户所在设备的
+// uiPieces 是输入或回答附带的界面上下文（可能含第三方内容，ADR-0024）。只注明了用户所在设备的
 // 界面上下文由平台填写，不算外部内容。
 func uiPieces(blocks []*v1.ContentBlock) []Piece {
 	var out []Piece

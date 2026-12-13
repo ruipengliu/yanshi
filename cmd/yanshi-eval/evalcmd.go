@@ -32,7 +32,7 @@ import (
 	"yanshi/internal/realtime/volc"
 )
 
-// evalCmd 运行评测集并与基线比较（docs/design/m4-eval.md）；出现回归时以非零状态退出。
+// evalCmd 运行评测集并与基线比较（docs/guides/evaluation.md）；出现回归时以非零状态退出。
 func evalCmd(args []string) error {
 	fs := flag.NewFlagSet("eval", flag.ExitOnError)
 	suite := fs.String("suite", "evals", "评测用例目录")
@@ -126,7 +126,7 @@ func evalCmd(args []string) error {
 			return fmt.Errorf("sandbox: %w", err)
 		}
 	}
-	// Call 用例（docs/design/m3-call.md §9）：实时语音模型与语音合成共用 VOLC_SPEECH_API_KEY，未设置时跳过。
+	// Call 用例（ADR-0076）：实时语音模型与语音合成共用 VOLC_SPEECH_API_KEY，未设置时跳过。
 	if key := os.Getenv("VOLC_SPEECH_API_KEY"); key != "" {
 		cfg.Realtime = commandconfig.RealtimeGateway(logger)
 		cfg.Speak = func(ctx context.Context, text string) ([]byte, error) { return volc.Synthesize(ctx, key, "", text) }
@@ -204,7 +204,7 @@ func evalCmd(args []string) error {
 	return nil
 }
 
-// exportCaseCmd 把一个 Session 的用户输入导出为评测用例骨架（docs/design/m4-eval.md §5）。
+// exportCaseCmd 把一个 Session 的用户输入导出为评测用例骨架（docs/guides/evaluation.md）。
 // 骨架需要人工补充断言，并在取得用户同意、完成脱敏后才能加入评测集。
 func exportCaseCmd(args []string) error {
 	fs := flag.NewFlagSet("export-case", flag.ExitOnError)

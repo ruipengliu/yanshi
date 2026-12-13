@@ -15,7 +15,7 @@
 
 # 先读
 - AGENTS.md（含 .local/macmini/README.md，如存在）
-- <相关设计文档 / ADR / CONTEXT.md / 代码路径>
+- <架构约束 / ADR / CONTEXT.md / 实现与测试路径>
 
 # 范围与边界
 - 允许改动：<路径列表>（ro/check 任务写「只读，不修改任何文件」）
@@ -37,7 +37,7 @@
 适用角色：`design-gemini`（`gemini-4-neon-xhigh`）与 `design-codex`（`gpt-6.2-astra` `xhigh`），均为 `ro`。
 
 ### 第 1 轮：独立提案（防锚定）
-- 简报只陈述问题、目标、约束、相关 `docs/adr/` 与 `docs/design/` 路径、需守住的 `AGENTS.md` 不变量；**不携带宿主预设立场**。
+- 简报只陈述问题、目标、约束、相关 `docs/adr/` 与 `docs/architecture.md`、相关代码和测试路径、需守住的 `AGENTS.md` 不变量；**不携带宿主预设立场**。
 - 要求双方分别给出：
   1. 推荐方案与核心架构/接口设计（附所依据的仓库 `file:line`）；
   2. 至少 1 个备选方案与放弃理由；
@@ -91,7 +91,7 @@
 ## 4. 简单任务回报规范（`ro` 与 `check`）
 
 ### `ro`（查询定位 / 广域梳理）
-- 先查 `CONTEXT.md` 中相关术语及 `AGENTS.md` 指向的设计文档，再用其名词搜索；
+- 先查 `CONTEXT.md` 中的术语，按 `AGENTS.md` 定位现行 ADR、实现与测试，再用相关名词搜索；
 - 默认排除生成代码（`gen/`、`sdk/web/src/gen/`）与 `node_modules`（定位生产代码符号时默认排除 `_test.go`，问题涉及时再纳入）；
 - 先用 2–3 句话直接回答问题，再逐条列证据：`path/to/file.go:123` — 一句话结论（必要摘录每处 ≤10 行）；
 - 问题问「所有 / 有几处」时逐一核对候选；末尾写明搜索模式、范围及有意排除的目录（未找到时明确写「未找到」）；
@@ -100,7 +100,7 @@
 ### `check`（构建 / 测试 / sim / eval / lint）
 - 按 `AGENTS.md` 检查工作树或主工作树是否存在 `.local/macmini/README.md`；存在时按文档运行（`dev` 的标准输入接 `/dev/null`，不要接管道；远程同步卡住时按其故障排查处理并只中断本次启动的进程；`fast-codex` 需联网时宿主须加 `--network`）。
 - 完整输出写到 `/tmp/yanshi-check-<目标>-<时间戳>.log` 并在末尾追加退出码：`(<命令> < /dev/null > $LOG 2>&1; echo "exit $?" >> $LOG)`。
-- 跑 `eval` 时在 `EVAL_FLAGS` 末尾加 `-logs` 供诊断（密钥与报告路径见 `docs/design/m4-eval.md`）。
+- 跑 `eval` 时在 `EVAL_FLAGS` 末尾加 `-logs` 供诊断（密钥与报告路径见 `docs/guides/evaluation.md`）。
 - 退出码非 0 时，只摘录日志原文与事实（不推测原因，不确定归属的原样摘录）：每个 `--- FAIL` / `FAIL` 的包与测试名、第一段失败输出（断言或 panic 栈前 15 行，单条 ≤40 行）、`sim` 复现种子命令（`go test ./internal/sim -run <Test> -sim.seed=<N>`）、lint/buf/prettier/编译错误原文、`eval` 失败用例与相对基线退化指标。
 
 ```markdown

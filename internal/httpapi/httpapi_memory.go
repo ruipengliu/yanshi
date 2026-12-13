@@ -62,7 +62,7 @@ type memoryView struct {
 	SourceSession string    `json:"source_session"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
-	// 以下只在 ?history=true 列出的历史中出现，或有有效期时出现（m4-memory-grant.md §11）。
+	// 以下只在 ?history=true 列出的历史中出现，或有有效期时出现（ADR-0038）。
 	SupersededBy string    `json:"superseded_by,omitempty"`
 	SupersededAt time.Time `json:"superseded_at,omitzero"`
 	ValidUntil   time.Time `json:"valid_until,omitzero"`

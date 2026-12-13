@@ -9,7 +9,7 @@ import (
 )
 
 // ErrContextOverflow 表示请求超出了模型的上下文窗口。Provider 应把供应商的对应错误包装为它，
-// 运行时据此强制压缩上下文（docs/design/m2-long-runs.md §3）。
+// 运行时据此强制压缩上下文（ADR-0012）。
 var ErrContextOverflow = errors.New("context window exceeded")
 
 // 估算参数。估算必须是确定性的纯函数（模拟测试与重放依赖它），并且宁可偏高：

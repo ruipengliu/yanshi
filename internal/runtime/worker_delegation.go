@@ -116,7 +116,7 @@ func DelegationPlaceholder(agent string) string {
 }
 
 // delegationRefused 检查一次委托能否派发：参数合法、委托链深度与同时未完成的委托数不超过委托方 AgentDef 的上限
-// （docs/design/m5-multi-agent.md §4）。不能派发时返回作为错误结果交还模型的原因。
+// （ADR-0031）。不能派发时返回作为错误结果交还模型的原因。
 func (w *Worker) delegationRefused(r *session.Run, def *agentview.Definition, c *session.Call) string {
 	if _, err := delegation.ParseArgs(c.Call.GetArgumentsJson()); err != nil {
 		return err.Error()

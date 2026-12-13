@@ -1,5 +1,5 @@
 // Package node 管理 Device 上的 Node：目录、待投递 Invocation（Inbox）与网关核心逻辑（Hub）。
-// 语义见 docs/design/m1-device-nodes.md。
+// 语义见 ADR-0002。
 package node
 
 import (
@@ -93,7 +93,7 @@ type Authenticator interface {
 	Authenticate(ctx context.Context, hello *v1.Hello) (Identity, error)
 }
 
-// TokenAuth 以 Hello.token 中业务线签发的用户令牌确定身份（docs/design/auth.md §3）。
+// TokenAuth 以 Hello.token 中业务线签发的用户令牌确定身份（docs/guides/api.md）。
 // Hello 中自报的业务线与 EndUser 只能为空或与令牌一致；服务令牌不能接入 Node。
 type TokenAuth struct{ Verifier auth.Verifier }
 

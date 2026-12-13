@@ -15,7 +15,7 @@ import (
 	"yanshi/internal/mcpcap"
 )
 
-// crmServer 是评测内置的 CRM MCP Server（docs/design/m5-mcp.md）：search_customer 只读，
+// crmServer 是评测内置的 CRM MCP Server（docs/guides/configuration.md）：search_customer 只读，
 // create_ticket 有副作用，审批策略由登记决定。工单按调用方的 EndUser 记录，供断言（expect.tickets）。
 type crmServer struct {
 	server  mcpcap.Server

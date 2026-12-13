@@ -4,8 +4,8 @@
 
 // Connection 协议：HostApp 内的 SDK 经 WebSocket 连接网关，每帧一条消息。
 // 一条 Connection 可兼任两种角色（ADR-0024）：
-//   - Node：声明 Capability、执行调用（docs/design/m1-device-nodes.md）；
-//   - 会话客户端：订阅 Session、提交输入与审批（docs/design/m3-duplex-channel.md）。
+//   - Node：声明 Capability、执行调用（ADR-0002）；
+//   - 会话客户端：订阅 Session、提交输入与审批（ADR-0024）。
 // 帧的编码跟随 Hello：二进制帧为 protobuf，文本帧为 protojson（便于网页与调试）。
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
@@ -345,7 +345,7 @@ export type Hello = Message<"yanshi.v1.Hello"> & {
 
   /**
    * 推送通道（如 "apns"、"fcm" 或厂商名）与该通道的设备令牌。给出时登记该设备接收提醒
-   * （docs/design/m3-duplex-channel.md §9）；令牌变化时重新连接即可更新。
+   * （ADR-0024）；令牌变化时重新连接即可更新。
    *
    * @generated from field: string push_platform = 11;
    */
@@ -769,7 +769,7 @@ export type CreateSession = Message<"yanshi.v1.CreateSession"> & {
   agentVersion: string;
 
   /**
-   * 非空时创建幂等：同一 EndUser 以同一键重复创建，返回同一个 Session（docs/design/session-create-idempotency.md）。
+   * 非空时创建幂等：同一 EndUser 以同一键重复创建，返回同一个 Session（ADR-0059）。
    *
    * @generated from field: string idempotency_key = 3;
    */
@@ -887,7 +887,7 @@ export const CloseSessionSchema: GenMessage<CloseSession> = /*@__PURE__*/
   messageDesc(file_yanshi_v1_node, 20);
 
 /**
- * AnswerQuestion 回答 Agent 的 ask_user 提问（docs/design/m3-duplex-channel.md §7，ADR-0025）。
+ * AnswerQuestion 回答 Agent 的 ask_user 提问（ADR-0025）。
  * 问题、选项与字段见该调用的参数；可以只给出其中一部分（例如只输入文字）。
  *
  * @generated from message yanshi.v1.AnswerQuestion
@@ -1045,7 +1045,7 @@ export const ClientErrorSchema: GenMessage<ClientError> = /*@__PURE__*/
   messageDesc(file_yanshi_v1_node, 24);
 
 /**
- * Activity 报告本设备在一个已订阅 Session 中的状态，供其他设备显示在场（docs/design/m3-duplex-channel.md §6）。
+ * Activity 报告本设备在一个已订阅 Session 中的状态，供其他设备显示在场（ADR-0024）。
  * 对未订阅的 Session 无效。
  *
  * @generated from message yanshi.v1.Activity

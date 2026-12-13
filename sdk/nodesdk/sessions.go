@@ -14,7 +14,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 )
 
-// 会话客户端（docs/design/m3-duplex-channel.md）：与 Node 共用同一条连接（ADR-0024），
+// 会话客户端与 Node 共用同一条连接（ADR-0024），
 // 订阅 Session 的事件流并提交输入、审批等。断线重连后订阅自动按最后收到的 seq 续传。
 
 // SessionHandler 接收一个订阅的消息。回调在连接的接收 goroutine 中按到达顺序串行调用，不应阻塞。
@@ -495,13 +495,13 @@ func NewInputID() string {
 }
 
 // UIContext 返回界面上下文内容块，与用户的话一并提交（Submit），帮助模型理解"这个""这里"指什么
-// （docs/design/m3-duplex-channel.md §8）。各字段有长度上限，超出时提交被拒绝（invalid）。
+// （ADR-0024）。各字段有长度上限，超出时提交被拒绝（invalid）。
 func UIContext(screen, ref, selection, content string) *v1.ContentBlock {
 	return &v1.ContentBlock{Kind: &v1.ContentBlock_UiContext{UiContext: &v1.UIContext{
 		Screen: screen, Ref: ref, Selection: selection, Content: content}}}
 }
 
-// SubmitCardAction 提交用户在卡片上的动作（点按钮或点选列表项，docs/design/cards.md §4）：a 填 card_id、call_id、
+// SubmitCardAction 提交用户在卡片上的动作（点按钮或点选列表项，ADR-0077）：a 填 card_id、call_id、
 // action、字段值与收到这一版卡片的事件序号（CardOf）。有进行中的 Run 时并入它，否则开启新 Run；同一版卡片上的同一动作
 // 只生效一次（重复点击的响应 duplicate 为 true）。
 func (c *Client) SubmitCardAction(ctx context.Context, sessionID string, a *v1.CardAction) (*v1.ClientResponse, error) {
@@ -519,7 +519,7 @@ func CardOf(e *v1.Event) *v1.Card {
 	return nil
 }
 
-// CardActionOf 返回事件记下的、已执行的卡片动作（平台核对、规范化后的，docs/design/cards.md §5）；没有时返回 nil。
+// CardActionOf 返回事件记下的、已执行的卡片动作（平台核对、规范化后的，ADR-0032）；没有时返回 nil。
 // 卡片动作作为输入时在 RunRequested 或 Steered 的输入中；Run 正在等 ask_user 的回答时，它成为回答，记在 ToolResult 的
 // card_action 中。客户端据此把 call_id 那一版卡片上的该动作显示为已选：三处都要看，否则作为回答的动作在各设备上都不显示，
 // 再点却得到 duplicate。

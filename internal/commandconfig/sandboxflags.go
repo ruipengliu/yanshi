@@ -12,7 +12,7 @@ import (
 	sandboxk8s "yanshi/internal/sandbox/k8s"
 )
 
-// SandboxFlags 是 serve 与 eval 共用的沙箱参数（docs/design/m2-sandbox.md §5、§7）。
+// SandboxFlags 是 serve 与 eval 共用的沙箱参数（ADR-0053）。
 type SandboxFlags struct {
 	kind, image, runtime                  *string
 	k8sNamespace, k8sAPI, k8sToken, k8sCA *string

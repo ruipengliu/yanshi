@@ -9,7 +9,7 @@ import (
 )
 
 // 不合法的调用参数的模拟：模型偶尔给出不是 JSON 对象的参数（结尾多一个 }、混进标记）。这样的调用不审批、不派发、
-// 不执行，错误作为结果交还模型（docs/design/m0-core-primitives.md §4）。
+// 不执行，错误作为结果交还模型（ADR-0004）。
 
 // badArgs 是模型给出过的几种坏法，以及合法 JSON 但不是对象的参数。
 var badArgs = []string{

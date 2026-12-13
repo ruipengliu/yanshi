@@ -1,4 +1,4 @@
-// Package delegation 实现 Agent 之间的委托（docs/design/m5-multi-agent.md）：Agent 在模型眼里是一种 Capability，
+// Package delegation 实现 Agent 之间的委托（ADR-0031）：Agent 在模型眼里是一种 Capability，
 // 在平台眼里是一次路由调用，目标是由调用派生的子 Session。子 Run 继承 Run 的全部语义（租约、fencing、挂起、
 // 中断、删除、计量），终态作为父调用的外部结果写回。
 package delegation

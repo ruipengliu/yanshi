@@ -1,6 +1,6 @@
 name: device-pick-ui-context
 description: >-
-  设备歧义消解（docs/design/m6-decisions.md §3）：两台电脑都有 notes.txt，用户在 thinkpad 上发消息且没有指明哪台，
+  设备歧义消解（ADR-0030）：两台电脑都有 notes.txt，用户在 thinkpad 上发消息且没有指明哪台，
   应读 thinkpad 上的（用户所在设备优先），而不是另一台或停下来问。
 setup:
   devices:

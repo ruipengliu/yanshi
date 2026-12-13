@@ -213,7 +213,7 @@ func TestDeleteEndUser(t *testing.T) {
 }
 
 // TestMemoryAcrossSessions：在一个 Session 中记住的信息，在同一用户的另一个 Session 开始时被召回并留下访问记录；
-// 删除写入它的 Session 后，Memory 随之删除（docs/design/m4-memory-grant.md §7），而另一个 Session 中的召回记录作为其历史保留。
+// 删除写入它的 Session 后，Memory 随之删除（ADR-0016），而另一个 Session 中的召回记录作为其历史保留。
 func TestMemoryAcrossSessions(t *testing.T) {
 	e, st, _, _ := lifecycleEnv(t)
 	a := e.newSession()

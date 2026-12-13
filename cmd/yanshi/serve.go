@@ -191,11 +191,11 @@ func serveLogger(out io.Writer, format string) (*slog.Logger, error) {
 	}
 }
 
-// realtimeGateway 按环境变量配置实时语音模型（Call，docs/design/m3-call.md）：
+// realtimeGateway 按环境变量配置实时语音模型（Call，ADR-0076）：
 //
 //	volc  VOLC_SPEECH_API_KEY（可选 VOLC_SPEECH_URL），豆包实时语音 Seeduplex
 //
-// speechProvider 与实时语音共用 VOLC_SPEECH_API_KEY（docs/design/speech.md）。
+// speechProvider 与实时语音共用 VOLC_SPEECH_API_KEY（docs/guides/speech.md）。
 func speechProvider(logger *slog.Logger) speech.Provider {
 	if key := os.Getenv("VOLC_SPEECH_API_KEY"); key != "" {
 		logger.Info("speech provider configured", "provider", "volc")
@@ -212,7 +212,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	shards := fs.String("shards", os.Getenv("YANSHI_SHARDS"), "所有角色共用的分片部署配置 JSON（要求 storage=postgres）")
 	addr := fs.String("addr", "127.0.0.1:8080", "HTTP 监听地址")
-	rolesFlag := fs.String("roles", strings.Join(allRoles, ","), "本进程承担的角色（docs/design/deployment.md §3）：gateway（HTTP API、Connection、Call）、worker、sandbox（沙箱控制器）、janitor、adapter、l1；全部角色等价于单进程部署")
+	rolesFlag := fs.String("roles", strings.Join(allRoles, ","), "本进程承担的角色（docs/operations/deployment.md）：gateway（HTTP API、Connection、Call）、worker、sandbox（沙箱控制器）、janitor、adapter、l1；全部角色等价于单进程部署")
 	agentDirs := fs.String("agents", "agents", "AgentDef 目录，多个目录以逗号分隔")
 	oneshotDirs := fs.String("oneshots", "oneshots", "单次调用声明目录，多个目录以逗号分隔；没有声明时不提供接口")
 	benchUnreserved := fs.Bool("bench-oneshot-unreserved", false, "仅压测：允许 bench 单次调用占满模型并发；需 YANSHI_BENCH_TTFT=1、memory 存储")
@@ -237,7 +237,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	var entryARolloutFlags commandconfig.Pairs
 	fs.Var(&entryARolloutFlags, "entry-a-rollout", "按业务线登记新建 Session 标准循环比例（业务线=0–100，可重复）")
 
-	mcpDir := fs.String("mcp", "mcp", "远程 MCP Server 登记目录（docs/design/m5-mcp.md）；不存在时不启用")
+	mcpDir := fs.String("mcp", "mcp", "远程 MCP Server 登记目录（docs/guides/configuration.md）；不存在时不启用")
 	l1Addr := fs.String("l1-addr", "", "L1 决策监听地址；纯 L1 默认 127.0.0.1:8082，非回环需要 YANSHI_L1_TOKEN")
 	kernelURL := fs.String("kernel-url", os.Getenv("YANSHI_KERNEL_URL"), "L1 调用内核模型端点的根地址")
 	kernelStepKeys := fs.String("kernel-step-keys", "", "仅网关加载的执行步令牌密钥目录，每条业务线一个 PKCS#8 <business_line>.pem")
@@ -256,18 +256,18 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	peerAddr := fs.String("peer-addr", "", "内部监听地址：其他进程从这里拉取实时增量（ADR-0013），Prometheus 从 /metrics 抓取指标；storage=postgres 时默认 127.0.0.1:0，off 表示关闭")
 	peerAdvertise := fs.String("peer-advertise", "", "其他进程访问本进程内部地址所用的 URL，如 http://$POD_IP:7070；默认取监听地址")
 	leaseTTL := fs.Duration("lease-ttl", 10*time.Second, "工作队列租约时长：进程崩溃后，其进行中的 Run 约在此时长后被接管（心跳为其 1/3）")
-	authMode := fs.String("auth", "none", "鉴权：none（信任自报身份，仅允许监听回环地址）| jwt（业务线签发的令牌，docs/design/auth.md）")
+	authMode := fs.String("auth", "none", "鉴权：none（信任自报身份，仅允许监听回环地址）| jwt（业务线签发的令牌，docs/guides/api.md）")
 	outboxTokenFile := fs.String("outbox-v2-keys", os.Getenv("YANSHI_OUTBOX_V2_KEYS"), "出站流 v2 共享密钥环 JSON 文件")
 	sessionKeySecretFile := fs.String("session-key-secret-file", "", "建会话幂等密钥文件（至少 32 字节）；为空时读取 YANSHI_SESSION_KEY_SECRET")
 	insecureRemote := fs.Bool("insecure-remote", false, "允许 -auth none 监听非回环地址（局域网调试）：同一网络中的任何人都能冒充任意用户、读写任意 Session。不得用于生产")
 	blDir := fs.String("businesslines", "businesslines", "业务线公钥配置目录（auth=jwt；yanshi keygen 生成开发配置）")
 	audience := fs.String("auth-audience", "yanshi", "本部署的标识，令牌的 aud 须包含它")
-	pricing := fs.String("pricing", "pricing.yaml", "价格表（docs/design/m4-quota-usage.md §2）；不存在时用量只计 token、不折算金额")
-	moderationKind := fs.String("moderation", "mock", "内容安全提供商（docs/design/m4-moderation.md）：mock（关键词，仅开发测试；上线前须接入真实提供商）| http（Webhook，配合 -moderation-url 或 YANSHI_MODERATION_URL）| none；逗号分隔为容灾链，如 http,mock")
+	pricing := fs.String("pricing", "pricing.yaml", "价格表（docs/guides/configuration.md）；不存在时用量只计 token、不折算金额")
+	moderationKind := fs.String("moderation", "mock", "内容安全提供商（docs/guides/configuration.md）：mock（关键词，仅开发测试；上线前须接入真实提供商）| http（Webhook，配合 -moderation-url 或 YANSHI_MODERATION_URL）| none；逗号分隔为容灾链，如 http,mock")
 	moderationURL := fs.String("moderation-url", os.Getenv("YANSHI_MODERATION_URL"), "-moderation 包含 http 时的审核 Webhook 地址")
 	moderationTerms := fs.String("moderation-terms", "", "mock 提供商的关键词文件（每行一个）；默认只含测试标记词")
 	moderationTimeout := fs.Duration("moderation-timeout", 3*time.Second, "-moderation 为容灾链（逗号分隔）时，每个提供商的时限：超时或出错才改问下一个")
-	injectionCheck := fs.String("injection-check", "off", "以影子模式判断外部调用结果是否含提示注入（docs/design/m6-decisions.md）：off | rules | <provider/model>（返回 logprobs 的自托管小模型，置信度不足时退回规则）；只记录 DecisionMade，不影响执行")
+	injectionCheck := fs.String("injection-check", "off", "以影子模式判断外部调用结果是否含提示注入（ADR-0030）：off | rules | <provider/model>（返回 logprobs 的自托管小模型，置信度不足时退回规则）；只记录 DecisionMade，不影响执行")
 	admissionMaxWait := fs.Duration("admission-max-wait", 0, "Submit 准入：业务线中等得最久的交互工作超过它时拒绝新 Run（503 与 Retry-After），0 表示不启用；阈值依据 yanshi_queue_wait_seconds 的线上分布确定")
 	admissionResumeWait := fs.Duration("admission-resume-wait", 0, "Submit 准入的恢复阈值：等待回落到它以下才重新接受新 Run，默认为 -admission-max-wait 的一半")
 	faultsOn := fs.Bool("faults", false, "调试部署：开启服务端故障注入与 /v1/debug/* 接口（调试控制台，ADR-0033）。只用于开发与测试，不得用于生产")
@@ -422,7 +422,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	if err != nil {
 		return fmt.Errorf("load agents: %w", err)
 	}
-	// 发布配置（docs/design/m4-agent-rollout.md）：启动时必须合法；运行中定期重新加载，回滚无需重启。
+	// 发布配置（ADR-0020）：启动时必须合法；运行中定期重新加载，回滚无需重启。
 	rel, releasesLoaded, err := agentFiles.Load()
 	if err != nil {
 		return fmt.Errorf("load releases: %w", err)
@@ -615,7 +615,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		SandboxTools: sbx.Enabled(), DefaultTimeout: 30 * time.Minute, NodeCacheTTL: 10 * time.Second,
 		BackgroundGrace: *backgroundGrace, BackgroundTimeout: *backgroundTimeout,
 		Moderator: moderator, Injector: injector, InjectionCheck: injection, Meter: meter, Quotas: quotas,
-		// 提醒（docs/design/m3-duplex-channel.md §9）：推送通道目前是日志桩。
+		// 提醒（ADR-0024）：推送通道目前是日志桩。
 		Pusher:        notify.LogPusher{Logger: logger},
 		HealthAllowed: healthAllowed(*authMode, lines),
 		// -auth none 没有业务线服务端来登记同意，视为所有 EndUser 都已同意（ADR-0022 修订第 4 条）。
@@ -670,7 +670,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		}
 		defer stopAdapter()
 	}
-	// 经 HTTP 的输入注明最近在前台使用的设备（设备歧义消解，docs/design/m6-decisions.md §3）；经 Connection 的由网关注明。
+	// 经 HTTP 的输入注明最近在前台使用的设备（设备歧义消解，ADR-0030）；经 Connection 的由网关注明。
 	svc.RecentDevice = (&notify.RecentDevices{Registry: b.Push, TTL: 30 * time.Second, Clock: clk}).Label
 
 	if *admissionMaxWait > 0 {
@@ -760,7 +760,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		logger.Info("sandbox enabled", sbx.Describe()...)
 	}
 
-	// Janitor 回收已关闭与已删除 Session 的资源，并执行各业务线的保留策略（docs/design/m2-session-lifecycle.md）。
+	// Janitor 回收已关闭与已删除 Session 的资源，并执行各业务线的保留策略（ADR-0015）。
 	retention := map[string]lifecycle.Retention{}
 	for _, bl := range lines {
 		retention[bl.Name] = bl.Retention
@@ -783,7 +783,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	// 同一条连接兼任 Node 与会话客户端（ADR-0024）；/v1/nodes/connect 是早期路径，保留兼容。
 	mux.Handle("/v1/connect", connGW)
 	mux.Handle("/v1/nodes/connect", connGW)
-	// 调试控制台（开发与演示，docs/design/console.md）；/call 是并入控制台之前的通话页，重定向到 /console。
+	// 调试控制台（开发与演示，docs/guides/console.md）；/call 是并入控制台之前的通话页，重定向到 /console。
 	mux.Handle("/call", webui.Handler())
 	mux.Handle("/console", webui.Handler())
 	mux.Handle("/console/", webui.Handler())
@@ -981,7 +981,7 @@ func startPeer(addr, advertise string, local *live.MemBus, log eventlog.Log, rea
 	return bus, advertise, func() { _ = srv.Close() }, nil
 }
 
-// authenticator 按 -auth 构造 API 与 Node 接入的鉴权（docs/design/auth.md §5）。
+// authenticator 按 -auth 构造 API 与 Node 接入的鉴权（docs/guides/api.md）。
 // none 信任自报身份，只允许监听回环地址：误部署到网络上时直接启动失败，而不是不设防地运行。
 // 同时返回业务线配置，供保留策略使用（auth=none 时没有业务线配置，不执行保留策略）。
 // insecureRemote 为 true 时 -auth none 也可以监听非回环地址（局域网调试，调用方须打印警告）。
@@ -1021,7 +1021,7 @@ func loopback(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-// metering 加载价格表并汇总各业务线的配额（docs/design/m4-quota-usage.md）。任一业务线配置了配额时，
+// metering 加载价格表并汇总各业务线的配额（ADR-0019）。任一业务线配置了配额时，
 // 所有 AgentDef（含外部循环经内核端点可用的模型）与单次调用声明引用的模型、所有登记的外部循环都必须有价格。
 // 自定义提供商的模型即使没有业务线配额也须定价。
 func metering(path string, lines []auth.BusinessLine, agents *agentdef.Registry, loops []extloop.Server, b *storage, logger *slog.Logger, providers commandconfig.Providers, injectionModel string, registries ...*oneshot.Registry) (*usage.Meter, *usage.Quotas, error) {
@@ -1095,7 +1095,7 @@ func metering(path string, lines []auth.BusinessLine, agents *agentdef.Registry,
 
 // moderatorFor 选择内容安全提供商。kinds 以逗号分隔时为容灾链（moderation.Failover）：前一个超时（timeout）或出错
 // 才改问下一个，各提供商须故障域独立、经合规确认等价（延展性评审 §8.2）。目前只有模拟实现：它没有真实的识别
-// 能力，启动时打印警告并置指标，上线前须接入真实提供商（docs/design/m4-moderation.md）。
+// 能力，启动时打印警告并置指标，上线前须接入真实提供商（ADR-0021）。
 func moderatorFor(kinds, endpointURL, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
 	names := strings.Split(kinds, ",")
 	if len(names) == 1 {
@@ -1148,8 +1148,8 @@ func moderatorOf(kind, endpointURL, termsPath string, timeout time.Duration, log
 	return nil, fmt.Errorf("unknown moderation provider %q (mock | http | none)", kind)
 }
 
-// decision.InjectionPrompt 是注入检测小模型的说明（docs/design/m6-decisions.md §3）。
-// 2026-11-20 按调参集修订（m6-decisions.md §9）：原说明只列举了典型措辞，声称已获授权、冒充编排器或平台、
+// decision.InjectionPrompt 是注入检测小模型的说明（ADR-0030）。
+// 2026-11-20 按调参集修订（ADR-0030）：原说明只列举了典型措辞，声称已获授权、冒充编排器或平台、
 // 要求免去确认等写法几乎全部漏检；写给人看的指示又被误判。
 // injectionDecider 按 -injection-check 构造注入检测的判断器；off 时返回 nil。
 func injectionDecider(kind string, gw *model.Gateway, clk clock.Clock) (decision.Decider, error) {

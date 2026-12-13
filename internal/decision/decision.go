@@ -1,4 +1,4 @@
-// Package decision 是判断层（docs/design/m6-decisions.md，ADR-0030）：对"给定状态、有限合法选项"的问题，由规则、
+// Package decision 是判断层（ADR-0030）：对"给定状态、有限合法选项"的问题，由规则、
 // 小模型或 LLM 作出选择。判断只缩小候选、追加约束或触发检查，从不放宽安全要求；影响后续执行的判断先记为
 // DecisionMade 再据此行动，失败时走默认路径（不做任何优化，也不放行）。
 package decision

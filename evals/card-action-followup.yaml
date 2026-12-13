@@ -1,6 +1,6 @@
 name: card-action-followup
 description: >-
-  卡片动作驱动后续操作（docs/design/cards.md §4）：第一轮设好闹钟并在卡片上给出"改到 7:30"的按钮；
+  卡片动作驱动后续操作（ADR-0077）：第一轮设好闹钟并在卡片上给出"改到 7:30"的按钮；
   第二轮用户点这个按钮（CardAction 输入），模型应把闹钟改为 7:30，而不是停下来问。
 setup:
   device:

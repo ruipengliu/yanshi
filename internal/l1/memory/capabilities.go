@@ -29,7 +29,7 @@ func categoryHelp() (enum, help string) {
 // relatedLimit 是 memory_save 写入后列出的同类别已有记忆的条数。
 const relatedLimit = 5
 
-// Capabilities 返回 Agent 读写 Memory 的进程内能力（docs/design/m4-memory-grant.md §3）。
+// Capabilities 返回 Agent 读写 Memory 的进程内能力（ADR-0016）。
 // 三者都是幂等的：memory_save 的 Memory ID 由调用 ID 派生，重复执行不会写入两条。
 func Capabilities(s *Service) []capability.Capability {
 	enum, help := categoryHelp()

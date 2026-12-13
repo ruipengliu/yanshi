@@ -11,7 +11,7 @@ import (
 
 // SessionData 是除日志、快照与索引之外存放 Session 数据的全部地方（ADR-0015），按 Janitor 清除的顺序：先撤回待投递的
 // 调用、移出工作队列，使之后不再有人写入，再清除其余数据。新增一处存放 Session 数据的地方时在这里登记，写入入口
-// 经 lifecycle.Recheck 复查删除记录，并在 internal/sim 的删除不变量中检查（docs/design/m2-session-lifecycle.md）。
+// 经 lifecycle.Recheck 复查删除记录，并在 internal/sim 的删除不变量中检查（ADR-0015）。
 // 快照在日志删除前后由 Janitor 另行删除，这里同样登记，使第二遍清扫兜住删除期间写入的快照。
 func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Service) []lifecycle.Holder {
 	holders := []lifecycle.Holder{
@@ -38,7 +38,7 @@ func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Se
 		{Name: "input_acceptances", DeleteSession: s.InputAcceptances.DeleteSession},
 		{Name: "interactions", DeleteSession: s.Interactions.DeleteSession},
 		{Name: "summaries", DeleteSession: s.Summaries.DeleteSession},
-		// retention 与 erasure 保留既有 Memory；迟到写入仍由 Recheck 撤回（ADR-0052，docs/design/m4-memory-grant.md §7）。
+		// retention 与 erasure 保留既有 Memory；迟到写入仍由 Recheck 撤回（ADR-0052，ADR-0016）。
 		{Name: "memories", DeleteSession: s.Memories.DeleteSession, DeleteSessionForEndUser: s.Memories.DeleteSessionForEndUser, KeepOnRetention: true},
 		{Name: "presence", DeleteSession: s.Presence.DeleteSession},
 		{Name: "artifacts", DeleteSession: artifacts.DeleteSession},

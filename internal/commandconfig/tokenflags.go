@@ -12,7 +12,7 @@ import (
 )
 
 // TokenFlags 为 chat 与 node 提供令牌：-token 使用固定令牌；-key 用业务线私钥自行签发，
-// 即在开发时扮演业务线服务端（docs/design/auth.md §5）。都不给时不带令牌（serve -auth none）。
+// 即在开发时扮演业务线服务端（docs/guides/api.md）。都不给时不带令牌（serve -auth none）。
 type TokenFlags struct {
 	token, key, audience *string
 	ttl                  *time.Duration

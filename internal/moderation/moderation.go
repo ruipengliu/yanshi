@@ -1,4 +1,4 @@
-// Package moderation 对用户输入与模型输出做内容安全检查（docs/design/m4-moderation.md，ADR-0021）。
+// Package moderation 对用户输入与模型输出做内容安全检查（ADR-0021）。
 //
 // 检查点在写日志之前：违规内容不进入日志、不进入模型上下文、不展示给用户。提供商可替换；
 // 本阶段只有模拟实现 Mock，上线前须接入真实提供商。
@@ -92,7 +92,7 @@ func Check(ctx context.Context, m Moderator, req Request) (Verdict, error) {
 var MockTerms = []string{"【违规测试】", "[moderation-test]"}
 
 // Mock 是模拟提供商：文本包含任一关键词即拦截，标签为 "mock"。它没有真实的识别能力，只用于开发与测试；
-// 上线前须替换为真实提供商（docs/design/m4-moderation.md）。
+// 上线前须替换为真实提供商（ADR-0021）。
 type Mock struct {
 	Terms []string
 }

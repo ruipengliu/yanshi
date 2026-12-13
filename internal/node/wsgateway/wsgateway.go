@@ -194,7 +194,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	errc := make(chan error, 4)
 	if !nc.Expires.IsZero() {
-		// 令牌到期即断开，SDK 取新令牌重连（docs/design/auth.md §4）。
+		// 令牌到期即断开，SDK 取新令牌重连（docs/guides/api.md）。
 		t := time.NewTimer(time.Until(nc.Expires))
 		defer t.Stop()
 		go func() {

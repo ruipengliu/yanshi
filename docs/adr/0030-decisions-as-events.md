@@ -6,7 +6,7 @@ status: accepted
 
 > **方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：“风控与判断只收紧不放宽”的原则继续有效；按新架构，(1) “暴露哪些工具”“Call 是否派生 Run”“交付一致性”等策略类判断归 **L1/L2**，不再沉入 L0 `session.Reduce`；(2) 防注入安全主防线改为 L0 确定性机制（来源分离、保守 `data_labels` 传播、参数绑定审批与全出口绑定），概率小模型检测器仅作额外收紧的辅助手段且故障不得削弱 Fail-closed 安全底线。
 
-harness 中"给定状态、有限选项"的判断（暴露哪些工具、调用结果是否含注入、是否追加审批、Call 中这句话是否要派生 Run）将逐步由规则与自托管小模型承担（[判断设计](../design/m6-decisions.md)）。这类判断与模型调用一样不确定、可能失败，而 Worker.Step 要求可重放、`internal/sim` 要求可注入故障，安全默认要求外部输入不能提升权限。
+harness 中"给定状态、有限选项"的判断（暴露哪些工具、调用结果是否含注入、是否追加审批、Call 中这句话是否要派生 Run）将逐步由规则与自托管小模型承担。这类判断与模型调用一样不确定、可能失败，而 Worker.Step 要求可重放、`internal/sim` 要求可注入故障，安全默认要求外部输入不能提升权限。
 
 ## 决定
 
@@ -30,7 +30,7 @@ harness 中"给定状态、有限选项"的判断（暴露哪些工具、调用�
 
 ## 现状（2026-11-20）
 
-调用结果的注入判断在留出集上未达到改为阻断的判据（[判断设计](../design/m6-decisions.md) §9），保持影子模式；残留风险已在[当时的上线检查清单](https://github.com/ruipengliu/yanshi/blob/75206ff45abe1d9a51cfdc3ae01b094fe4a89ee8/docs/launch-checklist.md)中书面接受。
+调用结果的注入判断在留出集上未达到改为阻断的判据（[离线评估](../guides/evaluation.md#注入判断的离线评估)），保持影子模式；残留风险已在[当时的上线检查清单](https://github.com/ruipengliu/yanshi/blob/75206ff45abe1d9a51cfdc3ae01b094fe4a89ee8/docs/launch-checklist.md)中书面接受。
 
 ## 重审条件
 

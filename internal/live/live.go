@@ -287,7 +287,7 @@ func (Discard) Subscribe(string) (<-chan Delta, func()) {
 }
 
 // Follower 是 Bus 的可选接口：由订阅方告知当前产生增量的执行进程（AttemptStarted.live_endpoint），
-// Bus 不必自己再读一遍日志（docs/design/m2-scale-test.md §6）。endpoint 为空表示当前没有执行中的 Attempt。
+// Bus 不必自己再读一遍日志（docs/operations/benchmarks.md）。endpoint 为空表示当前没有执行中的 Attempt。
 type Follower interface {
 	SubscribeFollowing(sessionID string) (deltas <-chan Delta, follow func(endpoint string), cancel func())
 }

@@ -113,7 +113,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 
 	ctx := r.Context()
-	// 令牌到期时断开，客户端带新令牌与 Last-Event-ID 重连（docs/design/auth.md §4）。
+	// 令牌到期时断开，客户端带新令牌与 Last-Event-ID 重连（docs/guides/api.md）。
 	if exp := principal(r).Expires; !exp.IsZero() {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(ctx, exp)

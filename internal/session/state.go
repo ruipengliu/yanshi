@@ -1,6 +1,6 @@
 // Package session 把 Session 的 Event 日志投影为状态。
 //
-// 投影是纯函数，并在投影过程中校验 docs/design/m0-core-primitives.md 中定义的不变量：
+// 投影是纯函数，并在投影过程中校验 ADR-0004 中定义的不变量：
 // 任何违反状态机的事件都会使 Apply 返回错误。写入方在追加前用它校验，
 // 模拟测试用它检查日志始终合法。
 package session
@@ -50,7 +50,7 @@ type State struct {
 	callIDs    map[string]bool
 	// Inputs 是最近 MaxRecentInputs 条带 ID 的输入（旧的在前），用于诊断。提交去重由持久索引负责。
 	Inputs []InputRef
-	// ActiveCall 是进行中的 Call（语音通话，docs/design/m3-call.md），没有时为 nil。
+	// ActiveCall 是进行中的 Call（语音通话，ADR-0076），没有时为 nil。
 	ActiveCall *ActiveCall
 	// Delegated 是委托派生的子 Session 中，委托的任务（输入 ID 为 DelegatedInputID）所在的 Run；不是子 Session 或任务
 	// 尚未提交时为空。写回、撤回与重复派发都靠它找到委托 Run。

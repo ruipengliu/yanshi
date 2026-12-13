@@ -1,4 +1,4 @@
-// Package metrics 定义 yanshi 的 Prometheus 指标（docs/design/m2-scale-test.md §3）。
+// Package metrics 定义 yanshi 的 Prometheus 指标（docs/operations/benchmarks.md）。
 //
 // 指标只是旁路观测，不参与任何决策，因此可以在 Worker.Step 的同步路径上直接累加，
 // 不影响确定性模拟测试。
@@ -103,7 +103,7 @@ var (
 	QueuePromoted       = counter("queue_promoted_total", "从到期表移回工作队列的项数。")
 	QueueClaims         = counter("queue_claims_total", "Worker 认领工作队列的结果；result = ok | empty | error。", "result")
 	QueueWait           = histogram("queue_wait_seconds", "工作在被认领之前已可认领多久（排队等待）；priority = interactive | resumed | background。", runDuration, "queue", "priority")
-	Decisions           = counter("decisions_total", "判断（docs/design/m6-decisions.md）；outcome 为选中的选项，或 error（判断不可用，走默认路径）。", "kind", "outcome")
+	Decisions           = counter("decisions_total", "判断（ADR-0030）；outcome 为选中的选项，或 error（判断不可用，走默认路径）。", "kind", "outcome")
 	DecisionDuration    = histogram("decision_duration_seconds", "一次判断的耗时。", latency, "kind")
 	AdmissionRejections = counter("admission_rejections_total", "因交互工作积压过高而拒绝的新 Run（Submit 准入）。", "business_line")
 	QueueReady          = gaugeVec("queue_ready", "可认领而尚未被认领的工作数（积压），由 Janitor 所在进程定期统计。", "queue", "business_line", "priority")
@@ -117,7 +117,7 @@ var (
 	NodesConnected      = gauge("nodes_connected", "本进程网关上已接入的 Node 连接数。")
 	HandshakesRejected  = counter("handshakes_rejected_total", "因同时进行的接入握手过多而以 503 拒绝的连接（网关重启后的重连风暴）。")
 	LivePeerStreams     = gauge("live_peer_streams", "本进程向其他进程拉取实时增量的连接数。")
-	// 业务线名不是个人数据，可以作为标签（docs/design/m4-quota-usage.md §5）。
+	// 业务线名不是个人数据，可以作为标签（ADR-0019）。
 	UsageCost           = counter("usage_cost_micros_total", "记录的用量金额（微元）；kind = model | sandbox | call。", "business_line", "kind")
 	UsageRecordErrors   = counter("usage_record_errors_total", "写入用量失败的次数（少计）。")
 	ModerationChecks    = counter("moderation_checks_total", "内容安全检查；stage = input | output，result = allow | block | error。", "stage", "result")
@@ -128,7 +128,7 @@ var (
 	ReleaseReloadErrors = counter("release_reload_errors_total", "发布配置重新加载被拒绝（校验失败，保留原配置）的次数。")
 	QuotaUnknownTier    = counter("quota_unknown_tier_total", "档位配置已移除而回落默认额度的次数。")
 	QuotaRejections     = counter("quota_rejections_total", "因配额拒绝或挂起；scope = end_user | business_line，where = submit | run | call | speech | oneshot | loop_endpoint。", "scope", "where")
-	// Call（docs/design/m3-call.md）
+	// Call（ADR-0076）
 	CallsActive            = gauge("calls_active", "本进程正在中转的 Call。")
 	CallsEnded             = counter("calls_ended_total", "结束的 Call；reason 同 CallEnded.reason。", "reason")
 	CallAudioDropped       = counter("call_audio_dropped_frames_total", "上行音频积压超过上限而丢弃的帧（20 ms）。")

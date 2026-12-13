@@ -13,7 +13,7 @@ import (
 	"yanshi/internal/model"
 )
 
-// stampProvenance 补上评测本身不读的来源：当前提交与用到的提供商地址（m4-eval.md §4）。
+// stampProvenance 补上评测本身不读的来源：当前提交与用到的提供商地址（docs/guides/evaluation.md）。
 func stampProvenance(rep *eval.Report, providers commandconfig.Providers) {
 	if len(rep.Provenance) == 0 {
 		return
@@ -40,7 +40,7 @@ func stampProvenance(rep *eval.Report, providers commandconfig.Providers) {
 	}
 }
 
-// evalABCmd 是 make eval-ab 的两步（scripts/eval-ab.sh，m4-eval.md §4）：
+// evalABCmd 是 make eval-ab 的两步（scripts/eval-ab.sh，docs/guides/evaluation.md）：
 //
 //	yanshi-eval eval-ab -print-base <基线文件>...                       打印基线记录的提交（默认的对照提交）
 //	yanshi-eval eval-ab -base <目录> -current <目录> [-base-commit <提交>]  把当前的回归按对照提交的结果归类

@@ -1,5 +1,5 @@
 // Package feed 是一个 Session 对外的事件流：从日志续传的已提交事件，加上实时增量。
-// HTTP 的 SSE 与 Connection 上的订阅（docs/design/m3-duplex-channel.md）共用它，二者语义一致。
+// HTTP 的 SSE 与 Connection 上的订阅（ADR-0024）共用它，二者语义一致。
 package feed
 
 import (

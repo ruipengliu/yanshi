@@ -25,7 +25,7 @@ spec:
             httpGet: {path: /healthz, port: peer}
             periodSeconds: 10
           readinessProbe:
-            # 数据库可达、LISTEN 连接已建立、迁移已全部应用（docs/design/deployment.md §6）。
+            # 数据库可达、LISTEN 连接已建立、迁移已全部应用（docs/operations/deployment.md）。
             httpGet: {path: /readyz, port: peer}
             periodSeconds: 5
           volumeMounts:

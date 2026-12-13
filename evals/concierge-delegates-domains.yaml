@@ -1,6 +1,6 @@
 name: concierge-delegates-domains
 description: >-
-  多 Agent 编排（docs/design/m5-multi-agent.md、console.md §8）：总管把涉及两个领域的请求分别委托给日程管家与出行助手，
+  多 Agent 编排（ADR-0031、docs/guides/console.md）：总管把涉及两个领域的请求分别委托给日程管家与出行助手，
   它们在各自的设备上完成（手机闹钟、车机导航），总管汇总成卡片。
 agent: concierge
 setup:

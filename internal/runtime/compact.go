@@ -16,7 +16,7 @@ import (
 	"yanshi/internal/session"
 )
 
-// Compactor 生成压缩摘要。何时压缩、截断在哪里、如何提交由运行时负责（docs/design/m2-long-runs.md §3–4）；
+// Compactor 生成压缩摘要。何时压缩、截断在哪里、如何提交由运行时负责（ADR-0012）；
 // Compactor 只决定摘要怎么写，可按业务替换。
 type Compactor interface {
 	Summarize(ctx context.Context, in SummaryInput) (*model.Response, error)

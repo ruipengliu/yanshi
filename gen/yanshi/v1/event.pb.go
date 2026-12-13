@@ -2908,7 +2908,7 @@ func (x *StreamToolSettled) GetDisposition() StreamToolDisposition {
 	return StreamToolDisposition_STREAM_TOOL_DISPOSITION_UNSPECIFIED
 }
 
-// DecisionMade 记录一次判断（docs/design/m6-decisions.md，ADR-0030）：对"给定状态、有限选项"的问题由规则、小模型或
+// DecisionMade 记录一次判断（ADR-0030）：对"给定状态、有限选项"的问题由规则、小模型或
 // LLM 作出的选择。先写日志再据此行动，重放时读日志而不重新判断。不含被判断的原文（ADR-0015）。
 type DecisionMade struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -3176,7 +3176,7 @@ type ContentBlock_BackgroundResult struct {
 }
 
 type ContentBlock_Capture struct {
-	// capture 只出现在 attested 结果中（由平台渲染写入，docs/design/captures.md §12）：说话人是结构化字段，
+	// capture 只出现在 attested 结果中（由平台渲染写入，ADR-0052）：说话人是结构化字段，
 	// Memory 写入闸门与注入判断据此区分佩戴者与他人的话，不解析给模型看的文本。
 	Capture *CaptureSegment `protobuf:"bytes,7,opt,name=capture,proto3,oneof"`
 }
@@ -3195,7 +3195,7 @@ func (*ContentBlock_BackgroundResult) isContentBlock_Kind() {}
 
 func (*ContentBlock_Capture) isContentBlock_Kind() {}
 
-// BackgroundResult 是一个后台调用的了结（docs/design/m1-device-nodes.md §3，ADR-0035）：设备上线后返回的结果，或到截止时间
+// BackgroundResult 是一个后台调用的了结（ADR-0002，ADR-0035）：设备上线后返回的结果，或到截止时间
 // 设备仍未返回。它作为一条输入送达：Session 有活跃 Run 时并入它（Steered），否则开启新 Run（RunRequested），由模型向用户
 // 报告。只由平台写入（网关写设备结果，Worker 写到期），用户提交的输入中带它会被拒绝；内容是设备返回的不可信数据。
 type BackgroundResult struct {
@@ -3278,7 +3278,7 @@ func (x *BackgroundResult) GetReason() string {
 }
 
 // Card 是 Agent 经内置工具 show_card 展示给用户的卡片：图文混排的内容，加上可点选的按钮、列表项与可填写的字段
-// （docs/design/cards.md，ADR-0032）。卡片随 show_card 的结果写入日志；同一 card_id 再次展示时替换前一版，
+// （ADR-0032）。卡片随 show_card 的结果写入日志；同一 card_id 再次展示时替换前一版，
 // 客户端只显示最新版。卡片不阻塞 Run：需要等用户选择才能继续时用 ask_user。
 type Card struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -4054,7 +4054,7 @@ func (x *CardAction) GetSeq() uint64 {
 	return 0
 }
 
-// UIContext 是用户提交输入时所在界面的上下文，由 HostApp 附在输入上（docs/design/m3-duplex-channel.md §8），
+// UIContext 是用户提交输入时所在界面的上下文，由 HostApp 附在输入上（ADR-0024），
 // 帮助模型理解"这个""这里"指什么。内容可能来自第三方（正在看的网页、别人发来的消息），按不可信数据对待。
 // 每条输入至多一个；各字段有长度上限（service.MaxUIContext*）。
 type UIContext struct {
@@ -4068,7 +4068,7 @@ type UIContext struct {
 	// 界面上与输入相关的可见内容，由 HostApp 摘录。
 	Content string `protobuf:"bytes,4,opt,name=content,proto3" json:"content,omitempty"`
 	// 用户发这条输入时所在的设备（标签），由平台填写：经 Connection 提交时是这条连接的设备，否则是最近在前台使用的
-	// 设备。同一能力有多台设备可选时，模型据此消解歧义（docs/design/m6-decisions.md §3）。
+	// 设备。同一能力有多台设备可选时，模型据此消解歧义（ADR-0030）。
 	Device        string `protobuf:"bytes,5,opt,name=device,proto3" json:"device,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4184,7 +4184,7 @@ func (x *Text) GetText() string {
 }
 
 // Media 是非文本内容，以 uri 引用 Artifact（"artifact://<id>"）。data 只在发给模型的请求副本中填入（Worker 内联图片），
-// 不进日志：用户输入中带 data 或其他地址的 Media 被拒绝（docs/design/m2-artifacts.md）。
+// 不进日志：用户输入中带 data 或其他地址的 Media 被拒绝（ADR-0011）。
 type Media struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	MimeType string                 `protobuf:"bytes,1,opt,name=mime_type,json=mimeType,proto3" json:"mime_type,omitempty"`
@@ -4320,7 +4320,7 @@ type SessionCreated struct {
 	BusinessLine string                 `protobuf:"bytes,1,opt,name=business_line,json=businessLine,proto3" json:"business_line,omitempty"`
 	EndUser      string                 `protobuf:"bytes,2,opt,name=end_user,json=endUser,proto3" json:"end_user,omitempty"`
 	Agent        *AgentRef              `protobuf:"bytes,3,opt,name=agent,proto3" json:"agent,omitempty"`
-	// 非空表示这是委托派生的子 Session（docs/design/m5-multi-agent.md）：子 Run 的终态作为父调用的结果。
+	// 非空表示这是委托派生的子 Session（ADR-0031）：子 Run 的终态作为父调用的结果。
 	Parent *ParentRef `protobuf:"bytes,4,opt,name=parent,proto3" json:"parent,omitempty"`
 	// 原文副本的绝对删除期限；委托派生的子 Session 同寿（ADR-0052）。
 	DeleteAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=delete_at,json=deleteAt,proto3" json:"delete_at,omitempty"`
@@ -4482,7 +4482,7 @@ func (x *ParentRef) GetAncestors() []*AgentRef {
 }
 
 // AgentSwitched 把 Session 当前使用的 AgentDef 换成同名的另一个版本，只发生在两个 Run 之间
-// （docs/design/m4-agent-rollout.md §4，ADR-0020）。reason 如 "withdrawn"。
+// （ADR-0020）。reason 如 "withdrawn"。
 type AgentSwitched struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	From          *AgentRef              `protobuf:"bytes,1,opt,name=from,proto3" json:"from,omitempty"`
@@ -4543,7 +4543,7 @@ func (x *AgentSwitched) GetReason() string {
 	return ""
 }
 
-// ContentModerated 记录一轮模型输出被内容安全拦截（docs/design/m4-moderation.md，ADR-0021）。
+// ContentModerated 记录一轮模型输出被内容安全拦截（ADR-0021）。
 // 不含原文：与它同批提交的 AssistantMessage 是替换后的拒答文本，且没有调用。
 type ContentModerated struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -4619,9 +4619,9 @@ type RunRequested struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	RunId string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
 	Input []*ContentBlock        `protobuf:"bytes,2,rep,name=input,proto3" json:"input,omitempty"`
-	// 客户端为这条输入生成的 ID（可为空）：同一 ID 的重复提交返回首次的结果而不再写入（docs/design/m3-duplex-channel.md §5）。
+	// 客户端为这条输入生成的 ID（可为空）：同一 ID 的重复提交返回首次的结果而不再写入（ADR-0077）。
 	InputId string `protobuf:"bytes,3,opt,name=input_id,json=inputId,proto3" json:"input_id,omitempty"`
-	// 非空表示输入由该 Call 中的语音模型派生（run_task，docs/design/m3-call.md §5）：结果会被朗读。
+	// 非空表示输入由该 Call 中的语音模型派生（run_task，ADR-0027）：结果会被朗读。
 	FromCall string `protobuf:"bytes,4,opt,name=from_call,json=fromCall,proto3" json:"from_call,omitempty"`
 	// 仅由平台在同批 ScheduleFired 后写入。
 	Schedule *ScheduleMark `protobuf:"bytes,5,opt,name=schedule,proto3" json:"schedule,omitempty"`
@@ -4708,7 +4708,7 @@ type Steered struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	RunId string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
 	Input []*ContentBlock        `protobuf:"bytes,2,rep,name=input,proto3" json:"input,omitempty"`
-	// 客户端为这条输入生成的 ID（可为空）：同一 ID 的重复提交返回首次的结果而不再写入（docs/design/m3-duplex-channel.md §5）。
+	// 客户端为这条输入生成的 ID（可为空）：同一 ID 的重复提交返回首次的结果而不再写入（ADR-0077）。
 	InputId string `protobuf:"bytes,3,opt,name=input_id,json=inputId,proto3" json:"input_id,omitempty"`
 	// 同 RunRequested.from_call。
 	FromCall      string `protobuf:"bytes,4,opt,name=from_call,json=fromCall,proto3" json:"from_call,omitempty"`
@@ -5321,7 +5321,7 @@ type ToolResult struct {
 	// 非空表示这条回答由该 Call 中的语音模型转述（run_task 恰好回答了提问）：不是用户的原话（Memory 写入闸门）。
 	FromCall string `protobuf:"bytes,7,opt,name=from_call,json=fromCall,proto3" json:"from_call,omitempty"`
 	// 用户等回答时在卡片上点了动作、这条回答由它而来时，是平台核对、规范化后的动作（与 RunRequested、Steered 输入中的
-	// 相同，见 docs/design/cards.md §4）。客户端据此把该动作显示为已选：这条输入没有写成 RunRequested 或 Steered，
+	// 相同，见 ADR-0077）。客户端据此把该动作显示为已选：这条输入没有写成 RunRequested 或 Steered，
 	// 只看输入的话各设备都看不到它已执行，再点却得到 duplicate。只由平台写入，模型看不到这个字段（它看的是 content）。
 	//
 	// Deprecated: Marked as deprecated in yanshi/v1/event.proto.
@@ -5733,7 +5733,7 @@ type RunSuspended struct {
 	RunId   string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
 	Attempt uint32                 `protobuf:"varint,2,opt,name=attempt,proto3" json:"attempt,omitempty"`
 	// reason 为空表示等待审批或设备结果（由挂起的调用可知）；"end_user_quota" / "business_line_quota"
-	// 表示配额用尽（docs/design/m4-quota-usage.md §3），until 为配额重置时间；"handoff" 表示移交给其他 Worker
+	// 表示配额用尽（ADR-0019），until 为配额重置时间；"handoff" 表示移交给其他 Worker
 	// （交互 Worker 移交长任务、优雅停机，ADR-0029），立即可恢复；"moderation_unavailable" 表示输出审核不可用，
 	// 回复未写入日志，until 到期后重新生成并送检（ADR-0054）。
 	Reason        string                 `protobuf:"bytes,3,opt,name=reason,proto3" json:"reason,omitempty"`
@@ -6034,7 +6034,7 @@ func (x *ContextCompacted) GetUsage() *Usage {
 	return nil
 }
 
-// SessionClosed 是 Session 的终态：之后不再接收任何输入与 Run 事件（docs/design/m2-session-lifecycle.md §2）。
+// SessionClosed 是 Session 的终态：之后不再接收任何输入与 Run 事件（ADR-0074）。
 // 关闭不可逆；对话与工件仍可查看，沙箱工作区随之销毁。定时到点后只允许追加 reason=closed 的 ScheduleSkipped。
 type SessionClosed struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -6158,7 +6158,7 @@ type RecalledMemory struct {
 	BusinessLine string `protobuf:"bytes,2,opt,name=business_line,json=businessLine,proto3" json:"business_line,omitempty"`
 	Category     string `protobuf:"bytes,3,opt,name=category,proto3" json:"category,omitempty"`
 	Content      string `protobuf:"bytes,4,opt,name=content,proto3" json:"content,omitempty"`
-	// 记录日期（当地，YYYY-MM-DD）：召回文本注明它，模型据此判断新旧（docs/design/m4-memory-grant.md §11）。
+	// 记录日期（当地，YYYY-MM-DD）：召回文本注明它，模型据此判断新旧（ADR-0038）。
 	RecordedOn    string `protobuf:"bytes,5,opt,name=recorded_on,json=recordedOn,proto3" json:"recorded_on,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6229,7 +6229,7 @@ func (x *RecalledMemory) GetRecordedOn() string {
 	return ""
 }
 
-// CallStarted 表示 Session 中开始了一次 Call（全双工语音通话，docs/design/m3-call.md）。媒体流不进日志（ADR-0005），
+// CallStarted 表示 Session 中开始了一次 Call（全双工语音通话，ADR-0076）。媒体流不进日志（ADR-0005），
 // 只记录开始、双方每句话的转写与结束。一个 Session 同一时刻至多一个进行中的 Call。
 type CallStarted struct {
 	state protoimpl.MessageState `protogen:"open.v1"`

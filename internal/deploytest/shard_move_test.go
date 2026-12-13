@@ -21,7 +21,7 @@ import (
 	"yanshi/internal/shard"
 )
 
-// moveReport 是整片搬迁演练的结果（docs/design/deployment.md §10.5）。只含计时、计数、摘要与分片号，
+// moveReport 是整片搬迁演练的结果（docs/operations/deployment.md）。只含计时、计数、摘要与分片号，
 // 不含原始 EndUser、输入、DSN 或游标（ADR-0051 §5.4 的迁移制品）。
 type moveReport struct {
 	failoverReport

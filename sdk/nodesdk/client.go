@@ -28,7 +28,7 @@ type Config struct {
 	// NodeID 必须在设备上持久保存，跨重启不变。
 	NodeID string
 	// TokenSource 返回业务线签发的用户令牌，每次连接时调用；令牌到期时网关断开连接，
-	// SDK 重连并重新取令牌（docs/design/auth.md §4）。HostApp 通常向自己的业务线服务端换取。
+	// SDK 重连并重新取令牌（docs/guides/api.md）。HostApp 通常向自己的业务线服务端换取。
 	TokenSource TokenSource
 	// Token 是固定令牌，仅在 TokenSource 为空时使用（开发）。
 	Token        string

@@ -8,7 +8,7 @@ status: accepted（2026-11-29 方向修订：见 ADR-0073）
 
 > **架构方向修订（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：
 > - **继续有效**：无会话单次模型调用不建 Session/不写日志，但照常受 L0 计量、配额、内容安全与准入治理。
-> - **已修订（目标架构，新设计与后续演进以此为准）**：Prompt 模板、输出 JSON Schema 修复重试与灰度发布均归 **L1/L2**，L0 不再维护 `oneshots/*.yaml` 业务提示词注册表；无状态模型调用统一收口到 **L0 模型流网关**（一等标准设施，[内核与业务线架构](../design/kernel-business-architecture.md) §2、§7）。
+> - **已修订（目标架构，新设计与后续演进以此为准）**：Prompt 模板、输出 JSON Schema 修复重试与灰度发布均归 **L1/L2**，L0 不再维护 `oneshots/*.yaml` 业务提示词注册表；无状态模型调用统一收口到 **L0 模型流网关**（一等标准设施，[架构总纲](../architecture.md) §2）。
 > - **当前代码基线**：`oneshots/*.yaml` 与 `POST /v1/oneshots/{name}` 仍作为迁移前基线运行。
 >
 > **清理前只在一条业务线上验证过**。下一次业务接入时按重审条件复核。
@@ -16,8 +16,6 @@ status: accepted（2026-11-29 方向修订：见 ADR-0073）
 实况预览的简述、标题、纠错建议都是一次输入、一次输出的"模型函数"。用 Run 做，每次刷新都要建 Session、写十几条事件；业务侧直连模型提供商，又绕过了计量、配额、内容安全与换模型的评测（章程 G9、原则 10）。
 
 ## 决定
-
-（设计见 `docs/design/m7-kernel-primitives.md` §7）
 
 - `oneshots/*.yaml` 声明提示词、模型、可选的输出 JSON Schema 与工作类别，与 AgentDef 一样版本化、经发布配置灰度；本版只有生成一种（取嵌入向量的种类推迟，见上方修订）。
 - `POST /v1/oneshots/{name}`：输入为文字，业务线自己按说话人格式化（修订前还可以是一段旁听的引用范围）。

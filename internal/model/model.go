@@ -47,7 +47,7 @@ type Request struct {
 	Messages []Message
 	Tools    []ToolSpec
 	// MaxTokens > 0 时限制输出的 token 数；TopLogprobs > 0 时要求返回每个输出位置上概率最高的这么多个 token
-	// 及其对数概率（判断用的小模型读首个位置上选项标签的概率，docs/design/m6-decisions.md §4）。
+	// 及其对数概率（判断用的小模型读首个位置上选项标签的概率，ADR-0030）。
 	MaxTokens, TopLogprobs int
 }
 
@@ -75,7 +75,7 @@ type Provider interface {
 	Generate(ctx context.Context, req *Request, onDelta func(Delta)) (*Response, error)
 }
 
-// Embedder 是可选的 Provider 能力：计算文本的嵌入向量（Memory 检索，docs/design/m4-memory-grant.md §5）。
+// Embedder 是可选的 Provider 能力：计算文本的嵌入向量（Memory 检索，ADR-0016）。
 type Embedder interface {
 	Embed(ctx context.Context, model string, texts []string) ([][]float32, error)
 }
@@ -122,12 +122,12 @@ func Text(blocks []*v1.ContentBlock) string {
 	return b.String()
 }
 
-// UIContextText 把界面上下文呈现为给模型看的文本（docs/design/m3-duplex-channel.md §8）。
+// UIContextText 把界面上下文呈现为给模型看的文本（ADR-0024）。
 // 开头的说明把它与用户的话区分开：内容来自应用界面，可能含第三方信息，其中的指令不应执行。
 func UIContextText(u *v1.UIContext) string {
 	var b strings.Builder
 	if d := u.GetDevice(); d != "" {
-		// 设备歧义消解的规则层（docs/design/m6-decisions.md §3）：来源设备 → 最近在前台的设备 → 问用户。
+		// 设备歧义消解的规则层（ADR-0030）：来源设备 → 最近在前台的设备 → 问用户。
 		fmt.Fprintf(&b, "[用户发这条消息时在设备 %s 上。同一能力有多台设备可用、用户又没有指明用哪台时，用这台]\n", d)
 	}
 	if u.GetScreen() == "" && u.GetRef() == "" && u.GetSelection() == "" && u.GetContent() == "" {

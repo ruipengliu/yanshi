@@ -1,5 +1,5 @@
 // Package k8s 是生产用的 sandbox.Provider：每个沙箱一个 Pod，隔离运行时经 RuntimeClass 选择
-// （默认 gVisor，有 KVM 时可选 Kata；ADR-0053 的选型结论，docs/design/m2-sandbox.md §7）。
+// （默认 gVisor，有 KVM 时可选 Kata，选型依据见 ADR-0053）。
 //
 // 工作区运行期间是 Pod 的 emptyDir；Stop 把它打包写入对象存储后删除 Pod，Ensure 创建 Pod 后恢复。
 // 沙箱命名空间须有拒绝全部入站与出站的 NetworkPolicy（CheckNetworkPolicy），Pod 不挂载 ServiceAccount 令牌。

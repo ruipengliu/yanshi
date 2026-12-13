@@ -32,7 +32,7 @@ func nodeCmd(args []string) error {
 	bl := fs.String("business-line", "dev", "业务线")
 	state := fs.String("state", filepath.Join(userConfigDir(), "yanshi", "node"), "节点状态目录（node_id 与调用账本）")
 	var mcpServers multiFlag
-	fs.Var(&mcpServers, "mcp", "把本机 stdio 型 MCP Server 桥接为设备能力，格式 name=command，可重复（docs/design/m5-mcp.md §5）")
+	fs.Var(&mcpServers, "mcp", "把本机 stdio 型 MCP Server 桥接为设备能力，格式 name=command，可重复（docs/guides/configuration.md）")
 	tf := commandconfig.AddTokenFlags(fs)
 	_ = fs.Parse(args)
 

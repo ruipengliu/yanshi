@@ -1,6 +1,6 @@
 # Worker 两个池（ADR-0029）：交互池只认领交互工作，实例小而多，保证首字延迟；后台池认领任意工作，承接长任务。
 # 按 yanshi_queue_wait_seconds{priority} 与 yanshi_queue_ready 扩缩。-model-concurrency 与 -model-rps 是每个进程的
-# 上限：按提供商的账号上限除以持有该提供商的进程数配置，扩容时随副本数联动（docs/design/model-calls.md §4）。
+# 上限：按提供商的账号上限除以持有该提供商的进程数配置，扩容时随副本数联动（docs/guides/configuration.md）。
 apiVersion: apps/v1
 kind: Deployment
 metadata:

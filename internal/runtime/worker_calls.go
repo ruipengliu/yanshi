@@ -335,7 +335,7 @@ func (w *Worker) commitExecuted(ctx context.Context, id string, res *v1.Event) e
 }
 
 // tools 返回本 Run 可用的工具。委托派生的子 Session 只能用自身白名单与每个祖先白名单都允许的工具
-// （docs/design/m5-multi-agent.md §2）：委托不能借子 Agent 扩大权限。每个祖先的工具都按当前目录重新解析再按名取交
+// （ADR-0031）：委托不能借子 Agent 扩大权限。每个祖先的工具都按当前目录重新解析再按名取交
 // （设备与 MCP 的目录有缓存），之后才接入、祖先白名单也允许的设备照常可用。
 func (w *Worker) tools(ctx context.Context, def *agentview.Definition) ([]capability.Tool, error) {
 	scope := w.st.SessionTaintContext()

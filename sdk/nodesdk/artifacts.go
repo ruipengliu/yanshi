@@ -12,7 +12,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 )
 
-// Artifacts 是设备侧的工件客户端（docs/design/m2-artifacts.md §3）。
+// Artifacts 是设备侧的工件客户端（ADR-0011）。
 type Artifacts struct {
 	// BaseURL 是 yanshi API 地址，如 http://127.0.0.1:8080。
 	BaseURL string

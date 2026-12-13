@@ -1,4 +1,4 @@
-// Package lifecycle 管理 Session 的关闭与删除（docs/design/m2-session-lifecycle.md，ADR-0015）。
+// Package lifecycle 管理 Session 的关闭与删除（ADR-0015）。
 //
 // Index 是 Session 索引：日志的投影，可由日志重建，用于列表、按 EndUser 查找与保留策略。
 // Deletions 是删除记录：写入即生效，之后该 Session 对外不可见，任何组件都不得再为它写入数据；
@@ -22,14 +22,14 @@ var ErrNotFound = errors.New("lifecycle: not found")
 // 多等这么久，不会提前关闭。
 const TouchEvery = time.Minute
 
-// Retention 是业务线的保留策略（docs/design/m2-session-lifecycle.md §5）；零值表示不自动处理。
+// Retention 是业务线的保留策略（ADR-0015）；零值表示不自动处理。
 type Retention struct {
 	// CloseAfterIdle 是最后一次输入后多久自动关闭。
 	CloseAfterIdle time.Duration `yaml:"close_after_idle"`
 	// DeleteAfterClose 是关闭后多久自动删除。
 	DeleteAfterClose time.Duration `yaml:"delete_after_close"`
 	// Agents 按 AgentDef 名称（不按版本）覆盖本业务线的保留策略，使短期保留的 Session（如旁听）与长期保留的 Session
-	// 并存于同一业务线（docs/design/captures.md §8，ADR-0052）。覆盖整条替换，不与业务线的值合并；覆盖中不能再有 Agents。
+	// 并存于同一业务线（ADR-0052）。覆盖整条替换，不与业务线的值合并；覆盖中不能再有 Agents。
 	Agents map[string]Retention `yaml:"agents"`
 }
 
@@ -214,7 +214,7 @@ type Holder struct {
 
 // Recheck 是"先写、后查"的后半步（ADR-0015）：写入属于 sessionID 的数据之后复查删除记录，Session 已有删除记录时
 // 以 withdraw 撤回刚才的写入并返回 gone。写入方先写后查、Janitor 先记后清，二者无论如何交错，总有一方会清除它。
-// 每个存放 Session 数据的写入入口都经它复查（docs/design/m2-session-lifecycle.md）。d 为 nil 或 sessionID 为空时
+// 每个存放 Session 数据的写入入口都经它复查（ADR-0015）。d 为 nil 或 sessionID 为空时
 // 不检查。撤回不随 ctx 取消：写入已经生效，撤回必须完成。
 func Recheck(ctx context.Context, d Deletions, sessionID string, withdraw func(context.Context) error) (gone bool, err error) {
 	if d == nil || sessionID == "" {

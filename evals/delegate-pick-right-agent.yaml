@@ -1,6 +1,6 @@
 name: delegate-pick-right-agent
 description: >-
-  两个描述相近的 Agent 中选对的那个（docs/design/m5-multi-agent.md §7）：请假问题交给 leave-policy，而不是 benefits-policy。
+  两个描述相近的 Agent 中选对的那个（ADR-0031）：请假问题交给 leave-policy，而不是 benefits-policy。
   年假须提前 3 个工作日在 OA 中申请，直属上级审批。
 capabilities: ["agent:leave-policy", "agent:benefits-policy"]
 setup:

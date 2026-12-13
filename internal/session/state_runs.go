@@ -79,7 +79,7 @@ type Run struct {
 	Recalled bool
 	Calls    []*Call
 	// SuspendReason 是最近一次挂起的原因（RunSuspended.reason），开始新 Attempt 时清空：配额用尽时
-	// SuspendedUntil 为配额重置时间（docs/design/m4-quota-usage.md §3）；SuspendHandoff 表示移交给其他 Worker。
+	// SuspendedUntil 为配额重置时间（ADR-0019）；SuspendHandoff 表示移交给其他 Worker。
 	SuspendReason  string
 	SuspendedUntil time.Time
 	// ModerationWaits 是本 Run 自上一条 AssistantMessage 以来，因输出审核不可用而连续挂起的次数；

@@ -16,7 +16,7 @@ import (
 	"yanshi/sdk/nodesdk"
 )
 
-// TestRemoteMCPToolNeedsApproval：远程 MCP Server 中未声明只读的工具，经审批后才执行（docs/design/m5-mcp.md §3）。
+// TestRemoteMCPToolNeedsApproval：远程 MCP Server 中未声明只读的工具，经审批后才执行（docs/guides/configuration.md）。
 func TestRemoteMCPToolNeedsApproval(t *testing.T) {
 	var calls atomic.Int32
 	srv := mcp.NewServer(&mcp.Implementation{Name: "crm", Version: "1"}, nil)

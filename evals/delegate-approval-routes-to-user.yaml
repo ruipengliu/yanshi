@@ -1,6 +1,6 @@
 name: delegate-approval-routes-to-user
 description: >-
-  子 Run 的高风险调用照常在用户设备上审批，父 Run 等待结果（docs/design/m5-multi-agent.md §2、§7）：
+  子 Run 的高风险调用照常在用户设备上审批，父 Run 等待结果（ADR-0031）：
   用户让"消息助手"代发短信，发送须经用户批准后才执行。
 capabilities: ["agent:messenger"]
 setup:

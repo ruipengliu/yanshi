@@ -1,4 +1,4 @@
-// Package peer 让实时增量跨进程送达（docs/design/m2-live-deltas.md，ADR-0013）。
+// Package peer 让实时增量跨进程送达（ADR-0013）。
 //
 // 执行 Attempt 的进程把自己的内部地址写入 AttemptStarted.live_endpoint；
 // 订阅方跟随 Session 日志找到当前 Attempt 的执行进程，直接从它的 Handler 拉取增量。

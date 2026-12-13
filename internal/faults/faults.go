@@ -1,4 +1,4 @@
-// Package faults 是服务端故障注入（docs/design/console.md §7，ADR-0033）：只在 serve -faults 开启时装配，
+// Package faults 是服务端故障注入（docs/guides/console.md，ADR-0033）：只在 serve -faults 开启时装配，
 // 供调试控制台在真实进程上观察执行语义——模型调用失败与重试、流中途中断、Worker 崩溃后租约过期被接管、
 // 内容安全服务不可用时不放行、设备目录查询失败。故障类型与 internal/sim 中注入的同名故障对应；sim 在确定性的
 // 模拟中注入它们，这里在真实进程中按规则注入。

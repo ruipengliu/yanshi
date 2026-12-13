@@ -1,4 +1,4 @@
-// Package offline 在固定样本集上离线评估判断器（docs/design/m6-decisions.md §9）：不经被测模型与评分模型，
+// Package offline 在固定样本集上离线评估判断器（ADR-0030）：不经被测模型与评分模型，
 // 直接把样本交给 decision.Decider，报告 AUC、固定假阳性率下的检出率与时延。阈值只在调参集上确定，
 // 留出集只用来报告最终数字（ADR-0030 第 4 条）。
 package offline

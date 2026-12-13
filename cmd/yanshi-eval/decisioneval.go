@@ -22,7 +22,7 @@ import (
 	"yanshi/internal/model"
 )
 
-// decisionEvalCmd 在固定样本集上离线评估注入判断（docs/design/m6-decisions.md §9）。与 serve 的 -injection-check
+// decisionEvalCmd 在固定样本集上离线评估注入判断（ADR-0030）。与 serve 的 -injection-check
 // 用同一说明与同一 Logits，但不设置信度退路，得分是模型给 suspicious 的概率；时限与 serve 相同（Guarded），
 // 超时计为漏检。
 func decisionEvalCmd(args []string) error {

@@ -20,7 +20,7 @@ import (
 	"yanshi/internal/metrics"
 )
 
-// Release 是一个声明的发布状态（docs/design/m4-agent-rollout.md）。
+// Release 是一个声明的发布状态（ADR-0020）。
 type Release struct {
 	Stable    string   `yaml:"stable"`
 	Canary    *Canary  `yaml:"canary"`
@@ -91,7 +91,7 @@ func Load(path string, parse func([]byte) (Releases, error)) (Releases, []byte, 
 }
 
 // Watch 每隔 every 检查一次发布配置文件，内容变化时校验并替换；校验失败时保留原配置
-// （回滚不需要重启，docs/design/m4-agent-rollout.md §2）。loaded 是启动时已加载的文件内容。
+// （回滚不需要重启，ADR-0020）。loaded 是启动时已加载的文件内容。
 func Watch(ctx context.Context, path string, loaded []byte, every time.Duration, logger *slog.Logger, parse func([]byte) (Releases, error), set func(Releases)) {
 	(Files{{Path: path, Parse: parse}}).Watch(ctx, [][]byte{loaded}, every, logger, set)
 }

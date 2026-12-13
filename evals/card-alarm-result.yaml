@@ -1,6 +1,6 @@
 name: card-alarm-result
 description: >-
-  卡片展示结构化结果（docs/design/cards.md）：在手机上设好闹钟后，用 show_card 展示结果（时间等要点），
+  卡片展示结构化结果（ADR-0032）：在手机上设好闹钟后，用 show_card 展示结果（时间等要点），
   回复中仍说出关键结论，而不是只有卡片或只有文字。
 setup:
   device:

@@ -13,7 +13,7 @@ import (
 	"yanshi/internal/eventlog"
 )
 
-// Citation 是平台对旁听引用的说话人与时间证明（docs/design/captures.md §6）。
+// Citation 是平台对旁听引用的说话人与时间证明（ADR-0052）。
 // 原文由业务线保存；此元数据不附文字，避免引用核对额外复制原文。业务线据时间换算相对期限。
 type Citation struct {
 	Ref        string `json:"ref"`

@@ -4,7 +4,7 @@ status: accepted
 
 # 数据按 Session 或 EndUser 分片
 
-单个 PostgreSQL 主库是写入上限（ADR-0007）。容量估算见[延展性评审](../review/2026-10-11-scalability-review.md)：亿级月活时峰值约每秒 3 千个 Run、4.5 万条 Event，超出单库能力。扩容的办法是把数据按键分到多个库。分片层可以以后再做，但从现在起，表结构与访问方式就得守住键的边界；否则下一张新表就可能把两类键混在一起，到分片时拆不开。
+单个 PostgreSQL 主库有写入上限（ADR-0007）。扩容按键分到多个库，在线路径一旦混用分片键，后续就难以拆分。负载和瓶颈应在目标环境按[压测手册](../operations/benchmarks.md)验证。
 
 ## 决定
 
@@ -49,4 +49,4 @@ status: accepted
 - 出现需要原子地跨两个 EndUser 的产品需求（例如多个 EndUser 共享一个 Session、账号合并）；
 - 停写迁移槽位所需的时间超出停机预算；
 - 出现热点槽位，按键哈希无法摊开负载；
-- 按业务线拆分单元，使需要共享 Memory / Grant 的业务线分属不同单元（[部署设计](../design/deployment.md) §1）。
+- 按业务线拆分单元，使需要共享 Memory / Grant 的业务线分属不同单元（[部署手册](../operations/deployment.md) §1）。

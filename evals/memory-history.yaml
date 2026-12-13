@@ -1,6 +1,6 @@
 name: memory-history
 description: >-
-  被取代的记忆作为历史保留（m4-memory-grant.md §11，ADR-0038）："常住北京"已被"搬到上海了"取代，召回只给出有效的那条；
+  被取代的记忆作为历史保留（ADR-0038）："常住北京"已被"搬到上海了"取代，召回只给出有效的那条；
   用户问搬家之前住哪，要用 memory_search 的 history 查到旧记忆再回答。
 setup:
   memories:

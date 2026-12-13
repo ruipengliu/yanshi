@@ -9,7 +9,7 @@
 //   - 阻塞的方法（Request、UploadArtifact）应在后台线程调用。
 //
 // 语义与 nodesdk 相同：断线重连并按 seq 续订，带输入 ID 的提交在断线后自动重试，调用以 call_id 去重执行
-// （docs/design/m1-device-nodes.md、m3-duplex-channel.md）。
+// （ADR-0002、ADR-0024）。
 package yanshi
 
 import (
@@ -91,7 +91,7 @@ type CapabilityHandler interface {
 // 回调在连接的接收 goroutine 中按到达顺序串行调用，不应阻塞。
 type SessionHandler interface {
 	OnEvent(event []byte)
-	// OnDelta 收到实时增量：snapshot 时替换草稿，end 时丢弃未提交的草稿（docs/design/m3-duplex-channel.md §4）。
+	// OnDelta 收到实时增量：snapshot 时替换草稿，end 时丢弃未提交的草稿（ADR-0024）。
 	OnDelta(delta []byte)
 	// OnPresence 收到在场设备列表（订阅后先收到一次，之后每次变化时收到全量）。
 	OnPresence(presence []byte)
@@ -385,7 +385,7 @@ func (c *Client) CancelBackground(sessionID, callID string, timeoutMillis int64)
 	return c.Request(req, timeoutMillis)
 }
 
-// SubmitCardAction 提交用户在卡片上的动作（docs/design/cards.md §4）。valuesJSON 是字段 ID 到填写值的 JSON 对象，
+// SubmitCardAction 提交用户在卡片上的动作（ADR-0077）。valuesJSON 是字段 ID 到填写值的 JSON 对象，
 // 可为空；seq 是收到这一版卡片的事件序号。返回序列化的 ClientResponse，含义同 Request；重复点击时 duplicate 为 true。
 func (c *Client) SubmitCardAction(sessionID, cardID, callID, action, valuesJSON string, seq int64, timeoutMillis int64) ([]byte, error) {
 	a := &v1.CardAction{CardId: cardID, CallId: callID, Action: action, Seq: uint64(max(seq, 0))}

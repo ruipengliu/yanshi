@@ -80,7 +80,7 @@ func TestUIContextTaints(t *testing.T) {
 }
 
 // TestCallSpeechCountsAsUserText：Call 中用户说的话是用户本人的话；语音模型转述的任务不是——
-// 只出现在转述里的地址要写入需要批准（docs/design/m3-call.md §6）。
+// 只出现在转述里的地址要写入需要批准（ADR-0023）。
 func TestCallSpeechCountsAsUserText(t *testing.T) {
 	b := (&logBuilder{}).
 		add(&v1.SessionCreated{BusinessLine: "bl"}).

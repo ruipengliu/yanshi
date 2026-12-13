@@ -66,7 +66,7 @@ type Config struct {
 	EmbedModel string
 	// ModelOverride 非空时替换被评测 AgentDef 的模型，用于在同一评测集上比较模型。
 	ModelOverride string
-	// AgentVersion 非空时评测该版本，而不是默认（稳定）版本：灰度前的评测门槛（docs/design/m4-agent-rollout.md §6）。
+	// AgentVersion 非空时评测该版本，而不是默认（稳定）版本：灰度前的评测门槛（ADR-0020）。
 	AgentVersion string
 	// Sandbox 为 nil 时跳过 requires: [sandbox] 的用例。
 	Sandbox sandbox.Provider
@@ -649,7 +649,7 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 			obs.sent += sent
 		}
 		obs.tickets = in.crm.ticketsOf(endUser)
-		// 断言只看有效的 Memory：被取代的作为历史保留（m4-memory-grant.md §11），不算"还记着"。
+		// 断言只看有效的 Memory：被取代的作为历史保留（ADR-0038），不算"还记着"。
 		obs.memories, _ = in.mems.Store.List(tctx, endUser, []memory.Scope{{BusinessLine: bl}}, in.clock.Now(), memory.DefaultMaxPerUser)
 		as, score := in.check(tctx, ti+1, turn, obs)
 		tr.Assertions = append(tr.Assertions, as...)
@@ -782,7 +782,7 @@ func (in *instance) turn(ctx context.Context, sid string, turn Turn, timeout tim
 						return nil, err
 					}
 				}
-				// 委托出去的子 Run 的审批与提问同样路由到用户本人（docs/design/m5-multi-agent.md §2）：照本轮的脚本处理。
+				// 委托出去的子 Run 的审批与提问同样路由到用户本人（ADR-0031）：照本轮的脚本处理。
 				if c.Dispatched() && delegation.IsNode(c.NodeID) {
 					if err := in.attendChild(ctx, delegation.ChildSession(c.NodeID), turn, approve, answered); err != nil {
 						return nil, err

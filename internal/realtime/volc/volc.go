@@ -39,7 +39,7 @@ type Provider struct {
 	// URL 为空时使用 DefaultURL。
 	URL string
 	// Relaxed 为 true 时使用普通审核。默认严格审核：语音边生成边播放，播出的内容只能依赖厂商的审核
-	// （docs/design/m3-call.md §6）。
+	// （ADR-0023）。
 	Relaxed bool
 	// CancelTimeout 限制取消后等待回复终止的时间。非正值使用默认的 2 秒。
 	CancelTimeout time.Duration

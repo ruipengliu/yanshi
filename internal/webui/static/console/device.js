@@ -1,4 +1,4 @@
-// 模拟设备：一条 Connection（docs/design/m3-duplex-channel.md）以 protojson 文本帧收发，可兼任 Node 与会话客户端
+// 模拟设备：一条 Connection（ADR-0024）以 protojson 文本帧收发，可兼任 Node 与会话客户端
 // （ADR-0024）。控制台自己收发帧以模拟提供 Capability 的设备，并复用网页 SDK 的通话与草稿处理。
 //
 // 与 SDK 保持一致的语义（便于用控制台验证网关）：
@@ -47,7 +47,7 @@ export function textOf(blocks) {
   return (blocks ?? []).map((b) => b.text?.text ?? "").join("");
 }
 
-/** 事件记下的、已执行的卡片动作，没有时为 undefined（与网页 SDK 的 cardActionOf 同义，docs/design/cards.md §5）：
+/** 事件记下的、已执行的卡片动作，没有时为 undefined（与网页 SDK 的 cardActionOf 同义，ADR-0032）：
  *  输入（RunRequested、Steered）中的 card_action，或 Run 等回答时作为回答的 ToolResult.card_action。 */
 export function cardActionOf(e) {
   if (e.tool_result) return e.tool_result.card_action;
@@ -772,7 +772,7 @@ export class SimDevice {
   }
 
   /**
-   * 提交卡片动作（docs/design/cards.md §4）：a 为 {card_id, call_id, action, values, seq}。同一版卡片上的同一动作
+   * 提交卡片动作（ADR-0077）：a 为 {card_id, call_id, action, values, seq}。同一版卡片上的同一动作
    * 只生效一次，重复点击返回 duplicate。
    */
   submitCardAction(sessionId, a) {
@@ -792,7 +792,7 @@ export class SimDevice {
     return { media: { mime_type: m.mime_type, uri: m.uri, name: m.name, size: String(m.size) } };
   }
 
-  /** 识别一段录音（HTTP API，docs/design/speech.md），返回文字；没有话语时为空。不写日志：文字由调用方作为输入提交。 */
+  /** 识别一段录音（HTTP API，docs/guides/speech.md），返回文字；没有话语时为空。不写日志：文字由调用方作为输入提交。 */
   async transcribe(sessionId, wav) {
     const res = await this.http("POST", `/v1/sessions/${encodeURIComponent(sessionId)}/transcriptions`, wav, "audio/wav");
     return JSON.parse(await res.text()).text ?? "";
@@ -819,7 +819,7 @@ export class SimDevice {
     return res;
   }
 
-  // —— Call（全双工语音，docs/design/m3-call.md）——
+  // —— Call（全双工语音，ADR-0076）——
 
   invokeCall(fn) {
     try {
@@ -992,7 +992,7 @@ export class SimDevice {
 
 /**
  * SessionView 是一台设备上一个 Session 的视图：已提交的事件、正在生成的草稿、待审批与待回答的提问、在场设备。
- * 草稿规则同网页 SDK 的 Draft（docs/design/m3-duplex-channel.md §4）。
+ * 草稿规则同网页 SDK 的 Draft（ADR-0024）。
  */
 export class SessionView {
   constructor(device, sessionId) {
@@ -1131,7 +1131,7 @@ export class SessionView {
     return "";
   }
 
-  /** 展示过的卡片：card_id → {card, seq}，同一 card_id 只保留最新一版（docs/design/cards.md §5）。 */
+  /** 展示过的卡片：card_id → {card, seq}，同一 card_id 只保留最新一版（ADR-0032）。 */
   cards() {
     const out = new Map();
     for (const e of this.events) {
@@ -1176,7 +1176,7 @@ export class SessionView {
     return [...open.values()].sort((a, b) => Date.parse(a.deadline) - Date.parse(b.deadline));
   }
 
-  /** 委托（docs/design/m5-multi-agent.md）：ToolCallStarted 的 node_id 为 "@agent/<子 Session>"。 */
+  /** 委托（ADR-0031）：ToolCallStarted 的 node_id 为 "@agent/<子 Session>"。 */
   delegations() {
     return this.payloads("tool_call_started")
       .filter((p) => (p.node_id ?? "").startsWith("@agent/"))
@@ -1211,7 +1211,7 @@ export class SessionView {
   /**
    * 本 Session 与进行中的委托（递归）里等待用户的审批与提问：{approvals, questions}，每项另带 sessionId（审批或回答发往的
    * Session）、agent（子 Agent 名）与 via（经由本 Session 的哪个直接委托的子 Session；本 Session 的这两项为空）。子 Run 的
-   * 审批与 ask_user 路由到用户本人，但写在子 Session 里（docs/design/m5-multi-agent.md §4），父 Session 的界面不一并展示，
+   * 审批与 ask_user 路由到用户本人，但写在子 Session 里（ADR-0031），父 Session 的界面不一并展示，
    * 父 Run 就一直等着委托。childView(sid) 返回子 Session 的视图（由调用方订阅），返回空时跳过。
    */
   pendingWithDelegations(childView) {
@@ -1236,7 +1236,7 @@ export class SessionView {
    * 输入框里的文字应作为哪个提问的回答（以 answer 的 text 发往它的 sessionId）：本 Session 自己没有待回答的提问、进行中的委托
    * 里恰好一个待回答的提问时返回它，否则返回 undefined，文字照旧提交给本 Session（本 Session 自己的提问由服务端把文字当作
    * 回答）。规则与网页 SDK 的 PendingTracker.typedAnswerTarget 相同：answer 按 call_id 去重，不跨 Session 写入，所以由
-   * 客户端选定发往哪个 Session，而不是让服务端沿委托链转发父 Session 的输入（docs/design/m5-multi-agent.md §4）。
+   * 客户端选定发往哪个 Session，而不是让服务端沿委托链转发父 Session 的输入（ADR-0031）。
    */
   typedAnswerTarget(childView) {
     if (this.pendingQuestions().length) return undefined;

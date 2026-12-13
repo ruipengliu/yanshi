@@ -2,8 +2,8 @@ syntax = "proto3";
 
 // Connection 协议：HostApp 内的 SDK 经 WebSocket 连接网关，每帧一条消息。
 // 一条 Connection 可兼任两种角色（ADR-0024）：
-//   - Node：声明 Capability、执行调用（docs/design/m1-device-nodes.md）；
-//   - 会话客户端：订阅 Session、提交输入与审批（docs/design/m3-duplex-channel.md）。
+//   - Node：声明 Capability、执行调用（ADR-0002）；
+//   - 会话客户端：订阅 Session、提交输入与审批（ADR-0024）。
 // 帧的编码跟随 Hello：二进制帧为 protobuf，文本帧为 protojson（便于网页与调试）。
 package yanshi.v1;
 
@@ -97,7 +97,7 @@ message Hello {
   // 为 true 时只作会话客户端，不登记为 Node（如网页）；此时 capabilities 须为空。
   bool client_only = 10;
   // 推送通道（如 "apns"、"fcm" 或厂商名）与该通道的设备令牌。给出时登记该设备接收提醒
-  // （docs/design/m3-duplex-channel.md §9）；令牌变化时重新连接即可更新。
+  // （ADR-0024）；令牌变化时重新连接即可更新。
   string push_platform = 11;
   string push_token = 12;
   // 客户端声明的能力；缺省或版本为 0 时使用旧协议。
@@ -207,7 +207,7 @@ message CreateSession {
   string agent = 1;
   // 为空时按发布配置分流。
   string agent_version = 2;
-  // 非空时创建幂等：同一 EndUser 以同一键重复创建，返回同一个 Session（docs/design/session-create-idempotency.md）。
+  // 非空时创建幂等：同一 EndUser 以同一键重复创建，返回同一个 Session（ADR-0059）。
   string idempotency_key = 3;
 }
 
@@ -236,7 +236,7 @@ message CloseSession {
   string reason = 2;
 }
 
-// AnswerQuestion 回答 Agent 的 ask_user 提问（docs/design/m3-duplex-channel.md §7，ADR-0025）。
+// AnswerQuestion 回答 Agent 的 ask_user 提问（ADR-0025）。
 // 问题、选项与字段见该调用的参数；可以只给出其中一部分（例如只输入文字）。
 message AnswerQuestion {
   string session_id = 1;
@@ -281,7 +281,7 @@ message ClientError {
   google.protobuf.Timestamp retry_at = 3;
 }
 
-// Activity 报告本设备在一个已订阅 Session 中的状态，供其他设备显示在场（docs/design/m3-duplex-channel.md §6）。
+// Activity 报告本设备在一个已订阅 Session 中的状态，供其他设备显示在场（ADR-0024）。
 // 对未订阅的 Session 无效。
 message Activity {
   string session_id = 1;
@@ -307,7 +307,7 @@ message Viewer {
   bool typing = 5;
 }
 
-// —— Call（全双工语音通话，docs/design/m3-call.md）——
+// —— Call（全双工语音通话，ADR-0076）——
 // 音频经连接中转：设备 ⇄ 网关 ⇄ 实时语音模型（ADR-0027）。一条连接同一时刻至多一个 Call。
 
 // CallStart 在 Session 中开始一次 Call。成功时收到 CallEvent.ready，之后才发送音频；失败时收到 CallEvent.error。

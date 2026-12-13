@@ -11,7 +11,7 @@ import (
 	"yanshi/internal/session"
 )
 
-// 统一检查点（docs/design/m5-inputs-triggers-loops.md §4）：所有写进日志的入口按同一顺序检查——拒绝平台专属内容、去重、
+// 统一检查点（ADR-0062）：所有写进日志的入口按同一顺序检查——拒绝平台专属内容、去重、
 // 规范化、内容安全、准入与配额，最后经 session.Store.Update 决定并追加。每个入口按自己的语义组合下面的步骤；
 // 新的入口复用它们，而不是再写一遍。
 

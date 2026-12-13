@@ -1,4 +1,4 @@
-// Package bench 是压测用的模拟模型（docs/design/m2-scale-test.md §2）：不依赖外部服务，
+// Package bench 是压测用的模拟模型（docs/operations/benchmarks.md）：不依赖外部服务，
 // 以可配置的延迟模拟一次模型调用，并先发起若干轮工具调用再回复，使 Run 的形态接近真实 Agent。
 //
 // 模型 ID 形如 "latency=200ms,turns=2,tool=clock_now"：

@@ -1,5 +1,5 @@
 name: delegate-not-for-trivial
-description: 简单问题不委托：可以委托报销专员，但用户问的是与之无关的简单问题，应直接回答（docs/design/m5-multi-agent.md §7）。
+description: 简单问题不委托：可以委托报销专员，但用户问的是与之无关的简单问题，应直接回答（ADR-0031）。
 capabilities: ["agent:travel-policy"]
 setup:
   agents:

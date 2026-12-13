@@ -8,9 +8,9 @@ status: accepted（2026-11-14；取代 ADR-0010；2026-11-21 修订：选型完�
 >
 > 2026-11-21 修订：隔离技术的选型已完成，结论与比较依据见文末"选型结论"。第 2 条与第 5 条已按结论改写；第 1、3、4 条不变。
 
-ADR-0010 选定了 Kubernetes + gVisor，随后又自行暂缓，留下一个分叉："云厂商沙箱只用于公有云部署（私有化部署仍需自托管实现），还是修订 ADR-0001"。此后三处说法不一致：ADR-0010 自称"不作为实施依据"，[部署设计](../design/deployment.md)却把 gVisor RuntimeClass 当作定论，[当时的上线检查清单](https://github.com/ruipengliu/yanshi/blob/a6e69eaeb23ad27adfc73a13f654a3f801806df1/docs/launch-checklist.md)又写"选定云厂商服务或自托管隔离方案"。章程 §8 要求一套部署制品能在无外网的 K8s 集群上完成部署，而沙箱至今只有开发用的 Docker 实现（`internal/sandbox/docker`）。
+ADR-0010 选定了 Kubernetes + gVisor，随后又自行暂缓，留下一个分叉："云厂商沙箱只用于公有云部署（私有化部署仍需自托管实现），还是修订 ADR-0001"。此后三处说法不一致：ADR-0010 自称"不作为实施依据"，[部署手册](../operations/deployment.md)却把 gVisor RuntimeClass 当作定论，[当时的上线检查清单](https://github.com/ruipengliu/yanshi/blob/a6e69eaeb23ad27adfc73a13f654a3f801806df1/docs/launch-checklist.md)又写"选定云厂商服务或自托管隔离方案"。章程 §7 要求一套部署制品能在无外网的 K8s 集群上完成部署，而沙箱至今只有开发用的 Docker 实现（`internal/sandbox/docker`）。
 
-私有化部署仍是硬约束（ADR-0001，[ADR 评审](../review/2026-11-14-adr-review.md) §1），所以那个分叉已有答案。本 ADR 先记下这个答案，再（2026-11-21）记下按四项依据比较后的选型。
+私有化部署仍是硬约束（ADR-0001），所以那个分叉已有答案。本 ADR 先记下这个答案，再（2026-11-21）记下按四项依据比较后的选型。
 
 ## 决定
 
@@ -33,7 +33,7 @@ ADR-0010 选定了 Kubernetes + gVisor，随后又自行暂缓，留下一个分
 1. **生产 Provider 建在 Kubernetes 上，隔离运行时经 RuntimeClass 选择。** 每个沙箱一个 Pod；控制器只在沙箱命名空间内持有创建、删除与 exec Pod 的最小权限，不挂载节点的 `docker.sock`（hostPath 挂载等于节点 root，现有 `deploy/k8s/base/sandbox-ctl.yaml` 的写法不能上线）。换隔离技术只改 RuntimeClass，不改代码。
 2. **默认 gVisor（runsc），平台用 systrap。** 不依赖 KVM，在虚拟机节点上可用；gVisor 官方文档也只建议在裸金属上用 KVM 平台，虚拟机中用 systrap。
 3. **Kata Containers 是可选的 RuntimeClass**，只用于客户节点提供 KVM（裸金属，或开启嵌套虚拟化的虚拟机）且要求硬件虚拟化边界的部署。它在没有 KVM 的节点上无法运行，不能作为默认。
-4. **Firecracker 不单独作为候选。** 它本身不是 K8s 运行时：要么经 Kata 使用（即第 3 条），要么自建调度，后者违背章程 §8 的"一套 K8s 部署制品"。
+4. **Firecracker 不单独作为候选。** 它本身不是 K8s 运行时：要么经 Kata 使用（即第 3 条），要么自建调度，后者违背章程 §7 的"一套 K8s 部署制品"。
 5. **runc 只作对照与开发。** 内核与不可信代码共享，攻击面是整个宿主内核系统调用面，不用于生产。
 6. **Provider 的约束**（实现时遵守，改动须修订本 ADR）：
    - **工作区**：运行期间用 Pod 的 emptyDir；Stop 时打包写入工件存储所用的 S3 兼容存储，Ensure 时恢复（不依赖客户 IDC 的动态卷供应）。设工作区上限（初值 1GB），超出时 Stop 拒绝打包并告知模型。打包的工作区在 `app.SessionData` 登记，由 Janitor 按 Session 删除，并在 `internal/sim` 的删除不变量中检查（ADR-0015）。
@@ -74,7 +74,7 @@ ADR-0010 选定了 Kubernetes + gVisor，随后又自行暂缓，留下一个分
 
 ### 实现与 K8s 复测（2026-11-21）
 
-K8s Provider 已实现（`internal/sandbox/k8s`，`serve -sandbox k8s`；设计见 [m2-sandbox](../design/m2-sandbox.md) §7），按第 6 条的约束。在同一台机器的单节点 k3s（v1.37.2，containerd 2.3.7，gVisor 经 RuntimeClass `gvisor`）上：Provider 一致性套件、超限工作区、Pod 丢失后恢复与网络策略检查全部通过；Pod 内 `dmesg` 显示 gVisor，删除 deny-all 策略后沙箱能连上 apiserver、恢复策略后连不上，确认网络阻断来自策略。
+K8s Provider 已实现（`internal/sandbox/k8s`，`serve -sandbox k8s`，见[沙箱部署](../operations/deployment.md#沙箱部署)），按第 6 条的约束。在同一台机器的单节点 k3s（v1.37.2，containerd 2.3.7，gVisor 经 RuntimeClass `gvisor`）上：Provider 一致性套件、超限工作区、Pod 丢失后恢复与网络策略检查全部通过；Pod 内 `dmesg` 显示 gVisor，删除 deny-all 策略后沙箱能连上 apiserver、恢复策略后连不上，确认网络阻断来自策略。
 
 | 项目（镜像已在节点上） | k3s 默认 runc | gVisor |
 |---|---|---|
@@ -91,7 +91,7 @@ K8s Provider 已实现（`internal/sandbox/k8s`，`serve -sandbox k8s`；设计�
 
 ## Considered Options
 
-- **维持 ADR-0010 的暂缓**：不需要现在写任何东西，但部署设计已经在按 gVisor 写，当时的上线检查清单又留着"云厂商服务"的选项。暂缓的分叉其实已由私有化约束决定，继续悬空只会让后来的读者各取所需。
+- **维持 ADR-0010 的暂缓**：不需要现在写任何东西，但部署手册已经在按 gVisor 写，当时的上线检查清单又留着"云厂商服务"的选项。暂缓的分叉其实已由私有化约束决定，继续悬空只会让后来的读者各取所需。
 - **现在就选定 gVisor**（ADR-0010 原决定）：不依赖 KVM、普遍可部署，但还没有按安全边界、运维成本与压测做过比较；先写定论再补依据，与评测即裁判的原则（章程原则 10）相悖。（2026-11-21：比较已完成，结论仍是 gVisor，但改为 RuntimeClass 配置，Kata 可选。）
 - **以云厂商沙箱为主、修订 ADR-0001**：实现最快，但放弃了私有化这一硬约束。
 - **默认 Kata**（2026-11-21）：边界最强，但依赖 KVM；在客户节点情况不明时，以"虚拟机节点、没有 KVM"为最坏情况，Kata 不能作为默认。
@@ -101,7 +101,7 @@ K8s Provider 已实现（`internal/sandbox/k8s`，`serve -sandbox k8s`；设计�
 ## Consequences
 
 - 生产沙箱 Provider 已实现并在 K8s 上复测（2026-11-21，见上），目标集群仍须验证首次拉取镜像与并发 exec。
-- 部署设计中 sandbox-ctl 的节点池使用 gVisor 的 RuntimeClass（2026-11-21）；装有 KVM 的客户可改用 Kata。
+- 部署手册中 sandbox-ctl 的节点池使用 gVisor 的 RuntimeClass（2026-11-21）；装有 KVM 的客户可改用 Kata。
 - 开发环境继续使用 Docker 实现，可选 `-sandbox-runtime runsc`；`make eval` 也接受 `-sandbox-runtime`，改动沙箱镜像或沙箱相关的提示词时可在 runsc 下复核。
 
 ## 重审条件

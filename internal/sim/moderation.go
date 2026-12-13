@@ -15,7 +15,7 @@ import (
 	"yanshi/internal/runtime"
 )
 
-// 内容安全的模拟（docs/design/m4-moderation.md §6）：模拟提供商按文本的散列决定是否拦截——同一文本总得到
+// 内容安全的模拟（ADR-0021）：模拟提供商按文本的散列决定是否拦截——同一文本总得到
 // 同一结论，因此"被拦截的输出从不出现在日志中"可以精确检查；故障模式下还随机返回错误（服务不可用）。
 
 type simModerator struct{ w *World }

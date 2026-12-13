@@ -1,8 +1,6 @@
-# 调试控制台
+# 调试控制台与故障演练
 
-> 状态：已实现（当前代码基线） · **边界同步（2026-11-29，见 [内核与业务线架构](./kernel-business-architecture.md) 与 [ADR-0073](../adr/0073-kernel-business-layering-and-interaction.md)）** · 依赖：[多端双工通道](./m3-duplex-channel.md)、[M1 设备即节点](./m1-device-nodes.md)、[端侧 SDK](./m3-client-sdks.md)、[卡片](./cards.md)、[委托](./m5-multi-agent.md)、[Call](./m3-call.md)、[旁听](./captures.md) · 契约：[`node.proto`](../../proto/yanshi/v1/node.proto) · ADR-0032、ADR-0033
->
-> **边界同步（2026-11-29，ADR-0073）**：调试控制台定位为 **L2 参考应用与故障注入测试台**；其 `cards.js`、`PendingTracker`、旁听可信页渲染与演示场景均属 L2 参考实现，后续随底层向 L0/L1/L2 契约、副作用三态对账（`Outcome Unknown`）与流代次确认演进同步更新故障演练场景。
+本机运行 `go run ./cmd/yanshi serve` 后访问 `http://localhost:8080/console`。多端场景使用脚本模型。仅在隔离的调试环境开启 `-faults`，故障接口不能暴露给生产流量。
 
 ## 1. 目的
 
@@ -29,17 +27,17 @@
 
 快捷键：Esc 中断进行中的 Run，⌘K / Ctrl+K 新建会话。
 
-对话视图用一台模拟设备作为会话客户端，默认是该 EndUser 的网页设备，没有时自动添加一台。也可以选手机、电脑等设备：经 Connection 的输入会注明来源设备（`UIContext.device`），模型据此在多台设备中选择（[判断](./m6-decisions.md) §3）。
+对话视图用一台模拟设备作为会话客户端，默认是该 EndUser 的网页设备，没有时自动添加一台。也可以选手机、电脑等设备：经 Connection 的输入会注明来源设备（`UIContext.device`），模型据此在多台设备中选择（[判断](../../internal/decision)）。
 
 | 输入 | 做法 |
 |---|---|
-| 文字 | `SubmitInput`；Run 进行中时并入它，等回答时作为回答。进行中的委托里恰好一个子 Agent 的提问在等回答、且本 Session 自己没有时，文字以 `answer` 发往子 Session，输入框显示"回答子 Agent：<问题>"；已被别的设备回答（conflict）时保留文字并提示，不改投本 Session（`SessionView.typedAnswerTarget`，[委托](./m5-multi-agent.md) §4）。带附件或界面上下文时照旧提交。去向由 `routeInput` 决定，对话与验证场景共用 |
+| 文字 | `SubmitInput`；Run 进行中时并入它，等回答时作为回答。进行中的委托里恰好一个子 Agent 的提问在等回答、且本 Session 自己没有时，文字以 `answer` 发往子 Session，输入框显示"回答子 Agent：<问题>"；已被别的设备回答（conflict）时保留文字并提示，不改投本 Session（`SessionView.typedAnswerTarget`，[委托](../../internal/delegation)）。带附件或界面上下文时照旧提交。去向由 `routeInput` 决定，对话与验证场景共用 |
 | 图片、文件 | 选择、粘贴或拖入后，经 HTTP 上传为工件（`POST /v1/sessions/{id}/artifacts`），随下一条消息以 `media`（`artifact://`）提交。还有附件在上传时，发送等它们完成再决定去向。模型能看图（`doubao-seed-2-1-lite`） |
 | 拍照 | 文件选择加 `capture`：手机上直接打开相机 |
-| 按住说话 | 按住 🎤 录音，在浏览器中编码为 16 kHz 的 WAV，松开后经服务端识别成文字、作为文字输入发出；这一轮完成时把回复合成语音播放，🔊 停止，再次按住说话时打断（[按住说话](./speech.md)）。模型只看到文字。需要 `VOLC_SPEECH_API_KEY` |
+| 按住说话 | 按住 🎤 录音，在浏览器中编码为 16 kHz 的 WAV，松开后经服务端识别成文字、作为文字输入发出；这一轮完成时把回复合成语音播放，🔊 停止，再次按住说话时打断（[按住说话](speech.md)）。模型只看到文字。需要 `VOLC_SPEECH_API_KEY` |
 | 界面上下文 | 可选：随下一条消息附上界面与可见内容（`UIContext`） |
-| 卡片动作 | 点卡片上的按钮或列表项（`CardAction`，[卡片](./cards.md) §4） |
-| 通话 | 📞：经同一条 Connection 的 `CallStart` / `CallAudio`，上行 16 kHz、下行按到达顺序播放，说话时打断（[Call](./m3-call.md)）。设备断开时通话在本地结束，停止采集与播放。需要 `VOLC_SPEECH_API_KEY`，且 AgentDef 配置了 `call`（`concierge`、`assistant`）；其余 Agent 被拒绝时提示可通话的 Agent |
+| 卡片动作 | 点卡片上的按钮或列表项（`CardAction`，[卡片](../../internal/l1/card)） |
+| 通话 | 📞：经同一条 Connection 的 `CallStart` / `CallAudio`，上行 16 kHz、下行按到达顺序播放，说话时打断（[Call](speech.md)）。设备断开时通话在本地结束，停止采集与播放。需要 `VOLC_SPEECH_API_KEY`，且 AgentDef 配置了 `call`（`concierge`、`assistant`）；其余 Agent 被拒绝时提示可通话的 Agent |
 
 发送失败（被拒绝、超时、断线后结果未知）时：
 

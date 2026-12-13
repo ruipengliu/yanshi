@@ -1,11 +1,11 @@
 // -*- mode: Bluespec; -*-
 /**
- * yanshi PoC #1: lifecycle.Recheck 删除屏障形式规约 (ADR-0015 / ADR-0050)
+ * yanshi PoC #1: lifecycle.Recheck 删除屏障形式规约 (ADR-0015 / ADR-0052)
  *
  * 对应 Go 实现：
  *   - internal/lifecycle/lifecycle.go: Recheck / KeepsMemory
  *   - internal/janitor/janitor.go: Janitor.delete (interrupt -> sweep1 -> delete_log -> sweep2 -> delete_index -> complete)
- *   - internal/memory/service.go: Service.Save (先写、后查，不因 KeepOnRetention 豁免)
+ *   - internal/memory/managed_write.go: editor.Save / internal/memory/authority.go: Authority.RecheckSessionWrite (先写、后查，不因 KeepOnRetention 豁免)
  *   - internal/presence/presence.go / internal/artifact/artifact.go: 普通 SessionData 写入先写、后查
  *
  * 模型边界说明：
@@ -331,7 +331,7 @@ module lifecycle_recheck {
     stutter,
   }
 
-  // ---- 核心安全不变量 (ADR-0015 / ADR-0050) ----
+  // ---- 核心安全不变量 (ADR-0015 / ADR-0052) ----
 
   // 1. 删除完成前必然存在删除记录
   val invCompletedHasTombstone: bool = completed implies tombstone != "none"

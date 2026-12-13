@@ -2,7 +2,7 @@
 
 yanshi 是承载多条 C 端业务线的分布式 Agent 运行时基础设施。本文件是内核术语表：内核的代码、注释、文档使用同一套名词。
 
-本文以 [内核与业务线架构](docs/design/kernel-business-architecture.md) 与 [ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md) 确立的四部分分层为准：标注内核（L0）核心概念，并对当前代码基线仍驻留仓库、目标架构下归属 L1/L2 的概念标明分层归属与演进方向。
+本文以 [内核与业务线架构](docs/architecture.md) 与 [ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md) 确立的四部分分层为准：标注内核（L0）核心概念，并对当前代码基线仍驻留仓库、目标架构下归属 L1/L2 的概念标明分层归属与演进方向。
 
 ## 架构分层与契约（ADR-0073）
 
@@ -162,18 +162,18 @@ _Avoid_: 任务、Job、Turn
 原先设计为内核按流静默开启 Run；现由业务线判断旁听静默并提交固定整理输入。按钟点的定时见 Schedule。
 _Avoid_: 定时任务、cron、事件订阅
 
-**Schedule（定时）**（[设计](docs/design/m7-kernel-primitives.md) §5、ADR-0045）:
+**Schedule（定时）**（ADR-0045）:
 属于一个 Session、按钟点开启 Run 的声明：一次性或周期，时区由创建方给出（默认取 Session 的时区），没有静默窗口。经 HTTP 或 Agent 的 `schedule` 能力创建；到期时平台写入输入，来源是平台，不是用户原话。只在本 Session 内开启 Run。
 _Avoid_: cron、定时任务、提醒（指业务线按承诺期限推送时）
 
-**Oneshot（单次调用）**（[设计](docs/design/m7-kernel-primitives.md) §7、ADR-0047）:
+**Oneshot（单次调用）**（ADR-0047）:
 没有 Session 的一次模型调用：声明式的提示词与输出结构，一次输入、一次输出，没有工具与状态；照常计量、配额与内容安全，不写日志、不存结果。输入只收文字。
 _Avoid_: 函数调用、补全接口、Task
 
 **具名操作句柄（Named Operation Handle）**:
 L0 为一次无 Session 请求授予的临时模型调用权限，绑定业务线、EndUser、具名操作、版本、一个模型、期限和调用次数。入口 A 的单次调用和 Schema 修复共用同一个句柄及并发名额。
 
-**Outbox（出站流）**（[设计](docs/design/m7-kernel-primitives.md) §6、ADR-0046）:
+**Outbox（出站流）**（ADR-0046）:
 业务线服务端按逻辑分区游标拉取的选定运行事件信封序列；至少一次，内容按 ID 读事件。用于没有在线客户端时可靠发现回复、提问与审批、维护跨 Session 收件箱、渠道转发及停机后续消费。普通信封与事件原子提交，删除信封与删除记录原子提交；不承担业务事实接受或实时增量。P4 的范围与恢复协议见设计 §6。
 _Avoid_: webhook、消息队列、事件订阅
 
@@ -184,7 +184,7 @@ _Avoid_: webhook、消息队列、事件订阅
 出站流的一条稳定 ID 记录，只含 ID 与运行元数据；普通信封随 Session 删除。session_deleted 表示逻辑删除，不含 EndUser 或 Event seq，不随 Session 删除，按出站保留地板淘汰；消费方按信封 ID 去重。
 _Avoid_: Event（删除信封不是事件）、通知正文
 
-**Loop（循环）**（[设计](docs/design/m5-inputs-triggers-loops.md)、ADR-0041、ADR-0073）:
+**Loop（循环）**（ADR-0041、ADR-0073）:
 当前代码基线中决定 Run 每一步做什么的组件（内置循环调用模型，外部循环请求业务线服务，仅决策、平台执行）；按 ADR-0073 目标架构，升级为无特权 L1 用户态运行时的三类入口（托管标准循环 / 持久编排 SDK / 外部循环桥接），底层统一到 `Decide → Proposal → Dispatch → Fact` 契约。
 _Avoid_: 策略（那是 Policy）、插件、编排
 
@@ -287,7 +287,7 @@ _Avoid_: 异步任务、离线队列、延迟调用
 EndUser 在 Run 进行中追加输入，以改变其后续方向而不终止它。
 _Avoid_: 追加消息、打断
 
-**Redo（重答）**（[设计](docs/design/m7-kernel-primitives.md) §9）:
+**Redo（重答）**（[提交契约](docs/adr/0077-durable-interactions-and-input-acceptance.md)）:
 EndUser 让 Session 中最后一个符合资格的 completed Run 以同一输入重新回答；调用须有只读证据或为 show_card，其他资格见设计。接受即替代，被替代 Run 不再进入模型上下文、其中卡片动作按 call_id 失效；日志与安全来源保留全部。
 _Avoid_: 重试（那是故障后的接管）、重新生成（产品文案可用）
 
@@ -295,7 +295,7 @@ _Avoid_: 重试（那是故障后的接管）、重新生成（产品文案可�
 无状态的执行进程，认领 Session 并以 Attempt 推进其中的 Run。
 _Avoid_: Node（Node 提供 Capability，Worker 执行 Run）、执行器
 
-**Card（卡片）**（[设计](docs/design/cards.md)、ADR-0032、ADR-0073）:
+**Card（卡片）**（ADR-0032、ADR-0073）:
 Agent 经入口 A 的 `show_card` 展示的结构化内容。随 v1 调用结果写入日志的兼容 Schema 由 L1 定义，L2 和客户端负责业务 UI，L0 对实际公开载荷做安全校验。
 _Avoid_: 富文本消息、组件、Widget
 
@@ -307,7 +307,7 @@ _Avoid_: 回调、按钮事件、Postback
 调试部署（`serve -faults`）中向本进程注入一种服务端故障的规则：类型（模型错误、限流、流中断、延迟、Worker 崩溃、内容安全不可用、设备目录不可用）、可选的 Session 与次数。
 _Avoid_: 混沌实验、Mock 故障
 
-**Delegation（委托）**（[设计](docs/design/m5-multi-agent.md)、ADR-0031）:
+**Delegation（委托）**（ADR-0031）:
 一个 Run 把任务交给另一个 AgentDef 执行：在同一 BusinessLine、同一 EndUser 下派生子 Session 与 Run，父 Run 挂起等待其终态作为调用结果。Agent 在模型眼里是一种 Capability（`agent__<名称>`），子 Run 的能力不超出任何祖先的白名单。
 _Avoid_: 编排、子 Agent（指 AgentDef 时）、多 Agent（泛指时）
 
@@ -315,7 +315,7 @@ _Avoid_: 编排、子 Agent（指 AgentDef 时）、多 Agent（泛指时）
 委托的父子 Session 之间经平台复制传递 Artifact：父 Run 在委托参数中点名的工件复制进子 Session，子 Run 最后一条回复提到的子 Session 工件复制回父 Session。副本是目标 Session 的新工件，日志记 `ArtifactCopied`；工件本身从不跨 Session 共享。
 _Avoid_: 共享工件、移交（Handoff 指 Worker 交出 Run）
 
-**Decision（判断）**（[设计](docs/design/m6-decisions.md)、ADR-0030）:
+**Decision（判断）**（ADR-0030）:
 对"给定状态、有限合法选项"的问题由规则、小模型或 LLM 作出的选择，只缩小候选、追加约束或触发默认路径，从不放宽安全要求；影响后续执行的 Decision 记为 Event。
 _Avoid_: 分类、路由（指模型路由时）、System 1（指模型类型时可用）
 
@@ -394,7 +394,7 @@ _Avoid_: 账单、消费记录
 在一个周期内允许的 Usage 金额上限：BusinessLine 每月一份，EndUser 每日一份。超出时拒绝新 Run、挂起进行中的 Run。
 _Avoid_: 额度（指剩余量时可用）、预算（与 Policy 中的预算区分）、限流
 
-**Tier（档位）**（[设计](docs/design/m7-kernel-primitives.md) §8）:
+**Tier（档位）**（[档位配置](docs/guides/configuration.md)）:
 BusinessLine 为 EndUser 设置的配额档次（如会员等级），决定其每日 Quota；由业务线以服务令牌设置、内核按 EndUser 保存。权益本身由业务线管理。
 _Avoid_: 会员、套餐、等级（指权益时）
 
@@ -406,7 +406,7 @@ _Avoid_: 费率、定价策略
 对 EndUser 输入与模型输出的合规检查，在写日志之前进行；违规输入被拒绝、违规输出被替换为拒答文本。由可替换的提供商完成。
 _Avoid_: 审核（泛指时）、过滤、风控
 
-**Provenance（来源）**（[设计](docs/design/m5-inputs-triggers-loops.md)、ADR-0052、ADR-0073）:
+**Provenance（来源）**（ADR-0052、ADR-0073）:
 一段内容由谁产生、是否对 Agent 说（本人、他人、外部、平台或模型），由可信接入点与平台推导，不由写入方自报。按 ADR-0073，受外部内容影响创建的定时或子任务须继承来源污点，不再通过平台定时洗白；并与 `data_labels` 一同保护所有外发出口（正文、附件、URL、卡片、工具与外部 Agent）。
 _Avoid_: 出处、标签、说话人（那只是旁听中区分本人与他人的字段）
 

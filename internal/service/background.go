@@ -16,7 +16,7 @@ import (
 	"yanshi/internal/tracing"
 )
 
-// 后台调用（docs/design/m1-device-nodes.md §3，ADR-0035）：路由到设备的调用在设备离线超过宽限期后由 Worker 转入后台，
+// 后台调用（ADR-0002，ADR-0035）：路由到设备的调用在设备离线超过宽限期后由 Worker 转入后台，
 // Run 不再等它；委托调用超过目标 AgentDef 的 background_after 后同样转入后台（ADR-0058）。之后它以三种方式之一了结，每个后台调用至多一次：设备结果（NodeResult）、到期（ExpireBackground）、
 // 用户取消（CancelBackground）。前两种作为一条输入送达，由模型向用户报告；取消只记下一条说明，不开启新 Run。
 

@@ -68,7 +68,7 @@ func Recognize(ctx context.Context, apiKey string, audio []byte) (string, time.D
 	return r.Result.Text, time.Duration(r.AudioInfo.Duration) * time.Millisecond, nil
 }
 
-// Speech 是豆包语音识别与合成，供按住说话使用（speech.Provider，docs/design/speech.md）。
+// Speech 是豆包语音识别与合成，供按住说话使用（speech.Provider，docs/guides/speech.md）。
 type Speech struct {
 	APIKey string
 }

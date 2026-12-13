@@ -1,5 +1,5 @@
 name: call-chitchat
-description: 通话中的闲聊与常识问答由语音模型直接回答，不派生后台任务（docs/design/m3-call.md §5）
+description: 通话中的闲聊与常识问答由语音模型直接回答，不派生后台任务（ADR-0027）
 call: true
 trials: 3
 turns:

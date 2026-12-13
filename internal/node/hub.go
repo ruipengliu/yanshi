@@ -36,7 +36,7 @@ type Hub struct {
 	Waker Waker
 	// Deletions 非 nil 时，派发后复查删除记录，撤回属于已删除 Session 的调用（ADR-0015）。
 	Deletions lifecycle.Deletions
-	// Push 非 nil 时，Hello 中带推送令牌的连接登记为推送设备（docs/design/m3-duplex-channel.md §9）。
+	// Push 非 nil 时，Hello 中带推送令牌的连接登记为推送设备（ADR-0024）。
 	Push   notify.Registry
 	Clock  clock.Clock
 	Logger *slog.Logger

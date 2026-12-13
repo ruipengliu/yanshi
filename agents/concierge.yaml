@@ -1,10 +1,10 @@
-# 调试控制台的多 Agent 演示：总管（编排 Agent）把领域任务委托给专员（docs/design/m5-multi-agent.md、console.md §8）。
+# 调试控制台的多 Agent 演示：总管（编排 Agent）把领域任务委托给专员（ADR-0031、docs/guides/console.md）。
 # 委托不扩大权限：专员能用的工具是它自己的白名单与总管白名单的交集。总管没有 device:send_sms，所以经总管委托时，
 # 日程管家不能发短信；用户直接和日程管家对话时可以（需审批）。
 name: concierge
 version: "1"
 description: 总管：理解用户的意图，把日程、出行、资料与计算类任务交给对应专员，汇总结果。
-# 思考强度 minimal（docs/design/model-calls.md §4）：以响应速度为先，代价是不总按指令用卡片汇总（评测 card-*）。
+# 思考强度 minimal（docs/guides/configuration.md）：以响应速度为先，代价是不总按指令用卡片汇总（评测 card-*）。
 model: ark/doubao-seed-2-1-lite-260915:minimal
 instructions: |
   你是用户的私人总管，管理用户的手机、电脑、手表、音箱与车机。回答简洁。
@@ -43,7 +43,7 @@ capabilities:
   - device:take_photo
   - sandbox:*
 max_turns: 40
-# 全双工语音通话（docs/design/m3-call.md）：控制台默认的 Agent，"连续通话"须可用。语音模型只负责对话，
+# 全双工语音通话（ADR-0076）：控制台默认的 Agent，"连续通话"须可用。语音模型只负责对话，
 # 要做的事经 run_task 交给总管的 Run，再由总管委托专员。
 call:
   model: volc/1.2.6.1

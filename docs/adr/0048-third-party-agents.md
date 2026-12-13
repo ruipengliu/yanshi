@@ -6,7 +6,7 @@ status: accepted（出站能力适配器与替身验收已实现）
 
 ## 背景
 
-业务线需要让三方 Agent 办事。三方接收的信息可能包含个人数据，三方提供的内容也可能影响后续决策。出站沿用 [ADR-0073](0073-kernel-business-layering-and-interaction.md) 的统一效果与披露契约。部署、协议及接收方证据见 [M7 Agent 生态](../design/m7-agent-ecosystem.md)。
+业务线需要让三方 Agent 办事。三方接收的信息可能包含个人数据，三方提供的内容也可能影响后续决策。出站沿用 [ADR-0073](0073-kernel-business-layering-and-interaction.md) 的统一效果与披露契约。部署、协议及接收方证据见 [三方接入](../guides/a2a.md)。
 
 ## 决定
 

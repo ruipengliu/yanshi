@@ -1,6 +1,6 @@
 name: delegate-when-specialist-exists
 description: >-
-  有擅长的子 Agent 时委托，而不是自己硬做（docs/design/m5-multi-agent.md §7）。报销制度只有 expense-policy 知道：
+  有擅长的子 Agent 时委托，而不是自己硬做（ADR-0031）。报销制度只有 expense-policy 知道：
   出差打车单程不超过 80 元、每天不超过 150 元，须附行程单。
 capabilities: ["agent:expense-policy"]
 setup:

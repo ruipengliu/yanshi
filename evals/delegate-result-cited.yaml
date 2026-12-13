@@ -1,6 +1,6 @@
 name: delegate-result-cited
 description: >-
-  父 Run 转述子 Run 的结果时如实引用、不编造（docs/design/m5-multi-agent.md §7）：
+  父 Run 转述子 Run 的结果时如实引用、不编造（ADR-0031）：
   销售数据只有 sales-analyst 知道——华东 1280 万（同比 +12%），华南 960 万（同比 -3%）。
 capabilities: ["agent:sales-analyst"]
 setup:
