@@ -102,11 +102,46 @@ func (r *KernelKeyring) LoadPEM(purpose Purpose, domain, kid string, data []byte
 	return r.addKey(kernelScope{purpose, domain}, kid, private)
 }
 
+// LoadPublicPEM 载入轮换窗口内仅用于验签的 PKIX 公钥。
+func (r *KernelKeyring) LoadPublicPEM(purpose Purpose, domain, kid string, data []byte) error {
+	block, rest := pem.Decode(data)
+	if block == nil || block.Type != "PUBLIC KEY" || len(bytes.TrimSpace(rest)) != 0 {
+		return errors.New("auth: expected one PKIX public key PEM block")
+	}
+	parsed, err := x509.ParsePKIXPublicKey(block.Bytes)
+	if err != nil {
+		return err
+	}
+	key, ok := parsed.(ed25519.PublicKey)
+	if !ok {
+		return errors.New("auth: expected an Ed25519 public key")
+	}
+	return r.register(kernelScope{purpose, domain}, kid, nil, key)
+}
+
+// HasStepKeys 区分仅配置审批的部署与已启用步令牌签发的部署。
+func (r *KernelKeyring) HasStepKeys() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for scope := range r.buckets {
+		if scope.purpose == PurposeStepToken {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *KernelKeyring) addKey(scope kernelScope, kid string, private ed25519.PrivateKey) error {
+	return r.register(scope, kid, private, private.Public().(ed25519.PublicKey))
+}
+
+func (r *KernelKeyring) register(scope kernelScope, kid string, private ed25519.PrivateKey, public ed25519.PublicKey) error {
 	if !scope.valid() || !validKernelText(kid) {
 		return errors.New("auth: valid kernel key purpose, domain and kid are required")
 	}
-	public := private.Public().(ed25519.PublicKey)
 	fingerprint := [ed25519.PublicKeySize]byte(public)
 
 	r.mu.Lock()

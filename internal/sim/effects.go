@@ -37,6 +37,8 @@ const (
 	effectDeleted
 	effectExpired
 	effectCancelled
+	effectApprovalExpired
+	effectNodeReceipt
 )
 
 func (s effectScenario) capability() *v1.AdapterCapabilitySpec {
@@ -61,6 +63,8 @@ func (s effectScenario) capability() *v1.AdapterCapabilitySpec {
 }
 
 type effectSimulation struct {
+	core        *app.Core
+	adapters    map[string]effect.AdapterClient
 	svc         *service.Service
 	remaining   []effectScenario
 	active      *simEffect
@@ -102,18 +106,24 @@ func (w *World) initEffects() error {
 		if scenario == effectExpired {
 			window = 8 * time.Second
 		}
-		return service.EffectPolicy{AdapterID: "sim-receiver",
+		if scenario == effectApprovalExpired {
+			window = 3 * time.Second
+		}
+		return service.EffectPolicy{AdapterID: scenario.adapterID(),
 			Capability: scenario.capability(), ReconcileUntil: w.clock.Now().Add(window),
 			RequiredParams: []string{"recipient", "amount"}, BudgetCharges: map[string]int64{"calls": 3}}, nil
 	}
 	// 两种事务后端共用原始存储。旧 Worker 的追加故障仍由原对象图注入。
-	w.effectSim.svc = app.NewCore(w.stores, app.Options{
-		Clock: w.clock, IDs: func(prefix string) ids.Generator { return ids.Sequential("effect-" + prefix) },
+	w.effectSim.adapters = map[string]effect.AdapterClient{}
+	w.effectSim.core = app.NewCore(w.stores, app.Options{
+		EffectAdapters: w.effectSim.adapters,
+		Clock:          w.clock, IDs: func(prefix string) ids.Generator { return ids.Sequential("effect-" + prefix) },
 		Agents: w.agents, Blobs: artifact.NewMemBlobs(), KernelKeys: keys, ResolveEffect: resolve,
-	}).Service
+	})
+	w.effectSim.svc = w.effectSim.core.Service
 	plan := []effectScenario{effectDelivered}
 	if w.opts.Faults {
-		plan = append(plan, effectKeyedRetry, effectPolled, effectUnknown, effectClosed, effectDeleted, effectExpired, effectCancelled)
+		plan = append(plan, effectKeyedRetry, effectPolled, effectUnknown, effectClosed, effectDeleted, effectExpired, effectCancelled, effectApprovalExpired, effectNodeReceipt)
 	}
 	w.effectRNG.Shuffle(len(plan), func(i, j int) { plan[i], plan[j] = plan[j], plan[i] })
 	w.effectSim.remaining = plan
@@ -171,6 +181,13 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 	e.proposal = &v1.Proposal{ProposalId: "transfer", ExecId: req.ExecId, ExecEpoch: req.ExecEpoch,
 		ExpectedStateRev: req.StateRev, ConsumedSeq: req.FactsThrough, Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
 		Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE}, Intents: []*v1.EffectIntent{intent}}
+	var orphan effect.Key
+	if e.scenario == effectCancelled {
+		orphan, err = w.loseReservationReply(ctx, e, st)
+		if err != nil {
+			return err
+		}
+	}
 	e.accepted, err = svc.SubmitProposal(ctx, sid, e.proposal, nil)
 	if err != nil {
 		return err
@@ -181,13 +198,37 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 	}
 	w.Stats.EffectsProposed++
 	key := effect.Key{SessionID: sid, EffectID: e.accepted.EffectIdsByIntent[intent.IntentId]}
-	e.command = effect.ApprovalInput{ApprovalTarget: effect.ApprovalTarget{Key: key, Audience: "sim-receiver", Domain: "bl",
+	e.command = effect.ApprovalInput{ApprovalTarget: effect.ApprovalTarget{Key: key, Audience: e.scenario.adapterID(), Domain: "bl",
 		CapabilityID: intent.CapabilityId, CapabilityVersion: intent.CapabilityVersion, Resource: intent.Resource,
 		Recipient: intent.Recipient, Approver: "sim-approver"}, ParamsJSON: params, Projection: intent.SafetyProjection}
+	if e.scenario == effectApprovalExpired {
+		return w.expireApprovedEffect(ctx, e)
+	}
 	if e.scenario == effectCancelled {
-		if err := svc.CancelEffect(ctx, sid, key.EffectID); err != nil {
+		if err := w.checkEffectBudget(ctx, e, orphan, usage.BudgetReleasedUnstarted, 3, 0); err != nil {
 			return err
 		}
+		if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReserved, 3, 0); err != nil {
+			return err
+		}
+		w.Stats.EffectsBudgetTakeover++
+		original := svc.Budgets
+		svc.Budgets = offlineRelease{original}
+		err := svc.CancelEffect(ctx, sid, key.EffectID)
+		svc.Budgets = original
+		if !errors.Is(err, errOfflineSettlement) {
+			return fmt.Errorf("invariant: release fault missed: %v", err)
+		}
+		if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReserved, 3, 0); err != nil {
+			return err
+		}
+		if err := svc.ReconcileBudgets(ctx, 16); err != nil {
+			return err
+		}
+		if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReleasedUnstarted, 0, 0); err != nil {
+			return err
+		}
+		w.Stats.EffectsBudgetReleased++
 		if err := svc.CancelEffect(ctx, sid, key.EffectID); err != nil {
 			return err
 		}
@@ -226,6 +267,9 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 				return nil, fmt.Errorf("invariant: effect %s sent before dispatch commit", row.EffectID)
 			}
 			e.calls++
+			if e.scenario == effectNodeReceipt {
+				return nil, w.deliverUnknownNodeReceipt(ctx, e, row)
+			}
 			e.actions++
 			e.success = &effect.Evidence{Key: row.Key, ReceiverReceiptID: "success", AdapterID: row.AdapterID,
 				Recipient: row.Recipient, ParamsSHA256: row.ParamsSHA256, DispatchEpoch: row.DispatchEpoch, Outcome: effect.Succeeded}
@@ -235,6 +279,14 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 			return nil, lost
 		}}
 	err = svc.DispatchEffect(ctx, sid, key.EffectID, adapter, e.proof)
+	if e.scenario == effectNodeReceipt {
+		if err != nil {
+			return err
+		}
+		w.Stats.EffectsDispatched++
+		e.awaitingLate = true
+		return nil
+	}
 	if e.scenario == effectDelivered {
 		if err != nil {
 			return err
@@ -312,6 +364,9 @@ func (w *World) stepEffects(quiescing bool) error {
 	}
 	if w.clock.Now().Before(e.reconcileAt) {
 		return nil
+	}
+	if e.awaitingLate && e.scenario == effectNodeReceipt {
+		return w.recoverNodeSettlement(ctx, e)
 	}
 	if e.awaitingLate {
 		// 未知已在上一轮发布，接收方现在才补交原始成功回执。
@@ -520,7 +575,7 @@ func (w *World) checkEffectBudget(ctx context.Context, e *simEffect, key effect.
 		return fmt.Errorf("invariant: effect %s budget = %+v, %v", key.EffectID, b, err)
 	}
 	r, err := w.stores.Budgets.GetReservation(ctx, usage.BudgetReservationKey{BudgetKey: e.budget, EffectID: key.EffectID, Dimension: "calls"})
-	if err != nil || r.State != state || r.SessionID != key.SessionID {
+	if err != nil || r.State != state || r.SessionID != key.SessionID || r.SettledAmount != consumed || r.ReservedAmount != 3 {
 		return fmt.Errorf("invariant: effect %s reservation = %+v, %v", key.EffectID, r, err)
 	}
 	fmt.Fprintf(&w.effectSim.fingerprint, "budget:%s|%s|%d|%d;", r.EffectID, r.State, b.Reserved["calls"], b.Consumed["calls"])

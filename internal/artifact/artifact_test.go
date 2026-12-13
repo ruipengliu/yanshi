@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -244,5 +245,117 @@ func TestBlockedArtifactsAreHiddenUntilPurged(t *testing.T) {
 	}
 	if _, err := s.Blobs.Get(ctx, m.ID); !errors.Is(err, artifact.ErrNotFound) {
 		t.Fatalf("blob still present = %v", err)
+	}
+}
+
+func TestExactSnapshotIsolation(t *testing.T) {
+	ctx := t.Context()
+	s := service(t, 0)
+	const sid = "ses_v1_000_000_ses1"
+	const other = "ses_v1_000_000_ses2"
+	data := bytes.Repeat([]byte("工具原始参数"), 9000)
+	ref, err := s.PutExactSnapshot(ctx, sid, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := s.PutExactSnapshot(ctx, sid, data); err != nil || again != ref {
+		t.Fatal("同一快照重放未复用", err)
+	}
+	id, ok := artifact.ParseURI(ref)
+	if !ok {
+		t.Fatal("无效快照引用")
+	}
+	if visible, err := s.List(ctx, sid); err != nil || len(visible) != 0 {
+		t.Fatal("快照出现在附件中", err)
+	}
+	if _, err := s.Stat(ctx, sid, id); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatal("可作为普通附件授权", err)
+	}
+	if _, err := s.Lookup(ctx, id); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatal("可查询快照元数据", err)
+	}
+	if _, _, err := s.Open(ctx, sid, id); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatal("可直接下载快照", err)
+	}
+	if _, err := s.Copy(ctx, sid, id, other, "copy"); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatal("可复制快照", err)
+	}
+	if _, err := s.ReadExactSnapshot(ctx, other, ref); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatal("跨会话读取成功", err)
+	}
+	if got, err := s.ReadExactSnapshot(ctx, sid, ref); err != nil || !bytes.Equal(data, got) {
+		t.Fatal("恢复不完整", err)
+	}
+	if err := s.Blobs.Put(ctx, id, bytes.NewReader(bytes.Repeat([]byte("x"), len(data)))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadExactSnapshot(ctx, sid, ref); err == nil {
+		t.Fatal("未识别快照损坏")
+	}
+	if err := s.BlockSession(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadExactSnapshot(ctx, sid, ref); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatal("封读后仍可恢复", err)
+	}
+}
+
+func TestExactSnapshotOrigin(t *testing.T) {
+	ctx := t.Context()
+	s := service(t, 0)
+	const sid = "ses_v1_000_000_ses1"
+	const kind = "application/vnd.yanshi.exact-snapshot"
+	for _, typ := range []string{kind, strings.ToUpper(kind) + "; charset=binary"} {
+		if _, err := s.Put(ctx, sid, "exact-snapshot", typ, strings.NewReader("x")); err == nil {
+			t.Error("普通上传伪造快照")
+		}
+	}
+	if rows, err := s.Meta.List(ctx, sid); err != nil || len(rows) != 0 {
+		t.Error("普通上传残留", err)
+	}
+	// 模拟旧存储中的同名同类型记录，其摘要和内容一致，但 ID 并非由内容派生。
+	id := "art_v1_000_forged"
+	if err := s.Meta.Create(ctx, &artifact.Meta{SessionID: sid, ID: id, Name: "exact-snapshot", MimeType: kind, Size: 1, SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("x")))}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Blobs.Put(ctx, id, strings.NewReader("x")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReadExactSnapshot(ctx, sid, artifact.URI(id)); err == nil {
+		t.Fatal("错误接受普通 ID")
+	}
+}
+
+type snapshotReadBlobs struct {
+	artifact.BlobStore
+	onRead func()
+}
+
+func (b snapshotReadBlobs) Get(ctx context.Context, id string) (io.ReadCloser, error) {
+	r, err := b.BlobStore.Get(ctx, id)
+	b.onRead()
+	return r, err
+}
+
+func TestExactSnapshotDeletionDuringRead(t *testing.T) {
+	ctx := t.Context()
+	s := service(t, 0)
+	s.Deletions = lifecycle.NewMemDeletions()
+	const sid = "ses_v1_000_000_ses1"
+	data := []byte("snapshot")
+	ref, err := s.PutExactSnapshot(ctx, sid, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Blobs = snapshotReadBlobs{s.Blobs, func() {
+		if _, err := s.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, Reason: "end_user", RequestedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	if got, err := s.ReadExactSnapshot(ctx, sid, ref); !errors.Is(err, artifact.ErrNotFound) || got != nil {
+		t.Fatal("读取期间删除后仍返回内容", err)
+	}
+	if _, err := s.PutExactSnapshot(ctx, sid, data); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatal("删除后仍能重放写入", err)
 	}
 }

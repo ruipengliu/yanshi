@@ -3,7 +3,6 @@ package stdloop
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 
 	"google.golang.org/protobuf/proto"
@@ -69,7 +68,7 @@ func (l Loop) summarize(ctx context.Context, req *v1.DecideRequest, step decisio
 		modelReq.System, modelReq.Tools = "", nil
 	}
 	modelReq.Messages = append(modelReq.Messages, model.Message{Role: model.RoleUser,
-		Content: model.TextBlocks(fmt.Sprintf(summaryInstructions, step.Context.Window/16))})
+		Content: model.TextBlocks(SummaryPrompts(step.Context.Window / 16).Text)})
 	answer, err := provider.Generate(ctx, modelReq, nil)
 	if err != nil {
 		return nil, err

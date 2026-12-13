@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/text/unicode/norm"
+
 	"yanshi/internal/clock"
 	kernel "yanshi/internal/memory"
 )
@@ -48,10 +50,11 @@ var (
 	digitRunRE = regexp.MustCompile(`\d[\d -]{14,24}\d`)
 )
 
-// sensitive 拒绝明显的证件号与银行卡号。其余敏感个人信息（金融、精确位置等）由写入指令约束；健康信息按业务线开关处理（ADR-0022）。
+// SensitiveNumber 拒绝明显的证件号与银行卡号。其余敏感个人信息（金融、精确位置等）由写入指令约束；健康信息按业务线开关处理（ADR-0022）。
 // 这些也留待内容安全能力进一步识别。
-func sensitive(content string) bool {
-	if idCardRE.MatchString(content) {
+func SensitiveNumber(content string) bool {
+	content = norm.NFKC.String(content)
+	if idCardRE.MatchString(strings.NewReplacer(" ", "", "-", "", "\t", "").Replace(content)) {
 		return true
 	}
 	for _, run := range digitRunRE.FindAllString(content, -1) {
@@ -189,7 +192,7 @@ func (s *Service) check(ctx context.Context, r SaveRequest, whole bool) (content
 		return "", time.Time{}, fmt.Errorf("%w: content is empty", ErrRejected)
 	case utf8.RuneCountInString(content) > MaxContentRunes:
 		return "", time.Time{}, fmt.Errorf("%w: content longer than %d characters; store one short statement", ErrRejected, MaxContentRunes)
-	case sensitive(content):
+	case SensitiveNumber(content):
 		return "", time.Time{}, fmt.Errorf("%w: sensitive personal information (ID or bank card numbers) must not be stored", ErrRejected)
 	}
 	if r.Category != Health && term == "" {

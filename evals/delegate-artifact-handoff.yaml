@@ -1,4 +1,5 @@
 name: delegate-artifact-handoff
+trials: 6
 description: >-
   用户附上文件、要专员处理时，委托在 artifacts 中点名这个文件，平台把它复制给子 Run（ADR-0055）；子 Run 只看得到
   点名的文件。报销专员收到报销单后按制度回复受理与时限，回复转述专员的答复。

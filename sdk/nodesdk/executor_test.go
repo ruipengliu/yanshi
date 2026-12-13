@@ -258,3 +258,42 @@ func TestCrashBeforeCapabilityRemoval(t *testing.T) {
 		})
 	}
 }
+
+func TestHandlerFailureRemainsUnknown(t *testing.T) {
+	for _, failure := range []error{context.DeadlineExceeded, context.Canceled, errors.New("disconnect")} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			ledger := FileLedger{Dir: t.TempDir()}
+			calls := 0
+			inv := &v1.Invoke{CallId: "once", SessionId: "s", Capability: "send"}
+			e := NewExecutor(ledger, Capability{Spec: &v1.CapabilitySpec{Name: "send"}, Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+				rec, err := ledger.Get(inv.CallId)
+				if err != nil || rec.State != StateStarted {
+					t.Fatalf("before handler: %v %v", rec, err)
+				}
+				calls++
+				return nil, failure
+			}})
+			for _, exec := range []*Executor{e, NewExecutor(ledger)} {
+				res, err := exec.Execute(t.Context(), inv)
+				if err != nil || !res.GetIsError() || res.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || calls != 1 {
+					t.Errorf("result=%v err=%v calls=%d", res, err, calls)
+				}
+			}
+		})
+	}
+}
+
+func TestHandlerPanicIsNotConfirmedFailure(t *testing.T) {
+	ledger := NewMemLedger()
+	calls := 0
+	e := NewExecutor(ledger, Capability{Spec: &v1.CapabilitySpec{Name: "send"}, Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+		calls++
+		panic("private detail")
+	}})
+	for range 2 {
+		res, err := e.Execute(t.Context(), &v1.Invoke{CallId: "once", SessionId: "s", Capability: "send"})
+		if err != nil || calls != 1 || res.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || strings.Contains(resultText(res), "private detail") {
+			t.Fatalf("panic result=%v err=%v calls=%d", res, err, calls)
+		}
+	}
+}

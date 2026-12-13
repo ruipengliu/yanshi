@@ -119,6 +119,8 @@ message ExecutionStarted {
   string run_id = 6;
   // 本次执行应消费的首条事件序号（包含本序号；为 0 表示从日志开头消费）。
   uint64 start_seq = 7;
+  // 由平台在首次启动时写入，缺失表示旧版执行。子执行继承根执行的规则。
+  ExecutionCallBudget call_budget = 8;
 }
 
 enum ExecutionControlKind {
@@ -925,4 +927,11 @@ message OutputBlocked {
   // 稳定阻断原因码，如 "moderation_blocked"、"source_revoked"、"barrier_exhausted"、"interrupted"。
   string reason = 5;
   repeated string labels = 6;
+}
+
+// 版本 1 对每个已派发的能力效果计一次，结果未知时保留预留。
+message ExecutionCallBudget {
+  uint32 version = 1;
+  // 缺省表示不限，显式零表示禁止调用。
+  optional int64 limit = 2;
 }

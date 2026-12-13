@@ -1,6 +1,8 @@
 package usage
 
 import (
+	"cmp"
+	"container/heap"
 	"context"
 	"maps"
 	"slices"
@@ -11,6 +13,8 @@ import (
 
 type MemBudgets struct {
 	mu           sync.Mutex
+	due          budgetChecks
+	pending      map[BudgetKey]map[BudgetReservationKey]*budgetCheck
 	budgets      map[BudgetKey]ExecutionBudget
 	reservations map[BudgetReservationKey]BudgetReservation
 }
@@ -18,7 +22,11 @@ type MemBudgets struct {
 var _ BudgetStore = (*MemBudgets)(nil)
 
 func NewMemBudgets() *MemBudgets {
-	return &MemBudgets{budgets: make(map[BudgetKey]ExecutionBudget), reservations: make(map[BudgetReservationKey]BudgetReservation)}
+	return &MemBudgets{
+		pending:      make(map[BudgetKey]map[BudgetReservationKey]*budgetCheck),
+		budgets:      make(map[BudgetKey]ExecutionBudget),
+		reservations: make(map[BudgetReservationKey]BudgetReservation),
+	}
 }
 
 func (m *MemBudgets) InitBudget(_ context.Context, bl, eu, root, sid string, limits map[string]int64, at time.Time) error {
@@ -78,6 +86,14 @@ func (m *MemBudgets) ReserveBatch(_ context.Context, reqs []BudgetReserveRequest
 		rows = append(rows, row)
 	}
 	for _, row := range rows {
+		if _, exists := m.reservations[row.BudgetReservationKey]; !exists {
+			if m.pending[k] == nil {
+				m.pending[k] = make(map[BudgetReservationKey]*budgetCheck)
+			}
+			item := &budgetCheck{key: row.BudgetReservationKey, at: row.CreatedAt}
+			m.pending[k][item.key] = item
+			heap.Push(&m.due, item)
+		}
 		m.reservations[row.BudgetReservationKey] = row
 	}
 	m.budgets[k] = b
@@ -114,6 +130,9 @@ func (m *MemBudgets) transition(k BudgetReservationKey, next ReservationState, a
 	r, err := b.Transition(m.reservations[k], next, actual, at)
 	if err == nil {
 		m.budgets[k.BudgetKey], m.reservations[k] = b, r
+		if next == BudgetSettled || next == BudgetReleasedUnstarted {
+			m.dequeue(k)
+		}
 	}
 	return r, err
 }
@@ -137,7 +156,11 @@ func (m *MemBudgets) DeleteSessionForEndUser(_ context.Context, eu, sid string) 
 	// 子 Session 擦除移除标识记录，可能已经派发的预留仍占用根预算。
 	maps.DeleteFunc(m.reservations, func(k BudgetReservationKey, r BudgetReservation) bool {
 		_, rooted := m.budgets[k.BudgetKey]
-		return k.EndUser == eu && (r.SessionID == sid || !rooted)
+		remove := k.EndUser == eu && (r.SessionID == sid || !rooted)
+		if remove {
+			m.dequeue(k)
+		}
+		return remove
 	})
 	return nil
 }
@@ -146,7 +169,13 @@ func (m *MemBudgets) DeleteEndUser(_ context.Context, bl, eu string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	maps.DeleteFunc(m.budgets, func(k BudgetKey, _ ExecutionBudget) bool { return k.EndUser == eu && k.BusinessLine == bl })
-	maps.DeleteFunc(m.reservations, func(k BudgetReservationKey, _ BudgetReservation) bool { return k.EndUser == eu && k.BusinessLine == bl })
+	maps.DeleteFunc(m.reservations, func(k BudgetReservationKey, _ BudgetReservation) bool {
+		remove := k.EndUser == eu && k.BusinessLine == bl
+		if remove {
+			m.dequeue(k)
+		}
+		return remove
+	})
 	return nil
 }
 
@@ -175,4 +204,81 @@ func (m *MemBudgets) HasEndUser(_ context.Context, bl, eu string) (bool, error) 
 		}
 	}
 	return false, nil
+}
+
+func (m *MemBudgets) dequeue(k BudgetReservationKey) {
+	if item := m.pending[k.BudgetKey][k]; item != nil {
+		heap.Remove(&m.due, item.index)
+		delete(m.pending[k.BudgetKey], k)
+	}
+	if len(m.pending[k.BudgetKey]) == 0 {
+		delete(m.pending, k.BudgetKey)
+	}
+}
+
+func (m *MemBudgets) OpenReservations(_ context.Context, k BudgetKey) ([]BudgetReservation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var rows []BudgetReservation
+	for key := range m.pending[k] {
+		rows = append(rows, m.reservations[key])
+	}
+	slices.SortFunc(rows, func(a, b BudgetReservation) int {
+		return compareReservationKeys(a.BudgetReservationKey, b.BudgetReservationKey)
+	})
+	return rows, nil
+}
+
+func compareReservationKeys(a, b BudgetReservationKey) int {
+	return cmp.Or(strings.Compare(a.BusinessLine, b.BusinessLine), strings.Compare(a.EndUser, b.EndUser),
+		strings.Compare(a.RootExecID, b.RootExecID), strings.Compare(a.EffectID, b.EffectID), strings.Compare(a.Dimension, b.Dimension))
+}
+
+func (m *MemBudgets) ClaimBudgetChecks(_ context.Context, now time.Time, limit int) ([]BudgetReservation, error) {
+	if limit <= 0 {
+		return nil, ErrBudgetConflict
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var rows []BudgetReservation
+	for len(rows) < limit && len(m.due) > 0 && !m.due[0].at.After(now) {
+		item := m.due[0]
+		rows = append(rows, m.reservations[item.key])
+		item.at = now.Add(BudgetCheckInterval)
+		heap.Fix(&m.due, 0)
+	}
+	return rows, nil
+}
+
+// 按核对时间维护小顶堆，未知结果长期堆积也无需逐轮遍历。
+type budgetCheck struct {
+	key   BudgetReservationKey
+	at    time.Time
+	index int
+}
+
+type budgetChecks []*budgetCheck
+
+func (h budgetChecks) Len() int { return len(h) }
+func (h budgetChecks) Less(i, j int) bool {
+	if h[i].at.Equal(h[j].at) {
+		return compareReservationKeys(h[i].key, h[j].key) < 0
+	}
+	return h[i].at.Before(h[j].at)
+}
+func (h budgetChecks) Swap(i, j int) {
+	h[i], h[j] = h[j], h[i]
+	h[i].index, h[j].index = i, j
+}
+func (h *budgetChecks) Push(x any) {
+	item := x.(*budgetCheck)
+	item.index = len(*h)
+	*h = append(*h, item)
+}
+func (h *budgetChecks) Pop() any {
+	last := len(*h) - 1
+	item := (*h)[last]
+	(*h)[last] = nil
+	*h = (*h)[:last]
+	return item
 }

@@ -245,7 +245,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 		"Approval":       {"Summary", "Deadline", "Decided", "Approved"},
 		"InputRef":       {"ID", "RunID", "Steered", "Answered"},
 		"ActiveCall":     {"ID", "DeviceID", "StartedAt", "streamID"},
-		"Execution":      {"ExecID", "RootExecID", "BizVersion", "SourceRunID", "ExecEpoch", "StateRev", "ConsumedSeq", "StartSeq", "ExactSnapshot", "ExactSnapshotRef", "BizStateVersion", "Active", "Status", "ControlKind", "WaitEffectIDs", "EffectIDs", "ResumeAt", "FailureCode"},
+		"Execution":      {"ExecID", "RootExecID", "BizVersion", "SourceRunID", "ExecEpoch", "StateRev", "ConsumedSeq", "StartSeq", "ExactSnapshot", "ExactSnapshotRef", "BizStateVersion", "Active", "Status", "ControlKind", "WaitEffectIDs", "EffectIDs", "ResumeAt", "FailureCode", "CallBudget"},
 		"EffectTrack":    {"Approval", "Decision", "OutcomeKnowledge", "CancelDisposition", "OutcomeSeq"},
 	}
 	for _, v := range []any{session.State{}, session.RunSummary{}, session.Run{}, session.Call{}, session.Approval{}, session.InputRef{}, session.ActiveCall{}, session.BackgroundCall{}, session.Schedule{}, session.Execution{}, session.EffectTrack{}} {
@@ -308,7 +308,7 @@ func TestExecutionRootSurvivesProjectionSnapshot(t *testing.T) {
 	if err := store.Commit(ctx, st,
 		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{}}},
 		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
-			ExecId: "child", RootExecId: "root", ExecEpoch: 1, BizVersion: "v1",
+			ExecId: "child", RootExecId: "root", ExecEpoch: 1, BizVersion: "v1", CallBudget: &v1.ExecutionCallBudget{Version: 1, Limit: proto.Int64(0)},
 		}}},
 		&v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 			ExecId: "child", ExecEpoch: 2, BizVersion: "v1",
@@ -330,6 +330,16 @@ func TestExecutionRootSurvivesProjectionSnapshot(t *testing.T) {
 	restored, err := session.FromSnapshot(snap)
 	if err != nil {
 		t.Fatal(err)
+	}
+	budget := restored.Executions["child"].CallBudget
+	if budget.GetVersion() != 1 || budget.Limit == nil || budget.GetLimit() != 0 || restored.Executions["standalone"].CallBudget != nil {
+		t.Fatal("lost zero limit or invented legacy budget")
+	}
+	for _, invalid := range []*v1.ExecutionCallBudget{{Version: 1}, {Version: 1, Limit: proto.Int64(1)}, {Version: 2, Limit: proto.Int64(0)}} {
+		takeover := &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "child", ExecEpoch: 3, BizVersion: "v1", CallBudget: invalid}}}
+		if err := applyNext(restored.Clone(), takeover); err == nil {
+			t.Fatalf("changed budget on takeover: %v", invalid)
+		}
 	}
 	if restored.Executions["child"].RootExecID != "root" || restored.Executions["standalone"].RootExecID != "standalone" {
 		t.Fatalf("restored execution roots = %v", restored.Executions)

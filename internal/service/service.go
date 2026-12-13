@@ -83,6 +83,8 @@ type Service struct {
 	ExecutionTransaction ExecutionTransaction
 	EffectApproval       effect.Approval
 	ResolveEffect        EffectPolicyResolver
+	// ApprovalFields 由受信适配器按协议核对投影，补充必须公开的参数。
+	ApprovalFields map[string]func(*v1.EffectIntent) ([]string, error)
 	// SelectCreationVersion 由装配层选择新建 Session 的业务版本。
 	SelectCreationVersion func(businessLine, endUser string) string
 	// SessionKeySecret 为空时禁用带键的创建，避免调用方误以为可以安全重试。

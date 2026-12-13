@@ -216,3 +216,17 @@ test("background calls: opened by a backgrounded result, settled by a result, a 
   assert.deepEqual(b.calls, []);
   assert.equal(backgroundResultOf(ev({ seq: 8n, payload: { case: "steered", value: { runId: "r2" } } })), undefined);
 });
+
+test("draft: durable delivery, block and suspension fence stale deltas", () => {
+  for (const e of [
+    ev({ seq: 5n, payload: { case: "outputDelivered", value: { runId: "r1", paramsJson: new TextEncoder().encode('{"text":"完成"}') } } }),
+    ev({ seq: 5n, payload: { case: "outputBlocked", value: { runId: "r1" } } }),
+    ev({ seq: 5n, payload: { case: "runSuspended", value: { runId: "r1" } } }),
+  ]) {
+    const d = new Draft();
+    d.onDelta(delta({ afterSeq: 3n, text: "partial" }));
+    assert.equal(d.onEvent(e), true);
+    assert.equal(d.active, false);
+    assert.equal(d.onDelta(delta({ afterSeq: 3n, text: "late" })), false);
+  }
+});

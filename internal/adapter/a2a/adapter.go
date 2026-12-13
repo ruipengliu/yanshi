@@ -155,6 +155,19 @@ func project(raw []byte, recipient string) (taskParams, []byte, *v1.SafetyProjec
 	return params, canonical, &v1.SafetyProjection{Recipient: recipient, PayloadSha256: digest, Texts: texts}, nil
 }
 
+// ApprovalParams 与 Prepare 共用登记协议的投影器。即使提案方重算了摘要，也不能改写展示正文。
+func ApprovalParams(intent *v1.EffectIntent) ([]string, error) {
+	params, _, projection, err := project(intent.GetParamsJson(), intent.GetRecipient())
+	if err != nil || !proto.Equal(projection, intent.GetSafetyProjection()) {
+		return nil, effect.ErrInvalid
+	}
+	names := []string{"task"}
+	if params.Context != nil {
+		names = append(names, "context")
+	}
+	return names, nil
+}
+
 // Prepare 提供同源审批展示。派发固定使用 JCS 参数绑定模式。
 func (a *Adapter) Prepare(_ context.Context, req *v1.PrepareRequest) (*v1.PrepareResponse, error) {
 	p, ok := a.peers[capabilityKey{req.GetCapabilityId(), req.GetCapabilityVersion()}]

@@ -211,11 +211,8 @@ func (c *Conn) Done() <-chan struct{} { return c.ctx.Done() }
 // Close 结束全部订阅与进行中的请求，并等待它们退出。
 func (c *Conn) Close() {
 	c.cancel()
-	c.mu.Lock()
-	slot := c.call
-	c.mu.Unlock()
-	if slot != nil && slot.c != nil {
-		slot.c.End(service.CallEndDisconnected)
+	if cl := c.connectedCall(); cl != nil {
+		cl.End(service.CallEndDisconnected)
 	}
 	c.wg.Wait()
 }
@@ -248,13 +245,7 @@ func (c *Conn) Handle(m *v1.NodeMessage) bool {
 		}
 	case *v1.NodeMessage_PlaybackAck:
 		if c.id.StreamFeatures.GetVersion() != 0 {
-			c.mu.Lock()
-			var cl *call.Call
-			if c.call != nil {
-				cl = c.call.c
-			}
-			c.mu.Unlock()
-			if cl != nil {
+			if cl := c.connectedCall(); cl != nil {
 				cl.PlaybackAck(c.id.DeviceID, m.PlaybackAck)
 			}
 		}
@@ -539,6 +530,16 @@ func (c *Conn) activeCall(id string) *call.Call {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.call == nil || c.call.id != id {
+		return nil
+	}
+	return c.call.c
+}
+
+// 接通过程会在原槽位内发布 Call，必须在锁内读取指针，锁外再调用。
+func (c *Conn) connectedCall() *call.Call {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.call == nil {
 		return nil
 	}
 	return c.call.c

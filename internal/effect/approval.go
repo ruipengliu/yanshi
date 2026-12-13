@@ -74,13 +74,16 @@ type VerifiedApproval struct {
 
 func (v VerifiedApproval) matches(e Effect, stage verificationStage, now time.Time) error {
 	t := v.target
-	if v.stage != stage || now.Before(v.life.IssuedAt) || !now.Before(v.life.ExpiresAt) ||
+	if v.stage != stage || now.Before(v.life.IssuedAt) ||
 		t.Key != e.Key || t.CapabilityID != e.CapabilityID || t.CapabilityVersion != e.CapabilityVersion ||
 		t.Recipient != e.Recipient || t.Resource != e.Resource ||
 		v.binding.ParamsSHA256 != e.ParamsSHA256 || v.binding.ProjectionSHA256 != e.ProjectionSHA256 ||
 		(e.ApprovalProofID != "" && v.life.JTI != e.ApprovalProofID) ||
 		!sameSlot(e.SessionID, v.life.JTI) {
 		return auth.ErrInvalidKernelToken
+	}
+	if !now.Before(v.life.ExpiresAt) {
+		return auth.ErrApprovalExpired
 	}
 	return nil
 }
@@ -250,7 +253,33 @@ func tokenBinding(t ApprovalTarget, b ApprovalBinding) auth.ApprovalProofBinding
 	}
 }
 
+// CheckApprovalLifetime 只检查账本中已批准的摘要与凭证，供未派发时恢复到期取消。
+// 不访问可能已撤回的原文或工件，也不返回可用于派发的 VerifiedApproval。
+func (e Effect) CheckApprovalLifetime(domain string, keys *auth.KernelKeyring, now time.Time) error {
+	if e.ApprovalProofID == "" || e.DispatchStage != Ready || e.DeliveryNo != 0 {
+		return ErrInvalid
+	}
+	// Approve 在同一账本时刻核验签发时间不晚于当前时间，并写入 UpdatedAt。
+	// 即使轮换后旧公钥已撤下，超过此保守上界也只允许取消，不能据此派发。
+	if !e.UpdatedAt.IsZero() && !now.Before(e.UpdatedAt.Add(MaxApprovalTTL)) {
+		return auth.ErrApprovalExpired
+	}
+	if keys == nil {
+		return ErrInvalid
+	}
+	target := ApprovalTarget{Key: e.Key, Audience: e.AdapterID, CapabilityVersion: e.CapabilityVersion,
+		Resource: e.Resource, Approver: e.ApprovalApprover, RevocationEpoch: e.ApprovalRevocationEpoch}
+	binding := ApprovalBinding{ParamsSHA256: e.ParamsSHA256, ProjectionSHA256: e.ProjectionSHA256}
+	_, err := keys.VerifyApprovalProof(e.ApprovalProofToken, domain, tokenBinding(target, binding))
+	return err
+}
+
 func (a Approval) Sign(ctx context.Context, r *auth.KernelKeyring, in ApprovalInput, ttl time.Duration) (ApprovalProof, error) {
+	return a.SignUntil(ctx, r, in, ttl, time.Time{})
+}
+
+// SignUntil 在签名时按绝对期限截断，绑定校验耗时不得延长授权。
+func (a Approval) SignUntil(ctx context.Context, r *auth.KernelKeyring, in ApprovalInput, ttl time.Duration, deadline time.Time) (ApprovalProof, error) {
 	if ttl <= 0 || ttl > MaxApprovalTTL || a.Clock == nil || a.IDs == nil || r == nil {
 		return ApprovalProof{}, ErrInvalid
 	}
@@ -263,8 +292,12 @@ func (a Approval) Sign(ctx context.Context, r *auth.KernelKeyring, in ApprovalIn
 		return ApprovalProof{}, err
 	}
 	now := a.Clock.Now()
+	expires := now.Add(ttl)
+	if !deadline.IsZero() && deadline.Before(expires) {
+		expires = deadline
+	}
 	token, err := r.SignApprovalProof(in.Domain, tokenBinding(in.ApprovalTarget, b), auth.KernelTokenLifetime{
-		JTI: id, IssuedAt: now, ExpiresAt: now.Add(ttl),
+		JTI: id, IssuedAt: now, ExpiresAt: expires,
 	})
 	if err != nil {
 		return ApprovalProof{}, err

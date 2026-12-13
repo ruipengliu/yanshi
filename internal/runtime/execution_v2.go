@@ -36,7 +36,7 @@ type ExecutionLoops interface {
 
 // ExecutionService 是 Worker 驱动 v2 执行所需的 L0 服务子集。
 type ExecutionService interface {
-	ExecutionRoot(context.Context, *session.State, string) (string, error)
+	ExecutionRoot(context.Context, *session.State, string) (string, *v1.ExecutionCallBudget, error)
 	BuildDecideRequest(ctx context.Context, st *session.State, execID string) (*v1.DecideRequest, error)
 	SubmitProposal(ctx context.Context, sid string, p *v1.Proposal) (*v1.SubmitProposalResponse, error)
 	DispatchPendingEffect(ctx context.Context, st *session.State, execID, runID string, attempt uint32) (bool, error)
@@ -75,17 +75,11 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 	execID := r.ID
 	exec := w.st.Executions[execID]
 	if exec == nil {
-		root, err := w.cfg.ExecutionService.ExecutionRoot(ctx, w.st, execID)
+		root, budget, err := w.cfg.ExecutionService.ExecutionRoot(ctx, w.st, execID)
 		if err != nil {
 			return err
 		}
 		startSeq := r.RequestedSeq
-		// 本地跨 Run 上下文需要从未压缩的历史起点补齐输出，不能只取本轮增量。
-		if loop == nil && def.Context.Scope != agentview.ScopeRun {
-			if history := contextView(w.st, def).History; len(history) > 0 {
-				startSeq = history[0].Seq
-			}
-		}
 		bizVersion := def.Version
 		if bizVersion == "" {
 			bizVersion = "1"
@@ -94,7 +88,7 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 			Envelope: w.executionEnvelope(execID, uint64(w.attempt), bizVersion),
 			Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 				ExecId: execID, ExecEpoch: uint64(w.attempt), BizVersion: bizVersion,
-				RootExecId: root, RunId: r.ID, StartSeq: startSeq,
+				RootExecId: root, CallBudget: budget, RunId: r.ID, StartSeq: startSeq,
 			}},
 		})
 		return err
@@ -104,7 +98,7 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 			Envelope: w.executionEnvelope(execID, uint64(w.attempt), exec.BizVersion),
 			Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{
 				ExecId: execID, ExecEpoch: uint64(w.attempt), BizVersion: exec.BizVersion,
-				RootExecId: exec.RootExecID, RunId: r.ID, StartSeq: exec.StartSeq,
+				RootExecId: exec.RootExecID, CallBudget: exec.CallBudget, RunId: r.ID, StartSeq: exec.StartSeq,
 			}},
 		})
 		return err

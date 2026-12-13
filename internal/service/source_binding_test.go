@@ -37,7 +37,7 @@ func TestSourceBoundEffectDisclosure(t *testing.T) {
 			requiresApproval := mode == "no binding" || mode == "no policy" || mode == "no revocation authority"
 			s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 				return service.EffectPolicy{
-					AdapterID: "adapter", AllowWithoutApproval: true, LocalDestination: true,
+					AdapterID: "adapter", AllowWithoutApproval: true, LocalDestination: true, RequiredParams: []string{"category", "content"},
 					ExitKind: policy.ExitMemoryScheduleWrite, ReconcileUntil: s.Store.Clock.Now().Add(time.Hour),
 					Capability: &v1.AdapterCapabilitySpec{CapabilityId: "memory_save", CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
 						AllowedDataLabels: []string{policy.UntrustedExternal}},

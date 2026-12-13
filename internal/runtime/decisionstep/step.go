@@ -9,6 +9,19 @@ import (
 	"yanshi/internal/model"
 )
 
+// SummaryPrompts 保存实际发给模型的前缀追加消息和降级系统指令。
+type SummaryPrompts struct {
+	Prefix, Text string
+}
+
+// Budgets 为两种请求预留各自的指令开销。前缀失败后仍需容纳同一段历史的文本请求。
+func (p SummaryPrompts) Budgets(req *model.Request, available int) (prefix, text int) {
+	text = available - model.EstimateText(p.Text)
+	overhead := model.EstimateRequest(&model.Request{System: req.System, Tools: req.Tools,
+		Messages: []model.Message{{Role: model.RoleUser, Content: model.TextBlocks(p.Prefix)}}})
+	return min(available-overhead, text), text
+}
+
 // MediaReader 只读取当前 Session 已获准的媒体内容。
 type MediaReader func(context.Context, string) ([]byte, error)
 
@@ -16,6 +29,8 @@ type Step struct {
 	Request *v1.DecideRequest
 	// Resume 指向本机统一提交的受管检查点与增量结果。
 	Resume *v1.DecideRequest
+	// Prior 仅含本机当前执行尚未压缩的已消费调用轮次。
+	Prior []*v1.DecideRequest
 	// Model 是 L0 发给同进程决策的当步模型调用权限。
 	Model            model.Provider
 	Tools            []model.ToolSpec
@@ -40,6 +55,8 @@ type Step struct {
 }
 
 type Plan struct {
+	// History 是本次压缩所使用的完整配对视图，不写回精确快照。
+	History        []*v1.Event
 	Request        *model.Request
 	CompactThrough uint64
 	UsePrefix      bool

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/adapter/a2a"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/askuser"
 	"yanshi/internal/agent/bridge"
@@ -57,7 +58,6 @@ import (
 	"yanshi/internal/sandbox"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
-	"yanshi/internal/shard"
 	"yanshi/internal/speech"
 	"yanshi/internal/summary"
 	"yanshi/internal/tracing"
@@ -285,7 +285,7 @@ func NewCore(stores Stores, opts Options) *Core {
 		c.Catalog.Sandbox = &capability.SandboxTools{Specs: sandbox.Specs(), NodeID: sandbox.NodeID}
 	}
 	// 委托（ADR-0031）：Agent 是一种 Capability，派发目标是由调用派生的子 Session。
-	c.Delegator = &delegation.Delegator{Artifacts: c.Artifacts, Logger: opts.Logger, Tracer: opts.Tracer}
+	c.Delegator = &delegation.Delegator{DeliveredText: stdloop.DeliveredText, Artifacts: c.Artifacts, Logger: opts.Logger, Tracer: opts.Tracer}
 	c.Dispatch = &delegation.Router{Next: &sandbox.Router{Hub: c.Hub, Queue: stores.SandboxQueue}, Delegator: c.Delegator}
 	moderator := opts.Moderator
 	if opts.Injector != nil {
@@ -314,10 +314,11 @@ func NewCore(stores Stores, opts Options) *Core {
 		evaluator.ArtifactBlocked = c.Artifacts.Stat
 	}
 	c.Service.Policy, c.Delegator.Policy, c.Memory.Disclosure = evaluator, evaluator, evaluator
+	c.Service.ApprovalFields = map[string]func(*v1.EffectIntent) ([]string, error){a2a.AdapterID: a2a.ApprovalParams}
 	if c.Service.ResolveEffect == nil {
 		c.Service.ResolveEffect = c.ResolveEffect
 	}
-	if len(opts.ManagedCallLimits) > 0 || opts.AcceptRelay != nil {
+	if opts.AcceptRelay != nil {
 		resolve := c.Service.ResolveEffect
 		c.Service.ResolveEffect = func(ctx context.Context, st *session.State, intent *v1.EffectIntent) (service.EffectPolicy, error) {
 			rules, err := resolve(ctx, st, intent)
@@ -327,15 +328,6 @@ func NewCore(stores Stores, opts Options) *Core {
 			if st.Created.GetParent() != nil && rules.AllowUntrusted && opts.AcceptRelay != nil && opts.AcceptRelay(st.Created.BusinessLine, intent.Recipient) && rules.Capability != nil {
 				rules.Capability = proto.CloneOf(rules.Capability)
 				rules.Capability.AllowedDataLabels = append(rules.Capability.AllowedDataLabels, policy.UntrustedExternal)
-			}
-			if _, ok := opts.ManagedCallLimits[st.Created.GetBusinessLine()]; ok && intent.GetKind() == v1.EffectKind_EFFECT_KIND_CAPABILITY {
-				if c.Service.Budgets == nil {
-					return rules, service.ErrExecutionConfiguration
-				}
-				charges := make(map[string]int64)
-				maps.Copy(charges, rules.BudgetCharges)
-				charges["calls"] = 1
-				rules.BudgetCharges = charges
 			}
 			return rules, nil
 		}
@@ -397,7 +389,7 @@ func NewCore(stores Stores, opts Options) *Core {
 					return false, "", nil
 				}
 				// 关联撤回行随来源 Session 清除，跨 Session 摘要仍须证实受管工件可读。
-				_, err := c.Artifacts.Lookup(ctx, id)
+				err := c.Artifacts.CheckSource(ctx, id)
 				if errors.Is(err, artifact.ErrNotFound) {
 					return true, "source_erased", nil
 				}
@@ -467,7 +459,7 @@ func NewCore(stores Stores, opts Options) *Core {
 	if selector == nil {
 		selector = readaloud.Policy{}
 	}
-	c.Speech = &speech.Service{Gateway: c.ModelGateway, Selector: selector, Logger: opts.Logger}
+	c.Speech = &speech.Service{DeliveredText: stdloop.DeliveredText, Gateway: c.ModelGateway, Selector: selector, Logger: opts.Logger}
 	c.Calls = &call.Manager{Service: c.Service, Gateway: c.ModelGateway, Orchestrator: orchestrator,
 		AllowedRealtimeModels: realtimeModelBounds(opts.Agents), Feed: c.FeedSource(), Logger: opts.Logger}
 	if opts.Oneshots != nil {
@@ -592,7 +584,10 @@ func (c *Core) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.Idle
 		ExecutionLoops: c.ExecutionLoops, AcceptRelay: c.opts.AcceptRelay,
 		ExecutionService: executionServiceAdapter{core: c},
 		ExecutionDecider: stdloop.Loop{},
+		LocalReadHistory: c.Service.LocalReadHistory,
 		HistoryRendering: runtime.HistoryRendering{
+			SummaryPrompts: stdloop.SummaryPrompts,
+			DeliveredText:  stdloop.DeliveredText,
 			CaptureText:    l1capture.CaptureText,
 			CardActionText: card.ActionText,
 			CallRendering: runtime.CallRendering{Transcript: callhistory.CallTranscriptText, Evidence: callhistory.EvidenceText,
@@ -698,14 +693,30 @@ type disclosureEffects struct {
 	checkRetry func(context.Context, effect.Key) error
 }
 
+// 只有明确拒绝才结束重投；权威存储和策略钩子故障保留认领等待接管。
+func retryAuthorizationError(err error) error {
+	if permanentDisclosureDenial(err) {
+		return fmt.Errorf("%w: %s", effect.ErrInvalid, err)
+	}
+	return err
+}
+
+// ErrDenied 也会包装存储故障；并列原因中有任何暂时错误都要保留重试机会。
+func permanentDisclosureDenial(err error) bool {
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		causes := joined.Unwrap()
+		return len(causes) > 0 && !slices.ContainsFunc(causes, func(cause error) bool { return !permanentDisclosureDenial(cause) })
+	}
+	if cause := errors.Unwrap(err); cause != nil {
+		return permanentDisclosureDenial(cause)
+	}
+	return err == policy.ErrDenied || err == policy.ErrWithdrawn || err == artifact.ErrNotFound
+}
+
 func (x disclosureEffects) MarkDispatchStarted(ctx context.Context, key effect.Key, dispatch effect.Dispatch) (effect.Effect, error) {
 	if dispatch.Claim > 0 {
 		if err := x.checkRetry(ctx, key); err != nil {
-			if errors.Is(err, policy.ErrDenied) && !errors.Is(err, shard.ErrUnavailable) &&
-				!errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-				return effect.Effect{}, fmt.Errorf("%w: %s", effect.ErrInvalid, err.Error())
-			}
-			return effect.Effect{}, err
+			return effect.Effect{}, retryAuthorizationError(err)
 		}
 	}
 	return x.Effects.MarkDispatchStarted(ctx, key, dispatch)
@@ -827,45 +838,36 @@ type executionServiceAdapter struct {
 }
 
 // ExecutionRoot 只读平台创建的父引用和父分片权威投影。读取失败时禁止给子任务另发额度。
-func (a executionServiceAdapter) ExecutionRoot(ctx context.Context, st *session.State, id string) (string, error) {
+func (a executionServiceAdapter) ExecutionRoot(ctx context.Context, st *session.State, id string) (string, *v1.ExecutionCallBudget, error) {
+	budget := &v1.ExecutionCallBudget{Version: 1}
+	if n, ok := a.core.opts.ManagedCallLimits[st.Created.BusinessLine]; ok {
+		budget.Limit = &n
+	}
 	parent := st.Created.GetParent()
 	if parent == nil {
-		return id, nil
+		return id, budget, nil
 	}
 	p, err := a.core.Service.Load(ctx, parent.SessionId)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	expected, err := delegation.ChildSessionID(p.SessionID, parent.CallId, p.Created.EndUser)
 	if err != nil || expected != st.SessionID || p.Created.EndUser != st.Created.EndUser || p.Created.BusinessLine != st.Created.BusinessLine || p.Closed != nil {
-		return "", service.ErrConflict
+		return "", nil, service.ErrConflict
 	}
 	if ex := p.Executions[parent.RunId]; ex != nil {
 		if !p.DispatchedEffects[parent.CallId] || !slices.Contains(ex.EffectIDs, parent.CallId) {
-			return "", service.ErrConflict
+			return "", nil, service.ErrConflict
 		}
-		return ex.RootExecID, nil
+		return ex.RootExecID, proto.CloneOf(ex.CallBudget), nil
 	}
-	if _, limited := a.core.opts.ManagedCallLimits[st.Created.BusinessLine]; limited {
-		return "", service.ErrExecutionConfiguration
+	if budget.Limit != nil {
+		return "", nil, service.ErrExecutionConfiguration
 	}
-	return id, nil
+	return id, budget, nil
 }
 
 func (a executionServiceAdapter) BuildDecideRequest(ctx context.Context, st *session.State, execID string) (*v1.DecideRequest, error) {
-	bl := st.Created.GetBusinessLine()
-	if limit, ok := a.core.opts.ManagedCallLimits[bl]; ok {
-		ex := st.Executions[execID]
-		budgets := a.core.Service.Budgets
-		if ex == nil || budgets == nil {
-			return nil, service.ErrExecutionConfiguration
-		}
-		if ex.RootExecID == execID {
-			if err := budgets.InitBudget(ctx, bl, st.Created.GetEndUser(), execID, st.SessionID, map[string]int64{"calls": limit}, a.core.now()); err != nil {
-				return nil, err
-			}
-		}
-	}
 	opts, err := a.core.ExecutionOptions(ctx, st)
 	if err != nil {
 		return nil, err

@@ -6,10 +6,10 @@
 // helper（任务里的 "ask 问题 | 选项" 由它向用户提问）。成功时输出 "ok" 并以 0 退出。
 
 import assert from "node:assert/strict";
-import { Client, RequestError, newInputId, text, textOf, type SessionHandler } from "../src/client.js";
+import { Client, RequestError, newInputId, text, type SessionHandler } from "../src/client.js";
 import type { Event } from "../src/gen/yanshi/v1/event_pb.js";
 import type { LiveDelta, Presence } from "../src/gen/yanshi/v1/node_pb.js";
-import { Draft, PendingQuestions, PendingTracker, type PendingItem } from "../src/view.js";
+import { Draft, PendingQuestions, PendingTracker, replyText, type PendingItem } from "../src/view.js";
 
 const url = process.env.YANSHI_URL!;
 const token = process.env.YANSHI_TOKEN!;
@@ -46,8 +46,11 @@ class View implements SessionHandler {
     return this.events.filter((e) => e.payload.case === "runCompleted").length;
   }
   lastAssistantText(): string {
-    const m = this.events.findLast((e) => e.payload.case === "assistantMessage");
-    return m?.payload.case === "assistantMessage" ? textOf(m.payload.value.content) : "";
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      const text = replyText(this.events[i]!);
+      if (text !== undefined) return text;
+    }
+    return "";
   }
 }
 

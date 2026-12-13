@@ -13,6 +13,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/readaloud"
+	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog/memlog"
 	"yanshi/internal/ids"
@@ -214,5 +215,17 @@ func TestSpeakRejectsSupersededRun(t *testing.T) {
 	if _, err := sp.Speak(t.Context(), st, runID); !errors.Is(err, service.ErrConflict) || selected || provider.text != "" {
 		t.Fatalf("被替代 Run 应在朗读选择前返回冲突，错误 %v，选择器已调用 %t，提供商已调用 %t",
 			err, selected, provider.text != "")
+	}
+}
+
+func TestSpeakDeliveredText(t *testing.T) {
+	provider := &fakeProvider{}
+	core := app.NewCore(app.Memory(clock.Real{}), app.Options{Speech: provider, TTSModel: "p/tts", Moderator: moderation.Mock{}})
+	st := &session.State{SessionID: "s", Created: &v1.SessionCreated{BusinessLine: "biz", EndUser: "u"}, Runs: []*session.Run{{ID: "r"}}, History: []*v1.Event{
+		{Id: "delivered", Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{RunId: "r", ParamsJson: []byte(`{"text":"**已交付**","extra":"不可朗读"}`)}}},
+		{Id: "blocked", Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{RunId: "r", Reason: "blocked"}}},
+	}}
+	if _, err := core.Speech.Speak(t.Context(), st, "r"); err != nil || provider.text != "已交付" {
+		t.Fatalf("text=%q err=%v", provider.text, err)
 	}
 }

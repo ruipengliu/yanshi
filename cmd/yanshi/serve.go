@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -242,7 +243,8 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	mcpDir := fs.String("mcp", "mcp", "远程 MCP Server 登记目录（docs/guides/configuration.md）；不存在时不启用")
 	l1Addr := fs.String("l1-addr", "", "L1 决策监听地址；纯 L1 默认 127.0.0.1:8082，非回环需要 YANSHI_L1_TOKEN")
 	kernelURL := fs.String("kernel-url", os.Getenv("YANSHI_KERNEL_URL"), "L1 调用内核模型端点的根地址")
-	kernelStepKeys := fs.String("kernel-step-keys", "", "仅网关加载的执行步令牌密钥目录，每条业务线一个 PKCS#8 <business_line>.pem")
+	kernelApprovalKeys := fs.String("kernel-approval-keys", "", "审批密钥目录 <business_line>[@<kid>].pem，网关每域一把 PKCS#8 私钥，独立 Worker 仅加载 PKIX 公钥")
+	kernelStepKeys := fs.String("kernel-step-keys", "", "步令牌密钥目录 <business_line>[@<kid>].pem，网关和 Worker 每域一把 PKCS#8 私钥，可并存 PKIX 公钥")
 	bridgeURL := fs.String("l1-bridge-url", "", "L1 外部循环登记的根地址")
 	adapterAddr := fs.String("adapter-addr", "", "Adapter 的内部 HTTP 监听地址；没有 Worker 时默认 127.0.0.1:8081，非回环地址需要 YANSHI_ADAPTER_TOKEN")
 	a2aConfig := fs.String("a2a-config", "", "A2A 出站登记 JSON 文件，仅由 Adapter 角色读取")
@@ -495,8 +497,8 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		return err
 	}
 	var kernelKeys *auth.KernelKeyring
-	if (roles["gateway"] || roles["worker"]) && *kernelStepKeys != "" {
-		kernelKeys, err = loadExecutionStepKeys(*kernelStepKeys, clk)
+	if (roles["gateway"] || roles["worker"]) && (*kernelStepKeys != "" || *kernelApprovalKeys != "") {
+		kernelKeys, err = loadExecutionKeys(*kernelStepKeys, *kernelApprovalKeys, roles["gateway"], clk)
 		if err != nil {
 			return err
 		}
@@ -581,7 +583,11 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		return fmt.Errorf("loops: %w", err)
 	}
 	if roles["gateway"] || roles["worker"] {
-		if err := checkV2LoopStepKeys(agents, loopServers, kernelKeys, *authMode, logger); err != nil {
+		stepKeys := kernelKeys
+		if !kernelKeys.HasStepKeys() {
+			stepKeys = nil
+		}
+		if err := checkV2LoopStepKeys(agents, loopServers, stepKeys, *authMode, logger); err != nil {
 			return fmt.Errorf("loops: %w", err)
 		}
 	}
@@ -613,8 +619,15 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	if err != nil {
 		return err
 	}
+	managedCallLimits := make(map[string]int64)
+	for _, line := range lines {
+		if line.ManagedCallLimit != nil {
+			managedCallLimits[line.Name] = *line.ManagedCallLimit
+		}
+	}
 	opts := app.Options{
-		EntryARollout: entryARollout, UnifiedText: textRollout, UnifiedRead: readRollout,
+		ManagedCallLimits: managedCallLimits,
+		EntryARollout:     entryARollout, UnifiedText: textRollout, UnifiedRead: readRollout,
 		Clock: clk, Agents: agents, Model: gw, Blobs: blobs, NodeAuth: nodeAuth,
 		MCP:              mcpSource,
 		DefinitionAccess: definitionAccess,
@@ -1208,23 +1221,71 @@ func identityDomain(authMode string, lines []auth.BusinessLine) func(string) (st
 	}
 }
 
-func loadExecutionStepKeys(dir string, clk clock.Clock) (*auth.KernelKeyring, error) {
+func loadExecutionKeys(stepDir, approvalDir string, gateway bool, clk clock.Clock) (*auth.KernelKeyring, error) {
 	keys, err := auth.NewKernelKeyring(clk, 0)
 	if err != nil {
 		return nil, err
 	}
-	paths, err := filepath.Glob(filepath.Join(dir, "*.pem"))
-	if err != nil || len(paths) == 0 {
-		return nil, errors.New("-kernel-step-keys requires at least one business line PEM file")
-	}
-	for _, path := range paths {
-		domain := strings.TrimSuffix(filepath.Base(path), ".pem")
-		data, err := os.ReadFile(path)
+	for _, cfg := range []struct {
+		dir, name string
+		purpose   auth.Purpose
+	}{
+		{stepDir, "step", auth.PurposeStepToken}, {approvalDir, "approval", auth.PurposeApprovalProof},
+	} {
+		if cfg.dir == "" {
+			continue
+		}
+		entries, err := os.ReadDir(cfg.dir)
 		if err != nil {
 			return nil, err
 		}
-		if err := keys.LoadPEM(auth.PurposeStepToken, domain, "step-"+domain, data); err != nil {
-			return nil, fmt.Errorf("load execution step key for %q: %w", domain, err)
+		// 每域唯一私钥决定签发者，不能让文件枚举顺序影响轮换。
+		verifyOnly := cfg.purpose == auth.PurposeApprovalProof && !gateway
+		signers := make(map[string]string)
+		for _, entry := range entries {
+			stem, ok := strings.CutSuffix(entry.Name(), ".pem")
+			if !ok {
+				continue
+			}
+			data, err := os.ReadFile(filepath.Join(cfg.dir, entry.Name()))
+			if err != nil {
+				return nil, err
+			}
+			domain, kid, explicit := strings.Cut(stem, "@")
+			if !explicit {
+				kid = cfg.name + "-" + domain
+			} else if strings.Contains(kid, "@") {
+				return nil, fmt.Errorf("invalid kernel key filename %q", entry.Name())
+			}
+			block, _ := pem.Decode(data)
+			if verifyOnly || (block != nil && block.Type == "PUBLIC KEY") {
+				err = keys.LoadPublicPEM(cfg.purpose, domain, kid, data)
+			} else {
+				if signers[domain] != "" {
+					return nil, fmt.Errorf("multiple %s signers for %q", cfg.name, domain)
+				}
+				err = keys.LoadPEM(cfg.purpose, domain, kid, data)
+				signers[domain] = kid
+			}
+			if err != nil {
+				return nil, fmt.Errorf("load %s key for %q: %w", cfg.name, domain, err)
+			}
+			if _, ok := signers[domain]; !ok {
+				signers[domain] = ""
+			}
+		}
+		if len(signers) == 0 {
+			return nil, fmt.Errorf("-kernel-%s-keys requires at least one business line PEM file", cfg.name)
+		}
+		if !verifyOnly {
+			for domain, kid := range signers {
+				if kid == "" {
+					return nil, fmt.Errorf("missing %s signer for %q", cfg.name, domain)
+				}
+				if err := keys.PromoteKey(cfg.purpose, domain, kid); err != nil {
+					return nil, err
+				}
+			}
 		}
 	}
 	return keys, nil

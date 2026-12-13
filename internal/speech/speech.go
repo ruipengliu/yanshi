@@ -47,9 +47,10 @@ type Selector interface {
 }
 
 type Service struct {
-	Gateway  *modelgw.Gateway
-	Selector Selector
-	Logger   *slog.Logger
+	DeliveredText func(*v1.OutputDelivered) string
+	Gateway       *modelgw.Gateway
+	Selector      Selector
+	Logger        *slog.Logger
 }
 
 func (s *Service) log() *slog.Logger {
@@ -89,11 +90,12 @@ func (s *Service) Speak(ctx context.Context, st *session.State, runID string) ([
 	var replies []*v1.Event
 	sources := make(map[string]struct{})
 	for _, e := range st.History {
-		m := e.GetAssistantMessage()
-		if m.GetRunId() != runID {
-			continue
+		var text string
+		if m := e.GetAssistantMessage(); m.GetRunId() == runID {
+			text = model.Text(m.GetContent())
+		} else if out := e.GetOutputDelivered(); out.GetRunId() == runID && s.DeliveredText != nil {
+			text = s.DeliveredText(out)
 		}
-		text := model.Text(m.GetContent())
 		if strings.TrimSpace(text) == "" {
 			continue
 		}

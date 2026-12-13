@@ -79,6 +79,13 @@ const summaryInstructions = summaryHeader + `你负责压缩一个 Agent 的对�
 
 省略寒暄与过程细节。用陈述句客观记录，不要回答用户，不要调用工具。摘要不超过约 %d 字。`
 
+func (r HistoryRendering) summaryPrompts(target int) decisionstep.SummaryPrompts {
+	if r.SummaryPrompts != nil {
+		return r.SummaryPrompts(target)
+	}
+	return decisionstep.SummaryPrompts{Prefix: fmt.Sprintf(summaryFollowUp, target), Text: fmt.Sprintf(summaryInstructions, target)}
+}
+
 // ModelCompactor 是默认 Compactor：把历史渲染为文本，请模型写摘要。
 type ModelCompactor struct{ Model model.Provider }
 
@@ -108,9 +115,10 @@ func (c ModelCompactor) Summarize(ctx context.Context, in SummaryInput) (*model.
 
 // SummaryRequest 构造一次摘要请求，线上 Compactor 与影子回放共用。
 func SummaryRequest(in SummaryInput) (*model.Request, error) {
+	prompts := in.HistoryRendering.summaryPrompts(in.TargetTokens)
 	if p := in.Prefix; p != nil {
 		// 保留工具定义以命中前缀缓存，靠指令要求模型不调用工具。
-		msgs := append(slices.Clone(p.Messages), model.Message{Role: model.RoleUser, Content: model.TextBlocks(fmt.Sprintf(summaryFollowUp, in.TargetTokens))})
+		msgs := append(slices.Clone(p.Messages), model.Message{Role: model.RoleUser, Content: model.TextBlocks(prompts.Prefix)})
 		return &model.Request{Model: in.Model, System: p.System, Tools: p.Tools, Messages: msgs}, nil
 	}
 	text, err := renderForSummary(in)
@@ -119,7 +127,7 @@ func SummaryRequest(in SummaryInput) (*model.Request, error) {
 	}
 	return &model.Request{
 		Model:    in.Model,
-		System:   fmt.Sprintf(summaryInstructions, in.TargetTokens),
+		System:   prompts.Text,
 		Messages: []model.Message{{Role: model.RoleUser, Content: model.TextBlocks(text)}},
 	}, nil
 }
@@ -157,6 +165,10 @@ func renderForSummary(in SummaryInput) (string, error) {
 				if text := in.HistoryRendering.Evidence(p.StreamEvidenceRecorded); text != "" {
 					fmt.Fprintln(&b, text)
 				}
+			}
+		case *v1.Event_OutputDelivered:
+			if text := in.HistoryRendering.delivered(p.OutputDelivered); text != "" {
+				fmt.Fprintf(&b, "[助手] %s\n", text)
 			}
 		case *v1.Event_AssistantMessage:
 			content, calls := modelVisible(p.AssistantMessage)
@@ -229,6 +241,10 @@ func eventTokens(e *v1.Event, maxToolResult int, st *session.State, render Histo
 			if text := render.Evidence(p.StreamEvidenceRecorded); text != "" {
 				return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)}), nil
 			}
+		}
+	case *v1.Event_OutputDelivered:
+		if text := render.delivered(p.OutputDelivered); text != "" {
+			return model.EstimateMessage(model.Message{Role: model.RoleAssistant, Content: model.TextBlocks(text)}), nil
 		}
 	case *v1.Event_AssistantMessage:
 		m := p.AssistantMessage
@@ -309,9 +325,8 @@ func planCompactionBefore(st *session.State, canCut func(uint64) bool, req *mode
 		sizes[i] = size
 		total += size
 	}
-	text := cfg.Threshold() - model.EstimateTokens(st.Compaction.GetSummary()) - model.EstimateText(summaryInstructions)
-	overhead := model.EstimateRequest(&model.Request{System: req.System, Tools: req.Tools})
-	if cut := pickCut(h, canCut, sizes, total, text-overhead, cfg.KeepRecent, force, limit); cut > 0 {
+	prefix, text := render.summaryPrompts(cfg.Window/16).Budgets(req, cfg.Threshold()-model.EstimateTokens(st.Compaction.GetSummary()))
+	if cut := pickCut(h, canCut, sizes, total, prefix, cfg.KeepRecent, force, limit); cut > 0 {
 		return cut, true, nil
 	}
 	return pickCut(h, canCut, sizes, total, text, cfg.KeepRecent, force, limit), false, nil

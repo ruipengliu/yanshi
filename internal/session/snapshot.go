@@ -17,7 +17,7 @@ import (
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增：旧快照随之作废，
 // 加载退回完整回放，因此快照永远不会与当前代码的投影结果不一致。
-const ProjectionVersion = 47
+const ProjectionVersion = 50
 
 // Snapshots 存放每个 Session 最新的投影快照。快照只是加速加载的缓存，删除或丢失都不影响正确性。
 type Snapshots interface {
@@ -65,7 +65,7 @@ func (s *State) Snapshot() *v1.SessionSnapshot {
 	for _, exec := range s.Executions {
 		item := &v1.ExecutionSnapshot{
 			ExecId: exec.ExecID, RootExecId: exec.RootExecID, BizVersion: exec.BizVersion, ExecEpoch: exec.ExecEpoch, StateRev: exec.StateRev,
-			SourceRunId: exec.SourceRunID,
+			SourceRunId: exec.SourceRunID, CallBudget: proto.CloneOf(exec.CallBudget),
 			ConsumedSeq: exec.ConsumedSeq, StartSeq: exec.StartSeq, ExactSnapshot: slices.Clone(exec.ExactSnapshot),
 			ExactSnapshotRef: exec.ExactSnapshotRef, BizStateVersion: exec.BizStateVersion,
 			Active: exec.Active, Status: string(exec.Status),
@@ -173,14 +173,17 @@ func FromSnapshot(snap *v1.SessionSnapshot) (*State, error) {
 			if control.Descriptor().Values().ByNumber(control.Number()) == nil {
 				return nil, fmt.Errorf("snapshot execution %q has unknown control kind %d", exec.GetExecId(), control)
 			}
+			if err := validateCallBudget(exec.GetCallBudget()); err != nil {
+				return nil, err
+			}
 			root := exec.GetRootExecId()
 			if root == "" {
 				root = exec.GetExecId()
 			}
 			s.Executions[exec.GetExecId()] = &Execution{
 				ExecID: exec.GetExecId(), RootExecID: root, BizVersion: exec.GetBizVersion(), ExecEpoch: exec.GetExecEpoch(),
-				SourceRunID: exec.GetSourceRunId(),
-				StateRev:    exec.GetStateRev(), ConsumedSeq: exec.GetConsumedSeq(), StartSeq: exec.GetStartSeq(), ExactSnapshot: slices.Clone(exec.GetExactSnapshot()),
+				SourceRunID: exec.GetSourceRunId(), CallBudget: proto.CloneOf(exec.GetCallBudget()),
+				StateRev: exec.GetStateRev(), ConsumedSeq: exec.GetConsumedSeq(), StartSeq: exec.GetStartSeq(), ExactSnapshot: slices.Clone(exec.GetExactSnapshot()),
 				ExactSnapshotRef: exec.GetExactSnapshotRef(), BizStateVersion: exec.GetBizStateVersion(),
 				Active: exec.GetActive(), Status: ExecutionStatus(exec.GetStatus()),
 				ControlKind: exec.GetControlKind(), WaitEffectIDs: slices.Clone(exec.GetWaitEffectIds()), EffectIDs: slices.Clone(exec.GetEffectIds()), ResumeAt: fromTS(exec.GetResumeAt()), FailureCode: exec.GetFailureCode(),

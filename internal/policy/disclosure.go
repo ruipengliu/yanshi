@@ -16,6 +16,9 @@ import (
 
 var ErrDenied = errors.New("disclosure denied")
 
+// ErrWithdrawn 表示权威查询确认缺少授权或来源已撤回，区别于暂时无法核验。
+var ErrWithdrawn = errors.New("authority withdrawn")
+
 type ExitKind uint8
 
 const (
@@ -288,7 +291,7 @@ func (e *Evaluator) checkConsent(ctx context.Context, line, user string, kind co
 		return err
 	}
 	if at.IsZero() {
-		return errors.New("consent missing")
+		return fmt.Errorf("%w: consent missing", ErrWithdrawn)
 	}
 	if store, ok := e.Consents.(interface {
 		IsSyntheticConsent(string, consent.Kind) bool
@@ -308,7 +311,7 @@ func (e *Evaluator) checkSources(ctx context.Context, line, user string, src []s
 		return err
 	}
 	if revoked {
-		return errors.New("source revoked")
+		return fmt.Errorf("%w: source revoked", ErrWithdrawn)
 	}
 	for _, source := range src {
 		if source.Kind != "memory" {
@@ -325,7 +328,7 @@ func (e *Evaluator) checkSources(ctx context.Context, line, user string, src []s
 			return err
 		}
 		if revoked {
-			return errors.New("memory source revoked")
+			return fmt.Errorf("%w: memory source revoked", ErrWithdrawn)
 		}
 	}
 	return nil

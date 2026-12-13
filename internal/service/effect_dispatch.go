@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,7 +13,9 @@ import (
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/effect"
+	"yanshi/internal/jcs"
 	"yanshi/internal/model"
+	"yanshi/internal/moderation"
 	"yanshi/internal/session"
 )
 
@@ -98,7 +101,12 @@ func (s *Service) ApproveEffect(ctx context.Context, sid, effectID, approver str
 	if err != nil {
 		return effect.ApprovalProof{}, err
 	}
+	deadline := row.ReconcileUntil
 	if !command.RequiresPrepare {
+		deadline, err = s.checkedApprovalDeadline(st, row)
+		if err != nil {
+			return effect.ApprovalProof{}, err
+		}
 		if len(command.ParamsJSON) == 0 && len(row.ParamsJSON) > 0 {
 			command.ParamsJSON = []byte(row.ParamsJSON)
 		}
@@ -111,7 +119,7 @@ func (s *Service) ApproveEffect(ctx context.Context, sid, effectID, approver str
 		}
 	}
 	command.ApprovalTarget = approvalTarget(st, row, approver, command.RevocationEpoch)
-	proof, err := s.EffectApproval.Sign(ctx, s.KernelKeys, command, ttl)
+	proof, err := s.EffectApproval.SignUntil(ctx, s.KernelKeys, command, ttl, deadline)
 	if err != nil {
 		return effect.ApprovalProof{}, err
 	}
@@ -437,8 +445,16 @@ func nodeOutcome(res *v1.InvokeResult) effect.OutcomeKnowledge {
 
 func (s *Service) recordNodeEffectResult(ctx context.Context, row effect.Effect, nodeID string, res *v1.InvokeResult) error {
 	outcome := nodeOutcome(res)
-	if row.OutcomeKnowledge == outcome || row.OutcomeKnowledge == effect.ConflictedReview {
-		return nil
+	if row.OutcomeKnowledge == outcome || row.OutcomeKnowledge == effect.ConflictedReview || outcome == effect.Unknown && row.OutcomeKnowledge != effect.Pending {
+		// Session 证据可能已提交而预算分片暂不可用。重传只补结算，避免重复写工件。
+		if !isBudgetedEffect(row.EffectID) {
+			return nil
+		}
+		st, err := s.Load(ctx, row.SessionID)
+		if err != nil {
+			return err
+		}
+		return s.replayEffectBudget(ctx, st, row)
 	}
 	content, isErr := res.Content, outcome != effect.Succeeded
 	ref, sha, mediaType, artErr := s.StoreEffectResultArtifact(ctx, row.SessionID, row.EffectID, row.DeliveryNo, &v1.EffectResultBody{
@@ -473,14 +489,91 @@ func (s *Service) recordNodeEffectResult(ctx context.Context, row effect.Effect,
 	}
 }
 
-// 只展示已校验的安全投影，原始命令和执行快照不得进入公开事件。
-func approvalSummary(row effect.Effect) (string, error) {
-	var p v1.SafetyProjection
-	if err := proto.Unmarshal([]byte(row.SafetyProjectionProto), &p); err != nil {
-		return "", ErrInvalid
+// 公开清单只取受信声明的标量。投影文案可能由提案方填写，不能用它替代命令或附带私有参数。
+func approvalParams(raw []byte, names []string, recipient, resource string) (map[string]any, error) {
+	params := make(map[string]any, len(names))
+	canonical, err := jcs.Canonicalize(raw)
+	if err != nil {
+		return nil, ErrInvalid
 	}
-	raw, err := json.Marshal(map[string]any{"capability": row.CapabilityID, "version": row.CapabilityVersion, "recipient": row.Recipient, "resource": row.Resource, "texts": p.GetTexts(), "artifact_refs": p.GetArtifactRefs(), "external_urls": p.GetExternalUrls(), "params_sha256": row.ParamsSHA256, "projection_sha256": row.ProjectionSHA256})
+	var fields map[string]any
+	dec := json.NewDecoder(bytes.NewReader(canonical))
+	dec.UseNumber()
+	if dec.Decode(&fields) != nil || fields == nil || len(names) == 0 && len(fields) != 0 {
+		return nil, ErrInvalid
+	}
+	for name, expected := range map[string]string{"recipient": recipient, "resource": resource} {
+		if v, ok := fields[name]; ok && v != expected {
+			return nil, ErrInvalid
+		}
+	}
+	for _, name := range names {
+		if strings.TrimSpace(name) == "" || params[name] != nil {
+			return nil, ErrInvalid
+		}
+		switch v := fields[name].(type) {
+		case string:
+			if strings.TrimSpace(v) == "" {
+				return nil, ErrInvalid
+			}
+		case bool, json.Number:
+		default:
+			return nil, ErrInvalid
+		}
+		params[name] = fields[name]
+	}
+	return params, nil
+}
+
+// 外部审核在事务和预留之前完成，决定时从同一命令与固化的字段清单重建展示值。
+func (s *Service) checkApprovalText(ctx context.Context, st *session.State, intent *v1.EffectIntent, rules EffectPolicy) error {
+	params, err := approvalParams(intent.ParamsJson, rules.RequiredParams, intent.Recipient, intent.Resource)
+	if err != nil {
+		return err
+	}
+	texts := []string{rules.Capability.GetCapabilityId(), rules.Capability.GetCapabilityVersion(), intent.Recipient, intent.Resource}
+	for _, name := range rules.RequiredParams {
+		texts = append(texts, name, fmt.Sprint(params[name]))
+	}
+	req, err := s.outputModerationRequest(ctx, st.Created.BusinessLine, st.SessionID, intent.SafetyProjection, texts, nil)
+	if err != nil {
+		return err
+	}
+	v, err := moderation.Check(ctx, s.Moderator, req)
+	if err != nil {
+		return err
+	}
+	if v.Block {
+		return moderation.ErrRejected
+	}
+	return nil
+}
+
+func approvalSummary(row effect.Effect, deadline time.Time, names []string) (string, error) {
+	params, err := approvalParams([]byte(row.ParamsJSON), names, row.Recipient, row.Resource)
+	if err != nil {
+		return "", err
+	}
+	raw, err := json.Marshal(map[string]any{
+		"capability": row.CapabilityID, "version": row.CapabilityVersion, "recipient": row.Recipient, "resource": row.Resource,
+		"params": params, "deadline": deadline.UTC(), "params_sha256": row.ParamsSHA256, "projection_sha256": row.ProjectionSHA256,
+	})
 	return string(raw), err
+}
+
+// 旧待办缺少可复核的清单时只允许否决和到期取消。JWT 使用整秒，剩余不足一秒不能签发。
+func (s *Service) checkedApprovalDeadline(st *session.State, row effect.Effect) (time.Time, error) {
+	a := st.EffectStates[row.EffectID].Approval
+	var binding disclosureBinding
+	if a == nil || st.Closed != nil || json.Unmarshal(st.EffectDisclosures[row.EffectID], &binding) != nil {
+		return time.Time{}, ErrConflict
+	}
+	deadline := a.Deadline.AsTime()
+	summary, err := approvalSummary(row, deadline, binding.ApprovalParams)
+	if err != nil || summary != a.Summary || deadline.After(row.ReconcileUntil) || deadline.Sub(s.Store.Clock.Now()) < time.Second {
+		return time.Time{}, ErrConflict
+	}
+	return deadline, nil
 }
 
 // ExpireEffectApproval 和用户决定争用同一事务。过期仅能终止尚未获批的效果。
@@ -507,18 +600,21 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 		if err != nil {
 			return session.Decision{}, err
 		}
-		summary, err := approvalSummary(row)
-		if err != nil || summary != a.Summary || row.DispatchStage != effect.AwaitingApproval || row.CancelDisposition != effect.CancelNone {
+		if row.DispatchStage != effect.AwaitingApproval || row.CancelDisposition != effect.CancelNone {
 			return session.Decision{}, ErrConflict
 		}
 		events := []*v1.Event{{Payload: &v1.Event_ApprovalDecided{ApprovalDecided: &v1.ApprovalDecided{RunId: a.RunId, CallId: id, Approved: approve, By: by}}}}
 		if approve {
+			deadline, err := s.checkedApprovalDeadline(st, row)
+			if err != nil {
+				return session.Decision{}, err
+			}
 			p := &v1.SafetyProjection{}
 			if err := proto.Unmarshal([]byte(row.SafetyProjectionProto), p); err != nil {
 				return session.Decision{}, err
 			}
 			cmd := effect.ApprovalInput{ApprovalTarget: approvalTarget(st, row, by, 0), ParamsJSON: []byte(row.ParamsJSON), Projection: p}
-			proof, err := s.EffectApproval.Sign(ctx, s.KernelKeys, cmd, effect.MaxApprovalTTL)
+			proof, err := s.EffectApproval.SignUntil(ctx, s.KernelKeys, cmd, effect.MaxApprovalTTL, deadline)
 			if err != nil {
 				return session.Decision{}, err
 			}

@@ -13,6 +13,7 @@ import (
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
+	"yanshi/internal/policy"
 	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/session"
 )
@@ -192,4 +193,39 @@ func eligibleReads(def *agentview.Definition, tools []capability.Tool) bool {
 		}
 	}
 	return true
+}
+
+// 对外只呈现拒绝，保留内部原因供对账器区分暂时故障和明确撤权。
+type localReadCheckError struct{ cause error }
+
+func (e localReadCheckError) Error() string   { return policy.ErrDenied.Error() }
+func (e localReadCheckError) Unwrap() []error { return []error{policy.ErrDenied, e.cause} }
+
+// CheckLocalRead 在受信目录解析之后复用标准调用的参数、目的端和工件披露检查。
+// 提案和派发各自读取当前授权，任一阶段的许可都不能替代下一次复查。
+func CheckLocalRead(ctx context.Context, st *session.State, def *agentview.Definition, tool capability.Tool, id, args string, evaluator *policy.Evaluator) error {
+	r := st.Active()
+	if r == nil || !tool.Spec.ReadOnly || tool.Spec.Risk != v1.Risk_RISK_LOW || tool.Local == nil || tool.RequiresApproval() || checkArguments(args) != nil {
+		return policy.ErrDenied
+	}
+	w := Worker{st: st, cfg: Config{Policy: evaluator}}
+	call := &session.Call{Call: &v1.ToolCall{CallId: id, Capability: tool.Spec.Name, ArgumentsJson: args}}
+	if req, guarded := w.callDisclosure(call, &tool); guarded {
+		if evaluator == nil {
+			return policy.ErrDenied
+		}
+		d, err := evaluator.AuthorizeDisclosure(ctx, req)
+		if err != nil {
+			return localReadCheckError{err}
+		}
+		if d.Decision != policy.Allow {
+			return policy.ErrDenied
+		}
+	}
+	if ch, ok := tool.Local.(capability.Checker); ok {
+		if err := ch.Check(ctx, w.invocation(r, def, id, call)); err != nil {
+			return localReadCheckError{err}
+		}
+	}
+	return nil
 }

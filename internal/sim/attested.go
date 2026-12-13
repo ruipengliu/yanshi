@@ -22,6 +22,17 @@ import (
 
 var simAttestedName = mcpcap.ToolName("sim", "pages")
 
+const attestedSaveRequest = "请把资料中的要点记到记忆里。"
+
+// 显式保存请求先读页，避免随机的其他工具在读取前把用户指令挤出小窗口。
+func requestsPage(messages []model.Message) bool {
+	if len(messages) == 0 {
+		return false
+	}
+	last := messages[len(messages)-1]
+	return last.Role == model.RoleUser && strings.HasPrefix(model.Text(last.Content), attestedSaveRequest)
+}
+
 // 用同步内存 HTTP 传输替代网络，仍经真实 Connector 校验登记与页元数据。
 // 随机页只在 tools/call 请求内生成，Worker 等待响应后才推进下一步，不引入后台随机动作。
 func newSimAttestedConnector(w *World) *mcpcap.Connector {

@@ -19,6 +19,9 @@ import (
 // ErrInvalidKernelToken 表示凭据的签名、范围、绑定或有效期校验失败。
 var ErrInvalidKernelToken = errors.New("invalid kernel token")
 
+// ErrApprovalExpired 仅表示签名和命令绑定均正确的过期审批。
+var ErrApprovalExpired = fmt.Errorf("%w: expired approval", ErrInvalidKernelToken)
+
 // KernelTokenLifetime 确定凭据标识与有效期。线上 iat、exp 以 Unix 秒表示，jti 供调用方做防重。
 type KernelTokenLifetime struct {
 	JTI       string
@@ -202,7 +205,7 @@ func (r *KernelKeyring) sign(scope kernelScope, c jwt.Claims) (string, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	keys := r.buckets[scope]
-	if len(keys) == 0 {
+	if len(keys) == 0 || keys[0].private == nil {
 		return "", errors.New("auth: no active kernel signing key in scope")
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, c)
@@ -252,6 +255,9 @@ func (p kernelTokenPolicy) parse(lookup kernelKeyLookup, token string, scope ker
 	}, jwt.WithValidMethods([]string{kernelAlgorithm}), jwt.WithAudience(audience),
 		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithStrictDecoding(), jwt.WithTimeFunc(p.clock.Now))
 	if err != nil {
+		if scope.purpose == PurposeApprovalProof && errors.Is(err, jwt.ErrTokenExpired) {
+			return ErrApprovalExpired
+		}
 		return ErrInvalidKernelToken
 	}
 	return nil
@@ -283,11 +289,19 @@ func (p kernelTokenPolicy) verifyStepToken(lookup kernelKeyLookup, token, domain
 func (p kernelTokenPolicy) verifyApprovalProof(lookup kernelKeyLookup, token, domain string, b ApprovalProofBinding) (KernelTokenLifetime, error) {
 	scope := kernelScope{PurposeApprovalProof, domain}
 	var c approvalProofJWT
-	if !b.valid() || p.parse(lookup, token, scope, b.Audience, &c) != nil ||
+	err := p.parse(lookup, token, scope, b.Audience, &c)
+	if !b.valid() || (err != nil && err != ErrApprovalExpired) ||
 		c.EffectID != b.EffectID || c.CapabilityVersion != b.CapabilityVersion || c.Resource != b.Resource ||
 		c.ParamsSHA256 != b.ParamsSHA256 || c.ProjectionSHA256 != b.ProjectionSHA256 || c.Approver != b.Approver ||
 		c.RevocationEpoch == nil || *c.RevocationEpoch != b.RevocationEpoch {
 		return KernelTokenLifetime{}, ErrInvalidKernelToken
 	}
-	return p.verifyClaims(c.kernelJWT, scope, b.Audience)
+	life, checkErr := p.verifyClaims(c.kernelJWT, scope, b.Audience)
+	if checkErr != nil {
+		return KernelTokenLifetime{}, checkErr
+	}
+	if err != nil {
+		return KernelTokenLifetime{}, err
+	}
+	return life, nil
 }

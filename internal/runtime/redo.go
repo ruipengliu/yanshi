@@ -20,6 +20,8 @@ func filterModelHistory(history []*v1.Event, superseded map[string]bool) []*v1.E
 			runID = p.RunRequested.GetRunId()
 		case *v1.Event_Steered:
 			runID = p.Steered.GetRunId()
+		case *v1.Event_OutputDelivered:
+			runID = p.OutputDelivered.GetRunId()
 		case *v1.Event_AssistantMessage:
 			runID = p.AssistantMessage.GetRunId()
 		case *v1.Event_ToolResult:

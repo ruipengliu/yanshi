@@ -1,14 +1,27 @@
 // 渲染 Session 的辅助：正在生成的草稿、ask_user 提问、卡片（ADR-0024），
 // 进行中的委托里等待用户的提问与审批（ADR-0031），以及未了结的后台调用（ADR-0035）。
 
-import type { Client } from "./client.js";
+import { textOf, type Client } from "./client.js";
 import type { BackgroundResult, Card, CardAction, Event, ToolCall } from "./gen/yanshi/v1/event_pb.js";
 import type { LiveDelta, StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
+
+/** 只解读已交付的标准文本，保留其他业务负载给各自的渲染器。 */
+export function replyText(e: Event): string | undefined {
+  const p = e.payload;
+  if (p.case === "assistantMessage") return textOf(p.value.content);
+  if (p.case !== "outputDelivered") return;
+  try {
+    const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(p.value.paramsJson));
+    if (typeof body?.text === "string") return body.text;
+  } catch {
+    return;
+  }
+}
 
 /**
  * Draft 维护一个 Session 正在生成、尚未提交的助手消息，规则见设计 §4：
  *   - snapshot 增量替换草稿（生成中途订阅时先收到它）；普通增量追加；
- *   - end 增量，或 seq 大于草稿 afterSeq 的 AssistantMessage 到达时，丢弃草稿：以提交的内容为准；
+ *   - end 增量，或 seq 大于草稿 afterSeq 的回复、阻断或挂起事件到达时，丢弃草稿：以提交的内容为准；
  *   - 草稿所属的 Run 结束（completed、failed、interrupted）时丢弃草稿，之后该 Run 迟到的增量不再建立草稿。
  *     断线期间生成被丢弃（end 没有收到）、Run 随后结束时，重连后补发的只有终态事件，没有它草稿会一直留着。
  *
@@ -26,7 +39,7 @@ export class Draft {
   #generation = 0n;
   readonly #streams = new Map<string, { generation: bigint; closed: boolean; chunk: bigint }>();
   #afterSeq = -1n;
-  // 已提交的最新 AssistantMessage 的 seq：after_seq 小于它的增量属于已提交的生成，是迟到的残留。
+  // 最新回复、阻断或挂起事件的 seq：after_seq 小于它的增量属于已提交的生成，是迟到的残留。
   #committed = 0n;
   // 最近结束的 Run：它们迟到的增量忽略。只需记住最近几个：迟到的增量在 Run 结束后很快到达。
   readonly #ended = new Set<string>();
@@ -110,7 +123,8 @@ export class Draft {
       this.#clear();
       return true;
     }
-    if (p.case !== "assistantMessage") return false;
+    if (p.case !== "assistantMessage" && p.case !== "outputDelivered" && p.case !== "outputBlocked" && p.case !== "runSuspended")
+      return false;
     if (e.seq > this.#committed) this.#committed = e.seq;
     if (!this.active || e.seq <= this.#afterSeq) return false;
     this.#clear();

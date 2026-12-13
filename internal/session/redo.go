@@ -112,6 +112,7 @@ func (s *State) supersede(runID string) {
 		closed.Active = false
 		closed.Status = ExecutionClosed
 		closed.WaitEffectIDs = nil
+		closed.trimSettled(s)
 		s.Executions[id] = &closed
 	}
 }

@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -50,7 +51,7 @@ func TestApprovalAcrossConnections(t *testing.T) {
 				agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "assistant", Version: "1", Loop: &agentdef.LoopRef{Server: "main"}, Capabilities: []string{"transfer"}, Context: agentdef.Context{Scope: agentdef.ScopeRun}})
 				executionMust(t, err)
 				var calls atomic.Int32
-				receiver := capability.Func{S: capability.Spec{Name: "transfer", Risk: v1.Risk_RISK_HIGH}, Fn: func(context.Context, capability.Invocation) ([]*v1.ContentBlock, error) {
+				receiver := capability.Func{S: capability.Spec{Name: "transfer", ApprovalParams: []string{"amount"}, ApprovalRecipient: "bank", Risk: v1.Risk_RISK_HIGH}, Fn: func(context.Context, capability.Invocation) ([]*v1.ContentBlock, error) {
 					calls.Add(1)
 					return model.TextBlocks("ok"), nil
 				}}
@@ -58,7 +59,7 @@ func TestApprovalAcrossConnections(t *testing.T) {
 					p := &v1.Proposal{ProposalId: fmt.Sprintf("p%d", r.StateRev), ExecId: r.ExecId, ExecEpoch: r.ExecEpoch, ExpectedStateRev: r.StateRev, ConsumedSeq: r.FactsThrough, Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS, Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE}}
 					if r.StateRev == 0 {
 						p.Control.Kind = v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS
-						p.Intents = []*v1.EffectIntent{makeBoundIntent(t, "transfer", v1.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", r.Capabilities[0].CapabilityVersion, "bank", "account", map[string]string{"amount": "100"})}
+						p.Intents = []*v1.EffectIntent{makeBoundIntent(t, "transfer", v1.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", r.Capabilities[0].CapabilityVersion, "bank", "account", map[string]string{"amount": "100", "private": "omit-this"})}
 					}
 					return p, nil
 				})
@@ -127,7 +128,15 @@ func TestApprovalAcrossConnections(t *testing.T) {
 					}
 				}
 				checkHTTP(true)
-				if !strings.Contains(pending.Summary, "account") || calls.Load() != 0 {
+				var manifest struct {
+					Recipient, Resource, Version string
+					Params                       map[string]string
+					Deadline                     time.Time
+				}
+				executionMust(t, json.Unmarshal([]byte(pending.Summary), &manifest))
+				if manifest.Recipient != "bank" || manifest.Resource != "account" || manifest.Version == "" ||
+					!manifest.Deadline.Equal(pending.Deadline.AsTime()) || len(manifest.Params) != 1 || manifest.Params["amount"] != "100" ||
+					strings.Contains(pending.Summary, "omit-this") || calls.Load() != 0 {
 					t.Fatal("invalid pending command")
 				}
 				send(&v1.NodeMessage{Msg: &v1.NodeMessage_Request{Request: &v1.ClientRequest{RequestId: "decision", Op: &v1.ClientRequest_Decide{Decide: &v1.DecideApproval{SessionId: sid, CallId: pending.CallId, Approve: approve}}}}})

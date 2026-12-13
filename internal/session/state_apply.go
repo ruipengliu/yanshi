@@ -147,6 +147,7 @@ func (s *State) apply(e *v1.Event) error {
 				closed.Status = ExecutionClosed
 				closed.WaitEffectIDs, closed.ResumeAt = nil, time.Time{}
 			}
+			closed.trimSettled(s)
 			s.Executions[id] = &closed
 		}
 
@@ -620,6 +621,8 @@ func (s *State) apply(e *v1.Event) error {
 		if !s.DispatchedEffects[m.GetEffectId()] {
 			return fmt.Errorf("OutputDelivered references undispatched effect %q", m.GetEffectId())
 		}
+
+		s.History = append(s.History, e)
 
 	case *v1.Event_OutputBlocked:
 		m := p.OutputBlocked

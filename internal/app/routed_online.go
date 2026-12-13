@@ -1523,6 +1523,16 @@ func (x routedBudgets) ListReservations(ctx context.Context, k usage.BudgetKey, 
 	return usage.UnprotectBudgets(s.Budgets).ListReservations(ctx, k, effectID)
 }
 
+func (x routedBudgets) OpenReservations(ctx context.Context, k usage.BudgetKey) ([]usage.BudgetReservation, error) {
+	ctx, cancel := x.r.attempt(ctx)
+	defer cancel()
+	s, err := x.r.pick(ctx, shard.EndUser, k.EndUser)
+	if err != nil {
+		return nil, err
+	}
+	return usage.UnprotectBudgets(s.Budgets).OpenReservations(ctx, k)
+}
+
 func (x routedBudgets) Settle(ctx context.Context, k usage.BudgetReservationKey, amount int64, at time.Time) (usage.BudgetReservation, error) {
 	ctx, cancel := x.r.attempt(ctx)
 	defer cancel()

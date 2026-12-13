@@ -18,7 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
+
 	"sync"
 	"time"
 
@@ -80,7 +80,7 @@ type ConnectionObserver interface {
 }
 
 // CapabilityHandler 执行一次调用。invoke 是序列化的 yanshi.v1.Invoke（含 session_id、call_id、arguments_json）；
-// 返回序列化的 yanshi.v1.InvokeResult，SDK 只取其中的 content 与 is_error。返回 error 时，错误信息作为错误结果交给 Agent。
+// 返回序列化的 yanshi.v1.InvokeResult，SDK 绑定原调用 ID，保留三态回执。返回 error 时结果未知。
 //
 // 同一 call_id 只会执行一次（SDK 以账本去重）。调用被取消时 SDK 不再等待结果，但无法中止原生代码。
 type CapabilityHandler interface {
@@ -174,6 +174,11 @@ func bridge(h CapabilityHandler) nodesdk.Handler {
 		}
 		ch := make(chan outcome, 1)
 		go func() {
+			defer func() {
+				if recover() != nil {
+					ch <- outcome{err: errors.New("native handler panicked")}
+				}
+			}()
 			b, err := h.Execute(inv)
 			ch <- outcome{b, err}
 		}()
@@ -190,19 +195,23 @@ func bridge(h CapabilityHandler) nodesdk.Handler {
 		if err := proto.Unmarshal(o.b, res); err != nil {
 			return nil, fmt.Errorf("capability returned an invalid InvokeResult: %w", err)
 		}
-		if res.GetIsError() {
-			return nil, errors.New(textOf(res.GetContent()))
+		// 旧端只有带正文的成功可以确认。显式状态与错误标志矛盾时保留未知。
+		switch res.GetOutcomeKnowledge() {
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+			if res.IsError {
+				return res.Content, nodesdk.ErrFailedConfirmed
+			}
+		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+			if !res.IsError {
+				return res.Content, nil
+			}
+		default:
+			if res.OutcomeKnowledge == nil && !res.IsError && len(res.Content) > 0 {
+				return res.Content, nil
+			}
 		}
-		return res.GetContent(), nil
+		return res.Content, errors.New("capability outcome unknown")
 	}
-}
-
-func textOf(blocks []*v1.ContentBlock) string {
-	var b strings.Builder
-	for _, x := range blocks {
-		b.WriteString(x.GetText().GetText())
-	}
-	return b.String()
 }
 
 // Start 开始连接；断开后以指数退避重连，直到 Stop。

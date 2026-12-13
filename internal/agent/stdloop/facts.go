@@ -56,7 +56,7 @@ func FactStep(req *v1.DecideRequest, instructions string, cfg agentdef.Context) 
 		if f.GetSeq() < start || f.GetSeq() <= step.Compaction.GetThroughSeq() {
 			continue
 		}
-		run := f.GetRunRequested().GetRunId() + f.GetSteered().GetRunId() + f.GetAssistantMessage().GetRunId() + f.GetToolResult().GetRunId() + f.GetMemoryRecalled().GetRunId()
+		run := f.GetRunRequested().GetRunId() + f.GetSteered().GetRunId() + f.GetAssistantMessage().GetRunId() + f.GetOutputDelivered().GetRunId() + f.GetToolResult().GetRunId() + f.GetMemoryRecalled().GetRunId()
 		if !superseded[run] {
 			view.NewFacts = append(view.NewFacts, f)
 		}

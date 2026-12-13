@@ -206,3 +206,30 @@ test("控制台将 Welcome 的能力限制在已发送的 Hello 之内", async (
   assert.equal(device.features.receivedAck, true);
   assert.equal(device.features.renderedSampleAck, false);
 });
+
+test("控制台按公开事件恢复已交付回复，挂起和阻断清除草稿", async () => {
+  const { SessionView } = await import(consoleFile("device.js"));
+  const view = new SessionView({ on: () => () => {} }, "s");
+  const send = (seq: number, kind: string, fields: object) =>
+    view.onNotice({ type: "event", sessionId: "s", event: { session_id: "s", seq: String(seq), [kind]: { run_id: "r", ...fields } } });
+  send(1, "assistant_message", { content: [{ text: { text: "旧答" } }] });
+  assert.equal(view.reply("r"), "旧答");
+  for (const [i, kind] of ["run_suspended", "output_blocked", "output_delivered"].entries()) {
+    view.onDelta({ run_id: "r", after_seq: String(i + 1), text: "草稿" });
+    assert.equal(view.draft.active, true);
+    send(i + 2, kind, kind === "output_delivered" ? { params_json: Buffer.from('{"text":"新答"}').toString("base64") } : {});
+    assert.equal(view.draft.active, false);
+    assert.equal(view.reply("r"), i === 2 ? "新答" : "旧答");
+  }
+  send(5, "run_completed", {});
+  assert.equal(view.reply("r"), "新答");
+});
+
+test("控制台的双端交付回放覆盖旧消息、统一交付、挂起和阻断", async () => {
+  const { SCENARIOS, runScenario } = await import(consoleFile("scenarios.js"));
+  const scenario = SCENARIOS.find((s: { id: string }) => s.id === "delivery-replay");
+  assert.ok(scenario);
+  const result = await runScenario(scenario, {}, () => {});
+  assert.equal(result.skipped, undefined);
+  assert.equal(result.ok, true, result.error);
+});

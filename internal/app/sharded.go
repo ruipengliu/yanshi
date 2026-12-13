@@ -41,6 +41,7 @@ type storeRouter struct {
 	usageCache    *spentCache
 	activityNext  int
 	effectNext    int
+	budgetNext    int
 	locator       shard.Locator
 	ids           []int
 	stores        map[int]Stores
@@ -192,23 +193,37 @@ func (x routedEffects) ClaimDueReconciles(ctx context.Context, lease time.Durati
 	if limit <= 0 || lease < time.Microsecond {
 		return nil, effect.ErrInvalid
 	}
-	r := x.r
+	return claimAcrossShards(ctx, x.r, &x.r.effectNext, limit, func(ctx context.Context, s Stores, n int) ([]effect.Effect, error) {
+		return s.Effects.ClaimDueReconciles(ctx, lease, n)
+	})
+}
+
+func (x routedBudgets) ClaimBudgetChecks(ctx context.Context, now time.Time, limit int) ([]usage.BudgetReservation, error) {
+	if limit <= 0 {
+		return nil, usage.ErrBudgetConflict
+	}
+	return claimAcrossShards(ctx, x.r, &x.r.budgetNext, limit, func(ctx context.Context, s Stores, n int) ([]usage.BudgetReservation, error) {
+		return s.Budgets.ClaimBudgetChecks(ctx, now, n)
+	})
+}
+
+func claimAcrossShards[T any](ctx context.Context, r *storeRouter, next *int, limit int, claim func(context.Context, Stores, int) ([]T, error)) ([]T, error) {
 	r.scanMu.Lock()
-	start := r.effectNext
-	r.effectNext = (start + 1) % len(r.ids)
+	start := *next
+	*next = (start + 1) % len(r.ids)
 	r.scanMu.Unlock()
 
 	batchCtx, stop := context.WithTimeout(ctx, r.fanout.Budget)
 	defer stop()
-	var rows []effect.Effect
+	var rows []T
 	var errs []error
 	for offset := range r.ids {
 		id := r.ids[(start+offset)%len(r.ids)]
 		attempt, cancel := r.attempt(batchCtx)
 		s, err := r.at(attempt, id)
 		if err == nil {
-			var claimed []effect.Effect
-			claimed, err = s.Effects.ClaimDueReconciles(attempt, lease, limit-len(rows))
+			var claimed []T
+			claimed, err = claim(attempt, s, limit-len(rows))
 			rows = append(rows, claimed...)
 		}
 		cancel()

@@ -9,7 +9,7 @@
 //   验证    验证场景（scenarios.js）。
 
 import { modelLine, splitTool } from "./chat.js";
-import { backgroundResultOf, payloadOf, textOf } from "./device.js";
+import { backgroundResultOf, deliveredText, payloadOf, textOf } from "./device.js";
 import { SCENARIOS } from "./scenarios.js";
 import { clock, fill, h, hue, jsonView, short, toast } from "./ui.js";
 
@@ -1003,6 +1003,9 @@ function timelineItems(view, events, opts) {
           p.attempt > 1 ? h("span", { class: "warn" }, " （接管或恢复）") : null,
         );
         break;
+      case "output_delivered":
+        item(e, "model", p.attempt, h("b", {}, "已交付 "), deliveredText(p)?.slice(0, 120));
+        break;
       case "assistant_message": {
         const calls = (p.tool_calls ?? []).map((c) =>
           splitTool(c.capability)[1] ? `${splitTool(c.capability)[1]}·${splitTool(c.capability)[0]}` : c.capability,
@@ -1140,6 +1143,8 @@ export function summarize(kind, p) {
     }
     case "background_cancelled":
       return `${p.call_id} ${p.capability}`;
+    case "output_delivered":
+      return deliveredText(p)?.slice(0, 100) ?? "";
     case "assistant_message":
       return (p.tool_calls ?? []).length
         ? `→ ${(p.tool_calls ?? []).map((c) => c.capability).join("、")}`

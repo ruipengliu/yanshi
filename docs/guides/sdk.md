@@ -110,7 +110,7 @@ gomobile 只能跨语言传基本类型、`[]byte`、结构体指针与接口，
 | 订阅 | `Subscribe(sessionID, afterSeq, SessionHandler)`，回调参数为 `Event` / `LiveDelta` / `Presence` 字节 |
 | 通话 | `StartCall(sessionID, renderedSampleAck, timeoutMillis, CallHandler) → callID`，回调为 `CallEvent` / `StreamCancelled` 字节。按 callID 控制通话和回报宿主水位，代次与水位用 `int64` |
 | 文本流取消 | `SubscribeStreams` 在原订阅参数外接收一个处理 `StreamCancelled` 字节的回调 |
-| 原生能力 | `AddCapability(CapabilitySpec 字节, CapabilityHandler)`。`Execute(Invoke 字节) → InvokeResult 字节`，返回 error 时作为错误结果交给 Agent |
+| 原生能力 | `AddCapability(CapabilitySpec 字节, CapabilityHandler)`。`Execute(Invoke 字节) → InvokeResult 字节`，返回 error 时按结果未知处理 |
 | 令牌 | `TokenSource.Token() string`，返回空串表示暂时取不到，稍后重试。不用 error 返回值，因为 gomobile 对返回字符串的方法不生成 Swift 的 `throws` |
 | 推送 | `Config.PushPlatform` + `PushTokenSource` |
 | 工件 | `UploadArtifact(sessionID, name, mime, data) → ContentBlock 字节`，通常在能力中上传照片、文件 |
@@ -128,6 +128,7 @@ let resp = try Yanshi_V1_ClientResponse(serializedBytes: client.submitText(sid, 
 ```
 
 - **线程。** 回调在 Go 的线程中调用，更新界面前切回主线程。`Request`、`UploadArtifact` 会阻塞，应在后台线程调用。
+- **设备回执。** 原生端在 `InvokeResult.outcome_knowledge` 明示成功、确认失败或未知。状态与 `is_error` 矛盾时按未知处理。旧端未填状态时仅接受带正文的成功。Go 能力只有在确认业务失败时才返回 `nodesdk.ErrFailedConfirmed`，普通错误和处理超时均视为未知。
 - **账本。** 声明了 Capability 时必须给出 `LedgerDir`（应用私有目录）。账本保证 App 被杀后重启时，有副作用的调用不会重复执行。清除某 Session 的记录时，仍在执行的该 Session 的调用被取消，之后才写下的记录随即删除（`nodesdk.Executor` 在进程内记住清除标记）。
 - **取消。** 原生能力无法从 Go 中止：调用被取消时 SDK 不再等待结果，原生代码自行结束。
 - **消息类型。** 原生侧用 swift-protobuf / protobuf-javalite 从 `proto/` 生成，绑定层不附带。渲染辅助（卡片、已执行的卡片动作、后台调用）同样不经绑定层，原生端按 §2 的规则从事件里读：卡片动作看输入与回答的 `ToolResult.card_action` 三处；后台调用看带 `backgrounded` 的结果、输入中唯一的 `background_result` 块与 `BackgroundCancelled`。

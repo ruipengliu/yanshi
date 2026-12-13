@@ -80,6 +80,7 @@ type Config struct {
 	// Loop 是显式注入的旧式替身。标准循环由 ExecutionDecider 装配。
 	Loop             Loop
 	ExecutionDecider ExecutionDecider
+	LocalReadHistory func(context.Context, *session.State, string) ([]*v1.DecideRequest, error)
 	// Loops 解析 AgentDef 指向的外部循环登记（ADR-0062）；nil 时这样的 AgentDef 的 Run 以配置错误失败。
 	Loops Loops
 	// ExecutionLoops 解析 protocol: v2 的外部循环登记；nil 时所有外部循环走 v1 路径。

@@ -12,6 +12,7 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agentview"
 	"yanshi/internal/model"
+	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/schedule"
 	"yanshi/internal/session"
 )
@@ -29,9 +30,19 @@ type CallRendering struct {
 
 // HistoryRendering 为历史事实提供模型可见文本。
 type HistoryRendering struct {
+	// SummaryPrompts 由循环提供两种模式的完整指令，留空时沿用旧版。
+	SummaryPrompts func(target int) decisionstep.SummaryPrompts
+	DeliveredText  func(*v1.OutputDelivered) string
 	CallRendering
 	CaptureText    model.CaptureFormatter
 	CardActionText func(*v1.CardAction) string
+}
+
+func (r HistoryRendering) delivered(out *v1.OutputDelivered) string {
+	if r.DeliveredText == nil {
+		return ""
+	}
+	return r.DeliveredText(out)
 }
 
 func (r HistoryRendering) blocks(blocks []*v1.ContentBlock) []*v1.ContentBlock {
@@ -142,6 +153,11 @@ func transcript(st *session.State, maxToolResult int, through uint64, rendering 
 				if text := call.Evidence(p.StreamEvidenceRecorded); text != "" {
 					deferUser(&out, &deferred, pending, model.TextBlocks(text))
 				}
+			}
+		case *v1.Event_OutputDelivered:
+			if text := render.delivered(p.OutputDelivered); text != "" {
+				closePending()
+				out = append(out, model.Message{Role: model.RoleAssistant, Content: model.TextBlocks(text)})
 			}
 		case *v1.Event_AssistantMessage:
 			closePending()

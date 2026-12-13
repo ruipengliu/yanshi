@@ -1,6 +1,8 @@
 package stdloop
 
 import (
+	"fmt"
+
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/callhistory"
 	"yanshi/internal/agent/card"
@@ -10,15 +12,33 @@ import (
 
 const summaryHeader = "【上下文压缩】"
 
+const summaryRetention = `4. 需要累计时，写明已处理的覆盖范围、未处理项和单位。按原分组紧凑保留每笔数值（组名=数值+数值+…），沿用已由工具核实的累计值并追加本次增量，禁止用心算小计替换原始数值。把用计算工具核对分组合计与总计列为后续步骤，避免重复计入重叠记录；
+5. 出现过的工件 ID（art_…）、文件路径、设备名与能力名称，原样保留。`
+
+const summaryFollowUp = summaryHeader + `请把以上对话（包括开头的对话摘要，如有）压缩成一份新的摘要，代替它们供你之后继续工作。
+
+必须保留：
+1. 用户的目标、约束、偏好，以及尚未完成的事项；
+2. 已经执行且产生副作用的操作（如发送、写入、删除）及其结果，以及结果未知的操作——写明它们已执行或可能已执行，之后不得重复执行；
+3. 已得到的关键事实、结论与数据——**把之后要用的数据直接写进摘要**（例如截至目前的累计值、按项汇总的数字、名单），不要写"之后再汇总"或"重新读取"：被压缩的原文之后不再可见；
+` + summaryRetention + `
+
+省略寒暄与过程细节。用陈述句客观记录。只输出摘要：不要回答用户，不要调用工具。摘要不超过约 %d 字。`
+
 const summaryInstructions = summaryHeader + `你负责压缩一个 Agent 的对话上下文。阅读上一份摘要（如有）与其后的对话记录，写一份新的摘要代替它们，供 Agent 继续工作。
 
 必须保留：
 1. 用户的目标、约束、偏好，以及尚未完成的事项；
 2. 已经执行且产生副作用的操作（如发送、写入、删除）及其结果，以及结果未知的操作——写明它们已执行或可能已执行，Agent 不得重复执行；
 3. 已得到的关键事实、结论与数据；
-4. 出现过的工件 ID（art_…）、文件路径、设备名与能力名称，原样保留。
+` + summaryRetention + `
 
 省略寒暄与过程细节。用陈述句客观记录，不要回答用户，不要调用工具。摘要不超过约 %d 字。`
+
+// SummaryPrompts 统一生成标准循环规划和实际压缩所用的指令。
+func SummaryPrompts(target int) decisionstep.SummaryPrompts {
+	return decisionstep.SummaryPrompts{Prefix: fmt.Sprintf(summaryFollowUp, target), Text: fmt.Sprintf(summaryInstructions, target)}
+}
 
 // eventTokens 估算一个历史事件在模型上下文中占用的 token 数，与 Transcript 的呈现一致。
 func eventTokens(e *v1.Event, maxToolResult int, zones map[string]string) int {
@@ -34,6 +54,10 @@ func eventTokens(e *v1.Event, maxToolResult int, zones map[string]string) int {
 	case *v1.Event_StreamEvidenceRecorded:
 		if text := callhistory.EvidenceText(p.StreamEvidenceRecorded); text != "" {
 			return model.EstimateMessage(model.Message{Content: model.TextBlocks(text)})
+		}
+	case *v1.Event_OutputDelivered:
+		if text := DeliveredText(p.OutputDelivered); text != "" {
+			return model.EstimateMessage(model.Message{Role: model.RoleAssistant, Content: model.TextBlocks(text)})
 		}
 	case *v1.Event_AssistantMessage:
 		m := p.AssistantMessage
@@ -90,9 +114,8 @@ func planCompaction(step decisionstep.Step, req *model.Request) (through uint64,
 		sizes[i] = eventTokens(e, cfg.MaxToolResult, step.ScheduleZones)
 		total += sizes[i]
 	}
-	text := cfg.Threshold() - model.EstimateTokens(step.Compaction.GetSummary()) - model.EstimateText(summaryInstructions)
-	overhead := model.EstimateRequest(&model.Request{System: req.System, Tools: req.Tools})
-	if cut := pickCut(step, sizes, total, text-overhead, cfg.KeepRecent, force); cut > 0 {
+	prefix, text := SummaryPrompts(cfg.Window/16).Budgets(req, cfg.Threshold()-model.EstimateTokens(step.Compaction.GetSummary()))
+	if cut := pickCut(step, sizes, total, prefix, cfg.KeepRecent, force); cut > 0 {
 		return cut, true
 	}
 	return pickCut(step, sizes, total, text, cfg.KeepRecent, force), false
@@ -130,8 +153,8 @@ func canCut(step decisionstep.Step, through uint64) bool {
 	if through <= step.Compaction.GetThroughSeq() || through > step.Request.GetFactsThrough() {
 		return false
 	}
-	if step.CanCut != nil {
-		return step.CanCut(through)
+	if step.CanCut != nil && !step.CanCut(through) {
+		return false
 	}
 	before := map[string]bool{}
 	for _, e := range step.Request.GetNewFacts() {

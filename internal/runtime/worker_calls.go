@@ -401,8 +401,15 @@ func toolVersion(tool capability.Tool) *v1.CapabilityVersion {
 		target = capname.SandboxLabel
 	}
 	spec := tool.Spec
-	data, _ := json.Marshal([]any{spec.Name, spec.Description, string(spec.InputSchema), spec.Idempotent, spec.ReadOnly,
-		spec.Risk, target, tool.Agent, tool.Capability, tool.Timeout})
+	fields := []any{spec.Name, spec.Description, string(spec.InputSchema), spec.Idempotent, spec.ReadOnly,
+		spec.Risk, target, tool.Agent, tool.Capability, tool.Timeout}
+	if len(spec.ApprovalParams) != 0 || spec.ApprovalRecipient != "" {
+		fields = append(fields, spec.ApprovalParams, spec.ApprovalRecipient)
+	}
+	if len(spec.OptionalApprovalParams) != 0 {
+		fields = append(fields, "optional_approval_params", spec.OptionalApprovalParams)
+	}
+	data, _ := json.Marshal(fields)
 	return &v1.CapabilityVersion{CapabilityId: spec.Name, CapabilityVersion: fmt.Sprintf("legacy:%x", sha256.Sum256(data))}
 }
 

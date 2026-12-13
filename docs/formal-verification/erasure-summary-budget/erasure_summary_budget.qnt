@@ -416,23 +416,26 @@ module tree_budget {
     }
   }
 
-  def updateHolds(sid: str, status: str, keep: bool, charge: bool): BudgetState = {
+  // 已派发的调用无论成败都计次，示例中的 token 仍按成功结果结算。
+  def actualUse(sid: str, status: str, dim: str): int =
+    if (status == "settled" and (dim == "calls" or effect(sid).outcome == "succeeded")) 1 else 0
+
+  def updateHolds(sid: str, status: str, keep: bool): BudgetState = {
     ...budget,
     reservations: DIMENSIONS.fold(budget.reservations, (rows, dim) =>
       rows.set(budgetKey(sid, dim), {
         status: status, held: if (keep) reservation(sid, dim).held else 0,
-        actual: if (charge) 1 else 0,
+        actual: actualUse(sid, status, dim),
       })),
     reserved_holds: if (keep) budget.reserved_holds else
       DIMENSIONS.mapBy(dim => budget.reserved_holds.get(dim) - reservation(sid, dim).held),
-    committed_used: if (charge) DIMENSIONS.mapBy(dim => budget.committed_used.get(dim) + 1)
-      else budget.committed_used,
+    committed_used: DIMENSIONS.mapBy(dim => budget.committed_used.get(dim) + actualUse(sid, status, dim)),
   }
 
   action releaseRejected(sid: str): bool = all {
     submission(sid).receipt == "fenced",
     Set("reserved", "released_unstarted").contains(reservation(sid, "calls").status),
-    budget' = updateHolds(sid, "released_unstarted", false, false),
+    budget' = updateHolds(sid, "released_unstarted", false),
   }
 
   action startEffect(sid: str): bool = all {
@@ -442,7 +445,7 @@ module tree_budget {
 
   action markUnknown(sid: str): bool = {
     val updated = if (MUTANT == "auto_refund_unknown")
-      updateHolds(sid, "released_unstarted", false, false) else budget
+      updateHolds(sid, "released_unstarted", false) else budget
     all {
       effect(sid).outcome == "in_flight",
       budget' = { ...updated, effects: updated.effects.set(sid, { ...effect(sid), outcome: "unknown" }) },
@@ -450,7 +453,7 @@ module tree_budget {
   }
 
   action holdUnknown(sid: str): bool = {
-    val updated = updateHolds(sid, "unknown_held", true, false)
+    val updated = updateHolds(sid, "unknown_held", true)
     all {
       effect(sid).outcome == "unknown", reservation(sid, "calls").status == "reserved",
       budget' = { ...updated, effects: updated.effects.set(sid, { ...effect(sid), held_while_unknown: true }) },
@@ -469,7 +472,7 @@ module tree_budget {
     Set("succeeded", "failed_confirmed").contains(effect(sid).outcome),
     Set("reserved", "unknown_held", "settled").contains(reservation(sid, "calls").status),
     budget' = if (reservation(sid, "calls").status == "settled") budget
-      else updateHolds(sid, "settled", false, effect(sid).outcome == "succeeded"),
+      else updateHolds(sid, "settled", false),
   }
 
   action step = {
@@ -509,6 +512,7 @@ module tree_budget {
         r.status == reservation(sid, "calls").status,
         r.status != "released_unstarted" or submission(sid).receipt == "fenced",
         r.status != "settled" or Set("succeeded", "failed_confirmed").contains(effect(sid).outcome),
+        r.status != "settled" or dim != "calls" or r.actual == 1,
       }
     }),
   })
@@ -660,7 +664,8 @@ module scenarios {
         Budget::recordEvidence("root", "failed_confirmed", "adapter"),
       })
       .then(Budget::settle("root")).then(Budget::settle("root")).then(all {
-        assert(Budget::reservation("root", "calls").status == "settled" and Budget::fits),
+        assert(Budget::reservation("root", "calls").status == "settled" and not(Budget::fits)),
+        assert(Budget::budget.committed_used.get("calls") == 1 and Budget::budget.committed_used.get("tokens") == 0),
         assert(Budget::BudgetConservation and Budget::NoAutoRefundOnUnknown and Budget::NoDoubleSpendAcrossSiblingSessions),
         Budget::stutter,
       })

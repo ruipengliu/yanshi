@@ -37,6 +37,7 @@ import (
 	"yanshi/internal/mcpcap"
 	"yanshi/internal/model"
 	"yanshi/internal/model/echo"
+	"yanshi/internal/moderation"
 	"yanshi/internal/node"
 	"yanshi/internal/outbox"
 	"yanshi/internal/pg/pgtest"
@@ -724,7 +725,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 
 	var dispatched atomic.Int32
 	highRiskCap := capability.Func{
-		S: capability.Spec{Name: "transfer", Risk: v1.Risk_RISK_HIGH},
+		S: capability.Spec{Name: "transfer", ApprovalParams: []string{"amount"}, ApprovalRecipient: "bank", Risk: v1.Risk_RISK_HIGH},
 		Fn: func(_ context.Context, _ capability.Invocation) ([]*v1.ContentBlock, error) {
 			dispatched.Add(1)
 			return model.TextBlocks("transferred"), nil
@@ -948,6 +949,7 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 		executionMust(t, core.Store.Commit(t.Context(), st0, &v1.Event{Payload: &v1.Event_ExecutionStarted{
 			ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.RunID, BizVersion: "1", ExecEpoch: 1, RunId: sub.RunID, StartSeq: st0.Seq},
 		}}))
+		executionMust(t, stores.Budgets.InitBudget(t.Context(), "local", "local", sub.RunID, sid, map[string]int64{"calls": 1}, clk.Now()))
 		def, err := agents.Get(st0.Agent)
 		executionMust(t, err)
 		caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, agents, st0, def.View(), core.Service.CurrentCapabilityScope)
@@ -990,7 +992,11 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 
 		res, err := executor.Execute(t.Context(), pending[0])
 		executionMust(t, err)
-		executionMust(t, core.Hub.Result(t.Context(), "local", "phone-1", res))
+		core.Service.Budgets = settlementOutage{stores.Budgets}
+		if err := core.Hub.Result(t.Context(), "local", "phone-1", res); !errors.Is(err, errSettlement) {
+			t.Fatalf("missing settlement outage: %v", err)
+		}
+		core.Service.Budgets = stores.Budgets
 
 		row, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effID})
 		executionMust(t, err)
@@ -1000,6 +1006,13 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 
 		// 相同决定重传不改变知识，矛盾终态送人工核查。
 		executionMust(t, core.Hub.Result(t.Context(), "local", "phone-1", res))
+		b, err := stores.Budgets.GetBudget(t.Context(), "local", "local", sub.RunID)
+		executionMust(t, err)
+		artifacts, err := core.Artifacts.List(t.Context(), sid)
+		executionMust(t, err)
+		if b.Consumed["calls"] != 1 || b.Reserved["calls"] != 0 || len(artifacts) != 1 {
+			t.Fatalf("budget=%+v artifacts=%d", b, len(artifacts))
+		}
 		res.IsError = true
 		res.OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED.Enum()
 		executionMust(t, core.Hub.Result(t.Context(), "local", "phone-1", res))
@@ -1132,7 +1145,7 @@ func (approvalUser) Verify(string) (auth.Principal, error) {
 
 func TestPublicEffectApproval(t *testing.T) {
 	for _, pg := range []bool{false, true} {
-		for _, mode := range []string{"approve", "reject", "deadline", "late", "rollback", "lost_reply", "before_wake", "race", "retry"} {
+		for _, mode := range []string{"approve", "reject", "deadline", "late", "rollback", "lost_reply", "before_wake", "race", "retry", "expired", "expired_removed", "expired_revoked", "expired_blocked", "expired_retired", "closed_expiry", "undeclared", "wrong_target", "fraction", "blocked", "missing", "conflict", "unavailable"} {
 			t.Run(fmt.Sprintf("pg=%v/%s", pg, mode), func(t *testing.T) {
 				approve := mode != "reject"
 				clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -1152,7 +1165,7 @@ func TestPublicEffectApproval(t *testing.T) {
 				var dispatched atomic.Int32
 				seen := map[string]int{}
 				highRiskCap := capability.Func{
-					S: capability.Spec{Name: "transfer", Risk: v1.Risk_RISK_HIGH, Idempotent: mode == "retry"},
+					S: capability.Spec{Name: "transfer", ApprovalParams: []string{"amount"}, ApprovalRecipient: "bank", Risk: v1.Risk_RISK_HIGH, Idempotent: mode == "retry"},
 					Fn: func(_ context.Context, inv capability.Invocation) ([]*v1.ContentBlock, error) {
 						seen[inv.CallID]++
 						if dispatched.Add(1) == 1 && mode == "retry" {
@@ -1162,6 +1175,9 @@ func TestPublicEffectApproval(t *testing.T) {
 					},
 				}
 
+				if mode == "undeclared" {
+					highRiskCap.S.ApprovalParams = nil
+				}
 				stores := app.Memory(clk)
 				if pg {
 					pool, n := pgtest.FreshDatabase(t)
@@ -1196,6 +1212,25 @@ func TestPublicEffectApproval(t *testing.T) {
 					t.Fatalf("missing transfer capability in %+v", caps)
 				}
 				intent := makeBoundIntent(t, "eff-high", v1.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", transferVer, "bank", "acct-dst", map[string]any{"amount": "100"})
+				switch mode {
+				case "wrong_target":
+					intent.Recipient = "other"
+					intent.SafetyProjection.Recipient = "other"
+				case "missing":
+					intent = makeBoundIntent(t, "eff-high", intent.Kind, "transfer", transferVer, "bank", "acct-dst", map[string]string{"memo": "100"})
+				case "conflict":
+					intent = makeBoundIntent(t, "eff-high", intent.Kind, "transfer", transferVer, "bank", "acct-dst", map[string]string{"amount": "100", "recipient": "other"})
+				case "blocked", "unavailable":
+					core.Service.Moderator = funcModerator(func(_ context.Context, r moderation.Request) (moderation.Verdict, error) {
+						if r.Stage != moderation.Output || !strings.Contains(r.Text, "100") {
+							t.Fatal("missing public field")
+						}
+						if mode == "unavailable" {
+							return moderation.Verdict{}, context.DeadlineExceeded
+						}
+						return moderation.Verdict{Block: true}, nil
+					})
+				}
 				intent.SourceDependencies = []*v1.SourceVersion{{SourceKind: "starnook.memory", SourceId: "mem-auth", SourceEpoch: 2}}
 				prop, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
 					ProposalId: "prop-high", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
@@ -1203,6 +1238,16 @@ func TestPublicEffectApproval(t *testing.T) {
 					Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
 					Intents: []*v1.EffectIntent{intent},
 				}, nil)
+				switch mode {
+				case "undeclared", "wrong_target", "missing", "conflict", "blocked", "unavailable":
+					after, loadErr := core.Service.Load(t.Context(), sid)
+					executionMust(t, loadErr)
+					if err == nil || mode == "blocked" && !errors.Is(err, moderation.ErrRejected) || mode == "unavailable" && !errors.Is(err, moderation.ErrUnavailable) ||
+						len(after.EffectStates) != 0 || after.Executions[sub.RunID].StateRev != 0 || dispatched.Load() != 0 {
+						t.Fatalf("unsafe proposal: err=%v effects=%d", err, len(after.EffectStates))
+					}
+					return
+				}
 				executionMust(t, err)
 				effID := prop.GetEffectIdsByIntent()["eff-high"]
 
@@ -1216,6 +1261,15 @@ func TestPublicEffectApproval(t *testing.T) {
 					return w
 				}
 				before := request("GET", "", "")
+				if mode == "fraction" {
+					clk.Advance(time.Hour - time.Millisecond)
+					if request("POST", "/approvals/"+effID, `{"approve":true}`).Code != 409 {
+						t.Fatal("sub-second approval extended or failed internally")
+					}
+					clk.Advance(time.Millisecond)
+					executionMust(t, core.Service.ExpireEffectApproval(t.Context(), sid, effID))
+					return
+				}
 				if mode == "deadline" || mode == "late" {
 					st, err := core.Service.Load(t.Context(), sid)
 					executionMust(t, err)
@@ -1303,6 +1357,9 @@ func TestPublicEffectApproval(t *testing.T) {
 				decide := func(allow bool) *v1.ClientError {
 					return ch.Request(t.Context(), channel.Identity{BusinessLine: "biz", EndUser: "user", DeviceID: "phone"}, &v1.ClientRequest{Op: &v1.ClientRequest_Decide{Decide: &v1.DecideApproval{SessionId: sid, CallId: effID, Approve: allow}}}).Error
 				}
+				if mode == "expired_blocked" {
+					clk.Advance(500 * time.Millisecond)
+				}
 				if pg {
 					if e := decide(approve); e != nil {
 						t.Fatal(e)
@@ -1325,6 +1382,70 @@ func TestPublicEffectApproval(t *testing.T) {
 				}
 				st, err := core.Service.Load(t.Context(), sid)
 				executionMust(t, err)
+				if mode == "closed_expiry" {
+					executionMust(t, core.Service.Close(t.Context(), sid, "user", "done"))
+					closed, err := core.Service.Load(t.Context(), sid)
+					executionMust(t, err)
+					clk.Advance(effect.MaxApprovalTTL)
+					key := effect.Key{SessionID: sid, EffectID: effID}
+					if err := core.Service.CancelExpiredApproval(t.Context(), key); !errors.Is(err, service.ErrConflict) {
+						t.Fatalf("expiry after close: %v", err)
+					}
+					after, err := core.Service.Load(t.Context(), sid)
+					executionMust(t, err)
+					row, err := stores.Effects.Get(t.Context(), key)
+					executionMust(t, err)
+					if after.Closed == nil || after.Seq != closed.Seq || row.DeliveryNo != 0 || dispatched.Load() != 0 {
+						t.Fatal("expiry changed closed session or dispatched")
+					}
+					return
+				}
+				if mode == "expired" || strings.HasPrefix(mode, "expired_") {
+					if mode == "expired_removed" {
+						core.Catalog.Local = capability.NewRegistry()
+					}
+					if mode == "expired_revoked" {
+						core.Service.Policy.CheckContext = func(context.Context) error { return policy.ErrWithdrawn }
+					}
+					if mode == "expired_blocked" {
+						core.Service.EffectApproval.CheckContent = func(context.Context, *v1.SafetyProjection) error { return moderation.ErrRejected }
+					}
+					if mode == "expired_retired" {
+						executionMust(t, keys.RetireKey(auth.PurposeApprovalProof, "biz", "approval-1"))
+						key := effect.Key{SessionID: sid, EffectID: effID}
+						if err := core.Service.CancelExpiredApproval(t.Context(), key); !errors.Is(err, auth.ErrInvalidKernelToken) {
+							t.Fatalf("missing key proved premature expiry: %v", err)
+						}
+						row, err := stores.Effects.Get(t.Context(), key)
+						executionMust(t, err)
+						if row.CancelDisposition != effect.CancelNone || row.DeliveryNo != 0 {
+							t.Fatal("missing verifier changed pending delivery")
+						}
+					}
+					if mode == "expired_blocked" {
+						// 整秒签发的凭证已过期，账本最长有效期上界还剩半秒。
+						clk.Advance(effect.MaxApprovalTTL - 500*time.Millisecond)
+					} else {
+						clk.Advance(effect.MaxApprovalTTL + time.Second)
+					}
+					for range 2 {
+						_, err = core.DispatchPendingEffect(t.Context(), st, sub.RunID, sub.RunID, 1)
+						executionMust(t, err)
+					}
+					row, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effID})
+					executionMust(t, err)
+					after, err := core.Service.Load(t.Context(), sid)
+					executionMust(t, err)
+					tr := after.EffectStates[effID]
+					ready, _ := after.Executions[sub.RunID].ReadyToResume(after, clk.Now())
+					if !ready || after.Seq != st.Seq+1 || !tr.Decision.GetApproved() || tr.Approval != nil ||
+						tr.CancelDisposition != v1.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH ||
+						row.CancelDisposition != effect.CancelledBeforeDispatch || row.OutcomeKnowledge != effect.FailedConfirmed ||
+						row.ApprovalProofToken != "" || row.DeliveryNo != 0 || dispatched.Load() != 0 {
+						t.Fatalf("ready=%t cancelled=%s outcome=%s deliveries=%d", ready, row.CancelDisposition, row.OutcomeKnowledge, row.DeliveryNo)
+					}
+					return
+				}
 				_, err = core.DispatchPendingEffect(t.Context(), st, sub.RunID, sub.RunID, 1)
 				if mode == "retry" {
 					if !errors.Is(err, context.DeadlineExceeded) {

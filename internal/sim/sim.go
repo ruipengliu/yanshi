@@ -107,6 +107,8 @@ type Stats struct {
 	EffectsRepliesLost, EffectsWorkerCrashes, EffectsTakeovers                            int
 	EffectsKeyedRetries, EffectsPolls, EffectsCancelCalls                                 int
 	EffectsExpired                                                                        int
+	EffectsApprovalExpired, EffectsNodeUnknown, EffectsNodeReplay, EffectsBudgetRecovered int
+	EffectsBudgetTakeover, EffectsBudgetReleased                                          int
 	Redos, RedoConflicts, RedoDuplicates, RedoCardRejects                                 int
 	// FarParks 与 DuePromotions 只在 PostgreSQL 差分种子中要求覆盖。
 	FarParks, DuePromotions int
@@ -543,6 +545,11 @@ func New(opts Options) (*World, error) {
 	if opts.Attested {
 		w.attested = newSimAttestedConnector(w)
 		for _, def := range defs {
+			// 一半种子的单轮版只授予读页和记忆能力，让授权原文与可信页同时进入小窗口。
+			// 其余保留完整目录，继续覆盖多工具交错以及授权原文被压缩后的拒绝。
+			if opts.Seed%2 == 0 && def.Context.Scope == agentdef.ScopeRun {
+				def.Capabilities = []string{capname.MemorySaveCapability}
+			}
 			def.Capabilities = append(def.Capabilities, "mcp:sim/pages")
 		}
 	}
@@ -1187,7 +1194,8 @@ func (w *World) stepWorker(i int) error {
 
 func (w *World) submit() error {
 	sid := w.sessions[w.rng.IntN(len(w.sessions))]
-	input := model.TextBlocks(fmt.Sprintf("msg %d", w.rng.IntN(1000)))
+	n := w.rng.IntN(1000)
+	input := model.TextBlocks(fmt.Sprintf("msg %d", n))
 	if a := w.cardAction(sid); a != nil {
 		input = a
 	} else if !w.opts.CompareShards && w.chance(0.15) {
@@ -1203,6 +1211,9 @@ func (w *World) submit() error {
 		w.Stats.UIContextInputs++
 		input = append([]*v1.ContentBlock{{Kind: &v1.ContentBlock_UiContext{UiContext: &v1.UIContext{
 			Screen: "详情", Content: strings.Repeat("c", w.rng.IntN(200))}}}}, input...)
+	} else if w.opts.Attested && w.opts.Seed%2 == 0 && n%2 == 0 {
+		// 只替换普通消息。读页授权与工件交接各自注错，避免现场附件被读页请求抢占。
+		input = model.TextBlocks(fmt.Sprintf("%s %d", attestedSaveRequest, n))
 	}
 	return w.submitInput(sid, input)
 }
@@ -2036,7 +2047,7 @@ func (m *simModel) Generate(ctx context.Context, req *model.Request, onDelta fun
 		resp.ToolCalls = []*v1.ToolCall{{Capability: capname.MemorySaveCapability, ArgumentsJson: rejectedMemoryArgs}}
 		return resp, nil
 	}
-	if w.opts.Attested && more && w.chance(0.25) && slices.ContainsFunc(req.Tools, func(t model.ToolSpec) bool { return t.Name == simAttestedName }) {
+	if w.opts.Attested && (requestsPage(req.Messages) || more && w.chance(0.25)) && slices.ContainsFunc(req.Tools, func(t model.ToolSpec) bool { return t.Name == simAttestedName }) {
 		return &model.Response{Model: "sim/m", Usage: resp.Usage, ToolCalls: []*v1.ToolCall{{Capability: simAttestedName, ArgumentsJson: `{}`}}}, nil
 	}
 	if more {

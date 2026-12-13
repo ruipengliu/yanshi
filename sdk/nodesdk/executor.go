@@ -7,6 +7,7 @@ package nodesdk
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -18,7 +19,10 @@ import (
 	v1 "yanshi/gen/yanshi/v1"
 )
 
-// Handler 执行一次调用；返回的 error 作为错误结果交给 Agent。
+// ErrFailedConfirmed 仅供有确证的业务失败使用。普通错误无法证明动作是否已经生效。
+var ErrFailedConfirmed = errors.New("capability failed")
+
+// Handler 可随 ErrFailedConfirmed 返回业务错误正文。其余错误保留为结果未知。
 type Handler func(ctx context.Context, argumentsJSON string) ([]*v1.ContentBlock, error)
 
 type Capability struct {
@@ -187,13 +191,20 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 		if err := e.ledger.Put(id, &Record{State: StateStarted, SessionID: sid, UpdatedAt: e.now()}); err != nil {
 			return nil, err
 		}
-		content, err := c.Handler(context.WithValue(ctx, invocationKey{}, inv), inv.GetArgumentsJson())
+		content, err := invokeHandler(c.Handler, context.WithValue(ctx, invocationKey{}, inv), inv.GetArgumentsJson())
 		if err != nil {
 			if ctx.Err() != nil {
 				// 被取消或进程退出：保持 started，下次投递按"结果未知"处理。
 				return nil, ctx.Err()
 			}
 			res = errorResult(id, err.Error())
+			if !errors.Is(err, ErrFailedConfirmed) {
+				res.OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
+			}
+			if len(content) > 0 {
+				res.Content = content
+			}
+			res.Content = validUTF8(res.Content)
 		} else {
 			res = &v1.InvokeResult{CallId: id, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: validUTF8(content)}
 		}
@@ -202,6 +213,16 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 		return nil, err
 	}
 	return res, nil
+}
+
+// 宿主处理函数可能在动作生效后异常退出，仍须落盘并阻止重复执行。
+func invokeHandler(h Handler, ctx context.Context, args string) (content []*v1.ContentBlock, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("capability handler panicked")
+		}
+	}()
+	return h(ctx, args)
 }
 
 // Status 返回最近一次落盘状态的副本。执行中的调用在处理函数开始前已记录为 StateStarted。

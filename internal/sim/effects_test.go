@@ -35,6 +35,13 @@ func TestEffectsSimulationIsDeterministic(t *testing.T) {
 
 func requireEffectCoverage(t *testing.T, total Stats) {
 	t.Helper()
+	// 这些场景逐种子排入计划，单独复现时也必须实际命中。
+	if total.EffectsBudgetTakeover == 0 || total.EffectsBudgetReleased == 0 {
+		t.Fatalf("missing budget faults: takeover=%d released=%d", total.EffectsBudgetTakeover, total.EffectsBudgetReleased)
+	}
+	if total.EffectsApprovalExpired == 0 || total.EffectsNodeUnknown == 0 || total.EffectsNodeReplay == 0 || total.EffectsBudgetRecovered == 0 {
+		t.Fatalf("missing effect faults: expired=%d unknown=%d replay=%d recovered=%d", total.EffectsApprovalExpired, total.EffectsNodeUnknown, total.EffectsNodeReplay, total.EffectsBudgetRecovered)
+	}
 	requireCoverage(t, total, "EffectsProposed", "EffectsDispatched", "EffectsSucceeded", "EffectsUnknown",
 		"EffectsCancelled", "EffectsReconciled", "EffectsAfterClose", "EffectLateRejectedOnTombstone",
 		"EffectsRepliesLost", "EffectsWorkerCrashes", "EffectsTakeovers", "EffectsKeyedRetries", "EffectsPolls", "EffectsCancelCalls",
@@ -122,6 +129,11 @@ func assertPGEffectRows(t *testing.T, mem *World, pools ...*pgxpool.Pool) {
 			want[key{sid, "effects"}] = int64(n)
 			want[key{sid, "proposal_receipts"}] = int64(n)
 		}
+		// 此矩阵只有预留回包丢失会触发接管。旧提案必须单独留下拒绝回执，
+		// 不能与新提案的采纳回执相互抵消，也不能留下第二个效果。
+		if countPayload[*v1.Event_ExecutionStarted](events) == 2 {
+			want[key{sid, "budget_fences"}] = 1
+		}
 		if n := countPayload[*v1.Event_EffectEvidenceRecorded](events); n > 0 {
 			want[key{sid, "effect_receipts"}] = int64(n)
 		}
@@ -130,7 +142,11 @@ func assertPGEffectRows(t *testing.T, mem *World, pools ...*pgxpool.Pool) {
 	for _, pool := range pools {
 		rows, err := pool.Query(t.Context(), `SELECT session_id, 'effects', count(*) FROM effects GROUP BY session_id
 			UNION ALL SELECT session_id, 'effect_receipts', count(*) FROM effect_receipts GROUP BY session_id
-			UNION ALL SELECT session_id, 'proposal_receipts', count(*) FROM proposal_receipts GROUP BY session_id`)
+			UNION ALL SELECT session_id, CASE
+				WHEN result_json->>'status' = 'SUBMIT_PROPOSAL_STATUS_ACCEPTED' THEN 'proposal_receipts'
+				WHEN result_json @> '{"status":"SUBMIT_PROPOSAL_STATUS_REJECTED","rejectionCode":"budget_admission_rejected"}' THEN 'budget_fences'
+				ELSE 'unexpected_receipts'
+			END, count(*) FROM proposal_receipts GROUP BY 1, 2`)
 		if err != nil {
 			t.Fatal(err)
 		}

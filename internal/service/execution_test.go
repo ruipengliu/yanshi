@@ -205,7 +205,7 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	}
 	s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		return service.EffectPolicy{
-			AdapterID: "adapter", ReconcileUntil: s.Store.Clock.Now().Add(time.Hour),
+			AdapterID: "adapter", RequiredParams: []string{"message"}, ReconcileUntil: s.Store.Clock.Now().Add(time.Hour),
 			Capability: &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "v1", CanonicalizerVersion: "jcs"},
 		}, nil
 	}
@@ -395,7 +395,7 @@ func TestDisclosureEffectIntentsAndRevokedDispatch(t *testing.T) {
 				})
 			}
 			s.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
-				return service.EffectPolicy{ExitKind: tc.exit, AdapterID: "adapter", AllowWithoutApproval: true,
+				return service.EffectPolicy{ExitKind: tc.exit, AdapterID: "adapter", AllowWithoutApproval: true, RequiredParams: []string{"message"},
 					Capability: &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
 						AllowedDataLabels: []string{"consent:health"}},
 					ReconcileUntil: s.Store.Clock.Now().Add(time.Hour)}, nil

@@ -89,7 +89,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		status, body.Code = http.StatusNotFound, codeNotFound
 	case errors.Is(err, errForbidden), errors.Is(err, policy.ErrDenied):
 		status, body.Code = http.StatusForbidden, codeForbidden
-	case errors.Is(err, service.ErrInvalid), errors.Is(err, oneshotapi.ErrInvalid):
+	case errors.Is(err, service.ErrInvalid), errors.Is(err, oneshotapi.ErrInvalid), errors.Is(err, artifact.ErrReservedType):
 		status, body.Code = http.StatusBadRequest, codeInvalidArgument
 	case errors.Is(err, service.ErrSourceErased):
 		status, body.Code = http.StatusGone, codeSourceErased

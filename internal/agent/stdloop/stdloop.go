@@ -28,22 +28,10 @@ type Loop struct {
 }
 
 func (l Loop) PrepareExecution(ctx context.Context, step decisionstep.Step) (decisionstep.Plan, error) {
-	if req := step.Resume; req != nil {
-		checkpoint := new(v1.LoopStepRequest)
-		if req.BizStateVersion != snapshotVersion || proto.Unmarshal(req.ExactSnapshot, checkpoint) != nil {
-			return decisionstep.Plan{}, errors.New("invalid local checkpoint")
-		}
-		facts, err := restoreToolFacts(checkpoint.Messages, checkpoint.StateVersion, req, true)
-		if err != nil {
+	if step.Resume != nil {
+		if err := restoreLocalHistory(&step); err != nil {
 			return decisionstep.Plan{}, err
 		}
-		view := proto.CloneOf(step.Request)
-		view.NewFacts = append(facts, req.NewFacts...)
-		slices.SortStableFunc(view.NewFacts, func(a, b *v1.Event) int { return cmp.Compare(a.Seq, b.Seq) })
-		step.Request = view
-		// 检查点已包括原始前缀，不能再次插入召回与摘要。
-		step.Recall = nil
-		step.Compaction = nil
 	}
 	models := step.Request.GetAllowedModels()
 	if len(models) == 0 || models[0] == "" {
@@ -63,7 +51,11 @@ func (l Loop) PrepareExecution(ctx context.Context, step decisionstep.Step) (dec
 		inlineMedia(ctx, req.Messages, step.ReadMedia)
 	}
 	through, usePrefix := planCompaction(step, req)
-	return decisionstep.Plan{Request: req, CompactThrough: through, UsePrefix: usePrefix}, nil
+	plan := decisionstep.Plan{Request: req, CompactThrough: through, UsePrefix: usePrefix}
+	if through > 0 && step.Resume != nil {
+		plan.History = step.Request.NewFacts
+	}
+	return plan, nil
 }
 
 func (l Loop) DecideExecution(ctx context.Context, step decisionstep.Step, plan decisionstep.Plan, onDelta func(model.Delta)) (*decisionstep.Result, error) {
@@ -71,7 +63,16 @@ func (l Loop) DecideExecution(ctx context.Context, step decisionstep.Step, plan 
 	if provider == nil || plan.Request == nil || !slices.Contains(step.Request.GetAllowedModels(), plan.Request.Model) {
 		return nil, errors.New("standard loop model is not configured or allowed")
 	}
-	response, err := provider.Generate(ctx, plan.Request, onDelta)
+	policy := memoryIntent(step, plan.Request)
+	if policy.refuse {
+		return &decisionstep.Result{Response: &model.Response{Content: model.TextBlocks("证件或账户号码属于敏感个人信息，我不能保存，也不会在以后自动使用。请在办理业务时通过官方渠道直接填写。"), FinishReason: "stop"}, Proposal: newProposal(step.Request, false)}, nil
+	}
+	// 可能移除记忆调用时，先等完整决定，避免把未经证实的成功承诺推送给用户。
+	stream := onDelta
+	if policy.restrict() && onDelta != nil {
+		stream = func(model.Delta) {}
+	}
+	response, err := provider.Generate(ctx, plan.Request, stream)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +80,9 @@ func (l Loop) DecideExecution(ctx context.Context, step decisionstep.Step, plan 
 		return nil, errors.New("empty model response")
 	}
 	bindSourceWrites(step, response)
+	if policy.restrict() && !policy.filter(response) && onDelta != nil {
+		onDelta(model.Delta{Text: model.Text(response.Content), Reasoning: response.Reasoning})
+	}
 	return &decisionstep.Result{Response: response, Proposal: newProposal(step.Request, len(response.ToolCalls) != 0)}, nil
 }
 
@@ -103,6 +107,52 @@ func newProposal(req *v1.DecideRequest, more bool) *v1.Proposal {
 }
 
 const snapshotVersion = "stdloop.v1"
+const localSnapshotVersion = "stdloop.local.v2"
+
+// restoreLocalHistory 按原始事件序号合并工具轮次和输入。插话在配对结果之后呈现，
+// 同轮交付正文已经在助手消息中，不再作为独立回复插入调用与结果之间。
+func restoreLocalHistory(step *decisionstep.Step) error {
+	view := proto.CloneOf(step.Request)
+	through := step.Compaction.GetThroughSeq()
+	paired := map[string]bool{}
+	var restored []*v1.Event
+	for _, req := range append(step.Prior, step.Resume) {
+		checkpoint := new(v1.LoopStepRequest)
+		if req.ExecId != step.RunID || proto.Unmarshal(req.ExactSnapshot, checkpoint) != nil {
+			return errors.New("invalid local checkpoint")
+		}
+		switch req.BizStateVersion {
+		case snapshotVersion:
+			// 兼容旧快照内的完整前缀。
+			restored = nil
+			through = max(through, req.ConsumedSeq)
+			step.Recall = nil
+		case localSnapshotVersion:
+			if len(checkpoint.Messages) != 1 {
+				return errors.New("invalid local tool checkpoint")
+			}
+		default:
+			return errors.New("unknown local checkpoint version")
+		}
+		facts, err := restoreToolFacts(checkpoint.Messages, checkpoint.StateVersion, req, true)
+		if err != nil {
+			return err
+		}
+		paired[checkpoint.StateVersion] = true
+		for _, fact := range facts {
+			if fact.Seq > step.Compaction.GetThroughSeq() {
+				restored = append(restored, fact)
+			}
+		}
+	}
+	view.NewFacts = slices.DeleteFunc(view.NewFacts, func(e *v1.Event) bool {
+		return e.Seq <= through || paired[e.GetOutputDelivered().GetProposalId()]
+	})
+	view.NewFacts = append(view.NewFacts, restored...)
+	slices.SortStableFunc(view.NewFacts, func(a, b *v1.Event) int { return cmp.Compare(a.Seq, b.Seq) })
+	step.Request = view
+	return nil
+}
 
 // HandleDecide 提供独立入口。精确状态保留工具配对所需的转录，超出内联上限时停止提交。
 func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
@@ -131,6 +181,9 @@ func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Prop
 			return nil, err
 		}
 		view := proto.CloneOf(step.Request)
+		view.NewFacts = slices.DeleteFunc(view.NewFacts, func(e *v1.Event) bool {
+			return e.GetOutputDelivered().GetProposalId() == checkpoint.GetStateVersion()
+		})
 		view.NewFacts = append(facts, view.NewFacts...)
 		slices.SortStableFunc(view.NewFacts, func(a, b *v1.Event) int { return cmp.Compare(a.GetSeq(), b.GetSeq()) })
 		step.Request = view
@@ -170,17 +223,22 @@ func (l Loop) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Prop
 	if step.Compaction != nil {
 		messages = messages[1:]
 	}
-	return wireProposal(req, messages, result, step.SourceRunID, sourceTexts(step))
+	return wireProposal(req, messages, result, step.SourceRunID, sourceTexts(step), snapshotVersion)
 }
 
 // EncodeDecision 使本地决策与独立入口共享同一份输出绑定和序列化规则。
-func (Loop) EncodeDecision(req *v1.DecideRequest, plan decisionstep.Plan, resp *model.Response) (*v1.Proposal, error) {
-	return wireProposal(req, plan.Request.Messages, &decisionstep.Result{Response: resp, Proposal: newProposal(req, len(resp.ToolCalls) > 0)}, "", nil)
+func (Loop) EncodeDecision(req *v1.DecideRequest, _ decisionstep.Plan, resp *model.Response) (*v1.Proposal, error) {
+	// 本地用户输入已有不可变事件，精确快照只保存本次采纳的工具请求。
+	version := snapshotVersion
+	if len(resp.ToolCalls) > 0 {
+		version = localSnapshotVersion
+	}
+	return wireProposal(req, nil, &decisionstep.Result{Response: resp, Proposal: newProposal(req, len(resp.ToolCalls) > 0)}, "", nil, version)
 }
 
-func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decisionstep.Result, sourceRunID string, sources []decisionstep.SourceText) (*v1.Proposal, error) {
+func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decisionstep.Result, sourceRunID string, sources []decisionstep.SourceText, version string) (*v1.Proposal, error) {
 	p := result.Proposal
-	p.BizStateVersion = snapshotVersion
+	p.BizStateVersion = version
 	if len(result.Response.Content) > 0 {
 		body, err := outputJSON(result.Response.Content)
 		if err != nil {
@@ -247,7 +305,8 @@ func wireProposal(req *v1.DecideRequest, messages []model.Message, result *decis
 		checkpoint.State, checkpoint.RunId = nil, ""
 		raw, err = marshal.Marshal(checkpoint)
 	}
-	if err != nil || len(raw) > 64<<10 {
+	// 本机编码结果由 Worker 在提交前转为受管引用，远端入口仍只允许内联。
+	if err != nil || version != localSnapshotVersion && len(raw) > 64<<10 {
 		return nil, errors.New("standard loop snapshot exceeds inline limit")
 	}
 	p.NewExactSnapshot = raw

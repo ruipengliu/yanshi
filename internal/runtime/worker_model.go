@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -102,17 +101,28 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 		input.Request.OptionalMeta = unified.OptionalMeta
 		if unified.StateRev > 0 {
 			input.Resume = unified
-		}
-		// 当前上下文已处理重答、压缩和 Run 范围，只补回相同范围内的持久输出。
-		if len(view.History) > 0 {
-			facts := slices.Clone(view.History)
-			for _, e := range unified.NewFacts {
-				if out := e.GetOutputDelivered(); out != nil && e.Seq >= view.History[0].Seq && !w.st.SupersededRuns[out.RunId] {
-					facts = append(facts, e)
+			if unified.StateRev > 1 {
+				if w.cfg.LocalReadHistory == nil {
+					return w.fail(ctx, r, "missing local read history")
+				}
+				input.Prior, err = w.cfg.LocalReadHistory(ctx, w.st, r.ID)
+				if err != nil {
+					return err
 				}
 			}
-			slices.SortStableFunc(facts, func(a, b *v1.Event) int { return cmp.Compare(a.Seq, b.Seq) })
-			input.Request.NewFacts = facts
+			for _, turn := range append(input.Prior, input.Resume) {
+				if turn.ExactSnapshotArtifactRef == "" {
+					continue
+				}
+				if w.cfg.Artifacts == nil || len(turn.ExactSnapshot) != 0 {
+					return w.fail(ctx, r, "invalid local snapshot reference")
+				}
+				turn.ExactSnapshot, err = w.cfg.Artifacts.ReadExactSnapshot(ctx, w.st.SessionID, turn.ExactSnapshotArtifactRef)
+				if err != nil {
+					return err
+				}
+				turn.ExactSnapshotArtifactRef = ""
+			}
 		}
 	}
 	if useDecider {
@@ -140,6 +150,11 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 	}
 	req := plan.Request
 	if plan.CompactThrough > 0 {
+		if plan.History != nil {
+			snapshot := *view
+			snapshot.History = plan.History
+			view = &snapshot
+		}
 		if !plan.UsePrefix {
 			req = nil
 		}
@@ -316,26 +331,14 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 		}
 	}
 
-	if unified != nil {
-		encoder, ok := decider.(interface {
-			EncodeDecision(*v1.DecideRequest, decisionstep.Plan, *model.Response) (*v1.Proposal, error)
-		})
-		if !ok || len(resp.ToolCalls) > 0 && (len(resp.Content) > 0 || checkReply(reply, req) != nil) || len(resp.ToolCalls) == 0 && len(resp.Content) == 0 {
-			return w.fail(ctx, r, "invalid unified reply")
-		}
-		proposal, encodeErr := encoder.EncodeDecision(unified, plan, resp)
-		if encodeErr != nil {
-			return w.fail(ctx, r, "cannot encode unified reply")
-		}
-		endDraft()
-		return w.commitDecision(ctx, r, w.st.Executions[r.ID], proposal, 3)
-	}
 	// 模型给出的调用 ID 可能为空或跨轮、跨 Run 重复；一律改写为全局唯一 ID，
 	// 使其可作为下游幂等键。改写后的 ID 随事件落盘，后续上下文都使用它。
 	// 新 ID 继承 Session 的槽位（ADR-0051）；存储访问仍须带真实 Session，不凭 ID 外形定位。
-	for _, tc := range resp.ToolCalls {
-		if tc.CallId, err = w.cfg.Store.IDs.ForSession("call", w.st.SessionID); err != nil {
-			return err
+	if unified == nil {
+		for _, tc := range resp.ToolCalls {
+			if tc.CallId, err = w.cfg.Store.IDs.ForSession("call", w.st.SessionID); err != nil {
+				return err
+			}
 		}
 	}
 	msg := newAssistantMessage(r.ID, w.attempt, resp, w.now().Sub(called), firstToken)
@@ -356,7 +359,8 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 		return tc.GetCapability() == capname.AskUserCapability && len(tc.GetArgumentsJson()) > interactionwire.MaxPayloadBytes
 	}) {
 		v.Block = true
-	} else {
+	} else if unified == nil || len(resp.ToolCalls) > 0 {
+		// 统一纯文本由输出适配器在实际交付前审核，工具参数必须先审再进快照。
 		v, merr = moderation.Check(ctx, w.cfg.Moderator, moderation.ForOutput(bl, w.st.SessionID, ModerationText(msg)))
 	}
 	if errors.Is(merr, moderation.ErrUnavailable) {
@@ -379,6 +383,57 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 			w.cancelGeneration(draft, "disclosure")
 			return w.fail(ctx, r, policy.ErrDenied.Error())
 		}
+	}
+	if unified != nil {
+		if v.Block {
+			// 审核事实不含原文。若期间已有插话，不能把它当作本次决定已消费的输入。
+			written, commitErr := w.tryCommit(ctx, events...)
+			if commitErr != nil || !written || w.st.Seq != unified.FactsThrough+1 {
+				return commitErr
+			}
+			unified.FactsThrough = w.st.Seq
+			// 拒答同样受消费水位和交付审核约束，不能绕开执行终态。
+			resp = &model.Response{Content: msg.Content}
+			reply = &LoopReply{Response: resp}
+		}
+
+		encoder, ok := decider.(interface {
+			EncodeDecision(*v1.DecideRequest, decisionstep.Plan, *model.Response) (*v1.Proposal, error)
+		})
+		if !ok || checkReply(reply, req) != nil || len(resp.ToolCalls) == 0 && len(resp.Content) == 0 {
+			return w.fail(ctx, r, "invalid unified reply")
+		}
+		proposal, encodeErr := encoder.EncodeDecision(unified, plan, resp)
+		if encodeErr != nil {
+			return w.fail(ctx, r, "cannot encode unified reply")
+		}
+		// 审核及拒答替换必须先完成，禁止将被拦截的参数写到工件。
+		if len(proposal.NewExactSnapshot) > session.MaxExactSnapshotBytes {
+			if w.cfg.Artifacts == nil || proposal.NewExactSnapshotArtifactRef != "" {
+				return w.fail(ctx, r, "cannot store local snapshot")
+			}
+			// 外置快照会先于提案提交写入，先按本步目录核准全部调用。
+			// 提交和派发仍须分别依据最新目录复查。
+			for _, intent := range proposal.Intents {
+				if intent.Kind == v1.EffectKind_EFFECT_KIND_OUTPUT {
+					continue
+				}
+				i := slices.IndexFunc(tools, func(tool capability.Tool) bool {
+					return tool.Spec.Name == intent.CapabilityId && ToolVersion(tool).CapabilityVersion == intent.CapabilityVersion
+				})
+				if i < 0 || intent.Kind != v1.EffectKind_EFFECT_KIND_CAPABILITY ||
+					CheckLocalRead(ctx, w.st, def, tools[i], intent.IntentId, string(intent.ParamsJson), w.cfg.Policy) != nil {
+					return w.fail(ctx, r, policy.ErrDenied.Error())
+				}
+			}
+			ref, err := w.cfg.Artifacts.PutExactSnapshot(ctx, w.st.SessionID, proposal.NewExactSnapshot)
+			if err != nil {
+				return err
+			}
+			proposal.NewExactSnapshot, proposal.NewExactSnapshotArtifactRef = nil, ref
+		}
+		endDraft()
+		return w.commitDecision(ctx, r, w.st.Executions[r.ID], proposal, 3)
 	}
 	events = append(events, &v1.Event{Payload: &v1.Event_AssistantMessage{AssistantMessage: msg}})
 	if len(msg.GetToolCalls()) == 0 {

@@ -249,7 +249,8 @@ func TestRefuseDropsLoopState(t *testing.T) {
 // 最近一条回答之后有结果与插话时，内置规则可以截在结果处，外部循环驱动的 Run 只能截在最近一条回答之前
 // （ADR-0062 第 5 条，docs/formal-verification/external-loop 的 builtin_compaction 变体）。
 func TestLoopCompactionKeepsLatestStep(t *testing.T) {
-	big := model.TextBlocks(strings.Repeat("x", 600))
+	// 两组调用都能放进扣除摘要指令后的预算，只有外部循环的恢复边界阻止第二组被压缩。
+	big := model.TextBlocks(strings.Repeat("x", 320))
 	b := (&logBuilder{}).
 		add(&v1.SessionCreated{}).
 		add(&v1.RunRequested{RunId: "r1", Input: model.TextBlocks("go")}).          // 2
@@ -265,15 +266,15 @@ func TestLoopCompactionKeepsLatestStep(t *testing.T) {
 	}
 	cfg := agentdef.Context{Window: 1000, CompactAt: 0.75, KeepRecent: 0, MaxToolResult: 1000}
 	req := &model.Request{Messages: mustTranscript(t, st, cfg.MaxToolResult)}
-	if got, _, err := planCompaction(st, req, cfg, true); err != nil || got < 7 {
+	if got, _, err := planCompaction(st, req, cfg, true); err != nil || got != 7 {
 		t.Fatalf("builtin cut %d: the test no longer exercises a cut after the latest reply", got)
 	}
 	limit := loopCutLimit(st, "r1")
 	if limit != 6 {
 		t.Fatalf("limit %d", limit)
 	}
-	if got, _, err := planCompactionBefore(st, st.CanCut, req, cfg, true, limit, HistoryRendering{}); err != nil || got == 0 || got >= 6 {
-		t.Fatalf("loop cut %d, want in (0, 6)", got)
+	if got, _, err := planCompactionBefore(st, st.CanCut, req, cfg, true, limit, HistoryRendering{}); err != nil || got != 5 {
+		t.Fatalf("loop cut %d, want 5", got)
 	}
 	if prev, err := previousStep(st, "r1", 0, HistoryRendering{}); err != nil || len(prev) != 1 || prev[0].Call.GetCallId() != "c2" || model.Text(prev[0].Content) != model.Text(big) {
 		t.Fatalf("previous step %+v", prev)

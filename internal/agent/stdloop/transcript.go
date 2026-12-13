@@ -18,6 +18,16 @@ import (
 	"yanshi/internal/schedule"
 )
 
+// DeliveredText 仅解读标准循环已交付的文本，不猜测其他业务的输出结构。
+func DeliveredText(out *v1.OutputDelivered) string {
+	var fields map[string]json.RawMessage
+	var text string
+	if json.Unmarshal(out.GetParamsJson(), &fields) != nil || json.Unmarshal(fields["text"], &text) != nil {
+		return ""
+	}
+	return text
+}
+
 // summaryPrefix 引出上下文中的压缩摘要。
 const summaryPrefix = "[此前的对话已压缩为以下摘要；更早的原文不再可见]\n"
 
@@ -100,10 +110,9 @@ func transcript(step decisionstep.Step) []model.Message {
 				deferUser(&out, &deferred, pending, model.TextBlocks(text))
 			}
 		case *v1.Event_OutputDelivered:
-			var body struct{ Text *string }
-			if json.Unmarshal(p.OutputDelivered.ParamsJson, &body) == nil && body.Text != nil {
+			if text := DeliveredText(p.OutputDelivered); text != "" {
 				closePending()
-				out = append(out, model.Message{Role: model.RoleAssistant, Content: model.TextBlocks(*body.Text)})
+				out = append(out, model.Message{Role: model.RoleAssistant, Content: model.TextBlocks(text)})
 			}
 		case *v1.Event_AssistantMessage:
 			closePending()

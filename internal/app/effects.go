@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -12,6 +14,7 @@ import (
 
 	"sync"
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/auth"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/delegation"
@@ -197,6 +200,20 @@ func (c *Core) resolveCapabilityEffect(ctx context.Context, st *session.State, i
 	if err != nil {
 		return service.EffectPolicy{}, err
 	}
+	if st.CreatedEnvelope.GetBizVersion() == runtime.EntryAUnifiedRead && recipient == effect.CapabilityAdapterID {
+		def, err := c.opts.Agents.Get(st.Agent)
+		if err != nil || !ok {
+			return service.EffectPolicy{}, policy.ErrDenied
+		}
+		if def.Loop == nil {
+			if intent.Resource != capID {
+				return service.EffectPolicy{}, policy.ErrDenied
+			}
+			if err := runtime.CheckLocalRead(ctx, st, def.View(), tool, intent.IntentId, string(intent.ParamsJson), c.Service.Policy); err != nil {
+				return service.EffectPolicy{}, err
+			}
+		}
+	}
 	if !ok {
 		return service.EffectPolicy{}, fmt.Errorf("%w: capability_unavailable %q", service.ErrInvalid, capID)
 	}
@@ -218,6 +235,10 @@ func (c *Core) resolveCapabilityEffect(ctx context.Context, st *session.State, i
 	if tool.NodeID != "" && !capname.IsSandboxNode(tool.NodeID) {
 		adapterID = effect.NodeAdapterID
 	}
+	fields, err := catalogApprovalFields(tool.Spec, intent.ParamsJson)
+	if err != nil {
+		return service.EffectPolicy{}, err
+	}
 	ttl := tool.Timeout
 	if ttl <= 0 {
 		ttl = time.Hour
@@ -228,10 +249,36 @@ func (c *Core) resolveCapabilityEffect(ctx context.Context, st *session.State, i
 		DestinationBusinessLine: bl,
 		AdapterID:               adapterID,
 		AllowWithoutApproval:    !tool.RequiresApproval(),
+		RequiredParams:          fields,
 		AllowUntrusted:          !tool.RequiresApproval() && tool.Spec.ReadOnly,
 		ReconcileUntil:          now.Add(ttl),
 		Capability:              spec,
 	}, nil
+}
+
+// 仅扩充受信清单。结构体解码可能忽略大小写，拒绝会让实际命令与展示值分离的别名。
+func catalogApprovalFields(spec capability.Spec, raw []byte) ([]string, error) {
+	if len(spec.ApprovalParams) == 0 && len(spec.OptionalApprovalParams) == 0 {
+		return nil, nil
+	}
+	var args map[string]json.RawMessage
+	if json.Unmarshal(raw, &args) != nil || args == nil {
+		return nil, service.ErrInvalid
+	}
+	fields := slices.Clone(spec.ApprovalParams)
+	for _, name := range slices.Concat(spec.ApprovalParams, spec.OptionalApprovalParams) {
+		for key := range args {
+			if key != name && strings.EqualFold(key, name) {
+				return nil, service.ErrInvalid
+			}
+		}
+	}
+	for _, name := range spec.OptionalApprovalParams {
+		if _, ok := args[name]; ok {
+			fields = append(fields, name)
+		}
+	}
+	return fields, nil
 }
 
 func (c *Core) findCatalogTool(ctx context.Context, st *session.State, capID, capVer, recipient string) (capability.Tool, bool, error) {
@@ -260,7 +307,7 @@ func (c *Core) findCatalogTool(ctx context.Context, st *session.State, capID, ca
 			}
 			continue
 		}
-		if t.Spec.Name == capID {
+		if t.Spec.Name == capID && (t.Spec.ApprovalRecipient == "" || t.Spec.ApprovalRecipient == recipient) {
 			return t, true, nil
 		}
 	}
@@ -339,6 +386,11 @@ func (c *Core) DispatchPendingEffect(ctx context.Context, st *session.State, exe
 		}
 		beforeSeq := st.Seq
 		handled, err := c.dispatchReadyEffect(ctx, st, row, runID, attempt)
+		if errors.Is(err, auth.ErrApprovalExpired) && row.ApprovalProofID != "" {
+			handled, err = true, c.Service.CancelExpiredApproval(ctx, row.Key)
+		} else if errors.Is(err, policy.ErrDenied) && st.CreatedEnvelope.GetBizVersion() == runtime.EntryAUnifiedRead && row.AdapterID == effect.CapabilityAdapterID {
+			handled, err = true, c.Service.RejectPendingRead(ctx, row, runID, attempt)
+		}
 		if errors.Is(err, service.ErrConflict) {
 			if syncErr := c.Store.Sync(ctx, st); syncErr != nil {
 				return false, syncErr
@@ -358,6 +410,12 @@ func (c *Core) DispatchPendingEffect(ctx context.Context, st *session.State, exe
 }
 
 func (c *Core) dispatchReadyEffect(ctx context.Context, st *session.State, row effect.Effect, runID string, attempt uint32) (bool, error) {
+	// 到期恢复只依赖持久化命令和批准，不能被当前目录下线或撤权阻塞。真正派发时仍须再次核验。
+	if row.ApprovalProofID != "" {
+		if err := row.CheckApprovalLifetime(st.Created.GetBusinessLine(), c.Service.KernelKeys, c.now()); err != nil {
+			return true, err
+		}
+	}
 	sid, effID := row.SessionID, row.EffectID
 	switch row.AdapterID {
 	case effect.OutputAdapterID:
@@ -499,6 +557,9 @@ func (c *Core) dispatchCatalogCapabilityEffect(ctx context.Context, st *session.
 		return err
 	}
 	if !ok || tool.Local == nil {
+		if st.CreatedEnvelope.GetBizVersion() == runtime.EntryAUnifiedRead {
+			return policy.ErrDenied
+		}
 		return fmt.Errorf("%w: capability %q has no executable local/MCP provider", service.ErrInvalid, row.CapabilityID)
 	}
 	cmd, err := approvalInputForRow(st, row)
@@ -523,6 +584,13 @@ func (c *Core) invokeCatalog(callCtx context.Context, st *session.State, tool ca
 		BusinessLine: st.Created.GetBusinessLine(),
 		EndUser:      st.Created.GetEndUser(),
 		State:        st,
+	}
+	if st.CreatedEnvelope.GetBizVersion() == runtime.EntryAUnifiedRead {
+		def, err := c.opts.Agents.Get(st.Agent)
+		if err != nil {
+			return nil, policy.ErrDenied
+		}
+		inv.Agent = def.View()
 	}
 	var res capability.Result
 	var execErr error
@@ -606,12 +674,13 @@ func (c *Core) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 				return effect.VerifiedApproval{}, service.ErrExecutionConfiguration
 			}
 			if err := c.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
-				return effect.VerifiedApproval{}, err
+				return effect.VerifiedApproval{}, retryAuthorizationError(err)
 			}
 			return c.Service.AuthorizeEffectDispatch(ctx, e)
 		},
-		RecordEvidence: c.Service.RecordEffectEvidence,
-		FinishUnknown:  c.Service.FinishUnknownEffect,
+		ReconcileBudgets: c.Service.ReconcileBudgets,
+		RecordEvidence:   c.Service.RecordEffectEvidence,
+		FinishUnknown:    c.Service.FinishUnknownEffect,
 		SessionStatus: func(ctx context.Context, row effect.Effect) (effect.SessionStatus, error) {
 			st, err := c.Store.Load(ctx, row.SessionID)
 			if err != nil {
@@ -698,6 +767,15 @@ func (a compositeEffectAdapter) client(id string) effect.AdapterClient {
 	return a.fallback
 }
 
+// 认领和实际发送之间授权可能到期。已记派发的效果仍可按原标识查询。
+func (a compositeEffectAdapter) recheckDispatch(ctx context.Context, e effect.Effect) error {
+	if err := a.core.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
+		return err
+	}
+	_, err := a.core.Service.AuthorizeEffectDispatch(ctx, e)
+	return err
+}
+
 func (a compositeEffectAdapter) Dispatch(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
 	if e.AdapterID == effect.CapabilityAdapterID {
 		st, tool, err := a.core.retryTool(ctx, e)
@@ -711,13 +789,13 @@ func (a compositeEffectAdapter) Dispatch(ctx context.Context, e effect.Effect) (
 		if !a.core.now().Before(e.RetryDeadline()) {
 			return nil, context.DeadlineExceeded
 		}
-		if err := a.core.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
+		if err := a.recheckDispatch(ctx, e); err != nil {
 			return nil, err
 		}
 		return a.core.invokeCatalog(ctx, st, tool, runID, e)
 	}
 	if c := a.client(e.AdapterID); c != nil {
-		if err := a.core.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
+		if err := a.recheckDispatch(ctx, e); err != nil {
 			return nil, err
 		}
 		return c.Dispatch(ctx, e)

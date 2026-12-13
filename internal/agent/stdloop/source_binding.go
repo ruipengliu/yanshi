@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/agent/memory"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
@@ -100,6 +101,12 @@ func bindSourceWrites(step decisionstep.Step, response *model.Response) {
 		if call.GetCapability() != capname.MemorySaveCapability {
 			continue
 		}
+		// 绑定只能来自本轮可核验的输入，不能沿用提供商返回的候选。
+		if call.SourceBinding != nil || call.SourceBoundArgumentsJson != "" {
+			call = proto.CloneOf(call)
+			call.SourceBinding, call.SourceBoundArgumentsJson = nil, ""
+			response.ToolCalls[i] = call
+		}
 		original, ok := decisionstep.ParseSourceWriteParams([]byte(call.GetArgumentsJson()))
 		if !ok {
 			continue
@@ -109,6 +116,10 @@ func bindSourceWrites(step decisionstep.Step, response *model.Response) {
 		}
 		var pick decisionstep.SourceText
 		for _, source := range sources {
+			// 绑定会保存整块原文。混合输入中的安全偏好仍可按普通命令独立审核。
+			if memory.SensitiveNumber(source.Text) {
+				continue
+			}
 			if source.Text != original.Content && !grounded(original.Content, source.Text) {
 				continue
 			}

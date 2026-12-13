@@ -41,6 +41,12 @@ type Spec struct {
 	ReadOnly bool
 	// Risk 为 RISK_HIGH 时，执行前需 EndUser 审批。
 	Risk v1.Risk
+	// ApprovalParams 是受信能力明确要求核对且可公开的顶层标量字段。
+	ApprovalParams []string
+	// OptionalApprovalParams 缺省时允许省略，命令中出现时必须一并展示和核对。
+	OptionalApprovalParams []string
+	// ApprovalRecipient 非空时固定审批目的端。
+	ApprovalRecipient string
 }
 
 // Invocation 是一次调用的输入。CallID 在 Session 内唯一，跨重试不变，

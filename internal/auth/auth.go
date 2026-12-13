@@ -96,6 +96,8 @@ type BusinessLine struct {
 	MaxTTL time.Duration `yaml:"max_ttl"`
 	// Retention 是该业务线 Session 的保留策略（ADR-0015）。
 	Retention lifecycle.Retention `yaml:"retention"`
+	// ManagedCallLimit 为每棵执行树的调用上限，显式零和未设置含义不同。
+	ManagedCallLimit *int64 `yaml:"managed_call_limit,omitempty"`
 	// Quota 是该业务线的配额（ADR-0019）。
 	Quota usage.Limits `yaml:"quota,omitempty"`
 	// Memory 是该业务线的 Memory 设置（ADR-0016）。
@@ -149,6 +151,9 @@ func LoadDir(dir string) ([]BusinessLine, error) {
 		}
 		if err := validateIdentityDomain(bl.IdentityDomain); err != nil {
 			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		if bl.ManagedCallLimit != nil && *bl.ManagedCallLimit < 0 {
+			return nil, fmt.Errorf("%s: managed_call_limit must be nonnegative", f)
 		}
 		if bl.Oneshots.MaxConcurrency < 0 {
 			return nil, fmt.Errorf("%s: oneshots.max_concurrency must be nonnegative", f)

@@ -68,12 +68,16 @@ func TestSaveValidatesAndIsIdempotent(t *testing.T) {
 		"unknown category": {Category: "health", Content: "x"},
 		"empty":            {Category: memory.Plan, Content: "  "},
 		"id card":          {Category: memory.Profile, Content: "身份证号 11010519491231002X"},
+		"formatted id":     {Category: memory.Profile, Content: "身份证号 １１０１０５ １９４９１２３１ ００２Ｘ"},
 		"bank card":        {Category: memory.Profile, Content: "银行卡 4111 1111 1111 1111"},
 	} {
 		r.BusinessLine, r.EndUser, r.CallID = "a", "u", name
 		if _, err := s.Save(ctx, r); !errors.Is(err, memory.ErrRejected) {
 			t.Errorf("%s: err = %v, want rejected", name, err)
 		}
+	}
+	if n, err := st.Count(ctx, "a", "u", time.Now()); err != nil || n != 1 {
+		t.Fatalf("rejected memory persisted: %d, %v", n, err)
 	}
 	// 普通的电话号码不属于被拒绝的号码（不通过 Luhn 校验）。
 	if _, err := s.Save(ctx, memory.SaveRequest{BusinessLine: "a", EndUser: "u", CallID: "c2", Category: memory.Relationship, Content: "张三电话 13800138000"}); err != nil {

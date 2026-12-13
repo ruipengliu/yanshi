@@ -256,13 +256,20 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID, runID 
 }
 
 func (s *Service) blockOutputEffect(ctx context.Context, sid, effectID, execID, runID string, attempt uint32, proposalID, reason string, labels []string) error {
+	return s.rejectPendingEffect(ctx, sid, effectID, execID, runID, attempt, proposalID, reason, labels, effect.OutputAdapterID)
+}
+
+// RejectPendingRead 将派发前拒绝与同轮未派发调用的取消原子提交。
+// 若原调用已经开始，拒绝不得伪造未派发证据，仍由效果账本对账。
+func (s *Service) RejectPendingRead(ctx context.Context, row effect.Effect, runID string, attempt uint32) error {
+	return s.rejectPendingEffect(ctx, row.SessionID, row.EffectID, row.ExecID, runID, attempt, row.ProposalID, "read_denied", nil, effect.CapabilityAdapterID)
+}
+
+func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID, runID string, attempt uint32, proposalID, reason string, labels []string, adapter string) error {
 	key := effect.Key{SessionID: sid, EffectID: effectID}
-	var cancelled effect.Effect
-	var budgetValid bool
-	var execForBudget *session.Execution
-	var sessionState *session.State
+	var cancelled []string
 	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		cancelled, budgetValid, execForBudget, sessionState = effect.Effect{}, false, nil, nil
+		cancelled = nil
 		curRun := st.Run(runID)
 		if st.Closed != nil || curRun == nil || curRun.Status != session.RunRunning || curRun.Attempt != attempt || st.DispatchedEffects[effectID] {
 			return session.Decision{}, ErrConflict
@@ -279,17 +286,40 @@ func (s *Service) blockOutputEffect(ctx context.Context, sid, effectID, execID, 
 		if row.CancelDisposition != effect.CancelledBeforeDispatch || row.OutcomeKnowledge != effect.FailedConfirmed {
 			return session.Decision{}, ErrConflict
 		}
-		cancelled = row
+		if row.ExecID != execID || row.ProposalID != proposalID || row.AdapterID != adapter {
+			return session.Decision{}, ErrConflict
+		}
 		exec := st.Executions[execID]
-		if isBudgetedEffect(effectID) && exec != nil {
-			budgetValid, execForBudget, sessionState = true, exec, st
+		if adapter == effect.CapabilityAdapterID && (exec == nil || !exec.Active || exec.SourceRunID != runID) {
+			return session.Decision{}, ErrConflict
 		}
 		env := executionEnvelope(st, exec)
-		events := []*v1.Event{
-			{
-				Envelope: env,
-				Payload:  &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: effectID, Reason: reason}},
-			},
+		cancelled = append(cancelled, effectID)
+		// 混合正文和工具的提案若在交付时被拒绝，不能留下仍可派发的兄弟调用。
+		for _, id := range exec.PendingEffectIDs(st) {
+			if id == effectID || st.DispatchedEffects[id] {
+				continue
+			}
+			siblingKey := effect.Key{SessionID: sid, EffectID: id}
+			sibling, err := stores.Effects.Get(ctx, siblingKey)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			if sibling.ProposalID != proposalID || sibling.AdapterID != effect.CapabilityAdapterID {
+				continue
+			}
+			stopped, err := stores.Effects.RequestCancel(ctx, siblingKey)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			if stopped.CancelDisposition != effect.CancelledBeforeDispatch {
+				return session.Decision{}, ErrConflict
+			}
+			cancelled = append(cancelled, id)
+		}
+		var events []*v1.Event
+		for _, id := range cancelled {
+			events = append(events, &v1.Event{Envelope: env, Payload: &v1.Event_EffectCancelRequested{EffectCancelRequested: &v1.EffectCancelRequested{EffectId: id, Reason: reason}}})
 		}
 		if exec != nil && exec.Active {
 			events = append(events, &v1.Event{
@@ -305,31 +335,21 @@ func (s *Service) blockOutputEffect(ctx context.Context, sid, effectID, execID, 
 				}},
 			})
 		}
-		events = append(events,
-			&v1.Event{
-				Envelope: env,
-				Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
-					RunId: runID, Attempt: attempt, ProposalId: proposalID, EffectId: effectID, Reason: reason, Labels: labels,
-				}},
-			},
-			&v1.Event{
-				Payload: &v1.Event_RunFailed{RunFailed: &v1.RunFailed{RunId: runID, Attempt: attempt, Reason: reason}},
-			},
-		)
+		if adapter == effect.OutputAdapterID {
+			events = append(events, &v1.Event{Envelope: env, Payload: &v1.Event_OutputBlocked{OutputBlocked: &v1.OutputBlocked{
+				RunId: runID, Attempt: attempt, ProposalId: proposalID, EffectId: effectID, Reason: reason, Labels: labels,
+			}}})
+		}
+		events = append(events, &v1.Event{Payload: &v1.Event_RunFailed{RunFailed: &v1.RunFailed{RunId: runID, Attempt: attempt, Reason: reason}}})
 		return session.Decision{Events: events}, nil
 	})
-	if err == nil && budgetValid && cancelled.CancelDisposition == effect.CancelledBeforeDispatch && s.Budgets != nil {
-		post := context.WithoutCancel(ctx)
-		budget := executionBudgetKey(sessionState, execForBudget)
-		rows, bErr := s.effectBudgetRows(post, budget, key)
-		if bErr != nil {
-			return bErr
+	if err == nil {
+		// 复用取消重放路径补做跨分片释放。
+		for _, id := range cancelled {
+			if isBudgetedEffect(id) {
+				err = errors.Join(err, s.CancelEffect(context.WithoutCancel(ctx), sid, id))
+			}
 		}
-		for _, r := range rows {
-			_, releaseErr := s.Budgets.ReleaseUnstarted(post, r.BudgetReservationKey, s.Store.Clock.Now())
-			bErr = errors.Join(bErr, releaseErr)
-		}
-		return bErr
 	}
 	return err
 }

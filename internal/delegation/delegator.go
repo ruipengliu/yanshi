@@ -50,9 +50,10 @@ func (r *Router) Cancel(ctx context.Context, endUser, nodeID, callID string) err
 
 // Delegator 派生子 Session、撤回委托，并把子 Run 的终态写回父调用。
 type Delegator struct {
-	Policy  *policy.Evaluator
-	Service *service.Service
-	Tracer  *tracing.Tracer
+	DeliveredText func(*v1.OutputDelivered) string
+	Policy        *policy.Evaluator
+	Service       *service.Service
+	Tracer        *tracing.Tracer
 	// Artifacts 复制委托交接的工件（ADR-0055）；nil 时委托不能带工件，子 Run 的回复也不交回工件。
 	Artifacts *artifact.Service
 	Logger    *slog.Logger
@@ -464,6 +465,11 @@ func (d *Delegator) lastMessage(ctx context.Context, child *session.State, runID
 	text := ""
 	var media []*v1.Media
 	err := session.ScanLog(ctx, d.Service.Store.Log, child.SessionID, func(e *v1.Event) bool {
+		if out := e.GetOutputDelivered(); out.GetRunId() == runID && d.DeliveredText != nil {
+			if t := d.DeliveredText(out); t != "" {
+				text, media = t, nil
+			}
+		}
 		if m := e.GetAssistantMessage(); m.GetRunId() == runID {
 			if t := model.Text(m.GetContent()); t != "" {
 				text, media = t, nil

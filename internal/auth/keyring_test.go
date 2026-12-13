@@ -241,8 +241,12 @@ func TestApprovalProofLifetime(t *testing.T) {
 		t.Fatalf("verify proof with stricter TTL: %v", err)
 	}
 	clk.Advance(DefaultApprovalProofMaxTTL)
-	if _, err := r.VerifyApprovalProof(raw, testKernelDomain, b); !errors.Is(err, ErrInvalidKernelToken) {
+	if _, err := r.VerifyApprovalProof(raw, testKernelDomain, b); !errors.Is(err, ErrInvalidKernelToken) || !errors.Is(err, ErrApprovalExpired) {
 		t.Fatalf("verify expired proof: %v", err)
+	}
+	b.Resource += "-other"
+	if _, err := r.VerifyApprovalProof(raw, testKernelDomain, b); !errors.Is(err, ErrInvalidKernelToken) || errors.Is(err, ErrApprovalExpired) {
+		t.Fatalf("wrong resource classified as expiry: %v", err)
 	}
 }
 

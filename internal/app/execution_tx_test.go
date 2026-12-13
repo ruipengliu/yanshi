@@ -23,6 +23,7 @@ import (
 	"yanshi/internal/outbox"
 	"yanshi/internal/pg"
 	"yanshi/internal/pg/pgtest"
+	"yanshi/internal/policy"
 	"yanshi/internal/revocation"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
@@ -913,7 +914,7 @@ func TestTwoChildExecutionsShareRootBudget(t *testing.T) {
 }
 
 func TestReconcilerPollsFirstDeliveryWhenDisclosureRejectsRetry(t *testing.T) {
-	for _, transient := range []error{nil, shard.ErrUnavailable, context.Canceled, context.DeadlineExceeded} {
+	for _, transient := range []error{nil, shard.ErrUnavailable, context.Canceled, context.DeadlineExceeded, errors.Join(policy.ErrWithdrawn, shard.ErrUnavailable)} {
 		name := "withdrawn"
 		if transient != nil {
 			name = transient.Error()
@@ -958,21 +959,13 @@ func TestReconcilerPollsFirstDeliveryWhenDisclosureRejectsRetry(t *testing.T) {
 				svc.Policy.CheckContext = func(context.Context) error { return transient }
 			}
 			clk.Advance(6 * time.Second)
-			reconciler := effect.Reconciler{
-				Clock: clk, Effects: core.Stores.Effects,
-				Adapter: executionPoller{effect.Evidence{Key: key, ReceiverReceiptID: "first-receipt", AdapterID: first.AdapterID,
-					Recipient: first.Recipient, DispatchEpoch: first.DispatchEpoch, ParamsSHA256: first.ParamsSHA256, Outcome: effect.Succeeded}},
-				SessionStatus: func(context.Context, effect.Effect) (effect.SessionStatus, error) {
-					return effect.SessionStatus{Open: true}, nil
-				},
-				RecordEvidence: svc.RecordEffectEvidence,
-				OnOutcome:      func(context.Context, effect.Effect, bool) {},
-			}
+			reconciler := core.Reconciler(executionPoller{effect.Evidence{Key: key, ReceiverReceiptID: "first-receipt", AdapterID: first.AdapterID,
+				Recipient: first.Recipient, DispatchEpoch: first.DispatchEpoch, ParamsSHA256: first.ParamsSHA256, Outcome: effect.Succeeded}})
 			err = reconciler.Step(ctx, 1)
 			row, getErr := svc.Effects.Get(ctx, key)
 			executionMust(t, getErr)
-			if row.DeliveryNo != 1 {
-				t.Fatalf("effect was retried: %+v", row)
+			if row.DeliveryNo != 1 || row.ReconcileClaim != 1 || row.ReconcileLeaseUntil.After(clk.Now()) != (transient != nil) {
+				t.Fatalf("deliveries=%d claim=%d lease=%v", row.DeliveryNo, row.ReconcileClaim, row.ReconcileLeaseUntil)
 			}
 			if transient != nil {
 				if !errors.Is(err, transient) || errors.Is(err, effect.ErrInvalid) || row.OutcomeKnowledge != effect.Pending {

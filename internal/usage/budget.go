@@ -45,7 +45,17 @@ type BudgetReservationKey struct {
 	EffectID, Dimension string
 }
 
+// BudgetOrigin 由内核在预留时冻结，用于跨分片核验提案是否仍可接受。旧记录无此证明。
+type BudgetOrigin struct {
+	ExecID, ReceiptID, Digest string
+	ExecEpoch, StateRev       uint64
+}
+
+// BudgetCheckInterval 仅控制重复核对频率，绝不表示预留到期。
+const BudgetCheckInterval = 30 * time.Second
+
 type BudgetReserveRequest struct {
+	Origin BudgetOrigin
 	BudgetReservationKey
 	SessionID string
 	Amount    int64
@@ -53,6 +63,7 @@ type BudgetReserveRequest struct {
 }
 
 type BudgetReservation struct {
+	Origin BudgetOrigin
 	BudgetReservationKey
 	SessionID                     string
 	ReservedAmount, SettledAmount int64
@@ -67,6 +78,9 @@ type BudgetStore interface {
 	// ReserveBatch 保证一个树内的整批预留原子提交，失败时不会留下半套预留。
 	ReserveBatch(context.Context, []BudgetReserveRequest) ([]BudgetReservation, error)
 	GetReservation(context.Context, BudgetReservationKey) (BudgetReservation, error)
+	OpenReservations(context.Context, BudgetKey) ([]BudgetReservation, error)
+	// ClaimBudgetChecks 仅认领未结预留。认领者宕机后自动重新可见，终态随账本转移出队。
+	ClaimBudgetChecks(context.Context, time.Time, int) ([]BudgetReservation, error)
 	ListReservations(ctx context.Context, key BudgetKey, effectID string) ([]BudgetReservation, error)
 	Settle(context.Context, BudgetReservationKey, int64, time.Time) (BudgetReservation, error)
 	ReleaseUnstarted(context.Context, BudgetReservationKey, time.Time) (BudgetReservation, error)
@@ -118,7 +132,8 @@ func ValidateBudgetBatch(reqs []BudgetReserveRequest) error {
 // Reserve 更新已独占的树预算。重放返回原预留，即使它已结清或释放。
 func (b *ExecutionBudget) Reserve(req BudgetReserveRequest, prior BudgetReservation) (BudgetReservation, error) {
 	if prior.State != "" {
-		if prior.SessionID != req.SessionID || prior.ReservedAmount != req.Amount {
+		if prior.SessionID != req.SessionID || prior.ReservedAmount != req.Amount ||
+			prior.Origin != (BudgetOrigin{}) && prior.Origin != req.Origin {
 			return BudgetReservation{}, ErrBudgetConflict
 		}
 		return prior, nil
@@ -131,7 +146,7 @@ func (b *ExecutionBudget) Reserve(req BudgetReserveRequest, prior BudgetReservat
 	at := BudgetTime(req.At)
 	b.Reserved[dim] += req.Amount
 	b.UpdatedAt = at
-	return BudgetReservation{BudgetReservationKey: req.BudgetReservationKey, SessionID: req.SessionID,
+	return BudgetReservation{Origin: req.Origin, BudgetReservationKey: req.BudgetReservationKey, SessionID: req.SessionID,
 		ReservedAmount: req.Amount, State: BudgetReserved, CreatedAt: at, UpdatedAt: at}, nil
 }
 

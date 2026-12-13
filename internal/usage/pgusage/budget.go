@@ -20,7 +20,7 @@ var _ usage.BudgetStore = Budgets{}
 const budgetSelect = `SELECT root_session_id, limits_json, consumed_json, reserved_json, created_at, updated_at
 	FROM execution_budgets WHERE business_line=$1 AND end_user=$2 AND root_exec_id=$3`
 
-const reservationSelect = `SELECT dimension, session_id, reserved_amount, settled_amount, state, created_at, updated_at
+const reservationSelect = `SELECT dimension, session_id, reserved_amount, settled_amount, state, created_at, updated_at, proposal_origin
 	FROM budget_reservations WHERE business_line=$1 AND end_user=$2 AND root_exec_id=$3 AND effect_id=$4`
 
 func scanBudget(k usage.BudgetKey, row pgx.Row) (usage.ExecutionBudget, error) {
@@ -35,7 +35,7 @@ func scanBudget(k usage.BudgetKey, row pgx.Row) (usage.ExecutionBudget, error) {
 
 func scanReservation(k usage.BudgetReservationKey, row pgx.Row) (usage.BudgetReservation, error) {
 	r := usage.BudgetReservation{BudgetReservationKey: k}
-	err := row.Scan(&r.Dimension, &r.SessionID, &r.ReservedAmount, &r.SettledAmount, &r.State, &r.CreatedAt, &r.UpdatedAt)
+	err := row.Scan(&r.Dimension, &r.SessionID, &r.ReservedAmount, &r.SettledAmount, &r.State, &r.CreatedAt, &r.UpdatedAt, &r.Origin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = usage.ErrBudgetNotFound
 	}
@@ -122,9 +122,9 @@ func (s Budgets) ReserveBatch(ctx context.Context, reqs []usage.BudgetReserveReq
 			}
 			if prior.State == "" {
 				_, err := tx.Exec(ctx, `INSERT INTO budget_reservations
-					(business_line,end_user,root_exec_id,effect_id,dimension,session_id,reserved_amount,state,created_at,updated_at)
-					VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)`, r.BusinessLine, r.EndUser, r.RootExecID, r.EffectID,
-					r.Dimension, r.SessionID, r.ReservedAmount, r.State, r.CreatedAt)
+					(business_line,end_user,root_exec_id,effect_id,dimension,session_id,reserved_amount,state,created_at,updated_at,proposal_origin,next_check_at)
+					VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$9)`, r.BusinessLine, r.EndUser, r.RootExecID, r.EffectID,
+					r.Dimension, r.SessionID, r.ReservedAmount, r.State, r.CreatedAt, r.Origin)
 				if err != nil {
 					return false, err
 				}
@@ -232,4 +232,47 @@ func (s Budgets) exists(ctx context.Context, sql, eu, value string) (bool, error
 	var exists bool
 	err := s.Pool.QueryRow(ctx, sql, eu, value).Scan(&exists)
 	return exists, err
+}
+
+const openColumns = `r.business_line,r.end_user,r.root_exec_id,r.effect_id,r.dimension,r.session_id,
+ r.reserved_amount,r.settled_amount,r.state,r.created_at,r.updated_at,r.proposal_origin`
+
+func collectOpen(rows pgx.Rows, err error) ([]usage.BudgetReservation, error) {
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (usage.BudgetReservation, error) {
+		var r usage.BudgetReservation
+		err := row.Scan(&r.BusinessLine, &r.EndUser, &r.RootExecID, &r.EffectID, &r.Dimension, &r.SessionID, &r.ReservedAmount, &r.SettledAmount, &r.State, &r.CreatedAt, &r.UpdatedAt, &r.Origin)
+		r.CreatedAt, r.UpdatedAt = r.CreatedAt.UTC(), r.UpdatedAt.UTC()
+		return r, err
+	})
+}
+
+func (s Budgets) OpenReservations(ctx context.Context, k usage.BudgetKey) ([]usage.BudgetReservation, error) {
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return nil, err
+	}
+	return collectOpen(s.Pool.Query(ctx, `SELECT `+openColumns+` FROM budget_reservations r
+WHERE business_line=$1 AND end_user=$2 AND root_exec_id=$3 AND state IN ('reserved','unknown_held')
+ORDER BY effect_id,dimension`, k.BusinessLine, k.EndUser, k.RootExecID))
+}
+
+func (s Budgets) ClaimBudgetChecks(ctx context.Context, now time.Time, limit int) ([]usage.BudgetReservation, error) {
+	if limit <= 0 {
+		return nil, usage.ErrBudgetConflict
+	}
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return nil, err
+	}
+	return collectOpen(s.Pool.Query(ctx, `WITH due AS (
+ SELECT business_line,end_user,root_exec_id,effect_id,dimension FROM budget_reservations
+ WHERE state IN ('reserved','unknown_held') AND next_check_at <= $1
+ ORDER BY next_check_at,business_line,end_user,root_exec_id,effect_id,dimension
+ LIMIT $2 FOR UPDATE SKIP LOCKED
+)
+UPDATE budget_reservations r SET next_check_at=$3 FROM due d
+WHERE (r.business_line,r.end_user,r.root_exec_id,r.effect_id,r.dimension)=
+(d.business_line,d.end_user,d.root_exec_id,d.effect_id,d.dimension)
+RETURNING `+openColumns, now, limit, now.Add(usage.BudgetCheckInterval)))
 }

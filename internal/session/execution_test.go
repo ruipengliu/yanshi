@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	start, accepted := p0Events()[0], p0Events()[1]
 	accepted.GetProposalAccepted().ConsumedSeq = st.Seq
 	accepted.GetProposalAccepted().BizStateVersion = "state-v1"
+	accepted.GetProposalAccepted().EffectIds = []string{"effect"}
 	mustApply := func(st *session.State, event *v1.Event) {
 		t.Helper()
 		if err := applyNext(st, event); err != nil {
@@ -44,6 +46,7 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	}
 	next := proto.CloneOf(stale)
 	p := next.GetProposalAccepted()
+	p.EffectIds = nil
 	p.ExecEpoch, p.ExactSnapshot, p.ExactSnapshotArtifactRef = 2, nil, "artifact://example"
 	mustApply(clone, next)
 	dispatch := p0Events()[2]
@@ -58,7 +61,17 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 		t.Fatalf("unexpected recovered execution: %+v", exec)
 	}
 	evidence := p0Events()[4]
+	unknown := proto.CloneOf(evidence)
+	unknown.GetEffectEvidenceRecorded().OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
+	unknown.GetEffectEvidenceRecorded().FactId = "unknown"
+	mustApply(restored, unknown)
+	if restored.Executions["exec"].ExactSnapshotRef == "" {
+		t.Fatal("unknown lost recovery reference")
+	}
 	mustApply(restored, evidence)
+	if restored.Executions["exec"].ExactSnapshotRef != "" || !restored.DispatchedEffects["effect"] || clone.Executions["exec"].ExactSnapshotRef == "" {
+		t.Fatal("late settlement damaged effect index or prior snapshot")
+	}
 	if restored.EffectStates["effect"].OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
 		t.Fatal("late evidence did not update effect state")
 	}
@@ -301,5 +314,92 @@ func TestExecutionInterruptAndSnapshot(t *testing.T) {
 	}
 	if !slices.Equal(restored.Executions["r-int"].EffectIDs, []string{"eff-pending"}) {
 		t.Fatalf("restored EffectIDs mismatch: %v", restored.Executions["r-int"].EffectIDs)
+	}
+}
+
+func TestTerminalExecutionPayload(t *testing.T) {
+	for _, status := range []session.ExecutionStatus{session.ExecutionFailed, session.ExecutionInterrupted, session.ExecutionClosed} {
+		t.Run(string(status), func(t *testing.T) {
+			_, st, _, _ := scheduleProjection(t)
+			apply := func(e *v1.Event) {
+				t.Helper()
+				if err := applyNext(st, e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := range 32 {
+				id := strings.Repeat("r", i+1)
+				start, accepted := p0Events()[0], p0Events()[1]
+				start.GetExecutionStarted().ExecId = id
+				if status != session.ExecutionClosed {
+					apply(&v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: id}}})
+					apply(&v1.Event{Payload: &v1.Event_AttemptStarted{AttemptStarted: &v1.AttemptStarted{RunId: id, Attempt: 1}}})
+					start.GetExecutionStarted().RunId = id
+				}
+				apply(start)
+				p := accepted.GetProposalAccepted()
+				p.ExecId, p.ConsumedSeq, p.ExactSnapshot = id, st.Seq, make([]byte, session.MaxExactSnapshotBytes)
+				apply(accepted)
+				switch status {
+				case session.ExecutionFailed:
+					apply(&v1.Event{Payload: &v1.Event_RunFailed{RunFailed: &v1.RunFailed{RunId: id, Attempt: 1, Reason: "failed"}}})
+				case session.ExecutionInterrupted:
+					apply(&v1.Event{Payload: &v1.Event_RunInterrupted{RunInterrupted: &v1.RunInterrupted{RunId: id, By: "user"}}})
+				}
+				if len(p.ExactSnapshot) != session.MaxExactSnapshotBytes {
+					t.Fatal("event mutated")
+				}
+			}
+			if status == session.ExecutionClosed {
+				apply(&v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}})
+			}
+			snap := st.Snapshot()
+			if len(snap.Executions) != 32 || proto.Size(snap) > session.MaxExactSnapshotBytes {
+				t.Fatalf("execution count=%d bytes=%d", len(snap.Executions), proto.Size(snap))
+			}
+			restored, err := session.FromSnapshot(snap)
+			if err != nil || !session.Equal(st, restored) {
+				t.Fatalf("round trip: %v", err)
+			}
+			for _, ex := range restored.Executions {
+				if ex.Active || ex.Status != status || ex.ExactSnapshot != nil || ex.StateRev != 1 {
+					t.Fatal("lost terminal index or retained payload")
+				}
+			}
+		})
+	}
+}
+
+func TestTerminalSnapshotFallbackAndDelta(t *testing.T) {
+	ctx := t.Context()
+	store, st, _, _ := scheduleProjection(t)
+	start, p := p0Events()[0], p0Events()[1]
+	start.GetExecutionStarted().CallBudget = &v1.ExecutionCallBudget{Version: 1, Limit: proto.Int64(1)}
+	p.GetProposalAccepted().EffectIds = []string{"effect"}
+	if err := store.Commit(ctx, st, start, p, p0Events()[2], &v1.Event{Payload: &v1.Event_SessionClosed{SessionClosed: &v1.SessionClosed{By: "user"}}}); err != nil {
+		t.Fatal(err)
+	}
+	prefix := st.Snapshot()
+	if len(prefix.Executions[0].ExactSnapshot) == 0 {
+		t.Fatal("pending snapshot lost")
+	}
+	if err := store.Commit(ctx, st, p0Events()[4]); err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range []bool{true, false} {
+		snap := proto.CloneOf(prefix)
+		if old {
+			snap.Version--
+			snap.Executions[0].CallBudget = nil
+			snap.Executions[0].StateRev = 99
+		}
+		store.Snapshots = session.NewMemSnapshots()
+		if err := store.Snapshots.Put(ctx, snap); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := store.Load(ctx, st.SessionID)
+		if err != nil || !session.Equal(st, loaded) || loaded.Executions["exec"].ExactSnapshot != nil || loaded.Executions["exec"].CallBudget.GetLimit() != 1 {
+			t.Fatalf("old=%t delta differs: %v", old, err)
+		}
 	}
 }

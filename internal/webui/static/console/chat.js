@@ -7,7 +7,7 @@
 
 import { Mic, Player, Recorder } from "./audio.js";
 import { renderApproval, renderCard, renderQuestion } from "./cards.js";
-import { RequestError, backgroundResultOf, newInputId, payloadOf, routeInput, textOf } from "./device.js";
+import { RequestError, backgroundResultOf, deliveredText, newInputId, payloadOf, routeInput, textOf } from "./device.js";
 import { render as markdown } from "./markdown.js";
 import { bytes, clock, copyButton, dur, fill, h, hue, num, reconcile, short, toast } from "./ui.js";
 
@@ -401,6 +401,7 @@ export class ChatPanel {
           turn = null;
           break;
         }
+        case "output_delivered":
         case "assistant_message":
           turnFor(p.run_id, e).append(...this.step(p, e, calls, fromCall.has(p.run_id)));
           break;
@@ -518,7 +519,7 @@ export class ChatPanel {
   step(p, e, calls, fromCall) {
     const parts = [];
     if (p.reasoning) parts.push(this.thinking(p.reasoning, false, false, p.usage?.reasoning_tokens, `think:${e.seq}`));
-    const text = textOf(p.content);
+    const text = e.output_delivered ? deliveredText(p) : textOf(p.content);
     if (text) {
       parts.push(
         h(

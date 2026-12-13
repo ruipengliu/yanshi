@@ -939,6 +939,20 @@ func (in *instance) awaitBackground(ctx context.Context, sid string, deadline ti
 			}
 			return runID, e.GetSeq(), nil
 		}
+		// 与上面的结果扫描使用同一日志前缀，避免刚送达的结果从两次读取之间漏掉。
+		st, err := session.Reduce(events)
+		if err != nil {
+			return "", 0, err
+		}
+		if len(st.Background) == 0 {
+			active := st.Active()
+			if active == nil {
+				return "", 0, errors.New("no background task pending and no unconsumed background result")
+			}
+			if slices.Contains(previousRunID, active.ID) && pendingQuestion(active, nil) != nil {
+				return "", 0, errors.New("no background task started: previous run has a pending question")
+			}
+		}
 		if time.Now().After(deadline) {
 			return "", 0, errors.New("no background result arrived in time")
 		}

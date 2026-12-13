@@ -2,6 +2,22 @@
 
 先按[身份指南](api.md)准备业务线配置。最小示例见 [agents](../../agents/)、[价格表](../../pricing.yaml) 和 [业务线](../../businesslines/)。每个部署的实际参数以 `yanshi serve -h` 为准。
 
+## 执行审批密钥
+
+按 [ADR-0014](../adr/0014-business-line-signed-tokens.md) 为每个部署单元、业务线和用途分别生成独立 Ed25519 密钥。通过本地 Secret 挂载目录，文件名为 `<business_line>@<kid>.pem`，每份文件只放一把密钥。`kid` 在同一密钥环内全局唯一，不含 `@`。原有 `<business_line>.pem` 仍对应 `step-<business_line>` 或 `approval-<business_line>`。身份令牌仍由业务线签发。
+
+- `-kernel-step-keys` 只用于 v2 步令牌，网关和 Worker 均挂载签发目录。原有仅配置步令牌的部署可继续启动，缺少对应业务线审批私钥时不能批准受控效果。
+- `-kernel-approval-keys` 用于绑定命令的 `approval_proof`。网关（含合跑的 `-roles all`）挂载 PKCS#8 私钥目录，独立 Worker 在同名参数下挂载对应 PKIX 公钥目录，仅验签。勿向独立 L1 或适配器分发签名私钥。适配器使用网关公布的 JWKS 或受信公钥包。
+- 受信本地能力通过 `ApprovalParams` 指定可公开且必须核对的顶层标量字段，`OptionalApprovalParams` 声明命令中出现就须展示并核对的字段，固定接收方用 `ApprovalRecipient`。有参数的审批缺少字段声明时拒绝，旧待办无法核对时可否决或等待超时。
+
+### 轮换内核密钥
+
+签发目录中每个业务线须有且仅有一把 PKCS#8 私钥，可同时放多把 PKIX 公钥。独立 Worker 的审批目录只放公钥。以下以业务线 `biz` 的审批密钥为例，逐阶段更新挂载并滚动重启对应角色。
+
+1. 保留网关的 `biz.pem` 私钥，向网关、Worker 和适配器发布新公钥 `biz@approval-next.pem`，确认验签方已按新旧两个 `kid` 加载。
+2. 在网关的一次挂载更新中，将 `biz.pem` 换为原公钥，将 `biz@approval-next.pem` 换为新私钥。Worker 继续保留两把公钥。
+3. 确认所有签发实例完成切换，旧凭证已过期，再撤下旧公钥。步令牌按相同顺序独立轮换，各用途和隔离域不得复用密钥。
+
 ## 提供商配置
 
 AgentDef 用 `provider/model` 选择模型。`ark` 设置 `ARK_API_KEY`，`tokenhub` 设置 `TOKENHUB_API_KEY`，私有化 OpenAI 兼容服务 `local` 设置 `YANSHI_LOCAL_BASE_URL`。端点与可选凭据见 [网关装配](../../internal/commandconfig/models.go)。
@@ -115,6 +131,8 @@ sandbox:
 金额按记录时的价格计算，之后调价不影响已有记录。任一业务线配置了配额时，所有 AgentDef 与单次调用声明引用的模型都必须有价格，否则启动失败。声明中引用的自定义提供商模型（`serve -providers`）也必须有价格，无论是否配置业务线配额。这也包括 `-injection-check` 的自定义模型。查价优先使用完整引用。仅当后缀是内置思考强度或列在该供应商的 `effort_suffixes` 中时，自定义模型才回退到无后缀的价格。
 
 ### 配额
+
+业务线配置顶层可设置 `managed_call_limit: 10`，限制每棵执行树的受管能力调用次数。省略时不限，设为零时禁止调用。根执行启动时固定上限，子孙共享，配置变化只影响新树。派发后成功和确认失败均计次，结果未知时继续占用，派发前取消才释放。
 
 配额写在业务线配置（`businesslines/*.yaml`）中，与保留策略并列：
 

@@ -166,7 +166,7 @@ func testTreeBudget(t *testing.T, backend string) {
 					denied++
 				}
 			}
-			if ex.RootExecID != sub.RunID || name != "parent" && ex.ExecID == sub.RunID {
+			if ex.CallBudget.GetVersion() != 1 || ex.CallBudget.GetLimit() != 1 || ex.RootExecID != sub.RunID || name != "parent" && ex.ExecID == sub.RunID {
 				t.Fatalf("wrong root for %s", name)
 			}
 		}

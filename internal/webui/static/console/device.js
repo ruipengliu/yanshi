@@ -10,7 +10,7 @@
 // 本文件不依赖 DOM，可在浏览器与 Node.js 22+（全局 WebSocket）中运行：验证场景（scenarios.js）也在 make check 中运行。
 
 // 浏览器走服务端的 SDK 路由，Node.js 验证场景直接加载打包文件。
-const { Call, Draft, gatewayFromJSON, intersectStreamFeatures, nodeToJSON } = await import(import.meta.url.startsWith("file:") ? "../yanshi.js" : "/sdk/yanshi.js");
+const { Call, Draft, gatewayFromJSON, intersectStreamFeatures, nodeToJSON, replyText } = await import(import.meta.url.startsWith("file:") ? "../yanshi.js" : "/sdk/yanshi.js");
 
 /** 连接在收到响应之前断开：结果未知。 */
 export class DisconnectedError extends Error {
@@ -41,6 +41,10 @@ export function randomHex(n) {
 
 /** ask_user 调用派发时 ToolCallStarted 的 node_id：路由到用户本人（ADR-0025）。 */
 export const USER_NODE = "@user";
+
+export function deliveredText(output) {
+  return replyText(gatewayFromJSON({ event: { output_delivered: output } }).msg.value);
+}
 
 /** 内容块中的文本。 */
 export function textOf(blocks) {
@@ -1054,7 +1058,7 @@ export class SessionView {
 
   onEvent(e) {
     const [kind] = payloadOf(e);
-    if (["assistant_message", "run_completed", "run_failed", "run_interrupted"].includes(kind)) {
+    if (["assistant_message", "output_delivered", "output_blocked", "run_suspended", "run_completed", "run_failed", "run_interrupted"].includes(kind)) {
       this.draft.onEvent(gatewayFromJSON({ event: e }).msg.value);
     }
   }
@@ -1256,10 +1260,13 @@ export class SessionView {
 
   /** Run 的最后一条助手消息文本。 */
   reply(runId) {
-    const m = this.payloads("assistant_message")
-      .filter((x) => x.run_id === runId)
-      .at(-1);
-    return m ? textOf(m.content) : "";
+    for (let i = this.events.length - 1; i >= 0; i--) {
+      const e = this.events[i];
+      if ((e.assistant_message ?? e.output_delivered)?.run_id !== runId) continue;
+      const text = replyText(gatewayFromJSON({ event: e }).msg.value);
+      if (text !== undefined) return text;
+    }
+    return "";
   }
 
   /** 等待 pred() 为真（每次视图变化时检查）。this.signal（AbortSignal，验证场景设置）中止时以错误结束。 */

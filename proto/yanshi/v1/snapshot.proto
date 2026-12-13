@@ -81,6 +81,7 @@ message ExecutionSnapshot {
   string source_run_id = 16;
   uint64 start_seq = 17;
   repeated string effect_ids = 18;
+  ExecutionCallBudget call_budget = 19;
 }
 
 message EffectStateSnapshot {

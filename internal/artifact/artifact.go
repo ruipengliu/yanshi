@@ -4,6 +4,7 @@ package artifact
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,8 +26,9 @@ import (
 )
 
 var (
-	ErrNotFound = errors.New("artifact: not found")
-	ErrTooLarge = errors.New("artifact: too large")
+	ErrNotFound     = errors.New("artifact: not found")
+	ErrTooLarge     = errors.New("artifact: too large")
+	ErrReservedType = errors.New("artifact: reserved media type")
 )
 
 // Scheme 是 Media.uri 中引用工件的前缀。
@@ -157,6 +159,9 @@ func (s *Service) Put(ctx context.Context, sessionID, name, mimeType string, r i
 		head, _ := br.Peek(512)
 		mimeType = http.DetectContentType(head)
 	}
+	if reservedMediaType(mimeType) {
+		return nil, ErrReservedType
+	}
 	max := s.MaxSize
 	if max == 0 {
 		max = DefaultMaxSize
@@ -195,12 +200,58 @@ func (s *Service) Put(ctx context.Context, sessionID, name, mimeType string, r i
 	return m, nil
 }
 
+// PutImmutable 供可重放的内部写入使用。同一 Session、文件名、类型和内容只对应一个工件。
+// 同键并发写入的字节完全相同，单个请求失败时不能清除另一个请求已提交的对象。
+func (s *Service) PutImmutable(ctx context.Context, sid, name, mediaType string, data []byte) (*Meta, error) {
+	max := s.MaxSize
+	if max == 0 {
+		max = DefaultMaxSize
+	}
+	if int64(len(data)) > max {
+		return nil, ErrTooLarge
+	}
+	name = path.Base(strings.ReplaceAll(name, "\\", "/"))
+	sum := sha256.Sum256(data)
+	id, err := immutableID(sid, name, mediaType, sum)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.checkDeletion(ctx, sid); err != nil {
+		return nil, err
+	}
+	if m, err := s.Meta.Get(ctx, sid, id); err == nil {
+		return s.visible(ctx, m)
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	if err := s.Blobs.Put(ctx, id, bytes.NewReader(data)); err != nil {
+		return nil, err
+	}
+	m := &Meta{ID: id, SessionID: sid, Name: name, MimeType: mediaType, Size: int64(len(data)),
+		SHA256: hex.EncodeToString(sum[:]), CreatedAt: s.Clock.Now(), PurgeState: PurgeActive}
+	createErr := s.Meta.Create(ctx, m)
+	gone, err := lifecycle.Recheck(ctx, s.Deletions, sid, func(ctx context.Context) error { return s.delete(ctx, sid, id) })
+	if gone {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if createErr != nil {
+		if existing, err := s.stat(ctx, sid, id); err == nil {
+			return existing, nil
+		}
+		return nil, createErr
+	}
+	return m, nil
+}
+
 // Copy 把 srcSession 的工件 srcID 复制为 dstSession 的新工件 dstID（委托交接，ADR-0055）：两份各属于自己的
 // Session，按 Session 删除互不影响。dstID 由调用方确定性地推导，重复调用返回已有的副本，派发与回写因此幂等。
 // 顺序同 Put：先复制内容、再建元数据、再先写后查目标 Session 的删除记录（ADR-0015）。
 func (s *Service) Copy(ctx context.Context, srcSession, srcID, dstSession, dstID string) (*Meta, error) {
 	if m, err := s.Meta.Get(ctx, dstSession, dstID); err == nil {
-		return s.visible(ctx, m)
+		return s.attachment(ctx, m)
 	} else if !errors.Is(err, ErrNotFound) {
 		return nil, err
 	}
@@ -272,15 +323,43 @@ func (s *Service) Lookup(ctx context.Context, id string) (*Meta, error) {
 	if err != nil {
 		return nil, err
 	}
+	return s.attachment(ctx, m)
+}
+
+func (s *Service) attachment(ctx context.Context, m *Meta) (*Meta, error) {
+	if m != nil && reservedMediaType(m.MimeType) {
+		return nil, ErrNotFound
+	}
 	return s.visible(ctx, m)
 }
 
+// CheckSource 仅供来源撤回检查，不授予读取或列举内部工件的权限。
+func (s *Service) CheckSource(ctx context.Context, id string) error {
+	m, err := s.Meta.Lookup(ctx, id)
+	if err != nil {
+		return err
+	}
+	_, err = s.visible(ctx, m)
+	return err
+}
+
 func (s *Service) Stat(ctx context.Context, sessionID, id string) (*Meta, error) {
+	m, err := s.stat(ctx, sessionID, id)
+	if err != nil {
+		return nil, err
+	}
+	if reservedMediaType(m.MimeType) {
+		return nil, ErrNotFound
+	}
+	return m, nil
+}
+
+func (s *Service) stat(ctx context.Context, sessionID, id string) (*Meta, error) {
 	m, err := s.Meta.Get(ctx, sessionID, id)
 	if err != nil {
 		return nil, err
 	}
-	if m == nil || m.SessionID != sessionID {
+	if m == nil || m.SessionID != sessionID || m.ID != id {
 		return nil, ErrNotFound
 	}
 	return s.visible(ctx, m)
@@ -334,5 +413,75 @@ func (s *Service) List(ctx context.Context, sessionID string) ([]*Meta, error) {
 		}
 		return nil, err
 	}
-	return slices.DeleteFunc(list, (*Meta).Blocked), nil
+	return slices.DeleteFunc(list, func(m *Meta) bool { return m.Blocked() || reservedMediaType(m.MimeType) }), nil
+}
+
+func immutableID(sid, name, mediaType string, sum [sha256.Size]byte) (string, error) {
+	token := sha256.Sum256([]byte(fmt.Sprintf("immutable:%q:%q:%q:%x", sid, name, mediaType, sum)))
+	return ids.WithSession("art", hex.EncodeToString(token[:16]), sid)
+}
+
+// 精确恢复数据随会话删除和封读，不作为普通附件列出、下载或跨会话复制。
+const exactSnapshotType = "application/vnd.yanshi.exact-snapshot"
+const exactSnapshotName = "exact-snapshot"
+
+func reservedMediaType(value string) bool {
+	kind, _, _ := strings.Cut(value, ";")
+	return strings.EqualFold(strings.TrimSpace(kind), exactSnapshotType)
+}
+
+func (s *Service) PutExactSnapshot(ctx context.Context, sid string, data []byte) (string, error) {
+	m, err := s.PutImmutable(ctx, sid, exactSnapshotName, exactSnapshotType, data)
+	if err != nil {
+		return "", err
+	}
+	return URI(m.ID), nil
+}
+
+// StatSnapshot 仅用于执行快照引用，兼容外部循环原有的普通工件。
+func (s *Service) StatSnapshot(ctx context.Context, sid, id string) (*Meta, error) {
+	m, err := s.stat(ctx, sid, id)
+	if err != nil || !reservedMediaType(m.MimeType) {
+		return m, err
+	}
+	digest, err := hex.DecodeString(m.SHA256)
+	if err != nil || len(digest) != sha256.Size || m.Name != exactSnapshotName || m.MimeType != exactSnapshotType || m.Size <= 0 || m.Size > DefaultMaxSize {
+		return nil, ErrNotFound
+	}
+	want, err := immutableID(sid, exactSnapshotName, exactSnapshotType, [sha256.Size]byte(digest))
+	if err != nil || want != id {
+		return nil, ErrNotFound
+	}
+	return m, nil
+}
+
+// ReadExactSnapshot 只恢复内核写入的内容。读取后复查封读和墓碑，避免将已撤回的字节交给循环。
+func (s *Service) ReadExactSnapshot(ctx context.Context, sid, ref string) ([]byte, error) {
+	id, ok := ParseURI(ref)
+	if !ok {
+		return nil, ErrNotFound
+	}
+	m, err := s.StatSnapshot(ctx, sid, id)
+	if err != nil {
+		return nil, err
+	}
+	if m.MimeType != exactSnapshotType {
+		return nil, ErrNotFound
+	}
+	rc, err := s.Blobs.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	data, err := io.ReadAll(io.LimitReader(rc, m.Size+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) != m.Size || fmt.Sprintf("%x", sha256.Sum256(data)) != m.SHA256 {
+		return nil, errors.New("artifact: invalid exact snapshot")
+	}
+	if _, err := s.StatSnapshot(ctx, sid, id); err != nil {
+		return nil, err
+	}
+	return data, nil
 }

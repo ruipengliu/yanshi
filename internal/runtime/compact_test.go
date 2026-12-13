@@ -1,13 +1,17 @@
 package runtime
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 
 	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/agent/callhistory"
+	"yanshi/internal/agent/stdloop"
 	"yanshi/internal/agentview"
 	"yanshi/internal/model"
+	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/session"
 )
 
@@ -185,5 +189,68 @@ func TestEventTokensIncludesRenderedPlaybackEvidence(t *testing.T) {
 	got, err := eventTokens(e, 0, st, rendering)
 	if want := model.EstimateMessage(msgs[0]); err != nil || got != want || got == 0 {
 		t.Fatalf("播放证据 token = %d，预期 %d", got, want)
+	}
+}
+
+func TestDeliveredSummaryPrefix(t *testing.T) {
+	history := []*v1.Event{}
+	for i, run := range []string{"old", "new"} {
+		history = append(history, &v1.Event{Seq: uint64(i + 1), Payload: &v1.Event_OutputDelivered{OutputDelivered: &v1.OutputDelivered{RunId: run, ParamsJson: []byte(`{"text":"` + run + `"}`)}}})
+	}
+	st := &session.State{History: history, SupersededRuns: map[string]bool{"old": true}}
+	in, err := summaryInput(t.Context(), &agentview.Definition{}, st, 2, &model.Request{}, HistoryRendering{DeliveredText: stdloop.DeliveredText}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := renderForSummary(in)
+	n, err2 := eventTokens(history[1], 0, st, HistoryRendering{DeliveredText: stdloop.DeliveredText})
+	if err != nil || err2 != nil || n == 0 || len(in.Prefix.Messages) != 1 || model.Text(in.Prefix.Messages[0].Content) != "new" || strings.Contains(text, "old") || strings.Count(text, "[助手] new") != 1 {
+		t.Fatalf("prefix=%v text=%q tokens=%d", in.Prefix.Messages, text, n)
+	}
+}
+
+func TestSummaryCompatibility(t *testing.T) {
+	// 未装配业务策略时保留旧版提示，包括编号和标点。
+	want := []string{"b1cf0a65985713c3055b0ba3a067fb187a88884e4f3fedef603d483ab83bbbe6", "fd577ac75ce87d979beec330274190f0e7ed77cfca3bd3c536cc8e5e542608ec"}
+	for i, prefix := range []*model.Request{nil, {System: "fixed"}} {
+		req, err := SummaryRequest(SummaryInput{Prefix: prefix, TargetTokens: 320})
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := req.System
+		if prefix != nil {
+			text = model.Text(req.Messages[len(req.Messages)-1].Content)
+		}
+		if got := fmt.Sprintf("%x", sha256.Sum256([]byte(text))); got != want[i] {
+			t.Errorf("兼容摘要指令变化 prefix=%t sha256=%s", prefix != nil, got)
+		}
+	}
+}
+
+func TestSummaryBudgetParity(t *testing.T) {
+	h := []*v1.Event{
+		{Seq: 1, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "r", Input: model.TextBlocks("first")}}},
+		{Seq: 2, Payload: &v1.Event_Steered{Steered: &v1.Steered{RunId: "r", Input: model.TextBlocks("last")}}},
+	}
+	st := &session.State{History: h, Seq: 2}
+	render := HistoryRendering{SummaryPrompts: stdloop.SummaryPrompts}
+	cfg := agentview.Context{Window: 4096}
+	step := decisionstep.Step{Request: &v1.DecideRequest{NewFacts: h, FactsThrough: 2, AllowedModels: []string{"m"}}, Instructions: "fixed", ForceCompact: true}
+	// 同一份历史只允许一个截断点，检查预算从不足到降级再到可使用前缀的两个边界。
+	prompts := render.SummaryPrompts(cfg.Window / 16)
+	first := model.EstimateMessage(model.Message{Role: model.RoleUser, Content: h[0].GetRunRequested().Input})
+	textMin := first + model.EstimateText(prompts.Text)
+	prefixMin := first + model.EstimateText(step.Instructions) + model.EstimateMessage(model.Message{Role: model.RoleUser, Content: model.TextBlocks(prompts.Prefix)})
+	for _, threshold := range []int{textMin - 1, textMin, prefixMin - 1, prefixMin} {
+		cfg.CompactAt = float64(threshold) / float64(cfg.Window)
+		step.Context = cfg
+		plan, err := (stdloop.Loop{}).PrepareExecution(t.Context(), step)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cut, prefix, err := planCompactionBefore(st, func(uint64) bool { return true }, plan.Request, cfg, true, 0, render)
+		if err != nil || cut != plan.CompactThrough || prefix != plan.UsePrefix || (cut == 1) != (threshold >= textMin) || prefix != (threshold >= prefixMin) {
+			t.Fatalf("预算 %d 下截断不一致 L1=(%d,%t) runtime=(%d,%t) err=%v", threshold, plan.CompactThrough, plan.UsePrefix, cut, prefix, err)
+		}
 	}
 }

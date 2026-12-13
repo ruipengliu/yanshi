@@ -1,4 +1,4 @@
-// 验证场景：用模拟设备（device.js）对真实网关逐项验证多端语义。每个场景新建自己的设备与 Session，结束时断开设备；
+// 除离线帧回放外，各场景用模拟设备（device.js）对真实网关验证多端语义，新建设备与 Session，结束时断开设备；
 // Session 保留，可在控制台中打开查看事件。Agent 须使用脚本化模型（agents/console.yaml，internal/model/script）。
 //
 // 浏览器中由控制台的"验证"页运行；make check 中由 internal/e2e 的 TestConsoleScenarios 以 Node.js 运行
@@ -223,15 +223,62 @@ function inputs(view) {
   return view.payloads("run_requested").length + view.payloads("steered").length;
 }
 
-function seqs(view) {
-  return view.events.map((e) => Number(e.seq));
+// 统一路径的内部事实不公开，公开事件允许跳号。按另一端完整订阅的事件逐项核对。
+function sameHistory(view, reference) {
+  const unified = reference.payloads("output_delivered").length > 0;
+  return view.events.length === reference.events.length && view.events.every((e, i) => {
+    const other = reference.events[i];
+    const prev = BigInt(view.events[i - 1]?.seq ?? 0);
+    return e.id === other.id && e.seq === other.seq && (unified ? BigInt(e.seq) > prev : BigInt(e.seq) === prev + 1n);
+  });
 }
 
-function contiguous(view) {
-  return seqs(view).every((s, i) => s === i + 1);
+function singleReply(view, runId, text) {
+  const replies = view.events.filter((e) => (e.assistant_message ?? e.output_delivered)?.run_id === runId);
+  return replies.length === 1 && view.reply(runId) === text && !view.draft.active && !view.draft.text && !view.draft.reasoning;
 }
 
 export const SCENARIOS = [
+  {
+    id: "delivery-replay",
+    title: "双端交付帧回放",
+    description: "离线回放公开协议帧，覆盖未开启灰度时无法从网关触发的统一交付、挂起和阻断。",
+    async run(c) {
+      const sid = "replay";
+      const devices = ["phone", "web"].map((deviceId) => new SimDevice({ deviceId, clientOnly: true }));
+      const [phone, web] = devices;
+      const [pv, wv] = devices.map((device) => c.view(device, sid));
+      const event = (seq, kind, run_id, fields = {}) => ({
+        event: { session_id: sid, id: "e" + seq, seq: String(seq), [kind]: { run_id, ...fields } },
+      });
+      const draft = (run_id, after_seq) => ({ delta: { session_id: sid, run_id, after_seq, text: "草稿", reasoning: "思考" } });
+      const old = event(1, "assistant_message", "old", { content: [{ text: { text: "旧答" } }] });
+      const delivered = event(5, "output_delivered", "r", { params_json: btoa('{"text":"delivered"}') });
+      const done = event(7, "run_completed", "r");
+      for (const device of devices) {
+        device.handle(old);
+        device.handle(draft("r", "1"));
+      }
+      c.check([pv, wv].every((v) => v.reply("old") === "旧答" && v.draft.active), "两端保留旧回复，看到新草稿");
+      phone.unsubscribe(sid);
+      for (const frame of [delivered, done]) web.handle(frame);
+      c.check(singleReply(wv, "r", "delivered") && pv.draft.active, "在线端已交付，离线端仍有草稿");
+      phone.subscribe(sid, 1n);
+      for (const frame of [old, delivered, delivered, done]) phone.handle(frame);
+      c.check(sameHistory(pv, wv) && singleReply(pv, "r", "delivered"), "重叠回放只交付一次");
+      for (const [seq, kind] of [[9, "run_suspended"], [12, "output_blocked"]]) {
+        const delta = draft(kind, String(seq - 1));
+        for (const device of devices) device.handle(delta);
+        c.check([pv, wv].every((v) => v.draft.active && v.draft.reasoning), "两端均有待清除的草稿和思考");
+        for (const device of devices) {
+          device.handle(event(seq, kind, kind));
+          device.handle(delta);
+        }
+        c.check([pv, wv].every((v) => !v.draft.active && !v.draft.text && !v.draft.reasoning && !v.reply(kind) && v.reply("r") === "delivered"),
+          kind + " 清除草稿，迟到增量不复活，已有回复不变");
+      }
+    },
+  },
   {
     id: "sync",
     title: "多端实时同步",
@@ -245,21 +292,13 @@ export const SCENARIOS = [
       const r = await phone.submit(sid, "stream 40");
       c.step(`手机提交 "stream 40"，Run ${r.runId}`);
       for (const v of views) await c.runEnd(v, r.runId);
-      const ids = (v) => v.events.map((e) => e.id).join(",");
-      c.check(
-        views.every((v) => ids(v) === ids(views[0])),
-        "三台设备收到的事件序列相同",
-      );
-      c.check(
-        views.every((v) => contiguous(v)),
-        "事件 seq 连续、无重复",
-      );
+      c.check(views.every((v) => sameHistory(v, views[0])), "三端公开序列一致，水位递增且无重复");
       c.check(
         views.every((v) => v.deltas.some((d) => !d.end && d.text)),
         "三台设备都收到了实时增量",
       );
       c.check(
-        views.every((v) => v.reply(r.runId) === "streamed" && v.draft.text === ""),
+        views.every((v) => singleReply(v, r.runId, "streamed")),
         "增量最终被提交的消息取代",
       );
       return { sessionId: sid };
@@ -281,7 +320,8 @@ export const SCENARIOS = [
       const wv = c.view(web, sid);
       const first = await wv.waitFor("first delta on the web", () => wv.deltas[0]);
       c.check(first.snapshot === true && (first.text ?? "").startsWith("chunk0 "), "网页的第一条增量是从头开始的 snapshot");
-      await c.runEnd(wv, r.runId);
+      // 两个连接独立收帧，网页完成时手机可能仍在处理末尾的增量。
+      await Promise.all([c.runEnd(wv, r.runId), c.runEnd(pv, r.runId)]);
       // snapshot 加上其后的增量，应恰好是脚本输出的全部 chunk：不漏、不重、顺序正确。
       const want = Array.from({ length: 150 }, (_, i) => `chunk${i} `).join("");
       const joined = (v) => {
@@ -295,7 +335,7 @@ export const SCENARIOS = [
       const got = joined(wv);
       c.check(got === want, `网页拼出的草稿与脚本输出的 150 段一致（${got.length}/${want.length} 字符）`);
       c.check(joined(pv) === want, "从头订阅的手机拼出的草稿同样一致");
-      c.check(contiguous(wv) && Number(wv.events[0].seq) === 1, "网页补齐了订阅之前的全部事件");
+      c.check(sameHistory(wv, pv) && Number(wv.events[0].seq) === 1, "网页补齐了订阅之前的全部公开事件");
       c.check(wv.reply(r.runId) === "streamed", "网页看到提交的回复");
       return { sessionId: sid };
     },
@@ -318,9 +358,17 @@ export const SCENARIOS = [
       c.step(`手机断线（已收到 ${pv.events.length} 个事件）`);
       await c.runEnd(pv, r.runId);
       c.check(phone.connects > before, "手机自动重连");
-      c.check(contiguous(pv), `手机的事件 seq 连续、无重复（${seqs(pv).join(",")}）`);
       await c.runEnd(wv, r.runId);
-      c.check(pv.events.length === wv.events.length, "与未断线的网页事件数相同");
+      c.check(sameHistory(pv, wv), "与未断线网页逐条核对公开事件，无丢失或重复");
+
+      // 保持离线直到交付完成，确保实际走补发路径。
+      const offline = await phone.submit(sid, "stream 60");
+      await pv.waitFor("offline draft", () => pv.draft.runId === offline.runId && pv.draft.text.length > 0);
+      phone.disconnect();
+      await c.runEnd(wv, offline.runId);
+      phone.connect();
+      await c.runEnd(pv, offline.runId);
+      c.check(sameHistory(pv, wv) && [pv, wv].every((v) => singleReply(v, offline.runId, "streamed")), "离线期间的回复补发一次并清空草稿");
 
       // 断线期间 Run 被中断：手机收不到 end，重连后补发的只有终态事件，草稿随 Run 结束清除。
       const r2 = await phone.submit(sid, "stream 400");

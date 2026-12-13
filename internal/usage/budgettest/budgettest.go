@@ -31,6 +31,45 @@ func Run(t *testing.T, newStore func(*testing.T) usage.BudgetStore) {
 			SessionID:            child, Amount: amount, At: at,
 		}
 	}
+	t.Run("recovery", func(t *testing.T) {
+		s := newStore(t)
+		must(t, s.InitBudget(ctx, k.BusinessLine, k.EndUser, k.RootExecID, root, map[string]int64{"calls": 2}, at))
+		a, b := request("a", "calls", 1), request("b", "calls", 1)
+		a.Origin = usage.BudgetOrigin{ExecID: "e", ExecEpoch: 2, StateRev: 1, ReceiptID: "p", Digest: "d"}
+		_, err := s.ReserveBatch(ctx, []usage.BudgetReserveRequest{a, b})
+		must(t, err)
+		changed := a
+		changed.Origin.ExecEpoch++
+		if _, err := s.Reserve(ctx, changed); !errors.Is(err, usage.ErrBudgetConflict) {
+			t.Fatalf("changed origin: %v", err)
+		}
+		claim := func(now time.Time, want string) {
+			t.Helper()
+			rows, err := s.ClaimBudgetChecks(ctx, now, 1)
+			must(t, err)
+			if want == "" && len(rows) == 0 {
+				return
+			}
+			if len(rows) != 1 || rows[0].EffectID != want || want == "a" && rows[0].Origin != a.Origin {
+				t.Fatalf("claim=%+v want %q", rows, want)
+			}
+		}
+		claim(at, "a")
+		claim(at, "b")
+		claim(at, "")
+		_, err = s.MarkUnknown(ctx, a.BudgetReservationKey, at)
+		must(t, err)
+		_, err = s.ReleaseUnstarted(ctx, b.BudgetReservationKey, at)
+		must(t, err)
+		rows, err := s.OpenReservations(ctx, k)
+		if err != nil || len(rows) != 1 || rows[0].State != usage.BudgetUnknownHeld || rows[0].Origin != a.Origin {
+			t.Fatalf("open=%+v err=%v", rows, err)
+		}
+		claim(at.Add(usage.BudgetCheckInterval), "a")
+		_, err = s.Settle(ctx, a.BudgetReservationKey, 1, at)
+		must(t, err)
+		claim(at.Add(time.Hour), "")
+	})
 	t.Run("accounting", func(t *testing.T) {
 		s := newStore(t)
 		init := func(limits map[string]int64) error {
@@ -106,6 +145,9 @@ func Run(t *testing.T, newStore func(*testing.T) usage.BudgetStore) {
 			t.Fatalf("child residue = %v, %v", exists, err)
 		}
 		check(6, 4)
+		if rows, err := s.ClaimBudgetChecks(ctx, at.Add(time.Hour), 10); err != nil || len(rows) != 0 {
+			t.Fatalf("deleted child still queued: %+v, %v", rows, err)
+		}
 		must(t, s.DeleteSessionForEndUser(ctx, k.EndUser, root))
 		if exists, err := s.HasEndUser(ctx, k.BusinessLine, k.EndUser); exists || err != nil {
 			t.Fatalf("root residue = %v, %v", exists, err)

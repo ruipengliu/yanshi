@@ -371,7 +371,7 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 
 	var highCalls atomic.Int32
 	highCap := capability.Func{
-		S: capability.Spec{Name: "high_cap", Risk: v1.Risk_RISK_HIGH},
+		S: capability.Spec{Name: "high_cap", ApprovalParams: []string{"x"}, ApprovalRecipient: "local", Risk: v1.Risk_RISK_HIGH},
 		Fn: func(context.Context, capability.Invocation) ([]*v1.ContentBlock, error) {
 			highCalls.Add(1)
 			return model.TextBlocks("approved-and-ran"), nil

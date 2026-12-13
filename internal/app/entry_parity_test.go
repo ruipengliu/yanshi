@@ -77,12 +77,15 @@ func TestUnifiedHistory(t *testing.T) {
 }
 
 func TestReadOnlyEntry(t *testing.T) {
-	for _, name := range []string{"tool", "mixed", "undeclared", "receipt-takeover", "tool-interrupt", "lost-receipt"} {
+	for _, name := range []string{"tool", "mixed", "undeclared", "receipt-takeover", "tool-interrupt", "lost-receipt", "retry-check", "retry-timeout"} {
 		t.Run(name, func(t *testing.T) {
 			got := observeEntry(t, name, "read")
 			want := observation{[]string{"invoke", "receipt", "reply"}, session.RunCompleted}
 			if name == "lost-receipt" {
 				want.trace = []string{"invoke", "unknown", "reply"}
+			}
+			if name == "retry-check" || name == "retry-timeout" {
+				want.trace = []string{"invoke", "denied", "invoke", "receipt", "reply"}
 			}
 			if name == "tool-interrupt" {
 				want = observation{[]string{"invoke"}, session.RunInterrupted}
@@ -203,17 +206,35 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	})}
 	loops := extloop.NewRegistry([]extloop.Server{{Name: "main", BusinessLine: "biz", Protocol: extloop.ProtocolV2, URL: "http://parity.test"}}, hc)
 	var deliveredID string
+	checkRetry := name == "retry-check" || name == "retry-timeout"
+	var denyRetry bool
 	receiver := capability.Func{S: capability.Spec{Name: "read", ReadOnly: name != "undeclared", Risk: v1.Risk_RISK_LOW, InputSchema: []byte(`{"type":"object"}`)}, Fn: func(_ context.Context, in capability.Invocation) ([]*v1.ContentBlock, error) {
 		if in.Arguments != `{"n":1}` {
 			record("bad-args")
 		}
 		record("invoke")
-		if name == "lost-receipt" {
+		if name == "lost-receipt" || checkRetry && deliveredID == "" {
 			deliveredID = in.CallID
 			return nil, context.DeadlineExceeded
 		}
 		return model.TextBlocks("ok"), nil
 	}}
+	if checkRetry {
+		receiver.S.Idempotent = true
+		receiver.Pre = func(_ context.Context, in capability.Invocation) error {
+			if deliveredID != "" && (in.Arguments != `{"n":1}` || in.CallID != deliveredID) {
+				record("bad-retry")
+			}
+			if denyRetry {
+				record("denied")
+				if name == "retry-timeout" {
+					return context.DeadlineExceeded
+				}
+				return errors.New("denied")
+			}
+			return nil
+		}
+	}
 	stores := app.Memory(clk)
 	opts := app.Options{Clock: clk, IDs: ids.Sequential, Agents: agents, Model: provider, Loops: loops, Blobs: artifact.NewMemBlobs(), Local: []capability.Capability{receiver}, ExecutionTarget: func(context.Context, *session.State, string) (string, string, error) { return "receiver", "item", nil }, Moderator: funcModerator(func(_ context.Context, r moderation.Request) (moderation.Verdict, error) {
 		return moderation.Verdict{Block: name == "block" && r.Stage == moderation.Output}, nil
@@ -259,7 +280,7 @@ func observeEntry(t *testing.T, name, lane string) observation {
 	restarted := false
 	for i := range 25 {
 		did, err := worker.Step(ctx)
-		if !restarted && name == "lost-receipt" && deliveredID != "" {
+		if !restarted && deliveredID != "" {
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("expected timeout, got %v", err)
 			}
@@ -267,10 +288,27 @@ func observeEntry(t *testing.T, name, lane string) observation {
 			row, err := stores.Effects.Get(ctx, key)
 			executionMust(t, err)
 			clk.Advance(row.NextReconcileAt.Sub(clk.Now()) + time.Minute)
+			if checkRetry {
+				denyRetry = true
+				if err := core.Reconciler(nil).Step(ctx, 1); err == nil || errors.Is(err, effect.ErrInvalid) || name == "retry-timeout" && !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("检查超时没有保留暂时故障 %v", err)
+				}
+				row, err = stores.Effects.Get(ctx, key)
+				executionMust(t, err)
+				if row.OutcomeKnowledge != effect.Pending || row.DeliveryNo != 1 || len(got.trace) != 2 || got.trace[1] != "denied" {
+					t.Fatalf("拒绝后 delivery=%d trace=%v", row.DeliveryNo, got.trace)
+				}
+				denyRetry = false
+				clk.Advance(time.Minute)
+			}
 			executionMust(t, core.Reconciler(nil).Step(ctx, 1))
 			row, err = stores.Effects.Get(ctx, key)
 			executionMust(t, err)
-			if row.DeliveryNo != 1 || row.OutcomeKnowledge != effect.Unknown {
+			if checkRetry {
+				if row.DeliveryNo != 2 || row.OutcomeKnowledge != effect.Succeeded {
+					t.Fatalf("重投 delivery=%d outcome=%s", row.DeliveryNo, row.OutcomeKnowledge)
+				}
+			} else if row.DeliveryNo != 1 || row.OutcomeKnowledge != effect.Unknown {
 				t.Fatalf("delivery=%d outcome=%s", row.DeliveryNo, row.OutcomeKnowledge)
 			}
 			restarted = true

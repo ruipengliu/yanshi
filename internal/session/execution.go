@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	v1 "yanshi/gen/yanshi/v1"
 )
 
@@ -45,6 +47,7 @@ type Execution struct {
 
 	// SourceRunID 来自首次 ExecutionStarted；接管不能把来源重新绑定到另一 Run。
 	SourceRunID string
+	CallBudget  *v1.ExecutionCallBudget
 }
 
 // ReadyToResume 以持久效果证据或调用方提供的时钟判断执行是否可以恢复。
@@ -95,6 +98,13 @@ type EffectTrack struct {
 
 var pendingEffect = EffectTrack{OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING, CancelDisposition: v1.CancelDisposition_CANCEL_DISPOSITION_NONE}
 
+func validateCallBudget(b *v1.ExecutionCallBudget) error {
+	if b != nil && (b.Version != 1 || b.GetLimit() < 0) {
+		return errors.New("invalid execution call budget")
+	}
+	return nil
+}
+
 func (s *State) applyExecution(e *v1.Event) error {
 	switch p := e.GetPayload().(type) {
 	case *v1.Event_ExecutionStarted:
@@ -110,7 +120,10 @@ func (s *State) applyExecution(e *v1.Event) error {
 		if root == "" {
 			root = id
 		}
-		next := Execution{ExecID: id, RootExecID: root, BizVersion: m.GetBizVersion(), SourceRunID: m.GetRunId(), StartSeq: m.GetStartSeq(), Active: true, Status: ExecutionRunning}
+		if err := validateCallBudget(m.CallBudget); err != nil {
+			return err
+		}
+		next := Execution{CallBudget: proto.CloneOf(m.CallBudget), ExecID: id, RootExecID: root, BizVersion: m.GetBizVersion(), SourceRunID: m.GetRunId(), StartSeq: m.GetStartSeq(), Active: true, Status: ExecutionRunning}
 		if next.StartSeq > 0 {
 			next.ConsumedSeq = next.StartSeq - 1
 		}
@@ -120,6 +133,9 @@ func (s *State) applyExecution(e *v1.Event) error {
 			}
 			if m.GetExecEpoch() <= prior.ExecEpoch || m.GetBizVersion() != prior.BizVersion {
 				return fmt.Errorf("ExecutionStarted has stale epoch or changed biz_version for %s", id)
+			}
+			if m.CallBudget != nil && !proto.Equal(m.CallBudget, prior.CallBudget) {
+				return fmt.Errorf("ExecutionStarted changed call budget for %s", id)
 			}
 			if m.GetRootExecId() != "" && root != prior.RootExecID {
 				return fmt.Errorf("ExecutionStarted changed root_exec_id for %s", id)
@@ -421,13 +437,14 @@ func (s *State) closeRunExecutions(runID string, status ExecutionStatus, failure
 			closed.ExecEpoch++
 		}
 		closed.WaitEffectIDs, closed.ResumeAt = nil, time.Time{}
+		closed.trimSettled(s)
 		s.Executions[id] = &closed
 	}
 }
 
 // 只回收无需恢复的终态正文。未知与冲突仍可能需要对账，事件原件和效果索引始终保留。
 func (e *Execution) trimSettled(s *State) {
-	if e.Status != ExecutionDone && e.Status != ExecutionFailed {
+	if e.Active {
 		return
 	}
 	for _, id := range e.EffectIDs {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -31,7 +32,7 @@ type artifactReader interface {
 }
 
 type artifactWriter interface {
-	Put(ctx context.Context, sessionID, name, mimeType string, r io.Reader) (*artifact.Meta, error)
+	PutImmutable(ctx context.Context, sessionID, name, mimeType string, data []byte) (*artifact.Meta, error)
 	DeleteSession(ctx context.Context, sessionID string) error
 }
 
@@ -55,13 +56,20 @@ func (s *Service) StoreEffectResultArtifact(ctx context.Context, sid, effectID s
 	if deliveryNo <= 0 {
 		deliveryNo = 1
 	}
-	meta, err := writer.Put(ctx, sid, fmt.Sprintf("effect-%s-%d.json", effectID, deliveryNo), EffectResultMediaType, bytes.NewReader(raw))
+	// protojson 在不同进程中可插入不同空白，重放前先消除这一差异。
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return "", "", "", err
+	}
+	meta, err := writer.PutImmutable(ctx, sid, fmt.Sprintf("effect-%s-%d.json", effectID, deliveryNo), EffectResultMediaType, compact.Bytes())
 	if err != nil {
 		return "", "", "", err
 	}
 	post := context.WithoutCancel(ctx)
 	if delErr := s.checkExecutionDeletion(post, sid); delErr != nil {
-		_ = writer.DeleteSession(post, sid)
+		if errors.Is(delErr, session.ErrGone) {
+			_ = writer.DeleteSession(post, sid)
+		}
 		return "", "", "", delErr
 	}
 	return artifact.URI(meta.ID), meta.SHA256, EffectResultMediaType, nil
