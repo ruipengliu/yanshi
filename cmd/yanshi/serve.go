@@ -238,19 +238,6 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		defer stop()
 		return runL1(ctx, listenL1, mux)
 	}
-	providers, err := commandconfig.LoadProviders(cfg.providersPath)
-	if err != nil {
-		return err
-	}
-	modelLimits, err := commandconfig.ConfigureModelLimits(cfg.modelLimits, cfg.minBackgroundSet)
-	if err != nil {
-		return err
-	}
-	providerLimits, err := providers.ModelLimits(modelLimits, cfg.minBackgroundSet, cfg.modelLimitSpecs)
-	if err != nil {
-		return err
-	}
-
 	logger, err := serveLogger(os.Stderr, cfg.logFormat)
 	if err != nil {
 		return err
@@ -288,6 +275,19 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		<-ctx.Done()
 		return nil
 	}
+	providers, err := commandconfig.LoadProviders(cfg.providersPath)
+	if err != nil {
+		return err
+	}
+	modelLimits, err := commandconfig.ConfigureModelLimits(cfg.modelLimits, cfg.minBackgroundSet)
+	if err != nil {
+		return err
+	}
+	providerLimits, err := providers.ModelLimits(modelLimits, cfg.minBackgroundSet, cfg.modelLimitSpecs)
+	if err != nil {
+		return err
+	}
+
 	var sessionKeySecret []byte
 	var outboxTokens *outbox.TokenCodec
 	if roles["gateway"] {
