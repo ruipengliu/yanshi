@@ -1,33 +1,15 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 )
-
-// serveHTTP 在 Shutdown 完成后才归还控制权。Serve 在监听器关闭时就会返回，
-// 此时已有的 HTTP 请求仍可能读写数据库和对象存储。
-func serveHTTP(ctx context.Context, srv *http.Server, ln net.Listener) error {
-	drained := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() {
-		shutdownHTTP(srv)
-		close(drained)
-	})
-	err := srv.Serve(ln)
-	if stop() {
-		// 监听器自身出错也须等待在途请求结束。
-		shutdownHTTP(srv)
-	} else {
-		<-drained
-	}
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
-	}
-	return err
-}
 
 func shutdownHTTP(srv *http.Server) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -35,4 +17,94 @@ func shutdownHTTP(srv *http.Server) {
 	if err := srv.Shutdown(ctx); err != nil {
 		_ = srv.Close()
 	}
+}
+
+// 先占齐本进程所有角色的端口，再迁移存储和启用后台任务。
+// 任一角色失败时，调用方的 defer close 同时释放已占用的端口。
+type roleListeners struct {
+	gateway, l1, adapter, peer net.Listener
+	peerEndpoint               string
+}
+
+func (l *roleListeners) close() {
+	for _, ln := range []net.Listener{l.gateway, l.l1, l.adapter, l.peer} {
+		if ln != nil {
+			_ = ln.Close()
+		}
+	}
+}
+
+func (l *roleListeners) bind(cfg *serveConfig, l1Addr, adapterAddr, adapterToken string) error {
+	var err error
+	if cfg.roles["gateway"] {
+		l.gateway, err = net.Listen("tcp", cmp.Or(cfg.addr, ":http"))
+		if err != nil {
+			return fmt.Errorf("gateway listen: %w", err)
+		}
+	}
+	if l1Addr != "" {
+		l.l1, err = net.Listen("tcp", l1Addr)
+		if err != nil {
+			return fmt.Errorf("l1 listen: %w", err)
+		}
+	}
+	if cfg.a2aConfig != "" {
+		adapterAddr = cmp.Or(adapterAddr, defaultAdapterAddr)
+	}
+	if adapterAddr != "" {
+		l.adapter, err = bindAdapter(adapterAddr, adapterToken)
+		if err != nil {
+			return err
+		}
+	}
+	addr := cfg.peerAddr
+	if addr == "" && cfg.storageKind == "postgres" {
+		addr = "127.0.0.1:0"
+	}
+	if addr == "" || addr == "off" {
+		return nil
+	}
+	l.peer, err = net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("peer listen: %w", err)
+	}
+	l.peerEndpoint = cfg.peerAdvertise
+	if l.peerEndpoint == "" {
+		host, _, _ := net.SplitHostPort(l.peer.Addr().String())
+		if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+			return fmt.Errorf("peer-addr %s listens on all interfaces; set -peer-advertise", addr)
+		}
+		l.peerEndpoint = "http://" + l.peer.Addr().String()
+	}
+	return nil
+}
+
+type roleServer struct {
+	name     string
+	listener net.Listener
+	server   *http.Server
+}
+
+// 任一角色失去监听能力都要撤销就绪并停下同进程的其他角色。
+// 等全部在途请求退出后，调用方才能关闭存储与连接器。
+func serveRoles(ctx context.Context, stop context.CancelFunc, servers ...roleServer) error {
+	var wg sync.WaitGroup
+	errs := make([]error, len(servers))
+	for i, role := range servers {
+		wg.Go(func() {
+			err := role.server.Serve(role.listener)
+			stop()
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errs[i] = fmt.Errorf("%s serve: %w", role.name, err)
+			}
+		})
+	}
+	<-ctx.Done()
+	// Serve 在监听器关闭时就会返回，不能代替 Shutdown。并行关闭，避免
+	// 一个角色的慢请求阻止其他角色停止接单。
+	for _, role := range servers {
+		wg.Go(func() { shutdownHTTP(role.server) })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
 }

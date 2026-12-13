@@ -41,7 +41,7 @@ func TestServeHTTPWaitsForInflightRequest(t *testing.T) {
 	})}
 	done, result := make(chan error, 1), make(chan error, 1)
 	closed := make(chan struct{})
-	go func() { done <- serveHTTP(ctx, srv, drainListener{ln, closed}) }()
+	go func() { done <- serveRoles(ctx, stop, roleServer{"gateway", drainListener{ln, closed}, srv}) }()
 	go func() {
 		client := &http.Client{Timeout: 5 * time.Second}
 		resp, err := client.Get("http://" + ln.Addr().String() + "/")
@@ -99,17 +99,116 @@ func TestReadinessRequiresServingProcess(t *testing.T) {
 	}
 }
 
-func TestGatewayBindFailurePrecedesStorage(t *testing.T) {
+func TestRoleBindFailurePrecedesStorage(t *testing.T) {
 	t.Setenv("YANSHI_SHARDS", "")
 	t.Setenv("YANSHI_SESSION_KEY_SECRET", "")
+	t.Setenv("YANSHI_ADAPTER_URL", "")
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
 	d := t.TempDir()
-	err = serve([]string{"-roles=gateway", "-addr=" + ln.Addr().String(), "-agents=" + d, "-oneshots=" + d, "-storage=invalid"})
-	if err == nil || !strings.Contains(err.Error(), "gateway listen") {
-		t.Fatalf("监听失败前访问了存储: %v", err)
+	for _, tc := range []struct{ name, roles, flag string }{
+		{"gateway", "gateway", "-addr"},
+		{"l1", "worker,l1", "-l1-addr"},
+		{"adapter", "worker,adapter", "-adapter-addr"},
+		{"peer", "worker", "-peer-addr"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := serve([]string{"-roles=" + tc.roles, tc.flag + "=" + ln.Addr().String(),
+				"-agents=" + d, "-oneshots=" + d, "-mcp=" + d, "-storage=invalid"})
+			if err == nil || !strings.Contains(err.Error(), tc.name+" listen") {
+				t.Fatalf("监听失败前访问了存储: %v", err)
+			}
+		})
+	}
+}
+
+func TestRoleBindFailureReleasesEarlierPorts(t *testing.T) {
+	t.Setenv("YANSHI_SHARDS", "")
+	t.Setenv("YANSHI_SESSION_KEY_SECRET", "")
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	d := t.TempDir()
+	err = serve([]string{"-roles=gateway,l1", "-addr=" + addr, "-l1-addr=" + addr,
+		"-agents=" + d, "-oneshots=" + d, "-storage=invalid"})
+	if err == nil || !strings.Contains(err.Error(), "l1 listen") {
+		t.Fatalf("同一地址的第二个角色未被拦截: %v", err)
+	}
+	ln, err = net.Listen("tcp", addr)
+	if err != nil {
+		t.Fatalf("启动失败没有归还端口: %v", err)
+	}
+	ln.Close()
+}
+
+func TestListenerLossStopsSiblingBeforeDrain(t *testing.T) {
+	listen := func() net.Listener {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = ln.Close() })
+		return ln
+	}
+	broken, sibling := listen(), listen()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(entered)
+		<-release
+		w.WriteHeader(http.StatusAccepted)
+	})}
+	closed, done := make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- serveRoles(ctx, cancel,
+			roleServer{"adapter", broken, srv},
+			roleServer{"gateway", drainListener{sibling, closed}, &http.Server{}},
+		)
+	}()
+	response := make(chan int, 1)
+	go func() {
+		client := http.Client{Timeout: 5 * time.Second}
+		resp, err := client.Get("http://" + broken.Addr().String())
+		if err != nil {
+			response <- 0
+			return
+		}
+		defer resp.Body.Close()
+		response <- resp.StatusCode
+	}()
+	select {
+	case <-entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("处理器未收到请求")
+	}
+	_ = broken.Close()
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("监听失败后，其他角色在等待出错角色的在途请求时仍然接单")
+	}
+	if ctx.Err() == nil {
+		t.Fatal("监听失败后仍报告进程就绪")
+	}
+	unblock()
+	if status := <-response; status != http.StatusAccepted {
+		t.Fatalf("在途请求中断: %d", status)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, net.ErrClosed) || !strings.Contains(err.Error(), "adapter") {
+			t.Fatalf("未报告出错角色: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("其他角色未退出")
 	}
 }

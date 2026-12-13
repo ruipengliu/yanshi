@@ -1,7 +1,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"crypto/subtle"
 	"encoding/pem"
@@ -262,18 +261,18 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		// 纯 A2A 适配器没有 L0 数据库、模型或签发私钥的初始化路径。
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		ln, err := bindAdapter(listenAdapter, adapterToken)
+		if err != nil {
+			return err
+		}
+		defer ln.Close()
 		a2a, closeA2A, err := configureA2A(ctx, cfg.a2aConfig, adapterToken, logger)
 		if err != nil {
 			return err
 		}
 		defer closeA2A()
-		shutdown, err := startAdapter(listenAdapter, adapterToken, a2a, logger)
-		if err != nil {
-			return err
-		}
-		defer shutdown()
-		<-ctx.Done()
-		return nil
+		logger.Info("adapter serving", "addr", ln.Addr().String())
+		return serveRoles(ctx, stop, roleServer{"adapter", ln, &http.Server{Handler: a2a, ReadHeaderTimeout: 10 * time.Second}})
 	}
 	providers, err := commandconfig.LoadProviders(cfg.providersPath)
 	if err != nil {
@@ -446,14 +445,10 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	if err != nil {
 		return err
 	}
-	// 在迁移或启动后台任务前占用网关端口。启动失败时不能留下仍在认领工作的 Worker。
-	var gateway net.Listener
-	if roles["gateway"] {
-		gateway, err = net.Listen("tcp", cmp.Or(cfg.addr, ":http"))
-		if err != nil {
-			return fmt.Errorf("gateway listen: %w", err)
-		}
-		defer gateway.Close()
+	var listeners roleListeners
+	defer listeners.close()
+	if err := listeners.bind(cfg, listenL1, listenAdapter, adapterToken); err != nil {
+		return err
 	}
 	var b *storage
 	var closeStorage func()
@@ -493,18 +488,14 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 	}
 	// 进程 ID 使 Worker 与控制器的 ID 在多进程部署中唯一，日志中的 worker_id 可以对应到进程。
 	proc := ids.Random()()[:8]
-	var bus live.Bus = live.NewMemBusWithDeletions(ctx, b.Deletions)
-	var liveEndpoint string
-	if cfg.peerAddr == "" && cfg.storageKind == "postgres" {
-		cfg.peerAddr = "127.0.0.1:0"
-	}
-	if cfg.peerAddr != "" && cfg.peerAddr != "off" {
-		var stopPeer func()
-		bus, liveEndpoint, stopPeer, err = startPeer(cfg.peerAddr, cfg.peerAdvertise, bus.(*live.MemBus), b.Log, ready, logger)
-		if err != nil {
-			return err
-		}
-		defer stopPeer()
+	var servers []roleServer
+	local := live.NewMemBusWithDeletions(ctx, b.Deletions)
+	var bus live.Bus = local
+	liveEndpoint := listeners.peerEndpoint
+	if listeners.peer != nil {
+		var srv *http.Server
+		bus, srv = peerServer(ctx, liveEndpoint, local, b.Log, ready, logger)
+		servers = append(servers, roleServer{"peer", listeners.peer, srv})
 	}
 	opts := app.Options{
 		EntryARollout: cfg.entryARollout, UnifiedText: cfg.textRollout, UnifiedRead: cfg.readRollout,
@@ -548,10 +539,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		mcpConn.Artifacts, mcpConn.Log = arts, b.Stores.Log
 		defer mcpConn.Close()
 	}
-	if cfg.a2aConfig != "" {
-		listenAdapter = cmp.Or(listenAdapter, defaultAdapterAddr)
-	}
-	if listenAdapter != "" {
+	if listeners.adapter != nil {
 		handler := http.NewServeMux()
 		handler.Handle("/", serveAdapterMux(mcpConn, adapterToken))
 		if cfg.a2aConfig != "" {
@@ -562,11 +550,8 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 			defer closeA2A()
 			handler.Handle(adaptera2a.HTTPPrefix, a2a)
 		}
-		stopAdapter, err := startAdapter(listenAdapter, adapterToken, handler, logger)
-		if err != nil {
-			return err
-		}
-		defer stopAdapter()
+		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		servers = append(servers, roleServer{"adapter", listeners.adapter, srv})
 	}
 	// 经 HTTP 的输入注明最近在前台使用的设备（设备歧义消解，ADR-0030）；经 Connection 的由网关注明。
 	svc.RecentDevice = (&notify.RecentDevices{Registry: b.Push, TTL: 30 * time.Second, Clock: clk}).Label
@@ -666,33 +651,25 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	l1Errors := make(chan error, 1)
-	if l1Handler != nil {
-		go func() {
-			err := runL1(ctx, listenL1, l1Handler)
-			l1Errors <- err
-			stop()
-		}()
+	if listeners.l1 != nil {
+		servers = append(servers, roleServer{"l1", listeners.l1, l1Server(l1Handler)})
 	}
-	started.Store(true)
-	logger.Info("yanshi serving", "roles", cfg.rolesFlag, "addr", cfg.addr, "auth", cfg.authMode, "process", proc, "workers", cfg.workers,
-		"interactive_workers", cfg.interactiveWorkers, "storage", cfg.storageKind, "blob", cfg.blobKind, "live_endpoint", liveEndpoint)
-	var serveErr error
-	if gateway != nil {
+	if listeners.gateway != nil {
+		servers = append(servers, roleServer{"gateway", listeners.gateway, srv})
 		wg.Go(func() {
 			<-ctx.Done()
 			connGW.Shutdown()
 		})
-		serveErr = serveHTTP(ctx, srv, gateway)
-		stop()
-	} else {
-		<-ctx.Done()
 	}
+	started.Store(true)
+	logger.Info("yanshi serving", "roles", cfg.rolesFlag, "addr", cfg.addr, "auth", cfg.authMode, "process", proc, "workers", cfg.workers,
+		"interactive_workers", cfg.interactiveWorkers, "storage", cfg.storageKind, "blob", cfg.blobKind, "live_endpoint", liveEndpoint)
+	if listeners.adapter != nil {
+		logger.Info("adapter serving", "addr", listeners.adapter.Addr().String())
+	}
+	err = serveRoles(ctx, stop, servers...)
 	wg.Wait()
-	if l1Handler != nil {
-		return errors.Join(serveErr, <-l1Errors)
-	}
-	return serveErr
+	return err
 }
 
 func configureMCPAccess(roles map[string]bool, dir, adapterURL, token string, client *http.Client, logger *slog.Logger) (capability.MCPSource, *mcpcap.Connector, error) {
@@ -763,7 +740,7 @@ func serveAdapterMux(connector *mcpcap.Connector, token string) http.Handler {
 	}
 }
 
-func startAdapter(addr, token string, handler http.Handler, logger *slog.Logger) (func(), error) {
+func bindAdapter(addr, token string) (net.Listener, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("adapter listen: %w", err)
@@ -772,46 +749,21 @@ func startAdapter(addr, token string, handler http.Handler, logger *slog.Logger)
 		_ = ln.Close()
 		return nil, errors.New("non-loopback -adapter-addr requires YANSHI_ADAPTER_TOKEN")
 	}
-	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("adapter server stopped", "err", err)
-		}
-	}()
-	logger.Info("adapter serving", "addr", ln.Addr().String())
-	return func() { shutdownHTTP(srv) }, nil
+	return ln, nil
 }
 
-// startPeer 在内部地址上提供本进程的实时增量，并返回跨进程的 live.Bus 与本进程的地址（ADR-0013）。
-// 令牌取自 YANSHI_PEER_TOKEN；内部地址不应对外暴露。
-// 内部地址同时提供存活（/healthz）与就绪（/readyz）检查：没有 gateway 角色的进程只有这个地址。
-func startPeer(addr, advertise string, local *live.MemBus, log eventlog.Log, ready http.Handler, logger *slog.Logger) (live.Bus, string, func(), error) {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, "", nil, fmt.Errorf("peer listen: %w", err)
-	}
-	if advertise == "" {
-		host, _, _ := net.SplitHostPort(ln.Addr().String())
-		if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
-			ln.Close()
-			return nil, "", nil, fmt.Errorf("peer-addr %s listens on all interfaces; set -peer-advertise", addr)
-		}
-		advertise = "http://" + ln.Addr().String()
-	}
+// peerServer 暴露内部增量、指标和探针（ADR-0013）。长连接跟随进程取消，避免等待远端退订。
+func peerServer(ctx context.Context, advertise string, local *live.MemBus, log eventlog.Log, ready http.Handler, logger *slog.Logger) (live.Bus, *http.Server) {
 	token := os.Getenv("YANSHI_PEER_TOKEN")
 	mux := http.NewServeMux()
 	mux.Handle(peer.Path, peer.Handler{Local: local, Token: token})
 	mux.Handle("/metrics", metrics.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("GET /readyz", ready)
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	go func() {
-		if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("peer server stopped", "err", err)
-		}
-	}()
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+		BaseContext: func(net.Listener) context.Context { return ctx }}
 	bus := &peer.Bus{Local: local, Log: log, Self: advertise, Token: token, Logger: logger}
-	return bus, advertise, func() { _ = srv.Close() }, nil
+	return bus, srv
 }
 
 // authenticator 按 -auth 构造 API 与 Node 接入的鉴权（docs/guides/api.md）。
@@ -1166,6 +1118,11 @@ func runL1Server(ctx context.Context, addr string, handler http.Handler) error {
 	if err != nil {
 		return err
 	}
-	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second}
-	return serveHTTP(ctx, srv, ln)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	return serveRoles(ctx, stop, roleServer{"l1", ln, l1Server(handler)})
+}
+
+func l1Server(handler http.Handler) *http.Server {
+	return &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second}
 }
