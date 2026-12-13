@@ -56,14 +56,13 @@ func TestMeteringRequiresOneshotPrices(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pricing.yaml")
 	lines := []auth.BusinessLine{{Name: "bl", Quota: usage.Limits{EndUserDaily: 1}}}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	b := &storage{}
-	if _, _, err := metering(path, lines, agents, nil, b, logger, commandconfig.Providers{}, "", shots); err == nil {
+	if _, _, err := loadPricing(path, lines, agents, nil, logger, commandconfig.Providers{}, "", shots); err == nil {
 		t.Fatal("unpriced oneshot bypassed quota")
 	}
 	if err := os.WriteFile(path, []byte("models:\n  fake/model: {input: 1, output: 2}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := metering(path, lines, agents, nil, b, logger, commandconfig.Providers{}, "", shots); err != nil {
+	if _, _, err := loadPricing(path, lines, agents, nil, logger, commandconfig.Providers{}, "", shots); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -78,17 +77,16 @@ func TestMeteringRequiresLoopPrices(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pricing.yaml")
 	lines := []auth.BusinessLine{{Name: "bl", Quota: usage.Limits{EndUserDaily: 1}}}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	b := &storage{}
 	if err := os.WriteFile(path, []byte("loops:\n  other/plan: {per_step: 0.01}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := metering(path, lines, agents, loops, b, logger, commandconfig.Providers{}, ""); err == nil || !strings.Contains(err.Error(), "loop bl/plan") {
+	if _, _, err := loadPricing(path, lines, agents, loops, logger, commandconfig.Providers{}, ""); err == nil || !strings.Contains(err.Error(), "loop bl/plan") {
 		t.Fatalf("unpriced loop bypassed quota: %v", err)
 	}
 	if err := os.WriteFile(path, []byte("loops:\n  bl/plan: {per_step: 0.01}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := metering(path, lines, agents, loops, b, logger, commandconfig.Providers{}, ""); err != nil {
+	if _, _, err := loadPricing(path, lines, agents, loops, logger, commandconfig.Providers{}, ""); err != nil {
 		t.Fatal(err)
 	}
 }

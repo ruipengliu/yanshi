@@ -263,7 +263,7 @@ func TestCustomProviderPricingSuffixes(t *testing.T) {
 			body += "  openrouter/vendor/chat:free: {input: 5, output: 0}\n"
 		}
 		writeProviderTestConfig(t, prices, body)
-		meter, _, err := metering(prices, nil, agents, nil, &storage{}, slog.New(slog.DiscardHandler), providers, "")
+		catalog, _, err := loadPricing(prices, nil, agents, nil, slog.New(slog.DiscardHandler), providers, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -282,8 +282,8 @@ func TestCustomProviderPricingSuffixes(t *testing.T) {
 			{"ark/vendor/chat:free", true, 3},
 			{"ark/vendor/chat:high", true, 3},
 		} {
-			if actual := meter.Prices.ModelCost(c.ref, 1, 0, 0); meter.Prices.Has(c.ref) != c.has || actual != c.cost {
-				t.Errorf("%s explicit price=%v: got Has=%v cost=%d, want Has=%v cost=%d", c.ref, explicit, meter.Prices.Has(c.ref), actual, c.has, c.cost)
+			if actual := catalog.ModelCost(c.ref, 1, 0, 0); catalog.Has(c.ref) != c.has || actual != c.cost {
+				t.Errorf("%s explicit price=%v: got Has=%v cost=%d, want Has=%v cost=%d", c.ref, explicit, catalog.Has(c.ref), actual, c.has, c.cost)
 			}
 		}
 	}
