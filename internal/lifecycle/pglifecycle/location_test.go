@@ -19,7 +19,7 @@ func TestLookupSessionUsesIndexTarget(t *testing.T) {
 	ctx := context.Background()
 	id := "ses_v1_000_001_x"
 	x := pglifecycle.Index{Pool: pool}
-	if err := x.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: "bl", EndUser: "real-user", Agent: "a", CreatedAt: time.Now(), LastInputAt: time.Now()}); err != nil {
+	if _, err := x.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: "bl", EndUser: "real-user", Agent: "a", CreatedAt: time.Now(), LastInputAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	calls := 0

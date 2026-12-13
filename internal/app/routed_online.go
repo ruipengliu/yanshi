@@ -257,8 +257,8 @@ type routedIndex struct{ r *storeRouter }
 
 var _ lifecycle.Index = routedIndex{}
 
-func (x routedIndex) Put(ctx context.Context, entry *lifecycle.Session) error {
-	return routeErr(ctx, x.r, shard.EndUser, entry.EndUser, func(ctx context.Context, s Stores) error {
+func (x routedIndex) Put(ctx context.Context, entry *lifecycle.Session) (bool, error) {
+	return routeValue(ctx, x.r, shard.EndUser, entry.EndUser, func(ctx context.Context, s Stores) (bool, error) {
 		return s.Index.Put(ctx, entry)
 	})
 }

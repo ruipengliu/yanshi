@@ -149,7 +149,7 @@ func TestKeyedCreatePartialIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Index.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
+	if _, err := svc.Index.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
 		Agent: req.Agent, CreatedAt: clk.Now(), LastInputAt: clk.Now(), DeleteAt: req.DeleteAt}); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestKeyedCreateChecksStoredScope(t *testing.T) {
 				} else {
 					row.EndUser = "other"
 				}
-				if err := svc.Index.Put(ctx, row); err != nil {
+				if _, err := svc.Index.Put(ctx, row); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -483,4 +483,38 @@ func TestEntryARolloutPreservesKeyedBindingOnDisable(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireBinding(newID, runtime.EntryALegacy)
+}
+
+type lookupFailingIndex struct {
+	lifecycle.Index
+	err error
+}
+
+func (x lookupFailingIndex) Get(context.Context, string, string) (*lifecycle.Session, error) {
+	return nil, x.err
+}
+
+func TestKeyedCreateReadsIndexOnlyWhenAlreadyBound(t *testing.T) {
+	ctx := t.Context()
+	svc, clk, req := keyedCreateService(t)
+	readErr := errors.New("cannot read Session index")
+	svc.Index = lookupFailingIndex{Index: svc.Index, err: readErr}
+	id, replay, err := svc.CreateWithReplay(ctx, req)
+	if err != nil || id == "" || replay {
+		t.Fatalf("fresh insert depended on a second read: %q, %v, %v", id, replay, err)
+	}
+	req.IdempotencyKey = "partial"
+	id, err = ids.KeyedSessionID(svc.SessionKeySecret, req.BusinessLine, req.EndUser, req.IdempotencyKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Index.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: req.BusinessLine, EndUser: req.EndUser, Agent: req.Agent, CreatedAt: clk.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.CreateWithReplay(ctx, req); !errors.Is(err, readErr) {
+		t.Fatalf("reused index without verifying its binding: %v", err)
+	}
+	if events, err := eventlog.ReadAll(ctx, svc.Store.Log, id, 0); err != nil || len(events) != 0 {
+		t.Fatalf("unverified index wrote events: %v, %v", events, err)
+	}
 }

@@ -13,7 +13,7 @@ func runStableIndex(t *testing.T, x lifecycle.Index) {
 	ctx := context.Background()
 	put := func(id, line, user string) {
 		t.Helper()
-		if err := x.Put(ctx, &lifecycle.Session{ID: sid(id), BusinessLine: line, EndUser: user, Agent: "a", CreatedAt: t0, LastInputAt: t0}); err != nil {
+		if _, err := x.Put(ctx, &lifecycle.Session{ID: sid(id), BusinessLine: line, EndUser: user, Agent: "a", CreatedAt: t0, LastInputAt: t0}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -79,7 +79,7 @@ func runStableIndex(t *testing.T, x lifecycle.Index) {
 // RunStableDeletion 区分逻辑删除与 Janitor 清索引，读者不能把列表当可访问性证明。
 func RunStableDeletion(t *testing.T, x lifecycle.Index, d lifecycle.Deletions) {
 	ctx := context.Background()
-	if err := x.Put(ctx, &lifecycle.Session{ID: sid("deleted"), BusinessLine: "bl", EndUser: "u", CreatedAt: t0, LastInputAt: t0}); err != nil {
+	if _, err := x.Put(ctx, &lifecycle.Session{ID: sid("deleted"), BusinessLine: "bl", EndUser: "u", CreatedAt: t0, LastInputAt: t0}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Mark(ctx, &lifecycle.Tombstone{SessionID: sid("deleted"), BusinessLine: "bl", RequestedAt: t0}); err != nil {

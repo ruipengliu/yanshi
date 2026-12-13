@@ -102,8 +102,9 @@ type Session struct {
 }
 
 type Index interface {
-	// Put 写入新 Session；已存在时不变（幂等）。重试也必须携带原始 EndUser，供按真实键路由。
-	Put(ctx context.Context, s *Session) error
+	// Put 原子插入新 Session，只有实际插入者得到 inserted=true。已存在时保持原绑定。
+	// 重试必须携带原始 EndUser，供按真实键路由。出错时插入结果可能未知。
+	Put(ctx context.Context, s *Session) (inserted bool, err error)
 	// Touch 把最后输入时间推进到 at（只增不减）。
 	Touch(ctx context.Context, endUser, id string, at time.Time) error
 	// SetNextDue 更新最早到期；零值清除豁免，不创建缺失的索引行。

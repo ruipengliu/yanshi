@@ -275,30 +275,29 @@ func (s *Service) indexCreation(ctx context.Context, c *sessionCreation) error {
 	req := c.req
 	now := s.Store.Clock.Now()
 	c.progress = creationWriteAttempted
-	if err := s.Index.Put(ctx, &lifecycle.Session{ID: c.id, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
-		Agent: c.agent.Name, CreatedAt: now, LastInputAt: now, DeleteAt: req.DeleteAt, HiddenFromList: req.HiddenFromList}); err != nil {
+	inserted, err := s.Index.Put(ctx, &lifecycle.Session{ID: c.id, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
+		Agent: c.agent.Name, CreatedAt: now, LastInputAt: now, DeleteAt: req.DeleteAt, HiddenFromList: req.HiddenFromList})
+	if err != nil {
 		return err
 	}
 
-	if req.IdempotencyKey == "" && req.SessionID == "" {
+	if inserted {
 		return nil
 	}
-	// Put 可能沿用半成品或并发请求写入的索引；以读回的绑定为准。
+	// 已有索引可能来自半成品或并发请求。本次没有写入，核对归属前不能将其纳入注销。
+	c.progress = creationUnbound
 	indexed, err := s.Index.Get(ctx, req.EndUser, c.id)
 	if errors.Is(err, lifecycle.ErrNotFound) {
-		// 索引按真实 EndUser 读取。Put 后仍不可见的行可能已被别的 EndUser 占用；
-		// 若是删除刚清掉了索引，defer 中的复查会返回 not_found。
-		c.progress = creationUnbound
+		// 行属于其他 EndUser 或刚被清理。若已删除，出口复查会返回 not_found。
 		return ErrConflict
 	}
 	if err != nil {
 		return err
 	}
 	if indexed.BusinessLine != req.BusinessLine || indexed.EndUser != req.EndUser {
-		// Put 对已有行无操作；本次注销不能连带撤回其他归属的索引。
-		c.progress = creationUnbound
 		return ErrConflict
 	}
+	c.progress = creationExisting
 	if req.IdempotencyKey != "" && (indexed.Agent != req.Agent || !sameCreateDeadline(indexed.DeleteAt, req.DeleteAt) ||
 		indexed.HiddenFromList != req.HiddenFromList) {
 		return ErrConflict

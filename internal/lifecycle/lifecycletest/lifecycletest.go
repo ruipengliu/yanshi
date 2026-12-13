@@ -27,11 +27,12 @@ func sids(toks ...string) []string {
 
 func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 	t.Run("EndUserKeys", func(t *testing.T) { indexEndUserKeys(t, newIndex(t)) })
+	t.Run("ConcurrentBinding", func(t *testing.T) { indexConcurrentBinding(t, newIndex(t)) })
 	t.Run("StableRecovery", func(t *testing.T) { runStableIndex(t, newIndex(t)) })
 	ctx := context.Background()
 	put := func(t *testing.T, x lifecycle.Index, id, bl, eu string, at time.Time) {
 		t.Helper()
-		if err := x.Put(ctx, &lifecycle.Session{ID: sid(id), BusinessLine: bl, EndUser: eu, Agent: "a", CreatedAt: at, LastInputAt: at}); err != nil {
+		if _, err := x.Put(ctx, &lifecycle.Session{ID: sid(id), BusinessLine: bl, EndUser: eu, Agent: "a", CreatedAt: at, LastInputAt: at}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,7 +93,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 		if _, err := x.Get(ctx, "u", sid("missing")); !errors.Is(err, lifecycle.ErrNotFound) {
 			t.Fatalf("resurrected row: %v", err)
 		}
-		if err := x.Put(ctx, &lifecycle.Session{ID: sid("put-due"), BusinessLine: "bl", EndUser: "u", CreatedAt: t0, LastInputAt: t0, NextDue: t0.Add(time.Hour)}); err != nil {
+		if _, err := x.Put(ctx, &lifecycle.Session{ID: sid("put-due"), BusinessLine: "bl", EndUser: "u", CreatedAt: t0, LastInputAt: t0, NextDue: t0.Add(time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 		row, err = x.Get(ctx, "u", sid("put-due"))
@@ -107,7 +108,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 			{ID: sid("b"), BusinessLine: "bl", EndUser: "u", CreatedAt: t0, LastInputAt: t0},
 			{ID: sid("c"), BusinessLine: "other", EndUser: "u", CreatedAt: t0, LastInputAt: t0, DeleteAt: t0.Add(time.Hour)},
 		} {
-			if err := x.Put(ctx, row); err != nil {
+			if _, err := x.Put(ctx, row); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -115,7 +116,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 			t.Fatal(err)
 		}
 		// 幂等重试也须携带真实 EndUser，不能让单库的冲突路径掩盖分片键缺失。
-		if err := x.Put(ctx, &lifecycle.Session{ID: sid("a"), EndUser: "u", DeleteAt: t0.Add(9 * time.Hour)}); err != nil {
+		if _, err := x.Put(ctx, &lifecycle.Session{ID: sid("a"), EndUser: "u", DeleteAt: t0.Add(9 * time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 		row, err := x.Get(ctx, "u", sid("a"))
@@ -240,14 +241,14 @@ func runRetentionByAgent(t *testing.T, x lifecycle.Index) {
 		{ID: sid("day1"), Agent: "day"}, {ID: sid("day2"), Agent: "day"}, {ID: sid("proj"), Agent: "project"}, {ID: sid("chat"), Agent: "assistant"},
 	} {
 		s.BusinessLine, s.EndUser, s.CreatedAt, s.LastInputAt = "bl", "u", t0, t0
-		if err := x.Put(ctx, s); err != nil {
+		if _, err := x.Put(ctx, s); err != nil {
 			t.Fatal(err)
 		}
 		if err := x.MarkClosed(ctx, s.EndUser, s.ID, t0.Add(time.Hour)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_ = x.Put(ctx, &lifecycle.Session{ID: sid("open"), BusinessLine: "bl", EndUser: "u", Agent: "day", CreatedAt: t0, LastInputAt: t0})
+	_, _ = x.Put(ctx, &lifecycle.Session{ID: sid("open"), BusinessLine: "bl", EndUser: "u", Agent: "day", CreatedAt: t0, LastInputAt: t0})
 	later := t0.Add(48 * time.Hour)
 	cases := []struct {
 		f            lifecycle.AgentFilter

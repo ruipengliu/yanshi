@@ -105,7 +105,11 @@ func TestShardedRouting(t *testing.T) {
 				if !errors.Is(err, eventlog.ErrConflict) {
 					t.Fatalf("conflict: %v", err)
 				}
-				must(s.Index.Put(ctx, &lifecycle.Session{ID: sid, EndUser: eu, BusinessLine: "bl", CreatedAt: clk.Now(), LastInputAt: clk.Now()}))
+				inserted, err := s.Index.Put(ctx, &lifecycle.Session{ID: sid, EndUser: eu, BusinessLine: "bl", CreatedAt: clk.Now(), LastInputAt: clk.Now()})
+				must(err)
+				if !inserted {
+					t.Fatal("sharded index missed a new binding")
+				}
 				entry, err := s.Index.LookupSession(ctx, sid)
 				must(err)
 				if entry.EndUser != eu {

@@ -22,7 +22,7 @@ func TestStableSessionList(t *testing.T) {
 		{ID: "ses_v1_000_000_foreign", BusinessLine: "other", EndUser: "u2"},
 	} {
 		row.CreatedAt, row.LastInputAt = time.Now(), time.Now()
-		if err := index.Put(ctx, row); err != nil {
+		if _, err := index.Put(ctx, row); err != nil {
 			t.Fatal(err)
 		}
 	}

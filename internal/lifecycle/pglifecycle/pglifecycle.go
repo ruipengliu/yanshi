@@ -23,7 +23,7 @@ type Index struct {
 
 var _ lifecycle.Index = Index{}
 
-func (x Index) Put(ctx context.Context, s *lifecycle.Session) error {
+func (x Index) Put(ctx context.Context, s *lifecycle.Session) (bool, error) {
 	var deadline *time.Time
 	if !s.DeleteAt.IsZero() {
 		deadline = &s.DeleteAt
@@ -32,11 +32,11 @@ func (x Index) Put(ctx context.Context, s *lifecycle.Session) error {
 	if !s.NextDue.IsZero() {
 		nextDue = &s.NextDue
 	}
-	_, err := x.Pool.Exec(ctx, `
+	tag, err := x.Pool.Exec(ctx, `
 		INSERT INTO sessions (session_id, business_line, end_user, agent, created_at, last_input_at, delete_at, next_due, hidden_from_list)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (session_id) DO NOTHING`,
 		s.ID, s.BusinessLine, s.EndUser, s.Agent, s.CreatedAt, s.LastInputAt, deadline, nextDue, s.HiddenFromList)
-	return err
+	return tag.RowsAffected() == 1, err
 }
 
 func (x Index) Touch(ctx context.Context, endUser, id string, at time.Time) error {

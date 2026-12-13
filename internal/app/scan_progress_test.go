@@ -33,7 +33,7 @@ func TestRetentionScanContinuesPastUnfinishedCandidate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Index.Put(ctx, &lifecycle.Session{ID: sid, BusinessLine: "bl", EndUser: eu, LastInputAt: now.Add(-time.Hour)}); err != nil {
+		if _, err := s.Index.Put(ctx, &lifecycle.Session{ID: sid, BusinessLine: "bl", EndUser: eu, LastInputAt: now.Add(-time.Hour)}); err != nil {
 			t.Fatal(err)
 		}
 	}
