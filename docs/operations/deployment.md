@@ -182,7 +182,7 @@ Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，
 
 分片差分：模拟队列只读各库头部候选，按优先级、全局逻辑入队/归还顺序选择，并涵盖 Waking 内部入队。生产仍公平轮转。`CompareShards` 仅在分片差分种子启用：保留全部 Session 日志、状态指纹，出站列表按 Session/seq/信封 ID 规范化，忽略跨库不存在的全局插入顺序；它直接核对各库全部信封，不测试流游标。普通单库种子不启用该选项。差分包括单库内存/双库内存/双库 PG 三方比较，逐库删除不变量，以及 Session 分布、跨片父子与同用户跨片 Session 计数；短 Horizon 另外要求远期停放和提升覆盖。
 
-`make check` 默认包含 3 个双库种子，`make sim` 以 `-sim.shardseeds=100` 增加同量级双库种子。
+`make check` 和 `make sim` 的双库差分种子数分别见 [模拟测试默认值](../../internal/sim/shards_test.go)和 [Makefile](../../Makefile)。
 
 `TestShardOutageHealthySessionContinues` 覆盖分片不可用时的健康 Session；`make failover` 另外验证实际的 TCP 断连、同步备库提升及恢复。角色探针与冷启动由装配测试覆盖。
 
@@ -246,11 +246,11 @@ Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，
 
 PG 建连与初始 Ping 的预算为 1 秒。在线操作保留调用方的更短期限，故障分片在请求入口返回可重试的 503。
 
-### 10.3 双库容量配方与报告
+### 10.3 分片容量配方与报告
 
-`make shard-capacity` / `scripts/shard-capacity.sh` 在独立项目中运行 `TestShardCapacity`。单库与双库都创建新的 database/schema、使用固定 TCP 代理、同样的两个 Worker、同一脚本模型与 FileLedger；双库采用 0–511 / 512–1023 槽位。固定 16 个 EndUser，每人 4 个 Session，每 Session 3 个 Run，每 Run 一次工具调用并消费完成信封，共 64 Session、192 Run。客户端并发固定 1，先后执行两个配置；吞吐的分母含创建、Run 执行与出站消费，p50/p95 是输入提交到读到完成信封的完整延迟，不含建 Session。不设性能阈值，但 Session/信封总数与副作用去重必须正确。
+`make shard-capacity` / `scripts/shard-capacity.sh` 在独立项目中运行 `TestShardCapacity`。单库、双库和八库都创建新的 database/schema、使用固定 TCP 代理、同样的两个 Worker、同一脚本模型与 FileLedger；双库采用 0–511 / 512–1023 槽位。八库加载[示例单元](../../deploy/k8s/overlays/example/shards.json)的槽位表，忽略示例连接地址。固定 16 个 EndUser，每人 4 个 Session，每 Session 3 个 Run，每 Run 一次工具调用并消费完成信封，共 64 Session、192 Run。客户端并发固定 1，先后执行三个配置；吞吐的分母含创建、Run 执行与出站消费，p50/p95 是输入提交到读到完成信封的完整延迟，不含建 Session。不设性能阈值，逐库按 EndUser 核对索引用户数，按 Session 核对会话数和完成信封数，另验证工具副作用去重。
 
-当前两个独立 database 位于隔离的 healthy PG 实例，故没有 CPU/磁盘隔离，不据此宣称双机线性扩容。记录每库 Event、Session、完成信封数、schema 的 `pg_stat_user_tables` 插入/更新/删除增量、10ms 采样的应用池连接峰值及结束时 `pg_stat_activity` 的本库连接数。PG 统计异步发布，结束后等两秒采样，表写次数是观察值。WAL 为同一实例 LSN 增量，包含该实例的其他后台写入。报告同时给出总吞吐和 p50/p95；比较每库行数与写入量是否大致随槽位分摊，不把 16 用户的小样本偏差判为失败。
+所有 database 位于同一隔离的 healthy PG 实例，故没有 CPU/磁盘隔离，不据此宣称双机线性扩容。记录每库 Event、Session、完成信封数、schema 的 `pg_stat_user_tables` 插入/更新/删除增量、10ms 采样的应用池连接峰值及结束时 `pg_stat_activity` 的本库连接数。PG 统计异步发布，结束后等两秒采样，表写次数是观察值。WAL 为同一实例 LSN 增量，包含该实例的其他后台写入。报告同时给出总吞吐和 p50/p95；比较每库行数与写入量是否大致随槽位分摊，不把 16 用户的小样本偏差判为失败。
 
 | Mac mini / 源码摘要 | 配置 | Run/s | p50 / p95 ms | 各库 Session / Event / 写元组（插/改/删）/ 池连接峰值 | 实例 WAL |
 | --- | --- | --- | --- | --- | --- |
@@ -259,11 +259,11 @@ PG 建连与初始 Ping 的预算为 1 秒。在线操作保留调用方的更�
 
 负载按槽位均分（各 8 个 EndUser、32 个 Session），每库写入约为单库的一半；吞吐与延迟基本不变，因为客户端并发为 1 且两个 database 共用一个 PG 实例——这一结果只说明分摊正确，不说明多机扩容能力。
 
-结果文件分别为 `eval-results/failover/capacity-1.json`、`capacity-2.json`。故障隔离使用 §10.2 内核演练的两个独立 PG 实例验证，容量入口不切断同实例中的单 database；不将前者的故障隔离结论当作后者已有独立资源。
+结果文件分别为 `eval-results/failover/capacity-1.json`、`capacity-2.json`、`capacity-8.json`。故障隔离使用 §10.2 内核演练的两个独立 PG 实例验证，容量入口不切断同实例中的单 database；不将前者的故障隔离结论当作后者已有独立资源。
 
 ### 10.4 演练命令
 
-隔离主备切换、双库容量与整片搬迁由 `Makefile` 与 `deploy/failover/README.md` 提供的入口执行：`make failover`、`make shard-capacity`、`make shard-move`、`make failover-down`。不要将演练项目名改成共享的 `yanshi`。
+隔离主备切换、分片容量与整片搬迁由 `Makefile` 与 `deploy/failover/README.md` 提供的入口执行：`make failover`、`make shard-capacity`、`make shard-move`、`make failover-down`。不要将演练项目名改成共享的 `yanshi`。
 
 ### 10.5 整片搬迁（扩容）
 

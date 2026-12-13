@@ -29,7 +29,7 @@ if [[ "${1:-run}" == move ]]; then
     YANSHI_TEST_FAILOVER=1 YANSHI_MOVE_BALLAST_GB="$gb" go test ./internal/deploytest -run '^TestShardMoveKernel$' -count=1 -timeout 60m -v
   done
 elif [[ "${1:-run}" == capacity ]]; then
-  rm -f eval-results/failover/capacity-1.json eval-results/failover/capacity-2.json
+  rm -f eval-results/failover/capacity-{1,2,8}.json
   compose --profile move down -v --remove-orphans
   compose up -d --wait
   YANSHI_TEST_CAPACITY=1 go test ./internal/deploytest -run '^TestShardCapacity$' -count=1 -timeout 20m -v
