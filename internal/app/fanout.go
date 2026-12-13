@@ -31,7 +31,7 @@ type shardResult[T any] struct {
 
 // fanout 保留配置顺序合并结果。模拟不启动 goroutine，也不使用墙钟取消确定性步骤。
 // cursor 只属于本路径、本分片；调用方只能在已消费候选后交回下一位置。
-func fanout[T any](ctx context.Context, r *storeRouter, path string, fn func(context.Context, Stores, string) (T, string, error)) []shardResult[T] {
+func fanout[T any](ctx context.Context, r *storeRouter, path string, fn func(context.Context, *Stores, string) (T, string, error)) []shardResult[T] {
 	r.scanMu.Lock()
 	position := r.positions[path]
 	if position == nil {
@@ -106,8 +106,8 @@ func fanout[T any](ctx context.Context, r *storeRouter, path string, fn func(con
 	return results
 }
 
-func collect[T any](ctx context.Context, r *storeRouter, path string, complete bool, fn func(context.Context, Stores) (T, error)) ([]T, error) {
-	parts := fanout(ctx, r, path, func(ctx context.Context, s Stores, cursor string) (T, string, error) {
+func collect[T any](ctx context.Context, r *storeRouter, path string, complete bool, fn func(context.Context, *Stores) (T, error)) ([]T, error) {
+	parts := fanout(ctx, r, path, func(ctx context.Context, s *Stores, cursor string) (T, string, error) {
 		v, err := fn(ctx, s)
 		return v, cursor, err
 	})
@@ -199,8 +199,8 @@ func independentError(errs []error) error {
 	return errors.Join(remaining...)
 }
 
-func (r *storeRouter) each(ctx context.Context, path string, fn func(context.Context, Stores) error) error {
-	_, err := collect(ctx, r, path, true, func(ctx context.Context, s Stores) (struct{}, error) {
+func (r *storeRouter) each(ctx context.Context, path string, fn func(context.Context, *Stores) error) error {
+	_, err := collect(ctx, r, path, true, func(ctx context.Context, s *Stores) (struct{}, error) {
 		return struct{}{}, fn(ctx, s)
 	})
 	return err

@@ -84,3 +84,34 @@ func TestRoutedOnline(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// 路由内部共享装配结果，调用方后续替换输入或导出的接口字段不能改变路由。
+func TestShardAssemblyIsIndependent(t *testing.T) {
+	l := splitLocator(t)
+	parts := map[int]app.Stores{0: app.MemoryShard(clock.Real{}, l), 1: app.MemoryShard(clock.Real{}, l)}
+	routed, err := app.Sharded(t.Context(), l, parts, app.ShardOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := routed.Shards()
+	for id := range parts {
+		parts[id] = app.Stores{}
+		before[id].Log = nil
+	}
+	after := routed.Shards()
+	if len(after) != 2 || after[0].Log == nil || after[1].Log == nil || after[0].Log == after[1].Log {
+		t.Fatal("分片装配被外部替换或多个分片共享了同一日志")
+	}
+	for i := range after {
+		sid := keysIn(t, l, i, userIn(l, 1-i))
+		if _, err := routed.Log.Append(t.Context(), sid, 0, nil, &v1.Event{}); err != nil {
+			t.Fatal(err)
+		}
+		for j, shard := range after {
+			events, err := shard.Log.Read(t.Context(), sid, 0, 0)
+			if err != nil || (i == j && len(events) != 1) || (i != j && len(events) != 0) {
+				t.Fatalf("分片 %d 的日志落点 %d 条数 %d: %v", i, j, len(events), err)
+			}
+		}
+	}
+}

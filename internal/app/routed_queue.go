@@ -18,7 +18,7 @@ import (
 
 type routedQueue struct {
 	r       *storeRouter
-	get     func(Stores) workqueue.Queue
+	get     func(*Stores) workqueue.Queue
 	sandbox bool
 	timeout time.Duration
 	mu      sync.Mutex
@@ -30,7 +30,7 @@ type routedQueue struct {
 	order    map[string]uint64
 }
 
-func newRoutedQueue(ctx context.Context, r *storeRouter, get func(Stores) workqueue.Queue, sandbox bool, opts ShardOptions) *routedQueue {
+func newRoutedQueue(ctx context.Context, r *storeRouter, get func(*Stores) workqueue.Queue, sandbox bool, opts ShardOptions) *routedQueue {
 	q := &routedQueue{r: r, get: get, sandbox: sandbox, timeout: opts.ClaimTimeout,
 		ready: make(chan struct{}, 1), ordered: opts.DeterministicQueues, order: map[string]uint64{}}
 	for _, id := range r.ids {
@@ -266,7 +266,7 @@ func (q *routedQueue) Contains(ctx context.Context, key string) (bool, error) {
 	return part.(workqueue.Inspector).Contains(ctx, key)
 }
 func (q *routedQueue) Promote(ctx context.Context, before time.Time, limit int) (int, error) {
-	parts, err := collect(ctx, q.r, "Queue.Promote", false, func(ctx context.Context, s Stores) (int, error) {
+	parts, err := collect(ctx, q.r, "Queue.Promote", false, func(ctx context.Context, s *Stores) (int, error) {
 		return q.get(s).(workqueue.Deferrer).Promote(ctx, before, limit)
 	})
 	var count int
@@ -277,7 +277,7 @@ func (q *routedQueue) Promote(ctx context.Context, before time.Time, limit int) 
 }
 
 func (q *routedQueue) Depths(ctx context.Context) ([]workqueue.Depth, error) {
-	parts, err := collect(ctx, q.r, "Queue.Depths", true, func(ctx context.Context, s Stores) ([]workqueue.Depth, error) {
+	parts, err := collect(ctx, q.r, "Queue.Depths", true, func(ctx context.Context, s *Stores) ([]workqueue.Depth, error) {
 		return q.get(s).(workqueue.Stats).Depths(ctx)
 	})
 	if err != nil {

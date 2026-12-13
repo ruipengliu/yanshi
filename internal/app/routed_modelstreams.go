@@ -28,7 +28,7 @@ func (x routedModelStreams) Get(ctx context.Context, key modelstream.Key) (model
 }
 
 func (x routedModelStreams) Due(ctx context.Context, limit int) ([]modelstream.Record, error) {
-	batches, err := collect(ctx, x.r, "model_streams.due", false, func(ctx context.Context, s Stores) ([]modelstream.Record, error) {
+	batches, err := collect(ctx, x.r, "model_streams.due", false, func(ctx context.Context, s *Stores) ([]modelstream.Record, error) {
 		return s.ModelStreams.Due(ctx, limit)
 	})
 	var rows []modelstream.Record

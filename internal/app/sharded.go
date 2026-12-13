@@ -44,7 +44,7 @@ type storeRouter struct {
 	budgetNext    int
 	locator       shard.Locator
 	ids           []int
-	stores        map[int]Stores
+	stores        map[int]*Stores
 	sessionQueue  *routedQueue
 }
 
@@ -55,7 +55,7 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 	if len(ids) == 0 || len(ids) != len(parts) {
 		return Stores{}, fmt.Errorf("app: shard stores do not match locator")
 	}
-	r := &storeRouter{locator: locator, ids: ids, stores: make(map[int]Stores, len(parts)),
+	r := &storeRouter{locator: locator, ids: ids, stores: make(map[int]*Stores, len(parts)),
 		positions: map[string]*scanPosition{}, fanout: opts.Fanout.defaults(), deterministic: opts.DeterministicQueues,
 		available: opts.Available, usageCache: newSpentCache(opts)}
 	for _, id := range ids {
@@ -93,17 +93,18 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 		if binder, ok := s.Outbox.(interface{ BindShard(int) }); ok {
 			binder.BindShard(id)
 		}
-		r.stores[id] = s
+		// 存储装配只复制一次。后续仅在路由器内部共享这份只读的接口集合。
+		r.stores[id] = &s
 	}
 	if opts.ClaimTimeout <= 0 {
 		opts.ClaimTimeout = time.Second
 	}
-	q := newRoutedQueue(ctx, r, func(s Stores) workqueue.Queue { return s.Queue }, false, opts)
+	q := newRoutedQueue(ctx, r, func(s *Stores) workqueue.Queue { return s.Queue }, false, opts)
 	r.sessionQueue = q
 	return Stores{
 		Log: routedLog{r}, Waking: routedWakingWithQueue{r: r, queue: q}, Queue: q,
-		SandboxQueue: newRoutedQueue(ctx, r, func(s Stores) workqueue.Queue { return s.SandboxQueue }, true, opts),
-		JanitorQueue: newRoutedQueue(ctx, r, func(s Stores) workqueue.Queue { return s.JanitorQueue }, false, opts),
+		SandboxQueue: newRoutedQueue(ctx, r, func(s *Stores) workqueue.Queue { return s.SandboxQueue }, true, opts),
+		JanitorQueue: newRoutedQueue(ctx, r, func(s *Stores) workqueue.Queue { return s.JanitorQueue }, false, opts),
 		Outbox:       routedOutbox{r}, Effects: routedEffects{r}, ProposalReceipts: routedProposalReceipts{r},
 		InputAcceptances: routedInputAcceptances{r}, Interactions: routedInteractions{r}, Summaries: routedSummaries{r}, Dir: routedDir{r}, Inbox: routedInbox{r}, Ledger: routedLedger{r},
 		Activity: routedActivity{r}, ArtifactMeta: routedArtifactMeta{r}, Index: routedIndex{r},
@@ -117,10 +118,10 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 	}, nil
 }
 
-func (r *storeRouter) pick(ctx context.Context, kind shard.Kind, key string) (Stores, error) {
+func (r *storeRouter) pick(ctx context.Context, kind shard.Kind, key string) (*Stores, error) {
 	id, err := r.locator.Locate(shard.Target{Kind: kind, Key: key})
 	if err != nil {
-		return Stores{}, err
+		return nil, err
 	}
 	return r.at(ctx, id)
 }
@@ -152,17 +153,17 @@ func (r *storeRouter) executionTx(base *session.Store) service.ExecutionTransact
 	}
 }
 
-func (r *storeRouter) at(ctx context.Context, id int) (Stores, error) {
+func (r *storeRouter) at(ctx context.Context, id int) (*Stores, error) {
 	s, ok := r.stores[id]
 	if !ok {
-		return Stores{}, fmt.Errorf("app: shard %d is not assembled", id)
+		return nil, fmt.Errorf("app: shard %d is not assembled", id)
 	}
 	if err := pg.CheckPool(ctx, s.pgPool); err != nil {
-		return Stores{}, err
+		return nil, err
 	}
 	if r.available != nil {
 		if err := r.available(ctx, id); err != nil {
-			return Stores{}, shardFailure(id, err)
+			return nil, shardFailure(id, err)
 		}
 	}
 	return s, nil
@@ -175,7 +176,7 @@ func (s Stores) Shards() []Stores {
 	}
 	out := make([]Stores, 0, len(s.shards.ids))
 	for _, id := range s.shards.ids {
-		out = append(out, s.shards.stores[id])
+		out = append(out, *s.shards.stores[id])
 	}
 	return out
 }
@@ -193,7 +194,7 @@ func (x routedEffects) ClaimDueReconciles(ctx context.Context, lease time.Durati
 	if limit <= 0 || lease < time.Microsecond {
 		return nil, effect.ErrInvalid
 	}
-	return claimAcrossShards(ctx, x.r, &x.r.effectNext, limit, func(ctx context.Context, s Stores, n int) ([]effect.Effect, error) {
+	return claimAcrossShards(ctx, x.r, &x.r.effectNext, limit, func(ctx context.Context, s *Stores, n int) ([]effect.Effect, error) {
 		return s.Effects.ClaimDueReconciles(ctx, lease, n)
 	})
 }
@@ -202,12 +203,12 @@ func (x routedBudgets) ClaimBudgetChecks(ctx context.Context, now time.Time, lim
 	if limit <= 0 {
 		return nil, usage.ErrBudgetConflict
 	}
-	return claimAcrossShards(ctx, x.r, &x.r.budgetNext, limit, func(ctx context.Context, s Stores, n int) ([]usage.BudgetReservation, error) {
+	return claimAcrossShards(ctx, x.r, &x.r.budgetNext, limit, func(ctx context.Context, s *Stores, n int) ([]usage.BudgetReservation, error) {
 		return s.Budgets.ClaimBudgetChecks(ctx, now, n)
 	})
 }
 
-func claimAcrossShards[T any](ctx context.Context, r *storeRouter, next *int, limit int, claim func(context.Context, Stores, int) ([]T, error)) ([]T, error) {
+func claimAcrossShards[T any](ctx context.Context, r *storeRouter, next *int, limit int, claim func(context.Context, *Stores, int) ([]T, error)) ([]T, error) {
 	r.scanMu.Lock()
 	start := *next
 	*next = (start + 1) % len(r.ids)
