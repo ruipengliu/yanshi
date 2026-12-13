@@ -85,7 +85,27 @@ func TestCheckV2LoopStepKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	logger := slog.New(slog.NewTextHandler(&logs, nil))
+	if err := checkV2LoopStepKeys(agents, loops, keys, "jwt", logger); err == nil {
+		t.Fatal("空密钥环不能签发步令牌")
+	}
+	if err := keys.GenerateKey(auth.PurposeApprovalProof, "biz", "approval"); err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.GenerateKey(auth.PurposeStepToken, "other", "other-step"); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkV2LoopStepKeys(agents, loops, keys, "jwt", logger); err == nil || !strings.Contains(err.Error(), "biz") {
+		t.Fatalf("审批或其他业务线的密钥被视为可用: %v", err)
+	}
+	if err := keys.GenerateKey(auth.PurposeStepToken, "biz", "biz-step"); err != nil {
+		t.Fatal(err)
+	}
 	if err := checkV2LoopStepKeys(agents, loops, keys, "jwt", slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
 		t.Fatalf("expected configured kernel keys to pass: %v", err)
+	}
+	loops = append(loops, extloop.Server{Name: "gov", BusinessLine: "missing", Protocol: extloop.ProtocolV2})
+	if err := checkV2LoopStepKeys(agents, loops, keys, "jwt", logger); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("未检查第二个业务线的步令牌签发能力: %v", err)
 	}
 }

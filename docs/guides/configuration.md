@@ -6,7 +6,7 @@
 
 按 [ADR-0014](../adr/0014-business-line-signed-tokens.md) 为每个部署单元、业务线和用途分别生成独立 Ed25519 密钥。通过本地 Secret 挂载目录，文件名为 `<business_line>@<kid>.pem`，每份文件只放一把密钥。`kid` 在同一密钥环内全局唯一，不含 `@`。原有 `<business_line>.pem` 仍对应 `step-<business_line>` 或 `approval-<business_line>`。身份令牌仍由业务线签发。
 
-- `-kernel-step-keys` 只用于 v2 步令牌，网关和 Worker 均挂载签发目录。原有仅配置步令牌的部署可继续启动，缺少对应业务线审批私钥时不能批准受控效果。
+- `-kernel-step-keys` 只用于 v2 步令牌，网关和 Worker 均挂载签发目录。启用 JWT 时，声明了 `loop.models` 的 v2 循环须在每个登记业务线有可用的步令牌签发私钥，缺少时启动失败。缺少审批私钥时仍可启动，但不能批准受控效果。
 - `-kernel-approval-keys` 用于绑定命令的 `approval_proof`。网关（含合跑的 `-roles all`）挂载 PKCS#8 私钥目录，独立 Worker 在同名参数下挂载对应 PKIX 公钥目录，仅验签。勿向独立 L1 或适配器分发签名私钥。适配器使用网关公布的 JWKS 或受信公钥包。
 - 受信本地能力通过 `ApprovalParams` 指定可公开且必须核对的顶层标量字段，`OptionalApprovalParams` 声明命令中出现就须展示并核对的字段，固定接收方用 `ApprovalRecipient`。有参数的审批缺少字段声明时拒绝，旧待办无法核对时可否决或等待超时。
 

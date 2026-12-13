@@ -205,7 +205,7 @@ func (r *KernelKeyring) sign(scope kernelScope, c jwt.Claims) (string, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	keys := r.buckets[scope]
-	if len(keys) == 0 || keys[0].private == nil {
+	if !hasSigner(keys) {
 		return "", errors.New("auth: no active kernel signing key in scope")
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodEdDSA, c)

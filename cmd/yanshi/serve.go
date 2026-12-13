@@ -420,11 +420,7 @@ func serveWithL1(args []string, runL1 func(context.Context, string, http.Handler
 		return fmt.Errorf("loops: %w", err)
 	}
 	if roles["gateway"] || roles["worker"] {
-		stepKeys := kernelKeys
-		if !kernelKeys.HasStepKeys() {
-			stepKeys = nil
-		}
-		if err := checkV2LoopStepKeys(agents, loopServers, stepKeys, cfg.authMode, logger); err != nil {
+		if err := checkV2LoopStepKeys(agents, loopServers, kernelKeys, cfg.authMode, logger); err != nil {
 			return fmt.Errorf("loops: %w", err)
 		}
 	}
