@@ -121,7 +121,15 @@ func isL1(path string) bool {
 	return inTree(path, "internal/l1", "sdk/go/orchestrator")
 }
 
+func layerPath(pkg string) string {
+	if inTree(pkg, "internal/agent") {
+		return "internal/l1" + strings.TrimPrefix(pkg, "internal/agent")
+	}
+	return pkg
+}
+
 func forbiddenImport(source, target string) string {
+	source, target = layerPath(source), layerPath(target)
 	internal := inTree(source, "internal")
 	// L2 隔离也适用于装配包，重叠的规则只报告一次。
 	if inTree(target, "examples/l2") && (internal || inTree(source, "cmd/yanshi", "sdk")) {

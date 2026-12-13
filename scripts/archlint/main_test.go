@@ -191,3 +191,30 @@ func writeFixture(t *testing.T, root, name, content string) {
 		t.Fatal(err)
 	}
 }
+
+// 在过渡期对每一条现有模块限制比较新旧路径，不能因移动目录改变诊断。
+func TestAgentTransition(t *testing.T) {
+	for _, pair := range [][2]string{
+		{"internal/runtime", "internal/l1/stdloop"},
+		{"internal/policy", "internal/l1/card"},
+		{"internal/service", "internal/l1/agentdef"},
+		{"internal/l1/stdloop", "internal/pg"},
+		{"internal/l1/stdloop", "internal/adapter/http"},
+		{"internal/l1/memory", "internal/runtime"},
+		{"internal/l1/card", "internal/auth"},
+		{"internal/l1/oneshot", "internal/auth"},
+		{"internal/l1/callhistory", "internal/service"},
+		{"internal/app", "internal/l1/release"},
+		{"internal/l1/stdloop", "internal/l1/card"},
+		{"internal/runtime", "internal/agentview"},
+	} {
+		want := forbiddenImport(pair[0], pair[1])
+		for _, source := range []string{pair[0], strings.Replace(pair[0], "internal/l1", "internal/agent", 1)} {
+			for _, target := range []string{pair[1], strings.Replace(pair[1], "internal/l1", "internal/agent", 1)} {
+				if got := forbiddenImport(source, target); got != want {
+					t.Errorf("%s -> %s: %q, want %q", source, target, got, want)
+				}
+			}
+		}
+	}
+}
