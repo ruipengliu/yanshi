@@ -300,7 +300,11 @@ func (h *Hub) commitResult(ctx context.Context, nodeID string, inv *v1.Invoke, r
 		defer span.End(tracing.Error)
 	}
 	var err error
-	if h.Results != nil {
+	if writer, ok := h.Results.(interface {
+		NodeReceipt(context.Context, string, string, *v1.InvokeResult) error
+	}); ok {
+		err = writer.NodeReceipt(ctx, inv.GetSessionId(), inv.GetRunId(), res)
+	} else if h.Results != nil {
 		err = h.Results.NodeResult(ctx, inv.GetSessionId(), inv.GetRunId(), inv.GetCallId(), res.GetContent(), res.GetIsError())
 	} else {
 		var st *session.State

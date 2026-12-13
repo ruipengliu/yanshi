@@ -46,6 +46,12 @@ func (s *Service) backgroundInput(st *session.State, r *v1.BackgroundResult) (ev
 // "Worker 转入后台"与"设备结果到达"的竞争由乐观并发解决：冲突后重新决定，结果总落在其中一处，且只落一次。
 // Session 已删除时返回 session.ErrGone。
 func (s *Service) NodeResult(ctx context.Context, sessionID, runID, callID string, content []*v1.ContentBlock, isErr bool) error {
+	return s.NodeReceipt(ctx, sessionID, runID, &v1.InvokeResult{CallId: callID, Content: content, IsError: isErr})
+}
+
+// NodeReceipt 保留可选结果字段的存在性，在线和补传使用同一套证据判定。
+func (s *Service) NodeReceipt(ctx context.Context, sessionID, runID string, res *v1.InvokeResult) error {
+	callID, content, isErr := res.GetCallId(), res.GetContent(), res.GetIsError()
 	if err := rejectPlatformOnly(content); err != nil {
 		return err
 	}
@@ -63,7 +69,7 @@ func (s *Service) NodeResult(ctx context.Context, sessionID, runID, callID strin
 			}
 			return err
 		}
-		return s.recordNodeEffectResult(ctx, row, row.Recipient, content, isErr)
+		return s.recordNodeEffectResult(ctx, row, row.Recipient, res)
 	}
 	return s.routedResult(ctx, sessionID, runID, callID, content, isErr, nil, true, nil)
 }

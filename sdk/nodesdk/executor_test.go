@@ -63,7 +63,7 @@ func TestCrashMidExecution(t *testing.T) {
 				Capability{Spec: &v1.CapabilitySpec{Name: "read", Idempotent: true}, Handler: h},
 			)
 			r, _ := e.Execute(context.Background(), &v1.Invoke{CallId: "c1", Capability: "send"})
-			if !r.GetIsError() || !strings.HasPrefix(resultText(r), "outcome unknown") || n != 0 {
+			if r.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || !r.GetIsError() || !strings.HasPrefix(resultText(r), "outcome unknown") || n != 0 {
 				t.Fatalf("non-idempotent retry: %v executed=%d", r, n)
 			}
 			r, _ = e.Execute(context.Background(), &v1.Invoke{CallId: "c2", Capability: "read"})

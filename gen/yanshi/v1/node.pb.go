@@ -1071,12 +1071,14 @@ func (x *Cancel) GetCallId() string {
 }
 
 type InvokeResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	CallId        string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
-	Content       []*ContentBlock        `protobuf:"bytes,2,rep,name=content,proto3" json:"content,omitempty"`
-	IsError       bool                   `protobuf:"varint,3,opt,name=is_error,json=isError,proto3" json:"is_error,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state   protoimpl.MessageState `protogen:"open.v1"`
+	CallId  string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
+	Content []*ContentBlock        `protobuf:"bytes,2,rep,name=content,proto3" json:"content,omitempty"`
+	IsError bool                   `protobuf:"varint,3,opt,name=is_error,json=isError,proto3" json:"is_error,omitempty"`
+	// 缺省表示旧端。未知枚举或与 is_error 矛盾时按结果未知处理。
+	OutcomeKnowledge *OutcomeKnowledge `protobuf:"varint,4,opt,name=outcome_knowledge,json=outcomeKnowledge,proto3,enum=yanshi.v1.OutcomeKnowledge,oneof" json:"outcome_knowledge,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *InvokeResult) Reset() {
@@ -1128,6 +1130,13 @@ func (x *InvokeResult) GetIsError() bool {
 		return x.IsError
 	}
 	return false
+}
+
+func (x *InvokeResult) GetOutcomeKnowledge() OutcomeKnowledge {
+	if x != nil && x.OutcomeKnowledge != nil {
+		return *x.OutcomeKnowledge
+	}
+	return OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED
 }
 
 // ResultAck 表示结果已持久化，Node 可不再重发。
@@ -3561,11 +3570,13 @@ const file_yanshi_v1_node_proto_rawDesc = "" +
 	"\x0earguments_json\x18\x05 \x01(\tR\rargumentsJson\x126\n" +
 	"\bdeadline\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"!\n" +
 	"\x06Cancel\x12\x17\n" +
-	"\acall_id\x18\x01 \x01(\tR\x06callId\"u\n" +
+	"\acall_id\x18\x01 \x01(\tR\x06callId\"\xda\x01\n" +
 	"\fInvokeResult\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x121\n" +
 	"\acontent\x18\x02 \x03(\v2\x17.yanshi.v1.ContentBlockR\acontent\x12\x19\n" +
-	"\bis_error\x18\x03 \x01(\bR\aisError\"$\n" +
+	"\bis_error\x18\x03 \x01(\bR\aisError\x12M\n" +
+	"\x11outcome_knowledge\x18\x04 \x01(\x0e2\x1b.yanshi.v1.OutcomeKnowledgeH\x00R\x10outcomeKnowledge\x88\x01\x01B\x14\n" +
+	"\x12_outcome_knowledge\"$\n" +
 	"\tResultAck\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\"N\n" +
 	"\rCapabilitySet\x12=\n" +
@@ -3841,8 +3852,9 @@ var file_yanshi_v1_node_proto_goTypes = []any{
 	(*Event)(nil),                 // 43: yanshi.v1.Event
 	(*timestamppb.Timestamp)(nil), // 44: google.protobuf.Timestamp
 	(*ContentBlock)(nil),          // 45: yanshi.v1.ContentBlock
-	(*CallEnded)(nil),             // 46: yanshi.v1.CallEnded
-	(*StreamSequenceRange)(nil),   // 47: yanshi.v1.StreamSequenceRange
+	(OutcomeKnowledge)(0),         // 46: yanshi.v1.OutcomeKnowledge
+	(*CallEnded)(nil),             // 47: yanshi.v1.CallEnded
+	(*StreamSequenceRange)(nil),   // 48: yanshi.v1.StreamSequenceRange
 }
 var file_yanshi_v1_node_proto_depIdxs = []int32{
 	0,  // 0: yanshi.v1.CapabilitySpec.risk:type_name -> yanshi.v1.Risk
@@ -3872,36 +3884,37 @@ var file_yanshi_v1_node_proto_depIdxs = []int32{
 	5,  // 24: yanshi.v1.Welcome.stream_features:type_name -> yanshi.v1.StreamFeatures
 	44, // 25: yanshi.v1.Invoke.deadline:type_name -> google.protobuf.Timestamp
 	45, // 26: yanshi.v1.InvokeResult.content:type_name -> yanshi.v1.ContentBlock
-	2,  // 27: yanshi.v1.CapabilitySet.capabilities:type_name -> yanshi.v1.CapabilitySpec
-	18, // 28: yanshi.v1.ClientRequest.create_session:type_name -> yanshi.v1.CreateSession
-	19, // 29: yanshi.v1.ClientRequest.submit:type_name -> yanshi.v1.SubmitInput
-	20, // 30: yanshi.v1.ClientRequest.interrupt:type_name -> yanshi.v1.InterruptRun
-	21, // 31: yanshi.v1.ClientRequest.decide:type_name -> yanshi.v1.DecideApproval
-	22, // 32: yanshi.v1.ClientRequest.close:type_name -> yanshi.v1.CloseSession
-	23, // 33: yanshi.v1.ClientRequest.answer:type_name -> yanshi.v1.AnswerQuestion
-	24, // 34: yanshi.v1.ClientRequest.cancel_background:type_name -> yanshi.v1.CancelBackground
-	45, // 35: yanshi.v1.SubmitInput.input:type_name -> yanshi.v1.ContentBlock
-	42, // 36: yanshi.v1.AnswerQuestion.values:type_name -> yanshi.v1.AnswerQuestion.ValuesEntry
-	26, // 37: yanshi.v1.ClientResponse.error:type_name -> yanshi.v1.ClientError
-	44, // 38: yanshi.v1.ClientError.retry_at:type_name -> google.protobuf.Timestamp
-	29, // 39: yanshi.v1.Presence.viewers:type_name -> yanshi.v1.Viewer
-	5,  // 40: yanshi.v1.CallStart.player_features:type_name -> yanshi.v1.StreamFeatures
-	1,  // 41: yanshi.v1.CallControl.action:type_name -> yanshi.v1.CallAction
-	34, // 42: yanshi.v1.CallEvent.ready:type_name -> yanshi.v1.CallReady
-	35, // 43: yanshi.v1.CallEvent.audio:type_name -> yanshi.v1.CallOutputAudio
-	36, // 44: yanshi.v1.CallEvent.speech:type_name -> yanshi.v1.CallSpeech
-	37, // 45: yanshi.v1.CallEvent.text:type_name -> yanshi.v1.CallText
-	38, // 46: yanshi.v1.CallEvent.response_done:type_name -> yanshi.v1.CallResponseDone
-	41, // 47: yanshi.v1.CallEvent.task:type_name -> yanshi.v1.CallTask
-	46, // 48: yanshi.v1.CallEvent.ended:type_name -> yanshi.v1.CallEnded
-	26, // 49: yanshi.v1.CallEvent.error:type_name -> yanshi.v1.ClientError
-	5,  // 50: yanshi.v1.CallReady.effective_features:type_name -> yanshi.v1.StreamFeatures
-	47, // 51: yanshi.v1.PlaybackAck.missing_chunks:type_name -> yanshi.v1.StreamSequenceRange
-	52, // [52:52] is the sub-list for method output_type
-	52, // [52:52] is the sub-list for method input_type
-	52, // [52:52] is the sub-list for extension type_name
-	52, // [52:52] is the sub-list for extension extendee
-	0,  // [0:52] is the sub-list for field type_name
+	46, // 27: yanshi.v1.InvokeResult.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
+	2,  // 28: yanshi.v1.CapabilitySet.capabilities:type_name -> yanshi.v1.CapabilitySpec
+	18, // 29: yanshi.v1.ClientRequest.create_session:type_name -> yanshi.v1.CreateSession
+	19, // 30: yanshi.v1.ClientRequest.submit:type_name -> yanshi.v1.SubmitInput
+	20, // 31: yanshi.v1.ClientRequest.interrupt:type_name -> yanshi.v1.InterruptRun
+	21, // 32: yanshi.v1.ClientRequest.decide:type_name -> yanshi.v1.DecideApproval
+	22, // 33: yanshi.v1.ClientRequest.close:type_name -> yanshi.v1.CloseSession
+	23, // 34: yanshi.v1.ClientRequest.answer:type_name -> yanshi.v1.AnswerQuestion
+	24, // 35: yanshi.v1.ClientRequest.cancel_background:type_name -> yanshi.v1.CancelBackground
+	45, // 36: yanshi.v1.SubmitInput.input:type_name -> yanshi.v1.ContentBlock
+	42, // 37: yanshi.v1.AnswerQuestion.values:type_name -> yanshi.v1.AnswerQuestion.ValuesEntry
+	26, // 38: yanshi.v1.ClientResponse.error:type_name -> yanshi.v1.ClientError
+	44, // 39: yanshi.v1.ClientError.retry_at:type_name -> google.protobuf.Timestamp
+	29, // 40: yanshi.v1.Presence.viewers:type_name -> yanshi.v1.Viewer
+	5,  // 41: yanshi.v1.CallStart.player_features:type_name -> yanshi.v1.StreamFeatures
+	1,  // 42: yanshi.v1.CallControl.action:type_name -> yanshi.v1.CallAction
+	34, // 43: yanshi.v1.CallEvent.ready:type_name -> yanshi.v1.CallReady
+	35, // 44: yanshi.v1.CallEvent.audio:type_name -> yanshi.v1.CallOutputAudio
+	36, // 45: yanshi.v1.CallEvent.speech:type_name -> yanshi.v1.CallSpeech
+	37, // 46: yanshi.v1.CallEvent.text:type_name -> yanshi.v1.CallText
+	38, // 47: yanshi.v1.CallEvent.response_done:type_name -> yanshi.v1.CallResponseDone
+	41, // 48: yanshi.v1.CallEvent.task:type_name -> yanshi.v1.CallTask
+	47, // 49: yanshi.v1.CallEvent.ended:type_name -> yanshi.v1.CallEnded
+	26, // 50: yanshi.v1.CallEvent.error:type_name -> yanshi.v1.ClientError
+	5,  // 51: yanshi.v1.CallReady.effective_features:type_name -> yanshi.v1.StreamFeatures
+	48, // 52: yanshi.v1.PlaybackAck.missing_chunks:type_name -> yanshi.v1.StreamSequenceRange
+	53, // [53:53] is the sub-list for method output_type
+	53, // [53:53] is the sub-list for method input_type
+	53, // [53:53] is the sub-list for extension type_name
+	53, // [53:53] is the sub-list for extension extendee
+	0,  // [0:53] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v1_node_proto_init() }
@@ -3935,6 +3948,7 @@ func file_yanshi_v1_node_proto_init() {
 		(*GatewayMessage_CallEvent)(nil),
 		(*GatewayMessage_StreamCancelled)(nil),
 	}
+	file_yanshi_v1_node_proto_msgTypes[8].OneofWrappers = []any{}
 	file_yanshi_v1_node_proto_msgTypes[15].OneofWrappers = []any{
 		(*ClientRequest_CreateSession)(nil),
 		(*ClientRequest_Submit)(nil),

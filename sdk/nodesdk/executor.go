@@ -110,7 +110,7 @@ func (e *Executor) Specs() []*v1.CapabilitySpec {
 }
 
 func errorResult(callID, msg string) *v1.InvokeResult {
-	return &v1.InvokeResult{CallId: callID, IsError: true,
+	return &v1.InvokeResult{CallId: callID, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED.Enum(), IsError: true,
 		Content: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: msg}}}}}
 }
 
@@ -156,7 +156,7 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 		if err := e.ledger.Forget(args.SessionID); err != nil {
 			return nil, err
 		}
-		return &v1.InvokeResult{CallId: id, Content: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "forgotten"}}}}}, nil
+		return &v1.InvokeResult{CallId: id, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "forgotten"}}}}}, nil
 	}
 	rec, err := e.ledger.Get(id)
 	if err != nil {
@@ -182,6 +182,7 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 		res = errorResult(id, fmt.Sprintf("capability %q is not provided by this node", inv.GetCapability()))
 	case rec.State == StateStarted && !c.Spec.GetIdempotent():
 		res = errorResult(id, "outcome unknown: the app stopped while executing this call; it was not retried")
+		res.OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
 	default:
 		if err := e.ledger.Put(id, &Record{State: StateStarted, SessionID: sid, UpdatedAt: e.now()}); err != nil {
 			return nil, err
@@ -194,7 +195,7 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 			}
 			res = errorResult(id, err.Error())
 		} else {
-			res = &v1.InvokeResult{CallId: id, Content: validUTF8(content)}
+			res = &v1.InvokeResult{CallId: id, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: validUTF8(content)}
 		}
 	}
 	if err := e.ledger.Put(id, &Record{State: StateDone, Result: proto.CloneOf(res), SessionID: sid, UpdatedAt: e.now()}); err != nil {

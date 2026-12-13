@@ -970,6 +970,16 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 			t.Fatalf("expected late Hub.Result to settle effect Succeeded, row=%+v calls=%d", row, execCalls)
 		}
 
+		// 相同决定重传不改变知识，矛盾终态送人工核查。
+		executionMust(t, core.Hub.Result(t.Context(), "local", "phone-1", res))
+		res.IsError = true
+		res.OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED.Enum()
+		executionMust(t, core.Hub.Result(t.Context(), "local", "phone-1", res))
+		row, err = stores.Effects.Get(t.Context(), row.Key)
+		executionMust(t, err)
+		if row.OutcomeKnowledge != effect.ConflictedReview {
+			t.Fatal("contradictory device evidence was lost")
+		}
 		// 若会话已标记删除墓碑，LateNodeResult 必须被安全丢弃而不返回瞬时错误。
 		executionMust(t, core.Service.Delete(t.Context(), sid, lifecycle.ReasonErasure, "del-late"))
 		executionMust(t, core.Hub.Result(t.Context(), "local", "phone-1", res))

@@ -411,17 +411,36 @@ func (s *Service) LateNodeResult(ctx context.Context, endUser, nodeID string, re
 	if row.Recipient != nodeID || row.AdapterID != effect.NodeAdapterID {
 		return session.ErrInvalid
 	}
-	return s.recordNodeEffectResult(ctx, row, nodeID, res.GetContent(), res.GetIsError())
+	return s.recordNodeEffectResult(ctx, row, nodeID, res)
 }
 
-func (s *Service) recordNodeEffectResult(ctx context.Context, row effect.Effect, nodeID string, content []*v1.ContentBlock, isErr bool) error {
-	outcome := effect.Succeeded
-	if isErr {
-		outcome = effect.FailedConfirmed
-		if len(content) > 0 && strings.HasPrefix(content[0].GetText().GetText(), "outcome unknown:") {
-			outcome = effect.Unknown
+func nodeOutcome(res *v1.InvokeResult) effect.OutcomeKnowledge {
+	// 旧端错误可能表示执行中断，缺乏确认失败的证据。保留有正文的旧成功回执。
+	if res.OutcomeKnowledge == nil {
+		if !res.IsError && len(res.Content) > 0 {
+			return effect.Succeeded
+		}
+		return effect.Unknown
+	}
+	switch res.GetOutcomeKnowledge() {
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+		if !res.IsError {
+			return effect.Succeeded
+		}
+	case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+		if res.IsError {
+			return effect.FailedConfirmed
 		}
 	}
+	return effect.Unknown
+}
+
+func (s *Service) recordNodeEffectResult(ctx context.Context, row effect.Effect, nodeID string, res *v1.InvokeResult) error {
+	outcome := nodeOutcome(res)
+	if row.OutcomeKnowledge == outcome || row.OutcomeKnowledge == effect.ConflictedReview {
+		return nil
+	}
+	content, isErr := res.Content, outcome != effect.Succeeded
 	ref, sha, mediaType, artErr := s.StoreEffectResultArtifact(ctx, row.SessionID, row.EffectID, row.DeliveryNo, &v1.EffectResultBody{
 		Content: content,
 		IsError: isErr,
@@ -438,7 +457,7 @@ func (s *Service) recordNodeEffectResult(ctx context.Context, row effect.Effect,
 		Recipient:         row.Recipient,
 		ParamsSHA256:      row.ParamsSHA256,
 		DispatchEpoch:     row.DispatchEpoch,
-		ReceiverReceiptID: "node:" + nodeID + ":" + row.EffectID,
+		ReceiverReceiptID: "node:" + nodeID + ":" + row.EffectID + ":" + string(outcome),
 		Outcome:           outcome,
 		EvidenceRef:       ref,
 		EvidenceSHA256:    sha,

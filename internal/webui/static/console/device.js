@@ -908,7 +908,7 @@ export class SimDevice {
         // 上次执行中"崩溃"：结果未知。
         const cap = this.capabilityByName(e.capability);
         if (cap?.idempotent) this.execute(e, cap, true);
-        else this.finish(e, "outcome unknown: the device stopped while executing this call", true);
+        else this.finish(e, "outcome unknown: the device stopped while executing this call", true, [], "OUTCOME_KNOWLEDGE_UNKNOWN");
         break;
       }
       default:
@@ -965,19 +965,20 @@ export class SimDevice {
   }
 
   /** 完成一次调用（manual 模式下由界面调用）。blocks 是文本之外的内容块（如工件）。 */
-  finish(e, text, isError, blocks = []) {
+  finish(e, text, isError, blocks = [], outcome) {
     if (typeof e === "string") e = this.ledger.get(e);
     if (!e || e.state === "done") return;
     e.state = "done";
     e.result = text;
     e.blocks = blocks;
     e.isError = isError;
+    e.outcome = outcome ?? (isError ? "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED" : "OUTCOME_KNOWLEDGE_SUCCEEDED");
     this.sendResult(e);
     this.emit({ type: "ledger", entry: e });
   }
 
   sendResult(e) {
-    this.send({ result: { call_id: e.callId, content: [{ text: { text: e.result } }, ...(e.blocks ?? [])], is_error: e.isError } });
+    this.send({ result: { call_id: e.callId, content: [{ text: { text: e.result } }, ...(e.blocks ?? [])], is_error: e.isError, outcome_knowledge: e.outcome } });
   }
 
   crashExecutions() {

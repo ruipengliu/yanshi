@@ -131,6 +131,8 @@ message InvokeResult {
   string call_id = 1;
   repeated ContentBlock content = 2;
   bool is_error = 3;
+  // 缺省表示旧端。未知枚举或与 is_error 矛盾时按结果未知处理。
+  optional OutcomeKnowledge outcome_knowledge = 4;
 }
 
 // ResultAck 表示结果已持久化，Node 可不再重发。
