@@ -83,12 +83,30 @@ worker        worker-bg     sandbox-ctl        janitor
 
 ## 6. 部署入口与验收
 
+Kubernetes 基础清单启用 `serve -production`。单进程生产部署也应显式开启。启动前按[参数检查](../../cmd/yanshi/serve_config.go)核对 JWT、独立迁移的 PostgreSQL、S3、真实 HTTP 审核和沙箱隔离。非回环 peer 还须配置同一单元共享的 `YANSHI_PEER_TOKEN`。独立 L1 和纯 A2A 适配器无需内核存储配置。调试、故障注入和压测专用开关仅用于开发环境。
+
+示例 overlay 的地址、密钥与业务线公钥需替换。基础清单的 S3 使用 HTTPS，审核地址由 `YANSHI_MODERATION_URL` 注入。配置检查无法证明外部服务可用。发布前应在预发布环境验证工件往返、审核允许与拒绝，并确认审核超时时请求被拒绝。
+
 | 改动 | 说明 | 验收 |
 |---|---|---|
 | 角色开关 | `serve -roles gateway,worker,sandbox,janitor` 是角色子集示例。省略参数默认全部；没有 gateway 的进程不监听 `-addr`，存活与就绪检查在 `-peer-addr` 上；没有 worker 时 Worker 数为 0；没有 sandbox 时沙箱工具照常登记、调用由其他进程的控制器执行。存储由装配包 `internal/app` 构造，核心对象图由 `app.NewCore` 构造：serve、模拟测试、评测与 e2e 测试共用同一张图，serve 只决定每个角色起多少个 Worker、控制器与 Janitor | 任一角色组合都能启动；全部角色等价于原来的 serve；已验证"只有 gateway"与"只有 worker、janitor"的两个进程共用 PostgreSQL 完成 Run |
 | 两个 DSN | `-pg-dsn` 可经 PgBouncer 事务池；`-pg-listen-dsn`（`YANSHI_PG_LISTEN_DSN`）直连，用于 `LISTEN` 与迁移锁（`pg.OpenDirect`，小连接池）；为空时共用 `-pg-dsn` | 经事务池的部署中通知正常送达；故障切换后 LISTEN 在约定 RTO 内恢复（心跳 10 秒、超时 10 秒后重建，见 [容量压测](benchmarks.md)） |
 | 就绪探针 | `/healthz` 报告进程存活；`/readyz` 按存储模式与进程角色检查数据库、通知连接及迁移，规则见 §8 | 滚动发布时流量发往就绪副本 |
 | 部署清单 | Kustomize：`deploy/k8s/base`（网关、Worker、沙箱控制器、Janitor、migrate Job、网关的 Service 与 PDB、网络策略、各角色共用的探针与配置挂载），`deploy/k8s/overlays/example`（以仓库中的开发配置生成 ConfigMap，密钥为占位值）；沙箱另有集群级的 `deploy/k8s/cluster`（RuntimeClass）与每单元的 `deploy/k8s/sandbox`（沙箱命名空间、deny-all、控制器的 Role），单独应用（单元 overlay 的 namespace 会覆盖其中的命名空间）；镜像 `deploy/Dockerfile`。交互池与后台池是两个 Deployment（`-worker-pool interactive` 与 `any`） | 清单可审查（`kubectl kustomize --load-restrictor LoadRestrictionsNone deploy/k8s/overlays/example`）；在目标环境验证无外网部署，独立 adapter 或 L1 需另配工作负载 |
+
+### 6.1 监控与告警验收
+
+1. 在仓库根目录用 `make check-observability` 校验真实指标、查询和故障样例。需 jq 和 Docker，离线可设 `PROMTOOL` 指向本机 promtool 3.5.0 的绝对路径。
+2. 本机以 `serve -peer-addr 127.0.0.1:7070` 固定内部端口，用 [Prometheus 配置](../../deploy/observability/prometheus.yaml) 采集。生产把[告警规则](../../deploy/observability/rules.yaml)加入规则目录，每个副本单独抓取内部 `peer` 端口的 `/metrics`，设置 `job="yanshi"`、稳定的单元名 `cell` 和角色 `role`（对应 Pod 的 `app.kubernetes.io/component`）。不要经负载均衡抓取或向公网开放该端口。
+3. 在 Grafana 导入[运行时看板](../../deploy/observability/dashboard.json)，选择数据源及单元。对照编排系统核实所有角色的健康副本数，在预发布向已有会话提交一次输入，确认状态码和用时有样本。将 `critical` 接入值班渠道、`warning` 接入工单，演练停采和恢复并确认通知送达。
+
+输入受理可用性的建议起点是滚动 30 天 99.9%，按单元用 `POST /v1/sessions/{id}/inputs` 的 2xx 除以 2xx 与 5xx 之和。429 及其他 4xx 单列，503 计作失败。此口径不覆盖到达网关之前的失败或 Run 最终效果，须另配外部探测。无请求不出可用率，采集不足 30 天时仅展示已有样本；核算前检查留存与采集中断。阈值需按目标环境的流量和服务承诺校准。
+
+| 信号 | 首先排查 |
+|---|---|
+| 5 分钟和 1 小时错误率同时超过 1.44% 或 0.6% | 对照状态码、发布、分片就绪与连接池。快速告警要求 5 分钟估算至少 100 次请求且持续 2 分钟，慢速要求每小时至少 20 次且持续 30 分钟。低流量单元用外部探测补足 |
+| 交互排队、对账积压、结果未知 | 核对业务线与 Worker 覆盖、模型准入和下游回执。共享账本多副本取最大值。未知结果先查接收方证据，禁止盲目重投 |
+| 仍使用模拟审核、采集标签或目标缺失 | 暂停放量，核对审核配置、服务发现及网络策略。规则可发现最近一小时内消失的角色，长期缺失及从未启动的角色须对照期望副本数 |
 
 ## 7. 容量与扩缩
 
@@ -164,7 +182,7 @@ Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，
 
 分片差分：模拟队列只读各库头部候选，按优先级、全局逻辑入队/归还顺序选择，并涵盖 Waking 内部入队。生产仍公平轮转。`CompareShards` 仅在分片差分种子启用：保留全部 Session 日志、状态指纹，出站列表按 Session/seq/信封 ID 规范化，忽略跨库不存在的全局插入顺序；它直接核对各库全部信封，不测试流游标。普通单库种子不启用该选项。差分包括单库内存/双库内存/双库 PG 三方比较，逐库删除不变量，以及 Session 分布、跨片父子与同用户跨片 Session 计数；短 Horizon 另外要求远期停放和提升覆盖。
 
-`make check` 默认包含 3 个双库种子，`make sim` 以 `-sim.shardseeds=100` 增加同量级双库种子。
+`make check` 和 `make sim` 的双库差分种子数分别见 [模拟测试默认值](../../internal/sim/shards_test.go)和 [Makefile](../../Makefile)。
 
 `TestShardOutageHealthySessionContinues` 覆盖分片不可用时的健康 Session；`make failover` 另外验证实际的 TCP 断连、同步备库提升及恢复。角色探针与冷启动由装配测试覆盖。
 
@@ -228,11 +246,11 @@ Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，
 
 PG 建连与初始 Ping 的预算为 1 秒。在线操作保留调用方的更短期限，故障分片在请求入口返回可重试的 503。
 
-### 10.3 双库容量配方与报告
+### 10.3 分片容量配方与报告
 
-`make shard-capacity` / `scripts/shard-capacity.sh` 在独立项目中运行 `TestShardCapacity`。单库与双库都创建新的 database/schema、使用固定 TCP 代理、同样的两个 Worker、同一脚本模型与 FileLedger；双库采用 0–511 / 512–1023 槽位。固定 16 个 EndUser，每人 4 个 Session，每 Session 3 个 Run，每 Run 一次工具调用并消费完成信封，共 64 Session、192 Run。客户端并发固定 1，先后执行两个配置；吞吐的分母含创建、Run 执行与出站消费，p50/p95 是输入提交到读到完成信封的完整延迟，不含建 Session。不设性能阈值，但 Session/信封总数与副作用去重必须正确。
+`make shard-capacity` / `scripts/shard-capacity.sh` 在独立项目中运行 `TestShardCapacity`。单库、双库和八库都创建新的 database/schema、使用固定 TCP 代理、同样的两个 Worker、同一脚本模型与 FileLedger；双库采用 0–511 / 512–1023 槽位。八库加载[示例单元](../../deploy/k8s/overlays/example/shards.json)的槽位表，忽略示例连接地址。固定 16 个 EndUser，每人 4 个 Session，每 Session 3 个 Run，每 Run 一次工具调用并消费完成信封，共 64 Session、192 Run。客户端并发固定 1，先后执行三个配置；吞吐的分母含创建、Run 执行与出站消费，p50/p95 是输入提交到读到完成信封的完整延迟，不含建 Session。不设性能阈值，逐库按 EndUser 核对索引用户数，按 Session 核对会话数和完成信封数，另验证工具副作用去重。
 
-当前两个独立 database 位于隔离的 healthy PG 实例，故没有 CPU/磁盘隔离，不据此宣称双机线性扩容。记录每库 Event、Session、完成信封数、schema 的 `pg_stat_user_tables` 插入/更新/删除增量、10ms 采样的应用池连接峰值及结束时 `pg_stat_activity` 的本库连接数。PG 统计异步发布，结束后等两秒采样，表写次数是观察值。WAL 为同一实例 LSN 增量，包含该实例的其他后台写入。报告同时给出总吞吐和 p50/p95；比较每库行数与写入量是否大致随槽位分摊，不把 16 用户的小样本偏差判为失败。
+所有 database 位于同一隔离的 healthy PG 实例，故没有 CPU/磁盘隔离，不据此宣称双机线性扩容。记录每库 Event、Session、完成信封数、schema 的 `pg_stat_user_tables` 插入/更新/删除增量、10ms 采样的应用池连接峰值及结束时 `pg_stat_activity` 的本库连接数。PG 统计异步发布，结束后等两秒采样，表写次数是观察值。WAL 为同一实例 LSN 增量，包含该实例的其他后台写入。报告同时给出总吞吐和 p50/p95；比较每库行数与写入量是否大致随槽位分摊，不把 16 用户的小样本偏差判为失败。
 
 | Mac mini / 源码摘要 | 配置 | Run/s | p50 / p95 ms | 各库 Session / Event / 写元组（插/改/删）/ 池连接峰值 | 实例 WAL |
 | --- | --- | --- | --- | --- | --- |
@@ -241,11 +259,11 @@ PG 建连与初始 Ping 的预算为 1 秒。在线操作保留调用方的更�
 
 负载按槽位均分（各 8 个 EndUser、32 个 Session），每库写入约为单库的一半；吞吐与延迟基本不变，因为客户端并发为 1 且两个 database 共用一个 PG 实例——这一结果只说明分摊正确，不说明多机扩容能力。
 
-结果文件分别为 `eval-results/failover/capacity-1.json`、`capacity-2.json`。故障隔离使用 §10.2 内核演练的两个独立 PG 实例验证，容量入口不切断同实例中的单 database；不将前者的故障隔离结论当作后者已有独立资源。
+结果文件分别为 `eval-results/failover/capacity-1.json`、`capacity-2.json`、`capacity-8.json`。故障隔离使用 §10.2 内核演练的两个独立 PG 实例验证，容量入口不切断同实例中的单 database；不将前者的故障隔离结论当作后者已有独立资源。
 
 ### 10.4 演练命令
 
-隔离主备切换、双库容量与整片搬迁由 `Makefile` 与 `deploy/failover/README.md` 提供的入口执行：`make failover`、`make shard-capacity`、`make shard-move`、`make failover-down`。不要将演练项目名改成共享的 `yanshi`。
+隔离主备切换、分片容量与整片搬迁由 `Makefile` 与 `deploy/failover/README.md` 提供的入口执行：`make failover`、`make shard-capacity`、`make shard-move`、`make failover-down`。不要将演练项目名改成共享的 `yanshi`。
 
 ### 10.5 整片搬迁（扩容）
 

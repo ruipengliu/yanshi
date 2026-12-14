@@ -46,6 +46,8 @@ message DecideRequest {
   repeated string active_data_labels = 16;
   map<string, string> optional_meta = 17;
   repeated EffectResultView effect_results = 18;
+  // 与 new_facts 各自按原序排列，无重叠地覆盖 (consumed_seq, facts_through]。
+  repeated SupersededFactRange superseded_facts = 19;
 }
 
 message EffectResultBody {
@@ -175,6 +177,8 @@ message SubmitProposalResponse {
   uint64 facts_through = 5;
   repeated Event new_facts = 6;
   string rejection_code = 7;
+  // 冲突时相对提案的 consumed_seq，与重新决策使用相同的可见性规则。
+  repeated SupersededFactRange superseded_facts = 8;
 }
 
 enum SubmitProposalStatus {
@@ -191,4 +195,10 @@ message Fact {
   Provenance provenance = 4;
   string evidence_ref = 5;
   CancelDisposition cancel_disposition = 6;
+}
+
+// 仅表示被重答替代而从决策视图中移除的连续事实，包含两个端点。
+message SupersededFactRange {
+  uint64 from_seq = 1;
+  uint64 through_seq = 2;
 }

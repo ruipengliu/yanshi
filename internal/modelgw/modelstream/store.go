@@ -73,6 +73,7 @@ type Store interface {
 	Update(context.Context, Key, Change) (Record, error)
 	Get(context.Context, Key) (Record, error)
 	// Due 为到期活跃租约和待计量终态分别选取至多 limit 条，逐条复查后才结清。
+	// 上限对所有分片合计生效，非正上限不选取候选。
 	Due(context.Context, int) ([]Record, error)
 	DeleteSession(context.Context, string) error
 	HasSession(context.Context, string) (bool, error)

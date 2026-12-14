@@ -12,6 +12,13 @@ import (
 // 回报周期须短于网关的默认 300 ms 聚合窗口。
 const playbackAckInterval = 100 * time.Millisecond
 
+// 限制一次乱序等待占用的片数和 PCM 字节数。缺口上限与网关的播放证据窗口一致。
+const (
+	maxPendingAudioChunks = 128
+	maxPendingAudioBytes  = 1 << 20
+	maxPlaybackGaps       = 128
+)
+
 type playback struct {
 	generation          uint64
 	nextChunk           uint64
@@ -20,7 +27,8 @@ type playback struct {
 	continuous          bool
 	pending             map[uint64]*v1.CallOutputAudio
 	gaps                []*v1.StreamSequenceRange
-	frozen              bool
+	gapsIncomplete      bool
+	pendingBytes        int
 	done                *v1.CallResponseDone
 	played              *uint64
 	cancel              *v1.StreamCancelled
@@ -34,16 +42,18 @@ type playback struct {
 func (p *playback) accept(audio *v1.CallOutputAudio) ([]*v1.CallOutputAudio, bool) {
 	seq, start, end := audio.GetChunkSeq(), audio.GetStartSample(), audio.GetEndSample()
 	pcmLen := len(audio.GetPcm())
-	if p.done != nil || p.settled || p.cancel != nil || seq < p.nextChunk || p.pending[seq] != nil ||
+	if p.done != nil || p.settled || p.cancel != nil || p.nextChunk == 0 || seq < p.nextChunk || p.pending[seq] != nil ||
 		end <= start || pcmLen%2 != 0 || end-start != uint64(pcmLen/2) {
 		return nil, false
 	}
 	p.pending[seq] = audio
+	p.pendingBytes += pcmLen
 	p.maxChunk = max(p.maxChunk, seq)
 	p.maxSample = max(p.maxSample, end)
 	var ready []*v1.CallOutputAudio
 	for chunk := p.pending[p.nextChunk]; chunk != nil; chunk = p.pending[p.nextChunk] {
 		delete(p.pending, p.nextChunk)
+		p.pendingBytes -= len(chunk.GetPcm())
 		p.nextChunk++
 		p.continuous = p.continuous && chunk.GetStartSample() == p.received
 		if p.continuous {
@@ -51,27 +61,33 @@ func (p *playback) accept(audio *v1.CallOutputAudio) ([]*v1.CallOutputAudio, boo
 		}
 		ready = append(ready, chunk)
 	}
+	if len(p.pending) >= maxPendingAudioChunks || p.pendingBytes >= maxPendingAudioBytes {
+		ready = append(ready, p.releasePending()...)
+	}
 	return ready, true
 }
 
 func (p *playback) finish(done *v1.CallResponseDone) []*v1.CallOutputAudio {
 	p.done = done
+	return p.releasePending()
+}
+
+// 缺口已无法继续等待，按片号交付后续音频。连续水位永久停在第一个洞，迟到的旧片不能倒插。
+func (p *playback) releasePending() []*v1.CallOutputAudio {
+	if len(p.pending) == 0 {
+		return nil
+	}
 	seqs := p.pendingSeqs()
+	p.gaps, p.gapsIncomplete = p.missing(seqs, p.maxChunk)
+	p.continuous = false
+	p.nextChunk = p.maxChunk + 1
 	ready := make([]*v1.CallOutputAudio, 0, len(seqs))
 	for _, seq := range seqs {
 		ready = append(ready, p.pending[seq])
 	}
-	p.abandonPending()
-	return ready
-}
-
-func (p *playback) abandonPending() {
-	if p.frozen {
-		return
-	}
-	p.gaps = p.missing()
-	p.frozen = true
 	clear(p.pending)
+	p.pendingBytes = 0
+	return ready
 }
 
 func (p *playback) pendingSeqs() []uint64 {
@@ -83,39 +99,43 @@ func (p *playback) pendingSeqs() []uint64 {
 	return seqs
 }
 
-func (p *playback) missing() []*v1.StreamSequenceRange {
-	if p.frozen {
-		return p.gaps
+func (p *playback) missing(seqs []uint64, total uint64) ([]*v1.StreamSequenceRange, bool) {
+	// 临时 ACK 的缺口可能被补齐，不能写回已交付窗口或修改在途 ACK。
+	gaps := slices.Clip(p.gaps)
+	if p.gapsIncomplete || p.nextChunk == 0 {
+		return gaps, p.gapsIncomplete
 	}
-	var gaps []*v1.StreamSequenceRange
 	next := p.nextChunk
-	for _, seq := range p.pendingSeqs() {
+	for _, seq := range seqs {
 		if next < seq {
+			if len(gaps) >= maxPlaybackGaps {
+				return gaps, true
+			}
 			gaps = append(gaps, &v1.StreamSequenceRange{FromSeq: next, ThroughSeq: seq - 1})
-		}
-		if seq == ^uint64(0) {
-			return gaps
 		}
 		next = seq + 1
 	}
-	total := p.maxChunk
-	if p.done != nil {
-		total = p.done.GetTotalChunks()
-	}
-	if next <= total {
+	if next != 0 && next <= total {
+		if len(gaps) >= maxPlaybackGaps {
+			return gaps, true
+		}
 		gaps = append(gaps, &v1.StreamSequenceRange{FromSeq: next, ThroughSeq: total})
 	}
-	return gaps
+	return gaps, false
 }
 
 func (p *playback) ack(streamID string, receivedAck bool) *v1.PlaybackAck {
 	p.ackSeq++
-	missing := p.missing()
 	d := p.done
+	total := p.maxChunk
+	if d != nil {
+		total = d.GetTotalChunks()
+	}
+	missing, incomplete := p.missing(p.pendingSeqs(), total)
 	ack := &v1.PlaybackAck{
 		StreamId: streamID, Generation: p.generation, AckSeq: p.ackSeq, PlayedThrough: p.played,
 		MissingChunks: missing, StopElapsedUs: p.stopElapsed,
-		Final: p.settled && d != nil && d.GetTotalChunks() >= p.maxChunk && d.GetTotalSamples() >= p.maxSample &&
+		Final: !incomplete && p.settled && d != nil && d.GetTotalChunks() >= p.maxChunk && d.GetTotalSamples() >= p.maxSample &&
 			(len(missing) > 0 || d.GetTotalSamples() == p.received),
 	}
 	if receivedAck {

@@ -52,6 +52,9 @@ func (m *Mem) Get(_ context.Context, key Key) (Record, error) {
 }
 
 func (m *Mem) Due(_ context.Context, limit int) ([]Record, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.clock.Now()

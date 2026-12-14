@@ -199,6 +199,11 @@ func Run(t *testing.T, newStore func(*testing.T, *clock.Fake) modelstream.Store)
 			}
 		}
 		clk.Advance(time.Minute)
+		for _, limit := range []int{0, -1} {
+			if rows, err := s.Due(ctx, limit); err != nil || len(rows) != 0 {
+				t.Fatalf("非正上限 %d 返回 %d 条: %v", limit, len(rows), err)
+			}
+		}
 		for _, want := range []string{"first", "second"} {
 			rows, err := s.Due(ctx, 1)
 			if err != nil || len(rows) != 2 {

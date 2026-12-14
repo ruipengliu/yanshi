@@ -1,12 +1,12 @@
 # 配置模型、工具与发布
 
-先按[身份指南](api.md)准备业务线配置。最小示例见 [agents](../../agents/)、[价格表](../../pricing.yaml) 和 [业务线](../../businesslines/)。每个部署的实际参数以 `yanshi serve -h` 为准。
+先按[身份指南](api.md)准备业务线配置。最小示例见 [agents](../../agents/)、[价格表](../../pricing.yaml) 和 [业务线配置模板](../../deploy/k8s/overlays/example/businesslines/example.yaml)。模板未填公钥，本地开发用 `yanshi keygen -business-line demo` 生成配置。每个部署的实际参数以 `yanshi serve -h` 为准。
 
 ## 执行审批密钥
 
 按 [ADR-0014](../adr/0014-business-line-signed-tokens.md) 为每个部署单元、业务线和用途分别生成独立 Ed25519 密钥。通过本地 Secret 挂载目录，文件名为 `<business_line>@<kid>.pem`，每份文件只放一把密钥。`kid` 在同一密钥环内全局唯一，不含 `@`。原有 `<business_line>.pem` 仍对应 `step-<business_line>` 或 `approval-<business_line>`。身份令牌仍由业务线签发。
 
-- `-kernel-step-keys` 只用于 v2 步令牌，网关和 Worker 均挂载签发目录。原有仅配置步令牌的部署可继续启动，缺少对应业务线审批私钥时不能批准受控效果。
+- `-kernel-step-keys` 只用于 v2 步令牌，网关和 Worker 均挂载签发目录。启用 JWT 时，声明了 `loop.models` 的 v2 循环须在每个登记业务线有可用的步令牌签发私钥，缺少时启动失败。缺少审批私钥时仍可启动，但不能批准受控效果。
 - `-kernel-approval-keys` 用于绑定命令的 `approval_proof`。网关（含合跑的 `-roles all`）挂载 PKCS#8 私钥目录，独立 Worker 在同名参数下挂载对应 PKIX 公钥目录，仅验签。勿向独立 L1 或适配器分发签名私钥。适配器使用网关公布的 JWKS 或受信公钥包。
 - 受信本地能力通过 `ApprovalParams` 指定可公开且必须核对的顶层标量字段，`OptionalApprovalParams` 声明命令中出现就须展示并核对的字段，固定接收方用 `ApprovalRecipient`。有参数的审批缺少字段声明时拒绝，旧待办无法核对时可否决或等待超时。
 
@@ -69,6 +69,14 @@ Memory 向量检索由 `serve -embedding-model` 或 `YANSHI_EMBEDDING_MODEL` 配
 在 `serve -loops` 指向的目录（默认 `loops/`）中登记业务线自营的外部服务。设置 `name`、`business_line`、`url`、`headers` 和 `timeout`。URL 和请求头都支持从环境变量展开 `${VAR}`，部署前确认变量可用。业务线和名称须与 AgentDef 的授权范围及 `loop.server` 一致。
 
 按 [ADR-0063](../adr/0063-loop-model-gateway-and-step-token.md) 区分新旧端点。登记只确定服务归属。向外部循环发送上下文前仍检查披露授权，设备结果等受限内容可能阻止下一步。只有已登记的 v1 兼容配置可使用共享的 `token_keys`。接入时运行 `make looptest-adapters`，参考 [Python 示例](../../sdk/python/README.md) 和 [启动校验](../../cmd/yanshi/loops.go)。
+
+若自营 v1 循环需要用设备结果继续决策，可由平台在该业务线的循环登记里逐项指定允许回传的设备工具。示例只适用于已确认结果适合共享的工具。
+
+```yaml
+device_results: [macbook__list_files, macbook__read_file]
+```
+
+只接受完整工具名。限该循环发起、有设备派发证据的前台文本结果。未登记、无法核实调用来源、混入其他不可信来源、带敏感标签或授权失效时仍拒绝。结果保留外部来源标记，设备调用本身仍须满足能力范围和审批要求。此配置不适用于 v2、MCP、沙箱与委托。
 
 ## 远程 MCP
 

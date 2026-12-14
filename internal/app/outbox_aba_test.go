@@ -125,8 +125,9 @@ func (d *abaDrill) create(sid, owner string) {
 	_, err := d.stores.Log.Append(d.ctx, sid, 0, nil, &v1.Event{Time: timestamppb.New(now),
 		Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "bl", EndUser: owner}}})
 	d.must(err)
-	d.must(d.stores.Index.Put(d.ctx, &lifecycle.Session{ID: sid, BusinessLine: "bl", EndUser: owner,
-		CreatedAt: now, LastInputAt: now}))
+	_, err = d.stores.Index.Put(d.ctx, &lifecycle.Session{ID: sid, BusinessLine: "bl", EndUser: owner,
+		CreatedAt: now, LastInputAt: now})
+	d.must(err)
 }
 
 func (d *abaDrill) close(sid, owner string) string {

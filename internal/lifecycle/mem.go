@@ -26,14 +26,15 @@ func NewMemIndex() *MemIndex { return &MemIndex{m: map[string]*Session{}} }
 
 var _ Index = (*MemIndex)(nil)
 
-func (x *MemIndex) Put(_ context.Context, s *Session) error {
+func (x *MemIndex) Put(_ context.Context, s *Session) (bool, error) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	if _, ok := x.m[s.ID]; !ok {
-		cp := *s
-		x.m[s.ID] = &cp
+	if _, ok := x.m[s.ID]; ok {
+		return false, nil
 	}
-	return nil
+	cp := *s
+	x.m[s.ID] = &cp
+	return true, nil
 }
 
 func (x *MemIndex) Touch(_ context.Context, endUser, id string, at time.Time) error {

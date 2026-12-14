@@ -78,13 +78,13 @@ func checkV2LoopStepKeys(agents *agentdef.Registry, loops []extloop.Server, keys
 		}
 	}
 	for _, s := range loops {
-		if !s.IsV2() || !needsModel[s.Name] || keys != nil {
+		if !s.IsV2() || !needsModel[s.Name] || keys.CanSignStepToken(s.BusinessLine) {
 			continue
 		}
 		if authMode == "jwt" {
-			return fmt.Errorf("v2 loop %q of business line %q requires -kernel-step-keys when agents declare loop.models", s.Name, s.BusinessLine)
+			return fmt.Errorf("v2 loop %q of business line %q requires a signer for this business line in -kernel-step-keys", s.Name, s.BusinessLine)
 		}
-		logger.Warn("v2 loop uses loop.models without -kernel-step-keys; step tokens will be omitted",
+		logger.Warn("v2 loop uses loop.models without a step token signer for its business line",
 			"business_line", s.BusinessLine, "loop", s.Name)
 	}
 	return nil

@@ -64,6 +64,8 @@ type StartRequest struct {
 	DeviceID  string
 	Features  *v1.StreamFeatures
 	Cancelled func(*v1.StreamCancelled) error
+	// Connected 在握手成功后、CallReady 发出前同步登记媒体接收方。
+	Connected func(*Call)
 }
 
 // Start 打开实时语音模型、记录 CallStarted，开始中转。out 把消息发给发起的设备（可被并发调用，须自行串行化）；
@@ -143,6 +145,9 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 	metrics.CallsActive.Inc()
 	c.wg.Add(5)
 	go c.writeEvidence()
+	if req.Connected != nil {
+		req.Connected(c)
+	}
 	c.send(&v1.CallEvent{Kind: &v1.CallEvent_Ready{Ready: &v1.CallReady{Model: plan.Model, Voice: plan.Config.Voice,
 		InputSampleRate: realtime.InputSampleRate, OutputSampleRate: realtime.OutputSampleRate,
 		StreamId: cs.MeterID, EffectiveFeatures: req.Features}}})

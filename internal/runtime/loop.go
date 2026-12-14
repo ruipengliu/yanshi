@@ -65,6 +65,8 @@ type ReportedUsage struct {
 type Loops interface {
 	// Loop 返回该业务线登记的外部循环；没有登记时返回 ErrLoopNotRegistered。
 	Loop(businessLine, name string) (Loop, error)
+	// DeviceResults 来自平台登记；调用意图、设备和外部响应均不能授予披露权限。
+	DeviceResults(businessLine, name string) []string
 }
 
 // ErrLoopNotRegistered 表示 AgentDef 指向的外部循环在 Session 的业务线中没有登记：配置错误，Run 失败。

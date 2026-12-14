@@ -385,3 +385,33 @@ func TestKernelVerifierRejectsInvalidJWKS(t *testing.T) {
 		t.Fatal("accepted public key material reused for approval")
 	}
 }
+
+func TestStepSignerTracksActiveKey(t *testing.T) {
+	r := testKernelRing(t, clock.NewFake(t0), 0)
+	priv, _ := testKernelKey(t)
+	public, err := x509.MarshalPKIXPublicKey(priv.Public())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.LoadPublicPEM(PurposeStepToken, testKernelDomain, "verify", pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: public})); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.GenerateKey(PurposeStepToken, testKernelDomain, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if r.CanSignStepToken(testKernelDomain) {
+		t.Fatal("仅供验签的首把公钥被视为签发者")
+	}
+	if err := r.PromoteKey(PurposeStepToken, testKernelDomain, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if !r.CanSignStepToken(testKernelDomain) || r.CanSignStepToken("unregistered") {
+		t.Fatal("步令牌签发域不正确")
+	}
+	if err := r.RetireKey(PurposeStepToken, testKernelDomain, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if r.CanSignStepToken(testKernelDomain) {
+		t.Fatal("签发者下线后仍视为可签发")
+	}
+}

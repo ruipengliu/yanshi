@@ -46,12 +46,14 @@ type Step struct {
 	CanCut func(uint64) bool
 
 	// 兼容旧 Run 日志的公开上下文事实。切换到统一压缩检查点后可直接从 Request 恢复。
-	Compaction    *v1.ContextCompacted
-	CompactedAt   uint64
-	Recall        []*v1.RecalledMemory
-	BusinessLine  string
-	ScheduleZones map[string]string
-	ReadMedia     MediaReader
+	// 当前 Run 的初始输入若已移出历史，仍供同进程决策延续限制。不能恢复到转录或作为新授权。
+	CompactedRequest *v1.RunRequested
+	Compaction       *v1.ContextCompacted
+	CompactedAt      uint64
+	Recall           []*v1.RecalledMemory
+	BusinessLine     string
+	ScheduleZones    map[string]string
+	ReadMedia        MediaReader
 }
 
 type Plan struct {

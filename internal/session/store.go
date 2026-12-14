@@ -41,20 +41,19 @@ type Store struct {
 
 // Load 读取 Session 并投影。Session 不存在时返回 Seq 为 0 的空状态。
 func (s *Store) Load(ctx context.Context, sessionID string) (*State, error) {
-	st, err := s.fromSnapshot(ctx, sessionID)
+	st, events, err := s.readProjection(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	base := st.Seq
-	if err := s.Sync(ctx, st); err != nil {
+	if err := replay(st, events); err != nil {
 		return nil, err
 	}
-	metrics.SessionLoadEvents.WithLabelValues().Observe(float64(st.Seq - base))
+	metrics.SessionLoadEvents.WithLabelValues().Observe(float64(len(events)))
 	every := s.SnapshotEvery
 	if every <= 0 {
 		every = 200
 	}
-	if s.Snapshots != nil && st.Created != nil && st.Seq-base >= uint64(every) {
+	if s.Snapshots != nil && st.Created != nil && len(events) >= every {
 		if err := s.putSnapshot(ctx, st); err != nil {
 			return nil, err
 		}
@@ -62,29 +61,35 @@ func (s *Store) Load(ctx context.Context, sessionID string) (*State, error) {
 	return st, nil
 }
 
-// fromSnapshot 返回由快照恢复的投影，没有可用快照时返回空投影。快照对应的事件必须仍在日志中：
-// 日志被删除（ADR-0015）后残留的快照不能让 Session "复活"。
-func (s *Store) fromSnapshot(ctx context.Context, sessionID string) (*State, error) {
-	empty := &State{SessionID: sessionID}
+// readProjection 同一次读取校验快照所在的事件并取得增量。日志删除后残留的快照
+// 不能让 Session 复活（ADR-0015），快照也不能改变调用方指定的 Session。
+func (s *Store) readProjection(ctx context.Context, sessionID string) (*State, []*v1.Event, error) {
+	full := func() (*State, []*v1.Event, error) {
+		events, err := eventlog.ReadAll(ctx, s.Log, sessionID, 0)
+		return &State{SessionID: sessionID}, events, err
+	}
 	if s.Snapshots == nil {
-		return empty, nil
+		return full()
 	}
 	snap, err := s.Snapshots.Get(ctx, sessionID)
-	if err != nil || snap == nil || snap.GetSeq() == 0 {
-		return empty, err
-	}
-	at, err := s.Log.Read(ctx, sessionID, snap.GetSeq()-1, 1)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if len(at) == 0 {
-		return empty, nil
+	if snap.GetSessionId() != sessionID || snap.GetSeq() == 0 || snap.GetCreated() == nil {
+		return full()
 	}
 	st, err := FromSnapshot(snap)
 	if err != nil {
-		return empty, nil // 投影版本已变化：完整回放
+		return full()
 	}
-	return st, nil
+	events, err := eventlog.ReadAll(ctx, s.Log, sessionID, st.Seq-1)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(events) == 0 || events[0].GetSeq() != st.Seq || events[0].GetSessionId() != sessionID {
+		return full()
+	}
+	return st, events[1:], nil
 }
 
 func (s *Store) putSnapshot(ctx context.Context, st *State) error {
@@ -107,7 +112,14 @@ func (s *Store) Sync(ctx context.Context, st *State) error {
 	if err != nil {
 		return err
 	}
+	return replay(st, events)
+}
+
+func replay(st *State, events []*v1.Event) error {
 	for _, e := range events {
+		if st.Created == nil && e.GetSessionId() != st.SessionID {
+			return fmt.Errorf("session log identity mismatch")
+		}
 		if err := st.Apply(e); err != nil {
 			return err
 		}

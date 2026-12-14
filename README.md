@@ -47,6 +47,16 @@ MCP（[接入指南](docs/guides/configuration.md)）：远程 MCP Server 登记
 
 AgentDef 的 `model` 选择提供商与模型。`serve -agents` 可加载多个 AgentDef 目录，默认加载 `agents/`。提供商、环境变量和 Memory 嵌入模型见[模型调用](docs/guides/configuration.md)与[Memory 检索](docs/guides/configuration.md)。
 
+## 选择业务接入方式
+
+| 需求 | 入口 | 从这里开始 |
+|---|---|---|
+| 平台托管对话和工具循环 | A，标准循环 | [离线 AgentDef](agents/echo.yaml) 与[模型配置](docs/guides/configuration.md) |
+| 业务编写分支、等待与恢复步骤 | B，Go 持久编排 | [20 步理赔](examples/l2/claims20step/workflow.go) 与[编排 SDK](sdk/go/orchestrator) |
+| 保留已有框架，按步提交决策 | C，外部循环 | [LangGraph 和 Pydantic AI 示例](sdk/python/README.md) |
+
+运行 `make smoke-entrypoints` 试通三种入口，需要 Go、uv 和支持 Ed25519 的 OpenSSL，首次安装锁定依赖需要联网。测试在临时目录启用 A 的统一文本路径，通过本机网关验证 A、C 的重复提交和重答，B 运行内存后端的 20 步故障恢复矩阵。无需模型密钥，不改部署灰度。生产隔离要求见[架构总纲](docs/architecture.md)。
+
 ## 调试控制台
 
 服务启动后浏览器打开 `http://localhost:8080/console`。`serve -faults` 另启用进程调试与故障注入接口。见[控制台指南](docs/guides/console.md)。

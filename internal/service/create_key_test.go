@@ -149,7 +149,7 @@ func TestKeyedCreatePartialIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.Index.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
+	if _, err := svc.Index.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
 		Agent: req.Agent, CreatedAt: clk.Now(), LastInputAt: clk.Now(), DeleteAt: req.DeleteAt}); err != nil {
 		t.Fatal(err)
 	}
@@ -192,12 +192,27 @@ func TestKeyedCreateChecksStoredScope(t *testing.T) {
 				} else {
 					row.EndUser = "other"
 				}
-				if err := svc.Index.Put(ctx, row); err != nil {
+				if _, err := svc.Index.Put(ctx, row); err != nil {
 					t.Fatal(err)
 				}
 			}
 			if _, err := svc.Create(ctx, req); !errors.Is(err, service.ErrConflict) {
 				t.Fatalf("keyed create with foreign %s = %v", where, err)
+			}
+			if _, err := svc.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
+				BusinessLine: req.BusinessLine, EndUser: req.EndUser, RequestID: "del-test", RequestedAt: clk.Now(),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.Create(ctx, req); !errors.Is(err, service.ErrNotFound) {
+				t.Fatalf("create during account deletion = %v", err)
+			}
+			if _, err := svc.Deletions.Get(ctx, id); !errors.Is(err, lifecycle.ErrNotFound) {
+				t.Fatalf("marked foreign %s for deletion: %v", where, err)
+			}
+			barrier, err := svc.Deletions.GetEndUser(ctx, req.BusinessLine, req.EndUser)
+			if err != nil || len(barrier.Sessions) != 0 {
+				t.Fatalf("foreign %s in deletion request: %+v, %v", where, barrier, err)
 			}
 		})
 	}
@@ -233,6 +248,30 @@ func TestKeyedCreateReplayWithdrawsForEndUserBarrier(t *testing.T) {
 	}
 	if len(barrier.Sessions) != 1 || barrier.Sessions[0] != id {
 		t.Fatalf("EndUser Sessions = %v, want [%s]", barrier.Sessions, id)
+	}
+}
+
+func TestSpecifiedCreateDoesNotWithdrawForeignSession(t *testing.T) {
+	ctx := t.Context()
+	svc, clk, req := keyedCreateService(t)
+	id, err := svc.Create(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := service.CreateRequest{BusinessLine: "other", EndUser: req.EndUser, Agent: req.Agent, SessionID: id}
+	if _, err := svc.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
+		BusinessLine: other.BusinessLine, EndUser: other.EndUser, RequestID: "del-other", RequestedAt: clk.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, index := range []lifecycle.Index{svc.Index, nil} {
+		svc.Index = index
+		if _, err := svc.Create(ctx, other); !errors.Is(err, service.ErrNotFound) {
+			t.Fatalf("create during account deletion = %v", err)
+		}
+		if got, replay, err := svc.CreateWithReplay(ctx, req); err != nil || got != id || !replay {
+			t.Fatalf("replay in original business line = %q, %v, %v", got, replay, err)
+		}
 	}
 }
 
@@ -333,6 +372,38 @@ func TestKeyedCreateBarrierReadFailure(t *testing.T) {
 	}
 }
 
+func TestKeyedCreateConflictCannotWithdrawWinner(t *testing.T) {
+	ctx := t.Context()
+	svc, _, winner := keyedCreateService(t)
+	winner.TimeZone = "UTC"
+	loser := winner
+	loser.TimeZone = "Asia/Shanghai" // 时区只在日志里绑定，两个请求都能通过索引检查。
+	deletions := svc.Deletions
+	readErr := errors.New("cannot read EndUser deletion barrier")
+	log := &hookedCreateLog{Log: svc.Store.Log}
+	svc.Store.Log = log
+	var id string
+	log.before = func() {
+		var err error
+		id, err = svc.Create(ctx, winner)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// 获胜方成功通过注销复查后，失败方才遇到临时读故障。
+		svc.Deletions = createBarrierReads{Deletions: deletions, err: readErr}
+	}
+	if got, replay, err := svc.CreateWithReplay(ctx, loser); got != "" || replay || !errors.Is(err, readErr) || !errors.Is(err, service.ErrConflict) {
+		t.Errorf("conflicting create = %q, %v, %v", got, replay, err)
+	}
+	if _, err := deletions.Get(ctx, id); !errors.Is(err, lifecycle.ErrNotFound) {
+		t.Fatalf("conflict withdrew another request's Session: %v", err)
+	}
+	svc.Deletions = deletions
+	if got, replay, err := svc.CreateWithReplay(ctx, winner); got != id || !replay || err != nil {
+		t.Fatalf("replay of winning request = %q, %v, %v", got, replay, err)
+	}
+}
+
 func TestKeyedCreateDisconnectAfterAppend(t *testing.T) {
 	svc, _, req := keyedCreateService(t)
 	ctx, disconnect := context.WithCancel(context.Background())
@@ -412,4 +483,38 @@ func TestEntryARolloutPreservesKeyedBindingOnDisable(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireBinding(newID, runtime.EntryALegacy)
+}
+
+type lookupFailingIndex struct {
+	lifecycle.Index
+	err error
+}
+
+func (x lookupFailingIndex) Get(context.Context, string, string) (*lifecycle.Session, error) {
+	return nil, x.err
+}
+
+func TestKeyedCreateReadsIndexOnlyWhenAlreadyBound(t *testing.T) {
+	ctx := t.Context()
+	svc, clk, req := keyedCreateService(t)
+	readErr := errors.New("cannot read Session index")
+	svc.Index = lookupFailingIndex{Index: svc.Index, err: readErr}
+	id, replay, err := svc.CreateWithReplay(ctx, req)
+	if err != nil || id == "" || replay {
+		t.Fatalf("fresh insert depended on a second read: %q, %v, %v", id, replay, err)
+	}
+	req.IdempotencyKey = "partial"
+	id, err = ids.KeyedSessionID(svc.SessionKeySecret, req.BusinessLine, req.EndUser, req.IdempotencyKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Index.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: req.BusinessLine, EndUser: req.EndUser, Agent: req.Agent, CreatedAt: clk.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := svc.CreateWithReplay(ctx, req); !errors.Is(err, readErr) {
+		t.Fatalf("reused index without verifying its binding: %v", err)
+	}
+	if events, err := eventlog.ReadAll(ctx, svc.Store.Log, id, 0); err != nil || len(events) != 0 {
+		t.Fatalf("unverified index wrote events: %v, %v", events, err)
+	}
 }

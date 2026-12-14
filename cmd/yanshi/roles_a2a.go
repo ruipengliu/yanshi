@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -27,11 +28,9 @@ func configureA2A(ctx context.Context, path, token string, logger *slog.Logger) 
 		return a2a.Handler{}, nil, errors.New("open A2A registrations")
 	}
 	defer file.Close()
-	dec := json.NewDecoder(io.LimitReader(file, 1<<20))
-	dec.DisallowUnknownFields()
-	var registrations []a2a.Registration
-	if dec.Decode(&registrations) != nil || dec.Decode(new(any)) != io.EOF {
-		return a2a.Handler{}, nil, errors.New("invalid A2A registrations")
+	registrations, err := readA2ARegistrations(file)
+	if err != nil {
+		return a2a.Handler{}, nil, err
 	}
 	clk := clock.Real{}
 	var jwks auth.JWKS
@@ -77,4 +76,16 @@ func configureA2A(ctx context.Context, path, token string, logger *slog.Logger) 
 		<-done
 		store.Close()
 	}, nil
+}
+
+// 多读一个字节才能区分文件结尾与读取上限。登记中含有凭据，不在错误里回显原文。
+func readA2ARegistrations(r io.Reader) ([]a2a.Registration, error) {
+	const maxBytes = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
+	var entries []a2a.Registration
+	if err != nil || len(data) > maxBytes || jsonv2.Unmarshal(data, &entries, jsonv2.RejectUnknownMembers(true),
+		jsonv2.MatchCaseInsensitiveNames(true), json.MatchCaseSensitiveDelimiter(true)) != nil || entries == nil {
+		return nil, errors.New("invalid A2A registrations")
+	}
+	return entries, nil
 }

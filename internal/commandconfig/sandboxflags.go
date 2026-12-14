@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
 
 	"yanshi/internal/artifact"
@@ -40,6 +41,17 @@ func (f *SandboxFlags) Validate() error {
 		return nil
 	}
 	return fmt.Errorf("unknown sandbox %q (none | docker | k8s)", *f.kind)
+}
+
+// ValidateProduction 允许关闭沙箱。启用时须选择独立的 Kubernetes RuntimeClass（ADR-0053）。
+func (f *SandboxFlags) ValidateProduction() error {
+	if !f.Enabled() {
+		return nil
+	}
+	if *f.kind != "k8s" || strings.TrimSpace(*f.runtimeClass) == "" {
+		return fmt.Errorf("-production requires -sandbox=k8s with a non-empty -sandbox-runtime-class")
+	}
+	return nil
 }
 
 func (f *SandboxFlags) Enabled() bool { return *f.kind != "none" }

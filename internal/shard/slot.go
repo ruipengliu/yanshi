@@ -2,12 +2,9 @@
 package shard
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
-	"io"
 )
 
 // SlotCount 不随库数变化，否则扩容会改变已有键的归属。
@@ -76,18 +73,9 @@ func NewTable(c Config) (Table, error) {
 
 // ParseTable 不接受未知字段或尾随 JSON，配置拼写错误不能变成默认路由。
 func ParseTable(data []byte) (Table, error) {
-	if err := rejectDuplicateFields(data); err != nil {
-		return Table{}, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var c Config
-	if err := dec.Decode(&c); err != nil {
+	if err := DecodeConfig(data, &c); err != nil {
 		return Table{}, fmt.Errorf("shard: config: %w", err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		return Table{}, fmt.Errorf("shard: trailing config data")
 	}
 	return NewTable(c)
 }

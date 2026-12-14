@@ -50,7 +50,7 @@ func (r *storeRouter) spent(ctx context.Context, line, user string, from, to tim
 			return entry.Value, nil
 		}
 	}
-	parts, err := collect(ctx, r, "Usage.Spent", true, func(ctx context.Context, s Stores) (int64, error) { return s.Usage.Spent(ctx, line, user, from, to) })
+	parts, err := collect(ctx, r, "Usage.Spent", true, func(ctx context.Context, s *Stores) (int64, error) { return s.Usage.Spent(ctx, line, user, from, to) })
 	if err != nil {
 		return 0, err
 	}

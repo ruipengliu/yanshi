@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	v1 "yanshi/gen/yanshi/v1"
+	"yanshi/internal/capability/capname"
 	"yanshi/internal/configenv"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime"
@@ -44,6 +46,8 @@ type Server struct {
 	Protocol     string            `yaml:"protocol"`
 	URL          string            `yaml:"url"`
 	Headers      map[string]string `yaml:"headers"`
+	// DeviceResults 只准此 v1 登记接收列出的设备工具的非敏感文本结果，缺省拒绝。
+	DeviceResults []string `yaml:"device_results"`
 	// Timeout 是一步的时限（含流式输出），默认 60 秒。
 	Timeout time.Duration `yaml:"timeout"`
 	// MaxBarrierRetries 是 v2 循环遇到 COMMIT_BARRIER_NO_UNCONSUMED_FACTS 冲突时允许重算的次数上限（默认 3）。
@@ -61,9 +65,10 @@ func (s Server) IsV2() bool { return s.Protocol == ProtocolV2 }
 type key struct{ businessLine, name string }
 
 var (
-	nameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
-	varRE    = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
-	secretRE = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*\}$`)
+	deviceToolRE = regexp.MustCompile(`^[a-z0-9-]+__[a-zA-Z0-9_-]+$`)
+	nameRE       = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
+	varRE        = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
+	secretRE     = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*\}$`)
 )
 
 // DefaultTimeout 是一步的默认时限。
@@ -125,6 +130,9 @@ func parse(b []byte, getenv func(string) string) (Server, error) {
 	default:
 		return Server{}, fmt.Errorf("unknown protocol %q (v1 | v2)", s.Protocol)
 	}
+	if err := s.ValidateDeviceResults(); err != nil {
+		return Server{}, err
+	}
 	if s.MaxBarrierRetries < 0 {
 		return Server{}, errors.New("max_barrier_retries must be non-negative")
 	}
@@ -168,6 +176,20 @@ func parse(b []byte, getenv func(string) string) (Server, error) {
 	return s, nil
 }
 
+// ValidateDeviceResults 生产登记与离线评测共用，拒绝通配和保留设备名。
+func (s Server) ValidateDeviceResults() error {
+	if len(s.DeviceResults) > 0 && s.Protocol != "" && s.Protocol != ProtocolV1 {
+		return errors.New("device_results requires protocol v1")
+	}
+	for _, name := range s.DeviceResults {
+		label, _, _ := capname.CutRouted(name)
+		if !deviceToolRE.MatchString(name) || capname.IsReservedLabel(label) {
+			return fmt.Errorf("invalid device_results entry %q: want an exact device tool name", name)
+		}
+	}
+	return nil
+}
+
 // Registry 按 (业务线, 名称) 解析外部循环（runtime.Loops）。
 type Registry struct {
 	clients    map[key]*Client
@@ -190,6 +212,7 @@ func NewRegistry(servers []Server, hc *http.Client) *Registry {
 		if s.IsV2() && s.MaxBarrierRetries == 0 {
 			s.MaxBarrierRetries = DefaultMaxBarrierRetries
 		}
+		s.DeviceResults = slices.Clone(s.DeviceResults)
 		r.clients[key{s.BusinessLine, s.Name}] = &Client{Server: s, HTTP: hc}
 	}
 	return r
@@ -217,11 +240,21 @@ func (r *Registry) Loop(businessLine, name string) (runtime.Loop, error) {
 	return c, nil
 }
 
+func (r *Registry) DeviceResults(businessLine, name string) []string {
+	c := r.clients[key{businessLine, name}]
+	if c == nil || c.Server.Protocol != ProtocolV1 {
+		return nil
+	}
+	return slices.Clone(c.Server.DeviceResults)
+}
+
 // Servers 返回全部登记，供启动时的价格检查使用。
 func (r *Registry) Servers() []Server {
 	out := make([]Server, 0, len(r.clients))
 	for _, c := range r.clients {
-		out = append(out, c.Server)
+		s := c.Server
+		s.DeviceResults = slices.Clone(s.DeviceResults)
+		out = append(out, s)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].BusinessLine+"/"+out[i].Name < out[j].BusinessLine+"/"+out[j].Name

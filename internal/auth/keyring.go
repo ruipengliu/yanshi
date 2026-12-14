@@ -134,6 +134,20 @@ func (r *KernelKeyring) HasStepKeys() bool {
 	return false
 }
 
+// CanSignStepToken 检查指定隔离域当前的步令牌签发者。轮换期仅用于验签的公钥不算。
+func (r *KernelKeyring) CanSignStepToken(domain string) bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return hasSigner(r.buckets[kernelScope{PurposeStepToken, domain}])
+}
+
+func hasSigner(keys []kernelSigningKey) bool {
+	return len(keys) > 0 && keys[0].private != nil
+}
+
 func (r *KernelKeyring) addKey(scope kernelScope, kid string, private ed25519.PrivateKey) error {
 	return r.register(scope, kid, private, private.Public().(ed25519.PublicKey))
 }

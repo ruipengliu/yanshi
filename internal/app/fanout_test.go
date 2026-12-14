@@ -32,7 +32,7 @@ func TestFanoutPreservesCallbackAndStorageErrors(t *testing.T) {
 	for _, original := range []error{failed, pgx.ErrNoRows, &pgconn.PgError{Code: "23505"}, context.Canceled} {
 		for _, complete := range []bool{false, true} {
 			r := fanoutRouter(t)
-			parts, err := collect(context.Background(), r, "callback", complete, func(context.Context, Stores) (int, error) {
+			parts, err := collect(context.Background(), r, "callback", complete, func(context.Context, *Stores) (int, error) {
 				return 0, fmt.Errorf("callback: %w", original)
 			})
 			if len(parts) != 0 || !errors.Is(err, original) || errors.Is(err, shard.ErrUnavailable) {
@@ -42,8 +42,8 @@ func TestFanoutPreservesCallbackAndStorageErrors(t *testing.T) {
 	}
 	// 单片成功不能把另一片的业务错误当成可忽略的失联；健康片仍然交回候选。
 	r := fanoutRouter(t)
-	r.stores[0] = Stores{Usage: &countedUsage{}}
-	values, err := collect(context.Background(), r, "partial", false, func(_ context.Context, s Stores) (int, error) {
+	r.stores[0] = &Stores{Usage: &countedUsage{}}
+	values, err := collect(context.Background(), r, "partial", false, func(_ context.Context, s *Stores) (int, error) {
 		if s.Usage != nil {
 			return 0, failed
 		}
@@ -53,7 +53,7 @@ func TestFanoutPreservesCallbackAndStorageErrors(t *testing.T) {
 		t.Fatalf("partial success hid callback error: %v %v", values, err)
 	}
 	r.available = func(context.Context, int) error { return failed }
-	if _, err := collect(context.Background(), r, "guard", true, func(context.Context, Stores) (int, error) {
+	if _, err := collect(context.Background(), r, "guard", true, func(context.Context, *Stores) (int, error) {
 		t.Error("callback ran after failed guard")
 		return 0, nil
 	}); !errors.Is(err, failed) || errors.Is(err, shard.ErrUnavailable) {
@@ -76,7 +76,7 @@ func TestFanoutUnavailableConnection(t *testing.T) {
 	}
 	defer pool.Close()
 	r := fanoutRouter(t)
-	_, err = collect(context.Background(), r, "connection", true, func(ctx context.Context, _ Stores) (int, error) {
+	_, err = collect(context.Background(), r, "connection", true, func(ctx context.Context, _ *Stores) (int, error) {
 		return 0, pool.Ping(ctx)
 	})
 	if !errors.Is(err, shard.ErrUnavailable) || strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), address) {
@@ -92,8 +92,8 @@ func TestFanoutMixedErrorsPreserveBusinessFailure(t *testing.T) {
 		original := fmt.Errorf("cleanup: %w", errors.Join(failed, transport))
 		for _, complete := range []bool{false, true} {
 			r := fanoutRouter(t)
-			r.stores[0] = Stores{Usage: &countedUsage{}}
-			values, err := collect(context.Background(), r, "joined", complete, func(_ context.Context, s Stores) (int, error) {
+			r.stores[0] = &Stores{Usage: &countedUsage{}}
+			values, err := collect(context.Background(), r, "joined", complete, func(_ context.Context, s *Stores) (int, error) {
 				if s.Usage != nil {
 					return 0, original
 				}
@@ -115,7 +115,7 @@ func TestFanoutMixedErrorsPreserveBusinessFailure(t *testing.T) {
 func TestFanoutExhaustedBudgetIsUnavailable(t *testing.T) {
 	r := fanoutRouter(t)
 	r.fanout = FanoutOptions{Concurrency: 1, ShardTimeout: time.Second, Budget: 10 * time.Millisecond}
-	parts := fanout(context.Background(), r, "budget", func(ctx context.Context, _ Stores, _ string) (int, string, error) {
+	parts := fanout(context.Background(), r, "budget", func(ctx context.Context, _ *Stores, _ string) (int, string, error) {
 		<-ctx.Done()
 		return 0, "", ctx.Err()
 	})
@@ -128,9 +128,9 @@ func TestFanoutExhaustedBudgetIsUnavailable(t *testing.T) {
 
 func TestFanoutIndependentScanPreservesError(t *testing.T) {
 	r := fanoutRouter(t)
-	r.stores[0] = Stores{Usage: &countedUsage{}}
+	r.stores[0] = &Stores{Usage: &countedUsage{}}
 	failed := errors.New("index scan failed")
-	rows, err := r.scanIDs(context.Background(), "scan-error", 1, func(_ context.Context, s Stores) ([]string, error) {
+	rows, err := r.scanIDs(context.Background(), "scan-error", 1, func(_ context.Context, s *Stores) ([]string, error) {
 		if s.Usage != nil {
 			return nil, failed
 		}
@@ -154,9 +154,9 @@ func TestShardedClaimPreservesStorageError(t *testing.T) {
 	failed := errors.New("claim rejected")
 	for _, original := range []error{failed, errors.Join(failed, shard.ErrUnavailable)} {
 		r := fanoutRouter(t)
-		r.stores[0] = Stores{Queue: failedClaimQueue{err: original}}
-		r.stores[1] = Stores{Queue: failedClaimQueue{err: workqueue.ErrEmpty}}
-		q := &routedQueue{r: r, get: func(s Stores) workqueue.Queue { return s.Queue }, timeout: time.Second}
+		r.stores[0] = &Stores{Queue: failedClaimQueue{err: original}}
+		r.stores[1] = &Stores{Queue: failedClaimQueue{err: workqueue.ErrEmpty}}
+		q := &routedQueue{r: r, get: func(s *Stores) workqueue.Queue { return s.Queue }, timeout: time.Second}
 		if _, err := q.Claim(context.Background(), "worker", time.Minute, workqueue.Pool{}); !errors.Is(err, failed) || !errors.Is(err, original) || onlyUnavailable(err) {
 			t.Fatalf("claim error replaced: %v", err)
 		}
@@ -182,14 +182,14 @@ func fanoutRouter(t *testing.T) *storeRouter {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &storeRouter{locator: l, ids: l.Shards(), stores: map[int]Stores{0: {}, 1: {}}, positions: map[string]*scanPosition{}, fanout: FanoutOptions{Concurrency: 2, ShardTimeout: 20 * time.Millisecond, Budget: 60 * time.Millisecond}}
+	return &storeRouter{locator: l, ids: l.Shards(), stores: map[int]*Stores{0: {}, 1: {}}, positions: map[string]*scanPosition{}, fanout: FanoutOptions{Concurrency: 2, ShardTimeout: 20 * time.Millisecond, Budget: 60 * time.Millisecond}}
 }
 
 func TestFanoutBoundsAndIndependentProgress(t *testing.T) {
 	r := fanoutRouter(t)
 	var active, peak atomic.Int32
 	start := time.Now()
-	_, err := collect(context.Background(), r, "blocked", true, func(ctx context.Context, _ Stores) (int, error) {
+	_, err := collect(context.Background(), r, "blocked", true, func(ctx context.Context, _ *Stores) (int, error) {
 		n := active.Add(1)
 		defer active.Add(-1)
 		for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {
@@ -206,11 +206,11 @@ func TestFanoutBoundsAndIndependentProgress(t *testing.T) {
 		}
 		return nil
 	}
-	values, err := collect(context.Background(), r, "independent", false, func(context.Context, Stores) (int, error) { return 7, nil })
+	values, err := collect(context.Background(), r, "independent", false, func(context.Context, *Stores) (int, error) { return 7, nil })
 	if err != nil || len(values) != 1 || values[0] != 7 {
 		t.Fatalf("healthy work discarded: %v %v", values, err)
 	}
-	if _, err := collect(context.Background(), r, "complete", true, func(context.Context, Stores) (int, error) { return 7, nil }); !errors.Is(err, shard.ErrUnavailable) {
+	if _, err := collect(context.Background(), r, "complete", true, func(context.Context, *Stores) (int, error) { return 7, nil }); !errors.Is(err, shard.ErrUnavailable) {
 		t.Fatal("partial result accepted")
 	}
 }
@@ -220,7 +220,7 @@ func TestSpentCompleteCache(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	r.usageCache = newSpentCache(ShardOptions{Now: func() time.Time { return now }, UsageCacheTTL: time.Minute})
 	a, b := &countedUsage{value: 3}, &countedUsage{value: 5}
-	r.stores[0], r.stores[1] = Stores{Usage: a}, Stores{Usage: b}
+	r.stores[0], r.stores[1] = &Stores{Usage: a}, &Stores{Usage: b}
 	from, to := now, now.Add(time.Hour)
 	read := func(line string) (int64, error) { return r.spent(context.Background(), line, "", from, to) }
 	if got, err := read("bl"); err != nil || got != 8 {
@@ -256,7 +256,7 @@ func TestSpentCompleteCache(t *testing.T) {
 func TestFanoutCursorRetriesAndWraps(t *testing.T) {
 	r := fanoutRouter(t)
 	for round := range 3 {
-		parts := fanout(context.Background(), r, "cursor", func(_ context.Context, _ Stores, cursor string) (string, string, error) {
+		parts := fanout(context.Background(), r, "cursor", func(_ context.Context, _ *Stores, cursor string) (string, string, error) {
 			if round == 1 {
 				return cursor, "wrong", errors.New("retry")
 			}
@@ -280,7 +280,7 @@ func TestDeterministicFanoutUsesStableOrder(t *testing.T) {
 	var calls []int
 	r.available = func(_ context.Context, id int) error { calls = append(calls, id); return nil }
 	for range 3 {
-		parts := fanout(context.Background(), r, "sim", func(ctx context.Context, _ Stores, cursor string) (string, string, error) {
+		parts := fanout(context.Background(), r, "sim", func(ctx context.Context, _ *Stores, cursor string) (string, string, error) {
 			if _, hasDeadline := ctx.Deadline(); hasDeadline {
 				t.Fatal("simulation uses wall clock deadline")
 			}
@@ -306,11 +306,11 @@ func TestFanoutEightShardsSpansTwoWaves(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stores := map[int]Stores{}
+	stores := map[int]*Stores{}
 	for id := range 8 {
 		u := &countedUsage{value: int64(id)}
 		u.failed.Store(id%2 == 0) // 四个失联分片分散在两波中
-		stores[id] = Stores{Usage: u}
+		stores[id] = &Stores{Usage: u}
 	}
 	r := &storeRouter{locator: l, ids: l.Shards(), stores: stores, positions: map[string]*scanPosition{},
 		fanout: FanoutOptions{Concurrency: 4, ShardTimeout: 20 * time.Millisecond, Budget: time.Second}}
@@ -318,7 +318,7 @@ func TestFanoutEightShardsSpansTwoWaves(t *testing.T) {
 	firsts := map[int]bool{}
 	for range 3 {
 		start := time.Now()
-		parts := fanout(context.Background(), r, "eight", func(ctx context.Context, s Stores, cursor string) (int64, string, error) {
+		parts := fanout(context.Background(), r, "eight", func(ctx context.Context, s *Stores, cursor string) (int64, string, error) {
 			n := active.Add(1)
 			defer active.Add(-1)
 			for old := peak.Load(); n > old && !peak.CompareAndSwap(old, n); old = peak.Load() {

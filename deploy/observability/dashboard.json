@@ -1,0 +1,313 @@
+{
+  "uid": "yanshi-runtime",
+  "title": "yanshi · 运行时",
+  "tags": ["yanshi"],
+  "schemaVersion": 39,
+  "timezone": "browser",
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "templating": {
+    "list": [
+      {"type": "datasource", "name": "source", "label": "Prometheus", "query": "prometheus", "refresh": 1},
+      {
+        "type": "query",
+        "name": "cell",
+        "label": "单元",
+        "datasource": {"type": "prometheus", "uid": "$source"},
+        "query": "label_values(up{job=\"yanshi\",cell!=\"\"}, cell)",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "输入可用性 · 30 天（按已有样本）",
+      "type": "stat",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 0, "y": 0, "h": 4, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "可用性",
+          "expr": "1 - (sum(increase(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\",code=~\"5..\"}[30d])) or 0 * sum(increase(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\",code=~\"2..|5..\"}[30d]))) / (sum(increase(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\",code=~\"2..|5..\"}[30d])) > 0)",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "已采集角色 · 当前正常实例数",
+      "type": "stat",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 12, "y": 0, "h": 4, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "short", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{role}}",
+          "expr": "sum by (role) (up{job=\"yanshi\",cell=\"$cell\"})",
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "输入请求 · 分状态码",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 0, "y": 4, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "reqps", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{code}}",
+          "expr": "sum by (code) (rate(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\"}[5m]))",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "输入错误预算消耗 · 目标 99.9%",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 12, "y": 4, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "suffix:×", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "5m",
+          "expr": "cell:yanshi_input_errors:ratio5m{cell=\"$cell\"} / 0.001",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "legendFormat": "1h",
+          "expr": "cell:yanshi_input_errors:ratio1h{cell=\"$cell\"} / 0.001",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "输入处理时间 · 全部响应",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 0, "y": 12, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "s", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "P95",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(yanshi_http_request_duration_seconds_bucket{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\"}[5m])))",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "legendFormat": "P99",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(yanshi_http_request_duration_seconds_bucket{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\"}[5m])))",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "任务终态",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 12, "y": 12, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "ops", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{status}}",
+          "expr": "sum by (status) (rate(yanshi_runs_finished_total{job=\"yanshi\",cell=\"$cell\"}[5m]))",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "交互队列最长等待",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 0, "y": 20, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "s", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{business_line}}",
+          "expr": "max by (business_line) (yanshi_queue_oldest_wait_seconds{job=\"yanshi\",cell=\"$cell\",queue=\"sessions\",priority=\"interactive\"})",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "模型准入等待 · P99",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 12, "y": 20, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "s", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{class}}",
+          "expr": "histogram_quantile(0.99, sum by (le, class) (rate(yanshi_model_admission_wait_seconds_bucket{job=\"yanshi\",cell=\"$cell\"}[5m])))",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "副作用对账 · 共享账本",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 0, "y": 28, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "short", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "等待对账",
+          "expr": "max(yanshi_effect_reconcile_pending{job=\"yanshi\",cell=\"$cell\"})",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "legendFormat": "结果未知",
+          "expr": "max(yanshi_effect_reconcile_unknown{job=\"yanshi\",cell=\"$cell\"})",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "处理失败与冲突",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 12, "y": 28, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "ops", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "对账失败",
+          "expr": "sum(rate(yanshi_effect_reconcile_errors_total{job=\"yanshi\",cell=\"$cell\"}[5m]))",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "legendFormat": "提交冲突",
+          "expr": "sum(rate(yanshi_commit_conflicts_total{job=\"yanshi\",cell=\"$cell\"}[5m]))",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "legendFormat": "计量失败",
+          "expr": "sum(rate(yanshi_usage_record_errors_total{job=\"yanshi\",cell=\"$cell\"}[5m]))",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "SQL 连接池 · 各副本占用率",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 0, "y": 36, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{instance}}",
+          "expr": "yanshi_db_pool_acquired_conns{job=\"yanshi\",cell=\"$cell\"} / (yanshi_db_pool_max_conns{job=\"yanshi\",cell=\"$cell\"} > 0)",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "取消耗时 · P95",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 12, "y": 36, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "s", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "端侧停播",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(yanshi_stream_cancel_device_seconds_bucket{job=\"yanshi\",cell=\"$cell\",kind=\"call\"}[5m])))",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "B",
+          "legendFormat": "网关拒旧",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(yanshi_stream_cancel_gateway_seconds_bucket{job=\"yanshi\",cell=\"$cell\",kind=\"call\"}[5m])))",
+          "instant": false,
+          "range": true
+        },
+        {
+          "refId": "C",
+          "legendFormat": "远端终止",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(yanshi_stream_cancel_remote_seconds_bucket{job=\"yanshi\",cell=\"$cell\",kind=\"call\"}[5m])))",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "成本 · 按业务线与用量类型",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 0, "y": 44, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "suffix:元/分钟", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{business_line}} · {{kind}}",
+          "expr": "sum by (business_line,kind) (rate(yanshi_usage_cost_micros_total{job=\"yanshi\",cell=\"$cell\"}[5m])) * 60 / 1e6",
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "兼容路径调用",
+      "type": "timeseries",
+      "datasource": {"type": "prometheus", "uid": "$source"},
+      "gridPos": {"x": 12, "y": 44, "h": 8, "w": 12},
+      "fieldConfig": {"defaults": {"unit": "ops", "noValue": "无数据"}, "overrides": []},
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{path}}",
+          "expr": "sum by (path) (rate(yanshi_legacy_path_hits_total{job=\"yanshi\",cell=\"$cell\"}[5m]))",
+          "instant": false,
+          "range": true
+        }
+      ]
+    }
+  ]
+}

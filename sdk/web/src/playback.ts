@@ -3,6 +3,12 @@ import type { CallOutputAudio, CallResponseDone, StreamCancelled } from "./gen/y
 /** ACK 是累计快照，周期须短于网关的默认 300 ms 聚合窗口。 */
 export const PLAYBACK_ACK_INTERVAL_MS = 100;
 
+// 与 Go SDK 和网关约定的上限保持一致。
+const MAX_PENDING_CHUNKS = 128;
+const MAX_PENDING_BYTES = 1 << 20;
+const MAX_PLAYBACK_GAPS = 128;
+type Gap = { fromSeq: bigint; throughSeq: bigint };
+
 /** 同一代次的音频片序、接收前缀和宿主消费证据。 */
 export class Playback {
   nextChunk = 1n;
@@ -20,7 +26,9 @@ export class Playback {
   stopElapsedUs?: bigint;
   #continuous = true;
   readonly #pending = new Map<bigint, CallOutputAudio>();
-  #gaps?: { fromSeq: bigint; throughSeq: bigint }[];
+  #gaps: Gap[] = [];
+  #gapsIncomplete = false;
+  #pendingBytes = 0;
 
   constructor(readonly generation: bigint) {}
 
@@ -37,52 +45,67 @@ export class Playback {
     )
       return;
     this.#pending.set(chunkSeq, audio);
+    this.#pendingBytes += pcm.byteLength;
     if (chunkSeq > this.maxChunk) this.maxChunk = chunkSeq;
     if (endSample > this.maxSample) this.maxSample = endSample;
     const ready: CallOutputAudio[] = [];
     for (let chunk = this.#pending.get(this.nextChunk); chunk; chunk = this.#pending.get(this.nextChunk)) {
       this.#pending.delete(this.nextChunk++);
+      this.#pendingBytes -= chunk.pcm.byteLength;
       this.#continuous &&= chunk.startSample === this.received;
       if (this.#continuous) this.received = chunk.endSample;
       ready.push(chunk);
     }
+    if (this.#pending.size >= MAX_PENDING_CHUNKS || this.#pendingBytes >= MAX_PENDING_BYTES) ready.push(...this.releasePending());
     return ready;
   }
 
   finish(done: CallResponseDone): CallOutputAudio[] {
     this.done = done;
-    const pending = this.#ordered();
-    this.abandonPending();
-    return pending;
+    return this.releasePending();
   }
 
-  abandonPending(): void {
-    this.#gaps ??= this.missing();
+  // 跨洞交付后保留缺片证据，迟到分片不能倒插，连续水位也不再推进。
+  releasePending(): CallOutputAudio[] {
+    if (!this.#pending.size) return [];
+    const pending = this.#ordered();
+    const snapshot = this.#snapshot(pending, this.maxChunk);
+    this.#gaps = snapshot.gaps;
+    this.#gapsIncomplete = snapshot.incomplete;
+    this.#continuous = false;
+    this.nextChunk = this.maxChunk + 1n;
     this.#pending.clear();
+    this.#pendingBytes = 0;
+    return pending;
   }
 
   get final(): boolean {
     const d = this.done;
-    return (
-      this.settled &&
-      !!d &&
-      d.totalChunks >= this.maxChunk &&
-      d.totalSamples >= this.maxSample &&
-      (this.missing().length > 0 || d.totalSamples === this.received)
-    );
+    if (!this.settled || !d || d.totalChunks < this.maxChunk || d.totalSamples < this.maxSample) return false;
+    const { gaps, incomplete } = this.#snapshot([], d.totalChunks);
+    return !incomplete && (gaps.length > 0 || d.totalSamples === this.received);
   }
 
-  missing(): { fromSeq: bigint; throughSeq: bigint }[] {
-    if (this.#gaps) return this.#gaps;
-    const gaps = [];
+  missing(): Gap[] {
+    return this.#snapshot(this.#ordered(), this.done?.totalChunks ?? this.maxChunk).gaps;
+  }
+
+  #snapshot(pending: CallOutputAudio[], total: bigint): { gaps: Gap[]; incomplete: boolean } {
+    const gaps = this.#gaps.slice();
+    if (this.#gapsIncomplete) return { gaps, incomplete: true };
     let next = this.nextChunk;
-    for (const { chunkSeq } of this.#ordered()) {
-      if (next < chunkSeq) gaps.push({ fromSeq: next, throughSeq: chunkSeq - 1n });
+    for (const { chunkSeq } of pending) {
+      if (next < chunkSeq) {
+        if (gaps.length >= MAX_PLAYBACK_GAPS) return { gaps, incomplete: true };
+        gaps.push({ fromSeq: next, throughSeq: chunkSeq - 1n });
+      }
       next = chunkSeq + 1n;
     }
-    const total = this.done?.totalChunks ?? this.maxChunk;
-    if (next <= total) gaps.push({ fromSeq: next, throughSeq: total });
-    return gaps;
+    if (next <= total) {
+      if (gaps.length >= MAX_PLAYBACK_GAPS) return { gaps, incomplete: true };
+      gaps.push({ fromSeq: next, throughSeq: total });
+    }
+    return { gaps, incomplete: false };
   }
 
   #ordered(): CallOutputAudio[] {

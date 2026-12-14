@@ -119,7 +119,7 @@ func TestAwaitBackgroundAfterQuestion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer in.close()
-	sid, err := in.svc.Create(ctx, service.CreateRequest{BusinessLine: BusinessLine, EndUser: "question", Agent: c.Agent, AgentVersion: in.version[c.Name]})
+	sid, err := in.svc.Create(ctx, service.CreateRequest{BusinessLine: BusinessLine, EndUser: "question", Agent: c.Agent, AgentVersion: in.versions.derived(c.Name, c.Agent)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func TestAwaitSlowDelegation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer in.close()
-	sid, err := in.svc.Create(ctx, service.CreateRequest{BusinessLine: BusinessLine, EndUser: "slow", Agent: c.Agent, AgentVersion: in.version[c.Name]})
+	sid, err := in.svc.Create(ctx, service.CreateRequest{BusinessLine: BusinessLine, EndUser: "slow", Agent: c.Agent, AgentVersion: in.versions.derived(c.Name, c.Agent)})
 	if err != nil {
 		t.Fatal(err)
 	}

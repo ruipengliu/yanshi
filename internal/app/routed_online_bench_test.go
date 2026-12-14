@@ -14,7 +14,7 @@ func (benchTiers) Get(context.Context, string, string) (string, error) { return 
 func (benchTiers) Delete(context.Context, string, string) error        { return nil }
 
 func BenchmarkRoutedOnline(b *testing.B) {
-	r := &storeRouter{locator: shard.DefaultLocator(), fanout: FanoutOptions{}.defaults(), stores: map[int]Stores{0: {Tiers: benchTiers{}}}}
+	r := &storeRouter{locator: shard.DefaultLocator(), fanout: FanoutOptions{}.defaults(), stores: map[int]*Stores{0: {Tiers: benchTiers{}}}}
 	tiers := routedTiers{r}
 	b.Run("Get", func(b *testing.B) {
 		for b.Loop() {

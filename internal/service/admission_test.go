@@ -14,6 +14,7 @@ import (
 	"yanshi/internal/model"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
+	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
 	"yanshi/internal/workqueue/memqueue"
 )
@@ -163,5 +164,62 @@ func TestSubmitNotesRecentDevice(t *testing.T) {
 	ui := &v1.ContentBlock{Kind: &v1.ContentBlock_UiContext{UiContext: &v1.UIContext{Device: "phone", Screen: "相册"}}}
 	if got := device(append([]*v1.ContentBlock{ui}, model.TextBlocks("这张")...)); got != "phone" {
 		t.Fatalf("noted device overwritten: %q", got)
+	}
+}
+
+func TestSubmitRechecksAdmissionWhenSteerBecomesRun(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		delegated, exhausted bool
+		want                 error
+	}{
+		{"overloaded", false, false, service.ErrOverloaded},
+		{"quota", false, true, usage.ErrExceeded},
+		{"delegated quota", true, true, usage.ErrExceeded},
+		{"delegated skips admission", true, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, clk, sid := scheduleService(t, "UTC")
+			first, err := s.Submit(ctx, sid, model.TextBlocks("first"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.exhausted {
+				store := usage.NewMem()
+				if err := store.Record(ctx, &usage.Entry{ID: "spent", Kind: usage.Model, Model: "echo/any", BusinessLine: "bl", EndUser: "u", At: clk.Now(), Cost: usage.Yuan(2)}); err != nil {
+					t.Fatal(err)
+				}
+				s.Quotas = &usage.Quotas{Store: store, Limits: map[string]usage.Limits{"bl": {EndUserDaily: 1}}}
+			} else {
+				s.Admission = &service.QueueAdmission{Stats: &fakeStats{depths: interactiveWait("bl", time.Minute)}, MaxWait: time.Second, ResumeWait: time.Millisecond, Clock: clk}
+			}
+			// 第一次决策是插话，追加前原 Run 被中断。冲突重算才决定是否开启新 Run。
+			s.Store.Waking = &hookedWaking{WakingLog: s.Store.Waking, before: func() {
+				if err := s.Interrupt(ctx, sid, first.RunID); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			input := model.TextBlocks("later")
+			var result *service.SubmitResult
+			if tc.delegated {
+				result, err = s.SubmitDelegated(ctx, sid, "new", input, nil)
+			} else {
+				result, err = s.SubmitWithID(ctx, sid, "new", input)
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("submit = %+v, %v, want %v", result, err, tc.want)
+			}
+			st, err := s.Load(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != nil && (result != nil || st.Active() != nil || len(st.Runs) != 1) {
+				t.Fatalf("rejected input started a run: %+v, runs %d", result, len(st.Runs))
+			}
+			if tc.want == nil && (result == nil || result.Steered || st.Active() == nil || st.Active().ID != result.RunID) {
+				t.Fatalf("missing delegated run: %+v", result)
+			}
+		})
 	}
 }

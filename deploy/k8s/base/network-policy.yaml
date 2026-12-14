@@ -1,4 +1,4 @@
-# 网络策略（ADR-0001）：入站只允许入口进入网关，内部地址（peer、指标、探针）只在单元内互通；出站只允许 DNS、
+# 网络策略（ADR-0001）：入站只允许入口进入网关，内部地址（peer、指标、探针）只对单元内和监控开放；出站只允许 DNS、
 # 单元内与数据库、对象存储所在网段，以及经出口网关访问的三类外联（模型、内容安全、推送）。网段与出口网关因
 # 环境而异，由 overlay 修补。
 apiVersion: networking.k8s.io/v1
@@ -17,11 +17,8 @@ spec:
         - {port: 7070}
     - from:
         - namespaceSelector:
-            matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
-        - namespaceSelector:
             matchLabels: {kubernetes.io/metadata.name: monitoring}
       ports:
-        - {port: 8080}
         - {port: 7070}
   egress:
     - to:
@@ -44,3 +41,19 @@ spec:
         - {port: 6432}
         - {port: 443}
         - {port: 8333}
+---
+# NetworkPolicy 的来源与端口按组合放行。入口只访问网关，监控只采集内部端口。
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: yanshi-gateway-ingress
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: gateway}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: ingress-nginx}
+      ports:
+        - {port: 8080}

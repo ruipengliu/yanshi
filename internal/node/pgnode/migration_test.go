@@ -37,7 +37,7 @@ func TestNodeInboxMigrationPreservesOwners(t *testing.T) {
 			}
 			clk := clock.NewFake(time.Unix(1000, 0))
 			index := pglifecycle.Index{Pool: pool}
-			if err := index.Put(ctx, &lifecycle.Session{ID: "ses_v1_000_000_s", BusinessLine: "bl", EndUser: "u", Agent: "a", CreatedAt: clk.Now(), LastInputAt: clk.Now()}); err != nil {
+			if _, err := index.Put(ctx, &lifecycle.Session{ID: "ses_v1_000_000_s", BusinessLine: "bl", EndUser: "u", Agent: "a", CreatedAt: clk.Now(), LastInputAt: clk.Now()}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := pool.Exec(ctx, `INSERT INTO nodes (node_id, business_line, end_user, label, kind, host_app, capabilities, online, last_seen, gen)

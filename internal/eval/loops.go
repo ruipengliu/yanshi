@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -74,7 +76,7 @@ func loopServers(cfg Config) []extloop.Server {
 	var out []extloop.Server
 	for name, url := range cfg.Loops {
 		for _, bl := range []string{BusinessLine, NoHealthBusinessLine} {
-			out = append(out, extloop.Server{Name: name, BusinessLine: bl, URL: url, TokenKeys: []extloop.TokenKey{cfg.loops.key}})
+			out = append(out, extloop.Server{Name: name, BusinessLine: bl, URL: url, DeviceResults: cfg.LoopDeviceResults[name], TokenKeys: []extloop.TokenKey{cfg.loops.key}})
 		}
 	}
 	return out
@@ -122,16 +124,18 @@ func startLoops(ctx context.Context, cfg *Config, agents *agentdef.Registry) (st
 }
 
 // missingLoop 返回用例的 AgentDef 指向、但评测没有接上（Config.Loops）的循环名；用例因此跳过。
-func missingLoop(cfg Config, agents *agentdef.Registry, version string, c *Case) string {
+func missingLoop(cfg Config, agents *agentdef.Registry, versions caseVersions, c *Case) string {
 	if agents == nil || c.Agent == "" {
 		return ""
 	}
-	d, err := agents.Get(&v1.AgentRef{Name: c.Agent, Version: version})
-	if err != nil || d.Loop == nil {
-		return ""
+	for _, name := range slices.Sorted(maps.Keys(versions[c.Name])) {
+		d, err := agents.Get(&v1.AgentRef{Name: name, Version: versions.derived(c.Name, name)})
+		if err != nil || d.Loop == nil {
+			continue
+		}
+		if _, ok := cfg.Loops[d.Loop.Server]; !ok {
+			return d.Loop.Server
+		}
 	}
-	if _, ok := cfg.Loops[d.Loop.Server]; ok {
-		return ""
-	}
-	return d.Loop.Server
+	return ""
 }

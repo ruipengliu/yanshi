@@ -38,6 +38,39 @@ func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
 		e.SessionId, e.Seq, e.Time, e.Id = sid, uint64(i+1), at, "event"
 	}
 
+	t.Run("WatermarkOnly", func(t *testing.T) {
+		s := fresh(t)
+		appendPage := func(after uint64, page ...*v1.Event) {
+			t.Helper()
+			if err := s.IndexAppend(ctx, sid, after, page); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check := func(through uint64, run string, root uint64) {
+			t.Helper()
+			st, err := s.State(ctx, sid)
+			if err != nil || st.IndexedThroughSeq != through || st.CurrentRunID != run || st.CurrentRunSeq != root {
+				t.Fatalf("状态 %+v, %v，期望 %d/%s/%d", st, err, through, run, root)
+			}
+		}
+		appendPage(3, events[3:6]...)
+		check(0, "", 0)
+		appendPage(0, events[:3]...)
+		appendPage(4, events[4:6]...)
+		check(3, "r1", 1)
+		appendPage(3, events[3:6]...)
+		appendPage(3, events[3])
+		check(6, "r1", 1)
+		// 不产生输入回执的通话派生请求仍然切换因果根。
+		appendPage(6, &v1.Event{Time: at, Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "r2", FromCall: "voice"}}})
+		check(7, "r2", 7)
+		appendPage(7, events[7])
+		rows, err := s.Lookup(ctx, sid, "later", 8)
+		if err != nil || len(rows) != 1 || rows[0].CausalRootSeq != 7 {
+			t.Fatalf("插话因果根错误: %v, %v", rows, err)
+		}
+	})
+
 	t.Run("AppendAndBackfill", func(t *testing.T) {
 		s := fresh(t)
 		must := func(err error) {

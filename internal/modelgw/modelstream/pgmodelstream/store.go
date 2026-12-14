@@ -127,6 +127,9 @@ func (s Store) Update(ctx context.Context, key modelstream.Key, change modelstre
 }
 
 func (s Store) Due(ctx context.Context, limit int) ([]modelstream.Record, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
 	var now *time.Time
 	if s.Clock != nil {
 		t := s.Clock.Now()

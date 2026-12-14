@@ -1,12 +1,11 @@
 package shard
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
-	"io"
 	"sort"
 )
 
@@ -16,7 +15,7 @@ func ParseDeployment(data []byte) (Locator, error) {
 		Version string `json:"version"`
 		Table   Config `json:"table"`
 	}
-	if err := strictJSON(data, &c); err != nil {
+	if err := DecodeConfig(data, &c); err != nil {
 		return Locator{}, err
 	}
 	t, err := NewTable(c.Table)
@@ -41,71 +40,39 @@ func (l Locator) digest() string {
 	return hex.EncodeToString(sum[:])
 }
 
-func strictJSON(data []byte, dest any) error {
-	if err := rejectDuplicateFields(data); err != nil {
-		return err
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dest); err != nil {
-		return err
-	}
-	if err := dec.Decode(new(any)); err != io.EOF {
-		return fmt.Errorf("shard: trailing config data")
-	}
-	return nil
+// DecodeConfig 拒绝重复键、未知键和尾随数据。保留旧配置的大小写兼容性，
+// 但相同字段的不同拼写也算重复，且不能省略 sql_dsn 等字段的下划线。
+func DecodeConfig(data []byte, dest any) error {
+	return jsonv2.Unmarshal(data, dest, jsonv2.RejectUnknownMembers(true),
+		jsonv2.MatchCaseInsensitiveNames(true), json.MatchCaseSensitiveDelimiter(true))
 }
 
-// encoding/json 默认接受重复字段并取最后一个；部署配置不能容许这种歧义。
-func rejectDuplicateFields(data []byte) error {
-	dec := json.NewDecoder(bytes.NewReader(data))
-	var value func() error
-	value = func() error {
-		tok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		d, ok := tok.(json.Delim)
-		if !ok {
-			return nil
-		}
-		switch d {
-		case '{':
-			seen := map[string]bool{}
-			for dec.More() {
-				key, err := dec.Token()
-				if err != nil {
-					return err
-				}
-				s, ok := key.(string)
-				if !ok || seen[s] {
-					return fmt.Errorf("shard: duplicate JSON field")
-				}
-				seen[s] = true
-				if err := value(); err != nil {
-					return err
-				}
-			}
-		case '[':
-			for dec.More() {
-				if err := value(); err != nil {
-					return err
-				}
-			}
-		default:
-			return fmt.Errorf("shard: unexpected JSON delimiter")
-		}
-		_, err = dec.Token()
+// UnmarshalJSON 要求显式声明每个路由数字。控制库和首槽都是 0，不能从缺失字段或 null 推断。
+func (c *Config) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Shards []*int `json:"shards"`
+		Ranges []struct {
+			First *int `json:"first"`
+			Last  *int `json:"last"`
+			Shard *int `json:"shard"`
+		} `json:"ranges"`
+	}
+	if err := DecodeConfig(data, &raw); err != nil {
 		return err
 	}
-	if err := value(); err != nil {
-		return err
+	next := Config{Shards: make([]int, len(raw.Shards)), Ranges: make([]Range, len(raw.Ranges))}
+	for i, id := range raw.Shards {
+		if id == nil {
+			return fmt.Errorf("shard: missing shard id at index %d", i)
+		}
+		next.Shards[i] = *id
 	}
-	if _, err := dec.Token(); err != io.EOF {
-		return fmt.Errorf("shard: trailing config data")
+	for i, r := range raw.Ranges {
+		if r.First == nil || r.Last == nil || r.Shard == nil {
+			return fmt.Errorf("shard: range %d requires first, last and shard", i)
+		}
+		next.Ranges[i] = Range{First: *r.First, Last: *r.Last, Shard: *r.Shard}
 	}
+	*c = next
 	return nil
 }
-
-// DecodeConfig 让装配配置复用严格 JSON 校验，新增连接字段仍拒绝重复字段与尾随数据。
-func DecodeConfig(data []byte, dest any) error { return strictJSON(data, dest) }

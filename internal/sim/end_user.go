@@ -44,8 +44,13 @@ type barrierIndex struct {
 	w *World
 }
 
-func (x barrierIndex) Put(ctx context.Context, s *lifecycle.Session) error {
-	return x.w.endUserWrite(func() error { return x.Index.Put(ctx, s) })
+func (x barrierIndex) Put(ctx context.Context, s *lifecycle.Session) (inserted bool, err error) {
+	err = x.w.endUserWrite(func() error {
+		var e error
+		inserted, e = x.Index.Put(ctx, s)
+		return e
+	})
+	return
 }
 
 type barrierDirectory struct {

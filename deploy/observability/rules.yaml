@@ -1,0 +1,81 @@
+# 按单元分别计算。先对进程计数器求速率，避免重启被其他副本的增长掩盖。
+groups:
+  - name: yanshi-input
+    interval: 1m
+    rules:
+      - record: cell:yanshi_input_requests:rate5m
+        expr: |
+          sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v1/sessions/{id}/inputs",code=~"2..|5.."}[5m]))
+      - record: cell:yanshi_input_errors:ratio5m
+        expr: |
+          (sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v1/sessions/{id}/inputs",code=~"5.."}[5m]))
+            or 0 * cell:yanshi_input_requests:rate5m)
+          / (cell:yanshi_input_requests:rate5m > 0)
+      - record: cell:yanshi_input_requests:rate1h
+        expr: |
+          sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v1/sessions/{id}/inputs",code=~"2..|5.."}[1h]))
+      - record: cell:yanshi_input_errors:ratio1h
+        expr: |
+          (sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v1/sessions/{id}/inputs",code=~"5.."}[1h]))
+            or 0 * cell:yanshi_input_requests:rate1h)
+          / (cell:yanshi_input_requests:rate1h > 0)
+      # 30 天可用性 99.9% 的起始目标。双窗持续 14.4 倍消耗，对应 1 小时消耗月预算的 2%。
+      - alert: YanshiInputErrorBudgetBurn
+        expr: |
+          cell:yanshi_input_errors:ratio5m > 0.0144
+          and cell:yanshi_input_errors:ratio1h > 0.0144
+          and cell:yanshi_input_requests:rate5m >= (100 / 300)
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: '单元 {{ $labels.cell }} 输入接口错误预算消耗过快'
+      - alert: YanshiInputPersistentFailures
+        expr: |
+          cell:yanshi_input_errors:ratio1h > 0.006
+          and cell:yanshi_input_errors:ratio5m > 0.006
+          and cell:yanshi_input_requests:rate1h >= (20 / 3600)
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: '单元 {{ $labels.cell }} 输入接口持续出现服务端错误'
+      - alert: YanshiInteractiveQueueStalled
+        expr: |
+          max by (cell, business_line) (yanshi_queue_oldest_wait_seconds{job="yanshi",cell!="",queue="sessions",priority="interactive"}) > 5
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: '单元 {{ $labels.cell }} 业务线 {{ $labels.business_line }} 交互任务持续积压'
+      - alert: YanshiReconciliationDelayed
+        expr: max by (cell) (yanshi_effect_reconcile_oldest_seconds{job="yanshi",cell!=""}) > 300
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: '单元 {{ $labels.cell }} 副作用对账超时'
+      - alert: YanshiUnknownEffect
+        expr: max by (cell) (yanshi_effect_reconcile_unknown{job="yanshi",cell!=""}) > 0
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: '单元 {{ $labels.cell }} 存在结果未知的外部动作，需核查接收方证据'
+      - alert: YanshiModerationMock
+        expr: max by (cell) (yanshi_moderation_mock{job="yanshi",cell!=""}) == 1
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: '单元 {{ $labels.cell }} 仍启用模拟内容审核'
+      - alert: YanshiScrapeUnavailable
+        expr: |
+          max by (cell, role) (up{job="yanshi",cell!=""}) == 0
+          or (max by (cell, role) (max_over_time(up{job="yanshi",cell!=""}[1h]))
+              unless max by (cell, role) (up{job="yanshi",cell!=""}))
+          or absent_over_time(up{job="yanshi"}[1h])
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: '运行时角色指标采集不可用'
+      - alert: YanshiMissingScrapeLabels
+        expr: count(up{job="yanshi",cell=""} or up{job="yanshi",role=""}) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: '运行时采集目标缺少 cell 或 role 标签'

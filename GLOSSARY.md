@@ -283,7 +283,7 @@ EndUser 在 Run 进行中追加输入，以改变其后续方向而不终止它�
 _Avoid_: 追加消息、打断
 
 **Redo（重答）**（[提交契约](docs/adr/0077-durable-interactions-and-input-acceptance.md)）:
-EndUser 让 Session 中最后一个符合资格的 completed Run 以同一输入重新回答；调用须有只读证据或为 show_card，其他资格见设计。接受即替代，被替代 Run 不再进入模型上下文、其中卡片动作按 call_id 失效；日志与安全来源保留全部。
+EndUser 让 Session 中最后一个符合 `session.State.RedoBlocker` 条件的 completed Run 以同一输入重新回答。接受即替代，旧 Run 不再进入模型上下文，其中卡片动作按 call_id 失效。日志与安全来源完整保留。决策和冲突响应只标明被替代事实的原始序号区间，不返回其内容。
 _Avoid_: 重试（那是故障后的接管）、重新生成（产品文案可用）
 
 **Worker**:

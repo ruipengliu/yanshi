@@ -68,6 +68,17 @@ final class View: NSObject, YanshiSessionHandlerProtocol {
             }.last ?? ""
         }
     }
+    func confirmed(_ streamID: String, generation: UInt64, samples: UInt64) -> Bool {
+        lock.withLock {
+            events.contains { event in
+                guard case .streamEvidenceRecorded(let evidence) = event.payload else { return false }
+                return evidence.streamID == streamID && evidence.generation == generation &&
+                    evidence.hasPlayedThrough && evidence.playedThrough == samples &&
+                    evidence.receivedThrough == samples && evidence.missingChunks.isEmpty
+            }
+        }
+    }
+
     var seqs: [UInt64] { lock.withLock { events.map(\.seq) } }
 }
 
@@ -85,6 +96,43 @@ final class Voice: NSObject, YanshiCallHandlerProtocol {
     var ready: Bool {
         lock.withLock { events.contains { if case .ready(let ready) = $0.kind { ready.outputSampleRate == 24000 } else { false } } }
     }
+    var streamID: String? {
+        lock.withLock {
+            for event in events {
+                if case .ready(let info) = event.kind, info.effectiveFeatures.renderedSampleAck {
+                    return info.streamID
+                }
+            }
+            return nil
+        }
+    }
+
+    // 用测试播放器逐片消费 PCM，独立核对片序和源采样，不能把网关声明的总量直接当作实播量。
+    func consumeResponse() -> (generation: UInt64, samples: UInt64)? {
+        lock.withLock {
+            var samples: UInt64 = 0
+            var chunks: UInt64 = 0
+            var generation: UInt64 = 0
+            for event in events {
+                switch event.kind {
+                case .audio(let audio):
+                    if generation == 0 { generation = audio.generation }
+                    check(audio.generation == generation && audio.startSample == samples, "audio timeline")
+                    chunks += 1
+                    samples += UInt64(audio.pcm.count / 2)
+                    check(audio.chunkSeq == chunks && audio.endSample == samples, "audio counters")
+                case .responseDone(let done):
+                    check(generation > 0 && samples > 0 && generation == done.generation, "response generation")
+                    check(chunks == done.totalChunks && samples == done.totalSamples, "response size")
+                    return (generation, samples)
+                default:
+                    break
+                }
+            }
+            return nil
+        }
+    }
+
     var hasAudio: Bool {
         lock.withLock { events.contains { if case .audio(let audio) = $0.kind { !audio.pcm.isEmpty } else { false } } }
     }
@@ -112,6 +160,7 @@ cfg.url = url
 cfg.nodeID = "iphone-swift"
 cfg.label = "iPhone"
 cfg.kind = "phone"
+cfg.renderedSampleAck = true
 cfg.ledgerDir = FileManager.default.temporaryDirectory.appendingPathComponent("yanshi-smoke-\(getpid())").path
 guard let client = YanshiClient(cfg) else { fatalError("no client") }
 client.setTokenSource(Tokens(token))
@@ -165,6 +214,25 @@ until("call audio arrives", { voice.hasAudio })
 check(!client.reportCallConsumed(callID, generation: 1, through: 0), "player evidence was not negotiated")
 try client.hangupCall(callID)
 until("call ends", { voice.hungUp })
+
+// 同一连接第二次通话显式启用消费回报，验证从原生绑定到网关事件日志的往返。
+let player = Voice()
+let second = client.startCall(sid, renderedSampleAck: true, timeoutMillis: 5000, handler: player, error: &callError)
+check(callError == nil && !second.isEmpty && second != callID, "restart call failed")
+until("player negotiated", { player.streamID?.isEmpty == false })
+try client.sendCallAudio(second, pcm: pcm)
+until("response complete", { player.consumeResponse() != nil })
+guard let response = player.consumeResponse(), let streamID = player.streamID else { fatalError("no audio") }
+let generation = Int64(response.generation)
+let through = Int64(response.samples)
+check(!client.reportCallConsumed(callID, generation: generation, through: through), "old call accepted evidence")
+check(!client.reportCallConsumed(second, generation: generation, through: through + 1), "out-of-range consumption")
+check(client.reportCallConsumed(second, generation: generation, through: through), "consumption was rejected")
+check(client.callPlaybackDrained(second, generation: generation), "drain was rejected")
+check(!client.callPlaybackDrained(second, generation: generation), "duplicate drain was accepted")
+until("gateway evidence", { view.confirmed(streamID, generation: response.generation, samples: response.samples) })
+try client.hangupCall(second)
+until("second call ends", { player.hungUp })
 
 sub.cancel()
 client.stop()

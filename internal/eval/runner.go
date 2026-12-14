@@ -68,6 +68,8 @@ type Config struct {
 	ModelOverride string
 	// AgentVersion 非空时评测该版本，而不是默认（稳定）版本：灰度前的评测门槛（ADR-0020）。
 	AgentVersion string
+	// AgentCandidates 按名称只替换指定 Agent，包含跨会话切换的轮次。
+	AgentCandidates map[string]string
 	// Sandbox 为 nil 时跳过 requires: [sandbox] 的用例。
 	Sandbox sandbox.Provider
 	// Realtime 与 Speak（把文字合成为 16 kHz PCM 语音）都配置时才运行 Call 用例（call: true），否则跳过。
@@ -88,6 +90,8 @@ type Config struct {
 	Progress func(caseName string, trial int, passed bool)
 	// Loops 把外部循环的名称接到正在运行的服务（URL）；AgentDef 指向未接上的循环的用例跳过（loops.go）。
 	Loops map[string]string
+	// LoopDeviceResults 是评测给各自营循环的设备结果授权，规则与生产登记相同。
+	LoopDeviceResults map[string][]string
 	// LoopEndpointAddr 是评测模型端点的监听地址，默认 DefaultLoopEndpointAddr；只在 Loops 非空时监听。
 	LoopEndpointAddr string
 
@@ -127,7 +131,7 @@ type instance struct {
 	shotDefs  *oneshot.Registry
 	hub       *node.Hub
 	mems      *memorycompat.Component
-	version   map[string]string // 用例名 → 派生的 AgentDef 版本
+	versions  caseVersions
 	workers   *workerPool
 	arts      *artifact.Service
 	crm       *crmServer
@@ -189,6 +193,17 @@ func (c *Config) defaults() {
 
 // Run 运行用例集，返回报告。单个用例出错（而非断言失败）时记为失败并继续。
 func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
+	if cfg.AgentVersion != "" && len(cfg.AgentCandidates) != 0 {
+		return nil, errors.New("-agent-version and -agent-candidate cannot be combined")
+	}
+	for name, tools := range cfg.LoopDeviceResults {
+		if _, ok := cfg.Loops[name]; !ok {
+			return nil, fmt.Errorf("device results for unregistered loop %q", name)
+		}
+		if err := (extloop.Server{DeviceResults: tools}).ValidateDeviceResults(); err != nil {
+			return nil, err
+		}
+	}
 	cfg.defaults()
 	cfg.models = newModelLog(cfg.Model)
 	// 评测实例（Worker、沙箱控制器）只活到本次运行结束。存储在内存中，进程退出后没有 Janitor 回收沙箱，
@@ -203,7 +218,7 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 	// 外部循环的模型端点在实例之前开：实例的 Worker 签发步令牌用同一把密钥。
 	// 派生失败的用例照旧在各自的实例中报错；这里只用于跳过未接上循环的用例。
 	derived, versions, err := derive(cfg, cases)
-	if err != nil && len(cfg.Loops) > 0 {
+	if err != nil && (len(cfg.Loops) > 0 || len(cfg.AgentCandidates) > 0) {
 		return nil, err
 	}
 	if err == nil && len(cfg.Loops) > 0 {
@@ -213,8 +228,9 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 		}
 		defer stop()
 	}
-	// 拨钟会影响租约与停放，不能让并行 trial 共用偏移。
-	shared := slices.DeleteFunc(slices.Clone(cases), isolatedClock)
+	// 拨钟会影响租约与停放，用例自带的专员也只能在本用例中被委托。
+	isolated := func(c *Case) bool { return c.Oneshot == "" && (isolatedClock(c) || len(c.Setup.Agents) > 0) }
+	shared := slices.DeleteFunc(slices.Clone(cases), isolated)
 	var in *instance
 	if len(shared) > 0 {
 		var err error
@@ -229,7 +245,7 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 	type job struct{ c, trial int }
 	var jobs []job
 	for i, c := range cases {
-		res := &CaseResult{Name: c.Name, Failures: map[string]int{}}
+		res := &CaseResult{Name: c.Name, AgentVersions: versions[c.Name], Failures: map[string]int{}}
 		if c.Oneshot != "" {
 			d, err := in.shotDefs.Default(c.Oneshot)
 			if err != nil {
@@ -246,7 +262,7 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 			res.Skipped = "requires a realtime model and speech synthesis"
 			continue
 		}
-		if loop := missingLoop(cfg, derived, versions[c.Name], c); loop != "" {
+		if loop := missingLoop(cfg, derived, versions, c); loop != "" {
 			res.Skipped = "requires external loop " + loop + " (-loop " + loop + "=<url>)"
 			continue
 		}
@@ -258,6 +274,9 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 			jobs = append(jobs, job{i, t})
 		}
 	}
+	if err := checkCandidates(cfg.AgentCandidates, results); err != nil {
+		return nil, err
+	}
 	var mu sync.Mutex
 	sem := make(chan struct{}, cfg.Parallel)
 	var wg sync.WaitGroup
@@ -268,7 +287,7 @@ func Run(ctx context.Context, cfg Config, cases []*Case) (*Report, error) {
 			defer wg.Done()
 			defer func() { <-sem }()
 			var tr TrialResult
-			if isolatedClock(cases[j.c]) {
+			if isolated(cases[j.c]) {
 				tr = isolatedTrial(runCtx, cfg, cases[j.c], j.trial)
 			} else {
 				tr = in.trial(ctx, cases[j.c], j.trial)
@@ -366,7 +385,7 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 		return core.WorkerConfig(id, workqueue.Pool{}, idle)
 	}}
 	controllerDone := make(chan struct{})
-	in := &instance{clock: clk, queue: st.Queue, cfg: cfg, svc: core.Service, oneshots: core.Oneshots, shotDefs: shots, hub: core.Hub, mems: core.Memory, version: versions, workers: pool, arts: core.Artifacts,
+	in := &instance{clock: clk, queue: st.Queue, cfg: cfg, svc: core.Service, oneshots: core.Oneshots, shotDefs: shots, hub: core.Hub, mems: core.Memory, versions: versions, workers: pool, arts: core.Artifacts,
 		calls: core.Calls}
 	in.controllerDone = controllerDone
 	var servers []mcpcap.Server
@@ -401,7 +420,6 @@ func start(ctx context.Context, cfg Config, cases []*Case) (*instance, error) {
 	return in, nil
 }
 
-// derive 为每个用例派生 AgentDef：应用用例的上下文覆盖与 ModelOverride，版本号带上用例名以免冲突。
 // overrideModel 换用评测指定的模型。外部循环的 AgentDef 声明了经内核端点可用的模型时，以它替换整个列表
 // （ADR-0063 第 3 条）；没有声明的自带模型，没有模型可换（ADR-0062 Consequences）。
 func overrideModel(d *agentdef.Def, ref string) {
@@ -416,55 +434,119 @@ func overrideModel(d *agentdef.Def, ref string) {
 	}
 }
 
-func derive(cfg Config, cases []*Case) (*agentdef.Registry, map[string]string, error) {
-	var defs []*agentdef.Def
-	if cfg.Agents != nil {
-		defs = cfg.Agents.All()
+// caseVersions 以用例和 Agent 名称记录所选原始版本。报告用原始版本，执行用隔离的派生版本。
+type caseVersions map[string]map[string]string
+
+func (v caseVersions) derived(scenario, name string) string {
+	if version := v[scenario][name]; version != "" {
+		return version + "+eval-" + scenario
 	}
-	versions := map[string]string{}
+	return ""
+}
+
+func checkCandidates(selected map[string]string, results []*CaseResult) error {
+	for _, name := range slices.Sorted(maps.Keys(selected)) {
+		if name == "" || strings.TrimSpace(selected[name]) == "" {
+			return errors.New("-agent-candidate requires name=version")
+		}
+		var found bool
+		for _, c := range results {
+			if c.Trials > 0 && c.AgentVersions[name] == selected[name] {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("no runnable case uses agent candidate %q", name)
+		}
+	}
+	return nil
+}
+
+func (cfg Config) agentForCase(name, version string) (*agentdef.Def, error) {
+	if cfg.Agents == nil {
+		return nil, fmt.Errorf("missing agent definitions for %q", name)
+	}
+	if v := cfg.AgentCandidates[name]; v != "" {
+		version = v
+	}
+	if version != "" {
+		return cfg.Agents.Get(&v1.AgentRef{Name: name, Version: version})
+	}
+	return cfg.Agents.Default(name)
+}
+
+// derive 为每个用例派生 AgentDef，应用用例的上下文覆盖与 ModelOverride。
+func derive(cfg Config, cases []*Case) (*agentdef.Registry, caseVersions, error) {
+	var defs []*agentdef.Def
+	// 主 Agent 用显式版本，委托按名称选择。固定原注册表的默认版本，防止派生定义
+	// 因最后加载而接到其他用例的委托，也避免评测用户进入线上灰度。
+	defaults := agentdef.Releases{}
+	if cfg.Agents != nil {
+		for _, def := range cfg.Agents.All() {
+			if _, ok := defaults[def.Name]; ok {
+				continue
+			}
+			base, err := cfg.Agents.Default(def.Name)
+			if err != nil {
+				return nil, nil, err
+			}
+			d := *base
+			overrideModel(&d, cfg.ModelOverride)
+			defs = append(defs, &d)
+			defaults[d.Name] = agentdef.Release{Stable: d.Version}
+		}
+	}
+	versions := caseVersions{}
 	for _, c := range cases {
 		if c.Oneshot != "" {
 			continue
 		}
-		base, err := cfg.Agents.Default(c.Agent)
-		if cfg.AgentVersion != "" {
-			base, err = cfg.Agents.Get(&v1.AgentRef{Name: c.Agent, Version: cfg.AgentVersion})
-		}
+		base, err := cfg.agentForCase(c.Agent, cfg.AgentVersion)
 		if err != nil {
 			return nil, nil, fmt.Errorf("case %s: %w", c.Name, err)
 		}
 		d := *base
-		d.Version = base.Version + "+eval-" + c.Name
+		versions[c.Name] = map[string]string{c.Agent: base.Version}
+		d.Version = versions.derived(c.Name, c.Agent)
 		d.Capabilities = append(slices.Clone(base.Capabilities), c.Capabilities...)
 		overrideModel(&d, cfg.ModelOverride)
 		if w := c.Context.Window; w > 0 {
 			d.Context.Window, d.Context.KeepRecent, d.Context.MaxToolResult = w, c.Context.KeepRecent, c.Context.MaxToolResult
 		}
 		defs = append(defs, &d)
-		versions[c.Name] = d.Version
 		// 轮次另用的 Agent 同样换用 ModelOverride，否则比较模型时那几轮仍是默认模型。
 		for _, t := range c.Turns {
-			if t.Agent == "" || t.Agent == c.Agent || versions[c.Name+"/"+t.Agent] != "" {
+			if t.Agent == "" || t.Agent == c.Agent || versions[c.Name][t.Agent] != "" {
 				continue
 			}
-			other, err := cfg.Agents.Default(t.Agent)
+			other, err := cfg.agentForCase(t.Agent, "")
 			if err != nil {
 				return nil, nil, fmt.Errorf("case %s: %w", c.Name, err)
 			}
 			o := *other
-			o.Version = other.Version + "+eval-" + c.Name
+			versions[c.Name][t.Agent] = other.Version
+			o.Version = versions.derived(c.Name, t.Agent)
 			overrideModel(&o, cfg.ModelOverride)
 			defs = append(defs, &o)
-			versions[c.Name+"/"+t.Agent] = o.Version
+		}
+		// 全套用例预检和共享实例不加载其他用例私有的专员。
+		if len(cases) != 1 {
+			continue
 		}
 		for _, a := range c.Setup.Agents {
+			defaults[a.Name] = agentdef.Release{Stable: "eval"}
 			defs = append(defs, &agentdef.Def{Name: a.Name, Version: "eval", Description: a.Description, Instructions: a.Instructions,
 				Model: d.Model, Capabilities: a.Capabilities, MaxTurns: base.MaxTurns, Context: base.Context,
 				Delegation: agentdef.DelegationConfig{BackgroundAfter: a.BackgroundAfter}})
 		}
 	}
 	reg, err := agentdef.NewRegistry(defs...)
-	return reg, versions, err
+	if err != nil {
+		return nil, nil, err
+	}
+	reg.SetReleases(defaults)
+	return reg, versions, nil
 }
 
 // TrialResult 是一个用例的一次运行。
@@ -606,10 +688,11 @@ func (in *instance) trial(ctx context.Context, c *Case, trial int) (tr TrialResu
 				tr.Err = "call cases do not support new_session"
 				return tr
 			}
-			agent, version := c.Agent, in.version[c.Name]
-			if turn.Agent != "" && turn.Agent != c.Agent {
-				agent, version = turn.Agent, in.version[c.Name+"/"+turn.Agent]
+			agent := c.Agent
+			if turn.Agent != "" {
+				agent = turn.Agent
 			}
+			version := in.versions.derived(c.Name, agent)
 			id, err := in.svc.Create(tctx, service.CreateRequest{BusinessLine: bl, EndUser: endUser, Agent: agent, AgentVersion: version, TimeZone: c.TimeZone})
 			if err != nil {
 				tr.Err = "create session: " + err.Error()

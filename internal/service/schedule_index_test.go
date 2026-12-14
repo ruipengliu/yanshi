@@ -18,7 +18,7 @@ func TestScheduleFireUpdatesIndex(t *testing.T) {
 			ctx := context.Background()
 			s, clk, sid := scheduleService(t, "UTC")
 			s.Index = lifecycle.NewMemIndex()
-			if err := s.Index.Put(ctx, &lifecycle.Session{ID: sid, BusinessLine: "bl", EndUser: "u", CreatedAt: clk.Now(), LastInputAt: clk.Now()}); err != nil {
+			if _, err := s.Index.Put(ctx, &lifecycle.Session{ID: sid, BusinessLine: "bl", EndUser: "u", CreatedAt: clk.Now(), LastInputAt: clk.Now()}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.CreateSchedule(ctx, sid, scheduleReq("s")); err != nil {

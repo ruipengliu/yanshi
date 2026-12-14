@@ -26,10 +26,10 @@ func (x routedInbox) RemoveSession(ctx context.Context, endUser, sessionID strin
 		}
 		return s.Inbox.RemoveSession(ctx, endUser, sessionID)
 	}
-	return x.r.each(ctx, "Inbox.RemoveSession", func(ctx context.Context, s Stores) error { return s.Inbox.RemoveSession(ctx, "", sessionID) })
+	return x.r.each(ctx, "Inbox.RemoveSession", func(ctx context.Context, s *Stores) error { return s.Inbox.RemoveSession(ctx, "", sessionID) })
 }
 func (x routedLedger) Prune(before time.Time) error {
-	return x.r.each(context.Background(), "Ledger.Prune", func(ctx context.Context, s Stores) error {
+	return x.r.each(context.Background(), "Ledger.Prune", func(ctx context.Context, s *Stores) error {
 		if p, ok := s.Ledger.(interface {
 			PruneContext(context.Context, time.Time) error
 		}); ok {
@@ -57,7 +57,7 @@ func (x routedActivity) ClaimIdle(ctx context.Context, before time.Time, limit i
 		return nil, nil
 	}
 	// 每片取走的候选全部交回；其他片的失败不能让这批清理工作消失。
-	parts := fanout(ctx, x.r, "Activity.ClaimIdle", func(ctx context.Context, s Stores, cursor string) ([]string, string, error) {
+	parts := fanout(ctx, x.r, "Activity.ClaimIdle", func(ctx context.Context, s *Stores, cursor string) ([]string, string, error) {
 		rows, err := s.Activity.ClaimIdle(ctx, before, limit)
 		return rows, cursor, err
 	})
@@ -88,7 +88,7 @@ func (x routedIndex) List(ctx context.Context, businessLine, endUser, cursor str
 	if limit <= 0 {
 		return nil, "", fmt.Errorf("lifecycle: invalid list limit")
 	}
-	parts, err := collect(ctx, x.r, "Index.List", true, func(ctx context.Context, s Stores) ([]*lifecycle.Session, error) {
+	parts, err := collect(ctx, x.r, "Index.List", true, func(ctx context.Context, s *Stores) ([]*lifecycle.Session, error) {
 		page, _, err := s.Index.List(ctx, businessLine, "", cursor, limit+1)
 		return page, err
 	})
@@ -111,7 +111,7 @@ func (x routedIndex) List(ctx context.Context, businessLine, endUser, cursor str
 	return rows, "", nil
 }
 func (x routedIndex) scan(ctx context.Context, path string, limit int, fn func(context.Context, lifecycle.Index) ([]string, error)) ([]string, error) {
-	return x.r.scanIDs(ctx, path, limit, func(ctx context.Context, s Stores) ([]string, error) { return fn(ctx, s.Index) })
+	return x.r.scanIDs(ctx, path, limit, func(ctx context.Context, s *Stores) ([]string, error) { return fn(ctx, s.Index) })
 }
 
 func (x routedIndex) ScheduledAfter(ctx context.Context, businessLine, afterID string, limit int) ([]string, error) {
@@ -141,10 +141,10 @@ func (x routedIndex) DueBefore(ctx context.Context, businessLine string, before 
 	})
 }
 func (x routedDeletions) Pending(ctx context.Context, limit int) ([]string, error) {
-	return x.r.scanIDs(ctx, "Deletions.Pending", limit, func(ctx context.Context, s Stores) ([]string, error) { return s.Deletions.Pending(ctx, limit) })
+	return x.r.scanIDs(ctx, "Deletions.Pending", limit, func(ctx context.Context, s *Stores) ([]string, error) { return s.Deletions.Pending(ctx, limit) })
 }
 func (x routedDeletions) PendingEndUsers(ctx context.Context, limit int) ([]*lifecycle.EndUserTombstone, error) {
-	parts := fanout(ctx, x.r, "Deletions.PendingEndUsers", func(ctx context.Context, s Stores, cursor string) ([]*lifecycle.EndUserTombstone, string, error) {
+	parts := fanout(ctx, x.r, "Deletions.PendingEndUsers", func(ctx context.Context, s *Stores, cursor string) ([]*lifecycle.EndUserTombstone, string, error) {
 		if x.r.deterministic {
 			cursor = ""
 		}
@@ -185,7 +185,7 @@ func (x routedDeletions) PendingEndUsers(ctx context.Context, limit int) ([]*lif
 	return rows, nil
 }
 func (x routedDeletions) PruneEndUsers(ctx context.Context, now time.Time, limit int, cleanup func(context.Context, string, string) error) error {
-	return x.r.each(ctx, "Deletions.PruneEndUsers", func(ctx context.Context, s Stores) error { return s.Deletions.PruneEndUsers(ctx, now, limit, cleanup) })
+	return x.r.each(ctx, "Deletions.PruneEndUsers", func(ctx context.Context, s *Stores) error { return s.Deletions.PruneEndUsers(ctx, now, limit, cleanup) })
 }
 func (x routedDeletions) WaitDeleted(ctx context.Context, sessionID string) error {
 	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
@@ -213,7 +213,7 @@ func (x routedDeletions) RequestInfo(ctx context.Context, id string) (*lifecycle
 	return s.Deletions.(lifecycle.RequestProgress).RequestInfo(ctx, id)
 }
 func (x routedDeletions) CountRequest(ctx context.Context, id string) (int, int, error) {
-	parts, err := collect(ctx, x.r, "Deletions.CountRequest", true, func(ctx context.Context, s Stores) ([2]int, error) {
+	parts, err := collect(ctx, x.r, "Deletions.CountRequest", true, func(ctx context.Context, s *Stores) ([2]int, error) {
 		n, done, err := s.Deletions.(lifecycle.RequestProgress).CountRequest(ctx, id)
 		return [2]int{n, done}, err
 	})
@@ -241,7 +241,7 @@ func (x routedDeletions) Request(ctx context.Context, id string) (*lifecycle.Req
 }
 
 func (x routedMemories) DeleteSession(ctx context.Context, sessionID string) error {
-	return x.r.each(ctx, "Memories.DeleteSession", func(ctx context.Context, s Stores) error { return s.Memories.DeleteSession(ctx, sessionID) })
+	return x.r.each(ctx, "Memories.DeleteSession", func(ctx context.Context, s *Stores) error { return s.Memories.DeleteSession(ctx, sessionID) })
 }
 func (x routedMemories) RecordAccess(ctx context.Context, accesses []memory.Access) error {
 	// 先校验所有键，再按真实 EndUser 拆批；同库不同用户也不能混在一个事务里。
@@ -291,7 +291,7 @@ func (x routedUsage) Report(ctx context.Context, query usage.Query) ([]usage.Row
 		}
 		return s.Usage.Report(ctx, query)
 	}
-	parts, err := collect(ctx, x.r, "Usage.Report", true, func(ctx context.Context, s Stores) ([]usage.Row, error) { return s.Usage.Report(ctx, query) })
+	parts, err := collect(ctx, x.r, "Usage.Report", true, func(ctx context.Context, s *Stores) ([]usage.Row, error) { return s.Usage.Report(ctx, query) })
 	if err != nil {
 		return nil, err
 	}
@@ -317,13 +317,13 @@ func (x routedUsage) Report(ctx context.Context, query usage.Query) ([]usage.Row
 	return out, nil
 }
 func (x routedUsage) Prune(ctx context.Context, before time.Time) error {
-	return x.r.each(ctx, "Usage.Prune", func(ctx context.Context, s Stores) error { return s.Usage.Prune(ctx, before) })
+	return x.r.each(ctx, "Usage.Prune", func(ctx context.Context, s *Stores) error { return s.Usage.Prune(ctx, before) })
 }
 func (x routedPresence) Prune(ctx context.Context, before time.Time) error {
-	return x.r.each(ctx, "Presence.Prune", func(ctx context.Context, s Stores) error { return s.Presence.Prune(ctx, before) })
+	return x.r.each(ctx, "Presence.Prune", func(ctx context.Context, s *Stores) error { return s.Presence.Prune(ctx, before) })
 }
 func (x routedPresence) ExpiredCalls(ctx context.Context, now time.Time) ([]*presence.Entry, error) {
-	parts, err := collect(ctx, x.r, "Presence.ExpiredCalls", true, func(ctx context.Context, s Stores) ([]*presence.Entry, error) {
+	parts, err := collect(ctx, x.r, "Presence.ExpiredCalls", true, func(ctx context.Context, s *Stores) ([]*presence.Entry, error) {
 		return s.Presence.ExpiredCalls(ctx, now)
 	})
 	var entries []*presence.Entry
@@ -334,7 +334,7 @@ func (x routedPresence) ExpiredCalls(ctx context.Context, now time.Time) ([]*pre
 	return entries, err
 }
 func (x routedOutbox) List(ctx context.Context, businessLine string) ([]outbox.Envelope, error) {
-	parts, err := collect(ctx, x.r, "Outbox.List", true, func(ctx context.Context, s Stores) ([]outbox.Envelope, error) {
+	parts, err := collect(ctx, x.r, "Outbox.List", true, func(ctx context.Context, s *Stores) ([]outbox.Envelope, error) {
 		return s.Outbox.List(ctx, businessLine)
 	})
 	if err != nil {
@@ -347,10 +347,10 @@ func (x routedOutbox) List(ctx context.Context, businessLine string) ([]outbox.E
 	return rows, nil
 }
 func (x routedOutbox) Maintain(ctx context.Context, clk clock.Clock, batch int) error {
-	return x.r.each(ctx, "Outbox.Maintain", func(ctx context.Context, s Stores) error { return s.Outbox.Maintain(ctx, clk, batch) })
+	return x.r.each(ctx, "Outbox.Maintain", func(ctx context.Context, s *Stores) error { return s.Outbox.Maintain(ctx, clk, batch) })
 }
 func (x routedOutbox) Stats(ctx context.Context) (outbox.Stats, error) {
-	parts, err := collect(ctx, x.r, "Outbox.Stats", true, func(ctx context.Context, s Stores) (outbox.Stats, error) { return s.Outbox.Stats(ctx) })
+	parts, err := collect(ctx, x.r, "Outbox.Stats", true, func(ctx context.Context, s *Stores) (outbox.Stats, error) { return s.Outbox.Stats(ctx) })
 	if err != nil {
 		return outbox.Stats{}, err
 	}
@@ -404,8 +404,8 @@ func (x routedOutbox) Identity() (string, string) { return x.r.locator.Identity(
 func (x routedOutbox) Slots(id int) []int { return x.r.locator.Slots(id) }
 
 // 游标环扫保证暂时不能完成的候选会重试，也不会永久挡住同库后面的候选。
-func (r *storeRouter) scanIDs(ctx context.Context, path string, limit int, fn func(context.Context, Stores) ([]string, error)) ([]string, error) {
-	parts := fanout(ctx, r, path, func(ctx context.Context, s Stores, cursor string) ([]string, string, error) {
+func (r *storeRouter) scanIDs(ctx context.Context, path string, limit int, fn func(context.Context, *Stores) ([]string, error)) ([]string, error) {
+	parts := fanout(ctx, r, path, func(ctx context.Context, s *Stores, cursor string) ([]string, string, error) {
 		if r.deterministic {
 			cursor = ""
 		}

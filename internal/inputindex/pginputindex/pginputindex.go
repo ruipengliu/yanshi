@@ -109,6 +109,19 @@ func (s Store) write(ctx context.Context, sid string, after uint64, events []*v1
 		return nil
 	}
 	return s.inTx(ctx, func(tx pgx.Tx) error {
+		if appendOnly && after > 0 {
+			// 先用同一归约器判定本页是否只推进水位。没有新增输入且未切换 Run 时，
+			// 无须读出旧因果根。条件更新与回填互斥，冷索引或旧页均不越过缺口。
+			next, rows, err := inputindex.ApplyPage(inputindex.IndexState{IndexedThroughSeq: after}, sid, after, events)
+			if err != nil {
+				return err
+			}
+			if len(rows) == 0 && next.CurrentRunSeq == 0 {
+				_, err = tx.Exec(ctx, `UPDATE input_acceptance_state SET indexed_through_seq = $3, updated_at = $4
+					WHERE session_id = $1 AND indexed_through_seq = $2`, sid, after, next.IndexedThroughSeq, next.UpdatedAt)
+				return err
+			}
+		}
 		// 首次建索引先争同一个主键，再用行锁串行化追加与回填。
 		if after == 0 {
 			if _, err := tx.Exec(ctx, `INSERT INTO input_acceptance_state (session_id, indexed_through_seq, updated_at)

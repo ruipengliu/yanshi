@@ -8,9 +8,9 @@ import json
 import math
 import re
 from datetime import datetime
-from decimal import Decimal
 from typing import Any
 
+from .jcs import canonicalize_json
 from .wire import Reply, Step, parse_request
 from .wire_schema import ENUMS, MESSAGES
 
@@ -67,11 +67,13 @@ def _snake(key: str) -> str:
     return re.sub(r"[A-Z]", lambda m: "_" + m[0].lower(), key)
 
 
-def _uint(value: Any, bits: int) -> int:
-    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value):
+def _integer(value: Any, kind: str) -> int:
+    signed = kind == "int64"
+    if isinstance(value, str) and re.fullmatch(r"-?[0-9]+" if signed else r"[0-9]+", value):
         value = int(value)
-    if type(value) is not int or not 0 <= value < 2**bits:
-        raise ValueError("invalid unsigned integer")
+    minimum, maximum = (-(2**63), 2**63) if signed else (0, 2**int(kind[4:]))
+    if type(value) is not int or not minimum <= value < maximum:
+        raise ValueError("invalid contract integer")
     return value
 
 
@@ -93,8 +95,8 @@ def _value(value: Any, kind: str) -> Any:
         return value
     if kind == "float" and type(value) in (int, float) and math.isfinite(value):
         return value
-    if kind in ("uint32", "uint64"):
-        return _uint(value, int(kind[4:]))
+    if kind in ("uint32", "uint64", "int64"):
+        return _integer(value, kind)
     if kind in ENUMS:
         values = ENUMS[kind]
         if isinstance(value, str) and value in values:
@@ -144,10 +146,26 @@ def decode_step(raw: bytes) -> tuple[dict[str, Any], Step, list[dict[str, Any]]]
     if req.get("exactSnapshotArtifactRef"):
         raise ValueError("snapshot reader is unavailable")
     facts = req.get("newFacts", [])
-    for fact in facts:
-        seq += 1
-        if fact.get("seq") != seq or fact.get("sessionId") != session_id or fact.get("envelope", {}).get("mandatory"):
+    # 重答区间与可见事件必须无重叠地覆盖原始窗口，不展开大区间。
+    hidden = iter(req.get("supersededFacts", []))
+    span = next(hidden, None)
+    index = 0
+    while index < len(facts) or span is not None:
+        if seq >= through:
+            raise ValueError("facts exceed upper bound")
+        if span is not None and span.get("fromSeq") == seq + 1:
+            end = span.get("throughSeq", 0)
+            if not seq < end <= through:
+                raise ValueError("invalid superseded fact range")
+            seq, span = end, next(hidden, None)
+            continue
+        if index == len(facts):
+            raise ValueError("invalid fact range")
+        fact = facts[index]
+        if fact.get("seq") != seq + 1 or fact.get("sessionId") != session_id or fact.get("envelope", {}).get("mandatory"):
             raise ValueError("invalid fact binding or unsupported mandatory constraint")
+        seq += 1
+        index += 1
     if seq != through:
         raise ValueError("incomplete fact range")
 
@@ -211,37 +229,12 @@ def _restore_results(messages: list[dict[str, Any]], proposal_id: str, facts: li
                          "content": [{"text": {"text": text}}]})
 
 
-def _canonical(value: Any) -> str:
-    if isinstance(value, dict):
-        keys = sorted(value, key=lambda k: k.encode("utf-16-be"))
-        return "{" + ",".join(_canonical(k) + ":" + _canonical(value[k]) for k in keys) + "}"
-    if isinstance(value, list):
-        return "[" + ",".join(_canonical(item) for item in value) + "]"
-    if isinstance(value, Decimal):
-        number = float(value)
-        if not math.isfinite(number) or abs(number) > 9007199254740991:
-            raise ValueError("number outside safe range")
-        shortest = Decimal(repr(number))
-        if value != shortest:
-            raise ValueError("number loses decimal precision")
-        if number == 0:
-            return "0"
-        if abs(number) >= 1e-6:
-            text = format(shortest, "f")
-            return text.rstrip("0").rstrip(".") if "." in text else text
-        mantissa, exponent = format(shortest, "e").split("e")
-        return mantissa + "e" + str(int(exponent))
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
 def _bind(intent: dict[str, Any], params: bytes, recipient: str, resource: str, text: str) -> dict[str, Any]:
     if not recipient or not resource:
         raise ValueError("missing effect destination")
-    value = json.loads(params, object_pairs_hook=_object, parse_constant=_invalid_number,
-                       parse_int=Decimal, parse_float=Decimal)
-    if not isinstance(value, dict):
+    canonical = canonicalize_json(params.decode("utf-8"))
+    if not canonical.startswith(b"{"):
         raise ValueError("effect parameters must be an object")
-    canonical = _canonical(value).encode()
     intent.update({
         "recipient": recipient, "resource": resource,
         "paramsJson": base64.b64encode(params).decode(),

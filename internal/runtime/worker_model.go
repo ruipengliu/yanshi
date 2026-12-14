@@ -221,12 +221,8 @@ func (w *Worker) callModel(ctx context.Context, r *session.Run, def *agentview.D
 		stream := draft
 		defer watchGeneration(ctx, func() { w.cancelGeneration(stream, "interrupted") })()
 		if external && enforce {
-			disclosure := w.st.DisclosureRequest(policy.ExitExternalLoop, bl+"/"+def.Loop.Server)
-			for _, fact := range view.History {
-				disclosure.ArtifactRefs = append(disclosure.ArtifactRefs, session.EventArtifactRefs(fact)...)
-			}
-			if d, err := w.disclosureEvaluator().AuthorizeDisclosure(ctx, disclosure); err != nil || d.Decision != policy.Allow {
-				return errors.Join(policy.ErrDenied, err)
+			if err := w.authorizeLoopDisclosure(ctx, def.Loop.Server, view.History); err != nil {
+				return err
 			}
 		}
 		callCtx, cancel := context.WithCancel(ctx)

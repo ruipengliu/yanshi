@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -84,7 +85,14 @@ func newKernel(t *testing.T, dsns []string) *environment {
 	if len(dsns) == 1 {
 		stores = app.Postgres(e.kernelPool, e.shardNotifiers[0], clk)
 	} else {
-		e.locator, err = shard.ParseDeployment([]byte(`{"version":"drill-dual","table":{"shards":[0,1],"ranges":[{"first":0,"last":511,"shard":0},{"first":512,"last":1023,"shard":1}]}}`))
+		if len(dsns) == 8 {
+			// 只取示例单元的槽位表。连接仍来自隔离演练为每片创建的临时库。
+			raw, readErr := os.ReadFile("../../deploy/k8s/overlays/example/shards.json")
+			must(t, readErr)
+			_, e.locator, err = app.ParseShardConfig(raw)
+		} else {
+			e.locator, err = shard.ParseDeployment([]byte(`{"version":"drill-dual","table":{"shards":[0,1],"ranges":[{"first":0,"last":511,"shard":0},{"first":512,"last":1023,"shard":1}]}}`))
+		}
 		must(t, err)
 		byID := map[int]app.Stores{}
 		for id, pool := range e.shardPools {

@@ -1,0 +1,10 @@
+# 本机示例，适用于 serve -peer-addr 127.0.0.1:7070。分角色部署时每个副本独立采集。
+global:
+  scrape_interval: 15s
+  evaluation_interval: 1m
+rule_files: [rules.yaml]
+scrape_configs:
+  - job_name: yanshi
+    static_configs:
+      - targets: ['127.0.0.1:7070']
+        labels: {cell: local, role: all}

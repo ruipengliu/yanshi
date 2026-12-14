@@ -44,7 +44,7 @@ type capacityReport struct {
 	Passed        bool         `json:"passed"`
 }
 
-// 同一机器、相同配方与并发；两个 database 共用健康 PG 实例，WAL 只能报告实例总量。
+// 同一机器、相同配方与并发；各 database 共用健康 PG 实例，WAL 只能报告实例总量。
 // 这是分摊观察，不将串行客户端测得的吞吐称作饱和容量。
 func TestShardCapacity(t *testing.T) {
 	if os.Getenv("YANSHI_TEST_CAPACITY") != "1" {
@@ -55,17 +55,13 @@ func TestShardCapacity(t *testing.T) {
 	}
 	failoverDSNs(t)
 	const users, sessionsPerUser, runsPerSession = 16, 4, 3
-	for _, multiple := range []bool{false, true} {
-		shards := 1
-		if multiple {
-			shards = 2
-		}
+	for _, shards := range []int{1, 2, 8} {
 		t.Run(fmt.Sprintf("shards-%d", shards), func(t *testing.T) {
 			r := &capacityReport{Shards: shards, Users: users, Sessions: users * sessionsPerUser, Runs: users * sessionsPerUser * runsPerSession, Concurrency: 1}
 			t.Cleanup(func() { r.Passed = !t.Failed(); writeResult(t, fmt.Sprintf("capacity-%d", shards), r) })
-			dsns := []string{pgtest.Database(t)}
-			if multiple {
-				dsns = append(dsns, pgtest.Database(t))
+			dsns := make([]string, shards)
+			for i := range dsns {
+				dsns[i] = pgtest.Database(t)
 			}
 			e := newKernel(t, dsns)
 			var startLSN string
@@ -101,10 +97,20 @@ func TestShardCapacity(t *testing.T) {
 			for id, pool := range e.shardPools {
 				before[id] = readCapacityDB(t, pool, id)
 			}
+			// 索引按 EndUser 定位，事件和出站完成信封按 Session 定位，两种分布可以不同。
+			indexedUsers := make([]int, shards)
+			sessionCount := make([]int, shards)
 			var latencies []float64
 			started := time.Now()
 			for u := range users {
 				owner := fmt.Sprintf("capacity-user-%03d", u)
+				userShard := 0
+				if shards > 1 {
+					var err error
+					userShard, err = e.locator.Locate(shard.Target{Kind: shard.EndUser, Key: owner})
+					must(t, err)
+				}
+				indexedUsers[userShard]++
 				for range sessionsPerUser {
 					code, raw := e.kernelRequest("POST", "/v1/sessions", map[string]string{"end_user": owner, "agent": "drill-agent"}, nil)
 					if code != 201 {
@@ -115,11 +121,12 @@ func TestShardCapacity(t *testing.T) {
 					}
 					must(t, json.Unmarshal(raw, &created))
 					id := 0
-					if multiple {
+					if shards > 1 {
 						var err error
 						id, err = e.locator.Locate(shard.Target{Kind: shard.SessionData, Key: created.ID})
 						must(t, err)
 					}
+					sessionCount[id]++
 					for range runsPerSession {
 						at := time.Now()
 						run := e.kernelInput(created.ID, "call failover_probe {}")
@@ -159,13 +166,10 @@ func TestShardCapacity(t *testing.T) {
 				mu.Unlock()
 				r.Databases = append(r.Databases, db)
 			}
-			totalSessions, totalEnvelopes := 0, 0
-			for _, db := range r.Databases {
-				totalSessions += db.Sessions
-				totalEnvelopes += db.Envelopes
-			}
-			if totalSessions != r.Sessions || totalEnvelopes != r.Runs {
-				t.Fatal("fixed load lost Session or completion envelope")
+			for id, db := range r.Databases {
+				if db.IndexedUsers != indexedUsers[id] || db.Sessions != sessionCount[id] || db.Envelopes != sessionCount[id]*runsPerSession {
+					t.Errorf("分片 %d 索引用户、会话、完成信封数为 %d/%d/%d，期望 %d/%d/%d", id, db.IndexedUsers, db.Sessions, db.Envelopes, indexedUsers[id], sessionCount[id], sessionCount[id]*runsPerSession)
+				}
 			}
 			e.effects.verify(t)
 			e.effects.mu.Lock()

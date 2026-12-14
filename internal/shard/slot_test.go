@@ -68,6 +68,27 @@ func TestParseTable(t *testing.T) {
 	}
 }
 
+func TestParseTableRequiresExplicitRouting(t *testing.T) {
+	for _, raw := range []string{
+		`{"shards":[null],"ranges":[{"first":0,"last":1023,"shard":0}]}`,
+		`{"shards":[0],"ranges":[{"first":0,"last":1023}]}`,
+		`{"shards":[0],"ranges":[{"first":0,"last":1023,"shard":null}]}`,
+		`{"shards":[0],"ranges":[{"last":1023,"shard":0}]}`,
+		`{"shards":[0],"ranges":[{"first":0,"shard":0},{"first":1,"last":1023,"shard":0}]}`,
+		`{"shards":[0],"ranges":[null,{"first":1,"last":1023,"shard":0}]}`,
+		`{"shards":[0,7],"ranges":[{"first":0,"last":1023,"shard":7,"SHARD":0}]}`,
+		`{"shards":[7],"SHARDS":[0],"ranges":[{"first":0,"last":1023,"shard":0}]}`,
+	} {
+		if _, err := ParseTable([]byte(raw)); err == nil {
+			t.Errorf("接受了有歧义的路由配置 %s", raw)
+		}
+	}
+	// 保留旧解码器接受的字段大小写形式，但不允许同一个字段重复出现。
+	if _, err := ParseTable([]byte(`{"SHARDS":[0],"Ranges":[{"First":0,"LAST":1023,"Shard":0}]}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRemapDoesNotChangeSlots(t *testing.T) {
 	one, err := NewTable(Config{Shards: []int{0}, Ranges: []Range{{First: 0, Last: 1023, Shard: 0}}})
 	if err != nil {

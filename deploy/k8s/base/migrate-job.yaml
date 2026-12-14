@@ -11,6 +11,7 @@ spec:
       labels:
         app.kubernetes.io/name: yanshi-migrate
     spec:
+      automountServiceAccountToken: false
       restartPolicy: OnFailure
       containers:
         - name: migrate
