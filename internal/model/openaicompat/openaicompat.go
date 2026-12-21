@@ -46,6 +46,9 @@ type Provider struct {
 	// StallTimeout 是流式响应两次收到数据之间的最长间隔（默认 2 分钟），超过时以 model.ErrStalled 结束：
 	// 连接可能已经断开而未被察觉，不能让 Worker 无限等下去。
 	StallTimeout time.Duration
+
+	// thoughtSigs 缓存 Google OpenAI 兼容端点返回的 tool_call thought_signature，避免在 proto 中引入供应商私有字段（ADR-0073）。
+	thoughtSigs thoughtSigCache
 }
 
 // DefaultClient 是调用模型的 HTTP 客户端。http.DefaultClient 没有建连与等待响应头的时限，且每个主机只保留
@@ -181,6 +184,14 @@ type wireImageURL struct {
 	URL string `json:"url"`
 }
 
+type wireExtraContent struct {
+	Google *wireGoogleExtra `json:"google,omitempty"`
+}
+
+type wireGoogleExtra struct {
+	ThoughtSignature string `json:"thought_signature,omitempty"`
+}
+
 type wireToolCall struct {
 	Index    *int   `json:"index,omitempty"`
 	ID       string `json:"id,omitempty"`
@@ -189,6 +200,119 @@ type wireToolCall struct {
 		Name      string `json:"name,omitempty"`
 		Arguments string `json:"arguments,omitempty"`
 	} `json:"function"`
+	ExtraContent *wireExtraContent `json:"extra_content,omitempty"`
+}
+
+const (
+	maxThoughtSigIDs       = 2048
+	maxThoughtSigUnclaimed = 256
+	// skipThoughtSigSentinel 是 Google 文档规定的占位签名，用于重启或跨模型后缺少原始签名时避免 HTTP 400。
+	skipThoughtSigSentinel = "skip_thought_signature_validator"
+)
+
+type thoughtSigCache struct {
+	mu             sync.Mutex
+	byID           map[string]string   // callID -> 签名（空串表示已明确绑定为无签名，确保后续轮次前缀字节不变）
+	idOrder        []string            // byID 的 FIFO 淘汰队列
+	unclaimed      map[string][]string // "capability\x00arguments_json" -> 非空签名 FIFO 队列
+	unclaimedOrder []string            // unclaimed 键的 FIFO 淘汰队列
+}
+
+func (c *thoughtSigCache) record(callID, capability, argsJSON, sig string) {
+	if sig == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if callID != "" {
+		c.putByIDLocked(callID, sig)
+	}
+	if c.unclaimed == nil {
+		c.unclaimed = map[string][]string{}
+	}
+	k := capability + "\x00" + argsJSON
+	if _, exists := c.unclaimed[k]; !exists {
+		c.unclaimedOrder = append(c.unclaimedOrder, k)
+		for len(c.unclaimed) >= maxThoughtSigUnclaimed && len(c.unclaimedOrder) > 0 {
+			oldest := c.unclaimedOrder[0]
+			c.unclaimedOrder = c.unclaimedOrder[1:]
+			if oldest != k {
+				delete(c.unclaimed, oldest)
+			}
+		}
+	}
+	c.unclaimed[k] = append(c.unclaimed[k], sig)
+}
+
+func (c *thoughtSigCache) putByIDLocked(callID, sig string) {
+	if c.byID == nil {
+		c.byID = map[string]string{}
+	}
+	if _, exists := c.byID[callID]; !exists {
+		c.idOrder = append(c.idOrder, callID)
+		for len(c.idOrder) > maxThoughtSigIDs {
+			oldest := c.idOrder[0]
+			c.idOrder = c.idOrder[1:]
+			delete(c.byID, oldest)
+		}
+	}
+	c.byID[callID] = sig
+}
+
+func (c *thoughtSigCache) removeUnclaimedKeyLocked(key string) {
+	for i, k := range c.unclaimedOrder {
+		if k == key {
+			c.unclaimedOrder = append(c.unclaimedOrder[:i], c.unclaimedOrder[i+1:]...)
+			return
+		}
+	}
+}
+
+func (c *thoughtSigCache) resolve(callID, capability, argsJSON string, indexInTurn int, googleFallback bool) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if callID != "" && c.byID != nil {
+		if sig, ok := c.byID[callID]; ok {
+			return sig
+		}
+	}
+	k := capability + "\x00" + argsJSON
+	if q := c.unclaimed[k]; len(q) > 0 {
+		sig := q[0]
+		if len(q) == 1 {
+			delete(c.unclaimed, k)
+			c.removeUnclaimedKeyLocked(k)
+		} else {
+			c.unclaimed[k] = q[1:]
+		}
+		if callID != "" {
+			c.putByIDLocked(callID, sig)
+		}
+		return sig
+	}
+	sig := ""
+	if googleFallback && indexInTurn == 0 {
+		sig = skipThoughtSigSentinel
+	}
+	if callID != "" && (googleFallback || c.byID != nil || len(c.unclaimed) > 0) {
+		c.putByIDLocked(callID, sig)
+	}
+	return sig
+}
+
+func isGoogleOpenAI(baseURL string) bool {
+	if baseURL == "" {
+		return false
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "generativelanguage.googleapis.com" ||
+		strings.HasSuffix(host, ".generativelanguage.googleapis.com") ||
+		host == "aiplatform.googleapis.com" ||
+		strings.HasSuffix(host, ".aiplatform.googleapis.com")
 }
 
 type wireTool struct {
@@ -375,8 +499,23 @@ func (p *Provider) encodeRequest(req *model.Request) ([]byte, error) {
 	wire := encode(req)
 	if p.PreserveModelID {
 		wire.Model, wire.ReasoningEffort = req.Model, ""
-	} else if len(p.EffortSuffixes) != 0 {
-		wire.Model, wire.ReasoningEffort = SplitEffortWithSuffixes(req.Model, p.EffortSuffixes)
+	} else {
+		if len(p.EffortSuffixes) != 0 {
+			wire.Model, wire.ReasoningEffort = SplitEffortWithSuffixes(req.Model, p.EffortSuffixes)
+		}
+		googleFallback := isGoogleOpenAI(p.BaseURL)
+		for mi := range wire.Messages {
+			wm := &wire.Messages[mi]
+			if wm.Role != string(model.RoleAssistant) || len(wm.ToolCalls) == 0 {
+				continue
+			}
+			for j := range wm.ToolCalls {
+				tc := &wm.ToolCalls[j]
+				if sig := p.thoughtSigs.resolve(tc.ID, tc.Function.Name, tc.Function.Arguments, j, googleFallback); sig != "" {
+					tc.ExtraContent = &wireExtraContent{Google: &wireGoogleExtra{ThoughtSignature: sig}}
+				}
+			}
+		}
 	}
 	return json.Marshal(wire)
 }
@@ -417,17 +556,18 @@ func (p *Provider) Generate(ctx context.Context, req *model.Request, onDelta fun
 	}
 	t := time.AfterFunc(stall, func() { cancel(model.ErrStalled) })
 	defer t.Stop()
-	out, err := decodeStream(&stallReader{r: resp.Body, t: t, d: stall}, req.Model, onDelta)
+	out, err := p.decodeStream(&stallReader{r: resp.Body, t: t, d: stall}, req.Model, onDelta)
 	if err != nil && errors.Is(context.Cause(ctx), model.ErrStalled) {
 		return nil, fmt.Errorf("model %s: %w (no data for %s)", req.Model, model.ErrStalled, stall)
 	}
 	return out, err
 }
 
-func decodeStream(r io.Reader, modelID string, onDelta func(model.Delta)) (*model.Response, error) {
+func (p *Provider) decodeStream(r io.Reader, modelID string, onDelta func(model.Delta)) (*model.Response, error) {
 	out := &model.Response{Model: modelID, Usage: &v1.Usage{}}
 	var text, reasoning strings.Builder
 	calls := map[int]*v1.ToolCall{}
+	sigs := map[int]string{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -491,6 +631,23 @@ func decodeStream(r io.Reader, modelID string, onDelta func(model.Delta)) (*mode
 				idx := i
 				if tc.Index != nil {
 					idx = *tc.Index
+				} else if tc.ID != "" {
+					// 省略 index 时按非空 id 归并，避免并行工具调用在不同 chunk 上都落到 0 号槽位。
+					found := -1
+					for k, existing := range calls {
+						if existing.CallId == tc.ID {
+							found = k
+							break
+						}
+					}
+					if found >= 0 {
+						idx = found
+					} else if existing := calls[idx]; existing != nil && existing.CallId != "" && existing.CallId != tc.ID {
+						idx = len(calls)
+						for calls[idx] != nil {
+							idx++
+						}
+					}
 				}
 				call := calls[idx]
 				if call == nil {
@@ -504,6 +661,9 @@ func decodeStream(r io.Reader, modelID string, onDelta func(model.Delta)) (*mode
 					call.Capability = tc.Function.Name
 				}
 				call.ArgumentsJson += tc.Function.Arguments
+				if tc.ExtraContent != nil && tc.ExtraContent.Google != nil && tc.ExtraContent.Google.ThoughtSignature != "" {
+					sigs[idx] = tc.ExtraContent.Google.ThoughtSignature
+				}
 			}
 		}
 	}
@@ -523,6 +683,9 @@ func decodeStream(r io.Reader, modelID string, onDelta func(model.Delta)) (*mode
 		c := calls[i]
 		if c.ArgumentsJson == "" {
 			c.ArgumentsJson = "{}"
+		}
+		if p != nil && sigs[i] != "" {
+			p.thoughtSigs.record(c.CallId, c.Capability, c.ArgumentsJson, sigs[i])
 		}
 		out.ToolCalls = append(out.ToolCalls, c)
 	}
@@ -569,7 +732,7 @@ func (p *Provider) Embed(ctx context.Context, modelID string, texts []string) ([
 	defer resp.Body.Close()
 	var out struct {
 		Data []struct {
-			Index     int       `json:"index"`
+			Index     *int      `json:"index"`
 			Embedding []float32 `json:"embedding"`
 		} `json:"data"`
 	}
@@ -577,11 +740,15 @@ func (p *Provider) Embed(ctx context.Context, modelID string, texts []string) ([
 		return nil, fmt.Errorf("embed %s: %w", modelID, err)
 	}
 	vecs := make([][]float32, len(texts))
-	for _, d := range out.Data {
-		if d.Index < 0 || d.Index >= len(vecs) {
-			return nil, fmt.Errorf("embed %s: index %d out of range", modelID, d.Index)
+	for pos, d := range out.Data {
+		idx := pos
+		if d.Index != nil {
+			idx = *d.Index
 		}
-		vecs[d.Index] = d.Embedding
+		if idx < 0 || idx >= len(vecs) {
+			return nil, fmt.Errorf("embed %s: index %d out of range", modelID, idx)
+		}
+		vecs[idx] = d.Embedding
 	}
 	for i, v := range vecs {
 		if len(v) == 0 {

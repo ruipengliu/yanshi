@@ -354,3 +354,190 @@ func TestCardActionModelBytesMatch1ff6fe4(t *testing.T) {
 		t.Fatalf("multipart model content = %s, %v", got, err)
 	}
 }
+
+// TestEmbedWithoutIndex：Google AI Studio 的 /v1beta/openai/embeddings 省略 index 字段时按位置归位。
+func TestEmbedWithoutIndex(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"embedding":[1,0]},{"embedding":[0,1]}]}`)
+	}))
+	defer srv.Close()
+	gw := model.NewGateway()
+	gw.Register("gemini", &Provider{BaseURL: srv.URL})
+	vecs, err := gw.Embed(context.Background(), "gemini/gemini-embedding-2", []string{"a", "b"})
+	if err != nil || len(vecs) != 2 || vecs[0][0] != 1 || vecs[1][1] != 1 {
+		t.Fatalf("vecs = %v, %v", vecs, err)
+	}
+}
+
+// TestStreamParallelToolCallsWithoutIndex：省略 index 且不同 chunk 带不同非空 id 的并行工具调用不互相覆盖。
+func TestStreamParallelToolCallsWithoutIndex(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		chunks := []string{
+			`{"choices":[{"delta":{"tool_calls":[{"id":"call_a","type":"function","function":{"name":"clock_now","arguments":"{\"tz\":"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"id":"call_a","function":{"arguments":"\"UTC\"}"}}]}}]}`,
+			`{"choices":[{"delta":{"tool_calls":[{"id":"call_b","type":"function","function":{"name":"clock_now","arguments":"{\"tz\":\"Asia/Shanghai\"}"}}]}}]}`,
+		}
+		for _, c := range chunks {
+			fmt.Fprintf(w, "data: %s\n\n", c)
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+	resp, err := (&Provider{BaseURL: srv.URL}).Generate(context.Background(), &model.Request{Model: "m"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.ToolCalls) != 2 {
+		t.Fatalf("got %d tool calls: %v", len(resp.ToolCalls), resp.ToolCalls)
+	}
+	if resp.ToolCalls[0].GetCallId() != "call_a" || resp.ToolCalls[0].GetArgumentsJson() != `{"tz":"UTC"}` {
+		t.Fatalf("call 0 = %v", resp.ToolCalls[0])
+	}
+	if resp.ToolCalls[1].GetCallId() != "call_b" || resp.ToolCalls[1].GetArgumentsJson() != `{"tz":"Asia/Shanghai"}` {
+		t.Fatalf("call 1 = %v", resp.ToolCalls[1])
+	}
+}
+
+// TestGoogleThoughtSignatureRoundTripAndPrefixStability 验证 Gemini thought_signature 在 CallId 改写后的多轮往返、
+// 并行调用前缀字节不变，以及未缓存历史仅对 Google 端点回退占位签名而不影响 EncodeRequest 与其他供应商。
+func TestGoogleThoughtSignatureRoundTripAndPrefixStability(t *testing.T) {
+	turn := 0
+	var captured [][]byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var raw json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			t.Errorf("decode body: %v", err)
+			return
+		}
+		captured = append(captured, raw)
+		turn++
+		var chunks []string
+		switch turn {
+		case 1:
+			chunks = []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_0","type":"function","function":{"name":"clock_now","arguments":"{"},"extra_content":{"google":{"thought_signature":"sig-turn1"}}}]}}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}}]}`,
+				`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"call_1","type":"function","function":{"name":"clock_now","arguments":"{}"}}]}}]}`,
+			}
+		case 2:
+			chunks = []string{
+				`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","type":"function","function":{"name":"clock_now","arguments":"{}"},"extra_content":{"google":{"thought_signature":"sig-turn2"}}}]}}]}`,
+			}
+		default:
+			chunks = []string{
+				`{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}`,
+			}
+		}
+		for _, c := range chunks {
+			fmt.Fprintf(w, "data: %s\n\n", c)
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	p := &Provider{BaseURL: srv.URL}
+	turn1Req := &model.Request{Model: "m", Messages: []model.Message{{Role: model.RoleUser, Content: model.TextBlocks("hi")}}}
+	if _, err := p.Generate(context.Background(), turn1Req, nil); err != nil {
+		t.Fatal(err)
+	}
+	// 模拟 worker_model.go / stdloop.go 在模型返回后改写 ToolCall.CallId。
+	turn1Assistant := model.Message{
+		Role: model.RoleAssistant,
+		ToolCalls: []*v1.ToolCall{
+			{CallId: "rewritten-1", Capability: "clock_now", ArgumentsJson: "{}"},
+			{CallId: "rewritten-2", Capability: "clock_now", ArgumentsJson: "{}"},
+		},
+	}
+	turn2Req := &model.Request{
+		Model: "m",
+		Messages: []model.Message{
+			{Role: model.RoleUser, Content: model.TextBlocks("hi")},
+			turn1Assistant,
+			{Role: model.RoleTool, ToolCallID: "rewritten-1", Content: model.TextBlocks("t1")},
+			{Role: model.RoleTool, ToolCallID: "rewritten-2", Content: model.TextBlocks("t2")},
+		},
+	}
+	if _, err := p.Generate(context.Background(), turn2Req, nil); err != nil {
+		t.Fatal(err)
+	}
+	turn3Req := &model.Request{
+		Model: "m",
+		Messages: append(turn2Req.Messages,
+			model.Message{
+				Role:      model.RoleAssistant,
+				ToolCalls: []*v1.ToolCall{{CallId: "rewritten-3", Capability: "clock_now", ArgumentsJson: "{}"}},
+			},
+			model.Message{Role: model.RoleTool, ToolCallID: "rewritten-3", Content: model.TextBlocks("t3")},
+		),
+	}
+	if _, err := p.Generate(context.Background(), turn3Req, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var req2, req3 wireRequest
+	if err := json.Unmarshal(captured[1], &req2); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(captured[2], &req3); err != nil {
+		t.Fatal(err)
+	}
+	tc1 := req2.Messages[1].ToolCalls
+	if tc1[0].ExtraContent == nil || tc1[0].ExtraContent.Google == nil || tc1[0].ExtraContent.Google.ThoughtSignature != "sig-turn1" {
+		t.Fatalf("turn 2 rewritten-1 extra_content = %+v", tc1[0].ExtraContent)
+	}
+	if tc1[1].ExtraContent != nil {
+		t.Fatalf("turn 2 rewritten-2 should have nil extra_content, got %+v", tc1[1].ExtraContent)
+	}
+	b2, _ := json.Marshal(req2.Messages[1])
+	b3, _ := json.Marshal(req3.Messages[1])
+	if string(b2) != string(b3) {
+		t.Fatalf("turn 1 assistant prefix mutated:\nturn2: %s\nturn3: %s", b2, b3)
+	}
+	tc3 := req3.Messages[4].ToolCalls
+	if tc3[0].ExtraContent == nil || tc3[0].ExtraContent.Google == nil || tc3[0].ExtraContent.Google.ThoughtSignature != "sig-turn2" {
+		t.Fatalf("turn 3 rewritten-3 extra_content = %+v", tc3[0].ExtraContent)
+	}
+
+	// 未缓存历史：Google 端点仅在第 0 个工具调用回退 skip_thought_signature_validator；非 Google 端点与 EncodeRequest 不附带 extra_content。
+	history := &model.Request{
+		Model: "m",
+		Messages: []model.Message{{
+			Role: model.RoleAssistant,
+			ToolCalls: []*v1.ToolCall{
+				{CallId: "hist-0", Capability: "clock_now", ArgumentsJson: "{}"},
+				{CallId: "hist-1", Capability: "clock_now", ArgumentsJson: "{}"},
+			},
+		}},
+	}
+	gp := &Provider{BaseURL: "https://generativelanguage.googleapis.com/v1beta/openai"}
+	gb, err := gp.encodeRequest(history)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gReq wireRequest
+	if err := json.Unmarshal(gb, &gReq); err != nil {
+		t.Fatal(err)
+	}
+	gtc := gReq.Messages[0].ToolCalls
+	if gtc[0].ExtraContent == nil || gtc[0].ExtraContent.Google == nil || gtc[0].ExtraContent.Google.ThoughtSignature != skipThoughtSigSentinel {
+		t.Fatalf("google fallback call 0 = %+v", gtc[0].ExtraContent)
+	}
+	if gtc[1].ExtraContent != nil {
+		t.Fatalf("google fallback call 1 should have nil extra_content, got %+v", gtc[1].ExtraContent)
+	}
+	for label, raw := range map[string]func() ([]byte, error){
+		"non-google": func() ([]byte, error) { return (&Provider{BaseURL: "https://example.com/v1"}).encodeRequest(history) },
+		"preserve-model-id": func() ([]byte, error) {
+			return (&Provider{BaseURL: gp.BaseURL, PreserveModelID: true}).encodeRequest(history)
+		},
+		"EncodeRequest": func() ([]byte, error) { return EncodeRequest(history) },
+	} {
+		b, err := raw()
+		if err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		if strings.Contains(string(b), "extra_content") {
+			t.Fatalf("%s unexpectedly emitted extra_content: %s", label, b)
+		}
+	}
+}
