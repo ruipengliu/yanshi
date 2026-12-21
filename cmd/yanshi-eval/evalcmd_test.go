@@ -107,3 +107,90 @@ func TestEvalReportRedactsCustomProviderConnectionFailure(t *testing.T) {
 		t.Fatal("report.json did not retain the sanitized scoring request address")
 	}
 }
+
+func TestEvalCommaSeparatedCaseSelection(t *testing.T) {
+	all := []*eval.Case{{Name: "alpha"}, {Name: "beta"}, {Name: "gamma-one"}, {Name: "gamma-two"}}
+	got, err := selectCases(all, " gamma-* , alpha, gamma-one ", "suite")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, c := range got {
+		names = append(names, c.Name)
+	}
+	if strings.Join(names, ",") != "alpha,gamma-one,gamma-two" {
+		t.Fatalf("selected = %v, want [alpha gamma-one gamma-two]", names)
+	}
+	for _, bad := range []string{"alpha,missing", " , ", "["} {
+		if _, err := selectCases(all, bad, "suite"); err == nil {
+			t.Fatalf("selectCases(%q) unexpectedly succeeded", bad)
+		}
+	}
+}
+
+func TestEvalSmokeMode(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"smoke ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	config, agents, shots, suite := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	providers := filepath.Join(config, "providers.yaml")
+	write(providers, fmt.Sprintf("providers:\n  - name: smoke\n    base_url: %s/v1\n", upstream.URL))
+	write(filepath.Join(shots, "brief.yaml"), "name: brief\nversion: \"1\"\nmodel: echo/original\ninstructions: Smoke\ninput: {max_chars: 100}\nmax_output_tokens: 20\nconcurrency: 1\n")
+	write(filepath.Join(agents, "assistant.yaml"), "name: assistant\nversion: \"1\"\nmodel: smoke/chat\ninstructions: Smoke\n")
+	write(filepath.Join(suite, "pass.yaml"), "name: pass-case\noneshot: brief\ntrials: 3\nturns:\n  - input: hi\n    expect: {reply_contains: [smoke ok]}\n")
+	write(filepath.Join(suite, "fail.yaml"), "name: fail-case\noneshot: brief\ntrials: 3\nturns:\n  - input: hi\n    expect: {reply_contains: [never matches]}\n")
+	write(filepath.Join(suite, "skip.yaml"), "name: skip-case\nagent: assistant\nrequires: [sandbox]\ntrials: 3\nturns:\n  - input: hi\n    expect: {}\n")
+	// 放一份 3 样本的基线：普通 1-trial 运行会因样本不足回归失败，-smoke 必须忽略它。
+	baselineBytes := []byte(`{"judge":"codex/x","cases":[{"name":"pass-case","trials":3,"passed":3,"pass_rate":1,"completed":3}]}`)
+	baselineFile := filepath.Join(suite, "baselines", "default.json")
+	write(baselineFile, string(baselineBytes))
+
+	common := []string{"-smoke", "-providers", providers, "-model", "smoke/chat", "-agents", agents, "-oneshots", shots,
+		"-suite", suite, "-sandbox=none", "-embedding-model=", "-parallel=1"}
+
+	if err := evalCmd(append(append([]string{}, common...), "-update-baseline")); err == nil || !strings.Contains(err.Error(), "cannot be used with -update-baseline") {
+		t.Fatalf("-smoke -update-baseline err = %v", err)
+	}
+
+	outPass := t.TempDir()
+	if err := evalCmd(append(append([]string{}, common...), "-case", "pass-case,skip-case", "-out", outPass)); err != nil {
+		t.Fatalf("smoke pass err = %v", err)
+	}
+	files, err := filepath.Glob(filepath.Join(outPass, "*", "report.json"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("pass report files = %v, %v", files, err)
+	}
+	rep, err := eval.LoadReport(files[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rep.Baseline != "" {
+		t.Fatalf("smoke report should not record baseline, got %q", rep.Baseline)
+	}
+	for _, c := range rep.Cases {
+		if c.Name == "pass-case" && (c.Trials != 1 || c.Passed != 1) {
+			t.Fatalf("pass-case = %+v, want 1/1", c)
+		}
+	}
+	if after, err := os.ReadFile(baselineFile); err != nil || !bytes.Equal(after, baselineBytes) {
+		t.Fatalf("baseline modified: err=%v got=%s", err, after)
+	}
+
+	if err := evalCmd(append(append([]string{}, common...), "-case", "fail-case", "-out", t.TempDir())); err == nil || !strings.Contains(err.Error(), "fail-case") {
+		t.Fatalf("smoke fail err = %v", err)
+	}
+	if err := evalCmd(append(append([]string{}, common...), "-case", "skip-case", "-out", t.TempDir())); err == nil || !strings.Contains(err.Error(), "skipped") {
+		t.Fatalf("smoke all-skipped err = %v", err)
+	}
+}

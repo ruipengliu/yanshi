@@ -135,8 +135,9 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 
 `make eval` 构建并使用独立的 `bin/yanshi-eval` 运行内核用例集。通过 `EVAL_FLAGS` 传递参数，默认使用 `-sandbox docker`，先用 `make sandbox-image` 构建默认镜像。[默认评分器](../../cmd/yanshi-eval/evalcmd.go)使用本机已登录的 Codex CLI，可用 `-judge` 或 `YANSHI_JUDGE_MODEL` 指定其他评分器。运行 `call-*` 用例还需要 `VOLC_SPEECH_API_KEY`。
 
-`yanshi-eval eval -suite <目录> [-providers providers.yaml] [-model provider/…] [-case glob] [-trials N] [-judge …] [-sandbox docker] [-baseline …] [-update-baseline]` 默认使用根目录的 `agents/` 与 `oneshots/`。入口见 [evalcmd.go](../../cmd/yanshi-eval/evalcmd.go)。
+`yanshi-eval eval -suite <目录> [-providers providers.yaml] [-model provider/…] [-case glob[,glob...]] [-smoke] [-trials N] [-judge …] [-sandbox docker] [-baseline …] [-update-baseline]` 默认使用根目录的 `agents/` 与 `oneshots/`。入口见 [evalcmd.go](../../cmd/yanshi-eval/evalcmd.go)。
 
+- **`make eval-smoke`（协议冒烟）**：用 `-smoke` 单次运行 8 个无评分器的确定性正交用例（本地工具、定时、设备离线恢复、MCP 污点审批、跨 Session 记忆召回、提问、卡片动作与可选沙箱），默认 `-sandbox none`、不读写基线，任一未跳过用例失败即以非零状态退出。适合验证提供商协议适配、网关与运行时接线，不替代提示词或 AgentDef 变更后的全量 `make eval`。设置 `GEMINI_API_KEY` 时默认加载 `evals/providers/gemini.yaml`（`gemini/gemini-3.5-flash-lite:minimal` 与 `gemini/gemini-embedding-2`）；需要连同代码沙箱一起冒烟时传 `EVAL_SMOKE_FLAGS="-sandbox docker"`。
 - **进程内运行**：内存存储、真实的模型网关。虚拟设备是一个进程内的 Node，与 e2e 一样经 Hub 和 Inbox 路由。`-sandbox none` 跳过 `requires: [sandbox]` 的用例。配置沙箱时，运行结束后销毁本次创建的沙箱，含子 Session 的沙箱，失败打印对应 ID。
 - **用例隔离**：每个用例的每次运行都使用新的 EndUser，互不影响。
 - **候选版本**可按名称单独选取。例如，目录里已有 `assistant` 的第 2 版时，运行 `make eval EVAL_FLAGS="-sandbox docker -agent-candidate assistant=2"`。可以重复指定多个名称，作用于用例的主 Agent 和切换会话时指定的 Agent。委托使用专员的稳定版，未配置发布时用其默认版本。用例在 `setup.agents` 声明的专员只在本用例内可见，可与其他用例同名。与统一指定主 Agent 版本的 `-agent-version` 互斥。若某个候选没有可运行用例（包括全部跳过），评测会报错。报告在 `agent_versions` 中逐用例记录所选版本，评测期间源码变化会标记为未提交。

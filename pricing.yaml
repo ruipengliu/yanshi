@@ -8,6 +8,11 @@ models:                                   # 元 / 百万 token（数值等于微
   ark/doubao-seed-2-1-lite-260915: {input: 0.6, cached_input: 0.12, output: 3.6}
   ark/doubao-seed-2-1-pro-260915: {input: 3.2, cached_input: 0.64, output: 16.0}
   tokenhub/deepseek-v4.1-flash: {input: 1.0, cached_input: 0.25, output: 4.0}
+  # Google AI Studio（Gemini Developer API）参考刊例价（按约 7.2 CNY/USD 折算，占位示例值，上线前按实际账单更新）。
+  gemini/gemini-3.5-flash-lite: {input: 2.16, cached_input: 0.22, output: 18.0}
+  gemini/gemini-helium: {input: 10.8, cached_input: 0.54, output: 54.0}
+  gemini/gemini-4-hydrogen: {input: 5.4, cached_input: 0.54, output: 32.4}
+  gemini/gemini-4-neon: {input: 21.6, cached_input: 2.16, output: 129.6}
   # 实时语音模型（Call）：文本与音频分别计价（input_audio / output_audio）。以下为火山引擎公开刊例价。
   volc/1.2.6.1: {input: 10, cached_input: 5, input_audio: 80, output: 80, output_audio: 300}
   # 按住说话（docs/guides/speech.md）：识别的 input 是每百万秒、合成的 output 是每百万字（示例值，上线前按合同价填写）。

@@ -45,7 +45,8 @@ func evalCmd(args []string) error {
 		"评测模型端点的监听地址：外部服务把模型的 base URL 配成 http://<地址>/v1/loop、以每步请求的 step_token 为 API key")
 	oneshotDirs := fs.String("oneshots", "oneshots", "单次调用声明目录，多个目录以逗号分隔")
 	oneshotVersion := fs.String("oneshot-version", "", "评测该单次调用版本而不是稳定版本")
-	caseGlob := fs.String("case", "*", "只运行名称匹配的用例")
+	caseGlob := fs.String("case", "*", "只运行名称匹配的用例（glob，多个模式以逗号分隔）")
+	smoke := fs.Bool("smoke", false, "协议集成冒烟：默认单次运行、不读写基线，任一未跳过用例失败即返回非零")
 	trials := fs.Int("trials", 0, "覆盖每个用例的运行次数")
 	agentVersion := fs.String("agent-version", "", "评测该 AgentDef 版本而不是稳定版本（灰度前的评测门槛）")
 	providersPath := fs.String("providers", "", "附加 OpenAI 兼容模型提供商的 YAML 配置文件")
@@ -60,6 +61,12 @@ func evalCmd(args []string) error {
 	outDir := fs.String("out", "eval-results", "报告输出目录")
 	keepLogs := fs.Bool("logs", false, "同时保存每次运行的 Session 日志（<out>/<时间>/logs/），查看压缩摘要与调用过程")
 	_ = fs.Parse(args)
+	if *smoke && *update {
+		return errors.New("-smoke cannot be used with -update-baseline")
+	}
+	if *smoke && *trials == 0 {
+		*trials = 1
+	}
 
 	startRevision := readSourceRevision()
 	providers, err := commandconfig.LoadProviders(*providersPath)
@@ -92,14 +99,9 @@ func evalCmd(args []string) error {
 	if err != nil {
 		return err
 	}
-	var cases []*eval.Case
-	for _, c := range all {
-		if ok, _ := path.Match(*caseGlob, c.Name); ok {
-			cases = append(cases, c)
-		}
-	}
-	if len(cases) == 0 {
-		return fmt.Errorf("no cases match %q in %s", *caseGlob, *suite)
+	cases, err := selectCases(all, *caseGlob, *suite)
+	if err != nil {
+		return err
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	gw := providers.Gateway(logger, commandconfig.DefaultModelLimits, limits, nil)
@@ -154,6 +156,39 @@ func evalCmd(args []string) error {
 			n, strings.Join(rep.LeakedSandboxes, " "))
 	}
 
+	stampProvenance(rep, providers, startRevision)
+	if *smoke {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		md := rep.Markdown(nil, nil)
+		if err := rep.WriteJSON(filepath.Join(dir, "report.json")); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(dir, "report.md"), []byte(md), 0o644); err != nil {
+			return err
+		}
+		fmt.Println(md)
+		fmt.Printf("报告：%s（%s）\n", dir, time.Since(start).Round(time.Second))
+		ran := 0
+		var failed []string
+		for _, c := range rep.Cases {
+			if c.Skipped != "" {
+				continue
+			}
+			ran++
+			if c.Passed < c.Trials {
+				failed = append(failed, fmt.Sprintf("%s (%d/%d)", c.Name, c.Passed, c.Trials))
+			}
+		}
+		if ran == 0 {
+			return errors.New("smoke: all selected cases were skipped")
+		}
+		if len(failed) > 0 {
+			return fmt.Errorf("smoke: %d case(s) failed: %s", len(failed), strings.Join(failed, ", "))
+		}
+		return nil
+	}
 	if *baselinePath == "" {
 		name := "default"
 		if *modelOverride != "" {
@@ -161,7 +196,6 @@ func evalCmd(args []string) error {
 		}
 		*baselinePath = filepath.Join(*suite, "baselines", name+".json")
 	}
-	stampProvenance(rep, providers, startRevision)
 	rep.Baseline = *baselinePath
 	baseline, err := eval.LoadReport(*baselinePath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -209,6 +243,44 @@ func evalCmd(args []string) error {
 		return fmt.Errorf("%d regression(s) against %s", len(regressions), *baselinePath)
 	}
 	return nil
+}
+
+// selectCases 按逗号分隔的 glob 列表筛选用例，按套件原顺序去重；每段模式至少命中一条用例，避免拼写错误静默漏跑。
+func selectCases(all []*eval.Case, pattern, suite string) ([]*eval.Case, error) {
+	var patterns []string
+	for _, raw := range strings.Split(pattern, ",") {
+		seg := strings.TrimSpace(raw)
+		if seg == "" {
+			continue
+		}
+		if _, err := path.Match(seg, ""); err != nil {
+			return nil, fmt.Errorf("invalid -case pattern %q: %w", seg, err)
+		}
+		patterns = append(patterns, seg)
+	}
+	if len(patterns) == 0 {
+		return nil, fmt.Errorf("no cases match %q in %s", pattern, suite)
+	}
+	matched := make([]bool, len(all))
+	for _, seg := range patterns {
+		hits := 0
+		for i, c := range all {
+			if ok, _ := path.Match(seg, c.Name); ok {
+				matched[i] = true
+				hits++
+			}
+		}
+		if hits == 0 {
+			return nil, fmt.Errorf("no cases match %q in %s", seg, suite)
+		}
+	}
+	var cases []*eval.Case
+	for i, c := range all {
+		if matched[i] {
+			cases = append(cases, c)
+		}
+	}
+	return cases, nil
 }
 
 // exportCaseCmd 把一个 Session 的用户输入导出为评测用例骨架（docs/guides/evaluation.md）。

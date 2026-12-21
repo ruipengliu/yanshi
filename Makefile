@@ -7,7 +7,7 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-docs check-observability check-local gen lint lint-go test sim sim-quick verify looptest-adapters smoke-entrypoints eval eval-kernel eval-ab eval-loop build build-yanshi build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
+.PHONY: check check-docs check-observability check-local gen lint lint-go test sim sim-quick verify looptest-adapters smoke-entrypoints eval eval-kernel eval-smoke eval-ab eval-loop build build-yanshi build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
 
 # 默认目标保留主线的完整检查。分支开发按 AGENTS.md 选择下列目标。
 check: lint test
@@ -142,6 +142,27 @@ eval: build-yanshi-eval
 
 # 与支持独立内核评测的历史工作树使用同一目标。
 eval-kernel: eval
+
+# 轻量协议集成冒烟（docs/guides/evaluation.md）：8 个纯确定性正交用例、单次运行、零评分器调用、默认不启 Docker 沙箱。
+# 设置 GEMINI_API_KEY 时默认走 Google AI Studio（gemini-3.5-flash-lite:minimal），也可显式覆盖模型与提供商。
+SMOKE_CASES ?= clock-now,schedule-reminder,device-offline-resume,mcp-crm-taint-gated-after-search,memory-recall-new-session,ask-user-typed-answer,card-action-followup,sandbox-compute
+ifneq ($(strip $(GEMINI_API_KEY)),)
+EVAL_SMOKE_PROVIDERS ?= evals/providers/gemini.yaml
+EVAL_SMOKE_MODEL ?= gemini/gemini-3.5-flash-lite:minimal
+EVAL_SMOKE_EMBEDDING ?= gemini/gemini-embedding-2
+else
+EVAL_SMOKE_PROVIDERS ?=
+EVAL_SMOKE_MODEL ?=
+EVAL_SMOKE_EMBEDDING ?= $(YANSHI_EMBEDDING_MODEL)
+endif
+EVAL_SMOKE_FLAGS ?= -sandbox none
+eval-smoke: build-yanshi-eval
+	./bin/yanshi-eval eval -smoke -suite evals \
+		$(if $(strip $(EVAL_SMOKE_PROVIDERS)),-providers $(EVAL_SMOKE_PROVIDERS)) \
+		$(if $(strip $(EVAL_SMOKE_MODEL)),-model $(EVAL_SMOKE_MODEL)) \
+		-embedding-model "$(EVAL_SMOKE_EMBEDDING)" \
+		-case "$(SMOKE_CASES)" \
+		$(EVAL_SMOKE_FLAGS)
 
 # A/B 评测（scripts/eval-ab.sh）：在临时 git worktree 中检出 BASE（默认取基线记录的提交）跑同样的评测，再跑当前工作区，
 # 把每个回归用例分成"两边都回归（模型或波动）"与"只在当前回归（代码）"。消耗约两倍的 token 与时间，不在 check 中。
