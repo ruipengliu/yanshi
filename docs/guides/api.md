@@ -4,7 +4,7 @@
 
 ## 业务线身份
 
-令牌采用 JWT（RFC 7519），**由业务线用自己的私钥签发**，yanshi 只保存各业务线的公钥（外部循环步令牌所需的 HMAC 密钥见 ADR-0063 与 [部署](../operations/deployment.md)a）。
+令牌采用 JWT（RFC 7519），**由业务线用自己的私钥签发**，yanshi 只保存各业务线的公钥。v2 步令牌与审批凭证由 L0 内核 Ed25519 密钥环按域签发（见[配置](configuration.md#执行审批密钥)、ADR-0014、ADR-0063）；旧 v1 兼容外部循环的共享密钥见[部署](../operations/deployment.md#9a-v1-外部循环兼容与密钥轮换)。
 
 ```yaml
 # businesslines/demo.yaml

@@ -1,6 +1,6 @@
 # yanshi 项目章程
 
-> 草案 v0.3。本文描述项目目标。术语见[术语表](../GLOSSARY.md)，分层与验收见[架构总纲](architecture.md)，决策状态见 [ADR 索引](adr/README.md)。
+> 本文描述项目目标。术语见[术语表](../GLOSSARY.md)，分层与验收见[架构总纲](architecture.md)，决策状态见 [ADR 索引](adr/README.md)。
 
 ## 1. 定位
 

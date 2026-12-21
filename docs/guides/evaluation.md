@@ -133,7 +133,7 @@ expect 复用 reply_contains、reply_excludes、reply_max_chars、status 与 jud
 
 ## 3. 运行
 
-`make eval` 构建并使用独立的 `bin/yanshi-eval` 运行内核用例集。通过 `EVAL_FLAGS` 传递参数，默认使用 `-sandbox docker`，先用 `make sandbox-image` 构建默认镜像。[默认评分器](../../cmd/yanshi-eval/evalcmd.go)使用本机已登录的 Codex CLI，可用 `-judge` 或 `YANSHI_JUDGE_MODEL` 指定其他评分器。运行 `call-*` 用例还需要 `VOLC_SPEECH_API_KEY`。
+`make eval` 构建并使用独立的 `bin/yanshi-eval` 运行内核用例集。通过 `EVAL_FLAGS` 传递参数，默认使用 `-sandbox docker`，先用 `make sandbox-image` 构建默认镜像。[默认评分器](../../cmd/yanshi-eval/evalcmd.go)调用本机已登录的 Codex CLI；在无本机 Codex CLI 的环境（如容器、CI 或云端沙箱）运行带 `judge` 断言的用例时，须显式通过 `-judge` 或 `YANSHI_JUDGE_MODEL` 指定评分模型。运行 `call-*` 用例还需要 `VOLC_SPEECH_API_KEY`。
 
 `yanshi-eval eval -suite <目录> [-providers providers.yaml] [-model provider/…] [-case glob] [-trials N] [-judge …] [-sandbox docker] [-baseline …] [-update-baseline]` 默认使用根目录的 `agents/` 与 `oneshots/`。入口见 [evalcmd.go](../../cmd/yanshi-eval/evalcmd.go)。
 

@@ -46,8 +46,12 @@ func TestNestedModules(t *testing.T) {
 func TestKernelDocs(t *testing.T) {
 	t.Chdir(t.TempDir())
 	want := []string{
+		".agents/skills/dispatch/SKILL.md",
 		"AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md", "README.md",
+		"deploy/failover/README.md",
 		"docs/agents/domain.md", "docs/operations/deployment.md", "docs/proposals/example.md",
+		"sdk/python/README.md",
+		"testdata/stream-sdk/README.md",
 	}
 	for _, path := range want {
 		writeFixture(t, path, "# 文档\n")
@@ -61,6 +65,19 @@ func TestKernelDocs(t *testing.T) {
 	}
 	if msg := checkLink("docs/operations/deployment.md", "../../GLOSSARY.md"); msg != "" {
 		t.Fatal(msg)
+	}
+	// 缺少可选文档目录时应静默跳过。
+	t.Chdir(t.TempDir())
+	base := []string{"AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md", "README.md"}
+	for _, path := range base {
+		writeFixture(t, path, "# 文档\n")
+	}
+	files, err = docFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(files, base) {
+		t.Fatalf("缺少可选目录时扫描文件 = %v，预期 %v", files, base)
 	}
 }
 
@@ -110,14 +127,17 @@ func TestSkipResultsDirs(t *testing.T) {
 	t.Chdir(t.TempDir())
 	writeFixture(t, "eval-results/snap/old.go", "// ADR-"+"0037\npackage snap\ntype Stale struct{}\n")
 	writeFixture(t, "bench-results/run/bench.go", "// ADR-"+"0010\npackage run\n")
+	writeFixture(t, ".agents/worktrees/card1/old.go", "// ADR-"+"0037\npackage wt\ntype Worktree struct{}\n")
+	writeFixture(t, "sdk/python/.venv/pkg/README.md", "# venv doc\n")
+	writeFixture(t, "sdk/python/README.md", "# sdk doc\n")
 	writeFixture(t, "internal/ok/ok.go", "package ok\ntype Live struct{}\n")
 
 	ix, err := buildIndex(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ix.pkgs["snap"] != nil || ix.pkgs["ok"] == nil {
-		t.Fatalf("buildIndex 应跳过 eval-results 但索引正常源码: %v", ix.pkgs)
+	if ix.pkgs["snap"] != nil || ix.pkgs["wt"] != nil || ix.pkgs["ok"] == nil {
+		t.Fatalf("buildIndex 应跳过 eval-results/worktrees 但索引正常源码: %v", ix.pkgs)
 	}
 
 	var seen []string
@@ -127,6 +147,15 @@ func TestSkipResultsDirs(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(seen) != 0 {
-		t.Fatalf("sourceComments 不应扫描 eval-results/bench-results: %v", seen)
+		t.Fatalf("sourceComments 不应扫描 eval-results/bench-results/worktrees: %v", seen)
+	}
+
+	files, err := docFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDocs := []string{"AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md", "README.md", "sdk/python/README.md"}
+	if !slices.Equal(files, wantDocs) {
+		t.Fatalf("docFiles 应跳过 .venv 但保留正常文档: got %v, want %v", files, wantDocs)
 	}
 }

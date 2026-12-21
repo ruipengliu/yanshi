@@ -1,4 +1,5 @@
 // docrefs 检查文档中对代码的引用是否仍然存在（make lint）：
+//   - 扫描根目录五份文档及 docs/、sdk/、deploy/、.agents/skills/、testdata/ 下的 Markdown（跳过 worktrees、.venv 等目录）；
 //   - 反引号中的 Go 标识符：`pkg.Name`、`pkg.Type.Member`、`Type.Member`（只检查仓库内的包与类型，标准库与外部包跳过）；
 //   - 反引号中的仓库路径：`internal/...`、`docs/...` 等；
 //   - Markdown 的相对链接；
@@ -24,8 +25,8 @@ import (
 	"strings"
 )
 
-// skipDirs 不含仓库自己的 Go 代码或文档（含 .gitignore 忽略的结果快照目录）。
-var skipDirs = map[string]bool{".git": true, ".claude": true, "node_modules": true, "build": true, "bin": true, "eval-results": true, "bench-results": true}
+// skipDirs 不含仓库自己的 Go 代码或文档（含 .gitignore 忽略的结果快照、临时工作树与 Python 虚拟环境目录）。
+var skipDirs = map[string]bool{".git": true, ".claude": true, "node_modules": true, "build": true, "bin": true, "eval-results": true, "bench-results": true, "worktrees": true, ".venv": true}
 
 type pkgDecls struct {
 	names   map[string]bool            // 顶层声明
@@ -244,20 +245,26 @@ func checkLink(mdFile, target string) string {
 
 func docFiles() ([]string, error) {
 	files := []string{"AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md", "README.md"}
-	err := filepath.WalkDir("docs", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+	for _, root := range []string{"docs", "sdk", "deploy", ".agents/skills", "testdata"} {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && skipDirs[d.Name()] {
+				return filepath.SkipDir
+			}
+			if !d.IsDir() && strings.HasSuffix(path, ".md") {
+				files = append(files, filepath.ToSlash(path))
+			}
+			return nil
+		})
+		if err != nil && !os.IsNotExist(err) {
+			return nil, err
 		}
-		if d.IsDir() && skipDirs[d.Name()] {
-			return filepath.SkipDir
-		}
-		if !d.IsDir() && strings.HasSuffix(path, ".md") {
-			files = append(files, path)
-		}
-		return nil
-	})
+	}
 	sort.Strings(files)
-	return files, err
+	files = slices.Compact(files)
+	return files, nil
 }
 
 // adrIndex 是 ADR 索引的路径；"已取代"一节的表列出被取代的编号及取代关系。

@@ -9,6 +9,10 @@ description: 调度本项目多 Agent 配置协同完成任务：架构方案或
 
 **宿主承担最终决策权与质量保证责任。** 分包只交付提案、diff 或带 `file:line` 证据的报告；原文与试错留在分包，最终方案裁决、关键事实核查、不变量与验证把关、返工或接手、合入与汇报一律由宿主负责。
 
+## 环境前提与回退
+
+与 `AGENTS.md` 中的 `.local/macmini/README.md` 同级处理：执行前先检查本机 `PATH` 是否具备对应角色所需的 `agy` / `codex` CLI。仅在所需 CLI 可用时通过 `dispatch.py` 派发；在云端远程环境、容器或缺少对应 CLI 的单工具宿主中，不调用 `dispatch.py` 报错阻塞，而是保持宿主把关职责不变，自动回退为使用当前宿主的内置 subagent（只读调研/独立评审）或由宿主直接完成实现与验证。
+
 ## 角色路由
 
 统一入口：`.agents/skills/dispatch/scripts/dispatch.py`（模型清单以 `dispatch.py roles` 为准）。

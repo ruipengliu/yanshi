@@ -43,7 +43,7 @@ providers:
 
 - `name` 唯一，须避开内置名称（`ark`、`tokenhub`、`local`、`bench`、`echo`、`script`、`codex` 和实时语音使用的 `volc`），且不能含空白、`/` 或 `:`。用 `openrouter/vendor/model:fast` 这类引用选择自定义模型，模型部分可以包含 `/`。
 - `base_url` 必须是 HTTP(S) 接口的根地址，客户端追加 `/chat/completions` 或嵌入端点路径。配置 `api_key_env` 时，必须填写非空的环境变量名，变量值用作 Bearer 凭据且必须非空。省略该字段时，客户端不自动设置鉴权头。可选 `headers` 提供请求头，大小写不敏感的重名和保留头 `Authorization`、`Content-Type`、`Accept`、`Content-Length`、`Host` 会使启动失败。自定义供应商的客户端拒绝重定向。YAML 中的未知字段会导致启动失败。
-- `effort_suffixes` 将模型 ID 最后一个冒号后的自定义后缀映射成发给上游的 `reasoning_effort`，并从上游模型 ID 中移除该后缀。该映射优先于内置后缀，未匹配时沿用 实时增量协议。
+- `effort_suffixes` 将模型 ID 最后一个冒号后的自定义后缀映射成发给上游的 `reasoning_effort`，并从上游模型 ID 中移除该后缀。该映射优先于内置思考强度后缀（`openaicompat.SplitEffort`），均未匹配时原样发送模型 ID。
 - `concurrency`、`min_background`、`rps`、`timeout` 可独立设置，省略时使用默认值，见 `yanshi serve -h`。`timeout` 是单次尝试的时限（如 `30s`），`0s` 表示不设单次时限。
 - `serve` 启动时检查声明中引用的自定义提供商模型是否已在 `pricing.yaml` 中定价，见配额与用量。
 
