@@ -14,12 +14,13 @@
 
 | 代码改动 | 开发分支提交前 | 合入或直接提交到 `main` 前 |
 |---|---|---|
-| 常规 Go 改动 | `make check-local`，用 `PKGS` 指定受影响的包及调用方 | `make check` |
-| 执行语义改动 | 同常规 Go 改动，另跑 `make sim-quick` | `make check` 和 `make sim` |
-| 网页 SDK | `make lint web` | `make check` |
-| 其他代码、配置或构建脚本 | 对应静态检查和受影响的测试 | `make check` |
+| 常规 Go 改动 | `make check-local`，用 `PKGS` 指定受影响的包及调用方 | `make check-affected` |
+| 执行语义改动 | 同常规 Go 改动，另跑 `make sim-quick` | `make check-no-sim` 和 `make sim` |
+| 网页 SDK | `make lint web` | `make check-affected` |
+| 其他代码、配置或构建脚本 | 对应静态检查和受影响的测试 | `make check-affected` |
 
-- 混合改动合并适用项。同一版本上完整检查已覆盖的快速检查无需重复。影响范围难以界定时跑完整检查。协议、移动端、外部循环、形式化验证及评测等专项要求仍按下表和不变量触发。
+- 混合改动合并适用项。同一版本上完整检查已覆盖的快速检查无需重复。`make check-affected` 基于 `git diff` 与 `go list` 反向依赖自动选择受影响包、网页检查、容器启停及 `test-sim`（自动启动的容器结束后自动 `deps-down`，设 `KEEP_DEPS=1` 可保留）；改动 `go.mod`、`docker-compose.yml` 或影响范围难以界定时跑完整 `make check`。协议、移动端、外部循环、形式化验证及评测等专项要求仍按下表和不变量触发。
+- 单条命令受时限约束的环境（如远端开发机）可分步运行 `make check-no-sim` 与 `make test-sim`。
 - `check-local` 包含文档引用、Go 格式、全仓 `go vet`、分层检查和指定包的竞争检测。显式列出受影响的包及调用方，例如 `make check-local PKGS="./scripts/docrefs ./scripts/archlint"`。需要 PostgreSQL、对象存储或 Docker 沙箱时先跑 `make deps-up`，涉及网页互通时先跑 `make web`。
 
 ## 文档生命周期

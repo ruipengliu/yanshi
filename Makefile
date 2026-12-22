@@ -7,10 +7,17 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-docs check-observability check-local gen lint lint-go test sim sim-quick verify looptest-adapters smoke-entrypoints eval eval-kernel eval-smoke eval-ab eval-loop build build-yanshi build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
+.PHONY: check check-affected check-no-sim check-docs check-observability check-local gen lint lint-go test test-race test-sim sim sim-quick verify looptest-adapters smoke-entrypoints eval eval-kernel eval-smoke eval-ab eval-loop build build-yanshi build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
 
-# 默认目标保留主线的完整检查。分支开发按 AGENTS.md 选择下列目标。
+# 默认目标保留主线的完整检查。分支开发与合入按 AGENTS.md 选择下列目标。
 check: lint test
+
+check-no-sim: lint test-race
+
+# 按 git diff 与反向依赖运行最小完整验证集，按需启停容器（设 KEEP_DEPS=1 保留容器）。
+BASE ?=
+check-affected:
+	go run ./scripts/checkaffected $(if $(strip $(BASE)),-base "$(BASE)")
 
 check-docs:
 	go run ./scripts/docrefs
@@ -54,13 +61,20 @@ lint: lint-go web-deps
 
 # 全量种子由确定性调度推进。另以 -race 并行运行确定性用例，检查不同 World 是否共享可变状态。
 
-test: deps-up web
+test: test-race test-sim
+
+test-race: deps-up web
 	go test -race $$(go list ./... | grep -v '^yanshi/internal/sim$$')
-	go test ./internal/sim
+
+# 按互斥批次运行 internal/sim 全量 300 种子与确定性竞争检测，避免在 4 核开发机上触及单命令时限。
+test-sim: deps-up
+	GOGC=400 go test ./internal/sim -run '^Test[A-P]'
+	GOGC=400 go test ./internal/sim -run '^Test([Q-R]|S[a-h])'
+	GOGC=400 go test ./internal/sim -run '^Test(S[i-z]|[T-Z])'
 	go test -race ./internal/sim -run '^Test(Simulation|ExternalLoop)IsDeterministic$$'
 
 web-deps:
-	cd sdk/web && pnpm install --frozen-lockfile --silent
+	cd sdk/web && env -u PNPM_CONFIG_ALLOW_BUILDS pnpm install --frozen-lockfile --silent
 
 # TypeScript SDK：类型检查、单元测试，并构建 internal/e2e 互通测试运行的脚本；网页通话页所用的打包产物须与源码一致。
 web: web-deps
