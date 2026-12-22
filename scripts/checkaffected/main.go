@@ -29,6 +29,8 @@ var simBatches = []string{
 	"^Test(S[i-z]|[T-Z])",
 }
 
+const simPGRegex = "^Test(EffectsPostgresMatchesMemory|EffectsShardedMatchesMemory|PostgresMatchesMemory|ShardedPostgresMatchesMemory)$"
+
 type pkgInfo struct {
 	ImportPath   string
 	Dir          string // 相对仓库根的斜杠路径，根包为 "."
@@ -46,6 +48,7 @@ type plan struct {
 	needWeb           bool
 	needObservability bool
 	needSim           bool
+	simPGOnly         bool
 	e2eFull           bool
 	e2eWebOnly        bool
 	needPG            bool
@@ -385,6 +388,22 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 		p.e2eFull = true
 	}
 
+	isPurePGImpl := func(name string) bool {
+		return name == prefix+"internal/pg" ||
+			strings.HasPrefix(name, prefix+"internal/pg/") ||
+			strings.Contains(name, "/pg")
+	}
+	if p.needSim && !p.fullCheck && len(prodChanged) > 0 && !prodChanged[simPkg] && !testOnlyChanged[simPkg] {
+		onlyPG := true
+		for pkg := range prodChanged {
+			if !isPurePGImpl(pkg) {
+				onlyPG = false
+				break
+			}
+		}
+		p.simPGOnly = onlyPG
+	}
+
 	active := map[string]bool{}
 	for pkg := range prodClosure {
 		active[pkg] = true
@@ -481,9 +500,9 @@ func toRelPkg(importPath, module string) string {
 }
 
 func printSummary(base string, files []string, p plan) {
-	fmt.Printf("checkaffected: base=%s files=%d docsOnly=%v full=%v racePkgs=%d PG=%v S3=%v Docker=%v Node=%v Web=%v Buf=%v Obs=%v Sim=%v e2eFull=%v e2eWebOnly=%v\n",
+	fmt.Printf("checkaffected: base=%s files=%d docsOnly=%v full=%v racePkgs=%d PG=%v S3=%v Docker=%v Node=%v Web=%v Buf=%v Obs=%v Sim=%v simPGOnly=%v e2eFull=%v e2eWebOnly=%v\n",
 		base, len(files), p.docsOnly, p.fullCheck, len(p.racePkgs),
-		p.needPG, p.needS3, p.needDocker, p.needNode, p.needWeb, p.needBufLint, p.needObservability, p.needSim, p.e2eFull, p.e2eWebOnly)
+		p.needPG, p.needS3, p.needDocker, p.needNode, p.needWeb, p.needBufLint, p.needObservability, p.needSim, p.simPGOnly, p.e2eFull, p.e2eWebOnly)
 }
 
 func executePlan(root string, p plan, dryRun bool) error {
@@ -588,13 +607,19 @@ func executePlan(root string, p plan, dryRun bool) error {
 	}
 	if p.needSim {
 		simEnv := append([]string{"GOGC=400"}, testEnv...)
-		for _, batch := range simBatches {
-			if err := run(simEnv, "go", "test", "./internal/sim", "-run", batch); err != nil {
+		if p.simPGOnly {
+			if err := run(simEnv, "go", "test", "./internal/sim", "-run", simPGRegex); err != nil {
 				return err
 			}
-		}
-		if err := run(testEnv, "go", "test", "-race", "./internal/sim", "-run", "^Test(Simulation|ExternalLoop)IsDeterministic$"); err != nil {
-			return err
+		} else {
+			for _, batch := range simBatches {
+				if err := run(simEnv, "go", "test", "./internal/sim", "-run", batch); err != nil {
+					return err
+				}
+			}
+			if err := run(testEnv, "go", "test", "-race", "./internal/sim", "-run", "^Test(Simulation|ExternalLoop)IsDeterministic$"); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -18,6 +18,7 @@ import (
 
 // TestRemoteMCPToolNeedsApproval：远程 MCP Server 中未声明只读的工具，经审批后才执行（docs/guides/configuration.md）。
 func TestRemoteMCPToolNeedsApproval(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	srv := mcp.NewServer(&mcp.Implementation{Name: "crm", Version: "1"}, nil)
 	srv.AddTool(&mcp.Tool{Name: "create_ticket", InputSchema: json.RawMessage(`{"type":"object"}`)},
@@ -49,6 +50,7 @@ func TestRemoteMCPToolNeedsApproval(t *testing.T) {
 }
 
 func TestRemoteMCPTaintGatedApproval(t *testing.T) {
+	t.Parallel()
 	var searches, tickets atomic.Int32
 	srv := mcp.NewServer(&mcp.Implementation{Name: "crm", Version: "1"}, nil)
 	schema := json.RawMessage(`{"type":"object"}`)
@@ -127,6 +129,7 @@ func TestRemoteMCPTaintGatedApproval(t *testing.T) {
 
 // TestDeviceMCPBridge：电脑端 SDK 把本机 MCP Server 桥接为设备能力，经 Inbox 路由执行。
 func TestDeviceMCPBridge(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	local := mcp.NewServer(&mcp.Implementation{Name: "notes", Version: "1"}, nil)

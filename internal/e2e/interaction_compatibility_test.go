@@ -24,6 +24,7 @@ import (
 
 // 固定 1ff6fe4 的 HTTP、SSE 与 WS 行为，包括动作替提问作答后的去重和用户可见标签。
 func TestLegacyInteractionTransportMatches1ff6fe4(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctx := t.Context()
 	ws := e.startClient("phone", userToken, nil)
@@ -178,6 +179,7 @@ func legacyCardInputID(callID, action string) string {
 }
 
 func TestEscapedQuestionTextNeverPublished(t *testing.T) {
+	t.Parallel()
 	st := memStores()
 	st.moderator = moderation.Mock{Terms: []string{"封禁"}}
 	e := &env{t: t, srv: instance(t, st, 1, true)}
@@ -217,6 +219,7 @@ func (unavailableAnswerModerator) Check(_ context.Context, req moderation.Reques
 }
 
 func TestAnswerModerationOutageKeepsProviderErrorPrivate(t *testing.T) {
+	t.Parallel()
 	st := memStores()
 	st.moderator = unavailableAnswerModerator{}
 	e := &env{t: t, srv: instance(t, st, 1, true)}
@@ -248,6 +251,7 @@ func TestAnswerModerationOutageKeepsProviderErrorPrivate(t *testing.T) {
 }
 
 func TestInteractionToolFailuresOnPublicFeed(t *testing.T) {
+	t.Parallel()
 	st := memStores()
 	st.moderator = moderation.Mock{Terms: []string{"封禁"}}
 	e := &env{t: t, srv: instance(t, st, 1, true)}

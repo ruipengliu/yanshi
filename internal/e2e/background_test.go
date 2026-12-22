@@ -54,6 +54,7 @@ func idle(v backgroundView) bool {
 // 设备离线超过宽限期：调用转入后台，Run 以"已排队"完成；期间用户的输入照常得到回应；设备上线执行后，结果开启新 Run
 // 由模型报告。
 func TestOfflineDeviceGoesToBackground(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ledger := nodesdk.NewMemLedger()
 	e.startNode(ledger)() // 设备曾经上线，现在离线
@@ -87,6 +88,7 @@ func TestOfflineDeviceGoesToBackground(t *testing.T) {
 
 // 经 Connection 取消后台调用：设备上线后不执行，再次取消为 conflict。
 func TestCancelBackgroundOverConnection(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ledger := nodesdk.NewMemLedger()
 	e.startNode(ledger)()
@@ -121,6 +123,7 @@ func TestCancelBackgroundOverConnection(t *testing.T) {
 
 // 后台时限到期：撤回投递并开启新 Run。此用例中的设备始终离线，之后上线也不执行。
 func TestBackgroundTimeoutE2E(t *testing.T) {
+	t.Parallel()
 	st := memStores()
 	st.backgroundTimeout = 2 * time.Second
 	e := &env{t: t, srv: instance(t, st, 2, true)}

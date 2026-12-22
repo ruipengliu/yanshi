@@ -18,6 +18,7 @@ func TestConsoleScenarios(t *testing.T) {
 	if os.Getenv("YANSHI_TEST_NODE") == "" {
 		t.Skip("YANSHI_TEST_NODE not set")
 	}
+	t.Parallel()
 	script, err := filepath.Abs("../webui/testdata/run-scenarios.mjs")
 	if err != nil {
 		t.Fatal(err)

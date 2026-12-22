@@ -102,11 +102,29 @@ func TestBuildPlan(t *testing.T) {
 	t.Run("global file triggers full check", func(t *testing.T) {
 		for _, f := range []string{"go.mod", "unknown_root_file.xyz"} {
 			p := buildPlan([]string{f}, pkgs, "yanshi")
-			if !p.fullCheck || !p.needSim || !p.needPG || !p.needWeb || !p.needBufLint {
+			if !p.fullCheck || !p.needSim || p.simPGOnly || !p.needPG || !p.needWeb || !p.needBufLint {
 				t.Fatalf("%s should trigger full check, got %+v", f, p)
 			}
 			if slices.Contains(p.racePkgs, "./internal/sim") {
 				t.Fatalf("%s: racePkgs must exclude ./internal/sim", f)
+			}
+		}
+	})
+
+	t.Run("pg-only production edits prune pure-memory sim", func(t *testing.T) {
+		p := buildPlan([]string{"internal/pg/pg.go"}, pkgs, "yanshi")
+		if !p.needSim || !p.simPGOnly || !p.needPG {
+			t.Fatalf("internal/pg/pg.go should set simPGOnly=true, got %+v", p)
+		}
+		for _, files := range [][]string{
+			{"internal/app/app.go"},
+			{"internal/session/reduce.go"},
+			{"internal/pg/pg.go", "internal/session/reduce.go"},
+			{"internal/pg/pg.go", "internal/sim/pg_test.go"},
+		} {
+			p := buildPlan(files, pkgs, "yanshi")
+			if !p.needSim || p.simPGOnly {
+				t.Fatalf("%v should run full sim (simPGOnly=false), got %+v", files, p)
 			}
 		}
 	})

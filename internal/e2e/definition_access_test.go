@@ -68,6 +68,7 @@ func newDefinitionAccess(t *testing.T, lines ...auth.BusinessLine) *auth.Definit
 }
 
 func TestBusinessLineDefinitionAccess(t *testing.T) {
+	t.Parallel()
 	for _, restricted := range []bool{true, false} {
 		name := "configured"
 		if !restricted {
@@ -175,6 +176,7 @@ func testDefinitionEntrances(t *testing.T, core *app.Core, line, own, foreign st
 }
 
 func TestWorkerContinuesSessionAfterDefinitionAccessRemoved(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	line := auth.BusinessLine{Name: "a", Agents: auth.AgentSettings{Allow: []string{"a-private"}}}
 	opts := definitionAccessOptions(t, line)
@@ -220,6 +222,7 @@ func TestWorkerContinuesSessionAfterDefinitionAccessRemoved(t *testing.T) {
 }
 
 func TestDelegationReplayAfterDefinitionAccessRemoved(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	line := auth.BusinessLine{Name: "a", Agents: auth.AgentSettings{Allow: []string{"shared", "a-private"}}}
 	opts := definitionAccessOptions(t, line)

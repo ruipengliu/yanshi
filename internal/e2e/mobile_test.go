@@ -103,6 +103,7 @@ func mustMarshal(m proto.Message) []byte {
 
 // TestMobileBinding：移动端绑定层既是 Node（执行原生能力、上传工件）又是会话客户端（以字节收发请求与事件）。
 func TestMobileBinding(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	connected := make(chan string, 4)
 	c := yanshi.NewClient(&yanshi.Config{URL: e.connURL(), NodeID: "iphone-1", Label: "iPhone", Kind: "phone", LedgerDir: t.TempDir()})
