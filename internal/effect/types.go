@@ -7,7 +7,7 @@ import (
 	"errors"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/ids"
 )
 
@@ -33,6 +33,7 @@ const (
 	ChildExecutionAdapterID = "child_execution"
 	CancelAdapterID         = "cancel"
 	NodeAdapterID           = "node"
+	SandboxAdapterID        = "sandbox"
 )
 
 type DispatchStage string

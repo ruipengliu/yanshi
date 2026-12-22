@@ -4,14 +4,19 @@ package callapi
 import (
 	"context"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/realtime"
 )
 
 type CallView struct {
-	Agent      *v1.AgentRef
-	History    []*v1.Event
-	Compaction *v1.ContextCompacted
+	SessionID    string
+	BusinessLine string
+	EndUser      string
+	CallID       string
+	FactsThrough uint64
+	Agent        *v1.AgentRef
+	History      []*v1.Event
+	Compaction   *v1.ContextCompacted
 }
 
 type MediaPlan struct {

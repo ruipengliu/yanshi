@@ -411,3 +411,11 @@ _Avoid_: 出处、标签、说话人（那只是旁听中区分本人与他人�
 **Policy（策略）**:
 约束 Run 能做什么的规则集合，涵盖 Capability 访问、Approval 要求、预算与内容安全。
 _Avoid_: 规则、配置
+
+**Execution Target（执行目标）**（ADR-0079）:
+纯 L0 内核（`internal/target`、`cmd/yanshi-kernel`）维护的领域中性执行路由与硬安全上界登记，包含远端 Decider 端点、可选实时通话 `PrepareURL`、允许模型/实时模型白名单、能力集、修订上限、调用预算与委托深度/扇出，不含业务 Prompt、上下文策略或记忆 Schema。
+_Avoid_: Agent 配置（指 L1 提示词与策略时）
+
+**Data Grant（跨线数据授权）**（ADR-0064、ADR-0079）:
+L0 维护的领域中性跨业务线授权记录（`internal/grant`、`data_grants`），以不透明 `Scope` 标识授权范围，由内核强制校验同身份域、有效期、即时撤销与 EndUser 注销级联清除。
+_Avoid_: 记忆授权（仅限旧向量记忆子集时）

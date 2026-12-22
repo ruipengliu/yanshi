@@ -3,7 +3,7 @@ package nodesdk
 import (
 	"slices"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // liveGenerations 由接收 goroutine 独占。最近的流保留代次水位，以便过滤重订阅和取消后的迟到帧。

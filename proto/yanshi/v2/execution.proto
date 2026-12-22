@@ -1,0 +1,203 @@
+syntax = "proto3";
+
+package yanshi.v2;
+
+import "google/protobuf/timestamp.proto";
+import "yanshi/v2/event.proto";
+
+option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v2;yanshiv2";
+
+message NegotiateRequest {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  repeated string supported_mandatory_kinds = 3;
+  string guarantee_tier = 4;
+  repeated string required_semantics = 5;
+}
+
+message NegotiateResponse {
+  uint32 protocol_major = 1;
+  uint32 protocol_minor = 2;
+  repeated string supported_mandatory_kinds = 3;
+  string guarantee_tier = 4;
+  repeated string required_semantics = 5;
+  string rejection_code = 6;
+}
+
+message DecideRequest {
+  string session_id = 1;
+  string exec_id = 2;
+  TargetRef target = 3;
+  string biz_version = 4;
+  uint64 exec_epoch = 5;
+  uint64 state_rev = 6;
+  bytes exact_snapshot = 7;
+  string exact_snapshot_artifact_ref = 8;
+  string biz_state_version = 9;
+  uint64 facts_through = 10;
+  uint64 consumed_seq = 11;
+  repeated Event new_facts = 12;
+  repeated SummaryCheckpointMeta valid_summaries = 13;
+  repeated CapabilitySummary capabilities = 14;
+  string step_token = 15;
+  repeated string allowed_models = 16;
+  repeated string active_data_labels = 17;
+  map<string, string> optional_meta = 18;
+  repeated EffectResultView effect_results = 19;
+  repeated SupersededFactRange superseded_facts = 20;
+}
+
+// DraftDelta 是 POST /v2/decide 可选 application/x-ndjson 流式响应中的草稿增量帧。
+// 由 Worker 统一裁决披露策略、分配流代次与 chunk_seq 并写入 live.Bus（ADR-0013、0076）。
+message DraftDelta {
+  string text = 1;
+  string reasoning = 2;
+}
+
+message DecideStreamLine {
+  oneof line {
+    DraftDelta delta = 1;
+    Proposal proposal = 2;
+  }
+}
+
+message EffectResultBody {
+  repeated ContentBlock content = 1;
+  bool is_error = 2;
+  bytes page_json = 3;
+  bool truncated = 4;
+}
+
+message EffectResultView {
+  string effect_id = 1;
+  string evidence_ref = 2;
+  string evidence_sha256 = 3;
+  string evidence_media_type = 4;
+  EffectResultBody inline_body = 5;
+  bool inline_omitted = 6;
+}
+
+message Proposal {
+  string proposal_id = 1;
+  string exec_id = 2;
+  uint64 exec_epoch = 3;
+  uint64 expected_state_rev = 4;
+  uint64 consumed_seq = 5;
+  CommitBarrier barrier = 6;
+  bytes new_exact_snapshot = 7;
+  string new_exact_snapshot_artifact_ref = 8;
+  string biz_state_version = 9;
+  repeated EffectIntent intents = 10;
+  repeated SummaryProposal summaries = 11;
+  WaitOrDone control = 12;
+  repeated MandatoryConstraint mandatory = 13;
+  map<string, string> optional_meta = 14;
+}
+
+enum CommitBarrier {
+  COMMIT_BARRIER_UNSPECIFIED = 0;
+  COMMIT_BARRIER_STATE_ONLY = 1;
+  COMMIT_BARRIER_NO_UNCONSUMED_FACTS = 2;
+  COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS = 3;
+}
+
+enum EffectKind {
+  EFFECT_KIND_UNSPECIFIED = 0;
+  EFFECT_KIND_CAPABILITY = 1;
+  EFFECT_KIND_OUTPUT = 2;
+  EFFECT_KIND_INTERACTION = 3;
+  EFFECT_KIND_SCHEDULE = 4;
+  EFFECT_KIND_CHILD_EXECUTION = 5;
+  EFFECT_KIND_CANCEL = 6;
+  // 向活跃实时通话流发送受审核的工具回执、播报或状态通知。
+  EFFECT_KIND_STREAM_COMMAND = 7;
+}
+
+message EffectIntent {
+  string intent_id = 1;
+  EffectKind kind = 2;
+  string capability_id = 3;
+  string capability_version = 4;
+  string recipient = 5;
+  string resource = 6;
+  bytes params_json = 7;
+  SafetyProjection safety_projection = 8;
+  string compensation_of = 9;
+  repeated MandatoryConstraint mandatory = 10;
+  map<string, string> optional_meta = 11;
+  string target_effect_id = 12;
+  repeated string artifact_refs = 13;
+  repeated string data_labels = 14;
+  SourceBinding source_binding = 15;
+  bytes model_params_json = 16;
+  repeated SourceVersion source_dependencies = 17;
+  // EFFECT_KIND_OUTPUT 可选的口播文本；须被 safety_projection.texts 覆盖并经同一写前审核。
+  string speech_text = 18;
+}
+
+message SummaryProposal {
+  string summary_id = 1;
+  string strategy_version = 2;
+  uint64 from_seq = 3;
+  uint64 through_seq = 4;
+  string summary_ref = 5;
+  repeated SourceVersion source_dependencies = 6;
+  repeated string parent_summary_ids = 7;
+}
+
+message CapabilitySummary {
+  string capability_id = 1;
+  string capability_version = 2;
+  bool requires_prepare = 3;
+  repeated string allowed_data_labels = 4;
+  string description = 5;
+  bytes params_schema_json = 6;
+}
+
+message WaitOrDone {
+  WaitOrDoneKind kind = 1;
+  repeated string effect_ids = 2;
+  google.protobuf.Timestamp resume_at = 3;
+  string failure_code = 4;
+}
+
+enum WaitOrDoneKind {
+  WAIT_OR_DONE_KIND_UNSPECIFIED = 0;
+  WAIT_OR_DONE_KIND_CONTINUE = 1;
+  WAIT_OR_DONE_KIND_WAIT_EFFECTS = 2;
+  WAIT_OR_DONE_KIND_WAIT_TIMER = 3;
+  WAIT_OR_DONE_KIND_DONE = 4;
+  WAIT_OR_DONE_KIND_FAIL = 5;
+}
+
+message SubmitProposalResponse {
+  SubmitProposalStatus status = 1;
+  uint64 accepted_seq = 2;
+  uint64 state_rev = 3;
+  map<string, string> effect_ids_by_intent = 4;
+  uint64 facts_through = 5;
+  repeated Event new_facts = 6;
+  string rejection_code = 7;
+  repeated SupersededFactRange superseded_facts = 8;
+}
+
+enum SubmitProposalStatus {
+  SUBMIT_PROPOSAL_STATUS_UNSPECIFIED = 0;
+  SUBMIT_PROPOSAL_STATUS_ACCEPTED = 1;
+  SUBMIT_PROPOSAL_STATUS_CONFLICT = 2;
+  SUBMIT_PROPOSAL_STATUS_REJECTED = 3;
+}
+
+message Fact {
+  string fact_id = 1;
+  string effect_id = 2;
+  OutcomeKnowledge outcome_knowledge = 3;
+  Provenance provenance = 4;
+  string evidence_ref = 5;
+  CancelDisposition cancel_disposition = 6;
+}
+
+message SupersededFactRange {
+  uint64 from_seq = 1;
+  uint64 through_seq = 2;
+}

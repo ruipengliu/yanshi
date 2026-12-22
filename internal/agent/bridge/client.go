@@ -1,29 +1,24 @@
 package bridge
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"strings"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
+	"yanshi/internal/decider"
 	"yanshi/internal/model"
-	"yanshi/sdk/go/orchestrator"
 )
 
 // LegacyDecider 由登记端点的客户端注入，复用 v1 传输、大小限制与流式解析。
 type LegacyDecider func(context.Context, *v1.LoopStepRequest, func(model.Delta)) (*v1.LoopStepResponse, error)
 
-type Audit struct {
-	SessionID, ExecID, GuaranteeTier string
-	UnmanagedSideEffectsPossible     bool
-}
+type Audit = decider.Audit
 
 type Client struct {
 	URL           string
@@ -35,6 +30,13 @@ type Client struct {
 	Mandatory     v1.MandatoryValidator
 	Legacy        LegacyDecider
 	Audit         func(context.Context, Audit)
+}
+
+func (c Client) base() decider.Client {
+	return decider.Client{
+		URL: c.URL, NegotiatePath: c.NegotiatePath, DecidePath: c.DecidePath,
+		Headers: c.Headers, HTTP: c.HTTP, Profile: c.Profile, Mandatory: c.Mandatory, Audit: c.Audit,
+	}
 }
 
 func (c Client) Negotiate(ctx context.Context) (*v1.NegotiateResponse, error) {
@@ -62,7 +64,7 @@ func (c Client) Negotiate(ctx context.Context) (*v1.NegotiateResponse, error) {
 	if err := protojson.Unmarshal(body, resp); err != nil {
 		return nil, errors.New("invalid negotiation response")
 	}
-	if err := checkNegotiation(c.Profile, req, resp); err != nil {
+	if err := decider.CheckNegotiation(c.Profile, req, resp); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -72,7 +74,7 @@ func (c Client) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Pr
 	return c.Decide(ctx, req, nil)
 }
 
-var ErrInvalidProposal = errors.New("execution loop returned invalid proposal")
+var ErrInvalidProposal = decider.ErrInvalidProposal
 
 func (c Client) Decide(ctx context.Context, req *v1.DecideRequest, onDelta func(model.Delta)) (*v1.Proposal, error) {
 	if err := orchestrator.ValidateDecide(req); err != nil {
@@ -87,7 +89,12 @@ func (c Client) Decide(ctx context.Context, req *v1.DecideRequest, onDelta func(
 	}
 	unmanaged := protocol.GetGuaranteeTier() == TierStepCheckpoint
 	if c.Audit != nil {
-		c.Audit(ctx, Audit{req.GetSessionId(), req.GetExecId(), protocol.GetGuaranteeTier(), unmanaged})
+		c.Audit(ctx, Audit{
+			SessionID:                    req.GetSessionId(),
+			ExecID:                       req.GetExecId(),
+			GuaranteeTier:                protocol.GetGuaranteeTier(),
+			UnmanagedSideEffectsPossible: unmanaged,
+		})
 	}
 	var out *v1.Proposal
 	if protocol.GetProtocolMajor() == 1 {
@@ -129,33 +136,5 @@ func (c Client) Decide(ctx context.Context, req *v1.DecideRequest, onDelta func(
 }
 
 func (c Client) post(ctx context.Context, path string, payload proto.Message) ([]byte, int, error) {
-	body, err := protojson.Marshal(payload)
-	if err != nil {
-		return nil, 0, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.URL, "/")+path, bytes.NewReader(body))
-	if err != nil {
-		return nil, 0, err
-	}
-	for key, value := range c.Headers {
-		req.Header.Set(key, value)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, 0, context.Cause(ctx)
-		}
-		return nil, 0, errors.New("execution endpoint request failed")
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, orchestrator.MaxHTTPBody+1))
-	if err != nil || len(raw) > orchestrator.MaxHTTPBody {
-		return nil, 0, fmt.Errorf("invalid execution response size")
-	}
-	return raw, resp.StatusCode, nil
+	return c.base().Post(ctx, path, payload)
 }

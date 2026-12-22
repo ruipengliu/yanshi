@@ -7,7 +7,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func redoRequested(run, original string) *v1.Event {

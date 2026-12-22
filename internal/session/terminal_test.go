@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"google.golang.org/protobuf/proto"
-	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/session"
 )
 

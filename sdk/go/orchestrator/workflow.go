@@ -2,25 +2,25 @@
 package orchestrator
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ruipengliu/yanshi/api/jcs"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/jcs"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 const MaxExactSnapshotBytes = 64 << 10
@@ -123,7 +123,7 @@ func (s *StepContext) Set(key string, value any) error {
 		return err
 	}
 	// 自定义 MarshalJSON 和 RawMessage 也必须可由下一步严格解码。
-	if !jsontext.Value(raw).IsValid() {
+	if !validateStrictJSON(raw) {
 		return errors.New("invalid workflow value")
 	}
 	s.state.Values[key] = raw
@@ -378,7 +378,7 @@ func (r Runner) restore(ctx context.Context, req *v1.DecideRequest, keys map[str
 	}
 	// 第一步的合法游标是 0。缺失或 null 必须保留负哨兵，不能静默重跑第一步。
 	state := &checkpoint{Cursor: -1, Effects: map[string]string{}}
-	err := jsonv2.Unmarshal(raw, state, jsonv2.RejectUnknownMembers(true), json.MergeWithLegacySemantics(true))
+	err := decodeStrictCheckpoint(raw, state)
 	if err != nil || state.ProposalID == "" || len(state.Completed) == 0 || state.Values == nil || state.Effects == nil {
 		return nil, errors.New("invalid workflow snapshot")
 	}
@@ -391,6 +391,130 @@ func (r Runner) restore(ctx context.Context, req *v1.DecideRequest, keys map[str
 		return nil, err
 	}
 	return state, nil
+}
+
+// validateStrictJSON 使用标准库解码器拒绝重复键与尾随垃圾，保留任意 64 位整数等合法 JSON 值。
+func validateStrictJSON(raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := validateStrictJSONValue(dec, 0); err != nil {
+		return false
+	}
+	_, err := dec.Token()
+	return errors.Is(err, io.EOF)
+}
+
+func validateStrictJSONValue(dec *json.Decoder, depth int) error {
+	if depth > 128 {
+		return errors.New("json depth limit exceeded")
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := map[string]struct{}{}
+		for dec.More() {
+			kTok, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, ok := kTok.(string)
+			if !ok {
+				return errors.New("expected object key")
+			}
+			if _, dup := seen[key]; dup {
+				return errors.New("duplicate json object key")
+			}
+			seen[key] = struct{}{}
+			if err := validateStrictJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil || end != json.Delim('}') {
+			return errors.New("unterminated json object")
+		}
+	case '[':
+		for dec.More() {
+			if err := validateStrictJSONValue(dec, depth+1); err != nil {
+				return err
+			}
+		}
+		end, err := dec.Token()
+		if err != nil || end != json.Delim(']') {
+			return errors.New("unterminated json array")
+		}
+	default:
+		return errors.New("unexpected json delimiter")
+	}
+	return nil
+}
+
+// decodeStrictCheckpoint 精确匹配字段名、拒绝重复键/未知键/null 游标与尾随数据，无需依赖 encoding/json/v2。
+func decodeStrictCheckpoint(raw []byte, dst *checkpoint) error {
+	if !validateStrictJSON(raw) {
+		return errors.New("invalid json")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return errors.New("invalid checkpoint object")
+	}
+	for k, v := range fields {
+		trimmed := bytes.TrimSpace(v)
+		switch k {
+		case "cursor":
+			if bytes.Equal(trimmed, []byte("null")) {
+				continue
+			}
+			if err := json.Unmarshal(trimmed, &dst.Cursor); err != nil {
+				return err
+			}
+		case "completed":
+			if bytes.Equal(trimmed, []byte("null")) {
+				continue
+			}
+			if err := json.Unmarshal(trimmed, &dst.Completed); err != nil {
+				return err
+			}
+		case "values":
+			if bytes.Equal(trimmed, []byte("null")) {
+				continue
+			}
+			if err := json.Unmarshal(trimmed, &dst.Values); err != nil {
+				return err
+			}
+		case "effects":
+			if bytes.Equal(trimmed, []byte("null")) {
+				continue
+			}
+			if err := json.Unmarshal(trimmed, &dst.Effects); err != nil {
+				return err
+			}
+		case "pending":
+			if bytes.Equal(trimmed, []byte("null")) {
+				continue
+			}
+			if err := json.Unmarshal(trimmed, &dst.Pending); err != nil {
+				return err
+			}
+		case "proposal_id":
+			if bytes.Equal(trimmed, []byte("null")) {
+				continue
+			}
+			if err := json.Unmarshal(trimmed, &dst.ProposalID); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("unknown checkpoint field %q", k)
+		}
+	}
+	return nil
 }
 
 // 每次提交的接受事件都在提案消费水位之后。没有待处理效果时也要验证恢复的修订。

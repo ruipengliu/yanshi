@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/auth"
 	"yanshi/internal/clock"
 	"yanshi/internal/effect"

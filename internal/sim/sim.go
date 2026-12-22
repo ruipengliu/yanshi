@@ -20,7 +20,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/askuser"
 	"yanshi/internal/agent/card"
@@ -50,7 +51,6 @@ import (
 	"yanshi/internal/tracing"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
-	"yanshi/sdk/nodesdk"
 )
 
 // Stores 是模拟使用的存储实现（app.Stores）；默认为内存实现。

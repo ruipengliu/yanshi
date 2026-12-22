@@ -1,0 +1,537 @@
+syntax = "proto3";
+
+// Package yanshi.v2 定义纯 L0 领域中立的 Session Event 日志契约。
+// Event 是 Session 与 Execution 状态的唯一事实源（ADR-0004、ADR-0073）。
+package yanshi.v2;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v2;yanshiv2";
+
+// Event 是 Session 日志中只追加、不可修改的一条记录。
+message Event {
+  string id = 1;
+  string session_id = 2;
+  uint64 seq = 3;
+  google.protobuf.Timestamp time = 4;
+  EventEnvelope envelope = 5;
+
+  oneof payload {
+    SessionCreated session_created = 10;
+    TargetSwitched target_switched = 11;
+    InputAccepted input_accepted = 12;
+    ExecutionStarted execution_started = 13;
+    ProposalAccepted proposal_accepted = 14;
+    ExecutionSuspended execution_suspended = 15;
+    ExecutionInterrupted execution_interrupted = 16;
+    EffectDispatched effect_dispatched = 17;
+    EffectCancelRequested effect_cancel_requested = 18;
+    EffectEvidenceRecorded effect_evidence_recorded = 19;
+    ApprovalRequested approval_requested = 20;
+    ApprovalDecided approval_decided = 21;
+    OutputDelivered output_delivered = 22;
+    OutputBlocked output_blocked = 23;
+    InteractionOpened interaction_opened = 24;
+    InteractionResponded interaction_responded = 25;
+    SummaryCheckpointRecorded summary_checkpoint_recorded = 26;
+    SummaryCheckpointInvalidated summary_checkpoint_invalidated = 27;
+    CallStarted call_started = 28;
+    CallTranscript call_transcript = 29;
+    CallEnded call_ended = 30;
+    StreamEvidenceRecorded stream_evidence_recorded = 31;
+    StreamToolRequested stream_tool_requested = 32;
+    StreamToolSettled stream_tool_settled = 33;
+    ScheduleCreated schedule_created = 34;
+    ScheduleCancelled schedule_cancelled = 35;
+    ScheduleFired schedule_fired = 36;
+    ScheduleSkipped schedule_skipped = 37;
+    ArtifactCopied artifact_copied = 38;
+    ContentModerated content_moderated = 39;
+    DecisionMade decision_made = 40;
+    SessionClosed session_closed = 41;
+  }
+}
+
+message EventEnvelope {
+  string exec_id = 1;
+  uint64 exec_epoch = 2;
+  uint64 generation = 3;
+  string biz_version = 4;
+  string business_line = 5;
+  string end_user = 6;
+  Provenance provenance = 7;
+  repeated string data_labels = 8;
+  repeated CapabilityVersion capability_scope = 9;
+  repeated string artifact_refs = 10;
+  google.protobuf.Timestamp retention = 11;
+  repeated MandatoryConstraint mandatory = 12;
+  string subject = 13;
+  string causal_event_id = 14;
+}
+
+enum Provenance {
+  PROVENANCE_UNSPECIFIED = 0;
+  PROVENANCE_USER_DIRECT = 1;
+  PROVENANCE_USER_APPROVED_SCHEDULE = 2;
+  PROVENANCE_PLATFORM_SYSTEM = 3;
+  PROVENANCE_EXTERNAL_UNTRUSTED = 4;
+  PROVENANCE_OTHER_PARTY = 5;
+  PROVENANCE_MODEL_RELAY = 6;
+}
+
+message CapabilityVersion {
+  string capability_id = 1;
+  string capability_version = 2;
+}
+
+// kind 及其版本须由 L0 注册表解释，未知强制约束一律 Fail-closed 拒绝。
+message MandatoryConstraint {
+  string kind = 1;
+  uint32 version = 2;
+  bytes value = 3;
+}
+
+message TargetRef {
+  string target_id = 1;
+  string version = 2;
+}
+
+message ParentRef {
+  string session_id = 1;
+  string exec_id = 2;
+  string effect_id = 3;
+  repeated TargetRef ancestors = 4;
+}
+
+message SessionCreated {
+  string business_line = 1;
+  string end_user = 2;
+  TargetRef target = 3;
+  ParentRef parent = 4;
+  google.protobuf.Timestamp delete_at = 5;
+  string time_zone = 6;
+  bool hidden_from_list = 7;
+}
+
+message TargetSwitched {
+  TargetRef from = 1;
+  TargetRef to = 2;
+  string reason = 3;
+}
+
+message ScheduleMark {
+  string schedule_id = 1;
+  google.protobuf.Timestamp due_at = 2;
+}
+
+// InputAccepted 统一表示触发新 Execution 或向活跃 Execution 插话的已接受输入。
+message InputAccepted {
+  string exec_id = 1;
+  string input_id = 2;
+  repeated ContentBlock input = 3;
+  bool steered = 4;
+  string from_call = 5;
+  ScheduleMark schedule = 6;
+  string redo_of = 7;
+}
+
+message ExecutionCallBudget {
+  uint32 version = 1;
+  optional int64 limit = 2;
+}
+
+// ExecutionStarted 是唯一的 Lease Fencing 与 Attempt 载体，取代旧双事件 AttemptStarted + ExecutionStarted。
+message ExecutionStarted {
+  string exec_id = 1;
+  uint64 exec_epoch = 2;
+  string biz_version = 3;
+  string root_exec_id = 4;
+  string parent_exec_id = 5;
+  uint64 start_seq = 6;
+  ExecutionCallBudget call_budget = 7;
+  string worker_id = 8;
+  string live_endpoint = 9;
+}
+
+enum ExecutionControlKind {
+  EXECUTION_CONTROL_KIND_UNSPECIFIED = 0;
+  EXECUTION_CONTROL_KIND_CONTINUE = 1;
+  EXECUTION_CONTROL_KIND_WAIT_EFFECTS = 2;
+  EXECUTION_CONTROL_KIND_WAIT_TIMER = 3;
+  EXECUTION_CONTROL_KIND_DONE = 4;
+  EXECUTION_CONTROL_KIND_FAIL = 5;
+}
+
+message ProposalAccepted {
+  string exec_id = 1;
+  string proposal_id = 2;
+  uint64 exec_epoch = 3;
+  uint64 state_rev = 4;
+  uint64 consumed_seq = 5;
+  bytes exact_snapshot = 6;
+  string exact_snapshot_artifact_ref = 7;
+  string biz_state_version = 8;
+  repeated string effect_ids = 9;
+  string proposal_sha256 = 10;
+  ExecutionControlKind control_kind = 11;
+  repeated string wait_effect_ids = 12;
+  google.protobuf.Timestamp resume_at = 13;
+  string failure_code = 14;
+}
+
+message ExecutionSuspended {
+  string exec_id = 1;
+  uint64 exec_epoch = 2;
+  string reason = 3;
+  google.protobuf.Timestamp until = 4;
+}
+
+message ExecutionInterrupted {
+  string exec_id = 1;
+  string by = 2;
+}
+
+message EffectDispatched {
+  string effect_id = 1;
+  string adapter_id = 2;
+  string capability_version = 3;
+  uint64 delivery_no = 4;
+  uint64 dispatch_epoch = 5;
+  string params_sha256 = 6;
+  string approval_proof_id = 7;
+  string recipient = 8;
+}
+
+message EffectCancelRequested {
+  string effect_id = 1;
+  string reason = 2;
+}
+
+enum OutcomeKnowledge {
+  OUTCOME_KNOWLEDGE_UNSPECIFIED = 0;
+  OUTCOME_KNOWLEDGE_PENDING = 1;
+  OUTCOME_KNOWLEDGE_SUCCEEDED = 2;
+  OUTCOME_KNOWLEDGE_FAILED_CONFIRMED = 3;
+  OUTCOME_KNOWLEDGE_UNKNOWN = 4;
+  OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW = 5;
+}
+
+enum CancelDisposition {
+  CANCEL_DISPOSITION_UNSPECIFIED = 0;
+  CANCEL_DISPOSITION_NONE = 1;
+  CANCEL_DISPOSITION_CANCEL_REQUESTED = 2;
+  CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH = 3;
+  CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED = 4;
+}
+
+message EffectEvidenceRecorded {
+  string effect_id = 1;
+  string fact_id = 2;
+  string receiver_receipt_id = 3;
+  OutcomeKnowledge outcome_knowledge = 4;
+  CancelDisposition cancel_disposition = 5;
+  string evidence_ref = 6;
+  uint64 dispatch_epoch = 7;
+  string evidence_sha256 = 8;
+  string evidence_media_type = 9;
+}
+
+message ApprovalRequested {
+  string exec_id = 1;
+  uint64 exec_epoch = 2;
+  string effect_id = 3;
+  string summary = 4;
+  google.protobuf.Timestamp deadline = 5;
+}
+
+message ApprovalDecided {
+  string exec_id = 1;
+  string effect_id = 2;
+  bool approved = 3;
+  string by = 4;
+}
+
+message SafetyProjection {
+  repeated string texts = 1;
+  repeated string artifact_refs = 2;
+  repeated string external_urls = 3;
+  string recipient = 4;
+  string payload_sha256 = 5;
+}
+
+// OutputDelivered 携带经 L0 写前审核的 SafetyProjection 与可选口播文本，L0 无需反向回调 L1 解析 params_json。
+message OutputDelivered {
+  string exec_id = 1;
+  string proposal_id = 2;
+  string effect_id = 3;
+  bytes params_json = 4;
+  SafetyProjection safety_projection = 5;
+  string speech_text = 6;
+}
+
+message OutputBlocked {
+  string exec_id = 1;
+  uint64 exec_epoch = 2;
+  string proposal_id = 3;
+  string effect_id = 4;
+  string reason = 5;
+  repeated string labels = 6;
+}
+
+message InteractionOpened {
+  string interaction_id = 1;
+  string exec_id = 2;
+  string kind = 3;
+  uint64 version = 4;
+  repeated string responder_scope = 5;
+  google.protobuf.Timestamp deadline = 6;
+  string payload_ref = 7;
+}
+
+message InteractionResponded {
+  string interaction_id = 1;
+  string response_id = 2;
+  uint64 version = 3;
+  string responder = 4;
+  string response_sha256 = 5;
+  string response_ref = 6;
+}
+
+message SourceVersion {
+  string source_kind = 1;
+  string source_id = 2;
+  uint64 source_epoch = 3;
+  string version_ref = 4;
+}
+
+message SourceBinding {
+  uint64 event_seq = 1;
+  string selector = 2;
+  string source_sha256 = 3;
+  uint32 rule_version = 4;
+}
+
+message SummaryCheckpointMeta {
+  string summary_id = 1;
+  string biz_version = 2;
+  string strategy_version = 3;
+  uint64 from_seq = 4;
+  uint64 through_seq = 5;
+  string summary_ref = 6;
+  repeated SourceVersion source_dependencies = 7;
+  repeated string parent_summary_ids = 8;
+}
+
+message SummaryCheckpointRecorded {
+  SummaryCheckpointMeta summary = 1;
+}
+
+message SummaryCheckpointInvalidated {
+  string summary_id = 1;
+  string reason = 2;
+  SourceVersion invalidated_source = 3;
+}
+
+message StreamSequenceRange {
+  uint64 from_seq = 1;
+  uint64 through_seq = 2;
+}
+
+enum PlaybackCapability {
+  PLAYBACK_CAPABILITY_UNSPECIFIED = 0;
+  PLAYBACK_CAPABILITY_NEGOTIATED_NO_ACK = 1;
+  PLAYBACK_CAPABILITY_CONFIRMED = 2;
+}
+
+message ConfirmedStreamSegment {
+  uint64 start_sample = 1;
+  uint64 end_sample = 2;
+  string content_ref = 3;
+}
+
+message StreamEvidenceRecorded {
+  string stream_id = 1;
+  uint64 generation = 2;
+  string terminal_id = 3;
+  optional uint64 generated_through = 4;
+  optional uint64 sent_through = 5;
+  optional uint64 received_through = 6;
+  optional uint64 played_through = 7;
+  optional uint64 possibly_played_through = 8;
+  repeated StreamSequenceRange missing_chunks = 9;
+  uint32 evidence_version = 10;
+  PlaybackCapability playback_capability = 11;
+  uint32 sample_rate_hz = 12;
+  string end_reason = 13;
+  bool upper_unknown = 14;
+  repeated ConfirmedStreamSegment confirmed_segments = 15;
+  bool has_reliable_alignment = 16;
+}
+
+message StreamToolRequested {
+  string stream_id = 1;
+  uint64 generation = 2;
+  string provider_tool_call_id = 3;
+  string tool_name = 4;
+  bytes params = 5;
+  Provenance provenance = 6;
+}
+
+enum StreamToolDisposition {
+  STREAM_TOOL_DISPOSITION_UNSPECIFIED = 0;
+  STREAM_TOOL_DISPOSITION_REJECTED_BY_MODERATION = 1;
+  STREAM_TOOL_DISPOSITION_INVALID_PARAMS = 2;
+}
+
+message StreamToolSettled {
+  string stream_id = 1;
+  uint64 generation = 2;
+  string provider_tool_call_id = 3;
+  StreamToolDisposition disposition = 4;
+}
+
+message CallStarted {
+  string call_id = 1;
+  string device_id = 2;
+  string model = 3;
+  string voice = 4;
+}
+
+message CallTranscript {
+  enum Playback {
+    PLAYBACK_UNSPECIFIED = 0;
+    PLAYBACK_CONFIRMED = 1;
+    PLAYBACK_UNVERIFIED = 2;
+  }
+
+  string call_id = 1;
+  string role = 2;
+  string text = 3;
+  bool interrupted = 4;
+  Playback playback = 5;
+}
+
+message CallEnded {
+  string call_id = 1;
+  string reason = 2;
+}
+
+message ScheduleCreated {
+  string schedule_id = 1;
+  repeated ContentBlock input = 2;
+  string time_zone = 3;
+  string at = 4;
+  string rrule = 5;
+  google.protobuf.Timestamp until = 6;
+  google.protobuf.Timestamp start = 7;
+  google.protobuf.Timestamp next_due = 8;
+  string by = 9;
+}
+
+message ScheduleCancelled {
+  string schedule_id = 1;
+  string by = 2;
+}
+
+message ScheduleFired {
+  string schedule_id = 1;
+  google.protobuf.Timestamp due_at = 2;
+  google.protobuf.Timestamp next_due = 3;
+  string exec_id = 4;
+}
+
+message ScheduleSkipped {
+  string schedule_id = 1;
+  google.protobuf.Timestamp first_due = 2;
+  google.protobuf.Timestamp last_due = 3;
+  uint32 count = 4;
+  string reason = 5;
+  google.protobuf.Timestamp next_due = 6;
+}
+
+message ArtifactCopied {
+  string effect_id = 1;
+  string source_session_id = 2;
+  string source_artifact_id = 3;
+  string artifact_id = 4;
+}
+
+message ContentModerated {
+  string exec_id = 1;
+  uint64 exec_epoch = 2;
+  string stage = 3;
+  repeated string labels = 4;
+}
+
+message DecisionMade {
+  string exec_id = 1;
+  uint64 exec_epoch = 2;
+  string kind = 3;
+  string subject = 4;
+  repeated string options = 5;
+  string chosen = 6;
+  float confidence = 7;
+  string model = 8;
+  bool shadow = 9;
+}
+
+message SessionClosed {
+  string by = 1;
+  string reason = 2;
+}
+
+message Usage {
+  uint64 input_tokens = 1;
+  uint64 output_tokens = 2;
+  uint64 cached_input_tokens = 3;
+  uint64 reasoning_tokens = 4;
+}
+
+// ContentBlock 是领域中立的多模态内容块（移除旧 Card / CardAction / BackgroundResult）。
+message ContentBlock {
+  oneof kind {
+    Text text = 1;
+    Media media = 2;
+    UIContext ui_context = 3;
+    AttestedSegment attested = 4;
+  }
+}
+
+message Text {
+  string text = 1;
+}
+
+message Media {
+  string mime_type = 1;
+  string uri = 2;
+  bytes data = 3;
+  string name = 4;
+  uint64 size = 5;
+}
+
+message UIContext {
+  string screen = 1;
+  string ref = 2;
+  string selection = 3;
+  string content = 4;
+  string device = 5;
+}
+
+// ParticipantRole 领域中立地区分当前 EndUser 本人与外部第三方参与者（去除穿戴外设语义）。
+enum ParticipantRole {
+  PARTICIPANT_ROLE_UNSPECIFIED = 0;
+  PARTICIPANT_ROLE_END_USER = 1;
+  PARTICIPANT_ROLE_OTHER = 2;
+}
+
+// AttestedSegment 是由可信接入点签发的结构化外部证据片段（ADR-0052）。
+message AttestedSegment {
+  ParticipantRole role = 1;
+  string participant_key = 2;
+  string text = 3;
+  bool redacted = 4;
+  google.protobuf.Timestamp occurred_at = 5;
+  string time_zone = 6;
+  string source_ref = 7;
+  string external_party_ref = 8;
+}

@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/sdk/nodesdk"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
 // CallHandler 收到序列化的 CallEvent 与 StreamCancelled。取消后，宿主须停止并清空对应代次的排程。

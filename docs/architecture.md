@@ -155,7 +155,8 @@ L0 按意图强制执行提交屏障。
 
 ## 7. 演进与验证
 
-- 统一提交的消息契约见 [execution.proto](../proto/yanshi/v1/execution.proto)，持久事实见 [event.proto](../proto/yanshi/v1/event.proto)，接收方能力见 [adapter.proto](../proto/yanshi/v1/adapter.proto)。新增事件先升级所有读取者与归约器，再开放写入。旧执行固定版本或经显式检查点迁移。
+- 统一提交的消息契约见 [execution.proto](../proto/yanshi/v1/execution.proto) 与 [v2 execution.proto](../proto/yanshi/v2/execution.proto)，持久事实见 [event.proto](../proto/yanshi/v1/event.proto) 与 [v2 event.proto](../proto/yanshi/v2/event.proto)，接收方能力见 [adapter.proto](../proto/yanshi/v1/adapter.proto) 与 [v2 adapter.proto](../proto/yanshi/v2/adapter.proto)。新增事件先升级所有读取者与归约器，再开放写入。旧执行固定版本或经显式检查点迁移。
+- 独立纯 L0 内核二进制（`cmd/yanshi-kernel`、`internal/kernel`）与多模块轻量 SDK（`api/`、`sdk/go/`、`sdk/nodesdk/`、`sdk/mobile/`、`examples/`）的边界和门禁见 [ADR-0079](adr/0079-kernel-v2-decoupling-and-multi-module-delivery.md)。
 - 无法由平台中介的外部调用只承诺可证明的恢复范围。扩展入口 B 或 C 时，用相同的提交、接管、重复响应与效果证据场景验证，禁止为某一入口放宽约束。涉及撤回、迟到证据或来源绑定时核对 ADR-0074、0075、0077。
 - 旧模块退场及仓库拆分须按 [ADR-0072](adr/0072-kernel-only-repository.md) 核验影子回放、小流量、连续两窗无旧流量和旧模块清理证据。未达条件前保留兼容与回放能力。
 - 上线容量与时延由目标环境测量。优先验证热点会话并发提交、长历史恢复、撤回后的访问阻断、审批与重投、流式打断和跨进程取消。记录负载、对照、错误分布及重审条件。验证入口见 [开发约定](../AGENTS.md) 与 [形式化验证](formal-verification/README.md)。

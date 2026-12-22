@@ -10,9 +10,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
-	"yanshi/internal/agent/bridge"
+	"yanshi/internal/decider"
 	"yanshi/internal/delegation"
 	"yanshi/internal/effect"
 	"yanshi/internal/extloop"
@@ -183,8 +183,8 @@ type v2LoopKey struct {
 type v2LoopRegistry map[v2LoopKey]runtime.ExecutionLoop
 
 type v2LoopClient struct {
-	server extloop.Server
-	bridge bridge.Client
+	server  extloop.Server
+	decider decider.Client
 }
 
 func newV2LoopRegistry(reg *extloop.Registry, logger *slog.Logger) v2LoopRegistry {
@@ -195,17 +195,17 @@ func newV2LoopRegistry(reg *extloop.Registry, logger *slog.Logger) v2LoopRegistr
 		}
 		out[v2LoopKey{srv.BusinessLine, srv.Name}] = &v2LoopClient{
 			server: srv,
-			bridge: bridge.Client{
+			decider: decider.Client{
 				URL:     srv.URL,
 				Headers: maps.Clone(srv.Headers),
 				HTTP:    reg.HTTPClient(),
-				Profile: bridge.StandardProfile(bridge.TierL0Mediated),
-				Audit: func(ctx context.Context, a bridge.Audit) {
+				Profile: decider.StandardProfile(decider.TierL0Mediated),
+				Audit: func(ctx context.Context, a decider.Audit) {
 					if logger != nil {
 						logger.InfoContext(ctx, "external execution decision",
 							"business_line", srv.BusinessLine, "loop", srv.Name,
 							"session", a.SessionID, "execution", a.ExecID,
-							"guarantee_tier", a.GuaranteeTier, bridge.UnmanagedEffects, a.UnmanagedSideEffectsPossible)
+							"guarantee_tier", a.GuaranteeTier, decider.UnmanagedEffects, a.UnmanagedSideEffectsPossible)
 					}
 				},
 			},
@@ -220,7 +220,11 @@ func (r v2LoopRegistry) ExecutionLoop(businessLine, name string) (runtime.Execut
 }
 
 func (c *v2LoopClient) Decide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
-	return c.bridge.HandleDecide(ctx, req)
+	return c.decider.HandleDecide(ctx, req)
+}
+
+func (c *v2LoopClient) DecideStream(ctx context.Context, req *v1.DecideRequest, onDelta func(decider.DraftDelta)) (*v1.Proposal, error) {
+	return c.decider.HandleDecideStream(ctx, req, onDelta)
 }
 
 func (c *v2LoopClient) Timeout() time.Duration {

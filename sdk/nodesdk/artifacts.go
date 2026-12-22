@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"strings"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // Artifacts 是设备侧的工件客户端（ADR-0011）。

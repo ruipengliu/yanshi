@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	v2 "yanshi/gen/yanshi/v2"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 func TestFollowCountsCommittedAttempt(t *testing.T) {

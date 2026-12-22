@@ -6,7 +6,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // MemSnapshots 是 Snapshots 的进程内实现。存放序列化后的副本，与持久化实现一样不与调用方共享对象。

@@ -24,8 +24,9 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"yanshi/examples/l2/claims20step"
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/examples/l2/claims20step"
+	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 	adaptercore "yanshi/internal/adapter/core"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/bridge"
@@ -55,7 +56,6 @@ import (
 	"yanshi/internal/shard"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
-	"yanshi/sdk/go/orchestrator"
 )
 
 var plugpullSeed = flag.Int64("plugpull.seed", 207306, "20 步拔线矩阵的故障交错种子")

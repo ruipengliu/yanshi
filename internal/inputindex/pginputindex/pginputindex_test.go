@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/inputindex/pginputindex"
 	"yanshi/internal/pg"
 	"yanshi/internal/pg/pgtest"

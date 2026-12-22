@@ -13,7 +13,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/bridge"
 	"yanshi/internal/agent/stdloop"
@@ -29,7 +30,6 @@ import (
 	"yanshi/internal/runtime/decisionstep"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
-	"yanshi/sdk/go/orchestrator"
 )
 
 type l1TestTransport struct{ handler http.Handler }

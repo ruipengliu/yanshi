@@ -14,8 +14,9 @@ import (
 	"testing"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
-	v2 "yanshi/gen/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
@@ -32,7 +33,6 @@ import (
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue"
-	sdk "yanshi/sdk/go/outbox"
 )
 
 func readOutboxV2Until(t *testing.T, client *sdk.Client, handle, cursor string, want int) ([]*v2.OutboxEnvelope, string) {

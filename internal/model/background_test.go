@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // 同一条到期记录既可能来自未投递的调用，也可能来自已执行但回执丢失的调用。

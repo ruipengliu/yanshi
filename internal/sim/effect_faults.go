@@ -8,12 +8,12 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/effect"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/usage"
-	"yanshi/sdk/nodesdk"
 )
 
 func (s effectScenario) adapterID() string {

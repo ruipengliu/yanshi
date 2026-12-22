@@ -3,8 +3,8 @@ package outbox
 import (
 	"context"
 
-	v1 "yanshi/gen/yanshi/v1"
-	v2 "yanshi/gen/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 // PartitionKey 将单库恢复轮次与同句柄的多库恢复轮次隔离。

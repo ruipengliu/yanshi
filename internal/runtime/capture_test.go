@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	l1capture "yanshi/internal/agent/capture"
 	"yanshi/internal/model"
 	"yanshi/internal/session"

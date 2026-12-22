@@ -10,7 +10,7 @@ import (
 	"maps"
 	"slices"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // State 是 Session 在某个 seq 处的投影。

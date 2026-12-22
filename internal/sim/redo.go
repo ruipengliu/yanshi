@@ -6,14 +6,14 @@ import (
 	"fmt"
 	"strings"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/agent/card"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/faults"
 	"yanshi/internal/model"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
-	"yanshi/sdk/nodesdk"
 )
 
 const redoProbePrefix = "重答模拟问题 [redo-input:"

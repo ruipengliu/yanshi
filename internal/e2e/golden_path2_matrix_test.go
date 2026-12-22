@@ -12,7 +12,8 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
@@ -21,7 +22,6 @@ import (
 	"yanshi/internal/realtime"
 	"yanshi/internal/realtime/fake"
 	"yanshi/internal/service"
-	"yanshi/sdk/nodesdk"
 )
 
 func TestGoldenPath2(t *testing.T) {

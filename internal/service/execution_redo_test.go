@@ -8,10 +8,10 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 	"yanshi/internal/model"
 	"yanshi/internal/service"
-	"yanshi/sdk/go/orchestrator"
 )
 
 // 提案冲突和重新决策都向同一个执行返回仍然有效的事实。重答保留日志序号，

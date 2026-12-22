@@ -11,11 +11,11 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 	"yanshi/internal/agent/stdloop"
 	"yanshi/internal/model"
 	"yanshi/internal/runtime/decisionstep"
-	"yanshi/sdk/go/orchestrator"
 )
 
 const legacySnapshotVersion = "bridge.v1"

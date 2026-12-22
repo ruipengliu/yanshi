@@ -6,13 +6,14 @@ package speech
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/model"
 	"yanshi/internal/modelgw"
 	"yanshi/internal/service"
@@ -44,6 +45,39 @@ const MaxAudioBytes = 4 << 20
 
 type Selector interface {
 	SelectSpeech(events []*v1.Event, runID string) (eventID, text string)
+}
+
+// DefaultSelector 是领域中性的 L0 默认朗读选择器：选取同一执行中最后一条非空回复，不嵌入产品 Markdown 清洗规则。
+type DefaultSelector struct{}
+
+func (DefaultSelector) SelectSpeech(events []*v1.Event, runID string) (eventID, text string) {
+	for i := len(events) - 1; i >= 0; i-- {
+		m := events[i].GetAssistantMessage()
+		if m.GetRunId() == runID {
+			if t := strings.TrimSpace(model.Text(m.GetContent())); t != "" {
+				return events[i].GetId(), t
+			}
+		}
+	}
+	return "", ""
+}
+
+// DefaultDeliveredText 从 OutputDelivered 载荷提取领域中性朗读文本：优先 speech_text，其次 text。
+func DefaultDeliveredText(out *v1.OutputDelivered) string {
+	if out == nil || len(out.GetParamsJson()) == 0 {
+		return ""
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(out.GetParamsJson(), &fields) != nil {
+		return ""
+	}
+	for _, key := range []string{"speech_text", "text"} {
+		var text string
+		if json.Unmarshal(fields[key], &text) == nil && strings.TrimSpace(text) != "" {
+			return text
+		}
+	}
+	return ""
 }
 
 type Service struct {
@@ -78,8 +112,16 @@ func (s *Service) Transcribe(ctx context.Context, st *session.State, audio []byt
 // Speak 把 Run 的回复合成为 WAV。Run 不在投影中时返回 ErrNotFound，被替代或没有文字回复时返回 ErrConflict。
 // 音色是提供商的默认音色：AgentDef 的通话音色属于实时语音模型，语音合成不一定有。
 func (s *Service) Speak(ctx context.Context, st *session.State, runID string) ([]byte, error) {
-	if s == nil || s.Gateway == nil || s.Gateway.Speech == nil || s.Selector == nil {
+	if s == nil || s.Gateway == nil || s.Gateway.Speech == nil {
 		return nil, ErrNotConfigured
+	}
+	selector := s.Selector
+	if selector == nil {
+		selector = DefaultSelector{}
+	}
+	deliveredText := s.DeliveredText
+	if deliveredText == nil {
+		deliveredText = DefaultDeliveredText
 	}
 	if st.Run(runID) == nil {
 		return nil, fmt.Errorf("%w: run %s", service.ErrNotFound, runID)
@@ -93,8 +135,8 @@ func (s *Service) Speak(ctx context.Context, st *session.State, runID string) ([
 		var text string
 		if m := e.GetAssistantMessage(); m.GetRunId() == runID {
 			text = model.Text(m.GetContent())
-		} else if out := e.GetOutputDelivered(); out.GetRunId() == runID && s.DeliveredText != nil {
-			text = s.DeliveredText(out)
+		} else if out := e.GetOutputDelivered(); out.GetRunId() == runID {
+			text = deliveredText(out)
 		}
 		if strings.TrimSpace(text) == "" {
 			continue
@@ -104,7 +146,7 @@ func (s *Service) Speak(ctx context.Context, st *session.State, runID string) ([
 		}})
 		sources[e.GetId()] = struct{}{}
 	}
-	source, text := s.Selector.SelectSpeech(replies, runID)
+	source, text := selector.SelectSpeech(replies, runID)
 	if text == "" {
 		return nil, fmt.Errorf("%w: run %s has no reply to speak", service.ErrConflict, runID)
 	}

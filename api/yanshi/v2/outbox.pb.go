@@ -7,12 +7,12 @@
 package yanshiv2
 
 import (
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
 	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
-	v1 "yanshi/gen/yanshi/v1"
 )
 
 const (
@@ -338,6 +338,10 @@ type OutboxEnvelope struct {
 	DeletionRequestId string                 `protobuf:"bytes,12,opt,name=deletion_request_id,json=deletionRequestId,proto3" json:"deletion_request_id,omitempty"`
 	ProposalId        string                 `protobuf:"bytes,13,opt,name=proposal_id,json=proposalId,proto3" json:"proposal_id,omitempty"`
 	EffectId          string                 `protobuf:"bytes,14,opt,name=effect_id,json=effectId,proto3" json:"effect_id,omitempty"`
+	ExecId            string                 `protobuf:"bytes,15,opt,name=exec_id,json=execId,proto3" json:"exec_id,omitempty"`
+	TargetId          string                 `protobuf:"bytes,16,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"`
+	TargetVersion     string                 `protobuf:"bytes,17,opt,name=target_version,json=targetVersion,proto3" json:"target_version,omitempty"`
+	ConsentKind       string                 `protobuf:"bytes,18,opt,name=consent_kind,json=consentKind,proto3" json:"consent_kind,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -466,6 +470,34 @@ func (x *OutboxEnvelope) GetProposalId() string {
 func (x *OutboxEnvelope) GetEffectId() string {
 	if x != nil {
 		return x.EffectId
+	}
+	return ""
+}
+
+func (x *OutboxEnvelope) GetExecId() string {
+	if x != nil {
+		return x.ExecId
+	}
+	return ""
+}
+
+func (x *OutboxEnvelope) GetTargetId() string {
+	if x != nil {
+		return x.TargetId
+	}
+	return ""
+}
+
+func (x *OutboxEnvelope) GetTargetVersion() string {
+	if x != nil {
+		return x.TargetVersion
+	}
+	return ""
+}
+
+func (x *OutboxEnvelope) GetConsentKind() string {
+	if x != nil {
+		return x.ConsentKind
 	}
 	return ""
 }
@@ -771,7 +803,8 @@ type RecoverOutboxResponse struct {
 	More           bool   `protobuf:"varint,5,opt,name=more,proto3" json:"more,omitempty"`
 	OutOfPartition bool   `protobuf:"varint,6,opt,name=out_of_partition,json=outOfPartition,proto3" json:"out_of_partition,omitempty"`
 	// 首次补读时取得，后续页固定同一上界。
-	SnapshotSeq   uint64 `protobuf:"varint,7,opt,name=snapshot_seq,json=snapshotSeq,proto3" json:"snapshot_seq,omitempty"`
+	SnapshotSeq   uint64   `protobuf:"varint,7,opt,name=snapshot_seq,json=snapshotSeq,proto3" json:"snapshot_seq,omitempty"`
+	V2Facts       []*Event `protobuf:"bytes,8,rep,name=v2_facts,json=v2Facts,proto3" json:"v2_facts,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -855,11 +888,18 @@ func (x *RecoverOutboxResponse) GetSnapshotSeq() uint64 {
 	return 0
 }
 
+func (x *RecoverOutboxResponse) GetV2Facts() []*Event {
+	if x != nil {
+		return x.V2Facts
+	}
+	return nil
+}
+
 var File_yanshi_v2_outbox_proto protoreflect.FileDescriptor
 
 const file_yanshi_v2_outbox_proto_rawDesc = "" +
 	"\n" +
-	"\x16yanshi/v2/outbox.proto\x12\tyanshi.v2\x1a\x15yanshi/v1/event.proto\"\x8a\x01\n" +
+	"\x16yanshi/v2/outbox.proto\x12\tyanshi.v2\x1a\x15yanshi/v1/event.proto\x1a\x15yanshi/v2/event.proto\"\x8a\x01\n" +
 	"\x0fOutboxPartition\x12\x16\n" +
 	"\x06handle\x18\x01 \x01(\tR\x06handle\x128\n" +
 	"\x06status\x18\x02 \x01(\x0e2 .yanshi.v2.OutboxPartitionStatusR\x06status\x12%\n" +
@@ -878,7 +918,7 @@ const file_yanshi_v2_outbox_proto_rawDesc = "" +
 	"\x05kinds\x18\x02 \x03(\tR\x05kinds\x12\x16\n" +
 	"\x06handle\x18\x03 \x01(\tR\x06handle\x12\x14\n" +
 	"\x05token\x18\x04 \x01(\tR\x05token\x12\x14\n" +
-	"\x05limit\x18\x05 \x01(\rR\x05limit\"\xa7\x03\n" +
+	"\x05limit\x18\x05 \x01(\rR\x05limit\"\xa7\x04\n" +
 	"\x0eOutboxEnvelope\x12\x1f\n" +
 	"\venvelope_id\x18\x01 \x01(\tR\n" +
 	"envelopeId\x12#\n" +
@@ -897,7 +937,11 @@ const file_yanshi_v2_outbox_proto_rawDesc = "" +
 	"\x13deletion_request_id\x18\f \x01(\tR\x11deletionRequestId\x12\x1f\n" +
 	"\vproposal_id\x18\r \x01(\tR\n" +
 	"proposalId\x12\x1b\n" +
-	"\teffect_id\x18\x0e \x01(\tR\beffectId\"f\n" +
+	"\teffect_id\x18\x0e \x01(\tR\beffectId\x12\x17\n" +
+	"\aexec_id\x18\x0f \x01(\tR\x06execId\x12\x1b\n" +
+	"\ttarget_id\x18\x10 \x01(\tR\btargetId\x12%\n" +
+	"\x0etarget_version\x18\x11 \x01(\tR\rtargetVersion\x12!\n" +
+	"\fconsent_kind\x18\x12 \x01(\tR\vconsentKind\"f\n" +
 	"\x12ReadOutboxResponse\x121\n" +
 	"\x06events\x18\x01 \x03(\v2\x19.yanshi.v2.OutboxEnvelopeR\x06events\x12\x1d\n" +
 	"\n" +
@@ -918,7 +962,7 @@ const file_yanshi_v2_outbox_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
 	"\tafter_seq\x18\x02 \x01(\x04R\bafterSeq\x12!\n" +
-	"\fsnapshot_seq\x18\x03 \x01(\x04R\vsnapshotSeq\"\x85\x02\n" +
+	"\fsnapshot_seq\x18\x03 \x01(\x04R\vsnapshotSeq\"\xb2\x02\n" +
 	"\x15RecoverOutboxResponse\x12\x1f\n" +
 	"\vsession_ids\x18\x01 \x03(\tR\n" +
 	"sessionIds\x12!\n" +
@@ -928,11 +972,12 @@ const file_yanshi_v2_outbox_proto_rawDesc = "" +
 	"throughSeq\x12\x12\n" +
 	"\x04more\x18\x05 \x01(\bR\x04more\x12(\n" +
 	"\x10out_of_partition\x18\x06 \x01(\bR\x0eoutOfPartition\x12!\n" +
-	"\fsnapshot_seq\x18\a \x01(\x04R\vsnapshotSeq*\x8c\x01\n" +
+	"\fsnapshot_seq\x18\a \x01(\x04R\vsnapshotSeq\x12+\n" +
+	"\bv2_facts\x18\b \x03(\v2\x10.yanshi.v2.EventR\av2Facts*\x8c\x01\n" +
 	"\x15OutboxPartitionStatus\x12'\n" +
 	"#OUTBOX_PARTITION_STATUS_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dOUTBOX_PARTITION_STATUS_READY\x10\x01\x12'\n" +
-	"#OUTBOX_PARTITION_STATUS_UNAVAILABLE\x10\x02B\x1fZ\x1dyanshi/gen/yanshi/v2;yanshiv2b\x06proto3"
+	"#OUTBOX_PARTITION_STATUS_UNAVAILABLE\x10\x02B5Z3github.com/ruipengliu/yanshi/api/yanshi/v2;yanshiv2b\x06proto3"
 
 var (
 	file_yanshi_v2_outbox_proto_rawDescOnce sync.Once
@@ -961,6 +1006,7 @@ var file_yanshi_v2_outbox_proto_goTypes = []any{
 	(*RecoverOutboxSession)(nil),   // 9: yanshi.v2.RecoverOutboxSession
 	(*RecoverOutboxResponse)(nil),  // 10: yanshi.v2.RecoverOutboxResponse
 	(*v1.Event)(nil),               // 11: yanshi.v1.Event
+	(*Event)(nil),                  // 12: yanshi.v2.Event
 }
 var file_yanshi_v2_outbox_proto_depIdxs = []int32{
 	0,  // 0: yanshi.v2.OutboxPartition.status:type_name -> yanshi.v2.OutboxPartitionStatus
@@ -969,11 +1015,12 @@ var file_yanshi_v2_outbox_proto_depIdxs = []int32{
 	8,  // 3: yanshi.v2.RecoverOutboxRequest.account:type_name -> yanshi.v2.RecoverOutboxAccount
 	9,  // 4: yanshi.v2.RecoverOutboxRequest.session:type_name -> yanshi.v2.RecoverOutboxSession
 	11, // 5: yanshi.v2.RecoverOutboxResponse.facts:type_name -> yanshi.v1.Event
-	6,  // [6:6] is the sub-list for method output_type
-	6,  // [6:6] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	12, // 6: yanshi.v2.RecoverOutboxResponse.v2_facts:type_name -> yanshi.v2.Event
+	7,  // [7:7] is the sub-list for method output_type
+	7,  // [7:7] is the sub-list for method input_type
+	7,  // [7:7] is the sub-list for extension type_name
+	7,  // [7:7] is the sub-list for extension extendee
+	0,  // [0:7] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v2_outbox_proto_init() }
@@ -981,6 +1028,7 @@ func file_yanshi_v2_outbox_proto_init() {
 	if File_yanshi_v2_outbox_proto != nil {
 		return
 	}
+	file_yanshi_v2_event_proto_init()
 	file_yanshi_v2_outbox_proto_msgTypes[6].OneofWrappers = []any{
 		(*RecoverOutboxRequest_Account)(nil),
 		(*RecoverOutboxRequest_Session)(nil),

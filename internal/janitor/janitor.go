@@ -13,7 +13,8 @@ import (
 	"slices"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/clock"
@@ -28,7 +29,6 @@ import (
 	"yanshi/internal/session"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
-	"yanshi/sdk/nodesdk"
 )
 
 type Janitor struct {

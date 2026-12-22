@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func TestPlugPull20StepWorkflowRestore(t *testing.T) {
@@ -88,8 +88,11 @@ func TestPlugPull20StepImports(t *testing.T) {
 		for _, spec := range tree.Imports {
 			path := strings.Trim(spec.Path.Value, "`\"")
 			domain, _, _ := strings.Cut(path, "/")
-			if strings.Contains(domain, ".") && !strings.HasPrefix(path, "google.golang.org/protobuf/") ||
-				domain == "yanshi" && path != "yanshi/gen/yanshi/v1" && path != "yanshi/sdk/go/orchestrator" {
+			if strings.Contains(domain, ".") &&
+				!strings.HasPrefix(path, "google.golang.org/protobuf/") &&
+				!strings.HasPrefix(path, "github.com/ruipengliu/yanshi/api/") &&
+				!strings.HasPrefix(path, "github.com/ruipengliu/yanshi/sdk/go/") ||
+				domain == "yanshi" && path != "github.com/ruipengliu/yanshi/sdk/go/orchestrator" {
 				t.Errorf("%s 引用了不允许的包 %s", name, path)
 			}
 		}

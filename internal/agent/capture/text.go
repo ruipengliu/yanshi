@@ -6,7 +6,7 @@ import (
 	"time"
 	_ "time/tzdata" // 主机缺少时区库时使用内嵌时区数据。
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // CaptureText 把一段旁听转写呈现为给模型看的一行（ADR-0052）：前缀注明当地时刻与说话人，佩戴者是用户本人。

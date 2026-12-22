@@ -11,9 +11,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/sandbox"
-	"yanshi/sdk/nodesdk"
 )
 
 // Ledger 由控制器按 Session 绑定给 SDK；SDK 账本不带 context，这里使用后台 context 并设超时。

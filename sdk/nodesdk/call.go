@@ -9,7 +9,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // CallHandler 的回调在接收 goroutine 中串行调用。播放器应尽快把控制信号交给消费和排程音频的线程。

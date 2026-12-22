@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // BackgroundCall 是未了结的后台设备调用或委托（ADR-0035、0058）。

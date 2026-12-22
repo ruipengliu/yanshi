@@ -7,7 +7,7 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-affected check-no-sim check-docs check-observability check-local gen lint lint-go test test-race test-sim sim sim-quick verify looptest-adapters smoke-entrypoints eval eval-kernel eval-smoke eval-ab eval-loop build build-yanshi build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
+.PHONY: check check-affected check-no-sim check-docs check-modules check-observability check-local gen lint lint-go test test-race test-sim sim sim-quick verify looptest-adapters smoke-entrypoints eval eval-kernel eval-smoke eval-ab eval-loop build build-yanshi build-yanshi-kernel build-yanshi-eval tools deps-up deps-down sandbox-image web web-deps mobile
 
 # 默认目标保留主线的完整检查。分支开发与合入按 AGENTS.md 选择下列目标。
 check: lint test
@@ -51,9 +51,28 @@ gen: web-deps
 	go run ./scripts/loopwire
 
 lint-go: check-docs
-	test -z "$$(gofmt -l internal cmd sdk scripts)" || (gofmt -l internal cmd sdk scripts; exit 1)
+	test -z "$$(gofmt -l api internal cmd sdk scripts examples)" || (gofmt -l api internal cmd sdk scripts examples; exit 1)
 	go vet ./...
+	@for mod in api sdk/go sdk/nodesdk sdk/mobile examples; do \
+		(cd $$mod && GOWORK=off go vet ./...) || exit 1; \
+	done
 	go run ./scripts/archlint
+
+# 校验各公开子模块在 GOWORK=off 下可独立构建测试、无服务端重依赖泄漏，且 cmd/yanshi-kernel 不含业务/L1/适配器/控制台/向量记忆依赖。
+check-modules:
+	@for mod in api sdk/go sdk/nodesdk sdk/mobile examples; do \
+		echo "=== check-modules: $$mod ==="; \
+		(cd $$mod && GOWORK=off go test -race ./...) || exit 1; \
+	done
+	@for mod in api sdk/go examples; do \
+		if (cd $$mod && GOWORK=off go list -m all | grep -E 'pgx|minio|prometheus|golang-jwt|x/mobile'); then \
+			echo "ERROR: $$mod leaked heavy server/mobile dependency" >&2; exit 1; \
+		fi; \
+	done
+	@if go list -deps ./cmd/yanshi-kernel | grep -E 'yanshi/internal/(agent/|adapter/|webui|app|memory/pgmemory)|yanshi/examples/'; then \
+		echo "ERROR: cmd/yanshi-kernel imported forbidden business/L1/adapter/webui package" >&2; exit 1; \
+	fi
+	@echo "check-modules: all sub-modules and cmd/yanshi-kernel are clean"
 
 lint: lint-go web-deps
 	PATH=$(GOBIN):$$PATH buf lint
@@ -109,7 +128,7 @@ build/swift-protobuf/Package.swift:
 	tar xzf build/swift-protobuf.tar.gz -C build && mv build/swift-protobuf-$(SWIFT_PROTOBUF) build/swift-protobuf
 
 mobile: build/swift-protobuf/Package.swift
-	go build -o bin/ golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
+	cd sdk/mobile && go build -o ../../bin/ golang.org/x/mobile/cmd/gomobile golang.org/x/mobile/cmd/gobind
 	PATH=$(CURDIR)/bin:$$PATH gomobile bind -target=ios,iossimulator,macos -o build/mobile/Yanshi.xcframework ./sdk/mobile
 	rm -rf build/mobile/java && PATH=$(CURDIR)/bin:$$PATH gobind -lang=java -outdir build/mobile/java ./sdk/mobile
 	mkdir -p build/mobile/java/stub/android/content
@@ -205,10 +224,13 @@ LOOP_FRAMEWORK ?= pydantic
 eval-loop: build-yanshi-eval
 	bash sdk/python/scripts/eval-loop.sh $(LOOP_FRAMEWORK) $(EVAL_LOOP_FLAGS)
 
-build: build-yanshi
+build: build-yanshi build-yanshi-kernel
 
 build-yanshi:
 	go build -o bin/yanshi ./cmd/yanshi
+
+build-yanshi-kernel:
+	go build -o bin/yanshi-kernel ./cmd/yanshi-kernel
 
 build-yanshi-eval:
 	go build -o bin/yanshi-eval ./cmd/yanshi-eval

@@ -23,9 +23,9 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/auth"
-	"yanshi/sdk/nodesdk"
 )
 
 // benchCmd 先准备 Session 与订阅；开放式按固定计划提交，测量中不等上一条完成。

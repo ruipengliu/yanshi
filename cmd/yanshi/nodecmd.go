@@ -18,8 +18,8 @@ import (
 
 	"yanshi/internal/commandconfig"
 
-	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/sdk/nodesdk"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
 // nodeCmd 模拟电脑上的 HostApp：把 root 目录下的文件能力作为 Node 接入。

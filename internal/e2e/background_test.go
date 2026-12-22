@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"yanshi/sdk/nodesdk"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
 // backgroundView 是 GET /v1/sessions/{id} 中未了结的后台调用（ADR-0035）。

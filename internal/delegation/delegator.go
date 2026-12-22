@@ -2,13 +2,14 @@ package delegation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/artifact"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/model"
@@ -465,8 +466,14 @@ func (d *Delegator) lastMessage(ctx context.Context, child *session.State, runID
 	text := ""
 	var media []*v1.Media
 	err := session.ScanLog(ctx, d.Service.Store.Log, child.SessionID, func(e *v1.Event) bool {
-		if out := e.GetOutputDelivered(); out.GetRunId() == runID && d.DeliveredText != nil {
-			if t := d.DeliveredText(out); t != "" {
+		if out := e.GetOutputDelivered(); out.GetRunId() == runID {
+			var t string
+			if d.DeliveredText != nil {
+				t = d.DeliveredText(out)
+			} else {
+				t = defaultOutputDeliveredText(out)
+			}
+			if t != "" {
 				text, media = t, nil
 			}
 		}
@@ -489,6 +496,23 @@ func (d *Delegator) lastMessage(ctx context.Context, child *session.State, runID
 		text = "(no reply)"
 	}
 	return text, media, err
+}
+
+func defaultOutputDeliveredText(out *v1.OutputDelivered) string {
+	if out == nil || len(out.GetParamsJson()) == 0 {
+		return ""
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(out.GetParamsJson(), &fields) != nil {
+		return ""
+	}
+	for _, key := range []string{"text", "speech_text"} {
+		var s string
+		if json.Unmarshal(fields[key], &s) == nil && strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 // handBack 组装写回父调用的结果（子 → 父，ADR-0055）：子 Run 最后一条回复的媒体附件与文字中引用的、属于子 Session

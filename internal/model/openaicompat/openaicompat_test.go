@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/agent/card"
 	"yanshi/internal/model"
 )

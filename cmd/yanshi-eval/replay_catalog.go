@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/agent/askuser"
 	"yanshi/internal/agentview"
 	"yanshi/internal/capability"

@@ -7,7 +7,8 @@ import (
 	"testing"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
@@ -20,7 +21,6 @@ import (
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue"
-	"yanshi/sdk/nodesdk"
 )
 
 // bgWorld 是后台调用测试的世界（ADR-0035）：内存存储、虚拟时钟、脚本化模型，一台登记过 read_file 的设备。

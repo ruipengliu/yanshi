@@ -7,6 +7,8 @@ import (
 	"os"
 	"time"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	adaptera2a "yanshi/internal/adapter/a2a"
 	"yanshi/internal/app"
 	"yanshi/internal/auth"
 	"yanshi/internal/capability"
@@ -124,7 +126,8 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		return nil, err
 	}
 	opts := app.Options{
-		EntryARollout: cfg.entryARollout, UnifiedText: cfg.textRollout, UnifiedRead: cfg.readRollout,
+		ApprovalFields: map[string]func(*v1.EffectIntent) ([]string, error){adaptera2a.AdapterID: adaptera2a.ApprovalParams},
+		EntryARollout:  cfg.entryARollout, UnifiedText: cfg.textRollout, UnifiedRead: cfg.readRollout,
 		Clock: clk, Agents: agents, Model: gw, NodeAuth: nodeAuth,
 		MCP:              mcpSource,
 		DefinitionAccess: definitionAccess,

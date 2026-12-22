@@ -95,6 +95,15 @@ func TestForbiddenImports(t *testing.T) {
 	for _, dir := range []string{"app", "e2e", "sim", "eval", "deploytest"} {
 		cases = append(cases, importCase{"internal/" + dir + "/roles/compose.go", []string{"examples/l2/golden_paths"}, "生产包不得导入 L2 示例"})
 	}
+	cases = append(cases,
+		importCase{"internal/app/core_effects.go", []string{"internal/adapter/a2a"}, "装配核心不得静态导入具体能力适配器"},
+		importCase{"api/jcs/jcs.go", []string{"internal/clock"}, "公开契约模块 api 不得导入仓库内其他包"},
+		importCase{"sdk/go/orchestrator/workflow.go", []string{"internal/jcs"}, "公开 SDK 不得导入 internal 包"},
+		importCase{"sdk/nodesdk/client.go", []string{"internal/effect"}, "公开 SDK 不得导入 internal 包"},
+		importCase{"examples/deciders/demo/main.go", []string{"internal/service", "cmd/yanshi"}, "示例模块 examples 只能导入公开 api 与 sdk，不得导入内核内部包"},
+		importCase{"internal/kernel/kernel.go", []string{"internal/agent/stdloop", "internal/adapter/a2a", "internal/app", "internal/webui", "internal/memory/pgmemory"}, "纯 L0 内核（internal/kernel、cmd/yanshi-kernel）不得导入业务/L1/适配器/控制台/向量记忆或示例包"},
+		importCase{"cmd/yanshi-kernel/main.go", []string{"internal/agent/agentdef", "internal/webui", "internal/app"}, "纯 L0 内核（internal/kernel、cmd/yanshi-kernel）不得导入业务/L1/适配器/控制台/向量记忆或示例包"},
+	)
 	for _, tc := range cases {
 		t.Run(tc.file, func(t *testing.T) {
 			root := t.TempDir()
@@ -126,17 +135,18 @@ func TestAllowedImports(t *testing.T) {
 		},
 		"internal/agent/oneshot/service.go": {fixtureModule + "/internal/model/operation", fixtureModule + "/internal/oneshotapi"},
 		"internal/agent/loop.go":            {fixtureModule + "/internal/model", fixtureModule + "/internal/pgtest"},
-		"sdk/go/orchestrator/loop.go":       {fixtureModule + "/gen/yanshi/v1"},
+		"sdk/go/orchestrator/loop.go":       {fixtureModule + "/gen/yanshi/v1", fixtureModule + "/api/jcs"},
 		"internal/adapter/device/bridge.go": {fixtureModule + "/internal/clock", fixtureModule + "/internal/effect"},
-		"sdk/nodesdk/proof.go":              {fixtureModule + "/internal/effect/proof"},
-		"sdk/mobile/proof.go":               {fixtureModule + "/internal/effect"},
-		"cmd/yanshi/serve.go":               {fixtureModule + "/internal/app", fixtureModule + "/internal/agent"},
+		"sdk/nodesdk/proof.go":              {fixtureModule + "/gen/yanshi/v1"},
+		"sdk/mobile/proof.go":               {fixtureModule + "/sdk/nodesdk"},
+		"cmd/yanshi/serve.go":               {fixtureModule + "/internal/app", fixtureModule + "/internal/agent", fixtureModule + "/internal/adapter/a2a"},
 		"cmd/yanshi-tool/main.go":           {fixtureModule + "/examples/l2/golden_paths"},
 		"examples/l2/golden_paths/main.go":  {fixtureModule + "/sdk/go/orchestrator"},
+		"internal/app/roles/compose.go":     {fixtureModule + "/internal/agent"},
 	} {
 		writeImportFixture(t, root, path, imports...)
 	}
-	for _, dir := range []string{"app", "e2e", "sim", "eval", "deploytest"} {
+	for _, dir := range []string{"e2e", "sim", "eval", "deploytest"} {
 		writeImportFixture(t, root, "internal/"+dir+"/roles/compose.go", fixtureModule+"/internal/agent", fixtureModule+"/internal/adapter")
 	}
 	checkFixture(t, root, nil)

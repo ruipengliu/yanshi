@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/httpapi"
@@ -20,7 +21,6 @@ import (
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/shard"
-	sdk "yanshi/sdk/go/outbox"
 )
 
 func TestOutboxV2TopologyAndV1Compatibility(t *testing.T) {

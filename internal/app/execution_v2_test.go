@@ -18,7 +18,8 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/bridge"
 	"yanshi/internal/app"
@@ -43,7 +44,6 @@ import (
 	"yanshi/internal/session"
 	"yanshi/internal/summary"
 	"yanshi/internal/workqueue"
-	"yanshi/sdk/go/orchestrator"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

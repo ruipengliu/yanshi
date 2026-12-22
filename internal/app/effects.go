@@ -11,8 +11,8 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"sync"
-	v1 "yanshi/gen/yanshi/v1"
 	"yanshi/internal/auth"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
@@ -231,8 +231,12 @@ func (c *Core) resolveCapabilityEffect(ctx context.Context, st *session.State, i
 		exit = policy.ExitMemoryScheduleWrite
 	}
 	adapterID := effect.CapabilityAdapterID
-	if tool.NodeID != "" && !capname.IsSandboxNode(tool.NodeID) {
-		adapterID = effect.NodeAdapterID
+	if tool.NodeID != "" {
+		if capname.IsSandboxNode(tool.NodeID) {
+			adapterID = effect.SandboxAdapterID
+		} else {
+			adapterID = effect.NodeAdapterID
+		}
 	}
 	fields, err := catalogApprovalFields(tool.Spec, intent.ParamsJson)
 	if err != nil {
@@ -429,6 +433,8 @@ func (c *Core) dispatchReadyEffect(ctx context.Context, st *session.State, row e
 		return true, c.dispatchChildExecutionEffect(ctx, st, row, runID)
 	case effect.NodeAdapterID:
 		return true, c.dispatchNodeCapabilityEffect(ctx, st, row, runID)
+	case effect.SandboxAdapterID:
+		return true, c.dispatchSandboxCapabilityEffect(ctx, st, row, runID)
 	case effect.CapabilityAdapterID:
 		return true, c.dispatchCatalogCapabilityEffect(ctx, st, row, runID)
 	default:
@@ -543,6 +549,46 @@ func (c *Core) dispatchNodeCapabilityEffect(ctx context.Context, st *session.Sta
 				Deadline:      timestamppb.New(sent.ReconcileUntil),
 			}
 			if err := c.Hub.Dispatch(callCtx, st.Created.GetEndUser(), sent.Recipient, inv); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		},
+	}, service.ApprovalProofFromEffect(row))
+}
+
+func (c *Core) dispatchSandboxCapabilityEffect(ctx context.Context, st *session.State, row effect.Effect, runID string) error {
+	cmd, err := service.ApprovalInputFromEffect(st, row)
+	if err != nil {
+		return err
+	}
+	tool, ok, err := c.findCatalogTool(ctx, st, row.CapabilityID, row.CapabilityVersion, row.Recipient)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return fmt.Errorf("%w: capability_unavailable %q", service.ErrInvalid, row.CapabilityID)
+	}
+	capName := row.CapabilityID
+	if tool.Capability != "" {
+		capName = tool.Capability
+	}
+	return c.Service.DispatchEffect(ctx, st.SessionID, row.EffectID, service.EffectDispatchAdapter{
+		ID:                 effect.SandboxAdapterID,
+		InitialReconcileAt: row.ReconcileUntil,
+		Command:            cmd,
+		Dispatch: func(callCtx context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+			if c.Dispatch == nil {
+				return nil, service.ErrExecutionConfiguration
+			}
+			inv := &v1.Invoke{
+				SessionId:     st.SessionID,
+				RunId:         runID,
+				CallId:        service.NodeEffectCallID(st.SessionID, sent.EffectID),
+				Capability:    capName,
+				ArgumentsJson: row.ParamsJSON,
+				Deadline:      timestamppb.New(sent.ReconcileUntil),
+			}
+			if err := c.Dispatch.Dispatch(callCtx, st.Created.GetEndUser(), sent.Recipient, inv, st.WorkClass()); err != nil {
 				return nil, err
 			}
 			return nil, nil

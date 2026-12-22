@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"yanshi/sdk/nodesdk"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
 // Ledger 用真实 Session 隔离外部 call_id；槽位与 call_id 的外形都不能代替归属键。

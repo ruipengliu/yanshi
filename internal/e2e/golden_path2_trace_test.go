@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // 只保存规约动作和断言。真实的流标识和 PCM 留在夹具内。

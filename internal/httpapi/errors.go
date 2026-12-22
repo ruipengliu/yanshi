@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"yanshi/internal/artifact"
+	"yanshi/internal/grant"
 	"yanshi/internal/memory"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
@@ -18,6 +19,7 @@ import (
 	"yanshi/internal/service"
 	"yanshi/internal/shard"
 	"yanshi/internal/speech"
+	"yanshi/internal/target"
 	"yanshi/internal/usage"
 )
 
@@ -87,9 +89,9 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, service.ErrNotFound), errors.Is(err, oneshotapi.ErrNotFound), errors.Is(err, shard.ErrInvalidID):
 		// 无法解析的 ID 不可能指向任何对象，按不存在处理。
 		status, body.Code = http.StatusNotFound, codeNotFound
-	case errors.Is(err, errForbidden), errors.Is(err, policy.ErrDenied):
+	case errors.Is(err, errForbidden), errors.Is(err, policy.ErrDenied), errors.Is(err, grant.ErrDenied):
 		status, body.Code = http.StatusForbidden, codeForbidden
-	case errors.Is(err, service.ErrInvalid), errors.Is(err, oneshotapi.ErrInvalid), errors.Is(err, artifact.ErrReservedType):
+	case errors.Is(err, service.ErrInvalid), errors.Is(err, oneshotapi.ErrInvalid), errors.Is(err, artifact.ErrReservedType), errors.Is(err, grant.ErrInvalid), errors.Is(err, target.ErrInvalid):
 		status, body.Code = http.StatusBadRequest, codeInvalidArgument
 	case errors.Is(err, service.ErrSourceErased):
 		status, body.Code = http.StatusGone, codeSourceErased
@@ -102,7 +104,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		w.Header().Set("Retry-After", "1")
 	case errors.Is(err, service.ErrInputIndexNotReady):
 		status, body.Code = http.StatusServiceUnavailable, codeInputIndexNotReady
-	case errors.Is(err, artifact.ErrNotFound):
+	case errors.Is(err, artifact.ErrNotFound), errors.Is(err, grant.ErrNotFound), errors.Is(err, target.ErrNotFound):
 		status, body.Code = http.StatusNotFound, codeNotFound
 	case errors.Is(err, memory.ErrNotFound):
 		status, body.Code = http.StatusNotFound, codeNotFound

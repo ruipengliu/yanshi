@@ -13,7 +13,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v2 "yanshi/gen/yanshi/v2"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"yanshi/internal/feed"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/outbox"

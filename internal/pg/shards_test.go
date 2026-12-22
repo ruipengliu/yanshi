@@ -86,3 +86,34 @@ func TestEveryTableHasShardKey(t *testing.T) {
 		}
 	}
 }
+
+func TestKernelMigrationsExcludeVectorAndMemory(t *testing.T) {
+	kfs := KernelMigrationsFS()
+	files, err := fs.Glob(kfs, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) == 0 {
+		t.Fatal("KernelMigrationsFS returned no migrations")
+	}
+	var hasDataGrants bool
+	for _, f := range files {
+		b, err := fs.ReadFile(kfs, f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		lower := strings.ToLower(string(b))
+		if strings.Contains(lower, "create extension") && strings.Contains(lower, "vector") {
+			t.Errorf("kernel migration %s must not require pgvector extension", f)
+		}
+		if strings.Contains(lower, "create table memories") {
+			t.Errorf("kernel migration %s must not create legacy memories table", f)
+		}
+		if strings.Contains(lower, "create table data_grants") {
+			hasDataGrants = true
+		}
+	}
+	if !hasDataGrants {
+		t.Fatal("kernel migrations must include data_grants table")
+	}
+}

@@ -788,7 +788,7 @@ const file_yanshi_v1_loop_proto_rawDesc = "" +
 	"\x04line\"=\n" +
 	"\tLoopDelta\x12\x12\n" +
 	"\x04text\x18\x01 \x01(\tR\x04text\x12\x1c\n" +
-	"\treasoning\x18\x02 \x01(\tR\treasoningB\x1fZ\x1dyanshi/gen/yanshi/v1;yanshiv1b\x06proto3"
+	"\treasoning\x18\x02 \x01(\tR\treasoningB5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
 
 var (
 	file_yanshi_v1_loop_proto_rawDescOnce sync.Once

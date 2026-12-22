@@ -4,7 +4,7 @@ package agentview
 import (
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // Definition 是已校验的固定版本。查询返回独立副本，供现行 Worker 和能力入口读取。

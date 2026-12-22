@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/adapter/a2a"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
@@ -35,6 +35,7 @@ func TestApprovalA2AProjection(t *testing.T) {
 	sid, err := gen.Session("user")
 	executionMust(t, err)
 	seedExecution(t, ctx, core.Store, sid)
+	core.Service.ApprovalFields = map[string]func(*v1.EffectIntent) ([]string, error){a2a.AdapterID: a2a.ApprovalParams}
 	resolve := core.Service.ResolveEffect
 	core.Service.ResolveEffect = func(ctx context.Context, st *session.State, i *v1.EffectIntent) (service.EffectPolicy, error) {
 		rules, err := resolve(ctx, st, i)

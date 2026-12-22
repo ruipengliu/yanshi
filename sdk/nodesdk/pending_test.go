@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // fakeGateway 记录客户端发出的消息，并把网关的消息交给客户端（不经网络）。

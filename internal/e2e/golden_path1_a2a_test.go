@@ -13,7 +13,7 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/adapter/a2a"
 	"yanshi/internal/adapter/core"
 	"yanshi/internal/app"
@@ -249,6 +249,9 @@ func newA2AFixture(t *testing.T, g *goldenPath, mode a2aMode, drop, hold bool, s
 	goldenMust(t, g.stores.Consents.Put(g.ctx, goldenLine, goldenUser, consent.Health, g.clk.Now()))
 	specs, err := h.remote.Specs(g.ctx)
 	goldenMust(t, err)
+	g.svc.ApprovalFields = map[string]func(*v1.EffectIntent) ([]string, error){
+		a2a.AdapterID: a2a.ApprovalParams,
+	}
 	g.svc.ResolveEffect = func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
 		// 即使登记错误地声称免审，出口也必须独立同意。
 		return service.EffectPolicy{AdapterID: a2a.AdapterID, Capability: specs[0], AllowWithoutApproval: true,

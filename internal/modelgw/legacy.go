@@ -3,7 +3,7 @@ package modelgw
 import (
 	"errors"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 var ErrLoopAgent = errors.New("the agent does not belong to this loop")

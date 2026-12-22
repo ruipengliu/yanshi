@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"unicode/utf8"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // ErrContextOverflow 表示请求超出了模型的上下文窗口。Provider 应把供应商的对应错误包装为它，

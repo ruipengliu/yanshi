@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/sdk/nodesdk"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
 func Run(t *testing.T, newLedger func(t *testing.T) nodesdk.Ledger) {

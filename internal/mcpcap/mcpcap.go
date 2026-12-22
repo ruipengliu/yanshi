@@ -24,14 +24,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"gopkg.in/yaml.v3"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/artifact"
 	"yanshi/internal/capability"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/configenv"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/model"
-	"yanshi/sdk/nodesdk"
 )
 
 // Server 是一个远程 MCP Server 的登记（mcp/*.yaml）。

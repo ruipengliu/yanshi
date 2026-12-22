@@ -8,9 +8,9 @@ import (
 	"os"
 	"time"
 
-	"yanshi/internal/agent/bridge"
 	"yanshi/internal/app"
 	"yanshi/internal/channel"
+	"yanshi/internal/decider"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/httpapi"
 	"yanshi/internal/live"
@@ -65,7 +65,7 @@ func (setup *runtimeSetup) gatewayServer(cfg *serveConfig, core *app.Core, ready
 		Outbox: b.Outbox, OutboxTokens: setup.outboxTokens, Oneshots: core.Oneshots,
 		Live: opts.Live, Nodes: b.Dir, Artifacts: core.Artifacts, Memory: core.Memory,
 		Usage: b.Usage, Feeds: feeds, Faults: opts.Injector, Speech: core.Speech, Logger: opts.Logger,
-		ExecutionNegotiation: bridge.StandardProfile(bridge.TierL0Mediated).HTTPHandler(),
+		ExecutionNegotiation: decider.StandardProfile(decider.TierL0Mediated).HTTPHandler(),
 		ExecutionOptions:     core.ExecutionOptions}
 	if core.LoopModels != nil {
 		api.LoopModels = core.LoopModels

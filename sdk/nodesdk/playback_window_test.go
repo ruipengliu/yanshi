@@ -3,7 +3,7 @@ package nodesdk
 import (
 	"testing"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 func windowAudio(seq uint64, samples int) *v1.CallOutputAudio {

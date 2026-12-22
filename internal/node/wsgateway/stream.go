@@ -3,7 +3,7 @@ package wsgateway
 import (
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 const streamVersion = 1

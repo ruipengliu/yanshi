@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	sdk "yanshi/sdk/go/outbox"
+	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
 )
 
 // abaTrace 只投影暂停订阅者与规约中的两条代表性 Session；其余信封与故障在 PG 测试中直接断言。

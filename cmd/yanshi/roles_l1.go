@@ -12,7 +12,8 @@ import (
 	"strings"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/bridge"
 	"yanshi/internal/agent/stdloop"
@@ -23,7 +24,6 @@ import (
 	"yanshi/internal/model/echo"
 	"yanshi/internal/model/openaicompat"
 	"yanshi/internal/runtime/decisionstep"
-	"yanshi/sdk/go/orchestrator"
 )
 
 const builtinL1Workflow = "yanshi/l1/v1"

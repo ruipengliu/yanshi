@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/agent/askuser"
 	"yanshi/internal/call/callapi"
 	"yanshi/internal/model"

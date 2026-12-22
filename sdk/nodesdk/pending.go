@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // 等待用户的提问与审批，含进行中的委托里的（ADR-0031、docs/guides/sdk.md）。

@@ -13,7 +13,7 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"
 	"yanshi/internal/artifact"
@@ -257,7 +257,7 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 		Clock: clk, IDs: ids.Sequential, Agents: agents, Blobs: artifact.NewMemBlobs(),
 		SandboxTools: true, Local: []capability.Capability{localSafe, localExtra},
 	})
-	// 注入一个 sandbox 工具确认 ExecutionCapabilities 与 ResolveEffect 一并过滤拒绝。
+	// 注入 sandbox 工具确认 ExecutionCapabilities 暴露沙箱能力，且 ResolveEffect 仅接受绑定当前 Session 沙箱节点 ID 的意图。
 	core.Catalog.Sandbox = &capability.SandboxTools{Specs: sandbox.Specs(), NodeID: sandbox.NodeID}
 
 	sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "parent"})
@@ -274,10 +274,10 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	executionMust(t, err)
 	caps, err := runtime.ExecutionCapabilities(t.Context(), core.Catalog, agents, st, def.View(), core.Service.CurrentCapabilityScope)
 	executionMust(t, err)
-	var safeVer string
+	var safeVer, sbxCap, sbxVer string
 	for _, cp := range caps {
-		if strings.HasPrefix(cp.GetCapabilityId(), "sandbox__") {
-			t.Fatalf("v2 ExecutionCapabilities leaked sandbox tool: %+v", cp)
+		if strings.HasPrefix(cp.GetCapabilityId(), "sandbox__") && sbxCap == "" {
+			sbxCap, sbxVer = cp.GetCapabilityId(), cp.GetCapabilityVersion()
 		}
 		if cp.GetCapabilityId() == "safe_cap" {
 			safeVer = cp.GetCapabilityVersion()
@@ -286,16 +286,64 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	if safeVer == "" {
 		t.Fatalf("missing safe_cap from ExecutionCapabilities")
 	}
+	if sbxCap == "" || sbxVer == "" {
+		t.Fatalf("missing sandbox capability from v2 ExecutionCapabilities")
+	}
 
-	sandboxIntent := makeBoundIntent(t, "sbx", v1.EffectKind_EFFECT_KIND_CAPABILITY, "sandbox__run_python", "v1", "sandbox", "sbx://1", map[string]any{"code": "print(1)"})
+	// 错误的 recipient（非本 Session 的 sbx_<sid>）须 fail-closed 拒绝。
+	badSandboxIntent := makeBoundIntent(t, "sbx-bad", v1.EffectKind_EFFECT_KIND_CAPABILITY, sbxCap, sbxVer, "sandbox", "sbx://1", map[string]any{"code": "print(1)"})
 	if _, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
-		ProposalId: "p-sbx", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
+		ProposalId: "p-sbx-bad", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
 		Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
-		Intents: []*v1.EffectIntent{sandboxIntent},
+		Intents: []*v1.EffectIntent{badSandboxIntent},
 	}, nil); !errors.Is(err, service.ErrInvalid) {
-		t.Fatalf("expected sandbox proposal to fail closed with ErrInvalid, got %v", err)
+		t.Fatalf("expected sandbox proposal with wrong recipient to fail closed with ErrInvalid, got %v", err)
 	}
+
+	// 绑定到本 Session 沙箱节点 ID 的意图应通过 ResolveEffect 并以 SandboxAdapterID 派发至 SandboxQueue + Inbox，Close 时撤回。
+	sbxNodeID := sandbox.NodeID(sid)
+	sbxIntent := makeBoundIntent(t, "sbx-ok", v1.EffectKind_EFFECT_KIND_CAPABILITY, sbxCap, sbxVer, sbxNodeID, sbxNodeID, map[string]any{"code": "print(1)"})
+	sbxResp, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{
+		ProposalId: "p-sbx-ok", ExecId: sub.RunID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
+		Barrier: v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+		Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Intents: []*v1.EffectIntent{sbxIntent},
+	}, nil)
+	executionMust(t, err)
+	sbxEffID := sbxResp.GetEffectIdsByIntent()["sbx-ok"]
+	if sbxEffID == "" {
+		t.Fatalf("missing sandbox effect id: %+v", sbxResp)
+	}
+	st, err = core.Service.Load(t.Context(), sid)
+	executionMust(t, err)
+	handled, err := core.DispatchPendingEffect(t.Context(), st, sub.RunID, sub.RunID, 1)
+	executionMust(t, err)
+	if !handled {
+		t.Fatalf("expected sandbox effect to be dispatched")
+	}
+	pending, _, err := stores.Inbox.Pending(t.Context(), "user", sbxNodeID)
+	executionMust(t, err)
+	if len(pending) != 1 || pending[0].GetCallId() != service.NodeEffectCallID(sid, sbxEffID) {
+		t.Fatalf("expected sandbox inbox item for effect %s, got %+v", sbxEffID, pending)
+	}
+	executionMust(t, core.Service.Close(t.Context(), sid, "end_user:user", "done"))
+	afterPending, _, err := stores.Inbox.Pending(t.Context(), "user", sbxNodeID)
+	executionMust(t, err)
+	if len(afterPending) != 0 {
+		t.Fatalf("expected Close/afterClose to withdraw dispatched v2 sandbox effect from inbox, got %+v", afterPending)
+	}
+
+	// 新建一个干净 Session 继续校验 badVer 与 MaxDepth=1。
+	sid, err = core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", Agent: "parent"})
+	executionMust(t, err)
+	sub, err = core.Service.Submit(t.Context(), sid, model.TextBlocks("go-bounds"))
+	executionMust(t, err)
+	st, err = core.Service.Load(t.Context(), sid)
+	executionMust(t, err)
+	executionMust(t, core.Store.Commit(t.Context(), st, &v1.Event{Payload: &v1.Event_ExecutionStarted{
+		ExecutionStarted: &v1.ExecutionStarted{ExecId: sub.RunID, BizVersion: "1", ExecEpoch: 1, RunId: sub.RunID, StartSeq: st.Seq},
+	}}))
 
 	badVer := makeBoundIntent(t, "bad-ver", v1.EffectKind_EFFECT_KIND_CAPABILITY, "safe_cap", "legacy:wrong", "local", "safe_cap", map[string]any{})
 	if _, err := core.Service.SubmitProposal(t.Context(), sid, &v1.Proposal{

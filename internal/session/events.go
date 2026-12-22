@@ -1,6 +1,6 @@
 package session
 
-import v1 "yanshi/gen/yanshi/v1"
+import v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 
 // ExternalResult 是由平台写入的、不属于任何 Attempt 的调用结果（attempt = 0）：设备结果、委托结果、用户的回答。
 // attempt = 0 的结果不受 Attempt fencing：写入方不是 Worker，结果在 Run 被接管前后都有效。

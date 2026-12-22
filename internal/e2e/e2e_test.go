@@ -21,7 +21,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/callorch"
 	"yanshi/internal/app"
@@ -51,7 +52,6 @@ import (
 	"yanshi/internal/sandbox"
 	sandboxdocker "yanshi/internal/sandbox/docker"
 	"yanshi/internal/workqueue"
-	"yanshi/sdk/nodesdk"
 )
 
 type env struct {

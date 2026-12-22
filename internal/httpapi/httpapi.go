@@ -14,18 +14,20 @@ import (
 	"strconv"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/artifact"
 	"yanshi/internal/auth"
 	"yanshi/internal/extloop"
 	"yanshi/internal/faults"
 	"yanshi/internal/feed"
+	"yanshi/internal/grant"
 	"yanshi/internal/live"
 	"yanshi/internal/metrics"
 	"yanshi/internal/node"
 	"yanshi/internal/oneshotapi"
 	"yanshi/internal/outbox"
 	"yanshi/internal/service"
+	"yanshi/internal/target"
 	"yanshi/internal/usage"
 )
 
@@ -57,8 +59,12 @@ type Server struct {
 	Nodes node.Directory
 	// Artifacts 为 nil 时不提供工件接口。
 	Artifacts *artifact.Service
-	// Memory 为 nil 时不提供 Memory 与 Grant 接口。
+	// Memory 为 nil 时不提供 Memory 与旧 Grant 接口。
 	Memory Memory
+	// Targets 非 nil 时提供纯 L0 执行目标只读发现接口（GET /v2/targets）。
+	Targets target.Registry
+	// Grants 非 nil 时提供领域中立跨业务线授权接口（/v2/grants）。
+	Grants *grant.Authority
 	// Usage 为 nil 时不提供用量接口；配额取自 Service.Quotas（ADR-0019）。
 	Usage usage.Store
 	// Feeds 非 nil 时，本进程同一 Session 的事件流共用一个读者（feed.Hub）。
@@ -128,6 +134,14 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 		routes["POST "+root+"/decide"] = s.executionOnly(s.executionDecide)
 		routes["POST "+root+"/proposals"] = s.executionOnly(s.executionProposal)
 	}
+	if s.Targets != nil {
+		routes["GET /v2/targets"] = s.listTargets
+	}
+	if s.Grants != nil {
+		routes["GET /v2/grants"] = s.listDataGrants
+		routes["POST /v2/grants"] = s.createDataGrant
+		routes["DELETE /v2/grants/{id}"] = s.revokeDataGrant
+	}
 	for p, h := range s.debugRoutes() {
 		routes[p] = h
 	}
@@ -155,7 +169,7 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	authenticated := auth.Middleware(v, api)
 	mux.Handle("/v1/", authenticated)
-	mux.Handle("/v2/outbox/", authenticated)
+	mux.Handle("/v2/", authenticated)
 	if s.LoopModels != nil {
 		p := "POST " + extloop.EndpointPath
 		mux.Handle(p, instrument(p, s.LoopModels.ServeHTTP))
@@ -210,7 +224,8 @@ func ClassifyClientRoute(pattern string) (group string, serviceOnly bool, known 
 		return auth.RouteOneshots, false, true
 	case "GET /v1/memories", "DELETE /v1/memories/{id}", "GET /v1/memories/access":
 		return auth.RouteMemories, false, true
-	case "GET /v1/grants", "POST /v1/grants", "DELETE /v1/grants/{id}":
+	case "GET /v1/grants", "POST /v1/grants", "DELETE /v1/grants/{id}",
+		"GET /v2/grants", "POST /v2/grants", "DELETE /v2/grants/{id}":
 		return auth.RouteGrants, false, true
 	case "POST /v1/sessions/{id}/artifacts", "GET /v1/sessions/{id}/artifacts", "GET /v1/artifacts/{id}", "GET /v1/artifacts/{id}/meta":
 		return auth.RouteArtifacts, false, true
@@ -222,6 +237,7 @@ func ClassifyClientRoute(pattern string) (group string, serviceOnly bool, known 
 		return auth.RouteUsage, false, true
 	case "GET /v1/outbox", "GET /v1/outbox/shards",
 		"GET /v2/outbox/partitions", "GET /v2/outbox/partitions/{handle}/events", "GET /v2/outbox/partitions/{handle}/recovery",
+		"GET /v2/targets",
 		"DELETE /v1/end_users/{id}",
 		"PUT /v1/end_users/{id}/tier", "DELETE /v1/end_users/{id}/tier",
 		"PUT /v1/end_users/{id}/consents/{kind}", "DELETE /v1/end_users/{id}/consents/{kind}",

@@ -3,8 +3,9 @@ syntax = "proto3";
 package yanshi.v2;
 
 import "yanshi/v1/event.proto";
+import "yanshi/v2/event.proto";
 
-option go_package = "yanshi/gen/yanshi/v2;yanshiv2";
+option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v2;yanshiv2";
 
 enum OutboxPartitionStatus {
   OUTBOX_PARTITION_STATUS_UNSPECIFIED = 0;
@@ -55,6 +56,10 @@ message OutboxEnvelope {
   string deletion_request_id = 12;
   string proposal_id = 13;
   string effect_id = 14;
+  string exec_id = 15;
+  string target_id = 16;
+  string target_version = 17;
+  string consent_kind = 18;
 }
 
 message ReadOutboxResponse {
@@ -100,4 +105,5 @@ message RecoverOutboxResponse {
   bool out_of_partition = 6;
   // 首次补读时取得，后续页固定同一上界。
   uint64 snapshot_seq = 7;
+  repeated Event v2_facts = 8;
 }

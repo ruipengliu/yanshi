@@ -118,9 +118,59 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 // MigrationsFS 返回内置的数据库迁移文件系统，供测试夹具构建隔离 schema。
 func MigrationsFS() fs.FS { return migrations }
 
+// legacyMemoryMigrations 是仅旧一体化开发模式使用的向量记忆表与 pgvector 迁移。
+// 纯 L0 内核（cmd/yanshi-kernel）不包含向量记忆存储，也不要求目标数据库预装 pgvector 扩展。
+var legacyMemoryMigrations = map[string]bool{
+	"migrations/0005_memory.sql":                 true,
+	"migrations/0018_memory_validity.sql":        true,
+	"migrations/0051_memory_internal_access.sql": true,
+}
+
+type filteredFS struct {
+	base fs.FS
+	skip map[string]bool
+}
+
+func (f filteredFS) Open(name string) (fs.File, error) {
+	if f.skip[name] {
+		return nil, fs.ErrNotExist
+	}
+	return f.base.Open(name)
+}
+
+func (f filteredFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(f.base, name)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]fs.DirEntry, 0, len(entries))
+	for _, e := range entries {
+		full := e.Name()
+		if name != "." && name != "" {
+			full = name + "/" + e.Name()
+		}
+		if f.skip[full] {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// KernelMigrationsFS 返回纯 L0 内核所需的数据库迁移集：包含 data_grants 及全部 L0 表，
+// 不含 pgvector 扩展与向量记忆表，使独立内核可在标准 PostgreSQL 上直接运行。
+func KernelMigrationsFS() fs.FS {
+	return filteredFS{base: migrations, skip: legacyMemoryMigrations}
+}
+
 // Migrate 应用尚未应用的迁移（docs/operations/benchmarks.md）。生产部署中由独立的 yanshi migrate 任务执行，
 // serve 以 -migrate=false 启动、只检查（Pending）；开发时 serve 启动时自行迁移。
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error { return MigrateFS(ctx, pool, migrations) }
+
+// MigrateKernel 应用纯 L0 内核迁移集（无 pgvector 依赖）。
+func MigrateKernel(ctx context.Context, pool *pgxpool.Pool) error {
+	return MigrateFS(ctx, pool, KernelMigrationsFS())
+}
 
 // MigrateFS 按版本号顺序应用 fsys 中 migrations/*.sql 里尚未应用的迁移。多个实例并发执行时以迁移锁串行化
 // （MigrateLock）。每个迁移在自己的事务中执行并记录版本，标记了 NoTransaction 的除外。
@@ -177,6 +227,11 @@ func MigrateFS(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) error {
 // Pending 返回尚未应用的迁移文件名。
 func Pending(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
 	return PendingFS(ctx, pool, migrations)
+}
+
+// PendingKernel 返回纯 L0 内核迁移中尚未应用的版本文件名。
+func PendingKernel(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
+	return PendingFS(ctx, pool, KernelMigrationsFS())
 }
 
 func PendingFS(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) ([]string, error) {

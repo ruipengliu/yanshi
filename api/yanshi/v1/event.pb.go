@@ -7834,7 +7834,7 @@ const file_yanshi_v1_event_proto_rawDesc = "" +
 	"\aSpeaker\x12\x17\n" +
 	"\x13SPEAKER_UNSPECIFIED\x10\x00\x12\x12\n" +
 	"\x0eSPEAKER_WEARER\x10\x01\x12\x11\n" +
-	"\rSPEAKER_OTHER\x10\x02B\x1fZ\x1dyanshi/gen/yanshi/v1;yanshiv1b\x06proto3"
+	"\rSPEAKER_OTHER\x10\x02B5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
 
 var (
 	file_yanshi_v1_event_proto_rawDescOnce sync.Once

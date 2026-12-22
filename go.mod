@@ -12,9 +12,22 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
+	github.com/ruipengliu/yanshi/api v0.0.0
+	github.com/ruipengliu/yanshi/examples v0.0.0
+	github.com/ruipengliu/yanshi/sdk/go v0.0.0
+	github.com/ruipengliu/yanshi/sdk/mobile v0.0.0
+	github.com/ruipengliu/yanshi/sdk/nodesdk v0.0.0
 	golang.org/x/text v0.42.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
+)
+
+replace (
+	github.com/ruipengliu/yanshi/api => ./api
+	github.com/ruipengliu/yanshi/examples => ./examples
+	github.com/ruipengliu/yanshi/sdk/go => ./sdk/go
+	github.com/ruipengliu/yanshi/sdk/mobile => ./sdk/mobile
+	github.com/ruipengliu/yanshi/sdk/nodesdk => ./sdk/nodesdk
 )
 
 require (
@@ -40,17 +53,9 @@ require (
 	github.com/segmentio/encoding v0.5.4 // indirect
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
-	golang.org/x/mobile v0.0.0-20260908204917-8b95e45f8d3e // indirect
-	golang.org/x/mod v0.41.0 // indirect
 	golang.org/x/net v0.59.0 // indirect
 	golang.org/x/oauth2 v0.37.0 // indirect
-	golang.org/x/sync v0.23.0 // indirect
-	golang.org/x/sys v0.48.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
-	golang.org/x/tools v0.50.0 // indirect
-)
-
-tool (
-	golang.org/x/mobile/cmd/gobind
-	golang.org/x/mobile/cmd/gomobile
 )

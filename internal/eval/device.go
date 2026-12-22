@@ -10,10 +10,10 @@ import (
 	"sync"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/artifact"
 	"yanshi/internal/node"
-	"yanshi/sdk/nodesdk"
 )
 
 // device 是评测用的虚拟设备：以 Hub 直接接入（与模拟测试相同，不经 WebSocket），

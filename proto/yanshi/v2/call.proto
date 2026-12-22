@@ -1,0 +1,76 @@
+syntax = "proto3";
+
+// Package yanshi.v2 定义跨进程实时通话媒体编排契约（ADR-0027、ADR-0076）。
+package yanshi.v2;
+
+import "yanshi/v2/event.proto";
+
+option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v2;yanshiv2";
+
+message RealtimeTool {
+  string name = 1;
+  string description = 2;
+  string parameters_json = 3;
+}
+
+message RealtimeTurn {
+  string role = 1;
+  string text = 2;
+}
+
+message CallFallbackReplies {
+  string unavailable = 1;
+  string invalid_params = 2;
+  string transcript_blocked = 3;
+}
+
+// POST /v2/call/prepare：L0 媒体网关向 Execution Target 端点发起无状态通话初始化。
+message PrepareCallRequest {
+  string session_id = 1;
+  string business_line = 2;
+  string end_user = 3;
+  TargetRef target = 4;
+  string call_id = 5;
+  string stream_id = 6;
+  uint64 facts_through = 7;
+  repeated Event recent_events = 8;
+  repeated SummaryCheckpointMeta valid_summaries = 9;
+  string step_token = 10;
+  repeated string allowed_realtime_models = 11;
+}
+
+// PrepareCallResponse 返回实时模型参数与工具清单；model 必须落入 Target.allowed_realtime_models。
+message PrepareCallResponse {
+  string model = 1;
+  string voice = 2;
+  string instructions = 3;
+  repeated RealtimeTool tools = 4;
+  repeated RealtimeTurn initial_turns = 5;
+  CallFallbackReplies fallback_replies = 6;
+}
+
+// StreamCommand 是 EFFECT_KIND_STREAM_COMMAND 的标准化指令结构，由 L0 审核后投递至持有该 stream_id 的媒体网关。
+message StreamCommand {
+  string stream_id = 1;
+  uint64 generation = 2;
+  oneof action {
+    StreamToolResultCommand tool_result = 3;
+    StreamSayCommand say = 4;
+    StreamTaskStatusCommand task_status = 5;
+  }
+}
+
+message StreamToolResultCommand {
+  string provider_tool_call_id = 1;
+  string text = 2;
+}
+
+message StreamSayCommand {
+  string text = 1;
+  repeated RealtimeTurn context_turns = 2;
+}
+
+message StreamTaskStatusCommand {
+  string exec_id = 1;
+  string status = 2;
+}

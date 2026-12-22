@@ -7,9 +7,9 @@ import (
 	"slices"
 	"sync"
 
-	v1 "yanshi/gen/yanshi/v1"
-	v2 "yanshi/gen/yanshi/v2"
-	sdk "yanshi/sdk/go/outbox"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
 )
 
 var errLostOutboxCommit = errors.New("outbox checkpoint committed; reply lost")

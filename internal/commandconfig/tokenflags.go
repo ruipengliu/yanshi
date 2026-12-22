@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/auth"
-	"yanshi/sdk/nodesdk"
 )
 
 // TokenFlags 为 chat 与 node 提供令牌：-token 使用固定令牌；-key 用业务线私钥自行签发，

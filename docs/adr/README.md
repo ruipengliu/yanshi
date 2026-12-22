@@ -76,6 +76,7 @@
 | [0076](0076-stream-generation-and-playback-evidence.md) | 流代次与播放证据 | 已接受 | 一 | 需跨洞播放证明或逐代崩溃恢复 | 补充 0027、0073 的实时流契约，沿用 0074 的关闭白名单 | |
 | [0077](0077-durable-interactions-and-input-acceptance.md) | 持久交互和输入接受索引 | 已接受 | 一 | 单 Session 回填或写入瓶颈、跨 Session 消费需求 | 补充 0025、0032、0066、0075 与 0073 | |
 | [0078](0078-model-call-ownership-and-admission.md) | 模型调用所有权与准入 | 已接受 | 一 | 新增无 Session 的调用种类、需要跨进程使用句柄，或厂商提供可验证的终止与恢复接口 | 补充 0014、0063、0076 | |
+| [0079](0079-kernel-v2-decoupling-and-multi-module-delivery.md) | 纯 L0 内核解耦、独立二进制与多模块轻量 SDK 交付 | 已接受 | 一 | 旧 v1 演示与评测全部迁至独立 L1 进程与 v2 事件模型后重审移除 v1 兼容装配 | 补充 0072、0073、0074、0076 | |
 
 ## 已取代、迁出或不实施的内核 ADR
 

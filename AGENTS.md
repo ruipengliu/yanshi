@@ -48,13 +48,13 @@
 | 委托、判断、MCP | `internal/delegation`、`internal/decision`、`internal/mcpcap` | 委托权限取祖先交集（ADR-0031、0055、0058、0060）。判断只收紧，失败走默认（ADR-0030）。云端禁 stdio，未标只读默认需审批（ADR-0017、0061） |
 | 生命周期、Memory、授权 | `internal/lifecycle`、`internal/janitor`、`internal/agent/memory`、`internal/memory`、`internal/consent` | 新增 Session 数据存放点登记 `app.SessionData`，写入口用 `lifecycle.Recheck`，进模拟删除不变量（ADR-0015）。Memory 见 ADR-0022、0023、0038、0064 |
 | 灰度、审核、计量 | `internal/agent/agentdef`、`internal/agent/release`、`internal/agentview`、`internal/moderation`、`internal/usage` | ADR-0020、0021、0054、0019。读投影 `State.Agent`，发布前跑 `make eval EVAL_FLAGS="-sandbox docker -agent-version <版本>"` |
-| 进程、部署 | `cmd/yanshi`、`internal/app`、[部署手册](docs/operations/deployment.md) | 保持全角色单进程可运行 |
+| 进程、部署、独立内核 | `cmd/yanshi-kernel`、`internal/kernel`、`internal/target`、`internal/grant`、`cmd/yanshi`、`internal/app`、[部署手册](docs/operations/deployment.md) | ADR-0079。`cmd/yanshi-kernel` 保持纯 L0 零业务/L1/适配器/控制台/向量记忆依赖；`cmd/yanshi` 保持全角色单进程可运行；公开子模块与依赖边界跑 `make check-modules` |
 
 ## 不变量
 
 - **分层边界与载荷不透明（ADR-0073）。** L0 内核只守不可绕过的安全、持久化、并发提交、副作用对账与四项一等标准设施；新增业务规则、上下文策略、卡片/记忆 Schema 与协作拓扑一律留在 L1/L2，不进入 L0。L1 决策运行时不得持有绕过 L0 审批的高危凭据；未知强制约束/效果/授权语义须 Fail-closed。包分层单向依赖由 `make lint` 中的 `scripts/archlint` 静态门禁强制检查。
 - **Event 日志是唯一事实源与三态解耦。** 状态只由 `session.Reduce` 投影；写入经 `session.Store.Update`（乐观并发冲突后重算）；改动 `Apply` 或 `State` 字段时递增 `session.ProjectionVersion`。`SessionClosed` 后仅允许追加 `ScheduleSkipped` 与符合条件的迟到效果证据 `EffectEvidenceRecorded`（ADR-0074），物理删除墓碑仍绝对优先（ADR-0015）。区分不可变事件历史、小体量精确恢复快照与有损摘要检查点（摘要不得污染精确恢复态，且须随原文删除/更正失效），跨任务业务主数据严禁在 L0 双写。
-- **契约在 `proto/`。** 改 `.proto` 后运行 `make gen`，`gen/` 与 `sdk/web/src/gen/` 一并提交；只做向后兼容修改（`buf breaking`），协议/业务状态/能力语义分别版本化。
+- **契约在 `proto/`。** 改 `.proto` 后运行 `make gen`，`api/` 与 `sdk/web/src/gen/` 一并提交；只做向后兼容修改（`buf breaking`），协议/业务状态/能力语义分别版本化。
 - **Worker.Step 是确定性单步。** 时间取 `clock.Clock`，ID 取 `ids.Generator`，影响结果的逻辑留在同步路径内，供 `internal/sim` 步间注错。
 - **请求前缀保持稳定（内置循环）。** 现行内置循环中，系统指令只放 AgentDef 指令，召回放 Run 位置（`runtime.Transcript`），工具按名称排序，Run 内只在尾部追加；改动后用评测"缓存命中"列确认无退化。上下文组装与前缀策略归 L1/L2，L0 模型流网关负责前缀缓存治理与预算控制。
 - **评测是效果的裁判。** 改动现行模型、提示词、AgentDef 或给模型看的文本后运行 `make eval`（需 `ARK_API_KEY`，与 `evals/baselines/` 比较）。有意变化用 `-update-baseline` 提交；疑为模型漂移用 `make eval-ab` 鉴别；新增能力补用例（`docs/guides/evaluation.md`）。L0 提供因果追踪、版本标识与确定性重放，业务评测集与打分器归 L2。

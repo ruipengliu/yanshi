@@ -1,0 +1,349 @@
+// Package kernel 提供纯 L0 内核的对象图装配，不依赖任何 L1 决策实现（internal/agent/*）、
+// 业务适配器（internal/adapter/*）、向量记忆存储（internal/memory/*）或控制台 UI。
+// 外部业务通过 internal/target 注册执行目标（v2 Decider、Call PrepareURL 与硬安全上界），
+// 由独立内核二进制 cmd/yanshi-kernel 对外提供服务（ADR-0073、ADR-0079）。
+package kernel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"yanshi/internal/artifact"
+	"yanshi/internal/artifact/pgartifact"
+	"yanshi/internal/clock"
+	"yanshi/internal/consent"
+	"yanshi/internal/consent/pgconsent"
+	"yanshi/internal/effect"
+	"yanshi/internal/effect/pgeffect"
+	"yanshi/internal/eventlog"
+	"yanshi/internal/eventlog/memlog"
+	"yanshi/internal/eventlog/pglog"
+	"yanshi/internal/grant"
+	"yanshi/internal/grant/pggrant"
+	"yanshi/internal/inputindex"
+	"yanshi/internal/inputindex/pginputindex"
+	"yanshi/internal/interaction"
+	"yanshi/internal/interaction/pginteraction"
+	"yanshi/internal/lifecycle"
+	"yanshi/internal/lifecycle/pglifecycle"
+	"yanshi/internal/modelgw/modelstream"
+	"yanshi/internal/modelgw/modelstream/pgmodelstream"
+	"yanshi/internal/node"
+	"yanshi/internal/node/pgnode"
+	"yanshi/internal/notify"
+	"yanshi/internal/notify/pgnotify"
+	"yanshi/internal/outbox"
+	"yanshi/internal/outbox/memoutbox"
+	"yanshi/internal/outbox/pgoutbox"
+	"yanshi/internal/pg"
+	"yanshi/internal/presence"
+	"yanshi/internal/presence/pgpresence"
+	"yanshi/internal/revocation"
+	"yanshi/internal/revocation/pgrevocation"
+	"yanshi/internal/sandbox"
+	"yanshi/internal/sandbox/pgsandbox"
+	"yanshi/internal/service"
+	"yanshi/internal/session"
+	"yanshi/internal/session/pgsnapshot"
+	"yanshi/internal/shard"
+	"yanshi/internal/summary"
+	"yanshi/internal/summary/pgsummary"
+	"yanshi/internal/usage"
+	"yanshi/internal/usage/pgusage"
+	"yanshi/internal/workqueue"
+	"yanshi/internal/workqueue/memqueue"
+	"yanshi/internal/workqueue/pgqueue"
+)
+
+// Stores 是纯 L0 内核所需的全部存储集合（不含向量记忆表与 pgvector 依赖）。
+type Stores struct {
+	pgPool           *pgxpool.Pool
+	memTx            *effect.MemTx
+	memSummaries     *summary.Mem
+	Outbox           outbox.Store
+	Effects          effect.Effects
+	ProposalReceipts effect.ProposalReceipts
+	InputAcceptances inputindex.Store
+	Interactions     interaction.Store
+	Summaries        summary.Store
+	Revocations      revocation.Store
+	Budgets          usage.BudgetStore
+	ModelStreams     modelstream.Store
+	Log              eventlog.Log
+	Queue            workqueue.Queue
+	Waking           eventlog.WakingLog
+	Dir              node.Directory
+	Inbox            node.Inbox
+	SandboxQueue     workqueue.Queue
+	Ledger           sandbox.Ledger
+	Activity         sandbox.Activity
+	ArtifactMeta     artifact.MetaStore
+	Index            lifecycle.Index
+	Deletions        lifecycle.Deletions
+	JanitorQueue     workqueue.Queue
+	Grants           grant.Store
+	Snapshots        session.Snapshots
+	Usage            usage.Store
+	Tiers            usage.TierStore
+	Consents         consent.Store
+	Presence         presence.Store
+	Push             notify.Registry
+}
+
+// Memory 返回纯 L0 内存存储集合，供单机开发与确定性测试使用。
+func Memory(clk clock.Clock) Stores {
+	o := memoutbox.New()
+	inputs := inputindex.NewMem()
+	l, q := memlog.NewWithOutboxAndInputs(o, inputs), memqueue.New(clk)
+	d := lifecycle.NewMemDeletionsWithOutbox(o)
+	effects, proposals, tx := effect.NewMemWithTx(clk, d)
+	summaries := summary.NewMem(clk)
+	dir, inbox := node.NewMemStores(clk)
+	return Stores{
+		ModelStreams:     modelstream.NewMem(clk),
+		Revocations:      revocation.Protect(revocation.NewMem(), d),
+		Budgets:          usage.ProtectBudgets(usage.NewMemBudgets(), d),
+		memTx:            tx,
+		memSummaries:     summaries,
+		InputAcceptances: inputs,
+		Interactions:     l.InteractionIndex(),
+		Summaries:        summaries,
+		Outbox:           o,
+		Log:              l,
+		Queue:            q,
+		Waking:           l.Waking(q),
+		Dir:              dir,
+		Inbox:            inbox,
+		SandboxQueue:     memqueue.New(clk),
+		Ledger:           sandbox.NewMemLedger(),
+		Activity:         sandbox.NewMemActivity(),
+		ArtifactMeta:     artifact.NewMemMeta(),
+		Index:            lifecycle.NewMemIndex(),
+		Deletions:        d,
+		Effects:          effects,
+		ProposalReceipts: proposals,
+		JanitorQueue:     memqueue.New(clk),
+		Grants:           grant.NewMemStore(),
+		Snapshots:        session.NewMemSnapshots(),
+		Usage:            usage.NewMem(),
+		Tiers:            usage.NewMemTiers(),
+		Consents:         consent.NewMem(),
+		Presence:         presence.NewMem(),
+		Push:             notify.NewMemRegistry(),
+	}
+}
+
+// Postgres 返回纯 L0 PostgreSQL 存储集合（使用标准 PostgreSQL 表与 data_grants，无需 pgvector）。
+func Postgres(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock) Stores {
+	return PostgresShard(pool, n, clk, shard.DefaultLocator(), 0)
+}
+
+func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator shard.Locator, id int) Stores {
+	selectPool := func(tgt shard.Target) (*pgxpool.Pool, error) {
+		got, err := locator.Locate(tgt)
+		if err != nil {
+			return nil, err
+		}
+		if got != id {
+			return nil, fmt.Errorf("kernel: shard %d does not own target (%d)", id, got)
+		}
+		return pool, nil
+	}
+	o := pgoutbox.Store{Pool: pool, Notifier: n, Shard: id}
+	inputs := pginputindex.Store{Pool: pool}
+	l := pglog.New(pool, n).WithInputIndex(inputs).WithInteractionIndex(pginteraction.Store{Pool: pool})
+	q := pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(n)
+	d := pglifecycle.Deletions{Pool: pool, Notifier: n}
+	effects, proposals := pgeffect.New(pool, clk, d)
+	return Stores{
+		pgPool:           pool,
+		ModelStreams:     pgmodelstream.Store{Pool: pool, Notifier: n},
+		Revocations:      revocation.Protect(pgrevocation.Store{Pool: pool}, d),
+		Budgets:          usage.ProtectBudgets(pgusage.Budgets{Pool: pool}, d),
+		InputAcceptances: inputs,
+		Interactions:     l.InteractionIndex(),
+		Summaries:        pgsummary.Store{Pool: pool, Clock: clk},
+		Outbox:           o,
+		Log:              l,
+		Queue:            q,
+		Waking:           l.Waking(q),
+		Dir:              pgnode.NewDirectory(pool, n, clk),
+		Inbox:            pgnode.NewInbox(pool, n),
+		SandboxQueue:     pgqueue.New(pool, clk, pgqueue.Sandboxes).WithNotifier(n),
+		Ledger:           pgsandbox.Ledger{Pool: pool},
+		Activity:         pgsandbox.Activity{Pool: pool},
+		ArtifactMeta:     pgartifact.Meta{Pool: pool, Select: selectPool},
+		Index:            pglifecycle.Index{Pool: pool, Select: selectPool},
+		Deletions:        d,
+		Effects:          effects,
+		ProposalReceipts: proposals,
+		JanitorQueue:     pgqueue.New(pool, clk, pgqueue.Janitor).WithNotifier(n),
+		Grants:           pggrant.New(pool),
+		Snapshots:        pgsnapshot.Store{Pool: pool},
+		Usage:            pgusage.Store{Pool: pool},
+		Tiers:            pgusage.Tiers{Pool: pool},
+		Consents:         pgconsent.Store{Pool: pool},
+		Presence:         pgpresence.Store{Pool: pool, Notifier: n},
+		Push:             pgnotify.Registry{Pool: pool},
+	}
+}
+
+// SessionData 登记纯 L0 内核除日志、快照与索引外的全部 Session 数据存放点，供 Janitor 按序清除（ADR-0015）。
+func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Service) []lifecycle.Holder {
+	holders := []lifecycle.Holder{
+		{Name: "inbox", DeleteSessionForEndUser: s.Inbox.RemoveSession, DeleteSession: func(ctx context.Context, sid string) error {
+			entry, err := s.Index.LookupSession(ctx, sid)
+			if errors.Is(err, lifecycle.ErrNotFound) {
+				return s.Inbox.RemoveSession(ctx, "", sid)
+			}
+			if err != nil {
+				return err
+			}
+			return s.Inbox.RemoveSession(ctx, entry.EndUser, sid)
+		}},
+		{Name: "work_queue", DeleteSession: s.Queue.Remove},
+		{Name: "model_streams", DeleteSession: s.ModelStreams.DeleteSession},
+		{Name: "sandbox", DeleteSession: workspaces.DeleteSession},
+		{Name: "sandbox_ledger", DeleteSession: func(_ context.Context, sid string) error { return s.Ledger.Forget(sid) }},
+		{Name: "snapshots", DeleteSession: s.Snapshots.Delete},
+		{Name: "outbox", DeleteSession: s.Outbox.DeleteSession},
+		{Name: "proposal_receipts", DeleteSession: s.ProposalReceipts.DeleteSession},
+		{Name: "effects", DeleteSession: s.Effects.DeleteSession},
+		{Name: "input_acceptances", DeleteSession: s.InputAcceptances.DeleteSession},
+		{Name: "interactions", DeleteSession: s.Interactions.DeleteSession},
+		{Name: "summaries", DeleteSession: s.Summaries.DeleteSession},
+		{Name: "presence", DeleteSession: s.Presence.DeleteSession},
+		{Name: "artifacts", DeleteSession: artifacts.DeleteSession},
+	}
+	for _, h := range []struct {
+		name  string
+		store interface {
+			DeleteSessionForEndUser(context.Context, string, string) error
+		}
+	}{{"revocations", s.Revocations}, {"budgets", s.Budgets}} {
+		if h.store == nil {
+			continue
+		}
+		holders = append(holders, lifecycle.Holder{
+			Name: h.name, DeleteSessionForEndUser: h.store.DeleteSessionForEndUser,
+			DeleteSession: func(ctx context.Context, sid string) error {
+				entry, err := s.Index.LookupSession(ctx, sid)
+				if errors.Is(err, lifecycle.ErrNotFound) {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+				return h.store.DeleteSessionForEndUser(ctx, entry.EndUser, sid)
+			},
+		})
+	}
+	return holders
+}
+
+func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
+	if s.Log == nil || s.Effects == nil || s.ProposalReceipts == nil || (s.pgPool == nil && s.memTx == nil) {
+		return nil
+	}
+	return func(ctx context.Context, sid string, fn func(context.Context, service.ExecutionStores) error) error {
+		store := *base
+		store.Log, store.Waking, store.Deletions = s.Log, s.Waking, s.Deletions
+		store.Snapshots, store.Outbox, store.Interactions = nil, nil, nil
+		exec := service.ExecutionStores{Store: &store, Proposals: s.ProposalReceipts, Effects: s.Effects, Summaries: s.Summaries, Interactions: s.Interactions}
+		if s.pgPool != nil {
+			if err := pg.CheckPool(ctx, nil); err != nil {
+				return err
+			}
+			return pgx.BeginTxFunc(ctx, s.pgPool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "execution:"+sid); err != nil {
+					return err
+				}
+				txCtx := pgeffect.WithTx(ctx, s.pgPool, tx)
+				if err := fn(txCtx, exec); err != nil {
+					return err
+				}
+				return checkTombstone(txCtx, s.Deletions, sid)
+			})
+		}
+		return s.memTx.Run(ctx, sid, func(txCtx context.Context) error {
+			commit := func(txCtx context.Context) error {
+				pending := &memExecutionAppend{sid: sid}
+				store.Log = memExecutionLog{store.Log, pending}
+				if store.Waking != nil {
+					store.Waking = memExecutionWaking{store.Waking, pending}
+				}
+				if err := fn(txCtx, exec); err != nil {
+					return err
+				}
+				if err := checkTombstone(txCtx, s.Deletions, sid); err != nil {
+					return err
+				}
+				if pending.commit != nil {
+					return pending.commit()
+				}
+				return nil
+			}
+			if s.memSummaries != nil {
+				return s.memSummaries.Run(txCtx, sid, commit)
+			}
+			return commit(txCtx)
+		})
+	}
+}
+
+func checkTombstone(ctx context.Context, d lifecycle.Deletions, sid string) error {
+	if d == nil {
+		return nil
+	}
+	gone, err := lifecycle.Deleted(ctx, d, sid)
+	if gone {
+		return effect.ErrDeleted
+	}
+	return err
+}
+
+type memExecutionAppend struct {
+	sid    string
+	commit func() error
+}
+
+func (a *memExecutionAppend) stage(sid string, seq uint64, events int, write func() error) (uint64, error) {
+	if sid != a.sid || a.commit != nil {
+		return 0, fmt.Errorf("%w: memory execution transaction requires a single append to its session", effect.ErrInvalid)
+	}
+	a.commit = write
+	return seq + uint64(events), nil
+}
+
+type memExecutionLog struct {
+	eventlog.Log
+	pending *memExecutionAppend
+}
+
+func (l memExecutionLog) Append(ctx context.Context, sid string, seq uint64, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+	return l.pending.stage(sid, seq, len(events), func() error {
+		_, err := l.Log.Append(ctx, sid, seq, envelopes, events...)
+		return err
+	})
+}
+
+func (l memExecutionLog) Delete(context.Context, string) error {
+	return fmt.Errorf("%w: cannot delete the log inside a memory execution transaction", effect.ErrInvalid)
+}
+
+type memExecutionWaking struct {
+	eventlog.WakingLog
+	pending *memExecutionAppend
+}
+
+func (w memExecutionWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v1.Event) (uint64, error) {
+	return w.pending.stage(sid, seq, len(events), func() error {
+		_, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+		return err
+	})
+}

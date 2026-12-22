@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+// Session 投影的纯 v2 快照缓存（不是事实源，投影版本变化时自动丢弃重放）。
+package yanshi.v2;
+
+import "google/protobuf/timestamp.proto";
+import "yanshi/v2/event.proto";
+
+option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v2;yanshiv2";
+
+message SessionSnapshot {
+  uint32 version = 1;
+  string session_id = 2;
+  uint64 seq = 3;
+  SessionCreated created = 4;
+  SessionClosed closed = 5;
+  TargetRef target = 6;
+  EventEnvelope created_envelope = 7;
+  repeated Event history = 8;
+  repeated InputSnapshot inputs = 9;
+  ActiveCallSnapshot active_call = 10;
+  string delegated_exec_id = 11;
+  repeated ScheduleSnapshot schedules = 12;
+  repeated string superseded_execs = 13;
+  repeated ExecutionSnapshot executions = 14;
+  repeated string dispatched_effects = 15;
+  repeated EffectStateSnapshot effect_states = 16;
+  map<string, bytes> effect_disclosures = 17;
+  repeated StreamToolRequestKey stream_tool_requests = 18;
+}
+
+message StreamToolRequestKey {
+  string stream_id = 1;
+  uint64 generation = 2;
+  string provider_tool_call_id = 3;
+}
+
+message ExecutionSnapshot {
+  string exec_id = 1;
+  string biz_version = 2;
+  uint64 exec_epoch = 3;
+  uint64 state_rev = 4;
+  uint64 consumed_seq = 5;
+  bytes exact_snapshot = 6;
+  string exact_snapshot_ref = 7;
+  string biz_state_version = 8;
+  bool active = 9;
+  string status = 10;
+  string root_exec_id = 11;
+  ExecutionControlKind control_kind = 12;
+  repeated string wait_effect_ids = 13;
+  google.protobuf.Timestamp resume_at = 14;
+  string failure_code = 15;
+  uint64 start_seq = 16;
+  repeated string effect_ids = 17;
+  ExecutionCallBudget call_budget = 18;
+  google.protobuf.Timestamp requested_at = 19;
+  string live_endpoint = 20;
+  string suspend_reason = 21;
+  google.protobuf.Timestamp suspended_until = 22;
+}
+
+message EffectStateSnapshot {
+  string effect_id = 1;
+  OutcomeKnowledge outcome_knowledge = 2;
+  CancelDisposition cancel_disposition = 3;
+  uint64 outcome_seq = 4;
+  ApprovalRequested approval = 5;
+  ApprovalDecided decision = 6;
+}
+
+message ActiveCallSnapshot {
+  string call_id = 1;
+  string device_id = 2;
+  google.protobuf.Timestamp started_at = 3;
+  string stream_id = 4;
+  repeated Event pending_tool_requests = 5;
+}
+
+message InputSnapshot {
+  string id = 1;
+  string exec_id = 2;
+  bool steered = 3;
+}
+
+message ScheduleSnapshot {
+  ScheduleCreated created = 1;
+  google.protobuf.Timestamp last = 2;
+  google.protobuf.Timestamp next_due = 3;
+  EventEnvelope envelope = 4;
+}

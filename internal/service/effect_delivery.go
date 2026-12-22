@@ -9,7 +9,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/auth"
 	"yanshi/internal/effect"
 	"yanshi/internal/model"
@@ -176,8 +176,16 @@ func (s *Service) CancelExpiredApproval(ctx context.Context, key effect.Key) err
 func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reason, proofID string) error {
 	key := effect.Key{SessionID: sid, EffectID: effectID}
 	var budget effectSettlement
+	var cancelNode struct {
+		endUser, nodeID string
+		needed          bool
+	}
 	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		budget = effectSettlement{}
+		cancelNode = struct {
+			endUser, nodeID string
+			needed          bool
+		}{}
 		track, exists := st.EffectStates[effectID]
 		if !exists {
 			return session.Decision{}, ErrNotFound
@@ -208,6 +216,12 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 		if err := budget.capture(st, row); err != nil {
 			return session.Decision{}, err
 		}
+		if (row.AdapterID == effect.NodeAdapterID || row.AdapterID == effect.SandboxAdapterID) &&
+			(row.DispatchStage == effect.DispatchStarted || st.DispatchedEffects[effectID]) {
+			cancelNode.endUser = st.Created.GetEndUser()
+			cancelNode.nodeID = row.Recipient
+			cancelNode.needed = true
+		}
 		exec := st.Executions[row.ExecID]
 		if isReplay {
 			return session.Decision{}, nil
@@ -230,6 +244,11 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 		}
 		return session.Decision{Events: events, Wake: true}, nil
 	})
+	if err == nil && cancelNode.needed && s.Nodes != nil {
+		if cancelErr := s.Nodes.Cancel(ctx, cancelNode.endUser, cancelNode.nodeID, NodeEffectCallID(sid, effectID)); cancelErr != nil {
+			return cancelErr
+		}
+	}
 	if budget.row.CancelDisposition != effect.CancelledBeforeDispatch {
 		return err
 	}

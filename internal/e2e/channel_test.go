@@ -13,11 +13,11 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/model"
 	"yanshi/internal/notify"
 	"yanshi/internal/pg/pgtest"
-	"yanshi/sdk/nodesdk"
 )
 
 // recorder 记录一个订阅收到的消息。

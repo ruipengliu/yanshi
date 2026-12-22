@@ -108,6 +108,8 @@ type BusinessLine struct {
 	SessionCreationServiceOnly bool `yaml:"session_creation_service_only,omitempty"`
 	// ClientRoutes 限制端侧用户令牌可访问的路由能力组；未配置时兼容旧行为，配置后采用默认拒绝（Fail-closed）白名单。
 	ClientRoutes ClientRouteSettings `yaml:"client_routes,omitempty"`
+	// Consents 声明该业务线允许登记与校验的领域中立单独同意类别（consent.Kind）。
+	Consents []string `yaml:"consents,omitempty"`
 }
 
 // AgentSettings 声明业务线可用的 AgentDef 名称。

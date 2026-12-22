@@ -8,10 +8,12 @@ import (
 	"strings"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/agentview"
+	"yanshi/internal/decider"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/lifecycle"
+	"yanshi/internal/live"
 	"yanshi/internal/moderation"
 	"yanshi/internal/policy"
 	"yanshi/internal/session"
@@ -24,6 +26,13 @@ type ExecutionLoop interface {
 	Timeout() time.Duration
 	MaxBarrierRetries() int
 	Debounce() time.Duration
+}
+
+// ExecutionStreamingLoop 是支持 application/x-ndjson 草稿流式返回的外部 v2 Decider 可选扩展。
+// Worker 仍独占流代次、披露门禁与 StreamCancelled（ADR-0013、0076）。
+type ExecutionStreamingLoop interface {
+	ExecutionLoop
+	DecideStream(ctx context.Context, req *v1.DecideRequest, onDelta func(decider.DraftDelta)) (*v1.Proposal, error)
 }
 
 // ExecutionLoops 按 (业务线, 名称) 解析 v2 外部循环。
@@ -137,8 +146,35 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 	}
 
 	debouncing := w.barrierRunID == r.ID && w.barrierStateRev == exec.StateRev && w.barrierRetries > 0 && loop.Debounce() > 0
+	streamingLoop, canStream := loop.(ExecutionStreamingLoop)
+	_, discardLive := w.cfg.Live.(live.Discard)
+	var draft live.Delta
+	var end live.Delta
+	var hasGeneration bool
+	endDraft := func() {
+		if hasGeneration && end.End && draft.ChunkSeq > 0 {
+			w.cfg.Live.Publish(end)
+			end.End = false
+		}
+	}
+	if canStream && !discardLive {
+		var genErr error
+		draft, genErr = w.nextGeneration()
+		if genErr != nil {
+			return w.fail(ctx, r, genErr.Error())
+		}
+		end = draft
+		end.End, end.ChunkSeq = true, 1
+		hasGeneration = true
+		defer endDraft()
+	}
+
 	var proposal *v1.Proposal
 	err = w.during(ctx, r, func(opCtx context.Context) error {
+		if hasGeneration {
+			stream := draft
+			defer watchGeneration(opCtx, func() { w.cancelGeneration(stream, "interrupted") })()
+		}
 		if debouncing {
 			timer := time.NewTimer(loop.Debounce())
 			select {
@@ -183,8 +219,43 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 			callCtx, cancel = context.WithTimeout(opCtx, timeout)
 			defer cancel()
 		}
+		if !hasGeneration {
+			var callErr error
+			proposal, callErr = loop.Decide(callCtx, req)
+			return callErr
+		}
+		replyPolicy := w.st.DisclosureRequest(policy.ExitReplyArtifact, w.st.Created.GetBusinessLine())
+		buffered := w.cfg.Policy != nil && needsStreamBuffer(replyPolicy.Labels)
+		streamCtx, cancelStream := context.WithCancel(callCtx)
+		defer cancelStream()
+		var disclosureErr error
+		onDelta := func(d decider.DraftDelta) {
+			if buffered || disclosureErr != nil || streamCtx.Err() != nil {
+				return
+			}
+			if w.cfg.Policy != nil && replyPolicy.Restricted() {
+				decision, dErr := w.disclosureEvaluator().AuthorizeDisclosure(streamCtx, replyPolicy)
+				if dErr != nil || decision.Decision != policy.Allow {
+					disclosureErr = errors.Join(policy.ErrDenied, dErr)
+					w.cancelGeneration(draft, "disclosure")
+					cancelStream()
+					return
+				}
+				if needsStreamBuffer(decision.Labels) {
+					buffered = true
+					return
+				}
+			}
+			draft.ChunkSeq++
+			end.ChunkSeq = draft.ChunkSeq + 1
+			draft.Text, draft.Reasoning = d.Text, d.Reasoning
+			w.cfg.Live.Publish(draft)
+		}
 		var callErr error
-		proposal, callErr = loop.Decide(callCtx, req)
+		proposal, callErr = streamingLoop.DecideStream(streamCtx, req, onDelta)
+		if disclosureErr != nil {
+			return disclosureErr
+		}
 		return callErr
 	})
 	if errors.Is(err, errSuperseded) {
@@ -208,7 +279,11 @@ func (w *Worker) advanceExecutionV2(ctx context.Context, r *session.Run, def *ag
 
 	bl := w.st.Created.GetBusinessLine()
 	if w.cfg.Meter != nil {
-		w.cfg.Meter.Loop(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agentview.Label(w.st.Agent), bl+"/"+def.Loop.Server, w.now())
+		loopName := def.Name
+		if def.Loop != nil && def.Loop.Server != "" {
+			loopName = def.Loop.Server
+		}
+		w.cfg.Meter.Loop(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), agentview.Label(w.st.Agent), bl+"/"+loopName, w.now())
 	}
 
 	return w.commitDecision(ctx, r, exec, proposal, loop.MaxBarrierRetries())

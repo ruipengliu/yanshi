@@ -13,8 +13,7 @@ import (
 	"sync"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/agentview"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/call/callapi"
 	"yanshi/internal/feed"
 	"yanshi/internal/metrics"
@@ -52,7 +51,7 @@ func (m *Manager) log() *slog.Logger {
 }
 
 var (
-	// ErrNotSupported 表示 Session 的 AgentDef 没有配置通话，或其实时语音模型未配置。
+	// ErrNotSupported 表示 Session 的执行目标没有配置通话，或其实时语音模型未配置。
 	ErrNotSupported = fmt.Errorf("%w: the agent does not support calls", service.ErrInvalid)
 	// ErrProvider 表示无法连接实时语音模型。
 	ErrProvider = errors.New("realtime model unavailable")
@@ -79,7 +78,14 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 		return nil, ErrNotSupported
 	}
 	allowed := m.AllowedRealtimeModels(st.Agent)
-	view := callapi.CallView{Agent: &v1.AgentRef{Name: st.Agent.GetName(), Version: st.Agent.GetVersion()}}
+	view := callapi.CallView{
+		SessionID:    st.SessionID,
+		BusinessLine: st.Created.GetBusinessLine(),
+		EndUser:      st.Created.GetEndUser(),
+		CallID:       req.CallID,
+		FactsThrough: st.Seq,
+		Agent:        &v1.AgentRef{Name: st.Agent.GetName(), Version: st.Agent.GetVersion()},
+	}
 	if st.Compaction != nil {
 		view.Compaction = &v1.ContextCompacted{Summary: model.TextBlocks(model.Text(st.Compaction.GetSummary()))}
 	}
@@ -97,7 +103,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v1.Call
 	}
 	a := modelgw.Admission{
 		Scope: usage.Scope{SessionID: req.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
-		Agent: agentview.Label(st.Agent), AllowedModels: allowed,
+		Agent: st.Agent.GetName() + "@" + st.Agent.GetVersion(), AllowedModels: allowed,
 	}
 	// 请求取消只控制握手。接通后由媒体持有者负责关闭网关会话。
 	mediaCtx, stopMedia := context.WithCancel(context.WithoutCancel(ctx))

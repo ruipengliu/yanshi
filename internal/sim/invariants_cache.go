@@ -8,7 +8,8 @@ import (
 	"strings"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/agent/card"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/delegation"
@@ -22,7 +23,6 @@ import (
 	"yanshi/internal/schedule"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue"
-	"yanshi/sdk/nodesdk"
 )
 
 type simRunCall struct{ run, call string }

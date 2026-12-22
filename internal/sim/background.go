@@ -7,14 +7,14 @@ import (
 	"hash"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/capability/capname"
 	"yanshi/internal/delegation"
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/workqueue"
-	"yanshi/sdk/nodesdk"
 )
 
 // 后台调用的模拟（ADR-0035）：设备随机长时间离线使调用转入后台，客户端随机取消，时钟跳跃触发到期，时钟有时恰好停在

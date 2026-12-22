@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/sandbox"
 	sandboxdocker "yanshi/internal/sandbox/docker"
-	"yanshi/sdk/nodesdk"
 )
 
 // doAs 以指定令牌发请求（serviceToken 为业务线服务令牌）。

@@ -10,7 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	l1capture "yanshi/internal/agent/capture"
 	"yanshi/internal/capability"
 	"yanshi/internal/eventlog"

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // 不合法的调用参数的模拟：模型偶尔给出不是 JSON 对象的参数（结尾多一个 }、混进标记）。这样的调用不审批、不派发、

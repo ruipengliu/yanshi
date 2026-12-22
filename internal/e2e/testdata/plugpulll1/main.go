@@ -15,9 +15,9 @@ import (
 	"os"
 	"time"
 
-	"yanshi/examples/l2/claims20step"
-	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/sdk/go/orchestrator"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/examples/l2/claims20step"
+	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
 type config struct {

@@ -9,13 +9,13 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/bridge"
 	"yanshi/internal/agent/stdloop"
 	"yanshi/internal/model/openaicompat"
 	"yanshi/internal/runtime/decisionstep"
-	"yanshi/sdk/go/orchestrator"
 )
 
 type contractTestTransport struct{ handler http.Handler }

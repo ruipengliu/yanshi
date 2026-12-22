@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 )
 
 // 会话客户端与 Node 共用同一条连接（ADR-0024），

@@ -10,13 +10,13 @@ import (
 	"testing"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/model"
 	"yanshi/internal/realtime"
-	"yanshi/sdk/nodesdk"
 )
 
 func goldenPlaybackHistory(t *testing.T) {

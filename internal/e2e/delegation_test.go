@@ -12,14 +12,14 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/delegation"
 	"yanshi/internal/ids"
 	"yanshi/internal/runtime"
 	"yanshi/internal/session"
-	"yanshi/sdk/nodesdk"
 )
 
 // 委托（ADR-0031）：父 Run 调用 agent__helper，平台派生子 Session 执行，子 Run 的回复作为结果

@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/sandbox"
-	"yanshi/sdk/nodesdk"
 )
 
 // RunLedger 沿用 SDK 账本的状态、结果、删除与保留期契约，并验证真实 Session 隔离。

@@ -14,7 +14,8 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/eventlog"
@@ -24,7 +25,6 @@ import (
 	"yanshi/internal/realtime"
 	"yanshi/internal/realtime/fake"
 	"yanshi/internal/session"
-	"yanshi/sdk/nodesdk"
 )
 
 // callClient 是直接说 Connection 协议的会话客户端（Go SDK 的 Call 接口尚未提供）。

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/capability"
 	"yanshi/internal/clock"

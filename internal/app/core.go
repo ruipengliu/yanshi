@@ -6,6 +6,7 @@ import (
 	"maps"
 	"time"
 
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/agent/callhistory"
 	l1capture "yanshi/internal/agent/capture"
@@ -71,6 +72,7 @@ type Options struct {
 	EffectApproval       effect.Approval
 	ResolveEffect        service.EffectPolicyResolver
 	EffectAdapters       map[string]effect.AdapterClient
+	ApprovalFields       map[string]func(*v1.EffectIntent) ([]string, error)
 	// ExecutionTarget 提供部署配置中已授权能力的默认目的端与资源，可返回两个空串表示无默认值。
 	// 提案提交时仍由 ResolveEffect 核对实际目的端、资源和操作范围。
 	ExecutionTarget func(ctx context.Context, st *session.State, capabilityID string) (recipient, resource string, err error)

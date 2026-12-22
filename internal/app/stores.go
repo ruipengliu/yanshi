@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	l1memory "yanshi/internal/agent/memory"
 	"yanshi/internal/artifact"
 	"yanshi/internal/artifact/pgartifact"

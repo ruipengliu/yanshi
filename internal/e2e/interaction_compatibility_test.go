@@ -16,10 +16,10 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/model"
 	"yanshi/internal/moderation"
-	"yanshi/sdk/nodesdk"
 )
 
 // 固定 1ff6fe4 的 HTTP、SSE 与 WS 行为，包括动作替提问作答后的去重和用户可见标签。

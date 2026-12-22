@@ -1818,7 +1818,7 @@ const file_yanshi_v1_execution_proto_rawDesc = "" +
 	"\"SUBMIT_PROPOSAL_STATUS_UNSPECIFIED\x10\x00\x12#\n" +
 	"\x1fSUBMIT_PROPOSAL_STATUS_ACCEPTED\x10\x01\x12#\n" +
 	"\x1fSUBMIT_PROPOSAL_STATUS_CONFLICT\x10\x02\x12#\n" +
-	"\x1fSUBMIT_PROPOSAL_STATUS_REJECTED\x10\x03B\x1fZ\x1dyanshi/gen/yanshi/v1;yanshiv1b\x06proto3"
+	"\x1fSUBMIT_PROPOSAL_STATUS_REJECTED\x10\x03B5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
 
 var (
 	file_yanshi_v1_execution_proto_rawDescOnce sync.Once

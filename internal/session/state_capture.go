@@ -5,7 +5,7 @@ import (
 	"slices"
 	"unicode/utf8"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/capture"
 )
 

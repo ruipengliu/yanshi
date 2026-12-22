@@ -2,9 +2,9 @@
 // versions:
 // 	protoc-gen-go v1.36.6
 // 	protoc        (unknown)
-// source: yanshi/v1/adapter.proto
+// source: yanshi/v2/adapter.proto
 
-package yanshiv1
+package yanshiv2
 
 import (
 	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
@@ -22,7 +22,6 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// 三种能力的 UNSPECIFIED 均按 NONE 解释，未知枚举值须拒绝。
 type IdempotencyMode int32
 
 const (
@@ -56,11 +55,11 @@ func (x IdempotencyMode) String() string {
 }
 
 func (IdempotencyMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_yanshi_v1_adapter_proto_enumTypes[0].Descriptor()
+	return file_yanshi_v2_adapter_proto_enumTypes[0].Descriptor()
 }
 
 func (IdempotencyMode) Type() protoreflect.EnumType {
-	return &file_yanshi_v1_adapter_proto_enumTypes[0]
+	return &file_yanshi_v2_adapter_proto_enumTypes[0]
 }
 
 func (x IdempotencyMode) Number() protoreflect.EnumNumber {
@@ -69,7 +68,7 @@ func (x IdempotencyMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use IdempotencyMode.Descriptor instead.
 func (IdempotencyMode) EnumDescriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{0}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{0}
 }
 
 type ReconcileMode int32
@@ -105,11 +104,11 @@ func (x ReconcileMode) String() string {
 }
 
 func (ReconcileMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_yanshi_v1_adapter_proto_enumTypes[1].Descriptor()
+	return file_yanshi_v2_adapter_proto_enumTypes[1].Descriptor()
 }
 
 func (ReconcileMode) Type() protoreflect.EnumType {
-	return &file_yanshi_v1_adapter_proto_enumTypes[1]
+	return &file_yanshi_v2_adapter_proto_enumTypes[1]
 }
 
 func (x ReconcileMode) Number() protoreflect.EnumNumber {
@@ -118,7 +117,7 @@ func (x ReconcileMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use ReconcileMode.Descriptor instead.
 func (ReconcileMode) EnumDescriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{1}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{1}
 }
 
 type CancelMode int32
@@ -154,11 +153,11 @@ func (x CancelMode) String() string {
 }
 
 func (CancelMode) Descriptor() protoreflect.EnumDescriptor {
-	return file_yanshi_v1_adapter_proto_enumTypes[2].Descriptor()
+	return file_yanshi_v2_adapter_proto_enumTypes[2].Descriptor()
 }
 
 func (CancelMode) Type() protoreflect.EnumType {
-	return &file_yanshi_v1_adapter_proto_enumTypes[2]
+	return &file_yanshi_v2_adapter_proto_enumTypes[2]
 }
 
 func (x CancelMode) Number() protoreflect.EnumNumber {
@@ -167,7 +166,7 @@ func (x CancelMode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CancelMode.Descriptor instead.
 func (CancelMode) EnumDescriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{2}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{2}
 }
 
 type AdapterCapabilitySpec struct {
@@ -175,10 +174,10 @@ type AdapterCapabilitySpec struct {
 	CapabilityId             string                 `protobuf:"bytes,1,opt,name=capability_id,json=capabilityId,proto3" json:"capability_id,omitempty"`
 	CapabilityVersion        string                 `protobuf:"bytes,2,opt,name=capability_version,json=capabilityVersion,proto3" json:"capability_version,omitempty"`
 	CanonicalizerVersion     string                 `protobuf:"bytes,3,opt,name=canonicalizer_version,json=canonicalizerVersion,proto3" json:"canonicalizer_version,omitempty"`
-	IdempotencyMode          IdempotencyMode        `protobuf:"varint,4,opt,name=idempotency_mode,json=idempotencyMode,proto3,enum=yanshi.v1.IdempotencyMode" json:"idempotency_mode,omitempty"`
+	IdempotencyMode          IdempotencyMode        `protobuf:"varint,4,opt,name=idempotency_mode,json=idempotencyMode,proto3,enum=yanshi.v2.IdempotencyMode" json:"idempotency_mode,omitempty"`
 	IdempotencyWindowSeconds uint32                 `protobuf:"varint,5,opt,name=idempotency_window_seconds,json=idempotencyWindowSeconds,proto3" json:"idempotency_window_seconds,omitempty"`
-	ReconcileMode            ReconcileMode          `protobuf:"varint,6,opt,name=reconcile_mode,json=reconcileMode,proto3,enum=yanshi.v1.ReconcileMode" json:"reconcile_mode,omitempty"`
-	CancelMode               CancelMode             `protobuf:"varint,7,opt,name=cancel_mode,json=cancelMode,proto3,enum=yanshi.v1.CancelMode" json:"cancel_mode,omitempty"`
+	ReconcileMode            ReconcileMode          `protobuf:"varint,6,opt,name=reconcile_mode,json=reconcileMode,proto3,enum=yanshi.v2.ReconcileMode" json:"reconcile_mode,omitempty"`
+	CancelMode               CancelMode             `protobuf:"varint,7,opt,name=cancel_mode,json=cancelMode,proto3,enum=yanshi.v2.CancelMode" json:"cancel_mode,omitempty"`
 	RequiresPrepare          bool                   `protobuf:"varint,8,opt,name=requires_prepare,json=requiresPrepare,proto3" json:"requires_prepare,omitempty"`
 	AllowedDataLabels        []string               `protobuf:"bytes,9,rep,name=allowed_data_labels,json=allowedDataLabels,proto3" json:"allowed_data_labels,omitempty"`
 	OptionalMeta             map[string]string      `protobuf:"bytes,10,rep,name=optional_meta,json=optionalMeta,proto3" json:"optional_meta,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
@@ -188,7 +187,7 @@ type AdapterCapabilitySpec struct {
 
 func (x *AdapterCapabilitySpec) Reset() {
 	*x = AdapterCapabilitySpec{}
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[0]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -200,7 +199,7 @@ func (x *AdapterCapabilitySpec) String() string {
 func (*AdapterCapabilitySpec) ProtoMessage() {}
 
 func (x *AdapterCapabilitySpec) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[0]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -213,7 +212,7 @@ func (x *AdapterCapabilitySpec) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdapterCapabilitySpec.ProtoReflect.Descriptor instead.
 func (*AdapterCapabilitySpec) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{0}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *AdapterCapabilitySpec) GetCapabilityId() string {
@@ -300,7 +299,7 @@ type PrepareRequest struct {
 
 func (x *PrepareRequest) Reset() {
 	*x = PrepareRequest{}
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[1]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -312,7 +311,7 @@ func (x *PrepareRequest) String() string {
 func (*PrepareRequest) ProtoMessage() {}
 
 func (x *PrepareRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[1]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -325,7 +324,7 @@ func (x *PrepareRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareRequest.ProtoReflect.Descriptor instead.
 func (*PrepareRequest) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{1}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *PrepareRequest) GetEffectId() string {
@@ -370,7 +369,6 @@ func (x *PrepareRequest) GetResource() string {
 	return ""
 }
 
-// 只读 Prepare 固化默认值、单位和资源版本，并以同一输入生成命令及展示。
 type PrepareResponse struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	ImmutableCommand   []byte                 `protobuf:"bytes,1,opt,name=immutable_command,json=immutableCommand,proto3" json:"immutable_command,omitempty"`
@@ -384,7 +382,7 @@ type PrepareResponse struct {
 
 func (x *PrepareResponse) Reset() {
 	*x = PrepareResponse{}
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[2]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -396,7 +394,7 @@ func (x *PrepareResponse) String() string {
 func (*PrepareResponse) ProtoMessage() {}
 
 func (x *PrepareResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[2]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -409,7 +407,7 @@ func (x *PrepareResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PrepareResponse.ProtoReflect.Descriptor instead.
 func (*PrepareResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{2}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *PrepareResponse) GetImmutableCommand() []byte {
@@ -464,7 +462,7 @@ type DispatchRequest struct {
 
 func (x *DispatchRequest) Reset() {
 	*x = DispatchRequest{}
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[3]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -476,7 +474,7 @@ func (x *DispatchRequest) String() string {
 func (*DispatchRequest) ProtoMessage() {}
 
 func (x *DispatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[3]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -489,7 +487,7 @@ func (x *DispatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DispatchRequest.ProtoReflect.Descriptor instead.
 func (*DispatchRequest) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{3}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *DispatchRequest) GetEffectId() string {
@@ -564,7 +562,7 @@ type DispatchResponse struct {
 
 func (x *DispatchResponse) Reset() {
 	*x = DispatchResponse{}
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[4]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -576,7 +574,7 @@ func (x *DispatchResponse) String() string {
 func (*DispatchResponse) ProtoMessage() {}
 
 func (x *DispatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[4]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -589,7 +587,7 @@ func (x *DispatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DispatchResponse.ProtoReflect.Descriptor instead.
 func (*DispatchResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{4}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *DispatchResponse) GetEvidence() *AdapterEvidence {
@@ -611,7 +609,7 @@ type ReconcileRequest struct {
 
 func (x *ReconcileRequest) Reset() {
 	*x = ReconcileRequest{}
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[5]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -623,7 +621,7 @@ func (x *ReconcileRequest) String() string {
 func (*ReconcileRequest) ProtoMessage() {}
 
 func (x *ReconcileRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[5]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -636,7 +634,7 @@ func (x *ReconcileRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileRequest.ProtoReflect.Descriptor instead.
 func (*ReconcileRequest) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{5}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ReconcileRequest) GetEffectId() string {
@@ -676,7 +674,7 @@ type ReconcileResponse struct {
 
 func (x *ReconcileResponse) Reset() {
 	*x = ReconcileResponse{}
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[6]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -688,7 +686,7 @@ func (x *ReconcileResponse) String() string {
 func (*ReconcileResponse) ProtoMessage() {}
 
 func (x *ReconcileResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[6]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -701,7 +699,7 @@ func (x *ReconcileResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ReconcileResponse.ProtoReflect.Descriptor instead.
 func (*ReconcileResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{6}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *ReconcileResponse) GetEvidence() *AdapterEvidence {
@@ -724,7 +722,7 @@ type CancelEffectRequest struct {
 
 func (x *CancelEffectRequest) Reset() {
 	*x = CancelEffectRequest{}
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[7]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -736,7 +734,7 @@ func (x *CancelEffectRequest) String() string {
 func (*CancelEffectRequest) ProtoMessage() {}
 
 func (x *CancelEffectRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[7]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -749,7 +747,7 @@ func (x *CancelEffectRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelEffectRequest.ProtoReflect.Descriptor instead.
 func (*CancelEffectRequest) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{7}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CancelEffectRequest) GetEffectId() string {
@@ -796,7 +794,7 @@ type CancelEffectResponse struct {
 
 func (x *CancelEffectResponse) Reset() {
 	*x = CancelEffectResponse{}
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[8]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -808,7 +806,7 @@ func (x *CancelEffectResponse) String() string {
 func (*CancelEffectResponse) ProtoMessage() {}
 
 func (x *CancelEffectResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[8]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -821,7 +819,7 @@ func (x *CancelEffectResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelEffectResponse.ProtoReflect.Descriptor instead.
 func (*CancelEffectResponse) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{8}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *CancelEffectResponse) GetEvidence() *AdapterEvidence {
@@ -831,12 +829,11 @@ func (x *CancelEffectResponse) GetEvidence() *AdapterEvidence {
 	return nil
 }
 
-// 结果知识和取消处置分别回报。收到取消请求不能证明效果未执行。
 type AdapterEvidence struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
 	ReceiverReceiptId string                 `protobuf:"bytes,1,opt,name=receiver_receipt_id,json=receiverReceiptId,proto3" json:"receiver_receipt_id,omitempty"`
-	OutcomeKnowledge  OutcomeKnowledge       `protobuf:"varint,2,opt,name=outcome_knowledge,json=outcomeKnowledge,proto3,enum=yanshi.v1.OutcomeKnowledge" json:"outcome_knowledge,omitempty"`
-	CancelDisposition CancelDisposition      `protobuf:"varint,3,opt,name=cancel_disposition,json=cancelDisposition,proto3,enum=yanshi.v1.CancelDisposition" json:"cancel_disposition,omitempty"`
+	OutcomeKnowledge  OutcomeKnowledge       `protobuf:"varint,2,opt,name=outcome_knowledge,json=outcomeKnowledge,proto3,enum=yanshi.v2.OutcomeKnowledge" json:"outcome_knowledge,omitempty"`
+	CancelDisposition CancelDisposition      `protobuf:"varint,3,opt,name=cancel_disposition,json=cancelDisposition,proto3,enum=yanshi.v2.CancelDisposition" json:"cancel_disposition,omitempty"`
 	EvidenceRef       string                 `protobuf:"bytes,4,opt,name=evidence_ref,json=evidenceRef,proto3" json:"evidence_ref,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
@@ -844,7 +841,7 @@ type AdapterEvidence struct {
 
 func (x *AdapterEvidence) Reset() {
 	*x = AdapterEvidence{}
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[9]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -856,7 +853,7 @@ func (x *AdapterEvidence) String() string {
 func (*AdapterEvidence) ProtoMessage() {}
 
 func (x *AdapterEvidence) ProtoReflect() protoreflect.Message {
-	mi := &file_yanshi_v1_adapter_proto_msgTypes[9]
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -869,7 +866,7 @@ func (x *AdapterEvidence) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AdapterEvidence.ProtoReflect.Descriptor instead.
 func (*AdapterEvidence) Descriptor() ([]byte, []int) {
-	return file_yanshi_v1_adapter_proto_rawDescGZIP(), []int{9}
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AdapterEvidence) GetReceiverReceiptId() string {
@@ -900,24 +897,24 @@ func (x *AdapterEvidence) GetEvidenceRef() string {
 	return ""
 }
 
-var File_yanshi_v1_adapter_proto protoreflect.FileDescriptor
+var File_yanshi_v2_adapter_proto protoreflect.FileDescriptor
 
-const file_yanshi_v1_adapter_proto_rawDesc = "" +
+const file_yanshi_v2_adapter_proto_rawDesc = "" +
 	"\n" +
-	"\x17yanshi/v1/adapter.proto\x12\tyanshi.v1\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15yanshi/v1/event.proto\x1a\x19yanshi/v1/execution.proto\"\x93\x05\n" +
+	"\x17yanshi/v2/adapter.proto\x12\tyanshi.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15yanshi/v2/event.proto\"\x93\x05\n" +
 	"\x15AdapterCapabilitySpec\x12#\n" +
 	"\rcapability_id\x18\x01 \x01(\tR\fcapabilityId\x12-\n" +
 	"\x12capability_version\x18\x02 \x01(\tR\x11capabilityVersion\x123\n" +
 	"\x15canonicalizer_version\x18\x03 \x01(\tR\x14canonicalizerVersion\x12E\n" +
-	"\x10idempotency_mode\x18\x04 \x01(\x0e2\x1a.yanshi.v1.IdempotencyModeR\x0fidempotencyMode\x12<\n" +
+	"\x10idempotency_mode\x18\x04 \x01(\x0e2\x1a.yanshi.v2.IdempotencyModeR\x0fidempotencyMode\x12<\n" +
 	"\x1aidempotency_window_seconds\x18\x05 \x01(\rR\x18idempotencyWindowSeconds\x12?\n" +
-	"\x0ereconcile_mode\x18\x06 \x01(\x0e2\x18.yanshi.v1.ReconcileModeR\rreconcileMode\x126\n" +
-	"\vcancel_mode\x18\a \x01(\x0e2\x15.yanshi.v1.CancelModeR\n" +
+	"\x0ereconcile_mode\x18\x06 \x01(\x0e2\x18.yanshi.v2.ReconcileModeR\rreconcileMode\x126\n" +
+	"\vcancel_mode\x18\a \x01(\x0e2\x15.yanshi.v2.CancelModeR\n" +
 	"cancelMode\x12)\n" +
 	"\x10requires_prepare\x18\b \x01(\bR\x0frequiresPrepare\x12.\n" +
 	"\x13allowed_data_labels\x18\t \x03(\tR\x11allowedDataLabels\x12W\n" +
 	"\roptional_meta\x18\n" +
-	" \x03(\v22.yanshi.v1.AdapterCapabilitySpec.OptionalMetaEntryR\foptionalMeta\x1a?\n" +
+	" \x03(\v22.yanshi.v2.AdapterCapabilitySpec.OptionalMetaEntryR\foptionalMeta\x1a?\n" +
 	"\x11OptionalMetaEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xdc\x01\n" +
@@ -932,7 +929,7 @@ const file_yanshi_v1_adapter_proto_rawDesc = "" +
 	"\x0fPrepareResponse\x12+\n" +
 	"\x11immutable_command\x18\x01 \x01(\fR\x10immutableCommand\x120\n" +
 	"\x14display_manifest_jcs\x18\x02 \x01(\fR\x12displayManifestJcs\x12H\n" +
-	"\x11safety_projection\x18\x03 \x01(\v2\x1b.yanshi.v1.SafetyProjectionR\x10safetyProjection\x12)\n" +
+	"\x11safety_projection\x18\x03 \x01(\v2\x1b.yanshi.v2.SafetyProjectionR\x10safetyProjection\x12)\n" +
 	"\x10resource_version\x18\x04 \x01(\tR\x0fresourceVersion\x12%\n" +
 	"\x0erejection_code\x18\x05 \x01(\tR\rrejectionCode\"\x86\x03\n" +
 	"\x0fDispatchRequest\x12\x1b\n" +
@@ -947,14 +944,14 @@ const file_yanshi_v1_adapter_proto_rawDesc = "" +
 	"\rparams_sha256\x18\b \x01(\tR\fparamsSha256\x126\n" +
 	"\bdeadline\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"J\n" +
 	"\x10DispatchResponse\x126\n" +
-	"\bevidence\x18\x01 \x01(\v2\x1a.yanshi.v1.AdapterEvidenceR\bevidence\"\xaa\x01\n" +
+	"\bevidence\x18\x01 \x01(\v2\x1a.yanshi.v2.AdapterEvidenceR\bevidence\"\xaa\x01\n" +
 	"\x10ReconcileRequest\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12#\n" +
 	"\rcapability_id\x18\x02 \x01(\tR\fcapabilityId\x12-\n" +
 	"\x12capability_version\x18\x03 \x01(\tR\x11capabilityVersion\x12%\n" +
 	"\x0edispatch_epoch\x18\x04 \x01(\x04R\rdispatchEpoch\"K\n" +
 	"\x11ReconcileResponse\x126\n" +
-	"\bevidence\x18\x01 \x01(\v2\x1a.yanshi.v1.AdapterEvidenceR\bevidence\"\xc5\x01\n" +
+	"\bevidence\x18\x01 \x01(\v2\x1a.yanshi.v2.AdapterEvidenceR\bevidence\"\xc5\x01\n" +
 	"\x13CancelEffectRequest\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12#\n" +
 	"\rcapability_id\x18\x02 \x01(\tR\fcapabilityId\x12-\n" +
@@ -962,11 +959,11 @@ const file_yanshi_v1_adapter_proto_rawDesc = "" +
 	"\x0edispatch_epoch\x18\x04 \x01(\x04R\rdispatchEpoch\x12\x16\n" +
 	"\x06reason\x18\x05 \x01(\tR\x06reason\"N\n" +
 	"\x14CancelEffectResponse\x126\n" +
-	"\bevidence\x18\x01 \x01(\v2\x1a.yanshi.v1.AdapterEvidenceR\bevidence\"\xfb\x01\n" +
+	"\bevidence\x18\x01 \x01(\v2\x1a.yanshi.v2.AdapterEvidenceR\bevidence\"\xfb\x01\n" +
 	"\x0fAdapterEvidence\x12.\n" +
 	"\x13receiver_receipt_id\x18\x01 \x01(\tR\x11receiverReceiptId\x12H\n" +
-	"\x11outcome_knowledge\x18\x02 \x01(\x0e2\x1b.yanshi.v1.OutcomeKnowledgeR\x10outcomeKnowledge\x12K\n" +
-	"\x12cancel_disposition\x18\x03 \x01(\x0e2\x1c.yanshi.v1.CancelDispositionR\x11cancelDisposition\x12!\n" +
+	"\x11outcome_knowledge\x18\x02 \x01(\x0e2\x1b.yanshi.v2.OutcomeKnowledgeR\x10outcomeKnowledge\x12K\n" +
+	"\x12cancel_disposition\x18\x03 \x01(\x0e2\x1c.yanshi.v2.CancelDispositionR\x11cancelDisposition\x12!\n" +
 	"\fevidence_ref\x18\x04 \x01(\tR\vevidenceRef*p\n" +
 	"\x0fIdempotencyMode\x12 \n" +
 	"\x1cIDEMPOTENCY_MODE_UNSPECIFIED\x10\x00\x12\x19\n" +
@@ -980,54 +977,54 @@ const file_yanshi_v1_adapter_proto_rawDesc = "" +
 	"CancelMode\x12\x1b\n" +
 	"\x17CANCEL_MODE_UNSPECIFIED\x10\x00\x12\x14\n" +
 	"\x10CANCEL_MODE_NONE\x10\x01\x12\x17\n" +
-	"\x13CANCEL_MODE_REQUEST\x10\x02B\x1fZ\x1dyanshi/gen/yanshi/v1;yanshiv1b\x06proto3"
+	"\x13CANCEL_MODE_REQUEST\x10\x02B5Z3github.com/ruipengliu/yanshi/api/yanshi/v2;yanshiv2b\x06proto3"
 
 var (
-	file_yanshi_v1_adapter_proto_rawDescOnce sync.Once
-	file_yanshi_v1_adapter_proto_rawDescData []byte
+	file_yanshi_v2_adapter_proto_rawDescOnce sync.Once
+	file_yanshi_v2_adapter_proto_rawDescData []byte
 )
 
-func file_yanshi_v1_adapter_proto_rawDescGZIP() []byte {
-	file_yanshi_v1_adapter_proto_rawDescOnce.Do(func() {
-		file_yanshi_v1_adapter_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_yanshi_v1_adapter_proto_rawDesc), len(file_yanshi_v1_adapter_proto_rawDesc)))
+func file_yanshi_v2_adapter_proto_rawDescGZIP() []byte {
+	file_yanshi_v2_adapter_proto_rawDescOnce.Do(func() {
+		file_yanshi_v2_adapter_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_yanshi_v2_adapter_proto_rawDesc), len(file_yanshi_v2_adapter_proto_rawDesc)))
 	})
-	return file_yanshi_v1_adapter_proto_rawDescData
+	return file_yanshi_v2_adapter_proto_rawDescData
 }
 
-var file_yanshi_v1_adapter_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_yanshi_v1_adapter_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
-var file_yanshi_v1_adapter_proto_goTypes = []any{
-	(IdempotencyMode)(0),          // 0: yanshi.v1.IdempotencyMode
-	(ReconcileMode)(0),            // 1: yanshi.v1.ReconcileMode
-	(CancelMode)(0),               // 2: yanshi.v1.CancelMode
-	(*AdapterCapabilitySpec)(nil), // 3: yanshi.v1.AdapterCapabilitySpec
-	(*PrepareRequest)(nil),        // 4: yanshi.v1.PrepareRequest
-	(*PrepareResponse)(nil),       // 5: yanshi.v1.PrepareResponse
-	(*DispatchRequest)(nil),       // 6: yanshi.v1.DispatchRequest
-	(*DispatchResponse)(nil),      // 7: yanshi.v1.DispatchResponse
-	(*ReconcileRequest)(nil),      // 8: yanshi.v1.ReconcileRequest
-	(*ReconcileResponse)(nil),     // 9: yanshi.v1.ReconcileResponse
-	(*CancelEffectRequest)(nil),   // 10: yanshi.v1.CancelEffectRequest
-	(*CancelEffectResponse)(nil),  // 11: yanshi.v1.CancelEffectResponse
-	(*AdapterEvidence)(nil),       // 12: yanshi.v1.AdapterEvidence
-	nil,                           // 13: yanshi.v1.AdapterCapabilitySpec.OptionalMetaEntry
-	(*SafetyProjection)(nil),      // 14: yanshi.v1.SafetyProjection
+var file_yanshi_v2_adapter_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
+var file_yanshi_v2_adapter_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_yanshi_v2_adapter_proto_goTypes = []any{
+	(IdempotencyMode)(0),          // 0: yanshi.v2.IdempotencyMode
+	(ReconcileMode)(0),            // 1: yanshi.v2.ReconcileMode
+	(CancelMode)(0),               // 2: yanshi.v2.CancelMode
+	(*AdapterCapabilitySpec)(nil), // 3: yanshi.v2.AdapterCapabilitySpec
+	(*PrepareRequest)(nil),        // 4: yanshi.v2.PrepareRequest
+	(*PrepareResponse)(nil),       // 5: yanshi.v2.PrepareResponse
+	(*DispatchRequest)(nil),       // 6: yanshi.v2.DispatchRequest
+	(*DispatchResponse)(nil),      // 7: yanshi.v2.DispatchResponse
+	(*ReconcileRequest)(nil),      // 8: yanshi.v2.ReconcileRequest
+	(*ReconcileResponse)(nil),     // 9: yanshi.v2.ReconcileResponse
+	(*CancelEffectRequest)(nil),   // 10: yanshi.v2.CancelEffectRequest
+	(*CancelEffectResponse)(nil),  // 11: yanshi.v2.CancelEffectResponse
+	(*AdapterEvidence)(nil),       // 12: yanshi.v2.AdapterEvidence
+	nil,                           // 13: yanshi.v2.AdapterCapabilitySpec.OptionalMetaEntry
+	(*SafetyProjection)(nil),      // 14: yanshi.v2.SafetyProjection
 	(*timestamppb.Timestamp)(nil), // 15: google.protobuf.Timestamp
-	(OutcomeKnowledge)(0),         // 16: yanshi.v1.OutcomeKnowledge
-	(CancelDisposition)(0),        // 17: yanshi.v1.CancelDisposition
+	(OutcomeKnowledge)(0),         // 16: yanshi.v2.OutcomeKnowledge
+	(CancelDisposition)(0),        // 17: yanshi.v2.CancelDisposition
 }
-var file_yanshi_v1_adapter_proto_depIdxs = []int32{
-	0,  // 0: yanshi.v1.AdapterCapabilitySpec.idempotency_mode:type_name -> yanshi.v1.IdempotencyMode
-	1,  // 1: yanshi.v1.AdapterCapabilitySpec.reconcile_mode:type_name -> yanshi.v1.ReconcileMode
-	2,  // 2: yanshi.v1.AdapterCapabilitySpec.cancel_mode:type_name -> yanshi.v1.CancelMode
-	13, // 3: yanshi.v1.AdapterCapabilitySpec.optional_meta:type_name -> yanshi.v1.AdapterCapabilitySpec.OptionalMetaEntry
-	14, // 4: yanshi.v1.PrepareResponse.safety_projection:type_name -> yanshi.v1.SafetyProjection
-	15, // 5: yanshi.v1.DispatchRequest.deadline:type_name -> google.protobuf.Timestamp
-	12, // 6: yanshi.v1.DispatchResponse.evidence:type_name -> yanshi.v1.AdapterEvidence
-	12, // 7: yanshi.v1.ReconcileResponse.evidence:type_name -> yanshi.v1.AdapterEvidence
-	12, // 8: yanshi.v1.CancelEffectResponse.evidence:type_name -> yanshi.v1.AdapterEvidence
-	16, // 9: yanshi.v1.AdapterEvidence.outcome_knowledge:type_name -> yanshi.v1.OutcomeKnowledge
-	17, // 10: yanshi.v1.AdapterEvidence.cancel_disposition:type_name -> yanshi.v1.CancelDisposition
+var file_yanshi_v2_adapter_proto_depIdxs = []int32{
+	0,  // 0: yanshi.v2.AdapterCapabilitySpec.idempotency_mode:type_name -> yanshi.v2.IdempotencyMode
+	1,  // 1: yanshi.v2.AdapterCapabilitySpec.reconcile_mode:type_name -> yanshi.v2.ReconcileMode
+	2,  // 2: yanshi.v2.AdapterCapabilitySpec.cancel_mode:type_name -> yanshi.v2.CancelMode
+	13, // 3: yanshi.v2.AdapterCapabilitySpec.optional_meta:type_name -> yanshi.v2.AdapterCapabilitySpec.OptionalMetaEntry
+	14, // 4: yanshi.v2.PrepareResponse.safety_projection:type_name -> yanshi.v2.SafetyProjection
+	15, // 5: yanshi.v2.DispatchRequest.deadline:type_name -> google.protobuf.Timestamp
+	12, // 6: yanshi.v2.DispatchResponse.evidence:type_name -> yanshi.v2.AdapterEvidence
+	12, // 7: yanshi.v2.ReconcileResponse.evidence:type_name -> yanshi.v2.AdapterEvidence
+	12, // 8: yanshi.v2.CancelEffectResponse.evidence:type_name -> yanshi.v2.AdapterEvidence
+	16, // 9: yanshi.v2.AdapterEvidence.outcome_knowledge:type_name -> yanshi.v2.OutcomeKnowledge
+	17, // 10: yanshi.v2.AdapterEvidence.cancel_disposition:type_name -> yanshi.v2.CancelDisposition
 	11, // [11:11] is the sub-list for method output_type
 	11, // [11:11] is the sub-list for method input_type
 	11, // [11:11] is the sub-list for extension type_name
@@ -1035,29 +1032,28 @@ var file_yanshi_v1_adapter_proto_depIdxs = []int32{
 	0,  // [0:11] is the sub-list for field type_name
 }
 
-func init() { file_yanshi_v1_adapter_proto_init() }
-func file_yanshi_v1_adapter_proto_init() {
-	if File_yanshi_v1_adapter_proto != nil {
+func init() { file_yanshi_v2_adapter_proto_init() }
+func file_yanshi_v2_adapter_proto_init() {
+	if File_yanshi_v2_adapter_proto != nil {
 		return
 	}
-	file_yanshi_v1_event_proto_init()
-	file_yanshi_v1_execution_proto_init()
+	file_yanshi_v2_event_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v1_adapter_proto_rawDesc), len(file_yanshi_v1_adapter_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v2_adapter_proto_rawDesc), len(file_yanshi_v2_adapter_proto_rawDesc)),
 			NumEnums:      3,
 			NumMessages:   11,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
-		GoTypes:           file_yanshi_v1_adapter_proto_goTypes,
-		DependencyIndexes: file_yanshi_v1_adapter_proto_depIdxs,
-		EnumInfos:         file_yanshi_v1_adapter_proto_enumTypes,
-		MessageInfos:      file_yanshi_v1_adapter_proto_msgTypes,
+		GoTypes:           file_yanshi_v2_adapter_proto_goTypes,
+		DependencyIndexes: file_yanshi_v2_adapter_proto_depIdxs,
+		EnumInfos:         file_yanshi_v2_adapter_proto_enumTypes,
+		MessageInfos:      file_yanshi_v2_adapter_proto_msgTypes,
 	}.Build()
-	File_yanshi_v1_adapter_proto = out.File
-	file_yanshi_v1_adapter_proto_goTypes = nil
-	file_yanshi_v1_adapter_proto_depIdxs = nil
+	File_yanshi_v2_adapter_proto = out.File
+	file_yanshi_v2_adapter_proto_goTypes = nil
+	file_yanshi_v2_adapter_proto_depIdxs = nil
 }

@@ -7,7 +7,8 @@ import (
 	"log/slog"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/artifact"
 	"yanshi/internal/clock"
 	"yanshi/internal/lifecycle"
@@ -15,7 +16,6 @@ import (
 	"yanshi/internal/tracing"
 	"yanshi/internal/usage"
 	"yanshi/internal/workqueue"
-	"yanshi/sdk/nodesdk"
 )
 
 // Controller 是沙箱外的受信组件（ADR-0008）：认领沙箱、领取其 Inbox 中的调用、

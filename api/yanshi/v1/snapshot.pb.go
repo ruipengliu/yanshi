@@ -1597,7 +1597,7 @@ const file_yanshi_v1_snapshot_proto_rawDesc = "" +
 	"\acreated\x18\x01 \x01(\v2\x1a.yanshi.v1.ScheduleCreatedR\acreated\x12.\n" +
 	"\x04last\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x04last\x125\n" +
 	"\bnext_due\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\anextDue\x124\n" +
-	"\benvelope\x18\x04 \x01(\v2\x18.yanshi.v1.EventEnvelopeR\benvelopeB\x1fZ\x1dyanshi/gen/yanshi/v1;yanshiv1b\x06proto3"
+	"\benvelope\x18\x04 \x01(\v2\x18.yanshi.v1.EventEnvelopeR\benvelopeB5Z3github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1b\x06proto3"
 
 var (
 	file_yanshi_v1_snapshot_proto_rawDescOnce sync.Once

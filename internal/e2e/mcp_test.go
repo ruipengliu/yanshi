@@ -12,8 +12,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/mcpcap"
-	"yanshi/sdk/nodesdk"
 )
 
 // TestRemoteMCPToolNeedsApproval：远程 MCP Server 中未声明只读的工具，经审批后才执行（docs/guides/configuration.md）。

@@ -17,8 +17,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v1 "yanshi/gen/yanshi/v1"
-	v2 "yanshi/gen/yanshi/v2"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
 	"yanshi/internal/app"
 	"yanshi/internal/clock"
 	"yanshi/internal/httpapi"
@@ -31,7 +32,6 @@ import (
 	"yanshi/internal/service"
 	"yanshi/internal/session"
 	"yanshi/internal/shard"
-	sdk "yanshi/sdk/go/outbox"
 )
 
 type abaDatabase struct {

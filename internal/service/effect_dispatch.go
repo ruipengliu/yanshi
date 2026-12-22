@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/effect"
 	"yanshi/internal/jcs"
 	"yanshi/internal/model"
@@ -416,7 +416,7 @@ func (s *Service) LateNodeResult(ctx context.Context, endUser, nodeID string, re
 		}
 		return err
 	}
-	if row.Recipient != nodeID || row.AdapterID != effect.NodeAdapterID {
+	if row.Recipient != nodeID || (row.AdapterID != effect.NodeAdapterID && row.AdapterID != effect.SandboxAdapterID) {
 		return session.ErrInvalid
 	}
 	return s.recordNodeEffectResult(ctx, row, nodeID, res)

@@ -1,0 +1,10 @@
+go 1.27.1
+
+use (
+	.
+	./api
+	./examples
+	./sdk/go
+	./sdk/mobile
+	./sdk/nodesdk
+)

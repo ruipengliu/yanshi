@@ -27,10 +27,85 @@ func main() {
 	}
 }
 
-func checkImports(root string) ([]string, error) {
-	module, err := readModule(filepath.Join(root, "go.mod"))
+type modEntry struct {
+	prefix string
+	dir    string
+}
+
+func discoverModules(root string) ([]modEntry, error) {
+	var mods []modEntry
+	err := filepath.WalkDir(root, func(filename string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.IsDir() {
+			switch entry.Name() {
+			case "node_modules", ".git", ".agents", ".claude", "testdata", "build", "bin":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if entry.Name() != "go.mod" {
+			return nil
+		}
+		modPath, err := readModule(filename)
+		if err != nil {
+			return err
+		}
+		relDir, err := filepath.Rel(root, filepath.Dir(filename))
+		if err != nil {
+			return err
+		}
+		relDir = filepath.ToSlash(relDir)
+		if relDir == "." {
+			relDir = ""
+		}
+		mods = append(mods, modEntry{prefix: modPath, dir: relDir})
+		return nil
+	})
 	if err != nil {
 		return nil, err
+	}
+	if len(mods) == 0 {
+		return nil, fmt.Errorf("%s: 未找到 go.mod", root)
+	}
+	// 最长前缀优先，避免子模块路径被根模块前缀误切分。
+	for i := 0; i < len(mods); i++ {
+		for j := i + 1; j < len(mods); j++ {
+			if len(mods[j].prefix) > len(mods[i].prefix) {
+				mods[i], mods[j] = mods[j], mods[i]
+			}
+		}
+	}
+	return mods, nil
+}
+
+func resolveRepoTarget(mods []modEntry, importPath string) (string, bool) {
+	for _, m := range mods {
+		if importPath == m.prefix {
+			return m.dir, true
+		}
+		if rest, ok := strings.CutPrefix(importPath, m.prefix+"/"); ok {
+			if m.dir == "" {
+				return rest, true
+			}
+			return m.dir + "/" + rest, true
+		}
+	}
+	return "", false
+}
+
+func checkImports(root string) ([]string, error) {
+	mods, err := discoverModules(root)
+	if err != nil {
+		return nil, err
+	}
+	rootModule := mods[len(mods)-1].prefix
+	for _, m := range mods {
+		if m.dir == "" {
+			rootModule = m.prefix
+			break
+		}
 	}
 
 	var violations []string
@@ -73,7 +148,7 @@ func checkImports(root string) ([]string, error) {
 			if err != nil {
 				return fmt.Errorf("%s:%d: 无法解析导入路径 %s: %w", rel, line, spec.Path.Value, err)
 			}
-			target, ok := strings.CutPrefix(importPath, module+"/")
+			target, ok := resolveRepoTarget(mods, importPath)
 			if !ok {
 				continue
 			}
@@ -86,7 +161,7 @@ func checkImports(root string) ([]string, error) {
 				continue
 			}
 			if reason := forbiddenImport(source, target); reason != "" {
-				violations = append(violations, fmt.Sprintf("%s:%d: %s（%s/%s 导入 %s）", rel, line, reason, module, source, importPath))
+				violations = append(violations, fmt.Sprintf("%s:%d: %s（%s/%s 导入 %s）", rel, line, reason, rootModule, source, importPath))
 			}
 		}
 		return nil
@@ -135,6 +210,16 @@ func isL1(path string) bool {
 
 func forbiddenImport(source, target string) string {
 	internal := inTree(source, "internal")
+	if inTree(source, "api") && !inTree(target, "api") {
+		return "公开契约模块 api 不得导入仓库内其他包"
+	}
+	if inTree(source, "examples") && inTree(target, "internal", "cmd") {
+		return "示例模块 examples 只能导入公开 api 与 sdk，不得导入内核内部包"
+	}
+	if inTree(source, "internal/kernel", "cmd/yanshi-kernel") &&
+		inTree(target, "internal/agent", "internal/adapter", "internal/app", "internal/webui", "internal/memory/pgmemory", "examples") {
+		return "纯 L0 内核（internal/kernel、cmd/yanshi-kernel）不得导入业务/L1/适配器/控制台/向量记忆或示例包"
+	}
 	// L2 隔离也适用于装配包，重叠的规则只报告一次。
 	if inTree(target, "examples/l2") && (internal || inTree(source, "cmd/yanshi", "sdk")) {
 		return "生产包不得导入 L2 示例"
@@ -186,13 +271,20 @@ func forbiddenImport(source, target string) string {
 			"internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/interaction", "internal/summary", "internal/revocation", "internal/policy") {
 			return "能力适配器不得导入 L0 存储与裁决包"
 		}
-	case internal && !inTree(source, "internal/app", "internal/e2e", "internal/sim", "internal/eval", "internal/deploytest"):
+	case inTree(source, "internal/app"):
+		if inTree(target, "internal/adapter") {
+			return "装配核心不得静态导入具体能力适配器"
+		}
+	case internal && !inTree(source, "internal/e2e", "internal/sim", "internal/eval", "internal/deploytest"):
 		if isL1(target) {
 			return "L0 核心不得导入 L1"
 		}
 		if inTree(target, "internal/adapter") {
 			return "L0 核心不得导入能力适配器"
 		}
+	}
+	if inTree(source, "sdk") && inTree(target, "internal") {
+		return "公开 SDK 不得导入 internal 包"
 	}
 	return ""
 }

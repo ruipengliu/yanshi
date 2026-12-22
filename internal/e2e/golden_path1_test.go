@@ -12,7 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	adaptercore "yanshi/internal/adapter/core"
 	"yanshi/internal/agent/agentdef"
 	"yanshi/internal/app"

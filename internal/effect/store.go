@@ -310,7 +310,7 @@ func (l *Ledger) RecordEvidence(ctx context.Context, evidence Evidence) (Effect,
 		}
 		switch {
 		case e.OutcomeKnowledge == ConflictedReview:
-		case e.AdapterID == NodeAdapterID && e.OutcomeKnowledge == Pending && evidence.Outcome == Unknown:
+		case (e.AdapterID == NodeAdapterID || e.AdapterID == SandboxAdapterID) && e.OutcomeKnowledge == Pending && evidence.Outcome == Unknown:
 			e.OutcomeKnowledge = Unknown
 			e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}
 		case e.OutcomeKnowledge.terminal() && evidence.Outcome.terminal() && e.OutcomeKnowledge != evidence.Outcome:

@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/adapter/a2a"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/artifact"
 	"yanshi/internal/effect"
 	"yanshi/internal/policy"
@@ -21,7 +21,9 @@ import (
 
 func (c *Core) initEffects() {
 	stores, opts := &c.Stores, &c.opts
-	c.Service.ApprovalFields = map[string]func(*v1.EffectIntent) ([]string, error){a2a.AdapterID: a2a.ApprovalParams}
+	if len(opts.ApprovalFields) > 0 {
+		c.Service.ApprovalFields = maps.Clone(opts.ApprovalFields)
+	}
 	if c.Service.ResolveEffect == nil {
 		c.Service.ResolveEffect = c.ResolveEffect
 	}

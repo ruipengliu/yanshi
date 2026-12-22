@@ -1,0 +1,330 @@
+syntax = "proto3";
+
+// Connection v2 协议：HostApp SDK 经 WebSocket /v2/connect 连接网关，每帧一条消息。
+// 统一使用 exec_id、TargetRef 与通用 RespondInteraction / CancelEffect 原语。
+package yanshi.v2;
+
+import "google/protobuf/timestamp.proto";
+import "yanshi/v2/event.proto";
+
+option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v2;yanshiv2";
+
+enum Risk {
+  RISK_UNSPECIFIED = 0;
+  RISK_LOW = 1;
+  RISK_HIGH = 2;
+}
+
+message CapabilitySpec {
+  string name = 1;
+  string description = 2;
+  string input_schema_json = 3;
+  bool idempotent = 4;
+  Risk risk = 5;
+  uint32 timeout_seconds = 6;
+}
+
+message NodeMessage {
+  oneof msg {
+    Hello hello = 1;
+    InvokeResult result = 2;
+    Subscribe subscribe = 3;
+    Unsubscribe unsubscribe = 4;
+    ClientRequest request = 5;
+    Activity activity = 6;
+    CallStart call_start = 7;
+    CallAudio call_audio = 8;
+    CallControl call_control = 9;
+    PlaybackAck playback_ack = 10;
+  }
+}
+
+message GatewayMessage {
+  oneof msg {
+    Welcome welcome = 1;
+    Invoke invoke = 2;
+    Cancel cancel = 3;
+    ResultAck result_ack = 4;
+    Event event = 5;
+    LiveDelta delta = 6;
+    ClientResponse response = 7;
+    SubscriptionEnded subscription_ended = 8;
+    Presence presence = 9;
+    CallEvent call_event = 10;
+    StreamCancelled stream_cancelled = 11;
+  }
+}
+
+message StreamFeatures {
+  uint32 version = 1;
+  bool received_ack = 2;
+  bool rendered_sample_ack = 3;
+}
+
+message Hello {
+  string node_id = 1;
+  string token = 2;
+  string business_line = 3;
+  string end_user = 4;
+  string label = 5;
+  string kind = 6;
+  string host_app = 7;
+  string sdk_version = 8;
+  repeated CapabilitySpec capabilities = 9;
+  bool client_only = 10;
+  string push_platform = 11;
+  string push_token = 12;
+  StreamFeatures stream_features = 13;
+}
+
+message Welcome {
+  string node_id = 1;
+  string label = 2;
+  StreamFeatures stream_features = 3;
+}
+
+message Invoke {
+  string session_id = 1;
+  string exec_id = 2;
+  string call_id = 3;
+  string capability = 4;
+  string arguments_json = 5;
+  google.protobuf.Timestamp deadline = 6;
+}
+
+message Cancel {
+  string call_id = 1;
+}
+
+message InvokeResult {
+  string call_id = 1;
+  repeated ContentBlock content = 2;
+  bool is_error = 3;
+  optional OutcomeKnowledge outcome_knowledge = 4;
+}
+
+message ResultAck {
+  string call_id = 1;
+}
+
+message CapabilitySet {
+  repeated CapabilitySpec capabilities = 1;
+}
+
+message Subscribe {
+  string session_id = 1;
+  uint64 after_seq = 2;
+}
+
+message Unsubscribe {
+  string session_id = 1;
+}
+
+message SubscriptionEnded {
+  string session_id = 1;
+  string reason = 2;
+}
+
+message LiveDelta {
+  string session_id = 1;
+  string exec_id = 2;
+  uint64 exec_epoch = 3;
+  uint64 after_seq = 4;
+  string text = 5;
+  bool snapshot = 6;
+  bool end = 7;
+  string reasoning = 8;
+  uint64 generation = 9;
+  uint64 chunk_seq = 10;
+  string stream_id = 11;
+}
+
+message ClientRequest {
+  string request_id = 1;
+  oneof op {
+    CreateSession create_session = 2;
+    SubmitInput submit = 3;
+    InterruptExecution interrupt = 4;
+    DecideApproval decide = 5;
+    CloseSession close = 6;
+    RespondInteraction respond_interaction = 7;
+    CancelEffect cancel_effect = 8;
+  }
+}
+
+message CreateSession {
+  string target_id = 1;
+  string target_version = 2;
+  string idempotency_key = 3;
+}
+
+message SubmitInput {
+  string session_id = 1;
+  repeated ContentBlock input = 2;
+  string input_id = 3;
+}
+
+message InterruptExecution {
+  string session_id = 1;
+  string exec_id = 2;
+}
+
+message DecideApproval {
+  string session_id = 1;
+  string effect_id = 2;
+  bool approve = 3;
+}
+
+message CloseSession {
+  string session_id = 1;
+  string reason = 2;
+}
+
+message RespondInteraction {
+  string session_id = 1;
+  string interaction_id = 2;
+  string response_id = 3;
+  bytes payload_json = 4;
+}
+
+message CancelEffect {
+  string session_id = 1;
+  string effect_id = 2;
+}
+
+message ClientResponse {
+  string request_id = 1;
+  ClientError error = 2;
+  string session_id = 3;
+  string exec_id = 4;
+  bool steered = 5;
+  bool duplicate = 6;
+}
+
+message ClientError {
+  string code = 1;
+  string message = 2;
+  google.protobuf.Timestamp retry_at = 3;
+}
+
+message Activity {
+  string session_id = 1;
+  bool focused = 2;
+  bool typing = 3;
+}
+
+message Presence {
+  string session_id = 1;
+  repeated Viewer viewers = 2;
+}
+
+message Viewer {
+  string device_id = 1;
+  string label = 2;
+  string kind = 3;
+  bool focused = 4;
+  bool typing = 5;
+}
+
+message CallStart {
+  string call_id = 1;
+  string session_id = 2;
+  StreamFeatures player_features = 3;
+}
+
+message CallAudio {
+  string call_id = 1;
+  bytes pcm = 2;
+}
+
+message CallControl {
+  string call_id = 1;
+  CallAction action = 2;
+  uint64 generation = 3;
+  string cancel_id = 4;
+  string stream_id = 5;
+}
+
+enum CallAction {
+  CALL_ACTION_UNSPECIFIED = 0;
+  CALL_ACTION_MUTE = 1;
+  CALL_ACTION_UNMUTE = 2;
+  CALL_ACTION_INTERRUPT = 3;
+  CALL_ACTION_HANGUP = 4;
+}
+
+message CallEvent {
+  string call_id = 1;
+  oneof kind {
+    CallReady ready = 2;
+    CallOutputAudio audio = 3;
+    CallSpeech speech = 4;
+    CallText text = 5;
+    CallResponseDone response_done = 6;
+    CallTask task = 7;
+    CallEnded ended = 8;
+    ClientError error = 9;
+  }
+}
+
+message CallReady {
+  string model = 1;
+  string voice = 2;
+  uint32 input_sample_rate = 3;
+  uint32 output_sample_rate = 4;
+  string stream_id = 5;
+  StreamFeatures effective_features = 6;
+}
+
+message CallOutputAudio {
+  bytes pcm = 1;
+  string response_id = 2;
+  uint64 generation = 3;
+  uint64 chunk_seq = 4;
+  uint64 start_sample = 5;
+  uint64 end_sample = 6;
+}
+
+message CallSpeech {}
+
+message CallText {
+  string role = 1;
+  string text = 2;
+  bool final = 3;
+  string response_id = 4;
+  uint64 generation = 5;
+  uint64 chunk_seq = 6;
+  optional uint64 align_start_sample = 7;
+  optional uint64 align_end_sample = 8;
+}
+
+message CallResponseDone {
+  string response_id = 1;
+  uint64 generation = 2;
+  uint64 total_chunks = 3;
+  uint64 total_samples = 4;
+}
+
+message PlaybackAck {
+  string stream_id = 1;
+  uint64 generation = 2;
+  uint64 ack_seq = 3;
+  optional uint64 received_through = 4;
+  optional uint64 played_through = 5;
+  repeated StreamSequenceRange missing_chunks = 6;
+  bool final = 7;
+  optional uint64 stop_elapsed_us = 8;
+  string cancel_id = 9;
+}
+
+message StreamCancelled {
+  string stream_id = 1;
+  uint64 generation = 2;
+  string cancel_id = 3;
+  string reason = 4;
+}
+
+message CallTask {
+  string exec_id = 1;
+  string status = 2;
+}

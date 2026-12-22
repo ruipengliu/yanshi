@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/agentview"
 	"yanshi/internal/capability/capname"
+	"yanshi/internal/effect"
 	"yanshi/internal/metrics"
 	"yanshi/internal/session"
 	"yanshi/internal/tracing"
@@ -96,6 +97,25 @@ func (s *Service) afterClose(ctx context.Context, st *session.State) error {
 		for _, b := range st.Background {
 			if err := s.Nodes.Cancel(ctx, st.Created.GetEndUser(), b.NodeID, b.CallID); err != nil {
 				return err
+			}
+		}
+		if s.Effects != nil {
+			for effID, track := range st.EffectStates {
+				if !st.DispatchedEffects[effID] || track.OutcomeKnowledge != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+					continue
+				}
+				row, err := s.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: effID})
+				if errors.Is(err, effect.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				if row.AdapterID == effect.NodeAdapterID || row.AdapterID == effect.SandboxAdapterID {
+					if err := s.Nodes.Cancel(ctx, st.Created.GetEndUser(), row.Recipient, NodeEffectCallID(st.SessionID, effID)); err != nil {
+						return err
+					}
+				}
 			}
 		}
 	}

@@ -15,9 +15,9 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/realtime"
-	"yanshi/sdk/nodesdk"
 )
 
 // 播放器只从交给宿主的 PCM 取样，以源采样位置记下消费的值。

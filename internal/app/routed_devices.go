@@ -4,14 +4,14 @@ import (
 	"context"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/artifact"
 	"yanshi/internal/node"
 	"yanshi/internal/notify"
 	"yanshi/internal/presence"
 	"yanshi/internal/sandbox"
 	"yanshi/internal/shard"
-	"yanshi/sdk/nodesdk"
 )
 
 type routedDir struct{ r *storeRouter }

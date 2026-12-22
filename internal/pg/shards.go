@@ -91,6 +91,7 @@ var Tables = map[string]TableKey{
 	"memories": {Class: ByEndUser, Column: "end_user",
 		Offline: []string{"DeleteSession：扫描来源 Session 的真实 EndUser，再逐键删除；Janitor 已知归属时用 DeleteSessionForEndUser"}},
 	"memory_grants":          {Class: ByEndUser, Column: "end_user"},
+	"data_grants":            {Class: ByEndUser, Column: "end_user"},
 	"memory_access":          {Class: ByEndUser, Column: "end_user"},
 	"memory_internal_access": {Class: ByEndUser, Column: "end_user"},
 	"usage_entries": {Class: ByEndUser, Column: "end_user",

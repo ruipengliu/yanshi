@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	"yanshi/internal/effect"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/inputindex"

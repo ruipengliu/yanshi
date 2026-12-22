@@ -10,7 +10,7 @@ package yanshi.v1;
 import "google/protobuf/timestamp.proto";
 import "yanshi/v1/event.proto";
 
-option go_package = "yanshi/gen/yanshi/v1;yanshiv1";
+option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v1;yanshiv1";
 
 enum Risk {
   RISK_UNSPECIFIED = 0;

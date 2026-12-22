@@ -22,7 +22,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 	"yanshi/internal/capability"
 	"yanshi/internal/eventlog"
 	"yanshi/internal/model"
@@ -30,7 +31,6 @@ import (
 	"yanshi/internal/pg"
 	"yanshi/internal/pg/pgtest"
 	"yanshi/internal/shard"
-	"yanshi/sdk/nodesdk"
 )
 
 type failoverReport struct {

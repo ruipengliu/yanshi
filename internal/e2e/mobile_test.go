@@ -12,9 +12,9 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "yanshi/gen/yanshi/v1"
+	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	yanshi "github.com/ruipengliu/yanshi/sdk/mobile"
 	"yanshi/internal/model"
-	yanshi "yanshi/sdk/mobile"
 )
 
 // 移动端绑定层（sdk/mobile）的原生侧实现：参数与回调都是 protobuf 字节，与 Swift / Kotlin 看到的一致。

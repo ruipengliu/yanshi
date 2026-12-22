@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"time"
 
-	v2 "yanshi/gen/yanshi/v2"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 type TransitionKind string
