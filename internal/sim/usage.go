@@ -7,8 +7,6 @@ import (
 	"slices"
 	"time"
 
-	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/eventlog"
 	"yanshi/internal/ids"
 	"yanshi/internal/janitor"
 	"yanshi/internal/shard"
@@ -141,22 +139,12 @@ func (w *World) checkUsage() error {
 	}
 	committed := map[string]uint64{}
 	for _, sid := range append(slices.Clone(w.sessions), w.closed...) {
-		events, err := eventlog.ReadAll(ctx, w.log, sid, 0)
+		c, err := w.syncSessionCache(ctx, sid)
 		if err != nil {
 			return err
 		}
-		var user string
-		for _, e := range events {
-			var u *v1.Usage
-			switch p := e.GetPayload().(type) {
-			case *v1.Event_SessionCreated:
-				user = p.SessionCreated.GetEndUser()
-			case *v1.Event_AssistantMessage:
-				u = p.AssistantMessage.GetUsage()
-			case *v1.Event_ContextCompacted:
-				u = p.ContextCompacted.GetUsage()
-			}
-			committed[user] += u.GetInputTokens() + u.GetOutputTokens()
+		if len(c.events) > 0 {
+			committed[c.endUser] += c.committedTokens
 		}
 	}
 	for user, n := range committed {

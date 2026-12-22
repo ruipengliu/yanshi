@@ -8,10 +8,8 @@ import (
 	"io"
 	"sort"
 
-	"yanshi/internal/eventlog"
 	"yanshi/internal/lifecycle"
 	"yanshi/internal/outbox"
-	"yanshi/internal/session"
 )
 
 // checkOutbox 双向核对日志与信封：既检查漏写，也检查失败提交留下的孤立信封。
@@ -44,20 +42,12 @@ func (w *World) checkOutbox() error {
 			return err
 		}
 		deleted := err == nil
-		events, err := eventlog.ReadAll(ctx, w.log, sid, 0)
+		c, err := w.syncSessionCache(ctx, sid)
 		if err != nil {
 			return err
 		}
-		expected := map[string]outbox.Envelope{}
-		st := &session.State{SessionID: sid}
-		for _, event := range events {
-			if e := session.SelectEnvelope(st, event); e != nil {
-				expected[e.EnvelopeID] = *e
-			}
-			if err := st.Apply(event); err != nil {
-				return err
-			}
-		}
+		expected := c.expectedEnvelopes
+		matched := make(map[string]bool, len(actual))
 		deletions := 0
 		seen := map[string]bool{}
 		for _, e := range actual {
@@ -78,18 +68,21 @@ func (w *World) checkOutbox() error {
 			if want, ok := expected[e.EnvelopeID]; !ok || want != e {
 				return fmt.Errorf("invariant: envelope %s has no matching committed event", e.EnvelopeID)
 			}
-			delete(expected, e.EnvelopeID)
+			matched[e.EnvelopeID] = true
 		}
 		if deleted && deletions != 1 && !(deletions == 0 && w.prunedEnvelopes[outbox.ID(sid, 0, outbox.SessionDeleted)]) {
 			return fmt.Errorf("invariant: session %s has %d deletion envelopes", sid, deletions)
 		}
-		for id := range expected {
-			if w.prunedEnvelopes[id] {
-				delete(expected, id)
+		if !deleted {
+			missing := 0
+			for id := range expected {
+				if !matched[id] && !w.prunedEnvelopes[id] {
+					missing++
+				}
 			}
-		}
-		if !deleted && len(expected) != 0 {
-			return fmt.Errorf("invariant: session %s lacks %d envelopes", sid, len(expected))
+			if missing != 0 {
+				return fmt.Errorf("invariant: session %s lacks %d envelopes", sid, missing)
+			}
 		}
 	}
 	return nil

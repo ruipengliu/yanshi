@@ -438,6 +438,9 @@ type World struct {
 	observedEnvelopes map[string]bool
 	outboxConsumer    outboxConsumer
 	prunedEnvelopes   map[string]bool
+	invCache          map[string]*simSessionCache
+	invGen            uint64
+	invSyncing        bool
 	// children 是发现的委托子 Session（discoverChildren），parentOf 是它们的父 Session。
 	children  []string
 	parentOf  map[string]string
@@ -1423,6 +1426,7 @@ func (w *World) quiesce() error {
 				idleRounds = 0
 				continue // 拨钟可能让未来定时到期，回到原循环重新收敛。
 			}
+			w.invCache = nil
 			if err := w.CheckInvariants(); err != nil {
 				return err
 			}
@@ -1480,6 +1484,10 @@ func (w *World) quiesce() error {
 
 // CheckInvariants 独立于写入方重新投影每个 Session 日志，并检查跨组件不变量。
 func (w *World) CheckInvariants() error {
+	w.invGen++
+	w.invSyncing = true
+	defer func() { w.invSyncing = false }()
+	ctx := context.Background()
 	if err := w.checkOutbox(); err != nil {
 		return err
 	}
@@ -1491,105 +1499,71 @@ func (w *World) CheckInvariants() error {
 	}
 	loopSteps := w.Stats.LoopSteps
 	for _, sid := range w.known() {
-		events, err := eventlog.ReadAll(context.Background(), w.log, sid, 0)
+		c, err := w.syncSessionCache(ctx, sid)
 		if err != nil {
 			return err
 		}
-		if len(events) == 0 {
+		if len(c.events) == 0 {
 			continue // 尚未创建（委托还没派发）或已删除的子 Session
 		}
-		st, err := session.Reduce(events)
-		if err != nil {
-			return fmt.Errorf("invariant: log of %s is invalid: %w", sid, err)
-		}
-		// 由快照加剩余日志恢复的投影必须与完整回放逐字节一致。
-		loaded, err := w.store.Load(context.Background(), sid)
-		if err != nil {
-			return err
-		}
-		if !session.Equal(loaded, st) {
-			return fmt.Errorf("invariant: snapshot-based load of %s diverges from full replay at seq %d", sid, st.Seq)
-		}
-		// 回放日志与由快照恢复都不请求外部循环：状态来自日志（ADR-0062 第 2 条）。
-		if w.Stats.LoopSteps != loopSteps {
-			return fmt.Errorf("invariant: replaying %s requested the external loop", sid)
-		}
-		var pending error
-		eachRun(events, func(r *session.Run) {
-			if r.Status == session.RunCompleted && r.PendingCall() != nil && pending == nil {
-				pending = fmt.Errorf("invariant: run %s completed with pending call", r.ID)
+		st := &c.state
+		if c.changedGen == w.invGen {
+			// 由快照加剩余日志恢复的投影必须与完整回放逐字节一致。
+			loaded, err := w.store.Load(ctx, sid)
+			if err != nil {
+				return err
 			}
-		})
-		if pending != nil {
-			return pending
+			if !session.Equal(loaded, st) {
+				return fmt.Errorf("invariant: snapshot-based load of %s diverges from full replay at seq %d", sid, st.Seq)
+			}
+			// 回放日志与由快照恢复都不请求外部循环：状态来自日志（ADR-0062 第 2 条）。
+			if w.Stats.LoopSteps != loopSteps {
+				return fmt.Errorf("invariant: replaying %s requested the external loop", sid)
+			}
 		}
-		// 投影有界：保留明细的 Run 至多 KeepRuns+1 个，其余只剩摘要，摘要与 Run 合起来覆盖全部 Run。
-		if len(st.Runs) > session.KeepRuns+1 {
-			return fmt.Errorf("invariant: %s keeps %d runs in full, limit %d", sid, len(st.Runs), session.KeepRuns+1)
-		}
-		requested := countPayload[*v1.Event_RunRequested](events)
-		if len(st.Summaries()) != requested {
-			return fmt.Errorf("invariant: %s summarizes %d runs, log has %d", sid, len(st.Summaries()), requested)
-		}
-		if previous := w.observedRuns[sid]; requested > previous {
+		if previous := w.observedRuns[sid]; c.requestedRuns > previous {
 			if w.observedRuns == nil {
 				w.observedRuns = map[string]int{}
 			}
-			w.Stats.Runs += requested - previous
-			w.observedRuns[sid] = requested
+			w.Stats.Runs += c.requestedRuns - previous
+			w.observedRuns[sid] = c.requestedRuns
 		}
-		for _, e := range events {
-			// 判断目前只有影子模式：只记录，不影响执行（ADR-0030）。
-			if d := e.GetDecisionMade(); d != nil && !d.GetShadow() {
-				return fmt.Errorf("invariant: decision %s/%s in %s is not in shadow mode", d.GetKind(), d.GetSubject(), sid)
+		for id, want := range w.cardInputs[sid] {
+			e := c.inputs[id]
+			if e == nil {
+				return fmt.Errorf("invariant: card action %s/%s (input %s) took effect but is not in the log of %s", want.GetCallId(), want.GetAction(), id, sid)
 			}
-			// 暂时性的目录故障只能经 StepErrorBudget（持续出错）使 Run 失败，不能一次就失败。
-			if e.GetRunFailed().GetReason() == errDirectoryDown.Error() {
-				return fmt.Errorf("invariant: run %s failed on a transient directory error", e.GetRunFailed().GetRunId())
-			}
-		}
-		if w.opts.Redo {
-			if err := checkRedos(events); err != nil {
-				return fmt.Errorf("invariant: %s: %w", sid, err)
+			if a := nodesdk.CardActionOf(e); a.GetCallId() != want.GetCallId() || a.GetAction() != want.GetAction() {
+				return fmt.Errorf("invariant: input %s in %s at seq %d does not show card action %s/%s (got %v)", id, sid, e.GetSeq(), want.GetCallId(), want.GetAction(), a)
 			}
 		}
-		if err := checkInteractiveWorkers(events); err != nil {
-			return fmt.Errorf("invariant: %s: %w", sid, err)
-		}
-		// 同一输入 ID 至多生效一次。
-		inputs := map[string]*v1.Event{}
-		for _, e := range events {
-			id := e.GetRunRequested().GetInputId() + e.GetSteered().GetInputId() + e.GetToolResult().GetInputId()
-			if id != "" && inputs[id] != nil {
-				return fmt.Errorf("invariant: input %s applied twice in %s", id, sid)
+		if q, ok := w.queue.(workqueue.Inspector); ok {
+			current := slices.Contains(w.sessions, sid)
+			if current && st.Closed == nil && st.Active() == nil && len(st.OpenBackground()) > 0 {
+				has, err := q.Contains(ctx, sid)
+				if err != nil {
+					return err
+				}
+				if !has {
+					return fmt.Errorf("invariant: %s has %d open background calls but left the work queue", sid, len(st.OpenBackground()))
+				}
 			}
-			inputs[id] = e
-		}
-		if err := checkCardActions(sid, events, inputs, w.cardInputs[sid]); err != nil {
-			return err
-		}
-		if err := w.checkBackground(sid, events, st, slices.Contains(w.sessions, sid)); err != nil {
-			return err
-		}
-		if err := w.checkSchedules(sid, events, st); err != nil {
-			return err
-		}
-		if err := checkInvalidArgs(sid, events); err != nil {
-			return err
-		}
-		if err := checkMemorySourceBindings(events); err != nil {
-			return fmt.Errorf("%s: %w", sid, err)
-		}
-		if err := w.checkWithdrawnSourceBinding(sid, events); err != nil {
-			return err
-		}
-		if err := checkMemoryPrecheck(sid, events); err != nil {
-			return err
-		}
-		if w.opts.ExternalLoop {
-			if err := checkLoopLog(sid, events); err != nil {
+			deleted, err := lifecycle.Deleted(ctx, w.deletions, sid)
+			if err != nil {
 				return err
 			}
+			if !deleted && st.Active() == nil && len(st.OpenSchedules()) > 0 {
+				has, err := q.Contains(ctx, sid)
+				if err != nil {
+					return err
+				}
+				if !has {
+					return fmt.Errorf("invariant: schedule %s left queue", sid)
+				}
+			}
+		}
+		if err := w.checkWithdrawnSourceBinding(sid, c.events); err != nil {
+			return err
 		}
 	}
 	if w.poolViolation != nil {
@@ -1597,7 +1571,7 @@ func (w *World) CheckInvariants() error {
 	}
 	// 提问不经 Inbox（ADR-0025）：任何时候都不应有投给用户本人的待投递项。
 	for _, user := range w.inboxUsers() {
-		if items, _, err := w.hub.Inbox.Pending(context.Background(), user, askuser.NodeID); err != nil || len(items) > 0 {
+		if items, _, err := w.hub.Inbox.Pending(ctx, user, askuser.NodeID); err != nil || len(items) > 0 {
 			return fmt.Errorf("invariant: %d invocations queued for %s (err %v)", len(items), askuser.NodeID, err)
 		}
 	}
@@ -1615,7 +1589,7 @@ func (w *World) CheckInvariants() error {
 	if err := w.checkModeration(); err != nil {
 		return err
 	}
-	return w.checkDeleted(false)
+	return w.checkDeletedStores(false)
 }
 
 // checkCardActions 检查生效的卡片动作在日志中对客户端可见（ADR-0032）：无论成为新 Run、插话还是

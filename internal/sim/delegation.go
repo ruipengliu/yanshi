@@ -27,20 +27,8 @@ func (w *World) discoverChildren() error {
 	ctx := context.Background()
 	for i := 0; i < len(w.known()); i++ {
 		sid := w.known()[i]
-		events, err := eventlog.ReadAll(ctx, w.log, sid, 0)
-		if err != nil {
+		if _, err := w.syncSessionCache(ctx, sid); err != nil {
 			return err
-		}
-		for _, e := range events {
-			id := e.GetToolCallStarted().GetNodeId()
-			if !delegation.IsNode(id) {
-				continue
-			}
-			child := delegation.ChildSession(id)
-			if _, ok := w.parentOf[child]; !ok {
-				w.parentOf[child] = sid
-				w.children = append(w.children, child)
-			}
 		}
 	}
 	return nil

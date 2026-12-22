@@ -3,16 +3,10 @@ package sim
 import (
 	"context"
 	"errors"
-	"fmt"
 	"hash/fnv"
 	"slices"
 
-	v1 "yanshi/gen/yanshi/v1"
-	"yanshi/internal/capability/capname"
-	"yanshi/internal/eventlog"
-	"yanshi/internal/model"
 	"yanshi/internal/moderation"
-	"yanshi/internal/runtime"
 )
 
 // 内容安全的模拟（ADR-0021）：模拟提供商按文本的散列决定是否拦截——同一文本总得到
@@ -64,64 +58,8 @@ func (w *World) submitModerated(err error) bool {
 func (w *World) checkModeration() error {
 	ctx := context.Background()
 	for _, sid := range append(slices.Clone(w.sessions), w.closed...) {
-		events, err := eventlog.ReadAll(ctx, w.log, sid, 0)
-		if err != nil {
+		if _, err := w.syncSessionCache(ctx, sid); err != nil {
 			return err
-		}
-		// 与检查点调用同一构造函数（moderation.ForInput、runtime.ModerationText），镜像不会与真实的送检文本分叉。
-		var bl string
-		questions := map[string]bool{}
-		for i, e := range events {
-			switch p := e.GetPayload().(type) {
-			case *v1.Event_SessionCreated:
-				bl = p.SessionCreated.GetBusinessLine()
-			case *v1.Event_ScheduleCreated:
-				if w.blocked(moderation.ForInput(bl, sid, p.ScheduleCreated.GetInput()).Text) {
-					return fmt.Errorf("invariant: blocked schedule reached log of %s at seq %d", sid, e.GetSeq())
-				}
-			case *v1.Event_RunRequested:
-				if w.blocked(moderation.ForInput(bl, sid, p.RunRequested.GetInput()).Text) {
-					return fmt.Errorf("invariant: blocked input reached the log of %s at seq %d", sid, e.GetSeq())
-				}
-			case *v1.Event_Steered:
-				if w.blocked(moderation.ForInput(bl, sid, p.Steered.GetInput()).Text) {
-					return fmt.Errorf("invariant: blocked steer reached the log of %s at seq %d", sid, e.GetSeq())
-				}
-			case *v1.Event_AssistantMessage:
-				for _, call := range p.AssistantMessage.GetToolCalls() {
-					if call.GetCapability() == capname.AskUserCapability {
-						questions[call.GetCallId()] = true
-					}
-				}
-				if w.blocked(runtime.ModerationText(p.AssistantMessage)) {
-					return fmt.Errorf("invariant: blocked output reached the log of %s at seq %d", sid, e.GetSeq())
-				}
-			case *v1.Event_CallTranscript:
-				if w.blocked(p.CallTranscript.GetText()) {
-					return fmt.Errorf("invariant: blocked call transcript reached the log of %s at seq %d", sid, e.GetSeq())
-				}
-			case *v1.Event_ToolResult:
-				r := p.ToolResult
-				if content := r.GetContent(); questions[r.GetCallId()] && r.GetAttempt() == 0 && !r.GetIsError() && len(content) != 0 {
-					req := moderation.ForAnswerOutput(bl, sid, content[0].GetText().GetText())
-					if w.blocked(req.Text) {
-						return fmt.Errorf("invariant: blocked answer reached log of %s at seq %d", sid, e.GetSeq())
-					}
-				}
-				if r.GetAttested() {
-					if err := w.checkAttested(sid, e); err != nil {
-						return err
-					}
-				}
-			case *v1.Event_ContentModerated:
-				var next *v1.AssistantMessage
-				if i+1 < len(events) {
-					next = events[i+1].GetAssistantMessage()
-				}
-				if next == nil || model.Text(next.GetContent()) != moderation.Refusal || len(next.GetToolCalls()) > 0 {
-					return fmt.Errorf("invariant: ContentModerated in %s at seq %d is not followed by the refusal", sid, e.GetSeq())
-				}
-			}
 		}
 	}
 	return nil

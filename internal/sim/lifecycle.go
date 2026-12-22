@@ -209,6 +209,11 @@ func (w *World) checkDeleted(final bool) error {
 	if err := w.checkOutbox(); err != nil {
 		return err
 	}
+	return w.checkDeletedStores(final)
+}
+
+// checkDeletedStores 检查已删除 Session 在各底层存储与队列中无残留，直接读存储而不使用日志缓存。
+func (w *World) checkDeletedStores(final bool) error {
 	ctx := context.Background()
 	if err := w.checkEndUserDeleted(final); err != nil {
 		return err
