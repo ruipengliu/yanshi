@@ -168,6 +168,7 @@ func (s simOutbox) Maintain(ctx context.Context, clk clock.Clock, batch int) err
 		s.w.prunedEnvelopes = map[string]bool{}
 	}
 	for _, e := range before {
+		s.w.observeEnvelope(e)
 		if remaining[e.EnvelopeID] {
 			continue
 		}

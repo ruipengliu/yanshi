@@ -219,6 +219,9 @@ func (w *World) checkDeletedStores(final bool) error {
 		return err
 	}
 	for _, sid := range w.deleted {
+		if !final && w.opts.NewStores != nil && w.verifiedDeleted[sid] {
+			continue
+		}
 		t, err := w.deletions.Get(ctx, sid)
 		if err != nil {
 			return fmt.Errorf("invariant: deleted session %s has no tombstone: %w", sid, err)
@@ -312,6 +315,11 @@ func (w *World) checkDeletedStores(final bool) error {
 					return fmt.Errorf("invariant: device %s still holds records of deleted session %s", n.id, sid)
 				}
 			}
+		} else if w.opts.NewStores != nil {
+			if w.verifiedDeleted == nil {
+				w.verifiedDeleted = map[string]bool{}
+			}
+			w.verifiedDeleted[sid] = true
 		}
 	}
 	if final {

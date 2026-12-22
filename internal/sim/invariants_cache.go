@@ -254,6 +254,13 @@ func (w *World) applyInvariantDelta(sid string, c *simSessionCache, delta []*v1.
 			return fmt.Errorf("invariant: schedule projection %s/%s", sid, id)
 		}
 	}
+	if previous := w.observedRuns[sid]; c.requestedRuns > previous {
+		if w.observedRuns == nil {
+			w.observedRuns = map[string]int{}
+		}
+		w.Stats.Runs += c.requestedRuns - previous
+		w.observedRuns[sid] = c.requestedRuns
+	}
 	return nil
 }
 

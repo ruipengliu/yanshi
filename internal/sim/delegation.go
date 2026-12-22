@@ -43,7 +43,7 @@ func (w *World) known() []string {
 func (w *World) live() []string {
 	out := slices.Clone(w.sessions)
 	for _, c := range w.children {
-		if st, err := w.store.Load(context.Background(), c); err == nil && st.Created != nil {
+		if cache, err := w.syncSessionCache(context.Background(), c); err == nil && cache.state.Created != nil {
 			if gone, _ := lifecycle.Deleted(context.Background(), w.deletions, c); !gone {
 				out = append(out, c)
 			}
@@ -60,33 +60,35 @@ func (w *World) checkDelegation(final bool) error {
 	ctx := context.Background()
 	if final {
 		for _, sid := range append(slices.Clone(w.sessions), w.children...) {
-			events, err := eventlog.ReadAll(ctx, w.log, sid, 0)
+			c, err := w.syncSessionCache(ctx, sid)
 			if err != nil {
 				return err
 			}
-			if _, err := checkFanout(sid, events); err != nil {
+			if _, err := checkFanout(sid, c.events); err != nil {
 				return err
 			}
-			if _, _, err := w.checkArtifactCopies(sid, events); err != nil {
+			if _, _, err := w.checkArtifactCopies(sid, c.events); err != nil {
 				return err
 			}
 		}
 	}
 	for _, child := range w.children {
-		st, err := w.store.Load(ctx, child)
+		childCache, err := w.syncSessionCache(ctx, child)
 		if err != nil {
 			return err
 		}
+		st := &childCache.state
 		if st.Created != nil {
 			p := st.Created.GetParent()
 			expected, err := delegation.ChildSessionID(p.GetSessionId(), p.GetCallId(), st.Created.GetEndUser())
 			if err != nil || p.GetSessionId() != w.parentOf[child] || expected != child {
 				return fmt.Errorf("invariant: child session %s has parent %v, discovered under %s", child, p, w.parentOf[child])
 			}
-			parent, err := w.store.Load(ctx, p.GetSessionId())
+			parentCache, err := w.syncSessionCache(ctx, p.GetSessionId())
 			if err != nil {
 				return err
 			}
+			parent := &parentCache.state
 			if parent.Created != nil && (parent.Created.GetEndUser() != st.Created.GetEndUser() || parent.Created.GetBusinessLine() != st.Created.GetBusinessLine()) {
 				return fmt.Errorf("invariant: child session %s changed parent ownership", child)
 			}

@@ -286,12 +286,13 @@ func (w *World) checkBackground(sid string, events []*v1.Event, st *session.Stat
 
 // checkBackgroundSettled 是活性：故障停止、设备都已上线之后，每个后台调用都最终了结（设备结果或到期）。
 func (w *World) checkBackgroundSettled() error {
+	ctx := context.Background()
 	for _, sid := range w.live() {
-		st, err := w.svc.Load(context.Background(), sid)
+		c, err := w.syncSessionCache(ctx, sid)
 		if err != nil {
 			return err
 		}
-		if open := st.OpenBackground(); len(open) > 0 {
+		if open := c.state.OpenBackground(); len(open) > 0 {
 			return fmt.Errorf("liveness: %s still has %d open background calls (first %s, deadline %s)", sid, len(open), open[0].CallID, open[0].Deadline)
 		}
 	}

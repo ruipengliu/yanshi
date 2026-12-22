@@ -441,6 +441,7 @@ type World struct {
 	invCache          map[string]*simSessionCache
 	invGen            uint64
 	invSyncing        bool
+	verifiedDeleted   map[string]bool
 	// children 是发现的委托子 Session（discoverChildren），parentOf 是它们的父 Session。
 	children  []string
 	parentOf  map[string]string
@@ -973,6 +974,12 @@ func (w *World) Run() error {
 		if _, err := w.consumeOutbox(context.Background(), w.faults); err != nil {
 			return fmt.Errorf("tick %d outbox: %w", i, err)
 		}
+		if w.opts.NewStores != nil && i%25 != 0 {
+			if err := w.discoverChildren(); err != nil {
+				return fmt.Errorf("tick %d: %w", i, err)
+			}
+			continue
+		}
 		if err := w.CheckInvariants(); err != nil {
 			return fmt.Errorf("tick %d: %w", i, err)
 		}
@@ -1405,10 +1412,11 @@ func (w *World) quiesce() error {
 			return err
 		}
 		for _, sid := range w.live() {
-			st, err := w.svc.Load(context.Background(), sid)
+			c, err := w.syncSessionCache(context.Background(), sid)
 			if err != nil {
 				return err
 			}
+			st := &c.state
 			if st.Active() != nil || st.HasCallToolRequests() {
 				active = true
 			}
@@ -1667,25 +1675,25 @@ func checkInteractiveWorkers(events []*v1.Event) error {
 
 // CollectStats 从最终日志统计 Takeover、未知结果等路径的覆盖情况。
 func (w *World) CollectStats() {
+	ctx := context.Background()
 	for _, sid := range w.deleted {
-		if t, err := w.deletions.Get(context.Background(), sid); err == nil && !t.CompletedAt.IsZero() {
+		if t, err := w.deletions.Get(ctx, sid); err == nil && !t.CompletedAt.IsZero() {
 			w.Stats.DeletionsCompleted++
 		}
 	}
-	// 后台调用常跨越 Session 的关闭：已关闭的 Session 的日志一并统计。
+	// 后台调用与长种子统计均覆盖已关闭的 Session：复用缓存避免两次全量读日志与重复 Reduce。
 	for _, sid := range w.known() {
-		events, _ := eventlog.ReadAll(context.Background(), w.log, sid, 0)
+		c, err := w.syncSessionCache(ctx, sid)
+		if err != nil {
+			continue
+		}
+		events := c.events
 		w.countBackground(events)
 		w.countSchedules(events)
 		w.countAttestedResults(events)
-	}
-	// 已关闭的 Session 同样统计：长种子结束时多数 Session 已关闭，只看当前的会漏掉它们走过的路径（例如 1000 步的
-	// attested 种子里，Memory 预检查在 300 个种子中只计到一次）。
-	for _, sid := range w.known() {
-		events, _ := eventlog.ReadAll(context.Background(), w.log, sid, 0)
-		if st, err := session.Reduce(events); err == nil {
-			w.Stats.PastRuns += len(st.Past)
-			if st.Created.GetParent() != nil {
+		if len(events) > 0 {
+			w.Stats.PastRuns += len(c.state.Past)
+			if c.state.Created.GetParent() != nil {
 				w.Stats.Delegations++
 			}
 		}

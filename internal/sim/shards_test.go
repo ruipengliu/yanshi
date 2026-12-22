@@ -123,7 +123,7 @@ func TestShardedPostgresMatchesMemory(t *testing.T) {
 			t.Error("cross-shard coverage is empty")
 		}
 	})
-	for seed := uint64(1); seed <= uint64(*shardSeeds); seed++ {
+	for _, seed := range orderedPGSeeds(*shardSeeds) {
 		t.Run(fmt.Sprintf("seed%d", seed), func(t *testing.T) {
 			t.Parallel()
 			stats := runShardSeed(t, seed, dsns)
@@ -136,9 +136,8 @@ func TestShardedPostgresMatchesMemory(t *testing.T) {
 	}
 }
 
-// 每个种子占两个 database 的连接，至多十六对（约 128 条连接）；单库 PG 种子组在另一个顶层测试中并行运行。
-// 全量 make sim 中双库差分是关键路径（每对种子 10–80 秒，主要在等数据库往返），名额决定要排几批。
-var shardPGSlots = make(chan struct{}, 16)
+// 每个种子占两个 database 的连接；在 4 核开发库上限为 4 对并行（与单库 8 路合计约 12 路活跃 SQL），减少锁竞争。
+var shardPGSlots = make(chan struct{}, 4)
 
 func runShardSeed(t *testing.T, seed uint64, dsns []string) Stats {
 	t.Helper()

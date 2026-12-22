@@ -23,8 +23,24 @@ var pgSeeds = flag.Int("sim.pgseeds", 15, "number of seeds to simulate on Postgr
 
 // pgSlots 限制同时连接 PostgreSQL 的种子数。每个种子有自己的 schema、连接池与 Notifier，实测并发时每个种子约占
 // 4 条连接；开发数据库的 max_connections 为 300（docker-compose.yml），由各 worktree 与双库差分测试共用。
-// 种子的模拟主要在等数据库往返（实测此阶段测试进程只用约半个核），并行能缩短墙钟时间；限为 16 个（约 64 条连接）。
-var pgSlots = make(chan struct{}, 16)
+// 在 4 核开发库上限制为 8 路单库并行（另与双库 4 路共约 12 路活跃 SQL），减少锁竞争并避免占满测试进程并发槽位。
+var pgSlots = make(chan struct{}, 8)
+
+// orderedPGSeeds 将 800 步长 Run 种子（s%3 == 0）排在前面优先获取槽位，避免尾种子拖长整体墙钟耗时。
+func orderedPGSeeds(n int) []uint64 {
+	out := make([]uint64, 0, max(n, 0))
+	for s := uint64(1); s <= uint64(n); s++ {
+		if s%3 == 0 {
+			out = append(out, s)
+		}
+	}
+	for s := uint64(1); s <= uint64(n); s++ {
+		if s%3 != 0 {
+			out = append(out, s)
+		}
+	}
+	return out
+}
 
 // TestPostgresMatchesMemory 是差分测试：同一种子在 PostgreSQL 与内存实现上必须产生逐字节相同的日志，
 // 从而证明两套存储实现语义等价，内存模拟的全部结论同样适用于 PostgreSQL。
@@ -39,7 +55,7 @@ func TestPostgresMatchesMemory(t *testing.T) {
 			t.Error("postgres simulation did not cover far parking and promotion")
 		}
 	})
-	for s := uint64(1); s <= uint64(*pgSeeds); s++ {
+	for _, s := range orderedPGSeeds(*pgSeeds) {
 		// 每个种子一个并行的子测试，使其数据库 schema 与连接池在子测试结束时即释放。
 		t.Run(fmt.Sprintf("seed%d", s), func(t *testing.T) {
 			t.Parallel()

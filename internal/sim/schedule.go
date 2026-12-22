@@ -152,12 +152,14 @@ func (w *World) checkSchedules(sid string, events []*v1.Event, st *session.State
 
 // 关闭的 Session 也要到点记录 closed；删除后则不再要求日志存在。
 func (w *World) checkSchedulesSettled() error {
+	ctx := context.Background()
 	for _, sid := range w.known() {
-		st, err := w.store.Load(context.Background(), sid)
+		c, err := w.syncSessionCache(ctx, sid)
 		if err != nil {
 			return err
 		}
-		deleted, err := lifecycle.Deleted(context.Background(), w.deletions, sid)
+		st := &c.state
+		deleted, err := lifecycle.Deleted(ctx, w.deletions, sid)
 		if err != nil {
 			return err
 		}

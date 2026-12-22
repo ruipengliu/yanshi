@@ -92,12 +92,14 @@ func TestEffectsShardedMatchesMemory(t *testing.T) {
 		return result
 	}
 	t.Run("memory", func(t *testing.T) {
+		t.Parallel()
 		dual := run(t, s, sharded(t, func(c clock.Clock) map[int]app.Stores {
 			return map[int]app.Stores{0: app.MemoryShard(c, locator), 1: app.MemoryShard(c, locator)}
 		}))
 		assertEffectsMatch(t, single, dual)
 	})
 	t.Run("postgres", func(t *testing.T) {
+		t.Parallel()
 		p0, n0 := pgtest.FreshDatabase(t)
 		p1, n1 := pgtest.FreshDatabase(t)
 		dual := run(t, s, sharded(t, func(c clock.Clock) map[int]app.Stores {
