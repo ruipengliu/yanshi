@@ -145,6 +145,110 @@ func TestFastBootstrapMatchesMigrate(t *testing.T) {
 	}
 }
 
+// TestSchemaRecyclingResetsDataAndSequences 验证 pgtest 回收干净 schema 时会清空数据并将序列重置为 1，
+// 且被修改表结构的 schema 会被销毁而不会进入回收池。
+func TestSchemaRecyclingResetsDataAndSequences(t *testing.T) {
+	ctx := context.Background()
+	var dirtySchema, dirtyEpoch, reusedSchema, reusedEpoch, pollutedSchema, afterPollutedSchema string
+	t.Run("dirty", func(t *testing.T) {
+		pool, _ := pgtest.Fresh(t)
+		if err := pool.QueryRow(ctx, `SELECT current_schema()`).Scan(&dirtySchema); err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.QueryRow(ctx, `UPDATE outbox_stream SET floor = '99', prune_target = '42' RETURNING stream_epoch`).Scan(&dirtyEpoch); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `SELECT nextval('work_seq'), nextval('work_seq'), nextval('inbox_seq')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO outbox (envelope_id, business_line, session_id, kind, reason)
+			VALUES ('env-recycle-1', 'bl', 's-recycle-1', 'session_deleted', 'service')`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("reused", func(t *testing.T) {
+		pool, _ := pgtest.Fresh(t)
+		if err := pool.QueryRow(ctx, `SELECT current_schema()`).Scan(&reusedSchema); err != nil {
+			t.Fatal(err)
+		}
+		var floor, pruneTarget string
+		if err := pool.QueryRow(ctx, `SELECT stream_epoch, floor::text, prune_target::text FROM outbox_stream WHERE singleton`).Scan(&reusedEpoch, &floor, &pruneTarget); err != nil {
+			t.Fatalf("recycled outbox_stream missing or invalid: %v", err)
+		}
+		if floor != "0" || pruneTarget != "0" || reusedEpoch == dirtyEpoch {
+			t.Fatalf("recycled outbox_stream = (epoch=%s, floor=%s, prune=%s), dirty epoch=%s", reusedEpoch, floor, pruneTarget, dirtyEpoch)
+		}
+		var rows int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox`).Scan(&rows); err != nil || rows != 0 {
+			t.Fatalf("recycled outbox rows = %d, err = %v", rows, err)
+		}
+		var workSeq, inboxSeq, outboxSeq int64
+		if err := pool.QueryRow(ctx, `SELECT nextval('work_seq'), nextval('inbox_seq'), nextval('outbox_id_seq')`).Scan(&workSeq, &inboxSeq, &outboxSeq); err != nil {
+			t.Fatal(err)
+		}
+		if workSeq != 1 || inboxSeq != 1 || outboxSeq != 1 {
+			t.Fatalf("recycled sequences = (work=%d, inbox=%d, outbox=%d), want (1, 1, 1)", workSeq, inboxSeq, outboxSeq)
+		}
+		if reusedSchema != dirtySchema {
+			t.Logf("note: reused schema %s differs from dirty schema %s", reusedSchema, dirtySchema)
+		}
+	})
+	t.Run("ddl_polluted", func(t *testing.T) {
+		pool, _ := pgtest.Fresh(t)
+		if err := pool.QueryRow(ctx, `SELECT current_schema()`).Scan(&pollutedSchema); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `CREATE TABLE extra_polluted (id int)`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("after_polluted", func(t *testing.T) {
+		pool, _ := pgtest.Fresh(t)
+		if err := pool.QueryRow(ctx, `SELECT current_schema()`).Scan(&afterPollutedSchema); err != nil {
+			t.Fatal(err)
+		}
+		if afterPollutedSchema == pollutedSchema {
+			t.Fatalf("DDL-polluted schema %s was recycled", pollutedSchema)
+		}
+		var exists bool
+		if err := pool.QueryRow(ctx, `SELECT to_regclass('extra_polluted') IS NOT NULL`).Scan(&exists); err != nil || exists {
+			t.Fatalf("extra_polluted leaked (exists=%v, err=%v)", exists, err)
+		}
+	})
+}
+
+// TestDatabaseRecyclingResetsShardIdentity 验证 pgtest.FreshDatabase 回收干净数据库时会清空 public.shard_identity
+// 并复用已预热的干净 schema，使下一个测试可重新绑定新分片号。
+func TestDatabaseRecyclingResetsShardIdentity(t *testing.T) {
+	ctx := context.Background()
+	t.Run("shard0", func(t *testing.T) {
+		pool, _ := pgtest.FreshDatabase(t)
+		if err := pg.InitShardIdentity(ctx, pool, 0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO outbox (envelope_id, business_line, session_id, kind, reason)
+			VALUES ('env-db-recycle-1', 'bl', 's-db-recycle-1', 'session_deleted', 'service')`); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("shard1", func(t *testing.T) {
+		pool, _ := pgtest.FreshDatabase(t)
+		if err := pg.InitShardIdentity(ctx, pool, 1); err != nil {
+			t.Fatalf("InitShardIdentity(1) on recycled database failed: %v", err)
+		}
+		id, _, err := pg.DatabaseIdentity(ctx, pool)
+		if err != nil || id.Shard != 1 {
+			t.Fatalf("DatabaseIdentity = %+v, err = %v, want shard 1", id, err)
+		}
+		var rows int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM outbox`).Scan(&rows); err != nil || rows != 0 {
+			t.Fatalf("recycled database outbox rows = %d, err = %v", rows, err)
+		}
+	})
+}
+
 func readCatalogStrings(ctx context.Context, pool *pgxpool.Pool, query string) ([]string, error) {
 	rows, err := pool.Query(ctx, query)
 	if err != nil {

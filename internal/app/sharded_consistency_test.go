@@ -90,92 +90,119 @@ func TestShardedConsistency(t *testing.T) {
 				return stores
 			}
 			t.Run("Log", func(t *testing.T) {
+				t.Parallel()
 				eventlogtest.Run(t, func(t *testing.T) eventlog.Log { return fresh(t, clock.Real{}).Log })
 			})
 			t.Run("Queue", func(t *testing.T) {
+				t.Parallel()
 				workqueuetest.Run(t, func(t *testing.T, c clock.Clock) workqueue.Queue { return fresh(t, c).Queue })
 			})
 			t.Run("Dir", func(t *testing.T) {
+				t.Parallel()
 				nodetest.RunDirectory(t, func(t *testing.T, c clock.Clock) node.Directory { return fresh(t, c).Dir })
 			})
 			t.Run("Inbox", func(t *testing.T) {
+				t.Parallel()
 				nodetest.RunInbox(t, func(t *testing.T) node.Inbox { return fresh(t, clock.Real{}).Inbox })
 			})
 			t.Run("Ledger", func(t *testing.T) {
+				t.Parallel()
 				sandboxtest.RunLedger(t, func(t *testing.T) sandbox.Ledger { return fresh(t, clock.Real{}).Ledger })
 			})
 			t.Run("Activity", func(t *testing.T) {
+				t.Parallel()
 				sandboxtest.RunActivity(t, func(t *testing.T) sandbox.Activity { return fresh(t, clock.Real{}).Activity })
 			})
 			t.Run("InputAcceptances", func(t *testing.T) {
+				t.Parallel()
 				inputindextest.Run(t, func(t *testing.T) inputindex.Store { return fresh(t, clock.Real{}).InputAcceptances })
 			})
 			t.Run("Interactions", func(t *testing.T) {
+				t.Parallel()
 				interactiontest.Run(t, func(t *testing.T) interaction.Store { return fresh(t, clock.Real{}).Interactions })
 			})
 			t.Run("Summaries", func(t *testing.T) {
+				t.Parallel()
 				summarytest.Run(t, func(t *testing.T) summary.Store { return fresh(t, clock.Real{}).Summaries })
 			})
 
 			t.Run("ArtifactMeta", func(t *testing.T) {
+				t.Parallel()
 				artifacttest.RunMeta(t, func(t *testing.T) artifact.MetaStore { return fresh(t, clock.Real{}).ArtifactMeta })
 			})
 			t.Run("Index", func(t *testing.T) {
+				t.Parallel()
 				lifecycletest.RunIndex(t, func(t *testing.T) lifecycle.Index { return fresh(t, clock.Real{}).Index })
 			})
 			t.Run("Deletions", func(t *testing.T) {
+				t.Parallel()
 				lifecycletest.RunDeletions(t, func(t *testing.T) lifecycle.Deletions { return fresh(t, clock.Real{}).Deletions })
 			})
 			t.Run("Memories", func(t *testing.T) {
+				t.Parallel()
 				memorytest.RunStore(t, func(t *testing.T) memory.Store { return fresh(t, clock.Real{}).Memories })
 			})
 			t.Run("Access", func(t *testing.T) {
+				t.Parallel()
 				memorytest.RunAccess(t, func(t *testing.T) memory.Store { return fresh(t, clock.Real{}).Memories })
 			})
 			t.Run("Grants", func(t *testing.T) {
+				t.Parallel()
 				memorytest.RunGrants(t, func(t *testing.T) memory.Grants { return fresh(t, clock.Real{}).Grants })
 			})
 			t.Run("Snapshots", func(t *testing.T) {
+				t.Parallel()
 				snapshottest.Run(t, func(t *testing.T) session.Snapshots { return fresh(t, clock.Real{}).Snapshots })
 			})
 			t.Run("Usage", func(t *testing.T) {
+				t.Parallel()
 				usagetest.Run(t, func(t *testing.T) usage.Store { return fresh(t, clock.Real{}).Usage })
 			})
 			t.Run("Tiers", func(t *testing.T) {
+				t.Parallel()
 				tiertest.Run(t, func(t *testing.T) usage.TierStore { return fresh(t, clock.Real{}).Tiers })
 			})
 			t.Run("Consents", func(t *testing.T) {
+				t.Parallel()
 				consenttest.Run(t, func(t *testing.T) consent.Store { return fresh(t, clock.Real{}).Consents })
 			})
 			t.Run("Revocations", func(t *testing.T) {
+				t.Parallel()
 				revocationtest.Run(t, func(t *testing.T) revocation.Store { return fresh(t, clock.Real{}).Revocations })
 			})
 			t.Run("Budgets", func(t *testing.T) {
+				t.Parallel()
 				budgettest.Run(t, func(t *testing.T) usage.BudgetStore { return fresh(t, clock.Real{}).Budgets })
 			})
 			t.Run("Presence", func(t *testing.T) {
+				t.Parallel()
 				presencetest.Run(t, func(t *testing.T) presence.Store { return fresh(t, clock.Real{}).Presence })
 			})
 			t.Run("Push", func(t *testing.T) {
+				t.Parallel()
 				notifytest.Run(t, func(t *testing.T) notify.Registry { return fresh(t, clock.Real{}).Push })
 			})
 			t.Run("Waking", func(t *testing.T) {
+				t.Parallel()
 				eventlogtest.RunWaking(t, func(t *testing.T, c clock.Clock) eventlogtest.WakingStores {
 					s := fresh(t, c)
 					return eventlogtest.WakingStores{Log: s.Log, Queue: s.Queue, Waking: s.Waking, Inputs: s.InputAcceptances, Interactions: s.Interactions}
 				})
 			})
 			t.Run("StableDeletion", func(t *testing.T) {
+				t.Parallel()
 				s := fresh(t, clock.Real{})
 				lifecycletest.RunStableDeletion(t, s.Index, s.Deletions)
 			})
 			t.Run("Effects", func(t *testing.T) {
+				t.Parallel()
 				effecttest.Run(t, func(t *testing.T, c clock.Clock) effecttest.Stores {
 					s := fresh(t, c)
 					return effecttest.Stores{Effects: s.Effects, Proposals: s.ProposalReceipts, Deletions: s.Deletions}
 				})
 			})
 			t.Run("OutboxAtomic", func(t *testing.T) {
+				t.Parallel()
 				outboxtest.Run(t, func(t *testing.T) outboxtest.Stores {
 					s := fresh(t, clock.Real{})
 					return outboxtest.Stores{Log: s.Log, Waking: s.Waking, Queue: s.Queue, Deletions: s.Deletions, Outbox: s.Outbox}
