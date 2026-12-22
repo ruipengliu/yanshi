@@ -265,25 +265,9 @@ var _ live.Follower = (*Bus)(nil)
 // SubscribeFollowing 与 Subscribe 相同，但由调用方通过 follow 告知执行进程，不读取日志。
 func (b *Bus) SubscribeFollowing(sessionID string) (<-chan live.Delta, func(endpoint string), func()) {
 	out := live.NewQueue()
-	local, unsubscribe := b.Local.Subscribe(sessionID)
-	ctx, cancel := context.WithCancel(context.Background())
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case d, ok := <-local:
-				if !ok {
-					out.Close()
-					return
-				}
-				if !out.Offer(d) {
-					return
-				}
-			}
-		}
-	}()
+	unsubscribe := b.Local.SubscribeQueue(sessionID, out)
 	var mu sync.Mutex
+	var closed bool
 	connected, stop := "", func() {}
 	follow := func(endpoint string) {
 		if endpoint == b.Self {
@@ -291,7 +275,7 @@ func (b *Bus) SubscribeFollowing(sessionID string) (<-chan live.Delta, func(endp
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if endpoint == connected || ctx.Err() != nil {
+		if endpoint == connected || closed {
 			return
 		}
 		stop()
@@ -304,10 +288,10 @@ func (b *Bus) SubscribeFollowing(sessionID string) (<-chan live.Delta, func(endp
 		}
 	}
 	return out.Deltas(), follow, func() {
-		cancel()
 		unsubscribe()
 		mu.Lock()
 		defer mu.Unlock()
+		closed = true
 		stop()
 		out.Close()
 	}

@@ -318,3 +318,34 @@ func TestUpstreamControlOverflowSignalsDisconnected(t *testing.T) {
 		t.Fatal("缺少 NDJSON 断开标记")
 	}
 }
+
+// TestLocalPublishIsQueuedSynchronously 确保本地 Publish 与 End 在返回前已同步进入订阅队列，
+// 满足 feed/drafts.go “Worker 先发布 End 再提交” 的不变量，不依赖异步转发协程调度。
+func TestLocalPublishIsQueuedSynchronously(t *testing.T) {
+	b := &Bus{Local: live.NewMemBus(), Log: memlog.New(), Self: "http://b.internal", Token: "secret"}
+	const sid = "ses_v1_000_000_sync"
+	deltas, _, cancel := b.SubscribeFollowing(sid)
+	defer cancel()
+
+	chunk := live.Delta{SessionID: sid, StreamID: "r1", RunID: "r1", Attempt: 1, Generation: 1, ChunkSeq: 1, Text: "tail"}
+	end := live.Delta{SessionID: sid, StreamID: "r1", RunID: "r1", Attempt: 1, Generation: 1, End: true}
+	b.Publish(chunk)
+	b.Publish(end)
+
+	select {
+	case got := <-deltas:
+		if got.Text != "tail" || got.End {
+			t.Fatalf("first delta = %+v, want chunk \"tail\"", got)
+		}
+	default:
+		t.Fatal("local chunk was not queued synchronously")
+	}
+	select {
+	case got := <-deltas:
+		if !got.End || got.Generation != 1 {
+			t.Fatalf("second delta = %+v, want End", got)
+		}
+	default:
+		t.Fatal("local End was not queued synchronously")
+	}
+}

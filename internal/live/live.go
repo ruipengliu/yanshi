@@ -246,11 +246,11 @@ func (b *MemBus) Publish(d Delta) {
 	b.removeEmpty(d.SessionID, s)
 }
 
-func (b *MemBus) Subscribe(sessionID string) (<-chan Delta, func()) {
-	q := NewQueue()
+// SubscribeQueue 将已有队列直接挂到本进程 Session 扇出上；调用方负责在取消订阅后关闭 q（会话被删除或控制消息溢出时 MemBus 会提前关闭 q）。
+func (b *MemBus) SubscribeQueue(sessionID string, q *Queue) func() {
 	if !b.lockSession(sessionID) {
 		q.Close()
-		return q.Deltas(), func() {}
+		return func() {}
 	}
 	s := b.session(sessionID)
 	s.subs[q] = struct{}{}
@@ -262,11 +262,19 @@ func (b *MemBus) Subscribe(sessionID string) (<-chan Delta, func()) {
 		}
 	}
 	b.mu.Unlock()
-	return q.Deltas(), func() {
+	return func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		delete(s.subs, q)
 		b.removeEmpty(sessionID, s)
+	}
+}
+
+func (b *MemBus) Subscribe(sessionID string) (<-chan Delta, func()) {
+	q := NewQueue()
+	unsubscribe := b.SubscribeQueue(sessionID, q)
+	return q.Deltas(), func() {
+		unsubscribe()
 		q.Close()
 	}
 }
