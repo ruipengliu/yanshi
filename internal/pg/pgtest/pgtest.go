@@ -7,18 +7,41 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"yanshi/internal/pg"
 )
+
+var (
+	extensionRE    = regexp.MustCompile(`(?im)^\s*CREATE\s+EXTENSION\s+IF\s+NOT\s+EXISTS\s+vector\b[^;]*;\s*$`)
+	concurrentlyRE = regexp.MustCompile(`(?i)\bCREATE\s+(UNIQUE\s+)?INDEX\s+CONCURRENTLY\b`)
+
+	bootstrapOnce sync.Once
+	bootstrapSQL  string
+	bootstrapErr  error
+
+	dbMu      sync.Mutex
+	dbEntries = map[string]*dbEntry{}
+)
+
+type dbEntry struct {
+	mu           sync.Mutex
+	admin        *pgxpool.Pool
+	bootstrapped bool
+}
 
 // DSN 返回测试数据库地址；未配置时跳过测试。
 func DSN(t testing.TB) string {
@@ -27,6 +50,149 @@ func DSN(t testing.TB) string {
 		t.Skip("YANSHI_TEST_PG not set; run `make test` (starts docker compose deps)")
 	}
 	return dsn
+}
+
+func randHex(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// openPool 打开测试连接池，仅在连接级别关闭 synchronous_commit，不影响服务器配置与压测。
+func openPool(ctx context.Context, dsn, schema string, maxConns int32) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "off"
+	if schema != "" {
+		// public 在后：扩展（如 pgvector）安装在 public 中，所有 schema 共用。
+		cfg.ConnConfig.RuntimeParams["search_path"] = schema + ", public"
+	}
+	if maxConns > 0 {
+		cfg.MaxConns = maxConns
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	return pool, nil
+}
+
+// loadFastBootstrapSQL 预编译空 schema 单事务建表脚本。
+// 空表上 CONCURRENTLY 建索引会等待全库旧事务结束并触发全局迁移锁轮询；扩展由每个库首次真实 pg.Migrate 装入 public。
+func loadFastBootstrapSQL() (string, error) {
+	bootstrapOnce.Do(func() {
+		fsys := pg.MigrationsFS()
+		files, err := fs.Glob(fsys, "migrations/*.sql")
+		if err != nil {
+			bootstrapErr = err
+			return
+		}
+		sort.Strings(files)
+		var buf strings.Builder
+		var versions []string
+		buf.WriteString("BEGIN;\nCREATE TABLE schema_migrations (version int PRIMARY KEY);\n")
+		for _, f := range files {
+			v, err := strconv.Atoi(strings.SplitN(strings.TrimPrefix(f, "migrations/"), "_", 2)[0])
+			if err != nil {
+				bootstrapErr = fmt.Errorf("migration %s: bad version prefix", f)
+				return
+			}
+			b, err := fs.ReadFile(fsys, f)
+			if err != nil {
+				bootstrapErr = err
+				return
+			}
+			sql := extensionRE.ReplaceAllString(string(b), "")
+			sql = concurrentlyRE.ReplaceAllString(sql, "CREATE ${1}INDEX")
+			sql = strings.TrimSpace(sql)
+			buf.WriteString("\n-- ")
+			buf.WriteString(f)
+			buf.WriteByte('\n')
+			buf.WriteString(sql)
+			if sql != "" && !strings.HasSuffix(sql, ";") {
+				buf.WriteByte(';')
+			}
+			buf.WriteByte('\n')
+			versions = append(versions, fmt.Sprintf("(%d)", v))
+		}
+		if len(versions) > 0 {
+			buf.WriteString("\nINSERT INTO schema_migrations (version) VALUES ")
+			buf.WriteString(strings.Join(versions, ","))
+			buf.WriteString(";\n")
+		}
+		buf.WriteString("COMMIT;\n")
+		bootstrapSQL = buf.String()
+	})
+	return bootstrapSQL, bootstrapErr
+}
+
+// ensureDB 复用每个 DSN 的管理连接池，并确保该库首次运行过真实 pg.Migrate（安装扩展并验证迁移链路）。
+func ensureDB(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	dbMu.Lock()
+	entry := dbEntries[dsn]
+	if entry == nil {
+		entry = &dbEntry{}
+		dbEntries[dsn] = entry
+	}
+	dbMu.Unlock()
+
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.admin == nil {
+		admin, err := openPool(ctx, dsn, "", 8)
+		if err != nil {
+			return nil, err
+		}
+		entry.admin = admin
+	}
+	if !entry.bootstrapped {
+		suffix, err := randHex(6)
+		if err != nil {
+			return nil, err
+		}
+		bootSchema := "_pgtest_boot_" + suffix
+		if _, err := entry.admin.Exec(ctx, "CREATE SCHEMA "+bootSchema); err != nil {
+			return nil, err
+		}
+		defer func() {
+			_, _ = entry.admin.Exec(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS "+bootSchema+" CASCADE")
+		}()
+		bootPool, err := openPool(ctx, dsn, bootSchema, 2)
+		if err != nil {
+			return nil, err
+		}
+		err = pg.Migrate(ctx, bootPool)
+		bootPool.Close()
+		if err != nil {
+			return nil, err
+		}
+		entry.bootstrapped = true
+	}
+	return entry.admin, nil
+}
+
+func evictDB(dsn string) {
+	dbMu.Lock()
+	entry := dbEntries[dsn]
+	delete(dbEntries, dsn)
+	dbMu.Unlock()
+	if entry == nil {
+		return
+	}
+	entry.mu.Lock()
+	defer entry.mu.Unlock()
+	if entry.admin != nil {
+		entry.admin.Close()
+		entry.admin = nil
+	}
 }
 
 // AwaitXminHorizon 等调用前已分配的事务全部结束。pg_snapshot_xmin 是整个集群的水位，其他测试包在别的
@@ -67,23 +233,39 @@ func Fresh(t testing.TB) (*pgxpool.Pool, *pg.Notifier) {
 func FreshAt(t testing.TB, dsn string) (*pgxpool.Pool, *pg.Notifier) {
 	t.Helper()
 	ctx := context.Background()
-	var b [6]byte
-	_, _ = rand.Read(b[:])
-	schema := "t_" + hex.EncodeToString(b[:])
-
-	admin, err := pg.Open(ctx, dsn, "")
+	fastSQL, err := loadFastBootstrapSQL()
+	if err != nil {
+		t.Fatalf("prepare bootstrap sql: %v", err)
+	}
+	admin, err := ensureDB(ctx, dsn)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
-		t.Fatal(err)
-	}
-	pool, err := pg.Open(ctx, dsn, schema)
+	suffix, err := randHex(6)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pg.Migrate(ctx, pool); err != nil {
+	schema := "t_" + suffix
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
 		t.Fatal(err)
+	}
+	pool, err := openPool(ctx, dsn, schema, 0)
+	if err != nil {
+		_, _ = admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		t.Fatal(err)
+	}
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		pool.Close()
+		_, _ = admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		t.Fatal(err)
+	}
+	_, execErr := conn.Conn().PgConn().Exec(ctx, fastSQL).ReadAll()
+	conn.Release()
+	if execErr != nil {
+		pool.Close()
+		_, _ = admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
+		t.Fatalf("fast bootstrap: %v", execErr)
 	}
 	nctx, cancel := context.WithCancel(ctx)
 	n := pg.NewNotifier(pool, nil)
@@ -94,7 +276,6 @@ func FreshAt(t testing.TB, dsn string) (*pgxpool.Pool, *pg.Notifier) {
 		<-done
 		pool.Close()
 		_, _ = admin.Exec(context.Background(), "DROP SCHEMA "+schema+" CASCADE")
-		admin.Close()
 	})
 	return pool, n
 }
@@ -105,35 +286,26 @@ func Database(t testing.TB) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	admin, err := pg.Open(ctx, DSN(t), "")
+	admin, err := ensureDB(ctx, DSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var random [8]byte
-	if _, err := rand.Read(random[:]); err != nil {
-		admin.Close()
+	suffix, err := randHex(8)
+	if err != nil {
 		t.Fatal(err)
 	}
-	name := "yanshi_test_" + hex.EncodeToString(random[:])
+	name := "yanshi_test_" + suffix
 	quoted := pgx.Identifier{name}.Sanitize()
 	if _, err := admin.Exec(ctx, "CREATE DATABASE "+quoted); err != nil {
-		admin.Close()
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		defer admin.Close()
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if _, err := admin.Exec(ctx, "DROP DATABASE "+quoted+" WITH (FORCE)"); err != nil {
-			t.Errorf("drop test database: %v", err)
-		}
-	})
 	config, err := pgx.ParseConfig(DSN(t))
 	if err != nil {
 		t.Fatal(err)
 	}
 	// 保留原地址的全部参数（含 TLS），只覆盖 database。
 	dsn := config.ConnString()
+	var dbDSN string
 	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
 		u, err := url.Parse(dsn)
 		if err != nil {
@@ -144,9 +316,19 @@ func Database(t testing.TB) string {
 		q.Del("dbname")
 		q.Del("database")
 		u.RawQuery = q.Encode()
-		return u.String()
+		dbDSN = u.String()
+	} else {
+		dbDSN = dsn + " dbname=" + name
 	}
-	return dsn + " dbname=" + name
+	t.Cleanup(func() {
+		evictDB(dbDSN)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if _, err := admin.Exec(ctx, "DROP DATABASE "+quoted+" WITH (FORCE)"); err != nil {
+			t.Errorf("drop test database: %v", err)
+		}
+	})
+	return dbDSN
 }
 
 func FreshDatabase(t testing.TB) (*pgxpool.Pool, *pg.Notifier) {

@@ -6,6 +6,9 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"yanshi/internal/pg"
 	"yanshi/internal/pg/pgtest"
 )
@@ -54,4 +57,98 @@ func TestMigrateFS(t *testing.T) {
 	if pending, _ := pg.PendingFS(ctx, pool, bad); len(pending) != 1 {
 		t.Fatalf("failed migration recorded as applied: pending %v", pending)
 	}
+}
+
+// TestFastBootstrapMatchesMigrate 验证 pgtest.Fresh 的单事务空 schema 快速建表与真实 pg.Migrate 结果完全一致。
+func TestFastBootstrapMatchesMigrate(t *testing.T) {
+	ctx := context.Background()
+	dsn := pgtest.DSN(t)
+	// 先创建两次 Fresh，确保 fastPool 走快速建表路径且库内已安装扩展。
+	_, _ = pgtest.Fresh(t)
+	fastPool, _ := pgtest.Fresh(t)
+
+	admin, err := pg.Open(ctx, dsn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	realSchema := "t_real_migrate_check"
+	if _, err := admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+realSchema+" CASCADE"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+realSchema); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+realSchema+" CASCADE")
+	})
+	realPool, err := pg.Open(ctx, dsn, realSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer realPool.Close()
+	if err := pg.Migrate(ctx, realPool); err != nil {
+		t.Fatal(err)
+	}
+
+	if pending, err := pg.Pending(ctx, fastPool); err != nil || len(pending) != 0 {
+		t.Fatalf("pending on fast bootstrap = %v, %v", pending, err)
+	}
+	if err := pg.Migrate(ctx, fastPool); err != nil {
+		t.Fatalf("Migrate on fast bootstrap schema failed: %v", err)
+	}
+
+	const columnQuery = `
+		SELECT table_name || '|' || column_name || '|' || ordinal_position || '|' || data_type || '|' || udt_name || '|' || is_nullable || '|' || coalesce(column_default, '')
+		FROM information_schema.columns
+		WHERE table_schema = current_schema()
+		ORDER BY table_name, ordinal_position`
+	realCols, err := readCatalogStrings(ctx, realPool, columnQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fastCols, err := readCatalogStrings(ctx, fastPool, columnQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(realCols, fastCols) {
+		t.Fatalf("columns differ between pg.Migrate (%d) and pgtest.Fresh (%d)", len(realCols), len(fastCols))
+	}
+
+	const indexQuery = `
+		SELECT i.tablename || '|' || i.indexname || '|' || regexp_replace(i.indexdef, '\m' || current_schema() || '\.', '', 'g') || '|' || ix.indisvalid || '|' || ix.indisunique
+		FROM pg_indexes i
+		JOIN pg_class c ON c.relname = i.indexname
+		JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = i.schemaname
+		JOIN pg_index ix ON ix.indexrelid = c.oid
+		WHERE i.schemaname = current_schema()
+		ORDER BY i.tablename, i.indexname`
+	realIdxs, err := readCatalogStrings(ctx, realPool, indexQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fastIdxs, err := readCatalogStrings(ctx, fastPool, indexQuery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var invalidCount int
+	if err := fastPool.QueryRow(ctx, `
+		SELECT count(*)
+		FROM pg_index ix
+		JOIN pg_class c ON c.oid = ix.indexrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND NOT ix.indisvalid`).Scan(&invalidCount); err != nil || invalidCount != 0 {
+		t.Fatalf("invalid indexes in fast bootstrap = %d, err = %v", invalidCount, err)
+	}
+	if !slices.Equal(realIdxs, fastIdxs) {
+		t.Fatalf("indexes differ between pg.Migrate (%d) and pgtest.Fresh (%d)", len(realIdxs), len(fastIdxs))
+	}
+}
+
+func readCatalogStrings(ctx context.Context, pool *pgxpool.Pool, query string) ([]string, error) {
+	rows, err := pool.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

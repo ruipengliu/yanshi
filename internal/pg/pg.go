@@ -115,6 +115,9 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 	return out, nil
 }
 
+// MigrationsFS 返回内置的数据库迁移文件系统，供测试夹具构建隔离 schema。
+func MigrationsFS() fs.FS { return migrations }
+
 // Migrate 应用尚未应用的迁移（docs/operations/benchmarks.md）。生产部署中由独立的 yanshi migrate 任务执行，
 // serve 以 -migrate=false 启动、只检查（Pending）；开发时 serve 启动时自行迁移。
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error { return MigrateFS(ctx, pool, migrations) }
