@@ -359,7 +359,7 @@ type sessionView struct {
 // until 轮询 Session 直到 cond 成立。
 func (e *env) until(sid string, cond func(sessionView) bool) sessionView {
 	e.t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		var v sessionView
 		e.do(http.MethodGet, "/v1/sessions/"+sid, nil, &v)
@@ -414,6 +414,7 @@ func (e *env) lastAssistantText(sid string) string {
 }
 
 func TestOfflineDeviceSuspendsAndResumes(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ledger := nodesdk.NewMemLedger()
 	stop := e.startNode(ledger)
@@ -438,6 +439,7 @@ func TestOfflineDeviceSuspendsAndResumes(t *testing.T) {
 }
 
 func TestHighRiskCallRequiresApproval(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	defer e.startNode(nodesdk.NewMemLedger())()
 
@@ -471,6 +473,7 @@ func TestHighRiskCallRequiresApproval(t *testing.T) {
 // TestCrossInstanceOnPostgres：设备连在实例 A（只提供 API 与网关，没有 Worker），
 // Run 由实例 B（只有 Worker）执行。调用经 PostgreSQL 中的 Inbox 与 LISTEN/NOTIFY 跨实例投递。
 func TestCrossInstanceOnPostgres(t *testing.T) {
+	t.Parallel()
 	pool, notifier := pgtest.Fresh(t)
 	shared := func() stores { return pgStores(pool, notifier) }
 	e := &env{t: t, srv: instance(t, shared(), 0, true)}
@@ -557,6 +560,7 @@ func TestSandboxInDocker(t *testing.T) {
 	if os.Getenv("YANSHI_TEST_DOCKER") == "" {
 		t.Skip("YANSHI_TEST_DOCKER not set")
 	}
+	t.Parallel()
 	st := memStores()
 	p := &sandboxdocker.Provider{Image: "python:3.12-slim", MemoryMB: 256}
 	st.provider = p
@@ -609,6 +613,7 @@ func TestScenarioADataPath(t *testing.T) {
 	if os.Getenv("YANSHI_TEST_DOCKER") == "" {
 		t.Skip("YANSHI_TEST_DOCKER not set")
 	}
+	t.Parallel()
 	st := memStores()
 	p := &sandboxdocker.Provider{Image: "python:3.12-slim", MemoryMB: 256}
 	st.provider = p
@@ -660,6 +665,7 @@ func TestScenarioADataPath(t *testing.T) {
 
 // TestNodeReconnectsWhenTokenExpires：网关在令牌到期时断开 Node，SDK 通过 TokenSource 取新令牌重连。
 func TestNodeReconnectsWhenTokenExpires(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	var issued atomic.Int32
 	short := func(context.Context) (string, error) {

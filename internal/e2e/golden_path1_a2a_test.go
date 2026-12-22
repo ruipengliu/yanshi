@@ -428,6 +428,7 @@ func testA2AGolden(t *testing.T) {
 }
 
 func TestA2ACancelConfirmsUnexecutedTask(t *testing.T) {
+	t.Parallel()
 	mode := a2aModes[1]
 	g := newGoldenPath(t, mode.idempotency, mode.reconcile)
 	h := newA2AFixture(t, g, mode, false, false, &a2a.MemStore{})
@@ -447,6 +448,7 @@ func TestA2ACancelConfirmsUnexecutedTask(t *testing.T) {
 }
 
 func TestA2ACallbackRejectsExpiredClaim(t *testing.T) {
+	t.Parallel()
 	mode := a2aModes[2]
 	g := newGoldenPath(t, mode.idempotency, mode.reconcile)
 	h := newA2AFixture(t, g, mode, true, false, &a2a.MemStore{})
@@ -463,6 +465,7 @@ func TestA2ACallbackRejectsExpiredClaim(t *testing.T) {
 }
 
 func TestA2APostgresReceipts(t *testing.T) {
+	t.Parallel()
 	mode := a2aModes[1]
 	pool, notifier := pgtest.FreshDatabase(t)
 	g := newGoldenPathWithStores(t, mode.idempotency, mode.reconcile, func(clk clock.Clock) app.Stores {
@@ -490,8 +493,10 @@ func TestA2APostgresReceipts(t *testing.T) {
 }
 
 func TestA2AFaultMatrix(t *testing.T) {
+	t.Parallel()
 	for _, mode := range a2aModes {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
 			for _, fault := range []string{"lost_reply", "reordered_callbacks", "expired_window", "revoked", "cancel_in_flight", "restart", "closed_then_deleted", "contradiction"} {
 				t.Run(fault, func(t *testing.T) { runA2AFault(t, mode, fault) })
 			}
@@ -652,8 +657,10 @@ func (h *a2aFixture) rejectCrossEffectReplay(row effect.Effect) {
 }
 
 func TestA2AClaimStores(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"memory", "private_postgres"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			ctx := t.Context()
 			store := a2a.Store(&a2a.MemStore{})
 			var reopen func() a2a.Store

@@ -414,8 +414,10 @@ func FreshAt(t testing.TB, dsn string) (*pgxpool.Pool, *pg.Notifier) {
 	return pool, n
 }
 
-func sweepStalePooledDBs(ctx context.Context, rootAdmin *pgxpool.Pool) {
-	rows, err := rootAdmin.Query(ctx, `SELECT datname FROM pg_database WHERE datname LIKE 'yanshi_test_pool_%'`)
+func sweepStalePooledDBs(rootAdmin *pgxpool.Pool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	rows, err := rootAdmin.Query(ctx, `SELECT datname FROM pg_database WHERE datname LIKE 'yanshi_test_pool_%' ORDER BY datname`)
 	if err != nil {
 		return
 	}
@@ -424,6 +426,7 @@ func sweepStalePooledDBs(ctx context.Context, rootAdmin *pgxpool.Pool) {
 		return
 	}
 	cutoff := time.Now().Unix() - 600
+	swept := 0
 	for _, name := range names {
 		// 格式：yanshi_test_pool_<unix>_<12位hex>
 		parts := strings.Split(name, "_")
@@ -435,8 +438,13 @@ func sweepStalePooledDBs(ctx context.Context, rootAdmin *pgxpool.Pool) {
 			continue
 		}
 		// 不带 WITH (FORCE)：若其他测试进程仍持有 MinConns=1 连接，PostgreSQL 原生拒绝删除。
+		// 单进程最多顺带回收 4 个过期库，避免连续 DROP DATABASE 触发全局检查点风暴拖慢当前测试。
 		quoted := pgx.Identifier{name}.Sanitize()
 		_, _ = rootAdmin.Exec(ctx, "DROP DATABASE IF EXISTS "+quoted)
+		swept++
+		if swept >= 4 || ctx.Err() != nil {
+			break
+		}
 	}
 }
 
@@ -505,7 +513,7 @@ func recycleOrDropDB(rootAdmin *pgxpool.Pool, db pooledDB) {
 // Docker 的测试角色具有 CREATEDB；每组测试可在这两个数据库内继续用 FreshAt 隔离种子。
 func Database(t testing.TB) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	rootEntry, err := ensureDB(ctx, DSN(t))
 	if err != nil {
@@ -513,7 +521,7 @@ func Database(t testing.TB) string {
 	}
 	rootAdmin := rootEntry.admin
 	sweepStaleDBOnce.Do(func() {
-		sweepStalePooledDBs(ctx, rootAdmin)
+		sweepStalePooledDBs(rootAdmin)
 	})
 
 	var db pooledDB

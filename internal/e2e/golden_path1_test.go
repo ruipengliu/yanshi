@@ -37,6 +37,7 @@ const (
 )
 
 func TestGoldenPath1(t *testing.T) {
+	t.Parallel()
 	t.Run("a2a_recipient", testA2AGolden)
 	keyed := v1.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	none := v1.IdempotencyMode_IDEMPOTENCY_MODE_NONE

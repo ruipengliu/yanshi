@@ -92,6 +92,7 @@ func (e *env) startClient(id string, tokens nodesdk.TokenSource, onConnected fun
 // TestDuplexChannelStreamsToEveryDevice：两台设备经各自的连接订阅同一 Session。一台创建 Session 并提交输入，
 // 两台都收到已提交事件；生成中途才订阅的设备先收到一条 Snapshot（到目前为止的全文），再接着收到增量。
 func TestDuplexChannelStreamsToEveryDevice(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
 	phone := e.startClient("phone", userToken, nil)
@@ -113,7 +114,13 @@ func TestDuplexChannelStreamsToEveryDevice(t *testing.T) {
 	pc := e.startClient("pc", userToken, nil)
 	var onPC recorder
 	pc.Subscribe(sid, 0, &onPC)
-	eventually(t, "both devices see the run complete", 10*time.Second, func() bool { return onPhone.completed(1) && onPC.completed(1) })
+	eventually(t, "both devices see the run complete and stream end", 10*time.Second, func() bool {
+		if !onPhone.completed(1) || !onPC.completed(1) {
+			return false
+		}
+		_, ds, _ := onPC.snapshot()
+		return len(ds) > 0 && ds[len(ds)-1].GetEnd()
+	})
 
 	_, pcDeltas, _ := onPC.snapshot()
 	if len(pcDeltas) == 0 || !pcDeltas[0].GetSnapshot() || !strings.HasPrefix(pcDeltas[0].GetText(), "chunk0 chunk1 ") {
@@ -153,6 +160,7 @@ func TestDuplexChannelStreamsToEveryDevice(t *testing.T) {
 // TestNodeAndClientShareOneConnection：同一条连接既是 Node（提供高风险 Capability），又是会话客户端：
 // 它看到审批请求、经同一连接批准，然后执行调用。
 func TestNodeAndClientShareOneConnection(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
 	exec := nodesdk.NewExecutor(nodesdk.NewMemLedger(), nodesdk.Capability{
@@ -205,6 +213,7 @@ func TestNodeAndClientShareOneConnection(t *testing.T) {
 
 // TestChannelOnlyReachesOwnSessions：会话客户端只能访问自己的 Session，其余一律视为不存在。
 func TestChannelOnlyReachesOwnSessions(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
 	other := func(context.Context) (string, error) {
@@ -243,6 +252,7 @@ func mustSign(user string) string {
 
 // TestChannelTextFrames：以文本帧发 Hello 的连接按 protojson 收发，网页无需 protobuf 运行时也能接入。
 func TestChannelTextFrames(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -307,6 +317,7 @@ func TestChannelTextFrames(t *testing.T) {
 
 // TestChannelResumesAfterReconnect：令牌到期断开后，SDK 重连并按最后收到的 seq 续订，事件不漏、不重。
 func TestChannelResumesAfterReconnect(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
 	short := func(context.Context) (string, error) { return blKey.Sign("yanshi", "u", 2*time.Second, time.Now()) }
@@ -369,6 +380,7 @@ func (r *presenceRecorder) viewers() string {
 // TestPresenceAcrossInstances：两台设备连在共享 PostgreSQL 的两个实例上，各自看到对方是否在看、
 // 是否聚焦、是否正在输入；一台离开后另一台随即看到。
 func TestPresenceAcrossInstances(t *testing.T) {
+	t.Parallel()
 	pool, notifier := pgtest.Fresh(t)
 	shared := func() stores { return pgStores(pool, notifier) }
 	a := &env{t: t, srv: instance(t, shared(), 1, true)}
@@ -428,6 +440,7 @@ func pendingQuestionID(events []*v1.Event) string {
 // TestAskUserAcrossDevices：Agent 提问后 Run 挂起；手机看到问题，电脑上点选回答，回答作为调用结果
 // 回到 Run（模型看到选中项的标签）；两台设备都看到结果。再次回答同一问题是冲突。
 func TestAskUserAcrossDevices(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
 	phone, pc := e.startClient("phone", userToken, nil), e.startClient("pc", userToken, nil)
@@ -476,6 +489,7 @@ func TestAskUserAcrossDevices(t *testing.T) {
 
 // TestTypingAnswersTheQuestion：Run 等用户回答时，用户直接打字就是在回答（而不是插话）。
 func TestTypingAnswersTheQuestion(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctx := context.Background()
 	c := e.startClient("phone", userToken, nil)
@@ -512,6 +526,7 @@ func TestTypingAnswersTheQuestion(t *testing.T) {
 // TestRetryAfterLostResponseAppliesOnce：提交后连接立即断开（结果未知），另一条连接以同一输入 ID 重试：
 // 输入恰好生效一次；再重试一次得到首次的结果（duplicate）。
 func TestRetryAfterLostResponseAppliesOnce(t *testing.T) {
+	t.Parallel()
 	e := setup(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -581,6 +596,7 @@ func (p *recPusher) got() []string {
 
 // TestNotifiesWhenNobodyIsWatching：手机登记了推送。它没在看时，待审批推送给它；它把 Session 显示在前台时不推送。
 func TestNotifiesWhenNobodyIsWatching(t *testing.T) {
+	t.Parallel()
 	st := memStores()
 	push := &recPusher{}
 	st.pusher = push

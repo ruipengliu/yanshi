@@ -91,6 +91,7 @@ func (e *env) run(sid, input string) {
 // TestDeleteSessionRemovesEverything：Session 用过设备、沙箱与工件；删除后立即不可见，
 // 后台清理完成后日志、索引、工件、沙箱工作区（Docker 卷）、设备端账本中都不再有它的数据。
 func TestDeleteSessionRemovesEverything(t *testing.T) {
+	t.Parallel()
 	e, st, deviceLedger, workspaceExists := lifecycleEnv(t)
 	ctx := context.Background()
 	sid := e.newSession()
@@ -137,6 +138,7 @@ func TestDeleteSessionRemovesEverything(t *testing.T) {
 
 // TestCloseDestroysWorkspaceButKeepsHistory：关闭后不再接受输入、销毁沙箱工作区，对话仍可查看。
 func TestCloseDestroysWorkspaceButKeepsHistory(t *testing.T) {
+	t.Parallel()
 	e, st, _, workspaceExists := lifecycleEnv(t)
 	sid := e.newSession()
 	sbx := sandbox.NodeID(sid)
@@ -168,6 +170,7 @@ func TestCloseDestroysWorkspaceButKeepsHistory(t *testing.T) {
 
 // TestDeleteEndUser：注销账号删除该 EndUser 的全部 Session 与 Node 登记，进度可查询。
 func TestDeleteEndUser(t *testing.T) {
+	t.Parallel()
 	e, st, _, _ := lifecycleEnv(t)
 	a, b := e.newSession(), e.newSession()
 	e.run(a, "call macbook__read_file")
@@ -215,6 +218,7 @@ func TestDeleteEndUser(t *testing.T) {
 // TestMemoryAcrossSessions：在一个 Session 中记住的信息，在同一用户的另一个 Session 开始时被召回并留下访问记录；
 // 删除写入它的 Session 后，Memory 随之删除（ADR-0016），而另一个 Session 中的召回记录作为其历史保留。
 func TestMemoryAcrossSessions(t *testing.T) {
+	t.Parallel()
 	e, st, _, _ := lifecycleEnv(t)
 	a := e.newSession()
 	e.run(a, `call memory_save {"category":"relationship","content":"张三是同事，邮箱 zs@example.com"}`)
@@ -269,6 +273,7 @@ func TestMemoryAcrossSessions(t *testing.T) {
 
 // 脚本模型在初答和重答中都提议保存。直接检查用户可见的记忆，避免仅凭回复或重答资格推测是否写入。
 func TestDeclinedMemoryIsNotStoredOnRedo(t *testing.T) {
+	t.Parallel()
 	e := &env{t: t, srv: instance(t, memStores(), 2, true)}
 	sid := e.newSession()
 	const save = `call memory_save {"category":"preference","content":"我喜欢热茶"}`

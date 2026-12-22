@@ -61,16 +61,29 @@ lint: lint-go web-deps
 
 # 全量种子由确定性调度推进。另以 -race 并行运行确定性用例，检查不同 World 是否共享可变状态。
 
-test: test-race test-sim
+LPT_RACE_PKGS := ./internal/e2e ./internal/app ./cmd/yanshi ./internal/workqueue/pgqueue ./internal/httpapi ./internal/sandbox/docker ./internal/pg ./internal/eval ./internal/effect ./internal/effect/pgeffect ./internal/sandbox/k8s ./sdk/nodesdk
+SIM_PG_REGEX := ^Test(EffectsPostgresMatchesMemory|EffectsShardedMatchesMemory|PostgresMatchesMemory|ShardedPostgresMatchesMemory)$$
+
+# make check / make test：test-race 期间约 60% CPU 处于 PG fsync / 容器 / 定时器等待，
+# 后台以 GOMAXPROCS=2 并行消化零外部依赖的纯内存 300 种子模拟，随后独占跑完 PG 单/双库差分与 -race 确定性校验。
+test: deps-up web
+	@sim_log=$$(mktemp); trap 'rm -f "$$sim_log"' EXIT; \
+	echo "GOMAXPROCS=2 GOGC=400 go test -skip '$(SIM_PG_REGEX)' ./internal/sim (parallel with test-race)"; \
+	(YANSHI_TEST_PG= GOMAXPROCS=2 GOGC=400 go test -skip '$(SIM_PG_REGEX)' ./internal/sim >"$$sim_log" 2>&1) & sim_pid=$$!; \
+	race_rc=0; \
+	go test -p 6 -race $(LPT_RACE_PKGS) $$(go list ./... | grep -Ev '^yanshi/(cmd/yanshi|sdk/nodesdk|internal/(sim|e2e|app|sandbox/docker|workqueue/pgqueue|pg|eval|httpapi|effect|effect/pgeffect|sandbox/k8s))$$') || race_rc=$$?; \
+	sim_rc=0; wait $$sim_pid || sim_rc=$$?; \
+	cat "$$sim_log"; \
+	test $$race_rc -eq 0 && test $$sim_rc -eq 0
+	GOGC=400 go test -parallel 16 ./internal/sim -run '$(SIM_PG_REGEX)'
+	go test -race ./internal/sim -run '^Test(Simulation|ExternalLoop)IsDeterministic$$'
 
 test-race: deps-up web
-	go test -race $$(go list ./... | grep -v '^yanshi/internal/sim$$')
+	go test -p 6 -race $(LPT_RACE_PKGS) $$(go list ./... | grep -Ev '^yanshi/(cmd/yanshi|sdk/nodesdk|internal/(sim|e2e|app|sandbox/docker|workqueue/pgqueue|pg|eval|httpapi|effect|effect/pgeffect|sandbox/k8s))$$')
 
-# 按互斥批次运行 internal/sim 全量 300 种子与确定性竞争检测，避免在 4 核开发机上触及单命令时限。
+# 独立分步目标（如 make check-no-sim && make test-sim）仍单条完整运行 internal/sim 全量内存与 PG 差分用例。
 test-sim: deps-up
-	GOGC=400 go test ./internal/sim -run '^Test[A-P]'
-	GOGC=400 go test ./internal/sim -run '^Test([Q-R]|S[a-h])'
-	GOGC=400 go test ./internal/sim -run '^Test(S[i-z]|[T-Z])'
+	GOGC=400 go test -parallel 28 ./internal/sim
 	go test -race ./internal/sim -run '^Test(Simulation|ExternalLoop)IsDeterministic$$'
 
 web-deps:

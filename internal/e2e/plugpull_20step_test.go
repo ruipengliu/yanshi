@@ -193,11 +193,16 @@ func (p *plugpullL1) stop() error {
 func (run *plugpullRun) startL1() *plugpullL1 {
 	t, ctx, config := run.t, run.ctx, run.l1Config
 	t.Helper()
-	exe, err := os.Executable()
-	goldenMust(t, err)
 	raw, err := json.Marshal(config)
 	goldenMust(t, err)
-	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestPlugPull20StepL1Process$")
+	var cmd *exec.Cmd
+	if run.l1Bin != "" {
+		cmd = exec.CommandContext(ctx, run.l1Bin)
+	} else {
+		exe, err := os.Executable()
+		goldenMust(t, err)
+		cmd = exec.CommandContext(ctx, exe, "-test.run=^TestPlugPull20StepL1Process$")
+	}
 	cmd.Env = []string{"YANSHI_PLUGPULL_L1=" + string(raw)}
 	cmd.Stderr = os.Stderr
 	out, err := cmd.StdoutPipe()
@@ -268,6 +273,7 @@ type plugpullRun struct {
 	random   *rand.Rand
 	hits     map[string]int
 	l1       *plugpullL1
+	l1Bin    string
 	l1Config plugpullL1Config
 	// awaitHorizon 等此前提交的 Outbox 行越过集群级事务水位；内存后端为空操作。
 	awaitHorizon                                         func()
@@ -295,14 +301,24 @@ type plugpullRun struct {
 }
 
 func TestPlugPull20StepMatrix(t *testing.T) {
+	t.Parallel()
+	// 预先构建轻量无 -race 的 L1 子进程二进制，避免连续 360 次拉起巨型测试二进制承受 __tsan_init 开销。
+	l1Bin := filepath.Join(t.TempDir(), "plugpull-l1")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", l1Bin, "./testdata/plugpulll1")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build plugpull-l1: %v\n%s", err, out)
+	}
 	for _, backend := range []string{"memory", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
 			if backend == "postgres" {
 				pgtest.DSN(t)
 			}
+			t.Parallel()
 			for _, mode := range []string{"KEYED_RETRY", "POLL_BY_EFFECT_ID", "NONE"} {
 				t.Run(mode, func(t *testing.T) {
+					t.Parallel()
 					p := newPlugpullRun(t, backend, mode)
+					p.l1Bin = l1Bin
 					t.Cleanup(func() { t.Logf("复现 -plugpull.seed=%d，切点命中 %v", *plugpullSeed, p.hits) })
 					p.legacy()
 					for step := 1; step <= claims20step.StepCount; step++ {
@@ -1384,8 +1400,13 @@ func (p *plugpullRun) cleanup() {
 }
 
 func TestP2RetirementGates(t *testing.T) {
+	t.Parallel()
 	for _, backend := range []string{"memory", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
+			if backend == "postgres" {
+				pgtest.DSN(t)
+			}
+			t.Parallel()
 			clk := clock.NewFake(time.Date(2040, 6, 1, 0, 0, 0, 0, time.UTC))
 			stores, _ := plugpullStores(t, backend, clk)
 			agents, err := agentdef.NewRegistry(&agentdef.Def{Name: "claim", Version: "1", Model: plugpullModel})
@@ -1476,6 +1497,7 @@ func TestPlugPull20StepCmdRole(t *testing.T) {
 	if errors.Is(err, os.ErrPermission) {
 		t.Skip("沙箱禁止监听端口，宿主可覆测真实 -roles l1 启动")
 	}
+	t.Parallel()
 	goldenMust(t, err)
 	addr := ln.Addr().String()
 	goldenMust(t, ln.Close())

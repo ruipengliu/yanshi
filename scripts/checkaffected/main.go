@@ -23,12 +23,6 @@ import (
 const defaultPGDSN = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disable"
 const defaultS3Addr = "127.0.0.1:58333"
 
-var simBatches = []string{
-	"^Test[A-P]",
-	"^Test([Q-R]|S[a-h])",
-	"^Test(S[i-z]|[T-Z])",
-}
-
 const simPGRegex = "^Test(EffectsPostgresMatchesMemory|EffectsShardedMatchesMemory|PostgresMatchesMemory|ShardedPostgresMatchesMemory)$"
 
 type pkgInfo struct {
@@ -333,6 +327,7 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 			p.racePkgs = append(p.racePkgs, toRelPkg(pkg.ImportPath, module))
 		}
 		sort.Strings(p.racePkgs)
+		p.racePkgs = prioritizeLongPkgs(p.racePkgs)
 		return p
 	}
 
@@ -446,7 +441,34 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 		p.racePkgs = append(p.racePkgs, toRelPkg(pkg, module))
 	}
 	sort.Strings(p.racePkgs)
+	p.racePkgs = prioritizeLongPkgs(p.racePkgs)
 	return p
+}
+
+// prioritizeLongPkgs 按最长耗时优先（LPT）将耗时最长的包前置，避免后半程单包独跑导致其余 CPU 核心闲置。
+func prioritizeLongPkgs(pkgs []string) []string {
+	order := []string{"./internal/e2e", "./internal/app", "./cmd/yanshi", "./internal/workqueue/pgqueue", "./internal/httpapi", "./internal/sandbox/docker", "./internal/pg", "./internal/eval", "./internal/effect", "./internal/effect/pgeffect", "./internal/sandbox/k8s", "./sdk/nodesdk"}
+	present := make(map[string]bool, len(order))
+	for _, pkg := range pkgs {
+		if slices.Contains(order, pkg) {
+			present[pkg] = true
+		}
+	}
+	if len(present) == 0 {
+		return pkgs
+	}
+	out := make([]string, 0, len(pkgs))
+	for _, pkg := range order {
+		if present[pkg] {
+			out = append(out, pkg)
+		}
+	}
+	for _, pkg := range pkgs {
+		if !present[pkg] {
+			out = append(out, pkg)
+		}
+	}
+	return out
 }
 
 func isPureDocOrMeta(f string) bool {
@@ -588,11 +610,33 @@ func executePlan(root string, p plan, dryRun bool) error {
 		"YANSHI_TEST_DOCKER=" + boolValue(p.needDocker, "1"),
 		"YANSHI_TEST_NODE=" + boolValue(p.needNode, "1"),
 	}
-	if len(p.racePkgs) > 0 {
-		args := append([]string{"test", "-race"}, p.racePkgs...)
-		if err := run(testEnv, "go", args...); err != nil {
+	overlapSim := p.needSim && !p.simPGOnly && len(p.racePkgs) >= 4 && !dryRun
+	var simBuf bytes.Buffer
+	var simCmd *exec.Cmd
+	if overlapSim {
+		fmt.Printf("→ GOMAXPROCS=2 GOGC=400 go test -skip %s ./internal/sim (parallel with race)\n", simPGRegex)
+		simCmd = exec.Command("go", "test", "-skip", simPGRegex, "./internal/sim")
+		simCmd.Dir = root
+		simCmd.Env = append(os.Environ(), "YANSHI_TEST_PG=", "GOMAXPROCS=2", "GOGC=400")
+		simCmd.Stdout = &simBuf
+		simCmd.Stderr = &simBuf
+		if err := simCmd.Start(); err != nil {
 			return err
 		}
+	}
+	var raceErr error
+	if len(p.racePkgs) > 0 {
+		args := append([]string{"test", "-p", "6", "-race"}, p.racePkgs...)
+		raceErr = run(testEnv, "go", args...)
+	}
+	if overlapSim {
+		simErr := simCmd.Wait()
+		_, _ = os.Stdout.Write(simBuf.Bytes())
+		if err := errors.Join(raceErr, simErr); err != nil {
+			return err
+		}
+	} else if raceErr != nil {
+		return raceErr
 	}
 	if p.e2eWebOnly && !p.e2eFull {
 		webEnv := []string{
@@ -608,14 +652,19 @@ func executePlan(root string, p plan, dryRun bool) error {
 	if p.needSim {
 		simEnv := append([]string{"GOGC=400"}, testEnv...)
 		if p.simPGOnly {
-			if err := run(simEnv, "go", "test", "./internal/sim", "-run", simPGRegex); err != nil {
+			if err := run(simEnv, "go", "test", "-parallel", "28", "./internal/sim", "-run", simPGRegex); err != nil {
+				return err
+			}
+		} else if overlapSim {
+			if err := run(simEnv, "go", "test", "-parallel", "16", "./internal/sim", "-run", simPGRegex); err != nil {
+				return err
+			}
+			if err := run(testEnv, "go", "test", "-race", "./internal/sim", "-run", "^Test(Simulation|ExternalLoop)IsDeterministic$"); err != nil {
 				return err
 			}
 		} else {
-			for _, batch := range simBatches {
-				if err := run(simEnv, "go", "test", "./internal/sim", "-run", batch); err != nil {
-					return err
-				}
+			if err := run(simEnv, "go", "test", "-parallel", "28", "./internal/sim"); err != nil {
+				return err
 			}
 			if err := run(testEnv, "go", "test", "-race", "./internal/sim", "-run", "^Test(Simulation|ExternalLoop)IsDeterministic$"); err != nil {
 				return err
