@@ -8,13 +8,20 @@ import (
 	"net/http"
 	"path/filepath"
 
-	adaptermcp "yanshi/internal/adapter/mcp"
-	l1capture "yanshi/internal/agent/capture"
-	"yanshi/internal/agentview"
-	"yanshi/internal/capability"
-	"yanshi/internal/mcpcap"
-	"yanshi/internal/session"
+	adaptermcp "github.com/ruipengliu/yanshi/internal/extensions/mcp"
+	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
+	"github.com/ruipengliu/yanshi/internal/kernel/capability"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
+
+func defaultMCPPageOptions(budget int) any {
+	return map[string]any{
+		"limit":     500,
+		"max_chars": 6000,
+		"gap_ms":    300000,
+		"max_bytes": max(budget, 4096),
+	}
+}
 
 func configureMCPAccess(roles map[string]bool, dir, adapterURL, token string, client *http.Client, logger *slog.Logger) (capability.MCPSource, *mcpcap.Connector, error) {
 	if roles["adapter"] {
@@ -25,7 +32,7 @@ func configureMCPAccess(roles map[string]bool, dir, adapterURL, token string, cl
 		for _, s := range servers {
 			logger.Info("MCP server registered", "name", s.Name, "business_line", s.BusinessLine)
 		}
-		conn := &mcpcap.Connector{Servers: servers, PageOptions: l1capture.MCPPageOptions, Logger: logger}
+		conn := &mcpcap.Connector{Servers: servers, PageOptions: defaultMCPPageOptions, Logger: logger}
 		if roles["worker"] && len(servers) > 0 {
 			return conn, conn, nil
 		}
@@ -41,7 +48,6 @@ func configureMCPAccess(roles map[string]bool, dir, adapterURL, token string, cl
 		}
 		return remote, nil, nil
 	}
-	// 分离部署时，Worker 只检查是否存在登记文件，避免读取或展开任何外部请求头。
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
 	if err != nil {
 		return nil, nil, fmt.Errorf("check MCP registrations: %w", err)
@@ -73,12 +79,9 @@ func adapterListenAddr(roles map[string]bool, addr, token string) (string, error
 func serveAdapterMux(connector *mcpcap.Connector, token string) http.Handler {
 	return adaptermcp.Handler{
 		Source: connector, Token: token,
-		RestoreContext: func(inv *capability.Invocation, seq uint64, maxToolResult int) {
+		RestoreContext: func(inv *capability.Invocation, seq uint64, _ int) {
 			if seq != 0 {
 				inv.State = &session.State{Seq: seq}
-			}
-			if maxToolResult != 0 {
-				inv.Agent = &agentview.Definition{Context: agentview.Context{MaxToolResult: maxToolResult}}
 			}
 		},
 	}

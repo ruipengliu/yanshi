@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Yanshi L0 Inspector</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚙</text></svg>"
+    />
+    <link rel="stylesheet" href="/console/console.css" />
+  </head>
+  <body>
+    <header id="top" class="topbar"></header>
+
+    <main id="view-sessions" class="view sessions-layout">
+      <aside id="sessions-side" class="panel sidebar"></aside>
+      <section id="sessions-main" class="panel main-col"></section>
+      <aside id="fact-drawer" class="panel drawer"></aside>
+    </main>
+
+    <main id="view-ledger" class="view single-layout" hidden>
+      <section id="ledger-main" class="panel main-col"></section>
+    </main>
+
+    <main id="view-nodes" class="view single-layout" hidden>
+      <section id="nodes-main" class="panel main-col"></section>
+    </main>
+
+    <main id="view-chaos" class="view single-layout" hidden>
+      <section id="chaos-main" class="panel main-col"></section>
+    </main>
+
+    <div id="toasts" class="toasts"></div>
+    <script type="module" src="/console/app.js"></script>
+  </body>
+</html>

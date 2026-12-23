@@ -4,7 +4,8 @@ import { test, type TestContext } from "node:test";
 import { fromBinary, toJson } from "@bufbuild/protobuf";
 import { GatewayMessageSchema, NodeMessageSchema, nodeToJSON } from "../src/index.js";
 
-const consoleFile = (file: string): string => new URL(`../../../../internal/webui/static/console/${file}`, import.meta.url).href;
+const consoleFile = (file: string): string =>
+  new URL(`../../../../internal/extensions/console/static/console/${file}`, import.meta.url).href;
 const vector = (name: string): Uint8Array => readFileSync(new URL(`../../../../testdata/stream-sdk/${name}.bin`, import.meta.url));
 
 function mockGlobal(t: TestContext, name: string, value: unknown): void {
@@ -16,7 +17,7 @@ function mockGlobal(t: TestContext, name: string, value: unknown): void {
   });
 }
 
-test("控制台截断目标及更早代次，后到的 onended 不增加水位", async (t) => {
+test("console player truncates cancelled and earlier generations without advancing watermark on late onended", async (t) => {
   const { Player } = await import(consoleFile("audio.js"));
   class Source {
     at = 0;
@@ -88,7 +89,6 @@ test("控制台截断目标及更早代次，后到的 onended 不增加水位",
     ["stopped", 2n],
   ]);
 
-  // 自然结束确认了整片，即使时间换算仍差不到一个采样。
   ctx.currentTime = newer.at + 479.75 / rate;
   first.onended?.();
   queued.onended?.();
@@ -130,18 +130,16 @@ class TextSocket {
   push(message: unknown) {
     this.onmessage?.({ data: JSON.stringify(message) });
   }
-  gateway(name: string, callId?: string) {
+  gateway(name: string) {
     const message = fromBinary(GatewayMessageSchema, vector(`gateway-${name}`));
-    if (callId && message.msg.case === "callEvent") message.msg.value.callId = callId;
     this.push(toJson(GatewayMessageSchema, message, { useProtoFieldName: true }));
   }
 }
 
-test("1008 回退后，旧网关 protojson 的 Call 与草稿保持原形状", async (t) => {
-  const { SimDevice, SessionView } = await import(consoleFile("device.js"));
+test("console device negotiates stream_features and falls back cleanly on 1008", async (t) => {
+  const { SimDevice } = await import(consoleFile("device.js"));
   TextSocket.sockets = [];
   mockGlobal(t, "WebSocket", TextSocket);
-  mockGlobal(t, "AudioContext", undefined);
   const device = new SimDevice({ url: "ws://fake", deviceId: "d", clientOnly: true, autoReconnect: false });
   t.after(() => device.disconnect());
   device.connect();
@@ -158,74 +156,22 @@ test("1008 回退后，旧网关 protojson 的 Call 与草稿保持原形状", a
   assert.equal(hello?.stream_features, undefined);
   second.gateway("welcome-legacy");
   assert.equal(device.online, true);
-
-  const view = new SessionView(device, "s");
-  t.after(() => view.dispose());
-  device.subscribe("s");
-  second.gateway("draft-legacy");
-  assert.equal(view.draft.text, "old protocol");
-  second.gateway("cancel-draft");
-  assert.equal(view.draft.text, "old protocol");
-  second.gateway("draft-end-legacy");
-  assert.equal(view.draft.text, "");
-
-  const seen: unknown[] = [];
-  const call = device.startCall("s", {
-    onAudio: (pcm: Int16Array, id: string) => seen.push([pcm.length, id]),
-    onSpeech: () => seen.push("speech"),
-    onResponseDone: (id: string) => seen.push(id),
-  });
-  assert.equal(second.frames.at(-1)?.call_start?.player_features, undefined);
-  for (const name of ["ready-legacy", "audio-legacy", "speech-legacy", "done-legacy"]) second.gateway(name, call.id);
-  await call._ready;
-  assert.deepEqual(seen, [[4, "answer"], "speech", "answer"]);
-  call.interrupt();
-  const control = nodeToJSON(fromBinary(NodeMessageSchema, vector("node-interrupt-legacy")));
-  assert.deepEqual({ call_control: { ...second.frames.at(-1)?.call_control, call_id: "fixture-call" } }, control);
-  call.hangup();
-  assert.equal(
-    second.frames.some((f) => f.playback_ack),
-    false,
-  );
-  second.onclose?.({ code: 1008 });
-  assert.equal(TextSocket.sockets.length, 2);
 });
 
-test("控制台将 Welcome 的能力限制在已发送的 Hello 之内", async (t) => {
-  const { SimDevice } = await import(consoleFile("device.js"));
-  TextSocket.sockets = [];
-  mockGlobal(t, "WebSocket", TextSocket);
-  mockGlobal(t, "AudioContext", undefined);
-  const device = new SimDevice({ url: "ws://fake", deviceId: "d", clientOnly: true });
-  t.after(() => device.disconnect());
-  device.connect();
-  const ws = TextSocket.sockets[0]!;
-  ws.onopen?.();
-  ws.push({ welcome: { label: "new", stream_features: { version: 2, received_ack: true, rendered_sample_ack: true } } });
-  assert.equal(device.features.version, 1);
-  assert.equal(device.features.receivedAck, true);
-  assert.equal(device.features.renderedSampleAck, false);
-});
-
-test("控制台按公开事件恢复已交付回复，挂起和阻断清除草稿", async () => {
+test("console SessionView projects v2 executions and 3-state Effect Ledger", async () => {
   const { SessionView } = await import(consoleFile("device.js"));
   const view = new SessionView({ on: () => () => {} }, "s");
   const send = (seq: number, kind: string, fields: object) =>
-    view.onNotice({ type: "event", sessionId: "s", event: { session_id: "s", seq: String(seq), [kind]: { run_id: "r", ...fields } } });
-  send(1, "assistant_message", { content: [{ text: { text: "旧答" } }] });
-  assert.equal(view.reply("r"), "旧答");
-  for (const [i, kind] of ["run_suspended", "output_blocked", "output_delivered"].entries()) {
-    view.onDelta({ run_id: "r", after_seq: String(i + 1), text: "草稿" });
-    assert.equal(view.draft.active, true);
-    send(i + 2, kind, kind === "output_delivered" ? { params_json: Buffer.from('{"text":"新答"}').toString("base64") } : {});
-    assert.equal(view.draft.active, false);
-    assert.equal(view.reply("r"), i === 2 ? "新答" : "旧答");
-  }
-  send(5, "run_completed", {});
-  assert.equal(view.reply("r"), "新答");
+    view.onNotice({ type: "event", sessionId: "s", event: { session_id: "s", seq: String(seq), [kind]: fields } });
+  send(1, "execution_started", { exec_id: "e1", exec_epoch: 1, state_rev: 0 });
+  send(2, "effect_dispatched", { effect_id: "eff1", adapter_id: "stripe", recipient: "acct_1", delivery_no: 1, dispatch_epoch: 1 });
+  send(3, "effect_evidence_recorded", { effect_id: "eff1", outcome_knowledge: "OUTCOME_KNOWLEDGE_UNKNOWN" });
+  assert.equal(view.executions.get("e1")?.status, "RUNNING");
+  assert.equal(view.effects.get("eff1")?.outcome, "UNKNOWN");
+  assert.equal(view.effects.get("eff1")?.adapterId, "stripe");
 });
 
-test("控制台的双端交付回放覆盖旧消息、统一交付、挂起和阻断", async () => {
+test("console delivery-replay scenario passes for pure-v2 events", async () => {
   const { SCENARIOS, runScenario } = await import(consoleFile("scenarios.js"));
   const scenario = SCENARIOS.find((s: { id: string }) => s.id === "delivery-replay");
   assert.ok(scenario);

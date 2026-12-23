@@ -1,0 +1,45 @@
+package session
+
+import (
+	"testing"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+)
+
+func TestRedoSupersedesAndSurvivesSnapshot(t *testing.T) {
+	req := requested("r1")
+	req.GetInputAccepted().Input = textBlocks("hi")
+	st, err := Reduce(build(
+		created(),
+		req,
+		attempt("r1", 1),
+		completed("r1", 1),
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	redo := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r2", RedoOf: "r1", InputId: "redo1", Input: textBlocks("hi")}}}
+	redo.SessionId, redo.Seq = st.SessionID, st.Seq+1
+	if err := st.Apply(redo); err != nil {
+		t.Fatalf("apply redo: %v", err)
+	}
+	if !st.SupersededExecs["r1"] {
+		t.Fatalf("expected r1 to be superseded: %+v", st.SupersededExecs)
+	}
+	restored, err := FromSnapshot(st.Snapshot())
+	if err != nil || !Equal(st, restored) || !restored.SupersededExecs["r1"] {
+		t.Fatalf("snapshot lost superseded exec: %v", err)
+	}
+	if !restored.EventSuperseded(&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: "r1"}}}) {
+		t.Fatal("EventSuperseded did not match superseded execution")
+	}
+	if restored.EventSuperseded(&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: "r2"}}}) {
+		t.Fatal("EventSuperseded matched active execution")
+	}
+	if err := restored.Apply(&v2.Event{SessionId: restored.SessionID, Seq: restored.Seq + 1, Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "r2"}}}); err != nil {
+		t.Fatalf("interrupt redo: %v", err)
+	}
+	if !restored.SupersededExecs["r1"] {
+		t.Fatal("interrupting redo restored original execution")
+	}
+}

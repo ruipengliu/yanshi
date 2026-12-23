@@ -4,11 +4,11 @@
 name: yanshi
 services:
   postgres:
-    # 带 pgvector 扩展的 PostgreSQL 16（Memory 的向量检索，ADR-0016）。
-    image: pgvector/pgvector:pg16
+    # 标准 PostgreSQL 16（纯 L0 内核不依赖 pgvector）。
+    image: postgres:16-alpine
     # pg_stat_statements 用于性能分析（scripts/bench.sh 输出每类查询的次数与耗时）。
-    # max_connections 300：模拟测试的 PG 差分至多 16 个种子、双库差分至多 16 对并行，约 200 条连接（internal/sim）。
-    command: postgres -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=all -c max_connections=300
+    # max_connections 300：并行 PG  race 测试与模拟差分约 200 条连接。
+    command: postgres -c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=all -c max_connections=300 -c shared_buffers=256MB
     environment:
       POSTGRES_USER: yanshi
       POSTGRES_PASSWORD: yanshi

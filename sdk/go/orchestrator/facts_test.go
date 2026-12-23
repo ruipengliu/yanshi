@@ -4,17 +4,17 @@ import (
 	"math"
 	"testing"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
 func TestDecideFactWindow(t *testing.T) {
-	span := func(from, through uint64) *v1.SupersededFactRange {
-		return &v1.SupersededFactRange{FromSeq: from, ThroughSeq: through}
+	span := func(from, through uint64) *v2.SupersededFactRange {
+		return &v2.SupersededFactRange{FromSeq: from, ThroughSeq: through}
 	}
-	fact := func(seq uint64) *v1.Event { return &v1.Event{SessionId: "s", Seq: seq} }
-	type spans = []*v1.SupersededFactRange
-	type facts = []*v1.Event
+	fact := func(seq uint64) *v2.Event { return &v2.Event{SessionId: "s", Seq: seq} }
+	type spans = []*v2.SupersededFactRange
+	type facts = []*v2.Event
 	const last = math.MaxUint64
 	for _, tc := range []struct {
 		name           string
@@ -45,7 +45,7 @@ func TestDecideFactWindow(t *testing.T) {
 		{"foreign", 2, 4, facts{{SessionId: "other", Seq: 4}}, spans{span(3, 3)}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			req := &v1.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "v1",
+			req := &v2.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "v1",
 				ConsumedSeq: tc.after, FactsThrough: tc.through, NewFacts: tc.visible, SupersededFacts: tc.hidden}
 			if err := orchestrator.ValidateDecide(req); (err == nil) != tc.ok {
 				t.Fatalf("ValidateDecide = %v, want valid %v", err, tc.ok)

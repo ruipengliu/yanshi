@@ -13,10 +13,9 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
-	adaptermcp "yanshi/internal/adapter/mcp"
-	"yanshi/internal/agentview"
-	"yanshi/internal/capability"
-	"yanshi/internal/session"
+	adaptermcp "github.com/ruipengliu/yanshi/internal/extensions/mcp"
+	"github.com/ruipengliu/yanshi/internal/kernel/capability"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 func TestServeAdapterRoles(t *testing.T) {
@@ -29,14 +28,10 @@ func TestServeAdapterRoles(t *testing.T) {
 }
 
 func TestServeA2AConfigRequiresAdapterRole(t *testing.T) {
-	for _, role := range []string{"worker", "gateway", "l1"} {
+	for _, role := range []string{"worker", "gateway"} {
 		t.Run(role, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "nonexistent.json")
-			err := serveWithL1([]string{"-roles", role, "-a2a-config", path, "-adapter-addr", "127.0.0.1:0"},
-				func(context.Context, string, http.Handler) error {
-					t.Fatal("L1 started with local A2A configuration")
-					return nil
-				})
+			err := serve([]string{"-roles", role, "-a2a-config", path, "-adapter-addr", "127.0.0.1:0"})
 			if err == nil || err.Error() != "-a2a-config requires adapter role" {
 				t.Fatalf("role %q accepted A2A configuration: %v", role, err)
 			}
@@ -124,9 +119,8 @@ func TestServeAdapterSplitRolesCall(t *testing.T) {
 	backend := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "crm", Version: "1"}, nil)
 	backend.AddTool(&mcpsdk.Tool{Name: "lookup", InputSchema: json.RawMessage(`{"type":"object"}`), Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-			pageOptions, _ := req.Params.Meta["yanshi/page_options"].(map[string]any)
-			if req.Params.Meta["yanshi/end_user"] != "u1" || pageOptions["max_tool_result"] != float64(320) {
-				t.Error("adapter did not restore the invocation identity and page budget")
+			if req.Params.Meta["yanshi/end_user"] != "u1" || req.Params.Meta["yanshi/page_options"] == nil {
+				t.Error("adapter did not restore the invocation identity and page options")
 			}
 			return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "found"}}}, nil
 		})
@@ -158,7 +152,7 @@ func TestServeAdapterSplitRolesCall(t *testing.T) {
 		t.Fatalf("worker tools: %v, %v", tools, err)
 	}
 	out, err := tools[0].Local.Invoke(t.Context(), capability.Invocation{BusinessLine: "demo", EndUser: "u1", SessionID: "ses_v1_000_000_s1", Arguments: `{}`,
-		State: &session.State{Seq: 10}, Agent: &agentview.Definition{Context: agentview.Context{MaxToolResult: 320}}})
+		State: &session.State{Seq: 10}})
 	if err != nil || len(out) != 1 || out[0].GetText().GetText() != "found" {
 		t.Fatalf("worker invocation: %v, %v", out, err)
 	}

@@ -54,7 +54,7 @@ status: accepted
 
 ### K8s 复测（2026-11-21）
 
-[K8s Provider](../../internal/sandbox/k8s) 按[沙箱部署](../operations/deployment.md#沙箱部署)配置。在同一台机器的单节点 k3s（v1.37.2，containerd 2.3.7，gVisor 经 RuntimeClass `gvisor`）上：Provider 一致性套件、超限工作区、Pod 丢失后恢复与网络策略检查全部通过；Pod 内 `dmesg` 显示 gVisor，删除 deny-all 策略后沙箱能连上 apiserver、恢复策略后连不上，确认网络阻断来自策略。
+[K8s Provider](../../internal/kernel/sandbox/k8s) 按[沙箱部署](../operations/deployment.md#沙箱部署)配置。在同一台机器的单节点 k3s（v1.37.2，containerd 2.3.7，gVisor 经 RuntimeClass `gvisor`）上：Provider 一致性套件、超限工作区、Pod 丢失后恢复与网络策略检查全部通过；Pod 内 `dmesg` 显示 gVisor，删除 deny-all 策略后沙箱能连上 apiserver、恢复策略后连不上，确认网络阻断来自策略。
 
 | 项目（镜像已在节点上） | k3s 默认 runc | gVisor |
 |---|---|---|

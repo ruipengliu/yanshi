@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"yanshi/internal/outbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 )
 
 func loadOutboxTokens(path string) (*outbox.TokenCodec, error) {

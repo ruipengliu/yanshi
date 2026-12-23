@@ -3,7 +3,7 @@ package nodesdk
 import (
 	"slices"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 // liveGenerations 由接收 goroutine 独占。最近的流保留代次水位，以便过滤重订阅和取消后的迟到帧。
@@ -32,7 +32,7 @@ func (l *liveGenerations) remember(id string, g liveGeneration) {
 	}
 }
 
-func (l *liveGenerations) delta(d *v1.LiveDelta) bool {
+func (l *liveGenerations) delta(d *v2.LiveDelta) bool {
 	id, gen, chunk := d.GetStreamId(), d.GetGeneration(), d.GetChunkSeq()
 	if gen == 0 {
 		return true
@@ -49,7 +49,7 @@ func (l *liveGenerations) delta(d *v1.LiveDelta) bool {
 	return true
 }
 
-func (l *liveGenerations) cancel(cancel *v1.StreamCancelled) bool {
+func (l *liveGenerations) cancel(cancel *v2.StreamCancelled) bool {
 	id, gen := cancel.GetStreamId(), cancel.GetGeneration()
 	p := l.streams[id]
 	if gen < p.generation || (gen == p.generation && p.closed) {
@@ -59,17 +59,19 @@ func (l *liveGenerations) cancel(cancel *v1.StreamCancelled) bool {
 	return true
 }
 
-func (l *liveGenerations) event(e *v1.Event) {
-	var runID string
+func (l *liveGenerations) event(e *v2.Event) {
+	var execID string
 	switch p := e.GetPayload().(type) {
-	case *v1.Event_RunCompleted:
-		runID = p.RunCompleted.GetRunId()
-	case *v1.Event_RunFailed:
-		runID = p.RunFailed.GetRunId()
-	case *v1.Event_RunInterrupted:
-		runID = p.RunInterrupted.GetRunId()
+	case *v2.Event_ProposalAccepted:
+		switch p.ProposalAccepted.GetControlKind() {
+		case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+			v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+			execID = p.ProposalAccepted.GetExecId()
+		}
+	case *v2.Event_ExecutionInterrupted:
+		execID = p.ExecutionInterrupted.GetExecId()
 	}
-	if runID != "" {
-		l.remember(runID, liveGeneration{generation: ^uint64(0), closed: true})
+	if execID != "" {
+		l.remember(execID, liveGeneration{generation: ^uint64(0), closed: true})
 	}
 }

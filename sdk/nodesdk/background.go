@@ -3,81 +3,61 @@ package nodesdk
 import (
 	"slices"
 	"strings"
-	"time"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-// BackgroundCall 是未了结的后台设备调用或委托（ADR-0035、0058）。
-// Deadline 表示平台等待的截止时间，到期不能证明对端未执行。
-type BackgroundCall struct {
-	CallID     string
+// PendingEffect describes a dispatched side effect whose outcome has not yet been settled.
+type PendingEffect struct {
+	EffectID   string
+	AdapterID  string
 	Capability string
-	NodeID     string
-	// RunID 是发起调用的 Run。
-	RunID    string
-	Deadline time.Time
+	Recipient  string
 }
 
-// BackgroundCalls 从一个 Session 的事件里跟踪未了结的后台调用（与网页 SDK 的 BackgroundCalls 同义）：
-//   - 带 backgrounded 的 ToolResult：调用转入后台；
-//   - 输入（RunRequested、Steered）中的 background_result：设备结果、委托结果或到期，了结；
-//   - BackgroundCancelled：取消，了结。
-//
-// 喂给它的事件要从 seq 0 开始，否则看不到续传位置之前转入后台的调用。不是并发安全的：在 SessionHandler 中调用。
-type BackgroundCalls struct {
-	// capabilities 是尚无结果的调用的工具名，转入后台时取用；结果到达后移除，因此有界。
-	capabilities map[string]string
-	open         map[string]BackgroundCall
+// PendingEffects tracks in-flight dispatched effects across a v2 event stream.
+// Feed events from seq 1 onward. Not safe for concurrent use; drive from SessionHandler.
+type PendingEffects struct {
+	open map[string]PendingEffect
 }
 
-// OnEvent 依据一个事件更新状态。
-func (b *BackgroundCalls) OnEvent(e *v1.Event) {
-	if b.open == nil {
-		b.open, b.capabilities = map[string]BackgroundCall{}, map[string]string{}
+// OnEvent updates the pending effect map from a single v2 Session event.
+func (p *PendingEffects) OnEvent(e *v2.Event) {
+	if p.open == nil {
+		p.open = map[string]PendingEffect{}
 	}
-	for _, tc := range e.GetAssistantMessage().GetToolCalls() {
-		b.capabilities[tc.GetCallId()] = tc.GetCapability()
-	}
-	if r := e.GetToolResult(); r != nil {
-		if bg := r.GetBackgrounded(); bg != nil {
-			b.open[r.GetCallId()] = BackgroundCall{CallID: r.GetCallId(), Capability: b.capabilities[r.GetCallId()],
-				NodeID: bg.GetNodeId(), RunID: r.GetRunId(), Deadline: bg.GetDeadline().AsTime()}
+	switch ev := e.GetPayload().(type) {
+	case *v2.Event_EffectDispatched:
+		m := ev.EffectDispatched
+		p.open[m.GetEffectId()] = PendingEffect{
+			EffectID:   m.GetEffectId(),
+			AdapterID:  m.GetAdapterId(),
+			Capability: m.GetCapabilityVersion(),
+			Recipient:  m.GetRecipient(),
 		}
-		delete(b.capabilities, r.GetCallId())
-	}
-	if r := BackgroundResultOf(e); r != nil {
-		delete(b.open, r.GetCallId())
-	}
-	if c := e.GetBackgroundCancelled(); c != nil {
-		delete(b.open, c.GetCallId())
+	case *v2.Event_EffectEvidenceRecorded:
+		m := ev.EffectEvidenceRecorded
+		switch m.GetOutcomeKnowledge() {
+		case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+			delete(p.open, m.GetEffectId())
+		}
+	case *v2.Event_EffectCancelRequested:
+		// Keep in list until evidence confirms settlement or cancellation before dispatch.
+	case *v2.Event_SessionClosed:
+		clear(p.open)
 	}
 }
 
-// Items 返回未了结的后台调用，按截止时间排序。
-func (b *BackgroundCalls) Items() []BackgroundCall {
-	out := make([]BackgroundCall, 0, len(b.open))
-	for _, c := range b.open {
-		out = append(out, c)
+// Items returns all unsettled dispatched effects sorted by EffectID.
+func (p *PendingEffects) Items() []PendingEffect {
+	out := make([]PendingEffect, 0, len(p.open))
+	for _, item := range p.open {
+		out = append(out, item)
 	}
-	slices.SortFunc(out, func(x, y BackgroundCall) int {
-		if c := x.Deadline.Compare(y.Deadline); c != 0 {
-			return c
-		}
-		return strings.Compare(x.CallID, y.CallID)
+	slices.SortFunc(out, func(a, b PendingEffect) int {
+		return strings.Compare(a.EffectID, b.EffectID)
 	})
 	return out
-}
-
-// BackgroundResultOf 返回事件中的后台调用了结（设备结果或到期，ADR-0035）；不是这种事件时返回 nil。它是平台写入的输入，
-// 客户端应把它显示为"设备返回了结果"一类的说明，而不是用户说的话。
-func BackgroundResultOf(e *v1.Event) *v1.BackgroundResult {
-	input := e.GetRunRequested().GetInput()
-	if input == nil {
-		input = e.GetSteered().GetInput()
-	}
-	if len(input) == 1 {
-		return input[0].GetBackgroundResult()
-	}
-	return nil
 }

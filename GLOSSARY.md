@@ -199,7 +199,7 @@ _Avoid_: 重试、执行实例
 _Avoid_: Event、Event 日志
 
 **Call（通话）**:
-Session 内的一段全双工实时音视频交互。网关在 L0 中转媒体、记录播放证据并投递通话工具事实。入口 A 在 L1 选择通话上下文、注册 `run_task` 并编排任务结果（ADR-0027、ADR-0076）。代码中"调用"（call_id、ToolCall、`session.Call`）指一次 Capability 调用，与 Call 无关：表示通话的标识符一律带 Call 前缀（`CallStarted`、`CallEvent`、`State.ActiveCall`、`from_call`）。
+Session 内的一段全双工实时音视频交互。网关在 L0 中转媒体、记录播放证据并投递通话工具事实。入口 A 在 L1 选择通话上下文、注册 `run_task` 并编排任务结果（ADR-0027、ADR-0076）。代码中"调用"（call_id、ToolCall）指一次 Capability 调用，与 Call 无关：表示通话的标识符一律带 Call 前缀（`CallStarted`、`CallEvent`、`State.ActiveCall`、`from_call`）。
 _Avoid_: 实时会话、语音模式、Live
 
 **流代次（Stream Generation）**:
@@ -319,7 +319,7 @@ Worker 主动结束自己的 Attempt，把 Run 交给其他 Worker：以 `handof
 _Avoid_: 迁移、转交、让出
 
 **长任务**:
-按已完成的工作量达到后台调度阈值的 Run。标准循环累计模型回合、上下文压缩与输出 token，阈值见 [`workqueue.Classify`](internal/workqueue/workqueue.go)。长任务由通用 Worker 认领（ADR-0029）。
+按已完成的工作量达到后台调度阈值的 Run。标准循环累计模型回合、上下文压缩与输出 token，阈值见 [`workqueue.Classify`](internal/kernel/workqueue/workqueue.go)。长任务由通用 Worker 认领（ADR-0029）。
 _Avoid_: 慢任务、后台任务
 
 **恢复名额**:
@@ -413,9 +413,9 @@ _Avoid_: 出处、标签、说话人（那只是旁听中区分本人与他人�
 _Avoid_: 规则、配置
 
 **Execution Target（执行目标）**（ADR-0079）:
-纯 L0 内核（`internal/target`、`cmd/yanshi-kernel`）维护的领域中性执行路由与硬安全上界登记，包含远端 Decider 端点、可选实时通话 `PrepareURL`、允许模型/实时模型白名单、能力集、修订上限、调用预算与委托深度/扇出，不含业务 Prompt、上下文策略或记忆 Schema。
+纯 L0 内核（`internal/kernel/target`、`cmd/yanshi`）维护的领域中性执行路由与硬安全上界登记，包含远端 Decider 端点、可选实时通话 `PrepareURL`、允许模型/实时模型白名单、能力集、修订上限、调用预算与委托深度/扇出，不含业务 Prompt、上下文策略或记忆 Schema。
 _Avoid_: Agent 配置（指 L1 提示词与策略时）
 
 **Data Grant（跨线数据授权）**（ADR-0064、ADR-0079）:
-L0 维护的领域中性跨业务线授权记录（`internal/grant`、`data_grants`），以不透明 `Scope` 标识授权范围，由内核强制校验同身份域、有效期、即时撤销与 EndUser 注销级联清除。
+L0 维护的领域中性跨业务线授权记录（`internal/kernel/grant`、`data_grants`），以不透明 `Scope` 标识授权范围，由内核强制校验同身份域、有效期、即时撤销与 EndUser 注销级联清除。
 _Avoid_: 记忆授权（仅限旧向量记忆子集时）

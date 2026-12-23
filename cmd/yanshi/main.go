@@ -1,4 +1,4 @@
-// Command yanshi 是单二进制入口：serve 启动全部组件，chat 是命令行客户端。
+// Command yanshi 是纯 L0 分布式 Agent 运行时单二进制入口。
 package main
 
 import (
@@ -7,14 +7,14 @@ import (
 )
 
 const usageText = `usage:
-  yanshi serve [flags]   启动单进程服务（API + Worker）
-  yanshi migrate [flags] 应用 PostgreSQL 迁移（生产中作为发布前的独立任务，serve 以 -migrate=false 启动）
-  yanshi chat  [flags]   命令行对话客户端
-  yanshi node  [flags]   模拟电脑上的 HostApp，把共享目录作为 Node 接入
-  yanshi keygen [flags]  生成开发用的业务线密钥对（serve -auth jwt）
-  yanshi token  [flags]  用业务线私钥签发令牌
-  yanshi bench  [flags]  压测客户端（docs/operations/benchmarks.md）
-  yanshi looptest [flags]       运行外部循环一致性套件（ADR-0062 第 8 条）
+  yanshi serve [flags]       启动服务（gateway / worker / sandbox / janitor / adapter，默认全角色）
+  yanshi migrate [flags]     应用 PostgreSQL 迁移（生产中作为发布前的独立任务，serve 以 -migrate=false 启动）
+  yanshi keygen [flags]      生成开发用的业务线密钥对（serve -auth jwt）
+  yanshi token [flags]       用业务线私钥签发令牌
+  yanshi node [flags]        模拟电脑上的 HostApp，把共享目录作为 Node 接入
+  yanshi chat [flags]        命令行对话客户端（v2 协议）
+  yanshi conformance [flags] 运行 v2 Decider 协议一致性套件
+  yanshi bench [flags]       压测客户端（docs/operations/benchmarks.md）
 
 运行 yanshi <command> -h 查看参数。`
 
@@ -29,21 +29,18 @@ func main() {
 		err = serve(os.Args[2:])
 	case "migrate":
 		err = migrateCmd(os.Args[2:])
-	case "chat":
-		err = chat(os.Args[2:])
-	case "node":
-		err = nodeCmd(os.Args[2:])
 	case "keygen":
 		err = keygen(os.Args[2:])
 	case "token":
 		err = tokenCmd(os.Args[2:])
+	case "node":
+		err = nodeCmd(os.Args[2:])
+	case "chat":
+		err = chat(os.Args[2:])
+	case "conformance":
+		err = conformanceCmd(os.Args[2:])
 	case "bench":
 		err = benchCmd(os.Args[2:])
-	case "eval", "eval-ab", "export-case", "decision-eval", "replay-observe", "replay-shadow":
-		fmt.Fprintf(os.Stderr, "请使用 yanshi-eval %s（make build-yanshi-eval）\n", os.Args[1])
-		os.Exit(2)
-	case "looptest":
-		err = looptestCmd(os.Args[2:])
 	default:
 		fmt.Fprintln(os.Stderr, usageText)
 		os.Exit(2)

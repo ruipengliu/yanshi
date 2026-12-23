@@ -12,15 +12,15 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"yanshi/internal/app"
-	"yanshi/internal/artifact"
-	"yanshi/internal/artifact/fsblob"
-	"yanshi/internal/artifact/s3blob"
-	"yanshi/internal/clock"
-	"yanshi/internal/commandconfig"
-	"yanshi/internal/metrics"
-	"yanshi/internal/pg"
-	"yanshi/internal/sandbox"
+	"github.com/ruipengliu/yanshi/internal/extensions/cli"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact/fsblob"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact/s3blob"
+	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
 
 // devPGDSN 对应 docker-compose.yml 中的开发数据库。
@@ -30,7 +30,7 @@ const devPGDSN = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disabl
 type storage struct {
 	shardConnections []*shardConnection
 	routingDigest    string
-	app.Stores
+	wiring.Stores
 	// pool 与 notifier 只在 PostgreSQL 存储时非 nil。
 	pool     *pgxpool.Pool
 	notifier *pg.Notifier
@@ -43,7 +43,7 @@ type storage struct {
 func openStorage(ctx context.Context, kind, dsn, listenDSN string, notifyShards int, migrate bool, clk clock.Clock, logger *slog.Logger) (*storage, func(), error) {
 	switch kind {
 	case "memory":
-		return &storage{Stores: app.Memory(clk)}, func() {}, nil
+		return &storage{Stores: wiring.Memory(clk)}, func() {}, nil
 	case "postgres":
 		pool, err := pg.Open(ctx, dsn, "")
 		if err != nil {
@@ -73,7 +73,7 @@ func openStorage(ctx context.Context, kind, dsn, listenDSN string, notifyShards 
 		n := pg.NewNotifier(direct, logger).WithShards(notifyShards)
 		nctx, cancel := context.WithCancel(ctx)
 		go n.Run(nctx)
-		return &storage{Stores: app.Postgres(pool, n, clk), pool: pool, notifier: n}, func() { cancel(); unregisterPool(); closeAll() }, nil
+		return &storage{Stores: wiring.Postgres(pool, n, clk), pool: pool, notifier: n}, func() { cancel(); unregisterPool(); closeAll() }, nil
 	}
 	return nil, nil, fmt.Errorf("unknown storage %q (memory | postgres)", kind)
 }
@@ -102,7 +102,7 @@ func migrateCmd(args []string) error {
 	fs := flag.NewFlagSet("migrate", flag.ExitOnError)
 	shards := fs.String("shards", os.Getenv("YANSHI_SHARDS"), "分片部署配置 JSON")
 	// 迁移持会话级 advisory lock，须直连：优先取直连地址（YANSHI_PG_LISTEN_DSN），而不是可能经事务池的 YANSHI_PG_DSN。
-	dsn := fs.String("pg-dsn", commandconfig.EnvOr("YANSHI_PG_LISTEN_DSN", commandconfig.EnvOr("YANSHI_PG_DSN", devPGDSN)), "直连 PostgreSQL 的地址（不能经 PgBouncer 事务池）")
+	dsn := fs.String("pg-dsn", cli.EnvOr("YANSHI_PG_LISTEN_DSN", cli.EnvOr("YANSHI_PG_DSN", devPGDSN)), "直连 PostgreSQL 的地址（不能经 PgBouncer 事务池）")
 	_ = fs.Parse(args)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -141,7 +141,7 @@ func (cfg *serveConfig) openArtifacts(ctx context.Context) (artifact.BlobStore, 
 	case "s3":
 		s3, err := s3blob.New(ctx, s3blob.Config{
 			Endpoint: cfg.s3Endpoint, Bucket: cfg.s3Bucket, UseSSL: cfg.s3SSL,
-			AccessKey: commandconfig.EnvOr("YANSHI_S3_ACCESS_KEY", "yanshi"), SecretKey: commandconfig.EnvOr("YANSHI_S3_SECRET_KEY", "yanshi-dev-secret"),
+			AccessKey: cli.EnvOr("YANSHI_S3_ACCESS_KEY", "yanshi"), SecretKey: cli.EnvOr("YANSHI_S3_SECRET_KEY", "yanshi-dev-secret"),
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("connect s3: %w", err)

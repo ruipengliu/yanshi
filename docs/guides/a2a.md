@@ -8,9 +8,9 @@
 
 ## 2. 出站：三方 Agent 是一种 Capability
 
-`internal/adapter/a2a` 实现 `core.Adapter`，独立运行时使用 `yanshi serve -roles adapter -a2a-config <登记文件>`，MCP 登记目录须为空。该角色读取 `YANSHI_A2A_DSN`、`YANSHI_A2A_JWKS_FILE` 与内部服务令牌 `YANSHI_ADAPTER_TOKEN`。私有 DSN 使用独立数据库与专属角色。公钥文件采用 L0 的 JWKS。登记文件是 JSON 数组，每项包含 `endpoint`、`protocol`（`0.3.0`）、`recipient`、`resource`、`spec` 与所需的 `token`、`callback_token`。回调凭据按对端专用。协议、接收方、资源、端点或能力语义变化须登记新能力版本。端点使用 HTTPS，测试可使用 HTTP 回环地址。
+`internal/extensions/a2a` 实现 `core.Adapter`，独立运行时使用 `yanshi serve -roles adapter -a2a-config <登记文件>`，MCP 登记目录须为空。该角色读取 `YANSHI_A2A_DSN`、`YANSHI_A2A_JWKS_FILE` 与内部服务令牌 `YANSHI_ADAPTER_TOKEN`。私有 DSN 使用独立数据库与专属角色。公钥文件采用 L0 的 JWKS。登记文件是 JSON 数组，每项包含 `endpoint`、`protocol`（`0.3.0`）、`recipient`、`resource`、`spec` 与所需的 `token`、`callback_token`。回调凭据按对端专用。协议、接收方、资源、端点或能力语义变化须登记新能力版本。端点使用 HTTPS，测试可使用 HTTP 回环地址。
 
-受信 L0 调用方使用适配器目录、同源审批展示和效果派发路径。Go 装配可通过 `a2a.EffectClient` 把派发与对账接入既有证据接口。支持 `/v1/adapter/a2a/` 下的 `specs`、`prepare`、`dispatch`、`reconcile`、`cancel`、`observe`。调用方以 L0 动态授权检查结果、已派发效果及当次参数构造请求。适配器以同一规范化 JSON 重算审批摘要和展示。发往对端的消息正文只有 `task` 与可选 `context`。正文、审批凭证和授权主体都不会进入适配器私有表。L0 回注路径可使用响应中带标签的正文，账本仅登记证据标识。
+受信 L0 调用方使用适配器目录、同源审批展示和效果派发路径。Go 装配可通过 `a2a.EffectClient` 把派发与对账接入既有证据接口。支持 `/v2/adapter/a2a/` 下的 `specs`、`prepare`、`dispatch`、`reconcile`、`cancel`、`observe`。调用方以 L0 动态授权检查结果、已派发效果及当次参数构造请求。适配器以同一规范化 JSON 重算审批摘要和展示。发往对端的消息正文只有 `task` 与可选 `context`。正文、审批凭证和授权主体都不会进入适配器私有表。L0 回注路径可使用响应中带标签的正文，账本仅登记证据标识。
 
 ### 2.1 对端协议和证据
 

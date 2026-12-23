@@ -14,7 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 func readStreamVector(t *testing.T, name string, m proto.Message) {
@@ -28,9 +28,9 @@ func readStreamVector(t *testing.T, name string, m proto.Message) {
 	}
 }
 
-func nodeVector(t *testing.T, name string) *v1.NodeMessage {
+func nodeVector(t *testing.T, name string) *v2.NodeMessage {
 	t.Helper()
-	m := &v1.NodeMessage{}
+	m := &v2.NodeMessage{}
 	readStreamVector(t, "node-"+name, m)
 	return m
 }
@@ -95,7 +95,7 @@ func waitStream[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
 	}
 }
 
-func (g streamGateway) write(m *v1.GatewayMessage) {
+func (g streamGateway) write(m *v2.GatewayMessage) {
 	g.t.Helper()
 	b, err := proto.Marshal(m)
 	if err != nil {
@@ -108,7 +108,7 @@ func (g streamGateway) write(m *v1.GatewayMessage) {
 
 func (g streamGateway) vector(name, callID string) {
 	g.t.Helper()
-	m := &v1.GatewayMessage{}
+	m := &v2.GatewayMessage{}
 	readStreamVector(g.t, "gateway-"+name, m)
 	if callID != "" {
 		m.GetCallEvent().CallId = callID
@@ -116,13 +116,13 @@ func (g streamGateway) vector(name, callID string) {
 	g.write(m)
 }
 
-func (g streamGateway) read() *v1.NodeMessage {
+func (g streamGateway) read() *v2.NodeMessage {
 	g.t.Helper()
 	_, b, err := g.conn.Read(g.ctx)
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	m := &v1.NodeMessage{}
+	m := &v2.NodeMessage{}
 	if err := proto.Unmarshal(b, m); err != nil {
 		g.t.Fatal(err)
 	}
@@ -169,18 +169,18 @@ func (g streamGateway) call(c *Client, h CallHandler, variant string, wantRender
 }
 
 type streamDraft struct {
-	delta  chan *v1.LiveDelta
-	cancel chan *v1.StreamCancelled
+	delta  chan *v2.LiveDelta
+	cancel chan *v2.StreamCancelled
 }
 
-func (s streamDraft) OnEvent(*v1.Event)                       {}
+func (s streamDraft) OnEvent(*v2.Event)                       {}
 func (s streamDraft) OnEnded(string)                          {}
-func (s streamDraft) OnDelta(d *v1.LiveDelta)                 { s.delta <- d }
-func (s streamDraft) OnStreamCancelled(d *v1.StreamCancelled) { s.cancel <- d }
+func (s streamDraft) OnDelta(d *v2.LiveDelta)                 { s.delta <- d }
+func (s streamDraft) OnStreamCancelled(d *v2.StreamCancelled) { s.cancel <- d }
 
 func TestCallsWithLegacyStreamVectors(t *testing.T) {
 	c, g := newStreamGateway(t, false)
-	h := streamDraft{make(chan *v1.LiveDelta, 8), make(chan *v1.StreamCancelled, 8)}
+	h := streamDraft{make(chan *v2.LiveDelta, 8), make(chan *v2.StreamCancelled, 8)}
 	defer c.Subscribe("s", 0, h)()
 	g.hello("hello-receive")
 	g.vector("welcome-legacy", "")
@@ -196,8 +196,8 @@ func TestCallsWithLegacyStreamVectors(t *testing.T) {
 	if !waitStream(t, g.ctx, h.delta).GetEnd() || len(h.cancel) != 0 {
 		t.Fatal("legacy end was not delivered or cancellation was delivered")
 	}
-	events := make(chan *v1.CallEvent, 12)
-	call := g.call(c, CallHandler{OnEvent: func(_ *Call, e *v1.CallEvent) { events <- e }}, "legacy", false)
+	events := make(chan *v2.CallEvent, 12)
+	call := g.call(c, CallHandler{OnEvent: func(_ *Call, e *v2.CallEvent) { events <- e }}, "legacy", false)
 	for _, name := range []string{"audio-legacy", "speech-legacy", "done-legacy"} {
 		g.vector(name, call.ID())
 	}
@@ -224,7 +224,7 @@ func TestCallsWithLegacyStreamVectors(t *testing.T) {
 
 func TestCallsWithModernStreamVectors(t *testing.T) {
 	c, g := newStreamGateway(t, true)
-	d := streamDraft{make(chan *v1.LiveDelta, 12), make(chan *v1.StreamCancelled, 12)}
+	d := streamDraft{make(chan *v2.LiveDelta, 12), make(chan *v2.StreamCancelled, 12)}
 	defer c.Subscribe("s", 0, d)()
 	g.hello("hello-modern")
 	g.vector("welcome-modern", "")
@@ -244,14 +244,14 @@ func TestCallsWithModernStreamVectors(t *testing.T) {
 		t.Fatal(got)
 	}
 
-	g.write(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Delta{Delta: &v1.LiveDelta{
-		SessionId: "s", RunId: "run", Generation: 1<<32 | 3, ChunkSeq: 1, Text: "malformed",
+	g.write(&v2.GatewayMessage{Msg: &v2.GatewayMessage_Delta{Delta: &v2.LiveDelta{
+		SessionId: "s", ExecId: "run", Generation: 1<<32 | 3, ChunkSeq: 1, Text: "malformed",
 	}}})
-	events, cancels := make(chan *v1.CallEvent, 32), make(chan *v1.StreamCancelled, 8)
+	events, cancels := make(chan *v2.CallEvent, 32), make(chan *v2.StreamCancelled, 8)
 	call := g.call(c, CallHandler{
 		RenderedSampleAck: true,
-		OnEvent:           func(_ *Call, e *v1.CallEvent) { events <- e },
-		OnCancelled:       func(_ *Call, cancel *v1.StreamCancelled) { cancels <- cancel },
+		OnEvent:           func(_ *Call, e *v2.CallEvent) { events <- e },
+		OnCancelled:       func(_ *Call, cancel *v2.StreamCancelled) { cancels <- cancel },
 	}, "modern", true)
 	if waitStream(t, g.ctx, events).GetReady() == nil || len(d.delta) != 0 {
 		t.Fatal("ready missing or late draft delivered")
@@ -328,7 +328,7 @@ func TestCallsWithModernStreamVectors(t *testing.T) {
 	if want := nodeVector(t, "interrupt-modern").GetCallControl(); !proto.Equal(ctrl, want) {
 		t.Fatalf("Interrupt = %v, want %v", ctrl, want)
 	}
-	g.write(&v1.GatewayMessage{Msg: &v1.GatewayMessage_StreamCancelled{StreamCancelled: cancel}})
+	g.write(&v2.GatewayMessage{Msg: &v2.GatewayMessage_StreamCancelled{StreamCancelled: cancel}})
 	if !call.PlaybackStopped(3) {
 		t.Fatal("local stop rejected")
 	}
@@ -364,15 +364,15 @@ func TestCallPlayerCanNarrowStreamOffer(t *testing.T) {
 	}
 }
 
-func renderedCallHandler(events chan<- *v1.CallEvent) CallHandler {
+func renderedCallHandler(events chan<- *v2.CallEvent) CallHandler {
 	return CallHandler{
 		RenderedSampleAck: true,
-		OnEvent: func(_ *Call, e *v1.CallEvent) {
+		OnEvent: func(_ *Call, e *v2.CallEvent) {
 			if events != nil {
 				events <- e
 			}
 		},
-		OnCancelled: func(*Call, *v1.StreamCancelled) {},
+		OnCancelled: func(*Call, *v2.StreamCancelled) {},
 	}
 }
 
@@ -381,7 +381,7 @@ func TestCallAckStateIsIsolatedAcrossConnections(t *testing.T) {
 	g := next()
 	g.hello("hello-modern")
 	g.vector("welcome-modern", "")
-	events := make(chan *v1.CallEvent, 8)
+	events := make(chan *v2.CallEvent, 8)
 	old := g.call(c, renderedCallHandler(events), "modern", true)
 	g.vector("audio-next-first", old.ID())
 	waitStream(t, g.ctx, events) // Ready
@@ -428,20 +428,20 @@ func TestTerminalPlaybackAndHangupFlushAcks(t *testing.T) {
 			name = "interrupted"
 		}
 		t.Run(name, func(t *testing.T) {
-			var sent []*v1.NodeMessage
+			var sent []*v2.NodeMessage
 			features := streamOffer(true)
 			// 冻结周期回报，直接验证宿主操作返回时的写入顺序。
 			tick := time.NewTimer(time.Hour)
 			defer tick.Stop()
 			call := &Call{
 				id: "fixture-call", offer: features, playbacks: map[uint64]*playback{}, timer: tick,
-				send: func(_ context.Context, m *v1.NodeMessage) error {
+				send: func(_ context.Context, m *v2.NodeMessage) error {
 					sent = append(sent, m)
 					return nil
 				},
 			}
 			for _, name := range []string{"ready-modern", "audio-first", "audio-next-first", "done-next-first"} {
-				m := &v1.GatewayMessage{}
+				m := &v2.GatewayMessage{}
 				readStreamVector(t, "gateway-"+name, m)
 				call.event(m.GetCallEvent())
 			}
@@ -450,7 +450,7 @@ func TestTerminalPlaybackAndHangupFlushAcks(t *testing.T) {
 			}
 
 			if stopped {
-				call.handler.OnCancelled = func(call *Call, cancel *v1.StreamCancelled) {
+				call.handler.OnCancelled = func(call *Call, cancel *v2.StreamCancelled) {
 					if !call.PlaybackStopped(cancel.GetGeneration()) {
 						t.Fatal("stop rejected")
 					}
@@ -461,7 +461,7 @@ func TestTerminalPlaybackAndHangupFlushAcks(t *testing.T) {
 				if err := call.Interrupt(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				if len(sent) != 4 || sent[0].GetCallControl().GetAction() != v1.CallAction_CALL_ACTION_INTERRUPT {
+				if len(sent) != 4 || sent[0].GetCallControl().GetAction() != v2.CallAction_CALL_ACTION_INTERRUPT {
 					t.Fatalf("interrupt was not written first: %v", sent)
 				}
 				sent = sent[1:]
@@ -473,10 +473,10 @@ func TestTerminalPlaybackAndHangupFlushAcks(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if len(sent) != 3 || sent[2].GetCallControl().GetAction() != v1.CallAction_CALL_ACTION_HANGUP {
+			if len(sent) != 3 || sent[2].GetCallControl().GetAction() != v2.CallAction_CALL_ACTION_HANGUP {
 				t.Fatalf("ACKs must precede hangup: %v", sent)
 			}
-			byGeneration := map[uint64]*v1.PlaybackAck{}
+			byGeneration := map[uint64]*v2.PlaybackAck{}
 			for _, msg := range sent[:2] {
 				p := msg.GetPlaybackAck()
 				byGeneration[p.GetGeneration()] = p

@@ -11,7 +11,7 @@ status: accepted
 1. **登记增加 `tools.taint_gated`**：名称 glob 列表，语法与 `allow`、`no_approval` 相同。匹配且已被 `no_approval` 放宽的写工具，在上下文含非用户原话时请求审批，在干净的上下文中照常免审批。
 2. **只收紧不放宽。** `taint_gated` 不单独放宽任何工具：未列入 `no_approval`、或明确声明 `destructiveHint` 的工具照旧总是审批；只读工具不受影响。
 3. **按实际动作确认。** 受约束的工具经 `capability.ApprovalSummarizer` 提供动作摘要。没有摘要只表示此项规则未触发。已经请求的审批须完成，调用开始后不能再补审批。
-4. **只读工具的返回内容仍可能来自外部。** 设备、MCP 等结果由 `session.State.MemoryWriteTainted` 参与来源判断。先查询再写入时，查询结果可能触发写入审批。
+4. **只读工具的返回内容仍可能来自外部。** 设备、MCP 等结果由 Session 投影的污点状态（v2 统一由 `data_labels` 承载） 参与来源判断。先查询再写入时，查询结果可能触发写入审批。
 
 ## Considered Options
 

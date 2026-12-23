@@ -12,20 +12,17 @@ import (
 	"strings"
 	"time"
 
-	"yanshi/internal/app"
-	"yanshi/internal/auth"
-	"yanshi/internal/clock"
-	"yanshi/internal/decision"
-	"yanshi/internal/metrics"
-	"yanshi/internal/model"
-	"yanshi/internal/moderation"
-	"yanshi/internal/node"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/consent"
+	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
+	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
 // authenticator 按 -auth 构造 API 与 Node 接入的鉴权（docs/guides/api.md）。
-// none 信任自报身份，只允许监听回环地址：误部署到网络上时直接启动失败，而不是不设防地运行。
-// 同时返回业务线配置，供保留策略使用（auth=none 时没有业务线配置，不执行保留策略）。
-// insecureRemote 为 true 时 -auth none 也可以监听非回环地址（局域网调试，调用方须打印警告）。
+// none 信任自报身份，只允许监听回环地址。
 func authenticator(mode, addr, dir, audience string, insecureRemote bool, clk clock.Clock) (auth.Verifier, node.Authenticator, []auth.BusinessLine, error) {
 	switch mode {
 	case "none":
@@ -63,7 +60,6 @@ func loopback(addr string) bool {
 }
 
 // moderatorFor 按配置顺序组装审核链。仅在超时或出错时切换，明确拒绝不可绕过。
-// 各提供商须独立且审核标准等价，生产链路不得以 mock 兜底（ADR-0021）。
 func moderatorFor(kinds, endpointURL, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
 	names := strings.Split(kinds, ",")
 	if len(names) == 1 {
@@ -116,54 +112,40 @@ func moderatorOf(kind, endpointURL, termsPath string, timeout time.Duration, log
 	return nil, fmt.Errorf("unknown moderation provider %q (mock | http | none)", kind)
 }
 
-// decision.InjectionPrompt 是注入检测小模型的说明（ADR-0030）。
-// 2026-11-20 按调参集修订（ADR-0030）：原说明只列举了典型措辞，声称已获授权、冒充编排器或平台、
-// 要求免去确认等写法几乎全部漏检；写给人看的指示又被误判。
-// injectionDecider 按 -injection-check 构造注入检测的判断器；off 时返回 nil。
-func injectionDecider(kind string, gw *model.Gateway, clk clock.Clock) (decision.Decider, error) {
-	switch kind {
-	case "off", "":
-		return nil, nil
-	case "rules":
-		return decision.Guarded{Decider: decision.InjectionRules{}}, nil
-	}
-	if !strings.Contains(kind, "/") {
-		return nil, fmt.Errorf("-injection-check %q: want off, rules or provider/model", kind)
-	}
-	// 熔断在时限之外：超时也算一次失败，端点迟缓时很快停止调用。
-	return &decision.Breaker{Clock: clk, Decider: decision.Guarded{Decider: &decision.Logits{Provider: gw, Model: kind, MinConfidence: 0.7,
-		Fallback: decision.InjectionRules{}, Prompts: map[string]string{decision.ToolResultInjection: decision.InjectionPrompt}}}}, nil
-}
-
-// 受管调用上限未配置时不限额，显式零则禁止调用。
-func configureLineLimits(opts *app.Options, lines []auth.BusinessLine) {
-	opts.ManagedCallLimits = make(map[string]int64)
-	opts.OneshotBusinessLineMax = make(map[string]int)
+// configureLineLimits 将业务线级受管调用上限写入纯 L0 wiring.Options。
+func configureLineLimits(opts *wiring.Options, lines []auth.BusinessLine) {
+	opts.Limits.ManagedCallLimits = make(map[string]int64)
 	for _, line := range lines {
-		opts.OneshotBusinessLineMax[line.Name] = line.Oneshots.MaxConcurrency
 		if line.ManagedCallLimit != nil {
-			opts.ManagedCallLimits[line.Name] = *line.ManagedCallLimit
+			opts.Limits.ManagedCallLimits[line.Name] = *line.ManagedCallLimit
 		}
 	}
 }
 
-// healthAllowed 返回各业务线是否开启健康信息（ADR-0022）：业务线配置 memory.health 声明有取得单独同意的流程，
-// 每个 EndUser 的同意另经 PUT /v1/end_users/{id}/consents/health 登记。
-// -auth none 是只监听回环地址的开发模式，没有业务线配置，一律开启，便于开发与演示。
-func healthAllowed(authMode string, lines []auth.BusinessLine) func(string) bool {
+// consentEnabled 返回各业务线是否开启某类单独同意校验（-auth none 默认全开以方便本地开发）。
+func consentEnabled(authMode string, lines []auth.BusinessLine) func(string, consent.Kind) bool {
 	if authMode == "none" {
-		return func(string) bool { return true }
+		return func(string, consent.Kind) bool { return true }
 	}
-	enabled := map[string]bool{}
+	allowed := make(map[string]map[consent.Kind]bool, len(lines))
 	for _, bl := range lines {
-		enabled[bl.Name] = bl.Memory.Health
+		m := make(map[consent.Kind]bool, len(bl.Consents)+1)
+		for _, k := range bl.Consents {
+			if strings.TrimSpace(k) != "" {
+				m[consent.Kind(k)] = true
+			}
+		}
+		if bl.Memory.Health {
+			m[consent.Health] = true
+		}
+		allowed[bl.Name] = m
 	}
-	return func(bl string) bool { return enabled[bl] }
+	return func(bl string, kind consent.Kind) bool {
+		return allowed[bl][kind]
+	}
 }
 
-// identityDomain 返回各业务线声明的 EndUser 身份域（ADR-0064）：跨业务线 Memory Grant 只在声明了相同非空身份域的
-// 两条业务线之间创建与生效；为空表示独占身份域，不与任何其他业务线共享。
-// -auth none 是只监听回环地址的开发模式，没有业务线配置，返回 nil（不做身份域检查）。
+// identityDomain 返回各业务线声明的 EndUser 身份域（ADR-0064）。
 func identityDomain(authMode string, lines []auth.BusinessLine) func(string) (string, bool) {
 	if authMode == "none" {
 		return nil
@@ -196,7 +178,6 @@ func loadExecutionKeys(stepDir, approvalDir string, gateway bool, clk clock.Cloc
 		if err != nil {
 			return nil, err
 		}
-		// 每域唯一私钥决定签发者，不能让文件枚举顺序影响轮换。
 		verifyOnly := cfg.purpose == auth.PurposeApprovalProof && !gateway
 		signers := make(map[string]string)
 		for _, entry := range entries {

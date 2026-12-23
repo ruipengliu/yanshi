@@ -1,6 +1,6 @@
 // 移动端绑定层的冒烟测试，由 internal/e2e（TestMobileSwift）启动网关后运行：
 //
-//   YANSHI_URL=ws://…/v1/connect YANSHI_TOKEN=… .build/release/Smoke
+//   YANSHI_URL=ws://…/v2/connect YANSHI_TOKEN=… .build/release/Smoke
 //
 // 同一条连接既是 Node（声明原生能力 take_note）又是会话客户端：创建 Session、订阅、提交 "call take_note"，
 // 等到 Run 完成且助手看到能力的结果。成功时输出 "ok"。

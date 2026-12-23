@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 func (c *Consumer) scan(ctx context.Context, key PartitionKey, p Checkpoint) (TransitionKind, string, error) {
@@ -89,7 +89,7 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 		next.SnapshotSeq = 0
 		finish(&next)
 	}
-	// 共享的 Session 进度可能已由另一轮补读推进到本轮快照之后。
+	// Shared session progress may already have advanced past this round's snapshot via another catch-up pass.
 	if known.Gone || (p.SnapshotSeq != 0 && known.ThroughSeq >= p.SnapshotSeq) ||
 		(p.Phase == Confirm && key.Single && known.SingleSeenHandle == key.Handle && known.SingleSeenRound == p.Round) {
 		complete()
@@ -125,7 +125,7 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 		return "", errors.New("outbox: invalid fact scan progress")
 	}
 	seq := known.ThroughSeq
-	for _, fact := range page.GetFacts() {
+	for _, fact := range page.GetV2Facts() {
 		if fact.GetSessionId() != sid || fact.GetSeq() <= seq || fact.GetSeq() > through {
 			return "", errors.New("outbox: unordered fact page")
 		}
@@ -141,8 +141,8 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 		if err != nil || state.Gone {
 			return err
 		}
-		var fresh []*v1.Event
-		for _, fact := range page.GetFacts() {
+		var fresh []*v2.Event
+		for _, fact := range page.GetV2Facts() {
 			if fact.GetSeq() > state.ThroughSeq {
 				fresh = append(fresh, fact)
 			}

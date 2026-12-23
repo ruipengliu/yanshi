@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 // 会话客户端与 Node 共用同一条连接（ADR-0024），
@@ -19,28 +19,28 @@ import (
 
 // SessionHandler 接收一个订阅的消息。回调在连接的接收 goroutine 中按到达顺序串行调用，不应阻塞。
 type SessionHandler interface {
-	OnEvent(e *v1.Event)
+	OnEvent(e *v2.Event)
 	// OnDelta 收到模型输出的实时增量：Snapshot 为 true 时替换当前草稿，End 时丢弃未提交的草稿。
-	OnDelta(d *v1.LiveDelta)
-	// OnEnded 在网关结束订阅时调用（原因见 v1.SubscriptionEnded），之后不再回调。
+	OnDelta(d *v2.LiveDelta)
+	// OnEnded 在网关结束订阅时调用（原因见 v2.SubscriptionEnded），之后不再回调。
 	OnEnded(reason string)
 }
 
 // PresenceHandler 是 SessionHandler 的可选接口：接收在场设备列表（订阅后先收到一次，之后每次变化时收到全量）。
 type PresenceHandler interface {
-	OnPresence(p *v1.Presence)
+	OnPresence(p *v2.Presence)
 }
 
 // StreamCancellationHandler 是 SessionHandler 的可选接口。信号只有流 ID，宿主按 run_id 匹配草稿。
 type StreamCancellationHandler interface {
-	OnStreamCancelled(cancel *v1.StreamCancelled)
+	OnStreamCancelled(cancel *v2.StreamCancelled)
 }
 
 // ErrDisconnected 表示请求已发出，但连接在收到响应之前断开：结果未知。
 // 带幂等键的创建由 Request 自动重试，带输入 ID 的提交由 SubmitInput 自动重试。
 var ErrDisconnected = errors.New("nodesdk: connection lost before response; outcome unknown")
 
-// RequestError 是网关拒绝请求的原因，Code 见 v1.ClientError。
+// RequestError 是网关拒绝请求的原因，Code 见 v2.ClientError。
 type RequestError struct {
 	Code    string
 	Message string
@@ -95,24 +95,24 @@ func (sub *subscription) minAfter() uint64 {
 type sessions struct {
 	mu sync.Mutex
 	// send 为 nil 表示当前未连接；ready 在连接建立时关闭，断开时换新。
-	send     func(context.Context, *v1.NodeMessage) error
+	send     func(context.Context, *v2.NodeMessage) error
 	ready    chan struct{}
 	subs     map[string]*subscription
-	pending  map[string]chan *v1.ClientResponse
+	pending  map[string]chan *v2.ClientResponse
 	nextID   uint64
-	features *v1.StreamFeatures
+	features *v2.StreamFeatures
 	calls    map[string]*Call
 }
 
 func (s *sessions) init() {
 	s.ready = make(chan struct{})
 	s.subs = map[string]*subscription{}
-	s.pending = map[string]chan *v1.ClientResponse{}
+	s.pending = map[string]chan *v2.ClientResponse{}
 	s.calls = map[string]*Call{}
 }
 
 // attach 在连接建立后调用：重新订阅全部 Session，并放行等待连接的请求。
-func (s *sessions) attach(send callSend, features *v1.StreamFeatures) error {
+func (s *sessions) attach(send callSend, features *v2.StreamFeatures) error {
 	ctx := context.Background()
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -145,7 +145,7 @@ func (s *sessions) detach() {
 	}
 	s.mu.Unlock()
 	for _, call := range calls {
-		call.event(&v1.CallEvent{CallId: call.id, Kind: &v1.CallEvent_Ended{Ended: &v1.CallEnded{Reason: "disconnected"}}})
+		call.event(&v2.CallEvent{CallId: call.id, Kind: &v2.CallEvent_Ended{Ended: &v2.CallEnded{Reason: "disconnected"}}})
 	}
 }
 
@@ -161,7 +161,7 @@ func (s *sessions) call(id string) *Call {
 	return s.calls[id]
 }
 
-func (s *sessions) handleStreamCancelled(cancel *v1.StreamCancelled) {
+func (s *sessions) handleStreamCancelled(cancel *v2.StreamCancelled) {
 	if cancel.GetStreamId() == "" || cancel.GetGeneration() == 0 {
 		return
 	}
@@ -197,18 +197,18 @@ func (s *sessions) handleStreamCancelled(cancel *v1.StreamCancelled) {
 	}
 }
 
-func activityMsg(sid string, focused, typing bool) *v1.NodeMessage {
-	return &v1.NodeMessage{Msg: &v1.NodeMessage_Activity{Activity: &v1.Activity{SessionId: sid, Focused: focused, Typing: typing}}}
+func activityMsg(sid string, focused, typing bool) *v2.NodeMessage {
+	return &v2.NodeMessage{Msg: &v2.NodeMessage_Activity{Activity: &v2.Activity{SessionId: sid, Focused: focused, Typing: typing}}}
 }
 
-func subscribeMsg(sid string, after uint64) *v1.NodeMessage {
-	return &v1.NodeMessage{Msg: &v1.NodeMessage_Subscribe{Subscribe: &v1.Subscribe{SessionId: sid, AfterSeq: after}}}
+func subscribeMsg(sid string, after uint64) *v2.NodeMessage {
+	return &v2.NodeMessage{Msg: &v2.NodeMessage_Subscribe{Subscribe: &v2.Subscribe{SessionId: sid, AfterSeq: after}}}
 }
 
 // handle 处理会话客户端消息；其他消息返回 false。
-func (s *sessions) handle(m *v1.GatewayMessage) bool {
+func (s *sessions) handle(m *v2.GatewayMessage) bool {
 	switch m := m.GetMsg().(type) {
-	case *v1.GatewayMessage_Event:
+	case *v2.GatewayMessage_Event:
 		sid, seq := m.Event.GetSessionId(), m.Event.GetSeq()
 		s.mu.Lock()
 		streams := s.features != nil
@@ -229,7 +229,7 @@ func (s *sessions) handle(m *v1.GatewayMessage) bool {
 				n.h.OnEvent(m.Event)
 			}
 		}
-	case *v1.GatewayMessage_Delta:
+	case *v2.GatewayMessage_Delta:
 		sid := m.Delta.GetSessionId()
 		s.mu.Lock()
 		streams, receivers := s.features != nil, s.subs[sid].members()
@@ -239,9 +239,9 @@ func (s *sessions) handle(m *v1.GatewayMessage) bool {
 				n.h.OnDelta(m.Delta)
 			}
 		}
-	case *v1.GatewayMessage_StreamCancelled:
+	case *v2.GatewayMessage_StreamCancelled:
 		s.handleStreamCancelled(m.StreamCancelled)
-	case *v1.GatewayMessage_CallEvent:
+	case *v2.GatewayMessage_CallEvent:
 		e := m.CallEvent
 		if call := s.call(e.GetCallId()); call != nil {
 			if e.GetEnded() != nil || e.GetError() != nil {
@@ -249,14 +249,14 @@ func (s *sessions) handle(m *v1.GatewayMessage) bool {
 			}
 			call.event(e)
 		}
-	case *v1.GatewayMessage_Presence:
+	case *v2.GatewayMessage_Presence:
 		sid := m.Presence.GetSessionId()
 		for _, n := range s.members(sid) {
 			if ph, ok := n.h.(PresenceHandler); ok && s.current(sid, n) {
 				ph.OnPresence(m.Presence)
 			}
 		}
-	case *v1.GatewayMessage_SubscriptionEnded:
+	case *v2.GatewayMessage_SubscriptionEnded:
 		sid := m.SubscriptionEnded.GetSessionId()
 		s.mu.Lock()
 		ended := s.subs[sid].members()
@@ -265,7 +265,7 @@ func (s *sessions) handle(m *v1.GatewayMessage) bool {
 		for _, n := range ended {
 			n.h.OnEnded(m.SubscriptionEnded.GetReason())
 		}
-	case *v1.GatewayMessage_Response:
+	case *v2.GatewayMessage_Response:
 		s.mu.Lock()
 		ch := s.pending[m.Response.GetRequestId()]
 		delete(s.pending, m.Response.GetRequestId())
@@ -349,7 +349,7 @@ func (s *sessions) release(sid string, sub *subscription) {
 	if sub.primary == nil && len(sub.observers) == 0 {
 		delete(s.subs, sid)
 		if s.send != nil {
-			_ = s.send(context.Background(), &v1.NodeMessage{Msg: &v1.NodeMessage_Unsubscribe{Unsubscribe: &v1.Unsubscribe{SessionId: sid}}})
+			_ = s.send(context.Background(), &v2.NodeMessage{Msg: &v2.NodeMessage_Unsubscribe{Unsubscribe: &v2.Unsubscribe{SessionId: sid}}})
 		}
 		return
 	}
@@ -381,11 +381,11 @@ func (c *Client) SetActivity(sessionID string, focused, typing bool) {
 // Request 发出一个客户端请求并等待响应；未连接时等待连接建立。request_id 由 SDK 填写。
 // ctx 结束时立即返回，包括写入卡住时（此时连接随之关闭、重连）；ctx 已结束的请求不发出。
 // 带幂等键的创建在断线后自动以同一键重试。
-func (c *Client) Request(ctx context.Context, req *v1.ClientRequest) (*v1.ClientResponse, error) {
+func (c *Client) Request(ctx context.Context, req *v2.ClientRequest) (*v2.ClientResponse, error) {
 	return c.requestWithRetry(ctx, req, req.GetCreateSession().GetIdempotencyKey() != "")
 }
 
-func (c *Client) requestWithRetry(ctx context.Context, req *v1.ClientRequest, idempotent bool) (*v1.ClientResponse, error) {
+func (c *Client) requestWithRetry(ctx context.Context, req *v2.ClientRequest, idempotent bool) (*v2.ClientResponse, error) {
 	for {
 		resp, err := c.request(ctx, req)
 		if errors.Is(err, ErrDisconnected) && idempotent {
@@ -395,9 +395,9 @@ func (c *Client) requestWithRetry(ctx context.Context, req *v1.ClientRequest, id
 	}
 }
 
-func (c *Client) request(ctx context.Context, req *v1.ClientRequest) (*v1.ClientResponse, error) {
+func (c *Client) request(ctx context.Context, req *v2.ClientRequest) (*v2.ClientResponse, error) {
 	s := &c.sessions
-	var ch chan *v1.ClientResponse
+	var ch chan *v2.ClientResponse
 	for ch == nil {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -415,12 +415,12 @@ func (c *Client) request(ctx context.Context, req *v1.ClientRequest) (*v1.Client
 		}
 		s.nextID++
 		req.RequestId = "r" + strconv.FormatUint(s.nextID, 10)
-		ch = make(chan *v1.ClientResponse, 1)
+		ch = make(chan *v2.ClientResponse, 1)
 		s.pending[req.RequestId] = ch
 		send := s.send
 		s.mu.Unlock()
 		// 在锁外写：写入可能阻塞，持锁会挡住响应的分发、订阅变更与断线清理。
-		if err := send(ctx, &v1.NodeMessage{Msg: &v1.NodeMessage_Request{Request: req}}); err != nil {
+		if err := send(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_Request{Request: req}}); err != nil {
 			s.mu.Lock()
 			delete(s.pending, req.RequestId)
 			s.mu.Unlock()
@@ -461,8 +461,8 @@ func (c *Client) CreateSession(ctx context.Context, agent, version string) (stri
 // CreateSessionWithKey 以给定的幂等键创建 Session。需要跨进程重启继续重试的 HostApp 应持久保存键。
 // key 为空时创建不去重，断线后由调用方处理。
 func (c *Client) CreateSessionWithKey(ctx context.Context, agent, version, key string) (string, error) {
-	resp, err := c.Request(ctx, &v1.ClientRequest{Op: &v1.ClientRequest_CreateSession{CreateSession: &v1.CreateSession{
-		Agent: agent, AgentVersion: version, IdempotencyKey: key}}})
+	resp, err := c.Request(ctx, &v2.ClientRequest{Op: &v2.ClientRequest_CreateSession{CreateSession: &v2.CreateSession{
+		TargetId: agent, TargetVersion: version, IdempotencyKey: key}}})
 	if err != nil {
 		return "", err
 	}
@@ -473,18 +473,18 @@ func (c *Client) CreateSessionWithKey(ctx context.Context, agent, version, key s
 //
 // SDK 为每次提交生成输入 ID：连接在响应之前断开时，重连后以同一 ID 自动重试，直到得到结果或 ctx 结束。
 // 网关按持久接受记录去重带 ID 的普通输入。
-func (c *Client) Submit(ctx context.Context, sessionID string, input ...*v1.ContentBlock) (runID string, steered bool, err error) {
-	resp, err := c.SubmitInput(ctx, &v1.SubmitInput{SessionId: sessionID, Input: input, InputId: NewInputID()})
+func (c *Client) Submit(ctx context.Context, sessionID string, input ...*v2.ContentBlock) (runID string, steered bool, err error) {
+	resp, err := c.SubmitInput(ctx, &v2.SubmitInput{SessionId: sessionID, Input: input, InputId: NewInputID()})
 	if err != nil {
 		return "", false, err
 	}
-	return resp.GetRunId(), resp.GetSteered(), nil
+	return resp.GetExecId(), resp.GetSteered(), nil
 }
 
 // SubmitInput 提交输入并返回完整的响应（answered、duplicate 等）。in.InputId 为空时不去重、断线不重试；
 // 需要在进程重启后继续重试的 HostApp 应自己生成并持久保存 ID。
-func (c *Client) SubmitInput(ctx context.Context, in *v1.SubmitInput) (*v1.ClientResponse, error) {
-	return c.requestWithRetry(ctx, &v1.ClientRequest{Op: &v1.ClientRequest_Submit{Submit: in}}, in.GetInputId() != "")
+func (c *Client) SubmitInput(ctx context.Context, in *v2.SubmitInput) (*v2.ClientResponse, error) {
+	return c.requestWithRetry(ctx, &v2.ClientRequest{Op: &v2.ClientRequest_Submit{Submit: in}}, in.GetInputId() != "")
 }
 
 // NewInputID 生成一个随机的输入 ID。
@@ -496,84 +496,47 @@ func NewInputID() string {
 
 // UIContext 返回界面上下文内容块，与用户的话一并提交（Submit），帮助模型理解"这个""这里"指什么
 // （ADR-0024）。各字段有长度上限，超出时提交被拒绝（invalid）。
-func UIContext(screen, ref, selection, content string) *v1.ContentBlock {
-	return &v1.ContentBlock{Kind: &v1.ContentBlock_UiContext{UiContext: &v1.UIContext{
+func UIContext(screen, ref, selection, content string) *v2.ContentBlock {
+	return &v2.ContentBlock{Kind: &v2.ContentBlock_UiContext{UiContext: &v2.UIContext{
 		Screen: screen, Ref: ref, Selection: selection, Content: content}}}
 }
 
-// SubmitCardAction 提交用户在卡片上的动作（点按钮或点选列表项，ADR-0077）：a 填 card_id、call_id、
-// action、字段值与收到这一版卡片的事件序号（CardOf）。有进行中的 Run 时并入它，否则开启新 Run；同一版卡片上的同一动作
-// 只生效一次（重复点击的响应 duplicate 为 true）。
-func (c *Client) SubmitCardAction(ctx context.Context, sessionID string, a *v1.CardAction) (*v1.ClientResponse, error) {
-	return c.SubmitInput(ctx, &v1.SubmitInput{SessionId: sessionID, InputId: NewInputID(),
-		Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_CardAction{CardAction: a}}}})
+// SubmitText submits a text input block to the given session.
+func (c *Client) SubmitText(ctx context.Context, sessionID, text string) (execID string, steered bool, err error) {
+	return c.Submit(ctx, sessionID, &v2.ContentBlock{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: text}}})
 }
 
-// CardOf 返回事件中的卡片（show_card 的结果）；没有时返回 nil。同一 card_id 的卡片以最新的一版为准。
-func CardOf(e *v1.Event) *v1.Card {
-	for _, b := range e.GetToolResult().GetContent() {
-		if c := b.GetCard(); c != nil {
-			return c
-		}
-	}
-	return nil
-}
-
-// CardActionOf 返回事件记下的、已执行的卡片动作（平台核对、规范化后的，ADR-0032）；没有时返回 nil。
-// 卡片动作作为输入时在 RunRequested 或 Steered 的输入中；Run 正在等 ask_user 的回答时，它成为回答，记在 ToolResult 的
-// card_action 中。客户端据此把 call_id 那一版卡片上的该动作显示为已选：三处都要看，否则作为回答的动作在各设备上都不显示，
-// 再点却得到 duplicate。
-func CardActionOf(e *v1.Event) *v1.CardAction {
-	if a := e.GetToolResult().GetCardAction(); a != nil {
-		return a
-	}
-	input := e.GetRunRequested().GetInput()
-	if s := e.GetSteered(); s != nil {
-		input = s.GetInput()
-	}
-	for _, b := range input {
-		if a := b.GetCardAction(); a != nil {
-			return a
-		}
-	}
-	return nil
-}
-
-// SubmitText 提交一段文本输入。
-func (c *Client) SubmitText(ctx context.Context, sessionID, text string) (runID string, steered bool, err error) {
-	return c.Submit(ctx, sessionID, &v1.ContentBlock{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: text}}})
-}
-
-func (c *Client) Interrupt(ctx context.Context, sessionID, runID string) error {
-	_, err := c.Request(ctx, &v1.ClientRequest{Op: &v1.ClientRequest_Interrupt{Interrupt: &v1.InterruptRun{
-		SessionId: sessionID, RunId: runID}}})
+// Interrupt cancels the specified active execution.
+func (c *Client) Interrupt(ctx context.Context, sessionID, execID string) error {
+	_, err := c.Request(ctx, &v2.ClientRequest{Op: &v2.ClientRequest_Interrupt{Interrupt: &v2.InterruptExecution{
+		SessionId: sessionID, ExecId: execID}}})
 	return err
 }
 
-func (c *Client) Decide(ctx context.Context, sessionID, callID string, approve bool) error {
-	_, err := c.Request(ctx, &v1.ClientRequest{Op: &v1.ClientRequest_Decide{Decide: &v1.DecideApproval{
-		SessionId: sessionID, CallId: callID, Approve: approve}}})
+// Decide approves or denies a pending high-risk effect.
+func (c *Client) Decide(ctx context.Context, sessionID, effectID string, approve bool) error {
+	_, err := c.Request(ctx, &v2.ClientRequest{Op: &v2.ClientRequest_Decide{Decide: &v2.DecideApproval{
+		SessionId: sessionID, EffectId: effectID, Approve: approve}}})
 	return err
 }
 
-// Answer 回答 Agent 的 ask_user 提问：selected 是点选的选项 ID，values 是填写的字段，text 是输入的文字，
-// 可以只给出其中一部分。提问的内容见 AssistantMessage 中该调用的参数。
-func (c *Client) Answer(ctx context.Context, sessionID, callID string, selected []string, values map[string]string, text string) error {
-	_, err := c.Request(ctx, &v1.ClientRequest{Op: &v1.ClientRequest_Answer{Answer: &v1.AnswerQuestion{
-		SessionId: sessionID, CallId: callID, Selected: selected, Values: values, Text: text}}})
+// RespondInteraction submits a JSON payload responding to an open generic interaction.
+func (c *Client) RespondInteraction(ctx context.Context, sessionID, interactionID, responseID string, payloadJSON []byte) error {
+	_, err := c.Request(ctx, &v2.ClientRequest{Op: &v2.ClientRequest_RespondInteraction{RespondInteraction: &v2.RespondInteraction{
+		SessionId: sessionID, InteractionId: interactionID, ResponseId: responseID, PayloadJson: payloadJSON}}})
 	return err
 }
 
-// CancelBackground 取消一个未了结的后台调用（ADR-0035）：设备上线后不再执行它，不开启新 Run，模型之后看到它已取消。
-// 调用已了结（已有结果、已到期或已取消）时返回 conflict。未了结的后台调用见 BackgroundCalls。
-func (c *Client) CancelBackground(ctx context.Context, sessionID, callID string) error {
-	_, err := c.Request(ctx, &v1.ClientRequest{Op: &v1.ClientRequest_CancelBackground{CancelBackground: &v1.CancelBackground{
-		SessionId: sessionID, CallId: callID}}})
+// CancelEffect requests cancellation of a pending or dispatched effect.
+func (c *Client) CancelEffect(ctx context.Context, sessionID, effectID string) error {
+	_, err := c.Request(ctx, &v2.ClientRequest{Op: &v2.ClientRequest_CancelEffect{CancelEffect: &v2.CancelEffect{
+		SessionId: sessionID, EffectId: effectID}}})
 	return err
 }
 
+// CloseSession closes the session permanently.
 func (c *Client) CloseSession(ctx context.Context, sessionID, reason string) error {
-	_, err := c.Request(ctx, &v1.ClientRequest{Op: &v1.ClientRequest_Close{Close: &v1.CloseSession{
+	_, err := c.Request(ctx, &v2.ClientRequest{Op: &v2.ClientRequest_Close{Close: &v2.CloseSession{
 		SessionId: sessionID, Reason: reason}}})
 	return err
 }

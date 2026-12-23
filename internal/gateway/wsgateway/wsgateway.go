@@ -1,0 +1,377 @@
+// Package wsgateway 以 WebSocket 承载 Connection 协议：Node 角色委托给 node.Hub，
+// 会话客户端角色委托给 channel（ADR-0024）。帧编码跟随 Hello：二进制帧为 protobuf，文本帧为 protojson。
+package wsgateway
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/gateway/channel"
+	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+)
+
+type Gateway struct {
+	Hub *node.Hub
+	// Channel 为 nil 时不支持会话客户端消息（只作 Node）。
+	Channel *channel.Handler
+	Logger  *slog.Logger
+	// PingInterval 是心跳间隔；对端无响应时断开，Node 随之标记离线。
+	PingInterval time.Duration
+	// MaxHandshakes 是同时进行的接入握手（读 Hello、鉴权、登记 Node）上限，默认 128；HandshakeWait 是排队的上限，
+	// 默认 2 秒，超过时以 503 拒绝，Retry-After 为带抖动的 2～10 秒。网关滚动重启时成批的连接同时重连，而登记 Node
+	// 是一次数据库事务：不限制时重连风暴会压垮数据库。
+	MaxHandshakes int
+	HandshakeWait time.Duration
+
+	once  sync.Once
+	slots chan struct{}
+
+	mu          sync.Mutex
+	stopping    bool
+	active      map[*conn]context.CancelFunc
+	connections sync.WaitGroup
+}
+
+// Shutdown 封住新握手，取消并等待已接入的连接。HTTP Server.Shutdown 不会处理升级后的 WebSocket。
+func (g *Gateway) Shutdown() {
+	g.mu.Lock()
+	g.stopping = true
+	for _, cancel := range g.active {
+		cancel()
+	}
+	g.mu.Unlock()
+	g.connections.Wait()
+}
+
+func (g *Gateway) track(c *conn, cancel context.CancelFunc) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.stopping {
+		return false
+	}
+	if g.active == nil {
+		g.active = make(map[*conn]context.CancelFunc)
+	}
+	g.active[c] = cancel
+	g.connections.Add(1)
+	return true
+}
+
+func (g *Gateway) untrack(c *conn) {
+	g.mu.Lock()
+	delete(g.active, c)
+	g.mu.Unlock()
+	g.connections.Done()
+}
+
+// admit 取得一个握手名额；排队超过 HandshakeWait 时返回 false。
+func (g *Gateway) admit(ctx context.Context) (func(), bool) {
+	g.once.Do(func() {
+		n := g.MaxHandshakes
+		if n <= 0 {
+			n = 128
+		}
+		g.slots = make(chan struct{}, n)
+	})
+	wait := g.HandshakeWait
+	if wait <= 0 {
+		wait = 2 * time.Second
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case g.slots <- struct{}{}:
+		var once sync.Once
+		return func() { once.Do(func() { <-g.slots }) }, true
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	return nil, false
+}
+
+func (g *Gateway) log() *slog.Logger {
+	if g.Logger == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return g.Logger
+}
+
+type conn struct {
+	ws *websocket.Conn
+	// text 为 true 时以 protojson 文本帧收发，由第一帧（Hello）的类型决定。
+	text bool
+	// features 在握手期间设置，之后只读。
+	features *v2.StreamFeatures
+	wmu      sync.Mutex
+}
+
+var pj = protojson.MarshalOptions{UseProtoNames: true}
+var readJSON = protojson.UnmarshalOptions{DiscardUnknown: true}
+
+func (c *conn) encode(m *v2.GatewayMessage) (websocket.MessageType, []byte, error) {
+	if c.features == nil {
+		m = legacyMessage(m)
+	}
+	typ, marshal := websocket.MessageBinary, proto.Marshal
+	if c.text {
+		typ, marshal = websocket.MessageText, pj.Marshal
+	}
+	if m == nil {
+		return typ, nil, nil
+	}
+	b, err := marshal(m)
+	return typ, b, err
+}
+
+func (c *conn) send(ctx context.Context, m *v2.GatewayMessage) error {
+	typ, b, err := c.encode(m)
+	if err != nil {
+		return err
+	}
+	if b == nil {
+		return nil
+	}
+	c.wmu.Lock()
+	defer c.wmu.Unlock()
+	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return c.ws.Write(wctx, typ, b)
+}
+
+func (c *conn) read(ctx context.Context) (*v2.NodeMessage, error) {
+	typ, b, err := c.ws.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return decodeNode(typ, b)
+}
+
+func decodeNode(typ websocket.MessageType, b []byte) (*v2.NodeMessage, error) {
+	m := &v2.NodeMessage{}
+	if typ == websocket.MessageText {
+		return m, readJSON.Unmarshal(b, m)
+	}
+	return m, proto.Unmarshal(b, m)
+}
+
+func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	c := &conn{}
+	if !g.track(c, cancel) {
+		http.Error(w, "gateway shutting down", http.StatusServiceUnavailable)
+		return
+	}
+	defer g.untrack(c)
+	handshakeDone, ok := g.admit(ctx)
+	if !ok {
+		metrics.HandshakesRejected.WithLabelValues().Inc()
+		w.Header().Set("Retry-After", strconv.Itoa(2+rand.IntN(9)))
+		http.Error(w, "too many connection attempts; retry later", http.StatusServiceUnavailable)
+		return
+	}
+	defer handshakeDone()
+	ws, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer ws.CloseNow()
+	ws.SetReadLimit(16 << 20)
+	c.ws = ws
+
+	hctx, hcancel := context.WithTimeout(ctx, 10*time.Second)
+	typ, b, err := ws.Read(hctx)
+	hcancel()
+	var first *v2.NodeMessage
+	if err == nil {
+		c.text = typ == websocket.MessageText
+		first, err = decodeNode(typ, b)
+	}
+	if err != nil || first.GetHello() == nil {
+		if ctx.Err() != nil {
+			return
+		}
+		ws.Close(websocket.StatusPolicyViolation, "expected hello")
+		return
+	}
+	nc, err := g.Hub.Connect(ctx, first.GetHello())
+	if err != nil {
+		g.log().Warn("node rejected", "err", err)
+		ws.Close(websocket.StatusPolicyViolation, err.Error())
+		return
+	}
+	if !nc.ClientOnly {
+		// 断开时用独立 context 标记离线，避免请求 context 已取消导致漏标。
+		defer func() {
+			offline, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer stop()
+			g.Hub.Disconnect(offline, nc)
+		}()
+		metrics.NodesConnected.Inc()
+		defer metrics.NodesConnected.Dec()
+	}
+	c.features = negotiateStreamFeatures(first.GetHello().GetStreamFeatures())
+	if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Welcome{Welcome: &v2.Welcome{
+		NodeId: nc.NodeID, Label: nc.Label, StreamFeatures: c.features,
+	}}}); err != nil {
+		return
+	}
+	handshakeDone()
+	var handle func(*v2.NodeMessage) bool
+	var channelDone <-chan struct{}
+	if g.Channel != nil {
+		cc := g.Channel.Open(ctx, channel.Identity{BusinessLine: nc.BusinessLine, EndUser: nc.EndUser,
+			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind(), StreamFeatures: c.features},
+			func(m *v2.GatewayMessage) error { return c.send(ctx, m) })
+		handle, channelDone = cc.Handle, cc.Done()
+		defer cc.Close()
+	}
+
+	// 先停读写再关闭会话客户端，避免 Handle 与 Close 并发启动和等待订阅。
+	// 离线登记与存储关闭都要等收件箱、回执及心跳协程退出。
+	var pumps sync.WaitGroup
+	defer pumps.Wait()
+	defer cancel()
+	errc := make(chan error, 4)
+	if !nc.Expires.IsZero() {
+		// 令牌到期即断开，SDK 取新令牌重连（docs/guides/api.md）。
+		t := time.NewTimer(time.Until(nc.Expires))
+		defer t.Stop()
+		pumps.Go(func() {
+			select {
+			case <-t.C:
+				ws.Close(websocket.StatusPolicyViolation, "token expired")
+				errc <- errors.New("token expired")
+			case <-ctx.Done():
+			}
+		})
+	}
+	if !nc.ClientOnly {
+		pumps.Go(func() { errc <- g.deliver(ctx, c, nc.EndUser, nc.NodeID) })
+	}
+	pumps.Go(func() { errc <- g.receive(ctx, c, nc, handle) })
+	pumps.Go(func() { errc <- g.keepalive(ctx, ws) })
+	select {
+	case err = <-errc:
+	case <-channelDone:
+		err = ctx.Err()
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		g.log().Info("node connection closed", "node", nc.NodeID, "err", err)
+	}
+}
+
+// deliver 把 Inbox 与已投递集合对齐：新增项发送 Invoke，被撤回的已投递项发送 Cancel。
+func (g *Gateway) deliver(ctx context.Context, c *conn, endUser, nodeID string) error {
+	sent := map[string]bool{}
+	for {
+		pending, version, err := g.Hub.Inbox.Pending(ctx, endUser, nodeID)
+		if err != nil {
+			return err
+		}
+		live := map[string]bool{}
+		for _, inv := range pending {
+			live[inv.GetCallId()] = true
+			if sent[inv.GetCallId()] {
+				continue
+			}
+			if err := g.sendInvoke(ctx, c.send, inv); err != nil {
+				return err
+			}
+			sent[inv.GetCallId()] = true
+		}
+		for id := range sent {
+			if !live[id] {
+				delete(sent, id)
+				if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Cancel{Cancel: &v2.Cancel{CallId: id}}}); err != nil {
+					return err
+				}
+			}
+		}
+		if err := g.Hub.Inbox.Wait(ctx, endUser, nodeID, version); err != nil {
+			return err
+		}
+	}
+}
+
+func (g *Gateway) sendInvoke(ctx context.Context, send func(context.Context, *v2.GatewayMessage) error, inv *v2.Invoke) error {
+	var span *tracing.Span
+	if inv.GetExecId() != "" {
+		span = g.Hub.Tracer.Start(tracing.NodeDeliver, tracing.Session(inv.GetSessionId()), tracing.Run(inv.GetExecId()),
+			tracing.Call(inv.GetCallId()))
+	}
+	err := send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Invoke{Invoke: inv}})
+	switch {
+	case err == nil:
+		span.End(tracing.OK)
+	case errors.Is(err, context.Canceled):
+		span.End(tracing.Canceled)
+	case errors.Is(err, context.DeadlineExceeded):
+		span.End(tracing.Timeout)
+	default:
+		span.End(tracing.Error)
+	}
+	return err
+}
+
+func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle func(*v2.NodeMessage) bool) error {
+	for {
+		m, err := c.read(ctx)
+		if err != nil {
+			return err
+		}
+		if _, isAck := m.GetMsg().(*v2.NodeMessage_PlaybackAck); isAck && c.features == nil {
+			continue
+		}
+		if handle != nil && handle(m) {
+			continue
+		}
+		res := m.GetResult()
+		if res == nil || nc.ClientOnly {
+			continue
+		}
+		nodeID := nc.NodeID
+		if err := g.Hub.Result(ctx, nc.EndUser, nodeID, res); err != nil {
+			// 未确认的结果会在重连后因重新投递而再次返回。
+			return err
+		}
+		if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_ResultAck{ResultAck: &v2.ResultAck{CallId: res.GetCallId()}}}); err != nil {
+			return err
+		}
+	}
+}
+
+func (g *Gateway) keepalive(ctx context.Context, ws *websocket.Conn) error {
+	interval := g.PingInterval
+	if interval == 0 {
+		interval = 20 * time.Second
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			pctx, cancel := context.WithTimeout(ctx, interval)
+			err := ws.Ping(pctx)
+			cancel()
+			if err != nil {
+				return err
+			}
+		}
+	}
+}

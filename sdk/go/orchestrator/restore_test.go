@@ -8,7 +8,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
@@ -17,7 +17,7 @@ func TestRejectInvalidWorkflowRestoreBeforeRunning(t *testing.T) {
 	count := func(*orchestrator.StepContext) error { calls++; return nil }
 	w := (&orchestrator.Workflow{BizVersion: "biz", BizStateVersion: "v1"}).Step("first", count).Step("next", count)
 	r := orchestrator.Runner{Workflow: w}
-	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "biz", ExecEpoch: 1}
+	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "biz", ExecEpoch: 1}
 	p := decide(t, r, req)
 	advance(req, p)
 	valid := string(p.NewExactSnapshot)
@@ -56,7 +56,7 @@ func TestRejectInvalidWorkflowRestoreBeforeRunning(t *testing.T) {
 			}
 		})
 	}
-	if got := decide(t, r, req); got.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
+	if got := decide(t, r, req); got.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
 		t.Fatal("原始快照无法恢复")
 	}
 }
@@ -65,24 +65,24 @@ func TestRejectBrokenEffectMappings(t *testing.T) {
 	w := (&orchestrator.Workflow{BizVersion: "biz", BizStateVersion: "v1"}).
 		Step("emit", func(s *orchestrator.StepContext) error {
 			for _, key := range []string{"a", "b"} {
-				if _, err := s.Emit(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_OUTPUT}); err != nil {
+				if _, err := s.Emit(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_OUTPUT}); err != nil {
 					return err
 				}
 			}
 			return s.WaitEffects()
 		}).Step("finish", func(s *orchestrator.StepContext) error { return s.Done() })
 	r := orchestrator.Runner{Workflow: w}
-	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "biz", ExecEpoch: 1}
+	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "biz", ExecEpoch: 1}
 	p := decide(t, r, req)
 	advance(req, p, "e1", "e2")
-	for name, mutate := range map[string]func(*v1.DecideRequest){
-		"missing":          func(d *v1.DecideRequest) { d.NewFacts[0].Payload = nil },
-		"empty-effect":     func(d *v1.DecideRequest) { d.NewFacts[0].GetProposalAccepted().EffectIds[0] = "" },
-		"duplicate-effect": func(d *v1.DecideRequest) { d.NewFacts[0].GetProposalAccepted().EffectIds[1] = "e1" },
-		"duplicate-intent": func(d *v1.DecideRequest) {
+	for name, mutate := range map[string]func(*v2.DecideRequest){
+		"missing":          func(d *v2.DecideRequest) { d.NewFacts[0].Payload = nil },
+		"empty-effect":     func(d *v2.DecideRequest) { d.NewFacts[0].GetProposalAccepted().EffectIds[0] = "" },
+		"duplicate-effect": func(d *v2.DecideRequest) { d.NewFacts[0].GetProposalAccepted().EffectIds[1] = "e1" },
+		"duplicate-intent": func(d *v2.DecideRequest) {
 			d.ExactSnapshot = []byte(strings.Replace(string(d.ExactSnapshot), p.Intents[1].IntentId, p.Intents[0].IntentId, 1))
 		},
-		"empty-intent": func(d *v1.DecideRequest) {
+		"empty-intent": func(d *v2.DecideRequest) {
 			d.ExactSnapshot = []byte(strings.Replace(string(d.ExactSnapshot), p.Intents[1].IntentId, "", 1))
 		},
 	} {
@@ -107,7 +107,7 @@ func TestRejectInvalidWorkflowBeforeFirstStep(t *testing.T) {
 			w := (&orchestrator.Workflow{BizVersion: "biz", BizStateVersion: "v1"}).Step("first", func(*orchestrator.StepContext) error { t.Error("无效的流程开始执行"); return nil })
 			setup(w)
 			r := orchestrator.Runner{Workflow: w}
-			if _, err := r.HandleDecide(t.Context(), &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "biz", ExecEpoch: 1}); err == nil {
+			if _, err := r.HandleDecide(t.Context(), &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "biz", ExecEpoch: 1}); err == nil {
 				t.Fatal("接受了错误的分支定义")
 			}
 		})
@@ -134,10 +134,10 @@ func TestRestoreLoopToFirstStep(t *testing.T) {
 			return s.Done()
 		})
 	r := orchestrator.Runner{Workflow: w}
-	req := &v1.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "biz", ExecEpoch: 1}
+	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "biz", ExecEpoch: 1}
 	p := decide(t, r, req)
 	advance(req, p)
-	if got := decide(t, r, req); got.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
+	if got := decide(t, r, req); got.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
 		t.Fatal("零游标无法恢复")
 	}
 }

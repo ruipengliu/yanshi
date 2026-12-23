@@ -27,6 +27,7 @@ message SessionSnapshot {
   repeated EffectStateSnapshot effect_states = 16;
   map<string, bytes> effect_disclosures = 17;
   repeated StreamToolRequestKey stream_tool_requests = 18;
+  EventEnvelope compacted_disclosure = 19;
 }
 
 message StreamToolRequestKey {
@@ -58,6 +59,8 @@ message ExecutionSnapshot {
   string live_endpoint = 20;
   string suspend_reason = 21;
   google.protobuf.Timestamp suspended_until = 22;
+  bool resume = 23;
+  string parent_exec_id = 24;
 }
 
 message EffectStateSnapshot {

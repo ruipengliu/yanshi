@@ -1,6 +1,6 @@
 # 价格表（ADR-0019）：把用量折算为金额，配额按金额计算。
 # 以下 ark 与 tokenhub 价格是占位的示例值，上线前按合同价填写。任一业务线配置了配额时，
-# agents/ 中引用的每个模型都必须在这里有价格，否则 serve 拒绝启动。
+# targets/ 中声明允许的每个模型都必须在这里有价格，否则 serve 拒绝启动。
 currency: CNY
 models:                                   # 元 / 百万 token（数值等于微元 / token）
   # cached_input 是命中前缀缓存的输入单价；不写时按 input 计（不假设折扣）。

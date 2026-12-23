@@ -3,9 +3,9 @@ import json
 import unittest
 from pathlib import Path
 
-from sdk.python.src.yanshi_loop.jcs import canonicalize_json, params_sha256
-from sdk.python.src.yanshi_loop.v2 import encode_proposal
-from sdk.python.src.yanshi_loop.wire import Reply
+from yanshi_loop.jcs import canonicalize_json, params_sha256
+from yanshi_loop.v2 import encode_proposal
+from yanshi_loop.wire import Reply
 
 
 class JCSVectorsTest(unittest.TestCase):

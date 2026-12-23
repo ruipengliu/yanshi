@@ -8,10 +8,10 @@
 
 | 接口 | 请求 | 响应 |
 |---|---|---|
-| `POST /v1/sessions/{id}/transcriptions` | 请求体为一段录音（WAV、MP3、OGG 等），至多 `speech.MaxAudioBytes`（4 MB） | `{"text": "…"}`；没有识别出话语时 `text` 为空 |
-| `POST /v1/sessions/{id}/runs/{run}/speech` | 无 | `audio/wav`：Run 最后一条有文字的模型输出的朗读 |
+| `POST /v2/sessions/{id}/transcriptions` | 请求体为一段录音（WAV、MP3、OGG 等），至多 `speech.MaxAudioBytes`（4 MB） | `{"text": "…"}`；没有识别出话语时 `text` 为空 |
+| `POST /v2/sessions/{id}/executions/{exec_id}/speech` | 无 | `audio/wav`：该 Execution 最后一条有文字的输出朗读 |
 
-- **播报只读 Run 的回复，不接受任意文字。** 朗读来源为当前 Session 中该 Run 已持久化的助手回复。Run 不在投影中时返回 404。Run 已被重答替代或没有文字回复时返回 409。
+- **播报只读 Execution 的回复，不接受任意文字。** 朗读来源为当前 Session 中该 Execution 已持久化的助手回复。Execution 不在投影中时返回 404。Execution 已被重答替代或没有文字回复时返回 409。
 - **关闭审核时的边界。** 未配置内容审核器时，旧朗读路由核对回复来源后合成 L1 选出的文本。变换后的文本此时不经过内容审核。
 - **朗读前改写。** 去掉 Markdown 的标题、列表与强调记号，链接只读文字，至多 `readaloud.MaxSpeakRunes`（600）字，截在最后一个句末。
 - **未配置时 501，提供商失败时 502。** 日志只记 Session 与 Run 的 ID，不记文字（ADR-0015）。

@@ -22,30 +22,24 @@ func shutdownHTTP(srv *http.Server) {
 // 先占齐本进程所有角色的端口，再迁移存储和启用后台任务。
 // 任一角色失败时，调用方的 defer close 同时释放已占用的端口。
 type roleListeners struct {
-	gateway, l1, adapter, peer net.Listener
-	peerEndpoint               string
+	gateway, adapter, peer net.Listener
+	peerEndpoint           string
 }
 
 func (l *roleListeners) close() {
-	for _, ln := range []net.Listener{l.gateway, l.l1, l.adapter, l.peer} {
+	for _, ln := range []net.Listener{l.gateway, l.adapter, l.peer} {
 		if ln != nil {
 			_ = ln.Close()
 		}
 	}
 }
 
-func (l *roleListeners) bind(cfg *serveConfig, l1Addr, adapterAddr, adapterToken string) error {
+func (l *roleListeners) bind(cfg *serveConfig, adapterAddr, adapterToken string) error {
 	var err error
 	if cfg.roles["gateway"] {
 		l.gateway, err = net.Listen("tcp", cmp.Or(cfg.addr, ":http"))
 		if err != nil {
 			return fmt.Errorf("gateway listen: %w", err)
-		}
-	}
-	if l1Addr != "" {
-		l.l1, err = net.Listen("tcp", l1Addr)
-		if err != nil {
-			return fmt.Errorf("l1 listen: %w", err)
 		}
 	}
 	if cfg.a2aConfig != "" {

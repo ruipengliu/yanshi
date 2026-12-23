@@ -1,4 +1,4 @@
-module yanshi
+module github.com/ruipengliu/yanshi
 
 go 1.27.1
 

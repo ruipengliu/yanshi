@@ -26,17 +26,17 @@ if [[ "${1:-run}" == move ]]; then
     rm -f "eval-results/failover/shard-move-${gb}g.json"
     compose --profile move down -v --remove-orphans
     compose up -d --wait primary healthy
-    YANSHI_TEST_FAILOVER=1 YANSHI_MOVE_BALLAST_GB="$gb" go test ./internal/deploytest -run '^TestShardMoveKernel$' -count=1 -timeout 60m -v
+    YANSHI_TEST_FAILOVER=1 YANSHI_MOVE_BALLAST_GB="$gb" go test ./internal/testkit/deploytest -run '^TestShardMoveKernel$' -count=1 -timeout 60m -v
   done
 elif [[ "${1:-run}" == capacity ]]; then
   rm -f eval-results/failover/capacity-{1,2,8}.json
   compose --profile move down -v --remove-orphans
   compose up -d --wait
-  YANSHI_TEST_CAPACITY=1 go test ./internal/deploytest -run '^TestShardCapacity$' -count=1 -timeout 20m -v
+  YANSHI_TEST_CAPACITY=1 go test ./internal/testkit/deploytest -run '^TestShardCapacity$' -count=1 -timeout 20m -v
 else
   rm -f eval-results/failover/kernel.json
   compose --profile move down -v --remove-orphans
   compose up -d --wait
-  YANSHI_TEST_FAILOVER=1 go test -race ./internal/deploytest -run '^TestFailoverKernel$' -count=1 -timeout 15m -v
+  YANSHI_TEST_FAILOVER=1 go test -race ./internal/testkit/deploytest -run '^TestFailoverKernel$' -count=1 -timeout 15m -v
 fi
 # 保留最后一轮现场，由显式 down 清理；不会自动重启已隔离旧主。

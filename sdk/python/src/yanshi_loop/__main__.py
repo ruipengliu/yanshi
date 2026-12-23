@@ -18,8 +18,8 @@ def main() -> None:
     p.add_argument("--port", type=int, default=8001)
     p.add_argument(
         "--model-base-url",
-        default=os.environ.get("YANSHI_LOOP_MODEL_BASE_URL", "http://127.0.0.1:18472/v1/loop"),
-        help="OpenAI 兼容的模型地址，v2 使用 <yanshi>/v1/model，v1 使用 <yanshi>/v1/loop",
+        default=os.environ.get("YANSHI_LOOP_MODEL_BASE_URL", "http://127.0.0.1:18472/v2/model"),
+        help="OpenAI-compatible model endpoint URL (e.g. <yanshi>/v2/model)",
     )
     p.add_argument(
         "--model",

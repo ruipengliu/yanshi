@@ -10,9 +10,9 @@ import (
 	"os"
 	"time"
 
-	"yanshi/internal/adapter/a2a"
-	"yanshi/internal/auth"
-	"yanshi/internal/clock"
+	"github.com/ruipengliu/yanshi/internal/extensions/a2a"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
 func configureA2A(ctx context.Context, path, token string, logger *slog.Logger) (a2a.Handler, func(), error) {

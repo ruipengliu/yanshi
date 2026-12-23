@@ -45,9 +45,14 @@ expect_violation() {
   echo "    [PASS] $name caught ($(($(ms_now) - t0))ms)"
 }
 
+BACKEND_ARGS=()
+if [ -n "${QUINT_BACKEND:-}" ]; then
+  BACKEND_ARGS=(--backend="$QUINT_BACKEND")
+fi
+
 sim() {
   local main="$1" inv="$2"
-  pnpm exec quint run --main="$main" --seed="$SEED" --max-samples="$SAMPLES" --max-steps="$STEPS" \
+  pnpm exec quint run "${BACKEND_ARGS[@]}" --main="$main" --seed="$SEED" --max-samples="$SAMPLES" --max-steps="$STEPS" \
     --invariant="$inv" --verbosity=1 unified_commit_effects.qnt
 }
 
@@ -57,7 +62,7 @@ run_step "1. Quint typecheck" \
   pnpm exec quint typecheck unified_commit_effects.qnt
 
 run_step "2. Scenario tests" \
-  pnpm exec quint test --main=scenarios unified_commit_effects.qnt
+  pnpm exec quint test "${BACKEND_ARGS[@]}" --main=scenarios unified_commit_effects.qnt
 
 run_step "3. Random simulation correct ($SAMPLES samples x $STEPS steps)" \
   sim correct allInvariants

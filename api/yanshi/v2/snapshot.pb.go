@@ -25,27 +25,28 @@ const (
 )
 
 type SessionSnapshot struct {
-	state              protoimpl.MessageState  `protogen:"open.v1"`
-	Version            uint32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	SessionId          string                  `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Seq                uint64                  `protobuf:"varint,3,opt,name=seq,proto3" json:"seq,omitempty"`
-	Created            *SessionCreated         `protobuf:"bytes,4,opt,name=created,proto3" json:"created,omitempty"`
-	Closed             *SessionClosed          `protobuf:"bytes,5,opt,name=closed,proto3" json:"closed,omitempty"`
-	Target             *TargetRef              `protobuf:"bytes,6,opt,name=target,proto3" json:"target,omitempty"`
-	CreatedEnvelope    *EventEnvelope          `protobuf:"bytes,7,opt,name=created_envelope,json=createdEnvelope,proto3" json:"created_envelope,omitempty"`
-	History            []*Event                `protobuf:"bytes,8,rep,name=history,proto3" json:"history,omitempty"`
-	Inputs             []*InputSnapshot        `protobuf:"bytes,9,rep,name=inputs,proto3" json:"inputs,omitempty"`
-	ActiveCall         *ActiveCallSnapshot     `protobuf:"bytes,10,opt,name=active_call,json=activeCall,proto3" json:"active_call,omitempty"`
-	DelegatedExecId    string                  `protobuf:"bytes,11,opt,name=delegated_exec_id,json=delegatedExecId,proto3" json:"delegated_exec_id,omitempty"`
-	Schedules          []*ScheduleSnapshot     `protobuf:"bytes,12,rep,name=schedules,proto3" json:"schedules,omitempty"`
-	SupersededExecs    []string                `protobuf:"bytes,13,rep,name=superseded_execs,json=supersededExecs,proto3" json:"superseded_execs,omitempty"`
-	Executions         []*ExecutionSnapshot    `protobuf:"bytes,14,rep,name=executions,proto3" json:"executions,omitempty"`
-	DispatchedEffects  []string                `protobuf:"bytes,15,rep,name=dispatched_effects,json=dispatchedEffects,proto3" json:"dispatched_effects,omitempty"`
-	EffectStates       []*EffectStateSnapshot  `protobuf:"bytes,16,rep,name=effect_states,json=effectStates,proto3" json:"effect_states,omitempty"`
-	EffectDisclosures  map[string][]byte       `protobuf:"bytes,17,rep,name=effect_disclosures,json=effectDisclosures,proto3" json:"effect_disclosures,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	StreamToolRequests []*StreamToolRequestKey `protobuf:"bytes,18,rep,name=stream_tool_requests,json=streamToolRequests,proto3" json:"stream_tool_requests,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	state               protoimpl.MessageState  `protogen:"open.v1"`
+	Version             uint32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	SessionId           string                  `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Seq                 uint64                  `protobuf:"varint,3,opt,name=seq,proto3" json:"seq,omitempty"`
+	Created             *SessionCreated         `protobuf:"bytes,4,opt,name=created,proto3" json:"created,omitempty"`
+	Closed              *SessionClosed          `protobuf:"bytes,5,opt,name=closed,proto3" json:"closed,omitempty"`
+	Target              *TargetRef              `protobuf:"bytes,6,opt,name=target,proto3" json:"target,omitempty"`
+	CreatedEnvelope     *EventEnvelope          `protobuf:"bytes,7,opt,name=created_envelope,json=createdEnvelope,proto3" json:"created_envelope,omitempty"`
+	History             []*Event                `protobuf:"bytes,8,rep,name=history,proto3" json:"history,omitempty"`
+	Inputs              []*InputSnapshot        `protobuf:"bytes,9,rep,name=inputs,proto3" json:"inputs,omitempty"`
+	ActiveCall          *ActiveCallSnapshot     `protobuf:"bytes,10,opt,name=active_call,json=activeCall,proto3" json:"active_call,omitempty"`
+	DelegatedExecId     string                  `protobuf:"bytes,11,opt,name=delegated_exec_id,json=delegatedExecId,proto3" json:"delegated_exec_id,omitempty"`
+	Schedules           []*ScheduleSnapshot     `protobuf:"bytes,12,rep,name=schedules,proto3" json:"schedules,omitempty"`
+	SupersededExecs     []string                `protobuf:"bytes,13,rep,name=superseded_execs,json=supersededExecs,proto3" json:"superseded_execs,omitempty"`
+	Executions          []*ExecutionSnapshot    `protobuf:"bytes,14,rep,name=executions,proto3" json:"executions,omitempty"`
+	DispatchedEffects   []string                `protobuf:"bytes,15,rep,name=dispatched_effects,json=dispatchedEffects,proto3" json:"dispatched_effects,omitempty"`
+	EffectStates        []*EffectStateSnapshot  `protobuf:"bytes,16,rep,name=effect_states,json=effectStates,proto3" json:"effect_states,omitempty"`
+	EffectDisclosures   map[string][]byte       `protobuf:"bytes,17,rep,name=effect_disclosures,json=effectDisclosures,proto3" json:"effect_disclosures,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
+	StreamToolRequests  []*StreamToolRequestKey `protobuf:"bytes,18,rep,name=stream_tool_requests,json=streamToolRequests,proto3" json:"stream_tool_requests,omitempty"`
+	CompactedDisclosure *EventEnvelope          `protobuf:"bytes,19,opt,name=compacted_disclosure,json=compactedDisclosure,proto3" json:"compacted_disclosure,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *SessionSnapshot) Reset() {
@@ -204,6 +205,13 @@ func (x *SessionSnapshot) GetStreamToolRequests() []*StreamToolRequestKey {
 	return nil
 }
 
+func (x *SessionSnapshot) GetCompactedDisclosure() *EventEnvelope {
+	if x != nil {
+		return x.CompactedDisclosure
+	}
+	return nil
+}
+
 type StreamToolRequestKey struct {
 	state              protoimpl.MessageState `protogen:"open.v1"`
 	StreamId           string                 `protobuf:"bytes,1,opt,name=stream_id,json=streamId,proto3" json:"stream_id,omitempty"`
@@ -288,6 +296,8 @@ type ExecutionSnapshot struct {
 	LiveEndpoint     string                 `protobuf:"bytes,20,opt,name=live_endpoint,json=liveEndpoint,proto3" json:"live_endpoint,omitempty"`
 	SuspendReason    string                 `protobuf:"bytes,21,opt,name=suspend_reason,json=suspendReason,proto3" json:"suspend_reason,omitempty"`
 	SuspendedUntil   *timestamppb.Timestamp `protobuf:"bytes,22,opt,name=suspended_until,json=suspendedUntil,proto3" json:"suspended_until,omitempty"`
+	Resume           bool                   `protobuf:"varint,23,opt,name=resume,proto3" json:"resume,omitempty"`
+	ParentExecId     string                 `protobuf:"bytes,24,opt,name=parent_exec_id,json=parentExecId,proto3" json:"parent_exec_id,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -474,6 +484,20 @@ func (x *ExecutionSnapshot) GetSuspendedUntil() *timestamppb.Timestamp {
 		return x.SuspendedUntil
 	}
 	return nil
+}
+
+func (x *ExecutionSnapshot) GetResume() bool {
+	if x != nil {
+		return x.Resume
+	}
+	return false
+}
+
+func (x *ExecutionSnapshot) GetParentExecId() string {
+	if x != nil {
+		return x.ParentExecId
+	}
+	return ""
 }
 
 type EffectStateSnapshot struct {
@@ -768,7 +792,7 @@ var File_yanshi_v2_snapshot_proto protoreflect.FileDescriptor
 
 const file_yanshi_v2_snapshot_proto_rawDesc = "" +
 	"\n" +
-	"\x18yanshi/v2/snapshot.proto\x12\tyanshi.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15yanshi/v2/event.proto\"\x93\b\n" +
+	"\x18yanshi/v2/snapshot.proto\x12\tyanshi.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15yanshi/v2/event.proto\"\xe0\b\n" +
 	"\x0fSessionSnapshot\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x1d\n" +
 	"\n" +
@@ -792,7 +816,8 @@ const file_yanshi_v2_snapshot_proto_rawDesc = "" +
 	"\x12dispatched_effects\x18\x0f \x03(\tR\x11dispatchedEffects\x12C\n" +
 	"\reffect_states\x18\x10 \x03(\v2\x1e.yanshi.v2.EffectStateSnapshotR\feffectStates\x12`\n" +
 	"\x12effect_disclosures\x18\x11 \x03(\v21.yanshi.v2.SessionSnapshot.EffectDisclosuresEntryR\x11effectDisclosures\x12Q\n" +
-	"\x14stream_tool_requests\x18\x12 \x03(\v2\x1f.yanshi.v2.StreamToolRequestKeyR\x12streamToolRequests\x1aD\n" +
+	"\x14stream_tool_requests\x18\x12 \x03(\v2\x1f.yanshi.v2.StreamToolRequestKeyR\x12streamToolRequests\x12K\n" +
+	"\x14compacted_disclosure\x18\x13 \x01(\v2\x18.yanshi.v2.EventEnvelopeR\x13compactedDisclosure\x1aD\n" +
 	"\x16EffectDisclosuresEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01\"\x86\x01\n" +
@@ -801,7 +826,7 @@ const file_yanshi_v2_snapshot_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x02 \x01(\x04R\n" +
 	"generation\x121\n" +
-	"\x15provider_tool_call_id\x18\x03 \x01(\tR\x12providerToolCallId\"\x94\a\n" +
+	"\x15provider_tool_call_id\x18\x03 \x01(\tR\x12providerToolCallId\"\xd2\a\n" +
 	"\x11ExecutionSnapshot\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x1f\n" +
 	"\vbiz_version\x18\x02 \x01(\tR\n" +
@@ -830,7 +855,9 @@ const file_yanshi_v2_snapshot_proto_rawDesc = "" +
 	"\frequested_at\x18\x13 \x01(\v2\x1a.google.protobuf.TimestampR\vrequestedAt\x12#\n" +
 	"\rlive_endpoint\x18\x14 \x01(\tR\fliveEndpoint\x12%\n" +
 	"\x0esuspend_reason\x18\x15 \x01(\tR\rsuspendReason\x12C\n" +
-	"\x0fsuspended_until\x18\x16 \x01(\v2\x1a.google.protobuf.TimestampR\x0esuspendedUntil\"\xdc\x02\n" +
+	"\x0fsuspended_until\x18\x16 \x01(\v2\x1a.google.protobuf.TimestampR\x0esuspendedUntil\x12\x16\n" +
+	"\x06resume\x18\x17 \x01(\bR\x06resume\x12$\n" +
+	"\x0eparent_exec_id\x18\x18 \x01(\tR\fparentExecId\"\xdc\x02\n" +
 	"\x13EffectStateSnapshot\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12H\n" +
 	"\x11outcome_knowledge\x18\x02 \x01(\x0e2\x1b.yanshi.v2.OutcomeKnowledgeR\x10outcomeKnowledge\x12K\n" +
@@ -905,26 +932,27 @@ var file_yanshi_v2_snapshot_proto_depIdxs = []int32{
 	3,  // 9: yanshi.v2.SessionSnapshot.effect_states:type_name -> yanshi.v2.EffectStateSnapshot
 	7,  // 10: yanshi.v2.SessionSnapshot.effect_disclosures:type_name -> yanshi.v2.SessionSnapshot.EffectDisclosuresEntry
 	1,  // 11: yanshi.v2.SessionSnapshot.stream_tool_requests:type_name -> yanshi.v2.StreamToolRequestKey
-	13, // 12: yanshi.v2.ExecutionSnapshot.control_kind:type_name -> yanshi.v2.ExecutionControlKind
-	14, // 13: yanshi.v2.ExecutionSnapshot.resume_at:type_name -> google.protobuf.Timestamp
-	15, // 14: yanshi.v2.ExecutionSnapshot.call_budget:type_name -> yanshi.v2.ExecutionCallBudget
-	14, // 15: yanshi.v2.ExecutionSnapshot.requested_at:type_name -> google.protobuf.Timestamp
-	14, // 16: yanshi.v2.ExecutionSnapshot.suspended_until:type_name -> google.protobuf.Timestamp
-	16, // 17: yanshi.v2.EffectStateSnapshot.outcome_knowledge:type_name -> yanshi.v2.OutcomeKnowledge
-	17, // 18: yanshi.v2.EffectStateSnapshot.cancel_disposition:type_name -> yanshi.v2.CancelDisposition
-	18, // 19: yanshi.v2.EffectStateSnapshot.approval:type_name -> yanshi.v2.ApprovalRequested
-	19, // 20: yanshi.v2.EffectStateSnapshot.decision:type_name -> yanshi.v2.ApprovalDecided
-	14, // 21: yanshi.v2.ActiveCallSnapshot.started_at:type_name -> google.protobuf.Timestamp
-	12, // 22: yanshi.v2.ActiveCallSnapshot.pending_tool_requests:type_name -> yanshi.v2.Event
-	20, // 23: yanshi.v2.ScheduleSnapshot.created:type_name -> yanshi.v2.ScheduleCreated
-	14, // 24: yanshi.v2.ScheduleSnapshot.last:type_name -> google.protobuf.Timestamp
-	14, // 25: yanshi.v2.ScheduleSnapshot.next_due:type_name -> google.protobuf.Timestamp
-	11, // 26: yanshi.v2.ScheduleSnapshot.envelope:type_name -> yanshi.v2.EventEnvelope
-	27, // [27:27] is the sub-list for method output_type
-	27, // [27:27] is the sub-list for method input_type
-	27, // [27:27] is the sub-list for extension type_name
-	27, // [27:27] is the sub-list for extension extendee
-	0,  // [0:27] is the sub-list for field type_name
+	11, // 12: yanshi.v2.SessionSnapshot.compacted_disclosure:type_name -> yanshi.v2.EventEnvelope
+	13, // 13: yanshi.v2.ExecutionSnapshot.control_kind:type_name -> yanshi.v2.ExecutionControlKind
+	14, // 14: yanshi.v2.ExecutionSnapshot.resume_at:type_name -> google.protobuf.Timestamp
+	15, // 15: yanshi.v2.ExecutionSnapshot.call_budget:type_name -> yanshi.v2.ExecutionCallBudget
+	14, // 16: yanshi.v2.ExecutionSnapshot.requested_at:type_name -> google.protobuf.Timestamp
+	14, // 17: yanshi.v2.ExecutionSnapshot.suspended_until:type_name -> google.protobuf.Timestamp
+	16, // 18: yanshi.v2.EffectStateSnapshot.outcome_knowledge:type_name -> yanshi.v2.OutcomeKnowledge
+	17, // 19: yanshi.v2.EffectStateSnapshot.cancel_disposition:type_name -> yanshi.v2.CancelDisposition
+	18, // 20: yanshi.v2.EffectStateSnapshot.approval:type_name -> yanshi.v2.ApprovalRequested
+	19, // 21: yanshi.v2.EffectStateSnapshot.decision:type_name -> yanshi.v2.ApprovalDecided
+	14, // 22: yanshi.v2.ActiveCallSnapshot.started_at:type_name -> google.protobuf.Timestamp
+	12, // 23: yanshi.v2.ActiveCallSnapshot.pending_tool_requests:type_name -> yanshi.v2.Event
+	20, // 24: yanshi.v2.ScheduleSnapshot.created:type_name -> yanshi.v2.ScheduleCreated
+	14, // 25: yanshi.v2.ScheduleSnapshot.last:type_name -> google.protobuf.Timestamp
+	14, // 26: yanshi.v2.ScheduleSnapshot.next_due:type_name -> google.protobuf.Timestamp
+	11, // 27: yanshi.v2.ScheduleSnapshot.envelope:type_name -> yanshi.v2.EventEnvelope
+	28, // [28:28] is the sub-list for method output_type
+	28, // [28:28] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v2_snapshot_proto_init() }

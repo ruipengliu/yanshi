@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"yanshi/internal/agent/agentdef"
-	"yanshi/internal/commandconfig"
-	"yanshi/internal/model"
+	"github.com/ruipengliu/yanshi/internal/extensions/cli"
+	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 const customProviderToolStream = `data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"tool-1","type":"function","function":{"name":"clock_now","arguments":"{\"tz\":"}}]}}]}
@@ -81,7 +81,7 @@ func TestCustomProvidersIndependentLimitsStreamingUsageAndCancellation(t *testin
 		endpoints[name] = e
 	}
 	path := customProvidersFile(t, endpoints[names[0]].url, endpoints[names[1]].url)
-	providers, err := commandconfig.LoadProviders(path)
+	providers, err := cli.LoadProviders(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestCustomProvidersIndependentLimitsStreamingUsageAndCancellation(t *testin
 	}); err != nil {
 		t.Fatal(err)
 	}
-	defaults := commandconfig.DefaultModelLimits
+	defaults := cli.DefaultModelLimits
 	limits, err := providers.ModelLimits(defaults, false, specs)
 	if err != nil {
 		t.Fatal(err)
@@ -108,17 +108,17 @@ func TestCustomProvidersIndependentLimitsStreamingUsageAndCancellation(t *testin
 		done   chan error
 	}
 	active := make(map[string][]call)
-	for _, target := range []struct {
+	for _, tgt := range []struct {
 		name string
 		max  int
 	}{{"openrouter", 1}, {"gemini-gw", 2}} {
-		e := endpoints[target.name]
-		for range target.max {
+		e := endpoints[tgt.name]
+		for range tgt.max {
 			callCtx, stop := context.WithCancel(ctx)
 			c := call{cancel: stop, done: make(chan error, 1)}
-			active[target.name] = append(active[target.name], c)
+			active[tgt.name] = append(active[tgt.name], c)
 			go func() {
-				_, err := gw.Generate(callCtx, &model.Request{Model: target.name + "/hold"}, func(model.Delta) {
+				_, err := gw.Generate(callCtx, &model.Request{Model: tgt.name + "/hold"}, func(model.Delta) {
 					e.started <- struct{}{}
 				})
 				c.done <- err
@@ -126,9 +126,9 @@ func TestCustomProvidersIndependentLimitsStreamingUsageAndCancellation(t *testin
 			select {
 			case <-e.started:
 			case err := <-c.done:
-				t.Fatalf("%s failed before streaming: %v", target.name, err)
+				t.Fatalf("%s failed before streaming: %v", tgt.name, err)
 			case <-ctx.Done():
-				t.Fatalf("%s stream did not start: %v", target.name, ctx.Err())
+				t.Fatalf("%s stream did not start: %v", tgt.name, ctx.Err())
 			}
 		}
 	}
@@ -141,7 +141,6 @@ func TestCustomProvidersIndependentLimitsStreamingUsageAndCancellation(t *testin
 			if !errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("saturated %s limit: %v", name, err)
 			}
-			// 中途取消一条流，确认上游停止且同一供应商能立即重用名额。
 			c := active[name][0]
 			c.cancel()
 			select {
@@ -174,8 +173,8 @@ func TestCustomProvidersIndependentLimitsStreamingUsageAndCancellation(t *testin
 
 func TestServeListsCustomProvidersForUnknownModelLimit(t *testing.T) {
 	path := customProvidersFile(t, "https://openrouter.example", "https://gemini.example")
-	err := serve([]string{"-providers", path, "-model-limit=typo:rps=1", "-agents=" + invalidModelAgentsDir(t)})
-	if err == nil || !strings.Contains(err.Error(), `unknown guarded provider "typo" (bench | ark | tokenhub | local | openrouter | gemini-gw)`) {
+	err := serve([]string{"-providers", path, "-model-limit=typo:rps=1", "-targets=" + t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), `unknown guarded provider "typo" (bench | openai | anthropic | gemini | ollama | ark | tokenhub | local | openrouter | gemini-gw)`) {
 		t.Fatalf("serve error = %v, want available providers", err)
 	}
 }
@@ -187,10 +186,10 @@ func TestServeRequiresPricesForCustomProviderModels(t *testing.T) {
 	}))
 	defer upstream.Close()
 	path := customProvidersFile(t, upstream.URL, upstream.URL)
-	agents := t.TempDir()
+	targets := t.TempDir()
 	for _, name := range []string{"openrouter", "gemini-gw"} {
-		writeProviderTestConfig(t, filepath.Join(agents, name+".yaml"),
-			fmt.Sprintf("name: %s\nversion: \"1\"\nmodel: %s/vendor/chat:fast\ninstructions: test\n", name, name))
+		writeProviderTestConfig(t, filepath.Join(targets, name+".yaml"),
+			fmt.Sprintf("business_line: bl\nid: %s\nversion: \"1\"\ndecider:\n  url: https://decider.example\nallowed_models: [%s/vendor/chat:fast]\n", name, name))
 	}
 	for _, missing := range []string{"openrouter", "gemini-gw", ""} {
 		t.Run("missing="+missing, func(t *testing.T) {
@@ -203,12 +202,10 @@ func TestServeRequiresPricesForCustomProviderModels(t *testing.T) {
 			pricing := filepath.Join(t.TempDir(), "pricing.yaml")
 			writeProviderTestConfig(t, pricing, prices)
 			empty := t.TempDir()
-			err := serve([]string{"-providers", path, "-agents", agents, "-pricing", pricing, "-oneshots", empty,
-				"-mcp", empty, "-loops", empty, "-roles=gateway", "-auth=none", "-storage=memory", "-injection-check=stop-before-listen"})
+			err := serve([]string{"-providers", path, "-targets", targets, "-pricing", pricing,
+				"-mcp", empty, "-roles=gateway", "-auth=none", "-storage=memory", "-moderation=stop-after-pricing"})
 			if missing == "" {
-				if err == nil || !strings.HasPrefix(err.Error(), "-injection-check") {
-					t.Fatalf("expected startup to pass pricing and reach injection setup: %v", err)
-				}
+				assertProviderPricingPassed(t, err)
 				return
 			}
 			if err == nil || !strings.Contains(err.Error(), "has no price") || !strings.Contains(err.Error(), missing+"/vendor/chat:fast") ||
@@ -247,11 +244,11 @@ func writeProviderTestConfig(t *testing.T, path, content string) {
 }
 
 func TestCustomProviderPricingSuffixes(t *testing.T) {
-	providers, err := commandconfig.LoadProviders(customProvidersFile(t, "http://localhost", "http://localhost"))
+	providers, err := cli.LoadProviders(customProvidersFile(t, "http://localhost", "http://localhost"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	agents, err := agentdef.NewRegistry()
+	targets, err := target.NewRegistry()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +260,7 @@ func TestCustomProviderPricingSuffixes(t *testing.T) {
 			body += "  openrouter/vendor/chat:free: {input: 5, output: 0}\n"
 		}
 		writeProviderTestConfig(t, prices, body)
-		catalog, _, err := loadPricing(prices, nil, agents, nil, slog.New(slog.DiscardHandler), providers, "")
+		catalog, _, err := loadPricing(prices, nil, targets, slog.New(slog.DiscardHandler), providers)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -292,54 +289,29 @@ func TestCustomProviderPricingSuffixes(t *testing.T) {
 func TestServeRequiresExactPriceForCustomModelVariant(t *testing.T) {
 	args, dir := providerPricingFixture(t)
 	const ref = "openrouter/vendor/chat:free"
-	writeProviderTestConfig(t, filepath.Join(dir, "agents", "test.yaml"),
-		"name: test\nversion: '1'\nmodel: "+ref+"\ninstructions: test\n")
+	writeProviderTestConfig(t, filepath.Join(dir, "targets", "test.yaml"),
+		"business_line: bl\nid: test\nversion: '1'\ndecider:\n  url: https://decider.example\nallowed_models: ["+ref+"]\n")
 	writeProviderTestConfig(t, filepath.Join(dir, "pricing.yaml"), "models:\n  openrouter/vendor/chat: {input: 1, output: 2}\n")
 	assertProviderMissingPrice(t, serve(args), ref, false)
 }
 
-func TestServeRequiresPriceForCustomInjectionModel(t *testing.T) {
-	args, dir := providerPricingFixture(t)
-	const ref = "openrouter/vendor/judge"
-	args = append(args, "-injection-check", ref)
-	assertProviderMissingPrice(t, serve(args), ref, false)
-	writeProviderTestConfig(t, filepath.Join(dir, "pricing.yaml"), "models:\n  "+ref+": {input: 1, output: 2}\n")
-	assertProviderPricingPassed(t, serve(args))
-}
-
-func TestServeCustomProviderPricesWithQuotaAndAdditionalDeclarations(t *testing.T) {
+func TestServeCustomProviderPricesWithQuota(t *testing.T) {
 	const ref = "openrouter/vendor/chat"
-	for _, source := range []string{"business line quota", "oneshot", "loop.models"} {
-		t.Run(source, func(t *testing.T) {
-			args, dir := providerPricingFixture(t)
-			switch source {
-			case "business line quota":
-				t.Setenv("YANSHI_SESSION_KEY_SECRET", strings.Repeat("fixture-", 4))
-				declarations := filepath.Join(dir, "businesslines")
-				if err := os.Mkdir(declarations, 0o700); err != nil {
-					t.Fatal(err)
-				}
-				writeProviderTestConfig(t, filepath.Join(declarations, "bl.yaml"), "name: bl\nagents: {allow: ['*']}\nquota: {end_user_daily: 1}\n")
-				writeProviderTestConfig(t, filepath.Join(dir, "agents", "test.yaml"), "name: test\nversion: '1'\nmodel: "+ref+"\ninstructions: test\n")
-				args = append(args, "-auth=jwt", "-businesslines", declarations)
-			case "oneshot":
-				writeProviderTestConfig(t, filepath.Join(dir, "oneshots", "test.yaml"),
-					"name: test\nversion: '1'\nmodel: "+ref+"\ninstructions: test\ninput: {max_chars: 100}\nmax_output_tokens: 20\nconcurrency: 1\n")
-			case "loop.models":
-				t.Setenv("YANSHI_TEST_LOOP_STEP_KEY", strings.Repeat("fixture-", 4))
-				writeProviderTestConfig(t, filepath.Join(dir, "agents", "test.yaml"),
-					"name: test\nversion: '1'\ninstructions: test\ncontext: {scope: run}\nloop: {server: plan, models: ["+ref+"]}\n")
-				writeProviderTestConfig(t, filepath.Join(dir, "loops", "plan.yaml"),
-					"name: plan\nbusiness_line: bl\nurl: http://localhost\ntoken_keys:\n  - kid: test\n    secret: '${YANSHI_TEST_LOOP_STEP_KEY}'\n")
-			}
-			const loopPrices = "loops:\n  bl/plan: {per_step: 1}\n"
-			pricePath := filepath.Join(dir, "pricing.yaml")
-			writeProviderTestConfig(t, pricePath, loopPrices)
-			assertProviderMissingPrice(t, serve(args), ref, source == "business line quota")
-			writeProviderTestConfig(t, pricePath, loopPrices+"models:\n  "+ref+": {input: 1, output: 2}\n")
-			assertProviderPricingPassed(t, serve(args))
-		})
+	args, dir := providerPricingFixture(t)
+	t.Setenv("YANSHI_SESSION_KEY_SECRET", strings.Repeat("fixture-", 4))
+	declarations := filepath.Join(dir, "businesslines")
+	if err := os.Mkdir(declarations, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	writeProviderTestConfig(t, filepath.Join(declarations, "bl.yaml"), "name: bl\nagents: {allow: ['*']}\nquota: {end_user_daily: 1}\n")
+	writeProviderTestConfig(t, filepath.Join(dir, "targets", "test.yaml"),
+		"business_line: bl\nid: test\nversion: '1'\ndecider:\n  url: https://decider.example\nallowed_models: ["+ref+"]\n")
+	args = append(args, "-auth=jwt", "-businesslines", declarations)
+	pricePath := filepath.Join(dir, "pricing.yaml")
+	writeProviderTestConfig(t, pricePath, "models: {}\n")
+	assertProviderMissingPrice(t, serve(args), ref, true)
+	writeProviderTestConfig(t, pricePath, "models:\n  "+ref+": {input: 1, output: 2}\n")
+	assertProviderPricingPassed(t, serve(args))
 }
 
 func providerPricingFixture(t *testing.T) ([]string, string) {
@@ -348,7 +320,7 @@ func providerPricingFixture(t *testing.T) ([]string, string) {
 	providers := customProvidersFile(t, "http://localhost", "http://localhost")
 	args := []string{"-providers", providers, "-pricing", filepath.Join(dir, "pricing.yaml"),
 		"-roles=gateway", "-auth=none", "-storage=memory", "-moderation=stop-after-pricing"}
-	for _, name := range []string{"agents", "oneshots", "mcp", "loops"} {
+	for _, name := range []string{"targets", "mcp"} {
 		path := filepath.Join(dir, name)
 		if err := os.Mkdir(path, 0o700); err != nil {
 			t.Fatal(err)

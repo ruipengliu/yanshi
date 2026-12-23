@@ -26,7 +26,7 @@ status: accepted
 - **并行与交接**（2026-12-13 整理）。同一轮相邻的委托可在扇出上限内并行。跨 Session 交接工件要按授权复制，不共享原引用。按 [ADR-0055](0055-bounded-parallel-delegation-and-artifact-handoff.md) 保留权限交集、幂等派生、取消与删除传播，分别处理结果持久化、队列唤醒和模型续行。
 
 - 删除父 Session 级联删除子 Session；关闭父 Session 只经中断结束进行中的子 Run，子 Session 本身保留。
-- 子 Session 的任务由父 Run 的模型写成，Memory 写入闸门把子 Session 一律视为受外部内容影响，任务不算用户原话。委托 Run 记在子 Session 投影的固定位置（`State.Delegated`），不依赖近期输入列表。撤回委托是尽力而为的，子 Worker 每次调用模型之前确认父调用仍在等待，作为兜底。
+- 子 Session 的任务由父 Run 的模型写成，Memory 写入闸门把子 Session 一律视为受外部内容影响，任务不算用户原话。委托 Run 记在子 Session 投影的固定位置（子 Session 投影中的委托元数据（v2 统一为 Execution 委托字段）），不依赖近期输入列表。撤回委托是尽力而为的，子 Worker 每次调用模型之前确认父调用仍在等待，作为兜底。
 
 ## 重审条件
 

@@ -13,10 +13,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"yanshi/internal/auth"
-	"yanshi/internal/clock"
-	"yanshi/internal/commandconfig"
-	"yanshi/internal/model"
+	"github.com/ruipengliu/yanshi/internal/extensions/cli"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 func TestBenchDevTokenRenewal(t *testing.T) {
@@ -37,7 +37,7 @@ func TestBenchDevTokenRenewal(t *testing.T) {
 		u.useSigningKey(key)
 		for _, delay := range []time.Duration{0, time.Hour} {
 			time.Sleep(delay)
-			req := httptest.NewRequest(http.MethodPost, "/v1/sessions", nil)
+			req := httptest.NewRequest(http.MethodPost, "/v2/sessions", nil)
 			if err := u.authorize(req); err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +65,7 @@ func TestBenchStreamReconnect(t *testing.T) {
 					fmt.Fprint(w, "id: 42\nevent: event\ndata: {}\n\n", tc.tail)
 					return
 				}
-				if r.URL.Path != tc.node+"/v1/sessions/s/stream" || r.Header.Get("Last-Event-ID") != "42" || auth.BearerToken(r) != "next" {
+				if r.URL.Path != tc.node+"/v2/sessions/s/stream" || r.Header.Get("Last-Event-ID") != "42" || auth.BearerToken(r) != "next" {
 					t.Error("续接节点、游标或令牌错误")
 				}
 				cancel()
@@ -90,10 +90,10 @@ func TestBenchStreamReconnect(t *testing.T) {
 func TestBenchFirstBodyDelta(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, delta := range []string{
-			`{"run_id":"r","reasoning":"思考"}`,
-			`{"run_id":"r","text":""}`,
-			`{"run_id":"r","end":true}`,
-			`{"run_id":"r","text":"正文"}`,
+			`{"exec_id":"r","reasoning":"思考"}`,
+			`{"exec_id":"r","text":""}`,
+			`{"exec_id":"r","end":true}`,
+			`{"exec_id":"r","text":"正文"}`,
 		} {
 			fmt.Fprintf(w, "event: delta\ndata: %s\n\n", delta)
 		}
@@ -106,7 +106,7 @@ func TestBenchFirstBodyDelta(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("body signals: %d", len(out))
 	}
-	if got := <-out; got.runID != "r" || !got.delta {
+	if got := <-out; got.execID != "r" || !got.delta {
 		t.Fatalf("signal: %+v", got)
 	}
 }
@@ -118,16 +118,9 @@ func TestBenchFailureAccounting(t *testing.T) {
 	for _, status := range []string{"completed", "failed", "timeout", "429", "503"} {
 		r.record(benchRun{submitted: start, status: status, ttft: 50 * time.Millisecond, latency: time.Second})
 	}
-	r.recordShot(start.Add(-time.Second), "completed")
-	r.recordShot(start, "completed")
-	r.recordShot(start, "429")
-	r.recordShot(start, "failed")
 	res := r.result(5, 1)
 	if res.SuccessRate != 0.2 || res.TTFTSamples != 1 || res.TTFTMs["p95"] != 50 || res.LatencyMs["p99"] != 1000 {
 		t.Fatalf("question result: %+v", res)
-	}
-	if res.Oneshots.Requests != 3 || res.Oneshots.Rejected429Ratio != 1.0/3 || res.Oneshots.SuccessPerSecond != 1 {
-		t.Fatalf("oneshots: %+v", res.Oneshots)
 	}
 }
 
@@ -170,14 +163,14 @@ func TestBenchSubmissionUsesRunTimeout(t *testing.T) {
 	}
 }
 
-func TestBenchWaitIgnoresOtherRunAndKeepsFirstText(t *testing.T) {
+func TestBenchWaitIgnoresOtherExecAndKeepsFirstText(t *testing.T) {
 	start := time.Now()
 	r := &benchRecorder{start: start, duration: time.Minute}
 	ch := make(chan benchSignal, 4)
-	ch <- benchSignal{runID: "old", delta: true, at: start}
-	ch <- benchSignal{runID: "r", delta: true, at: start.Add(50 * time.Millisecond)}
-	ch <- benchSignal{runID: "r", delta: true, at: start.Add(100 * time.Millisecond)}
-	ch <- benchSignal{runID: "r", status: "completed", at: start.Add(time.Second)}
+	ch <- benchSignal{execID: "old", delta: true, at: start}
+	ch <- benchSignal{execID: "r", delta: true, at: start.Add(50 * time.Millisecond)}
+	ch <- benchSignal{execID: "r", delta: true, at: start.Add(100 * time.Millisecond)}
+	ch <- benchSignal{execID: "r", status: "completed", at: start.Add(time.Second)}
 	r.wait(context.Background(), "r", start, benchRun{submitted: start}, ch)
 	if got := r.result(1, 1); got.TTFTMs["p99"] != 50 {
 		t.Fatalf("result: %+v", got)
@@ -196,7 +189,7 @@ func TestBenchConcurrentArrivalsDoNotWaitForCompletion(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		arrived <- struct{}{}
 		<-release
-		_ = json.NewEncoder(w).Encode(map[string]string{"run_id": "r"})
+		_ = json.NewEncoder(w).Encode(map[string]string{"exec_id": "r"})
 	}))
 	defer srv.Close()
 	var once sync.Once
@@ -219,13 +212,13 @@ func TestBenchConcurrentArrivalsDoNotWaitForCompletion(t *testing.T) {
 	}
 	once.Do(func() { close(release) })
 	for _, u := range users {
-		u.signals <- benchSignal{runID: "r", status: "completed", at: time.Now()}
+		u.signals <- benchSignal{execID: "r", status: "completed", at: time.Now()}
 	}
 	work.Wait()
 }
 
 func TestGatewayBenchUsesGuard(t *testing.T) {
-	gw := (commandconfig.Providers{}).Gateway(slog.New(slog.NewTextHandler(io.Discard, nil)), model.Limits{MaxConcurrency: 1}, nil, nil)
+	gw := (cli.Providers{}).Gateway(slog.New(slog.NewTextHandler(io.Discard, nil)), model.Limits{MaxConcurrency: 1}, nil, nil)
 	started := make(chan struct{})
 	release := make(chan struct{})
 	done := make(chan struct{})
@@ -245,7 +238,6 @@ func TestGatewayBenchUsesGuard(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("first bench call did not start")
 	}
-	// 第一条在回调里持有名额，第二条必须在 Guard 排队到超时，不能触达假模型。
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	delta := false

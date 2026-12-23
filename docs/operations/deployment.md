@@ -5,7 +5,7 @@
 ## 1. 原则
 
 - **进程边界沿扩缩容维度、权限与故障域划分；包边界沿领域划分。** 同一个镜像、同一套包，按角色裁剪后以不同的 Deployment 运行。不按领域拆服务（Session、Memory、用量……）。
-- **单进程形态长期保留**（ADR-0001、章程原则 9）：开发、模拟测试与小规模私有化部署都运行全部角色；生产形态只是把角色分到不同进程，执行语义不变，`internal/sim` 仍然覆盖它。
+- **单进程形态长期保留**（ADR-0001、章程原则 9）：开发、模拟测试与小规模私有化部署都运行全部角色；生产形态只是把角色分到不同进程，执行语义不变，`internal/testkit/sim` 仍然覆盖它。
 - **单元（cell）共用一套存储。** 入口按业务线路由，Session 只属于一个单元。自家业务线通过令牌、配额、审核、保留策略和定义白名单隔离。MCP Server 按业务线和名称寻址。互不信任的业务方须分开部署（ADR-0060、0073）。
 - **身份共享须显式声明。** 按 Session 和 EndUser 对 PostgreSQL 分片。EndUser 键不含业务线，便于同一用户的 Memory 和 Grant 同库访问（ADR-0028、0051）。跨业务线 Grant 只在声明了相同非空 `identity_domain` 的两条已登记业务线之间创建与生效，未声明时默认独占（[ADR-0064](../adr/0064-identity-domains-for-cross-line-grants.md)）。
   - **默认所有业务线在同一个单元。** 只有不与其他业务线共享基础设施或需要独立部署边界的业务线（例如私有化客户的独立部署）才单独成为一个单元；需要共享 Memory 的业务线既须同处一个单元，又须声明相同的非空身份域。
@@ -68,31 +68,29 @@ worker        worker-bg     sandbox-ctl        janitor
 - **可观测性。** 指标在 peer-addr 的 `/metrics`，只记录 ID（ADR-0015）。`yanshi_db_pool_*` 由一个进程级收集器汇总活动分片的 SQL 池，沿用单库的无标签指标，不含独立直连池；来源随存储关闭注销，详见 [容量压测](benchmarks.md)。各角色用 `serve -log-format json -trace` 向 stderr 输出 JSON 行。日志格式默认 `text`，追踪默认关闭。
   - 用同一日志采集器收集网关、Worker 和沙箱控制器的日志。以 `msg=span`、`run=<run_id>` 找到 Run 的日志和 `trace_id`，再按该 `trace_id` 查询跨角色记录。以 `session` 与同一时间段关联 `queue.claim`，以 `link_trace_id` 跳转委托的父或子 Run。
   - span 结束时记录 `name`、已知的 `trace_id`、`span_id`、可空的 `parent_span_id`、`start`（RFC3339Nano）、`duration_ms`、`outcome` 及该环节已有的 ID、计数与耗时。工具和跨角色环节包括 `tool.call`、`node.deliver`、`tool.result`、`sandbox.exec`、`sandbox.prepare`、`sandbox.run`、`loop.step`、`loop.model` 与 `live.stream`。见 [ADR-0065](../adr/0065-run-tracing-as-structured-span-logs.md)。
-- **配置分发。** AgentDef、Oneshot、发布配置、业务线公钥、价格表、MCP 登记以挂载卷（ConfigMap/Secret）分发，所有进程使用同一套配置。`-agents` 与 `-oneshots` 各接受逗号分隔的目录，默认分别为 `agents` 与 `oneshots`。多目录部署须挂载所列目录。同一类定义的同名版本必须集中在同一目录，跨目录重名时启动报错。每个目录的 `releases.yaml` 只列本目录的定义。进程每 10 秒合并发布配置，任一目录的配置读取或校验失败时保留整组上一版配置。
+- **配置分发。** Execution Target 定义（`-targets`，默认 `targets`）、业务线公钥、价格表、MCP 登记以挂载卷（ConfigMap/Secret）分发，所有进程使用同一套配置。`-targets` 接受逗号分隔的目录，多目录部署须挂载所列目录。
 - **建会话幂等密钥。** 网关（单进程模式即全部角色）从 Secret 注入 `YANSHI_SESSION_KEY_SECRET`（或 `-session-key-secret-file`，至少 32 字节），同一单元内的网关必须相同；`-auth jwt` 下网关缺少密钥即启动失败（SDK 每次创建都带键）；`-auth none` 时使用固定的开发密钥。不做例行轮换：轮换后跨越轮换的重试会再创建一个 Session（ADR-0059）。
-- **外联。** 按 ADR-0001 逐项登记启用的外部服务，包括模型、内容审核、语音、推送以及 MCP、A2A 和外部循环使用的端点。出网策略默认拒绝，按实际配置放行。各项外联应可关闭或替换。
+- **外联。** 按 ADR-0001 逐项登记启用的外部服务，包括模型、内容审核、语音、推送以及 MCP、A2A 和外部 Decider 使用的端点。出网策略默认拒绝，按实际配置放行。各项外联应可关闭或替换。
 
 ## 5. 角色隔离
 
 独立部署时，按[启动入口](../../cmd/yanshi/serve.go)核对角色与网络配置。
 
 - 分离 MCP 时将登记目录与凭据只挂到 adapter。用 `-adapter-addr` 指定内部监听地址，Worker 用 `-adapter-url` 或 `YANSHI_ADAPTER_URL` 连接。非回环监听须配置 `YANSHI_ADAPTER_TOKEN`。
-- 独立 L1 用 `-l1-addr` 监听，非回环地址须配置 `YANSHI_L1_TOKEN`。用 `-kernel-url` 或 `YANSHI_KERNEL_URL` 指向内核模型端点。v2 步令牌签发侧通过 `-kernel-step-keys` 加载各业务线的 PKCS#8 密钥。
-- 统一提交默认关闭。在标准循环分组中，按业务线设置 `-entry-a-unified-text 业务线=百分比` 可迁移无工具回复。`-entry-a-unified-read 业务线=百分比` 包含文本迁移，优先取桶，另纳入 `scope: run` 下全部显式列出、低风险且声明只读的本地工具。外部循环、混合写入、MCP 与设备保留原路。撤回参数只改变新会话，所有 Worker 须先部署支持固定版本的实现。工具检查点受 64 KiB 内联上限约束，单次模型回复须将工具请求与最终文本分开。
-- 入口 A 的新会话流量按 `-entry-a-rollout 业务线=百分比` 分配。与 AgentDef 版本灰度分别核对。切换前后按 [ADR-0072](../adr/0072-kernel-only-repository.md) 留存验证证据。
+- v2 步令牌与审批凭证签发侧通过 `-kernel-step-keys` 与 `-kernel-approval-keys` 加载各业务线的 PKCS#8 密钥，外部 Decider 与适配器通过 `/.well-known/yanshi-jwks.json` 拉取公钥验签（ADR-0063、0078、0080）。
 
 ## 6. 部署入口与验收
 
-Kubernetes 基础清单启用 `serve -production`。单进程生产部署也应显式开启。启动前按[参数检查](../../cmd/yanshi/serve_config.go)核对 JWT、独立迁移的 PostgreSQL、S3、真实 HTTP 审核和沙箱隔离。非回环 peer 还须配置同一单元共享的 `YANSHI_PEER_TOKEN`。独立 L1 和纯 A2A 适配器无需内核存储配置。调试、故障注入和压测专用开关仅用于开发环境。
+Kubernetes 基础清单启用 `serve -production`。单进程生产部署也应显式开启。启动前按[参数检查](../../cmd/yanshi/serve_config.go)核对 JWT、独立迁移的 PostgreSQL、S3、真实 HTTP 审核和沙箱隔离。非回环 peer 还须配置同一单元共享的 `YANSHI_PEER_TOKEN`。调试、控制台（`-console`）、故障注入（`-faults`）和压测专用开关仅用于开发环境，`-production` 下禁止开启。
 
 示例 overlay 的地址、密钥与业务线公钥需替换。基础清单的 S3 使用 HTTPS，审核地址由 `YANSHI_MODERATION_URL` 注入。配置检查无法证明外部服务可用。发布前应在预发布环境验证工件往返、审核允许与拒绝，并确认审核超时时请求被拒绝。
 
 | 改动 | 说明 | 验收 |
 |---|---|---|
-| 角色开关 | `serve -roles gateway,worker,sandbox,janitor` 是角色子集示例。省略参数默认全部；没有 gateway 的进程不监听 `-addr`，存活与就绪检查在 `-peer-addr` 上；没有 worker 时 Worker 数为 0；没有 sandbox 时沙箱工具照常登记、调用由其他进程的控制器执行。存储由装配包 `internal/app` 构造，核心对象图由 `app.NewCore` 构造：serve、模拟测试、评测与 e2e 测试共用同一张图，serve 只决定每个角色起多少个 Worker、控制器与 Janitor | 任一角色组合都能启动；全部角色等价于原来的 serve；已验证"只有 gateway"与"只有 worker、janitor"的两个进程共用 PostgreSQL 完成 Run |
+| 角色开关 | `serve -roles gateway,worker,sandbox,janitor` 是角色子集示例。省略参数默认全部；没有 gateway 的进程不监听 `-addr`，存活与就绪检查在 `-peer-addr` 上；没有 worker 时 Worker 数为 0；没有 sandbox 时沙箱工具照常登记、调用由其他进程的控制器执行。存储与内核由 `internal/kernel/wiring` 构造，网关面由 `internal/gateway` 装配：serve、模拟测试与 e2e 测试共用同一装配路径，serve 只决定每个角色起多少个 Worker、控制器与 Janitor | 任一角色组合都能启动；全部角色等价于原来的 serve；已验证"只有 gateway"与"只有 worker、janitor"的两个进程共用 PostgreSQL 完成 Execution |
 | 两个 DSN | `-pg-dsn` 可经 PgBouncer 事务池；`-pg-listen-dsn`（`YANSHI_PG_LISTEN_DSN`）直连，用于 `LISTEN` 与迁移锁（`pg.OpenDirect`，小连接池）；为空时共用 `-pg-dsn` | 经事务池的部署中通知正常送达；故障切换后 LISTEN 在约定 RTO 内恢复（心跳 10 秒、超时 10 秒后重建，见 [容量压测](benchmarks.md)） |
 | 就绪探针 | `/healthz` 报告进程存活；`/readyz` 按存储模式与进程角色检查数据库、通知连接及迁移，规则见 §8 | 滚动发布时流量发往就绪副本 |
-| 部署清单 | Kustomize：`deploy/k8s/base`（网关、Worker、沙箱控制器、Janitor、migrate Job、网关的 Service 与 PDB、网络策略、各角色共用的探针与配置挂载），`deploy/k8s/overlays/example`（以仓库中的开发配置生成 ConfigMap，密钥为占位值）；沙箱另有集群级的 `deploy/k8s/cluster`（RuntimeClass）与每单元的 `deploy/k8s/sandbox`（沙箱命名空间、deny-all、控制器的 Role），单独应用（单元 overlay 的 namespace 会覆盖其中的命名空间）；镜像 `deploy/Dockerfile`。交互池与后台池是两个 Deployment（`-worker-pool interactive` 与 `any`） | 清单可审查（`kubectl kustomize --load-restrictor LoadRestrictionsNone deploy/k8s/overlays/example`）；在目标环境验证无外网部署，独立 adapter 或 L1 需另配工作负载 |
+| 部署清单 | Kustomize：`deploy/k8s/base`（网关、Worker、沙箱控制器、Janitor、migrate Job、网关的 Service 与 PDB、网络策略、各角色共用的探针与配置挂载），`deploy/k8s/overlays/example`（以仓库中的开发配置生成 ConfigMap，密钥为占位值）；沙箱另有集群级的 `deploy/k8s/cluster`（RuntimeClass）与每单元的 `deploy/k8s/sandbox`（沙箱命名空间、deny-all、控制器的 Role），单独应用（单元 overlay 的 namespace 会覆盖其中的命名空间）；镜像 `deploy/Dockerfile`。交互池与后台池是两个 Deployment（`-worker-pool interactive` 与 `any`） | 清单可审查（`kubectl kustomize --load-restrictor LoadRestrictionsNone deploy/k8s/overlays/example`）；在目标环境验证无外网部署，独立 adapter 或外部 Decider 需另配工作负载 |
 
 ### 6.1 监控与告警验收
 
@@ -100,7 +98,7 @@ Kubernetes 基础清单启用 `serve -production`。单进程生产部署也应�
 2. 本机以 `serve -peer-addr 127.0.0.1:7070` 固定内部端口，用 [Prometheus 配置](../../deploy/observability/prometheus.yaml) 采集。生产把[告警规则](../../deploy/observability/rules.yaml)加入规则目录，每个副本单独抓取内部 `peer` 端口的 `/metrics`，设置 `job="yanshi"`、稳定的单元名 `cell` 和角色 `role`（对应 Pod 的 `app.kubernetes.io/component`）。不要经负载均衡抓取或向公网开放该端口。
 3. 在 Grafana 导入[运行时看板](../../deploy/observability/dashboard.json)，选择数据源及单元。对照编排系统核实所有角色的健康副本数，在预发布向已有会话提交一次输入，确认状态码和用时有样本。将 `critical` 接入值班渠道、`warning` 接入工单，演练停采和恢复并确认通知送达。
 
-输入受理可用性的建议起点是滚动 30 天 99.9%，按单元用 `POST /v1/sessions/{id}/inputs` 的 2xx 除以 2xx 与 5xx 之和。429 及其他 4xx 单列，503 计作失败。此口径不覆盖到达网关之前的失败或 Run 最终效果，须另配外部探测。无请求不出可用率，采集不足 30 天时仅展示已有样本；核算前检查留存与采集中断。阈值需按目标环境的流量和服务承诺校准。
+输入受理可用性的建议起点是滚动 30 天 99.9%，按单元用 `POST /v2/sessions/{id}/inputs` 的 2xx 除以 2xx 与 5xx 之和。429 及其他 4xx 单列，503 计作失败。此口径不覆盖到达网关之前的失败或最终执行效果，须另配外部探测。无请求不出可用率，采集不足 30 天时仅展示已有样本；核算前检查留存与采集中断。阈值需按目标环境的流量和服务承诺校准。
 
 | 信号 | 首先排查 |
 |---|---|
@@ -118,9 +116,9 @@ Janitor 的 Sweep 同时把 Horizon 内的远期停放移回工作队列（[定�
 
 ## 8. 数据库分片与定位
 
-[ADR-0051](../adr/0051-shard-slots-and-id-location.md) 固定 1024 槽：SHA-256 的前八字节按大端解释后 `% 1024`，再由部署静态表映射到稳定分片号；不能 `% 当前库数`。Session 数据读 Session ID 的自身槽位，ByEndUser 的 Session 索引读其第二个槽位；工件与调用随 Session，Memory、Grant、用量、Tier 等随 EndUser。槽位只决定查哪个库，授权仍核对真实归属。
+[ADR-0051](../adr/0051-shard-slots-and-id-location.md) 固定 1024 槽：SHA-256 的前八字节按大端解释后 `% 1024`，再由部署静态表映射到稳定分片号；不能 `% 当前库数`。Session 数据读 Session ID 的自身槽位，ByEndUser 的 Session 索引读其第二个槽位；工件与调用随 Session，DataGrant、用量、Tier 等随 EndUser。槽位只决定查哪个库，授权仍核对真实归属。
 
-`internal/app.Sharded` 在装配层把每库一整套 `Stores` 组合起来；每库由 `PostgresShard` 构造自己的 Log、三类 Queue、Waking、Snapshots、Outbox 与其他存储。在线方法以参数中的真实键经 `Locator` 选唯一分片，不逐库探测。PG 工件与索引的 `Select` 只断言目标就是本库，不再另选连接。内存分片沿用同一包装，serve、sim、eval、e2e 仍经 `app.Stores` / `app.NewCore` 装配。
+`internal/kernel/wiring.Sharded` 在装配层把每库一整套 `Stores` 组合起来；每库由 `PostgresShard` 构造自己的 Log、三类 Queue、Waking、Snapshots、Outbox 与其他存储。在线方法以参数中的真实键经 `Locator` 选唯一分片，不逐库探测。PG 工件与索引的 `Select` 只断言目标就是本库，不再另选连接。内存分片沿用同一包装，serve、sim 与 e2e 均经 `wiring.Stores` / `wiring.New` 装配。
 
 所有 ID 都带版本与槽位；无版本或损坏的 ID 报错，不回退任何库，也不兼容旧格式 ID（[ADR-0051](../adr/0051-shard-slots-and-id-location.md) §5）。任何单元都可以把槽位分到多个库，迁槽按 ADR-0051 §5.4 停写进行。
 
@@ -162,27 +160,25 @@ Janitor 的 Sweep 同时把 Horizon 内的远期停放移回工作队列（[定�
 | 组合角色 | 含 gateway 时采用 gateway 规则，否则采用 worker 规则 | 每个已启用角色至少能处理一片工作 |
 | migrate | 全部登记库完成迁移与身份核验才成功 | 发布不能把缺片报告为完成 |
 
-目标依赖仍逐项检查：Session 日志片、EndUser 索引/屏障片、用量片分别路由，碰到不可用依赖返回固定 503 与 `Retry-After: 1`，不返回 SQL/DSN。库 0 只限制删除请求等实际依赖其控制数据的操作；无关健康 Session 继续。每个短存储操作默认 1 秒；订阅 Wait 的生命周期仍由调用者取消。汇总最多 4 秒，健康 Run 触及业务线配额时只能使用有效完整缓存或成功的完整汇总。
+目标依赖仍逐项检查：Session 日志片、EndUser 索引/屏障片、用量片分别路由，碰到不可用依赖返回固定 503 与 `Retry-After: 1`，不返回 SQL/DSN。库 0 只限制删除请求等实际依赖其控制数据的操作；无关健康 Session 继续。每个短存储操作默认 1 秒；订阅 Wait 的生命周期仍由调用者取消。汇总最多 4 秒，健康执行触及业务线配额时只能使用有效完整缓存或成功的完整汇总。
 
 ### 队列、离线操作与验证边界
 
 三类队列公平轮转，各库一次 Claim 尝试默认最多一秒；空库或失败库之后继续尝试，全部为空才返回空队列。租约携带来源分片，Renew / Park / Release 回到原库并复核 Session 定位与来源一致。各库的入队通知合并给等待方，转发随进程上下文取消。Waking 在选定分片内原子写日志、队列与信封；`pg.WithTx` 遇到另一 pool 的路由或 `pg.Exec` 报错，不能静默跨库独立提交。
 
-Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，起点轮转。路径登记见 [`pg.Tables`](../../internal/pg/shards.go)，结果完整性的要求见 [ADR-0051](../adr/0051-shard-slots-and-id-location.md) §6：清理与保留候选允许健康片继续；List、Stats、Report、CountRequest、跨库 Inbox/Memory 清理必须全片成功。候选扫描保存每路径/每片的环扫位置，失败不推进，重启重扫；删除、队列提升和出站地板本身是持久进度。单批至多每片 limit，不丢弃已推进位置对应的行。多片 Janitor 累计错误后继续独立阶段与其他候选；某一删除步骤或注销屏障仍须所有依赖完成后才确认。
+Offline 统一经 `wiring.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，起点轮转。路径登记见 [`pg.Tables`](../../internal/platform/pg/shards.go)，结果完整性的要求见 [ADR-0051](../adr/0051-shard-slots-and-id-location.md) §6：清理与保留候选允许健康片继续；List、Stats、Report、CountRequest、跨库 Inbox 清理必须全片成功。候选扫描保存每路径/每片的环扫位置，失败不推进，重启重扫；删除、队列提升和出站地板本身是持久进度。单批至多每片 limit，不丢弃已推进位置对应的行。多片 Janitor 累计错误后继续独立阶段与其他候选；某一删除步骤或注销屏障仍须所有依赖完成后才确认。
 
 业务线 Spent 缓存完整部分和，键含 `Identity()` 的版本和摘要、统计窗口及业务线，值含全部分片、截至时间和到期时间。默认有效期 15 秒，从扫描开始计算，最多 1024 项；只有全片成功才发布。有效完整缓存可跨短暂失联使用，到期且缺片返回不可用，不补零。EndUser 直接读取其所属片。Report 不用配额缓存。静态映射重新装配会丢弃旧缓存。软配额的超出窗口包含缓存期内新增费用；它不是额度预留。
 
 未指定 EndUser 的列表仍以 `(last_input_at,session_id)` 稳定归并，外部游标是各片共同的安全边界；不完整时不返回列表。删除进度先从库 0 读请求并授权，再有界统计所有片，缺片返回 503，不返回 done。
 
-`GET /v1/outbox?shard=N` 读指定片，游标同时绑定分片和 epoch；跨片使用返回 403。`/v1/outbox/shards` 返回配置中全部分片及 `version`/`identity`，每项含状态、安全起点 H 和该片槽位列表，失联项保留且没有 H。每片独立订阅和周期复查。
-
-消费者使用 `/v1/outbox/shards` 枚举配置分片，并按分片独立读取、退避与恢复。见 [游标过期恢复](../guides/api.md)。
+`GET /v2/outbox/partitions` 发现分区与安全起点 H，再逐分区读取 `GET /v2/outbox/partitions/{handle}/events` 并按 `GET /v2/outbox/partitions/{handle}/recovery` 补读，优先使用 [Go Outbox SDK](../../sdk/go/outbox/)（见 [游标过期恢复](../guides/api.md)）。
 
 `TestShardedConsistency` 在内存与两个真实 database 上跑适用存储套件（已有夹具全部留库 0，跨片键另测）；`TestShardedRouting`、队列/故障/事务与启动配置测试覆盖两库边界。`pgtest.Database` 创建随机、可清理 database，测试角色需要 CREATEDB；既有 Docker PostgreSQL 测试角色满足该前提，schema 只用于每库内部的用例隔离。
 
 分片差分：模拟队列只读各库头部候选，按优先级、全局逻辑入队/归还顺序选择，并涵盖 Waking 内部入队。生产仍公平轮转。`CompareShards` 仅在分片差分种子启用：保留全部 Session 日志、状态指纹，出站列表按 Session/seq/信封 ID 规范化，忽略跨库不存在的全局插入顺序；它直接核对各库全部信封，不测试流游标。普通单库种子不启用该选项。差分包括单库内存/双库内存/双库 PG 三方比较，逐库删除不变量，以及 Session 分布、跨片父子与同用户跨片 Session 计数；短 Horizon 另外要求远期停放和提升覆盖。
 
-`make check` 和 `make sim` 的双库差分种子数分别见 [模拟测试默认值](../../internal/sim/shards_test.go)和 [Makefile](../../Makefile)。
+`make check` 和 `make sim` 的双库差分种子数分别见 [模拟测试默认值](../../internal/testkit/sim/shards_test.go)和 [Makefile](../../Makefile)。
 
 `TestShardOutageHealthySessionContinues` 覆盖分片不可用时的健康 Session；`make failover` 另外验证实际的 TCP 断连、同步备库提升及恢复。角色探针与冷启动由装配测试覆盖。
 
@@ -190,30 +186,13 @@ Offline 统一经 `app.fanout`：并发默认 4、每片 1 秒、每轮 4 秒，
 
 引入远期停放表 `work_dues` 时须停写切换。不能混跑不识别该表的旧版本与新写入者。回滚到这样的版本之前，须先停止流量与全部队列写入者，用新版本的一次性维护进程反复调用 `Queue.Promote`（before 设为覆盖全部 due_at 的远未来）把到期表移回 work_items，确认 `SELECT count(*) FROM work_dues` 为零后再启动旧版本；不能用 Enqueue 代替（会丢失 ord 与 parked_until、提前唤醒），不回退 schema。
 
-## 9. 单次调用部署参数
+## 9. v2 步令牌与审批密钥轮换
 
-单次调用在 gateway HTTP 处理路径中同步执行，经 Core 共享模型、内容安全、配额、计量与删除屏障；不新增进程角色。各进程的声明与发布配置应一致。
+v2 步令牌与审批凭证按用途和隔离域使用独立的 Ed25519 密钥环（`-kernel-step-keys`、`-kernel-approval-keys`）。轮换先发布验签公钥（通过 `/.well-known/yanshi-jwks.json` 与只读公钥挂载），再切换签发私钥，最后等旧凭证过期后撤下旧公钥。见 ADR-0014、0063、0078、0080。
 
-| serve 参数 | 默认 | 语义 |
-|---|---|---|
-| -oneshots | oneshots | 声明目录，多个目录以逗号分隔。未加载任何声明时单次调用返回 404，并跳过单次调用限额校验 |
-| -oneshot-concurrency | 8 | 本进程全部单次调用的并发上限，必须为正；model-concurrency 大于 0 时必须严格小于它 |
-| -oneshot-wait | 2s | 每一层并发名额独立的等待上限，0 为只尝试立即获取，负值拒绝 |
-| -oneshot-deadline | 60s | 从声明校验之前开始的总时限，含审核、排队与一次 Schema 修复；必须为正 |
-
-业务线 YAML 可写 `oneshots: {max_concurrency: 4}`；0 表示只受合计及声明上限限制。三层都是进程内上限，分角色或多副本部署必须按提供商账号容量静态分摊，扩缩容时联动配置。只部署 gateway 也会调用模型，因此应计入持有提供商的进程数。声明模型在配置了业务线配额或引用自定义提供商时必须有价格；发布选择每 10 秒热加载，声明、并发及业务线设置修改需重启。
-
-## 9a. v1 外部循环兼容与密钥轮换
-
-以下共享密钥说明只适用于已登记的旧端点。v2 步令牌与审批凭证按用途和隔离域使用独立的 Ed25519 密钥环。轮换先发布验签公钥，再切换签发，最后等旧凭证过期后撤下旧公钥。见 ADR-0014、0063、0078。
-
-外部循环经内核模型端点调用模型时，步令牌由 worker 签发、由 gateway 验证（`POST /v1/loop/chat/completions`，不经业务线令牌的中间件），不新增进程角色。
-
-- **两个角色读同一份登记。** worker 与 gateway 都须挂载同一个 `-loops` 目录（`loops/*.yaml`）并注入登记所引用的 URL、请求头与 `token_keys` 环境变量；只有一边有密钥时，令牌要么不签发、要么验不过（401）。密钥放在密钥存储中（K8s Secret），登记里只能写 `${VAR}`（明文的 `secret` 拒绝加载）；每把密钥至少 32 个随机字节的编码（如 `openssl rand -base64 32`）。
-- **轮换分两次发布。** 两个角色各读自己的登记、只在启动时读：先在所有进程加上新钥（排在后面），全部滚动完成后再发布一次把它置首；等旧令牌过期（一步的时限，默认 60 秒）后删旧钥。一次发布里"加新钥并置首"会让先升级的 worker 签发尚未升级的 gateway 不认识的令牌。
-- **并发。** `-loop-model-concurrency`（默认 8）是本进程经端点调用的合计并发上限，`-model-concurrency` 大于 0 时必须严格小于它；同一步（同一张令牌）至多 2 个并发调用；排队超过 2 秒返回 503 `busy`。与单次调用一样是进程内上限，多副本部署按提供商账号容量静态分摊（端点的调用与 Run 的交互调用同类准入，上限给内置循环留出名额）。
-- **网络。** 端点只给业务线登记的外部服务用：入口上只对业务线的网络开放 `/v1/loop/`，不经公网入口。
-- **告警。** 这个路由的 401 突增（密钥不一致或有人试探）与 503 `busy`（并发上限过低或被单个外部服务占满），见 `yanshi_http_requests_total` 的 `route` 与 `code` 标签。
+- **并发**：`-loop-model-concurrency`（默认 8）是本进程经 `/v2/model/*` 调用的合计并发上限，`-model-concurrency` 大于 0 时必须严格小于它；同一步（同一张令牌）至多 2 个并发调用；排队超过 2 秒返回 503 `busy`。多副本部署按提供商账号容量静态分摊。
+- **网络**：`/v2/model/*` 仅面向业务线外部 Decider 服务开放，不经公网入口暴露。
+- **告警**：关注该路由的 401 突增（密钥不一致或试探）与 503 `busy`（并发上限过低），见 `yanshi_http_requests_total` 的 `route` 与 `code` 标签。
 
 ## 10. 隔离同步主备切换与容量
 
@@ -345,12 +324,12 @@ retention:
       delete_after_close: 168h
 ```
 
-按 AgentDef 覆盖使短期保留的 Session（如旁听，[旁听](../../internal/agent/capture)）与长期保留的 Session 并存于同一业务线：Janitor 先按每个覆盖查询该 AgentDef 的 Session，再以业务线的值查询其余 AgentDef 的（`lifecycle.Retention.Rules`）。按保留期删除的原因是 `retention`，此时 Session 写入的 Memory 保留（ADR-0052，[Memory](../adr/0016-memory-recall-as-event-and-category-grants.md)）。
+按 AgentDef 覆盖使短期保留的 Session（如旁听，`internal/kernel/capture`）与长期保留的 Session 并存于同一业务线：Janitor 先按每个覆盖查询该 AgentDef 的 Session，再以业务线的值查询其余 AgentDef 的（`lifecycle.Retention.Rules`）。按保留期删除的原因是 `retention`，此时 Session 写入的 Memory 保留（ADR-0052，[Memory](../adr/0016-memory-recall-as-event-and-category-grants.md)）。
 
 由 Janitor 周期性地按 Session 索引扫描执行。平台不设默认值：保留多久是业务线的合规决策。
 
 ### 绝对删除期限（ADR-0052）
 
-`POST /v1/sessions` 可带 RFC3339 格式的 `delete_at`，只有服务令牌可以设置；用户令牌带此字段返回 403。非空期限必须晚于 `service.Service` 使用的时钟当前时间，否则返回 400。未设置时没有绝对期限。内核不推算业务日，擦除后重建时由业务线传回原来的期限。重建是一个新的 Session：带幂等键创建的，重建须换一个新键，原键随删除永久消耗（[建会话幂等](../adr/0059-idempotent-session-creation-by-derived-id.md)）。
+`POST /v2/sessions` 可带 RFC3339 格式的 `delete_at`，只有服务令牌可以设置；用户令牌带此字段返回 403。非空期限必须晚于 `service.Service` 使用的时钟当前时间，否则返回 400。未设置时没有绝对期限。内核不推算业务日，擦除后重建时由业务线传回原来的期限。重建是一个新的 Session：带幂等键创建的，重建须换一个新键，原键随删除永久消耗（[建会话幂等](../adr/0059-idempotent-session-creation-by-derived-id.md)）。
 
 期限同时记入 `SessionCreated.delete_at` 与 Session 索引，投影通过 `State.Created` 读取。委托派生的子 Session 从父日志继承期限，不延长原文副本的寿命。Janitor 在保留策略扫描中通过 `lifecycle.Index.DueBefore` 扫描期限早于当前时间的 Session；即使业务线没有配置 Retention，也会扫描。到期以 `retention` 删除，保留既有 Memory。与保留策略取较早者，期限不要求 Session 已关闭；实际清理由周期扫描与清理队列推进。

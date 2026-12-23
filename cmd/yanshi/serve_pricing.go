@@ -8,19 +8,17 @@ import (
 	"slices"
 	"time"
 
-	"yanshi/internal/agent/agentdef"
-	"yanshi/internal/agent/oneshot"
-	"yanshi/internal/auth"
-	"yanshi/internal/clock"
-	"yanshi/internal/commandconfig"
-	"yanshi/internal/extloop"
-	"yanshi/internal/usage"
+	"github.com/ruipengliu/yanshi/internal/extensions/cli"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/kernel/usage"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
-// loadPricing 加载价格表并汇总各业务线的配额（ADR-0019）。任一业务线配置了配额时，
-// 所有 AgentDef（含外部循环经内核端点可用的模型）与单次调用声明引用的模型、所有登记的外部循环都必须有价格。
+// loadPricing 加载价格表并汇总各业务线配额（ADR-0019）。
+// 任一业务线配置了配额时，所有已登记 Target 引用的模型与实时模型都必须定价；
 // 自定义提供商的模型即使没有业务线配额也须定价。
-func loadPricing(path string, lines []auth.BusinessLine, agents *agentdef.Registry, loops []extloop.Server, logger *slog.Logger, providers commandconfig.Providers, injectionModel string, registries ...*oneshot.Registry) (*usage.PriceList, map[string]usage.Limits, error) {
+func loadPricing(path string, lines []auth.BusinessLine, targets *target.MemRegistry, logger *slog.Logger, providers cli.Providers) (*usage.PriceList, map[string]usage.Limits, error) {
 	prices, err := usage.LoadPriceList(path)
 	if errors.Is(err, os.ErrNotExist) {
 		prices, err = nil, nil
@@ -43,28 +41,13 @@ func loadPricing(path string, lines []auth.BusinessLine, agents *agentdef.Regist
 			missing = append(missing, ref)
 		}
 	}
-	for _, d := range agents.All() {
-		models := []string{d.Model, d.Context.SummaryModel, d.Call.Model}
-		if d.Loop != nil {
-			models = append(models, d.Loop.Models...) // 经内核模型端点的调用（ADR-0063 第 4 条）
-		}
-		for _, m := range models {
+	for _, t := range targets.List("") {
+		for _, m := range t.AllowedModels {
 			checkPrice(m)
 		}
-	}
-	// 外部循环按步计价（ADR-0062 Consequences），键是登记的 "<业务线>/<名称>"。
-	for _, s := range loops {
-		if k := s.BusinessLine + "/" + s.Name; !prices.HasLoop(k) {
-			missing = append(missing, "loop "+k)
+		for _, m := range t.AllowedRealtimeModels {
+			checkPrice(m)
 		}
-	}
-	for _, registry := range registries {
-		for _, d := range registry.All() {
-			checkPrice(d.Model)
-		}
-	}
-	if providers.HasCustomModel(injectionModel) {
-		checkPrice(injectionModel)
 	}
 	if len(missing) > 0 {
 		if len(limits) > 0 {
@@ -88,7 +71,6 @@ func (b *storage) metering(prices *usage.PriceList, limits map[string]usage.Limi
 	if len(limits) == 0 {
 		return &usage.Meter{Store: b.Usage, Prices: prices, Deletions: b.Deletions, Logger: logger}, nil
 	}
-	// 配额检查读缓存的已用金额（5 秒）；计量经同一个缓存写入，本进程的花费立即计入（usage.SpentCache）。
 	spent := usage.NewSpentCache(b.Usage, 5*time.Second, clock.Real{})
 	return &usage.Meter{Store: spent, Prices: prices, Deletions: b.Deletions, Logger: logger}, &usage.Quotas{Store: spent, Limits: limits}
 }

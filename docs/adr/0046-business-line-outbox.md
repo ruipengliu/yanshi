@@ -10,7 +10,7 @@ status: accepted
 
 ## 决定
 
-- `/v1/outbox` 与 `/v1/outbox/shards` 保留既有 HMAC 游标和默认过滤集。完整类别与默认值见[过滤规则](../../internal/outbox/stream.go)。需消费交互、效果或输出状态时显式选择类别，不能假定默认订阅包含所有新增信封。
+- `/v1/outbox` 与 `/v1/outbox/shards` 保留既有 HMAC 游标和默认过滤集。完整类别与默认值见[过滤规则](../../internal/kernel/outbox/stream.go)。需消费交互、效果或输出状态时显式选择类别，不能假定默认订阅包含所有新增信封。
 - **只含 ID 与运行元数据**，不含正文或调用参数；内容按 Session 与事件序号读取。出站流不成为新的内容存储。
 - 普通追加和唤醒追加都须把信封与事件同事务提交。删除信封在 `pglifecycle.Deletions.Mark` 写删除记录的同一事务产生，表示逻辑删除；没有 EndUser 与 Event seq，使用稳定独立信封 ID。
 - 每行显式保存 xid8，读取在同一快照中只返回低于 xmin 的行，按 (xid8, id) 排序。空结果返回安全进度。v1 长轮询周期复查，不只依赖 NOTIFY；v2 单次读取返回一页。

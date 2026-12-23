@@ -8,11 +8,11 @@ status: accepted
 
 ## 决定
 
-1. **宽限期之后转入后台。** 路由到设备（Node 目录中的 Node；不含沙箱、用户本人与委托）的调用已派发、尚无结果，设备离线已超过宽限期时，Worker 不再等它：先以新的截止时间重新派发（Inbox 按 `call_id` 只延长截止时间），再写入一个带 `ToolResult.backgrounded` 的占位结果，告诉模型调用已排队、结果稍后单独送达、不要重试。Run 照常继续。调用记为 Session 级的后台调用（`session.State.Background`），Inbox 中的投递保留，设备上线后照常执行（SDK 按 `call_id` 去重）。
+1. **宽限期之后转入后台。** 路由到设备（Node 目录中的 Node；不含沙箱、用户本人与委托）的调用已派发、尚无结果，设备离线已超过宽限期时，Worker 不再等它：先以新的截止时间重新派发（Inbox 按 `call_id` 只延长截止时间），再写入一个带后台标记的调用结果占位（v2 统一在效果三态账本跟踪），告诉模型调用已排队、结果稍后单独送达、不要重试。Run 照常继续。调用记为 Session 级的后台调用（原投影字段已按 ADR-0080 收敛至效果账本），Inbox 中的投递保留，设备上线后照常执行（SDK 按 `call_id` 去重）。
 2. **宽限期与后台时限。** 宽限期默认 20 秒，从派发与设备下线中较晚者起算，覆盖短暂断网与切到后台：期间 Run 照旧挂起，停放到宽限期结束；期间上线的设备照常在 Run 中返回结果，行为与原来相同。设备下线时，网关唤醒 Run 中有调用在等它的 Session，执行中途下线同样在宽限期后转入后台。Worker 来晚了（宽限期与调用的截止时间都已过去）时，只要宽限期在截止时间之前结束，也转入后台。后台时限默认 24 小时。二者可配置（`app.Options`、`serve -background-grace`、`-background-timeout`），宽限期为负数时不转后台。
 3. **迟到的结果是一条输入。** 设备结果到达时，网关在一次 `session.Store.Update` 的决策中看投影：调用仍在 Run 中等待，写入它的结果；已转入后台、尚未了结，写入一条输入，其中唯一的内容块是 `BackgroundResult`；否则作废。"Worker 转入后台"与"设备结果到达"的竞争由乐观并发解决。这条输入有活跃 Run 时并入它（插话；Run 正在等提问的回答时也不当作回答），否则开启新 Run，由模型向用户报告。新 Run 与用户输入开启的 Run 遵循相同的规则（撤回的版本同批切换、日志与队列同一事务、更新索引），但不做准入、不在入口检查配额（否则结果会丢），配额由 Worker 在调用模型之前检查。设备内容不做内容安全检查，与调用结果一致；注入判断覆盖它；Memory 写入闸门把它算作外部内容。
 4. **到期也是一条输入。** 队列按最早截止时间唤醒。到期先撤回投递，再记录 `reason = timeout` 的 `BackgroundResult`。这只表示平台等待结束。已派发却没有可靠执行证据时保留 `Outcome Unknown`，不能据超时推断未执行或盲目重发。
-5. **用户可以单独取消。** `POST /v1/sessions/{id}/background/{call}/cancel` 与 Connection 的 `CancelBackground` 都经 `service.Service.CancelBackground`：先撤回投递，再写入 `BackgroundCancelled`，不开启新 Run；模型之后在上下文中看到一条说明。已了结的返回 conflict。中断 Run 不影响后台调用：它们在 Run 中已有结果。关闭 Session 时撤回全部未了结的后台调用。
+5. **用户可以单独取消。** 取消接口与 Connection 的 `CancelBackground` 均经统一取消接口（原后台取消专用方法已按 ADR-0080 收敛）：先撤回投递，再写入 `BackgroundCancelled`，不开启新 Run；模型之后在上下文中看到一条说明。已了结的返回 conflict。中断 Run 不影响后台调用：它们在 Run 中已有结果。关闭 Session 时撤回全部未了结的后台调用。
 6. **每个后台调用至多了结一次。** 投影只接受针对未了结后台调用的了结（结果、到期、取消三者之一），客户端提交的输入中不能出现 `BackgroundResult`。
 7. **子 Session 中的设备调用保持前台等待。** 子 Run 结束后，迟到的设备结果无法回到原委托。父 Session 的委托调用本身可按 [ADR-0058](0058-background-delegation.md) 转后台。
 

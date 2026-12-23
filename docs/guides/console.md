@@ -1,12 +1,12 @@
 # 调试控制台与故障演练
 
-本机运行 `go run ./cmd/yanshi serve` 后访问 `http://localhost:8080/console`。多端场景使用脚本模型。仅在隔离的调试环境开启 `-faults`，故障接口不能暴露给生产流量。
+本机运行 `go run ./cmd/yanshi serve -console -auth none` 后访问 `http://localhost:8080/console`（仅在 `-console` 开启时装配控制台，ADR-0080）。仅在隔离的调试环境开启 `-faults`，控制台与故障接口均禁止在 `-production` 开启。
 
 ## 1. 目的
 
 章程 G1 的多端语义很难让人看见，也难以手工复现，只靠单元测试与 e2e 不够。这些语义包括：同一 Session 多台设备同时在线、跨端接续、设备即 Node、委托给其他 Agent、执行中的故障恢复。
 
-调试控制台（`serve` 的 `/console`）在一个页面里提供三个视图，共用一组模拟设备与当前 Session：
+调试控制台（`serve -console` 的 `/console`）在一个页面里提供三个视图，共用一组模拟设备与当前 Session：
 
 | 视图 | 做什么 |
 |---|---|
@@ -16,7 +16,7 @@
 
 控制台只使用公开的 Connection 协议与 HTTP API，不比其他客户端多任何权限。
 
-调试专用的接口只有故障注入与进程指标（`/v1/debug/*`，只在 `serve -faults` 时存在，ADR-0033）。
+调试专用的接口只有故障注入与进程指标（`/v2/debug/*`，只在 `serve -faults` 时存在，ADR-0033）。
 
 ## 2. 对话
 
@@ -27,16 +27,16 @@
 
 快捷键：Esc 中断进行中的 Run，⌘K / Ctrl+K 新建会话。
 
-对话视图用一台模拟设备作为会话客户端，默认是该 EndUser 的网页设备，没有时自动添加一台。也可以选手机、电脑等设备：经 Connection 的输入会注明来源设备（`UIContext.device`），模型据此在多台设备中选择（[判断](../../internal/decision)）。
+对话视图用一台模拟设备作为会话客户端，默认是该 EndUser 的网页设备，没有时自动添加一台。也可以选手机、电脑等设备：经 Connection 的输入会注明来源设备（`UIContext.device`），模型据此在多台设备中选择（[判断](../../internal/kernel/decision)）。
 
 | 输入 | 做法 |
 |---|---|
-| 文字 | `SubmitInput`；Run 进行中时并入它，等回答时作为回答。进行中的委托里恰好一个子 Agent 的提问在等回答、且本 Session 自己没有时，文字以 `answer` 发往子 Session，输入框显示"回答子 Agent：<问题>"；已被别的设备回答（conflict）时保留文字并提示，不改投本 Session（`SessionView.typedAnswerTarget`，[委托](../../internal/delegation)）。带附件或界面上下文时照旧提交。去向由 `routeInput` 决定，对话与验证场景共用 |
-| 图片、文件 | 选择、粘贴或拖入后，经 HTTP 上传为工件（`POST /v1/sessions/{id}/artifacts`），随下一条消息以 `media`（`artifact://`）提交。还有附件在上传时，发送等它们完成再决定去向。模型能看图（`doubao-seed-2-1-lite`） |
+| 文字 | `SubmitInput`；Run 进行中时并入它，等回答时作为回答。进行中的委托里恰好一个子 Agent 的提问在等回答、且本 Session 自己没有时，文字以 `answer` 发往子 Session，输入框显示"回答子 Agent：<问题>"；已被别的设备回答（conflict）时保留文字并提示，不改投本 Session（`SessionView.typedAnswerTarget`，[委托](../../internal/kernel/delegation)）。带附件或界面上下文时照旧提交。去向由 `routeInput` 决定，对话与验证场景共用 |
+| 图片、文件 | 选择、粘贴或拖入后，经 HTTP 上传为工件（`POST /v2/sessions/{id}/artifacts`），随下一条消息以 `media`（`artifact://`）提交。还有附件在上传时，发送等它们完成再决定去向。模型能看图（`doubao-seed-2-1-lite`） |
 | 拍照 | 文件选择加 `capture`：手机上直接打开相机 |
 | 按住说话 | 按住 🎤 录音，在浏览器中编码为 16 kHz 的 WAV，松开后经服务端识别成文字、作为文字输入发出；这一轮完成时把回复合成语音播放，🔊 停止，再次按住说话时打断（[按住说话](speech.md)）。模型只看到文字。需要 `VOLC_SPEECH_API_KEY` |
 | 界面上下文 | 可选：随下一条消息附上界面与可见内容（`UIContext`） |
-| 卡片动作 | 点卡片上的按钮或列表项（`CardAction`，[卡片](../../internal/agent/card)） |
+| 卡片动作 | 点卡片上的按钮或列表项（`CardAction`，业务侧卡片载荷） |
 | 通话 | 📞：经同一条 Connection 的 `CallStart` / `CallAudio`，上行 16 kHz、下行按到达顺序播放，说话时打断（[Call](speech.md)）。设备断开时通话在本地结束，停止采集与播放。需要 `VOLC_SPEECH_API_KEY`，且 AgentDef 配置了 `call`（`concierge`、`assistant`）；其余 Agent 被拒绝时提示可通话的 Agent |
 
 发送失败（被拒绝、超时、断线后结果未知）时：
@@ -152,16 +152,16 @@
 
 离线回放场景使用预设事件验证显示和交付行为。其余场景新建设备与 Session，逐项检查网关行为，结束时断开设备。Session 保留，可在控制台中查看事件。场景超时后停止等待和创建资源。
 
-在控制台选择场景，查看逐步检查结果。按问题定位用例时可直接搜索 [`SCENARIOS`](../../internal/webui/static/console/scenarios.js) 的名称、说明或断言。断线重试核对 `input_id` 与事件序号，审批与后台取消核对调用 ID，委托同时查看父子 Session。服务端故障注入场景需要 `-faults`。
+在控制台选择场景，查看逐步检查结果。按问题定位用例时可直接搜索 [`SCENARIOS`](../../internal/extensions/console/static/console/scenarios.js) 的名称、说明或断言。断线重试核对 `input_id` 与事件序号，审批与后台取消核对调用 ID，委托同时查看父子 Session。服务端故障注入场景需要 `-faults`。
 
-`make check` 通过 `TestConsoleScenarios` 运行[场景脚本](../../internal/webui/testdata/run-scenarios.mjs)。单独运行时需要 Node.js 和 `YANSHI_TEST_NODE`。新增多端语义时，在 `SCENARIOS` 中增加场景。
+`make check` 通过 `TestConsoleScenarios` 运行[场景脚本](../../internal/extensions/console/testdata/run-scenarios.mjs)。单独运行时需要 Node.js 和 `YANSHI_TEST_NODE`。新增多端语义时，在 `SCENARIOS` 中增加场景。
 
 EndUser 的选取：
 
 - `-auth none` 时，每次运行使用新的 EndUser（`qa-<随机>-a/b`），新登记的设备立即出现在工具中。
 - `-auth jwt` 时，使用控制台中前两个带令牌的 EndUser。此时新登记的设备至多 10 秒后才出现在 Agent 的工具中（`Catalog.NodeCacheTTL`），场景在脚本回复 "no such tool" 时稍后重试。
 
-## 6. 脚本化模型（`internal/model/script`）与演示 Agent
+## 6. 脚本化模型（脚本化模型（测试替身））与演示 Agent
 
 没有模型密钥时，演示与验证需要一个结果确定、能按指令发起工具调用的模型。`script/any`（Agent `console`）按最后一条用户输入中的命令行事，每行一条：
 
@@ -211,8 +211,8 @@ EndUser 的选取：
 - `-auth none`：设备在 Hello 中自报业务线与 EndUser；HTTP API 不校验身份。默认只允许监听回环地址。
 - `-auth jwt`：每个 EndUser 填写令牌（`yanshi token -key demo.key -user <用户>`），设备与 HTTP 请求都以令牌为准。令牌只保存在本机浏览器的 localStorage 中。也可以用链接带入：`/console#token.u1=<令牌>&token.u2=<令牌>`，片段不随请求发给服务端，读入后从地址栏清除。
 - 在同一网络的其他设备上使用，有两种方式：
-  - `serve -addr 0.0.0.0:<端口> -auth jwt`，再把带令牌的链接发到那台设备上；
-  - 调试阶段不想管令牌时用 `serve -addr 0.0.0.0:<端口> -auth none -insecure-remote`：同一网络中的任何人都能冒充任意用户、读写任意 Session，所以只在可信的局域网里用，启动时会打印警告，生产禁止。
+  - `serve -console -addr 0.0.0.0:<端口> -auth jwt`，再把带令牌的链接发到那台设备上；
+  - 调试阶段不想管令牌时用 `serve -console -addr 0.0.0.0:<端口> -auth none -insecure-remote`：同一网络中的任何人都能冒充任意用户、读写任意 Session，所以只在可信的局域网里用，启动时会打印警告，生产禁止。
 - 手机浏览器打开后，对话视图的"拍照"直接调用相机（文件选择）。按住说话与通话要用麦克风，浏览器只在 localhost 或 HTTPS 下允许，所以在局域网 IP 上用 http 打开时不可用。
 
 ## 9. 已知行为

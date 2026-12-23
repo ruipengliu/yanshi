@@ -1,7 +1,8 @@
 [project]
-name = "yanshi-loop"
-version = "0.1.0"
-description = "yanshi 外部循环的参考适配（ADR-0062 第 8 条、ADR-0063）：LangGraph 与 Pydantic AI"
+name = "yanshi-sdk"
+version = "0.2.0"
+description = "Async pure-L0 Python SDK and reference external-loop adapters for Yanshi v2"
+license = { text = "Apache-2.0" }
 requires-python = ">=3.12"
 dependencies = [
     "starlette",
@@ -14,9 +15,12 @@ dependencies = [
 [project.scripts]
 yanshi-loop = "yanshi_loop.__main__:main"
 
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/yanshi_loop"]
+packages = ["src/yanshi", "src/yanshi_loop"]

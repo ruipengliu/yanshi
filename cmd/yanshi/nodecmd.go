@@ -16,16 +16,16 @@ import (
 	"strings"
 	"syscall"
 
-	"yanshi/internal/commandconfig"
+	"github.com/ruipengliu/yanshi/internal/extensions/cli"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
 // nodeCmd 模拟电脑上的 HostApp：把 root 目录下的文件能力作为 Node 接入。
 func nodeCmd(args []string) error {
 	fs := flag.NewFlagSet("node", flag.ExitOnError)
-	server := fs.String("server", "ws://127.0.0.1:8080/v1/connect", "网关地址")
+	server := fs.String("server", "ws://127.0.0.1:8080/v2/connect", "网关地址")
 	root := fs.String("root", ".", "允许访问的目录")
 	label := fs.String("label", hostname(), "设备标签")
 	user := fs.String("user", "dev", "终端用户 ID")
@@ -33,7 +33,7 @@ func nodeCmd(args []string) error {
 	state := fs.String("state", filepath.Join(userConfigDir(), "yanshi", "node"), "节点状态目录（node_id 与调用账本）")
 	var mcpServers multiFlag
 	fs.Var(&mcpServers, "mcp", "把本机 stdio 型 MCP Server 桥接为设备能力，格式 name=command，可重复（docs/guides/configuration.md）")
-	tf := commandconfig.AddTokenFlags(fs)
+	tf := cli.AddTokenFlags(fs)
 	_ = fs.Parse(args)
 
 	token, businessLine, err := tf.Source(*bl, *user)
@@ -118,8 +118,8 @@ func loadNodeID(dir string) (string, error) {
 	return id, os.WriteFile(p, []byte(id), 0o600)
 }
 
-func textBlocks(s string) []*v1.ContentBlock {
-	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
+func textBlocks(s string) []*v2.ContentBlock {
+	return []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: s}}}}
 }
 
 // within 把相对路径解析到 root 内，拒绝越界访问。
@@ -143,9 +143,9 @@ func fileCapabilities(root string, arts *nodesdk.Artifacts) []nodesdk.Capability
 	}
 	return []nodesdk.Capability{
 		{
-			Spec: &v1.CapabilitySpec{Name: "list_files", Description: "列出电脑共享目录中某个目录的文件。",
-				InputSchemaJson: pathSchema, Idempotent: true, Risk: v1.Risk_RISK_LOW},
-			Handler: func(_ context.Context, args string) ([]*v1.ContentBlock, error) {
+			Spec: &v2.CapabilitySpec{Name: "list_files", Description: "列出电脑共享目录中某个目录的文件。",
+				InputSchemaJson: pathSchema, Idempotent: true, Risk: v2.Risk_RISK_LOW},
+			Handler: func(_ context.Context, args string) ([]*v2.ContentBlock, error) {
 				p, _, err := parse(args)
 				if err != nil {
 					return nil, err
@@ -166,9 +166,9 @@ func fileCapabilities(root string, arts *nodesdk.Artifacts) []nodesdk.Capability
 			},
 		},
 		{
-			Spec: &v1.CapabilitySpec{Name: "read_file", Description: "读取电脑共享目录中的文本文件（最多 64KB）。",
-				InputSchemaJson: pathSchema, Idempotent: true, Risk: v1.Risk_RISK_LOW},
-			Handler: func(_ context.Context, args string) ([]*v1.ContentBlock, error) {
+			Spec: &v2.CapabilitySpec{Name: "read_file", Description: "读取电脑共享目录中的文本文件（最多 64KB）。",
+				InputSchemaJson: pathSchema, Idempotent: true, Risk: v2.Risk_RISK_LOW},
+			Handler: func(_ context.Context, args string) ([]*v2.ContentBlock, error) {
 				p, _, err := parse(args)
 				if err != nil {
 					return nil, err
@@ -188,9 +188,9 @@ func fileCapabilities(root string, arts *nodesdk.Artifacts) []nodesdk.Capability
 			},
 		},
 		{
-			Spec: &v1.CapabilitySpec{Name: "upload_file", Description: "把电脑共享目录中的文件（任意类型，如录音、表格）上传为 artifact，供云端沙箱处理。",
-				InputSchemaJson: pathSchema, Idempotent: true, Risk: v1.Risk_RISK_LOW},
-			Handler: func(ctx context.Context, args string) ([]*v1.ContentBlock, error) {
+			Spec: &v2.CapabilitySpec{Name: "upload_file", Description: "把电脑共享目录中的文件（任意类型，如录音、表格）上传为 artifact，供云端沙箱处理。",
+				InputSchemaJson: pathSchema, Idempotent: true, Risk: v2.Risk_RISK_LOW},
+			Handler: func(ctx context.Context, args string) ([]*v2.ContentBlock, error) {
 				p, in, err := parse(args)
 				if err != nil {
 					return nil, err
@@ -204,14 +204,14 @@ func fileCapabilities(root string, arts *nodesdk.Artifacts) []nodesdk.Capability
 				if err != nil {
 					return nil, err
 				}
-				return []*v1.ContentBlock{b}, nil
+				return []*v2.ContentBlock{b}, nil
 			},
 		},
 		{
-			Spec: &v1.CapabilitySpec{Name: "save_artifact", Description: "把一个 artifact（如沙箱生成的图表、纪要）保存到电脑共享目录。需要用户审批。",
+			Spec: &v2.CapabilitySpec{Name: "save_artifact", Description: "把一个 artifact（如沙箱生成的图表、纪要）保存到电脑共享目录。需要用户审批。",
 				InputSchemaJson: `{"type":"object","properties":{"artifact":{"type":"string"},"path":{"type":"string"}},"required":["artifact","path"]}`,
-				Risk:            v1.Risk_RISK_HIGH},
-			Handler: func(ctx context.Context, args string) ([]*v1.ContentBlock, error) {
+				Risk:            v2.Risk_RISK_HIGH},
+			Handler: func(ctx context.Context, args string) ([]*v2.ContentBlock, error) {
 				p, in, err := parse(args)
 				if err != nil {
 					return nil, err
@@ -240,10 +240,10 @@ func fileCapabilities(root string, arts *nodesdk.Artifacts) []nodesdk.Capability
 			},
 		},
 		{
-			Spec: &v1.CapabilitySpec{Name: "write_file", Description: "在电脑共享目录中写入文本文件（覆盖）。需要用户审批。",
+			Spec: &v2.CapabilitySpec{Name: "write_file", Description: "在电脑共享目录中写入文本文件（覆盖）。需要用户审批。",
 				InputSchemaJson: `{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"}},"required":["path","content"]}`,
-				Risk:            v1.Risk_RISK_HIGH},
-			Handler: func(_ context.Context, args string) ([]*v1.ContentBlock, error) {
+				Risk:            v2.Risk_RISK_HIGH},
+			Handler: func(_ context.Context, args string) ([]*v2.ContentBlock, error) {
 				p, in, err := parse(args)
 				if err != nil {
 					return nil, err

@@ -9,7 +9,7 @@ status: accepted
 ## 分类与认领
 
 - 入队带 `workqueue.Class`。Worker 池可限定业务线与最低优先级。每个队列在可认领范围内先按优先级，再按入队顺序选取。跨片认领的公平性见 [ADR-0051](0051-shard-slots-and-id-location.md)。
-- 标准循环通过 `session.State.WorkClass` 汇总模型回合、压缩次数和输出 token。长任务阈值及三档顺序以 [`workqueue.Classify`](../../internal/workqueue/workqueue.go) 为准。短任务为 `Interactive`，长任务通常为 `Background`。
+- 标准循环通过 `session.State.WorkClass` 汇总模型回合、压缩次数和输出 token。长任务阈值及三档顺序以 [`workqueue.Classify`](../../internal/kernel/workqueue/workqueue.go) 为准。短任务为 `Interactive`，长任务通常为 `Background`。
 - 审批或回答后，长任务取得一次不可叠加的恢复名额，以 `Resumed` 优先于普通后台工作。下一个 `AttemptStarted` 消费该名额。租约归还时不能用过期的后台分类覆盖刚收到的恢复名额。交互专用 Worker 仍只认领 `Interactive`。
 - 沙箱队列沿用派发时的 Session 类别，Janitor 使用后台类别。业务线专用池可以隔离资源，无需每次认领都汇总各业务线的在租数量。
 

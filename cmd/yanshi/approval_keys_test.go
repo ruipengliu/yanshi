@@ -13,16 +13,16 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"yanshi/internal/app"
-	"yanshi/internal/auth"
-	"yanshi/internal/clock"
-	"yanshi/internal/effect"
-	"yanshi/internal/httpapi"
-	"yanshi/internal/ids"
-	"yanshi/internal/jcs"
-	"yanshi/internal/service"
-	"yanshi/internal/session"
+	"github.com/ruipengliu/yanshi/api/jcs"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
 
 type approvalPrincipal struct{}
@@ -71,20 +71,23 @@ func TestServeApprovalKeys(t *testing.T) {
 	gen := ids.Sequential("keys")
 	sid, err := gen.Session("user")
 	must(err)
-	stores := app.Memory(clk)
-	core := app.NewCore(stores, app.Options{Clock: clk, IDs: ids.Sequential, KernelKeys: old, ResolveEffect: func(context.Context, *session.State, *v1.EffectIntent) (service.EffectPolicy, error) {
-		return service.EffectPolicy{AdapterID: "adapter", RequiredParams: []string{"count"}, ReconcileUntil: clk.Now().Add(time.Hour), Capability: &v1.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "v1", CanonicalizerVersion: "jcs"}}, nil
+	stores := wiring.Memory(clk)
+	core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Security: wiring.SecurityOptions{KernelKeys: old}, ResolveEffect: func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+		return service.EffectPolicy{AdapterID: "adapter", RequiredParams: []string{"count"}, ReconcileUntil: clk.Now().Add(time.Hour), Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "v1", CanonicalizerVersion: "jcs"}}, nil
 	}})
-	must(core.Store.Commit(ctx, &session.State{SessionID: sid}, &v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user"}}}, &v1.Event{Payload: &v1.Event_RunRequested{RunRequested: &v1.RunRequested{RunId: "exec"}}}, &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}}))
+	must(core.Store.Commit(ctx, &session.State{SessionID: sid},
+		&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v2.TargetRef{TargetId: "t", Version: "1"}}}},
+		&v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec"}}},
+		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}}))
 	params := []byte(`{"count":42,"internal":"hidden"}`)
 	digest, err := jcs.ParamsSHA256(params)
 	must(err)
-	intent := &v1.EffectIntent{IntentId: "send", Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "v1", Recipient: "box", Resource: "item", ParamsJson: params, SafetyProjection: &v1.SafetyProjection{PayloadSha256: digest, Recipient: "box", Texts: []string{"hidden"}}}
-	result, err := core.Service.SubmitProposal(ctx, sid, &v1.Proposal{ProposalId: "p", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: 3, Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE}, Intents: []*v1.EffectIntent{intent}}, nil)
+	intent := &v2.EffectIntent{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "v1", Recipient: "box", Resource: "item", ParamsJson: params, SafetyProjection: &v2.SafetyProjection{PayloadSha256: digest, Recipient: "box", Texts: []string{"hidden"}}}
+	result, err := core.Service.SubmitProposal(ctx, sid, &v2.Proposal{ProposalId: "p", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: 3, Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE}, Intents: []*v2.EffectIntent{intent}}, nil)
 	must(err)
 	key := effect.Key{SessionID: sid, EffectID: result.EffectIdsByIntent["send"]}
 	api := (&httpapi.Server{Service: core.Service, Auth: approvalPrincipal{}}).Handler()
-	get := httptest.NewRequest("GET", "/v1/sessions/"+sid, nil)
+	get := httptest.NewRequest("GET", "/v2/sessions/"+sid, nil)
 	get.Header.Set("Authorization", "Bearer user")
 	view := httptest.NewRecorder()
 	api.ServeHTTP(view, get)
@@ -92,7 +95,7 @@ func TestServeApprovalKeys(t *testing.T) {
 		t.Fatalf("invalid approval view %d", view.Code)
 	}
 	decide := func() int {
-		r := httptest.NewRequest("POST", "/v1/sessions/"+sid+"/approvals/"+key.EffectID, strings.NewReader(`{"approve":true}`))
+		r := httptest.NewRequest("POST", "/v2/sessions/"+sid+"/approvals/"+key.EffectID, strings.NewReader(`{"approve":true}`))
 		r.Header.Set("Authorization", "Bearer user")
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()

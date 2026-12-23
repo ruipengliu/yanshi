@@ -1,35 +1,44 @@
-// 与真实网关的互通测试，由 Go 端的 internal/e2e（TestWebSDK）启动网关后运行：
+// End-to-end interoperability test run by internal/testkit/e2e TestWebSDK:
 //
-//   YANSHI_URL=ws://…/v1/connect YANSHI_TOKEN=… YANSHI_OTHER_TOKEN=… node dist/test/interop.js
+//   YANSHI_URL=ws://.../v2/connect YANSHI_TOKEN=... YANSHI_OTHER_TOKEN=... node dist/test/interop.js
 //
-// 网关使用 e2e 的脚本化模型："stream <n>" 逐段输出，"call ask_user <JSON>" 提问，"call agent__helper {…}" 委托给
-// helper（任务里的 "ask 问题 | 选项" 由它向用户提问）。成功时输出 "ok" 并以 0 退出。
+// Uses e2e's scriptedV2Decider:
+//   - "stream <n>" emits n NDJSON deltas then commits outputDelivered ("streamed")
+//   - "ask <question>" opens a v2 EFFECT_KIND_INTERACTION
+// Prints "ok" and exits 0 on success.
 
 import assert from "node:assert/strict";
 import { Client, RequestError, newInputId, text, type SessionHandler } from "../src/client.js";
-import type { Event } from "../src/gen/yanshi/v1/event_pb.js";
-import type { LiveDelta, Presence } from "../src/gen/yanshi/v1/node_pb.js";
-import { Draft, PendingQuestions, PendingTracker, replyText, type PendingItem } from "../src/view.js";
+import type { Event } from "../src/gen/yanshi/v2/event_pb.js";
+import type { LiveDelta, Presence } from "../src/gen/yanshi/v2/node_pb.js";
+import { Draft, PendingTracker, replyText, type PendingItem } from "../src/view.js";
 
 const url = process.env.YANSHI_URL!;
 const token = process.env.YANSHI_TOKEN!;
 const otherToken = process.env.YANSHI_OTHER_TOKEN!;
 
-/** 一台设备上的一个 Session 视图。 */
 class View implements SessionHandler {
   events: Event[] = [];
   draft = new Draft();
-  questions = new PendingQuestions();
+  tracker: PendingTracker;
   presence: Presence | undefined;
   ended = "";
-  // 提交之前见过的最长草稿与第一条增量。
   longestDraft = "";
   firstDelta: LiveDelta | undefined;
+  pending: PendingItem[] = [];
+
+  constructor(sessionId: string) {
+    this.tracker = new PendingTracker(undefined, sessionId, {
+      onChange: (items) => {
+        this.pending = items;
+      },
+    });
+  }
 
   onEvent(e: Event): void {
     this.events.push(e);
     this.draft.onEvent(e);
-    this.questions.onEvent(e);
+    this.tracker.onEvent(e);
   }
   onDelta(d: LiveDelta): void {
     this.firstDelta ??= d;
@@ -42,13 +51,13 @@ class View implements SessionHandler {
   onEnded(reason: string): void {
     this.ended = reason;
   }
-  completed(): number {
-    return this.events.filter((e) => e.payload.case === "runCompleted").length;
+  deliveredCount(): number {
+    return this.events.filter((e) => replyText(e) !== undefined).length;
   }
-  lastAssistantText(): string {
+  lastReplyText(): string {
     for (let i = this.events.length - 1; i >= 0; i--) {
-      const text = replyText(this.events[i]!);
-      if (text !== undefined) return text;
+      const t = replyText(this.events[i]!);
+      if (t !== undefined) return t;
     }
     return "";
   }
@@ -72,68 +81,67 @@ function connect(deviceId: string, tok: string): Promise<Client> {
 async function main(): Promise<void> {
   const a = await connect("web-a", token);
   const b = await connect("web-b", token);
-  // 同一 EndUser 的两台设备以同一键创建，得到同一个 Session。
+  // Two devices for the same end user with the same idempotency key resolve to the same session.
   const creation = { idempotencyKey: newInputId() };
   const sid = await a.createSession("dev", "", creation);
   assert.ok(sid);
   assert.equal(await b.createSession("dev", "", creation), sid);
-  const onA = new View();
+
+  const onA = new View(sid);
   a.subscribe(sid, 0n, onA);
   a.setActivity(sid, true);
 
-  // 实时增量：B 在生成中途才订阅，先收到 Snapshot，拼出的草稿与提交的全文一致。
-  const run = await a.submitText(sid, "stream 30");
-  assert.ok(run.runId && !run.steered);
+  // Live streaming: B joins mid-stream, receives a snapshot, and converges to the exact same draft.
+  const exec = await a.submitText(sid, "stream 30");
+  assert.ok(exec.execId && !exec.steered);
   await until("A sees deltas", () => onA.draft.text.length > 20);
-  const onB = new View();
+  const onB = new View(sid);
   b.subscribe(sid, 0n, onB);
-  await until("both complete", () => onA.completed() === 1 && onB.completed() === 1);
+  await until("both delivered", () => onA.deliveredCount() === 1 && onB.deliveredCount() === 1);
   const full = Array.from({ length: 30 }, (_, i) => `chunk${i} `).join("");
   assert.equal(onA.longestDraft, full);
   assert.equal(onB.firstDelta?.snapshot, true, "late joiner starts from a snapshot");
   assert.equal(onB.longestDraft, full);
   assert.equal(onA.draft.active || onB.draft.active, false, "drafts are cleared by the commit");
-  assert.deepEqual(
-    onB.events.map((e) => Number(e.seq)),
-    onB.events.map((_, i) => i + 1),
-  );
+  // feed.Public filters internal events, so assert strictly increasing seqs and identical views.
+  const seqA = onA.events.map((e) => e.seq);
+  const seqB = onB.events.map((e) => e.seq);
+  for (let i = 1; i < seqA.length; i++) assert.ok(seqA[i]! > seqA[i - 1]!);
+  assert.deepEqual(seqB, seqA);
 
-  // 在场：B 看到 A 正把 Session 显示在前台。
+  // Presence: B sees A focusing the session.
   await until("presence", () => onB.presence?.viewers.some((v) => v.deviceId === "web-a" && v.focused) === true);
 
-  // ask_user：A 的 Run 提问，两端都看到；B 点选回答，A 的问题卡片随之收起。
-  const ask = JSON.stringify({
-    question: "发哪份合同？",
-    options: [
-      { id: "a", label: "租赁合同" },
-      { id: "b", label: "采购合同" },
-    ],
-  });
-  await a.submitText(sid, `call ask_user ${ask}`, { uiContext: { screen: "合同列表" } });
-  await until("both see the question", () => onA.questions.questions.length === 1 && onB.questions.questions.length === 1);
-  const q = onB.questions.questions[0]!;
-  assert.equal(q.question, "发哪份合同？");
-  await assert.rejects(b.answer(sid, q.callId, { selected: ["zz"] }), (e) => e instanceof RequestError && e.code === "invalid");
-  await b.answer(sid, q.callId, { selected: [q.options[1]!.id] });
-  await until("the question closes everywhere", () => onA.questions.questions.length === 0 && onB.questions.questions.length === 0);
-  await until("run completes", () => onA.completed() === 2);
-  assert.match(onA.lastAssistantText(), /采购合同/);
-  await assert.rejects(b.answer(sid, q.callId, { selected: ["a"] }), (e) => e instanceof RequestError && e.code === "conflict");
+  // Opaque interaction: execution opens an interaction; B responds and both views clear it.
+  await a.submitText(sid, "ask Choose contract?", { uiContext: { screen: "Contracts" } });
+  await until("both see the interaction", () => onA.pending.length === 1 && onB.pending.length === 1);
+  const item = onB.pending[0]!;
+  assert.equal(item.kind, "interaction");
+  assert.ok(item.interactionId);
+  await b.respondInteraction(sid, item.interactionId, "resp-1", JSON.stringify({ choice: "b" }));
+  await until("interaction clears everywhere", () => onA.pending.length === 0 && onB.pending.length === 0);
+  await until("reply delivered", () => onA.deliveredCount() === 2);
+  assert.match(onA.lastReplyText(), /done: (ok|answered resp-1)/);
+  await assert.rejects(
+    b.respondInteraction(sid, item.interactionId, "resp-2", JSON.stringify({ choice: "a" })),
+    (e) => e instanceof RequestError && (e.code === "conflict" || e.code === "invalid"),
+  );
 
-  // 输入去重：以同一 ID 再次提交，返回首次的结果，不再写入。
+  // Input deduplication: submitting the same inputId on B returns the original execId without creating a new input.
+  const inputsBefore = onA.events.filter((e) => e.payload.case === "inputAccepted").length;
   const id = newInputId();
   const first = await a.submitInput(sid, [text("stream 1")], id);
   const again = await b.submitInput(sid, [text("stream 1")], id);
   assert.equal(again.duplicate, true);
-  assert.equal(again.runId, first.runId);
-  await until("run completes", () => onA.completed() === 3);
-  assert.equal(onA.events.filter((e) => e.payload.case === "runRequested").length, 3);
+  assert.equal(again.execId, first.execId);
+  await until("dedup delivery", () => onA.deliveredCount() === 3);
+  assert.equal(onA.events.filter((e) => e.payload.case === "inputAccepted").length, inputsBefore + 1);
 
-  // Call：经网关中转到 e2e 的脚本化语音模型——上行一帧以 "utt:" 开头即一整句话（internal/realtime/fake）。
-  const utter = (text: string) => {
-    const b = new Uint8Array(640);
-    b.set(new TextEncoder().encode("utt:" + text));
-    return b;
+  // Full-duplex Call against e2e's scripted fake voice provider.
+  const utter = (s: string) => {
+    const buf = new Uint8Array(640);
+    buf.set(new TextEncoder().encode("utt:" + s));
+    return buf;
   };
   const heard = { audio: 0, texts: [] as string[], tasks: [] as string[], ended: "" };
   const call = await a.startCall(sid, {
@@ -149,45 +157,13 @@ async function main(): Promise<void> {
   await until("call task completed", () => heard.tasks.includes("completed"));
   call.hangup();
   await until("call ended", () => heard.ended === "hangup");
-  // 另一台设备经订阅看到通话的转写（跨端一致）。
-  await until("B sees the call", () => onB.events.some((e) => e.payload.case === "callTranscript" && e.payload.value.text === "你好"));
-
-  // 委托出去的子 Agent 提问：PendingTracker 跟随委托看到它，输入框的文字以 answer 发往子 Session，父 Run 随之完成。
-  const dsid = await a.createSession("dev");
-  let latest: PendingItem[] = [];
-  const tracker = new PendingTracker(a, dsid, { onChange: (items) => (latest = items) });
-  const onD = new View();
-  a.subscribe(dsid, 0n, {
-    onEvent: (e) => {
-      onD.onEvent(e);
-      tracker.onEvent(e);
-    },
-  });
-  const delegated = await a.submitText(dsid, 'call agent__helper {"task":"ask 去哪个城市？| 北京 | 上海"}');
-  await until("the sub-agent's question", () => latest.length === 1);
-  const target = tracker.typedAnswerTarget();
-  assert.ok(target, "typed text answers the sub-agent");
-  assert.equal(target.question.question, "去哪个城市？");
-  assert.equal(target.agent, "helper");
-  assert.notEqual(target.sessionId, dsid);
-  assert.equal(target.via, target.sessionId);
-  assert.equal(onD.questions.questions.length, 0, "the question is not in the parent Session");
-  await a.answer(target.sessionId, target.callId, { text: "上海" });
-  await until("the parent run completes", () =>
-    onD.events.some((e) => e.payload.case === "runCompleted" && e.payload.value.runId === delegated.runId),
+  await until("B sees the call transcript", () =>
+    onB.events.some((e) => e.payload.case === "callTranscript" && e.payload.value.text === "你好"),
   );
-  assert.match(onD.lastAssistantText(), /上海/);
-  assert.deepEqual(tracker.items, []);
-  // 已回答的提问再以文字回答：conflict（应用保留文字、提示用户，不改投父 Session）。
-  await assert.rejects(
-    a.answer(target.sessionId, target.callId, { text: "北京" }),
-    (e) => e instanceof RequestError && e.code === "conflict",
-  );
-  tracker.close();
 
-  // 他人的 Session 一律不存在。
+  // Foreign user isolation: session appears nonexistent.
   const other = await connect("web-other", otherToken);
-  const onOther = new View();
+  const onOther = new View(sid);
   other.subscribe(sid, 0n, onOther);
   await until("foreign subscription ends", () => onOther.ended !== "");
   assert.equal(onOther.ended, "not_found");

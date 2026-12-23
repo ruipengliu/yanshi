@@ -1,4 +1,4 @@
-// 从原始文本校验，避免 JSON.parse 提前吞掉重复键或舍入参数。
+// Validate from raw text so JSON.parse does not silently drop duplicate keys or round numbers.
 export function canonicalizeJSON(raw: string): string {
   const surrogate = /\p{Surrogate}/u;
   if (surrogate.test(raw)) throw new SyntaxError("unpaired Unicode surrogate");
@@ -79,7 +79,7 @@ export function canonicalizeJSON(raw: string): string {
   return canonical;
 }
 
-// 对规范化的 UTF-8 计算 SHA-256，返回小写十六进制。
+// Compute lowercase hex SHA-256 over the RFC 8785 canonicalized UTF-8 payload.
 export async function paramsSHA256(raw: string): Promise<string> {
   const bytes = new TextEncoder().encode(canonicalizeJSON(raw));
   const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);

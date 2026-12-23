@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { create } from "@bufbuild/protobuf";
-import { CallOutputAudioSchema, CallResponseDoneSchema } from "../src/gen/yanshi/v1/node_pb.js";
+import { CallOutputAudioSchema, CallResponseDoneSchema } from "../src/gen/yanshi/v2/node_pb.js";
 import { Playback } from "../src/playback.js";
 
 function audio(seq: bigint, samples = 1) {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"yanshi/internal/commandconfig"
+	"github.com/ruipengliu/yanshi/internal/extensions/cli"
 )
 
 func TestConfigureModelLimits(t *testing.T) {
@@ -32,9 +32,9 @@ func TestConfigureModelLimits(t *testing.T) {
 		{name: "ignored when unlimited", min: 3, set: true, want: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			l := commandconfig.DefaultModelLimits
+			l := cli.DefaultModelLimits
 			l.MaxConcurrency, l.MinBackground = tc.max, tc.min
-			got, err := commandconfig.ConfigureModelLimits(l, tc.set)
+			got, err := cli.ConfigureModelLimits(l, tc.set)
 			if (err != nil) != tc.invalid || got.MinBackground != tc.want {
 				t.Fatalf("limits %+v, err %v", got, err)
 			}
@@ -47,7 +47,7 @@ func TestConfigureModelLimits(t *testing.T) {
 }
 
 func TestConfigureProviderModelLimits(t *testing.T) {
-	global := commandconfig.DefaultModelLimits
+	global := cli.DefaultModelLimits
 	global.MaxConcurrency, global.MinBackground, global.RPS = 16, 2, 10
 	fs := flag.NewFlagSet("model-limits", flag.ContinueOnError)
 	var specs multiFlag
@@ -60,7 +60,7 @@ func TestConfigureProviderModelLimits(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := (commandconfig.Providers{}).ModelLimits(global, false, specs)
+	got, err := (cli.Providers{}).ModelLimits(global, false, specs)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestConfigureProviderModelLimits(t *testing.T) {
 		t.Fatalf("provider limits %+v, want ark=%+v tokenhub=%+v local=%+v", got, ark, tokenhub, local)
 	}
 
-	got, err = (commandconfig.Providers{}).ModelLimits(global, true, []string{"ark:concurrency=17", "local:concurrency=1", "local:min-background=0"})
+	got, err = (cli.Providers{}).ModelLimits(global, true, []string{"ark:concurrency=17", "local:concurrency=1", "local:min-background=0"})
 	ark.MinBackground, ark.RPS = 2, 10
 	if err != nil || got["ark"] != ark || got["local"] != local {
 		t.Fatalf("explicit global minimum: limits %+v, err %v, want ark=%+v local=%+v", got, err, ark, local)
@@ -93,7 +93,7 @@ func TestServeRejectsInvalidProviderModelLimitsBeforeLoadingAgents(t *testing.T)
 		{"ark:concurrency=2,min-background=2", "model min background"},
 	} {
 		t.Run(tc.spec, func(t *testing.T) {
-			args := []string{"-model-limit=" + tc.spec, "-agents=" + invalidModelAgentsDir(t)}
+			args := []string{"-model-limit=" + tc.spec, "-targets=" + invalidModelTargetsDir(t)}
 			if err := serve(args); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("serve(%v): %v, want %q", args, err, tc.want)
 			}
@@ -101,14 +101,13 @@ func TestServeRejectsInvalidProviderModelLimitsBeforeLoadingAgents(t *testing.T)
 	}
 }
 
-func TestServeRejectsInvalidModelMinimumBeforeLoadingAgents(t *testing.T) {
-	// 参数错误须在读取配置或启动外部依赖之前返回。
+func TestServeRejectsInvalidModelMinimumBeforeLoadingTargets(t *testing.T) {
 	for _, args := range [][]string{
 		{"-model-concurrency=1"},
 		{"-model-concurrency=8", "-model-min-background=8"},
 		{"-model-min-background=-1"},
 	} {
-		args = append(args, "-agents="+invalidModelAgentsDir(t))
+		args = append(args, "-targets="+invalidModelTargetsDir(t))
 		if err := serve(args); err == nil || !strings.HasPrefix(err.Error(), "model min background") {
 			t.Fatalf("serve(%v): %v", args, err)
 		}
@@ -116,17 +115,16 @@ func TestServeRejectsInvalidModelMinimumBeforeLoadingAgents(t *testing.T) {
 }
 
 func TestServeAcceptsExplicitZeroModelMinimum(t *testing.T) {
-	err := serve([]string{"-model-concurrency=1", "-model-min-background=0", "-agents=" + invalidModelAgentsDir(t)})
-	if err == nil || !strings.HasPrefix(err.Error(), "load agents:") {
-		t.Fatalf("expected model validation to pass before loading agents: %v", err)
+	err := serve([]string{"-model-concurrency=1", "-model-min-background=0", "-targets=" + invalidModelTargetsDir(t)})
+	if err == nil || !strings.HasPrefix(err.Error(), "load targets") {
+		t.Fatalf("expected model validation to pass before loading targets: %v", err)
 	}
 }
 
-func invalidModelAgentsDir(t *testing.T) string {
+func invalidModelTargetsDir(t *testing.T) string {
 	t.Helper()
-	// 不存在目录会被 LoadDir 视为空目录；用坏 YAML 确保不会启动外部依赖。
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte("["), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "target.yaml"), []byte("["), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return dir

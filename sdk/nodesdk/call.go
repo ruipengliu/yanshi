@@ -9,26 +9,26 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 // CallHandler 的回调在接收 goroutine 中串行调用。播放器应尽快把控制信号交给消费和排程音频的线程。
 type CallHandler struct {
-	OnEvent func(*Call, *v1.CallEvent)
+	OnEvent func(*Call, *v2.CallEvent)
 	// OnCancelled 也在本地 Interrupt 的调用线程上触发，播放器须串行处理排程与取消。
-	OnCancelled func(*Call, *v1.StreamCancelled)
+	OnCancelled func(*Call, *v2.StreamCancelled)
 	// RenderedSampleAck 只有播放器能够上报真实消费水位时才开启。
 	RenderedSampleAck bool
 }
 
-type callSend func(context.Context, *v1.NodeMessage) error
+type callSend func(context.Context, *v2.NodeMessage) error
 
 // Call 是一条连接上的语音通话。上行 PCM 为 16 位小端、单声道，采样率见 CallReady。
 type Call struct {
 	id      string
 	handler CallHandler
 	send    callSend
-	offer   *v1.StreamFeatures
+	offer   *v2.StreamFeatures
 	ready   chan error
 
 	// outMu 保持 ACK 快照与写入的顺序，挂断和打断写入也在同一把锁下。
@@ -36,7 +36,7 @@ type Call struct {
 	mu               sync.Mutex
 	interrupts       int
 	pendingHangup    context.Context
-	features         *v1.StreamFeatures
+	features         *v2.StreamFeatures
 	streamID         string
 	generation       uint64
 	cancelledThrough uint64
@@ -45,15 +45,15 @@ type Call struct {
 	ended            bool
 }
 
-func streamOffer(rendered bool) *v1.StreamFeatures {
-	return &v1.StreamFeatures{Version: 1, ReceivedAck: true, RenderedSampleAck: rendered}
+func streamOffer(rendered bool) *v2.StreamFeatures {
+	return &v2.StreamFeatures{Version: 1, ReceivedAck: true, RenderedSampleAck: rendered}
 }
 
-func intersectStreamFeatures(offer, accepted *v1.StreamFeatures) *v1.StreamFeatures {
+func intersectStreamFeatures(offer, accepted *v2.StreamFeatures) *v2.StreamFeatures {
 	if offer.GetVersion() == 0 || accepted.GetVersion() == 0 {
 		return nil
 	}
-	return &v1.StreamFeatures{
+	return &v2.StreamFeatures{
 		Version: min(offer.GetVersion(), accepted.GetVersion()), ReceivedAck: offer.GetReceivedAck() && accepted.GetReceivedAck(),
 		RenderedSampleAck: offer.GetRenderedSampleAck() && accepted.GetRenderedSampleAck(),
 	}
@@ -81,8 +81,8 @@ func (c *Client) StartCall(ctx context.Context, sessionID string, handler CallHa
 		}
 		s.calls[call.id] = call
 		s.mu.Unlock()
-		start := &v1.CallStart{CallId: call.id, SessionId: sessionID, PlayerFeatures: call.offer}
-		if err := call.send(ctx, &v1.NodeMessage{Msg: &v1.NodeMessage_CallStart{CallStart: start}}); err != nil {
+		start := &v2.CallStart{CallId: call.id, SessionId: sessionID, PlayerFeatures: call.offer}
+		if err := call.send(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_CallStart{CallStart: start}}); err != nil {
 			s.removeCall(call.id)
 			return nil, err
 		}
@@ -109,13 +109,13 @@ func (c *Call) StreamID() string {
 }
 
 func (c *Call) SendAudio(ctx context.Context, pcm []byte) error {
-	return c.write(ctx, &v1.NodeMessage{Msg: &v1.NodeMessage_CallAudio{CallAudio: &v1.CallAudio{CallId: c.id, Pcm: pcm}}})
+	return c.write(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_CallAudio{CallAudio: &v2.CallAudio{CallId: c.id, Pcm: pcm}}})
 }
 
 func (c *Call) Mute(ctx context.Context, muted bool) error {
-	action := v1.CallAction_CALL_ACTION_UNMUTE
+	action := v2.CallAction_CALL_ACTION_UNMUTE
 	if muted {
-		action = v1.CallAction_CALL_ACTION_MUTE
+		action = v2.CallAction_CALL_ACTION_MUTE
 	}
 	return c.control(ctx, action, nil)
 }
@@ -130,9 +130,9 @@ func (c *Call) Interrupt(ctx context.Context) error {
 	if c.features == nil {
 		c.mu.Unlock()
 		defer c.outMu.Unlock()
-		return c.control(ctx, v1.CallAction_CALL_ACTION_INTERRUPT, nil)
+		return c.control(ctx, v2.CallAction_CALL_ACTION_INTERRUPT, nil)
 	}
-	cancel := &v1.StreamCancelled{
+	cancel := &v2.StreamCancelled{
 		StreamId: c.streamID, Generation: c.generation, CancelId: NewInputID(), Reason: "interrupt",
 	}
 	if !c.beginCancel(cancel) {
@@ -151,7 +151,7 @@ func (c *Call) Interrupt(ctx context.Context) error {
 	}
 	c.outMu.Lock()
 	defer c.outMu.Unlock()
-	err := c.control(ctx, v1.CallAction_CALL_ACTION_INTERRUPT, cancel)
+	err := c.control(ctx, v2.CallAction_CALL_ACTION_INTERRUPT, cancel)
 
 	c.mu.Lock()
 	p.controlPending = false
@@ -199,16 +199,16 @@ func (c *Call) hangup(ctx context.Context) error {
 		return err
 	}
 	err := c.flushAcks(ctx, nil)
-	return errors.Join(err, c.control(ctx, v1.CallAction_CALL_ACTION_HANGUP, nil))
+	return errors.Join(err, c.control(ctx, v2.CallAction_CALL_ACTION_HANGUP, nil))
 }
 
-func (c *Call) control(ctx context.Context, action v1.CallAction, cancel *v1.StreamCancelled) error {
-	return c.write(ctx, &v1.NodeMessage{Msg: &v1.NodeMessage_CallControl{CallControl: &v1.CallControl{
+func (c *Call) control(ctx context.Context, action v2.CallAction, cancel *v2.StreamCancelled) error {
+	return c.write(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_CallControl{CallControl: &v2.CallControl{
 		CallId: c.id, Action: action, Generation: cancel.GetGeneration(), CancelId: cancel.GetCancelId(), StreamId: cancel.GetStreamId(),
 	}}})
 }
 
-func (c *Call) write(ctx context.Context, msg *v1.NodeMessage) error {
+func (c *Call) write(ctx context.Context, msg *v2.NodeMessage) error {
 	c.mu.Lock()
 	ended := c.ended
 	c.mu.Unlock()
@@ -218,15 +218,15 @@ func (c *Call) write(ctx context.Context, msg *v1.NodeMessage) error {
 	return c.send(ctx, msg)
 }
 
-func (c *Call) emit(e *v1.CallEvent) {
+func (c *Call) emit(e *v2.CallEvent) {
 	if c.handler.OnEvent != nil {
 		c.handler.OnEvent(c, e)
 	}
 }
 
-func (c *Call) event(e *v1.CallEvent) {
+func (c *Call) event(e *v2.CallEvent) {
 	switch k := e.GetKind().(type) {
-	case *v1.CallEvent_Ready:
+	case *v2.CallEvent_Ready:
 		c.mu.Lock()
 		if k.Ready.GetStreamId() != "" {
 			c.features = intersectStreamFeatures(c.offer, k.Ready.GetEffectiveFeatures())
@@ -236,21 +236,21 @@ func (c *Call) event(e *v1.CallEvent) {
 		}
 		c.mu.Unlock()
 		c.resolve(nil)
-	case *v1.CallEvent_Error:
+	case *v2.CallEvent_Error:
 		err := &RequestError{Code: k.Error.GetCode(), Message: k.Error.GetMessage()}
 		if k.Error.GetRetryAt() != nil {
 			err.RetryAt = k.Error.GetRetryAt().AsTime()
 		}
 		c.end(err)
-	case *v1.CallEvent_Ended:
+	case *v2.CallEvent_Ended:
 		c.end(fmt.Errorf("call ended: %s", k.Ended.GetReason()))
-	case *v1.CallEvent_Audio, *v1.CallEvent_Text, *v1.CallEvent_ResponseDone:
+	case *v2.CallEvent_Audio, *v2.CallEvent_Text, *v2.CallEvent_ResponseDone:
 		chunks, p, emit := c.media(e)
 		for _, chunk := range chunks {
 			if !c.deliverable(p) {
 				return
 			}
-			c.emit(&v1.CallEvent{CallId: c.id, Kind: &v1.CallEvent_Audio{Audio: chunk}})
+			c.emit(&v2.CallEvent{CallId: c.id, Kind: &v2.CallEvent_Audio{Audio: chunk}})
 		}
 		if !emit || (p != nil && !c.deliverable(p)) {
 			return
@@ -265,14 +265,14 @@ func (c *Call) deliverable(p *playback) bool {
 	return !c.ended && p.cancel == nil
 }
 
-func (c *Call) media(e *v1.CallEvent) ([]*v1.CallOutputAudio, *playback, bool) {
+func (c *Call) media(e *v2.CallEvent) ([]*v2.CallOutputAudio, *playback, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.features == nil {
 		return nil, nil, true
 	}
 	switch k := e.GetKind().(type) {
-	case *v1.CallEvent_Audio:
+	case *v2.CallEvent_Audio:
 		p := c.accept(k.Audio.GetGeneration())
 		if p != nil {
 			chunks, ok := p.accept(k.Audio)
@@ -281,7 +281,7 @@ func (c *Call) media(e *v1.CallEvent) ([]*v1.CallOutputAudio, *playback, bool) {
 			}
 			return chunks, p, false
 		}
-	case *v1.CallEvent_Text:
+	case *v2.CallEvent_Text:
 		g := k.Text.GetGeneration()
 		if k.Text.GetRole() == "user" && g == 0 {
 			return nil, nil, true
@@ -291,7 +291,7 @@ func (c *Call) media(e *v1.CallEvent) ([]*v1.CallOutputAudio, *playback, bool) {
 			p.textChunk = k.Text.GetChunkSeq()
 			return nil, p, true
 		}
-	case *v1.CallEvent_ResponseDone:
+	case *v2.CallEvent_ResponseDone:
 		p := c.accept(k.ResponseDone.GetGeneration())
 		if p != nil && p.done == nil {
 			chunks := p.finish(k.ResponseDone)
@@ -319,13 +319,13 @@ func (c *Call) accept(g uint64) *playback {
 func (c *Call) playback(g uint64) *playback {
 	p := c.playbacks[g]
 	if p == nil {
-		p = &playback{generation: g, nextChunk: 1, continuous: true, pending: map[uint64]*v1.CallOutputAudio{}}
+		p = &playback{generation: g, nextChunk: 1, continuous: true, pending: map[uint64]*v2.CallOutputAudio{}}
 		c.playbacks[g] = p
 	}
 	return p
 }
 
-func (c *Call) cancelled(cancel *v1.StreamCancelled) {
+func (c *Call) cancelled(cancel *v2.StreamCancelled) {
 	c.mu.Lock()
 	ok := c.beginCancel(cancel)
 	c.mu.Unlock()
@@ -334,7 +334,7 @@ func (c *Call) cancelled(cancel *v1.StreamCancelled) {
 	}
 }
 
-func (c *Call) beginCancel(cancel *v1.StreamCancelled) bool {
+func (c *Call) beginCancel(cancel *v2.StreamCancelled) bool {
 	g := cancel.GetGeneration()
 	if c.ended || c.features == nil || g == 0 || cancel.GetStreamId() != c.streamID {
 		return false
@@ -442,7 +442,7 @@ func (c *Call) flushTimedAcks() {
 // flushAcks 在 outMu 保护下写回报，状态锁只用于取快照。
 func (c *Call) flushAcks(ctx context.Context, only *playback) error {
 	c.mu.Lock()
-	var acks []*v1.PlaybackAck
+	var acks []*v2.PlaybackAck
 	for _, p := range c.playbacks {
 		if (only == nil || only == p) && p.dirty && !p.controlPending {
 			p.dirty = false
@@ -452,7 +452,7 @@ func (c *Call) flushAcks(ctx context.Context, only *playback) error {
 	c.forgetSettled()
 	c.mu.Unlock()
 	for _, ack := range acks {
-		if err := c.write(ctx, &v1.NodeMessage{Msg: &v1.NodeMessage_PlaybackAck{PlaybackAck: ack}}); err != nil {
+		if err := c.write(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_PlaybackAck{PlaybackAck: ack}}); err != nil {
 			return err
 		}
 	}

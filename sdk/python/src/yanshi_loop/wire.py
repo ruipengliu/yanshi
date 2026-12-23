@@ -1,7 +1,7 @@
-"""外部循环一步的线上格式（proto/yanshi/v1/loop.proto）。
+"""Legacy-compatible step wire helpers (pure-L0 yanshi.v2 uses proto/yanshi/v2/execution.proto).
 
-平台以 protojson 发送 LoopStepRequest：字段名为 lowerCamelCase（这里也接受原名），bytes 为 base64；未知字段忽略。
-回答 LoopStepResponse 同样按 protojson。这里只取适配需要的字段，不依赖 protobuf 库。
+平台以 protojson 发送请求：字段名为 lowerCamelCase（这里也接受原名），bytes 为 base64；未知字段忽略。
+这里只取适配需要的字段，不依赖 protobuf 库。
 """
 
 from __future__ import annotations

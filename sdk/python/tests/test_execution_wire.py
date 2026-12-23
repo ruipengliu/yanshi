@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from sdk.python.src.yanshi_loop.v2 import decode_step
+from yanshi_loop.v2 import decode_step
 
 
 def request():
@@ -10,8 +10,8 @@ def request():
         "allowedModels": ["echo"], "stepToken": "test", "factsThrough": "5",
         "supersededFacts": [{"fromSeq": "1", "throughSeq": "3"}],
         "newFacts": [
-            {"sessionId": "s", "seq": "4", "runRequested": {
-                "runId": "r", "input": [{"text": {"text": "重答"}}],
+            {"sessionId": "s", "seq": "4", "inputAccepted": {
+                "execId": "e", "input": [{"text": {"text": "重答"}}],
             }},
             {"sessionId": "s", "seq": "5", "executionStarted": {
                 "execId": "e", "startSeq": "4", "callBudget": {"version": 1, "limit": "0"},

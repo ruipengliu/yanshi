@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"yanshi/internal/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
 
 // readiness 是就绪检查（docs/operations/deployment.md）：数据库可达、本进程的 LISTEN 连接已建立、迁移已全部应用。

@@ -33,7 +33,7 @@
         {
           "refId": "A",
           "legendFormat": "可用性",
-          "expr": "1 - (sum(increase(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\",code=~\"5..\"}[30d])) or 0 * sum(increase(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\",code=~\"2..|5..\"}[30d]))) / (sum(increase(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\",code=~\"2..|5..\"}[30d])) > 0)",
+          "expr": "1 - (sum(increase(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v2/sessions/{id}/inputs\",code=~\"5..\"}[30d])) or 0 * sum(increase(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v2/sessions/{id}/inputs\",code=~\"2..|5..\"}[30d]))) / (sum(increase(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v2/sessions/{id}/inputs\",code=~\"2..|5..\"}[30d])) > 0)",
           "instant": true,
           "range": false
         }
@@ -67,7 +67,7 @@
         {
           "refId": "A",
           "legendFormat": "{{code}}",
-          "expr": "sum by (code) (rate(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\"}[5m]))",
+          "expr": "sum by (code) (rate(yanshi_http_requests_total{job=\"yanshi\",cell=\"$cell\",route=\"POST /v2/sessions/{id}/inputs\"}[5m]))",
           "instant": false,
           "range": true
         }
@@ -108,14 +108,14 @@
         {
           "refId": "A",
           "legendFormat": "P95",
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(yanshi_http_request_duration_seconds_bucket{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\"}[5m])))",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(yanshi_http_request_duration_seconds_bucket{job=\"yanshi\",cell=\"$cell\",route=\"POST /v2/sessions/{id}/inputs\"}[5m])))",
           "instant": false,
           "range": true
         },
         {
           "refId": "B",
           "legendFormat": "P99",
-          "expr": "histogram_quantile(0.99, sum by (le) (rate(yanshi_http_request_duration_seconds_bucket{job=\"yanshi\",cell=\"$cell\",route=\"POST /v1/sessions/{id}/inputs\"}[5m])))",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(yanshi_http_request_duration_seconds_bucket{job=\"yanshi\",cell=\"$cell\",route=\"POST /v2/sessions/{id}/inputs\"}[5m])))",
           "instant": false,
           "range": true
         }

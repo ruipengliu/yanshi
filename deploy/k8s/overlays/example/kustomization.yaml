@@ -7,14 +7,9 @@ namespace: yanshi
 resources:
   - ../../base
 configMapGenerator:
-  - name: yanshi-agents
+  - name: yanshi-targets
     files:
-      - ../../../../agents/assistant.yaml
-      - ../../../../agents/console.yaml
-      - ../../../../agents/releases.yaml
-  - name: yanshi-oneshots
-    files:
-      - ../../../../oneshots/releases.yaml
+      - targets/assistant.yaml
   - name: yanshi-businesslines
     files:
       - businesslines/example.yaml

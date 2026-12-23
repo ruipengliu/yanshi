@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"strings"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 // Artifacts 是设备侧的工件客户端（ADR-0011）。
@@ -42,7 +42,7 @@ func (a *Artifacts) do(req *http.Request) (*http.Response, error) {
 	return a.client().Do(req)
 }
 
-// APIBaseFromGateway 由网关地址（ws://host/v1/connect）推导 API 地址。
+// APIBaseFromGateway 由网关地址（ws://host/v2/connect）推导 API 地址。
 func APIBaseFromGateway(gateway string) (string, error) {
 	u, err := url.Parse(gateway)
 	if err != nil {
@@ -66,8 +66,8 @@ func (a *Artifacts) client() *http.Client {
 }
 
 // Upload 上传文件为 sessionID 的工件，返回可放入调用结果的 Media 内容块。
-func (a *Artifacts) Upload(ctx context.Context, sessionID, name, mimeType string, r io.Reader) (*v1.ContentBlock, error) {
-	u := fmt.Sprintf("%s/v1/sessions/%s/artifacts?name=%s", a.BaseURL, url.PathEscape(sessionID), url.QueryEscape(name))
+func (a *Artifacts) Upload(ctx context.Context, sessionID, name, mimeType string, r io.Reader) (*v2.ContentBlock, error) {
+	u := fmt.Sprintf("%s/v2/sessions/%s/artifacts?name=%s", a.BaseURL, url.PathEscape(sessionID), url.QueryEscape(name))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, r)
 	if err != nil {
 		return nil, err
@@ -93,14 +93,14 @@ func (a *Artifacts) Upload(ctx context.Context, sessionID, name, mimeType string
 	if err := json.NewDecoder(resp.Body).Decode(&m); err != nil {
 		return nil, err
 	}
-	return &v1.ContentBlock{Kind: &v1.ContentBlock_Media{Media: &v1.Media{Uri: m.URI, Name: m.Name, MimeType: m.MimeType, Size: m.Size}}}, nil
+	return &v2.ContentBlock{Kind: &v2.ContentBlock_Media{Media: &v2.Media{Uri: m.URI, Name: m.Name, MimeType: m.MimeType, Size: m.Size}}}, nil
 }
 
 // Download 下载工件；id 可以是 "art_x" 或 "artifact://art_x"。返回的 sessionID 是工件所属 Session，
 // 调用方应校验它与当前调用的 Session 一致。
 func (a *Artifacts) Download(ctx context.Context, id string) (body io.ReadCloser, name, sessionID string, err error) {
 	id = strings.TrimPrefix(id, "artifact://")
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.BaseURL+"/v1/artifacts/"+url.PathEscape(id), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.BaseURL+"/v2/artifacts/"+url.PathEscape(id), nil)
 	if err != nil {
 		return nil, "", "", err
 	}

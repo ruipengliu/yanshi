@@ -1,0 +1,91 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/ids"
+)
+
+// stampingLog 在判定冲突之前就给事件编号（早先 pglog 的行为）。
+type stampingLog struct{ *memlog.Log }
+
+func (l stampingLog) Append(ctx context.Context, sid string, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	for i, e := range events {
+		e.Seq = expected + uint64(i) + 1
+	}
+	return l.Log.Append(ctx, sid, expected, envelopes, events...)
+}
+
+// 冲突后同步、以同一批事件重试必须成功：Worker 与 Hub 的冲突重试都复用原来的事件。
+func TestCommitRetriesSameEventsAfterConflict(t *testing.T) {
+	ctx := context.Background()
+	for name, log := range map[string]eventlog.Log{"memlog": memlog.New(), "stamping": stampingLog{memlog.New()}} {
+		t.Run(name, func(t *testing.T) {
+			store := &Store{Log: log, IDs: ids.Sequential("e"), Clock: clock.Real{}}
+			if _, err := log.Append(ctx, "s", 0, nil, build(created(), requested("r1"), attempt("r1", 1))...); err != nil {
+				t.Fatal(err)
+			}
+			mine, err := store.Load(ctx, "s")
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, _ := store.Load(ctx, "s")
+			if err := store.Commit(ctx, other, steered("r1")); err != nil {
+				t.Fatal(err)
+			}
+			msg := steered("r1")
+			if err := store.Commit(ctx, mine, msg); !errors.Is(err, eventlog.ErrConflict) {
+				t.Fatalf("err = %v, want conflict", err)
+			}
+			if err := store.SyncAfterConflict(ctx, mine); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Commit(ctx, mine, msg); err != nil {
+				t.Fatalf("retry after conflict: %v", err)
+			}
+			if mine.Seq != 5 {
+				t.Fatalf("seq = %d, want 5", mine.Seq)
+			}
+		})
+	}
+}
+
+func TestUpdatePreservesOnlyTheExplicitSessionEventID(t *testing.T) {
+	ctx := t.Context()
+	const sid = "ses_v1_000_000_current"
+	gen := ids.Sequential("e")
+	store := &Store{Log: memlog.New(), IDs: gen, Clock: clock.Real{}}
+	st := &State{SessionID: sid}
+	e := created()
+	update := func() error {
+		return store.Update(ctx, st, func(*State) (Decision, error) {
+			return Decision{Events: []*v2.Event{e}, PreserveEventID: e}, nil
+		})
+	}
+	foreignID, err := gen.ForSession("evt", "ses_v1_001_000_other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"", sid, foreignID} {
+		e.Id = invalid
+		if err := update(); !errors.Is(err, ErrInvalid) || st.Seq != 0 {
+			t.Fatalf("预分配 ID %q 的提交错误 = %v，序号 = %d", e.Id, err, st.Seq)
+		}
+	}
+	id, err := gen.ForSession("evt", sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Id = id
+	if err := update(); err != nil || e.GetId() != id {
+		t.Fatalf("预分配 ID = %q，预期 %q，提交错误 = %v", e.GetId(), id, err)
+	}
+}

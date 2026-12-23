@@ -17,6 +17,12 @@ node_modules/
 /.local/macmini/
 .DS_Store
 
+# Python 缓存与虚拟环境
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+
 # Agent 技能与子智能体：worktree 与个人设置不入库，项目配置入库。
 /.agents/worktrees/
 /.claude/worktrees/

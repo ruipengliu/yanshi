@@ -32,7 +32,7 @@ type Options struct {
 	PageSize         int
 	PollInterval     time.Duration
 	DiscoverInterval time.Duration
-	// Observe 在提交后报告状态转移。回包丢失时以持久化 checkpoint 为准。
+	// Observe reports state transitions after commit; durable checkpoints remain authoritative if a response is lost.
 	Observe func(Transition)
 }
 
@@ -70,7 +70,7 @@ func NewConsumer(source Source, accounts Accounts, store CheckpointStore, opts O
 		retry: make(map[PartitionKey]backoff)}, nil
 }
 
-// Run 推进消费直到 ctx 结束或服务拒绝请求。暂时故障按分区退避。
+// Run advances consumption until ctx ends or the server permanently rejects a request; transient failures back off per partition.
 func (c *Consumer) Run(ctx context.Context) error {
 	ticker := time.NewTicker(c.opts.PollInterval)
 	defer ticker.Stop()
@@ -100,7 +100,8 @@ func permanentHTTP(err error) bool {
 		response.status != http.StatusTooManyRequests && response.status != http.StatusRequestTimeout
 }
 
-// Cycle 并行推进可用分区各一步，返回本次已原子接收的信封数。一个 Consumer 只由一个运行循环驱动。
+// Cycle advances each available partition once in parallel and returns the number of atomically accepted envelopes.
+// A Consumer must be driven by a single run loop.
 func (c *Consumer) Cycle(ctx context.Context) (int, error) {
 	now := time.Now()
 	if !now.Before(c.discoverAt) {

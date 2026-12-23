@@ -3,11 +3,10 @@ package outbox
 import (
 	"context"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-// PartitionKey 将单库恢复轮次与同句柄的多库恢复轮次隔离。
+// PartitionKey isolates single-DB recovery rounds from sharded rounds sharing the same handle.
 type PartitionKey struct {
 	Handle string
 	Single bool
@@ -21,7 +20,7 @@ const (
 	Follow  Phase = "follow"
 )
 
-// Checkpoint 按分区持久化。空 Phase 表示下一步应取新的安全起点。
+// Checkpoint is persisted per partition. An empty Phase requests a new safe starting point.
 type Checkpoint struct {
 	Revision uint64
 	Round    uint64
@@ -45,16 +44,19 @@ type SessionCheckpoint struct {
 	Gone             bool
 }
 
-// Accounts 依应用的账号目录按不可变键顺序列举，包括仍需恢复的注销账号。
-// NextAccount 返回严格大于 after 的下一个账号。空字符串表示扫描完成。
+// Accounts enumerates the application account directory in immutable key order,
+// including deleted accounts that still require recovery.
+// NextAccount returns the next account strictly greater than after, or empty when complete.
 type Accounts interface {
 	NextAccount(ctx context.Context, after string) (string, error)
 }
 
-// CheckpointStore 的实例只服务一个业务线、过滤集与订阅者。已知 Session 和信封去重键跨分区共享。
-// KnownSession 按不可变 ID 顺序返回严格大于 after 的下一个已知 Session，空字符串表示完成。
-// Update 在一个可串行化事务中检查修订号，执行回调并提交。失败后 SDK 重新 Load，因此允许返回提交结果不明的错误。
-// 回调只能产生同一事务内的业务写入。Load、Session 缺失时返回零值，且不得暴露可修改的存储引用。
+// CheckpointStore serves one business line, filter set, and subscriber.
+// Known sessions and envelope deduplication keys are shared across partitions.
+// KnownSession returns the next known session strictly greater than after, or empty when complete.
+// Update verifies the revision inside a serializable transaction, invokes apply, and commits.
+// Because the SDK reloads after failure, Update may return an error when commit outcome is ambiguous.
+// Callbacks may only perform business writes inside the same transaction; missing Load/Session returns zero values without exposing mutable references.
 type CheckpointStore interface {
 	Partitions(context.Context) ([]PartitionKey, error)
 	Load(context.Context, PartitionKey) (Checkpoint, error)
@@ -67,10 +69,11 @@ type Tx interface {
 	Save(Checkpoint) error
 	Session(sessionID string) (SessionCheckpoint, error)
 	SaveSession(sessionID string, state SessionCheckpoint) error
-	// ClaimEnvelope 首次见到稳定 ID 返回 true。唯一性与 ApplyEnvelope、Save 同事务提交。
+	// ClaimEnvelope returns true the first time a stable envelope ID is seen.
+	// Uniqueness commits atomically with ApplyEnvelope and Save.
 	ClaimEnvelope(envelopeID string) (bool, error)
 	ApplyEnvelope(*v2.OutboxEnvelope) error
-	ApplyFacts(sessionID string, facts []*v1.Event) error
-	// ConfirmDeletion 只在逐 ID 确认 404 时调用。删除信封经 ApplyEnvelope 处理，可提供删除原因。
+	ApplyFacts(sessionID string, facts []*v2.Event) error
+	// ConfirmDeletion is called only after per-ID HTTP 404 confirmation; deletion envelopes go through ApplyEnvelope.
 	ConfirmDeletion(sessionID string) error
 }

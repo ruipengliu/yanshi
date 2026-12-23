@@ -37,4 +37,4 @@ fi
 xcrun simctl bootstatus "$DEVICE" -b >/dev/null
 
 YANSHI_TEST_MOBILE_SMOKE="xcrun simctl spawn $DEVICE $PWD/$OUT/Smoke" \
-  go test ./internal/e2e -run TestMobileSwift -count=1 -v
+  go test ./internal/testkit/e2e -run TestMobileSwift -count=1 -v

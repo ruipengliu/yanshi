@@ -4,9 +4,7 @@
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
-import type { Event } from "../v1/event_pb.js";
-import { file_yanshi_v1_event } from "../v1/event_pb.js";
-import type { Event as Event$1 } from "./event_pb.js";
+import type { Event } from "./event_pb.js";
 import { file_yanshi_v2_event } from "./event_pb.js";
 import type { Message } from "@bufbuild/protobuf";
 
@@ -14,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file yanshi/v2/outbox.proto.
  */
 export const file_yanshi_v2_outbox: GenFile = /*@__PURE__*/
-  fileDesc("ChZ5YW5zaGkvdjIvb3V0Ym94LnByb3RvEgl5YW5zaGkudjIiawoPT3V0Ym94UGFydGl0aW9uEg4KBmhhbmRsZRgBIAEoCRIwCgZzdGF0dXMYAiABKA4yIC55YW5zaGkudjIuT3V0Ym94UGFydGl0aW9uU3RhdHVzEhYKDnJlY292ZXJ5X3Rva2VuGAMgASgJIj0KFURpc2NvdmVyT3V0Ym94UmVxdWVzdBIVCg1idXNpbmVzc19saW5lGAEgASgJEg0KBWtpbmRzGAIgAygJInwKFkRpc2NvdmVyT3V0Ym94UmVzcG9uc2USGAoQdG9wb2xvZ3lfdmVyc2lvbhgBIAEoCRIYChBzaW5nbGVfcGFydGl0aW9uGAIgASgIEi4KCnBhcnRpdGlvbnMYAyADKAsyGi55YW5zaGkudjIuT3V0Ym94UGFydGl0aW9uImcKEVJlYWRPdXRib3hSZXF1ZXN0EhUKDWJ1c2luZXNzX2xpbmUYASABKAkSDQoFa2luZHMYAiADKAkSDgoGaGFuZGxlGAMgASgJEg0KBXRva2VuGAQgASgJEg0KBWxpbWl0GAUgASgNIusCCg5PdXRib3hFbnZlbG9wZRITCgtlbnZlbG9wZV9pZBgBIAEoCRIVCg1idXNpbmVzc19saW5lGAIgASgJEhAKCGVuZF91c2VyGAMgASgJEhIKCnNlc3Npb25faWQYBCABKAkSCwoDc2VxGAUgASgEEgwKBGtpbmQYBiABKAkSDgoGcnVuX2lkGAcgASgJEg8KB2NhbGxfaWQYCCABKAkSDQoFYWdlbnQYCSABKAkSFQoNYWdlbnRfdmVyc2lvbhgKIAEoCRIOCgZyZWFzb24YCyABKAkSGwoTZGVsZXRpb25fcmVxdWVzdF9pZBgMIAEoCRITCgtwcm9wb3NhbF9pZBgNIAEoCRIRCgllZmZlY3RfaWQYDiABKAkSDwoHZXhlY19pZBgPIAEoCRIRCgl0YXJnZXRfaWQYECABKAkSFgoOdGFyZ2V0X3ZlcnNpb24YESABKAkSFAoMY29uc2VudF9raW5kGBIgASgJIlMKElJlYWRPdXRib3hSZXNwb25zZRIpCgZldmVudHMYASADKAsyGS55YW5zaGkudjIuT3V0Ym94RW52ZWxvcGUSEgoKbmV4dF90b2tlbhgCIAEoCSLcAQoUUmVjb3Zlck91dGJveFJlcXVlc3QSFQoNYnVzaW5lc3NfbGluZRgBIAEoCRINCgVraW5kcxgCIAMoCRIOCgZoYW5kbGUYAyABKAkSDQoFdG9rZW4YBCABKAkSDQoFbGltaXQYBSABKA0SMgoHYWNjb3VudBgGIAEoCzIfLnlhbnNoaS52Mi5SZWNvdmVyT3V0Ym94QWNjb3VudEgAEjIKB3Nlc3Npb24YByABKAsyHy55YW5zaGkudjIuUmVjb3Zlck91dGJveFNlc3Npb25IAEIICgZ0YXJnZXQiPwoUUmVjb3Zlck91dGJveEFjY291bnQSEAoIZW5kX3VzZXIYASABKAkSFQoNYWZ0ZXJfc2Vzc2lvbhgCIAEoCSJTChRSZWNvdmVyT3V0Ym94U2Vzc2lvbhISCgpzZXNzaW9uX2lkGAEgASgJEhEKCWFmdGVyX3NlcRgCIAEoBBIUCgxzbmFwc2hvdF9zZXEYAyABKAQi2gEKFVJlY292ZXJPdXRib3hSZXNwb25zZRITCgtzZXNzaW9uX2lkcxgBIAMoCRIUCgxuZXh0X3Nlc3Npb24YAiABKAkSHwoFZmFjdHMYAyADKAsyEC55YW5zaGkudjEuRXZlbnQSEwoLdGhyb3VnaF9zZXEYBCABKAQSDAoEbW9yZRgFIAEoCBIYChBvdXRfb2ZfcGFydGl0aW9uGAYgASgIEhQKDHNuYXBzaG90X3NlcRgHIAEoBBIiCgh2Ml9mYWN0cxgIIAMoCzIQLnlhbnNoaS52Mi5FdmVudCqMAQoVT3V0Ym94UGFydGl0aW9uU3RhdHVzEicKI09VVEJPWF9QQVJUSVRJT05fU1RBVFVTX1VOU1BFQ0lGSUVEEAASIQodT1VUQk9YX1BBUlRJVElPTl9TVEFUVVNfUkVBRFkQARInCiNPVVRCT1hfUEFSVElUSU9OX1NUQVRVU19VTkFWQUlMQUJMRRACQjVaM2dpdGh1Yi5jb20vcnVpcGVuZ2xpdS95YW5zaGkvYXBpL3lhbnNoaS92Mjt5YW5zaGl2MmIGcHJvdG8z", [file_yanshi_v1_event, file_yanshi_v2_event]);
+  fileDesc("ChZ5YW5zaGkvdjIvb3V0Ym94LnByb3RvEgl5YW5zaGkudjIiawoPT3V0Ym94UGFydGl0aW9uEg4KBmhhbmRsZRgBIAEoCRIwCgZzdGF0dXMYAiABKA4yIC55YW5zaGkudjIuT3V0Ym94UGFydGl0aW9uU3RhdHVzEhYKDnJlY292ZXJ5X3Rva2VuGAMgASgJIj0KFURpc2NvdmVyT3V0Ym94UmVxdWVzdBIVCg1idXNpbmVzc19saW5lGAEgASgJEg0KBWtpbmRzGAIgAygJInwKFkRpc2NvdmVyT3V0Ym94UmVzcG9uc2USGAoQdG9wb2xvZ3lfdmVyc2lvbhgBIAEoCRIYChBzaW5nbGVfcGFydGl0aW9uGAIgASgIEi4KCnBhcnRpdGlvbnMYAyADKAsyGi55YW5zaGkudjIuT3V0Ym94UGFydGl0aW9uImcKEVJlYWRPdXRib3hSZXF1ZXN0EhUKDWJ1c2luZXNzX2xpbmUYASABKAkSDQoFa2luZHMYAiADKAkSDgoGaGFuZGxlGAMgASgJEg0KBXRva2VuGAQgASgJEg0KBWxpbWl0GAUgASgNIuMCCg5PdXRib3hFbnZlbG9wZRITCgtlbnZlbG9wZV9pZBgBIAEoCRIVCg1idXNpbmVzc19saW5lGAIgASgJEhAKCGVuZF91c2VyGAMgASgJEhIKCnNlc3Npb25faWQYBCABKAkSCwoDc2VxGAUgASgEEgwKBGtpbmQYBiABKAkSDgoGcmVhc29uGAsgASgJEhsKE2RlbGV0aW9uX3JlcXVlc3RfaWQYDCABKAkSEwoLcHJvcG9zYWxfaWQYDSABKAkSEQoJZWZmZWN0X2lkGA4gASgJEg8KB2V4ZWNfaWQYDyABKAkSEQoJdGFyZ2V0X2lkGBAgASgJEhYKDnRhcmdldF92ZXJzaW9uGBEgASgJEhQKDGNvbnNlbnRfa2luZBgSIAEoCUoECAcQCEoECAgQCUoECAkQCkoECAoQC1IGcnVuX2lkUgdjYWxsX2lkUgVhZ2VudFINYWdlbnRfdmVyc2lvbiJTChJSZWFkT3V0Ym94UmVzcG9uc2USKQoGZXZlbnRzGAEgAygLMhkueWFuc2hpLnYyLk91dGJveEVudmVsb3BlEhIKCm5leHRfdG9rZW4YAiABKAki3AEKFFJlY292ZXJPdXRib3hSZXF1ZXN0EhUKDWJ1c2luZXNzX2xpbmUYASABKAkSDQoFa2luZHMYAiADKAkSDgoGaGFuZGxlGAMgASgJEg0KBXRva2VuGAQgASgJEg0KBWxpbWl0GAUgASgNEjIKB2FjY291bnQYBiABKAsyHy55YW5zaGkudjIuUmVjb3Zlck91dGJveEFjY291bnRIABIyCgdzZXNzaW9uGAcgASgLMh8ueWFuc2hpLnYyLlJlY292ZXJPdXRib3hTZXNzaW9uSABCCAoGdGFyZ2V0Ij8KFFJlY292ZXJPdXRib3hBY2NvdW50EhAKCGVuZF91c2VyGAEgASgJEhUKDWFmdGVyX3Nlc3Npb24YAiABKAkiUwoUUmVjb3Zlck91dGJveFNlc3Npb24SEgoKc2Vzc2lvbl9pZBgBIAEoCRIRCglhZnRlcl9zZXEYAiABKAQSFAoMc25hcHNob3Rfc2VxGAMgASgEIsYBChVSZWNvdmVyT3V0Ym94UmVzcG9uc2USEwoLc2Vzc2lvbl9pZHMYASADKAkSFAoMbmV4dF9zZXNzaW9uGAIgASgJEhMKC3Rocm91Z2hfc2VxGAQgASgEEgwKBG1vcmUYBSABKAgSGAoQb3V0X29mX3BhcnRpdGlvbhgGIAEoCBIUCgxzbmFwc2hvdF9zZXEYByABKAQSIgoIdjJfZmFjdHMYCCADKAsyEC55YW5zaGkudjIuRXZlbnRKBAgDEARSBWZhY3RzKowBChVPdXRib3hQYXJ0aXRpb25TdGF0dXMSJwojT1VUQk9YX1BBUlRJVElPTl9TVEFUVVNfVU5TUEVDSUZJRUQQABIhCh1PVVRCT1hfUEFSVElUSU9OX1NUQVRVU19SRUFEWRABEicKI09VVEJPWF9QQVJUSVRJT05fU1RBVFVTX1VOQVZBSUxBQkxFEAJCNVozZ2l0aHViLmNvbS9ydWlwZW5nbGl1L3lhbnNoaS9hcGkveWFuc2hpL3YyO3lhbnNoaXYyYgZwcm90bzM", [file_yanshi_v2_event]);
 
 /**
  * @generated from message yanshi.v2.OutboxPartition
@@ -168,26 +166,6 @@ export type OutboxEnvelope = Message<"yanshi.v2.OutboxEnvelope"> & {
    * @generated from field: string kind = 6;
    */
   kind: string;
-
-  /**
-   * @generated from field: string run_id = 7;
-   */
-  runId: string;
-
-  /**
-   * @generated from field: string call_id = 8;
-   */
-  callId: string;
-
-  /**
-   * @generated from field: string agent = 9;
-   */
-  agent: string;
-
-  /**
-   * @generated from field: string agent_version = 10;
-   */
-  agentVersion: string;
 
   /**
    * @generated from field: string reason = 11;
@@ -386,11 +364,6 @@ export type RecoverOutboxResponse = Message<"yanshi.v2.RecoverOutboxResponse"> &
   nextSession: string;
 
   /**
-   * @generated from field: repeated yanshi.v1.Event facts = 3;
-   */
-  facts: Event[];
-
-  /**
    * 原日志的扫描位置，包括未公开的事件。
    *
    * @generated from field: uint64 through_seq = 4;
@@ -417,7 +390,7 @@ export type RecoverOutboxResponse = Message<"yanshi.v2.RecoverOutboxResponse"> &
   /**
    * @generated from field: repeated yanshi.v2.Event v2_facts = 8;
    */
-  v2Facts: Event$1[];
+  v2Facts: Event[];
 };
 
 /**

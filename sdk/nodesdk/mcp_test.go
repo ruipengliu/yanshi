@@ -8,7 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
@@ -55,7 +55,7 @@ func TestMCPBridgeCapabilities(t *testing.T) {
 		byName[c.Spec.GetName()] = c
 	}
 	read, ok := byName["notes_read_note"]
-	if !ok || read.Spec.GetRisk() != v1.Risk_RISK_LOW || !read.Spec.GetIdempotent() || !strings.Contains(read.Spec.GetInputSchemaJson(), "name") {
+	if !ok || read.Spec.GetRisk() != v2.Risk_RISK_LOW || !read.Spec.GetIdempotent() || !strings.Contains(read.Spec.GetInputSchemaJson(), "name") {
 		t.Fatalf("read_note = %+v (all: %v)", read.Spec, byName)
 	}
 	var send nodesdk.Capability
@@ -64,21 +64,21 @@ func TestMCPBridgeCapabilities(t *testing.T) {
 			send = c
 		}
 	}
-	if send.Spec == nil || send.Spec.GetRisk() != v1.Risk_RISK_HIGH || send.Spec.GetIdempotent() {
+	if send.Spec == nil || send.Spec.GetRisk() != v2.Risk_RISK_HIGH || send.Spec.GetIdempotent() {
 		t.Fatalf("a tool without annotations must require approval: %+v", send.Spec)
 	}
 
 	// 经 Executor 执行：与其他设备能力相同的去重路径。
 	exec := nodesdk.NewExecutor(nodesdk.NewMemLedger(), caps...)
-	res, err := exec.Execute(ctx, &v1.Invoke{SessionId: "s", CallId: "c1", Capability: "notes_read_note", ArgumentsJson: `{"name":"周报"}`})
+	res, err := exec.Execute(ctx, &v2.Invoke{SessionId: "s", CallId: "c1", Capability: "notes_read_note", ArgumentsJson: `{"name":"周报"}`})
 	if err != nil || res.GetIsError() || res.GetContent()[0].GetText().GetText() != "笔记 周报" {
 		t.Fatalf("read = %v, %v", res, err)
 	}
-	res, _ = exec.Execute(ctx, &v1.Invoke{SessionId: "s", CallId: "c2", Capability: send.Spec.GetName(), ArgumentsJson: `{}`})
+	res, _ = exec.Execute(ctx, &v2.Invoke{SessionId: "s", CallId: "c2", Capability: send.Spec.GetName(), ArgumentsJson: `{}`})
 	if !res.GetIsError() || !strings.Contains(res.GetContent()[0].GetText().GetText(), "mailbox unavailable") {
 		t.Fatalf("tool error not surfaced: %v", res)
 	}
-	res, _ = exec.Execute(ctx, &v1.Invoke{SessionId: "s", CallId: "c3", Capability: "notes_screenshot", ArgumentsJson: `{}`})
+	res, _ = exec.Execute(ctx, &v2.Invoke{SessionId: "s", CallId: "c3", Capability: "notes_screenshot", ArgumentsJson: `{}`})
 	if !strings.Contains(res.GetContent()[0].GetText().GetText(), "image") {
 		t.Fatalf("binary content without an uploader should be described: %v", res)
 	}

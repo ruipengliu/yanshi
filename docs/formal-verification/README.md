@@ -6,7 +6,6 @@
 |---|---|
 | 删除与写后复查 | [lifecycle](poc1-lifecycle-recheck/) |
 | 迁槽与游标 | [迁槽说明](a5-slot-migration/README.md) |
-| 外部循环接管 | [external-loop](external-loop/) |
 | 统一提交与效果 | [unified-commit-effects](unified-commit-effects/) |
 | 擦除、摘要与预算 | [erasure-summary-budget](erasure-summary-budget/) |
 | 播放证据 | [播放窗口](stream-playback-window/README.md) |

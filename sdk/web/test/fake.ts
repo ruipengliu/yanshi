@@ -1,7 +1,7 @@
-// 测试用的假 WebSocket：记录客户端发出的消息，由测试决定何时打开、回复与断开。
+// Fake WebSocket transport for unit tests: records outbound frames and lets tests drive inbound frames and disconnects.
 
 import { create, fromBinary, toBinary, type MessageInitShape } from "@bufbuild/protobuf";
-import { GatewayMessageSchema, NodeMessageSchema, type NodeMessage } from "../src/gen/yanshi/v1/node_pb.js";
+import { GatewayMessageSchema, NodeMessageSchema, type NodeMessage } from "../src/gen/yanshi/v2/node_pb.js";
 import type { WebSocketLike } from "../src/client.js";
 
 type Msg = NodeMessage["msg"];
@@ -36,7 +36,7 @@ export class FakeSocket implements WebSocketLike {
     this.onopen?.({});
   }
 
-  /** 网关发来一条消息。 */
+  /** Delivers a frame from the gateway to the client. */
   push(m: MessageInitShape<typeof GatewayMessageSchema>): void {
     const b = toBinary(GatewayMessageSchema, create(GatewayMessageSchema, m));
     this.onmessage?.({ data: b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) });
@@ -46,12 +46,12 @@ export class FakeSocket implements WebSocketLike {
     this.push({ msg: { case: "welcome", value: { nodeId: "d", label } } });
   }
 
-  /** 网关断开连接。 */
+  /** Simulates an abrupt gateway disconnect. */
   drop(): void {
     this.close(1006);
   }
 
-  /** 等到客户端发出满足条件的消息。 */
+  /** Waits for the next outbound frame matching `kind` starting at index `from`. */
   async next<C extends Case>(kind: C, from = 0): Promise<ValueOf<C>> {
     for (;;) {
       const m = this.sent.slice(from).find((m) => m.msg.case === kind);
@@ -61,7 +61,7 @@ export class FakeSocket implements WebSocketLike {
   }
 }
 
-/** 记录 Client 创建的每一个假连接。 */
+/** Tracks every fake socket created by a Client. */
 export class FakeNetwork {
   sockets: FakeSocket[] = [];
   #waiters: Array<() => void> = [];
@@ -73,13 +73,13 @@ export class FakeNetwork {
     return s;
   };
 
-  /** 等到第 n 个连接（从 1 起）被创建。 */
+  /** Waits for the nth connection (1-indexed) to be created. */
   async socket(n: number): Promise<FakeSocket> {
     while (this.sockets.length < n) await new Promise<void>((r) => this.#waiters.push(r));
     return this.sockets[n - 1]!;
   }
 
-  /** 等到第 n 个连接被创建，打开并完成握手。 */
+  /** Opens the nth connection and completes the Hello/Welcome handshake. */
   async connect(n: number): Promise<FakeSocket> {
     const s = await this.socket(n);
     s.open();

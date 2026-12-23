@@ -1,4 +1,4 @@
-// Package orchestrator 将确定性的业务步骤转换成由内核提交的提案。
+// Package orchestrator translates deterministic business steps into proposals committed by the kernel.
 package orchestrator
 
 import (
@@ -20,12 +20,12 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 const MaxExactSnapshotBytes = 64 << 10
 
-// ArtifactUploader 按 (sessionID, proposalID) 幂等写入不可变内容，重试时返回相同引用。
+// ArtifactUploader writes immutable content idempotently by (sessionID, proposalID), returning the same ref on retry.
 type ArtifactUploader interface {
 	Upload(ctx context.Context, sessionID, proposalID string, data []byte) (string, error)
 }
@@ -34,7 +34,7 @@ type ArtifactReader interface {
 	Read(ctx context.Context, sessionID, ref string) ([]byte, error)
 }
 
-// StepFunc 只依据 StepContext 作决策。外部写操作通过意图表达，以便内核审批与对账。
+// StepFunc decides solely from StepContext; external writes are emitted as intents for kernel approval and reconciliation.
 type StepFunc func(*StepContext) error
 
 type Workflow struct {
@@ -66,7 +66,7 @@ func (w *Workflow) Branch(key string, choose func(*StepContext) (string, error))
 	})
 }
 
-// Parallel 在同一修订里按稳定键计算各分支，内核可并行派发本批效果。
+// Parallel computes branches by stable key within a single revision so the kernel can dispatch them concurrently.
 func (w *Workflow) Parallel(key string, branches map[string]StepFunc) *Workflow {
 	branches = maps.Clone(branches)
 	keys := slices.Sorted(maps.Keys(branches))
@@ -81,7 +81,7 @@ func (w *Workflow) Parallel(key string, branches map[string]StepFunc) *Workflow 
 			if err := branches[name](ctx); err != nil {
 				return err
 			}
-			if ctx.nextSet || ctx.proposal.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+			if ctx.nextSet || ctx.proposal.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
 				return errors.New("parallel branches must emit intents without changing workflow control")
 			}
 		}
@@ -106,11 +106,11 @@ type checkpoint struct {
 }
 
 type StepContext struct {
-	// Request 由内核提供，在决策期间只读。
-	Request *v1.DecideRequest
+	// Request is supplied by the kernel and is read-only during decision.
+	Request *v2.DecideRequest
 
 	state    *checkpoint
-	proposal *v1.Proposal
+	proposal *v2.Proposal
 	workflow *Workflow
 	step     string
 	branch   string
@@ -122,7 +122,7 @@ func (s *StepContext) Set(key string, value any) error {
 	if err != nil {
 		return err
 	}
-	// 自定义 MarshalJSON 和 RawMessage 也必须可由下一步严格解码。
+	// Custom MarshalJSON and RawMessage outputs must remain strictly decodable by the next step.
 	if !validateStrictJSON(raw) {
 		return errors.New("invalid workflow value")
 	}
@@ -156,7 +156,7 @@ func (s *StepContext) WaitEffects(ids ...string) error {
 	if len(ids) == 0 && len(s.proposal.GetIntents()) == 0 {
 		return errors.New("wait requires effects")
 	}
-	return s.control(&v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS, EffectIds: slices.Clone(ids)})
+	return s.control(&v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS, EffectIds: slices.Clone(ids)})
 }
 
 func (s *StepContext) WaitTimer(at time.Time) error {
@@ -164,27 +164,27 @@ func (s *StepContext) WaitTimer(at time.Time) error {
 	if at.IsZero() || ts.CheckValid() != nil {
 		return errors.New("invalid resume time")
 	}
-	return s.control(&v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER, ResumeAt: ts})
+	return s.control(&v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER, ResumeAt: ts})
 }
 
 func (s *StepContext) Done() error {
-	return s.control(&v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE})
+	return s.control(&v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE})
 }
 
 func (s *StepContext) Fail(code string) error {
-	return s.control(&v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_FAIL, FailureCode: code})
+	return s.control(&v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_FAIL, FailureCode: code})
 }
 
-func (s *StepContext) control(value *v1.WaitOrDone) error {
-	if s.proposal.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+func (s *StepContext) control(value *v2.WaitOrDone) error {
+	if s.proposal.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
 		return errors.New("workflow step has multiple control decisions")
 	}
 	s.proposal.Control = value
-	s.proposal.Barrier = v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS
+	s.proposal.Barrier = v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS
 	return nil
 }
 
-func (s *StepContext) Emit(key string, input *v1.EffectIntent) (string, error) {
+func (s *StepContext) Emit(key string, input *v2.EffectIntent) (string, error) {
 	if key == "" || input == nil {
 		return "", errors.New("intent key and effect are required")
 	}
@@ -196,20 +196,20 @@ func (s *StepContext) Emit(key string, input *v1.EffectIntent) (string, error) {
 		}
 	}
 	s.proposal.Intents = append(s.proposal.Intents, intent)
-	if s.proposal.Barrier == v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY {
-		s.proposal.Barrier = v1.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS
+	if s.proposal.Barrier == v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY {
+		s.proposal.Barrier = v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS
 	}
 	return intent.IntentId, nil
 }
 
-// EffectTarget 描述将由 L0 校验的目标与提交给审批页面的内容。
+// EffectTarget describes the destination verified by L0 and the summary shown on approval screens.
 type EffectTarget struct {
 	Recipient, Resource               string
 	Texts, ArtifactRefs, ExternalURLs []string
 }
 
-// BindIntent 绑定原始参数和安全投影。调用方必须提供与实际目标一致的 Recipient 和 Resource。
-func BindIntent(intent *v1.EffectIntent, target EffectTarget) error {
+// BindIntent binds raw parameters and safety projection; callers must supply matching Recipient and Resource.
+func BindIntent(intent *v2.EffectIntent, target EffectTarget) error {
 	if intent == nil || target.Recipient == "" || target.Resource == "" {
 		return errors.New("intent recipient and resource are required")
 	}
@@ -219,14 +219,14 @@ func BindIntent(intent *v1.EffectIntent, target EffectTarget) error {
 	}
 	intent.Recipient, intent.Resource = target.Recipient, target.Resource
 	intent.ArtifactRefs = slices.Clone(target.ArtifactRefs)
-	intent.SafetyProjection = &v1.SafetyProjection{
+	intent.SafetyProjection = &v2.SafetyProjection{
 		Recipient: target.Recipient, PayloadSha256: hash, Texts: slices.Clone(target.Texts),
 		ArtifactRefs: slices.Clone(target.ArtifactRefs), ExternalUrls: slices.Clone(target.ExternalURLs),
 	}
 	return nil
 }
 
-func (s *StepContext) emitBound(key string, intent *v1.EffectIntent, target EffectTarget) (string, error) {
+func (s *StepContext) emitBound(key string, intent *v2.EffectIntent, target EffectTarget) (string, error) {
 	if err := BindIntent(intent, target); err != nil {
 		return "", err
 	}
@@ -234,30 +234,30 @@ func (s *StepContext) emitBound(key string, intent *v1.EffectIntent, target Effe
 }
 
 func (s *StepContext) Capability(key, id, version string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: id, CapabilityVersion: version, ParamsJson: payload}, target)
+	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: id, CapabilityVersion: version, ParamsJson: payload}, target)
 }
 
 func (s *StepContext) Output(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: payload}, target)
+	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: payload}, target)
 }
 
 func (s *StepContext) Interaction(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_INTERACTION, ParamsJson: payload}, target)
+	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_INTERACTION, ParamsJson: payload}, target)
 }
 
 func (s *StepContext) Schedule(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_SCHEDULE, ParamsJson: payload}, target)
+	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_SCHEDULE, ParamsJson: payload}, target)
 }
 
 func (s *StepContext) SpawnChild(key string, target EffectTarget, payload []byte) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CHILD_EXECUTION, ParamsJson: payload}, target)
+	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION, ParamsJson: payload}, target)
 }
 
 func (s *StepContext) Cancel(key, effectID string, target EffectTarget) (string, error) {
-	return s.emitBound(key, &v1.EffectIntent{Kind: v1.EffectKind_EFFECT_KIND_CANCEL, TargetEffectId: effectID, ParamsJson: []byte("{}")}, target)
+	return s.emitBound(key, &v2.EffectIntent{Kind: v2.EffectKind_EFFECT_KIND_CANCEL, TargetEffectId: effectID, ParamsJson: []byte("{}")}, target)
 }
 
-func (s *StepContext) Compensate(key, effectID string, input *v1.EffectIntent) (string, error) {
+func (s *StepContext) Compensate(key, effectID string, input *v2.EffectIntent) (string, error) {
 	if effectID == "" || input == nil {
 		return "", errors.New("compensation requires an effect to compensate and a new intent")
 	}
@@ -266,7 +266,7 @@ func (s *StepContext) Compensate(key, effectID string, input *v1.EffectIntent) (
 	return s.Emit(key, intent)
 }
 
-func stableID(prefix string, req *v1.DecideRequest, keys ...string) string {
+func stableID(prefix string, req *v2.DecideRequest, keys ...string) string {
 	parts := append([]string{prefix, req.GetExecId(), strconv.FormatUint(req.GetStateRev(), 10)}, keys...)
 	h := sha256.New()
 	for _, part := range parts {
@@ -275,8 +275,8 @@ func stableID(prefix string, req *v1.DecideRequest, keys ...string) string {
 	return prefix + "_" + hex.EncodeToString(h.Sum(nil))
 }
 
-// HandleDecide 恢复一步游标，并把新的游标与意图放在同一提案中。
-func (r Runner) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error) {
+// HandleDecide restores the step cursor and emits the updated cursor and intents in the same proposal.
+func (r Runner) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
 	w := r.Workflow
 	if w == nil || w.BizVersion == "" || w.BizStateVersion == "" || len(w.steps) == 0 {
 		return nil, errors.New("workflow requires both versions and at least one step")
@@ -303,11 +303,11 @@ func (r Runner) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Pr
 	}
 
 	current := w.steps[state.Cursor]
-	proposal := &v1.Proposal{
+	proposal := &v2.Proposal{
 		ProposalId: stableID("proposal", req, current.key), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 		ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(), BizStateVersion: w.BizStateVersion,
-		Barrier: v1.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v1.WaitOrDone{Kind: v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
 	}
 	sc := &StepContext{Request: req, workflow: w, proposal: proposal, state: state, step: current.key}
 	if err := current.run(sc); err != nil {
@@ -317,13 +317,13 @@ func (r Runner) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Pr
 	if !sc.nextSet {
 		state.Cursor++
 	}
-	if state.Cursor == len(w.steps) && proposal.GetControl().GetKind() == v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+	if state.Cursor == len(w.steps) && proposal.GetControl().GetKind() == v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
 		if err := sc.Done(); err != nil {
 			return nil, err
 		}
 	}
-	if state.Cursor == len(w.steps) && (proposal.GetControl().GetKind() == v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER ||
-		proposal.GetControl().GetKind() == v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS) {
+	if state.Cursor == len(w.steps) && (proposal.GetControl().GetKind() == v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER ||
+		proposal.GetControl().GetKind() == v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS) {
 		return nil, errors.New("waiting workflow needs a continuation step")
 	}
 	state.Pending = nil
@@ -353,7 +353,7 @@ func (r Runner) HandleDecide(ctx context.Context, req *v1.DecideRequest) (*v1.Pr
 	return proposal, nil
 }
 
-func (r Runner) restore(ctx context.Context, req *v1.DecideRequest, keys map[string]bool) (*checkpoint, error) {
+func (r Runner) restore(ctx context.Context, req *v2.DecideRequest, keys map[string]bool) (*checkpoint, error) {
 	raw := req.GetExactSnapshot()
 	ref := req.GetExactSnapshotArtifactRef()
 	if req.GetStateRev() == 0 && len(raw) == 0 && ref == "" && req.GetBizStateVersion() == "" {
@@ -376,7 +376,7 @@ func (r Runner) restore(ctx context.Context, req *v1.DecideRequest, keys map[str
 			return nil, err
 		}
 	}
-	// 第一步的合法游标是 0。缺失或 null 必须保留负哨兵，不能静默重跑第一步。
+	// Cursor 0 is valid for the first step; missing or null must retain the negative sentinel to avoid silently rerunning step 0.
 	state := &checkpoint{Cursor: -1, Effects: map[string]string{}}
 	err := decodeStrictCheckpoint(raw, state)
 	if err != nil || state.ProposalID == "" || len(state.Completed) == 0 || state.Values == nil || state.Effects == nil {
@@ -393,7 +393,7 @@ func (r Runner) restore(ctx context.Context, req *v1.DecideRequest, keys map[str
 	return state, nil
 }
 
-// validateStrictJSON 使用标准库解码器拒绝重复键与尾随垃圾，保留任意 64 位整数等合法 JSON 值。
+// validateStrictJSON rejects duplicate keys and trailing garbage via stdlib decoding while preserving valid 64-bit JSON values.
 func validateStrictJSON(raw []byte) bool {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -456,7 +456,7 @@ func validateStrictJSONValue(dec *json.Decoder, depth int) error {
 	return nil
 }
 
-// decodeStrictCheckpoint 精确匹配字段名、拒绝重复键/未知键/null 游标与尾随数据，无需依赖 encoding/json/v2。
+// decodeStrictCheckpoint matches field names strictly and rejects duplicate/unknown keys, null cursors, and trailing bytes without encoding/json/v2.
 func decodeStrictCheckpoint(raw []byte, dst *checkpoint) error {
 	if !validateStrictJSON(raw) {
 		return errors.New("invalid json")
@@ -517,9 +517,9 @@ func decodeStrictCheckpoint(raw []byte, dst *checkpoint) error {
 	return nil
 }
 
-// 每次提交的接受事件都在提案消费水位之后。没有待处理效果时也要验证恢复的修订。
-func (state *checkpoint) bindEffects(req *v1.DecideRequest) error {
-	var receipt *v1.ProposalAccepted
+// Every committed acceptance event follows the proposal consumed watermark; verify restored revision even without pending effects.
+func (state *checkpoint) bindEffects(req *v2.DecideRequest) error {
+	var receipt *v2.ProposalAccepted
 	for _, fact := range req.GetNewFacts() {
 		p := fact.GetProposalAccepted()
 		if p == nil || p.GetExecId() != req.GetExecId() || p.GetStateRev() != req.GetStateRev() {

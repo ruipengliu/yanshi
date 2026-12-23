@@ -5,18 +5,18 @@ groups:
     rules:
       - record: cell:yanshi_input_requests:rate5m
         expr: |
-          sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v1/sessions/{id}/inputs",code=~"2..|5.."}[5m]))
+          sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v2/sessions/{id}/inputs",code=~"2..|5.."}[5m]))
       - record: cell:yanshi_input_errors:ratio5m
         expr: |
-          (sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v1/sessions/{id}/inputs",code=~"5.."}[5m]))
+          (sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v2/sessions/{id}/inputs",code=~"5.."}[5m]))
             or 0 * cell:yanshi_input_requests:rate5m)
           / (cell:yanshi_input_requests:rate5m > 0)
       - record: cell:yanshi_input_requests:rate1h
         expr: |
-          sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v1/sessions/{id}/inputs",code=~"2..|5.."}[1h]))
+          sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v2/sessions/{id}/inputs",code=~"2..|5.."}[1h]))
       - record: cell:yanshi_input_errors:ratio1h
         expr: |
-          (sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v1/sessions/{id}/inputs",code=~"5.."}[1h]))
+          (sum by (cell) (rate(yanshi_http_requests_total{job="yanshi",cell!="",route="POST /v2/sessions/{id}/inputs",code=~"5.."}[1h]))
             or 0 * cell:yanshi_input_requests:rate1h)
           / (cell:yanshi_input_requests:rate1h > 0)
       # 30 天可用性 99.9% 的起始目标。双窗持续 14.4 倍消耗，对应 1 小时消耗月预算的 2%。

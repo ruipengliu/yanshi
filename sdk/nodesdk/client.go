@@ -14,7 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 const Version = "0.1.0"
@@ -23,7 +23,7 @@ const Version = "0.1.0"
 const writeTimeout = 15 * time.Second
 
 type Config struct {
-	// URL 是网关地址，如 ws://127.0.0.1:8080/v1/connect。
+	// URL 是网关地址，如 ws://127.0.0.1:8080/v2/connect。
 	URL string
 	// NodeID 必须在设备上持久保存，跨重启不变。
 	NodeID string
@@ -130,7 +130,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 	var wmu sync.Mutex
 	// send 写一条消息。每次写入有上限（writeTimeout），rctx 结束时也放弃：写入卡住（网络黑洞、对端不读）时，
 	// 超时会关闭连接并触发重连，而不是让调用方无限期阻塞。
-	send := func(rctx context.Context, m *v1.NodeMessage) error {
+	send := func(rctx context.Context, m *v2.NodeMessage) error {
 		b, err := proto.Marshal(m)
 		if err != nil {
 			return err
@@ -147,7 +147,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		return conn.Write(wctx, websocket.MessageBinary, b)
 	}
 
-	hello := &v1.Hello{
+	hello := &v2.Hello{
 		NodeId: c.cfg.NodeID, Token: token, BusinessLine: c.cfg.BusinessLine, EndUser: c.cfg.EndUser,
 		Label: c.cfg.Label, Kind: c.cfg.Kind, HostApp: c.cfg.HostApp, SdkVersion: Version,
 		StreamFeatures: streamOffer(c.cfg.RenderedSampleAck),
@@ -160,7 +160,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 	} else {
 		hello.Capabilities = c.cfg.Executor.Specs()
 	}
-	err = send(ctx, &v1.NodeMessage{Msg: &v1.NodeMessage_Hello{Hello: hello}})
+	err = send(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: hello}})
 	if err != nil {
 		return false, err
 	}
@@ -191,11 +191,11 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 			continue
 		}
 		switch m := m.GetMsg().(type) {
-		case *v1.GatewayMessage_Invoke:
+		case *v2.GatewayMessage_Invoke:
 			if c.cfg.Executor == nil {
 				continue
 			}
-			go func(inv *v1.Invoke) {
+			go func(inv *v2.Invoke) {
 				res, err := c.cfg.Executor.Execute(ctx, inv)
 				if err != nil || res == nil {
 					if err != nil && !errors.Is(err, context.Canceled) {
@@ -203,24 +203,24 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 					}
 					return
 				}
-				_ = send(ctx, &v1.NodeMessage{Msg: &v1.NodeMessage_Result{Result: res}})
+				_ = send(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_Result{Result: res}})
 			}(m.Invoke)
-		case *v1.GatewayMessage_Cancel:
+		case *v2.GatewayMessage_Cancel:
 			if c.cfg.Executor != nil {
 				c.cfg.Executor.Cancel(m.Cancel.GetCallId())
 			}
-		case *v1.GatewayMessage_ResultAck:
+		case *v2.GatewayMessage_ResultAck:
 			// 结果已持久化；Ledger 中的记录保留用于去重。
 		}
 	}
 }
 
-func (c *Client) read(ctx context.Context, conn *websocket.Conn) (*v1.GatewayMessage, error) {
+func (c *Client) read(ctx context.Context, conn *websocket.Conn) (*v2.GatewayMessage, error) {
 	_, b, err := conn.Read(ctx)
 	if err != nil {
 		return nil, err
 	}
-	m := &v1.GatewayMessage{}
+	m := &v2.GatewayMessage{}
 	return m, proto.Unmarshal(b, m)
 }
 

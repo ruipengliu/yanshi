@@ -10,7 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"yanshi/internal/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 )
 
 // keygen 生成开发用的业务线密钥对：私钥文件给扮演业务线的工具使用，公钥配置登记到 serve。

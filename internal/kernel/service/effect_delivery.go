@@ -1,0 +1,336 @@
+package service
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/model"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+)
+
+// EffectDispatchAdapter 是 L0 注册的派发端。接收方在执行前仍须核对命令、凭证和截止时间。
+type EffectDispatchAdapter struct {
+	ID                 string
+	InitialReconcileAt time.Time
+	Command            effect.ApprovalInput
+	Dispatch           func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error)
+}
+
+// DispatchEffect 原子提交第一笔派发记录后才把命令交给适配器。
+func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adapter EffectDispatchAdapter, proof effect.ApprovalProof) (err error) {
+	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
+		return err
+	}
+	if adapter.ID == "" || adapter.Dispatch == nil || effectID == "" {
+		return ErrInvalid
+	}
+	span := s.Tracer.Start(tracing.EffectDispatch, tracing.Session(sid), tracing.EffectID(effectID))
+	defer func() { span.End(model.TraceOutcome(err)) }()
+	key := effect.Key{SessionID: sid, EffectID: effectID}
+	var rootSessionID string
+	if isBudgetedEffect(effectID) {
+		var err error
+		rootSessionID, err = s.checkEffectBudgetForDispatch(ctx, key)
+		if err != nil {
+			return err
+		}
+	}
+	command := adapter.Command
+	command.ParamsJSON = slices.Clone(command.ParamsJSON)
+	command.RequiredParams = slices.Clone(command.RequiredParams)
+	command.Projection = proto.CloneOf(command.Projection)
+	command.Prepared = proto.CloneOf(command.Prepared)
+	checkedAt, err := s.checkEffectDisclosure(ctx, key, adapter.ID, command, &proof)
+	if err != nil {
+		return err
+	}
+	var sent effect.Effect
+	err = s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		if st.Closed != nil || st.DispatchedEffects[effectID] || st.Seq != checkedAt {
+			return session.Decision{}, ErrConflict
+		}
+		if _, ok := st.EffectStates[effectID]; !ok {
+			return session.Decision{}, ErrNotFound
+		}
+		row, err := stores.Effects.Get(ctx, key)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		if row.Key != key || row.AdapterID != adapter.ID {
+			return session.Decision{}, ErrInvalid
+		}
+		exec := st.Executions[row.ExecID]
+		if exec != nil && !executionSourceRunOpen(st, exec) {
+			return session.Decision{}, ErrConflict
+		}
+		setExecutionTrace(span, exec)
+		command.ApprovalTarget = approvalTarget(st, row, command.Approver, command.RevocationEpoch)
+		verified, err := s.authorizeEffectDispatch(ctx, stores.Effects, row, command, proof)
+		if err != nil {
+			return session.Decision{}, err
+		}
+		reconcileAt := stores.Store.Clock.Now().Add(effectCallTimeout)
+		if !adapter.InitialReconcileAt.IsZero() {
+			reconcileAt = adapter.InitialReconcileAt
+		}
+		sent, err = stores.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{
+			Proof: verified, ReconcileAt: reconcileAt,
+		})
+		if err != nil {
+			return session.Decision{}, err
+		}
+		event := &v2.Event{
+			Envelope: executionEnvelope(st, st.Executions[sent.ExecID]),
+			Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+				EffectId: sent.EffectID, AdapterId: sent.AdapterID, CapabilityVersion: sent.CapabilityVersion,
+				DeliveryNo: uint64(sent.DeliveryNo), DispatchEpoch: uint64(sent.DispatchEpoch),
+				ParamsSha256: sent.ParamsSHA256, ApprovalProofId: sent.ApprovalProofID, Recipient: sent.Recipient,
+			}},
+		}
+		return session.Decision{Events: []*v2.Event{event}}, nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.checkDispatchStillOpen(ctx, sid, key); err != nil {
+		return err
+	}
+	if rootSessionID != "" && rootSessionID != sid {
+		if err := s.checkExecutionDeletion(ctx, rootSessionID); err != nil {
+			return err
+		}
+	}
+	if _, err := s.checkEffectDisclosure(ctx, key, adapter.ID, command, &proof); err != nil {
+		return err
+	}
+	remaining := sent.ReconcileUntil.Sub(s.Store.Clock.Now())
+	if remaining <= 0 {
+		return effect.ErrTransition
+	}
+	callCtx, cancel := context.WithTimeout(span.Context(ctx), min(remaining, effectCallTimeout))
+	proof.ID = sent.ApprovalProofID
+	ev, callErr := adapter.Dispatch(callCtx, sent, command, proof)
+	cancel()
+	if ev == nil {
+		return callErr
+	}
+	if ev.Key != key {
+		return errors.Join(callErr, effect.ErrInvalid)
+	}
+	return errors.Join(callErr, s.RecordEffectEvidence(context.WithoutCancel(ctx), *ev))
+}
+
+// CancelEffect 先提交取消事实，只有确认未派发才能释放占用。重复请求继续补做对账。
+func (s *Service) CancelEffect(ctx context.Context, sid, effectID string) error {
+	if _, err := s.Load(ctx, sid); err != nil {
+		return err
+	}
+	return s.cancelEffectWithProof(ctx, sid, effectID, "", "")
+}
+
+func (s *Service) cancelExecutionEffects(ctx context.Context, st *session.State, execID, reason string) error {
+	if st == nil || st.Closed != nil || s.Effects == nil || s.ExecutionTransaction == nil {
+		return nil
+	}
+	exec := st.Executions[execID]
+	if exec == nil {
+		return nil
+	}
+	var errs []error
+	for _, effectID := range exec.PendingEffectIDs(st) {
+		if err := s.cancelEffectWithProof(ctx, st.SessionID, effectID, reason, ""); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// CancelExpiredApproval 仅消费账本上已过期、尚未派发的批准。并发派发获胜时继续走对账。
+func (s *Service) CancelExpiredApproval(ctx context.Context, key effect.Key) error {
+	row, err := s.Effects.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if row.ApprovalProofID == "" || row.DispatchStage != effect.Ready {
+		return ErrConflict
+	}
+	if row.CancelDisposition == effect.CancelNone {
+		st, err := s.Load(ctx, key.SessionID)
+		if err != nil {
+			return err
+		}
+		if err := row.CheckApprovalLifetime(st.Created.GetBusinessLine(), s.KernelKeys, s.Store.Clock.Now()); !errors.Is(err, auth.ErrApprovalExpired) {
+			if err != nil {
+				return err
+			}
+			return ErrConflict
+		}
+	}
+	return s.cancelEffectWithProof(ctx, key.SessionID, key.EffectID, "approval_expired", row.ApprovalProofID)
+}
+
+func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reason, proofID string) error {
+	key := effect.Key{SessionID: sid, EffectID: effectID}
+	var budget effectSettlement
+	var cancelNode struct {
+		endUser, nodeID string
+		needed          bool
+	}
+	var cancelChild struct {
+		endUser string
+		needed  bool
+	}
+	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		budget = effectSettlement{}
+		cancelNode = struct {
+			endUser, nodeID string
+			needed          bool
+		}{}
+		cancelChild = struct {
+			endUser string
+			needed  bool
+		}{}
+		track, exists := st.EffectStates[effectID]
+		if !exists {
+			return session.Decision{}, ErrNotFound
+		}
+		isReplay := track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE
+		var row effect.Effect
+		var err error
+		if isReplay {
+			row, err = stores.Effects.Get(ctx, key)
+		} else {
+			if st.Closed != nil {
+				return session.Decision{}, ErrConflict
+			}
+			if proofID != "" {
+				current, err := stores.Effects.Get(ctx, key)
+				if err != nil {
+					return session.Decision{}, err
+				}
+				if current.DispatchStage != effect.Ready || current.ApprovalProofID != proofID || current.DeliveryNo != 0 || st.DispatchedEffects[effectID] {
+					return session.Decision{}, ErrConflict
+				}
+			}
+			row, err = stores.Effects.RequestCancel(ctx, key)
+		}
+		if err != nil {
+			return session.Decision{}, err
+		}
+		if err := budget.capture(st, row); err != nil {
+			return session.Decision{}, err
+		}
+		if (row.AdapterID == effect.NodeAdapterID || row.AdapterID == effect.SandboxAdapterID) &&
+			(row.DispatchStage == effect.DispatchStarted || st.DispatchedEffects[effectID]) {
+			cancelNode.endUser = st.Created.GetEndUser()
+			cancelNode.nodeID = row.Recipient
+			cancelNode.needed = true
+		}
+		if row.AdapterID == effect.ChildExecutionAdapterID &&
+			(row.DispatchStage == effect.DispatchStarted || st.DispatchedEffects[effectID]) {
+			cancelChild.endUser = st.Created.GetEndUser()
+			cancelChild.needed = true
+		}
+		exec := st.Executions[row.ExecID]
+		if isReplay {
+			return session.Decision{}, nil
+		}
+		env := executionEnvelope(st, exec)
+		events := []*v2.Event{{
+			Envelope: env,
+			Payload:  &v2.Event_EffectCancelRequested{EffectCancelRequested: &v2.EffectCancelRequested{EffectId: effectID, Reason: reason}},
+		}}
+		if row.AdapterID == effect.OutputAdapterID && row.CancelDisposition == effect.CancelledBeforeDispatch && exec != nil {
+			if !exec.Status.Terminal() || exec.Status == session.ExecutionInterrupted {
+				events = append(events, &v2.Event{
+					Envelope: env,
+					Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+						ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, ProposalId: row.ProposalID, EffectId: effectID, Reason: cmp.Or(reason, "interrupted"),
+					}},
+				})
+			}
+		}
+		return session.Decision{Events: events, Wake: true}, nil
+	})
+	if err == nil && cancelNode.needed && s.Nodes != nil {
+		if cancelErr := s.Nodes.Cancel(ctx, cancelNode.endUser, cancelNode.nodeID, NodeEffectCallID(sid, effectID)); cancelErr != nil {
+			return cancelErr
+		}
+	}
+	if err == nil && cancelChild.needed && s.CancelChild != nil {
+		if cancelErr := s.CancelChild(ctx, sid, effectID, cancelChild.endUser); cancelErr != nil {
+			return cancelErr
+		}
+	}
+	if budget.row.CancelDisposition != effect.CancelledBeforeDispatch {
+		return err
+	}
+	return s.settleCommitted(ctx, &budget, err)
+}
+
+const effectCallTimeout = 5 * time.Second
+
+func (s *Service) authorizeEffectDispatch(ctx context.Context, ledger effect.Effects, row effect.Effect,
+	command effect.ApprovalInput, proof effect.ApprovalProof) (effect.VerifiedApproval, error) {
+	var verified effect.VerifiedApproval
+	if row.DispatchStage == effect.Ready && row.ApprovalProofID == "" {
+		binding, err := s.EffectApproval.Bind(ctx, command)
+		if err == nil && (binding.ParamsSHA256 != row.ParamsSHA256 || binding.ProjectionSHA256 != row.ProjectionSHA256) {
+			err = effect.ErrInvalid
+		}
+		return verified, err
+	}
+	if s.KernelKeys == nil {
+		return verified, ErrExecutionConfiguration
+	}
+	if row.DispatchStage == effect.AwaitingApproval || row.DispatchStage == effect.Planned {
+		approved, err := s.EffectApproval.VerifyApproval(ctx, s.KernelKeys, proof.Token, command)
+		if err != nil {
+			return verified, err
+		}
+		if _, err := ledger.Approve(ctx, row.Key, approved); err != nil {
+			return verified, err
+		}
+	}
+	return s.EffectApproval.VerifyDispatch(ctx, s.KernelKeys, proof.Token, command)
+}
+
+func (s *Service) checkDispatchStillOpen(ctx context.Context, sid string, key effect.Key) error {
+	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
+		return err
+	}
+	st, err := s.Store.Load(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if st.Created == nil || st.Closed != nil || !st.DispatchedEffects[key.EffectID] {
+		return ErrConflict
+	}
+	row, err := s.Effects.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	if row.CancelDisposition != effect.CancelNone || row.OutcomeKnowledge != effect.Pending || !s.Store.Clock.Now().Before(row.ReconcileUntil) {
+		return ErrConflict
+	}
+	return s.checkExecutionDeletion(ctx, sid)
+}
+
+// AuthorizeEffectRetry 在对账器重投前复查已固化的披露约束；对账器独立校验绑定的批准凭证。
+func (s *Service) AuthorizeEffectRetry(ctx context.Context, key effect.Key) error {
+	row, err := s.Effects.Get(ctx, key)
+	if err != nil {
+		return err
+	}
+	_, err = s.checkEffectDisclosure(ctx, key, row.AdapterID, effect.ApprovalInput{}, nil)
+	return err
+}

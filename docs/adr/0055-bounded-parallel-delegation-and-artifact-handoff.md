@@ -11,12 +11,12 @@ status: accepted
 1. **有界派发。** 内置循环按顺序派发同一轮相邻的委托，设备、沙箱、MCP 和提问等后续调用等前序结果到齐再推进。`delegation.max_fanout` 按父 Session 统计，包含前台和未了结的后台委托。超限返回错误结果，禁止派发。周期费用软配额和树级硬预算分别检查。
 2. **持久化、唤醒、模型续行分开。** 每个子 Run 独立幂等写回并原子唤醒父 Session。未收齐结果时仍须按原调用 ID 恢复未完成的派发，才能发现已删除的子 Session 或补回丢失的回写。只需等待时停放到最近期限，避免空转。内置循环等本轮所有调用有结果后才继续推理，转后台的占位结果不代表任务成功。
 3. **失败与取消。** 单个子 Run 失败、超时或被拒不连带取消同轮其他委托。父 Run 中断时级联取消仍在等待的委托，已转后台的按 ADR-0058 处理。审批与提问仍由用户处理，多条待答时不得擅自选择一个子任务代答。
-4. **定向复制。** 新效果使用显式 `artifact_refs`。内置委托通过 `artifacts` 点名父工件，回写兼容子 Run 最后一条回复的媒体和文字引用。每个方向都须核对来源归属与披露权限，按[交接上限](../../internal/delegation/delegation.go)处理。文字中出现 ID 不授予读取权。
+4. **定向复制。** 新效果使用显式 `artifact_refs`。内置委托通过 `artifacts` 点名父工件，回写兼容子 Run 最后一条回复的媒体和文字引用。每个方向都须核对来源归属与披露权限，按[交接上限](../../internal/kernel/delegation/delegation.go)处理。文字中出现 ID 不授予读取权。
 5. **副本独立归属。** 目标 Session、委托调用与来源工件共同确定副本 ID，重复派发和并发回写复用同一副本。复制后复查删除，`ArtifactCopied` 与对应输入或结果同批写入目标 Session。副本随所属 Session 删除，父删子联动，子任务权限取所有祖先的交集。[ADR-0031](0031-delegation-as-routed-calls.md)
 
 ## 验证
 
-用[委托测试](../../internal/delegation/)、[端到端测试](../../internal/e2e/delegation_test.go)和[模拟](../../internal/sim/)覆盖扇出上限、乱序完成、重复回写、父子中断和删除竞争、错误归属及删除后重派。评测并行委托的结果质量、耗时和缓存命中。
+用[委托测试](../../internal/kernel/delegation/)、[端到端测试](../../internal/testkit/e2e/delegation_test.go)和[模拟](../../internal/testkit/sim/)覆盖扇出上限、乱序完成、重复回写、父子中断和删除竞争、错误归属及删除后重派。评测并行委托的结果质量、耗时和缓存命中。
 
 ## Considered Options
 

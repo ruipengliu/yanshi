@@ -2,7 +2,9 @@ package nodesdk
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,7 +15,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 // MemLedger 是不持久化的 Ledger，仅用于测试。
@@ -67,13 +69,20 @@ func (l *MemLedger) Prune(before time.Time) error {
 // FileLedger 把每个 call_id 的记录存为目录下的一个文件，写入经 fsync 与原子重命名。
 type FileLedger struct{ Dir string }
 
-var safeID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var (
+	safeID           = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	structuredCallID = regexp.MustCompile(`^[A-Za-z0-9_:-]{1,512}$`)
+)
 
 func (l FileLedger) path(id string) (string, error) {
-	if !safeID.MatchString(id) {
-		return "", errors.New("invalid call id")
+	if safeID.MatchString(id) {
+		return filepath.Join(l.Dir, id), nil
 	}
-	return filepath.Join(l.Dir, id), nil
+	if structuredCallID.MatchString(id) {
+		sum := sha256.Sum256([]byte(id))
+		return filepath.Join(l.Dir, "h_"+hex.EncodeToString(sum[:])), nil
+	}
+	return "", errors.New("invalid call id")
 }
 
 // 文件格式 v2：魔数 "Y2"、State（1 字节）、UpdatedAt（Unix 纳秒，8 字节大端）、
@@ -103,7 +112,7 @@ func decodeRecord(id string, b []byte, modTime time.Time) (*Record, error) {
 		b = b[1:]
 	}
 	if r.State == StateDone {
-		r.Result = &v1.InvokeResult{}
+		r.Result = &v2.InvokeResult{}
 		if err := proto.Unmarshal(b, r.Result); err != nil {
 			return nil, err
 		}

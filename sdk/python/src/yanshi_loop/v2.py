@@ -180,7 +180,7 @@ def decode_step(raw: bytes) -> tuple[dict[str, Any], Step, list[dict[str, Any]]]
         state, version = saved.get("state", ""), saved.get("stateVersion", "")
         _restore_results(messages, saved.get("proposalId", ""), facts, exec_id)
     for fact in facts:
-        if user := fact.get("runRequested") or fact.get("steered"):
+        if user := fact.get("inputAccepted"):
             messages.append({"role": "user", "content": user.get("input", [])})
         elif assistant := fact.get("assistantMessage"):
             messages.append({"role": "assistant", "content": assistant.get("content", []),

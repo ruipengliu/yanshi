@@ -1,0 +1,201 @@
+"""Unit and live conformance tests for the async pure-L0 ``yanshi`` Python SDK."""
+
+from __future__ import annotations
+
+import json
+import socket
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import uvicorn
+
+from yanshi import (
+    DecideContext,
+    DeciderApp,
+    DraftStream,
+    ModelGatewayClient,
+    capability_intent,
+    child_execution_intent,
+    interaction_intent,
+    jcs_sha256,
+    output_intent,
+    tool,
+)
+
+
+def _start_app(app: DeciderApp) -> tuple[str, uvicorn.Server, threading.Thread]:
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    deadline = time.time() + 10
+    while not server.started and time.time() < deadline:
+        time.sleep(0.05)
+    assert server.started
+    return f"http://127.0.0.1:{port}", server, thread
+
+
+def _post_json(url: str, payload: dict[str, object], headers: dict[str, str] | None = None) -> tuple[int, str, str]:
+    req_headers = {"Content-Type": "application/json"}
+    if headers:
+        req_headers.update(headers)
+    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=req_headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, resp.headers.get("content-type", ""), resp.read().decode("utf-8")
+    except urllib.error.HTTPError as err:
+        return err.code, err.headers.get("content-type", ""), err.read().decode("utf-8")
+
+
+def test_tool_schema_and_jcs_binding() -> None:
+    @tool(version="v2", idempotent=True)
+    def lookup_order(order_id: str, include_items: bool = False, tags: list[str] | None = None) -> str:
+        """Fetch an order by ID."""
+        return order_id
+
+    spec = lookup_order.yanshi_tool
+    assert spec.name == "lookup_order"
+    assert spec.version == "v2"
+    assert spec.idempotent is True
+    assert spec.input_schema["required"] == ["order_id"]
+    assert spec.input_schema["properties"]["include_items"] == {"type": "boolean"}
+    assert spec.input_schema["properties"]["tags"] == {"type": "array", "items": {"type": "string"}}
+
+    intent = spec.to_intent("i1", {"order_id": "A1", "b": 2}, recipient="orders")
+    _, d1 = jcs_sha256({"b": 2, "order_id": "A1"})
+    assert intent["kind"] == "EFFECT_KIND_CAPABILITY"
+    assert intent["safetyProjection"]["payloadSha256"] == d1
+
+    assert output_intent("o1", "hello")["kind"] == "EFFECT_KIND_OUTPUT"
+    assert capability_intent("c1", "ping", {"n": 1})["kind"] == "EFFECT_KIND_CAPABILITY"
+    assert interaction_intent("x1", {"q": "ok?"})["kind"] == "EFFECT_KIND_INTERACTION"
+    assert child_execution_intent("k1", "helper", {"task": "run"})["kind"] == "EFFECT_KIND_CHILD_EXECUTION"
+
+
+def test_decider_app_negotiate_unary_and_ndjson() -> None:
+    app = DeciderApp()
+
+    @app.decide
+    async def handle(ctx: DecideContext, draft: DraftStream):
+        txt = ctx.last_user_text() or "empty"
+        await draft.send_delta(text="Hello ", reasoning="plan")
+        await draft.send_delta(text=txt)
+        return ctx.proposal().reply(f"Hello {txt}").done()
+
+    base, server, thread = _start_app(app)
+    try:
+        code, _, body = _post_json(
+            f"{base}/negotiate",
+            {"protocolMajor": 2, "protocolMinor": 0, "guaranteeTier": "TIER_L0_MEDIATED"},
+        )
+        assert code == 200
+        assert json.loads(body)["guaranteeTier"] == "TIER_L0_MEDIATED"
+
+        code, _, body = _post_json(f"{base}/negotiate", {"protocolMajor": 1})
+        assert code == 422
+        assert json.loads(body)["rejectionCode"] == "unsupported_protocol"
+
+        decide_req = {
+            "sessionId": "s1",
+            "execId": "e1",
+            "execEpoch": "1",
+            "stateRev": "0",
+            "factsThrough": "2",
+            "newFacts": [{"seq": "2", "inputAccepted": {"input": [{"text": {"text": "world"}}]}}],
+        }
+
+        code, _, body = _post_json(f"{base}/decide", decide_req)
+        assert code == 200
+        prop = json.loads(body)
+        assert prop["execId"] == "e1"
+        assert prop["control"]["kind"] == "WAIT_OR_DONE_KIND_DONE"
+        assert len(prop["intents"]) == 1
+
+        code, ct, body = _post_json(f"{base}/decide", decide_req, headers={"Accept": "application/x-ndjson"})
+        assert code == 200
+        assert "application/x-ndjson" in ct
+        lines = [json.loads(line) for line in body.strip().splitlines()]
+        assert lines[0] == {"delta": {"text": "Hello ", "reasoning": "plan"}}
+        assert lines[1] == {"delta": {"text": "world"}}
+        assert lines[2]["proposal"]["execId"] == "e1"
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+
+
+def test_model_gateway_client_forwards_step_token_and_traceparent() -> None:
+    captured: dict[str, str] = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            captured["path"] = self.path
+            captured["auth"] = self.headers.get("Authorization", "")
+            captured["tp"] = self.headers.get("traceparent", "")
+            body = json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        gw = ModelGatewayClient(f"http://127.0.0.1:{srv.server_port}")
+        tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+        res = gw.chat_completions(
+            step_token="st_123",
+            model="echo/any",
+            messages=[{"role": "user", "content": "hi"}],
+            traceparent=tp,
+        )
+        assert res["choices"][0]["message"]["content"] == "ok"
+        assert captured == {
+            "path": "/v2/model/chat/completions",
+            "auth": "Bearer st_123",
+            "tp": tp,
+        }
+    finally:
+        srv.shutdown()
+
+
+def test_live_yanshi_conformance_against_python_decider() -> None:
+    app = DeciderApp()
+
+    @app.decide
+    async def handle(ctx: DecideContext, draft: DraftStream):
+        reply = f"python-ok: {ctx.last_user_text()}"
+        await draft.send_delta(text=reply)
+        return ctx.proposal().reply(reply).done()
+
+    base, server, thread = _start_app(app)
+    try:
+        repo_root = Path(__file__).resolve().parents[3]
+        proc = subprocess.run(
+            ["go", "run", "./cmd/yanshi", "conformance", "-decider-url", base],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=90,
+            check=False,
+        )
+        assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        assert "[PASS] negotiate" in proc.stdout
+        assert "[PASS] single_turn_execution" in proc.stdout
+        assert "[PASS] idempotent_decide_replay" in proc.stdout
+        assert "[PASS] multi_turn_followup" in proc.stdout
+        assert "[PASS] step_token_model_gate" in proc.stdout
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)

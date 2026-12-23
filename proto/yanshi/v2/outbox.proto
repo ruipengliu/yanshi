@@ -2,7 +2,6 @@ syntax = "proto3";
 
 package yanshi.v2;
 
-import "yanshi/v1/event.proto";
 import "yanshi/v2/event.proto";
 
 option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v2;yanshiv2";
@@ -48,10 +47,8 @@ message OutboxEnvelope {
   string session_id = 4;
   uint64 seq = 5;
   string kind = 6;
-  string run_id = 7;
-  string call_id = 8;
-  string agent = 9;
-  string agent_version = 10;
+  reserved 7, 8, 9, 10;
+  reserved "run_id", "call_id", "agent", "agent_version";
   string reason = 11;
   string deletion_request_id = 12;
   string proposal_id = 13;
@@ -98,7 +95,8 @@ message RecoverOutboxResponse {
   repeated string session_ids = 1;
   // 归属过滤可能产生空页，有 next_session 时仍须继续。
   string next_session = 2;
-  repeated yanshi.v1.Event facts = 3;
+  reserved 3;
+  reserved "facts";
   // 原日志的扫描位置，包括未公开的事件。
   uint64 through_seq = 4;
   bool more = 5;

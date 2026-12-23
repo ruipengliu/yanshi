@@ -8,7 +8,7 @@ status: accepted
 
 ## 决定
 
-- 外部循环可返回整条回复，也可先发草稿。v1 流式响应使用 NDJSON，须以完整的 `LoopStepResponse` 结束，缺失终帧视作失败。精确的格式、接管和状态上限以 [循环契约](0062-external-loop-contract.md) 与 [loop.proto](../../proto/yanshi/v1/loop.proto) 为准。
+- 外部循环可返回整条回复，也可先发草稿。v1 流式响应使用 NDJSON，须以完整的 `LoopStepResponse` 结束，缺失终帧视作失败。精确的格式、接管和状态上限以 [循环契约](0062-external-loop-contract.md) 与 原 v1 外部循环协议（已按 ADR-0080 退役，统一见 `proto/yanshi/v2/execution.proto`） 为准。
 - 草稿可被覆盖，不作最终事实。完整回复写日志前须通过审核。失败时丢弃未提交的草稿，连接层不得在输出增量后透明重试，否则用户可能看到重复内容。按 ADR-0076 隔离流代次。
 - 外部状态对平台不透明，携带版本并随 Session 删除。费用按平台可核验的步与模型调用计量，禁止把业务自报与网关用量重复计费。见 ADR-0019、0062、0063。
 

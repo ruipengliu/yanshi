@@ -11,7 +11,7 @@ status: accepted（2026-11-22 定稿；2026-11-29 方向修订：见 ADR-0073）
 ## 决定
 
 1. **可用的定义由业务线配置声明，定义文件不变。** `businesslines/<业务线>.yaml` 增加 `agents.allow`，并在已有的 `oneshots` 下增加 `oneshots.allow`（与 `oneshots.max_concurrency` 并列），两者都是名称 glob 列表（`path.Match`），列出本业务线可以使用的 AgentDef 与 Oneshot；`["*"]` 表示全部。定义文件仍是一个文件一个 (name, version)，名称在一个内核中唯一，不写业务线：业务线名是部署配置，同一份定义在不同部署中可能属于不同的业务线（开发中的 `demo`、评测中的 `eval`）。共享即是在多条业务线的配置中列出同一个名称，因而总是显式的。
-2. **在入口检查，已有 Session 不受影响。** 检查点：建 Session（默认版本与指定版本，HTTP 与 Connection 同经 `service.Create`）、委托（子 Session 经同一入口以父 Session 的业务线创建；委托目录只列出本业务线可用的 AgentDef，`agent:*` 随之收窄）、单次调用。未列出的定义与不存在的定义返回同样的错误，不暴露其他业务线有哪些定义。Worker 读取 `State.Agent`、祖先白名单求交、Call 启动与同名换版本（`AgentSwitched`）不再检查：Session 的定义在创建时已获准。从列表中删去一个名称只阻止新的 Session、委托与单次调用；要停用已有 Session 的版本，照旧在发布配置中撤回。
+2. **在入口检查，已有 Session 不受影响。** 检查点：建 Session（默认版本与指定版本，HTTP 与 Connection 同经 `service.Create`）、委托（子 Session 经同一入口以父 Session 的业务线创建；委托目录只列出本业务线可用的 AgentDef，`agent:*` 随之收窄）、单次调用。未列出的定义与不存在的定义返回同样的错误，不暴露其他业务线有哪些定义。Worker 读取 目标登记版本、祖先白名单求交、Call 启动与同名换版本（`AgentSwitched`）不再检查：Session 的定义在创建时已获准。从列表中删去一个名称只阻止新的 Session、委托与单次调用；要停用已有 Session 的版本，照旧在发布配置中撤回。
 3. **jwt 模式下必须声明。** `-auth jwt` 时业务线配置缺少 `agents.allow` 即启动失败；`oneshots.allow` 缺省为空（不能调用任何单次调用）。`-auth none` 的开发模式信任自报身份，未声明的业务线不受限制。`yanshi keygen` 生成的开发配置写 `["*"]`。
 4. **单次调用的声明名并发槽按业务线计。** `oneshots.max_concurrency`（业务线）与合计上限不变；定义声明的 `concurrency` 改为每条业务线各自的上限，共享同一单次调用的业务线不再争抢同一组名额。
 5. **MCP Server 以 (业务线, 名称) 为键。** 登记的唯一性检查、连接与工具缓存都改为按 (业务线, 名称)；工具名 `mcp_<server>__<tool>` 不变（一个 Session 只属于一条业务线，名称在其中唯一）。两条业务线可以在同一单元各自登记同名的 Server。

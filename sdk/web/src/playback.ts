@@ -1,15 +1,15 @@
-import type { CallOutputAudio, CallResponseDone, StreamCancelled } from "./gen/yanshi/v1/node_pb.js";
+import type { CallOutputAudio, CallResponseDone, StreamCancelled } from "./gen/yanshi/v2/node_pb.js";
 
-/** ACK 是累计快照，周期须短于网关的默认 300 ms 聚合窗口。 */
+/** Cumulative ACK interval; must stay shorter than the gateway's 300 ms aggregation window. */
 export const PLAYBACK_ACK_INTERVAL_MS = 100;
 
-// 与 Go SDK 和网关约定的上限保持一致。
+// Keep bounds aligned with the Go SDK and gateway.
 const MAX_PENDING_CHUNKS = 128;
 const MAX_PENDING_BYTES = 1 << 20;
 const MAX_PLAYBACK_GAPS = 128;
 type Gap = { fromSeq: bigint; throughSeq: bigint };
 
-/** 同一代次的音频片序、接收前缀和宿主消费证据。 */
+/** Tracks per-generation audio chunk ordering, contiguous received prefix, and host playback evidence. */
 export class Playback {
   nextChunk = 1n;
   received = 0n;
@@ -65,7 +65,7 @@ export class Playback {
     return this.releasePending();
   }
 
-  // 跨洞交付后保留缺片证据，迟到分片不能倒插，连续水位也不再推进。
+  // Retain missing-chunk gap evidence after advancing past a hole; late chunks cannot back-fill and continuous watermark stops advancing.
   releasePending(): CallOutputAudio[] {
     if (!this.#pending.size) return [];
     const pending = this.#ordered();

@@ -1,8 +1,8 @@
 {
   "name": "@yanshi/client",
   "version": "0.1.0",
-  "description": "yanshi 会话客户端 SDK（网页与 JavaScript 运行时）",
-  "license": "UNLICENSED",
+  "description": "Yanshi session client SDK for browsers and JavaScript runtimes",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "main": "./dist/src/index.js",
@@ -21,8 +21,8 @@
     "lint": "prettier --check .",
     "format": "prettier --write .",
     "test": "tsc -p . && node --test dist/test/*.test.js",
-    "bundle": "esbuild src/index.ts --bundle --format=esm --minify --target=es2022 --legal-comments=none --outfile=../../internal/webui/static/yanshi.js",
-    "bundle:check": "esbuild src/index.ts --bundle --format=esm --minify --target=es2022 --legal-comments=none --outfile=dist/yanshi.js --log-level=warning && cmp -s dist/yanshi.js ../../internal/webui/static/yanshi.js || (echo 'internal/webui/static/yanshi.js is stale: run pnpm bundle in sdk/web' && exit 1)"
+    "bundle": "esbuild src/index.ts --bundle --format=esm --minify --target=es2022 --legal-comments=none --outfile=../../internal/extensions/console/static/yanshi.js",
+    "bundle:check": "esbuild src/index.ts --bundle --format=esm --minify --target=es2022 --legal-comments=none --outfile=dist/yanshi.js --log-level=warning && cmp -s dist/yanshi.js ../../internal/extensions/console/static/yanshi.js || (echo 'internal/extensions/console/static/yanshi.js is stale: run pnpm bundle in sdk/web' && exit 1)"
   },
   "dependencies": {
     "@bufbuild/protobuf": "2.16.0"

@@ -12,31 +12,32 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
-	"yanshi/internal/agent/agentdef"
-	"yanshi/internal/agent/bridge"
-	"yanshi/internal/app"
-	"yanshi/internal/auth"
-	"yanshi/internal/clock"
-	"yanshi/internal/extloop"
-	"yanshi/internal/httpapi"
-	"yanshi/internal/ids"
-	"yanshi/internal/lifecycle"
-	"yanshi/internal/model"
-	"yanshi/internal/model/openaicompat"
-	"yanshi/internal/modelgw"
-	"yanshi/internal/moderation"
-	"yanshi/internal/service"
-	"yanshi/internal/session"
-	"yanshi/internal/usage"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/gateway"
+	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
+	"github.com/ruipengliu/yanshi/internal/gateway/modelapi"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
+	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/kernel/usage"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/model"
+	"github.com/ruipengliu/yanshi/internal/platform/model/openaicompat"
 )
 
 type modelGatewayFixture struct {
-	core   *app.Core
-	agents *agentdef.Registry
-	st     *session.State
-	clk    *clock.Fake
-	h      http.Handler
+	kernel  *wiring.Kernel
+	rt      *gateway.Runtime
+	targets *target.MemRegistry
+	st      *session.State
+	clk     *clock.Fake
+	h       http.Handler
 }
 
 func newModelGatewayFixture(t *testing.T, provider model.Provider) *modelGatewayFixture {
@@ -46,7 +47,7 @@ func newModelGatewayFixture(t *testing.T, provider model.Provider) *modelGateway
 
 func newModelGatewayFixtureForRef(t *testing.T, provider model.Provider, ref string) *modelGatewayFixture {
 	t.Helper()
-	clk := clock.NewFake(time.Now())
+	clk := clock.NewFake(time.Now().UTC().Truncate(time.Second))
 	keys, err := auth.NewKernelKeyring(clk, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -54,36 +55,63 @@ func newModelGatewayFixtureForRef(t *testing.T, provider model.Provider, ref str
 	if err := keys.GenerateKey(auth.PurposeStepToken, "biz", "test-step"); err != nil {
 		t.Fatal(err)
 	}
-	def := &agentdef.Def{Name: "agent", Version: "1", Model: ref, Context: agentdef.Context{SummaryModel: "test/summary"}}
-	agents, err := agentdef.NewRegistry(def)
+	targets, err := target.NewRegistry(&target.Target{
+		BusinessLine:          "biz",
+		ID:                    "agent",
+		Version:               "1",
+		Default:               true,
+		AllowedModels:         []string{ref},
+		AllowedRealtimeModels: []string{"test/asr", "test/tts"},
+		Decider:               target.DeciderEndpoint{URL: "https://decider.example"},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	stores := app.Memory(clk)
-	core := app.NewCore(stores, app.Options{Clock: clk, IDs: ids.Sequential, KernelKeys: keys, Agents: agents, Model: provider,
-		ASRModel: "test/asr", TTSModel: "test/tts", Moderator: moderation.Mock{},
-		Meter: &usage.Meter{Store: stores.Usage, Prices: &usage.PriceList{}}})
-	sid, err := core.Store.IDs.Session("user")
+	stores := wiring.Memory(clk)
+	k := wiring.New(stores, wiring.Options{
+		Clock:   clk,
+		IDs:     ids.Sequential,
+		Targets: targets,
+		Security: wiring.SecurityOptions{
+			KernelKeys: keys,
+			Moderator:  moderation.Mock{},
+		},
+		Models: wiring.ModelOptions{
+			Model:    provider,
+			ASRModel: "test/asr",
+			TTSModel: "test/tts",
+		},
+		Limits: wiring.LimitOptions{
+			Meter: &usage.Meter{Store: stores.Usage, Prices: &usage.PriceList{}},
+		},
+	})
+	rt := gateway.New(k, gateway.Options{})
+	sid, err := k.Store.IDs.Session("user")
 	if err != nil {
 		t.Fatal(err)
 	}
 	st := &session.State{SessionID: sid}
-	if err := core.Store.Commit(t.Context(), st,
-		&v1.Event{Payload: &v1.Event_SessionCreated{SessionCreated: &v1.SessionCreated{BusinessLine: "biz", EndUser: "user", Agent: def.Ref()}}},
+	if err := k.Store.Commit(t.Context(), st,
+		&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
+			BusinessLine: "biz", EndUser: "user", Target: &v2.TargetRef{TargetId: "agent", Version: "1"},
+		}}},
 		executionEpoch(1)); err != nil {
 		t.Fatal(err)
 	}
-	return &modelGatewayFixture{core: core, agents: agents, st: st, clk: clk,
-		h: (&httpapi.Server{ModelEndpoint: core.LoopModels, LoopModels: core.LoopModels}).Handler()}
+	return &modelGatewayFixture{kernel: k, rt: rt, targets: targets, st: st, clk: clk, h: rt.HTTP.Handler()}
 }
 
-func executionEpoch(epoch uint64) *v1.Event {
-	return &v1.Event{Payload: &v1.Event_ExecutionStarted{ExecutionStarted: &v1.ExecutionStarted{ExecId: "exec", ExecEpoch: epoch, BizVersion: "1"}}}
+func executionEpoch(epoch uint64) *v2.Event {
+	return &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: epoch, BizVersion: "1"}}}
 }
 
 func (f *modelGatewayFixture) token(t *testing.T) string {
 	t.Helper()
-	req, err := f.core.Service.BuildDecideRequest(t.Context(), f.st, "exec")
+	opts, err := f.kernel.ExecutionOptions(t.Context(), f.st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := f.kernel.Service.BuildDecideRequest(t.Context(), f.st, "exec", opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,14 +122,14 @@ func (f *modelGatewayFixture) post(ctx context.Context, path, token, body, gener
 	req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
 	if generation != "" {
-		req.Header.Set(extloop.StreamGenerationHeader, generation)
+		req.Header.Set(modelapi.StreamGenerationHeader, generation)
 	}
 	rec := httptest.NewRecorder()
 	f.h.ServeHTTP(rec, req)
 	return rec
 }
 
-const modelChat = "/v1/model/chat/completions"
+const modelChat = "/v2/model/chat/completions"
 
 type testModel func(context.Context, *model.Request, func(model.Delta)) (*model.Response, error)
 
@@ -128,7 +156,6 @@ func (s modelMeterStore) Record(ctx context.Context, entry *usage.Entry) error {
 }
 
 func TestModelGatewayStepDeadlineDuringMeteringReturnsTimeout(t *testing.T) {
-	// 提供商成功返回，或连同用量返回模型超时；两种情况下步令牌都在计量期间到期，端点保持基线的 504。
 	for _, tc := range []struct {
 		name string
 		err  error
@@ -144,9 +171,9 @@ func testStepDeadlineDuringMetering(t *testing.T, providerErr error) {
 			t.Fatalf("提供商返回前调用已到期：%v", err)
 		}
 		callCtx = ctx
-		return &model.Response{Content: model.TextBlocks("模型正文"), Usage: &v1.Usage{InputTokens: 3}}, providerErr
+		return &model.Response{Content: model.TextBlocks("模型正文"), Usage: &v2.Usage{InputTokens: 3}}, providerErr
 	}))
-	g := f.core.ModelGateway
+	g := f.kernel.ModelGateway
 	g.Deletions = modelDeadlineDeletions{g.Deletions}
 	store := g.Meter.Store
 	metered := false
@@ -162,7 +189,7 @@ func testStepDeadlineDuringMetering(t *testing.T, providerErr error) {
 		metered = true
 		return store.Record(ctx, entry)
 	}}
-	token, err := f.core.Service.KernelKeys.SignStepToken("biz", auth.StepTokenBinding{
+	token, err := f.kernel.Service.KernelKeys.SignStepToken("biz", auth.StepTokenBinding{
 		Audience: service.ExecutionModelAudience, SessionID: f.st.SessionID, BusinessLine: "biz", EndUser: "user", ExecID: "exec", ExecEpoch: 1,
 	}, auth.KernelTokenLifetime{JTI: "short-step", IssuedAt: f.clk.Now(), ExpiresAt: time.Now().Truncate(time.Second).Add(2 * time.Second)})
 	if err != nil {
@@ -193,7 +220,7 @@ func TestModelGatewayPrefixBytes(t *testing.T) {
 	f := newModelGatewayFixture(t, provider)
 	msgs := []model.Message{
 		{Role: model.RoleUser, Content: model.TextBlocks("请查")},
-		{Role: model.RoleAssistant, ToolCalls: []*v1.ToolCall{{CallId: "id", Capability: "z", ArgumentsJson: "{}"}}},
+		{Role: model.RoleAssistant, ToolCalls: []*model.ToolCall{{CallId: "id", Capability: "z", ArgumentsJson: "{}"}}},
 		{Role: model.RoleTool, ToolCallID: "id", Content: model.TextBlocks("结果")},
 	}
 	tools := []model.ToolSpec{{Name: "z", Description: "最后", InputSchema: []byte(`{"type":"object"}`)}, {Name: "a", InputSchema: []byte(`{}`)}}
@@ -203,7 +230,7 @@ func TestModelGatewayPrefixBytes(t *testing.T) {
 	}
 	grant := modelgw.Admission{Scope: usage.Scope{BusinessLine: "biz", EndUser: "user", SessionID: f.st.SessionID},
 		AllowedModels: []string{"test/chat"}, Stream: modelgw.Stream{Key: "other", Generation: 9}}
-	if _, err := f.core.ModelGateway.Generate(t.Context(), grant, req, nil); err != nil {
+	if _, err := f.kernel.ModelGateway.Generate(t.Context(), grant, req, nil); err != nil {
 		t.Fatal(err)
 	}
 	body := `{"model":"test/chat","max_completion_tokens":50,"messages":[
@@ -227,7 +254,7 @@ func TestModelGatewayPrefixBytes(t *testing.T) {
 
 func checkModelUsage(t *testing.T, f *modelGatewayFixture, want map[string]int64) {
 	t.Helper()
-	rows, err := f.core.Stores.Usage.Report(t.Context(), usage.Query{
+	rows, err := f.kernel.Stores.Usage.Report(t.Context(), usage.Query{
 		BusinessLine: "biz", GroupBy: usage.ByModel, From: f.clk.Now().Add(-time.Hour), To: f.clk.Now().Add(time.Hour),
 	})
 	if err != nil || len(rows) != len(want) {
@@ -247,14 +274,6 @@ func TestModelGatewayExecutionRejections(t *testing.T) {
 	}))
 	body := `{"model":"test/chat","messages":[{"role":"user","content":"输入"}]}`
 	token := f.token(t)
-	legacyKeys := []extloop.TokenKey{{KID: "legacy", Secret: strings.Repeat("a", 32)}}
-	f.core.LoopModels.Keys = func(string, string) ([]extloop.TokenKey, time.Duration) { return legacyKeys, time.Minute }
-	legacy, err := extloop.SignStep(legacyKeys, extloop.StepClaims{
-		BusinessLine: "biz", Loop: "step", SessionID: f.st.SessionID, RunID: "exec", EndUser: "user", AgentName: "agent", AgentVersion: "1",
-	}, f.clk.Now(), time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
 	expect := func(path, key, body string, code int) {
 		t.Helper()
 		if w := f.post(t.Context(), path, key, body, "1"); w.Code != code {
@@ -269,12 +288,12 @@ func TestModelGatewayExecutionRejections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{modelChat, "/v1/model/speech/transcribe", "/v1/model/speech/synthesize", "/v1/model/streams/exec/cancel"} {
-		expect(path, legacy, body, http.StatusUnauthorized)
+	for _, path := range []string{modelChat, "/v2/model/speech/transcribe", "/v2/model/speech/synthesize", "/v2/model/streams/exec/cancel"} {
+		expect(path, "invalid-token", body, http.StatusUnauthorized)
 		expect(path, serviceToken, body, http.StatusUnauthorized)
 	}
 	expect(modelChat, token, strings.Replace(body, "test/chat", "test/unlisted", 1), http.StatusBadRequest)
-	if err := f.core.Store.Commit(t.Context(), f.st, executionEpoch(2)); err != nil {
+	if err := f.kernel.Store.Commit(t.Context(), f.st, executionEpoch(2)); err != nil {
 		t.Fatal(err)
 	}
 	expect(modelChat, token, body, http.StatusUnauthorized)
@@ -282,7 +301,7 @@ func TestModelGatewayExecutionRejections(t *testing.T) {
 	f.clk.Advance(time.Hour)
 	expect(modelChat, token, body, http.StatusUnauthorized)
 	token = f.token(t)
-	if err := f.core.Service.Delete(t.Context(), f.st.SessionID, "test", ""); err != nil {
+	if err := f.kernel.Service.Delete(t.Context(), f.st.SessionID, "test", ""); err != nil {
 		t.Fatal(err)
 	}
 	expect(modelChat, token, body, http.StatusUnauthorized)
@@ -303,10 +322,10 @@ func (p *modelSpeechProvider) Synthesize(context.Context, string) ([]byte, int, 
 
 func TestModelGatewayMissingGateway(t *testing.T) {
 	f := newModelGatewayFixture(t, nil)
-	f.core.LoopModels.Gateway = nil
+	f.rt.Models.Gateway = nil
 	token := f.token(t)
 	for _, path := range []string{
-		"/v1/model/speech/transcribe", "/v1/model/speech/synthesize", "/v1/model/streams/exec/cancel",
+		"/v2/model/speech/transcribe", "/v2/model/speech/synthesize", "/v2/model/streams/exec/cancel",
 	} {
 		t.Run(path, func(t *testing.T) {
 			w := f.post(t.Context(), path, token, "RIFF", "1")
@@ -326,25 +345,25 @@ func TestModelGatewaySpeechAndCancel(t *testing.T) {
 		return nil, ctx.Err()
 	}))
 	speech := &modelSpeechProvider{}
-	f.core.ModelGateway.Speech = speech
-	f.core.ModelGateway.StreamLease = 300 * time.Millisecond
+	f.kernel.ModelGateway.Speech = speech
+	f.kernel.ModelGateway.StreamLease = 300 * time.Millisecond
 	token := f.token(t)
-	w := f.post(t.Context(), "/v1/model/speech/transcribe", token, "RIFF", "1")
+	w := f.post(t.Context(), "/v2/model/speech/transcribe", token, "RIFF", "1")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "识别") {
 		t.Fatalf("识别 HTTP %d: %s", w.Code, w.Body)
 	}
-	w = f.post(t.Context(), "/v1/model/speech/synthesize", token, `{"text":"【违规测试】"}`, "1")
+	w = f.post(t.Context(), "/v2/model/speech/synthesize", token, `{"text":"【违规测试】"}`, "1")
 	if w.Code != http.StatusUnprocessableEntity || speech.tts != 0 {
 		t.Fatalf("审核 HTTP %d: %s，合成调用 %d", w.Code, w.Body, speech.tts)
 	}
-	moderator := f.core.ModelGateway.Moderator
-	f.core.ModelGateway.Moderator = nil
-	w = f.post(t.Context(), "/v1/model/speech/synthesize", token, `{"text":"播报"}`, "2")
+	moderator := f.kernel.ModelGateway.Moderator
+	f.kernel.ModelGateway.Moderator = nil
+	w = f.post(t.Context(), "/v2/model/speech/synthesize", token, `{"text":"播报"}`, "2")
 	if w.Code != http.StatusServiceUnavailable || speech.tts != 0 {
 		t.Fatalf("审核不可用 HTTP %d: %s，合成调用 %d", w.Code, w.Body, speech.tts)
 	}
-	f.core.ModelGateway.Moderator = moderator
-	w = f.post(t.Context(), "/v1/model/speech/synthesize", token, `{"text":"播报"}`, "2")
+	f.kernel.ModelGateway.Moderator = moderator
+	w = f.post(t.Context(), "/v2/model/speech/synthesize", token, `{"text":"播报"}`, "2")
 	if w.Code != http.StatusOK || !bytes.HasPrefix(w.Body.Bytes(), []byte("RIFF")) || speech.asr != 1 || speech.tts != 1 {
 		t.Fatalf("合成 HTTP %d，识别 %d 次，合成 %d 次", w.Code, speech.asr, speech.tts)
 	}
@@ -363,9 +382,10 @@ func TestModelGatewaySpeechAndCancel(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	// 请求已进入第一个网关。取消经同一 HTTP 路由交给无活跃调用、无通知的第二个网关。
-	cancelEndpoint := &extloop.Endpoint{AuthorizeExecution: f.core.LoopModels.AuthorizeExecution,
-		Gateway: &modelgw.Gateway{Streams: f.core.Stores.ModelStreams, Deletions: f.core.Stores.Deletions}}
+	cancelEndpoint := &modelapi.Endpoint{
+		AuthorizeExecution: f.rt.Models.AuthorizeExecution,
+		Gateway:            &modelgw.Gateway{Streams: f.kernel.Stores.ModelStreams, Deletions: f.kernel.Stores.Deletions},
+	}
 	canceller := &modelGatewayFixture{h: (&httpapi.Server{ModelEndpoint: cancelEndpoint}).Handler()}
 	for _, tc := range []struct {
 		key, gen string
@@ -374,7 +394,7 @@ func TestModelGatewaySpeechAndCancel(t *testing.T) {
 		{"other", "3", http.StatusNotFound}, {"exec", "2", http.StatusNotFound}, {"exec", "3", http.StatusNoContent},
 		{"exec", "3", http.StatusNoContent}, {"exec", "invalid", http.StatusBadRequest},
 	} {
-		if w := canceller.post(t.Context(), "/v1/model/streams/"+tc.key+"/cancel", token, "", tc.gen); w.Code != tc.want {
+		if w := canceller.post(t.Context(), "/v2/model/streams/"+tc.key+"/cancel", token, "", tc.gen); w.Code != tc.want {
 			t.Fatalf("取消 HTTP %d，预期 %d", w.Code, tc.want)
 		}
 	}
@@ -386,52 +406,4 @@ func TestModelGatewaySpeechAndCancel(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-}
-
-func TestL1CallsModelGateway(t *testing.T) {
-	for _, ref := range []string{"test/chat", "openrouter/vendor/chat:low"} {
-		t.Run(ref, func(t *testing.T) { testL1CallsModelGateway(t, ref) })
-	}
-}
-
-func testL1CallsModelGateway(t *testing.T, ref string) {
-	t.Helper()
-	f := newModelGatewayFixtureForRef(t, testModel(func(_ context.Context, req *model.Request, _ func(model.Delta)) (*model.Response, error) {
-		if req.Model != ref {
-			t.Errorf("L1 模型引用 %q，期望 %q", req.Model, ref)
-		}
-		return &model.Response{Content: model.TextBlocks("远端"), Usage: &v1.Usage{InputTokens: 2}}, nil
-	}), ref)
-	requests := make(chan string, 2)
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests <- r.URL.Path
-		f.h.ServeHTTP(w, r)
-	}))
-	defer upstream.Close()
-	logger, err := serveLogger(io.Discard, "text")
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux, err := l1Mux(f.agents, upstream.URL, "", "", logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts, err := f.core.ExecutionOptions(t.Context(), f.st)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req, err := f.core.Service.BuildDecideRequest(t.Context(), f.st, "exec", opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := bridge.Client{URL: "http://l1.test", NegotiatePath: "/v1/l1/negotiate", DecidePath: "/v1/l1/decide",
-		HTTP: &http.Client{Transport: l1TestTransport{mux}}, Profile: bridge.StandardProfile(bridge.TierL0Mediated)}
-	p, err := client.HandleDecide(t.Context(), req)
-	if err != nil || p.GetControl().GetKind() != v1.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE || len(requests) != 1 {
-		t.Fatalf("L1 提案 %v，错误 %v，模型 HTTP 请求 %d 次", p, err, len(requests))
-	}
-	if got := <-requests; got != modelChat {
-		t.Fatalf("L1 模型路径 %s", got)
-	}
-	checkModelUsage(t, f, map[string]int64{ref: 1})
 }

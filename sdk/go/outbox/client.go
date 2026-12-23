@@ -1,4 +1,4 @@
-// Package outbox 提供 Outbox v2 的 HTTP 客户端与可恢复消费者。
+// Package outbox provides the HTTP client and resumable consumer for Outbox v2.
 package outbox
 
 import (
@@ -27,7 +27,8 @@ var (
 	ErrDeleted   = errors.New("outbox_session_not_found")
 )
 
-// Source 的业务线与过滤集在消费者生命周期内固定。发现响应明确列出暂不可用的分区。
+// Source pins the business line and event-kind filter for a consumer lifetime.
+// Discovery responses explicitly list temporarily unavailable partitions.
 type Source interface {
 	Discover(context.Context) (*v2.DiscoverOutboxResponse, error)
 	Read(ctx context.Context, handle, token string, limit int) (*v2.ReadOutboxResponse, error)
@@ -43,7 +44,8 @@ type Client struct {
 	http         *http.Client
 }
 
-// NewClient 的 bearer 每次请求调用，便于刷新业务线服务令牌。HTTP 客户端应配置请求超时。
+// NewClient constructs a Client invoking bearer on each request so service tokens can rotate.
+// Callers should configure request timeouts on httpClient.
 func NewClient(baseURL, businessLine string, kinds []string, bearer func(context.Context) (string, error), httpClient *http.Client) (*Client, error) {
 	base, err := url.Parse(baseURL)
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" ||
@@ -135,7 +137,7 @@ func (c *Client) get(ctx context.Context, handle, operation string, q url.Values
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// net/url.Error 包含带令牌的 URL。
+		// net/url.Error may include URLs containing credentials.
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}

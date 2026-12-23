@@ -111,13 +111,12 @@ func TestRoleBindFailurePrecedesStorage(t *testing.T) {
 	d := t.TempDir()
 	for _, tc := range []struct{ name, roles, flag string }{
 		{"gateway", "gateway", "-addr"},
-		{"l1", "worker,l1", "-l1-addr"},
 		{"adapter", "worker,adapter", "-adapter-addr"},
 		{"peer", "worker", "-peer-addr"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := serve([]string{"-roles=" + tc.roles, tc.flag + "=" + ln.Addr().String(),
-				"-agents=" + d, "-oneshots=" + d, "-mcp=" + d, "-storage=invalid"})
+				"-targets=" + d, "-mcp=" + d, "-storage=invalid"})
 			if err == nil || !strings.Contains(err.Error(), tc.name+" listen") {
 				t.Fatalf("监听失败前访问了存储: %v", err)
 			}
@@ -135,9 +134,9 @@ func TestRoleBindFailureReleasesEarlierPorts(t *testing.T) {
 	addr := ln.Addr().String()
 	ln.Close()
 	d := t.TempDir()
-	err = serve([]string{"-roles=gateway,l1", "-addr=" + addr, "-l1-addr=" + addr,
-		"-agents=" + d, "-oneshots=" + d, "-storage=invalid"})
-	if err == nil || !strings.Contains(err.Error(), "l1 listen") {
+	err = serve([]string{"-roles=gateway,adapter", "-addr=" + addr, "-adapter-addr=" + addr,
+		"-targets=" + d, "-mcp=" + d, "-storage=invalid"})
+	if err == nil || !strings.Contains(err.Error(), "adapter listen") {
 		t.Fatalf("同一地址的第二个角色未被拦截: %v", err)
 	}
 	ln, err = net.Listen("tcp", addr)

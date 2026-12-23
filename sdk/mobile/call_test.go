@@ -11,7 +11,7 @@ import (
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/proto"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 type callView struct {
@@ -69,19 +69,19 @@ func TestMobileCallPlaybackBridge(t *testing.T) {
 			}
 			t.Cleanup(c.Stop)
 			ws := waitCall(t, ctx, connected)
-			read := func() *v1.NodeMessage {
+			read := func() *v2.NodeMessage {
 				t.Helper()
 				_, b, err := ws.Read(ctx)
 				if err != nil {
 					t.Fatal(err)
 				}
-				m := &v1.NodeMessage{}
+				m := &v2.NodeMessage{}
 				if err := proto.Unmarshal(b, m); err != nil {
 					t.Fatal(err)
 				}
 				return m
 			}
-			write := func(msg *v1.GatewayMessage) {
+			write := func(msg *v2.GatewayMessage) {
 				t.Helper()
 				if err := ws.Write(ctx, websocket.MessageBinary, marshal(msg)); err != nil {
 					t.Fatal(err)
@@ -92,8 +92,8 @@ func TestMobileCallPlaybackBridge(t *testing.T) {
 			if !hello.GetStreamFeatures().GetRenderedSampleAck() {
 				t.Fatalf("missing player offer: %v", hello)
 			}
-			features := &v1.StreamFeatures{Version: 1, ReceivedAck: true, RenderedSampleAck: rendered}
-			write(&v1.GatewayMessage{Msg: &v1.GatewayMessage_Welcome{Welcome: &v1.Welcome{StreamFeatures: features}}})
+			features := &v2.StreamFeatures{Version: 1, ReceivedAck: true, RenderedSampleAck: rendered}
+			write(&v2.GatewayMessage{Msg: &v2.GatewayMessage_Welcome{Welcome: &v2.Welcome{StreamFeatures: features}}})
 
 			view := callView{events: make(chan []byte, 8), cancels: make(chan callCancel, 1)}
 			type result struct {
@@ -110,14 +110,14 @@ func TestMobileCallPlaybackBridge(t *testing.T) {
 				t.Fatalf("wrong CallStart: %v", start)
 			}
 			id := start.GetCallId()
-			event := func(e *v1.CallEvent) {
+			event := func(e *v2.CallEvent) {
 				t.Helper()
 				e.CallId = id
-				write(&v1.GatewayMessage{Msg: &v1.GatewayMessage_CallEvent{CallEvent: e}})
+				write(&v2.GatewayMessage{Msg: &v2.GatewayMessage_CallEvent{CallEvent: e}})
 			}
-			next := func() *v1.CallEvent {
+			next := func() *v2.CallEvent {
 				t.Helper()
-				e := &v1.CallEvent{}
+				e := &v2.CallEvent{}
 				if err := proto.Unmarshal(waitCall(t, ctx, view.events), e); err != nil {
 					t.Fatal(err)
 				}
@@ -126,13 +126,13 @@ func TestMobileCallPlaybackBridge(t *testing.T) {
 				}
 				return e
 			}
-			event(&v1.CallEvent{Kind: &v1.CallEvent_Ready{Ready: &v1.CallReady{StreamId: "voice", EffectiveFeatures: features}}})
+			event(&v2.CallEvent{Kind: &v2.CallEvent_Ready{Ready: &v2.CallReady{StreamId: "voice", EffectiveFeatures: features}}})
 			if got := waitCall(t, ctx, ready); got.err != nil || got.id != id || next().GetReady().GetStreamId() != "voice" {
 				t.Fatalf("start = %+v, Call ID = %s", got, id)
 			}
 			pcm := []byte{1, 0, 2, 0, 3, 0, 4, 0}
-			audio := &v1.CallOutputAudio{Pcm: pcm, Generation: 2, ChunkSeq: 1, EndSample: 4}
-			event(&v1.CallEvent{Kind: &v1.CallEvent_Audio{Audio: audio}})
+			audio := &v2.CallOutputAudio{Pcm: pcm, Generation: 2, ChunkSeq: 1, EndSample: 4}
+			event(&v2.CallEvent{Kind: &v2.CallEvent_Audio{Audio: audio}})
 			if !proto.Equal(next().GetAudio(), audio) {
 				t.Fatal("PCM did not reach the native callback")
 			}
@@ -142,17 +142,17 @@ func TestMobileCallPlaybackBridge(t *testing.T) {
 				t.Fatal("invalid playback report or negotiated capability mismatch")
 			}
 
-			event(&v1.CallEvent{Kind: &v1.CallEvent_ResponseDone{ResponseDone: &v1.CallResponseDone{
+			event(&v2.CallEvent{Kind: &v2.CallEvent_ResponseDone{ResponseDone: &v2.CallResponseDone{
 				Generation: 2, TotalChunks: 1, TotalSamples: 4,
 			}}})
 			if next().GetResponseDone() == nil {
 				t.Fatal("missing ResponseDone")
 			}
 			if rendered {
-				stop := &v1.StreamCancelled{StreamId: "voice", Generation: 2, CancelId: "cancel"}
-				write(&v1.GatewayMessage{Msg: &v1.GatewayMessage_StreamCancelled{StreamCancelled: stop}})
+				stop := &v2.StreamCancelled{StreamId: "voice", Generation: 2, CancelId: "cancel"}
+				write(&v2.GatewayMessage{Msg: &v2.GatewayMessage_StreamCancelled{StreamCancelled: stop}})
 				got := waitCall(t, ctx, view.cancels)
-				actual := &v1.StreamCancelled{}
+				actual := &v2.StreamCancelled{}
 				if err := proto.Unmarshal(got.data, actual); err != nil || got.id != id || !proto.Equal(actual, stop) {
 					t.Fatalf("cancel callback = %s %v, error %v", got.id, actual, err)
 				}
@@ -180,7 +180,7 @@ func TestMobileCallPlaybackBridge(t *testing.T) {
 				}
 				break
 			}
-			if ctl := read().GetCallControl(); ctl.GetAction() != v1.CallAction_CALL_ACTION_HANGUP {
+			if ctl := read().GetCallControl(); ctl.GetAction() != v2.CallAction_CALL_ACTION_HANGUP {
 				t.Fatalf("expected hangup after ACK, got %v", ctl)
 			}
 		})

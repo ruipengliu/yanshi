@@ -1,0 +1,10 @@
+# 示例纯 v2 Execution Target 清单（schema 见 internal/kernel/target/target.go）。
+targets:
+  - business_line: example
+    id: assistant
+    version: "1"
+    default: true
+    decider:
+      url: http://assistant-decider.default.svc.cluster.local:8090
+      timeout: 30s
+      guarantee_tier: l0_mediated

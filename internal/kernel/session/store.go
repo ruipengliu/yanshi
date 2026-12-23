@@ -1,0 +1,343 @@
+package session
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+)
+
+// Store 是读写 Session 日志的唯一入口：写入前用投影校验，写入后同步本地投影。
+type Store struct {
+	Log   eventlog.Log
+	IDs   ids.Generator
+	Clock clock.Clock
+
+	// Snapshots 非空时，Load 从最新快照加上其后的日志恢复投影；加载时若快照之后的事件
+	// 超过 SnapshotEvery（默认 200）条，就写入新快照。
+	Snapshots     Snapshots
+	SnapshotEvery int
+	// Deletions 非空时，写入快照、普通信封或交互索引后复查删除记录（ADR-0015）。
+	Deletions lifecycle.Deletions
+	// Outbox 与 Log 共用提交契约；这里只负责写后删除复查。
+	Outbox outbox.Store
+	// Interactions 与事件一起写入；这里只负责写后删除复查。
+	Interactions interaction.Store
+	// Waking 是与 Log 同一存储的原子"追加并入队"，供 CommitAndWake 使用；为 nil 时 CommitAndWake 报错。
+	Waking eventlog.WakingLog
+}
+
+// Load 读取 Session 并投影。Session 不存在时返回 Seq 为 0 的空状态。
+func (s *Store) Load(ctx context.Context, sessionID string) (*State, error) {
+	st, events, err := s.readProjection(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := replay(st, events); err != nil {
+		return nil, err
+	}
+	metrics.SessionLoadEvents.WithLabelValues().Observe(float64(len(events)))
+	every := s.SnapshotEvery
+	if every <= 0 {
+		every = 200
+	}
+	if s.Snapshots != nil && st.Created != nil && len(events) >= every {
+		if err := s.putSnapshot(ctx, st); err != nil {
+			return nil, err
+		}
+	}
+	return st, nil
+}
+
+// readProjection 同一次读取校验快照所在的事件并取得增量。日志删除后残留的快照
+// 不能让 Session 复活（ADR-0015），快照也不能改变调用方指定的 Session。
+func (s *Store) readProjection(ctx context.Context, sessionID string) (*State, []*v2.Event, error) {
+	full := func() (*State, []*v2.Event, error) {
+		events, err := eventlog.ReadAll(ctx, s.Log, sessionID, 0)
+		return &State{SessionID: sessionID}, events, err
+	}
+	if s.Snapshots == nil {
+		return full()
+	}
+	snap, err := s.Snapshots.Get(ctx, sessionID)
+	if err != nil {
+		if errors.Is(err, ErrSnapshotCorrupt) {
+			return full()
+		}
+		return nil, nil, err
+	}
+	if snap.GetSessionId() != sessionID || snap.GetSeq() == 0 || snap.GetCreated() == nil {
+		return full()
+	}
+	st, err := FromSnapshot(snap)
+	if err != nil {
+		return full()
+	}
+	events, err := eventlog.ReadAll(ctx, s.Log, sessionID, st.Seq-1)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(events) == 0 || events[0].GetSeq() != st.Seq || events[0].GetSessionId() != sessionID {
+		return full()
+	}
+	return st, events[1:], nil
+}
+
+func (s *Store) putSnapshot(ctx context.Context, st *State) error {
+	snap := st.Snapshot()
+	if snap == nil {
+		return fmt.Errorf("cannot snapshot unpaired ScheduleFired")
+	}
+	if err := s.Snapshots.Put(ctx, snap); err != nil {
+		return err
+	}
+	_, err := lifecycle.Recheck(ctx, s.Deletions, st.SessionID, func(ctx context.Context) error {
+		return s.Snapshots.Delete(ctx, st.SessionID)
+	})
+	return err
+}
+
+// Sync 把 st 之后新追加的事件应用到 st。
+func (s *Store) Sync(ctx context.Context, st *State) error {
+	events, err := eventlog.ReadAll(ctx, s.Log, st.SessionID, st.Seq)
+	if err != nil {
+		return err
+	}
+	return replay(st, events)
+}
+
+func replay(st *State, events []*v2.Event) error {
+	for _, e := range events {
+		if st.Created == nil && e.GetSessionId() != st.SessionID {
+			return fmt.Errorf("session log identity mismatch")
+		}
+		if err := st.Apply(e); err != nil {
+			return err
+		}
+	}
+	if st.pendingSchedule != nil {
+		return fmt.Errorf("unpaired ScheduleFired")
+	}
+	return nil
+}
+
+// ErrInvalid 表示事件违反状态机（如调用已有结果、Run 已终态）：与存储故障不同，同样的写入重试也不会成功。
+// Commit 返回的校验错误满足 errors.Is(err, ErrInvalid)，错误文本不变。
+var ErrInvalid = errors.New("invalid event")
+
+type invalidError struct{ err error }
+
+func (e invalidError) Error() string   { return e.err.Error() }
+func (e invalidError) Unwrap() []error { return []error{ErrInvalid, e.err} }
+
+// ErrGone 表示 Session 已删除（ADR-0015）：追加冲突后同步发现日志变短，或写后复查发现删除记录。
+var ErrGone = errors.New("session log is gone")
+
+// SyncAfterConflict 在追加冲突后同步投影。冲突必然意味着日志前进了；若同步没有读到新事件，
+// 日志只可能已被删除，返回 ErrGone，调用方应放弃而不是重试。
+func (s *Store) SyncAfterConflict(ctx context.Context, st *State) error {
+	before := st.Seq
+	if err := s.Sync(ctx, st); err != nil {
+		return err
+	}
+	if st.Seq == before {
+		return ErrGone
+	}
+	return nil
+}
+
+// Commit 在 st.Seq 之后原子追加 events 并应用到 st。
+// 事件违反状态机时返回校验错误（ErrInvalid）；日志已前进时返回 eventlog.ErrConflict，st 不变，
+// 调用方应 Sync 后重新决策。
+func (s *Store) Commit(ctx context.Context, st *State, events ...*v2.Event) error {
+	return s.commit(ctx, st, Decision{Events: events})
+}
+
+// ErrNoWaking 表示 Store 没有配置 Waking：CommitAndWake 不退回"先追加、再入队"两步。
+var ErrNoWaking = errors.New("session: store has no waking log")
+
+// CommitAndWake 与 Commit 相同，并在追加的同一事务中把 Session 以写入后的工作类别入队。
+// 用于需要 Worker 随后推进的外部写入：输入、审批、回答、Node 结果。Worker 自己的提交不用它：Worker 提交
+// RunSuspended 后紧接着 Park，此时入队会使 Park 失效。
+func (s *Store) CommitAndWake(ctx context.Context, st *State, events ...*v2.Event) error {
+	return s.commit(ctx, st, Decision{Events: events, Wake: true})
+}
+
+func (s *Store) commit(ctx context.Context, st *State, d Decision) error {
+	if d.Wake && s.Waking == nil {
+		return ErrNoWaking
+	}
+	if e := d.PreserveEventID; e != nil {
+		slot, err := ids.SessionSlotOf(st.SessionID)
+		eventSlot, idErr := ids.SlotOf(e.GetId())
+		if !slices.Contains(d.Events, e) || err != nil || idErr != nil || strings.HasPrefix(e.GetId(), "ses_") || slot != eventSlot {
+			return invalidError{errors.New("preallocated event ID must belong to the batch and carry the Session slot")}
+		}
+	}
+	events := d.Events
+	now := timestamppb.New(s.Clock.Now())
+	// seq 每次按当前投影重新编号：冲突后同步、以同一批事件重试时，上一次的编号已经过时。
+	for i, e := range events {
+		if e != d.PreserveEventID {
+			e.Id = s.IDs()
+		}
+		e.SessionId, e.Seq, e.Time = st.SessionID, st.Seq+uint64(i)+1, now
+	}
+	next, err := st.after(events...)
+	if err != nil {
+		return invalidError{err}
+	}
+	envelopes, err := selectEnvelopes(st, events)
+	if err != nil {
+		return invalidError{err}
+	}
+	if d.Wake {
+		_, err = s.Waking.AppendAndEnqueue(ctx, st.SessionID, st.Seq, next.WorkClass(), envelopes, events...)
+	} else {
+		_, err = s.Log.Append(ctx, st.SessionID, st.Seq, envelopes, events...)
+	}
+	// 丢响应也可能已经提交；复查不能只放在成功返回的分支，且不能继承已取消的请求。
+	if s.Interactions != nil || s.Outbox != nil && len(envelopes) > 0 {
+		gone, recheckErr := lifecycle.Recheck(context.WithoutCancel(ctx), s.Deletions, st.SessionID, func(ctx context.Context) error {
+			var cleanup error
+			if s.Outbox != nil && len(envelopes) > 0 {
+				cleanup = s.Outbox.DeleteSession(ctx, st.SessionID)
+			}
+			if s.Interactions != nil {
+				cleanup = errors.Join(cleanup, s.Interactions.DeleteSession(ctx, st.SessionID))
+			}
+			return cleanup
+		})
+		if gone {
+			return errors.Join(ErrGone, recheckErr)
+		}
+		if recheckErr != nil {
+			return errors.Join(err, recheckErr)
+		}
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range events {
+		if err := st.Apply(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Decision 是一次决策的结果：要追加的事件，以及是否在同一事务中唤醒 Session（CommitAndWake）。
+type Decision struct {
+	Events []*v2.Event
+	Wake   bool
+	// PreserveEventID 是批次中已用 ids.Generator.ForSession 分配 ID 的事件。
+	PreserveEventID *v2.Event
+}
+
+// MaxCommitRetries 是乐观并发冲突后重新决策的次数上限。
+const MaxCommitRetries = 16
+
+// ErrTooManyConflicts 表示连续 MaxCommitRetries 次冲突（包装时带 Session ID）。
+var ErrTooManyConflicts = errors.New("too many commit conflicts")
+
+// Update 以 st 为起点执行"决策-提交"循环：decide 看着当前投影决定事件；提交遇到 eventlog.ErrConflict 时
+// SyncAfterConflict 后重新 decide。decide 返回 error 时立即停止并原样返回；返回零个事件时不写、返回 nil。
+// SyncAfterConflict 的 ErrGone 与 Commit 的校验错误（ErrInvalid）原样返回，由调用方按各自策略处理。
+// 每次冲突递增 metrics.CommitConflicts。
+//
+// 冲突后必须重新决策而不是重放同一批事件：冲突意味着别人改变了投影（如 Run 已被中断、提问已被回答），
+// 原来的决定可能已不成立。协议集中在这里，各写入方只描述"看到这个状态时写什么"。
+func (s *Store) Update(ctx context.Context, st *State, decide func(*State) (Decision, error)) error {
+	for range MaxCommitRetries {
+		d, err := decide(st)
+		if err != nil {
+			return err
+		}
+		if len(d.Events) == 0 {
+			return nil
+		}
+		err = s.commit(ctx, st, d)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, eventlog.ErrConflict) {
+			return err
+		}
+		metrics.CommitConflicts.WithLabelValues().Inc()
+		if err := s.SyncAfterConflict(ctx, st); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: session %s", ErrTooManyConflicts, st.SessionID)
+}
+
+// CallHistory 是一个调用在日志中的记录：是否经 ask_user 提问、是否请求过审批、是否转入过后台。
+type CallHistory struct {
+	Asked             bool
+	ApprovalRequested bool
+	Backgrounded      bool
+}
+
+// historyPage 是扫描日志时每页读取的事件数。
+const historyPage = 512
+
+// ScanLog 按页读取 Session 的全部日志，逐个交给 fn；fn 返回 false 时停止。用于投影不再保留明细的历史查询
+// （Run 移出投影后的调用、Janitor 的设备清除），这些路径罕见或在后台，不在活跃推进的代价之内。
+func ScanLog(ctx context.Context, log eventlog.Log, sessionID string, fn func(*v2.Event) bool) error {
+	for after := uint64(0); ; {
+		page, err := log.Read(ctx, sessionID, after, historyPage)
+		if err != nil {
+			return err
+		}
+		for _, e := range page {
+			if !fn(e) {
+				return nil
+			}
+			after = e.GetSeq()
+		}
+		if len(page) < historyPage {
+			return nil
+		}
+	}
+}
+
+// HistoryCall 在投影或日志中查找指定 effect/call 的记录。
+func (s *Store) HistoryCall(ctx context.Context, st *State, effectID string, _ string) (CallHistory, error) {
+	var h CallHistory
+	if track, ok := st.EffectStates[effectID]; ok {
+		h.ApprovalRequested = track.Approval != nil || track.Decision != nil
+		return h, nil
+	}
+	err := ScanLog(ctx, s.Log, st.SessionID, func(e *v2.Event) bool {
+		if e.GetApprovalRequested().GetEffectId() == effectID {
+			h.ApprovalRequested = true
+		}
+		return e.GetSeq() < st.Seq
+	})
+	return h, err
+}
+
+// WorkClass 返回 Session 唤醒时对应的工作队列优先级（ADR-0029）。
+func (s *State) WorkClass() workqueue.Class {
+	if s == nil {
+		return workqueue.Class{Priority: workqueue.Interactive}
+	}
+	var w workqueue.Work
+	if a := s.Active(); a != nil {
+		w = workqueue.Work{Turns: int(a.StateRev), Resume: a.Resume}
+	}
+	return workqueue.Classify(s.Created.GetBusinessLine(), w)
+}

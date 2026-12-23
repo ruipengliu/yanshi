@@ -54,7 +54,7 @@ L0 还随平台交付四项标准设施，负责它们在取消、恢复和删�
 
 ### 4.1 决策、提案、效果与事实
 
-同进程嵌入和远端决策遵守同一套约束。消息与字段定义见 [执行协议](../proto/yanshi/v1/execution.proto) 和 [适配器协议](../proto/yanshi/v1/adapter.proto)。
+同进程嵌入和远端决策遵守同一套约束。消息与字段定义见 [执行协议](../proto/yanshi/v2/execution.proto) 和 [适配器协议](../proto/yanshi/v2/adapter.proto)。
 
 1. 内核固定本步可读的事实范围，L1/L2 基于快照和增量事实计算提案。模型调用、付费读取与流式草稿须独立准入、计量并记录披露上界。拒绝提案无法撤回已发生的费用和已披露的草稿。
 2. 内核校验执行权、状态版本、连续消费位置与提交屏障，原子接受提案。日志位置、执行代次、状态修订号和事实游标各有用途，不能互相替代。回包丢失时用相同 ID 和相同提案重试。
@@ -71,7 +71,7 @@ L0 按意图强制执行提交屏障。
 #### 信封与安全投影
 - **信封由 L0 严格定义、推导与校验**：执行/会话标识、顺序游标、`generation`（流/执行代次）、`biz_version`、租户与用户主体、`provenance`（可信接入点推导的来源）、`data_labels`（敏感/污点标签）、`capability_scope`、`artifact_refs`、`retention` 与强制约束列表。
 - **两类载荷边界与默认拒绝投影**：
-  1. **内部执行态**只允许绑定的执行主体读取。恢复快照对 L0 保持不透明。[`feed.Public`](../internal/feed/feed.go) 按受众白名单投影，未列出的事件和私有字段默认不对端侧公开。
+  1. **内部执行态**只允许绑定的执行主体读取。恢复快照对 L0 保持不透明。[`feed.Public`](../internal/kernel/feed/feed.go) 按受众白名单投影，未列出的事件和私有字段默认不对端侧公开。
   2. **对外输出、交互与外发效果载荷**须具备与实际执行/渲染对象同源绑定的**安全投影（`SafetyProjection`）**：业务自定义卡片组件布局、流程分支语义、记忆正文 Schema 仍对 L0 保持业务语义不透明（改 UI/业务规则不发版 L0）；但 L0 必须能够确定性抽取其中的待展示文本与受管媒体引用执行写前内容安全审核（ADR-0021）、校验 `artifact_refs` 归属并拦截未授权外链与目的端。无法提供忠实安全投影且目的端要求检查的载荷一律默认拒绝（Fail-closed）。
 
 #### 读取与实时流
@@ -155,8 +155,8 @@ L0 按意图强制执行提交屏障。
 
 ## 7. 演进与验证
 
-- 统一提交的消息契约见 [execution.proto](../proto/yanshi/v1/execution.proto) 与 [v2 execution.proto](../proto/yanshi/v2/execution.proto)，持久事实见 [event.proto](../proto/yanshi/v1/event.proto) 与 [v2 event.proto](../proto/yanshi/v2/event.proto)，接收方能力见 [adapter.proto](../proto/yanshi/v1/adapter.proto) 与 [v2 adapter.proto](../proto/yanshi/v2/adapter.proto)。新增事件先升级所有读取者与归约器，再开放写入。旧执行固定版本或经显式检查点迁移。
-- 独立纯 L0 内核二进制（`cmd/yanshi-kernel`、`internal/kernel`）与多模块轻量 SDK（`api/`、`sdk/go/`、`sdk/nodesdk/`、`sdk/mobile/`、`examples/`）的边界和门禁见 [ADR-0079](adr/0079-kernel-v2-decoupling-and-multi-module-delivery.md)。
+- 统一提交的消息契约见 [execution.proto](../proto/yanshi/v2/execution.proto) 与 [v2 execution.proto](../proto/yanshi/v2/execution.proto)，持久事实见 [event.proto](../proto/yanshi/v2/event.proto) 与 [v2 event.proto](../proto/yanshi/v2/event.proto)，接收方能力见 [adapter.proto](../proto/yanshi/v2/adapter.proto) 与 [v2 adapter.proto](../proto/yanshi/v2/adapter.proto)。新增事件先升级所有读取者与归约器，再开放写入。旧执行固定版本或经显式检查点迁移。
+- 独立纯 L0 内核二进制（`cmd/yanshi`、`internal/kernel`）与多模块轻量 SDK（`api/`、`sdk/go/`、`sdk/nodesdk/`、`sdk/mobile/`、`examples/`）的边界和门禁见 [ADR-0079](adr/0079-kernel-v2-decoupling-and-multi-module-delivery.md)。
 - 无法由平台中介的外部调用只承诺可证明的恢复范围。扩展入口 B 或 C 时，用相同的提交、接管、重复响应与效果证据场景验证，禁止为某一入口放宽约束。涉及撤回、迟到证据或来源绑定时核对 ADR-0074、0075、0077。
 - 旧模块退场及仓库拆分须按 [ADR-0072](adr/0072-kernel-only-repository.md) 核验影子回放、小流量、连续两窗无旧流量和旧模块清理证据。未达条件前保留兼容与回放能力。
 - 上线容量与时延由目标环境测量。优先验证热点会话并发提交、长历史恢复、撤回后的访问阻断、审批与重投、流式打断和跨进程取消。记录负载、对照、错误分布及重审条件。验证入口见 [开发约定](../AGENTS.md) 与 [形式化验证](formal-verification/README.md)。

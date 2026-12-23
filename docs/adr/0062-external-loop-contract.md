@@ -4,7 +4,7 @@ status: accepted
 
 # 外部循环 v1 单步契约与一致性套件
 
-2026-12-13 整理。以下单步约束适用于 [v1 外部循环](../../proto/yanshi/v1/loop.proto)。原生 v2 使用[统一执行协议](../../proto/yanshi/v1/execution.proto)，以协商的执行能力为准。两者的受管副作用均遵循 [ADR-0041](0041-external-loops-decide-platform-acts.md) 和 [ADR-0073](0073-kernel-business-layering-and-interaction.md)。
+2026-12-13 整理。以下单步约束适用于 原 v1 外部循环（已按 ADR-0080 退役）。原生 v2 使用[统一执行协议](../../proto/yanshi/v2/execution.proto)，以协商的执行能力为准。两者的受管副作用均遵循 [ADR-0041](0041-external-loops-decide-platform-acts.md) 和 [ADR-0073](0073-kernel-business-layering-and-interaction.md)。
 
 ## 决定
 
@@ -25,9 +25,9 @@ status: accepted
 
 6. **上下文与治理。** `loop.server` 与 `model` 互斥。`context.scope: session` 须指定摘要模型。`scope: run` 可省略，省略时超窗即失败。指令、委托说明、媒体和通话模型沿用各自配置。能力白名单、轮数上限、召回与委托限制同样生效。
 
-7. **只接同一信任域。** 以业务线和名称登记自营服务，按 Session 所属业务线解析。业务线对收到的上下文承担保留与删除责任，登记不等于取得披露权限。启动校验见 [loops.go](../../cmd/yanshi/loops.go)。三方 Agent 走 [ADR-0048](0048-third-party-agents.md) 的出站能力。
+7. **只接同一信任域。** 以业务线和名称登记自营服务，按 Session 所属业务线解析。业务线对收到的上下文承担保留与删除责任，登记不等于取得披露权限。启动校验见 原 v1 外部循环启动校验（已按 ADR-0080 退役，见 `internal/kernel/target`）。三方 Agent 走 [ADR-0048](0048-third-party-agents.md) 的出站能力。
 
-8. **一致性套件是对接标准。** 登记上线前通过 [looptest](../../internal/extloop/looptest/)。套件使用脚本模型同时核对回答和模型实际收到的系统指令、插话、调用与结果，覆盖换进程、重复、接管、压缩、状态上限、失败与流式终帧。参考[Python 适配](../../sdk/python/README.md)。
+8. **一致性套件是对接标准。** 登记上线前通过 [looptest](../../internal/testkit/conformance/)。套件使用脚本模型同时核对回答和模型实际收到的系统指令、插话、调用与结果，覆盖换进程、重复、接管、压缩、状态上限、失败与流式终帧。参考[Python 适配](../../sdk/python/README.md)。
 9. **保持内置循环行为。** 可替换的决策者不能跳过授权交集、配额、调用 ID 归一化、审核和原子提交。验证内置路径的请求字节和缓存命中率。
 
 ## 与 AG-UI 的对应（非规范，供业务线转换）
@@ -61,7 +61,7 @@ status: accepted
 
 ## 必须验证
 
-- 模拟测试覆盖超时、非法响应、写入前崩溃、重复请求、迟到回答、审核等待与拦截。回放不得访问外部服务，状态随 Session 删除，禁止泄露给对外事件流。压缩后保留最近一步原文。提交、重试与接管见 [外部循环规约](../formal-verification/external-loop/)。
+- 模拟测试覆盖超时、非法响应、写入前崩溃、重复请求、迟到回答、审核等待与拦截。回放不得访问外部服务，状态随 Session 删除，禁止泄露给对外事件流。压缩后保留最近一步原文。提交、重试与接管见 原外部循环规约（已按 ADR-0080 退役，统一见 [统一提交与效果](../formal-verification/unified-commit-effects/)）。
 - 改动单步契约时同步套件与 Python 参考适配，验证多调用、拒绝、失败、ID 映射和插话。验证范围见[开发约定](../../AGENTS.md)。
 
 ## 重审条件

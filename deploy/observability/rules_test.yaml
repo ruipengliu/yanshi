@@ -8,21 +8,21 @@ tests:
     input_series:
       - series: 'up{job="yanshi",cell="a",role="gateway"}'
         values: '1x65'
-      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v1/sessions/{id}/inputs",code="202",instance="a1"}'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v2/sessions/{id}/inputs",code="202",instance="a1"}'
         values: '0+480x65'
-      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v1/sessions/{id}/inputs",code="202",instance="a2"}'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v2/sessions/{id}/inputs",code="202",instance="a2"}'
         values: '0+480x65'
-      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v1/sessions/{id}/inputs",code="503",instance="a1"}'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v2/sessions/{id}/inputs",code="503",instance="a1"}'
         values: '0+40x65'
-      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v1/sessions/{id}/inputs",code="429"}'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="a",route="POST /v2/sessions/{id}/inputs",code="429"}'
         values: '0+9000x65'
-      - series: 'yanshi_http_requests_total{job="yanshi",cell="b",route="POST /v1/sessions/{id}/inputs",code="202"}'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="b",route="POST /v2/sessions/{id}/inputs",code="202"}'
         values: '0+100x65'
-      - series: 'yanshi_http_requests_total{job="yanshi",cell="b",route="GET /v1/sessions/{id}/inputs",code="500"}'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="b",route="GET /v2/sessions/{id}/inputs",code="500"}'
         values: '0+9000x65'
-      - series: 'yanshi_http_requests_total{job="yanshi",cell="idle",route="POST /v1/sessions/{id}/inputs",code="202"}'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="idle",route="POST /v2/sessions/{id}/inputs",code="202"}'
         values: '17x65'
-      - series: 'yanshi_http_requests_total{job="other",cell="b",route="POST /v1/sessions/{id}/inputs",code="500"}'
+      - series: 'yanshi_http_requests_total{job="other",cell="b",route="POST /v2/sessions/{id}/inputs",code="500"}'
         values: '0+9000x65'
     promql_expr_test:
       - expr: 'cell:yanshi_input_errors:ratio5m'
@@ -46,11 +46,11 @@ tests:
   - name: 已恢复和稀疏请求不触发快速消耗告警
     interval: 1m
     input_series:
-      - series: 'yanshi_http_requests_total{job="yanshi",cell="recovered",route="POST /v1/sessions/{id}/inputs",code="500"}'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="recovered",route="POST /v2/sessions/{id}/inputs",code="500"}'
         values: '0+100x55 5500x10'
-      - series: 'yanshi_http_requests_total{job="yanshi",cell="recovered",route="POST /v1/sessions/{id}/inputs",code="202"}'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="recovered",route="POST /v2/sessions/{id}/inputs",code="202"}'
         values: '0+100x65'
-      - series: 'yanshi_http_requests_total{job="yanshi",cell="sparse",route="POST /v1/sessions/{id}/inputs",code="503"}'
+      - series: 'yanshi_http_requests_total{job="yanshi",cell="sparse",route="POST /v2/sessions/{id}/inputs",code="503"}'
         values: '0+1x65'
     alert_rule_test:
       - eval_time: 65m

@@ -1,4 +1,11 @@
-// archlint 检查 Go 包的分层依赖边界，依赖方向见 ADR-0072、ADR-0073。
+// archlint 检查 Go 包的五层单向依赖边界（ADR-0073、ADR-0080）：
+//
+//	internal/platform (0) ← internal/kernel (1) ← internal/gateway (2) ← internal/extensions (3) ← internal/testkit (4)
+//
+// 另强制：
+//   - internal/ 顶层只允许上述 5 个目录；
+//   - internal/platform 与 internal/kernel 的测试文件同样禁止反向导入 gateway/extensions/testkit/examples；
+//   - 公开 api 模块只能导入自身，公开 sdk 模块禁止导入 internal，examples 只能导入公开 api/sdk。
 package main
 
 import (
@@ -12,6 +19,14 @@ import (
 	"strconv"
 	"strings"
 )
+
+var internalLayers = map[string]int{
+	"platform":   0,
+	"kernel":     1,
+	"gateway":    2,
+	"extensions": 3,
+	"testkit":    4,
+}
 
 func main() {
 	violations, err := checkImports(".")
@@ -69,7 +84,6 @@ func discoverModules(root string) ([]modEntry, error) {
 	if len(mods) == 0 {
 		return nil, fmt.Errorf("%s: 未找到 go.mod", root)
 	}
-	// 最长前缀优先，避免子模块路径被根模块前缀误切分。
 	for i := 0; i < len(mods); i++ {
 		for j := i + 1; j < len(mods); j++ {
 			if len(mods[j].prefix) > len(mods[i].prefix) {
@@ -95,6 +109,16 @@ func resolveRepoTarget(mods []modEntry, importPath string) (string, bool) {
 	return "", false
 }
 
+func internalLayerOf(p string) (name string, rank int, ok bool) {
+	rest, isInternal := strings.CutPrefix(p, "internal/")
+	if !isInternal {
+		return "", -1, false
+	}
+	top, _, _ := strings.Cut(rest, "/")
+	r, known := internalLayers[top]
+	return top, r, known
+}
+
 func checkImports(root string) ([]string, error) {
 	mods, err := discoverModules(root)
 	if err != nil {
@@ -114,18 +138,17 @@ func checkImports(root string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if !entry.IsDir() && (!strings.HasSuffix(filename, ".go")) {
-			return nil
-		}
 		relative, err := filepath.Rel(root, filename)
 		if err != nil {
 			return err
 		}
 		rel := filepath.ToSlash(relative)
 		if entry.IsDir() {
-			if rel == "internal/l1" {
-				violations = append(violations, "internal/l1 已移除，使用 internal/agent")
-				return filepath.SkipDir
+			if path.Dir(rel) == "internal" {
+				if _, known := internalLayers[entry.Name()]; !known {
+					violations = append(violations, fmt.Sprintf("%s: 非法的 internal 顶层目录（只允许 platform/kernel/gateway/extensions/testkit）", rel))
+					return filepath.SkipDir
+				}
 			}
 			switch path.Base(rel) {
 			case "node_modules", ".git", ".agents", ".claude", "testdata":
@@ -137,7 +160,11 @@ func checkImports(root string) ([]string, error) {
 			}
 			return nil
 		}
+		if !strings.HasSuffix(filename, ".go") {
+			return nil
+		}
 		source := path.Dir(rel)
+		isTest := strings.HasSuffix(filename, "_test.go")
 		file, err := parser.ParseFile(fset, filename, nil, parser.ImportsOnly)
 		if err != nil {
 			return err
@@ -152,15 +179,7 @@ func checkImports(root string) ([]string, error) {
 			if !ok {
 				continue
 			}
-			if inTree(target, "internal/l1") {
-				violations = append(violations, fmt.Sprintf("%s:%d: 禁止导入已移除的 internal/l1（%s）", rel, line, importPath))
-				continue
-			}
-			// 测试仍允许跨层装配，只禁止已经退役的物理路径。
-			if strings.HasSuffix(filename, "_test.go") {
-				continue
-			}
-			if reason := forbiddenImport(source, target); reason != "" {
+			if reason := forbiddenImport(source, target, isTest); reason != "" {
 				violations = append(violations, fmt.Sprintf("%s:%d: %s（%s/%s 导入 %s）", rel, line, reason, rootModule, source, importPath))
 			}
 		}
@@ -169,8 +188,8 @@ func checkImports(root string) ([]string, error) {
 	return violations, err
 }
 
-func readModule(path string) (string, error) {
-	data, err := os.ReadFile(path)
+func readModule(p string) (string, error) {
+	data, err := os.ReadFile(p)
 	if err != nil {
 		return "", err
 	}
@@ -181,110 +200,62 @@ func readModule(path string) (string, error) {
 			continue
 		}
 		if len(fields) != 2 {
-			return "", fmt.Errorf("%s: 无效的 module 声明", path)
+			return "", fmt.Errorf("%s: 无效的 module 声明", p)
 		}
 		module := fields[1]
 		if strings.HasPrefix(module, `"`) {
 			module, err = strconv.Unquote(module)
 			if err != nil || module == "" {
-				return "", fmt.Errorf("%s: 无效的模块路径 %s", path, fields[1])
+				return "", fmt.Errorf("%s: 无效的模块路径 %s", p, fields[1])
 			}
 		}
 		return module, nil
 	}
-	return "", fmt.Errorf("%s: 缺少 module 声明", path)
+	return "", fmt.Errorf("%s: 缺少 module 声明", p)
 }
 
-func inTree(path string, roots ...string) bool {
+func inTree(p string, roots ...string) bool {
 	for _, root := range roots {
-		if path == root || strings.HasPrefix(path, root+"/") {
+		if p == root || strings.HasPrefix(p, root+"/") {
 			return true
 		}
 	}
 	return false
 }
 
-func isL1(path string) bool {
-	return inTree(path, "internal/agent", "sdk/go/orchestrator")
-}
-
-func forbiddenImport(source, target string) string {
-	internal := inTree(source, "internal")
+func forbiddenImport(source, target string, isTest bool) string {
 	if inTree(source, "api") && !inTree(target, "api") {
 		return "公开契约模块 api 不得导入仓库内其他包"
+	}
+	if inTree(source, "sdk") && inTree(target, "internal", "cmd", "examples") {
+		return "公开 SDK 不得导入 internal、cmd 或 examples"
 	}
 	if inTree(source, "examples") && inTree(target, "internal", "cmd") {
 		return "示例模块 examples 只能导入公开 api 与 sdk，不得导入内核内部包"
 	}
-	if inTree(source, "internal/kernel", "cmd/yanshi-kernel") &&
-		inTree(target, "internal/agent", "internal/adapter", "internal/app", "internal/webui", "internal/memory/pgmemory", "examples") {
-		return "纯 L0 内核（internal/kernel、cmd/yanshi-kernel）不得导入业务/L1/适配器/控制台/向量记忆或示例包"
+	if inTree(source, "cmd") && !inTree(target, "internal/testkit/conformance") && inTree(target, "internal/testkit", "examples") {
+		return "生产命令 cmd 不得导入 testkit 或 examples"
 	}
-	// L2 隔离也适用于装配包，重叠的规则只报告一次。
-	if inTree(target, "examples/l2") && (internal || inTree(source, "cmd/yanshi", "sdk")) {
-		return "生产包不得导入 L2 示例"
-	}
-	if inTree(source, "internal/service", "internal/runtime", "internal/call", "internal/capability", "internal/delegation", "internal/modelgw") &&
-		inTree(target, "internal/agentdef", "internal/release", "internal/oneshot", "internal/agent/agentdef", "internal/agent/release", "internal/agent/oneshot") {
-		return "L0 只经契约读取固定版本与准入上界"
-	}
-	if inTree(target, "internal/eval", "internal/model/codex", "internal/decision/offline") &&
-		!inTree(source, "cmd/yanshi-eval", "internal/eval", "internal/model/codex", "internal/decision/offline") {
-		return "生产包不得导入离线评测或 Judge"
-	}
-	switch {
-	case inTree(source, "internal/policy"):
-		if inTree(target, "internal/session", "internal/service", "internal/runtime", "internal/delegation",
-			"internal/memory", "internal/agent", "internal/adapter") {
-			return "L0 披露裁决不得依赖上层包"
+
+	srcLayer, srcRank, srcInternal := internalLayerOf(source)
+	tgtLayer, tgtRank, tgtInternal := internalLayerOf(target)
+	if srcInternal {
+		if srcRank <= 1 && inTree(target, "internal/gateway", "internal/extensions", "internal/testkit", "examples") {
+			return fmt.Sprintf("L%d (%s) 不得反向导入上层或示例", srcRank, srcLayer)
 		}
-	case isL1(source):
-		if inTree(target, "internal/app", "internal/memory/pgmemory") ||
-			inTree(source, "internal/agent/memory") && inTree(target, "internal/service", "internal/runtime", "internal/httpapi") {
-			return "L1 记忆策略须经内核记忆接口访问运行时与存储"
+		if isTest {
+			return ""
 		}
-		if inTree(source, "internal/agent/oneshot") && inTree(target, "internal/auth") {
-			return "L1 单次调用不得构造入口身份"
+		if inTree(target, "examples") {
+			return "内部包不得导入 examples"
 		}
-		if inTree(source, "internal/agent/card", "internal/agent/askuser") &&
-			inTree(target, "internal/service", "internal/feed", "internal/runtime", "internal/httpapi", "internal/channel", "internal/auth") {
-			return "L1 交互策略不得依赖入口身份、提交或投影实现"
+		if tgtInternal && tgtRank > srcRank {
+			return fmt.Sprintf("违反五层单向依赖：%s (L%d) 不得导入 %s (L%d)", srcLayer, srcRank, tgtLayer, tgtRank)
 		}
-		if inTree(source, "internal/agent/callorch", "internal/agent/callhistory", "internal/agent/readaloud", "internal/agent/capture") && inTree(target, "internal/service") {
-			return "L1 渲染与通话策略不得导入 L0 服务"
+		if inTree(source, "internal/kernel/policy") && inTree(target,
+			"internal/kernel/session", "internal/kernel/service", "internal/kernel/runtime", "internal/kernel/delegation", "internal/kernel/wiring") {
+			return "L0 披露裁决（policy）不得依赖上层内核包"
 		}
-		if inTree(target, "internal/modelgw") {
-			return "L1 不得导入模型流网关实现"
-		}
-		if inTree(target, "internal/adapter") {
-			return "L1 不得导入能力适配器"
-		}
-		if inTree(target, "internal/pg", "internal/eventlog", "internal/workqueue", "internal/effect",
-			"internal/lifecycle", "internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/interaction", "internal/summary", "internal/revocation", "internal/policy") {
-			return "L1 不得导入 L0 底层存储与裁决包"
-		}
-	case inTree(source, "internal/adapter", "sdk/nodesdk", "sdk/mobile"):
-		if isL1(target) {
-			return "能力适配器不得导入 L1"
-		}
-		if inTree(target, "internal/pg", "internal/eventlog", "internal/workqueue", "internal/lifecycle",
-			"internal/janitor", "internal/shard", "internal/session", "internal/inputindex", "internal/interaction", "internal/summary", "internal/revocation", "internal/policy") {
-			return "能力适配器不得导入 L0 存储与裁决包"
-		}
-	case inTree(source, "internal/app"):
-		if inTree(target, "internal/adapter") {
-			return "装配核心不得静态导入具体能力适配器"
-		}
-	case internal && !inTree(source, "internal/e2e", "internal/sim", "internal/eval", "internal/deploytest"):
-		if isL1(target) {
-			return "L0 核心不得导入 L1"
-		}
-		if inTree(target, "internal/adapter") {
-			return "L0 核心不得导入能力适配器"
-		}
-	}
-	if inTree(source, "sdk") && inTree(target, "internal") {
-		return "公开 SDK 不得导入 internal 包"
 	}
 	return ""
 }

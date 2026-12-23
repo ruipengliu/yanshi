@@ -1,0 +1,489 @@
+package service_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"testing"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/model"
+)
+
+func inputStatusService(t *testing.T) (*service.Service, *clock.Fake, string) {
+	t.Helper()
+	s, clk, sid := scheduleService(t, "UTC")
+	s.InputAcceptances = inputindex.NewMem()
+	return s, clk, sid
+}
+
+func TestInputStatusOutsideDuplicateWindow(t *testing.T) {
+	s, _, sid := inputStatusService(t)
+	ctx := t.Context()
+	first, err := s.SubmitWithID(ctx, sid, "old", model.TextBlocks("开始"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Interrupt(ctx, sid, first.ExecID); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 65 {
+		sub, err := s.SubmitWithID(ctx, sid, fmt.Sprint(i), model.TextBlocks("继续"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Interrupt(ctx, sid, sub.ExecID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st, err := s.Load(ctx, sid)
+	if err != nil || st.Input("old") != nil {
+		t.Fatalf("fixture did not evict input: %v", err)
+	}
+	got, err := s.InputStatus(ctx, sid, "old")
+	if err != nil || !got.Found || got.ExecID != first.ExecID || got.ExecStatus != session.ExecutionInterrupted ||
+		got.AcceptanceKind != "requested" || got.AcceptedSeq != 2 || got.EventID == "" || got.AsOfSeq != st.Seq {
+		t.Fatalf("old input status: %+v, %v", got, err)
+	}
+	retry, err := s.SubmitWithID(ctx, sid, "old", model.TextBlocks("再次提交"))
+	if err != nil || retry == nil || !retry.Duplicate || retry.ExecID != first.ExecID {
+		t.Fatalf("old input retry: %+v, %v", retry, err)
+	}
+	// 模拟旧写入者以前在滑窗外再次接受过同键。新服务重放它，并保留公开多接受冲突。
+	e := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
+		ExecId: "historically-repeated", InputId: "old", Input: model.TextBlocks("历史重复提交"),
+	}}}
+	if err := s.Store.Commit(ctx, st, e); err != nil {
+		t.Fatal(err)
+	}
+	for _, retry := range []func() error{
+		func() error { _, err := s.InputStatus(ctx, sid, "old"); return err },
+		func() error { _, err := s.SubmitWithID(ctx, sid, "old", model.TextBlocks("再次提交")); return err },
+		func() error { _, err := s.Redo(ctx, sid, "old", "anything"); return err },
+	} {
+		var reason *service.ReasonError
+		if err := retry(); !errors.Is(err, service.ErrConflict) || !errors.As(err, &reason) || reason.Reason != "input_accepted_more_than_once" {
+			t.Fatalf("duplicate acceptance: %v", err)
+		}
+	}
+}
+
+func TestDelegatedInputReceipt(t *testing.T) {
+	ctx := t.Context()
+	s, _, parent := scheduleService(t, "UTC")
+	const effectID = "delegate-call"
+	sid, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a",
+		Parent: &v2.ParentRef{SessionId: parent, ExecId: "parent-exec", EffectId: effectID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := model.TextBlocks("继续")
+	first, err := s.Submit(ctx, sid, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := session.DelegatedInputID(effectID)
+	for _, duplicate := range []bool{false, true} {
+		res, err := s.SubmitDelegated(ctx, sid, id, input, nil)
+		if err != nil || res == nil || res.Duplicate != duplicate || !res.Steered || res.ExecID != first.ExecID {
+			t.Fatalf("duplicate=%v: %+v, %v", duplicate, res, err)
+		}
+	}
+	after, err := s.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.DelegatedExecID != first.ExecID || after.Seq != st.Seq+1 {
+		t.Fatalf("delegate retry changed seq or projection: seq=%d delegated=%q", after.Seq, after.DelegatedExecID)
+	}
+	if status, err := s.InputStatus(ctx, sid, id); err != nil || status.Found || status.AsOfSeq != after.Seq {
+		t.Fatalf("delegated input became public: %+v, %v", status, err)
+	}
+}
+
+func TestInputStatusPlatformIDs(t *testing.T) {
+	s, clk, sid := inputStatusService(t)
+	ctx := t.Context()
+	item, err := s.CreateSchedule(ctx, sid, scheduleReq("tick"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := item.NextDue
+	clk.Advance(due.Sub(clk.Now()))
+	st, err := s.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FireSchedule(ctx, st, "tick"); err != nil {
+		t.Fatal(err)
+	}
+	checkMissing := func(sid, id string) {
+		t.Helper()
+		got, err := s.InputStatus(ctx, sid, id)
+		if err != nil || got.Found || got.AsOfSeq == 0 {
+			t.Fatalf("platform input status: %+v, %v", got, err)
+		}
+	}
+	checkMissing(sid, session.ScheduleInputID("tick", due))
+	child, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a",
+		Parent: &v2.ParentRef{SessionId: sid, ExecId: "parent-exec", EffectId: "delegation-call"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delegationID := session.DelegatedInputID("delegation-call")
+	if _, err := s.SubmitDelegated(ctx, child, delegationID, model.TextBlocks("委托"), nil); err != nil {
+		t.Fatal(err)
+	}
+	checkMissing(child, delegationID)
+	if _, err := s.SubmitWithID(ctx, sid, delegationID, model.TextBlocks("普通插话")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.InputStatus(ctx, sid, delegationID); err != nil || !got.Found || got.AcceptanceKind != "steered" {
+		t.Fatalf("client input with the same prefix: %+v, %v", got, err)
+	}
+}
+
+type inputStatusReadHook struct {
+	eventlog.Log
+	afterRead func(after uint64, limit int)
+}
+
+func (l inputStatusReadHook) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+	events, err := l.Log.Read(ctx, sid, after, limit)
+	l.afterRead(after, limit)
+	return events, err
+}
+
+type backfillDeletionCheck struct {
+	lifecycle.Deletions
+	recheckErr error
+}
+
+func (d *backfillDeletionCheck) Get(ctx context.Context, sid string) (*lifecycle.Tombstone, error) {
+	if err := d.recheckErr; err != nil {
+		d.recheckErr = nil
+		return nil, err
+	}
+	return d.Deletions.Get(ctx, sid)
+}
+
+type inputIndexDeleteError struct {
+	inputindex.Store
+	err error
+}
+
+func (s inputIndexDeleteError) DeleteSession(ctx context.Context, sid string) error {
+	return errors.Join(s.Store.DeleteSession(ctx, sid), s.err)
+}
+
+func TestInputStatusWithdrawsBackfillOnRecheckFailure(t *testing.T) {
+	ctx := t.Context()
+	s, _, sid := inputStatusService(t)
+	if _, err := s.SubmitWithID(ctx, sid, "input", model.TextBlocks("开始")); err != nil {
+		t.Fatal(err)
+	}
+	recheckErr, cleanupErr := errors.New("tombstone unavailable"), errors.New("cleanup response lost")
+	deletions := &backfillDeletionCheck{Deletions: lifecycle.NewMemDeletions()}
+	s.Deletions = deletions
+	s.InputAcceptances = inputIndexDeleteError{Store: inputindex.NewMem(), err: cleanupErr}
+	log := s.Store.Log
+	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(_ uint64, limit int) {
+		if limit > 0 {
+			deletions.recheckErr = recheckErr
+		}
+	}}
+	if got, err := s.InputStatus(ctx, sid, "input"); got.Found || !errors.Is(err, recheckErr) || !errors.Is(err, cleanupErr) {
+		t.Fatalf("failed recheck: %+v, %v", got, err)
+	}
+	if has, err := s.InputAcceptances.HasSession(ctx, sid); has || err != nil {
+		t.Fatalf("failed recheck left index rows: %v, %v", has, err)
+	}
+	s.Store.Log = log
+	if got, err := s.InputStatus(ctx, sid, "input"); !got.Found || err != nil {
+		t.Fatalf("retry did not rebuild index: %+v, %v", got, err)
+	}
+}
+
+func TestInputStatusReadRaces(t *testing.T) {
+	for _, deleteDuringScan := range []bool{false, true} {
+		t.Run(fmt.Sprint(deleteDuringScan), func(t *testing.T) {
+			s, clk, sid := inputStatusService(t)
+			ctx := t.Context()
+			s.Deletions = lifecycle.NewMemDeletions()
+			st, err := s.Load(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			log := s.Store.Log
+			s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(after uint64, limit int) {
+				if after != 0 || limit <= 0 {
+					return
+				}
+				if deleteDuringScan {
+					if _, err := s.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", RequestedAt: clk.Now()}); err != nil {
+						t.Fatal(err)
+					}
+					if err := log.Delete(ctx, sid); err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				e := &v2.Event{Id: "late", Time: timestamppb.New(clk.Now()), Payload: &v2.Event_InputAccepted{
+					InputAccepted: &v2.InputAccepted{ExecId: "late-exec", InputId: "late", Input: model.TextBlocks("新输入")}}}
+				if _, err := log.Append(ctx, sid, st.Seq, nil, e); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			got, err := s.InputStatus(ctx, sid, "late")
+			if deleteDuringScan {
+				if !errors.Is(err, service.ErrNotFound) {
+					t.Fatalf("deleted during scan: %+v, %v", got, err)
+				}
+				if _, err := s.InputStatus(ctx, sid, "late"); !errors.Is(err, service.ErrNotFound) {
+					t.Fatalf("deleted before lookup: %v", err)
+				}
+				if has, err := s.InputAcceptances.HasSession(ctx, sid); has || err != nil {
+					t.Fatalf("backfill revived deleted session: %v, %v", has, err)
+				}
+			} else if err != nil || got.Found || got.AsOfSeq != st.Seq {
+				t.Fatalf("read past projection: %+v, %v", got, err)
+			}
+		})
+	}
+}
+
+// 用纯 v2 执行与效果事件构造历史，再用独立的归约函数核对每个读取上界。
+func TestInputStatusReplayAgreement(t *testing.T) {
+	for _, finish := range []string{"finish", "failed", "suspend"} {
+		t.Run(finish, func(t *testing.T) {
+			s, _, sid := inputStatusService(t)
+			ctx := t.Context()
+			sub, err := s.SubmitWithID(ctx, sid, "start", model.TextBlocks("开始"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			execID := sub.ExecID
+			st, err := s.Load(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			commit := func(events ...*v2.Event) {
+				t.Helper()
+				if err := s.Store.Commit(ctx, st, events...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			started := func(epoch uint64) *v2.Event {
+				return &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
+					ExecId: execID, ExecEpoch: epoch, BizVersion: "v1",
+				}}}
+			}
+			dispatched := func(id string) *v2.Event {
+				return &v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+					EffectId: id, AdapterId: "adapter", CapabilityVersion: "1",
+				}}}
+			}
+			evidence := func(id string, ok bool) *v2.Event {
+				outcome := v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED
+				if !ok {
+					outcome = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
+				}
+				return &v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+					EffectId: id, FactId: "fact-" + id, OutcomeKnowledge: outcome,
+					CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE,
+				}}}
+			}
+			check := func(id string, want service.InputCallEvidence, status session.ExecutionStatus, epoch uint64) {
+				t.Helper()
+				got, err := s.InputStatus(ctx, sid, id)
+				if err != nil || !got.Found || got.Calls != want || got.ExecStatus != status || got.ExecEpoch != epoch {
+					t.Fatalf("status for %s: %+v, %v", id, got, err)
+				}
+				events, err := s.Store.Log.Read(ctx, sid, 0, int(got.AsOfSeq))
+				if err != nil || uint64(len(events)) != got.AsOfSeq {
+					t.Fatalf("reference read: %d, %v", len(events), err)
+				}
+				if ref := referenceInputStatus(t, events, id); !reflect.DeepEqual(got, ref) {
+					t.Fatalf("query: %+v\nreference: %+v", got, ref)
+				}
+			}
+			check("start", service.InputCallEvidence{}, session.ExecutionRunning, 0)
+			commit(
+				started(1),
+				dispatched("bad"), evidence("bad", false),
+				dispatched("pending"),
+				&v2.Event{Payload: &v2.Event_ExecutionSuspended{ExecutionSuspended: &v2.ExecutionSuspended{ExecId: execID, ExecEpoch: 1, Reason: "waiting"}}},
+			)
+			steer, err := s.SubmitWithID(ctx, sid, "steer", model.TextBlocks("插话"))
+			if err != nil || !steer.Steered {
+				t.Fatalf("steer: %+v, %v", steer, err)
+			}
+			calls := service.InputCallEvidence{WritesWithError: 1, WritesWithoutResult: 1}
+			check("steer", calls, session.ExecutionWaiting, 1)
+			if finish == "suspend" {
+				return
+			}
+			if err := s.Store.Sync(ctx, st); err != nil {
+				t.Fatal(err)
+			}
+			commit(started(2))
+			calls.ResumesWithPendingWrites = 1
+			if finish == "finish" {
+				commit(
+					evidence("pending", true),
+					&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+						ExecId: execID, ProposalId: "done", ExecEpoch: 2, StateRev: 1, ConsumedSeq: st.Seq + 1,
+						ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+					}}},
+				)
+				calls.WritesWithoutResult = 0
+				check("steer", calls, session.ExecutionDone, 2)
+			} else {
+				commit(&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+					ExecId: execID, ProposalId: "fail", ExecEpoch: 2, StateRev: 1, ConsumedSeq: st.Seq,
+					ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: "err",
+				}}})
+				check("start", calls, session.ExecutionFailed, 2)
+			}
+		})
+	}
+}
+
+func referenceInputStatus(t *testing.T, events []*v2.Event, inputID string) service.InputStatus {
+	t.Helper()
+	st, err := session.Reduce(events)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := service.InputStatus{AsOfSeq: st.Seq}
+	ref := st.Input(inputID)
+	if ref == nil {
+		return out
+	}
+	exec := st.Executions[ref.ExecID]
+	out.Found, out.InputID, out.ExecID = true, inputID, ref.ExecID
+	out.ExecStatus, out.ExecEpoch = exec.Status, exec.ExecEpoch
+	for i, e := range events {
+		if in := e.GetInputAccepted(); in != nil && in.GetInputId() == inputID {
+			out.EventID, out.AcceptedSeq = e.GetId(), e.GetSeq()
+			out.AcceptanceKind = "requested"
+			if ref.Steered {
+				out.AcceptanceKind = "steered"
+				suffix := referenceInputEvidence(events[i+1:])
+				out.SinceAcceptance = &suffix
+			}
+			break
+		}
+	}
+	out.Calls = referenceInputEvidence(events).Calls
+	return out
+}
+
+func referenceInputEvidence(events []*v2.Event) service.InputAcceptanceEvidence {
+	var out service.InputAcceptanceEvidence
+	pending := map[string]struct{}{}
+	var epoch uint64
+	for _, e := range events {
+		switch p := e.GetPayload().(type) {
+		case *v2.Event_ExecutionStarted:
+			ep := p.ExecutionStarted.GetExecEpoch()
+			if epoch > 0 && ep > epoch {
+				out.AttemptsWithoutPriorSuspend++
+				if len(pending) > 0 {
+					out.Calls.ResumesWithPendingWrites++
+				}
+			}
+			epoch = ep
+		case *v2.Event_EffectDispatched:
+			pending[p.EffectDispatched.GetEffectId()] = struct{}{}
+			out.Calls.WritesWithoutResult = len(pending)
+		case *v2.Event_EffectEvidenceRecorded:
+			m := p.EffectEvidenceRecorded
+			if _, ok := pending[m.GetEffectId()]; ok {
+				switch m.GetOutcomeKnowledge() {
+				case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+					delete(pending, m.GetEffectId())
+				case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+					delete(pending, m.GetEffectId())
+					out.Calls.WritesWithError++
+				}
+				out.Calls.WritesWithoutResult = len(pending)
+			}
+		}
+	}
+	return out
+}
+
+func TestInputStatusLongHistory(t *testing.T) {
+	s, _, sid := inputStatusService(t)
+	ctx := t.Context()
+	first, err := s.SubmitWithID(ctx, sid, "first", model.TextBlocks("开始"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Interrupt(ctx, sid, first.ExecID); err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.SubmitWithID(ctx, sid, "next", model.TextBlocks("继续"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := make([]*v2.Event, 5001)
+	for i := range events {
+		events[i] = &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: next.ExecID, Steered: true}}}
+	}
+	if err := s.Store.Commit(ctx, st, events...); err != nil {
+		t.Fatal(err)
+	}
+
+	s.InputAcceptances = inputindex.NewMem()
+	log := s.Store.Log
+	reads := 0
+	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(_ uint64, limit int) {
+		if limit > 0 {
+			reads++
+		}
+	}}
+	s.DisableInputBackfill = true
+	if got, err := s.InputStatus(ctx, sid, "missing"); !errors.Is(err, service.ErrInputIndexNotReady) || got.Found || reads != 0 {
+		t.Fatalf("cold disabled: %+v, %v, %d reads", got, err, reads)
+	}
+	s.DisableInputBackfill = false
+	if got, err := s.InputStatus(ctx, sid, "first"); err != nil || !got.Found || got.ExecID != first.ExecID || got.AsOfSeq != st.Seq || reads <= 1 {
+		t.Fatalf("cold backfill: %+v, %v, %d reads", got, err, reads)
+	}
+	s.DisableInputBackfill = true
+	reads = 0
+	s.Store.Log = inputStatusReadHook{Log: log, afterRead: func(after uint64, limit int) {
+		if limit > 0 {
+			if after != 1 {
+				t.Fatalf("evidence read starts after %d, want 1", after)
+			}
+			reads++
+		}
+	}}
+	if got, err := s.InputStatus(ctx, sid, "missing"); err != nil || got.Found || got.AsOfSeq != st.Seq || reads != 0 {
+		t.Fatalf("warm miss: %+v, %v, %d reads", got, err, reads)
+	}
+	if got, err := s.InputStatus(ctx, sid, "first"); err != nil || !got.Found || got.ExecID != first.ExecID || reads != 1 {
+		t.Fatalf("warm hit: %+v, %v, %d reads", got, err, reads)
+	}
+}

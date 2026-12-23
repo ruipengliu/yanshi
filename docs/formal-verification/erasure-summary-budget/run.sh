@@ -45,16 +45,21 @@ expect_violation() {
   echo "    [PASS] $name 捕获违例 ($(($(ms_now) - t0))ms)"
 }
 
+BACKEND_ARGS=()
+if [ -n "${QUINT_BACKEND:-}" ]; then
+  BACKEND_ARGS=(--backend="$QUINT_BACKEND")
+fi
+
 sim() {
   local main="$1" inv="$2"
-  pnpm exec quint run --main="$main" --seed="$SEED" --max-samples="$SAMPLES" --max-steps="$STEPS" \
+  pnpm exec quint run "${BACKEND_ARGS[@]}" --main="$main" --seed="$SEED" --max-samples="$SAMPLES" --max-steps="$STEPS" \
     --invariant="$inv" --verbosity=1 erasure_summary_budget.qnt
 }
 
 total_t0="$(ms_now)"
 
 run_step "1. Quint 类型检查" pnpm exec quint typecheck erasure_summary_budget.qnt
-run_step "2. 确定性场景" pnpm exec quint test --main=scenarios erasure_summary_budget.qnt
+run_step "2. 确定性场景" pnpm exec quint test "${BACKEND_ARGS[@]}" --main=scenarios erasure_summary_budget.qnt
 run_step "3. 随机模拟正确规约（$SAMPLES 条轨迹，每条 $STEPS 步）" sim correct allInvariants
 
 for witness in witnessNoPublicationRecheckInvalidation witnessNoCascade witnessNoSealedPurge \

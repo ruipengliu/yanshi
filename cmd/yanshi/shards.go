@@ -10,11 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"yanshi/internal/app"
-	"yanshi/internal/clock"
-	"yanshi/internal/metrics"
-	"yanshi/internal/pg"
-	"yanshi/internal/shard"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type shardConnection struct {
@@ -32,7 +32,7 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 	if err != nil {
 		return nil, nil, err
 	}
-	config, locator, err := app.ParseShardConfig(data)
+	config, locator, err := wiring.ParseShardConfig(data)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -58,12 +58,12 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 		}
 	}
 	fail := func(err error) (*storage, func(), error) { closeAll(); return nil, nil, err }
-	parts := map[int]app.Stores{}
+	parts := map[int]wiring.Stores{}
 	identities := map[string]bool{}
 	var identityMu sync.Mutex
 	owners := map[string]int{}
 	expected := map[int]string{}
-	byID := map[int]app.ShardDatabase{}
+	byID := map[int]wiring.ShardDatabase{}
 	for _, db := range config.Databases {
 		byID[db.ID] = db
 	}
@@ -133,9 +133,9 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 			ticker.Stop()
 			stop()
 		}
-		parts[id] = app.PostgresShard(part.pool, part.notifier, clk, locator, id)
+		parts[id] = wiring.PostgresShard(part.pool, part.notifier, clk, locator, id)
 	}
-	st.Stores, err = app.Sharded(nctx, locator, parts, app.ShardOptions{Available: func(ctx context.Context, id int) error {
+	st.Stores, err = wiring.Sharded(nctx, locator, parts, wiring.ShardOptions{Available: func(ctx context.Context, id int) error {
 		for _, part := range st.shardConnections {
 			if part.id == id {
 				status := part.probe(ctx)
@@ -173,11 +173,11 @@ func migrateShards(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	config, locator, err := app.ParseShardConfig(data)
+	config, locator, err := wiring.ParseShardConfig(data)
 	if err != nil {
 		return err
 	}
-	byID := map[int]app.ShardDatabase{}
+	byID := map[int]wiring.ShardDatabase{}
 	identities := map[string]bool{}
 	for _, db := range config.Databases {
 		byID[db.ID] = db

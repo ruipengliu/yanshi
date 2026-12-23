@@ -4,8 +4,8 @@ import (
 	"maps"
 	"testing"
 
-	"yanshi/internal/app"
-	"yanshi/internal/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 )
 
 func TestServeLineLimits(t *testing.T) {
@@ -13,13 +13,12 @@ func TestServeLineLimits(t *testing.T) {
 	lines := []auth.BusinessLine{
 		{Name: "unset"},
 		{Name: "disabled", ManagedCallLimit: &zero},
-		{Name: "limited", ManagedCallLimit: &limit, Oneshots: auth.OneshotSettings{MaxConcurrency: 3}},
+		{Name: "limited", ManagedCallLimit: &limit},
 	}
-	var opts app.Options
+	var opts wiring.Options
 	configureLineLimits(&opts, lines)
 	limit = 9
-	if !maps.Equal(opts.ManagedCallLimits, map[string]int64{"disabled": 0, "limited": 7}) ||
-		!maps.Equal(opts.OneshotBusinessLineMax, map[string]int{"unset": 0, "disabled": 0, "limited": 3}) {
-		t.Fatalf("managed=%v, oneshot=%v", opts.ManagedCallLimits, opts.OneshotBusinessLineMax)
+	if !maps.Equal(opts.Limits.ManagedCallLimits, map[string]int64{"disabled": 0, "limited": 7}) {
+		t.Fatalf("managed=%v", opts.Limits.ManagedCallLimits)
 	}
 }

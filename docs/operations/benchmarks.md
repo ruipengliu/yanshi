@@ -76,7 +76,7 @@ Prometheus 格式，暴露在内部监听地址（`-peer-addr`）的 `/metrics` 
 
 - **数据库连接总数。** 按每个 PostgreSQL 实例汇总各进程的连接池、直连和运维预留，核对该实例的 `max_connections`。使用事务池代理时，`LISTEN` 与迁移锁仍须走直连 DSN。
 - **增量总线与末尾提示**：SSE 经 `live.Follower` 直接跟踪执行进程；Worker 在通知值显示无新事件时跳过 `Sync`（`eventlog.HeadHinter`）。
-- **投影快照。** [Session 存储](../../internal/session/store.go)按事件间隔和投影版本维护快照。测量时区分命中有效快照、回放尾部和全量重建。
+- **投影快照。** [Session 存储](../../internal/kernel/session/store.go)按事件间隔和投影版本维护快照。测量时区分命中有效快照、回放尾部和全量重建。
 - **沙箱控制器轮询门控**：已接入 `workqueue.IdleGate`。
 - **绝对容量**：生产规模的绝对容量须在目标部署环境（独立 PostgreSQL、真实网络）重新测量。
 
@@ -101,13 +101,13 @@ Prometheus 格式，暴露在内部监听地址（`-peer-addr`）的 `/metrics` 
 | 工作队列 | 4 | 当次实验中写日志前后各入队一次，另有认领与释放 |
 | Submit 的删除记录检查 | 1 | |
 
-当前写入与唤醒路径见 [Session 存储](../../internal/session/store.go)，订阅共享见 [feed](../../internal/feed/)。对比新版本时须重测语句分布。
+当前写入与唤醒路径见 [Session 存储](../../internal/kernel/session/store.go)，订阅共享见 [feed](../../internal/kernel/feed/)。对比新版本时须重测语句分布。
 
 ## 8. 空闲负载：通知与共享事件流（2026-10-11）
 
 空闲订阅的数据库开销取决于唤醒和重查方式。按订阅者轮询会让空闲查询量随订阅数增加。
 
-[通知器](../../internal/pg/notify.go)通过监听就绪、断线重查和轮转校准补偿通知缺口。下表列出实验参数。
+[通知器](../../internal/platform/pg/notify.go)通过监听就绪、断线重查和轮转校准补偿通知缺口。下表列出实验参数。
 
 | 情形 | 对策 |
 |---|---|
@@ -128,36 +128,31 @@ Prometheus 格式，暴露在内部监听地址（`-peer-addr`）的 `/metrics` 
 ```bash
 # 已有服务：默认闭环，每个 Session 完成后再提交下一次。
 ./bin/yanshi bench -sessions 50 -duration 60s -out closed.json
-# 固定计划，每秒 16 次问答，同时以 64 个循环客户端持续施压单次调用。
-./bin/yanshi bench -rate 16 -warmup 20s -duration 60s \
-  -oneshot bench-brief -oneshot-concurrency 64 -run-timeout 30s -out mixed.json
-# 同机三配置比较；先在运行机器构建二进制。
-make build
-YANSHI_BENCH_TTFT=1 scripts/bench-ttft.sh
+# 固定计划，每秒 16 次提交（开放式到达）：
+./bin/yanshi bench -rate 16 -warmup 20s -duration 60s -run-timeout 30s -out open.json
 ```
 
-`-rate=0` 是闭环默认；`-rate>0` 按 `start + i/rate` 的固定计划发起，不等前一条完成。开放式每次到达预建一个独立 Session 并等 SSE 订阅就绪，避免 Session 自身的串行执行或新建/握手耗时污染准入测量；`-sessions` 此时不决定到达量。预建数量为 `ceil(rate × (warmup + duration))`，最多 10 万，内存及文件描述符随计划长度增长，长时间大流量应分批实验。预建失败也为对应到达记入 `setup_*` 失败，不能静默删样本。程序退出后数据仍在服务端，脚本通过重启内存后端隔离每组。
+`-rate=0` 是闭环默认；`-rate>0` 按 `start + i/rate` 的固定计划发起，不等前一条完成。开放式每次到达预建一个独立 Session 并等 SSE 订阅就绪，避免 Session 自身的串行执行或新建/握手耗时污染准入测量；`-sessions` 此时不决定到达量。预建数量为 `ceil(rate × (warmup + duration))`，最多 10 万，内存及文件描述符随计划长度增长，长时间大流量应分批实验。预建失败也为对应到达记入 `setup_*` 失败，不能静默删样本。
 
-`-warmup` 默认 0，使用相同负载预热，按计划提交时刻排除预热问答；循环单次调用按实际发起时刻排除。采样结束停止新到达，已计划问答仍发起并全部等到完成或超时；`-run-timeout` 覆盖提交 HTTP 请求及等终态。开放式若客户端落后，追赶原计划并记录 `ArrivalLagMs`，不重新从“现在”排下一条。三组脚本要求到达延误 p99 ≤ 20ms，否则视为实验无效。
+`-warmup` 默认 0，使用相同负载预热，按计划提交时刻排除预热请求。采样结束停止新到达，已计划请求仍发起并全部等到完成或超时；`-run-timeout` 覆盖提交 HTTP 请求及等终态。开放式若客户端落后，追赶原计划并记录 `ArrivalLagMs`，不重新从“现在”排下一条。
 
 首字为 SSE 的第一个非空 `text`（包括重连后首次观察到的正文快照），`reasoning`、空正文与结束标记不计；从实际提交前开始计时，到观察到正文为止。stdout 与 `-out` 是同一 JSON：
 
-- `TTFTMs`、`LatencyMs`：成功问答首字与终态端到端 p50/p95/p99，保留 p90/max 兼容既有脚本；只含成功样本，须结合成功率判断。
-- `Runs`：completed/failed/interrupted/timeout/429/503 及 setup_* 分类；`SuccessRate` 的分母包括全部采样到达。`TTFTSamples` 与 `MissingTTFT` 显式报告成功问答中收到或缺失正文增量的数量。
-- `Oneshots`：独立的 Outcomes、Requests、SuccessPerSecond、RequestsPerSecond 与 Rejected429Ratio；429 比例的分母为全部单次调用请求，不混入问答。`-oneshot-concurrency` 是客户端循环数，与 serve 同名参数的服务端合计上限不同。失败后至少等 10ms，避免立即拒绝导致客户端忙循环。
-- `Seconds` 为采样窗口，吞吐按该窗口提交并最终成功的数量除以窗口秒数（含窗口结束后的收尾结果）；Timeline 按实际完成时刻，含收尾秒。`Errors`/`ErrorSamples` 是流连接故障诊断，只含类别；不把断线重复计算成问答失败。
+- `TTFTMs`、`LatencyMs`：成功执行首字与终态端到端 p50/p95/p99，保留 p90/max 兼容既有脚本；只含成功样本，须结合成功率判断。
+- `Runs`：completed/failed/interrupted/timeout/429/503 及 setup_* 分类；`SuccessRate` 的分母包括全部采样到达。`TTFTSamples` 与 `MissingTTFT` 显式报告成功执行中收到或缺失正文增量的数量。
+- `Seconds` 为采样窗口，吞吐按该窗口提交并最终成功的数量除以窗口秒数（含窗口结束后的收尾结果）；Timeline 按实际完成时刻，含收尾秒。`Errors`/`ErrorSamples` 是流连接故障诊断，只含类别；不把断线重复计算成失败。
 - `Parameters` 记录客户端参数，不保存私钥、令牌或请求内容。服务端参数由调用方另存。
 
-假模型新增 `ttft`：`bench/latency=1s,ttft=50ms,turns=0`，首个正文在 50ms，总调用约 1s；没有 `ttft` 时保持 `latency/8`。须满足 `0 ≤ ttft ≤ latency`。它与真实模型一样经过 Guard；三配置脚本和验收口径见 下文“单次调用子限额下的首字延迟”。结论只覆盖并发瓶颈、RPS 不受限的负载。
+假模型新增 `ttft`：`bench/latency=1s,ttft=50ms,turns=0`，首个正文在 50ms，总调用约 1s；没有 `ttft` 时保持 `latency/8`。须满足 `0 ≤ ttft ≤ latency`。它与真实模型一样经过 Guard。
 
 ## 其他专项压测
 
 ### 百万停放压测
 
-在 Mac mini 的 PostgreSQL 单独执行（不进 make check，测试用独立 schema，结束自动清理）：
+在 PostgreSQL 上单独执行（不进 make check，测试用独立 schema，结束自动清理）：
 
 ```bash
-YANSHI_BENCH_PARK=1 YANSHI_TEST_PG='<DSN>' go test ./internal/workqueue/pgqueue -run '^TestMillionPark$' -count=1 -timeout=20m -v
+YANSHI_BENCH_PARK=1 YANSHI_TEST_PG='<DSN>' go test ./internal/kernel/workqueue/pgqueue -run '^TestMillionPark$' -count=1 -timeout=20m -v
 ```
 
 测试先以真实 Park 生成远期停放模板，再通过 generate_series 批量插入同形数据（每项独立 ord），省去百万次客户端准备往返。1 万可认领项，预热 100 次后采样 1000 次 Claim + Release(done=false) 的端到端 p50/p99。三个场景分别是空表基线、加百万到期表停放、百万工作表停放对照；停放项先于活跃项排列，避免对照被顺序掩盖。另测 1 万项 Promote，最多 16 路并发，每 Session 独立事务，计时包含候选查询及全部提交。
@@ -181,50 +176,23 @@ Mac mini 实测（2026-10-28；前四行的 p50/p99 是 Claim + Release，后两
 
 认领与迁移达标；百万远期停放对入队路径没有可见的影响（基线 p99 的波动来自单机噪声）。没有到期表时，百万停放使认领慢约 50 倍，到期表是必要的。
 
-### 单次调用子限额下的首字延迟
+### 历史基线：并发子限额下的首字延迟（已随 ADR-0080 退役单次调用脚本）
 
-独立运行，不进 `make check`，不需要 PostgreSQL、Docker 或真实模型：
+以下保留 2026-10-28 在 Mac mini 上对模型准入子限额的历史对照实测（C=32、O=8、B=4、64 个 Worker、假模型首字 50ms / 总耗时 1s、16 次/秒开放式到达、预热 20s、采样 60s，每组 960 条；原 TTFT 对比脚本随 v1 单次调用入口在 ADR-0080 中退役）：
 
-```bash
-make build
-YANSHI_BENCH_TTFT=1 scripts/bench-ttft.sh
-# 可调整机器负载与采样时长：
-YANSHI_BENCH_TTFT=1 C=32 O=8 B=4 CLIENTS=64 WORKERS=64 \
-  RATE=16 TTFT=50ms LATENCY=1s WARMUP=20s DURATION=60s \
-  OUT=bench-results/ttft-local scripts/bench-ttft.sh
-```
-
-脚本依次启动全新的内存服务，用同一开放式问答计划（预热 20s、采样 60s、16 次/秒，每个 Run 一轮模型、无工具）运行以下配置。模型总耗时 1s、首字 50ms，平均约 16 条问答在途，小于 C−O=24。每组预先建立所有 Session/SSE，采样时不建连；进程文件描述符软限制尝试升到 8192。使用已有 `serve -oneshots` 指向临时目录，由脚本生成 `bench-brief` 声明，不进入全局声明目录；声明不带输出 Schema，避免假模型纯文本触发修复。
-
-| 配置 | model-concurrency | model-min-background | serve oneshot-concurrency / 声明 concurrency | 单次调用循环客户端 | 特殊参数 |
-|---|---:|---:|---:|---:|---|
-| baseline | 32 | 4 | 8 / 8 | 0 | 无 |
-| mixed | 32 | 4 | 8 / 8 | 64 | 无 |
-| control | 32 | 4 | 64 / 64 | 64 | -bench-oneshot-unreserved |
-
-各组均 `model-rps=0`、`oneshot-wait=200ms`、64 个通用 Worker；客户端与单次调用总时限默认 30s。可用 C/O/B/CLIENTS/WORKERS/RATE/TTFT/LATENCY/WARMUP/DURATION/RUN_TIMEOUT/PORT/BIN/OUT 环境变量调整，调整后须仍让问答在 C−O 的容量内且单次调用饱和。参数命令行、AgentDef、单次调用声明、JSON 与比较表保存在 OUT。
-
-control 只放开 serve 启动处“合计上限必须严格小于模型总并发”的校验；需 `YANSHI_BENCH_TTFT=1`、memory 存储且全部加载的单次调用声明使用 `bench/`。仍验证正限额、等待与时限。Service 的三层上限、`WithOneshot` 标记、Guard 优先级均不改；control 的合计与声明上限设为客户端数，不再阻止单次调用占满模型名额。Guard 不抢占，因此问答会等待已经开始的假模型释放槽位。这是检验子限额作用所需的最小对照，不给真实提供商增加绕过路径。
-
-判定：`mixed_p99 − baseline_p99 ≤ max(0.10 × baseline_p99, 20ms)` 且问答成功率不降。基线必须全成功；三组问答数相同、没有成功问答丢首字、客户端到达延误 p99 ≤ 20ms；mixed/control 必须有成功的单次调用，单次调用仅允许成功与 429。control 的 p99 必须比 baseline 高出同一容差，才算“明显退化”；没有退化表示实验未触发瓶颈。脚本打印表格，任一条件失败退出非零。
-
-**结论范围**：只覆盖同进程的并发瓶颈、RPS 不受限的负载；不代表真实模型或共享 RPS 被耗尽时的保证，不验证后台 Run 保底份额或多进程的全局上限。首字从实际提交计时，计划延误另外检验，避免客户端调度落后掩盖首字尾延迟。
-
-结果（2026-10-28，Mac mini，`scripts/bench-ttft.sh` 默认配置：C=32、O=8、B=4、64 个 Worker、假模型首字 50ms / 总耗时 1s、问答 16 次/秒开放式到达、预热 20s、采样 60s，每组 960 条问答）：
-
-| 配置 | 问答首字 p50/p95/p99（ms） | 端到端 p50/p95/p99（ms） | 问答成功率 | 单次调用成功/s | 单次调用 429 比例 |
+| 配置 | 首字 p50/p95/p99（ms） | 端到端 p50/p95/p99（ms） | 成功率 | 低优成功/s | 低优 429 比例 |
 |---|---|---|---|---|---|
 | baseline | 52.41 / 52.91 / 53.19 | 1001.00 / 1002.04 / 1002.77 | 100% | — | — |
 | mixed | 51.95 / 52.78 / 53.08 | 1000.99 / 1001.94 / 1002.69 | 100% | 8.00 | 96.98% |
 | control | 550.77 / 992.16 / 1043.16 | 1500.41 / 1942.25 / 1991.47 | 100% | 15.98 | 0% |
 
-判定通过：`mixed_p99 − baseline_p99 = −0.10ms`，容差 20ms；问答成功率不降。对照组（单次调用不受合计上限约束）p99 高出 989.98ms，说明实验确实触发了并发瓶颈。单次调用在 mixed 中以合计上限（8 个名额 × 1s）的吞吐运行，其余请求在 200ms 有界等待后得到 429。
+判定通过：`mixed_p99 − baseline_p99 = −0.10ms`，容差 20ms；成功率不降。对照组（不受子限额约束）p99 高出 989.98ms，说明模型准入子限额能有效保护交互首字尾延迟。
 
 ### 工具结果与快照
 
 **各来源的上限**（写日志之前）：远程 MCP 的文字结果累计 64 KiB（`nodesdk.MaxMCPText`），二进制内容本来就存为工件；沙箱 `run_python`、`exec` 的输出每路 16 KiB，`read_file` 64 KiB；进程内能力各自有小上限。**没有独立上限的**：设备 Node 的结果（只受 Connection 帧 16 MiB 限制）、后台结果（`BackgroundResult`，同设备）、委托子 Session 交回的末条回复（实际受模型输出长度限制）。
 
-**压测**（`internal/eventlog/pglog/size_bench_test.go`，`YANSHI_BENCH_TOOLRESULT=1` 打开；Mac mini 上 OrbStack 的 PostgreSQL，逐条提交；高熵文本 / 可压缩 JSON）：
+**压测**（`internal/kernel/eventlog/pglog/size_bench_test.go`，`YANSHI_BENCH_TOOLRESULT=1` 打开；Mac mini 上 OrbStack 的 PostgreSQL，逐条提交；高熵文本 / 可压缩 JSON）：
 
 | 单条结果 | 提交 p50（ms） | 每条 WAL | 每条存储（含 TOAST） | 每条冷加载（ms） | 快照中每条 |
 |---|---|---|---|---|---|
@@ -250,7 +218,7 @@ control 只放开 serve 启动处“合计上限必须严格小于模型总并�
 
 ### 终态执行快照
 
-在 Apple Silicon 上用 `go test ./internal/session -run '^$' -bench BenchmarkTerminalProjection -benchtime=20x -benchmem` 测量。保留一个活跃执行，无对话历史，每个 DONE 提交 8 KiB 正文。恢复包含 protobuf 解码和投影重建，提交分配只计内存投影克隆及单次 Apply。下表为投影版本 46 → 47 的同机样本，耗时受并行负载影响。
+在 Apple Silicon 上用 `go test ./internal/kernel/session -run '^$' -bench BenchmarkTerminalProjection -benchtime=20x -benchmem` 测量。保留一个活跃执行，无对话历史，每个 DONE 提交 8 KiB 正文。恢复包含 protobuf 解码和投影重建，提交分配只计内存投影克隆及单次 Apply。下表为投影版本 46 → 47 的同机样本，耗时受并行负载影响。
 
 | 已完成数 | 快照字节 | 提交分配字节/次 | 恢复微秒/次 |
 |---:|---:|---:|---:|

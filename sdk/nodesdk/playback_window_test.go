@@ -3,11 +3,11 @@ package nodesdk
 import (
 	"testing"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-func windowAudio(seq uint64, samples int) *v1.CallOutputAudio {
-	return &v1.CallOutputAudio{Generation: 1, ChunkSeq: seq, StartSample: (seq - 1) * uint64(samples), EndSample: seq * uint64(samples), Pcm: make([]byte, samples*2)}
+func windowAudio(seq uint64, samples int) *v2.CallOutputAudio {
+	return &v2.CallOutputAudio{Generation: 1, ChunkSeq: seq, StartSample: (seq - 1) * uint64(samples), EndSample: seq * uint64(samples), Pcm: make([]byte, samples*2)}
 }
 
 // 只有第 2 片迟到。短抖动可补齐，超过窗口后仍须按序交付，其后的消费不能越过洞。
@@ -48,7 +48,7 @@ func TestBoundedPlaybackReordering(t *testing.T) {
 			if audio, ok := w.accept(windowAudio(last, tc.samples)); !ok || len(audio) != 1 {
 				t.Fatal("新片未及时交付")
 			}
-			w.finish(&v1.CallResponseDone{TotalChunks: last + 1, TotalSamples: (last + 1) * uint64(tc.samples)})
+			w.finish(&v2.CallResponseDone{TotalChunks: last + 1, TotalSamples: (last + 1) * uint64(tc.samples)})
 			w.settled = true
 			a := w.ack("s", true)
 			if a.GetReceivedThrough() != uint64(tc.samples) || a.PlayedThrough != nil || !a.Final || len(a.MissingChunks) != 2 || a.MissingChunks[0].FromSeq != 2 || a.MissingChunks[0].ThroughSeq != 2 || a.MissingChunks[1].FromSeq != last+1 {
@@ -64,7 +64,7 @@ func TestPlaybackCannotClaimFinalWithPartialGaps(t *testing.T) {
 	for i := uint64(2); i <= 600; i += 2 {
 		p.accept(windowAudio(i, 1))
 	}
-	p.finish(&v1.CallResponseDone{TotalChunks: 600, TotalSamples: 600})
+	p.finish(&v2.CallResponseDone{TotalChunks: 600, TotalSamples: 600})
 	p.settled = true
 	a := p.ack("s", true)
 	if a.Final || a.GetReceivedThrough() != 0 || len(a.MissingChunks) != 128 || a.MissingChunks[0].FromSeq != 1 {

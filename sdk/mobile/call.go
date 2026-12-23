@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
@@ -28,8 +28,8 @@ func (c *Client) StartCall(sessionID string, renderedSampleAck bool, timeoutMill
 	}
 	h := nodesdk.CallHandler{RenderedSampleAck: renderedSampleAck}
 	if handler != nil {
-		h.OnEvent = func(_ *nodesdk.Call, e *v1.CallEvent) { handler.OnCallEvent(marshal(e)) }
-		h.OnCancelled = func(call *nodesdk.Call, cancel *v1.StreamCancelled) {
+		h.OnEvent = func(_ *nodesdk.Call, e *v2.CallEvent) { handler.OnCallEvent(marshal(e)) }
+		h.OnCancelled = func(call *nodesdk.Call, cancel *v2.StreamCancelled) {
 			handler.OnCallCancelled(call.ID(), marshal(cancel))
 		}
 	}

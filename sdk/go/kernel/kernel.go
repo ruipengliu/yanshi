@@ -1,8 +1,8 @@
-// Package kernel 是外部业务接入独立 yanshi-kernel（纯 L0 内核）的轻量公开 Go SDK（Go 1.24+，零服务端重依赖）。
-// 提供：
-//   - DeciderHandler：实现 /negotiate 与 /decide（同时支持单 JSON Proposal 与 application/x-ndjson 草稿流式推流）
-//   - CallPrepareHandler：实现 POST /v2/call/prepare 跨进程实时通话初始化
-//   - Client：轻量 HTTP 客户端，管理 Session、输入、目标发现、声明式 Consent、跨业务线 Grant 与 EndUser 注销
+// Package kernel provides a lightweight public Go SDK (Go 1.24+, zero server dependencies)
+// for integrating external services with a pure-L0 Yanshi kernel:
+//   - DeciderHandler implements /negotiate and /decide (unary JSON Proposal and streaming application/x-ndjson drafts)
+//   - CallPrepareHandler implements POST /v2/call/prepare for cross-process realtime calls
+//   - Client manages sessions, inputs, target discovery, consents, cross-line grants, and end-user erasure
 package kernel
 
 import (
@@ -20,7 +20,6 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
@@ -30,19 +29,19 @@ const (
 	MaxBodyBytes      = 8 << 20
 )
 
-// DraftWriter 允许远端 Decider 在返回最终 Proposal 前流式推送草稿增量。
-// 内核 Worker 会统一分配流代次、执行披露门禁并负责 StreamCancelled。
+// DraftWriter streams incremental text and reasoning deltas before a remote Decider returns its final Proposal.
+// The kernel worker assigns stream generations, enforces disclosure gates, and emits StreamCancelled signals.
 type DraftWriter interface {
 	SendDelta(text, reasoning string) error
 }
 
-// DeciderFunc 是非流式决策回调。
-type DeciderFunc func(ctx context.Context, req *v1.DecideRequest) (*v1.Proposal, error)
+// DeciderFunc handles a non-streaming execution decision request.
+type DeciderFunc func(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error)
 
-// StreamingDeciderFunc 是支持流式草稿推送的决策回调。
-type StreamingDeciderFunc func(ctx context.Context, req *v1.DecideRequest, draft DraftWriter) (*v1.Proposal, error)
+// StreamingDeciderFunc handles an execution decision request with optional draft streaming.
+type StreamingDeciderFunc func(ctx context.Context, req *v2.DecideRequest, draft DraftWriter) (*v2.Proposal, error)
 
-// DeciderHandler 暴露符合 L0 v2 契约的 /negotiate 与 /decide 端点。
+// DeciderHandler exposes /negotiate and /decide endpoints conforming to the L0 v2 wire contract.
 type DeciderHandler struct {
 	GuaranteeTier           string
 	RequiredSemantics       []string
@@ -50,7 +49,7 @@ type DeciderHandler struct {
 	Decide                  StreamingDeciderFunc
 }
 
-// NewDeciderMux 返回挂载了 /negotiate 与 /decide 的标准 http.Handler。
+// Handler returns an http.Handler mounting POST /negotiate and POST /decide.
 func (h DeciderHandler) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /negotiate", h.handleNegotiate)
@@ -64,7 +63,7 @@ func (h DeciderHandler) handleNegotiate(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}
-	var req v1.NegotiateRequest
+	var req v2.NegotiateRequest
 	if err := protojson.Unmarshal(raw, &req); err != nil {
 		http.Error(w, "invalid negotiate request", http.StatusBadRequest)
 		return
@@ -84,7 +83,7 @@ func (h DeciderHandler) handleNegotiate(w http.ResponseWriter, r *http.Request) 
 	if len(mandatory) == 0 {
 		mandatory = req.GetSupportedMandatoryKinds()
 	}
-	resp := &v1.NegotiateResponse{
+	resp := &v2.NegotiateResponse{
 		ProtocolMajor:           req.GetProtocolMajor(),
 		ProtocolMinor:           req.GetProtocolMinor(),
 		GuaranteeTier:           tier,
@@ -110,7 +109,7 @@ func (h DeciderHandler) handleDecide(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid body", http.StatusBadRequest)
 		return
 	}
-	var req v1.DecideRequest
+	var req v2.DecideRequest
 	if err := protojson.Unmarshal(raw, &req); err != nil {
 		http.Error(w, "invalid decide request", http.StatusBadRequest)
 		return
@@ -190,8 +189,8 @@ func (d *ndjsonDraftWriter) SendDelta(text, reasoning string) error {
 	return d.writeLine(append(line, '\n'))
 }
 
-// NewOutputIntent 构造带有效 RFC 8785 JCS 摘要与安全投影的 EFFECT_KIND_OUTPUT 意图。
-func NewOutputIntent(intentID, recipient, text, speechText string) (*v1.EffectIntent, error) {
+// NewOutputIntent builds an EFFECT_KIND_OUTPUT intent with a valid RFC 8785 JCS SHA-256 digest and SafetyProjection.
+func NewOutputIntent(intentID, recipient, text, speechText string) (*v2.EffectIntent, error) {
 	if intentID == "" || recipient == "" || text == "" {
 		return nil, errors.New("sdk/go/kernel: intentID, recipient, and text are required")
 	}
@@ -211,15 +210,15 @@ func NewOutputIntent(intentID, recipient, text, speechText string) (*v1.EffectIn
 	if err != nil {
 		return nil, err
 	}
-	return &v1.EffectIntent{
+	return &v2.EffectIntent{
 		IntentId:          intentID,
-		Kind:              v1.EffectKind_EFFECT_KIND_OUTPUT,
+		Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
 		CapabilityId:      "output",
 		CapabilityVersion: "v1",
 		Recipient:         recipient,
 		Resource:          "output://" + recipient + "/" + intentID,
 		ParamsJson:        params,
-		SafetyProjection: &v1.SafetyProjection{
+		SafetyProjection: &v2.SafetyProjection{
 			Recipient:     recipient,
 			PayloadSha256: sha,
 			Texts:         texts,
@@ -227,7 +226,7 @@ func NewOutputIntent(intentID, recipient, text, speechText string) (*v1.EffectIn
 	}, nil
 }
 
-// CallPrepareHandler 将业务通话准备回调包装为标准 POST /v2/call/prepare HTTP 处理器。
+// CallPrepareHandler wraps a call-preparation callback as a POST /v2/call/prepare HTTP handler.
 func CallPrepareHandler(fn func(context.Context, *v2.PrepareCallRequest) (*v2.PrepareCallResponse, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -259,7 +258,7 @@ func CallPrepareHandler(fn func(context.Context, *v2.PrepareCallRequest) (*v2.Pr
 	})
 }
 
-// Client 是面向独立 yanshi-kernel HTTP 网关的轻量客户端。
+// Client is a lightweight HTTP client targeting the Yanshi v2 gateway.
 type Client struct {
 	BaseURL string
 	Token   string
@@ -267,10 +266,10 @@ type Client struct {
 }
 
 type CreateSessionRequest struct {
-	BusinessLine string `json:"business_line,omitempty"`
-	EndUser      string `json:"end_user,omitempty"`
-	Agent        string `json:"agent"`
-	AgentVersion string `json:"agent_version,omitempty"`
+	BusinessLine  string `json:"business_line,omitempty"`
+	EndUser       string `json:"end_user,omitempty"`
+	TargetID      string `json:"target_id"`
+	TargetVersion string `json:"target_version,omitempty"`
 }
 
 type SessionResponse struct {
@@ -278,7 +277,7 @@ type SessionResponse struct {
 }
 
 type SubmitInputResponse struct {
-	RunID string `json:"run_id"`
+	ExecID string `json:"exec_id"`
 }
 
 type TargetSummary struct {
@@ -363,7 +362,7 @@ func (c *Client) ListTargets(ctx context.Context, businessLine string) ([]Target
 
 func (c *Client) CreateSession(ctx context.Context, req CreateSessionRequest) (string, error) {
 	var resp SessionResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/v1/sessions", req, &resp); err != nil {
+	if err := c.doJSON(ctx, http.MethodPost, "/v2/sessions", req, &resp); err != nil {
 		return "", err
 	}
 	return resp.SessionID, nil
@@ -371,10 +370,10 @@ func (c *Client) CreateSession(ctx context.Context, req CreateSessionRequest) (s
 
 func (c *Client) SubmitText(ctx context.Context, sessionID, text string) (string, error) {
 	var resp SubmitInputResponse
-	err := c.doJSON(ctx, http.MethodPost, "/v1/sessions/"+url.PathEscape(sessionID)+"/inputs", map[string]any{
+	err := c.doJSON(ctx, http.MethodPost, "/v2/sessions/"+url.PathEscape(sessionID)+"/inputs", map[string]any{
 		"text": text,
 	}, &resp)
-	return resp.RunID, err
+	return resp.ExecID, err
 }
 
 func (c *Client) CreateGrant(ctx context.Context, businessLine, endUser, toLine string, scopes []string, expiresAt *time.Time) (*Grant, error) {
@@ -429,7 +428,7 @@ func (c *Client) RevokeGrant(ctx context.Context, businessLine, endUser, grantID
 }
 
 func (c *Client) PutConsent(ctx context.Context, businessLine, endUser, kind string) error {
-	path := "/v1/end_users/" + url.PathEscape(endUser) + "/consents/" + url.PathEscape(kind)
+	path := "/v2/end_users/" + url.PathEscape(endUser) + "/consents/" + url.PathEscape(kind)
 	if businessLine != "" {
 		path += "?business_line=" + url.QueryEscape(businessLine)
 	}
@@ -437,7 +436,7 @@ func (c *Client) PutConsent(ctx context.Context, businessLine, endUser, kind str
 }
 
 func (c *Client) DeleteConsent(ctx context.Context, businessLine, endUser, kind string) error {
-	path := "/v1/end_users/" + url.PathEscape(endUser) + "/consents/" + url.PathEscape(kind)
+	path := "/v2/end_users/" + url.PathEscape(endUser) + "/consents/" + url.PathEscape(kind)
 	if businessLine != "" {
 		path += "?business_line=" + url.QueryEscape(businessLine)
 	}
@@ -445,7 +444,7 @@ func (c *Client) DeleteConsent(ctx context.Context, businessLine, endUser, kind 
 }
 
 func (c *Client) DeleteEndUser(ctx context.Context, businessLine, endUser string) error {
-	path := "/v1/end_users/" + url.PathEscape(endUser)
+	path := "/v2/end_users/" + url.PathEscape(endUser)
 	if businessLine != "" {
 		path += "?business_line=" + url.QueryEscape(businessLine)
 	}

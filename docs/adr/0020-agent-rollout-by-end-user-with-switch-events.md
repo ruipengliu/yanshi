@@ -6,7 +6,7 @@ status: accepted
 
 版本分流和发布策略归 L1/L2。L0 记录所选版本、执行版本约束和可追溯的切换事件（[ADR-0073](0073-kernel-business-layering-and-interaction.md)）。
 
-入口 A 在各定义目录用 `releases.yaml` 声明稳定版、灰度比例、白名单和撤回版本。[发布组件](../../internal/agent/release/)校验配置并按定义名与 EndUser 稳定分流。整组配置验证通过后才替换，失败保留上一组有效配置。
+入口 A 在各定义目录用 `releases.yaml` 声明稳定版、灰度比例、白名单和撤回版本。原发布组件（已按 ADR-0080 退役，灰度由外部 L1/L2 承担）校验配置并按定义名与 EndUser 稳定分流。整组配置验证通过后才替换，失败保留上一组有效配置。
 
 创建 Session 时固定 AgentDef 版本。撤回后，使用该版本的 Session 在下一次 Run 开始时切换至稳定版，切换记为 `AgentSwitched`。进行中的 Run 保留原来的上下文、调用和审批语义。
 
@@ -14,7 +14,7 @@ status: accepted
 
 ## Consequences
 
-- 读取当前版本须使用 `State.Agent`，不能假定它与 `SessionCreated` 中的初始版本相同。
+- 读取当前版本须使用 Session 投影中的目标版本（原 AgentDef 字段已按 ADR-0080 退役），不能假定它与 `SessionCreated` 中的初始版本相同。
 - 撤回版本的 AgentDef 文件须保留到其 Session 都已切换或结束。
 - 发布配置随代码评审；改比例与回滚不需要重启，但需要把文件变更分发到各进程（如 ConfigMap）。
 

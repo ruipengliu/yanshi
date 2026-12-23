@@ -15,7 +15,6 @@ package yanshi
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -25,13 +24,13 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
 // Config 是连接配置。
 type Config struct {
-	// URL 是网关地址，如 wss://example.com/v1/connect。
+	// URL 是网关地址，如 wss://example.com/v2/connect。
 	URL string
 	// NodeID 是设备 ID：须持久保存，跨重启不变。
 	NodeID string
@@ -79,15 +78,15 @@ type ConnectionObserver interface {
 	OnConnected(label string)
 }
 
-// CapabilityHandler 执行一次调用。invoke 是序列化的 yanshi.v1.Invoke（含 session_id、call_id、arguments_json）；
-// 返回序列化的 yanshi.v1.InvokeResult，SDK 绑定原调用 ID，保留三态回执。返回 error 时结果未知。
+// CapabilityHandler 执行一次调用。invoke 是序列化的 yanshi.v2.Invoke（含 session_id、call_id、arguments_json）；
+// 返回序列化的 yanshi.v2.InvokeResult，SDK 绑定原调用 ID，保留三态回执。返回 error 时结果未知。
 //
 // 同一 call_id 只会执行一次（SDK 以账本去重）。调用被取消时 SDK 不再等待结果，但无法中止原生代码。
 type CapabilityHandler interface {
 	Execute(invoke []byte) ([]byte, error)
 }
 
-// SessionHandler 接收一个订阅的消息，参数为序列化的 yanshi.v1.Event / LiveDelta / Presence。
+// SessionHandler 接收一个订阅的消息，参数为序列化的 yanshi.v2.Event / LiveDelta / Presence。
 // 回调在连接的接收 goroutine 中按到达顺序串行调用，不应阻塞。
 type SessionHandler interface {
 	OnEvent(event []byte)
@@ -143,9 +142,9 @@ var ErrStarted = errors.New("yanshi: client already started")
 // ErrNotStarted 表示客户端尚未启动或已停止。
 var ErrNotStarted = errors.New("yanshi: client not started")
 
-// AddCapability 声明一项本机能力；spec 是序列化的 yanshi.v1.CapabilitySpec。须在 Start 之前调用。
+// AddCapability 声明一项本机能力；spec 是序列化的 yanshi.v2.CapabilitySpec。须在 Start 之前调用。
 func (c *Client) AddCapability(spec []byte, handler CapabilityHandler) error {
-	s := &v1.CapabilitySpec{}
+	s := &v2.CapabilitySpec{}
 	if err := proto.Unmarshal(spec, s); err != nil {
 		return fmt.Errorf("yanshi: capability spec: %w", err)
 	}
@@ -162,7 +161,7 @@ func (c *Client) AddCapability(spec []byte, handler CapabilityHandler) error {
 }
 
 func bridge(h CapabilityHandler) nodesdk.Handler {
-	return func(ctx context.Context, _ string) ([]*v1.ContentBlock, error) {
+	return func(ctx context.Context, _ string) ([]*v2.ContentBlock, error) {
 		inv, err := proto.Marshal(nodesdk.Invocation(ctx))
 		if err != nil {
 			return nil, err
@@ -191,17 +190,17 @@ func bridge(h CapabilityHandler) nodesdk.Handler {
 		if o.err != nil {
 			return nil, o.err
 		}
-		res := &v1.InvokeResult{}
+		res := &v2.InvokeResult{}
 		if err := proto.Unmarshal(o.b, res); err != nil {
 			return nil, fmt.Errorf("capability returned an invalid InvokeResult: %w", err)
 		}
 		// 旧端只有带正文的成功可以确认。显式状态与错误标志矛盾时保留未知。
 		switch res.GetOutcomeKnowledge() {
-		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+		case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
 			if res.IsError {
 				return res.Content, nodesdk.ErrFailedConfirmed
 			}
-		case v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+		case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
 			if !res.IsError {
 				return res.Content, nil
 			}
@@ -292,7 +291,7 @@ func (c *Client) SubscribeStreams(sessionID string, afterSeq int64, handler Sess
 	return &Subscription{cancel: nc.Subscribe(sessionID, uint64(afterSeq), sessionHandler{handler, streams})}, nil
 }
 
-// StreamCancellationHandler 收到序列化的 yanshi.v1.StreamCancelled。
+// StreamCancellationHandler 收到序列化的 yanshi.v2.StreamCancelled。
 type StreamCancellationHandler interface {
 	OnStreamCancelled(cancel []byte)
 }
@@ -302,7 +301,7 @@ type sessionHandler struct {
 	streams StreamCancellationHandler
 }
 
-func (s sessionHandler) OnStreamCancelled(cancel *v1.StreamCancelled) {
+func (s sessionHandler) OnStreamCancelled(cancel *v2.StreamCancelled) {
 	if s.streams != nil {
 		s.streams.OnStreamCancelled(marshal(cancel))
 	}
@@ -313,9 +312,9 @@ func marshal(m proto.Message) []byte {
 	return b
 }
 
-func (s sessionHandler) OnEvent(e *v1.Event)       { s.h.OnEvent(marshal(e)) }
-func (s sessionHandler) OnDelta(d *v1.LiveDelta)   { s.h.OnDelta(marshal(d)) }
-func (s sessionHandler) OnPresence(p *v1.Presence) { s.h.OnPresence(marshal(p)) }
+func (s sessionHandler) OnEvent(e *v2.Event)       { s.h.OnEvent(marshal(e)) }
+func (s sessionHandler) OnDelta(d *v2.LiveDelta)   { s.h.OnDelta(marshal(d)) }
+func (s sessionHandler) OnPresence(p *v2.Presence) { s.h.OnPresence(marshal(p)) }
 func (s sessionHandler) OnEnded(reason string)     { s.h.OnEnded(reason) }
 
 // 实现 PresenceHandler，网关的在场列表才会转给原生侧。
@@ -329,7 +328,7 @@ func (c *Client) SetActivity(sessionID string, focused, typing bool) {
 	}
 }
 
-// Request 发出一个请求（序列化的 yanshi.v1.ClientRequest）并返回序列化的 yanshi.v1.ClientResponse；
+// Request 发出一个请求（序列化的 yanshi.v2.ClientRequest）并返回序列化的 yanshi.v2.ClientResponse；
 // request_id 由 SDK 填写。未连接时等待连接建立。
 //
 // 网关拒绝请求时，响应的 error 字段给出原因（code 与 HTTP 状态码对应），不返回 error；
@@ -341,7 +340,7 @@ func (c *Client) Request(request []byte, timeoutMillis int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	req := &v1.ClientRequest{}
+	req := &v2.ClientRequest{}
 	if err := proto.Unmarshal(request, req); err != nil {
 		return nil, fmt.Errorf("yanshi: request: %w", err)
 	}
@@ -350,7 +349,7 @@ func (c *Client) Request(request []byte, timeoutMillis int64) ([]byte, error) {
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(timeoutMillis)*time.Millisecond)
 		defer cancel()
 	}
-	var resp *v1.ClientResponse
+	var resp *v2.ClientResponse
 	if in := req.GetSubmit(); in != nil {
 		resp, err = nc.SubmitInput(ctx, in)
 	} else {
@@ -361,7 +360,7 @@ func (c *Client) Request(request []byte, timeoutMillis int64) ([]byte, error) {
 	}
 	var re *nodesdk.RequestError
 	if errors.As(err, &re) {
-		resp, err = &v1.ClientResponse{RequestId: req.GetRequestId(), Error: &v1.ClientError{Code: re.Code, Message: re.Message}}, nil
+		resp, err = &v2.ClientResponse{RequestId: req.GetRequestId(), Error: &v2.ClientError{Code: re.Code, Message: re.Message}}, nil
 		if !re.RetryAt.IsZero() {
 			resp.Error.RetryAt = timestamppb.New(re.RetryAt)
 		}
@@ -374,38 +373,29 @@ func (c *Client) Request(request []byte, timeoutMillis int64) ([]byte, error) {
 
 // SubmitText 提交一段文本（新的输入 ID，断线自动重试），返回序列化的 ClientResponse，含义同 Request。
 func (c *Client) SubmitText(sessionID, text string, timeoutMillis int64) ([]byte, error) {
-	req, err := proto.Marshal(&v1.ClientRequest{Op: &v1.ClientRequest_Submit{Submit: &v1.SubmitInput{
+	req, err := proto.Marshal(&v2.ClientRequest{Op: &v2.ClientRequest_Submit{Submit: &v2.SubmitInput{
 		SessionId: sessionID, InputId: NewInputID(),
-		Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: text}}}}}}})
+		Input: []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: text}}}}}}})
 	if err != nil {
 		return nil, err
 	}
 	return c.Request(req, timeoutMillis)
 }
 
-// CancelBackground 取消一个未了结的后台调用（ADR-0035）：设备上线后不再执行它，不开启新 Run。返回序列化的
-// ClientResponse，含义同 Request；调用已了结时 error.code 为 conflict。
-func (c *Client) CancelBackground(sessionID, callID string, timeoutMillis int64) ([]byte, error) {
-	req, err := proto.Marshal(&v1.ClientRequest{Op: &v1.ClientRequest_CancelBackground{CancelBackground: &v1.CancelBackground{
-		SessionId: sessionID, CallId: callID}}})
+// CancelEffect 请求取消一个待处理或已派发的效果。返回序列化的 ClientResponse，含义同 Request。
+func (c *Client) CancelEffect(sessionID, effectID string, timeoutMillis int64) ([]byte, error) {
+	req, err := proto.Marshal(&v2.ClientRequest{Op: &v2.ClientRequest_CancelEffect{CancelEffect: &v2.CancelEffect{
+		SessionId: sessionID, EffectId: effectID}}})
 	if err != nil {
 		return nil, err
 	}
 	return c.Request(req, timeoutMillis)
 }
 
-// SubmitCardAction 提交用户在卡片上的动作（ADR-0077）。valuesJSON 是字段 ID 到填写值的 JSON 对象，
-// 可为空；seq 是收到这一版卡片的事件序号。返回序列化的 ClientResponse，含义同 Request；重复点击时 duplicate 为 true。
-func (c *Client) SubmitCardAction(sessionID, cardID, callID, action, valuesJSON string, seq int64, timeoutMillis int64) ([]byte, error) {
-	a := &v1.CardAction{CardId: cardID, CallId: callID, Action: action, Seq: uint64(max(seq, 0))}
-	if valuesJSON != "" {
-		if err := json.Unmarshal([]byte(valuesJSON), &a.Values); err != nil {
-			return nil, fmt.Errorf("values: %w", err)
-		}
-	}
-	req, err := proto.Marshal(&v1.ClientRequest{Op: &v1.ClientRequest_Submit{Submit: &v1.SubmitInput{
-		SessionId: sessionID, InputId: NewInputID(),
-		Input: []*v1.ContentBlock{{Kind: &v1.ContentBlock_CardAction{CardAction: a}}}}}})
+// RespondInteraction 提交用户对通用交互的 JSON 响应。返回序列化的 ClientResponse，含义同 Request。
+func (c *Client) RespondInteraction(sessionID, interactionID, responseID string, payloadJSON []byte, timeoutMillis int64) ([]byte, error) {
+	req, err := proto.Marshal(&v2.ClientRequest{Op: &v2.ClientRequest_RespondInteraction{RespondInteraction: &v2.RespondInteraction{
+		SessionId: sessionID, InteractionId: interactionID, ResponseId: responseID, PayloadJson: payloadJSON}}})
 	if err != nil {
 		return nil, err
 	}
@@ -415,7 +405,7 @@ func (c *Client) SubmitCardAction(sessionID, cardID, callID, action, valuesJSON 
 // NewInputID 生成一个随机的输入 ID。需要跨 App 重启继续重试的提交，持久保存它并放进 SubmitInput.input_id。
 func NewInputID() string { return nodesdk.NewInputID() }
 
-// UploadArtifact 把文件上传为 sessionID 的工件，返回序列化的 yanshi.v1.ContentBlock（Media，引用 artifact://），
+// UploadArtifact 把文件上传为 sessionID 的工件，返回序列化的 yanshi.v2.ContentBlock（Media，引用 artifact://），
 // 可放入调用结果或输入。通常在 CapabilityHandler 中调用，sessionID 取自 Invoke。
 func (c *Client) UploadArtifact(sessionID, name, mimeType string, data []byte) ([]byte, error) {
 	_, ctx, err := c.client()

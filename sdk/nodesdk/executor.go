@@ -16,17 +16,17 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
 // ErrFailedConfirmed 仅供有确证的业务失败使用。普通错误无法证明动作是否已经生效。
 var ErrFailedConfirmed = errors.New("capability failed")
 
 // Handler 可随 ErrFailedConfirmed 返回业务错误正文。其余错误保留为结果未知。
-type Handler func(ctx context.Context, argumentsJSON string) ([]*v1.ContentBlock, error)
+type Handler func(ctx context.Context, argumentsJSON string) ([]*v2.ContentBlock, error)
 
 type Capability struct {
-	Spec    *v1.CapabilitySpec
+	Spec    *v2.CapabilitySpec
 	Handler Handler
 }
 
@@ -34,8 +34,8 @@ type invocationKey struct{}
 
 // Invocation 返回当前正在执行的调用（Session、Run、call_id 等），供能力处理函数使用，
 // 例如把上传的工件归属到正确的 Session。
-func Invocation(ctx context.Context) *v1.Invoke {
-	inv, _ := ctx.Value(invocationKey{}).(*v1.Invoke)
+func Invocation(ctx context.Context) *v2.Invoke {
+	inv, _ := ctx.Value(invocationKey{}).(*v2.Invoke)
 	return inv
 }
 
@@ -50,7 +50,7 @@ const (
 
 type Record struct {
 	State  State
-	Result *v1.InvokeResult
+	Result *v2.InvokeResult
 	// SessionID 与 UpdatedAt 用于按 Session 清除与按保留期清理（ADR-0015）。
 	SessionID string
 	UpdatedAt time.Time
@@ -105,21 +105,21 @@ func NewExecutor(ledger Ledger, caps ...Capability) *Executor {
 	return e
 }
 
-func (e *Executor) Specs() []*v1.CapabilitySpec {
-	out := make([]*v1.CapabilitySpec, 0, len(e.caps))
+func (e *Executor) Specs() []*v2.CapabilitySpec {
+	out := make([]*v2.CapabilitySpec, 0, len(e.caps))
 	for _, c := range e.caps {
 		out = append(out, c.Spec)
 	}
 	return out
 }
 
-func errorResult(callID, msg string) *v1.InvokeResult {
-	return &v1.InvokeResult{CallId: callID, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED.Enum(), IsError: true,
-		Content: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: msg}}}}}
+func errorResult(callID, msg string) *v2.InvokeResult {
+	return &v2.InvokeResult{CallId: callID, OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED.Enum(), IsError: true,
+		Content: []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: msg}}}}}
 }
 
 // Execute 执行或复用一次调用的结果。同一 call_id 正在执行时返回 nil（结果会由正在执行的那次返回）。
-func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResult, error) {
+func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResult, error) {
 	id := inv.GetCallId()
 	e.mu.Lock()
 	if _, busy := e.inflight[id]; busy {
@@ -160,7 +160,7 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 		if err := e.ledger.Forget(args.SessionID); err != nil {
 			return nil, err
 		}
-		return &v1.InvokeResult{CallId: id, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "forgotten"}}}}}, nil
+		return &v2.InvokeResult{CallId: id, OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "forgotten"}}}}}, nil
 	}
 	rec, err := e.ledger.Get(id)
 	if err != nil {
@@ -177,14 +177,14 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 		return proto.CloneOf(rec.Result), nil
 	}
 	c, ok := e.caps[inv.GetCapability()]
-	var res *v1.InvokeResult
+	var res *v2.InvokeResult
 	switch {
 	case rec.State == StateNew && inv.GetDeadline() != nil && !e.now().Before(inv.GetDeadline().AsTime()):
 		// 直接保存确认未执行的终态，重投和对账都看到同一结果。
 		res = errorResult(id, "deadline exceeded before execution; the call was not executed")
 	case rec.State == StateStarted && (!ok || !c.Spec.GetIdempotent()):
 		res = errorResult(id, "outcome unknown: the app stopped while executing this call; it was not retried")
-		res.OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
+		res.OutcomeKnowledge = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
 	case !ok:
 		res = errorResult(id, fmt.Sprintf("capability %q is not provided by this node", inv.GetCapability()))
 	default:
@@ -199,14 +199,14 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 			}
 			res = errorResult(id, err.Error())
 			if !errors.Is(err, ErrFailedConfirmed) {
-				res.OutcomeKnowledge = v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
+				res.OutcomeKnowledge = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
 			}
 			if len(content) > 0 {
 				res.Content = content
 			}
 			res.Content = validUTF8(res.Content)
 		} else {
-			res = &v1.InvokeResult{CallId: id, OutcomeKnowledge: v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: validUTF8(content)}
+			res = &v2.InvokeResult{CallId: id, OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: validUTF8(content)}
 		}
 	}
 	if err := e.ledger.Put(id, &Record{State: StateDone, Result: proto.CloneOf(res), SessionID: sid, UpdatedAt: e.now()}); err != nil {
@@ -216,7 +216,7 @@ func (e *Executor) Execute(ctx context.Context, inv *v1.Invoke) (*v1.InvokeResul
 }
 
 // 宿主处理函数可能在动作生效后异常退出，仍须落盘并阻止重复执行。
-func invokeHandler(h Handler, ctx context.Context, args string) (content []*v1.ContentBlock, err error) {
+func invokeHandler(h Handler, ctx context.Context, args string) (content []*v2.ContentBlock, err error) {
 	defer func() {
 		if recover() != nil {
 			err = errors.New("capability handler panicked")
@@ -276,7 +276,7 @@ func (e *Executor) Prune(before time.Time) error {
 
 // validUTF8 替换文本中的非法 UTF-8 字节：处理函数可能返回按字节截断的文件内容，
 // 而 protobuf 拒绝序列化非法 UTF-8，结果将无法回传，调用只能等到超时。
-func validUTF8(blocks []*v1.ContentBlock) []*v1.ContentBlock {
+func validUTF8(blocks []*v2.ContentBlock) []*v2.ContentBlock {
 	for _, b := range blocks {
 		if t := b.GetText(); t != nil && !utf8.ValidString(t.GetText()) {
 			t.Text = strings.ToValidUTF8(t.GetText(), "\uFFFD")

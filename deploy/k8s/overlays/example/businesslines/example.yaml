@@ -2,5 +2,3 @@
 name: example
 # identity_domain: "" # 可选；共享同一套 EndUser 账号体系的业务线声明相同的非空身份域，才能互相创建与生效 Memory Grant（ADR-0064）；留空表示独占。
 keys: []
-agents: {allow: [assistant, console]}
-oneshots: {allow: []}

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
@@ -14,7 +14,7 @@ func Run(t *testing.T, newLedger func(t *testing.T) nodesdk.Ledger) {
 	t.Run("ForgetAndPrune", func(t *testing.T) {
 		l := newLedger(t)
 		put := func(id, sid string, at time.Time) {
-			if err := l.Put(id, &nodesdk.Record{State: nodesdk.StateDone, Result: &v1.InvokeResult{CallId: id}, SessionID: sid, UpdatedAt: at}); err != nil {
+			if err := l.Put(id, &nodesdk.Record{State: nodesdk.StateDone, Result: &v2.InvokeResult{CallId: id}, SessionID: sid, UpdatedAt: at}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -52,7 +52,7 @@ func Run(t *testing.T, newLedger func(t *testing.T) nodesdk.Ledger) {
 		if r, _ := l.Get("c1"); r.State != nodesdk.StateStarted {
 			t.Fatalf("state = %v", r.State)
 		}
-		res := &v1.InvokeResult{CallId: "c1", IsError: true, Content: []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: "x"}}}}}
+		res := &v2.InvokeResult{CallId: "c1", IsError: true, Content: []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "x"}}}}}
 		if err := l.Put("c1", &nodesdk.Record{State: nodesdk.StateDone, Result: res}); err != nil {
 			t.Fatal(err)
 		}

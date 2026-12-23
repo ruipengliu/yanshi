@@ -5,23 +5,22 @@ import (
 	"testing"
 )
 
+const testMod = "github.com/ruipengliu/yanshi"
+
 func fixturePkgs() []pkgInfo {
-	const m = "yanshi/"
+	const m = testMod + "/"
 	return []pkgInfo{
-		{ImportPath: m + "internal/model/openaicompat", Dir: "internal/model/openaicompat"},
-		{ImportPath: m + "internal/commandconfig", Dir: "internal/commandconfig", Imports: []string{m + "internal/model/openaicompat"}},
-		{ImportPath: m + "internal/agent/stdloop", Dir: "internal/agent/stdloop", TestImports: []string{m + "internal/model/openaicompat"}},
-		{ImportPath: m + "internal/eval", Dir: "internal/eval", Imports: []string{m + "internal/commandconfig"}},
-		{ImportPath: m + "cmd/yanshi-eval", Dir: "cmd/yanshi-eval", Imports: []string{m + "internal/commandconfig", m + "internal/eval"}},
-		{ImportPath: m + "cmd/yanshi", Dir: "cmd/yanshi", Imports: []string{m + "internal/commandconfig"}},
-		{ImportPath: m + "internal/pg", Dir: "internal/pg"},
-		{ImportPath: m + "internal/pg/pgtest", Dir: "internal/pg/pgtest", Imports: []string{m + "internal/pg"}},
-		{ImportPath: m + "internal/session", Dir: "internal/session"},
-		{ImportPath: m + "internal/app", Dir: "internal/app", Imports: []string{m + "internal/pg", m + "internal/session"}},
-		{ImportPath: m + "internal/e2e", Dir: "internal/e2e", TestImports: []string{m + "internal/app"}},
-		{ImportPath: m + "internal/sim", Dir: "internal/sim", TestImports: []string{m + "internal/app"}},
-		{ImportPath: m + "internal/webui", Dir: "internal/webui"},
-		{ImportPath: m + "internal/usage", Dir: "internal/usage"},
+		{ImportPath: m + "internal/platform/model/openaicompat", Dir: "internal/platform/model/openaicompat"},
+		{ImportPath: m + "internal/extensions/cli", Dir: "internal/extensions/cli", Imports: []string{m + "internal/platform/model/openaicompat"}},
+		{ImportPath: m + "cmd/yanshi", Dir: "cmd/yanshi", Imports: []string{m + "internal/extensions/cli"}},
+		{ImportPath: m + "internal/platform/pg", Dir: "internal/platform/pg"},
+		{ImportPath: m + "internal/platform/pg/pgtest", Dir: "internal/platform/pg/pgtest", Imports: []string{m + "internal/platform/pg"}},
+		{ImportPath: m + "internal/kernel/session", Dir: "internal/kernel/session"},
+		{ImportPath: m + "internal/kernel/wiring", Dir: "internal/kernel/wiring", Imports: []string{m + "internal/platform/pg", m + "internal/kernel/session"}},
+		{ImportPath: m + "internal/testkit/e2e", Dir: "internal/testkit/e2e", TestImports: []string{m + "internal/kernel/wiring"}},
+		{ImportPath: m + "internal/testkit/sim", Dir: "internal/testkit/sim", TestImports: []string{m + "internal/kernel/wiring"}},
+		{ImportPath: m + "internal/extensions/console", Dir: "internal/extensions/console"},
+		{ImportPath: m + "internal/kernel/usage", Dir: "internal/kernel/usage"},
 		{ImportPath: m + "scripts/docrefs", Dir: "scripts/docrefs"},
 		{ImportPath: m + "scripts/archlint", Dir: "scripts/archlint"},
 	}
@@ -31,7 +30,7 @@ func TestBuildPlan(t *testing.T) {
 	pkgs := fixturePkgs()
 
 	t.Run("docs only", func(t *testing.T) {
-		p := buildPlan([]string{"docs/guides/evaluation.md", "AGENTS.md"}, pkgs, "yanshi")
+		p := buildPlan([]string{"docs/guides/evaluation.md", "AGENTS.md"}, pkgs, testMod)
 		if !p.docsOnly || p.fullCheck || len(p.racePkgs) != 0 || p.needPG || p.needS3 || p.needDocker || p.needSim || p.needWeb {
 			t.Fatalf("unexpected docs-only plan: %+v", p)
 		}
@@ -39,21 +38,18 @@ func TestBuildPlan(t *testing.T) {
 
 	t.Run("peripheral go and config", func(t *testing.T) {
 		p := buildPlan([]string{
-			"internal/model/openaicompat/openaicompat.go",
-			"cmd/yanshi-eval/evalcmd.go",
+			"internal/platform/model/openaicompat/openaicompat.go",
 			"pricing.yaml",
 			"Makefile",
-		}, pkgs, "yanshi")
+		}, pkgs, testMod)
 		if p.docsOnly || p.fullCheck || p.needPG || p.needS3 || p.needDocker || p.needSim || p.needWeb || p.e2eFull {
 			t.Fatalf("unexpected peripheral flags: %+v", p)
 		}
 		for _, want := range []string{
-			"./internal/model/openaicompat",
-			"./internal/commandconfig",
-			"./internal/agent/stdloop",
+			"./internal/platform/model/openaicompat",
+			"./internal/extensions/cli",
 			"./cmd/yanshi",
-			"./cmd/yanshi-eval",
-			"./internal/usage",
+			"./internal/kernel/usage",
 			"./scripts/docrefs",
 			"./scripts/archlint",
 		} {
@@ -64,65 +60,65 @@ func TestBuildPlan(t *testing.T) {
 	})
 
 	t.Run("test-only edit does not fan out", func(t *testing.T) {
-		p := buildPlan([]string{"internal/pg/migrate_test.go"}, pkgs, "yanshi")
-		if !slices.Equal(p.racePkgs, []string{"./internal/pg"}) {
-			t.Fatalf("racePkgs = %v, want [./internal/pg]", p.racePkgs)
+		p := buildPlan([]string{"internal/platform/pg/migrate_test.go"}, pkgs, testMod)
+		if !slices.Equal(p.racePkgs, []string{"./internal/platform/pg"}) {
+			t.Fatalf("racePkgs = %v, want [./internal/platform/pg]", p.racePkgs)
 		}
 		if !p.needPG || p.needSim || p.e2eFull || p.needS3 || p.needDocker {
 			t.Fatalf("unexpected test-only flags: %+v", p)
 		}
-		if !buildPlan([]string{"cmd/yanshi/shards_test.go"}, pkgs, "yanshi").needPG {
+		if !buildPlan([]string{"cmd/yanshi/shards_test.go"}, pkgs, testMod).needPG {
 			t.Fatal("cmd/yanshi/shards_test.go should require PG")
 		}
-		if buildPlan([]string{"cmd/yanshi/providers_test.go"}, pkgs, "yanshi").needPG {
+		if buildPlan([]string{"cmd/yanshi/providers_test.go"}, pkgs, testMod).needPG {
 			t.Fatal("cmd/yanshi/providers_test.go should not require PG")
 		}
 	})
 
 	t.Run("web sdk edit", func(t *testing.T) {
-		p := buildPlan([]string{"sdk/web/src/client.ts"}, pkgs, "yanshi")
+		p := buildPlan([]string{"sdk/web/src/client.ts"}, pkgs, testMod)
 		if !p.needWeb || !p.needNode || !p.e2eWebOnly || p.e2eFull || p.needPG || p.needS3 || p.needDocker || p.needSim {
 			t.Fatalf("unexpected web plan: %+v", p)
 		}
 	})
 
-	t.Run("kernel edit propagates to app e2e and sim", func(t *testing.T) {
-		p := buildPlan([]string{"internal/session/reduce.go"}, pkgs, "yanshi")
+	t.Run("kernel edit propagates to wiring e2e and sim", func(t *testing.T) {
+		p := buildPlan([]string{"internal/kernel/session/reduce.go"}, pkgs, testMod)
 		if !p.needPG || !p.needS3 || !p.needDocker || !p.needSim || !p.e2eFull || !p.needWeb || !p.needNode {
 			t.Fatalf("unexpected kernel plan: %+v", p)
 		}
-		if slices.Contains(p.racePkgs, "./internal/sim") {
-			t.Fatalf("racePkgs must exclude ./internal/sim: %v", p.racePkgs)
+		if slices.Contains(p.racePkgs, "./internal/testkit/sim") {
+			t.Fatalf("racePkgs must exclude ./internal/testkit/sim: %v", p.racePkgs)
 		}
-		if !slices.Contains(p.racePkgs, "./internal/app") || !slices.Contains(p.racePkgs, "./internal/e2e") {
-			t.Fatalf("missing app/e2e in racePkgs: %v", p.racePkgs)
+		if !slices.Contains(p.racePkgs, "./internal/kernel/wiring") || !slices.Contains(p.racePkgs, "./internal/testkit/e2e") {
+			t.Fatalf("missing wiring/e2e in racePkgs: %v", p.racePkgs)
 		}
 	})
 
 	t.Run("global file triggers full check", func(t *testing.T) {
 		for _, f := range []string{"go.mod", "unknown_root_file.xyz"} {
-			p := buildPlan([]string{f}, pkgs, "yanshi")
+			p := buildPlan([]string{f}, pkgs, testMod)
 			if !p.fullCheck || !p.needSim || p.simPGOnly || !p.needPG || !p.needWeb || !p.needBufLint {
 				t.Fatalf("%s should trigger full check, got %+v", f, p)
 			}
-			if slices.Contains(p.racePkgs, "./internal/sim") {
-				t.Fatalf("%s: racePkgs must exclude ./internal/sim", f)
+			if slices.Contains(p.racePkgs, "./internal/testkit/sim") {
+				t.Fatalf("%s: racePkgs must exclude ./internal/testkit/sim", f)
 			}
 		}
 	})
 
 	t.Run("pg-only production edits prune pure-memory sim", func(t *testing.T) {
-		p := buildPlan([]string{"internal/pg/pg.go"}, pkgs, "yanshi")
+		p := buildPlan([]string{"internal/platform/pg/pg.go"}, pkgs, testMod)
 		if !p.needSim || !p.simPGOnly || !p.needPG {
-			t.Fatalf("internal/pg/pg.go should set simPGOnly=true, got %+v", p)
+			t.Fatalf("internal/platform/pg/pg.go should set simPGOnly=true, got %+v", p)
 		}
 		for _, files := range [][]string{
-			{"internal/app/app.go"},
-			{"internal/session/reduce.go"},
-			{"internal/pg/pg.go", "internal/session/reduce.go"},
-			{"internal/pg/pg.go", "internal/sim/pg_test.go"},
+			{"internal/kernel/wiring/kernel.go"},
+			{"internal/kernel/session/reduce.go"},
+			{"internal/platform/pg/pg.go", "internal/kernel/session/reduce.go"},
+			{"internal/platform/pg/pg.go", "internal/testkit/sim/pg_test.go"},
 		} {
-			p := buildPlan(files, pkgs, "yanshi")
+			p := buildPlan(files, pkgs, testMod)
 			if !p.needSim || p.simPGOnly {
 				t.Fatalf("%v should run full sim (simPGOnly=false), got %+v", files, p)
 			}

@@ -1,0 +1,156 @@
+package sim
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"google.golang.org/protobuf/proto"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+)
+
+type simSessionCache struct {
+	syncedGen         uint64
+	seq               uint64
+	events            []*v2.Event
+	state             session.State
+	expectedEnvelopes map[string]outbox.Envelope
+	endUser           string
+	businessLine      string
+	committedTokens   uint64
+}
+
+func newSimSessionCache() *simSessionCache {
+	return &simSessionCache{expectedEnvelopes: map[string]outbox.Envelope{}}
+}
+
+func statesEqual(a, b *session.State) bool {
+	sa, sb := a.Snapshot(), b.Snapshot()
+	return sa != nil && sb != nil && proto.Equal(sa, sb)
+}
+
+func (w *World) syncSessionCache(ctx context.Context, sid string) (*simSessionCache, error) {
+	if w.invCache == nil {
+		w.invCache = map[string]*simSessionCache{}
+	}
+	c := w.invCache[sid]
+	if c != nil && w.invSyncing && c.syncedGen == w.invGen {
+		return c, nil
+	}
+	if c == nil {
+		c = newSimSessionCache()
+		w.invCache[sid] = c
+	}
+	delta, err := eventlog.ReadAll(ctx, w.log, sid, c.seq)
+	if err != nil {
+		return nil, err
+	}
+	c.syncedGen = w.invGen
+	if len(delta) == 0 {
+		if c.seq > 0 {
+			if tomb, err := w.deletions.Get(ctx, sid); err == nil && !tomb.CompletedAt.IsZero() {
+				c = newSimSessionCache()
+				c.syncedGen = w.invGen
+				w.invCache[sid] = c
+			} else if err != nil && !errors.Is(err, lifecycle.ErrNotFound) {
+				return nil, err
+			}
+		}
+		return c, nil
+	}
+	for _, e := range delta {
+		wantSeq := c.seq + 1
+		if e.GetSeq() != wantSeq {
+			return nil, fmt.Errorf("invariant: session %s seq gap at index %d (got %d)", sid, wantSeq-1, e.GetSeq())
+		}
+		if d := e.GetEffectDispatched(); d != nil && d.GetAdapterId() == effect.ChildExecutionAdapterID {
+			var child string
+			if id := d.GetRecipient(); delegation.IsNode(id) {
+				child = delegation.ChildSession(id)
+			} else if cid, err := delegation.ChildSessionID(sid, d.GetEffectId(), c.state.Created.GetEndUser()); err == nil {
+				child = cid
+			}
+			if child != "" {
+				if !slices.Contains(w.children, child) {
+					w.children = append(w.children, child)
+				}
+				if _, ok := w.parentOf[child]; !ok {
+					w.parentOf[child] = sid
+					w.Stats.Delegations++
+				}
+			}
+		}
+		if env := session.SelectEnvelope(&c.state, e); env != nil {
+			c.expectedEnvelopes[env.EnvelopeID] = *env
+		}
+		if err := c.state.Apply(e); err != nil {
+			return nil, fmt.Errorf("invariant: session %s invalid log: %w", sid, err)
+		}
+		c.events = append(c.events, e)
+		c.seq = e.GetSeq()
+	}
+	c.endUser = c.state.Created.GetEndUser()
+	c.businessLine = c.state.Created.GetBusinessLine()
+	return c, nil
+}
+
+// CheckInvariants 验证事件日志投影、快照等价、唯一活跃 Execution、出站信封、用量与删除不变量。
+func (w *World) CheckInvariants() error {
+	ctx := context.Background()
+	w.CollectStats()
+	w.invCache = map[string]*simSessionCache{}
+	w.invGen++
+	w.invSyncing = true
+	defer func() { w.invSyncing = false }()
+
+	for _, sid := range w.known() {
+		tomb, err := w.deletions.Get(ctx, sid)
+		if err != nil && !errors.Is(err, lifecycle.ErrNotFound) {
+			return err
+		}
+		if err == nil && !tomb.CompletedAt.IsZero() {
+			continue
+		}
+		c, err := w.syncSessionCache(ctx, sid)
+		if err != nil {
+			return err
+		}
+		if len(c.events) == 0 {
+			continue
+		}
+		loaded, err := w.store.Load(ctx, sid)
+		if err != nil {
+			return err
+		}
+		if !statesEqual(loaded, &c.state) {
+			return fmt.Errorf("invariant: session %s snapshot diverges from Reduce at seq %d (version %d)", sid, c.seq, session.ProjectionVersion)
+		}
+		active := 0
+		for _, ex := range c.state.Executions {
+			if ex.Active {
+				active++
+			}
+		}
+		if active > 1 {
+			return fmt.Errorf("invariant: session %s has %d active executions", sid, active)
+		}
+		if c.state.Closed != nil && active > 0 {
+			return fmt.Errorf("invariant: closed session %s retains active execution", sid)
+		}
+	}
+	if err := w.checkOutbox(); err != nil {
+		return err
+	}
+	if err := w.checkUsage(); err != nil {
+		return err
+	}
+	return w.checkDeleted(true)
+}

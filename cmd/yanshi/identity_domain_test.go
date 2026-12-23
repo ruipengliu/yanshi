@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"yanshi/internal/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 )
 
 func TestIdentityDomainMapping(t *testing.T) {
@@ -46,7 +46,7 @@ func TestServeRejectsInvalidIdentityDomain(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "bl.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := serve([]string{"-auth=jwt", "-businesslines=" + dir, "-agents=" + t.TempDir(), "-oneshots=" + t.TempDir(), "-storage=invalid"})
+	err := serve([]string{"-auth=jwt", "-businesslines=" + dir, "-targets=" + t.TempDir(), "-storage=invalid"})
 	if err == nil || !strings.Contains(err.Error(), "identity_domain") {
 		t.Fatalf("serve err = %v, want identity_domain validation error", err)
 	}

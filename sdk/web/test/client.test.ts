@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { create } from "@bufbuild/protobuf";
 import { Client, DisconnectedError, RequestError, StoppedError, type SessionHandler } from "../src/client.js";
-import { EventSchema, Speaker, type Event } from "../src/gen/yanshi/v1/event_pb.js";
-import type { LiveDelta, Presence } from "../src/gen/yanshi/v1/node_pb.js";
+import { EventSchema, ExecutionControlKind, type Event } from "../src/gen/yanshi/v2/event_pb.js";
+import type { LiveDelta, Presence } from "../src/gen/yanshi/v2/node_pb.js";
 import { FakeNetwork, type FakeSocket } from "./fake.js";
 
 function client(net: FakeNetwork, extra: Partial<ConstructorParameters<typeof Client>[0]> = {}): Client {
   const c = new Client({
-    url: "ws://gw/v1/connect",
+    url: "ws://gw/v2/connect",
     deviceId: "web-1",
     tokenSource: () => "tok",
     label: "Chrome",
@@ -42,7 +42,11 @@ class Recorder implements SessionHandler {
 }
 
 function event(sid: string, seq: bigint): Event {
-  return create(EventSchema, { sessionId: sid, seq, payload: { case: "runCompleted", value: { runId: "r1" } } });
+  return create(EventSchema, {
+    sessionId: sid,
+    seq,
+    payload: { case: "proposalAccepted", value: { execId: "e1", controlKind: ExecutionControlKind.DONE } },
+  });
 }
 
 function pushEvent(s: FakeSocket, sid: string, seq: bigint): void {
@@ -72,6 +76,8 @@ test("hello declares a client-only connection; requests wait for the welcome", a
   s.welcome();
   const req = await s.next("request");
   assert.equal(req.op.case, "createSession");
+  assert.ok(req.op.case === "createSession");
+  assert.equal(req.op.value.targetId, "assistant");
   s.push({ msg: { case: "response", value: { requestId: req.requestId, sessionId: "s1" } } });
   assert.equal(await pending, "s1");
   c.stop();
@@ -128,7 +134,7 @@ test("a submit whose response was lost is retried with the same input ID", async
   const net = new FakeNetwork();
   const c = client(net);
   let s = await net.connect(1);
-  const p = c.submitText("s1", "hi", { uiContext: { screen: "订单详情", ref: "order://A1" } });
+  const p = c.submitText("s1", "hi", { uiContext: { screen: "Order Details", ref: "order://A1" } });
   const first = await s.next("request");
   assert.equal(first.op.case, "submit");
   assert.ok(first.op.case === "submit");
@@ -144,8 +150,8 @@ test("a submit whose response was lost is retried with the same input ID", async
   const second = await s.next("request");
   const in2 = second.op.case === "submit" ? second.op.value : undefined;
   assert.equal(in2?.inputId, in1.inputId);
-  s.push({ msg: { case: "response", value: { requestId: second.requestId, runId: "r1", duplicate: true } } });
-  assert.deepEqual(await p, { runId: "r1", steered: false, answered: "", duplicate: true });
+  s.push({ msg: { case: "response", value: { requestId: second.requestId, execId: "e1", duplicate: true } } });
+  assert.deepEqual(await p, { execId: "e1", steered: false, duplicate: true });
   c.stop();
 });
 
@@ -157,6 +163,8 @@ test("a session creation whose response was lost is retried with the same key", 
   const p = c.createSession("assistant", "v1");
   const first = await s.next("request");
   assert.ok(first.op.case === "createSession");
+  assert.equal(first.op.value.targetId, "assistant");
+  assert.equal(first.op.value.targetVersion, "v1");
   assert.ok(first.op.value.idempotencyKey);
   s.drop();
 
@@ -171,21 +179,38 @@ test("other requests report an unknown outcome when the connection drops", async
   const net = new FakeNetwork();
   const c = client(net);
   const s = await net.connect(1);
-  const p = c.decide("s1", "call-1", true);
+  const p = c.decide("s1", "eff-1", true);
   await s.next("request");
   s.drop();
   await assert.rejects(p, DisconnectedError);
   c.stop();
 });
 
-test("cancelBackground sends the request; a settled call is a conflict", async () => {
+test("respondInteraction encodes payload JSON bytes and surfaces conflict", async () => {
   const net = new FakeNetwork();
   const c = client(net);
   const s = await net.connect(1);
-  const p = c.cancelBackground("s1", "call-9");
+  const p = c.respondInteraction("s1", "int-1", "resp-1", '{"choice":"b"}');
   const req = await s.next("request");
-  assert.equal(req.op.case, "cancelBackground");
-  assert.deepEqual(req.op.case === "cancelBackground" ? [req.op.value.sessionId, req.op.value.callId] : [], ["s1", "call-9"]);
+  assert.equal(req.op.case, "respondInteraction");
+  assert.ok(req.op.case === "respondInteraction");
+  assert.equal(req.op.value.sessionId, "s1");
+  assert.equal(req.op.value.interactionId, "int-1");
+  assert.equal(req.op.value.responseId, "resp-1");
+  assert.equal(new TextDecoder().decode(req.op.value.payloadJson), '{"choice":"b"}');
+  s.push({ msg: { case: "response", value: { requestId: req.requestId, error: { code: "conflict", message: "answered" } } } });
+  await assert.rejects(p, (e: unknown) => e instanceof RequestError && e.code === "conflict");
+  c.stop();
+});
+
+test("cancelEffect sends the request; a settled effect is a conflict", async () => {
+  const net = new FakeNetwork();
+  const c = client(net);
+  const s = await net.connect(1);
+  const p = c.cancelEffect("s1", "eff-9");
+  const req = await s.next("request");
+  assert.equal(req.op.case, "cancelEffect");
+  assert.deepEqual(req.op.case === "cancelEffect" ? [req.op.value.sessionId, req.op.value.effectId] : [], ["s1", "eff-9"]);
   s.push({ msg: { case: "response", value: { requestId: req.requestId, error: { code: "conflict", message: "settled" } } } });
   await assert.rejects(p, (e: unknown) => e instanceof RequestError && e.code === "conflict");
   c.stop();
@@ -195,7 +220,7 @@ test("stop fails pending requests and does not reconnect", async () => {
   const net = new FakeNetwork();
   const c = client(net);
   const s = await net.connect(1);
-  const p = c.interrupt("s1", "r1");
+  const p = c.interrupt("s1", "e1");
   await s.next("request");
   c.stop();
   await assert.rejects(p, StoppedError);
@@ -222,7 +247,7 @@ test("an already aborted request or call is never sent", async () => {
   const before = s.sent.length;
   const ac = new AbortController();
   ac.abort(new Error("gone"));
-  await assert.rejects(c.decide("s1", "call_1", true, { signal: ac.signal }), /gone/);
+  await assert.rejects(c.decide("s1", "eff_1", true, { signal: ac.signal }), /gone/);
   await assert.rejects(c.startCall("s1", { onAudio() {} }, { signal: ac.signal }), /gone/);
   assert.deepEqual(
     s.sent.slice(before).map((m) => m.msg.case),
@@ -299,20 +324,20 @@ test("a call starts, relays audio both ways and ends", async () => {
   call.sendAudio(new Int16Array([1, -1, 256]));
   const audio = await s.next("callAudio");
   assert.deepEqual([...audio.pcm], [1, 0, 255, 255, 0, 1], "little-endian PCM16");
-  // 下行音频的字节可能不按 2 字节对齐。
+  // Downlink audio byte slices may not be 2-byte aligned.
   const odd = new Uint8Array([9, 2, 0, 3, 0]).subarray(1);
   s.push({ msg: { case: "callEvent", value: { callId: call.id, kind: { case: "audio", value: { pcm: odd, responseId: "r1" } } } } });
   assert.deepEqual(heard, [2, 3]);
   s.push({
-    msg: { case: "callEvent", value: { callId: call.id, kind: { case: "text", value: { role: "user", text: "你好", final: true } } } },
+    msg: { case: "callEvent", value: { callId: call.id, kind: { case: "text", value: { role: "user", text: "hello", final: true } } } },
   });
-  assert.deepEqual(texts, ["user:你好"]);
+  assert.deepEqual(texts, ["user:hello"]);
 
   call.mute(true);
   call.hangup();
   const controls = s.sent.filter((m) => m.msg.case === "callControl").map((m) => (m.msg.case === "callControl" ? m.msg.value.action : 0));
   assert.deepEqual(controls, [1, 4]);
-  s.push({ msg: { case: "callEvent", value: { callId: call.id, kind: { case: "ended", value: { callId: call.id, reason: "hangup" } } } } });
+  s.push({ msg: { case: "callEvent", value: { callId: call.id, kind: { case: "ended", value: { reason: "hangup" } } } } });
   assert.deepEqual(ended, ["hangup"]);
   assert.equal(call.ended, true);
   c.stop();
@@ -352,7 +377,6 @@ test("a helper's subscription coexists with the app's own subscription to the sa
   assert.equal((await s.next("subscribe")).afterSeq, 2n);
   c.setActivity("s1", true);
   pushEvent(s, "s1", 3n);
-  // 辅助类要完整历史：网关上从 0 重新订阅，应用的订阅者丢弃重放的事件。
   const from = s.sent.length;
   const offHelper = c._observe("s1", 0n, helper);
   assert.equal((await s.next("subscribe", from)).afterSeq, 0n);
@@ -365,7 +389,6 @@ test("a helper's subscription coexists with the app's own subscription to the sa
     helper.events.map((e) => e.seq),
     [1n, 2n, 3n, 4n],
   );
-  // 应用取消订阅：辅助类仍在，网关上不退订，但撤下前台状态；之后的 setActivity 忽略（应用已不订阅它）。
   const before = s.sent.length;
   offApp();
   assert.equal((await s.next("activity", before)).focused, false);
@@ -377,10 +400,8 @@ test("a helper's subscription coexists with the app's own subscription to the sa
     s.sent.slice(before).map((m) => m.msg.case),
     ["activity"],
   );
-  // 最后一个订阅者取消时退订。
   offHelper();
   assert.equal((await s.next("unsubscribe", before)).sessionId, "s1");
-  // 网关结束订阅时，所有订阅者都收到通知。
   c.subscribe("s2", 0n, app);
   c._observe("s2", 0n, helper);
   s.push({ msg: { case: "subscriptionEnded", value: { sessionId: "s2", reason: "deleted" } } });

@@ -9,14 +9,14 @@ import (
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	v1 "github.com/ruipengliu/yanshi/api/yanshi/v1"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-func text(s string) []*v1.ContentBlock {
-	return []*v1.ContentBlock{{Kind: &v1.ContentBlock_Text{Text: &v1.Text{Text: s}}}}
+func text(s string) []*v2.ContentBlock {
+	return []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: s}}}}
 }
 
-func resultText(r *v1.InvokeResult) string {
+func resultText(r *v2.InvokeResult) string {
 	var b strings.Builder
 	for _, c := range r.GetContent() {
 		b.WriteString(c.GetText().GetText())
@@ -33,10 +33,10 @@ func TestDuplicateDeliveryExecutesOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			n := 0
 			e := NewExecutor(l, Capability{
-				Spec:    &v1.CapabilitySpec{Name: "send"},
-				Handler: func(context.Context, string) ([]*v1.ContentBlock, error) { n++; return text("ok"), nil },
+				Spec:    &v2.CapabilitySpec{Name: "send"},
+				Handler: func(context.Context, string) ([]*v2.ContentBlock, error) { n++; return text("ok"), nil },
 			})
-			inv := &v1.Invoke{CallId: "c1", Capability: "send"}
+			inv := &v2.Invoke{CallId: "c1", Capability: "send"}
 			for range 3 {
 				r, err := e.Execute(context.Background(), inv)
 				if err != nil || resultText(r) != "ok" {
@@ -57,16 +57,16 @@ func TestCrashMidExecution(t *testing.T) {
 			_ = l.Put("c1", &Record{State: StateStarted})
 			_ = l.Put("c2", &Record{State: StateStarted})
 			n := 0
-			h := func(context.Context, string) ([]*v1.ContentBlock, error) { n++; return text("ok"), nil }
+			h := func(context.Context, string) ([]*v2.ContentBlock, error) { n++; return text("ok"), nil }
 			e := NewExecutor(l,
-				Capability{Spec: &v1.CapabilitySpec{Name: "send"}, Handler: h},
-				Capability{Spec: &v1.CapabilitySpec{Name: "read", Idempotent: true}, Handler: h},
+				Capability{Spec: &v2.CapabilitySpec{Name: "send"}, Handler: h},
+				Capability{Spec: &v2.CapabilitySpec{Name: "read", Idempotent: true}, Handler: h},
 			)
-			r, _ := e.Execute(context.Background(), &v1.Invoke{CallId: "c1", Capability: "send"})
-			if r.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || !r.GetIsError() || !strings.HasPrefix(resultText(r), "outcome unknown") || n != 0 {
+			r, _ := e.Execute(context.Background(), &v2.Invoke{CallId: "c1", Capability: "send"})
+			if r.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || !r.GetIsError() || !strings.HasPrefix(resultText(r), "outcome unknown") || n != 0 {
 				t.Fatalf("non-idempotent retry: %v executed=%d", r, n)
 			}
-			r, _ = e.Execute(context.Background(), &v1.Invoke{CallId: "c2", Capability: "read"})
+			r, _ = e.Execute(context.Background(), &v2.Invoke{CallId: "c2", Capability: "read"})
 			if r.GetIsError() || n != 1 {
 				t.Fatalf("idempotent retry: %v executed=%d", r, n)
 			}
@@ -77,15 +77,15 @@ func TestCrashMidExecution(t *testing.T) {
 func TestCanceledExecutionStaysStarted(t *testing.T) {
 	l := NewMemLedger()
 	e := NewExecutor(l, Capability{
-		Spec: &v1.CapabilitySpec{Name: "slow"},
-		Handler: func(ctx context.Context, _ string) ([]*v1.ContentBlock, error) {
+		Spec: &v2.CapabilitySpec{Name: "slow"},
+		Handler: func(ctx context.Context, _ string) ([]*v2.ContentBlock, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		},
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := e.Execute(ctx, &v1.Invoke{CallId: "c1", Capability: "slow"}); !errors.Is(err, context.Canceled) {
+	if _, err := e.Execute(ctx, &v2.Invoke{CallId: "c1", Capability: "slow"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
 	}
 	if r, _ := l.Get("c1"); r.State != StateStarted {
@@ -95,7 +95,7 @@ func TestCanceledExecutionStaysStarted(t *testing.T) {
 
 func TestUnknownCapability(t *testing.T) {
 	e := NewExecutor(NewMemLedger())
-	r, err := e.Execute(context.Background(), &v1.Invoke{CallId: "c1", Capability: "nope"})
+	r, err := e.Execute(context.Background(), &v2.Invoke{CallId: "c1", Capability: "nope"})
 	if err != nil || !r.GetIsError() {
 		t.Fatalf("r=%v err=%v", r, err)
 	}
@@ -116,8 +116,8 @@ func TestForgetWinsOverInflightCalls(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			ran := 0
 			e := NewExecutor(l, Capability{
-				Spec: &v1.CapabilitySpec{Name: "read", Idempotent: true},
-				Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+				Spec: &v2.CapabilitySpec{Name: "read", Idempotent: true},
+				Handler: func(context.Context, string) ([]*v2.ContentBlock, error) {
 					ran++
 					close(entered)
 					<-release
@@ -127,10 +127,10 @@ func TestForgetWinsOverInflightCalls(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				_, _ = e.Execute(context.Background(), &v1.Invoke{SessionId: "s1", CallId: "c1", Capability: "read"})
+				_, _ = e.Execute(context.Background(), &v2.Invoke{SessionId: "s1", CallId: "c1", Capability: "read"})
 			}()
 			<-entered
-			forget := &v1.Invoke{CallId: "f1", Capability: ForgetCapability, ArgumentsJson: `{"session_id":"s1"}`}
+			forget := &v2.Invoke{CallId: "f1", Capability: ForgetCapability, ArgumentsJson: `{"session_id":"s1"}`}
 			if r, err := e.Execute(context.Background(), forget); err != nil || r.GetIsError() {
 				t.Fatalf("forget: %v %v", r, err)
 			}
@@ -139,7 +139,7 @@ func TestForgetWinsOverInflightCalls(t *testing.T) {
 			if r, _ := l.Get("c1"); r.State != StateNew {
 				t.Fatalf("record of a forgotten session written back: state %v", r.State)
 			}
-			r, err := e.Execute(context.Background(), &v1.Invoke{SessionId: "s1", CallId: "c2", Capability: "read"})
+			r, err := e.Execute(context.Background(), &v2.Invoke{SessionId: "s1", CallId: "c2", Capability: "read"})
 			if err != nil || !r.GetIsError() || ran != 1 {
 				t.Fatalf("call after forget: %v %v (ran %d)", r, err, ran)
 			}
@@ -165,14 +165,14 @@ func TestExecutorExpiredCallStatus(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			l := &recordingLedger{Ledger: backing}
 			now := time.Unix(100, 0)
-			e := NewExecutor(l, Capability{Spec: &v1.CapabilitySpec{Name: "send"},
-				Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+			e := NewExecutor(l, Capability{Spec: &v2.CapabilitySpec{Name: "send"},
+				Handler: func(context.Context, string) ([]*v2.ContentBlock, error) {
 					t.Error("an expired call executed")
 					return nil, nil
 				}})
 			e.Now = func() time.Time { return now }
 
-			inv := &v1.Invoke{SessionId: "s1", CallId: "expired", Capability: "send", Deadline: timestamppb.New(now)}
+			inv := &v2.Invoke{SessionId: "s1", CallId: "expired", Capability: "send", Deadline: timestamppb.New(now)}
 			if status, err := e.Status(inv.CallId); err != nil || status.State != StateNew || status.Result != nil {
 				t.Fatalf("new call status = %+v, %v", status, err)
 			}
@@ -204,14 +204,14 @@ func TestExecutorStartedAndCompletedStatus(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			now := time.Unix(100, 0)
 			entered, release := make(chan struct{}), make(chan struct{})
-			e := NewExecutor(l, Capability{Spec: &v1.CapabilitySpec{Name: "send"},
-				Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+			e := NewExecutor(l, Capability{Spec: &v2.CapabilitySpec{Name: "send"},
+				Handler: func(context.Context, string) ([]*v2.ContentBlock, error) {
 					close(entered)
 					<-release
 					return text("sent"), nil
 				}})
 			e.Now = func() time.Time { return now }
-			inv := &v1.Invoke{SessionId: "s1", CallId: "sent", Capability: "send", Deadline: timestamppb.New(now.Add(time.Second))}
+			inv := &v2.Invoke{SessionId: "s1", CallId: "sent", Capability: "send", Deadline: timestamppb.New(now.Add(time.Second))}
 			finished := make(chan error, 1)
 			go func() {
 				_, err := e.Execute(t.Context(), inv)
@@ -250,8 +250,8 @@ func TestCrashBeforeCapabilityRemoval(t *testing.T) {
 			}
 			// 升级后能力被移除，无法据此证明旧版本没有执行。
 			for range 2 {
-				result, err := NewExecutor(ledger).Execute(t.Context(), &v1.Invoke{CallId: "lost", Capability: "removed"})
-				if err != nil || result.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
+				result, err := NewExecutor(ledger).Execute(t.Context(), &v2.Invoke{CallId: "lost", Capability: "removed"})
+				if err != nil || result.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
 					t.Fatalf("outcome=%v err=%v", result.GetOutcomeKnowledge(), err)
 				}
 			}
@@ -264,8 +264,8 @@ func TestHandlerFailureRemainsUnknown(t *testing.T) {
 		t.Run(failure.Error(), func(t *testing.T) {
 			ledger := FileLedger{Dir: t.TempDir()}
 			calls := 0
-			inv := &v1.Invoke{CallId: "once", SessionId: "s", Capability: "send"}
-			e := NewExecutor(ledger, Capability{Spec: &v1.CapabilitySpec{Name: "send"}, Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+			inv := &v2.Invoke{CallId: "once", SessionId: "s", Capability: "send"}
+			e := NewExecutor(ledger, Capability{Spec: &v2.CapabilitySpec{Name: "send"}, Handler: func(context.Context, string) ([]*v2.ContentBlock, error) {
 				rec, err := ledger.Get(inv.CallId)
 				if err != nil || rec.State != StateStarted {
 					t.Fatalf("before handler: %v %v", rec, err)
@@ -275,7 +275,7 @@ func TestHandlerFailureRemainsUnknown(t *testing.T) {
 			}})
 			for _, exec := range []*Executor{e, NewExecutor(ledger)} {
 				res, err := exec.Execute(t.Context(), inv)
-				if err != nil || !res.GetIsError() || res.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || calls != 1 {
+				if err != nil || !res.GetIsError() || res.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || calls != 1 {
 					t.Errorf("result=%v err=%v calls=%d", res, err, calls)
 				}
 			}
@@ -286,13 +286,13 @@ func TestHandlerFailureRemainsUnknown(t *testing.T) {
 func TestHandlerPanicIsNotConfirmedFailure(t *testing.T) {
 	ledger := NewMemLedger()
 	calls := 0
-	e := NewExecutor(ledger, Capability{Spec: &v1.CapabilitySpec{Name: "send"}, Handler: func(context.Context, string) ([]*v1.ContentBlock, error) {
+	e := NewExecutor(ledger, Capability{Spec: &v2.CapabilitySpec{Name: "send"}, Handler: func(context.Context, string) ([]*v2.ContentBlock, error) {
 		calls++
 		panic("private detail")
 	}})
 	for range 2 {
-		res, err := e.Execute(t.Context(), &v1.Invoke{CallId: "once", SessionId: "s", Capability: "send"})
-		if err != nil || calls != 1 || res.GetOutcomeKnowledge() != v1.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || strings.Contains(resultText(res), "private detail") {
+		res, err := e.Execute(t.Context(), &v2.Invoke{CallId: "once", SessionId: "s", Capability: "send"})
+		if err != nil || calls != 1 || res.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || strings.Contains(resultText(res), "private detail") {
 			t.Fatalf("panic result=%v err=%v calls=%d", res, err, calls)
 		}
 	}

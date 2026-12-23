@@ -1,9 +1,9 @@
-// @yanshi/client：yanshi 的网页与 JavaScript 会话客户端（ADR-0024）。
+// @yanshi/client: Yanshi browser and JavaScript session client SDK.
 
 export * from "./client.js";
 export * from "./view.js";
-// 契约中的消息类型（由 proto/ 生成，make gen）。
-export * from "./gen/yanshi/v1/event_pb.js";
-export * from "./gen/yanshi/v1/node_pb.js";
+// Contract message types generated from proto/yanshi/v2/ via `make gen`.
+export * from "./gen/yanshi/v2/event_pb.js";
+export * from "./gen/yanshi/v2/node_pb.js";
 export * from "./jcs.js";
 export * from "./wire-json.js";

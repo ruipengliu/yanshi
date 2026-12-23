@@ -1,0 +1,220 @@
+package wiring_test
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+
+	"github.com/ruipengliu/yanshi/api/jcs"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/kernel/consent"
+	"github.com/ruipengliu/yanshi/internal/kernel/decider"
+	"github.com/ruipengliu/yanshi/internal/kernel/grant"
+	"github.com/ruipengliu/yanshi/internal/kernel/live"
+	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/ids"
+)
+
+// TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance 验证纯 L0 wiring.Kernel 在零 L2/L3 依赖下，
+// 能完整驱动远端 v2 Decider（含 NDJSON DraftDelta 流式推送）、OutputDelivered 写前校验、
+// 声明式 Consent 以及 EndUser 注销级联清除 Grant。
+func TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC))
+
+	// 启动一个独立的远端业务 v2 Decider（支持 /negotiate 与 NDJSON 流式 /decide）。
+	profile := decider.StandardProfile(decider.TierL0Mediated)
+	mux := http.NewServeMux()
+	mux.Handle("/negotiate", profile.HTTPHandler())
+	mux.HandleFunc("/decide", func(w http.ResponseWriter, r *http.Request) {
+		var req v2.DecideRequest
+		dec := protojson.UnmarshalOptions{}
+		buf := make([]byte, 0, 4096)
+		tmp := make([]byte, 1024)
+		for {
+			n, err := r.Body.Read(tmp)
+			buf = append(buf, tmp[:n]...)
+			if err != nil {
+				break
+			}
+		}
+		if err := dec.Unmarshal(buf, &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		params := []byte(`{"text":"Order #42 is shipped.","speech_text":"Order forty two is shipped."}`)
+		sha, err := jcs.ParamsSHA256(params)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		prop := &v2.Proposal{
+			ProposalId:       "prop_1",
+			ExecId:           req.GetExecId(),
+			ExecEpoch:        req.GetExecEpoch(),
+			ExpectedStateRev: req.GetStateRev(),
+			ConsumedSeq:      req.GetFactsThrough(),
+			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+			Intents: []*v2.EffectIntent{{
+				IntentId:          "out_1",
+				Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
+				CapabilityId:      "output",
+				CapabilityVersion: "v1",
+				Recipient:         "end_user",
+				Resource:          "output://end_user/out_1",
+				ParamsJson:        params,
+				SafetyProjection: &v2.SafetyProjection{
+					Recipient:     "end_user",
+					PayloadSha256: sha,
+					Texts:         []string{"Order #42 is shipped.", "Order forty two is shipped."},
+				},
+			}},
+			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		}
+		propJSON, err := protojson.Marshal(prop)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", decider.ContentTypeNDJSON)
+		_, _ = w.Write([]byte(`{"delta":{"text":"Order #42 "}}` + "\n"))
+		_, _ = w.Write([]byte(`{"delta":{"text":"is shipped."}}` + "\n"))
+		_, _ = w.Write([]byte(`{"proposal":` + string(propJSON) + `}` + "\n"))
+	})
+	deciderSrv := httptest.NewServer(mux)
+	defer deciderSrv.Close()
+
+	targets, err := target.NewRegistry(&target.Target{
+		BusinessLine: "commerce",
+		ID:           "order_bot",
+		Version:      "2",
+		Default:      true,
+		Decider: target.DeciderEndpoint{
+			URL:       deciderSrv.URL,
+			Streaming: true,
+		},
+		AllowedModels: []string{"mock/m1"},
+	})
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	bus := live.NewMemBus()
+	stores := wiring.Memory(clk)
+	k := wiring.New(stores, wiring.Options{
+		Clock:      clk,
+		IDs:        func(prefix string) ids.Generator { return ids.Sequential(prefix) },
+		Targets:    targets,
+		HTTPClient: deciderSrv.Client(),
+		Blobs:      artifact.NewMemBlobs(),
+		Security: wiring.SecurityOptions{
+			NodeAuth: node.InsecureDevAuth{},
+			ConsentEnabled: func(bl string, kind consent.Kind) bool {
+				return bl == "commerce" && kind == "order_updates"
+			},
+			IdentityDomain: func(bl string) (string, bool) {
+				if bl == "commerce" || bl == "logistics" {
+					return "corp_id", true
+				}
+				return "", false
+			},
+		},
+		Observability: wiring.ObservabilityOptions{
+			Live: bus,
+		},
+	})
+
+	// 1. 创建 Session 并订阅 live.Bus 以观测远端 Decider 的 NDJSON DraftDelta 推流。
+	sid, err := k.Service.Create(ctx, service.CreateRequest{
+		BusinessLine: "commerce",
+		EndUser:      "u1",
+		TargetID:     "order_bot",
+	})
+	if err != nil {
+		t.Fatalf("Create session: %v", err)
+	}
+	sub, unsub := bus.Subscribe(sid)
+	defer unsub()
+
+	subRes, err := k.Service.Submit(ctx, sid, []*v2.ContentBlock{{
+		Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "Where is order 42?"}},
+	}})
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	// 2. 用纯 L0 Worker 步进推进执行直到完成。
+	w := runtime.New(k.WorkerConfig("w1", workqueue.Pool{MinPriority: workqueue.Interactive}, nil))
+	for range 12 {
+		worked, err := w.Step(ctx)
+		if err != nil {
+			t.Fatalf("Worker.Step: %v", err)
+		}
+		if !worked {
+			break
+		}
+	}
+
+	st, err := k.Service.Load(ctx, sid)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	exec := st.Executions[subRes.ExecID]
+	if exec == nil || exec.Status != session.ExecutionDone {
+		t.Fatalf("expected ExecutionDone, got %+v", exec)
+	}
+
+	// 3. 核对 live.Bus 收到了 Worker 分配 generation 的 NDJSON DraftDelta。
+	var streamed strings.Builder
+	var sawEnd bool
+	for {
+		select {
+		case d := <-sub:
+			if d.Generation == 0 {
+				t.Fatalf("expected Worker-owned non-zero generation on live delta: %+v", d)
+			}
+			streamed.WriteString(d.Text)
+			if d.End {
+				sawEnd = true
+			}
+		default:
+			goto doneDrain
+		}
+	}
+doneDrain:
+	if streamed.String() != "Order #42 is shipped." || !sawEnd {
+		t.Fatalf("unexpected live stream: text=%q sawEnd=%v", streamed.String(), sawEnd)
+	}
+
+	// 4. 核对声明式 Consent（非业务硬编码常量）。
+	if _, err := k.Service.PutConsent(ctx, "commerce", "u1", "order_updates"); err != nil {
+		t.Fatalf("PutConsent custom kind failed: %v", err)
+	}
+	if _, err := k.Service.PutConsent(ctx, "commerce", "u1", "undeclared_kind"); err == nil {
+		t.Fatal("expected undeclared consent kind to be rejected")
+	}
+
+	// 5. 核对 EndUser 注销级联清除 Grant（HTTP /v2/targets、/v2/grants 与 Speech.Speak 在 gateway/assembly_test.go 验证）。
+	if _, err := k.Grants.Create(ctx, "u1", "commerce", "logistics", []grant.Scope{"orders.read"}, time.Time{}); err != nil {
+		t.Fatalf("Grants.Create: %v", err)
+	}
+	if _, err := k.Service.DeleteEndUser(ctx, "commerce", "u1"); err != nil {
+		t.Fatalf("DeleteEndUser: %v", err)
+	}
+	remaining, err := k.Grants.List(ctx, "commerce", "u1")
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("expected grants deleted on EndUser erasure, got %+v err=%v", remaining, err)
+	}
+}

@@ -27,7 +27,7 @@ func TestProductionRejectsDevelopmentSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ arg, want string }{
-		{"-auth=none", "-auth"}, {"-faults", "-faults"}, {"-insecure-remote", "-insecure-remote"}, {"-bench-oneshot-unreserved", "-bench-oneshot-unreserved"},
+		{"-auth=none", "-auth"}, {"-faults", "-faults"}, {"-console", "-console"}, {"-insecure-remote", "-insecure-remote"},
 		{"-moderation=mock", "-moderation"}, {"-moderation=none", "-moderation"}, {"-moderation=http,mock", "-moderation"},
 		{"-storage=memory", "-storage"}, {"-migrate=true", "-migrate"}, {"-blob=fs", "-blob"}, {"-sandbox=docker", "-sandbox"}, {"-sandbox-runtime-class=", "-sandbox-runtime-class"},
 		{"-moderation-url=", "-moderation-url"},
@@ -58,7 +58,6 @@ func TestProductionRejectsDevelopmentSettings(t *testing.T) {
 func TestProductionPreservesRoleIsolation(t *testing.T) {
 	t.Setenv("YANSHI_SHARDS", "")
 	for _, args := range [][]string{
-		{"-roles=l1", "-production"},
 		{"-roles=adapter", "-a2a-config=a.json", "-production"},
 		{"-roles=all", "-sandbox=docker", "-moderation=mock", "-faults"},
 	} {

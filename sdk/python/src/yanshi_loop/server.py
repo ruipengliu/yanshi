@@ -23,7 +23,7 @@ log = logging.getLogger("yanshi_loop")
 
 @dataclass
 class ModelConfig:
-    """模型的连接方式。base_url 指向内核的模型端点（<yanshi>/v1/loop，ADR-0063），或测试时 looptest 的假模型。"""
+    """模型的连接方式。base_url 指向内核的模型端点（<yanshi>/v2/model，ADR-0063），或测试时 conformance 的假模型。"""
 
     base_url: str
     # 请求没有给出 models 时用的模型（外部服务自带模型，ADR-0062）。

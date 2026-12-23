@@ -6,7 +6,7 @@ status: accepted
 
 > **边界补充（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：继续坚持“先封锁受管访问、再后台物理清除”及如实写明备份窗口证据边界；按新架构，增补(1) 对外部提供方/存储清除结果的显式追踪证据；(2) 原文删除或更正时，按依赖关系级联失效受影响的有损摘要检查点，避免原文已删而摘要仍可召回。
 
-删除对话、注销账号、保留期到期或原文擦除时，先写 Session 删除墓碑封锁访问，再由 Janitor 从各存储物理清理。墓碑保留 Session、业务线、原因、请求关联和清理时间，不含 EndUser 标识。保留期到期和原文擦除对既有 Memory 的处理见 [ADR-0052](0052-attested-results-and-provenance.md) 与 [lifecycle.KeepsMemory](../../internal/lifecycle/lifecycle.go)。
+删除对话、注销账号、保留期到期或原文擦除时，先写 Session 删除墓碑封锁访问，再由 Janitor 从各存储物理清理。墓碑保留 Session、业务线、原因、请求关联和清理时间，不含 EndUser 标识。保留期到期和原文擦除对既有 Memory 的处理见 [ADR-0052](0052-attested-results-and-provenance.md) 与 [lifecycle.KeepsMemory](../../internal/kernel/lifecycle/lifecycle.go)。
 
 我们没有选择加密销毁（crypto-shredding：每个 Session 或 EndUser 一把数据密钥，删除时只销毁密钥）。它的优势是备份中的副本也会立即失效。但它要求每次读写都加解密，还需要一个与数据库备份隔离的密钥存储；私有化环境不一定有 KMS，而密钥如果和数据一起备份，就失去了意义。物理删除的代价是：备份中的副本要到备份过期才会消失，这一点必须写进部署文档。
 

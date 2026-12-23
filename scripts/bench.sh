@@ -13,8 +13,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-P=${P:-1} W=${W:-16} S=${S:-64} DURATION=${DURATION:-30s} AGENT=${AGENT:-bench}
+P=${P:-1} W=${W:-16} S=${S:-64} DURATION=${DURATION:-30s} TARGET=${TARGET:-bench} TARGETS=${TARGETS:-targets}
 FAULT_AFTER=${FAULT_AFTER:-} API=${API:-$P}
+if [ "$S" != 0 ] && [ ! -d "$TARGETS" ]; then
+  echo "error: targets directory '$TARGETS' not found (set TARGETS=<dir> containing target '$TARGET')" >&2
+  exit 1
+fi
 TS=$(date +%Y%m%d-%H%M%S)
 OUT=bench-results/$TS
 DB=bench_${TS//-/_}
@@ -47,6 +51,7 @@ trap cleanup EXIT
 export YANSHI_SESSION_KEY_SECRET=${YANSHI_SESSION_KEY_SECRET:-yanshi-bench-session-key-secret-0001}
 for i in $(seq 0 $((P - 1))); do
   ./bin/yanshi serve -storage postgres -pg-dsn "$DSN" -auth jwt -businesslines "$KEYDIR/businesslines" \
+    -targets "$TARGETS" \
     -addr 127.0.0.1:$((18300 + i)) -peer-addr 127.0.0.1:$((18400 + i)) -workers "$W" >"$OUT/serve-$i.log" 2>&1 &
   pids+=($!)
   if [ "$i" -lt "$API" ]; then servers+=("http://127.0.0.1:$((18300 + i))"); fi
@@ -60,7 +65,7 @@ if [ -n "$FAULT_AFTER" ]; then
   (sleep "$FAULT_AFTER" && kill -9 "$victim" && echo "[fault] killed serve-$((P - 1)) (pid $victim) at ${FAULT_AFTER}s" >&2) &
 fi
 
-echo "P=$P W=$W S=$S duration=$DURATION agent=$AGENT api=${#servers[@]} → $OUT" >&2
+echo "P=$P W=$W S=$S duration=$DURATION target=$TARGET api=${#servers[@]} → $OUT" >&2
 # 只统计压测期间的语句（不含迁移与启动）。
 docker compose exec -T postgres psql -q -U yanshi -d "$DB" -c "
   SELECT pg_stat_statements_reset(0, (SELECT oid FROM pg_database WHERE datname = current_database()), 0)" >/dev/null
@@ -70,7 +75,7 @@ if [ "$S" = 0 ]; then
   echo '{"RunsPerSecond":0,"Runs":{},"LatencyMs":null,"TTFTMs":null,"Errors":null}' >"$OUT/bench.json"
 else
 ./bin/yanshi bench -servers "$(IFS=,; echo "${servers[*]}")" -sessions "$S" -duration "$DURATION" \
-  -agent "$AGENT" -key "$KEYDIR/bench.key" -out "$OUT/bench.json" >/dev/null
+  -target "$TARGET" -key "$KEYDIR/bench.key" -out "$OUT/bench.json" >/dev/null
 fi
 
 # 每类查询的次数与总耗时（只统计本次压测的数据库），以及全部语句的次数（含 begin / commit）。

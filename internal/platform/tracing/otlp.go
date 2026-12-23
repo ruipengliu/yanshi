@@ -1,0 +1,310 @@
+package tracing
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+const (
+	defaultQueueSize     = 2048
+	defaultBatchSize     = 256
+	defaultFlushInterval = 2 * time.Second
+	defaultServiceName   = "yanshi"
+)
+
+// ExporterConfig 配置零第三方 SDK 的 OTLP/HTTP JSON Exporter。
+type ExporterConfig struct {
+	Endpoint      string
+	ServiceName   string
+	Headers       map[string]string
+	QueueSize     int
+	BatchSize     int
+	FlushInterval time.Duration
+	Client        *http.Client
+}
+
+// Exporter 使用有界非阻塞队列批量导出只含 ID、枚举、计数与耗时的零 PII Span。
+type Exporter struct {
+	url           string
+	serviceName   string
+	headers       map[string]string
+	client        *http.Client
+	batchSize     int
+	flushInterval time.Duration
+
+	ch           chan otlpSpan
+	dropped      atomic.Uint64
+	exportErrors atomic.Uint64
+	closed       atomic.Bool
+	stopCh       chan struct{}
+	done         chan struct{}
+	once         sync.Once
+}
+
+// NewExporter 创建并启动 OTLP/HTTP JSON Exporter。endpoint 为空时返回 nil。
+func NewExporter(cfg ExporterConfig) (*Exporter, error) {
+	ep := strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
+	if ep == "" {
+		return nil, nil
+	}
+	if !strings.HasSuffix(ep, "/v1/traces") {
+		ep += "/v1/traces"
+	}
+	svc := strings.TrimSpace(cfg.ServiceName)
+	if svc == "" {
+		svc = defaultServiceName
+	}
+	qsize := cfg.QueueSize
+	if qsize <= 0 {
+		qsize = defaultQueueSize
+	}
+	bsize := cfg.BatchSize
+	if bsize <= 0 {
+		bsize = defaultBatchSize
+	}
+	interval := cfg.FlushInterval
+	if interval <= 0 {
+		interval = defaultFlushInterval
+	}
+	client := cfg.Client
+	if client == nil {
+		client = &http.Client{Timeout: 10 * time.Second}
+	}
+	hdrs := make(map[string]string, len(cfg.Headers))
+	for k, v := range cfg.Headers {
+		hdrs[k] = v
+	}
+	e := &Exporter{
+		url:           ep,
+		serviceName:   svc,
+		headers:       hdrs,
+		client:        client,
+		batchSize:     bsize,
+		flushInterval: interval,
+		ch:            make(chan otlpSpan, qsize),
+		stopCh:        make(chan struct{}),
+		done:          make(chan struct{}),
+	}
+	go e.run()
+	return e, nil
+}
+
+// Dropped 返回因队列已满而被丢弃的 Span 总数。
+func (e *Exporter) Dropped() uint64 {
+	if e == nil {
+		return 0
+	}
+	return e.dropped.Load()
+}
+
+// ExportErrors 返回批量发送 OTLP 请求失败的次数。
+func (e *Exporter) ExportErrors() uint64 {
+	if e == nil {
+		return 0
+	}
+	return e.exportErrors.Load()
+}
+
+func (e *Exporter) enqueueFields(traceID, spanID, parentSpanID, name string, flags byte, start, end time.Time, outcome Outcome, rawAttrs []slog.Attr) {
+	if e == nil || e.closed.Load() || flags&1 == 0 || traceID == "" {
+		return
+	}
+	attrs := make([]otlpKeyValue, 0, len(rawAttrs)+1)
+	attrs = append(attrs, stringKV(FieldOutcome, outcomes[outcome]))
+	for _, a := range rawAttrs {
+		attrs = append(attrs, slogAttrToOTLP(a))
+	}
+	statusCode := 1 // STATUS_CODE_OK
+	if outcome == Failed || outcome == Error || outcome == Timeout {
+		statusCode = 2 // STATUS_CODE_ERROR
+	}
+	item := otlpSpan{
+		TraceID:           traceID,
+		SpanID:            spanID,
+		ParentSpanID:      parentSpanID,
+		Name:              name,
+		Kind:              1, // SPAN_KIND_INTERNAL
+		StartTimeUnixNano: strconv.FormatInt(start.UnixNano(), 10),
+		EndTimeUnixNano:   strconv.FormatInt(end.UnixNano(), 10),
+		Attributes:        attrs,
+		Status:            otlpStatus{Code: statusCode},
+	}
+	select {
+	case e.ch <- item:
+	default:
+		e.dropped.Add(1)
+	}
+}
+
+func (e *Exporter) run() {
+	defer close(e.done)
+	ticker := time.NewTicker(e.flushInterval)
+	defer ticker.Stop()
+	batch := make([]otlpSpan, 0, e.batchSize)
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := e.sendBatch(ctx, batch); err != nil {
+			e.exportErrors.Add(1)
+		}
+		cancel()
+		batch = batch[:0]
+	}
+	for {
+		select {
+		case item := <-e.ch:
+			batch = append(batch, item)
+			if len(batch) >= e.batchSize {
+				flush()
+			}
+		case <-ticker.C:
+			flush()
+		case <-e.stopCh:
+			for {
+				select {
+				case item := <-e.ch:
+					batch = append(batch, item)
+					if len(batch) >= e.batchSize {
+						flush()
+					}
+				default:
+					flush()
+					return
+				}
+			}
+		}
+	}
+}
+
+// Shutdown 停止接收新 Span 并排空剩余批次。
+func (e *Exporter) Shutdown(ctx context.Context) error {
+	if e == nil {
+		return nil
+	}
+	e.once.Do(func() {
+		e.closed.Store(true)
+		close(e.stopCh)
+	})
+	select {
+	case <-e.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *Exporter) sendBatch(ctx context.Context, spans []otlpSpan) error {
+	payload := otlpRequest{
+		ResourceSpans: []otlpResourceSpan{{
+			Resource: otlpResource{
+				Attributes: []otlpKeyValue{stringKV("service.name", e.serviceName)},
+			},
+			ScopeSpans: []otlpScopeSpan{{
+				Scope: otlpScope{Name: "github.com/ruipengliu/yanshi/tracing"},
+				Spans: spans,
+			}},
+		}},
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	for k, v := range e.headers {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := e.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("otlp export status %d", resp.StatusCode)
+	}
+	return nil
+}
+
+type otlpRequest struct {
+	ResourceSpans []otlpResourceSpan `json:"resourceSpans"`
+}
+
+type otlpResourceSpan struct {
+	Resource   otlpResource    `json:"resource"`
+	ScopeSpans []otlpScopeSpan `json:"scopeSpans"`
+}
+
+type otlpResource struct {
+	Attributes []otlpKeyValue `json:"attributes"`
+}
+
+type otlpScopeSpan struct {
+	Scope otlpScope  `json:"scope"`
+	Spans []otlpSpan `json:"spans"`
+}
+
+type otlpScope struct {
+	Name string `json:"name"`
+}
+
+type otlpSpan struct {
+	TraceID           string         `json:"traceId"`
+	SpanID            string         `json:"spanId"`
+	ParentSpanID      string         `json:"parentSpanId,omitempty"`
+	Name              string         `json:"name"`
+	Kind              int            `json:"kind"`
+	StartTimeUnixNano string         `json:"startTimeUnixNano"`
+	EndTimeUnixNano   string         `json:"endTimeUnixNano"`
+	Attributes        []otlpKeyValue `json:"attributes,omitempty"`
+	Status            otlpStatus     `json:"status"`
+}
+
+type otlpStatus struct {
+	Code int `json:"code"`
+}
+
+type otlpKeyValue struct {
+	Key   string  `json:"key"`
+	Value otlpAny `json:"value"`
+}
+
+type otlpAny struct {
+	StringValue *string  `json:"stringValue,omitempty"`
+	IntValue    *string  `json:"intValue,omitempty"`
+	DoubleValue *float64 `json:"doubleValue,omitempty"`
+}
+
+func stringKV(k, v string) otlpKeyValue {
+	return otlpKeyValue{Key: k, Value: otlpAny{StringValue: &v}}
+}
+
+func slogAttrToOTLP(a slog.Attr) otlpKeyValue {
+	switch a.Value.Kind() {
+	case slog.KindInt64:
+		s := strconv.FormatInt(a.Value.Int64(), 10)
+		return otlpKeyValue{Key: a.Key, Value: otlpAny{IntValue: &s}}
+	case slog.KindUint64:
+		s := strconv.FormatUint(a.Value.Uint64(), 10)
+		return otlpKeyValue{Key: a.Key, Value: otlpAny{IntValue: &s}}
+	case slog.KindFloat64:
+		f := a.Value.Float64()
+		return otlpKeyValue{Key: a.Key, Value: otlpAny{DoubleValue: &f}}
+	default:
+		s := a.Value.String()
+		return otlpKeyValue{Key: a.Key, Value: otlpAny{StringValue: &s}}
+	}
+}

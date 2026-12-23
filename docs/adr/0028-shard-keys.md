@@ -8,7 +8,7 @@ status: accepted
 
 ## 决定
 
-按 Session 或 EndUser 分片，少量控制数据使用全局表。表名、键列、派生方式和例外路径统一登记在 [`pg.Tables`](../../internal/pg/shards.go)。`TestEveryTableHasShardKey` 检查表和键列的登记，并要求 `Gaps` 为空。
+按 Session 或 EndUser 分片，少量控制数据使用全局表。表名、键列、派生方式和例外路径统一登记在 [`pg.Tables`](../../internal/platform/pg/shards.go)。`TestEveryTableHasShardKey` 检查表和键列的登记，并要求 `Gaps` 为空。
 
 - EndUser 键不含业务线。Grant 让一条业务线读取同一 EndUser 在另一条业务线的 Memory（ADR-0003）；按 `(业务线, EndUser)` 分片，召回与注销账号就要跨分片。
 - 键经哈希映射到固定数量的槽位，槽位再映射到分片。扩容迁移的是槽位，不改变任何键的哈希。
