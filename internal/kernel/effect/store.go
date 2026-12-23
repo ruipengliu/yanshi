@@ -25,6 +25,8 @@ type Effects interface {
 	Approve(context.Context, Key, VerifiedApproval) (Effect, error)
 	MarkDispatchStarted(context.Context, Key, Dispatch) (Effect, error)
 	ConsumeApproval(context.Context, Key, VerifiedApproval) error
+	ConsumeExecution(context.Context, Key, VerifiedExecution) (Effect, error)
+	BumpAuthorizationEpoch(context.Context, Key) (Effect, error)
 	RequestCancel(context.Context, Key) (Effect, error)
 	RecordEvidence(context.Context, Evidence) (Effect, bool, error)
 	// limit 是整次认领的上限。有部分成功时，即使有错误也要处理已返回的认领。
@@ -135,6 +137,8 @@ func (l *Ledger) Create(ctx context.Context, e Effect) (Effect, error) {
 	}
 	e.OutcomeKnowledge, e.CancelDisposition = Pending, CancelNone
 	e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, e.ApprovalRevocationEpoch, e.ApprovalConsumed = "", "", "", 0, false
+	e.AuthorizationEpoch, e.ConsumedDeliveryNo = 1, 0
+	e.ExecutionProofID, e.ExecutionProofExpiresAt = "", time.Time{}
 	e.DeliveryNo, e.DispatchEpoch, e.ReconcileClaim, e.LastRetryClaim = 0, 0, 0, 0
 	e.DispatchedAt, e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}, time.Time{}
 	e.CreatedAt, e.UpdatedAt = now, now
@@ -256,6 +260,51 @@ func (l *Ledger) ConsumeApproval(ctx context.Context, key Key, proof VerifiedApp
 	return err
 }
 
+// ConsumeExecution 在同一把锁内复核许可和账本状态，并消费本次投递。
+func (l *Ledger) ConsumeExecution(ctx context.Context, key Key, permit VerifiedExecution) (Effect, error) {
+	return l.update(ctx, key, func(e *Effect, _ PutReceipt, now time.Time) error {
+		if e.DispatchStage != DispatchStarted || e.CancelDisposition != CancelNone ||
+			e.OutcomeKnowledge != Pending || !now.Before(e.ReconcileUntil) {
+			return ErrTransition
+		}
+		if err := permit.matches(*e, now); err != nil {
+			return err
+		}
+		if e.ConsumedDeliveryNo >= e.DeliveryNo {
+			return ErrDeliveryConsumed
+		}
+		if e.DeliveryNo >= 2 && !e.canRetry(now) {
+			if e.ApprovalProofID != "" && e.ApprovalConsumed {
+				return ErrReplay
+			}
+			return ErrTransition
+		}
+		if e.ApprovalProofID != "" {
+			e.ApprovalConsumed = true
+		}
+		e.ConsumedDeliveryNo = e.DeliveryNo
+		e.ExecutionProofID = permit.ExecutionJTI()
+		e.ExecutionProofExpiresAt = storageTime(permit.ExecutionExpiresAt())
+		return nil
+	})
+}
+
+// BumpAuthorizationEpoch 使此前签发的执行许可失效，保留已消费投递的记录。
+func (l *Ledger) BumpAuthorizationEpoch(ctx context.Context, key Key) (Effect, error) {
+	return l.update(ctx, key, func(e *Effect, _ PutReceipt, _ time.Time) error {
+		if e.OutcomeKnowledge.terminal() {
+			return ErrTransition
+		}
+		e.AuthorizationEpoch++
+		return nil
+	})
+}
+
+func (e *Effect) clearPayload() {
+	e.ParamsJSON, e.SafetyProjectionProto, e.ApprovalProofToken = "", "", ""
+	e.PreparedCommand, e.DisplayManifestJCS = "", ""
+}
+
 func (l *Ledger) RequestCancel(ctx context.Context, key Key) (Effect, error) {
 	return l.update(ctx, key, func(e *Effect, _ PutReceipt, now time.Time) error {
 		if e.CancelDisposition != CancelNone {
@@ -263,7 +312,7 @@ func (l *Ledger) RequestCancel(ctx context.Context, key Key) (Effect, error) {
 		}
 		if e.DispatchStage != DispatchStarted {
 			e.CancelDisposition, e.OutcomeKnowledge = CancelledBeforeDispatch, FailedConfirmed
-			e.ParamsJSON, e.SafetyProjectionProto, e.ApprovalProofToken = "", "", ""
+			e.clearPayload()
 			return nil
 		}
 		e.CancelDisposition = CancelRequested
@@ -320,7 +369,7 @@ func (l *Ledger) RecordEvidence(ctx context.Context, evidence Evidence) (Effect,
 		}
 		if e.OutcomeKnowledge.terminal() {
 			e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}
-			e.ParamsJSON, e.SafetyProjectionProto, e.ApprovalProofToken = "", "", ""
+			e.clearPayload()
 		}
 		return nil
 	})

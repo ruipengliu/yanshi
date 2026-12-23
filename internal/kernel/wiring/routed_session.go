@@ -117,6 +117,18 @@ func (x routedEffects) ConsumeApproval(ctx context.Context, key effect.Key, proo
 	})
 }
 
+func (x routedEffects) ConsumeExecution(ctx context.Context, key effect.Key, permit effect.VerifiedExecution) (effect.Effect, error) {
+	return routeValue(ctx, x.r, shard.SessionData, key.SessionID, func(ctx context.Context, s *Stores) (effect.Effect, error) {
+		return s.Effects.ConsumeExecution(ctx, key, permit)
+	})
+}
+
+func (x routedEffects) BumpAuthorizationEpoch(ctx context.Context, key effect.Key) (effect.Effect, error) {
+	return routeValue(ctx, x.r, shard.SessionData, key.SessionID, func(ctx context.Context, s *Stores) (effect.Effect, error) {
+		return s.Effects.BumpAuthorizationEpoch(ctx, key)
+	})
+}
+
 func (x routedEffects) RequestCancel(ctx context.Context, key effect.Key) (effect.Effect, error) {
 	return routeValue(ctx, x.r, shard.SessionData, key.SessionID, func(ctx context.Context, s *Stores) (effect.Effect, error) {
 		return s.Effects.RequestCancel(ctx, key)
