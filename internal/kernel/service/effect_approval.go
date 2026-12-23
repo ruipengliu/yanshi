@@ -5,17 +5,22 @@ import (
 	"encoding/json"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 func approvalSummary(row effect.Effect, deadline time.Time, names []string) (string, error) {
-	params, err := approvalParams([]byte(row.ParamsJSON), names, row.Recipient, row.Resource)
-	if err != nil {
-		return "", err
+	var params any
+	if row.PreparedCommand != "" {
+		// Prepare 的展示清单已与不可变命令、资源版本共同绑定，无需重新准备。
+		params = json.RawMessage(row.DisplayManifestJCS)
+	} else {
+		fields, err := approvalParams([]byte(row.ParamsJSON), names, row.Recipient, row.Resource)
+		if err != nil {
+			return "", err
+		}
+		params = fields
 	}
 	raw, err := json.Marshal(map[string]any{
 		"capability": row.CapabilityID, "version": row.CapabilityVersion, "recipient": row.Recipient, "resource": row.Resource,
@@ -94,11 +99,11 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 			if err != nil {
 				return session.Decision{}, err
 			}
-			p := &v2.SafetyProjection{}
-			if err := proto.Unmarshal([]byte(row.SafetyProjectionProto), p); err != nil {
+			cmd, err := ApprovalInputFromEffect(st, row)
+			if err != nil {
 				return session.Decision{}, err
 			}
-			cmd := effect.ApprovalInput{ApprovalTarget: approvalTarget(st, row, by, 0), ParamsJSON: []byte(row.ParamsJSON), Projection: p}
+			cmd.ApprovalTarget = approvalTarget(st, row, by, row.AuthorizationEpoch)
 			proof, err := s.EffectApproval.SignUntil(ctx, s.KernelKeys, cmd, effect.MaxApprovalTTL, deadline)
 			if err != nil {
 				return session.Decision{}, err

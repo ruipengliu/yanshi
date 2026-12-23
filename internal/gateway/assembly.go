@@ -18,7 +18,9 @@ import (
 	"github.com/ruipengliu/yanshi/internal/gateway/wsgateway"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
+	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 )
 
@@ -127,6 +129,9 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		ch.Presence = &presence.Service{Store: k.Stores.Presence, Deletions: k.Stores.Deletions, Clock: kopts.Clock}
 	}
 	ws := &wsgateway.Gateway{
+		CheckExecution: func(ctx context.Context, nc *node.Conn, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+			return k.Service.CheckExecution(ctx, req, service.ExecutionCaller{Kind: service.CallerNode, BusinessLine: nc.BusinessLine, EndUser: nc.EndUser, NodeID: nc.NodeID})
+		},
 		Hub:           k.Hub,
 		Channel:       ch,
 		Logger:        kopts.Observability.Logger,

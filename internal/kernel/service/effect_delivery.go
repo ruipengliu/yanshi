@@ -25,6 +25,16 @@ type EffectDispatchAdapter struct {
 	Dispatch           func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error)
 }
 
+// 预检和派发事务分别核对当前代次，覆盖预检后撤回和待审批时直接携凭证派发的情形。
+func bindDispatchEpoch(row effect.Effect, command *effect.ApprovalInput) error {
+	if (row.ApprovalProofID != "" && row.ApprovalRevocationEpoch != row.AuthorizationEpoch) ||
+		(command.RevocationEpoch != 0 && command.RevocationEpoch != row.AuthorizationEpoch) {
+		return auth.ErrInvalidKernelToken
+	}
+	command.RevocationEpoch = row.AuthorizationEpoch
+	return nil
+}
+
 // DispatchEffect 原子提交第一笔派发记录后才把命令交给适配器。
 func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adapter EffectDispatchAdapter, proof effect.ApprovalProof) (err error) {
 	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
@@ -73,6 +83,9 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 			return session.Decision{}, ErrConflict
 		}
 		setExecutionTrace(span, exec)
+		if err := bindDispatchEpoch(row, &command); err != nil {
+			return session.Decision{}, err
+		}
 		command.ApprovalTarget = approvalTarget(st, row, command.Approver, command.RevocationEpoch)
 		verified, err := s.authorizeEffectDispatch(ctx, stores.Effects, row, command, proof)
 		if err != nil {

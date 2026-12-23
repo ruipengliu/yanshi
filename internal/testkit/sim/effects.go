@@ -203,11 +203,16 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 	}
 	w.Stats.EffectsProposed++
 	key := effect.Key{SessionID: sid, EffectID: e.accepted.EffectIdsByIntent[intent.IntentId]}
+	row, err := w.stores.Effects.Get(ctx, key)
+	if err != nil {
+		return err
+	}
 	e.command = effect.ApprovalInput{
 		ApprovalTarget: effect.ApprovalTarget{
 			Key: key, Audience: e.scenario.adapterID(), Domain: simEffectBusinessLine,
 			CapabilityID: intent.CapabilityId, CapabilityVersion: intent.CapabilityVersion,
 			Resource: intent.Resource, Recipient: intent.Recipient, Approver: "sim-approver",
+			RevocationEpoch: row.AuthorizationEpoch,
 		},
 		ParamsJSON: params, Projection: intent.SafetyProjection,
 	}

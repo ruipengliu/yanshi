@@ -285,6 +285,12 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	if err := s.DispatchEffect(ctx, sid, id, adapter, effect.ApprovalProof{}); !errors.Is(err, auth.ErrInvalidKernelToken) {
 		t.Fatalf("unapproved dispatch = %v", err)
 	}
+	row, err := s.Effects.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	command.RevocationEpoch = row.AuthorizationEpoch
+	adapter.Command = command
 	proof, err := s.EffectApproval.Sign(ctx, s.KernelKeys, command, time.Minute)
 	if err != nil {
 		t.Fatal(err)

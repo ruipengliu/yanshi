@@ -71,7 +71,7 @@ type Server struct {
 	Logger *slog.Logger
 }
 
-// routes 是全部需要鉴权的接口；授权矩阵测试据此检查每个接口都被覆盖。
+// routes 是需要鉴权的业务接口；授权矩阵测试据此检查每个接口都被覆盖。
 func (s *Server) routes() map[string]http.HandlerFunc {
 	routes := map[string]http.HandlerFunc{
 		"GET /v2/outbox/partitions":                                      s.discoverOutboxV2,
@@ -132,7 +132,7 @@ func (s *Server) routes() map[string]http.HandlerFunc {
 	return routes
 }
 
-// Routes 返回全部需要鉴权的接口模式。
+// Routes 返回需要鉴权的业务接口模式。
 func (s *Server) Routes() []string {
 	var out []string
 	for p := range s.routes() {
@@ -147,7 +147,10 @@ func (s *Server) Handler() http.Handler {
 		v = auth.Insecure{}
 	}
 	api := http.NewServeMux()
-	for p, h := range s.routes() {
+	// 内部复核与业务接口共用鉴权和指标，单独验证接收方授权矩阵。
+	routes := s.routes()
+	routes[executionCheckRoute] = s.checkExecution
+	for p, h := range routes {
 		api.Handle(p, instrument(p, s.enforceClientAccess(p, h)))
 	}
 	mux := http.NewServeMux()
@@ -208,7 +211,7 @@ func ClassifyClientRoute(pattern string) (group string, serviceOnly bool, known 
 		return auth.RouteQuota, false, true
 	case "GET /v2/usage":
 		return auth.RouteUsage, false, true
-	case "GET /v2/outbox/partitions", "GET /v2/outbox/partitions/{handle}/events", "GET /v2/outbox/partitions/{handle}/recovery",
+	case executionCheckRoute, "GET /v2/outbox/partitions", "GET /v2/outbox/partitions/{handle}/events", "GET /v2/outbox/partitions/{handle}/recovery",
 		"GET /v2/targets",
 		"DELETE /v2/end_users/{id}",
 		"PUT /v2/end_users/{id}/tier", "DELETE /v2/end_users/{id}/tier",

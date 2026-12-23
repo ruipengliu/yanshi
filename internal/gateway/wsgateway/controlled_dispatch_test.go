@@ -1,0 +1,95 @@
+package wsgateway
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+)
+
+func TestControlledWebSocket(t *testing.T) {
+	for _, typ := range []websocket.MessageType{websocket.MessageBinary, websocket.MessageText} {
+		for _, tc := range []struct{ name, code string }{
+			{"allow", ""}, {"deny", "policy_denied"}, {"client", "check_unavailable"}, {"nil", "check_unavailable"}, {"error", "check_unavailable"}, {"unknown", "invalid_request"},
+		} {
+			t.Run(typ.String()+"/"+tc.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				dir, inbox := node.NewMemStores(clock.Real{})
+				g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: inbox, Auth: node.InsecureDevAuth{}}}
+				if tc.name != "nil" {
+					g.CheckExecution = func(_ context.Context, nc *node.Conn, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+						if nc.BusinessLine != "biz" || nc.EndUser != "user" || nc.NodeID != "pc" || req.ExecutionProof != "proof" || tc.name == "client" || tc.name == "unknown" {
+							t.Error("复核请求或身份错误")
+						}
+						if tc.name == "error" {
+							return nil, errors.New("private")
+						}
+						resp := &v2.ExecutionCheckResponse{RequestId: req.RequestId, RejectionCode: tc.code, Authorized: tc.code == ""}
+						if resp.Authorized {
+							resp.ValidUntil = timestamppb.New(time.Now().Add(time.Second))
+							resp.RevocationEpoch = 7
+						}
+						return resp, nil
+					}
+				}
+				srv := httptest.NewTestServer(t, g)
+				defer g.Shutdown()
+				ws, _, err := websocket.Dial(ctx, "ws://example.com/v2/connect", &websocket.DialOptions{HTTPClient: srv.Client()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ws.CloseNow()
+				exchange := func(m *v2.NodeMessage) *v2.GatewayMessage {
+					t.Helper()
+					marshal, unmarshal := proto.Marshal, proto.Unmarshal
+					if typ == websocket.MessageText {
+						marshal, unmarshal = pj.Marshal, protojson.Unmarshal
+					}
+					data, err := marshal(m)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if m.GetExecutionCheck() != nil && tc.name == "unknown" && typ == websocket.MessageText {
+						data = bytes.Replace(data, []byte(`"request_id"`), []byte(`"future":1,"request_id"`), 1)
+					}
+					if err := ws.Write(ctx, typ, data); err != nil {
+						t.Fatal(err)
+					}
+					got, raw, err := ws.Read(ctx)
+					if err != nil || got != typ {
+						t.Fatalf("frame=%v err=%v", got, err)
+					}
+					out := &v2.GatewayMessage{}
+					if err := unmarshal(raw, out); err != nil {
+						t.Fatal(err)
+					}
+					return out
+				}
+				hello := &v2.Hello{NodeId: "pc", BusinessLine: "biz", EndUser: "user", ClientOnly: tc.name == "client"}
+				if exchange(&v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: hello}}).GetWelcome() == nil {
+					t.Fatal("握手失败")
+				}
+				req := &v2.ExecutionCheckRequest{RequestId: "r", SessionId: "s", EffectId: "e", DeliveryNo: 1, DispatchEpoch: 1, ExecutionProof: "proof"}
+				if tc.name == "unknown" && typ == websocket.MessageBinary {
+					req.ProtoReflect().SetUnknown([]byte{0x78, 1})
+				}
+				resp := exchange(&v2.NodeMessage{Msg: &v2.NodeMessage_ExecutionCheck{ExecutionCheck: req}}).GetExecutionChecked()
+				if resp.GetRequestId() != "r" || resp.Authorized != (tc.code == "") || resp.RejectionCode != tc.code || (resp.Authorized && resp.RevocationEpoch != 7) {
+					t.Fatalf("response=%v", resp)
+				}
+			})
+		}
+	}
+}
