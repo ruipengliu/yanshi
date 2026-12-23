@@ -58,6 +58,32 @@ func TestRegistryResolveAndBounds(t *testing.T) {
 	}
 }
 
+func TestListAllIncludesRetiredWithoutEnablingSelection(t *testing.T) {
+	reg, err := target.NewRegistry(
+		&target.Target{BusinessLine: "bl2", ID: "voice", Version: "v1", Retired: true, Default: true},
+		&target.Target{BusinessLine: "bl1", ID: "voice", Version: "v2"},
+		&target.Target{BusinessLine: "bl1", ID: "voice", Version: "v1", Retired: true},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := reg.ListAll("")
+	if len(all) != 3 || all[0].BusinessLine != "bl1" || all[0].Version != "v1" ||
+		all[1].Version != "v2" || all[2].BusinessLine != "bl2" {
+		t.Fatalf("unexpected order: %+v", all)
+	}
+	all[2].Retired = false
+	if got := reg.ListAll("bl2"); len(got) != 1 || !got[0].Retired {
+		t.Fatalf("ListAll(bl2) = %+v", got)
+	}
+	if active := reg.List(""); len(active) != 1 || active[0].Version != "v2" {
+		t.Fatalf("List = %+v", active)
+	}
+	if _, err := reg.DefaultVersion("bl2", "voice"); !errors.Is(err, target.ErrNotFound) || reg.Allows("bl2", "voice") {
+		t.Fatalf("retired-only target selectable: %v", err)
+	}
+}
+
 func TestRegistryRejectsInvalidTargets(t *testing.T) {
 	badLimit := int64(-1)
 	for name, tc := range map[string]*target.Target{

@@ -75,23 +75,25 @@ func (d targetDirectory) Agents(businessLine, _ string) []capability.AgentInfo {
 	return out
 }
 
-func (d targetDirectory) AllowedRealtimeModels(ref *v2.TargetRef) []string {
-	if d.reg == nil || ref == nil {
+func (d targetDirectory) AllowedRealtimeModels(businessLine string, ref *v2.TargetRef) []string {
+	if businessLine == "" || d.reg == nil || ref == nil {
 		return nil
 	}
-	for _, t := range d.reg.List("") {
-		if t.ID == ref.GetTargetId() && (ref.GetVersion() == "" || t.Version == ref.GetVersion()) {
-			return slices.Clone(t.AllowedRealtimeModels)
-		}
+	t, err := d.reg.Resolve(businessLine, ref.GetTargetId(), ref.GetVersion())
+	if err != nil {
+		return nil
 	}
-	return nil
+	return slices.Clone(t.AllowedRealtimeModels)
 }
 
-func (d targetDirectory) ExecutionLoop(businessLine, name string) (runtime.ExecutionLoop, bool, error) {
+func (d targetDirectory) ExecutionLoop(businessLine, name, version string) (runtime.ExecutionLoop, bool, error) {
+	if version == "" {
+		return nil, false, fmt.Errorf("%w: target %s/%s requires a pinned version", target.ErrInvalid, businessLine, name)
+	}
 	if d.reg == nil {
 		return nil, false, nil
 	}
-	t, err := d.reg.Resolve(businessLine, name, "")
+	t, err := d.reg.Resolve(businessLine, name, version)
 	if err != nil {
 		return nil, false, nil
 	}

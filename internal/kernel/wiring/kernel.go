@@ -171,8 +171,8 @@ func New(stores Stores, opts Options) *Kernel {
 func (k *Kernel) Options() Options { return k.opts }
 
 // AllowedRealtimeModels 返回指定执行目标允许的实时语音模型清单。
-func (k *Kernel) AllowedRealtimeModels(ref *v2.TargetRef) []string {
-	return k.targets.AllowedRealtimeModels(ref)
+func (k *Kernel) AllowedRealtimeModels(businessLine string, ref *v2.TargetRef) []string {
+	return k.targets.AllowedRealtimeModels(businessLine, ref)
 }
 
 func (k *Kernel) now() time.Time { return k.opts.Clock.Now() }

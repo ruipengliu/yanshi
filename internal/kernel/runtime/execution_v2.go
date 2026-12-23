@@ -36,9 +36,9 @@ type ExecutionStreamingLoop interface {
 	DecideStream(ctx context.Context, req *v2.DecideRequest, onDelta func(decider.DraftDelta)) (*v2.Proposal, error)
 }
 
-// ExecutionLoops 按 (业务线, 名称) 解析 v2 外部循环。
+// ExecutionLoops 按业务线和会话锁定的目标名称、版本解析 v2 外部循环。
 type ExecutionLoops interface {
-	ExecutionLoop(businessLine, name string) (ExecutionLoop, bool, error)
+	ExecutionLoop(businessLine, name, version string) (ExecutionLoop, bool, error)
 }
 
 // ExecutionService 是 Worker 驱动 v2 执行所需的 L0 服务子集。
@@ -79,7 +79,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 			return w.failExecution(ctx, exec, "target_not_found", err.Error())
 		}
 	}
-	loop, ok, err := w.cfg.ExecutionLoops.ExecutionLoop(w.st.Created.GetBusinessLine(), w.st.Target.GetTargetId())
+	loop, ok, err := w.cfg.ExecutionLoops.ExecutionLoop(w.st.Created.GetBusinessLine(), w.st.Target.GetTargetId(), w.st.Target.GetVersion())
 	if err != nil {
 		return w.failExecution(ctx, exec, "target_error", err.Error())
 	}

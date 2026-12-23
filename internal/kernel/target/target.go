@@ -300,6 +300,15 @@ func (r *MemRegistry) Allows(businessLine, id string) bool {
 }
 
 func (r *MemRegistry) List(businessLine string) []*Target {
+	return r.list(businessLine, false)
+}
+
+// ListAll 包含已退役版本，供合并注册表时保留在途会话锁定的目标。
+func (r *MemRegistry) ListAll(businessLine string) []*Target {
+	return r.list(businessLine, true)
+}
+
+func (r *MemRegistry) list(businessLine string, includeRetired bool) []*Target {
 	if r == nil {
 		return nil
 	}
@@ -307,7 +316,7 @@ func (r *MemRegistry) List(businessLine string) []*Target {
 	defer r.mu.RUnlock()
 	var out []*Target
 	for k, t := range r.targets {
-		if t.Retired || (businessLine != "" && k.businessLine != businessLine) {
+		if (!includeRetired && t.Retired) || (businessLine != "" && k.businessLine != businessLine) {
 			continue
 		}
 		out = append(out, t.Clone())

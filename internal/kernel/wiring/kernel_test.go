@@ -1,6 +1,7 @@
 package wiring_test
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,6 +27,21 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
+
+func TestExecutionLoopRejectsMissingVersion(t *testing.T) {
+	reg, err := target.NewRegistry(&target.Target{
+		BusinessLine: "bl", ID: "assistant", Version: "v2", Default: true,
+		Decider: target.DeciderEndpoint{URL: "https://v2.invalid"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := wiring.New(wiring.Memory(clock.Real{}), wiring.Options{Targets: reg})
+	loops := k.WorkerConfig("worker", workqueue.Pool{}, nil).ExecutionLoops
+	if loop, ok, err := loops.ExecutionLoop("bl", "assistant", ""); loop != nil || ok || !errors.Is(err, target.ErrInvalid) {
+		t.Fatalf("missing version: loop=%T ok=%t err=%v", loop, ok, err)
+	}
+}
 
 // TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance 验证纯 L0 wiring.Kernel 在零 L2/L3 依赖下，
 // 能完整驱动远端 v2 Decider（含 NDJSON DraftDelta 流式推送）、OutputDelivered 写前校验、
