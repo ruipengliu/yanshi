@@ -21,6 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
@@ -58,6 +59,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == invokePath {
 		conn, _ := h.Source.(*mcpcap.Connector)
 		if h.RequireControlled || (conn != nil && conn.Controlled != nil && !conn.Controlled.AllowLegacyReadOnly) {
+			metrics.RecordControlledRejection("mcp", "legacy_blocked")
 			http.Error(w, "MCP tools require controlled dispatch", http.StatusForbidden)
 			return
 		}
@@ -114,10 +116,9 @@ func (h Handler) tools(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]toolSpec, 0, len(tools))
 	for _, tool := range tools {
-		summarizer, ok := tool.Local.(capability.ApprovalSummarizer)
 		out = append(out, toolSpec{
 			Spec: tool.Spec, EffectSpec: mcpcap.EffectSpec(tool),
-			TaintGated: ok && summarizer.ApprovalSummary(capability.Invocation{}) != "",
+			TaintGated: tool.Spec.TaintGated,
 		})
 	}
 	writeJSON(w, out)
@@ -144,6 +145,7 @@ func (h Handler) invoke(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !tool.Spec.ReadOnly || tool.Spec.Risk != v2.Risk_RISK_LOW {
+			metrics.RecordControlledRejection("mcp", "legacy_blocked")
 			http.Error(w, "write MCP tools require controlled dispatch", http.StatusForbidden)
 			return
 		}
@@ -175,11 +177,13 @@ func (h Handler) controlled(w http.ResponseWriter, r *http.Request, mediaType st
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
 	if err != nil {
+		metrics.RecordControlledRejection("mcp", "binding_mismatch")
 		http.Error(w, "invalid dispatch", http.StatusBadRequest)
 		return
 	}
 	d, err := decode(raw)
 	if err != nil {
+		metrics.RecordControlledRejection("mcp", "binding_mismatch")
 		http.Error(w, "invalid dispatch", http.StatusBadRequest)
 		return
 	}
@@ -260,6 +264,9 @@ func (s *RemoteSource) Tools(ctx context.Context, businessLine string, patterns 
 		if !capname.IsMCP(spec.Spec.Name) {
 			return nil, errors.New("adapter returned an invalid MCP tool name")
 		}
+		// 旧版适配器只在外层返回 taint_gated，任一声明要求门控时均保留。
+		spec.Spec.TaintGated = spec.Spec.TaintGated || spec.TaintGated
+		spec.TaintGated = spec.Spec.TaintGated
 		tools = append(tools, capability.Tool{Spec: spec.Spec, Local: remoteTool{toolSpec: spec, source: s, businessLine: businessLine}})
 	}
 	return tools, nil

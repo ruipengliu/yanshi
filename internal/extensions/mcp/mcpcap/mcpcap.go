@@ -315,8 +315,8 @@ func (c *Connector) Tools(ctx context.Context, businessLine string, patterns []s
 
 // tool 把 MCP 工具映射为 Capability：只读免审批；业务线可用 no_approval 放宽，但明确声明 destructiveHint 的不行。
 func (c *Connector) tool(s Server, t *mcp.Tool) capability.Tool {
-	spec, taintGated := toolSpec(s, t)
-	return capability.Tool{Spec: spec, Local: remoteTool{spec: spec, connector: c, server: s, name: t.Name, taintGated: taintGated}}
+	spec, _ := toolSpec(s, t)
+	return capability.Tool{Spec: spec, Local: remoteTool{spec: spec, connector: c, server: s, name: t.Name}}
 }
 
 func toolSpec(s Server, t *mcp.Tool) (capability.Spec, bool) {
@@ -331,7 +331,7 @@ func toolSpec(s Server, t *mcp.Tool) (capability.Spec, bool) {
 		schema = []byte(`{"type":"object"}`)
 	}
 	return capability.Spec{
-		Name: ToolName(s.Name, t.Name), Description: t.Description, InputSchema: schema, Idempotent: idem, Risk: risk,
+		Name: ToolName(s.Name, t.Name), Description: t.Description, InputSchema: schema, Idempotent: idem, Risk: risk, TaintGated: taintGated,
 		// no_approval 只放宽审批，不把写入变成只读。
 		ReadOnly: t.Annotations != nil && t.Annotations.ReadOnlyHint,
 	}, taintGated
@@ -339,11 +339,10 @@ func toolSpec(s Server, t *mcp.Tool) (capability.Spec, bool) {
 
 // remoteTool 沿用进程内结果接缝，把模型内容与平台元数据分别交给 Worker。
 type remoteTool struct {
-	spec       capability.Spec
-	connector  *Connector
-	server     Server
-	name       string
-	taintGated bool
+	spec      capability.Spec
+	connector *Connector
+	server    Server
+	name      string
 }
 
 func (t remoteTool) Spec() capability.Spec { return t.spec }
@@ -351,7 +350,7 @@ func (t remoteTool) Spec() capability.Spec { return t.spec }
 const taintGatedSuffix = "（这次对话包含不是你直接说的内容，需要你确认）"
 
 func (t remoteTool) ApprovalSummary(inv capability.Invocation) string {
-	if !t.taintGated {
+	if !t.spec.TaintGated {
 		return ""
 	}
 	args, cut := model.Truncate(inv.Arguments, 200)
@@ -369,6 +368,7 @@ func (t remoteTool) Invoke(ctx context.Context, inv capability.Invocation) ([]*v
 
 func (t remoteTool) InvokeResult(ctx context.Context, inv capability.Invocation) (capability.Result, error) {
 	if cfg := t.connector.Controlled; cfg != nil && (!cfg.AllowLegacyReadOnly || !t.spec.ReadOnly || t.spec.Risk != v2.Risk_RISK_LOW) {
+		metrics.RecordControlledRejection("mcp", "legacy_blocked")
 		return capability.Result{}, ErrControlledDispatchRequired
 	}
 	st, err := t.connector.state(ctx, t.server, false)

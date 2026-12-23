@@ -10,6 +10,7 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -29,7 +30,7 @@ var internalLayers = map[string]int{
 }
 
 func main() {
-	violations, err := checkImports(".")
+	violations, err := checkArchitecture(".")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "archlint:", err)
 		os.Exit(2)
@@ -119,7 +120,7 @@ func internalLayerOf(p string) (name string, rank int, ok bool) {
 	return top, r, known
 }
 
-func checkImports(root string) ([]string, error) {
+func checkArchitecture(root string) ([]string, error) {
 	mods, err := discoverModules(root)
 	if err != nil {
 		return nil, err
@@ -165,9 +166,19 @@ func checkImports(root string) ([]string, error) {
 		}
 		source := path.Dir(rel)
 		isTest := strings.HasSuffix(filename, "_test.go")
-		file, err := parser.ParseFile(fset, filename, nil, parser.ImportsOnly)
+		mode := parser.SkipObjectResolution
+		if isTest {
+			mode |= parser.ImportsOnly
+		}
+		file, err := parser.ParseFile(fset, filename, nil, mode)
 		if err != nil {
 			return err
+		}
+		if !isTest {
+			checkOwnership(source, file, func(id *ast.Ident, reason string) {
+				line := fset.PositionFor(id.Pos(), false).Line
+				violations = append(violations, fmt.Sprintf("%s:%d: %s %s", rel, line, id.Name, reason))
+			})
 		}
 		for _, spec := range file.Imports {
 			line := fset.PositionFor(spec.Path.Pos(), false).Line
@@ -253,9 +264,73 @@ func forbiddenImport(source, target string, isTest bool) string {
 			return fmt.Sprintf("违反五层单向依赖：%s (L%d) 不得导入 %s (L%d)", srcLayer, srcRank, tgtLayer, tgtRank)
 		}
 		if inTree(source, "internal/kernel/policy") && inTree(target,
-			"internal/kernel/session", "internal/kernel/service", "internal/kernel/runtime", "internal/kernel/delegation", "internal/kernel/wiring") {
+			"internal/kernel/session", "internal/kernel/service", "internal/kernel/runtime", "internal/kernel/delegation", wiring, authority) {
 			return "L0 披露裁决（policy）不得依赖上层内核包"
+		}
+		if inTree(source, authority) && inTree(target, wiring) {
+			return "效果策略（authority）不得依赖装配层"
+		}
+		if srcLayer == "extensions" && !inTree(source, "internal/extensions/cli", "internal/extensions/console") &&
+			inTree(target, wiring, "internal/kernel/runtime", "internal/kernel/node", "internal/kernel/sandbox", "internal/kernel/workqueue") {
+			return "扩展适配器不得依赖内核装配或执行设施"
+		}
+		if srcLayer == "gateway" && !(source == "internal/gateway" && target == wiring) &&
+			inTree(target, wiring, "internal/kernel/runtime", "internal/kernel/sandbox", "internal/kernel/effect/pgeffect") {
+			return "网关不得依赖内核装配、执行或效果存储实现"
 		}
 	}
 	return ""
+}
+
+const (
+	authority = "internal/kernel/authority"
+	wiring    = "internal/kernel/wiring"
+)
+
+// 只检查写入和调用，字段声明、读取以及注释中的同名文本不参与裁决。
+func checkOwnership(source string, file *ast.File, report func(*ast.Ident, string)) {
+	ownsPolicy := source == authority || source == wiring
+	checkWrite := func(id *ast.Ident) {
+		switch id.Name {
+		case "ResolveEffect":
+			if !ownsPolicy {
+				report(id, "只能由 authority 或 wiring 设置")
+			}
+		case "RecoverCallTools":
+			if source != wiring {
+				report(id, "只能由 wiring 设置")
+			}
+		case "EffectAdapters", "EffectAdapterFactories":
+			if id.Name == "EffectAdapters" && inTree(source, "internal/testkit") {
+				return
+			}
+			if source != wiring && source != "cmd/yanshi" {
+				report(id, "只能由装配入口设置")
+			}
+		}
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.AssignStmt:
+			for _, lhs := range x.Lhs {
+				expr := ast.Unparen(lhs)
+				// 写入适配器映射的单个条目也属于注册。
+				if index, ok := expr.(*ast.IndexExpr); ok {
+					expr = ast.Unparen(index.X)
+				}
+				if sel, ok := expr.(*ast.SelectorExpr); ok {
+					checkWrite(sel.Sel)
+				}
+			}
+		case *ast.KeyValueExpr:
+			if key, ok := x.Key.(*ast.Ident); ok {
+				checkWrite(key)
+			}
+		case *ast.CallExpr:
+			if sel, ok := ast.Unparen(x.Fun).(*ast.SelectorExpr); ok && sel.Sel.Name == "ApprovalSummary" && inTree(source, authority, wiring) {
+				report(sel.Sel, "审批策略不得通过调用摘要推断")
+			}
+		}
+		return true
+	})
 }

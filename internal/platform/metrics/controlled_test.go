@@ -19,13 +19,15 @@ func TestControlledMetricsBounded(t *testing.T) {
 	RecordControlledDispatch("a2a", "dispatched")
 	RecordControlledCheck("node", "denied", "replayed", 0.2)
 	RecordControlledRejection("mcp", "invalid_proof")
+	RecordControlledRejection("mcp", "legacy_blocked")
+	RecordControlledRejection("mcp", "binding_mismatch")
 
 	want := map[string][]string{
 		"yanshi_controlled_dispatch_total":                   {"outcome=error,receiver_kind=custom", "outcome=dispatched,receiver_kind=a2a"},
 		"yanshi_controlled_execution_check_total":            {"caller=adapter,outcome=error,reason=error", "caller=node,outcome=denied,reason=replayed"},
 		"yanshi_controlled_execution_check_duration_seconds": {"caller=adapter,outcome=error", "caller=node,outcome=denied"},
 		"yanshi_controlled_inbox_payload_total":              {"version=unknown", "version=v0_legacy", "version=v1_controlled"},
-		"yanshi_controlled_dispatch_rejected_total":          {"reason=denied,receiver_kind=sandbox", "reason=invalid_proof,receiver_kind=mcp"},
+		"yanshi_controlled_dispatch_rejected_total":          {"reason=denied,receiver_kind=sandbox", "reason=invalid_proof,receiver_kind=mcp", "reason=legacy_blocked,receiver_kind=mcp", "reason=binding_mismatch,receiver_kind=mcp"},
 	}
 	families, err := Registry.Gather()
 	if err != nil {

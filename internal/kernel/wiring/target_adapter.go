@@ -49,7 +49,7 @@ func (d targetDirectory) SelectTarget(businessLine, targetID, version string) (*
 	return &v2.TargetRef{TargetId: t.ID, Version: t.Version}, nil
 }
 
-func (d targetDirectory) resolve(businessLine string, ref *v2.TargetRef) (*target.Target, error) {
+func (d targetDirectory) Resolve(businessLine string, ref *v2.TargetRef) (*target.Target, error) {
 	if d.reg == nil || ref == nil {
 		return nil, target.ErrNotFound
 	}

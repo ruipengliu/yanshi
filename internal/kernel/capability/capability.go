@@ -35,6 +35,8 @@ type Spec struct {
 	// ReadOnly 表示调用不改变任何业务或平台状态；读取的元数据更新（如分页读取位置）不算写。
 	// false 表示写入或未知，不能从风险或幂等性推导只读证据。
 	ReadOnly bool
+	// TaintGated 标记低风险写入在不可信或敏感来源下仍须审批。
+	TaintGated bool
 	// Risk 仅显式声明 RISK_LOW 时免审。RISK_HIGH、RISK_UNSPECIFIED 与未知枚举均须 EndUser 审批。
 	Risk v2.Risk
 	// ApprovalParams 是受信能力明确要求核对且可公开的顶层标量字段。
@@ -90,7 +92,7 @@ type Checker interface {
 }
 
 // ApprovalSummarizer 为受写入闸门约束的本地能力提供用户可读的动作摘要。
-// 空摘要表示只读动作；是否需要审批仍由 Worker 判断。
+// 摘要只供展示，审批策略由 Spec 声明。
 type ApprovalSummarizer interface {
 	ApprovalSummary(inv Invocation) string
 }

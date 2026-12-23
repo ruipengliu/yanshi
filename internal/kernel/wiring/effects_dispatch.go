@@ -14,6 +14,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
@@ -105,7 +106,7 @@ func (k *Kernel) dispatchReadyEffect(ctx context.Context, st *session.State, row
 	case effect.CapabilityAdapterID:
 		return true, k.dispatchCatalogCapabilityEffect(ctx, st, row)
 	default:
-		if custom := k.opts.EffectAdapters[row.AdapterID]; custom != nil && k.opts.AdapterCatalog != nil {
+		if custom := k.opts.EffectAdapters[row.AdapterID]; custom != nil && k.Authority.AdapterCatalog != nil {
 			cmd, err := service.ApprovalInputFromEffect(st, row)
 			if err != nil {
 				return true, err
@@ -128,7 +129,7 @@ func (k *Kernel) dispatchCustomAdapter(callCtx context.Context, custom effect.Ad
 		kind = "a2a"
 	}
 	defer func() { recordDispatch(kind, err) }()
-	if k.opts.AdapterCatalog == nil {
+	if k.Authority.AdapterCatalog == nil {
 		return nil, service.ErrExecutionConfiguration
 	}
 	cc, ok := custom.(effect.ControlledAdapterClient)
@@ -320,10 +321,6 @@ func isControlledAuthError(err error) bool {
 		errors.Is(err, adapter.ErrReplayConflict) || errors.Is(err, adapter.ErrDispatchDeadline)
 }
 
-func supportsCatalogRetry(tool capability.Tool) bool {
-	return tool.Local != nil && tool.NodeID == "" && tool.Spec.Idempotent && !capname.IsMCP(tool.Spec.Name)
-}
-
 func (k *Kernel) retryTool(ctx context.Context, e effect.Effect) (*session.State, capability.Tool, error) {
 	st, err := k.Service.Load(ctx, e.SessionID)
 	if err != nil {
@@ -333,7 +330,7 @@ func (k *Kernel) retryTool(ctx context.Context, e effect.Effect) (*session.State
 	if err != nil {
 		return nil, capability.Tool{}, err
 	}
-	if !ok || !supportsCatalogRetry(tool) {
+	if !ok || !authority.SupportsCatalogRetry(tool) {
 		return nil, capability.Tool{}, service.ErrExecutionConfiguration
 	}
 	return st, tool, nil
@@ -548,4 +545,11 @@ func (x disclosureEffects) MarkDispatchStarted(ctx context.Context, key effect.K
 		}
 	}
 	return x.Effects.MarkDispatchStarted(ctx, key, dispatch)
+}
+
+func fallbackStr(v, def string) string {
+	if v != "" {
+		return v
+	}
+	return def
 }

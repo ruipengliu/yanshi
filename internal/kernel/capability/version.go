@@ -24,6 +24,9 @@ func ToolVersion(tool Tool) *v2.CapabilityVersion {
 	if len(spec.OptionalApprovalParams) != 0 {
 		fields = append(fields, "optional_approval_params", spec.OptionalApprovalParams)
 	}
+	if spec.TaintGated {
+		fields = append(fields, "taint_gated", true)
+	}
 	data, _ := json.Marshal(fields)
 	return &v2.CapabilityVersion{
 		CapabilityId:      spec.Name,

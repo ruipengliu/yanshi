@@ -170,14 +170,12 @@ func (w *World) initEffects() error {
 	w.effectSim.adapters = map[string]effect.AdapterClient{}
 	w.effectSim.core = wiring.New(w.stores, wiring.Options{
 		EffectAdapters: w.effectSim.adapters,
-		AdapterCatalog: catalog,
 		Clock:          w.clock,
 		IDs:            func(prefix string) ids.Generator { return ids.Sequential("effect-" + prefix) },
 		Targets:        targets,
 		Blobs:          artifact.NewMemBlobs(),
-		ResolveEffect:  resolve,
 		Security:       wiring.SecurityOptions{KernelKeys: keys},
-	})
+	}.WithAdapterPolicy(catalog, resolve))
 	w.effectSim.svc = w.effectSim.core.Service
 	plan := []effectScenario{effectDelivered}
 	if w.opts.Faults {

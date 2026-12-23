@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 )
 
 // AuthorizeModelStep 校验 Ed25519 步令牌并复查外部披露边界（供 L2 gateway/modelapi 使用）。
@@ -23,7 +24,7 @@ func (k *Kernel) AuthorizeModelStep(ctx context.Context, token string) (*session
 	if err != nil {
 		return nil, auth.StepTokenBinding{}, auth.KernelTokenLifetime{}, nil, err
 	}
-	t, err := k.targets.resolve(binding.BusinessLine, st.Target)
+	t, err := k.targets.Resolve(binding.BusinessLine, st.Target)
 	if err != nil {
 		return nil, auth.StepTokenBinding{}, auth.KernelTokenLifetime{}, nil, policy.ErrDenied
 	}
@@ -41,7 +42,7 @@ func (k *Kernel) AuthorizeModelStep(ctx context.Context, token string) (*session
 
 // ExecutionOptions 根据 Target 注册表构造 v2 决策上下文选项（仅传递硬安全上界与目标元信息）。
 func (k *Kernel) ExecutionOptions(ctx context.Context, st *session.State) (service.DecideOptions, error) {
-	t, err := k.targets.resolve(st.Created.GetBusinessLine(), st.Target)
+	t, err := k.targets.Resolve(st.Created.GetBusinessLine(), st.Target)
 	if err != nil {
 		return service.DecideOptions{}, err
 	}
@@ -53,39 +54,9 @@ func (k *Kernel) ExecutionOptions(ctx context.Context, st *session.State) (servi
 			"end_user":       st.Created.GetEndUser(),
 		},
 	}
-	opts.Capabilities, err = runtime.ExecutionCapabilities(ctx, k.Catalog, st, t, k.Service.CurrentCapabilityScope)
+	opts.Capabilities, err = k.Authority.ExecutionCapabilities(ctx, st, t)
 	if err != nil {
 		return service.DecideOptions{}, err
-	}
-	regs, err := k.listAdapters(ctx, st.Created.GetBusinessLine(), t.ID, t.Version)
-	if err != nil {
-		return service.DecideOptions{}, err
-	}
-	if len(regs) > 0 {
-		// 先按目标的全部登记屏蔽同名工具。授权收窄不能使被屏蔽的工具重新可见。
-		registered := make(map[string]bool)
-		for _, r := range regs {
-			registered[r.Spec.CapabilityId] = true
-		}
-		opts.Capabilities = slices.DeleteFunc(opts.Capabilities, func(c *v2.CapabilitySummary) bool { return registered[c.CapabilityId] })
-		allowed, err := k.dispatchableAdapterRegistrations(ctx, st, regs)
-		if err != nil {
-			return service.DecideOptions{}, err
-		}
-		type version struct{ id, version string }
-		seen := make(map[version]bool)
-		for _, r := range allowed {
-			spec := r.Spec
-			key := version{spec.CapabilityId, spec.CapabilityVersion}
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			opts.Capabilities = append(opts.Capabilities, &v2.CapabilitySummary{
-				CapabilityId: spec.CapabilityId, CapabilityVersion: spec.CapabilityVersion, RequiresPrepare: spec.RequiresPrepare,
-				AllowedDataLabels: slices.Clone(spec.AllowedDataLabels), Description: r.Description, ParamsSchemaJson: slices.Clone(r.ParamsSchemaJSON),
-			})
-		}
 	}
 	if targetFn := k.opts.ExecutionTarget; targetFn != nil {
 		for _, capSpec := range opts.Capabilities {
@@ -127,7 +98,7 @@ func (a kernelExecutionAdapter) ExecutionRoot(ctx context.Context, st *session.S
 	if n, ok := a.kernel.opts.Limits.ManagedCallLimits[st.Created.BusinessLine]; ok {
 		budget.Limit = &n
 	}
-	if t, err := a.kernel.targets.resolve(st.Created.GetBusinessLine(), st.Target); err == nil && t.CallBudgetLimit != nil {
+	if t, err := a.kernel.targets.Resolve(st.Created.GetBusinessLine(), st.Target); err == nil && t.CallBudgetLimit != nil {
 		lim := *t.CallBudgetLimit
 		if budget.Limit == nil || lim < *budget.Limit {
 			budget.Limit = &lim
@@ -171,4 +142,34 @@ func (a kernelExecutionAdapter) SubmitProposal(ctx context.Context, sid string, 
 
 func (a kernelExecutionAdapter) DispatchPendingEffect(ctx context.Context, st *session.State, execID string) (bool, error) {
 	return a.kernel.DispatchPendingEffect(ctx, st, execID)
+}
+
+// WorkerConfig 返回纯 L0 v2 Execution Worker 配置。
+func (k *Kernel) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.IdleGate) runtime.Config {
+	cfg := runtime.Config{
+		ID: id, Store: k.Store, Queue: k.Stores.Queue, Targets: k.opts.Targets,
+		ModelGateway: k.ModelGateway, ExecutionLoops: k.targets, AcceptRelay: k.opts.Security.AcceptRelay,
+		ExecutionService: kernelExecutionAdapter{kernel: k},
+		RecoverCallTools: func(ctx context.Context, st *session.State) (bool, error) {
+			if !st.HasCallToolRequests() {
+				return false, nil
+			}
+			if k.Service.RecoverCallTools == nil {
+				return false, service.ErrExecutionConfiguration
+			}
+			return k.Service.RecoverCallTools(ctx, st, "")
+		},
+		Policy: k.Service.Policy, CurrentCapabilityScope: k.Service.CurrentCapabilityScope,
+		Catalog: k.Catalog, Delegation: k.Delegator,
+		Live: k.opts.Observability.Live, LiveEndpoint: k.opts.Observability.LiveEndpoint,
+		Logger: k.opts.Observability.Logger, Tracer: k.opts.Observability.Tracer,
+		LeaseTTL: k.opts.Limits.LeaseTTL, Heartbeat: k.opts.Limits.LeaseTTL / 3, Idle: idle, Pool: pool,
+		Meter: k.opts.Limits.Meter, Quotas: k.opts.Limits.Quotas,
+		DrainTimeout: k.opts.Limits.DrainTimeout, Faults: k.opts.Observability.Injector,
+		Schedules: k.Service,
+	}
+	if k.Notifier != nil {
+		cfg.Notify = k.Notifier
+	}
+	return cfg
 }

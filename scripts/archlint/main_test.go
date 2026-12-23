@@ -12,7 +12,7 @@ import (
 const fixtureModule = "github.com/example/yanshi"
 
 func TestRepository(t *testing.T) {
-	violations, err := checkImports("../..")
+	violations, err := checkArchitecture("../..")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,6 +27,12 @@ func TestForbiddenImports(t *testing.T) {
 		imports []string
 		reason  string
 	}{
+		{"internal/extensions/rogue/bad.go", []string{wiring, "internal/kernel/runtime", "internal/kernel/node", "internal/kernel/sandbox", "internal/kernel/workqueue"}, "扩展适配器不得依赖内核装配或执行设施"},
+		{"internal/gateway/httpapi/bad.go", []string{wiring, "internal/kernel/runtime", "internal/kernel/sandbox", "internal/kernel/effect/pgeffect"}, "网关不得依赖内核装配、执行或效果存储实现"},
+		{"internal/gateway/bad.go", []string{"internal/kernel/runtime"}, "网关不得依赖内核装配、执行或效果存储实现"},
+		{"internal/kernel/policy/bad.go", []string{authority, wiring, "internal/kernel/service", "internal/kernel/session", "internal/kernel/runtime", "internal/kernel/delegation"}, "L0 披露裁决（policy）不得依赖上层内核包"},
+		{"internal/kernel/authority/bad.go", []string{wiring}, "效果策略（authority）不得依赖装配层"},
+		{"internal/kernel/authority/reverse.go", []string{"internal/gateway", "internal/extensions/mcp", "internal/testkit/sim"}, "L1 (kernel) 不得反向导入上层或示例"},
 		{"internal/platform/clock/clock.go", []string{"internal/kernel/session"}, "违反五层单向依赖：platform (L0) 不得导入 kernel (L1)"},
 		{"internal/platform/clock/clock_test.go", []string{"internal/gateway/httpapi"}, "L0 (platform) 不得反向导入上层或示例"},
 		{"internal/kernel/service/svc.go", []string{"internal/gateway/httpapi"}, "L1 (kernel) 不得反向导入上层或示例"},
@@ -76,7 +82,7 @@ func TestUnknownInternalDirRejected(t *testing.T) {
 	root := t.TempDir()
 	writeFixture(t, root, "go.mod", "module "+fixtureModule+"\n")
 	writeFixture(t, root, "internal/legacy/empty.go", "package legacy\n")
-	got, err := checkImports(root)
+	got, err := checkArchitecture(root)
 	if err != nil || len(got) != 1 || !strings.Contains(got[0], "internal/legacy") {
 		t.Fatalf("预期拒绝未知 internal 顶层目录，实际: %v, %v", got, err)
 	}
@@ -84,7 +90,7 @@ func TestUnknownInternalDirRejected(t *testing.T) {
 
 func checkFixture(t *testing.T, root string, want []string) {
 	t.Helper()
-	got, err := checkImports(root)
+	got, err := checkArchitecture(root)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,5 +118,67 @@ func writeFixture(t *testing.T, root, name, content string) {
 	}
 	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func fixture(t *testing.T, file, body string) []string {
+	t.Helper()
+	root := t.TempDir()
+	writeFixture(t, root, "go.mod", "module "+fixtureModule+"\n")
+	writeFixture(t, root, file, "package example\n"+body+"\n")
+	got, err := checkArchitecture(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		dir, statement, field string
+	}{
+		{"internal/gateway/httpapi", "svc.ResolveEffect = resolve", "ResolveEffect"},
+		{"internal/extensions/rogue", "_ = service.Service{ResolveEffect: resolve}", "ResolveEffect"},
+		{"cmd/yanshi", "_, svc.ResolveEffect = setup()", "ResolveEffect"},
+		{"cmd/yanshi", "_ = Service{ResolveEffect: resolve}", "ResolveEffect"},
+		{"internal/testkit/sim", "svc.ResolveEffect = nil", "ResolveEffect"},
+		{"internal/gateway", "svc.RecoverCallTools = recoverTools", "RecoverCallTools"},
+		{authority, "svc.RecoverCallTools = nil", "RecoverCallTools"},
+		{authority, "tool.ApprovalSummary(inv)", "ApprovalSummary"},
+		{wiring, "_ = (s.ApprovalSummary)(inv)", "ApprovalSummary"},
+		{"internal/extensions/rogue", "o.EffectAdapters = clients", "EffectAdapters"},
+		{"internal/gateway/httpapi", "_ = Options{EffectAdapters: clients}", "EffectAdapters"},
+		{"internal/gateway", "o.EffectAdapterFactories[id] = factory", "EffectAdapterFactories"},
+		{"internal/extensions/mcp", "_ = Options{EffectAdapterFactories: factories}", "EffectAdapterFactories"},
+	} {
+		t.Run(tc.dir+"/"+tc.field, func(t *testing.T) {
+			file := tc.dir + "/bad.go"
+			got := fixture(t, file, "func bad(){ "+tc.statement+" }")
+			if len(got) != 1 || !strings.Contains(got[0], file+":2: "+tc.field+" ") {
+				t.Fatalf("未准确定位越权操作 %s: %v", tc.statement, got)
+			}
+		})
+	}
+}
+
+func TestAllowedUses(t *testing.T) {
+	for file, body := range map[string]string{
+		"internal/gateway/assembly.go": `import "github.com/example/yanshi/internal/kernel/wiring"
+var core *wiring.Kernel`,
+		"internal/extensions/cli/run.go":     `import _ "github.com/example/yanshi/internal/kernel/runtime"`,
+		"internal/extensions/console/run.go": `import _ "github.com/example/yanshi/internal/kernel/node"`,
+		"internal/kernel/service/service.go": `type Service struct { ResolveEffect func() }
+func use(s Service){ s.ResolveEffect() }`,
+		"internal/gateway/httpapi/helper_test.go": `func setup(){svc.ResolveEffect = nil}`,
+		"internal/kernel/wiring/install.go":       `func install(){svc.ResolveEffect = resolve; svc.RecoverCallTools = recoverTools}`,
+		"internal/kernel/authority/resolve.go":    `var svc = Service{ResolveEffect: resolve}`,
+		"internal/testkit/sim/effects.go":         `var o = Options{EffectAdapters: clients}`,
+		"cmd/yanshi/run.go":                       `func install(){o.EffectAdapterFactories[id] = factory}`,
+	} {
+		t.Run(file, func(t *testing.T) {
+			if got := fixture(t, file, body); len(got) != 0 {
+				t.Fatalf("误报 %v", got)
+			}
+		})
 	}
 }

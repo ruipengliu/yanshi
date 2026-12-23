@@ -294,8 +294,11 @@ func TestStandaloneAdapterRejectsAmbiguousJWKSURL(t *testing.T) {
 	// 即使复核服务不可达，也必须在发起网络请求前报告配置错误。
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	for _, raw := range []string{"https://gateway.test/keys#", `https://gateway.test/keys\extra`} {
+	for _, raw := range []string{"http://gateway.test/keys", "https:///keys", "https://user@gateway.test", "https://gateway.test:abc", "https://gateway.test/keys#", `https://gateway.test/keys\extra`} {
 		cfg := serveConfig{adapterJWKSURL: raw, executionCheckURL: "https://gateway.test"}
+		if err := cfg.validateMCPControlled(&mcpcap.Connector{}); err == nil || !strings.Contains(err.Error(), "-adapter-jwks-url") {
+			t.Errorf("JWKS URL %q: expected preflight error, got %v", raw, err)
+		}
 		err := cfg.configureMCPControlled(ctx, &mcpcap.Connector{}, kernel)
 		if err == nil || !strings.Contains(err.Error(), "-adapter-jwks-url") {
 			t.Errorf("JWKS URL %q: expected configuration error, got %v", raw, err)

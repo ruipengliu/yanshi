@@ -256,7 +256,7 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 			reason := "denied"
 			if c.CheckExecution == nil || c.ExecutionVerifier == nil && c.Verifier == nil {
 				reason = "config"
-			} else if !start.Before(ci.Dispatch.Request.Deadline.AsTime()) {
+			} else if !c.Clock.Now().Before(ci.Dispatch.Request.Deadline.AsTime()) {
 				reason = "expired"
 			}
 			metrics.RecordControlledRejection("sandbox", reason)
