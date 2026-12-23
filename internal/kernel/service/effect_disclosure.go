@@ -303,7 +303,7 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 	intent := &v2.EffectIntent{IntentId: row.EffectID, Kind: binding.Kind, CapabilityId: row.CapabilityID, CapabilityVersion: row.CapabilityVersion,
 		Recipient: row.Recipient, Resource: row.Resource, CompensationOf: row.CompensationOf, TargetEffectId: targetEffectID,
 		DataLabels: binding.Taint.Labels, ArtifactRefs: binding.ArtifactRefs, ParamsJson: command.ParamsJSON, SafetyProjection: command.Projection}
-	if binding.Kind == v2.EffectKind_EFFECT_KIND_CAPABILITY && row.AdapterID == effect.CapabilityAdapterID && len(intent.ParamsJson) == 0 && proof == nil {
+	if binding.Kind == v2.EffectKind_EFFECT_KIND_CAPABILITY && len(intent.ParamsJson) == 0 && len(row.ParamsJSON) > 0 && proof == nil {
 		// 对账器重投没有现场命令，检查器必须复核账本中的实际参数。
 		intent.ParamsJson = []byte(row.ParamsJSON)
 	}
@@ -312,7 +312,11 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 		return 0, err
 	}
 	if rules.AdapterID != row.AdapterID || rules.Capability.GetCapabilityId() != row.CapabilityID ||
-		rules.Capability.GetCapabilityVersion() != row.CapabilityVersion || effectIntentExit(intent, rules) != binding.Exit {
+		rules.Capability.GetCapabilityVersion() != row.CapabilityVersion || effectIntentExit(intent, rules) != binding.Exit ||
+		binding.ReceiverID != "" && rules.ReceiverID != binding.ReceiverID ||
+		binding.PolicyVersion != "" && rules.PolicyVersion != binding.PolicyVersion ||
+		binding.Operation != "" && rules.Operation != binding.Operation ||
+		binding.CanonicalizerVersion != "" && rules.Capability.GetCanonicalizerVersion() != binding.CanonicalizerVersion {
 		return 0, policy.ErrDenied
 	}
 	if binding.Exit == policy.ExitThirdPartyA2A {

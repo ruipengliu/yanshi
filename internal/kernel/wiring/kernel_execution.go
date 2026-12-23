@@ -57,6 +57,36 @@ func (k *Kernel) ExecutionOptions(ctx context.Context, st *session.State) (servi
 	if err != nil {
 		return service.DecideOptions{}, err
 	}
+	regs, err := k.listAdapters(ctx, st.Created.GetBusinessLine(), t.ID, t.Version)
+	if err != nil {
+		return service.DecideOptions{}, err
+	}
+	if len(regs) > 0 {
+		// 先按目标的全部登记屏蔽同名工具。授权收窄不能使被屏蔽的工具重新可见。
+		registered := make(map[string]bool)
+		for _, r := range regs {
+			registered[r.Spec.CapabilityId] = true
+		}
+		opts.Capabilities = slices.DeleteFunc(opts.Capabilities, func(c *v2.CapabilitySummary) bool { return registered[c.CapabilityId] })
+		allowed, err := k.dispatchableAdapterRegistrations(ctx, st, regs)
+		if err != nil {
+			return service.DecideOptions{}, err
+		}
+		type version struct{ id, version string }
+		seen := make(map[version]bool)
+		for _, r := range allowed {
+			spec := r.Spec
+			key := version{spec.CapabilityId, spec.CapabilityVersion}
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			opts.Capabilities = append(opts.Capabilities, &v2.CapabilitySummary{
+				CapabilityId: spec.CapabilityId, CapabilityVersion: spec.CapabilityVersion, RequiresPrepare: spec.RequiresPrepare,
+				AllowedDataLabels: slices.Clone(spec.AllowedDataLabels), Description: r.Description, ParamsSchemaJson: slices.Clone(r.ParamsSchemaJSON),
+			})
+		}
+	}
 	if targetFn := k.opts.ExecutionTarget; targetFn != nil {
 		for _, capSpec := range opts.Capabilities {
 			id := capSpec.GetCapabilityId()

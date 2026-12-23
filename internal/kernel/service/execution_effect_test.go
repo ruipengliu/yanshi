@@ -21,6 +21,11 @@ func TestRetryRejectsInvalidPersistedDisclosure(t *testing.T) {
 		want       error
 	}{
 		{"legacy", "{} \n", nil},
+		{"matching", `{"ReceiverID":"peer","PolicyVersion":"v1","Operation":"send","CanonicalizerVersion":"jcs"}`, nil},
+		{"receiver_changed", `{"ReceiverID":"old"}`, policy.ErrDenied},
+		{"policy_changed", `{"PolicyVersion":"old"}`, policy.ErrDenied},
+		{"operation_changed", `{"Operation":"old"}`, policy.ErrDenied},
+		{"canonicalizer_changed", `{"CanonicalizerVersion":"old"}`, policy.ErrDenied},
 		{"null", `null`, policy.ErrDenied},
 		{"unknown", `{"Future":true}`, policy.ErrDenied},
 		{"nested_unknown", `{"Taint":{"Future":true}}`, policy.ErrDenied},
@@ -32,7 +37,8 @@ func TestRetryRejectsInvalidPersistedDisclosure(t *testing.T) {
 			s, sid, _ := executionService(t)
 			s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
 				return service.EffectPolicy{AdapterID: "adapter", AllowWithoutApproval: true,
-					Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1"}}, nil
+					ReceiverID: "peer", PolicyVersion: "v1", Operation: "send",
+					Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs"}}, nil
 			}
 			key, err := effect.NewKey(s.Store.IDs, sid)
 			requireInteractionError(t, err, nil)

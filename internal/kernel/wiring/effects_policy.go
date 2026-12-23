@@ -26,8 +26,24 @@ func (k *Kernel) ResolveEffect(ctx context.Context, st *session.State, intent *v
 	if st == nil || st.Created == nil || intent == nil {
 		return service.EffectPolicy{}, service.ErrInvalid
 	}
-	bl := st.Created.GetBusinessLine()
 	now := k.now()
+	if intent.Kind == v2.EffectKind_EFFECT_KIND_CAPABILITY {
+		if intent.CapabilityId == "" || intent.CapabilityVersion == "" || intent.Recipient == "" || intent.Resource == "" {
+			return service.EffectPolicy{}, service.ErrInvalid
+		}
+		if pol, handled, err := k.resolveTrustedAdapterEffect(ctx, st, intent, now); handled {
+			return pol, err
+		}
+	}
+	rules, err := k.resolveBuiltinEffect(ctx, st, intent, now)
+	if err != nil {
+		return service.EffectPolicy{}, err
+	}
+	return k.applyAcceptRelay(st, intent, rules), nil
+}
+
+func (k *Kernel) resolveBuiltinEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent, now time.Time) (service.EffectPolicy, error) {
+	bl := st.Created.GetBusinessLine()
 	switch intent.GetKind() {
 	case v2.EffectKind_EFFECT_KIND_OUTPUT:
 		if intent.GetRecipient() == "" || intent.GetResource() == "" ||
@@ -153,47 +169,18 @@ func (k *Kernel) ResolveEffect(ctx context.Context, st *session.State, intent *v
 		}, nil
 
 	case v2.EffectKind_EFFECT_KIND_CAPABILITY:
-		return k.resolveCapabilityEffect(ctx, st, intent, now)
+		return k.resolveCatalogToolEffect(ctx, st, intent, now)
 
 	default:
 		return service.EffectPolicy{}, fmt.Errorf("%w: unsupported effect kind %s", service.ErrInvalid, intent.GetKind())
 	}
 }
 
-func (k *Kernel) resolveCapabilityEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent, now time.Time) (service.EffectPolicy, error) {
+func (k *Kernel) resolveCatalogToolEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent, now time.Time) (service.EffectPolicy, error) {
 	capID := intent.GetCapabilityId()
 	capVer := intent.GetCapabilityVersion()
 	recipient := intent.GetRecipient()
-	if capID == "" || capVer == "" || recipient == "" || intent.GetResource() == "" {
-		return service.EffectPolicy{}, service.ErrInvalid
-	}
 	bl := st.Created.GetBusinessLine()
-	if _, custom := k.opts.EffectAdapters[recipient]; custom || recipient == effect.ThirdPartyA2AAdapterID {
-		exit := policy.ExitCapabilityAdapter
-		allowWithoutApproval := true
-		var allowedLabels []string
-		if recipient == effect.ThirdPartyA2AAdapterID {
-			exit = policy.ExitThirdPartyA2A
-			allowWithoutApproval = false
-		} else {
-			allowedLabels = []string{policy.UntrustedExternal}
-		}
-		return service.EffectPolicy{
-			ExitKind:                exit,
-			LocalDestination:        exit != policy.ExitThirdPartyA2A,
-			DestinationBusinessLine: bl,
-			AdapterID:               recipient,
-			AllowWithoutApproval:    allowWithoutApproval,
-			ReconcileUntil:          now.Add(time.Hour),
-			Capability: &v2.AdapterCapabilitySpec{
-				CapabilityId:         capID,
-				CapabilityVersion:    capVer,
-				CanonicalizerVersion: "jcs",
-				AllowedDataLabels:    allowedLabels,
-			},
-		}, nil
-	}
-
 	tool, ok, err := k.findCatalogTool(ctx, st, capID, capVer, recipient)
 	if err != nil {
 		return service.EffectPolicy{}, err
@@ -225,18 +212,11 @@ func (k *Kernel) resolveCapabilityEffect(ctx context.Context, st *session.State,
 	}
 	dynamic := tool.NodeID != "" || capname.IsMCP(tool.Spec.Name)
 	raw := intent.ParamsJson
-	// 对账器复核时只传已派发的效果 ID，动态能力仍按账本原参数核对审批字段。
-	if tool.NodeID != "" && len(raw) == 0 && st.DispatchedEffects[intent.IntentId] {
-		key := effect.Key{SessionID: st.SessionID, EffectID: intent.IntentId}
-		row, err := k.Stores.Effects.Get(ctx, key)
+	if tool.NodeID != "" {
+		raw, err = k.effectParams(ctx, st, intent, adapterID)
 		if err != nil {
 			return service.EffectPolicy{}, err
 		}
-		if row.Key != key || row.AdapterID != adapterID || row.Recipient != recipient || row.CapabilityID != capID ||
-			row.CapabilityVersion != capVer || row.Resource != intent.Resource || row.DispatchStage != effect.DispatchStarted {
-			return service.EffectPolicy{}, service.ErrInvalid
-		}
-		raw = []byte(row.ParamsJSON)
 	}
 	fields, err := catalogApprovalFields(tool.Spec, raw, dynamic)
 	if err != nil {
@@ -290,15 +270,19 @@ func catalogApprovalFields(spec capability.Spec, raw []byte, dynamic bool) ([]st
 	if json.Unmarshal(raw, &args) != nil || args == nil {
 		return nil, service.ErrInvalid
 	}
-	fields := slices.Clone(spec.ApprovalParams)
-	for _, name := range slices.Concat(spec.ApprovalParams, spec.OptionalApprovalParams) {
+	return declaredApprovalFields(spec.ApprovalParams, spec.OptionalApprovalParams, args)
+}
+
+func declaredApprovalFields(required, optional []string, args map[string]json.RawMessage) ([]string, error) {
+	fields := slices.Clone(required)
+	for _, name := range slices.Concat(required, optional) {
 		for key := range args {
 			if key != name && strings.EqualFold(key, name) {
 				return nil, service.ErrInvalid
 			}
 		}
 	}
-	for _, name := range spec.OptionalApprovalParams {
+	for _, name := range optional {
 		if _, ok := args[name]; ok {
 			fields = append(fields, name)
 		}

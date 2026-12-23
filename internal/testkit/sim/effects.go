@@ -12,10 +12,12 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -84,6 +86,33 @@ type simEffect struct {
 	awaitingLate                   bool
 }
 
+// 每个场景独占一个能力目录，节点回执场景只走内置设备目录。
+type simAdapterCatalog struct {
+	sim      *effectSimulation
+	catalogs map[effectScenario]*wiring.StaticAdapterCatalog
+}
+
+func (c simAdapterCatalog) current() *wiring.StaticAdapterCatalog {
+	if c.sim.active == nil {
+		return nil
+	}
+	return c.catalogs[c.sim.active.scenario]
+}
+
+func (c simAdapterCatalog) List(ctx context.Context, bl, id, version string) ([]wiring.AdapterRegistration, error) {
+	if catalog := c.current(); catalog != nil {
+		return catalog.List(ctx, bl, id, version)
+	}
+	return nil, nil
+}
+
+func (c simAdapterCatalog) Resolve(ctx context.Context, q wiring.AdapterLookup) (wiring.AdapterRegistration, error) {
+	if catalog := c.current(); catalog != nil {
+		return catalog.Resolve(ctx, q)
+	}
+	return wiring.AdapterRegistration{}, wiring.ErrAdapterNotFound
+}
+
 func (w *World) initEffects() error {
 	keys, err := auth.NewKernelKeyring(w.clock, effect.MaxApprovalTTL)
 	if err != nil {
@@ -91,6 +120,35 @@ func (w *World) initEffects() error {
 	}
 	for _, purpose := range []auth.Purpose{auth.PurposeStepToken, auth.PurposeApprovalProof} {
 		if err := keys.GenerateKey(purpose, simEffectBusinessLine, string(purpose)); err != nil {
+			return err
+		}
+	}
+	tgt, err := w.targets.Resolve(simEffectBusinessLine, simTargetID, "")
+	if err != nil {
+		return err
+	}
+	tgt.Capabilities = []string{"device:transfer"}
+	targets, err := target.NewRegistry(tgt)
+	if err != nil {
+		return err
+	}
+	catalog := simAdapterCatalog{sim: &w.effectSim, catalogs: make(map[effectScenario]*wiring.StaticAdapterCatalog)}
+	for scenario := effectDelivered; scenario < effectNodeReceipt; scenario++ {
+		local := true
+		reg := wiring.AdapterRegistration{
+			AdapterID: scenario.adapterID(), ReceiverID: "alice", BusinessLine: simEffectBusinessLine, TargetID: simTargetID,
+			Recipient: "alice", Resource: "https://sim.example/transfers", Spec: scenario.capability(),
+			Risk: v2.Risk_RISK_HIGH, ApprovalMode: wiring.ApprovalModeAlways, ApprovalParams: []string{"recipient", "amount"},
+			PolicyVersion: "v1", ExitKind: policy.ExitCapabilityAdapter, LocalDestination: &local,
+		}
+		regs := []wiring.AdapterRegistration{reg}
+		if scenario == effectKeyedRetry {
+			// 受控信封恢复测试的独立资源。
+			reg.Resource = "account"
+			regs = append(regs, reg)
+		}
+		catalog.catalogs[scenario], err = wiring.NewStaticAdapterCatalog(regs...)
+		if err != nil {
 			return err
 		}
 	}
@@ -104,19 +162,18 @@ func (w *World) initEffects() error {
 			window = 3 * time.Second
 		}
 		return service.EffectPolicy{
-			AdapterID:      scenario.adapterID(),
-			Capability:     scenario.capability(),
-			ReconcileUntil: w.clock.Now().Add(window),
-			RequiredParams: []string{"recipient", "amount"},
-			BudgetCharges:  map[string]int64{"calls": 3},
+			LocalDestination: true,
+			ReconcileUntil:   w.clock.Now().Add(window),
+			BudgetCharges:    map[string]int64{"calls": 3},
 		}, nil
 	}
 	w.effectSim.adapters = map[string]effect.AdapterClient{}
 	w.effectSim.core = wiring.New(w.stores, wiring.Options{
 		EffectAdapters: w.effectSim.adapters,
+		AdapterCatalog: catalog,
 		Clock:          w.clock,
 		IDs:            func(prefix string) ids.Generator { return ids.Sequential("effect-" + prefix) },
-		Targets:        w.targets,
+		Targets:        targets,
 		Blobs:          artifact.NewMemBlobs(),
 		ResolveEffect:  resolve,
 		Security:       wiring.SecurityOptions{KernelKeys: keys},
@@ -180,6 +237,23 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 		IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY,
 		CapabilityId: "transfer", CapabilityVersion: "v1", Recipient: "alice", Resource: "https://sim.example/transfers",
 		ParamsJson: params, SafetyProjection: &v2.SafetyProjection{Recipient: "alice", PayloadSha256: digest},
+	}
+	if e.scenario == effectNodeReceipt {
+		_, _, err := w.stores.Dir.Register(ctx, node.Info{
+			Scope: node.Scope{BusinessLine: simEffectBusinessLine, EndUser: user}, NodeID: intent.Recipient, Label: "sim",
+			Capabilities: []*v2.CapabilitySpec{{Name: intent.CapabilityId, Risk: v2.Risk_RISK_HIGH}},
+		})
+		if err != nil {
+			return err
+		}
+		versions, err := svc.CapabilityScope(ctx, st)
+		if err != nil {
+			return err
+		}
+		if len(versions) != 1 {
+			return fmt.Errorf("sim: expected one device capability, got %d", len(versions))
+		}
+		intent.CapabilityVersion = versions[0].CapabilityVersion
 	}
 	e.proposal = &v2.Proposal{
 		ProposalId: "transfer", ExecId: req.ExecId, ExecEpoch: req.ExecEpoch,
@@ -355,6 +429,3 @@ func (w *World) dispatchSimEffect(ctx context.Context, e *simEffect, key effect.
 	e.reconcileAt = row.NextReconcileAt.Add(time.Duration(w.effectRNG.IntN(3)) * time.Second)
 	return nil
 }
-
-// Keep unused import check clean across split files.
-var _ = lifecycle.ReasonErasure

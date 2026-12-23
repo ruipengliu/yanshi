@@ -835,16 +835,12 @@ func TestExecutionV2SessionClosedAndDeletionStopWakeup(t *testing.T) {
 	loops := hc
 	stores := wiring.Memory(clk)
 	receiver := &y5AdapterStub{}
-	core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), HTTPClient: loops, EffectAdapters: map[string]effect.AdapterClient{"custom-cap": receiver}, ResolveEffect: func(_ context.Context, _ *session.State, _ *v2.EffectIntent) (service.EffectPolicy, error) {
-		return service.EffectPolicy{
-			ExitKind: policy.ExitCapabilityAdapter, LocalDestination: true, DestinationBusinessLine: "biz",
-			AdapterID: "custom-cap", AllowWithoutApproval: true, AllowUntrusted: true,
-			ReconcileUntil: clk.Now().Add(time.Hour),
-			Capability: &v2.AdapterCapabilitySpec{
-				CapabilityId: "notify", CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
-			},
-		}, nil
-	}})
+	notify := testAdapter("custom-cap", "notify", "user", "notify://user/1")
+	notify.ApprovalMode = wiring.ApprovalModeExempt
+	notify.Spec.AllowedDataLabels = nil
+	core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), HTTPClient: loops,
+		AdapterCatalog: testAdapterCatalog(t, notify), EffectAdapters: map[string]effect.AdapterClient{"custom-cap": receiver},
+	})
 
 	sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "companion"})
 	executionMust(t, err)
@@ -1482,4 +1478,23 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 			t.Fatal("expected OutputBlocked after deleted source session A")
 		}
 	})
+}
+
+func testAdapter(id, capability, recipient, resource string) wiring.AdapterRegistration {
+	return wiring.AdapterRegistration{
+		AdapterID: id, ReceiverID: id, BusinessLine: "biz", TargetID: "companion", Recipient: recipient, Resource: resource,
+		Risk: v2.Risk_RISK_LOW, ApprovalMode: wiring.ApprovalModeTaintGated, PolicyVersion: "v1",
+		Spec: &v2.AdapterCapabilitySpec{
+			CapabilityId: capability, CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
+			IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE, ReconcileMode: v2.ReconcileMode_RECONCILE_MODE_NONE,
+			CancelMode: v2.CancelMode_CANCEL_MODE_NONE, AllowedDataLabels: []string{policy.UntrustedExternal},
+		},
+	}
+}
+
+func testAdapterCatalog(t *testing.T, regs ...wiring.AdapterRegistration) *wiring.StaticAdapterCatalog {
+	t.Helper()
+	c, err := wiring.NewStaticAdapterCatalog(regs...)
+	executionMust(t, err)
+	return c
 }

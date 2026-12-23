@@ -371,7 +371,9 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 			if strings.HasSuffix(mode, "insufficient") {
 				limit = 1
 			}
-			core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), HTTPClient: loops, EffectAdapters: map[string]effect.AdapterClient{"adapter-a": stubA, "adapter-b": stubB}, Limits: wiring.LimitOptions{ManagedCallLimits: map[string]int64{"biz": limit}}})
+			core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), HTTPClient: loops,
+				AdapterCatalog: testAdapterCatalog(t, testAdapter("adapter-a", "branch_a", "adapter-a", "res-a"), testAdapter("adapter-b", "branch_b", "adapter-b", "res-b")),
+				EffectAdapters: map[string]effect.AdapterClient{"adapter-a": stubA, "adapter-b": stubB}, Limits: wiring.LimitOptions{ManagedCallLimits: map[string]int64{"biz": limit}}})
 
 			sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "companion"})
 			executionMust(t, err)
@@ -518,7 +520,9 @@ func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
 		})}
 		loops := hc
 		stores := wiring.Memory(clk)
-		core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), HTTPClient: loops, EffectAdapters: map[string]effect.AdapterClient{"no-proof": noProofStub}})
+		core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), HTTPClient: loops,
+			AdapterCatalog: testAdapterCatalog(t, testAdapter("no-proof", "wire", "no-proof", "acct-1")),
+			EffectAdapters: map[string]effect.AdapterClient{"no-proof": noProofStub}})
 
 		sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "companion"})
 		executionMust(t, err)
@@ -596,29 +600,17 @@ func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
 		}
 
 		stores := wiring.Memory(clk)
-		core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), EffectAdapters: map[string]effect.AdapterClient{"poller": pollerStub, "retrier": retryStub}, ResolveEffect: func(_ context.Context, st *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
-			switch intent.GetRecipient() {
-			case "poller":
-				return service.EffectPolicy{
-					ExitKind: policy.ExitCapabilityAdapter, LocalDestination: true, DestinationBusinessLine: st.Created.GetBusinessLine(),
-					AdapterID: "poller", AllowWithoutApproval: true, ReconcileUntil: clk.Now().Add(time.Hour),
-					Capability: &v2.AdapterCapabilitySpec{
-						CapabilityId: intent.GetCapabilityId(), CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
-						ReconcileMode: v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
-					},
-				}, nil
-			default:
-				return service.EffectPolicy{
-					ExitKind: policy.ExitCapabilityAdapter, LocalDestination: true, DestinationBusinessLine: st.Created.GetBusinessLine(),
-					AdapterID: "retrier", AllowWithoutApproval: true, ReconcileUntil: clk.Now().Add(time.Hour),
-					Capability: &v2.AdapterCapabilitySpec{
-						CapabilityId: intent.GetCapabilityId(), CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
-						IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 120,
-						ReconcileMode: v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, CancelMode: v2.CancelMode_CANCEL_MODE_REQUEST,
-					},
-				}, nil
-			}
-		}})
+		poller := testAdapter("poller", "charge", "poller", "order-1")
+		poller.Spec.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+		retrier := testAdapter("retrier", "notify", "retrier", "msg-1")
+		retrier.Spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+		retrier.Spec.IdempotencyWindowSeconds = 120
+		retrier.Spec.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+		retrier.Spec.CancelMode = v2.CancelMode_CANCEL_MODE_REQUEST
+		core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(),
+			AdapterCatalog: testAdapterCatalog(t, poller, retrier),
+			EffectAdapters: map[string]effect.AdapterClient{"poller": pollerStub, "retrier": retryStub},
+		})
 
 		sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "companion"})
 		executionMust(t, err)

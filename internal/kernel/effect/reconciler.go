@@ -25,6 +25,11 @@ type AdapterClient interface {
 	Cancel(context.Context, Effect) (*Evidence, error)
 }
 
+// ControlledAdapterClient 由支持 ADR-0082 受控派发信封的自定义适配器实现。
+type ControlledAdapterClient interface {
+	DispatchControlled(context.Context, Effect, *v2.ControlledDispatch) (*Evidence, error)
+}
+
 // SessionStatus 由既有的关闭检查返回，并携带该投影中的执行身份。
 type SessionStatus struct {
 	Open              bool

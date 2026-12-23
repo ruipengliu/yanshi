@@ -10,8 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -107,6 +105,7 @@ type Options struct {
 	Blobs           artifact.BlobStore
 	MCP             capability.MCPSource
 	Local           []capability.Capability
+	AdapterCatalog  TrustedAdapterCatalog
 	EffectAdapters  map[string]effect.AdapterClient
 	ApprovalFields  map[string]func(*v2.EffectIntent) ([]string, error)
 	ResolveEffect   service.EffectPolicyResolver
@@ -272,8 +271,8 @@ func (k *Kernel) initService() {
 		InputAcceptances: stores.InputAcceptances, Interactions: stores.Interactions,
 		ExecutionTransaction: stores.executionTx(k.Store), KernelKeys: opts.Security.KernelKeys,
 		ProposalReceipts: stores.ProposalReceipts, Effects: stores.Effects,
-		EffectApproval: approval, ResolveEffect: opts.ResolveEffect,
-		Summaries: stores.Summaries, Revocations: stores.Revocations, RevocationChecker: opts.Security.Revocations,
+		EffectApproval: approval,
+		Summaries:      stores.Summaries, Revocations: stores.Revocations, RevocationChecker: opts.Security.Revocations,
 		Budgets: stores.Budgets, Quotas: opts.Limits.Quotas, Tiers: tiers,
 		Consents: consents, ConsentEnabled: opts.Security.ConsentEnabled,
 		Moderator: moderator, Artifacts: k.Artifacts, Tracer: opts.Observability.Tracer,
@@ -282,10 +281,8 @@ func (k *Kernel) initService() {
 	if k.Service.RecoverCallTools == nil {
 		k.Service.RecoverCallTools = k.Service.DefaultRecoverCallTools
 	}
-	if opts.Targets != nil {
-		k.Service.CapabilityScope = func(ctx context.Context, st *session.State) ([]*v2.CapabilityVersion, error) {
-			return runtime.AvailableCapabilityScope(ctx, k.Catalog, opts.Targets, st)
-		}
+	if opts.Targets != nil || opts.AdapterCatalog != nil {
+		k.Service.CapabilityScope = k.capabilityScope
 	}
 }
 
@@ -389,24 +386,7 @@ func (k *Kernel) initEffects() {
 	if len(opts.ApprovalFields) > 0 {
 		k.Service.ApprovalFields = maps.Clone(opts.ApprovalFields)
 	}
-	if k.Service.ResolveEffect == nil {
-		k.Service.ResolveEffect = k.ResolveEffect
-	}
-	if opts.Security.AcceptRelay != nil {
-		resolve := k.Service.ResolveEffect
-		k.Service.ResolveEffect = func(ctx context.Context, st *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
-			rules, err := resolve(ctx, st, intent)
-			if err != nil {
-				return rules, err
-			}
-			if rules.AllowUntrusted && opts.Security.AcceptRelay(st.Created.BusinessLine, intent.Recipient) && rules.Capability != nil &&
-				!slices.Contains(rules.Capability.AllowedDataLabels, policy.UntrustedExternal) {
-				rules.Capability = proto.CloneOf(rules.Capability)
-				rules.Capability.AllowedDataLabels = append(rules.Capability.AllowedDataLabels, policy.UntrustedExternal)
-			}
-			return rules, nil
-		}
-	}
+	k.configureEffectPolicyResolver()
 	if stores.Effects == nil {
 		return
 	}
