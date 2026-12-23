@@ -8,15 +8,23 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
 
 // MemSnapshots 是 Snapshots 的进程内实现。存放序列化后的副本，与持久化实现一样不与调用方共享对象。
 type MemSnapshots struct {
-	mu sync.Mutex
-	m  map[string][]byte
+	mu        sync.Mutex
+	m         map[string][]byte
+	deletions lifecycle.Deletions
 }
 
-func NewMemSnapshots() *MemSnapshots { return &MemSnapshots{m: map[string][]byte{}} }
+func NewMemSnapshots() *MemSnapshots { return NewMemSnapshotsWithDeletions(nil) }
+
+// NewMemSnapshotsWithDeletions 在快照锁内查墓碑。装配的 MemDeletions.Get 只取自身锁，
+// 替换实现时不得在持有删除记录锁时回调快照存储。
+func NewMemSnapshotsWithDeletions(d lifecycle.Deletions) *MemSnapshots {
+	return &MemSnapshots{m: map[string][]byte{}, deletions: d}
+}
 
 var _ Snapshots = (*MemSnapshots)(nil)
 
@@ -34,20 +42,26 @@ func (s *MemSnapshots) Get(_ context.Context, id string) (*v2.SessionSnapshot, e
 	return snap, nil
 }
 
-func (s *MemSnapshots) Put(_ context.Context, snap *v2.SessionSnapshot) error {
+func (s *MemSnapshots) Put(ctx context.Context, snap *v2.SessionSnapshot) error {
 	b, err := proto.Marshal(snap)
 	if err != nil {
 		return err
 	}
+	id := snap.GetSessionId()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old, ok := s.m[snap.GetSessionId()]; ok {
+	if s.deletions != nil {
+		if gone, err := lifecycle.Deleted(ctx, s.deletions, id); err != nil || gone {
+			return err
+		}
+	}
+	if old, ok := s.m[id]; ok {
 		prev := &v2.SessionSnapshot{}
 		if proto.Unmarshal(old, prev) == nil && prev.GetSeq() >= snap.GetSeq() {
 			return nil
 		}
 	}
-	s.m[snap.GetSessionId()] = b
+	s.m[id] = b
 	return nil
 }
 

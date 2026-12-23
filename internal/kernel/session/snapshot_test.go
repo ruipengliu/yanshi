@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -10,12 +11,34 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshottest"
 )
 
 func TestMemSnapshots(t *testing.T) {
 	snapshottest.Run(t, func(*testing.T) session.Snapshots { return session.NewMemSnapshots() })
+}
+
+type failingSnapshotDeletions struct {
+	lifecycle.Deletions
+	err error
+}
+
+func (d failingSnapshotDeletions) Get(context.Context, string) (*lifecycle.Tombstone, error) {
+	return nil, d.err
+}
+
+func TestMemSnapshotsRejectFailedDeletionCheck(t *testing.T) {
+	want := errors.New("tombstone lookup failed")
+	s := session.NewMemSnapshotsWithDeletions(failingSnapshotDeletions{err: want})
+	const id = "ses_v1_000_000_s1"
+	if err := s.Put(t.Context(), &v2.SessionSnapshot{SessionId: id, Seq: 1}); !errors.Is(err, want) {
+		t.Fatalf("Put = %v, want %v", err, want)
+	}
+	if s.Has(id) {
+		t.Fatal("snapshot stored after failed tombstone lookup")
+	}
 }
 
 // richLog 覆盖纯 v2 核心事件类型，供快照与信封测试共用；末尾以 SessionClosed 收尾。

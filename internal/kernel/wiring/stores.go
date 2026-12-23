@@ -130,7 +130,7 @@ func Memory(clk clock.Clock) Stores {
 		ProposalReceipts: proposals,
 		JanitorQueue:     memqueue.New(clk),
 		Grants:           grant.NewMemStore(),
-		Snapshots:        session.NewMemSnapshots(),
+		Snapshots:        session.NewMemSnapshotsWithDeletions(d),
 		Usage:            usage.NewMem(),
 		Tiers:            usage.NewMemTiers(),
 		Consents:         consent.NewMem(),
@@ -202,7 +202,7 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 	}
 }
 
-// SessionData 登记纯 L0 内核除日志、快照与索引外的全部 Session 数据存放点，供 Janitor 按序清除（ADR-0015）。
+// SessionData 登记纯 L0 内核除日志与索引外的全部 Session 数据存放点，供 Janitor 按序清除（ADR-0015）。
 func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Service) []lifecycle.Holder {
 	holders := []lifecycle.Holder{
 		{Name: "inbox", DeleteSessionForEndUser: s.Inbox.RemoveSession, DeleteSession: func(ctx context.Context, sid string) error {
