@@ -52,8 +52,13 @@ type Record struct {
 	State  State
 	Result *v2.InvokeResult
 	// SessionID 与 UpdatedAt 用于按 Session 清除与按保留期清理（ADR-0015）。
-	SessionID string
-	UpdatedAt time.Time
+	SessionID                 string
+	UpdatedAt                 time.Time
+	EffectID                  string
+	DispatchEpoch, DeliveryNo uint64
+	ExecutionJTI, ApprovalJTI string
+	CommandBindingSHA256      string
+	FirstStartedAt            time.Time
 }
 
 // Ledger 持久记录每个 call_id 的执行状态。实现必须在 Put 返回前落盘，
@@ -80,9 +85,10 @@ const DefaultLedgerRetention = 7 * 24 * time.Hour
 // Executor 以 call_id 去重地执行调用。并发安全。
 type Executor struct {
 	// Now 在开始使用 Executor 前设置，缺省使用本机时钟。
-	Now    func() time.Time
-	caps   map[string]Capability
-	ledger Ledger
+	Now        func() time.Time
+	caps       map[string]Capability
+	ledger     Ledger
+	controlled ControlledConfig
 
 	mu       sync.Mutex
 	inflight map[string]running
@@ -130,24 +136,14 @@ func expiredResult(callID string, initial State) *v2.InvokeResult {
 // Execute 执行或复用一次调用的结果。同一 call_id 正在执行时返回 nil（结果会由正在执行的那次返回）。
 func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResult, error) {
 	id := inv.GetCallId()
-	e.mu.Lock()
-	if _, busy := e.inflight[id]; busy {
-		e.mu.Unlock()
-		return nil, nil
-	}
-	if _, gone := e.forgotten[inv.GetSessionId()]; gone && inv.GetSessionId() != "" {
-		e.mu.Unlock()
+	ctx, finish, gone := e.begin(ctx, id, inv.GetSessionId())
+	if gone {
 		return errorResult(id, "the session has been deleted; the call was not executed"), nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	e.inflight[id] = running{cancel: cancel, sessionID: inv.GetSessionId()}
-	e.mu.Unlock()
-	defer func() {
-		e.mu.Lock()
-		delete(e.inflight, id)
-		e.mu.Unlock()
-		cancel()
-	}()
+	if finish == nil {
+		return nil, nil
+	}
+	defer finish()
 
 	if inv.GetCapability() == ForgetCapability {
 		// 目标 Session 在参数中：该调用本身不属于任何 Session，不会随 Session 的清理被撤回。
@@ -174,6 +170,9 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 	rec, err := e.ledger.Get(id)
 	if err != nil {
 		return nil, err
+	}
+	if rec.EffectID != "" || rec.CommandBindingSHA256 != "" {
+		return nil, ErrControlledRejected
 	}
 	sid := inv.GetSessionId()
 	// 写下记录之后复查：执行期间 Session 被清除时删除刚写下的记录（无论成功、出错还是被取消）。
@@ -208,27 +207,54 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 			res = expiredResult(id, initial)
 			break
 		}
-		content, err := invokeHandler(c.Handler, context.WithValue(ctx, invocationKey{}, inv), inv.GetArgumentsJson())
+		res, err = runHandler(ctx, c.Handler, inv)
 		if err != nil {
-			if ctx.Err() != nil {
-				// 被取消或进程退出：保持 started，下次投递按"结果未知"处理。
-				return nil, ctx.Err()
-			}
-			res = errorResult(id, err.Error())
-			if !errors.Is(err, ErrFailedConfirmed) {
-				res.OutcomeKnowledge = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
-			}
-			if len(content) > 0 {
-				res.Content = content
-			}
-			res.Content = validUTF8(res.Content)
-		} else {
-			res = &v2.InvokeResult{CallId: id, OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: validUTF8(content)}
+			return nil, err
 		}
 	}
 	if err := e.ledger.Put(id, &Record{State: StateDone, Result: proto.CloneOf(res), SessionID: sid, UpdatedAt: e.now()}); err != nil {
 		return nil, err
 	}
+	return res, nil
+}
+
+// begin 让两种协议共享同一去重与删除屏障。
+func (e *Executor) begin(ctx context.Context, id, sid string) (context.Context, func(), bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, busy := e.inflight[id]; busy {
+		return ctx, nil, false
+	}
+	if _, gone := e.forgotten[sid]; gone && sid != "" {
+		return ctx, nil, true
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	e.inflight[id] = running{cancel: cancel, sessionID: sid}
+	return ctx, func() {
+		e.mu.Lock()
+		delete(e.inflight, id)
+		e.mu.Unlock()
+		cancel()
+	}, false
+}
+
+func runHandler(ctx context.Context, h Handler, inv *v2.Invoke) (*v2.InvokeResult, error) {
+	id := inv.CallId
+	content, err := invokeHandler(h, context.WithValue(ctx, invocationKey{}, inv), inv.ArgumentsJson)
+	if err == nil {
+		return &v2.InvokeResult{CallId: id, OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: validUTF8(content)}, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	res := errorResult(id, err.Error())
+	if !errors.Is(err, ErrFailedConfirmed) {
+		res.OutcomeKnowledge = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
+	}
+	if len(content) > 0 {
+		res.Content = content
+	}
+	res.Content = validUTF8(res.Content)
 	return res, nil
 }
 

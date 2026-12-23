@@ -34,7 +34,7 @@ const lockEndUserInbox = `SELECT pg_advisory_xact_lock(hashtextextended('yanshi:
 const lockEndUserInboxShared = `SELECT pg_advisory_xact_lock_shared(hashtextextended('yanshi:node-inbox:' || $1::text, 0))`
 
 func (d *Directory) Register(ctx context.Context, info node.Info) (string, uint64, error) {
-	caps, err := proto.Marshal(&v2.CapabilitySet{Capabilities: info.Capabilities})
+	caps, err := proto.Marshal(&v2.CapabilitySet{Capabilities: info.Capabilities, DispatchSelection: info.DispatchSelection})
 	if err != nil {
 		return "", 0, err
 	}
@@ -127,6 +127,7 @@ func scanNode(r pgx.CollectableRow) (*node.Info, error) {
 		return nil, err
 	}
 	n.Capabilities = set.GetCapabilities()
+	n.DispatchSelection = set.GetDispatchSelection()
 	return n, nil
 }
 
@@ -176,7 +177,12 @@ func (in *Inbox) notify(ctx context.Context, tx pgx.Tx, endUser, nodeID string) 
 }
 
 func (in *Inbox) Put(ctx context.Context, endUser, nodeID string, inv *v2.Invoke) error {
-	b, err := proto.Marshal(inv)
+	return in.PutItem(ctx, endUser, nodeID, &v2.InboxItem{Item: &v2.InboxItem_LegacyInvoke{LegacyInvoke: inv}})
+}
+
+func (in *Inbox) PutItem(ctx context.Context, endUser, nodeID string, item *v2.InboxItem) error {
+	id, sid, _ := node.InboxItemMeta(item)
+	payload, err := node.EncodeInboxItem(item)
 	if err != nil {
 		return err
 	}
@@ -185,29 +191,26 @@ func (in *Inbox) Put(ctx context.Context, endUser, nodeID string, inv *v2.Invoke
 			return err
 		}
 		tag, err := tx.Exec(ctx, `
-			INSERT INTO inbox (node_id, call_id, data, ord, session_id, end_user) VALUES ($1, $2, $3, nextval('inbox_seq'), $4, $5)
-			ON CONFLICT DO NOTHING`, nodeID, inv.GetCallId(), b, inv.GetSessionId(), endUser)
+			INSERT INTO inbox (node_id, call_id, data, ord, session_id, end_user, payload_version)
+            VALUES ($1, $2, $3, nextval('inbox_seq'), $4, $5, $6)
+			ON CONFLICT DO NOTHING`, nodeID, id, payload.Data, sid, endUser, payload.Version)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			// 已有同一调用：只在延长截止时间时替换（node.Extends），位置不变。
-			var data []byte
-			err := tx.QueryRow(ctx, `SELECT data FROM inbox WHERE node_id = $1 AND call_id = $2 AND end_user = $3 FOR UPDATE`, nodeID, inv.GetCallId(), endUser).Scan(&data)
+			var cur node.InboxPayload
+			err := tx.QueryRow(ctx, `SELECT data, payload_version FROM inbox WHERE node_id = $1 AND call_id = $2 AND end_user = $3 FOR UPDATE`, nodeID, id, endUser).Scan(&cur.Data, &cur.Version)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil // 与撤回并发：已被移除，不再放回
 			}
 			if err != nil {
 				return err
 			}
-			cur := &v2.Invoke{}
-			if err := proto.Unmarshal(data, cur); err != nil {
+			replace, err := cur.ShouldReplace(item)
+			if err != nil || !replace {
 				return err
 			}
-			if !node.Extends(cur, inv) {
-				return nil
-			}
-			if _, err := tx.Exec(ctx, `UPDATE inbox SET data = $3 WHERE node_id = $1 AND call_id = $2 AND end_user = $4`, nodeID, inv.GetCallId(), b, endUser); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE inbox SET data = $3, session_id = $5 WHERE node_id = $1 AND call_id = $2 AND end_user = $4`, nodeID, id, payload.Data, endUser, sid); err != nil {
 				return err
 			}
 		}
@@ -266,7 +269,11 @@ func (in *Inbox) version(ctx context.Context, q interface {
 }
 
 func (in *Inbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error) {
-	var items []*v2.Invoke
+	return node.LegacyPending(in.PendingItems(ctx, endUser, nodeID))
+}
+
+func (in *Inbox) PendingItems(ctx context.Context, endUser, nodeID string) ([]*v2.InboxItem, uint64, error) {
+	var items []*v2.InboxItem
 	var version uint64
 	// 可重复读事务保证条目与版本号来自同一快照。
 	err := pgx.BeginTxFunc(ctx, in.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -275,17 +282,16 @@ func (in *Inbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Inv
 			return err
 		}
 		version = v
-		rows, err := tx.Query(ctx, `SELECT data FROM inbox WHERE node_id = $1 AND end_user = $2 ORDER BY ord`, nodeID, endUser)
+		rows, err := tx.Query(ctx, `SELECT data, payload_version FROM inbox WHERE node_id = $1 AND end_user = $2 ORDER BY ord`, nodeID, endUser)
 		if err != nil {
 			return err
 		}
-		items, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v2.Invoke, error) {
-			var b []byte
-			if err := r.Scan(&b); err != nil {
+		items, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v2.InboxItem, error) {
+			var p node.InboxPayload
+			if err := r.Scan(&p.Data, &p.Version); err != nil {
 				return nil, err
 			}
-			inv := &v2.Invoke{}
-			return inv, proto.Unmarshal(b, inv)
+			return p.Decode()
 		})
 		return err
 	})

@@ -6,6 +6,7 @@ require (
 	github.com/coder/websocket v1.8.12
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/ruipengliu/yanshi/api v0.0.0
+	github.com/ruipengliu/yanshi/sdk/go v0.0.0
 	google.golang.org/protobuf v1.36.12
 )
 
@@ -21,3 +22,5 @@ require (
 )
 
 replace github.com/ruipengliu/yanshi/api => ../../api
+
+replace github.com/ruipengliu/yanshi/sdk/go => ../go

@@ -1,6 +1,7 @@
 package pgnode_test
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
@@ -43,5 +44,18 @@ func TestLateInboxRemoveDoesNotRecreateVersion(t *testing.T) {
 	}
 	if items, v, err := in.Pending(ctx, "u", "n"); err != nil || len(items) != 0 || v != 0 {
 		t.Fatalf("late removal left %d calls, version %d, %v", len(items), v, err)
+	}
+}
+
+func TestUnknownPayloadVersion(t *testing.T) {
+	pool, n := pgtest.Fresh(t)
+	ctx := t.Context()
+	in := pgnode.NewInbox(pool, n)
+	if _, err := pool.Exec(ctx, `INSERT INTO inbox(end_user,node_id,call_id,session_id,ord,data,payload_version)
+ VALUES ('u','pc','call','s',nextval('inbox_seq'),''::bytea,2)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := in.PendingItems(ctx, "u", "pc"); !errors.Is(err, node.ErrUnsupportedPayload) {
+		t.Fatal(err)
 	}
 }

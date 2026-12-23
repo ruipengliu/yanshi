@@ -58,6 +58,12 @@ func (x routedInbox) Put(ctx context.Context, endUser, nodeID string, inv *v2.In
 	})
 }
 
+func (x routedInbox) PutItem(ctx context.Context, endUser, nodeID string, inv *v2.InboxItem) error {
+	return routeErr(ctx, x.r, shard.EndUser, endUser, func(ctx context.Context, s *Stores) error {
+		return s.Inbox.PutItem(ctx, endUser, nodeID, inv)
+	})
+}
+
 func (x routedInbox) Remove(ctx context.Context, endUser, nodeID, callID string) error {
 	return routeErr(ctx, x.r, shard.EndUser, endUser, func(ctx context.Context, s *Stores) error {
 		return s.Inbox.Remove(ctx, endUser, nodeID, callID)
@@ -73,6 +79,12 @@ func (x routedInbox) RemoveAndDropEmptyVersion(ctx context.Context, endUser, nod
 func (x routedInbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error) {
 	return routePair(ctx, x.r, shard.EndUser, endUser, func(ctx context.Context, s *Stores) ([]*v2.Invoke, uint64, error) {
 		return s.Inbox.Pending(ctx, endUser, nodeID)
+	})
+}
+
+func (x routedInbox) PendingItems(ctx context.Context, endUser, nodeID string) ([]*v2.InboxItem, uint64, error) {
+	return routePair(ctx, x.r, shard.EndUser, endUser, func(ctx context.Context, s *Stores) ([]*v2.InboxItem, uint64, error) {
+		return s.Inbox.PendingItems(ctx, endUser, nodeID)
 	})
 }
 

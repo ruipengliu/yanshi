@@ -9,10 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -31,6 +31,7 @@ func (l *MemLedger) Get(id string) (*Record, error) {
 	defer l.mu.Unlock()
 	if r := l.m[id]; r != nil {
 		cp := *r
+		cp.Result = proto.CloneOf(r.Result)
 		return &cp, nil
 	}
 	return &Record{}, nil
@@ -40,6 +41,7 @@ func (l *MemLedger) Put(id string, r *Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cp := *r
+	cp.Result = proto.CloneOf(r.Result)
 	l.m[id] = &cp
 	return nil
 }
@@ -85,17 +87,42 @@ func (l FileLedger) path(id string) (string, error) {
 	return "", errors.New("invalid call id")
 }
 
+// Y3：状态、代次与序号（各 8 字节大端）、两个时间的二进制编码、五个字符串，
+// 变长字段各带 varint 长度前缀。仅 StateDone 追加 InvokeResult。
 // 文件格式 v2：魔数 "Y2"、State（1 字节）、UpdatedAt（Unix 纳秒，8 字节大端）、
 // SessionID 长度（2 字节大端）与内容，其余为 InvokeResult 的 protobuf 编码。
 // v1（早期版本写下的文件）：首字节为 State，其余为 InvokeResult；读取时兼容，更新时间取文件修改时间。
-var fileMagic = []byte("Y2")
+const fileMagic = "Y3"
 
 func decodeRecord(id string, b []byte, modTime time.Time) (*Record, error) {
 	if len(b) == 0 {
 		return nil, errors.New("corrupt ledger record " + id)
 	}
 	r := &Record{UpdatedAt: modTime}
-	if bytes.HasPrefix(b, fileMagic) {
+	if bytes.HasPrefix(b, []byte(fileMagic)) {
+		if len(b) < 19 {
+			return nil, errors.New("corrupt ledger header")
+		}
+		r.State = State(b[2])
+		r.DispatchEpoch = binary.BigEndian.Uint64(b[3:11])
+		r.DeliveryNo = binary.BigEndian.Uint64(b[11:19])
+		b = b[19:]
+		for _, ts := range []*time.Time{&r.UpdatedAt, &r.FirstStartedAt} {
+			raw, n := protowire.ConsumeBytes(b)
+			if n < 0 || ts.UnmarshalBinary(raw) != nil {
+				return nil, errors.New("corrupt ledger timestamp")
+			}
+			b = b[n:]
+		}
+		for _, field := range []*string{&r.SessionID, &r.EffectID, &r.ExecutionJTI, &r.ApprovalJTI, &r.CommandBindingSHA256} {
+			val, n := protowire.ConsumeString(b)
+			if n < 0 {
+				return nil, errors.New("corrupt ledger metadata")
+			}
+			*field = val
+			b = b[n:]
+		}
+	} else if bytes.HasPrefix(b, []byte("Y2")) {
 		if len(b) < 13 {
 			return nil, errors.New("corrupt ledger record " + id)
 		}
@@ -110,6 +137,9 @@ func decodeRecord(id string, b []byte, modTime time.Time) (*Record, error) {
 	} else {
 		r.State = State(b[0])
 		b = b[1:]
+	}
+	if r.State > StateDone || (r.State != StateDone && len(b) != 0) {
+		return nil, errors.New("corrupt ledger state")
 	}
 	if r.State == StateDone {
 		r.Result = &v2.InvokeResult{}
@@ -205,11 +235,20 @@ func (l FileLedger) Put(id string, r *Record) error {
 	if err := os.MkdirAll(l.Dir, 0o700); err != nil {
 		return err
 	}
-	b := append(slices.Clone(fileMagic), byte(r.State))
-	b = binary.BigEndian.AppendUint64(b, uint64(r.UpdatedAt.UnixNano()))
-	b = binary.BigEndian.AppendUint16(b, uint16(len(r.SessionID)))
-	b = append(b, r.SessionID...)
-	if r.Result != nil {
+	b := append([]byte(fileMagic), byte(r.State))
+	b = binary.BigEndian.AppendUint64(b, r.DispatchEpoch)
+	b = binary.BigEndian.AppendUint64(b, r.DeliveryNo)
+	for _, ts := range []time.Time{r.UpdatedAt, r.FirstStartedAt} {
+		raw, err := ts.MarshalBinary()
+		if err != nil {
+			return err
+		}
+		b = protowire.AppendBytes(b, raw)
+	}
+	for _, v := range []string{r.SessionID, r.EffectID, r.ExecutionJTI, r.ApprovalJTI, r.CommandBindingSHA256} {
+		b = protowire.AppendString(b, v)
+	}
+	if r.State == StateDone {
 		rb, err := proto.Marshal(r.Result)
 		if err != nil {
 			return err

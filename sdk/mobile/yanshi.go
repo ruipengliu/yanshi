@@ -15,9 +15,11 @@ package yanshi
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-
+	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -25,11 +27,18 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
 // Config 是连接配置。
 type Config struct {
+	// JWKSURL is the trusted HTTPS endpoint for rotating kernel verification keys.
+	JWKSURL string
+	// TrustedJWKSJSON pins a public key snapshot when JWKSURL is empty.
+	TrustedJWKSJSON string
+	// Audience defaults to "node". BusinessLine identifies the trusted proof domain.
+	Audience string
 	// URL 是网关地址，如 wss://example.com/v2/connect。
 	URL string
 	// NodeID 是设备 ID：须持久保存，跨重启不变。
@@ -223,6 +232,31 @@ func (c *Client) Start() error {
 	cfg := nodesdk.Config{URL: c.cfg.URL, NodeID: c.cfg.NodeID, Token: c.cfg.Token, BusinessLine: c.cfg.BusinessLine,
 		EndUser: c.cfg.EndUser, Label: c.cfg.Label, Kind: c.cfg.Kind, HostApp: c.cfg.HostApp, PushPlatform: c.cfg.PushPlatform,
 		RenderedSampleAck: c.cfg.RenderedSampleAck}
+	if c.cfg.JWKSURL != "" || c.cfg.TrustedJWKSJSON != "" {
+		controlled := &nodesdk.ControlledConfig{Domain: c.cfg.BusinessLine, NodeID: c.cfg.NodeID, Audience: c.cfg.Audience}
+		if c.cfg.TrustedJWKSJSON != "" {
+			var set adapter.JWKS
+			dec := json.NewDecoder(bytes.NewBufferString(c.cfg.TrustedJWKSJSON))
+			dec.DisallowUnknownFields()
+			if !json.Valid([]byte(c.cfg.TrustedJWKSJSON)) || dec.Decode(&set) != nil || len(set.Keys) == 0 {
+				return errors.New("yanshi: invalid TrustedJWKSJSON")
+			}
+			verifier, err := adapter.NewVerifierFromJWKS(nil, 0, set)
+			if err != nil {
+				return err
+			}
+			controlled.Verifier = verifier
+		}
+		if c.cfg.JWKSURL != "" {
+			u, err := url.Parse(c.cfg.JWKSURL)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+				return errors.New("yanshi: expected trusted HTTPS JWKSURL")
+			}
+			client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+			controlled.JWKS = adapter.NewJWKSVerifier(c.cfg.JWKSURL, client, nil, 0)
+		}
+		cfg.Controlled = controlled
+	}
 	if src := c.tokens; src != nil {
 		cfg.TokenSource = func(context.Context) (string, error) { return tokenFrom(src) }
 	}

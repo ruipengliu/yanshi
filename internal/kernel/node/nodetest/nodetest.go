@@ -6,10 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -32,12 +34,14 @@ func RunDirectory(t *testing.T, newDir func(t *testing.T, c clock.Clock) node.Di
 
 	t.Run("RegisterAndGet", func(t *testing.T) {
 		d := setup(t)
-		label, _, err := d.Register(ctx, info("n1", "u", "My MacBook"))
+		entry := info("n1", "u", "My MacBook")
+		entry.DispatchSelection = &v2.DispatchSelection{Version: 1, KeysetSha256: "fp", KeysetGeneration: 2}
+		label, _, err := d.Register(ctx, entry)
 		if err != nil || label != "my-macbook" {
 			t.Fatalf("register = %q, %v", label, err)
 		}
 		n, err := d.Get(ctx, "u", "n1")
-		if err != nil || !n.Online || n.Label != "my-macbook" || n.Kind != "desktop" ||
+		if err != nil || !proto.Equal(n.DispatchSelection, entry.DispatchSelection) || !n.Online || n.Label != "my-macbook" || n.Kind != "desktop" ||
 			len(n.Capabilities) != 1 || n.Capabilities[0].GetName() != "read_file" || !n.Capabilities[0].GetIdempotent() {
 			t.Fatalf("get = %+v, %v", n, err)
 		}
@@ -202,6 +206,17 @@ func RunDirectory(t *testing.T, newDir func(t *testing.T, c clock.Clock) node.Di
 	})
 }
 
+// ControlledCall 构造仅供投递和存储测试的受控调用。
+func ControlledCall(no uint64) *v2.ControlledInvoke {
+	return &v2.ControlledInvoke{CallId: "call", Dispatch: &v2.ControlledDispatch{
+		ProtocolVersion: 1,
+		Request:         &v2.DispatchRequest{EffectId: "e", DeliveryNo: no, DispatchEpoch: 1, CapabilityId: "send", CapabilityVersion: "1", ParamsSha256: strings.Repeat("a", 64), Deadline: timestamppb.New(time.Unix(2000000000, 0))},
+		Command: &v2.BoundCommand{SessionId: "s", ExecId: "r", BusinessLine: "bl", EndUser: "u", AdapterId: "node", ReceiverId: "pc", Recipient: "pc", Resource: "target", Operation: "send", CanonicalizerVersion: "1", PolicyVersion: "p", ProjectionSha256: strings.Repeat("b", 64),
+			Payload: &v2.BoundCommand_Json{Json: &v2.JsonCommand{ParamsJson: []byte("{}"), SafetyProjection: &v2.SafetyProjection{}}}},
+		Authorization: &v2.Authorization{ExecutionProof: "proof", Approval: &v2.Authorization_Exempt{Exempt: &v2.ExemptExecution{}}},
+	}}
+}
+
 func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 	ctx := context.Background()
 	inv := func(id string) *v2.Invoke {
@@ -214,6 +229,67 @@ func RunInbox(t *testing.T, newInbox func(t *testing.T) node.Inbox) {
 		}
 		return out
 	}
+
+	t.Run("Controlled", func(t *testing.T) {
+		in := newInbox(t)
+		put := func(ci *v2.ControlledInvoke) error {
+			return in.PutItem(ctx, "u", "pc", &v2.InboxItem{Item: &v2.InboxItem_ControlledInvoke{ControlledInvoke: ci}})
+		}
+		check := func(no, version uint64) {
+			t.Helper()
+			items, v, err := in.PendingItems(ctx, "u", "pc")
+			if err != nil || v != version || len(items) != 1 || !proto.Equal(items[0].GetControlledInvoke(), ControlledCall(no)) {
+				t.Fatalf("pending=%v v=%d err=%v", items, v, err)
+			}
+		}
+		for i, no := range []uint64{1, 2, 2, 1} {
+			if err := put(ControlledCall(no)); err != nil {
+				t.Fatal(err)
+			}
+			if i == 0 {
+				check(1, 1)
+			}
+		}
+		check(2, 2)
+		for _, change := range []func(*v2.ControlledDispatch){
+			func(d *v2.ControlledDispatch) { d.Request.ParamsSha256 = strings.Repeat("c", 64) },
+			func(d *v2.ControlledDispatch) { d.Command.ProjectionSha256 = strings.Repeat("d", 64) },
+			func(d *v2.ControlledDispatch) { d.Request.EffectId = "other"; d.Request.DispatchEpoch++ },
+		} {
+			ci := ControlledCall(2)
+			change(ci.Dispatch)
+			if err := put(ci); !errors.Is(err, node.ErrConflict) {
+				t.Fatalf("conflict=%v", err)
+			}
+		}
+		if err := in.Put(ctx, "u", "pc", inv("call")); !errors.Is(err, node.ErrConflict) {
+			t.Fatal(err)
+		}
+		if items, _, err := in.Pending(ctx, "u", "pc"); items != nil || !errors.Is(err, node.ErrUnsupportedPayload) {
+			t.Fatal(items, err)
+		}
+		check(2, 2)
+		next := ControlledCall(1)
+		next.Dispatch.Request.DispatchEpoch++
+		if err := put(next); err != nil {
+			t.Fatal(err)
+		}
+		if err := put(ControlledCall(3)); err != nil {
+			t.Fatal(err)
+		}
+		if items, v, err := in.PendingItems(ctx, "u", "pc"); err != nil || v != 3 || len(items) != 1 || !proto.Equal(items[0].GetControlledInvoke(), next) {
+			t.Fatal(items, v, err)
+		}
+		if err := in.RemoveSession(ctx, "u", "s"); err != nil {
+			t.Fatal(err)
+		}
+		if err := in.Put(ctx, "u", "pc", inv("call")); err != nil {
+			t.Fatal(err)
+		}
+		if err := put(ControlledCall(1)); !errors.Is(err, node.ErrConflict) {
+			t.Fatal(err)
+		}
+	})
 
 	t.Run("SameNodeAndCallIDsAcrossEndUsers", func(t *testing.T) {
 		in := newInbox(t)

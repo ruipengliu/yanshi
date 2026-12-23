@@ -53,6 +53,7 @@ func (d *MemDirectory) Register(_ context.Context, info Info) (string, uint64, e
 		label = fmt.Sprintf("%s-%d", base, n)
 	}
 	cp := info
+	cp.DispatchSelection = proto.CloneOf(info.DispatchSelection)
 	cp.Label, cp.Online, cp.LastSeen = label, true, d.Clock.Now()
 	cp.Capabilities = slices.Clone(info.Capabilities)
 	d.nodes[key] = &cp
@@ -90,6 +91,7 @@ func (d *MemDirectory) Get(_ context.Context, endUser, nodeID string) (*Info, er
 		return nil, ErrNotFound
 	}
 	cp := *n
+	cp.DispatchSelection = proto.CloneOf(n.DispatchSelection)
 	return &cp, nil
 }
 
@@ -100,6 +102,7 @@ func (d *MemDirectory) List(_ context.Context, scope Scope) ([]*Info, error) {
 	for _, n := range d.nodes {
 		if n.Scope == scope {
 			cp := *n
+			cp.DispatchSelection = proto.CloneOf(n.DispatchSelection)
 			out = append(out, &cp)
 		}
 	}
@@ -114,8 +117,13 @@ type MemInbox struct {
 	waiters map[nodeKey]*inboxWaiters
 }
 
+type inboxRow struct {
+	callID, sessionID string
+	InboxPayload
+}
+
 type box struct {
-	items   []*v2.Invoke
+	items   []inboxRow
 	version uint64
 }
 
@@ -136,7 +144,17 @@ func (m *MemInbox) notify(key nodeKey) {
 	}
 }
 
-func (m *MemInbox) Put(_ context.Context, endUser, nodeID string, inv *v2.Invoke) error {
+func (m *MemInbox) Put(ctx context.Context, endUser, nodeID string, inv *v2.Invoke) error {
+	return m.PutItem(ctx, endUser, nodeID, &v2.InboxItem{Item: &v2.InboxItem_LegacyInvoke{LegacyInvoke: inv}})
+}
+
+func (m *MemInbox) PutItem(_ context.Context, endUser, nodeID string, item *v2.InboxItem) error {
+	payload, err := EncodeInboxItem(item)
+	if err != nil {
+		return err
+	}
+	id, sid, _ := InboxItemMeta(item)
+	row := inboxRow{id, sid, payload}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := nodeKey{endUser, nodeID}
@@ -145,17 +163,16 @@ func (m *MemInbox) Put(_ context.Context, endUser, nodeID string, inv *v2.Invoke
 		b = &box{}
 		m.boxes[key] = b
 	}
-	for i, it := range b.items {
-		if it.GetCallId() == inv.GetCallId() {
-			if Extends(it, inv) {
-				b.items[i] = proto.Clone(inv).(*v2.Invoke)
-				b.version++
-				m.notify(key)
-			}
-			return nil
+	i := slices.IndexFunc(b.items, func(it inboxRow) bool { return it.callID == id })
+	if i < 0 {
+		b.items = append(b.items, row)
+	} else {
+		replace, err := b.items[i].ShouldReplace(item)
+		if err != nil || !replace {
+			return err
 		}
+		b.items[i] = row
 	}
-	b.items = append(b.items, proto.Clone(inv).(*v2.Invoke))
 	b.version++
 	m.notify(key)
 	return nil
@@ -177,7 +194,7 @@ func (m *MemInbox) remove(endUser, nodeID, callID string, dropEmptyVersion bool)
 	if b == nil {
 		return nil
 	}
-	i := slices.IndexFunc(b.items, func(it *v2.Invoke) bool { return it.GetCallId() == callID })
+	i := slices.IndexFunc(b.items, func(it inboxRow) bool { return it.callID == callID })
 	if i >= 0 {
 		b.items = slices.Delete(b.items, i, i+1)
 	}
@@ -191,14 +208,26 @@ func (m *MemInbox) remove(endUser, nodeID, callID string, dropEmptyVersion bool)
 	return nil
 }
 
-func (m *MemInbox) Pending(_ context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error) {
+func (m *MemInbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error) {
+	return LegacyPending(m.PendingItems(ctx, endUser, nodeID))
+}
+
+func (m *MemInbox) PendingItems(_ context.Context, endUser, nodeID string) ([]*v2.InboxItem, uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b := m.boxes[nodeKey{endUser, nodeID}]
 	if b == nil {
 		return nil, 0, nil
 	}
-	return slices.Clone(b.items), b.version, nil
+	var items []*v2.InboxItem
+	for _, row := range b.items {
+		item, err := row.Decode()
+		if err != nil {
+			return nil, 0, err
+		}
+		items = append(items, item)
+	}
+	return items, b.version, nil
 }
 
 func (m *MemInbox) Wait(ctx context.Context, endUser, nodeID string, version uint64) error {
@@ -247,7 +276,7 @@ func (m *MemInbox) RemoveSession(_ context.Context, endUser, sessionID string) e
 			continue
 		}
 		before := len(b.items)
-		b.items = slices.DeleteFunc(b.items, func(it *v2.Invoke) bool { return it.GetSessionId() == sessionID })
+		b.items = slices.DeleteFunc(b.items, func(it inboxRow) bool { return it.sessionID == sessionID })
 		if len(b.items) != before {
 			b.version++
 			m.notify(key)
