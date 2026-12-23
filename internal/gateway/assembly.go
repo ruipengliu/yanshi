@@ -159,7 +159,7 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		KernelJWKS:           jwks,
 		ExecutionNegotiation: neg,
 		ExecutionMandatory:   opts.ExecutionMandatory,
-		ExecutionOptions:     k.ExecutionOptions,
+		DecideRequest:        k.DecideRequest,
 		Live:                 kopts.Observability.Live,
 		Nodes:                k.Stores.Dir,
 		Artifacts:            k.Artifacts,

@@ -50,7 +50,7 @@ type Server struct {
 	// ExecutionNegotiation 启用仅业务线服务可调用的执行接口。
 	ExecutionNegotiation http.Handler
 	ExecutionMandatory   v2.MandatoryValidator
-	ExecutionOptions     executionOptions
+	DecideRequest        decideRequest
 	Live                 live.Bus
 	// Nodes 为 nil 时不提供 Node 相关信息。
 	Nodes node.Directory

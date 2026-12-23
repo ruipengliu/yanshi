@@ -113,6 +113,8 @@ func TestCallToolRecoveryPreservesActiveExecution(t *testing.T) {
 	w := New(Config{
 		Store: store, Queue: q, ID: "w",
 		ExecutionLoops: fakeLoops{loop: doneLoop}, ExecutionService: execSvc,
+		// 通话工具请求带有模型转发来源，测试循环显式接收该目的端的转发。
+		AcceptRelay: func(bl, dest string) bool { return bl == "bl" && dest == "bl/t" },
 		RecoverCallTools: func(context.Context, *session.State) (bool, error) {
 			return false, moderation.ErrUnavailable
 		},

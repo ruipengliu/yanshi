@@ -60,16 +60,11 @@ func (s *Server) executionDecide(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var opts service.DecideOptions
-	if s.ExecutionOptions != nil {
-		var err error
-		opts, err = s.ExecutionOptions(r.Context(), st)
-		if err != nil {
-			s.fail(w, err)
-			return
-		}
+	if s.DecideRequest == nil {
+		s.fail(w, service.ErrExecutionConfiguration)
+		return
 	}
-	req, err := s.Service.BuildDecideRequest(r.Context(), st, r.PathValue("exec_id"), opts)
+	req, err := s.DecideRequest(r.Context(), st, r.PathValue("exec_id"))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -121,4 +116,4 @@ func (s *Server) executionJSON(w http.ResponseWriter, status int, data proto.Mes
 	_, _ = w.Write(body)
 }
 
-type executionOptions func(context.Context, *session.State) (service.DecideOptions, error)
+type decideRequest func(context.Context, *session.State, string) (*v2.DecideRequest, error)

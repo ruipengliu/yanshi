@@ -83,27 +83,29 @@ func (s *Service) populateEffectResultViews(ctx context.Context, st *session.Sta
 	var views []*v2.EffectResultView
 	var usedBytes int64
 	for _, fact := range facts {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		ev := fact.GetEffectEvidenceRecorded()
 		if ev == nil || ev.GetEvidenceRef() == "" || ev.GetEvidenceMediaType() != EffectResultMediaType {
 			continue
 		}
+		// 证据撤回、缺失或无效时保留引用，存储和核验故障交由调用方处理。
 		view := &v2.EffectResultView{
+			InlineOmitted:     true,
 			EffectId:          ev.GetEffectId(),
 			EvidenceRef:       ev.GetEvidenceRef(),
 			EvidenceSha256:    ev.GetEvidenceSha256(),
 			EvidenceMediaType: ev.GetEvidenceMediaType(),
 		}
+		views = append(views, view)
 		id, ok := artifact.ParseURI(view.EvidenceRef)
 		reader, canRead := s.Artifacts.(artifactReader)
 		if !ok || !canRead {
-			view.InlineOmitted = true
-			views = append(views, view)
 			continue
 		}
 		if err := summary.CheckSources(ctx, s.RevocationChecker, bl, eu, []summary.SourceVersion{{Kind: "artifact", ID: id}}); err != nil {
 			if errors.Is(err, summary.ErrRevoked) {
-				view.InlineOmitted = true
-				views = append(views, view)
 				continue
 			}
 			return nil, err
@@ -111,8 +113,6 @@ func (s *Service) populateEffectResultViews(ctx context.Context, st *session.Sta
 		meta, err := s.executionArtifact(ctx, st.SessionID, view.EvidenceRef)
 		if err != nil {
 			if errors.Is(err, artifact.ErrNotFound) || errors.Is(err, ErrInvalid) {
-				view.InlineOmitted = true
-				views = append(views, view)
 				continue
 			}
 			return nil, err
@@ -120,41 +120,37 @@ func (s *Service) populateEffectResultViews(ctx context.Context, st *session.Sta
 		if (view.EvidenceSha256 != "" && meta.SHA256 != view.EvidenceSha256) ||
 			meta.Size > MaxInlineEffectResultBytes ||
 			usedBytes+meta.Size > MaxTotalInlineEffectResultBytes {
-			view.InlineOmitted = true
-			views = append(views, view)
 			continue
 		}
 		_, rc, err := reader.Open(ctx, st.SessionID, id)
 		if err != nil {
 			if errors.Is(err, artifact.ErrNotFound) {
-				view.InlineOmitted = true
-				views = append(views, view)
 				continue
 			}
 			return nil, err
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(rc, MaxInlineEffectResultBytes+1))
 		_ = rc.Close()
-		if readErr != nil || int64(len(raw)) > MaxInlineEffectResultBytes || usedBytes+int64(len(raw)) > MaxTotalInlineEffectResultBytes {
-			view.InlineOmitted = true
-			views = append(views, view)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if int64(len(raw)) > MaxInlineEffectResultBytes || usedBytes+int64(len(raw)) > MaxTotalInlineEffectResultBytes {
 			continue
 		}
 		sum := sha256.Sum256(raw)
 		if view.EvidenceSha256 != "" && hex.EncodeToString(sum[:]) != view.EvidenceSha256 {
-			view.InlineOmitted = true
-			views = append(views, view)
 			continue
 		}
 		body := &v2.EffectResultBody{}
 		if protojson.Unmarshal(raw, body) != nil {
-			view.InlineOmitted = true
-			views = append(views, view)
 			continue
 		}
 		usedBytes += int64(len(raw))
 		view.InlineBody = body
-		views = append(views, view)
+		view.InlineOmitted = false
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return views, nil
 }
