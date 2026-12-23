@@ -2,6 +2,7 @@ package sim
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -88,4 +89,42 @@ func TestDeletionResidueInterleavings(t *testing.T) {
 		t.Fatalf("anonymous usage = %v, %v", rows, err)
 	}
 	requireCoverage(t, w.Stats, "DeletedSessionVersionsChecked")
+}
+
+// 模拟 Janitor 过早标记完成，Session 仍在已知列表中，未进入显式删除列表。
+func TestCompletedDeletionFingerprintAndResidue(t *testing.T) {
+	w, err := New(Options{Sessions: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, sid := t.Context(), w.sessions[0]
+	if err := w.stores.Snapshots.Put(ctx, &v2.SessionSnapshot{SessionId: sid, Seq: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.svc.Delete(ctx, sid, "end_user", ""); err != nil {
+		t.Fatal(err)
+	}
+	pending := w.Fingerprint()
+	if err := w.deletions.Complete(ctx, sid, w.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if pending == w.Fingerprint() {
+		t.Fatal("completion did not change fingerprint")
+	}
+	if err := w.CheckInvariants(); err == nil || !strings.Contains(err.Error(), "retains events") {
+		t.Fatalf("expected event residue, got %v", err)
+	}
+	if err := w.log.Delete(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.CheckInvariants(); err == nil || !strings.Contains(err.Error(), "retains snapshot") {
+		t.Fatalf("expected snapshot residue, got %v", err)
+	}
+	before := w.Fingerprint()
+	if err := w.stores.Snapshots.Delete(ctx, sid); err != nil {
+		t.Fatal(err)
+	}
+	if before != w.Fingerprint() {
+		t.Fatal("snapshot removal changed fingerprint")
+	}
 }

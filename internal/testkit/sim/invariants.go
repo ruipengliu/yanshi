@@ -102,6 +102,23 @@ func (w *World) syncSessionCache(ctx context.Context, sid string) (*simSessionCa
 	return c, nil
 }
 
+// 直接读底层存储，避免墓碑遮蔽尚未清除的数据。
+func checkDeletedData(ctx context.Context, log eventlog.Log, snapshots session.Snapshots, sid string) error {
+	if events, err := log.Read(ctx, sid, 0, 1); err != nil {
+		return err
+	} else if len(events) != 0 {
+		return fmt.Errorf("invariant: deleted session %s retains events", sid)
+	}
+	if snapshots != nil {
+		if snap, err := snapshots.Get(ctx, sid); err != nil {
+			return err
+		} else if snap != nil {
+			return fmt.Errorf("invariant: deleted session %s retains snapshot", sid)
+		}
+	}
+	return nil
+}
+
 // CheckInvariants 验证事件日志投影、快照等价、唯一活跃 Execution、出站信封、用量与删除不变量。
 func (w *World) CheckInvariants() error {
 	ctx := context.Background()
@@ -111,12 +128,17 @@ func (w *World) CheckInvariants() error {
 	w.invSyncing = true
 	defer func() { w.invSyncing = false }()
 
-	for _, sid := range w.known() {
-		tomb, err := w.deletions.Get(ctx, sid)
-		if err != nil && !errors.Is(err, lifecycle.ErrNotFound) {
+	completed, err := w.completedDeletions(ctx)
+	if err != nil {
+		return err
+	}
+	for _, sid := range completed {
+		if err := checkDeletedData(ctx, w.log, w.stores.Snapshots, sid); err != nil {
 			return err
 		}
-		if err == nil && !tomb.CompletedAt.IsZero() {
+	}
+	for _, sid := range w.known() {
+		if _, deleted := slices.BinarySearch(completed, sid); deleted {
 			continue
 		}
 		c, err := w.syncSessionCache(ctx, sid)

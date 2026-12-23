@@ -7,7 +7,6 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/pgartifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -31,15 +30,8 @@ func (w *World) checkDeletedShard(ctx context.Context, s wiring.Stores, sid stri
 			return fmt.Errorf("invariant: deleted session %s retains queued work", sid)
 		}
 	}
-	if events, err := eventlog.ReadAll(ctx, s.Log, sid, 0); err != nil {
+	if err := checkDeletedData(ctx, s.Log, s.Snapshots, sid); err != nil {
 		return err
-	} else if len(events) > 0 {
-		return fmt.Errorf("invariant: deleted session %s retains events", sid)
-	}
-	if snap, err := s.Snapshots.Get(ctx, sid); err != nil {
-		return err
-	} else if snap != nil {
-		return fmt.Errorf("invariant: deleted session %s retains snapshot", sid)
 	}
 	meta := s.ArtifactMeta
 	if local, ok := meta.(pgartifact.Meta); ok {

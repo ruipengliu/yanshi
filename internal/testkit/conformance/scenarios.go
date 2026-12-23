@@ -1,7 +1,6 @@
 package conformance
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,10 +11,13 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
+	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/gateway/modelapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
@@ -137,75 +139,44 @@ func (h *harness) testIdempotentDecideReplay(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	raw, err := protojson.Marshal(reqMsg)
-	if err != nil {
-		return err
+	return h.checkDecideReplay(ctx, reqMsg)
+}
+
+func (h *harness) checkDecideReplay(ctx context.Context, req *v2.DecideRequest) error {
+	client := decider.Client{
+		URL: h.deciderURL, HTTP: h.httpClient,
+		Profile: decider.StandardProfile(decider.TierL0Mediated),
 	}
-	var first, second *v2.Proposal
+	var first *v2.Proposal
 	for i := range 2 {
-		prop, err := h.postDecide(ctx, raw)
+		// 与 Worker 一样接受 NDJSON 和 JSON，草稿增量不参与提案比较。
+		prop, err := client.HandleDecideStream(ctx, req, func(decider.DraftDelta) {})
 		if err != nil {
 			return fmt.Errorf("decide attempt %d: %w", i+1, err)
 		}
-		if prop.GetExecId() != reqMsg.GetExecId() || prop.GetExecEpoch() != reqMsg.GetExecEpoch() {
-			return fmt.Errorf("attempt %d mismatched binding: got (%s,%d) want (%s,%d)",
-				i+1, prop.GetExecId(), prop.GetExecEpoch(), reqMsg.GetExecId(), reqMsg.GetExecEpoch())
-		}
-		if prop.GetProposalId() == "" || prop.GetControl().GetKind() == v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_UNSPECIFIED {
-			return fmt.Errorf("attempt %d returned empty proposal_id or unspecified control kind", i+1)
+		// 与提交时的提案摘要一致：只规范化非空参数，保留意图及等待列表的顺序。
+		for j, intent := range prop.GetIntents() {
+			if len(intent.GetParamsJson()) == 0 {
+				continue
+			}
+			canonical, err := jcs.Canonicalize(intent.GetParamsJson())
+			if err != nil {
+				return fmt.Errorf("decide attempt %d: invalid intents[%d].params_json", i+1, j)
+			}
+			intent.ParamsJson = canonical
 		}
 		if i == 0 {
 			first = prop
-		} else {
-			second = prop
+			continue
 		}
-	}
-	if first.GetControl().GetKind() != second.GetControl().GetKind() {
-		return fmt.Errorf("replay changed control kind: %s vs %s", first.GetControl().GetKind(), second.GetControl().GetKind())
+		if first.GetProposalId() != prop.GetProposalId() {
+			return fmt.Errorf("replay changed proposal_id")
+		}
+		if !proto.Equal(first, prop) {
+			return fmt.Errorf("replay changed proposal content")
+		}
 	}
 	return nil
-}
-
-func (h *harness) postDecide(ctx context.Context, raw []byte) (*v2.Proposal, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.deciderURL+"/decide", bytes.NewReader(raw))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := h.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	if strings.Contains(resp.Header.Get("Content-Type"), "ndjson") {
-		sc := bufio.NewScanner(bytes.NewReader(body))
-		var last *v2.Proposal
-		for sc.Scan() {
-			line := bytes.TrimSpace(sc.Bytes())
-			if len(line) == 0 {
-				continue
-			}
-			ev, err := v2.DecodeDecideStreamLineJSON(line, nil)
-			if err != nil {
-				return nil, fmt.Errorf("decode stream line: %w", err)
-			}
-			if p := ev.GetProposal(); p != nil {
-				last = p
-			}
-		}
-		if last == nil {
-			return nil, fmt.Errorf("ndjson decide response contained no proposal")
-		}
-		return last, nil
-	}
-	return v2.DecodeProposalJSON(body, nil)
 }
 
 func (h *harness) testMultiTurnFollowup(ctx context.Context) error {
