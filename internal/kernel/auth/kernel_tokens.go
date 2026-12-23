@@ -22,6 +22,9 @@ var ErrInvalidKernelToken = errors.New("invalid kernel token")
 // ErrApprovalExpired 仅表示签名和命令绑定均正确的过期审批。
 var ErrApprovalExpired = fmt.Errorf("%w: expired approval", ErrInvalidKernelToken)
 
+// ErrExecutionExpired 仅表示签名和绑定均正确的过期执行许可。
+var ErrExecutionExpired = fmt.Errorf("%w: expired execution proof", ErrInvalidKernelToken)
+
 // KernelTokenLifetime 确定凭据标识与有效期。线上 iat、exp 以 Unix 秒表示，jti 供调用方做防重。
 type KernelTokenLifetime struct {
 	JTI       string
@@ -52,8 +55,9 @@ type ApprovalProofBinding struct {
 }
 
 type kernelTokenPolicy struct {
-	clock               clock.Clock
-	approvalProofMaxTTL time.Duration
+	clock                clock.Clock
+	approvalProofMaxTTL  time.Duration
+	executionProofMaxTTL time.Duration
 }
 
 func newKernelTokenPolicy(c clock.Clock, approvalProofMaxTTL time.Duration) (kernelTokenPolicy, error) {
@@ -66,7 +70,7 @@ func newKernelTokenPolicy(c clock.Clock, approvalProofMaxTTL time.Duration) (ker
 	if c == nil {
 		c = clock.Real{}
 	}
-	return kernelTokenPolicy{clock: c, approvalProofMaxTTL: approvalProofMaxTTL}, nil
+	return kernelTokenPolicy{clock: c, approvalProofMaxTTL: approvalProofMaxTTL, executionProofMaxTTL: DefaultExecutionProofMaxTTL}, nil
 }
 
 type kernelJWT struct {
@@ -110,7 +114,7 @@ type approvalProofJWT struct {
 	RevocationEpoch   *uint64 `json:"revocation_epoch"`
 }
 
-// 两类声明均按字段名精确匹配，并拒绝重复或未定义的字段，避免验签方对授权字段的解释不一致。
+// 声明均按字段名精确匹配，并拒绝重复或未定义的字段，避免验签方对授权字段的解释不一致。
 func (c *stepTokenJWT) UnmarshalJSON(data []byte) error {
 	type wire stepTokenJWT
 	return jsonv2.Unmarshal(data, (*wire)(c), jsonv2.RejectUnknownMembers(true))
@@ -151,7 +155,14 @@ func (p kernelTokenPolicy) validLifetime(purpose Purpose, issued, expires time.T
 	if issued.IsZero() || !expires.After(issued) {
 		return false
 	}
-	return purpose != PurposeApprovalProof || expires.Sub(issued) <= p.approvalProofMaxTTL
+	switch purpose {
+	case PurposeApprovalProof:
+		return expires.Sub(issued) <= p.approvalProofMaxTTL
+	case PurposeExecutionProof:
+		return expires.Sub(issued) <= p.executionProofMaxTTL
+	default:
+		return purpose == PurposeStepToken
+	}
 }
 
 func (p kernelTokenPolicy) signingClaims(scope kernelScope, audience string, life KernelTokenLifetime) (kernelJWT, error) {
@@ -255,6 +266,9 @@ func (p kernelTokenPolicy) parse(lookup kernelKeyLookup, token string, scope ker
 	}, jwt.WithValidMethods([]string{kernelAlgorithm}), jwt.WithAudience(audience),
 		jwt.WithExpirationRequired(), jwt.WithIssuedAt(), jwt.WithStrictDecoding(), jwt.WithTimeFunc(p.clock.Now))
 	if err != nil {
+		if scope.purpose == PurposeExecutionProof && errors.Is(err, jwt.ErrTokenExpired) {
+			return ErrExecutionExpired
+		}
 		if scope.purpose == PurposeApprovalProof && errors.Is(err, jwt.ErrTokenExpired) {
 			return ErrApprovalExpired
 		}

@@ -68,6 +68,14 @@ check-modules:
 			echo "ERROR: $$mod leaked heavy server/mobile dependency" >&2; exit 1; \
 		fi; \
 	done
+	@for mod in sdk/nodesdk sdk/mobile; do \
+		blocked='pgx|minio|prometheus|golang-jwt'; \
+		if [ "$$mod" != sdk/mobile ]; then blocked="$$blocked|x/mobile"; fi; \
+		deps=$$(cd $$mod && GOWORK=off go list -deps ./...) || exit 1; \
+		if echo "$$deps" | grep -E "$$blocked"; then \
+			echo "ERROR: $$mod leaked heavy server/mobile dependency" >&2; exit 1; \
+		fi; \
+	done
 	@if go list -deps ./cmd/yanshi | grep -E '^github\.com/ruipengliu/yanshi/examples/'; then \
 		echo "ERROR: cmd/yanshi imported examples/" >&2; exit 1; \
 	fi
