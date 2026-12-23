@@ -321,3 +321,27 @@ func TestMergeNormalizesOneSidedRestrictions(t *testing.T) {
 		}
 	}
 }
+
+func TestExactSnapshotDisclosureFailsClosed(t *testing.T) {
+	allow := func(context.Context, string, string, string, string) error { return nil }
+	unavailable := func(context.Context, string, string, string, string) error { return policy.ErrSnapshotUnavailable }
+	for _, tc := range []struct {
+		name  string
+		exit  policy.ExitKind
+		check func(context.Context, string, string, string, string) error
+	}{
+		{"wrong exit", policy.ExitReplyArtifact, allow},
+		{"missing checker", policy.ExitExternalLoop, nil},
+		{"unavailable", policy.ExitExternalLoop, unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := policy.Evaluator{CheckSnapshotSource: tc.check}
+			d, err := e.AuthorizeDisclosure(t.Context(), policy.DisclosureRequest{
+				Exit: tc.exit, SessionID: "s", BusinessLine: "biz", EndUser: "user", ExactSnapshotArtifactRef: artifact.URI("snap"),
+			})
+			if d.Decision != policy.Deny || !errors.Is(err, policy.ErrDenied) || !errors.Is(err, policy.ErrSnapshotUnavailable) {
+				t.Fatalf("decision=%v err=%v", d.Decision, err)
+			}
+		})
+	}
+}

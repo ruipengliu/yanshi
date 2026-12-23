@@ -19,6 +19,9 @@ var ErrDenied = errors.New("disclosure denied")
 // ErrWithdrawn 表示权威查询确认缺少授权或来源已撤回，区别于暂时无法核验。
 var ErrWithdrawn = errors.New("authority withdrawn")
 
+// ErrSnapshotUnavailable 表示必需的恢复快照未通过核验，不能仅省略当前证据正文。
+var ErrSnapshotUnavailable = errors.New("snapshot unavailable")
+
 type ExitKind uint8
 
 const (
@@ -40,6 +43,8 @@ type DisclosureRequest struct {
 	Capability                           *v2.CapabilityVersion
 	ArtifactRefs                         []string
 	MandatoryValidator                   v2.MandatoryValidator
+	// 精确快照可为保留型工件，不能用普通附件权限核验。
+	ExactSnapshotArtifactRef string
 	// AllowUntrusted 仅适用于目的端显式允许的非敏感数据。
 	AllowUntrusted bool
 	// ReadOnly 区分读取既有定时与创建新写入。
@@ -69,16 +74,28 @@ type Evaluator struct {
 	Consents    consent.Store
 	Revocations AuthoritativeRevocations
 	// CheckMemorySource 核验记忆归属及授予读取方的当前授权。
-	CheckMemorySource  func(context.Context, string, string, summary.SourceVersion) (bool, string, error)
-	ArtifactBlocked    ArtifactCheck
-	Clock              clock.Clock
-	CheckContext       func(context.Context) error
-	MandatoryValidator v2.MandatoryValidator
-	Hooks              []RiskHook
+	CheckMemorySource   func(context.Context, string, string, summary.SourceVersion) (bool, string, error)
+	ArtifactBlocked     ArtifactCheck
+	CheckSnapshotSource func(ctx context.Context, sessionID, businessLine, endUser, ref string) error
+	Clock               clock.Clock
+	CheckContext        func(context.Context) error
+	MandatoryValidator  v2.MandatoryValidator
+	Hooks               []RiskHook
 }
 
+// DisclosureFailure 保留核验失败的原始错误，供调用方区分暂时故障和明确拒绝。
+type DisclosureFailure struct {
+	reason string
+	Cause  error
+}
+
+func (e *DisclosureFailure) Error() string {
+	return fmt.Sprintf("%s: %s: %v", ErrDenied, e.reason, e.Cause)
+}
+func (e *DisclosureFailure) Unwrap() []error { return []error{ErrDenied, e.Cause} }
+
 func deny(reason string, err error) (DisclosureDecision, error) {
-	return DisclosureDecision{Decision: Deny}, fmt.Errorf("%w: %s: %w", ErrDenied, reason, err)
+	return DisclosureDecision{Decision: Deny}, &DisclosureFailure{reason: reason, Cause: err}
 }
 
 func denied(reason string) (DisclosureDecision, error) {
@@ -171,6 +188,10 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 		}
 		// Hook 只拿到可独立修改的值，基础裁决和实际请求仍由内核持有。
 		view := cloneRequest(req)
+		// 保留既有风控 Hook 对全部工件引用的可见性。
+		if req.ExactSnapshotArtifactRef != "" {
+			view.ArtifactRefs = append(view.ArtifactRefs, req.ExactSnapshotArtifactRef)
+		}
 		view.Labels = slices.Clone(d.Labels)
 		view.Destinations, view.RestrictDestinations = slices.Clone(d.Destinations), d.RestrictDestinations
 		current := d
@@ -226,6 +247,14 @@ func needsApproval(req DisclosureRequest, labels []string) bool {
 }
 
 func (e *Evaluator) checkAuthorities(ctx context.Context, req DisclosureRequest) error {
+	if ref := req.ExactSnapshotArtifactRef; ref != "" {
+		if req.Exit != ExitExternalLoop || e.CheckSnapshotSource == nil {
+			return ErrSnapshotUnavailable
+		}
+		if err := e.CheckSnapshotSource(ctx, req.SessionID, req.BusinessLine, req.EndUser, ref); err != nil {
+			return errors.Join(ErrSnapshotUnavailable, err)
+		}
+	}
 	checked := map[ConsentOrigin]bool{}
 	for _, origin := range req.consentOrigins() {
 		if origin.BusinessLine == "" {

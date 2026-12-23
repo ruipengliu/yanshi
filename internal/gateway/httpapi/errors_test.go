@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
@@ -39,6 +40,7 @@ func TestFailErrorResponse(t *testing.T) {
 		{"invalid ID", shard.ErrInvalidID, 404, "not_found"},
 		{"artifact not found", artifact.ErrNotFound, 404, "not_found"},
 		{"forbidden", errForbidden, 403, "forbidden"},
+		{"disclosure denied", fmt.Errorf("decide: %w", policy.ErrDenied), http.StatusForbidden, "forbidden"},
 		{"invalid", service.ErrInvalid, 400, "invalid_argument"},
 		{"conflict", service.ErrConflict, 409, "conflict"},
 		{"redo", redo, 409, "conflict"},

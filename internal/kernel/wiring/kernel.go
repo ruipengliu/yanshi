@@ -300,6 +300,7 @@ func (k *Kernel) initDisclosure() {
 	}
 	if stores.ArtifactMeta != nil {
 		evaluator.ArtifactBlocked = k.Artifacts.Stat
+		evaluator.CheckSnapshotSource = k.Service.CheckSnapshotSource
 	}
 	k.Service.Policy = evaluator
 	k.Delegator.Policy = evaluator

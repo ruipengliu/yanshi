@@ -58,7 +58,7 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	if err := s.ensureCallBudget(ctx, st, exec); err != nil {
 		return nil, err
 	}
-	if err := s.checkSnapshotSource(ctx, st, exec.ExactSnapshotRef); err != nil {
+	if err := s.CheckSnapshotSource(ctx, st.SessionID, st.Created.GetBusinessLine(), st.Created.GetEndUser(), exec.ExactSnapshotRef); err != nil {
 		return nil, err
 	}
 	var opts DecideOptions
@@ -176,18 +176,19 @@ func (s *Service) AuthorizeExecutionModel(ctx context.Context, token string) (*s
 	return st, binding, life, nil
 }
 
-func (s *Service) checkSnapshotSource(ctx context.Context, st *session.State, ref string) error {
+// CheckSnapshotSource 在构建和披露决策视图时核验快照归属、封读状态与来源撤回屏障。
+func (s *Service) CheckSnapshotSource(ctx context.Context, sid, bl, eu, ref string) error {
 	if ref == "" {
 		return nil
 	}
-	if err := s.checkSnapshotArtifact(ctx, st.SessionID, ref); err != nil {
+	if err := s.checkSnapshotArtifact(ctx, sid, ref); err != nil {
 		if errors.Is(err, artifact.ErrNotFound) {
 			return ErrSourceErased
 		}
 		return err
 	}
 	id, _ := artifact.ParseURI(ref)
-	err := summary.CheckSources(ctx, s.RevocationChecker, st.Created.GetBusinessLine(), st.Created.GetEndUser(),
+	err := summary.CheckSources(ctx, s.RevocationChecker, bl, eu,
 		[]summary.SourceVersion{{Kind: "artifact", ID: id}})
 	if errors.Is(err, summary.ErrRevoked) {
 		return ErrSourceErased

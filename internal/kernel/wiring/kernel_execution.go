@@ -76,6 +76,18 @@ func (k *Kernel) ExecutionOptions(ctx context.Context, st *session.State) (servi
 	return opts, nil
 }
 
+// DecideRequest 为 HTTP 拉取方构造与 Worker 外发时相同的已授权视图。
+func (k *Kernel) DecideRequest(ctx context.Context, st *session.State, execID string) (*v2.DecideRequest, error) {
+	req, err := (kernelExecutionAdapter{kernel: k}).BuildDecideRequest(ctx, st, execID)
+	if err != nil {
+		return nil, err
+	}
+	if err := runtime.AuthorizeDecideRequest(ctx, st, req, k.Service.Policy, k.opts.Security.AcceptRelay); err != nil {
+		return nil, err
+	}
+	return req, nil
+}
+
 type kernelExecutionAdapter struct {
 	kernel *Kernel
 }

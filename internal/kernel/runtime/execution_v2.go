@@ -145,6 +145,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 	}
 
 	var proposal *v2.Proposal
+	var deciderCalled bool
 	err = w.during(ctx, exec, func(opCtx context.Context) error {
 		if hasGeneration {
 			stream := draft
@@ -193,6 +194,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 			callCtx, cancel = context.WithTimeout(opCtx, timeout)
 			defer cancel()
 		}
+		deciderCalled = true
 		if !hasGeneration {
 			var callErr error
 			proposal, callErr = loop.Decide(callCtx, req)
@@ -244,6 +246,10 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		return w.failExecution(ctx, exec, "disclosure_denied", policy.ErrDenied.Error())
 	}
 	if err != nil {
+		// 防抖后的重建和披露复查失败不消耗 Decider 调用重试次数。
+		if debouncing && !deciderCalled {
+			return err
+		}
 		w.modelErrors++
 		w.backoffExecutionV2(ctx)
 		if w.modelErrors >= w.cfg.MaxModelErrors {
@@ -495,48 +501,6 @@ func (w *Worker) disclosureEvaluator() *policy.Evaluator {
 
 func needsStreamBuffer(labels []string) bool {
 	return slices.ContainsFunc(labels, func(l string) bool { return l != policy.UntrustedExternal && l != policy.NoThirdPartyA2A })
-}
-
-func (w *Worker) authorizeV2Disclosure(ctx context.Context, tgt *target.Target, req *v2.DecideRequest) error {
-	if w.st == nil || tgt == nil || tgt.Decider.URL == "" {
-		return nil
-	}
-	if w.cfg.Policy == nil && !w.st.HasDisclosureConstraints() {
-		return nil
-	}
-	bl := w.st.Created.GetBusinessLine()
-	dest := bl + "/" + tgt.ID
-	base := w.st.DisclosureRequest(policy.ExitExternalLoop, dest)
-	if w.cfg.AcceptRelay != nil && w.cfg.AcceptRelay(bl, dest) {
-		base.AllowUntrusted = true
-		base.AllowedLabels = []string{policy.UntrustedExternal}
-	}
-	for _, fact := range w.st.History {
-		base.ArtifactRefs = append(base.ArtifactRefs, session.EventArtifactRefs(fact)...)
-	}
-	if req != nil && req.GetExactSnapshotArtifactRef() != "" {
-		base.ArtifactRefs = append(base.ArtifactRefs, req.GetExactSnapshotArtifactRef())
-	}
-	if d, err := w.disclosureEvaluator().AuthorizeDisclosure(ctx, base); err != nil {
-		return err
-	} else if d.Decision != policy.Allow {
-		return policy.ErrDenied
-	}
-	if req == nil {
-		return nil
-	}
-	for _, view := range req.GetEffectResults() {
-		if view == nil || view.InlineBody == nil || view.GetEvidenceRef() == "" {
-			continue
-		}
-		checkReq := base
-		checkReq.ArtifactRefs = append(append([]string(nil), base.ArtifactRefs...), view.GetEvidenceRef())
-		if d, err := w.disclosureEvaluator().AuthorizeDisclosure(ctx, checkReq); err != nil || d.Decision != policy.Allow {
-			view.InlineBody = nil
-			view.InlineOmitted = true
-		}
-	}
-	return nil
 }
 
 func sanitizeV2Error(err error) error {
