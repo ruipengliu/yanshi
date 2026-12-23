@@ -1,17 +1,18 @@
-package conformance_test
+package conformance
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/testkit/conformance"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
@@ -51,7 +52,7 @@ func compliantDeciderServer(t *testing.T) *httptest.Server {
 func TestConformancePassesCompliantDecider(t *testing.T) {
 	srv := compliantDeciderServer(t)
 	var out bytes.Buffer
-	report, err := conformance.Run(t.Context(), conformance.Options{
+	report, err := Run(t.Context(), Options{
 		DeciderURL: srv.URL,
 		Timeout:    10 * time.Second,
 		Out:        &out,
@@ -77,7 +78,7 @@ func TestConformanceCatchesBadDeciderEpoch(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
-	report, err := conformance.Run(t.Context(), conformance.Options{
+	report, err := Run(t.Context(), Options{
 		DeciderURL: srv.URL,
 		Timeout:    10 * time.Second,
 	})
@@ -97,11 +98,82 @@ func TestConformanceCatchesBadDeciderEpoch(t *testing.T) {
 func TestConformanceRejectsMissingNegotiate(t *testing.T) {
 	srv := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(srv.Close)
-	report, err := conformance.Run(t.Context(), conformance.Options{DeciderURL: srv.URL, Timeout: 5 * time.Second})
+	report, err := Run(t.Context(), Options{DeciderURL: srv.URL, Timeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("conformance.Run: %v", err)
 	}
 	if report.Passed() {
 		t.Fatal("expected failure when /negotiate returns 404")
+	}
+}
+
+type handlerTransport struct{ http.Handler }
+
+func (tr handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	w := httptest.NewRecorder()
+	tr.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
+func replayWithHandler(t *testing.T, decide http.Handler) error {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.Handle("/negotiate", orchestrator.NegotiateHandler(orchestrator.TierL0Mediated))
+	mux.Handle("/decide", decide)
+	h := harness{deciderURL: "http://decider.test", httpClient: &http.Client{Transport: handlerTransport{mux}}}
+	return h.checkDecideReplay(t.Context(), &v2.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "1"})
+}
+
+func TestDecideReplayComparesDoneProposals(t *testing.T) {
+	for _, tc := range []struct {
+		name, secondID, secondParams, wantErr string
+	}{
+		{"changed proposal ID", "p2", `{"a":1,"b":2}`, "replay changed proposal_id"},
+		{"changed intent params", "p1", `{"a":1,"b":3}`, "replay changed proposal content"},
+		{"equivalent intent params", "p1", `{ "b": 2.0, "a": 1 }`, ""},
+		{"invalid intent params", "p1", `{"a":1,"a":1,"b":2}`, "invalid intents[0].params_json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			handler := orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+				calls++
+				id, params := "p1", `{"a":1,"b":2}`
+				if calls == 2 {
+					id, params = tc.secondID, tc.secondParams
+				}
+				return &v2.Proposal{
+					ProposalId: id, ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+					Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+					Intents: []*v2.EffectIntent{{
+						IntentId: "out", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: []byte(params),
+					}},
+				}, nil
+			}), nil)
+			err := replayWithHandler(t, handler)
+			if calls != 2 {
+				t.Fatalf("got %d calls, want 2 (err = %v)", calls, err)
+			}
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("got %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestDecideReplayRejectsTrailingNDJSON(t *testing.T) {
+	err := replayWithHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-ndjson")
+		_, _ = io.WriteString(w, `{"proposal":{"proposalId":"p","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"WAIT_OR_DONE_KIND_DONE"}}}
+{"delta":{"text":"late"}}
+`)
+	}))
+	if err == nil || !strings.Contains(err.Error(), "trailing line after proposal") {
+		t.Fatalf("expected trailing line rejection, got %v", err)
 	}
 }

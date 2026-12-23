@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	rand "math/rand/v2"
 	"net/http"
@@ -447,6 +448,26 @@ func (w *World) known() []string {
 	return out
 }
 
+// completedDeletions 按 Session ID 排序去重，覆盖已被替换的会话和仍在已知列表中的子会话。
+func (w *World) completedDeletions(ctx context.Context) ([]string, error) {
+	ids := slices.Concat(w.known(), w.deleted, w.effectSim.sessions)
+	slices.Sort(ids)
+	var completed []string
+	for _, sid := range slices.Compact(ids) {
+		tomb, err := w.deletions.Get(ctx, sid)
+		if errors.Is(err, lifecycle.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("get tombstone %s: %w", sid, err)
+		}
+		if !tomb.CompletedAt.IsZero() {
+			completed = append(completed, sid)
+		}
+	}
+	return completed, nil
+}
+
 // Fingerprint 返回全部持久状态与出站信封的确定性摘要，供确定性及 PG/分片差分校验使用。
 func (w *World) Fingerprint() string {
 	ctx := context.Background()
@@ -465,6 +486,14 @@ func (w *World) Fingerprint() string {
 			h := sha256.Sum256(wire)
 			fmt.Fprintf(&buf, "%x\n", h)
 		}
+	}
+	// 只比较删除完成集合。快照生成时机随存储实现而异，残留由不变量单独检查。
+	completed, err := w.completedDeletions(ctx)
+	if err != nil {
+		fmt.Fprintf(&buf, "deletions error: %v\n", err)
+	}
+	for _, sid := range completed {
+		fmt.Fprintf(&buf, "deleted:%s\n", sid)
 	}
 	if w.opts.Effects {
 		buf.Write(w.effectSim.fingerprint.Bytes())
