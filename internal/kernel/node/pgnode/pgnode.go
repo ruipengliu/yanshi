@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
 
@@ -291,6 +292,7 @@ func (in *Inbox) PendingItems(ctx context.Context, endUser, nodeID string) ([]*v
 			if err := r.Scan(&p.Data, &p.Version); err != nil {
 				return nil, err
 			}
+			metrics.RecordInboxPayload(p.Version)
 			return p.Decode()
 		})
 		return err

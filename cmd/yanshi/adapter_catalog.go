@@ -15,7 +15,6 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/extensions/a2a"
-	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
@@ -185,27 +184,22 @@ func (cfg *serveConfig) configureAdapterCatalog(opts *wiring.Options) ([]wiring.
 		return nil, nil
 	}
 	keys := opts.Security.KernelKeys
-	// loadRoleKeys 已保证 Gateway 每个审批域均有私钥。
 	var approvalDomains map[string]bool
 	if cfg.roles["gateway"] && (cfg.production || cfg.kernelApprovalKeys != "") {
-		approvalDomains = make(map[string]bool)
-		if keys != nil {
-			for _, key := range keys.JWKS().Keys {
-				if key.Purpose == auth.PurposeApprovalProof {
-					approvalDomains[key.Domain] = true
-				}
-			}
-		}
+		approvalDomains = approvalSignerDomains(keys)
 	}
 	for _, r := range regs {
 		line := r.BusinessLine
+		if cfg.production && strings.TrimSpace(line) == "" {
+			return nil, errors.New("-production requires an explicit business_line for A2A in -adapter-catalog")
+		}
 		if line == "" {
 			continue
 		}
 		if approvalDomains != nil && !approvalDomains[line] {
 			return nil, fmt.Errorf("missing -kernel-approval-keys signer for A2A business line %q", line)
 		}
-		if cfg.roles["worker"] && (cfg.production || cfg.kernelExecutionKeys != "") && (keys == nil || !keys.CanSignExecutionProof(line)) {
+		if cfg.workerHandles(line) && (cfg.production || cfg.kernelExecutionKeys != "") && (keys == nil || !keys.CanSignExecutionProof(line)) {
 			return nil, fmt.Errorf("missing -kernel-execution-keys signer for A2A business line %q", line)
 		}
 	}

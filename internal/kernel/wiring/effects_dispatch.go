@@ -122,12 +122,20 @@ func (k *Kernel) dispatchReadyEffect(ctx context.Context, st *session.State, row
 	}
 }
 
-func (k *Kernel) dispatchCustomAdapter(callCtx context.Context, custom effect.AdapterClient, sent effect.Effect) (*effect.Evidence, error) {
+func (k *Kernel) dispatchCustomAdapter(callCtx context.Context, custom effect.AdapterClient, sent effect.Effect) (evidence *effect.Evidence, err error) {
+	kind := "custom"
+	if sent.AdapterID == effect.ThirdPartyA2AAdapterID {
+		kind = "a2a"
+	}
+	defer func() { recordDispatch(kind, err) }()
 	if k.opts.AdapterCatalog == nil {
 		return nil, service.ErrExecutionConfiguration
 	}
 	cc, ok := custom.(effect.ControlledAdapterClient)
 	if !ok {
+		if k.opts.Security.RequireControlledDispatch {
+			return nil, service.ErrExecutionConfiguration
+		}
 		return custom.Dispatch(callCtx, sent)
 	}
 	d, err := k.Service.BuildControlledDispatch(callCtx, sent.Key, service.ControlledDispatchOptions{Audience: sent.AdapterID})
@@ -222,7 +230,7 @@ func (k *Kernel) dispatchCatalogCapabilityEffect(ctx context.Context, st *sessio
 	}, service.ApprovalProofFromEffect(row))
 }
 
-func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool capability.Tool, execID string, sent effect.Effect) (*effect.Evidence, error) {
+func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool capability.Tool, execID string, sent effect.Effect) (evidence *effect.Evidence, err error) {
 	inv := capability.Invocation{
 		SessionID:    st.SessionID,
 		RunID:        execID,
@@ -236,12 +244,13 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 	var execErr error
 	mcp := capname.IsMCP(tool.Spec.Name)
 	ci, controlled := tool.Local.(capability.ControlledInvoker)
-	keys := k.opts.Security.KernelKeys
-	switch {
-	case mcp && keys != nil && keys.HasExecutionKeys():
-		if !controlled {
-			return nil, service.ErrExecutionConfiguration
-		}
+	security := k.opts.Security
+	keys := security.KernelKeys
+	enabled := mcp && keys != nil && keys.HasExecutionKeys()
+	if mcp {
+		defer func() { recordDispatch("mcp", err) }()
+	}
+	if enabled && controlled {
 		d, err := k.Service.BuildControlledDispatch(callCtx, sent.Key, service.ControlledDispatchOptions{Audience: sent.AdapterID})
 		if err != nil {
 			return nil, err
@@ -250,9 +259,18 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 			return nil, effect.ErrTransition
 		}
 		res, execErr = ci.InvokeControlled(callCtx, d)
-	case mcp && (!tool.Spec.ReadOnly || sent.ApprovalProofID != "" || tool.RequiresApproval()):
-		return nil, service.ErrExecutionConfiguration
-	default:
+	} else {
+		if mcp {
+			// 有签发能力时缺失受控接口不能自动降级。生产只允许显式开启的只读兼容。
+			legacy := !enabled
+			if security.RequireControlledDispatch {
+				legacy = security.LegacyReadOnlyDispatch
+			}
+			if !legacy || !tool.Spec.ReadOnly || sent.ApprovalProofID != "" || tool.RequiresApproval() {
+				return nil, service.ErrExecutionConfiguration
+			}
+			metrics.RecordLegacyPath(metrics.LegacyControlledDispatch)
+		}
 		if ri, ok := tool.Local.(capability.ResultInvoker); ok {
 			res, execErr = ri.InvokeResult(callCtx, inv)
 		} else {
@@ -350,6 +368,8 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 				if keys == nil || !keys.CanSignExecutionProof(st.Created.GetBusinessLine()) {
 					return effect.VerifiedApproval{}, service.ErrExecutionConfiguration
 				}
+			} else if k.opts.Security.RequireControlledDispatch {
+				return effect.VerifiedApproval{}, service.ErrExecutionConfiguration
 			}
 			if err := k.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
 				return effect.VerifiedApproval{}, retryAuthorizationError(err)
@@ -450,7 +470,9 @@ func (c compositeAdapter) Dispatch(ctx context.Context, e effect.Effect) (*effec
 		if err != nil {
 			return nil, err
 		}
-		return nil, c.kernel.sendControlled(ctx, st, e, tool)
+		err = c.kernel.sendControlled(ctx, st, e, tool)
+		recordDispatch(e.AdapterID, err)
+		return nil, err
 	}
 	if e.AdapterID == effect.CapabilityAdapterID {
 		st, tool, err := c.kernel.retryTool(ctx, e)

@@ -116,7 +116,7 @@ func ValidateAdapterRegistration(reg AdapterRegistration) error {
 	}
 	// 严格解码会将未指定模式补成 NONE，必须先检查原始声明。
 	s := reg.Spec
-	if s == nil || s.CapabilityId == "" || s.CapabilityVersion == "" || s.CanonicalizerVersion == "" ||
+	if s == nil || s.RequiresPrepare || s.CapabilityId == "" || s.CapabilityVersion == "" || s.CanonicalizerVersion == "" ||
 		s.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_UNSPECIFIED ||
 		s.ReconcileMode == v2.ReconcileMode_RECONCILE_MODE_UNSPECIFIED ||
 		s.CancelMode == v2.CancelMode_CANCEL_MODE_UNSPECIFIED ||

@@ -18,6 +18,7 @@ spec:
           image: yanshi
           args: [serve, -production, -moderation=http, -s3-ssl, -roles=gateway, -addr=0.0.0.0:8080, -peer-addr=0.0.0.0:7070, -peer-advertise=http://$(POD_IP):7070,
             -storage=postgres, -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
+            -kernel-approval-keys=/etc/yanshi/keys/approval, -kernel-execution-keys=/etc/yanshi/keys/execution-pub,
             -businesslines=/etc/yanshi/businesslines,
             -pricing=/etc/yanshi/pricing/pricing.yaml, -blob=s3, -notify-shards=16, -sandbox=k8s]
           env:

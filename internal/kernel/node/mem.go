@@ -12,6 +12,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
 // nodeKey 不含业务线：存储按 EndUser 寻址，Scope 另行约束授权。
@@ -221,6 +222,7 @@ func (m *MemInbox) PendingItems(_ context.Context, endUser, nodeID string) ([]*v
 	}
 	var items []*v2.InboxItem
 	for _, row := range b.items {
+		metrics.RecordInboxPayload(row.Version)
 		item, err := row.Decode()
 		if err != nil {
 			return nil, 0, err

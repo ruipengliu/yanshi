@@ -2,6 +2,7 @@ package mcpcap
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
@@ -72,6 +74,7 @@ func EffectSpec(tool capability.Tool) *v2.AdapterCapabilitySpec {
 
 func (t remoteTool) InvokeControlled(ctx context.Context, d *v2.ControlledDispatch) (capability.Result, error) {
 	if d.GetRequest().GetCapabilityId() != t.spec.Name || d.GetCommand().GetBusinessLine() != t.server.BusinessLine {
+		metrics.RecordControlledRejection("mcp", "binding_mismatch")
 		return capability.Result{}, ErrControlledDispatchRejected
 	}
 	return t.connector.InvokeControlled(ctx, d)
@@ -127,9 +130,11 @@ func (c *Connector) resolveControlled(ctx context.Context, d *v2.ControlledDispa
 func (c *Connector) InvokeControlled(ctx context.Context, d *v2.ControlledDispatch) (capability.Result, error) {
 	cfg := c.Controlled
 	if cfg == nil {
+		metrics.RecordControlledRejection("mcp", "config")
 		return capability.Result{}, ErrControlledDispatchRequired
 	}
 	if v2.ValidateControlledDispatch(d) != nil || d.Command.GetJson() == nil {
+		metrics.RecordControlledRejection("mcp", "binding_mismatch")
 		return capability.Result{}, ErrControlledDispatchRejected
 	}
 	cmd, req := d.Command, d.Request
@@ -138,21 +143,27 @@ func (c *Connector) InvokeControlled(ctx context.Context, d *v2.ControlledDispat
 		now = time.Now
 	}
 	if !now().Before(req.Deadline.AsTime()) {
+		metrics.RecordControlledRejection("mcp", "expired")
 		return capability.Result{}, fmt.Errorf("%w: %w", ErrControlledDispatchRejected, adapter.ErrDispatchDeadline)
 	}
 	callCtx, cancel := context.WithDeadline(ctx, req.Deadline.AsTime())
 	defer cancel()
 	target, err := c.resolveControlled(callCtx, d)
 	if err != nil {
+		if errors.Is(err, ErrControlledDispatchRejected) {
+			metrics.RecordControlledRejection("mcp", "binding_mismatch")
+		}
 		return capability.Result{}, err
 	}
 	s, t := target.server, target.tool
 	spec, gated := toolSpec(s, t)
 	if cmd.Recipient != s.Name && cmd.Recipient != spec.Name {
+		metrics.RecordControlledRejection("mcp", "binding_mismatch")
 		return capability.Result{}, ErrControlledDispatchRejected
 	}
 	labels, err := policy.NormalizeLabels(cmd.DataLabels)
 	if err != nil {
+		metrics.RecordControlledRejection("mcp", "binding_mismatch")
 		return capability.Result{}, ErrControlledDispatchRejected
 	}
 	untrusted, sensitive := slices.Contains(labels, policy.UntrustedExternal), policy.HasSensitiveLabel(labels)
@@ -167,9 +178,22 @@ func (c *Connector) InvokeControlled(ctx context.Context, d *v2.ControlledDispat
 		RequireApproval: requireApproval, Spec: EffectSpec(capability.Tool{Spec: spec}),
 	})
 	if err != nil {
+		reason := "denied"
+		switch {
+		case errors.Is(err, adapter.ErrApprovalExpired), errors.Is(err, adapter.ErrExecutionExpired), errors.Is(err, adapter.ErrDispatchDeadline):
+			reason = "expired"
+		case errors.Is(err, adapter.ErrInvalidBinding):
+			reason = "binding_mismatch"
+		case errors.Is(err, adapter.ErrInvalidToken):
+			reason = "invalid_proof"
+		case errors.Is(err, adapter.ErrReplayConflict):
+			reason = "replay"
+		}
+		metrics.RecordControlledRejection("mcp", reason)
 		return capability.Result{}, fmt.Errorf("%w: %w", ErrControlledDispatchRejected, err)
 	}
 	if decision.Replay {
+		metrics.RecordControlledRejection("mcp", "replay")
 		return capability.Result{}, adapter.ErrReplayConflict
 	}
 	inv := capability.Invocation{
@@ -177,5 +201,11 @@ func (c *Connector) InvokeControlled(ctx context.Context, d *v2.ControlledDispat
 		Arguments: string(cmd.GetJson().GetParamsJson()), State: &session.State{Seq: cmd.SessionSeq},
 	}
 	// 复核窗口只限制启动时刻。解析引用也会耗时，实际发送前再检查一次。
-	return c.call(callCtx, target.conn, s, t.Name, inv, func() bool { return now().Before(decision.ValidUntil) })
+	return c.call(callCtx, target.conn, s, t.Name, inv, func() bool {
+		valid := now().Before(decision.ValidUntil)
+		if !valid {
+			metrics.RecordControlledRejection("mcp", "expired")
+		}
+		return valid
+	})
 }

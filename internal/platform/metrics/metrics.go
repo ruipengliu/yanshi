@@ -63,11 +63,12 @@ const (
 	LegacyOutboxV1
 	LegacyMCPAttestsSpeakers
 	LegacyEntryA
+	LegacyControlledDispatch
 )
 
 var legacyPathNames = [...]string{
 	"card_event", "oneshot_route", "agent_def_call", "outbox_v1_cursor", "mcp_attests_speakers",
-	"entry_a",
+	"entry_a", "controlled_dispatch_legacy",
 }
 
 var legacyPathHits = counter("legacy_path_hits_total", "在线兼容路径命中次数。", "path")

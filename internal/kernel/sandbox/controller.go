@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
@@ -193,9 +194,13 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		ok = ok && cmd.GetReceiverId() == id && cmd.GetBusinessLine() == st.Created.GetBusinessLine() &&
 			cmd.GetEndUser() == endUser && cmd.GetAdapterId() == effect.SandboxAdapterID && v2.ValidateControlledDispatch(ci.Dispatch) == nil
 	} else if c.RequireControlled {
-		ok = false
+		metrics.RecordControlledRejection("sandbox", "legacy_blocked")
+		return true, c.Hub.Inbox.Remove(ctx, endUser, id, callID)
 	}
 	if !ok || id != NodeID(sid) {
+		if ci != nil {
+			metrics.RecordControlledRejection("sandbox", "binding_mismatch")
+		}
 		return true, c.Hub.Inbox.Remove(ctx, endUser, id, callID)
 	}
 
@@ -246,7 +251,17 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		}
 		exec.SetControlled(nodesdk.ControlledConfig{Domain: st.Created.GetBusinessLine(), Audience: effect.SandboxAdapterID, NodeID: id,
 			Verifier: c.Verifier, ExecutionVerifier: c.ExecutionVerifier, Checker: executionCheck(c.CheckExecution)})
-		return exec.ExecuteControlled(ctx, ci)
+		res, err := exec.ExecuteControlled(ctx, ci)
+		if errors.Is(err, nodesdk.ErrControlledRejected) {
+			reason := "denied"
+			if c.CheckExecution == nil || c.ExecutionVerifier == nil && c.Verifier == nil {
+				reason = "config"
+			} else if !start.Before(ci.Dispatch.Request.Deadline.AsTime()) {
+				reason = "expired"
+			}
+			metrics.RecordControlledRejection("sandbox", reason)
+		}
+		return res, err
 	})
 	var duration time.Duration
 	if err == nil && res != nil {

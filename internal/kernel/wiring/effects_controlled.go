@@ -2,17 +2,20 @@ package wiring
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
@@ -61,13 +64,28 @@ func (k *Kernel) dispatchReceiverEffect(ctx context.Context, st *session.State, 
 	}, service.ApprovalProofFromEffect(row))
 }
 
-func (k *Kernel) sendReceiver(ctx context.Context, st *session.State, sent effect.Effect, tool capability.Tool) error {
+func recordDispatch(kind string, err error) {
+	outcome := "dispatched"
+	if err != nil {
+		outcome = "error"
+		if errors.Is(err, service.ErrExecutionConfiguration) || errors.Is(err, service.ErrInvalid) ||
+			errors.Is(err, effect.ErrTransition) || errors.Is(err, effect.ErrInvalid) ||
+			errors.Is(err, auth.ErrInvalidKernelToken) || isControlledAuthError(err) {
+			outcome = "rejected"
+		}
+	}
+	metrics.RecordControlledDispatch(kind, outcome)
+}
+
+func (k *Kernel) sendReceiver(ctx context.Context, st *session.State, sent effect.Effect, tool capability.Tool) (err error) {
+	defer func() { recordDispatch(sent.AdapterID, err) }()
 	user := st.Created.GetEndUser()
 	if k.Hub == nil || (sent.AdapterID == effect.SandboxAdapterID && k.Dispatch == nil) {
 		return service.ErrExecutionConfiguration
 	}
-	keys := k.opts.Security.KernelKeys
-	enabled := keys.HasExecutionKeys()
+	security := k.opts.Security
+	keys := security.KernelKeys
+	enabled := keys != nil && keys.HasExecutionKeys()
 	if enabled && !keys.CanSignExecutionProof(st.Created.GetBusinessLine()) {
 		return service.ErrExecutionConfiguration
 	}
@@ -84,12 +102,17 @@ func (k *Kernel) sendReceiver(ctx context.Context, st *session.State, sent effec
 		}
 		// 原始目录保留可选 read_only 字段。未启用许可的旧部署仅兼容低风险调用。
 		spec := info.Capability(tool.Capability)
-		if sent.ApprovalProofID != "" || tool.RequiresApproval() || spec.GetRisk() != v2.Risk_RISK_LOW || (enabled && !spec.GetReadOnly()) {
+		if sent.ApprovalProofID != "" || tool.RequiresApproval() || spec.GetRisk() != v2.Risk_RISK_LOW ||
+			((enabled || security.RequireControlledDispatch) && !spec.GetReadOnly()) ||
+			(security.RequireControlledDispatch && !security.LegacyReadOnlyDispatch) {
 			return fmt.Errorf("%w: controlled dispatch not negotiated", service.ErrExecutionConfiguration)
 		}
 	} else if enabled {
 		return k.sendControlled(ctx, st, sent, tool)
+	} else if security.RequireControlledDispatch || sent.ApprovalProofID != "" || tool.RequiresApproval() {
+		return service.ErrExecutionConfiguration
 	}
+	metrics.RecordLegacyPath(metrics.LegacyControlledDispatch)
 	inv := &v2.Invoke{SessionId: st.SessionID, ExecId: sent.ExecID, CallId: service.NodeEffectCallID(st.SessionID, sent.EffectID),
 		Capability: fallbackStr(tool.Capability, sent.CapabilityID), ArgumentsJson: sent.ParamsJSON, Deadline: timestamppb.New(sent.ReconcileUntil)}
 	if sent.AdapterID == effect.NodeAdapterID {
@@ -116,6 +139,9 @@ func (k *Kernel) retryReceiver(ctx context.Context, row effect.Effect) (*session
 }
 
 func (k *Kernel) sendControlled(ctx context.Context, st *session.State, sent effect.Effect, tool capability.Tool) error {
+	if k.Hub == nil || (sent.AdapterID == effect.SandboxAdapterID && k.Dispatch == nil) {
+		return service.ErrExecutionConfiguration
+	}
 	d, err := k.Service.BuildControlledDispatch(ctx, sent.Key, service.ControlledDispatchOptions{
 		Operation: fallbackStr(tool.Capability, sent.CapabilityID), ReceiverID: sent.Recipient, Audience: sent.AdapterID,
 	})

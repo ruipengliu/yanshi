@@ -160,24 +160,6 @@ func identityDomain(authMode string, lines []auth.BusinessLine) func(string) (st
 	}
 }
 
-// loadExecutionKeys 兼容仅配置步令牌与审批的旧调用 (gateway, clk)。
-func loadExecutionKeys(stepDir, approvalDir string, args ...any) (*auth.KernelKeyring, error) {
-	if len(args) == 2 {
-		args = []any{"", args[0], false, args[1]}
-	}
-	if len(args) != 4 {
-		return nil, errors.New("invalid kernel key configuration")
-	}
-	executionDir, dirOK := args[0].(string)
-	gateway, gatewayOK := args[1].(bool)
-	worker, workerOK := args[2].(bool)
-	clk, clockOK := args[3].(clock.Clock)
-	if !dirOK || !gatewayOK || !workerOK || !clockOK {
-		return nil, errors.New("invalid kernel key configuration")
-	}
-	return loadRoleKeys(stepDir, approvalDir, executionDir, gateway, worker, clk)
-}
-
 func loadRoleKeys(stepDir, approvalDir, executionDir string, gateway, worker bool, clk clock.Clock) (*auth.KernelKeyring, error) {
 	keys, err := auth.NewKernelKeyring(clk, 0)
 	if err != nil {

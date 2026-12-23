@@ -56,17 +56,17 @@ func TestServeApprovalKeys(t *testing.T) {
 			write(verify, "PUBLIC KEY", der)
 		}
 	}
-	if _, err := loadExecutionKeys(step, step, true, clk); err == nil {
+	if _, err := loadRoleKeys(step, step, "", true, false, clk); err == nil {
 		t.Fatal("reused key")
 	}
-	if _, err := loadExecutionKeys("", sign, false, clk); err == nil {
+	if _, err := loadRoleKeys("", sign, "", false, false, clk); err == nil {
 		t.Fatal("worker accepted private key")
 	}
-	old, err := loadExecutionKeys(step, "", true, clk)
+	old, err := loadRoleKeys(step, "", "", true, false, clk)
 	must(err)
-	gateway, err := loadExecutionKeys(step, sign, true, clk)
+	gateway, err := loadRoleKeys(step, sign, "", true, false, clk)
 	must(err)
-	worker, err := loadExecutionKeys("", verify, false, clk)
+	worker, err := loadRoleKeys("", verify, "", false, false, clk)
 	must(err)
 	gen := ids.Sequential("keys")
 	sid, err := gen.Session("user")
@@ -157,7 +157,7 @@ func TestServeKernelRotation(t *testing.T) {
 		}
 	}
 	load := func(dir string, gateway bool) *auth.KernelKeyring {
-		keys, err := loadExecutionKeys("", dir, gateway, clk)
+		keys, err := loadRoleKeys("", dir, "", gateway, false, clk)
 		must(err)
 		return keys
 	}
@@ -194,16 +194,16 @@ func TestServeKernelRotation(t *testing.T) {
 	if _, err := retired.VerifyApprovalProof(before, "biz", b); err == nil {
 		t.Fatal("retired signer accepted")
 	}
-	if _, err := loadExecutionKeys("", switched, false, clk); err == nil {
+	if _, err := loadRoleKeys("", switched, "", false, false, clk); err == nil {
 		t.Fatal("worker loaded signer")
 	}
-	if _, err := loadExecutionKeys("", both, true, clk); err == nil {
+	if _, err := loadRoleKeys("", both, "", true, false, clk); err == nil {
 		t.Fatal("gateway missing signer")
 	}
 	// 用同一配置加载器独立验证步令牌目录的旧命名及切换顺序。
-	stepBefore, err := loadExecutionKeys(prepare, "", true, clk)
+	stepBefore, err := loadRoleKeys(prepare, "", "", true, false, clk)
 	must(err)
-	stepAfter, err := loadExecutionKeys(switched, "", false, clk)
+	stepAfter, err := loadRoleKeys(switched, "", "", false, false, clk)
 	must(err)
 	if keys := stepBefore.JWKS().Keys; len(keys) != 2 || keys[1].KID != "step-biz" {
 		t.Fatal("legacy step kid changed")
@@ -224,7 +224,7 @@ func TestServeKernelRotation(t *testing.T) {
 	next, err := os.ReadFile(filepath.Join(switched, "biz@approval-next.pem"))
 	must(err)
 	must(os.WriteFile(filepath.Join(prepare, "biz@approval-next.pem"), next, 0600))
-	if _, err := loadExecutionKeys("", prepare, true, clk); err == nil {
+	if _, err := loadRoleKeys("", prepare, "", true, false, clk); err == nil {
 		t.Fatal("ambiguous signers")
 	}
 }
