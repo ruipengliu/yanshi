@@ -109,6 +109,9 @@ func serve(args []string) error {
 	if mcpConn != nil {
 		mcpConn.Artifacts, mcpConn.Log = kernel.Artifacts, b.Stores.Log
 		defer mcpConn.Close()
+		if err := cfg.configureMCPControlled(ctx, mcpConn, kernel); err != nil {
+			return err
+		}
 	}
 	if listeners.adapter != nil {
 		handler := http.NewServeMux()

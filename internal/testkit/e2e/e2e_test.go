@@ -22,6 +22,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
 	"github.com/ruipengliu/yanshi/internal/gateway"
 	"github.com/ruipengliu/yanshi/internal/gateway/call/calltask"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
@@ -106,6 +107,7 @@ type stores struct {
 	blobs          artifact.BlobStore
 	artifacts      *artifact.Service
 	mcp            capability.MCPSource
+	wrapMCP        func(capability.MCPSource) capability.MCPSource
 	pusher         notify.Pusher
 	voice          *fake.Provider
 	holdFor        time.Duration
@@ -252,6 +254,14 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 			Pusher:       st.pusher,
 		},
 	})
+	if conn, ok := st.mcp.(*mcpcap.Connector); ok && conn.Controlled == nil {
+		controlled, err := mcpcap.NewLocalControlledConfig(keys.JWKS(), clk.Now, core.Service.CheckExecution)
+		executionMust(t, err)
+		conn.Controlled = controlled
+	}
+	if st.wrapMCP != nil {
+		core.Catalog.MCP = st.wrapMCP(st.mcp)
+	}
 	dec.kernel = core
 
 	ctx, cancel := context.WithCancel(context.Background())

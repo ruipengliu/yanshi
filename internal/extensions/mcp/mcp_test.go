@@ -3,21 +3,28 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/ruipengliu/yanshi/api/jcs"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
 func testMCPPageOptions(budget int) map[string]any {
@@ -44,8 +51,10 @@ func TestMCPDiscoveryAndInvocation(t *testing.T) {
 			}
 			return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "客户"}, &mcpsdk.ImageContent{MIMEType: "image/png", Data: []byte("PNG")}}}, nil
 		})
+	var writes atomic.Int32
 	backend.AddTool(&mcpsdk.Tool{Name: "write", InputSchema: schema, Annotations: &mcpsdk.ToolAnnotations{IdempotentHint: true}},
 		func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+			writes.Add(1)
 			return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "refused"}}}, nil
 		})
 	backend.AddTool(&mcpsdk.Tool{Name: "page", InputSchema: schema, Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: true}},
@@ -121,7 +130,15 @@ func TestMCPDiscoveryAndInvocation(t *testing.T) {
 	if declared.IdempotencyMode != v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE || declared.ReconcileMode != v2.ReconcileMode_RECONCILE_MODE_NONE || declared.CancelMode != v2.CancelMode_CANCEL_MODE_NONE {
 		t.Fatalf("an MCP hint promoted an effect mode: %v", declared)
 	}
-	if _, err := write.Local.Invoke(ctx, args); err == nil || err.Error() != "refused" {
+	if declared.CapabilityVersion != capability.ToolVersion(write).CapabilityVersion {
+		t.Fatal("discovery version mismatch")
+	}
+	if _, err := write.Local.Invoke(ctx, args); !errors.Is(err, adapter.ErrExecutionDenied) || writes.Load() != 0 {
+		t.Fatalf("bare write = %v, calls=%d", err, writes.Load())
+	}
+	connector.Controlled = &mcpcap.ControlledConfig{ExecutionVerifier: testAuthority{}, Checker: testAuthority{}, AllowLegacyReadOnly: true}
+	d := testWriteDispatch(t, write, args)
+	if _, err := write.Local.(capability.ControlledInvoker).InvokeControlled(ctx, d); !capability.IsToolError(err) || err.Error() != "refused" || writes.Load() != 1 {
 		t.Fatalf("tool error = %v", err)
 	}
 	search := byName[mcpcap.ToolName("crm", "search.customers")]
@@ -148,7 +165,7 @@ func TestMCPDiscoveryAndInvocation(t *testing.T) {
 
 func TestMCPHandlerAuthentication(t *testing.T) {
 	h := Handler{Token: "secret", Source: &mcpcap.Connector{}}
-	for _, route := range []string{toolsPath, invokePath} {
+	for _, route := range []string{toolsPath, invokePath, controlledDispatchPath} {
 		r := httptest.NewRequest(http.MethodPost, route, strings.NewReader(`{}`))
 		r.Header.Set("Content-Type", "application/json")
 		for _, token := range []string{"", "wrong"} {
@@ -173,6 +190,81 @@ func TestMCPHasExternalCredentials(t *testing.T) {
 	} {
 		if !HasExternalCredentials([]mcpcap.Server{{}, server}) {
 			t.Fatal("credential-bearing registration was missed")
+		}
+	}
+}
+
+// 传输测试固定复核裁决，真实签发与验签见连接器和端到端测试。
+type testAuthority struct{}
+
+func (testAuthority) VerifyExecutionProof(token, domain string, b adapter.ExecutionProofBinding) (adapter.TokenLifetime, error) {
+	if token != "proof" || domain != "demo" || b.EndUser != "u1" {
+		return adapter.TokenLifetime{}, adapter.ErrInvalidToken
+	}
+	return adapter.TokenLifetime{JTI: token, ExpiresAt: b.Deadline}, nil
+}
+func (testAuthority) CheckExecution(_ context.Context, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+	return &v2.ExecutionCheckResponse{RequestId: req.RequestId, Authorized: true, RevocationEpoch: 1, ValidUntil: timestamppb.New(time.Now().Add(time.Second))}, nil
+}
+
+func testWriteDispatch(t *testing.T, tool capability.Tool, args capability.Invocation) *v2.ControlledDispatch {
+	t.Helper()
+	params := []byte(args.Arguments)
+	sha, err := jcs.ParamsSHA256(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection := &v2.SafetyProjection{Recipient: "crm", PayloadSha256: sha}
+	digests, err := adapter.ComputeDigestBinding(adapter.CommandInput{SessionID: args.SessionID, EffectID: "effect", CapabilityID: tool.Spec.Name, Recipient: "crm", ParamsJSON: params, Projection: projection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &v2.ControlledDispatch{ProtocolVersion: 1,
+		Request: &v2.DispatchRequest{EffectId: "effect", DispatchEpoch: 1, DeliveryNo: 1, CapabilityId: tool.Spec.Name, CapabilityVersion: capability.ToolVersion(tool).CapabilityVersion,
+			Deadline: timestamppb.New(time.Now().Add(time.Minute)), ParamsSha256: sha},
+		Command: &v2.BoundCommand{SessionId: args.SessionID, ExecId: "exec", BusinessLine: args.BusinessLine, EndUser: args.EndUser, AdapterId: effect.CapabilityAdapterID,
+			ReceiverId: "mcp:crm", Recipient: "crm", Operation: tool.Spec.Name, Resource: "ticket", PolicyVersion: "v1", CanonicalizerVersion: "jcs", ProjectionSha256: digests.ProjectionSHA256,
+			Payload: &v2.BoundCommand_Json{Json: &v2.JsonCommand{ParamsJson: params, SafetyProjection: projection}}},
+		Authorization: &v2.Authorization{ExecutionProof: "proof", RevocationEpoch: 1, Approval: &v2.Authorization_Exempt{Exempt: &v2.ExemptExecution{}}}}
+}
+
+func TestControlledRoute(t *testing.T) {
+	h := Handler{Source: &mcpcap.Connector{}}
+	for _, tc := range []struct {
+		method, content, body string
+		want                  int
+	}{
+		{"GET", "application/json", "{}", 405},
+		{"POST", "text/plain", "{}", 415},
+		{"POST", "application/json", `{"protocolVersion":1,"protocolVersion":1}`, 400},
+		{"POST", "application/x-protobuf", "invalid", 400},
+	} {
+		req := httptest.NewRequest(tc.method, controlledDispatchPath, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", tc.content)
+		res := recordResponse(h, req)
+		res.Body.Close()
+		if res.StatusCode != tc.want || res.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("status=%d headers=%v", res.StatusCode, res.Header)
+		}
+	}
+	for _, tc := range []struct {
+		status int
+		cause  error
+	}{{400, adapter.ErrInvalidToken}, {401, adapter.ErrInvalidToken}, {415, adapter.ErrInvalidToken}, {403, adapter.ErrExecutionDenied}, {502, nil}} {
+		remote, err := NewRemoteSource("https://adapter.test", "", &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != controlledDispatchPath || r.Header.Get("Content-Type") != "application/x-protobuf" {
+				t.Fatal("wrong controlled route")
+			}
+			w := httptest.NewRecorder()
+			w.WriteHeader(tc.status)
+			return w.Result(), nil
+		})})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = remote.invokeControlled(t.Context(), &v2.ControlledDispatch{})
+		if err == nil || (tc.cause != nil && !errors.Is(err, tc.cause)) || (tc.cause == nil && (errors.Is(err, adapter.ErrExecutionDenied) || capability.IsToolError(err) || errors.Is(err, adapter.ErrInvalidToken))) {
+			t.Errorf("HTTP %d = %v", tc.status, err)
 		}
 	}
 }

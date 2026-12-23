@@ -63,6 +63,16 @@ func IsMCPServer(name string) bool { return mcpServerName.MatchString(name) }
 // IsMCP 判断日志中的完整 MCP 工具名，Apply 用它限制 attested 结果的来源。
 func IsMCP(name string) bool { return mcpToolName.MatchString(name) }
 
+func MCPReceiverID(server string) string { return "mcp:" + server }
+
+// ParseMCPServer 从完整工具名中取出登记名和路由后的工具名。
+func ParseMCPServer(toolName string) (server, tool string, ok bool) {
+	if !IsMCP(toolName) {
+		return "", "", false
+	}
+	return CutRouted(strings.TrimPrefix(toolName, MCPToolPrefix))
+}
+
 func IsScheduleInput(id string) bool { return strings.HasPrefix(id, ScheduleInputPrefix) }
 
 func SandboxNodeID(sessionID string) string { return SandboxNodePrefix + sessionID }

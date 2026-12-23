@@ -1007,7 +1007,7 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 	})
 
 	t.Run("split_adapter_worker_mcp_capability", func(t *testing.T) {
-		clk := clock.NewFake(time.Unix(1700000000, 0))
+		clk := clock.NewFake(time.Now().Truncate(time.Second))
 		const internalToken = "split-adapter-secret"
 		const upstreamSecret = "upstream-oauth-secret"
 
@@ -1020,15 +1020,15 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 				return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "customer-ok"}}}, nil
 			})
 		upstreamHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return mcpBackend }, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
-		upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamSrv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer "+upstreamSecret {
 				t.Errorf("adapter failed to inject upstream secret")
 			}
 			upstreamHandler.ServeHTTP(w, r)
 		}))
-		defer upstreamSrv.Close()
+		upstreamClient := upstreamSrv.Client()
 
-		connector := &mcpcap.Connector{
+		connector := &mcpcap.Connector{HTTPClient: upstreamClient,
 			Servers: []mcpcap.Server{{
 				Name: "crm", BusinessLine: "biz", URL: upstreamSrv.URL, Timeout: 5 * time.Second,
 				Headers: map[string]string{"Authorization": "Bearer " + upstreamSecret},
@@ -1037,15 +1037,18 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 		}
 		defer connector.Close()
 
-		adapterSrv := httptest.NewServer(adaptermcp.Handler{Token: internalToken, Source: connector})
-		defer adapterSrv.Close()
+		adapterSrv := httptest.NewTestServer(t, adaptermcp.Handler{Token: internalToken, Source: connector, RequireControlled: true})
+		adapterClient := adapterSrv.Client()
 
 		remoteMCP, err := adaptermcp.NewRemoteSource(adapterSrv.URL, internalToken, &http.Client{
 			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if strings.Contains(r.Header.Get("Authorization"), upstreamSecret) {
 					t.Errorf("worker leaked upstream secret")
 				}
-				return http.DefaultTransport.RoundTrip(r)
+				if r.URL.Path == "/v2/adapter/mcp/invoke" {
+					t.Error("unexpected legacy invocation")
+				}
+				return adapterClient.Transport.RoundTrip(r)
 			}),
 		})
 		executionMust(t, err)
@@ -1063,8 +1066,13 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 		})
 		executionMust(t, err)
 
+		keys, err := auth.NewKernelKeyring(clk, 0)
+		executionMust(t, err)
+		executionMust(t, keys.GenerateKey(auth.PurposeExecutionProof, "biz", "biz-exec"))
 		stores := wiring.Memory(clk)
-		core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, MCP: remoteMCP, Blobs: artifact.NewMemBlobs()})
+		core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, MCP: remoteMCP, Blobs: artifact.NewMemBlobs(), Security: wiring.SecurityOptions{KernelKeys: keys}})
+		connector.Controlled, err = mcpcap.NewLocalControlledConfig(keys.JWKS(), clk.Now, core.Service.CheckExecution)
+		executionMust(t, err)
 
 		sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "u1", TargetID: "companion"})
 		executionMust(t, err)

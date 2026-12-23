@@ -60,6 +60,7 @@ type serveConfig struct {
 	migrate                     bool
 
 	mcpDir, kernelApprovalKeys, kernelStepKeys, kernelExecutionKeys string
+	adapterJWKSFile, adapterJWKSURL, executionCheckURL              string
 	adapterAddr, a2aConfig, adapterURL                              string
 
 	controllers                             int
@@ -114,6 +115,9 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	fs.StringVar(&cfg.kernelApprovalKeys, "kernel-approval-keys", "", "审批密钥目录 <business_line>[@<kid>].pem")
 	fs.StringVar(&cfg.kernelExecutionKeys, "kernel-execution-keys", "", "执行许可密钥目录 <business_line>[@<kid>].pem，仅 Worker 可加载私钥")
 	fs.StringVar(&cfg.kernelStepKeys, "kernel-step-keys", "", "步令牌密钥目录 <business_line>[@<kid>].pem")
+	fs.StringVar(&cfg.adapterJWKSFile, "adapter-jwks-file", os.Getenv("YANSHI_ADAPTER_JWKS_FILE"), "独立 Adapter 的内核公钥 JWKS 文件")
+	fs.StringVar(&cfg.adapterJWKSURL, "adapter-jwks-url", os.Getenv("YANSHI_ADAPTER_JWKS_URL"), "独立 Adapter 的内核公钥 JWKS HTTPS 地址")
+	fs.StringVar(&cfg.executionCheckURL, "execution-check-url", os.Getenv("YANSHI_EXECUTION_CHECK_URL"), "独立 Adapter 在线复核的网关或端点 URL")
 	fs.StringVar(&cfg.adapterAddr, "adapter-addr", "", "Adapter 的内部 HTTP 监听地址；没有 Worker 时默认 127.0.0.1:8081")
 	fs.StringVar(&cfg.a2aConfig, "a2a-config", "", "A2A 出站登记 JSON 文件，仅由 Adapter 角色读取")
 	fs.StringVar(&cfg.adapterURL, "adapter-url", os.Getenv("YANSHI_ADAPTER_URL"), "没有 Adapter 角色的 Worker 访问的内部 Adapter URL")
@@ -172,6 +176,9 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	cfg.roles, err = parseRoles(cfg.rolesFlag)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.roles["adapter"] && len(cfg.roles) == 1 && (cfg.kernelApprovalKeys != "" || cfg.kernelExecutionKeys != "" || cfg.kernelStepKeys != "") {
+		return nil, errors.New("standalone adapter forbids -kernel-approval-keys, -kernel-execution-keys and -kernel-step-keys")
 	}
 	if cfg.a2aConfig != "" && !cfg.roles["adapter"] {
 		return nil, errors.New("-a2a-config requires adapter role")

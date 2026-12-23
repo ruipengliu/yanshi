@@ -1,17 +1,24 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
 	adaptermcp "github.com/ruipengliu/yanshi/internal/extensions/mcp"
 	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
 func defaultMCPPageOptions(budget int) any {
@@ -97,4 +104,49 @@ func bindAdapter(addr, token string) (net.Listener, error) {
 		return nil, errors.New("non-loopback -adapter-addr requires YANSHI_ADAPTER_TOKEN")
 	}
 	return ln, nil
+}
+
+func (cfg *serveConfig) configureMCPControlled(ctx context.Context, conn *mcpcap.Connector, kernel *wiring.Kernel) error {
+	opts := kernel.Options()
+	now := opts.Clock.Now
+	if keys := opts.Security.KernelKeys; keys != nil && keys.HasExecutionKeys() {
+		controlled, err := mcpcap.NewLocalControlledConfig(keys.JWKS(), now, kernel.Service.CheckExecution)
+		if err != nil {
+			return err
+		}
+		conn.Controlled = controlled
+		return nil
+	}
+	if cfg.adapterJWKSFile == "" && cfg.adapterJWKSURL == "" && cfg.executionCheckURL == "" {
+		return nil
+	}
+	if (cfg.adapterJWKSFile == "") == (cfg.adapterJWKSURL == "") || cfg.executionCheckURL == "" {
+		return errors.New("controlled MCP requires -execution-check-url and exactly one of -adapter-jwks-file or -adapter-jwks-url")
+	}
+	checker, err := adapter.NewHTTPExecutionChecker(cfg.executionCheckURL, os.Getenv("YANSHI_EXECUTION_CHECK_TOKEN"), nil)
+	if err != nil {
+		return err
+	}
+	controlled := &mcpcap.ControlledConfig{Checker: checker, Now: now, Deduper: adapter.NewMemDeduper(now, 0)}
+	if cfg.adapterJWKSFile != "" {
+		v, err := adapter.LoadVerifierFromJWKSFile(cfg.adapterJWKSFile, now)
+		if err != nil {
+			return err
+		}
+		controlled.Verifier, controlled.ExecutionVerifier = v, v
+	} else {
+		u, err := url.Parse(cfg.adapterJWKSURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" ||
+			strings.ContainsAny(cfg.adapterJWKSURL, "#\\") {
+			return errors.New("-adapter-jwks-url requires an HTTPS URL without credentials, fragments or backslashes")
+		}
+		client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		v := adapter.NewJWKSVerifier(cfg.adapterJWKSURL, client, now, 0)
+		if err := v.Refresh(ctx); err != nil {
+			return err
+		}
+		controlled.Verifier, controlled.ExecutionVerifier = v, v
+	}
+	conn.Controlled = controlled
+	return nil
 }

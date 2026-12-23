@@ -71,6 +71,11 @@ type ResultInvoker interface {
 	InvokeResult(ctx context.Context, inv Invocation) (Result, error)
 }
 
+// ControlledInvoker 由支持 ADR-0082 受控派发信封的能力提供方实现。
+type ControlledInvoker interface {
+	InvokeControlled(ctx context.Context, dispatch *v2.ControlledDispatch) (Result, error)
+}
+
 type Capability interface {
 	Spec() Spec
 	// Invoke 执行调用；返回的 error 会作为错误结果交给模型。
