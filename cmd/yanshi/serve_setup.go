@@ -32,6 +32,7 @@ const devSessionKeySecret = "yanshi-dev-session-key-secret-v1"
 
 // runtimeSetup 只包含由配置构造的纯 L0 依赖。存储、端口与后台任务由 serve 在预检通过后管理。
 type runtimeSetup struct {
+	a2aRegs       []wiring.AdapterRegistration
 	opts          wiring.Options
 	targets       *target.MemRegistry
 	lines         []auth.BusinessLine
@@ -201,9 +202,13 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		opts.Models.Realtime = cli.RealtimeGateway(logger)
 		opts.Models.ASRModel, opts.Models.TTSModel = "volc/asr-flash", "volc/seed-tts-2.0"
 	}
+	a2aRegs, err := cfg.configureAdapterCatalog(&opts)
+	if err != nil {
+		return nil, err
+	}
 	configureLineLimits(&opts, lines)
 	return &runtimeSetup{
-		opts: opts, targets: targets, lines: lines, prices: prices, limits: limits,
+		a2aRegs: a2aRegs, opts: opts, targets: targets, lines: lines, prices: prices, limits: limits,
 		clientAccess: clientAccess, outboxTokens: outboxTokens, traceExporter: traceExp,
 	}, nil
 }

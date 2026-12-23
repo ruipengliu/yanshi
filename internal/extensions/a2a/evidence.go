@@ -3,10 +3,9 @@ package a2a
 import (
 	"context"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
-
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
 // RecordObservations 以 L0 已派发的效果绑定回执。受理、终态、取消证明分别入账，
@@ -51,46 +50,30 @@ func (item Observation) bind(row effect.Effect) (*effect.Evidence, error) {
 }
 
 type Receiver interface {
-	DispatchObservations(context.Context, *v2.DispatchRequest) ([]Observation, error)
+	DispatchControlledObservations(context.Context, *v2.ControlledDispatch) ([]Observation, error)
 	ReconcileObservations(context.Context, *v2.ReconcileRequest) ([]Observation, error)
 	CancelObservations(context.Context, *v2.CancelEffectRequest) ([]Observation, error)
 }
 
-// EffectClient 由 L0 装配。首笔派发可把 Send 交给 Service.DispatchEffect，对账器使用本客户端。
-// 重投所需的原命令与批准由 L0 提供，适配器私有库无权读取。
+// EffectClient 的首投和重投均由 L0 从账本恢复受控信封。
 type EffectClient struct {
 	Receiver       Receiver
 	RecordEvidence func(context.Context, effect.Evidence) error
-	RestoreCommand func(context.Context, effect.Effect) (effect.ApprovalInput, effect.ApprovalProof, error)
 }
 
 var _ effect.AdapterClient = EffectClient{}
+var _ effect.ControlledAdapterClient = EffectClient{}
 
-func (c EffectClient) Send(ctx context.Context, row effect.Effect, command effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
-	if c.Receiver == nil || row.AdapterID != AdapterID || row.DispatchStage != effect.DispatchStarted {
+func (c EffectClient) DispatchControlled(ctx context.Context, row effect.Effect, d *v2.ControlledDispatch) (*effect.Evidence, error) {
+	if c.Receiver == nil || row.AdapterID != AdapterID || row.DispatchStage != effect.DispatchStarted || d == nil {
 		return nil, effect.ErrInvalid
 	}
-	deadline := row.ReconcileUntil
-	if row.DeliveryNo > 1 {
-		deadline = row.RetryDeadline()
-	}
-	out, err := c.Receiver.DispatchObservations(WithCommand(ctx, command), &v2.DispatchRequest{
-		EffectId: row.EffectID, CapabilityId: row.CapabilityID, CapabilityVersion: row.CapabilityVersion,
-		CapabilityProof: proof.Token, ParamsSha256: row.ParamsSHA256, Deadline: timestamppb.New(deadline),
-		DeliveryNo: uint64(row.DeliveryNo), DispatchEpoch: uint64(row.DispatchEpoch),
-	})
+	out, err := c.Receiver.DispatchControlledObservations(ctx, d)
 	return c.evidence(ctx, row, out, err)
 }
 
-func (c EffectClient) Dispatch(ctx context.Context, row effect.Effect) (*effect.Evidence, error) {
-	if c.RestoreCommand == nil {
-		return nil, effect.ErrInvalid
-	}
-	command, proof, err := c.RestoreCommand(ctx, row)
-	if err != nil {
-		return nil, err
-	}
-	return c.Send(ctx, row, command, proof)
+func (EffectClient) Dispatch(context.Context, effect.Effect) (*effect.Evidence, error) {
+	return nil, adapter.ErrExecutionDenied
 }
 
 func (c EffectClient) Reconcile(ctx context.Context, row effect.Effect) (*effect.Evidence, error) {

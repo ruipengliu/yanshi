@@ -137,7 +137,7 @@ func (k *Kernel) configureEffectPolicyResolver() {
 	switch {
 	case resolve == nil:
 		k.Service.ResolveEffect = k.ResolveEffect
-	case k.opts.AdapterCatalog == nil && k.opts.EffectAdapters == nil:
+	case k.opts.AdapterCatalog == nil && k.opts.EffectAdapters == nil && len(k.opts.EffectAdapterFactories) == 0:
 		k.Service.ResolveEffect = resolve
 	default:
 		k.Service.ResolveEffect = func(ctx context.Context, st *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
@@ -226,4 +226,23 @@ func subsetOf(values, allowed []string) bool {
 		}
 	}
 	return true
+}
+
+// AdapterServices 只向扩展提供装配时所需的内核操作。
+type AdapterServices struct {
+	RecordEvidence func(context.Context, effect.Evidence) error
+}
+
+type EffectAdapterFactory func(AdapterServices) effect.AdapterClient
+
+func (k *Kernel) initAdapterFactories() {
+	clients := maps.Clone(k.opts.EffectAdapters)
+	if clients == nil && len(k.opts.EffectAdapterFactories) > 0 {
+		clients = make(map[string]effect.AdapterClient)
+	}
+	services := AdapterServices{RecordEvidence: k.Service.RecordEffectEvidence}
+	for id, factory := range k.opts.EffectAdapterFactories {
+		clients[id] = factory(services)
+	}
+	k.opts.EffectAdapters = clients
 }

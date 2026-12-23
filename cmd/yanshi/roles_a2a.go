@@ -7,23 +7,33 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
+	"strings"
 	"time"
 
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/extensions/a2a"
-	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
-func configureA2A(ctx context.Context, path, token string, logger *slog.Logger) (a2a.Handler, func(), error) {
-	if token == "" {
+func configureA2A(ctx context.Context, cfg *serveConfig, token string, localCheck adapter.ExecutionChecker, logger *slog.Logger) (a2a.Handler, func(), error) {
+	if strings.TrimSpace(token) == "" {
 		return a2a.Handler{}, nil, errors.New("A2A requires YANSHI_ADAPTER_TOKEN")
 	}
-	dsn, jwksPath := os.Getenv("YANSHI_A2A_DSN"), os.Getenv("YANSHI_A2A_JWKS_FILE")
-	if dsn == "" || jwksPath == "" {
-		return a2a.Handler{}, nil, errors.New("A2A requires its own YANSHI_A2A_DSN and YANSHI_A2A_JWKS_FILE")
+	clk := clock.Real{}
+	controlled, err := cfg.a2aControlled(ctx, localCheck, clk.Now)
+	if err != nil {
+		return a2a.Handler{}, nil, err
 	}
-	file, err := os.Open(path)
+	dsn := os.Getenv("YANSHI_A2A_DSN")
+	if dsn == "" {
+		return a2a.Handler{}, nil, errors.New("A2A requires its own YANSHI_A2A_DSN")
+	}
+	file, err := os.Open(cfg.a2aConfig)
 	if err != nil {
 		return a2a.Handler{}, nil, errors.New("open A2A registrations")
 	}
@@ -32,21 +42,11 @@ func configureA2A(ctx context.Context, path, token string, logger *slog.Logger) 
 	if err != nil {
 		return a2a.Handler{}, nil, err
 	}
-	clk := clock.Real{}
-	var jwks auth.JWKS
-	data, err := os.ReadFile(jwksPath)
-	if err != nil || json.Unmarshal(data, &jwks) != nil {
-		return a2a.Handler{}, nil, errors.New("read A2A JWKS")
-	}
-	verifier, err := auth.NewKernelVerifierFromJWKS(clk, 0, jwks)
-	if err != nil {
-		return a2a.Handler{}, nil, errors.New("invalid A2A JWKS")
-	}
 	store, err := a2a.OpenPG(ctx, dsn)
 	if err != nil {
 		return a2a.Handler{}, nil, errors.New("open A2A private store")
 	}
-	adapter, err := a2a.New(registrations, store, verifier, clk, nil)
+	adapter, err := a2a.New(registrations, store, controlled, clk, nil)
 	if err != nil {
 		store.Close()
 		return a2a.Handler{}, nil, err
@@ -88,4 +88,59 @@ func readA2ARegistrations(r io.Reader) ([]a2a.Registration, error) {
 		return nil, errors.New("invalid A2A registrations")
 	}
 	return entries, nil
+}
+
+// 同进程开发模式在内核装配后、启动服务前接通复核入口。
+type localA2ACheck struct{ svc *service.Service }
+
+func (c *localA2ACheck) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+	if c.svc == nil {
+		return nil, adapter.ErrExecutionDenied
+	}
+	return c.svc.CheckExecution(ctx, req, service.ExecutionCaller{Kind: service.CallerAdapter, Unrestricted: true})
+}
+
+func (cfg *serveConfig) a2aControlled(ctx context.Context, localCheck adapter.ExecutionChecker, now func() time.Time) (a2a.ControlledConfig, error) {
+	var controlled a2a.ControlledConfig
+	path := cfg.adapterJWKSFile
+	if path == "" {
+		path = os.Getenv("YANSHI_A2A_JWKS_FILE")
+	}
+	if (path == "") == (cfg.adapterJWKSURL == "") {
+		return controlled, errors.New("A2A requires exactly one JWKS file or URL")
+	}
+	if path != "" {
+		verifier, err := adapter.LoadVerifierFromJWKSFile(path, now)
+		if err != nil {
+			return controlled, errors.New("invalid A2A public JWKS file")
+		}
+		controlled.Verifier, controlled.ExecutionVerifier = verifier, verifier
+	} else {
+		u, err := url.Parse(cfg.adapterJWKSURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(cfg.adapterJWKSURL, "#\\") {
+			return controlled, errors.New("invalid A2A HTTPS -adapter-jwks-url")
+		}
+		client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		verifier := adapter.NewJWKSVerifier(cfg.adapterJWKSURL, client, now, 0)
+		if err := verifier.Refresh(ctx); err != nil {
+			return controlled, err
+		}
+		controlled.Verifier, controlled.ExecutionVerifier = verifier, verifier
+	}
+	if cfg.executionCheckURL != "" {
+		token := os.Getenv("YANSHI_EXECUTION_CHECK_TOKEN")
+		if cfg.production && (!validA2AURL(cfg.executionCheckURL, true) || strings.TrimSpace(token) == "") {
+			return controlled, errors.New("production A2A requires HTTPS -execution-check-url and YANSHI_EXECUTION_CHECK_TOKEN")
+		}
+		checker, err := adapter.NewHTTPExecutionChecker(cfg.executionCheckURL, token, nil)
+		if err != nil {
+			return controlled, err
+		}
+		controlled.Checker = checker
+	} else if !cfg.production && cfg.roles["adapter"] && len(cfg.roles) > 1 && localCheck != nil {
+		controlled.Checker = localCheck
+	} else {
+		return controlled, errors.New("A2A requires -execution-check-url")
+	}
+	return controlled, nil
 }

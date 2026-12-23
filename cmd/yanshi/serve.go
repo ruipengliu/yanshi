@@ -57,22 +57,35 @@ func serve(args []string) error {
 		if len(mcpConn.Servers) != 0 {
 			return errors.New("run an independent A2A adapter with an empty MCP directory")
 		}
+		a2a, closeA2A, err := configureA2A(ctx, cfg, adapterToken, nil, logger)
+		if err != nil {
+			return err
+		}
+		defer closeA2A()
 		ln, err := bindAdapter(listenAdapter, adapterToken)
 		if err != nil {
 			return err
 		}
 		defer ln.Close()
-		a2a, closeA2A, err := configureA2A(ctx, cfg.a2aConfig, adapterToken, logger)
-		if err != nil {
-			return err
-		}
-		defer closeA2A()
 		logger.Info("adapter serving", "addr", ln.Addr().String())
 		return serveRoles(ctx, stop, roleServer{"adapter", ln, &http.Server{Handler: a2a, ReadHeaderTimeout: 10 * time.Second}})
 	}
 
 	setup, err := prepareRuntime(cfg, mcpSource, logger)
 	if err != nil {
+		return err
+	}
+	var localA2A adaptera2a.Handler
+	localCheck := &localA2ACheck{}
+	if cfg.a2aConfig != "" {
+		var closeA2A func()
+		localA2A, closeA2A, err = configureA2A(ctx, cfg, adapterToken, localCheck, logger)
+		if err != nil {
+			return err
+		}
+		defer closeA2A()
+	}
+	if err := setup.configureA2AWorker(ctx, cfg, adapterToken, localA2A.Adapter); err != nil {
 		return err
 	}
 	var listeners roleListeners
@@ -106,23 +119,22 @@ func serve(args []string) error {
 	}
 
 	kernel := wiring.New(b.Stores, *opts)
+	localCheck.svc = kernel.Service
 	if mcpConn != nil {
 		mcpConn.Artifacts, mcpConn.Log = kernel.Artifacts, b.Stores.Log
 		defer mcpConn.Close()
-		if err := cfg.configureMCPControlled(ctx, mcpConn, kernel); err != nil {
-			return err
+		// 仅登记 A2A 时，独立的公钥与本地复核配置无需满足 MCP 的远程复核要求。
+		if cfg.a2aConfig == "" || len(mcpConn.Servers) > 0 {
+			if err := cfg.configureMCPControlled(ctx, mcpConn, kernel); err != nil {
+				return err
+			}
 		}
 	}
 	if listeners.adapter != nil {
 		handler := http.NewServeMux()
 		handler.Handle("/", serveAdapterMux(mcpConn, adapterToken))
-		if cfg.a2aConfig != "" {
-			a2a, closeA2A, err := configureA2A(ctx, cfg.a2aConfig, adapterToken, logger)
-			if err != nil {
-				return err
-			}
-			defer closeA2A()
-			handler.Handle(adaptera2a.HTTPPrefix, a2a)
+		if localA2A.Adapter != nil {
+			handler.Handle(adaptera2a.HTTPPrefix, localA2A)
 		}
 		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 		servers = append(servers, roleServer{"adapter", listeners.adapter, srv})
