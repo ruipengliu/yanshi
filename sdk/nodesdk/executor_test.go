@@ -60,7 +60,7 @@ func TestCrashMidExecution(t *testing.T) {
 			h := func(context.Context, string) ([]*v2.ContentBlock, error) { n++; return text("ok"), nil }
 			e := NewExecutor(l,
 				Capability{Spec: &v2.CapabilitySpec{Name: "send"}, Handler: h},
-				Capability{Spec: &v2.CapabilitySpec{Name: "read", Idempotent: true}, Handler: h},
+				Capability{Spec: &v2.CapabilitySpec{Name: "read", Idempotent: true, Risk: v2.Risk_RISK_LOW}, Handler: h},
 			)
 			r, _ := e.Execute(context.Background(), &v2.Invoke{CallId: "c1", Capability: "send"})
 			if r.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || !r.GetIsError() || !strings.HasPrefix(resultText(r), "outcome unknown") || n != 0 {
@@ -77,7 +77,7 @@ func TestCrashMidExecution(t *testing.T) {
 func TestCanceledExecutionStaysStarted(t *testing.T) {
 	l := NewMemLedger()
 	e := NewExecutor(l, Capability{
-		Spec: &v2.CapabilitySpec{Name: "slow"},
+		Spec: &v2.CapabilitySpec{Name: "slow", Risk: v2.Risk_RISK_LOW},
 		Handler: func(ctx context.Context, _ string) ([]*v2.ContentBlock, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
@@ -116,7 +116,7 @@ func TestForgetWinsOverInflightCalls(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			ran := 0
 			e := NewExecutor(l, Capability{
-				Spec: &v2.CapabilitySpec{Name: "read", Idempotent: true},
+				Spec: &v2.CapabilitySpec{Name: "read", Idempotent: true, Risk: v2.Risk_RISK_LOW},
 				Handler: func(context.Context, string) ([]*v2.ContentBlock, error) {
 					ran++
 					close(entered)

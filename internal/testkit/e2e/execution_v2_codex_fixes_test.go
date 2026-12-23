@@ -231,10 +231,10 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	)
 	executionMust(t, err)
 
-	localSafe := capability.Func{S: capability.Spec{Name: "safe_cap", ReadOnly: true}, Fn: func(context.Context, capability.Invocation) ([]*v2.ContentBlock, error) {
+	localSafe := capability.Func{S: capability.Spec{Name: "safe_cap", ReadOnly: true, Risk: v2.Risk_RISK_LOW}, Fn: func(context.Context, capability.Invocation) ([]*v2.ContentBlock, error) {
 		return model.TextBlocks("ok"), nil
 	}}
-	localExtra := capability.Func{S: capability.Spec{Name: "extra_cap", ReadOnly: true}, Fn: func(context.Context, capability.Invocation) ([]*v2.ContentBlock, error) {
+	localExtra := capability.Func{S: capability.Spec{Name: "extra_cap", ReadOnly: true, Risk: v2.Risk_RISK_LOW}, Fn: func(context.Context, capability.Invocation) ([]*v2.ContentBlock, error) {
 		return model.TextBlocks("extra"), nil
 	}}
 	stores := wiring.Memory(clk)
@@ -514,7 +514,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 	stores := wiring.Memory(clk)
 	core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), MCP: connector, Local: []capability.Capability{
 		capability.Func{
-			S: capability.Spec{Name: "echo_cap", ReadOnly: true},
+			S: capability.Spec{Name: "echo_cap", ReadOnly: true, Risk: v2.Risk_RISK_LOW},
 			Fn: func(_ context.Context, inv capability.Invocation) ([]*v2.ContentBlock, error) {
 				return model.TextBlocks("cap-result-payload"), nil
 			},

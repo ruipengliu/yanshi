@@ -134,6 +134,14 @@ func (h *Hub) Connect(ctx context.Context, hello *v2.Hello) (*Conn, error) {
 	if err != nil {
 		return nil, fmt.Errorf("authenticate: %w", err)
 	}
+	for i, cs := range hello.GetCapabilities() {
+		if cs.GetName() == "" {
+			return nil, fmt.Errorf("hello: capabilities[%d].name is required", i)
+		}
+		if risk := cs.GetRisk(); risk != v2.Risk_RISK_LOW && risk != v2.Risk_RISK_HIGH {
+			return nil, fmt.Errorf("hello: capabilities[%d].risk must be RISK_LOW or RISK_HIGH, got %d", i, risk)
+		}
+	}
 	label, gen, err := h.Dir.Register(ctx, Info{
 		NodeID: hello.GetNodeId(), Scope: Scope{BusinessLine: id.BusinessLine, EndUser: id.EndUser}, Label: hello.GetLabel(), Kind: hello.GetKind(),
 		HostApp: hello.GetHostApp(), Capabilities: hello.GetCapabilities(),

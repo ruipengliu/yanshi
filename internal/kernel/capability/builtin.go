@@ -23,6 +23,7 @@ func ClockNow(c clock.Clock) Capability {
 			InputSchema: json.RawMessage(`{"type":"object","properties":{"tz":{"type":"string"}}}`),
 			Idempotent:  true,
 			ReadOnly:    true,
+			Risk:        v2.Risk_RISK_LOW,
 		},
 		Fn: func(_ context.Context, inv Invocation) ([]*v2.ContentBlock, error) {
 			var in struct {

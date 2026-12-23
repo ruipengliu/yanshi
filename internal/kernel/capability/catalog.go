@@ -86,7 +86,7 @@ type Tool struct {
 	ValidateUserArguments func(string) error
 }
 
-func (t *Tool) RequiresApproval() bool { return t.Spec.Risk == v2.Risk_RISK_HIGH }
+func (t *Tool) RequiresApproval() bool { return t.Spec.Risk != v2.Risk_RISK_LOW }
 
 // UserTool 是装配层登记的用户交互能力。Catalog 决定其固定路由。
 type UserTool struct {

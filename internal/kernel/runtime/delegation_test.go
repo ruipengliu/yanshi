@@ -24,7 +24,9 @@ import (
 
 type namedCap string
 
-func (c namedCap) Spec() capability.Spec { return capability.Spec{Name: string(c)} }
+func (c namedCap) Spec() capability.Spec {
+	return capability.Spec{Name: string(c), Risk: v2.Risk_RISK_LOW}
+}
 func (namedCap) Invoke(context.Context, capability.Invocation) ([]*v2.ContentBlock, error) {
 	return nil, nil
 }

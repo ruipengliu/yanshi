@@ -332,7 +332,8 @@ func New(opts Options) (*World, error) {
 	wrapped.Budgets = usage.ProtectBudgets(barrierBudgets{BudgetStore: usage.UnprotectBudgets(stores.Budgets), w: w}, stores.Deletions)
 
 	simLocal := capability.Func{
-		S: capability.Spec{Name: "sim_echo", Description: "deterministic echo", Idempotent: true, ReadOnly: true, InputSchema: json.RawMessage(`{"type":"object"}`)},
+		S: capability.Spec{Name: "sim_echo", Description: "deterministic echo", Idempotent: true, ReadOnly: true,
+			Risk: v2.Risk_RISK_LOW, InputSchema: json.RawMessage(`{"type":"object"}`)},
 		Fn: func(_ context.Context, inv capability.Invocation) ([]*v2.ContentBlock, error) {
 			w.Stats.LocalCapabilities++
 			return model.TextBlocks("sim-ok:" + inv.CallID), nil

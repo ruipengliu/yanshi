@@ -41,6 +41,7 @@ func (c scheduleCapability) Spec() capability.Spec {
 			"until 可限制最后执行时刻，用带时区偏移的时间戳。子任务中不能创建定时。",
 		InputSchema: json.RawMessage(`{"type":"object","properties":{"action":{"type":"string","enum":["create","list","cancel"],"description":"创建、列出或取消定时"},"input":{"type":"string","description":"create 必填：到点时要做的事，只写文字"},"at":{"type":"string","description":"一次性的当地时间，例如 2026-10-30T17:00，不带时区偏移；与 rrule 二选一"},"rrule":{"type":"string","description":"周期 RRULE 子集，必须带 BYHOUR 与 BYMINUTE；与 at 二选一"},"time_zone":{"type":"string","description":"IANA 时区，例如 Asia/Shanghai；省略时取当前会话的时区"},"until":{"type":"string","description":"最后执行时刻，例如 2026-12-31T23:59:00+08:00（可选）"},"schedule_id":{"type":"string","description":"cancel 必填：先 list 得到的定时 ID"}},"required":["action"],"additionalProperties":false}`),
 		Idempotent:  true,
+		Risk:        v2.Risk_RISK_LOW,
 	}
 }
 

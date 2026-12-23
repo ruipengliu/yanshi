@@ -12,11 +12,52 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
+
+func TestHelloRejectsInvalidCapabilityRisk(t *testing.T) {
+	for _, typ := range []websocket.MessageType{websocket.MessageText, websocket.MessageBinary} {
+		for _, risk := range []v2.Risk{v2.Risk_RISK_UNSPECIFIED, v2.Risk(99)} {
+			t.Run(typ.String()+"/"+risk.String(), func(t *testing.T) {
+				dir, inbox := node.NewMemStores(clock.Real{})
+				g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: inbox, Auth: node.InsecureDevAuth{}}}
+				srv := httptest.NewTestServer(t, g)
+				defer g.Shutdown()
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				ws, _, err := websocket.Dial(ctx, "ws://example.com/v2/connect", &websocket.DialOptions{HTTPClient: srv.Client()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer ws.CloseNow()
+				hello := &v2.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
+					Capabilities: []*v2.CapabilitySpec{{Name: "send", Risk: risk}}}
+				marshal := proto.Marshal
+				if typ == websocket.MessageText {
+					marshal = pj.Marshal
+				}
+				data, err := marshal(&v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: hello}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := ws.Write(ctx, typ, data); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := ws.Read(ctx); websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+					t.Errorf("expected policy violation, got %v", err)
+				}
+				if _, err := dir.Get(ctx, "u", "pc"); !errors.Is(err, node.ErrNotFound) {
+					t.Fatalf("invalid hello registered: %v", err)
+				}
+			})
+		}
+	}
+}
 
 func TestInvokeDeliveryTrace(t *testing.T) {
 	tracer, recorder := tracing.NewRecorder()

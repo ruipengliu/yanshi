@@ -180,7 +180,7 @@ func newEffectProbe(t *testing.T) *effectProbe {
 	return p
 }
 func (p *effectProbe) newExecutor() *nodesdk.Executor {
-	return nodesdk.NewExecutor(p.ledger, nodesdk.Capability{Spec: &v2.CapabilitySpec{Name: "failover_probe"}, Handler: func(ctx context.Context, _ string) ([]*v2.ContentBlock, error) {
+	return nodesdk.NewExecutor(p.ledger, nodesdk.Capability{Spec: &v2.CapabilitySpec{Name: "failover_probe", Risk: v2.Risk_RISK_LOW}, Handler: func(ctx context.Context, _ string) ([]*v2.ContentBlock, error) {
 		inv := nodesdk.Invocation(ctx)
 		record, err := p.ledger.Get(inv.GetCallId())
 		if err != nil || record.State != nodesdk.StateStarted {
