@@ -8,12 +8,10 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/gateway/call"
-	"github.com/ruipengliu/yanshi/internal/gateway/call/calltask"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -47,15 +45,12 @@ func TestCallToolLiveSeeduplex(t *testing.T) {
 	gateway.Register("volc", &volc.Provider{APIKey: key})
 	orch := stubVoiceOrchestrator{modelName: "volc/1.2.6.1"}
 	stores := wiring.Memory(clk)
-	k := wiring.New(stores, wiring.Options{
+	k := newVoiceKernel(stores, wiring.Options{
 		Clock:         clk,
 		Targets:       targets,
 		Models:        wiring.ModelOptions{Realtime: gateway},
 		Observability: wiring.ObservabilityOptions{Live: live.NewMemBus()},
-	})
-	k.Service.RecoverCallTools = func(ctx context.Context, st *session.State, streamID string) (bool, error) {
-		return calltask.Recover(ctx, k.Service, st, streamID, orch)
-	}
+	}, orch)
 	sid, err := k.Service.Create(ctx, service.CreateRequest{BusinessLine: "live", EndUser: "fixture", TargetID: "voice"})
 	if err != nil {
 		t.Fatal(err)

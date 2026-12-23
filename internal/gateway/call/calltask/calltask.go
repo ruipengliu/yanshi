@@ -3,7 +3,6 @@ package calltask
 
 import (
 	"context"
-	"errors"
 
 	"google.golang.org/protobuf/proto"
 
@@ -23,19 +22,8 @@ func Process(ctx context.Context, svc *service.Service, sid string, fact *v2.Eve
 
 // Recover 在没有在线媒体的情况下恢复待处理事实。
 func Recover(ctx context.Context, svc *service.Service, st *session.State, streamID string, policy callapi.ToolPolicy) (bool, error) {
-	var changed bool
-	for _, fact := range st.PendingCallToolRequests(streamID) {
-		result, err := Process(ctx, svc, st.SessionID, fact, policy.OnCallFact(proto.CloneOf(fact.GetStreamToolRequested())))
-		if result != nil {
-			changed = true
-		}
-		if errors.Is(err, service.ErrNotFound) || errors.Is(err, service.ErrConflict) {
-			// 通话或 Session 已被其他写入方结束。
-			return changed, nil
-		}
-		if err != nil {
-			return changed, err
-		}
-	}
-	return changed, nil
+	return svc.RecoverCallToolsWith(ctx, st, streamID, func(req *v2.StreamToolRequested) (string, string) {
+		action := policy.OnCallFact(proto.CloneOf(req))
+		return action.Input, action.InvalidReply
+	})
 }

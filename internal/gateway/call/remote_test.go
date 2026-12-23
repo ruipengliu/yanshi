@@ -94,15 +94,27 @@ func TestRemoteOrchestratorPrepareAndBounds(t *testing.T) {
 	if _, err := orch.Prepare(view); !errors.Is(err, ErrNotSupported) {
 		t.Fatalf("expected ErrNotSupported for unknown JSON field, got %v", err)
 	}
+}
 
-	// OnCallFact converts valid tool requests into structured inputs and rejects malformed JSON.
-	act := orch.OnCallFact(&yanshiv2.StreamToolRequested{ProviderToolCallId: "tc1", ToolName: "lookup_order", Params: []byte(`{"id":"42"}`)})
-	if act.InvalidReply != "" || act.Input == "" {
-		t.Fatalf("unexpected tool action: %+v", act)
-	}
-	bad := orch.OnCallFact(&yanshiv2.StreamToolRequested{ProviderToolCallId: "tc2", ToolName: "lookup_order", Params: []byte(`{bad`)})
-	if bad.InvalidReply == "" {
-		t.Fatalf("expected InvalidReply on malformed json, got %+v", bad)
+func TestRemoteOrchestratorOnCallFact(t *testing.T) {
+	orch := RemoteOrchestrator{}
+	for _, tc := range []struct {
+		name string
+		req  *yanshiv2.StreamToolRequested
+		want callapi.ToolAction
+	}{
+		{"nil", nil, callapi.ToolAction{InvalidReply: "missing tool name"}},
+		{"blank name", &yanshiv2.StreamToolRequested{ToolName: " "}, callapi.ToolAction{InvalidReply: "missing tool name"}},
+		{"invalid json", &yanshiv2.StreamToolRequested{ToolName: "lookup_order", Params: []byte(`{bad`)},
+			callapi.ToolAction{InvalidReply: "invalid tool arguments json"}},
+		{"blank arguments", &yanshiv2.StreamToolRequested{ToolName: "lookup_order", ProviderToolCallId: "tc1", Params: []byte(" ")},
+			callapi.ToolAction{Input: `{"kind":"stream_tool_requested","tool_name":"lookup_order","tool_call_id":"tc1"}`}},
+		{"json", &yanshiv2.StreamToolRequested{ToolName: "lookup_order", ProviderToolCallId: "tc1", Params: []byte(` { "id": "42" } `)},
+			callapi.ToolAction{Input: `{"kind":"stream_tool_requested","tool_name":"lookup_order","tool_call_id":"tc1","arguments_json":{"id":"42"}}`}},
+	} {
+		if got := orch.OnCallFact(tc.req); got != tc.want {
+			t.Errorf("%s: got %+v, want %+v", tc.name, got, tc.want)
+		}
 	}
 }
 

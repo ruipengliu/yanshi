@@ -11,7 +11,6 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/gateway/call"
 	"github.com/ruipengliu/yanshi/internal/gateway/call/callapi"
-	"github.com/ruipengliu/yanshi/internal/gateway/call/calltask"
 	"github.com/ruipengliu/yanshi/internal/gateway/channel"
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/gateway/modelapi"
@@ -20,13 +19,13 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 )
 
 // Options 配置 L2 网关装配时的可选策略与扩展处理器。
 type Options struct {
 	// Orchestrator 为 nil 时默认使用跨进程 RemoteOrchestrator（通过 Target.Call.PrepareURL 调用）。
+	// 自定义工具输入语义时，各角色须同步配置 wiring.Options.RecoverCallTools。
 	Orchestrator         callapi.Orchestrator
 	Console              http.Handler
 	Extensions           map[string]http.Handler
@@ -64,9 +63,6 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 	orch := opts.Orchestrator
 	if orch == nil {
 		orch = call.RemoteOrchestrator{Targets: kopts.Targets, HTTP: kopts.HTTPClient}
-	}
-	k.Service.RecoverCallTools = func(ctx context.Context, st *session.State, streamID string) (bool, error) {
-		return calltask.Recover(ctx, k.Service, st, streamID, orch)
 	}
 
 	feeds := &feed.Hub{Log: k.Stores.Log, Tracer: kopts.Observability.Tracer}

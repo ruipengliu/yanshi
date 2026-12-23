@@ -15,13 +15,11 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/gateway/call"
-	"github.com/ruipengliu/yanshi/internal/gateway/call/calltask"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -53,16 +51,13 @@ func newCrashEnv(t *testing.T, pool *pgxpool.Pool, notifier *pg.Notifier, clk *c
 	t.Helper()
 	orch := stubVoiceOrchestrator{}
 	stores := wiring.Postgres(pool, notifier, clk)
-	k := wiring.New(stores, wiring.Options{
+	k := newVoiceKernel(stores, wiring.Options{
 		Clock:         clk,
 		Targets:       gatewayCrashTargets(t, deciderURL),
 		Security:      wiring.SecurityOptions{AcceptRelay: func(bl, _ string) bool { return bl == "bl" }},
 		Models:        wiring.ModelOptions{Realtime: rt},
 		Observability: wiring.ObservabilityOptions{Live: live.NewMemBus()},
-	})
-	k.Service.RecoverCallTools = func(ctx context.Context, st *session.State, streamID string) (bool, error) {
-		return calltask.Recover(ctx, k.Service, st, streamID, orch)
-	}
+	}, orch)
 	mgr := &call.Manager{
 		Service:               k.Service,
 		Gateway:               k.ModelGateway,

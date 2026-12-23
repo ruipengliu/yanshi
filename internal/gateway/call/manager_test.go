@@ -115,6 +115,15 @@ func newVoiceCall(t *testing.T, orch callapi.Orchestrator, limits wiring.LimitOp
 	return env, provider.Sessions()[0], sid, events
 }
 
+func newVoiceKernel(stores wiring.Stores, opts wiring.Options, orch callapi.ToolPolicy) *wiring.Kernel {
+	var k *wiring.Kernel
+	opts.RecoverCallTools = func(ctx context.Context, st *session.State, streamID string) (bool, error) {
+		return calltask.Recover(ctx, k.Service, st, streamID, orch)
+	}
+	k = wiring.New(stores, opts)
+	return k
+}
+
 func voiceCallCore(t *testing.T, orch callapi.Orchestrator, limits wiring.LimitOptions) (*voiceCallEnv, *fake.Provider, string) {
 	t.Helper()
 	clk := clock.Real{}
@@ -140,16 +149,13 @@ func voiceCallCore(t *testing.T, orch callapi.Orchestrator, limits wiring.LimitO
 	rt := realtime.NewGateway()
 	rt.Register("fake", provider)
 	stores := wiring.Memory(clk)
-	k := wiring.New(stores, wiring.Options{
+	k := newVoiceKernel(stores, wiring.Options{
 		Clock:         clk,
 		Targets:       targets,
 		Models:        wiring.ModelOptions{Realtime: rt},
 		Limits:        limits,
 		Observability: wiring.ObservabilityOptions{Live: live.NewMemBus()},
-	})
-	k.Service.RecoverCallTools = func(ctx context.Context, st *session.State, streamID string) (bool, error) {
-		return calltask.Recover(ctx, k.Service, st, streamID, orch)
-	}
+	}, orch)
 	mgr := &call.Manager{
 		Service:               k.Service,
 		Gateway:               k.ModelGateway,

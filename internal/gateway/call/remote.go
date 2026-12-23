@@ -3,13 +3,11 @@ package call
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -17,6 +15,7 @@ import (
 	yanshiv2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/gateway/call/callapi"
 	"github.com/ruipengliu/yanshi/internal/gateway/speech"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
 )
@@ -113,30 +112,8 @@ func (r RemoteOrchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, e
 
 // OnCallFact 将实时语音模型的工具调用事实转为结构化输入，唤醒常规 v2 Execution 管线。
 func (r RemoteOrchestrator) OnCallFact(req *yanshiv2.StreamToolRequested) callapi.ToolAction {
-	if req == nil || strings.TrimSpace(req.GetToolName()) == "" {
-		return callapi.ToolAction{InvalidReply: "missing tool name"}
-	}
-	payload := struct {
-		Kind          string          `json:"kind"`
-		ToolName      string          `json:"tool_name"`
-		ToolCallID    string          `json:"tool_call_id"`
-		ArgumentsJSON json.RawMessage `json:"arguments_json,omitempty"`
-	}{
-		Kind:       "stream_tool_requested",
-		ToolName:   req.GetToolName(),
-		ToolCallID: req.GetProviderToolCallId(),
-	}
-	if args := strings.TrimSpace(string(req.GetParams())); args != "" {
-		if !json.Valid([]byte(args)) {
-			return callapi.ToolAction{InvalidReply: "invalid tool arguments json"}
-		}
-		payload.ArgumentsJSON = json.RawMessage(args)
-	}
-	b, err := json.Marshal(payload)
-	if err != nil {
-		return callapi.ToolAction{InvalidReply: "cannot encode tool request"}
-	}
-	return callapi.ToolAction{Input: string(b)}
+	input, invalid := service.EncodeCallToolFact(req)
+	return callapi.ToolAction{Input: input, InvalidReply: invalid}
 }
 
 func (r RemoteOrchestrator) Replies() callapi.ToolReplies {

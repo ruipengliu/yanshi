@@ -20,6 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
@@ -279,8 +280,8 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 	}
 	w.observeAttempt()
 
-	if w.recoverCallTools(ctx) {
-		return true, nil
+	if changed, err := w.recoverCallTools(ctx); changed || err != nil {
+		return changed, err
 	}
 	exec := w.st.Active()
 	if exec == nil {
@@ -351,20 +352,30 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 	return true, err
 }
 
-func (w *Worker) recoverCallTools(ctx context.Context) bool {
-	if w.cfg.RecoverCallTools == nil || !w.st.HasCallToolRequests() {
+func (w *Worker) recoverCallTools(ctx context.Context) (bool, error) {
+	if !w.st.HasCallToolRequests() {
 		w.callToolRetryAt = time.Time{}
-		return false
+		return false, nil
+	}
+	if w.cfg.RecoverCallTools == nil {
+		return false, service.ErrExecutionConfiguration
 	}
 	if w.now().Before(w.callToolRetryAt) {
-		return false
+		return false, nil
 	}
+	sid := w.st.SessionID
 	changed, err := w.cfg.RecoverCallTools(ctx, w.st)
 	if errors.Is(err, session.ErrGone) {
 		w.drop()
-		return true
+		return true, nil
 	}
 	w.callToolRetryAt = time.Time{}
+	if changed {
+		w.st = nil
+	}
+	if errors.Is(err, service.ErrExecutionConfiguration) {
+		return changed, err
+	}
 	if err != nil {
 		now := w.now()
 		reason := "error"
@@ -382,10 +393,7 @@ func (w *Worker) recoverCallTools(ctx context.Context) bool {
 		}
 		w.callToolRetryAt = now.Add(max(delay, time.Millisecond))
 		metrics.CallToolRecoveryErrors.WithLabelValues(reason).Inc()
-		w.cfg.Logger.Warn("call tool recovery deferred", "session", w.st.SessionID, "worker", w.cfg.ID, "reason", reason)
+		w.cfg.Logger.Warn("call tool recovery deferred", "session", sid, "worker", w.cfg.ID, "reason", reason)
 	}
-	if changed {
-		w.st = nil
-	}
-	return changed
+	return changed, nil
 }

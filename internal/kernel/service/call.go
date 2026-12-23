@@ -220,8 +220,11 @@ func (s *Service) endCall(ctx context.Context, sessionID, callID, streamID, reas
 
 // 先接手已提交的事实。接受或结算写入会迫使结束事务按新修订重算。
 func (s *Service) recoverCallTools(ctx context.Context, st *session.State, stream string) error {
-	if s.RecoverCallTools == nil || !st.HasCallToolRequests() {
+	if !st.HasCallToolRequests() {
 		return nil
+	}
+	if s.RecoverCallTools == nil {
+		return ErrExecutionConfiguration
 	}
 	_, err := s.RecoverCallTools(ctx, st, stream)
 	return err

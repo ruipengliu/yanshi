@@ -112,6 +112,9 @@ type Options struct {
 	ResolveEffect   service.EffectPolicyResolver
 	ExecutionTarget func(ctx context.Context, st *session.State, capabilityID string) (recipient, resource string, err error)
 
+	// RecoverCallTools 仅供自定义通话编排器或测试替身覆盖，各角色须使用相同的恢复语义。
+	RecoverCallTools func(context.Context, *session.State, string) (bool, error)
+
 	Security      SecurityOptions
 	Models        ModelOptions
 	Limits        LimitOptions
@@ -268,6 +271,10 @@ func (k *Kernel) initService() {
 		Budgets: stores.Budgets, Quotas: opts.Limits.Quotas, Tiers: tiers,
 		Consents: consents, ConsentEnabled: opts.Security.ConsentEnabled,
 		Moderator: moderator, Artifacts: k.Artifacts, Tracer: opts.Observability.Tracer,
+	}
+	k.Service.RecoverCallTools = opts.RecoverCallTools
+	if k.Service.RecoverCallTools == nil {
+		k.Service.RecoverCallTools = k.Service.DefaultRecoverCallTools
 	}
 	if opts.Targets != nil {
 		k.Service.CapabilityScope = func(ctx context.Context, st *session.State) ([]*v2.CapabilityVersion, error) {
@@ -505,8 +512,11 @@ func (k *Kernel) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.Id
 		ModelGateway: k.ModelGateway, ExecutionLoops: k.targets, AcceptRelay: k.opts.Security.AcceptRelay,
 		ExecutionService: kernelExecutionAdapter{kernel: k},
 		RecoverCallTools: func(ctx context.Context, st *session.State) (bool, error) {
-			if k.Service.RecoverCallTools == nil {
+			if !st.HasCallToolRequests() {
 				return false, nil
+			}
+			if k.Service.RecoverCallTools == nil {
+				return false, service.ErrExecutionConfiguration
 			}
 			return k.Service.RecoverCallTools(ctx, st, "")
 		},

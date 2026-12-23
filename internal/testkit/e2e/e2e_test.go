@@ -23,6 +23,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/gateway"
+	"github.com/ruipengliu/yanshi/internal/gateway/call/calltask"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
@@ -38,6 +39,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	sandboxdocker "github.com/ruipengliu/yanshi/internal/kernel/sandbox/docker"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -202,7 +204,12 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 		t.Fatal(err)
 	}
 	dec := newScriptedV2Decider(st.Log, st.onModelRequest)
-	core := wiring.New(st.Stores, wiring.Options{
+	orch := e2eCallOrchestrator{holdFor: st.holdFor}
+	var core *wiring.Kernel
+	core = wiring.New(st.Stores, wiring.Options{
+		RecoverCallTools: func(ctx context.Context, state *session.State, streamID string) (bool, error) {
+			return calltask.Recover(ctx, core.Service, state, streamID, orch)
+		},
 		Clock:      clk,
 		Targets:    targets,
 		HTTPClient: &http.Client{Transport: dec},
@@ -253,9 +260,7 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 	if !serve {
 		return nil
 	}
-	gwOpts := gateway.Options{
-		Orchestrator: e2eCallOrchestrator{holdFor: st.holdFor},
-	}
+	gwOpts := gateway.Options{Orchestrator: orch}
 	if st.clock == nil {
 		gwOpts.EvidenceWindow = 5 * time.Millisecond
 		gwOpts.PlaybackGrace = 300 * time.Millisecond
