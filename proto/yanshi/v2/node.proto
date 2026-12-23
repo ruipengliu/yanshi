@@ -5,6 +5,7 @@ syntax = "proto3";
 package yanshi.v2;
 
 import "google/protobuf/timestamp.proto";
+import "yanshi/v2/adapter.proto";
 import "yanshi/v2/event.proto";
 
 option go_package = "github.com/ruipengliu/yanshi/api/yanshi/v2;yanshiv2";
@@ -22,6 +23,10 @@ message CapabilitySpec {
   bool idempotent = 4;
   Risk risk = 5;
   uint32 timeout_seconds = 6;
+  AdapterCapabilitySpec effect_spec = 7;
+  repeated string approval_params = 8;
+  repeated string optional_approval_params = 9;
+  optional bool read_only = 10;
 }
 
 message NodeMessage {
@@ -36,6 +41,7 @@ message NodeMessage {
     CallAudio call_audio = 8;
     CallControl call_control = 9;
     PlaybackAck playback_ack = 10;
+    ExecutionCheckRequest execution_check = 11;
   }
 }
 
@@ -52,6 +58,8 @@ message GatewayMessage {
     Presence presence = 9;
     CallEvent call_event = 10;
     StreamCancelled stream_cancelled = 11;
+    ControlledInvoke controlled_invoke = 12;
+    ExecutionCheckResponse execution_checked = 13;
   }
 }
 
@@ -75,12 +83,14 @@ message Hello {
   string push_platform = 11;
   string push_token = 12;
   StreamFeatures stream_features = 13;
+  DispatchFeatures dispatch_features = 14;
 }
 
 message Welcome {
   string node_id = 1;
   string label = 2;
   StreamFeatures stream_features = 3;
+  DispatchSelection dispatch_selection = 4;
 }
 
 message Invoke {
@@ -101,6 +111,7 @@ message InvokeResult {
   repeated ContentBlock content = 2;
   bool is_error = 3;
   optional OutcomeKnowledge outcome_knowledge = 4;
+  DispatchReceiptBinding dispatch_binding = 5;
 }
 
 message ResultAck {
@@ -109,6 +120,7 @@ message ResultAck {
 
 message CapabilitySet {
   repeated CapabilitySpec capabilities = 1;
+  DispatchSelection dispatch_selection = 2;
 }
 
 message Subscribe {
@@ -327,4 +339,40 @@ message StreamCancelled {
 message CallTask {
   string exec_id = 1;
   string status = 2;
+}
+
+message DispatchFeatures {
+  repeated uint32 supported_versions = 1;
+  bool approval_proof = 2;
+  bool execution_proof = 3;
+  bool online_execution_check = 4;
+}
+
+message DispatchSelection {
+  uint32 version = 1;
+  bool approval_proof = 2;
+  bool execution_proof = 3;
+  bool online_execution_check = 4;
+  string keyset_sha256 = 5;
+  uint64 keyset_generation = 6;
+}
+
+message ControlledInvoke {
+  string call_id = 1;
+  ControlledDispatch dispatch = 2;
+}
+
+message DispatchReceiptBinding {
+  string effect_id = 1;
+  uint64 dispatch_epoch = 2;
+  uint64 delivery_no = 3;
+  string params_sha256 = 4;
+  string execution_jti = 5;
+}
+
+message InboxItem {
+  oneof item {
+    Invoke legacy_invoke = 1;
+    ControlledInvoke controlled_invoke = 2;
+  }
 }

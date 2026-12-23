@@ -897,6 +897,666 @@ func (x *AdapterEvidence) GetEvidenceRef() string {
 	return ""
 }
 
+type ControlledDispatch struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ProtocolVersion uint32                 `protobuf:"varint,1,opt,name=protocol_version,json=protocolVersion,proto3" json:"protocol_version,omitempty"`
+	Request         *DispatchRequest       `protobuf:"bytes,2,opt,name=request,proto3" json:"request,omitempty"`
+	Command         *BoundCommand          `protobuf:"bytes,3,opt,name=command,proto3" json:"command,omitempty"`
+	Authorization   *Authorization         `protobuf:"bytes,4,opt,name=authorization,proto3" json:"authorization,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ControlledDispatch) Reset() {
+	*x = ControlledDispatch{}
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ControlledDispatch) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ControlledDispatch) ProtoMessage() {}
+
+func (x *ControlledDispatch) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ControlledDispatch.ProtoReflect.Descriptor instead.
+func (*ControlledDispatch) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{10}
+}
+
+func (x *ControlledDispatch) GetProtocolVersion() uint32 {
+	if x != nil {
+		return x.ProtocolVersion
+	}
+	return 0
+}
+
+func (x *ControlledDispatch) GetRequest() *DispatchRequest {
+	if x != nil {
+		return x.Request
+	}
+	return nil
+}
+
+func (x *ControlledDispatch) GetCommand() *BoundCommand {
+	if x != nil {
+		return x.Command
+	}
+	return nil
+}
+
+func (x *ControlledDispatch) GetAuthorization() *Authorization {
+	if x != nil {
+		return x.Authorization
+	}
+	return nil
+}
+
+type BoundCommand struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	SessionId            string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	ExecId               string                 `protobuf:"bytes,2,opt,name=exec_id,json=execId,proto3" json:"exec_id,omitempty"`
+	BusinessLine         string                 `protobuf:"bytes,3,opt,name=business_line,json=businessLine,proto3" json:"business_line,omitempty"`
+	EndUser              string                 `protobuf:"bytes,4,opt,name=end_user,json=endUser,proto3" json:"end_user,omitempty"`
+	AdapterId            string                 `protobuf:"bytes,5,opt,name=adapter_id,json=adapterId,proto3" json:"adapter_id,omitempty"`
+	Recipient            string                 `protobuf:"bytes,6,opt,name=recipient,proto3" json:"recipient,omitempty"`
+	Resource             string                 `protobuf:"bytes,7,opt,name=resource,proto3" json:"resource,omitempty"`
+	Operation            string                 `protobuf:"bytes,8,opt,name=operation,proto3" json:"operation,omitempty"`
+	CanonicalizerVersion string                 `protobuf:"bytes,9,opt,name=canonicalizer_version,json=canonicalizerVersion,proto3" json:"canonicalizer_version,omitempty"`
+	// Types that are valid to be assigned to Payload:
+	//
+	//	*BoundCommand_Json
+	//	*BoundCommand_Prepared
+	Payload          isBoundCommand_Payload `protobuf_oneof:"payload"`
+	ProjectionSha256 string                 `protobuf:"bytes,12,opt,name=projection_sha256,json=projectionSha256,proto3" json:"projection_sha256,omitempty"`
+	SessionSeq       uint64                 `protobuf:"varint,13,opt,name=session_seq,json=sessionSeq,proto3" json:"session_seq,omitempty"`
+	DataLabels       []string               `protobuf:"bytes,14,rep,name=data_labels,json=dataLabels,proto3" json:"data_labels,omitempty"`
+	PolicyVersion    string                 `protobuf:"bytes,15,opt,name=policy_version,json=policyVersion,proto3" json:"policy_version,omitempty"`
+	ReceiverId       string                 `protobuf:"bytes,16,opt,name=receiver_id,json=receiverId,proto3" json:"receiver_id,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *BoundCommand) Reset() {
+	*x = BoundCommand{}
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BoundCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BoundCommand) ProtoMessage() {}
+
+func (x *BoundCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BoundCommand.ProtoReflect.Descriptor instead.
+func (*BoundCommand) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *BoundCommand) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetExecId() string {
+	if x != nil {
+		return x.ExecId
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetBusinessLine() string {
+	if x != nil {
+		return x.BusinessLine
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetEndUser() string {
+	if x != nil {
+		return x.EndUser
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetAdapterId() string {
+	if x != nil {
+		return x.AdapterId
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetRecipient() string {
+	if x != nil {
+		return x.Recipient
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetResource() string {
+	if x != nil {
+		return x.Resource
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetOperation() string {
+	if x != nil {
+		return x.Operation
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetCanonicalizerVersion() string {
+	if x != nil {
+		return x.CanonicalizerVersion
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetPayload() isBoundCommand_Payload {
+	if x != nil {
+		return x.Payload
+	}
+	return nil
+}
+
+func (x *BoundCommand) GetJson() *JsonCommand {
+	if x != nil {
+		if x, ok := x.Payload.(*BoundCommand_Json); ok {
+			return x.Json
+		}
+	}
+	return nil
+}
+
+func (x *BoundCommand) GetPrepared() *PrepareResponse {
+	if x != nil {
+		if x, ok := x.Payload.(*BoundCommand_Prepared); ok {
+			return x.Prepared
+		}
+	}
+	return nil
+}
+
+func (x *BoundCommand) GetProjectionSha256() string {
+	if x != nil {
+		return x.ProjectionSha256
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetSessionSeq() uint64 {
+	if x != nil {
+		return x.SessionSeq
+	}
+	return 0
+}
+
+func (x *BoundCommand) GetDataLabels() []string {
+	if x != nil {
+		return x.DataLabels
+	}
+	return nil
+}
+
+func (x *BoundCommand) GetPolicyVersion() string {
+	if x != nil {
+		return x.PolicyVersion
+	}
+	return ""
+}
+
+func (x *BoundCommand) GetReceiverId() string {
+	if x != nil {
+		return x.ReceiverId
+	}
+	return ""
+}
+
+type isBoundCommand_Payload interface {
+	isBoundCommand_Payload()
+}
+
+type BoundCommand_Json struct {
+	Json *JsonCommand `protobuf:"bytes,10,opt,name=json,proto3,oneof"`
+}
+
+type BoundCommand_Prepared struct {
+	Prepared *PrepareResponse `protobuf:"bytes,11,opt,name=prepared,proto3,oneof"`
+}
+
+func (*BoundCommand_Json) isBoundCommand_Payload() {}
+
+func (*BoundCommand_Prepared) isBoundCommand_Payload() {}
+
+type JsonCommand struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	ParamsJson       []byte                 `protobuf:"bytes,1,opt,name=params_json,json=paramsJson,proto3" json:"params_json,omitempty"`
+	SafetyProjection *SafetyProjection      `protobuf:"bytes,2,opt,name=safety_projection,json=safetyProjection,proto3" json:"safety_projection,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *JsonCommand) Reset() {
+	*x = JsonCommand{}
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *JsonCommand) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*JsonCommand) ProtoMessage() {}
+
+func (x *JsonCommand) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use JsonCommand.ProtoReflect.Descriptor instead.
+func (*JsonCommand) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *JsonCommand) GetParamsJson() []byte {
+	if x != nil {
+		return x.ParamsJson
+	}
+	return nil
+}
+
+func (x *JsonCommand) GetSafetyProjection() *SafetyProjection {
+	if x != nil {
+		return x.SafetyProjection
+	}
+	return nil
+}
+
+type Authorization struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	ExecutionProof  string                 `protobuf:"bytes,1,opt,name=execution_proof,json=executionProof,proto3" json:"execution_proof,omitempty"`
+	RevocationEpoch uint64                 `protobuf:"varint,2,opt,name=revocation_epoch,json=revocationEpoch,proto3" json:"revocation_epoch,omitempty"`
+	// Types that are valid to be assigned to Approval:
+	//
+	//	*Authorization_Approved
+	//	*Authorization_Exempt
+	Approval      isAuthorization_Approval `protobuf_oneof:"approval"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Authorization) Reset() {
+	*x = Authorization{}
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Authorization) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Authorization) ProtoMessage() {}
+
+func (x *Authorization) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Authorization.ProtoReflect.Descriptor instead.
+func (*Authorization) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *Authorization) GetExecutionProof() string {
+	if x != nil {
+		return x.ExecutionProof
+	}
+	return ""
+}
+
+func (x *Authorization) GetRevocationEpoch() uint64 {
+	if x != nil {
+		return x.RevocationEpoch
+	}
+	return 0
+}
+
+func (x *Authorization) GetApproval() isAuthorization_Approval {
+	if x != nil {
+		return x.Approval
+	}
+	return nil
+}
+
+func (x *Authorization) GetApproved() *ApprovedExecution {
+	if x != nil {
+		if x, ok := x.Approval.(*Authorization_Approved); ok {
+			return x.Approved
+		}
+	}
+	return nil
+}
+
+func (x *Authorization) GetExempt() *ExemptExecution {
+	if x != nil {
+		if x, ok := x.Approval.(*Authorization_Exempt); ok {
+			return x.Exempt
+		}
+	}
+	return nil
+}
+
+type isAuthorization_Approval interface {
+	isAuthorization_Approval()
+}
+
+type Authorization_Approved struct {
+	Approved *ApprovedExecution `protobuf:"bytes,3,opt,name=approved,proto3,oneof"`
+}
+
+type Authorization_Exempt struct {
+	Exempt *ExemptExecution `protobuf:"bytes,4,opt,name=exempt,proto3,oneof"`
+}
+
+func (*Authorization_Approved) isAuthorization_Approval() {}
+
+func (*Authorization_Exempt) isAuthorization_Approval() {}
+
+type ApprovedExecution struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ApprovalProof string                 `protobuf:"bytes,1,opt,name=approval_proof,json=approvalProof,proto3" json:"approval_proof,omitempty"`
+	Approver      string                 `protobuf:"bytes,2,opt,name=approver,proto3" json:"approver,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ApprovedExecution) Reset() {
+	*x = ApprovedExecution{}
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ApprovedExecution) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ApprovedExecution) ProtoMessage() {}
+
+func (x *ApprovedExecution) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ApprovedExecution.ProtoReflect.Descriptor instead.
+func (*ApprovedExecution) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *ApprovedExecution) GetApprovalProof() string {
+	if x != nil {
+		return x.ApprovalProof
+	}
+	return ""
+}
+
+func (x *ApprovedExecution) GetApprover() string {
+	if x != nil {
+		return x.Approver
+	}
+	return ""
+}
+
+type ExemptExecution struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExemptExecution) Reset() {
+	*x = ExemptExecution{}
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExemptExecution) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExemptExecution) ProtoMessage() {}
+
+func (x *ExemptExecution) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExemptExecution.ProtoReflect.Descriptor instead.
+func (*ExemptExecution) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{15}
+}
+
+type ExecutionCheckRequest struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	SessionId      string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	EffectId       string                 `protobuf:"bytes,2,opt,name=effect_id,json=effectId,proto3" json:"effect_id,omitempty"`
+	DispatchEpoch  uint64                 `protobuf:"varint,3,opt,name=dispatch_epoch,json=dispatchEpoch,proto3" json:"dispatch_epoch,omitempty"`
+	DeliveryNo     uint64                 `protobuf:"varint,4,opt,name=delivery_no,json=deliveryNo,proto3" json:"delivery_no,omitempty"`
+	ExecutionProof string                 `protobuf:"bytes,5,opt,name=execution_proof,json=executionProof,proto3" json:"execution_proof,omitempty"`
+	RequestId      string                 `protobuf:"bytes,6,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ExecutionCheckRequest) Reset() {
+	*x = ExecutionCheckRequest{}
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExecutionCheckRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecutionCheckRequest) ProtoMessage() {}
+
+func (x *ExecutionCheckRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecutionCheckRequest.ProtoReflect.Descriptor instead.
+func (*ExecutionCheckRequest) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ExecutionCheckRequest) GetSessionId() string {
+	if x != nil {
+		return x.SessionId
+	}
+	return ""
+}
+
+func (x *ExecutionCheckRequest) GetEffectId() string {
+	if x != nil {
+		return x.EffectId
+	}
+	return ""
+}
+
+func (x *ExecutionCheckRequest) GetDispatchEpoch() uint64 {
+	if x != nil {
+		return x.DispatchEpoch
+	}
+	return 0
+}
+
+func (x *ExecutionCheckRequest) GetDeliveryNo() uint64 {
+	if x != nil {
+		return x.DeliveryNo
+	}
+	return 0
+}
+
+func (x *ExecutionCheckRequest) GetExecutionProof() string {
+	if x != nil {
+		return x.ExecutionProof
+	}
+	return ""
+}
+
+func (x *ExecutionCheckRequest) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+type ExecutionCheckResponse struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	RequestId       string                 `protobuf:"bytes,1,opt,name=request_id,json=requestId,proto3" json:"request_id,omitempty"`
+	Authorized      bool                   `protobuf:"varint,2,opt,name=authorized,proto3" json:"authorized,omitempty"`
+	RevocationEpoch uint64                 `protobuf:"varint,3,opt,name=revocation_epoch,json=revocationEpoch,proto3" json:"revocation_epoch,omitempty"`
+	ValidUntil      *timestamppb.Timestamp `protobuf:"bytes,4,opt,name=valid_until,json=validUntil,proto3" json:"valid_until,omitempty"`
+	RejectionCode   string                 `protobuf:"bytes,5,opt,name=rejection_code,json=rejectionCode,proto3" json:"rejection_code,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *ExecutionCheckResponse) Reset() {
+	*x = ExecutionCheckResponse{}
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExecutionCheckResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecutionCheckResponse) ProtoMessage() {}
+
+func (x *ExecutionCheckResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_adapter_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecutionCheckResponse.ProtoReflect.Descriptor instead.
+func (*ExecutionCheckResponse) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_adapter_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *ExecutionCheckResponse) GetRequestId() string {
+	if x != nil {
+		return x.RequestId
+	}
+	return ""
+}
+
+func (x *ExecutionCheckResponse) GetAuthorized() bool {
+	if x != nil {
+		return x.Authorized
+	}
+	return false
+}
+
+func (x *ExecutionCheckResponse) GetRevocationEpoch() uint64 {
+	if x != nil {
+		return x.RevocationEpoch
+	}
+	return 0
+}
+
+func (x *ExecutionCheckResponse) GetValidUntil() *timestamppb.Timestamp {
+	if x != nil {
+		return x.ValidUntil
+	}
+	return nil
+}
+
+func (x *ExecutionCheckResponse) GetRejectionCode() string {
+	if x != nil {
+		return x.RejectionCode
+	}
+	return ""
+}
+
 var File_yanshi_v2_adapter_proto protoreflect.FileDescriptor
 
 const file_yanshi_v2_adapter_proto_rawDesc = "" +
@@ -964,7 +1624,71 @@ const file_yanshi_v2_adapter_proto_rawDesc = "" +
 	"\x13receiver_receipt_id\x18\x01 \x01(\tR\x11receiverReceiptId\x12H\n" +
 	"\x11outcome_knowledge\x18\x02 \x01(\x0e2\x1b.yanshi.v2.OutcomeKnowledgeR\x10outcomeKnowledge\x12K\n" +
 	"\x12cancel_disposition\x18\x03 \x01(\x0e2\x1c.yanshi.v2.CancelDispositionR\x11cancelDisposition\x12!\n" +
-	"\fevidence_ref\x18\x04 \x01(\tR\vevidenceRef*p\n" +
+	"\fevidence_ref\x18\x04 \x01(\tR\vevidenceRef\"\xe8\x01\n" +
+	"\x12ControlledDispatch\x12)\n" +
+	"\x10protocol_version\x18\x01 \x01(\rR\x0fprotocolVersion\x124\n" +
+	"\arequest\x18\x02 \x01(\v2\x1a.yanshi.v2.DispatchRequestR\arequest\x121\n" +
+	"\acommand\x18\x03 \x01(\v2\x17.yanshi.v2.BoundCommandR\acommand\x12>\n" +
+	"\rauthorization\x18\x04 \x01(\v2\x18.yanshi.v2.AuthorizationR\rauthorization\"\xdc\x04\n" +
+	"\fBoundCommand\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
+	"\aexec_id\x18\x02 \x01(\tR\x06execId\x12#\n" +
+	"\rbusiness_line\x18\x03 \x01(\tR\fbusinessLine\x12\x19\n" +
+	"\bend_user\x18\x04 \x01(\tR\aendUser\x12\x1d\n" +
+	"\n" +
+	"adapter_id\x18\x05 \x01(\tR\tadapterId\x12\x1c\n" +
+	"\trecipient\x18\x06 \x01(\tR\trecipient\x12\x1a\n" +
+	"\bresource\x18\a \x01(\tR\bresource\x12\x1c\n" +
+	"\toperation\x18\b \x01(\tR\toperation\x123\n" +
+	"\x15canonicalizer_version\x18\t \x01(\tR\x14canonicalizerVersion\x12,\n" +
+	"\x04json\x18\n" +
+	" \x01(\v2\x16.yanshi.v2.JsonCommandH\x00R\x04json\x128\n" +
+	"\bprepared\x18\v \x01(\v2\x1a.yanshi.v2.PrepareResponseH\x00R\bprepared\x12+\n" +
+	"\x11projection_sha256\x18\f \x01(\tR\x10projectionSha256\x12\x1f\n" +
+	"\vsession_seq\x18\r \x01(\x04R\n" +
+	"sessionSeq\x12\x1f\n" +
+	"\vdata_labels\x18\x0e \x03(\tR\n" +
+	"dataLabels\x12%\n" +
+	"\x0epolicy_version\x18\x0f \x01(\tR\rpolicyVersion\x12\x1f\n" +
+	"\vreceiver_id\x18\x10 \x01(\tR\n" +
+	"receiverIdB\t\n" +
+	"\apayload\"x\n" +
+	"\vJsonCommand\x12\x1f\n" +
+	"\vparams_json\x18\x01 \x01(\fR\n" +
+	"paramsJson\x12H\n" +
+	"\x11safety_projection\x18\x02 \x01(\v2\x1b.yanshi.v2.SafetyProjectionR\x10safetyProjection\"\xe1\x01\n" +
+	"\rAuthorization\x12'\n" +
+	"\x0fexecution_proof\x18\x01 \x01(\tR\x0eexecutionProof\x12)\n" +
+	"\x10revocation_epoch\x18\x02 \x01(\x04R\x0frevocationEpoch\x12:\n" +
+	"\bapproved\x18\x03 \x01(\v2\x1c.yanshi.v2.ApprovedExecutionH\x00R\bapproved\x124\n" +
+	"\x06exempt\x18\x04 \x01(\v2\x1a.yanshi.v2.ExemptExecutionH\x00R\x06exemptB\n" +
+	"\n" +
+	"\bapproval\"V\n" +
+	"\x11ApprovedExecution\x12%\n" +
+	"\x0eapproval_proof\x18\x01 \x01(\tR\rapprovalProof\x12\x1a\n" +
+	"\bapprover\x18\x02 \x01(\tR\bapprover\"\x11\n" +
+	"\x0fExemptExecution\"\xe3\x01\n" +
+	"\x15ExecutionCheckRequest\x12\x1d\n" +
+	"\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
+	"\teffect_id\x18\x02 \x01(\tR\beffectId\x12%\n" +
+	"\x0edispatch_epoch\x18\x03 \x01(\x04R\rdispatchEpoch\x12\x1f\n" +
+	"\vdelivery_no\x18\x04 \x01(\x04R\n" +
+	"deliveryNo\x12'\n" +
+	"\x0fexecution_proof\x18\x05 \x01(\tR\x0eexecutionProof\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x06 \x01(\tR\trequestId\"\xe6\x01\n" +
+	"\x16ExecutionCheckResponse\x12\x1d\n" +
+	"\n" +
+	"request_id\x18\x01 \x01(\tR\trequestId\x12\x1e\n" +
+	"\n" +
+	"authorized\x18\x02 \x01(\bR\n" +
+	"authorized\x12)\n" +
+	"\x10revocation_epoch\x18\x03 \x01(\x04R\x0frevocationEpoch\x12;\n" +
+	"\vvalid_until\x18\x04 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
+	"validUntil\x12%\n" +
+	"\x0erejection_code\x18\x05 \x01(\tR\rrejectionCode*p\n" +
 	"\x0fIdempotencyMode\x12 \n" +
 	"\x1cIDEMPOTENCY_MODE_UNSPECIFIED\x10\x00\x12\x19\n" +
 	"\x15IDEMPOTENCY_MODE_NONE\x10\x01\x12 \n" +
@@ -992,44 +1716,61 @@ func file_yanshi_v2_adapter_proto_rawDescGZIP() []byte {
 }
 
 var file_yanshi_v2_adapter_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_yanshi_v2_adapter_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_yanshi_v2_adapter_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_yanshi_v2_adapter_proto_goTypes = []any{
-	(IdempotencyMode)(0),          // 0: yanshi.v2.IdempotencyMode
-	(ReconcileMode)(0),            // 1: yanshi.v2.ReconcileMode
-	(CancelMode)(0),               // 2: yanshi.v2.CancelMode
-	(*AdapterCapabilitySpec)(nil), // 3: yanshi.v2.AdapterCapabilitySpec
-	(*PrepareRequest)(nil),        // 4: yanshi.v2.PrepareRequest
-	(*PrepareResponse)(nil),       // 5: yanshi.v2.PrepareResponse
-	(*DispatchRequest)(nil),       // 6: yanshi.v2.DispatchRequest
-	(*DispatchResponse)(nil),      // 7: yanshi.v2.DispatchResponse
-	(*ReconcileRequest)(nil),      // 8: yanshi.v2.ReconcileRequest
-	(*ReconcileResponse)(nil),     // 9: yanshi.v2.ReconcileResponse
-	(*CancelEffectRequest)(nil),   // 10: yanshi.v2.CancelEffectRequest
-	(*CancelEffectResponse)(nil),  // 11: yanshi.v2.CancelEffectResponse
-	(*AdapterEvidence)(nil),       // 12: yanshi.v2.AdapterEvidence
-	nil,                           // 13: yanshi.v2.AdapterCapabilitySpec.OptionalMetaEntry
-	(*SafetyProjection)(nil),      // 14: yanshi.v2.SafetyProjection
-	(*timestamppb.Timestamp)(nil), // 15: google.protobuf.Timestamp
-	(OutcomeKnowledge)(0),         // 16: yanshi.v2.OutcomeKnowledge
-	(CancelDisposition)(0),        // 17: yanshi.v2.CancelDisposition
+	(IdempotencyMode)(0),           // 0: yanshi.v2.IdempotencyMode
+	(ReconcileMode)(0),             // 1: yanshi.v2.ReconcileMode
+	(CancelMode)(0),                // 2: yanshi.v2.CancelMode
+	(*AdapterCapabilitySpec)(nil),  // 3: yanshi.v2.AdapterCapabilitySpec
+	(*PrepareRequest)(nil),         // 4: yanshi.v2.PrepareRequest
+	(*PrepareResponse)(nil),        // 5: yanshi.v2.PrepareResponse
+	(*DispatchRequest)(nil),        // 6: yanshi.v2.DispatchRequest
+	(*DispatchResponse)(nil),       // 7: yanshi.v2.DispatchResponse
+	(*ReconcileRequest)(nil),       // 8: yanshi.v2.ReconcileRequest
+	(*ReconcileResponse)(nil),      // 9: yanshi.v2.ReconcileResponse
+	(*CancelEffectRequest)(nil),    // 10: yanshi.v2.CancelEffectRequest
+	(*CancelEffectResponse)(nil),   // 11: yanshi.v2.CancelEffectResponse
+	(*AdapterEvidence)(nil),        // 12: yanshi.v2.AdapterEvidence
+	(*ControlledDispatch)(nil),     // 13: yanshi.v2.ControlledDispatch
+	(*BoundCommand)(nil),           // 14: yanshi.v2.BoundCommand
+	(*JsonCommand)(nil),            // 15: yanshi.v2.JsonCommand
+	(*Authorization)(nil),          // 16: yanshi.v2.Authorization
+	(*ApprovedExecution)(nil),      // 17: yanshi.v2.ApprovedExecution
+	(*ExemptExecution)(nil),        // 18: yanshi.v2.ExemptExecution
+	(*ExecutionCheckRequest)(nil),  // 19: yanshi.v2.ExecutionCheckRequest
+	(*ExecutionCheckResponse)(nil), // 20: yanshi.v2.ExecutionCheckResponse
+	nil,                            // 21: yanshi.v2.AdapterCapabilitySpec.OptionalMetaEntry
+	(*SafetyProjection)(nil),       // 22: yanshi.v2.SafetyProjection
+	(*timestamppb.Timestamp)(nil),  // 23: google.protobuf.Timestamp
+	(OutcomeKnowledge)(0),          // 24: yanshi.v2.OutcomeKnowledge
+	(CancelDisposition)(0),         // 25: yanshi.v2.CancelDisposition
 }
 var file_yanshi_v2_adapter_proto_depIdxs = []int32{
 	0,  // 0: yanshi.v2.AdapterCapabilitySpec.idempotency_mode:type_name -> yanshi.v2.IdempotencyMode
 	1,  // 1: yanshi.v2.AdapterCapabilitySpec.reconcile_mode:type_name -> yanshi.v2.ReconcileMode
 	2,  // 2: yanshi.v2.AdapterCapabilitySpec.cancel_mode:type_name -> yanshi.v2.CancelMode
-	13, // 3: yanshi.v2.AdapterCapabilitySpec.optional_meta:type_name -> yanshi.v2.AdapterCapabilitySpec.OptionalMetaEntry
-	14, // 4: yanshi.v2.PrepareResponse.safety_projection:type_name -> yanshi.v2.SafetyProjection
-	15, // 5: yanshi.v2.DispatchRequest.deadline:type_name -> google.protobuf.Timestamp
+	21, // 3: yanshi.v2.AdapterCapabilitySpec.optional_meta:type_name -> yanshi.v2.AdapterCapabilitySpec.OptionalMetaEntry
+	22, // 4: yanshi.v2.PrepareResponse.safety_projection:type_name -> yanshi.v2.SafetyProjection
+	23, // 5: yanshi.v2.DispatchRequest.deadline:type_name -> google.protobuf.Timestamp
 	12, // 6: yanshi.v2.DispatchResponse.evidence:type_name -> yanshi.v2.AdapterEvidence
 	12, // 7: yanshi.v2.ReconcileResponse.evidence:type_name -> yanshi.v2.AdapterEvidence
 	12, // 8: yanshi.v2.CancelEffectResponse.evidence:type_name -> yanshi.v2.AdapterEvidence
-	16, // 9: yanshi.v2.AdapterEvidence.outcome_knowledge:type_name -> yanshi.v2.OutcomeKnowledge
-	17, // 10: yanshi.v2.AdapterEvidence.cancel_disposition:type_name -> yanshi.v2.CancelDisposition
-	11, // [11:11] is the sub-list for method output_type
-	11, // [11:11] is the sub-list for method input_type
-	11, // [11:11] is the sub-list for extension type_name
-	11, // [11:11] is the sub-list for extension extendee
-	0,  // [0:11] is the sub-list for field type_name
+	24, // 9: yanshi.v2.AdapterEvidence.outcome_knowledge:type_name -> yanshi.v2.OutcomeKnowledge
+	25, // 10: yanshi.v2.AdapterEvidence.cancel_disposition:type_name -> yanshi.v2.CancelDisposition
+	6,  // 11: yanshi.v2.ControlledDispatch.request:type_name -> yanshi.v2.DispatchRequest
+	14, // 12: yanshi.v2.ControlledDispatch.command:type_name -> yanshi.v2.BoundCommand
+	16, // 13: yanshi.v2.ControlledDispatch.authorization:type_name -> yanshi.v2.Authorization
+	15, // 14: yanshi.v2.BoundCommand.json:type_name -> yanshi.v2.JsonCommand
+	5,  // 15: yanshi.v2.BoundCommand.prepared:type_name -> yanshi.v2.PrepareResponse
+	22, // 16: yanshi.v2.JsonCommand.safety_projection:type_name -> yanshi.v2.SafetyProjection
+	17, // 17: yanshi.v2.Authorization.approved:type_name -> yanshi.v2.ApprovedExecution
+	18, // 18: yanshi.v2.Authorization.exempt:type_name -> yanshi.v2.ExemptExecution
+	23, // 19: yanshi.v2.ExecutionCheckResponse.valid_until:type_name -> google.protobuf.Timestamp
+	20, // [20:20] is the sub-list for method output_type
+	20, // [20:20] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v2_adapter_proto_init() }
@@ -1038,13 +1779,21 @@ func file_yanshi_v2_adapter_proto_init() {
 		return
 	}
 	file_yanshi_v2_event_proto_init()
+	file_yanshi_v2_adapter_proto_msgTypes[11].OneofWrappers = []any{
+		(*BoundCommand_Json)(nil),
+		(*BoundCommand_Prepared)(nil),
+	}
+	file_yanshi_v2_adapter_proto_msgTypes[13].OneofWrappers = []any{
+		(*Authorization_Approved)(nil),
+		(*Authorization_Exempt)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v2_adapter_proto_rawDesc), len(file_yanshi_v2_adapter_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   11,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
