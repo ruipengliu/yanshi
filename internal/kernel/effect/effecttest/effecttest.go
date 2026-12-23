@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -41,6 +43,10 @@ func Run(t *testing.T, newStores func(*testing.T, clock.Clock) Stores) {
 	run(t, newStores, "late_evidence", lateEvidence)
 	run(t, newStores, "claim", claim)
 	run(t, newStores, "tombstone", tombstone)
+	run(t, newStores, "approved_execution", approvedExecution)
+	run(t, newStores, "execution_race", executionRace)
+	run(t, newStores, "execution_guards", executionGuards)
+	run(t, newStores, "prepare", prepare)
 }
 
 func proposal(t *testing.T) effect.ProposalReceipt {
@@ -259,6 +265,7 @@ func tombstone(t *testing.T, s Stores, c *clock.Fake) {
 	must(t, err)
 	started, err := s.Effects.MarkDispatchStarted(ctx, in.Key, effect.Dispatch{})
 	must(t, err)
+	permit := newIssuer(t, c).permit(t, started)
 	_, _, err = s.Effects.RecordEvidence(ctx, evidence(started, "pending", effect.Pending))
 	must(t, err)
 
@@ -281,6 +288,15 @@ func tombstone(t *testing.T, s Stores, c *clock.Fake) {
 	wantError(t, err, effect.ErrNotFound)
 	_, err = s.Effects.Create(ctx, in)
 	wantError(t, err, effect.ErrDeleted)
+	_, err = s.Effects.ConsumeExecution(ctx, in.Key, permit)
+	wantError(t, err, effect.ErrDeleted)
+	_, err = s.Effects.BumpAuthorizationEpoch(ctx, in.Key)
+	wantError(t, err, effect.ErrDeleted)
+	has, err := s.Effects.HasSession(ctx, session)
+	must(t, err)
+	if has {
+		t.Fatal("deleted session revived")
+	}
 }
 
 func must(t *testing.T, err error) {
@@ -294,5 +310,248 @@ func wantError(t *testing.T, got, want error) {
 	t.Helper()
 	if !errors.Is(got, want) {
 		t.Fatalf("error = %v, want %v", got, want)
+	}
+}
+
+type issuer struct {
+	effect.Approval
+	keys  *auth.KernelKeyring
+	input effect.ApprovalInput
+}
+
+func newIssuer(t *testing.T, c clock.Clock) issuer {
+	t.Helper()
+	keys, err := auth.NewKernelKeyring(c, effect.MaxApprovalTTL)
+	must(t, err)
+	must(t, keys.GenerateKey(auth.PurposeApprovalProof, "bl", "approval"))
+	must(t, keys.GenerateKey(auth.PurposeExecutionProof, "bl", "execution"))
+	return issuer{Approval: effect.Approval{Clock: c, IDs: ids.Sequential("issuer")}, keys: keys}
+}
+
+func (i issuer) permit(t *testing.T, e effect.Effect) effect.VerifiedExecution {
+	t.Helper()
+	now := i.Clock.Now()
+	b := auth.ExecutionProofBinding{
+		ProtocolVersion: 1, Audience: e.AdapterID, BusinessLine: "bl", EndUser: "user",
+		SessionID: e.SessionID, ExecID: e.ExecID, EffectID: e.EffectID,
+		AdapterID: e.AdapterID, ReceiverID: "receiver", Recipient: e.Recipient, Resource: e.Resource,
+		Operation: "write", CapabilityID: e.CapabilityID, CapabilityVersion: e.CapabilityVersion,
+		CanonicalizerVersion: "jcs", PolicyVersion: "v1", DataLabelsSHA256: digest,
+		ParamsSHA256: e.ParamsSHA256, ProjectionSHA256: e.ProjectionSHA256,
+		DispatchEpoch: uint64(e.DispatchEpoch), DeliveryNo: uint64(e.DeliveryNo), SessionSeq: 1,
+		RevocationEpoch: e.AuthorizationEpoch, Deadline: now.Add(time.Minute),
+		ApprovalRequired: e.ApprovalProofID != "", ApprovalJTI: e.ApprovalProofID,
+	}
+	id, err := i.IDs.ForSession("proof", session)
+	must(t, err)
+	token, err := i.keys.SignExecutionProof("bl", b, auth.KernelTokenLifetime{
+		JTI: id, IssuedAt: now, ExpiresAt: now.Add(30 * time.Second),
+	})
+	must(t, err)
+	in := effect.ControlledExecutionInput{Domain: "bl", Binding: b, ExecutionToken: token}
+	if b.ApprovalRequired {
+		in.ApprovalToken, in.ApprovalInput = e.ApprovalProofToken, i.input
+	}
+	permit, err := i.VerifyControlledExecution(t.Context(), i.keys, in)
+	must(t, err)
+	if permit.ExecutionJTI() != id || !permit.ExecutionExpiresAt().Equal(now.Add(30*time.Second)) ||
+		permit.ApprovalJTI() != e.ApprovalProofID || permit.RevocationEpoch() != e.AuthorizationEpoch {
+		t.Fatal("verified permit differs from signed claims")
+	}
+	return permit
+}
+
+func approvedExecution(t *testing.T, s Stores, c *clock.Fake) {
+	ctx := t.Context()
+	i := newIssuer(t, c)
+	e := newEffect(t, c, "approved")
+	e.DispatchStage = effect.AwaitingApproval
+	e.IdempotencyMode, e.IdempotencyWindowSeconds = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, 60
+	raw := []byte(`{"value":1}`)
+	sha, err := jcs.ParamsSHA256(raw)
+	must(t, err)
+	i.input = effect.ApprovalInput{
+		ApprovalTarget: effect.ApprovalTarget{Key: e.Key, Audience: e.AdapterID, Domain: "bl",
+			CapabilityID: e.CapabilityID, CapabilityVersion: e.CapabilityVersion, Recipient: e.Recipient,
+			Resource: e.Resource, Approver: "approver", RevocationEpoch: 1},
+		ParamsJSON: raw, Projection: &v2.SafetyProjection{Recipient: e.Recipient, PayloadSha256: sha},
+	}
+	b, err := i.Bind(ctx, i.input)
+	must(t, err)
+	e.ParamsSHA256, e.ProjectionSHA256 = b.ParamsSHA256, b.ProjectionSHA256
+	_, err = s.Effects.Create(ctx, e)
+	must(t, err)
+	proof, err := i.Sign(ctx, i.keys, i.input, time.Minute)
+	must(t, err)
+	approval, err := i.VerifyApproval(ctx, i.keys, proof.Token, i.input)
+	must(t, err)
+	_, err = s.Effects.Approve(ctx, e.Key, approval)
+	must(t, err)
+	dispatch, err := i.VerifyDispatch(ctx, i.keys, proof.Token, i.input)
+	must(t, err)
+	first, err := s.Effects.MarkDispatchStarted(ctx, e.Key, effect.Dispatch{Proof: dispatch})
+	must(t, err)
+	exempt := first
+	exempt.ApprovalProofID = ""
+	_, err = s.Effects.ConsumeExecution(ctx, e.Key, i.permit(t, exempt))
+	wantError(t, err, auth.ErrInvalidKernelToken)
+
+	consume := func(p effect.VerifiedExecution, delivery int64) {
+		t.Helper()
+		got, err := s.Effects.ConsumeExecution(ctx, e.Key, p)
+		must(t, err)
+		stored, err := s.Effects.Get(ctx, e.Key)
+		must(t, err)
+		if got != stored || !got.ApprovalConsumed || got.ApprovalProofID != proof.ID ||
+			got.ConsumedDeliveryNo != delivery || got.ExecutionProofID != p.ExecutionJTI() ||
+			got.ExecutionProofExpiresAt != p.ExecutionExpiresAt().UTC() {
+			t.Fatalf("incorrect consumption record for delivery %d", delivery)
+		}
+		_, err = s.Effects.ConsumeExecution(ctx, e.Key, p)
+		wantError(t, err, effect.ErrReplay)
+		wantError(t, err, effect.ErrDeliveryConsumed)
+	}
+	p := i.permit(t, first)
+	consume(p, 1)
+	rows, err := s.Effects.ClaimDueReconciles(ctx, time.Second, 1)
+	must(t, err)
+	if len(rows) != 1 || rows[0].ConsumedDeliveryNo != 1 {
+		t.Fatal("missing first consumption on retry claim")
+	}
+	retry, err := s.Effects.MarkDispatchStarted(ctx, e.Key, effect.Dispatch{Proof: dispatch, Claim: rows[0].ReconcileClaim})
+	must(t, err)
+	_, err = s.Effects.ConsumeExecution(ctx, e.Key, p)
+	wantError(t, err, auth.ErrInvalidKernelToken)
+	consume(i.permit(t, retry), 2)
+}
+
+func executionRace(t *testing.T, s Stores, c *clock.Fake) {
+	ctx := t.Context()
+	i := newIssuer(t, c)
+	e, err := s.Effects.Create(ctx, newEffect(t, c, "concurrent"))
+	must(t, err)
+	started, err := s.Effects.MarkDispatchStarted(ctx, e.Key, effect.Dispatch{})
+	must(t, err)
+	old := i.permit(t, started)
+	bumped, err := s.Effects.BumpAuthorizationEpoch(ctx, e.Key)
+	must(t, err)
+	if bumped.AuthorizationEpoch != 2 {
+		t.Fatal("incorrect authorization epoch")
+	}
+	_, err = s.Effects.ConsumeExecution(ctx, e.Key, old)
+	wantError(t, err, auth.ErrInvalidKernelToken)
+
+	// 两张不同的合法许可竞争同一投递，防重键必须是投递序号。
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		p := i.permit(t, bumped)
+		go func() {
+			<-start
+			_, err := s.Effects.ConsumeExecution(ctx, e.Key, p)
+			results <- err
+		}()
+	}
+	close(start)
+	a, b := <-results, <-results
+	if a != nil {
+		a, b = b, a
+	}
+	must(t, a)
+	wantError(t, b, effect.ErrReplay)
+	wantError(t, b, effect.ErrDeliveryConsumed)
+	stored, err := s.Effects.Get(ctx, e.Key)
+	must(t, err)
+	if stored.ApprovalConsumed || stored.ConsumedDeliveryNo != 1 || stored.AuthorizationEpoch != 2 || stored.ExecutionProofID == "" {
+		t.Fatal("incorrect exempt consumption record")
+	}
+}
+
+func executionGuards(t *testing.T, s Stores, c *clock.Fake) {
+	ctx := t.Context()
+	i := newIssuer(t, c)
+	start := func(name string, ttl time.Duration) effect.Effect {
+		t.Helper()
+		e := newEffect(t, c, name)
+		e.ReconcileUntil = c.Now().Add(ttl)
+		_, err := s.Effects.Create(ctx, e)
+		must(t, err)
+		got, err := s.Effects.MarkDispatchStarted(ctx, e.Key, effect.Dispatch{})
+		must(t, err)
+		return got
+	}
+	e := start("guards", time.Minute)
+	_, err := s.Effects.ConsumeExecution(ctx, e.Key, effect.VerifiedExecution{})
+	wantError(t, err, auth.ErrInvalidKernelToken)
+	for name, change := range map[string]func(*effect.Effect){
+		"session":    func(e *effect.Effect) { e.SessionID += "x" },
+		"effect":     func(e *effect.Effect) { e.EffectID += "x" },
+		"execution":  func(e *effect.Effect) { e.ExecID += "x" },
+		"adapter":    func(e *effect.Effect) { e.AdapterID += "x" },
+		"recipient":  func(e *effect.Effect) { e.Recipient += "x" },
+		"resource":   func(e *effect.Effect) { e.Resource += "x" },
+		"capability": func(e *effect.Effect) { e.CapabilityID += "x" },
+		"version":    func(e *effect.Effect) { e.CapabilityVersion += "x" },
+		"delivery":   func(e *effect.Effect) { e.DeliveryNo++ },
+		"dispatch":   func(e *effect.Effect) { e.DispatchEpoch++ },
+		"params":     func(e *effect.Effect) { e.ParamsSHA256 = strings.Repeat("b", 64) },
+		"projection": func(e *effect.Effect) { e.ProjectionSHA256 = strings.Repeat("c", 64) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			changed := e
+			change(&changed)
+			_, err := s.Effects.ConsumeExecution(ctx, e.Key, i.permit(t, changed))
+			wantError(t, err, auth.ErrInvalidKernelToken)
+		})
+	}
+	p := i.permit(t, e)
+	_, err = s.Effects.RequestCancel(ctx, e.Key)
+	must(t, err)
+	_, err = s.Effects.ConsumeExecution(ctx, e.Key, p)
+	wantError(t, err, effect.ErrTransition)
+
+	short := start("reconcile", time.Second)
+	long := start("expiry", time.Hour)
+	reconcile, expiry := i.permit(t, short), i.permit(t, long)
+	c.Advance(time.Second)
+	_, err = s.Effects.ConsumeExecution(ctx, short.Key, reconcile)
+	wantError(t, err, effect.ErrTransition)
+	c.Advance(29 * time.Second)
+	_, err = s.Effects.ConsumeExecution(ctx, long.Key, expiry)
+	wantError(t, err, auth.ErrExecutionExpired)
+}
+
+func prepare(t *testing.T, s Stores, c *clock.Fake) {
+	ctx := t.Context()
+	for _, name := range []string{"cancel", "complete"} {
+		in := newEffect(t, c, name)
+		in.PreparedCommand, in.DisplayManifestJCS, in.ResourceVersion = "\x00cmd\xff", `{"value":"展示"}`, "v7"
+		in.AuthorizationEpoch, in.ConsumedDeliveryNo = 9, 99
+		in.ExecutionProofID, in.ExecutionProofExpiresAt = "injected", c.Now()
+		created, err := s.Effects.Create(ctx, in)
+		must(t, err)
+		got, err := s.Effects.Get(ctx, in.Key)
+		must(t, err)
+		if got != created || got.AuthorizationEpoch != 1 || got.ConsumedDeliveryNo != 0 ||
+			got.ExecutionProofID != "" || !got.ExecutionProofExpiresAt.IsZero() ||
+			got.PreparedCommand != in.PreparedCommand || got.DisplayManifestJCS != in.DisplayManifestJCS ||
+			got.ResourceVersion != in.ResourceVersion {
+			t.Fatal("incorrect initial state or prepare payload")
+		}
+		if name == "cancel" {
+			_, err = s.Effects.RequestCancel(ctx, in.Key)
+		} else {
+			started, startErr := s.Effects.MarkDispatchStarted(ctx, in.Key, effect.Dispatch{})
+			must(t, startErr)
+			_, _, err = s.Effects.RecordEvidence(ctx, evidence(started, "done", effect.Succeeded))
+		}
+		must(t, err)
+		got, err = s.Effects.Get(ctx, in.Key)
+		must(t, err)
+		if got.PreparedCommand != "" || got.DisplayManifestJCS != "" || got.ResourceVersion != in.ResourceVersion {
+			t.Fatalf("incorrect prepare cleanup after %s", name)
+		}
+		_, err = s.Effects.BumpAuthorizationEpoch(ctx, in.Key)
+		wantError(t, err, effect.ErrTransition)
 	}
 }

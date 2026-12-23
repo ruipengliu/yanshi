@@ -128,20 +128,37 @@ const columns = `session_id, effect_id, exec_id, adapter_id, capability_id, capa
 	approval_proof_token, approval_approver, approval_revocation_epoch,
 	approval_consumed, delivery_no, dispatch_epoch, recipient, resource, compensation_of, target_effect_id,
 	next_reconcile_at, reconcile_until, reconcile_claim, last_retry_claim, reconcile_lease_until, accepts_late_evidence,
-	dispatched_at, updated_at, created_at, proposal_id, params_json, safety_projection_proto`
+	dispatched_at, updated_at, created_at, proposal_id, params_json, safety_projection_proto,
+	authorization_epoch, execution_proof_id, execution_proof_expires_at, consumed_delivery_no,
+	prepared_command, display_manifest_jcs, resource_version`
 
 func scanEffect(row pgx.Row) (effect.Effect, error) {
 	var e effect.Effect
-	var next, leased, dispatched *time.Time
-	var paramsJSON, safetyProjection []byte
-	var revocationEpoch int64
+	var next, leased, dispatched, executionExpires *time.Time
+	var paramsJSON, safetyProjection, preparedCommand, displayManifest []byte
+	var revocationEpoch, authorizationEpoch int64
 	err := row.Scan(&e.SessionID, &e.EffectID, &e.ExecID, &e.AdapterID, &e.CapabilityID, &e.CapabilityVersion,
 		&e.IdempotencyMode, &e.IdempotencyWindowSeconds, &e.ReconcileMode, &e.CancelMode, &e.DispatchStage,
 		&e.OutcomeKnowledge, &e.CancelDisposition, &e.ParamsSHA256, &e.ProjectionSHA256, &e.ApprovalProofID,
 		&e.ApprovalProofToken, &e.ApprovalApprover, &revocationEpoch,
 		&e.ApprovalConsumed, &e.DeliveryNo, &e.DispatchEpoch, &e.Recipient, &e.Resource, &e.CompensationOf, &e.TargetEffectID,
 		&next, &e.ReconcileUntil, &e.ReconcileClaim, &e.LastRetryClaim, &leased, &e.AcceptsLateEvidence,
-		&dispatched, &e.UpdatedAt, &e.CreatedAt, &e.ProposalID, &paramsJSON, &safetyProjection)
+		&dispatched, &e.UpdatedAt, &e.CreatedAt, &e.ProposalID, &paramsJSON, &safetyProjection,
+		&authorizationEpoch, &e.ExecutionProofID, &executionExpires, &e.ConsumedDeliveryNo,
+		&preparedCommand, &displayManifest, &e.ResourceVersion)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return effect.Effect{}, effect.ErrNotFound
+		}
+		return effect.Effect{}, err
+	}
+	if authorizationEpoch > 0 {
+		e.AuthorizationEpoch = uint64(authorizationEpoch)
+	}
+	if executionExpires != nil {
+		e.ExecutionProofExpiresAt = executionExpires.UTC()
+	}
+	e.PreparedCommand, e.DisplayManifestJCS = string(preparedCommand), string(displayManifest)
 	if revocationEpoch > 0 {
 		e.ApprovalRevocationEpoch = uint64(revocationEpoch)
 	}
@@ -150,9 +167,6 @@ func scanEffect(row pgx.Row) (effect.Effect, error) {
 	}
 	if len(safetyProjection) > 0 {
 		e.SafetyProjectionProto = string(safetyProjection)
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		return e, effect.ErrNotFound
 	}
 	if next != nil {
 		e.NextReconcileAt = next.UTC()
@@ -188,14 +202,16 @@ func (b backend) Insert(ctx context.Context, e effect.Effect) error {
 		}
 		tag, err := pg.Exec(ctx, b.pool, `INSERT INTO effects (`+columns+`)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-				NULL,$27,0,0,NULL,$28,NULL,$29,$30,$31,$32,$33) ON CONFLICT DO NOTHING`,
+				NULL,$27,0,0,NULL,$28,NULL,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40) ON CONFLICT DO NOTHING`,
 			e.SessionID, e.EffectID, e.ExecID, e.AdapterID, e.CapabilityID, e.CapabilityVersion,
 			e.IdempotencyMode, int64(e.IdempotencyWindowSeconds), e.ReconcileMode, e.CancelMode, e.DispatchStage,
 			e.OutcomeKnowledge, e.CancelDisposition, e.ParamsSHA256, e.ProjectionSHA256, e.ApprovalProofID,
 			e.ApprovalProofToken, e.ApprovalApprover, int64(e.ApprovalRevocationEpoch),
 			e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, e.Recipient, e.Resource, e.CompensationOf, e.TargetEffectID,
 			e.ReconcileUntil, e.AcceptsLateEvidence, e.UpdatedAt, e.CreatedAt,
-			e.ProposalID, nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto))
+			e.ProposalID, nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto),
+			e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
+			nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
 		if err == nil && tag.RowsAffected() == 0 {
 			return effect.ErrConflict
 		}
@@ -270,12 +286,16 @@ func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effe
 				approval_proof_id=$6,approval_proof_token=$7,approval_approver=$8,approval_revocation_epoch=$9,
 				approval_consumed=$10,delivery_no=$11,dispatch_epoch=$12,next_reconcile_at=$13,
 				reconcile_lease_until=$14,dispatched_at=$15,updated_at=$16,last_retry_claim=$17,
-				params_json=$18,safety_projection_proto=$19,target_effect_id=$20 WHERE session_id=$1 AND effect_id=$2`,
+				params_json=$18,safety_projection_proto=$19,target_effect_id=$20,
+				authorization_epoch=$21,execution_proof_id=$22,execution_proof_expires_at=$23,consumed_delivery_no=$24,
+				prepared_command=$25,display_manifest_jcs=$26,resource_version=$27 WHERE session_id=$1 AND effect_id=$2`,
 				e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition,
 				e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, int64(e.ApprovalRevocationEpoch),
 				e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, nullable(e.NextReconcileAt), nullable(e.ReconcileLeaseUntil),
 				nullable(e.DispatchedAt), e.UpdatedAt, e.LastRetryClaim,
-				nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto), e.TargetEffectID)
+				nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto), e.TargetEffectID,
+				e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
+				nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
 		}
 		result = e
 		return err

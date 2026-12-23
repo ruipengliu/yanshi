@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -12,13 +13,14 @@ import (
 )
 
 var (
-	ErrInvalid    = errors.New("effect: invalid input")
-	ErrNotFound   = errors.New("effect: not found")
-	ErrConflict   = errors.New("effect: conflicting identity")
-	ErrTransition = errors.New("effect: invalid transition")
-	ErrClaimLost  = errors.New("effect: reconciliation claim lost")
-	ErrDeleted    = errors.New("effect: session deleted")
-	ErrReplay     = errors.New("effect: approval proof already consumed")
+	ErrInvalid          = errors.New("effect: invalid input")
+	ErrNotFound         = errors.New("effect: not found")
+	ErrConflict         = errors.New("effect: conflicting identity")
+	ErrTransition       = errors.New("effect: invalid transition")
+	ErrClaimLost        = errors.New("effect: reconciliation claim lost")
+	ErrDeleted          = errors.New("effect: session deleted")
+	ErrReplay           = errors.New("effect: approval proof already consumed")
+	ErrDeliveryConsumed = fmt.Errorf("%w: delivery already consumed", ErrReplay)
 )
 
 // ThirdPartyA2AAdapterID 固定第三方 Agent 的受信出口类别。
@@ -131,6 +133,13 @@ type Effect struct {
 	ProposalID                                         string
 	ParamsJSON                                         string
 	SafetyProjectionProto                              string
+	AuthorizationEpoch                                 uint64
+	ExecutionProofID                                   string
+	ExecutionProofExpiresAt                            time.Time
+	ConsumedDeliveryNo                                 int64
+	// 与 SafetyProjectionProto 一样，以字符串保留原始字节，使账本行可比较。
+	PreparedCommand, DisplayManifestJCS string
+	ResourceVersion                     string
 }
 
 func sameSlot(sid, id string) bool {
