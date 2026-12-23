@@ -19,6 +19,7 @@ spec:
           image: yanshi
           args: [serve, -production, -moderation=http, -s3-ssl, -roles=worker, -worker-pool=interactive, -workers=16, -peer-addr=0.0.0.0:7070,
             -peer-advertise=http://$(POD_IP):7070, -storage=postgres, -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
+            -kernel-approval-keys=/etc/yanshi/keys/approval-pub, -kernel-execution-keys=/etc/yanshi/keys/execution,
             -businesslines=/etc/yanshi/businesslines, -pricing=/etc/yanshi/pricing/pricing.yaml, -blob=s3, -notify-shards=16,
             -model-concurrency=32, -model-rps=20, -sandbox=k8s]
           resources:
@@ -42,6 +43,7 @@ spec:
           image: yanshi
           args: [serve, -production, -moderation=http, -s3-ssl, -roles=worker, -worker-pool=any, -workers=64, -peer-addr=0.0.0.0:7070,
             -peer-advertise=http://$(POD_IP):7070, -storage=postgres, -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
+            -kernel-approval-keys=/etc/yanshi/keys/approval-pub, -kernel-execution-keys=/etc/yanshi/keys/execution,
             -businesslines=/etc/yanshi/businesslines, -pricing=/etc/yanshi/pricing/pricing.yaml, -blob=s3, -notify-shards=16,
             -model-concurrency=32, -model-rps=20, -sandbox=k8s]
           resources:

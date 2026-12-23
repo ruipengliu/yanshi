@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
@@ -237,13 +238,31 @@ func onlyCheckErrors(err error, known ...error) bool {
 }
 
 // CheckExecution 按权威状态重新构造全部绑定，原子消费一次投递。基础设施故障不构成拒绝裁决。
-func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest, caller ExecutionCaller) (*v2.ExecutionCheckResponse, error) {
+func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest, caller ExecutionCaller) (resp *v2.ExecutionCheckResponse, err error) {
+	start := time.Now()
+	var denialReason string
+	defer func() {
+		kind := "adapter"
+		if caller.Kind == CallerNode {
+			kind = "node"
+		}
+		outcome, reason := "denied", denialReason
+		if err != nil {
+			outcome, reason = "error", "error"
+		} else if resp.GetAuthorized() {
+			outcome, reason = "authorized", "none"
+		}
+		metrics.RecordControlledCheck(kind, outcome, reason, metrics.Since(start))
+	}()
 	deny := func(code string, err error, known ...error) (*v2.ExecutionCheckResponse, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		if err != nil && !onlyCheckErrors(err, known...) {
 			return nil, err
+		}
+		if denialReason == "" {
+			denialReason = checkRejectionReason(code, err)
 		}
 		return &v2.ExecutionCheckResponse{RequestId: req.GetRequestId(), RejectionCode: code}, nil
 	}
@@ -294,7 +313,14 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 	if !caller.allowed(st, row, cmp.Or(d.ReceiverID, row.Recipient)) {
 		return deny("caller_forbidden", nil)
 	}
-	if !dispatchable(row, s.Store.Clock.Now()) {
+	checkedAt := s.Store.Clock.Now()
+	if !dispatchable(row, checkedAt) {
+		switch {
+		case row.CancelDisposition != effect.CancelNone:
+			denialReason = "cancelled"
+		case !checkedAt.Before(row.ReconcileUntil):
+			denialReason = "expired"
+		}
 		return deny("effect_not_dispatchable", nil)
 	}
 	if uint64(row.DispatchEpoch) != req.DispatchEpoch || uint64(row.DeliveryNo) != req.DeliveryNo {
@@ -302,6 +328,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 	}
 
 	if row.ApprovalProofID != "" && row.ApprovalRevocationEpoch != row.AuthorizationEpoch {
+		denialReason = "revoked"
 		return deny("invalid_proof", nil)
 	}
 	cmd, err := s.controlledCommand(ctx, st, row)
@@ -364,4 +391,26 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 		return deny("execution_proof_expired", nil)
 	}
 	return &v2.ExecutionCheckResponse{RequestId: req.RequestId, Authorized: true, RevocationEpoch: consumed.AuthorizationEpoch, ValidUntil: timestamppb.New(until.UTC())}, nil
+}
+
+func checkRejectionReason(code string, err error) string {
+	if errors.Is(err, policy.ErrWithdrawn) {
+		return "revoked"
+	}
+	switch code {
+	case "effect_not_found":
+		return "not_found"
+	case "session_deleted":
+		return "deleted"
+	case "session_closed", "execution_closed":
+		return "closed"
+	case "execution_proof_expired", "approval_proof_expired":
+		return "expired"
+	case "delivery_already_consumed":
+		return "replayed"
+	case "caller_forbidden", "delivery_mismatch":
+		return "mismatch"
+	default:
+		return "invalid"
+	}
 }

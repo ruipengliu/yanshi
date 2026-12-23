@@ -97,23 +97,24 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 	}
 	var kernelKeys *auth.KernelKeyring
 	if (roles["gateway"] || roles["worker"]) && (cfg.kernelStepKeys != "" || cfg.kernelApprovalKeys != "" || cfg.kernelExecutionKeys != "") {
-		kernelKeys, err = loadExecutionKeys(cfg.kernelStepKeys, cfg.kernelApprovalKeys, cfg.kernelExecutionKeys, roles["gateway"], roles["worker"], clk)
+		kernelKeys, err = loadRoleKeys(cfg.kernelStepKeys, cfg.kernelApprovalKeys, cfg.kernelExecutionKeys, roles["gateway"], roles["worker"], clk)
 		if err != nil {
 			return nil, err
 		}
-		if cfg.production && roles["worker"] && cfg.kernelExecutionKeys != "" {
+		if cfg.production {
+			approvals := approvalSignerDomains(kernelKeys)
 			for _, target := range targets.ListAll("") {
-				if len(cfg.workerLines) != 0 && !slices.Contains(cfg.workerLines, target.BusinessLine) {
-					continue
+				if roles["gateway"] && !approvals[target.BusinessLine] {
+					return nil, fmt.Errorf("-production requires a signing key in -kernel-approval-keys for business line %q", target.BusinessLine)
 				}
-				if !kernelKeys.CanSignExecutionProof(target.BusinessLine) {
+				if cfg.workerHandles(target.BusinessLine) && !kernelKeys.CanSignExecutionProof(target.BusinessLine) {
 					return nil, fmt.Errorf("-production requires a signing key in -kernel-execution-keys for business line %q", target.BusinessLine)
 				}
 			}
 		}
 	} else if roles["sandbox"] && cfg.kernelExecutionKeys != "" {
 		// 独立沙箱控制器只挂载公钥，不读取步令牌目录。
-		kernelKeys, err = loadExecutionKeys("", cfg.kernelApprovalKeys, cfg.kernelExecutionKeys, false, false, clk)
+		kernelKeys, err = loadRoleKeys("", cfg.kernelApprovalKeys, cfg.kernelExecutionKeys, false, false, clk)
 		if err != nil {
 			return nil, err
 		}
@@ -169,15 +170,17 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		MCP:            mcpSource,
 		ApprovalFields: map[string]func(*v2.EffectIntent) ([]string, error){adaptera2a.AdapterID: adaptera2a.ApprovalParams},
 		Security: wiring.SecurityOptions{
-			Auth:             verifier,
-			ClientAccess:     clientAccess,
-			SessionKeySecret: sessionKeySecret,
-			KernelKeys:       kernelKeys,
-			OutboxTokens:     outboxTokens,
-			NodeAuth:         nodeAuth,
-			ConsentEnabled:   consentEnabled(cfg.authMode, lines),
-			IdentityDomain:   identityDomain(cfg.authMode, lines),
-			Moderator:        moderator,
+			RequireControlledDispatch: cfg.production,
+			LegacyReadOnlyDispatch:    cfg.legacyReadOnlyDispatch,
+			Auth:                      verifier,
+			ClientAccess:              clientAccess,
+			SessionKeySecret:          sessionKeySecret,
+			KernelKeys:                kernelKeys,
+			OutboxTokens:              outboxTokens,
+			NodeAuth:                  nodeAuth,
+			ConsentEnabled:            consentEnabled(cfg.authMode, lines),
+			IdentityDomain:            identityDomain(cfg.authMode, lines),
+			Moderator:                 moderator,
 		},
 		Models: wiring.ModelOptions{
 			Model:        gw,
@@ -211,6 +214,23 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		a2aRegs: a2aRegs, opts: opts, targets: targets, lines: lines, prices: prices, limits: limits,
 		clientAccess: clientAccess, outboxTokens: outboxTokens, traceExporter: traceExp,
 	}, nil
+}
+
+func (cfg *serveConfig) workerHandles(line string) bool {
+	return cfg.roles["worker"] && (len(cfg.workerLines) == 0 || slices.Contains(cfg.workerLines, line))
+}
+
+// loadRoleKeys 已保证 Gateway 加载的每个审批域均有可用私钥。
+func approvalSignerDomains(keys *auth.KernelKeyring) map[string]bool {
+	domains := make(map[string]bool)
+	if keys != nil {
+		for _, key := range keys.JWKS().Keys {
+			if key.Purpose == auth.PurposeApprovalProof {
+				domains[key.Domain] = true
+			}
+		}
+	}
+	return domains
 }
 
 func checkTargetStepKeys(targets *target.MemRegistry, keys *auth.KernelKeyring, roles map[string]bool, production bool, logger *slog.Logger) error {

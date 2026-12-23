@@ -2,6 +2,7 @@ package a2a
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
@@ -45,6 +47,7 @@ func (a *Adapter) Descriptors(ctx context.Context) ([]Descriptor, error) {
 
 func (a *Adapter) DispatchControlledObservations(ctx context.Context, d *v2.ControlledDispatch) ([]Observation, error) {
 	if v2.ValidateControlledDispatch(d) != nil || d.Command.GetJson() == nil {
+		metrics.RecordControlledRejection("a2a", "binding_mismatch")
 		return nil, effect.ErrInvalid
 	}
 	req, cmd := d.Request, d.Command
@@ -52,10 +55,12 @@ func (a *Adapter) DispatchControlledObservations(ctx context.Context, d *v2.Cont
 	if !ok || cmd.AdapterId != AdapterID || cmd.ReceiverId != p.ReceiverID || cmd.Recipient != p.Recipient ||
 		cmd.Resource != p.Resource || req.DeliveryNo == 0 || req.DispatchEpoch == 0 ||
 		len(p.BusinessLines) > 0 && !slices.Contains(p.BusinessLines, cmd.BusinessLine) {
+		metrics.RecordControlledRejection("a2a", "binding_mismatch")
 		return nil, adapter.ErrInvalidBinding
 	}
 	_, canonical, projection, err := project(cmd.GetJson().GetParamsJson(), p.Recipient)
 	if err != nil || !proto.Equal(projection, cmd.GetJson().GetSafetyProjection()) {
+		metrics.RecordControlledRejection("a2a", "binding_mismatch")
 		return nil, adapter.ErrInvalidBinding
 	}
 
@@ -67,17 +72,35 @@ func (a *Adapter) DispatchControlledObservations(ctx context.Context, d *v2.Cont
 		ExpectedRecipient: p.Recipient, AllowedBusinessLines: p.BusinessLines, Spec: p.Spec, RequireApproval: true,
 	})
 	if err != nil {
+		reason := "denied"
+		switch {
+		case errors.Is(err, adapter.ErrApprovalExpired), errors.Is(err, adapter.ErrExecutionExpired), errors.Is(err, adapter.ErrDispatchDeadline):
+			reason = "expired"
+		case errors.Is(err, adapter.ErrInvalidBinding):
+			reason = "binding_mismatch"
+		case errors.Is(err, adapter.ErrInvalidToken):
+			reason = "invalid_proof"
+		}
+		metrics.RecordControlledRejection("a2a", reason)
 		return nil, err
 	}
 	claim := &deliveryClaim{a: a, peer: p, delivery: req.DeliveryNo, deadline: req.Deadline.AsTime()}
 	if _, err := claim.Claim(ctx, req.EffectId, decision.ApprovalJTI, p.Spec.GetIdempotencyMode()); err != nil {
+		switch {
+		case errors.Is(err, adapter.ErrReplayConflict):
+			metrics.RecordControlledRejection("a2a", "replay")
+		case errors.Is(err, adapter.ErrDispatchDeadline):
+			metrics.RecordControlledRejection("a2a", "expired")
+		}
 		return nil, err
 	}
 	if !a.clock.Now().Before(decision.ValidUntil) {
+		metrics.RecordControlledRejection("a2a", "expired")
 		return nil, adapter.ErrExecutionDenied
 	}
 	remaining := claim.deadline.Sub(a.clock.Now())
 	if remaining <= 0 {
+		metrics.RecordControlledRejection("a2a", "expired")
 		return nil, adapter.ErrDispatchDeadline
 	}
 	callCtx, cancel := context.WithTimeout(ctx, remaining)

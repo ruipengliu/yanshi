@@ -48,6 +48,9 @@ import (
 
 // SecurityOptions 汇集身份校验、密钥、披露策略、同意与审核配置。
 type SecurityOptions struct {
+	RequireControlledDispatch bool
+	LegacyReadOnlyDispatch    bool
+
 	Auth             auth.Verifier
 	ClientAccess     *auth.ClientAccess
 	SessionKeySecret []byte
@@ -527,7 +530,8 @@ func (k *Kernel) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.Id
 // ControllerConfig 返回沙箱控制器配置。
 func (k *Kernel) ControllerConfig(id string, provider sandbox.Provider, idle *workqueue.IdleGate) *sandbox.Controller {
 	c := &sandbox.Controller{
-		ID: id, Queue: k.Stores.SandboxQueue, Hub: k.Hub, Provider: provider,
+		RequireControlled: k.opts.Security.RequireControlledDispatch,
+		ID:                id, Queue: k.Stores.SandboxQueue, Hub: k.Hub, Provider: provider,
 		Activity: k.Stores.Activity, Ledger: k.Stores.Ledger, Artifacts: k.Artifacts, Clock: k.opts.Clock, Logger: k.opts.Observability.Logger,
 		Lifecycle: &lifecycle.Guard{Index: k.Stores.Index, Deletions: k.Stores.Deletions}, Idle: idle, Meter: k.opts.Limits.Meter,
 		LeaseTTL: k.opts.Limits.LeaseTTL, Heartbeat: k.opts.Limits.LeaseTTL / 3, Tracer: k.opts.Observability.Tracer,

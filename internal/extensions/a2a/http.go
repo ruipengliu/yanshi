@@ -17,6 +17,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
@@ -37,6 +38,7 @@ type Handler struct {
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if h.Token == "" || !sameToken(h.Token, r.Header.Get(adapterTokenHeader)) {
 		http.Error(w, "invalid adapter token", http.StatusUnauthorized)
 		return
@@ -58,6 +60,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			respond(w, reply, err)
 		}
 	case HTTPPrefix + "dispatch":
+		metrics.RecordControlledRejection("a2a", "legacy_blocked")
 		http.Error(w, "A2A dispatch requires controlled-dispatch", http.StatusForbidden)
 	case HTTPPrefix + "descriptors":
 		reply, err := h.Descriptors(ctx)
@@ -79,6 +82,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		d, err := decode(raw)
 		if err != nil {
+			metrics.RecordControlledRejection("a2a", "binding_mismatch")
 			http.Error(w, "invalid controlled dispatch", http.StatusBadRequest)
 			return
 		}
@@ -118,7 +122,6 @@ func readRequest(w http.ResponseWriter, r *http.Request, target any) bool {
 }
 
 func respond(w http.ResponseWriter, reply any, err error) {
-	w.Header().Set("Cache-Control", "no-store")
 	switch {
 	case errors.Is(err, auth.ErrInvalidKernelToken), errors.Is(err, adapter.ErrInvalidToken),
 		errors.Is(err, adapter.ErrInvalidBinding), errors.Is(err, adapter.ErrApprovalExpired), errors.Is(err, adapter.ErrExecutionDenied):
@@ -219,6 +222,7 @@ func (r *Remote) post(ctx context.Context, method, media string, raw []byte, out
 		return effect.ErrInvalid
 	}
 	req.GetBody = nil
+	tracing.InjectHTTP(ctx, req.Header)
 	req.Header.Set("Content-Type", media)
 	req.Header.Set(adapterTokenHeader, r.token)
 	resp, err := r.client.Do(req)
@@ -229,6 +233,8 @@ func (r *Remote) post(ctx context.Context, method, media string, raw []byte, out
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return decodeLimited(resp.Body, out)
+	case http.StatusUnauthorized:
+		return adapter.ErrInvalidToken
 	case http.StatusForbidden:
 		return adapter.ErrExecutionDenied
 	case http.StatusNotFound:

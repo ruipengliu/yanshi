@@ -60,6 +60,7 @@ func TestAdapterRegistrationInvalid(t *testing.T) {
 		"loop exit":                 func(r *AdapterRegistration) { r.ExitKind = policy.ExitExternalLoop },
 		"unknown exit":              func(r *AdapterRegistration) { r.ExitKind = 99 },
 		"deadline":                  func(r *AdapterRegistration) { r.ReconcileTTL = -1 },
+		"prepare":                   func(r *AdapterRegistration) { r.Spec.RequiresPrepare = true },
 		"nil spec":                  func(r *AdapterRegistration) { r.Spec = nil },
 		"capability":                func(r *AdapterRegistration) { r.Spec.CapabilityId = "" },
 		"version":                   func(r *AdapterRegistration) { r.Spec.CapabilityVersion = "" },

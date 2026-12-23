@@ -53,6 +53,9 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := cfg.validateMCPControlled(mcpConn); err != nil {
+		return err
+	}
 	if cfg.a2aConfig != "" && len(roles) == 1 {
 		if len(mcpConn.Servers) != 0 {
 			return errors.New("run an independent A2A adapter with an empty MCP directory")

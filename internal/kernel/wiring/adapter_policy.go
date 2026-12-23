@@ -242,7 +242,9 @@ func (k *Kernel) initAdapterFactories() {
 	}
 	services := AdapterServices{RecordEvidence: k.Service.RecordEffectEvidence}
 	for id, factory := range k.opts.EffectAdapterFactories {
-		clients[id] = factory(services)
+		if factory != nil {
+			clients[id] = factory(services)
+		}
 	}
 	k.opts.EffectAdapters = clients
 }

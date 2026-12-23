@@ -26,6 +26,7 @@ spec:
           args: [serve, -production, -moderation=http, -s3-ssl, -roles=sandbox, -sandbox=k8s, -sandbox-k8s-namespace=yanshi-sandbox, -sandbox-runtime-class=gvisor,
             -sandbox-image=registry.example.com/yanshi-sandbox:0.0.0, -sandbox-controllers=4, -peer-addr=0.0.0.0:7070,
             -peer-advertise=http://$(POD_IP):7070, -storage=postgres, -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
+            -kernel-approval-keys=/etc/yanshi/keys/approval-pub, -kernel-execution-keys=/etc/yanshi/keys/execution-pub,
             -businesslines=/etc/yanshi/businesslines, -pricing=/etc/yanshi/pricing/pricing.yaml, -blob=s3, -notify-shards=16]
           resources:
             requests: {cpu: 500m, memory: 512Mi}

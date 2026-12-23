@@ -106,14 +106,35 @@ func bindAdapter(addr, token string) (net.Listener, error) {
 	return ln, nil
 }
 
+func (cfg *serveConfig) validateMCPControlled(conn *mcpcap.Connector) error {
+	if !cfg.production || conn == nil || len(conn.Servers) == 0 {
+		return nil
+	}
+	switch {
+	case cfg.roles["gateway"] || cfg.roles["worker"]:
+		return errors.New("-production forbids active MCP adapter with gateway or worker")
+	case (cfg.adapterJWKSFile == "") == (cfg.adapterJWKSURL == ""):
+		return errors.New("-production requires exactly one of -adapter-jwks-file or -adapter-jwks-url for MCP")
+	case !validA2AURL(cfg.executionCheckURL, true):
+		return errors.New("-production requires an HTTPS -execution-check-url for MCP")
+	case strings.TrimSpace(os.Getenv("YANSHI_EXECUTION_CHECK_TOKEN")) == "":
+		return errors.New("-production requires YANSHI_EXECUTION_CHECK_TOKEN for MCP")
+	}
+	return nil
+}
+
 func (cfg *serveConfig) configureMCPControlled(ctx context.Context, conn *mcpcap.Connector, kernel *wiring.Kernel) error {
+	if err := cfg.validateMCPControlled(conn); err != nil {
+		return err
+	}
 	opts := kernel.Options()
 	now := opts.Clock.Now
-	if keys := opts.Security.KernelKeys; keys != nil && keys.HasExecutionKeys() {
+	if keys := opts.Security.KernelKeys; keys != nil && keys.HasExecutionKeys() && (!cfg.production || len(conn.Servers) == 0) {
 		controlled, err := mcpcap.NewLocalControlledConfig(keys.JWKS(), now, kernel.Service.CheckExecution)
 		if err != nil {
 			return err
 		}
+		controlled.AllowLegacyReadOnly = cfg.legacyReadOnlyDispatch
 		conn.Controlled = controlled
 		return nil
 	}
@@ -127,7 +148,7 @@ func (cfg *serveConfig) configureMCPControlled(ctx context.Context, conn *mcpcap
 	if err != nil {
 		return err
 	}
-	controlled := &mcpcap.ControlledConfig{Checker: checker, Now: now, Deduper: adapter.NewMemDeduper(now, 0)}
+	controlled := &mcpcap.ControlledConfig{AllowLegacyReadOnly: cfg.legacyReadOnlyDispatch, Checker: checker, Now: now, Deduper: adapter.NewMemDeduper(now, 0)}
 	if cfg.adapterJWKSFile != "" {
 		v, err := adapter.LoadVerifierFromJWKSFile(cfg.adapterJWKSFile, now)
 		if err != nil {

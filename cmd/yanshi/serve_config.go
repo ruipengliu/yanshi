@@ -39,21 +39,22 @@ func parseRoles(list string) (map[string]bool, error) {
 
 // serveConfig 保存进程参数，按职责拆分为存储、运行时、鉴权安全与模型配置。
 type serveConfig struct {
-	production          bool
-	shards, addr        string
-	rolesFlag           string
-	targetsDirs         string
-	targetsExplicit     bool
-	consoleOn           bool
-	faultsOn            bool
-	loopModelMax        int
-	workers             int
-	interactiveWorkers  int
-	workerPool          string
-	workerBusinessLines string
-	drainTimeout        time.Duration
-	logFormat           string
-	trace               bool
+	production             bool
+	legacyReadOnlyDispatch bool
+	shards, addr           string
+	rolesFlag              string
+	targetsDirs            string
+	targetsExplicit        bool
+	consoleOn              bool
+	faultsOn               bool
+	loopModelMax           int
+	workers                int
+	interactiveWorkers     int
+	workerPool             string
+	workerBusinessLines    string
+	drainTimeout           time.Duration
+	logFormat              string
+	trace                  bool
 
 	storageKind, dsn, listenDSN string
 	notifyShards                int
@@ -90,6 +91,7 @@ type serveConfig struct {
 func parseServeConfig(args []string) (*serveConfig, error) {
 	var cfg serveConfig
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	fs.BoolVar(&cfg.legacyReadOnlyDispatch, "legacy-readonly-dispatch", false, "仅允许无需审批的低风险只读节点与 MCP 工具兼容旧调用")
 	fs.BoolVar(&cfg.production, "production", false, "启用生产部署配置检查，在连接存储和启动工作进程前拒绝开发配置")
 	fs.StringVar(&cfg.shards, "shards", os.Getenv("YANSHI_SHARDS"), "所有角色共用的分片部署配置 JSON（要求 storage=postgres）")
 	fs.StringVar(&cfg.addr, "addr", "127.0.0.1:8080", "HTTP 监听地址")
@@ -195,17 +197,8 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 		}
 	}
 	if cfg.production {
-		switch {
-		case cfg.a2aConfig != "" && (cfg.roles["worker"] || cfg.roles["gateway"]):
-			return nil, errors.New("-production forbids -a2a-config with gateway or worker")
-		case cfg.a2aConfig != "" && cfg.executionCheckURL != "" && !validA2AURL(cfg.executionCheckURL, true):
-			return nil, errors.New("-production requires an HTTPS -execution-check-url")
-		case cfg.faultsOn:
-			return nil, errors.New("-production forbids -faults")
-		case cfg.consoleOn:
-			return nil, errors.New("-production forbids -console")
-		case cfg.insecureRemote:
-			return nil, errors.New("-production forbids -insecure-remote")
+		if err := cfg.validateProduction(); err != nil {
+			return nil, err
 		}
 	}
 	// 纯 A2A 适配器不装配内核存储、Worker 或沙箱。
@@ -218,14 +211,32 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	return &cfg, nil
 }
 
+func (cfg *serveConfig) validateProductionDispatch() error {
+	needsKeys := cfg.roles["gateway"] || cfg.roles["worker"] || cfg.roles["sandbox"]
+	switch {
+	case cfg.a2aConfig != "" && (cfg.roles["worker"] || cfg.roles["gateway"]):
+		return errors.New("-production forbids -a2a-config with gateway or worker")
+	case cfg.adapterURL != "" && !validA2AURL(cfg.adapterURL, true):
+		return errors.New("-production requires an HTTPS -adapter-url")
+	case cfg.executionCheckURL != "" && !validA2AURL(cfg.executionCheckURL, true):
+		return errors.New("-production requires an HTTPS -execution-check-url")
+	case cfg.faultsOn:
+		return errors.New("-production forbids -faults")
+	case cfg.consoleOn:
+		return errors.New("-production forbids -console")
+	case cfg.insecureRemote:
+		return errors.New("-production forbids -insecure-remote")
+	case needsKeys && strings.TrimSpace(cfg.kernelApprovalKeys) == "":
+		return errors.New("-production requires -kernel-approval-keys")
+	case needsKeys && strings.TrimSpace(cfg.kernelExecutionKeys) == "":
+		return errors.New("-production requires -kernel-execution-keys")
+	}
+	return nil
+}
+
 func (cfg *serveConfig) configureRuntime() error {
 	if err := cfg.sbx.Validate(); err != nil {
 		return err
-	}
-	if cfg.production {
-		if err := cfg.validateProduction(); err != nil {
-			return err
-		}
 	}
 	if cfg.blobKind != "fs" && cfg.blobKind != "s3" {
 		return fmt.Errorf("unknown blob store %q (fs | s3)", cfg.blobKind)
@@ -272,6 +283,12 @@ func (cfg *serveConfig) configureWorkers() error {
 
 // validateProduction 在任何存储连接与迁移前拦截开发默认值。
 func (cfg *serveConfig) validateProduction() error {
+	if err := cfg.validateProductionDispatch(); err != nil {
+		return err
+	}
+	if len(cfg.roles) == 1 && cfg.a2aConfig != "" {
+		return nil
+	}
 	switch {
 	case cfg.authMode != "jwt":
 		return errors.New("-production requires -auth=jwt")

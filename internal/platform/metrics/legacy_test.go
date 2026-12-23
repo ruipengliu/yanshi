@@ -7,7 +7,7 @@ import (
 )
 
 func TestLegacyPathLabelsAreBounded(t *testing.T) {
-	labels := [...]string{"card_event", "oneshot_route", "agent_def_call", "outbox_v1_cursor", "mcp_attests_speakers", "entry_a"}
+	labels := [...]string{"card_event", "oneshot_route", "agent_def_call", "outbox_v1_cursor", "mcp_attests_speakers", "entry_a", "controlled_dispatch_legacy"}
 	for path, label := range labels {
 		c := legacyPathHits.WithLabelValues(label)
 		before := new(dto.Metric)

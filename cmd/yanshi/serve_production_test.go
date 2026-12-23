@@ -19,9 +19,11 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/ruipengliu/yanshi/internal/extensions/cli"
+	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
@@ -36,11 +38,15 @@ func productionEnvironment(t *testing.T) {
 
 func TestProductionRejectsDevelopmentSettings(t *testing.T) {
 	productionEnvironment(t)
-	args := []string{"-production", "-auth=jwt", "-storage=postgres", "-migrate=false", "-blob=s3", "-s3-ssl=true", "-moderation=http", "-sandbox=k8s", "-peer-addr=0.0.0.0:7070"}
+	args := []string{"-production", "-kernel-execution-keys=execution", "-kernel-approval-keys=approval", "-auth=jwt", "-storage=postgres", "-migrate=false", "-blob=s3", "-s3-ssl=true", "-moderation=http", "-sandbox=k8s", "-peer-addr=0.0.0.0:7070"}
 	if _, err := parseServeConfig(args); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ arg, want string }{
+		{"-kernel-execution-keys=", "-kernel-execution-keys"}, {"-kernel-approval-keys=", "-kernel-approval-keys"},
+		{"-adapter-url=http://adapter.invalid", "-adapter-url"}, {"-execution-check-url=http://gateway.invalid", "-execution-check-url"},
+		{"-adapter-url=https://user@adapter.invalid", "-adapter-url"}, {"-execution-check-url=https://gateway.invalid?", "-execution-check-url"},
+		{"-adapter-url=https://adapter.invalid#", "-adapter-url"}, {"-execution-check-url=https://gateway.invalid/\\path", "-execution-check-url"},
 		{"-auth=none", "-auth"}, {"-faults", "-faults"}, {"-console", "-console"}, {"-insecure-remote", "-insecure-remote"},
 		{"-moderation=mock", "-moderation"}, {"-moderation=none", "-moderation"}, {"-moderation=http,mock", "-moderation"},
 		{"-storage=memory", "-storage"}, {"-migrate=true", "-migrate"}, {"-blob=fs", "-blob"}, {"-sandbox=docker", "-sandbox"}, {"-sandbox-runtime-class=", "-sandbox-runtime-class"},
@@ -198,6 +204,21 @@ func TestProductionDeploymentArgs(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s 启动参数错误: %v", object.Metadata.Name, err)
 				}
+				if cfg.legacyReadOnlyDispatch {
+					t.Errorf("%s 默认启用了旧派发路径", object.Metadata.Name)
+				}
+				if !cfg.roles["janitor"] {
+					approval, execution := "approval-pub", "execution-pub"
+					if cfg.roles["gateway"] {
+						approval = "approval"
+					}
+					if cfg.roles["worker"] {
+						execution = "execution"
+					}
+					if cfg.kernelApprovalKeys != "/etc/yanshi/keys/"+approval || cfg.kernelExecutionKeys != "/etc/yanshi/keys/"+execution {
+						t.Errorf("%s 密钥目录与角色不匹配", object.Metadata.Name)
+					}
+				}
 				if !cfg.production || !cfg.s3SSL {
 					t.Errorf("%s 未开启生产检查或示例 S3 HTTPS", object.Metadata.Name)
 				}
@@ -234,13 +255,13 @@ func TestExecutionKeyRoleIsolation(t *testing.T) {
 	approval, approvalPub := pair()
 	execution, executionPub := pair()
 	clk := clock.Real{}
-	if _, err := loadExecutionKeys("", approval, execution, true, false, clk); err == nil {
+	if _, err := loadRoleKeys("", approval, execution, true, false, clk); err == nil {
 		t.Fatal("gateway accepted execution private key")
 	}
-	if _, err := loadExecutionKeys("", approval, execution, false, true, clk); err == nil {
+	if _, err := loadRoleKeys("", approval, execution, false, true, clk); err == nil {
 		t.Fatal("worker accepted approval private key")
 	}
-	if _, err := loadExecutionKeys("", approvalPub, executionPub, false, true, clk); err == nil {
+	if _, err := loadRoleKeys("", approvalPub, executionPub, false, true, clk); err == nil {
 		t.Fatal("worker missing signer")
 	}
 	t.Setenv("YANSHI_SHARDS", "")
@@ -248,14 +269,43 @@ func TestExecutionKeyRoleIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw, err := loadExecutionKeys(cfg.kernelStepKeys, cfg.kernelApprovalKeys, cfg.kernelExecutionKeys, cfg.roles["gateway"], cfg.roles["worker"], clk)
+	gw, err := loadRoleKeys(cfg.kernelStepKeys, cfg.kernelApprovalKeys, cfg.kernelExecutionKeys, cfg.roles["gateway"], cfg.roles["worker"], clk)
 	if err != nil {
 		t.Fatal(err)
 	}
-	worker, err := loadExecutionKeys("", approvalPub, execution, false, true, clk)
+	worker, err := loadRoleKeys("", approvalPub, execution, false, true, clk)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Run("production target signers", func(t *testing.T) {
+		dir := t.TempDir()
+		writeProviderTestConfig(t, filepath.Join(dir, "target.yaml"), "targets:\n  - {business_line: other, id: chat, version: v1, decider: {url: https://decider.invalid}}\n")
+		logger := slog.New(slog.DiscardHandler)
+		for _, tc := range []struct{ role, approval, execution, missing string }{
+			{"gateway", approval, executionPub, "-kernel-approval-keys"},
+			{"worker", approvalPub, execution, "-kernel-execution-keys"},
+		} {
+			cfg, err := parseServeConfig([]string{"-roles=" + tc.role, "-targets=" + dir, "-kernel-approval-keys=" + tc.approval, "-kernel-execution-keys=" + tc.execution, "-legacy-readonly-dispatch"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// 单独验证装配逻辑，避免依赖部署的身份公钥及存储。
+			cfg.production = true
+			if _, err := prepareRuntime(cfg, nil, logger); err == nil || !strings.Contains(err.Error(), tc.missing) || !strings.Contains(err.Error(), "other") {
+				t.Fatalf("%s signer: %v", tc.role, err)
+			}
+			if tc.role == "worker" {
+				cfg.workerLines = []string{"bl"}
+				setup, err := prepareRuntime(cfg, nil, logger)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !setup.opts.Security.RequireControlledDispatch || !setup.opts.Security.LegacyReadOnlyDispatch {
+					t.Fatal("未装配生产受控派发选项")
+				}
+			}
+		}
+	})
 	if gw.CanSignExecutionProof("bl") || !worker.CanSignExecutionProof("bl") {
 		t.Fatal("execution signer role mismatch")
 	}
@@ -292,5 +342,48 @@ func TestExecutionKeyRoleIsolation(t *testing.T) {
 	}
 	if _, err := gw.VerifyExecutionProof(token, "bl", b); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestProductionMCPPreflight(t *testing.T) {
+	conn := &mcpcap.Connector{Servers: []mcpcap.Server{{Name: "crm", BusinessLine: "biz"}}}
+	cfg := &serveConfig{production: true, roles: map[string]bool{"adapter": true}}
+	check := func(want string) {
+		t.Helper()
+		if err := cfg.configureMCPControlled(t.Context(), conn, nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("want %s, got %v", want, err)
+		}
+	}
+	for _, role := range []string{"gateway", "worker"} {
+		cfg.roles[role] = true
+		check("active MCP")
+		delete(cfg.roles, role)
+	}
+	check("-adapter-jwks")
+	cfg.adapterJWKSFile = a2aTestFile(t, a2aTestJWKS(t))
+	check("-execution-check-url")
+	cfg.executionCheckURL = "http://gateway.invalid"
+	check("-execution-check-url")
+	cfg.executionCheckURL = "https://gateway.invalid"
+	t.Setenv("YANSHI_EXECUTION_CHECK_TOKEN", "  ")
+	check("YANSHI_EXECUTION_CHECK_TOKEN")
+	t.Setenv("YANSHI_EXECUTION_CHECK_TOKEN", "test")
+	k := wiring.New(wiring.Memory(clock.Real{}), wiring.Options{})
+	if err := cfg.configureMCPControlled(t.Context(), conn, k); err != nil {
+		t.Fatal(err)
+	}
+	if conn.Controlled == nil || conn.Controlled.AllowLegacyReadOnly {
+		t.Fatal("MCP 未默认强制受控")
+	}
+}
+
+func TestProductionA2AWorkerLines(t *testing.T) {
+	cfg := &serveConfig{production: true, roles: map[string]bool{"worker": true}, workerLines: []string{"other"}, a2aAdapterURL: "https://adapter.invalid", adapterCatalog: a2aTestFile(t, a2aCatalogJSON)}
+	if _, err := cfg.configureAdapterCatalog(&wiring.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg.adapterCatalog = a2aTestFile(t, strings.Replace(a2aCatalogJSON, `"business_line":"biz"`, `"business_line":""`, 1))
+	if _, err := cfg.configureAdapterCatalog(&wiring.Options{}); err == nil || !strings.Contains(err.Error(), "business_line") {
+		t.Fatalf("未拒绝通配业务线: %v", err)
 	}
 }
