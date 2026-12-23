@@ -44,7 +44,7 @@ func (f fakeLoop) Debounce() time.Duration { return f.debounce }
 
 type fakeLoops struct{ loop ExecutionLoop }
 
-func (l fakeLoops) ExecutionLoop(string, string) (ExecutionLoop, bool, error) {
+func (l fakeLoops) ExecutionLoop(string, string, string) (ExecutionLoop, bool, error) {
 	return l.loop, l.loop != nil, nil
 }
 

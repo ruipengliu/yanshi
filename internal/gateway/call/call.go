@@ -29,7 +29,7 @@ type Manager struct {
 	Service               *service.Service
 	Gateway               *modelgw.Gateway
 	Orchestrator          Orchestrator
-	AllowedRealtimeModels func(*v2.TargetRef) []string
+	AllowedRealtimeModels func(businessLine string, ref *v2.TargetRef) []string
 	Feed                  feed.Source
 	// MaxBacklog 是上行音频积压的上限（帧），默认 15（300 ms）：网络抖动后积压的音频超出时丢弃最旧的，
 	// 使对话延迟有界。
@@ -75,7 +75,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 	if m.Orchestrator == nil || m.AllowedRealtimeModels == nil {
 		return nil, ErrNotSupported
 	}
-	allowed := m.AllowedRealtimeModels(st.Target)
+	allowed := m.AllowedRealtimeModels(st.Created.GetBusinessLine(), st.Target)
 	view := callapi.CallView{
 		SessionID:    st.SessionID,
 		BusinessLine: st.Created.GetBusinessLine(),

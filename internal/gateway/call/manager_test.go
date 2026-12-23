@@ -121,11 +121,18 @@ func voiceCallCore(t *testing.T, orch callapi.Orchestrator, limits wiring.LimitO
 	if orch == nil {
 		orch = stubVoiceOrchestrator{}
 	}
-	targets, err := target.NewRegistry(&target.Target{
-		BusinessLine: "voice", ID: "voice", Version: "1", Default: true,
-		Decider:               target.DeciderEndpoint{URL: "https://decider.example"},
-		AllowedRealtimeModels: []string{"fake/voice"},
-	})
+	// 另一条业务线的同名目标排序在前，不能用它的模型清单授权当前通话。
+	targets, err := target.NewRegistry(
+		&target.Target{
+			BusinessLine: "other", ID: "voice", Version: "1",
+			AllowedRealtimeModels: []string{"fake/other"},
+		},
+		&target.Target{
+			BusinessLine: "voice", ID: "voice", Version: "1", Default: true,
+			Decider:               target.DeciderEndpoint{URL: "https://decider.example"},
+			AllowedRealtimeModels: []string{"fake/voice"},
+		},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

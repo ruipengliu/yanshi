@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -38,6 +39,36 @@ func (fakeSpeech) Synthesize(context.Context, string) ([]byte, int, error) {
 }
 
 var _ modelgw.SpeechProvider = fakeSpeech{}
+
+func TestAllowedRealtimeModelsByBusinessLineAndVersion(t *testing.T) {
+	reg, err := target.NewRegistry(
+		&target.Target{BusinessLine: "bl1", ID: "voice", Version: "v1", AllowedRealtimeModels: []string{"m1"}},
+		&target.Target{BusinessLine: "bl2", ID: "voice", Version: "v1", Retired: true, AllowedRealtimeModels: []string{"m2"}},
+		&target.Target{BusinessLine: "bl2", ID: "voice", Version: "v2", Default: true, AllowedRealtimeModels: []string{"m3"}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := wiring.New(wiring.Memory(clock.Real{}), wiring.Options{Targets: reg})
+	rt := gateway.New(k, gateway.Options{})
+	defer rt.Shutdown()
+	allowed := rt.Calls.AllowedRealtimeModels
+	ref := &v2.TargetRef{TargetId: "voice", Version: "v1"}
+	models := allowed("bl2", ref)
+	if !slices.Equal(models, []string{"m2"}) {
+		t.Fatalf("bl2/voice@v1 = %v", models)
+	}
+	models[0] = "changed"
+	if got := allowed("bl2", ref); !slices.Equal(got, []string{"m2"}) {
+		t.Fatalf("shared model list: %v", got)
+	}
+	if got := allowed("bl1", ref); !slices.Equal(got, []string{"m1"}) {
+		t.Fatalf("bl1/voice@v1 = %v", got)
+	}
+	if allowed("", ref) != nil || allowed("missing", ref) != nil || allowed("bl2", nil) != nil {
+		t.Fatal("unexpected models for missing business line or target")
+	}
+}
 
 func TestGatewayAssemblyEndToEnd(t *testing.T) {
 	ctx := t.Context()

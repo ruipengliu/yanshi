@@ -39,7 +39,7 @@ func loadServeTargets(dirsSpec string, explicit bool) (*target.MemRegistry, erro
 		if err != nil {
 			return nil, fmt.Errorf("load targets %q: %w", dir, err)
 		}
-		for _, t := range loaded.List("") {
+		for _, t := range loaded.ListAll("") {
 			if err := reg.Register(t); err != nil {
 				return nil, fmt.Errorf("register target %s/%s@%s: %w", t.BusinessLine, t.ID, t.Version, err)
 			}
