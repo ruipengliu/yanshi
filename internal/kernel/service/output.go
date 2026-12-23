@@ -335,13 +335,12 @@ func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID
 }
 
 func extractSpeechText(paramsJSON []byte) string {
-	var body struct {
-		SpeechText string `json:"speech_text"`
-	}
-	if err := json.Unmarshal(paramsJSON, &body); err != nil {
+	var body map[string]json.RawMessage
+	var speech string
+	if json.Unmarshal(paramsJSON, &body) != nil || json.Unmarshal(body["speech_text"], &speech) != nil {
 		return ""
 	}
-	return body.SpeechText
+	return speech
 }
 
 func extractOutputDeliverable(paramsJSON []byte) (texts []string, refs []string, ok bool) {

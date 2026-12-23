@@ -18,9 +18,10 @@ import (
 
 // targetDirectory 将领域中性的 target.Registry 适配给 L0 服务、能力目录与 Worker，零业务/agentview 依赖。
 type targetDirectory struct {
-	reg    target.Registry
-	http   *http.Client
-	logger *slog.Logger
+	reg       target.Registry
+	http      *http.Client
+	logger    *slog.Logger
+	mandatory v2.MandatoryValidator
 }
 
 func (d targetDirectory) AllowsTarget(businessLine, targetID string) bool {
@@ -106,6 +107,9 @@ func (d targetDirectory) ExecutionLoop(businessLine, name, version string) (runt
 	}
 	profile := decider.StandardProfile(tier)
 	if len(t.RequiredMandatoryKinds) > 0 {
+		if d.mandatory == nil {
+			return nil, false, fmt.Errorf("%w: target %s/%s requires a mandatory validator", target.ErrInvalid, businessLine, name)
+		}
 		profile.Mandatory = slices.Clone(t.RequiredMandatoryKinds)
 	}
 	return &targetLoopClient{
@@ -117,6 +121,7 @@ func (d targetDirectory) ExecutionLoop(businessLine, name, version string) (runt
 			Headers:       maps.Clone(t.Decider.Headers),
 			HTTP:          d.http,
 			Profile:       profile,
+			Mandatory:     d.mandatory,
 			Audit: func(ctx context.Context, a decider.Audit) {
 				if d.logger != nil {
 					d.logger.InfoContext(ctx, "kernel remote execution decision",

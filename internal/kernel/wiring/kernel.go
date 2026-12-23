@@ -112,6 +112,9 @@ type Options struct {
 	ResolveEffect   service.EffectPolicyResolver
 	ExecutionTarget func(ctx context.Context, st *session.State, capabilityID string) (recipient, resource string, err error)
 
+	// ExecutionMandatory 在远端决策和提案提交时校验强制约束。声明强制约束的目标必须配置。
+	ExecutionMandatory v2.MandatoryValidator
+
 	// RecoverCallTools 仅供自定义通话编排器或测试替身覆盖，各角色须使用相同的恢复语义。
 	RecoverCallTools func(context.Context, *session.State, string) (bool, error)
 
@@ -156,9 +159,12 @@ func New(stores Stores, opts Options) *Kernel {
 		opts.IDs = func(string) ids.Generator { return ids.Random() }
 	}
 	k := &Kernel{
-		Stores:  stores,
-		opts:    opts,
-		targets: targetDirectory{reg: opts.Targets, http: opts.HTTPClient, logger: opts.Observability.Logger},
+		Stores: stores,
+		opts:   opts,
+		targets: targetDirectory{
+			reg: opts.Targets, http: opts.HTTPClient, logger: opts.Observability.Logger,
+			mandatory: opts.ExecutionMandatory,
+		},
 	}
 	k.initPlatform()
 	k.initService()

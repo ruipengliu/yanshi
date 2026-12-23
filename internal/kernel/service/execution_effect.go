@@ -98,6 +98,13 @@ func proposalEffectID(sid string, p *v2.Proposal, digest string, intent *v2.Effe
 }
 
 func (s *Service) planEffect(ctx context.Context, st *session.State, execID, proposalID, id string, intent *v2.EffectIntent, rules EffectPolicy, binding disclosureBinding) (effect.Effect, error) {
+	if intent.GetSourceBinding() != nil {
+		return effect.Effect{}, fmt.Errorf("%w: source_binding is not supported", ErrInvalid)
+	}
+	// 账本没有独立口播列，交付时只能从已绑定的 params_json 还原口播文本。
+	if speech := intent.GetSpeechText(); speech != "" && (rules.Capability.GetRequiresPrepare() || extractSpeechText(intent.GetParamsJson()) != speech) {
+		return effect.Effect{}, fmt.Errorf("%w: speech_text must match persisted params_json.speech_text", ErrInvalid)
+	}
 	raw, err := proto.Marshal(rules.Capability)
 	if err != nil {
 		return effect.Effect{}, err
