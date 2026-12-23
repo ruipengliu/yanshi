@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +31,8 @@ const AdapterID = effect.ThirdPartyA2AAdapterID
 var opaqueID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 type Registration struct {
+	ReceiverID    string                    `json:"receiver_id,omitempty"`
+	BusinessLines []string                  `json:"business_lines,omitempty"`
 	Endpoint      string                    `json:"endpoint"`
 	Protocol      string                    `json:"protocol"`
 	Recipient     string                    `json:"recipient"`
@@ -49,15 +50,22 @@ type peer struct {
 type capabilityKey struct{ id, version string }
 
 type Adapter struct {
-	peers    map[capabilityKey]peer
-	clock    clock.Clock
-	store    Store
-	verifier effect.ProofVerifier
-	http     *http.Client
+	peers          map[capabilityKey]peer
+	clock          clock.Clock
+	store          Store
+	verifier       adapter.ProofVerifier
+	execVerifier   adapter.ExecutionProofVerifier
+	checker        adapter.ExecutionChecker
+	maxCheckWindow time.Duration
+	http           *http.Client
 }
 
-func New(registrations []Registration, store Store, verifier effect.ProofVerifier, clk clock.Clock, client *http.Client) (*Adapter, error) {
-	if len(registrations) == 0 || store == nil || verifier == nil || clk == nil {
+func New(registrations []Registration, store Store, controlled ControlledConfig, clk clock.Clock, client *http.Client) (*Adapter, error) {
+	if controlled.ExecutionVerifier == nil {
+		controlled.ExecutionVerifier, _ = controlled.Verifier.(adapter.ExecutionProofVerifier)
+	}
+	if len(registrations) == 0 || store == nil || controlled.Verifier == nil || clk == nil ||
+		controlled.ExecutionVerifier == nil || controlled.Checker == nil || controlled.MaxCheckWindow < 0 {
 		return nil, effect.ErrInvalid
 	}
 	h := http.Client{}
@@ -67,7 +75,9 @@ func New(registrations []Registration, store Store, verifier effect.ProofVerifie
 	h.Timeout = 15 * time.Second
 	// 登记同时固定目的端及凭据的受众。
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	a := &Adapter{peers: make(map[capabilityKey]peer), clock: clk, store: store, verifier: verifier, http: &h}
+	a := &Adapter{peers: make(map[capabilityKey]peer), clock: clk, store: store, http: &h,
+		verifier: controlled.Verifier, execVerifier: controlled.ExecutionVerifier,
+		checker: controlled.Checker, maxCheckWindow: controlled.MaxCheckWindow}
 	for _, r := range registrations {
 		if err := a.register(r); err != nil {
 			return nil, err
@@ -80,10 +90,24 @@ func (a *Adapter) register(r Registration) error {
 	u, err := url.Parse(r.Endpoint)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" ||
 		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) ||
-		r.Protocol != ProtocolVersion || r.Recipient == "" || r.Resource == "" || r.Spec == nil ||
+		r.Protocol != ProtocolVersion || strings.TrimSpace(r.Recipient) == "" || strings.TrimSpace(r.Resource) == "" || r.Spec == nil ||
+		r.Spec.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_UNSPECIFIED ||
+		r.Spec.ReconcileMode == v2.ReconcileMode_RECONCILE_MODE_UNSPECIFIED ||
+		r.Spec.CancelMode == v2.CancelMode_CANCEL_MODE_UNSPECIFIED ||
 		(r.CallbackToken != "" && r.CallbackToken == r.Token) {
 		return effect.ErrInvalid
 	}
+	if r.ReceiverID == "" {
+		r.ReceiverID = AdapterID + ":" + r.Recipient
+	} else if strings.TrimSpace(r.ReceiverID) == "" {
+		return effect.ErrInvalid
+	}
+	for i, line := range r.BusinessLines {
+		if strings.TrimSpace(line) == "" || slices.Contains(r.BusinessLines[:i], line) {
+			return effect.ErrInvalid
+		}
+	}
+	r.BusinessLines = slices.Clone(r.BusinessLines)
 	raw, err := proto.Marshal(r.Spec)
 	if err != nil {
 		return effect.ErrInvalid
@@ -103,6 +127,8 @@ func (a *Adapter) register(r Registration) error {
 			return effect.ErrInvalid
 		}
 	}
+	// 发现接口只公开能力声明，不透传登记方的任意元数据。
+	spec.OptionalMeta = nil
 	r.Spec = spec
 	a.peers[key] = peer{Registration: r, window: window}
 	return nil
@@ -180,13 +206,6 @@ func (a *Adapter) Prepare(_ context.Context, req *v2.PrepareRequest) (*v2.Prepar
 	return &v2.PrepareResponse{ImmutableCommand: canonical, DisplayManifestJcs: canonical, SafetyProjection: projection}, nil
 }
 
-type commandKey struct{}
-
-// WithCommand 携带 L0 核验过的命令及当前撤销代次，供接收方重算绑定。
-func WithCommand(ctx context.Context, command effect.ApprovalInput) context.Context {
-	return context.WithValue(ctx, commandKey{}, command)
-}
-
 type deliveryClaim struct {
 	a        *Adapter
 	peer     peer
@@ -228,88 +247,11 @@ func (d *deliveryClaim) Claim(ctx context.Context, effectID, jti string, mode v2
 	return replay, nil
 }
 
-type dispatchVerifier struct {
-	effect.ProofVerifier
-	claim *deliveryClaim
-}
-
-func (v dispatchVerifier) VerifyApprovalProof(token, domain string, binding adapter.ApprovalProofBinding) (adapter.TokenLifetime, error) {
-	life, err := v.ProofVerifier.VerifyApprovalProof(token, domain, auth.ApprovalProofBinding{
-		Audience:          binding.Audience,
-		EffectID:          binding.EffectID,
-		CapabilityVersion: binding.CapabilityVersion,
-		Resource:          binding.Resource,
-		ParamsSHA256:      binding.ParamsSHA256,
-		ProjectionSHA256:  binding.ProjectionSHA256,
-		Approver:          binding.Approver,
-		RevocationEpoch:   binding.RevocationEpoch,
-	})
-	if err == nil {
-		v.claim.deadline = minTime(v.claim.deadline, life.ExpiresAt)
-	}
-	return adapter.TokenLifetime{JTI: life.JTI, IssuedAt: life.IssuedAt, ExpiresAt: life.ExpiresAt}, err
-}
-
 func minTime(a, b time.Time) time.Time {
 	if b.Before(a) {
 		return b
 	}
 	return a
-}
-
-func (a *Adapter) Dispatch(ctx context.Context, req *v2.DispatchRequest) (*v2.DispatchResponse, error) {
-	observations, err := a.DispatchObservations(ctx, req)
-	return &v2.DispatchResponse{Evidence: primary(observations)}, err
-}
-
-func (a *Adapter) DispatchObservations(ctx context.Context, req *v2.DispatchRequest) ([]Observation, error) {
-	p, ok := a.peers[capabilityKey{req.GetCapabilityId(), req.GetCapabilityVersion()}]
-	cmd, hasCommand := ctx.Value(commandKey{}).(effect.ApprovalInput)
-	if !ok || !hasCommand || req.GetDeliveryNo() == 0 || req.GetDispatchEpoch() == 0 ||
-		req.GetImmutableCommandRef() != "" || cmd.Audience != AdapterID || cmd.Recipient != p.Recipient || cmd.Resource != p.Resource {
-		return nil, auth.ErrInvalidKernelToken
-	}
-	_, canonical, projection, err := project(cmd.ParamsJSON, p.Recipient)
-	if err != nil || !proto.Equal(projection, cmd.Projection) {
-		return nil, auth.ErrInvalidKernelToken
-	}
-	claim := &deliveryClaim{a: a, peer: p, delivery: req.DeliveryNo, deadline: req.GetDeadline().AsTime()}
-	guard := adapter.ProofGuard{Now: a.clock.Now, Verifier: dispatchVerifier{a.verifier, claim}, Deduper: claim}
-	in := adapter.CommandInput{
-		SessionID:         cmd.Key.SessionID,
-		EffectID:          cmd.Key.EffectID,
-		Audience:          cmd.Audience,
-		Domain:            cmd.Domain,
-		CapabilityID:      cmd.CapabilityID,
-		CapabilityVersion: cmd.CapabilityVersion,
-		Recipient:         cmd.Recipient,
-		Resource:          cmd.Resource,
-		Approver:          cmd.Approver,
-		RevocationEpoch:   cmd.RevocationEpoch,
-		RequiresPrepare:   cmd.RequiresPrepare,
-		ParamsJSON:        cmd.ParamsJSON,
-		Projection:        cmd.Projection,
-		Prepared:          cmd.Prepared,
-	}
-	if _, err := guard.Authorize(ctx, req, p.Spec, in); err != nil {
-		return nil, err
-	}
-	remaining := claim.deadline.Sub(a.clock.Now())
-	if remaining <= 0 {
-		return nil, adapter.ErrDispatchDeadline
-	}
-	callCtx, cancel := context.WithTimeout(ctx, remaining)
-	defer cancel()
-	response, err := p.rpc(callCtx, a.http, req.EffectId+"/"+strconv.FormatUint(req.DeliveryNo, 10), "message/send", map[string]any{
-		"message": message{Kind: "message", Role: "user", MessageID: req.EffectId,
-			Parts: []part{{Kind: "text", Text: string(canonical)}}},
-		"configuration": map[string]bool{"blocking": false},
-		"metadata":      map[string]receiptMetadata{receiptProfile: {EffectID: req.EffectId, NotAfter: &claim.deadline}},
-	})
-	if err != nil {
-		return nil, err
-	}
-	return a.observe(ctx, req.EffectId, response)
 }
 
 func (a *Adapter) Reconcile(ctx context.Context, req *v2.ReconcileRequest) (*v2.ReconcileResponse, error) {

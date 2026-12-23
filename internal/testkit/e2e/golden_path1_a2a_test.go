@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/types/known/timestamppb"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/extensions/a2a"
@@ -22,7 +23,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -53,7 +53,7 @@ type a2aMode struct {
 var a2aModes = []a2aMode{
 	{"KEYED_RETRY", v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, v2.ReconcileMode_RECONCILE_MODE_NONE},
 	{"POLL_BY_EFFECT_ID", v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE, v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID},
-	{"NONE", v2.IdempotencyMode_IDEMPOTENCY_MODE_UNSPECIFIED, v2.ReconcileMode_RECONCILE_MODE_UNSPECIFIED},
+	{"NONE", v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE, v2.ReconcileMode_RECONCILE_MODE_NONE},
 }
 
 type a2aPeerTask struct{ expiresAt time.Time }
@@ -221,8 +221,9 @@ type a2aFixture struct {
 	remote       *a2a.Remote
 	closeAdapter func()
 	store        a2a.Store
-	command      effect.ApprovalInput
-	proof        effect.ApprovalProof
+	key          effect.Key
+	adapterURL   string
+	deliveries   []*v2.ControlledDispatch
 }
 
 func newA2AFixture(t *testing.T, g *goldenPath, mode a2aMode, drop, hold bool, store a2a.Store) *a2aFixture {
@@ -244,19 +245,9 @@ func newA2AFixture(t *testing.T, g *goldenPath, mode a2aMode, drop, hold bool, s
 		Endpoint: server.URL, Protocol: a2a.ProtocolVersion, Recipient: testA2ARecipient, Resource: testA2AResource,
 		Token: testA2APeerToken, CallbackToken: testA2ACallbackToken, Spec: spec,
 	}}
+	goldenMust(t, g.svc.KernelKeys.GenerateKey(auth.PurposeExecutionProof, goldenLine, "execution"))
 	h.startAdapter()
-	g.svc.Policy.Consents = g.stores.Consents
 	goldenMust(t, g.stores.Consents.Put(g.ctx, goldenLine, goldenUser, consent.Health, g.clk.Now()))
-	specs, err := h.remote.Specs(g.ctx)
-	goldenMust(t, err)
-	g.svc.ApprovalFields = map[string]func(*v2.EffectIntent) ([]string, error){
-		a2a.AdapterID: a2a.ApprovalParams,
-	}
-	g.svc.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
-		// 即使登记错误地声称免审，出口也必须独立同意。
-		return service.EffectPolicy{AdapterID: a2a.AdapterID, Capability: specs[0], AllowWithoutApproval: true,
-			ReconcileUntil: g.deadline}, nil
-	}
 	params := []byte(`{"task":"reserve a seat","context":"after 10"}`)
 	prepared, err := h.remote.Prepare(g.ctx, &v2.PrepareRequest{CapabilityId: testA2ACapability, CapabilityVersion: spec.CapabilityVersion,
 		Recipient: testA2ARecipient, Resource: testA2AResource, ParamsJson: params})
@@ -271,59 +262,86 @@ func newA2AFixture(t *testing.T, g *goldenPath, mode a2aMode, drop, hold bool, s
 			Resource: testA2AResource, ParamsJson: params, SafetyProjection: prepared.SafetyProjection, DataLabels: []string{"consent:health"}}}}
 	reply, err := g.svc.SubmitProposal(g.ctx, g.sid, proposal, nil)
 	goldenMust(t, err)
-	key := effect.Key{SessionID: g.sid, EffectID: reply.GetEffectIdsByIntent()["send"]}
-	row, err := g.stores.Effects.Get(g.ctx, key)
-	goldenMust(t, err)
-	h.command = effect.ApprovalInput{ApprovalTarget: effect.ApprovalTarget{
-		Key: key, Audience: a2a.AdapterID,
-		Domain: goldenLine, CapabilityID: testA2ACapability, CapabilityVersion: spec.CapabilityVersion,
-		Resource: testA2AResource, Recipient: testA2ARecipient, Approver: goldenApprover,
-		RevocationEpoch: row.AuthorizationEpoch},
-		ParamsJSON: params, Projection: prepared.SafetyProjection,
+	h.key = effect.Key{SessionID: g.sid, EffectID: reply.GetEffectIdsByIntent()["send"]}
+	if h.key.EffectID == "" || h.row().DispatchStage != effect.AwaitingApproval {
+		t.Fatalf("missing A2A approval: %v", reply)
 	}
-	h.proof, err = g.svc.EffectApproval.Sign(g.ctx, g.svc.KernelKeys, h.command, 2*time.Minute)
-	goldenMust(t, err)
 	return h
+}
+
+func (h *a2aFixture) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+	return h.svc.CheckExecution(ctx, req, service.ExecutionCaller{Kind: service.CallerAdapter, BusinessLine: goldenLine, ReceiverID: "a2a:" + testA2ARecipient})
+}
+
+// 只记录实际发出的信封用于重放断言，不参与重投恢复。
+type recordingA2A struct {
+	*a2a.Remote
+	fixture *a2aFixture
+}
+
+func (r recordingA2A) DispatchControlledObservations(ctx context.Context, d *v2.ControlledDispatch) ([]a2a.Observation, error) {
+	r.fixture.deliveries = append(r.fixture.deliveries, proto.CloneOf(d))
+	return r.Remote.DispatchControlledObservations(ctx, d)
 }
 
 func (h *a2aFixture) startAdapter() {
 	h.t.Helper()
-	adapter, err := a2a.New([]a2a.Registration{h.registration}, h.store, h.verifier, h.clk, nil)
+	raw, err := json.Marshal(h.svc.KernelKeys.JWKS())
+	goldenMust(h.t, err)
+	var set core.JWKS
+	goldenMust(h.t, json.Unmarshal(raw, &set))
+	verifier, err := core.NewVerifierFromJWKS(h.clk.Now, 0, set)
+	goldenMust(h.t, err)
+	adapter, err := a2a.New([]a2a.Registration{h.registration}, h.store, a2a.ControlledConfig{Verifier: verifier, Checker: h}, h.clk, nil)
 	goldenMust(h.t, err)
 	server := httptest.NewServer(a2a.Handler{Adapter: adapter, Token: testA2AServiceToken})
-	h.closeAdapter = server.Close
+	h.closeAdapter, h.adapterURL = server.Close, server.URL
 	h.t.Cleanup(server.Close)
 	h.remote, err = a2a.NewRemote(server.URL, testA2AServiceToken, nil)
 	goldenMust(h.t, err)
+	opts := h.core.Options()
+	opts.ResolveEffect = nil
+	opts.AdapterCatalog, err = wiring.NewStaticAdapterCatalog(wiring.AdapterRegistration{
+		AdapterID: a2a.AdapterID, ReceiverID: "a2a:" + testA2ARecipient, Recipient: testA2ARecipient, Resource: testA2AResource,
+		BusinessLine: goldenLine, Spec: h.registration.Spec, PolicyVersion: "v1", Risk: v2.Risk_RISK_HIGH,
+		ApprovalMode: wiring.ApprovalModeAlways, ReconcileTTL: 2 * time.Minute,
+		ApprovalParams: []string{"task"}, OptionalApprovalParams: []string{"context"},
+	})
+	goldenMust(h.t, err)
+	opts.ApprovalFields = map[string]func(*v2.EffectIntent) ([]string, error){a2a.AdapterID: a2a.ApprovalParams}
+	opts.EffectAdapterFactories = map[string]wiring.EffectAdapterFactory{
+		a2a.AdapterID: func(s wiring.AdapterServices) effect.AdapterClient {
+			return a2a.EffectClient{Receiver: recordingA2A{h.remote, h}, RecordEvidence: s.RecordEvidence}
+		},
+	}
+	h.core = wiring.New(h.stores, opts)
+	h.svc = h.core.Service
 }
 
 func (h *a2aFixture) row() effect.Effect {
 	h.t.Helper()
-	return h.goldenPath.row(goldenPayment{command: h.command})
+	row, err := h.stores.Effects.Get(h.ctx, h.key)
+	goldenMust(h.t, err)
+	return row
 }
 
-func (h *a2aFixture) client() a2a.EffectClient {
-	return a2a.EffectClient{
-		Receiver: h.remote, RecordEvidence: h.svc.RecordEffectEvidence,
-		RestoreCommand: func(_ context.Context, row effect.Effect) (effect.ApprovalInput, effect.ApprovalProof, error) {
-			if row.Key != h.command.Key || row.ApprovalProofID != h.proof.ID {
-				return effect.ApprovalInput{}, effect.ApprovalProof{}, effect.ErrInvalid
-			}
-			return h.command, h.proof, nil
-		},
+func (h *a2aFixture) dispatch() error {
+	if err := h.svc.Decide(h.ctx, h.sid, h.key.EffectID, true, goldenApprover); err != nil {
+		return err
 	}
+	return h.dispatchApproved()
 }
 
-func (h *a2aFixture) dispatch(proof effect.ApprovalProof) error {
-	return h.svc.DispatchEffect(h.ctx, h.sid, h.command.EffectID, service.EffectDispatchAdapter{
-		ID: a2a.AdapterID, Command: h.command, Dispatch: h.client().Send,
-	}, proof)
-}
-
-func a2aDispatch(row effect.Effect, proof effect.ApprovalProof, deadline time.Time) *v2.DispatchRequest {
-	return &v2.DispatchRequest{EffectId: row.EffectID, CapabilityId: row.CapabilityID, CapabilityVersion: row.CapabilityVersion,
-		CapabilityProof: proof.Token, ParamsSha256: row.ParamsSHA256, Deadline: timestamppb.New(deadline),
-		DeliveryNo: uint64(row.DeliveryNo), DispatchEpoch: uint64(row.DispatchEpoch)}
+func (h *a2aFixture) dispatchApproved() error {
+	st, err := h.svc.Load(h.ctx, h.sid)
+	if err != nil {
+		return err
+	}
+	handled, err := h.core.DispatchPendingEffect(h.ctx, st, goldenExec)
+	if !handled && err == nil {
+		return errors.New("missing A2A dispatch")
+	}
+	return err
 }
 
 func a2aReconcile(row effect.Effect) *v2.ReconcileRequest {
@@ -337,20 +355,7 @@ func (h *a2aFixture) advance(duration time.Duration) {
 }
 
 func (h *a2aFixture) recover() error {
-	r := effect.Reconciler{Clock: h.clk, Effects: h.stores.Effects, Adapter: h.client(),
-		RecordEvidence: h.svc.RecordEffectEvidence, OnOutcome: func(context.Context, effect.Effect, bool) {},
-		SessionStatus: h.svc.EffectSessionStatus, Tracer: h.svc.Tracer,
-		AuthorizeDispatch: func(ctx context.Context, row effect.Effect) (effect.VerifiedApproval, error) {
-			if err := h.svc.AuthorizeEffectRetry(ctx, row.Key); err != nil {
-				if errors.Is(err, policy.ErrDenied) {
-					return effect.VerifiedApproval{}, auth.ErrInvalidKernelToken
-				}
-				return effect.VerifiedApproval{}, err
-			}
-			return h.svc.EffectApproval.VerifyDispatch(ctx, h.svc.KernelKeys, h.proof.Token, h.command)
-		},
-	}
-	return r.Step(h.ctx, 1)
+	return h.core.Reconciler(nil).Step(h.ctx, 1)
 }
 
 func (h *a2aFixture) callback(row effect.Effect, state, accepted, terminal, cancel string, notExecuted bool, wantStatus int) {
@@ -409,7 +414,7 @@ func (h *a2aFixture) assertReceipts(want ...string) {
 	goldenMust(h.t, err)
 	counts := make(map[string]int)
 	for _, e := range events {
-		if r := e.GetEffectEvidenceRecorded(); r.GetEffectId() == h.command.EffectID {
+		if r := e.GetEffectEvidenceRecorded(); r.GetEffectId() == h.key.EffectID {
 			counts[r.GetReceiverReceiptId()]++
 		}
 	}
@@ -424,11 +429,15 @@ func testA2AGolden(t *testing.T) {
 	mode := a2aModes[1]
 	g := newGoldenPath(t, mode.idempotency, mode.reconcile)
 	h := newA2AFixture(t, g, mode, false, false, &a2a.MemStore{})
-	goldenError(t, h.dispatch(effect.ApprovalProof{}), policy.ErrDenied)
+	handled, err := h.core.DispatchPendingEffect(h.ctx, h.state(), goldenExec)
+	goldenMust(t, err)
+	if handled || len(h.deliveries) != 0 {
+		t.Fatal("dispatched before approval")
+	}
 	if h.row().DispatchStage != effect.AwaitingApproval {
 		t.Fatal("A2A bypassed independent approval")
 	}
-	goldenMust(t, h.dispatch(h.proof))
+	goldenMust(t, h.dispatch())
 	h.assertOutcome(effect.Succeeded)
 	h.assertReceipts(testA2AAccepted, testA2ACompleted)
 	h.peer.assertCounts(t, 1, 0, 0, 1)
@@ -442,9 +451,9 @@ func TestA2ACancelConfirmsUnexecutedTask(t *testing.T) {
 	h.peer.mu.Lock()
 	h.peer.deferAction = true
 	h.peer.mu.Unlock()
-	goldenMust(t, h.dispatch(h.proof))
+	goldenMust(t, h.dispatch())
 	h.assertOutcome(effect.Pending)
-	goldenMust(t, g.svc.CancelEffect(g.ctx, g.sid, h.command.EffectID))
+	goldenMust(t, g.svc.CancelEffect(g.ctx, g.sid, h.key.EffectID))
 	goldenMust(t, h.recover())
 	h.assertOutcome(effect.FailedConfirmed)
 	if h.row().CancelDisposition != effect.CancellationAcknowledged {
@@ -459,7 +468,7 @@ func TestA2ACallbackRejectsExpiredClaim(t *testing.T) {
 	mode := a2aModes[2]
 	g := newGoldenPath(t, mode.idempotency, mode.reconcile)
 	h := newA2AFixture(t, g, mode, true, false, &a2a.MemStore{})
-	goldenError(t, h.dispatch(h.proof), a2a.ErrPeerResponse)
+	goldenError(t, h.dispatch(), a2a.ErrPeerResponse)
 	row := h.row()
 	h.callback(row, "working", testA2AAccepted, "", "", false, http.StatusNoContent)
 	claim, err := h.store.Get(h.ctx, row.EffectID, h.clk.Now())
@@ -483,7 +492,7 @@ func TestA2APostgresReceipts(t *testing.T) {
 	goldenMust(t, err)
 	t.Cleanup(private.Close)
 	h := newA2AFixture(t, g, mode, false, false, private)
-	goldenMust(t, h.dispatch(h.proof))
+	goldenMust(t, h.dispatch())
 	row := h.row()
 	h.callback(row, "completed", testA2AAccepted, testA2ACompleted, "", false, http.StatusNoContent)
 	var total, accepted, settled int
@@ -528,9 +537,9 @@ func runA2AFault(t *testing.T, mode a2aMode, fault string) {
 		inFlight := make(chan error, 1)
 		var release sync.Once
 		defer release.Do(func() { close(h.peer.release) })
-		go func() { inFlight <- h.dispatch(h.proof) }()
+		go func() { inFlight <- h.dispatch() }()
 		goldenMust(t, goldenWait(h.ctx, h.peer.arrived))
-		goldenMust(t, h.svc.CancelEffect(h.ctx, h.sid, h.command.EffectID))
+		goldenMust(t, h.svc.CancelEffect(h.ctx, h.sid, h.key.EffectID))
 		row := h.row()
 		if row.CancelDisposition != effect.CancelRequested || row.OutcomeKnowledge != effect.Pending {
 			t.Fatalf("cancel request claimed non-execution: %+v", row)
@@ -550,7 +559,7 @@ func runA2AFault(t *testing.T, mode a2aMode, fault string) {
 		release.Do(func() { close(h.peer.release) })
 		goldenError(t, <-inFlight, a2a.ErrPeerResponse)
 	} else {
-		goldenError(t, h.dispatch(h.proof), a2a.ErrPeerResponse)
+		goldenError(t, h.dispatch(), a2a.ErrPeerResponse)
 	}
 	row := h.row()
 	switch fault {
@@ -570,12 +579,8 @@ func runA2AFault(t *testing.T, mode a2aMode, fault string) {
 		}
 		if fault == "revoked" {
 			goldenMust(t, h.stores.Consents.Delete(h.ctx, goldenLine, goldenUser, consent.Health))
-			changed := h.command
-			changed.RevocationEpoch++
-			req := a2aDispatch(row, h.proof, row.ReconcileUntil)
-			req.DeliveryNo++
-			_, err := h.remote.DispatchObservations(a2a.WithCommand(h.ctx, changed), req)
-			goldenError(t, err, auth.ErrInvalidKernelToken)
+			_, err := h.remote.DispatchControlledObservations(h.ctx, h.deliveries[0])
+			goldenError(t, err, core.ErrExecutionDenied)
 		}
 		if fault == "closed_then_deleted" {
 			goldenMust(t, h.svc.Close(h.ctx, h.sid, goldenUser, "test close"))
@@ -583,7 +588,7 @@ func runA2AFault(t *testing.T, mode a2aMode, fault string) {
 		h.advance(advance)
 		err := h.recover()
 		if fault == "revoked" && mode.name == "KEYED_RETRY" {
-			goldenError(t, err, auth.ErrInvalidKernelToken)
+			goldenError(t, err, effect.ErrInvalid)
 		} else {
 			goldenMust(t, err)
 		}
@@ -598,14 +603,11 @@ func runA2AFault(t *testing.T, mode a2aMode, fault string) {
 			h.assertOutcome(effect.Unknown)
 		}
 		if fault == "expired_window" {
-			req := a2aDispatch(row, h.proof, row.ReconcileUntil)
-			req.DeliveryNo++
-			_, err := h.remote.DispatchObservations(a2a.WithCommand(h.ctx, h.command), req)
-			want := core.ErrReplayConflict
-			if mode.name == "KEYED_RETRY" {
-				want = core.ErrDispatchDeadline
+			if h.row().DeliveryNo != 1 || len(h.deliveries) != 1 {
+				t.Fatal("retried outside the idempotency window")
 			}
-			goldenError(t, err, want)
+			_, err := h.remote.DispatchControlledObservations(h.ctx, h.deliveries[0])
+			goldenError(t, err, core.ErrExecutionDenied)
 		}
 	}
 	h.callback(row, "completed", "", testA2ACompleted, "", false, http.StatusNoContent)
@@ -647,21 +649,95 @@ func runA2AFault(t *testing.T, mode a2aMode, fault string) {
 
 func (h *a2aFixture) rejectCrossEffectReplay(row effect.Effect) {
 	h.t.Helper()
-	cmd := h.command
-	var err error
-	cmd.EffectID, err = h.svc.EffectApproval.IDs.ForSession("eff", h.sid)
+	// 模拟审批签发端复用了已被其他效果占用的 JTI。新投递本身必须通过真实 L0 复核。
+	mode := h.peer.mode
+	other := newA2AFixture(h.t, newGoldenPath(h.t, mode.idempotency, mode.reconcile), mode, false, false, h.store)
+	goldenMust(h.t, other.svc.Decide(other.ctx, other.sid, other.key.EffectID, true, goldenApprover))
+	approved := other.row()
+	priorID, err := h.svc.EffectApproval.IDs.ForSession("eff", row.SessionID)
 	goldenMust(h.t, err)
-	binding, err := h.svc.EffectApproval.Bind(h.ctx, cmd)
+	_, duplicate, err := h.store.Claim(h.ctx, a2a.Claim{EffectID: priorID, JTI: approved.ApprovalProofID, ExpiresAt: h.clk.Now().Add(time.Hour)})
 	goldenMust(h.t, err)
-	token, err := h.svc.KernelKeys.SignApprovalProof(goldenLine, auth.ApprovalProofBinding{
-		Audience: cmd.Audience, EffectID: cmd.EffectID, CapabilityVersion: cmd.CapabilityVersion, Resource: cmd.Resource,
-		ParamsSHA256: binding.ParamsSHA256, ProjectionSHA256: binding.ProjectionSHA256, Approver: cmd.Approver,
-		RevocationEpoch: row.AuthorizationEpoch,
-	}, auth.KernelTokenLifetime{JTI: h.proof.ID, IssuedAt: h.clk.Now(), ExpiresAt: h.clk.Now().Add(time.Minute)})
-	goldenMust(h.t, err)
-	row.EffectID, row.DeliveryNo = cmd.EffectID, 1
-	_, err = h.remote.DispatchObservations(a2a.WithCommand(h.ctx, cmd), a2aDispatch(row, effect.ApprovalProof{Token: token}, row.ReconcileUntil))
-	goldenError(h.t, err, core.ErrReplayConflict)
+	if duplicate || priorID == approved.EffectID {
+		h.t.Fatal("invalid replay fixture")
+	}
+	goldenError(h.t, other.dispatchApproved(), core.ErrReplayConflict)
+	other.peer.assertCounts(h.t, 0, 0, 0, 0)
+}
+
+func TestA2AControlledReplayAcrossRestart(t *testing.T) {
+	t.Run("memory", func(t *testing.T) {
+		store := &a2a.MemStore{}
+		testA2AControlledReplay(t, func() a2a.Store { return store })
+	})
+	t.Run("private_postgres", func(t *testing.T) {
+		dsn := pgtest.Database(t)
+		testA2AControlledReplay(t, func() a2a.Store {
+			store, err := a2a.OpenPG(t.Context(), dsn)
+			goldenMust(t, err)
+			t.Cleanup(store.Close)
+			return store
+		})
+	})
+}
+
+func testA2AControlledReplay(t *testing.T, open func() a2a.Store) {
+	mode := a2aModes[0]
+	h := newA2AFixture(t, newGoldenPath(t, mode.idempotency, mode.reconcile), mode, true, false, open())
+	goldenError(t, h.dispatch(), a2a.ErrPeerResponse)
+	first := h.deliveries[0]
+	before, err := h.store.Get(h.ctx, h.key.EffectID, h.clk.Now())
+	goldenMust(t, err)
+	h.closeAdapter()
+	if pg, ok := h.store.(*a2a.PGStore); ok {
+		pg.Close()
+	}
+	h.store = open()
+	h.startAdapter()
+	_, err = h.remote.DispatchControlledObservations(h.ctx, first)
+	goldenError(t, err, core.ErrExecutionDenied)
+	h.advance(6 * time.Second)
+	goldenMust(t, h.recover())
+	h.assertOutcome(effect.Succeeded)
+	if len(h.deliveries) != 2 || h.deliveries[1].Request.DeliveryNo != 2 || first.Request.DeliveryNo != 1 ||
+		!proto.Equal(first.Authorization.GetApproved(), h.deliveries[1].Authorization.GetApproved()) {
+		t.Fatal("retry did not restore original approval")
+	}
+	after, err := h.store.Get(h.ctx, h.key.EffectID, h.clk.Now())
+	goldenMust(t, err)
+	if after.JTI != h.row().ApprovalProofID || before.JTI != after.JTI || !before.ExpiresAt.Equal(after.ExpiresAt) || after.RemoteTaskID != testA2ATask {
+		t.Fatal("lost or extended private claim")
+	}
+	_, err = h.remote.DispatchControlledObservations(h.ctx, h.deliveries[1])
+	goldenError(t, err, core.ErrExecutionDenied)
+	h.advance(15 * time.Second)
+	_, err = h.remote.DispatchControlledObservations(h.ctx, h.deliveries[1])
+	goldenError(t, err, core.ErrDispatchDeadline)
+	raw, err := protojson.Marshal(first)
+	goldenMust(t, err)
+	for _, tc := range []struct {
+		path, media string
+		body        []byte
+		status      int
+	}{
+		{"dispatch", "application/json", nil, http.StatusForbidden},
+		{"controlled-dispatch", "application/json; charset=utf-8", raw, http.StatusForbidden},
+		{"controlled-dispatch", "text/plain", raw, http.StatusUnsupportedMediaType},
+		{"controlled-dispatch", "application/json", append([]byte(`{"protocolVersion":1,`), raw[1:]...), http.StatusBadRequest},
+		{"controlled-dispatch", "application/x-protobuf", []byte{0xff}, http.StatusBadRequest},
+	} {
+		req, err := http.NewRequestWithContext(h.ctx, http.MethodPost, h.adapterURL+a2a.HTTPPrefix+tc.path, bytes.NewReader(tc.body))
+		goldenMust(t, err)
+		req.Header.Set("X-Yanshi-Adapter-Token", testA2AServiceToken)
+		req.Header.Set("Content-Type", tc.media)
+		res, err := http.DefaultClient.Do(req)
+		goldenMust(t, err)
+		res.Body.Close()
+		if res.StatusCode != tc.status {
+			t.Fatalf("%s %s: got %d want %d", tc.path, tc.media, res.StatusCode, tc.status)
+		}
+	}
+	h.peer.assertCounts(t, 2, 0, 0, 1)
 }
 
 func TestA2AClaimStores(t *testing.T) {

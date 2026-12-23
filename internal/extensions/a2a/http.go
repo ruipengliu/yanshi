@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
@@ -20,11 +23,6 @@ import (
 
 const HTTPPrefix = "/v2/adapter/a2a/"
 const adapterTokenHeader = "X-Yanshi-Adapter-Token"
-
-type dispatchCall struct {
-	Request *v2.DispatchRequest  `json:"request"`
-	Command effect.ApprovalInput `json:"command"`
-}
 
 type callbackCall struct {
 	Request *v2.ReconcileRequest `json:"request"`
@@ -60,11 +58,32 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			respond(w, reply, err)
 		}
 	case HTTPPrefix + "dispatch":
-		var call dispatchCall
-		if readRequest(w, r, &call) {
-			reply, err := h.DispatchObservations(WithCommand(ctx, call.Command), call.Request)
-			respond(w, reply, err)
+		http.Error(w, "A2A dispatch requires controlled-dispatch", http.StatusForbidden)
+	case HTTPPrefix + "descriptors":
+		reply, err := h.Descriptors(ctx)
+		respond(w, reply, err)
+	case HTTPPrefix + "controlled-dispatch":
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		decode := v2.DecodeControlledDispatchProto
+		if err != nil || (media != "application/x-protobuf" && media != "application/json") {
+			http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
+			return
 		}
+		if media == "application/json" {
+			decode = v2.DecodeControlledDispatchJSON
+		}
+		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody*4))
+		if err != nil {
+			http.Error(w, "invalid adapter request", http.StatusBadRequest)
+			return
+		}
+		d, err := decode(raw)
+		if err != nil {
+			http.Error(w, "invalid controlled dispatch", http.StatusBadRequest)
+			return
+		}
+		reply, err := h.DispatchControlledObservations(ctx, d)
+		respond(w, reply, err)
 	case HTTPPrefix + "reconcile":
 		req := new(v2.ReconcileRequest)
 		if readRequest(w, r, req) {
@@ -101,7 +120,8 @@ func readRequest(w http.ResponseWriter, r *http.Request, target any) bool {
 func respond(w http.ResponseWriter, reply any, err error) {
 	w.Header().Set("Cache-Control", "no-store")
 	switch {
-	case errors.Is(err, auth.ErrInvalidKernelToken):
+	case errors.Is(err, auth.ErrInvalidKernelToken), errors.Is(err, adapter.ErrInvalidToken),
+		errors.Is(err, adapter.ErrInvalidBinding), errors.Is(err, adapter.ErrApprovalExpired), errors.Is(err, adapter.ErrExecutionDenied):
 		http.Error(w, "invalid approval or callback", http.StatusForbidden)
 	case errors.Is(err, ErrClaimMissing):
 		http.Error(w, "active claim required", http.StatusNotFound)
@@ -128,7 +148,7 @@ type Remote struct {
 func NewRemote(base, token string, client *http.Client) (*Remote, error) {
 	u, err := url.Parse(base)
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
-		u.User != nil || u.Fragment != "" || u.RawQuery != "" || token == "" {
+		u.User != nil || strings.ContainsAny(base, "?#\\") || token == "" {
 		return nil, effect.ErrInvalid
 	}
 	h := http.Client{}
@@ -151,12 +171,20 @@ func (r *Remote) Prepare(ctx context.Context, req *v2.PrepareRequest) (*v2.Prepa
 	return out, r.call(ctx, "prepare", req, out)
 }
 
-func (r *Remote) DispatchObservations(ctx context.Context, req *v2.DispatchRequest) ([]Observation, error) {
-	command, ok := ctx.Value(commandKey{}).(effect.ApprovalInput)
-	if !ok {
-		return nil, auth.ErrInvalidKernelToken
+func (r *Remote) Descriptors(ctx context.Context) ([]Descriptor, error) {
+	var out []Descriptor
+	err := r.call(ctx, "descriptors", nil, &out)
+	return out, err
+}
+
+func (r *Remote) DispatchControlledObservations(ctx context.Context, d *v2.ControlledDispatch) ([]Observation, error) {
+	raw, err := proto.Marshal(d)
+	if err != nil {
+		return nil, effect.ErrInvalid
 	}
-	return r.observations(ctx, "dispatch", dispatchCall{req, command})
+	var out []Observation
+	err = r.post(ctx, "controlled-dispatch", "application/x-protobuf", raw, &out)
+	return out, err
 }
 
 func (r *Remote) ReconcileObservations(ctx context.Context, req *v2.ReconcileRequest) ([]Observation, error) {
@@ -182,12 +210,16 @@ func (r *Remote) call(ctx context.Context, method string, value, out any) error 
 	if err != nil {
 		return effect.ErrInvalid
 	}
+	return r.post(ctx, method, "application/json", raw, out)
+}
+
+func (r *Remote) post(ctx context.Context, method, media string, raw []byte, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.base+HTTPPrefix+method, bytes.NewReader(raw))
 	if err != nil {
 		return effect.ErrInvalid
 	}
 	req.GetBody = nil
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", media)
 	req.Header.Set(adapterTokenHeader, r.token)
 	resp, err := r.client.Do(req)
 	if err != nil {
@@ -197,8 +229,8 @@ func (r *Remote) call(ctx context.Context, method string, value, out any) error 
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return decodeLimited(resp.Body, out)
-	case http.StatusForbidden, http.StatusUnauthorized:
-		return auth.ErrInvalidKernelToken
+	case http.StatusForbidden:
+		return adapter.ErrExecutionDenied
 	case http.StatusNotFound:
 		return ErrClaimMissing
 	case http.StatusConflict:

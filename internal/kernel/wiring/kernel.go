@@ -98,18 +98,19 @@ type ObservabilityOptions struct {
 
 // Options 是装配纯 L0 内核对象图的配置输入（零业务/L1/Gateway 依赖）。
 type Options struct {
-	Clock           clock.Clock
-	IDs             func(prefix string) ids.Generator
-	Targets         target.Registry
-	HTTPClient      *http.Client
-	Blobs           artifact.BlobStore
-	MCP             capability.MCPSource
-	Local           []capability.Capability
-	AdapterCatalog  TrustedAdapterCatalog
-	EffectAdapters  map[string]effect.AdapterClient
-	ApprovalFields  map[string]func(*v2.EffectIntent) ([]string, error)
-	ResolveEffect   service.EffectPolicyResolver
-	ExecutionTarget func(ctx context.Context, st *session.State, capabilityID string) (recipient, resource string, err error)
+	Clock                  clock.Clock
+	IDs                    func(prefix string) ids.Generator
+	Targets                target.Registry
+	HTTPClient             *http.Client
+	Blobs                  artifact.BlobStore
+	MCP                    capability.MCPSource
+	Local                  []capability.Capability
+	AdapterCatalog         TrustedAdapterCatalog
+	EffectAdapters         map[string]effect.AdapterClient
+	EffectAdapterFactories map[string]EffectAdapterFactory
+	ApprovalFields         map[string]func(*v2.EffectIntent) ([]string, error)
+	ResolveEffect          service.EffectPolicyResolver
+	ExecutionTarget        func(ctx context.Context, st *session.State, capabilityID string) (recipient, resource string, err error)
 
 	// ExecutionMandatory 在远端决策和提案提交时校验强制约束。声明强制约束的目标必须配置。
 	ExecutionMandatory v2.MandatoryValidator
@@ -386,6 +387,7 @@ func (k *Kernel) initEffects() {
 	if len(opts.ApprovalFields) > 0 {
 		k.Service.ApprovalFields = maps.Clone(opts.ApprovalFields)
 	}
+	k.initAdapterFactories()
 	k.configureEffectPolicyResolver()
 	if stores.Effects == nil {
 		return

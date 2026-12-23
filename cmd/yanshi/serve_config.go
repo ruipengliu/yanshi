@@ -61,6 +61,7 @@ type serveConfig struct {
 
 	mcpDir, kernelApprovalKeys, kernelStepKeys, kernelExecutionKeys string
 	adapterJWKSFile, adapterJWKSURL, executionCheckURL              string
+	adapterCatalog, a2aAdapterURL                                   string
 	adapterAddr, a2aConfig, adapterURL                              string
 
 	controllers                             int
@@ -119,6 +120,8 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	fs.StringVar(&cfg.adapterJWKSURL, "adapter-jwks-url", os.Getenv("YANSHI_ADAPTER_JWKS_URL"), "独立 Adapter 的内核公钥 JWKS HTTPS 地址")
 	fs.StringVar(&cfg.executionCheckURL, "execution-check-url", os.Getenv("YANSHI_EXECUTION_CHECK_URL"), "独立 Adapter 在线复核的网关或端点 URL")
 	fs.StringVar(&cfg.adapterAddr, "adapter-addr", "", "Adapter 的内部 HTTP 监听地址；没有 Worker 时默认 127.0.0.1:8081")
+	fs.StringVar(&cfg.adapterCatalog, "adapter-catalog", os.Getenv("YANSHI_ADAPTER_CATALOG"), "Gateway 和 Worker 使用的无凭据适配器目录 JSON 文件")
+	fs.StringVar(&cfg.a2aAdapterURL, "a2a-adapter-url", os.Getenv("YANSHI_A2A_ADAPTER_URL"), "Worker 访问的内部 A2A Adapter URL")
 	fs.StringVar(&cfg.a2aConfig, "a2a-config", "", "A2A 出站登记 JSON 文件，仅由 Adapter 角色读取")
 	fs.StringVar(&cfg.adapterURL, "adapter-url", os.Getenv("YANSHI_ADAPTER_URL"), "没有 Adapter 角色的 Worker 访问的内部 Adapter URL")
 	fs.IntVar(&cfg.controllers, "sandbox-controllers", 2, "沙箱控制器数量")
@@ -183,8 +186,20 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	if cfg.a2aConfig != "" && !cfg.roles["adapter"] {
 		return nil, errors.New("-a2a-config requires adapter role")
 	}
+	if cfg.a2aAdapterURL != "" {
+		if !cfg.roles["worker"] {
+			return nil, errors.New("-a2a-adapter-url requires worker role")
+		}
+		if !validA2AURL(cfg.a2aAdapterURL, cfg.production) {
+			return nil, errors.New("invalid -a2a-adapter-url (HTTPS required in production)")
+		}
+	}
 	if cfg.production {
 		switch {
+		case cfg.a2aConfig != "" && (cfg.roles["worker"] || cfg.roles["gateway"]):
+			return nil, errors.New("-production forbids -a2a-config with gateway or worker")
+		case cfg.a2aConfig != "" && cfg.executionCheckURL != "" && !validA2AURL(cfg.executionCheckURL, true):
+			return nil, errors.New("-production requires an HTTPS -execution-check-url")
 		case cfg.faultsOn:
 			return nil, errors.New("-production forbids -faults")
 		case cfg.consoleOn:
@@ -288,4 +303,10 @@ func (cfg *serveConfig) validateProduction() error {
 		}
 	}
 	return cfg.sbx.ValidateProduction()
+}
+
+func validA2AURL(raw string, httpsOnly bool) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Hostname() != "" && u.User == nil && !strings.ContainsAny(raw, "?#\\") &&
+		(u.Scheme == "https" || !httpsOnly && u.Scheme == "http")
 }
