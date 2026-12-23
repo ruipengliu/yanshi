@@ -9,12 +9,14 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
@@ -27,6 +29,11 @@ type Controller struct {
 	Provider Provider
 	Activity Activity
 	Ledger   Ledger // 共享存储，使任一控制器都能接管
+	// 接收端只持验签公钥。复核通过后才可在共享账本上认领。
+	Verifier          adapter.ProofVerifier
+	ExecutionVerifier adapter.ExecutionProofVerifier
+	CheckExecution    func(context.Context, *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error)
+	RequireControlled bool
 	// Artifacts 用于工作区与工件之间的导入导出。
 	Artifacts *artifact.Service
 	// Lifecycle 非 nil 时，创建沙箱后复查 Session 是否已关闭或删除，是则销毁（ADR-0015）。
@@ -164,7 +171,7 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		return true, err
 	}
 	endUser := st.Created.GetEndUser()
-	pending, _, err := c.Hub.Inbox.Pending(ctx, endUser, id)
+	pending, _, err := c.Hub.Inbox.PendingItems(ctx, endUser, id)
 	if err != nil {
 		return false, err
 	}
@@ -176,15 +183,24 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		}
 		return true, err
 	}
-	inv := pending[0]
-	if id != NodeID(inv.GetSessionId()) {
-		// 沙箱只执行本 Session 的调用：工作区按 Node ID 打开，调用方的 Session 必须与之一致（Router 已拒绝，这里防御）。
-		c.Logger.Warn("sandbox call for another session dropped", "sandbox", id, "session", inv.GetSessionId(), "call", inv.GetCallId())
-		return true, c.Hub.Inbox.Remove(ctx, endUser, id, inv.GetCallId())
+	item := pending[0]
+	callID, sid, ok := node.InboxItemMeta(item)
+	inv, ci := item.GetLegacyInvoke(), item.GetControlledInvoke()
+	execID := inv.GetExecId()
+	if ci != nil {
+		cmd := ci.GetDispatch().GetCommand()
+		execID = cmd.GetExecId()
+		ok = ok && cmd.GetReceiverId() == id && cmd.GetBusinessLine() == st.Created.GetBusinessLine() &&
+			cmd.GetEndUser() == endUser && cmd.GetAdapterId() == effect.SandboxAdapterID && v2.ValidateControlledDispatch(ci.Dispatch) == nil
+	} else if c.RequireControlled {
+		ok = false
+	}
+	if !ok || id != NodeID(sid) {
+		return true, c.Hub.Inbox.Remove(ctx, endUser, id, callID)
 	}
 
-	span := c.Tracer.StartAt(tracing.SandboxExec, claimed, tracing.Session(inv.GetSessionId()),
-		tracing.Run(inv.GetExecId()), tracing.Call(inv.GetCallId()), tracing.Kind(tracing.Sandbox))
+	span := c.Tracer.StartAt(tracing.SandboxExec, claimed, tracing.Session(sid),
+		tracing.Run(execID), tracing.Call(callID), tracing.Kind(tracing.Sandbox))
 	defer span.End(tracing.Error)
 	prepare := span.Child(tracing.SandboxPrepare)
 	err = c.Activity.Touch(ctx, id, c.Clock.Now())
@@ -198,7 +214,7 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 	}
 	// 先创建、后复查：Session 已关闭或删除时销毁刚创建（或恢复）的沙箱，不执行调用（ADR-0015）。
 	// 关闭方先记关闭、再让 Janitor 销毁沙箱，因此二者无论如何交错，工作区都不会残留。
-	if gone, err := c.ended(ctx, endUser, inv.GetSessionId()); err != nil || gone {
+	if gone, err := c.ended(ctx, endUser, sid); err != nil || gone {
 		if gone {
 			prepare.End(tracing.Lost)
 			span.End(tracing.Lost)
@@ -208,7 +224,7 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		if gone {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 			defer cancel()
-			err = errors.Join(c.destroy(cleanupCtx, id), c.Hub.Inbox.RemoveAndDropEmptyVersion(cleanupCtx, endUser, id, inv.GetCallId()))
+			err = errors.Join(c.destroy(cleanupCtx, id), c.Hub.Inbox.RemoveAndDropEmptyVersion(cleanupCtx, endUser, id, callID))
 		} else {
 			_, cleanupErr := c.recheckWorkspace(ctx, id)
 			err = errors.Join(err, cleanupErr)
@@ -218,13 +234,19 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 	prepare.End(tracing.OK)
 	start := c.Clock.Now()
 	// 已核对沙箱 Node 与调用的 Session；每次执行绑定账本，共享持久记录承担接管去重。
-	exec := nodesdk.NewExecutor(BindLedger(c.Ledger, inv.GetSessionId()), Capabilities(c.Provider, c.Artifacts)...)
+	exec := nodesdk.NewExecutor(BindLedger(c.Ledger, sid), Capabilities(c.Provider, c.Artifacts)...)
 	if c.Clock != nil {
 		exec.Now = c.Clock.Now
 	}
 	run := span.Child(tracing.SandboxRun)
-	res, err := c.during(ctx, endUser, id, inv.GetCallId(), func(ctx context.Context) (*v2.InvokeResult, error) {
-		return exec.Execute(WithSandbox(ctx, id, inv.GetCallId()), inv)
+	res, err := c.during(ctx, endUser, id, callID, func(ctx context.Context) (*v2.InvokeResult, error) {
+		ctx = WithSandbox(ctx, id, callID)
+		if ci == nil {
+			return exec.Execute(ctx, inv)
+		}
+		exec.SetControlled(nodesdk.ControlledConfig{Domain: st.Created.GetBusinessLine(), Audience: effect.SandboxAdapterID, NodeID: id,
+			Verifier: c.Verifier, ExecutionVerifier: c.ExecutionVerifier, Checker: executionCheck(c.CheckExecution)})
+		return exec.ExecuteControlled(ctx, ci)
 	})
 	var duration time.Duration
 	if err == nil && res != nil {
@@ -248,7 +270,7 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		span.End(outcome)
 	}
 	if err == nil && res != nil {
-		c.meter(ctx, endUser, inv, duration)
+		c.meter(ctx, endUser, sid, callID, duration)
 	}
 	if errors.Is(err, errWithdrawn) {
 		_, err := c.recheckWorkspace(ctx, id)
@@ -266,6 +288,15 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 	return true, c.Hub.Result(ctx, endUser, id, res)
 }
 
+type executionCheck func(context.Context, *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error)
+
+func (check executionCheck) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+	if check == nil {
+		return nil, nodesdk.ErrControlledRejected
+	}
+	return check(ctx, req)
+}
+
 var errWithdrawn = errors.New("call withdrawn")
 
 // during 执行 fn；期间调用被撤回（中断）时取消 fn，配置了 Heartbeat 时持续续约。
@@ -274,13 +305,14 @@ func (c *Controller) during(ctx context.Context, endUser, id, callID string, fn 
 	defer cancel(nil)
 	go func() {
 		for {
-			items, version, err := c.Hub.Inbox.Pending(opCtx, endUser, id)
+			items, version, err := c.Hub.Inbox.PendingItems(opCtx, endUser, id)
 			if err != nil {
 				return
 			}
 			present := false
 			for _, it := range items {
-				present = present || it.GetCallId() == callID
+				candidate, _, _ := node.InboxItemMeta(it)
+				present = present || candidate == callID
 			}
 			if !present {
 				cancel(errWithdrawn)
@@ -405,8 +437,34 @@ func (r *Router) Dispatch(ctx context.Context, endUser, nodeID string, inv *v2.I
 	if err := r.Hub.Inbox.Put(ctx, endUser, nodeID, inv); err != nil {
 		return err
 	}
-	if gone, err := lifecycle.Recheck(ctx, r.Hub.Deletions, inv.GetSessionId(), func(ctx context.Context) error {
-		return r.Hub.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, nodeID, inv.GetCallId())
+	return r.enqueue(ctx, endUser, nodeID, inv.GetSessionId(), inv.GetCallId(), class)
+}
+
+// DispatchControlled 受控调用独立入箱，禁止转换成裸调用。
+func (r *Router) DispatchControlled(ctx context.Context, endUser, nodeID string, call *v2.ControlledInvoke, class workqueue.Class) error {
+	if call.GetCallId() == "" {
+		return nodesdk.ErrControlledRejected
+	}
+	if err := v2.ValidateControlledDispatch(call.GetDispatch()); err != nil {
+		return err
+	}
+	if !IsNode(nodeID) {
+		return r.Hub.DispatchControlled(ctx, endUser, nodeID, call)
+	}
+	cmd := call.Dispatch.Command
+	if nodeID != NodeID(cmd.SessionId) || cmd.ReceiverId != nodeID {
+		return nodesdk.ErrControlledRejected
+	}
+	item := &v2.InboxItem{Item: &v2.InboxItem_ControlledInvoke{ControlledInvoke: call}}
+	if err := r.Hub.Inbox.PutItem(ctx, endUser, nodeID, item); err != nil {
+		return err
+	}
+	return r.enqueue(ctx, endUser, nodeID, cmd.SessionId, call.CallId, class)
+}
+
+func (r *Router) enqueue(ctx context.Context, endUser, nodeID, sid, callID string, class workqueue.Class) error {
+	if gone, err := lifecycle.Recheck(ctx, r.Hub.Deletions, sid, func(ctx context.Context) error {
+		return r.Hub.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, nodeID, callID)
 	}); err != nil || gone {
 		return err
 	}
@@ -422,15 +480,15 @@ func (c *Controller) destroy(ctx context.Context, id string) error {
 }
 
 // meter 记录一次执行的用量。以 call_id 为幂等键：调用被重新投递、由账本返回已有结果时不重复计费。
-func (c *Controller) meter(ctx context.Context, endUser string, inv *v2.Invoke, d time.Duration) {
+func (c *Controller) meter(ctx context.Context, endUser, sid, callID string, d time.Duration) {
 	if c.Meter == nil || c.Lifecycle == nil || c.Lifecycle.Index == nil {
 		return
 	}
-	s, err := c.Lifecycle.Index.Get(ctx, endUser, inv.GetSessionId())
+	s, err := c.Lifecycle.Index.Get(ctx, endUser, sid)
 	if err != nil {
 		return // Session 已删除：执行结果也会被撤回，不计费
 	}
-	c.Meter.Sandbox(ctx, usage.Scope{SessionID: s.ID, BusinessLine: s.BusinessLine, EndUser: s.EndUser}, "sbx_"+inv.GetCallId(), d, c.Clock.Now())
+	c.Meter.Sandbox(ctx, usage.Scope{SessionID: s.ID, BusinessLine: s.BusinessLine, EndUser: s.EndUser}, "sbx_"+callID, d, c.Clock.Now())
 }
 
 func (c *Controller) ended(ctx context.Context, endUser, sessionID string) (bool, error) {

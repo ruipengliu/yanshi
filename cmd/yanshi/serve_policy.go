@@ -160,16 +160,37 @@ func identityDomain(authMode string, lines []auth.BusinessLine) func(string) (st
 	}
 }
 
-func loadExecutionKeys(stepDir, approvalDir string, gateway bool, clk clock.Clock) (*auth.KernelKeyring, error) {
+// loadExecutionKeys 兼容仅配置步令牌与审批的旧调用 (gateway, clk)。
+func loadExecutionKeys(stepDir, approvalDir string, args ...any) (*auth.KernelKeyring, error) {
+	if len(args) == 2 {
+		args = []any{"", args[0], false, args[1]}
+	}
+	if len(args) != 4 {
+		return nil, errors.New("invalid kernel key configuration")
+	}
+	executionDir, dirOK := args[0].(string)
+	gateway, gatewayOK := args[1].(bool)
+	worker, workerOK := args[2].(bool)
+	clk, clockOK := args[3].(clock.Clock)
+	if !dirOK || !gatewayOK || !workerOK || !clockOK {
+		return nil, errors.New("invalid kernel key configuration")
+	}
+	return loadRoleKeys(stepDir, approvalDir, executionDir, gateway, worker, clk)
+}
+
+func loadRoleKeys(stepDir, approvalDir, executionDir string, gateway, worker bool, clk clock.Clock) (*auth.KernelKeyring, error) {
 	keys, err := auth.NewKernelKeyring(clk, 0)
 	if err != nil {
 		return nil, err
 	}
 	for _, cfg := range []struct {
-		dir, name string
-		purpose   auth.Purpose
+		dir, name  string
+		purpose    auth.Purpose
+		verifyOnly bool
 	}{
-		{stepDir, "step", auth.PurposeStepToken}, {approvalDir, "approval", auth.PurposeApprovalProof},
+		{stepDir, "step", auth.PurposeStepToken, false},
+		{approvalDir, "approval", auth.PurposeApprovalProof, !gateway},
+		{executionDir, "execution", auth.PurposeExecutionProof, !worker},
 	} {
 		if cfg.dir == "" {
 			continue
@@ -178,7 +199,6 @@ func loadExecutionKeys(stepDir, approvalDir string, gateway bool, clk clock.Cloc
 		if err != nil {
 			return nil, err
 		}
-		verifyOnly := cfg.purpose == auth.PurposeApprovalProof && !gateway
 		signers := make(map[string]string)
 		for _, entry := range entries {
 			stem, ok := strings.CutSuffix(entry.Name(), ".pem")
@@ -196,7 +216,7 @@ func loadExecutionKeys(stepDir, approvalDir string, gateway bool, clk clock.Cloc
 				return nil, fmt.Errorf("invalid kernel key filename %q", entry.Name())
 			}
 			block, _ := pem.Decode(data)
-			if verifyOnly || (block != nil && block.Type == "PUBLIC KEY") {
+			if cfg.verifyOnly || (block != nil && block.Type == "PUBLIC KEY") {
 				err = keys.LoadPublicPEM(cfg.purpose, domain, kid, data)
 			} else {
 				if signers[domain] != "" {
@@ -215,7 +235,7 @@ func loadExecutionKeys(stepDir, approvalDir string, gateway bool, clk clock.Cloc
 		if len(signers) == 0 {
 			return nil, fmt.Errorf("-kernel-%s-keys requires at least one business line PEM file", cfg.name)
 		}
-		if !verifyOnly {
+		if !cfg.verifyOnly {
 			for domain, kid := range signers {
 				if kid == "" {
 					return nil, fmt.Errorf("missing %s signer for %q", cfg.name, domain)

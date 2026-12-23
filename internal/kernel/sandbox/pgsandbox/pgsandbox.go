@@ -29,17 +29,31 @@ func (l Ledger) Get(sessionID, callID string) (*nodesdk.Record, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
 	defer cancel()
+	return scanRecord(l.Pool.QueryRow(ctx, selectRecord, sessionID, callID), sessionID)
+}
+
+const selectRecord = `SELECT state, result, updated_at, effect_id, dispatch_epoch, delivery_no,
+ execution_jti, approval_jti, command_binding_sha256, first_started_at
+ FROM sandbox_ledger WHERE session_id = $1 AND call_id = $2`
+
+func scanRecord(row pgx.Row, sessionID string) (*nodesdk.Record, error) {
 	var state int16
 	var result []byte
-	var at time.Time
-	err := l.Pool.QueryRow(ctx, `SELECT state, result, updated_at FROM sandbox_ledger WHERE session_id = $1 AND call_id = $2`, sessionID, callID).Scan(&state, &result, &at)
+	var first *time.Time
+	r := &nodesdk.Record{SessionID: sessionID}
+	err := row.Scan(&state, &result, &r.UpdatedAt, &r.EffectID, &r.DispatchEpoch, &r.DeliveryNo,
+		&r.ExecutionJTI, &r.ApprovalJTI, &r.CommandBindingSHA256, &first)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return &nodesdk.Record{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	r := &nodesdk.Record{State: nodesdk.State(state), SessionID: sessionID, UpdatedAt: at}
+	r.State = nodesdk.State(state)
+	r.UpdatedAt = r.UpdatedAt.UTC()
+	if first != nil {
+		r.FirstStartedAt = first.UTC()
+	}
 	if result != nil {
 		r.Result = &v2.InvokeResult{}
 		if err := proto.Unmarshal(result, r.Result); err != nil {
@@ -63,15 +77,72 @@ func (l Ledger) Put(sessionID, callID string, r *nodesdk.Record) error {
 		}
 		result = b
 	}
-	at := r.UpdatedAt
-	if at.IsZero() {
-		at = time.Now()
-	}
-	_, err := l.Pool.Exec(ctx, `
-		INSERT INTO sandbox_ledger (call_id, state, result, session_id, updated_at) VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (session_id, call_id) DO UPDATE SET state = $2, result = $3, updated_at = $5`,
-		callID, int16(r.State), result, sessionID, at)
+	_, err := l.Pool.Exec(ctx, insertRecord+`
+		ON CONFLICT (session_id, call_id) DO UPDATE SET
+			state = $3, result = $4, updated_at = $5, effect_id = $6, dispatch_epoch = $7,
+			delivery_no = $8, execution_jti = $9, approval_jti = $10, command_binding_sha256 = $11,
+			first_started_at = $12`, recordArgs(callID, r, result)...)
 	return err
+}
+
+const insertRecord = `INSERT INTO sandbox_ledger
+ (session_id, call_id, state, result, updated_at, effect_id, dispatch_epoch, delivery_no,
+ execution_jti, approval_jti, command_binding_sha256, first_started_at)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`
+
+func updatedAt(r *nodesdk.Record) time.Time {
+	if r.UpdatedAt.IsZero() {
+		return time.Now()
+	}
+	return r.UpdatedAt
+}
+
+func recordArgs(callID string, r *nodesdk.Record, result []byte) []any {
+	var first *time.Time
+	if !r.FirstStartedAt.IsZero() {
+		first = &r.FirstStartedAt
+	}
+	return []any{r.SessionID, callID, int16(r.State), result, updatedAt(r), r.EffectID, r.DispatchEpoch, r.DeliveryNo,
+		r.ExecutionJTI, r.ApprovalJTI, r.CommandBindingSHA256, first}
+}
+
+// ClaimStarted 只允许同一受控命令推进投递，接管不能重置幂等窗口。
+func (l Ledger) ClaimStarted(sessionID, callID string, r *nodesdk.Record) (bool, *nodesdk.Record, error) {
+	if sessionID == "" || r == nil || r.SessionID != sessionID || r.State != nodesdk.StateStarted || r.EffectID == "" || r.CommandBindingSHA256 == "" {
+		return false, nil, nodesdk.ErrControlledRejected
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
+	defer cancel()
+	var existing *nodesdk.Record
+	var claimed bool
+	err := pgx.BeginFunc(ctx, l.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, insertRecord+" ON CONFLICT (session_id, call_id) DO NOTHING", recordArgs(callID, r, nil)...)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 1 {
+			claimed = true
+			return nil
+		}
+		tag, err = tx.Exec(ctx, `
+			UPDATE sandbox_ledger SET dispatch_epoch = $5, delivery_no = $6,
+				execution_jti = $7, approval_jti = $8, updated_at = $9, result = NULL
+			WHERE session_id = $1 AND call_id = $2 AND state = 1
+				AND effect_id = $3 AND command_binding_sha256 = $4
+				AND (dispatch_epoch < $5 OR (dispatch_epoch = $5 AND delivery_no < $6))`,
+			sessionID, callID, r.EffectID, r.CommandBindingSHA256, r.DispatchEpoch, r.DeliveryNo,
+			r.ExecutionJTI, r.ApprovalJTI, updatedAt(r))
+		if err != nil {
+			return err
+		}
+		claimed = tag.RowsAffected() == 1
+		existing, err = scanRecord(tx.QueryRow(ctx, selectRecord, sessionID, callID), sessionID)
+		return err
+	})
+	if err != nil {
+		return false, nil, err
+	}
+	return claimed, existing, nil
 }
 
 func (l Ledger) Forget(sessionID string) error {

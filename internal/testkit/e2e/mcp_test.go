@@ -158,7 +158,7 @@ func TestDeviceMCPBridge(t *testing.T) {
 	connected := make(chan struct{}, 1)
 	c := nodesdk.NewClient(nodesdk.Config{
 		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v2/nodes/connect", NodeID: "node-mcp",
-		TokenSource: userToken, Label: "laptop", Kind: "desktop", Executor: nodesdk.NewExecutor(nodesdk.NewMemLedger(), caps...),
+		TokenSource: userToken, Label: "laptop", Controlled: e.controlledNode("node-mcp"), Kind: "desktop", Executor: nodesdk.NewExecutor(nodesdk.NewMemLedger(), caps...),
 		OnConnected: func(string) { connected <- struct{}{} },
 	})
 	go func() { _ = c.Run(ctx) }()

@@ -2,13 +2,19 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log/slog"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -200,5 +206,91 @@ func TestProductionDeploymentArgs(t *testing.T) {
 	}
 	if count != 5 {
 		t.Fatalf("仅检查了 %d 个部署", count)
+	}
+}
+
+func TestExecutionKeyRoleIsolation(t *testing.T) {
+	pair := func() (string, string) {
+		t.Helper()
+		pub, priv, err := ed25519.GenerateKey(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		write := func(kind string, der []byte, err error) string {
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "bl.pem"), pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: der}), 0600); err != nil {
+				t.Fatal(err)
+			}
+			return dir
+		}
+		sk, err := x509.MarshalPKCS8PrivateKey(priv)
+		sign := write("PRIVATE KEY", sk, err)
+		pk, err := x509.MarshalPKIXPublicKey(pub)
+		return sign, write("PUBLIC KEY", pk, err)
+	}
+	approval, approvalPub := pair()
+	execution, executionPub := pair()
+	clk := clock.Real{}
+	if _, err := loadExecutionKeys("", approval, execution, true, false, clk); err == nil {
+		t.Fatal("gateway accepted execution private key")
+	}
+	if _, err := loadExecutionKeys("", approval, execution, false, true, clk); err == nil {
+		t.Fatal("worker accepted approval private key")
+	}
+	if _, err := loadExecutionKeys("", approvalPub, executionPub, false, true, clk); err == nil {
+		t.Fatal("worker missing signer")
+	}
+	t.Setenv("YANSHI_SHARDS", "")
+	cfg, err := parseServeConfig([]string{"-roles=gateway", "-kernel-approval-keys=" + approval, "-kernel-execution-keys=" + executionPub})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw, err := loadExecutionKeys(cfg.kernelStepKeys, cfg.kernelApprovalKeys, cfg.kernelExecutionKeys, cfg.roles["gateway"], cfg.roles["worker"], clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := loadExecutionKeys("", approvalPub, execution, false, true, clk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gw.CanSignExecutionProof("bl") || !worker.CanSignExecutionProof("bl") {
+		t.Fatal("execution signer role mismatch")
+	}
+	w := httptest.NewRecorder()
+	gw.JWKSHandler().ServeHTTP(w, httptest.NewRequest("GET", "/.well-known/yanshi-jwks.json", nil))
+	var set auth.JWKS
+	if err := json.Unmarshal(w.Body.Bytes(), &set); err != nil || len(set.Keys) != 2 {
+		t.Fatal("missing public keys", err)
+	}
+	if set.Keys[1].Purpose != auth.PurposeExecutionProof || set.Keys[1].X != worker.JWKS().Keys[1].X {
+		t.Fatal("wrong execution public key")
+	}
+	now := clk.Now()
+	life := auth.KernelTokenLifetime{JTI: "approval", IssuedAt: now, ExpiresAt: now.Add(30 * time.Second)}
+	digest := strings.Repeat("a", 64)
+	a := auth.ApprovalProofBinding{Audience: "node", EffectID: "e", CapabilityVersion: "v1", Resource: "r", ParamsSHA256: digest, ProjectionSHA256: digest, Approver: "u"}
+	if _, err := worker.SignApprovalProof("bl", a, life); err == nil {
+		t.Fatal("worker signed approval")
+	}
+	token, err := gw.SignApprovalProof("bl", a, life)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := worker.VerifyApprovalProof(token, "bl", a); err != nil {
+		t.Fatal(err)
+	}
+	b := auth.ExecutionProofBinding{Audience: "node", AdapterID: "node", BusinessLine: "bl", EndUser: "u", SessionID: "s", ExecID: "run", EffectID: "e",
+		ReceiverID: "pc", Recipient: "pc", Resource: "r", Operation: "write", CapabilityID: "write", CapabilityVersion: "v1", CanonicalizerVersion: "jcs", PolicyVersion: "v1",
+		ParamsSHA256: digest, ProjectionSHA256: digest, DataLabelsSHA256: digest, ApprovalJTI: life.JTI, ApprovalRequired: true, ProtocolVersion: 1, DispatchEpoch: 1, DeliveryNo: 1, Deadline: life.ExpiresAt}
+	life.JTI = "execution"
+	token, err = worker.SignExecutionProof("bl", b, life)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := gw.VerifyExecutionProof(token, "bl", b); err != nil {
+		t.Fatal(err)
 	}
 }

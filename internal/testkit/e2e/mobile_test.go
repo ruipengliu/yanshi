@@ -3,6 +3,8 @@ package e2e
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"strings"
@@ -105,7 +107,16 @@ func TestMobileBinding(t *testing.T) {
 	t.Parallel()
 	e := setup(t)
 	connected := make(chan string, 4)
-	c := yanshi.NewClient(&yanshi.Config{URL: e.connURL(), NodeID: "iphone-1", Label: "iPhone", Kind: "phone", LedgerDir: t.TempDir()})
+	jwksResp, err := e.srv.Client().Get(e.srv.URL + "/.well-known/yanshi-jwks.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	jwksJSON, err := io.ReadAll(jwksResp.Body)
+	jwksResp.Body.Close()
+	if err != nil || jwksResp.StatusCode != http.StatusOK {
+		t.Fatalf("fetch jwks: status=%d err=%v", jwksResp.StatusCode, err)
+	}
+	c := yanshi.NewClient(&yanshi.Config{URL: e.connURL(), NodeID: "iphone-1", BusinessLine: "bl", Label: "iPhone", Kind: "phone", LedgerDir: t.TempDir(), TrustedJWKSJSON: string(jwksJSON)})
 	c.SetTokenSource(mobileTokens{})
 	c.SetObserver(observer(func(label string) { connected <- label }))
 	if err := c.AddCapability([]byte("not a proto \xff"), photoCapability{&c}); err == nil {

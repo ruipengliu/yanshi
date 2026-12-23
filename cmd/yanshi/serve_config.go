@@ -59,8 +59,8 @@ type serveConfig struct {
 	notifyShards                int
 	migrate                     bool
 
-	mcpDir, kernelApprovalKeys, kernelStepKeys string
-	adapterAddr, a2aConfig, adapterURL         string
+	mcpDir, kernelApprovalKeys, kernelStepKeys, kernelExecutionKeys string
+	adapterAddr, a2aConfig, adapterURL                              string
 
 	controllers                             int
 	blobKind, blobDir, s3Endpoint, s3Bucket string
@@ -112,6 +112,7 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 
 	fs.StringVar(&cfg.mcpDir, "mcp", "mcp", "远程 MCP Server 登记目录；不存在时不启用")
 	fs.StringVar(&cfg.kernelApprovalKeys, "kernel-approval-keys", "", "审批密钥目录 <business_line>[@<kid>].pem")
+	fs.StringVar(&cfg.kernelExecutionKeys, "kernel-execution-keys", "", "执行许可密钥目录 <business_line>[@<kid>].pem，仅 Worker 可加载私钥")
 	fs.StringVar(&cfg.kernelStepKeys, "kernel-step-keys", "", "步令牌密钥目录 <business_line>[@<kid>].pem")
 	fs.StringVar(&cfg.adapterAddr, "adapter-addr", "", "Adapter 的内部 HTTP 监听地址；没有 Worker 时默认 127.0.0.1:8081")
 	fs.StringVar(&cfg.a2aConfig, "a2a-config", "", "A2A 出站登记 JSON 文件，仅由 Adapter 角色读取")

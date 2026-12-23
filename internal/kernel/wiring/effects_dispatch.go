@@ -99,10 +99,8 @@ func (k *Kernel) dispatchReadyEffect(ctx context.Context, st *session.State, row
 		return true, k.Service.DispatchCancelEffect(ctx, sid, effID)
 	case effect.ChildExecutionAdapterID:
 		return true, k.dispatchChildExecutionEffect(ctx, st, row)
-	case effect.NodeAdapterID:
-		return true, k.dispatchNodeCapabilityEffect(ctx, st, row)
-	case effect.SandboxAdapterID:
-		return true, k.dispatchSandboxCapabilityEffect(ctx, st, row)
+	case effect.NodeAdapterID, effect.SandboxAdapterID:
+		return true, k.dispatchReceiverEffect(ctx, st, row)
 	case effect.CapabilityAdapterID:
 		return true, k.dispatchCatalogCapabilityEffect(ctx, st, row)
 	default:
@@ -177,80 +175,6 @@ func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.S
 				Deadline:      timestamppb.New(sent.ReconcileUntil),
 			}
 			if err := k.Delegator.Dispatch(callCtx, delegation.NodeID(childID), inv); err != nil {
-				return nil, err
-			}
-			return nil, nil
-		},
-	}, service.ApprovalProofFromEffect(row))
-}
-
-func (k *Kernel) dispatchNodeCapabilityEffect(ctx context.Context, st *session.State, row effect.Effect) error {
-	cmd, err := service.ApprovalInputFromEffect(st, row)
-	if err != nil {
-		return err
-	}
-	tool, ok, err := k.findCatalogTool(ctx, st, row.CapabilityID, row.CapabilityVersion, row.Recipient)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("%w: capability_unavailable %q", service.ErrInvalid, row.CapabilityID)
-	}
-	capName := fallbackStr(tool.Capability, row.CapabilityID)
-	return k.Service.DispatchEffect(ctx, st.SessionID, row.EffectID, service.EffectDispatchAdapter{
-		ID:                 effect.NodeAdapterID,
-		InitialReconcileAt: row.ReconcileUntil,
-		Command:            cmd,
-		Dispatch: func(callCtx context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
-			if k.Hub == nil {
-				return nil, service.ErrExecutionConfiguration
-			}
-			inv := &v2.Invoke{
-				SessionId:     st.SessionID,
-				ExecId:        row.ExecID,
-				CallId:        service.NodeEffectCallID(st.SessionID, sent.EffectID),
-				Capability:    capName,
-				ArgumentsJson: row.ParamsJSON,
-				Deadline:      timestamppb.New(sent.ReconcileUntil),
-			}
-			if err := k.Hub.Dispatch(callCtx, st.Created.GetEndUser(), sent.Recipient, inv); err != nil {
-				return nil, err
-			}
-			return nil, nil
-		},
-	}, service.ApprovalProofFromEffect(row))
-}
-
-func (k *Kernel) dispatchSandboxCapabilityEffect(ctx context.Context, st *session.State, row effect.Effect) error {
-	cmd, err := service.ApprovalInputFromEffect(st, row)
-	if err != nil {
-		return err
-	}
-	tool, ok, err := k.findCatalogTool(ctx, st, row.CapabilityID, row.CapabilityVersion, row.Recipient)
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("%w: capability_unavailable %q", service.ErrInvalid, row.CapabilityID)
-	}
-	capName := fallbackStr(tool.Capability, row.CapabilityID)
-	return k.Service.DispatchEffect(ctx, st.SessionID, row.EffectID, service.EffectDispatchAdapter{
-		ID:                 effect.SandboxAdapterID,
-		InitialReconcileAt: row.ReconcileUntil,
-		Command:            cmd,
-		Dispatch: func(callCtx context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
-			if k.Dispatch == nil {
-				return nil, service.ErrExecutionConfiguration
-			}
-			inv := &v2.Invoke{
-				SessionId:     st.SessionID,
-				ExecId:        row.ExecID,
-				CallId:        service.NodeEffectCallID(st.SessionID, sent.EffectID),
-				Capability:    capName,
-				ArgumentsJson: row.ParamsJSON,
-				Deadline:      timestamppb.New(sent.ReconcileUntil),
-			}
-			if err := k.Dispatch.Dispatch(callCtx, st.Created.GetEndUser(), sent.Recipient, inv, st.WorkClass()); err != nil {
 				return nil, err
 			}
 			return nil, nil
@@ -366,6 +290,10 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 				if _, _, err := k.retryTool(ctx, e); err != nil {
 					return effect.VerifiedApproval{}, err
 				}
+			} else if e.AdapterID == effect.NodeAdapterID || e.AdapterID == effect.SandboxAdapterID {
+				if _, _, err := k.retryReceiver(ctx, e); err != nil {
+					return effect.VerifiedApproval{}, err
+				}
 			} else if a.client(e.AdapterID) == nil {
 				return effect.VerifiedApproval{}, service.ErrExecutionConfiguration
 			}
@@ -463,6 +391,13 @@ func (c compositeAdapter) client(id string) effect.AdapterClient {
 }
 
 func (c compositeAdapter) Dispatch(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
+	if e.AdapterID == effect.NodeAdapterID || e.AdapterID == effect.SandboxAdapterID {
+		st, tool, err := c.kernel.retryReceiver(ctx, e)
+		if err != nil {
+			return nil, err
+		}
+		return nil, c.kernel.sendControlled(ctx, st, e, tool)
+	}
 	if e.AdapterID == effect.CapabilityAdapterID {
 		st, tool, err := c.kernel.retryTool(ctx, e)
 		if err != nil {

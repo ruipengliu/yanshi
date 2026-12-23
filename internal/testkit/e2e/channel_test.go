@@ -176,7 +176,7 @@ func TestNodeAndClientShareOneConnection(t *testing.T) {
 	})
 	connected := make(chan struct{}, 1)
 	c := nodesdk.NewClient(nodesdk.Config{URL: e.connURL(), NodeID: "mac", TokenSource: userToken, Label: "MacBook",
-		Kind: "desktop", Executor: exec, OnConnected: func(string) { connected <- struct{}{} }})
+		Kind: "desktop", Executor: exec, Controlled: e.controlledNode("mac"), OnConnected: func(string) { connected <- struct{}{} }})
 	cctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() { _ = c.Run(cctx) }()
@@ -407,7 +407,7 @@ func (r *presenceRecorder) viewers() string {
 func TestPresenceAcrossInstances(t *testing.T) {
 	t.Parallel()
 	pool, notifier := pgtest.Fresh(t)
-	shared := func() stores { return pgStores(pool, notifier) }
+	shared := sharedStores(pool, notifier)
 	a := &env{t: t, srv: instance(t, shared(), 1, true)}
 	b := &env{t: t, srv: instance(t, shared(), 0, true)}
 	ctx := context.Background()

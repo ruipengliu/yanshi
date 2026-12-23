@@ -29,6 +29,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/faults"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -52,6 +53,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime/fake"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
@@ -99,6 +101,7 @@ func bearer(req *http.Request) {
 // stores 是一个实例使用的纯 L0 存储（wiring.Stores）与测试替身；多个实例共享 PostgreSQL 即构成分布式部署。
 type stores struct {
 	wiring.Stores
+	keys           *auth.KernelKeyring
 	provider       sandbox.Provider
 	blobs          artifact.BlobStore
 	artifacts      *artifact.Service
@@ -112,22 +115,39 @@ type stores struct {
 	clock          clock.Clock
 }
 
+func deploymentKeys(clk clock.Clock) *auth.KernelKeyring {
+	keys, err := auth.NewKernelKeyring(clk, 0)
+	if err != nil {
+		panic(err)
+	}
+	for purpose, kid := range map[auth.Purpose]string{auth.PurposeStepToken: "bl-step", auth.PurposeApprovalProof: "bl-proof", auth.PurposeExecutionProof: "bl-exec"} {
+		if err := keys.GenerateKey(purpose, "bl", kid); err != nil {
+			panic(err)
+		}
+	}
+	return keys
+}
+
 func memStores() stores {
 	clk := clock.Real{}
-	s := stores{Stores: wiring.Memory(clk), voice: &fake.Provider{}, blobs: artifact.NewMemBlobs()}
+	s := stores{keys: deploymentKeys(clk), Stores: wiring.Memory(clk), voice: &fake.Provider{}, blobs: artifact.NewMemBlobs()}
 	s.artifacts = &artifact.Service{Meta: s.ArtifactMeta, Blobs: s.blobs, IDs: ids.Random(), Clock: clk, Deletions: s.Deletions}
 	return s
 }
 
 func pgStores(pool *pgxpool.Pool, n *pg.Notifier) stores {
-	return pgStoresWithBlobs(pool, n, artifact.NewMemBlobs())
+	return sharedStores(pool, n)()
 }
 
-func pgStoresWithBlobs(pool *pgxpool.Pool, n *pg.Notifier, blobs artifact.BlobStore) stores {
+// 多实例共享部署密钥和工件内容，每个实例独立构造存储客户端。
+func sharedStores(pool *pgxpool.Pool, n *pg.Notifier) func() stores {
 	clk := clock.Real{}
-	s := stores{Stores: wiring.Postgres(pool, n, clk), blobs: blobs}
-	s.artifacts = &artifact.Service{Meta: s.ArtifactMeta, Blobs: s.blobs, IDs: ids.Random(), Clock: clk, Deletions: s.Deletions}
-	return s
+	keys, blobs := deploymentKeys(clk), artifact.NewMemBlobs()
+	return func() stores {
+		s := stores{keys: keys, Stores: wiring.Postgres(pool, n, clk), blobs: blobs}
+		s.artifacts = &artifact.Service{Meta: s.ArtifactMeta, Blobs: s.blobs, IDs: ids.Random(), Clock: clk, Deletions: s.Deletions}
+		return s
+	}
 }
 
 func e2eTargets(t *testing.T) target.Registry {
@@ -193,15 +213,9 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 	if st.voice != nil {
 		rg.Register("fake", st.voice)
 	}
-	keys, err := auth.NewKernelKeyring(clk, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := keys.GenerateKey(auth.PurposeStepToken, "bl", "bl-step"); err != nil {
-		t.Fatal(err)
-	}
-	if err := keys.GenerateKey(auth.PurposeApprovalProof, "bl", "bl-proof"); err != nil {
-		t.Fatal(err)
+	keys := st.keys
+	if keys == nil || st.clock != nil {
+		keys = deploymentKeys(clk)
 	}
 	dec := newScriptedV2Decider(st.Log, st.onModelRequest)
 	orch := e2eCallOrchestrator{holdFor: st.holdFor}
@@ -288,6 +302,11 @@ func (e *env) readInternalEvents(sid string) []*v2.Event {
 	return evs
 }
 
+func (e *env) controlledNode(id string) *nodesdk.ControlledConfig {
+	return &nodesdk.ControlledConfig{Domain: "bl", Audience: effect.NodeAdapterID, NodeID: id,
+		JWKS: adapter.NewJWKSVerifier(e.srv.URL+"/.well-known/yanshi-jwks.json", e.srv.Client(), nil, 0)}
+}
+
 func (e *env) startNode(ledger nodesdk.Ledger) func() {
 	e.t.Helper()
 	text := func(s string) []*v2.ContentBlock {
@@ -352,7 +371,7 @@ func (e *env) startNode(ledger nodesdk.Ledger) func() {
 	connected := make(chan struct{}, 1)
 	c := nodesdk.NewClient(nodesdk.Config{
 		URL: "ws" + strings.TrimPrefix(e.srv.URL, "http") + "/v2/nodes/connect", NodeID: "node-1",
-		TokenSource: userToken, Label: "MacBook", Kind: "desktop", Executor: exec,
+		TokenSource: userToken, Label: "MacBook", Kind: "desktop", Executor: exec, Controlled: e.controlledNode("node-1"),
 		OnConnected: func(string) { connected <- struct{}{} },
 	})
 	done := make(chan struct{})
@@ -567,8 +586,7 @@ func (e *env) lastExecDoneWithOutput(sid string, v sessionView) bool {
 func TestCrossInstanceOnPostgres(t *testing.T) {
 	t.Parallel()
 	pool, notifier := pgtest.Fresh(t)
-	blobs := artifact.NewMemBlobs()
-	shared := func() stores { return pgStoresWithBlobs(pool, notifier, blobs) }
+	shared := sharedStores(pool, notifier)
 	e := &env{t: t, srv: instance(t, shared(), 0, true)}
 	instance(t, shared(), 2, false)
 	defer e.startNode(nodesdk.NewMemLedger())()

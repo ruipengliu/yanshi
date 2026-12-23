@@ -315,3 +315,35 @@ func TestControlledWSWaiters(t *testing.T) {
 		t.Fatal("pending waiters")
 	}
 }
+
+type lostClaim struct {
+	Ledger
+	done bool
+}
+
+func (l lostClaim) ClaimStarted(id string, r *Record) (bool, *Record, error) {
+	current := *r
+	if l.done {
+		current.State = StateDone
+		current.Result = &v2.InvokeResult{CallId: id, DispatchBinding: &v2.DispatchReceiptBinding{EffectId: r.EffectID, ExecutionJti: "winner"}}
+	}
+	return false, &current, nil
+}
+
+func TestControlledLostClaim(t *testing.T) {
+	for _, done := range []bool{false, true} {
+		exec, a, call := setupControlled(t, true)
+		exec.ledger = lostClaim{Ledger: a, done: done}
+		res, err := exec.ExecuteControlled(t.Context(), call)
+		if a.calls != 0 || a.checks != 1 {
+			t.Fatal(a.calls, a.checks)
+		}
+		if done {
+			if err != nil || res.GetDispatchBinding().GetExecutionJti() != "winner" {
+				t.Fatal(res, err)
+			}
+		} else if res != nil || !errors.Is(err, ErrControlledRejected) {
+			t.Fatal(res, err)
+		}
+	}
+}

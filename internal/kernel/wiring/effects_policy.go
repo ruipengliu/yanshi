@@ -224,7 +224,21 @@ func (k *Kernel) resolveCapabilityEffect(ctx context.Context, st *session.State,
 		}
 	}
 	dynamic := tool.NodeID != "" || capname.IsMCP(tool.Spec.Name)
-	fields, err := catalogApprovalFields(tool.Spec, intent.ParamsJson, dynamic)
+	raw := intent.ParamsJson
+	// 对账器复核时只传已派发的效果 ID，动态能力仍按账本原参数核对审批字段。
+	if tool.NodeID != "" && len(raw) == 0 && st.DispatchedEffects[intent.IntentId] {
+		key := effect.Key{SessionID: st.SessionID, EffectID: intent.IntentId}
+		row, err := k.Stores.Effects.Get(ctx, key)
+		if err != nil {
+			return service.EffectPolicy{}, err
+		}
+		if row.Key != key || row.AdapterID != adapterID || row.Recipient != recipient || row.CapabilityID != capID ||
+			row.CapabilityVersion != capVer || row.Resource != intent.Resource || row.DispatchStage != effect.DispatchStarted {
+			return service.EffectPolicy{}, service.ErrInvalid
+		}
+		raw = []byte(row.ParamsJSON)
+	}
+	fields, err := catalogApprovalFields(tool.Spec, raw, dynamic)
 	if err != nil {
 		return service.EffectPolicy{}, err
 	}
@@ -243,6 +257,8 @@ func (k *Kernel) resolveCapabilityEffect(ctx context.Context, st *session.State,
 		LocalDestination:        true,
 		DestinationBusinessLine: bl,
 		AdapterID:               adapterID,
+		Operation:               fallbackStr(tool.Capability, capID),
+		ReceiverID:              fallbackStr(tool.NodeID, recipient),
 		AllowWithoutApproval:    !tool.RequiresApproval(),
 		RequiredParams:          fields,
 		AllowUntrusted:          !tool.RequiresApproval() && (tool.Spec.ReadOnly || !taintGated),

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -94,8 +95,24 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		return nil, err
 	}
 	var kernelKeys *auth.KernelKeyring
-	if (roles["gateway"] || roles["worker"]) && (cfg.kernelStepKeys != "" || cfg.kernelApprovalKeys != "") {
-		kernelKeys, err = loadExecutionKeys(cfg.kernelStepKeys, cfg.kernelApprovalKeys, roles["gateway"], clk)
+	if (roles["gateway"] || roles["worker"]) && (cfg.kernelStepKeys != "" || cfg.kernelApprovalKeys != "" || cfg.kernelExecutionKeys != "") {
+		kernelKeys, err = loadExecutionKeys(cfg.kernelStepKeys, cfg.kernelApprovalKeys, cfg.kernelExecutionKeys, roles["gateway"], roles["worker"], clk)
+		if err != nil {
+			return nil, err
+		}
+		if cfg.production && roles["worker"] && cfg.kernelExecutionKeys != "" {
+			for _, target := range targets.ListAll("") {
+				if len(cfg.workerLines) != 0 && !slices.Contains(cfg.workerLines, target.BusinessLine) {
+					continue
+				}
+				if !kernelKeys.CanSignExecutionProof(target.BusinessLine) {
+					return nil, fmt.Errorf("-production requires a signing key in -kernel-execution-keys for business line %q", target.BusinessLine)
+				}
+			}
+		}
+	} else if roles["sandbox"] && cfg.kernelExecutionKeys != "" {
+		// 独立沙箱控制器只挂载公钥，不读取步令牌目录。
+		kernelKeys, err = loadExecutionKeys("", cfg.kernelApprovalKeys, cfg.kernelExecutionKeys, false, false, clk)
 		if err != nil {
 			return nil, err
 		}

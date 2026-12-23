@@ -656,6 +656,7 @@ func (h *a2aFixture) rejectCrossEffectReplay(row effect.Effect) {
 	token, err := h.svc.KernelKeys.SignApprovalProof(goldenLine, auth.ApprovalProofBinding{
 		Audience: cmd.Audience, EffectID: cmd.EffectID, CapabilityVersion: cmd.CapabilityVersion, Resource: cmd.Resource,
 		ParamsSHA256: binding.ParamsSHA256, ProjectionSHA256: binding.ProjectionSHA256, Approver: cmd.Approver,
+		RevocationEpoch: row.AuthorizationEpoch,
 	}, auth.KernelTokenLifetime{JTI: h.proof.ID, IssuedAt: h.clk.Now(), ExpiresAt: h.clk.Now().Add(time.Minute)})
 	goldenMust(h.t, err)
 	row.EffectID, row.DeliveryNo = cmd.EffectID, 1
