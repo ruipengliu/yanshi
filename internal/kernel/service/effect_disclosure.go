@@ -1,10 +1,12 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"math"
 	"slices"
@@ -258,9 +260,16 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 	if len(data) == 0 && s.Policy == nil && !t.Restricted() {
 		return st.Seq, nil
 	}
-	binding := disclosureBinding{Exit: policy.ExitCapabilityAdapter, Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY}
-	if len(data) != 0 && json.Unmarshal(data, &binding) != nil {
-		return 0, policy.ErrDenied
+	binding := &disclosureBinding{Exit: policy.ExitCapabilityAdapter, Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY}
+	if len(data) != 0 {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&binding) != nil || binding == nil {
+			return 0, policy.ErrDenied
+		}
+		if _, err := dec.Token(); err != io.EOF {
+			return 0, policy.ErrDenied
+		}
 	}
 	switch binding.ConsentVersion {
 	case 0:

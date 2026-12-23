@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -211,34 +210,17 @@ func decodeNDJSONProposal(r io.Reader, mandatory v2.MandatoryValidator, onDelta 
 		if proposal != nil {
 			return nil, errors.New("unexpected trailing line after proposal")
 		}
-		var env map[string]json.RawMessage
-		if err := json.Unmarshal(line, &env); err != nil || len(env) != 1 {
-			return nil, errors.New("ndjson line must be an object with exactly one field")
+		frame, err := v2.DecodeDecideStreamLineJSON(line, mandatory)
+		if err != nil {
+			return nil, err
 		}
-		if rawDelta, ok := env["delta"]; ok {
-			var d DraftDelta
-			dec := json.NewDecoder(bytes.NewReader(rawDelta))
-			dec.DisallowUnknownFields()
-			if err := dec.Decode(&d); err != nil {
-				return nil, fmt.Errorf("invalid delta frame: %w", err)
-			}
-			if dec.More() {
-				return nil, errors.New("trailing data in delta frame")
-			}
-			if onDelta != nil && (d.Text != "" || d.Reasoning != "") {
-				onDelta(d)
+		if delta := frame.GetDelta(); delta != nil {
+			if onDelta != nil && (delta.GetText() != "" || delta.GetReasoning() != "") {
+				onDelta(DraftDelta{Text: delta.GetText(), Reasoning: delta.GetReasoning()})
 			}
 			continue
 		}
-		if rawProposal, ok := env["proposal"]; ok {
-			p, err := v2.DecodeProposalJSON(rawProposal, mandatory)
-			if err != nil {
-				return nil, err
-			}
-			proposal = p
-			continue
-		}
-		return nil, errors.New("unknown ndjson stream line kind")
+		proposal = frame.GetProposal()
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, err

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -78,10 +79,10 @@ func TestDeciderNDJSONStreaming(t *testing.T) {
 		}
 	}
 
+	proposal := `{"proposal":{"proposalId":"p1","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"WAIT_OR_DONE_KIND_DONE"}}}` + "\n"
 	valid := `{"delta":{"reasoning":"thinking..."}}` + "\n" +
 		`{"delta":{"text":"hello "}}` + "\n" +
-		`{"delta":{"text":"world"}}` + "\n" +
-		`{"proposal":{"proposalId":"p1","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"WAIT_OR_DONE_KIND_DONE"}}}` + "\n"
+		`{"delta":{"text":"world"}}` + "\n" + proposal
 
 	var deltas []decider.DraftDelta
 	p, err := newClient(valid).HandleDecideStream(t.Context(), req, func(d decider.DraftDelta) {
@@ -99,8 +100,12 @@ func TestDeciderNDJSONStreaming(t *testing.T) {
 
 	for name, body := range map[string]string{
 		"trailing_after_proposal": valid + `{"delta":{"text":"late"}}` + "\n",
-		"unknown_line_kind":       `{"bogus":{}}` + "\n",
-		"unknown_delta_field":     `{"delta":{"text":"hi","extra":1}}` + "\n",
+		"duplicate_outer_key":     `{"delta":{},"delta":{"text":"hi"}}` + "\n" + proposal,
+		"duplicate_delta_key":     `{"delta":{"text":"hi","text":"bye"}}` + "\n" + proposal,
+		"unknown_line_kind":       `{"bogus":{}}` + "\n" + proposal,
+		"unknown_outer_field":     `{"delta":{},"extra":1}` + "\n" + proposal,
+		"unknown_delta_field":     `{"delta":{"text":"hi","extra":1}}` + "\n" + proposal,
+		"unknown_proposal_field":  strings.Replace(proposal, `"proposalId"`, `"extra":1,"proposalId"`, 1),
 		"missing_proposal":        `{"delta":{"text":"only delta"}}` + "\n",
 	} {
 		t.Run(name, func(t *testing.T) {

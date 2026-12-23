@@ -43,6 +43,71 @@ func TestExecutionLoopRejectsMissingVersion(t *testing.T) {
 	}
 }
 
+type deciderTransport struct{ handler http.Handler }
+
+func (tr deciderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	defer r.Body.Close()
+	w := httptest.NewRecorder()
+	tr.handler.ServeHTTP(w, r)
+	return w.Result(), nil
+}
+
+func TestExecutionLoopMandatoryValidator(t *testing.T) {
+	profile := decider.StandardProfile(decider.TierL0Mediated)
+	profile.Mandatory = []string{"custom.x"}
+	reg, err := target.NewRegistry(&target.Target{
+		BusinessLine: "bl", ID: "assistant", Version: "v2", Default: true,
+		Decider:                target.DeciderEndpoint{URL: "https://v2.invalid"},
+		RequiredMandatoryKinds: profile.Mandatory,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := wiring.Options{Targets: reg}
+	k := wiring.New(wiring.Memory(clock.Real{}), opts)
+	loops := k.WorkerConfig("worker", workqueue.Pool{}, nil).ExecutionLoops
+	if loop, ok, err := loops.ExecutionLoop("bl", "assistant", "v2"); loop != nil || ok || !errors.Is(err, target.ErrInvalid) {
+		t.Fatalf("missing validator: loop=%T ok=%t err=%v", loop, ok, err)
+	}
+
+	mux := http.NewServeMux()
+	mux.Handle("/negotiate", profile.HTTPHandler())
+	mux.HandleFunc("/decide", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", decider.ContentTypeNDJSON)
+		_, _ = w.Write([]byte(`{"proposal":{"proposalId":"p","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"WAIT_OR_DONE_KIND_CONTINUE"},"mandatory":[{"kind":"custom.x","version":1}]}}`))
+	})
+	opts.HTTPClient = &http.Client{Transport: deciderTransport{mux}}
+	opts.ExecutionMandatory = func(c *v2.MandatoryConstraint) bool {
+		return c.GetKind() == "custom.x" && c.GetVersion() == 1 && len(c.GetValue()) == 0
+	}
+	k = wiring.New(wiring.Memory(clock.Real{}), opts)
+	cfg := k.WorkerConfig("worker", workqueue.Pool{}, nil)
+	loop, ok, err := cfg.ExecutionLoops.ExecutionLoop("bl", "assistant", "v2")
+	if err != nil || !ok {
+		t.Fatalf("configured validator: ok=%t err=%v", ok, err)
+	}
+	ctx := t.Context()
+	sid, err := k.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "assistant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := k.Service.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := &v2.ExecutionStarted{ExecId: "e", ExecEpoch: 1, BizVersion: "v2"}
+	if err := k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: started}}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := loop.Decide(ctx, &v2.DecideRequest{SessionId: sid, ExecId: "e", ExecEpoch: 1, BizVersion: "v2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cfg.ExecutionService.SubmitProposal(ctx, sid, p); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance 验证纯 L0 wiring.Kernel 在零 L2/L3 依赖下，
 // 能完整驱动远端 v2 Decider（含 NDJSON DraftDelta 流式推送）、OutputDelivered 写前校验、
 // 声明式 Consent 以及 EndUser 注销级联清除 Grant。

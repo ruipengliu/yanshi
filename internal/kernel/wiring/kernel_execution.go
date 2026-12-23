@@ -136,7 +136,7 @@ func (a kernelExecutionAdapter) BuildDecideRequest(ctx context.Context, st *sess
 }
 
 func (a kernelExecutionAdapter) SubmitProposal(ctx context.Context, sid string, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
-	return a.kernel.Service.SubmitProposal(ctx, sid, p, nil)
+	return a.kernel.Service.SubmitProposal(ctx, sid, p, a.kernel.opts.ExecutionMandatory)
 }
 
 func (a kernelExecutionAdapter) DispatchPendingEffect(ctx context.Context, st *session.State, execID string) (bool, error) {

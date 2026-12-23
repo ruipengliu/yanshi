@@ -1,0 +1,117 @@
+package service_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/ruipengliu/yanshi/api/jcs"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+)
+
+func TestRetryRejectsInvalidPersistedDisclosure(t *testing.T) {
+	for _, tc := range []struct {
+		name, data string
+		want       error
+	}{
+		{"legacy", "{} \n", nil},
+		{"null", `null`, policy.ErrDenied},
+		{"unknown", `{"Future":true}`, policy.ErrDenied},
+		{"nested_unknown", `{"Taint":{"Future":true}}`, policy.ErrDenied},
+		{"trailing_value", `{} {}`, policy.ErrDenied},
+		{"trailing_garbage", `{} !`, policy.ErrDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, sid, _ := executionService(t)
+			s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+				return service.EffectPolicy{AdapterID: "adapter", AllowWithoutApproval: true,
+					Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1"}}, nil
+			}
+			key, err := effect.NewKey(s.Store.IDs, sid)
+			requireInteractionError(t, err, nil)
+			hash, err := jcs.ParamsSHA256([]byte(`{}`))
+			requireInteractionError(t, err, nil)
+			_, err = s.Effects.Create(ctx, effect.Effect{Key: key, ExecID: "exec", AdapterID: "adapter",
+				CapabilityID: "send", CapabilityVersion: "1", Recipient: "peer", Resource: "test", DispatchStage: effect.Ready,
+				ParamsSHA256: hash, ProjectionSHA256: hash, ReconcileUntil: s.Store.Clock.Now().Add(time.Minute)})
+			requireInteractionError(t, err, nil)
+			st, err := s.Load(ctx, sid)
+			requireInteractionError(t, err, nil)
+			data, err := json.Marshal(map[string][]byte{key.EffectID: []byte(tc.data)})
+			requireInteractionError(t, err, nil)
+			err = s.Store.Commit(ctx, st, &v2.Event{
+				Envelope: &v2.EventEnvelope{Mandatory: []*v2.MandatoryConstraint{{Kind: session.EffectDisclosuresConstraint, Version: 1, Value: data}}},
+				Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+					ExecId: "exec", ExecEpoch: 1, ProposalId: "proposal", StateRev: 1, EffectIds: []string{key.EffectID},
+				}},
+			})
+			requireInteractionError(t, err, nil)
+			requireInteractionError(t, s.AuthorizeEffectRetry(ctx, key), tc.want)
+		})
+	}
+}
+
+func TestProposalEffectIntentBindings(t *testing.T) {
+	for _, tc := range []struct {
+		name, params, speech string
+		source               *v2.SourceBinding
+		prepare              bool
+		want                 error
+	}{
+		{name: "source_binding", params: `{"text":"ok"}`, source: &v2.SourceBinding{}, want: service.ErrInvalid},
+		{name: "speech_mismatch", params: `{"speech_text":"other"}`, speech: "ok", want: service.ErrInvalid},
+		{name: "speech_missing", params: `{"text":"ok"}`, speech: "ok", want: service.ErrInvalid},
+		{name: "speech_wrong_case", params: `{"SPEECH_TEXT":"ok"}`, speech: "ok", want: service.ErrInvalid},
+		{name: "speech_not_persisted", params: `{"speech_text":"ok"}`, speech: "ok", prepare: true, want: service.ErrInvalid},
+		{name: "speech_match", params: `{"speech_text":"ok"}`, speech: "ok"},
+		{name: "params_only", params: `{"speech_text":"ok"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s, sid, _ := executionService(t)
+			s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
+				return service.EffectPolicy{AdapterID: effect.OutputAdapterID, AllowWithoutApproval: true, LocalDestination: true,
+					Capability:     &v2.AdapterCapabilitySpec{CapabilityId: "output", CapabilityVersion: "1", CanonicalizerVersion: "jcs", RequiresPrepare: tc.prepare},
+					ReconcileUntil: s.Store.Clock.Now().Add(time.Hour)}, nil
+			}
+			hash, err := jcs.ParamsSHA256([]byte(tc.params))
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := baseProposal()
+			p.Intents = []*v2.EffectIntent{{
+				IntentId: "out", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "user", Resource: "reply",
+				SourceBinding: tc.source, SpeechText: tc.speech, ParamsJson: []byte(tc.params),
+				SafetyProjection: &v2.SafetyProjection{Recipient: "user", PayloadSha256: hash, Texts: []string{"ok", "other"}},
+			}}
+			resp, err := s.SubmitProposal(ctx, sid, p, nil)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("SubmitProposal: got %v, want %v", err, tc.want)
+			}
+			if tc.want != nil {
+				st, err := s.Load(ctx, sid)
+				if err != nil || st.Seq != 2 || resp != nil {
+					t.Fatalf("rejected proposal: state=%v response=%v err=%v", st, resp, err)
+				}
+				return
+			}
+			if err := s.DeliverOutputEffect(ctx, sid, resp.GetEffectIdsByIntent()["out"]); err != nil {
+				t.Fatal(err)
+			}
+			st, err := s.Load(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := st.History[len(st.History)-1].GetOutputDelivered().GetSpeechText(); got != "ok" {
+				t.Fatalf("delivered speech_text = %q", got)
+			}
+		})
+	}
+}
