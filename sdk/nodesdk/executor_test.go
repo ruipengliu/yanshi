@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -196,6 +197,127 @@ func TestExecutorExpiredCallStatus(t *testing.T) {
 				t.Fatalf("redelivery of expired call = %v, %v (writes %v)", res, err, l.writes)
 			}
 		})
+	}
+}
+
+const expiredAfterStart = "outcome unknown: deadline exceeded after execution started; it was not retried"
+
+func TestStartedIdempotentExpiredReturnsUnknown(t *testing.T) {
+	checkStartedDeadline(t, true, time.Second)
+}
+
+func TestStartedIdempotentAtDeadlineReturnsUnknown(t *testing.T) {
+	checkStartedDeadline(t, true, 0)
+}
+
+func TestStartedNonIdempotentExpiredReturnsUnknown(t *testing.T) {
+	checkStartedDeadline(t, false, time.Second)
+}
+
+func checkStartedDeadline(t *testing.T, idempotent bool, elapsed time.Duration) {
+	t.Helper()
+	for name, backing := range ledgers(t) {
+		t.Run(name, func(t *testing.T) {
+			deadline := time.Unix(100, 0)
+			inv := &v2.Invoke{CallId: "c1", Capability: "send", Deadline: timestamppb.New(deadline)}
+			if err := backing.Put(inv.CallId, &Record{State: StateStarted}); err != nil {
+				t.Fatal(err)
+			}
+			l := &recordingLedger{Ledger: backing}
+			calls := 0
+			e := NewExecutor(l, Capability{
+				Spec:    &v2.CapabilitySpec{Name: "send", Idempotent: idempotent},
+				Handler: func(context.Context, string) ([]*v2.ContentBlock, error) { calls++; return text("sent"), nil },
+			})
+			e.Now = func() time.Time { return deadline.Add(elapsed) }
+			want := &v2.InvokeResult{CallId: inv.CallId, IsError: true, Content: text(expiredAfterStart),
+				OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()}
+			for range 2 {
+				got, err := e.Execute(t.Context(), inv)
+				if err != nil || calls != 0 || !proto.Equal(got, want) {
+					t.Fatalf("result=%v err=%v calls=%d", got, err, calls)
+				}
+				// 重投时延长截止时间，仍须复用原回执。
+				inv.Deadline = timestamppb.New(deadline.Add(time.Minute))
+			}
+			if len(l.writes) != 1 || l.writes[0] != StateDone {
+				t.Fatalf("expired retry writes = %v", l.writes)
+			}
+		})
+	}
+}
+
+func TestDoneAfterDeadlineReturnsOriginalReceipt(t *testing.T) {
+	for name, backing := range ledgers(t) {
+		t.Run(name, func(t *testing.T) {
+			deadline := time.Unix(100, 0)
+			inv := &v2.Invoke{CallId: "c1", Capability: "send", Deadline: timestamppb.New(deadline)}
+			want := &v2.InvokeResult{CallId: inv.CallId, Content: text("sent"),
+				OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum()}
+			if err := backing.Put(inv.CallId, &Record{State: StateDone, Result: want}); err != nil {
+				t.Fatal(err)
+			}
+			l := &recordingLedger{Ledger: backing}
+			e := NewExecutor(l)
+			e.Now = func() time.Time { return deadline.Add(time.Second) }
+			got, err := e.Execute(t.Context(), inv)
+			if err != nil || got == want || !proto.Equal(got, want) || len(l.writes) != 0 {
+				t.Fatalf("receipt=%v err=%v writes=%v", got, err, l.writes)
+			}
+		})
+	}
+}
+
+type advancingLedger struct {
+	Ledger
+	now time.Time
+}
+
+func (l *advancingLedger) Put(id string, rec *Record) error {
+	if err := l.Ledger.Put(id, rec); err != nil {
+		return err
+	}
+	if rec.State == StateStarted {
+		l.now = l.now.Add(2 * time.Second)
+	}
+	return nil
+}
+
+func TestDeadlineExpiresDuringStartedPersistence(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		initial State
+		outcome v2.OutcomeKnowledge
+		message string
+	}{
+		{"new", StateNew, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED, "deadline exceeded before execution; the call was not executed"},
+		{"started", StateStarted, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN, expiredAfterStart},
+	} {
+		for name, backing := range ledgers(t) {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				l := &advancingLedger{Ledger: backing, now: time.Unix(100, 0)}
+				inv := &v2.Invoke{CallId: "c1", Capability: "send", Deadline: timestamppb.New(l.now.Add(time.Second))}
+				if tc.initial == StateStarted {
+					if err := backing.Put(inv.CallId, &Record{State: StateStarted}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				calls := 0
+				e := NewExecutor(l, Capability{
+					Spec:    &v2.CapabilitySpec{Name: "send", Idempotent: true},
+					Handler: func(context.Context, string) ([]*v2.ContentBlock, error) { calls++; return text("sent"), nil },
+				})
+				e.Now = func() time.Time { return l.now }
+				got, err := e.Execute(t.Context(), inv)
+				if err != nil || calls != 0 || !got.GetIsError() || got.GetOutcomeKnowledge() != tc.outcome || resultText(got) != tc.message {
+					t.Fatalf("result=%v err=%v calls=%d", got, err, calls)
+				}
+				rec, err := backing.Get(inv.CallId)
+				if err != nil || rec.State != StateDone || !proto.Equal(rec.Result, got) {
+					t.Fatalf("record=%+v err=%v", rec, err)
+				}
+			})
+		}
 	}
 }
 
