@@ -35,7 +35,7 @@ type Spec struct {
 	// ReadOnly 表示调用不改变任何业务或平台状态；读取的元数据更新（如分页读取位置）不算写。
 	// false 表示写入或未知，不能从风险或幂等性推导只读证据。
 	ReadOnly bool
-	// Risk 为 RISK_HIGH 时，执行前需 EndUser 审批。
+	// Risk 仅显式声明 RISK_LOW 时免审。RISK_HIGH、RISK_UNSPECIFIED 与未知枚举均须 EndUser 审批。
 	Risk v2.Risk
 	// ApprovalParams 是受信能力明确要求核对且可公开的顶层标量字段。
 	ApprovalParams []string

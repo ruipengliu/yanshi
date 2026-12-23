@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,43 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
+
+func TestConnectAcceptsExplicitCapabilityRisks(t *testing.T) {
+	h := &node.Hub{Dir: node.NewMemDirectory(clock.Real{}), Auth: node.InsecureDevAuth{}}
+	_, err := h.Connect(t.Context(), &v2.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
+		Capabilities: []*v2.CapabilitySpec{{Name: "read", Risk: v2.Risk_RISK_LOW}, {Name: "send", Risk: v2.Risk_RISK_HIGH}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := h.Dir.Get(t.Context(), "u", "pc")
+	if err != nil || info.Capability("read").GetRisk() != v2.Risk_RISK_LOW || info.Capability("send").GetRisk() != v2.Risk_RISK_HIGH {
+		t.Fatalf("registered node = %v, %v", info, err)
+	}
+}
+
+func TestConnectRejectsInvalidCapability(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		spec  *v2.CapabilitySpec
+		field string
+	}{
+		{"missing name", &v2.CapabilitySpec{Risk: v2.Risk_RISK_LOW}, "name"},
+		{"unspecified risk", &v2.CapabilitySpec{Name: "send", Risk: v2.Risk_RISK_UNSPECIFIED}, "risk"},
+		{"unknown risk", &v2.CapabilitySpec{Name: "send", Risk: v2.Risk(99)}, "risk"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := &node.Hub{Dir: node.NewMemDirectory(clock.Real{}), Auth: node.InsecureDevAuth{}}
+			hello := &v2.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u",
+				Capabilities: []*v2.CapabilitySpec{{Name: "read", Risk: v2.Risk_RISK_LOW}, tc.spec}}
+			if conn, err := h.Connect(t.Context(), hello); conn != nil || err == nil || !strings.Contains(err.Error(), tc.field) {
+				t.Errorf("Connect = %v, %v, want rejection for %s", conn, err, tc.field)
+			}
+			if _, err := h.Dir.Get(t.Context(), "u", "pc"); !errors.Is(err, node.ErrNotFound) {
+				t.Fatalf("invalid hello registered: %v", err)
+			}
+		})
+	}
+}
 
 // downLog 在 down 时拒绝一切追加（数据库不可用）。
 type downLog struct {

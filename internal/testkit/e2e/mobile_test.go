@@ -129,7 +129,7 @@ func TestMobileBinding(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("not connected")
 	}
-	if err := c.AddCapability(mustMarshal(&v2.CapabilitySpec{Name: "late"}), failingCapability{}); !errors.Is(err, yanshi.ErrStarted) {
+	if err := c.AddCapability(mustMarshal(&v2.CapabilitySpec{Name: "late", Risk: v2.Risk_RISK_LOW}), failingCapability{}); !errors.Is(err, yanshi.ErrStarted) {
 		t.Fatalf("capability after start: %v", err)
 	}
 

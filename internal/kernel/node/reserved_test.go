@@ -30,7 +30,7 @@ func TestConnectRejectsReservedNodeIDs(t *testing.T) {
 	for _, clientOnly := range []bool{false, true} {
 		for _, id := range []string{sandbox.NodeID("s_victim"), capname.UserNodeID} {
 			_, err := h.Connect(context.Background(), &v2.Hello{NodeId: id, BusinessLine: "bl", EndUser: "mallory", ClientOnly: clientOnly,
-				Capabilities: map[bool][]*v2.CapabilitySpec{false: {{Name: "read_file"}}}[clientOnly]})
+				Capabilities: map[bool][]*v2.CapabilitySpec{false: {{Name: "read_file", Risk: v2.Risk_RISK_LOW}}}[clientOnly]})
 			if err == nil || !strings.Contains(err.Error(), "reserved") {
 				t.Errorf("connect as %q (client only %v): err %v, want reserved", id, clientOnly, err)
 			}

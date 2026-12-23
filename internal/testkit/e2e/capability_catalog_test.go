@@ -10,10 +10,16 @@ import (
 	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 type staticAgents []capability.AgentInfo
@@ -40,7 +46,7 @@ func TestNodeListCached(t *testing.T) {
 	register := func(id, label string) {
 		t.Helper()
 		if _, _, err := dir.Register(ctx, node.Info{NodeID: id, Scope: scope, Label: label, Kind: "phone",
-			Capabilities: []*v2.CapabilitySpec{{Name: "read_file", InputSchemaJson: `{"type":"object"}`}}}); err != nil {
+			Capabilities: []*v2.CapabilitySpec{{Name: "read_file", Risk: v2.Risk_RISK_LOW, InputSchemaJson: `{"type":"object"}`}}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -71,6 +77,57 @@ func TestNodeListCached(t *testing.T) {
 	clk.Advance(10 * time.Second)
 	if tools() != 2 || dir.lists != 2 {
 		t.Fatalf("after TTL: lists %d", dir.lists)
+	}
+}
+
+func TestStoredNodeRiskRequiresApproval(t *testing.T) {
+	tgt := &target.Target{BusinessLine: "bl", ID: "main", Version: "1",
+		Decider: target.DeciderEndpoint{URL: "http://decider.test"}, Capabilities: []string{"device:*"}}
+	targets, err := target.NewRegistry(tgt)
+	executionMust(t, err)
+	for _, risk := range []v2.Risk{v2.Risk_RISK_UNSPECIFIED, v2.Risk(99)} {
+		t.Run(risk.String(), func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.NewFake(time.Unix(1700000000, 0))
+			stores := wiring.Memory(clk)
+			// 历史登记不会经过新连接的 Hello 校验。
+			_, _, err := stores.Dir.Register(ctx, node.Info{NodeID: "n", Label: "pc",
+				Scope:        node.Scope{BusinessLine: "bl", EndUser: "u"},
+				Capabilities: []*v2.CapabilitySpec{{Name: "send", Risk: risk}}})
+			executionMust(t, err)
+			core := wiring.New(stores, wiring.Options{Clock: clk, Targets: targets})
+			sid, err := core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: tgt.ID})
+			executionMust(t, err)
+			sub, err := core.Service.Submit(ctx, sid, model.TextBlocks("send"))
+			executionMust(t, err)
+			seedRunningExecution(t, core, sid, sub.ExecID)
+			st, err := core.Service.Load(ctx, sid)
+			executionMust(t, err)
+			caps, err := runtime.ExecutionCapabilities(ctx, core.Catalog, st, tgt, core.Service.CurrentCapabilityScope)
+			executionMust(t, err)
+			if len(caps) != 1 || caps[0].GetCapabilityId() != "pc__send" {
+				t.Fatalf("unexpected capabilities: %v", caps)
+			}
+			intent := makeBoundIntent(t, "send", v2.EffectKind_EFFECT_KIND_CAPABILITY, "pc__send",
+				caps[0].GetCapabilityVersion(), "n", "node://n/send", map[string]any{})
+			p, err := core.ResolveEffect(ctx, st, intent)
+			executionMust(t, err)
+			if p.AdapterID != effect.NodeAdapterID || p.AllowWithoutApproval {
+				t.Errorf("adapter = %q, AllowWithoutApproval = %v", p.AdapterID, p.AllowWithoutApproval)
+			}
+			prop, err := core.Service.SubmitProposal(ctx, sid, &v2.Proposal{
+				ProposalId: "p", ExecId: sub.ExecID, ExecEpoch: 1, ConsumedSeq: st.Seq,
+				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
+				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+				Intents: []*v2.EffectIntent{intent},
+			}, nil)
+			executionMust(t, err)
+			row, err := stores.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: prop.GetEffectIdsByIntent()["send"]})
+			executionMust(t, err)
+			if row.DispatchStage != effect.AwaitingApproval {
+				t.Fatalf("dispatch stage = %v, want awaiting approval", row.DispatchStage)
+			}
+		})
 	}
 }
 
@@ -109,7 +166,7 @@ func TestToolNamesAndProvenance(t *testing.T) {
 	clk := clock.NewFake(time.Unix(0, 0))
 	dir := node.NewMemDirectory(clk)
 	scope := node.Scope{BusinessLine: "bl", EndUser: "u"}
-	spec := &v2.CapabilitySpec{Name: "read_file"}
+	spec := &v2.CapabilitySpec{Name: "read_file", Risk: v2.Risk_RISK_LOW}
 	if _, _, err := dir.Register(ctx, node.Info{NodeID: "n1", Scope: scope, Label: "phone", Capabilities: []*v2.CapabilitySpec{spec}}); err != nil {
 		t.Fatal(err)
 	}
