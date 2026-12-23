@@ -100,3 +100,69 @@ message AdapterEvidence {
   CancelDisposition cancel_disposition = 3;
   string evidence_ref = 4;
 }
+
+message ControlledDispatch {
+  uint32 protocol_version = 1;
+  DispatchRequest request = 2;
+  BoundCommand command = 3;
+  Authorization authorization = 4;
+}
+
+message BoundCommand {
+  string session_id = 1;
+  string exec_id = 2;
+  string business_line = 3;
+  string end_user = 4;
+  string adapter_id = 5;
+  string recipient = 6;
+  string resource = 7;
+  string operation = 8;
+  string canonicalizer_version = 9;
+  oneof payload {
+    JsonCommand json = 10;
+    PrepareResponse prepared = 11;
+  }
+  string projection_sha256 = 12;
+  uint64 session_seq = 13;
+  repeated string data_labels = 14;
+  string policy_version = 15;
+  string receiver_id = 16;
+}
+
+message JsonCommand {
+  bytes params_json = 1;
+  SafetyProjection safety_projection = 2;
+}
+
+message Authorization {
+  string execution_proof = 1;
+  uint64 revocation_epoch = 2;
+  oneof approval {
+    ApprovedExecution approved = 3;
+    ExemptExecution exempt = 4;
+  }
+}
+
+message ApprovedExecution {
+  string approval_proof = 1;
+  string approver = 2;
+}
+
+message ExemptExecution {}
+
+message ExecutionCheckRequest {
+  string session_id = 1;
+  string effect_id = 2;
+  uint64 dispatch_epoch = 3;
+  uint64 delivery_no = 4;
+  string execution_proof = 5;
+  string request_id = 6;
+}
+
+message ExecutionCheckResponse {
+  string request_id = 1;
+  bool authorized = 2;
+  uint64 revocation_epoch = 3;
+  google.protobuf.Timestamp valid_until = 4;
+  string rejection_code = 5;
+}

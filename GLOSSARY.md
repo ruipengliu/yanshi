@@ -22,6 +22,15 @@ _Avoid_: 业务插件
 连接私有业务 API、端侧 Device、MCP Server 或外部系统的执行适配出口；保管高危执行凭据，并显式声明接收方的幂等、可查询对账与取消证据能力。
 _Avoid_: 工具脚本、普通客户端
 
+**ControlledDispatch（受控派发信封）**:
+在一次投递中同时携带派发请求、绑定命令和授权材料的版本化信封。受控派发 v1 是单轨 v2 契约内的协商版本。[ADR-0082](docs/adr/0082-controlled-dispatch-and-receiver-authorization.md)
+
+**Receiver（接收端）**:
+持有受控执行入口、负责验签、核对实际命令和在线复核的执行方。其身份由 `receiver_id` 标识，与命令的业务目的端 `recipient` 分开。
+
+**Trusted Adapter Catalog（受信适配器目录）**:
+由部署方显式配置的能力与版本清单，限定受信接收端、审批模式、幂等、对账、取消和证据保证。未声明的能力或授权模式一律拒绝。
+
 **Proposal / Fact（提案与事实）**:
 L0 与 L1/L2 之间统一异步提交契约的基本交互单元：决策侧基于快照与事实游标提交带预期修订号的 `Proposal`（新快照、待发意图、等待或结束）；L0 原子校验并派发受控效果，将执行结果或 `Outcome Unknown` 作为 `Fact` 回灌。
 _Avoid_: 同步业务 RPC
@@ -366,15 +375,18 @@ _Avoid_: 授权（那是 Grant）、审批（那是 Approval）、opt-in、开�
 _Avoid_: 确认框、授权（与 Grant 区分）
 
 **ApprovalProof（参数绑定审批凭证）**:
-L0 在有权主体批准后签发的短期凭证，绑定批准主体、效果、能力版本、接收方、动作、资源、命令参数、安全投影摘要及有效期。凭证只对指定效果有效，执行方须验签并校核命令绑定及撤销代次。[ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)
+Gateway 在有权主体批准后签发的短期凭证，绑定批准主体、效果、能力版本、接收方、动作、资源、命令参数、安全投影摘要及有效期。凭证只对指定效果有效，执行方须验签并校核命令绑定及撤销代次。[ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)
 _Avoid_: 身份令牌、步令牌
+
+**ExecutionProof（执行许可）**:
+Worker 为特定效果的一次投递签发的短期凭证，绑定接收端、命令摘要、期限、撤回代次与审批要求。免审效果也须持有执行许可并在线复核。[ADR-0082](docs/adr/0082-controlled-dispatch-and-receiver-authorization.md)
 
 **Token（令牌）**:
 由 BusinessLine 签发、证明调用方身份的短期凭证。用户令牌代表一个 EndUser，服务令牌代表业务线服务端；yanshi 只验证，不签发。
 _Avoid_: 会话（与 Session 区分）、票据、凭据（泛指时）
 
 **KernelKeyring（内核密钥环）**:
-L0 按用途（`step_token` 与 `approval_proof`）及隔离域（单元、业务线）分隔的 Ed25519 密钥环。私钥由 L0 持有，用于签发步令牌与参数绑定审批凭证，验签方从 JWKS 或公钥包获取公钥。[ADR-0014](docs/adr/0014-business-line-signed-tokens.md)
+L0 按用途（`step_token`、`approval_proof`、`execution_proof`）及隔离域（单元、业务线）分隔的 Ed25519 密钥环。私钥仅由对应的 L0 签发角色持有，验签方从 JWKS 或公钥包获取公钥。[ADR-0014](docs/adr/0014-business-line-signed-tokens.md)
 _Avoid_: 业务线身份签发密钥、共享密钥
 
 **Retention（保留策略）**:

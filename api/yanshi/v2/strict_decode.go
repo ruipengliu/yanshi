@@ -179,13 +179,15 @@ func knownEnum(value protoreflect.Enum) bool {
 }
 
 func unmarshalContractProto(raw []byte, msg proto.Message) error {
-	if err := checkContractWire(raw, msg.ProtoReflect().Descriptor()); err != nil {
+	if err := checkContractWire(raw, msg.ProtoReflect().Descriptor(), false); err != nil {
 		return err
 	}
 	return proto.Unmarshal(raw, msg)
 }
 
-func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor) error {
+// 受控派发须在反序列化前拒绝覆盖或合并单值字段。旧契约保留原有合并行为。
+func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor, strict bool) error {
+	seen := make(map[protoreflect.Descriptor]bool)
 	for len(raw) > 0 {
 		number, wireType, n := protowire.ConsumeField(raw)
 		if n < 0 {
@@ -195,40 +197,74 @@ func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor) error 
 		if field == nil {
 			return fmt.Errorf("unknown field %d in %s", number, schema.FullName())
 		}
+		if strict && field.Cardinality() != protoreflect.Repeated {
+			// 同组 oneof 共用一个位置。每个 map entry 递归检查自己的 key 和 value。
+			var slot protoreflect.Descriptor = field
+			if group := field.ContainingOneof(); group != nil {
+				slot = group
+			}
+			if seen[slot] {
+				return fmt.Errorf("duplicate field or conflicting oneof in %s", slot.FullName())
+			}
+			seen[slot] = true
+		}
 		_, _, tagSize := protowire.ConsumeTag(raw)
 		value := raw[tagSize:n]
-		var expected protowire.Type
-		switch field.Kind() {
-		case protoreflect.MessageKind, protoreflect.StringKind, protoreflect.BytesKind:
-			expected = protowire.BytesType
-		case protoreflect.BoolKind, protoreflect.EnumKind, protoreflect.Uint32Kind, protoreflect.Uint64Kind,
-			protoreflect.Int32Kind, protoreflect.Int64Kind:
-			expected = protowire.VarintType
-		default:
-			return fmt.Errorf("unsupported field type for %s", field.FullName())
+		if err := checkContractField(field, wireType, value, strict); err != nil {
+			return err
 		}
-		if wireType != expected {
+		raw = raw[n:]
+	}
+	return nil
+}
+
+func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.Type, value []byte, strict bool) error {
+	switch field.Kind() {
+	case protoreflect.MessageKind, protoreflect.StringKind, protoreflect.BytesKind:
+		if wireType != protowire.BytesType {
 			return fmt.Errorf("invalid wire type for %s", field.FullName())
 		}
-		switch field.Kind() {
-		case protoreflect.MessageKind:
+		if field.Kind() == protoreflect.MessageKind {
 			body, _ := protowire.ConsumeBytes(value)
-			if err := checkContractWire(body, field.Message()); err != nil {
-				return err
-			}
+			return checkContractWire(body, field.Message(), strict)
+		}
+		return nil
+	case protoreflect.BoolKind, protoreflect.EnumKind, protoreflect.Uint32Kind, protoreflect.Uint64Kind,
+		protoreflect.Int32Kind, protoreflect.Int64Kind:
+		// repeated 标量允许 packed 与逐个编码混用，逐项检查以免解码时截断。
+		if field.IsList() && wireType == protowire.BytesType {
+			value, _ = protowire.ConsumeBytes(value)
+		} else if wireType != protowire.VarintType {
+			return fmt.Errorf("invalid wire type for %s", field.FullName())
+		}
+	default:
+		return fmt.Errorf("unsupported field type for %s", field.FullName())
+	}
+	for len(value) > 0 {
+		v, n := protowire.ConsumeVarint(value)
+		if n < 0 {
+			return protowire.ParseError(n)
+		}
+		switch field.Kind() {
 		case protoreflect.EnumKind:
-			rawNumber, _ := protowire.ConsumeVarint(value)
-			enum := protoreflect.EnumNumber(rawNumber)
-			if uint64(int64(enum)) != rawNumber || field.Enum().Values().ByNumber(enum) == nil {
+			enum := protoreflect.EnumNumber(v)
+			if uint64(int64(enum)) != v || field.Enum().Values().ByNumber(enum) == nil {
 				return fmt.Errorf("unknown enum value for %s", field.FullName())
 			}
 		case protoreflect.Uint32Kind:
-			rawNumber, _ := protowire.ConsumeVarint(value)
-			if uint64(uint32(rawNumber)) != rawNumber {
+			if v > math.MaxUint32 {
 				return fmt.Errorf("integer out of range for %s", field.FullName())
 			}
+		case protoreflect.Int32Kind:
+			if strict && uint64(int64(int32(v))) != v {
+				return fmt.Errorf("integer out of range for %s", field.FullName())
+			}
+		case protoreflect.BoolKind:
+			if strict && v > 1 {
+				return fmt.Errorf("invalid boolean for %s", field.FullName())
+			}
 		}
-		raw = raw[n:]
+		value = value[n:]
 	}
 	return nil
 }

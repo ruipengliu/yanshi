@@ -130,15 +130,19 @@ func (CallAction) EnumDescriptor() ([]byte, []int) {
 }
 
 type CapabilitySpec struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Name            string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Description     string                 `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
-	InputSchemaJson string                 `protobuf:"bytes,3,opt,name=input_schema_json,json=inputSchemaJson,proto3" json:"input_schema_json,omitempty"`
-	Idempotent      bool                   `protobuf:"varint,4,opt,name=idempotent,proto3" json:"idempotent,omitempty"`
-	Risk            Risk                   `protobuf:"varint,5,opt,name=risk,proto3,enum=yanshi.v2.Risk" json:"risk,omitempty"`
-	TimeoutSeconds  uint32                 `protobuf:"varint,6,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	Name                   string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Description            string                 `protobuf:"bytes,2,opt,name=description,proto3" json:"description,omitempty"`
+	InputSchemaJson        string                 `protobuf:"bytes,3,opt,name=input_schema_json,json=inputSchemaJson,proto3" json:"input_schema_json,omitempty"`
+	Idempotent             bool                   `protobuf:"varint,4,opt,name=idempotent,proto3" json:"idempotent,omitempty"`
+	Risk                   Risk                   `protobuf:"varint,5,opt,name=risk,proto3,enum=yanshi.v2.Risk" json:"risk,omitempty"`
+	TimeoutSeconds         uint32                 `protobuf:"varint,6,opt,name=timeout_seconds,json=timeoutSeconds,proto3" json:"timeout_seconds,omitempty"`
+	EffectSpec             *AdapterCapabilitySpec `protobuf:"bytes,7,opt,name=effect_spec,json=effectSpec,proto3" json:"effect_spec,omitempty"`
+	ApprovalParams         []string               `protobuf:"bytes,8,rep,name=approval_params,json=approvalParams,proto3" json:"approval_params,omitempty"`
+	OptionalApprovalParams []string               `protobuf:"bytes,9,rep,name=optional_approval_params,json=optionalApprovalParams,proto3" json:"optional_approval_params,omitempty"`
+	ReadOnly               *bool                  `protobuf:"varint,10,opt,name=read_only,json=readOnly,proto3,oneof" json:"read_only,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *CapabilitySpec) Reset() {
@@ -213,6 +217,34 @@ func (x *CapabilitySpec) GetTimeoutSeconds() uint32 {
 	return 0
 }
 
+func (x *CapabilitySpec) GetEffectSpec() *AdapterCapabilitySpec {
+	if x != nil {
+		return x.EffectSpec
+	}
+	return nil
+}
+
+func (x *CapabilitySpec) GetApprovalParams() []string {
+	if x != nil {
+		return x.ApprovalParams
+	}
+	return nil
+}
+
+func (x *CapabilitySpec) GetOptionalApprovalParams() []string {
+	if x != nil {
+		return x.OptionalApprovalParams
+	}
+	return nil
+}
+
+func (x *CapabilitySpec) GetReadOnly() bool {
+	if x != nil && x.ReadOnly != nil {
+		return *x.ReadOnly
+	}
+	return false
+}
+
 type NodeMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Msg:
@@ -227,6 +259,7 @@ type NodeMessage struct {
 	//	*NodeMessage_CallAudio
 	//	*NodeMessage_CallControl
 	//	*NodeMessage_PlaybackAck
+	//	*NodeMessage_ExecutionCheck
 	Msg           isNodeMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -359,6 +392,15 @@ func (x *NodeMessage) GetPlaybackAck() *PlaybackAck {
 	return nil
 }
 
+func (x *NodeMessage) GetExecutionCheck() *ExecutionCheckRequest {
+	if x != nil {
+		if x, ok := x.Msg.(*NodeMessage_ExecutionCheck); ok {
+			return x.ExecutionCheck
+		}
+	}
+	return nil
+}
+
 type isNodeMessage_Msg interface {
 	isNodeMessage_Msg()
 }
@@ -403,6 +445,10 @@ type NodeMessage_PlaybackAck struct {
 	PlaybackAck *PlaybackAck `protobuf:"bytes,10,opt,name=playback_ack,json=playbackAck,proto3,oneof"`
 }
 
+type NodeMessage_ExecutionCheck struct {
+	ExecutionCheck *ExecutionCheckRequest `protobuf:"bytes,11,opt,name=execution_check,json=executionCheck,proto3,oneof"`
+}
+
 func (*NodeMessage_Hello) isNodeMessage_Msg() {}
 
 func (*NodeMessage_Result) isNodeMessage_Msg() {}
@@ -423,6 +469,8 @@ func (*NodeMessage_CallControl) isNodeMessage_Msg() {}
 
 func (*NodeMessage_PlaybackAck) isNodeMessage_Msg() {}
 
+func (*NodeMessage_ExecutionCheck) isNodeMessage_Msg() {}
+
 type GatewayMessage struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Types that are valid to be assigned to Msg:
@@ -438,6 +486,8 @@ type GatewayMessage struct {
 	//	*GatewayMessage_Presence
 	//	*GatewayMessage_CallEvent
 	//	*GatewayMessage_StreamCancelled
+	//	*GatewayMessage_ControlledInvoke
+	//	*GatewayMessage_ExecutionChecked
 	Msg           isGatewayMessage_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -579,6 +629,24 @@ func (x *GatewayMessage) GetStreamCancelled() *StreamCancelled {
 	return nil
 }
 
+func (x *GatewayMessage) GetControlledInvoke() *ControlledInvoke {
+	if x != nil {
+		if x, ok := x.Msg.(*GatewayMessage_ControlledInvoke); ok {
+			return x.ControlledInvoke
+		}
+	}
+	return nil
+}
+
+func (x *GatewayMessage) GetExecutionChecked() *ExecutionCheckResponse {
+	if x != nil {
+		if x, ok := x.Msg.(*GatewayMessage_ExecutionChecked); ok {
+			return x.ExecutionChecked
+		}
+	}
+	return nil
+}
+
 type isGatewayMessage_Msg interface {
 	isGatewayMessage_Msg()
 }
@@ -627,6 +695,14 @@ type GatewayMessage_StreamCancelled struct {
 	StreamCancelled *StreamCancelled `protobuf:"bytes,11,opt,name=stream_cancelled,json=streamCancelled,proto3,oneof"`
 }
 
+type GatewayMessage_ControlledInvoke struct {
+	ControlledInvoke *ControlledInvoke `protobuf:"bytes,12,opt,name=controlled_invoke,json=controlledInvoke,proto3,oneof"`
+}
+
+type GatewayMessage_ExecutionChecked struct {
+	ExecutionChecked *ExecutionCheckResponse `protobuf:"bytes,13,opt,name=execution_checked,json=executionChecked,proto3,oneof"`
+}
+
 func (*GatewayMessage_Welcome) isGatewayMessage_Msg() {}
 
 func (*GatewayMessage_Invoke) isGatewayMessage_Msg() {}
@@ -648,6 +724,10 @@ func (*GatewayMessage_Presence) isGatewayMessage_Msg() {}
 func (*GatewayMessage_CallEvent) isGatewayMessage_Msg() {}
 
 func (*GatewayMessage_StreamCancelled) isGatewayMessage_Msg() {}
+
+func (*GatewayMessage_ControlledInvoke) isGatewayMessage_Msg() {}
+
+func (*GatewayMessage_ExecutionChecked) isGatewayMessage_Msg() {}
 
 type StreamFeatures struct {
 	state             protoimpl.MessageState `protogen:"open.v1"`
@@ -710,22 +790,23 @@ func (x *StreamFeatures) GetRenderedSampleAck() bool {
 }
 
 type Hello struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	NodeId         string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	Token          string                 `protobuf:"bytes,2,opt,name=token,proto3" json:"token,omitempty"`
-	BusinessLine   string                 `protobuf:"bytes,3,opt,name=business_line,json=businessLine,proto3" json:"business_line,omitempty"`
-	EndUser        string                 `protobuf:"bytes,4,opt,name=end_user,json=endUser,proto3" json:"end_user,omitempty"`
-	Label          string                 `protobuf:"bytes,5,opt,name=label,proto3" json:"label,omitempty"`
-	Kind           string                 `protobuf:"bytes,6,opt,name=kind,proto3" json:"kind,omitempty"`
-	HostApp        string                 `protobuf:"bytes,7,opt,name=host_app,json=hostApp,proto3" json:"host_app,omitempty"`
-	SdkVersion     string                 `protobuf:"bytes,8,opt,name=sdk_version,json=sdkVersion,proto3" json:"sdk_version,omitempty"`
-	Capabilities   []*CapabilitySpec      `protobuf:"bytes,9,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
-	ClientOnly     bool                   `protobuf:"varint,10,opt,name=client_only,json=clientOnly,proto3" json:"client_only,omitempty"`
-	PushPlatform   string                 `protobuf:"bytes,11,opt,name=push_platform,json=pushPlatform,proto3" json:"push_platform,omitempty"`
-	PushToken      string                 `protobuf:"bytes,12,opt,name=push_token,json=pushToken,proto3" json:"push_token,omitempty"`
-	StreamFeatures *StreamFeatures        `protobuf:"bytes,13,opt,name=stream_features,json=streamFeatures,proto3" json:"stream_features,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	NodeId           string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	Token            string                 `protobuf:"bytes,2,opt,name=token,proto3" json:"token,omitempty"`
+	BusinessLine     string                 `protobuf:"bytes,3,opt,name=business_line,json=businessLine,proto3" json:"business_line,omitempty"`
+	EndUser          string                 `protobuf:"bytes,4,opt,name=end_user,json=endUser,proto3" json:"end_user,omitempty"`
+	Label            string                 `protobuf:"bytes,5,opt,name=label,proto3" json:"label,omitempty"`
+	Kind             string                 `protobuf:"bytes,6,opt,name=kind,proto3" json:"kind,omitempty"`
+	HostApp          string                 `protobuf:"bytes,7,opt,name=host_app,json=hostApp,proto3" json:"host_app,omitempty"`
+	SdkVersion       string                 `protobuf:"bytes,8,opt,name=sdk_version,json=sdkVersion,proto3" json:"sdk_version,omitempty"`
+	Capabilities     []*CapabilitySpec      `protobuf:"bytes,9,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	ClientOnly       bool                   `protobuf:"varint,10,opt,name=client_only,json=clientOnly,proto3" json:"client_only,omitempty"`
+	PushPlatform     string                 `protobuf:"bytes,11,opt,name=push_platform,json=pushPlatform,proto3" json:"push_platform,omitempty"`
+	PushToken        string                 `protobuf:"bytes,12,opt,name=push_token,json=pushToken,proto3" json:"push_token,omitempty"`
+	StreamFeatures   *StreamFeatures        `protobuf:"bytes,13,opt,name=stream_features,json=streamFeatures,proto3" json:"stream_features,omitempty"`
+	DispatchFeatures *DispatchFeatures      `protobuf:"bytes,14,opt,name=dispatch_features,json=dispatchFeatures,proto3" json:"dispatch_features,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Hello) Reset() {
@@ -849,13 +930,21 @@ func (x *Hello) GetStreamFeatures() *StreamFeatures {
 	return nil
 }
 
+func (x *Hello) GetDispatchFeatures() *DispatchFeatures {
+	if x != nil {
+		return x.DispatchFeatures
+	}
+	return nil
+}
+
 type Welcome struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	NodeId         string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	Label          string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
-	StreamFeatures *StreamFeatures        `protobuf:"bytes,3,opt,name=stream_features,json=streamFeatures,proto3" json:"stream_features,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	NodeId            string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	Label             string                 `protobuf:"bytes,2,opt,name=label,proto3" json:"label,omitempty"`
+	StreamFeatures    *StreamFeatures        `protobuf:"bytes,3,opt,name=stream_features,json=streamFeatures,proto3" json:"stream_features,omitempty"`
+	DispatchSelection *DispatchSelection     `protobuf:"bytes,4,opt,name=dispatch_selection,json=dispatchSelection,proto3" json:"dispatch_selection,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Welcome) Reset() {
@@ -905,6 +994,13 @@ func (x *Welcome) GetLabel() string {
 func (x *Welcome) GetStreamFeatures() *StreamFeatures {
 	if x != nil {
 		return x.StreamFeatures
+	}
+	return nil
+}
+
+func (x *Welcome) GetDispatchSelection() *DispatchSelection {
+	if x != nil {
+		return x.DispatchSelection
 	}
 	return nil
 }
@@ -1038,11 +1134,12 @@ func (x *Cancel) GetCallId() string {
 }
 
 type InvokeResult struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	CallId           string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
-	Content          []*ContentBlock        `protobuf:"bytes,2,rep,name=content,proto3" json:"content,omitempty"`
-	IsError          bool                   `protobuf:"varint,3,opt,name=is_error,json=isError,proto3" json:"is_error,omitempty"`
-	OutcomeKnowledge *OutcomeKnowledge      `protobuf:"varint,4,opt,name=outcome_knowledge,json=outcomeKnowledge,proto3,enum=yanshi.v2.OutcomeKnowledge,oneof" json:"outcome_knowledge,omitempty"`
+	state            protoimpl.MessageState  `protogen:"open.v1"`
+	CallId           string                  `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
+	Content          []*ContentBlock         `protobuf:"bytes,2,rep,name=content,proto3" json:"content,omitempty"`
+	IsError          bool                    `protobuf:"varint,3,opt,name=is_error,json=isError,proto3" json:"is_error,omitempty"`
+	OutcomeKnowledge *OutcomeKnowledge       `protobuf:"varint,4,opt,name=outcome_knowledge,json=outcomeKnowledge,proto3,enum=yanshi.v2.OutcomeKnowledge,oneof" json:"outcome_knowledge,omitempty"`
+	DispatchBinding  *DispatchReceiptBinding `protobuf:"bytes,5,opt,name=dispatch_binding,json=dispatchBinding,proto3" json:"dispatch_binding,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1105,6 +1202,13 @@ func (x *InvokeResult) GetOutcomeKnowledge() OutcomeKnowledge {
 	return OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED
 }
 
+func (x *InvokeResult) GetDispatchBinding() *DispatchReceiptBinding {
+	if x != nil {
+		return x.DispatchBinding
+	}
+	return nil
+}
+
 type ResultAck struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	CallId        string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
@@ -1150,10 +1254,11 @@ func (x *ResultAck) GetCallId() string {
 }
 
 type CapabilitySet struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Capabilities  []*CapabilitySpec      `protobuf:"bytes,1,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	Capabilities      []*CapabilitySpec      `protobuf:"bytes,1,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	DispatchSelection *DispatchSelection     `protobuf:"bytes,2,opt,name=dispatch_selection,json=dispatchSelection,proto3" json:"dispatch_selection,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *CapabilitySet) Reset() {
@@ -1189,6 +1294,13 @@ func (*CapabilitySet) Descriptor() ([]byte, []int) {
 func (x *CapabilitySet) GetCapabilities() []*CapabilitySpec {
 	if x != nil {
 		return x.Capabilities
+	}
+	return nil
+}
+
+func (x *CapabilitySet) GetDispatchSelection() *DispatchSelection {
+	if x != nil {
+		return x.DispatchSelection
 	}
 	return nil
 }
@@ -3345,11 +3457,373 @@ func (x *CallTask) GetStatus() string {
 	return ""
 }
 
+type DispatchFeatures struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	SupportedVersions    []uint32               `protobuf:"varint,1,rep,packed,name=supported_versions,json=supportedVersions,proto3" json:"supported_versions,omitempty"`
+	ApprovalProof        bool                   `protobuf:"varint,2,opt,name=approval_proof,json=approvalProof,proto3" json:"approval_proof,omitempty"`
+	ExecutionProof       bool                   `protobuf:"varint,3,opt,name=execution_proof,json=executionProof,proto3" json:"execution_proof,omitempty"`
+	OnlineExecutionCheck bool                   `protobuf:"varint,4,opt,name=online_execution_check,json=onlineExecutionCheck,proto3" json:"online_execution_check,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *DispatchFeatures) Reset() {
+	*x = DispatchFeatures{}
+	mi := &file_yanshi_v2_node_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DispatchFeatures) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DispatchFeatures) ProtoMessage() {}
+
+func (x *DispatchFeatures) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_node_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DispatchFeatures.ProtoReflect.Descriptor instead.
+func (*DispatchFeatures) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_node_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *DispatchFeatures) GetSupportedVersions() []uint32 {
+	if x != nil {
+		return x.SupportedVersions
+	}
+	return nil
+}
+
+func (x *DispatchFeatures) GetApprovalProof() bool {
+	if x != nil {
+		return x.ApprovalProof
+	}
+	return false
+}
+
+func (x *DispatchFeatures) GetExecutionProof() bool {
+	if x != nil {
+		return x.ExecutionProof
+	}
+	return false
+}
+
+func (x *DispatchFeatures) GetOnlineExecutionCheck() bool {
+	if x != nil {
+		return x.OnlineExecutionCheck
+	}
+	return false
+}
+
+type DispatchSelection struct {
+	state                protoimpl.MessageState `protogen:"open.v1"`
+	Version              uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	ApprovalProof        bool                   `protobuf:"varint,2,opt,name=approval_proof,json=approvalProof,proto3" json:"approval_proof,omitempty"`
+	ExecutionProof       bool                   `protobuf:"varint,3,opt,name=execution_proof,json=executionProof,proto3" json:"execution_proof,omitempty"`
+	OnlineExecutionCheck bool                   `protobuf:"varint,4,opt,name=online_execution_check,json=onlineExecutionCheck,proto3" json:"online_execution_check,omitempty"`
+	KeysetSha256         string                 `protobuf:"bytes,5,opt,name=keyset_sha256,json=keysetSha256,proto3" json:"keyset_sha256,omitempty"`
+	KeysetGeneration     uint64                 `protobuf:"varint,6,opt,name=keyset_generation,json=keysetGeneration,proto3" json:"keyset_generation,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *DispatchSelection) Reset() {
+	*x = DispatchSelection{}
+	mi := &file_yanshi_v2_node_proto_msgTypes[41]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DispatchSelection) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DispatchSelection) ProtoMessage() {}
+
+func (x *DispatchSelection) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_node_proto_msgTypes[41]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DispatchSelection.ProtoReflect.Descriptor instead.
+func (*DispatchSelection) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_node_proto_rawDescGZIP(), []int{41}
+}
+
+func (x *DispatchSelection) GetVersion() uint32 {
+	if x != nil {
+		return x.Version
+	}
+	return 0
+}
+
+func (x *DispatchSelection) GetApprovalProof() bool {
+	if x != nil {
+		return x.ApprovalProof
+	}
+	return false
+}
+
+func (x *DispatchSelection) GetExecutionProof() bool {
+	if x != nil {
+		return x.ExecutionProof
+	}
+	return false
+}
+
+func (x *DispatchSelection) GetOnlineExecutionCheck() bool {
+	if x != nil {
+		return x.OnlineExecutionCheck
+	}
+	return false
+}
+
+func (x *DispatchSelection) GetKeysetSha256() string {
+	if x != nil {
+		return x.KeysetSha256
+	}
+	return ""
+}
+
+func (x *DispatchSelection) GetKeysetGeneration() uint64 {
+	if x != nil {
+		return x.KeysetGeneration
+	}
+	return 0
+}
+
+type ControlledInvoke struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	CallId        string                 `protobuf:"bytes,1,opt,name=call_id,json=callId,proto3" json:"call_id,omitempty"`
+	Dispatch      *ControlledDispatch    `protobuf:"bytes,2,opt,name=dispatch,proto3" json:"dispatch,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ControlledInvoke) Reset() {
+	*x = ControlledInvoke{}
+	mi := &file_yanshi_v2_node_proto_msgTypes[42]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ControlledInvoke) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ControlledInvoke) ProtoMessage() {}
+
+func (x *ControlledInvoke) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_node_proto_msgTypes[42]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ControlledInvoke.ProtoReflect.Descriptor instead.
+func (*ControlledInvoke) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_node_proto_rawDescGZIP(), []int{42}
+}
+
+func (x *ControlledInvoke) GetCallId() string {
+	if x != nil {
+		return x.CallId
+	}
+	return ""
+}
+
+func (x *ControlledInvoke) GetDispatch() *ControlledDispatch {
+	if x != nil {
+		return x.Dispatch
+	}
+	return nil
+}
+
+type DispatchReceiptBinding struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EffectId      string                 `protobuf:"bytes,1,opt,name=effect_id,json=effectId,proto3" json:"effect_id,omitempty"`
+	DispatchEpoch uint64                 `protobuf:"varint,2,opt,name=dispatch_epoch,json=dispatchEpoch,proto3" json:"dispatch_epoch,omitempty"`
+	DeliveryNo    uint64                 `protobuf:"varint,3,opt,name=delivery_no,json=deliveryNo,proto3" json:"delivery_no,omitempty"`
+	ParamsSha256  string                 `protobuf:"bytes,4,opt,name=params_sha256,json=paramsSha256,proto3" json:"params_sha256,omitempty"`
+	ExecutionJti  string                 `protobuf:"bytes,5,opt,name=execution_jti,json=executionJti,proto3" json:"execution_jti,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DispatchReceiptBinding) Reset() {
+	*x = DispatchReceiptBinding{}
+	mi := &file_yanshi_v2_node_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DispatchReceiptBinding) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DispatchReceiptBinding) ProtoMessage() {}
+
+func (x *DispatchReceiptBinding) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_node_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DispatchReceiptBinding.ProtoReflect.Descriptor instead.
+func (*DispatchReceiptBinding) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_node_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *DispatchReceiptBinding) GetEffectId() string {
+	if x != nil {
+		return x.EffectId
+	}
+	return ""
+}
+
+func (x *DispatchReceiptBinding) GetDispatchEpoch() uint64 {
+	if x != nil {
+		return x.DispatchEpoch
+	}
+	return 0
+}
+
+func (x *DispatchReceiptBinding) GetDeliveryNo() uint64 {
+	if x != nil {
+		return x.DeliveryNo
+	}
+	return 0
+}
+
+func (x *DispatchReceiptBinding) GetParamsSha256() string {
+	if x != nil {
+		return x.ParamsSha256
+	}
+	return ""
+}
+
+func (x *DispatchReceiptBinding) GetExecutionJti() string {
+	if x != nil {
+		return x.ExecutionJti
+	}
+	return ""
+}
+
+type InboxItem struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Item:
+	//
+	//	*InboxItem_LegacyInvoke
+	//	*InboxItem_ControlledInvoke
+	Item          isInboxItem_Item `protobuf_oneof:"item"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InboxItem) Reset() {
+	*x = InboxItem{}
+	mi := &file_yanshi_v2_node_proto_msgTypes[44]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InboxItem) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InboxItem) ProtoMessage() {}
+
+func (x *InboxItem) ProtoReflect() protoreflect.Message {
+	mi := &file_yanshi_v2_node_proto_msgTypes[44]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InboxItem.ProtoReflect.Descriptor instead.
+func (*InboxItem) Descriptor() ([]byte, []int) {
+	return file_yanshi_v2_node_proto_rawDescGZIP(), []int{44}
+}
+
+func (x *InboxItem) GetItem() isInboxItem_Item {
+	if x != nil {
+		return x.Item
+	}
+	return nil
+}
+
+func (x *InboxItem) GetLegacyInvoke() *Invoke {
+	if x != nil {
+		if x, ok := x.Item.(*InboxItem_LegacyInvoke); ok {
+			return x.LegacyInvoke
+		}
+	}
+	return nil
+}
+
+func (x *InboxItem) GetControlledInvoke() *ControlledInvoke {
+	if x != nil {
+		if x, ok := x.Item.(*InboxItem_ControlledInvoke); ok {
+			return x.ControlledInvoke
+		}
+	}
+	return nil
+}
+
+type isInboxItem_Item interface {
+	isInboxItem_Item()
+}
+
+type InboxItem_LegacyInvoke struct {
+	LegacyInvoke *Invoke `protobuf:"bytes,1,opt,name=legacy_invoke,json=legacyInvoke,proto3,oneof"`
+}
+
+type InboxItem_ControlledInvoke struct {
+	ControlledInvoke *ControlledInvoke `protobuf:"bytes,2,opt,name=controlled_invoke,json=controlledInvoke,proto3,oneof"`
+}
+
+func (*InboxItem_LegacyInvoke) isInboxItem_Item() {}
+
+func (*InboxItem_ControlledInvoke) isInboxItem_Item() {}
+
 var File_yanshi_v2_node_proto protoreflect.FileDescriptor
 
 const file_yanshi_v2_node_proto_rawDesc = "" +
 	"\n" +
-	"\x14yanshi/v2/node.proto\x12\tyanshi.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x15yanshi/v2/event.proto\"\xe0\x01\n" +
+	"\x14yanshi/v2/node.proto\x12\tyanshi.v2\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x17yanshi/v2/adapter.proto\x1a\x15yanshi/v2/event.proto\"\xb6\x03\n" +
 	"\x0eCapabilitySpec\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12 \n" +
 	"\vdescription\x18\x02 \x01(\tR\vdescription\x12*\n" +
@@ -3358,7 +3832,15 @@ const file_yanshi_v2_node_proto_rawDesc = "" +
 	"idempotent\x18\x04 \x01(\bR\n" +
 	"idempotent\x12#\n" +
 	"\x04risk\x18\x05 \x01(\x0e2\x0f.yanshi.v2.RiskR\x04risk\x12'\n" +
-	"\x0ftimeout_seconds\x18\x06 \x01(\rR\x0etimeoutSeconds\"\xb4\x04\n" +
+	"\x0ftimeout_seconds\x18\x06 \x01(\rR\x0etimeoutSeconds\x12A\n" +
+	"\veffect_spec\x18\a \x01(\v2 .yanshi.v2.AdapterCapabilitySpecR\n" +
+	"effectSpec\x12'\n" +
+	"\x0fapproval_params\x18\b \x03(\tR\x0eapprovalParams\x128\n" +
+	"\x18optional_approval_params\x18\t \x03(\tR\x16optionalApprovalParams\x12 \n" +
+	"\tread_only\x18\n" +
+	" \x01(\bH\x00R\breadOnly\x88\x01\x01B\f\n" +
+	"\n" +
+	"_read_only\"\x81\x05\n" +
 	"\vNodeMessage\x12(\n" +
 	"\x05hello\x18\x01 \x01(\v2\x10.yanshi.v2.HelloH\x00R\x05hello\x121\n" +
 	"\x06result\x18\x02 \x01(\v2\x17.yanshi.v2.InvokeResultH\x00R\x06result\x124\n" +
@@ -3372,8 +3854,9 @@ const file_yanshi_v2_node_proto_rawDesc = "" +
 	"call_audio\x18\b \x01(\v2\x14.yanshi.v2.CallAudioH\x00R\tcallAudio\x12;\n" +
 	"\fcall_control\x18\t \x01(\v2\x16.yanshi.v2.CallControlH\x00R\vcallControl\x12;\n" +
 	"\fplayback_ack\x18\n" +
-	" \x01(\v2\x16.yanshi.v2.PlaybackAckH\x00R\vplaybackAckB\x05\n" +
-	"\x03msg\"\xeb\x04\n" +
+	" \x01(\v2\x16.yanshi.v2.PlaybackAckH\x00R\vplaybackAck\x12K\n" +
+	"\x0fexecution_check\x18\v \x01(\v2 .yanshi.v2.ExecutionCheckRequestH\x00R\x0eexecutionCheckB\x05\n" +
+	"\x03msg\"\x89\x06\n" +
 	"\x0eGatewayMessage\x12.\n" +
 	"\awelcome\x18\x01 \x01(\v2\x12.yanshi.v2.WelcomeH\x00R\awelcome\x12+\n" +
 	"\x06invoke\x18\x02 \x01(\v2\x11.yanshi.v2.InvokeH\x00R\x06invoke\x12+\n" +
@@ -3388,12 +3871,14 @@ const file_yanshi_v2_node_proto_rawDesc = "" +
 	"\n" +
 	"call_event\x18\n" +
 	" \x01(\v2\x14.yanshi.v2.CallEventH\x00R\tcallEvent\x12G\n" +
-	"\x10stream_cancelled\x18\v \x01(\v2\x1a.yanshi.v2.StreamCancelledH\x00R\x0fstreamCancelledB\x05\n" +
+	"\x10stream_cancelled\x18\v \x01(\v2\x1a.yanshi.v2.StreamCancelledH\x00R\x0fstreamCancelled\x12J\n" +
+	"\x11controlled_invoke\x18\f \x01(\v2\x1b.yanshi.v2.ControlledInvokeH\x00R\x10controlledInvoke\x12P\n" +
+	"\x11execution_checked\x18\r \x01(\v2!.yanshi.v2.ExecutionCheckResponseH\x00R\x10executionCheckedB\x05\n" +
 	"\x03msg\"}\n" +
 	"\x0eStreamFeatures\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12!\n" +
 	"\freceived_ack\x18\x02 \x01(\bR\vreceivedAck\x12.\n" +
-	"\x13rendered_sample_ack\x18\x03 \x01(\bR\x11renderedSampleAck\"\xc4\x03\n" +
+	"\x13rendered_sample_ack\x18\x03 \x01(\bR\x11renderedSampleAck\"\x8e\x04\n" +
 	"\x05Hello\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x14\n" +
 	"\x05token\x18\x02 \x01(\tR\x05token\x12#\n" +
@@ -3411,11 +3896,13 @@ const file_yanshi_v2_node_proto_rawDesc = "" +
 	"\rpush_platform\x18\v \x01(\tR\fpushPlatform\x12\x1d\n" +
 	"\n" +
 	"push_token\x18\f \x01(\tR\tpushToken\x12B\n" +
-	"\x0fstream_features\x18\r \x01(\v2\x19.yanshi.v2.StreamFeaturesR\x0estreamFeatures\"|\n" +
+	"\x0fstream_features\x18\r \x01(\v2\x19.yanshi.v2.StreamFeaturesR\x0estreamFeatures\x12H\n" +
+	"\x11dispatch_features\x18\x0e \x01(\v2\x1b.yanshi.v2.DispatchFeaturesR\x10dispatchFeatures\"\xc9\x01\n" +
 	"\aWelcome\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x14\n" +
 	"\x05label\x18\x02 \x01(\tR\x05label\x12B\n" +
-	"\x0fstream_features\x18\x03 \x01(\v2\x19.yanshi.v2.StreamFeaturesR\x0estreamFeatures\"\xd8\x01\n" +
+	"\x0fstream_features\x18\x03 \x01(\v2\x19.yanshi.v2.StreamFeaturesR\x0estreamFeatures\x12K\n" +
+	"\x12dispatch_selection\x18\x04 \x01(\v2\x1c.yanshi.v2.DispatchSelectionR\x11dispatchSelection\"\xd8\x01\n" +
 	"\x06Invoke\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x17\n" +
@@ -3427,17 +3914,19 @@ const file_yanshi_v2_node_proto_rawDesc = "" +
 	"\x0earguments_json\x18\x05 \x01(\tR\rargumentsJson\x126\n" +
 	"\bdeadline\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"!\n" +
 	"\x06Cancel\x12\x17\n" +
-	"\acall_id\x18\x01 \x01(\tR\x06callId\"\xda\x01\n" +
+	"\acall_id\x18\x01 \x01(\tR\x06callId\"\xa8\x02\n" +
 	"\fInvokeResult\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x121\n" +
 	"\acontent\x18\x02 \x03(\v2\x17.yanshi.v2.ContentBlockR\acontent\x12\x19\n" +
 	"\bis_error\x18\x03 \x01(\bR\aisError\x12M\n" +
-	"\x11outcome_knowledge\x18\x04 \x01(\x0e2\x1b.yanshi.v2.OutcomeKnowledgeH\x00R\x10outcomeKnowledge\x88\x01\x01B\x14\n" +
+	"\x11outcome_knowledge\x18\x04 \x01(\x0e2\x1b.yanshi.v2.OutcomeKnowledgeH\x00R\x10outcomeKnowledge\x88\x01\x01\x12L\n" +
+	"\x10dispatch_binding\x18\x05 \x01(\v2!.yanshi.v2.DispatchReceiptBindingR\x0fdispatchBindingB\x14\n" +
 	"\x12_outcome_knowledge\"$\n" +
 	"\tResultAck\x12\x17\n" +
-	"\acall_id\x18\x01 \x01(\tR\x06callId\"N\n" +
+	"\acall_id\x18\x01 \x01(\tR\x06callId\"\x9b\x01\n" +
 	"\rCapabilitySet\x12=\n" +
-	"\fcapabilities\x18\x01 \x03(\v2\x19.yanshi.v2.CapabilitySpecR\fcapabilities\"G\n" +
+	"\fcapabilities\x18\x01 \x03(\v2\x19.yanshi.v2.CapabilitySpecR\fcapabilities\x12K\n" +
+	"\x12dispatch_selection\x18\x02 \x01(\v2\x1c.yanshi.v2.DispatchSelectionR\x11dispatchSelection\"G\n" +
 	"\tSubscribe\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
@@ -3631,7 +4120,33 @@ const file_yanshi_v2_node_proto_rawDesc = "" +
 	"\x06reason\x18\x04 \x01(\tR\x06reason\";\n" +
 	"\bCallTask\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x16\n" +
-	"\x06status\x18\x02 \x01(\tR\x06status*9\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\"\xc7\x01\n" +
+	"\x10DispatchFeatures\x12-\n" +
+	"\x12supported_versions\x18\x01 \x03(\rR\x11supportedVersions\x12%\n" +
+	"\x0eapproval_proof\x18\x02 \x01(\bR\rapprovalProof\x12'\n" +
+	"\x0fexecution_proof\x18\x03 \x01(\bR\x0eexecutionProof\x124\n" +
+	"\x16online_execution_check\x18\x04 \x01(\bR\x14onlineExecutionCheck\"\x85\x02\n" +
+	"\x11DispatchSelection\x12\x18\n" +
+	"\aversion\x18\x01 \x01(\rR\aversion\x12%\n" +
+	"\x0eapproval_proof\x18\x02 \x01(\bR\rapprovalProof\x12'\n" +
+	"\x0fexecution_proof\x18\x03 \x01(\bR\x0eexecutionProof\x124\n" +
+	"\x16online_execution_check\x18\x04 \x01(\bR\x14onlineExecutionCheck\x12#\n" +
+	"\rkeyset_sha256\x18\x05 \x01(\tR\fkeysetSha256\x12+\n" +
+	"\x11keyset_generation\x18\x06 \x01(\x04R\x10keysetGeneration\"f\n" +
+	"\x10ControlledInvoke\x12\x17\n" +
+	"\acall_id\x18\x01 \x01(\tR\x06callId\x129\n" +
+	"\bdispatch\x18\x02 \x01(\v2\x1d.yanshi.v2.ControlledDispatchR\bdispatch\"\xc7\x01\n" +
+	"\x16DispatchReceiptBinding\x12\x1b\n" +
+	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12%\n" +
+	"\x0edispatch_epoch\x18\x02 \x01(\x04R\rdispatchEpoch\x12\x1f\n" +
+	"\vdelivery_no\x18\x03 \x01(\x04R\n" +
+	"deliveryNo\x12#\n" +
+	"\rparams_sha256\x18\x04 \x01(\tR\fparamsSha256\x12#\n" +
+	"\rexecution_jti\x18\x05 \x01(\tR\fexecutionJti\"\x99\x01\n" +
+	"\tInboxItem\x128\n" +
+	"\rlegacy_invoke\x18\x01 \x01(\v2\x11.yanshi.v2.InvokeH\x00R\flegacyInvoke\x12J\n" +
+	"\x11controlled_invoke\x18\x02 \x01(\v2\x1b.yanshi.v2.ControlledInvokeH\x00R\x10controlledInvokeB\x06\n" +
+	"\x04item*9\n" +
 	"\x04Risk\x12\x14\n" +
 	"\x10RISK_UNSPECIFIED\x10\x00\x12\f\n" +
 	"\bRISK_LOW\x10\x01\x12\r\n" +
@@ -3657,115 +4172,135 @@ func file_yanshi_v2_node_proto_rawDescGZIP() []byte {
 }
 
 var file_yanshi_v2_node_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
-var file_yanshi_v2_node_proto_msgTypes = make([]protoimpl.MessageInfo, 40)
+var file_yanshi_v2_node_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
 var file_yanshi_v2_node_proto_goTypes = []any{
-	(Risk)(0),                     // 0: yanshi.v2.Risk
-	(CallAction)(0),               // 1: yanshi.v2.CallAction
-	(*CapabilitySpec)(nil),        // 2: yanshi.v2.CapabilitySpec
-	(*NodeMessage)(nil),           // 3: yanshi.v2.NodeMessage
-	(*GatewayMessage)(nil),        // 4: yanshi.v2.GatewayMessage
-	(*StreamFeatures)(nil),        // 5: yanshi.v2.StreamFeatures
-	(*Hello)(nil),                 // 6: yanshi.v2.Hello
-	(*Welcome)(nil),               // 7: yanshi.v2.Welcome
-	(*Invoke)(nil),                // 8: yanshi.v2.Invoke
-	(*Cancel)(nil),                // 9: yanshi.v2.Cancel
-	(*InvokeResult)(nil),          // 10: yanshi.v2.InvokeResult
-	(*ResultAck)(nil),             // 11: yanshi.v2.ResultAck
-	(*CapabilitySet)(nil),         // 12: yanshi.v2.CapabilitySet
-	(*Subscribe)(nil),             // 13: yanshi.v2.Subscribe
-	(*Unsubscribe)(nil),           // 14: yanshi.v2.Unsubscribe
-	(*SubscriptionEnded)(nil),     // 15: yanshi.v2.SubscriptionEnded
-	(*LiveDelta)(nil),             // 16: yanshi.v2.LiveDelta
-	(*ClientRequest)(nil),         // 17: yanshi.v2.ClientRequest
-	(*CreateSession)(nil),         // 18: yanshi.v2.CreateSession
-	(*SubmitInput)(nil),           // 19: yanshi.v2.SubmitInput
-	(*InterruptExecution)(nil),    // 20: yanshi.v2.InterruptExecution
-	(*DecideApproval)(nil),        // 21: yanshi.v2.DecideApproval
-	(*CloseSession)(nil),          // 22: yanshi.v2.CloseSession
-	(*RespondInteraction)(nil),    // 23: yanshi.v2.RespondInteraction
-	(*CancelEffect)(nil),          // 24: yanshi.v2.CancelEffect
-	(*ClientResponse)(nil),        // 25: yanshi.v2.ClientResponse
-	(*ClientError)(nil),           // 26: yanshi.v2.ClientError
-	(*Activity)(nil),              // 27: yanshi.v2.Activity
-	(*Presence)(nil),              // 28: yanshi.v2.Presence
-	(*Viewer)(nil),                // 29: yanshi.v2.Viewer
-	(*CallStart)(nil),             // 30: yanshi.v2.CallStart
-	(*CallAudio)(nil),             // 31: yanshi.v2.CallAudio
-	(*CallControl)(nil),           // 32: yanshi.v2.CallControl
-	(*CallEvent)(nil),             // 33: yanshi.v2.CallEvent
-	(*CallReady)(nil),             // 34: yanshi.v2.CallReady
-	(*CallOutputAudio)(nil),       // 35: yanshi.v2.CallOutputAudio
-	(*CallSpeech)(nil),            // 36: yanshi.v2.CallSpeech
-	(*CallText)(nil),              // 37: yanshi.v2.CallText
-	(*CallResponseDone)(nil),      // 38: yanshi.v2.CallResponseDone
-	(*PlaybackAck)(nil),           // 39: yanshi.v2.PlaybackAck
-	(*StreamCancelled)(nil),       // 40: yanshi.v2.StreamCancelled
-	(*CallTask)(nil),              // 41: yanshi.v2.CallTask
-	(*Event)(nil),                 // 42: yanshi.v2.Event
-	(*timestamppb.Timestamp)(nil), // 43: google.protobuf.Timestamp
-	(*ContentBlock)(nil),          // 44: yanshi.v2.ContentBlock
-	(OutcomeKnowledge)(0),         // 45: yanshi.v2.OutcomeKnowledge
-	(*CallEnded)(nil),             // 46: yanshi.v2.CallEnded
-	(*StreamSequenceRange)(nil),   // 47: yanshi.v2.StreamSequenceRange
+	(Risk)(0),                      // 0: yanshi.v2.Risk
+	(CallAction)(0),                // 1: yanshi.v2.CallAction
+	(*CapabilitySpec)(nil),         // 2: yanshi.v2.CapabilitySpec
+	(*NodeMessage)(nil),            // 3: yanshi.v2.NodeMessage
+	(*GatewayMessage)(nil),         // 4: yanshi.v2.GatewayMessage
+	(*StreamFeatures)(nil),         // 5: yanshi.v2.StreamFeatures
+	(*Hello)(nil),                  // 6: yanshi.v2.Hello
+	(*Welcome)(nil),                // 7: yanshi.v2.Welcome
+	(*Invoke)(nil),                 // 8: yanshi.v2.Invoke
+	(*Cancel)(nil),                 // 9: yanshi.v2.Cancel
+	(*InvokeResult)(nil),           // 10: yanshi.v2.InvokeResult
+	(*ResultAck)(nil),              // 11: yanshi.v2.ResultAck
+	(*CapabilitySet)(nil),          // 12: yanshi.v2.CapabilitySet
+	(*Subscribe)(nil),              // 13: yanshi.v2.Subscribe
+	(*Unsubscribe)(nil),            // 14: yanshi.v2.Unsubscribe
+	(*SubscriptionEnded)(nil),      // 15: yanshi.v2.SubscriptionEnded
+	(*LiveDelta)(nil),              // 16: yanshi.v2.LiveDelta
+	(*ClientRequest)(nil),          // 17: yanshi.v2.ClientRequest
+	(*CreateSession)(nil),          // 18: yanshi.v2.CreateSession
+	(*SubmitInput)(nil),            // 19: yanshi.v2.SubmitInput
+	(*InterruptExecution)(nil),     // 20: yanshi.v2.InterruptExecution
+	(*DecideApproval)(nil),         // 21: yanshi.v2.DecideApproval
+	(*CloseSession)(nil),           // 22: yanshi.v2.CloseSession
+	(*RespondInteraction)(nil),     // 23: yanshi.v2.RespondInteraction
+	(*CancelEffect)(nil),           // 24: yanshi.v2.CancelEffect
+	(*ClientResponse)(nil),         // 25: yanshi.v2.ClientResponse
+	(*ClientError)(nil),            // 26: yanshi.v2.ClientError
+	(*Activity)(nil),               // 27: yanshi.v2.Activity
+	(*Presence)(nil),               // 28: yanshi.v2.Presence
+	(*Viewer)(nil),                 // 29: yanshi.v2.Viewer
+	(*CallStart)(nil),              // 30: yanshi.v2.CallStart
+	(*CallAudio)(nil),              // 31: yanshi.v2.CallAudio
+	(*CallControl)(nil),            // 32: yanshi.v2.CallControl
+	(*CallEvent)(nil),              // 33: yanshi.v2.CallEvent
+	(*CallReady)(nil),              // 34: yanshi.v2.CallReady
+	(*CallOutputAudio)(nil),        // 35: yanshi.v2.CallOutputAudio
+	(*CallSpeech)(nil),             // 36: yanshi.v2.CallSpeech
+	(*CallText)(nil),               // 37: yanshi.v2.CallText
+	(*CallResponseDone)(nil),       // 38: yanshi.v2.CallResponseDone
+	(*PlaybackAck)(nil),            // 39: yanshi.v2.PlaybackAck
+	(*StreamCancelled)(nil),        // 40: yanshi.v2.StreamCancelled
+	(*CallTask)(nil),               // 41: yanshi.v2.CallTask
+	(*DispatchFeatures)(nil),       // 42: yanshi.v2.DispatchFeatures
+	(*DispatchSelection)(nil),      // 43: yanshi.v2.DispatchSelection
+	(*ControlledInvoke)(nil),       // 44: yanshi.v2.ControlledInvoke
+	(*DispatchReceiptBinding)(nil), // 45: yanshi.v2.DispatchReceiptBinding
+	(*InboxItem)(nil),              // 46: yanshi.v2.InboxItem
+	(*AdapterCapabilitySpec)(nil),  // 47: yanshi.v2.AdapterCapabilitySpec
+	(*ExecutionCheckRequest)(nil),  // 48: yanshi.v2.ExecutionCheckRequest
+	(*Event)(nil),                  // 49: yanshi.v2.Event
+	(*ExecutionCheckResponse)(nil), // 50: yanshi.v2.ExecutionCheckResponse
+	(*timestamppb.Timestamp)(nil),  // 51: google.protobuf.Timestamp
+	(*ContentBlock)(nil),           // 52: yanshi.v2.ContentBlock
+	(OutcomeKnowledge)(0),          // 53: yanshi.v2.OutcomeKnowledge
+	(*CallEnded)(nil),              // 54: yanshi.v2.CallEnded
+	(*StreamSequenceRange)(nil),    // 55: yanshi.v2.StreamSequenceRange
+	(*ControlledDispatch)(nil),     // 56: yanshi.v2.ControlledDispatch
 }
 var file_yanshi_v2_node_proto_depIdxs = []int32{
 	0,  // 0: yanshi.v2.CapabilitySpec.risk:type_name -> yanshi.v2.Risk
-	6,  // 1: yanshi.v2.NodeMessage.hello:type_name -> yanshi.v2.Hello
-	10, // 2: yanshi.v2.NodeMessage.result:type_name -> yanshi.v2.InvokeResult
-	13, // 3: yanshi.v2.NodeMessage.subscribe:type_name -> yanshi.v2.Subscribe
-	14, // 4: yanshi.v2.NodeMessage.unsubscribe:type_name -> yanshi.v2.Unsubscribe
-	17, // 5: yanshi.v2.NodeMessage.request:type_name -> yanshi.v2.ClientRequest
-	27, // 6: yanshi.v2.NodeMessage.activity:type_name -> yanshi.v2.Activity
-	30, // 7: yanshi.v2.NodeMessage.call_start:type_name -> yanshi.v2.CallStart
-	31, // 8: yanshi.v2.NodeMessage.call_audio:type_name -> yanshi.v2.CallAudio
-	32, // 9: yanshi.v2.NodeMessage.call_control:type_name -> yanshi.v2.CallControl
-	39, // 10: yanshi.v2.NodeMessage.playback_ack:type_name -> yanshi.v2.PlaybackAck
-	7,  // 11: yanshi.v2.GatewayMessage.welcome:type_name -> yanshi.v2.Welcome
-	8,  // 12: yanshi.v2.GatewayMessage.invoke:type_name -> yanshi.v2.Invoke
-	9,  // 13: yanshi.v2.GatewayMessage.cancel:type_name -> yanshi.v2.Cancel
-	11, // 14: yanshi.v2.GatewayMessage.result_ack:type_name -> yanshi.v2.ResultAck
-	42, // 15: yanshi.v2.GatewayMessage.event:type_name -> yanshi.v2.Event
-	16, // 16: yanshi.v2.GatewayMessage.delta:type_name -> yanshi.v2.LiveDelta
-	25, // 17: yanshi.v2.GatewayMessage.response:type_name -> yanshi.v2.ClientResponse
-	15, // 18: yanshi.v2.GatewayMessage.subscription_ended:type_name -> yanshi.v2.SubscriptionEnded
-	28, // 19: yanshi.v2.GatewayMessage.presence:type_name -> yanshi.v2.Presence
-	33, // 20: yanshi.v2.GatewayMessage.call_event:type_name -> yanshi.v2.CallEvent
-	40, // 21: yanshi.v2.GatewayMessage.stream_cancelled:type_name -> yanshi.v2.StreamCancelled
-	2,  // 22: yanshi.v2.Hello.capabilities:type_name -> yanshi.v2.CapabilitySpec
-	5,  // 23: yanshi.v2.Hello.stream_features:type_name -> yanshi.v2.StreamFeatures
-	5,  // 24: yanshi.v2.Welcome.stream_features:type_name -> yanshi.v2.StreamFeatures
-	43, // 25: yanshi.v2.Invoke.deadline:type_name -> google.protobuf.Timestamp
-	44, // 26: yanshi.v2.InvokeResult.content:type_name -> yanshi.v2.ContentBlock
-	45, // 27: yanshi.v2.InvokeResult.outcome_knowledge:type_name -> yanshi.v2.OutcomeKnowledge
-	2,  // 28: yanshi.v2.CapabilitySet.capabilities:type_name -> yanshi.v2.CapabilitySpec
-	18, // 29: yanshi.v2.ClientRequest.create_session:type_name -> yanshi.v2.CreateSession
-	19, // 30: yanshi.v2.ClientRequest.submit:type_name -> yanshi.v2.SubmitInput
-	20, // 31: yanshi.v2.ClientRequest.interrupt:type_name -> yanshi.v2.InterruptExecution
-	21, // 32: yanshi.v2.ClientRequest.decide:type_name -> yanshi.v2.DecideApproval
-	22, // 33: yanshi.v2.ClientRequest.close:type_name -> yanshi.v2.CloseSession
-	23, // 34: yanshi.v2.ClientRequest.respond_interaction:type_name -> yanshi.v2.RespondInteraction
-	24, // 35: yanshi.v2.ClientRequest.cancel_effect:type_name -> yanshi.v2.CancelEffect
-	44, // 36: yanshi.v2.SubmitInput.input:type_name -> yanshi.v2.ContentBlock
-	26, // 37: yanshi.v2.ClientResponse.error:type_name -> yanshi.v2.ClientError
-	43, // 38: yanshi.v2.ClientError.retry_at:type_name -> google.protobuf.Timestamp
-	29, // 39: yanshi.v2.Presence.viewers:type_name -> yanshi.v2.Viewer
-	5,  // 40: yanshi.v2.CallStart.player_features:type_name -> yanshi.v2.StreamFeatures
-	1,  // 41: yanshi.v2.CallControl.action:type_name -> yanshi.v2.CallAction
-	34, // 42: yanshi.v2.CallEvent.ready:type_name -> yanshi.v2.CallReady
-	35, // 43: yanshi.v2.CallEvent.audio:type_name -> yanshi.v2.CallOutputAudio
-	36, // 44: yanshi.v2.CallEvent.speech:type_name -> yanshi.v2.CallSpeech
-	37, // 45: yanshi.v2.CallEvent.text:type_name -> yanshi.v2.CallText
-	38, // 46: yanshi.v2.CallEvent.response_done:type_name -> yanshi.v2.CallResponseDone
-	41, // 47: yanshi.v2.CallEvent.task:type_name -> yanshi.v2.CallTask
-	46, // 48: yanshi.v2.CallEvent.ended:type_name -> yanshi.v2.CallEnded
-	26, // 49: yanshi.v2.CallEvent.error:type_name -> yanshi.v2.ClientError
-	5,  // 50: yanshi.v2.CallReady.effective_features:type_name -> yanshi.v2.StreamFeatures
-	47, // 51: yanshi.v2.PlaybackAck.missing_chunks:type_name -> yanshi.v2.StreamSequenceRange
-	52, // [52:52] is the sub-list for method output_type
-	52, // [52:52] is the sub-list for method input_type
-	52, // [52:52] is the sub-list for extension type_name
-	52, // [52:52] is the sub-list for extension extendee
-	0,  // [0:52] is the sub-list for field type_name
+	47, // 1: yanshi.v2.CapabilitySpec.effect_spec:type_name -> yanshi.v2.AdapterCapabilitySpec
+	6,  // 2: yanshi.v2.NodeMessage.hello:type_name -> yanshi.v2.Hello
+	10, // 3: yanshi.v2.NodeMessage.result:type_name -> yanshi.v2.InvokeResult
+	13, // 4: yanshi.v2.NodeMessage.subscribe:type_name -> yanshi.v2.Subscribe
+	14, // 5: yanshi.v2.NodeMessage.unsubscribe:type_name -> yanshi.v2.Unsubscribe
+	17, // 6: yanshi.v2.NodeMessage.request:type_name -> yanshi.v2.ClientRequest
+	27, // 7: yanshi.v2.NodeMessage.activity:type_name -> yanshi.v2.Activity
+	30, // 8: yanshi.v2.NodeMessage.call_start:type_name -> yanshi.v2.CallStart
+	31, // 9: yanshi.v2.NodeMessage.call_audio:type_name -> yanshi.v2.CallAudio
+	32, // 10: yanshi.v2.NodeMessage.call_control:type_name -> yanshi.v2.CallControl
+	39, // 11: yanshi.v2.NodeMessage.playback_ack:type_name -> yanshi.v2.PlaybackAck
+	48, // 12: yanshi.v2.NodeMessage.execution_check:type_name -> yanshi.v2.ExecutionCheckRequest
+	7,  // 13: yanshi.v2.GatewayMessage.welcome:type_name -> yanshi.v2.Welcome
+	8,  // 14: yanshi.v2.GatewayMessage.invoke:type_name -> yanshi.v2.Invoke
+	9,  // 15: yanshi.v2.GatewayMessage.cancel:type_name -> yanshi.v2.Cancel
+	11, // 16: yanshi.v2.GatewayMessage.result_ack:type_name -> yanshi.v2.ResultAck
+	49, // 17: yanshi.v2.GatewayMessage.event:type_name -> yanshi.v2.Event
+	16, // 18: yanshi.v2.GatewayMessage.delta:type_name -> yanshi.v2.LiveDelta
+	25, // 19: yanshi.v2.GatewayMessage.response:type_name -> yanshi.v2.ClientResponse
+	15, // 20: yanshi.v2.GatewayMessage.subscription_ended:type_name -> yanshi.v2.SubscriptionEnded
+	28, // 21: yanshi.v2.GatewayMessage.presence:type_name -> yanshi.v2.Presence
+	33, // 22: yanshi.v2.GatewayMessage.call_event:type_name -> yanshi.v2.CallEvent
+	40, // 23: yanshi.v2.GatewayMessage.stream_cancelled:type_name -> yanshi.v2.StreamCancelled
+	44, // 24: yanshi.v2.GatewayMessage.controlled_invoke:type_name -> yanshi.v2.ControlledInvoke
+	50, // 25: yanshi.v2.GatewayMessage.execution_checked:type_name -> yanshi.v2.ExecutionCheckResponse
+	2,  // 26: yanshi.v2.Hello.capabilities:type_name -> yanshi.v2.CapabilitySpec
+	5,  // 27: yanshi.v2.Hello.stream_features:type_name -> yanshi.v2.StreamFeatures
+	42, // 28: yanshi.v2.Hello.dispatch_features:type_name -> yanshi.v2.DispatchFeatures
+	5,  // 29: yanshi.v2.Welcome.stream_features:type_name -> yanshi.v2.StreamFeatures
+	43, // 30: yanshi.v2.Welcome.dispatch_selection:type_name -> yanshi.v2.DispatchSelection
+	51, // 31: yanshi.v2.Invoke.deadline:type_name -> google.protobuf.Timestamp
+	52, // 32: yanshi.v2.InvokeResult.content:type_name -> yanshi.v2.ContentBlock
+	53, // 33: yanshi.v2.InvokeResult.outcome_knowledge:type_name -> yanshi.v2.OutcomeKnowledge
+	45, // 34: yanshi.v2.InvokeResult.dispatch_binding:type_name -> yanshi.v2.DispatchReceiptBinding
+	2,  // 35: yanshi.v2.CapabilitySet.capabilities:type_name -> yanshi.v2.CapabilitySpec
+	43, // 36: yanshi.v2.CapabilitySet.dispatch_selection:type_name -> yanshi.v2.DispatchSelection
+	18, // 37: yanshi.v2.ClientRequest.create_session:type_name -> yanshi.v2.CreateSession
+	19, // 38: yanshi.v2.ClientRequest.submit:type_name -> yanshi.v2.SubmitInput
+	20, // 39: yanshi.v2.ClientRequest.interrupt:type_name -> yanshi.v2.InterruptExecution
+	21, // 40: yanshi.v2.ClientRequest.decide:type_name -> yanshi.v2.DecideApproval
+	22, // 41: yanshi.v2.ClientRequest.close:type_name -> yanshi.v2.CloseSession
+	23, // 42: yanshi.v2.ClientRequest.respond_interaction:type_name -> yanshi.v2.RespondInteraction
+	24, // 43: yanshi.v2.ClientRequest.cancel_effect:type_name -> yanshi.v2.CancelEffect
+	52, // 44: yanshi.v2.SubmitInput.input:type_name -> yanshi.v2.ContentBlock
+	26, // 45: yanshi.v2.ClientResponse.error:type_name -> yanshi.v2.ClientError
+	51, // 46: yanshi.v2.ClientError.retry_at:type_name -> google.protobuf.Timestamp
+	29, // 47: yanshi.v2.Presence.viewers:type_name -> yanshi.v2.Viewer
+	5,  // 48: yanshi.v2.CallStart.player_features:type_name -> yanshi.v2.StreamFeatures
+	1,  // 49: yanshi.v2.CallControl.action:type_name -> yanshi.v2.CallAction
+	34, // 50: yanshi.v2.CallEvent.ready:type_name -> yanshi.v2.CallReady
+	35, // 51: yanshi.v2.CallEvent.audio:type_name -> yanshi.v2.CallOutputAudio
+	36, // 52: yanshi.v2.CallEvent.speech:type_name -> yanshi.v2.CallSpeech
+	37, // 53: yanshi.v2.CallEvent.text:type_name -> yanshi.v2.CallText
+	38, // 54: yanshi.v2.CallEvent.response_done:type_name -> yanshi.v2.CallResponseDone
+	41, // 55: yanshi.v2.CallEvent.task:type_name -> yanshi.v2.CallTask
+	54, // 56: yanshi.v2.CallEvent.ended:type_name -> yanshi.v2.CallEnded
+	26, // 57: yanshi.v2.CallEvent.error:type_name -> yanshi.v2.ClientError
+	5,  // 58: yanshi.v2.CallReady.effective_features:type_name -> yanshi.v2.StreamFeatures
+	55, // 59: yanshi.v2.PlaybackAck.missing_chunks:type_name -> yanshi.v2.StreamSequenceRange
+	56, // 60: yanshi.v2.ControlledInvoke.dispatch:type_name -> yanshi.v2.ControlledDispatch
+	8,  // 61: yanshi.v2.InboxItem.legacy_invoke:type_name -> yanshi.v2.Invoke
+	44, // 62: yanshi.v2.InboxItem.controlled_invoke:type_name -> yanshi.v2.ControlledInvoke
+	63, // [63:63] is the sub-list for method output_type
+	63, // [63:63] is the sub-list for method input_type
+	63, // [63:63] is the sub-list for extension type_name
+	63, // [63:63] is the sub-list for extension extendee
+	0,  // [0:63] is the sub-list for field type_name
 }
 
 func init() { file_yanshi_v2_node_proto_init() }
@@ -3773,7 +4308,9 @@ func file_yanshi_v2_node_proto_init() {
 	if File_yanshi_v2_node_proto != nil {
 		return
 	}
+	file_yanshi_v2_adapter_proto_init()
 	file_yanshi_v2_event_proto_init()
+	file_yanshi_v2_node_proto_msgTypes[0].OneofWrappers = []any{}
 	file_yanshi_v2_node_proto_msgTypes[1].OneofWrappers = []any{
 		(*NodeMessage_Hello)(nil),
 		(*NodeMessage_Result)(nil),
@@ -3785,6 +4322,7 @@ func file_yanshi_v2_node_proto_init() {
 		(*NodeMessage_CallAudio)(nil),
 		(*NodeMessage_CallControl)(nil),
 		(*NodeMessage_PlaybackAck)(nil),
+		(*NodeMessage_ExecutionCheck)(nil),
 	}
 	file_yanshi_v2_node_proto_msgTypes[2].OneofWrappers = []any{
 		(*GatewayMessage_Welcome)(nil),
@@ -3798,6 +4336,8 @@ func file_yanshi_v2_node_proto_init() {
 		(*GatewayMessage_Presence)(nil),
 		(*GatewayMessage_CallEvent)(nil),
 		(*GatewayMessage_StreamCancelled)(nil),
+		(*GatewayMessage_ControlledInvoke)(nil),
+		(*GatewayMessage_ExecutionChecked)(nil),
 	}
 	file_yanshi_v2_node_proto_msgTypes[8].OneofWrappers = []any{}
 	file_yanshi_v2_node_proto_msgTypes[15].OneofWrappers = []any{
@@ -3821,13 +4361,17 @@ func file_yanshi_v2_node_proto_init() {
 	}
 	file_yanshi_v2_node_proto_msgTypes[35].OneofWrappers = []any{}
 	file_yanshi_v2_node_proto_msgTypes[37].OneofWrappers = []any{}
+	file_yanshi_v2_node_proto_msgTypes[44].OneofWrappers = []any{
+		(*InboxItem_LegacyInvoke)(nil),
+		(*InboxItem_ControlledInvoke)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_yanshi_v2_node_proto_rawDesc), len(file_yanshi_v2_node_proto_rawDesc)),
 			NumEnums:      2,
-			NumMessages:   40,
+			NumMessages:   45,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

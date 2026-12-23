@@ -1,10 +1,12 @@
 ---
-status: accepted（2026-11-29 修订）
+status: accepted（2026-12-23 修订）
 ---
 
 # 由业务线签发短期身份令牌，yanshi 只验签
 
-> **签发边界（2026-11-29）。** 用户与服务身份令牌由业务线签发，yanshi 只验签，严禁签发这两类身份令牌。L0 获准持有按用途（`step_token` 与 `approval_proof`）及隔离域分开的 Ed25519 非对称私钥环，经私有化环境的本地 Secret 或文件挂载，仅用于签发 v2 步令牌与参数绑定审批凭证，并通过 JWKS 或公钥包向验签方分发公钥。[ADR-0073](0073-kernel-business-layering-and-interaction.md)
+> **修订（2026-12-23，[ADR-0082](0082-controlled-dispatch-and-receiver-authorization.md)）。** 新增第三种内核密钥用途 `execution_proof`。Gateway 签审批，Worker 签执行许可，接收端只持公钥。业务线仍独占身份签发权。
+
+> **签发边界（2026-11-29，2026-12-23 修订）。** 用户与服务身份令牌由业务线签发，yanshi 只验签，严禁签发这两类身份令牌。L0 获准持有按用途（`step_token`、`approval_proof` 与 `execution_proof`）及隔离域分开的 Ed25519 非对称私钥环，经私有化环境的本地 Secret 或文件挂载，仅用于签发 v2 步令牌、参数绑定审批凭证与执行许可，并通过 JWKS 或公钥包向验签方分发公钥。[ADR-0073](0073-kernel-business-layering-and-interaction.md)
 >
 > **v1 过渡兼容。** 按循环登记的 HMAC 密钥签发的 HS256 步令牌，仅限过渡期已登记的 v1 端点接受。v2 模型流网关与所有高危能力适配器均拒绝 HS256 步令牌。[ADR-0063](0063-loop-model-gateway-and-step-token.md)
 >
@@ -17,12 +19,12 @@ status: accepted（2026-11-29 修订）
 ## 决定
 
 - **身份令牌。** 用户令牌与服务令牌的签发权及签名私钥均留在业务线。yanshi 仅验签，严禁持有可签发这两类身份令牌的私钥，也严禁代签或提供交换身份令牌的端点。
-- **内核签发凭证。** L0 以 Ed25519 签发 `step_token` 与 `approval_proof`，密钥环按用途及部署隔离域（单元、业务线）分别配置。私钥仅挂载到 L0 签发角色，私有化部署使用本地 Secret 或文件。验签方通过 JWKS 或静态公钥包获取对应公钥，按 `kid` 识别轮换中的密钥。L1 与能力适配器只持有 L0 公钥。[ADR-0063](0063-loop-model-gateway-and-step-token.md)
+- **内核签发凭证。** L0 以 Ed25519 签发 `step_token`、`approval_proof` 与 `execution_proof`，密钥环按用途及部署隔离域（单元、业务线）分别配置。私钥仅挂载到 L0 签发角色，私有化部署使用本地 Secret 或文件。验签方通过 JWKS 或静态公钥包获取对应公钥，按 `kid` 识别轮换中的密钥。L1 与能力适配器只持有 L0 公钥。[ADR-0063](0063-loop-model-gateway-and-step-token.md)
 - **执行权限。** 按 `capability_scope` 单调收紧权限，高危执行凭据由受控能力适配器保管。审批凭证绑定有权主体批准的动作、资源、关键参数及有效期，执行前据此验签并校核实际命令。[ADR-0073](0073-kernel-business-layering-and-interaction.md)
 
 ## Consequences
 
-- 任意 yanshi 实例均可用业务线登记的公钥在本地验证身份令牌。仅 L0 签发角色须维护 Ed25519 私钥环，L0 签发的两类凭证分别按用途与隔离域验签。私钥泄露的影响限于该密钥所属的用途与隔离域。
+- 任意 yanshi 实例均可用业务线登记的公钥在本地验证身份令牌。仅 L0 签发角色须维护 Ed25519 私钥环，L0 签发的三类凭证分别按用途与隔离域验签。私钥泄露的影响限于该密钥所属的用途与隔离域。
 - 身份令牌依靠短有效期控制风险，当前无吊销列表。长连接在身份令牌到期时由服务端断开，SDK 通过 `TokenSource` 刷新令牌。
 - 业务线登记并轮换其身份验签公钥。L0 轮换内核密钥时，先向验签方发布新公钥，再切换签发，待旧凭证过期后撤下旧公钥。
 
