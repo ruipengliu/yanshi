@@ -27,7 +27,7 @@
 
 快捷键：Esc 中断进行中的 Run，⌘K / Ctrl+K 新建会话。
 
-对话视图用一台模拟设备作为会话客户端，默认是该 EndUser 的网页设备，没有时自动添加一台。也可以选手机、电脑等设备：经 Connection 的输入会注明来源设备（`UIContext.device`），模型据此在多台设备中选择（[判断](../../internal/kernel/decision)）。
+对话视图用一台模拟设备作为会话客户端，默认是该 EndUser 的网页设备，没有时自动添加一台。也可以选手机、电脑等设备：经 Connection 的输入会注明来源设备（`UIContext.device`），模型据此在多台设备中选择（[ADR-0030](../adr/0030-decisions-as-events.md)）。
 
 | 输入 | 做法 |
 |---|---|

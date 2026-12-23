@@ -1,9 +1,11 @@
-package wiring
+// Package authority 统一解析效果策略、受信适配器目录与决策器可见能力。
+package authority
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -13,9 +15,6 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
-	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
-	"github.com/ruipengliu/yanshi/internal/kernel/service"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
 var (
@@ -238,72 +237,8 @@ func (c *StaticAdapterCatalog) Resolve(ctx context.Context, q AdapterLookup) (Ad
 	return match.clone(), nil
 }
 
-func (k *Kernel) listAdapters(ctx context.Context, bl, id, version string) ([]AdapterRegistration, error) {
-	if k.opts.AdapterCatalog == nil {
-		return nil, nil
-	}
-	regs, err := k.opts.AdapterCatalog.List(ctx, bl, id, version)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range regs {
-		if err := ValidateAdapterRegistration(r); err != nil {
-			return nil, fmt.Errorf("%w: %v", service.ErrInvalid, err)
-		}
-		if !r.matchesTarget(bl, id, version) {
-			return nil, service.ErrInvalid
-		}
-	}
-	return regs, nil
-}
-
 func (r AdapterRegistration) version() *v2.CapabilityVersion {
 	return &v2.CapabilityVersion{CapabilityId: r.Spec.CapabilityId, CapabilityVersion: r.Spec.CapabilityVersion}
-}
-
-func (k *Kernel) availableAdapterCapabilities(ctx context.Context, st *session.State) ([]*v2.CapabilityVersion, error) {
-	regs, err := k.listAdapters(ctx, st.Created.GetBusinessLine(), st.Target.GetTargetId(), st.Target.GetVersion())
-	if err != nil {
-		return nil, err
-	}
-	var versions []*v2.CapabilityVersion
-	for _, r := range regs {
-		versions = append(versions, r.version())
-	}
-	return policy.IntersectCapabilityScope(versions, versions), nil
-}
-
-func (k *Kernel) capabilityScope(ctx context.Context, st *session.State) ([]*v2.CapabilityVersion, error) {
-	tools, err := runtime.AvailableCapabilityScope(ctx, k.Catalog, k.opts.Targets, st)
-	if err != nil || k.opts.AdapterCatalog == nil || st == nil {
-		return tools, err
-	}
-	adapters, err := k.availableAdapterCapabilities(ctx, st)
-	if err != nil {
-		return nil, err
-	}
-	// 受信目录按能力名接管所有版本，避免向决策器公布无法回退执行的同名工具。
-	shadowed := make(map[string]bool)
-	for _, v := range adapters {
-		shadowed[v.CapabilityId] = true
-	}
-	tools = slices.DeleteFunc(tools, func(v *v2.CapabilityVersion) bool { return shadowed[v.CapabilityId] })
-	return append(tools, adapters...), nil
-}
-
-func (k *Kernel) adapterScope(ctx context.Context, st *session.State) (policy.CapabilityScope, error) {
-	scope, err := k.Service.CurrentCapabilityScope(ctx, st)
-	if err != nil {
-		return policy.CapabilityScope{}, err
-	}
-	if t := st.SessionTaintContext(); t.RestrictCapabilities {
-		if scope.Restricted {
-			scope.Allowed = policy.IntersectCapabilityScope(scope.Allowed, t.CapabilityScope)
-		} else {
-			scope = policy.CapabilityScope{Restricted: true, Allowed: t.CapabilityScope}
-		}
-	}
-	return scope, nil
 }
 
 func (r AdapterRegistration) allowed(scope policy.CapabilityScope) bool {
@@ -312,16 +247,23 @@ func (r AdapterRegistration) allowed(scope policy.CapabilityScope) bool {
 	})
 }
 
-func (k *Kernel) dispatchableAdapterRegistrations(ctx context.Context, st *session.State, regs []AdapterRegistration) ([]AdapterRegistration, error) {
-	scope, err := k.adapterScope(ctx, st)
-	if err != nil {
-		return nil, err
+// AdapterServices 只向扩展提供装配时所需的内核操作。
+type AdapterServices struct {
+	RecordEvidence func(context.Context, effect.Evidence) error
+}
+
+type EffectAdapterFactory func(AdapterServices) effect.AdapterClient
+
+// BuildClients 在独立的注册表中装配客户端，防止装配后修改输入映射影响派发。
+func (services AdapterServices) BuildClients(configured map[string]effect.AdapterClient, factories map[string]EffectAdapterFactory) map[string]effect.AdapterClient {
+	clients := maps.Clone(configured)
+	if clients == nil && len(factories) > 0 {
+		clients = make(map[string]effect.AdapterClient)
 	}
-	var out []AdapterRegistration
-	for _, r := range regs {
-		if r.allowed(scope) {
-			out = append(out, r)
+	for id, factory := range factories {
+		if factory != nil {
+			clients[id] = factory(services)
 		}
 	}
-	return out, nil
+	return clients
 }

@@ -284,18 +284,11 @@ func (s *Store) Update(ctx context.Context, st *State, decide func(*State) (Deci
 	return fmt.Errorf("%w: session %s", ErrTooManyConflicts, st.SessionID)
 }
 
-// CallHistory 是一个调用在日志中的记录：是否经 ask_user 提问、是否请求过审批、是否转入过后台。
-type CallHistory struct {
-	Asked             bool
-	ApprovalRequested bool
-	Backgrounded      bool
-}
-
 // historyPage 是扫描日志时每页读取的事件数。
 const historyPage = 512
 
 // ScanLog 按页读取 Session 的全部日志，逐个交给 fn；fn 返回 false 时停止。用于投影不再保留明细的历史查询
-// （Run 移出投影后的调用、Janitor 的设备清除），这些路径罕见或在后台，不在活跃推进的代价之内。
+// （如 Janitor 的设备清除），这些路径罕见或在后台，不在活跃推进的代价之内。
 func ScanLog(ctx context.Context, log eventlog.Log, sessionID string, fn func(*v2.Event) bool) error {
 	for after := uint64(0); ; {
 		page, err := log.Read(ctx, sessionID, after, historyPage)
@@ -312,22 +305,6 @@ func ScanLog(ctx context.Context, log eventlog.Log, sessionID string, fn func(*v
 			return nil
 		}
 	}
-}
-
-// HistoryCall 在投影或日志中查找指定 effect/call 的记录。
-func (s *Store) HistoryCall(ctx context.Context, st *State, effectID string, _ string) (CallHistory, error) {
-	var h CallHistory
-	if track, ok := st.EffectStates[effectID]; ok {
-		h.ApprovalRequested = track.Approval != nil || track.Decision != nil
-		return h, nil
-	}
-	err := ScanLog(ctx, s.Log, st.SessionID, func(e *v2.Event) bool {
-		if e.GetApprovalRequested().GetEffectId() == effectID {
-			h.ApprovalRequested = true
-		}
-		return e.GetSeq() < st.Seq
-	})
-	return h, err
 }
 
 // WorkClass 返回 Session 唤醒时对应的工作队列优先级（ADR-0029）。

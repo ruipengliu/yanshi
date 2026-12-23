@@ -17,7 +17,10 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
-type evidenceFaults struct{ stat, open, read error }
+type evidenceFaults struct {
+	ArtifactStore
+	stat, open, read error
+}
 
 func (f evidenceFaults) Stat(_ context.Context, sid, id string) (*artifact.Meta, error) {
 	return &artifact.Meta{SessionID: sid, ID: id}, f.stat

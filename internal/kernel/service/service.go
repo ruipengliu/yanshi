@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
@@ -101,12 +102,20 @@ type Service struct {
 	// Moderator 非空时，输入（新 Run 与插话）在写日志之前检查，违规的不写入（ADR-0021）。
 	Moderator moderation.Moderator
 	// Artifacts 非空时，输入中的 Media 须引用本 Session 的工件，其类型、大小与名称取自工件的元数据。
-	Artifacts ArtifactStat
+	Artifacts ArtifactStore
 }
 
 // ArtifactStat 查询工件元数据（artifact.Service）；带上所属 Session，分片后按 Session 选库（ADR-0051）。
 type ArtifactStat interface {
 	Stat(ctx context.Context, sessionID, id string) (*artifact.Meta, error)
+}
+
+// ArtifactStore 支持输入校验、效果证据读写与删除墓碑生效后的清理。
+type ArtifactStore interface {
+	ArtifactStat
+	Open(ctx context.Context, sessionID, id string) (*artifact.Meta, io.ReadCloser, error)
+	PutImmutable(ctx context.Context, sessionID, name, mimeType string, data []byte) (*artifact.Meta, error)
+	DeleteSession(ctx context.Context, sessionID string) error
 }
 
 // ErrConflict 表示请求与 Session 当前状态冲突（如审批已决定）。

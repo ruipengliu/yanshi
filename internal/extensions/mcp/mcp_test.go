@@ -123,7 +123,7 @@ func TestMCPDiscoveryAndInvocation(t *testing.T) {
 		}
 	}
 	write := byName[mcpcap.ToolName("crm", "write")]
-	if !write.Spec.Idempotent || write.Spec.ReadOnly || write.Spec.Risk != v2.Risk_RISK_LOW {
+	if !write.Spec.TaintGated || !write.Spec.Idempotent || write.Spec.ReadOnly || write.Spec.Risk != v2.Risk_RISK_LOW {
 		t.Fatalf("legacy write spec changed: %+v", write.Spec)
 	}
 	declared := write.Local.(remoteTool).EffectSpec

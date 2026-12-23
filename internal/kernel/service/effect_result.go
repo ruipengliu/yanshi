@@ -27,15 +27,6 @@ const (
 	MaxTotalInlineEffectResultBytes = 128 << 10
 )
 
-type artifactReader interface {
-	Open(ctx context.Context, sessionID, id string) (*artifact.Meta, io.ReadCloser, error)
-}
-
-type artifactWriter interface {
-	PutImmutable(ctx context.Context, sessionID, name, mimeType string, data []byte) (*artifact.Meta, error)
-	DeleteSession(ctx context.Context, sessionID string) error
-}
-
 // StoreEffectResultArtifact 将能力、端侧节点或子执行的完整结果体写入 Session 作用域的不可变工件，
 // 绝不将结果正文内联进不可变事件日志；写入前后复查删除墓碑。
 func (s *Service) StoreEffectResultArtifact(ctx context.Context, sid, effectID string, deliveryNo int64, body *v2.EffectResultBody) (ref, sha256Hex, mediaType string, err error) {
@@ -45,8 +36,7 @@ func (s *Service) StoreEffectResultArtifact(ctx context.Context, sid, effectID s
 	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
 		return "", "", "", err
 	}
-	writer, ok := s.Artifacts.(artifactWriter)
-	if !ok || body == nil {
+	if s.Artifacts == nil || body == nil {
 		return "", "", "", nil
 	}
 	raw, err := protojson.Marshal(body)
@@ -61,14 +51,14 @@ func (s *Service) StoreEffectResultArtifact(ctx context.Context, sid, effectID s
 	if err := json.Compact(&compact, raw); err != nil {
 		return "", "", "", err
 	}
-	meta, err := writer.PutImmutable(ctx, sid, fmt.Sprintf("effect-%s-%d.json", effectID, deliveryNo), EffectResultMediaType, compact.Bytes())
+	meta, err := s.Artifacts.PutImmutable(ctx, sid, fmt.Sprintf("effect-%s-%d.json", effectID, deliveryNo), EffectResultMediaType, compact.Bytes())
 	if err != nil {
 		return "", "", "", err
 	}
 	post := context.WithoutCancel(ctx)
 	if delErr := s.checkExecutionDeletion(post, sid); delErr != nil {
 		if errors.Is(delErr, session.ErrGone) {
-			_ = writer.DeleteSession(post, sid)
+			_ = s.Artifacts.DeleteSession(post, sid)
 		}
 		return "", "", "", delErr
 	}
@@ -100,8 +90,7 @@ func (s *Service) populateEffectResultViews(ctx context.Context, st *session.Sta
 		}
 		views = append(views, view)
 		id, ok := artifact.ParseURI(view.EvidenceRef)
-		reader, canRead := s.Artifacts.(artifactReader)
-		if !ok || !canRead {
+		if !ok || s.Artifacts == nil {
 			continue
 		}
 		if err := summary.CheckSources(ctx, s.RevocationChecker, bl, eu, []summary.SourceVersion{{Kind: "artifact", ID: id}}); err != nil {
@@ -122,7 +111,7 @@ func (s *Service) populateEffectResultViews(ctx context.Context, st *session.Sta
 			usedBytes+meta.Size > MaxTotalInlineEffectResultBytes {
 			continue
 		}
-		_, rc, err := reader.Open(ctx, st.SessionID, id)
+		_, rc, err := s.Artifacts.Open(ctx, st.SessionID, id)
 		if err != nil {
 			if errors.Is(err, artifact.ErrNotFound) {
 				continue

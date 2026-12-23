@@ -13,6 +13,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
@@ -30,7 +31,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
-	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -135,6 +135,7 @@ type Kernel struct {
 	Hub          *node.Hub
 	Grants       *grant.Authority
 	Catalog      *capability.Catalog
+	Authority    *authority.Resolver
 	Delegator    *delegation.Delegator
 	Dispatch     *delegation.Router
 	Service      *service.Service
@@ -285,9 +286,6 @@ func (k *Kernel) initService() {
 	if k.Service.RecoverCallTools == nil {
 		k.Service.RecoverCallTools = k.Service.DefaultRecoverCallTools
 	}
-	if opts.Targets != nil || opts.AdapterCatalog != nil {
-		k.Service.CapabilityScope = k.capabilityScope
-	}
 }
 
 func (k *Kernel) initDisclosure() {
@@ -385,23 +383,6 @@ func (s kernelConsents) GetAuthoritative(ctx context.Context, bl, eu string, kin
 	return consent.GetAuthoritative(ctx, s.Store, bl, eu, kind)
 }
 
-func (k *Kernel) initEffects() {
-	stores, opts := &k.Stores, &k.opts
-	if len(opts.ApprovalFields) > 0 {
-		k.Service.ApprovalFields = maps.Clone(opts.ApprovalFields)
-	}
-	k.initAdapterFactories()
-	k.configureEffectPolicyResolver()
-	if stores.Effects == nil {
-		return
-	}
-	if stores.Budgets != nil {
-		stores.Effects = budgetReconcileEffects{Effects: stores.Effects, holdUnknown: k.Service.HoldUnknownEffectBudget}
-	}
-	stores.Effects = disclosureEffects{Effects: stores.Effects, checkRetry: k.Service.AuthorizeEffectRetry}
-	k.Service.Effects = stores.Effects
-}
-
 func (k *Kernel) registerEndUserData() {
 	if k.Service.Tiers != nil {
 		k.EndUserData = append(k.EndUserData, lifecycle.EndUserHolder{Name: "tiers", Delete: func(ctx context.Context, bl, eu string) error {
@@ -495,36 +476,6 @@ func (k *Kernel) connectCapabilities() {
 	k.Hub.Results = k.Service
 	k.Hub.LateResults = k.Service
 	k.Hub.Queue = stores.Queue
-}
-
-// WorkerConfig 返回纯 L0 v2 Execution Worker 配置。
-func (k *Kernel) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.IdleGate) runtime.Config {
-	cfg := runtime.Config{
-		ID: id, Store: k.Store, Queue: k.Stores.Queue, Targets: k.opts.Targets,
-		ModelGateway: k.ModelGateway, ExecutionLoops: k.targets, AcceptRelay: k.opts.Security.AcceptRelay,
-		ExecutionService: kernelExecutionAdapter{kernel: k},
-		RecoverCallTools: func(ctx context.Context, st *session.State) (bool, error) {
-			if !st.HasCallToolRequests() {
-				return false, nil
-			}
-			if k.Service.RecoverCallTools == nil {
-				return false, service.ErrExecutionConfiguration
-			}
-			return k.Service.RecoverCallTools(ctx, st, "")
-		},
-		Policy: k.Service.Policy, CurrentCapabilityScope: k.Service.CurrentCapabilityScope,
-		Catalog: k.Catalog, Delegation: k.Delegator,
-		Live: k.opts.Observability.Live, LiveEndpoint: k.opts.Observability.LiveEndpoint,
-		Logger: k.opts.Observability.Logger, Tracer: k.opts.Observability.Tracer,
-		LeaseTTL: k.opts.Limits.LeaseTTL, Heartbeat: k.opts.Limits.LeaseTTL / 3, Idle: idle, Pool: pool,
-		Meter: k.opts.Limits.Meter, Quotas: k.opts.Limits.Quotas,
-		DrainTimeout: k.opts.Limits.DrainTimeout, Faults: k.opts.Observability.Injector,
-		Schedules: k.Service,
-	}
-	if k.Notifier != nil {
-		cfg.Notify = k.Notifier
-	}
-	return cfg
 }
 
 // ControllerConfig 返回沙箱控制器配置。

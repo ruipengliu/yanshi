@@ -107,6 +107,13 @@ func bindAdapter(addr, token string) (net.Listener, error) {
 }
 
 func (cfg *serveConfig) validateMCPControlled(conn *mcpcap.Connector) error {
+	if cfg.adapterJWKSURL != "" {
+		u, err := url.Parse(cfg.adapterJWKSURL)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" ||
+			strings.ContainsAny(cfg.adapterJWKSURL, "#\\") {
+			return errors.New("-adapter-jwks-url requires an HTTPS URL without credentials, fragments or backslashes")
+		}
+	}
 	if !cfg.production || conn == nil || len(conn.Servers) == 0 {
 		return nil
 	}
@@ -156,11 +163,6 @@ func (cfg *serveConfig) configureMCPControlled(ctx context.Context, conn *mcpcap
 		}
 		controlled.Verifier, controlled.ExecutionVerifier = v, v
 	} else {
-		u, err := url.Parse(cfg.adapterJWKSURL)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" ||
-			strings.ContainsAny(cfg.adapterJWKSURL, "#\\") {
-			return errors.New("-adapter-jwks-url requires an HTTPS URL without credentials, fragments or backslashes")
-		}
 		client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		v := adapter.NewJWKSVerifier(cfg.adapterJWKSURL, client, now, 0)
 		if err := v.Refresh(ctx); err != nil {
