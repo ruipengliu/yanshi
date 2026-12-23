@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -259,10 +260,15 @@ func (cfg *serveConfig) validateProduction() error {
 		return errors.New("-production requires -migrate=false and a separate migrate job")
 	case cfg.blobKind != "s3":
 		return errors.New("-production requires -blob=s3")
+	case !cfg.s3SSL:
+		return errors.New("-production requires -s3-ssl=true")
 	case cfg.moderationKind != "http":
 		return errors.New("-production requires -moderation=http without mock or disabled fallback")
 	case strings.TrimSpace(cfg.moderationURL) == "":
 		return errors.New("-production requires -moderation-url or YANSHI_MODERATION_URL")
+	}
+	if u, err := url.Parse(cfg.moderationURL); err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return errors.New("-production requires an HTTPS URL for -moderation-url or YANSHI_MODERATION_URL")
 	}
 	required := []string{"YANSHI_S3_ACCESS_KEY", "YANSHI_S3_SECRET_KEY"}
 	if cfg.peerAddr != "" && cfg.peerAddr != "off" && !loopback(cfg.peerAddr) {

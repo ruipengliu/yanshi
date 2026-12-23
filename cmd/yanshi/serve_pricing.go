@@ -16,7 +16,7 @@ import (
 )
 
 // loadPricing 加载价格表并汇总各业务线配额（ADR-0019）。
-// 任一业务线配置了配额时，所有已登记 Target 引用的模型与实时模型都必须定价；
+// 任一业务线配置了配额时，所有已登记 Target（含退役在途版本）引用的模型与实时模型都必须定价；
 // 自定义提供商的模型即使没有业务线配额也须定价。
 func loadPricing(path string, lines []auth.BusinessLine, targets *target.MemRegistry, logger *slog.Logger, providers cli.Providers) (*usage.PriceList, map[string]usage.Limits, error) {
 	prices, err := usage.LoadPriceList(path)
@@ -41,7 +41,7 @@ func loadPricing(path string, lines []auth.BusinessLine, targets *target.MemRegi
 			missing = append(missing, ref)
 		}
 	}
-	for _, t := range targets.List("") {
+	for _, t := range targets.ListAll("") {
 		for _, m := range t.AllowedModels {
 			checkPrice(m)
 		}

@@ -94,7 +94,14 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	if err != nil {
 		return nil, err
 	}
-	if s.KernelKeys.HasStepKeys() {
+	businessLine := st.Created.GetBusinessLine()
+	domain := opts.TokenDomain
+	if domain == "" {
+		domain = businessLine
+	}
+	// 启用步令牌后，允许模型调用的请求缺少本域密钥须签发失败。其余请求仅在本域能签发时附带令牌。
+	if s.KernelKeys != nil && ((len(opts.AllowedModels) > 0 && s.KernelKeys.HasStepKeys()) ||
+		(len(opts.AllowedModels) == 0 && s.KernelKeys.CanSignStepToken(domain))) {
 		if s.Store.Clock == nil || s.Store.IDs == nil {
 			return nil, ErrExecutionConfiguration
 		}
@@ -102,11 +109,7 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 		if err != nil {
 			return nil, err
 		}
-		businessLine := st.Created.GetBusinessLine()
-		domain, audience := opts.TokenDomain, opts.TokenAudience
-		if domain == "" {
-			domain = businessLine
-		}
+		audience := opts.TokenAudience
 		if audience == "" {
 			audience = ExecutionModelAudience
 		}

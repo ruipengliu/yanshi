@@ -158,6 +158,30 @@ func TestExecutionProposalReplayAndDecide(t *testing.T) {
 	}
 }
 
+func TestBuildDecideRequestOtherBusinessLineStepKey(t *testing.T) {
+	ctx := t.Context()
+	s, sid, _ := executionService(t)
+	st, err := s.Store.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.KernelKeys, err = auth.NewKernelKeyring(s.Store.Clock, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.KernelKeys.GenerateKey(auth.PurposeStepToken, "other", "other-step"); err != nil {
+		t.Fatal(err)
+	}
+	req, err := s.BuildDecideRequest(ctx, st, "exec")
+	if err != nil || req == nil || req.GetStepToken() != "" {
+		t.Errorf("无允许模型时应成功构建请求且不签发其他业务线的令牌: %v", err)
+	}
+	opts := service.DecideOptions{AllowedModels: []string{"openai/chat"}}
+	if req, err := s.BuildDecideRequest(ctx, st, "exec", opts); req != nil || err == nil || !strings.Contains(err.Error(), "signing key") {
+		t.Fatalf("允许调用模型但本业务线无签名密钥时应拒绝构建请求: %v", err)
+	}
+}
+
 func TestExecutionProposalUpgradesBarriers(t *testing.T) {
 	ctx := context.Background()
 	s, sid, _ := executionService(t)

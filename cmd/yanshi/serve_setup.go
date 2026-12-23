@@ -106,7 +106,7 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		if err != nil {
 			return nil, err
 		}
-		if err := checkTargetStepKeys(targets, kernelKeys, roles, logger); err != nil {
+		if err := checkTargetStepKeys(targets, kernelKeys, roles, cfg.production, logger); err != nil {
 			return nil, err
 		}
 	}
@@ -191,15 +191,18 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 	}, nil
 }
 
-func checkTargetStepKeys(targets *target.MemRegistry, keys *auth.KernelKeyring, roles map[string]bool, logger *slog.Logger) error {
+func checkTargetStepKeys(targets *target.MemRegistry, keys *auth.KernelKeyring, roles map[string]bool, production bool, logger *slog.Logger) error {
 	if !roles["gateway"] && !roles["worker"] {
 		return nil
 	}
-	for _, t := range targets.List("") {
+	for _, t := range targets.ListAll("") {
 		if len(t.AllowedModels) == 0 {
 			continue
 		}
 		if keys == nil || !keys.CanSignStepToken(t.BusinessLine) {
+			if production {
+				return fmt.Errorf("-production requires a step-token signing key in -kernel-step-keys for business line %q (target %q version %q)", t.BusinessLine, t.ID, t.Version)
+			}
 			logger.Warn("target allows kernel model calls but no step-token signing key is loaded for its business line",
 				"business_line", t.BusinessLine, "target", t.ID, "version", t.Version)
 		}
