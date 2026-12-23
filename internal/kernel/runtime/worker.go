@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/faults"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -56,7 +55,7 @@ type Config struct {
 	ExecutionBackoff       time.Duration
 	Policy                 *policy.Evaluator
 	AcceptRelay            func(string, string) bool
-	CurrentCapabilityScope func(context.Context, *session.State) ([]*v2.CapabilityVersion, error)
+	CurrentCapabilityScope func(context.Context, *session.State) (policy.CapabilityScope, error)
 	RecoverCallTools       func(context.Context, *session.State) (bool, error)
 	Catalog                *capability.Catalog
 	Delegation             Reporter

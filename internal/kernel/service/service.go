@@ -154,26 +154,27 @@ func gone(sessionID string, err error) error {
 }
 
 // CurrentCapabilityScope 逐层复查当前授权。祖先的历史版本仍由目录的普通交集约束。
-func (s *Service) CurrentCapabilityScope(ctx context.Context, st *session.State) ([]*v2.CapabilityVersion, error) {
+func (s *Service) CurrentCapabilityScope(ctx context.Context, st *session.State) (policy.CapabilityScope, error) {
 	if s.CapabilityScope == nil {
-		return nil, nil
+		return policy.CapabilityScope{Restricted: false}, nil
 	}
+	denied := policy.CapabilityScope{Restricted: true}
 	var effective []*v2.CapabilityVersion
 	seen := map[string]bool{}
 	for current := st; ; {
 		if current.Created == nil || current.Closed != nil {
-			return nil, nil
+			return denied, nil
 		}
 		if seen[current.SessionID] || current.Created.GetBusinessLine() != st.Created.GetBusinessLine() ||
 			current.Created.GetEndUser() != st.Created.GetEndUser() {
-			return nil, policy.ErrDenied
+			return denied, policy.ErrDenied
 		}
 		if s.Targets != nil && !s.Targets.AllowsTarget(current.Created.GetBusinessLine(), current.Target.GetTargetId()) {
-			return nil, nil
+			return denied, nil
 		}
 		scope, err := s.CapabilityScope(ctx, current)
 		if err != nil {
-			return nil, err
+			return denied, err
 		}
 		ceiling := current.SessionTaintContext()
 		if ceiling.RestrictCapabilities {
@@ -187,14 +188,17 @@ func (s *Service) CurrentCapabilityScope(ctx context.Context, st *session.State)
 		seen[current.SessionID] = true
 		p := current.Created.GetParent()
 		if p == nil {
-			return effective, nil
+			if len(effective) == 0 {
+				return denied, nil
+			}
+			return policy.CapabilityScope{Restricted: true, Allowed: effective}, nil
 		}
 		current, err = s.Load(ctx, p.GetSessionId())
 		if errors.Is(err, ErrNotFound) || errors.Is(err, session.ErrGone) {
-			return nil, nil
+			return denied, nil
 		}
 		if err != nil {
-			return nil, err
+			return denied, err
 		}
 	}
 }

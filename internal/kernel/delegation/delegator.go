@@ -156,7 +156,7 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 		if err != nil {
 			return err
 		}
-		taint = policy.Merge(taint, policy.TaintContext{CapabilityScope: policy.IntersectCapabilityScope(current, childScope), RestrictCapabilities: true})
+		taint = policy.Merge(taint, policy.TaintContext{CapabilityScope: policy.IntersectCapabilityScope(current.Allowed, childScope), RestrictCapabilities: true})
 	}
 	envelope := session.TaintEnvelope(parent, taint)
 	envelope.BizVersion = parent.CreatedEnvelope.GetBizVersion()

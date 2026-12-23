@@ -298,7 +298,7 @@ func (k *Kernel) findCatalogTool(ctx context.Context, st *session.State, capID, 
 	if err != nil {
 		return capability.Tool{}, false, nil
 	}
-	var currentScope func(context.Context, *session.State) ([]*v2.CapabilityVersion, error)
+	var currentScope func(context.Context, *session.State) (policy.CapabilityScope, error)
 	if k.Service != nil {
 		currentScope = k.Service.CurrentCapabilityScope
 	}

@@ -269,7 +269,7 @@ func (s *Service) scheduleDisclosure(ctx context.Context, st *session.State, ite
 		if err != nil {
 			return nil, err
 		}
-		req.TaintContext = policy.Merge(req.TaintContext, policy.TaintContext{CapabilityScope: current, RestrictCapabilities: true})
+		req.TaintContext = policy.Merge(req.TaintContext, policy.TaintContext{CapabilityScope: current.Allowed, RestrictCapabilities: true})
 	}
 	if item == nil {
 		write := policy.WriteContext(ctx, st.SessionID, "")

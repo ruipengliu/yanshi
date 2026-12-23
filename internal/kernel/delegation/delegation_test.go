@@ -15,11 +15,13 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/delegation"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
+	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -30,13 +32,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
-func pairTargets(t *testing.T) target.Registry {
+func pairTargets(t *testing.T, childCapabilities ...string) target.Registry {
 	t.Helper()
 	reg, err := target.NewRegistry(
 		&target.Target{BusinessLine: "bl", ID: "parent", Version: "1", Default: true,
 			Decider: target.DeciderEndpoint{URL: "http://127.0.0.1:1"}, AllowedModels: []string{"test/any"}, Capabilities: []string{"agent:child"}},
 		&target.Target{BusinessLine: "bl", ID: "child", Version: "1", Default: true,
-			Decider: target.DeciderEndpoint{URL: "http://127.0.0.1:1"}, AllowedModels: []string{"test/any"}},
+			Capabilities: childCapabilities,
+			Decider:      target.DeciderEndpoint{URL: "http://127.0.0.1:1"}, AllowedModels: []string{"test/any"}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -132,9 +135,13 @@ func TestCopyID(t *testing.T) {
 func TestDelegationDisclosureCeilingCannotExpand(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Unix(100, 0))
-	core := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk, Targets: pairTargets(t)})
+	targets := pairTargets(t, "read")
+	// 用目录指纹表示 read@1 和 read@2，子目标始终保留旧版工具。
+	readV1 := capability.Func{S: capability.Spec{Name: "read", Description: "v1"}}
+	read := runtime.ToolVersion(capability.Tool{Spec: readV1.Spec()})
+	readV2 := runtime.ToolVersion(capability.Tool{Spec: capability.Spec{Name: "read", Description: "v2"}})
+	core := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk, Targets: targets, Local: []capability.Capability{readV1}})
 	svc := core.Service
-	read := &v2.CapabilityVersion{CapabilityId: "read", CapabilityVersion: "1"}
 	late := &v2.CapabilityVersion{CapabilityId: "late", CapabilityVersion: "1"}
 	parentScope, childScope := []*v2.CapabilityVersion{read, late}, []*v2.CapabilityVersion{read}
 	svc.CapabilityScope = func(_ context.Context, st *session.State) ([]*v2.CapabilityVersion, error) {
@@ -174,13 +181,37 @@ func TestDelegationDisclosureCeilingCannotExpand(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope, err := svc.CurrentCapabilityScope(ctx, child)
-	if err != nil || len(scope) != 1 || scope[0].GetCapabilityId() != "read" {
+	if err != nil || !scope.Restricted || len(scope.Allowed) != 1 || scope.Allowed[0].GetCapabilityId() != "read" {
 		t.Fatalf("retry expanded created ceiling: %v, %v", scope, err)
 	}
-	parentScope = []*v2.CapabilityVersion{{CapabilityId: "read", CapabilityVersion: "2"}, late}
+	tgt, err := targets.Resolve("bl", child.Target.GetTargetId(), child.Target.GetVersion())
+	if err != nil {
+		t.Fatal(err)
+	}
+	intent := &v2.EffectIntent{
+		Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "read", CapabilityVersion: read.GetCapabilityVersion(),
+		Recipient: "local", Resource: "read",
+	}
+	if _, err := core.ResolveEffect(ctx, child, intent); err != nil {
+		t.Fatalf("read@1 unavailable before rotation: %v", err)
+	}
+	parentScope = []*v2.CapabilityVersion{readV2, late}
 	scope, err = svc.CurrentCapabilityScope(ctx, child)
-	if err != nil || len(scope) != 0 {
+	if err != nil || !scope.Restricted || scope.Allowed != nil {
 		t.Fatalf("revoked ancestor version survived: %v, %v", scope, err)
+	}
+	ceiling := child.SessionTaintContext()
+	if !ceiling.RestrictCapabilities || len(policy.IntersectCapabilityScope(ceiling.CapabilityScope, []*v2.CapabilityVersion{read})) != 1 {
+		t.Fatalf("child lost read@1 from its creation ceiling: %+v", ceiling)
+	}
+	if caps, err := runtime.ExecutionCapabilities(ctx, core.Catalog, child, tgt, svc.CurrentCapabilityScope); err != nil || len(caps) != 0 {
+		t.Errorf("capabilities after rotation = %v, %v", caps, err)
+	}
+	if tools, err := runtime.DispatchableExecutionTools(ctx, core.Catalog, child, tgt, svc.CurrentCapabilityScope); err != nil || len(tools) != 0 {
+		t.Errorf("dispatchable tools after rotation = %v, %v", tools, err)
+	}
+	if _, err := core.ResolveEffect(ctx, child, intent); !errors.Is(err, service.ErrInvalid) || !strings.Contains(err.Error(), "capability_unavailable") {
+		t.Errorf("expected read@1 to be unavailable after rotation, got %v", err)
 	}
 }
 

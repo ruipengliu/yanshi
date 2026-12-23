@@ -60,6 +60,25 @@ func TestExecutionCapabilityScopeNarrowing(t *testing.T) {
 	}
 }
 
+func TestDispatchableExecutionToolsEmptyScope(t *testing.T) {
+	ctx := t.Context()
+	catalog := &capability.Catalog{Local: capability.NewRegistry(namedCap("read"))}
+	tgt := &target.Target{Capabilities: []string{"read"}}
+	st := &session.State{Created: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
+	svc := &service.Service{}
+	tools, err := runtime.DispatchableExecutionTools(ctx, catalog, st, tgt, svc.CurrentCapabilityScope)
+	if err != nil || len(tools) != 1 || tools[0].Spec.Name != "read" {
+		t.Fatalf("unrestricted tools = %v, %v", tools, err)
+	}
+	svc.CapabilityScope = func(context.Context, *session.State) ([]*v2.CapabilityVersion, error) {
+		return nil, nil
+	}
+	tools, err = runtime.DispatchableExecutionTools(ctx, catalog, st, tgt, svc.CurrentCapabilityScope)
+	if err != nil || len(tools) != 0 {
+		t.Fatalf("tools with empty authorization = %v, %v", tools, err)
+	}
+}
+
 func TestDelegationLimitsDepthAndFanout(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Unix(100, 0))

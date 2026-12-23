@@ -178,6 +178,12 @@ func intersect(a []string, ar bool, b []string, br bool) ([]string, bool) {
 	return slices.Compact(out), ar
 }
 
+// CapabilityScope 表示权威能力范围解析结果；Restricted 为 true 且 Allowed 为空时表示禁止全部能力。
+type CapabilityScope struct {
+	Restricted bool
+	Allowed    []*v2.CapabilityVersion
+}
+
 func IntersectCapabilityScope(ceiling, current []*v2.CapabilityVersion) []*v2.CapabilityVersion {
 	type pair struct{ id, version string }
 	active := make(map[pair]bool, len(current))

@@ -62,7 +62,7 @@ func AvailableCapabilityScope(ctx context.Context, catalog *capability.Catalog, 
 
 // DispatchableExecutionTools 返回执行目标在实时权限收窄后可公开、可派发的能力清单。
 func DispatchableExecutionTools(ctx context.Context, catalog *capability.Catalog, st *session.State, tgt *target.Target,
-	current func(context.Context, *session.State) ([]*v2.CapabilityVersion, error)) ([]capability.Tool, error) {
+	current func(context.Context, *session.State) (policy.CapabilityScope, error)) ([]capability.Tool, error) {
 	if catalog == nil || st == nil || tgt == nil {
 		return nil, nil
 	}
@@ -78,8 +78,8 @@ func DispatchableExecutionTools(ctx context.Context, catalog *capability.Catalog
 		if err != nil {
 			return nil, err
 		}
-		if len(scope) > 0 {
-			tools = filterToolsByScope(tools, scope)
+		if scope.Restricted {
+			tools = filterToolsByScope(tools, scope.Allowed)
 		}
 	}
 	ceiling := st.SessionTaintContext()
@@ -91,7 +91,7 @@ func DispatchableExecutionTools(ctx context.Context, catalog *capability.Catalog
 
 // ExecutionCapabilities 返回经实时范围与污点收窄后的能力摘要。
 func ExecutionCapabilities(ctx context.Context, catalog *capability.Catalog, st *session.State, tgt *target.Target,
-	current func(context.Context, *session.State) ([]*v2.CapabilityVersion, error)) ([]*v2.CapabilitySummary, error) {
+	current func(context.Context, *session.State) (policy.CapabilityScope, error)) ([]*v2.CapabilitySummary, error) {
 	tools, err := DispatchableExecutionTools(ctx, catalog, st, tgt, current)
 	if err != nil {
 		return nil, err
