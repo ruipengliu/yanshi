@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -23,6 +24,8 @@ const Version = "0.1.0"
 const writeTimeout = 15 * time.Second
 
 type Config struct {
+	// Controlled enables verified dispatch and blocks legacy calls by default.
+	Controlled *ControlledConfig
 	// URL 是网关地址，如 ws://127.0.0.1:8080/v2/connect。
 	URL string
 	// NodeID 必须在设备上持久保存，跨重启不变。
@@ -159,6 +162,9 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		hello.ClientOnly = true
 	} else {
 		hello.Capabilities = c.cfg.Executor.Specs()
+		if cfg := c.cfg.Controlled; cfg != nil && (cfg.Verifier != nil || cfg.JWKS != nil) {
+			hello.DispatchFeatures = &v2.DispatchFeatures{SupportedVersions: []uint32{1}, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
+		}
 	}
 	err = send(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: hello}})
 	if err != nil {
@@ -172,6 +178,25 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 	if w == nil {
 		return false, fmt.Errorf("expected welcome, got %T", first.GetMsg())
 	}
+	checks := &wsChecker{send: send, waiters: make(map[string]chan *v2.ExecutionCheckResponse)}
+	var controlled *ControlledConfig
+	if sel := w.GetDispatchSelection(); hello.DispatchFeatures != nil && sel.GetVersion() == 1 && sel.ApprovalProof && sel.ExecutionProof && sel.OnlineExecutionCheck {
+		cfg := *c.cfg.Controlled
+		if cfg.Domain == "" {
+			cfg.Domain = c.cfg.BusinessLine
+		}
+		if cfg.NodeID == "" {
+			cfg.NodeID = c.cfg.NodeID
+		}
+		if cfg.NodeID != c.cfg.NodeID {
+			return false, ErrControlledRejected
+		}
+		if err := cfg.checkKeyset(ctx, sel.KeysetSha256); err != nil {
+			return false, err
+		}
+		cfg.Checker = checks
+		controlled = &cfg
+	}
 	c.cfg.Logger.Info("node connected", "label", w.GetLabel())
 	if c.cfg.OnConnected != nil {
 		c.cfg.OnConnected(w.GetLabel())
@@ -181,6 +206,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		return true, err
 	}
 	defer c.sessions.detach()
+	defer cancel() // 先终止本连接的复核等待，再清理订阅。
 
 	for {
 		m, err := c.read(ctx, conn)
@@ -191,8 +217,20 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 			continue
 		}
 		switch m := m.GetMsg().(type) {
+		case *v2.GatewayMessage_ExecutionChecked:
+			checks.resolve(m.ExecutionChecked)
+		case *v2.GatewayMessage_ControlledInvoke:
+			if controlled == nil {
+				continue
+			}
+			go func(call *v2.ControlledInvoke) {
+				res, err := c.cfg.Executor.executeControlled(ctx, call, *controlled)
+				if err == nil && res != nil {
+					_ = send(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_Result{Result: res}})
+				}
+			}(m.ControlledInvoke)
 		case *v2.GatewayMessage_Invoke:
-			if c.cfg.Executor == nil {
+			if c.cfg.Executor == nil || !c.allowLegacy(m.Invoke) {
 				continue
 			}
 			go func(inv *v2.Invoke) {
@@ -221,7 +259,36 @@ func (c *Client) read(ctx context.Context, conn *websocket.Conn) (*v2.GatewayMes
 		return nil, err
 	}
 	m := &v2.GatewayMessage{}
-	return m, proto.Unmarshal(b, m)
+	if err := proto.Unmarshal(b, m); err != nil {
+		return nil, err
+	}
+	if m.GetInvoke() != nil && c.cfg.Controlled != nil {
+		// 禁止用追加裸调用覆盖同帧的受控分支。
+		if _, _, n := protowire.ConsumeField(b); n != len(b) {
+			return nil, ErrControlledRejected
+		}
+	}
+	if m.GetControlledInvoke() != nil || m.GetExecutionChecked() != nil {
+		// 原始帧只允许一个分支，避免宽松解码覆盖单值字段或合并 oneof。
+		_, typ, n := protowire.ConsumeTag(b)
+		if n < 0 || typ != protowire.BytesType {
+			return nil, ErrControlledRejected
+		}
+		raw, size := protowire.ConsumeBytes(b[n:])
+		if size < 0 || n+size != len(b) {
+			return nil, ErrControlledRejected
+		}
+		if m.GetControlledInvoke() != nil {
+			// 将原始 ControlledInvoke 放入 InboxItem 的第 2 个字段，复用严格解码器。
+			frame := protowire.AppendBytes(protowire.AppendTag(nil, 2, protowire.BytesType), raw)
+			if _, err := v2.DecodeInboxItemProto(frame); err != nil {
+				return nil, ErrControlledRejected
+			}
+		} else if _, err := v2.DecodeExecutionCheckResponseProto(raw); err != nil {
+			return nil, ErrControlledRejected
+		}
+	}
+	return m, nil
 }
 
 // pruneLoop 每小时清理一次超过保留期的账本记录：调用结果可能含有个人数据，不应在设备上长期留存。
@@ -242,4 +309,69 @@ func (c *Client) pruneLoop(ctx context.Context) {
 		case <-t.C:
 		}
 	}
+}
+
+func (c *Client) allowLegacy(inv *v2.Invoke) bool {
+	cfg := c.cfg.Controlled
+	if cfg == nil || inv.GetCapability() == ForgetCapability {
+		return true
+	}
+	spec := c.cfg.Executor.caps[inv.GetCapability()].Spec
+	return cfg.AllowLegacyReadOnly && spec.GetRisk() == v2.Risk_RISK_LOW && spec.GetReadOnly()
+}
+
+// 每条连接独享等待表。传入的调用上下文派生自该连接，断线立即取消。
+type wsChecker struct {
+	send    func(context.Context, *v2.NodeMessage) error
+	mu      sync.Mutex
+	waiters map[string]chan *v2.ExecutionCheckResponse
+}
+
+func (w *wsChecker) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	ch := make(chan *v2.ExecutionCheckResponse, 1)
+	w.mu.Lock()
+	if w.waiters[req.RequestId] != nil {
+		w.mu.Unlock()
+		return nil, ErrControlledRejected
+	}
+	w.waiters[req.RequestId] = ch
+	w.mu.Unlock()
+	defer func() { w.mu.Lock(); delete(w.waiters, req.RequestId); w.mu.Unlock() }()
+	if err := w.send(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_ExecutionCheck{ExecutionCheck: req}}); err != nil {
+		return nil, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case resp := <-ch:
+		return resp, nil
+	}
+}
+
+func (w *wsChecker) resolve(resp *v2.ExecutionCheckResponse) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	select {
+	case w.waiters[resp.GetRequestId()] <- resp:
+	default:
+	}
+}
+
+// Welcome 只能触发预配来源刷新，不能改变信任根。
+func (cfg ControlledConfig) checkKeyset(ctx context.Context, fp string) error {
+	if fp == "" {
+		return nil
+	}
+	if cfg.JWKS != nil {
+		if cfg.JWKS.KeysetSHA256() != fp {
+			if err := cfg.JWKS.Refresh(ctx); err != nil || cfg.JWKS.KeysetSHA256() != fp {
+				return ErrControlledRejected
+			}
+		}
+	} else if snapshot, ok := cfg.Verifier.(interface{ KeysetSHA256() string }); ok && snapshot.KeysetSHA256() != fp {
+		return ErrControlledRejected
+	}
+	return nil
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
@@ -23,14 +25,15 @@ type Scope struct {
 }
 
 type Info struct {
-	NodeID       string
-	Scope        Scope
-	Label        string
-	Kind         string
-	HostApp      string
-	Capabilities []*v2.CapabilitySpec
-	Online       bool
-	LastSeen     time.Time
+	DispatchSelection *v2.DispatchSelection
+	NodeID            string
+	Scope             Scope
+	Label             string
+	Kind              string
+	HostApp           string
+	Capabilities      []*v2.CapabilitySpec
+	Online            bool
+	LastSeen          time.Time
 }
 
 func (i *Info) Capability(name string) *v2.CapabilitySpec {
@@ -57,6 +60,9 @@ type Directory interface {
 
 // Inbox 按 (EndUser, Node ID) 保存待投递的 Invocation 与版本；EndUser 来自认证连接或 Session 投影。
 type Inbox interface {
+	// 同一 call_id 禁止切换协议。PendingItems 按加入顺序返回完整快照与版本号。
+	PutItem(ctx context.Context, endUser, nodeID string, item *v2.InboxItem) error
+	PendingItems(ctx context.Context, endUser, nodeID string) ([]*v2.InboxItem, uint64, error)
 	// Put 按 call_id 幂等地加入。已有同一调用时保留原位，只在新的截止时间更晚时换成新的（Extends）：调用转入后台时
 	// 以延长的截止时间重新派发（ADR-0035），过时的派发不会把截止时间改回去。
 	Put(ctx context.Context, endUser, nodeID string, inv *v2.Invoke) error
@@ -66,7 +72,7 @@ type Inbox interface {
 	// RemoveSession 撤回该 EndUser 下属于 Session 的调用；endUser 为空仅用于 Janitor 的离线恢复：
 	// 扫描恢复 EndUser 后逐键删除，不能把跨用户删除放进同一事务（ADR-0051）。
 	RemoveSession(ctx context.Context, endUser, sessionID string) error
-	// Pending 返回当前全部待投递项（按加入顺序）与版本号。
+	// Pending 只支持全裸调用快照，包含受控项时返回 ErrUnsupportedPayload。
 	Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error)
 	// Wait 阻塞直到收到变化通知、发现版本号已变化或 ctx 结束。
 	Wait(ctx context.Context, endUser, nodeID string, version uint64) error
@@ -140,4 +146,115 @@ func SanitizeLabel(s string) string {
 		s += "-device"
 	}
 	return s
+}
+
+var (
+	ErrConflict           = errors.New("node: conflicting inbox item")
+	ErrUnsupportedPayload = errors.New("node: unsupported inbox payload version")
+)
+
+// InboxItemMeta 提取两类调用的存储键。
+func InboxItemMeta(item *v2.InboxItem) (callID, sessionID string, ok bool) {
+	if inv := item.GetLegacyInvoke(); inv != nil {
+		return inv.CallId, inv.SessionId, inv.CallId != ""
+	}
+	ci := item.GetControlledInvoke()
+	return ci.GetCallId(), ci.GetDispatch().GetCommand().GetSessionId(), ci.GetCallId() != "" && ci.GetDispatch().GetCommand() != nil
+}
+
+// CompareControlledUpdate 按派发代次、投递序号比较已校验的调用。
+func CompareControlledUpdate(cur, next *v2.ControlledInvoke) (bool, error) {
+	a, b := cur.GetDispatch().GetRequest(), next.GetDispatch().GetRequest()
+	ca, cb := cur.GetDispatch().GetCommand(), next.GetDispatch().GetCommand()
+	if a == nil || b == nil || ca == nil || cb == nil || a.EffectId != b.EffectId ||
+		ca.SessionId != cb.SessionId || a.ParamsSha256 != b.ParamsSha256 || ca.ProjectionSha256 != cb.ProjectionSha256 {
+		return false, ErrConflict
+	}
+	if a.DispatchEpoch != b.DispatchEpoch {
+		return b.DispatchEpoch > a.DispatchEpoch, nil
+	}
+	if a.DeliveryNo != b.DeliveryNo {
+		return b.DeliveryNo > a.DeliveryNo, nil
+	}
+	return false, nil
+}
+
+// InboxPayload 在内存和 PG 共享相同的版本边界。版本 0 只保存裸 Invoke。
+type InboxPayload struct {
+	Version int16
+	Data    []byte
+}
+
+func EncodeInboxItem(item *v2.InboxItem) (InboxPayload, error) {
+	if _, _, ok := InboxItemMeta(item); !ok {
+		return InboxPayload{}, errors.New("node: invalid inbox item")
+	}
+	if inv := item.GetLegacyInvoke(); inv != nil {
+		b, err := proto.Marshal(inv)
+		return InboxPayload{Data: b}, err
+	}
+	if err := v2.ValidateControlledDispatch(item.GetControlledInvoke().Dispatch); err != nil {
+		return InboxPayload{}, err
+	}
+	b, err := proto.Marshal(item)
+	if err != nil {
+		return InboxPayload{}, err
+	}
+	payload := InboxPayload{Version: 1, Data: b}
+	_, err = payload.Decode()
+	return payload, err
+}
+
+func (p InboxPayload) Decode() (*v2.InboxItem, error) {
+	switch p.Version {
+	case 0:
+		inv := &v2.Invoke{}
+		if err := proto.Unmarshal(p.Data, inv); err != nil {
+			return nil, err
+		}
+		if inv.CallId == "" {
+			return nil, ErrConflict
+		}
+		return &v2.InboxItem{Item: &v2.InboxItem_LegacyInvoke{LegacyInvoke: inv}}, nil
+	case 1:
+		it, err := v2.DecodeInboxItemProto(p.Data)
+		if err != nil {
+			return nil, err
+		}
+		if it.GetControlledInvoke() == nil {
+			return nil, ErrConflict
+		}
+		return it, nil
+	default:
+		return nil, ErrUnsupportedPayload
+	}
+}
+
+func (p InboxPayload) ShouldReplace(next *v2.InboxItem) (bool, error) {
+	if (p.Version == 0) != (next.GetLegacyInvoke() != nil) {
+		return false, ErrConflict
+	}
+	cur, err := p.Decode()
+	if err != nil {
+		return false, err
+	}
+	if inv := cur.GetLegacyInvoke(); inv != nil {
+		return Extends(inv, next.GetLegacyInvoke()), nil
+	}
+	return CompareControlledUpdate(cur.GetControlledInvoke(), next.GetControlledInvoke())
+}
+
+// LegacyPending 保留旧读取接口，禁止返回不完整的快照。
+func LegacyPending(items []*v2.InboxItem, version uint64, err error) ([]*v2.Invoke, uint64, error) {
+	if err != nil {
+		return nil, 0, err
+	}
+	var out []*v2.Invoke
+	for _, it := range items {
+		if it.GetLegacyInvoke() == nil {
+			return nil, 0, ErrUnsupportedPayload
+		}
+		out = append(out, it.GetLegacyInvoke())
+	}
+	return out, version, nil
 }

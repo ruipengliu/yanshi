@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/gateway/modelapi"
 	"github.com/ruipengliu/yanshi/internal/gateway/speech"
 	"github.com/ruipengliu/yanshi/internal/gateway/wsgateway"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
@@ -146,7 +147,16 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 	}
 	var jwks http.Handler
 	if kopts.Security.KernelKeys != nil {
-		jwks = kopts.Security.KernelKeys.JWKSHandler()
+		keys := kopts.Security.KernelKeys
+		jwks = keys.JWKSHandler()
+		// 密钥环没有独立代次，固定为 1，轮换以当前公钥集指纹为准。
+		k.Hub.KeysetInfo = func() (string, uint64) {
+			fp, err := auth.KeysetFingerprint(keys.JWKS())
+			if err != nil {
+				return "", 0
+			}
+			return fp, 1
+		}
 	}
 	httpSrv := &httpapi.Server{
 		Outbox:               k.Stores.Outbox,

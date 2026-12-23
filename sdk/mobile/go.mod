@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/coder/websocket v1.8.12
 	github.com/ruipengliu/yanshi/api v0.0.0
+	github.com/ruipengliu/yanshi/sdk/go v0.0.0
 	github.com/ruipengliu/yanshi/sdk/nodesdk v0.0.0
 	google.golang.org/protobuf v1.36.12
 )
@@ -26,6 +27,7 @@ require (
 
 replace (
 	github.com/ruipengliu/yanshi/api => ../../api
+	github.com/ruipengliu/yanshi/sdk/go => ../go
 	github.com/ruipengliu/yanshi/sdk/nodesdk => ../nodesdk
 )
 

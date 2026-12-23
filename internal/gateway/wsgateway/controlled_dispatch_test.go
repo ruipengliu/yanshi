@@ -15,6 +15,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/kernel/node/nodetest"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
@@ -90,6 +91,82 @@ func TestControlledWebSocket(t *testing.T) {
 					t.Fatalf("response=%v", resp)
 				}
 			})
+		}
+	}
+}
+
+func TestControlledDelivery(t *testing.T) {
+	for _, modern := range []bool{true, false} {
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		dir, in := node.NewMemStores(clock.Real{})
+		h := &node.Hub{Dir: dir, Inbox: in, Auth: node.InsecureDevAuth{}, KeysetInfo: func() (string, uint64) { return "fp", 1 }}
+		g := &Gateway{Hub: h}
+		srv := httptest.NewTestServer(t, g)
+		defer g.Shutdown()
+		ws, _, err := websocket.Dial(ctx, "ws://example.com/v2/connect", &websocket.DialOptions{HTTPClient: srv.Client()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ws.CloseNow()
+		read := func() *v2.GatewayMessage {
+			t.Helper()
+			_, b, err := ws.Read(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m := &v2.GatewayMessage{}
+			if err := proto.Unmarshal(b, m); err != nil {
+				t.Fatal(err)
+			}
+			return m
+		}
+		hello := &v2.Hello{NodeId: "pc", BusinessLine: "bl", EndUser: "u"}
+		if modern {
+			hello.DispatchFeatures = &v2.DispatchFeatures{SupportedVersions: []uint32{1}, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
+		} else {
+			if err := in.PutItem(ctx, "u", "pc", &v2.InboxItem{Item: &v2.InboxItem_ControlledInvoke{ControlledInvoke: nodetest.ControlledCall(1)}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, err := proto.Marshal(&v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: hello}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ws.Write(ctx, websocket.MessageBinary, b); err != nil {
+			t.Fatal(err)
+		}
+		w := read().GetWelcome()
+		if w == nil || (w.DispatchSelection != nil) != modern {
+			t.Fatal(w)
+		}
+		if modern {
+			sel := w.DispatchSelection
+			if sel.Version != 1 || !sel.ApprovalProof || !sel.ExecutionProof || !sel.OnlineExecutionCheck || sel.KeysetSha256 != "fp" {
+				t.Fatal(sel)
+			}
+			for _, no := range []uint64{1, 2} {
+				ci := nodetest.ControlledCall(no)
+				if err := h.DispatchControlled(ctx, "u", "pc", ci); err != nil {
+					t.Fatal(err)
+				}
+				if m := read(); !proto.Equal(m.GetControlledInvoke(), ci) {
+					t.Fatalf("delivery %d: %v", no, m)
+				}
+			}
+			if err := h.Cancel(ctx, "u", "pc", "call"); err != nil {
+				t.Fatal(err)
+			}
+			if id := read().GetCancel().GetCallId(); id != "call" {
+				t.Fatal(id)
+			}
+		}
+		// 同一快照中，未协商端只能看到后面的裸调用。已协商端不得重复 Cancel。
+		if err := h.Dispatch(ctx, "u", "pc", &v2.Invoke{CallId: "marker"}); err != nil {
+			t.Fatal(err)
+		}
+		if m := read(); m.GetInvoke().GetCallId() != "marker" {
+			t.Fatal(m)
 		}
 	}
 }

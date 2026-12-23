@@ -249,7 +249,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	c.features = negotiateStreamFeatures(first.GetHello().GetStreamFeatures())
 	if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Welcome{Welcome: &v2.Welcome{
-		NodeId: nc.NodeID, Label: nc.Label, StreamFeatures: c.features,
+		NodeId: nc.NodeID, Label: nc.Label, StreamFeatures: c.features, DispatchSelection: nc.DispatchSelection,
 	}}}); err != nil {
 		return
 	}
@@ -284,7 +284,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	if !nc.ClientOnly {
-		pumps.Go(func() { errc <- g.deliver(ctx, c, nc.EndUser, nc.NodeID) })
+		pumps.Go(func() { errc <- g.deliver(ctx, c, nc) })
 	}
 	pumps.Go(func() { errc <- g.receive(ctx, c, nc, handle) })
 	pumps.Go(func() { errc <- g.keepalive(ctx, ws) })
@@ -298,34 +298,64 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// deliver 把 Inbox 与已投递集合对齐：新增项发送 Invoke，被撤回的已投递项发送 Cancel。
-func (g *Gateway) deliver(ctx context.Context, c *conn, endUser, nodeID string) error {
-	sent := map[string]bool{}
+type deliveryKey struct {
+	callID            string
+	epoch, deliveryNo uint64
+}
+
+// 同一连接上可重投新序号。撤回按调用去重，每个调用只发一次 Cancel。
+func (g *Gateway) deliver(ctx context.Context, c *conn, nc *node.Conn) error {
+	sent := map[deliveryKey]bool{}
 	for {
-		pending, version, err := g.Hub.Inbox.Pending(ctx, endUser, nodeID)
+		pending, version, err := g.Hub.Inbox.PendingItems(ctx, nc.EndUser, nc.NodeID)
 		if err != nil {
 			return err
 		}
 		live := map[string]bool{}
-		for _, inv := range pending {
-			live[inv.GetCallId()] = true
-			if sent[inv.GetCallId()] {
+		for _, item := range pending {
+			id, _, ok := node.InboxItemMeta(item)
+			if !ok {
+				return node.ErrUnsupportedPayload
+			}
+			live[id] = true
+			key := deliveryKey{callID: id}
+			ci := item.GetControlledInvoke()
+			if ci != nil {
+				if nc.DispatchSelection.GetVersion() != 1 {
+					g.log().Warn("controlled delivery skipped: protocol not negotiated", "node", nc.NodeID)
+					continue
+				}
+				req := ci.Dispatch.Request
+				key.epoch, key.deliveryNo = req.DispatchEpoch, req.DeliveryNo
+			}
+			if sent[key] {
 				continue
 			}
-			if err := g.sendInvoke(ctx, c.send, inv); err != nil {
+			if ci != nil {
+				err = c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_ControlledInvoke{ControlledInvoke: ci}})
+			} else {
+				err = g.sendInvoke(ctx, c.send, item.GetLegacyInvoke())
+			}
+			if err != nil {
 				return err
 			}
-			sent[inv.GetCallId()] = true
+			sent[key] = true
 		}
-		for id := range sent {
-			if !live[id] {
-				delete(sent, id)
-				if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Cancel{Cancel: &v2.Cancel{CallId: id}}}); err != nil {
-					return err
-				}
+		cancelled := map[string]bool{}
+		for k := range sent {
+			if live[k.callID] {
+				continue
+			}
+			delete(sent, k)
+			if cancelled[k.callID] {
+				continue
+			}
+			cancelled[k.callID] = true
+			if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Cancel{Cancel: &v2.Cancel{CallId: k.callID}}}); err != nil {
+				return err
 			}
 		}
-		if err := g.Hub.Inbox.Wait(ctx, endUser, nodeID, version); err != nil {
+		if err := g.Hub.Inbox.Wait(ctx, nc.EndUser, nc.NodeID, version); err != nil {
 			return err
 		}
 	}
@@ -386,6 +416,9 @@ func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle fu
 		res := m.GetResult()
 		if res == nil || nc.ClientOnly {
 			continue
+		}
+		if res.GetDispatchBinding() != nil && nc.DispatchSelection.GetVersion() != 1 {
+			return node.ErrConflict
 		}
 		nodeID := nc.NodeID
 		if err := g.Hub.Result(ctx, nc.EndUser, nodeID, res); err != nil {

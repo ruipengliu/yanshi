@@ -13,6 +13,8 @@ import (
 	"slices"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
@@ -370,18 +372,33 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 		}
 		// 注销和跨业务线复用都可能发生在读取登记与投递之间。
 		info, err = j.Nodes.Get(ctx, endUser, id)
-		switch {
-		case errors.Is(err, node.ErrNotFound):
-			err = j.Inbox.RemoveAndDropEmptyVersion(context.WithoutCancel(ctx), endUser, id, inv.GetCallId())
-		case err == nil && info.Scope.BusinessLine != businessLine:
-			// 登记仍存在，Inbox 版本归新业务线的设备所有。
-			err = j.Inbox.Remove(context.WithoutCancel(ctx), endUser, id, inv.GetCallId())
+		missing := errors.Is(err, node.ErrNotFound)
+		if missing || (err == nil && info.Scope.BusinessLine != businessLine) {
+			err = j.withdrawForget(context.WithoutCancel(ctx), endUser, id, inv, missing)
 		}
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// 设备可能已重新登记。只撤回原清除请求，不能按同名 ID 误删新设备的受控调用。
+func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, inv *v2.Invoke, missing bool) error {
+	items, _, err := j.Inbox.PendingItems(ctx, endUser, id)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		callID, _, _ := node.InboxItemMeta(item)
+		if callID == inv.CallId && !proto.Equal(item.GetLegacyInvoke(), inv) {
+			return nil
+		}
+	}
+	if missing {
+		return j.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, id, inv.CallId)
+	}
+	return j.Inbox.Remove(ctx, endUser, id, inv.CallId)
 }
 
 // deleteChildren 删除委托派生的子 Session：子 Session ID 记在父日志的 EffectDispatched 中（委托目标）。

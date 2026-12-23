@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/kernel/node/nodetest"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
@@ -231,4 +232,104 @@ func (w nodeTestResultWriter) NodeResult(ctx context.Context, sid, execID, callI
 			}},
 		}, nil
 	})
+}
+
+func TestControlledNegotiation(t *testing.T) {
+	ctx := t.Context()
+	dir, in := node.NewMemStores(clock.Real{})
+	h := &node.Hub{Dir: dir, Inbox: in, Auth: node.InsecureDevAuth{}, KeysetInfo: func() (string, uint64) { return "fp", 4 }}
+	for i := range 5 {
+		f := &v2.DispatchFeatures{SupportedVersions: []uint32{2, 1}, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
+		switch i {
+		case 1:
+			f.ApprovalProof = false
+		case 2:
+			f.ExecutionProof = false
+		case 3:
+			f.OnlineExecutionCheck = false
+		case 4:
+			f.SupportedVersions = []uint32{2}
+		}
+		nc, err := h.Connect(ctx, &v2.Hello{NodeId: "pc", EndUser: "u", BusinessLine: "bl", DispatchFeatures: f})
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, err := dir.Get(ctx, "u", "pc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = h.DispatchControlled(ctx, "u", "pc", nodetest.ControlledCall(uint64(i+1)))
+		if i == 0 {
+			sel := nc.DispatchSelection
+			if err != nil || sel.GetVersion() != 1 || sel.KeysetGeneration != 4 || sel.KeysetSha256 != "fp" || info.DispatchSelection.GetVersion() != 1 {
+				t.Fatal(sel, err)
+			}
+		} else if nc.DispatchSelection != nil || info.DispatchSelection != nil || err == nil {
+			t.Fatal(i, nc, err)
+		}
+	}
+	if err := h.Result(ctx, "u", "pc", &v2.InvokeResult{CallId: "call"}); !errors.Is(err, node.ErrConflict) {
+		t.Fatal(err)
+	}
+	if err := h.Dispatch(ctx, "u", "pc", &v2.Invoke{CallId: "legacy"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Result(ctx, "u", "pc", &v2.InvokeResult{CallId: "legacy"}); err != nil {
+		t.Fatal(err)
+	}
+	if items, _, err := in.PendingItems(ctx, "u", "pc"); err != nil || len(items) != 1 || items[0].GetControlledInvoke().GetDispatch().GetRequest().GetDeliveryNo() != 1 {
+		t.Fatal(items, err)
+	}
+}
+
+type controlledWriter struct {
+	node.ResultWriter
+	receipt *v2.InvokeResult
+}
+
+func (w *controlledWriter) NodeReceipt(_ context.Context, sid, exec string, res *v2.InvokeResult) error {
+	if sid != "s" || exec != "r" {
+		return errors.New("wrong receipt destination")
+	}
+	w.receipt = res
+	return nil
+}
+
+func TestControlledReceiptAfterRetry(t *testing.T) {
+	ctx := t.Context()
+	w := &controlledWriter{}
+	h := &node.Hub{Inbox: node.NewMemInbox(), Results: w}
+	ci := nodetest.ControlledCall(2)
+	if err := h.Inbox.PutItem(ctx, "u", "pc", &v2.InboxItem{Item: &v2.InboxItem_ControlledInvoke{ControlledInvoke: ci}}); err != nil {
+		t.Fatal(err)
+	}
+	res := &v2.InvokeResult{CallId: ci.CallId, DispatchBinding: &v2.DispatchReceiptBinding{
+		EffectId: "e", DispatchEpoch: 1, DeliveryNo: 3, ParamsSha256: ci.Dispatch.Request.ParamsSha256, ExecutionJti: "exec-1",
+	}}
+	if err := h.Result(ctx, "u", "pc", res); !errors.Is(err, node.ErrConflict) || w.receipt != nil {
+		t.Fatal(err)
+	}
+	res.DispatchBinding.DeliveryNo = 1
+	if err := h.Result(ctx, "u", "pc", res); err != nil || w.receipt != res {
+		t.Fatal(err)
+	}
+	if items, _, err := h.Inbox.PendingItems(ctx, "u", "pc"); err != nil || len(items) != 0 {
+		t.Fatal(items, err)
+	}
+}
+
+func TestInboxPayloadIsolation(t *testing.T) {
+	for _, version := range []int16{-1, 2} {
+		if _, err := (node.InboxPayload{Version: version}).Decode(); !errors.Is(err, node.ErrUnsupportedPayload) {
+			t.Fatal(err)
+		}
+	}
+	p, err := node.EncodeInboxItem(&v2.InboxItem{Item: &v2.InboxItem_ControlledInvoke{ControlledInvoke: nodetest.ControlledCall(1)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Data = append(p.Data, p.Data...)
+	if _, err := p.Decode(); err == nil {
+		t.Fatal("accepted duplicate controlled branch")
+	}
 }

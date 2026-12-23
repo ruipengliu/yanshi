@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -20,8 +21,9 @@ import (
 
 // Hub 是网关的传输无关核心：所有方法同步执行，WebSocket 网关与模拟测试都通过它工作。
 type Hub struct {
-	Dir   Directory
-	Inbox Inbox
+	KeysetInfo func() (sha256 string, generation uint64)
+	Dir        Directory
+	Inbox      Inbox
 	// Store 须配置 Waking：Node 结果在写日志的同一事务中唤醒 Session。
 	Store *session.Store
 	// Results 非 nil 时由它写入 Node 结果（service.Service.NodeResult）：调用已转入后台时，结果是一条输入而不是调用的结果
@@ -88,10 +90,11 @@ type LateResultWriter interface {
 
 // Conn 是一条已认证的 Node 连接。
 type Conn struct {
-	NodeID       string
-	Label        string
-	BusinessLine string
-	EndUser      string
+	DispatchSelection *v2.DispatchSelection
+	NodeID            string
+	Label             string
+	BusinessLine      string
+	EndUser           string
 	// Expires 是接入凭证的到期时间，网关在此刻断开；零值表示不过期。
 	Expires time.Time
 	// ClientOnly 表示只作会话客户端，未登记为 Node。
@@ -142,8 +145,19 @@ func (h *Hub) Connect(ctx context.Context, hello *v2.Hello) (*Conn, error) {
 			return nil, fmt.Errorf("hello: capabilities[%d].risk must be RISK_LOW or RISK_HIGH, got %d", i, risk)
 		}
 	}
+	var selection *v2.DispatchSelection
+	if f := hello.GetDispatchFeatures(); slices.Contains(f.GetSupportedVersions(), 1) && f.ApprovalProof && f.ExecutionProof && f.OnlineExecutionCheck {
+		selection = &v2.DispatchSelection{Version: 1, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
+		if h.KeysetInfo != nil {
+			selection.KeysetSha256, selection.KeysetGeneration = h.KeysetInfo()
+			if selection.KeysetSha256 == "" {
+				return nil, errors.New("node: keyset unavailable")
+			}
+		}
+	}
 	label, gen, err := h.Dir.Register(ctx, Info{
-		NodeID: hello.GetNodeId(), Scope: Scope{BusinessLine: id.BusinessLine, EndUser: id.EndUser}, Label: hello.GetLabel(), Kind: hello.GetKind(),
+		DispatchSelection: selection,
+		NodeID:            hello.GetNodeId(), Scope: Scope{BusinessLine: id.BusinessLine, EndUser: id.EndUser}, Label: hello.GetLabel(), Kind: hello.GetKind(),
 		HostApp: hello.GetHostApp(), Capabilities: hello.GetCapabilities(),
 	})
 	registerErr := err
@@ -163,7 +177,7 @@ func (h *Hub) Connect(ctx context.Context, hello *v2.Hello) (*Conn, error) {
 	}
 	h.log().Info("node connected", "node", hello.GetNodeId(), "label", label, "capabilities", len(hello.GetCapabilities()))
 	return &Conn{NodeID: hello.GetNodeId(), Label: label, BusinessLine: id.BusinessLine, EndUser: id.EndUser,
-		Expires: id.Expires, gen: gen}, nil
+		Expires: id.Expires, gen: gen, DispatchSelection: selection}, nil
 }
 
 func (h *Hub) Disconnect(ctx context.Context, c *Conn) {
@@ -182,13 +196,13 @@ func (h *Hub) wakeWaiting(ctx context.Context, endUser, nodeID string) error {
 	if h.Queue == nil {
 		return nil
 	}
-	pending, _, err := h.Inbox.Pending(ctx, endUser, nodeID)
+	pending, _, err := h.Inbox.PendingItems(ctx, endUser, nodeID)
 	if err != nil {
 		return err
 	}
 	seen := map[string]bool{}
 	for _, inv := range pending {
-		sid := inv.GetSessionId()
+		_, sid, _ := InboxItemMeta(inv)
 		if sid == "" || seen[sid] {
 			continue
 		}
@@ -223,21 +237,47 @@ func (h *Hub) Dispatch(ctx context.Context, endUser, nodeID string, inv *v2.Invo
 	if err := h.Inbox.Put(ctx, endUser, nodeID, inv); err != nil {
 		return err
 	}
-	if gone, err := lifecycle.Recheck(ctx, h.Deletions, inv.GetSessionId(), func(ctx context.Context) error {
+	return h.afterDispatch(ctx, endUser, nodeID, inv.GetSessionId(), inv.GetCallId())
+}
+
+// DispatchControlled 只向已协商 v1 的设备派发，绝不回退到裸调用。
+func (h *Hub) DispatchControlled(ctx context.Context, endUser, nodeID string, call *v2.ControlledInvoke) error {
+	if call.GetCallId() == "" {
+		return errors.New("node: missing call_id")
+	}
+	if err := v2.ValidateControlledDispatch(call.Dispatch); err != nil {
+		return err
+	}
+	info, err := h.Dir.Get(ctx, endUser, nodeID)
+	if err != nil {
+		return err
+	}
+	if info.DispatchSelection.GetVersion() != 1 {
+		return errors.New("node: controlled dispatch not negotiated")
+	}
+	item := &v2.InboxItem{Item: &v2.InboxItem_ControlledInvoke{ControlledInvoke: call}}
+	if err := h.Inbox.PutItem(ctx, endUser, nodeID, item); err != nil {
+		return err
+	}
+	return h.afterDispatch(ctx, endUser, nodeID, call.Dispatch.Command.SessionId, call.CallId)
+}
+
+func (h *Hub) afterDispatch(ctx context.Context, endUser, nodeID, sid, callID string) error {
+	if gone, err := lifecycle.Recheck(ctx, h.Deletions, sid, func(ctx context.Context) error {
 		_, err := h.Dir.Get(ctx, endUser, nodeID)
 		if errors.Is(err, ErrNotFound) {
-			return h.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, nodeID, inv.GetCallId())
+			return h.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, nodeID, callID)
 		}
 		if err != nil {
 			return err
 		}
-		return h.Inbox.Remove(ctx, endUser, nodeID, inv.GetCallId())
+		return h.Inbox.Remove(ctx, endUser, nodeID, callID)
 	}); err != nil || gone {
 		return err
 	}
 	info, err := h.Dir.Get(ctx, endUser, nodeID)
 	if errors.Is(err, ErrNotFound) {
-		return errors.Join(err, h.Inbox.RemoveAndDropEmptyVersion(context.WithoutCancel(ctx), endUser, nodeID, inv.GetCallId()))
+		return errors.Join(err, h.Inbox.RemoveAndDropEmptyVersion(context.WithoutCancel(ctx), endUser, nodeID, callID))
 	}
 	if err != nil {
 		return err
@@ -256,17 +296,18 @@ func (h *Hub) Cancel(ctx context.Context, endUser, nodeID, callID string) error 
 // Result 把 Node 返回的结果写入日志并唤醒 Session。
 // 返回 nil 时网关可发送 ResultAck，存储失败时设备应保留结果以便重传。
 func (h *Hub) Result(ctx context.Context, endUser, nodeID string, res *v2.InvokeResult) error {
-	pending, _, err := h.Inbox.Pending(ctx, endUser, nodeID)
+	pending, _, err := h.Inbox.PendingItems(ctx, endUser, nodeID)
 	if err != nil {
 		return err
 	}
-	var inv *v2.Invoke
+	var item *v2.InboxItem
 	for _, p := range pending {
-		if p.GetCallId() == res.GetCallId() {
-			inv = p
+		if id, _, _ := InboxItemMeta(p); id == res.GetCallId() {
+			item = p
+			break
 		}
 	}
-	if inv == nil {
+	if item == nil {
 		if h.LateResults != nil {
 			err := h.LateResults.LateNodeResult(ctx, endUser, nodeID, res)
 			if !errors.Is(err, session.ErrGone) && !errors.Is(err, session.ErrInvalid) {
@@ -275,27 +316,39 @@ func (h *Hub) Result(ctx context.Context, endUser, nodeID string, res *v2.Invoke
 		}
 		return nil
 	}
-	if inv.GetSessionId() == "" {
-		// 不属于任何 Session 的平台调用（如清除本地记录），没有结果要写入日志。
-		return h.Inbox.Remove(ctx, endUser, nodeID, inv.GetCallId())
+	id, sid, _ := InboxItemMeta(item)
+	execID := item.GetLegacyInvoke().GetExecId()
+	if ci := item.GetControlledInvoke(); ci != nil {
+		req, b := ci.Dispatch.Request, res.GetDispatchBinding()
+		if b.GetEffectId() != req.EffectId || b.ParamsSha256 != req.ParamsSha256 || b.ExecutionJti == "" ||
+			b.DispatchEpoch == 0 || b.DeliveryNo == 0 || b.DispatchEpoch > req.DispatchEpoch || (b.DispatchEpoch == req.DispatchEpoch && b.DeliveryNo > req.DeliveryNo) {
+			return ErrConflict
+		}
+		execID = ci.Dispatch.Command.ExecId
+	} else if res.GetDispatchBinding() != nil {
+		return ErrConflict
 	}
-	if err := h.commitResult(ctx, nodeID, inv, res); err != nil {
+	if sid == "" {
+		// 不属于任何 Session 的平台调用（如清除本地记录），没有结果要写入日志。
+		return h.Inbox.Remove(ctx, endUser, nodeID, id)
+	}
+	if err := h.commitResult(ctx, nodeID, sid, execID, id, res); err != nil {
 		return err
 	}
-	return h.Inbox.Remove(ctx, endUser, nodeID, inv.GetCallId())
+	return h.Inbox.Remove(ctx, endUser, nodeID, id)
 }
 
 // commitResult 写入结果，并在同一事务中唤醒 Session（CommitAndWake）：写入之后、撤下 Inbox 之前崩溃时，
 // 设备重发的结果因调用已完成而作废，Session 已经在队列中。
-func (h *Hub) commitResult(ctx context.Context, nodeID string, inv *v2.Invoke, res *v2.InvokeResult) error {
+func (h *Hub) commitResult(ctx context.Context, nodeID, sid, execID, id string, res *v2.InvokeResult) error {
 	var span *tracing.Span
 	if h.Tracer.Enabled() {
 		kind := tracing.Node
 		if capname.IsSandboxNode(nodeID) {
 			kind = tracing.Sandbox
 		}
-		span = h.Tracer.Start(tracing.ToolResult, tracing.Session(inv.GetSessionId()), tracing.Run(inv.GetExecId()),
-			tracing.Call(inv.GetCallId()), tracing.Kind(kind))
+		span = h.Tracer.Start(tracing.ToolResult, tracing.Session(sid), tracing.Run(execID),
+			tracing.Call(id), tracing.Kind(kind))
 		ctx = span.Context(ctx)
 		defer span.End(tracing.Error)
 	}
@@ -303,21 +356,21 @@ func (h *Hub) commitResult(ctx context.Context, nodeID string, inv *v2.Invoke, r
 	if writer, ok := h.Results.(interface {
 		NodeReceipt(context.Context, string, string, *v2.InvokeResult) error
 	}); ok {
-		err = writer.NodeReceipt(ctx, inv.GetSessionId(), inv.GetExecId(), res)
-	} else if h.Results != nil {
-		err = h.Results.NodeResult(ctx, inv.GetSessionId(), inv.GetExecId(), inv.GetCallId(), res.GetContent(), res.GetIsError())
+		err = writer.NodeReceipt(ctx, sid, execID, res)
+	} else if h.Results != nil && res.GetDispatchBinding() == nil {
+		err = h.Results.NodeResult(ctx, sid, execID, id, res.GetContent(), res.GetIsError())
 	} else {
 		return errors.New("node result writer is not configured")
 	}
 	switch {
 	case errors.Is(err, session.ErrGone):
 		span.End(tracing.Lost)
-		h.log().Info("node result dropped", "session", inv.GetSessionId(), "call", inv.GetCallId(), "reason", "session deleted")
+		h.log().Info("node result dropped", "session", sid, "call", id, "reason", "session deleted")
 		return nil
 	case errors.Is(err, session.ErrInvalid):
 		span.End(tracing.Lost)
 		// 校验失败：执行已终态或效果已了结（超时、重复结果、取消），结果作废。
-		h.log().Info("node result dropped", "session", inv.GetSessionId(), "call", inv.GetCallId(), "reason", err)
+		h.log().Info("node result dropped", "session", sid, "call", id, "reason", err)
 		return nil
 	}
 	if err == nil {
