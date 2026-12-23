@@ -101,6 +101,10 @@ func (s *Service) ApproveEffect(ctx context.Context, sid, effectID, approver str
 	if err != nil {
 		return effect.ApprovalProof{}, err
 	}
+	if command.RevocationEpoch != 0 && command.RevocationEpoch != row.AuthorizationEpoch {
+		return effect.ApprovalProof{}, ErrInvalid
+	}
+	command.RevocationEpoch = row.AuthorizationEpoch
 	deadline := row.ReconcileUntil
 	if !command.RequiresPrepare {
 		deadline, err = s.checkedApprovalDeadline(st, row)
@@ -173,6 +177,17 @@ func ApprovalInputFromEffect(st *session.State, row effect.Effect) (effect.Appro
 			return effect.ApprovalInput{}, fmt.Errorf("%w: invalid safety projection", ErrInvalid)
 		}
 		cmd.Projection = proj
+	}
+	if row.PreparedCommand != "" || row.DisplayManifestJCS != "" || row.ResourceVersion != "" {
+		if row.PreparedCommand == "" || row.DisplayManifestJCS == "" || row.ResourceVersion == "" || cmd.Projection == nil || row.ParamsJSON != "" {
+			return effect.ApprovalInput{}, fmt.Errorf("%w: incomplete or ambiguous prepared command", ErrInvalid)
+		}
+		cmd.RequiresPrepare = true
+		cmd.Prepared = &v2.PrepareResponse{
+			ImmutableCommand: []byte(row.PreparedCommand), DisplayManifestJcs: []byte(row.DisplayManifestJCS),
+			ResourceVersion: row.ResourceVersion, SafetyProjection: cmd.Projection,
+		}
+		cmd.ParamsJSON, cmd.Projection = nil, nil
 	}
 	return cmd, nil
 }

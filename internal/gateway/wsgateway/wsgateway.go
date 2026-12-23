@@ -14,6 +14,7 @@ import (
 
 	"github.com/coder/websocket"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -24,7 +25,8 @@ import (
 )
 
 type Gateway struct {
-	Hub *node.Hub
+	Hub            *node.Hub
+	CheckExecution func(context.Context, *node.Conn, *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error)
 	// Channel 为 nil 时不支持会话客户端消息（只作 Node）。
 	Channel *channel.Handler
 	Logger  *slog.Logger
@@ -156,7 +158,29 @@ func (c *conn) read(ctx context.Context) (*v2.NodeMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeNode(typ, b)
+	m, err := decodeNode(typ, b)
+	if err != nil || m.GetExecutionCheck() == nil {
+		return m, err
+	}
+	// 普通消息兼容未知字段。复核必须检查原始帧，不能让宽松解码吞掉未知或重复字段。
+	if typ == websocket.MessageText {
+		if protojson.Unmarshal(b, &v2.NodeMessage{}) != nil {
+			return m, errInvalidCheck
+		}
+	} else {
+		_, kind, n := protowire.ConsumeTag(b)
+		if n < 0 || kind != protowire.BytesType || len(m.ProtoReflect().GetUnknown()) != 0 {
+			return m, errInvalidCheck
+		}
+		raw, size := protowire.ConsumeBytes(b[n:])
+		if size < 0 || n+size != len(b) {
+			return m, errInvalidCheck
+		}
+		if _, err := v2.DecodeExecutionCheckRequestProto(raw); err != nil {
+			return m, errInvalidCheck
+		}
+	}
+	return m, nil
 }
 
 func decodeNode(typ websocket.MessageType, b []byte) (*v2.NodeMessage, error) {
@@ -327,9 +351,29 @@ func (g *Gateway) sendInvoke(ctx context.Context, send func(context.Context, *v2
 	return err
 }
 
+var errInvalidCheck = errors.New("invalid execution check")
+
+func (g *Gateway) executionChecked(ctx context.Context, nc *node.Conn, req *v2.ExecutionCheckRequest, invalid bool) *v2.GatewayMessage {
+	resp := &v2.ExecutionCheckResponse{RequestId: req.GetRequestId(), RejectionCode: "check_unavailable"}
+	if invalid {
+		resp.RejectionCode = "invalid_request"
+	} else if !nc.ClientOnly && g.CheckExecution != nil {
+		if checked, err := g.CheckExecution(ctx, nc, req); err == nil && checked != nil {
+			resp = checked
+		}
+	}
+	return &v2.GatewayMessage{Msg: &v2.GatewayMessage_ExecutionChecked{ExecutionChecked: resp}}
+}
+
 func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle func(*v2.NodeMessage) bool) error {
 	for {
 		m, err := c.read(ctx)
+		if req := m.GetExecutionCheck(); req != nil && (err == nil || errors.Is(err, errInvalidCheck)) {
+			if err := c.send(ctx, g.executionChecked(ctx, nc, req, err != nil)); err != nil {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}

@@ -801,6 +801,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 	cmdWithTarget.ApprovalTarget = effect.ApprovalTarget{
 		Key: rowApproved.Key, Audience: effect.CapabilityAdapterID, Domain: "biz",
 		CapabilityID: "transfer", CapabilityVersion: transferVer, Recipient: "bank", Resource: "acct-dst", Approver: "user",
+		RevocationEpoch: rowApproved.ApprovalRevocationEpoch,
 	}
 	cmdWithTarget.Approver = "user"
 	if _, err := core.Service.EffectApproval.VerifyDispatch(t.Context(), jwksVerifier, proof.Token, cmdWithTarget); err != nil {
@@ -882,9 +883,10 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 	cmd2.ApprovalTarget = effect.ApprovalTarget{
 		Key: row2.Key, Audience: effect.CapabilityAdapterID, Domain: "biz",
 		CapabilityID: "transfer", CapabilityVersion: transferVer, Recipient: "bank", Resource: "acct-dst", Approver: "user",
+		RevocationEpoch: row2.ApprovalRevocationEpoch,
 	}
-	if _, err := core.Service.EffectApproval.VerifyExecution(t.Context(), jwksVerifier, proof2.Token, cmd2); err == nil {
-		t.Fatal("accepted expired ApprovalProof")
+	if _, err := core.Service.EffectApproval.VerifyExecution(t.Context(), jwksVerifier, proof2.Token, cmd2); !errors.Is(err, auth.ErrApprovalExpired) {
+		t.Fatalf("expected ErrApprovalExpired for expired ApprovalProof, got %v", err)
 	}
 }
 

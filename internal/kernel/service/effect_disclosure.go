@@ -22,13 +22,18 @@ import (
 )
 
 type disclosureBinding struct {
-	ConsentVersion   uint32 `json:",omitempty"`
-	Exit             policy.ExitKind
-	Kind             v2.EffectKind
-	Taint            policy.TaintContext
-	ArtifactRefs     []string
-	RequiresApproval bool
-	ApprovalParams   []string `json:",omitempty"`
+	ConsentVersion       uint32 `json:",omitempty"`
+	Exit                 policy.ExitKind
+	Kind                 v2.EffectKind
+	Taint                policy.TaintContext
+	ArtifactRefs         []string
+	RequiresApproval     bool
+	ApprovalParams       []string `json:",omitempty"`
+	CanonicalizerVersion string   `json:",omitempty"`
+	PolicyVersion        string   `json:",omitempty"`
+	Operation            string   `json:",omitempty"`
+	ReceiverID           string   `json:",omitempty"`
+	SessionSeq           uint64   `json:",omitempty"`
 }
 
 type checkedDisclosure struct {
@@ -182,7 +187,11 @@ func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, e
 			rules.BudgetCharges = charges
 		}
 		exit := effectIntentExit(intent, rules)
-		binding := disclosureBinding{Exit: exit, Kind: intent.GetKind(), ConsentVersion: 2}
+		binding := disclosureBinding{
+			Exit: exit, Kind: intent.GetKind(), ConsentVersion: 2,
+			CanonicalizerVersion: rules.Capability.GetCanonicalizerVersion(), PolicyVersion: rules.PolicyVersion,
+			Operation: rules.Operation, ReceiverID: rules.ReceiverID, SessionSeq: st.Seq,
+		}
 		source := base
 		if exit == policy.ExitThirdPartyA2A {
 			if err := s.checkA2AAncestors(ctx, st); err != nil {
@@ -252,6 +261,9 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 	if row.Key != key || row.AdapterID != adapterID {
 		return 0, ErrInvalid
 	}
+	if err := bindDispatchEpoch(row, &command); err != nil {
+		return 0, err
+	}
 	t := st.SessionTaintContext()
 	data := st.EffectDisclosures[key.EffectID]
 	if adapterID == effect.ThirdPartyA2AAdapterID && len(data) == 0 {
@@ -260,16 +272,9 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 	if len(data) == 0 && s.Policy == nil && !t.Restricted() {
 		return st.Seq, nil
 	}
-	binding := &disclosureBinding{Exit: policy.ExitCapabilityAdapter, Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY}
-	if len(data) != 0 {
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&binding) != nil || binding == nil {
-			return 0, policy.ErrDenied
-		}
-		if _, err := dec.Token(); err != io.EOF {
-			return 0, policy.ErrDenied
-		}
+	binding, err := decodeDisclosure(data)
+	if err != nil {
+		return 0, err
 	}
 	switch binding.ConsentVersion {
 	case 0:
@@ -373,4 +378,19 @@ func (s *Service) checkA2AAncestors(ctx context.Context, st *session.State) erro
 		}
 	}
 	return nil
+}
+
+func decodeDisclosure(data []byte) (*disclosureBinding, error) {
+	binding := &disclosureBinding{Exit: policy.ExitCapabilityAdapter, Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY}
+	if len(data) != 0 {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&binding) != nil || binding == nil {
+			return nil, policy.ErrDenied
+		}
+		if _, err := dec.Token(); err != io.EOF {
+			return nil, policy.ErrDenied
+		}
+	}
+	return binding, nil
 }

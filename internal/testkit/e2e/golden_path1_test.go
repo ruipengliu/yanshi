@@ -393,6 +393,7 @@ func (g *goldenPath) approve(id, capability, compensationOf string, ttl time.Dur
 	goldenMust(g.t, err)
 	row, err := g.stores.Effects.Get(g.ctx, command.Key)
 	goldenMust(g.t, err)
+	command.RevocationEpoch = row.AuthorizationEpoch
 	if row.DispatchStage != effect.AwaitingApproval || row.ParamsSHA256 != binding.ParamsSHA256 ||
 		row.ProjectionSHA256 != binding.ProjectionSHA256 || !slices.Equal(projection.Texts, []string{"alice USD 100"}) {
 		g.t.Fatal("device B could not match the proposed command to its approval display")

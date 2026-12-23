@@ -271,10 +271,14 @@ func newA2AFixture(t *testing.T, g *goldenPath, mode a2aMode, drop, hold bool, s
 			Resource: testA2AResource, ParamsJson: params, SafetyProjection: prepared.SafetyProjection, DataLabels: []string{"consent:health"}}}}
 	reply, err := g.svc.SubmitProposal(g.ctx, g.sid, proposal, nil)
 	goldenMust(t, err)
+	key := effect.Key{SessionID: g.sid, EffectID: reply.GetEffectIdsByIntent()["send"]}
+	row, err := g.stores.Effects.Get(g.ctx, key)
+	goldenMust(t, err)
 	h.command = effect.ApprovalInput{ApprovalTarget: effect.ApprovalTarget{
-		Key: effect.Key{SessionID: g.sid, EffectID: reply.GetEffectIdsByIntent()["send"]}, Audience: a2a.AdapterID,
+		Key: key, Audience: a2a.AdapterID,
 		Domain: goldenLine, CapabilityID: testA2ACapability, CapabilityVersion: spec.CapabilityVersion,
-		Resource: testA2AResource, Recipient: testA2ARecipient, Approver: goldenApprover},
+		Resource: testA2AResource, Recipient: testA2ARecipient, Approver: goldenApprover,
+		RevocationEpoch: row.AuthorizationEpoch},
 		ParamsJSON: params, Projection: prepared.SafetyProjection,
 	}
 	h.proof, err = g.svc.EffectApproval.Sign(g.ctx, g.svc.KernelKeys, h.command, 2*time.Minute)

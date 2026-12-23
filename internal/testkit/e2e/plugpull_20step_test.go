@@ -956,6 +956,7 @@ func (p *plugpullRun) approve(id string, intent *v2.EffectIntent) (effect.Approv
 	goldenMust(p.t, err)
 	row, err := p.stores.Effects.Get(p.ctx, cmd.Key)
 	goldenMust(p.t, err)
+	cmd.RevocationEpoch = row.AuthorizationEpoch
 	if row.ParamsSHA256 != bound.ParamsSHA256 || row.ProjectionSHA256 != bound.ProjectionSHA256 ||
 		!strings.Contains(string(cmd.Prepared.GetDisplayManifestJcs()), `"amount":"100.00"`) ||
 		row.DispatchStage != effect.AwaitingApproval {

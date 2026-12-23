@@ -25,6 +25,9 @@ type EffectPolicy struct {
 	AllowedDestinations     []string
 	AllowUntrusted          bool
 	AdapterID               string
+	PolicyVersion           string
+	Operation               string
+	ReceiverID              string
 	Capability              *v2.AdapterCapabilitySpec
 	AllowWithoutApproval    bool
 	RequiredParams          []string
@@ -160,15 +163,21 @@ func (s *Service) planEffect(ctx context.Context, st *session.State, execID, pro
 	}
 	row.ParamsSHA256, row.ProjectionSHA256 = approvalBinding.ParamsSHA256, approvalBinding.ProjectionSHA256
 	row.ProposalID = proposalID
-	if !in.RequiresPrepare {
-		row.ParamsJSON = string(intent.GetParamsJson())
-		if proj := intent.GetSafetyProjection(); proj != nil {
-			projBytes, err := (proto.MarshalOptions{Deterministic: true}).Marshal(proj)
-			if err != nil {
-				return effect.Effect{}, err
-			}
-			row.SafetyProjectionProto = string(projBytes)
+	projection := in.Projection
+	if in.RequiresPrepare {
+		row.PreparedCommand = string(in.Prepared.GetImmutableCommand())
+		row.DisplayManifestJCS = string(in.Prepared.GetDisplayManifestJcs())
+		row.ResourceVersion = in.Prepared.GetResourceVersion()
+		projection = in.Prepared.GetSafetyProjection()
+	} else {
+		row.ParamsJSON = string(in.ParamsJSON)
+	}
+	if projection != nil {
+		raw, err := (proto.MarshalOptions{Deterministic: true}).Marshal(projection)
+		if err != nil {
+			return effect.Effect{}, err
 		}
+		row.SafetyProjectionProto = string(raw)
 	}
 	return row, nil
 }
