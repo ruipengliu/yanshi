@@ -118,6 +118,15 @@ func errorResult(callID, msg string) *v2.InvokeResult {
 		Content: []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: msg}}}}}
 }
 
+func expiredResult(callID string, initial State) *v2.InvokeResult {
+	if initial == StateNew {
+		return errorResult(callID, "deadline exceeded before execution; the call was not executed")
+	}
+	res := errorResult(callID, "outcome unknown: deadline exceeded after execution started; it was not retried")
+	res.OutcomeKnowledge = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
+	return res
+}
+
 // Execute 执行或复用一次调用的结果。同一 call_id 正在执行时返回 nil（结果会由正在执行的那次返回）。
 func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResult, error) {
 	id := inv.GetCallId()
@@ -173,16 +182,19 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 			_ = e.ledger.Forget(sid)
 		}
 	}()
-	if rec.State == StateDone {
+	initial := rec.State
+	if initial == StateDone {
 		return proto.CloneOf(rec.Result), nil
+	}
+	expired := func() bool {
+		return inv.GetDeadline() != nil && !e.now().Before(inv.GetDeadline().AsTime())
 	}
 	c, ok := e.caps[inv.GetCapability()]
 	var res *v2.InvokeResult
 	switch {
-	case rec.State == StateNew && inv.GetDeadline() != nil && !e.now().Before(inv.GetDeadline().AsTime()):
-		// 直接保存确认未执行的终态，重投和对账都看到同一结果。
-		res = errorResult(id, "deadline exceeded before execution; the call was not executed")
-	case rec.State == StateStarted && (!ok || !c.Spec.GetIdempotent()):
+	case expired():
+		res = expiredResult(id, initial)
+	case initial == StateStarted && (!ok || !c.Spec.GetIdempotent()):
 		res = errorResult(id, "outcome unknown: the app stopped while executing this call; it was not retried")
 		res.OutcomeKnowledge = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN.Enum()
 	case !ok:
@@ -190,6 +202,11 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 	default:
 		if err := e.ledger.Put(id, &Record{State: StateStarted, SessionID: sid, UpdatedAt: e.now()}); err != nil {
 			return nil, err
+		}
+		// 落盘期间可能过期。只有本次进入时为 StateNew，才能确认从未执行。
+		if expired() {
+			res = expiredResult(id, initial)
+			break
 		}
 		content, err := invokeHandler(c.Handler, context.WithValue(ctx, invocationKey{}, inv), inv.GetArgumentsJson())
 		if err != nil {
