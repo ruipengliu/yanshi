@@ -104,7 +104,7 @@ func (k *Kernel) dispatchReadyEffect(ctx context.Context, st *session.State, row
 	case effect.CapabilityAdapterID:
 		return true, k.dispatchCatalogCapabilityEffect(ctx, st, row)
 	default:
-		if custom := k.opts.EffectAdapters[row.AdapterID]; custom != nil {
+		if custom := k.opts.EffectAdapters[row.AdapterID]; custom != nil && k.opts.AdapterCatalog != nil {
 			cmd, err := service.ApprovalInputFromEffect(st, row)
 			if err != nil {
 				return true, err
@@ -113,12 +113,30 @@ func (k *Kernel) dispatchReadyEffect(ctx context.Context, st *session.State, row
 				ID:      row.AdapterID,
 				Command: cmd,
 				Dispatch: func(callCtx context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
-					return custom.Dispatch(callCtx, sent)
+					return k.dispatchCustomAdapter(callCtx, custom, sent)
 				},
 			}, service.ApprovalProofFromEffect(row))
 		}
 		return false, service.ErrExecutionConfiguration
 	}
+}
+
+func (k *Kernel) dispatchCustomAdapter(callCtx context.Context, custom effect.AdapterClient, sent effect.Effect) (*effect.Evidence, error) {
+	if k.opts.AdapterCatalog == nil {
+		return nil, service.ErrExecutionConfiguration
+	}
+	cc, ok := custom.(effect.ControlledAdapterClient)
+	if !ok {
+		return custom.Dispatch(callCtx, sent)
+	}
+	d, err := k.Service.BuildControlledDispatch(callCtx, sent.Key, service.ControlledDispatchOptions{Audience: sent.AdapterID})
+	if err != nil {
+		return nil, err
+	}
+	if d.Request.DispatchEpoch != uint64(sent.DispatchEpoch) || d.Request.DeliveryNo != uint64(sent.DeliveryNo) {
+		return nil, effect.ErrTransition
+	}
+	return cc.DispatchControlled(callCtx, sent, d)
 }
 
 func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.State, row effect.Effect) error {
@@ -294,8 +312,18 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 				if _, _, err := k.retryReceiver(ctx, e); err != nil {
 					return effect.VerifiedApproval{}, err
 				}
-			} else if a.client(e.AdapterID) == nil {
+			} else if client := a.client(e.AdapterID); client == nil {
 				return effect.VerifiedApproval{}, service.ErrExecutionConfiguration
+			} else if _, controlled := client.(effect.ControlledAdapterClient); controlled {
+				// 重投落盘会消耗投递序号，须先确认当前业务线可签发执行许可。
+				st, err := k.Service.Load(ctx, e.SessionID)
+				if err != nil {
+					return effect.VerifiedApproval{}, err
+				}
+				keys := k.opts.Security.KernelKeys
+				if keys == nil || !keys.CanSignExecutionProof(st.Created.GetBusinessLine()) {
+					return effect.VerifiedApproval{}, service.ErrExecutionConfiguration
+				}
 			}
 			if err := k.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
 				return effect.VerifiedApproval{}, retryAuthorizationError(err)
@@ -406,7 +434,7 @@ func (c compositeAdapter) Dispatch(ctx context.Context, e effect.Effect) (*effec
 		return c.kernel.invokeCatalog(ctx, st, tool, e.ExecID, e)
 	}
 	if cl := c.client(e.AdapterID); cl != nil {
-		return cl.Dispatch(ctx, e)
+		return c.kernel.dispatchCustomAdapter(ctx, cl, e)
 	}
 	return nil, service.ErrExecutionConfiguration
 }

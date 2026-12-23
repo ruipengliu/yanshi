@@ -465,7 +465,9 @@ func TestExecutionV2OutboxEffectReconciliationAndRecovery410(t *testing.T) {
 		mux.ServeHTTP(rec, req)
 		return rec.Result(), nil
 	})}
-	core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), EffectAdapters: map[string]effect.AdapterClient{"external.crm": stub}, HTTPClient: hc})
+	core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(),
+		AdapterCatalog: testAdapterCatalog(t, testAdapter("external.crm", "external.crm", "external.crm", "crm://item/1")),
+		EffectAdapters: map[string]effect.AdapterClient{"external.crm": stub}, HTTPClient: hc})
 	tokens := testOutboxCodec(t)
 	srv := httptest.NewServer((&httpapi.Server{Service: core.Service, Outbox: stores.Outbox, OutboxTokens: tokens}).Handler())
 	defer srv.Close()

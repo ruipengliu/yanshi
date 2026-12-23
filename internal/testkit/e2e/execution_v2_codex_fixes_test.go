@@ -646,9 +646,11 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 		executionMust(t, err)
 
 		var failLogAppend atomic.Bool
-		core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), EffectAdapters: map[string]effect.AdapterClient{
-			"async-ext": &y5AdapterStub{onDispatch: func(context.Context, effect.Effect) (*effect.Evidence, error) { return nil, nil }},
-		}})
+		core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(),
+			AdapterCatalog: testAdapterCatalog(t, testAdapter("async-ext", "pay", "async-ext", "res://1")),
+			EffectAdapters: map[string]effect.AdapterClient{
+				"async-ext": &y5AdapterStub{onDispatch: func(context.Context, effect.Effect) (*effect.Evidence, error) { return nil, nil }},
+			}})
 		origTx := core.Service.ExecutionTransaction
 		core.Service.ExecutionTransaction = func(ctx context.Context, sid string, apply func(context.Context, service.ExecutionStores) error) error {
 			return origTx(ctx, sid, func(tx context.Context, es service.ExecutionStores) error {
@@ -733,15 +735,17 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 			}).ServeHTTP(rec, r)
 			return rec.Result(), nil
 		})}
-		core = wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), HTTPClient: loops, EffectAdapters: map[string]effect.AdapterClient{
-			"fail-ext": &y5AdapterStub{onDispatch: func(_ context.Context, e effect.Effect) (*effect.Evidence, error) {
-				return &effect.Evidence{
-					Key: e.Key, AdapterID: e.AdapterID, Recipient: e.Recipient,
-					ParamsSHA256: e.ParamsSHA256, DispatchEpoch: e.DispatchEpoch,
-					ReceiverReceiptID: "fail:1", Outcome: effect.FailedConfirmed,
-				}, nil
-			}},
-		}})
+		core = wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), HTTPClient: loops,
+			AdapterCatalog: testAdapterCatalog(t, testAdapter("fail-ext", "fail", "fail-ext", "res://1")),
+			EffectAdapters: map[string]effect.AdapterClient{
+				"fail-ext": &y5AdapterStub{onDispatch: func(_ context.Context, e effect.Effect) (*effect.Evidence, error) {
+					return &effect.Evidence{
+						Key: e.Key, AdapterID: e.AdapterID, Recipient: e.Recipient,
+						ParamsSHA256: e.ParamsSHA256, DispatchEpoch: e.DispatchEpoch,
+						ReceiverReceiptID: "fail:1", Outcome: effect.FailedConfirmed,
+					}, nil
+				}},
+			}})
 		sid, err := core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "companion"})
 		executionMust(t, err)
 		sub, err := core.Service.Submit(t.Context(), sid, model.TextBlocks("hi"))
