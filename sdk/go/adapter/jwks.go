@@ -10,13 +10,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ruipengliu/yanshi/api/jcs"
 )
 
+// ErrStaleJWKS indicates that a previously loaded key set could not be refreshed in time.
+var ErrStaleJWKS = errors.New("adapter: stale jwks snapshot")
+
 const (
+	// DefaultJWKSMaxAge limits trust in a cached JWKS snapshot.
+	DefaultJWKSMaxAge = 5 * time.Minute
 	// PurposeApprovalProof is the kernel token purpose reserved for approval proofs.
 	PurposeApprovalProof = "approval_proof"
 	// DefaultApprovalProofMaxTTL matches the kernel's maximum approval proof lifetime.
@@ -78,11 +86,13 @@ type ProofVerifier interface {
 	VerifyApprovalProof(token, domain string, binding ApprovalProofBinding) (TokenLifetime, error)
 }
 
-// StaticVerifier verifies Ed25519 approval proofs against an immutable snapshot of public keys.
+// StaticVerifier verifies Ed25519 proofs against an immutable snapshot of public keys.
 type StaticVerifier struct {
-	now    func() time.Time
-	maxTTL time.Duration
-	keys   map[string]PublicKey
+	now             func() time.Time
+	maxTTL          time.Duration
+	keys            map[string]PublicKey
+	executionMaxTTL time.Duration
+	fingerprint     string
 }
 
 // NewStaticVerifier constructs a verifier from explicit public keys.
@@ -97,13 +107,14 @@ func NewStaticVerifier(now func() time.Time, maxTTL time.Duration, keys ...Publi
 		now = time.Now
 	}
 	v := &StaticVerifier{
-		now:    now,
-		maxTTL: maxTTL,
-		keys:   make(map[string]PublicKey, len(keys)),
+		now:             now,
+		maxTTL:          maxTTL,
+		executionMaxTTL: DefaultExecutionProofMaxTTL,
+		keys:            make(map[string]PublicKey, len(keys)),
 	}
 	seenPub := make(map[[ed25519.PublicKeySize]byte]struct{}, len(keys))
 	for _, k := range keys {
-		if !validText(k.Purpose, k.Domain, k.KID) || len(k.PublicKey) != ed25519.PublicKeySize {
+		if (k.Purpose != "step_token" && k.Purpose != PurposeApprovalProof && k.Purpose != PurposeExecutionProof) || !validText(k.Domain, k.KID) || len(k.PublicKey) != ed25519.PublicKeySize {
 			return nil, errors.New("adapter: invalid kernel public key")
 		}
 		if _, dup := v.keys[k.KID]; dup {
@@ -117,8 +128,34 @@ func NewStaticVerifier(now func() time.Time, maxTTL time.Duration, keys ...Publi
 		k.PublicKey = bytes.Clone(k.PublicKey)
 		v.keys[k.KID] = k
 	}
+	set := JWKS{Keys: make([]JWK, 0, len(keys))}
+	for _, k := range keys {
+		set.Keys = append(set.Keys, JWK{Kty: "OKP", Crv: "Ed25519", Alg: "EdDSA", Use: "sig", KID: k.KID,
+			X: base64.RawURLEncoding.EncodeToString(k.PublicKey), Purpose: k.Purpose, Domain: k.Domain})
+	}
+	sort.Slice(set.Keys, func(i, j int) bool { return set.Keys[i].KID < set.Keys[j].KID })
+	raw, err := json.Marshal(set)
+	if err != nil {
+		return nil, err
+	}
+	v.fingerprint, err = jcs.ParamsSHA256(raw)
+	if err != nil {
+		return nil, err
+	}
 	return v, nil
 }
+
+// KeysetFingerprint validates the key set and hashes the JCS document sorted by kid.
+func KeysetFingerprint(set JWKS) (string, error) {
+	v, err := NewVerifierFromJWKS(nil, 0, set)
+	if err != nil {
+		return "", err
+	}
+	return v.KeysetSHA256(), nil
+}
+
+// KeysetSHA256 returns the canonical fingerprint of the public key snapshot.
+func (v *StaticVerifier) KeysetSHA256() string { return v.fingerprint }
 
 // NewVerifierFromJWKS constructs a StaticVerifier from a parsed kernel JWKS document.
 func NewVerifierFromJWKS(now func() time.Time, maxTTL time.Duration, set JWKS) (*StaticVerifier, error) {
@@ -141,51 +178,67 @@ func NewVerifierFromJWKS(now func() time.Time, maxTTL time.Duration, set JWKS) (
 	return NewStaticVerifier(now, maxTTL, keys...)
 }
 
-// VerifyApprovalProof validates an EdDSA JWT approval proof using only the Go standard library.
-func (v *StaticVerifier) VerifyApprovalProof(token, domain string, b ApprovalProofBinding) (TokenLifetime, error) {
-	if !validText(domain) || !b.valid() {
-		return TokenLifetime{}, ErrInvalidToken
+func proofKeyID(token string) (string, bool) {
+	encoded, _, ok := strings.Cut(token, ".")
+	if !ok {
+		return "", false
 	}
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return TokenLifetime{}, ErrInvalidToken
-	}
-	headerBytes, err := base64.RawURLEncoding.Strict().DecodeString(parts[0])
-	if err != nil {
-		return TokenLifetime{}, ErrInvalidToken
-	}
-	payloadBytes, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
-	if err != nil {
-		return TokenLifetime{}, ErrInvalidToken
-	}
-	sig, err := base64.RawURLEncoding.Strict().DecodeString(parts[2])
-	if err != nil || len(sig) != ed25519.SignatureSize {
-		return TokenLifetime{}, ErrInvalidToken
-	}
-	// Reject non-canonical base64url encodings.
-	if base64.RawURLEncoding.EncodeToString(headerBytes) != parts[0] ||
-		base64.RawURLEncoding.EncodeToString(payloadBytes) != parts[1] ||
-		base64.RawURLEncoding.EncodeToString(sig) != parts[2] {
-		return TokenLifetime{}, ErrInvalidToken
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || base64.RawURLEncoding.EncodeToString(raw) != encoded {
+		return "", false
 	}
 	var hdr struct {
 		Alg string `json:"alg"`
 		Typ string `json:"typ"`
 		KID string `json:"kid"`
 	}
-	if err := decodeStrictObject(headerBytes, &hdr); err != nil {
-		return TokenLifetime{}, ErrInvalidToken
+	if decodeStrictObject(raw, &hdr) != nil || hdr.Alg != "EdDSA" || (hdr.Typ != "" && hdr.Typ != "JWT") || !validText(hdr.KID) {
+		return "", false
 	}
-	if hdr.Alg != "EdDSA" || (hdr.Typ != "" && hdr.Typ != "JWT") || !validText(hdr.KID) {
-		return TokenLifetime{}, ErrInvalidToken
+	return hdr.KID, true
+}
+
+func (v *StaticVerifier) verifySignature(token, domain, purpose string) ([]byte, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return nil, ErrInvalidToken
 	}
-	pub, ok := v.keys[hdr.KID]
-	if !ok || pub.Purpose != PurposeApprovalProof || pub.Domain != domain {
-		return TokenLifetime{}, ErrInvalidToken
+	payloadBytes, err := base64.RawURLEncoding.Strict().DecodeString(parts[1])
+	if err != nil {
+		return nil, ErrInvalidToken
+	}
+	sig, err := base64.RawURLEncoding.Strict().DecodeString(parts[2])
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return nil, ErrInvalidToken
+	}
+	// Reject non-canonical base64url encodings.
+	if base64.RawURLEncoding.EncodeToString(payloadBytes) != parts[1] ||
+		base64.RawURLEncoding.EncodeToString(sig) != parts[2] {
+		return nil, ErrInvalidToken
+	}
+	kid, ok := proofKeyID(token)
+	if !ok {
+		return nil, ErrInvalidToken
+	}
+	pub, ok := v.keys[kid]
+	if !ok || pub.Purpose != purpose || pub.Domain != domain {
+		return nil, ErrInvalidToken
 	}
 	signingInput := parts[0] + "." + parts[1]
 	if !ed25519.Verify(pub.PublicKey, []byte(signingInput), sig) {
+		return nil, ErrInvalidToken
+	}
+	return payloadBytes, nil
+}
+
+// VerifyApprovalProof validates an EdDSA JWT approval proof using only the Go standard library.
+func (v *StaticVerifier) VerifyApprovalProof(token, domain string, b ApprovalProofBinding) (TokenLifetime, error) {
+	if !validText(domain) || !b.valid() {
 		return TokenLifetime{}, ErrInvalidToken
+	}
+	payloadBytes, err := v.verifySignature(token, domain, PurposeApprovalProof)
+	if err != nil {
+		return TokenLifetime{}, err
 	}
 	var claims approvalProofClaims
 	if err := decodeStrictObject(payloadBytes, &claims); err != nil {
@@ -302,6 +355,12 @@ func decodeStrictObject(raw []byte, dst any) error {
 		if !ok {
 			return errors.New("expected string key")
 		}
+		// encoding/json 会忽略大小写匹配字段，协议字段只使用小写 ASCII 和数字。
+		for _, r := range key {
+			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_') {
+				return errors.New("invalid json key")
+			}
+		}
 		if _, dup := seen[key]; dup {
 			return fmt.Errorf("duplicate key %q", key)
 		}
@@ -309,6 +368,9 @@ func decodeStrictObject(raw []byte, dst any) error {
 		var skip json.RawMessage
 		if err := dec.Decode(&skip); err != nil {
 			return err
+		}
+		if bytes.Equal(skip, []byte("null")) {
+			return errors.New("unexpected null")
 		}
 	}
 	endTok, err := dec.Token()
@@ -339,11 +401,14 @@ type JWKSVerifier struct {
 	maxTTL  time.Duration
 	minGap  time.Duration
 
-	refreshMu   sync.Mutex
-	mu          sync.RWMutex
-	snapshot    *StaticVerifier
-	fetched     time.Time
-	lastAttempt time.Time
+	refreshMu       sync.Mutex
+	mu              sync.RWMutex
+	snapshot        *StaticVerifier
+	fetched         time.Time
+	lastAttempt     time.Time
+	maxAge          time.Duration
+	executionMaxTTL time.Duration
+	refreshFailed   bool
 }
 
 // NewJWKSVerifier creates a verifier that loads public keys from /.well-known/yanshi-jwks.json.
@@ -358,11 +423,13 @@ func NewJWKSVerifier(jwksURL string, client *http.Client, now func() time.Time, 
 		maxTTL = DefaultApprovalProofMaxTTL
 	}
 	return &JWKSVerifier{
-		jwksURL: jwksURL,
-		client:  client,
-		now:     now,
-		maxTTL:  maxTTL,
-		minGap:  2 * time.Second,
+		jwksURL:         jwksURL,
+		client:          client,
+		now:             now,
+		maxTTL:          maxTTL,
+		minGap:          2 * time.Second,
+		maxAge:          DefaultJWKSMaxAge,
+		executionMaxTTL: DefaultExecutionProofMaxTTL,
 	}
 }
 
@@ -376,6 +443,7 @@ func (v *JWKSVerifier) Refresh(ctx context.Context) error {
 func (v *JWKSVerifier) refreshLocked(ctx context.Context) error {
 	v.mu.Lock()
 	v.lastAttempt = v.now()
+	v.refreshFailed = true
 	v.mu.Unlock()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, v.jwksURL, nil)
@@ -403,49 +471,102 @@ func (v *JWKSVerifier) refreshLocked(ctx context.Context) error {
 		return err
 	}
 	v.mu.Lock()
+	next.executionMaxTTL = v.executionMaxTTL
 	v.snapshot = next
+	v.refreshFailed = false
 	v.fetched = v.now()
 	v.mu.Unlock()
 	return nil
 }
 
-// VerifyApprovalProof verifies token against the cached JWKS, refreshing once on miss or cold start.
-func (v *JWKSVerifier) VerifyApprovalProof(token, domain string, binding ApprovalProofBinding) (TokenLifetime, error) {
+// SetMaxAge changes the maximum cache age. Zero disables age-based refresh.
+func (v *JWKSVerifier) SetMaxAge(d time.Duration) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if d < 0 {
+		d = DefaultJWKSMaxAge
+	}
+	v.maxAge = d
+}
+
+// SetExecutionProofMaxTTL tightens the execution proof lifetime limit.
+// Non-positive values restore the default. The limit cannot exceed 60 seconds.
+func (v *JWKSVerifier) SetExecutionProofMaxTTL(d time.Duration) {
+	if d <= 0 || d > DefaultExecutionProofMaxTTL {
+		d = DefaultExecutionProofMaxTTL
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.executionMaxTTL = d
+	if v.snapshot != nil {
+		next := *v.snapshot
+		next.executionMaxTTL = d
+		v.snapshot = &next
+	}
+}
+
+// KeysetSHA256 returns the last loaded fingerprint, or an empty string before the first fetch.
+func (v *JWKSVerifier) KeysetSHA256() string {
 	v.mu.RLock()
-	snap := v.snapshot
-	v.mu.RUnlock()
-	if snap != nil {
-		life, err := snap.VerifyApprovalProof(token, domain, binding)
-		if err == nil || errors.Is(err, ErrApprovalExpired) {
-			return life, err
+	defer v.mu.RUnlock()
+	if v.snapshot == nil {
+		return ""
+	}
+	return v.snapshot.KeysetSHA256()
+}
+
+func (v *JWKSVerifier) cached(kid string) (snap *StaticVerifier, stale, backoff bool) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	now := v.now()
+	stale = v.snapshot != nil && v.maxAge > 0 && !now.Before(v.fetched.Add(v.maxAge))
+	// 首次过期必须刷新，即使最近刚成功拉取过。失败退避期间仍拒绝陈旧快照。
+	backoff = (!stale || v.refreshFailed) && !v.lastAttempt.IsZero() && now.Before(v.lastAttempt.Add(v.minGap))
+	if !stale && v.snapshot != nil {
+		if _, ok := v.snapshot.keys[kid]; ok {
+			return v.snapshot, false, backoff
 		}
+	}
+	return nil, stale, backoff
+}
+
+func (v *JWKSVerifier) snapshotFor(token string) (*StaticVerifier, error) {
+	kid, ok := proofKeyID(token)
+	if !ok {
+		return nil, ErrInvalidToken
+	}
+	if snap, _, _ := v.cached(kid); snap != nil {
+		return snap, nil
 	}
 	v.refreshMu.Lock()
-	v.mu.RLock()
-	snap = v.snapshot
-	lastAttempt := v.lastAttempt
-	v.mu.RUnlock()
+	defer v.refreshMu.Unlock()
+	snap, stale, backoff := v.cached(kid)
 	if snap != nil {
-		if life, err := snap.VerifyApprovalProof(token, domain, binding); err == nil || errors.Is(err, ErrApprovalExpired) {
-			v.refreshMu.Unlock()
-			return life, err
-		}
+		return snap, nil
 	}
-	if lastAttempt.IsZero() || !v.now().Before(lastAttempt.Add(v.minGap)) {
+	if !backoff {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 		err := v.refreshLocked(ctx)
-		cancel()
-		if err != nil {
-			v.refreshMu.Unlock()
-			return TokenLifetime{}, err
+		snap, stale, _ = v.cached(kid)
+		if err != nil && !stale {
+			return nil, err
 		}
 	}
-	v.mu.RLock()
-	snap = v.snapshot
-	v.mu.RUnlock()
-	v.refreshMu.Unlock()
+	if stale {
+		return nil, ErrStaleJWKS
+	}
 	if snap == nil {
-		return TokenLifetime{}, ErrInvalidToken
+		return nil, ErrInvalidToken
+	}
+	return snap, nil
+}
+
+// VerifyApprovalProof checks the proof against a fresh snapshot, refreshing once on a key miss.
+func (v *JWKSVerifier) VerifyApprovalProof(token, domain string, binding ApprovalProofBinding) (TokenLifetime, error) {
+	snap, err := v.snapshotFor(token)
+	if err != nil {
+		return TokenLifetime{}, err
 	}
 	return snap.VerifyApprovalProof(token, domain, binding)
 }

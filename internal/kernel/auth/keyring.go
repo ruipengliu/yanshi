@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ruipengliu/yanshi/api/jcs"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
@@ -23,8 +24,10 @@ import (
 type Purpose string
 
 const (
-	PurposeStepToken     Purpose = "step_token"
-	PurposeApprovalProof Purpose = "approval_proof"
+	PurposeStepToken            Purpose = "step_token"
+	PurposeApprovalProof        Purpose = "approval_proof"
+	PurposeExecutionProof       Purpose = "execution_proof"
+	DefaultExecutionProofMaxTTL         = 60 * time.Second
 
 	// DefaultApprovalProofMaxTTL 是审批凭证的默认最长有效期。
 	DefaultApprovalProofMaxTTL = 5 * time.Minute
@@ -38,7 +41,7 @@ type kernelScope struct {
 }
 
 func (s kernelScope) valid() bool {
-	return (s.purpose == PurposeStepToken || s.purpose == PurposeApprovalProof) && validKernelText(s.domain)
+	return (s.purpose == PurposeStepToken || s.purpose == PurposeApprovalProof || s.purpose == PurposeExecutionProof) && validKernelText(s.domain)
 }
 
 type kernelSigningKey struct {
@@ -121,13 +124,22 @@ func (r *KernelKeyring) LoadPublicPEM(purpose Purpose, domain, kid string, data 
 
 // HasStepKeys 区分仅配置审批的部署与已启用步令牌签发的部署。
 func (r *KernelKeyring) HasStepKeys() bool {
+	return r.hasKeys(PurposeStepToken)
+}
+
+// HasExecutionKeys 检查是否持有任一隔离域的执行许可密钥。
+func (r *KernelKeyring) HasExecutionKeys() bool {
+	return r.hasKeys(PurposeExecutionProof)
+}
+
+func (r *KernelKeyring) hasKeys(purpose Purpose) bool {
 	if r == nil {
 		return false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	for scope := range r.buckets {
-		if scope.purpose == PurposeStepToken {
+		if scope.purpose == purpose {
 			return true
 		}
 	}
@@ -136,12 +148,21 @@ func (r *KernelKeyring) HasStepKeys() bool {
 
 // CanSignStepToken 检查指定隔离域当前的步令牌签发者。轮换期仅用于验签的公钥不算。
 func (r *KernelKeyring) CanSignStepToken(domain string) bool {
+	return r.canSign(kernelScope{PurposeStepToken, domain})
+}
+
+// CanSignExecutionProof 检查当前签发密钥是否包含执行许可私钥。
+func (r *KernelKeyring) CanSignExecutionProof(domain string) bool {
+	return r.canSign(kernelScope{PurposeExecutionProof, domain})
+}
+
+func (r *KernelKeyring) canSign(scope kernelScope) bool {
 	if r == nil {
 		return false
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return hasSigner(r.buckets[kernelScope{PurposeStepToken, domain}])
+	return hasSigner(r.buckets[scope])
 }
 
 func hasSigner(keys []kernelSigningKey) bool {
@@ -320,4 +341,18 @@ func (r *KernelKeyring) JWKSHandler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(r.JWKS())
 	})
+}
+
+// KeysetFingerprint 校验公钥集，按 kid 排序后计算整个 JWKS 的 JCS 摘要。
+func KeysetFingerprint(set JWKS) (string, error) {
+	if _, err := NewKernelVerifierFromJWKS(nil, 0, set); err != nil {
+		return "", err
+	}
+	set.Keys = append([]JWK{}, set.Keys...)
+	sort.Slice(set.Keys, func(i, j int) bool { return set.Keys[i].KID < set.Keys[j].KID })
+	raw, err := json.Marshal(set)
+	if err != nil {
+		return "", err
+	}
+	return jcs.ParamsSHA256(raw)
 }

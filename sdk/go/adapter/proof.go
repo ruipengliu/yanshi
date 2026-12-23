@@ -187,7 +187,25 @@ func validExternalURL(raw string) bool {
 		return false
 	}
 	tld := labels[len(labels)-1]
-	return tld != "" && tld[0] >= 'a' && tld[0] <= 'z'
+	if tld == "" || tld[0] < 'a' || tld[0] > 'z' {
+		return false
+	}
+	switch tld {
+	case "local", "localhost", "internal", "lan":
+		return false
+	}
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			letter := r >= 'a' && r <= 'z'
+			if !letter && r != '-' && (r < '0' || r > '9') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // ProofGuard enforces approval proof validity, dispatch deadlines, JCS digest bindings,
@@ -196,6 +214,12 @@ type ProofGuard struct {
 	Now      func() time.Time
 	Verifier ProofVerifier
 	Deduper  ReceiptDeduper
+	// ExecutionVerifier defaults to Verifier when it also verifies execution proofs.
+	ExecutionVerifier ExecutionProofVerifier
+	// Checker is mandatory for controlled dispatch.
+	Checker ExecutionChecker
+	// MaxCheckWindow limits the time to start after a successful check. Zero uses DefaultMaxCheckWindow.
+	MaxCheckWindow time.Duration
 }
 
 // Authorize validates req against spec and cmd, claiming the proof jti in Deduper.
