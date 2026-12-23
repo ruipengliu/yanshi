@@ -15,32 +15,37 @@ import (
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
 const (
-	toolsPath   = "/v2/adapter/mcp/tools"
-	invokePath  = "/v2/adapter/mcp/invoke"
-	tokenHeader = "X-Yanshi-Adapter-Token"
+	controlledDispatchPath = "/v2/adapter/mcp/controlled-dispatch"
+	toolsPath              = "/v2/adapter/mcp/tools"
+	invokePath             = "/v2/adapter/mcp/invoke"
+	tokenHeader            = "X-Yanshi-Adapter-Token"
 )
 
 // Handler 为受信 Worker 提供既有 MCP 目录和执行入口。部署方负责限制监听地址。
 type Handler struct {
-	Source capability.MCPSource
-	Token  string
+	RequireControlled bool
+	Source            capability.MCPSource
+	Token             string
 	// RestoreContext 恢复旁听引用的序号上界与可信页的预算，供既有连接器使用。
 	RestoreContext func(inv *capability.Invocation, sessionSeq uint64, maxToolResult int)
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != toolsPath && r.URL.Path != invokePath {
+	if r.URL.Path != toolsPath && r.URL.Path != invokePath && r.URL.Path != controlledDispatchPath {
 		http.NotFound(w, r)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	if h.Token != "" && !validToken(h.Token, r.Header.Get(tokenHeader)) {
 		http.Error(w, "invalid adapter token", http.StatusUnauthorized)
 		return
@@ -50,11 +55,22 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
-		http.Error(w, "expected application/json", http.StatusUnsupportedMediaType)
+	if r.URL.Path == invokePath {
+		conn, _ := h.Source.(*mcpcap.Connector)
+		if h.RequireControlled || (conn != nil && conn.Controlled != nil && !conn.Controlled.AllowLegacyReadOnly) {
+			http.Error(w, "MCP tools require controlled dispatch", http.StatusForbidden)
+			return
+		}
+	}
+	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || (mediaType != "application/json" && !(r.URL.Path == controlledDispatchPath && mediaType == "application/x-protobuf")) {
+		http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.Path == controlledDispatchPath {
+		h.controlled(w, r, mediaType)
+		return
+	}
 	if r.URL.Path == toolsPath {
 		h.tools(w, r)
 		return
@@ -100,7 +116,7 @@ func (h Handler) tools(w http.ResponseWriter, r *http.Request) {
 	for _, tool := range tools {
 		summarizer, ok := tool.Local.(capability.ApprovalSummarizer)
 		out = append(out, toolSpec{
-			Spec: tool.Spec, EffectSpec: effectSpec(tool.Spec.Name),
+			Spec: tool.Spec, EffectSpec: mcpcap.EffectSpec(tool),
 			TaintGated: ok && summarizer.ApprovalSummary(capability.Invocation{}) != "",
 		})
 	}
@@ -127,6 +143,10 @@ func (h Handler) invoke(w http.ResponseWriter, r *http.Request) {
 		if tool.Spec.Name != name {
 			continue
 		}
+		if !tool.Spec.ReadOnly || tool.Spec.Risk != v2.Risk_RISK_LOW {
+			http.Error(w, "write MCP tools require controlled dispatch", http.StatusForbidden)
+			return
+		}
 		if target != nil {
 			http.Error(w, "ambiguous MCP tool", http.StatusConflict)
 			return
@@ -145,6 +165,42 @@ func (h Handler) invoke(w http.ResponseWriter, r *http.Request) {
 		h.RestoreContext(&inv, req.SessionSeq, req.MaxToolResult)
 	}
 	result, err := invokeTool(r.Context(), target, inv)
+	writeResult(w, result, err)
+}
+
+func (h Handler) controlled(w http.ResponseWriter, r *http.Request, mediaType string) {
+	decode := v2.DecodeControlledDispatchJSON
+	if mediaType == "application/x-protobuf" {
+		decode = v2.DecodeControlledDispatchProto
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<20))
+	if err != nil {
+		http.Error(w, "invalid dispatch", http.StatusBadRequest)
+		return
+	}
+	d, err := decode(raw)
+	if err != nil {
+		http.Error(w, "invalid dispatch", http.StatusBadRequest)
+		return
+	}
+	source, ok := h.Source.(ControlledSource)
+	if !ok {
+		http.Error(w, "controlled dispatch unavailable", http.StatusForbidden)
+		return
+	}
+	result, err := source.InvokeControlled(r.Context(), d)
+	switch {
+	case errors.Is(err, adapter.ErrExecutionDenied), errors.Is(err, adapter.ErrInvalidToken), errors.Is(err, adapter.ErrInvalidBinding),
+		errors.Is(err, adapter.ErrDispatchDeadline), errors.Is(err, adapter.ErrReplayConflict):
+		http.Error(w, "controlled dispatch denied", http.StatusForbidden)
+	case err != nil && !capability.IsToolError(err):
+		http.Error(w, "MCP upstream failed", http.StatusBadGateway)
+	default:
+		writeResult(w, result, err)
+	}
+}
+
+func writeResult(w http.ResponseWriter, result capability.Result, err error) {
 	if err != nil {
 		message := err.Error()
 		writeJSON(w, invokeResponse{Error: &message, IsToolError: capability.IsToolError(err)})
@@ -214,6 +270,22 @@ func (s *RemoteSource) invoke(ctx context.Context, request invokeRequest) (capab
 	if err := s.post(ctx, invokePath, request, &response); err != nil {
 		return capability.Result{}, err
 	}
+	return response.result()
+}
+
+func (s *RemoteSource) invokeControlled(ctx context.Context, d *v2.ControlledDispatch) (capability.Result, error) {
+	data, err := proto.Marshal(d)
+	if err != nil {
+		return capability.Result{}, err
+	}
+	var response invokeResponse
+	if err := s.send(ctx, controlledDispatchPath, "application/x-protobuf", data, &response); err != nil {
+		return capability.Result{}, err
+	}
+	return response.result()
+}
+
+func (response invokeResponse) result() (capability.Result, error) {
 	if response.Error != nil {
 		if response.IsToolError {
 			return capability.Result{}, &capability.ToolError{Message: *response.Error}
@@ -236,11 +308,15 @@ func (s *RemoteSource) post(ctx context.Context, path string, input, output any)
 	if err != nil {
 		return err
 	}
+	return s.send(ctx, path, "application/json", data, output)
+}
+
+func (s *RemoteSource) send(ctx context.Context, path, mediaType string, data []byte, output any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url+path, bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Type", mediaType)
 	if s.token != "" {
 		req.Header.Set(tokenHeader, s.token)
 	}
@@ -249,8 +325,14 @@ func (s *RemoteSource) post(ctx context.Context, path string, input, output any)
 		return err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
+	switch res.StatusCode {
+	case http.StatusOK:
+		return json.NewDecoder(res.Body).Decode(output)
+	case http.StatusForbidden:
+		return fmt.Errorf("%w: adapter MCP HTTP %d", adapter.ErrExecutionDenied, res.StatusCode)
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusUnsupportedMediaType:
+		return fmt.Errorf("%w: adapter MCP HTTP %d", adapter.ErrInvalidToken, res.StatusCode)
+	default:
 		return fmt.Errorf("adapter MCP request failed (HTTP %d)", res.StatusCode)
 	}
-	return json.NewDecoder(res.Body).Decode(output)
 }

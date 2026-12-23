@@ -12,6 +12,7 @@ import (
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -482,7 +483,7 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 }
 
 func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) {
-	clk := clock.NewFake(time.Unix(1700000000, 0))
+	clk := clock.NewFake(time.Now().Truncate(time.Second))
 	targets, err := target.NewRegistry(&target.Target{BusinessLine: "biz",
 		ID: "companion", Version: "1", Decider: target.DeciderEndpoint{URL: "http://v2.decider.test", GuaranteeTier: decider.TierL0Mediated},
 		Capabilities: []string{"echo_cap", "mcp:crm/*", "device:*"},
@@ -501,16 +502,20 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 			return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "mcp-write-ok"}}}, nil
 		})
 	mcpHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return mcpSrv }, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
-	httpSrv := httptest.NewServer(mcpHandler)
+	httpSrv := httptest.NewTestServer(t, mcpHandler)
+	mcpClient := httpSrv.Client()
 	defer httpSrv.Close()
 	srvCfg := mcpcap.Server{Name: "crm", BusinessLine: "biz", URL: httpSrv.URL, Timeout: 5 * time.Second}
 	srvCfg.Tools.Allow = []string{"*"}
 	srvCfg.Tools.NoApproval = []string{"write_item"}
 	connector := &mcpcap.Connector{
-		Servers: []mcpcap.Server{srvCfg},
+		Servers: []mcpcap.Server{srvCfg}, HTTPClient: mcpClient,
 	}
 	defer connector.Close()
 
+	keys, err := auth.NewKernelKeyring(clk, 0)
+	executionMust(t, err)
+	executionMust(t, keys.GenerateKey(auth.PurposeExecutionProof, "biz", "biz-exec"))
 	stores := wiring.Memory(clk)
 	core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), MCP: connector, Local: []capability.Capability{
 		capability.Func{
@@ -519,10 +524,12 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 				return model.TextBlocks("cap-result-payload"), nil
 			},
 		},
-	}, Security: wiring.SecurityOptions{NodeAuth: node.InsecureDevAuth{}}})
+	}, Security: wiring.SecurityOptions{NodeAuth: node.InsecureDevAuth{}, KernelKeys: keys}})
+	connector.Controlled, err = mcpcap.NewLocalControlledConfig(keys.JWKS(), clk.Now, core.Service.CheckExecution)
+	executionMust(t, err)
 	_, err = core.Hub.Connect(t.Context(), &v2.Hello{
 		NodeId: "phone-1", Label: "phone", BusinessLine: "biz", EndUser: "user",
-		Capabilities: []*v2.CapabilitySpec{{Name: "ping", Risk: v2.Risk_RISK_LOW}},
+		Capabilities: []*v2.CapabilitySpec{{Name: "ping", Risk: v2.Risk_RISK_LOW, ReadOnly: proto.Bool(true)}},
 	})
 	executionMust(t, err)
 

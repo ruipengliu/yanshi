@@ -24,6 +24,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
 func (k *Kernel) DispatchPendingEffect(ctx context.Context, st *session.State, execID string) (bool, error) {
@@ -233,15 +234,35 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 	}
 	var res capability.Result
 	var execErr error
-	if ri, ok := tool.Local.(capability.ResultInvoker); ok {
-		res, execErr = ri.InvokeResult(callCtx, inv)
-	} else {
-		res.Content, execErr = tool.Local.Invoke(callCtx, inv)
+	mcp := capname.IsMCP(tool.Spec.Name)
+	ci, controlled := tool.Local.(capability.ControlledInvoker)
+	keys := k.opts.Security.KernelKeys
+	switch {
+	case mcp && keys != nil && keys.HasExecutionKeys():
+		if !controlled {
+			return nil, service.ErrExecutionConfiguration
+		}
+		d, err := k.Service.BuildControlledDispatch(callCtx, sent.Key, service.ControlledDispatchOptions{Audience: sent.AdapterID})
+		if err != nil {
+			return nil, err
+		}
+		if d.Request.DispatchEpoch != uint64(sent.DispatchEpoch) || d.Request.DeliveryNo != uint64(sent.DeliveryNo) {
+			return nil, effect.ErrTransition
+		}
+		res, execErr = ci.InvokeControlled(callCtx, d)
+	case mcp && (!tool.Spec.ReadOnly || sent.ApprovalProofID != "" || tool.RequiresApproval()):
+		return nil, service.ErrExecutionConfiguration
+	default:
+		if ri, ok := tool.Local.(capability.ResultInvoker); ok {
+			res, execErr = ri.InvokeResult(callCtx, inv)
+		} else {
+			res.Content, execErr = tool.Local.Invoke(callCtx, inv)
+		}
 	}
 	if errors.Is(execErr, context.Canceled) || errors.Is(execErr, context.DeadlineExceeded) {
 		return nil, execErr
 	}
-	if execErr != nil && !tool.Spec.ReadOnly && !capability.IsToolError(execErr) && capname.IsMCP(tool.Spec.Name) {
+	if execErr != nil && mcp && !capability.IsToolError(execErr) && (!tool.Spec.ReadOnly || isControlledAuthError(execErr)) {
 		return nil, execErr
 	}
 	outcome := effect.Succeeded
@@ -274,6 +295,11 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 		EvidenceMediaType: mediaType,
 		Untrusted:         capname.IsMCP(tool.Spec.Name) && len(res.Page) == 0,
 	}, nil
+}
+
+func isControlledAuthError(err error) bool {
+	return errors.Is(err, adapter.ErrExecutionDenied) || errors.Is(err, adapter.ErrInvalidToken) || errors.Is(err, adapter.ErrInvalidBinding) ||
+		errors.Is(err, adapter.ErrReplayConflict) || errors.Is(err, adapter.ErrDispatchDeadline)
 }
 
 func supportsCatalogRetry(tool capability.Tool) bool {

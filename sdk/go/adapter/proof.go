@@ -35,10 +35,30 @@ type ReceiptDeduper interface {
 	Claim(ctx context.Context, effectID, jti string, mode v2.IdempotencyMode) (replay bool, err error)
 }
 
+// ProofDeduper records proof identifiers for controlled dispatches.
+type ProofDeduper = ReceiptDeduper
+
 // MemDeduper is an in-memory ReceiptDeduper suitable for tests, demos, and single-process runs.
 type MemDeduper struct {
-	mu     sync.Mutex
-	claims map[string]proofClaim
+	mu       sync.Mutex
+	claims   map[string]proofClaim
+	previous map[string]proofClaim
+	now      func() time.Time
+	window   time.Duration
+	rotateAt time.Time
+}
+
+// NewMemDeduper keeps claims for at least one window, defaulting to the
+// maximum approval lifetime plus the allowed clock skew.
+// The zero value of MemDeduper never expires claims.
+func NewMemDeduper(now func() time.Time, window time.Duration) *MemDeduper {
+	if now == nil {
+		now = time.Now
+	}
+	if window <= 0 {
+		window = DefaultApprovalProofMaxTTL + clockSkew
+	}
+	return &MemDeduper{now: now, window: window}
 }
 
 type proofClaim struct {
@@ -57,7 +77,17 @@ func (d *MemDeduper) Claim(ctx context.Context, effectID, jti string, mode v2.Id
 	if effectID == "" || jti == "" || !validIdempotencyMode(mode) {
 		return false, ErrInvalidToken
 	}
-	if prior, ok := d.claims[jti]; ok {
+	if d.now != nil {
+		if now := d.now(); !now.Before(d.rotateAt) {
+			d.previous, d.claims = d.claims, nil
+			d.rotateAt = now.Add(d.window)
+		}
+	}
+	prior, ok := d.claims[jti]
+	if !ok {
+		prior, ok = d.previous[jti]
+	}
+	if ok {
 		const keyed = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 		if prior.effectID != effectID || prior.mode != keyed || mode != keyed {
 			return false, ErrReplayConflict

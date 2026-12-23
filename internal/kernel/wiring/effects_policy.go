@@ -223,7 +223,9 @@ func (k *Kernel) resolveCatalogToolEffect(ctx context.Context, st *session.State
 		return service.EffectPolicy{}, err
 	}
 	taintGated := false
-	if capname.IsMCP(tool.Spec.Name) {
+	receiver, operation := fallbackStr(tool.NodeID, recipient), fallbackStr(tool.Capability, capID)
+	if server, _, ok := capname.ParseMCPServer(tool.Spec.Name); ok {
+		receiver, operation = capname.MCPReceiverID(server), capID
 		if s, ok := tool.Local.(capability.ApprovalSummarizer); ok && s.ApprovalSummary(capability.Invocation{}) != "" {
 			taintGated = true
 		}
@@ -237,8 +239,8 @@ func (k *Kernel) resolveCatalogToolEffect(ctx context.Context, st *session.State
 		LocalDestination:        true,
 		DestinationBusinessLine: bl,
 		AdapterID:               adapterID,
-		Operation:               fallbackStr(tool.Capability, capID),
-		ReceiverID:              fallbackStr(tool.NodeID, recipient),
+		Operation:               operation,
+		ReceiverID:              receiver,
 		AllowWithoutApproval:    !tool.RequiresApproval(),
 		RequiredParams:          fields,
 		AllowUntrusted:          !tool.RequiresApproval() && (tool.Spec.ReadOnly || !taintGated),

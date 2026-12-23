@@ -73,6 +73,9 @@ func OriginBusinessLines(labels []string) []string {
 	return slices.Compact(out)
 }
 
+// HasSensitiveLabel 按披露策略判断已规范化的标签是否包含敏感来源。
+func HasSensitiveLabel(labels []string) bool { return sensitive(labels) }
+
 func sensitive(labels []string) bool {
 	return slices.ContainsFunc(labels, func(label string) bool {
 		return strings.HasPrefix(label, "sensitivity:") || strings.HasPrefix(label, "consent:") ||

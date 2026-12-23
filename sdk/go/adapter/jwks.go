@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -458,15 +459,7 @@ func (v *JWKSVerifier) refreshLocked(ctx context.Context) error {
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("adapter: jwks http %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return errors.New("adapter: jwks read failed")
-	}
-	var set JWKS
-	if err := json.Unmarshal(body, &set); err != nil {
-		return errors.New("adapter: invalid jwks json")
-	}
-	next, err := NewVerifierFromJWKS(v.now, v.maxTTL, set)
+	next, err := readVerifier(resp.Body, v.now, v.maxTTL)
 	if err != nil {
 		return err
 	}
@@ -569,4 +562,34 @@ func (v *JWKSVerifier) VerifyApprovalProof(token, domain string, binding Approva
 		return TokenLifetime{}, err
 	}
 	return snap.VerifyApprovalProof(token, domain, binding)
+}
+
+// LoadVerifierFromJWKSFile loads a kernel public key snapshot and rejects private key fields.
+func LoadVerifierFromJWKSFile(path string, now func() time.Time) (*StaticVerifier, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return readVerifier(f, now, 0)
+}
+
+func readVerifier(r io.Reader, now func() time.Time, ttl time.Duration) (*StaticVerifier, error) {
+	body, err := io.ReadAll(io.LimitReader(r, (1<<20)+1))
+	if err != nil || len(body) > 1<<20 {
+		return nil, errors.New("adapter: jwks read failed")
+	}
+	var env struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if decodeStrictObject(body, &env) != nil || env.Keys == nil {
+		return nil, errors.New("adapter: invalid public jwks")
+	}
+	set := JWKS{Keys: make([]JWK, len(env.Keys))}
+	for i, item := range env.Keys {
+		if decodeStrictObject(item, &set.Keys[i]) != nil {
+			return nil, errors.New("adapter: invalid public jwk")
+		}
+	}
+	return NewVerifierFromJWKS(now, ttl, set)
 }

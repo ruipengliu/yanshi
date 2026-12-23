@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -10,12 +12,23 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"github.com/ruipengliu/yanshi/api/jcs"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 
 	adaptermcp "github.com/ruipengliu/yanshi/internal/extensions/mcp"
+	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
 func TestServeAdapterRoles(t *testing.T) {
@@ -124,6 +137,10 @@ func TestServeAdapterSplitRolesCall(t *testing.T) {
 			}
 			return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "found"}}}, nil
 		})
+	backend.AddTool(&mcpsdk.Tool{Name: "write", InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
+		t.Error("bare write reached upstream")
+		return &mcpsdk.CallToolResult{}, nil
+	})
 	upstream := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return backend }, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	connector.HTTPClient = &http.Client{Transport: adapterTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("Authorization") != "Bearer external-secret" || r.URL.Host != "external.invalid" {
@@ -148,12 +165,140 @@ func TestServeAdapterSplitRolesCall(t *testing.T) {
 		t.Fatalf("worker role: connector=%T, err=%v", workerLocal, err)
 	}
 	tools, err := worker.Tools(t.Context(), "demo", []string{"crm/*"})
-	if err != nil || len(tools) != 1 || !tools[0].Spec.ReadOnly {
+	if err != nil || len(tools) != 2 || !tools[0].Spec.ReadOnly {
 		t.Fatalf("worker tools: %v, %v", tools, err)
 	}
-	out, err := tools[0].Local.Invoke(t.Context(), capability.Invocation{BusinessLine: "demo", EndUser: "u1", SessionID: "ses_v1_000_000_s1", Arguments: `{}`,
-		State: &session.State{Seq: 10}})
-	if err != nil || len(out) != 1 || out[0].GetText().GetText() != "found" {
-		t.Fatalf("worker invocation: %v, %v", out, err)
+	if _, err := tools[1].Local.Invoke(t.Context(), capability.Invocation{BusinessLine: "demo", Arguments: "{}"}); !errors.Is(err, adapter.ErrExecutionDenied) {
+		t.Fatalf("bare write: %v", err)
+	}
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	clk := clock.Real{}
+	keys, err := auth.NewKernelKeyring(clk, 0)
+	must(err)
+	must(keys.GenerateKey(auth.PurposeExecutionProof, "demo", "worker"))
+	jwks, err := json.Marshal(keys.JWKS())
+	must(err)
+	path := filepath.Join(dir, "public.json")
+	must(os.WriteFile(path, jwks, 0600))
+	t.Setenv("YANSHI_ADAPTER_JWKS_FILE", path)
+	t.Setenv("YANSHI_ADAPTER_JWKS_URL", "")
+	t.Setenv("YANSHI_EXECUTION_CHECK_URL", "https://gateway.test")
+	t.Setenv("YANSHI_EXECUTION_CHECK_TOKEN", "check-token")
+	cfg, err := parseServeConfig([]string{"-roles=adapter"})
+	must(err)
+	standalone := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk})
+	must(cfg.configureMCPControlled(t.Context(), connector, standalone))
+	if _, ok := connector.Controlled.Checker.(*adapter.HTTPExecutionChecker); !ok || connector.Controlled.AllowLegacyReadOnly {
+		t.Fatal("standalone checker not configured")
+	}
+	if _, err := tools[0].Local.Invoke(t.Context(), capability.Invocation{BusinessLine: "demo", Arguments: "{}"}); !errors.Is(err, adapter.ErrExecutionDenied) {
+		t.Fatal("bare read allowed")
+	}
+	combinedKernel := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk, Security: wiring.SecurityOptions{KernelKeys: keys}})
+	must(cfg.configureMCPControlled(t.Context(), local, combinedKernel))
+	if _, ok := local.Controlled.ExecutionVerifier.(*adapter.StaticVerifier); !ok || local.Controlled.Checker == nil {
+		t.Fatal("combined verifier missing")
+	}
+
+	// 复核经独立 HTTP 客户端，只给网关发送业务线服务令牌。
+	checks := 0
+	gateway := &http.Client{Transport: adapterTransport(func(r *http.Request) (*http.Response, error) {
+		checks++
+		if r.URL.Host != "gateway.test" || r.URL.Path != "/v2/internal/effects/check-execution" || r.Header.Get("Authorization") != "Bearer check-token" || r.Header.Get("X-Yanshi-Adapter-Token") != "" {
+			t.Fatal("wrong check destination or credentials")
+		}
+		raw, err := io.ReadAll(r.Body)
+		must(err)
+		check, err := v2.DecodeExecutionCheckRequestProto(raw)
+		must(err)
+		body, err := proto.Marshal(&v2.ExecutionCheckResponse{RequestId: check.RequestId, Authorized: true, RevocationEpoch: 1, ValidUntil: timestamppb.New(time.Now().Add(time.Second))})
+		must(err)
+		w := httptest.NewRecorder()
+		w.Write(body)
+		return w.Result(), nil
+	})}
+	connector.Controlled.Checker, err = adapter.NewHTTPExecutionChecker(cfg.executionCheckURL, os.Getenv("YANSHI_EXECUTION_CHECK_TOKEN"), gateway)
+	must(err)
+	d := signedLookup(t, keys, tools[0])
+	out, err := tools[0].Local.(capability.ControlledInvoker).InvokeControlled(t.Context(), d)
+	if err != nil || checks != 1 || len(out.Content) != 1 || out.Content[0].GetText().GetText() != "found" {
+		t.Fatalf("controlled lookup: %v, %v, checks=%d", out, err, checks)
+	}
+
+	private := strings.Replace(string(jwks), `"kty":`, `"d":"private","kty":`, 1)
+	must(os.WriteFile(path, []byte(private), 0600))
+	if err := cfg.configureMCPControlled(t.Context(), connector, standalone); err == nil {
+		t.Fatal("accepted private key field")
+	}
+	cfg.adapterJWKSURL = "https://gateway.test/keys"
+	if err := cfg.configureMCPControlled(t.Context(), connector, standalone); err == nil {
+		t.Fatal("accepted conflicting JWKS sources")
+	}
+	cfg.adapterJWKSFile = ""
+	cfg.executionCheckURL = ""
+	if err := cfg.configureMCPControlled(t.Context(), connector, standalone); err == nil {
+		t.Fatal("accepted missing check URL")
+	}
+}
+
+func signedLookup(t *testing.T, keys *auth.KernelKeyring, tool capability.Tool) *v2.ControlledDispatch {
+	t.Helper()
+	now := time.Now().Truncate(time.Second)
+	params := []byte("{}")
+	digest, err := jcs.ParamsSHA256(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projection := &v2.SafetyProjection{Recipient: "crm", PayloadSha256: digest}
+	const sessionID = "ses_v1_000_000_s1"
+	digests, err := adapter.ComputeDigestBinding(adapter.CommandInput{SessionID: sessionID, EffectID: "eff", CapabilityID: tool.Spec.Name, Recipient: "crm", ParamsJSON: params, Projection: projection})
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels, err := auth.ComputeDataLabelsSHA256(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := auth.ExecutionProofBinding{Audience: effect.CapabilityAdapterID, AdapterID: effect.CapabilityAdapterID, ReceiverID: "mcp:crm",
+		ProtocolVersion: 1, SessionID: sessionID, SessionSeq: 10, ExecID: "exec", EffectID: "eff", BusinessLine: "demo", EndUser: "u1", Resource: "customer", Recipient: "crm",
+		Operation: tool.Spec.Name, CapabilityID: tool.Spec.Name, CapabilityVersion: capability.ToolVersion(tool).CapabilityVersion,
+		ParamsSHA256: digest, DataLabelsSHA256: labels, ProjectionSHA256: digests.ProjectionSHA256, CanonicalizerVersion: "jcs", PolicyVersion: "v1",
+		DispatchEpoch: 1, DeliveryNo: 1, RevocationEpoch: 1, Deadline: now.Add(time.Minute)}
+	proof, err := keys.SignExecutionProof("demo", b, auth.KernelTokenLifetime{IssuedAt: now, ExpiresAt: b.Deadline, JTI: "jti"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &v2.ControlledDispatch{ProtocolVersion: 1,
+		Request: &v2.DispatchRequest{EffectId: b.EffectID, CapabilityId: b.CapabilityID, CapabilityVersion: b.CapabilityVersion, ParamsSha256: digest, Deadline: timestamppb.New(b.Deadline), DeliveryNo: 1, DispatchEpoch: 1},
+		Command: &v2.BoundCommand{SessionId: b.SessionID, SessionSeq: b.SessionSeq, ExecId: b.ExecID, BusinessLine: b.BusinessLine, EndUser: b.EndUser, AdapterId: b.AdapterID, ReceiverId: b.ReceiverID, Recipient: b.Recipient,
+			Resource: b.Resource, Operation: b.Operation, ProjectionSha256: b.ProjectionSHA256, CanonicalizerVersion: b.CanonicalizerVersion, PolicyVersion: b.PolicyVersion,
+			Payload: &v2.BoundCommand_Json{Json: &v2.JsonCommand{ParamsJson: params, SafetyProjection: projection}}},
+		Authorization: &v2.Authorization{RevocationEpoch: 1, ExecutionProof: proof, Approval: &v2.Authorization_Exempt{Exempt: &v2.ExemptExecution{}}}}
+}
+
+func TestStandaloneAdapterForbidsSigningKeys(t *testing.T) {
+	for _, flag := range []string{"-kernel-step-keys", "-kernel-approval-keys", "-kernel-execution-keys"} {
+		if _, err := parseServeConfig([]string{"-roles=adapter", flag, "keys"}); err == nil || !strings.Contains(err.Error(), flag) {
+			t.Errorf("%s: %v", flag, err)
+		}
+	}
+}
+
+func TestStandaloneAdapterRejectsAmbiguousJWKSURL(t *testing.T) {
+	kernel := wiring.New(wiring.Memory(clock.Real{}), wiring.Options{})
+	// 即使复核服务不可达，也必须在发起网络请求前报告配置错误。
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, raw := range []string{"https://gateway.test/keys#", `https://gateway.test/keys\extra`} {
+		cfg := serveConfig{adapterJWKSURL: raw, executionCheckURL: "https://gateway.test"}
+		err := cfg.configureMCPControlled(ctx, &mcpcap.Connector{}, kernel)
+		if err == nil || !strings.Contains(err.Error(), "-adapter-jwks-url") {
+			t.Errorf("JWKS URL %q: expected configuration error, got %v", raw, err)
+		}
 	}
 }

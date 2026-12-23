@@ -17,16 +17,12 @@ import (
 
 // Spec 声明效果契约。MCP 工具注记只供既有调用路径使用，无法证明按效果键去重、对账或取消。
 func Spec(server mcpcap.Server, toolName string) *v2.AdapterCapabilitySpec {
-	return effectSpec(mcpcap.ToolName(server.Name, toolName))
+	return mcpcap.EffectSpec(capability.Tool{Spec: capability.Spec{Name: mcpcap.ToolName(server.Name, toolName)}})
 }
 
-func effectSpec(name string) *v2.AdapterCapabilitySpec {
-	return &v2.AdapterCapabilitySpec{
-		CapabilityId: name, CapabilityVersion: "v1", CanonicalizerVersion: "jcs",
-		IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE,
-		ReconcileMode:   v2.ReconcileMode_RECONCILE_MODE_NONE,
-		CancelMode:      v2.CancelMode_CANCEL_MODE_NONE,
-	}
+// ControlledSource 在持有上游凭据的进程中验证并执行受控信封。
+type ControlledSource interface {
+	InvokeControlled(context.Context, *v2.ControlledDispatch) (capability.Result, error)
 }
 
 // HasExternalCredentials 判定登记是否包含自定义请求头或 URL 用户凭据。
@@ -118,4 +114,11 @@ func (t remoteTool) InvokeResult(ctx context.Context, inv capability.Invocation)
 		request.SessionSeq = inv.State.Seq
 	}
 	return t.source.invoke(ctx, request)
+}
+
+func (t remoteTool) InvokeControlled(ctx context.Context, d *v2.ControlledDispatch) (capability.Result, error) {
+	if d.GetCommand().GetBusinessLine() != t.businessLine || d.GetRequest().GetCapabilityId() != t.Spec().Name {
+		return capability.Result{}, mcpcap.ErrControlledDispatchRejected
+	}
+	return t.source.invokeControlled(ctx, d)
 }

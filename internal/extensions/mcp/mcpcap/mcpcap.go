@@ -159,7 +159,8 @@ func ToolName(server, tool string) string {
 
 // Connector 管理到各远程 MCP Server 的连接与工具缓存，实现 capability.MCPSource。
 type Connector struct {
-	Servers []Server
+	Controlled *ControlledConfig
+	Servers    []Server
 	// PageOptions 提供登记了可信页的 MCP Server 所需的分页元数据。
 	PageOptions func(int) any
 	// Artifacts 非 nil 时，结果中的图片、音频保存为 Session 的工件。
@@ -367,14 +368,17 @@ func (t remoteTool) Invoke(ctx context.Context, inv capability.Invocation) ([]*v
 }
 
 func (t remoteTool) InvokeResult(ctx context.Context, inv capability.Invocation) (capability.Result, error) {
-	return t.connector.call(ctx, t.server, t.name, inv)
+	if cfg := t.connector.Controlled; cfg != nil && (!cfg.AllowLegacyReadOnly || !t.spec.ReadOnly || t.spec.Risk != v2.Risk_RISK_LOW) {
+		return capability.Result{}, ErrControlledDispatchRequired
+	}
+	st, err := t.connector.state(ctx, t.server, false)
+	if err != nil {
+		return capability.Result{}, fmt.Errorf("MCP server %s unavailable: %w", t.server.Name, err)
+	}
+	return t.connector.call(ctx, st, t.server, t.name, inv, nil)
 }
 
-func (c *Connector) call(ctx context.Context, s Server, tool string, inv capability.Invocation) (capability.Result, error) {
-	st, err := c.state(ctx, s, false)
-	if err != nil {
-		return capability.Result{}, fmt.Errorf("MCP server %s unavailable: %w", s.Name, err)
-	}
+func (c *Connector) call(ctx context.Context, st *conn, s Server, tool string, inv capability.Invocation, canStart func() bool) (capability.Result, error) {
 	ctx = context.WithValue(ctx, identityKey{}, identity{inv.BusinessLine, inv.EndUser, inv.SessionID})
 	cctx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()
@@ -406,6 +410,9 @@ func (c *Connector) call(ctx context.Context, s Server, tool string, inv capabil
 		if len(cites) > 0 {
 			meta["yanshi/captures"] = cites
 		}
+	}
+	if canStart != nil && !canStart() {
+		return capability.Result{}, ErrControlledDispatchRejected
 	}
 	res, err := st.session.CallTool(cctx, &mcp.CallToolParams{Name: tool, Arguments: args, Meta: meta})
 	if err != nil {

@@ -1,18 +1,30 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	adaptermcp "github.com/ruipengliu/yanshi/internal/extensions/mcp"
 	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/capability"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
@@ -51,6 +63,112 @@ func TestRemoteMCPToolNeedsApproval(t *testing.T) {
 
 func TestRemoteMCPTaintGatedApproval(t *testing.T) {
 	t.Parallel()
+	testMCPTaint(t, false)
+}
+
+func TestRemoteMCPHTTPAdapterTaintGatedApproval(t *testing.T) {
+	t.Parallel()
+	testMCPTaint(t, true)
+}
+
+// 在真实投递尚未消费时探测篡改，避免重放拒绝掩盖绑定检查缺失。
+type probeSource struct {
+	capability.MCPSource
+	approved chan *v2.ControlledDispatch
+	resume   chan struct{}
+}
+
+func (p *probeSource) Tools(ctx context.Context, line string, patterns []string) ([]capability.Tool, error) {
+	tools, err := p.MCPSource.Tools(ctx, line, patterns)
+	for i, tool := range tools {
+		if tool.Spec.Name == "mcp_crm__create_ticket" {
+			tools[i].Local = probeTicket{tool.Local, tool.Local.(capability.ApprovalSummarizer), p}
+		}
+	}
+	return tools, err
+}
+
+type probeTicket struct {
+	capability.Capability
+	capability.ApprovalSummarizer
+	probe *probeSource
+}
+
+func (t probeTicket) InvokeControlled(ctx context.Context, d *v2.ControlledDispatch) (capability.Result, error) {
+	if d.Authorization.GetApproved() != nil {
+		select {
+		case t.probe.approved <- proto.CloneOf(d):
+		case <-ctx.Done():
+			return capability.Result{}, ctx.Err()
+		}
+		select {
+		case <-t.probe.resume:
+		case <-ctx.Done():
+			return capability.Result{}, ctx.Err()
+		}
+	}
+	return t.Capability.(capability.ControlledInvoker).InvokeControlled(ctx, d)
+}
+
+func (p *probeSource) checkTampering(t *testing.T, keys *auth.KernelKeyring, reject func(*testing.T, *v2.ControlledDispatch)) {
+	t.Helper()
+	defer close(p.resume)
+	var original *v2.ControlledDispatch
+	select {
+	case original = <-p.approved:
+	case <-time.After(5 * time.Second):
+		t.Fatal("missing controlled ticket")
+	}
+	if !slices.Contains(original.Command.DataLabels, policy.UntrustedExternal) {
+		t.Fatal("search result did not taint write")
+	}
+	for _, change := range []string{"tainted exempt", "stripped exempt", "signed stripped exempt", "expired", "cross line", "swapped tool"} {
+		t.Run(change, func(t *testing.T) {
+			d := proto.CloneOf(original)
+			switch change {
+			case "tainted exempt", "stripped exempt", "signed stripped exempt":
+				d.Authorization.Approval = &v2.Authorization_Exempt{Exempt: &v2.ExemptExecution{}}
+				if change != "tainted exempt" {
+					d.Command.DataLabels = nil
+				}
+				if change == "signed stripped exempt" {
+					signMCPExemption(t, keys, d)
+				}
+			case "expired":
+				d.Request.Deadline = timestamppb.New(time.Now().Add(-time.Minute))
+			case "cross line":
+				d.Command.BusinessLine = "other"
+			case "swapped tool":
+				d.Request.CapabilityId = "mcp_crm__search_customer"
+			}
+			reject(t, d)
+		})
+	}
+}
+
+// 模拟持有执行私钥的 Worker 错签免审。签名与收到的无标签命令匹配，只有权威账本能发现原审批要求。
+func signMCPExemption(t *testing.T, keys *auth.KernelKeyring, d *v2.ControlledDispatch) {
+	t.Helper()
+	c, r := d.Command, d.Request
+	hash, err := auth.ComputeDataLabelsSHA256(c.DataLabels)
+	executionMust(t, err)
+	b := auth.ExecutionProofBinding{
+		ProtocolVersion: d.ProtocolVersion, Audience: c.AdapterId, AdapterID: c.AdapterId, ReceiverID: c.ReceiverId,
+		BusinessLine: c.BusinessLine, EndUser: c.EndUser, SessionID: c.SessionId, SessionSeq: c.SessionSeq, ExecID: c.ExecId,
+		Recipient: c.Recipient, Operation: c.Operation, Resource: c.Resource, CanonicalizerVersion: c.CanonicalizerVersion,
+		PolicyVersion: c.PolicyVersion, ProjectionSHA256: c.ProjectionSha256, DataLabelsSHA256: hash,
+		EffectID: r.EffectId, CapabilityID: r.CapabilityId, CapabilityVersion: r.CapabilityVersion, ParamsSHA256: r.ParamsSha256,
+		Deadline: r.Deadline.AsTime(), DeliveryNo: r.DeliveryNo, DispatchEpoch: r.DispatchEpoch, RevocationEpoch: d.Authorization.RevocationEpoch,
+	}
+	now := time.Now()
+	d.Authorization.ExecutionProof, err = keys.SignExecutionProof(c.BusinessLine, b, auth.KernelTokenLifetime{JTI: "misissued", IssuedAt: now, ExpiresAt: now.Add(30 * time.Second)})
+	executionMust(t, err)
+	if _, err := keys.VerifyExecutionProof(d.Authorization.ExecutionProof, c.BusinessLine, b); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testMCPTaint(t *testing.T, remote bool) {
 	var searches, tickets atomic.Int32
 	srv := mcp.NewServer(&mcp.Implementation{Name: "crm", Version: "1"}, nil)
 	schema := json.RawMessage(`{"type":"object"}`)
@@ -74,7 +192,52 @@ func TestRemoteMCPTaintGatedApproval(t *testing.T) {
 	conn := &mcpcap.Connector{Servers: []mcpcap.Server{reg}}
 	t.Cleanup(conn.Close)
 	st.mcp = conn
+	const token = "mcp-worker"
+	var adapterServer *httptest.Server
+	if remote {
+		adapterServer = httptest.NewUnstartedServer(adaptermcp.Handler{Source: conn, Token: token, RequireControlled: true})
+		source, err := adaptermcp.NewRemoteSource("http://"+adapterServer.Listener.Addr().String(), token, nil)
+		executionMust(t, err)
+		st.mcp = source
+	}
+	probe := &probeSource{approved: make(chan *v2.ControlledDispatch, 1), resume: make(chan struct{})}
+	st.wrapMCP = func(source capability.MCPSource) capability.MCPSource { probe.MCPSource = source; return probe }
 	api := instance(t, st, 2, true)
+	post := func(t *testing.T, server *httptest.Server, path string, body []byte) {
+		t.Helper()
+		r, err := http.NewRequestWithContext(t.Context(), "POST", server.URL+"/v2/adapter/mcp/"+path, bytes.NewReader(body))
+		executionMust(t, err)
+		r.Header.Set("X-Yanshi-Adapter-Token", token)
+		r.Header.Set("Content-Type", "application/json")
+		resp, err := server.Client().Do(r)
+		executionMust(t, err)
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("%s returned %d", path, resp.StatusCode)
+		}
+	}
+	if remote {
+		public, err := json.Marshal(st.keys.JWKS())
+		executionMust(t, err)
+		var set adapter.JWKS
+		executionMust(t, json.Unmarshal(public, &set))
+		v, err := adapter.NewVerifierFromJWKS(time.Now, 0, set)
+		executionMust(t, err)
+		serviceToken, err := blKey.Sign("yanshi", "", time.Hour, time.Now())
+		executionMust(t, err)
+		checker, err := adapter.NewHTTPExecutionChecker(api.URL, serviceToken, api.Client())
+		executionMust(t, err)
+		conn.Controlled = &mcpcap.ControlledConfig{Verifier: v, ExecutionVerifier: v, Checker: checker, Deduper: adapter.NewMemDeduper(time.Now, 0), AllowLegacyReadOnly: true}
+		adapterServer.Start()
+		t.Cleanup(adapterServer.Close)
+		legacy := httptest.NewServer(adaptermcp.Handler{Source: conn, Token: token})
+		t.Cleanup(legacy.Close)
+		post(t, legacy, "invoke", []byte(`{"business_line":"bl","server":"crm","tool":"create_ticket","arguments":"{}"}`))
+		post(t, adapterServer, "invoke", []byte(`{"business_line":"bl","server":"crm","tool":"search_customer","arguments":"{}"}`))
+		if searches.Load() != 0 || tickets.Load() != 0 {
+			t.Fatal("bare invoke reached upstream")
+		}
+	}
 
 	for _, tc := range []struct {
 		name        string
@@ -112,6 +275,20 @@ func TestRemoteMCPTaintGatedApproval(t *testing.T) {
 				}
 				if status := e.do(http.MethodPost, path+"/approvals/"+waiting.EffectID, map[string]bool{"approve": tc.approve}, nil); status != http.StatusNoContent {
 					t.Fatalf("decide approval: HTTP %d", status)
+				}
+				if tc.approve {
+					probe.checkTampering(t, st.keys, func(t *testing.T, d *v2.ControlledDispatch) {
+						if remote {
+							body, err := protojson.Marshal(d)
+							executionMust(t, err)
+							post(t, adapterServer, "controlled-dispatch", body)
+						} else if _, err := conn.InvokeControlled(t.Context(), d); !errors.Is(err, mcpcap.ErrControlledDispatchRejected) {
+							t.Fatalf("unexpected rejection: %v", err)
+						}
+						if tickets.Load() != beforeTickets || searches.Load() != beforeSearches+1 {
+							t.Fatal("tampering reached upstream")
+						}
+					})
 				}
 				e.until(sid, func(v sessionView) bool {
 					st, ok := lastExec(v)
