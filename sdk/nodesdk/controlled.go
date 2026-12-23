@@ -142,6 +142,28 @@ func (e *Executor) executeControlled(ctx context.Context, call *v2.ControlledInv
 		}
 		return res, nil
 	}
+	if al, ok := e.ledger.(AtomicLedger); ok {
+		claimed, existing, err := al.ClaimStarted(id, &started)
+		if err != nil {
+			return nil, err
+		}
+		if !claimed {
+			if existing != nil && existing.State == StateDone {
+				return historicalReceipt(existing, d, binding)
+			}
+			return nil, ErrControlledRejected
+		}
+		// Get 与认领之间可能已有另一投递启动，恢复判断必须沿用首次启动时间。
+		if existing != nil && existing.State == StateStarted {
+			initial, first = StateStarted, existing.FirstStartedAt
+			started.FirstStartedAt = first
+			if first.IsZero() {
+				return nil, ErrControlledRejected
+			}
+		}
+	} else if err := e.ledger.Put(id, &started); err != nil {
+		return nil, err
+	}
 	retryUntil := first.Add(time.Duration(spec.IdempotencyWindowSeconds) * time.Second)
 	valid := func(at time.Time) bool {
 		return ctx.Err() == nil && at.Before(decision.ValidUntil) && at.Before(req.Deadline.AsTime()) &&
@@ -156,9 +178,6 @@ func (e *Executor) executeControlled(ctx context.Context, call *v2.ControlledInv
 		if !valid(now) {
 			return done(expiredResult(id, initial))
 		}
-	}
-	if err := e.ledger.Put(id, &started); err != nil {
-		return nil, err
 	}
 	inv := &v2.Invoke{
 		CallId: id, SessionId: cmd.SessionId, ExecId: cmd.ExecId, Capability: cmd.Operation,
@@ -182,6 +201,10 @@ func (e *Executor) authorizeControlled(ctx context.Context, cfg ControlledConfig
 	if cfg.Audience == "" {
 		cfg.Audience = "node"
 	}
+	adapterID := "node"
+	if cfg.Audience == "sandbox" {
+		adapterID = "sandbox"
+	}
 	if cfg.JWKS != nil {
 		cfg.Verifier = cfg.JWKS
 		cfg.ExecutionVerifier = cfg.JWKS
@@ -191,7 +214,7 @@ func (e *Executor) authorizeControlled(ctx context.Context, cfg ControlledConfig
 		Checker: cfg.Checker, MaxCheckWindow: cfg.MaxCheckWindow, Deduper: cfg.Deduper,
 	}
 	return guard.AuthorizeControlled(ctx, d, adapter.ControlledExpectation{
-		Domain: cfg.Domain, Audience: cfg.Audience, AdapterID: "node", ReceiverID: cfg.NodeID, ExpectedOperation: local.Name,
+		Domain: cfg.Domain, Audience: cfg.Audience, AdapterID: adapterID, ReceiverID: cfg.NodeID, ExpectedOperation: local.Name,
 		PolicyVersion: cfg.PolicyVersion, Spec: spec, RequireApproval: local.Risk != v2.Risk_RISK_LOW, RequestID: rand.Text(),
 	})
 }

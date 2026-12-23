@@ -22,6 +22,80 @@ func RunLedger(t *testing.T, newLedger func(*testing.T) sandbox.Ledger) {
 		}
 		return r
 	}
+	t.Run("ClaimStarted", func(t *testing.T) {
+		l := newLedger(t)
+		const sid = "ses_v1_000_000_s1"
+		bound := sandbox.BindLedger(l, sid)
+		rec := nodesdk.Record{State: nodesdk.StateStarted, SessionID: sid, UpdatedAt: t0, FirstStartedAt: t0,
+			EffectID: "e", DispatchEpoch: 1, DeliveryNo: 1, ExecutionJTI: "x", ApprovalJTI: "a", CommandBindingSHA256: "binding"}
+		if _, _, err := sandbox.BindLedger(l, "ses_v1_000_000_s2").ClaimStarted("c", &rec); err == nil {
+			t.Fatal("accepted foreign session")
+		}
+		type result struct {
+			claimed  bool
+			existing *nodesdk.Record
+			err      error
+		}
+		results := make(chan result, 2)
+		start := make(chan struct{})
+		for range 2 {
+			go func() {
+				<-start
+				ok, existing, err := bound.ClaimStarted("c", &rec)
+				results <- result{ok, existing, err}
+			}()
+		}
+		close(start)
+		wins := 0
+		for range 2 {
+			got := <-results
+			if got.err != nil {
+				t.Fatal(got.err)
+			}
+			if got.claimed {
+				wins++
+			} else if got.existing == nil || *got.existing != rec {
+				t.Fatalf("wrong current row: %+v", got.existing)
+			}
+		}
+		if wins != 1 {
+			t.Fatalf("claims won: %d", wins)
+		}
+		next := rec
+		next.DeliveryNo = 2
+		next.UpdatedAt = t0.Add(time.Minute)
+		next.FirstStartedAt = next.UpdatedAt
+		next.ExecutionJTI = "y"
+		wrong := next
+		wrong.CommandBindingSHA256 = "other"
+		if ok, _, err := bound.ClaimStarted("c", &wrong); err != nil || ok {
+			t.Fatal("binding changed", err)
+		}
+		if ok, _, err := bound.ClaimStarted("c", &next); err != nil || !ok {
+			t.Fatal("retry failed", err)
+		}
+		next.FirstStartedAt = t0
+		if got := get(t, l, sid, "c"); *got != next {
+			t.Fatalf("advanced: %+v", got)
+		}
+		if ok, _, err := bound.ClaimStarted("c", &rec); err != nil || ok {
+			t.Fatal("stale delivery", err)
+		}
+		next.State = nodesdk.StateDone
+		next.Result = &v2.InvokeResult{CallId: "c"}
+		if err := bound.Put("c", &next); err != nil {
+			t.Fatal(err)
+		}
+		next.Result.CallId = "mutated"
+		rec.DispatchEpoch++
+		for range 2 {
+			ok, done, err := bound.ClaimStarted("c", &rec)
+			if err != nil || ok || done == nil || done.State != nodesdk.StateDone || done.Result.GetCallId() != "c" || done.ExecutionJTI != "y" || done.FirstStartedAt != t0 {
+				t.Fatalf("done: %+v %v", done, err)
+			}
+			done.Result.CallId = "changed"
+		}
+	})
 	t.Run("StateAndSessionIsolation", func(t *testing.T) {
 		l := newLedger(t)
 		if r := get(t, l, "ses_v1_000_000_s1", "c"); r.State != nodesdk.StateNew || r.Result != nil {

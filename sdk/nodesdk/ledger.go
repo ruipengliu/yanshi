@@ -18,6 +18,15 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
+// AtomicLedger serializes controlled starts across executors sharing a ledger.
+// Only a newer delivery of the same command may advance a started record.
+// On a lost claim, existing is the current record. On advancement it carries
+// the original start time so a concurrent retry cannot extend its window.
+type AtomicLedger interface {
+	Ledger
+	ClaimStarted(callID string, rec *Record) (claimed bool, existing *Record, err error)
+}
+
 // MemLedger 是不持久化的 Ledger，仅用于测试。
 type MemLedger struct {
 	mu sync.Mutex
@@ -35,6 +44,32 @@ func (l *MemLedger) Get(id string) (*Record, error) {
 		return &cp, nil
 	}
 	return &Record{}, nil
+}
+
+// ClaimStarted atomically records a new call or advances a matching delivery.
+func (l *MemLedger) ClaimStarted(id string, rec *Record) (bool, *Record, error) {
+	if rec == nil || rec.State != StateStarted || rec.EffectID == "" || rec.CommandBindingSHA256 == "" {
+		return false, nil, ErrControlledRejected
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	next := *rec
+	next.Result = nil
+	var existing *Record
+	if old := l.m[id]; old != nil && old.State != StateNew {
+		if old.State != StateStarted || old.SessionID != rec.SessionID || old.EffectID != rec.EffectID ||
+			old.CommandBindingSHA256 != rec.CommandBindingSHA256 || old.DispatchEpoch > rec.DispatchEpoch ||
+			(old.DispatchEpoch == rec.DispatchEpoch && old.DeliveryNo >= rec.DeliveryNo) {
+			cp := *old
+			cp.Result = proto.CloneOf(old.Result)
+			return false, &cp, nil
+		}
+		next.FirstStartedAt = old.FirstStartedAt
+		cp := next
+		existing = &cp
+	}
+	l.m[id] = &next
+	return true, existing, nil
 }
 
 func (l *MemLedger) Put(id string, r *Record) error {

@@ -10,6 +10,7 @@ import (
 
 // Ledger 用真实 Session 隔离外部 call_id；槽位与 call_id 的外形都不能代替归属键。
 type Ledger interface {
+	ClaimStarted(sessionID, callID string, rec *nodesdk.Record) (bool, *nodesdk.Record, error)
 	Get(sessionID, callID string) (*nodesdk.Record, error)
 	Put(sessionID, callID string, r *nodesdk.Record) error
 	Forget(sessionID string) error
@@ -19,7 +20,7 @@ type Ledger interface {
 }
 
 // BindLedger 为一个沙箱的 Executor 固定 Session，保留三端 SDK 的账本契约。
-func BindLedger(l Ledger, sessionID string) nodesdk.Ledger {
+func BindLedger(l Ledger, sessionID string) nodesdk.AtomicLedger {
 	return boundLedger{Ledger: l, sessionID: sessionID}
 }
 
@@ -30,6 +31,13 @@ type boundLedger struct {
 
 func (l boundLedger) Get(callID string) (*nodesdk.Record, error) {
 	return l.Ledger.Get(l.sessionID, callID)
+}
+
+func (l boundLedger) ClaimStarted(callID string, rec *nodesdk.Record) (bool, *nodesdk.Record, error) {
+	if rec == nil || l.sessionID == "" || rec.SessionID != l.sessionID {
+		return false, nil, fmt.Errorf("sandbox ledger: session mismatch")
+	}
+	return l.Ledger.ClaimStarted(l.sessionID, callID, rec)
 }
 
 func (l boundLedger) Put(callID string, r *nodesdk.Record) error {
@@ -67,17 +75,35 @@ func (m *MemLedger) Get(sessionID, callID string) (*nodesdk.Record, error) {
 	return &nodesdk.Record{}, nil
 }
 
+func (m *MemLedger) sessionLedger(sessionID string) *nodesdk.MemLedger {
+	l := m.sessions[sessionID]
+	if l == nil {
+		l = nodesdk.NewMemLedger()
+		m.sessions[sessionID] = l
+	}
+	return l
+}
+
+func (m *MemLedger) ClaimStarted(sessionID, callID string, rec *nodesdk.Record) (bool, *nodesdk.Record, error) {
+	if sessionID == "" || rec == nil || rec.SessionID != sessionID {
+		return false, nil, fmt.Errorf("sandbox ledger: session mismatch")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := *rec
+	if cp.UpdatedAt.IsZero() {
+		cp.UpdatedAt = time.Now()
+	}
+	return m.sessionLedger(sessionID).ClaimStarted(callID, &cp)
+}
+
 func (m *MemLedger) Put(sessionID, callID string, r *nodesdk.Record) error {
 	if sessionID == "" || r.SessionID != sessionID {
 		return fmt.Errorf("sandbox ledger: session mismatch")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l := m.sessions[sessionID]
-	if l == nil {
-		l = nodesdk.NewMemLedger()
-		m.sessions[sessionID] = l
-	}
+	l := m.sessionLedger(sessionID)
 	cp := *r
 	if cp.UpdatedAt.IsZero() {
 		cp.UpdatedAt = time.Now()

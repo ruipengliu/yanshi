@@ -11,6 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/kernel/node/nodetest"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
@@ -226,5 +227,44 @@ func TestWithdrawnStepClearsLateActivity(t *testing.T) {
 	}
 	if has, err := stores.Activity.(*sandbox.MemActivity).Contains(ctx, id); has || err != nil {
 		t.Fatalf("withdrawn step left sandbox activity: %v, %v", has, err)
+	}
+}
+
+func TestControlledSandboxRejectsLegacyAndWrongScope(t *testing.T) {
+	ctx := t.Context()
+	const sid = "ses_v1_000_000_test"
+	id := sandbox.NodeID(sid)
+	clk := clock.Real{}
+	hub := &node.Hub{Inbox: node.NewMemInbox(), Store: &session.Store{Log: memlog.New(), Clock: clk, IDs: ids.Sequential("e")}}
+	if err := hub.Store.Commit(ctx, &session.State{SessionID: sid}, &v2.Event{Payload: &v2.Event_SessionCreated{
+		SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "dev", Version: "1"}},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	q := memqueue.New(clk)
+	router := sandbox.Router{Hub: hub, Queue: q}
+	provider := sandbox.NewFake()
+	c := sandbox.Controller{ID: "c", Queue: q, Hub: hub, Clock: clk, Provider: provider, Activity: sandbox.NewMemActivity(), Ledger: sandbox.NewMemLedger(), RequireControlled: true}
+	if err := router.Dispatch(ctx, "u", id, &v2.Invoke{SessionId: sid, CallId: "legacy", Capability: "exec"}, workqueue.Class{}); err != nil {
+		t.Fatal(err)
+	}
+	ci := nodetest.ControlledCall(1)
+	cmd := ci.Dispatch.Command
+	cmd.SessionId, cmd.AdapterId, cmd.Operation = sid, "sandbox", "exec"
+	if err := router.DispatchControlled(ctx, "u", id, ci, workqueue.Class{}); err == nil {
+		t.Fatal("wrong receiver accepted")
+	}
+	cmd.ReceiverId, cmd.Recipient, cmd.BusinessLine = id, id, "other"
+	if err := router.DispatchControlled(ctx, "u", id, ci, workqueue.Class{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if did, err := c.Step(ctx); err != nil || !did {
+			t.Fatal(did, err)
+		}
+	}
+	items, _, err := hub.Inbox.PendingItems(ctx, "u", id)
+	if err != nil || len(items) != 0 || provider.Exists(id) {
+		t.Fatal("rejected call opened workspace or remained pending", err)
 	}
 }

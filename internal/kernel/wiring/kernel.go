@@ -544,12 +544,16 @@ func (k *Kernel) WorkerConfig(id string, pool workqueue.Pool, idle *workqueue.Id
 
 // ControllerConfig 返回沙箱控制器配置。
 func (k *Kernel) ControllerConfig(id string, provider sandbox.Provider, idle *workqueue.IdleGate) *sandbox.Controller {
-	return &sandbox.Controller{
+	c := &sandbox.Controller{
 		ID: id, Queue: k.Stores.SandboxQueue, Hub: k.Hub, Provider: provider,
 		Activity: k.Stores.Activity, Ledger: k.Stores.Ledger, Artifacts: k.Artifacts, Clock: k.opts.Clock, Logger: k.opts.Observability.Logger,
 		Lifecycle: &lifecycle.Guard{Index: k.Stores.Index, Deletions: k.Stores.Deletions}, Idle: idle, Meter: k.opts.Limits.Meter,
 		LeaseTTL: k.opts.Limits.LeaseTTL, Heartbeat: k.opts.Limits.LeaseTTL / 3, Tracer: k.opts.Observability.Tracer,
 	}
+	if keys := k.opts.Security.KernelKeys; keys != nil && keys.HasExecutionKeys() {
+		k.configureControlledSandbox(c)
+	}
+	return c
 }
 
 // Janitor 返回纯 L0 垃圾回收与生命周期清理器。

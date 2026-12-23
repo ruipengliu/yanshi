@@ -108,6 +108,14 @@ func (x routedLedger) Get(sessionID, callID string) (*nodesdk.Record, error) {
 	return s.Ledger.Get(sessionID, callID)
 }
 
+func (x routedLedger) ClaimStarted(sessionID, callID string, rec *nodesdk.Record) (bool, *nodesdk.Record, error) {
+	s, err := x.r.pick(context.Background(), shard.SessionData, sessionID)
+	if err != nil {
+		return false, nil, err
+	}
+	return s.Ledger.ClaimStarted(sessionID, callID, rec)
+}
+
 func (x routedLedger) Put(sessionID, callID string, record *nodesdk.Record) error {
 	s, err := x.r.pick(context.Background(), shard.SessionData, sessionID)
 	if err != nil {
