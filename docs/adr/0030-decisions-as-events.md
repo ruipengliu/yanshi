@@ -4,6 +4,8 @@ status: accepted
 
 # 判断记为 Event，只收紧不放宽，失败退回默认路径
 
+- **相关决定**：[ADR-0061](0061-taint-gated-mcp-tools.md)、[ADR-0073](0073-kernel-business-layering-and-interaction.md)、[ADR-0080](0080-pure-l0-v2-single-track-and-five-layer-architecture.md)、[ADR-0084](0084-authorized-decision-view-and-mandatory-semantics.md)。
+
 工具候选、通话派生与交付策略由 L1/L2 定义。规则和小模型可能误判或不可用。L0 独立核验来源、数据流标签、出口和参数绑定审批（ADR-0073）。检测器可以追加限制，其结果不能扩大权限。
 
 影响执行的判断须可重放，并可在模拟中注入故障。
@@ -24,7 +26,7 @@ status: accepted
 
 ## 注入判断的适用范围
 
-私有化部署须支持自托管判断模型（ADR-0001）。调用结果的注入判断在[留出集评估](../guides/evaluation.md#注入判断的离线评估)中未达到阻断标准，保留影子模式。`DecisionMade` 记录判断结果，不能仅据此放行或拦截工具调用。
+私有化部署须支持自托管判断模型（ADR-0001）。调用结果的注入判断在留出集评估中未达到阻断标准，保留影子模式。`DecisionMade` 记录判断结果，不能仅据此放行或拦截工具调用。
 
 ## 重审条件
 
@@ -33,3 +35,7 @@ status: accepted
 - 某个判断需要放宽才有价值（例如高置信度时免审批）；
 - 判断模型必须用托管 API、无法自托管；
 - 判断事件的数量或体积成为日志的主要增长来源。
+
+## 修订注记（2026-12-24）
+
+保留判断只可收紧的原则。原 internal/kernel/decision 包已删除，其中的启发式注入词表没有生产调用方，正文中的影子判断与评测流程仅作历史记录。[业务评测](../guides/evaluation.md)归 L2。L0 通过[污点格](../../internal/kernel/policy/lattice.go)合并来源和限制，MCP 写工具按显式 [TaintGated 配置](../../internal/extensions/mcp/mcpcap/mcpcap.go)启用来源审批，检测分数不能放宽出口策略。

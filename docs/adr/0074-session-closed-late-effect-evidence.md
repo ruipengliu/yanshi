@@ -4,6 +4,8 @@ status: accepted（2026-11-29）
 
 # 会话关闭后仅接收已开始派发效果的迟到证据
 
+- **相关决定**：[ADR-0015](0015-session-deletion-by-physical-removal.md)、[ADR-0073](0073-kernel-business-layering-and-interaction.md)、[ADR-0083](0083-crash-safe-erasure-and-derived-data-barriers.md)。
+
 ## 背景
 
 Session 关闭后停止执行，但关闭前已开始派发的效果可能仍在接收方执行。例如，退款已发出，用户从另一端关闭会话时回执尚未到达。丢弃迟到的成功或取消证明会让业务线无法判断是结单还是核查，后续也可能误发重复动作。副作用三轴及对账依据见架构总纲。[ADR-0073](0073-kernel-business-layering-and-interaction.md) · [架构总纲](../architecture.md)
@@ -31,3 +33,7 @@ Session 关闭后停止执行，但关闭前已开始派发的效果可能仍在
 
 - 法规或接收方的结算周期要求在 Session 删除后仍接收迟到证明，须评估由领域系统接收和留存证据的接口。
 - 线上已开始派发的效果持续无法把可信迟到证据关联到原命令，须重审证据绑定和接收方契约。
+
+## 修订注记（2026-12-24）
+
+关闭后事件白名单不变。迟到证据与投影快照都受同一持久删除墓碑约束。效果账本和快照分别与各自的清扫操作互斥，删除后禁止因回执或缓存写回重建数据。

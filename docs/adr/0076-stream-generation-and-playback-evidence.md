@@ -4,6 +4,8 @@ status: 已接受
 
 # 流代次与播放证据
 
+- **相关决定**：[ADR-0027](0027-call-relayed-through-the-gateway.md)、[ADR-0074](0074-session-closed-late-effect-evidence.md)、[ADR-0080](0080-pure-l0-v2-single-track-and-five-layer-architecture.md)。
+
 ## 背景
 
 模型生成、网关发送和播放器实际消费各有进度。接收乱序、播放队列积压和断线会让它们分离，打断后的迟到片段也可能与下一次生成交错。通话需要保存可重放的播放证据与工具请求，同时守住实时热路径的延迟预算。[ADR-0027](0027-call-relayed-through-the-gateway.md) · [ADR-0073](0073-kernel-business-layering-and-interaction.md)
@@ -27,3 +29,7 @@ status: 已接受
 验收以独立播放器记录的实际消费轨迹为准，覆盖乱序、缺片、旧代结束帧、网关重启及取消无回应。分别测量端停播、网关拒旧代和远端终止延迟，并统计无终止证据次数。若业务需要保留跨洞播放证明或逐代崩溃恢复，再重审证据形状与热路径写入成本。[架构总纲](../architecture.md)
 
 **残余风险。** 没有消费水位时，实际播放可能因传输、排队或暂停超出音频时长与配置的宽限。如果打断晚于 FINAL 提交，已写入的 `UNVERIFIED` 正文无法撤回。收到过有效消费水位时，只有完整播放证据才允许写入整句正文。
+
+## 修订注记（2026-12-24）
+
+保留流代次与播放证据规则。[内核装配](../../internal/kernel/wiring/kernel.go)显式安装 `RecoverCallTools`，默认按日志顺序[恢复待处理工具事实](../../internal/kernel/service/call_recover.go)，无需构造 [Gateway](../../internal/gateway/assembly.go)。自定义输入语义须在各角色配置相同恢复逻辑。有待处理请求却缺少恢复器时，[Worker 接管](../../internal/kernel/wiring/kernel_execution.go)与[通话替换或结束](../../internal/kernel/service/call.go)返回 `ErrExecutionConfiguration`，禁止跳过事实。
