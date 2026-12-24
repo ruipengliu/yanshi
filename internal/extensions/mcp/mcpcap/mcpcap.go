@@ -339,6 +339,7 @@ func toolSpec(s Server, t *mcp.Tool) (capability.Spec, bool) {
 
 // remoteTool 沿用进程内结果接缝，把模型内容与平台元数据分别交给 Worker。
 type remoteTool struct {
+	PageValidator
 	spec      capability.Spec
 	connector *Connector
 	server    Server
@@ -432,7 +433,10 @@ func (c *Connector) call(ctx context.Context, st *conn, s Server, tool string, i
 			}
 			raw, err := json.Marshal(value)
 			if err != nil {
-				return capability.Result{}, fmt.Errorf("业务线返回的旁听页无效：格式")
+				return capability.Result{}, invalidPage()
+			}
+			if _, err := parsePage(raw, meta["yanshi/page_options"]); err != nil {
+				return capability.Result{}, err
 			}
 			return capability.Result{Page: raw}, nil
 		}

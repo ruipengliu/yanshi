@@ -71,6 +71,7 @@ type invokeResponse struct {
 }
 
 type remoteTool struct {
+	mcpcap.PageValidator
 	toolSpec
 	source       *RemoteSource
 	businessLine string

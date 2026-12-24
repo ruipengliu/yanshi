@@ -231,6 +231,11 @@ func (k *Kernel) dispatchCatalogCapabilityEffect(ctx context.Context, st *sessio
 	}, service.ApprovalProofFromEffect(row))
 }
 
+// 兼容页的格式归 MCP 扩展。只有经过校验的纯页结果才能按说话人推导来源。
+type attestedPageValidator interface {
+	AttestedSegments(json.RawMessage) ([]*v2.AttestedSegment, error)
+}
+
 func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool capability.Tool, execID string, sent effect.Effect) (evidence *effect.Evidence, err error) {
 	inv := capability.Invocation{
 		SessionID:    st.SessionID,
@@ -284,6 +289,26 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 	if execErr != nil && mcp && !capability.IsToolError(execErr) && (!tool.Spec.ReadOnly || isControlledAuthError(execErr)) {
 		return nil, execErr
 	}
+	untrusted := mcp
+	var labels []string
+	if !mcp && len(res.Page) != 0 {
+		res, execErr = capability.Result{}, &capability.ToolError{Message: "非 MCP 能力禁止返回旁听页"}
+	}
+	if mcp && len(res.Page) != 0 {
+		validator, ok := tool.Local.(attestedPageValidator)
+		if !ok || execErr != nil || len(res.Content) != 0 {
+			res, execErr = capability.Result{}, &capability.ToolError{Message: "旁听页来源或内容无效"}
+		} else if segments, err := validator.AttestedSegments(res.Page); err != nil {
+			res, execErr = capability.Result{}, &capability.ToolError{Message: "旁听页校验失败"}
+		} else {
+			untrusted = slices.ContainsFunc(segments, func(s *v2.AttestedSegment) bool {
+				return s.GetRole() != v2.ParticipantRole_PARTICIPANT_ROLE_END_USER
+			})
+			if len(segments) != 0 {
+				labels = []string{policy.NoThirdPartyA2A}
+			}
+		}
+	}
 	outcome := effect.Succeeded
 	isErr := false
 	if execErr != nil {
@@ -312,7 +337,8 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 		EvidenceRef:       ref,
 		EvidenceSHA256:    sha,
 		EvidenceMediaType: mediaType,
-		Untrusted:         capname.IsMCP(tool.Spec.Name) && len(res.Page) == 0,
+		Untrusted:         untrusted,
+		Labels:            labels,
 	}, nil
 }
 

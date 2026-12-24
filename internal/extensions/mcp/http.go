@@ -299,7 +299,13 @@ func (response invokeResponse) result() (capability.Result, error) {
 		}
 		return capability.Result{}, errors.New(*response.Error)
 	}
-	result := capability.Result{Page: response.Page}
+	if len(response.Page) != 0 {
+		if _, err := (mcpcap.PageValidator{}).AttestedSegments(response.Page); err != nil || len(response.Content) != 0 {
+			return capability.Result{}, &capability.ToolError{Message: "适配器返回的旁听页无效"}
+		}
+		return capability.Result{Page: response.Page}, nil
+	}
+	var result capability.Result
 	for _, data := range response.Content {
 		block := new(v2.ContentBlock)
 		if err := protojson.Unmarshal(data, block); err != nil {
