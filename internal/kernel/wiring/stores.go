@@ -265,7 +265,14 @@ func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
 	return func(ctx context.Context, sid string, fn func(context.Context, service.ExecutionStores) error) error {
 		store := *base
 		store.Log, store.Waking, store.Deletions = s.Log, s.Waking, s.Deletions
-		store.Snapshots, store.Outbox, store.Interactions = nil, nil, nil
+		// 分片路由已选定，快照与日志使用同一个后端，事务内只读快照；若 base 显式关闭快照则保持关闭。
+		if base.Snapshots != nil {
+			store.Snapshots = s.Snapshots
+		} else {
+			store.Snapshots = nil
+		}
+		store.DisableSnapshotWrite = true
+		store.Outbox, store.Interactions = nil, nil
 		exec := service.ExecutionStores{Store: &store, Proposals: s.ProposalReceipts, Effects: s.Effects, Summaries: s.Summaries, Interactions: s.Interactions}
 		if s.pgPool != nil {
 			if err := pg.CheckPool(ctx, nil); err != nil {

@@ -27,9 +27,11 @@ type Store struct {
 	Clock clock.Clock
 
 	// Snapshots 非空时，Load 从最新快照加上其后的日志恢复投影；加载时若快照之后的事件
-	// 超过 SnapshotEvery（默认 200）条，就写入新快照。
+	// 达到 SnapshotEvery（默认 200）条，就写入新快照。
 	Snapshots     Snapshots
 	SnapshotEvery int
+	// DisableSnapshotWrite 用于事务内的 Store 副本，确保回调直接调用 Load 也不会写回。
+	DisableSnapshotWrite bool
 	// Deletions 非空时，写入快照、普通信封或交互索引后复查删除记录（ADR-0015）。
 	Deletions lifecycle.Deletions
 	// Outbox 与 Log 共用提交契约；这里只负责写后删除复查。
@@ -42,24 +44,45 @@ type Store struct {
 
 // Load 读取 Session 并投影。Session 不存在时返回 Seq 为 0 的空状态。
 func (s *Store) Load(ctx context.Context, sessionID string) (*State, error) {
-	st, events, err := s.readProjection(ctx, sessionID)
+	st, baseSeq, err := s.LoadReadOnly(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	if err := replay(st, events); err != nil {
+	if err := s.SnapshotIfDue(ctx, st, baseSeq); err != nil {
 		return nil, err
 	}
+	return st, nil
+}
+
+// LoadReadOnly 与 Load 共用锚点校验和重放，但不写快照或复查删除记录。
+// 返回的基准序号是实际采用的快照序号，全量重放时为 0。
+func (s *Store) LoadReadOnly(ctx context.Context, sessionID string) (*State, uint64, error) {
+	st, events, err := s.readProjection(ctx, sessionID)
+	if err != nil {
+		return nil, 0, err
+	}
+	baseSeq := st.Seq
+	if err := replay(st, events); err != nil {
+		return nil, 0, err
+	}
 	metrics.SessionLoadEvents.WithLabelValues().Observe(float64(len(events)))
+	return st, baseSeq, nil
+}
+
+// SnapshotIfDue 按 LoadReadOnly 返回的基准序号计算增量，包含随后提交的事件。
+// 只能在事务外对已提交的投影调用。
+func (s *Store) SnapshotIfDue(ctx context.Context, st *State, baseSeq uint64) error {
+	if s.DisableSnapshotWrite || s.Snapshots == nil || st == nil || st.Created == nil || st.Seq <= baseSeq {
+		return nil
+	}
 	every := s.SnapshotEvery
 	if every <= 0 {
 		every = 200
 	}
-	if s.Snapshots != nil && st.Created != nil && len(events) >= every {
-		if err := s.putSnapshot(ctx, st); err != nil {
-			return nil, err
-		}
+	if st.Seq-baseSeq >= uint64(every) {
+		return s.putSnapshot(ctx, st)
 	}
-	return st, nil
+	return nil
 }
 
 // readProjection 同一次读取校验快照所在的事件并取得增量。日志删除后残留的快照
@@ -104,7 +127,7 @@ func (s *Store) putSnapshot(ctx context.Context, st *State) error {
 	if err := s.Snapshots.Put(ctx, snap); err != nil {
 		return err
 	}
-	_, err := lifecycle.Recheck(ctx, s.Deletions, st.SessionID, func(ctx context.Context) error {
+	_, err := lifecycle.Recheck(context.WithoutCancel(ctx), s.Deletions, st.SessionID, func(ctx context.Context) error {
 		return s.Snapshots.Delete(ctx, st.SessionID)
 	})
 	return err

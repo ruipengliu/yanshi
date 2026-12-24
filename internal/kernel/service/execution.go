@@ -107,20 +107,24 @@ func (s *Service) updateExecution(ctx context.Context, sid string, decide func(c
 		if err := s.checkExecutionDeletion(ctx, sid); err != nil {
 			return err
 		}
+		var st *session.State
+		var baseSeq uint64
 		err := s.ExecutionTransaction(ctx, sid, func(tx context.Context, stores ExecutionStores) error {
 			if stores.Store == nil || stores.Store.Log == nil || stores.Store.IDs == nil ||
 				stores.Store.Clock == nil || stores.Proposals == nil || stores.Effects == nil {
 				return ErrExecutionConfiguration
 			}
 			store := *stores.Store
-			// 加载与试写都使用事务内视图，缓存和写后删除复查留在事务外。
-			store.Snapshots, store.Outbox, store.Interactions = nil, nil, nil
+			// 事务内只读快照，用同一分片的日志校验锚点。写后删除复查留在事务外。
+			store.DisableSnapshotWrite = true
+			store.Outbox, store.Interactions = nil, nil
 			store.Log = executionLog{store.Log}
 			if store.Waking != nil {
 				store.Waking = executionWaking{store.Waking}
 			}
 			stores.Store = &store
-			st, err := store.Load(tx, sid)
+			var err error
+			st, baseSeq, err = store.LoadReadOnly(tx, sid)
 			if err != nil {
 				return err
 			}
@@ -133,6 +137,11 @@ func (s *Service) updateExecution(ctx context.Context, sid string, decide func(c
 		})
 		if errors.Is(err, execAppendConflict) || errors.Is(err, eventlog.ErrConflict) {
 			continue
+		}
+		if err == nil && st != nil {
+			// Worker 续租后只做 Sync。锁释放后用已提交投影推进快照，
+			// 缓存写入失败留待下次重试，不能把已提交的执行报告为失败。
+			_ = s.Store.SnapshotIfDue(ctx, st, baseSeq)
 		}
 		// 即使事务返回丢回包之类的错误，也可能已经成功提交。
 		return s.recheckExecutionDeletion(context.WithoutCancel(ctx), sid, err)
