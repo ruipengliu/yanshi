@@ -16,7 +16,7 @@ import (
 )
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增。
-const ProjectionVersion = 56
+const ProjectionVersion = 57
 
 // ErrSnapshotCorrupt 表示快照缓存字节损坏或与当前协议不兼容，读取方可按缓存未命中退回完整日志重放。
 var ErrSnapshotCorrupt = errors.New("session: corrupt snapshot")

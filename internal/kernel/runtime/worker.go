@@ -72,8 +72,10 @@ type Config struct {
 	NotifyRunsAfter        time.Duration
 	Faults                 *faults.Injector
 
-	LeaseTTL           time.Duration
-	Heartbeat          time.Duration
+	LeaseTTL        time.Duration
+	Heartbeat       time.Duration
+	HeartbeatTicker func(time.Duration) (<-chan time.Time, func())
+	// MaxTakeovers 限制可推进执行的连续无进展接管，不含首次启动和正常恢复。
 	MaxTakeovers       int
 	ApprovalTimeout    time.Duration
 	MaxModelErrors     int
@@ -92,7 +94,13 @@ func (c *Config) defaults() {
 	if c.LeaseTTL == 0 {
 		c.LeaseTTL = 30 * time.Second
 	}
-	if c.MaxTakeovers == 0 {
+	if c.HeartbeatTicker == nil {
+		c.HeartbeatTicker = func(interval time.Duration) (<-chan time.Time, func()) {
+			t := time.NewTicker(interval)
+			return t.C, t.Stop
+		}
+	}
+	if c.MaxTakeovers <= 0 {
 		c.MaxTakeovers = 4
 	}
 	if c.ApprovalTimeout == 0 {
@@ -144,6 +152,7 @@ type Worker struct {
 	attemptSpan     *tracing.Span
 	modelErrors     int
 	failingSince    time.Time
+	readDeadline    time.Time
 	callToolRetryAt time.Time
 
 	barrierExecID   string
@@ -271,11 +280,11 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 				tracing.Session(w.lease.SessionID), tracing.Worker(w.cfg.ID), tracing.QueueWait(w.lease.Waited))
 		}
 		if err != nil {
-			return false, err
+			return w.readFailure(ctx, err)
 		}
-	} else if !w.upToDate() {
+	} else if !w.readDeadline.IsZero() || !w.upToDate() {
 		if err := w.cfg.Store.Sync(ctx, w.st); err != nil {
-			return false, err
+			return w.readFailure(ctx, err)
 		}
 	}
 	w.observeAttempt()
@@ -284,6 +293,10 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		return changed, err
 	}
 	exec := w.st.Active()
+	// 接管还要回查日志尾部，不能让重试前成功的 Sync 重置连续读错预算。
+	if exec == nil || w.owns(exec) {
+		w.readDeadline = time.Time{}
+	}
 	if exec == nil {
 		if w.st.Closed == nil {
 			if doneExec := pendingDoneExecution(w.st); doneExec != nil {
@@ -327,12 +340,21 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 	if w.st.Closed != nil {
 		return true, w.release(ctx, true)
 	}
+	if exec.Status == session.ExecutionWaiting {
+		now := w.now()
+		if wait, until := waitBeforeStart(w.st, exec, now); wait {
+			if until.IsZero() {
+				until = now.Add(w.cfg.ApprovalTimeout)
+			}
+			return true, w.parkExecution(ctx, exec, until)
+		}
+	}
 	if !w.owns(exec) {
 		return true, w.startExecutionEpoch(ctx, exec)
 	}
 	ctx = faults.WithSession(ctx, w.st.SessionID)
 	err := w.advanceExecution(ctx, exec)
-	if err == nil && w.cfg.Faults != nil {
+	if err == nil && w.cfg.Faults != nil && w.lease != nil {
 		if _, crash := w.cfg.Faults.Take(ctx, faults.WorkerCrash); crash {
 			w.cfg.Logger.Warn("injected worker crash", "worker", w.cfg.ID, "session", w.st.SessionID, "exec", exec.ExecID)
 			w.drop()

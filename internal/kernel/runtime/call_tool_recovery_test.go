@@ -177,11 +177,11 @@ func TestCallToolQuotaParkHonorsTimerDeadline(t *testing.T) {
 			return false, &usage.ExceededError{Period: &usage.Period{ResetAt: clk.Now().Add(time.Hour)}}
 		},
 	})
-	if did, err := w.Step(ctx); !did || err != nil {
-		t.Fatalf("start epoch: did=%t err=%v", did, err)
+	if did, err := w.Step(ctx); !did || err != nil || w.lease != nil {
+		t.Fatalf("timer park: did=%t err=%v lease=%v", did, err, w.lease)
 	}
-	if did, err := w.Step(ctx); !did || err != nil {
-		t.Fatalf("timer park: did=%t err=%v", did, err)
+	if did, err := w.Step(ctx); did || err != nil {
+		t.Fatalf("reclaimed before deadline: did=%t err=%v", did, err)
 	}
 	clk.Advance(time.Minute - time.Nanosecond)
 	if _, err := q.Claim(ctx, "next", time.Minute, workqueue.Pool{}); !errors.Is(err, workqueue.ErrEmpty) {

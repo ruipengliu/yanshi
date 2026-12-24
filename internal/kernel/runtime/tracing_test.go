@@ -26,6 +26,20 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
+// 进程内处理协商与决策，移交测试不依赖监听端口。
+type tracingDecider struct{ http.Handler }
+
+func (d tracingDecider) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close()
+	}
+	rec := httptest.NewRecorder()
+	d.ServeHTTP(rec, req)
+	resp := rec.Result()
+	resp.Request = req
+	return resp, nil
+}
+
 func TestExecutionTracing(t *testing.T) {
 	for _, tc := range []string{"complete", "handoff", "interrupt", "close"} {
 		t.Run(tc, func(t *testing.T) {
@@ -35,7 +49,7 @@ func TestExecutionTracing(t *testing.T) {
 			start := clk.Now()
 
 			negotiate := decider.StandardProfile(decider.TierL0Mediated).HTTPHandler()
-			deciderSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/negotiate" {
 					negotiate.ServeHTTP(w, r)
 					return
@@ -58,18 +72,17 @@ func TestExecutionTracing(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = w.Write(raw)
-			}))
-			defer deciderSrv.Close()
+			})
 
 			reg, err := target.NewRegistry(&target.Target{
 				BusinessLine: "bl", ID: "test", Version: "1", Default: true,
-				Decider: target.DeciderEndpoint{URL: deciderSrv.URL},
+				Decider: target.DeciderEndpoint{URL: "http://decider.test"},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
 			core := wiring.New(wiring.Memory(clk), wiring.Options{
-				Clock: clk, Targets: reg, HTTPClient: deciderSrv.Client(),
+				Clock: clk, Targets: reg, HTTPClient: &http.Client{Transport: tracingDecider{handler}},
 				IDs: ids.Sequential, Blobs: artifact.NewMemBlobs(),
 				Security:      wiring.SecurityOptions{NodeAuth: node.InsecureDevAuth{}},
 				Observability: wiring.ObservabilityOptions{Tracer: tracer},
@@ -100,6 +113,13 @@ func TestExecutionTracing(t *testing.T) {
 			case "handoff":
 				if err := worker.Stop(ctx); err != nil {
 					t.Fatal(err)
+				}
+				st, err := core.Store.Load(ctx, sid)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if exec := st.Active(); exec == nil || exec.SuspendReason != "handoff" {
+					t.Fatalf("missing handoff before reclaim: %+v", exec)
 				}
 				worker = runtime.New(core.WorkerConfig("w2", workqueue.Pool{}, nil))
 				step(worker)

@@ -5,8 +5,9 @@ import (
 	"errors"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
+
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
@@ -19,33 +20,40 @@ func (w *Worker) owns(exec *session.Execution) bool {
 	return exec != nil && exec.Active && exec.ExecID == w.execID && exec.ExecEpoch == w.execEpoch && w.execEpoch > 0
 }
 
-func (w *Worker) tryCommit(ctx context.Context, events ...*v2.Event) (bool, error) {
-	written := false
-	err := w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
-		exec := st.Executions[w.execID]
-		if !w.owns(exec) {
-			written = false
+// 主动移交或退避必须在放租前留下边界，包括恢复决策和派发效果期间。纯等待不另写挂起。
+func (w *Worker) suspendRunning(ctx context.Context, reason string, until time.Time) error {
+	return w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
+		cur := st.Active()
+		if !w.owns(cur) {
 			return session.Decision{}, nil
 		}
-		written = true
-		return session.Decision{Events: events}, nil
+		if wait, _ := waitBeforeStart(st, cur, w.now()); wait {
+			return session.Decision{}, nil
+		}
+		m := &v2.ExecutionSuspended{ExecId: cur.ExecID, ExecEpoch: cur.ExecEpoch, Reason: reason}
+		if !until.IsZero() {
+			m.Until = timestamppb.New(until)
+		}
+		return session.Decision{Events: []*v2.Event{{
+			Envelope: w.executionEnvelope(cur.ExecID, cur.ExecEpoch, cur.BizVersion),
+			Payload:  &v2.Event_ExecutionSuspended{ExecutionSuspended: m},
+		}}}, nil
 	})
-	if errors.Is(err, session.ErrGone) {
-		w.drop()
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if !written {
-		w.observeAttempt()
-		return false, nil
-	}
-	w.observeAttempt()
-	return true, nil
 }
 
 func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Execution) error {
+	exhausted, err := w.takeoversExhausted(ctx, exec)
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		if errors.Is(err, errInvalidTakeoverLog) {
+			return errors.Join(err, w.parkLease(ctx, w.now().Add(w.cfg.StepErrorBudget)))
+		}
+		_, err = w.readFailure(ctx, err)
+		return err
+	}
+	w.readDeadline = time.Time{}
 	nextEpoch := exec.ExecEpoch + 1
 	root := exec.RootExecID
 	budget := exec.CallBudget
@@ -89,28 +97,48 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		WorkerId:     w.cfg.ID,
 		LiveEndpoint: w.cfg.LiveEndpoint,
 	}
-	err := w.cfg.Store.Commit(ctx, w.st, &v2.Event{
+	events := []*v2.Event{{
 		Envelope: w.executionEnvelope(exec.ExecID, nextEpoch, bizVersion),
 		Payload:  &v2.Event_ExecutionStarted{ExecutionStarted: started},
+	}}
+	if exhausted {
+		// 栅栏和失败同批提交，避免旧 Worker 继续提案或在两次写入之间再次崩溃。
+		events = append(events, w.failureEvent(exec, nextEpoch, "max_takeovers_exceeded"))
+	}
+	// 冲突同步后交回下一步重新选取执行、检查工作池和接管预算。
+	expectedSeq := w.st.Seq
+	var written bool
+	err = w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
+		written = st.Seq == expectedSeq
+		if !written {
+			return session.Decision{}, nil
+		}
+		return session.Decision{Events: events}, nil
 	})
 	if errors.Is(err, session.ErrGone) {
 		span.End(tracing.Lost)
 		w.drop()
 		return nil
 	}
-	if errors.Is(err, eventlog.ErrConflict) {
-		span.End(tracing.Lost)
-		return nil
-	}
 	if err != nil {
 		span.End(tracing.Error)
 		return err
+	}
+	if !written {
+		span.End(tracing.Lost)
+		return nil
 	}
 	w.execID, w.execEpoch, w.modelErrors = exec.ExecID, nextEpoch, 0
 	w.generationSeq = 0
 	w.attemptSpan = span
 	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
 	metrics.Attempts.WithLabelValues(kind).Inc()
+	if exhausted {
+		w.cfg.Logger.Warn("execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", "max_takeovers_exceeded")
+		w.notifyCommitted(events)
+		w.observeAttempt()
+		return nil
+	}
 	w.cfg.Logger.Info("execution epoch started", "worker", w.cfg.ID, "session", w.st.SessionID, "exec", exec.ExecID, "epoch", nextEpoch)
 	return nil
 }
@@ -141,6 +169,21 @@ func (w *Worker) observeAttempt() {
 	}
 }
 
+func (w *Worker) failureEvent(cur *session.Execution, epoch uint64, code string) *v2.Event {
+	return &v2.Event{
+		Envelope: w.executionEnvelope(cur.ExecID, epoch, cur.BizVersion),
+		Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+			ExecId:      cur.ExecID,
+			ExecEpoch:   epoch,
+			ProposalId:  "sys:" + code + ":" + cur.ExecID + ":" + strconv.FormatUint(cur.StateRev, 10),
+			StateRev:    cur.StateRev + 1,
+			ConsumedSeq: cur.ConsumedSeq,
+			ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
+			FailureCode: code,
+		}},
+	}
+}
+
 func (w *Worker) failExecution(ctx context.Context, exec *session.Execution, code, reason string) error {
 	code = strings.ToValidUTF8(code, "\uFFFD")
 	reason = strings.ToValidUTF8(reason, "\uFFFD")
@@ -154,18 +197,7 @@ func (w *Worker) failExecution(ctx context.Context, exec *session.Execution, cod
 		if cur == nil || !w.owns(cur) {
 			return session.Decision{}, nil
 		}
-		ev := &v2.Event{
-			Envelope: w.executionEnvelope(cur.ExecID, cur.ExecEpoch, cur.BizVersion),
-			Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
-				ExecId:      cur.ExecID,
-				ExecEpoch:   cur.ExecEpoch,
-				ProposalId:  "sys:" + code + ":" + cur.ExecID + ":" + strconv.FormatUint(cur.StateRev, 10),
-				StateRev:    cur.StateRev + 1,
-				ConsumedSeq: cur.ConsumedSeq,
-				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
-				FailureCode: code,
-			}},
-		}
+		ev := w.failureEvent(cur, cur.ExecEpoch, code)
 		committed = true
 		return session.Decision{Events: []*v2.Event{ev}}, nil
 	})
@@ -196,18 +228,7 @@ func (w *Worker) failPostDoneExecution(ctx context.Context, exec *session.Execut
 		if cur == nil || cur.Status != session.ExecutionDone || len(cur.PendingEffectIDs(st)) > 0 || len(cur.UnhandledFailedEffects(st)) == 0 {
 			return session.Decision{}, nil
 		}
-		ev := &v2.Event{
-			Envelope: w.executionEnvelope(cur.ExecID, cur.ExecEpoch, cur.BizVersion),
-			Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
-				ExecId:      cur.ExecID,
-				ExecEpoch:   cur.ExecEpoch,
-				ProposalId:  "sys:" + code + ":" + cur.ExecID + ":" + strconv.FormatUint(cur.StateRev, 10),
-				StateRev:    cur.StateRev + 1,
-				ConsumedSeq: cur.ConsumedSeq,
-				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL,
-				FailureCode: code,
-			}},
-		}
+		ev := w.failureEvent(cur, cur.ExecEpoch, code)
 		committed = true
 		return session.Decision{Events: []*v2.Event{ev}}, nil
 	})
@@ -225,8 +246,6 @@ func (w *Worker) failPostDoneExecution(ctx context.Context, exec *session.Execut
 	return nil
 }
 
-type attemptLeaseKey struct{}
-
 var errSuperseded = errors.New("execution superseded")
 
 // during 执行耗时操作 fn，期间监视 ExecutionInterrupted/ExecutionStarted 与可选 Heartbeat。
@@ -235,32 +254,28 @@ func (w *Worker) during(ctx context.Context, exec *session.Execution, fn func(co
 	defer cancel(nil)
 
 	lease := *w.lease
-	var expires atomic.Pointer[time.Time]
-	setExpiry := func(t time.Time) { expires.Store(&t) }
-	setExpiry(lease.Expires)
-	opCtx = context.WithValue(opCtx, attemptLeaseKey{}, func() bool {
-		return w.cfg.Store.Clock.Now().Before(*expires.Load())
-	})
 	go w.watchSupersede(opCtx, cancel, w.st.SessionID, exec.ExecID, w.st.Seq)
 	var heartbeatDone chan struct{}
 	if w.cfg.Heartbeat > 0 {
 		heartbeatDone = make(chan struct{})
 		go func() {
 			defer close(heartbeatDone)
-			t := time.NewTicker(w.cfg.Heartbeat)
-			defer t.Stop()
+			tick, stop := w.cfg.HeartbeatTicker(w.cfg.Heartbeat)
+			defer stop()
 			for {
 				select {
 				case <-opCtx.Done():
 					return
-				case <-t.C:
+				case _, ok := <-tick:
+					if !ok {
+						return
+					}
 					if err := w.cfg.Queue.Renew(opCtx, &lease, w.cfg.LeaseTTL); err != nil {
 						if opCtx.Err() == nil {
 							cancel(errSuperseded)
 						}
 						return
 					}
-					setExpiry(lease.Expires)
 				}
 			}
 		}()
