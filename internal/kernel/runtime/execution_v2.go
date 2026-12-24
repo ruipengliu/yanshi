@@ -86,7 +86,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 	if !ok || loop == nil {
 		return w.failExecution(ctx, exec, "target_not_found", "no execution loop registered for target")
 	}
-	if len(exec.PendingEffectIDs(w.st)) > 0 {
+	if hasDispatchWork(w.st, exec, w.now()) {
 		handled, err := w.dispatchPendingEffect(ctx, exec.ExecID)
 		if handled || err != nil {
 			return err
@@ -321,7 +321,7 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 	w.notifyRange(ctx, prevSeq, w.st.Seq)
 	w.observeAttempt()
 	if updated := w.st.Executions[exec.ExecID]; updated != nil {
-		if updated.Status == session.ExecutionWaiting && len(updated.PendingEffectIDs(w.st)) > 0 {
+		if updated.Status == session.ExecutionWaiting && hasDispatchWork(w.st, updated, w.now()) {
 			handled, err := w.dispatchPendingEffect(ctx, updated.ExecID)
 			if handled || err != nil {
 				return err

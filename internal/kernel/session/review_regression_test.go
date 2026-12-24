@@ -356,3 +356,24 @@ func TestCheckDoesNotMutate(t *testing.T) {
 		t.Fatal("Check mutated State on rejected event")
 	}
 }
+
+func TestContinueBackoffAfterLostReply(t *testing.T) {
+	until := time.Unix(2000, 0)
+	st, err := Reduce(build(
+		created(), requested("r1"), attempt("r1", 1),
+		&v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+			ExecId: "r1", ExecEpoch: 1, ProposalId: "p1", StateRev: 1, ConsumedSeq: 3,
+			ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
+		}}},
+		suspended("r1", 1),
+	))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ready, park := st.Active().ReadyToResume(st, until.Add(-time.Nanosecond)); ready || !park.Equal(until) {
+		t.Fatalf("before retry: ready=%t park=%v", ready, park)
+	}
+	if ready, park := st.Active().ReadyToResume(st, until); !ready || !park.IsZero() {
+		t.Fatalf("retry due: ready=%t park=%v", ready, park)
+	}
+}

@@ -51,7 +51,7 @@ func TestQuotaSuspendsRechecksQuietlyAndResumes(t *testing.T) {
 	w := New(Config{
 		ID: "w", Store: store, Queue: q, Targets: testTargetRegistry(t),
 		ExecutionLoops: fakeLoops{loop: doneLoop}, ExecutionService: execSvc,
-		Meter: &usage.Meter{Store: uses}, Quotas: quotas, QuotaRecheck: time.Minute,
+		Meter: &usage.Meter{Store: uses}, Quotas: quotas, QuotaRecheck: time.Minute, MaxTakeovers: 1,
 	})
 
 	st := &session.State{SessionID: "ses_v1_000_000_s1"}
@@ -94,8 +94,10 @@ func TestQuotaSuspendsRechecksQuietlyAndResumes(t *testing.T) {
 	if step() {
 		t.Fatal("not parked again after over-quota recheck")
 	}
-	if got := load().Seq; got != seq+1 {
-		t.Fatalf("over-quota recheck wrote %d unexpected events (want only epoch start)", got-seq)
+	rechecked := load()
+	if got := rechecked.Active(); rechecked.Seq != seq+2 || got == nil || got.ExecEpoch != 2 ||
+		got.SuspendReason != "backoff" || !got.SuspendedUntil.Equal(clk.Now().Add(time.Minute)) {
+		t.Fatalf("expected epoch start and planned backoff: seq=%d exec=%+v", rechecked.Seq, got)
 	}
 
 	quotas.Limits = nil

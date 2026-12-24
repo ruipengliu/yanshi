@@ -73,7 +73,7 @@ func (e *Execution) ReadyToResume(st *State, now time.Time) (ready bool, parkUnt
 		return false, time.Time{}
 	}
 	switch e.ControlKind {
-	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED:
+	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED, v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
 		if e.SuspendedUntil.IsZero() {
 			return false, time.Time{}
 		}
@@ -205,6 +205,11 @@ func (s *State) applyExecution(e *v2.Event) error {
 			}
 			next.WorkerID = m.GetWorkerId()
 			next.LiveEndpoint = m.GetLiveEndpoint()
+			// 新代次结束 Worker 的主动挂起，提案声明的效果和定时等待仍须满足恢复条件。
+			if next.Status == ExecutionWaiting && (next.ControlKind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED ||
+				next.ControlKind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE) {
+				next.Status = ExecutionRunning
+			}
 			next.SuspendReason = ""
 			next.SuspendedUntil = time.Time{}
 			next.Resume = false
