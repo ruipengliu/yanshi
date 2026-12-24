@@ -12,6 +12,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
 
 type Store struct{ Pool *pgxpool.Pool }
@@ -19,13 +20,42 @@ type Store struct{ Pool *pgxpool.Pool }
 var _ session.Snapshots = Store{}
 
 func (s Store) Get(ctx context.Context, id string) (*v2.SessionSnapshot, error) {
-	var b []byte
-	err := s.Pool.QueryRow(ctx, `SELECT data FROM session_snapshots WHERE session_id = $1`, id).Scan(&b)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+	tx, joined, err := pg.Tx(ctx, s.Pool)
+	if err != nil {
+		return nil, err
+	}
+	const query = `SELECT data FROM session_snapshots WHERE session_id = $1`
+	var (
+		b     []byte
+		found bool
+	)
+	if joined {
+		// 持有执行锁时不能再等池中另一条连接。嵌套事务用保存点隔离查询错误，
+		// 未命中在回调内转为 found=false，确保正常 RELEASE SAVEPOINT 且不吞掉保存点错误。
+		err = pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
+			qerr := sub.QueryRow(ctx, query, id).Scan(&b)
+			if errors.Is(qerr, pgx.ErrNoRows) {
+				return nil
+			}
+			if qerr != nil {
+				return qerr
+			}
+			found = true
+			return nil
+		})
+	} else {
+		err = s.Pool.QueryRow(ctx, query, id).Scan(&b)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		} else if err == nil {
+			found = true
+		}
 	}
 	if err != nil {
 		return nil, err
+	}
+	if !found {
+		return nil, nil
 	}
 	snap := &v2.SessionSnapshot{}
 	if err := proto.Unmarshal(b, snap); err != nil {
@@ -37,6 +67,9 @@ func (s Store) Get(ctx context.Context, id string) (*v2.SessionSnapshot, error) 
 // Put 与 Delete 按 Session 串行化。先写入的快照由 Delete 清除，后拿锁的 Put
 // 在 READ COMMITTED 下用下一条语句看到已提交的墓碑，即使写入方来不及复查也不会残留。
 func (s Store) write(ctx context.Context, id string, fn func(pgx.Tx) error) error {
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return err
+	}
 	return pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "snapshot:"+id); err != nil {
 			return err
