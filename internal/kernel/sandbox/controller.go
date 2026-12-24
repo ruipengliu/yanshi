@@ -102,12 +102,12 @@ func (c *Controller) Run(ctx context.Context) {
 			did, err = c.Step(ctx)
 		}
 		if err != nil && ctx.Err() == nil {
-			c.Logger.Warn("sandbox controller step failed", "controller", c.ID, "err", err)
+			c.Logger.Warn("sandbox controller step failed", "controller", c.ID, "err_code", tracing.ErrorCode(err))
 		}
 		if c.reapDue() {
 			c.lastReap = c.Clock.Now()
 			if err := c.Reap(ctx); err != nil && ctx.Err() == nil {
-				c.Logger.Warn("sandbox reap failed", "err", err)
+				c.Logger.Warn("sandbox reap failed", "err_code", tracing.ErrorCode(err))
 			}
 		}
 		if !did || err != nil {
@@ -128,7 +128,7 @@ func (c *Controller) release(ctx context.Context) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := c.Queue.Release(rctx, c.lease, false); err != nil && !errors.Is(err, workqueue.ErrLeaseLost) {
-		c.Logger.Warn("sandbox controller release failed", "controller", c.ID, "err", err)
+		c.Logger.Warn("sandbox controller release failed", "controller", c.ID, "err_code", tracing.ErrorCode(err))
 	}
 	c.lease = nil
 }

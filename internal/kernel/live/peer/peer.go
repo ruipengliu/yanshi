@@ -21,6 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // Path 是内部增量接口的路径前缀，其后是 Session ID。
@@ -194,7 +195,7 @@ func (b *Bus) pull(ctx context.Context, endpoint, sessionID string, emit func(li
 			return
 		}
 		if b.Logger != nil {
-			b.Logger.Debug("live peer stream ended", "endpoint", endpoint, "session", sessionID, "err", err)
+			b.Logger.Debug("live peer stream ended", "session", sessionID, "err_code", tracing.ErrorCode(err))
 		}
 		if !b.sleep(ctx) {
 			return

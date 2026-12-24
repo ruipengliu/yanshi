@@ -194,7 +194,7 @@ func (e *Endpoint) CancelStream(ctx context.Context, g ExecutionModelGrant, key 
 
 func (e *Endpoint) log(ctx context.Context, msg string, g ExecutionModelGrant, err error) {
 	if e.Logger != nil {
-		e.Logger.WarnContext(ctx, msg, "session", g.SessionID, "exec", g.ExecID, "err", err)
+		e.Logger.WarnContext(ctx, msg, "session", g.SessionID, "exec", g.ExecID, "err_code", tracing.ErrorCode(err))
 	}
 }
 

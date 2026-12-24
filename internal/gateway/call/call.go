@@ -21,6 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 type Orchestrator = callapi.Orchestrator
@@ -117,7 +118,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 			case errors.Is(openErr, modelgw.ErrDeleted):
 				return service.ErrNotFound
 			default:
-				m.log().Warn("realtime open failed", "session", req.SessionID, "model", plan.Model, "err", openErr)
+				m.log().Warn("realtime open failed", "session", req.SessionID, "model", plan.Model, "err_code", tracing.ErrorCode(openErr))
 				return fmt.Errorf("%w: %v", ErrProvider, openErr)
 			}
 		}})
@@ -371,7 +372,7 @@ func (c *Call) finish(reason string, record bool) {
 	defer cancel()
 	if record {
 		if err := c.m.Service.EndCallStream(ctx, c.sid, c.id, c.meterID, reason, !c.evidenceFailed); err != nil && !errors.Is(err, service.ErrNotFound) {
-			c.m.log().Warn("call end not recorded", "session", c.sid, "call", c.id, "err", err)
+			c.m.log().Warn("call end not recorded", "session", c.sid, "call", c.id, "err_code", tracing.ErrorCode(err))
 		}
 	}
 

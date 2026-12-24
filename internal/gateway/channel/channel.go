@@ -24,6 +24,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // MaxSubscriptions 限制一条连接同时订阅的 Session 数。
@@ -153,7 +154,7 @@ func (c *Conn) touch() {
 	c.touched = now
 	c.mu.Unlock()
 	if err := c.h.Push.Touch(c.ctx, c.id.BusinessLine, c.id.EndUser, c.id.DeviceID, now); err != nil && c.ctx.Err() == nil {
-		c.h.log().Warn("push device touch failed", "err", err)
+		c.h.log().Warn("push device touch failed", "err_code", tracing.ErrorCode(err))
 	}
 }
 
@@ -183,7 +184,7 @@ func (c *Conn) touchPresence() {
 	expires := c.h.now().Add(presence.TTL)
 	for _, sid := range sessions {
 		if err := c.h.Presence.Store.Touch(c.ctx, sid, c.connID, expires); err != nil && c.ctx.Err() == nil {
-			c.h.log().Warn("presence heartbeat failed", "session", sid, "err", err)
+			c.h.log().Warn("presence heartbeat failed", "session", sid, "err_code", tracing.ErrorCode(err))
 		}
 	}
 }
@@ -328,7 +329,7 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string) string {
 	if err == nil && h.Presence != nil {
 		defer func() {
 			if err := h.Presence.Store.Remove(context.WithoutCancel(ctx), sid, c.connID); err != nil {
-				h.log().Warn("presence remove failed", "session", sid, "err", err)
+				h.log().Warn("presence remove failed", "session", sid, "err_code", tracing.ErrorCode(err))
 			}
 		}()
 		err = c.join(ctx, s, sid)
@@ -356,7 +357,7 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string) string {
 		c.cancel()
 		return ""
 	}
-	h.log().Warn("subscription failed", "session", sid, "err", err)
+	h.log().Warn("subscription failed", "session", sid, "err_code", tracing.ErrorCode(err))
 	return "error"
 }
 

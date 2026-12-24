@@ -61,13 +61,13 @@ func (p Providers) Gateway(logger *slog.Logger, defaults model.Limits, providerL
 	if key := os.Getenv("ANTHROPIC_API_KEY"); key != "" {
 		base := EnvOr("ANTHROPIC_BASE_URL", anthropic.DefaultBaseURL)
 		limits := registerGuard("anthropic", anthropic.New(key, base))
-		logger.Info("model provider configured", "provider", "anthropic", "base_url", openaicompat.RedactEndpointURL(base),
+		logger.Info("model provider configured", "provider", "anthropic", "has_base_url", base != "",
 			"max_concurrency", limits.MaxConcurrency, "min_background", limits.MinBackground, "rps", limits.RPS, "timeout", limits.Timeout)
 	}
 	if key := os.Getenv("GEMINI_API_KEY"); key != "" {
 		base := EnvOr("GEMINI_BASE_URL", gemini.DefaultBaseURL)
 		limits := registerGuard("gemini", gemini.New(key, base))
-		logger.Info("model provider configured", "provider", "gemini", "base_url", openaicompat.RedactEndpointURL(base),
+		logger.Info("model provider configured", "provider", "gemini", "has_base_url", base != "",
 			"max_concurrency", limits.MaxConcurrency, "min_background", limits.MinBackground, "rps", limits.RPS, "timeout", limits.Timeout)
 	}
 	for _, e := range p.OpenAIEndpoints() {
@@ -78,7 +78,7 @@ func (p Providers) Gateway(logger *slog.Logger, defaults model.Limits, providerL
 		if e.custom {
 			base = e.ReportBaseURL()
 		}
-		logger.Info("model provider configured", "provider", e.Name, "base_url", base,
+		logger.Info("model provider configured", "provider", e.Name, "has_base_url", base != "",
 			"max_concurrency", limits.MaxConcurrency, "min_background", limits.MinBackground, "rps", limits.RPS, "timeout", limits.Timeout)
 	}
 	return gw

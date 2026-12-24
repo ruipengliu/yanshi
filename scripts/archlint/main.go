@@ -3,6 +3,7 @@
 //	internal/platform (0) ← internal/kernel (1) ← internal/gateway (2) ← internal/extensions (3) ← internal/testkit (4)
 //
 // 另强制：
+//   - internal/ 非测试代码的操作日志只使用受控错误码（不含 testkit）；
 //   - internal/ 顶层只允许上述 5 个目录；
 //   - internal/platform 与 internal/kernel 的测试文件同样禁止反向导入 gateway/extensions/testkit/examples；
 //   - 公开 api 模块只能导入自身，公开 sdk 模块禁止导入 internal，examples 只能导入公开 api/sdk。
@@ -175,6 +176,12 @@ func checkArchitecture(root string) ([]string, error) {
 			return err
 		}
 		if !isTest {
+			if inTree(source, "internal") && !inTree(source, "internal/testkit") {
+				checkLogFields(file, rootModule, func(key ast.Expr, reason string) {
+					line := fset.PositionFor(key.Pos(), false).Line
+					violations = append(violations, fmt.Sprintf("%s:%d: %s", rel, line, reason))
+				})
+			}
 			checkOwnership(source, file, func(id *ast.Ident, reason string) {
 				line := fset.PositionFor(id.Pos(), false).Line
 				violations = append(violations, fmt.Sprintf("%s:%d: %s %s", rel, line, id.Name, reason))

@@ -20,6 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // Request 执行一个客户端请求。
@@ -128,7 +129,7 @@ func (h *Handler) clientError(err error) *v2.ClientError {
 		e.Code = "quota_exceeded"
 	}
 	if e.Code == "internal" {
-		h.log().Error("client request failed", "err", err)
+		h.log().Error("client request failed", "err_code", tracing.ErrorCode(err))
 		e.Message = "internal error"
 	}
 	return e
@@ -176,7 +177,7 @@ func (c *Conn) activity(a *v2.Activity) {
 	e := c.entry(s, sid)
 	c.mu.Unlock()
 	if err := c.h.Presence.Put(c.ctx, e); err != nil && c.ctx.Err() == nil {
-		c.h.log().Warn("presence update failed", "session", sid, "err", err)
+		c.h.log().Warn("presence update failed", "session", sid, "err_code", tracing.ErrorCode(err))
 	}
 }
 
@@ -189,7 +190,7 @@ func (c *Conn) pushPresence(ctx context.Context, sid string) {
 		entries, version, err := store.List(ctx, sid, now)
 		if err != nil {
 			if ctx.Err() == nil {
-				c.h.log().Warn("presence list failed", "session", sid, "err", err)
+				c.h.log().Warn("presence list failed", "session", sid, "err_code", tracing.ErrorCode(err))
 			}
 			waitPresenceRetry(ctx)
 			continue

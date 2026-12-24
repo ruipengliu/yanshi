@@ -19,6 +19,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // 错误码是 HTTP API 的公开契约，已发布的值不能改名或复用。
@@ -132,7 +133,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	}
 	if status == http.StatusInternalServerError {
 		if s.Logger != nil {
-			s.Logger.Error("request failed", "err", err)
+			s.Logger.Error("request failed", "err_code", tracing.ErrorCode(err))
 		}
 		body.Error = "request failed"
 	} else {

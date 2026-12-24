@@ -5,6 +5,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // notifyRange 读取 (afterSeq, upToSeq] 区间新提交的事件并发出提醒。
@@ -14,7 +15,7 @@ func (w *Worker) notifyRange(ctx context.Context, afterSeq, upToSeq uint64) {
 	}
 	events, err := w.cfg.Store.Log.Read(ctx, w.st.SessionID, afterSeq, int(upToSeq-afterSeq))
 	if err != nil {
-		w.cfg.Logger.Warn("read events for notification failed", "session", w.st.SessionID, "err", err)
+		w.cfg.Logger.Warn("read events for notification failed", "session", w.st.SessionID, "err_code", tracing.ErrorCode(err))
 		return
 	}
 	w.notifyCommitted(events)

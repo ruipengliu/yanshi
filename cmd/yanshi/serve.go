@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 func serveLogger(out io.Writer, format string) (*slog.Logger, error) {
@@ -169,7 +170,7 @@ func serve(args []string) error {
 	if setup.traceExporter != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if serr := setup.traceExporter.Shutdown(shutdownCtx); serr != nil {
-			logger.Warn("otlp trace exporter shutdown failed", "err", serr)
+			logger.Warn("otlp trace exporter shutdown failed", "err_code", tracing.ErrorCode(serr))
 		}
 		cancel()
 	}

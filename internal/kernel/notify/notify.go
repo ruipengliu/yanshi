@@ -18,6 +18,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // Kind 是提醒的种类。
@@ -135,7 +136,7 @@ func (n *Notifier) Notify(ctx context.Context, x Notification) {
 	go func() {
 		defer cancel()
 		if _, err := n.Deliver(ctx, x); err != nil {
-			n.log().Warn("notification failed", "session", x.SessionID, "kind", x.Kind, "err", err)
+			n.log().Warn("notification failed", "session", x.SessionID, "kind", x.Kind, "err_code", tracing.ErrorCode(err))
 		}
 	}()
 }
@@ -175,7 +176,7 @@ func (n *Notifier) Deliver(ctx context.Context, x Notification) (Outcome, error)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		n.log().Warn("push failed, trying next device", "session", x.SessionID, "device", d.DeviceID, "err", err)
+		n.log().Warn("push failed, trying next device", "session", x.SessionID, "device", d.DeviceID, "err_code", tracing.ErrorCode(err))
 	}
 	return PushFailed, nil
 }
