@@ -25,8 +25,6 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 			cmdShardsTest = true
 		}
 		switch {
-		case strings.HasPrefix(f, "docs/formal-verification/"):
-			p.formalNote = true
 		case isPureDocOrMeta(f):
 			// 仅触发文档引用检查。
 		case f == "go.mod" || f == "go.sum" || f == "docker-compose.yml":

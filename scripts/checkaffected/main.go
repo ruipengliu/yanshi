@@ -36,7 +36,6 @@ type pkgInfo struct {
 
 type plan struct {
 	docsOnly          bool
-	formalNote        bool
 	fullCheck         bool
 	needLintGo        bool
 	needBufLint       bool
@@ -72,9 +71,6 @@ func main() {
 	}
 	p := buildPlan(files, pkgs, module)
 	printSummary(baseLabel, files, p)
-	if p.formalNote {
-		fmt.Println("提示：检测到 docs/formal-verification 变更，请按 AGENTS.md 另行运行 make verify")
-	}
 	if err := executePlan(root, p, *dryRun); err != nil {
 		fatalf("%v", err)
 	}

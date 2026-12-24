@@ -4,8 +4,7 @@
 
 | Version | Supported |
 |---|---|
-| `v2` / `main` | Yes |
-| `v1` (retired) | No |
+| `main` (active development) | Yes |
 
 ## Reporting a Vulnerability
 
@@ -15,19 +14,18 @@ Report security issues privately using **GitHub Private Vulnerability Reporting*
 
 Include as much of the following as possible:
 - A clear description of the vulnerability and its potential impact.
-- Exact steps to reproduce (or a deterministic simulation seed if reproducible via `internal/testkit/sim`).
+- Exact steps to reproduce (or a reproducible test/simulation seed if applicable).
 - The affected component, commit SHA, and deployment configuration.
 
 We aim to acknowledge reports within 72 hours and provide an initial triage assessment within 7 days.
 
-## L0 Security Boundary Scope
+## Security Boundary Scope
 
-Yanshi's core security guarantees are designed to defend against compromised or untrusted L1 decision processes, prompt injection, and replay attacks:
+Yanshi aims to provide non-bypassable execution and safety boundaries between untrusted inputs or decision logic and real-world side effects (see [docs/vision.md](docs/vision.md)):
 
-- **Ed25519 capability & step tokens**: Short-lived `step_token` and parameter-bound `approval_proof` JWTs issued by L0 and exposed with RFC 8037 JWKS (`/.well-known/yanshi-jwks.json`). `sdk/go/adapter.ProofGuard` is provided as a standalone verification library for external adapters; the L0 kernel does not currently auto-dispatch to `/v2/adapter/*`, and adapter operators must enforce caller authentication and supply full binding fields when verifying proofs.
-- **Fail-closed `SafetyProjection`**: Outbound outputs, interactions, and capability intents must carry a bound projection and RFC 8785 (JCS) digest; unknown mandatory constraints or invalid bindings fail closed.
-- **Taint-gated capability policy**: Untrusted provenance labels propagate conservatively and only tighten permissions monotonically.
-- **Sandbox trust boundary**: No trusted credentials or control-plane keys enter untrusted sandboxes (production baseline uses Kubernetes with gVisor/RuntimeClass).
-- **Physical erasure & zero-PII observability**: Session deletion physically removes data under tombstone supremacy; logs, metrics, and W3C OTel traces carry only IDs, enums, counts, and durations.
+- **Authorization & intent integrity**: High-risk actions must not bypass explicit authorization, parameter/intent binding, or replay protection.
+- **Provenance & data-flow isolation**: Untrusted external content must not escalate privileges or trigger unauthorized data exfiltration.
+- **Execution & credential isolation**: Untrusted code execution environments must remain isolated from control-plane keys and sensitive credentials.
+- **Privacy lifecycle & zero-PII observability**: Deletion, revocation, and consent boundaries must be enforced; operational logs, metrics, and traces must not leak sensitive user payloads.
 
-Out-of-scope issues include vulnerabilities strictly inside third-party model providers, external capability adapters deployed without caller authentication or bypassing `ProofGuard`, or deployments running with `-auth none` / `-faults` exposed to untrusted networks.
+Out-of-scope issues include vulnerabilities strictly inside third-party model providers or external services, custom adapters that bypass caller authentication or verification, and local development or fault-injection configurations intentionally exposed without authentication to untrusted networks.

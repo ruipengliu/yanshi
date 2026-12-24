@@ -7,7 +7,7 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/testkit/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-affected check-no-sim check-docs check-modules check-observability check-local gen lint lint-go test test-race test-sim sim sim-quick verify build build-yanshi tools deps-up deps-down sandbox-image web web-deps mobile failover failover-down shard-capacity shard-move
+.PHONY: check check-affected check-no-sim check-docs check-modules check-observability check-local gen lint lint-go test test-race test-sim sim sim-quick build build-yanshi tools deps-up deps-down sandbox-image web web-deps mobile failover failover-down shard-capacity shard-move
 
 # 默认目标保留主线的完整检查。分支开发与合入按 AGENTS.md 选择下列目标。
 check: lint test
@@ -156,16 +156,6 @@ sim: deps-up
 sim-quick:
 	$(MAKE) sim SIM_SEEDS=400 SIM_PGSEEDS=20 SIM_SHARDSEEDS=20
 
-# 形式化验证覆盖的协议、验证方法和证据边界见 docs/formal-verification/README.md。
-# 此目标独立于 check，需要 Node.js、pnpm 和 JDK 17 或更新版本。
-verify:
-	@java -version >/dev/null 2>&1 || { echo 'make verify 需要 JDK 17 或更新（Apalache）：java -version 失败'; exit 1; }
-	cd docs/formal-verification/poc1-lifecycle-recheck && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
-	cd docs/formal-verification/a5-slot-migration && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
-	cd docs/formal-verification/unified-commit-effects && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
-	cd docs/formal-verification/erasure-summary-budget && env -u PNPM_CONFIG_ALLOW_BUILDS sh -c 'pnpm install --frozen-lockfile --silent && bash run.sh'
-	bash docs/formal-verification/stream-playback-window/run.sh
-
 build: build-yanshi
 
 build-yanshi:
@@ -182,7 +172,7 @@ failover: build-yanshi
 failover-down:
 	scripts/failover.sh down
 
-# 整片搬迁演练（docs/operations/deployment.md），默认 1 GB 与 10 GB，可用 YANSHI_MOVE_GB 改写。
+# 整片搬迁演练，默认 1 GB 与 10 GB，可用 YANSHI_MOVE_GB 改写。
 shard-move: build-yanshi
 	scripts/failover.sh move
 

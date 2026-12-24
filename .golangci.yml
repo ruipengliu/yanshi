@@ -44,7 +44,6 @@ linters:
     paths:
       - ^api/yanshi/v2/.*\.pb\.go$
       - /gen/
-      - ^docs/formal-verification/
     rules:
       - path: _test\.go$
         linters:

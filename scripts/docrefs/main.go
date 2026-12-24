@@ -1,12 +1,7 @@
-// docrefs 检查文档中对代码的引用是否仍然存在（make lint）：
+// docrefs 检查文档中对代码和文件的引用是否仍然存在（make lint）：
 //   - 反引号中的 Go 标识符：`pkg.Name`、`pkg.Type.Member`、`Type.Member`（只检查仓库内的包与类型，标准库与外部包跳过）；
 //   - 反引号中的仓库路径：`internal/...`、`docs/...` 等；
-//   - Markdown 的相对链接；
-//   - 对已被取代的 ADR 的引用（文档，以及 Go 与 proto 源码的注释）：同一行须写出取代它的 ADR。
-//
-// 文档是智能体判断的依据：重命名或删除标识符后留在文档里的旧名会误导下一次改动，所以在 lint 中拦下；
-// 只写旧 ADR 编号的引用会让读者照已失效的规则改动。
-// 提案会指导后续开发，须检查 ADR 引用。仅 ADR 目录与形式化验证记录允许引用历史编号。
+//   - Markdown 的相对链接。
 package main
 
 import (
@@ -19,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strings"
 )
@@ -54,7 +48,7 @@ func (p *pkgDecls) anyMember(name string) bool {
 }
 
 // index 是仓库内全部 Go 包的声明，按包名合并（同名的包合在一起，宁可漏报，不误报）。
-// 嵌套模块同样按源码中的 package 名登记，不从仓库目录推导 yanshi/... 导入路径。
+// 嵌套模块同样按源码中的 package 名登记，不从仓库目录推导导入路径。
 type index struct {
 	pkgs map[string]*pkgDecls
 }
@@ -190,7 +184,7 @@ var (
 	// Type.Member，可带 "()"。
 	typeRef = regexp.MustCompile(`^([A-Z]\w*)\.([A-Z]\w*)(?:\(\))?$`)
 	// 仓库路径，可带 ":行号" 或 ":起-止"。
-	pathRef  = regexp.MustCompile(`^((?:internal|cmd|sdk|proto|docs|agents|evals|deploy|scripts|gen)/[\w./-]*?)/?(?::\d+(?:-\d+)?)?$`)
+	pathRef  = regexp.MustCompile(`^((?:internal|cmd|sdk|proto|docs|deploy|scripts|examples)/[\w./-]*?)/?(?::\d+(?:-\d+)?)?$`)
 	mdLink   = regexp.MustCompile(`\]\(([^)\s]+)\)`)
 	fenceTag = "```"
 )
@@ -201,7 +195,7 @@ func (ix *index) checkSpan(s string) string {
 		if p == nil {
 			return "" // 标准库或外部包
 		}
-		// 文档常把方法写成 pkg.Method（如 service.SubmitWithID），包内任一类型的成员也算存在。
+		// 文档常把方法写成 pkg.Method，包内任一类型的成员也算存在。
 		if !p.names[m[2]] && !p.anyMember(m[2]) {
 			return fmt.Sprintf("%s.%s 不存在", m[1], m[2])
 		}
@@ -242,134 +236,39 @@ func checkLink(mdFile, target string) string {
 	return ""
 }
 
+// docFiles 扫描仓库根目录与 docs/ 下的所有 Markdown 文档，不硬编码具体文件名。
 func docFiles() ([]string, error) {
-	files := []string{"AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md", "README.md"}
-	err := filepath.WalkDir("docs", func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && skipDirs[d.Name()] {
-			return filepath.SkipDir
-		}
-		if !d.IsDir() && strings.HasSuffix(path, ".md") {
-			files = append(files, path)
-		}
-		return nil
-	})
-	sort.Strings(files)
-	return files, err
-}
-
-// adrIndex 是 ADR 索引的路径；"已取代"一节的表列出被取代的编号及取代关系。
-const adrIndex = "docs/adr/README.md"
-
-var (
-	adrRef    = regexp.MustCompile(`ADR-(0\d{3})`)
-	adrNumber = regexp.MustCompile(`0\d{3}`)
-	indexRow  = regexp.MustCompile(`^\| \[(0\d{3})\]\(`)
-)
-
-// supersededADRs 读出索引中被取代（含迁出、不实施）的 ADR，及取代关系一列中仍现行的编号。
-// 索引不存在时返回空表（测试夹具与仓库外运行）。
-func supersededADRs(path string) (map[string][]string, error) {
-	data, err := os.ReadFile(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
+	entries, err := os.ReadDir(".")
 	if err != nil {
 		return nil, err
 	}
-	succ := map[string][]string{}
-	in := false
-	for _, line := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(line, "## ") {
-			in = strings.HasPrefix(line, "## 已取代")
-			continue
+	var files []string
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), ".md") {
+			files = append(files, e.Name())
 		}
-		m := indexRow.FindStringSubmatch(line)
-		if !in || m == nil {
-			continue
-		}
-		cells := strings.Split(strings.Trim(line, "| "), "|")
-		succ[m[1]] = adrNumber.FindAllString(cells[len(cells)-1], -1)
 	}
-	for num, list := range succ {
-		live := list[:0]
-		for _, s := range list {
-			if _, gone := succ[s]; !gone {
-				live = append(live, s)
+	if _, err := os.Stat("docs"); err == nil {
+		err = filepath.WalkDir("docs", func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
 			}
-		}
-		succ[num] = live
-	}
-	return succ, nil
-}
-
-// checkADRRefs 报告 line 中只写了旧编号、没有写出取代它的 ADR 的引用。
-func checkADRRefs(succ map[string][]string, line string) []string {
-	var msgs []string
-	for _, m := range adrRef.FindAllStringSubmatch(line, -1) {
-		live, gone := succ[m[1]]
-		if !gone || slices.ContainsFunc(live, func(s string) bool { return mentions(line, s) }) {
-			continue
-		}
-		msgs = append(msgs, fmt.Sprintf("ADR-%s 已被取代：改为引用现行的 ADR-%s，或在同一行写出它", m[1], strings.Join(live, "/ADR-")))
-	}
-	return msgs
-}
-
-// mentions 报告 line 中是否单独出现编号 num（"ADR-0052"、"现 0052" 都算，"10052" 不算）。
-func mentions(line, num string) bool {
-	for i := 0; ; {
-		j := strings.Index(line[i:], num)
-		if j < 0 {
-			return false
-		}
-		j += i
-		before := j == 0 || line[j-1] < '0' || line[j-1] > '9'
-		end := j + len(num)
-		after := end == len(line) || line[end] < '0' || line[end] > '9'
-		if before && after {
-			return true
-		}
-		i = j + 1
-	}
-}
-
-// adrHistory 是只记录当时情况的文档目录，ADR 引用不检查。
-var adrHistory = []string{"docs/adr/", "docs/formal-verification/"}
-
-func historical(path string) bool {
-	path = filepath.ToSlash(path)
-	return slices.ContainsFunc(adrHistory, func(dir string) bool { return strings.HasPrefix(path, dir) })
-}
-
-// sourceComments 列出 Go 与 proto 源码（不含生成代码）中各行的注释部分，供检查 ADR 引用。
-func sourceComments(root string, visit func(path string, n int, comment string)) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if skipDirs[d.Name()] || d.Name() == "gen" || d.Name() == "node_modules" {
+			if d.IsDir() && skipDirs[d.Name()] {
 				return filepath.SkipDir
 			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") && !strings.HasSuffix(path, ".proto") {
-			return nil
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		for n, line := range strings.Split(string(data), "\n") {
-			if _, comment, ok := strings.Cut(line, "//"); ok {
-				visit(path, n+1, comment)
+			if !d.IsDir() && strings.HasSuffix(path, ".md") {
+				files = append(files, filepath.ToSlash(path))
 			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	})
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	sort.Strings(files)
+	return files, nil
 }
 
 func main() {
@@ -383,22 +282,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "docrefs:", err)
 		os.Exit(2)
 	}
-	succ, err := supersededADRs(adrIndex)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "docrefs:", err)
-		os.Exit(2)
-	}
 	bad := 0
-	err = sourceComments(".", func(path string, n int, comment string) {
-		for _, msg := range checkADRRefs(succ, comment) {
-			fmt.Printf("%s:%d: %s\n", path, n, msg)
-			bad++
-		}
-	})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "docrefs:", err)
-		os.Exit(2)
-	}
 	for _, path := range files {
 		f, err := os.Open(path)
 		if err != nil {
@@ -414,12 +298,6 @@ func main() {
 			if strings.HasPrefix(strings.TrimSpace(line), fenceTag) {
 				inFence = !inFence
 				continue
-			}
-			if !historical(path) {
-				for _, msg := range checkADRRefs(succ, line) {
-					fmt.Printf("%s:%d: %s\n", path, n, msg)
-					bad++
-				}
 			}
 			if inFence {
 				continue

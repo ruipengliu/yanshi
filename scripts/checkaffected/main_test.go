@@ -30,7 +30,7 @@ func TestBuildPlan(t *testing.T) {
 	pkgs := fixturePkgs()
 
 	t.Run("docs only", func(t *testing.T) {
-		p := buildPlan([]string{"docs/guides/evaluation.md", "AGENTS.md"}, pkgs, testMod)
+		p := buildPlan([]string{"docs/vision.md", "AGENTS.md"}, pkgs, testMod)
 		if !p.docsOnly || p.fullCheck || len(p.racePkgs) != 0 || p.needPG || p.needS3 || p.needDocker || p.needSim || p.needWeb {
 			t.Fatalf("unexpected docs-only plan: %+v", p)
 		}
