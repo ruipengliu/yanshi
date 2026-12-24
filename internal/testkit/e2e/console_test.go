@@ -27,6 +27,7 @@ func TestConsoleScenarios(t *testing.T) {
 	cmd.Env = append(os.Environ(),
 		"YANSHI_URL="+e.connURL(),
 		"YANSHI_HTTP="+e.srv.URL,
+		"YANSHI_BUSINESS_LINE=bl",
 		"YANSHI_TARGET=dev",
 		"YANSHI_HELPER=helper",
 		"YANSHI_USER_A=ca", "YANSHI_TOKEN_A="+mustSign("ca"),

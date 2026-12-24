@@ -292,6 +292,7 @@ function addSimNode() {
   const id = `node-${state.nodes.length + 1}`;
   const d = new SimDevice({
     url: state.wsUrl,
+    httpBase: state.httpBase,
     deviceId: id,
     token: state.token,
     businessLine: state.businessLine,

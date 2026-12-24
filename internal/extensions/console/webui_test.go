@@ -20,6 +20,7 @@ func TestRoutes(t *testing.T) {
 		{"/console", "Yanshi L0 Inspector", "text/html", 200},
 		{"/console/", "Yanshi L0 Inspector", "text/html", 200},
 		{"/console/app.js", "runScenario", "text/javascript", 200},
+		{"/console/controlled.js", "authorizeControlled", "text/javascript", 200},
 		{"/console/device.js", "class SimDevice", "text/javascript", 200},
 		{"/console/ledger.js", "renderLedger", "text/javascript", 200},
 		{"/console/scenarios.js", "export const SCENARIOS", "text/javascript", 200},

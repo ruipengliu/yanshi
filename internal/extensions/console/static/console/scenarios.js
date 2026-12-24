@@ -31,6 +31,7 @@ export class Context {
     const user = this.env.users[opts.user ?? 0] ?? {};
     const d = new SimDevice({
       url: this.env.wsUrl,
+      httpBase: this.env.httpBase ?? "",
       deviceId: opts.deviceId ?? `${name}-${newInputId().slice(3, 11)}`,
       token: user.token ?? "",
       businessLine: this.env.businessLine ?? "",
@@ -150,6 +151,7 @@ export const SCENARIOS = [
       await node.submitText(sid, 'call echo_hw {"k":"v"}');
       await waitUntil("node invoked", () => node.invocations.length === 1, 10_000, (fn) => node.on(fn));
       await waitUntil("reply delivered", () => v.replies.size === 1, 10_000, (fn) => v.on(fn));
+      c.check(node.invocations[0]?.controlled === true, "low-risk write capability executed via controlled dispatch");
       c.check(v.lastReply().includes("echo_hw ok"), "execution incorporates node capability result");
     },
   },
@@ -170,6 +172,7 @@ export const SCENARIOS = [
       await approver.decide(sid, approval.effectId, true);
       await waitUntil("node invoked after approve", () => node.invocations.length === 1, 10_000, (fn) => node.on(fn));
       await waitUntil("reply delivered", () => va.replies.size === 1, 10_000, (fn) => va.on(fn));
+      c.check(node.invocations[0]?.controlled === true, "high-risk capability executed via controlled dispatch");
       c.check(va.approvals.size === 0, "pending approval cleared after decision");
     },
   },

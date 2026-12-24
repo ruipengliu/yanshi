@@ -1,6 +1,8 @@
 // Pure yanshi.v2 WebSocket (protojson) simulated device and session view model.
 // Drives both the /console L0 Inspector UI and Node.js automated scenarios (scenarios.js).
 
+import { authorizeControlled, fetchJWKS } from "./controlled.js";
+
 export class DisconnectedError extends Error {
   constructor() {
     super("connection lost before response; outcome unknown");
@@ -76,6 +78,8 @@ export const MODES = ["auto", "manual", "error", "hang", "crash", "unknown"];
 export class SimDevice {
   constructor(cfg) {
     this.url = cfg.url;
+    this.httpBase = cfg.httpBase ?? "";
+    this.jwksUrl = cfg.jwksUrl ?? (this.httpBase ? `${this.httpBase.replace(/\/$/, "")}/.well-known/yanshi-jwks.json` : "");
     this.deviceId = cfg.deviceId;
     this.token = cfg.token ?? "";
     this.businessLine = cfg.businessLine ?? "";
@@ -90,8 +94,11 @@ export class SimDevice {
     this.online = false;
     this.stopped = false;
     this.features = undefined;
+    this.dispatchSelection = undefined;
+    this.jwks = cfg.jwks ?? null;
     this.nextReq = 0;
     this.pending = new Map();
+    this.pendingChecks = new Map();
     this.subs = new Map();
     this.listeners = new Set();
     this.calls = new Map();
@@ -147,8 +154,23 @@ export class SimDevice {
     this._emit({ type: "status", online: false });
   }
 
-  _open() {
+  async _ensureJWKS(force = false) {
+    if (!this.jwksUrl) return this.jwks;
+    if (this.jwks && !force) return this.jwks;
+    try {
+      this.jwks = await fetchJWKS(this.jwksUrl);
+    } catch {
+      if (force) this.jwks = null;
+    }
+    return this.jwks;
+  }
+
+  async _open() {
     if (this.stopped) return;
+    if (!this.clientOnly && this.jwksUrl) {
+      await this._ensureJWKS(false);
+      if (this.stopped) return;
+    }
     const ws = new WebSocket(this.url);
     this.ws = ws;
     let welcomed = false;
@@ -164,7 +186,17 @@ export class SimDevice {
         client_only: this.clientOnly,
         capabilities: this.clientOnly ? [] : this.capabilities,
       };
-      if (!this._legacyFallback) hello.stream_features = this.offerFeatures;
+      if (!this._legacyFallback) {
+        hello.stream_features = this.offerFeatures;
+        if (!this.clientOnly && this.jwks?.hasExecutionKeys) {
+          hello.dispatch_features = {
+            supported_versions: [1],
+            approval_proof: true,
+            execution_proof: true,
+            online_execution_check: true,
+          };
+        }
+      }
       this._sendRaw(ws, { hello });
     };
     ws.onmessage = (ev) => {
@@ -181,6 +213,7 @@ export class SimDevice {
         this._attempt = 0;
         this.online = true;
         this.features = intersectFeatures(this._legacyFallback ? undefined : this.offerFeatures, msg.welcome.stream_features);
+        this.dispatchSelection = msg.welcome.dispatch_selection;
         for (const [sid, sub] of this.subs) {
           this._sendRaw(ws, { subscribe: { session_id: sid, after_seq: String(sub.after) } });
           if (sub.focused) this._sendRaw(ws, { activity: { session_id: sid, focused: true, typing: false } });
@@ -222,6 +255,8 @@ export class SimDevice {
   _failPending(err) {
     for (const p of this.pending.values()) p.reject(err);
     this.pending.clear();
+    for (const p of this.pendingChecks.values()) p.reject(err);
+    this.pendingChecks.clear();
   }
 
   _handle(msg) {
@@ -260,7 +295,24 @@ export class SimDevice {
       else p.resolve(r);
       return;
     }
+    if (msg.execution_checked) {
+      const r = msg.execution_checked;
+      const p = this.pendingChecks.get(r.request_id);
+      if (!p) return;
+      this.pendingChecks.delete(r.request_id);
+      p.resolve(r);
+      return;
+    }
+    if (msg.controlled_invoke) {
+      void this._handleControlledInvoke(msg.controlled_invoke);
+      return;
+    }
     if (msg.invoke) {
+      const cap = this.capabilities.find((c) => c.name === msg.invoke.capability);
+      if (this.dispatchSelection?.version === 1 || (this.jwks?.hasExecutionKeys && (!cap || cap.risk !== "RISK_LOW" || !cap.read_only))) {
+        this._emit({ type: "controlled_rejected", callId: msg.invoke.call_id ?? "", error: "legacy invoke rejected under controlled dispatch" });
+        return;
+      }
       this._handleInvoke(msg.invoke);
       return;
     }
@@ -273,13 +325,65 @@ export class SimDevice {
     }
   }
 
-  async _handleInvoke(inv) {
-    this.invocations.push({ ...inv, state: "started", at: Date.now() });
+  _checkExecution(req) {
+    return new Promise((resolve, reject) => {
+      if (!this.online) {
+        reject(new DisconnectedError());
+        return;
+      }
+      this.pendingChecks.set(req.request_id, { resolve, reject });
+      try {
+        this._send({ execution_check: req });
+      } catch (err) {
+        this.pendingChecks.delete(req.request_id);
+        reject(err);
+      }
+    });
+  }
+
+  async _handleControlledInvoke(ci) {
+    try {
+      const expectedFp = this.dispatchSelection?.keyset_sha256;
+      if (!this.jwks || (expectedFp && this.jwks.fingerprint !== expectedFp)) {
+        await this._ensureJWKS(true);
+      }
+      if (!this.jwks || (expectedFp && this.jwks.fingerprint !== expectedFp)) {
+        throw new Error("jwks fingerprint mismatch");
+      }
+      const authz = await authorizeControlled({
+        dispatch: ci.dispatch,
+        capabilities: this.capabilities,
+        deviceId: this.deviceId,
+        businessLine: this.businessLine,
+        jwks: this.jwks,
+        checkExecution: (req) => this._checkExecution(req),
+      });
+      const cmd = ci.dispatch.command;
+      const req = ci.dispatch.request;
+      await this._handleInvoke(
+        {
+          call_id: ci.call_id,
+          session_id: cmd.session_id,
+          exec_id: cmd.exec_id,
+          capability: cmd.operation,
+          arguments_json: authz.paramsText,
+          deadline: req.deadline,
+          controlled: true,
+        },
+        authz.binding,
+      );
+    } catch (err) {
+      this._emit({ type: "controlled_rejected", callId: ci?.call_id ?? "", error: err?.message ?? String(err) });
+    }
+  }
+
+  async _handleInvoke(inv, dispatchBinding = undefined) {
+    this.invocations.push({ ...inv, dispatchBinding, state: "started", at: Date.now() });
     this._emit({ type: "invoke", invoke: inv });
     if (this.onInvoke) {
       const custom = await this.onInvoke(inv, this);
       if (custom) {
-        this.sendResult(inv.call_id, custom);
+        this.sendResult(inv.call_id, { ...custom, dispatchBinding: custom.dispatchBinding ?? dispatchBinding });
       }
       return;
     }
@@ -289,7 +393,7 @@ export class SimDevice {
       return;
     }
     if (this.mode === "error") {
-      this.sendResult(inv.call_id, { text: `simulated error on ${inv.capability}`, isError: true });
+      this.sendResult(inv.call_id, { text: `simulated error on ${inv.capability}`, isError: true, dispatchBinding });
       return;
     }
     if (this.mode === "unknown") {
@@ -297,21 +401,27 @@ export class SimDevice {
         text: `outcome unknown on ${inv.capability}`,
         isError: true,
         outcomeKnowledge: "OUTCOME_KNOWLEDGE_UNKNOWN",
+        dispatchBinding,
       });
       return;
     }
-    this.sendResult(inv.call_id, { text: `node(${this.deviceId}): ${inv.capability} ok ${inv.arguments_json ?? "{}"}` });
+    this.sendResult(inv.call_id, {
+      text: `node(${this.deviceId}): ${inv.capability} ok ${inv.arguments_json ?? "{}"}`,
+      dispatchBinding,
+    });
   }
 
-  sendResult(callId, { text = "", isError = false, outcomeKnowledge } = {}) {
+  sendResult(callId, { text = "", isError = false, outcomeKnowledge, dispatchBinding } = {}) {
+    const rec = this.invocations.find((x) => x.call_id === callId);
+    const binding = dispatchBinding ?? rec?.dispatchBinding;
     const result = {
       call_id: callId,
       content: text ? [{ text: { text } }] : [],
       is_error: isError,
     };
     if (outcomeKnowledge) result.outcome_knowledge = outcomeKnowledge;
+    if (binding) result.dispatch_binding = binding;
     this._send({ result });
-    const rec = this.invocations.find((x) => x.call_id === callId);
     if (rec) rec.state = isError ? "error" : "done";
     this._emit({ type: "result_sent", callId, isError });
   }
