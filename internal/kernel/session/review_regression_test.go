@@ -97,7 +97,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 	v := reflect.ValueOf(st).Elem()
 	for i := range v.NumField() {
 		name := v.Type().Field(i).Name
-		if name == "pendingSchedule" {
+		if name == "pendingSchedule" || name == "ownedMaps" {
 			continue
 		}
 		if v.Field(i).IsZero() {

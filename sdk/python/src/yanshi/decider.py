@@ -14,6 +14,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from yanshi_loop.v2 import decode_message, load_json
+
 from .tools import output_intent
 
 TIER_L0_MEDIATED = "TIER_L0_MEDIATED"
@@ -23,20 +25,6 @@ CONTENT_TYPE_NDJSON = "application/x-ndjson"
 def _deterministic_proposal_id(exec_id: str, exec_epoch: int, state_rev: int) -> str:
     raw = f"{exec_id}:{exec_epoch}:{state_rev}".encode("utf-8")
     return "py_" + hashlib.sha256(raw).hexdigest()[:24]
-
-
-def _get(obj: dict[str, Any], camel: str, snake: str, default: Any = None) -> Any:
-    if camel in obj:
-        return obj[camel]
-    if snake in obj:
-        return obj[snake]
-    return default
-
-
-def _as_int(val: Any, default: int = 0) -> int:
-    if val is None or val == "":
-        return default
-    return int(val)
 
 
 @dataclass(frozen=True)
@@ -57,24 +45,26 @@ class DecideContext:
 
     @classmethod
     def from_payload(cls, data: dict[str, Any], traceparent: str = "") -> DecideContext:
+        """Validate a decoded DecideRequest, retaining the original payload in raw."""
+        req = decode_message(data, "DecideRequest")
         return cls(
             raw=data,
-            session_id=str(_get(data, "sessionId", "session_id", "")),
-            exec_id=str(_get(data, "execId", "exec_id", "")),
-            exec_epoch=_as_int(_get(data, "execEpoch", "exec_epoch", 0)),
-            state_rev=_as_int(_get(data, "stateRev", "state_rev", 0)),
-            facts_through=_as_int(_get(data, "factsThrough", "facts_through", 0)),
-            step_token=str(_get(data, "stepToken", "step_token", "")),
-            allowed_models=list(_get(data, "allowedModels", "allowed_models", []) or []),
-            new_facts=list(_get(data, "newFacts", "new_facts", []) or []),
-            effect_results=list(_get(data, "effectResults", "effect_results", []) or []),
+            session_id=req.get("sessionId", ""),
+            exec_id=req.get("execId", ""),
+            exec_epoch=req.get("execEpoch", 0),
+            state_rev=req.get("stateRev", 0),
+            facts_through=req.get("factsThrough", 0),
+            step_token=req.get("stepToken", ""),
+            allowed_models=req.get("allowedModels", []),
+            new_facts=req.get("newFacts", []),
+            effect_results=req.get("effectResults", []),
             traceparent=traceparent,
         )
 
     def last_user_text(self) -> str:
         """Extract the latest plain-text user input from ``inputAccepted`` facts."""
         for fact in reversed(self.new_facts):
-            accepted = _get(fact, "inputAccepted", "input_accepted")
+            accepted = fact.get("inputAccepted")
             if not isinstance(accepted, dict):
                 continue
             parts: list[str] = []
@@ -202,13 +192,13 @@ class DeciderApp:
 
     async def _handle_negotiate(self, request: Request) -> Response:
         try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse({"error": "invalid json"}, status_code=400)
-        major = _as_int(_get(body, "protocolMajor", "protocol_major", 0))
-        tier = str(_get(body, "guaranteeTier", "guarantee_tier", "") or "")
-        req_sem = list(_get(body, "requiredSemantics", "required_semantics", []) or [])
-        req_mand = list(_get(body, "supportedMandatoryKinds", "supported_mandatory_kinds", []) or [])
+            body = decode_message(load_json(await request.body()), "NegotiateRequest")
+        except (ValueError, OverflowError, RecursionError):
+            return JSONResponse({"error": "invalid negotiate request"}, status_code=400)
+        major = body.get("protocolMajor", 0)
+        tier = body.get("guaranteeTier", "")
+        req_sem = body.get("requiredSemantics", [])
+        req_mand = body.get("supportedMandatoryKinds", [])
 
         resp: dict[str, Any] = {
             "protocolMajor": 2,
@@ -232,13 +222,13 @@ class DeciderApp:
         return JSONResponse(resp, status_code=200)
 
     async def _handle_decide(self, request: Request) -> Response:
+        try:
+            body = load_json(await request.body())
+            ctx = DecideContext.from_payload(body, traceparent=request.headers.get("traceparent", ""))
+        except (ValueError, OverflowError, RecursionError):
+            return JSONResponse({"error": "invalid decide request"}, status_code=400)
         if self._handler is None:
             return JSONResponse({"error": "decider handler not registered"}, status_code=501)
-        try:
-            body = await request.json()
-        except Exception:
-            return JSONResponse({"error": "invalid json"}, status_code=400)
-        ctx = DecideContext.from_payload(body, traceparent=request.headers.get("traceparent", ""))
         accepts_ndjson = CONTENT_TYPE_NDJSON in request.headers.get("accept", "")
         sig = inspect.signature(self._handler)
         wants_draft = len(sig.parameters) >= 2

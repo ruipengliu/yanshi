@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -68,10 +70,13 @@ func TestProposalEffectIntentBindings(t *testing.T) {
 	for _, tc := range []struct {
 		name, params, speech string
 		source               *v2.SourceBinding
+		modelParams          []byte
+		reason               string
 		prepare              bool
 		want                 error
 	}{
 		{name: "source_binding", params: `{"text":"ok"}`, source: &v2.SourceBinding{}, want: service.ErrInvalid},
+		{name: "model_params_json", params: `{"text":"ok"}`, modelParams: []byte(`{}`), want: service.ErrInvalid, reason: "model_params_json"},
 		{name: "speech_mismatch", params: `{"speech_text":"other"}`, speech: "ok", want: service.ErrInvalid},
 		{name: "speech_missing", params: `{"text":"ok"}`, speech: "ok", want: service.ErrInvalid},
 		{name: "speech_wrong_case", params: `{"SPEECH_TEXT":"ok"}`, speech: "ok", want: service.ErrInvalid},
@@ -94,7 +99,7 @@ func TestProposalEffectIntentBindings(t *testing.T) {
 			p := baseProposal()
 			p.Intents = []*v2.EffectIntent{{
 				IntentId: "out", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "user", Resource: "reply",
-				SourceBinding: tc.source, SpeechText: tc.speech, ParamsJson: []byte(tc.params),
+				SourceBinding: tc.source, ModelParamsJson: tc.modelParams, SpeechText: tc.speech, ParamsJson: []byte(tc.params),
 				SafetyProjection: &v2.SafetyProjection{Recipient: "user", PayloadSha256: hash, Texts: []string{"ok", "other"}},
 			}}
 			resp, err := s.SubmitProposal(ctx, sid, p, nil)
@@ -102,6 +107,9 @@ func TestProposalEffectIntentBindings(t *testing.T) {
 				t.Fatalf("SubmitProposal: got %v, want %v", err, tc.want)
 			}
 			if tc.want != nil {
+				if !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("rejection %q missing %q", err, tc.reason)
+				}
 				st, err := s.Load(ctx, sid)
 				if err != nil || st.Seq != 2 || resp != nil {
 					t.Fatalf("rejected proposal: state=%v response=%v err=%v", st, resp, err)
@@ -119,5 +127,16 @@ func TestProposalEffectIntentBindings(t *testing.T) {
 				t.Fatalf("delivered speech_text = %q", got)
 			}
 		})
+	}
+}
+
+func TestProposalRejectsStreamCommand(t *testing.T) {
+	s, sid, _ := executionService(t)
+	s.ResolveEffect = (&authority.Resolver{Clock: s.Store.Clock}).ResolveEffect
+	p := baseProposal()
+	p.Intents = []*v2.EffectIntent{{IntentId: "stream", Kind: v2.EffectKind_EFFECT_KIND_STREAM_COMMAND}}
+	resp, err := s.SubmitProposal(t.Context(), sid, p, nil)
+	if resp != nil || !errors.Is(err, service.ErrInvalid) || !strings.Contains(err.Error(), "EFFECT_KIND_STREAM_COMMAND") {
+		t.Fatalf("SubmitProposal: response=%v err=%v", resp, err)
 	}
 }
