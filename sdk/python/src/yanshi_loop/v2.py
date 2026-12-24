@@ -33,17 +33,21 @@ def _invalid_number(_: str) -> None:
     raise ValueError("invalid JSON number")
 
 
-def _load(body: bytes) -> Any:
+def load_json(body: bytes) -> Any:
+    """Reject duplicate JSON keys and non-finite constants before decoding a message."""
     return json.loads(body, object_pairs_hook=_object, parse_constant=_invalid_number)
 
 
-def _message(value: Any, name: str) -> dict[str, Any]:
+def decode_message(value: Any, name: str) -> dict[str, Any]:
+    """Validate a v2 message and normalize its fields using the generated wire schema."""
     fields = MESSAGES[name]
     if not isinstance(value, dict):
         raise ValueError("invalid contract message")
     out: dict[str, Any] = {}
     oneofs: set[str] = set()
     for key, item in value.items():
+        if not isinstance(key, str):
+            raise ValueError("invalid contract field name")
         if key not in fields:
             alternate = re.sub(r"_([a-z])", lambda m: m[1].upper(), key)
             if not all(c.isalnum() or c == "_" for c in key) or key != _snake(alternate):
@@ -111,12 +115,12 @@ def _value(value: Any, kind: str) -> Any:
         datetime.fromisoformat(value.replace("Z", "+00:00"))
         return value
     if kind in MESSAGES:
-        return _message(value, kind)
+        return decode_message(value, kind)
     raise ValueError("invalid contract field value")
 
 
 def negotiate(raw: bytes) -> dict[str, Any]:
-    req = _message(_load(raw), "NegotiateRequest")
+    req = decode_message(load_json(raw), "NegotiateRequest")
     required = req.get("requiredSemantics", [])
     out: dict[str, Any] = {"protocolMajor": 2, "protocolMinor": 0, "guaranteeTier": TIER}
     if req.get("protocolMajor") != 2:
@@ -134,7 +138,7 @@ def negotiate(raw: bytes) -> dict[str, Any]:
 
 
 def decode_step(raw: bytes) -> tuple[dict[str, Any], Step, list[dict[str, Any]]]:
-    req = _message(_load(raw), "DecideRequest")
+    req = decode_message(load_json(raw), "DecideRequest")
     session_id = req.get("sessionId")
     exec_id = req.get("execId")
     epoch = req.get("execEpoch", 0)
@@ -175,7 +179,7 @@ def decode_step(raw: bytes) -> tuple[dict[str, Any], Step, list[dict[str, Any]]]
         checkpoint = _decode_base64(encoded)
         if len(checkpoint) > MAX_SNAPSHOT or req.get("bizStateVersion") != STATE_VERSION:
             raise ValueError("invalid snapshot size or version")
-        saved = _load(checkpoint)
+        saved = load_json(checkpoint)
         messages = saved["messages"]
         state, version = saved.get("state", ""), saved.get("stateVersion", "")
         _restore_results(messages, saved.get("proposalId", ""), facts, exec_id)

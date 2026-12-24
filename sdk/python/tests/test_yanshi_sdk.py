@@ -12,7 +12,9 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+import pytest
 import uvicorn
+from starlette.testclient import TestClient
 
 from yanshi import (
     DecideContext,
@@ -129,6 +131,54 @@ def test_decider_app_negotiate_unary_and_ndjson() -> None:
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_decider_rejects_malformed_requests() -> None:
+    def unexpected_handler(ctx: DecideContext):
+        pytest.fail("malformed request reached the handler")
+
+    cases = {
+        "negotiate": [
+            b'{"protocolMajor":2,"unknown":true}',
+            b'{"protocolMajor":2,"protocolMajor":2}',
+            b'{"protocolMajor":2,"protocol_major":2}',
+            b'{"protocolMajor":2,"protocolMinor":NaN}',
+            b'{"protocolMajor":2,"protocolMinor":4294967296}',
+            b'{"protocolMajor":2,"guaranteeTier":999}',
+            b'{"protocolMajor":2,"requiredSemantics":[{}]}',
+        ],
+        "decide": [
+            b'{"newFacts":[{"inputAccepted":{"unknown":true}}]}',
+            b'{"execId":"a","execId":"b"}',
+            b'{"newFacts":[{"seq":1,"seq":1}]}',
+            b'{"execEpoch":"1","exec_epoch":"1"}',
+            b'{"stateRev":NaN}',
+            b'{"newFacts":[{"decisionMade":{"confidence":Infinity}}]}',
+            b'{"newFacts":[{"envelope":{"provenance":"UNKNOWN"}}]}',
+            b'{"newFacts":[{"callTranscript":{"playback":999}}]}',
+            b'{"newFacts":[{"inputAccepted":{},"executionStarted":{}}]}',
+            b'{"execEpoch":"18446744073709551616"}',
+            b'{"stateRev":true}',
+            b'{"factsThrough":1.5}',
+            b'{"allowedModels":"wrong"}',
+        ],
+    }
+    with TestClient(DeciderApp(unexpected_handler)) as client:
+        for route, bodies in cases.items():
+            for body in bodies:
+                response = client.post(f"/{route}", content=body, headers={"Content-Type": "application/json"})
+                assert response.status_code == 400, (route, body)
+
+
+def test_decide_context_validates_and_normalizes_payload() -> None:
+    payload = {"exec_id": "e", "exec_epoch": "2", "new_facts": [{"call_transcript": {"playback": 1}}]}
+    ctx = DecideContext.from_payload(payload)
+    assert ctx.raw is payload
+    assert ctx.exec_id == "e" and ctx.exec_epoch == 2
+    assert ctx.new_facts == [{"callTranscript": {"playback": "PLAYBACK_CONFIRMED"}}]
+    for invalid in ({"execEpoch": -1}, {"stateRev": "1e0"}, {"newFacts": [{"inputAccepted": {}, "callEnded": {}}]}):
+        with pytest.raises(ValueError):
+            DecideContext.from_payload(invalid)
 
 
 def test_model_gateway_client_forwards_step_token_and_traceparent() -> None:

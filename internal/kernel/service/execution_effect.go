@@ -104,6 +104,12 @@ func (s *Service) planEffect(ctx context.Context, st *session.State, execID, pro
 	if intent.GetSourceBinding() != nil {
 		return effect.Effect{}, fmt.Errorf("%w: source_binding is not supported", ErrInvalid)
 	}
+	if len(intent.GetModelParamsJson()) != 0 {
+		return effect.Effect{}, fmt.Errorf("%w: model_params_json is not supported", ErrInvalid)
+	}
+	if intent.GetKind() == v2.EffectKind_EFFECT_KIND_STREAM_COMMAND {
+		return effect.Effect{}, fmt.Errorf("%w: unsupported effect kind %s", ErrInvalid, intent.GetKind())
+	}
 	// 账本没有独立口播列，交付时只能从已绑定的 params_json 还原口播文本。
 	if speech := intent.GetSpeechText(); speech != "" && (rules.Capability.GetRequiresPrepare() || extractSpeechText(intent.GetParamsJson()) != speech) {
 		return effect.Effect{}, fmt.Errorf("%w: speech_text must match persisted params_json.speech_text", ErrInvalid)

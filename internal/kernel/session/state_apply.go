@@ -65,10 +65,11 @@ func (s *State) apply(e *v2.Event) error {
 				}
 			}
 		}
-		if err := s.applyExecution(e); err != nil {
+		if err := s.applyExecutionEvent(e); err != nil {
 			return err
 		}
 		if len(disclosures) != 0 {
+			s.ensureWritable(disclosuresMap)
 			if s.EffectDisclosures == nil {
 				s.EffectDisclosures = make(map[string][]byte)
 			}
@@ -78,7 +79,7 @@ func (s *State) apply(e *v2.Event) error {
 		}
 	case *v2.Event_ExecutionStarted, *v2.Event_ExecutionSuspended, *v2.Event_ExecutionInterrupted,
 		*v2.Event_EffectDispatched, *v2.Event_EffectCancelRequested, *v2.Event_EffectEvidenceRecorded:
-		if err := s.applyExecution(e); err != nil {
+		if err := s.applyExecutionEvent(e); err != nil {
 			return err
 		}
 	case *v2.Event_ApprovalRequested:
@@ -91,6 +92,7 @@ func (s *State) apply(e *v2.Event) error {
 			return fmt.Errorf("invalid effect approval request for %q", m.GetEffectId())
 		}
 		track.Approval = m
+		s.ensureWritable(effectStatesMap)
 		s.setEffectTrack(m.GetEffectId(), track)
 	case *v2.Event_ApprovalDecided:
 		m := p.ApprovalDecided
@@ -100,10 +102,12 @@ func (s *State) apply(e *v2.Event) error {
 			return fmt.Errorf("invalid effect approval decision for %q", m.GetEffectId())
 		}
 		track.Decision = m
+		s.ensureWritable(effectStatesMap)
 		s.setEffectTrack(m.GetEffectId(), track)
 		if a := s.Active(); a != nil && a.ExecID == m.GetExecId() {
 			next := *a
 			next.Resume = true
+			s.ensureWritable(executionsMap)
 			s.setExecution(a.ExecID, next)
 		}
 	case *v2.Event_OutputDelivered:
@@ -151,6 +155,7 @@ func (s *State) apply(e *v2.Event) error {
 		if a := s.Active(); a != nil {
 			next := *a
 			next.Resume = true
+			s.ensureWritable(executionsMap)
 			s.setExecution(a.ExecID, next)
 		}
 		s.mergeCompactedDisclosure(e.GetEnvelope())
@@ -173,6 +178,7 @@ func (s *State) apply(e *v2.Event) error {
 			return err
 		}
 	case *v2.Event_ScheduleCreated, *v2.Event_ScheduleCancelled, *v2.Event_ScheduleFired, *v2.Event_ScheduleSkipped:
+		s.ensureWritable(schedulesMap)
 		if err := s.applySchedule(e); err != nil {
 			return err
 		}
@@ -225,6 +231,34 @@ func (s *State) apply(e *v2.Event) error {
 	return nil
 }
 
+// applyExecutionEvent 在进入 execution.go 前分离本次事件可能写入的表。
+func (s *State) applyExecutionEvent(e *v2.Event) error {
+	var writes uint32
+	switch p := e.GetPayload().(type) {
+	case *v2.Event_ProposalAccepted:
+		writes = executionsMap
+		if len(p.ProposalAccepted.GetEffectIds()) != 0 {
+			writes |= effectStatesMap
+		}
+	case *v2.Event_EffectDispatched:
+		writes = dispatchedMap
+		if _, exists := s.EffectStates[p.EffectDispatched.GetEffectId()]; !exists {
+			writes |= effectStatesMap
+		}
+	case *v2.Event_EffectCancelRequested, *v2.Event_EffectEvidenceRecorded:
+		writes = effectStatesMap
+		// 无执行 ID 时 trimEffectOwner 会反查归属，可能清理已结算执行的快照。
+		id := e.GetEnvelope().GetExecId()
+		if owner := s.Executions[id]; id == "" || (owner != nil && !owner.Active && (len(owner.ExactSnapshot) != 0 || owner.ExactSnapshotRef != "")) {
+			writes |= executionsMap
+		}
+	default:
+		writes = executionsMap
+	}
+	s.ensureWritable(writes)
+	return s.applyExecution(e)
+}
+
 func (s *State) applyInputAccepted(e *v2.Event, m *v2.InputAccepted) error {
 	if m.GetExecId() == "" {
 		return errors.New("InputAccepted requires exec_id")
@@ -247,6 +281,7 @@ func (s *State) applyInputAccepted(e *v2.Event, m *v2.InputAccepted) error {
 		if s.Executions[m.GetExecId()] != nil {
 			return fmt.Errorf("duplicate execution id %q", m.GetExecId())
 		}
+		s.ensureWritable(executionsMap)
 		if m.GetRedoOf() != "" {
 			s.supersede(m.GetRedoOf())
 		}
