@@ -4,6 +4,8 @@ status: accepted
 
 # 内核与业务线四部分分层及统一异步交互契约
 
+- **相关决定**：[ADR-0081](0081-authoritative-capability-scope-and-target-binding.md)、[ADR-0082](0082-controlled-dispatch-and-receiver-authorization.md)、[ADR-0084](0084-authorized-decision-view-and-mandatory-semantics.md)。
+
 > **修订（2026-12-23，[ADR-0082](0082-controlled-dispatch-and-receiver-authorization.md)）。** 受控效果统一使用执行许可，审批门控效果另附审批凭证。接收端在实际执行前在线复核并由 L0 原子消费投递序号。
 
 2026-11-29 采纳，2026-12-13 合并修订说明。业务规则变化频繁，跨进程恢复和安全裁决却必须一致。按故障和安全责任划界，使业务可以替换循环与策略，同时共用提交、审核、授权和对账机制。验收标准见[架构总纲](../architecture.md)。
@@ -81,3 +83,7 @@ status: accepted
 - 凭据与网络路径审计中发现业务决策进程仍可直接绕过 L0 动用高危副作用凭据；
 - 单会话串行提交在热门协作场景下持续成为尾延迟与冲突瓶颈，需要重划一致性边界；
 - 旧业务模块完成退场后，按第 9 条重审仓库、构建与发布边界。[ADR-0072](0072-kernel-only-repository.md)
+
+## 修订注记（2026-12-24）
+
+保留四部分分层与统一提交契约。[authority](../../internal/kernel/authority/resolver.go)负责能力发现与效果基础策略，按会话目标版本和祖先授权交集裁决。跨进程受控执行须在接收端核对命令、验签并在线复核。Worker 与 HTTP 拉取方共用授权决策视图，恢复快照与证据正文分别按披露规则核验。

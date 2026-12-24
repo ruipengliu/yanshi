@@ -136,6 +136,9 @@ _Avoid_: 队列、任务列表
 Node 声明的一项可被 Agent 调用的动作，带有输入输出契约和风险等级。
 _Avoid_: 工具（指声明时）、插件、函数
 
+**CapabilityScope（权威能力范围）**:
+按能力 ID 与版本限定的授权范围。`Restricted` 为真时仅允许 `Allowed` 中的能力，空集即禁止全部。为假时本层不再过滤。委托按创建上界和当前祖先授权逐层取交集。[ADR-0081](docs/adr/0081-authoritative-capability-scope-and-target-binding.md)
+
 ## 执行
 
 **AgentDef（Agent 定义）**:
@@ -192,8 +195,11 @@ _Avoid_: Event（删除信封不是事件）、通知正文
 决定 Run 下一步动作的 L1 组件。托管标准循环、持久编排 SDK 与外部循环桥接共用 L0 的提交和效果契约。
 _Avoid_: 策略（那是 Policy）、插件、编排
 
+**授权决策视图（DecideRequest）**:
+L0 以当前执行的恢复状态和固定事实窗口构造、按目标裁决披露的决策输入。Worker 外发与 HTTP 拉取共用同一边界，证据正文可按权限省略。[ADR-0084](docs/adr/0084-authorized-decision-view-and-mandatory-semantics.md)
+
 **Step Token（步令牌）**（ADR-0063）:
-L0 为指定执行签发的短期令牌，v2 绑定 `exec_id` 与 `exec_epoch`，仅用于模型流网关与受管只读查询。旧版 HS256 步令牌仅供过渡期已登记的 v1 端点使用。
+L0 为指定执行签发的短期令牌，v2 绑定 `exec_id` 与 `exec_epoch`，仅用于模型流网关与受管只读查询。单轨 v2 按业务线使用 Ed25519 密钥，禁止跨线回退。
 _Avoid_: API key（它只在一步内有效，不是长期凭证）、会话令牌
 
 **模型准入句柄（Local Model Admission）**:
@@ -239,6 +245,9 @@ L1 通话编排器从授权事实与公开配置选择的实时模型、音色�
 Session 中只追加、不可修改的一条记录；Run 的全部状态都可由 Event 重建。
 _Avoid_: 消息、日志条目
 
+**投影快照（SessionSnapshot）**:
+可由日志重建的 Session 投影缓存。读取时用事件校验锚点，写入与清扫受持久墓碑约束。[ADR-0083](docs/adr/0083-crash-safe-erasure-and-derived-data-barriers.md)
+
 **Exact Execution Snapshot（精确恢复快照）**:
 随提案接受事件原子提交的小体量无损执行态，保存续跑所需的当前阶段、待完成分支、等待标识与消费游标。它属于事件事实源，载荷对 L0 不透明，仅向绑定的执行主体开放恢复读取。[ADR-0073](docs/adr/0073-kernel-business-layering-and-interaction.md)
 _Avoid_: 投影缓存、摘要检查点
@@ -260,7 +269,7 @@ EndUser 对旁听文字的纠正由业务线修订原文。日志中的历史副
 _Avoid_: 编辑、覆盖
 
 **Attested result（可信结构化片段）**（ADR-0052）:
-`attests_speakers: true` 登记的同业务线 MCP Server 返回的结构化旁听页（片段的引用、说话人、时间、文字与页的元数据）。L0 绑定并审核原文，每段证据含调用范围、引用、原文摘要和绝对期限。入口 A 按 L1 的旁听渲染器排版，Worker 在 ToolResult 上写 attested 标记，按结构化说话人推导来源。
+`attests_speakers: true` 登记的同业务线 MCP Server 返回的结构化旁听页（片段的引用、说话人、时间、文字与页的元数据）。L0 严格校验 `yanshi/page` 后按说话人推导来源，含他人片段的结果仍不可信。Node 与 Sandbox 不得自行提交 `Attested` 内容块（ADR-0084）。
 _Avoid_: 业务线返回的旁听文字、可信结果（不指明结构化时）
 
 **ContentBlock（内容块）**:
@@ -356,7 +365,7 @@ _Avoid_: 兼容库、槽位 0（它不等于控制库）
 _Avoid_: 画像、上下文、知识库
 
 **来源绑定写入（SourceBinding）**:
-以本 Run 已消费的日志事件、块选择器、原文字节摘要及规则版本约束最终写入命令。内核在接受及执行时核对同一来源和命令，再用来源信封与会话刚性边界裁决披露。见 ADR-0075。
+以本 Run 已消费的日志事件、块选择器、原文字节摘要及规则版本约束最终写入命令。ADR-0075 记录其设计。当前 v2 效果规划拒绝携带 `source_binding` 的意图（ADR-0084）。
 
 **Recall（召回）**:
 入口 A 在 Run 开始时由 L1 检索 EndUser 的 Memory，L0 记录受管访问审计和 `MemoryRecalled` Event（ADR-0016）。当前 Run 的召回随该 Run 的输入进入模型上下文。
@@ -425,7 +434,7 @@ _Avoid_: 出处、标签、说话人（那只是旁听中区分本人与他人�
 _Avoid_: 规则、配置
 
 **Execution Target（执行目标）**（ADR-0079）:
-纯 L0 内核（`internal/kernel/target`、`cmd/yanshi`）维护的领域中性执行路由与硬安全上界登记，包含远端 Decider 端点、可选实时通话 `PrepareURL`、允许模型/实时模型白名单、能力集、修订上限、调用预算与委托深度/扇出，不含业务 Prompt、上下文策略或记忆 Schema。
+纯 L0 内核（`internal/kernel/target`、`cmd/yanshi`）维护的领域中性执行路由与硬安全上界登记，包含远端 Decider 端点、可选实时通话 `PrepareURL`、允许模型/实时模型白名单、能力集、修订上限、调用预算与委托深度/扇出，不含业务 Prompt、上下文策略或记忆 Schema。Session 以 `TargetRef` 固定目标 ID 与版本，后续按绑定查询（ADR-0081）。
 _Avoid_: Agent 配置（指 L1 提示词与策略时）
 
 **Data Grant（跨线数据授权）**（ADR-0064、ADR-0079）:

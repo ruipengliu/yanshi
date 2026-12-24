@@ -4,7 +4,9 @@ status: accepted（2026-11-25 定稿，2026-11-29 修订 v2 步令牌）
 
 # 外部循环经内核调用模型，每步请求携带平台签发的步令牌
 
-v1 外部循环的模型登记、密钥轮换见[部署手册](../operations/deployment.md#9a-v1-外部循环兼容与密钥轮换)。受管模型调用的所有权与持久取消见 [ADR-0078](0078-model-call-ownership-and-admission.md)。
+- **相关决定**：[ADR-0014](0014-business-line-signed-tokens.md)、[ADR-0078](0078-model-call-ownership-and-admission.md)、[ADR-0080](0080-pure-l0-v2-single-track-and-five-layer-architecture.md)、[ADR-0081](0081-authoritative-capability-scope-and-target-binding.md)、[ADR-0082](0082-controlled-dispatch-and-receiver-authorization.md)。
+
+现行密钥轮换见[部署手册](../operations/deployment.md#9-v2-步令牌与审批密钥轮换)。受管模型调用的所有权与持久取消见 [ADR-0078](0078-model-call-ownership-and-admission.md)。
 
 ## 模型流网关
 
@@ -26,7 +28,7 @@ v1 外部循环的模型登记、密钥轮换见[部署手册](../operations/dep
 
 1. **内核提供 OpenAI 兼容的模型端点，只给外部循环用。** 端点接受 Chat Completions 请求（含流式与工具定义），经 `model.Gateway` 转给提供商：准入、限流、重试规则与内置循环相同。外部服务在框架里把 base URL 指向它，把步令牌（第 2 条）当作 API key：OpenAI 兼容的客户端以 `Authorization: Bearer` 发送 API key，框架不需要专门适配。端点的调用与 Run 的交互调用同类准入，所以另有进程内的合计并发上限（`-loop-model-concurrency`，须小于提供商的并发上限）与每步至多 2 个并发调用（没有上限时，一个外部服务凭一张令牌就能占满提供商、让其他业务线排队）。
 2. **每步请求携带步令牌，以按循环登记的 HMAC 密钥签发。** `LoopStepRequest.step_token` 是平台签发的短期令牌（HS256 JWT），声明业务线、Session、Run、Attempt、Turn、EndUser、AgentDef 与循环名，有效期与这一步的时限相同。
-   - **密钥按循环登记各一组，与运行该循环的业务线共享。** 密钥从环境变量注入，令牌头带 `kid`。登记可以列多把密钥，签发用第一把，验证接受全部。轮换先在所有进程的登记末尾加入新密钥，再将新密钥置首。旧令牌过期后删除旧密钥。分两次发布可避免 Worker 切换签发时网关尚未加载新密钥。[部署 §9a](../operations/deployment.md)
+   - **密钥按循环登记各一组，与运行该循环的业务线共享。** 密钥从环境变量注入，令牌头带 `kid`。登记可以列多把密钥，签发用第一把，验证接受全部。轮换先在所有进程的登记末尾加入新密钥，再将新密钥置首。旧令牌过期后删除旧密钥。分两次发布可避免 Worker 切换签发时网关尚未加载新密钥。
    - **v1 的信任范围。** 按循环登记将密钥泄露的影响限于一条业务线的一个循环。v1 验签只能确认令牌出自平台或共享密钥持有方，因此只保留已登记 v1 端点的过渡兼容。用户与服务身份令牌由业务线签发。[ADR-0014](0014-business-line-signed-tokens.md)
    - **持有密钥的一方能签发任意声明**，验证方因此不全信令牌：有效期不得长于登记的一步时限（按 `exp - iat` 核对，`iat` 必填），EndUser 不得为空，令牌中的 AgentDef 须指向令牌所属的循环、且业务线的 `agents.allow` 允许它；密钥只能从环境变量注入。
    - **内核的模型端点只接受有效的步令牌**，只看签名、有效期与删除记录：Session 已有删除记录时拒绝（与 ADR-0062 第 7 条每步之前的删除检查一致，ADR-0015）；调用返回后再查一次，调用期间被删除的不把输出交给外部服务。不核对 Attempt 是否仍是 Run 当前的 Attempt：被接管的旧 Attempt 至多多用一步时限的调用，照常计量与计入配额，回答经 ADR-0062 第 2–5 条的提交规则丢弃；每次调用读一次日志会把模型调用的延迟与日志库的负载绑在一起。
@@ -64,3 +66,9 @@ v1 外部循环的模型登记、密钥轮换见[部署手册](../operations/dep
 - 端点的延迟或可用性成为外部循环步时延的主要来源。
 - 出现需要接入外部循环的托管三方开发者，须重新评估令牌信任范围（ADR-0062 第 7 条）。
 - 仍有已登记端点需要在计划的 v1 退场后继续使用 HS256，须重审兼容期限。v2 网关与高危能力适配器维持拒绝 HS256 的边界。
+
+## 修订注记（2026-12-24）
+
+v1 端点与 HS256 过渡安排仅作历史记录。单轨 v2 的[生产预检](../../cmd/yanshi/serve_setup.go)要求 Gateway 和 Worker 为每个 `AllowedModels` 非空的目标版本备齐所属业务线的步令牌签发密钥。Gateway 另按目标业务线检查审批签发密钥，Worker 按负责的目标业务线检查执行签发密钥。[模型准入](../../internal/kernel/service/execution_decide.go)按令牌声明的业务线验签并复核执行代次，禁止跨业务线回退。
+
+[生产配置](../../cmd/yanshi/serve_config.go)对审核地址以及配置的适配器、A2A 适配器和在线复核地址强制 HTTPS。[目标登记](../../internal/kernel/target/target.go)对 Decider 地址仍接受 HTTP 与 HTTPS，部署方须保障步令牌传输安全。

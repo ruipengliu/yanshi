@@ -118,7 +118,7 @@ L0 按意图强制执行提交屏障。
    - *保守数据流标签传播（`data_labels` / Taint）*：模型同时阅读敏感/外部与普通来源时，其输出保守继承相关限制；模型自述“未使用私有数据”不足以解除约束；
    - *受限执行上下文与目的端绑定*：按最小必要提供资料与工具；真实外发出口（含回复正文、附件、URL 参数、实时卡片、MCP 与外部 Agent）统一校验数据类别、接收方、渠道与任务授权；
    - *显式披露批准与单调收紧*：跨边界披露须由有权主体绑定内容版本、目的端与有效期批准；业务风控 Hook 与检测器只可**单调收紧**，不得凭风险分低绕过 L0 底线。
-3. **协议、业务状态与能力语义分别版本化。** 在途执行固定旧版或在显式检查点迁移。原生协议须协商强制语义，除显式可选扩展外拒绝未知字段、枚举、效果及授权语义。兼容 [v1 外部循环](adr/0062-external-loop-contract.md) 忽略未知 JSON 字段，只可用它们表达可选信息。新强制语义需升级协议。
+3. **协议、业务状态与能力语义分别版本化。** 在途执行固定旧版或在显式检查点迁移。原生协议须协商强制语义，除显式可选扩展外拒绝未知字段、枚举、效果及授权语义。现行单轨 v2 以 [ADR-0080](adr/0080-pure-l0-v2-single-track-and-five-layer-architecture.md) 为准。决策视图、强制语义协商与验证见 [ADR-0084](adr/0084-authorized-decision-view-and-mandatory-semantics.md)。
 
 ---
 
@@ -157,7 +157,7 @@ L0 按意图强制执行提交屏障。
 
 ## 7. 演进与验证
 
-- 统一提交的消息契约见 [execution.proto](../proto/yanshi/v2/execution.proto) 与 [v2 execution.proto](../proto/yanshi/v2/execution.proto)，持久事实见 [event.proto](../proto/yanshi/v2/event.proto) 与 [v2 event.proto](../proto/yanshi/v2/event.proto)，接收方能力见 [adapter.proto](../proto/yanshi/v2/adapter.proto) 与 [v2 adapter.proto](../proto/yanshi/v2/adapter.proto)。新增事件先升级所有读取者与归约器，再开放写入。旧执行固定版本或经显式检查点迁移。
+- 统一提交、持久事实与接收方能力分别见 [execution.proto](../proto/yanshi/v2/execution.proto)、[event.proto](../proto/yanshi/v2/event.proto) 与 [adapter.proto](../proto/yanshi/v2/adapter.proto)。能力范围与目标绑定见 [ADR-0081](adr/0081-authoritative-capability-scope-and-target-binding.md)，投影快照与删除屏障见 [ADR-0083](adr/0083-crash-safe-erasure-and-derived-data-barriers.md)。新增事件先升级所有读取者与归约器，再开放写入。旧执行固定版本或经显式检查点迁移。
 - 独立纯 L0 内核二进制（`cmd/yanshi`、`internal/kernel`）与多模块轻量 SDK（`api/`、`sdk/go/`、`sdk/nodesdk/`、`sdk/mobile/`、`examples/`）的边界和门禁见 [ADR-0079](adr/0079-kernel-v2-decoupling-and-multi-module-delivery.md)。
 - 无法由平台中介的外部调用只承诺可证明的恢复范围。扩展入口 B 或 C 时，用相同的提交、接管、重复响应与效果证据场景验证，禁止为某一入口放宽约束。涉及撤回、迟到证据或来源绑定时核对 ADR-0074、0075、0077。
 - 旧模块退场及仓库拆分须按 [ADR-0072](adr/0072-kernel-only-repository.md) 核验影子回放、小流量、连续两窗无旧流量和旧模块清理证据。未达条件前保留兼容与回放能力。

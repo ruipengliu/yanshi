@@ -4,6 +4,8 @@ status: accepted
 
 # Session 数据以物理删除方式清除
 
+- **相关决定**：[ADR-0074](0074-session-closed-late-effect-evidence.md)、[ADR-0083](0083-crash-safe-erasure-and-derived-data-barriers.md)。
+
 > **边界补充（2026-11-29，[ADR-0073](0073-kernel-business-layering-and-interaction.md)）**：继续坚持“先封锁受管访问、再后台物理清除”及如实写明备份窗口证据边界；按新架构，增补(1) 对外部提供方/存储清除结果的显式追踪证据；(2) 原文删除或更正时，按依赖关系级联失效受影响的有损摘要检查点，避免原文已删而摘要仍可召回。
 
 删除对话、注销账号、保留期到期或原文擦除时，先写 Session 删除墓碑封锁访问，再由 Janitor 从各存储物理清理。墓碑保留 Session、业务线、原因、请求关联和清理时间，不含 EndUser 标识。保留期到期和原文擦除对既有 Memory 的处理见 [ADR-0052](0052-attested-results-and-provenance.md) 与 [lifecycle.KeepsMemory](../../internal/kernel/lifecycle/lifecycle.go)。
@@ -21,3 +23,7 @@ status: accepted
 - 合规要求备份中的副本即时失效；
 - 出现须在一个 Session 内部分删除的法定要求（与 ADR-0004 一并重审）；
 - 物理删除的速度跟不上删除请求的规模（Janitor 积压持续增长）。
+
+## 修订注记（2026-12-24）
+
+保留先封锁、后清扫及备份过期边界。投影快照写入与清扫按 Session 互斥，插入和更新均在数据库内检查持久墓碑。即使迟到写入方未及执行写后复查就崩溃，清扫完成后也不会留下它写入的快照。

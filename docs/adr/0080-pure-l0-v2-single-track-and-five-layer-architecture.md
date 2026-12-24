@@ -5,7 +5,7 @@
 - **状态**：已接受
 - **日期**：2026-12-22
 - **等级**：一级（仓库结构、协议主版本与开源交付边界）
-- **相关决定**：承接并收敛 [ADR-0072](0072-kernel-only-repository.md)、[ADR-0073](0073-kernel-business-layering-and-interaction.md)、[ADR-0079](0079-kernel-v2-decoupling-and-multi-module-delivery.md)；沿用 [ADR-0004](0004-event-log-as-source-of-truth.md)、[ADR-0014](0014-business-line-signed-tokens.md)、[ADR-0015](0015-session-deletion-by-physical-removal.md)、[ADR-0065](0065-run-tracing-as-structured-span-logs.md)、[ADR-0074](0074-session-closed-late-effect-evidence.md)、[ADR-0076](0076-stream-generation-and-playback-evidence.md)、[ADR-0077](0077-durable-interactions-and-input-acceptance.md)
+- **相关决定**：承接并收敛 [ADR-0072](0072-kernel-only-repository.md)、[ADR-0073](0073-kernel-business-layering-and-interaction.md)、[ADR-0079](0079-kernel-v2-decoupling-and-multi-module-delivery.md)；沿用 [ADR-0004](0004-event-log-as-source-of-truth.md)、[ADR-0014](0014-business-line-signed-tokens.md)、[ADR-0015](0015-session-deletion-by-physical-removal.md)、[ADR-0065](0065-run-tracing-as-structured-span-logs.md)、[ADR-0074](0074-session-closed-late-effect-evidence.md)、[ADR-0076](0076-stream-generation-and-playback-evidence.md)、[ADR-0077](0077-durable-interactions-and-input-acceptance.md)。局部修订见 [ADR-0081](0081-authoritative-capability-scope-and-target-binding.md)、[ADR-0082](0082-controlled-dispatch-and-receiver-authorization.md)、[ADR-0083](0083-crash-safe-erasure-and-derived-data-barriers.md)、[ADR-0084](0084-authorized-decision-view-and-mandatory-semantics.md)。
 
 ## 背景
 
@@ -53,3 +53,9 @@
 - 若五层 `internal/` 中出现跨层环依赖或某层持续膨胀导致单一职责失效，须先在 `scripts/archlint` 与本 ADR 中复核边界，禁止临时放宽白名单。
 - 若 W3C `traceparent` 与 OTLP 导出在生产压测中引起显著延迟或基数失控，重审采样率与批处理配置，但不得引入任何用户正文或 PII 属性。
 - 若 `yanshi.v2` 再次出现无法向后兼容的强制安全语义需求，须另立新主版本 ADR（不得破坏 `buf breaking` 契约）。
+
+## 修订注记（2026-12-24）
+
+保留单轨 v2 与五层依赖方向。能力范围与目标绑定、受控派发、派生数据删除屏障和授权决策视图分别按 ADR-0081、0082、0083、0084 执行。效果策略归 `internal/kernel/authority`，该包不得反向依赖 `wiring`。
+
+[archlint](../../scripts/archlint/main.go)对非测试 Go 文件做 AST 检查。仅 `authority` 与 `wiring` 可设置 `ResolveEffect`，仅 `wiring` 可设置 `RecoverCallTools`。适配器及工厂由 `wiring` 或 `cmd/yanshi` 登记，`internal/testkit` 可设置 `EffectAdapters`。禁止 `authority` 与 `wiring` 调用 `ApprovalSummary` 推断策略。
