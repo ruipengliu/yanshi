@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // Topic 是通知的主题。通知的负载为键（Session ID 或 EndUser 内的 Node 键），或 "键:值"——值是单调递增的数字
@@ -158,7 +160,7 @@ func (n *Notifier) Run(ctx context.Context) {
 			return
 		}
 		n.connected.Store(false)
-		n.logger.Warn("pg notifier reconnecting", "err", err)
+		n.logger.Warn("pg notifier reconnecting", "err_code", tracing.ErrorCode(err))
 		n.invalidate() // 断线期间可能漏掉通知：缓存作废，重连后分批重查
 		select {
 		case <-ctx.Done():
@@ -588,9 +590,7 @@ func (c *lru) put(key string, value uint64) {
 	}
 	c.items[key] = c.order.PushFront(&lruEntry{key, value})
 	if c.order.Len() > c.cap {
-		old := c.order.Back()
-		c.order.Remove(old)
-		delete(c.items, old.Value.(*lruEntry).key)
+		delete(c.items, c.order.Remove(c.order.Back()).(*lruEntry).key)
 	}
 }
 

@@ -196,7 +196,7 @@ func (w *Worker) Run(ctx context.Context) {
 		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		if err := w.Stop(hctx); err != nil {
-			w.cfg.Logger.Warn("worker hand-off failed", "worker", w.cfg.ID, "err", err)
+			w.cfg.Logger.Warn("worker hand-off failed", "worker", w.cfg.ID, "err_code", tracing.ErrorCode(err))
 		}
 	}()
 	for ctx.Err() == nil && !w.killed.Load() {
@@ -204,7 +204,7 @@ func (w *Worker) Run(ctx context.Context) {
 			w.cfg.Idle.Idle(ctx, func() bool {
 				did, err := w.Step(stepCtx)
 				if err != nil && ctx.Err() == nil {
-					w.cfg.Logger.Warn("worker step failed", "worker", w.cfg.ID, "err", err)
+					w.cfg.Logger.Warn("worker step failed", "worker", w.cfg.ID, "err_code", tracing.ErrorCode(err))
 				}
 				return w.lease != nil || (did && err == nil)
 			})
@@ -212,7 +212,7 @@ func (w *Worker) Run(ctx context.Context) {
 		}
 		did, err := w.Step(stepCtx)
 		if err != nil && ctx.Err() == nil {
-			w.cfg.Logger.Warn("worker step failed", "worker", w.cfg.ID, "err", err)
+			w.cfg.Logger.Warn("worker step failed", "worker", w.cfg.ID, "err_code", tracing.ErrorCode(err))
 		}
 		if !did || err != nil {
 			select {

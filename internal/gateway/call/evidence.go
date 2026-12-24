@@ -14,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 const (
@@ -282,7 +283,7 @@ func (c *Call) writeEvidence() {
 					}
 					c.mu.Unlock()
 					if err != nil && !errors.Is(err, service.ErrConflict) && !errors.Is(err, service.ErrNotFound) {
-						c.m.log().Warn("call evidence not recorded", "session", c.sid, "call", c.id, "err", err)
+						c.m.log().Warn("call evidence not recorded", "session", c.sid, "call", c.id, "err_code", tracing.ErrorCode(err))
 						c.End(service.CallEndError)
 					}
 					continue
@@ -355,7 +356,7 @@ func (c *Call) renew() {
 			active, err := c.m.Service.RenewCall(ctx, c.sid, c.meterID)
 			cancel()
 			if err != nil && c.ctx.Err() == nil {
-				c.m.log().Warn("call heartbeat failed", "session", c.sid, "call", c.id, "err", err)
+				c.m.log().Warn("call heartbeat failed", "session", c.sid, "call", c.id, "err_code", tracing.ErrorCode(err))
 			} else if !active && c.ctx.Err() == nil {
 				c.End(service.CallEndGatewayLost)
 				return

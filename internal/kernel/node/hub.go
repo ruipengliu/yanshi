@@ -175,7 +175,7 @@ func (h *Hub) Connect(ctx context.Context, hello *v2.Hello) (*Conn, error) {
 	if err := h.registerPush(ctx, hello, id, label); err != nil {
 		return nil, err
 	}
-	h.log().Info("node connected", "node", hello.GetNodeId(), "label", label, "capabilities", len(hello.GetCapabilities()))
+	h.log().Info("node connected", "node", hello.GetNodeId(), "capabilities", len(hello.GetCapabilities()))
 	return &Conn{NodeID: hello.GetNodeId(), Label: label, BusinessLine: id.BusinessLine, EndUser: id.EndUser,
 		Expires: id.Expires, gen: gen, DispatchSelection: selection}, nil
 }
@@ -184,7 +184,7 @@ func (h *Hub) Disconnect(ctx context.Context, c *Conn) {
 	_ = h.Dir.SetOffline(ctx, c.EndUser, c.NodeID, c.gen)
 	h.log().Info("node disconnected", "node", c.NodeID)
 	if err := h.wakeWaiting(ctx, c.EndUser, c.NodeID); err != nil {
-		h.log().Warn("wake on disconnect failed", "node", c.NodeID, "err", err)
+		h.log().Warn("wake on disconnect failed", "node", c.NodeID, "err_code", tracing.ErrorCode(err))
 	}
 }
 
@@ -370,7 +370,7 @@ func (h *Hub) commitResult(ctx context.Context, nodeID, sid, execID, id string, 
 	case errors.Is(err, session.ErrInvalid):
 		span.End(tracing.Lost)
 		// 校验失败：执行已终态或效果已了结（超时、重复结果、取消），结果作废。
-		h.log().Info("node result dropped", "session", sid, "call", id, "reason", err)
+		h.log().Info("node result dropped", "session", sid, "call", id, "err_code", tracing.ErrorCode(err))
 		return nil
 	}
 	if err == nil {
@@ -395,7 +395,7 @@ type LogWaker struct{ Logger *slog.Logger }
 
 func (w LogWaker) Wake(_ context.Context, info *Info) {
 	if w.Logger != nil {
-		w.Logger.Info("wake offline node (push stub)", "node", info.NodeID, "label", info.Label, "host_app", info.HostApp)
+		w.Logger.Info("wake offline node (push stub)", "node", info.NodeID)
 	}
 }
 

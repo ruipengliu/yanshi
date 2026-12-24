@@ -9,6 +9,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 func execSeed(st *session.State) callapi.ExecSeed {
@@ -43,7 +44,7 @@ func (c *Call) follow(st *session.State) {
 		c.end(service.CallEndSessionClosed, false)
 	case errors.Is(err, errCallEnded):
 	case err != nil:
-		c.m.log().Warn("call feed failed", "session", c.sid, "call", c.id, "err", err)
+		c.m.log().Warn("call feed failed", "session", c.sid, "call", c.id, "err_code", tracing.ErrorCode(err))
 		c.End(service.CallEndError)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // Meter 按价格表折算并记录用量。
@@ -129,7 +130,7 @@ func (m *Meter) write(ctx context.Context, s Scope, e *Entry) error {
 	if err != nil {
 		metrics.UsageRecordErrors.WithLabelValues().Inc()
 		if m.Logger != nil {
-			m.Logger.Warn("usage record failed", "session", s.SessionID, "usage", e.ID, "err", err)
+			m.Logger.Warn("usage record failed", "session", s.SessionID, "usage", e.ID, "err_code", tracing.ErrorCode(err))
 		}
 	}
 	return err

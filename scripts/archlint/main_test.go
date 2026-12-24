@@ -182,3 +182,76 @@ func use(s Service){ s.ResolveEffect() }`,
 		})
 	}
 }
+
+func TestLogFields(t *testing.T) {
+	const file = "internal/kernel/example/log.go"
+	const imports = `import "log/slog"
+import "github.com/example/yanshi/internal/platform/tracing"
+`
+	for _, tc := range []struct{ statement, want string }{
+		{`logger.Warn("x", "err", err)`, "err"},
+		{`logger.Error("x", "error", err)`, "error"},
+		{`logger.Error("x", "ERR", err)`, "ERR"},
+		{`logger.Warn("x", "reason", err.Error())`, ".Error()"},
+		{`logger.Warn("x", "detail", err.Error())`, ".Error()"},
+		{`logger.Warn(err.Error())`, ".Error()"},
+		{`logger.Warn("failed: " + err.Error())`, ".Error()"},
+		{`logger.Warn("x", "cause", openErr)`, "原始错误"},
+		{`logger.Warn("x", "err_code", rawMsg)`, "err_code"},
+		{`logger.Warn("x", "err_code", "13800138000")`, "err_code"},
+		{`logger.Info("x", "reason", err)`, "原始错误"},
+		{`logger.Info("x", "reason", "failure: "+err.Error())`, ".Error()"},
+		{`logger.Info("x", slog.String("session", sid), slog.Any("error", err))`, "error"},
+		{`logger.Debug("x", "session", sid, "err_code", err.Error())`, ".Error()"},
+		{`slog.WarnContext(ctx, "x", slog.Any("err", err))`, "err"},
+		{`log().InfoContext(ctx, "x", slog.String("reason", (err.Error)()))`, ".Error()"},
+		{`logger.DebugContext(ctx, "x", slog.Int("count", n), "err_code", other.ErrorCode(err))`, "err_code"},
+		{`logger.ErrorContext(ctx, "x", "id", id, slog.String("err_code", rawMsg))`, "err_code"},
+		{`logger.Warn("x", slog.Group("request", "error", err))`, "error"},
+		{`logger.Warn("x", slog.GroupAttrs("request", slog.Any("err", err)))`, "err"},
+		{`logger.Warn("x", slog.Attr{Key: "err", Value: slog.AnyValue(err)})`, "err"},
+		{`logger.With("err", err).Warn("x")`, "err"},
+		{`slog.With("error", err)`, "error"},
+		{`logger.Log(ctx, slog.LevelWarn, "x", "err", err)`, "err"},
+		{`logger.LogAttrs(ctx, slog.LevelWarn, "x", slog.Any("err", err))`, "err"},
+		{`logger.Warn("x", keyConst, "val", "err", err)`, "err"},
+		{`logger.Warn("x", "err_code", 42)`, "err_code"},
+		{`logger.Warn("x", "e\x72r", err)`, "err"},
+	} {
+		t.Run(tc.statement, func(t *testing.T) {
+			got := fixture(t, file, imports+"func bad(){ "+tc.statement+" }")
+			if len(got) != 1 || !strings.HasPrefix(got[0], file+":4: ") || !strings.Contains(got[0], tc.want) {
+				t.Fatalf("日志违规诊断 = %q，预期包含 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAllowedLogFields(t *testing.T) {
+	const excluded = `func logError(){ logger.Warn("x", "err", err) }`
+	for file, body := range map[string]string{
+		"internal/kernel/example/log.go": `import "github.com/example/yanshi/internal/platform/tracing"
+func good(){
+	logger.Warn("x", "err_code", tracing.ErrorCode(err))
+	logger.Info("x", "reason", "session_deleted")
+	logger.Info("error", "reason", "err", "err_code", "internal_error")
+	logger.Warn("x", tracing.FieldOutcome, "error", "session", sid)
+	logger.DebugContext(ctx, "err", "reason", reason)
+	_ = err.Error()
+}`,
+		"internal/gateway/example/log.go": `import t "github.com/example/yanshi/internal/platform/tracing"
+import log "log/slog"
+func good(){ log.ErrorContext(ctx, "x", log.String("err_code", t.ErrorCode(err))) }`,
+		"internal/gateway/httpapi/errors.go": `import "net/http"
+func respond(){ http.Error(w, "error", 500) }`,
+		"internal/kernel/example/log_test.go": excluded,
+		"internal/testkit/sim/log.go":         excluded,
+		"cmd/yanshi/log.go":                   excluded,
+	} {
+		t.Run(file, func(t *testing.T) {
+			if got := fixture(t, file, body); len(got) != 0 {
+				t.Fatalf("日志误报 %v", got)
+			}
+		})
+	}
+}

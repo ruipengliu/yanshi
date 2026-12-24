@@ -30,7 +30,7 @@ func (d *Delegator) Reconcile(ctx context.Context, child *session.State) (bool, 
 	}
 	if waiting, err := d.parentWaiting(ctx, p); err != nil || waiting {
 		if err != nil {
-			d.log().Warn("delegation reconcile skipped", "session", child.SessionID, "parent", p.GetSessionId(), "err", err)
+			d.log().Warn("delegation reconcile skipped", "session", child.SessionID, "parent", p.GetSessionId(), "err_code", tracing.ErrorCode(err))
 		}
 		return false, nil
 	}
@@ -293,7 +293,7 @@ func (d *Delegator) write(ctx context.Context, sessionID, execID, effectID, chil
 	switch {
 	case errors.Is(err, session.ErrInvalid):
 		span.End(tracing.Lost)
-		d.log().Info("delegation result dropped", "session", sessionID, "effect", effectID, "reason", err)
+		d.log().Info("delegation result dropped", "session", sessionID, "effect", effectID, "err_code", tracing.ErrorCode(err))
 		return nil
 	case errors.Is(err, session.ErrGone):
 		span.End(tracing.Lost)

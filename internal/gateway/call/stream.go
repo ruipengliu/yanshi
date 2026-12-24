@@ -11,6 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // pace 按 20 ms 的节拍把上行音频转给模型；没有音频时发静音：模型依赖连续的音频流（实测节奏偏离会报错）。
@@ -41,7 +42,7 @@ func (c *Call) pace() {
 		}
 		if err := c.rt.Audio(frame); err != nil {
 			if c.ctx.Err() == nil {
-				c.m.log().Warn("realtime audio failed", "call", c.id, "err", err)
+				c.m.log().Warn("realtime audio failed", "call", c.id, "err_code", tracing.ErrorCode(err))
 				c.End(service.CallEndProvider)
 			}
 			return
@@ -103,7 +104,7 @@ func (c *Call) listen() {
 				c.End(service.CallEndQuota)
 				return
 			}
-			c.m.log().Warn("realtime session failed", "session", c.sid, "call", c.id, "err", ev.Err)
+			c.m.log().Warn("realtime session failed", "session", c.sid, "call", c.id, "err_code", tracing.ErrorCode(ev.Err))
 			c.End(service.CallEndProvider)
 			return
 		}
@@ -299,7 +300,7 @@ func (c *Call) write(t *v2.CallTranscript) {
 	case errors.Is(err, moderation.ErrRejected), errors.Is(err, moderation.ErrUnavailable):
 		started := time.Now()
 		metrics.CallTranscriptsBlocked.WithLabelValues(t.GetRole()).Inc()
-		c.m.log().Info("call transcript blocked", "session", c.sid, "call", c.id, "role", t.GetRole(), "err", err)
+		c.m.log().Info("call transcript blocked", "session", c.sid, "call", c.id, "role", t.GetRole(), "err_code", tracing.ErrorCode(err))
 		c.cancelOutput(0, "", "moderation", true, started, nil)
 		if t.GetRole() == "user" {
 			c.speakNow(c.replies.TranscriptBlocked)
@@ -308,7 +309,7 @@ func (c *Call) write(t *v2.CallTranscript) {
 		c.end(c.endedReason(), false)
 	case c.wctx.Err() != nil:
 	default:
-		c.m.log().Warn("call transcript not recorded", "session", c.sid, "call", c.id, "err", err)
+		c.m.log().Warn("call transcript not recorded", "session", c.sid, "call", c.id, "err_code", tracing.ErrorCode(err))
 		c.End(service.CallEndError)
 	}
 }

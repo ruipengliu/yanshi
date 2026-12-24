@@ -184,10 +184,9 @@ func (w *Worker) failureEvent(cur *session.Execution, epoch uint64, code string)
 	}
 }
 
-func (w *Worker) failExecution(ctx context.Context, exec *session.Execution, code, reason string) error {
+func (w *Worker) failExecution(ctx context.Context, exec *session.Execution, code, _ string) error {
 	code = strings.ToValidUTF8(code, "\uFFFD")
-	reason = strings.ToValidUTF8(reason, "\uFFFD")
-	w.cfg.Logger.Warn("execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", code, "reason", reason)
+	w.cfg.Logger.Warn("execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", code)
 	var committed bool
 	var prevSeq uint64
 	err := w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
@@ -215,10 +214,9 @@ func (w *Worker) failExecution(ctx context.Context, exec *session.Execution, cod
 	return nil
 }
 
-func (w *Worker) failPostDoneExecution(ctx context.Context, exec *session.Execution, code, reason string) error {
+func (w *Worker) failPostDoneExecution(ctx context.Context, exec *session.Execution, code, _ string) error {
 	code = strings.ToValidUTF8(code, "\uFFFD")
-	reason = strings.ToValidUTF8(reason, "\uFFFD")
-	w.cfg.Logger.Warn("post-done execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", code, "reason", reason)
+	w.cfg.Logger.Warn("post-done execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", code)
 	var committed bool
 	var prevSeq uint64
 	err := w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {

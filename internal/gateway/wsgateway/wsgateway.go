@@ -218,7 +218,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	nc, err := g.Hub.Connect(ctx, first.GetHello())
 	if err != nil {
-		g.log().Warn("node rejected", "err", err)
+		g.log().Warn("node rejected", "err_code", tracing.ErrorCode(err))
 		ws.Close(websocket.StatusPolicyViolation, err.Error())
 		return
 	}
@@ -288,7 +288,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		err = ctx.Err()
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
-		g.log().Info("node connection closed", "node", nc.NodeID, "err", err)
+		g.log().Info("node connection closed", "node", nc.NodeID, "err_code", tracing.ErrorCode(err))
 	}
 }
 

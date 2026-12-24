@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // Provider 是语音识别与合成的提供商。
@@ -109,7 +110,7 @@ func (s *Service) Transcribe(ctx context.Context, st *session.State, audio []byt
 	}
 	text, err := s.Gateway.Transcribe(ctx, admission(st, s.Gateway.ASRModel), audio)
 	if errors.Is(err, modelgw.ErrSpeechProvider) {
-		s.log().Warn("speech recognize failed", "session", st.SessionID, "err", err)
+		s.log().Warn("speech recognize failed", "session", st.SessionID, "err_code", tracing.ErrorCode(err))
 	}
 	return text, GatewayError(err)
 }
@@ -166,7 +167,7 @@ func (s *Service) Speak(ctx context.Context, st *session.State, execID string) (
 	pcm, rate, err := s.Gateway.SynthesizeReply(ctx, admission(st, s.Gateway.TTSModel), text)
 	if err != nil {
 		if errors.Is(err, modelgw.ErrSpeechProvider) {
-			s.log().Warn("speech synthesize failed", "session", st.SessionID, "exec", execID, "err", err)
+			s.log().Warn("speech synthesize failed", "session", st.SessionID, "exec", execID, "err_code", tracing.ErrorCode(err))
 		}
 		return nil, GatewayError(err)
 	}

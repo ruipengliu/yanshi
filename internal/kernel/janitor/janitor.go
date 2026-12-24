@@ -31,6 +31,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
@@ -123,12 +124,12 @@ func (j *Janitor) Run(ctx context.Context) {
 		}
 		did, err := j.Step(ctx)
 		if err != nil && ctx.Err() == nil {
-			j.Logger.Warn("janitor step failed", "janitor", j.ID, "err", err)
+			j.Logger.Warn("janitor step failed", "janitor", j.ID, "err_code", tracing.ErrorCode(err))
 		}
 		if now := j.Clock.Now(); now.Sub(lastSweep) >= j.SweepEvery {
 			lastSweep = now
 			if err := j.Sweep(ctx); err != nil && ctx.Err() == nil {
-				j.Logger.Warn("janitor sweep failed", "err", err)
+				j.Logger.Warn("janitor sweep failed", "err_code", tracing.ErrorCode(err))
 			}
 		}
 		if !did || err != nil {
@@ -161,7 +162,7 @@ func (j *Janitor) sampleDepths(ctx context.Context) {
 		}
 		depths, err := st.Depths(ctx)
 		if err != nil {
-			j.Logger.Warn("queue depth sampling failed", "queue", name, "err", err)
+			j.Logger.Warn("queue depth sampling failed", "queue", name, "err_code", tracing.ErrorCode(err))
 			continue
 		}
 		for _, d := range depths {
@@ -179,7 +180,7 @@ func (j *Janitor) release(ctx context.Context) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := j.Queue.Release(rctx, j.lease, false); err != nil && !errors.Is(err, workqueue.ErrLeaseLost) {
-		j.Logger.Warn("janitor release failed", "janitor", j.ID, "err", err)
+		j.Logger.Warn("janitor release failed", "janitor", j.ID, "err_code", tracing.ErrorCode(err))
 	}
 	j.lease = nil
 }

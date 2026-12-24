@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 const (
@@ -488,7 +489,7 @@ func (p *Provider) RunExecRecovery(ctx context.Context, logger *slog.Logger) {
 			return
 		case <-timer.C:
 			if err := p.scanExecs(ctx); err != nil && ctx.Err() == nil {
-				logger.Warn("sandbox exec recovery scan failed", "err", err)
+				logger.Warn("sandbox exec recovery scan failed", "err_code", tracing.ErrorCode(err))
 			}
 		}
 	}

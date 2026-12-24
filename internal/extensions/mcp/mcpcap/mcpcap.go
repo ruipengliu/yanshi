@@ -300,7 +300,7 @@ func (c *Connector) Tools(ctx context.Context, businessLine string, patterns []s
 		}
 		st, err := c.state(ctx, s, false)
 		if err != nil {
-			c.log().Warn("MCP server unavailable", "server", s.Name, "err", err)
+			c.log().Warn("MCP server unavailable", "server", s.Name, "err_code", tracing.ErrorCode(err))
 			continue
 		}
 		for _, t := range st.tools {
