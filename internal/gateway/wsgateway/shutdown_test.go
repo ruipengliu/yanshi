@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,11 +28,11 @@ func (in *drainingInbox) Wait(ctx context.Context, _, _ string, _ uint64) error 
 	return ctx.Err()
 }
 
-func connectedNode(t *testing.T, url string) *websocket.Conn {
+func connectedNode(t *testing.T, srv *httptest.Server) *websocket.Conn {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	ws, _, err := websocket.Dial(ctx, url, nil)
+	ws, _, err := dialGateway(ctx, srv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,11 +59,10 @@ func TestConnectionJoinsDeliveryBeforeOffline(t *testing.T) {
 	dir, inbox := node.NewMemStores(clock.Real{})
 	in := &drainingInbox{Inbox: inbox, entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
 	g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: in, Auth: node.InsecureDevAuth{}}}
-	srv := httptest.NewServer(g)
-	defer srv.Close()
+	srv := httptest.NewTestServer(t, g)
 	defer g.Shutdown()
 	defer close(in.release)
-	ws := connectedNode(t, "ws"+strings.TrimPrefix(srv.URL, "http"))
+	ws := connectedNode(t, srv)
 	waitClosed(t, in.entered)
 	_ = ws.CloseNow()
 	waitClosed(t, in.cancelled)
@@ -78,18 +76,16 @@ func TestShutdownStopsHandshakeAndDrainsNode(t *testing.T) {
 	dir, inbox := node.NewMemStores(clock.Real{})
 	in := &drainingInbox{Inbox: inbox, entered: make(chan struct{}), cancelled: make(chan struct{}), release: make(chan struct{})}
 	g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: in, Auth: node.InsecureDevAuth{}}}
-	srv := httptest.NewServer(g)
-	defer srv.Close()
+	srv := httptest.NewTestServer(t, g)
 	defer g.Shutdown()
 	release := sync.OnceFunc(func() { close(in.release) })
 	defer release()
-	url := "ws" + strings.TrimPrefix(srv.URL, "http")
-	_ = connectedNode(t, url)
+	_ = connectedNode(t, srv)
 	waitClosed(t, in.entered)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	// 一条连接已经登记为 Node，另一条尚未发送 Hello。
-	slow, _, err := websocket.Dial(ctx, url, nil)
+	slow, _, err := dialGateway(ctx, srv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +96,7 @@ func TestShutdownStopsHandshakeAndDrainsNode(t *testing.T) {
 	if _, _, err := slow.Read(ctx); err == nil || ctx.Err() != nil {
 		t.Fatalf("未能及时结束未握手连接，err=%v", err)
 	}
-	if ws, resp, err := websocket.Dial(ctx, url, nil); err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+	if ws, resp, err := dialGateway(ctx, srv); err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		if ws != nil {
 			_ = ws.CloseNow()
 		}

@@ -21,6 +21,9 @@ type Hub struct {
 }
 
 type shared struct {
+	// refs 由 h.mu 保护，包含已取得读者、正在等候加入 subs 的订阅者。
+	refs int
+	mu   sync.Mutex
 	done chan struct{}
 	subs map[*follower]struct{}
 	stop context.CancelFunc
@@ -39,22 +42,35 @@ const followerBuffer = 64
 func (h *Hub) join(id string, after uint64) (*follower, func()) {
 	f := &follower{batches: make(chan []*v2.Event, followerBuffer), lagged: make(chan struct{}, 1)}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.sessions == nil {
 		h.sessions = map[string]*shared{}
 	}
 	sh := h.sessions[id]
 	if sh == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		sh = &shared{done: make(chan struct{}), subs: map[*follower]struct{}{}, stop: cancel}
+		sh = &shared{refs: 1, done: make(chan struct{}), subs: map[*follower]struct{}{f: {}}, stop: cancel}
 		h.sessions[id] = sh
+		h.mu.Unlock()
 		go h.read(ctx, id, after, sh)
+	} else {
+		sh.refs++
+		h.mu.Unlock()
+		sh.mu.Lock()
+		sh.subs[f] = struct{}{}
+		sh.mu.Unlock()
 	}
-	sh.subs[f] = struct{}{}
 	return f, func() {
-		h.mu.Lock()
+		sh.mu.Lock()
+		_, joined := sh.subs[f]
 		delete(sh.subs, f)
-		last := len(sh.subs) == 0 && h.sessions[id] == sh
+		sh.mu.Unlock()
+		if !joined {
+			return
+		}
+
+		h.mu.Lock()
+		sh.refs--
+		last := sh.refs == 0
 		if last {
 			delete(h.sessions, id)
 		}
@@ -83,7 +99,7 @@ func (h *Hub) read(ctx context.Context, id string, pos uint64, sh *shared) {
 		}
 		backoff = waitRetryMin
 		pos = events[len(events)-1].GetSeq()
-		h.mu.Lock()
+		sh.mu.Lock()
 		for f := range sh.subs {
 			select {
 			case f.batches <- events:
@@ -94,7 +110,7 @@ func (h *Hub) read(ctx context.Context, id string, pos uint64, sh *shared) {
 				}
 			}
 		}
-		h.mu.Unlock()
+		sh.mu.Unlock()
 	}
 }
 

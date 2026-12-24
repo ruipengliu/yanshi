@@ -5,6 +5,7 @@ package live
 import (
 	"container/list"
 	"context"
+	"hash/maphash"
 	"slices"
 	"strconv"
 	"strings"
@@ -146,8 +147,19 @@ type memSession struct {
 	streams map[string]*stream
 }
 
-// MemBus 在同一把锁下更新草稿并扇出，晚加入者的快照与后续增量不会重叠。
+const shardCount = 64
+
+// MemBus 按 Session 分片。草稿、扇出和订阅快照共用分片锁，快照与后续增量不会重叠。
 type MemBus struct {
+	seed   maphash.Seed
+	shards [shardCount]busShard
+}
+
+func (b *MemBus) shard(id string) *busShard {
+	return &b.shards[maphash.String(b.seed, id)%shardCount]
+}
+
+type busShard struct {
 	mu              sync.Mutex
 	sessions        map[string]*memSession
 	retired         map[retirementKey]*list.Element
@@ -159,17 +171,25 @@ type MemBus struct {
 }
 
 func NewMemBus() *MemBus {
-	return &MemBus{sessions: map[string]*memSession{}, retired: map[retirementKey]*list.Element{}}
+	return NewMemBusWithDeletions(context.Background(), nil)
 }
 
 // NewMemBusWithDeletions 让每个进程清掉自己的易失缓存，独立于 Janitor 所在的进程。
 func NewMemBusWithDeletions(ctx context.Context, d lifecycle.Deletions) *MemBus {
-	b := NewMemBus()
-	b.ctx, b.deletions, b.watches = ctx, d, map[string]*deletionWatch{}
+	b := &MemBus{seed: maphash.MakeSeed()}
+	for i := range b.shards {
+		sh := &b.shards[i]
+		sh.sessions = make(map[string]*memSession)
+		sh.retired = make(map[retirementKey]*list.Element)
+		if d != nil {
+			sh.watches = make(map[string]*deletionWatch)
+		}
+		sh.ctx, sh.deletions = ctx, d
+	}
 	return b
 }
 
-func (b *MemBus) session(id string) *memSession {
+func (b *busShard) session(id string) *memSession {
 	s := b.sessions[id]
 	if s == nil {
 		s = &memSession{subs: map[*Queue]struct{}{}, streams: map[string]*stream{}}
@@ -180,6 +200,10 @@ func (b *MemBus) session(id string) *memSession {
 }
 
 func (b *MemBus) Publish(d Delta) {
+	b.shard(d.SessionID).publish(d)
+}
+
+func (b *busShard) publish(d Delta) {
 	if !b.lockSession(d.SessionID) {
 		return
 	}
@@ -248,6 +272,10 @@ func (b *MemBus) Publish(d Delta) {
 
 // SubscribeQueue 将已有队列直接挂到本进程 Session 扇出上；调用方负责在取消订阅后关闭 q（会话被删除或控制消息溢出时 MemBus 会提前关闭 q）。
 func (b *MemBus) SubscribeQueue(sessionID string, q *Queue) func() {
+	return b.shard(sessionID).subscribeQueue(sessionID, q)
+}
+
+func (b *busShard) subscribeQueue(sessionID string, q *Queue) func() {
 	if !b.lockSession(sessionID) {
 		q.Close()
 		return func() {}
@@ -279,7 +307,7 @@ func (b *MemBus) Subscribe(sessionID string) (<-chan Delta, func()) {
 	}
 }
 
-func (b *MemBus) removeEmpty(id string, s *memSession) {
+func (b *busShard) removeEmpty(id string, s *memSession) {
 	if b.sessions[id] == s && len(s.streams) == 0 && len(s.subs) == 0 {
 		delete(b.sessions, id)
 		b.releaseWatch(id)

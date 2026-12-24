@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,11 +177,16 @@ func TestMemBusReclaimsEndedRuns(t *testing.T) {
 		b.Publish(d)
 	}
 	// 终帧之后全局只需要有界的轻量水位，不能保留空 Session 与流对象。
-	if got := len(b.sessions); got != 0 {
-		t.Fatalf("结束后仍有 %d 个 Session", got)
+	var sessions, retired int
+	for i := range b.shards {
+		sessions += len(b.shards[i].sessions)
+		retired += len(b.shards[i].retired)
 	}
-	if got := len(b.retired); got == 0 || got >= 5000 {
-		t.Fatalf("结束流未保留有界水位：%d", got)
+	if sessions != 0 {
+		t.Fatalf("结束后仍有 %d 个 Session", sessions)
+	}
+	if retired == 0 || retired > maxRetiredStreams {
+		t.Fatalf("结束流未保留有界水位：%d", retired)
 	}
 	b.Publish(ended)
 	end := ended
@@ -215,7 +221,7 @@ func TestMemBusSessionDeletionPurgesLiveState(t *testing.T) {
 	}
 	d.Generation++
 	b.Publish(d)
-	if got := len(b.sessions); got != 0 {
+	if got := len(b.shard(d.SessionID).sessions); got != 0 {
 		t.Fatalf("删除后仍有 %d 个 Session", got)
 	}
 }
@@ -245,14 +251,87 @@ func TestMemBusFollowsSessionDeletion(t *testing.T) {
 	}
 	msg.Generation++
 	b.Publish(msg)
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for key := range b.retired {
+	sh := b.shard(msg.SessionID)
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	for key := range sh.retired {
 		if key.sessionID == msg.SessionID && !key.deleted {
 			t.Fatalf("删除后残留流水位：%+v", key)
 		}
 	}
-	if b.sessions[msg.SessionID] != nil || b.watches[msg.SessionID] != nil {
+	if sh.sessions[msg.SessionID] != nil || sh.watches[msg.SessionID] != nil {
 		t.Fatal("删除后仍有实时缓存或观察者")
 	}
+}
+
+// 占住一个分片，其他分片仍可并行发布、补快照和退订。
+func TestMemBusIndependentShards(t *testing.T) {
+	b := NewMemBus()
+	blocked := b.shard("blocked")
+	blocked.mu.Lock()
+	defer blocked.mu.Unlock()
+
+	var wg sync.WaitGroup
+	const chunks = 100
+	for i := range 128 {
+		id := fmt.Sprint(i)
+		if b.shard(id) == blocked {
+			continue
+		}
+		wg.Go(func() {
+			for seq := range chunks {
+				b.Publish(Delta{SessionID: id, RunID: id, Generation: 1, ChunkSeq: uint64(seq + 1), Text: "x"})
+			}
+		})
+		wg.Go(func() {
+			ch, stop := b.Subscribe(id)
+			defer stop()
+			n := 0
+			for n < chunks {
+				select {
+				case d := <-ch:
+					n += len(d.Text)
+					if d.SessionID != id || int(d.ChunkSeq) != n {
+						t.Errorf("会话 %s 在第 %d 片收到 %+v", id, n, d)
+						return
+					}
+				case <-t.Context().Done():
+					return
+				}
+			}
+		})
+	}
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("其他分片未独立完成发布与订阅")
+	}
+}
+
+func BenchmarkMemBusParallelSessions(b *testing.B) {
+	bus := NewMemBus()
+	var next atomic.Uint64
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		id := fmt.Sprint(next.Add(1))
+		ch, stop := bus.Subscribe(id)
+		defer stop()
+		d := Delta{SessionID: id, RunID: id, Text: "x", Generation: 1}
+		for pb.Next() {
+			// 定期结束草稿，避免基准大部分时间都走超长草稿分支。
+			d.ChunkSeq++
+			d.End = d.ChunkSeq == 1024
+			if d.End {
+				d.Text = ""
+			}
+			bus.Publish(d)
+			<-ch
+			if d.End {
+				d.Generation++
+				d.ChunkSeq, d.Text = 0, "x"
+			}
+		}
+	})
 }

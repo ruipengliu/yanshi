@@ -117,7 +117,7 @@ type conn struct {
 	text bool
 	// features 在握手期间设置，之后只读。
 	features *v2.StreamFeatures
-	wmu      sync.Mutex
+	writer   frameWriter
 }
 
 var pj = protojson.MarshalOptions{UseProtoNames: true}
@@ -136,21 +136,6 @@ func (c *conn) encode(m *v2.GatewayMessage) (websocket.MessageType, []byte, erro
 	}
 	b, err := marshal(m)
 	return typ, b, err
-}
-
-func (c *conn) send(ctx context.Context, m *v2.GatewayMessage) error {
-	typ, b, err := c.encode(m)
-	if err != nil {
-		return err
-	}
-	if b == nil {
-		return nil
-	}
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	return c.ws.Write(wctx, typ, b)
 }
 
 func (c *conn) read(ctx context.Context) (*v2.NodeMessage, error) {
@@ -248,6 +233,19 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer metrics.NodesConnected.Dec()
 	}
 	c.features = negotiateStreamFeatures(first.GetHello().GetStreamFeatures())
+	// Welcome 也经唯一写者同步确认。握手失败和正常退出都先停读写，
+	// 再关闭会话客户端，避免 Handle 与 Close 并发启动和等待订阅。
+	var cc *channel.Conn
+	defer func() {
+		if cc != nil {
+			cc.Close()
+		}
+	}()
+	var pumps sync.WaitGroup
+	defer pumps.Wait()
+	defer cancel()
+	c.writer = newFrameWriter()
+	pumps.Go(func() { c.writer.run(ctx, ws.Write) })
 	if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Welcome{Welcome: &v2.Welcome{
 		NodeId: nc.NodeID, Label: nc.Label, StreamFeatures: c.features, DispatchSelection: nc.DispatchSelection,
 	}}}); err != nil {
@@ -257,18 +255,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var handle func(*v2.NodeMessage) bool
 	var channelDone <-chan struct{}
 	if g.Channel != nil {
-		cc := g.Channel.Open(ctx, channel.Identity{BusinessLine: nc.BusinessLine, EndUser: nc.EndUser,
+		cc = g.Channel.Open(ctx, channel.Identity{BusinessLine: nc.BusinessLine, EndUser: nc.EndUser,
 			DeviceID: nc.NodeID, Label: nc.Label, Kind: first.GetHello().GetKind(), StreamFeatures: c.features},
 			func(m *v2.GatewayMessage) error { return c.send(ctx, m) })
 		handle, channelDone = cc.Handle, cc.Done()
-		defer cc.Close()
 	}
 
-	// 先停读写再关闭会话客户端，避免 Handle 与 Close 并发启动和等待订阅。
-	// 离线登记与存储关闭都要等收件箱、回执及心跳协程退出。
-	var pumps sync.WaitGroup
-	defer pumps.Wait()
-	defer cancel()
 	errc := make(chan error, 4)
 	if !nc.Expires.IsZero() {
 		// 令牌到期即断开，SDK 取新令牌重连（docs/guides/api.md）。
@@ -290,6 +282,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	pumps.Go(func() { errc <- g.keepalive(ctx, ws) })
 	select {
 	case err = <-errc:
+	case <-c.writer.done:
+		err = c.writer.err
 	case <-channelDone:
 		err = ctx.Err()
 	}
