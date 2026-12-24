@@ -33,16 +33,19 @@ func (c *countingBus) Subscribe(sid string) (<-chan live.Delta, func()) {
 // process 是一个"进程"：本地 MemBus 与对外的内部增量接口。
 type process struct {
 	bus *countingBus
-	srv *httptest.Server
+	url string
 }
 
-func newProcess(t *testing.T, token string) *process {
-	p := &process{bus: &countingBus{MemBus: live.NewMemBus()}}
+// 两个不同主机名经同一个内存 HTTP 客户端访问，仍按 endpoint 区分来源。
+func newPeers(t *testing.T) (*process, *process, *http.Client) {
 	mux := http.NewServeMux()
-	mux.Handle(Path, Handler{Local: p.bus, Token: token})
-	p.srv = httptest.NewServer(mux)
-	t.Cleanup(p.srv.Close)
-	return p
+	register := func(host string) *process {
+		p := &process{bus: &countingBus{MemBus: live.NewMemBus()}, url: "http://" + host}
+		mux.Handle(host+Path, Handler{Local: p.bus, Token: "secret"})
+		return p
+	}
+	a, b := register("a.example.com"), register("b.example.com")
+	return a, b, httptest.NewTestServer(t, mux).Client()
 }
 
 type fixture struct {
@@ -102,9 +105,9 @@ func eventually(t *testing.T, what string, cond func() bool) {
 
 func TestDeltasFollowTheExecutingProcess(t *testing.T) {
 	f := newFixture(t)
-	a, c := newProcess(t, "secret"), newProcess(t, "secret")
+	a, c, client := newPeers(t)
 	local := live.NewMemBus()
-	b := &Bus{Local: local, Log: f.store.Log, Self: "http://b.internal", Token: "secret", Retry: 20 * time.Millisecond}
+	b := &Bus{Client: client, Local: local, Log: f.store.Log, Self: "http://b.internal", Token: "secret", Retry: 20 * time.Millisecond}
 	deltas, cancel := b.Subscribe("ses_v1_000_000_s1")
 	defer cancel()
 
@@ -112,11 +115,11 @@ func TestDeltasFollowTheExecutingProcess(t *testing.T) {
 	receive(t, local, deltas, "local")
 
 	// Execution 在进程 A 上执行：从 A 拉取。
-	f.attempt(1, a.srv.URL)
+	f.attempt(1, a.url)
 	receive(t, a.bus.MemBus, deltas, "from a")
 
 	// 被进程 C 接管：断开 A，改从 C 拉取。
-	f.attempt(2, c.srv.URL)
+	f.attempt(2, c.url)
 	receive(t, c.bus.MemBus, deltas, "from c")
 	eventually(t, "disconnect from a", func() bool { return a.bus.subs.Load() == 0 })
 
@@ -135,8 +138,8 @@ func TestDeltasFollowTheExecutingProcess(t *testing.T) {
 }
 
 func TestHandlerRequiresToken(t *testing.T) {
-	p := newProcess(t, "secret")
-	resp, err := http.Get(p.srv.URL + Path + "ses_v1_000_000_s1")
+	p, _, client := newPeers(t)
+	resp, err := client.Get(p.url + Path + "ses_v1_000_000_s1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,16 +150,16 @@ func TestHandlerRequiresToken(t *testing.T) {
 }
 
 func TestSubscribeFollowingIsDrivenByCaller(t *testing.T) {
-	a, c := newProcess(t, "secret"), newProcess(t, "secret")
+	a, c, client := newPeers(t)
 	local := live.NewMemBus()
-	b := &Bus{Local: local, Log: memlog.New(), Self: "http://b.internal", Token: "secret", Retry: 20 * time.Millisecond}
+	b := &Bus{Client: client, Local: local, Log: memlog.New(), Self: "http://b.internal", Token: "secret", Retry: 20 * time.Millisecond}
 	deltas, follow, cancel := b.SubscribeFollowing("ses_v1_000_000_s1")
 	defer cancel()
 
 	receive(t, local, deltas, "local")
-	follow(a.srv.URL)
+	follow(a.url)
 	receive(t, a.bus.MemBus, deltas, "from a")
-	follow(c.srv.URL)
+	follow(c.url)
 	receive(t, c.bus.MemBus, deltas, "from c")
 	eventually(t, "disconnect from a", func() bool { return a.bus.subs.Load() == 0 })
 	follow("")
@@ -188,12 +191,12 @@ func TestEndpointFollowsAttempts(t *testing.T) {
 
 // TestRemoteLateSubscriberGetsSnapshot：执行进程把正在生成的草稿补发给晚加入的远程订阅者。
 func TestRemoteLateSubscriberGetsSnapshot(t *testing.T) {
-	a := newProcess(t, "secret")
+	a, _, client := newPeers(t)
 	a.bus.Publish(live.Delta{SessionID: "ses_v1_000_000_s1", RunID: "r1", Attempt: 1, AfterSeq: 3, Text: "so far"})
-	b := &Bus{Local: live.NewMemBus(), Log: memlog.New(), Self: "http://b.internal", Token: "secret", Retry: 20 * time.Millisecond}
+	b := &Bus{Client: client, Local: live.NewMemBus(), Log: memlog.New(), Self: "http://b.internal", Token: "secret", Retry: 20 * time.Millisecond}
 	deltas, follow, cancel := b.SubscribeFollowing("ses_v1_000_000_s1")
 	defer cancel()
-	follow(a.srv.URL)
+	follow(a.url)
 	select {
 	case d := <-deltas:
 		if !d.Snapshot || d.Text != "so far" || d.AfterSeq != 3 {
@@ -207,12 +210,12 @@ func TestRemoteLateSubscriberGetsSnapshot(t *testing.T) {
 // TestSubscriptionsShareOnePull：同一 Session 在本进程的多个订阅共用一条到执行进程的拉取连接；
 // 每个订阅都收到增量；最后一个订阅取消时连接断开。
 func TestSubscriptionsShareOnePull(t *testing.T) {
-	a := newProcess(t, "secret")
-	b := &Bus{Local: live.NewMemBus(), Log: memlog.New(), Self: "http://b.internal", Token: "secret", Retry: 20 * time.Millisecond}
+	a, _, client := newPeers(t)
+	b := &Bus{Client: client, Local: live.NewMemBus(), Log: memlog.New(), Self: "http://b.internal", Token: "secret", Retry: 20 * time.Millisecond}
 	d1, follow1, cancel1 := b.SubscribeFollowing("ses_v1_000_000_s1")
 	d2, follow2, cancel2 := b.SubscribeFollowing("ses_v1_000_000_s1")
-	follow1(a.srv.URL)
-	follow2(a.srv.URL)
+	follow1(a.url)
+	follow2(a.url)
 	receive(t, a.bus.MemBus, d1, "both")
 	receive(t, a.bus.MemBus, d2, "both")
 	if n := a.bus.subs.Load(); n != 1 {
@@ -228,16 +231,16 @@ func TestSubscriptionsShareOnePull(t *testing.T) {
 }
 
 func TestRemoteSourceSwitchFencesQueuedNDJSON(t *testing.T) {
-	a, b := newProcess(t, "secret"), newProcess(t, "secret")
-	bus := &Bus{Local: live.NewMemBus(), Token: "secret"}
+	a, b, client := newPeers(t)
+	bus := &Bus{Client: client, Local: live.NewMemBus(), Token: "secret"}
 	deltas, follow, stop := bus.SubscribeFollowing("ses_v1_000_000_s1")
 	defer stop()
-	follow(a.srv.URL)
+	follow(a.url)
 	eventually(t, "first peer", func() bool { return a.bus.subs.Load() == 1 })
 	old := live.Delta{SessionID: "ses_v1_000_000_s1", StreamID: "r", RunID: "r", Attempt: 1, Generation: 1<<32 | 1, ChunkSeq: 1, Text: "old"}
 	a.bus.Publish(old)
 	eventually(t, "queued old callback", func() bool { return len(deltas) == 1 })
-	follow(b.srv.URL)
+	follow(b.url)
 	a.bus.Publish(old.Cancel("interrupted"))
 	eventually(t, "next peer", func() bool { return b.bus.subs.Load() == 1 })
 	next := old
@@ -285,13 +288,13 @@ func TestUpstreamControlOverflowSignalsDisconnected(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	local := live.NewMemBus()
-	downstream := &Bus{}
+
 	ready, resume := make(chan struct{}), make(chan struct{})
 	handler := Handler{Local: local}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		handler.ServeHTTP(&blockedFlush{ResponseWriter: w, ready: ready, resume: resume, ctx: ctx}, r)
 	}))
-	defer srv.Close()
+	downstream := &Bus{Client: srv.Client()}
 	const sid = "ses_v1_000_000_overflow"
 	got := make(chan live.Delta, 1)
 	result := make(chan error, 1)

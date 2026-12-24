@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -26,8 +25,7 @@ import (
 
 func TestStreamHandshake(t *testing.T) {
 	g := &Gateway{Hub: &node.Hub{Auth: node.InsecureDevAuth{}}, Channel: &channel.Handler{}}
-	srv := httptest.NewServer(g)
-	defer srv.Close()
+	srv := httptest.NewTestServer(t, g)
 	for _, enc := range []struct {
 		name string
 		kind websocket.MessageType
@@ -48,7 +46,7 @@ func TestStreamHandshake(t *testing.T) {
 			t.Run(enc.name+"/"+tc.name, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 				defer cancel()
-				ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+				ws, _, err := dialGateway(ctx, srv)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -115,7 +113,7 @@ func TestReceivePlaybackAckRequiresNegotiation(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			forwarded := make(chan bool, 1)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				ws, err := websocket.Accept(w, r, nil)
 				if err != nil {
 					t.Error(err)
@@ -135,8 +133,7 @@ func TestReceivePlaybackAckRequiresNegotiation(t *testing.T) {
 					return true
 				})
 			}))
-			defer srv.Close()
-			ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			ws, _, err := dialGateway(ctx, srv)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -242,10 +239,9 @@ func TestTextGenerationOnWebSocket(t *testing.T) {
 				t.Fatal(err)
 			}
 			bus := live.NewMemBus()
-			srv := httptest.NewServer(&Gateway{Hub: &node.Hub{Auth: node.InsecureDevAuth{}},
+			srv := httptest.NewTestServer(t, &Gateway{Hub: &node.Hub{Auth: node.InsecureDevAuth{}},
 				Channel: &channel.Handler{Service: &service.Service{Store: store}, Live: bus}})
-			defer srv.Close()
-			ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+			ws, _, err := dialGateway(ctx, srv)
 			if err != nil {
 				t.Fatal(err)
 			}

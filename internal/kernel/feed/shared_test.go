@@ -130,3 +130,87 @@ func TestHubIgnoresCursorBeyondHead(t *testing.T) {
 	default:
 	}
 }
+
+func TestHubIndependentSessions(t *testing.T) {
+	log := memlog.New()
+	h := &Hub{Log: log}
+	_, leave := h.join("blocked", 0)
+	defer leave()
+	sh := h.sessions["blocked"]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+
+	// 对另一会话完整执行加入、扇出和最后一次退出。
+	result := make(chan error, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	go func() {
+		f, stop := h.join("other", 0)
+		// 拿住映射锁期间读者也应能扇出。
+		h.mu.Lock()
+		_, err := log.Append(ctx, "other", 0, nil, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}})
+		if err == nil {
+			select {
+			case batch := <-f.batches:
+				if len(batch) != 1 || batch[0].GetSeq() != 1 {
+					err = fmt.Errorf("批次错误 %v", batch)
+				}
+			case <-ctx.Done():
+				err = ctx.Err()
+			}
+		}
+		h.mu.Unlock()
+		stop()
+		result <- err
+	}()
+	if err := receiveStreamValue(t, ctx, result); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHubConcurrentJoinLeave(t *testing.T) {
+	log := memlog.New()
+	h := &Hub{Log: log}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := range 8 {
+		id := fmt.Sprint(i)
+		for range 4 {
+			wg.Go(func() {
+				for range 100 {
+					_, leave := h.join(id, 0)
+					leave()
+					leave() // 重复退出不能释放别人的引用
+				}
+			})
+		}
+		wg.Go(func() {
+			for seq := uint64(1); seq <= 50; seq++ {
+				f, leave := h.join(id, seq-1)
+				e := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{}}}
+				if _, err := log.Append(ctx, id, seq-1, nil, e); err != nil {
+					t.Error(err)
+					leave()
+					return
+				}
+				var got uint64
+				for got < seq {
+					select {
+					case batch := <-f.batches:
+						got = batch[len(batch)-1].GetSeq()
+					case <-ctx.Done():
+						t.Errorf("会话 %s 未收到序号 %d", id, seq)
+						leave()
+						return
+					}
+				}
+				leave()
+			}
+		})
+	}
+	wg.Wait()
+	if n := h.readers(); n != 0 {
+		t.Fatalf("剩余 %d 个读者", n)
+	}
+}

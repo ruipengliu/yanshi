@@ -21,7 +21,7 @@ type retirement struct {
 	gate Gate
 }
 
-func (b *MemBus) retire(r retirement) {
+func (b *busShard) retire(r retirement) {
 	if e := b.retired[r.key]; e != nil {
 		e.Value = r
 		b.retirementOrder.MoveToFront(e)
@@ -31,12 +31,12 @@ func (b *MemBus) retire(r retirement) {
 		b.retainWatch(r.key.sessionID)
 	}
 	b.retired[r.key] = b.retirementOrder.PushFront(r)
-	if len(b.retired) > maxRetiredStreams {
+	if len(b.retired) > maxRetiredStreams/shardCount {
 		b.removeRetired(b.retirementOrder.Back())
 	}
 }
 
-func (b *MemBus) removeRetired(e *list.Element) {
+func (b *busShard) removeRetired(e *list.Element) {
 	k := e.Value.(retirement).key
 	delete(b.retired, k)
 	b.retirementOrder.Remove(e)
@@ -47,6 +47,11 @@ func (b *MemBus) removeRetired(e *list.Element) {
 
 // DeleteSession 清除本进程的草稿、排队帧与旧流水位，只保留有界的删除屏障。
 func (b *MemBus) DeleteSession(_ context.Context, id string) error {
+	b.shard(id).deleteSession(id)
+	return nil
+}
+
+func (b *busShard) deleteSession(id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if s := b.sessions[id]; s != nil {
@@ -64,7 +69,6 @@ func (b *MemBus) DeleteSession(_ context.Context, id string) error {
 		}
 	}
 	b.retire(retirement{key: retirementKey{sessionID: id, deleted: true}})
-	return nil
 }
 
 type deletionWatch struct {
@@ -73,12 +77,15 @@ type deletionWatch struct {
 }
 
 // lockSession 在准入时复查删除记录。缓存存续期间由同一 Session 的观察者接管，逐片无需读存储。
-func (b *MemBus) lockSession(id string) bool {
+func (b *busShard) lockSession(id string) bool {
 	key := retirementKey{sessionID: id, deleted: true}
 	b.mu.Lock()
 	if b.retired[key] == nil && b.deletions != nil && b.watches[id] == nil {
 		b.mu.Unlock()
-		gone, err := lifecycle.Recheck(b.ctx, b.deletions, id, func(ctx context.Context) error { return b.DeleteSession(ctx, id) })
+		gone, err := lifecycle.Recheck(b.ctx, b.deletions, id, func(context.Context) error {
+			b.deleteSession(id)
+			return nil
+		})
 		if gone || err != nil {
 			return false
 		}
@@ -91,7 +98,7 @@ func (b *MemBus) lockSession(id string) bool {
 	return true
 }
 
-func (b *MemBus) retainWatch(id string) {
+func (b *busShard) retainWatch(id string) {
 	watcher, ok := b.deletions.(lifecycle.Watcher)
 	if !ok {
 		return
@@ -105,7 +112,7 @@ func (b *MemBus) retainWatch(id string) {
 	go func() {
 		for ctx.Err() == nil {
 			if watcher.WaitDeleted(ctx, id) == nil {
-				_ = b.DeleteSession(ctx, id)
+				b.deleteSession(id)
 				return
 			}
 			select {
@@ -117,7 +124,7 @@ func (b *MemBus) retainWatch(id string) {
 	}()
 }
 
-func (b *MemBus) releaseWatch(id string) {
+func (b *busShard) releaseWatch(id string) {
 	if w := b.watches[id]; w != nil {
 		w.refs--
 		if w.refs == 0 {

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +19,10 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
+func dialGateway(ctx context.Context, srv *httptest.Server) (*websocket.Conn, *http.Response, error) {
+	return websocket.Dial(ctx, "ws://example.com/v2/connect", &websocket.DialOptions{HTTPClient: srv.Client()})
+}
+
 func TestHelloRejectsInvalidCapabilityRisk(t *testing.T) {
 	for _, typ := range []websocket.MessageType{websocket.MessageText, websocket.MessageBinary} {
 		for _, risk := range []v2.Risk{v2.Risk_RISK_UNSPECIFIED, v2.Risk(99)} {
@@ -30,7 +33,7 @@ func TestHelloRejectsInvalidCapabilityRisk(t *testing.T) {
 				defer g.Shutdown()
 				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
-				ws, _, err := websocket.Dial(ctx, "ws://example.com/v2/connect", &websocket.DialOptions{HTTPClient: srv.Client()})
+				ws, _, err := dialGateway(ctx, srv)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -94,17 +97,15 @@ func TestInvokeDeliveryTrace(t *testing.T) {
 // Retry-After；握手名额在连接完成握手或放弃后归还。
 func TestHandshakesAreLimited(t *testing.T) {
 	g := &Gateway{MaxHandshakes: 1, HandshakeWait: 50 * time.Millisecond}
-	srv := httptest.NewServer(g)
-	defer srv.Close()
-	url := "ws" + strings.TrimPrefix(srv.URL, "http")
+	srv := httptest.NewTestServer(t, g)
 	ctx := context.Background()
 
 	// 第一条连接不发 Hello，一直占着唯一的握手名额。
-	slow, _, err := websocket.Dial(ctx, url, nil)
+	slow, _, err := dialGateway(ctx, srv)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, resp, err := websocket.Dial(ctx, url, nil)
+	_, resp, err := dialGateway(ctx, srv)
 	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("second handshake: resp %v, err %v; want 503", resp, err)
 	}
@@ -115,7 +116,7 @@ func TestHandshakesAreLimited(t *testing.T) {
 	slow.CloseNow()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		c, resp, err := websocket.Dial(ctx, url, nil)
+		c, resp, err := dialGateway(ctx, srv)
 		if err == nil {
 			c.CloseNow()
 			break
