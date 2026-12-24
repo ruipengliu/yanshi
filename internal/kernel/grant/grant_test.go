@@ -2,6 +2,7 @@ package grant_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -55,4 +56,60 @@ func TestAuthorityIdentityDomainAndRevocation(t *testing.T) {
 	if err != nil || len(active) != 0 {
 		t.Fatalf("expected revoked grant to be inactive, got %+v, %v", active, err)
 	}
+}
+
+func TestListRechecksDomainAndDeletionWithoutLosingHistory(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1700000000, 0))
+	domains := map[string]string{"a": "shared", "b": "shared", "c": "shared"}
+	a := &grant.Authority{
+		Store: grant.NewMemStore(), Clock: clk, IDs: ids.Sequential("g"),
+		Deletions: lifecycle.NewMemDeletions(),
+		IdentityDomain: func(line string) (string, bool) {
+			d, ok := domains[line]
+			return d, ok
+		},
+	}
+	create := func(from, to string) *grant.Grant {
+		t.Helper()
+		g, err := a.Create(ctx, "u", from, to, nil, clk.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	outgoing, incoming, unrelated := create("a", "b"), create("b", "a"), create("c", "a")
+	check := func(line string, want ...*grant.Grant) {
+		t.Helper()
+		got, err := a.List(ctx, line, "u")
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("List(%s) = %v, %v, want %d grants", line, got, err, len(want))
+		}
+		for _, g := range want {
+			if !slices.ContainsFunc(got, func(item *grant.Grant) bool { return item.ID == g.ID }) {
+				t.Fatalf("List(%s) missing %s", line, g.ID)
+			}
+		}
+	}
+	check("a", outgoing, incoming, unrelated)
+	if err := a.Revoke(ctx, "a", "u", outgoing.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("b", outgoing, incoming)
+	clk.Advance(time.Hour)
+	check("b", outgoing, incoming)
+	domains["b"] = "moved"
+	check("a", unrelated)
+	check("b")
+	domains["b"] = "shared"
+	_, err := a.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
+		BusinessLine: "b", EndUser: "u", RequestID: "delete", RequestedAt: clk.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("a", unrelated)
+	check("b")
+	a.Deletions = nil
+	check("a", outgoing, incoming, unrelated)
 }

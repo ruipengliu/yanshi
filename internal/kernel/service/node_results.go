@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -19,7 +20,7 @@ func (s *Service) NodeResult(ctx context.Context, sessionID, execID, callID stri
 // NodeReceipt 校验设备回传的效果归属，保留可选结果字段的存在性，在线与补传走同一证据路径。
 func (s *Service) NodeReceipt(ctx context.Context, sessionID, _ string, res *v2.InvokeResult) error {
 	if err := rejectPlatformOnly(res.GetContent()); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", session.ErrInvalid, err)
 	}
 	sid, effID, ok := ParseNodeEffectCallID(res.GetCallId())
 	if !ok || sid != sessionID || s.Effects == nil {

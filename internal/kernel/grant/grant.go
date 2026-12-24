@@ -198,12 +198,41 @@ func (a *Authority) Revoke(ctx context.Context, businessLine, endUser, id string
 	return a.Store.Revoke(ctx, endUser, id, a.now())
 }
 
-// List 返回业务线作为授权方或被授权方的全部授权记录。
+// List 仅列出当前同域且双方均未注销的授权，保留已撤销和过期的审计记录。
 func (a *Authority) List(ctx context.Context, businessLine, endUser string) ([]*Grant, error) {
 	if a == nil || a.Store == nil {
 		return nil, fmt.Errorf("%w: grant store not configured", ErrInvalid)
 	}
-	return a.Store.List(ctx, endUser, businessLine)
+	all, err := a.Store.List(ctx, endUser, businessLine)
+	if err != nil {
+		return nil, err
+	}
+	if gone, err := lifecycle.EndUserDeleted(ctx, a.Deletions, businessLine, endUser); err != nil || gone {
+		return nil, err
+	}
+	// 同一对端可有多条历史记录，每次列举只查一次注销屏障。
+	deleted := make(map[string]bool)
+	var visible []*Grant
+	for _, g := range all {
+		if g == nil || g.EndUser != endUser || (g.From != businessLine && g.To != businessLine) ||
+			a.sameIdentityDomain(g.From, g.To) != nil {
+			continue
+		}
+		peer := g.From
+		if peer == businessLine {
+			peer = g.To
+		}
+		if _, ok := deleted[peer]; !ok {
+			deleted[peer], err = lifecycle.EndUserDeleted(ctx, a.Deletions, peer, endUser)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !deleted[peer] {
+			visible = append(visible, g.Clone())
+		}
+	}
+	return visible, nil
 }
 
 // DeleteEndUser 在 EndUser 注销时清除该业务线关联的全部授权。

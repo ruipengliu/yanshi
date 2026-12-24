@@ -431,9 +431,6 @@ func (s *Service) LateNodeResult(ctx context.Context, endUser, nodeID string, re
 		}
 		return err
 	}
-	if row.Recipient != nodeID || (row.AdapterID != effect.NodeAdapterID && row.AdapterID != effect.SandboxAdapterID) {
-		return session.ErrInvalid
-	}
 	return s.recordNodeEffectResult(ctx, row, nodeID, res)
 }
 
@@ -459,6 +456,12 @@ func nodeOutcome(res *v2.InvokeResult) effect.OutcomeKnowledge {
 }
 
 func (s *Service) recordNodeEffectResult(ctx context.Context, row effect.Effect, nodeID string, res *v2.InvokeResult) error {
+	if err := rejectPlatformOnly(res.GetContent()); err != nil {
+		return fmt.Errorf("%w: %w", session.ErrInvalid, err)
+	}
+	if row.Recipient != nodeID || (row.AdapterID != effect.NodeAdapterID && row.AdapterID != effect.SandboxAdapterID) {
+		return session.ErrInvalid
+	}
 	outcome := nodeOutcome(res)
 	if row.OutcomeKnowledge == outcome || row.OutcomeKnowledge == effect.ConflictedReview || outcome == effect.Unknown && row.OutcomeKnowledge != effect.Pending {
 		// Session 证据可能已提交而预算分片暂不可用。重传只补结算，避免重复写工件。
@@ -489,6 +492,7 @@ func (s *Service) recordNodeEffectResult(ctx context.Context, row effect.Effect,
 		ParamsSHA256:      row.ParamsSHA256,
 		DispatchEpoch:     row.DispatchEpoch,
 		ReceiverReceiptID: "node:" + nodeID + ":" + row.EffectID + ":" + string(outcome),
+		Untrusted:         true,
 		Outcome:           outcome,
 		EvidenceRef:       ref,
 		EvidenceSHA256:    sha,

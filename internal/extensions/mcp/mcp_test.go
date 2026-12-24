@@ -268,3 +268,15 @@ func TestControlledRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestAdapterRejectsMalformedOrMixedPage(t *testing.T) {
+	for _, response := range []invokeResponse{
+		{Page: json.RawMessage(`{"foo":"bar"}`)},
+		{Page: json.RawMessage(`{"kind":"empty"}`), Content: []json.RawMessage{json.RawMessage(`{"text":{"text":"unsafe"}}`)}},
+	} {
+		res, err := response.result()
+		if !capability.IsToolError(err) || len(res.Page) != 0 || len(res.Content) != 0 {
+			t.Fatalf("未拒绝适配器的非法页: %+v, %v", res, err)
+		}
+	}
+}
