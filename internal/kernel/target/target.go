@@ -135,7 +135,7 @@ func (t *Target) NormalizeAndValidate() error {
 	}
 	if t.Decider.URL != "" {
 		if err := validateHTTPURL(t.Decider.URL); err != nil {
-			return fmt.Errorf("%w: decider.url: %v", ErrInvalid, err)
+			return fmt.Errorf("%w: decider.url: %w", ErrInvalid, err)
 		}
 	}
 	if t.Decider.Timeout < 0 || t.Decider.Debounce < 0 || t.Decider.MaxBarrierRetries < 0 {
@@ -149,7 +149,7 @@ func (t *Target) NormalizeAndValidate() error {
 			return fmt.Errorf("%w: call.prepare_url is required when call is configured", ErrInvalid)
 		}
 		if err := validateHTTPURL(t.Call.PrepareURL); err != nil {
-			return fmt.Errorf("%w: call.prepare_url: %v", ErrInvalid, err)
+			return fmt.Errorf("%w: call.prepare_url: %w", ErrInvalid, err)
 		}
 		if t.Call.Timeout < 0 {
 			return fmt.Errorf("%w: negative call.timeout", ErrInvalid)
@@ -381,7 +381,7 @@ func parseYAML(data []byte) ([]*Target, error) {
 	dec = yaml.NewDecoder(strings.NewReader(string(data)))
 	dec.KnownFields(true)
 	if err := dec.Decode(&single); err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	return []*Target{&single}, nil
 }

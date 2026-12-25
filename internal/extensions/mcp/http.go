@@ -29,7 +29,7 @@ const (
 	controlledDispatchPath = "/v2/adapter/mcp/controlled-dispatch"
 	toolsPath              = "/v2/adapter/mcp/tools"
 	invokePath             = "/v2/adapter/mcp/invoke"
-	tokenHeader            = "X-Yanshi-Adapter-Token"
+	tokenHeader            = "X-Yanshi-Adapter-Token" //nolint:gosec // G101: HTTP header name, not a credential
 )
 
 // Handler 为受信 Worker 提供既有 MCP 目录和执行入口。部署方负责限制监听地址。
@@ -65,7 +65,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-	if err != nil || (mediaType != "application/json" && !(r.URL.Path == controlledDispatchPath && mediaType == "application/x-protobuf")) {
+	if err != nil || (mediaType != "application/json" && (r.URL.Path != controlledDispatchPath || mediaType != "application/x-protobuf")) {
 		http.Error(w, "unsupported media type", http.StatusUnsupportedMediaType)
 		return
 	}
@@ -325,7 +325,7 @@ func (s *RemoteSource) post(ctx context.Context, path string, input, output any)
 }
 
 func (s *RemoteSource) send(ctx context.Context, path, mediaType string, data []byte, output any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url+path, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.url+path, bytes.NewReader(data)) //nolint:gosec // G704: operator-configured internal adapter URL
 	if err != nil {
 		return err
 	}
@@ -333,11 +333,11 @@ func (s *RemoteSource) send(ctx context.Context, path, mediaType string, data []
 	if s.token != "" {
 		req.Header.Set(tokenHeader, s.token)
 	}
-	res, err := s.client.Do(req)
+	res, err := s.client.Do(req) //nolint:gosec // G704: operator-configured internal adapter URL
 	if err != nil {
 		return err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	switch res.StatusCode {
 	case http.StatusOK:
 		return json.NewDecoder(res.Body).Decode(output)

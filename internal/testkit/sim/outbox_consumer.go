@@ -165,14 +165,14 @@ func (s simOutbox) Maintain(ctx context.Context, clk clock.Clock, batch int) err
 	if err := s.w.drainOutbox(ctx); err != nil {
 		return err
 	}
-	before, err := s.Store.List(ctx, "bl")
+	before, err := s.List(ctx, "bl")
 	if err != nil {
 		return err
 	}
 	if err := s.Store.Maintain(ctx, clk, batch); err != nil {
 		return err
 	}
-	after, err := s.Store.List(ctx, "bl")
+	after, err := s.List(ctx, "bl")
 	if err != nil {
 		return err
 	}

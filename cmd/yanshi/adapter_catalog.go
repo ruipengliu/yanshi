@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -46,7 +47,7 @@ type catalogEntry struct {
 }
 
 func loadAdapterCatalog(path string) (*wiring.StaticAdapterCatalog, []wiring.AdapterRegistration, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-supplied CLI config path
 	if err != nil {
 		return nil, nil, errors.New("cannot read -adapter-catalog")
 	}

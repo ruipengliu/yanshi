@@ -189,7 +189,7 @@ func (p *Provider) Embed(ctx context.Context, modelID string, texts []string) ([
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out struct {
 		Data []struct {
 			Index     *int      `json:"index"`
@@ -250,7 +250,7 @@ func (p *Provider) multimodalEmbedOne(ctx context.Context, modelID, text string)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var out struct {
 		Data struct {
 			Embedding []float32 `json:"embedding"`
@@ -279,7 +279,7 @@ func (p *Provider) postEmbed(ctx context.Context, path, modelID string, body []b
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return nil, fmt.Errorf("embed: %w", &model.ProviderError{Model: modelID, Status: resp.StatusCode, Code: model.ErrorCode(b),
 			RequestID: requestID(resp), RetryAfter: model.RetryAfter(resp.Header, time.Now())})

@@ -173,12 +173,12 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 
 	checkEndpoint := func(want string) {
 		t.Helper()
-		if got := receiveStreamValue(t, ctx, bus.endpoints); got != want {
+		if got := receiveStreamValue(ctx, t, bus.endpoints); got != want {
 			t.Fatalf("follow endpoint %q, want %q", got, want)
 		}
 	}
 	checkEndpoint("")
-	if got := receiveStreamValue(t, ctx, log.reads); got != 0 {
+	if got := receiveStreamValue(ctx, t, log.reads); got != 0 {
 		t.Fatalf("initial read after %d, want 0", got)
 	}
 
@@ -194,7 +194,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkEndpoint(endpoint)
-	if got := receiveStreamValue(t, ctx, received.events); got.GetSeq() != 1 ||
+	if got := receiveStreamValue(ctx, t, received.events); got.GetSeq() != 1 ||
 		got.GetExecutionStarted().GetExecEpoch() != 1 || got.GetExecutionStarted().GetLiveEndpoint() != "" {
 		t.Fatalf("unexpected public ExecutionStarted: %v", got)
 	}
@@ -203,7 +203,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	if _, err := log.Append(ctx, sid, 2, nil, hidden(), hidden()); err != nil {
 		t.Fatal(err)
 	}
-	if got := receiveStreamValue(t, ctx, log.reads); got != 2 {
+	if got := receiveStreamValue(ctx, t, log.reads); got != 2 {
 		t.Fatalf("gap read after %d, want 2", got)
 	}
 	checkEndpoint(endpoint) // 仅含隐藏事件的补读也推进跟随。
@@ -212,7 +212,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	bus.deltas <- live.Delta{SessionID: sid, RunID: run, Attempt: 2, AfterSeq: 3}
 	bus.deltas <- live.Delta{SessionID: sid, RunID: run, Attempt: 1, AfterSeq: 4}
 	for _, want := range []uint64{3, 4} {
-		if d := receiveStreamValue(t, ctx, deltas); d.AfterSeq != want {
+		if d := receiveStreamValue(ctx, t, deltas); d.AfterSeq != want {
 			t.Fatalf("delta after %d, want %d", d.AfterSeq, want)
 		}
 	}
@@ -222,7 +222,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkEndpoint("")
-	if got := receiveStreamValue(t, ctx, received.events); got.GetSeq() != 5 || got.GetSessionClosed() == nil {
+	if got := receiveStreamValue(ctx, t, received.events); got.GetSeq() != 5 || got.GetSessionClosed() == nil {
 		t.Fatalf("unexpected public SessionClosed: %v", got)
 	}
 	cancel()
@@ -268,7 +268,7 @@ func (b followingLive) SubscribeFollowing(sid string) (<-chan live.Delta, func(s
 	return deltas, func(endpoint string) { b.endpoints <- endpoint }, cancel
 }
 
-func receiveStreamValue[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
+func receiveStreamValue[T any](ctx context.Context, t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {
 	case v := <-ch:
@@ -341,7 +341,7 @@ func TestLiveStreamTrace(t *testing.T) {
 			src := Source{Log: log, Live: bus, Tracer: tracer}
 			st := &session.State{SessionID: sid, Executions: map[string]*session.Execution{run: {ExecID: run, ExecEpoch: 2, Active: true, Status: session.ExecutionRunning}}}
 			err := src.Stream(ctx, st, 0, sink)
-			wantErr, wantCount := error(context.Canceled), int64(2)
+			wantErr, wantCount := context.Canceled, int64(2)
 			if outcome == "error" {
 				wantErr, wantCount = failed, 1
 			}

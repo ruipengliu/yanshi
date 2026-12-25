@@ -165,7 +165,7 @@ func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, o
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxHTTPBody))
 		return nil, &StatusError{Status: resp.StatusCode}
@@ -239,7 +239,7 @@ func (c Client) Post(ctx context.Context, path string, payload proto.Message) ([
 	if err != nil {
 		return nil, 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxHTTPBody+1))
 	if err != nil || len(raw) > MaxHTTPBody {
 		return nil, 0, fmt.Errorf("invalid execution response size")

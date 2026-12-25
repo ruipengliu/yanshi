@@ -77,7 +77,7 @@ func (EffectClient) Dispatch(context.Context, effect.Effect) (*effect.Evidence, 
 }
 
 func (c EffectClient) Reconcile(ctx context.Context, row effect.Effect) (*effect.Evidence, error) {
-	if c.Receiver == nil || row.AdapterID != AdapterID || row.DispatchStage != effect.DispatchStarted {
+	if c.Receiver == nil || row.AdapterID != AdapterID || row.DispatchStage != effect.DispatchStarted || row.DispatchEpoch < 0 {
 		return nil, effect.ErrInvalid
 	}
 	out, err := c.Receiver.ReconcileObservations(ctx, &v2.ReconcileRequest{
@@ -88,7 +88,7 @@ func (c EffectClient) Reconcile(ctx context.Context, row effect.Effect) (*effect
 }
 
 func (c EffectClient) Cancel(ctx context.Context, row effect.Effect) (*effect.Evidence, error) {
-	if c.Receiver == nil || row.AdapterID != AdapterID || row.DispatchStage != effect.DispatchStarted {
+	if c.Receiver == nil || row.AdapterID != AdapterID || row.DispatchStage != effect.DispatchStarted || row.DispatchEpoch < 0 {
 		return nil, effect.ErrInvalid
 	}
 	out, err := c.Receiver.CancelObservations(ctx, &v2.CancelEffectRequest{

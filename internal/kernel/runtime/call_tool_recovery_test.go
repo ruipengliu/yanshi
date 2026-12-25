@@ -41,7 +41,7 @@ func TestCallToolRecoveryParksOnRetryableError(t *testing.T) {
 				t.Fatal(err)
 			}
 			wantDelay := time.Minute
-			var outage error = moderation.ErrUnavailable
+			outage := moderation.ErrUnavailable
 			if name != "moderation" {
 				wantDelay = 7 * time.Minute
 				reset := clk.Now().Add(time.Hour)

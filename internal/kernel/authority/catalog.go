@@ -132,7 +132,7 @@ func ValidateAdapterRegistration(reg AdapterRegistration) error {
 		_, err = v2.DecodeAdapterCapabilitySpecProto(raw)
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrInvalidAdapterRegistration, err)
+		return fmt.Errorf("%w: %w", ErrInvalidAdapterRegistration, err)
 	}
 	return nil
 }
@@ -216,7 +216,7 @@ func (c *StaticAdapterCatalog) Resolve(ctx context.Context, q AdapterLookup) (Ad
 		if !r.matchesTarget(q.BusinessLine, q.TargetID, q.TargetVersion) || r.Spec.CapabilityId != q.CapabilityID {
 			continue
 		}
-		if failure == ErrAdapterNotFound {
+		if errors.Is(failure, ErrAdapterNotFound) {
 			failure = ErrAdapterVersionMismatch
 		}
 		if r.Spec.CapabilityVersion != q.CapabilityVersion {

@@ -63,7 +63,7 @@ const MaxArtifacts = 8
 func ParseArgs(argumentsJSON string) (Args, error) {
 	var a Args
 	if err := json.Unmarshal([]byte(argumentsJSON), &a); err != nil {
-		return a, fmt.Errorf("invalid arguments: %v", err)
+		return a, fmt.Errorf("invalid arguments: %w", err)
 	}
 	if strings.TrimSpace(a.Task) == "" {
 		return a, fmt.Errorf("invalid arguments: task is required")

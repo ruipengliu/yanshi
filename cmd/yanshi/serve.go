@@ -70,7 +70,7 @@ func serve(args []string) error {
 		if err != nil {
 			return err
 		}
-		defer ln.Close()
+		defer func() { _ = ln.Close() }()
 		logger.Info("adapter serving", "addr", ln.Addr().String())
 		return serveRoles(ctx, stop, roleServer{"adapter", ln, &http.Server{Handler: a2a, ReadHeaderTimeout: 10 * time.Second}})
 	}
@@ -125,7 +125,7 @@ func serve(args []string) error {
 	kernel := wiring.New(b.Stores, *opts)
 	localCheck.svc = kernel.Service
 	if mcpConn != nil {
-		mcpConn.Artifacts, mcpConn.Log = kernel.Artifacts, b.Stores.Log
+		mcpConn.Artifacts, mcpConn.Log = kernel.Artifacts, b.Log
 		defer mcpConn.Close()
 		// 仅登记 A2A 时，独立的公钥与本地复核配置无需满足 MCP 的远程复核要求。
 		if cfg.a2aConfig == "" || len(mcpConn.Servers) > 0 {

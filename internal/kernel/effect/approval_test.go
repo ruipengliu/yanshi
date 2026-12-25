@@ -243,7 +243,7 @@ func (d *deletionDuringWrite) Get(ctx context.Context, sid string) (*lifecycle.T
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		_, err := d.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", Reason: lifecycle.ReasonErasure, RequestedAt: d.at})
+		_, err := d.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", Reason: lifecycle.ReasonErasure, RequestedAt: d.at})
 		if err != nil {
 			return nil, err
 		}

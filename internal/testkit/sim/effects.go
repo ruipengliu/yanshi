@@ -311,7 +311,7 @@ func (w *World) runCancelledEffect(ctx context.Context, e *simEffect, orphan, ke
 	err := svc.CancelEffect(ctx, key.SessionID, key.EffectID)
 	svc.Budgets = original
 	if !errors.Is(err, errOfflineSettlement) {
-		return fmt.Errorf("invariant: release fault missed: %v", err)
+		return fmt.Errorf("invariant: release fault missed: %w", err)
 	}
 	if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReserved, 3, 0); err != nil {
 		return err
@@ -328,7 +328,7 @@ func (w *World) runCancelledEffect(ctx context.Context, e *simEffect, orphan, ke
 	}
 	row, err := w.stores.Effects.Get(ctx, key)
 	if err != nil || row.CancelDisposition != effect.CancelledBeforeDispatch || row.DispatchStage == effect.DispatchStarted {
-		return fmt.Errorf("invariant: effect cancelled before dispatch: %+v, %v", row, err)
+		return fmt.Errorf("invariant: effect cancelled before dispatch: %+v, %w", row, err)
 	}
 	if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReleasedUnstarted, 0, 0); err != nil {
 		return err
@@ -397,7 +397,7 @@ func (w *World) dispatchSimEffect(ctx context.Context, e *simEffect, key effect.
 		return w.finishEffect(ctx, e)
 	}
 	if !errors.Is(err, lost) {
-		return fmt.Errorf("effect %s dispatch: expected lost reply, got %v", key.EffectID, err)
+		return fmt.Errorf("effect %s dispatch: expected lost reply, got %w", key.EffectID, err)
 	}
 	w.Stats.EffectsDispatched++
 	w.Stats.EffectsRepliesLost++

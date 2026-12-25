@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
@@ -84,13 +85,16 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 	if err != nil {
 		return 0, err
 	}
+	if expectedSeq > math.MaxInt64 {
+		return 0, fmt.Errorf("pglog: expected sequence overflows int64")
+	}
 	// 事件与信封共用事务；出站失败时事件与通知也回滚。
 	if !joined {
 		tx, err = l.pool.Begin(ctx)
 		if err != nil {
 			return 0, err
 		}
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 	}
 	err = tx.QueryRow(ctx, `
 		WITH ins AS (`+insertSQL+`)
@@ -177,12 +181,15 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 	if err != nil {
 		return 0, err
 	}
+	if expectedSeq > math.MaxInt64 {
+		return 0, fmt.Errorf("pglog: expected sequence overflows int64")
+	}
 	tx, joined, err := w.q.JoinOrBeginEnqueue(ctx, sessionID)
 	if err != nil {
 		return 0, err
 	}
 	if !joined {
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 	}
 	// 入队只在插入了事件时发生（up 读 ins 的行数）；主键冲突使整条语句失败，入队随之回滚。
 	workCh, workPayload := w.q.NotifyArgs(sessionID)
@@ -208,6 +215,9 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 }
 
 func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v2.Event, error) {
+	if after > math.MaxInt64 {
+		return nil, fmt.Errorf("pglog: cursor sequence overflows int64")
+	}
 	tx, joined, err := pg.Tx(ctx, l.pool)
 	if err != nil {
 		return nil, err
@@ -257,7 +267,13 @@ func (l *Log) head(ctx context.Context, sessionID string) (uint64, error) {
 	}
 	var head int64
 	err = query(ctx, `SELECT coalesce(max(seq), 0) FROM events WHERE session_id = $1`, sessionID).Scan(&head)
-	return uint64(head), err
+	if err != nil {
+		return 0, err
+	}
+	if head < 0 {
+		return 0, fmt.Errorf("pglog: negative head sequence")
+	}
+	return uint64(head), nil
 }
 
 func (l *Log) Wait(ctx context.Context, sessionID string, after uint64) (uint64, error) {

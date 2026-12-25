@@ -93,7 +93,7 @@ func InlineUserMedia(ctx context.Context, messages []Message, maxBytes uint64, r
 			id, ok := strings.CutPrefix(media.GetUri(), "artifact://")
 			mime := media.GetMimeType()
 			if !ok || id == "" || media.GetSize() > maxBytes ||
-				!(strings.HasPrefix(mime, "image/") || strings.HasPrefix(mime, "audio/")) {
+				(!strings.HasPrefix(mime, "image/") && !strings.HasPrefix(mime, "audio/")) {
 				continue
 			}
 			if data, err := read(ctx, id); err == nil {

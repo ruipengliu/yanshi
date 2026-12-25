@@ -79,8 +79,12 @@ func (m *Meter) Sandbox(ctx context.Context, s Scope, id string, d time.Duration
 	if m == nil {
 		return
 	}
+	var ms uint64
+	if raw := d.Milliseconds(); raw > 0 {
+		ms = uint64(raw)
+	}
 	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Sandbox, Model: string(Sandbox),
-		SandboxMillis: uint64(d.Milliseconds()), Cost: m.Prices.SandboxCost(d), At: at})
+		SandboxMillis: ms, Cost: m.Prices.SandboxCost(d), At: at})
 }
 
 // RecordManaged 结清已持久化的用量回执，沿用现有用量幂等和删除复查。调用方可用原回执重试。

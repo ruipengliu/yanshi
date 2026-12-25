@@ -37,7 +37,7 @@ func TestReconcileAttemptTraceWithoutReceipt(t *testing.T) {
 			gen := ids.Sequential("trace")
 			sid, err := gen.Session("user")
 			executionMust(t, err)
-			seedExecution(t, ctx, core.Store, sid)
+			seedExecution(ctx, t, core.Store, sid)
 			key, err := effect.NewKey(gen, sid)
 			executionMust(t, err)
 			const digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -124,7 +124,7 @@ func TestTracingPreservesAdapterBudgetWithSlowSnapshots(t *testing.T) {
 				gen := ids.Sequential("trace-budget")
 				sid, err := gen.Session("user")
 				executionMust(t, err)
-				seedExecution(t, ctx, core.Store, sid)
+				seedExecution(ctx, t, core.Store, sid)
 				core.Store.Snapshots = slow
 				key, err := effect.NewKey(gen, sid)
 				executionMust(t, err)

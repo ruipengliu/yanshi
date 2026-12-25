@@ -11,7 +11,7 @@ import (
 var errGenerationExhausted = errors.New("generation sequence exhausted")
 
 func (w *Worker) nextGeneration() (live.Delta, error) {
-	if w.generationSeq == math.MaxUint32 {
+	if w.generationSeq == math.MaxUint32 || w.execEpoch > math.MaxUint32 {
 		return live.Delta{}, errGenerationExhausted
 	}
 	w.generationSeq++

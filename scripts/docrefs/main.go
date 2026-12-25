@@ -315,7 +315,7 @@ func main() {
 				}
 			}
 		}
-		f.Close()
+		_ = f.Close()
 	}
 	if bad > 0 {
 		fmt.Printf("docrefs: %d 处文档引用与代码不符：改正文档，或在代码改名时一并更新\n", bad)

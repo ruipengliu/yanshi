@@ -72,7 +72,7 @@ func (r RemoteOrchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, e
 	if err != nil {
 		return callapi.MediaPlan{}, fmt.Errorf("%w: prepare call endpoint failed", ErrProvider)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxPrepareCallBody+1))
 	if err != nil || len(raw) > maxPrepareCallBody {
 		return callapi.MediaPlan{}, fmt.Errorf("%w: invalid prepare call response size", ErrProvider)
@@ -82,7 +82,7 @@ func (r RemoteOrchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, e
 	}
 	prepared, err := yanshiv2.DecodePrepareCallResponseJSON(raw)
 	if err != nil {
-		return callapi.MediaPlan{}, fmt.Errorf("%w: %v", ErrNotSupported, err)
+		return callapi.MediaPlan{}, fmt.Errorf("%w: %w", ErrNotSupported, err)
 	}
 	if !slices.Contains(tgt.AllowedRealtimeModels, prepared.GetModel()) {
 		return callapi.MediaPlan{}, fmt.Errorf("%w: model %q outside target allowed_realtime_models", ErrNotSupported, prepared.GetModel())

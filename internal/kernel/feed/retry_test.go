@@ -2,6 +2,7 @@ package feed
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -107,7 +108,7 @@ func TestDeletionStopsSlowBatch(t *testing.T) {
 		}
 		synctest.Wait()
 		close(sink.gate)
-		if err := <-done; err != ErrDeleted || len(sink.events) != 1 {
+		if err := <-done; !errors.Is(err, ErrDeleted) || len(sink.events) != 1 {
 			t.Fatalf("stream ended with %v, sent %d events", err, len(sink.events))
 		}
 	})

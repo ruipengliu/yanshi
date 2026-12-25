@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -96,12 +97,18 @@ func (d *Directory) Register(ctx context.Context, info node.Info) (string, uint6
 		if err != nil {
 			return "", 0, err
 		}
+		if gen < 0 {
+			return "", 0, fmt.Errorf("register node %s: negative gen", info.NodeID)
+		}
 		return label, uint64(gen), nil
 	}
 	return "", 0, fmt.Errorf("register node %s: label contention", info.NodeID)
 }
 
 func (d *Directory) SetOffline(ctx context.Context, endUser, nodeID string, gen uint64) error {
+	if gen > math.MaxInt64 {
+		return node.ErrNotFound
+	}
 	var exists bool
 	err := d.pool.QueryRow(ctx, `
 		WITH upd AS (UPDATE nodes SET online = false, last_seen = $4 WHERE end_user = $1 AND node_id = $2 AND gen = $3 RETURNING 1)
@@ -266,7 +273,13 @@ func (in *Inbox) version(ctx context.Context, q interface {
 }, endUser, nodeID string) (uint64, error) {
 	var v int64
 	err := q.QueryRow(ctx, `SELECT coalesce((SELECT version FROM inbox_versions WHERE node_id = $1 AND end_user = $2), 0)`, nodeID, endUser).Scan(&v)
-	return uint64(v), err
+	if err != nil {
+		return 0, err
+	}
+	if v < 0 {
+		return 0, fmt.Errorf("pgnode: negative inbox version")
+	}
+	return uint64(v), nil
 }
 
 func (in *Inbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error) {

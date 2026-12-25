@@ -89,7 +89,7 @@ func New(registrations []Registration, store Store, controlled ControlledConfig,
 func (a *Adapter) register(r Registration) error {
 	u, err := url.Parse(r.Endpoint)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" ||
-		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) ||
+		(u.Scheme != "https" && (u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback())) ||
 		r.Protocol != ProtocolVersion || strings.TrimSpace(r.Recipient) == "" || strings.TrimSpace(r.Resource) == "" || r.Spec == nil ||
 		r.Spec.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_UNSPECIFIED ||
 		r.Spec.ReconcileMode == v2.ReconcileMode_RECONCILE_MODE_UNSPECIFIED ||

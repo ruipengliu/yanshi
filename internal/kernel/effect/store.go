@@ -387,7 +387,7 @@ func (l *Ledger) ClaimDueReconciles(ctx context.Context, lease time.Duration, li
 	for _, e := range rows {
 		if err := recheck(ctx, l.deleted, e.SessionID, l.DeleteSession, nil); err == nil {
 			kept = append(kept, e)
-		} else if err != ErrDeleted {
+		} else if !errors.Is(err, ErrDeleted) {
 			errs = append(errs, err)
 		}
 	}

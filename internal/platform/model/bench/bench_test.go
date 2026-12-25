@@ -2,6 +2,7 @@ package bench
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -39,7 +40,7 @@ func TestFirstDeltaPrecedesTotalLatency(t *testing.T) {
 			cancel()
 		}
 	})
-	if err != context.Canceled || count != 1 {
+	if !errors.Is(err, context.Canceled) || count != 1 {
 		t.Fatalf("delta count=%d error=%v", count, err)
 	}
 }

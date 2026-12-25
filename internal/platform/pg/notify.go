@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -132,7 +133,14 @@ func NewNotifier(pool *pgxpool.Pool, logger *slog.Logger) *Notifier {
 
 // WithShards 设置通知分片数（默认 1），须在 Run 与任何订阅之前调用。
 func (n *Notifier) WithShards(shards int) *Notifier {
-	n.shards = uint32(max(shards, 1))
+	n.shards = 1
+	if shards > 1 {
+		if uint64(shards) > math.MaxUint32 {
+			n.shards = math.MaxUint32
+		} else {
+			n.shards = uint32(shards)
+		}
+	}
 	return n
 }
 
@@ -228,7 +236,7 @@ func (n *Notifier) listen(ctx context.Context) error {
 			// 在本连接上 NOTIFY 自己监听的私有频道：语句往返说明连接仍在（半开的连接在时限内回不来），
 			// 收到这条通知说明 LISTEN 仍然生效。不经连接池，池被占满时不会误判。
 			if err := exec("NOTIFY " + pgx.Identifier{hbChannel}.Sanitize()); err != nil {
-				return fail(fmt.Errorf("%w: %v", errHeartbeat, err))
+				return fail(fmt.Errorf("%w: %w", errHeartbeat, err))
 			}
 			sentAt, nextBeat = now, now.Add(n.Heartbeat)
 		}

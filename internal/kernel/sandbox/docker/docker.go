@@ -60,7 +60,7 @@ func volume(id string) string    { return "yanshi-ws-" + unsafeName.ReplaceAllSt
 
 // docker 运行 docker CLI，返回 stdout；失败时错误包含 stderr。
 func docker(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd := exec.CommandContext(ctx, "docker", args...) //nolint:gosec // G204: fixed docker executable with argument slice
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if stdin != nil {
@@ -132,7 +132,7 @@ func (p *Provider) Exec(ctx context.Context, id string, req sandbox.ExecRequest)
 	// 客户端额外留出余量，以便正常拿到沙箱内超时的退出码。
 	cctx, cancel := context.WithTimeout(ctx, timeout+10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "docker", args...)
+	cmd := exec.CommandContext(cctx, "docker", args...) //nolint:gosec // G204: fixed docker executable with argument slice
 	stdout := &sandbox.LimitedBuffer{Max: sandbox.OutputLimit}
 	stderr := &sandbox.LimitedBuffer{Max: sandbox.OutputLimit}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
@@ -165,7 +165,7 @@ func (p *Provider) Exec(ctx context.Context, id string, req sandbox.ExecRequest)
 }
 
 func (p *Provider) CopyIn(ctx context.Context, id, path string, r io.Reader) error {
-	cmd := exec.CommandContext(ctx, "docker", "exec", "-i", container(id), "sh", "-c", `mkdir -p "$(dirname "$1")" && cat > "$1"`, "sh", path)
+	cmd := exec.CommandContext(ctx, "docker", "exec", "-i", container(id), "sh", "-c", `mkdir -p "$(dirname "$1")" && cat > "$1"`, "sh", path) //nolint:gosec // G204: fixed docker executable with argument slice
 	var errb bytes.Buffer
 	cmd.Stdin, cmd.Stderr = r, &errb
 	if err := cmd.Run(); err != nil {
@@ -175,7 +175,7 @@ func (p *Provider) CopyIn(ctx context.Context, id, path string, r io.Reader) err
 }
 
 func (p *Provider) CopyOut(ctx context.Context, id, path string, w io.Writer) error {
-	cmd := exec.CommandContext(ctx, "docker", "exec", container(id), "sh", "-c", `test -f "$1" && cat "$1"`, "sh", path)
+	cmd := exec.CommandContext(ctx, "docker", "exec", container(id), "sh", "-c", `test -f "$1" && cat "$1"`, "sh", path) //nolint:gosec // G204: fixed docker executable with argument slice
 	var errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = w, &errb
 	if err := cmd.Run(); err != nil {

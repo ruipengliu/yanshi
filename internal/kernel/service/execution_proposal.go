@@ -325,6 +325,9 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 	if err != nil {
 		return session.Decision{}, out, err
 	}
+	if reply.AcceptedSeq > math.MaxInt64 {
+		return session.Decision{}, out, effect.ErrInvalid
+	}
 	if _, err := stores.Proposals.PutProposalReceipt(ctx, effect.ProposalReceipt{
 		SessionID: st.SessionID, ProposalID: c.receiptID, ProposalDigest: c.digest, AcceptedSeq: int64(reply.AcceptedSeq), ResultJSON: raw,
 	}); err != nil {

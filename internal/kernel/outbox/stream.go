@@ -152,7 +152,7 @@ func (s StreamState) Start(r Request) (Position, error) {
 	if c.Filter != r.filter() {
 		return Position{}, ErrFilter
 	}
-	if c.Position.Before(floor) {
+	if c.Before(floor) {
 		return Position{}, ErrExpired
 	}
 	return c.Position, nil

@@ -346,7 +346,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func decode(r *http.Request, v any) error {
 	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 8<<20)).Decode(v); err != nil {
-		return fmt.Errorf("%w: %v", service.ErrInvalid, err)
+		return fmt.Errorf("%w: %w", service.ErrInvalid, err)
 	}
 	return nil
 }

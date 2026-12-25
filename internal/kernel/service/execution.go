@@ -46,7 +46,7 @@ func executionID(prefix, sid string, parts ...string) (string, error) {
 	// 长度前缀避免提案 ID 与意图 ID 的边界歧义。
 	h := sha256.New()
 	for _, part := range append([]string{sid}, parts...) {
-		fmt.Fprintf(h, "%d:%s", len(part), part)
+		_, _ = fmt.Fprintf(h, "%d:%s", len(part), part)
 	}
 	return ids.WithSession(prefix, hex.EncodeToString(h.Sum(nil)), sid)
 }
@@ -77,8 +77,8 @@ func (s *Service) checkExecutionDeletion(ctx context.Context, sid string) error 
 	return err
 }
 
-// execAppendConflict 让冲突先退出事务，下一次再重新读取日志并重算。
-var execAppendConflict = errors.New("execution append conflict")
+// errExecAppendConflict 让冲突先退出事务，下一次再重新读取日志并重算。
+var errExecAppendConflict = errors.New("execution append conflict")
 
 type executionLog struct{ eventlog.Log }
 
@@ -94,7 +94,7 @@ func (w executionWaking) AppendAndEnqueue(ctx context.Context, sid string, seq u
 
 func executionAppendResult(seq uint64, err error) (uint64, error) {
 	if errors.Is(err, eventlog.ErrConflict) {
-		return 0, execAppendConflict
+		return 0, errExecAppendConflict
 	}
 	return seq, err
 }
@@ -135,7 +135,7 @@ func (s *Service) updateExecution(ctx context.Context, sid string, decide func(c
 				return decide(tx, stores, st)
 			})
 		})
-		if errors.Is(err, execAppendConflict) || errors.Is(err, eventlog.ErrConflict) {
+		if errors.Is(err, errExecAppendConflict) || errors.Is(err, eventlog.ErrConflict) {
 			continue
 		}
 		if err == nil && st != nil {

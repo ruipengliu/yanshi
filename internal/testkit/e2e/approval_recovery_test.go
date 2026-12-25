@@ -27,7 +27,7 @@ func TestApprovalA2AProjection(t *testing.T) {
 	core, p, _ := newExecutionCore(t, wiring.Memory(clk), clk, gen)
 	sid, err := gen.Session("user")
 	executionMust(t, err)
-	seedExecution(t, ctx, core.Store, sid)
+	seedExecution(ctx, t, core.Store, sid)
 	core.Service.ApprovalFields = map[string]func(*v2.EffectIntent) ([]string, error){a2a.AdapterID: a2a.ApprovalParams}
 	resolve := core.Service.ResolveEffect
 	core.Service.ResolveEffect = func(ctx context.Context, st *session.State, i *v2.EffectIntent) (service.EffectPolicy, error) {
@@ -71,7 +71,7 @@ func TestExpiredApprovalAfterDispatch(t *testing.T) {
 			svc.KernelKeys = keys
 			sid, err := gen.Session("user")
 			executionMust(t, err)
-			seedExecution(t, ctx, core.Store, sid)
+			seedExecution(ctx, t, core.Store, sid)
 			resolve := svc.ResolveEffect
 			svc.ResolveEffect = func(ctx context.Context, st *session.State, i *v2.EffectIntent) (service.EffectPolicy, error) {
 				rules, err := resolve(ctx, st, i)
@@ -133,7 +133,7 @@ func TestExpiredApprovalCompensation(t *testing.T) {
 			core, p, _ := newExecutionCore(t, stores, clk, gen)
 			sid, err := gen.Session("user")
 			executionMust(t, err)
-			seedExecution(t, ctx, core.Store, sid)
+			seedExecution(ctx, t, core.Store, sid)
 			svc := core.Service
 			svc.KernelKeys, err = auth.NewKernelKeyring(clk, 0)
 			executionMust(t, err)

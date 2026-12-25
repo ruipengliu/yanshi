@@ -228,7 +228,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	}
 	page, next, err := list(r.Context(), bl, eu, q.Get("cursor"), int(limit))
 	if err != nil {
-		s.fail(w, fmt.Errorf("%w: %v", service.ErrInvalid, err))
+		s.fail(w, fmt.Errorf("%w: %w", service.ErrInvalid, err))
 		return
 	}
 	out := []sessionSummary{}

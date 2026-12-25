@@ -23,7 +23,7 @@ import (
 )
 
 const HTTPPrefix = "/v2/adapter/a2a/"
-const adapterTokenHeader = "X-Yanshi-Adapter-Token"
+const adapterTokenHeader = "X-Yanshi-Adapter-Token" //nolint:gosec // G101: HTTP header name, not a credential
 
 type callbackCall struct {
 	Request *v2.ReconcileRequest `json:"request"`
@@ -229,7 +229,7 @@ func (r *Remote) post(ctx context.Context, method, media string, raw []byte, out
 	if err != nil {
 		return ErrPeerResponse
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return decodeLimited(resp.Body, out)

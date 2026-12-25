@@ -61,7 +61,7 @@ func eventually(t *testing.T, what string, timeout time.Duration, cond func() bo
 // lifecycleEnv 启动带沙箱（设置 YANSHI_TEST_DOCKER 时为真实 Docker，否则为内存实现）与设备 Node 的实例。
 func lifecycleEnv(t *testing.T) (*env, stores, *nodesdk.MemLedger, func(id string) bool) {
 	st := memStores()
-	exists := func(string) bool { return false }
+	var exists func(string) bool
 	if os.Getenv("YANSHI_TEST_DOCKER") != "" {
 		st.provider = &sandboxdocker.Provider{Image: "python:3.12-slim", MemoryMB: 256}
 		name := regexp.MustCompile(`[^a-zA-Z0-9_.-]`)

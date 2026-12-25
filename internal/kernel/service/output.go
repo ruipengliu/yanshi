@@ -210,6 +210,9 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 		if err != nil {
 			return session.Decision{}, err
 		}
+		if sent.DeliveryNo < 0 || sent.DispatchEpoch < 0 {
+			return session.Decision{}, effect.ErrInvalid
+		}
 		events := []*v2.Event{
 			{
 				Envelope: env,

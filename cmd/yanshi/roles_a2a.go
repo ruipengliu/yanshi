@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -33,11 +34,11 @@ func configureA2A(ctx context.Context, cfg *serveConfig, token string, localChec
 	if dsn == "" {
 		return a2a.Handler{}, nil, errors.New("A2A requires its own YANSHI_A2A_DSN")
 	}
-	file, err := os.Open(cfg.a2aConfig)
+	file, err := os.Open(filepath.Clean(cfg.a2aConfig)) //nolint:gosec // G703: operator-supplied CLI config path
 	if err != nil {
 		return a2a.Handler{}, nil, errors.New("open A2A registrations")
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	registrations, err := readA2ARegistrations(file)
 	if err != nil {
 		return a2a.Handler{}, nil, err

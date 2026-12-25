@@ -77,7 +77,7 @@ func (w *World) checkOutbox() error {
 			}
 			matched[e.EnvelopeID] = true
 		}
-		if deleted && deletions != 1 && !(deletions == 0 && w.prunedEnvelopes[outbox.ID(sid, 0, outbox.SessionDeleted)]) {
+		if deleted && deletions != 1 && (deletions != 0 || !w.prunedEnvelopes[outbox.ID(sid, 0, outbox.SessionDeleted)]) {
 			return fmt.Errorf("invariant: session %s has %d deletion envelopes", sid, deletions)
 		}
 		if !deleted {

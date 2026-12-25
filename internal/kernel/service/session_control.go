@@ -48,7 +48,7 @@ func (s *Service) InterruptExecution(ctx context.Context, sessionID, execID, by 
 		if exec == nil {
 			return session.Decision{}, fmt.Errorf("%w: execution %s", ErrNotFound, execID)
 		}
-		if exec.Status.Terminal() && !(exec.Status == session.ExecutionDone && len(exec.PendingEffectIDs(st)) > 0) {
+		if exec.Status.Terminal() && (exec.Status != session.ExecutionDone || len(exec.PendingEffectIDs(st)) == 0) {
 			if exec.Status == session.ExecutionInterrupted {
 				cancel = true
 			}

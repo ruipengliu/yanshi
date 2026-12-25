@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
@@ -210,7 +211,8 @@ func TestNodeAndClientShareOneConnection(t *testing.T) {
 	}
 	// 再次决定同一调用：冲突，错误码与 HTTP 409 对应。
 	err = c.Decide(ctx, sid, callID, true)
-	if re, ok := err.(*nodesdk.RequestError); !ok || re.Code != "not_found" && re.Code != "conflict" {
+	var re *nodesdk.RequestError
+	if !errors.As(err, &re) || re.Code != "not_found" && re.Code != "conflict" {
 		t.Fatalf("deciding a finished call: %v", err)
 	}
 }
@@ -240,7 +242,8 @@ func TestChannelOnlyReachesOwnSessions(t *testing.T) {
 		"close":     theirs.CloseSession(ctx, sid, ""),
 		"interrupt": theirs.Interrupt(ctx, sid, "run_x"),
 	} {
-		if re, ok := err.(*nodesdk.RequestError); !ok || re.Code != "not_found" {
+		var re *nodesdk.RequestError
+		if !errors.As(err, &re) || re.Code != "not_found" {
 			t.Errorf("%s on a foreign session: %v", name, err)
 		}
 	}
@@ -485,7 +488,8 @@ func TestAskUserAcrossDevices(t *testing.T) {
 	}
 	eventually(t, "both see the execution complete", 5*time.Second, func() bool { return onPhone.completed(1) && onPC.completed(1) })
 	err = phone.RespondInteraction(ctx, sid, interactionID, "r2", []byte(`{"choice":"a"}`))
-	if re, ok := err.(*nodesdk.RequestError); !ok || re.Code != "conflict" {
+	var re *nodesdk.RequestError
+	if !errors.As(err, &re) || re.Code != "conflict" {
 		t.Fatalf("responding twice: %v", err)
 	}
 }

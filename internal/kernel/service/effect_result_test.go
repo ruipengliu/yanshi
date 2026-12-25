@@ -49,7 +49,7 @@ func TestEffectResultInfrastructureErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := &Service{Artifacts: tc.faults}
-			if views, err := s.populateEffectResultViews(t.Context(), st, facts); views != nil || err != tc.want {
+			if views, err := s.populateEffectResultViews(t.Context(), st, facts); views != nil || !errors.Is(err, tc.want) {
 				t.Fatalf("views=%v err=%v, want %v", views, err, tc.want)
 			}
 		})

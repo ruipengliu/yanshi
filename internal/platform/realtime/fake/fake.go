@@ -193,7 +193,7 @@ func (s *Session) Events() <-chan realtime.Event { return s.events }
 // Fail 模拟服务端出错：发出 Failed 后关闭事件流。
 func (s *Session) Fail(err error) {
 	s.emit(realtime.Event{Kind: realtime.Failed, Err: err})
-	s.Close()
+	_ = s.Close()
 }
 
 func (s *Session) Close() error {
@@ -262,8 +262,12 @@ func (s *Session) respondWithID(text string, frames int, gap time.Duration, id s
 	s.mu.Unlock()
 	r := []rune(text)
 	done := func() {
+		var audioFrames uint64
+		if frames > 0 {
+			audioFrames = uint64(frames)
+		}
 		s.emit(realtime.Event{Kind: realtime.ResponseDone, ResponseID: id})
-		s.emit(realtime.Event{Kind: realtime.UsageReport, Usage: realtime.Usage{InputText: 100, InputAudio: 10, OutputText: uint64(len(r)), OutputAudio: uint64(frames)}})
+		s.emit(realtime.Event{Kind: realtime.UsageReport, Usage: realtime.Usage{InputText: 100, InputAudio: 10, OutputText: uint64(len(r)), OutputAudio: audioFrames}})
 	}
 	if gap == 0 {
 		defer stop()

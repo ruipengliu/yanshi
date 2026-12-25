@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
+	"errors"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -34,10 +36,12 @@ func (b ExecutionProofBinding) valid() bool {
 
 // ComputeDataLabelsSHA256 对严格升序的标签数组计算 JCS 摘要，空集固定为 []。
 func ComputeDataLabelsSHA256(labels []string) (string, error) {
+	var prev string
 	for i, label := range labels {
-		if label == "" || !utf8.ValidString(label) || (i > 0 && labels[i-1] >= label) {
+		if label == "" || !utf8.ValidString(label) || (i > 0 && prev >= label) {
 			return "", ErrInvalidKernelToken
 		}
+		prev = label
 	}
 	if labels == nil {
 		labels = []string{}
@@ -80,6 +84,7 @@ type executionProofJWT struct {
 }
 
 func (c executionProofJWT) matches(b ExecutionProofBinding) bool {
+	nanos := b.Deadline.Nanosecond()
 	return c.ProtocolVersion != nil && *c.ProtocolVersion == b.ProtocolVersion &&
 		c.BusinessLine == b.BusinessLine && c.EndUser == b.EndUser && c.SessionID == b.SessionID &&
 		c.ExecID == b.ExecID && c.EffectID == b.EffectID && c.AdapterID == b.AdapterID && c.ReceiverID == b.ReceiverID &&
@@ -90,7 +95,7 @@ func (c executionProofJWT) matches(b ExecutionProofBinding) bool {
 		c.DispatchEpoch != nil && *c.DispatchEpoch == b.DispatchEpoch && c.DeliveryNo != nil && *c.DeliveryNo == b.DeliveryNo &&
 		c.SessionSeq != nil && *c.SessionSeq == b.SessionSeq && c.RevocationEpoch != nil && *c.RevocationEpoch == b.RevocationEpoch &&
 		c.DeadlineSeconds != nil && *c.DeadlineSeconds == b.Deadline.Unix() &&
-		c.DeadlineNanos != nil && *c.DeadlineNanos == int32(b.Deadline.Nanosecond()) &&
+		c.DeadlineNanos != nil && nanos >= 0 && nanos <= math.MaxInt32 && *c.DeadlineNanos == int32(nanos) &&
 		c.ApprovalRequired != nil && *c.ApprovalRequired == b.ApprovalRequired && c.ApprovalJTI != nil && *c.ApprovalJTI == b.ApprovalJTI
 }
 
@@ -109,7 +114,11 @@ func (r *KernelKeyring) SignExecutionProof(domain string, b ExecutionProofBindin
 	if err != nil {
 		return "", err
 	}
-	sec, nanos := b.Deadline.Unix(), int32(b.Deadline.Nanosecond())
+	rawNanos := b.Deadline.Nanosecond()
+	if rawNanos < 0 || rawNanos > math.MaxInt32 {
+		return "", ErrInvalidKernelToken
+	}
+	sec, nanos := b.Deadline.Unix(), int32(rawNanos)
 	return r.sign(scope, executionProofJWT{
 		kernelJWT: claims, ProtocolVersion: &b.ProtocolVersion, BusinessLine: b.BusinessLine, EndUser: b.EndUser,
 		SessionID: b.SessionID, ExecID: b.ExecID, EffectID: b.EffectID, AdapterID: b.AdapterID, ReceiverID: b.ReceiverID,
@@ -155,7 +164,7 @@ func (p kernelTokenPolicy) verifyExecutionProof(lookup kernelKeyLookup, token, d
 	scope := kernelScope{PurposeExecutionProof, domain}
 	var c executionProofJWT
 	err := p.parse(lookup, token, scope, b.Audience, &c)
-	if (err != nil && err != ErrExecutionExpired) || c.NotBefore != nil || !c.matches(b) {
+	if (err != nil && !errors.Is(err, ErrExecutionExpired)) || c.NotBefore != nil || !c.matches(b) {
 		return KernelTokenLifetime{}, ErrInvalidKernelToken
 	}
 	life, checkErr := p.verifyClaims(c.kernelJWT, scope, b.Audience)

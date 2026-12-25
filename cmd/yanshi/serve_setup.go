@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -26,7 +27,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
-const devSessionKeySecret = "yanshi-dev-session-key-secret-v1"
+const devSessionKeySecret = "yanshi-dev-session-key-secret-v1" //nolint:gosec // G101: dev-only placeholder secret, rejected outside -auth none
 
 // runtimeSetup 只包含由配置构造的纯 L0 依赖。存储、端口与后台任务由 serve 在预检通过后管理。
 type runtimeSetup struct {
@@ -251,7 +252,7 @@ func (cfg *serveConfig) gatewaySecrets(logger *slog.Logger) ([]byte, *outbox.Tok
 	}
 	sessionKeySecret := []byte(os.Getenv("YANSHI_SESSION_KEY_SECRET"))
 	if cfg.sessionKeySecretFile != "" {
-		sessionKeySecret, err = os.ReadFile(cfg.sessionKeySecretFile)
+		sessionKeySecret, err = os.ReadFile(filepath.Clean(cfg.sessionKeySecretFile)) //nolint:gosec // G703: operator-supplied CLI config path
 		if err != nil {
 			return nil, nil, fmt.Errorf("read session key secret file: %w", err)
 		}

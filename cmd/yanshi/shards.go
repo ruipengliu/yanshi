@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -28,7 +29,7 @@ type shardConnection struct {
 }
 
 func openShards(ctx context.Context, path string, notifyShards int, migrate bool, clk clock.Clock, logger *slog.Logger) (*storage, func(), error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-supplied CLI config path
 	if err != nil {
 		return nil, nil, err
 	}
@@ -169,7 +170,7 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 }
 
 func migrateShards(ctx context.Context, path string) error {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-supplied CLI config path
 	if err != nil {
 		return err
 	}

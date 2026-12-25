@@ -65,7 +65,7 @@ func nodeCmd(args []string) error {
 		if err != nil {
 			return fmt.Errorf("start MCP server %s: %w", name, err)
 		}
-		defer cs.Close()
+		defer func() { _ = cs.Close() }()
 		mcpCaps, err := nodesdk.MCPCapabilities(context.Background(), name, cs, arts)
 		if err != nil {
 			return err
@@ -177,7 +177,7 @@ func fileCapabilities(root string, arts *nodesdk.Artifacts) []nodesdk.Capability
 				if err != nil {
 					return nil, err
 				}
-				defer f.Close()
+				defer func() { _ = f.Close() }()
 				b := make([]byte, nodesdk.ReadLimit)
 				n, _ := io.ReadFull(f, b)
 				body := strings.ToValidUTF8(string(b[:n]), "\uFFFD")
@@ -199,7 +199,7 @@ func fileCapabilities(root string, arts *nodesdk.Artifacts) []nodesdk.Capability
 				if err != nil {
 					return nil, err
 				}
-				defer f.Close()
+				defer func() { _ = f.Close() }()
 				b, err := arts.Upload(ctx, nodesdk.Invocation(ctx).GetSessionId(), filepath.Base(in["path"]), "", f)
 				if err != nil {
 					return nil, err
@@ -220,7 +220,7 @@ func fileCapabilities(root string, arts *nodesdk.Artifacts) []nodesdk.Capability
 				if err != nil {
 					return nil, err
 				}
-				defer body.Close()
+				defer func() { _ = body.Close() }()
 				// 只接受本次调用所属 Session 的工件。
 				if sid != nodesdk.Invocation(ctx).GetSessionId() {
 					return nil, fmt.Errorf("artifact %s belongs to another session", in["artifact"])
@@ -248,7 +248,7 @@ func fileCapabilities(root string, arts *nodesdk.Artifacts) []nodesdk.Capability
 				if err != nil {
 					return nil, err
 				}
-				if err := os.WriteFile(p, []byte(in["content"]), 0o644); err != nil {
+				if err := os.WriteFile(p, []byte(in["content"]), 0o600); err != nil {
 					return nil, err
 				}
 				return textBlocks(fmt.Sprintf("wrote %d bytes to %s", len(in["content"]), in["path"])), nil

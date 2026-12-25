@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 
@@ -337,7 +338,11 @@ func (s *State) WorkClass() workqueue.Class {
 	}
 	var w workqueue.Work
 	if a := s.Active(); a != nil {
-		w = workqueue.Work{Turns: int(a.StateRev), Resume: a.Resume}
+		turns := math.MaxInt
+		if a.StateRev <= math.MaxInt {
+			turns = int(a.StateRev)
+		}
+		w = workqueue.Work{Turns: turns, Resume: a.Resume}
 	}
 	return workqueue.Classify(s.Created.GetBusinessLine(), w)
 }

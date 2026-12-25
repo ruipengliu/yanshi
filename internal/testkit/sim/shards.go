@@ -49,7 +49,7 @@ func (w *World) checkDeletedShard(ctx context.Context, s wiring.Stores, sid stri
 		index = local
 	}
 	if _, err := index.LookupSession(ctx, sid); !errors.Is(err, lifecycle.ErrNotFound) {
-		return fmt.Errorf("invariant: deleted session %s retains index: %v", sid, err)
+		return fmt.Errorf("invariant: deleted session %s retains index: %w", sid, err)
 	}
 	if err := checkSessionResidue(ctx, s, sid); err != nil {
 		return err
@@ -104,13 +104,13 @@ func checkSessionResidue(ctx context.Context, s wiring.Stores, sid string) error
 		HasSessionData(context.Context, string) (bool, error)
 	})
 	if has, err := presence.HasSessionData(ctx, sid); err != nil || has {
-		return fmt.Errorf("invariant: deleted session %s retains presence or its version: %v, %v", sid, has, err)
+		return fmt.Errorf("invariant: deleted session %s retains presence or its version: %v, %w", sid, has, err)
 	}
 	inbox := s.Inbox.(interface {
 		HasSandboxInbox(context.Context, string) (bool, error)
 	})
 	if has, err := inbox.HasSandboxInbox(ctx, sid); err != nil || has {
-		return fmt.Errorf("invariant: deleted session %s retains sandbox inbox or its version: %v, %v", sid, has, err)
+		return fmt.Errorf("invariant: deleted session %s retains sandbox inbox or its version: %v, %w", sid, has, err)
 	}
 	activity := s.Activity.(interface {
 		Contains(context.Context, string) (bool, error)
@@ -159,7 +159,7 @@ func checkDeletedEffects(ctx context.Context, s wiring.Stores, sid string, endUs
 		for _, eu := range endUsers {
 			has, err := ledger.check(ctx, eu, sid)
 			if has || err != nil {
-				return fmt.Errorf("invariant: deleted session %s retains %s: %v, %v", sid, ledger.name, has, err)
+				return fmt.Errorf("invariant: deleted session %s retains %s: %v, %w", sid, ledger.name, has, err)
 			}
 		}
 	}

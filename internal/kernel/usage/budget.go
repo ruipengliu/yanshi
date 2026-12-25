@@ -120,7 +120,7 @@ func ValidateBudgetBatch(reqs []BudgetReserveRequest) error {
 	}
 	seen := make(map[BudgetReservationKey]bool, len(reqs))
 	for _, r := range reqs {
-		if !r.BudgetKey.Valid() || r.BudgetKey != reqs[0].BudgetKey || r.EffectID == "" ||
+		if !r.Valid() || r.BudgetKey != reqs[0].BudgetKey || r.EffectID == "" ||
 			r.Dimension == "" || r.SessionID == "" || r.Amount <= 0 || r.At.IsZero() || seen[r.BudgetReservationKey] {
 			return ErrBudgetConflict
 		}
@@ -161,7 +161,7 @@ func (b *ExecutionBudget) Transition(r BudgetReservation, next ReservationState,
 		}
 		return r, nil
 	}
-	if r.State != BudgetReserved && !(r.State == BudgetUnknownHeld && next == BudgetSettled) {
+	if r.State != BudgetReserved && (r.State != BudgetUnknownHeld || next != BudgetSettled) {
 		return r, ErrBudgetTransition
 	}
 	dim := r.Dimension

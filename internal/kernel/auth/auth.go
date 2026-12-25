@@ -273,7 +273,7 @@ func (v *JWT) Verify(token string) (Principal, error) {
 		return key.pub, nil
 	})
 	if err != nil {
-		return Principal{}, fmt.Errorf("%w: %v", ErrUnauthenticated, err)
+		return Principal{}, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
 	}
 	switch {
 	case c.Issuer != key.businessLine:

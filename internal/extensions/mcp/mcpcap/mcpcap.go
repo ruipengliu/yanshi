@@ -113,7 +113,7 @@ func (s *Server) validate(getenv func(string) string) error {
 		return fmt.Errorf("MCP server %q: %w", s.Name, err)
 	}
 	s.URL = url
-	if s.BusinessLine == "" || !(strings.HasPrefix(s.URL, "https://") || strings.HasPrefix(s.URL, "http://")) {
+	if s.BusinessLine == "" || (!strings.HasPrefix(s.URL, "https://") && !strings.HasPrefix(s.URL, "http://")) {
 		return fmt.Errorf("business_line and an http(s) url are required")
 	}
 	if s.Timeout <= 0 {
@@ -447,6 +447,9 @@ func (c *Connector) call(ctx context.Context, st *conn, s Server, tool string, i
 			m, err := c.Artifacts.Put(ctx, inv.SessionID, name, mimeType, bytes.NewReader(data))
 			if err != nil {
 				return nil, err
+			}
+			if m.Size < 0 {
+				return nil, fmt.Errorf("invalid artifact size")
 			}
 			return &v2.ContentBlock{Kind: &v2.ContentBlock_Media{Media: &v2.Media{Uri: artifact.URI(m.ID), Name: m.Name, MimeType: m.MimeType, Size: uint64(m.Size)}}}, nil
 		}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -205,9 +206,13 @@ func GatewayError(err error) error {
 
 // WAV 给 PCM 16 位单声道加上 WAV 头，浏览器可以直接播放。
 func WAV(pcm []byte, rate int) []byte {
+	n := int64(len(pcm))
+	if rate < 0 || int64(rate) > math.MaxUint32/2 || n < 0 || n > math.MaxUint32-36 {
+		panic("speech: WAV header size out of range")
+	}
 	b := make([]byte, 44, 44+len(pcm))
 	copy(b[0:], "RIFF")
-	binary.LittleEndian.PutUint32(b[4:], uint32(36+len(pcm)))
+	binary.LittleEndian.PutUint32(b[4:], uint32(n)+36)
 	copy(b[8:], "WAVEfmt ")
 	binary.LittleEndian.PutUint32(b[16:], 16)
 	binary.LittleEndian.PutUint16(b[20:], 1) // PCM
@@ -217,6 +222,6 @@ func WAV(pcm []byte, rate int) []byte {
 	binary.LittleEndian.PutUint16(b[32:], 2)
 	binary.LittleEndian.PutUint16(b[34:], 16)
 	copy(b[36:], "data")
-	binary.LittleEndian.PutUint32(b[40:], uint32(len(pcm)))
+	binary.LittleEndian.PutUint32(b[40:], uint32(n))
 	return append(b, pcm...)
 }

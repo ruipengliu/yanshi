@@ -2,6 +2,7 @@ package node_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,7 @@ func TestConnectRejectsReservedNodeIDs(t *testing.T) {
 			}
 		}
 	}
-	if _, err := h.Dir.Get(context.Background(), "mallory", sandbox.NodeID("s_victim")); err != node.ErrNotFound {
+	if _, err := h.Dir.Get(context.Background(), "mallory", sandbox.NodeID("s_victim")); !errors.Is(err, node.ErrNotFound) {
 		t.Fatalf("reserved id registered: %v", err)
 	}
 }

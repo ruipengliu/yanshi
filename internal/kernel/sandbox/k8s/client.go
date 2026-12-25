@@ -129,7 +129,7 @@ func (c *Client) do(ctx context.Context, method, path, contentType string, body,
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return err
@@ -205,7 +205,7 @@ func (c *Client) execStream(ctx context.Context, pod, container string, argv []s
 		}
 		return 0, fmt.Errorf("k8s exec: %w", err)
 	}
-	defer conn.CloseNow()
+	defer func() { _ = conn.CloseNow() }()
 	if conn.Subprotocol() != execProtocol {
 		return 0, fmt.Errorf("k8s exec: apiserver does not support %s (Kubernetes 1.30 or later is required)", execProtocol)
 	}

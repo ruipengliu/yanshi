@@ -81,7 +81,7 @@ func (s *Server) submit(w http.ResponseWriter, r *http.Request) {
 		for _, raw := range content {
 			b := &v2.ContentBlock{}
 			if err := protojson.Unmarshal(raw, b); err != nil {
-				s.fail(w, fmt.Errorf("%w: content: %v", service.ErrInvalid, err))
+				s.fail(w, fmt.Errorf("%w: content: %w", service.ErrInvalid, err))
 				return
 			}
 			input = append(input, b)

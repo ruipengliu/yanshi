@@ -119,12 +119,12 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 				return service.ErrNotFound
 			default:
 				m.log().Warn("realtime open failed", "session", req.SessionID, "model", plan.Model, "err_code", tracing.ErrorCode(openErr))
-				return fmt.Errorf("%w: %v", ErrProvider, openErr)
+				return fmt.Errorf("%w: %w", ErrProvider, openErr)
 			}
 		}})
 	if err != nil {
 		if rt != nil {
-			rt.Close()
+			_ = rt.Close()
 		}
 		stopMedia()
 		return nil, err
@@ -338,7 +338,7 @@ func (c *Call) end(reason string, record bool) {
 		if reason == service.CallEndProvider || reason == service.CallEndGatewayLost {
 			c.cancel()
 		}
-		c.rt.Close()
+		_ = c.rt.Close()
 		c.cancel()
 		metrics.CallsActive.Dec()
 		metrics.CallsEnded.WithLabelValues(reason).Inc()

@@ -354,7 +354,7 @@ func (f *gatedAPI) serve(w http.ResponseWriter, r *http.Request) {
 			f.bumpVersion()
 		}
 		if m.UID != f.po.Metadata.UID || m.ResourceVersion != f.po.Metadata.ResourceVersion || f.rejectStore {
-			http.Error(w, "stale patch", 409)
+			http.Error(w, "stale patch", http.StatusConflict)
 			return
 		}
 		if a := m.Annotations[annoExec]; a != nil {
@@ -397,7 +397,7 @@ func (f *gatedAPI) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if body.Preconditions.UID != f.po.Metadata.UID || body.Preconditions.ResourceVersion != f.po.Metadata.ResourceVersion {
-			http.Error(w, "stale delete", 409)
+			http.Error(w, "stale delete", http.StatusConflict)
 			return
 		}
 		f.po = pod{}

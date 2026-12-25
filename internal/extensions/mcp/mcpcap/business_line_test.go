@@ -31,8 +31,11 @@ func TestSameNameServersAcrossBusinessLines(t *testing.T) {
 				}
 				if attested {
 					raw, err := json.Marshal(cites)
-					if err != nil || !strings.Contains(string(raw), "other-1") {
-						return nil, fmt.Errorf("missing citation for %s: %v", line, err)
+					if err != nil {
+						return nil, fmt.Errorf("missing citation for %s: %w", line, err)
+					}
+					if !strings.Contains(string(raw), "other-1") {
+						return nil, fmt.Errorf("missing citation for %s", line)
 					}
 				}
 				return &mcp.CallToolResult{

@@ -35,9 +35,9 @@ func (s Store) Put(_ context.Context, key string, r io.Reader) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }()
 	if _, err := io.Copy(f, r); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Close(); err != nil {
@@ -63,7 +63,7 @@ func (s Store) Copy(ctx context.Context, src, dst string) error {
 	if err != nil {
 		return err
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	return s.Put(ctx, dst, rc) // 先写临时文件再改名：失败时不留下部分内容
 }
 

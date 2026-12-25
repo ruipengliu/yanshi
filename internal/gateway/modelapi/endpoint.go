@@ -419,7 +419,7 @@ func (o *responder) chunk(choices []outChoice, u *outUsage) {
 		o.w.WriteHeader(http.StatusOK)
 	}
 	b, _ := json.Marshal(outResponse{ID: o.id, Object: "chat.completion.chunk", Created: o.created, Model: o.model, Choices: choices, Usage: u})
-	fmt.Fprintf(o.w, "data: %s\n\n", b)
+	_, _ = fmt.Fprintf(o.w, "data: %s\n\n", b)
 	if f, ok := o.w.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -489,7 +489,7 @@ func (o *responder) finish(resp *model.Response) {
 	if o.usage {
 		o.chunk([]outChoice{}, u)
 	}
-	fmt.Fprint(o.w, "data: [DONE]\n\n")
+	_, _ = fmt.Fprint(o.w, "data: [DONE]\n\n")
 }
 
 func remainder(full, sent string) string {
@@ -505,7 +505,7 @@ func (o *responder) fail(status int, code string) {
 		return
 	}
 	b, _ := json.Marshal(errorBody(code, "the model call failed"))
-	fmt.Fprintf(o.w, "data: %s\n\n", b)
+	_, _ = fmt.Fprintf(o.w, "data: %s\n\n", b)
 }
 
 func errorBody(code, msg string) map[string]any {

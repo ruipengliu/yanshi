@@ -207,7 +207,7 @@ func Capabilities(p Provider, arts *artifact.Service) []nodesdk.Capability {
 			if err != nil {
 				return nil, fmt.Errorf("artifact %s: %w", id, err)
 			}
-			defer rc.Close()
+			defer func() { _ = rc.Close() }()
 			// 工件只能导入其所属 Session 的沙箱。
 			if m.SessionID != SessionOf(sandboxID(ctx)) {
 				return nil, fmt.Errorf("artifact %s: %w", id, artifact.ErrNotFound)

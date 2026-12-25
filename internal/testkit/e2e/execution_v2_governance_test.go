@@ -853,7 +853,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 			}
 			// 同一 (effect_id, jti) 重放消费必须被 ErrReplay 拒绝。
 			if replayErr := stores.Effects.ConsumeApproval(t.Context(), row.Key, vExec); !errors.Is(replayErr, effect.ErrReplay) {
-				return nil, fmt.Errorf("expected ErrReplay on second ConsumeApproval, got %v", replayErr)
+				return nil, fmt.Errorf("expected ErrReplay on second ConsumeApproval, got %w", replayErr)
 			}
 			return &effect.Evidence{
 				Key: row.Key, AdapterID: row.AdapterID, Recipient: row.Recipient,
@@ -864,7 +864,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 	}
 	proof2, err := core.Service.ApproveEffect(t.Context(), sid2, eff2, "user", adapter2.Command, effect.MaxApprovalTTL)
 	executionMust(t, err)
-	adapter2.Command.ApprovalTarget.Approver = "user"
+	adapter2.Command.Approver = "user"
 	executionMust(t, core.Service.DispatchEffect(t.Context(), sid2, eff2, adapter2, proof2))
 
 	// 推进超过 MaxApprovalTTL 后 VerifyExecution 拒绝过期凭证。

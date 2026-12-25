@@ -128,9 +128,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, feed.ErrDeleted):
-		fmt.Fprint(w, "event: session_deleted\ndata: {}\n\n")
+		_, _ = fmt.Fprint(w, "event: session_deleted\ndata: {}\n\n")
 	case errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil:
-		fmt.Fprint(w, "event: token_expired\ndata: {}\n\n")
+		_, _ = fmt.Fprint(w, "event: token_expired\ndata: {}\n\n")
 	}
 }
 

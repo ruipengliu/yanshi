@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 
@@ -167,6 +168,9 @@ func (s *Service) releaseRejectedBudget(ctx context.Context, sid, receiptID, fen
 			}
 			if fence, readErr := lookupProposal(ctx, stores.Proposals, sid, fenceID, digest); readErr != nil || fence != nil {
 				return session.Decision{}, readErr
+			}
+			if st.Seq > math.MaxInt64 {
+				return session.Decision{}, effect.ErrInvalid
 			}
 			_, err = stores.Proposals.PutProposalReceipt(ctx, effect.ProposalReceipt{
 				SessionID: sid, ProposalID: fenceID, ProposalDigest: digest, AcceptedSeq: int64(st.Seq),

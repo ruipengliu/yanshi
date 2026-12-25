@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"math"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
@@ -13,7 +14,12 @@ func (w *Worker) notifyRange(ctx context.Context, afterSeq, upToSeq uint64) {
 	if w.cfg.Notify == nil || w.st == nil || upToSeq <= afterSeq {
 		return
 	}
-	events, err := w.cfg.Store.Log.Read(ctx, w.st.SessionID, afterSeq, int(upToSeq-afterSeq))
+	span := upToSeq - afterSeq
+	if span > math.MaxInt {
+		w.cfg.Logger.Warn("event range exceeds limit for notification", "session", w.st.SessionID)
+		return
+	}
+	events, err := w.cfg.Store.Log.Read(ctx, w.st.SessionID, afterSeq, int(span))
 	if err != nil {
 		w.cfg.Logger.Warn("read events for notification failed", "session", w.st.SessionID, "err_code", tracing.ErrorCode(err))
 		return

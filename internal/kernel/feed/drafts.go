@@ -1,6 +1,8 @@
 package feed
 
 import (
+	"math"
+
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -30,7 +32,11 @@ func (ds *drafts) lookup(run string) *output {
 	}
 	f := &output{}
 	if r := ds.initial.Executions[run]; r != nil {
-		f.attempt, f.terminal = uint32(r.ExecEpoch), r.Status.Terminal() || r.Status == session.ExecutionWaiting
+		if r.ExecEpoch > math.MaxUint32 {
+			f.attempt, f.terminal = math.MaxUint32, true
+		} else {
+			f.attempt, f.terminal = uint32(r.ExecEpoch), r.Status.Terminal() || r.Status == session.ExecutionWaiting
+		}
 	}
 	ds.outputs[run] = f
 	return f
@@ -68,7 +74,12 @@ func (ds *drafts) before(e *v2.Event) error {
 	case *v2.Event_ExecutionStarted:
 		m := p.ExecutionStarted
 		f := ds.lookup(m.GetExecId())
-		f.attempt, f.terminal = uint32(m.GetExecEpoch()), false
+		epoch := m.GetExecEpoch()
+		if epoch > math.MaxUint32 {
+			f.attempt, f.terminal = math.MaxUint32, true
+			return ds.cancel(f, seq, "interrupted")
+		}
+		f.attempt, f.terminal = uint32(epoch), false
 		if f.last.Attempt < f.attempt {
 			return ds.cancel(f, seq, "interrupted")
 		}
@@ -123,7 +134,7 @@ func (ds *drafts) finish(execID string, execEpoch uint64, seq uint64) error {
 		if !ok {
 			break
 		}
-		if d.StreamKey() != execID || (execEpoch != 0 && d.Attempt != uint32(execEpoch)) || d.AfterSeq >= seq {
+		if d.StreamKey() != execID || (execEpoch != 0 && (execEpoch > math.MaxUint32 || d.Attempt != uint32(execEpoch))) || d.AfterSeq >= seq {
 			ds.pending = new(d)
 			break
 		}

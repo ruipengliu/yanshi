@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -79,6 +80,11 @@ func (s Store) write(ctx context.Context, id string, fn func(pgx.Tx) error) erro
 }
 
 func (s Store) Put(ctx context.Context, snap *v2.SessionSnapshot) error {
+	seq := snap.GetSeq()
+	if seq > math.MaxInt64 {
+		return fmt.Errorf("pgsnapshot: seq %d overflows int64", seq)
+	}
+	seqArg := int64(seq)
 	b, err := proto.Marshal(snap)
 	if err != nil {
 		return err
@@ -93,7 +99,7 @@ func (s Store) Put(ctx context.Context, snap *v2.SessionSnapshot) error {
 			SET seq = EXCLUDED.seq, data = EXCLUDED.data, updated_at = now()
 			WHERE session_snapshots.seq < EXCLUDED.seq
 			  AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`,
-			id, int64(snap.GetSeq()), b)
+			id, seqArg, b)
 		return err
 	})
 }

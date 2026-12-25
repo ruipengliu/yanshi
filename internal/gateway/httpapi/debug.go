@@ -66,7 +66,7 @@ func (s *Server) addFault(w http.ResponseWriter, r *http.Request) {
 	}
 	rule, err := s.Faults.Add(req)
 	if err != nil {
-		s.fail(w, fmt.Errorf("%w: %v", service.ErrInvalid, err))
+		s.fail(w, fmt.Errorf("%w: %w", service.ErrInvalid, err))
 		return
 	}
 	if s.Logger != nil {

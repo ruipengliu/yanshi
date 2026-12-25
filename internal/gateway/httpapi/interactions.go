@@ -51,14 +51,14 @@ func (s *Server) respondInteraction(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, artifact.ErrTooLarge)
 			return
 		}
-		s.fail(w, fmt.Errorf("%w: %v", service.ErrInvalid, err))
+		s.fail(w, fmt.Errorf("%w: %w", service.ErrInvalid, err))
 		return
 	}
 	var req interactionResponseRequest
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		s.fail(w, fmt.Errorf("%w: %v", service.ErrInvalid, err))
+		s.fail(w, fmt.Errorf("%w: %w", service.ErrInvalid, err))
 		return
 	}
 	var trailing any
@@ -208,9 +208,12 @@ func (s *Server) interactionModerationBlocks(r *http.Request, st *session.State,
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	switch {
 	case strings.HasPrefix(meta.MimeType, "image/"), strings.HasPrefix(meta.MimeType, "audio/"):
+		if meta.Size < 0 {
+			return nil, fmt.Errorf("%w: invalid artifact size", service.ErrInvalid)
+		}
 		return []*v2.ContentBlock{{Kind: &v2.ContentBlock_Media{Media: &v2.Media{
 			Uri: ref, Name: meta.Name, MimeType: meta.MimeType, Size: uint64(meta.Size),
 		}}}}, nil

@@ -143,7 +143,7 @@ func (k *Kernel) dispatchCustomAdapter(callCtx context.Context, custom effect.Ad
 	if err != nil {
 		return nil, err
 	}
-	if d.Request.DispatchEpoch != uint64(sent.DispatchEpoch) || d.Request.DeliveryNo != uint64(sent.DeliveryNo) {
+	if sent.DispatchEpoch < 0 || sent.DeliveryNo < 0 || d.Request.DispatchEpoch != uint64(sent.DispatchEpoch) || d.Request.DeliveryNo != uint64(sent.DeliveryNo) {
 		return nil, effect.ErrTransition
 	}
 	return cc.DispatchControlled(callCtx, sent, d)
@@ -261,7 +261,7 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 		if err != nil {
 			return nil, err
 		}
-		if d.Request.DispatchEpoch != uint64(sent.DispatchEpoch) || d.Request.DeliveryNo != uint64(sent.DeliveryNo) {
+		if sent.DispatchEpoch < 0 || sent.DeliveryNo < 0 || d.Request.DispatchEpoch != uint64(sent.DispatchEpoch) || d.Request.DeliveryNo != uint64(sent.DeliveryNo) {
 			return nil, effect.ErrTransition
 		}
 		res, execErr = ci.InvokeControlled(callCtx, d)
@@ -548,7 +548,7 @@ type disclosureEffects struct {
 
 func retryAuthorizationError(err error) error {
 	if permanentDisclosureDenial(err) {
-		return fmt.Errorf("%w: %s", effect.ErrInvalid, err)
+		return fmt.Errorf("%w: %s", effect.ErrInvalid, err.Error())
 	}
 	return err
 }
@@ -561,7 +561,7 @@ func permanentDisclosureDenial(err error) bool {
 	if cause := errors.Unwrap(err); cause != nil {
 		return permanentDisclosureDenial(cause)
 	}
-	return err == policy.ErrDenied || err == policy.ErrWithdrawn || err == artifact.ErrNotFound
+	return errors.Is(err, policy.ErrDenied) || errors.Is(err, policy.ErrWithdrawn) || errors.Is(err, artifact.ErrNotFound)
 }
 
 func (x disclosureEffects) MarkDispatchStarted(ctx context.Context, key effect.Key, dispatch effect.Dispatch) (effect.Effect, error) {

@@ -45,13 +45,13 @@ func keygen(args []string) error {
 			return fmt.Errorf("%s already exists; refusing to overwrite", p)
 		}
 	}
-	if err := os.MkdirAll(*dir, 0o755); err != nil {
+	if err := os.MkdirAll(*dir, 0o750); err != nil {
 		return err
 	}
 	if err := os.WriteFile(*keyOut, priv, 0o600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(cfgPath, conf, 0o644); err != nil {
+	if err := os.WriteFile(cfgPath, conf, 0o600); err != nil {
 		return err
 	}
 	fmt.Printf("私钥 %s（勿提交、勿部署到 yanshi）\n业务线配置 %s（kid %s）\n", *keyOut, cfgPath, k.KID)

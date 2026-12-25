@@ -75,7 +75,7 @@ func TestSummaryExecutionTransaction(t *testing.T) {
 				executionMust(t, err)
 			}
 			core, proposal, _ := newExecutionCore(t, stores, clk, gen)
-			seedExecution(t, ctx, core.Store, sid)
+			seedExecution(ctx, t, core.Store, sid)
 			st, err := core.Store.Load(ctx, sid)
 			executionMust(t, err)
 			meta, err := core.Artifacts.Put(ctx, sid, "summary.txt", "text/plain", strings.NewReader("摘要"))
@@ -121,7 +121,7 @@ func TestSummaryExecutionTransaction(t *testing.T) {
 			if reply, err := s.SubmitProposal(ctx, sid, proposal, nil); reply != nil || !errors.Is(err, fail) {
 				t.Fatalf("failed summary submission = %v, %v", reply, err)
 			}
-			assertExecutionLog(t, ctx, stores, sid, 2, 0)
+			assertExecutionLog(ctx, t, stores, sid, 2, 0)
 			if has, err := stores.Summaries.HasSession(ctx, sid); has || err != nil {
 				t.Fatalf("rollback left summary rows or dependency edges: %v, %v", has, err)
 			}
@@ -193,7 +193,7 @@ func TestSummaryProposalRevocationAfterCommit(t *testing.T) {
 	executionMust(t, err)
 	stores := wiring.Memory(clk)
 	core, proposal, _ := newExecutionCore(t, stores, clk, gen)
-	seedExecution(t, ctx, core.Store, sid)
+	seedExecution(ctx, t, core.Store, sid)
 	meta, err := core.Artifacts.Put(ctx, sid, "summary.txt", "text/plain", strings.NewReader("摘要"))
 	executionMust(t, err)
 	ref := artifact.URI(meta.ID)
@@ -309,7 +309,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			}
 			core, proposal, command := newExecutionCore(t, stores, clk, gen)
 			s := core.Service
-			seedExecution(t, ctx, core.Store, sid)
+			seedExecution(ctx, t, core.Store, sid)
 			executionMust(t, stores.Budgets.InitBudget(ctx, "biz", "user", proposal.ExecId, sid, map[string]int64{"calls": 3}, clk.Now()))
 			resolve := s.ResolveEffect
 			s.ResolveEffect = func(ctx context.Context, st *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
@@ -341,8 +341,8 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			if reply, err := s.SubmitProposal(ctx, sid, proposal, nil); !errors.Is(err, session.ErrTooManyConflicts) || reply != nil {
 				t.Fatalf("conflicting submission = %v, %v", reply, err)
 			}
-			assertExecutionLog(t, ctx, stores, sid, 2, 0)
-			assertExecutionRows(t, ctx, pool, sid, [7]int{0, 0, 0, 2, 0, 0, 1})
+			assertExecutionLog(ctx, t, stores, sid, 2, 0)
+			assertExecutionRows(ctx, t, pool, sid, [7]int{0, 0, 0, 2, 0, 0, 1})
 			if _, err := stores.Queue.Claim(ctx, "test", time.Minute, workqueue.Pool{SessionID: sid}); !errors.Is(err, workqueue.ErrEmpty) {
 				t.Fatalf("failed submission woke the work item: %v", err)
 			}
@@ -373,8 +373,8 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 				t.Fatal("committed execution is missing its snapshot artifact reference")
 			}
 			key := effect.Key{SessionID: sid, EffectID: first.reply.GetEffectIdsByIntent()["send"]}
-			assertExecutionLog(t, ctx, stores, sid, 3, 0)
-			assertExecutionRows(t, ctx, pool, sid, [7]int{1, 1, 0, 3, 0, 1, 0})
+			assertExecutionLog(ctx, t, stores, sid, 3, 0)
+			assertExecutionRows(ctx, t, pool, sid, [7]int{1, 1, 0, 3, 0, 1, 0})
 			lease, err = stores.Queue.Claim(ctx, "test", time.Minute, workqueue.Pool{SessionID: sid})
 			executionMust(t, err)
 			executionMust(t, stores.Queue.Release(ctx, lease, true))
@@ -406,7 +406,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			if row.DispatchStage != effect.Ready || row.DeliveryNo != 0 {
 				t.Fatalf("uncommitted dispatch leaked: %+v", row)
 			}
-			assertExecutionLog(t, ctx, stores, sid, 3, 0)
+			assertExecutionLog(ctx, t, stores, sid, 3, 0)
 			s.ExecutionTransaction = tx
 			executionMust(t, s.DispatchEffect(ctx, sid, key.EffectID, adapter, effect.ApprovalProof{}))
 			st, err := core.Store.Load(ctx, sid)
@@ -442,8 +442,8 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 				t.Fatalf("uncommitted evidence leaked: %+v", row)
 			}
 			assertBudget(3, 0)
-			assertExecutionLog(t, ctx, stores, sid, 6, 1)
-			assertExecutionRows(t, ctx, pool, sid, [7]int{1, 1, 0, 6, 1, 0, 0})
+			assertExecutionLog(ctx, t, stores, sid, 6, 1)
+			assertExecutionRows(ctx, t, pool, sid, [7]int{1, 1, 0, 6, 1, 0, 0})
 
 			s.ExecutionTransaction = tx
 			clk.Advance(5 * time.Second)
@@ -465,15 +465,15 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			executionMust(t, reconciler.Step(ctx, 1))
 			executionMust(t, s.RecordEffectEvidence(ctx, evidence))
 			assertBudget(0, 3)
-			envelopes := assertExecutionLog(t, ctx, stores, sid, 7, 2)
+			envelopes := assertExecutionLog(ctx, t, stores, sid, 7, 2)
 			if outcomes != 1 || envelopes[1].Kind != outbox.EffectReconciledAfterClose || envelopes[1].CallID != key.EffectID {
 				t.Fatalf("late evidence: outcomes=%d, outbox=%+v", outcomes, envelopes)
 			}
 			if _, err := stores.Queue.Claim(ctx, "test", time.Minute, workqueue.Pool{SessionID: sid}); !errors.Is(err, workqueue.ErrEmpty) {
 				t.Fatalf("late evidence woke the session: %v", err)
 			}
-			assertExecutionRows(t, ctx, pool, sid, [7]int{1, 1, 1, 7, 2, 0, 0})
-			assertExecutionRows(t, ctx, wrongPool, sid, [7]int{})
+			assertExecutionRows(ctx, t, pool, sid, [7]int{1, 1, 1, 7, 2, 0, 0})
+			assertExecutionRows(ctx, t, wrongPool, sid, [7]int{})
 			if wrongPool != nil {
 				for _, c := range []struct {
 					p    *pgxpool.Pool
@@ -526,7 +526,7 @@ func TestMemoryExecutionTombstoneRollsBack(t *testing.T) {
 	executionMust(t, err)
 	stores := wiring.Memory(clk)
 	core, proposal, _ := newExecutionCore(t, stores, clk, gen)
-	seedExecution(t, ctx, core.Store, sid)
+	seedExecution(ctx, t, core.Store, sid)
 	tx := core.Service.ExecutionTransaction
 	core.Service.ExecutionTransaction = afterExecution(tx, func(context.Context, service.ExecutionStores) error {
 		_, err := stores.Deletions.Mark(ctx, &lifecycle.Tombstone{
@@ -537,7 +537,7 @@ func TestMemoryExecutionTombstoneRollsBack(t *testing.T) {
 	if reply, err := core.Service.SubmitProposal(ctx, sid, proposal, nil); reply != nil || !errors.Is(err, session.ErrGone) {
 		t.Fatalf("deleted proposal = %v, %v", reply, err)
 	}
-	envelopes := assertExecutionLog(t, ctx, stores, sid, 2, 1)
+	envelopes := assertExecutionLog(ctx, t, stores, sid, 2, 1)
 	if envelopes[0].Kind != outbox.SessionDeleted {
 		t.Fatalf("deletion outbox = %+v", envelopes)
 	}
@@ -572,7 +572,7 @@ func TestExecutionRecheckRequeuesCompletedDeletion(t *testing.T) {
 	executionMust(t, err)
 	stores := wiring.Memory(clk)
 	core, proposal, _ := newExecutionCore(t, stores, clk, gen)
-	seedExecution(t, ctx, core.Store, sid)
+	seedExecution(ctx, t, core.Store, sid)
 
 	injected := errors.New("temporary failure deleting execution log")
 	core.Store.Log = &failOnceExecutionLogDelete{Log: stores.Log, err: injected}
@@ -592,7 +592,7 @@ func TestExecutionRecheckRequeuesCompletedDeletion(t *testing.T) {
 	if reply, err := core.Service.SubmitProposal(ctx, sid, proposal, nil); reply != nil || !errors.Is(err, session.ErrGone) || !errors.Is(err, injected) {
 		t.Fatalf("submission racing a completed deletion = %v, %v", reply, err)
 	}
-	assertExecutionLog(t, ctx, stores, sid, 3, 1)
+	assertExecutionLog(ctx, t, stores, sid, 3, 1)
 	for _, queue := range []workqueue.Queue{stores.Queue, stores.JanitorQueue} {
 		if has, err := queue.(workqueue.Inspector).Contains(ctx, sid); err != nil || !has {
 			t.Fatalf("expected the late wake and the cleanup job: has=%v err=%v", has, err)
@@ -604,7 +604,7 @@ func TestExecutionRecheckRequeuesCompletedDeletion(t *testing.T) {
 	if !worked {
 		t.Fatal("janitor did not retry the completed deletion")
 	}
-	envelopes := assertExecutionLog(t, ctx, stores, sid, 0, 1)
+	envelopes := assertExecutionLog(ctx, t, stores, sid, 0, 1)
 	if envelopes[0].Kind != outbox.SessionDeleted {
 		t.Fatalf("outbox after cleanup = %+v", envelopes)
 	}
@@ -670,7 +670,7 @@ func newExecutionCore(t *testing.T, stores wiring.Stores, clk clock.Clock, gen i
 	return core, proposal, effect.ApprovalInput{ParamsJSON: params, Projection: projection}
 }
 
-func seedExecution(t *testing.T, ctx context.Context, store *session.Store, sid string) {
+func seedExecution(ctx context.Context, t *testing.T, store *session.Store, sid string) {
 	t.Helper()
 	executionMust(t, store.Commit(ctx, &session.State{SessionID: sid},
 		&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "biz", EndUser: "user", Target: &v2.TargetRef{TargetId: "companion", Version: "1"}}}},
@@ -678,7 +678,7 @@ func seedExecution(t *testing.T, ctx context.Context, store *session.Store, sid 
 	))
 }
 
-func assertExecutionLog(t *testing.T, ctx context.Context, stores wiring.Stores, sid string, events, out int) []outbox.Envelope {
+func assertExecutionLog(ctx context.Context, t *testing.T, stores wiring.Stores, sid string, events, out int) []outbox.Envelope {
 	t.Helper()
 	log, err := stores.Log.Read(ctx, sid, 0, 0)
 	executionMust(t, err)
@@ -690,7 +690,7 @@ func assertExecutionLog(t *testing.T, ctx context.Context, stores wiring.Stores,
 	return envelopes
 }
 
-func assertExecutionRows(t *testing.T, ctx context.Context, pool *pgxpool.Pool, sid string, want [7]int) {
+func assertExecutionRows(ctx context.Context, t *testing.T, pool *pgxpool.Pool, sid string, want [7]int) {
 	t.Helper()
 	if pool == nil {
 		return
@@ -721,10 +721,10 @@ func TestExecutionAuthoritativeSources(t *testing.T) {
 	stores := wiring.Memory(clk)
 	core, p, _ := newExecutionCore(t, stores, clk, gen)
 	s := core.Service
-	seedExecution(t, ctx, core.Store, sid)
+	seedExecution(ctx, t, core.Store, sid)
 	sourceSession, err := gen.Session("user")
 	executionMust(t, err)
-	seedExecution(t, ctx, core.Store, sourceSession)
+	seedExecution(ctx, t, core.Store, sourceSession)
 	source, err := core.Artifacts.Put(ctx, sourceSession, "source.txt", "text/plain", strings.NewReader("受管正文"))
 	executionMust(t, err)
 	_, err = s.PutConsent(ctx, "biz", "user", consent.Kind("finance"))
@@ -808,7 +808,7 @@ func TestRejectedProposalReleasesBudget(t *testing.T) {
 	sid, err := gen.Session("user")
 	executionMust(t, err)
 	core, p, _ := newExecutionCore(t, stores, clk, gen)
-	seedExecution(t, ctx, core.Store, sid)
+	seedExecution(ctx, t, core.Store, sid)
 	s := core.Service
 	resolve := s.ResolveEffect
 	s.ResolveEffect = func(ctx context.Context, st *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
@@ -945,7 +945,7 @@ func TestReconcilerPollsFirstDeliveryWhenDisclosureRejectsRetry(t *testing.T) {
 			}
 			sid, err := gen.Session("user")
 			executionMust(t, err)
-			seedExecution(t, ctx, core.Store, sid)
+			seedExecution(ctx, t, core.Store, sid)
 			executionMust(t, stores.Consents.Put(ctx, "biz", "user", "export", clk.Now()))
 			p.Intents[0].DataLabels = []string{"consent:export"}
 			submitted, err := svc.SubmitProposal(ctx, sid, p, nil)

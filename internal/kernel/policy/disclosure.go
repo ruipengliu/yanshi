@@ -163,8 +163,8 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 	}
 	for _, c := range req.Mandatory {
 		if c.GetKind() == "" || c.GetVersion() == 0 ||
-			!((e.MandatoryValidator != nil && e.MandatoryValidator(c)) ||
-				(req.MandatoryValidator != nil && req.MandatoryValidator(c))) {
+			((e.MandatoryValidator == nil || !e.MandatoryValidator(c)) &&
+				(req.MandatoryValidator == nil || !req.MandatoryValidator(c))) {
 			return denied("unknown mandatory constraint")
 		}
 	}
@@ -205,7 +205,7 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 	if d.Decision == Deny {
 		return denied("risk hook denied disclosure")
 	}
-	req.TaintContext = req.TaintContext.BindConsentOrigins(req.BusinessLine)
+	req.TaintContext = req.BindConsentOrigins(req.BusinessLine)
 	// 风控追加的标签由本次裁决所属业务线声明，不能借用混读材料的声明方。
 	for _, kind := range ConsentKinds(d.Labels) {
 		if !slices.Contains(labels, "consent:"+string(kind)) {
@@ -237,7 +237,7 @@ func needsApproval(req DisclosureRequest, labels []string) bool {
 	if req.Exit == ExitThirdPartyA2A {
 		return true
 	}
-	if !(req.Untrusted() || req.Provenance == v2.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE) {
+	if !req.Untrusted() && req.Provenance != v2.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE {
 		return false
 	}
 	if req.Exit == ExitReplyArtifact || (req.Exit == ExitMemoryScheduleWrite && req.ReadOnly && req.Local) {

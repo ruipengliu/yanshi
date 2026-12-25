@@ -82,7 +82,7 @@ type admissionResult struct {
 	err     error
 }
 
-func queueAdmission(t *testing.T, a *admission, ctx context.Context, class admissionClass, id int, done chan<- admissionResult) {
+func queueAdmission(ctx context.Context, t *testing.T, a *admission, class admissionClass, id int, done chan<- admissionResult) {
 	t.Helper()
 	a.mu.Lock()
 	n := a.queued()
@@ -115,7 +115,7 @@ func TestAdmissionTwoClassesFIFO(t *testing.T) {
 	// 逆优先级入队，每类两位；每次交付后由测试放行下一位。
 	for class := backgroundRun; class >= interactive; class-- {
 		for i := range 2 {
-			queueAdmission(t, a, classContext(class), class, int(class)*2+i, done)
+			queueAdmission(classContext(class), t, a, class, int(class)*2+i, done)
 		}
 	}
 	held()
@@ -130,10 +130,10 @@ func TestAdmissionMinimumBackground(t *testing.T) {
 	holders := []func(){holdAdmission(t, a, interactive), holdAdmission(t, a, interactive), holdAdmission(t, a, interactive)}
 	done := make(chan admissionResult, 6)
 	for id := range 3 {
-		queueAdmission(t, a, classContext(backgroundRun), backgroundRun, 10+id, done)
+		queueAdmission(classContext(backgroundRun), t, a, backgroundRun, 10+id, done)
 	}
 	for id := range 3 {
-		queueAdmission(t, a, classContext(interactive), interactive, id, done)
+		queueAdmission(classContext(interactive), t, a, interactive, id, done)
 	}
 	holders[0]()
 	bg1 := nextAdmission(t, done, 10)
@@ -183,7 +183,7 @@ func TestAdmissionCancelledWaiterDoesNotLeak(t *testing.T) {
 				ctx, cancel := context.WithCancel(classContext(class))
 				defer cancel()
 				done := make(chan admissionResult, 1)
-				queueAdmission(t, a, ctx, class, 0, done)
+				queueAdmission(ctx, t, a, class, 0, done)
 				if granted {
 					// 持锁取消再交付，保证取消清理看到的等待者已从队列移除。
 					a.mu.Lock()

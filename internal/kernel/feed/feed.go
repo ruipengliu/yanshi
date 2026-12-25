@@ -5,6 +5,7 @@ package feed
 import (
 	"context"
 	"errors"
+	"math"
 	"reflect"
 	"slices"
 	"sync"
@@ -81,7 +82,7 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 	var trace streamTrace
 	if observing {
 		trace = streamTrace{tracer: tracer, session: id, seen: st.Seq}
-		if a := st.Active(); a != nil && a.Status == session.ExecutionRunning {
+		if a := st.Active(); a != nil && a.Status == session.ExecutionRunning && a.ExecEpoch <= math.MaxUint32 {
 			trace.start(a.ExecID, uint32(a.ExecEpoch), st.Seq)
 		}
 		defer func() { trace.finish(streamErr) }()

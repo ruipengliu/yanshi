@@ -622,7 +622,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 	stReady2, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
 	pNet, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
-		ProposalId: "p-mcp-net", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: stReady2.Seq - stReady2.Seq + stReady2.Executions[sub.ExecID].StateRev, ConsumedSeq: stReady2.Seq,
+		ProposalId: "p-mcp-net", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: stReady2.Executions[sub.ExecID].StateRev, ConsumedSeq: stReady2.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{mcpTransportErr},

@@ -142,7 +142,7 @@ func TestLoadProvidersKeepsYAMLValuesOutOfErrors(t *testing.T) {
 		if strings.Contains(err.Error(), marker) {
 			t.Fatal("error exposed the raw YAML value")
 		}
-		if c.field == "headers" && !(strings.Contains(err.Error(), "openrouter") || strings.Contains(err.Error(), "provider #2")) {
+		if c.field == "headers" && !strings.Contains(err.Error(), "openrouter") && !strings.Contains(err.Error(), "provider #2") {
 			t.Fatal("expected original provider name or ordinal")
 		}
 	}

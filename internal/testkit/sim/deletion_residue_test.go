@@ -24,7 +24,7 @@ func (p lateWorkspaceStop) Stop(ctx context.Context, id string) error {
 	if err := p.beforeCommit(); err != nil {
 		return err
 	}
-	if err := p.Provider.Ensure(ctx, id); err != nil {
+	if err := p.Ensure(ctx, id); err != nil {
 		return err
 	}
 	if err := p.Provider.Stop(ctx, id); err != nil {

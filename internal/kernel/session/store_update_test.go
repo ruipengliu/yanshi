@@ -79,7 +79,7 @@ func TestUpdateStopsOnDecideError(t *testing.T) {
 		calls++
 		return Decision{Events: []*v2.Event{steered("r1")}}, boom
 	})
-	if err != boom {
+	if !errors.Is(err, boom) {
 		t.Fatalf("err = %v, want the decide error itself", err)
 	}
 	if calls != 1 || head(t, log) != 3 || st.Seq != 3 {

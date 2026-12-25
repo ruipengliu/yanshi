@@ -72,7 +72,7 @@ func testBudgetRecovery(t *testing.T, mode string, postgres bool) {
 			&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}}))
 		p.ConsumedSeq = 3
 	} else {
-		seedExecution(t, ctx, core.Store, sid)
+		seedExecution(ctx, t, core.Store, sid)
 	}
 	s := core.Service
 	resolve := s.ResolveEffect

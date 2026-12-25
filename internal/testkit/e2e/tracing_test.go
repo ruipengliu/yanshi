@@ -133,11 +133,11 @@ func TestTracingAcrossRoles(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = conn.CloseNow() })
-		writeTraceNode(t, ctx, conn, &v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: &v2.Hello{
+		writeTraceNode(ctx, t, conn, &v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: &v2.Hello{
 			NodeId: "device", Label: "phone", BusinessLine: "bl", EndUser: "u",
 			Capabilities: []*v2.CapabilitySpec{{Name: "probe", Idempotent: true, Risk: v2.Risk_RISK_LOW}},
 		}}})
-		if msg := readTraceNode(t, ctx, conn); msg.GetWelcome() == nil {
+		if msg := readTraceNode(ctx, t, conn); msg.GetWelcome() == nil {
 			t.Fatalf("expected Welcome, got %v", msg)
 		}
 		return conn
@@ -151,29 +151,29 @@ func TestTracingAcrossRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := readTraceNode(t, ctx, device).GetInvoke()
+	first := readTraceNode(ctx, t, device).GetInvoke()
 	if first.GetExecId() != res.ExecID || first.GetSessionId() != sid {
 		t.Fatalf("first Invoke = %v", first)
 	}
 	traceID := tracing.TraceID(res.ExecID)
-	awaitTrace(t, ctx, recorder, traceID, "node.deliver", "")
+	awaitTrace(ctx, t, recorder, traceID, "node.deliver", "")
 	_ = device.CloseNow()
 	device = dial()
-	replay := readTraceNode(t, ctx, device).GetInvoke()
+	replay := readTraceNode(ctx, t, device).GetInvoke()
 	if !proto.Equal(first, replay) {
 		t.Fatalf("redelivered Invoke = %v, want %v", replay, first)
 	}
-	writeTraceNode(t, ctx, device, &v2.NodeMessage{Msg: &v2.NodeMessage_Result{Result: &v2.InvokeResult{
+	writeTraceNode(ctx, t, device, &v2.NodeMessage{Msg: &v2.NodeMessage_Result{Result: &v2.InvokeResult{
 		CallId: replay.GetCallId(), Content: model.TextBlocks("device result"),
 	}}})
 	for {
-		if msg := readTraceNode(t, ctx, device); msg.GetResultAck().GetCallId() == first.GetCallId() {
+		if msg := readTraceNode(ctx, t, device); msg.GetResultAck().GetCallId() == first.GetCallId() {
 			break
 		}
 	}
 	defer device.CloseNow()
 
-	opened := awaitTrace(t, ctx, recorder, traceID, "interaction.open", "")
+	opened := awaitTrace(ctx, t, recorder, traceID, "interaction.open", "")
 	intID := traceFields(opened[len(opened)-1])[tracing.FieldEffectID].String()
 	if err := gwCore.Service.RespondInteraction(ctx, sid, service.InteractionResponse{
 		EffectID: intID, Version: 1, ResponseID: "r-trace", Responder: "u", ResponseSHA256: strings.Repeat("a", 64),
@@ -299,7 +299,7 @@ func (d *traceDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.P
 	return prop, nil
 }
 
-func awaitTrace(t *testing.T, ctx context.Context, recorder *tracing.Recorder, traceID, name, kind string) []slog.Record {
+func awaitTrace(ctx context.Context, t *testing.T, recorder *tracing.Recorder, traceID, name, kind string) []slog.Record {
 	t.Helper()
 	for {
 		records := recorder.Records()
@@ -391,7 +391,7 @@ func traceFields(rec slog.Record) map[string]slog.Value {
 	return f
 }
 
-func writeTraceNode(t *testing.T, ctx context.Context, conn *websocket.Conn, msg *v2.NodeMessage) {
+func writeTraceNode(ctx context.Context, t *testing.T, conn *websocket.Conn, msg *v2.NodeMessage) {
 	t.Helper()
 	b, err := proto.Marshal(msg)
 	if err != nil {
@@ -402,7 +402,7 @@ func writeTraceNode(t *testing.T, ctx context.Context, conn *websocket.Conn, msg
 	}
 }
 
-func readTraceNode(t *testing.T, ctx context.Context, conn *websocket.Conn) *v2.GatewayMessage {
+func readTraceNode(ctx context.Context, t *testing.T, conn *websocket.Conn) *v2.GatewayMessage {
 	t.Helper()
 	_, b, err := conn.Read(ctx)
 	if err != nil {

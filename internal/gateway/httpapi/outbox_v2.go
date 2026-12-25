@@ -54,7 +54,8 @@ func (s *Server) writeOutboxV2(w http.ResponseWriter, data proto.Message) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(raw)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(raw) //nolint:gosec // G705: application/json protojson response
 }
 
 func (s *Server) discoverOutboxV2(w http.ResponseWriter, r *http.Request) {
@@ -291,7 +292,14 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 	if after == snapshot {
 		return response, nil
 	}
-	batch := int(min(snapshot-after, uint64(min(req.Limit, 256))))
+	limit := min(req.Limit, 256)
+	if limit <= 0 {
+		return nil, outbox.ErrInvalid
+	}
+	batch := limit
+	if rem := snapshot - after; rem <= 256 && int(rem) < batch {
+		batch = int(rem)
+	}
 	rows, err := store.Log.Read(ctx, sid, after, batch)
 	if err != nil {
 		return nil, err

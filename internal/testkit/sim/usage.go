@@ -78,7 +78,7 @@ func (w *World) deleteAccount() error {
 	}
 	ids = append(ids, b.Sessions...)
 	if devices, err := w.push.List(ctx, "bl", user); err != nil || len(devices) > 0 {
-		return fmt.Errorf("invariant: deleted account %s still has %d push devices (err %v)", user, len(devices), err)
+		return fmt.Errorf("invariant: deleted account %s still has %d push devices (err %w)", user, len(devices), err)
 	}
 	w.Stats.AccountDeletions++
 	w.deletedUsers = append(w.deletedUsers, user)

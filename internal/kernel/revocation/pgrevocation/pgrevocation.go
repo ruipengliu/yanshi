@@ -4,6 +4,7 @@ package pgrevocation
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -23,13 +24,19 @@ func scan(k revocation.Key, row pgx.Row) (revocation.Record, error) {
 	r := revocation.Record{Key: k}
 	var epoch int64
 	err := row.Scan(&r.SessionID, &epoch, &r.RevokedAt, &r.Reason, &r.UpdatedAt)
+	if err != nil {
+		return r, err
+	}
+	if epoch < 0 {
+		return r, revocation.ErrInvalid
+	}
 	r.MinValidEpoch = uint64(epoch)
 	r.RevokedAt, r.UpdatedAt = r.RevokedAt.UTC(), r.UpdatedAt.UTC()
-	return r, err
+	return r, nil
 }
 
 func (s Store) Revoke(ctx context.Context, r revocation.Record) (revocation.Record, error) {
-	if !r.Valid() {
+	if !r.Valid() || r.MinValidEpoch > math.MaxInt64 {
 		return revocation.Record{}, revocation.ErrInvalid
 	}
 	if err := pg.CheckPool(ctx, nil); err != nil {

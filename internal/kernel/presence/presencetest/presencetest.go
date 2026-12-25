@@ -226,7 +226,10 @@ func Run(t *testing.T, newStore func(t *testing.T) presence.Store) {
 			t.Fatal("deleting one session affected another")
 		}
 		select {
-		case <-done:
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
 		case <-time.After(5 * time.Second):
 			t.Fatal("deleting the session did not wake waiters")
 		}

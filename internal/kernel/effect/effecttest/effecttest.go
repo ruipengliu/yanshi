@@ -331,6 +331,16 @@ func newIssuer(t *testing.T, c clock.Clock) issuer {
 func (i issuer) permit(t *testing.T, e effect.Effect) effect.VerifiedExecution {
 	t.Helper()
 	now := i.Clock.Now()
+	if e.DispatchEpoch < 0 || e.DeliveryNo < 0 {
+		t.Fatalf("negative effect counters: dispatch_epoch=%d delivery_no=%d", e.DispatchEpoch, e.DeliveryNo)
+	}
+	var dispatchEpoch, deliveryNo uint64
+	if e.DispatchEpoch >= 0 {
+		dispatchEpoch = uint64(e.DispatchEpoch)
+	}
+	if e.DeliveryNo >= 0 {
+		deliveryNo = uint64(e.DeliveryNo)
+	}
 	b := auth.ExecutionProofBinding{
 		ProtocolVersion: 1, Audience: e.AdapterID, BusinessLine: "bl", EndUser: "user",
 		SessionID: e.SessionID, ExecID: e.ExecID, EffectID: e.EffectID,
@@ -338,7 +348,7 @@ func (i issuer) permit(t *testing.T, e effect.Effect) effect.VerifiedExecution {
 		Operation: "write", CapabilityID: e.CapabilityID, CapabilityVersion: e.CapabilityVersion,
 		CanonicalizerVersion: "jcs", PolicyVersion: "v1", DataLabelsSHA256: digest,
 		ParamsSHA256: e.ParamsSHA256, ProjectionSHA256: e.ProjectionSHA256,
-		DispatchEpoch: uint64(e.DispatchEpoch), DeliveryNo: uint64(e.DeliveryNo), SessionSeq: 1,
+		DispatchEpoch: dispatchEpoch, DeliveryNo: deliveryNo, SessionSeq: 1,
 		RevocationEpoch: e.AuthorizationEpoch, Deadline: now.Add(time.Minute),
 		ApprovalRequired: e.ApprovalProofID != "", ApprovalJTI: e.ApprovalProofID,
 	}

@@ -58,7 +58,7 @@ func (c *client) post(path string, body any, out any) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		msg, _ := io.ReadAll(resp.Body)
 		return fmt.Errorf("%s: %s %s", path, resp.Status, bytes.TrimSpace(msg))
@@ -195,7 +195,7 @@ func (c *client) followOnce(ctx context.Context, sid string, last *string) error
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("stream: %s", resp.Status)
 	}
@@ -286,7 +286,7 @@ func (c *client) upload(sid, path string) (*v2.ContentBlock, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	a := &nodesdk.Artifacts{BaseURL: c.base, TokenSource: c.token}
 	return a.Upload(context.Background(), sid, filepath.Base(path), "", f)
 }

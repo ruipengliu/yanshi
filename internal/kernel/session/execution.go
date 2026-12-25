@@ -233,7 +233,7 @@ func (s *State) applyExecution(e *v2.Event) error {
 	case *v2.Event_ExecutionInterrupted:
 		m := p.ExecutionInterrupted
 		exec := s.Executions[m.GetExecId()]
-		if exec == nil || (!exec.Active && !(exec.Status == ExecutionDone && len(exec.PendingEffectIDs(s)) > 0)) {
+		if exec == nil || (!exec.Active && (exec.Status != ExecutionDone || len(exec.PendingEffectIDs(s)) == 0)) {
 			return errors.New("ExecutionInterrupted requires an active execution")
 		}
 		next := *exec

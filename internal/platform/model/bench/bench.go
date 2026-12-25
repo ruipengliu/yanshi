@@ -92,8 +92,12 @@ func (Provider) Generate(ctx context.Context, req *model.Request, onDelta func(m
 			onDelta(model.Delta{Text: fmt.Sprintf("片段%d ", i)})
 		}
 	}
+	var inTokens uint64
+	if est := model.EstimateRequest(req); est > 0 {
+		inTokens = uint64(est)
+	}
 	resp := &model.Response{Model: "bench/" + req.Model, Usage: &v2.Usage{
-		InputTokens: uint64(model.EstimateRequest(req)), OutputTokens: chunks * 4,
+		InputTokens: inTokens, OutputTokens: chunks * 4,
 	}}
 	if tool {
 		resp.ToolCalls = []*model.ToolCall{{CallId: "c", Capability: p.tool, ArgumentsJson: "{}"}}

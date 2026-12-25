@@ -97,7 +97,12 @@ func RunDeletionBarrier(t *testing.T, s session.Snapshots, d lifecycle.Deletions
 				ready.Done()
 				<-start
 				for j := range 8 {
-					if err := put(id, uint64(n*j+i+1)); err != nil {
+					seq := n*j + i + 1
+					if seq < 0 {
+						t.Errorf("invalid seq: %d", seq)
+						return
+					}
+					if err := put(id, uint64(seq)); err != nil {
 						t.Errorf("Put: %v", err)
 						return
 					}

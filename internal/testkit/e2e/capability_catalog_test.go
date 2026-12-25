@@ -61,7 +61,8 @@ func TestNodeListCached(t *testing.T) {
 		}
 		return len(ts)
 	}
-	if tools() != 1 || tools() != 1 {
+	first, second := tools(), tools()
+	if first != 1 || second != 1 {
 		t.Fatal("want one device tool")
 	}
 	if tool, err := c.Resolve(ctx, target, []string{"device:*"}, "phone__read_file"); err != nil || tool == nil {

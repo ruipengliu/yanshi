@@ -281,7 +281,7 @@ func forbiddenImport(source, target string, isTest bool) string {
 			inTree(target, wiring, "internal/kernel/runtime", "internal/kernel/node", "internal/kernel/sandbox", "internal/kernel/workqueue") {
 			return "扩展适配器不得依赖内核装配或执行设施"
 		}
-		if srcLayer == "gateway" && !(source == "internal/gateway" && target == wiring) &&
+		if srcLayer == "gateway" && (source != "internal/gateway" || target != wiring) &&
 			inTree(target, wiring, "internal/kernel/runtime", "internal/kernel/sandbox", "internal/kernel/effect/pgeffect") {
 			return "网关不得依赖内核装配、执行或效果存储实现"
 		}

@@ -170,6 +170,9 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		if err != nil {
 			return session.Decision{}, err
 		}
+		if row.DeliveryNo < 0 || row.DispatchEpoch < 0 {
+			return session.Decision{}, effect.ErrInvalid
+		}
 		return session.Decision{Events: []*v2.Event{
 			{Envelope: executionEnvelope(st, exec), Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
 				EffectId: row.EffectID, AdapterId: row.AdapterID, CapabilityVersion: row.CapabilityVersion,
@@ -239,7 +242,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 			return session.Decision{}, ErrConflict
 		}
 		if scope := indexed.ResponderScope; len(scope) > 0 &&
-			!slices.Contains(scope, resp.Responder) && !(userDevice && slices.Contains(scope, user)) {
+			!slices.Contains(scope, resp.Responder) && (!userDevice || !slices.Contains(scope, user)) {
 			return session.Decision{}, policy.ErrDenied
 		}
 		if indexed.RespondedSeq != 0 {
@@ -297,6 +300,9 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 			envelope = executionEnvelope(st, exec)
 			declared := session.TaintEnvelope(st, policy.DeclareConsentLabels(labels, st.Created.GetBusinessLine()))
 			envelope.Provenance, envelope.DataLabels, envelope.Mandatory = provenance, declared.DataLabels, declared.Mandatory
+		}
+		if row.DispatchEpoch < 0 {
+			return session.Decision{}, effect.ErrInvalid
 		}
 		return session.Decision{Wake: true, Events: []*v2.Event{
 			{Envelope: envelope, Payload: &v2.Event_InteractionResponded{InteractionResponded: response}},

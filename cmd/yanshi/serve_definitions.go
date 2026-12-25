@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -25,7 +26,7 @@ func loadServeTargets(dirsSpec string, explicit bool) (*target.MemRegistry, erro
 		if dir == "" {
 			continue
 		}
-		info, err := os.Stat(dir)
+		info, err := os.Stat(filepath.Clean(dir)) //nolint:gosec // G703: operator-supplied CLI config path
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) && !explicit && dir == "targets" {
 				continue

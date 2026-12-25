@@ -137,7 +137,7 @@ func (q *Queue) promote(ctx context.Context, d due, before time.Time) (int, erro
 		return 0, err
 	}
 	if !joined {
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 	}
 	tag, err := tx.Exec(ctx, `WITH moved AS (
 		DELETE FROM work_dues WHERE session_id = $1 AND ord = $2 AND due_at <= $3 RETURNING *)

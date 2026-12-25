@@ -343,7 +343,7 @@ func New(opts Options) (*World, error) {
 
 	w.core = wiring.New(wrapped, wiring.Options{
 		Clock:      w.clock,
-		IDs:        func(prefix string) ids.Generator { return ids.Sequential(prefix) },
+		IDs:        ids.Sequential,
 		Targets:    targets,
 		HTTPClient: &http.Client{Transport: w.decider},
 		Blobs:      artifact.NewMemBlobs(),

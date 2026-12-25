@@ -124,7 +124,7 @@ func goldenAwaitFinal(t *testing.T, log eventlog.Log, sid string, g uint64) gold
 func goldenAwaitDown(t *testing.T, w *goldenWire, match func(*v2.GatewayMessage) bool) *v2.GatewayMessage {
 	t.Helper()
 	for {
-		m := goldenPlaybackNext(t, w.ctx, w.down)
+		m := goldenPlaybackNext(w.ctx, t, w.down)
 		if match(m) {
 			return m
 		}
@@ -136,19 +136,19 @@ func goldenNormal(t *testing.T) goldenTrace {
 	st, _ := goldenMemory()
 	gateway := instance(t, st, 0, true)
 	ctx, player, media, _, handler := goldenScenario(t, seed)
-	w := newGoldenWire(t, ctx, gateway.URL, nil)
-	client := goldenPlaybackClient(t, ctx, w.srv.URL, "phone")
+	w := newGoldenWire(ctx, t, gateway.URL, nil)
+	client := goldenPlaybackClient(ctx, t, w.srv.URL, "phone")
 	sid, err := client.CreateSession(ctx, "dev", "")
 	goldenMust(t, err)
 	call, err := client.StartCall(ctx, sid, handler)
 	goldenMust(t, err)
 	script, samples := goldenReply(seed, 1, 3, true)
 	st.voice.Sessions()[0].Emit(script...)
-	done := goldenWaitEvent(t, ctx, media, func(e *v2.CallEvent) bool { return e.GetResponseDone() != nil }).GetResponseDone()
+	done := goldenWaitEvent(ctx, t, media, func(e *v2.CallEvent) bool { return e.GetResponseDone() != nil }).GetResponseDone()
 	g := done.GetGeneration()
 	trace := newGoldenTrace("normal", g)
 	trace.media(t, w, g, 3, true)
-	first := goldenPlaybackNext(t, ctx, w.acks)
+	first := goldenPlaybackNext(ctx, t, w.acks)
 	trace.ack(t, call.StreamID(), first, false)
 	w.ack(first)
 	consumed := player.consume(t, 6)
@@ -162,7 +162,7 @@ func goldenNormal(t *testing.T) goldenTrace {
 	if !call.PlaybackDrained(g) {
 		t.Fatal("宿主排空后 SDK 未发出终态报告")
 	}
-	a := goldenPlaybackNext(t, ctx, w.acks)
+	a := goldenPlaybackNext(ctx, t, w.acks)
 	if !a.GetFinal() || a.GetPlayedThrough() != 6 {
 		t.Fatalf("完整播放 ACK = %v", a)
 	}
@@ -176,7 +176,7 @@ func goldenNormal(t *testing.T) goldenTrace {
 	}
 	trace.final(t, f, "terminal_final", 1)
 	goldenMust(t, call.Hangup(ctx))
-	goldenWaitEvent(t, ctx, media, isEnded("hangup"))
+	goldenWaitEvent(ctx, t, media, isEnded("hangup"))
 	return trace
 }
 
@@ -232,8 +232,8 @@ func goldenCancel(t *testing.T, seed uint64, boundary time.Duration, outcome str
 		clk.Advance(time.Duration(seed%4+1) * time.Millisecond)
 		stop(c, msg)
 	}
-	w := newGoldenWire(t, ctx, gateway.URL, nil)
-	client := goldenPlaybackClient(t, ctx, w.srv.URL, "phone")
+	w := newGoldenWire(ctx, t, gateway.URL, nil)
+	client := goldenPlaybackClient(ctx, t, w.srv.URL, "phone")
 	sid, err := client.CreateSession(ctx, "dev", "")
 	goldenMust(t, err)
 	call, err := client.StartCall(ctx, sid, handler)
@@ -242,15 +242,15 @@ func goldenCancel(t *testing.T, seed uint64, boundary time.Duration, outcome str
 	begin := clk.Now()
 	script, _ := goldenReply(seed, 1, 3, false)
 	voice.Emit(script...)
-	last := goldenWaitEvent(t, ctx, media, func(e *v2.CallEvent) bool { return e.GetAudio().GetChunkSeq() == 3 }).GetAudio()
+	last := goldenWaitEvent(ctx, t, media, func(e *v2.CallEvent) bool { return e.GetAudio().GetChunkSeq() == 3 }).GetAudio()
 	g := last.GetGeneration()
 	trace := newGoldenTrace("lossInterrupt", g)
 	trace.media(t, w, g, 3, false)
-	first := goldenPlaybackNext(t, ctx, w.acks)
+	first := goldenPlaybackNext(ctx, t, w.acks)
 	trace.ack(t, call.StreamID(), first, true)
 	trace.play(player.consume(t, 1))
 	goldenReport(t, call, player, g)
-	second := goldenPlaybackNext(t, ctx, w.acks)
+	second := goldenPlaybackNext(ctx, t, w.acks)
 	if second.GetPlayedThrough() != 1 {
 		t.Fatalf("丢失的进度 ACK = %v", second)
 	}
@@ -263,10 +263,10 @@ func goldenCancel(t *testing.T, seed uint64, boundary time.Duration, outcome str
 	gatewayStart := goldenHistogram(t, metrics.StreamCancelGateway)
 	deviceStart := goldenHistogram(t, metrics.StreamCancelDevice)
 	goldenMust(t, call.Interrupt(ctx))
-	local := goldenPlaybackNext(t, ctx, cancels)
+	local := goldenPlaybackNext(ctx, t, cancels)
 	timings.device = append(timings.device, clk.Now().Sub(spoken))
 	trace.action(fmt.Sprintf("cancel(%d)", trace.ordinal(local.GetGeneration())))
-	control := goldenPlaybackNext(t, ctx, w.controls)
+	control := goldenPlaybackNext(ctx, t, w.controls)
 	if local.GetCancelId() != control.GetCancelId() || local.GetGeneration() != g || local.GetStreamId() != call.StreamID() {
 		t.Fatal("本地取消没有绑定到实际上行目标")
 	}
@@ -280,7 +280,7 @@ func goldenCancel(t *testing.T, seed uint64, boundary time.Duration, outcome str
 		t.Fatal("网关取消回执没有绑定到本地取消")
 	}
 	timings.gateway = append(timings.gateway, sealed.Sub(relay))
-	remote := goldenPlaybackNext(t, ctx, requested)
+	remote := goldenPlaybackNext(ctx, t, requested)
 	if outcome != "silent" {
 		clk.Advance(time.Duration(seed%7+6) * time.Millisecond)
 		kind := realtime.ResponseDone
@@ -298,7 +298,7 @@ func goldenCancel(t *testing.T, seed uint64, boundary time.Duration, outcome str
 	if !call.PlaybackStopped(g) {
 		t.Fatal("宿主停播报告未被 SDK 接受")
 	}
-	a := goldenPlaybackNext(t, ctx, w.acks)
+	a := goldenPlaybackNext(ctx, t, w.acks)
 	if a.GetCancelId() != local.GetCancelId() || a.GetPlayedThrough() != 1 || a.StopElapsedUs == nil || a.GetFinal() {
 		t.Fatalf("停播 ACK = %v", a)
 	}
@@ -331,7 +331,7 @@ func goldenCancel(t *testing.T, seed uint64, boundary time.Duration, outcome str
 	}
 	trace.final(t, f, "window_expired", 1)
 	goldenMust(t, call.Hangup(ctx))
-	goldenWaitEvent(t, ctx, media, isEnded("hangup"))
+	goldenWaitEvent(ctx, t, media, isEnded("hangup"))
 	wantRemote, wantUnknown := uint64(0), 1
 	if outcome == "proof" {
 		wantRemote, wantUnknown = 1, 0
@@ -357,13 +357,13 @@ func goldenConsecutive(t *testing.T, timings *goldenDelays) {
 		clk.Advance(3 * time.Millisecond)
 		stop(c, msg)
 	}
-	w := newGoldenWire(t, ctx, gateway.URL, func(m *v2.GatewayMessage) bool {
+	w := newGoldenWire(ctx, t, gateway.URL, func(m *v2.GatewayMessage) bool {
 		e := m.GetCallEvent()
 		return m.GetStreamCancelled() != nil ||
 			e.GetAudio().GetResponseId() == "reply-1" && e.GetAudio().GetChunkSeq() != 2 ||
 			e.GetResponseDone().GetResponseId() == "reply-1"
 	})
-	client := goldenPlaybackClient(t, ctx, w.srv.URL, "phone")
+	client := goldenPlaybackClient(ctx, t, w.srv.URL, "phone")
 	sid, err := client.CreateSession(ctx, "dev", "")
 	goldenMust(t, err)
 	call, err := client.StartCall(ctx, sid, handler)
@@ -378,12 +378,12 @@ func goldenConsecutive(t *testing.T, timings *goldenDelays) {
 	oldDone := goldenAwaitDown(t, w, func(m *v2.GatewayMessage) bool { return m.GetCallEvent().GetResponseDone() != nil })
 	w.write(1, first)
 	w.write(1, second)
-	goldenWaitEvent(t, ctx, media, func(e *v2.CallEvent) bool { return e.GetAudio().GetChunkSeq() == 2 })
+	goldenWaitEvent(ctx, t, media, func(e *v2.CallEvent) bool { return e.GetAudio().GetChunkSeq() == 2 })
 	g := first.GetCallEvent().GetAudio().GetGeneration()
-	oldAck := goldenPlaybackNext(t, ctx, w.acks)
+	oldAck := goldenPlaybackNext(ctx, t, w.acks)
 	player.consume(t, 1)
 	goldenReport(t, call, player, g)
-	newAck := goldenPlaybackNext(t, ctx, w.acks)
+	newAck := goldenPlaybackNext(ctx, t, w.acks)
 	w.ack(newAck)
 	w.ack(oldAck)
 	w.ack(newAck)
@@ -398,18 +398,18 @@ func goldenConsecutive(t *testing.T, timings *goldenDelays) {
 	sealed := clk.Now()
 	timings.gateway = append(timings.gateway, sealed.Sub(vad))
 	w.write(1, vadFrame)
-	if note := goldenPlaybackNext(t, ctx, cancels); note.GetGeneration() != g || note.GetReason() != "speech_started" {
+	if note := goldenPlaybackNext(ctx, t, cancels); note.GetGeneration() != g || note.GetReason() != "speech_started" {
 		t.Fatal("提供方 VAD 没有单独触发第一次打断")
 	}
 	timings.device = append(timings.device, clk.Now().Sub(sealed))
 	if !call.PlaybackStopped(g) {
 		t.Fatal("SDK 没有记录 VAD 停播")
 	}
-	w.ack(goldenPlaybackNext(t, ctx, w.acks))
+	w.ack(goldenPlaybackNext(ctx, t, w.acks))
 
 	script, _ = goldenReply(seed, 2, 1, false)
 	voice.Emit(script...)
-	secondAudio := goldenWaitEvent(t, ctx, media, func(e *v2.CallEvent) bool { return e.GetAudio().GetResponseId() == "reply-2" }).GetAudio()
+	secondAudio := goldenWaitEvent(ctx, t, media, func(e *v2.CallEvent) bool { return e.GetAudio().GetResponseId() == "reply-2" }).GetAudio()
 	if secondAudio.GetGeneration() != g+1 {
 		t.Fatal("第一次打断后未开启新代")
 	}
@@ -429,7 +429,7 @@ func goldenConsecutive(t *testing.T, timings *goldenDelays) {
 		}
 		return e.GetText().GetText() == barrier
 	})
-	goldenWaitEvent(t, ctx, media, func(e *v2.CallEvent) bool {
+	goldenWaitEvent(ctx, t, media, func(e *v2.CallEvent) bool {
 		if e.GetAudio().GetResponseId() == "reply-1" || e.GetResponseDone().GetResponseId() == "reply-1" {
 			t.Error("换代后旧音频或终帧仍然进入宿主")
 		}
@@ -441,9 +441,9 @@ func goldenConsecutive(t *testing.T, timings *goldenDelays) {
 	goldenReport(t, call, player, secondAudio.GetGeneration())
 	spoken := clk.Now()
 	goldenMust(t, call.Interrupt(ctx))
-	local := goldenPlaybackNext(t, ctx, cancels)
+	local := goldenPlaybackNext(ctx, t, cancels)
 	timings.device = append(timings.device, clk.Now().Sub(spoken))
-	ctl := goldenPlaybackNext(t, ctx, w.controls)
+	ctl := goldenPlaybackNext(ctx, t, w.controls)
 	relay := clk.Now()
 	clk.Advance(5 * time.Millisecond)
 	w.interrupt(ctl)
@@ -466,7 +466,7 @@ func goldenConsecutive(t *testing.T, timings *goldenDelays) {
 	// 先收到新代的终帧，确保迟到旧终帧没有封住该代。
 	script, _ = goldenReply(seed, 3, 3, true)
 	voice.Emit(script...)
-	third := goldenWaitEvent(t, ctx, media, func(e *v2.CallEvent) bool {
+	third := goldenWaitEvent(ctx, t, media, func(e *v2.CallEvent) bool {
 		if e.GetResponseDone().GetResponseId() == "reply-1" || e.GetAudio().GetResponseId() == "reply-1" {
 			t.Error("旧代迟到的媒体帧进入了宿主")
 		}
@@ -478,7 +478,7 @@ func goldenConsecutive(t *testing.T, timings *goldenDelays) {
 		t.Fatal("迟到旧终帧封住了新代次")
 	}
 	for {
-		a := goldenPlaybackNext(t, ctx, w.acks)
+		a := goldenPlaybackNext(ctx, t, w.acks)
 		w.ack(a)
 		if a.GetGeneration() == third.GetGeneration() && a.GetFinal() {
 			break
@@ -493,7 +493,7 @@ func goldenConsecutive(t *testing.T, timings *goldenDelays) {
 		}
 	}
 	goldenMust(t, call.Hangup(ctx))
-	goldenWaitEvent(t, ctx, media, isEnded("hangup"))
+	goldenWaitEvent(ctx, t, media, isEnded("hangup"))
 	t.Log("seed=65 VAD=1 连续打断=2 乱序 ACK=1 重复 ACK=1 乱序音频=1 重复音频=1 迟到音频=1 迟到 ResponseDone=1 网关过滤迟到提供方帧=2")
 }
 
@@ -502,10 +502,10 @@ func goldenMissing(t *testing.T) {
 	st, _ := goldenMemory()
 	gateway := instance(t, st, 0, true)
 	ctx, player, media, _, handler := goldenScenario(t, seed)
-	w := newGoldenWire(t, ctx, gateway.URL, func(m *v2.GatewayMessage) bool {
+	w := newGoldenWire(ctx, t, gateway.URL, func(m *v2.GatewayMessage) bool {
 		return m.GetCallEvent().GetAudio().GetChunkSeq() == 2
 	})
-	client := goldenPlaybackClient(t, ctx, w.srv.URL, "phone")
+	client := goldenPlaybackClient(ctx, t, w.srv.URL, "phone")
 	sid, err := client.CreateSession(ctx, "dev", "")
 	goldenMust(t, err)
 	call, err := client.StartCall(ctx, sid, handler)
@@ -513,7 +513,7 @@ func goldenMissing(t *testing.T) {
 	script, samples := goldenReply(seed, 1, 3, true)
 	st.voice.Sessions()[0].Emit(script...)
 	dropped := goldenAwaitDown(t, w, func(m *v2.GatewayMessage) bool { return m.GetCallEvent().GetAudio().GetChunkSeq() == 2 })
-	g := goldenWaitEvent(t, ctx, media, func(e *v2.CallEvent) bool { return e.GetResponseDone() != nil }).GetResponseDone().GetGeneration()
+	g := goldenWaitEvent(ctx, t, media, func(e *v2.CallEvent) bool { return e.GetResponseDone() != nil }).GetResponseDone().GetGeneration()
 	if dropped.GetCallEvent().GetAudio().GetGeneration() != g {
 		t.Fatal("丢片没有命中目标代次")
 	}
@@ -528,7 +528,7 @@ func goldenMissing(t *testing.T) {
 		t.Fatal("带缺片的播放没有排空")
 	}
 	for {
-		a := goldenPlaybackNext(t, ctx, w.acks)
+		a := goldenPlaybackNext(ctx, t, w.acks)
 		w.ack(a)
 		if a.GetFinal() {
 			break
@@ -542,7 +542,7 @@ func goldenMissing(t *testing.T) {
 		t.Fatalf("缺片的 FINAL = %v", f.fact)
 	}
 	goldenMust(t, call.Hangup(ctx))
-	goldenWaitEvent(t, ctx, media, isEnded("hangup"))
+	goldenWaitEvent(ctx, t, media, isEnded("hangup"))
 	t.Log("seed=69 缺片=1 跨缺口消费=2")
 }
 
@@ -651,7 +651,7 @@ func goldenCloseDelete(t *testing.T) {
 			core := wiring.New(st.Stores, wiring.Options{Clock: clk})
 			gateway := instance(t, st, 0, true)
 			ctx, _, media, _, handler := goldenScenario(t, seed)
-			client := goldenPlaybackClient(t, ctx, gateway.URL, "phone")
+			client := goldenPlaybackClient(ctx, t, gateway.URL, "phone")
 			sid, err := client.CreateSession(ctx, "dev", "")
 			goldenMust(t, err)
 			call, err := client.StartCall(ctx, sid, handler)
@@ -659,7 +659,7 @@ func goldenCloseDelete(t *testing.T) {
 			voice := st.voice.Sessions()[0]
 			script, _ := goldenReply(seed, 1, 3, false)
 			voice.Emit(script...)
-			g := goldenWaitEvent(t, ctx, media, func(e *v2.CallEvent) bool { return e.GetAudio().GetChunkSeq() == 3 }).GetAudio().GetGeneration()
+			g := goldenWaitEvent(ctx, t, media, func(e *v2.CallEvent) bool { return e.GetAudio().GetChunkSeq() == 3 }).GetAudio().GetGeneration()
 			late := &v2.StreamEvidenceRecorded{StreamId: call.StreamID(), TerminalId: "phone", Generation: g,
 				EvidenceVersion: 1, SampleRateHz: realtime.OutputSampleRate, EndReason: "interrupted"}
 			deleteSession := func() error { return core.Service.Delete(ctx, sid, "end_user", "") }
@@ -670,8 +670,8 @@ func goldenCloseDelete(t *testing.T) {
 				go func() { <-gate; closed <- closeSession() }()
 				go func() { <-gate; deleted <- deleteSession() }()
 				close(gate)
-				goldenMust(t, goldenPlaybackNext(t, ctx, deleted))
-				if err := goldenPlaybackNext(t, ctx, closed); err != nil && !errors.Is(err, service.ErrNotFound) {
+				goldenMust(t, goldenPlaybackNext(ctx, t, deleted))
+				if err := goldenPlaybackNext(ctx, t, closed); err != nil && !errors.Is(err, service.ErrNotFound) {
 					t.Fatal(err)
 				}
 			} else {
@@ -729,29 +729,29 @@ func goldenOldEnd(t *testing.T) {
 	gateway := instance(t, st, 0, true)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	w := newGoldenWire(t, ctx, gateway.URL, func(m *v2.GatewayMessage) bool { return m.GetDelta().GetEnd() })
-	client := goldenPlaybackClient(t, ctx, w.srv.URL, "phone")
+	w := newGoldenWire(ctx, t, gateway.URL, func(m *v2.GatewayMessage) bool { return m.GetDelta().GetEnd() })
+	client := goldenPlaybackClient(ctx, t, w.srv.URL, "phone")
 	sid, err := client.CreateSession(ctx, "dev", "")
 	goldenMust(t, err)
 	draft := goldenDraft{make(chan *v2.LiveDelta, 8), make(chan struct{})}
 	defer client.Subscribe(sid, 0, draft)()
-	goldenPlaybackNext(t, ctx, draft.initial)
+	goldenPlaybackNext(ctx, t, draft.initial)
 	old := live.Delta{SessionID: sid, RunID: "draft", StreamID: "draft", Attempt: 1, Generation: 1, ChunkSeq: 1, Text: "旧代"}
 	bus.Publish(old)
-	goldenPlaybackNext(t, ctx, draft.deltas)
+	goldenPlaybackNext(ctx, t, draft.deltas)
 	old.Text, old.End = "", true
 	bus.Publish(old)
 	end := goldenAwaitDown(t, w, func(m *v2.GatewayMessage) bool { return m.GetDelta().GetEnd() })
 	next := old
 	next.Generation, next.Text, next.End = 2, "新代", false
 	bus.Publish(next)
-	if got := goldenPlaybackNext(t, ctx, draft.deltas); got.GetGeneration() != next.Generation {
+	if got := goldenPlaybackNext(ctx, t, draft.deltas); got.GetGeneration() != next.Generation {
 		t.Fatalf("新代草稿未生效，代次 = %d", got.GetGeneration())
 	}
 	w.write(1, end)
 	next.ChunkSeq, next.Text = 2, "仍可追加"
 	bus.Publish(next)
-	if got := goldenPlaybackNext(t, ctx, draft.deltas); got.GetEnd() || got.GetGeneration() != next.Generation || got.GetChunkSeq() != next.ChunkSeq {
+	if got := goldenPlaybackNext(ctx, t, draft.deltas); got.GetEnd() || got.GetGeneration() != next.Generation || got.GetChunkSeq() != next.ChunkSeq {
 		t.Fatalf("迟到 End 改变了新代草稿，代次 = %d，片号 = %d", got.GetGeneration(), got.GetChunkSeq())
 	}
 	t.Logf("seed=%d 迟到 End=1", seed)

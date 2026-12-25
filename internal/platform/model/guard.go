@@ -2,10 +2,11 @@ package model
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
-	"math/rand/v2"
+	"math/big"
 	"net"
 	"slices"
 	"sync"
@@ -254,12 +255,24 @@ func (g *Guard) backoff(attempt int, err error) time.Duration {
 		ceiling = 30 * time.Second
 	}
 	d := min(base<<attempt, ceiling)
-	d = d/2 + rand.N(d/2+1) // 抖动：[d/2, d]
+	d = d/2 + jitterDuration(d/2+1) // 抖动：[d/2, d]
 	var pe *ProviderError
 	if errors.As(err, &pe) && pe.RetryAfter > d {
 		d = pe.RetryAfter
 	}
 	return d
+}
+
+// jitterDuration 返回 [0, limit) 内的随机退避时长；limit 非正或随机源异常时退回 0（不额外抖动）。
+func jitterDuration(limit time.Duration) time.Duration {
+	if limit <= 0 {
+		return 0
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(limit)))
+	if err != nil {
+		return 0
+	}
+	return time.Duration(n.Int64())
 }
 
 // Retryable 报告失败是否是暂时的：限流、服务端错误、连接中断、流停滞。上下文超长、参数错误、鉴权失败、

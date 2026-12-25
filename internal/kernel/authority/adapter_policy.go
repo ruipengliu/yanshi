@@ -40,7 +40,7 @@ func (r *Resolver) resolveTrustedAdapterEffect(ctx context.Context, st *session.
 		err = ValidateAdapterRegistration(reg)
 	}
 	if err != nil {
-		return zero, true, fmt.Errorf("%w: %v", service.ErrInvalid, err)
+		return zero, true, fmt.Errorf("%w: %w", service.ErrInvalid, err)
 	}
 	if !reg.matchesTarget(q.BusinessLine, q.TargetID, q.TargetVersion) || !reg.matchesDestination(q) ||
 		reg.Spec.CapabilityId != q.CapabilityID || reg.Spec.CapabilityVersion != q.CapabilityVersion {
@@ -48,7 +48,7 @@ func (r *Resolver) resolveTrustedAdapterEffect(ctx context.Context, st *session.
 	}
 	scope, err := r.adapterScope(ctx, st)
 	if err != nil {
-		return zero, true, fmt.Errorf("%w: %v", service.ErrInvalid, err)
+		return zero, true, fmt.Errorf("%w: %w", service.ErrInvalid, err)
 	}
 	if !reg.allowed(scope) {
 		return zero, true, service.ErrInvalid
@@ -256,7 +256,7 @@ func (r *Resolver) listAdapters(ctx context.Context, bl, id, version string) ([]
 	}
 	for _, reg := range regs {
 		if err := ValidateAdapterRegistration(reg); err != nil {
-			return nil, fmt.Errorf("%w: %v", service.ErrInvalid, err)
+			return nil, fmt.Errorf("%w: %w", service.ErrInvalid, err)
 		}
 		if !reg.matchesTarget(bl, id, version) {
 			return nil, service.ErrInvalid

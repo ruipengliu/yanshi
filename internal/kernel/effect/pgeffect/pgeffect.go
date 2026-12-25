@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -200,6 +201,9 @@ func (b backend) Insert(ctx context.Context, e effect.Effect) error {
 		if err := lockLiveSession(ctx, tx, e.SessionID); err != nil {
 			return err
 		}
+		if e.ApprovalRevocationEpoch > math.MaxInt64 {
+			return effect.ErrInvalid
+		}
 		tag, err := pg.Exec(ctx, b.pool, `INSERT INTO effects (`+columns+`)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
 				NULL,$27,0,0,NULL,$28,NULL,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40) ON CONFLICT DO NOTHING`,
@@ -282,6 +286,9 @@ func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effe
 			}
 		}
 		if e != before {
+			if e.ApprovalRevocationEpoch > math.MaxInt64 {
+				return effect.ErrInvalid
+			}
 			_, err = pg.Exec(ctx, b.pool, `UPDATE effects SET dispatch_stage=$3,outcome_knowledge=$4,cancel_disposition=$5,
 				approval_proof_id=$6,approval_proof_token=$7,approval_approver=$8,approval_revocation_epoch=$9,
 				approval_consumed=$10,delivery_no=$11,dispatch_epoch=$12,next_reconcile_at=$13,

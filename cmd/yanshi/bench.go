@@ -142,7 +142,7 @@ waiting:
 	}
 	fmt.Println(string(b))
 	if *out != "" {
-		return os.WriteFile(*out, b, 0o644)
+		return os.WriteFile(*out, b, 0o600)
 	}
 	return nil
 }
@@ -219,7 +219,7 @@ func (u *benchUser) doAt(ctx context.Context, base, method, path string, body an
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		return benchHTTPError(resp.StatusCode)
 	}
@@ -328,7 +328,7 @@ func (u *benchUser) followOnce(ctx context.Context, base, sid string, last *stri
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return benchHTTPError(resp.StatusCode)
 	}

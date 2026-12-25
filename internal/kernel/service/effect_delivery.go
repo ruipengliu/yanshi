@@ -101,6 +101,9 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 		if err != nil {
 			return session.Decision{}, err
 		}
+		if sent.DeliveryNo < 0 || sent.DispatchEpoch < 0 {
+			return session.Decision{}, effect.ErrInvalid
+		}
 		event := &v2.Event{
 			Envelope: executionEnvelope(st, st.Executions[sent.ExecID]),
 			Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -75,7 +76,7 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 		return err
 	}
 	if !joined {
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 	}
 	// 通知与入队一起提交，到期表的撤回也属于同一事务。
 	_, err = tx.Exec(ctx, `WITH up AS (`+q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz")+`)
@@ -156,10 +157,21 @@ func returnedPriority(bl, prio string) string {
 // held 是"租约仍有效"的条件，参数 $1 session_id、$2 token、$3 now。
 const held = `session_id = $1 AND leased AND token = $2 AND lease_expires > $3`
 
+func tokenArg(tok uint64) (int64, error) {
+	if tok > math.MaxInt64 {
+		return 0, workqueue.ErrLeaseLost
+	}
+	return int64(tok), nil
+}
+
 func (q *Queue) Renew(ctx context.Context, l *workqueue.Lease, ttl time.Duration) error {
+	tok, err := tokenArg(l.Token)
+	if err != nil {
+		return err
+	}
 	now := q.clock.Now()
 	tag, err := pg.Exec(ctx, q.pool, q.q(`UPDATE work_items SET lease_expires = $4 WHERE `+held),
-		l.SessionID, int64(l.Token), now, now.Add(ttl))
+		l.SessionID, tok, now, now.Add(ttl))
 	if err != nil {
 		return err
 	}
@@ -171,12 +183,16 @@ func (q *Queue) Renew(ctx context.Context, l *workqueue.Lease, ttl time.Duration
 }
 
 func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) error {
+	tok, err := tokenArg(l.Token)
+	if err != nil {
+		return err
+	}
 	tx, joined, err := q.begin(ctx, l.SessionID)
 	if err != nil {
 		return err
 	}
 	if !joined {
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 	}
 	now := q.clock.Now()
 	if q.table == Sessions && until.After(now.Add(q.horizon)) {
@@ -186,7 +202,7 @@ func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) e
 			SELECT session_id, $5, $6, nextval('work_seq'), $4 FROM moved
 			ON CONFLICT (session_id) DO UPDATE SET business_line = EXCLUDED.business_line,
 			priority = EXCLUDED.priority, ord = EXCLUDED.ord, due_at = EXCLUDED.due_at`,
-			l.SessionID, int64(l.Token), now, until, l.Class.BusinessLine, int16(l.Class.Priority))
+			l.SessionID, tok, now, until, l.Class.BusinessLine, int16(l.Class.Priority))
 		if err != nil {
 			return err
 		}
@@ -202,7 +218,7 @@ func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) e
 			parked_until = CASE WHEN dirty THEN NULL ELSE $4::timestamptz END,
 			ready_at = CASE WHEN dirty THEN $3 ELSE $4::timestamptz END, dirty = false,
 			business_line = $5, priority = `+returnedPriority("$5", "$6")+`
-		WHERE `+held), l.SessionID, int64(l.Token), now, until, l.Class.BusinessLine, int16(l.Class.Priority))
+		WHERE `+held), l.SessionID, tok, now, until, l.Class.BusinessLine, int16(l.Class.Priority))
 	if err != nil {
 		return err
 	}
@@ -216,9 +232,13 @@ func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) e
 }
 
 func (q *Queue) Release(ctx context.Context, l *workqueue.Lease, done bool) error {
+	tok, err := tokenArg(l.Token)
+	if err != nil {
+		return err
+	}
 	now := q.clock.Now()
 	if done {
-		tag, err := pg.Exec(ctx, q.pool, q.q(`DELETE FROM work_items WHERE `+held+` AND NOT dirty`), l.SessionID, int64(l.Token), now)
+		tag, err := pg.Exec(ctx, q.pool, q.q(`DELETE FROM work_items WHERE `+held+` AND NOT dirty`), l.SessionID, tok, now)
 		if err != nil {
 			return err
 		}
@@ -229,7 +249,7 @@ func (q *Queue) Release(ctx context.Context, l *workqueue.Lease, done bool) erro
 	tag, err := pg.Exec(ctx, q.pool, q.q(`
 		UPDATE work_items SET leased = false, dirty = false, parked_until = NULL, ord = nextval('work_seq'),
 			business_line = $4, priority = `+returnedPriority("$4", "$5")+`, ready_at = $3
-		WHERE `+held), l.SessionID, int64(l.Token), now, l.Class.BusinessLine, int16(l.Class.Priority))
+		WHERE `+held), l.SessionID, tok, now, l.Class.BusinessLine, int16(l.Class.Priority))
 	if err != nil {
 		return err
 	}
@@ -265,7 +285,7 @@ func (q *Queue) Remove(ctx context.Context, sessionID string) error {
 		return err
 	}
 	if !joined {
-		defer tx.Rollback(ctx)
+		defer func() { _ = tx.Rollback(ctx) }()
 	}
 	if _, err := tx.Exec(ctx, q.q(`DELETE FROM work_items WHERE session_id = $1`), sessionID); err != nil {
 		return err

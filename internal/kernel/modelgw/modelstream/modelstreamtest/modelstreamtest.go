@@ -71,7 +71,9 @@ func Run(t *testing.T, newStore func(*testing.T, *clock.Fake) modelstream.Store)
 			})
 		}
 		wg.Wait()
-		if <-results == <-results {
+		first := <-results
+		second := <-results
+		if first == second {
 			t.Fatal("到期租约必须恰好被接管一次")
 		}
 		final, err := s.Get(ctx, key)

@@ -335,6 +335,9 @@ func (a *memExecutionAppend) stage(sid string, seq uint64, events int, write fun
 	if sid != a.sid || a.commit != nil {
 		return 0, fmt.Errorf("%w: memory execution transaction requires a single append to its session", effect.ErrInvalid)
 	}
+	if events < 0 {
+		return 0, fmt.Errorf("%w: negative event count", effect.ErrInvalid)
+	}
 	a.commit = write
 	return seq + uint64(events), nil
 }

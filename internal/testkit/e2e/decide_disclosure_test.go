@@ -119,7 +119,7 @@ func TestDecideDisclosureParity(t *testing.T) {
 			gen := ids.Sequential("disclosure")
 			sid, err := gen.Session("user")
 			executionMust(t, err)
-			seedExecution(t, ctx, k.Store, sid)
+			seedExecution(ctx, t, k.Store, sid)
 			st, err := k.Service.Load(ctx, sid)
 			executionMust(t, err)
 			taint := policy.TaintContext{Provenance: v2.Provenance_PROVENANCE_MODEL_RELAY, Labels: []string{policy.UntrustedExternal}}
@@ -206,7 +206,7 @@ func TestDecideDisclosureParity(t *testing.T) {
 			}
 			_, err = worker.Step(ctx)
 			if tc.want == http.StatusServiceUnavailable {
-				if sent != nil || err != outage || !errors.Is(err, shard.ErrUnavailable) {
+				if sent != nil || !errors.Is(err, outage) || !errors.Is(err, shard.ErrUnavailable) {
 					t.Fatalf("disclosed=%t, worker error=%v, want original shard error", sent != nil, err)
 				}
 				return
@@ -295,7 +295,7 @@ func TestDecideDisclosureInterruptions(t *testing.T) {
 				return d, tc.hookErr
 			})
 			e := &policy.Evaluator{Hooks: []policy.RiskHook{hook}}
-			if err := runtime.AuthorizeDecideRequest(ctx, st, req, e, nil); err != tc.want || view.InlineBody == nil || view.InlineOmitted {
+			if err := runtime.AuthorizeDecideRequest(ctx, st, req, e, nil); !errors.Is(err, tc.want) || view.InlineBody == nil || view.InlineOmitted {
 				t.Fatalf("err=%v, want %v without omission, view=%v", err, tc.want, view)
 			}
 		})

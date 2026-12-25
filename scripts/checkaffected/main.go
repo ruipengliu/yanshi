@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	defaultPGDSN  = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disable"
+	defaultPGDSN  = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disable" //nolint:gosec // G101: local docker-compose dev database DSN
 	defaultS3Addr = "127.0.0.1:58333"
 	simPGRegex    = "^Test(EffectsPostgresMatchesMemory|EffectsShardedMatchesMemory|PostgresMatchesMemory|ShardedPostgresMatchesMemory)$"
 	simDetRegex   = "^Test(Simulation|EffectsSimulation|ScheduleSimulation)IsDeterministic$"
@@ -82,7 +82,7 @@ func fatalf(format string, args ...any) {
 }
 
 func gitOutput(root string, args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+	cmd := exec.Command("git", args...) //nolint:gosec // G204: fixed git command with arg slice
 	cmd.Dir = root
 	var out, errBuf bytes.Buffer
 	cmd.Stdout = &out

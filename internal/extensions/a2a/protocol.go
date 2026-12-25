@@ -84,7 +84,7 @@ func (p peer) rpc(ctx context.Context, client *http.Client, id, method string, p
 	if err != nil {
 		return task{}, ErrPeerResponse
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	var reply struct {
 		JSONRPC string
 		ID      string

@@ -163,7 +163,7 @@ func TestHubIndependentSessions(t *testing.T) {
 		stop()
 		result <- err
 	}()
-	if err := receiveStreamValue(t, ctx, result); err != nil {
+	if err := receiveStreamValue(ctx, t, result); err != nil {
 		t.Fatal(err)
 	}
 }

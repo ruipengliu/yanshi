@@ -66,8 +66,12 @@ func (m *Meta) Blocked() bool {
 
 // Block 返回引用该工件的内容块。
 func (m *Meta) Block() *v2.ContentBlock {
+	var size uint64
+	if m.Size > 0 {
+		size = uint64(m.Size)
+	}
 	return &v2.ContentBlock{Kind: &v2.ContentBlock_Media{Media: &v2.Media{
-		Uri: URI(m.ID), MimeType: m.MimeType, Name: m.Name, Size: uint64(m.Size),
+		Uri: URI(m.ID), MimeType: m.MimeType, Name: m.Name, Size: size,
 	}}}
 }
 
@@ -471,7 +475,7 @@ func (s *Service) ReadExactSnapshot(ctx context.Context, sid, ref string) ([]byt
 	if err != nil {
 		return nil, err
 	}
-	defer rc.Close()
+	defer func() { _ = rc.Close() }()
 	data, err := io.ReadAll(io.LimitReader(rc, m.Size+1))
 	if err != nil {
 		return nil, err

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -77,11 +78,15 @@ func (l Ledger) Put(sessionID, callID string, r *nodesdk.Record) error {
 		}
 		result = b
 	}
-	_, err := l.Pool.Exec(ctx, insertRecord+`
+	args, err := recordArgs(callID, r, result)
+	if err != nil {
+		return err
+	}
+	_, err = l.Pool.Exec(ctx, insertRecord+`
 		ON CONFLICT (session_id, call_id) DO UPDATE SET
 			state = $3, result = $4, updated_at = $5, effect_id = $6, dispatch_epoch = $7,
 			delivery_no = $8, execution_jti = $9, approval_jti = $10, command_binding_sha256 = $11,
-			first_started_at = $12`, recordArgs(callID, r, result)...)
+			first_started_at = $12`, args...)
 	return err
 }
 
@@ -97,13 +102,16 @@ func updatedAt(r *nodesdk.Record) time.Time {
 	return r.UpdatedAt
 }
 
-func recordArgs(callID string, r *nodesdk.Record, result []byte) []any {
+func recordArgs(callID string, r *nodesdk.Record, result []byte) ([]any, error) {
+	if r.State < 0 || r.State > math.MaxInt16 {
+		return nil, fmt.Errorf("sandbox ledger: invalid state %d", r.State)
+	}
 	var first *time.Time
 	if !r.FirstStartedAt.IsZero() {
 		first = &r.FirstStartedAt
 	}
 	return []any{r.SessionID, callID, int16(r.State), result, updatedAt(r), r.EffectID, r.DispatchEpoch, r.DeliveryNo,
-		r.ExecutionJTI, r.ApprovalJTI, r.CommandBindingSHA256, first}
+		r.ExecutionJTI, r.ApprovalJTI, r.CommandBindingSHA256, first}, nil
 }
 
 // ClaimStarted 只允许同一受控命令推进投递，接管不能重置幂等窗口。
@@ -111,12 +119,16 @@ func (l Ledger) ClaimStarted(sessionID, callID string, r *nodesdk.Record) (bool,
 	if sessionID == "" || r == nil || r.SessionID != sessionID || r.State != nodesdk.StateStarted || r.EffectID == "" || r.CommandBindingSHA256 == "" {
 		return false, nil, nodesdk.ErrControlledRejected
 	}
+	args, err := recordArgs(callID, r, nil)
+	if err != nil {
+		return false, nil, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
 	defer cancel()
 	var existing *nodesdk.Record
 	var claimed bool
-	err := pgx.BeginFunc(ctx, l.Pool, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, insertRecord+" ON CONFLICT (session_id, call_id) DO NOTHING", recordArgs(callID, r, nil)...)
+	err = pgx.BeginFunc(ctx, l.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, insertRecord+" ON CONFLICT (session_id, call_id) DO NOTHING", args...)
 		if err != nil {
 			return err
 		}

@@ -100,8 +100,8 @@ func TestRejectsInvalidTransitions(t *testing.T) {
 		"steered on terminal": {[]*v2.Event{interrupted("r1"), steered("r1")}, "active execution"},
 		"duplicate exec":      {[]*v2.Event{requested("r1")}, "duplicate execution"},
 		"duplicate created":   {[]*v2.Event{created()}, "duplicate"},
-		"undispatched evid":   {[]*v2.Event{&v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{EffectId: "x", FactId: "f"}}}}, "undispatched"},
-		"unknown cancel":      {[]*v2.Event{&v2.Event{Payload: &v2.Event_EffectCancelRequested{EffectCancelRequested: &v2.EffectCancelRequested{EffectId: "x"}}}}, "unknown effect"},
+		"undispatched evid":   {[]*v2.Event{{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{EffectId: "x", FactId: "f"}}}}, "undispatched"},
+		"unknown cancel":      {[]*v2.Event{{Payload: &v2.Event_EffectCancelRequested{EffectCancelRequested: &v2.EffectCancelRequested{EffectId: "x"}}}}, "unknown effect"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -133,10 +133,10 @@ func TestExecutionProofInterop(t *testing.T) {
 			default:
 				t.Fatal(name)
 			}
-			if _, err := public.VerifyExecutionProof(token, domain, changed); err != ErrInvalidKernelToken {
+			if _, err := public.VerifyExecutionProof(token, domain, changed); !errors.Is(err, ErrInvalidKernelToken) {
 				t.Fatalf("kernel accepted %s: %v", name, err)
 			}
-			if _, err := static.VerifyExecutionProof(token, domain, adapter.ExecutionProofBinding(changed)); err != adapter.ErrInvalidToken {
+			if _, err := static.VerifyExecutionProof(token, domain, adapter.ExecutionProofBinding(changed)); !errors.Is(err, adapter.ErrInvalidToken) {
 				t.Fatalf("SDK accepted %s: %v", name, err)
 			}
 		})
@@ -193,23 +193,23 @@ func TestExecutionProofInterop(t *testing.T) {
 		t.Fatal("forged exemption accepted")
 	}
 	clk.Advance(time.Minute)
-	if _, err := r.VerifyExecutionProof(token, domain, b); err != ErrExecutionExpired {
+	if _, err := r.VerifyExecutionProof(token, domain, b); !errors.Is(err, ErrExecutionExpired) {
 		t.Fatal(err)
 	}
-	if _, err := remote.VerifyExecutionProof(token, domain, adapter.ExecutionProofBinding(b)); err != adapter.ErrExecutionExpired {
+	if _, err := remote.VerifyExecutionProof(token, domain, adapter.ExecutionProofBinding(b)); !errors.Is(err, adapter.ErrExecutionExpired) {
 		t.Fatal(err)
 	}
-	if _, err := r.VerifyApprovalProof(proof, domain, approval); err != ErrApprovalExpired {
+	if _, err := r.VerifyApprovalProof(proof, domain, approval); !errors.Is(err, ErrApprovalExpired) {
 		t.Fatal(err)
 	}
-	if _, err := remote.VerifyApprovalProof(proof, domain, adapter.ApprovalProofBinding(approval)); err != adapter.ErrApprovalExpired {
+	if _, err := remote.VerifyApprovalProof(proof, domain, adapter.ApprovalProofBinding(approval)); !errors.Is(err, adapter.ErrApprovalExpired) {
 		t.Fatal(err)
 	}
 	b.SessionSeq++
-	if _, err := r.VerifyExecutionProof(token, domain, b); err != ErrInvalidKernelToken {
+	if _, err := r.VerifyExecutionProof(token, domain, b); !errors.Is(err, ErrInvalidKernelToken) {
 		t.Fatal("expired mismatch", err)
 	}
-	if _, err := static.VerifyExecutionProof(token, domain, adapter.ExecutionProofBinding(b)); err != adapter.ErrInvalidToken {
+	if _, err := static.VerifyExecutionProof(token, domain, adapter.ExecutionProofBinding(b)); !errors.Is(err, adapter.ErrInvalidToken) {
 		t.Fatal("expired mismatch", err)
 	}
 }
@@ -325,7 +325,7 @@ func TestExecutionProofLimits(t *testing.T) {
 	for _, field := range []string{"iat", "exp", "deadline_nanos", "purpose", "unknown"} {
 		_, m := kernelJWTMap(t, token)
 		m[field] = map[string]any{"iat": t0.Add(-time.Minute).Unix(), "exp": life.ExpiresAt.Unix() + 1, "deadline_nanos": 1_000_000_000, "purpose": "approval_proof", "unknown": 1}[field]
-		if _, err := r.VerifyExecutionProof(signKernelTestJWT(t, jwt.SigningMethodEdDSA, key, "key", m), d, b); err != ErrInvalidKernelToken {
+		if _, err := r.VerifyExecutionProof(signKernelTestJWT(t, jwt.SigningMethodEdDSA, key, "key", m), d, b); !errors.Is(err, ErrInvalidKernelToken) {
 			t.Fatal("invalid expired", field, err)
 		}
 	}

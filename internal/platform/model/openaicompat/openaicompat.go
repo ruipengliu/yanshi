@@ -533,7 +533,7 @@ func (p *Provider) Generate(ctx context.Context, req *model.Request, onDelta fun
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		// 错误正文只用来识别错误码与"上下文超长"，不放进错误：它可能回显请求内容（model.ProviderError）。
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))

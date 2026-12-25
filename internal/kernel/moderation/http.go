@@ -77,7 +77,7 @@ func (h HTTP) Check(ctx context.Context, req Request) (Verdict, error) {
 	if err != nil {
 		return Verdict{}, errors.New("moderation http: request failed")
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
 		return Verdict{}, fmt.Errorf("moderation http: status %d", resp.StatusCode)

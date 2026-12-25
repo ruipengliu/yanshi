@@ -88,8 +88,8 @@ type nodeCheck struct {
 
 func (c *nodeCheck) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequest) (*v2.ExecutionCheckResponse, error) {
 	c.checks++
-	writeTraceNode(c.t, ctx, c.conn, &v2.NodeMessage{Msg: &v2.NodeMessage_ExecutionCheck{ExecutionCheck: req}})
-	return readTraceNode(c.t, ctx, c.conn).GetExecutionChecked(), nil
+	writeTraceNode(ctx, c.t, c.conn, &v2.NodeMessage{Msg: &v2.NodeMessage_ExecutionCheck{ExecutionCheck: req}})
+	return readTraceNode(ctx, c.t, c.conn).GetExecutionChecked(), nil
 }
 
 func TestControlledNode(t *testing.T) {
@@ -122,8 +122,8 @@ func TestControlledNode(t *testing.T) {
 				if tc.modern {
 					hello.DispatchFeatures = &v2.DispatchFeatures{SupportedVersions: []uint32{1}, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true}
 				}
-				writeTraceNode(t, ctx, conn, &v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: hello}})
-				welcome := readTraceNode(t, ctx, conn).GetWelcome()
+				writeTraceNode(ctx, t, conn, &v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: hello}})
+				welcome := readTraceNode(ctx, t, conn).GetWelcome()
 				if welcome == nil || (welcome.DispatchSelection.GetVersion() == 1) != tc.modern {
 					t.Fatal("wrong negotiation")
 				}
@@ -163,7 +163,7 @@ func TestControlledNode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			call := readTraceNode(t, ctx, conn).GetControlledInvoke()
+			call := readTraceNode(ctx, t, conn).GetControlledInvoke()
 			if call.GetDispatch().GetAuthorization().GetApproved() == nil {
 				t.Fatal("missing controlled approval")
 			}
@@ -202,7 +202,7 @@ func TestControlledNode(t *testing.T) {
 			}
 			_ = conn.CloseNow()
 			conn = connect()
-			again := readTraceNode(t, ctx, conn).GetControlledInvoke()
+			again := readTraceNode(ctx, t, conn).GetControlledInvoke()
 			if !proto.Equal(again, call) {
 				t.Fatal("changed pending command")
 			}
@@ -210,8 +210,8 @@ func TestControlledNode(t *testing.T) {
 			if err != nil || !proto.Equal(replay, res) || writes != 1 || check.checks != 1 {
 				t.Fatal("receipt replay", err, writes, check.checks)
 			}
-			writeTraceNode(t, ctx, conn, &v2.NodeMessage{Msg: &v2.NodeMessage_Result{Result: replay}})
-			if readTraceNode(t, ctx, conn).GetResultAck().GetCallId() != call.CallId {
+			writeTraceNode(ctx, t, conn, &v2.NodeMessage{Msg: &v2.NodeMessage_Result{Result: replay}})
+			if readTraceNode(ctx, t, conn).GetResultAck().GetCallId() != call.CallId {
 				t.Fatal("missing ack")
 			}
 			row, err := k.Stores.Effects.Get(ctx, key)

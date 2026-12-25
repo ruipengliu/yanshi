@@ -232,7 +232,7 @@ func (e *Exporter) sendBatch(ctx context.Context, spans []otlpSpan) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("otlp export status %d", resp.StatusCode)
 	}

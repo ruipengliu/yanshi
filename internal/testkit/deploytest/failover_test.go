@@ -300,7 +300,7 @@ func TestFailoverKernel(t *testing.T) {
 	run := e.kernelInput(bad, "call clock_now {}")
 	e.run(bad, run, "completed")
 	e.waitCompletion(bad, run, "")
-	prefix, err := eventlog.ReadAll(e.ctx, e.core.Stores.Log, bad, 0)
+	_, err = eventlog.ReadAll(e.ctx, e.core.Stores.Log, bad, 0)
 	must(t, err)
 	envelopes, err := e.core.Stores.Outbox.List(e.ctx, businessLine)
 	must(t, err)
@@ -348,7 +348,7 @@ func TestFailoverKernel(t *testing.T) {
 		}
 	})
 	generation := n.Generation()
-	prefix, err = eventlog.ReadAll(e.ctx, e.core.Stores.Log, bad, 0)
+	prefix, err := eventlog.ReadAll(e.ctx, e.core.Stores.Log, bad, 0)
 	must(t, err)
 	// 排空初次 LISTEN 的提示；重连必须补提示，不能只等后续写入。
 	for len(ch) > 0 {

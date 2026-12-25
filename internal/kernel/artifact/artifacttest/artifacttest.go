@@ -26,7 +26,7 @@ func RunBlob(t *testing.T, newStore func(t *testing.T) artifact.BlobStore) {
 			t.Fatal(err)
 		}
 		got, err := io.ReadAll(rc)
-		rc.Close()
+		_ = rc.Close()
 		if err != nil || !bytes.Equal(got, data) {
 			t.Fatalf("read back %d bytes, err %v", len(got), err)
 		}
@@ -63,7 +63,7 @@ func RunBlob(t *testing.T, newStore func(t *testing.T) artifact.BlobStore) {
 			t.Fatal(err)
 		}
 		got, err := io.ReadAll(rc)
-		rc.Close()
+		_ = rc.Close()
 		if err != nil || !bytes.Equal(got, data) {
 			t.Fatalf("copy read back %d bytes, err %v", len(got), err)
 		}
@@ -82,7 +82,7 @@ func RunBlob(t *testing.T, newStore func(t *testing.T) artifact.BlobStore) {
 		}
 		if rc, err := s.Get(ctx, "k2"); err == nil {
 			b, _ := io.ReadAll(rc)
-			rc.Close()
+			_ = rc.Close()
 			t.Fatalf("partial object visible: %q", b)
 		}
 	})

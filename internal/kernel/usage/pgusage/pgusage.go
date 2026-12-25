@@ -118,8 +118,14 @@ func (s Store) Report(ctx context.Context, q usage.Query) ([]usage.Row, error) {
 		var row usage.Row
 		var in, out, ms, cached int64
 		err := r.Scan(&row.Key, &row.Calls, &row.Cost, &in, &out, &ms, &cached)
+		if err != nil {
+			return row, err
+		}
+		if in < 0 || out < 0 || ms < 0 || cached < 0 {
+			return row, errors.New("pgusage: negative usage counter")
+		}
 		row.InputTokens, row.OutputTokens, row.SandboxMillis, row.CachedInputTokens = uint64(in), uint64(out), uint64(ms), uint64(cached)
-		return row, err
+		return row, nil
 	})
 }
 

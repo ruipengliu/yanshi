@@ -304,7 +304,7 @@ func (p kernelTokenPolicy) verifyApprovalProof(lookup kernelKeyLookup, token, do
 	scope := kernelScope{PurposeApprovalProof, domain}
 	var c approvalProofJWT
 	err := p.parse(lookup, token, scope, b.Audience, &c)
-	if !b.valid() || (err != nil && err != ErrApprovalExpired) ||
+	if !b.valid() || (err != nil && !errors.Is(err, ErrApprovalExpired)) ||
 		c.EffectID != b.EffectID || c.CapabilityVersion != b.CapabilityVersion || c.Resource != b.Resource ||
 		c.ParamsSHA256 != b.ParamsSHA256 || c.ProjectionSHA256 != b.ProjectionSHA256 || c.Approver != b.Approver ||
 		c.RevocationEpoch == nil || *c.RevocationEpoch != b.RevocationEpoch {

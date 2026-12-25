@@ -83,7 +83,7 @@ func (w *World) exerciseKeyedCreates() error {
 		_, err := w.attemptKeyedCreate(&check, beforeAppend)
 		w.endUserWriteHook = nil
 		if len(check.writes) != 1 {
-			return fmt.Errorf("invariant: keyed create (%s) wrote %d SessionCreated events: %v", mode, len(check.writes), err)
+			return fmt.Errorf("invariant: keyed create (%s) wrote %d SessionCreated events: %w", mode, len(check.writes), err)
 		}
 		sid := check.writes[0]
 		w.tracef("keyed create %s (%s)", sid, mode)
@@ -95,14 +95,14 @@ func (w *World) exerciseKeyedCreates() error {
 			w.Stats.CreateRepliesLost++
 			got, err := w.attemptKeyedCreate(&check, nil)
 			if err != nil || got != sid || len(check.writes) != 1 {
-				return fmt.Errorf("invariant: retry after lost create reply for %s returned %s, %v, writes %d", sid, got, err, len(check.writes))
+				return fmt.Errorf("invariant: retry after lost create reply for %s returned %s, %w, writes %d", sid, got, err, len(check.writes))
 			}
 			w.Stats.CreateReplays++
 			if err := w.svc.Delete(ctx, sid, "end_user", ""); err != nil {
 				return err
 			}
 		} else if !errors.Is(err, service.ErrNotFound) {
-			return fmt.Errorf("invariant: keyed create during %s returned %v, want not_found", mode, err)
+			return fmt.Errorf("invariant: keyed create during %s returned %w, want not_found", mode, err)
 		}
 		if err := w.retryDeletedKeyedCreate(&check); err != nil {
 			return err
@@ -116,7 +116,7 @@ func (w *World) exerciseKeyedCreates() error {
 func (w *World) retryDeletedKeyedCreate(check *keyedCreateCheck) error {
 	got, err := w.attemptKeyedCreate(check, nil)
 	if got != "" || !errors.Is(err, service.ErrNotFound) || len(check.writes) != 1 {
-		return fmt.Errorf("invariant: retry of deleted keyed Session %s returned %s, %v, writes %d", check.writes[0], got, err, len(check.writes))
+		return fmt.Errorf("invariant: retry of deleted keyed Session %s returned %s, %w, writes %d", check.writes[0], got, err, len(check.writes))
 	}
 	return nil
 }
@@ -131,10 +131,10 @@ func (w *World) checkDeletedKeyedCreates() error {
 			return err
 		}
 		if events, err := w.log.Read(ctx, sid, 0, 1); err != nil || len(events) != 0 {
-			return fmt.Errorf("invariant: deleted keyed Session %s has Events after retry: %d, %v", sid, len(events), err)
+			return fmt.Errorf("invariant: deleted keyed Session %s has Events after retry: %d, %w", sid, len(events), err)
 		}
 		if _, err := w.index.Get(ctx, check.request.EndUser, sid); !errors.Is(err, lifecycle.ErrNotFound) {
-			return fmt.Errorf("invariant: deleted keyed Session %s has index after retry: %v", sid, err)
+			return fmt.Errorf("invariant: deleted keyed Session %s has index after retry: %w", sid, err)
 		}
 	}
 	return nil

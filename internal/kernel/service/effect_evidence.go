@@ -102,6 +102,9 @@ func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.
 				env.Provenance = tainted.GetProvenance()
 			}
 		}
+		if row.DispatchEpoch < 0 {
+			return session.Decision{}, effect.ErrInvalid
+		}
 		event := &v2.Event{
 			Envelope: env,
 			Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
@@ -183,6 +186,9 @@ func (s *Service) FinishUnknownEffect(ctx context.Context, row effect.Effect, cl
 		cancel := effectCancellation(updated.CancelDisposition)
 		if cancel == v2.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
 			cancel = v2.CancelDisposition_CANCEL_DISPOSITION_NONE
+		}
+		if updated.DispatchEpoch < 0 {
+			return session.Decision{}, effect.ErrInvalid
 		}
 		return session.Decision{
 			Events: []*v2.Event{{

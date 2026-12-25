@@ -213,7 +213,7 @@ func skipSchedule(id string, c schedule.Catchup, reason string, next time.Time) 
 	if c.Skipped.Count > 0 {
 		first = c.Skipped.First
 	}
-	if c.Skipped.Count >= math.MaxUint32 {
+	if c.Skipped.Count < 0 || c.Skipped.Count >= math.MaxUint32 {
 		return session.Decision{}, fmt.Errorf("schedule skipped count overflows uint32")
 	}
 	e := &v2.Event{Payload: &v2.Event_ScheduleSkipped{ScheduleSkipped: &v2.ScheduleSkipped{

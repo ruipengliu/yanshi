@@ -108,11 +108,14 @@ func Validate(e Envelope) error {
 
 // ValidateAppend 防止事务错误地把其他 Session 或批次的信封带入。
 func ValidateAppend(sessionID string, expectedSeq uint64, count int, envelopes []Envelope) error {
+	if count < 0 {
+		return fmt.Errorf("outbox: negative event count")
+	}
 	for _, e := range envelopes {
 		if err := Validate(e); err != nil {
 			return err
 		}
-		if e.SessionID != sessionID || e.Kind == SessionDeleted || e.Seq <= expectedSeq || e.Seq > expectedSeq+uint64(count) {
+		if e.SessionID != sessionID || e.Kind == SessionDeleted || e.Seq <= expectedSeq || e.Seq-expectedSeq > uint64(count) {
 			return fmt.Errorf("outbox: envelope outside event batch")
 		}
 	}

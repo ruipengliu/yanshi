@@ -3,6 +3,7 @@ package pgoutbox
 
 import (
 	"context"
+	"math"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +29,9 @@ func Insert(ctx context.Context, tx pgx.Tx, envelopes []outbox.Envelope, notifie
 		if e.Kind == outbox.SessionDeleted {
 			reason, request = e.Reason, optional(e.DeletionRequestID)
 		} else {
+			if e.Seq > math.MaxInt64 {
+				return outbox.ErrInvalid
+			}
 			seq, endUser = int64(e.Seq), e.EndUser
 			runID, callID = optional(e.RunID), optional(e.CallID)
 			agent, version = optional(e.Agent), optional(e.AgentVersion)

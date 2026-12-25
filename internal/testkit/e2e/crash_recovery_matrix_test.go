@@ -184,7 +184,7 @@ func (p *plugpullL1) stop() error {
 	readErr := <-p.readDone
 	var exited *exec.ExitError
 	if err != nil || !errors.As(waitErr, &exited) || exited.ExitCode() != -1 {
-		return fmt.Errorf("强杀 L1: %v / %v", err, waitErr)
+		return fmt.Errorf("强杀 L1: %w / %w", err, waitErr)
 	}
 	return readErr
 }

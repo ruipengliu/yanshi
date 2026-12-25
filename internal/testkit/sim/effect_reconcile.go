@@ -43,7 +43,7 @@ func (w *World) stepEffects(quiescing bool) error {
 		late.ReceiverReceiptID = "after-delete"
 		err = w.effectSim.svc.RecordEffectEvidence(ctx, late)
 		if !errors.Is(err, session.ErrGone) && !errors.Is(err, effect.ErrDeleted) {
-			return fmt.Errorf("invariant: late evidence for deleted effect %s: %v", key.EffectID, err)
+			return fmt.Errorf("invariant: late evidence for deleted effect %s: %w", key.EffectID, err)
 		}
 		for _, part := range w.stores.Shards() {
 			if err := checkDeletedEffects(ctx, part, key.SessionID, e.budget.EndUser); err != nil {
@@ -261,11 +261,11 @@ func (w *World) finishEffect(ctx context.Context, e *simEffect) error {
 func (w *World) checkEffectBudget(ctx context.Context, e *simEffect, key effect.Key, state usage.ReservationState, reserved, consumed int64) error {
 	b, err := w.stores.Budgets.GetBudget(ctx, e.budget.BusinessLine, e.budget.EndUser, e.budget.RootExecID)
 	if err != nil || b.Reserved["calls"] != reserved || b.Consumed["calls"] != consumed {
-		return fmt.Errorf("invariant: effect %s budget = %+v, %v", key.EffectID, b, err)
+		return fmt.Errorf("invariant: effect %s budget = %+v, %w", key.EffectID, b, err)
 	}
 	r, err := w.stores.Budgets.GetReservation(ctx, usage.BudgetReservationKey{BudgetKey: e.budget, EffectID: key.EffectID, Dimension: "calls"})
 	if err != nil || r.State != state || r.SessionID != key.SessionID || r.SettledAmount != consumed || r.ReservedAmount != 3 {
-		return fmt.Errorf("invariant: effect %s reservation = %+v, %v", key.EffectID, r, err)
+		return fmt.Errorf("invariant: effect %s reservation = %+v, %w", key.EffectID, r, err)
 	}
 	fmt.Fprintf(&w.effectSim.fingerprint, "budget:%s|%s|%d|%d;", r.EffectID, r.State, b.Reserved["calls"], b.Consumed["calls"])
 	return nil
@@ -275,7 +275,7 @@ func (w *World) fingerprintEffect(ctx context.Context, e *simEffect, row effect.
 	sid := row.SessionID
 	replayed, err := w.effectSim.svc.SubmitProposal(ctx, sid, e.proposal, nil)
 	if err != nil || !proto.Equal(replayed, e.accepted) {
-		return fmt.Errorf("invariant: effect %s proposal replay diverged: %v", row.EffectID, err)
+		return fmt.Errorf("invariant: effect %s proposal replay diverged: %w", row.EffectID, err)
 	}
 	for _, ev := range []*effect.Evidence{e.unknown, e.success} {
 		if ev == nil {
@@ -287,7 +287,7 @@ func (w *World) fingerprintEffect(ctx context.Context, e *simEffect, row effect.
 		conflict := *ev
 		conflict.EvidenceRef = "different"
 		if err := w.effectSim.svc.RecordEffectEvidence(ctx, conflict); !errors.Is(err, effect.ErrConflict) {
-			return fmt.Errorf("invariant: effect %s did not deduplicate receipt %s: %v", row.EffectID, ev.ReceiverReceiptID, err)
+			return fmt.Errorf("invariant: effect %s did not deduplicate receipt %s: %w", row.EffectID, ev.ReceiverReceiptID, err)
 		}
 	}
 	dst := &w.effectSim.fingerprint

@@ -76,7 +76,7 @@ func Check(ctx context.Context, m Moderator, req Request) (Verdict, error) {
 	switch {
 	case err != nil:
 		metrics.ModerationChecks.WithLabelValues(string(req.Stage), "error").Inc()
-		return Verdict{}, fmt.Errorf("%w: %v", ErrUnavailable, err)
+		return Verdict{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	case v.Block:
 		metrics.ModerationChecks.WithLabelValues(string(req.Stage), "block").Inc()
 	default:

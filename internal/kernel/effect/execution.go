@@ -73,6 +73,7 @@ func (v VerifiedExecution) matches(e Effect, now time.Time) error {
 		b.AdapterID != e.AdapterID || b.Recipient != e.Recipient || b.Resource != e.Resource ||
 		b.CapabilityID != e.CapabilityID || b.CapabilityVersion != e.CapabilityVersion ||
 		b.ParamsSHA256 != e.ParamsSHA256 || b.ProjectionSHA256 != e.ProjectionSHA256 ||
+		e.DispatchEpoch < 0 || e.DeliveryNo < 0 ||
 		b.DispatchEpoch != uint64(e.DispatchEpoch) || b.DeliveryNo != uint64(e.DeliveryNo) ||
 		e.AuthorizationEpoch == 0 || b.RevocationEpoch != e.AuthorizationEpoch {
 		return auth.ErrInvalidKernelToken

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -70,6 +71,9 @@ func executionBinding(st *session.State, row effect.Effect, d *disclosureBinding
 	digest, err := auth.ComputeDataLabelsSHA256(labels)
 	if err != nil {
 		return auth.ExecutionProofBinding{}, nil, err
+	}
+	if row.DispatchEpoch < 0 || row.DeliveryNo < 0 {
+		return auth.ExecutionProofBinding{}, nil, effect.ErrInvalid
 	}
 	return auth.ExecutionProofBinding{
 		ProtocolVersion: 1, Audience: row.AdapterID,
@@ -219,8 +223,16 @@ func (c ExecutionCaller) allowed(st *session.State, row effect.Effect, receiver 
 // 只有全部原因都属于当前步骤的已知拒绝时，才能对外返回裁决。
 func onlyCheckErrors(err error, known ...error) bool {
 	// 缺少同意和来源已撤回是权威查询的否定结果，其他回调失败仍须逐项核对。
-	if failure, ok := err.(*policy.DisclosureFailure); ok && onlyCheckErrors(failure.Cause, policy.ErrWithdrawn) {
-		err = policy.ErrDenied
+	// 先解包单层包装并检查当前节点自身，避免 errors.As 越过 errors.Join 吞掉并列故障。
+	if cause := errors.Unwrap(err); cause != nil {
+		return onlyCheckErrors(cause, known...)
+	}
+	if reflect.TypeOf(err) == reflect.TypeFor[*policy.DisclosureFailure]() {
+		var failure *policy.DisclosureFailure
+		if errors.As(err, &failure) && failure != nil && onlyCheckErrors(failure.Cause, policy.ErrWithdrawn) {
+			return slices.ContainsFunc(known, func(target error) bool { return errors.Is(target, policy.ErrDenied) })
+		}
+		return false
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
 		causes := joined.Unwrap()
@@ -230,9 +242,6 @@ func onlyCheckErrors(err error, known ...error) bool {
 			}
 		}
 		return len(causes) > 0
-	}
-	if cause := errors.Unwrap(err); cause != nil {
-		return onlyCheckErrors(cause, known...)
 	}
 	return slices.ContainsFunc(known, func(target error) bool { return errors.Is(err, target) })
 }
@@ -323,7 +332,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 		}
 		return deny("effect_not_dispatchable", nil)
 	}
-	if uint64(row.DispatchEpoch) != req.DispatchEpoch || uint64(row.DeliveryNo) != req.DeliveryNo {
+	if row.DispatchEpoch < 0 || row.DeliveryNo < 0 || uint64(row.DispatchEpoch) != req.DispatchEpoch || uint64(row.DeliveryNo) != req.DeliveryNo {
 		return deny("delivery_mismatch", nil)
 	}
 

@@ -69,7 +69,7 @@ func TestSlotsTimeoutAndCancellation(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			wait := time.Minute
-			want := error(context.Canceled)
+			want := context.Canceled
 			if kind == "timeout" {
 				wait, want = 20*time.Millisecond, ErrBusy
 			}

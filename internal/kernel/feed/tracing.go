@@ -3,6 +3,7 @@ package feed
 import (
 	"context"
 	"errors"
+	"math"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
@@ -56,7 +57,12 @@ func (s *streamTrace) event(e *v2.Event) {
 	}
 	switch p := e.GetPayload().(type) {
 	case *v2.Event_ExecutionStarted:
-		run, attempt := p.ExecutionStarted.GetExecId(), uint32(p.ExecutionStarted.GetExecEpoch())
+		epoch := p.ExecutionStarted.GetExecEpoch()
+		if epoch > math.MaxUint32 {
+			s.end(tracing.Done)
+			return
+		}
+		run, attempt := p.ExecutionStarted.GetExecId(), uint32(epoch)
 		if s.span == nil || run != s.run || attempt != s.attempt {
 			s.start(run, attempt, s.seen)
 		}

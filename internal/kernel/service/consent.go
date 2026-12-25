@@ -93,12 +93,16 @@ func (s *Service) PutConsent(ctx context.Context, bl, eu string, kind consent.Ki
 		if err != nil {
 			return nil, err
 		}
-		if found && rev.MinValidEpoch == math.MaxInt64 {
+		if found && rev.MinValidEpoch >= math.MaxInt64 {
 			return nil, fmt.Errorf("%w: consent was permanently withdrawn", ErrConflict)
 		}
 		// 同一微秒内重授权和节点时钟回拨都不能使新同意落在撤回屏障之前。
 		if found && consentEpoch(grantAt) < rev.MinValidEpoch {
-			grantAt = time.UnixMicro(int64(rev.MinValidEpoch)).UTC()
+			epoch := rev.MinValidEpoch
+			if epoch > math.MaxInt64 {
+				return nil, fmt.Errorf("%w: consent was permanently withdrawn", ErrConflict)
+			}
+			grantAt = time.UnixMicro(int64(epoch)).UTC()
 		}
 	}
 	writeErr := s.Consents.Put(ctx, bl, eu, kind, grantAt)

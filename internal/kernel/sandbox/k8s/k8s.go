@@ -290,7 +290,7 @@ func (p *Provider) restore(ctx context.Context, id, name string) error {
 	case err != nil:
 		return err
 	default:
-		defer rc.Close()
+		defer func() { _ = rc.Close() }()
 		var stderr bytes.Buffer
 		code, err := p.Client.exec(ctx, name, container, []string{"tar", "-C", sandbox.Workspace, "-xf", "-"}, rc, io.Discard, &stderr)
 		if err != nil {

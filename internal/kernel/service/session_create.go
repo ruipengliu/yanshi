@@ -320,7 +320,7 @@ func (s *Service) resolveCreateTarget(req CreateRequest) (*v2.TargetRef, error) 
 	}
 	ref, err := s.Targets.SelectTarget(req.BusinessLine, req.TargetID, req.TargetVersion)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	return ref, nil
 }

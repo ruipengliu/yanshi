@@ -120,7 +120,8 @@ func simulateControlled(t *testing.T, scenario string) string {
 func TestControlledDispatchRecovery(t *testing.T) {
 	for _, scenario := range []string{"lost_response", "revocation", "competing_checks"} {
 		t.Run(scenario, func(t *testing.T) {
-			if simulateControlled(t, scenario) != simulateControlled(t, scenario) {
+			first, second := simulateControlled(t, scenario), simulateControlled(t, scenario)
+			if first != second {
 				t.Fatal("同种子执行许可标识不一致")
 			}
 		})

@@ -4,9 +4,10 @@ package wsgateway
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"log/slog"
-	"math/rand/v2"
+	"math/big"
 	"net/http"
 	"strconv"
 	"sync"
@@ -104,6 +105,15 @@ func (g *Gateway) admit(ctx context.Context) (func(), bool) {
 	return nil, false
 }
 
+// retryAfterSeconds 返回带抖动的 2～10 秒退避值。
+func retryAfterSeconds() int {
+	n, err := rand.Int(rand.Reader, big.NewInt(9))
+	if err != nil {
+		return 2
+	}
+	return 2 + int(n.Int64())
+}
+
 func (g *Gateway) log() *slog.Logger {
 	if g.Logger == nil {
 		return slog.New(slog.DiscardHandler)
@@ -188,7 +198,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	handshakeDone, ok := g.admit(ctx)
 	if !ok {
 		metrics.HandshakesRejected.WithLabelValues().Inc()
-		w.Header().Set("Retry-After", strconv.Itoa(2+rand.IntN(9)))
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds()))
 		http.Error(w, "too many connection attempts; retry later", http.StatusServiceUnavailable)
 		return
 	}
@@ -197,7 +207,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer ws.CloseNow()
+	defer func() { _ = ws.CloseNow() }()
 	ws.SetReadLimit(16 << 20)
 	c.ws = ws
 
@@ -213,13 +223,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if ctx.Err() != nil {
 			return
 		}
-		ws.Close(websocket.StatusPolicyViolation, "expected hello")
+		_ = ws.Close(websocket.StatusPolicyViolation, "expected hello")
 		return
 	}
 	nc, err := g.Hub.Connect(ctx, first.GetHello())
 	if err != nil {
 		g.log().Warn("node rejected", "err_code", tracing.ErrorCode(err))
-		ws.Close(websocket.StatusPolicyViolation, err.Error())
+		_ = ws.Close(websocket.StatusPolicyViolation, err.Error())
 		return
 	}
 	if !nc.ClientOnly {
@@ -269,7 +279,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		pumps.Go(func() {
 			select {
 			case <-t.C:
-				ws.Close(websocket.StatusPolicyViolation, "token expired")
+				_ = ws.Close(websocket.StatusPolicyViolation, "token expired")
 				errc <- errors.New("token expired")
 			case <-ctx.Done():
 			}

@@ -41,7 +41,17 @@ func (g *Gateway) Transcribe(ctx context.Context, a Admission, audio []byte) (st
 	if err != nil {
 		return "", errors.Join(ErrSpeechProvider, err, call.complete("", nil))
 	}
-	if err := g.recordSpeech(call, a, g.ASRModel, uint64((duration+time.Second-1)/time.Second), 0); err != nil {
+	var secs uint64
+	if duration > 0 {
+		q := duration / time.Second
+		if duration%time.Second != 0 {
+			q++
+		}
+		if q > 0 {
+			secs = uint64(q)
+		}
+	}
+	if err := g.recordSpeech(call, a, g.ASRModel, secs, 0); err != nil {
 		return "", err
 	}
 	if err := g.finishSpeech(call, a); err != nil {
@@ -81,7 +91,11 @@ func (g *Gateway) Synthesize(ctx context.Context, a Admission, text string) ([]b
 	if err != nil {
 		return nil, 0, errors.Join(ErrSpeechProvider, err, call.complete("", nil))
 	}
-	if err := g.recordSpeech(call, a, g.TTSModel, 0, uint64(utf8.RuneCountInString(text))); err != nil {
+	var output uint64
+	if runes := utf8.RuneCountInString(text); runes > 0 {
+		output = uint64(runes)
+	}
+	if err := g.recordSpeech(call, a, g.TTSModel, 0, output); err != nil {
 		return nil, 0, err
 	}
 	if err := g.finishSpeech(call, a); err != nil {

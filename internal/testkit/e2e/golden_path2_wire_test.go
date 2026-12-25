@@ -159,7 +159,7 @@ type goldenWire struct {
 	conn     [2]*websocket.Conn
 }
 
-func newGoldenWire(t *testing.T, ctx context.Context, url string, hold func(*v2.GatewayMessage) bool) *goldenWire {
+func newGoldenWire(ctx context.Context, t *testing.T, url string, hold func(*v2.GatewayMessage) bool) *goldenWire {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	w := &goldenWire{ctx: ctx, t: t, acks: make(chan *v2.PlaybackAck, 64), controls: make(chan *v2.CallControl, 32),
@@ -249,7 +249,7 @@ func newGoldenWire(t *testing.T, ctx context.Context, url string, hold func(*v2.
 func (w *goldenWire) write(direction int, m proto.Message) {
 	w.t.Helper()
 	if w.conn[direction] == nil {
-		w.conn = goldenPlaybackNext(w.t, w.ctx, w.peers)
+		w.conn = goldenPlaybackNext(w.ctx, w.t, w.peers)
 	}
 	data, err := proto.Marshal(m)
 	goldenMust(w.t, err)
@@ -264,10 +264,10 @@ func (w *goldenWire) interrupt(c *v2.CallControl) {
 	w.write(0, &v2.NodeMessage{Msg: &v2.NodeMessage_CallControl{CallControl: c}})
 }
 
-func goldenWaitEvent(t *testing.T, ctx context.Context, media <-chan *v2.CallEvent, match func(*v2.CallEvent) bool) *v2.CallEvent {
+func goldenWaitEvent(ctx context.Context, t *testing.T, media <-chan *v2.CallEvent, match func(*v2.CallEvent) bool) *v2.CallEvent {
 	t.Helper()
 	for {
-		e := goldenPlaybackNext(t, ctx, media)
+		e := goldenPlaybackNext(ctx, t, media)
 		if match(e) {
 			return e
 		}

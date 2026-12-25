@@ -3,6 +3,7 @@ package call
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -200,8 +201,13 @@ func (c *Call) sealEvidenceLocked(r *response, reason, cancelID string) {
 	case w.deadline.IsZero():
 		end := now
 		if reason == "response_done" && w.sent != 0 {
-			duration := time.Duration(r.samples/realtime.OutputSampleRate)*time.Second +
-				time.Duration(r.samples%realtime.OutputSampleRate)*time.Second/realtime.OutputSampleRate
+			const maxSecs = uint64(math.MaxInt64 / time.Second)
+			secs := r.samples / realtime.OutputSampleRate
+			rem := r.samples % realtime.OutputSampleRate
+			duration := time.Duration(maxSecs) * time.Second
+			if secs < maxSecs && rem < realtime.OutputSampleRate {
+				duration = time.Duration(secs)*time.Second + time.Duration(rem)*time.Second/realtime.OutputSampleRate
+			}
 			if estimated := w.firstSent.Add(duration).Add(c.m.playbackGrace()); estimated.After(end) {
 				end = estimated
 			}

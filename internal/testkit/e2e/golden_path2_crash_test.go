@@ -52,7 +52,7 @@ func TestGoldenPath2GatewayProcess(t *testing.T) {
 	<-ctx.Done()
 }
 
-func goldenGatewayProcess(t *testing.T, ctx context.Context, schema string, seed uint64) (*exec.Cmd, string, nodesdk.TokenSource) {
+func goldenGatewayProcess(ctx context.Context, t *testing.T, schema string, seed uint64) (*exec.Cmd, string, nodesdk.TokenSource) {
 	t.Helper()
 	child := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestGoldenPath2GatewayProcess$")
 	child.Env = append(os.Environ(), "YANSHI_GOLDEN_GATEWAY_SCHEMA="+schema, fmt.Sprintf("YANSHI_GOLDEN_GATEWAY_SEED=%d", seed))
@@ -100,20 +100,20 @@ func goldenCrash(t *testing.T, seed uint64, afterFinal bool) goldenTrace {
 	ctx, player, media, _, handler := goldenScenario(t, seed)
 	crashCtx, stop := context.WithCancel(ctx)
 	defer stop()
-	child, url, token := goldenGatewayProcess(t, crashCtx, schema, seed)
-	w := newGoldenWire(t, crashCtx, url, nil)
-	client := goldenPlaybackClientAuth(t, crashCtx, w.srv.URL, "phone", token)
+	child, url, token := goldenGatewayProcess(crashCtx, t, schema, seed)
+	w := newGoldenWire(crashCtx, t, url, nil)
+	client := goldenPlaybackClientAuth(crashCtx, t, w.srv.URL, "phone", token)
 	sid, err := client.CreateSession(ctx, "dev", "")
 	goldenMust(t, err)
 	call, err := client.StartCall(ctx, sid, handler)
 	goldenMust(t, err)
 	stream := call.StreamID()
 	goldenMust(t, call.SendAudio(ctx, fake.Utterance("开始这轮对话")))
-	done := goldenWaitEvent(t, ctx, media, func(e *v2.CallEvent) bool { return e.GetResponseDone() != nil }).GetResponseDone()
+	done := goldenWaitEvent(ctx, t, media, func(e *v2.CallEvent) bool { return e.GetResponseDone() != nil }).GetResponseDone()
 	g := done.GetGeneration()
 	trace := newGoldenTrace("gatewayRecovery", g)
 	trace.media(t, w, g, 3, true)
-	a := goldenPlaybackNext(t, ctx, w.acks)
+	a := goldenPlaybackNext(ctx, t, w.acks)
 	trace.ack(t, stream, a, !afterFinal)
 	clk := clock.NewFake(time.Unix(100, 0))
 	st := pgStores(pool, notifier)
@@ -127,7 +127,7 @@ func goldenCrash(t *testing.T, seed uint64, afterFinal bool) goldenTrace {
 		if !call.PlaybackDrained(g) {
 			t.Fatal("崩溃前无法结清完整消费")
 		}
-		a = goldenPlaybackNext(t, ctx, w.acks)
+		a = goldenPlaybackNext(ctx, t, w.acks)
 		trace.ack(t, stream, a, false)
 		w.ack(a)
 		f := goldenAwaitFinal(t, st.Log, sid, g)
@@ -136,7 +136,7 @@ func goldenCrash(t *testing.T, seed uint64, afterFinal bool) goldenTrace {
 	} else {
 		trace.play(player.consume(t, 1))
 		goldenReport(t, call, player, g)
-		a = goldenPlaybackNext(t, ctx, w.acks)
+		a = goldenPlaybackNext(ctx, t, w.acks)
 		trace.ack(t, stream, a, true)
 		if f := goldenFinals(t, st.Log, sid); len(f) != 0 {
 			t.Fatal("目标崩溃点前已存在 FINAL")
@@ -180,11 +180,11 @@ func goldenCrash(t *testing.T, seed uint64, afterFinal bool) goldenTrace {
 		// 恢复后用同一持久存储启动真实 Worker，分别捕获文字和语音模型入口。
 		st.Log = log.Log
 		workerGateway := instance(t, st, 1, true)
-		resumed := goldenPlaybackClient(t, ctx, workerGateway.URL, "phone")
+		resumed := goldenPlaybackClient(ctx, t, workerGateway.URL, "phone")
 		const resume = "恢复后的新文字输入"
 		_, _, err = resumed.SubmitText(ctx, sid, resume)
 		goldenMust(t, err)
-		req := goldenPlaybackNext(t, ctx, requests)
+		req := goldenPlaybackNext(ctx, t, requests)
 		var text strings.Builder
 		for _, message := range req.Messages {
 			text.WriteString(model.Text(message.Content))
@@ -192,7 +192,7 @@ func goldenCrash(t *testing.T, seed uint64, afterFinal bool) goldenTrace {
 		if !strings.Contains(text.String(), resume) || strings.Contains(text.String(), "Ahead1") {
 			t.Fatal("恢复后的真实 Run 请求带入未播放转写或缺少新输入")
 		}
-		fresh := goldenPlaybackClient(t, ctx, gateway.URL, "phone")
+		fresh := goldenPlaybackClient(ctx, t, gateway.URL, "phone")
 		next, err := fresh.StartCall(ctx, sid, nodesdk.CallHandler{})
 		goldenMust(t, err)
 		var found bool

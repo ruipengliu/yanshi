@@ -18,7 +18,7 @@ import (
 const target = "sdk/python/src/yanshi/wire_schema.py"
 
 func main() {
-	if err := os.WriteFile(target, generate(), 0644); err != nil {
+	if err := os.WriteFile(target, generate(), 0o600); err != nil {
 		log.Fatal(err)
 	}
 }

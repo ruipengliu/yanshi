@@ -38,7 +38,7 @@ func goldenPlaybackHistory(t *testing.T) {
 			url := instance(t, st, 1, true).URL
 			ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 			defer cancel()
-			client := goldenPlaybackClient(t, ctx, url, "phone")
+			client := goldenPlaybackClient(ctx, t, url, "phone")
 			sid, err := client.CreateSession(ctx, "dev", "")
 			goldenMust(t, err)
 
@@ -80,7 +80,7 @@ func goldenPlaybackHistory(t *testing.T) {
 			var generation uint64
 		drain:
 			for {
-				ev := goldenPlaybackNext(t, ctx, media)
+				ev := goldenPlaybackNext(ctx, t, media)
 				switch {
 				case ev.GetAudio() != nil:
 					audio := ev.GetAudio()
@@ -122,7 +122,7 @@ func goldenPlaybackHistory(t *testing.T) {
 				t.Fatal("插话未命中第 5 秒仍有积压的切点")
 			}
 			goldenMust(t, call.Interrupt(ctx))
-			stop := goldenPlaybackNext(t, ctx, cancels)
+			stop := goldenPlaybackNext(ctx, t, cancels)
 			if stop.GetGeneration() != generation || stop.GetStreamId() != call.StreamID() {
 				t.Fatalf("停播目标错误：代次 %d", stop.GetGeneration())
 			}
@@ -131,7 +131,7 @@ func goldenPlaybackHistory(t *testing.T) {
 				t.Fatal("SDK 未接收清队后的停播报告")
 			}
 			goldenMust(t, call.Hangup(ctx))
-			for goldenPlaybackNext(t, ctx, media).GetEnded() == nil {
+			for goldenPlaybackNext(ctx, t, media).GetEnded() == nil {
 			}
 			finals := 0
 			for _, ev := range read() {
@@ -154,7 +154,7 @@ func goldenPlaybackHistory(t *testing.T) {
 			const resume = "恢复后的文字输入"
 			_, _, err = client.SubmitText(ctx, sid, resume)
 			goldenMust(t, err)
-			req := goldenPlaybackNext(t, ctx, requests)
+			req := goldenPlaybackNext(ctx, t, requests)
 			data, err := json.Marshal(req)
 			goldenMust(t, err)
 			if !strings.Contains(string(data), resume) {
@@ -164,7 +164,7 @@ func goldenPlaybackHistory(t *testing.T) {
 				t.Error("恢复后的 Run 请求含有打断前超前生成的文本")
 			}
 
-			reconnected := goldenPlaybackClient(t, ctx, url, "phone")
+			reconnected := goldenPlaybackClient(ctx, t, url, "phone")
 			next, err := reconnected.StartCall(ctx, sid, nodesdk.CallHandler{})
 			goldenMust(t, err)
 			history := st.voice.Sessions()[1].Config.History
@@ -184,11 +184,11 @@ func goldenPlaybackHistory(t *testing.T) {
 	}
 }
 
-func goldenPlaybackClient(t *testing.T, ctx context.Context, url, device string) *nodesdk.Client {
-	return goldenPlaybackClientAuth(t, ctx, url, device, userToken)
+func goldenPlaybackClient(ctx context.Context, t *testing.T, url, device string) *nodesdk.Client {
+	return goldenPlaybackClientAuth(ctx, t, url, device, userToken)
 }
 
-func goldenPlaybackClientAuth(t *testing.T, ctx context.Context, url, device string, token nodesdk.TokenSource) *nodesdk.Client {
+func goldenPlaybackClientAuth(ctx context.Context, t *testing.T, url, device string, token nodesdk.TokenSource) *nodesdk.Client {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -207,7 +207,7 @@ func goldenPlaybackClientAuth(t *testing.T, ctx context.Context, url, device str
 	return client
 }
 
-func goldenPlaybackNext[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
+func goldenPlaybackNext[T any](ctx context.Context, t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {
 	case item := <-ch:

@@ -131,7 +131,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
-		defer os.RemoveAll(dir)
+		defer func() { _ = os.RemoveAll(dir) }()
 		p = &sandboxk8s.Provider{Client: c, Image: *image, RuntimeClass: *runtime, CPUs: *cpus, MemoryMB: *memMB, Blobs: fsblob.Store{Dir: dir}}
 	}
 	rt := *providerKind + "/" + *runtime
@@ -242,7 +242,7 @@ func main() {
 	b, _ := json.MarshalIndent(r, "", "  ")
 	fmt.Println(string(b))
 	if *out != "" {
-		must(os.WriteFile(*out, b, 0o644))
+		must(os.WriteFile(*out, b, 0o600))
 	}
 }
 

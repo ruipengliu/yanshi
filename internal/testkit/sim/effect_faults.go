@@ -75,7 +75,7 @@ func (w *World) deliverUnknownNodeReceipt(ctx context.Context, e *simEffect, row
 		executor.Now = w.clock.Now
 		res, err := executor.Execute(ctx, inv)
 		if err != nil || e.actions != 1 || res.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || first != nil && !proto.Equal(first, res) {
-			return fmt.Errorf("invariant: node replay %s actions=%d err=%v", row.EffectID, e.actions, err)
+			return fmt.Errorf("invariant: node replay %s actions=%d err=%w", row.EffectID, e.actions, err)
 		}
 		first = res
 		if err := w.effectSim.core.Hub.Result(ctx, e.budget.EndUser, row.Recipient, res); err != nil {
@@ -84,7 +84,7 @@ func (w *World) deliverUnknownNodeReceipt(ctx context.Context, e *simEffect, row
 	}
 	held, err := w.stores.Effects.Get(ctx, row.Key)
 	if err != nil || held.OutcomeKnowledge != effect.Unknown || held.DeliveryNo != 1 || !held.NextReconcileAt.IsZero() {
-		return fmt.Errorf("invariant: unknown node effect %s: %v", row.EffectID, err)
+		return fmt.Errorf("invariant: unknown node effect %s: %w", row.EffectID, err)
 	}
 	if err := w.checkEffectBudget(ctx, e, row.Key, usage.BudgetUnknownHeld, 3, 0); err != nil {
 		return err
@@ -111,14 +111,14 @@ func (w *World) recoverNodeSettlement(ctx context.Context, e *simEffect) error {
 	err := send()
 	c.Service.Budgets = original
 	if !errors.Is(err, errOfflineSettlement) {
-		return fmt.Errorf("invariant: settlement fault missed: %v", err)
+		return fmt.Errorf("invariant: settlement fault missed: %w", err)
 	}
 	if err := w.checkEffectBudget(ctx, e, key, usage.BudgetUnknownHeld, 3, 0); err != nil {
 		return err
 	}
 	row, err := w.stores.Effects.Get(ctx, key)
 	if err != nil || row.OutcomeKnowledge != effect.Succeeded {
-		return fmt.Errorf("invariant: missing durable late success: %v", err)
+		return fmt.Errorf("invariant: missing durable late success: %w", err)
 	}
 	if err := c.Service.ReconcileBudgets(ctx, 16); err != nil {
 		return err
@@ -133,7 +133,7 @@ func (w *World) recoverNodeSettlement(ctx context.Context, e *simEffect) error {
 	}
 	artifacts, err := c.Artifacts.List(ctx, key.SessionID)
 	if err != nil || len(artifacts) != 2 {
-		return fmt.Errorf("invariant: node receipt artifacts=%d err=%v", len(artifacts), err)
+		return fmt.Errorf("invariant: node receipt artifacts=%d err=%w", len(artifacts), err)
 	}
 	events, err := w.log.Read(ctx, key.SessionID, e.accepted.AcceptedSeq, 0)
 	if err != nil {
@@ -191,13 +191,13 @@ func (w *World) loseReservationReply(ctx context.Context, e *simEffect, st *sess
 	_, err := svc.SubmitProposal(ctx, st.SessionID, e.proposal, nil)
 	svc.Budgets = lost.BudgetStore
 	if !errors.Is(err, errOfflineSettlement) {
-		return effect.Key{}, fmt.Errorf("invariant: reserve fault missed: %v", err)
+		return effect.Key{}, fmt.Errorf("invariant: reserve fault missed: %w", err)
 	}
 	if err := w.checkEffectBudget(ctx, e, lost.key, usage.BudgetReserved, 3, 0); err != nil {
 		return effect.Key{}, err
 	}
 	if _, err := svc.Effects.Get(ctx, lost.key); !errors.Is(err, effect.ErrNotFound) {
-		return effect.Key{}, fmt.Errorf("invariant: unexpected effect before takeover: %v", err)
+		return effect.Key{}, fmt.Errorf("invariant: unexpected effect before takeover: %w", err)
 	}
 	if err := svc.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: e.proposal.ExecId, BizVersion: "v1", ExecEpoch: 2}}}); err != nil {
 		return effect.Key{}, err

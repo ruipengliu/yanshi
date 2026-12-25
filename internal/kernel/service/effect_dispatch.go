@@ -64,6 +64,9 @@ func (s *Service) RecordUnknownEffectOutcome(ctx context.Context, row effect.Eff
 		if cancel == v2.CancelDisposition_CANCEL_DISPOSITION_UNSPECIFIED {
 			cancel = v2.CancelDisposition_CANCEL_DISPOSITION_NONE
 		}
+		if row.DispatchEpoch < 0 {
+			return session.Decision{}, effect.ErrInvalid
+		}
 		return session.Decision{
 			Events: []*v2.Event{{
 				Envelope: executionEnvelope(st, st.Executions[row.ExecID]),

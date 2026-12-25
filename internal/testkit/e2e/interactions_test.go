@@ -233,7 +233,7 @@ func checkConcurrentRedo(t *testing.T, core *wiring.Kernel, sid string) {
 	}
 	close(barrier)
 	a, b := <-done, <-done
-	if !((a == nil && errors.Is(b, service.ErrConflict)) || (b == nil && errors.Is(a, service.ErrConflict))) {
+	if (a != nil || !errors.Is(b, service.ErrConflict)) && (b != nil || !errors.Is(a, service.ErrConflict)) {
 		t.Fatalf("expected one redo and one conflict: %v, %v", a, b)
 	}
 	row, err := core.Stores.Interactions.Lookup(ctx, sid, interactionID, st.Seq+1)
@@ -441,7 +441,7 @@ func checkNULBackfillAndUnknownQuestion(t *testing.T, stores wiring.Stores, sid 
 	t.Helper()
 	ctx := t.Context()
 	core, _, _ := newExecutionCore(t, stores, clk, gen)
-	seedExecution(t, ctx, core.Store, sid)
+	seedExecution(ctx, t, core.Store, sid)
 	st, err := core.Service.Load(ctx, sid)
 	executionMust(t, err)
 	// 旧执行即使从未打开交互，也必须允许索引越过这个绑定事件。

@@ -148,7 +148,7 @@ func (k *Kernel) sendControlled(ctx context.Context, st *session.State, sent eff
 	if err != nil {
 		return err
 	}
-	if d.Request.DispatchEpoch != uint64(sent.DispatchEpoch) || d.Request.DeliveryNo != uint64(sent.DeliveryNo) {
+	if sent.DispatchEpoch < 0 || sent.DeliveryNo < 0 || d.Request.DispatchEpoch != uint64(sent.DispatchEpoch) || d.Request.DeliveryNo != uint64(sent.DeliveryNo) {
 		return effect.ErrTransition
 	}
 	call := &v2.ControlledInvoke{CallId: service.NodeEffectCallID(st.SessionID, sent.EffectID), Dispatch: d}

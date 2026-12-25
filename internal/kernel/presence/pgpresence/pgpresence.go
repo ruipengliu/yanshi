@@ -5,6 +5,7 @@ package pgpresence
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -105,7 +106,13 @@ func version(ctx context.Context, q interface {
 }, sid string) (uint64, error) {
 	var v int64
 	err := q.QueryRow(ctx, `SELECT coalesce((SELECT version FROM presence_versions WHERE session_id = $1), 0)`, sid).Scan(&v)
-	return uint64(v), err
+	if err != nil {
+		return 0, err
+	}
+	if v < 0 {
+		return 0, fmt.Errorf("pgpresence: negative version")
+	}
+	return uint64(v), nil
 }
 
 func (s Store) List(ctx context.Context, sessionID string, now time.Time) ([]*presence.Entry, uint64, error) {

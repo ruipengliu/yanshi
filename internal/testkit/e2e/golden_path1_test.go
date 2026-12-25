@@ -267,13 +267,13 @@ func TestGoldenPath1(t *testing.T) {
 		deliver := adapter.Dispatch
 		adapter.Dispatch = func(ctx context.Context, row effect.Effect, command effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
 			if err := g.stores.Effects.ConsumeApproval(ctx, row.Key, prior); !errors.Is(err, auth.ErrInvalidKernelToken) {
-				return nil, fmt.Errorf("ledger accepted another effect's proof: %v", err)
+				return nil, fmt.Errorf("ledger accepted another effect's proof: %w", err)
 			}
 			if err := g.stores.Effects.ConsumeApproval(ctx, row.Key, next); err != nil {
 				return nil, err
 			}
 			if err := g.stores.Effects.ConsumeApproval(ctx, row.Key, next); !errors.Is(err, effect.ErrReplay) {
-				return nil, fmt.Errorf("ledger accepted a repeated non-keyed proof: %v", err)
+				return nil, fmt.Errorf("ledger accepted a repeated non-keyed proof: %w", err)
 			}
 			return deliver(ctx, row, command, proof)
 		}

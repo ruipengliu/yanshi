@@ -44,7 +44,7 @@ func (tr *goldenTrace) media(t *testing.T, w *goldenWire, g uint64, chunks uint6
 	var sent uint64
 	tr.action("startGeneration(false)")
 	for sent < chunks || done {
-		m := goldenPlaybackNext(t, w.ctx, w.down)
+		m := goldenPlaybackNext(w.ctx, t, w.down)
 		if a := m.GetCallEvent().GetAudio(); a != nil {
 			sent++
 			if a.GetGeneration() != g || a.GetChunkSeq() != sent || a.GetStartSample() != 2*(sent-1) || a.GetEndSample() != 2*sent {

@@ -234,17 +234,18 @@ func readSSE(t *testing.T, url string, header http.Header, stop func(sseItem) bo
 			cur.id = strings.TrimPrefix(line, "id: ")
 		case strings.HasPrefix(line, "data: "):
 			data := []byte(strings.TrimPrefix(line, "data: "))
-			if cur.kind == "event" {
+			switch cur.kind {
+			case "event":
 				cur.event = &v2.Event{}
 				if err := protojson.Unmarshal(data, cur.event); err != nil {
 					t.Fatal(err)
 				}
-			} else if cur.kind == "stream_cancelled" {
+			case "stream_cancelled":
 				cur.cancelled = &v2.StreamCancelled{}
 				if err := protojson.Unmarshal(data, cur.cancelled); err != nil {
 					t.Fatal(err)
 				}
-			} else if cur.kind == "delta" {
+			case "delta":
 				if err := json.Unmarshal(data, &cur.live); err != nil {
 					t.Fatal(err)
 				}

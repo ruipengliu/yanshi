@@ -2,6 +2,7 @@ package pgoutbox
 
 import (
 	"context"
+	"math"
 	"strconv"
 	"time"
 
@@ -50,7 +51,7 @@ func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error
 	if err != nil {
 		return outbox.Page{}, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	state, xmin, err := snapshot(ctx, tx)
 	if err != nil {
 		return outbox.Page{}, err
@@ -58,6 +59,9 @@ func (s Store) Read(ctx context.Context, req outbox.Request) (outbox.Page, error
 	start, err := state.Start(r)
 	if err != nil {
 		return outbox.Page{}, err
+	}
+	if start.ID > math.MaxInt64 {
+		return outbox.Page{}, outbox.ErrCursor
 	}
 	watermark := outbox.Position{XID: xmin}
 	if watermark.Before(start) {
@@ -119,7 +123,7 @@ func (s Store) Head(ctx context.Context, req outbox.Request) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	state, xmin, err := snapshot(ctx, tx)
 	if err != nil {
 		return "", err
@@ -150,7 +154,7 @@ func (s Store) Maintain(ctx context.Context, clk clock.Clock, batch int) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	var epoch, floor, target string
 	if err := tx.QueryRow(ctx, `SELECT stream_epoch, floor::text, prune_target::text FROM outbox_stream WHERE singleton FOR UPDATE`).Scan(&epoch, &floor, &target); err != nil {
 		return err
@@ -218,7 +222,7 @@ func (s Store) Maintain(ctx context.Context, clk clock.Clock, batch int) error {
 			_, err = del.Exec(ctx, `DELETE FROM outbox WHERE session_id=$1 AND id=ANY($2::bigint[]) AND xid < $3::xid8`, sid, bySession[sid], target)
 		}
 		if err != nil || current != epoch {
-			del.Rollback(ctx)
+			_ = del.Rollback(ctx)
 			if err != nil {
 				return err
 			}
@@ -233,7 +237,7 @@ func (s Store) Maintain(ctx context.Context, clk clock.Clock, batch int) error {
 	if err != nil {
 		return err
 	}
-	defer finish.Rollback(ctx)
+	defer func() { _ = finish.Rollback(ctx) }()
 	var current, pending string
 	if err := finish.QueryRow(ctx, `SELECT stream_epoch,prune_target::text FROM outbox_stream WHERE singleton FOR UPDATE`).Scan(&current, &pending); err != nil {
 		return err
@@ -265,7 +269,7 @@ func (s Store) RotateEpoch(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	if _, err := tx.Exec(ctx, `UPDATE outbox_stream SET stream_epoch=gen_random_uuid()::text,
 		cursor_key=gen_random_uuid()::text, floor='0', prune_target='0' WHERE singleton`); err != nil {
 		return err

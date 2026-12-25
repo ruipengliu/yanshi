@@ -222,7 +222,7 @@ func (k *Kernel) initPlatform() {
 			IdentityDomain: opts.Security.IdentityDomain,
 		}
 	}
-	var dir node.Directory = stores.Dir
+	dir := stores.Dir
 	if opts.Observability.Injector != nil {
 		dir = faults.Directory{Directory: dir, Injector: opts.Observability.Injector}
 	}

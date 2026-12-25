@@ -229,7 +229,7 @@ func (d Deletions) Mark(ctx context.Context, t *lifecycle.Tombstone) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	err = tx.QueryRow(ctx, `
 		WITH ins AS (
 			INSERT INTO session_tombstones (session_id, business_line, reason, request_id, requested_at)

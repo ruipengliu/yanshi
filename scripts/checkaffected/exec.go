@@ -16,7 +16,7 @@ func executePlan(root string, p plan, dryRun bool) error {
 		if dryRun {
 			return nil
 		}
-		cmd := exec.Command(name, args...)
+		cmd := exec.Command(name, args...) //nolint:gosec // G204: internal fixed commands with arg slice
 		cmd.Dir = root
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr

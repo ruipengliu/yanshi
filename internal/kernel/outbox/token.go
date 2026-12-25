@@ -68,7 +68,7 @@ func tokenAAD(kid, handle string, r Request) []byte {
 // Seal 封装存储游标。存储在同一快照中检查其中的 epoch、地板与位置。
 // r 须为 Request.Normalize 返回的请求，确保 AAD 使用规范化过滤集。
 func (c *TokenCodec) Seal(handle string, r Request, cursor string) string {
-	ciphertext := c.keys[c.active].Seal(nil, nil, []byte(cursor), tokenAAD(c.active, handle, r))
+	ciphertext := c.keys[c.active].Seal(nil, nil, []byte(cursor), tokenAAD(c.active, handle, r)) //nolint:gosec // G407: cipher.NewGCMWithRandomNonce generates a random nonce when passed nil
 	return c.active + "." + base64.RawURLEncoding.EncodeToString(ciphertext)
 }
 

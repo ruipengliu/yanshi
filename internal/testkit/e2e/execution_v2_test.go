@@ -421,7 +421,7 @@ func TestExecutionV2BarrierExhaustionAndRollover(t *testing.T) {
 
 func TestExecutionV2MultiBusinessLineIsolation(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1700000000, 0))
-	targets, err := target.NewRegistry(&target.Target{BusinessLine: "biz",
+	_, err := target.NewRegistry(&target.Target{BusinessLine: "biz",
 		ID: "companion", Version: "1",
 		Decider: target.DeciderEndpoint{URL: "http://v2.decider.test", GuaranteeTier: decider.TierL0Mediated},
 	})
@@ -465,7 +465,7 @@ func TestExecutionV2MultiBusinessLineIsolation(t *testing.T) {
 		}
 		return rec.Result(), nil
 	})}
-	targets, err = target.NewRegistry(
+	targets, err := target.NewRegistry(
 		&target.Target{BusinessLine: "biz-a", ID: "companion", Version: "1", Decider: target.DeciderEndpoint{URL: "http://a.v2.test", GuaranteeTier: decider.TierL0Mediated}},
 		&target.Target{BusinessLine: "biz-b", ID: "companion", Version: "1", Decider: target.DeciderEndpoint{URL: "http://b.v2.test", GuaranteeTier: decider.TierL0Mediated}},
 	)

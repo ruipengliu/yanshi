@@ -27,7 +27,7 @@ import (
 // Path 是内部增量接口的路径前缀，其后是 Session ID。
 const Path = "/internal/v1/live/"
 
-const tokenHeader = "X-Yanshi-Peer-Token"
+const tokenHeader = "X-Yanshi-Peer-Token" //nolint:gosec // G101: HTTP header name, not a hardcoded credential
 
 // pingInterval 是空闲时的保活间隔：让中间设备不因空闲断开连接，也让写失败尽早暴露。
 const pingInterval = 15 * time.Second
@@ -206,7 +206,7 @@ func (b *Bus) pull(ctx context.Context, endpoint, sessionID string, emit func(li
 var errControlOverflow = errors.New("live peer control queue overflow")
 
 func (b *Bus) stream(ctx context.Context, endpoint, sessionID string, emit func(live.Delta)) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+Path+url.PathEscape(sessionID), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+Path+url.PathEscape(sessionID), nil) //nolint:gosec // G704: operator-configured internal peer URL
 	if err != nil {
 		return err
 	}
@@ -217,11 +217,11 @@ func (b *Bus) stream(ctx context.Context, endpoint, sessionID string, emit func(
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
+	resp, err := client.Do(req) //nolint:gosec // G704: operator-configured internal peer URL
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("live peer %s: http %d", endpoint, resp.StatusCode)
 	}

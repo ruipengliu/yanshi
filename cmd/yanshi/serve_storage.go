@@ -24,7 +24,7 @@ import (
 )
 
 // devPGDSN 对应 docker-compose.yml 中的开发数据库。
-const devPGDSN = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disable"
+const devPGDSN = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disable" //nolint:gosec // G101: local docker-compose dev database DSN
 
 // storage 是 serve 打开的存储及其运行状态（就绪检查用）。
 type storage struct {
