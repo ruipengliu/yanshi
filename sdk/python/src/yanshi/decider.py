@@ -14,9 +14,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from yanshi_loop.v2 import decode_message, load_json
-
 from .tools import output_intent
+from .wire import decode_message, load_json
 
 TIER_L0_MEDIATED = "TIER_L0_MEDIATED"
 CONTENT_TYPE_NDJSON = "application/x-ndjson"

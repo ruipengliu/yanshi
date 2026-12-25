@@ -1,5 +1,4 @@
 // Package node 管理 Device 上的 Node：目录、待投递 Invocation（Inbox）与网关核心逻辑（Hub）。
-// 语义见 ADR-0002。
 package node
 
 import (
@@ -18,7 +17,7 @@ import (
 
 var ErrNotFound = errors.New("node: not found")
 
-// Scope 是 Node 可见性边界：只有同一 BusinessLine、同一 EndUser 的 Session 能使用该 Node（ADR-0002）。
+// Scope 是 Node 可见性边界：只有同一 BusinessLine、同一 EndUser 的 Session 能使用该 Node。
 type Scope struct {
 	BusinessLine string
 	EndUser      string
@@ -64,13 +63,13 @@ type Inbox interface {
 	PutItem(ctx context.Context, endUser, nodeID string, item *v2.InboxItem) error
 	PendingItems(ctx context.Context, endUser, nodeID string) ([]*v2.InboxItem, uint64, error)
 	// Put 按 call_id 幂等地加入。已有同一调用时保留原位，只在新的截止时间更晚时换成新的（Extends）：调用转入后台时
-	// 以延长的截止时间重新派发（ADR-0035），过时的派发不会把截止时间改回去。
+	// 以延长的截止时间重新派发，过时的派发不会把截止时间改回去。
 	Put(ctx context.Context, endUser, nodeID string, inv *v2.Invoke) error
 	Remove(ctx context.Context, endUser, nodeID, callID string) error
 	// RemoveAndDropEmptyVersion 撤回失去所有者的调用，若 Inbox 已空则清除其版本。
 	RemoveAndDropEmptyVersion(ctx context.Context, endUser, nodeID, callID string) error
 	// RemoveSession 撤回该 EndUser 下属于 Session 的调用；endUser 为空仅用于 Janitor 的离线恢复：
-	// 扫描恢复 EndUser 后逐键删除，不能把跨用户删除放进同一事务（ADR-0051）。
+	// 扫描恢复 EndUser 后逐键删除，不能把跨用户删除放进同一事务。
 	RemoveSession(ctx context.Context, endUser, sessionID string) error
 	// Pending 只支持全裸调用快照，包含受控项时返回 ErrUnsupportedPayload。
 	Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error)
@@ -99,7 +98,7 @@ type Authenticator interface {
 	Authenticate(ctx context.Context, hello *v2.Hello) (Identity, error)
 }
 
-// TokenAuth 以 Hello.token 中业务线签发的用户令牌确定身份（docs/guides/api.md）。
+// TokenAuth 以 Hello.token 中业务线签发的用户令牌确定身份。
 // Hello 中自报的业务线与 EndUser 只能为空或与令牌一致；服务令牌不能接入 Node。
 type TokenAuth struct{ Verifier auth.Verifier }
 

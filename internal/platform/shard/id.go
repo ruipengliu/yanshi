@@ -12,8 +12,8 @@ const slotAlphabet = "0123456789abcdefghijklmnopqrstuv"
 // （404 / not_found），不能当作内部错误，否则客户端随手拼的 ID 会得到 500。
 var ErrInvalidID = errors.New("ids: invalid ID")
 
-// SlotOf 只接受带版本的 ID：没有版本标记、损坏或版本未知的 ID 一律报错。系统上线前删除了旧格式 ID 的兼容
-// （ADR-0051），不再有需要回退到库 0 的无版本 ID。
+// SlotOf 只接受带版本的 ID：没有版本标记、损坏或版本未知的 ID 一律报错。系统上线前删除了旧格式 ID 的兼容，
+// 不再有需要回退到库 0 的无版本 ID。
 // 槽位仅供定位，不证明归属；读到对象后仍须核对真实 Session / EndUser 与业务线。
 func SlotOf(id string) (int, error) {
 	p, err := parse(id)

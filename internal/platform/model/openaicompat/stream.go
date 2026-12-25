@@ -164,7 +164,7 @@ func requestID(resp *http.Response) string {
 
 // contextOverflow 识别"上下文超长"错误。各供应商没有统一的错误码，只能按文本匹配：
 // OpenAI 与 vLLM 使用 context_length_exceeded / "maximum context length"。
-// 火山方舟的具体形式尚未用真实请求确认（ADR-0012）。
+// 该兼容端点的具体形式尚未用真实请求确认。
 func contextOverflow(body string) bool {
 	b := strings.ToLower(body)
 	for _, s := range []string{"context_length_exceeded", "maximum context length", "context length", "context window", "too many tokens", "prompt is too long"} {

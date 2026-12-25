@@ -127,7 +127,7 @@ type Options struct {
 	Observability ObservabilityOptions
 }
 
-// Kernel 是纯 L0 内核对象图（ADR-0073、ADR-0079、ADR-0080），零 L2/L3 依赖。
+// Kernel 是纯 L0 内核对象图，零 L2/L3 依赖。
 type Kernel struct {
 	Stores       Stores
 	Store        *session.Store

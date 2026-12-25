@@ -92,7 +92,7 @@ func (j *Janitor) Sweep(ctx context.Context) (result error) {
 			}
 			result = errors.Join(result, err)
 		}
-		// 按 Target 覆盖的规则各查各的 Session，业务线的值作用于其余 Target（ADR-0052）。
+		// 按 Target 覆盖的规则各查各的 Session，业务线的值作用于其余 Target。
 		for _, r := range retention.Rules() {
 			if r.CloseAfterIdle > 0 {
 				// 索引中的最后输入时间至多滞后 TouchEvery：多等这么久，不提前关闭。

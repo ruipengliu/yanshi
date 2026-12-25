@@ -195,7 +195,7 @@ func TestMobileBinding(t *testing.T) {
 	if resp.GetError().GetCode() != "not_found" {
 		t.Fatalf("decide on a missing session = %v", resp)
 	}
-	// 取消效果（ADR-0035）：效果不存在时为 not_found，同样放在响应中。
+	// 取消效果：效果不存在时为 not_found，同样放在响应中。
 	b, err = c.CancelEffect(sid, "eff_nope", 5000)
 	if cr := (&v2.ClientResponse{}); err != nil || proto.Unmarshal(b, cr) != nil || cr.GetError().GetCode() != "not_found" {
 		t.Fatalf("cancel effect = %x, %v", b, err)

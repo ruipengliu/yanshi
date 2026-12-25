@@ -606,7 +606,7 @@ func (x *DecideRequest) GetSupersededFacts() []*SupersededFactRange {
 }
 
 // DraftDelta 是 POST /v2/decide 可选 application/x-ndjson 流式响应中的草稿增量帧。
-// 由 Worker 统一裁决披露策略、分配流代次与 chunk_seq 并写入 live.Bus（ADR-0013、0076）。
+// 由 Worker 统一裁决披露策略、分配流代次与 chunk_seq 并写入 live.Bus。
 type DraftDelta struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Text          string                 `protobuf:"bytes,1,opt,name=text,proto3" json:"text,omitempty"`

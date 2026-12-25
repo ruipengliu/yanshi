@@ -1,4 +1,4 @@
-"""为参数绑定校验原始 JSON 并生成 RFC 8785 规范化 UTF-8。"""
+"""Validate raw JSON and produce RFC 8785 (JCS) canonical UTF-8 bytes."""
 
 import hashlib
 import json
@@ -76,7 +76,7 @@ def _encode(value: object) -> str:
 
 
 def canonicalize_json(raw: str) -> bytes:
-    """返回规范化字节，拒绝重复键、非法 Unicode 或不安全裸数。"""
+    """Return RFC 8785 canonical UTF-8 bytes, rejecting duplicate keys, invalid Unicode, or unsafe numbers."""
     value = json.loads(
         raw,
         object_pairs_hook=_unique_object,
@@ -88,5 +88,5 @@ def canonicalize_json(raw: str) -> bytes:
 
 
 def params_sha256(raw: str) -> str:
-    """返回规范化 UTF-8 的 SHA-256 小写十六进制。"""
+    """Return the lowercase SHA-256 hex digest of the canonicalized UTF-8 JSON bytes."""
     return hashlib.sha256(canonicalize_json(raw)).hexdigest()

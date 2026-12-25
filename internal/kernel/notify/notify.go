@@ -1,4 +1,4 @@
-// Package notify 在需要 EndUser 注意、而他没有在看时，推送一条提醒（ADR-0024）：
+// Package notify 在需要 EndUser 注意、而他没有在看时，推送一条提醒：
 // 待审批、待回答的提问、长 Run 结束。
 //
 // 规则：
@@ -68,7 +68,7 @@ type Registry interface {
 	List(ctx context.Context, businessLine, endUser string) ([]*Device, error)
 	// Unregister 删除一台设备（令牌失效、用户退出登录）。
 	Unregister(ctx context.Context, businessLine, endUser, deviceID string) error
-	// DeleteEndUser 删除 EndUser 的全部推送设备（注销账号，ADR-0015）。
+	// DeleteEndUser 删除 EndUser 的全部推送设备（注销账号）。
 	DeleteEndUser(ctx context.Context, businessLine, endUser string) error
 }
 
@@ -181,7 +181,7 @@ func (n *Notifier) Deliver(ctx context.Context, x Notification) (Outcome, error)
 	return PushFailed, nil
 }
 
-// RecentDevices 给出 EndUser 最近在前台使用的设备（设备歧义消解，ADR-0030），按 EndUser 缓存
+// RecentDevices 给出 EndUser 最近在前台使用的设备（设备歧义消解），按 EndUser 缓存
 // TTL：它在每次经 HTTP 的提交时查询，不应给每个 Run 增加一次数据库读取。
 type RecentDevices struct {
 	Registry Registry

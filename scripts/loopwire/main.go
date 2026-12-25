@@ -15,7 +15,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-const target = "sdk/python/src/yanshi_loop/wire_schema.py"
+const target = "sdk/python/src/yanshi/wire_schema.py"
 
 func main() {
 	if err := os.WriteFile(target, generate(), 0644); err != nil {

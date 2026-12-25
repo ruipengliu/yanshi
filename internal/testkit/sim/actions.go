@@ -384,7 +384,7 @@ func (w *World) maybeSetTier(ctx context.Context) error {
 	i := w.tierRNG.IntN(len(w.users))
 	eu := w.users[i]
 	if w.tierRNG.IntN(2) == 0 {
-		if _, err := w.svc.PutConsent(ctx, simBusinessLine, eu, consent.Health); err == nil {
+		if _, err := w.svc.PutConsent(ctx, simBusinessLine, eu, consent.Kind("health")); err == nil {
 			w.Stats.ConsentsSet++
 		}
 		return nil

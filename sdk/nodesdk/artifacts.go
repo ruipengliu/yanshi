@@ -12,16 +12,16 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-// Artifacts 是设备侧的工件客户端（ADR-0011）。
+// Artifacts is the device-side HTTP client for uploading and downloading session artifacts.
 type Artifacts struct {
-	// BaseURL 是 yanshi API 地址，如 http://127.0.0.1:8080。
+	// BaseURL is the yanshi API base URL, e.g. http://127.0.0.1:8080.
 	BaseURL string
 	Client  *http.Client
-	// TokenSource 返回访问 API 的令牌，每次请求时调用；为空时不带令牌（开发模式）。
+	// TokenSource supplies the bearer token on each request; nil omits auth (development mode).
 	TokenSource TokenSource
 }
 
-// TokenSource 返回当前有效的令牌。实现应缓存令牌并在到期前刷新。
+// TokenSource returns a currently valid bearer token. Implementations should cache tokens and refresh before expiry.
 type TokenSource func(ctx context.Context) (string, error)
 
 func tokenOf(ctx context.Context, src TokenSource, fixed string) (string, error) {
@@ -42,7 +42,7 @@ func (a *Artifacts) do(req *http.Request) (*http.Response, error) {
 	return a.client().Do(req)
 }
 
-// APIBaseFromGateway 由网关地址（ws://host/v2/connect）推导 API 地址。
+// APIBaseFromGateway derives the HTTP(S) API base URL from a gateway WebSocket URL (e.g. ws://host/v2/connect).
 func APIBaseFromGateway(gateway string) (string, error) {
 	u, err := url.Parse(gateway)
 	if err != nil {
@@ -65,7 +65,7 @@ func (a *Artifacts) client() *http.Client {
 	return http.DefaultClient
 }
 
-// Upload 上传文件为 sessionID 的工件，返回可放入调用结果的 Media 内容块。
+// Upload stores r as an artifact in sessionID and returns a Media ContentBlock suitable for invocation results.
 func (a *Artifacts) Upload(ctx context.Context, sessionID, name, mimeType string, r io.Reader) (*v2.ContentBlock, error) {
 	u := fmt.Sprintf("%s/v2/sessions/%s/artifacts?name=%s", a.BaseURL, url.PathEscape(sessionID), url.QueryEscape(name))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, r)
@@ -96,8 +96,8 @@ func (a *Artifacts) Upload(ctx context.Context, sessionID, name, mimeType string
 	return &v2.ContentBlock{Kind: &v2.ContentBlock_Media{Media: &v2.Media{Uri: m.URI, Name: m.Name, MimeType: m.MimeType, Size: m.Size}}}, nil
 }
 
-// Download 下载工件；id 可以是 "art_x" 或 "artifact://art_x"。返回的 sessionID 是工件所属 Session，
-// 调用方应校验它与当前调用的 Session 一致。
+// Download fetches an artifact by ID ("art_x" or "artifact://art_x") and returns its content, name, and owning sessionID.
+// Callers should verify that sessionID matches the current invocation's session.
 func (a *Artifacts) Download(ctx context.Context, id string) (body io.ReadCloser, name, sessionID string, err error) {
 	id = strings.TrimPrefix(id, "artifact://")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.BaseURL+"/v2/artifacts/"+url.PathEscape(id), nil)

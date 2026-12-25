@@ -27,7 +27,7 @@ type AtomicLedger interface {
 	ClaimStarted(callID string, rec *Record) (claimed bool, existing *Record, err error)
 }
 
-// MemLedger 是不持久化的 Ledger，仅用于测试。
+// MemLedger is a non-persistent Ledger implementation intended for tests.
 type MemLedger struct {
 	mu sync.Mutex
 	m  map[string]*Record
@@ -103,7 +103,7 @@ func (l *MemLedger) Prune(before time.Time) error {
 	return nil
 }
 
-// FileLedger 把每个 call_id 的记录存为目录下的一个文件，写入经 fsync 与原子重命名。
+// FileLedger stores each call_id record as a file under Dir using fsync and atomic rename.
 type FileLedger struct{ Dir string }
 
 var (
@@ -309,7 +309,7 @@ func (l FileLedger) Put(id string, r *Record) error {
 	return os.Rename(f.Name(), p)
 }
 
-// HasSession 报告是否仍有属于该 Session 的记录（测试与模拟用于检查删除是否彻底）。
+// HasSession reports whether any record belongs to sessionID (intended for tests and simulations verifying complete erasure).
 func (l *MemLedger) HasSession(sessionID string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()

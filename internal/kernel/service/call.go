@@ -16,8 +16,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
-// Call（全双工语音通话，ADR-0076）在日志中的记录：开始、每句话的转写、结束。
-// 媒体流不进日志（ADR-0005）；中转媒体的是 internal/call，它经这里写日志，与其他写入走同一条路径。
+// Call（全双工语音通话）在日志中的记录：开始、每句话的转写、结束。
+// 媒体流不进日志；中转媒体的是 internal/call，它经这里写日志，与其他写入走同一条路径。
 
 // CallEnded.reason 的取值。
 const (
@@ -55,13 +55,13 @@ type CallStart struct {
 	// 永远看不到自己的结束。
 	State *session.State
 	// MeterID 是本次 Call 的计量标识（CallStarted 事件的 ID）：由服务端生成，客户端复用 Call ID 不会使用量
-	// 因计量记录去重而丢失；也不含 Session ID（ADR-0019）。
+	// 因计量记录去重而丢失；也不含 Session ID。
 	MeterID string
 }
 
 // StartCall 记录 Call 开始。Session 中已有进行中的 Call 时，旧的以 "replaced" 结束（同批写入）：
 // 中转旧 Call 的进程可能已经崩溃，留下没有结束记录的 Call，新 Call 不能因此被永远挡住。
-// 与新 Run 一样，配额用尽时拒绝（ADR-0019）。
+// 与新 Run 一样，配额用尽时拒绝。
 func (s *Service) StartCall(ctx context.Context, req StartCallRequest) (*CallStart, error) {
 	if req.CallID == "" || len(req.CallID) > MaxCallIDLen {
 		return nil, fmt.Errorf("%w: call_id is required and at most %d bytes", ErrInvalid, MaxCallIDLen)
@@ -135,7 +135,7 @@ func (s *Service) StartCall(ctx context.Context, req StartCallRequest) (*CallSta
 	return &CallStart{State: st, MeterID: started.GetId()}, nil
 }
 
-// CheckQuota 在 Session 的业务线或 EndUser 配额用尽时返回 usage.ExceededError（ADR-0019）。
+// CheckQuota 在 Session 的业务线或 EndUser 配额用尽时返回 usage.ExceededError。
 // what 是指标中的拒绝来源（submit、call、speech）。新 Run 的检查见 admitRun，只拦新 Run、不拦插话。
 func (s *Service) CheckQuota(ctx context.Context, st *session.State, what string) error {
 	bl := st.Created.GetBusinessLine()
@@ -153,7 +153,7 @@ func (s *Service) CheckQuota(ctx context.Context, st *session.State, what string
 	return nil
 }
 
-// AppendTranscript 写入 Call 中一句话的转写。写入前做内容安全检查（用户的话按输入、助手的话按输出，ADR-0021）：
+// AppendTranscript 写入 Call 中一句话的转写。写入前做内容安全检查（用户的话按输入、助手的话按输出）：
 // 违规返回 moderation.ErrRejected、服务不可用返回 ErrUnavailable，都不写日志，由调用方中止这一轮。
 // Call 已不在进行中（被新 Call 取代、Session 已关闭）时返回 ErrConflict，调用方应挂断。
 func (s *Service) AppendTranscript(ctx context.Context, sessionID string, t *v2.CallTranscript) error {

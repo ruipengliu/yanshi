@@ -13,7 +13,7 @@ import (
 	sandboxk8s "github.com/ruipengliu/yanshi/internal/kernel/sandbox/k8s"
 )
 
-// SandboxFlags 是 serve 与 eval 共用的沙箱参数（ADR-0053）。
+// SandboxFlags 是 serve 与 eval 共用的沙箱参数。
 type SandboxFlags struct {
 	kind, image, runtime                  *string
 	k8sNamespace, k8sAPI, k8sToken, k8sCA *string
@@ -23,7 +23,7 @@ type SandboxFlags struct {
 
 func AddSandboxFlags(fs *flag.FlagSet) *SandboxFlags {
 	return &SandboxFlags{
-		kind:         fs.String("sandbox", "none", "代码沙箱：none | docker（开发）| k8s（生产，ADR-0053）"),
+		kind:         fs.String("sandbox", "none", "代码沙箱：none | docker（开发）| k8s（生产）"),
 		image:        fs.String("sandbox-image", "yanshi-sandbox:dev", "沙箱镜像（make sandbox-image 构建）"),
 		runtime:      fs.String("sandbox-runtime", "", "sandbox=docker 的容器运行时，如 runsc（gVisor）"),
 		runtimeClass: fs.String("sandbox-runtime-class", "gvisor", "sandbox=k8s 的 RuntimeClass（默认 gVisor；有 KVM 的部署可用 kata；空为节点默认运行时，只用于开发）"),
@@ -43,7 +43,7 @@ func (f *SandboxFlags) Validate() error {
 	return fmt.Errorf("unknown sandbox %q (none | docker | k8s)", *f.kind)
 }
 
-// ValidateProduction 允许关闭沙箱。启用时须选择独立的 Kubernetes RuntimeClass（ADR-0053）。
+// ValidateProduction 允许关闭沙箱。启用时须选择独立的 Kubernetes RuntimeClass。
 func (f *SandboxFlags) ValidateProduction() error {
 	if !f.Enabled() {
 		return nil
@@ -57,7 +57,7 @@ func (f *SandboxFlags) ValidateProduction() error {
 func (f *SandboxFlags) Enabled() bool { return *f.kind != "none" }
 
 // provider 构造沙箱 Provider；sandbox=none 时返回 nil。sandbox=k8s 时先确认沙箱命名空间拒绝全部网络，
-// 没有这条策略就拒绝启动（ADR-0053 选型结论第 6 条）。
+// 没有这条策略就拒绝启动。
 func (f *SandboxFlags) Provider(ctx context.Context, blobs artifact.BlobStore) (sandbox.Provider, error) {
 	switch *f.kind {
 	case "docker":

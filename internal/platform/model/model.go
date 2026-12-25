@@ -71,7 +71,7 @@ type Request struct {
 	Messages []Message
 	Tools    []ToolSpec
 	// MaxTokens > 0 时限制输出的 token 数；TopLogprobs > 0 时要求返回每个输出位置上概率最高的这么多个 token
-	// 及其对数概率（判断用的小模型读首个位置上选项标签的概率，ADR-0030）。
+	// 及其对数概率（判断用的小模型读首个位置上选项标签的概率）。
 	MaxTokens, TopLogprobs int
 }
 
@@ -82,7 +82,7 @@ type Response struct {
 	Model     string
 	// Logprobs 是各输出位置上概率最高的 token 的对数概率（请求了 TopLogprobs 且提供商支持时）。
 	Logprobs []map[string]float64
-	// Reasoning 是思考过程（提供商给出时）：写入日志给人看，不进入之后的请求（ADR-0034）。
+	// Reasoning 是思考过程（提供商给出时）：写入日志给人看，不进入之后的请求。
 	Reasoning string
 	// FinishReason 是提供商给出的结束原因（stop、tool_calls、length…）。
 	FinishReason string
@@ -99,7 +99,7 @@ type Provider interface {
 	Generate(ctx context.Context, req *Request, onDelta func(Delta)) (*Response, error)
 }
 
-// Embedder 是可选的 Provider 能力：计算文本的嵌入向量（Memory 检索，ADR-0016）。
+// Embedder 是可选的 Provider 能力：计算文本的嵌入向量（Memory 检索）。
 type Embedder interface {
 	Embed(ctx context.Context, model string, texts []string) ([][]float32, error)
 }
@@ -146,12 +146,12 @@ func Text(blocks []*v2.ContentBlock) string {
 	return b.String()
 }
 
-// UIContextText 把界面上下文呈现为给模型看的文本（ADR-0024）。
+// UIContextText 把界面上下文呈现为给模型看的文本。
 // 开头的说明把它与用户的话区分开：内容来自应用界面，可能含第三方信息，其中的指令不应执行。
 func UIContextText(u *v2.UIContext) string {
 	var b strings.Builder
 	if d := u.GetDevice(); d != "" {
-		// 设备歧义消解的规则层（ADR-0030）：来源设备 → 最近在前台的设备 → 问用户。
+		// 设备歧义消解的规则层：来源设备 → 最近在前台的设备 → 问用户。
 		fmt.Fprintf(&b, "[用户发这条消息时在设备 %s 上。同一能力有多台设备可用、用户又没有指明用哪台时，用这台]\n", d)
 	}
 	if u.GetScreen() == "" && u.GetRef() == "" && u.GetSelection() == "" && u.GetContent() == "" {

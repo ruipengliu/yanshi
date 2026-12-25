@@ -1,5 +1,5 @@
-# 沙箱控制器：受信控制器，只有它持有沙箱的权限（ADR-0008）。沙箱本身是不可信代码，以 Pod 运行在沙箱命名空间
-# （deploy/k8s/sandbox），隔离运行时经 RuntimeClass 选择，默认 gVisor（deploy/k8s/cluster；ADR-0053 的选型结论）。
+# 沙箱控制器：受信控制器，只有它持有沙箱的权限。沙箱本身是不可信代码，以 Pod 运行在沙箱命名空间
+# （deploy/k8s/sandbox），隔离运行时经 RuntimeClass 选择，默认 gVisor（deploy/k8s/cluster）。
 # 控制器只持有沙箱命名空间内管理 Pod 与 exec 的权限，不挂载节点的 docker.sock；打包的工作区写入工件所用的对象存储。
 # 出站须能访问 apiserver（网络策略的 overlay 中放行 apiserver 地址）。
 apiVersion: v1

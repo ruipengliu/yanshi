@@ -26,32 +26,34 @@ const writeTimeout = 15 * time.Second
 type Config struct {
 	// Controlled enables verified dispatch and blocks legacy calls by default.
 	Controlled *ControlledConfig
-	// URL 是网关地址，如 ws://127.0.0.1:8080/v2/connect。
+	// URL is the gateway WebSocket URL, e.g. ws://127.0.0.1:8080/v2/connect.
 	URL string
-	// NodeID 必须在设备上持久保存，跨重启不变。
+	// NodeID must be persisted on the device and remain stable across restarts.
 	NodeID string
-	// TokenSource 返回业务线签发的用户令牌，每次连接时调用；令牌到期时网关断开连接，
-	// SDK 重连并重新取令牌（docs/guides/api.md）。HostApp 通常向自己的业务线服务端换取。
+	// TokenSource returns a user token issued by the business line on each connection attempt.
+	// When a token expires, the gateway closes the connection and the SDK reconnects to fetch a fresh token.
+	// Host apps typically obtain tokens from their own backend service.
 	TokenSource TokenSource
-	// Token 是固定令牌，仅在 TokenSource 为空时使用（开发）。
+	// Token is a static token used only when TokenSource is nil (for development).
 	Token        string
 	BusinessLine string
 	EndUser      string
 	Label        string
 	Kind         string
 	HostApp      string
-	// RenderedSampleAck 只有宿主能从播放器读出真实消费的源采样水位时才开启。
+	// RenderedSampleAck should only be enabled when the host can read actual consumed source-sample watermarks from the player.
 	RenderedSampleAck bool
-	// PushPlatform 与 PushToken 登记本设备接收提醒（待审批、待回答的提问、长任务结束）：PushToken 在每次连接时调用，
-	// 返回该推送通道当前的设备令牌；为空或返回空串时不登记。令牌轮换后，下次连接即更新。
+	// PushPlatform and PushToken register this device for push notifications (pending approvals, questions, and finished background tasks).
+	// PushToken is called on each connection attempt; if nil or returning empty, push registration is skipped. Rotated tokens apply on the next reconnect.
 	PushPlatform string
 	PushToken    func() string
-	// Executor 为 nil 时连接只作会话客户端，不登记为 Node（Hello.client_only）。
+	// Executor, when nil, connects in session-client-only mode without registering as a Node (Hello.client_only).
 	Executor *Executor
 	Logger   *slog.Logger
-	// OnConnected 在每次连接成功后调用，参数为网关分配的标签。
+	// OnConnected is called with the gateway-assigned label after each successful connection.
 	OnConnected func(label string)
-	// LedgerRetention 是账本记录的保留期，默认 DefaultLedgerRetention（7 天）；SDK 每小时清理一次过期记录。
+	// LedgerRetention specifies how long ledger records are retained, defaulting to DefaultLedgerRetention (7 days).
+	// The SDK prunes expired records hourly.
 	LedgerRetention time.Duration
 }
 
@@ -69,7 +71,7 @@ func NewClient(cfg Config) *Client {
 	return c
 }
 
-// Run 保持与网关的连接，断开后以指数退避重连，直到 ctx 结束；期间定期按保留期清理账本。
+// Run maintains the gateway connection, reconnecting with exponential backoff until ctx is canceled, and periodically prunes the ledger.
 func (c *Client) Run(ctx context.Context) error {
 	if c.cfg.Executor != nil {
 		go c.pruneLoop(ctx)

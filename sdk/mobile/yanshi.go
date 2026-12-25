@@ -1,15 +1,16 @@
-// Package yanshi 是 Go SDK（sdk/nodesdk）面向移动端的绑定层：gomobile bind 生成 iOS 的 xcframework
-// 与 Android 的 aar（make mobile）。
+// Package yanshi provides mobile bindings for the Go SDK (sdk/nodesdk).
+// Use `make mobile` (gomobile bind) to generate an iOS xcframework and Android AAR.
 //
-// gomobile 只能跨语言传递基本类型、[]byte、结构体指针与接口，所以：
-//   - 契约中的消息（Event、LiveDelta、Presence、ClientRequest / ClientResponse、CapabilitySpec、Invoke /
-//     InvokeResult、ContentBlock）一律以 protobuf 字节传递，原生侧用 swift-protobuf / protobuf-javalite
-//     从 proto/ 生成的类型编解码；
-//   - 回调是原生侧实现的接口，在 SDK 的 goroutine 中调用（不是主线程），更新界面前切回主线程；
-//   - 阻塞的方法（Request、UploadArtifact）应在后台线程调用。
+// Because gomobile can only pass primitive types, []byte, struct pointers, and interfaces across languages:
+//   - Protocol messages (Event, LiveDelta, Presence, ClientRequest / ClientResponse, CapabilitySpec,
+//     Invoke / InvokeResult, ContentBlock) are passed as serialized protobuf bytes, encoded and decoded
+//     on the native side using types generated from proto/ via swift-protobuf or protobuf-javalite.
+//   - Callbacks are native-implemented interfaces invoked on SDK goroutines rather than the main thread;
+//     dispatch back to the main thread before updating UI.
+//   - Blocking methods (Request, UploadArtifact) should be called on a background thread.
 //
-// 语义与 nodesdk 相同：断线重连并按 seq 续订，带输入 ID 的提交在断线后自动重试，调用以 call_id 去重执行
-// （ADR-0002、ADR-0024）。
+// Semantics match nodesdk: automatic reconnection with seq-based subscription resumption,
+// automatic retry for submissions with an input ID after disconnects, and call_id-deduplicated execution.
 package yanshi
 
 import (
@@ -31,7 +32,7 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
-// Config 是连接配置。
+// Config configures a mobile client connection.
 type Config struct {
 	// JWKSURL is the trusted HTTPS endpoint for rotating kernel verification keys.
 	JWKSURL string
@@ -39,35 +40,36 @@ type Config struct {
 	TrustedJWKSJSON string
 	// Audience defaults to "node". BusinessLine identifies the trusted proof domain.
 	Audience string
-	// URL 是网关地址，如 wss://example.com/v2/connect。
+	// URL is the gateway WebSocket endpoint, e.g. wss://example.com/v2/connect.
 	URL string
-	// NodeID 是设备 ID：须持久保存，跨重启不变。
+	// NodeID identifies this device and must be persisted across restarts.
 	NodeID string
-	// Token 是固定令牌，仅在未设置 TokenSource 时使用（开发）。
+	// Token is a static token used only when TokenSource is nil (for development).
 	Token        string
 	BusinessLine string
 	EndUser      string
 	Label        string
-	// Kind 是设备类型，如 "phone"。
+	// Kind is the device kind, e.g. "phone".
 	Kind    string
 	HostApp string
-	// RenderedSampleAck 只有原生播放器能报告真实消费水位时才开启。
+	// RenderedSampleAck should only be enabled when the native player can report actual sample consumption watermarks.
 	RenderedSampleAck bool
-	// PushPlatform 是推送通道（如 "apns"、"fcm"）；令牌由 PushTokenSource 提供。
+	// PushPlatform is the push notification channel (e.g. "apns" or "fcm"); tokens are supplied by PushTokenSource.
 	PushPlatform string
-	// LedgerDir 是调用账本的目录（应用的私有目录）。声明了 Capability 时必填：
-	// 账本保证 App 被杀后重启时，有副作用的调用不会重复执行。
+	// LedgerDir is the private application directory storing the invocation ledger. Required when capabilities
+	// are declared so side-effecting calls are not re-executed after an app restart.
 	LedgerDir string
 }
 
-// TokenSource 返回业务线签发的用户令牌，每次连接时调用（在后台线程，可以阻塞去刷新）。
-// 暂时取不到时返回空串：这次连接放弃，按退避稍后重试。（不用 error 返回值：gomobile 对返回字符串的方法
-// 不生成 Swift 的 throws，实现起来很别扭。）
+// TokenSource returns a user token issued by the business line. Called on every connection attempt
+// from a background thread, so it may block while refreshing.
+// Return an empty string if temporarily unavailable; the attempt is aborted and retried with backoff.
+// (No error return is used because gomobile does not generate idiomatic Swift throws for string-returning methods.)
 type TokenSource interface {
 	Token() string
 }
 
-// ErrNoToken 表示 TokenSource 返回了空串。
+// ErrNoToken indicates that TokenSource returned an empty string.
 var ErrNoToken = errors.New("yanshi: token source returned no token")
 
 func tokenFrom(src TokenSource) (string, error) {
@@ -77,37 +79,40 @@ func tokenFrom(src TokenSource) (string, error) {
 	return "", ErrNoToken
 }
 
-// PushTokenSource 返回推送通道当前的设备令牌，每次连接时调用；返回空串时不登记推送。
+// PushTokenSource returns the current device push token. Called on every connection attempt;
+// returning an empty string skips push registration.
 type PushTokenSource interface {
 	PushToken() string
 }
 
-// ConnectionObserver 在每次连接成功后收到网关分配的标签。
+// ConnectionObserver receives the label assigned by the gateway after each successful connection.
 type ConnectionObserver interface {
 	OnConnected(label string)
 }
 
-// CapabilityHandler 执行一次调用。invoke 是序列化的 yanshi.v2.Invoke（含 session_id、call_id、arguments_json）；
-// 返回序列化的 yanshi.v2.InvokeResult，SDK 绑定原调用 ID，保留三态回执。返回 error 时结果未知。
+// CapabilityHandler executes a single invocation. invoke is a serialized yanshi.v2.Invoke
+// (containing session_id, call_id, and arguments_json). Return a serialized yanshi.v2.InvokeResult;
+// the SDK binds the original call ID and preserves tri-state outcome knowledge. Returning an error marks the outcome as unknown.
 //
-// 同一 call_id 只会执行一次（SDK 以账本去重）。调用被取消时 SDK 不再等待结果，但无法中止原生代码。
+// Each call_id is executed at most once (deduplicated via the ledger). On cancellation, the SDK stops
+// waiting for the result, though it cannot forcibly abort running native code.
 type CapabilityHandler interface {
 	Execute(invoke []byte) ([]byte, error)
 }
 
-// SessionHandler 接收一个订阅的消息，参数为序列化的 yanshi.v2.Event / LiveDelta / Presence。
-// 回调在连接的接收 goroutine 中按到达顺序串行调用，不应阻塞。
+// SessionHandler receives messages for a subscription as serialized yanshi.v2.Event, LiveDelta, or Presence bytes.
+// Callbacks are invoked serially in arrival order on the connection's receive goroutine and must not block.
 type SessionHandler interface {
 	OnEvent(event []byte)
-	// OnDelta 收到实时增量：snapshot 时替换草稿，end 时丢弃未提交的草稿（ADR-0024）。
+	// OnDelta receives a live output delta; replace the draft on snapshot and discard any uncommitted draft on end.
 	OnDelta(delta []byte)
-	// OnPresence 收到在场设备列表（订阅后先收到一次，之后每次变化时收到全量）。
+	// OnPresence receives the full list of present devices once upon subscription and on each subsequent change.
 	OnPresence(presence []byte)
-	// OnEnded 在网关结束订阅时调用："not_found"、"deleted"、"limit" 或 "error"（可重新订阅）。
+	// OnEnded is called when the gateway terminates the subscription: "not_found", "deleted", "limit", or "error" (resubscribable).
 	OnEnded(reason string)
 }
 
-// Client 是一条到网关的连接，兼任会话客户端与（声明了 Capability 时）Node。
+// Client maintains a single connection to the gateway, acting as a session client and (when capabilities are declared) a Node.
 type Client struct {
 	cfg Config
 
@@ -122,7 +127,7 @@ type Client struct {
 	done     chan struct{}
 }
 
-// NewClient 创建客户端；设置回调与 Capability 后调用 Start。
+// NewClient creates a Client. Configure callbacks and capabilities before calling Start.
 func NewClient(cfg *Config) *Client {
 	return &Client{cfg: *cfg}
 }
@@ -145,13 +150,13 @@ func (c *Client) SetObserver(observer ConnectionObserver) {
 	c.observer = observer
 }
 
-// ErrStarted 表示客户端已启动：Capability 须在 Start 之前声明。
+// ErrStarted indicates that the client has already been started; capabilities must be added before Start.
 var ErrStarted = errors.New("yanshi: client already started")
 
-// ErrNotStarted 表示客户端尚未启动或已停止。
+// ErrNotStarted indicates that the client has not been started or has stopped.
 var ErrNotStarted = errors.New("yanshi: client not started")
 
-// AddCapability 声明一项本机能力；spec 是序列化的 yanshi.v2.CapabilitySpec。须在 Start 之前调用。
+// AddCapability registers a local capability using a serialized yanshi.v2.CapabilitySpec. Must be called before Start.
 func (c *Client) AddCapability(spec []byte, handler CapabilityHandler) error {
 	s := &v2.CapabilitySpec{}
 	if err := proto.Unmarshal(spec, s); err != nil {
@@ -222,7 +227,7 @@ func bridge(h CapabilityHandler) nodesdk.Handler {
 	}
 }
 
-// Start 开始连接；断开后以指数退避重连，直到 Stop。
+// Start connects to the gateway and reconnects with exponential backoff until Stop is called.
 func (c *Client) Start() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -282,7 +287,8 @@ func (c *Client) Start() error {
 	return nil
 }
 
-// Stop 关闭连接并等待后台 goroutine 结束；未完成的请求以错误结束。之后不能再 Start。
+// Stop closes the connection and waits for background goroutines to exit, failing in-flight requests.
+// A stopped client cannot be restarted.
 func (c *Client) Stop() {
 	c.mu.Lock()
 	cancel, done := c.cancel, c.done
@@ -302,18 +308,19 @@ func (c *Client) client() (*nodesdk.Client, context.Context, error) {
 	return c.c, c.ctx, nil
 }
 
-// Subscription 是一个订阅；Cancel 取消它。
+// Subscription represents an active session subscription; call Cancel to end it.
 type Subscription struct{ cancel func() }
 
 func (s *Subscription) Cancel() { s.cancel() }
 
-// Subscribe 订阅 Session 中 seq 大于 afterSeq 的事件与之后的实时增量；未连接时在连接建立后自动订阅，
-// 重连后按最后收到的 seq 续订。同一 Session 重复订阅时以新的为准。
+// Subscribe subscribes to events with seq greater than afterSeq and subsequent live deltas for sessionID.
+// If disconnected, it subscribes automatically once connected and resumes from the last received seq on reconnect.
+// Re-subscribing to the same session replaces the previous subscription.
 func (c *Client) Subscribe(sessionID string, afterSeq int64, handler SessionHandler) (*Subscription, error) {
 	return c.SubscribeStreams(sessionID, afterSeq, handler, nil)
 }
 
-// SubscribeStreams 与 Subscribe 相同，并向 streams 交付文本流取消信号。
+// SubscribeStreams behaves like Subscribe and also delivers text stream cancellation signals to streams.
 func (c *Client) SubscribeStreams(sessionID string, afterSeq int64, handler SessionHandler, streams StreamCancellationHandler) (*Subscription, error) {
 	nc, _, err := c.client()
 	if err != nil {
@@ -325,7 +332,7 @@ func (c *Client) SubscribeStreams(sessionID string, afterSeq int64, handler Sess
 	return &Subscription{cancel: nc.Subscribe(sessionID, uint64(afterSeq), sessionHandler{handler, streams})}, nil
 }
 
-// StreamCancellationHandler 收到序列化的 yanshi.v2.StreamCancelled。
+// StreamCancellationHandler receives serialized yanshi.v2.StreamCancelled messages.
 type StreamCancellationHandler interface {
 	OnStreamCancelled(cancel []byte)
 }
@@ -354,21 +361,21 @@ func (s sessionHandler) OnEnded(reason string)     { s.h.OnEnded(reason) }
 // 实现 PresenceHandler，网关的在场列表才会转给原生侧。
 var _ nodesdk.PresenceHandler = sessionHandler{}
 
-// SetActivity 报告本设备在一个已订阅 Session 中的状态：focused 表示该 Session 正显示在前台
-// （有设备在看时不推送提醒），typing 表示正在输入（网关 10 秒后视为停止）。
+// SetActivity reports this device's state within a subscribed session: focused indicates the session is in the
+// foreground (suppressing push notifications while viewed), and typing indicates active input (expires after 10s on the gateway).
 func (c *Client) SetActivity(sessionID string, focused, typing bool) {
 	if nc, _, err := c.client(); err == nil {
 		nc.SetActivity(sessionID, focused, typing)
 	}
 }
 
-// Request 发出一个请求（序列化的 yanshi.v2.ClientRequest）并返回序列化的 yanshi.v2.ClientResponse；
-// request_id 由 SDK 填写。未连接时等待连接建立。
+// Request sends a serialized yanshi.v2.ClientRequest and returns a serialized yanshi.v2.ClientResponse.
+// request_id is populated by the SDK. Waits for a connection if currently disconnected.
 //
-// 网关拒绝请求时，响应的 error 字段给出原因（code 与 HTTP 状态码对应），不返回 error；
-// 返回 error 表示没有得到响应：超时（timeoutMillis > 0）、客户端停止，或连接断开导致结果未知。
-// 带 input_id 的提交在连接断开后以同一 ID 重试。网关按持久接受记录去重带 ID 的普通输入。
-// 创建 Session 时可指定 idempotency_key，留空则生成一个键。断线后自动以同一键重试。
+// Gateway rejections are returned in the response's error field (code maps to HTTP status classes) with a nil Go error.
+// A non-nil error means no response was received: timeout (timeoutMillis > 0), client stopped, or disconnect with unknown outcome.
+// Submissions with an input_id are retried with the same ID after disconnects and deduplicated by the gateway's durable acceptance log.
+// Session creation accepts an optional idempotency_key (generated automatically if empty) and retries with the same key on reconnect.
 func (c *Client) Request(request []byte, timeoutMillis int64) ([]byte, error) {
 	nc, ctx, err := c.client()
 	if err != nil {
@@ -405,7 +412,7 @@ func (c *Client) Request(request []byte, timeoutMillis int64) ([]byte, error) {
 	return proto.Marshal(resp)
 }
 
-// SubmitText 提交一段文本（新的输入 ID，断线自动重试），返回序列化的 ClientResponse，含义同 Request。
+// SubmitText submits a text message with a fresh input ID (retried automatically on disconnect) and returns a serialized ClientResponse.
 func (c *Client) SubmitText(sessionID, text string, timeoutMillis int64) ([]byte, error) {
 	req, err := proto.Marshal(&v2.ClientRequest{Op: &v2.ClientRequest_Submit{Submit: &v2.SubmitInput{
 		SessionId: sessionID, InputId: NewInputID(),
@@ -416,7 +423,7 @@ func (c *Client) SubmitText(sessionID, text string, timeoutMillis int64) ([]byte
 	return c.Request(req, timeoutMillis)
 }
 
-// CancelEffect 请求取消一个待处理或已派发的效果。返回序列化的 ClientResponse，含义同 Request。
+// CancelEffect requests cancellation of a pending or dispatched effect and returns a serialized ClientResponse.
 func (c *Client) CancelEffect(sessionID, effectID string, timeoutMillis int64) ([]byte, error) {
 	req, err := proto.Marshal(&v2.ClientRequest{Op: &v2.ClientRequest_CancelEffect{CancelEffect: &v2.CancelEffect{
 		SessionId: sessionID, EffectId: effectID}}})
@@ -426,7 +433,7 @@ func (c *Client) CancelEffect(sessionID, effectID string, timeoutMillis int64) (
 	return c.Request(req, timeoutMillis)
 }
 
-// RespondInteraction 提交用户对通用交互的 JSON 响应。返回序列化的 ClientResponse，含义同 Request。
+// RespondInteraction submits a user JSON response to a generic interaction and returns a serialized ClientResponse.
 func (c *Client) RespondInteraction(sessionID, interactionID, responseID string, payloadJSON []byte, timeoutMillis int64) ([]byte, error) {
 	req, err := proto.Marshal(&v2.ClientRequest{Op: &v2.ClientRequest_RespondInteraction{RespondInteraction: &v2.RespondInteraction{
 		SessionId: sessionID, InteractionId: interactionID, ResponseId: responseID, PayloadJson: payloadJSON}}})
@@ -436,11 +443,11 @@ func (c *Client) RespondInteraction(sessionID, interactionID, responseID string,
 	return c.Request(req, timeoutMillis)
 }
 
-// NewInputID 生成一个随机的输入 ID。需要跨 App 重启继续重试的提交，持久保存它并放进 SubmitInput.input_id。
+// NewInputID generates a random input ID. Persist it and pass it in SubmitInput.input_id to retry across app restarts.
 func NewInputID() string { return nodesdk.NewInputID() }
 
-// UploadArtifact 把文件上传为 sessionID 的工件，返回序列化的 yanshi.v2.ContentBlock（Media，引用 artifact://），
-// 可放入调用结果或输入。通常在 CapabilityHandler 中调用，sessionID 取自 Invoke。
+// UploadArtifact uploads data as an artifact belonging to sessionID and returns a serialized yanshi.v2.ContentBlock
+// (Media referencing artifact://) suitable for invocation results or inputs. Typically called from CapabilityHandler using Invoke.session_id.
 func (c *Client) UploadArtifact(sessionID, name, mimeType string, data []byte) ([]byte, error) {
 	_, ctx, err := c.client()
 	if err != nil {

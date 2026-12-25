@@ -96,7 +96,7 @@ func TestSnapshotAndDeltasNeitherGapNorOverlap(t *testing.T) {
 	}
 }
 
-// TestSnapshotCarriesReasoning：晚加入者补齐思考过程与正文，二者分开（ADR-0034）。
+// TestSnapshotCarriesReasoning：晚加入者补齐思考过程与正文，二者分开。
 func TestSnapshotCarriesReasoning(t *testing.T) {
 	b := NewMemBus()
 	b.Publish(Delta{SessionID: "ses_v1_000_000_s", RunID: "r", Attempt: 1, AfterSeq: 3, Reasoning: "先想"})

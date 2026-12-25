@@ -152,7 +152,7 @@ func TestServiceArtifactSlot(t *testing.T) {
 	}
 }
 
-// 委托交接的复制（ADR-0055）：副本属于目标 Session、内容相同，重复复制返回同一份；来源必须属于声称的 Session；
+// 委托交接的复制：副本属于目标 Session、内容相同，重复复制返回同一份；来源必须属于声称的 Session；
 // 目标 Session 已删除时撤回副本。
 func TestServiceCopy(t *testing.T) {
 	ctx := context.Background()

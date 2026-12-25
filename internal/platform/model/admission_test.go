@@ -13,11 +13,8 @@ import (
 
 func classContext(class admissionClass) context.Context {
 	ctx := context.Background()
-	if class == backgroundRun || class == backgroundOneshot {
+	if class == backgroundRun {
 		ctx = WithBackground(ctx)
-	}
-	if class == oneshot || class == backgroundOneshot {
-		ctx = WithOneshot(ctx)
 	}
 	return ctx
 }
@@ -27,10 +24,6 @@ func TestAdmissionClassMarkers(t *testing.T) {
 		if got := classOf(classContext(class)); got != class {
 			t.Errorf("class %s became %s", class, got)
 		}
-	}
-	ctx := WithBackground(WithOneshot(context.Background()))
-	if got := classOf(ctx); got != backgroundOneshot {
-		t.Fatalf("reversed markers: %s", got)
 	}
 }
 
@@ -115,29 +108,27 @@ func nextAdmission(t *testing.T, done <-chan admissionResult, id int) func() {
 	}
 }
 
-func TestAdmissionFourClassesFIFO(t *testing.T) {
+func TestAdmissionTwoClassesFIFO(t *testing.T) {
 	a := &admission{limit: 1}
 	held := holdAdmission(t, a, interactive)
-	done := make(chan admissionResult, 8)
+	done := make(chan admissionResult, 4)
 	// 逆优先级入队，每类两位；每次交付后由测试放行下一位。
-	for class := backgroundOneshot; class >= interactive; class-- {
+	for class := backgroundRun; class >= interactive; class-- {
 		for i := range 2 {
 			queueAdmission(t, a, classContext(class), class, int(class)*2+i, done)
 		}
 	}
 	held()
-	for id := range 8 {
+	for id := range 4 {
 		nextAdmission(t, done, id)()
 	}
 	assertAdmissionEmpty(t, a)
 }
 
 func TestAdmissionMinimumBackground(t *testing.T) {
-	a := &admission{limit: 4, minBackground: 2}
-	// 后台单次调用占一个名额，但不抵扣后台 Run 的最低份额。
-	bgOneshot := holdAdmission(t, a, backgroundOneshot)
+	a := &admission{limit: 3, minBackground: 2}
 	holders := []func(){holdAdmission(t, a, interactive), holdAdmission(t, a, interactive), holdAdmission(t, a, interactive)}
-	done := make(chan admissionResult, 8)
+	done := make(chan admissionResult, 6)
 	for id := range 3 {
 		queueAdmission(t, a, classContext(backgroundRun), backgroundRun, 10+id, done)
 	}
@@ -151,7 +142,7 @@ func TestAdmissionMinimumBackground(t *testing.T) {
 	a.mu.Lock()
 	active := a.active
 	a.mu.Unlock()
-	if active[backgroundRun] != 2 || active[backgroundOneshot] != 1 {
+	if active[backgroundRun] != 2 {
 		t.Fatalf("active %v", active)
 	}
 	// 份额已足：即使还有后台 Run 排队，下一名额先给交互。
@@ -160,11 +151,10 @@ func TestAdmissionMinimumBackground(t *testing.T) {
 	// 后台 Run 离开后先补回份额，等待中的交互不能越过它。
 	bg1()
 	bg3 := nextAdmission(t, done, 12)
-	bgOneshot()
+	bg2()
 	fg2 := nextAdmission(t, done, 1)
 	fg1()
 	fg3 := nextAdmission(t, done, 2)
-	bg2()
 	bg3()
 	fg2()
 	fg3()
@@ -268,7 +258,7 @@ func TestGuardMixedCancellationStress(t *testing.T) {
 	var wg sync.WaitGroup
 	var cancels []context.CancelFunc
 	for i := range count {
-		ctx, cancel := context.WithCancel(classContext(admissionClass(i % 4)))
+		ctx, cancel := context.WithCancel(classContext(admissionClass(i % int(admissionClasses))))
 		cancels = append(cancels, cancel)
 		wg.Add(1)
 		go func() {

@@ -20,7 +20,7 @@ export YANSHI_FAILOVER_PRIMARY='postgres://yanshi:failover-test@127.0.0.1:55430/
 export YANSHI_FAILOVER_STANDBY='postgres://yanshi:failover-test@127.0.0.1:55431/yanshi?sslmode=disable&connect_timeout=2'
 mkdir -p eval-results/failover
 if [[ "${1:-run}" == move ]]; then
-  # 整片搬迁（部署 §10.5）：每个数据量一套全新集群；主库起初没有备库，新主机由演练在线建立。
+  # 整片搬迁：每个数据量一套全新集群；主库起初没有备库，新主机由演练在线建立。
   export YANSHI_FAILOVER_NEWHOST='postgres://yanshi:failover-test@127.0.0.1:55433/yanshi?sslmode=disable&connect_timeout=2'
   for gb in ${YANSHI_MOVE_GB:-1 10}; do
     rm -f "eval-results/failover/shard-move-${gb}g.json"

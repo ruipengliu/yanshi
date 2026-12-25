@@ -303,7 +303,7 @@ func TestPlugPull20StepMatrix(t *testing.T) {
 	t.Parallel()
 	// 预先构建轻量无 -race 的 L1 子进程二进制，避免连续 360 次拉起巨型测试二进制承受 __tsan_init 开销。
 	l1Bin := filepath.Join(t.TempDir(), "plugpull-l1")
-	build := exec.CommandContext(t.Context(), "go", "build", "-o", l1Bin, "./testdata/plugpulll1")
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", l1Bin, "./testdata/deciderproc")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build plugpull-l1: %v\n%s", err, out)
 	}

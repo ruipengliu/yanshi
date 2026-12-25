@@ -22,10 +22,10 @@ func TestSensitiveConsentManagement(t *testing.T) {
 	stores := wiring.Memory(clk)
 	svc := wiring.New(stores, wiring.Options{
 		Clock:    clk,
-		Security: wiring.SecurityOptions{ConsentEnabled: func(_ string, k consent.Kind) bool { return k != consent.Health }},
+		Security: wiring.SecurityOptions{ConsentEnabled: func(_ string, k consent.Kind) bool { return k != consent.Kind("health") }},
 	}).Service
 	const kind consent.Kind = "finance:credit-report"
-	if _, err := svc.PutConsent(ctx, "bl", "u", consent.Health); !errors.Is(err, service.ErrInvalid) {
+	if _, err := svc.PutConsent(ctx, "bl", "u", consent.Kind("health")); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("PutConsent health while disabled = %v", err)
 	}
 	if _, err := svc.PutConsent(ctx, "bl", "u", "Finance"); !errors.Is(err, service.ErrInvalid) {
@@ -43,21 +43,21 @@ func TestSensitiveConsentManagement(t *testing.T) {
 		clk.Advance(time.Minute)
 	}
 	// 旧业务线可在关闭健康信息后撤回已有记录。
-	if err := stores.Consents.Put(ctx, "bl", "u", consent.Health, now); err != nil {
+	if err := stores.Consents.Put(ctx, "bl", "u", consent.Kind("health"), now); err != nil {
 		t.Fatal(err)
 	}
-	if at, err := svc.GetAuthoritativeConsent(ctx, "bl", "u", consent.Health); err != nil || !at.IsZero() {
+	if at, err := svc.GetAuthoritativeConsent(ctx, "bl", "u", consent.Kind("health")); err != nil || !at.IsZero() {
 		t.Fatalf("health read while disabled = %v, %v", at, err)
 	}
-	svc.ConsentEnabled = func(bl string, k consent.Kind) bool { return bl == "bl" && k == consent.Health }
-	if at, err := svc.GetAuthoritativeConsent(ctx, "bl", "u", consent.Health); err != nil || !at.Equal(now) {
+	svc.ConsentEnabled = func(bl string, k consent.Kind) bool { return bl == "bl" && k == consent.Kind("health") }
+	if at, err := svc.GetAuthoritativeConsent(ctx, "bl", "u", consent.Kind("health")); err != nil || !at.Equal(now) {
 		t.Fatalf("health read while enabled = %v, %v", at, err)
 	}
 	svc.ConsentEnabled = nil
-	if _, err := svc.DeleteConsent(ctx, "bl", "u", consent.Health); err != nil {
+	if _, err := svc.DeleteConsent(ctx, "bl", "u", consent.Kind("health")); err != nil {
 		t.Fatalf("DeleteConsent health while disabled = %v", err)
 	}
-	if at, err := stores.Consents.Get(ctx, "bl", "u", consent.Health); err != nil || !at.IsZero() {
+	if at, err := stores.Consents.Get(ctx, "bl", "u", consent.Kind("health")); err != nil || !at.IsZero() {
 		t.Fatalf("health consent remained in storage: %v, %v", at, err)
 	}
 	if at, err := svc.GetAuthoritativeConsent(ctx, "bl", "u", kind); err != nil || !at.Equal(now) {
@@ -223,13 +223,13 @@ func TestUnconfiguredConsentRejectsRestrictedKind(t *testing.T) {
 	clk := clock.NewFake(time.Unix(1000, 0))
 	cs := consent.NewMem()
 	s := &service.Service{Consents: cs, Deletions: lifecycle.NewMemDeletions()}
-	if err := cs.Put(ctx, "biz", "u", consent.Health, clk.Now()); err != nil {
+	if err := cs.Put(ctx, "biz", "u", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if at, err := s.GetAuthoritativeConsent(ctx, "biz", "u", consent.Health); err != nil || !at.IsZero() {
+	if at, err := s.GetAuthoritativeConsent(ctx, "biz", "u", consent.Kind("health")); err != nil || !at.IsZero() {
 		t.Fatalf("未装配时放行健康同意 %v，%v", at, err)
 	}
-	if _, err := s.PutConsent(ctx, "biz", "u", consent.Health); !errors.Is(err, service.ErrInvalid) {
+	if _, err := s.PutConsent(ctx, "biz", "u", consent.Kind("health")); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("未装配时接受健康同意登记 %v", err)
 	}
 }

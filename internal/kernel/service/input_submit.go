@@ -34,14 +34,14 @@ func (s *Service) SubmitWithID(ctx context.Context, sessionID, inputID string, i
 	return s.submitInput(ctx, sessionID, submittedInput{inputID: inputID, blocks: input})
 }
 
-// SubmitDelegated 提交委托给子 Session 的任务（ADR-0031）：语义同 SubmitWithID，但不经 Submit
+// SubmitDelegated 提交委托给子 Session 的任务：语义同 SubmitWithID，但不经 Submit
 // 准入——子 Run 是进行中的父 Run 的一部分，不是新的交互请求。配额照常检查。copies 是派发时复制进子 Session 的
-// 工件（ADR-0055），与输入同批写入；输入中引用它们的媒体块照常按本 Session 的工件校验。
+// 工件，与输入同批写入；输入中引用它们的媒体块照常按本 Session 的工件校验。
 func (s *Service) SubmitDelegated(ctx context.Context, sessionID, inputID string, input []*v2.ContentBlock, copies []*v2.ArtifactCopied) (*SubmitResult, error) {
 	return s.submitInput(ctx, sessionID, submittedInput{inputID: inputID, blocks: input, delegated: true, copies: copies})
 }
 
-// SubmitFromCall 提交 Call 中语音模型派生的任务（ADR-0027）：语义同 SubmitWithID，
+// SubmitFromCall 提交 Call 中语音模型派生的任务：语义同 SubmitWithID，
 // 输入带上 from_call，Run 据此把结果写成适合朗读的形式。Call 已不在进行中时返回 ErrConflict。
 func (s *Service) SubmitFromCall(ctx context.Context, sessionID, callID, inputID string, input []*v2.ContentBlock) (*SubmitResult, error) {
 	if callID == "" {

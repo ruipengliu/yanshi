@@ -130,12 +130,12 @@ func TestWriterBackpressureAndExit(t *testing.T) {
 				if len(results) != 0 {
 					t.Fatal("写完前错误确认了排队帧")
 				}
-				switch cause {
-				case failed:
+				switch {
+				case errors.Is(cause, failed):
 					close(fail)
-				case context.Canceled:
+				case errors.Is(cause, context.Canceled):
 					cancel()
-				case context.DeadlineExceeded:
+				case errors.Is(cause, context.DeadlineExceeded):
 					time.Sleep(10 * time.Second)
 				}
 				<-c.writer.done

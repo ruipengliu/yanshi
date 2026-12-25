@@ -17,14 +17,12 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/faults"
-	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
-	"github.com/ruipengliu/yanshi/internal/platform/realtime/volc"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -153,13 +151,6 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 	}
 	gw := providers.Gateway(logger, modelLimits, providerLimits, injector)
 
-	var sp modelgw.SpeechProvider
-	if roles["gateway"] {
-		if key := os.Getenv("VOLC_SPEECH_API_KEY"); key != "" {
-			logger.Info("speech provider configured", "provider", "volc")
-			sp = &volc.Speech{APIKey: key}
-		}
-	}
 	loopMax := cfg.loopModelMax
 	if loopMax <= 0 {
 		loopMax = modelapi.DefaultEndpointMax
@@ -201,9 +192,7 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		},
 	}
 	if roles["gateway"] {
-		opts.Models.Speech = sp
 		opts.Models.Realtime = cli.RealtimeGateway(logger)
-		opts.Models.ASRModel, opts.Models.TTSModel = "volc/asr-flash", "volc/seed-tts-2.0"
 	}
 	a2aRegs, err := cfg.configureAdapterCatalog(&opts)
 	if err != nil {
@@ -272,7 +261,7 @@ func (cfg *serveConfig) gatewaySecrets(logger *slog.Logger) ([]byte, *outbox.Tok
 	}
 	if len(sessionKeySecret) == 0 {
 		if cfg.authMode != "none" {
-			return nil, nil, fmt.Errorf("gateway requires YANSHI_SESSION_KEY_SECRET or -session-key-secret-file (ADR-0059)")
+			return nil, nil, fmt.Errorf("gateway requires YANSHI_SESSION_KEY_SECRET or -session-key-secret-file")
 		}
 		sessionKeySecret = []byte(devSessionKeySecret)
 		logger.Warn("using a development session key secret; set YANSHI_SESSION_KEY_SECRET for production")

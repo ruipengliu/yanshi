@@ -249,7 +249,7 @@ func TestRoutedSessionStoresBoundUncancelledCalls(t *testing.T) {
 		{"summary delete", func() error { return stores.Summaries.DeleteSession(ctx, sid) }},
 		{"summary presence", func() error { _, err := stores.Summaries.HasSession(ctx, sid); return err }},
 		{"consent authoritative read", func() error {
-			_, err := consent.GetAuthoritative(ctx, stores.Consents, source.BusinessLine, source.EndUser, consent.Health)
+			_, err := consent.GetAuthoritative(ctx, stores.Consents, source.BusinessLine, source.EndUser, consent.Kind("health"))
 			return err
 		}},
 		{"revocation write", func() error { _, err := revocations.Revoke(ctx, revocationRow); return err }},
@@ -334,16 +334,16 @@ func TestRoutedAuthoritativeConsentBypassesShardCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := base.Put(ctx, "bl", "user", consent.Health, clk.Now()); err != nil {
+	if err := base.Put(ctx, "bl", "user", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if at, err := stores.Consents.Get(ctx, "bl", "user", consent.Health); err != nil || at.IsZero() {
+	if at, err := stores.Consents.Get(ctx, "bl", "user", consent.Kind("health")); err != nil || at.IsZero() {
 		t.Fatalf("prime shard cache = %v, %v", at, err)
 	}
-	if err := base.Delete(ctx, "bl", "user", consent.Health); err != nil {
+	if err := base.Delete(ctx, "bl", "user", consent.Kind("health")); err != nil {
 		t.Fatal(err)
 	}
-	if at, err := consent.GetAuthoritative(ctx, stores.Consents, "bl", "user", consent.Health); err != nil || !at.IsZero() {
+	if at, err := consent.GetAuthoritative(ctx, stores.Consents, "bl", "user", consent.Kind("health")); err != nil || !at.IsZero() {
 		t.Fatalf("authoritative read through shard cache = %v, %v", at, err)
 	}
 }

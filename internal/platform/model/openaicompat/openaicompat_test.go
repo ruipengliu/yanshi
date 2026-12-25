@@ -303,7 +303,7 @@ func TestLogprobs(t *testing.T) {
 }
 
 // TestReasoningStream：思考过程（reasoning_content）以单独的增量交出并汇总到 Response.Reasoning；结束原因与思考 token
-// 一并记录（ADR-0034）。思考过程不进入之后的请求：encode 只发送 Content。
+// 一并记录。思考过程不进入之后的请求：encode 只发送 Content。
 func TestReasoningStream(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for _, c := range []string{

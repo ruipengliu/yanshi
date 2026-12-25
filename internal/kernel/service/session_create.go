@@ -33,7 +33,7 @@ type CreateRequest struct {
 	// HiddenFromList 为 true 时，该 Session 不出现在默认 GET /v2/sessions 列表中；直达 ID 与服务恢复分页仍可见。
 	HiddenFromList bool
 	// SessionID 只供内部调用指定（委托派生与测试）；HTTP / Connection 不接受指定 ID。
-	// 必须带版本并匹配真实 EndUser 的槽位（ADR-0051）。Parent 记录委托来处。
+	// 必须带版本并匹配真实 EndUser 的槽位。Parent 记录委托来处。
 	SessionID string
 	Parent    *v2.ParentRef
 	Envelope  *v2.EventEnvelope

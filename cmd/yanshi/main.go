@@ -14,7 +14,7 @@ const usageText = `usage:
   yanshi node [flags]        模拟电脑上的 HostApp，把共享目录作为 Node 接入
   yanshi chat [flags]        命令行对话客户端（v2 协议）
   yanshi conformance [flags] 运行 v2 Decider 协议一致性套件
-  yanshi bench [flags]       压测客户端（docs/operations/benchmarks.md）
+  yanshi bench [flags]       压测客户端
 
 运行 yanshi <command> -h 查看参数。`
 

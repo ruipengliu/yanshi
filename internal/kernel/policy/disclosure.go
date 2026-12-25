@@ -363,7 +363,6 @@ func (e *Evaluator) checkSources(ctx context.Context, line, user string, src []s
 func cloneRequest(req DisclosureRequest) DisclosureRequest {
 	req.Labels = slices.Clone(req.Labels)
 	req.ConsentOrigins = slices.Clone(req.ConsentOrigins)
-	req.HealthOrigins = slices.Clone(req.HealthOrigins)
 	req.UnboundOrigins = slices.Clone(req.UnboundOrigins)
 	req.Destinations = slices.Clone(req.Destinations)
 	req.AllowedLabels = slices.Clone(req.AllowedLabels)

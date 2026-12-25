@@ -45,7 +45,7 @@ func singleLocator() Locator {
 	return l
 }
 
-// Locate 只认带版本的 ID（ADR-0051）：EndUser 按哈希取槽，其余从 ID 中读出槽位；无版本或损坏的 ID 报错，不回退。
+// Locate 只认带版本的 ID：EndUser 按哈希取槽，其余从 ID 中读出槽位；无版本或损坏的 ID 报错，不回退。
 func (l Locator) Locate(target Target) (int, error) {
 	if !l.table.valid || !validTarget(target) {
 		return 0, fmt.Errorf("shard: invalid locator or target")

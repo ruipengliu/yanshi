@@ -1,4 +1,4 @@
-// plugpulll1 是 TestPlugPull20StepMatrix 使用的轻量无 -race 子进程，避免连续 360 次拉起巨型测试二进制。
+// deciderproc 是 TestPlugPull20StepMatrix 使用的轻量无 -race 子进程，避免连续 360 次拉起巨型测试二进制。
 package main
 
 import (

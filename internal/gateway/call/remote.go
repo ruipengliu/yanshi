@@ -23,7 +23,7 @@ import (
 const maxPrepareCallBody = 4 << 20
 
 // RemoteOrchestrator 通过目标注册表的 CallEndpoint 跨进程调用 POST /v2/call/prepare，
-// 使实时语音通话初始化与工具回传彻底脱离进程内业务依赖（ADR-0076）。
+// 使实时语音通话初始化与工具回传彻底脱离进程内业务依赖。
 type RemoteOrchestrator struct {
 	Targets target.Registry
 	HTTP    *http.Client

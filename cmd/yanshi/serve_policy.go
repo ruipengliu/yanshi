@@ -21,7 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
-// authenticator 按 -auth 构造 API 与 Node 接入的鉴权（docs/guides/api.md）。
+// authenticator 按 -auth 构造 API 与 Node 接入的鉴权。
 // none 信任自报身份，只允许监听回环地址。
 func authenticator(mode, addr, dir, audience string, insecureRemote bool, clk clock.Clock) (auth.Verifier, node.Authenticator, []auth.BusinessLine, error) {
 	switch mode {
@@ -129,14 +129,11 @@ func consentEnabled(authMode string, lines []auth.BusinessLine) func(string, con
 	}
 	allowed := make(map[string]map[consent.Kind]bool, len(lines))
 	for _, bl := range lines {
-		m := make(map[consent.Kind]bool, len(bl.Consents)+1)
+		m := make(map[consent.Kind]bool, len(bl.Consents))
 		for _, k := range bl.Consents {
 			if strings.TrimSpace(k) != "" {
 				m[consent.Kind(k)] = true
 			}
-		}
-		if bl.Memory.Health {
-			m[consent.Health] = true
 		}
 		allowed[bl.Name] = m
 	}
@@ -145,7 +142,7 @@ func consentEnabled(authMode string, lines []auth.BusinessLine) func(string, con
 	}
 }
 
-// identityDomain 返回各业务线声明的 EndUser 身份域（ADR-0064）。
+// identityDomain 返回各业务线声明的 EndUser 身份域。
 func identityDomain(authMode string, lines []auth.BusinessLine) func(string) (string, bool) {
 	if authMode == "none" {
 		return nil

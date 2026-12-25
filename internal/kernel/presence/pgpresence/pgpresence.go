@@ -1,5 +1,5 @@
 // Package pgpresence 是 presence.Store 的 PostgreSQL 实现：多进程共享在场记录，
-// 变化时以 NOTIFY 唤醒各进程的等待者（变化频率按用户操作计，远低于 token 增量，ADR-0013）。
+// 变化时以 NOTIFY 唤醒各进程的等待者（变化频率按用户操作计，远低于 token 增量）。
 package pgpresence
 
 import (

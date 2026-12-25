@@ -1,5 +1,5 @@
 // sandboxbench 比较沙箱隔离运行时（runc 与 runsc 等）的兼容性、冷启动、执行开销与密度，
-// 为 ADR-0053 的选型提供压测依据。它直接驱动 Docker Provider，所以测到的是与开发实现相同的安全配置。
+// 为隔离运行时选型提供压测依据。它直接驱动 Docker Provider，所以测到的是与开发实现相同的安全配置。
 //
 //	go run ./scripts/sandboxbench -runtime runsc -image yanshi-sandbox:dev -out runsc.json
 //

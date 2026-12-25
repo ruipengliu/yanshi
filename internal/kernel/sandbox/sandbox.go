@@ -1,5 +1,4 @@
-// Package sandbox 实现云端代码沙箱：每个 Session 一个，以虚拟 Node 的身份接入（ADR-0008、0009）。
-// 语义见 ADR-0053。
+// Package sandbox 实现云端代码沙箱：每个 Session 一个，以虚拟 Node 的身份接入。
 package sandbox
 
 import (
@@ -64,7 +63,7 @@ type ExecResult struct {
 }
 
 // Provider 管理沙箱的计算资源与工作区。开发用 docker 子包，生产用 k8s 子包。
-// 隔离运行时经 RuntimeClass 选择，默认 gVisor（ADR-0053）。
+// 隔离运行时经 RuntimeClass 选择，默认 gVisor。
 type Provider interface {
 	// Ensure 确保沙箱在运行，并挂载其工作区（不存在时创建）。幂等。
 	Ensure(ctx context.Context, id string) error

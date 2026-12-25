@@ -53,9 +53,9 @@ func TestConfigureProviderModelLimits(t *testing.T) {
 	var specs multiFlag
 	fs.Var(&specs, "model-limit", "")
 	if err := fs.Parse([]string{
-		"-model-limit", "ark:concurrency=1,rps=3.5",
-		"-model-limit=tokenhub:rps=0",
-		"-model-limit", "ark:concurrency=17",
+		"-model-limit", "openai:concurrency=1,rps=3.5",
+		"-model-limit=anthropic:rps=0",
+		"-model-limit", "openai:concurrency=17",
 		"-model-limit", "local:concurrency=1,min-background=0",
 	}); err != nil {
 		t.Fatal(err)
@@ -64,18 +64,18 @@ func TestConfigureProviderModelLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ark, tokenhub, local := global, global, global
-	ark.MaxConcurrency, ark.MinBackground, ark.RPS = 17, 3, 3.5
-	tokenhub.RPS = 0
+	openai, anthropic, local := global, global, global
+	openai.MaxConcurrency, openai.MinBackground, openai.RPS = 17, 3, 3.5
+	anthropic.RPS = 0
 	local.MaxConcurrency, local.MinBackground = 1, 0
-	if len(got) != 3 || got["ark"] != ark || got["tokenhub"] != tokenhub || got["local"] != local {
-		t.Fatalf("provider limits %+v, want ark=%+v tokenhub=%+v local=%+v", got, ark, tokenhub, local)
+	if len(got) != 3 || got["openai"] != openai || got["anthropic"] != anthropic || got["local"] != local {
+		t.Fatalf("provider limits %+v, want openai=%+v anthropic=%+v local=%+v", got, openai, anthropic, local)
 	}
 
-	got, err = (cli.Providers{}).ModelLimits(global, true, []string{"ark:concurrency=17", "local:concurrency=1", "local:min-background=0"})
-	ark.MinBackground, ark.RPS = 2, 10
-	if err != nil || got["ark"] != ark || got["local"] != local {
-		t.Fatalf("explicit global minimum: limits %+v, err %v, want ark=%+v local=%+v", got, err, ark, local)
+	got, err = (cli.Providers{}).ModelLimits(global, true, []string{"openai:concurrency=17", "local:concurrency=1", "local:min-background=0"})
+	openai.MinBackground, openai.RPS = 2, 10
+	if err != nil || got["openai"] != openai || got["local"] != local {
+		t.Fatalf("explicit global minimum: limits %+v, err %v, want openai=%+v local=%+v", got, err, openai, local)
 	}
 }
 
@@ -85,12 +85,12 @@ func TestServeRejectsInvalidProviderModelLimitsBeforeLoadingAgents(t *testing.T)
 		want string
 	}{
 		{"other:rps=1", "unknown guarded provider"},
-		{"ark:retry=1", "unknown key"},
-		{"ark:rps=", "want key=value"},
-		{"ark:concurrency=1.5", "concurrency must be"},
-		{"ark:rps=NaN", "rps must be"},
-		{"ark:concurrency=1", "model min background"},
-		{"ark:concurrency=2,min-background=2", "model min background"},
+		{"openai:retry=1", "unknown key"},
+		{"openai:rps=", "want key=value"},
+		{"openai:concurrency=1.5", "concurrency must be"},
+		{"openai:rps=NaN", "rps must be"},
+		{"openai:concurrency=1", "model min background"},
+		{"openai:concurrency=2,min-background=2", "model min background"},
 	} {
 		t.Run(tc.spec, func(t *testing.T) {
 			args := []string{"-model-limit=" + tc.spec, "-targets=" + invalidModelTargetsDir(t)}

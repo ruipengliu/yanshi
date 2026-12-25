@@ -1,4 +1,4 @@
-// Package delegation 实现 Agent 之间的委托（ADR-0031）：Agent 在模型眼里是一种 Capability，
+// Package delegation 实现 Agent 之间的委托：Agent 在模型眼里是一种 Capability，
 // 在平台眼里是一次路由调用，目标是由调用派生的子 Session。子 Run 继承 Run 的全部语义（租约、fencing、挂起、
 // 中断、删除、计量），终态作为父调用的外部结果写回。
 package delegation
@@ -31,7 +31,7 @@ func IsNode(id string) bool { return capname.IsDelegationNode(id) }
 func ChildSession(nodeID string) string { return capname.DelegationSession(nodeID) }
 
 // ChildSessionID 由父 Session 与调用 ID 推导子 Session ID：重复派发（重新投递、Worker 崩溃后接管）命中同一个
-// 子 Session，派发因此幂等。子 Session 自身独立选槽，不继承父 Session 的数据槽（ADR-0051 §3）。
+// 子 Session，派发因此幂等。子 Session 自身独立选槽，不继承父 Session 的数据槽。
 func ChildSessionID(parentSession, callID, endUser string) (string, error) {
 	if _, err := ids.SessionSlotOf(parentSession); err != nil {
 		return "", err
@@ -52,11 +52,11 @@ type Args struct {
 	Task    string `json:"task"`
 	Context string `json:"context"`
 	// Artifacts 是交给子 Run 的父 Session 工件（artifact://<id> 或工件 ID）：平台在派发时复制进子 Session，
-	// 子 Run 只看得到点名的工件（ADR-0055）。
+	// 子 Run 只看得到点名的工件。
 	Artifacts []string `json:"artifacts"`
 }
 
-// MaxArtifacts 是一次委托在每个方向上至多复制的工件数（ADR-0055）。
+// MaxArtifacts 是一次委托在每个方向上至多复制的工件数。
 const MaxArtifacts = 8
 
 // ParseArgs 解析并检查委托工具的参数；Artifacts 规整为去重的工件 ID。
@@ -89,7 +89,7 @@ func ParseArgs(argumentsJSON string) (Args, error) {
 	return a, nil
 }
 
-// artifactID 匹配带版本的工件 ID（ADR-0051）。回复中的工件引用按它识别：模型看到的是
+// artifactID 匹配带版本的工件 ID。回复中的工件引用按它识别：模型看到的是
 // "[artifact art_…: 名称, 类型, 大小]"，常常只写出 ID 而不带 artifact:// 前缀。
 var artifactID = regexp.MustCompile(`^art_v1_[0-9a-v]{3}_[A-Za-z0-9_-]{1,64}$`)
 

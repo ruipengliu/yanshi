@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// IdleGate 让同一进程中同一时刻至多一个空闲消费者（Worker、沙箱控制器）轮询工作队列
-// （docs/operations/benchmarks.md）。
+// IdleGate 让同一进程中同一时刻至多一个空闲消费者（Worker、沙箱控制器）轮询工作队列。
 //
 // 不加门控时，每个空闲 Worker 各自每 IdleWait 认领一次，空闲开销与 Worker 总数成正比。
 // 加门控后，持有门控的 Worker 在入队信号到达时立即认领，否则指数退避轮询（兜底挂起到期与租约过期）；
@@ -61,7 +60,7 @@ func (g *IdleGate) Idle(ctx context.Context, try func() bool) {
 	}
 }
 
-// Fanout 把入队信号复制给 n 个接收方，直到 ctx 结束。认领不同池的 Worker 各用一个 IdleGate（ADR-0029）：
+// Fanout 把入队信号复制给 n 个接收方，直到 ctx 结束。认领不同池的 Worker 各用一个 IdleGate：
 // 共用一个门控时，持有门控的交互 Worker 认领不到长任务，却挡住了能认领它的 Worker。信号只是提示，接收方来不及取的合并。
 func Fanout(ctx context.Context, ready <-chan struct{}, n int) []<-chan struct{} {
 	outs := make([]chan struct{}, n)

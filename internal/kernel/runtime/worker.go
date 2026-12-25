@@ -2,7 +2,7 @@
 //
 // Worker 以 Step 为单位推进：每次 Step 同步完成一件事（认领、递增 ExecEpoch、
 // 一次远端 Decider 决策或一次待派发效果推进），内部不启动影响结果的 goroutine，
-// 以便确定性模拟测试在任意两步之间注入故障。语义见 ADR-0004 与 ADR-0073。
+// 以便确定性模拟测试在任意两步之间注入故障。
 package runtime
 
 import (

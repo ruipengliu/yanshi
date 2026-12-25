@@ -1,9 +1,9 @@
 // Package k8s 是生产用的 sandbox.Provider：每个沙箱一个 Pod，隔离运行时经 RuntimeClass 选择
-// （默认 gVisor，有 KVM 时可选 Kata，选型依据见 ADR-0053）。
+// （默认 gVisor，有 KVM 时可选 Kata）。
 //
 // 工作区运行期间是 Pod 的 emptyDir；Stop 把它打包写入对象存储后删除 Pod，Ensure 创建 Pod 后恢复。
 // 沙箱命名空间须有拒绝全部入站与出站的 NetworkPolicy（CheckNetworkPolicy），Pod 不挂载 ServiceAccount 令牌。
-// 控制器经 apiserver 的 exec 执行命令，沙箱内没有平台组件（ADR-0008）。
+// 控制器经 apiserver 的 exec 执行命令，沙箱内没有平台组件。
 package k8s
 
 import (
@@ -459,7 +459,7 @@ func (p *Provider) Destroy(ctx context.Context, id string) error {
 }
 
 // CheckNetworkPolicy 确认沙箱命名空间有一条选中全部 Pod、拒绝全部入站与出站的 NetworkPolicy。
-// 控制器启动时调用：没有它，沙箱内的不可信代码可以访问集群网络（ADR-0053 选型结论第 6 条）。
+// 控制器启动时调用：没有它，沙箱内的不可信代码可以访问集群网络。
 func (c *Client) CheckNetworkPolicy(ctx context.Context) error {
 	var list struct {
 		Items []struct {

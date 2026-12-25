@@ -1,4 +1,4 @@
-// Package ledgertest 是 nodesdk.Ledger 实现的一致性测试套件。
+// Package ledgertest provides a conformance test suite for nodesdk.Ledger implementations.
 package ledgertest
 
 import (

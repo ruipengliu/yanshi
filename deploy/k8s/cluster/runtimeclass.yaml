@@ -1,4 +1,4 @@
-# 默认的沙箱隔离运行时：gVisor，systrap 平台，不依赖 KVM（ADR-0053）。scheduling 把沙箱 Pod 放到沙箱节点池，
+# 默认的沙箱隔离运行时：gVisor，systrap 平台，不依赖 KVM。scheduling 把沙箱 Pod 放到沙箱节点池，
 # overhead 计入 Sentry 等运行时自身的开销（实测空闲时每个沙箱约 13MB，留出余量）。
 apiVersion: node.k8s.io/v1
 kind: RuntimeClass

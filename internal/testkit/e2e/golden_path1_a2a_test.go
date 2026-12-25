@@ -247,7 +247,7 @@ func newA2AFixture(t *testing.T, g *goldenPath, mode a2aMode, drop, hold bool, s
 	}}
 	goldenMust(t, g.svc.KernelKeys.GenerateKey(auth.PurposeExecutionProof, goldenLine, "execution"))
 	h.startAdapter()
-	goldenMust(t, g.stores.Consents.Put(g.ctx, goldenLine, goldenUser, consent.Health, g.clk.Now()))
+	goldenMust(t, g.stores.Consents.Put(g.ctx, goldenLine, goldenUser, consent.Kind("health"), g.clk.Now()))
 	params := []byte(`{"task":"reserve a seat","context":"after 10"}`)
 	prepared, err := h.remote.Prepare(g.ctx, &v2.PrepareRequest{CapabilityId: testA2ACapability, CapabilityVersion: spec.CapabilityVersion,
 		Recipient: testA2ARecipient, Resource: testA2AResource, ParamsJson: params})
@@ -578,7 +578,7 @@ func runA2AFault(t *testing.T, mode a2aMode, fault string) {
 			advance = 21 * time.Second
 		}
 		if fault == "revoked" {
-			goldenMust(t, h.stores.Consents.Delete(h.ctx, goldenLine, goldenUser, consent.Health))
+			goldenMust(t, h.stores.Consents.Delete(h.ctx, goldenLine, goldenUser, consent.Kind("health")))
 			_, err := h.remote.DispatchControlledObservations(h.ctx, h.deliveries[0])
 			goldenError(t, err, core.ErrExecutionDenied)
 		}

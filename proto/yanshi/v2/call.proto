@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-// Package yanshi.v2 定义跨进程实时通话媒体编排契约（ADR-0027、ADR-0076）。
+// Package yanshi.v2 定义跨进程实时通话媒体编排契约。
 package yanshi.v2;
 
 import "yanshi/v2/event.proto";

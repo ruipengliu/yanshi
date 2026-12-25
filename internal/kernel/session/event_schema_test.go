@@ -17,7 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
-func p0Events() []*v2.Event {
+func sampleContractEvents() []*v2.Event {
 	return []*v2.Event{
 		{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", BizVersion: "v1", ExecEpoch: 1}}},
 		{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
@@ -51,7 +51,7 @@ func TestP0EventReplay(t *testing.T) {
 	ctx := context.Background()
 	log := memlog.New()
 	legacy := richLog()
-	added := append(p0Events(), &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}})
+	added := append(sampleContractEvents(), &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}})
 	for _, event := range added {
 		event.Envelope = &v2.EventEnvelope{ExecId: "exec", BizVersion: "v1"}
 	}
@@ -128,7 +128,7 @@ func TestP0EventReplay(t *testing.T) {
 
 func TestP0MissingEventFields(t *testing.T) {
 	_, st, _, _ := scheduleProjection(t)
-	for _, event := range p0Events() {
+	for _, event := range sampleContractEvents() {
 		r := event.ProtoReflect()
 		payload := r.WhichOneof(r.Descriptor().Oneofs().ByName("payload"))
 		// 最小合法样例只设置核心字段，逐个删除以验证任何一个缺失都会拒绝。
@@ -167,14 +167,14 @@ func TestP0ClosedEventAllowlist(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyNext(st, p0Events()[2]); err != nil {
+	if err := applyNext(st, sampleContractEvents()[2]); err != nil {
 		t.Fatal(err)
 	}
 	if err := applyNext(st, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "end_user"}}}); err != nil {
 		t.Fatal(err)
 	}
 
-	for _, e := range p0Events() {
+	for _, e := range sampleContractEvents() {
 		t.Run(p0EventName(e), func(t *testing.T) {
 			err := applyNext(st, e)
 			if e.GetEffectEvidenceRecorded() != nil {
@@ -216,7 +216,7 @@ func TestP0V29SnapshotReplaysLog(t *testing.T) {
 	log := memlog.New()
 	events := richLog()
 	closeEvent := events[len(events)-1]
-	events[len(events)-1] = p0Events()[2]
+	events[len(events)-1] = sampleContractEvents()[2]
 	events = append(events, closeEvent)
 	late := &v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
 		EffectId: "effect", FactId: "late",

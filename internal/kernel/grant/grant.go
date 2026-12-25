@@ -1,4 +1,4 @@
-// Package grant 提供领域中立的 L0 跨业务线授权（ADR-0003、ADR-0064）。
+// Package grant 提供领域中立的 L0 跨业务线授权。
 // 授权范围（Scope）在 L0 视为不透明标识符，业务线可按自身数据域（记忆分类、文档空间、画像维度等）声明。
 // L0 只守住身份域隔离（同身份域方可跨线授权）、有效期、撤销即时生效与 EndUser 注销级联清除。
 package grant
@@ -77,7 +77,7 @@ func (g *Grant) Clone() *Grant {
 	return &cp
 }
 
-// Store 持久化跨业务线授权，按 EndUser 分片（ADR-0028）。
+// Store 持久化跨业务线授权，按 EndUser 分片。
 type Store interface {
 	Create(ctx context.Context, g *Grant) error
 	Get(ctx context.Context, endUser, id string) (*Grant, error)
@@ -87,7 +87,7 @@ type Store interface {
 	DeleteBusinessLine(ctx context.Context, endUser, businessLine string) error
 }
 
-// Authority 执行跨线身份域校验（ADR-0064）与 EndUser 注销屏障复查（ADR-0015）。
+// Authority 执行跨线身份域校验与 EndUser 注销屏障复查。
 type Authority struct {
 	Store          Store
 	Deletions      lifecycle.Deletions

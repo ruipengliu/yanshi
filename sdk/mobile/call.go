@@ -9,13 +9,14 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
-// CallHandler 收到序列化的 CallEvent 与 StreamCancelled。取消后，宿主须停止并清空对应代次的排程。
+// CallHandler receives serialized CallEvent and StreamCancelled messages.
+// Upon cancellation, the host must stop and clear scheduled playback for the affected generation.
 type CallHandler interface {
 	OnCallEvent(event []byte)
 	OnCallCancelled(callID string, cancel []byte)
 }
 
-// StartCall 接通后返回通话 ID。回调可以先于返回，CallEvent 自带 ID。
+// StartCall starts a call and returns its call ID once ready. Callbacks may fire before StartCall returns; CallEvent carries the call ID.
 func (c *Client) StartCall(sessionID string, renderedSampleAck bool, timeoutMillis int64, handler CallHandler) (string, error) {
 	nc, ctx, err := c.client()
 	if err != nil {
@@ -52,7 +53,7 @@ func (c *Client) call(id string) (*nodesdk.Call, context.Context, error) {
 	return call, ctx, nil
 }
 
-// SendCallAudio 发送 16 位小端的单声道麦克风 PCM，采样率见 CallReady。
+// SendCallAudio sends 16-bit little-endian mono microphone PCM at the sample rate negotiated in CallReady.
 func (c *Client) SendCallAudio(id string, pcm []byte) error {
 	call, ctx, err := c.call(id)
 	if err != nil {
@@ -85,19 +86,20 @@ func (c *Client) HangupCall(id string) error {
 	return call.Hangup(ctx)
 }
 
-// ReportCallConsumed 上报以源采样计的连续实际消费前缀。回调参数的生成代次来自 CallEvent。
+// ReportCallConsumed reports the contiguous actually consumed source-sample prefix for the given generation from CallEvent.
 func (c *Client) ReportCallConsumed(id string, generation, through int64) bool {
 	call, _, err := c.call(id)
 	return err == nil && generation > 0 && through >= 0 && call.ReportConsumed(uint64(generation), uint64(through))
 }
 
-// CallPlaybackDrained 确认已排空该代次。
+// CallPlaybackDrained confirms that playback for the given generation has drained completely.
 func (c *Client) CallPlaybackDrained(id string, generation int64) bool {
 	call, _, err := c.call(id)
 	return err == nil && generation > 0 && call.PlaybackDrained(uint64(generation))
 }
 
-// CallPlaybackStopped 确认已停播清队。先调用 ReportCallConsumed 提交最后的消费水位。
+// CallPlaybackStopped confirms that playback for the given generation has stopped and its queue is cleared.
+// Call ReportCallConsumed first to submit the final consumption watermark.
 func (c *Client) CallPlaybackStopped(id string, generation int64) bool {
 	call, _, err := c.call(id)
 	return err == nil && generation > 0 && call.PlaybackStopped(uint64(generation))

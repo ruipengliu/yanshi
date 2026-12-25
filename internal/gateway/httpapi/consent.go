@@ -9,7 +9,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 )
 
-// putConsent 登记 EndUser 的单独同意（ADR-0022）：业务线服务端在用户同意后调用，只接受服务令牌，业务线取自令牌
+// putConsent 登记 EndUser 的单独同意：业务线服务端在用户同意后调用，只接受服务令牌，业务线取自令牌
 // （开发模式取自查询参数，同 DELETE /v2/end_users/{id}/tier）。
 func (s *Server) putConsent(w http.ResponseWriter, r *http.Request) {
 	bl, ok := s.consentBusinessLine(w, r)

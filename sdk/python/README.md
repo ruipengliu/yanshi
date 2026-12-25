@@ -1,6 +1,6 @@
 # Yanshi Python SDK (`yanshi-sdk`)
 
-Async pure-L0 Python SDK for building external Yanshi v2 Deciders, plus reference external-loop adapters (`yanshi_loop`).
+Async pure-L0 Python SDK for building external Yanshi v2 Deciders.
 
 ## Quickstart
 

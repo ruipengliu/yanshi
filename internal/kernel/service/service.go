@@ -77,7 +77,7 @@ type Service struct {
 	// CancelChild 为 nil 时中断/关闭不级联中断委托子执行。
 	CancelChild func(ctx context.Context, parentSession, effectID, endUser string) error
 
-	// 生命周期（ADR-0015）：Index 与 Deletions 为 nil 时不维护索引、
+	// 生命周期：Index 与 Deletions 为 nil 时不维护索引、
 	// 不支持删除；Janitor 是清理队列，关闭与删除后入队由 Janitor 回收资源。
 	Index lifecycle.Index
 	// EndUserData 返回与 Janitor 复扫共用的清理登记。
@@ -86,7 +86,7 @@ type Service struct {
 	Janitor          workqueue.Queue
 	CallPresence     presence.Store
 	RecoverCallTools func(context.Context, *session.State, string) (bool, error)
-	// Quotas 非空时，配额用尽的业务线或 EndUser 不能开始新执行（ADR-0019）。
+	// Quotas 非空时，配额用尽的业务线或 EndUser 不能开始新执行。
 	Quotas *usage.Quotas
 	// Tiers 与配额共用缓存，注销的固定清理路径不依赖传输层传入 remover。
 	Tiers usage.TierStore
@@ -96,16 +96,16 @@ type Service struct {
 	ConsentEnabled func(string, consent.Kind) bool
 	// Admission 非空时，交互工作积压过高的业务线暂不接受新执行（ErrOverloaded）。
 	Admission Admission
-	// RecentDevice 非空时，没有注明来源设备的输入注明 EndUser 最近在前台使用的设备（设备歧义消解，
-	// ADR-0030）；返回空串表示不知道。经 Connection 提交的输入由网关注明来源设备。
+	// RecentDevice 非空时，没有注明来源设备的输入注明 EndUser 最近在前台使用的设备（设备歧义消解）；
+	// 返回空串表示不知道。经 Connection 提交的输入由网关注明来源设备。
 	RecentDevice func(ctx context.Context, businessLine, endUser string) string
-	// Moderator 非空时，输入（新 Run 与插话）在写日志之前检查，违规的不写入（ADR-0021）。
+	// Moderator 非空时，输入（新 Run 与插话）在写日志之前检查，违规的不写入。
 	Moderator moderation.Moderator
 	// Artifacts 非空时，输入中的 Media 须引用本 Session 的工件，其类型、大小与名称取自工件的元数据。
 	Artifacts ArtifactStore
 }
 
-// ArtifactStat 查询工件元数据（artifact.Service）；带上所属 Session，分片后按 Session 选库（ADR-0051）。
+// ArtifactStat 查询工件元数据（artifact.Service）；带上所属 Session，分片后按 Session 选库。
 type ArtifactStat interface {
 	Stat(ctx context.Context, sessionID, id string) (*artifact.Meta, error)
 }
@@ -142,7 +142,7 @@ func (s *Service) Load(ctx context.Context, sessionID string) (*session.State, e
 	if allows, _ := ctx.Value(accessKey{}).(func(string, string) bool); allows != nil && !allows(st.Created.GetBusinessLine(), st.Created.GetEndUser()) {
 		return nil, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
 	}
-	// 有删除记录的 Session 对外不可见，即使清理尚未完成（ADR-0015）。
+	// 有删除记录的 Session 对外不可见，即使清理尚未完成。
 	if s.Deletions != nil {
 		if gone, err := lifecycle.Deleted(ctx, s.Deletions, sessionID); err != nil || gone {
 			if gone {

@@ -12,7 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 )
 
-// Provenance 是一段内容的来源分类（ADR-0052、ADR-0073）。
+// Provenance 是一段内容的来源分类。
 type Provenance uint8
 
 const (
@@ -127,7 +127,6 @@ type inheritedDisclosure struct {
 	RestrictDestinations bool                   `json:"restrict_destinations,omitempty"`
 	Destinations         []string               `json:"destinations,omitempty"`
 	Sources              []policy.SourceRef     `json:"sources,omitempty"`
-	HealthOrigins        []string               `json:"health_origins,omitempty"`
 	ConsentOrigins       []policy.ConsentOrigin `json:"consent_origins,omitempty"`
 	UnboundOrigins       []string               `json:"unbound_origins,omitempty"`
 }
@@ -159,13 +158,12 @@ func taintFromEnvelope(e *v2.EventEnvelope, legacyResponseLine string) policy.Ta
 		}
 		if isDisclosure && !seen && len(raw) != 0 && raw[0] == '{' && json.Valid(raw) && decoder.Decode(&meta) == nil &&
 			(c.GetVersion() == 1 && meta.ConsentOrigins == nil ||
-				c.GetVersion() == 2 && meta.HealthOrigins == nil && policy.ValidConsentOrigins(t.Labels, meta.ConsentOrigins)) {
+				c.GetVersion() == 2 && policy.ValidConsentOrigins(t.Labels, meta.ConsentOrigins)) {
 			seen = true
 			t.RestrictCapabilities = t.RestrictCapabilities || meta.RestrictCapabilities
 			t.RestrictDestinations, t.Destinations = meta.RestrictDestinations, meta.Destinations
 			t.Sources = append(t.Sources, meta.Sources...)
 			t.ConsentOrigins, t.UnboundOrigins = meta.ConsentOrigins, meta.UnboundOrigins
-			t.HealthOrigins = meta.HealthOrigins
 		} else if isDisclosure && c.GetVersion() >= 2 {
 			t.Mandatory = append(t.Mandatory, &v2.MandatoryConstraint{})
 		} else {
@@ -185,7 +183,6 @@ func taintFromEnvelope(e *v2.EventEnvelope, legacyResponseLine string) policy.Ta
 	}
 	if legacyResponseLine != "" {
 		t.ConsentOrigins = policy.DeclareConsentLabels(t.Labels, legacyResponseLine).ConsentOrigins
-		t.HealthOrigins = nil
 		return t
 	}
 	return t.BindLegacyConsentOrigins(e.GetBusinessLine())

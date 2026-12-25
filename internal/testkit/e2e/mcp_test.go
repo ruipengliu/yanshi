@@ -28,7 +28,7 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
-// TestRemoteMCPToolNeedsApproval：远程 MCP Server 中未声明只读的工具，经审批后才执行（docs/guides/configuration.md）。
+// TestRemoteMCPToolNeedsApproval：远程 MCP Server 中未声明只读的工具，经审批后才执行。
 func TestRemoteMCPToolNeedsApproval(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int32

@@ -13,7 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
-// 调试接口只在 serve -faults 时注册（ADR-0033），供调试控制台注入故障、查看进程指标：
+// 调试接口只在 serve -faults 时注册，供调试控制台注入故障、查看进程指标：
 //
 //	GET    /v2/debug/faults        规则与最近的注入
 //	POST   /v2/debug/faults        增加规则 {"kind","session_id","count","params"}

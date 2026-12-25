@@ -13,7 +13,7 @@ func terminalState(t testing.TB, n int) *session.State {
 	t.Helper()
 	s := &session.State{SessionID: "s", Seq: 1, Created: &v2.SessionCreated{BusinessLine: "biz", EndUser: "user"}}
 	for i := 0; i <= n; i++ {
-		events := p0Events()
+		events := sampleContractEvents()
 		id := fmt.Sprintf("exec-%04d", i)
 		events[0].GetExecutionStarted().ExecId = id
 		if err := applyNext(s, events[0]); err != nil {
@@ -37,7 +37,7 @@ func TestTerminalPayload(t *testing.T) {
 	if len(s.Executions["exec-0000"].ExactSnapshot) > 0 {
 		t.Fatal("retained settled payload")
 	}
-	events := p0Events()
+	events := sampleContractEvents()
 	p := events[1].GetProposalAccepted()
 	p.ExecId = "exec-0100"
 	p.EffectIds = []string{"effect"}
@@ -92,7 +92,7 @@ func BenchmarkTerminalProjection(b *testing.B) {
 			}
 		})
 		b.Run(fmt.Sprintf("commit/%d", n), func(b *testing.B) {
-			e := p0Events()[1]
+			e := sampleContractEvents()[1]
 			p := e.GetProposalAccepted()
 			p.ExecId = fmt.Sprintf("exec-%04d", n)
 			p.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE

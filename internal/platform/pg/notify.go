@@ -32,7 +32,7 @@ const (
 	TopicWork Topic = "yanshi_work"
 	// TopicPresence 的负载是 Session ID：其在场内容有变化。
 	TopicPresence Topic = "yanshi_presence"
-	// TopicDeletions 的负载是 Session ID：它有了删除记录（ADR-0015），订阅它的事件流随之结束。
+	// TopicDeletions 的负载是 Session ID：它有了删除记录，订阅它的事件流随之结束。
 	TopicDeletions Topic = "yanshi_deletions"
 	// TopicModelStreams 的负载是 Session ID，提示 owner 复查流的租约与取消。
 	TopicModelStreams Topic = "yanshi_model_streams"
@@ -40,7 +40,7 @@ const (
 
 // Notifier 用一条专用连接 LISTEN 通知频道，并按 (频道, 键) 把通知分发给订阅者。
 //
-// 频道按分片命名（Channel，ADR-0028）：主题加上键的哈希分片。连接只 LISTEN 本进程有订阅者的频道，
+// 频道按分片命名（Channel）：主题加上键的哈希分片。连接只 LISTEN 本进程有订阅者的频道，
 // 每条通知因此只送到关心它的进程；分片数为 1 时频道名就是主题名。分片数是部署配置，所有进程必须一致：
 // 不一致时通知发到对方没有监听的频道，等待者只能靠校准兜底。
 //

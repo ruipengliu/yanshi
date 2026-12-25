@@ -15,7 +15,7 @@ import (
 
 func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	_, st, _, _ := scheduleProjection(t)
-	start, accepted := p0Events()[0], p0Events()[1]
+	start, accepted := sampleContractEvents()[0], sampleContractEvents()[1]
 	accepted.GetProposalAccepted().ConsumedSeq = st.Seq
 	accepted.GetProposalAccepted().BizStateVersion = "state-v1"
 	accepted.GetProposalAccepted().EffectIds = []string{"effect"}
@@ -49,7 +49,7 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	p.EffectIds = nil
 	p.ExecEpoch, p.ExactSnapshot, p.ExactSnapshotArtifactRef = 2, nil, "artifact://example"
 	mustApply(clone, next)
-	dispatch := p0Events()[2]
+	dispatch := sampleContractEvents()[2]
 	mustApply(clone, dispatch)
 	mustApply(clone, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}})
 	mustApply(clone, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "user"}}})
@@ -61,7 +61,7 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	if exec.Active || exec.Status != session.ExecutionInterrupted || exec.ExactSnapshot != nil || exec.ExactSnapshotRef != "artifact://example" {
 		t.Fatalf("unexpected recovered execution: %+v", exec)
 	}
-	evidence := p0Events()[4]
+	evidence := sampleContractEvents()[4]
 	unknown := proto.CloneOf(evidence)
 	unknown.GetEffectEvidenceRecorded().OutcomeKnowledge = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
 	unknown.GetEffectEvidenceRecorded().FactId = "unknown"
@@ -80,9 +80,9 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 
 func TestUnsentEffectsRejectEvidence(t *testing.T) {
 	_, st, _, _ := scheduleProjection(t)
-	start, accept := p0Events()[0], p0Events()[1]
+	start, accept := sampleContractEvents()[0], sampleContractEvents()[1]
 	accept.GetProposalAccepted().EffectIds = []string{"effect"}
-	for _, event := range []*v2.Event{start, accept, p0Events()[3]} {
+	for _, event := range []*v2.Event{start, accept, sampleContractEvents()[3]} {
 		if err := applyNext(st, event); err != nil {
 			t.Fatal(err)
 		}
@@ -90,7 +90,7 @@ func TestUnsentEffectsRejectEvidence(t *testing.T) {
 	check := func() {
 		t.Helper()
 		before := st.Snapshot()
-		if err := applyNext(st, p0Events()[4]); err == nil || !proto.Equal(before, st.Snapshot()) {
+		if err := applyNext(st, sampleContractEvents()[4]); err == nil || !proto.Equal(before, st.Snapshot()) {
 			t.Fatalf("undispatched evidence affected projection: %v", err)
 		}
 	}
@@ -117,7 +117,7 @@ func TestExecutionControlRecovery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, st, _, _ := scheduleProjection(t)
-			start, accepted := p0Events()[0], p0Events()[1]
+			start, accepted := sampleContractEvents()[0], sampleContractEvents()[1]
 			p := accepted.GetProposalAccepted()
 			p.ControlKind = tc.kind
 			at := time.Unix(1700000000, 0).UTC()
@@ -162,7 +162,7 @@ func TestExecutionControlRecovery(t *testing.T) {
 				}
 			}
 			if tc.name == "effects" {
-				for _, e := range []*v2.Event{p0Events()[2], p0Events()[4]} {
+				for _, e := range []*v2.Event{sampleContractEvents()[2], sampleContractEvents()[4]} {
 					if err := applyNext(restored, e); err != nil {
 						t.Fatal(err)
 					}
@@ -202,10 +202,10 @@ func TestExecutionRejectsInvalidControl(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, st, _, _ := scheduleProjection(t)
-			if err := applyNext(st, p0Events()[0]); err != nil {
+			if err := applyNext(st, sampleContractEvents()[0]); err != nil {
 				t.Fatal(err)
 			}
-			p := p0Events()[1].GetProposalAccepted()
+			p := sampleContractEvents()[1].GetProposalAccepted()
 			p.ControlKind, p.EffectIds, p.WaitEffectIds, p.ResumeAt = control.ControlKind, control.EffectIds, control.WaitEffectIds, control.ResumeAt
 			before := st.Snapshot()
 			if err := applyNext(st, &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: p}}); err == nil || !proto.Equal(before, st.Snapshot()) {
@@ -227,14 +227,14 @@ func TestExecutionStartSeqAndSnapshot(t *testing.T) {
 	baseSeq := st.Seq
 
 	// 未来 start_seq 不得写入。
-	badFuture := p0Events()[0]
+	badFuture := sampleContractEvents()[0]
 	badFuture.GetExecutionStarted().StartSeq = baseSeq + 2
 	if err := applyNext(st, badFuture); err == nil {
 		t.Fatal("accepted ExecutionStarted with future start_seq")
 	}
 
 	// start_seq = baseSeq 时，ConsumedSeq 初始化为 baseSeq - 1，保证从 start_seq（含）起扫描。
-	start := p0Events()[0]
+	start := sampleContractEvents()[0]
 	start.GetExecutionStarted().StartSeq = baseSeq
 	if err := applyNext(st, start); err != nil {
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestExecutionStartSeqAndSnapshot(t *testing.T) {
 		t.Fatalf("start_seq/consumed_seq = %d/%d, want %d/%d", exec.StartSeq, exec.ConsumedSeq, baseSeq, baseSeq-1)
 	}
 
-	accepted := p0Events()[1]
+	accepted := sampleContractEvents()[1]
 	accepted.GetProposalAccepted().ConsumedSeq = st.Seq
 	if err := applyNext(st, accepted); err != nil {
 		t.Fatal(err)
@@ -289,7 +289,7 @@ func TestExecutionInterruptAndSnapshot(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	accepted := p0Events()[1]
+	accepted := sampleContractEvents()[1]
 	accepted.GetProposalAccepted().ExecId = "r-int"
 	accepted.GetProposalAccepted().ConsumedSeq = st.Seq
 	accepted.GetProposalAccepted().EffectIds = []string{"eff-pending"}
@@ -335,7 +335,7 @@ func TestTerminalExecutionPayload(t *testing.T) {
 			}
 			for i := range 32 {
 				id := strings.Repeat("r", i+1)
-				start, accepted := p0Events()[0], p0Events()[1]
+				start, accepted := sampleContractEvents()[0], sampleContractEvents()[1]
 				start.GetExecutionStarted().ExecId = id
 				apply(start)
 				p := accepted.GetProposalAccepted()
@@ -377,10 +377,10 @@ func TestTerminalExecutionPayload(t *testing.T) {
 func TestTerminalSnapshotFallbackAndDelta(t *testing.T) {
 	ctx := t.Context()
 	store, st, _, _ := scheduleProjection(t)
-	start, p := p0Events()[0], p0Events()[1]
+	start, p := sampleContractEvents()[0], sampleContractEvents()[1]
 	start.GetExecutionStarted().CallBudget = &v2.ExecutionCallBudget{Version: 1, Limit: proto.Int64(1)}
 	p.GetProposalAccepted().EffectIds = []string{"effect"}
-	if err := store.Commit(ctx, st, start, p, p0Events()[2],
+	if err := store.Commit(ctx, st, start, p, sampleContractEvents()[2],
 		&v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: "exec", By: "user"}}},
 		&v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "user"}}}); err != nil {
 		t.Fatal(err)
@@ -389,7 +389,7 @@ func TestTerminalSnapshotFallbackAndDelta(t *testing.T) {
 	if len(prefix.Executions[0].ExactSnapshot) == 0 {
 		t.Fatal("pending snapshot lost")
 	}
-	if err := store.Commit(ctx, st, p0Events()[4]); err != nil {
+	if err := store.Commit(ctx, st, sampleContractEvents()[4]); err != nil {
 		t.Fatal(err)
 	}
 	for _, old := range []bool{true, false} {

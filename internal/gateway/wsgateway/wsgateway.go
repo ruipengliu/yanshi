@@ -1,5 +1,5 @@
 // Package wsgateway 以 WebSocket 承载 Connection 协议：Node 角色委托给 node.Hub，
-// 会话客户端角色委托给 channel（ADR-0024）。帧编码跟随 Hello：二进制帧为 protobuf，文本帧为 protojson。
+// 会话客户端角色委托给 channel。帧编码跟随 Hello：二进制帧为 protobuf，文本帧为 protojson。
 package wsgateway
 
 import (
@@ -263,7 +263,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	errc := make(chan error, 4)
 	if !nc.Expires.IsZero() {
-		// 令牌到期即断开，SDK 取新令牌重连（docs/guides/api.md）。
+		// 令牌到期即断开，SDK 取新令牌重连。
 		t := time.NewTimer(time.Until(nc.Expires))
 		defer t.Stop()
 		pumps.Go(func() {

@@ -9,17 +9,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 )
 
-// 内容安全的模拟（ADR-0021）：模拟提供商按文本的散列决定是否拦截——同一文本总得到
+// 内容安全的模拟：模拟提供商按文本的散列决定是否拦截——同一文本总得到
 // 同一结论，因此"被拦截的输出从不出现在日志中"可以精确检查；故障模式下还随机返回错误（服务不可用）。
 
 type simModerator struct{ w *World }
 
 // blocked 按散列拦截约 1/12 的文本（长 Run 模式下约 1/400：被拦截的输出会使 Run 以拒答结束，
-// 拦截太多则长 Run 几乎跑不满）；拒答文本本身不拦截。
+// 拦截太多则长 Run 几乎跑不满）。
 func (w *World) blocked(text string) bool {
-	if text == moderation.Refusal {
-		return false
-	}
 	h := fnv.New32a()
 	h.Write([]byte(text))
 	if w.opts.LongRuns {

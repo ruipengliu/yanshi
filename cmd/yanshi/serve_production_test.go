@@ -143,6 +143,13 @@ func TestPricingIncludesRetiredTarget(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "openai/old") || !strings.Contains(err.Error(), "openai/voice") {
 		t.Fatalf("未拒绝退役版本缺失的模型定价: %v", err)
 	}
+	if _, _, err = loadPricing("", lines, targets, slog.New(slog.DiscardHandler), cli.Providers{}); err == nil ||
+		!strings.Contains(err.Error(), "no -pricing file configured") || !strings.Contains(err.Error(), "openai/current") {
+		t.Fatalf("未在缺少 -pricing 文件时拒绝配额模式: %v", err)
+	}
+	if prices, _, err := loadPricing("", nil, targets, slog.New(slog.DiscardHandler), cli.Providers{}); err != nil || prices != nil {
+		t.Fatalf("未在无配额且无 -pricing 文件时返回 nil 价格表: prices=%v err=%v", prices, err)
+	}
 }
 
 func TestProductionPreservesRoleIsolation(t *testing.T) {

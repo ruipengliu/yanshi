@@ -63,7 +63,7 @@ func WithEndUser(prefix, token, endUser string) (string, error) {
 	return prefix + "_v1_" + encodeSlot(shard.Hash(endUser)) + "_" + token, nil
 }
 
-// SlotOf 只接受带版本的 ID，无版本、损坏或版本未知都报错（ADR-0051）。
+// SlotOf 只接受带版本的 ID，无版本、损坏或版本未知都报错。
 // 槽位仅供定位，不证明归属；读到对象后仍须核对真实 Session / EndUser 与业务线。
 func SlotOf(id string) (int, error) {
 	return shard.SlotOf(id)

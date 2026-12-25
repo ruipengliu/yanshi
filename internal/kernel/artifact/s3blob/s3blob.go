@@ -1,4 +1,4 @@
-// Package s3blob 是 artifact.BlobStore 的 S3 兼容实现（ADR-0011）。
+// Package s3blob 是 artifact.BlobStore 的 S3 兼容实现。
 package s3blob
 
 import (

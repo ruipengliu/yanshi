@@ -18,7 +18,7 @@ func TestMem(t *testing.T) {
 }
 
 func TestValidKind(t *testing.T) {
-	for _, kind := range []consent.Kind{consent.Health, "a", "z09_.-:", "finance:credit_report.v2", consent.Kind(strings.Repeat("z", 64))} {
+	for _, kind := range []consent.Kind{consent.Kind("health"), "a", "z09_.-:", "finance:credit_report.v2", consent.Kind(strings.Repeat("z", 64))} {
 		if !consent.Valid(kind) {
 			t.Errorf("Valid(%q) = false", kind)
 		}
@@ -44,13 +44,13 @@ func TestCacheTTLAndLocalWithdrawal(t *testing.T) {
 	cache := consent.NewCache(raw, clk)
 	granted := func(want bool) {
 		t.Helper()
-		if at, err := cache.Get(ctx, "bl", "u", consent.Health); err != nil || at.IsZero() == want {
+		if at, err := cache.Get(ctx, "bl", "u", consent.Kind("health")); err != nil || at.IsZero() == want {
 			t.Fatalf("Get = %v, %v; want granted %v", at, err, want)
 		}
 	}
 	granted(false)
 	// 其他进程的登记在缓存期内不可见，过期后可见。
-	if err := raw.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+	if err := raw.Put(ctx, "bl", "u", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 	clk.Advance(consent.CacheTTL - time.Nanosecond)
@@ -58,11 +58,11 @@ func TestCacheTTLAndLocalWithdrawal(t *testing.T) {
 	clk.Advance(time.Nanosecond)
 	granted(true)
 	// 本进程撤回立即生效。
-	if err := cache.Delete(ctx, "bl", "u", consent.Health); err != nil {
+	if err := cache.Delete(ctx, "bl", "u", consent.Kind("health")); err != nil {
 		t.Fatal(err)
 	}
 	granted(false)
-	if err := cache.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+	if err := cache.Put(ctx, "bl", "u", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 	granted(true)
@@ -70,12 +70,12 @@ func TestCacheTTLAndLocalWithdrawal(t *testing.T) {
 		t.Fatal(err)
 	}
 	granted(false)
-	if err := cache.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+	if err := cache.Put(ctx, "bl", "u", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 	granted(true)
 	// 其他进程撤回：至多 CacheTTL 后生效；Invalidate（Janitor）立即生效。
-	if err := raw.Delete(ctx, "bl", "u", consent.Health); err != nil {
+	if err := raw.Delete(ctx, "bl", "u", consent.Kind("health")); err != nil {
 		t.Fatal(err)
 	}
 	granted(true)
@@ -141,25 +141,25 @@ func TestCacheCannotRefillAfterWithdrawal(t *testing.T) {
 	ctx := context.Background()
 	clk := clock.NewFake(time.Unix(1000, 0))
 	raw := consent.NewMem()
-	if err := raw.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+	if err := raw.Put(ctx, "bl", "u", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 	delayed := &delayedRead{Store: raw, started: make(chan struct{}), release: make(chan struct{})}
 	cache := consent.NewCache(delayed, clk)
 	result := make(chan time.Time, 1)
 	go func() {
-		at, _ := cache.Get(ctx, "bl", "u", consent.Health)
+		at, _ := cache.Get(ctx, "bl", "u", consent.Kind("health"))
 		result <- at
 	}()
 	<-delayed.started
-	if err := cache.Delete(ctx, "bl", "u", consent.Health); err != nil {
+	if err := cache.Delete(ctx, "bl", "u", consent.Kind("health")); err != nil {
 		t.Fatal(err)
 	}
 	close(delayed.release)
 	if at := <-result; !at.IsZero() {
 		t.Fatalf("in-flight read returned withdrawn consent %v", at)
 	}
-	if at, err := cache.Get(ctx, "bl", "u", consent.Health); err != nil || !at.IsZero() || delayed.queries.Load() != 2 {
+	if at, err := cache.Get(ctx, "bl", "u", consent.Kind("health")); err != nil || !at.IsZero() || delayed.queries.Load() != 2 {
 		t.Fatalf("cache refilled withdrawn consent: %v, %v, queries %d", at, err, delayed.queries.Load())
 	}
 }
@@ -182,14 +182,14 @@ func TestCacheDoesNotCacheFailures(t *testing.T) {
 	raw := consent.NewMem()
 	inner := &failedRead{Store: raw, err: errors.New("read failed")}
 	cache := consent.NewCache(inner, clk)
-	if _, err := cache.Get(ctx, "bl", "u", consent.Health); !errors.Is(err, inner.err) {
+	if _, err := cache.Get(ctx, "bl", "u", consent.Kind("health")); !errors.Is(err, inner.err) {
 		t.Fatalf("read failure was hidden: %v", err)
 	}
-	if err := raw.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+	if err := raw.Put(ctx, "bl", "u", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 	inner.err = nil
-	if at, err := cache.Get(ctx, "bl", "u", consent.Health); err != nil || at.IsZero() {
+	if at, err := cache.Get(ctx, "bl", "u", consent.Kind("health")); err != nil || at.IsZero() {
 		t.Fatalf("failed read was cached: %v, %v", at, err)
 	}
 }

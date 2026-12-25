@@ -83,7 +83,7 @@ func (s *Service) traceInterrupted(st *session.State, e *v2.Event) {
 }
 
 // wakeOnEnding 报告结束执行的写入是否同时唤醒 Session：委托派生的子 Session 需要它的 Worker 把终态写回父效果
-// （ADR-0031）；有定时则要重新计算停放，关闭后也需到点记录 closed。
+// ；有定时则要重新计算停放，关闭后也需到点记录 closed。
 func wakeOnEnding(st *session.State) bool {
 	return st.Created.GetParent() != nil || len(st.OpenSchedules()) > 0
 }

@@ -1,7 +1,7 @@
-// Package presence 记录哪些设备正在看某个 Session（在场，ADR-0024）。
+// Package presence 记录哪些设备正在看某个 Session（在场）。
 //
 // 在场是易失的：不进 Event 日志，记录带有效期，由连接定期续期；进程崩溃留下的记录过期后自然消失。
-// 记录含有 Session ID，属于 Session 数据：写入"先写、后查"删除记录，Janitor 按 Session 删除（ADR-0015）。
+// 记录含有 Session ID，属于 Session 数据：写入"先写、后查"删除记录，Janitor 按 Session 删除。
 package presence
 
 import (
@@ -59,7 +59,7 @@ type Store interface {
 	List(ctx context.Context, sessionID string, now time.Time) ([]*Entry, uint64, error)
 	// Wait 阻塞直到收到变化通知、发现版本号已变化或 ctx 结束。
 	Wait(ctx context.Context, sessionID string, version uint64) error
-	// DeleteSession 删除 Session 的全部记录（ADR-0015）。
+	// DeleteSession 删除 Session 的全部记录。
 	DeleteSession(ctx context.Context, sessionID string) error
 	// RenewCall 只续约尚未到期且未被回收方锁定的通话。
 	RenewCall(ctx context.Context, sessionID, streamID string, now time.Time) (bool, error)
@@ -78,7 +78,7 @@ type Service struct {
 	Clock     clock.Clock
 }
 
-// Put 写入记录，然后复查删除记录：Session 已删除时撤回它（先写、后查，ADR-0015）。
+// Put 写入记录，然后复查删除记录：Session 已删除时撤回它（先写、后查）。
 func (s *Service) Put(ctx context.Context, e *Entry) error {
 	if err := s.Store.Put(ctx, e); err != nil {
 		return err

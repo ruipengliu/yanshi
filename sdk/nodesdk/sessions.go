@@ -14,37 +14,39 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-// 会话客户端与 Node 共用同一条连接（ADR-0024），
+// 会话客户端与 Node 共用同一条连接，
 // 订阅 Session 的事件流并提交输入、审批等。断线重连后订阅自动按最后收到的 seq 续传。
 
-// SessionHandler 接收一个订阅的消息。回调在连接的接收 goroutine 中按到达顺序串行调用，不应阻塞。
+// SessionHandler receives messages for a session subscription.
+// Callbacks are invoked serially in arrival order on the receive goroutine and must not block.
 type SessionHandler interface {
 	OnEvent(e *v2.Event)
-	// OnDelta 收到模型输出的实时增量：Snapshot 为 true 时替换当前草稿，End 时丢弃未提交的草稿。
+	// OnDelta receives live model output deltas: replace the current draft when Snapshot is true, and discard uncommitted drafts on End.
 	OnDelta(d *v2.LiveDelta)
-	// OnEnded 在网关结束订阅时调用（原因见 v2.SubscriptionEnded），之后不再回调。
+	// OnEnded is called when the gateway closes the subscription (see v2.SubscriptionEnded for reasons); no further callbacks follow.
 	OnEnded(reason string)
 }
 
-// PresenceHandler 是 SessionHandler 的可选接口：接收在场设备列表（订阅后先收到一次，之后每次变化时收到全量）。
+// PresenceHandler is an optional SessionHandler extension receiving full lists of present devices on subscribe and on each change.
 type PresenceHandler interface {
 	OnPresence(p *v2.Presence)
 }
 
-// StreamCancellationHandler 是 SessionHandler 的可选接口。信号只有流 ID，宿主按 run_id 匹配草稿。
+// StreamCancellationHandler is an optional SessionHandler extension for stream cancellation signals.
+// The signal carries only a stream ID; hosts match drafts by run_id.
 type StreamCancellationHandler interface {
 	OnStreamCancelled(cancel *v2.StreamCancelled)
 }
 
-// ErrDisconnected 表示请求已发出，但连接在收到响应之前断开：结果未知。
-// 带幂等键的创建由 Request 自动重试，带输入 ID 的提交由 SubmitInput 自动重试。
+// ErrDisconnected indicates the connection was lost after sending a request and before receiving a response; the outcome is unknown.
+// Create requests with an idempotency key and SubmitInput calls with an input ID are retried automatically.
 var ErrDisconnected = errors.New("nodesdk: connection lost before response; outcome unknown")
 
-// RequestError 是网关拒绝请求的原因，Code 见 v2.ClientError。
+// RequestError describes a request rejected by the gateway (see v2.ClientError for Code values).
 type RequestError struct {
 	Code    string
 	Message string
-	// RetryAt 在 Code 为 "quota_exceeded" 时是配额重置时间。
+	// RetryAt is the quota reset time when Code is "quota_exceeded".
 	RetryAt time.Time
 }
 
@@ -292,8 +294,8 @@ func (s *sessions) current(sid string, n *subscriber) bool {
 	return s.subs[sid].has(n)
 }
 
-// Subscribe 订阅 Session 中 seq 大于 after 的事件与之后的实时增量，返回取消函数。
-// 未连接时在连接建立后自动订阅；同一 Session 重复订阅时以新的为准。
+// Subscribe subscribes to events with seq greater than after and subsequent live deltas for sessionID, returning a cancel function.
+// If disconnected, it subscribes automatically once connected; re-subscribing to the same session replaces the previous subscription.
 func (c *Client) Subscribe(sessionID string, after uint64, h SessionHandler) (cancel func()) {
 	return c.sessions.add(sessionID, &subscriber{after: after, h: h}, true)
 }
@@ -361,9 +363,9 @@ func (s *sessions) release(sid string, sub *subscription) {
 	}
 }
 
-// SetActivity 报告本设备在一个已订阅 Session 中的状态：focused 表示该 Session 正显示在前台，
-// typing 表示正在输入（网关 10 秒后视为停止，持续输入时每隔几秒重发）。未订阅的 Session 忽略。
-// 未连接时只记录前台状态，重连后随订阅重发。
+// SetActivity reports this device's state in a subscribed session: focused means the session is in the foreground,
+// and typing means active input (expires after 10s on the gateway unless refreshed). Unsubscribed sessions are ignored.
+// When disconnected, only focused is retained and re-sent on reconnect.
 func (c *Client) SetActivity(sessionID string, focused, typing bool) {
 	s := &c.sessions
 	s.mu.Lock()
@@ -378,9 +380,9 @@ func (c *Client) SetActivity(sessionID string, focused, typing bool) {
 	}
 }
 
-// Request 发出一个客户端请求并等待响应；未连接时等待连接建立。request_id 由 SDK 填写。
-// ctx 结束时立即返回，包括写入卡住时（此时连接随之关闭、重连）；ctx 已结束的请求不发出。
-// 带幂等键的创建在断线后自动以同一键重试。
+// Request sends a client request and waits for a response, waiting for connection if disconnected. request_id is populated by the SDK.
+// Returns immediately when ctx is canceled, including during a stalled write (which closes and reconnects).
+// CreateSession requests with an idempotency key are retried automatically with the same key after disconnects.
 func (c *Client) Request(ctx context.Context, req *v2.ClientRequest) (*v2.ClientResponse, error) {
 	return c.requestWithRetry(ctx, req, req.GetCreateSession().GetIdempotencyKey() != "")
 }
@@ -452,14 +454,14 @@ func (c *Client) request(ctx context.Context, req *v2.ClientRequest) (*v2.Client
 	}
 }
 
-// CreateSession 为连接的 EndUser 创建 Session，每次调用生成一个幂等键，断线后以同一键重试。
-// version 为空时按发布配置分流。
+// CreateSession creates a session for the connected end user with a fresh idempotency key retried across disconnects.
+// An empty version defers to deployment routing configuration.
 func (c *Client) CreateSession(ctx context.Context, agent, version string) (string, error) {
 	return c.CreateSessionWithKey(ctx, agent, version, NewInputID())
 }
 
-// CreateSessionWithKey 以给定的幂等键创建 Session。需要跨进程重启继续重试的 HostApp 应持久保存键。
-// key 为空时创建不去重，断线后由调用方处理。
+// CreateSessionWithKey creates a session using the specified idempotency key. Persist the key to retry across process restarts.
+// An empty key disables deduplication and leaves disconnect recovery to the caller.
 func (c *Client) CreateSessionWithKey(ctx context.Context, agent, version, key string) (string, error) {
 	resp, err := c.Request(ctx, &v2.ClientRequest{Op: &v2.ClientRequest_CreateSession{CreateSession: &v2.CreateSession{
 		TargetId: agent, TargetVersion: version, IdempotencyKey: key}}})
@@ -469,10 +471,10 @@ func (c *Client) CreateSessionWithKey(ctx context.Context, agent, version, key s
 	return resp.GetSessionId(), nil
 }
 
-// Submit 提交输入：有活跃 Run 时作为插话（steered 为 true），否则开启新 Run。
+// Submit submits input: steers an active run (steered is true) or starts a new run otherwise.
 //
-// SDK 为每次提交生成输入 ID：连接在响应之前断开时，重连后以同一 ID 自动重试，直到得到结果或 ctx 结束。
-// 网关按持久接受记录去重带 ID 的普通输入。
+// Generates an input ID per call and retries automatically with the same ID after disconnects until a response arrives or ctx ends.
+// The gateway deduplicates normal inputs with an input ID via its durable acceptance log.
 func (c *Client) Submit(ctx context.Context, sessionID string, input ...*v2.ContentBlock) (runID string, steered bool, err error) {
 	resp, err := c.SubmitInput(ctx, &v2.SubmitInput{SessionId: sessionID, Input: input, InputId: NewInputID()})
 	if err != nil {
@@ -481,21 +483,21 @@ func (c *Client) Submit(ctx context.Context, sessionID string, input ...*v2.Cont
 	return resp.GetExecId(), resp.GetSteered(), nil
 }
 
-// SubmitInput 提交输入并返回完整的响应（answered、duplicate 等）。in.InputId 为空时不去重、断线不重试；
-// 需要在进程重启后继续重试的 HostApp 应自己生成并持久保存 ID。
+// SubmitInput submits input and returns the full response (answered, duplicate, etc.). An empty InputId disables deduplication and retries;
+// persist a caller-generated ID to retry across process restarts.
 func (c *Client) SubmitInput(ctx context.Context, in *v2.SubmitInput) (*v2.ClientResponse, error) {
 	return c.requestWithRetry(ctx, &v2.ClientRequest{Op: &v2.ClientRequest_Submit{Submit: in}}, in.GetInputId() != "")
 }
 
-// NewInputID 生成一个随机的输入 ID。
+// NewInputID generates a random input ID.
 func NewInputID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
 	return "in_" + hex.EncodeToString(b[:])
 }
 
-// UIContext 返回界面上下文内容块，与用户的话一并提交（Submit），帮助模型理解"这个""这里"指什么
-// （ADR-0024）。各字段有长度上限，超出时提交被拒绝（invalid）。
+// UIContext builds a UI context ContentBlock to accompany user input in Submit so models can resolve deictic references.
+// Each field is length-bounded; oversized values are rejected as invalid.
 func UIContext(screen, ref, selection, content string) *v2.ContentBlock {
 	return &v2.ContentBlock{Kind: &v2.ContentBlock_UiContext{UiContext: &v2.UIContext{
 		Screen: screen, Ref: ref, Selection: selection, Content: content}}}

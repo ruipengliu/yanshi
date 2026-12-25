@@ -12,18 +12,19 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-// CallHandler 的回调在接收 goroutine 中串行调用。播放器应尽快把控制信号交给消费和排程音频的线程。
+// CallHandler callbacks are invoked serially on the receive goroutine.
+// Players should hand control signals off promptly to the audio consumption and scheduling thread.
 type CallHandler struct {
 	OnEvent func(*Call, *v2.CallEvent)
-	// OnCancelled 也在本地 Interrupt 的调用线程上触发，播放器须串行处理排程与取消。
+	// OnCancelled also fires on the caller's goroutine during a local Interrupt; players must serialize scheduling and cancellation.
 	OnCancelled func(*Call, *v2.StreamCancelled)
-	// RenderedSampleAck 只有播放器能够上报真实消费水位时才开启。
+	// RenderedSampleAck should only be enabled when the player can report actual consumed source-sample watermarks.
 	RenderedSampleAck bool
 }
 
 type callSend func(context.Context, *v2.NodeMessage) error
 
-// Call 是一条连接上的语音通话。上行 PCM 为 16 位小端、单声道，采样率见 CallReady。
+// Call represents an active voice call over a connection. Uplink PCM is 16-bit little-endian mono at the sample rate reported in CallReady.
 type Call struct {
 	id      string
 	handler CallHandler
@@ -59,7 +60,7 @@ func intersectStreamFeatures(offer, accepted *v2.StreamFeatures) *v2.StreamFeatu
 	}
 }
 
-// StartCall 开始一次通话，收到 CallReady 后返回。Call 不随连接重连。
+// StartCall starts a voice call and returns once CallReady is received. Calls do not survive reconnection.
 func (c *Client) StartCall(ctx context.Context, sessionID string, handler CallHandler) (*Call, error) {
 	s := &c.sessions
 	for ctx.Err() == nil {
@@ -120,7 +121,7 @@ func (c *Call) Mute(ctx context.Context, muted bool) error {
 	return c.control(ctx, action, nil)
 }
 
-// Interrupt 请求打断当前代次，先同步通知宿主停播，再发送带代次的控制帧。
+// Interrupt interrupts the current generation, synchronously notifying the host to stop playback before sending the generation-tagged control frame.
 func (c *Call) Interrupt(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -175,7 +176,7 @@ func (c *Call) Interrupt(ctx context.Context) error {
 	return err
 }
 
-// Hangup 在挂断前冲刷待发的 ACK。若仍在执行本地停播回调，挂断排在打断控制之后。
+// Hangup flushes pending ACKs before hanging up. If a local cancellation callback is in progress, hangup is ordered after the interrupt control frame.
 func (c *Call) Hangup(ctx context.Context) error {
 	c.outMu.Lock()
 	defer c.outMu.Unlock()
@@ -366,7 +367,7 @@ func (c *Call) hasUnsettledBefore(generation uint64) bool {
 	return false
 }
 
-// ReportConsumed 上报连续实际消费前缀的源采样水位，可显式上报 0。
+// ReportConsumed reports the contiguous actually consumed source-sample watermark. Reporting 0 explicitly is permitted.
 func (c *Call) ReportConsumed(generation, through uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -382,12 +383,12 @@ func (c *Call) ReportConsumed(generation, through uint64) bool {
 	return true
 }
 
-// PlaybackDrained 确认生成已结束的代次已排空，且以后不会再消费。
+// PlaybackDrained confirms that a finished generation has drained and no further samples will be consumed.
 func (c *Call) PlaybackDrained(generation uint64) bool {
 	return c.settle(generation, false)
 }
 
-// PlaybackStopped 确认收到取消的代次已停播清队。先用 ReportConsumed 提交最终消费水位。
+// PlaybackStopped confirms that a cancelled generation has stopped and its queue is cleared. Call ReportConsumed first to submit the final watermark.
 func (c *Call) PlaybackStopped(generation uint64) bool {
 	return c.settle(generation, true)
 }
@@ -486,7 +487,7 @@ func (c *Call) end(err error) {
 	c.resolve(err)
 }
 
-// CallByID 返回本连接上的 Call，由原生绑定按通话 ID 路由控制和播放器回报。
+// CallByID returns the active Call with id on this connection, used by native bindings to route controls and player ACKs.
 func (c *Client) CallByID(id string) *Call {
 	return c.sessions.call(id)
 }

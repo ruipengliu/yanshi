@@ -2,7 +2,6 @@
 //
 // 业务路由由 Server.routes 注册，Server.Handler 另装配模型端点、公钥和探针。
 // JWT 模式下，业务接口校验业务线签发的身份令牌与资源归属，模型端点独立校验步令牌。
-// 重试、错误和恢复语义见 docs/guides/api.md。
 package httpapi
 
 import (
@@ -60,11 +59,11 @@ type Server struct {
 	Targets target.Registry
 	// Grants 非 nil 时提供领域中立跨业务线授权接口（/v2/grants）。
 	Grants *grant.Authority
-	// Usage 为 nil 时不提供用量接口；配额取自 Service.Quotas（ADR-0019）。
+	// Usage 为 nil 时不提供用量接口；配额取自 Service.Quotas。
 	Usage usage.Store
 	// Feeds 非 nil 时，本进程同一 Session 的事件流共用一个读者（feed.Hub）。
 	Feeds *feed.Hub
-	// Faults 非 nil 时注册调试接口（/v2/debug/*，serve -faults，ADR-0033）。
+	// Faults 非 nil 时注册调试接口（/v2/debug/*，serve -faults）。
 	Faults *faults.Injector
 	// Speech 为 nil 或未配置提供商时，语音识别与播报接口返回 501。
 	Speech Speech

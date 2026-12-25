@@ -249,33 +249,6 @@ func TestDatabaseRecyclingResetsShardIdentity(t *testing.T) {
 	})
 }
 
-// TestDropLegacyMemoryMigration 验证旧库升级执行 0060_drop_legacy_memory.sql 时会删除全部遗留记忆表，不残留孤儿 PII。
-func TestDropLegacyMemoryMigration(t *testing.T) {
-	ctx := context.Background()
-	pool, _ := pgtest.Fresh(t)
-	// 模拟升级前存在的 4 张旧 L1 记忆表并回退 60 号迁移记录。
-	for _, ddl := range []string{
-		`CREATE TABLE memories (id text PRIMARY KEY, end_user text NOT NULL)`,
-		`CREATE TABLE memory_grants (id text PRIMARY KEY, end_user text NOT NULL)`,
-		`CREATE TABLE memory_access (memory_id text NOT NULL REFERENCES memories(id) ON DELETE CASCADE)`,
-		`CREATE TABLE memory_internal_access (memory_id text NOT NULL REFERENCES memories(id) ON DELETE CASCADE)`,
-		`DELETE FROM schema_migrations WHERE version = 60`,
-	} {
-		if _, err := pool.Exec(ctx, ddl); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := pg.Migrate(ctx, pool); err != nil {
-		t.Fatalf("Migrate failed dropping legacy memory tables: %v", err)
-	}
-	for _, tbl := range []string{"memories", "memory_grants", "memory_access", "memory_internal_access"} {
-		var exists bool
-		if err := pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, tbl).Scan(&exists); err != nil || exists {
-			t.Fatalf("legacy table %s still exists after migration (exists=%v err=%v)", tbl, exists, err)
-		}
-	}
-}
-
 func readCatalogStrings(ctx context.Context, pool *pgxpool.Pool, query string) ([]string, error) {
 	rows, err := pool.Query(ctx, query)
 	if err != nil {

@@ -297,7 +297,7 @@ func TestDeterministicFanoutUsesStableOrder(t *testing.T) {
 	}
 }
 
-// 上线按 8 个分片部署（ADR-0051 §5.4，2026-11-18）：并发上限 4 时一次扇出分两波。
+// 上线按 8 个分片部署：并发上限 4 时一次扇出分两波。
 // 第一波中失联的分片只占用各自的时限，第二波的健康分片照常交回结果；起点逐轮轮转。
 func TestFanoutEightShardsSpansTwoWaves(t *testing.T) {
 	l, err := shard.ParseDeployment([]byte(`{"version":"test","table":{"shards":[0,1,2,3,4,5,6,7],"ranges":[` +

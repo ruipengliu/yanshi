@@ -1,4 +1,4 @@
-// Package pg 是 PostgreSQL 存储实现的公共部分：连接池、迁移与 LISTEN/NOTIFY 通知（ADR-0007）。
+// Package pg 是 PostgreSQL 存储实现的公共部分：连接池、迁移与 LISTEN/NOTIFY 通知。
 package pg
 
 import (
@@ -27,7 +27,7 @@ func Open(ctx context.Context, dsn, schema string) (*pgxpool.Pool, error) {
 		return nil, err
 	}
 	if schema != "" {
-		// public 在后：扩展（如 pgvector）安装在 public 中，所有 schema 共用。
+		// public 在后：跨 schema 共享的公共对象（如 public.shard_identity）与扩展位于 public 中。
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema + ", public"
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
@@ -42,7 +42,7 @@ func Open(ctx context.Context, dsn, schema string) (*pgxpool.Pool, error) {
 }
 
 // OpenDirect 打开直连 PostgreSQL 的小连接池，供 LISTEN（Notifier）与迁移锁使用：经 PgBouncer 事务池的连接
-// 不保留会话状态，LISTEN 与会话级 advisory lock 在其上不可用（docs/operations/deployment.md）。
+// 不保留会话状态，LISTEN 与会话级 advisory lock 在其上不可用。
 func OpenDirect(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
@@ -115,52 +115,12 @@ func loadMigrations(fsys fs.FS) ([]migration, error) {
 	return out, nil
 }
 
-// legacyMemoryMigrations 是已退役的旧 L1 向量记忆与 pgvector 迁移（ADR-0080）。
-// 保留原文件以遵守“只新增、不删除历史迁移”约束；纯 L0 内核运行集跳过它们，
-// 新库可在标准 PostgreSQL 上直接建表，旧库升级时由 0060_drop_legacy_memory.sql 清理遗留表。
-var legacyMemoryMigrations = map[string]bool{
-	"migrations/0005_memory.sql":                 true,
-	"migrations/0018_memory_validity.sql":        true,
-	"migrations/0051_memory_internal_access.sql": true,
-}
-
-type filteredFS struct {
-	base fs.FS
-	skip map[string]bool
-}
-
-func (f filteredFS) Open(name string) (fs.File, error) {
-	if f.skip[name] {
-		return nil, fs.ErrNotExist
-	}
-	return f.base.Open(name)
-}
-
-func (f filteredFS) ReadDir(name string) ([]fs.DirEntry, error) {
-	entries, err := fs.ReadDir(f.base, name)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]fs.DirEntry, 0, len(entries))
-	for _, e := range entries {
-		full := e.Name()
-		if name != "." && name != "" {
-			full = name + "/" + e.Name()
-		}
-		if f.skip[full] {
-			continue
-		}
-		out = append(out, e)
-	}
-	return out, nil
-}
-
-// MigrationsFS 返回纯 L0 内核所需的数据库迁移文件系统（无 pgvector 依赖）。
+// MigrationsFS 返回纯 L0 内核所需的数据库迁移文件系统。
 func MigrationsFS() fs.FS {
-	return filteredFS{base: migrations, skip: legacyMemoryMigrations}
+	return migrations
 }
 
-// Migrate 应用尚未应用的迁移（docs/operations/benchmarks.md）。生产部署中由独立的 yanshi migrate 任务执行，
+// Migrate 应用尚未应用的迁移。生产部署中由独立的 yanshi migrate 任务执行，
 // serve 以 -migrate=false 启动、只检查（Pending）；开发时 serve 启动时自行迁移。
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	return MigrateFS(ctx, pool, MigrationsFS())

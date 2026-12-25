@@ -12,7 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
 
-// 委托交接的复制记录（ADR-0055）只做审计：字段齐全、副本在本 Session 的槽位上、来源是另一个 Session。
+// 委托交接的复制记录只做审计：字段齐全、副本在本 Session 的槽位上、来源是另一个 Session。
 func TestArtifactCopiedValidation(t *testing.T) {
 	const sid = "ses_v1_005_000_s"
 	for _, kind := range []string{"valid", "call", "source", "artifact", "self", "slot"} {

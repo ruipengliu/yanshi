@@ -1,4 +1,4 @@
-// Package auth 验证业务线签发的身份令牌，并管理内核的步令牌与审批凭证（ADR-0073）。
+// Package auth 验证业务线签发的身份令牌，并管理内核的步令牌与审批凭证。
 //
 // 身份令牌由业务线用自己的私钥签发，yanshi 持业务线的公钥：用户令牌代表一个 EndUser，
 // 服务令牌代表业务线服务端。内核凭据使用独立的 Ed25519 密钥环。
@@ -70,7 +70,7 @@ type Verifier interface {
 	Verify(token string) (Principal, error)
 }
 
-// Insecure 不校验令牌，所有调用方都是 Unrestricted；只允许在回环地址上使用（docs/guides/api.md）。
+// Insecure 不校验令牌，所有调用方都是 Unrestricted；只允许在回环地址上使用。
 type Insecure struct{}
 
 func (Insecure) Verify(string) (Principal, error) {
@@ -88,45 +88,24 @@ type Key struct {
 // BusinessLine 是一条业务线的鉴权配置（businesslines/*.yaml）。
 type BusinessLine struct {
 	Name string `yaml:"name"`
-	// IdentityDomain 声明该业务线所属的 EndUser 身份域（ADR-0064）：跨业务线的 Memory Grant
+	// IdentityDomain 声明该业务线所属的 EndUser 身份域：跨业务线的 Memory Grant
 	// 只在声明了相同非空身份域的两条业务线之间创建与生效；为空表示独占，不与任何其他业务线共享。
 	IdentityDomain string `yaml:"identity_domain,omitempty"`
 	Keys           []Key  `yaml:"keys"`
 	// MaxTTL 是令牌允许的最长有效期，默认 1 小时。
 	MaxTTL time.Duration `yaml:"max_ttl"`
-	// Retention 是该业务线 Session 的保留策略（ADR-0015）。
+	// Retention 是该业务线 Session 的保留策略。
 	Retention lifecycle.Retention `yaml:"retention"`
 	// ManagedCallLimit 为每棵执行树的调用上限，显式零和未设置含义不同。
 	ManagedCallLimit *int64 `yaml:"managed_call_limit,omitempty"`
-	// Quota 是该业务线的配额（ADR-0019）。
+	// Quota 是该业务线的配额。
 	Quota usage.Limits `yaml:"quota,omitempty"`
-	// Memory 是该业务线的 Memory 设置（ADR-0016）。
-	Memory   MemorySettings  `yaml:"memory,omitempty"`
-	Agents   AgentSettings   `yaml:"agents,omitempty"`
-	Oneshots OneshotSettings `yaml:"oneshots,omitempty"`
 	// SessionCreationServiceOnly 为 true 时，禁止用户令牌通过 HTTP 或双工通道自建 Session，仅服务令牌可创建。
 	SessionCreationServiceOnly bool `yaml:"session_creation_service_only,omitempty"`
 	// ClientRoutes 限制端侧用户令牌可访问的路由能力组；未配置时兼容旧行为，配置后采用默认拒绝（Fail-closed）白名单。
 	ClientRoutes ClientRouteSettings `yaml:"client_routes,omitempty"`
 	// Consents 声明该业务线允许登记与校验的领域中立单独同意类别（consent.Kind）。
 	Consents []string `yaml:"consents,omitempty"`
-}
-
-// AgentSettings 声明业务线可用的 AgentDef 名称。
-type AgentSettings struct {
-	Allow []string `yaml:"allow"`
-}
-
-// OneshotSettings 声明业务线可用的 Oneshot 名称与业务线并发上限。
-type OneshotSettings struct {
-	Allow          []string `yaml:"allow,omitempty"`
-	MaxConcurrency int      `yaml:"max_concurrency,omitempty"`
-}
-
-// MemorySettings 是业务线的 Memory 设置。
-type MemorySettings struct {
-	// Health 为 true 表示业务线已在产品流程中取得用户对健康信息的单独同意，允许写入与召回 health 类别（ADR-0022）。
-	Health bool `yaml:"health"`
 }
 
 // LoadDir 读取 dir 下所有 *.yaml 业务线配置。
@@ -157,9 +136,6 @@ func LoadDir(dir string) ([]BusinessLine, error) {
 		if bl.ManagedCallLimit != nil && *bl.ManagedCallLimit < 0 {
 			return nil, fmt.Errorf("%s: managed_call_limit must be nonnegative", f)
 		}
-		if bl.Oneshots.MaxConcurrency < 0 {
-			return nil, fmt.Errorf("%s: oneshots.max_concurrency must be nonnegative", f)
-		}
 		if err := bl.Quota.Prepare(); err != nil {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
@@ -171,7 +147,7 @@ func LoadDir(dir string) ([]BusinessLine, error) {
 	return out, nil
 }
 
-// validateIdentityDomain 校验业务线的身份域声明（ADR-0064）：为空表示独占身份域；
+// validateIdentityDomain 校验业务线的身份域声明：为空表示独占身份域；
 // 非空时不得含空白或控制字符，避免前后空格或不可见字符导致意外隔离或误配。
 func validateIdentityDomain(domain string) error {
 	if strings.ContainsFunc(domain, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {

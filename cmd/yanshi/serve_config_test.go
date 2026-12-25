@@ -42,6 +42,9 @@ func TestServeConfigKeepsRoleDefaults(t *testing.T) {
 		if cfg.workers != tc.workers || cfg.interactiveWorkers != tc.interactive || strings.Join(cfg.workerLines, ",") != "a,b" {
 			t.Fatalf("角色 %s 池 %s 的参数错误，workers=%d interactive=%d", tc.role, tc.pool, cfg.workers, cfg.interactiveWorkers)
 		}
+		if cfg.pricing != "" || cfg.moderationKind != "none" {
+			t.Fatalf("默认参数错误：pricing=%q moderation=%q", cfg.pricing, cfg.moderationKind)
+		}
 	}
 }
 

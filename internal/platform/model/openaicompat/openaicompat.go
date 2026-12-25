@@ -1,5 +1,5 @@
 // Package openaicompat 接入 OpenAI 兼容的 Chat Completions 接口。
-// 火山方舟（Ark）与 vLLM 等私有化推理服务都提供该接口（ADR-0001）。
+// OpenAI 与 vLLM 等私有化推理服务都提供该接口。
 package openaicompat
 
 import (
@@ -22,12 +22,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
-// ArkBaseURL 是火山方舟（北京区域）的默认地址。
-const ArkBaseURL = "https://ark.cn-beijing.volces.com/api/v3"
-
-// TokenHubBaseURL 是腾讯云 TokenHub 的 OpenAI 兼容地址。
-const TokenHubBaseURL = "https://tokenhub.tencentmaas.com/v1"
-
 type Provider struct {
 	// BaseURL 不含 /chat/completions 后缀。
 	BaseURL string
@@ -46,7 +40,7 @@ type Provider struct {
 	// 连接可能已经断开而未被察觉，不能让 Worker 无限等下去。
 	StallTimeout time.Duration
 
-	// thoughtSigs 缓存 Google OpenAI 兼容端点返回的 tool_call thought_signature，避免在 proto 中引入供应商私有字段（ADR-0073）。
+	// thoughtSigs 缓存 Google OpenAI 兼容端点返回的 tool_call thought_signature，避免在 proto 中引入供应商私有字段。
 	thoughtSigs thoughtSigCache
 }
 
@@ -341,11 +335,11 @@ type wireRequest struct {
 
 // efforts 是可以写在模型 ID 后缀上的思考强度（OpenAI 与火山方舟的 reasoning_effort 取值）。
 // 只认这几个值：其他带冒号的模型 ID 原样发送。none 关闭思考：Ollama 上的混合思考模型（如 Qwen3-8B）
-// 不关闭时第一个输出总是 <think>，判断（decision.Logits）读不到选项的概率（ADR-0030）。
+// 不关闭时第一个输出总是 <think>，判断（decision.Logits）读不到选项的概率。
 var efforts = map[string]bool{"none": true, "minimal": true, "low": true, "medium": true, "high": true}
 
-// SplitEffort 拆开 "doubao-seed-2-1-lite-260915:minimal" 形式的模型 ID。思考强度是 AgentDef 的选择
-// （docs/guides/configuration.md），按评测结果选取：强度越低首字越快，但过低时模型不按指令使用工具。
+// SplitEffort 拆开 "doubao-seed-2-1-lite-260915:minimal" 形式的模型 ID。思考强度是 AgentDef 的选择，
+// 按评测结果选取：强度越低首字越快，但过低时模型不按指令使用工具。
 func SplitEffort(modelID string) (id, effort string) {
 	return SplitEffortWithSuffixes(modelID, nil)
 }

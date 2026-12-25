@@ -1,7 +1,7 @@
-// Package nodesdk 是嵌入 HostApp 的设备端 SDK：把本地能力作为 Node 接入 yanshi。
+// Package nodesdk is the device-side SDK embedded in a HostApp to expose local capabilities as a yanshi Node.
 //
-// HostApp 只需声明 Capability 并提供处理函数；SDK 负责连接、断线重连，
-// 以及以 call_id 为键的去重执行，保证重复投递不会重复执行（ADR-0002）。
+// A HostApp declares Capabilities with handler functions; the SDK manages connections, reconnection,
+// and call_id-deduplicated execution so duplicate deliveries do not execute twice.
 package nodesdk
 
 import (
@@ -19,10 +19,11 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-// ErrFailedConfirmed 仅供有确证的业务失败使用。普通错误无法证明动作是否已经生效。
+// ErrFailedConfirmed is reserved for business failures confirmed to have failed.
+// Ordinary errors cannot prove whether a side effect already took place.
 var ErrFailedConfirmed = errors.New("capability failed")
 
-// Handler 可随 ErrFailedConfirmed 返回业务错误正文。其余错误保留为结果未知。
+// Handler may return business error content alongside ErrFailedConfirmed. Other errors leave the outcome unknown.
 type Handler func(ctx context.Context, argumentsJSON string) ([]*v2.ContentBlock, error)
 
 type Capability struct {
@@ -32,8 +33,8 @@ type Capability struct {
 
 type invocationKey struct{}
 
-// Invocation 返回当前正在执行的调用（Session、Run、call_id 等），供能力处理函数使用，
-// 例如把上传的工件归属到正确的 Session。
+// Invocation returns the active v2.Invoke (session, exec, call_id, etc.) for the running capability handler,
+// allowing handlers to associate uploaded artifacts with the right session.
 func Invocation(ctx context.Context) *v2.Invoke {
 	inv, _ := ctx.Value(invocationKey{}).(*v2.Invoke)
 	return inv
@@ -43,7 +44,7 @@ type State int
 
 const (
 	StateNew State = iota
-	// StateStarted 已开始执行、尚无结果。崩溃后重启看到此状态，说明执行可能已产生副作用。
+	// StateStarted indicates execution has started with no result yet. Seeing it after a crash means side effects may already have occurred.
 	StateStarted
 	StateDone
 )
@@ -51,7 +52,7 @@ const (
 type Record struct {
 	State  State
 	Result *v2.InvokeResult
-	// SessionID 与 UpdatedAt 用于按 Session 清除与按保留期清理（ADR-0015）。
+	// SessionID and UpdatedAt are used for per-session deletion and retention pruning.
 	SessionID                 string
 	UpdatedAt                 time.Time
 	EffectID                  string
@@ -61,30 +62,30 @@ type Record struct {
 	FirstStartedAt            time.Time
 }
 
-// Ledger 持久记录每个 call_id 的执行状态。实现必须在 Put 返回前落盘，
-// 否则 App 被杀后可能重复执行有副作用的调用。
+// Ledger durably records execution state per call_id. Implementations must persist before Put returns
+// so side-effecting calls are not re-executed after an app restart.
 //
-// 调用结果可能含有个人数据：Session 删除时由 Forget 清除，其余记录由 Prune 按保留期清理。
+// Invocation results may contain personal data: Forget removes records for deleted sessions, and Prune removes expired records.
 type Ledger interface {
-	// Get 返回记录；不存在时返回 State 为 StateNew 的记录。
+	// Get returns the record for callID, or a Record with StateNew if not found.
 	Get(callID string) (*Record, error)
 	Put(callID string, r *Record) error
-	// Forget 删除属于该 Session 的全部记录。
+	// Forget deletes all records belonging to sessionID.
 	Forget(sessionID string) error
-	// Prune 删除最后更新早于 before 的记录。
+	// Prune deletes records last updated before before.
 	Prune(before time.Time) error
 }
 
-// ForgetCapability 是保留的能力名：平台以它投递"清除某 Session 的本地记录"，
-// 复用 Inbox 的离线投递与重试（ADR-0015）。
+// ForgetCapability is the reserved capability name used by the platform to deliver per-session local record deletion
+// over offline inbox delivery and retries.
 const ForgetCapability = "__forget_session"
 
-// DefaultLedgerRetention 是设备端账本记录的默认保留期。
+// DefaultLedgerRetention is the default retention period for device-side ledger records.
 const DefaultLedgerRetention = 7 * 24 * time.Hour
 
-// Executor 以 call_id 去重地执行调用。并发安全。
+// Executor executes invocations deduplicated by call_id. Safe for concurrent use.
 type Executor struct {
-	// Now 在开始使用 Executor 前设置，缺省使用本机时钟。
+	// Now overrides the clock used by Executor; set before first use. Defaults to time.Now.
 	Now        func() time.Time
 	caps       map[string]Capability
 	ledger     Ledger
@@ -93,7 +94,7 @@ type Executor struct {
 	mu       sync.Mutex
 	inflight map[string]running
 	// forgotten 是本进程中已清除记录的 Session 及清除时间。清除时仍在执行的调用之后才写下结果，
-	// 写下后复查这里并删除（"先写、后查"，ADR-0015），否则个人数据会在清除之后留在设备上。
+	// 写下后复查这里并删除（"先写、后查"），否则个人数据会在清除之后留在设备上。
 	// 只需在进程内记住：进程退出时正在执行的调用随之结束，不会再写入。
 	forgotten map[string]time.Time
 }
@@ -133,7 +134,7 @@ func expiredResult(callID string, initial State) *v2.InvokeResult {
 	return res
 }
 
-// Execute 执行或复用一次调用的结果。同一 call_id 正在执行时返回 nil（结果会由正在执行的那次返回）。
+// Execute runs an invocation or replays its stored result. Returns nil if the same call_id is already in flight.
 func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResult, error) {
 	id := inv.GetCallId()
 	ctx, finish, gone := e.begin(ctx, id, inv.GetSessionId())
@@ -268,7 +269,7 @@ func invokeHandler(h Handler, ctx context.Context, args string) (content []*v2.C
 	return h(ctx, args)
 }
 
-// Status 返回最近一次落盘状态的副本。执行中的调用在处理函数开始前已记录为 StateStarted。
+// Status returns a copy of the latest persisted record. In-flight calls are recorded as StateStarted before invoking the handler.
 func (e *Executor) Status(callID string) (*Record, error) {
 	rec, err := e.ledger.Get(callID)
 	if err != nil {
@@ -296,7 +297,7 @@ func (e *Executor) wasForgotten(sessionID string) bool {
 	return ok
 }
 
-// Cancel 取消正在执行的调用（尽力而为）。
+// Cancel cancels an in-flight invocation on a best-effort basis.
 func (e *Executor) Cancel(callID string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -305,7 +306,7 @@ func (e *Executor) Cancel(callID string) {
 	}
 }
 
-// Prune 按保留期清理账本，并忘掉同样久远的清除标记（那时正在执行的调用早已结束）。
+// Prune removes ledger records older than before and drops equally old forgotten-session markers.
 func (e *Executor) Prune(before time.Time) error {
 	e.mu.Lock()
 	for sid, at := range e.forgotten {

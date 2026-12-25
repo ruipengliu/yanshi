@@ -71,11 +71,11 @@ func TestDisclosureAuthorityBypassesPositiveCache(t *testing.T) {
 	ctx := t.Context()
 	clk := clock.NewFake(time.Unix(100, 0))
 	raw := consent.NewMem()
-	if err := raw.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+	if err := raw.Put(ctx, "bl", "u", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 	cache := consent.NewCache(raw, clk)
-	if at, err := cache.Get(ctx, "bl", "u", consent.Health); err != nil || at.IsZero() {
+	if at, err := cache.Get(ctx, "bl", "u", consent.Kind("health")); err != nil || at.IsZero() {
 		t.Fatalf("warm cache: %v, %v", at, err)
 	}
 	revoked := revocation.NewMem()
@@ -98,20 +98,20 @@ func TestDisclosureAuthorityBypassesPositiveCache(t *testing.T) {
 		t.Fatalf("blocked artifact: %v", err)
 	}
 	blocked = false
-	if err := raw.Delete(ctx, "bl", "u", consent.Health); err != nil {
+	if err := raw.Delete(ctx, "bl", "u", consent.Kind("health")); err != nil {
 		t.Fatal(err)
 	}
-	if at, _ := cache.Get(ctx, "bl", "u", consent.Health); at.IsZero() {
+	if at, _ := cache.Get(ctx, "bl", "u", consent.Kind("health")); at.IsZero() {
 		t.Fatal("fixture lost its stale positive entry")
 	}
 	if _, err := e.AuthorizeDisclosure(ctx, req); !errors.Is(err, policy.ErrDenied) {
 		t.Fatalf("withdrawn at the same clock instant: %v", err)
 	}
-	if err := raw.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+	if err := raw.Put(ctx, "bl", "u", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := revoked.Revoke(ctx, revocation.Record{
-		Key:           revocation.Key{BusinessLine: "bl", EndUser: "u", Kind: "consent", ID: string(consent.Health)},
+		Key:           revocation.Key{BusinessLine: "bl", EndUser: "u", Kind: "consent", ID: string(consent.Kind("health"))},
 		MinValidEpoch: uint64(clk.Now().UnixMicro()) + 1, RevokedAt: clk.Now(), UpdatedAt: clk.Now(),
 	}); err != nil {
 		t.Fatal(err)
@@ -275,7 +275,7 @@ func TestGrantedMemoryDoesNotAuthorizeUnrelatedOrigins(t *testing.T) {
 func TestHealthConsentTracksOwnersBeforeMerge(t *testing.T) {
 	ctx := t.Context()
 	cs := consent.NewMem()
-	if err := cs.Put(ctx, "health-owner", "u", consent.Health, time.Unix(100, 0)); err != nil {
+	if err := cs.Put(ctx, "health-owner", "u", consent.Kind("health"), time.Unix(100, 0)); err != nil {
 		t.Fatal(err)
 	}
 	e := &policy.Evaluator{Consents: cs, Revocations: revocation.Checker{Store: revocation.NewMem()},

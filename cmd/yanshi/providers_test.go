@@ -174,7 +174,7 @@ func TestCustomProvidersIndependentLimitsStreamingUsageAndCancellation(t *testin
 func TestServeListsCustomProvidersForUnknownModelLimit(t *testing.T) {
 	path := customProvidersFile(t, "https://openrouter.example", "https://gemini.example")
 	err := serve([]string{"-providers", path, "-model-limit=typo:rps=1", "-targets=" + t.TempDir()})
-	if err == nil || !strings.Contains(err.Error(), `unknown guarded provider "typo" (bench | openai | anthropic | gemini | ollama | ark | tokenhub | local | openrouter | gemini-gw)`) {
+	if err == nil || !strings.Contains(err.Error(), `unknown guarded provider "typo" (bench | openai | anthropic | gemini | ollama | local | openrouter | gemini-gw)`) {
 		t.Fatalf("serve error = %v, want available providers", err)
 	}
 }
@@ -253,7 +253,7 @@ func TestCustomProviderPricingSuffixes(t *testing.T) {
 		t.Fatal(err)
 	}
 	prices := filepath.Join(t.TempDir(), "pricing.yaml")
-	const basePrices = "models:\n  openrouter/vendor/chat: {input: 2, output: 0}\n  ark/vendor/chat: {input: 3, output: 0}\n"
+	const basePrices = "models:\n  openrouter/vendor/chat: {input: 2, output: 0}\n  openai/vendor/chat: {input: 3, output: 0}\n"
 	for _, explicit := range []bool{false, true} {
 		body := basePrices
 		if explicit {
@@ -276,8 +276,8 @@ func TestCustomProviderPricingSuffixes(t *testing.T) {
 			{"openrouter/vendor/chat:free", explicit, variantCost},
 			{"openrouter/vendor/chat:fast", true, 2},
 			{"openrouter/vendor/chat:high", true, 2},
-			{"ark/vendor/chat:free", true, 3},
-			{"ark/vendor/chat:high", true, 3},
+			{"openai/vendor/chat:free", true, 3},
+			{"openai/vendor/chat:high", true, 3},
 		} {
 			if actual := catalog.ModelCost(c.ref, 1, 0, 0); catalog.Has(c.ref) != c.has || actual != c.cost {
 				t.Errorf("%s explicit price=%v: got Has=%v cost=%d, want Has=%v cost=%d", c.ref, explicit, catalog.Has(c.ref), actual, c.has, c.cost)
@@ -303,7 +303,7 @@ func TestServeCustomProviderPricesWithQuota(t *testing.T) {
 	if err := os.Mkdir(declarations, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	writeProviderTestConfig(t, filepath.Join(declarations, "bl.yaml"), "name: bl\nagents: {allow: ['*']}\nquota: {end_user_daily: 1}\n")
+	writeProviderTestConfig(t, filepath.Join(declarations, "bl.yaml"), "name: bl\nquota: {end_user_daily: 1}\n")
 	writeProviderTestConfig(t, filepath.Join(dir, "targets", "test.yaml"),
 		"business_line: bl\nid: test\nversion: '1'\ndecider:\n  url: https://decider.example\nallowed_models: ["+ref+"]\n")
 	args = append(args, "-auth=jwt", "-businesslines", declarations)

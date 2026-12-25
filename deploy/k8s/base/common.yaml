@@ -6,14 +6,14 @@ metadata:
 spec:
   template:
     spec:
-      # 大于 -drain-timeout（默认 20 秒）：进行中的这一步写完日志、移交 Run 之后再退出（ADR-0029）。
+      # 大于 -drain-timeout（默认 20 秒）：进行中的这一步写完日志、移交 Run 之后再退出。
       terminationGracePeriodSeconds: 40
       containers:
         - name: yanshi
           env:
             - name: POD_IP
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
-            # 所有角色读同一份分片配置（ADR-0051）；发布时核对各实例 /readyz 的 X-Yanshi-Routing 摘要一致。
+            # 所有角色读同一份分片配置；发布时核对各实例 /readyz 的 X-Yanshi-Routing 摘要一致。
             - {name: YANSHI_SHARDS, value: /etc/yanshi/shards/shards.json}
           envFrom:
             # YANSHI_PG_DSN（可经 PgBouncer 事务池）、YANSHI_PG_LISTEN_DSN（直连）、YANSHI_PEER_TOKEN、
@@ -25,7 +25,7 @@ spec:
             httpGet: {path: /healthz, port: peer}
             periodSeconds: 10
           readinessProbe:
-            # 数据库可达、LISTEN 连接已建立、迁移已全部应用（docs/operations/deployment.md）。
+            # 数据库可达、LISTEN 连接已建立、迁移已全部应用。
             httpGet: {path: /readyz, port: peer}
             periodSeconds: 5
           volumeMounts:

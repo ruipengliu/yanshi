@@ -1,4 +1,4 @@
-// Pure-ESM ADR-0082 controlled dispatch verification (JCS + Ed25519 JWKS + online check)
+// Pure-ESM controlled dispatch verification (JCS + Ed25519 JWKS + online check)
 // shared by both the /console L0 Inspector UI and Node.js automated scenarios.
 
 const TEXT_ENCODER = new TextEncoder();

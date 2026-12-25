@@ -26,7 +26,7 @@ func TestSlotEncoding(t *testing.T) {
 	}
 }
 
-// 旧格式（无版本）ID 的兼容已在上线前删除（ADR-0051）：它们与损坏的 ID 一样报错，不再回退槽位 0。
+// 旧格式（无版本）ID 的兼容已在上线前删除：它们与损坏的 ID 一样报错，不再回退槽位 0。
 func TestUnversionedAndMalformedIDs(t *testing.T) {
 	for _, id := range []string{"ses_0123456789abcdef0123456789abcdef", "ses_id-1", "art_art-1", "mem_call_1", "grant_x-1", "id-1", "session"} {
 		for _, parse := range []func(string) (int, error){SlotOf, SessionSlotOf, EndUserSlotOfSession} {

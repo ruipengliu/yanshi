@@ -22,7 +22,7 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
-  # S3 兼容对象存储（ADR-0011）：开发环境用 SeaweedFS，生产可替换为任何 S3 兼容实现。
+  # S3 兼容对象存储：开发环境用 SeaweedFS，生产可替换为任何 S3 兼容实现。
   s3:
     image: chrislusf/seaweedfs:3.80
     command: server -s3 -s3.config=/etc/seaweedfs/s3.json -dir=/data -master.volumeSizeLimitMB=64 -volume.max=50

@@ -6,7 +6,7 @@ import (
 )
 
 // 示例部署（deploy/k8s/overlays/example）的分片配置符合上线约定：1024 槽均分到 8 片、每片 128 槽，
-// 每片独立的 database 与地址（ADR-0051 §5.4）。
+// 每片独立的 database 与地址。
 func TestExampleDeploymentShards(t *testing.T) {
 	raw, err := os.ReadFile("../../../deploy/k8s/overlays/example/shards.json")
 	if err != nil {

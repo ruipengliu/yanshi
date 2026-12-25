@@ -5,9 +5,11 @@ Provides:
 - ``DeciderApp`` ASGI server implementing ``POST /negotiate`` and ``POST /decide`` (unary JSON & streaming NDJSON).
 - Intent builders (``output_intent``, ``capability_intent``, ``interaction_intent``, ``child_execution_intent``).
 - ``ModelGatewayClient`` targeting ``/v2/model/chat/completions`` with ``step_token`` and W3C ``traceparent`` propagation.
+- Strict v2 wire helpers (``load_json``, ``decode_message``) and RFC 8785 JCS canonicalization (``canonicalize_json``).
 """
 
 from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
+from .jcs import canonicalize_json
 from .modelgw import ModelGatewayClient
 from .tools import (
     ToolSpec,
@@ -18,6 +20,7 @@ from .tools import (
     output_intent,
     tool,
 )
+from .wire import decode_message, load_json
 
 __all__ = [
     "DecideContext",
@@ -26,10 +29,13 @@ __all__ = [
     "ModelGatewayClient",
     "ProposalBuilder",
     "ToolSpec",
+    "canonicalize_json",
     "capability_intent",
     "child_execution_intent",
+    "decode_message",
     "interaction_intent",
     "jcs_sha256",
+    "load_json",
     "output_intent",
     "tool",
 ]

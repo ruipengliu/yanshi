@@ -1,5 +1,5 @@
 // Package feed 是一个 Session 对外的事件流：从日志续传的已提交事件，加上实时增量。
-// HTTP 的 SSE 与 Connection 上的订阅（ADR-0024）共用它，二者语义一致。
+// HTTP 的 SSE 与 Connection 上的订阅共用它，二者语义一致。
 package feed
 
 import (
@@ -25,7 +25,7 @@ import (
 // waitRetryMin 与 waitRetryMax 是日志等待出错后重试的退避范围。
 var waitRetryMin, waitRetryMax = 500 * time.Millisecond, 5 * time.Second
 
-// ErrDeleted 表示 Session 在订阅期间被删除（ADR-0015）。
+// ErrDeleted 表示 Session 在订阅期间被删除。
 var ErrDeleted = errors.New("feed: session deleted")
 
 // ErrLiveDisconnected 要求传输层结束连接，防止客户端在丢失停止信号后继续输出。
@@ -343,7 +343,7 @@ func Project(e *v2.Event, aud Audience) (*v2.Event, bool) {
 		return nil, false
 	}
 
-	// 新事件须显式加入白名单才可对端侧开放（ADR-0073）。
+	// 新事件须显式加入白名单才可对端侧开放。
 	payload := e.GetPayload()
 	switch payload.(type) {
 	case *v2.Event_SessionCreated, *v2.Event_TargetSwitched, *v2.Event_InputAccepted,

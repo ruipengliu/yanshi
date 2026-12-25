@@ -1,9 +1,9 @@
-// Package faults 是服务端故障注入（docs/guides/console.md，ADR-0033）：只在 serve -faults 开启时装配，
+// Package faults 是服务端故障注入：只在 serve -faults 开启时装配，
 // 供调试控制台在真实进程上观察执行语义——模型调用失败与重试、流中途中断、Worker 崩溃后租约过期被接管、
 // 内容安全服务不可用时不放行、设备目录查询失败。故障类型与 internal/sim 中注入的同名故障对应；sim 在确定性的
 // 模拟中注入它们，这里在真实进程中按规则注入。
 //
-// 规则在进程内存中，只影响本进程；注入的每一次都记录在 Recent 中（只有 ID 与类型，ADR-0015）。
+// 规则在进程内存中，只影响本进程；注入的每一次都记录在 Recent 中（只有 ID 与类型）。
 package faults
 
 import (
@@ -32,7 +32,7 @@ const (
 	ModelDelay Kind = "model_delay"
 	// WorkerCrash：Worker 写完这一步后"崩溃"——不释放租约、不移交，Run 等租约过期后被接管（新的 Attempt）。
 	WorkerCrash Kind = "worker_crash"
-	// ModerationDown：内容安全服务不可用。输入被拒绝（不写日志）；模型输出被丢弃，Run 挂起、退避后重新生成（ADR-0054）。
+	// ModerationDown：内容安全服务不可用。输入被拒绝（不写日志）；模型输出被丢弃，Run 挂起、退避后重新生成。
 	ModerationDown Kind = "moderation_down"
 	// CatalogError：解析工具时查询设备目录失败（暂时性），这一步重试。
 	CatalogError Kind = "catalog_error"

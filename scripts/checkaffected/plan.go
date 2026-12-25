@@ -73,11 +73,6 @@ func buildPlan(files []string, pkgs []pkgInfo, module string) plan {
 					testOnlyChanged[pkg.ImportPath] = true
 				}
 			}
-		case f == "pricing.yaml":
-			allNonDoc = true
-			p.needLintGo = true
-			testOnlyChanged[prefix+"internal/kernel/usage"] = true
-			testOnlyChanged[prefix+"cmd/yanshi"] = true
 		case strings.HasPrefix(f, "testdata/"):
 			allNonDoc = true
 			p.needLintGo = true

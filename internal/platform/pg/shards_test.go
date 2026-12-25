@@ -53,7 +53,7 @@ func tableColumns(t *testing.T) map[string]map[string]bool {
 	return cols
 }
 
-// TestEveryTableHasShardKey：迁移中的每张表都在 Tables 中登记了分片键（ADR-0028），且键所在的列存在。
+// TestEveryTableHasShardKey：迁移中的每张表都在 Tables 中登记了分片键，且键所在的列存在。
 func TestEveryTableHasShardKey(t *testing.T) {
 	cols := tableColumns(t)
 	if len(cols) == 0 {
@@ -62,7 +62,7 @@ func TestEveryTableHasShardKey(t *testing.T) {
 	for name, c := range cols {
 		k, ok := Tables[name]
 		if !ok {
-			t.Errorf("table %s has no shard key: register it in pg.Tables (ADR-0028)", name)
+			t.Errorf("table %s has no shard key: register it in pg.Tables", name)
 			continue
 		}
 		if len(k.Gaps) != 0 {
@@ -89,44 +89,26 @@ func TestEveryTableHasShardKey(t *testing.T) {
 }
 
 func TestKernelMigrationsExcludeVectorAndMemory(t *testing.T) {
-	// 历史迁移文件必须保留，遵守“只新增、不删除已有迁移”规则。
-	for legacy := range legacyMemoryMigrations {
-		if _, err := migrations.ReadFile(legacy); err != nil {
-			t.Errorf("historical migration %s must remain preserved: %v", legacy, err)
-		}
-	}
 	kfs := MigrationsFS()
 	files, err := fs.Glob(kfs, "migrations/*.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) == 0 {
-		t.Fatal("MigrationsFS returned no migrations")
+	if len(files) != 1 || files[0] != "migrations/0001_init.sql" {
+		t.Fatalf("expected single squashed migration migrations/0001_init.sql, got %v", files)
 	}
-	var hasDataGrants, hasDropLegacyMemory bool
-	for _, f := range files {
-		b, err := fs.ReadFile(kfs, f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		lower := strings.ToLower(string(b))
-		if strings.Contains(lower, "create extension") && strings.Contains(lower, "vector") {
-			t.Errorf("kernel migration %s must not require pgvector extension", f)
-		}
-		if strings.Contains(lower, "create table memories") {
-			t.Errorf("kernel migration %s must not create legacy memories table", f)
-		}
-		if strings.Contains(lower, "create table data_grants") {
-			hasDataGrants = true
-		}
-		if strings.Contains(lower, "drop table if exists") && strings.Contains(lower, "memories") {
-			hasDropLegacyMemory = true
-		}
+	b, err := fs.ReadFile(kfs, files[0])
+	if err != nil {
+		t.Fatalf("read %s: %v", files[0], err)
 	}
-	if !hasDataGrants {
+	lower := strings.ToLower(string(b))
+	if strings.Contains(lower, "create extension") && strings.Contains(lower, "vector") {
+		t.Errorf("kernel migration %s must not require vector extension", files[0])
+	}
+	if strings.Contains(lower, "create table memories") || strings.Contains(lower, "create table memory_") {
+		t.Errorf("kernel migration %s must not create legacy memory tables", files[0])
+	}
+	if !strings.Contains(lower, "create table data_grants") {
 		t.Fatal("kernel migrations must include data_grants table")
-	}
-	if !hasDropLegacyMemory {
-		t.Fatal("kernel migrations must drop legacy memory tables on upgrade")
 	}
 }

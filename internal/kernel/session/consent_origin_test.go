@@ -2,7 +2,6 @@ package session_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -70,25 +69,12 @@ func TestConsentOriginsSurviveMergeAndEnvelope(t *testing.T) {
 	}
 }
 
-func TestLegacyConsentOriginInEffectAndEnvelope(t *testing.T) {
-	var effectTaint policy.TaintContext
-	if err := json.Unmarshal([]byte(`{"Labels":["consent:health"],"HealthOrigins":["clinic"]}`), &effectTaint); err != nil {
-		t.Fatal(err)
-	}
-	eventTaint := session.TaintFromEnvelope(&v2.EventEnvelope{BusinessLine: "reader", DataLabels: []string{"consent:health"},
-		Mandatory: []*v2.MandatoryConstraint{{Kind: "kernel.inherited_disclosure", Version: 1, Value: []byte(`{"health_origins":["clinic"]}`)}}})
-	want := []policy.ConsentOrigin{{Kind: "health", BusinessLine: "clinic"}}
-	if got := policy.Merge(effectTaint, eventTaint).ConsentOrigins; !slices.Equal(got, want) {
-		t.Fatalf("历史同意来源 %v，期望 %v", got, want)
-	}
-}
-
 func TestLegacyInteractionResponseConsentAfterWithdrawal(t *testing.T) {
 	ctx := t.Context()
 	cs, barriers := consent.NewMem(), revocation.NewMem()
 	now := time.Unix(100, 0).UTC()
 	for _, line := range []string{"actual", "reported"} {
-		if err := cs.Put(ctx, line, "u", consent.Health, now); err != nil {
+		if err := cs.Put(ctx, line, "u", consent.Kind("health"), now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -110,7 +96,7 @@ func TestLegacyInteractionResponseConsentAfterWithdrawal(t *testing.T) {
 		t.Fatalf("撤回前裁决：%v", err)
 	}
 	if _, err := barriers.Revoke(ctx, revocation.Record{
-		Key:           revocation.Key{BusinessLine: "actual", EndUser: "u", Kind: "consent", ID: string(consent.Health)},
+		Key:           revocation.Key{BusinessLine: "actual", EndUser: "u", Kind: "consent", ID: "health"},
 		MinValidEpoch: uint64(now.UnixMicro()) + 1, RevokedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)

@@ -11,7 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
 
-// readiness 是就绪检查（docs/operations/deployment.md）：数据库可达、本进程的 LISTEN 连接已建立、迁移已全部应用。
+// readiness 是就绪检查：数据库可达、本进程的 LISTEN 连接已建立、迁移已全部应用。
 // 滚动发布时流量不会打到尚未监听通知的进程。/healthz 只表示进程活着（存活检查），不查依赖。
 type readiness struct {
 	st      *storage

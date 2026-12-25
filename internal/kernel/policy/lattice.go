@@ -21,8 +21,6 @@ type TaintContext struct {
 	Labels     []string
 	// ConsentOrigins 在混读和持久化之前绑定标签声明方。
 	ConsentOrigins []ConsentOrigin `json:",omitempty"`
-	// HealthOrigins 只用于读取历史的统一效果披露证据。
-	HealthOrigins []string `json:",omitempty"`
 	// UnboundOrigins 保留未绑定到记忆授权的来源，避免同来源的已授权记忆覆盖它。
 	UnboundOrigins       []string `json:",omitempty"`
 	Destinations         []string

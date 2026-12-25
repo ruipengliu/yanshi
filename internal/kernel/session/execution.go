@@ -57,7 +57,7 @@ type Execution struct {
 	LiveEndpoint                                 string
 	SuspendReason                                string
 	SuspendedUntil                               time.Time
-	// Resume 表示用户刚做出审批或交互回应，下一次状态推进前应优先于普通后台任务被认领（ADR-0029）。
+	// Resume 表示用户刚做出审批或交互回应，下一次状态推进前应优先于普通后台任务被认领。
 	Resume bool
 }
 

@@ -1,4 +1,4 @@
-// archlint 检查 Go 包的五层单向依赖边界（ADR-0073、ADR-0080）：
+// archlint 检查 Go 包的五层单向依赖边界：
 //
 //	internal/platform (0) ← internal/kernel (1) ← internal/gateway (2) ← internal/extensions (3) ← internal/testkit (4)
 //

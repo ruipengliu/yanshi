@@ -1,6 +1,6 @@
 package pg
 
-// 分片键（ADR-0028）。每张表登记它的数据按哪一类键分片：分片之后，同一个键的数据在同一个分片中，
+// 分片键。每张表登记它的数据按哪一类键分片：分片之后，同一个键的数据在同一个分片中，
 // 一条 SQL、一个事务只涉及一个键。不按键的访问要遍历所有分片，只允许出现在登记的离线路径中。
 // 新增表时必须在这里登记（TestEveryTableHasShardKey 检查）。
 
@@ -10,8 +10,8 @@ type KeyClass string
 const (
 	// BySession 的键是 Session ID：Session 的日志，以及只属于一个 Session 的数据。
 	BySession KeyClass = "session"
-	// ByEndUser 的键是 EndUser，不含业务线：Grant 让一条业务线读取同一 EndUser 在另一条业务线的 Memory，
-	// 召回与注销账号都应留在一个分片内。
+	// ByEndUser 的键是 EndUser，不含业务线：跨业务线数据授权（data_grants）允许一条业务线按授权范围读取同一 EndUser 在另一条业务线的数据，
+	// 注销账号与跨线授权查询都应留在一个分片内。
 	ByEndUser KeyClass = "end_user"
 	// Global 是数据量与写入量都很小的表，不分片。
 	Global KeyClass = "global"
@@ -99,6 +99,6 @@ var Tables = map[string]TableKey{
 	"end_user_tombstones": {Class: ByEndUser, Column: "end_user",
 		Offline: []string{"PendingEndUsers：Janitor 确认注销的 Session 清理进度", "PruneEndUsers：按宽限期扫描，逐 EndUser 事务清理迟到数据后删除到期屏障"}},
 
-	// 删除请求不含 EndUser（ADR-0015）；进度由 session_tombstones 汇总。
+	// 删除请求不含 EndUser；进度由 session_tombstones 汇总。
 	"deletion_requests": {Class: Global},
 }

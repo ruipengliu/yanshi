@@ -1,7 +1,7 @@
-// Package moderation 对用户输入与模型输出做内容安全检查（ADR-0021）。
+// Package moderation 对用户输入与模型输出做内容安全检查。
 //
 // 最终回复写入日志前须通过审核。服务不可用时，输入拒绝提交，
-// 内置循环的输出按 ADR-0054 挂起。实时增量仍是可覆盖的草稿。
+// 内置循环的输出在审核不可用或未通过时挂起。实时增量仍是可覆盖的草稿。
 package moderation
 
 import (
@@ -53,13 +53,10 @@ type Verdict struct {
 	Labels []string
 }
 
-// Moderator 是内容安全提供商。返回错误表示无法判断（服务不可用等）：调用方一律不放行（ADR-0021）。
+// Moderator 是内容安全提供商。返回错误表示无法判断（服务不可用等）：调用方一律不放行。
 type Moderator interface {
 	Check(ctx context.Context, req Request) (Verdict, error)
 }
-
-// Refusal 是模型输出被拦截时代替它写入日志、展示给用户的文本。
-const Refusal = "抱歉，这个问题我无法回答。"
 
 var (
 	// ErrRejected 表示输入违规（HTTP 422）。
@@ -92,7 +89,7 @@ func Check(ctx context.Context, m Moderator, req Request) (Verdict, error) {
 var MockTerms = []string{"【违规测试】", "[moderation-test]"}
 
 // Mock 是模拟提供商：文本包含任一关键词即拦截，标签为 "mock"。它没有真实的识别能力，只用于开发与测试；
-// 上线前须替换为真实提供商（ADR-0021）。
+// 上线前须替换为真实提供商。
 type Mock struct {
 	Terms []string
 }

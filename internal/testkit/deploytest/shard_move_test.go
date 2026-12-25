@@ -21,8 +21,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
-// moveReport 是整片搬迁演练的结果（docs/operations/deployment.md）。只含计时、计数、摘要与分片号，
-// 不含原始 EndUser、输入、DSN 或游标（ADR-0051 §5.4 的迁移制品）。
+// moveReport 是整片搬迁演练的结果。只含计时、计数、摘要与分片号，
+// 不含原始 EndUser、输入、DSN 或游标。
 type moveReport struct {
 	failoverReport
 	Shard          int          `json:"shard"`
@@ -144,7 +144,7 @@ func waitSync(t *testing.T, conn *pgx.Conn, name string, timeout time.Duration) 
 	}
 }
 
-// TestShardMoveKernel：把分片 1 整片搬到一台新主机（ADR-0051 §5.4）。主库起初没有备库、已有数据并持续服务；
+// TestShardMoveKernel：把分片 1 整片搬到一台新主机。主库起初没有备库、已有数据并持续服务；
 // 新主机在线做基础备份、追平并切到同步；随后只冻结分片 1：关闭准入 → 比对两端摘要 → 提升 → 隔离旧主 → 改指端点。
 // 断言 shard_identity、出站 epoch 与路由 Identity() 不变，各表行数与内容摘要一致，分片 0 持续服务，已确认写入不丢。
 func TestShardMoveKernel(t *testing.T) {

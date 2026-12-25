@@ -22,7 +22,7 @@ import (
 type Meter struct {
 	Store  Store
 	Prices *PriceList
-	// Deletions 非 nil 时，写入后检查 EndUser 屏障与 Session 的删除记录（先写、后查，ADR-0015）：已被删除时
+	// Deletions 非 nil 时，写入后检查 EndUser 屏障与 Session 的删除记录（先写、后查）：已被删除时
 	// （不论原因）把这条用量匿名化。只看 account_deletion 不够：Session 可能先被单独删除，
 	// 之后才注销账号，删除记录仍是原来的原因，而持有它的 Worker 可能在注销之后才写入（模拟测试发现）。
 	Deletions lifecycle.Deletions
@@ -46,17 +46,7 @@ func (m *Meter) Model(ctx context.Context, s Scope, id, agent, model string, u *
 		Cost: m.Prices.ModelCost(model, u.GetInputTokens(), u.GetCachedInputTokens(), u.GetOutputTokens()), At: at})
 }
 
-// Oneshot 与 Model 使用同一删除复查路径，但归属声明而非 AgentDef。
-func (m *Meter) Oneshot(ctx context.Context, s Scope, id, name, model string, u *v2.Usage, at time.Time) {
-	if m == nil || u == nil {
-		return
-	}
-	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Model, Model: model, Oneshot: name,
-		InputTokens: u.GetInputTokens(), CachedInputTokens: u.GetCachedInputTokens(), OutputTokens: u.GetOutputTokens(),
-		Cost: m.Prices.ModelCost(model, u.GetInputTokens(), u.GetCachedInputTokens(), u.GetOutputTokens()), At: at})
-}
-
-// Loop 记录外部循环的一步（ADR-0062）。key 是登记的 "<业务线>/<名称>"，agent 是 name@version。
+// Loop 记录外部循环的一步。key 是登记的 "<业务线>/<名称>"，agent 是 name@version。
 func (m *Meter) Loop(ctx context.Context, s Scope, id, agent, key string, at time.Time) {
 	if m == nil {
 		return

@@ -39,7 +39,7 @@ func TestLoadProviders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := providers.GuardedNames(); !slices.Equal(got, []string{"bench", "openai", "anthropic", "gemini", "ollama", "ark", "tokenhub", "local", "openrouter", "gemini-gw"}) {
+	if got := providers.GuardedNames(); !slices.Equal(got, []string{"bench", "openai", "anthropic", "gemini", "ollama", "local", "openrouter", "gemini-gw"}) {
 		t.Fatalf("guarded names = %v", got)
 	}
 	limits, err := providers.ModelLimits(cli.DefaultModelLimits, false, nil)
@@ -83,7 +83,7 @@ func TestLoadProvidersRejectsInvalidConfiguration(t *testing.T) {
 			testInvalidProviders(t, "providers:\n"+tc.entry, tc.provider, tc.want)
 		})
 	}
-	for _, name := range []string{"bench", "openai", "anthropic", "gemini", "ollama", "ark", "tokenhub", "local", "echo", "script", "codex"} {
+	for _, name := range []string{"bench", "openai", "anthropic", "gemini", "ollama", "local", "echo", "script", "codex"} {
 		t.Run("reserved "+name, func(t *testing.T) {
 			testInvalidProviders(t, "providers:\n  - name: "+name+"\n    base_url: https://x.example\n", name, "reserved")
 		})
@@ -94,12 +94,6 @@ func TestLoadProvidersRejectsInvalidConfiguration(t *testing.T) {
 	t.Run("second document", func(t *testing.T) {
 		testInvalidProviders(t, "providers: []\n---\nproviders: []\n", "", "one YAML document")
 	})
-}
-
-func TestLoadProvidersRejectsRealtimeProviderName(t *testing.T) {
-	t.Setenv("VOLC_SPEECH_API_KEY", "")
-	testInvalidProviders(t, "providers:\n  - name: volc\n    base_url: https://x.example\n    effort_suffixes: {fast: low}\n",
-		"volc", "reserved")
 }
 
 func testInvalidProviders(t *testing.T, body, provider, want string) {

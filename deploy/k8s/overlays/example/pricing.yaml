@@ -1,0 +1,18 @@
+# 示例价格表：把用量折算为金额，配额按金额计算。
+# 以下价格均为占位的示例值，上线前按实际账单或合同价填写。任一业务线配置了配额时，
+# targets/ 中声明允许的每个模型都必须在这里有价格，否则 serve 拒绝启动。
+currency: USD
+models:                                   # 美元 / 百万 token（数值等于微美元 / token）
+  # cached_input 是命中前缀缓存的输入单价；不写时按 input 计（不假设折扣）。
+  # 带思考强度后缀的引用（如 openai/gpt-5:minimal）按不带后缀的模型计价。
+  openai/gpt-5: {input: 1.25, cached_input: 0.125, output: 10.0}
+  anthropic/claude-sonnet-4: {input: 3.0, cached_input: 0.3, output: 15.0}
+  gemini/gemini-2.5-flash: {input: 0.3, cached_input: 0.075, output: 2.5}
+  echo/any: {input: 0, output: 0}         # 离线复述与压测模型不产生费用
+  bench/latency=200ms,turns=2,tool=clock_now: {input: 0, output: 0}
+  script/any: {input: 0, output: 0}       # 脚本化模型（调试控制台）
+sandbox:
+  per_hour: 0.05                          # 美元 / 小时执行时间（示例值）
+# 外部循环按步计价，键是 loops/*.yaml 登记的 "<业务线>/<名称>"；登记了的循环在配置配额时都必须有价格。
+# loops:
+#   demo/planner: {per_step: 0.002}       # 美元 / 步（示例）

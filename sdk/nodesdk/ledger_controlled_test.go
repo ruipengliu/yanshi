@@ -11,7 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestLedgerY3(t *testing.T) {
+func TestLedgerControlledDispatchPersistence(t *testing.T) {
 	const id = "effcall:s:e"
 	file := FileLedger{Dir: t.TempDir()}
 	now := time.Unix(123, 45)

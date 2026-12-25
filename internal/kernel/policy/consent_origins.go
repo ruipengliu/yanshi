@@ -30,11 +30,6 @@ func (t TaintContext) consentOrigins() []ConsentOrigin {
 				out = append(out, source)
 			}
 		}
-		if kind == consent.Health && len(out) == start {
-			for _, line := range t.HealthOrigins {
-				out = append(out, ConsentOrigin{Kind: kind, BusinessLine: line})
-			}
-		}
 		if len(out) == start {
 			out = append(out, ConsentOrigin{Kind: kind})
 		}
@@ -43,21 +38,13 @@ func (t TaintContext) consentOrigins() []ConsentOrigin {
 }
 
 // 兼容未记录声明方的旧信封。未知来源保留当前业务线与全部外部业务线的约束。
-func (t TaintContext) legacyConsentLines(kind consent.Kind) []string {
-	lines := OriginBusinessLines(t.Labels)
-	if kind == consent.Health && len(lines) != 0 && !slices.ContainsFunc(t.Sources, func(src SourceRef) bool {
-		return src.Kind == "memory" && (src.BusinessLine == "" || src.BusinessLine == src.VersionRef)
-	}) {
-		// 旧健康记忆依赖来源业务线同意，混读前由调用方标记其归属。
-		return lines
-	}
-	return append(lines, "")
+func (t TaintContext) legacyConsentLines() []string {
+	return append(OriginBusinessLines(t.Labels), "")
 }
 
 // BindConsentOrigins 固化尚未绑定的本地声明。转交时显式来源沿用原业务线。
 func (t TaintContext) BindConsentOrigins(businessLine string) TaintContext {
 	t.ConsentOrigins = t.consentOrigins()
-	t.HealthOrigins = nil
 	for i := range t.ConsentOrigins {
 		if t.ConsentOrigins[i].BusinessLine == "" {
 			t.ConsentOrigins[i].BusinessLine = businessLine
@@ -70,11 +57,7 @@ func (t TaintContext) BindConsentOrigins(businessLine string) TaintContext {
 func (t TaintContext) BindLegacyConsentOrigins(businessLine string) TaintContext {
 	var origins []ConsentOrigin
 	for _, kind := range ConsentKinds(t.Labels) {
-		lines := t.legacyConsentLines(kind)
-		if kind == consent.Health && len(t.HealthOrigins) != 0 {
-			lines = t.HealthOrigins
-		}
-		for _, line := range lines {
+		for _, line := range t.legacyConsentLines() {
 			origins = append(origins, ConsentOrigin{Kind: kind, BusinessLine: line})
 		}
 	}

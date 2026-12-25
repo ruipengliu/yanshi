@@ -10,7 +10,7 @@ import (
 
 // SpentCache 包装 Store，缓存 Spent 的结果 TTL：配额在每次提交与每次模型调用之前检查，
 // 不缓存时每个 Run 要多花约 8 次求和查询。经它写入的用量同时计入缓存，本进程的花费因此立即可见；其他进程的花费
-// 至多晚 TTL 可见，超出量相应增加，配额本就是软上限（ADR-0019）。匿名化等直接作用于 Store 的修改只会使缓存偏高，
+// 至多晚 TTL 可见，超出量相应增加，配额本就是软上限。匿名化等直接作用于 Store 的修改只会使缓存偏高，
 // 偏于保守。Meter 与 Quotas 须共用同一个 SpentCache。
 type SpentCache struct {
 	Store

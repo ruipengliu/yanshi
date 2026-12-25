@@ -42,7 +42,7 @@ func TestIdentityDomainMapping(t *testing.T) {
 func TestServeRejectsInvalidIdentityDomain(t *testing.T) {
 	t.Setenv("YANSHI_SESSION_KEY_SECRET", strings.Repeat("k", 32))
 	dir := t.TempDir()
-	cfg := "name: bl\nidentity_domain: \" bad \"\nagents: {allow: ['*']}\n"
+	cfg := "name: bl\nidentity_domain: \" bad \"\n"
 	if err := os.WriteFile(filepath.Join(dir, "bl.yaml"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}

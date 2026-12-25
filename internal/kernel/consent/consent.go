@@ -1,4 +1,4 @@
-// Package consent 保存业务线登记的 EndUser 单独同意（ADR-0022）：处理某类敏感个人信息之前，业务线在自己的产品中
+// Package consent 保存业务线登记的 EndUser 单独同意：处理某类敏感个人信息之前，业务线在自己的产品中
 // 取得用户同意，再经 API 登记；撤回时删除登记。
 package consent
 
@@ -12,9 +12,6 @@ import (
 
 // Kind 是需要单独同意的信息类别。
 type Kind string
-
-// Health 是健康信息（Memory 的 health 类别，ADR-0022）。
-const Health Kind = "health"
 
 // Valid 校验类别标识，以便业务线定义自己的敏感类别。
 func Valid(k Kind) bool {

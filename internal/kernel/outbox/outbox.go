@@ -1,4 +1,4 @@
-// Package outbox 保存与 Event 或删除记录同事务提交的信封（ADR-0046）。
+// Package outbox 保存与 Event 或删除记录同事务提交的信封。
 package outbox
 
 import (

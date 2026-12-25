@@ -1,4 +1,4 @@
-# 沙箱命名空间：只运行不可信代码（ADR-0008、ADR-0053）。Pod Security 强制 restricted；沙箱 Pod 由控制器创建，
+# 沙箱命名空间：只运行不可信代码。Pod Security 强制 restricted；沙箱 Pod 由控制器创建，
 # 不挂载 ServiceAccount 令牌。
 apiVersion: v1
 kind: Namespace

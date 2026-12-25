@@ -5,7 +5,7 @@
 // source: yanshi/v2/event.proto
 
 // Package yanshi.v2 定义纯 L0 领域中立的 Session Event 日志契约。
-// Event 是 Session 与 Execution 状态的唯一事实源（ADR-0004、ADR-0073）。
+// Event 是 Session 与 Execution 状态的唯一事实源。
 
 package yanshiv2
 
@@ -4940,7 +4940,7 @@ func (x *UIContext) GetDevice() string {
 	return ""
 }
 
-// AttestedSegment 是由可信接入点签发的结构化外部证据片段（ADR-0052）。
+// AttestedSegment 是由可信接入点签发的结构化外部证据片段。
 type AttestedSegment struct {
 	state            protoimpl.MessageState `protogen:"open.v1"`
 	Role             ParticipantRole        `protobuf:"varint,1,opt,name=role,proto3,enum=yanshi.v2.ParticipantRole" json:"role,omitempty"`

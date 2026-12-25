@@ -1,6 +1,6 @@
 // Package session 把 Session 的纯 yanshi.v2 Event 日志投影为单一 Execution 状态机。
 //
-// 投影是纯函数，并在投影过程中校验 ADR-0004、ADR-0073 与 ADR-0074 中定义的不变量：
+// 投影是纯函数，并在投影过程中校验以下不变量：
 // 任何违反状态机的事件都会使 Apply 返回错误。
 package session
 
@@ -28,7 +28,7 @@ type State struct {
 	History            []*v2.Event
 	streamToolRequests map[streamToolRequestKey]struct{}
 	pendingCallTools   map[string]*v2.Event
-	// Closed 非 nil 表示 Session 已关闭；此后仅允许追加 ScheduleSkipped 与符合条件的迟到 EffectEvidenceRecorded（ADR-0074）。
+	// Closed 非 nil 表示 Session 已关闭；此后仅允许追加 ScheduleSkipped 与符合条件的迟到 EffectEvidenceRecorded。
 	Closed *v2.SessionClosed
 	// Inputs 是最近 MaxRecentInputs 条带 ID 的输入摘要。
 	Inputs     []InputRef

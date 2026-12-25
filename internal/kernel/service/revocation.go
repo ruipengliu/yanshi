@@ -51,7 +51,7 @@ func validateExternalSourceKind(kind string) error {
 }
 
 // RevokeSource 在 EndUser 分片上的权威撤回存储中写入或单调推进版本屏障。
-// 必须在无 Session 事务的上下文中调用，以遵守 ADR-0028 单键分片边界。
+// 必须在无 Session 事务的上下文中调用，以遵守单键分片边界。
 func (s *Service) RevokeSource(ctx context.Context, req RevokeSourceRequest) (*RevocationRecord, error) {
 	if s == nil || s.Revocations == nil || s.Store == nil || s.Store.Clock == nil {
 		return nil, ErrExecutionConfiguration

@@ -447,14 +447,14 @@ func TestDisclosureEffectIntentsAndRevokedDispatch(t *testing.T) {
 			if _, err := s.SubmitProposal(ctx, sid, p, nil); !errors.Is(err, policy.ErrDenied) {
 				t.Fatalf("accepted without consent: %v", err)
 			}
-			if err := cs.Put(ctx, "biz", "user", consent.Health, s.Store.Clock.Now()); err != nil {
+			if err := cs.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
 				t.Fatal(err)
 			}
 			result, err := s.SubmitProposal(ctx, sid, p, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := cs.Delete(ctx, "biz", "user", consent.Health); err != nil {
+			if err := cs.Delete(ctx, "biz", "user", consent.Kind("health")); err != nil {
 				t.Fatal(err)
 			}
 			id := result.GetEffectIdsByIntent()["send"]
@@ -472,7 +472,7 @@ func TestDisclosureEffectIntentsAndRevokedDispatch(t *testing.T) {
 			if err != nil || st.DispatchedEffects[id] || sent {
 				t.Fatalf("denied dispatch recorded as sent: %v", err)
 			}
-			if err := cs.Put(ctx, "biz", "user", consent.Health, s.Store.Clock.Now()); err != nil {
+			if err := cs.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
 				t.Fatal(err)
 			}
 			err = s.DispatchEffect(ctx, sid, id, adapter, effect.ApprovalProof{})
@@ -867,12 +867,12 @@ func TestInteractionResponseUsesVerifiedConsentOrigin(t *testing.T) {
 	envelope := events[0].GetEnvelope()
 	taint := session.TaintFromEnvelope(envelope)
 	if !slices.ContainsFunc(envelope.GetMandatory(), func(c *v2.MandatoryConstraint) bool { return c.GetVersion() == 2 }) ||
-		!slices.Equal(taint.ConsentOrigins, []policy.ConsentOrigin{{Kind: consent.Health, BusinessLine: "biz"}}) {
+		!slices.Equal(taint.ConsentOrigins, []policy.ConsentOrigin{{Kind: consent.Kind("health"), BusinessLine: "biz"}}) {
 		t.Fatalf("响应未写入已验证的 v2 来源 %v，%+v", envelope, taint)
 	}
 	cs := consent.NewMem()
 	evaluator := &policy.Evaluator{Clock: s.Store.Clock, Consents: cs, Revocations: revocation.Checker{Store: revocation.NewMem()}}
-	if err := cs.Put(ctx, "foreign", "user", consent.Health, s.Store.Clock.Now()); err != nil {
+	if err := cs.Put(ctx, "foreign", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	req := policy.DisclosureRequest{Exit: policy.ExitReplyArtifact, Local: true, BusinessLine: "biz", EndUser: "user", Destination: "user",
@@ -880,7 +880,7 @@ func TestInteractionResponseUsesVerifiedConsentOrigin(t *testing.T) {
 	if _, err := evaluator.AuthorizeDisclosure(ctx, req); !errors.Is(err, policy.ErrDenied) {
 		t.Fatalf("自报业务线的同意放行了响应 %v", err)
 	}
-	if err := cs.Put(ctx, "biz", "user", consent.Health, s.Store.Clock.Now()); err != nil {
+	if err := cs.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if decision, err := evaluator.AuthorizeDisclosure(ctx, req); err != nil || decision.Decision != policy.Allow {
@@ -1194,7 +1194,7 @@ func TestProposalConsentDeclarationUsesVerifiedBusinessLine(t *testing.T) {
 				AllowedDataLabels: []string{"consent:health", "origin:bl:foreign"}},
 			ReconcileUntil: s.Store.Clock.Now().Add(time.Hour)}, nil
 	}
-	if err := cs.Put(ctx, "foreign", "user", consent.Health, s.Store.Clock.Now()); err != nil {
+	if err := cs.Put(ctx, "foreign", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	p := baseProposal()
@@ -1210,7 +1210,7 @@ func TestProposalConsentDeclarationUsesVerifiedBusinessLine(t *testing.T) {
 	if _, err := s.SubmitProposal(ctx, sid, p, nil); !errors.Is(err, policy.ErrDenied) {
 		t.Fatalf("提案用自报业务线替代权威主体 %v", err)
 	}
-	if err := cs.Put(ctx, "biz", "user", consent.Health, s.Store.Clock.Now()); err != nil {
+	if err := cs.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.SubmitProposal(ctx, sid, p, nil); err != nil {

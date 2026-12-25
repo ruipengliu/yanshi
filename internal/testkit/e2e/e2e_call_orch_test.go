@@ -11,7 +11,6 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/gateway/call/callapi"
-	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
 )
@@ -68,7 +67,7 @@ func (o e2eCallOrchestrator) Replies() callapi.ToolReplies {
 	return callapi.ToolReplies{
 		Unavailable:       "任务暂时提交不了，请告诉用户稍后再试。",
 		InvalidParams:     "参数错误：请检查 task 参数后重试。",
-		TranscriptBlocked: moderation.Refusal,
+		TranscriptBlocked: "内容已被审核拦截。",
 	}
 }
 

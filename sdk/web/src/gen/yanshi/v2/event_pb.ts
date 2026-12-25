@@ -3,7 +3,7 @@
 /* eslint-disable */
 
 // Package yanshi.v2 定义纯 L0 领域中立的 Session Event 日志契约。
-// Event 是 Session 与 Execution 状态的唯一事实源（ADR-0004、ADR-0073）。
+// Event 是 Session 与 Execution 状态的唯一事实源。
 
 import type { GenEnum, GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { enumDesc, fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";
@@ -2169,7 +2169,7 @@ export const UIContextSchema: GenMessage<UIContext> = /*@__PURE__*/
   messageDesc(file_yanshi_v2_event, 50);
 
 /**
- * AttestedSegment 是由可信接入点签发的结构化外部证据片段（ADR-0052）。
+ * AttestedSegment 是由可信接入点签发的结构化外部证据片段。
  *
  * @generated from message yanshi.v2.AttestedSegment
  */

@@ -24,7 +24,7 @@ func TestShardDeploymentConfig(t *testing.T) {
 	_, digest := l.Identity()
 	for _, change := range []struct{ name, from, to string }{
 		{"missing version", `"version":"new-cell-v1",`, ``},
-		// 旧的兼容清单已删除（ADR-0051），残留的字段报错而不是被忽略。
+		// 旧的兼容清单已删除，残留的字段报错而不是被忽略。
 		{"compatibility", `"databases":`, `"compatibility":{"version":"x","legacy_data_in_shard0":true,"entries":[]},"databases":`},
 		{"same database", `"id":7,"sql_dsn":"postgres://host/db7","direct_dsn":"postgres://host/db7"`, `"id":7,"sql_dsn":"postgres://host/db0","direct_dsn":"postgres://host/db0"`},
 		{"direct missing", `"direct_dsn":"postgres://host/db7"`, `"direct_dsn":""`},

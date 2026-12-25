@@ -110,7 +110,7 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 	return l.appended(sessionID, expectedSeq, events, err)
 }
 
-// ErrUnsupportedEventSchema 表示事件行的 schema_version 不是当前纯 v2 格式（ADR-0080）。
+// ErrUnsupportedEventSchema 表示事件行的 schema_version 不是当前纯 v2 格式。
 var ErrUnsupportedEventSchema = errors.New("pglog: unsupported event schema version")
 
 const eventSchemaVersion int16 = 2
@@ -236,7 +236,7 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 			return nil, err
 		}
 		if schemaVer != eventSchemaVersion {
-			return nil, fmt.Errorf("%w: got %d, want %d (in-place v1->v2 upgrade is not supported; see ADR-0080)", ErrUnsupportedEventSchema, schemaVer, eventSchemaVersion)
+			return nil, fmt.Errorf("%w: got %d, want %d (in-place v1->v2 upgrade is not supported)", ErrUnsupportedEventSchema, schemaVer, eventSchemaVersion)
 		}
 		e := &v2.Event{}
 		if err := proto.Unmarshal(b, e); err != nil {

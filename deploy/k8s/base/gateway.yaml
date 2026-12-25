@@ -1,4 +1,4 @@
-# gateway：HTTP API、Connection（WebSocket）、SSE、Call 中转与 peer 服务（ADR-0013）。
+# gateway：HTTP API、Connection（WebSocket）、SSE、Call 中转与 peer 服务。
 # 按连接数、握手速率与 Call 并发扩缩（yanshi_nodes_connected、yanshi_handshakes_rejected_total）。
 apiVersion: apps/v1
 kind: Deployment

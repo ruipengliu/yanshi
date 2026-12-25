@@ -190,7 +190,7 @@ func (w *World) deleteWithLedgerWrite(user string, budget bool) error {
 		}
 	} else {
 		_, err := w.svc.Revocations.Revoke(ctx, revocation.Record{
-			Key:           revocation.Key{BusinessLine: simBusinessLine, EndUser: user, Kind: "consent", ID: string(consent.Health)},
+			Key:           revocation.Key{BusinessLine: simBusinessLine, EndUser: user, Kind: "consent", ID: string(consent.Kind("health"))},
 			MinValidEpoch: uint64(now.UnixMicro()), RevokedAt: now, UpdatedAt: now, Reason: "sim",
 		})
 		if !errors.Is(err, revocation.ErrDeleted) {
@@ -348,7 +348,7 @@ func (w *World) deleteWithConsentWrite(user string) error {
 	}
 	defer func() { w.endUserWriteHook = nil }()
 	interleaved := w.endUserWriteHook != nil
-	if _, err := w.svc.PutConsent(ctx, simBusinessLine, user, consent.Health); !errors.Is(err, service.ErrNotFound) {
+	if _, err := w.svc.PutConsent(ctx, simBusinessLine, user, consent.Kind("health")); !errors.Is(err, service.ErrNotFound) {
 		return fmt.Errorf("invariant: consent write during deletion returned %v", err)
 	}
 	if w.endUserWriteHook != nil {
@@ -362,7 +362,7 @@ func (w *World) deleteWithConsentWrite(user string) error {
 }
 
 func (w *World) consented(user string) (bool, error) {
-	at, err := w.stores.Consents.Get(context.Background(), simBusinessLine, user, consent.Health)
+	at, err := w.stores.Consents.Get(context.Background(), simBusinessLine, user, consent.Kind("health"))
 	return !at.IsZero(), err
 }
 

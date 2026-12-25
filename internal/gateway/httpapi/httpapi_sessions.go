@@ -165,7 +165,7 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
-// parentView 是委托派生的子 Session 的来处（ADR-0031）：客户端据此折叠展示。不是子 Session 时为 nil。
+// parentView 是委托派生的子 Session 的来处：客户端据此折叠展示。不是子 Session 时为 nil。
 func parentView(st *session.State) map[string]string {
 	p := st.Created.GetParent()
 	if p == nil {

@@ -58,7 +58,7 @@ func TestConsentHTTP(t *testing.T) {
 	}
 	request("PUT", path, token, http.StatusOK)
 	request("DELETE", "/v2/end_users/u1", token, http.StatusAccepted)
-	if at, err := e.api.Service.Consents.Get(ctx, "demo", "u1", consent.Health); err != nil || !at.IsZero() {
+	if at, err := e.api.Service.Consents.Get(ctx, "demo", "u1", consent.Kind("health")); err != nil || !at.IsZero() {
 		t.Fatalf("account deletion left consent: %v, %v", at, err)
 	}
 	request("PUT", path, token, http.StatusNotFound)

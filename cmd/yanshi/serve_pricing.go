@@ -15,16 +15,22 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
-// loadPricing 加载价格表并汇总各业务线配额（ADR-0019）。
+// loadPricing 加载价格表并汇总各业务线配额。
 // 任一业务线配置了配额时，所有已登记 Target（含退役在途版本）引用的模型与实时模型都必须定价；
 // 自定义提供商的模型即使没有业务线配额也须定价。
 func loadPricing(path string, lines []auth.BusinessLine, targets *target.MemRegistry, logger *slog.Logger, providers cli.Providers) (*usage.PriceList, map[string]usage.Limits, error) {
-	prices, err := usage.LoadPriceList(path)
-	if errors.Is(err, os.ErrNotExist) {
-		prices, err = nil, nil
-	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("load price list: %w", err)
+	var (
+		prices *usage.PriceList
+		err    error
+	)
+	if path != "" {
+		prices, err = usage.LoadPriceList(path)
+		if errors.Is(err, os.ErrNotExist) {
+			prices, err = nil, nil
+		}
+		if err != nil {
+			return nil, nil, fmt.Errorf("load price list: %w", err)
+		}
 	}
 	if prices != nil {
 		prices.CustomModelBase = providers.CustomModelBase
@@ -51,6 +57,9 @@ func loadPricing(path string, lines []auth.BusinessLine, targets *target.MemRegi
 	}
 	if len(missing) > 0 {
 		if len(limits) > 0 {
+			if path == "" {
+				return nil, nil, fmt.Errorf("quotas are configured but no -pricing file configured; has no price for %v", missing)
+			}
 			return nil, nil, fmt.Errorf("quotas are configured but %s has no price for %v", path, missing)
 		}
 		var custom []string
@@ -60,6 +69,9 @@ func loadPricing(path string, lines []auth.BusinessLine, targets *target.MemRegi
 			}
 		}
 		if len(custom) > 0 {
+			if path == "" {
+				return nil, nil, fmt.Errorf("no -pricing file configured; has no price for custom provider models %v", custom)
+			}
 			return nil, nil, fmt.Errorf("%s has no price for custom provider models %v", path, custom)
 		}
 		logger.Warn("models without price: usage is recorded at zero cost", "models", missing)

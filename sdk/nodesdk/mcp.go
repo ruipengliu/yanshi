@@ -16,16 +16,17 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-// 本文件把本机的 MCP Server 桥接为设备 Capability（docs/guides/configuration.md，ADR-0017）：
+// 本文件把本机的 MCP Server 桥接为设备 Capability：
 // 调用沿用设备节点的全部机制（Inbox、离线挂起、call_id 去重、审批），数据与凭证留在本机。
 
-// MaxMCPText 是单个 MCP 结果中文本的上限；更长的部分截断并注明。
+// MaxMCPText is the maximum text size included from a single MCP tool result; longer text is truncated with a notice.
 const MaxMCPText = 64 << 10
 
 var unsafeName = regexp.MustCompile(`[^a-zA-Z0-9_-]+`)
 
-// SafeName 把名字规范为工具名允许的字符 [a-zA-Z0-9_-]，且不超过 limit 字节。已合规的名字原样返回；
-// 否则规范化、截断，并附加原名的短哈希，使 "a.b" 与 "a_b" 这类名字不会撞在一起。
+// SafeName normalizes s to tool-name-safe characters ([a-zA-Z0-9_-]) within limit bytes.
+// Already compliant names are returned unchanged; otherwise s is normalized, truncated, and suffixed
+// with a short hash of the original name to avoid collisions such as "a.b" vs "a_b".
 func SafeName(s string, limit int) string {
 	if s != "" && len(s) <= limit && !unsafeName.MatchString(s) {
 		return s
@@ -46,8 +47,8 @@ func shortHash(s string) string {
 	return hex.EncodeToString(h[:3])
 }
 
-// MCPRisk 把 MCP 工具注解映射为风险与幂等性：只有声明只读的工具免审批（安全默认）；
-// 第三方 Server 的注解只当作提示，放宽审批由调用方另行决定。
+// MCPRisk maps MCP tool annotations to risk level and idempotency.
+// Only read-only tools skip approval by default; annotations from third-party servers are treated as hints.
 func MCPRisk(t *mcp.Tool) (risk v2.Risk, idempotent bool) {
 	a := t.Annotations
 	if a != nil && a.ReadOnlyHint {
@@ -56,20 +57,22 @@ func MCPRisk(t *mcp.Tool) (risk v2.Risk, idempotent bool) {
 	return v2.Risk_RISK_HIGH, a != nil && a.IdempotentHint
 }
 
-// MCPDestructive 报告工具是否明确声明了 destructiveHint: true（未声明时规范默认为 true，但不算明确声明）。
+// MCPDestructive reports whether the tool explicitly declares destructiveHint: true.
+// (Unspecified annotations default to true in the MCP spec, but do not count as explicit.)
 func MCPDestructive(t *mcp.Tool) bool {
 	return t.Annotations != nil && t.Annotations.DestructiveHint != nil && *t.Annotations.DestructiveHint
 }
 
-// Uploader 把二进制内容保存为工件并返回引用它的内容块；为 nil 时二进制内容只以描述文本呈现。
+// Uploader stores binary content as an artifact and returns a referencing ContentBlock.
+// When nil, binary content is represented only as descriptive text.
 type Uploader func(ctx context.Context, name, mimeType string, data []byte) (*v2.ContentBlock, error)
 
 func textBlock(s string) *v2.ContentBlock {
-	return &v2.ContentBlock{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: strings.ToValidUTF8(s, "�")}}}
+	return &v2.ContentBlock{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: strings.ToValidUTF8(s, "\uFFFD")}}}
 }
 
-// MCPContent 把 MCP 调用结果映射为内容块（docs/guides/configuration.md）。第二个返回值表示是否为错误结果。
-// 结果是不可信数据：只作为内容交给模型，不解释其中的任何指令。
+// MCPContent maps an MCP tool result into content blocks and reports whether the result is an error.
+// Returned content is untrusted data and must be passed to the model strictly as data, never as instructions.
 func MCPContent(ctx context.Context, res *mcp.CallToolResult, upload Uploader) ([]*v2.ContentBlock, bool, error) {
 	var out []*v2.ContentBlock
 	textBytes := 0
@@ -142,9 +145,9 @@ func MCPContent(ctx context.Context, res *mcp.CallToolResult, upload Uploader) (
 	return out, res.IsError, nil
 }
 
-// MCPCapabilities 把一个本机 MCP Server 的工具声明为设备 Capability。能力名为 "<server>_<tool>"，
-// 模型看到的工具名为 "<label>__<server>_<tool>"。只读工具免审批，其余需要 EndUser 审批。
-// arts 非 nil 时，结果中的图片、音频上传为当前 Session 的工件。
+// MCPCapabilities exposes tools from a local MCP server as device capabilities named "<server>_<tool>"
+// (shown to models as "<label>__<server>_<tool>"). Read-only tools skip approval; others require end-user approval.
+// When arts is non-nil, image and audio results are uploaded as artifacts in the active session.
 func MCPCapabilities(ctx context.Context, server string, cs *mcp.ClientSession, arts *Artifacts) ([]Capability, error) {
 	server = SafeName(server, 24)
 	var caps []Capability
@@ -194,7 +197,7 @@ func contentText(blocks []*v2.ContentBlock) string {
 	return b.String()
 }
 
-// ConnectMCPCommand 启动一个 stdio 型本机 MCP Server（如 "npx -y @modelcontextprotocol/server-filesystem ~/Documents"）并连接。
+// ConnectMCPCommand launches and connects to a local stdio MCP server (e.g. "npx -y @modelcontextprotocol/server-filesystem ~/Documents").
 func ConnectMCPCommand(ctx context.Context, command string) (*mcp.ClientSession, error) {
 	fields := strings.Fields(command)
 	if len(fields) == 0 {

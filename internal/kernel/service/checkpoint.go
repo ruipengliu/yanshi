@@ -11,11 +11,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
-// 统一检查点（ADR-0062）：所有写进日志的入口按同一顺序检查——拒绝平台专属内容、去重、
+// 统一检查点：所有写进日志的入口按同一顺序检查——拒绝平台专属内容、去重、
 // 规范化、内容安全，再经 session.Store.Update 决定是否开启新 Run、检查准入与配额并追加。每个入口按自己的语义组合下面的步骤；
 // 新的入口复用它们，而不是再写一遍。
 
-// rejectPlatformOnly 拒绝客户端提交中只能由平台写入的内容块：可信旁听片段（ADR-0052）只出现在 attested 的结果中。
+// rejectPlatformOnly 拒绝客户端提交中只能由平台写入的内容块：可信旁听片段只出现在 attested 的结果中。
 func rejectPlatformOnly(input []*v2.ContentBlock) error {
 	for _, b := range input {
 		if b.GetAttested() != nil {
@@ -25,7 +25,7 @@ func rejectPlatformOnly(input []*v2.ContentBlock) error {
 	return nil
 }
 
-// moderate 在写日志之前做内容安全检查（ADR-0021）：违规返回 ErrRejected，服务不可用返回 ErrUnavailable，都不写日志。
+// moderate 在写日志之前做内容安全检查：违规返回 ErrRejected，服务不可用返回 ErrUnavailable，都不写日志。
 func (s *Service) moderate(ctx context.Context, req moderation.Request) error {
 	v, err := moderation.Check(ctx, s.Moderator, req)
 	if err != nil {

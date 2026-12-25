@@ -44,7 +44,7 @@ func TestKustomizeRoleBoundaries(t *testing.T) {
 	if _, err := exec.LookPath("kubectl"); err != nil {
 		t.Skip("需要 kubectl kustomize")
 	}
-	raw, err := exec.Command("kubectl", "kustomize", "--load-restrictor", "LoadRestrictionsNone", "../../../deploy/k8s/overlays/example").Output()
+	raw, err := exec.Command("kubectl", "kustomize", "../../../deploy/k8s/overlays/example").Output()
 	if err != nil {
 		t.Fatal(err)
 	}

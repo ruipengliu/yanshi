@@ -2,7 +2,7 @@
 // @generated from file yanshi/v2/call.proto (package yanshi.v2, syntax proto3)
 /* eslint-disable */
 
-// Package yanshi.v2 定义跨进程实时通话媒体编排契约（ADR-0027、ADR-0076）。
+// Package yanshi.v2 定义跨进程实时通话媒体编排契约。
 
 import type { GenFile, GenMessage } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc } from "@bufbuild/protobuf/codegenv2";

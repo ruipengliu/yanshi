@@ -21,7 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
-// Controller 是沙箱外的受信组件（ADR-0008）：认领沙箱、领取其 Inbox 中的调用、
+// Controller 是沙箱外的受信组件：认领沙箱、领取其 Inbox 中的调用、
 // 在沙箱内执行并回写结果。与 Worker 一样以 Step 推进，以便确定性模拟。
 type Controller struct {
 	ID       string
@@ -37,9 +37,9 @@ type Controller struct {
 	RequireControlled bool
 	// Artifacts 用于工作区与工件之间的导入导出。
 	Artifacts *artifact.Service
-	// Lifecycle 非 nil 时，创建沙箱后复查 Session 是否已关闭或删除，是则销毁（ADR-0015）。
+	// Lifecycle 非 nil 时，创建沙箱后复查 Session 是否已关闭或删除，是则销毁。
 	Lifecycle *lifecycle.Guard
-	// Meter 非空时按执行时长记录用量（需要 Lifecycle 的索引查得 Session 的归属，ADR-0019）。
+	// Meter 非空时按执行时长记录用量（需要 Lifecycle 的索引查得 Session 的归属）。
 	Meter  *usage.Meter
 	Clock  clock.Clock
 	Logger *slog.Logger
@@ -217,7 +217,7 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		_, cleanupErr := c.recheckWorkspace(ctx, id)
 		return false, errors.Join(err, cleanupErr)
 	}
-	// 先创建、后复查：Session 已关闭或删除时销毁刚创建（或恢复）的沙箱，不执行调用（ADR-0015）。
+	// 先创建、后复查：Session 已关闭或删除时销毁刚创建（或恢复）的沙箱，不执行调用。
 	// 关闭方先记关闭、再让 Janitor 销毁沙箱，因此二者无论如何交错，工作区都不会残留。
 	if gone, err := c.ended(ctx, endUser, sid); err != nil || gone {
 		if gone {
@@ -441,7 +441,7 @@ type Router struct {
 	Queue workqueue.Queue // 沙箱队列
 }
 
-// Dispatch 派发调用；class 是调用所属 Session 的工作类别，沙箱队列沿用它（ADR-0029）。
+// Dispatch 派发调用；class 是调用所属 Session 的工作类别，沙箱队列沿用它。
 func (r *Router) Dispatch(ctx context.Context, endUser, nodeID string, inv *v2.Invoke, class workqueue.Class) error {
 	if !IsNode(nodeID) {
 		return r.Hub.Dispatch(ctx, endUser, nodeID, inv)

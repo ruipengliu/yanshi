@@ -17,7 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
-// peerServer 暴露内部增量、指标和探针（ADR-0013）。长连接跟随进程取消，避免等待远端退订。
+// peerServer 暴露内部增量、指标和探针。长连接跟随进程取消，避免等待远端退订。
 func peerServer(ctx context.Context, advertise string, local *live.MemBus, log eventlog.Log, ready http.Handler, logger *slog.Logger) (live.Bus, *http.Server) {
 	token := os.Getenv("YANSHI_PEER_TOKEN")
 	mux := http.NewServeMux()

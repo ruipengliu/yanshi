@@ -1,5 +1,4 @@
-// Package janitor 在后台回收已关闭与已删除 Session 的资源
-// （ADR-0015）。
+// Package janitor 在后台回收已关闭与已删除 Session 的资源。
 //
 // Janitor 以工作队列认领 Session（键为 Session ID），与 Worker 一样以 Step 推进、可被任意进程接管。
 // 每个清理阶段都是幂等的；删除流程的最后再扫一遍，清除"先写、后查"窗口中漏进来的写入。
@@ -64,10 +63,10 @@ type Janitor struct {
 	EndUserData []lifecycle.EndUserHolder
 	// Retention 是各业务线的保留策略，键为业务线名。
 	Retention map[string]lifecycle.Retention
-	// Usage 非 nil 时清理早于 UsageRetention 的用量（ADR-0019）。
+	// Usage 非 nil 时清理早于 UsageRetention 的用量。
 	Usage          usage.Store
 	UsageRetention time.Duration
-	// Presence 非 nil 时清理过期的在场记录（ADR-0024）。
+	// Presence 非 nil 时清理过期的在场记录。
 	Presence         presence.Store
 	ReapModelStreams func(context.Context) error
 	Clock            clock.Clock
@@ -248,7 +247,7 @@ func (j *Janitor) process(ctx context.Context, sid string) error {
 	return nil
 }
 
-// delete 清除 Session 的数据；retention 与 erasure 保留登记为 KeepOnRetention 的既有 Memory（ADR-0052）。
+// delete 清除 Session 的数据；retention 与 erasure 保留登记为 KeepOnRetention 的既有 Memory。
 func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, reason string) error {
 	if j.Artifacts != nil {
 		if err := j.Artifacts.BlockSession(ctx, sid); err != nil {
@@ -280,7 +279,7 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	if err := j.forgetOnDevices(ctx, sid, st); err != nil {
 		return err
 	}
-	// 2'. 委托派生的子 Session 一并删除（ADR-0031）：它们各自由 Janitor 清理，子的子同样级联。
+	// 2'. 委托派生的子 Session 一并删除：它们各自由 Janitor 清理，子的子同样级联。
 	if err := j.stage(ctx, "children"); err != nil {
 		return err
 	}

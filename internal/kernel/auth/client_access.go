@@ -20,7 +20,6 @@ const (
 	RouteSessionsBackground = "sessions.background"
 	RouteSessionsSpeech     = "sessions.speech"
 	RouteSchedules          = "schedules"
-	RouteOneshots           = "oneshots"
 	RouteMemories           = "memories"
 	RouteGrants             = "grants"
 	RouteArtifacts          = "artifacts"
@@ -43,7 +42,6 @@ var validClientRouteGroups = map[string]bool{
 	RouteSessionsBackground: true,
 	RouteSessionsSpeech:     true,
 	RouteSchedules:          true,
-	RouteOneshots:           true,
 	RouteMemories:           true,
 	RouteGrants:             true,
 	RouteArtifacts:          true,

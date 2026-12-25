@@ -38,7 +38,7 @@ type storage struct {
 
 // openStorage 按 kind 创建存储。postgres 模式下多个 serve 进程可共享同一数据库水平扩展。
 // listenDSN 非空时，LISTEN 与迁移锁经它直连（SQL 走 dsn，可以是 PgBouncer 的事务池：事务池不保留会话状态，
-// LISTEN 与会话级 advisory lock 在其上不可用）。notifyShards 是 PostgreSQL 通知的分片数（ADR-0028），
+// LISTEN 与会话级 advisory lock 在其上不可用）。notifyShards 是 PostgreSQL 通知的分片数，
 // 所有进程须一致。migrate 为 false 时不执行迁移，只检查迁移都已应用（生产中由独立的 yanshi migrate 任务执行）。
 func openStorage(ctx context.Context, kind, dsn, listenDSN string, notifyShards int, migrate bool, clk clock.Clock, logger *slog.Logger) (*storage, func(), error) {
 	switch kind {
@@ -149,7 +149,7 @@ func (cfg *serveConfig) openArtifacts(ctx context.Context) (artifact.BlobStore, 
 		blobs = s3
 	}
 	// 只有执行沙箱调用（sandbox）与销毁工作区（janitor）的角色需要 Provider：其余角色只登记沙箱工具，
-	// 不持有沙箱的权限（ADR-0008；K8s 下只有这两个角色绑定沙箱命名空间的 ServiceAccount）。
+	// 不持有沙箱的权限（K8s 下只有这两个角色绑定沙箱命名空间的 ServiceAccount）。
 	var provider sandbox.Provider
 	if cfg.sbx.Enabled() && (roles["sandbox"] || roles["janitor"]) {
 		var err error

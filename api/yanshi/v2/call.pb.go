@@ -4,7 +4,7 @@
 // 	protoc        (unknown)
 // source: yanshi/v2/call.proto
 
-// Package yanshi.v2 定义跨进程实时通话媒体编排契约（ADR-0027、ADR-0076）。
+// Package yanshi.v2 定义跨进程实时通话媒体编排契约。
 
 package yanshiv2
 

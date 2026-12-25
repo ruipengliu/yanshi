@@ -1,7 +1,7 @@
 // Package workqueue 定义按 Session 发放租约的工作队列。
 //
 // 队列只负责活性（让某个 Worker 去推进某个 Session），不负责正确性：
-// 正确性由 Event 日志的 Attempt fencing 保证（ADR-0004）。
+// 正确性由 Event 日志的 Attempt fencing 保证。
 package workqueue
 
 import (
@@ -19,8 +19,8 @@ var (
 	ErrLeaseLost = errors.New("workqueue: lease lost")
 )
 
-// Priority 是工作的优先级（ADR-0029）：同一队列中先认领优先级高的工作，同一优先级内按入队顺序。
-// 顺序只在一个分片内成立：分片后（ADR-0028）每个分片一个队列，跨分片没有全局顺序，
+// Priority 是工作的优先级：同一队列中先认领优先级高的工作，同一优先级内按入队顺序。
+// 顺序只在一个分片内成立：分片后每个分片一个队列，跨分片没有全局顺序，
 // 只保证各分片都有人认领、不饿死。
 type Priority int16
 
@@ -34,7 +34,7 @@ const (
 	Interactive Priority = 2
 )
 
-// 长任务的阈值（ADR-0029）。按已做的工作而不是经过的时间判定：积压时排队久了的新 Run 不应被降级，
+// 长任务的阈值。按已做的工作而不是经过的时间判定：积压时排队久了的新 Run 不应被降级，
 // 从挂起恢复的 Run（如用户刚做出审批）也不应因此降级。阈值是代码常量，同一个版本的二进制对同一段日志
 // 总是给出同样的类别。
 const (
@@ -117,7 +117,7 @@ type Lease struct {
 
 type Queue interface {
 	// Remove 无条件移除键（包括已租出的）：持有者随后的续约与释放得到 ErrLeaseLost。
-	// 用于 Session 删除（ADR-0015）。
+	// 用于 Session 删除。
 	Remove(ctx context.Context, sessionID string) error
 	// Enqueue 标记 Session 需要推进，并设置其类别（已在队列中时改用新类别：最近一次入队最了解当前情况）；
 	// 幂等。对已被租出的 Session 调用，会使其在 Release(done=true) 或 Park 后仍立即可认领；

@@ -1,4 +1,4 @@
-// Package commandconfig 提供生产与离线命令共用的提供商和启动参数。
+// Package cli 提供生产与离线命令共用的提供商和启动参数。
 package cli
 
 import (
@@ -17,7 +17,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/model/openai"
 	"github.com/ruipengliu/yanshi/internal/platform/model/openaicompat"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
-	"github.com/ruipengliu/yanshi/internal/platform/realtime/volc"
 )
 
 // DefaultModelLimits 是调用真实模型提供商的默认约束（model.Limits）：每次调用 10 分钟时限，含排队与重试的总时限
@@ -35,8 +34,6 @@ var DefaultModelLimits = model.Limits{Timeout: 10 * time.Minute, Deadline: 15 * 
 //	anthropic  ANTHROPIC_API_KEY（可选 ANTHROPIC_BASE_URL）
 //	gemini     GEMINI_API_KEY（可选 GEMINI_BASE_URL）
 //	ollama     OLLAMA_HOST（本地免密钥，可选 OLLAMA_API_KEY）
-//	ark        ARK_API_KEY（可选 ARK_BASE_URL）
-//	tokenhub   TOKENHUB_API_KEY（可选 TOKENHUB_BASE_URL），腾讯云 TokenHub 的 OpenAI 兼容接口
 //	local      YANSHI_LOCAL_BASE_URL（可选 YANSHI_LOCAL_API_KEY），私有化 OpenAI 兼容推理服务
 //
 // injector 非 nil 时（serve -faults）每个提供商都包上故障注入；真实提供商的注入点在 Guard 之内，注入的错误同样经过退避重试。
@@ -111,12 +108,6 @@ func (p Providers) OpenAIEndpoints() []OpenAIEndpoint {
 	if host := os.Getenv("OLLAMA_HOST"); host != "" {
 		out = append(out, OpenAIEndpoint{Name: "ollama", Base: ollama.NormalizeBaseURL(host), key: os.Getenv("OLLAMA_API_KEY")})
 	}
-	if key := os.Getenv("ARK_API_KEY"); key != "" {
-		out = append(out, OpenAIEndpoint{Name: "ark", Base: EnvOr("ARK_BASE_URL", openaicompat.ArkBaseURL), key: key})
-	}
-	if key := os.Getenv("TOKENHUB_API_KEY"); key != "" {
-		out = append(out, OpenAIEndpoint{Name: "tokenhub", Base: EnvOr("TOKENHUB_BASE_URL", openaicompat.TokenHubBaseURL), key: key})
-	}
 	if base := os.Getenv("YANSHI_LOCAL_BASE_URL"); base != "" {
 		out = append(out, OpenAIEndpoint{Name: "local", Base: base, key: os.Getenv("YANSHI_LOCAL_API_KEY")})
 	}
@@ -126,15 +117,8 @@ func (p Providers) OpenAIEndpoints() []OpenAIEndpoint {
 	return out
 }
 
-const volcRealtimeProviderName = "volc"
-
-func RealtimeGateway(logger *slog.Logger) *realtime.Gateway {
-	gw := realtime.NewGateway()
-	if key := os.Getenv("VOLC_SPEECH_API_KEY"); key != "" {
-		gw.Register(volcRealtimeProviderName, &volc.Provider{APIKey: key, URL: os.Getenv("VOLC_SPEECH_URL"), Logger: logger})
-		logger.Info("realtime provider configured", "provider", volcRealtimeProviderName)
-	}
-	return gw
+func RealtimeGateway(_ *slog.Logger) *realtime.Gateway {
+	return realtime.NewGateway()
 }
 
 func EnvOr(key, def string) string {

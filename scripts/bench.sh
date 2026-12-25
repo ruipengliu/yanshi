@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 扩容压测编排（docs/operations/benchmarks.md）：全新数据库 + P 个 serve 进程（每个 W 个 Worker，开启鉴权），
+# 扩容压测编排：全新数据库 + P 个 serve 进程（每个 W 个 Worker，开启鉴权），
 # 运行 yanshi bench，并抓取各进程的 /metrics。
 #
 #   P=2 W=16 S=64 DURATION=30s scripts/bench.sh
@@ -33,7 +33,7 @@ DSN="postgres://yanshi:yanshi@127.0.0.1:54329/$DB?sslmode=disable${POOL:+&pool_m
 KEYDIR=$(mktemp -d)
 (cd "$KEYDIR" && "$OLDPWD/bin/yanshi" keygen -business-line bench >/dev/null)
 if [ -n "${QUOTA:-}" ]; then
-  # 配额足够大、不会触发，只测量每次模型调用前检查配额的开销（ADR-0019）。
+  # 配额足够大、不会触发，只测量每次模型调用前检查配额的开销。
   printf 'quota:\n  monthly: 1000000\n  end_user_daily: 1000\n' >> "$KEYDIR/businesslines/bench.yaml"
 fi
 export YANSHI_PEER_TOKEN=bench-peer-token
@@ -47,7 +47,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# 网关须配置建会话幂等密钥（ADR-0059）；压测用固定值。
+# 网关须配置建会话幂等密钥；压测用固定值。
 export YANSHI_SESSION_KEY_SECRET=${YANSHI_SESSION_KEY_SECRET:-yanshi-bench-session-key-secret-0001}
 for i in $(seq 0 $((P - 1))); do
   ./bin/yanshi serve -storage postgres -pg-dsn "$DSN" -auth jwt -businesslines "$KEYDIR/businesslines" \

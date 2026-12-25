@@ -1,4 +1,4 @@
-// Package sim 是纯 L0 yanshi.v2 确定性模拟测试框架（ADR-0004、ADR-0080）。
+// Package sim 是纯 L0 yanshi.v2 确定性模拟测试框架。
 //
 // 每个 World 内的组件共享虚拟时钟，独立子系统使用从种子派生的独立随机流，并在单 goroutine 中
 // 按随机交错推进 Worker、Janitor 与客户端，同时注入存储故障、崩溃与网络丢包。同一种子必然产生同一条执行轨迹。

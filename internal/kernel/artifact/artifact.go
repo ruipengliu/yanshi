@@ -1,5 +1,4 @@
 // Package artifact 存储 Session 的工件：元数据（MetaStore）与字节内容（BlobStore）分离。
-// 存储契约见 ADR-0011。
 package artifact
 
 import (
@@ -101,7 +100,7 @@ type BlobStore interface {
 	Put(ctx context.Context, key string, r io.Reader) error
 	// Get 返回内容；不存在时返回 ErrNotFound。
 	Get(ctx context.Context, key string) (io.ReadCloser, error)
-	// Copy 把 src 的内容复制到 dst（委托交接，ADR-0055）；src 不存在时返回 ErrNotFound。对象存储用服务端复制，
+	// Copy 把 src 的内容复制到 dst（委托交接）；src 不存在时返回 ErrNotFound。对象存储用服务端复制，
 	// 其余实现流式复制；失败时不留下部分写入的 dst。
 	Copy(ctx context.Context, src, dst string) error
 	Delete(ctx context.Context, key string) error
@@ -111,7 +110,7 @@ type BlobStore interface {
 const DefaultMaxSize = 512 << 20
 
 type Service struct {
-	// Deletions 非 nil 时，上传后复查删除记录（ADR-0015）。
+	// Deletions 非 nil 时，上传后复查删除记录。
 	Deletions lifecycle.Deletions
 	Meta      MetaStore
 	Blobs     BlobStore
@@ -186,7 +185,7 @@ func (s *Service) Put(ctx context.Context, sessionID, name, mimeType string, r i
 		_ = s.Blobs.Delete(context.WithoutCancel(ctx), m.ID)
 		return nil, err
 	}
-	// 先写、后查：上传期间 Session 被删除时撤回（ADR-0015）。
+	// 先写、后查：上传期间 Session 被删除时撤回。
 	gone, err := lifecycle.Recheck(ctx, s.Deletions, sessionID, func(ctx context.Context) error { return s.delete(ctx, sessionID, m.ID) })
 	if err != nil && !gone {
 		_ = s.delete(context.WithoutCancel(ctx), sessionID, m.ID) // 无法确认时同样撤回：上传失败，客户端重试
@@ -246,9 +245,9 @@ func (s *Service) PutImmutable(ctx context.Context, sid, name, mediaType string,
 	return m, nil
 }
 
-// Copy 把 srcSession 的工件 srcID 复制为 dstSession 的新工件 dstID（委托交接，ADR-0055）：两份各属于自己的
+// Copy 把 srcSession 的工件 srcID 复制为 dstSession 的新工件 dstID（委托交接）：两份各属于自己的
 // Session，按 Session 删除互不影响。dstID 由调用方确定性地推导，重复调用返回已有的副本，派发与回写因此幂等。
-// 顺序同 Put：先复制内容、再建元数据、再先写后查目标 Session 的删除记录（ADR-0015）。
+// 顺序同 Put：先复制内容、再建元数据、再先写后查目标 Session 的删除记录。
 func (s *Service) Copy(ctx context.Context, srcSession, srcID, dstSession, dstID string) (*Meta, error) {
 	if m, err := s.Meta.Get(ctx, dstSession, dstID); err == nil {
 		return s.attachment(ctx, m)

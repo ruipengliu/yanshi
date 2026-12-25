@@ -86,7 +86,7 @@ func openPool(ctx context.Context, dsn, schema string, maxConns int32) (*pgxpool
 	}
 	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "off"
 	if schema != "" {
-		// public 在后：扩展（如 pgvector）安装在 public 中，所有 schema 共用。
+		// public 在后：跨 schema 共享的公共对象（如 public.shard_identity）与扩展位于 public 中。
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema + ", public"
 	}
 	if maxConns > 0 {
@@ -287,7 +287,7 @@ BEGIN
 		END IF;
 	END LOOP;
 
-	-- outbox_stream 由 0028_outbox_stream.sql 预置单行，回收时重建为默认值以获得全新 epoch 与 cursor_key。
+	-- outbox_stream 由 0001_init.sql 预置单行，回收时重建为默认值以获得全新 epoch 与 cursor_key。
 	EXECUTE format('DELETE FROM %%I.outbox_stream', s);
 	EXECUTE format('INSERT INTO %%I.outbox_stream (singleton) VALUES (true)', s);
 

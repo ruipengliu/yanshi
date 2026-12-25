@@ -52,7 +52,7 @@ type Delegator struct {
 	Policy        *policy.Evaluator
 	Service       *service.Service
 	Tracer        *tracing.Tracer
-	// Artifacts 复制委托交接的工件（ADR-0055）；nil 时委托不能带工件，子执行回复也不交回工件。
+	// Artifacts 复制委托交接的工件；nil 时委托不能带工件，子执行回复也不交回工件。
 	Artifacts *artifact.Service
 	Logger    *slog.Logger
 	// BeforeCreate 非 nil 时在创建子 Session 之前调用：模拟测试在这里注入"子 Session 恰好此时被删除"。

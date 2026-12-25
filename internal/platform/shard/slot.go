@@ -1,4 +1,4 @@
-// Package shard 固定键到槽位、槽位到分片的规则；不持有数据库连接（ADR-0051）。
+// Package shard 固定键到槽位、槽位到分片的规则；不持有数据库连接。
 package shard
 
 import (
@@ -45,7 +45,7 @@ func NewTable(c Config) (Table, error) {
 		}
 		known[id] = true
 	}
-	// 库 0 是控制库：不含 EndUser 的单元控制数据（删除请求）固定在这里（ADR-0051 §2）。
+	// 库 0 是控制库：不含 EndUser 的单元控制数据（删除请求）固定在这里。
 	if !known[0] {
 		return Table{}, fmt.Errorf("shard: control shard 0 is required")
 	}

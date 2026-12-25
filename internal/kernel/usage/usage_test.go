@@ -149,7 +149,7 @@ func TestCallCost(t *testing.T) {
 	}
 }
 
-// 外部循环按步计价，键是登记的 "<业务线>/<名称>"（ADR-0062）；没有价格时为 0 且 HasLoop 为假。
+// 外部循环按步计价，键是登记的 "<业务线>/<名称>"；没有价格时为 0 且 HasLoop 为假。
 func TestLoopPrices(t *testing.T) {
 	p := &usage.PriceList{Loops: map[string]usage.LoopPrice{"bl/plan": {PerStep: 0.01}}}
 	if got := p.LoopCost("bl/plan"); got != 10000 || !p.HasLoop("bl/plan") {

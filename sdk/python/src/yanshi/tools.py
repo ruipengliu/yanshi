@@ -9,7 +9,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Callable, get_args, get_origin, get_type_hints
 
-from yanshi_loop.jcs import canonicalize_json
+from .jcs import canonicalize_json
 
 _SIMPLE_TYPES: dict[type[Any], str] = {
     str: "string",

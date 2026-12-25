@@ -188,7 +188,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 0, class, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
-		// 删除（ADR-0015）：清除日志与队列项之后，基于旧投影的迟到写入冲突，不留下队列项。
+		// 删除：清除日志与队列项之后，基于旧投影的迟到写入冲突，不留下队列项。
 		if err := s.Queue.Remove(ctx, "ses_v1_000_000_s"); err != nil {
 			t.Fatal(err)
 		}

@@ -61,7 +61,7 @@ func TestLocatorTargets(t *testing.T) {
 	}
 }
 
-// 旧格式 ID 的兼容已在上线前删除（ADR-0051）：无版本 ID 在任何部署中都报错，不回退库 0。
+// 旧格式 ID 的兼容已在上线前删除：无版本 ID 在任何部署中都报错，不回退库 0。
 func TestLocatorRejectsUnversionedAndDamagedIDs(t *testing.T) {
 	for _, l := range []shard.Locator{shard.DefaultLocator(), locator(t, locationTable(t), "v")} {
 		for _, kind := range []shard.Kind{shard.SessionData, shard.SessionIndex, shard.Object} {

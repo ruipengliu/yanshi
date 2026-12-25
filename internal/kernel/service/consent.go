@@ -67,10 +67,10 @@ func (s *Service) consentEnabled(bl string, kind consent.Kind) bool {
 	if s.ConsentEnabled != nil {
 		return s.ConsentEnabled(bl, kind)
 	}
-	return kind != consent.Health
+	return kind != "health"
 }
 
-// PutConsent 登记 EndUser 对一类信息的单独同意（ADR-0022）：业务线在自己的产品中取得同意之后调用。
+// PutConsent 登记 EndUser 对一类信息的单独同意：业务线在自己的产品中取得同意之后调用。
 // 登记须满足已注册的业务线约束。与 PutTier 相同，先查、后复查 EndUser 删除屏障。
 // 即使写入回包丢失，也撤回可能已落盘的记录。
 func (s *Service) PutConsent(ctx context.Context, bl, eu string, kind consent.Kind) (*ConsentStatus, error) {
@@ -137,7 +137,7 @@ func (s *Service) PutConsent(ctx context.Context, bl, eu string, kind consent.Ki
 }
 
 // DeleteConsent 撤回 EndUser 对一类信息的单独同意，权威屏障先于同意记录删除生效。
-// 是否清除已有数据由调用方决定（ADR-0022第 3 条）。关闭登记后仍允许撤回。
+// 是否清除已有数据由调用方决定。关闭登记后仍允许撤回。
 func (s *Service) DeleteConsent(ctx context.Context, bl, eu string, kind consent.Kind) (*ConsentStatus, error) {
 	if err := s.checkConsent(bl, eu, kind); err != nil {
 		return nil, err

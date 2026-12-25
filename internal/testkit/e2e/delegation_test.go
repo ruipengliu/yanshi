@@ -45,7 +45,7 @@ func childEffectIDs(events []*v2.Event) []string {
 	return out
 }
 
-// 委托（ADR-0031）：父执行调用 agent__helper，平台派生子 Session 执行，子执行的输出作为结果
+// 委托：父执行调用 agent__helper，平台派生子 Session 执行，子执行的输出作为结果
 // 回到父执行；子 Session 带着来处，对同一 EndUser 可见。
 func TestDelegationRoundTrip(t *testing.T) {
 	t.Parallel()
@@ -83,7 +83,7 @@ func TestDelegationRoundTrip(t *testing.T) {
 	}
 }
 
-// 委托交接工件（ADR-0055）：父执行点名的工件复制进子 Session，子执行回复中提到的它自己的工件复制回父 Session。
+// 委托交接工件：父执行点名的工件复制进子 Session，子执行回复中提到的它自己的工件复制回父 Session。
 // 每份副本都是所在 Session 的新工件；未点名的父工件不进子 Session，父执行拿到的引用是父 Session 的副本。
 func TestDelegationArtifactHandoff(t *testing.T) {
 	t.Parallel()
@@ -162,7 +162,7 @@ func TestDelegationArtifactHandoff(t *testing.T) {
 	}
 }
 
-// 同一提案中多个委托并行派发（ADR-0055）：两个子执行同时运行，父执行只提交一次 WAIT_EFFECTS 提案。
+// 同一提案中多个委托并行派发：两个子执行同时运行，父执行只提交一次 WAIT_EFFECTS 提案。
 func TestParallelDelegation(t *testing.T) {
 	t.Parallel()
 	e := setup(t)

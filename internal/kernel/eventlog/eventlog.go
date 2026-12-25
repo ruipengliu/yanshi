@@ -1,4 +1,4 @@
-// Package eventlog 定义 Session Event 日志的存储契约（ADR-0004）。
+// Package eventlog 定义 Session Event 日志的存储契约。
 //
 // 每个 Session 一条只追加日志，seq 从 1 开始连续递增。实现必须通过
 // eventlogtest.Run 的一致性测试。
@@ -31,7 +31,7 @@ type Log interface {
 	// Wait 阻塞直到日志末尾 seq > after，或 ctx 结束；返回当前末尾 seq。
 	Wait(ctx context.Context, sessionID string, after uint64) (uint64, error)
 
-	// Delete 物理删除整个 Session 的日志（ADR-0015）。只能在 Session 已有删除记录、
+	// Delete 物理删除整个 Session 的日志。只能在 Session 已有删除记录、
 	// 不再有任何写入方之后调用；之后该 Session 视为空日志。
 	Delete(ctx context.Context, sessionID string) error
 }

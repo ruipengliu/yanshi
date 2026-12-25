@@ -112,7 +112,7 @@ func TestTrimmedRunsKeepTheirAnswers(t *testing.T) {
 	}
 }
 
-// 设备歧义消解（ADR-0030）：没有注明来源设备的输入注明最近在前台使用的设备；已注明的不覆盖。
+// 设备歧义消解：没有注明来源设备的输入注明最近在前台使用的设备；已注明的不覆盖。
 func TestSubmitNotesRecentDevice(t *testing.T) {
 	ctx := context.Background()
 	mlog, mq := memlog.New(), memqueue.New(clock.Real{})

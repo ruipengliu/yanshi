@@ -135,7 +135,7 @@ func TestLimitReader(t *testing.T) {
 	}
 }
 
-// 集成测试需要一个装有隔离运行时的集群（ADR-0053）：
+// 集成测试需要一个装有隔离运行时的集群：
 //
 //	YANSHI_TEST_K8S=1 YANSHI_TEST_K8S_API=https://127.0.0.1:6443 YANSHI_TEST_K8S_TOKEN_FILE=… YANSHI_TEST_K8S_CA_FILE=…
 //	YANSHI_TEST_K8S_NAMESPACE=yanshi-sandbox YANSHI_TEST_K8S_RUNTIME_CLASS=gvisor go test ./internal/sandbox/k8s

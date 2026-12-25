@@ -13,7 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
-// 配额与计量的模拟（ADR-0019）：配额设得很紧，使 Run 在故障下频繁因配额挂起、
+// 配额与计量的模拟：配额设得很紧，使 Run 在故障下频繁因配额挂起、
 // 新 Run 被拒绝；随机注销账号，与在途计量竞争。收敛阶段撤销配额（相当于调高配额），
 // 挂起的 Run 须经定期复查恢复并结束。
 

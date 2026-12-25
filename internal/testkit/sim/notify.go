@@ -10,7 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 )
 
-// 提醒的模拟（ADR-0024）：Worker 的提醒同步交给真实的 notify.Notifier 决定，
+// 提醒的模拟：Worker 的提醒同步交给真实的 notify.Notifier 决定，
 // 推送通道随机失败或报告令牌无效。不变量：每条提醒对应日志中刚写入的事件；同一件事至多提醒一次
 // （挂起后的重复检查、接管后的重放都不再提醒）。
 

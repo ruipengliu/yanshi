@@ -54,7 +54,7 @@ func planControlled(t *testing.T, adapterID string, approved, prepared bool) *co
 	}
 	s.KernelKeys = ring
 	s.Consents, s.Revocations = consent.NewMem(), revocation.NewMem()
-	mustControlled(t, s.Consents.Put(ctx, "biz", "user", consent.Health, s.Store.Clock.Now()))
+	mustControlled(t, s.Consents.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()))
 	spec := &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
 		RequiresPrepare: prepared, AllowedDataLabels: []string{"sensitivity:private", "consent:health"},
 		IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY, IdempotencyWindowSeconds: 360}
@@ -241,7 +241,7 @@ func TestControlledDenials(t *testing.T) {
 			case "delete":
 				_, err = s.Deletions.Mark(ctx, &lifecycle.Tombstone{SessionID: key.SessionID, BusinessLine: "biz", RequestedAt: clk.Now(), Reason: lifecycle.ReasonErasure})
 			case "consent":
-				err = s.Consents.Delete(ctx, "biz", "user", consent.Health)
+				err = s.Consents.Delete(ctx, "biz", "user", consent.Kind("health"))
 			case "source":
 				_, err = s.RevokeSource(ctx, service.RevokeSourceRequest{BusinessLine: "biz", EndUser: "user", Kind: "biz.input", ID: "source", MinValidEpoch: 2})
 			case "epoch":

@@ -52,7 +52,7 @@ var errInvalidTakeoverLog = errors.New("invalid takeover log")
 // 逆向分页，遇到进展或足够多的启动即止，快照恢复与全量重放的判断相同。
 func (w *Worker) takeoversExhausted(ctx context.Context, exec *session.Execution) (bool, error) {
 	limit := w.cfg.MaxTakeovers
-	if exec.ExecEpoch <= uint64(limit) {
+	if limit >= 0 && exec.ExecEpoch <= uint64(limit) {
 		return false, nil
 	}
 	starts := 0

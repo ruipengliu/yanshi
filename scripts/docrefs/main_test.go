@@ -46,7 +46,7 @@ func TestNestedModules(t *testing.T) {
 func TestDocFilesAndLinks(t *testing.T) {
 	t.Chdir(t.TempDir())
 	want := []string{
-		"AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md", "README.zh-CN.md", "SECURITY.md",
+		"AGENTS.md", "CONTRIBUTING.md", "README.md", "README.zh-CN.md", "SECURITY.md",
 		"docs/vision.md",
 	}
 	for _, path := range want {

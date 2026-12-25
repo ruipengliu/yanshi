@@ -96,7 +96,7 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 		Security: wiring.SecurityOptions{
 			Auth:             verifier,
 			SessionKeySecret: []byte("yanshi-test-session-key-secret-v1"),
-			ConsentEnabled:   func(bl string, kind consent.Kind) bool { return bl == "demo" || kind != consent.Health },
+			ConsentEnabled:   func(bl string, kind consent.Kind) bool { return bl == "demo" || kind != consent.Kind("health") },
 		},
 		Limits: wiring.LimitOptions{
 			Quotas: quotas,

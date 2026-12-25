@@ -1,5 +1,4 @@
-// Package usage 计量模型调用与沙箱执行的用量，并施加业务线与 EndUser 两层配额
-// （ADR-0019）。
+// Package usage 计量模型调用与沙箱执行的用量，并施加业务线与 EndUser 两层配额。
 //
 // 用量独立于 Event 日志保存：Session 会被物理删除，而结算需要在删除之后仍可核对。
 // 因此记录中不含 Session、Run 与任何内容，只有业务线、EndUser 与数量。
@@ -23,12 +22,12 @@ type Kind string
 const (
 	Model   Kind = "model"
 	Sandbox Kind = "sandbox"
-	// Call 是 Call 中实时语音模型的用量（ADR-0076）。
+	// Call 是 Call 中实时语音模型的用量。
 	Call Kind = "call"
-	// Speech 是按住说话的语音识别与播报（docs/guides/speech.md）：识别的输入"token"是音频秒数，播报的输出"token"
+	// Speech 是按住说话的语音识别与播报：识别的输入"token"是音频秒数，播报的输出"token"
 	// 是字数，价格表按每百万秒、每百万字配置。
 	Speech Kind = "speech"
-	// Loop 是外部循环的一步（ADR-0062）：按步计价，计入配额与计费；Model 是登记的键 "<业务线>/<名称>"。
+	// Loop 是外部循环的一步：按步计价，计入配额与计费；Model 是登记的键 "<业务线>/<名称>"。
 	Loop Kind = "loop"
 )
 
@@ -46,9 +45,7 @@ type Entry struct {
 	// Model 是模型引用（provider/model）；沙箱执行为 "sandbox"。
 	Model string
 	// Agent 是发起调用的 AgentDef 版本（name@version），用于比较灰度版本的成本；沙箱执行为空。
-	Agent string
-	// Oneshot 是单次调用声明的版本（name@version）；与 Agent 互斥。
-	Oneshot     string
+	Agent       string
 	InputTokens uint64
 	// CachedInputTokens 是 InputTokens 中命中前缀缓存的部分。
 	CachedInputTokens uint64
@@ -67,7 +64,7 @@ func (e *Entry) DedupKey() string {
 }
 
 func (e *Entry) Validate() error {
-	if e.ID == "" || e.BusinessLine == "" || e.EndUser == "" || e.EndUser == Anonymous || e.Kind == "" || e.Cost < 0 || (e.Agent != "" && e.Oneshot != "") {
+	if e.ID == "" || e.BusinessLine == "" || e.EndUser == "" || e.EndUser == Anonymous || e.Kind == "" || e.Cost < 0 {
 		return fmt.Errorf("usage: invalid entry %q", e.ID)
 	}
 	return nil
@@ -80,7 +77,6 @@ const (
 	ByEndUser GroupBy = "end_user"
 	ByModel   GroupBy = "model"
 	ByAgent   GroupBy = "agent"
-	ByOneshot GroupBy = "oneshot"
 )
 
 // Query 汇总 [From, To) 内的用量；EndUser 为空表示整个业务线。按日汇总时日期取 Location 中的日期，
@@ -139,7 +135,7 @@ type PriceList struct {
 		// PerHour 是沙箱每小时执行时间的价格（元）。
 		PerHour float64 `yaml:"per_hour"`
 	} `yaml:"sandbox"`
-	// Loops 是外部循环每一步的价格，键是登记的 "<业务线>/<名称>"（ADR-0062）。
+	// Loops 是外部循环每一步的价格，键是登记的 "<业务线>/<名称>"。
 	Loops map[string]LoopPrice `yaml:"loops"`
 	// CustomModelBase 返回自定义供应商的价格回退键。第二个返回值为 false 时沿用原有规则。
 	CustomModelBase func(string) (string, bool) `yaml:"-"`
@@ -361,7 +357,7 @@ func monthOf(t time.Time, loc *time.Location) (time.Time, time.Time) {
 	return start, start.AddDate(0, 1, 0)
 }
 
-// Quotas 按业务线配置检查配额。检查与扣减不原子：这是软上限（ADR-0019）。
+// Quotas 按业务线配置检查配额。检查与扣减不原子：这是软上限。
 type Quotas struct {
 	Tiers  TierStore
 	Store  Store

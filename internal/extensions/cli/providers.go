@@ -20,7 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/model/openaicompat"
 )
 
-var builtinGuardedProviders = []string{"bench", "openai", "anthropic", "gemini", "ollama", "ark", "tokenhub", "local"}
+var builtinGuardedProviders = []string{"bench", "openai", "anthropic", "gemini", "ollama", "local"}
 
 // Providers 是 -providers 加载的额外 OpenAI 兼容提供商；零值只使用内置提供商。
 type Providers struct {
@@ -160,7 +160,7 @@ func (p *providerConfig) validate() error {
 	}) {
 		return errors.New("name must be nonempty and contain no whitespace, control characters, '/' or ':'")
 	}
-	if isBuiltinProvider(p.Name) || p.Name == volcRealtimeProviderName {
+	if isBuiltinProvider(p.Name) {
 		return errors.New("name is reserved for a built-in provider")
 	}
 	u, err := url.Parse(p.BaseURL)

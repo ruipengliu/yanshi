@@ -32,7 +32,7 @@ type Store struct {
 	SnapshotEvery int
 	// DisableSnapshotWrite 用于事务内的 Store 副本，确保回调直接调用 Load 也不会写回。
 	DisableSnapshotWrite bool
-	// Deletions 非空时，写入快照、普通信封或交互索引后复查删除记录（ADR-0015）。
+	// Deletions 非空时，写入快照、普通信封或交互索引后复查删除记录。
 	Deletions lifecycle.Deletions
 	// Outbox 与 Log 共用提交契约；这里只负责写后删除复查。
 	Outbox outbox.Store
@@ -86,7 +86,7 @@ func (s *Store) SnapshotIfDue(ctx context.Context, st *State, baseSeq uint64) er
 }
 
 // readProjection 同一次读取校验快照所在的事件并取得增量。日志删除后残留的快照
-// 不能让 Session 复活（ADR-0015），快照也不能改变调用方指定的 Session。
+// 不能让 Session 复活，快照也不能改变调用方指定的 Session。
 func (s *Store) readProjection(ctx context.Context, sessionID string) (*State, []*v2.Event, error) {
 	full := func() (*State, []*v2.Event, error) {
 		events, err := eventlog.ReadAll(ctx, s.Log, sessionID, 0)
@@ -166,7 +166,7 @@ type invalidError struct{ err error }
 func (e invalidError) Error() string   { return e.err.Error() }
 func (e invalidError) Unwrap() []error { return []error{ErrInvalid, e.err} }
 
-// ErrGone 表示 Session 已删除（ADR-0015）：追加冲突后同步发现日志变短，或写后复查发现删除记录。
+// ErrGone 表示 Session 已删除：追加冲突后同步发现日志变短，或写后复查发现删除记录。
 var ErrGone = errors.New("session log is gone")
 
 // SyncAfterConflict 在追加冲突后同步投影。冲突必然意味着日志前进了；若同步没有读到新事件，
@@ -330,7 +330,7 @@ func ScanLog(ctx context.Context, log eventlog.Log, sessionID string, fn func(*v
 	}
 }
 
-// WorkClass 返回 Session 唤醒时对应的工作队列优先级（ADR-0029）。
+// WorkClass 返回 Session 唤醒时对应的工作队列优先级。
 func (s *State) WorkClass() workqueue.Class {
 	if s == nil {
 		return workqueue.Class{Priority: workqueue.Interactive}

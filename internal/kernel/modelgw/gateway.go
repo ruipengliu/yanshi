@@ -42,7 +42,6 @@ type Admission struct {
 	OnUsage       func(string, *v2.Usage)
 
 	checked         bool
-	oneshot         string
 	authorizedReply bool
 }
 
@@ -175,7 +174,7 @@ func (g *Gateway) start(ctx context.Context, a Admission, ref, where string) (co
 		return nil, nil, err
 	}
 	var closeGrant context.CancelFunc = func() {}
-	if !a.ExpiresAt.IsZero() && a.oneshot == "" {
+	if !a.ExpiresAt.IsZero() {
 		remaining := a.ExpiresAt.Sub(g.Now())
 		if remaining <= 0 {
 			return nil, nil, ErrExpired
@@ -188,15 +187,9 @@ func (g *Gateway) start(ctx context.Context, a Admission, ref, where string) (co
 			return nil, nil, err
 		}
 	}
-	// 单次调用在初次生成前取得整组名额，Schema 修复沿用这次准入。
-	if a.oneshot == "" {
-		if err := g.quota(ctx, a, where); err != nil {
-			closeGrant()
-			return nil, nil, err
-		}
-	}
-	if a.oneshot != "" {
-		ctx = model.WithOneshot(ctx)
+	if err := g.quota(ctx, a, where); err != nil {
+		closeGrant()
+		return nil, nil, err
 	}
 	if a.Background {
 		ctx = model.WithBackground(ctx)
@@ -318,7 +311,6 @@ func (g *Gateway) generate(ctx context.Context, a Admission, req *model.Request,
 		}
 	}
 	resp, callErr := g.Model.Generate(call.ctx, req, delta)
-	providerCtxErr := callCtx.Err()
 	if providerExited != nil {
 		providerExited()
 	}
@@ -368,9 +360,6 @@ func (g *Gateway) generate(ctx context.Context, a Admission, req *model.Request,
 	}
 	err = g.checkDeletion(checkCtx, a)
 	switch {
-	case a.oneshot != "" && providerCtxErr != nil && !errors.Is(err, ErrDeleted):
-		// 模型退出时调用已超时，随后受取消影响的复查不能改写超时来源。
-		err = providerCtxErr
 	case checkCtx.Err() != nil && err == nil:
 		err = checkCtx.Err()
 	case err == nil && callCtx.Err() != nil:
@@ -379,9 +368,6 @@ func (g *Gateway) generate(ctx context.Context, a Admission, req *model.Request,
 		err = callErr
 	}
 	if err != nil {
-		if a.oneshot != "" {
-			return &model.Response{Usage: resp.Usage}, err
-		}
 		return nil, err
 	}
 	return resp, nil
@@ -391,11 +377,7 @@ func (g *Gateway) meterModel(ctx context.Context, a Admission, ref string, u *v2
 	// 已消耗的用量独立结算，模型和身份期限只约束内容交付。
 	meterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	if a.oneshot != "" {
-		g.Meter.Oneshot(meterCtx, a.Scope, "use_"+g.id(), a.oneshot, ref, u, g.Now())
-	} else {
-		g.Meter.Model(meterCtx, a.Scope, "use_"+g.id(), a.Agent, ref, u, g.Now())
-	}
+	g.Meter.Model(meterCtx, a.Scope, "use_"+g.id(), a.Agent, ref, u, g.Now())
 	observeModel(a, ref, u)
 }
 

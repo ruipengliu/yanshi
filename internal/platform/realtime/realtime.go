@@ -1,4 +1,4 @@
-// Package realtime 是与厂商无关的实时语音模型接口（ADR-0076）：Call 经它与端到端语音模型
+// Package realtime 是与厂商无关的实时语音模型接口：Call 经它与端到端语音模型
 // 双向流式交互。适配器按厂商实现（volc：豆包实时语音 Seeduplex），与 model.Provider 的模型中立思路一致（G9）。
 //
 // 音频格式固定：上行 PCM 16 位小端、单声道、16 kHz，每帧 20 ms；下行 PCM 16 位小端、单声道、24 kHz。

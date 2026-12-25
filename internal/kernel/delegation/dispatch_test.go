@@ -115,7 +115,7 @@ func TestDispatchUsesParentEndUserAndRetriesSameChild(t *testing.T) {
 	}
 }
 
-// 委托点名的工件须属于父 Session：别的 Session 的工件与不存在的一样，不创建子 Session，也不复制（ADR-0055）。
+// 委托点名的工件须属于父 Session：别的 Session 的工件与不存在的一样，不创建子 Session，也不复制。
 func TestDispatchRejectsForeignArtifact(t *testing.T) {
 	ctx := context.Background()
 	stores := wiring.Memory(clock.Real{})

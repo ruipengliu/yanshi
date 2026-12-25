@@ -95,7 +95,7 @@ func (errReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
 func RunMeta(t *testing.T, newStore func(t *testing.T) artifact.MetaStore) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	// Session 与工件 ID 都须带版本，存储按其中的槽位定位（ADR-0051）。
+	// Session 与工件 ID 都须带版本，存储按其中的槽位定位。
 	const (
 		s1    = "ses_v1_000_000_s1"
 		s2    = "ses_v1_000_000_s2"

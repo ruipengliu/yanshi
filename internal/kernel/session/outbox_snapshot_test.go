@@ -48,10 +48,10 @@ func TestEnvelopeSelectionAfterSnapshot(t *testing.T) {
 
 func TestEffectEnvelopeSelectionAfterSnapshot(t *testing.T) {
 	_, st, _, _ := scheduleProjection(t)
-	if err := applyNext(st, p0Events()[0]); err != nil {
+	if err := applyNext(st, sampleContractEvents()[0]); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyNext(st, p0Events()[2]); err != nil {
+	if err := applyNext(st, sampleContractEvents()[2]); err != nil {
 		t.Fatal(err)
 	}
 	for _, closed := range []bool{false, true} {
@@ -77,7 +77,7 @@ func TestEffectEnvelopeSelectionAfterSnapshot(t *testing.T) {
 			if closed {
 				want = outbox.EffectReconciledAfterClose
 			}
-			e := p0Events()[4]
+			e := sampleContractEvents()[4]
 			e.GetEffectEvidenceRecorded().OutcomeKnowledge = outcome
 			e.Seq = st.Seq + 1
 			env := session.SelectEnvelope(st, e)
@@ -99,7 +99,7 @@ func TestOutputEnvelopeSelectionAfterSnapshot(t *testing.T) {
 	if err := applyNext(st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "r1", BizVersion: "v1", ExecEpoch: 1}}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := applyNext(st, p0Events()[2]); err != nil {
+	if err := applyNext(st, sampleContractEvents()[2]); err != nil {
 		t.Fatal(err)
 	}
 	restored, err := session.FromSnapshot(st.Snapshot())

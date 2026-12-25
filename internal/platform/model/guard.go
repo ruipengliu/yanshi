@@ -17,7 +17,7 @@ import (
 )
 
 // 调用提供商的约束：每次调用有时限；可重试的失败（限流、服务端错误、连接中断）以带抖动的
-// 指数退避重试；每个提供商一个准入器，限制并发与发起速率，排队时交互调用优先（ADR-0029）。
+// 指数退避重试；每个提供商一个准入器，限制并发与发起速率，排队时交互调用优先。
 // 没有这些，上游卡住时 Worker 永远持有租约，Run 停在 running；配额触顶时所有 Worker 一齐重试，加剧拥塞。
 
 // ErrTimeout 表示一次调用超过了时限。它不重试：同样的请求多半同样耗时，交给 Worker 的模型错误计数处理。
@@ -90,49 +90,33 @@ func (g *Guard) init() {
 
 type backgroundKey struct{}
 
-// WithBackground 标记后台模型调用（ADR-0029）：后台 Run 参与最低份额回填，后台单次调用不参与。
+// WithBackground 标记后台模型调用：后台 Run 参与最低份额回填。
 func WithBackground(ctx context.Context) context.Context {
 	return context.WithValue(ctx, backgroundKey{}, true)
 }
 
 func background(ctx context.Context) bool { b, _ := ctx.Value(backgroundKey{}).(bool); return b }
 
-// IsBackground 报告 ctx 是否标记了后台调用：外部循环把它写进步令牌，经内核模型端点的调用沿用这一步的类别（ADR-0063）。
+// IsBackground 报告 ctx 是否标记了后台调用：外部循环把它写进步令牌，经内核模型端点的调用沿用这一步的类别。
 func IsBackground(ctx context.Context) bool { return background(ctx) }
-
-type oneshotKey struct{}
-
-// WithOneshot 区分单次调用与 Run；可与 WithBackground 组合，避免后台单次调用占用后台 Run 的最低份额。
-func WithOneshot(ctx context.Context) context.Context {
-	return context.WithValue(ctx, oneshotKey{}, true)
-}
 
 type admissionClass int
 
 const (
 	interactive admissionClass = iota
-	oneshot
 	backgroundRun
-	backgroundOneshot
 	admissionClasses
 )
 
 func classOf(ctx context.Context) admissionClass {
-	os, _ := ctx.Value(oneshotKey{}).(bool)
 	if background(ctx) {
-		if os {
-			return backgroundOneshot
-		}
 		return backgroundRun
-	}
-	if os {
-		return oneshot
 	}
 	return interactive
 }
 
 func (c admissionClass) String() string {
-	return [...]string{"interactive", "oneshot", "background", "background_oneshot"}[c]
+	return [...]string{"interactive", "background"}[c]
 }
 
 func (g *Guard) Generate(ctx context.Context, req *Request, onDelta func(Delta)) (*Response, error) {
@@ -309,7 +293,7 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// admission 在释放时回填后台 Run 的最低份额，其余名额按四类优先级、类内先来先得交付。
+// admission 在释放时回填后台 Run 的最低份额，其余名额按两类优先级、类内先来先得交付。
 type admission struct {
 	mu            sync.Mutex
 	limit         int

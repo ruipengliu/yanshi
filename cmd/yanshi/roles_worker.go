@@ -18,7 +18,7 @@ import (
 
 func (cfg *serveConfig) configureAdmission(kernel *wiring.Kernel, clk clock.Clock) error {
 	svc, b := kernel.Service, kernel.Stores
-	// 经 HTTP 的输入注明最近在前台使用的设备（设备歧义消解，ADR-0030）；经 Connection 的由网关注明。
+	// 经 HTTP 的输入注明最近在前台使用的设备（设备歧义消解）；经 Connection 的由网关注明。
 	svc.RecentDevice = (&notify.RecentDevices{Registry: b.Push, TTL: 30 * time.Second, Clock: clk}).Label
 
 	if cfg.admissionMaxWait > 0 {

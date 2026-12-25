@@ -11,7 +11,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
 
-// TestShardedChannelsListenOnDemand：分片的频道只在有订阅者时 LISTEN（ADR-0028）；监听循环阻塞在等待中时
+// TestShardedChannelsListenOnDemand：分片的频道只在有订阅者时 LISTEN；监听循环阻塞在等待中时
 // 新增的订阅同样生效；没有订阅者的分片上的通知不会送到本进程。
 func TestShardedChannelsListenOnDemand(t *testing.T) {
 	pool, _ := pgtest.Fresh(t)

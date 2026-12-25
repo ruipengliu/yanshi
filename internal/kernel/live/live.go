@@ -34,7 +34,7 @@ type Delta struct {
 	// Disconnected 通知远端订阅者控制队列已无法继续投递。
 	Disconnected bool   `json:"disconnected,omitempty"`
 	Text         string `json:"text,omitempty"`
-	// Reasoning 是思考过程的增量（ADR-0034），与 Text 分开累积与补发。
+	// Reasoning 是思考过程的增量，与 Text 分开累积与补发。
 	Reasoning string `json:"reasoning,omitempty"`
 	// Snapshot 为 true 时 Text 与 Reasoning 是这条消息到目前为止的全文，由 Subscribe 补发给晚加入的订阅者。
 	Snapshot bool `json:"snapshot,omitempty"`
@@ -323,7 +323,7 @@ func (Discard) Subscribe(string) (<-chan Delta, func()) {
 }
 
 // Follower 是 Bus 的可选接口：由订阅方告知当前产生增量的执行进程（AttemptStarted.live_endpoint），
-// Bus 不必自己再读一遍日志（docs/operations/benchmarks.md）。endpoint 为空表示当前没有执行中的 Attempt。
+// Bus 不必自己再读一遍日志。endpoint 为空表示当前没有执行中的 Attempt。
 type Follower interface {
 	SubscribeFollowing(sessionID string) (deltas <-chan Delta, follow func(endpoint string), cancel func())
 }

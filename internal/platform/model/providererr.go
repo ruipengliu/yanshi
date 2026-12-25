@@ -12,7 +12,7 @@ import (
 
 // ProviderError 是模型提供商报告的错误。Error() 只含模型、HTTP 状态码与提供商的错误码（经过滤的枚举值），
 // 不含错误消息原文：消息可能回显提示词、调用参数或内容片段（个人数据），而错误会写进运维日志与 RunFailed
-// （日志只记 ID，ADR-0015）。排查时凭 RequestID 向提供商查询。
+// （日志只记 ID）。排查时凭 RequestID 向提供商查询。
 type ProviderError struct {
 	Model string
 	// Status 是 HTTP 状态码；流中途报告的错误为 0。

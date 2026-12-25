@@ -1,4 +1,4 @@
-// Package call 中转 Call（全双工语音通话，ADR-0076，ADR-0027）：设备经 Connection 送来麦克风音频，
+// Package call 中转 Call（全双工语音通话）：设备经 Connection 送来麦克风音频，
 // 这里按实时节奏转给语音模型，并把播放证据与符合条件的转写经 service 写入日志。
 // 媒体状态随网关进程退出，由通话租约触发保守结清。
 package call

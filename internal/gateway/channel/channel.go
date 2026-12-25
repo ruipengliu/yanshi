@@ -1,4 +1,4 @@
-// Package channel 是 Connection 的会话客户端角色（ADR-0024）：
+// Package channel 是 Connection 的会话客户端角色：
 // 在同一条连接上订阅多个 Session 的事件流，并执行客户端请求（创建 Session、输入、中断、审批、取消效果、响应交互、关闭）。
 // 它与传输无关：wsgateway 负责收发帧，测试可以直接驱动 Conn。
 package channel
@@ -59,7 +59,7 @@ type Handler struct {
 	Presence *presence.Service
 	// Push 非 nil 时，设备在前台使用（聚焦 Session、提交输入、审批、中断）时更新其最近使用时间。
 	Push notify.Registry
-	// Calls 为 nil 时不支持 Call（ADR-0076）。
+	// Calls 为 nil 时不支持 Call。
 	Calls Calls
 	// Feeds 非 nil 时，本进程同一 Session 的事件流共用一个读者（feed.Hub）。
 	Feeds *feed.Hub

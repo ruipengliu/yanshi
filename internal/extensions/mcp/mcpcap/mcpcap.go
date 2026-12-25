@@ -1,5 +1,5 @@
-// Package mcpcap 把业务线登记的远程 MCP Server（Streamable HTTP）接成 Capability
-// （docs/guides/configuration.md，ADR-0017）。调用由 Worker 进程内的受信客户端以业务线级凭证发起，
+// Package mcpcap 把业务线登记的远程 MCP Server（Streamable HTTP）接成 Capability。
+// 调用由 Worker 进程内的受信客户端以业务线级凭证发起，
 // 语义与进程内 Capability 相同：执行前落盘 ToolCallStarted，崩溃后按幂等性重试或返回"结果未知"。
 package mcpcap
 
@@ -51,9 +51,9 @@ type Server struct {
 		TaintGated []string `yaml:"taint_gated"`
 	} `yaml:"tools"`
 	// CiteCaptures 为 true 时，调用参数中的旁听引用编号（"#57.3"）由平台按发起调用的 Session 解析，被引用片段的说话人
-	// 放在 _meta["yanshi/captures"] 中交给业务线（ADR-0052）。
+	// 放在 _meta["yanshi/captures"] 中交给业务线。
 	CiteCaptures bool `yaml:"cite_captures"`
-	// AttestsSpeakers 只为同业务线的结构化页提供说话人信任锚（ADR-0052）。
+	// AttestsSpeakers 只为同业务线的结构化页提供说话人信任锚。
 	AttestsSpeakers bool `yaml:"attests_speakers"`
 }
 
@@ -196,7 +196,7 @@ type identityKey struct{}
 
 type identity struct{ businessLine, endUser, session string }
 
-// transport 注入登记中的凭证，并以请求头传递调用方身份（docs/guides/configuration.md）。
+// transport 注入登记中的凭证，并以请求头传递调用方身份。
 type transport struct {
 	base    http.RoundTripper
 	headers map[string]string
@@ -358,7 +358,7 @@ func (t remoteTool) ApprovalSummary(inv capability.Invocation) string {
 	if cut {
 		args += "…"
 	}
-	// 与 schedule 的摘要一样说明为什么这次需要确认：干净的上下文中同一调用不审批（ADR-0061）。
+	// 与 schedule 的摘要一样说明为什么这次需要确认：干净的上下文中同一调用不审批。
 	return fmt.Sprintf("在云端上执行 %s，参数 %s%s", t.spec.Name, args, taintGatedSuffix)
 }
 

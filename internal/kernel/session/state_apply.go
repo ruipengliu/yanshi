@@ -29,7 +29,7 @@ func (s *State) apply(e *v2.Event) error {
 	if e.GetSessionId() != s.SessionID {
 		return fmt.Errorf("event belongs to session %q", e.GetSessionId())
 	}
-	// ADR-0074：关闭后仅允许 ScheduleSkipped 与符合条件的迟到 EffectEvidenceRecorded。
+	// 关闭后仅允许 ScheduleSkipped 与符合条件的迟到 EffectEvidenceRecorded。
 	if s.Closed != nil && e.GetScheduleSkipped() == nil && e.GetEffectEvidenceRecorded() == nil {
 		return fmt.Errorf("session is closed")
 	}

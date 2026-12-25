@@ -892,7 +892,7 @@ func TestExecutionV2SessionClosedAndDeletionStopWakeup(t *testing.T) {
 		t.Fatalf("expected ErrConflict submitting proposal on closed session, got %v", err)
 	}
 
-	// 受控迟到效果证据（ADR-0074）在 SessionClosed 下仍可入账，且不唤醒 L1。
+	// 受控迟到效果证据在 SessionClosed 下仍可入账，且不唤醒 L1。
 	ev := effect.Evidence{
 		Key: dispatchedRow.Key, AdapterID: dispatchedRow.AdapterID, Recipient: dispatchedRow.Recipient, ParamsSHA256: dispatchedRow.ParamsSHA256,
 		DispatchEpoch: dispatchedRow.DispatchEpoch, ReceiverReceiptID: "late-rcpt", Outcome: effect.Succeeded,

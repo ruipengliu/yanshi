@@ -44,7 +44,7 @@ func FuzzTaintAccumulator(f *testing.F) {
 		{Provenance: v2.Provenance_PROVENANCE_OTHER_PARTY, ExplicitApproved: true},
 		{Provenance: v2.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED, ExpiresAt: time.Unix(2, 0)},
 		{Provenance: 99, Labels: []string{"unknown"}, Mandatory: []*v2.MandatoryConstraint{{Kind: "unknown"}}},
-		{Labels: []string{"origin:bl:a", "consent:health"}, HealthOrigins: []string{"a"}},
+		{Labels: []string{"origin:bl:a", "consent:health"}},
 		{Labels: []string{"origin:bl:a"}, Sources: []policy.SourceRef{{BusinessLine: "a", Kind: "memory", ID: "m", VersionRef: "b"}}},
 		{RestrictCapabilities: true, CapabilityScope: []*v2.CapabilityVersion{{CapabilityId: "read", CapabilityVersion: "v1"}}},
 		{RestrictCapabilities: true, RestrictDestinations: true, Destinations: []string{"x", "y"}},

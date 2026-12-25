@@ -70,7 +70,7 @@ func checkUIContext(input []*v2.ContentBlock) error {
 	return nil
 }
 
-// normalizeMedia 把输入中的 Media 规范为本 Session 工件的引用（ADR-0011）：
+// normalizeMedia 把输入中的 Media 规范为本 Session 工件的引用：
 //   - 不接受内联的字节：Event 中只放引用，文件内容不进日志；内容安全检查的也是工件，与模型看到的一致；
 //   - 不接受其他地址（http 链接等）：模型适配器会把它直接交给模型，绕过内容安全检查；
 //   - 类型、大小、名称取自工件的元数据，而不是客户端自报的值。

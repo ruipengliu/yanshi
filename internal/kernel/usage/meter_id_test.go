@@ -35,11 +35,10 @@ func TestMeterIDsFollowRealEndUserAndPreserveLegacyKeys(t *testing.T) {
 	m.Model(ctx, scope, "use_model", "agent@1", "model", u, at)
 	m.Model(ctx, scope, "use_decision", "agent@1", "model", u, at)
 	m.Model(ctx, scope, "use_compact", "agent@1", "model", u, at)
-	m.Oneshot(ctx, scope, "use_oneshot", "brief@1", "model", u, at)
 	m.Speech(ctx, scope, "speech_token", "agent@1", "model", 1, 0, at)
 	m.Sandbox(ctx, scope, "sbx_external/调用", time.Second, at)
 	m.Call(ctx, scope, "call_event/1", "agent@1", "model", usage.CallTokens{InputText: 1}, at)
-	want := []string{"use_model", "use_decision", "use_compact", "use_oneshot", "speech_token", "sbx_external/调用", "call_event/1"}
+	want := []string{"use_model", "use_decision", "use_compact", "speech_token", "sbx_external/调用", "call_event/1"}
 	if len(store.entries) != len(want) {
 		t.Fatalf("recorded %d entries", len(store.entries))
 	}

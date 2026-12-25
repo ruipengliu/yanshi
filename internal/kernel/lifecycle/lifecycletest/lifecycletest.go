@@ -14,7 +14,7 @@ import (
 
 var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// sid 把测试用的短名变成带版本的 Session ID（ADR-0051）；共同前缀保持短名之间的字典序。
+// sid 把测试用的短名变成带版本的 Session ID；共同前缀保持短名之间的字典序。
 func sid(tok string) string { return "ses_v1_000_000_" + tok }
 
 func sids(toks ...string) []string {
@@ -233,7 +233,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 	})
 }
 
-// RetentionByAgent：保留策略按 AgentDef 覆盖（ADR-0052）。只含某个 AgentDef 与排除若干 AgentDef 的查询
+// RetentionByAgent：保留策略按 AgentDef 覆盖。只含某个 AgentDef 与排除若干 AgentDef 的查询
 // 互补，一个 Session 恰好落在一条规则中。
 func runRetentionByAgent(t *testing.T, x lifecycle.Index) {
 	ctx := context.Background()

@@ -26,19 +26,19 @@ type Hub struct {
 	Inbox      Inbox
 	// Store 须配置 Waking：Node 结果在写日志的同一事务中唤醒 Session。
 	Store *session.Store
-	// Results 非 nil 时由它写入 Node 结果（service.Service.NodeResult）：调用已转入后台时，结果是一条输入而不是调用的结果
-	// （ADR-0035），开启新 Run 须遵循与提交输入相同的规则。为 nil 时只写入 Run 中等待的调用的结果。
+	// Results 非 nil 时由它写入 Node 结果（service.Service.NodeResult）：调用已转入后台时，结果是一条输入而不是调用的结果，
+	// 开启新 Run 须遵循与提交输入相同的规则。为 nil 时只写入 Run 中等待的调用的结果。
 	Results ResultWriter
 	// LateResults 接收 Inbox 已撤下的调用结果。
 	LateResults LateResultWriter
-	// Queue 非 nil 时，Node 下线后唤醒 Run 中有调用在等它的 Session（ADR-0035）：Worker 据此在宽限期之后把调用转入后台，
+	// Queue 非 nil 时，Node 下线后唤醒 Run 中有调用在等它的 Session：Worker 据此在宽限期之后把调用转入后台，
 	// 而不是等到调用的截止时间。
 	Queue workqueue.Queue
 	Auth  Authenticator
 	Waker Waker
-	// Deletions 非 nil 时，派发后复查删除记录，撤回属于已删除 Session 的调用（ADR-0015）。
+	// Deletions 非 nil 时，派发后复查删除记录，撤回属于已删除 Session 的调用。
 	Deletions lifecycle.Deletions
-	// Push 非 nil 时，Hello 中带推送令牌的连接登记为推送设备（ADR-0024）。
+	// Push 非 nil 时，Hello 中带推送令牌的连接登记为推送设备。
 	Push   notify.Registry
 	Clock  clock.Clock
 	Logger *slog.Logger
@@ -68,7 +68,7 @@ func (h *Hub) registerPush(ctx context.Context, hello *v2.Hello, id Identity, la
 }
 
 // Withdrawn 报告刚写入的、属于 sessionID 的数据是否应撤回：Session 已有删除记录。
-// 写入方"先写、后查"，Janitor"先记、后清"，二者无论如何交错，总有一方会清除它（ADR-0015）。
+// 写入方"先写、后查"，Janitor"先记、后清"，二者无论如何交错，总有一方会清除它。
 func Withdrawn(ctx context.Context, d lifecycle.Deletions, sessionID string) (bool, error) {
 	if d == nil || sessionID == "" {
 		return false, nil
@@ -109,7 +109,7 @@ func (h *Hub) log() *slog.Logger {
 	return h.Logger
 }
 
-// Connect 认证并注册 Node。Hello.client_only 时只认证、不登记为 Node（ADR-0024），返回的 Conn
+// Connect 认证并注册 Node。Hello.client_only 时只认证、不登记为 Node，返回的 Conn
 // 不能用于 Disconnect。
 func (h *Hub) Connect(ctx context.Context, hello *v2.Hello) (*Conn, error) {
 	if hello.GetNodeId() == "" {
@@ -188,7 +188,7 @@ func (h *Hub) Disconnect(ctx context.Context, c *Conn) {
 	}
 }
 
-// wakeWaiting 唤醒 Run 中有调用在等 nodeID 的 Session（ADR-0035）：调用在设备在线时派发，Run 挂起到调用的截止时间；设备
+// wakeWaiting 唤醒 Run 中有调用在等 nodeID 的 Session：调用在设备在线时派发，Run 挂起到调用的截止时间；设备
 // 执行中途下线时，若不唤醒，Run 要等到截止时间才发现。醒来的 Worker 看到设备离线：未满宽限期就停放到宽限期结束，满了就
 // 转入后台。已转入后台的调用不必唤醒：它的 Session 停放到后台截止时间，设备下线不改变什么。尽力而为：唤醒失败时
 // Run 仍会在截止时间醒来。
@@ -217,7 +217,7 @@ func (h *Hub) wakeWaiting(ctx context.Context, endUser, nodeID string) error {
 		if err := h.Queue.Enqueue(ctx, sid, st.WorkClass()); err != nil {
 			return err
 		}
-		// 队列中的项属于 Session 数据：入队之后复查删除记录（ADR-0015）。
+		// 队列中的项属于 Session 数据：入队之后复查删除记录。
 		if _, err := lifecycle.Recheck(ctx, h.Deletions, sid, func(ctx context.Context) error { return h.Queue.Remove(ctx, sid) }); err != nil {
 			return err
 		}
@@ -390,7 +390,7 @@ func ResultDispatchTime(*session.State, string, string) time.Time {
 	return time.Time{}
 }
 
-// LogWaker 只记录唤醒请求；真实推送通道见 ADR-0001。
+// LogWaker 只记录唤醒请求，不连接真实推送通道。
 type LogWaker struct{ Logger *slog.Logger }
 
 func (w LogWaker) Wake(_ context.Context, info *Info) {
@@ -399,7 +399,7 @@ func (w LogWaker) Wake(_ context.Context, info *Info) {
 	}
 }
 
-// DeleteEndUser 删除 EndUser 的全部 Node 登记（注销账号，ADR-0015）。
+// DeleteEndUser 删除 EndUser 的全部 Node 登记（注销账号）。
 func (h *Hub) DeleteEndUser(ctx context.Context, businessLine, endUser string) error {
 	_, err := h.Dir.DeleteScope(ctx, Scope{BusinessLine: businessLine, EndUser: endUser})
 	return err

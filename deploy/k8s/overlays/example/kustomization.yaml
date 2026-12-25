@@ -1,6 +1,5 @@
 # 示例 overlay：用仓库中的开发配置生成 ConfigMap，密钥为占位值。生产 overlay 以同样的方式提供：
-#   kubectl kustomize --load-restrictor LoadRestrictionsNone deploy/k8s/overlays/example
-# （ConfigMap 引用了 overlay 目录之外的仓库文件，须放开加载限制。）
+#   kubectl kustomize deploy/k8s/overlays/example
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: yanshi
@@ -15,10 +14,10 @@ configMapGenerator:
       - businesslines/example.yaml
   - name: yanshi-pricing
     files:
-      - ../../../../pricing.yaml
+      - pricing.yaml
 secretGenerator:
-  # 分片部署配置（ADR-0051 §5.4）：上线即把 1024 槽均分到 8 片，每片一个独立 database，初期 4 片共用一个
-  # PostgreSQL 实例（主 + 同步备）；扩容时把整片搬到新主机，只改该片的 DSN，槽位表与 Identity() 不变（部署 §10.5）。
+  # 分片部署配置：上线即把 1024 槽均分到 8 片，每片一个独立 database，初期 4 片共用一个
+  # PostgreSQL 实例（主 + 同步备）；扩容时把整片搬到新主机，只改该片的 DSN，槽位表与 Identity() 不变。
   # 含凭据，按 Secret 管理；所有角色与 migrate 任务读同一份。
   - name: yanshi-shards
     files:

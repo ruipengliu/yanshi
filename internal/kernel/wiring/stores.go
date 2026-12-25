@@ -1,7 +1,7 @@
 // Package wiring 提供纯 L0 内核的对象图装配，不依赖任何 L2/L3 网关、扩展（internal/extensions/*）
 // 或外部业务适配器，也不包含内置决策实现或控制台 UI。
 // 外部业务通过 internal/kernel/target 注册执行目标（v2 Decider、Call PrepareURL 与硬安全上界），
-// 由统一纯 L0 二进制 cmd/yanshi 对外提供服务（ADR-0073、ADR-0079、ADR-0080）。
+// 由统一纯 L0 二进制 cmd/yanshi 对外提供服务。
 package wiring
 
 import (
@@ -202,7 +202,7 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 	}
 }
 
-// SessionData 登记纯 L0 内核除日志与索引外的全部 Session 数据存放点，供 Janitor 按序清除（ADR-0015）。
+// SessionData 登记纯 L0 内核除日志与索引外的全部 Session 数据存放点，供 Janitor 按序清除。
 func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Service) []lifecycle.Holder {
 	holders := []lifecycle.Holder{
 		{Name: "inbox", DeleteSessionForEndUser: s.Inbox.RemoveSession, DeleteSession: func(ctx context.Context, sid string) error {

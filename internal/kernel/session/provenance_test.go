@@ -10,7 +10,7 @@ func textBlocks(s string) []*v2.ContentBlock {
 	return []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: s}}}}
 }
 
-// 来源由平台从纯 v2 InputAccepted、AttestedSegment 与通话转写推导（ADR-0052）。
+// 来源由平台从纯 v2 InputAccepted、AttestedSegment 与通话转写推导。
 func TestPieces(t *testing.T) {
 	seg := func(role v2.ParticipantRole, key, text string, redacted bool) *v2.ContentBlock {
 		return &v2.ContentBlock{Kind: &v2.ContentBlock_Attested{Attested: &v2.AttestedSegment{SourceRef: "57.0", Role: role, ParticipantKey: key, Text: text, Redacted: redacted}}}

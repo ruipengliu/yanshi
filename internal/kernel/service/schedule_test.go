@@ -372,7 +372,7 @@ func TestScheduleDisclosureFreezesCeilingAndRechecksConsent(t *testing.T) {
 	if _, err := s.CreateSchedule(ctx, sid, req); !errors.Is(err, policy.ErrDenied) {
 		t.Fatalf("missing consent: %v", err)
 	}
-	if err := cs.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+	if err := cs.Put(ctx, "bl", "u", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 	req.By = "agent"
@@ -395,13 +395,13 @@ func TestScheduleDisclosureFreezesCeilingAndRechecksConsent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cs.Delete(ctx, "bl", "u", consent.Health); err != nil {
+	if err := cs.Delete(ctx, "bl", "u", consent.Kind("health")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.FireSchedule(ctx, st, "protected"); !errors.Is(err, policy.ErrDenied) || st.Active() != nil {
 		t.Fatalf("firing revoked schedule: %v", err)
 	}
-	if err := cs.Put(ctx, "bl", "u", consent.Health, clk.Now()); err != nil {
+	if err := cs.Put(ctx, "bl", "u", consent.Kind("health"), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
 	clk.Advance(time.Hour)

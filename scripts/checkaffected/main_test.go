@@ -39,7 +39,6 @@ func TestBuildPlan(t *testing.T) {
 	t.Run("peripheral go and config", func(t *testing.T) {
 		p := buildPlan([]string{
 			"internal/platform/model/openaicompat/openaicompat.go",
-			"pricing.yaml",
 			"Makefile",
 		}, pkgs, testMod)
 		if p.docsOnly || p.fullCheck || p.needPG || p.needS3 || p.needDocker || p.needSim || p.needWeb || p.e2eFull {
@@ -49,7 +48,6 @@ func TestBuildPlan(t *testing.T) {
 			"./internal/platform/model/openaicompat",
 			"./internal/extensions/cli",
 			"./cmd/yanshi",
-			"./internal/kernel/usage",
 			"./scripts/docrefs",
 			"./scripts/archlint",
 		} {
