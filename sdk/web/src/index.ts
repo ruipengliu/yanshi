@@ -7,3 +7,5 @@ export * from "./gen/yanshi/v2/event_pb.js";
 export * from "./gen/yanshi/v2/node_pb.js";
 export * from "./jcs.js";
 export * from "./wire-json.js";
+export * from "./adapter.js";
+export * from "./outbox.js";

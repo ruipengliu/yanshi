@@ -8,9 +8,35 @@ Provides:
 - Strict v2 wire helpers (``load_json``, ``decode_message``) and RFC 8785 JCS canonicalization (``canonicalize_json``).
 """
 
+from .adapter import (
+    AdapterAuthError,
+    ApprovalExpiredError,
+    ControlledDecision,
+    ControlledExpectation,
+    DispatchDeadlineError,
+    ExecutionDeniedError,
+    HTTPExecutionChecker,
+    InvalidBindingError,
+    InvalidTokenError,
+    JWKSVerifier,
+    ProofGuard,
+    TokenLifetime,
+    compute_data_labels_sha256,
+    compute_digest_binding,
+)
 from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
 from .jcs import canonicalize_json
 from .modelgw import ModelGatewayClient
+from .outbox import (
+    MemoryCheckpointStore,
+    OutboxClient,
+    OutboxConsumer,
+    OutboxDeletedError,
+    OutboxEpochError,
+    OutboxError,
+    OutboxExpiredError,
+    OutboxPartitionError,
+)
 from .tools import (
     ToolSpec,
     capability_intent,
@@ -23,15 +49,37 @@ from .tools import (
 from .wire import decode_message, load_json
 
 __all__ = [
+    "AdapterAuthError",
+    "ApprovalExpiredError",
+    "ControlledDecision",
+    "ControlledExpectation",
     "DecideContext",
     "DeciderApp",
+    "DispatchDeadlineError",
     "DraftStream",
+    "ExecutionDeniedError",
+    "HTTPExecutionChecker",
+    "InvalidBindingError",
+    "InvalidTokenError",
+    "JWKSVerifier",
+    "MemoryCheckpointStore",
     "ModelGatewayClient",
+    "OutboxClient",
+    "OutboxConsumer",
+    "OutboxDeletedError",
+    "OutboxEpochError",
+    "OutboxError",
+    "OutboxExpiredError",
+    "OutboxPartitionError",
+    "ProofGuard",
     "ProposalBuilder",
+    "TokenLifetime",
     "ToolSpec",
     "canonicalize_json",
     "capability_intent",
     "child_execution_intent",
+    "compute_data_labels_sha256",
+    "compute_digest_binding",
     "decode_message",
     "interaction_intent",
     "jcs_sha256",
