@@ -6,16 +6,25 @@ import (
 	"os"
 )
 
-const usageText = `usage:
-  yanshi serve [flags]       启动服务（gateway / worker / sandbox / janitor / adapter，默认全角色）
-  yanshi migrate [flags]     应用 PostgreSQL 迁移（生产中作为发布前的独立任务，serve 以 -migrate=false 启动）
-  yanshi reshard [flags]     在线迁移固定槽位并执行围栏排空与校验
-  yanshi keygen [flags]      生成开发用的业务线密钥对（serve -auth jwt）
-  yanshi token [flags]       用业务线私钥签发令牌
-  yanshi node [flags]        模拟电脑上的 HostApp，把共享目录作为 Node 接入
-  yanshi chat [flags]        命令行对话客户端（v2 协议）
-  yanshi conformance [flags] 运行 v2 Decider 协议一致性套件
-  yanshi bench [flags]       压测客户端
+const usageText = `usage: yanshi <command> [flags]
+
+运行与交互:
+  serve [flags]              启动服务（gateway / worker / sandbox / janitor / adapter，默认全角色）
+  chat [flags]               命令行对话客户端（v2 协议）
+  node [flags]               模拟电脑上的 HostApp，把共享目录作为 Node 接入
+
+数据与运维:
+  migrate [flags]            应用 PostgreSQL 迁移（生产中作为发布前的独立任务，serve 以 -migrate=false 启动）
+  reshard [flags]            在线迁移固定槽位并执行围栏排空与校验
+  outbox <subcommand>        出站事件流运维（例如 rotate-epoch）
+
+身份与密钥:
+  keygen [flags]             生成开发用的业务线密钥对（serve -auth jwt）
+  token [flags]              用业务线私钥签发令牌
+
+验证与压测:
+  conformance [flags]        运行 v2 Decider 协议一致性套件
+  bench [flags]              压测客户端
 
 运行 yanshi <command> -h 查看参数。`
 
@@ -26,12 +35,17 @@ func main() {
 	}
 	var err error
 	switch os.Args[1] {
+	case "-h", "--help", "help":
+		fmt.Fprintln(os.Stdout, usageText)
+		os.Exit(0)
 	case "serve":
 		err = serve(os.Args[2:])
 	case "migrate":
 		err = migrateCmd(os.Args[2:])
 	case "reshard":
 		err = reshardCmd(os.Args[2:])
+	case "outbox":
+		err = outboxCmd(os.Args[2:])
 	case "keygen":
 		err = keygen(os.Args[2:])
 	case "token":

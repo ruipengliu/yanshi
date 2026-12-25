@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
 const (
@@ -120,8 +122,14 @@ func (e *Exporter) enqueueFields(traceID, spanID, parentSpanID, name string, fla
 	}
 	attrs := make([]otlpKeyValue, 0, len(rawAttrs)+1)
 	attrs = append(attrs, stringKV(FieldOutcome, outcomes[outcome]))
+	var links []otlpLink
 	for _, a := range rawAttrs {
 		attrs = append(attrs, slogAttrToOTLP(a))
+		if a.Key == FieldLinkTraceID {
+			if lt := a.Value.String(); lt != "" {
+				links = append(links, otlpLink{TraceID: lt})
+			}
+		}
 	}
 	statusCode := 1 // STATUS_CODE_OK
 	if outcome == Failed || outcome == Error || outcome == Timeout {
@@ -136,12 +144,14 @@ func (e *Exporter) enqueueFields(traceID, spanID, parentSpanID, name string, fla
 		StartTimeUnixNano: strconv.FormatInt(start.UnixNano(), 10),
 		EndTimeUnixNano:   strconv.FormatInt(end.UnixNano(), 10),
 		Attributes:        attrs,
+		Links:             links,
 		Status:            otlpStatus{Code: statusCode},
 	}
 	select {
 	case e.ch <- item:
 	default:
 		e.dropped.Add(1)
+		metrics.OTLPSpansDropped.WithLabelValues().Inc()
 	}
 }
 
@@ -157,6 +167,7 @@ func (e *Exporter) run() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := e.sendBatch(ctx, batch); err != nil {
 			e.exportErrors.Add(1)
+			metrics.OTLPExportErrors.WithLabelValues().Inc()
 		}
 		cancel()
 		batch = batch[:0]
@@ -261,6 +272,10 @@ type otlpScope struct {
 	Name string `json:"name"`
 }
 
+type otlpLink struct {
+	TraceID string `json:"traceId"`
+}
+
 type otlpSpan struct {
 	TraceID           string         `json:"traceId"`
 	SpanID            string         `json:"spanId"`
@@ -270,6 +285,7 @@ type otlpSpan struct {
 	StartTimeUnixNano string         `json:"startTimeUnixNano"`
 	EndTimeUnixNano   string         `json:"endTimeUnixNano"`
 	Attributes        []otlpKeyValue `json:"attributes,omitempty"`
+	Links             []otlpLink     `json:"links,omitempty"`
 	Status            otlpStatus     `json:"status"`
 }
 

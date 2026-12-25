@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 // 队列表：Sessions 是 Worker 的工作队列，Sandboxes 是沙箱控制器的队列。
@@ -78,10 +79,20 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 	if !joined {
 		defer func() { _ = tx.Rollback(ctx) }()
 	}
-	// 通知与入队一起提交，到期表的撤回也属于同一事务。已租出项仅置 dirty，不广播无意义的认领唤醒。
-	_, err = tx.Exec(ctx, `WITH up AS (`+q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz")+`)
-		SELECT pg_notify($2, $3) FROM up WHERE up.claimable`, sessionID, q.notifier.Channel(pg.TopicWork, q.table), q.table,
-		class.BusinessLine, int16(class.Priority), q.clock.Now())
+	// 通知与入队一起提交，到期表的撤回也属于同一事务；槽位被围栏冻结时拒绝写入并返回 ErrSlotFenced。
+	var fenced bool
+	err = tx.QueryRow(ctx, `
+		WITH fence AS (
+			SELECT ($7::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $7 AND state = 'fenced')) AS fenced
+		),
+		up AS (`+q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz FROM fence WHERE NOT fence.fenced")+`)
+		SELECT (SELECT fenced FROM fence), (SELECT pg_notify($2, $3) FROM up WHERE up.claimable)`,
+		sessionID, q.notifier.Channel(pg.TopicWork, q.table), q.table,
+		class.BusinessLine, int16(class.Priority), q.clock.Now(), pg.SessionSlotArg(sessionID),
+	).Scan(&fenced, nil)
+	if err == nil && fenced {
+		return shard.ErrSlotFenced
+	}
 	if err != nil || joined {
 		return err
 	}
@@ -112,22 +123,44 @@ func (q *Queue) NotifyArgs(sessionID string) (channel, payload string) {
 	return q.notifier.Channel(pg.TopicWork, q.table), q.table
 }
 
+// fencedPredicate 构造与 shard.SessionSlotOf 对齐的槽位围栏过滤条件，在 LIMIT 64 之前排除围栏行以防饿死。
+func (q *Queue) fencedPredicate(col string) string {
+	if q.table == Sandboxes {
+		return `NOT EXISTS (SELECT 1 FROM fenced f WHERE starts_with(` + col + `, 'sbx_' || f.prefix))`
+	}
+	return `NOT EXISTS (SELECT 1 FROM fenced f WHERE starts_with(` + col + `, f.prefix))`
+}
+
 func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p workqueue.Pool) (*workqueue.Lease, error) {
 	if err := pg.CheckPool(ctx, nil); err != nil {
 		return nil, fmt.Errorf("pgqueue: claim requires a standalone transaction: %w", err)
+	}
+	if p.SessionID != "" {
+		if err := pg.CheckSlotFence(ctx, q.pool, p.SessionID); err != nil {
+			return nil, err
+		}
 	}
 	now := q.clock.Now()
 	l := &workqueue.Lease{Holder: holder}
 	var prio int16
 	var since time.Time
-	// 三路 CTE 各自无锁命中部分索引（ready/parked/leased），最终仅对胜出的唯一一行加 FOR UPDATE SKIP LOCKED。
+	notFenced := q.fencedPredicate("session_id")
+	notFencedW := q.fencedPredicate("w.session_id")
+	// 三路 CTE 各自无锁命中覆盖 ready_at 的部分索引，并在 LIMIT 64 之前跳过围栏槽位，最终仅对胜出的唯一一行加 FOR UPDATE SKIP LOCKED。
 	err := q.pool.QueryRow(ctx, q.q(`
-		WITH ready AS (
+		WITH fenced AS (
+			SELECT 'ses_v1_0' ||
+				substr('0123456789abcdefghijklmnopqrstuv', ((slot / 32) % 32) + 1, 1) ||
+				substr('0123456789abcdefghijklmnopqrstuv', (slot % 32) + 1, 1) || '_' AS prefix
+			FROM slot_fences
+			WHERE state = 'fenced'),
+		ready AS (
 			SELECT session_id, priority, ord, ready_at AS since FROM work_items
 			WHERE NOT leased AND parked_until IS NULL
 			  AND priority >= $4
 			  AND ($6::text = '' OR session_id = $6)
 			  AND (coalesce(array_length($5::text[], 1), 0) = 0 OR business_line = ANY ($5::text[]))
+			  AND `+notFenced+`
 			ORDER BY priority DESC, ord LIMIT 64),
 		parked AS (
 			SELECT session_id, priority, ord, ready_at AS since FROM work_items
@@ -135,6 +168,7 @@ func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p w
 			  AND priority >= $4
 			  AND ($6::text = '' OR session_id = $6)
 			  AND (coalesce(array_length($5::text[], 1), 0) = 0 OR business_line = ANY ($5::text[]))
+			  AND `+notFenced+`
 			ORDER BY priority DESC, ord LIMIT 64),
 		expired AS (
 			SELECT session_id, priority, ord, lease_expires AS since FROM work_items
@@ -142,6 +176,7 @@ func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p w
 			  AND priority >= $4
 			  AND ($6::text = '' OR session_id = $6)
 			  AND (coalesce(array_length($5::text[], 1), 0) = 0 OR business_line = ANY ($5::text[]))
+			  AND `+notFenced+`
 			ORDER BY priority DESC, ord LIMIT 64),
 		candidates AS (
 			SELECT session_id, priority, ord, since FROM ready
@@ -155,6 +190,7 @@ func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p w
 			WHERE ((NOT w.leased AND (w.parked_until IS NULL OR w.parked_until <= $2))
 				   OR (w.leased AND w.lease_expires <= $2))
 			  AND w.priority = c.priority AND w.ord = c.ord
+			  AND `+notFencedW+`
 			ORDER BY c.priority DESC, c.ord LIMIT 1
 			FOR UPDATE OF w SKIP LOCKED)
 		UPDATE work_items w SET leased = true, holder = $1, token = nextval('work_seq'),

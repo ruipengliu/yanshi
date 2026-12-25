@@ -13,12 +13,20 @@ spec:
       labels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: gateway}
     spec:
       automountServiceAccountToken: false
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: gateway}
       containers:
         - name: yanshi
           image: yanshi
+          # 可通过 YANSHI_OUTBOX_V2_KEYS 或 -outbox-v2-keys 指定出站流 v2 共享密钥环。
           args: [serve, -production, -moderation=http, -s3-ssl, -roles=gateway, -addr=0.0.0.0:8080, -peer-addr=0.0.0.0:7070, -peer-advertise=http://$(POD_IP):7070,
             -storage=postgres, -migrate=false, -auth=jwt, -targets=/etc/yanshi/targets,
             -kernel-approval-keys=/etc/yanshi/keys/approval, -kernel-execution-keys=/etc/yanshi/keys/execution-pub,
+            -kernel-step-keys=/etc/yanshi/keys/step, -outbox-v2-keys=/etc/yanshi/outbox/keys.json,
             -businesslines=/etc/yanshi/businesslines,
             -pricing=/etc/yanshi/pricing/pricing.yaml, -blob=s3, -notify-shards=16, -sandbox=k8s]
           env:
@@ -27,8 +35,28 @@ spec:
                 secretKeyRef: {name: yanshi-session-key, key: YANSHI_SESSION_KEY_SECRET}
           ports:
             - {name: http, containerPort: 8080}
+          # distroless 镜像不含 shell，使用 Kubernetes 原生 preStop.sleep 等待入口摘流。
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           resources:
             requests: {cpu: "1", memory: 1Gi}
+            limits: {cpu: "2", memory: 2Gi}
+          volumeMounts:
+            - {name: approval-keys, mountPath: /etc/yanshi/keys/approval, readOnly: true}
+            - {name: execution-pub-keys, mountPath: /etc/yanshi/keys/execution-pub, readOnly: true}
+            - {name: step-keys, mountPath: /etc/yanshi/keys/step, readOnly: true}
+            - {name: outbox-v2-keys, mountPath: /etc/yanshi/outbox, readOnly: true}
+      volumes:
+        - name: approval-keys
+          secret: {secretName: yanshi-approval-keys}
+        - name: execution-pub-keys
+          secret: {secretName: yanshi-execution-pub-keys}
+        - name: step-keys
+          secret: {secretName: yanshi-step-keys}
+        - name: outbox-v2-keys
+          secret: {secretName: yanshi-outbox-v2-keys}
 ---
 apiVersion: v1
 kind: Service

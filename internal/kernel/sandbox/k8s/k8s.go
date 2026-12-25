@@ -481,9 +481,14 @@ func (c *Client) CheckNetworkPolicy(ctx context.Context) error {
 	if err := c.do(ctx, "GET", path, "", nil, &list); err != nil {
 		return err
 	}
+	hasDenyAll := false
 	for _, np := range list.Items {
 		s := np.Spec
-		if len(s.PodSelector.MatchLabels) != 0 || len(s.PodSelector.MatchExpressions) != 0 || len(s.Ingress) != 0 || len(s.Egress) != 0 {
+		// Kubernetes NetworkPolicy 为叠加生效，任一策略包含非空 allow 规则都会绕过 deny-all。
+		if len(s.Ingress) != 0 || len(s.Egress) != 0 {
+			return fmt.Errorf("k8s: namespace %s has NetworkPolicy %q with allow rules (ingress=%d egress=%d); refusing to run sandboxes because NetworkPolicies are additive", c.cfg.Namespace, np.Metadata.Name, len(s.Ingress), len(s.Egress))
+		}
+		if len(s.PodSelector.MatchLabels) != 0 || len(s.PodSelector.MatchExpressions) != 0 {
 			continue
 		}
 		var in, out bool
@@ -492,8 +497,11 @@ func (c *Client) CheckNetworkPolicy(ctx context.Context) error {
 			out = out || t == "Egress"
 		}
 		if in && out {
-			return nil
+			hasDenyAll = true
 		}
 	}
-	return fmt.Errorf("k8s: namespace %s has no deny-all NetworkPolicy (empty podSelector, policyTypes Ingress and Egress, no rules); refusing to run sandboxes with network access", c.cfg.Namespace)
+	if !hasDenyAll {
+		return fmt.Errorf("k8s: namespace %s has no deny-all NetworkPolicy (empty podSelector, policyTypes Ingress and Egress, no rules); refusing to run sandboxes with network access", c.cfg.Namespace)
+	}
+	return nil
 }

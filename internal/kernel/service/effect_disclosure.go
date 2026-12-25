@@ -243,21 +243,43 @@ func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, e
 	return checked, nil
 }
 
+func (s *Service) loadForEffectCheck(ctx context.Context, key effect.Key, wrapDenied bool) (*session.State, effect.Effect, error) {
+	if s.Store == nil || s.Effects == nil {
+		return nil, effect.Effect{}, ErrExecutionConfiguration
+	}
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		if wrapDenied {
+			return nil, effect.Effect{}, errors.Join(policy.ErrDenied, err)
+		}
+		return nil, effect.Effect{}, err
+	}
+	st, err := s.Load(ctx, key.SessionID)
+	if err != nil {
+		return nil, effect.Effect{}, err
+	}
+	row, err := s.Effects.Get(ctx, key)
+	if err != nil {
+		return nil, effect.Effect{}, err
+	}
+	return st, row, nil
+}
+
 func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, adapterID string, command effect.ApprovalInput, proof *effect.ApprovalProof) (uint64, error) {
+	st, row, err := s.loadForEffectCheck(ctx, key, true)
+	if err != nil {
+		return 0, err
+	}
+	return s.checkEffectDisclosureWith(ctx, st, row, adapterID, command, proof)
+}
+
+func (s *Service) checkEffectDisclosureWith(ctx context.Context, st *session.State, row effect.Effect, adapterID string, command effect.ApprovalInput, proof *effect.ApprovalProof) (uint64, error) {
 	if s.Store == nil || s.Effects == nil {
 		return 0, ErrExecutionConfiguration
 	}
 	if err := pg.CheckPool(ctx, nil); err != nil {
 		return 0, errors.Join(policy.ErrDenied, err)
 	}
-	st, err := s.Load(ctx, key.SessionID)
-	if err != nil {
-		return 0, err
-	}
-	row, err := s.Effects.Get(ctx, key)
-	if err != nil {
-		return 0, err
-	}
+	key := effect.Key{SessionID: st.SessionID, EffectID: row.EffectID}
 	if row.Key != key || row.AdapterID != adapterID {
 		return 0, ErrInvalid
 	}

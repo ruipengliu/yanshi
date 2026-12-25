@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
+import re
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Protocol
 
 from .ed25519 import verify_ed25519
@@ -19,6 +24,17 @@ from .wire import decode_message, load_json
 APPROVAL_JWT_TYPE = "yanshi-approval+jwt"
 EXECUTION_JWT_TYPE = "yanshi-execution+jwt"
 DEFAULT_MAX_CHECK_WINDOW = 2.0
+DEFAULT_APPROVAL_PROOF_MAX_TTL = 300
+DEFAULT_EXECUTION_PROOF_MAX_TTL = 60
+CLOCK_SKEW_SECONDS = 30
+DEFAULT_DEDUPER_MAX_ENTRIES = 10_000
+
+_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+_RFC3339_RE = re.compile(
+    r"^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|([+-])(\d{2}):(\d{2}))$"
+)
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_RESERVED_TLDS = frozenset({"local", "localhost", "internal", "lan"})
 
 
 class AdapterAuthError(ValueError):
@@ -45,26 +61,126 @@ class ExecutionDeniedError(AdapterAuthError):
     """Online authority check denied execution."""
 
 
+class ReplayConflictError(AdapterAuthError):
+    """An execution proof JTI was replayed or the deduper window is saturated."""
+
+
+def _is_valid_utf8(value: str) -> bool:
+    try:
+        value.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _valid_text(*values: Any) -> bool:
+    for value in values:
+        if not isinstance(value, str) or not value.strip() or not _is_valid_utf8(value):
+            return False
+    return True
+
+
+def _valid_digest(value: Any) -> bool:
+    return isinstance(value, str) and bool(_DIGEST_RE.fullmatch(value))
+
+
+def _is_strict_int(value: Any) -> bool:
+    return type(value) is int
+
+
 def _b64url_decode(segment: str) -> bytes:
-    if not segment or any(c in segment for c in "+/="):
+    if not isinstance(segment, str) or not segment or any(c in segment for c in "+/="):
         raise InvalidTokenError("invalid base64url segment")
-    return base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+    try:
+        raw = base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+    except Exception as exc:
+        raise InvalidTokenError("invalid base64url segment") from exc
+    if base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii") != segment:
+        raise InvalidTokenError("non-canonical base64url segment")
+    return raw
+
+
+def _b64_decode_strict(raw: Any) -> bytes:
+    if not isinstance(raw, str) or not raw:
+        raise InvalidBindingError("missing base64 payload")
+    try:
+        return base64.b64decode(raw, validate=True)
+    except Exception as exc:
+        raise InvalidBindingError("invalid base64 payload") from exc
 
 
 def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _parse_rfc3339(raw: str) -> float:
+def _parse_rfc3339_parts(raw: str) -> tuple[int, int]:
     if not isinstance(raw, str):
         raise InvalidTokenError("invalid timestamp")
+    match = _RFC3339_RE.fullmatch(raw)
+    if not match:
+        raise InvalidTokenError("invalid timestamp")
+    year, month, day, hour, minute, second = (int(match.group(i)) for i in range(1, 7))
+    frac = match.group(7) or ""
+    nanos = int(frac.ljust(9, "0")) if frac else 0
+    if match.group(8) == "Z":
+        tz = timezone.utc
+    else:
+        sign = 1 if match.group(9) == "+" else -1
+        tz = timezone(timedelta(hours=sign * int(match.group(10)), minutes=sign * int(match.group(11))))
     try:
-        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        dt = datetime(year, month, day, hour, minute, second, tzinfo=tz)
     except ValueError as exc:
         raise InvalidTokenError("invalid timestamp") from exc
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.timestamp()
+    delta = dt.astimezone(timezone.utc) - _EPOCH
+    return delta.days * 86400 + delta.seconds, nanos
+
+
+def _parse_rfc3339(raw: str) -> float:
+    sec, nanos = _parse_rfc3339_parts(raw)
+    return sec + nanos / 1_000_000_000.0
+
+
+def _valid_external_url(raw: Any) -> bool:
+    if not isinstance(raw, str) or not _is_valid_utf8(raw):
+        return False
+    if any(ch in raw for ch in ("\\", "\r", "\n", "\t")):
+        return False
+    try:
+        parsed = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return False
+    if parsed.scheme != "https" or not parsed.netloc:
+        return False
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is not None and port != 443:
+        return False
+    hostname = (parsed.hostname or "").lower()
+    labels = hostname.split(".")
+    if len(labels) < 2:
+        return False
+    tld = labels[-1]
+    if not tld or not ("a" <= tld[0] <= "z") or tld in _RESERVED_TLDS:
+        return False
+    for label in labels:
+        if not label or len(label) > 63 or label[0] == "-" or label[-1] == "-":
+            return False
+        for ch in label:
+            if not ("a" <= ch <= "z" or "0" <= ch <= "9" or ch == "-"):
+                return False
+    return True
+
+
+def _single_audience_matches(aud: Any, expected: str) -> bool:
+    if isinstance(aud, str):
+        return _valid_text(aud) and aud == expected
+    if isinstance(aud, list) and len(aud) == 1 and isinstance(aud[0], str):
+        return _valid_text(aud[0]) and aud[0] == expected
+    return False
 
 
 @dataclass(frozen=True)
@@ -92,54 +208,99 @@ class JWK:
 class JWKSVerifier:
     """Offline EdDSA (Ed25519) verifier for Yanshi approval and execution proof JWTs."""
 
-    def __init__(self, keys: dict[str, tuple[JWK, bytes]], now: Callable[[], float] | None = None) -> None:
+    def __init__(
+        self,
+        keys: dict[str, tuple[JWK, bytes]],
+        now: Callable[[], float] | None = None,
+        *,
+        approval_max_ttl: int = DEFAULT_APPROVAL_PROOF_MAX_TTL,
+        execution_max_ttl: int = DEFAULT_EXECUTION_PROOF_MAX_TTL,
+    ) -> None:
         self._keys = dict(keys)
         self._now = now or time.time
+        self._approval_max_ttl = approval_max_ttl if approval_max_ttl > 0 else DEFAULT_APPROVAL_PROOF_MAX_TTL
+        self._execution_max_ttl = (
+            execution_max_ttl
+            if 0 < execution_max_ttl <= DEFAULT_EXECUTION_PROOF_MAX_TTL
+            else DEFAULT_EXECUTION_PROOF_MAX_TTL
+        )
 
     @classmethod
-    def from_jwks(cls, jwks: dict[str, Any], now: Callable[[], float] | None = None) -> "JWKSVerifier":
+    def from_jwks(
+        cls,
+        jwks: dict[str, Any],
+        now: Callable[[], float] | None = None,
+        *,
+        approval_max_ttl: int = DEFAULT_APPROVAL_PROOF_MAX_TTL,
+        execution_max_ttl: int = DEFAULT_EXECUTION_PROOF_MAX_TTL,
+    ) -> "JWKSVerifier":
         entries = jwks.get("keys")
         if not isinstance(entries, list):
             raise InvalidTokenError("JWKS missing keys array")
         parsed: dict[str, tuple[JWK, bytes]] = {}
+        seen_pub: set[bytes] = set()
         for item in entries:
             if not isinstance(item, dict):
                 raise InvalidTokenError("invalid JWK entry")
             if item.get("kty") != "OKP" or item.get("crv") != "Ed25519" or item.get("alg") != "EdDSA":
                 continue
+            use = item.get("use")
+            if use is not None and use != "sig":
+                raise InvalidTokenError("unsupported JWK use")
             kid = item.get("kid", "")
             x = item.get("x", "")
-            purpose = item.get("purpose", "")
-            domain = item.get("domain", "")
-            if not all(isinstance(v, str) and v for v in (kid, x, purpose, domain)):
+            purpose = item["yanshi_purpose"] if "yanshi_purpose" in item else item.get("purpose", "")
+            domain = item["yanshi_domain"] if "yanshi_domain" in item else item.get("domain", "")
+            if not _valid_text(kid, x, purpose, domain):
                 raise InvalidTokenError("JWK missing required fields")
             if kid in parsed:
                 raise InvalidTokenError("duplicate JWK kid")
             raw_pub = _b64url_decode(x)
             if len(raw_pub) != 32:
                 raise InvalidTokenError("invalid Ed25519 public key length")
+            if raw_pub in seen_pub:
+                raise InvalidTokenError("duplicate JWK public key material")
+            seen_pub.add(raw_pub)
             parsed[kid] = (JWK(kid=kid, x=x, purpose=purpose, domain=domain), raw_pub)
-        return cls(parsed, now=now)
+        return cls(parsed, now=now, approval_max_ttl=approval_max_ttl, execution_max_ttl=execution_max_ttl)
 
-    def _verify_jwt(self, token: str, expected_typ: str, expected_purpose: str, domain: str) -> dict[str, Any]:
-        if not isinstance(token, str):
-            raise InvalidTokenError("token must be a string")
+    def _verify_jwt(
+        self,
+        token: str,
+        legacy_typ: str,
+        expected_purpose: str,
+        domain: str,
+        max_ttl: int,
+        *,
+        allow_skew: bool,
+    ) -> dict[str, Any]:
+        if not isinstance(token, str) or not _valid_text(domain):
+            raise InvalidTokenError("token or domain invalid")
         parts = token.split(".")
-        if len(parts) != 3:
+        if len(parts) != 3 or not all(parts):
             raise InvalidTokenError("malformed JWT")
         try:
             header = load_json(_b64url_decode(parts[0]))
             claims = load_json(_b64url_decode(parts[1]))
             sig = _b64url_decode(parts[2])
+        except InvalidTokenError:
+            raise
         except Exception as exc:
             raise InvalidTokenError("JWT decode failed") from exc
         if not isinstance(header, dict) or not isinstance(claims, dict):
             raise InvalidTokenError("JWT header/claims must be JSON objects")
-        if header.get("alg") != "EdDSA" or header.get("typ") != expected_typ:
-            raise InvalidTokenError("unexpected JWT alg or typ")
+        if not set(header.keys()) <= {"alg", "typ", "kid"}:
+            raise InvalidTokenError("unexpected JWT header field")
+        typ = header.get("typ", "")
+        if not isinstance(typ, str) or typ not in ("", "JWT", legacy_typ):
+            raise InvalidTokenError("unexpected JWT typ")
+        if header.get("alg") != "EdDSA":
+            raise InvalidTokenError("unexpected JWT alg")
         kid = header.get("kid")
-        if not isinstance(kid, str) or kid not in self._keys:
+        if not _valid_text(kid) or kid not in self._keys:
             raise InvalidTokenError("unknown JWT kid")
+        if len(sig) != 64:
+            raise InvalidTokenError("invalid Ed25519 signature length")
         jwk, raw_pub = self._keys[kid]
         if jwk.purpose != expected_purpose or jwk.domain != domain:
             raise InvalidTokenError("JWT key purpose or domain mismatch")
@@ -147,15 +308,24 @@ class JWKSVerifier:
         if not verify_ed25519(raw_pub, signing_input, sig):
             raise InvalidTokenError("JWT signature verification failed")
         jti = claims.get("jti")
+        iat = claims.get("iat")
         exp = claims.get("exp")
         nbf = claims.get("nbf")
-        if not isinstance(jti, str) or not jti or type(exp) is not int:
-            raise InvalidTokenError("JWT missing jti or exp")
+        if not _valid_text(jti) or not _is_strict_int(iat) or not _is_strict_int(exp):
+            raise InvalidTokenError("JWT missing valid jti, iat, or exp")
+        if exp <= iat or exp - iat > max_ttl:
+            raise InvalidTokenError("JWT lifetime out of bounds")
         now = self._now()
-        if type(nbf) is int and now < nbf:
-            raise InvalidTokenError("JWT not yet valid")
+        if nbf is not None:
+            if not _is_strict_int(nbf) or now < nbf:
+                raise InvalidTokenError("JWT not yet valid")
         if claims.get("purpose") != expected_purpose or claims.get("domain") != domain:
             raise InvalidTokenError("JWT claim purpose or domain mismatch")
+        if allow_skew:
+            if now + CLOCK_SKEW_SECONDS < iat:
+                raise InvalidTokenError("JWT issued in the future")
+        elif now < iat:
+            raise InvalidTokenError("JWT issued in the future")
         if now >= exp:
             if expected_purpose == "approval_proof":
                 raise ApprovalExpiredError("approval proof expired")
@@ -164,10 +334,15 @@ class JWKSVerifier:
 
     def verify_approval_proof(self, token: str, domain: str, binding: dict[str, Any]) -> TokenLifetime:
         """Verify an approval proof JWT against expected binding fields."""
-        claims = self._verify_jwt(token, APPROVAL_JWT_TYPE, "approval_proof", domain)
-        aud = claims.get("aud")
-        aud_list = [aud] if isinstance(aud, str) else aud if isinstance(aud, list) else []
-        if binding["audience"] not in aud_list:
+        claims = self._verify_jwt(
+            token,
+            APPROVAL_JWT_TYPE,
+            "approval_proof",
+            domain,
+            self._approval_max_ttl,
+            allow_skew=True,
+        )
+        if not _single_audience_matches(claims.get("aud"), binding["audience"]):
             raise InvalidBindingError("approval audience mismatch")
         for claim_key, bind_key in (
             ("effect_id", "effect_id"),
@@ -179,17 +354,28 @@ class JWKSVerifier:
         ):
             if claims.get(claim_key) != binding[bind_key]:
                 raise InvalidBindingError(f"approval {claim_key} mismatch")
-        if claims.get("revocation_epoch") != binding["revocation_epoch"]:
+        rev_epoch = claims.get("revocation_epoch")
+        if not _is_strict_int(rev_epoch) or rev_epoch != binding["revocation_epoch"]:
             raise InvalidBindingError("approval revocation_epoch mismatch")
         return TokenLifetime(jti=claims["jti"], expires_at=float(claims["exp"]))
 
     def verify_execution_proof(self, token: str, domain: str, binding: dict[str, Any]) -> TokenLifetime:
         """Verify an execution proof JWT against expected binding fields."""
-        claims = self._verify_jwt(token, EXECUTION_JWT_TYPE, "execution_proof", domain)
-        aud = claims.get("aud")
-        aud_list = [aud] if isinstance(aud, str) else aud if isinstance(aud, list) else []
-        if binding["audience"] not in aud_list:
+        claims = self._verify_jwt(
+            token,
+            EXECUTION_JWT_TYPE,
+            "execution_proof",
+            domain,
+            self._execution_max_ttl,
+            allow_skew=False,
+        )
+        if not _single_audience_matches(claims.get("aud"), binding["audience"]):
             raise InvalidBindingError("execution audience mismatch")
+        protocol_version = claims.get("protocol_version")
+        if not _is_strict_int(protocol_version) or protocol_version != 1:
+            raise InvalidTokenError("execution proof protocol_version must be 1")
+        if "protocol_version" in binding and binding["protocol_version"] != 1:
+            raise InvalidTokenError("unsupported binding protocol_version")
         for key in (
             "business_line",
             "end_user",
@@ -208,45 +394,223 @@ class JWKSVerifier:
             "projection_sha256",
             "policy_version",
             "data_labels_sha256",
-            "dispatch_epoch",
-            "delivery_no",
-            "session_seq",
-            "revocation_epoch",
         ):
             if claims.get(key) != binding[key]:
                 raise InvalidBindingError(f"execution {key} mismatch")
-        if binding.get("approval_required") and claims.get("approval_jti") != binding.get("approval_jti"):
-            raise InvalidBindingError("execution approval_jti mismatch")
+        for key in ("dispatch_epoch", "delivery_no", "session_seq", "revocation_epoch"):
+            val = claims.get(key)
+            if not _is_strict_int(val) or val != binding[key]:
+                raise InvalidBindingError(f"execution {key} mismatch")
+        approval_required = bool(binding.get("approval_required"))
+        claim_app_req = claims.get("approval_required")
+        if type(claim_app_req) is not bool or claim_app_req != approval_required:
+            raise InvalidBindingError("execution approval_required mismatch")
+        expected_app_jti = binding.get("approval_jti", "")
+        claim_app_jti = claims.get("approval_jti")
+        if approval_required:
+            if not _valid_text(expected_app_jti) or claim_app_jti != expected_app_jti:
+                raise InvalidBindingError("execution approval_jti mismatch")
+        elif claim_app_jti != "":
+            raise InvalidBindingError("execution approval_jti must be empty when exempt")
+        if "deadline_seconds" in binding and "deadline_nanos" in binding:
+            dl_sec = claims.get("deadline_seconds")
+            dl_nanos = claims.get("deadline_nanos")
+            if (
+                not _is_strict_int(dl_sec)
+                or not _is_strict_int(dl_nanos)
+                or dl_sec != binding["deadline_seconds"]
+                or dl_nanos != binding["deadline_nanos"]
+            ):
+                raise InvalidBindingError("execution deadline mismatch")
+            if claims["exp"] > binding["deadline_seconds"]:
+                raise InvalidTokenError("execution proof exceeds deadline")
         return TokenLifetime(jti=claims["jti"], expires_at=float(claims["exp"]))
 
 
 def compute_data_labels_sha256(labels: list[str] | None) -> str:
-    """Compute canonical SHA-256 digest of deduplicated sorted data labels."""
-    unique = sorted(set(labels or []))
-    return _sha256_hex(canonicalize_json(json.dumps(unique)))
+    """Compute canonical SHA-256 digest of strictly increasing, unique data labels."""
+    if labels is None:
+        normalized: list[str] = []
+    elif isinstance(labels, list):
+        normalized = labels
+    else:
+        raise InvalidTokenError("data_labels must be a list of strings")
+    prev = ""
+    for i, label in enumerate(normalized):
+        if not isinstance(label, str) or not label or not _is_valid_utf8(label) or (i > 0 and prev >= label):
+            raise InvalidTokenError("data_labels must be non-empty unique strings in strictly increasing order")
+        prev = label
+    return _sha256_hex(canonicalize_json(json.dumps(normalized, ensure_ascii=False)))
 
 
-def compute_digest_binding(command: dict[str, Any], requires_prepare: bool) -> tuple[str, str]:
-    """Compute params_sha256 and projection_sha256 matching sdk/go/adapter."""
-    if requires_prepare:
-        prepared = command.get("prepared")
-        if not isinstance(prepared, dict):
-            raise InvalidBindingError("missing prepared command payload")
-        cmd_bytes = base64.b64decode(prepared.get("immutableCommand", ""))
-        manifest_bytes = base64.b64decode(prepared.get("displayManifestJcs", ""))
-        params_sha = _sha256_hex(canonicalize_json(cmd_bytes))
-        proj_sha = _sha256_hex(canonicalize_json(manifest_bytes))
-        return params_sha, proj_sha
-    json_cmd = command.get("json")
-    if not isinstance(json_cmd, dict):
-        raise InvalidBindingError("missing json command payload")
-    params_raw = base64.b64decode(json_cmd.get("paramsJson", ""))
-    params_sha = _sha256_hex(canonicalize_json(params_raw))
-    projection = json_cmd.get("safetyProjection")
+def _hash_safety_projection(recipient: str, payload_sha: str, projection: Any) -> str:
     if not isinstance(projection, dict):
         raise InvalidBindingError("missing safetyProjection")
-    proj_sha = _sha256_hex(canonicalize_json(json.dumps(projection)))
+    proj_recipient = projection.get("recipient")
+    proj_payload_sha = (
+        projection.get("payloadSha256")
+        if "payloadSha256" in projection
+        else projection.get("payload_sha256")
+    )
+    if (
+        not _valid_text(recipient)
+        or proj_recipient != recipient
+        or not _valid_digest(payload_sha)
+        or proj_payload_sha != payload_sha
+    ):
+        raise InvalidBindingError("safetyProjection recipient or payload_sha256 mismatch")
+
+    texts = projection.get("texts")
+    if texts is None:
+        texts = []
+    if not isinstance(texts, list) or not all(isinstance(t, str) and _is_valid_utf8(t) for t in texts):
+        raise InvalidBindingError("invalid safetyProjection texts")
+
+    artifact_refs = (
+        projection.get("artifactRefs")
+        if "artifactRefs" in projection
+        else projection.get("artifact_refs")
+    )
+    if artifact_refs is None:
+        artifact_refs = []
+    if not isinstance(artifact_refs, list) or not all(
+        isinstance(a, str) and _is_valid_utf8(a) for a in artifact_refs
+    ):
+        raise InvalidBindingError("invalid safetyProjection artifact_refs")
+
+    external_urls = (
+        projection.get("externalUrls")
+        if "externalUrls" in projection
+        else projection.get("external_urls")
+    )
+    if external_urls is None:
+        external_urls = []
+    if not isinstance(external_urls, list) or not all(_valid_external_url(u) for u in external_urls):
+        raise InvalidBindingError("invalid safetyProjection external_urls")
+
+    projected: dict[str, Any] = {}
+    if texts:
+        projected["texts"] = list(texts)
+    if artifact_refs:
+        projected["artifact_refs"] = list(artifact_refs)
+    if external_urls:
+        projected["external_urls"] = list(external_urls)
+    projected["recipient"] = proj_recipient
+    projected["payload_sha256"] = proj_payload_sha
+    return _sha256_hex(canonicalize_json(json.dumps(projected, ensure_ascii=False)))
+
+
+def compute_digest_binding(
+    command: dict[str, Any],
+    requires_prepare: bool,
+    *,
+    session_id: str | None = None,
+    effect_id: str | None = None,
+    capability_id: str | None = None,
+    recipient: str | None = None,
+) -> tuple[str, str]:
+    """Compute ``(params_sha256, projection_sha256)`` matching ``sdk/go/adapter.ComputeDigestBinding``."""
+    if not isinstance(command, dict):
+        raise InvalidBindingError("missing command payload")
+    sid = session_id if session_id is not None else command.get("sessionId")
+    rcpt = recipient if recipient is not None else command.get("recipient")
+    if not _valid_text(sid, effect_id, capability_id, rcpt):
+        raise InvalidBindingError("session_id, effect_id, capability_id, and recipient are required")
+    assert isinstance(sid, str) and isinstance(effect_id, str)
+    assert isinstance(capability_id, str) and isinstance(rcpt, str)
+
+    if requires_prepare:
+        prepared = command.get("prepared")
+        if not isinstance(prepared, dict) or command.get("json") is not None:
+            raise InvalidBindingError("missing prepared command payload or unexpected json payload")
+        if prepared.get("rejectionCode", "") != "":
+            raise InvalidBindingError("prepared command carries rejectionCode")
+        resource_version = prepared.get("resourceVersion", "")
+        if not isinstance(resource_version, str) or not resource_version or not _is_valid_utf8(resource_version):
+            raise InvalidBindingError("prepared command missing resourceVersion")
+        immutable_bytes = _b64_decode_strict(prepared.get("immutableCommand", ""))
+        manifest_bytes = _b64_decode_strict(prepared.get("displayManifestJcs", ""))
+        try:
+            manifest_text = manifest_bytes.decode("utf-8")
+            canonical_manifest = canonicalize_json(manifest_text)
+        except Exception as exc:
+            raise InvalidBindingError("displayManifestJcs is not valid JCS") from exc
+        if canonical_manifest != manifest_bytes:
+            raise InvalidBindingError("displayManifestJcs is not canonically encoded")
+        payload_sha = _sha256_hex(immutable_bytes)
+        manifest_sha = _sha256_hex(manifest_bytes)
+        params_sha = _sha256_hex(
+            f"yanshi.prepare.v1\x00{payload_sha}{manifest_sha}{resource_version}".encode("utf-8")
+        )
+        projection = prepared.get("safetyProjection")
+    else:
+        if command.get("prepared") is not None:
+            raise InvalidBindingError("unexpected prepared payload when requires_prepare is false")
+        json_cmd = command.get("json")
+        if not isinstance(json_cmd, dict):
+            raise InvalidBindingError("missing json command payload")
+        params_raw = _b64_decode_strict(json_cmd.get("paramsJson", ""))
+        try:
+            params_sha = _sha256_hex(canonicalize_json(params_raw.decode("utf-8")))
+        except Exception as exc:
+            raise InvalidBindingError("paramsJson is not valid JSON") from exc
+        payload_sha = params_sha
+        projection = json_cmd.get("safetyProjection")
+
+    proj_inner = _hash_safety_projection(rcpt, payload_sha, projection)
+    proj_sha = _sha256_hex(
+        f"yanshi.approval-projection.v1\x00{proj_inner}{sid}\x00{capability_id}".encode("utf-8")
+    )
     return params_sha, proj_sha
+
+
+class ReceiptDeduper(Protocol):
+    """Records consumed execution proof JTIs to block replay within the active TTL window.
+
+    Implementations must raise ``ReplayConflictError`` or return ``False`` on replay.
+    """
+
+    def claim_execution(self, effect_id: str, jti: str) -> bool: ...
+
+
+class MemoryReceiptDeduper:
+    """Bounded, thread-safe in-memory ``ReceiptDeduper`` for single-process runs and tests.
+
+    Expired entries are evicted on write. If the map reaches ``max_entries`` while all entries
+    are still within their active TTL window, ``claim_execution`` fails closed by raising
+    ``ReplayConflictError``.
+    """
+
+    def __init__(
+        self,
+        now: Callable[[], float] | None = None,
+        window: float = DEFAULT_APPROVAL_PROOF_MAX_TTL + CLOCK_SKEW_SECONDS,
+        max_entries: int = DEFAULT_DEDUPER_MAX_ENTRIES,
+    ) -> None:
+        if window <= 0 or max_entries <= 0:
+            raise ValueError("window and max_entries must be positive")
+        self._now = now or time.time
+        self._window = float(window)
+        self._max_entries = int(max_entries)
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, tuple[str, float]] = OrderedDict()
+
+    def claim_execution(self, effect_id: str, jti: str) -> bool:
+        if not _valid_text(effect_id, jti):
+            raise InvalidTokenError("effect_id and jti are required")
+        now = self._now()
+        with self._lock:
+            while self._entries:
+                oldest_jti, (_, expires_at) = next(iter(self._entries.items()))
+                if now < expires_at:
+                    break
+                self._entries.pop(oldest_jti, None)
+            if jti in self._entries:
+                raise ReplayConflictError("execution proof jti replayed")
+            if len(self._entries) >= self._max_entries:
+                raise ReplayConflictError("receipt deduper capacity exceeded")
+            self._entries[jti] = (effect_id, now + self._window)
+            return True
 
 
 class ExecutionChecker(Protocol):
@@ -256,7 +620,7 @@ class ExecutionChecker(Protocol):
 
 
 class HTTPExecutionChecker:
-    """HTTP client calling Yanshi's POST /v2/kernel/execution-check endpoint."""
+    """HTTP client calling Yanshi's POST /v2/internal/effects/check-execution endpoint."""
 
     def __init__(self, url: str, token: str, timeout: float = 5.0) -> None:
         self._url = url
@@ -281,6 +645,10 @@ class HTTPExecutionChecker:
             raise ExecutionDeniedError(f"execution check rejected with HTTP {exc.code}") from exc
         except Exception as exc:
             raise ExecutionDeniedError("execution check failed") from exc
+
+    async def acheck_execution(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Async wrapper around ``check_execution`` executed off the event loop."""
+        return await asyncio.to_thread(self.check_execution, request)
 
 
 @dataclass(frozen=True)
@@ -319,17 +687,21 @@ class ProofGuard:
         checker: ExecutionChecker,
         now: Callable[[], float] | None = None,
         max_check_window: float = DEFAULT_MAX_CHECK_WINDOW,
+        deduper: ReceiptDeduper | None = None,
     ) -> None:
         self._verifier = verifier
         self._checker = checker
         self._now = now or time.time
         self._max_check_window = max_check_window if max_check_window > 0 else DEFAULT_MAX_CHECK_WINDOW
+        self._deduper = deduper
 
     def authorize_controlled(
         self, raw_dispatch: dict[str, Any], expected: ControlledExpectation
     ) -> ControlledDecision:
         """Strictly decode and verify a ControlledDispatch envelope before executing side effects."""
         dispatch = decode_message(raw_dispatch, "ControlledDispatch")
+        if dispatch.get("protocolVersion") != 1:
+            raise InvalidTokenError("expected controlled dispatch protocolVersion 1")
         req = dispatch.get("request", {})
         cmd = dispatch.get("command", {})
         auth = dispatch.get("authorization", {})
@@ -352,10 +724,18 @@ class ProofGuard:
             raise InvalidTokenError("business_line not allowed")
 
         requires_prepare = bool(spec.get("requiresPrepare", False))
-        params_sha, proj_sha = compute_digest_binding(cmd, requires_prepare)
+        params_sha, proj_sha = compute_digest_binding(
+            cmd,
+            requires_prepare,
+            session_id=cmd.get("sessionId"),
+            effect_id=req.get("effectId"),
+            capability_id=req.get("capabilityId"),
+            recipient=cmd.get("recipient"),
+        )
         if params_sha != req.get("paramsSha256") or proj_sha != cmd.get("projectionSha256"):
             raise InvalidBindingError("digest binding mismatch")
-        deadline = _parse_rfc3339(req["deadline"])
+        dl_sec, dl_nanos = _parse_rfc3339_parts(req["deadline"])
+        deadline = dl_sec + dl_nanos / 1_000_000_000.0
         if self._now() >= deadline:
             raise DispatchDeadlineError("dispatch deadline passed")
 
@@ -382,6 +762,7 @@ class ProofGuard:
             approval_jti, approval_exp = life.jti, life.expires_at
 
         binding = {
+            "protocol_version": 1,
             "audience": expected.audience,
             "business_line": cmd["businessLine"],
             "end_user": cmd["endUser"],
@@ -404,11 +785,13 @@ class ProofGuard:
             "delivery_no": req["deliveryNo"],
             "session_seq": cmd["sessionSeq"],
             "revocation_epoch": auth["revocationEpoch"],
+            "deadline_seconds": dl_sec,
+            "deadline_nanos": dl_nanos,
             "approval_required": bool(approved),
             "approval_jti": approval_jti,
         }
         exec_life = self._verifier.verify_execution_proof(auth["executionProof"], expected.domain, binding)
-        if exec_life.expires_at > deadline or (approved and exec_life.expires_at > approval_exp):
+        if exec_life.expires_at > dl_sec or (approved and exec_life.expires_at > approval_exp):
             raise InvalidTokenError("execution proof exceeds deadline or approval lifetime")
 
         request_id = expected.request_id or f"chk:{req['effectId']}:{req['deliveryNo']}"
@@ -437,6 +820,11 @@ class ProofGuard:
         )
         if checked_at >= valid_until:
             raise DispatchDeadlineError("execution check window elapsed")
+        if self._deduper is not None:
+            if not self._deduper.claim_execution(req["effectId"], exec_life.jti):
+                raise ReplayConflictError("execution proof jti replayed")
+            if self._now() >= valid_until:
+                raise DispatchDeadlineError("execution check window elapsed")
         return ControlledDecision(
             execution_jti=exec_life.jti,
             approval_jti=approval_jti,

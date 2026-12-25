@@ -242,12 +242,20 @@ func good(){ log.ErrorContext(ctx, "x", log.String("err_code", t.ErrorCode(err))
 func respond(){ http.Error(w, "error", 500) }`,
 		"internal/kernel/example/log_test.go": excluded,
 		"internal/testkit/sim/log.go":         excluded,
-		"cmd/yanshi/log.go":                   excluded,
+		"cmd/yanshi/log_test.go":              excluded,
 	} {
 		t.Run(file, func(t *testing.T) {
 			if got := fixture(t, file, body); len(got) != 0 {
 				t.Fatalf("日志误报 %v", got)
 			}
 		})
+	}
+}
+
+func TestCmdLogFieldsRejected(t *testing.T) {
+	const body = "import \"log/slog\"\nfunc bad(err error){ slog.Warn(\"boom\", \"err\", err) }"
+	got := fixture(t, "cmd/yanshi/bad.go", body)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "cmd/yanshi/bad.go:") || !strings.Contains(got[0], "err") {
+		t.Fatalf("expected cmd/ zero-PII violation, got %v", got)
 	}
 }

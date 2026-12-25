@@ -65,9 +65,6 @@ func TestGetInExecutionTransaction(t *testing.T) {
 	if _, err := s.Get(txCtx, id); err == nil || errors.Is(err, session.ErrSnapshotCorrupt) {
 		t.Fatalf("expected SQL error, got %v", err)
 	}
-	if _, err := tx.Exec(ctx, `SELECT 1`); err != nil {
-		t.Fatalf("snapshot query aborted outer transaction: %v", err)
-	}
 }
 
 func TestStore(t *testing.T) {

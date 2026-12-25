@@ -11,8 +11,14 @@ import (
 	"time"
 )
 
-func shutdownHTTP(srv *http.Server) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+const defaultHTTPShutdownTimeout = 5 * time.Second
+
+func httpShutdownTimeout(drain time.Duration) time.Duration {
+	return max(defaultHTTPShutdownTimeout, drain)
+}
+
+func shutdownHTTP(srv *http.Server, timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), max(defaultHTTPShutdownTimeout, timeout))
 	defer cancel()
 	if err := srv.Shutdown(ctx); err != nil {
 		_ = srv.Close()
@@ -82,6 +88,10 @@ type roleServer struct {
 // 任一角色失去监听能力都要撤销就绪并停下同进程的其他角色。
 // 等全部在途请求退出后，调用方才能关闭存储与连接器。
 func serveRoles(ctx context.Context, stop context.CancelFunc, servers ...roleServer) error {
+	return serveRolesWithTimeout(ctx, stop, defaultHTTPShutdownTimeout, servers...)
+}
+
+func serveRolesWithTimeout(ctx context.Context, stop context.CancelFunc, timeout time.Duration, servers ...roleServer) error {
 	var wg sync.WaitGroup
 	errs := make([]error, len(servers))
 	for i, role := range servers {
@@ -97,7 +107,7 @@ func serveRoles(ctx context.Context, stop context.CancelFunc, servers ...roleSer
 	// Serve 在监听器关闭时就会返回，不能代替 Shutdown。并行关闭，避免
 	// 一个角色的慢请求阻止其他角色停止接单。
 	for _, role := range servers {
-		wg.Go(func() { shutdownHTTP(role.server) })
+		wg.Go(func() { shutdownHTTP(role.server, timeout) })
 	}
 	wg.Wait()
 	return errors.Join(errs...)

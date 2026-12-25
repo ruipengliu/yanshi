@@ -243,3 +243,99 @@ func TestOutboxNotificationPreservesNumericBusinessLineSuffix(t *testing.T) {
 		t.Fatal("business line suffix was interpreted as the notification value")
 	}
 }
+
+func TestSafeNotifyPayload(t *testing.T) {
+	short := "ses_v1_000_000_abc:42"
+	if got := SafeNotifyPayload(short); got != short {
+		t.Fatalf("short payload modified: got %q, want %q", got, short)
+	}
+	// 包含多字节 UTF-8 字符且长度超过 7900 字节，同时携带 :seq 后缀。
+	long := ""
+	for len(long) < 9000 {
+		long += "会话"
+	}
+	long += ":12345"
+	got := SafeNotifyPayload(long)
+	if len(got) >= MaxNotifyPayloadBytes {
+		t.Fatalf("safe payload len %d >= %d", len(got), MaxNotifyPayloadBytes)
+	}
+	if got == long {
+		t.Fatal("oversized payload was not truncated")
+	}
+	// 必须是合法 UTF-8 且保留末尾版本号。
+	for i := 0; i < len(got); {
+		r := got[i]
+		if r >= 0x80 && i+3 > len(got) {
+			t.Fatalf("invalid trailing UTF-8 byte at %d", i)
+		}
+		if r >= 0x80 {
+			i += 3
+		} else {
+			i++
+		}
+	}
+	if len(got) < 6 || got[len(got)-6:] != ":12345" {
+		t.Fatalf("expected :12345 suffix to be preserved, got tail %q", got[len(got)-20:])
+	}
+	if got != SafeNotifyPayload(long) {
+		t.Fatal("SafeNotifyPayload must be deterministic")
+	}
+	// 不带版本号的超长纯 ASCII 同样必须截断并附带摘要。
+	plain := make([]byte, 8500)
+	for i := range plain {
+		plain[i] = 'a'
+	}
+	gotPlain := SafeNotifyPayload(string(plain))
+	if len(gotPlain) >= MaxNotifyPayloadBytes {
+		t.Fatalf("plain safe payload len %d >= %d", len(gotPlain), MaxNotifyPayloadBytes)
+	}
+}
+
+func TestCalibrateLazyCompaction(t *testing.T) {
+	n := NewNotifier(nil, nil)
+	n.CalibrateInterval, n.CalibrateBudget = time.Second, 20
+	var cancels []func()
+	for i := range 200 {
+		_, stop := n.Subscribe(TopicEvents, fmt.Sprintf("dead_%d", i))
+		cancels = append(cancels, stop)
+	}
+	liveCh, liveStop := n.Subscribe(TopicEvents, "live_key")
+	defer liveStop()
+	for _, stop := range cancels {
+		stop()
+	}
+	// 单次节拍内只有 1 个活跃键，额度为 0.1（< 1），不会无意义全量扫描 n.ring。
+	n.calibrate(100 * time.Millisecond)
+	n.mu.Lock()
+	afterOne := len(n.ring)
+	n.mu.Unlock()
+	if afterOne != 201 {
+		t.Fatalf("expected no full scan before credit reaches 1, len(ring)=%d", afterOne)
+	}
+	// 累计 11 个节拍后（规避浮点 10*0.1=0.9999999999999999）额度首次达到 >= 1.0，单次节拍最多惰性移除 maxSkips（64）个死键。
+	for range 10 {
+		n.calibrate(100 * time.Millisecond)
+	}
+	n.mu.Lock()
+	afterCredit := len(n.ring)
+	n.mu.Unlock()
+	if afterCredit == 0 || afterCredit >= 201 || afterCredit < 201-64 {
+		t.Fatalf("expected bounded lazy compaction on credit tick, len(ring)=%d", afterCredit)
+	}
+	for range 10 {
+		n.calibrate(100 * time.Millisecond)
+	}
+	select {
+	case <-liveCh:
+	default:
+		t.Fatal("live subscriber was not calibrated after lazy dead-key compaction")
+	}
+	liveStop()
+	n.calibrate(100 * time.Millisecond)
+	n.mu.Lock()
+	ringLen, inRingLen := len(n.ring), len(n.inRing)
+	n.mu.Unlock()
+	if ringLen != 0 || inRingLen != 0 {
+		t.Fatalf("expected empty ring after all unsubscribed, got ring=%d inRing=%d", ringLen, inRingLen)
+	}
+}

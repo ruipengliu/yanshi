@@ -56,6 +56,28 @@ func (s *Server) artifacts(w http.ResponseWriter) bool {
 	return true
 }
 
+const artifactUploadReadTimeout = 30 * time.Second
+
+// deadlineReader 在每次读取分片前刷新底层连接的读截止时间，防止慢速上传占满连接而不误伤合法大文件流式上传。
+type deadlineReader struct {
+	r       io.ReadCloser
+	rc      *http.ResponseController
+	timeout time.Duration
+}
+
+func newDeadlineReader(w http.ResponseWriter, r io.ReadCloser, timeout time.Duration) *deadlineReader {
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(timeout))
+	return &deadlineReader{r: r, rc: rc, timeout: timeout}
+}
+
+func (d *deadlineReader) Read(p []byte) (int, error) {
+	_ = d.rc.SetReadDeadline(time.Now().Add(d.timeout))
+	return d.r.Read(p)
+}
+
+func (d *deadlineReader) Close() error { return d.r.Close() }
+
 func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.artifacts(w) {
 		return
@@ -69,7 +91,9 @@ func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	if mimeType == "application/octet-stream" {
 		mimeType = "" // 交给扩展名与内容推断
 	}
-	m, err := s.Artifacts.Put(r.Context(), sid, r.URL.Query().Get("name"), mimeType, r.Body)
+	body := newDeadlineReader(w, r.Body, artifactUploadReadTimeout)
+	defer func() { _ = body.rc.SetReadDeadline(time.Time{}) }()
+	m, err := s.Artifacts.Put(r.Context(), sid, r.URL.Query().Get("name"), mimeType, body)
 	if err != nil {
 		s.fail(w, err)
 		return

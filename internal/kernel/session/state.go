@@ -44,11 +44,14 @@ type State struct {
 	pendingSchedule *v2.Event
 	// ownedMaps 仅记录运行期独占写权限，不属于快照。nil 与零均视作共享。
 	ownedMaps *atomic.Uint32
+	// cachedTaint 与 schedulesRev 仅用于运行期增量污点缓存，不属于快照。
+	cachedTaint  *atomic.Pointer[taintCache]
+	schedulesRev uint64
 }
 
 // Reduce 从空状态依次应用 events。
 func Reduce(events []*v2.Event) (*State, error) {
-	s := &State{}
+	s := &State{cachedTaint: new(atomic.Pointer[taintCache])}
 	for _, e := range events {
 		if err := s.Apply(e); err != nil {
 			return nil, err
@@ -114,13 +117,16 @@ const (
 	effectStatesMap
 	disclosuresMap
 	schedulesMap
+	streamToolsMap
 )
 
 // Clone 返回可独立 Apply 的副本。调用方只读访问投影表及其条目，包括披露字节。
 // 同一只读投影可并发 Clone 和 Check；Apply 仍须独占对应的 State。
 func (s *State) Clone() *State {
 	s.shareMaps()
-	return s.fork()
+	cp := s.fork()
+	cp.copyTaintCache(s)
+	return cp
 }
 
 func (s *State) shareMaps() {
@@ -129,10 +135,23 @@ func (s *State) shareMaps() {
 	}
 }
 
+// copyTaintCache 让派生副本拥有独立的原子槽位，仅共享不可变的缓存快照指针。
+func (s *State) copyTaintCache(from *State) {
+	if from.cachedTaint == nil {
+		return
+	}
+	p := new(atomic.Pointer[taintCache])
+	if cur := from.cachedTaint.Load(); cur != nil {
+		p.Store(cur)
+	}
+	s.cachedTaint = p
+}
+
 // fork 仅用于试算。副本若要在返回后继续存活，须对原投影调用 shareMaps。
 func (s *State) fork() *State {
 	cp := *s
 	cp.ownedMaps = nil
+	cp.cachedTaint = nil
 	cp.History = slices.Clip(s.History)
 	cp.Inputs = slices.Clone(s.Inputs)
 	if s.ActiveCall != nil {
@@ -143,7 +162,7 @@ func (s *State) fork() *State {
 }
 
 // 每张表仅在共享后的首次写入前分离。Execution、Schedule 和披露字节均整项替换，
-// 不原地修改已有值。重答和流工具索引已在各自的写入点复制。
+// 不原地修改已有值。重答索引与待处理通话工具在各自写入点复制。
 func (s *State) ensureWritable(mask uint32) {
 	if s.ownedMaps == nil {
 		s.ownedMaps = new(atomic.Uint32)
@@ -167,6 +186,9 @@ func (s *State) ensureWritable(mask uint32) {
 	}
 	if need&schedulesMap != 0 {
 		s.Schedules = maps.Clone(s.Schedules)
+	}
+	if need&streamToolsMap != 0 {
+		s.streamToolRequests = maps.Clone(s.streamToolRequests)
 	}
 	s.ownedMaps.Store(owned | mask)
 }
@@ -192,6 +214,7 @@ func (s *State) after(events ...*v2.Event) (*State, error) {
 	cp, err := s.preview(events...)
 	if err == nil {
 		s.shareMaps()
+		cp.copyTaintCache(s)
 	}
 	return cp, err
 }

@@ -1,0 +1,856 @@
+package e2e
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/ruipengliu/yanshi/api/jcs"
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/extensions/httpadapter"
+	"github.com/ruipengliu/yanshi/internal/gateway"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/consent"
+	"github.com/ruipengliu/yanshi/internal/kernel/decider"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/model"
+	"github.com/ruipengliu/yanshi/internal/platform/model/echo"
+	"github.com/ruipengliu/yanshi/internal/testkit/conformance"
+	sdkadapter "github.com/ruipengliu/yanshi/sdk/go/adapter"
+	sdkkernel "github.com/ruipengliu/yanshi/sdk/go/kernel"
+)
+
+const (
+	polyJSONAdapterID = "poly-json"
+	polyPrepAdapterID = "poly-prep"
+	polyJSONCapID     = "send_json"
+	polyPrepCapID     = "send_prep"
+	polyReceiverJSON  = "recv-json"
+	polyReceiverPrep  = "recv-prep"
+	polyRecipientJSON = "svc-json"
+	polyRecipientPrep = "svc-prep"
+	polyResourceJSON  = "res://json"
+	polyResourcePrep  = "res://prep"
+	polyPolicyVersion = "p1"
+)
+
+// polyImmutableBytes 包含非 UTF-8 原始字节，用于验证 Prepare 摘要按原始字节计算而非 JCS。
+var (
+	polyImmutableBytes = []byte{0x00, 0x01, 0xff, 0x42, 0x7b, 0x7d}
+	polyManifestJCS    = []byte(`{"amount":"5","item":"x"}`)
+)
+
+type polyControlledAdapter struct {
+	desc     sdkadapter.Descriptor
+	guard    *sdkadapter.ProofGuard
+	mu       sync.Mutex
+	received []string
+}
+
+func (a *polyControlledAdapter) Spec() *v2.AdapterCapabilitySpec {
+	return proto.CloneOf(a.desc.Spec)
+}
+
+func (a *polyControlledAdapter) Descriptor() sdkadapter.Descriptor {
+	d := a.desc
+	d.Spec = proto.CloneOf(a.desc.Spec)
+	return d
+}
+
+func (a *polyControlledAdapter) Prepare(_ context.Context, req *v2.PrepareRequest) (*v2.PrepareResponse, error) {
+	if !a.desc.Spec.GetRequiresPrepare() {
+		return nil, sdkadapter.ErrInvalidBinding
+	}
+	sum := sha256.Sum256(polyImmutableBytes)
+	return &v2.PrepareResponse{
+		ImmutableCommand:   append([]byte(nil), polyImmutableBytes...),
+		DisplayManifestJcs: append([]byte(nil), polyManifestJCS...),
+		ResourceVersion:    "r1",
+		SafetyProjection: &v2.SafetyProjection{
+			Recipient:     req.GetRecipient(),
+			PayloadSha256: hex.EncodeToString(sum[:]),
+			Texts:         []string{"prepared-action"},
+			ExternalUrls:  []string{"https://example.com/confirm"},
+		},
+	}, nil
+}
+
+func (a *polyControlledAdapter) Dispatch(context.Context, *v2.DispatchRequest) (*v2.DispatchResponse, error) {
+	return nil, sdkadapter.ErrExecutionDenied
+}
+
+func (a *polyControlledAdapter) DispatchControlled(ctx context.Context, req *v2.ControlledDispatch) (*v2.DispatchResponse, error) {
+	exp := sdkadapter.ControlledExpectation{
+		Domain:               "bl",
+		Audience:             a.desc.AdapterID,
+		AdapterID:            a.desc.AdapterID,
+		ReceiverID:           a.desc.ReceiverID,
+		Spec:                 a.Spec(),
+		PolicyVersion:        polyPolicyVersion,
+		ExpectedRecipient:    a.desc.Recipient,
+		AllowedBusinessLines: []string{"bl"},
+		RequireApproval:      true,
+	}
+	if _, err := a.guard.AuthorizeControlled(ctx, req, exp); err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	a.received = append(a.received, req.GetRequest().GetEffectId())
+	a.mu.Unlock()
+	return &v2.DispatchResponse{
+		Evidence: &v2.AdapterEvidence{
+			ReceiverReceiptId: "rcpt-" + req.GetRequest().GetEffectId(),
+			OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		},
+	}, nil
+}
+
+func (a *polyControlledAdapter) Reconcile(_ context.Context, req *v2.ReconcileRequest) (*v2.ReconcileResponse, error) {
+	return &v2.ReconcileResponse{
+		Evidence: &v2.AdapterEvidence{
+			ReceiverReceiptId: "rcpt-" + req.GetEffectId(),
+			OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		},
+	}, nil
+}
+
+func (a *polyControlledAdapter) Cancel(_ context.Context, req *v2.CancelEffectRequest) (*v2.CancelEffectResponse, error) {
+	return &v2.CancelEffectResponse{
+		Evidence: &v2.AdapterEvidence{
+			ReceiverReceiptId: "cancel-" + req.GetEffectId(),
+			OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+			CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED,
+		},
+	}, nil
+}
+
+type polyEnv struct {
+	t            *testing.T
+	clk          clock.Clock
+	keys         *auth.KernelKeyring
+	stores       wiring.Stores
+	core         *wiring.Kernel
+	srv          *httptest.Server
+	serviceToken string
+	jsonAdapter  *polyControlledAdapter
+	prepAdapter  *polyControlledAdapter
+	jsonClient   *httpadapter.Client
+	prepClient   *httpadapter.Client
+	regs         []wiring.AdapterRegistration
+	adapterSrv   *httptest.Server
+}
+
+func newPolyglotEnv(t *testing.T) *polyEnv {
+	t.Helper()
+	ctx := t.Context()
+	clk := clock.Real{}
+	keys := deploymentKeys(clk)
+	st := wiring.Memory(clk)
+	tokens := testOutboxCodec(t)
+	gw := model.NewGateway()
+	gw.Register("echo", echo.Provider{})
+	targets, err := target.NewRegistry(&target.Target{
+		BusinessLine:  "bl",
+		ID:            "dev",
+		Version:       "1",
+		Default:       true,
+		Decider:       target.DeciderEndpoint{URL: "http://poly.decider.local", GuaranteeTier: decider.TierL0Mediated, Timeout: 20 * time.Second, Streaming: true},
+		AllowedModels: []string{"echo/any"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	jsonSpec := &v2.AdapterCapabilitySpec{
+		CapabilityId: polyJSONCapID, CapabilityVersion: "1", CanonicalizerVersion: "jcs",
+		RequiresPrepare: false, IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
+		IdempotencyWindowSeconds: 360,
+		ReconcileMode:            v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
+		CancelMode:               v2.CancelMode_CANCEL_MODE_REQUEST,
+		AllowedDataLabels:        []string{"consent:health", "sensitivity:private"},
+	}
+	prepSpec := &v2.AdapterCapabilitySpec{
+		CapabilityId: polyPrepCapID, CapabilityVersion: "1", CanonicalizerVersion: "jcs",
+		RequiresPrepare: true, IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY,
+		IdempotencyWindowSeconds: 360,
+		ReconcileMode:            v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID,
+		CancelMode:               v2.CancelMode_CANCEL_MODE_REQUEST,
+		AllowedDataLabels:        []string{"consent:health", "sensitivity:private"},
+	}
+
+	jsonAdapter := &polyControlledAdapter{
+		desc: sdkadapter.Descriptor{
+			AdapterID: polyJSONAdapterID, ReceiverID: polyReceiverJSON, BusinessLines: []string{"bl"},
+			Recipient: polyRecipientJSON, Resource: polyResourceJSON, Spec: proto.CloneOf(jsonSpec),
+		},
+	}
+	prepAdapter := &polyControlledAdapter{
+		desc: sdkadapter.Descriptor{
+			AdapterID: polyPrepAdapterID, ReceiverID: polyReceiverPrep, BusinessLines: []string{"bl"},
+			Recipient: polyRecipientPrep, Resource: polyResourcePrep, Spec: proto.CloneOf(prepSpec),
+		},
+	}
+	adapterSrv := httptest.NewServer(sdkadapter.NewHTTPHandler(jsonAdapter, prepAdapter))
+	t.Cleanup(adapterSrv.Close)
+
+	jsonClient, err := httpadapter.New(polyJSONAdapterID, adapterSrv.URL, "adapter-tok", adapterSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepClient, err := httpadapter.New(polyPrepAdapterID, adapterSrv.URL, "adapter-tok", adapterSrv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	regs := []wiring.AdapterRegistration{
+		{
+			AdapterID: polyJSONAdapterID, ReceiverID: polyReceiverJSON, BusinessLine: "bl", TargetID: "dev",
+			Recipient: polyRecipientJSON, Resource: polyResourceJSON, Operation: "deliver",
+			Risk: v2.Risk_RISK_HIGH, ApprovalMode: wiring.ApprovalModeAlways, PolicyVersion: polyPolicyVersion,
+			ApprovalParams: []string{"a", "b"},
+			Spec:           jsonSpec,
+		},
+		{
+			AdapterID: polyPrepAdapterID, ReceiverID: polyReceiverPrep, BusinessLine: "bl", TargetID: "dev",
+			Recipient: polyRecipientPrep, Resource: polyResourcePrep, Operation: "execute",
+			Risk: v2.Risk_RISK_HIGH, ApprovalMode: wiring.ApprovalModeAlways, PolicyVersion: polyPolicyVersion,
+			Preparer: prepClient.Prepare,
+			Spec:     prepSpec,
+		},
+	}
+	catalog, err := wiring.NewStaticAdapterCatalog(regs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svcToken, err := blKey.Sign("yanshi", "", time.Hour, clk.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Consents.Put(ctx, "bl", "u", consent.Kind("health"), clk.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	core := wiring.New(st, wiring.Options{
+		Clock:          clk,
+		Targets:        targets,
+		Blobs:          artifact.NewMemBlobs(),
+		AdapterCatalog: catalog,
+		EffectAdapters: map[string]effect.AdapterClient{
+			polyJSONAdapterID: jsonClient,
+			polyPrepAdapterID: prepClient,
+		},
+		Security: wiring.SecurityOptions{
+			Auth:             verifier,
+			KernelKeys:       keys,
+			OutboxTokens:     tokens,
+			SessionKeySecret: []byte("yanshi-polyglot-session-key-v1"),
+			ConsentEnabled:   func(string, consent.Kind) bool { return true },
+		},
+		Models: wiring.ModelOptions{Model: gw},
+		Limits: wiring.LimitOptions{DefaultTimeout: 30 * time.Second, LeaseTTL: 15 * time.Second},
+	})
+	rt := gateway.New(core, gateway.Options{})
+	srv := httptest.NewServer(rt.HTTP.Handler())
+	t.Cleanup(srv.Close)
+
+	jwksVerifier := sdkadapter.NewJWKSVerifier(srv.URL+"/.well-known/yanshi-jwks.json", srv.Client(), clk.Now, 0)
+	checker, err := sdkadapter.NewHTTPExecutionChecker(srv.URL+"/v2/internal/effects/check-execution", svcToken, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard := sdkadapter.ProofGuard{
+		Now:      clk.Now,
+		Verifier: jwksVerifier,
+		Checker:  checker,
+		Deduper:  sdkadapter.NewMemDeduper(clk.Now, 0),
+	}
+	jsonAdapter.guard = &guard
+	prepAdapter.guard = &guard
+
+	return &polyEnv{
+		t:            t,
+		clk:          clk,
+		keys:         keys,
+		stores:       st,
+		core:         core,
+		srv:          srv,
+		serviceToken: svcToken,
+		jsonAdapter:  jsonAdapter,
+		prepAdapter:  prepAdapter,
+		jsonClient:   jsonClient,
+		prepClient:   prepClient,
+		regs:         regs,
+		adapterSrv:   adapterSrv,
+	}
+}
+
+func (e *polyEnv) mintControlledDispatch(t *testing.T, intentID string, prepared bool) (effect.Effect, *v2.ControlledDispatch) {
+	t.Helper()
+	ctx := t.Context()
+	sid, err := e.core.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "dev"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := e.core.Service.SubmitWithID(ctx, sid, "in-"+intentID, model.TextBlocks("dispatch "+intentID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := e.core.Service.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.core.Service.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{
+		ExecutionStarted: &v2.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: 1},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// 使用非排序 JSON 检验 JCS 规范化；使用重复标签检验严格升序去重结果。
+	params := []byte(`{"b":2,"a":"ok"}`)
+	hash, err := jcs.ParamsSHA256(params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capID, rcpt, res := polyJSONCapID, polyRecipientJSON, polyResourceJSON
+	if prepared {
+		capID, rcpt, res = polyPrepCapID, polyRecipientPrep, polyResourcePrep
+	}
+	intent := &v2.EffectIntent{
+		IntentId:          intentID,
+		Kind:              v2.EffectKind_EFFECT_KIND_CAPABILITY,
+		CapabilityId:      capID,
+		CapabilityVersion: "1",
+		Recipient:         rcpt,
+		Resource:          res,
+		ParamsJson:        params,
+		SafetyProjection: &v2.SafetyProjection{
+			Recipient:     rcpt,
+			PayloadSha256: hash,
+			Texts:         []string{"dispatch-text"},
+			ExternalUrls:  []string{"https://example.com/confirm"},
+		},
+		DataLabels: []string{"sensitivity:private", "consent:health", "sensitivity:private"},
+	}
+	if prepared {
+		sum := sha256.Sum256(polyImmutableBytes)
+		intent.SafetyProjection = &v2.SafetyProjection{
+			Recipient:     rcpt,
+			PayloadSha256: hex.EncodeToString(sum[:]),
+			Texts:         []string{"prepared-action"},
+			ExternalUrls:  []string{"https://example.com/confirm"},
+		}
+	}
+	propRes, err := e.core.Service.SubmitProposal(ctx, sid, &v2.Proposal{
+		ProposalId:       "prop-" + intentID,
+		ExecId:           sub.ExecID,
+		ExecEpoch:        1,
+		ExpectedStateRev: 0,
+		ConsumedSeq:      st.Seq,
+		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Intents:          []*v2.EffectIntent{intent},
+	}, nil)
+	if err != nil {
+		t.Fatalf("SubmitProposal(%s): %v", intentID, err)
+	}
+	key := effect.Key{SessionID: sid, EffectID: propRes.GetEffectIdsByIntent()[intentID]}
+	if err := e.core.Service.Decide(ctx, sid, key.EffectID, true, "u"); err != nil {
+		t.Fatalf("Decide(%s): %v", intentID, err)
+	}
+	st, err = e.core.Service.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := e.core.Service.Effects.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := service.ApprovalInputFromEffect(st, row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.core.Service.DispatchEffect(ctx, sid, key.EffectID, service.EffectDispatchAdapter{
+		ID:      row.AdapterID,
+		Command: cmd,
+		Dispatch: func(context.Context, effect.Effect, effect.ApprovalInput, effect.ApprovalProof) (*effect.Evidence, error) {
+			return nil, nil
+		},
+	}, service.ApprovalProofFromEffect(row)); err != nil {
+		t.Fatalf("DispatchEffect(%s): %v", intentID, err)
+	}
+	row, err = e.core.Service.Effects.Get(ctx, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := e.core.Service.BuildControlledDispatch(ctx, key, service.ControlledDispatchOptions{})
+	if err != nil {
+		t.Fatalf("BuildControlledDispatch(%s): %v", intentID, err)
+	}
+	return row, d
+}
+
+func (e *polyEnv) seedOutbox(prefix string) []string {
+	e.t.Helper()
+	store := e.stores.Outbox.(*memoutbox.Store)
+	evs := []outbox.Envelope{
+		{
+			EnvelopeID: outbox.ID(prefix+"-s1", 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u",
+			SessionID: prefix + "-s1", Seq: 1, Kind: outbox.OutputDelivered,
+			RunID: "exec-1", ProposalID: "prop-1", EffectID: "eff-1",
+		},
+		{
+			EnvelopeID: outbox.ID(prefix+"-s1", 2, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u",
+			SessionID: prefix + "-s1", Seq: 2, Kind: outbox.OutputBlocked,
+			RunID: "exec-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
+		},
+	}
+	if err := store.Commit(e.t.Context(), evs, func() error { return nil }); err != nil {
+		e.t.Fatal(err)
+	}
+	return []string{evs[0].EnvelopeID, evs[1].EnvelopeID}
+}
+
+func marshalDispatchJSON(t *testing.T, d *v2.ControlledDispatch) string {
+	t.Helper()
+	b, err := protojson.Marshal(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestPolyglotInterop(t *testing.T) {
+	e := newPolyglotEnv(t)
+	outboxIDs := e.seedOutbox("ses_v1_000_000_poly")
+
+	t.Run("go_adapter_and_decider", func(t *testing.T) {
+		ctx := t.Context()
+		descs, err := e.jsonClient.Descriptors(ctx)
+		if err != nil {
+			t.Fatalf("Descriptors: %v", err)
+		}
+		if err := httpadapter.VerifyCatalog(descs, e.regs); err != nil {
+			t.Fatalf("VerifyCatalog: %v", err)
+		}
+
+		// Protobuf 受控派发（标准 JSON 命令与 RequiresPrepare 原始字节命令）。
+		rowJSON, dJSON := e.mintControlledDispatch(t, "go-proto-json", false)
+		evJSON, err := e.jsonClient.DispatchControlled(ctx, rowJSON, dJSON)
+		if err != nil || evJSON == nil || evJSON.Outcome != effect.Succeeded {
+			t.Fatalf("DispatchControlled(json proto) = %+v, %v", evJSON, err)
+		}
+		rowPrep, dPrep := e.mintControlledDispatch(t, "go-proto-prep", true)
+		evPrep, err := e.prepClient.DispatchControlled(ctx, rowPrep, dPrep)
+		if err != nil || evPrep == nil || evPrep.Outcome != effect.Succeeded {
+			t.Fatalf("DispatchControlled(prep proto) = %+v, %v", evPrep, err)
+		}
+
+		// JSON 受控派发。
+		_, dHTTPJSON := e.mintControlledDispatch(t, "go-http-json", false)
+		raw, err := protojson.Marshal(dHTTPJSON)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.adapterSrv.URL+"/v2/adapter/controlled-dispatch", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", sdkadapter.ContentTypeJSON)
+		resp, err := e.adapterSrv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("JSON controlled-dispatch status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		var dispatchResp v2.DispatchResponse
+		if err := protojson.Unmarshal(body, &dispatchResp); err != nil || dispatchResp.GetEvidence().GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+			t.Fatalf("unexpected JSON DispatchResponse: %+v err=%v", &dispatchResp, err)
+		}
+
+		// 一致性套件验证 sdk/go/kernel.DeciderHandler。
+		dh := sdkkernel.DeciderHandler{
+			GuaranteeTier: sdkkernel.TierL0Mediated,
+			Decide: func(_ context.Context, r *v2.DecideRequest, draft sdkkernel.DraftWriter) (*v2.Proposal, error) {
+				_ = draft.SendDelta("go-sdk", "")
+				outIntent, err := sdkkernel.NewOutputIntent("out-"+r.GetExecId(), "conf-user", "go-ok", "")
+				if err != nil {
+					return nil, err
+				}
+				return &v2.Proposal{
+					ProposalId:       "prop-" + r.GetExecId(),
+					ExecId:           r.GetExecId(),
+					ExecEpoch:        r.GetExecEpoch(),
+					ExpectedStateRev: r.GetStateRev(),
+					ConsumedSeq:      r.GetFactsThrough(),
+					Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+					Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+					Intents:          []*v2.EffectIntent{outIntent},
+				}, nil
+			},
+		}
+		decSrv := httptest.NewServer(dh.Handler())
+		t.Cleanup(decSrv.Close)
+		var out bytes.Buffer
+		report, err := conformance.Run(ctx, conformance.Options{
+			DeciderURL: decSrv.URL,
+			Timeout:    10 * time.Second,
+			Out:        &out,
+		})
+		if err != nil || !report.Passed() {
+			t.Fatalf("conformance.Run against sdk/go/kernel.DeciderHandler failed: err=%v\n%s", err, out.String())
+		}
+	})
+
+	t.Run("python_sdk", func(t *testing.T) {
+		if _, err := exec.LookPath("uv"); err != nil {
+			t.Skip("uv not installed")
+		}
+		pyDir, err := filepath.Abs("../../../sdk/python")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, dJSON := e.mintControlledDispatch(t, "py-json", false)
+		_, dPrep := e.mintControlledDispatch(t, "py-prep", true)
+
+		tmp := t.TempDir()
+		cfgPath := filepath.Join(tmp, "cfg.json")
+		cfgBytes, err := json.Marshal(map[string]any{
+			"base_url":         e.srv.URL,
+			"service_token":    e.serviceToken,
+			"dispatch_json":    json.RawMessage(marshalDispatchJSON(t, dJSON)),
+			"dispatch_prep":    json.RawMessage(marshalDispatchJSON(t, dPrep)),
+			"expected_outbox":  outboxIDs,
+			"json_adapter_id":  polyJSONAdapterID,
+			"json_receiver_id": polyReceiverJSON,
+			"json_cap_id":      polyJSONCapID,
+			"json_recipient":   polyRecipientJSON,
+			"prep_adapter_id":  polyPrepAdapterID,
+			"prep_receiver_id": polyReceiverPrep,
+			"prep_cap_id":      polyPrepCapID,
+			"prep_recipient":   polyRecipientPrep,
+			"policy_version":   polyPolicyVersion,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. 验证 JWKS + ProofGuard（JSON + RequiresPrepare）+ check-execution + OutboxConsumer / AsyncOutboxConsumer。
+		pyScript := `
+import asyncio, json, sys, urllib.request
+from yanshi import (
+    AsyncOutboxClient, AsyncOutboxConsumer, ControlledExpectation,
+    HTTPExecutionChecker, JWKSVerifier, MemoryCheckpointStore,
+    MemoryReceiptDeduper, OutboxClient, OutboxConsumer, ProofGuard,
+)
+
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+base = cfg["base_url"]
+tok = cfg["service_token"]
+with urllib.request.urlopen(base + "/.well-known/yanshi-jwks.json", timeout=10) as resp:
+    jwks = json.loads(resp.read().decode("utf-8"))
+
+verifier = JWKSVerifier.from_jwks(jwks)
+checker = HTTPExecutionChecker(base + "/v2/internal/effects/check-execution", tok)
+deduper = MemoryReceiptDeduper()
+guard = ProofGuard(verifier, checker, deduper=deduper)
+
+def expect(prefix, requires_prepare):
+    return ControlledExpectation(
+        domain="bl",
+        audience=cfg[prefix + "_adapter_id"],
+        adapter_id=cfg[prefix + "_adapter_id"],
+        receiver_id=cfg[prefix + "_receiver_id"],
+        spec={
+            "capabilityId": cfg[prefix + "_cap_id"],
+            "capabilityVersion": "1",
+            "canonicalizerVersion": "jcs",
+            "requiresPrepare": requires_prepare,
+        },
+        policy_version=cfg["policy_version"],
+        expected_recipient=cfg[prefix + "_recipient"],
+        allowed_business_lines=["bl"],
+        require_approval=True,
+    )
+
+dec_json = guard.authorize_controlled(cfg["dispatch_json"], expect("json", False))
+assert dec_json.execution_jti and dec_json.approval_jti
+dec_prep = guard.authorize_controlled(cfg["dispatch_prep"], expect("prep", True))
+assert dec_prep.execution_jti and dec_prep.approval_jti
+
+# 验证 acheck_execution 对真实 Go check-execution 返回可解析拒绝结果（重放同一投递应为未授权）。
+async def check_async():
+    d = cfg["dispatch_json"]
+    resp = await checker.acheck_execution({
+        "requestId": "py-async-replay",
+        "sessionId": d["command"]["sessionId"],
+        "effectId": d["request"]["effectId"],
+        "dispatchEpoch": d["request"]["dispatchEpoch"],
+        "deliveryNo": d["request"]["deliveryNo"],
+        "executionProof": d["authorization"]["executionProof"],
+    })
+    assert resp["requestId"] == "py-async-replay"
+    assert not resp.get("authorized", False)
+    assert resp.get("rejectionCode")
+
+    # AsyncOutboxConsumer 首轮拉取全量，二轮拉取 0 重复。
+    ac = AsyncOutboxClient(base, "bl", kinds=["output_delivered", "output_blocked"], bearer=lambda: tok)
+    acp = MemoryCheckpointStore()
+    aconsumer = AsyncOutboxConsumer(ac, acp)
+    seen = []
+    n1 = await aconsumer.poll_once(lambda _h, evs: seen.extend(e["envelopeId"] for e in evs))
+    assert n1 == len(cfg["expected_outbox"]), (n1, cfg["expected_outbox"])
+    assert seen == cfg["expected_outbox"], seen
+    n2 = await aconsumer.poll_once(lambda _h, evs: seen.extend(e["envelopeId"] for e in evs))
+    assert n2 == 0, n2
+
+# 同步 OutboxConsumer 首轮拉取全量，二轮拉取 0 重复。
+sc = OutboxClient(base, "bl", kinds=["output_delivered", "output_blocked"], bearer=lambda: tok)
+scp = MemoryCheckpointStore()
+sconsumer = OutboxConsumer(sc, scp)
+s_seen = []
+sn1 = sconsumer.poll_once(lambda _h, evs: s_seen.extend(e["envelopeId"] for e in evs))
+assert sn1 == len(cfg["expected_outbox"]), (sn1, s_seen)
+assert s_seen == cfg["expected_outbox"], s_seen
+sn2 = sconsumer.poll_once(lambda _h, evs: s_seen.extend(e["envelopeId"] for e in evs))
+assert sn2 == 0, sn2
+
+asyncio.run(check_async())
+print("py-ok")
+`
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "uv", "run", "python", "-c", pyScript, cfgPath)
+		cmd.Dir = pyDir
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "py-ok") {
+			t.Fatalf("python interop failed: %v\n%s", err, out)
+		}
+
+		// 2. 启动真实 Python DeciderApp 并通过 Go decider.Client.HandleDecideStream 验证 NDJSON 流式草稿与提案提交。
+		decScript := `
+import socket, sys, threading, time, uvicorn
+from yanshi import DecideContext, DeciderApp, DraftStream
+
+app = DeciderApp()
+
+@app.decide
+async def handle(ctx: DecideContext, draft: DraftStream):
+    text = ctx.last_user_text()
+    await draft.send_delta(text="py-", reasoning="step1")
+    await draft.send_delta(text=text)
+    return ctx.proposal().reply("py-" + text).done()
+
+sock = socket.socket()
+sock.bind(("127.0.0.1", 0))
+port = sock.getsockname()[1]
+sock.close()
+server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+th = threading.Thread(target=server.run, daemon=True)
+th.start()
+while not server.started:
+    time.sleep(0.02)
+print(f"READY http://127.0.0.1:{port}", flush=True)
+try:
+    sys.stdin.read()
+finally:
+    server.should_exit = True
+    th.join(timeout=5)
+`
+		decCtx, decCancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer decCancel()
+		decCmd := exec.CommandContext(decCtx, "uv", "run", "python", "-c", decScript)
+		decCmd.Dir = pyDir
+		stdin, err := decCmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, err := decCmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		decCmd.Stderr = &stderr
+		if err := decCmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			_ = stdin.Close()
+			decCancel()
+			_ = decCmd.Wait()
+		}()
+		line, err := bufio.NewReader(stdout).ReadString('\n')
+		if err != nil || !strings.HasPrefix(line, "READY ") {
+			t.Fatalf("python DeciderApp did not start: line=%q err=%v stderr=%s", line, err, stderr.String())
+		}
+		decURL := strings.TrimSpace(strings.TrimPrefix(line, "READY "))
+
+		dClient := decider.Client{
+			URL:     decURL,
+			Profile: decider.StandardProfile(decider.TierL0Mediated),
+		}
+		var deltas []decider.DraftDelta
+		prop, err := dClient.HandleDecideStream(decCtx, &v2.DecideRequest{
+			SessionId:    "ses_v1_000_000_pydec",
+			ExecId:       "ex-py-1",
+			BizVersion:   "1",
+			ExecEpoch:    1,
+			StateRev:     0,
+			ConsumedSeq:  0,
+			FactsThrough: 1,
+			NewFacts: []*v2.Event{{
+				SessionId: "ses_v1_000_000_pydec",
+				Seq:       1,
+				Payload:   &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "ex-py-1", InputId: "in-1", Input: model.TextBlocks("hello")}},
+			}},
+		}, func(d decider.DraftDelta) {
+			deltas = append(deltas, d)
+		})
+		if err != nil {
+			t.Fatalf("HandleDecideStream against python DeciderApp: %v (stderr=%s)", err, stderr.String())
+		}
+		if len(deltas) != 2 || deltas[0].Text != "py-" || deltas[0].Reasoning != "step1" || deltas[1].Text != "hello" {
+			t.Fatalf("unexpected NDJSON deltas: %+v", deltas)
+		}
+		if prop.GetExecId() != "ex-py-1" || prop.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE || len(prop.GetIntents()) != 1 {
+			t.Fatalf("unexpected python proposal: %+v", prop)
+		}
+		_ = stdin.Close()
+		if err := decCmd.Wait(); err != nil {
+			t.Fatalf("python DeciderApp exit: %v (stderr=%s)", err, stderr.String())
+		}
+	})
+
+	t.Run("web_sdk", func(t *testing.T) {
+		if os.Getenv("YANSHI_TEST_NODE") == "" {
+			t.Skip("YANSHI_TEST_NODE not set")
+		}
+		webEntry, err := filepath.Abs("../../../sdk/web/dist/src/index.js")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(webEntry); err != nil {
+			t.Fatalf("build the web SDK first (cd sdk/web && pnpm test): %v", err)
+		}
+		_, dJSON := e.mintControlledDispatch(t, "web-json", false)
+		_, dPrep := e.mintControlledDispatch(t, "web-prep", true)
+
+		tmp := t.TempDir()
+		cfgPath := filepath.Join(tmp, "cfg.json")
+		scriptPath := filepath.Join(tmp, "web_interop.mjs")
+		cfgBytes, err := json.Marshal(map[string]any{
+			"web_sdk_url":      "file://" + webEntry,
+			"base_url":         e.srv.URL,
+			"service_token":    e.serviceToken,
+			"dispatch_json":    json.RawMessage(marshalDispatchJSON(t, dJSON)),
+			"dispatch_prep":    json.RawMessage(marshalDispatchJSON(t, dPrep)),
+			"expected_outbox":  outboxIDs,
+			"json_adapter_id":  polyJSONAdapterID,
+			"json_receiver_id": polyReceiverJSON,
+			"json_cap_id":      polyJSONCapID,
+			"json_recipient":   polyRecipientJSON,
+			"prep_adapter_id":  polyPrepAdapterID,
+			"prep_receiver_id": polyReceiverPrep,
+			"prep_cap_id":      polyPrepCapID,
+			"prep_recipient":   polyRecipientPrep,
+			"policy_version":   polyPolicyVersion,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, cfgBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		jsScript := `
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const cfg = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+const sdk = await import(cfg.web_sdk_url);
+const base = cfg.base_url;
+const tok = cfg.service_token;
+
+const jwksResp = await fetch(base + "/.well-known/yanshi-jwks.json");
+assert.equal(jwksResp.status, 200);
+const jwks = await jwksResp.json();
+const verifier = await sdk.JwksVerifier.fromJwks(jwks);
+const checker = new sdk.HttpExecutionChecker(base + "/v2/internal/effects/check-execution", tok);
+const guard = new sdk.ProofGuard(verifier, checker, () => Date.now(), 2000, new sdk.MemoryReceiptDeduper());
+
+function expect(prefix, requiresPrepare) {
+  return {
+    domain: "bl",
+    audience: cfg[prefix + "_adapter_id"],
+    adapterId: cfg[prefix + "_adapter_id"],
+    receiverId: cfg[prefix + "_receiver_id"],
+    spec: {
+      capabilityId: cfg[prefix + "_cap_id"],
+      capabilityVersion: "1",
+      canonicalizerVersion: "jcs",
+      requiresPrepare,
+    },
+    policyVersion: cfg.policy_version,
+    expectedRecipient: cfg[prefix + "_recipient"],
+    allowedBusinessLines: ["bl"],
+    requireApproval: true,
+  };
+}
+
+const client = new sdk.OutboxClient({ baseUrl: base, businessLine: "bl", kinds: ["output_delivered", "output_blocked"], bearer: () => tok });
+const cp = new sdk.MemoryOutboxCheckpointStore();
+const consumer = new sdk.OutboxConsumer(client, cp);
+const seen = [];
+const n1 = await consumer.pollOnce((_h, evs) => {
+  for (const ev of evs) seen.push(ev.envelopeId);
+});
+assert.equal(n1, cfg.expected_outbox.length);
+assert.deepEqual(seen, cfg.expected_outbox);
+const n2 = await consumer.pollOnce((_h, evs) => {
+  for (const ev of evs) seen.push(ev.envelopeId);
+});
+assert.equal(n2, 0);
+
+const decJson = await guard.authorizeControlled(cfg.dispatch_json, expect("json", false));
+assert.ok(decJson.executionJti && decJson.approvalJti);
+const decPrep = await guard.authorizeControlled(cfg.dispatch_prep, expect("prep", true));
+assert.ok(decPrep.executionJti && decPrep.approvalJti);
+console.log("web-ok");
+`
+		if err := os.WriteFile(scriptPath, []byte(jsScript), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "node", scriptPath, cfgPath)
+		out, err := cmd.CombinedOutput()
+		if err != nil || !strings.HasSuffix(strings.TrimSpace(string(out)), "web-ok") {
+			t.Fatalf("web interop failed: %v\n%s", err, out)
+		}
+	})
+}

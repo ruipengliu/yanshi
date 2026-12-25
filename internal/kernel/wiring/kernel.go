@@ -163,11 +163,15 @@ func New(stores Stores, opts Options) *Kernel {
 	if opts.IDs == nil {
 		opts.IDs = func(string) ids.Generator { return ids.Random() }
 	}
+	httpClient := opts.HTTPClient
+	if httpClient == nil {
+		httpClient = defaultTargetHTTPClient
+	}
 	k := &Kernel{
 		Stores: stores,
 		opts:   opts,
 		targets: targetDirectory{
-			reg: opts.Targets, http: opts.HTTPClient, logger: opts.Observability.Logger,
+			reg: opts.Targets, http: httpClient, logger: opts.Observability.Logger,
 			mandatory: opts.ExecutionMandatory,
 		},
 	}

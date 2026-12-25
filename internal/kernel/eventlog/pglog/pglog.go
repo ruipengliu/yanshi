@@ -25,6 +25,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type indexWriter interface {
@@ -88,7 +89,7 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 	if expectedSeq > math.MaxInt64 {
 		return 0, fmt.Errorf("pglog: expected sequence overflows int64")
 	}
-	// 事件与信封共用事务；出站失败时事件与通知也回滚。
+	// 事件与信封共用事务；出站失败或槽位被围栏冻结时事件与通知均不落库。
 	if !joined {
 		tx, err = l.pool.Begin(ctx)
 		if err != nil {
@@ -96,12 +97,27 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
 	}
+	var fenced bool
+	var inserted int64
 	err = tx.QueryRow(ctx, `
-		WITH ins AS (`+insertSQL+`)
-		SELECT count(*), pg_notify($4, $5) FROM ins HAVING count(*) > 0`,
+		WITH fence AS (
+			SELECT ($6::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $6 AND state = 'fenced')) AS fenced
+		),
+		ins AS (`+insertSQL+`),
+		n AS (SELECT count(*) AS c FROM ins)
+		SELECT (SELECT fenced FROM fence), n.c,
+			CASE WHEN n.c > 0 THEN pg_notify($4, $5) END
+		FROM n`,
 		sessionID, int64(expectedSeq), rows, l.notifier.Channel(pg.TopicEvents, sessionID),
-		fmt.Sprintf("%s:%d", sessionID, expectedSeq+uint64(len(events))),
-	).Scan(new(int), nil)
+		pg.SafeNotifyPayload(fmt.Sprintf("%s:%d", sessionID, expectedSeq+uint64(len(events)))),
+		pg.SessionSlotArg(sessionID),
+	).Scan(&fenced, &inserted, nil)
+	if err == nil && fenced {
+		return 0, shard.ErrSlotFenced
+	}
+	if err == nil && inserted == 0 {
+		return 0, eventlog.ErrConflict
+	}
 	if err == nil {
 		err = pgoutbox.Insert(ctx, tx, envelopes, l.notifier)
 	}
@@ -119,12 +135,13 @@ var ErrUnsupportedEventSchema = errors.New("pglog: unsupported event schema vers
 
 const eventSchemaVersion int16 = 2
 
-// insertSQL 只在日志末尾是 expectedSeq 时插入事件；并发的同 seq 追加由主键冲突裁决。
-// 参数：$1 session_id、$2 expectedSeq、$3 序列化的事件。
+// insertSQL 只在槽位未冻结且日志末尾是 expectedSeq 时插入事件；并发的同 seq 追加由主键冲突裁决。
+// 参数：$1 session_id、$2 expectedSeq、$3 序列化的事件，依赖上层 CTE fence。
 const insertSQL = `
 	INSERT INTO events (session_id, seq, data, schema_version)
 	SELECT $1, $2 + t.ord, t.d, 2 FROM unnest($3::bytea[]) WITH ORDINALITY AS t(d, ord)
-	WHERE (SELECT coalesce(max(seq), 0) FROM events WHERE session_id = $1) = $2
+	WHERE NOT (SELECT fenced FROM fence)
+	  AND (SELECT coalesce(max(seq), 0) FROM events WHERE session_id = $1) = $2
 	RETURNING 1`
 
 // marshal 序列化 events。序列化时临时填入 Session 与 seq，成功后才写回调用方的事件（appended）：冲突时调用方
@@ -191,17 +208,31 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 	if !joined {
 		defer func() { _ = tx.Rollback(ctx) }()
 	}
-	// 入队只在插入了事件时发生（up 读 ins 的行数）；主键冲突使整条语句失败，入队随之回滚。
+	// 入队只在插入了事件时发生（up 读 ins 的行数）；槽位围栏或主键冲突使整条语句不提交入队与通知。
 	workCh, workPayload := w.q.NotifyArgs(sessionID)
+	var fenced bool
+	var inserted int64
 	err = tx.QueryRow(ctx, `
-		WITH ins AS (`+insertSQL+`),
+		WITH fence AS (
+			SELECT ($11::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $11 AND state = 'fenced')) AS fenced
+		),
+		ins AS (`+insertSQL+`),
 		n AS (SELECT count(*) AS c FROM ins),
 		up AS (`+w.q.UpsertSQL(`SELECT $1::text, $8::text, $9::smallint, $10::timestamptz FROM n WHERE n.c > 0`)+`)
-		SELECT n.c, pg_notify($4, $5), (SELECT pg_notify($6, $7) FROM up WHERE up.claimable) FROM n WHERE n.c > 0`,
+		SELECT (SELECT fenced FROM fence), n.c,
+			CASE WHEN n.c > 0 THEN pg_notify($4, $5) END,
+			(SELECT pg_notify($6, $7) FROM up WHERE up.claimable)
+		FROM n`,
 		sessionID, int64(expectedSeq), rows, w.l.notifier.Channel(pg.TopicEvents, sessionID),
-		fmt.Sprintf("%s:%d", sessionID, expectedSeq+uint64(len(events))), workCh, workPayload,
-		class.BusinessLine, int16(class.Priority), w.q.Now(),
-	).Scan(new(int64), nil, nil)
+		pg.SafeNotifyPayload(fmt.Sprintf("%s:%d", sessionID, expectedSeq+uint64(len(events)))), workCh, workPayload,
+		class.BusinessLine, int16(class.Priority), w.q.Now(), pg.SessionSlotArg(sessionID),
+	).Scan(&fenced, &inserted, nil, nil)
+	if err == nil && fenced {
+		return 0, shard.ErrSlotFenced
+	}
+	if err == nil && inserted == 0 {
+		return 0, eventlog.ErrConflict
+	}
 	if err == nil {
 		err = pgoutbox.Insert(ctx, tx, envelopes, w.l.notifier)
 	}

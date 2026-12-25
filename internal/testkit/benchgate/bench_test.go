@@ -7,19 +7,25 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
+
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/live/peer"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
+	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -326,7 +332,7 @@ func TestBenchGate(t *testing.T) {
 		t.Fatalf("PeerMux TCP connections for %d sessions = %d, want 1", muxSessions, got)
 	}
 
-	// 4. PostgreSQL WorkQueue 在 5000 条不可认领行存在下平均 Claim 耗时 < 50ms。
+	// 4. PostgreSQL WorkQueue 在 5000 条不可认领行 + 1000 条到期停放行存在下平均 Claim 耗时 < 50ms。
 	if os.Getenv("YANSHI_TEST_PG") != "" {
 		pool, _ := pgtest.Fresh(t)
 		clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
@@ -341,6 +347,12 @@ func TestBenchGate(t *testing.T) {
 			INSERT INTO work_items (session_id, leased, parked_until, ord, business_line, priority, ready_at)
 			SELECT 'parked-' || i, false, $1, nextval('work_seq'), 'bench', 2, $2
 			FROM generate_series(1, 2500) i`, clk.Now().Add(time.Hour), clk.Now()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `
+			INSERT INTO work_items (session_id, leased, parked_until, ord, business_line, priority, ready_at)
+			SELECT 'due-' || i, false, $1, nextval('work_seq'), 'bench', 2, $2
+			FROM generate_series(1, 1000) i`, clk.Now().Add(-time.Second), clk.Now().Add(-time.Second)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := pool.Exec(ctx, `ANALYZE work_items`); err != nil {
@@ -360,14 +372,211 @@ func TestBenchGate(t *testing.T) {
 			if err := q.Release(ctx, lease, true); err != nil {
 				t.Fatal(err)
 			}
-			if err := q.Enqueue(ctx, readySID, workqueue.Class{BusinessLine: "bench", Priority: workqueue.Interactive}); err != nil {
+			if err := q.Enqueue(ctx, lease.SessionID, workqueue.Class{BusinessLine: "bench", Priority: workqueue.Interactive}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		avg := time.Since(start) / claims
-		t.Logf("avg PG Claim+Complete+Enqueue with 5000 inflight rows: %v", avg)
+		t.Logf("avg PG Claim+Complete+Enqueue with 5000 inflight + 1000 due rows: %v", avg)
 		if avg >= 50*time.Millisecond {
 			t.Fatalf("avg Claim latency %v >= 50ms regression ceiling", avg)
 		}
 	}
+
+	// 5. decider.Client 对同一目标连续 20 次 HandleDecideStream 仅触发 1 次 POST /negotiate。
+	var negCalls atomic.Int64
+	negProfile := decider.StandardProfile(decider.TierL0Mediated)
+	negMux := http.NewServeMux()
+	negMux.HandleFunc("POST /negotiate", func(w http.ResponseWriter, r *http.Request) {
+		negCalls.Add(1)
+		negProfile.HTTPHandler().ServeHTTP(w, r)
+	})
+	negMux.HandleFunc("POST /decide", func(w http.ResponseWriter, r *http.Request) {
+		var req v2.DecideRequest
+		if err := protojson.Unmarshal(mustReadAll(t, r), &req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		raw, err := protojson.Marshal(&v2.Proposal{
+			ProposalId:       "neg-cache-prop",
+			ExecId:           req.GetExecId(),
+			ExecEpoch:        req.GetExecEpoch(),
+			ExpectedStateRev: req.GetStateRev(),
+			ConsumedSeq:      req.GetFactsThrough(),
+			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(raw)
+	})
+	negSrv := httptest.NewServer(negMux)
+	defer negSrv.Close()
+	dClient := decider.Client{URL: negSrv.URL, HTTP: negSrv.Client(), Profile: negProfile}
+	dReq := &v2.DecideRequest{SessionId: "ses_neg_cache", ExecId: "ex_neg_cache", BizVersion: "1", ExecEpoch: 1}
+	for range 20 {
+		if _, err := dClient.HandleDecideStream(ctx, dReq, func(decider.DraftDelta) {}); err != nil {
+			t.Fatalf("HandleDecideStream: %v", err)
+		}
+	}
+	if got := negCalls.Load(); got != 1 {
+		t.Fatalf("POST /negotiate calls over 20 HandleDecideStream requests = %d, want 1", got)
+	}
+
+	// 6. State.SessionTaintContext 在 1000 条事件历史完成首次投影后稳态 0 堆分配。
+	taintEvents := []*v2.Event{{
+		SessionId: "ses_taint_gate",
+		Seq:       1,
+		Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
+			BusinessLine: "bench", EndUser: "u1", Target: &v2.TargetRef{TargetId: "t1", Version: "v1"},
+		}},
+	}}
+	for i := range 1000 {
+		id := fmt.Sprintf("in-%04d", i)
+		taintEvents = append(taintEvents, &v2.Event{
+			SessionId: "ses_taint_gate",
+			Seq:       uint64(i + 2),
+			Envelope:  &v2.EventEnvelope{BusinessLine: "bench", Provenance: v2.Provenance_PROVENANCE_USER_DIRECT},
+			Payload:   &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: id, InputId: id}},
+		})
+	}
+	taintState, err := session.Reduce(taintEvents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(taintState.SessionTaintContext().Sources); got != 1000 {
+		t.Fatalf("initial taint sources = %d, want 1000", got)
+	}
+	var taintSink int
+	taintAllocs := testing.AllocsPerRun(100, func() {
+		taintSink = len(taintState.SessionTaintContext().Sources)
+	})
+	if taintSink != 1000 || taintAllocs != 0 {
+		t.Fatalf("SessionTaintContext sources=%d allocs/run=%.2f, want sources=1000 allocs=0", taintSink, taintAllocs)
+	}
+
+	// 7. IdleGate 在 Claim 返回后立即释放，允许第二个 Worker 在第一个阻塞于 Step 时并行认领第二个会话。
+	gateClk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
+	gateQ := memqueue.New(gateClk)
+	gateStore := &session.Store{Log: memlog.New(), IDs: ids.Random(), Clock: gateClk}
+	for _, s := range []string{"ses_gate_a", "ses_gate_b"} {
+		st, err := gateStore.Load(ctx, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := gateStore.Commit(ctx, st,
+			&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
+				BusinessLine: "bench", EndUser: "u1", Target: &v2.TargetRef{TargetId: "t1", Version: "v1"},
+			}}},
+			&v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "ex-" + s, InputId: "in-" + s}}},
+		); err != nil {
+			t.Fatal(err)
+		}
+		if err := gateQ.Enqueue(ctx, s, workqueue.Class{BusinessLine: "bench", Priority: workqueue.Interactive}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gate := &workqueue.IdleGate{Ready: gateQ.Ready(), Min: 10 * time.Millisecond, Max: 50 * time.Millisecond}
+	execSvc := newBlockingExecService()
+	wCtx, wCancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	for _, wid := range []string{"w1", "w2"} {
+		w := runtime.New(runtime.Config{
+			ID:               wid,
+			Store:            gateStore,
+			Queue:            gateQ,
+			ExecutionService: execSvc,
+			Idle:             gate,
+			IdleWait:         10 * time.Millisecond,
+			LeaseTTL:         5 * time.Second,
+		})
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			w.Run(wCtx)
+		}()
+	}
+	select {
+	case <-execSvc.bothEntered:
+	case <-time.After(2 * time.Second):
+		close(execSvc.release)
+		wCancel()
+		wg.Wait()
+		t.Fatal("second worker did not enter Step in parallel while first worker was blocked in Step")
+	}
+	close(execSvc.release)
+	wCancel()
+	wg.Wait()
+	if got := execSvc.distinctSessions(); got != 2 {
+		t.Fatalf("concurrent IdleGate workers claimed %d distinct sessions, want 2", got)
+	}
+}
+
+func mustReadAll(t *testing.T, r *http.Request) []byte {
+	t.Helper()
+	var buf []byte
+	tmp := make([]byte, 4096)
+	for {
+		n, err := r.Body.Read(tmp)
+		if n > 0 {
+			buf = append(buf, tmp[:n]...)
+		}
+		if err != nil {
+			break
+		}
+	}
+	return buf
+}
+
+type blockingExecService struct {
+	mu          sync.Mutex
+	sessions    map[string]struct{}
+	bothEntered chan struct{}
+	release     chan struct{}
+	once        sync.Once
+}
+
+func newBlockingExecService() *blockingExecService {
+	return &blockingExecService{
+		sessions:    make(map[string]struct{}),
+		bothEntered: make(chan struct{}),
+		release:     make(chan struct{}),
+	}
+}
+
+func (b *blockingExecService) distinctSessions() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.sessions)
+}
+
+func (b *blockingExecService) ExecutionRoot(_ context.Context, st *session.State, execID string) (string, *v2.ExecutionCallBudget, error) {
+	b.mu.Lock()
+	b.sessions[st.SessionID] = struct{}{}
+	n := len(b.sessions)
+	b.mu.Unlock()
+	if n >= 2 {
+		b.once.Do(func() { close(b.bothEntered) })
+	}
+	<-b.release
+	return execID, nil, nil
+}
+
+func (b *blockingExecService) BuildDecideRequest(_ context.Context, st *session.State, execID string) (*v2.DecideRequest, error) {
+	ex := st.Executions[execID]
+	return &v2.DecideRequest{
+		SessionId: st.SessionID, ExecId: execID, ExecEpoch: ex.ExecEpoch,
+		BizVersion: ex.BizVersion, StateRev: ex.StateRev, FactsThrough: st.Seq,
+	}, nil
+}
+
+func (b *blockingExecService) SubmitProposal(context.Context, string, *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+	return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil
+}
+
+func (b *blockingExecService) DispatchPendingEffect(context.Context, *session.State, string) (bool, error) {
+	return false, nil
 }

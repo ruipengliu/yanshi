@@ -15,6 +15,7 @@ import (
 func (w *Worker) drop() {
 	w.endAttempt(tracing.Lost)
 	w.lease, w.st, w.execID, w.execEpoch, w.modelErrors, w.failingSince = nil, nil, "", 0, 0, time.Time{}
+	w.claimStart = time.Time{}
 	w.generationSeq = 0
 	w.readDeadline = time.Time{}
 	w.callToolRetryAt = time.Time{}

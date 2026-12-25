@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
@@ -113,5 +115,77 @@ func TestDeciderNDJSONStreaming(t *testing.T) {
 				t.Fatalf("expected ErrInvalidProposal for %s, got %v", name, err)
 			}
 		})
+	}
+}
+
+func TestDeciderNegotiationCache(t *testing.T) {
+	now := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	restore := decider.SetNegotiateNowForTest(func() time.Time { return now })
+	defer restore()
+
+	profile := decider.StandardProfile(decider.TierL0Mediated)
+	var negCalls, decideCalls, auditCalls atomic.Int32
+	var return422 atomic.Bool
+	mux := http.NewServeMux()
+	mux.HandleFunc("/negotiate", func(w http.ResponseWriter, r *http.Request) {
+		negCalls.Add(1)
+		profile.HTTPHandler().ServeHTTP(w, r)
+	})
+	mux.HandleFunc("/decide", func(w http.ResponseWriter, r *http.Request) {
+		decideCalls.Add(1)
+		if return422.Load() {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			return
+		}
+		orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+			return &v2.Proposal{
+				ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(), ExpectedStateRev: req.GetStateRev(),
+				ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			}, nil
+		}), nil).ServeHTTP(w, r)
+	})
+
+	c := decider.Client{
+		URL:     "http://decider-cache.test",
+		HTTP:    &http.Client{Transport: handlerTransport{mux}},
+		Profile: profile,
+		Audit: func(_ context.Context, a decider.Audit) {
+			if a.GuaranteeTier == decider.TierL0Mediated {
+				auditCalls.Add(1)
+			}
+		},
+	}
+	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "b", ExecEpoch: 1}
+	for range 20 {
+		if _, err := c.HandleDecide(t.Context(), req); err != nil {
+			t.Fatalf("HandleDecide failed: %v", err)
+		}
+	}
+	if negCalls.Load() != 1 || decideCalls.Load() != 20 || auditCalls.Load() != 20 {
+		t.Fatalf("got negotiate=%d decide=%d audit=%d, want 1/20/20", negCalls.Load(), decideCalls.Load(), auditCalls.Load())
+	}
+
+	// /decide 返回 422 应使协商缓存失效，下一次调用重新执行 /negotiate。
+	return422.Store(true)
+	var statusErr *decider.StatusError
+	if _, err := c.HandleDecide(t.Context(), req); !errors.As(err, &statusErr) || statusErr.Status != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 StatusError, got %v", err)
+	}
+	return422.Store(false)
+	if _, err := c.HandleDecide(t.Context(), req); err != nil {
+		t.Fatalf("HandleDecide after 422 failed: %v", err)
+	}
+	if negCalls.Load() != 2 {
+		t.Fatalf("expected negotiate=2 after 422 invalidation, got %d", negCalls.Load())
+	}
+
+	// TTL 过期后应重新协商。
+	now = now.Add(5*time.Minute + time.Second)
+	if _, err := c.HandleDecide(t.Context(), req); err != nil {
+		t.Fatalf("HandleDecide after TTL failed: %v", err)
+	}
+	if negCalls.Load() != 3 {
+		t.Fatalf("expected negotiate=3 after TTL expiry, got %d", negCalls.Load())
 	}
 }

@@ -144,123 +144,118 @@ func (s Store) Subscribe(bl string) (<-chan struct{}, func()) {
 	return s.Notifier.Subscribe(pg.TopicOutbox, bl)
 }
 
-// Maintain 先持久化清理目标，再按 Session 删除有限行，最后在无剩余行时推进地板。
+// Maintain 先持久化清理目标，再单批事务删除有限行，最后在无剩余行时推进地板。
 // 目标以下的事务早已结束，不会有迟到插入；中断可重做，多 Janitor 可并发执行。
 func (s Store) Maintain(ctx context.Context, clk clock.Clock, batch int) error {
+	_, err := s.MaintainBatch(ctx, clk, batch)
+	return err
+}
+
+// MaintainBatch 执行一轮清理并返回本批实际删除的行数，供调用方在积压时有界循环追平。
+func (s Store) MaintainBatch(ctx context.Context, clk clock.Clock, batch int) (int, error) {
 	if batch <= 0 {
-		return outbox.ErrInvalid
+		return 0, outbox.ErrInvalid
 	}
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var epoch, floor, target string
 	if err := tx.QueryRow(ctx, `SELECT stream_epoch, floor::text, prune_target::text FROM outbox_stream WHERE singleton FOR UPDATE`).Scan(&epoch, &floor, &target); err != nil {
-		return err
+		return 0, err
 	}
 	var observed string
 	if err := tx.QueryRow(ctx, `SELECT pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&observed); err != nil {
-		return err
+		return 0, err
 	}
 	// 在取得水位后取时钟；等待连接或元数据锁的时间不能算进可发布保留期。
 	now := clk.Now()
 	if _, err := tx.Exec(ctx, `INSERT INTO outbox_checkpoints (safe_xmin,observed_at)
 		VALUES ($1::xid8,$2) ON CONFLICT (safe_xmin) DO NOTHING`, observed, now); err != nil {
-		return err
+		return 0, err
 	}
 	if target == "0" {
 		if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT safe_xmin FROM outbox_checkpoints
 			WHERE observed_at <= $1 AND safe_xmin > $2::xid8 ORDER BY safe_xmin DESC LIMIT 1),'0'::xid8)::text`, now.Add(-outbox.Retention), floor).Scan(&target); err != nil {
-			return err
+			return 0, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE outbox_stream SET prune_target=$1::xid8 WHERE singleton`, target); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return err
+		return 0, err
 	}
 	if target == "0" {
-		return nil
+		return 0, nil
 	}
 
-	// 候选扫描是分片级离线路径，实际删除语句只作用于一个 Session。
-	rows, err := s.Pool.Query(ctx, `SELECT session_id,id FROM outbox WHERE xid < $1::xid8 ORDER BY xid,id LIMIT $2`, target, batch)
+	// 候选扫描是分片级离线路径；按主键 id 批量删除，整批共用一个事务并持一次 FOR SHARE 世代锁。
+	rows, err := s.Pool.Query(ctx, `SELECT id FROM outbox WHERE xid < $1::xid8 ORDER BY xid,id LIMIT $2`, target, batch)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	type candidate struct {
-		sid string
-		id  int64
-	}
-	candidates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
-		var c candidate
-		err := row.Scan(&c.sid, &c.id)
-		return c, err
-	})
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
-		return err
+		return 0, err
 	}
-	bySession := map[string][]int64{}
-	var sessions []string
-	for _, c := range candidates {
-		if _, ok := bySession[c.sid]; !ok {
-			sessions = append(sessions, c.sid)
-		}
-		bySession[c.sid] = append(bySession[c.sid], c.id)
-	}
-	for _, sid := range sessions {
-		// 世代检查与元数据锁防止重建后的旧清理者继续删除新流。
+	var pruned int64
+	if len(ids) > 0 {
+		// 单批共用一个事务并仅持一次 FOR SHARE 世代锁，避免上千次独立事务往返；世代变化时拒绝删除。
 		del, err := s.Pool.Begin(ctx)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		var current string
 		err = del.QueryRow(ctx, `SELECT stream_epoch FROM outbox_stream WHERE singleton FOR SHARE`).Scan(&current)
 		if err == nil && current == epoch {
-			_, err = del.Exec(ctx, `DELETE FROM outbox WHERE session_id=$1 AND id=ANY($2::bigint[]) AND xid < $3::xid8`, sid, bySession[sid], target)
+			tag, execErr := del.Exec(ctx, `DELETE FROM outbox WHERE id=ANY($1::bigint[]) AND xid < $2::xid8`, ids, target)
+			err = execErr
+			if err == nil {
+				pruned = tag.RowsAffected()
+			}
 		}
 		if err != nil || current != epoch {
 			_ = del.Rollback(ctx)
 			if err != nil {
-				return err
+				return 0, err
 			}
-			return outbox.ErrEpoch
+			return 0, outbox.ErrEpoch
 		}
 		if err := del.Commit(ctx); err != nil {
-			return err
+			return 0, err
 		}
 	}
 	// 删除与最终地板不是一个大事务；Target 保证中途读取明确过期，而不是静默漏信封。
 	finish, err := s.Pool.Begin(ctx)
 	if err != nil {
-		return err
+		return int(pruned), err
 	}
 	defer func() { _ = finish.Rollback(ctx) }()
 	var current, pending string
 	if err := finish.QueryRow(ctx, `SELECT stream_epoch,prune_target::text FROM outbox_stream WHERE singleton FOR UPDATE`).Scan(&current, &pending); err != nil {
-		return err
+		return int(pruned), err
 	}
 	if current != epoch {
-		return outbox.ErrEpoch
+		return int(pruned), outbox.ErrEpoch
 	}
 	if pending != target {
-		return nil
+		return int(pruned), nil
 	}
 	var remains bool
 	if err := finish.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM outbox WHERE xid < $1::xid8)`, target).Scan(&remains); err != nil {
-		return err
+		return int(pruned), err
 	}
 	if !remains {
 		if _, err := finish.Exec(ctx, `UPDATE outbox_stream SET floor=$1::xid8,prune_target='0' WHERE singleton`, target); err != nil {
-			return err
+			return int(pruned), err
 		}
 		if _, err := finish.Exec(ctx, `DELETE FROM outbox_checkpoints WHERE safe_xmin <= $1::xid8`, target); err != nil {
-			return err
+			return int(pruned), err
 		}
 	}
-	return finish.Commit(ctx)
+	return int(pruned), finish.Commit(ctx)
 }
 
 // RotateEpoch 必须在恢复数据库、重新开放服务之前执行；重启本身不调用它。

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -17,6 +18,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 )
+
+const sseWriteTimeout = 15 * time.Second
 
 var pj = protojson.MarshalOptions{UseProtoNames: true}
 
@@ -120,7 +123,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		defer cancel()
 	}
 	src := feed.Source{Log: s.Service.Store.Log, Live: s.Live, Deletions: s.Service.Deletions, Hub: s.Feeds}
-	sink := sseSink{w: w, f: flusher}
+	sink := sseSink{w: w, f: flusher, rc: http.NewResponseController(w), writeTimeout: sseWriteTimeout}
 	if view == "interactions.v1" {
 		err = src.StreamInteractions(ctx, st, after, sink)
 	} else {
@@ -128,16 +131,39 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, feed.ErrDeleted):
+		sink.setWriteDeadline()
 		_, _ = fmt.Fprint(w, "event: session_deleted\ndata: {}\n\n")
+		sink.setWriteDeadline()
+		flusher.Flush()
 	case errors.Is(err, context.DeadlineExceeded) && r.Context().Err() == nil:
+		sink.setWriteDeadline()
 		_, _ = fmt.Fprint(w, "event: token_expired\ndata: {}\n\n")
+		sink.setWriteDeadline()
+		flusher.Flush()
 	}
+}
+
+// sseDelta 在兼容既有 run_id/attempt 字段的同时补充 v2 exec_id/exec_epoch 字段。
+type sseDelta struct {
+	live.Delta
+	ExecID    string `json:"exec_id"`
+	ExecEpoch uint64 `json:"exec_epoch"`
 }
 
 // sseSink 把事件流写成 SSE：已提交事件带 id（seq），供 Last-Event-ID 续传。
 type sseSink struct {
-	w io.Writer
-	f http.Flusher
+	w            io.Writer
+	f            http.Flusher
+	rc           *http.ResponseController
+	writeTimeout time.Duration
+}
+
+func (k sseSink) setWriteDeadline() {
+	if k.rc == nil || k.writeTimeout <= 0 {
+		return
+	}
+	// 每次写出前刷新截止时间，避免零窗口/停滞客户端永久阻塞写入协程。
+	_ = k.rc.SetWriteDeadline(time.Now().Add(k.writeTimeout))
 }
 
 func (k sseSink) Event(e *v2.Event) error {
@@ -145,6 +171,7 @@ func (k sseSink) Event(e *v2.Event) error {
 	if err != nil {
 		return err
 	}
+	k.setWriteDeadline()
 	_, err = fmt.Fprintf(k.w, "id: %d\nevent: event\ndata: %s\n\n", e.GetSeq(), b)
 	return err
 }
@@ -155,23 +182,31 @@ func (k sseSink) Delta(d live.Delta) error {
 		if err != nil {
 			return err
 		}
+		k.setWriteDeadline()
 		_, err = fmt.Fprintf(k.w, "event: stream_cancelled\ndata: %s\n\n", b)
 		return err
 	}
-	b, err := json.Marshal(d)
+	b, err := json.Marshal(sseDelta{
+		Delta:     d,
+		ExecID:    d.RunID,
+		ExecEpoch: uint64(d.Attempt),
+	})
 	if err != nil {
 		return err
 	}
+	k.setWriteDeadline()
 	_, err = fmt.Fprintf(k.w, "event: delta\ndata: %s\n\n", b)
 	return err
 }
 
 func (k sseSink) Ping() error {
+	k.setWriteDeadline()
 	_, err := fmt.Fprint(k.w, ": ping\n\n")
 	return err
 }
 
 func (k sseSink) Flush() error {
+	k.setWriteDeadline()
 	k.f.Flush()
 	return nil
 }

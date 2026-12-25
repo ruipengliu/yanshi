@@ -996,3 +996,42 @@ func TestReapArchiveAfterFinalDestroy(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckNetworkPolicyAdditiveBypass(t *testing.T) {
+	denyAll := `{"metadata":{"name":"deny-all"},"spec":{"podSelector":{},"policyTypes":["Ingress","Egress"]}}`
+	cases := []struct {
+		name    string
+		items   string
+		wantErr bool
+	}{
+		{"valid_deny_all", denyAll, false},
+		{"valid_with_extra_deny", denyAll + `,{"metadata":{"name":"extra-deny"},"spec":{"podSelector":{"matchLabels":{"app":"sbx"}},"policyTypes":["Egress"],"egress":[]}}`, false},
+		{"empty_list", "", true},
+		{"missing_egress", `{"metadata":{"name":"in-only"},"spec":{"podSelector":{},"policyTypes":["Ingress"]}}`, true},
+		{"scoped_selector", `{"metadata":{"name":"scoped"},"spec":{"podSelector":{"matchLabels":{"app":"sbx"}},"policyTypes":["Ingress","Egress"]}}`, true},
+		{"additive_ingress_allow", denyAll + `,{"metadata":{"name":"allow-in"},"spec":{"podSelector":{},"policyTypes":["Ingress"],"ingress":[{}]}}`, true},
+		{"additive_egress_allow", denyAll + `,{"metadata":{"name":"allow-out"},"spec":{"podSelector":{},"policyTypes":["Egress"],"egress":[{"to":[]}]}}`, true},
+		{"deny_all_with_egress_rule", `{"metadata":{"name":"bad-deny"},"spec":{"podSelector":{},"policyTypes":["Ingress","Egress"],"egress":[{}]}}`, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/networkpolicies") {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"items":[`+tc.items+`]}`)
+			}))
+			defer srv.Close()
+			c, err := NewClient(Config{API: srv.URL, Namespace: "sandbox-ns"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = c.CheckNetworkPolicy(context.Background())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("CheckNetworkPolicy err=%v, wantErr=%v", err, tc.wantErr)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package pg
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -60,4 +61,32 @@ func ListSlotFences(ctx context.Context, pool *pgxpool.Pool) (map[int]shard.Slot
 		out[slot] = shard.SlotState(st)
 	}
 	return out, rows.Err()
+}
+
+// SessionSlotArg 返回可用于 SQL 围栏判断的固定槽位编号（兼容 sbx_ 前缀）；非标准 ID 返回 -1。
+func SessionSlotArg(sessionID string) int {
+	slot, err := shard.SessionSlotOf(strings.TrimPrefix(sessionID, "sbx_"))
+	if err != nil {
+		return -1
+	}
+	return slot
+}
+
+// CheckSlotFence 检查会话所在固定槽位在 slot_fences 中是否处于 fenced 状态；
+// 对无法解析槽位的非标准 ID 跳过检查。
+func CheckSlotFence(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, sessionID string) error {
+	slot := SessionSlotArg(sessionID)
+	if slot < 0 {
+		return nil
+	}
+	var fenced bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state = 'fenced')`, slot).Scan(&fenced); err != nil {
+		return err
+	}
+	if fenced {
+		return shard.ErrSlotFenced
+	}
+	return nil
 }

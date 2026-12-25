@@ -58,3 +58,83 @@ func TestRateLimiterTokensAndStreams(t *testing.T) {
 		t.Fatalf("codes = (%d, %d), want (200, 429)", w1.Code, w2.Code)
 	}
 }
+
+func TestRateLimiterLRUEvictionPreservesActiveAttacker(t *testing.T) {
+	now := time.Unix(2000, 0)
+	b := newLRUBuckets(3)
+	if !b.allow("attacker", 1, 1, now) {
+		t.Fatal("attacker initial request should pass")
+	}
+	if b.allow("attacker", 1, 1, now) {
+		t.Fatal("attacker second request should be throttled")
+	}
+	if !b.allow("idle1", 1, 1, now) || !b.allow("idle2", 1, 1, now) {
+		t.Fatal("idle keys should pass")
+	}
+	// 大量新键涌入期间，持续被限流的 attacker 不得被淘汰清零。
+	for i := range 200 {
+		if b.allow("attacker", 1, 1, now) {
+			t.Fatalf("attacker bucket was reset at iteration %d", i)
+		}
+		key := "flood-" + string(rune('a'+i%26)) + "-" + string(rune('A'+(i/26)%26))
+		_ = b.allow(key, 1, 1, now)
+	}
+	if len(b.items) != 3 {
+		t.Fatalf("bucket count = %d, want 3", len(b.items))
+	}
+	if _, ok := b.items["idle1"]; ok {
+		t.Fatal("expected idle1 to be evicted")
+	}
+}
+
+func TestRateLimiterEventsDoesNotConsumeStreamSlot(t *testing.T) {
+	now := time.Unix(3000, 0)
+	rl := NewRateLimiter(RateLimitConfig{
+		UserRPS:        10,
+		UserBurst:      10,
+		MaxUserStreams: 1,
+		Now:            func() time.Time { return now },
+	})
+	srv := &Server{RateLimiter: rl}
+	eventsH := srv.rateLimit("GET /v2/sessions/{id}/events", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})
+	streamH := srv.rateLimit("GET /v2/sessions/{id}/stream", func(w http.ResponseWriter, _ *http.Request) {
+		// 模拟并发持有一个 SSE 连接时发起 /events。
+		er := httptest.NewRequest(http.MethodGet, "/v2/sessions/s1/events", nil)
+		er = er.WithContext(auth.WithPrincipal(er.Context(), auth.Principal{BusinessLine: "bl", EndUser: "u1"}))
+		ew := httptest.NewRecorder()
+		eventsH(ew, er)
+		if ew.Code != http.StatusOK {
+			t.Errorf("/events rejected while stream open: code=%d", ew.Code)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	sr := httptest.NewRequest(http.MethodGet, "/v2/sessions/s1/stream", nil)
+	sr = sr.WithContext(auth.WithPrincipal(sr.Context(), auth.Principal{BusinessLine: "bl", EndUser: "u1"}))
+	sw := httptest.NewRecorder()
+	streamH(sw, sr)
+	if sw.Code != http.StatusOK {
+		t.Fatalf("stream code = %d, want 200", sw.Code)
+	}
+}
+
+func TestModelRoutesExtractTraceAndRateLimit(t *testing.T) {
+	now := time.Unix(4000, 0)
+	rl := NewRateLimiter(RateLimitConfig{
+		UserRPS:   1,
+		UserBurst: 1,
+		Now:       func() time.Time { return now },
+	})
+	srv := &Server{RateLimiter: rl}
+	if !srv.allowModelPrincipal("bl", "u1") {
+		t.Fatal("first model request denied")
+	}
+	w := httptest.NewRecorder()
+	if srv.allowModel(w, "bl", "u1") {
+		t.Fatal("second model request should be rate limited")
+	}
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") != "1" {
+		t.Fatalf("code=%d retry-after=%q", w.Code, w.Header().Get("Retry-After"))
+	}
+}

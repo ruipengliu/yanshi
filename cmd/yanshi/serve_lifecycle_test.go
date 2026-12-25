@@ -211,3 +211,15 @@ func TestListenerLossStopsSiblingBeforeDrain(t *testing.T) {
 		t.Fatal("其他角色未退出")
 	}
 }
+
+func TestHTTPShutdownTimeout(t *testing.T) {
+	if got := httpShutdownTimeout(0); got != 5*time.Second {
+		t.Fatalf("0 -> %v, want 5s", got)
+	}
+	if got := httpShutdownTimeout(2 * time.Second); got != 5*time.Second {
+		t.Fatalf("2s -> %v, want 5s", got)
+	}
+	if got := httpShutdownTimeout(20 * time.Second); got != 20*time.Second {
+		t.Fatalf("20s -> %v, want 20s", got)
+	}
+}

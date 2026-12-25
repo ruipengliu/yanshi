@@ -59,9 +59,12 @@ func (q *Queue) JoinOrBeginEnqueue(ctx context.Context, sid string) (pgx.Tx, boo
 	}
 	if q.table == Sessions {
 		_, err = tx.Exec(ctx, `WITH moved AS (
-			DELETE FROM work_dues WHERE session_id = $1 RETURNING *)
+			DELETE FROM work_dues
+			WHERE session_id = $1
+			  AND ($2::int < 0 OR NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $2 AND state = 'fenced'))
+			RETURNING *)
 			INSERT INTO work_items (session_id, business_line, priority, ord, parked_until, ready_at)
-			SELECT session_id, business_line, priority, ord, due_at, due_at FROM moved`, sid)
+			SELECT session_id, business_line, priority, ord, due_at, due_at FROM moved`, sid, pg.SessionSlotArg(sid))
 		if err != nil {
 			if !joined {
 				_ = tx.Rollback(ctx)

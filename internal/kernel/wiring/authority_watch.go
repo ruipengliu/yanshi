@@ -168,6 +168,9 @@ func combineWatches(watches ...policy.AuthorityWatch) policy.AuthorityWatch {
 }
 
 func (s Stores) watchSession(ctx context.Context, sid string) policy.AuthorityWatch {
+	if s.AuthorityWatch != nil {
+		return s.AuthorityWatch(ctx, sid, "")
+	}
 	if s.memWatch != nil {
 		return s.memWatch.subscribeKeys("ses:" + sid)
 	}
@@ -184,6 +187,9 @@ func (s Stores) watchEndUser(ctx context.Context, eu string) policy.AuthorityWat
 	if eu == "" {
 		return policy.AuthorityWatch{Poll: func() bool { return false }, Stop: func() {}, Trusted: true}
 	}
+	if s.AuthorityWatch != nil {
+		return s.AuthorityWatch(ctx, "", eu)
+	}
 	if s.memWatch != nil {
 		return s.memWatch.subscribeKeys("eu:" + eu)
 	}
@@ -196,6 +202,9 @@ func (s Stores) watchEndUser(ctx context.Context, eu string) policy.AuthorityWat
 }
 
 func (s Stores) authorityWatcher() policy.AuthorityWatcher {
+	if s.AuthorityWatch != nil {
+		return s.AuthorityWatch
+	}
 	if s.shards != nil {
 		return s.shards.authorityWatcher()
 	}

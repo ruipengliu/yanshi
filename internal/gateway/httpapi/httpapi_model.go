@@ -41,12 +41,19 @@ func (s *Server) modelSpeechAdmission(w http.ResponseWriter, r *http.Request, gr
 	return a, true
 }
 
+func (s *Server) modelChat(w http.ResponseWriter, r *http.Request) {
+	s.ModelEndpoint.ServeExecutionChatLimited(w, r, s.allowModelPrincipal)
+}
+
 func (s *Server) modelTranscribe(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel, grant, ok := s.modelRequest(w, r)
 	if !ok {
 		return
 	}
 	defer cancel()
+	if !s.allowModel(w, grant.BusinessLine, grant.EndUser) {
+		return
+	}
 	a, ok := s.modelSpeechAdmission(w, r, grant)
 	if !ok {
 		return
@@ -70,6 +77,9 @@ func (s *Server) modelSynthesize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
+	if !s.allowModel(w, grant.BusinessLine, grant.EndUser) {
+		return
+	}
 	a, ok := s.modelSpeechAdmission(w, r, grant)
 	if !ok {
 		return
@@ -98,6 +108,9 @@ func (s *Server) cancelModelStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
+	if !s.allowModel(w, grant.BusinessLine, grant.EndUser) {
+		return
+	}
 	if err := s.ModelEndpoint.Gateway.CheckDeletion(ctx, grant.Admission().Scope); err != nil {
 		s.fail(w, modelSpeechError(err))
 		return

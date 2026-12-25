@@ -7,9 +7,39 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
+
+const (
+	outboxMaintainBatch = 1000
+	maxOutboxBatches    = 16
+)
+
+type batchMaintainer interface {
+	MaintainBatch(ctx context.Context, clk clock.Clock, batch int) (int, error)
+}
+
+func (j *Janitor) maintainOutbox(ctx context.Context) error {
+	bm, ok := j.Outbox.(batchMaintainer)
+	if !ok {
+		return j.Outbox.Maintain(ctx, j.Clock, outboxMaintainBatch)
+	}
+	for range maxOutboxBatches {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		n, err := bm.MaintainBatch(ctx, j.Clock, outboxMaintainBatch)
+		if err != nil {
+			return err
+		}
+		if n < outboxMaintainBatch {
+			return nil
+		}
+	}
+	return nil
+}
 
 // Sweep 执行保留策略（自动关闭与删除），重新入队未完成的删除（写入删除记录后、入队前崩溃的情况），
 // 并按保留期清理沙箱账本。
@@ -31,7 +61,7 @@ func (j *Janitor) Sweep(ctx context.Context) (result error) {
 			}
 			result = errors.Join(result, err)
 		}
-		if err := j.Outbox.Maintain(ctx, j.Clock, 1000); err != nil {
+		if err := j.maintainOutbox(ctx); err != nil {
 			if !j.ContinueIndependent {
 				return err
 			}

@@ -1,6 +1,7 @@
 package call
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -11,10 +12,13 @@ import (
 	yanshiv2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/gateway/call/callapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/platform/realtime"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 func TestRemoteOrchestratorPrepareAndBounds(t *testing.T) {
 	var seenReq yanshiv2.PrepareCallRequest
+	var seenTrace string
 	var returnModel = "volc/seed-rt"
 	var extraField bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -22,6 +26,7 @@ func TestRemoteOrchestratorPrepareAndBounds(t *testing.T) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		seenTrace = r.Header.Get(tracing.HeaderTraceparent)
 		if err := protojson.Unmarshal(readAllForTest(t, r), &seenReq); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
@@ -40,6 +45,11 @@ func TestRemoteOrchestratorPrepareAndBounds(t *testing.T) {
 				ParametersJson: `{"type":"object"}`,
 			}},
 			InitialTurns: []*yanshiv2.RealtimeTurn{{Role: "user", Text: "Hi"}},
+			FallbackReplies: &yanshiv2.CallFallbackReplies{
+				Unavailable:       "custom unavailable",
+				InvalidParams:     "custom invalid",
+				TranscriptBlocked: "custom blocked",
+			},
 		}
 		b, _ := protojson.Marshal(resp)
 		w.Header().Set("Content-Type", "application/json")
@@ -61,14 +71,21 @@ func TestRemoteOrchestratorPrepareAndBounds(t *testing.T) {
 		t.Fatalf("NewRegistry: %v", err)
 	}
 
+	const incomingTrace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	inReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	inReq.Header.Set(tracing.HeaderTraceparent, incomingTrace)
+	tctx, _, _ := tracing.ExtractHTTP(inReq)
+
 	orch := RemoteOrchestrator{Targets: reg, HTTP: srv.Client()}
 	view := callapi.CallView{
+		Context:      tctx,
 		SessionID:    "ses_1",
 		BusinessLine: "shop",
 		EndUser:      "u1",
 		CallID:       "call_1",
 		FactsThrough: 7,
 		Target:       &yanshiv2.TargetRef{TargetId: "support", Version: "v2"},
+		History:      []*yanshiv2.Event{{Id: "ev_1", Seq: 1}},
 	}
 
 	plan, err := orch.Prepare(view)
@@ -78,8 +95,24 @@ func TestRemoteOrchestratorPrepareAndBounds(t *testing.T) {
 	if plan.Model != "volc/seed-rt" || plan.Config.Voice != "calm" || len(plan.Config.Tools) != 1 || len(plan.Config.History) != 1 {
 		t.Fatalf("unexpected plan: %+v", plan)
 	}
-	if seenReq.GetSessionId() != "ses_1" || seenReq.GetTarget().GetTargetId() != "support" || seenReq.GetFactsThrough() != 7 {
+	if seenTrace != incomingTrace {
+		t.Fatalf("traceparent = %q, want %q", seenTrace, incomingTrace)
+	}
+	if seenReq.GetSessionId() != "ses_1" || seenReq.GetTarget().GetTargetId() != "support" || seenReq.GetFactsThrough() != 7 || len(seenReq.GetRecentEvents()) != 1 {
 		t.Fatalf("unexpected PrepareCallRequest: %+v", &seenReq)
+	}
+	if plan.FallbackReplies == nil || plan.FallbackReplies.Unavailable != "custom unavailable" ||
+		plan.FallbackReplies.InvalidParams != "custom invalid" || plan.FallbackReplies.TranscriptBlocked != "custom blocked" {
+		t.Fatalf("unexpected FallbackReplies: %+v", plan.FallbackReplies)
+	}
+
+	// 取消调用方 ctx 时必须中止远端 Prepare 请求。
+	cctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	cancelledView := view
+	cancelledView.Context = cctx
+	if _, err := orch.Prepare(cancelledView); !errors.Is(err, ErrProvider) {
+		t.Fatalf("expected ErrProvider for canceled context, got %v", err)
 	}
 
 	// Out-of-bound model must fail closed.
@@ -93,6 +126,31 @@ func TestRemoteOrchestratorPrepareAndBounds(t *testing.T) {
 	extraField = true
 	if _, err := orch.Prepare(view); !errors.Is(err, ErrNotSupported) {
 		t.Fatalf("expected ErrNotSupported for unknown JSON field, got %v", err)
+	}
+}
+
+func TestCallAudioCapsOversizedFrameBeforeAppend(t *testing.T) {
+	c := &Call{backlog: 4}
+	maxBytes := c.backlog * realtime.FrameBytes
+	huge := make([]byte, 16<<20)
+	for i := range huge {
+		huge[i] = byte(i % 251)
+	}
+	c.Audio(huge)
+	wantDrop := len(huge) - maxBytes
+	wantDrop += (realtime.FrameBytes - wantDrop%realtime.FrameBytes) % realtime.FrameBytes
+	wantLen := len(huge) - wantDrop
+	if len(c.buf) > maxBytes || cap(c.buf) > maxBytes {
+		t.Fatalf("buf len=%d cap=%d exceeds maxBytes=%d", len(c.buf), cap(c.buf), maxBytes)
+	}
+	if len(c.buf) != wantLen {
+		t.Fatalf("buf len=%d, want %d", len(c.buf), wantLen)
+	}
+	tailWant := huge[wantDrop:]
+	for i := range tailWant {
+		if c.buf[i] != tailWant[i] {
+			t.Fatalf("buf[%d]=%d, want %d", i, c.buf[i], tailWant[i])
+		}
 	}
 }
 

@@ -374,18 +374,27 @@ func (c *Controller) Reap(ctx context.Context) error {
 }
 
 func (c *Controller) reapWorkspace(ctx context.Context, id string) error {
+	// ClaimIdle 已移除原活跃行；先写入短重试租约，避免控制器在 Stop 期间崩溃造成孤儿沙箱。
+	retryTTL := min(time.Minute, c.IdleTTL)
+	leaseAt := c.Clock.Now().Add(-c.IdleTTL + retryTTL)
+	leaseCtx, leaseCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	leaseErr := c.Activity.Touch(leaseCtx, id, leaseAt)
+	leaseCancel()
+	if leaseErr != nil {
+		c.Logger.Warn("sandbox reap retry lease touch failed", "sandbox", id, "err_code", tracing.ErrorCode(leaseErr))
+	}
 	if gone, err := c.recheckWorkspace(ctx, id); gone || err != nil {
 		if gone {
-			return err
+			return errors.Join(leaseErr, err)
 		}
-		return errors.Join(err, c.retryReap(ctx, id))
+		return errors.Join(leaseErr, err, c.retryReap(ctx, id))
 	}
 	stopErr := c.Provider.Stop(ctx, id)
 	// 即使 Stop 报错，归档也可能已经提交，晚于 Janitor 最后一轮销毁。
 	if gone, err := c.recheckWorkspace(ctx, id); gone {
-		return err
+		return errors.Join(leaseErr, err)
 	} else if err != nil {
-		return errors.Join(stopErr, err, c.retryReap(ctx, id))
+		return errors.Join(leaseErr, stopErr, err, c.retryReap(ctx, id))
 	}
 	switch {
 	case errors.Is(stopErr, ErrWorkspaceTooLarge):
@@ -393,12 +402,15 @@ func (c *Controller) reapWorkspace(ctx context.Context, id string) error {
 	case errors.Is(stopErr, ErrStopConflict):
 		c.Logger.Warn("sandbox stop hit concurrent updates", "sandbox", id)
 	case stopErr != nil:
-		return errors.Join(stopErr, c.retryReap(ctx, id))
+		return errors.Join(leaseErr, stopErr, c.retryReap(ctx, id))
 	default:
+		delCtx, delCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		delErr := c.Activity.Delete(delCtx, id)
+		delCancel()
 		c.Logger.Info("sandbox stopped (idle)", "sandbox", id)
-		return nil
+		return errors.Join(leaseErr, delErr)
 	}
-	return c.retryReap(ctx, id)
+	return errors.Join(leaseErr, c.retryReap(ctx, id))
 }
 
 func (c *Controller) retryReap(ctx context.Context, id string) error {

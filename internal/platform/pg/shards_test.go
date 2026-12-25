@@ -3,6 +3,7 @@ package pg
 import (
 	"io/fs"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -94,21 +95,28 @@ func TestKernelMigrationsExcludeVectorAndMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 1 || files[0] != "migrations/0001_init.sql" {
-		t.Fatalf("expected single squashed migration migrations/0001_init.sql, got %v", files)
+	want := []string{"migrations/0001_init.sql", "migrations/0002_perf_tuning.sql"}
+	if !slices.Equal(files, want) {
+		t.Fatalf("expected kernel migrations %v, got %v", want, files)
 	}
-	b, err := fs.ReadFile(kfs, files[0])
-	if err != nil {
-		t.Fatalf("read %s: %v", files[0], err)
+	hasDataGrants := false
+	for _, f := range files {
+		b, err := fs.ReadFile(kfs, f)
+		if err != nil {
+			t.Fatalf("read %s: %v", f, err)
+		}
+		lower := strings.ToLower(string(b))
+		if strings.Contains(lower, "create extension") && strings.Contains(lower, "vector") {
+			t.Errorf("kernel migration %s must not require vector extension", f)
+		}
+		if strings.Contains(lower, "create table memories") || strings.Contains(lower, "create table memory_") {
+			t.Errorf("kernel migration %s must not create legacy memory tables", f)
+		}
+		if strings.Contains(lower, "create table data_grants") {
+			hasDataGrants = true
+		}
 	}
-	lower := strings.ToLower(string(b))
-	if strings.Contains(lower, "create extension") && strings.Contains(lower, "vector") {
-		t.Errorf("kernel migration %s must not require vector extension", files[0])
-	}
-	if strings.Contains(lower, "create table memories") || strings.Contains(lower, "create table memory_") {
-		t.Errorf("kernel migration %s must not create legacy memory tables", files[0])
-	}
-	if !strings.Contains(lower, "create table data_grants") {
+	if !hasDataGrants {
 		t.Fatal("kernel migrations must include data_grants table")
 	}
 }

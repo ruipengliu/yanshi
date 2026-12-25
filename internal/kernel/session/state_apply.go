@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -24,6 +25,9 @@ func (s *State) apply(e *v2.Event) error {
 		}
 		s.SessionID, s.Created, s.Target, s.Seq = e.GetSessionId(), c, c.GetTarget(), e.GetSeq()
 		s.CreatedEnvelope = e.GetEnvelope()
+		if s.cachedTaint == nil {
+			s.cachedTaint = new(atomic.Pointer[taintCache])
+		}
 		return nil
 	}
 	if e.GetSessionId() != s.SessionID {
@@ -224,6 +228,7 @@ func (s *State) apply(e *v2.Event) error {
 		}
 		s.ActiveCall = nil
 		s.pendingCallTools = nil
+		s.streamToolRequests = nil
 	default:
 		return fmt.Errorf("unknown event payload %T", e.GetPayload())
 	}

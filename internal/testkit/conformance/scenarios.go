@@ -194,6 +194,128 @@ func (h *harness) testMultiTurnFollowup(ctx context.Context) error {
 	return nil
 }
 
+func (h *harness) testMandatoryConstraintReject(ctx context.Context) error {
+	raw, err := protojson.Marshal(&v2.NegotiateRequest{
+		ProtocolMajor:           2,
+		ProtocolMinor:           0,
+		GuaranteeTier:           orchestrator.TierL0Mediated,
+		SupportedMandatoryKinds: []string{"unknown_mandatory_kind"},
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.deciderURL+"/negotiate", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := h.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		return fmt.Errorf("POST /negotiate with unknown mandatory kind returned HTTP %d, want 422: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var neg v2.NegotiateResponse
+	if err := protojson.Unmarshal(body, &neg); err != nil {
+		return fmt.Errorf("decode rejection NegotiateResponse: %w", err)
+	}
+	if neg.GetRejectionCode() == "" {
+		return fmt.Errorf("expected non-empty rejection_code for unknown mandatory kind")
+	}
+	return nil
+}
+
+func (h *harness) testExactSnapshotContinuity(ctx context.Context) error {
+	sid, err := h.svc.Create(ctx, service.CreateRequest{
+		BusinessLine: conformanceBusinessLine,
+		EndUser:      conformanceEndUser,
+		TargetID:     conformanceTargetID,
+	})
+	if err != nil {
+		return err
+	}
+	sub, err := h.svc.SubmitWithID(ctx, sid, "conf-snap-1", model.TextBlocks("snapshot check"))
+	if err != nil {
+		return err
+	}
+	st, err := h.svc.Load(ctx, sid)
+	if err != nil {
+		return err
+	}
+	if err := h.svc.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{
+		ExecutionStarted: &v2.ExecutionStarted{ExecId: sub.ExecID, BizVersion: "1", ExecEpoch: 1},
+	}}); err != nil {
+		return err
+	}
+	seedSnap := []byte(`{"step":1,"cursor":"alpha"}`)
+	seedVer := "conf-snap-v1"
+	if _, err := h.svc.SubmitProposal(ctx, sid, &v2.Proposal{
+		ProposalId:       "prop-snap-seed",
+		ExecId:           sub.ExecID,
+		ExecEpoch:        1,
+		ExpectedStateRev: 0,
+		ConsumedSeq:      st.Seq,
+		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		NewExactSnapshot: seedSnap,
+		BizStateVersion:  seedVer,
+	}, nil); err != nil {
+		return fmt.Errorf("seed exact_snapshot: %w", err)
+	}
+	st, err = h.svc.Load(ctx, sid)
+	if err != nil {
+		return err
+	}
+	req, err := h.svc.BuildDecideRequest(ctx, st, sub.ExecID)
+	if err != nil {
+		return fmt.Errorf("build decide request with exact_snapshot: %w", err)
+	}
+	if !bytes.Equal(req.GetExactSnapshot(), seedSnap) || req.GetBizStateVersion() != seedVer {
+		return fmt.Errorf("exact_snapshot not forwarded: got (%q, %q), want (%q, %q)", req.GetExactSnapshot(), req.GetBizStateVersion(), seedSnap, seedVer)
+	}
+	client := decider.Client{
+		URL:     h.deciderURL,
+		HTTP:    h.httpClient,
+		Profile: decider.StandardProfile(decider.TierL0Mediated),
+	}
+	// 无状态 echo Decider 可直接返回 DONE；有状态 Decider 若返回 CONTINUE 并更新 exact_snapshot，继续校验下一轮透传。
+	for step := range 4 {
+		prop, err := client.HandleDecideStream(ctx, req, func(decider.DraftDelta) {})
+		if err != nil {
+			return fmt.Errorf("decide step %d with exact_snapshot: %w", step+1, err)
+		}
+		wantNextSnap := append([]byte(nil), prop.GetNewExactSnapshot()...)
+		wantNextVer := prop.GetBizStateVersion()
+		if _, err := h.svc.SubmitProposal(ctx, sid, prop, nil); err != nil {
+			return fmt.Errorf("commit step %d proposal: %w", step+1, err)
+		}
+		st, err = h.svc.Load(ctx, sid)
+		if err != nil {
+			return err
+		}
+		if prop.GetControl().GetKind() == v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
+			return nil
+		}
+		if prop.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+			return nil
+		}
+		req, err = h.svc.BuildDecideRequest(ctx, st, sub.ExecID)
+		if err != nil {
+			return fmt.Errorf("build follow-up decide request step %d: %w", step+2, err)
+		}
+		if !bytes.Equal(req.GetExactSnapshot(), wantNextSnap) || req.GetBizStateVersion() != wantNextVer {
+			return fmt.Errorf("step %d exact_snapshot continuity mismatch: got (%q, %q), want (%q, %q)", step+2, req.GetExactSnapshot(), req.GetBizStateVersion(), wantNextSnap, wantNextVer)
+		}
+	}
+	return fmt.Errorf("stateful exact_snapshot continuation did not terminate within 4 steps")
+}
+
 func (h *harness) testStepTokenModelGate(ctx context.Context) error {
 	sid, err := h.svc.Create(ctx, service.CreateRequest{
 		BusinessLine: conformanceBusinessLine,

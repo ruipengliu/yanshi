@@ -180,6 +180,69 @@ func TestReapRetriesRecoverableStopErrors(t *testing.T) {
 	}
 }
 
+type inspectStopProvider struct {
+	*sandbox.Fake
+	onStop func(ctx context.Context, id string) error
+}
+
+func (p inspectStopProvider) Stop(ctx context.Context, id string) error {
+	if p.onStop != nil {
+		if err := p.onStop(ctx, id); err != nil {
+			return err
+		}
+	}
+	return p.Fake.Stop(ctx, id)
+}
+
+func TestReapWritesRetryLeaseBeforeStop(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1000, 0))
+	fake := sandbox.NewFake()
+	act := sandbox.NewMemActivity()
+	var sawLeaseDuringStop bool
+	c := &sandbox.Controller{
+		Provider: inspectStopProvider{
+			Fake: fake,
+			onStop: func(ctx context.Context, id string) error {
+				has, err := act.Contains(ctx, id)
+				if err != nil {
+					return err
+				}
+				sawLeaseDuringStop = has
+				if id == "sbx_fail" {
+					return errors.New("boom")
+				}
+				return nil
+			},
+		},
+		Activity: act,
+		Clock:    clk,
+		IdleTTL:  10 * time.Minute,
+	}
+	for _, id := range []string{"sbx_ok", "sbx_fail"} {
+		if err := fake.Ensure(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := act.Touch(ctx, id, clk.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clk.Advance(15 * time.Minute)
+	err := c.Reap(ctx)
+	if err == nil {
+		t.Fatal("expected reap error for sbx_fail")
+	}
+	if !sawLeaseDuringStop {
+		t.Fatal("expected retry lease activity row to exist before Provider.Stop")
+	}
+	if has, _ := act.Contains(ctx, "sbx_ok"); has {
+		t.Fatal("expected activity row deleted after successful Stop")
+	}
+	if has, _ := act.Contains(ctx, "sbx_fail"); !has {
+		t.Fatal("expected activity row retained after failed Stop")
+	}
+}
+
 func TestWithdrawnStepClearsLateActivity(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()

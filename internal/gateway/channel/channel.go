@@ -68,6 +68,8 @@ type Handler struct {
 	IDs          ids.Generator
 	Logger       *slog.Logger
 	ClientAccess *auth.ClientAccess
+	// AllowRequest 非 nil 时在处理客户端请求（NodeMessage_Request）前执行限流检查。
+	AllowRequest func(businessLine, endUser string) bool
 }
 
 var errForbidden = errors.New("forbidden")
@@ -234,6 +236,13 @@ func (c *Conn) Handle(m *v2.NodeMessage) bool {
 			}
 		}
 	case *v2.NodeMessage_Request:
+		if c.h.AllowRequest != nil && !c.h.AllowRequest(c.id.BusinessLine, c.id.EndUser) {
+			_ = c.send(&v2.GatewayMessage{Msg: &v2.GatewayMessage_Response{Response: &v2.ClientResponse{
+				RequestId: m.Request.GetRequestId(),
+				Error:     &v2.ClientError{Code: "rate_limited", Message: "rate limit exceeded"},
+			}}})
+			return true
+		}
 		if _, ok := m.Request.GetOp().(*v2.ClientRequest_CreateSession); !ok {
 			c.touch()
 		}

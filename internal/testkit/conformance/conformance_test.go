@@ -177,3 +177,70 @@ func TestDecideReplayRejectsTrailingNDJSON(t *testing.T) {
 		t.Fatalf("expected trailing line rejection, got %v", err)
 	}
 }
+
+func TestConformanceCatchesBadMandatoryNegotiate(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /negotiate", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"protocolMajor":2,"guaranteeTier":"TIER_L0_MEDIATED"}`)
+	})
+	mux.Handle("/decide", orchestrator.HTTPHandler(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+		return &v2.Proposal{
+			ProposalId: "p-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+			ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+			Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		}, nil
+	}), nil))
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	report, err := Run(t.Context(), Options{DeciderURL: srv.URL, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("conformance.Run: %v", err)
+	}
+	if report.Passed() {
+		t.Fatal("expected conformance suite to reject /negotiate accepting unknown mandatory kinds")
+	}
+	for _, c := range report.Cases {
+		if c.Name == "mandatory_constraint_negotiation_reject" && c.Passed {
+			t.Fatal("expected mandatory_constraint_negotiation_reject to fail")
+		}
+	}
+}
+
+func TestConformanceVerifiesStatefulExactSnapshot(t *testing.T) {
+	var sawStep2 bool
+	mux := orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+		if string(req.GetExactSnapshot()) == `{"step":1,"cursor":"alpha"}` && req.GetBizStateVersion() == "conf-snap-v1" {
+			return &v2.Proposal{
+				ProposalId: "p-snap-2", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+				Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+				NewExactSnapshot: []byte(`{"step":2,"cursor":"beta"}`),
+				BizStateVersion:  "conf-snap-v2",
+			}, nil
+		}
+		if string(req.GetExactSnapshot()) == `{"step":2,"cursor":"beta"}` && req.GetBizStateVersion() == "conf-snap-v2" {
+			sawStep2 = true
+		}
+		return &v2.Proposal{
+			ProposalId: "p-done-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
+			ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
+			Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		}, nil
+	}), "", nil)
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	var out bytes.Buffer
+	report, err := Run(t.Context(), Options{DeciderURL: srv.URL, Timeout: 10 * time.Second, Out: &out})
+	if err != nil || !report.Passed() {
+		t.Fatalf("conformance.Run failed: %v\n%s", err, out.String())
+	}
+	if !sawStep2 {
+		t.Fatal("expected stateful decider to receive step 2 exact_snapshot")
+	}
+}

@@ -220,6 +220,108 @@ def test_model_gateway_client_forwards_step_token_and_traceparent() -> None:
         srv.shutdown()
 
 
+def test_async_decider_ergonomics_and_model_stream() -> None:
+    import asyncio
+    import base64
+
+    from yanshi import HTTPExecutionChecker
+
+    # Enriched DecideContext + ProposalBuilder state/wait_timer/continue_step
+    ctx = DecideContext.from_payload(
+        {
+            "sessionId": "s1",
+            "execId": "e1",
+            "execEpoch": "1",
+            "stateRev": "2",
+            "factsThrough": "4",
+            "exactSnapshot": base64.b64encode(b"snap-bytes").decode("ascii"),
+            "bizStateVersion": "v3",
+            "capabilities": [{"capabilityId": "c1", "capabilityVersion": "1"}],
+            "validSummaries": [{"summaryId": "sum1", "fromSeq": "1", "throughSeq": "2"}],
+            "activeDataLabels": ["pii"],
+            "supersededFacts": [{"fromSeq": "1", "throughSeq": "2"}],
+        }
+    )
+    assert ctx.exact_snapshot == b"snap-bytes"
+    assert ctx.biz_state_version == "v3"
+    assert ctx.capabilities[0]["capabilityId"] == "c1"
+    assert ctx.valid_summaries[0]["summaryId"] == "sum1"
+    assert ctx.active_data_labels == ["pii"]
+    assert ctx.superseded_facts == [{"fromSeq": 1, "throughSeq": 2}]
+
+    prop_timer = ctx.proposal().state(b"next", biz_state_version="v4").wait_timer("2026-12-26T00:00:00Z").build()
+    assert base64.b64decode(prop_timer["newExactSnapshot"]) == b"next"
+    assert prop_timer["bizStateVersion"] == "v4"
+    assert prop_timer["control"] == {"kind": "WAIT_OR_DONE_KIND_WAIT_TIMER", "resumeAt": "2026-12-26T00:00:00Z"}
+
+    prop_cont = ctx.proposal().state(artifact_ref="artifact://x").continue_step().build()
+    assert prop_cont["newExactSnapshotArtifactRef"] == "artifact://x"
+    assert prop_cont["control"] == {"kind": "WAIT_OR_DONE_KIND_CONTINUE"}
+
+    # Body limit enforcement (413)
+    def ok_handler(c: DecideContext):
+        return c.proposal().done()
+
+    with TestClient(DeciderApp(ok_handler, max_body_bytes=64)) as client:
+        resp = client.post("/decide", content=b"{" + b" " * 100 + b"}", headers={"Content-Type": "application/json"})
+        assert resp.status_code == 413
+
+    # SSE model gateway + acheck_execution
+    class SSEHandler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            if self.path == "/v2/internal/effects/check-execution":
+                body = json.dumps(
+                    {
+                        "requestId": "chk1",
+                        "authorized": True,
+                        "revocationEpoch": 1,
+                        "validUntil": "2026-12-26T00:00:00Z",
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n')
+            self.wfile.write(b": keepalive\n\n")
+            self.wfile.write(b'data: {"choices":[{"delta":{"content":"!"}}]}\n\n')
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    srv = HTTPServer(("127.0.0.1", 0), SSEHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        base = f"http://127.0.0.1:{srv.server_port}"
+        gw = ModelGatewayClient(base)
+        checker = HTTPExecutionChecker(f"{base}/v2/internal/effects/check-execution", "tok")
+
+        async def run() -> None:
+            chunks = [
+                c
+                async for c in gw.astream_chat_completions(
+                    step_token="st",
+                    model="echo/any",
+                    messages=[{"role": "user", "content": "hi"}],
+                )
+            ]
+            assert [c["choices"][0]["delta"]["content"] for c in chunks] == ["hi", "!"]
+            chk = await checker.acheck_execution({"requestId": "chk1"})
+            assert chk["authorized"] is True
+
+        asyncio.run(run())
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_live_yanshi_conformance_against_python_decider() -> None:
     app = DeciderApp()
 

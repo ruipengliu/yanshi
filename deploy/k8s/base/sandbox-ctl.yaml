@@ -20,6 +20,12 @@ spec:
       labels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: sandbox-ctl}
     spec:
       serviceAccountName: yanshi-sandbox-ctl
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: sandbox-ctl}
       containers:
         - name: yanshi
           image: yanshi
@@ -30,3 +36,21 @@ spec:
             -businesslines=/etc/yanshi/businesslines, -pricing=/etc/yanshi/pricing/pricing.yaml, -blob=s3, -notify-shards=16]
           resources:
             requests: {cpu: 500m, memory: 512Mi}
+            limits: {cpu: "1", memory: 1Gi}
+          volumeMounts:
+            - {name: approval-pub-keys, mountPath: /etc/yanshi/keys/approval-pub, readOnly: true}
+            - {name: execution-pub-keys, mountPath: /etc/yanshi/keys/execution-pub, readOnly: true}
+      volumes:
+        - name: approval-pub-keys
+          secret: {secretName: yanshi-approval-pub-keys}
+        - name: execution-pub-keys
+          secret: {secretName: yanshi-execution-pub-keys}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: yanshi-sandbox-ctl
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: sandbox-ctl}

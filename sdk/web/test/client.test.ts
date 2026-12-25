@@ -434,3 +434,22 @@ test("reconnect resubscribes each Session from its subscribers' earliest seq", a
   );
   c.stop();
 });
+
+test("handshakeTimeoutMs aborts a half-open socket and triggers reconnect", async () => {
+  const net = new FakeNetwork();
+  const disconnects: unknown[] = [];
+  const c = client(net, {
+    handshakeTimeoutMs: 25,
+    onDisconnected: (reason) => disconnects.push(reason),
+  });
+  const first = await net.socket(1);
+  first.open();
+  // Never send welcome; client must abort and reconnect.
+  const second = await net.socket(2);
+  assert.equal(disconnects.length, 1);
+  assert.match(String(disconnects[0]), /handshake timeout/);
+  second.open();
+  second.welcome();
+  assert.equal(c.connected, true);
+  c.stop();
+});

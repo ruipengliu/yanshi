@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
 type countingQueue struct {
@@ -163,5 +164,134 @@ func TestPoisonStepFailsExecutionAfterMaxModelErrors(t *testing.T) {
 	exec := loaded.Executions["exec1"]
 	if exec == nil || exec.Status != session.ExecutionFailed || exec.FailureCode != "decider_failed" {
 		t.Fatalf("exec = %+v, want ExecutionFailed(decider_failed)", exec)
+	}
+}
+
+func gatherRunTerminalMetrics(t *testing.T, status, agent string) (float64, uint64) {
+	t.Helper()
+	families, err := metrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var finished float64
+	var durationCount uint64
+	for _, fam := range families {
+		for _, m := range fam.GetMetric() {
+			var gotStatus, gotAgent string
+			for _, lp := range m.GetLabel() {
+				switch lp.GetName() {
+				case "status":
+					gotStatus = lp.GetValue()
+				case "agent":
+					gotAgent = lp.GetValue()
+				}
+			}
+			if gotStatus != status || gotAgent != agent {
+				continue
+			}
+			switch fam.GetName() {
+			case "yanshi_runs_finished_total":
+				finished = m.GetCounter().GetValue()
+			case "yanshi_run_duration_seconds":
+				durationCount = m.GetHistogram().GetSampleCount()
+			}
+		}
+	}
+	return finished, durationCount
+}
+
+func TestTerminalMetricsRecordedWithoutTracing(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC))
+	store := &session.Store{Log: memlog.New(), IDs: ids.Sequential("m"), Clock: clk}
+	q := memqueue.New(clk)
+	reg, err := target.NewRegistry(&target.Target{
+		BusinessLine: "bl", ID: "metrics-target", Version: "v1", Default: true,
+		Decider: target.DeciderEndpoint{URL: "http://127.0.0.1:1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent := "metrics-target@v1"
+	beforeDone, beforeDoneDur := gatherRunTerminalMetrics(t, "done", agent)
+	beforeFail, beforeFailDur := gatherRunTerminalMetrics(t, "failed", agent)
+
+	created := &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
+		BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "metrics-target", Version: "v1"},
+	}}}
+
+	// 1. 验证 ExecutionDone 在 Tracer == nil 时记录且不重复计数。
+	doneSID := "ses_v1_000_000_done"
+	stDone := &session.State{SessionID: doneSID}
+	if err := store.Commit(ctx, stDone, created, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec_done"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Enqueue(ctx, doneSID, workqueue.Class{}); err != nil {
+		t.Fatal(err)
+	}
+	wDone := New(Config{
+		ID: "w-done", Store: store, Queue: q, Targets: reg,
+		ExecutionLoops: fakeLoops{loop: fakeLoop{decide: func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+			clk.Advance(2 * time.Second)
+			return &v2.Proposal{
+				ProposalId: "p-done", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(), ExpectedStateRev: req.GetStateRev(),
+				ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			}, nil
+		}}},
+		ExecutionService: fakeExecService{
+			submit: func(ctx context.Context, sid string, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+				st, err := store.Load(ctx, sid)
+				if err != nil {
+					return nil, err
+				}
+				ev := &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+					ExecId: p.GetExecId(), ExecEpoch: p.GetExecEpoch(), ProposalId: p.GetProposalId(),
+					StateRev: p.GetExpectedStateRev() + 1, ConsumedSeq: p.GetConsumedSeq(),
+					ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+				}}}
+				if err := store.Commit(ctx, st, ev); err != nil {
+					return nil, err
+				}
+				return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil
+			},
+		},
+	})
+	for range 3 {
+		if _, err := wDone.Step(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wDone.observeAttempt()
+	afterDone, afterDoneDur := gatherRunTerminalMetrics(t, "done", agent)
+	if afterDone-beforeDone != 1 || afterDoneDur-beforeDoneDur != 1 {
+		t.Fatalf("done metrics delta = (%v, %d), want (1, 1)", afterDone-beforeDone, afterDoneDur-beforeDoneDur)
+	}
+
+	// 2. 验证 ExecutionFailed 在 Tracer == nil 时记录且不重复计数。
+	failSID := "ses_v1_000_000_fail"
+	stFail := &session.State{SessionID: failSID}
+	if err := store.Commit(ctx, stFail, created, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec_fail"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Enqueue(ctx, failSID, workqueue.Class{}); err != nil {
+		t.Fatal(err)
+	}
+	wFail := New(Config{
+		ID: "w-fail", Store: store, Queue: q, Targets: reg,
+		ExecutionLoops: fakeLoops{loop: fakeLoop{decide: func(context.Context, *v2.DecideRequest) (*v2.Proposal, error) {
+			clk.Advance(time.Second)
+			return nil, errors.New("boom")
+		}}},
+		ExecutionService: fakeExecService{},
+		MaxModelErrors:   1,
+	})
+	for range 3 {
+		_, _ = wFail.Step(ctx)
+	}
+	wFail.observeAttempt()
+	afterFail, afterFailDur := gatherRunTerminalMetrics(t, "failed", agent)
+	if afterFail-beforeFail != 1 || afterFailDur-beforeFailDur != 1 {
+		t.Fatalf("failed metrics delta = (%v, %d), want (1, 1)", afterFail-beforeFail, afterFailDur-beforeFailDur)
 	}
 }

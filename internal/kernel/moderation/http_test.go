@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -150,5 +152,64 @@ func TestHTTPRejectsUncheckedMediaFailClosed(t *testing.T) {
 				t.Fatalf("expected HTTP endpoint not to be called for unsupported %s media", name)
 			}
 		})
+	}
+}
+
+func TestHTTPAllowMediaAndTracePropagation(t *testing.T) {
+	var seenBody map[string]any
+	var seenTrace string
+	mod := HTTP{
+		URL:        "https://mod.example.test/check",
+		AllowMedia: true,
+		Client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			seenTrace = r.Header.Get("traceparent")
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &seenBody); err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			_, _ = w.WriteString(`{"block":false,"labels":[]}`)
+			return w.Result(), nil
+		})},
+	}
+	inReq := httptest.NewRequest(http.MethodPost, "/", nil)
+	const wantTrace = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+	inReq.Header.Set("traceparent", wantTrace)
+	// 验证通过 tracing.ExtractHTTP 写入上下文的 traceparent 会透传到出站审核请求。
+	ctx, _, ok := tracing.ExtractHTTP(inReq)
+	if !ok {
+		t.Fatal("ExtractHTTP failed")
+	}
+	req := Request{
+		Stage:        Input,
+		BusinessLine: "biz",
+		SessionID:    "ses_secret",
+		Text:         "check media",
+		Images:       []Image{{ArtifactID: "art_img_secret", MimeType: "image/png", Size: 1234, SHA256: "abc123"}},
+		Audio:        []Audio{{ArtifactID: "art_aud_secret", MimeType: "audio/wav", Size: 5678, SHA256: "def456"}},
+	}
+	v, err := Check(ctx, mod, req)
+	if err != nil || v.Block {
+		t.Fatalf("Check failed: v=%+v err=%v", v, err)
+	}
+	if seenTrace != wantTrace {
+		t.Fatalf("traceparent = %q, want %q", seenTrace, wantTrace)
+	}
+	rawJSON, _ := json.Marshal(seenBody)
+	if strings.Contains(string(rawJSON), "art_img_secret") || strings.Contains(string(rawJSON), "ses_secret") {
+		t.Fatalf("leaked internal IDs in moderation payload: %s", rawJSON)
+	}
+	imgs := seenBody["images"].([]any)
+	img := imgs[0].(map[string]any)
+	if img["mime_type"] != "image/png" || img["size"] != float64(1234) || img["sha256"] != "abc123" {
+		t.Fatalf("unexpected image metadata: %+v", img)
+	}
+	auds := seenBody["audio"].([]any)
+	aud := auds[0].(map[string]any)
+	if aud["mime_type"] != "audio/wav" || aud["size"] != float64(5678) || aud["sha256"] != "def456" {
+		t.Fatalf("unexpected audio metadata: %+v", aud)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -39,6 +40,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence/pgpresence"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
@@ -62,12 +64,17 @@ import (
 
 // Stores 是纯 L0 内核所需的全部存储集合（不含向量记忆表与 pgvector 依赖）。
 type Stores struct {
-	pgPool           *pgxpool.Pool
-	pgNotifier       *pg.Notifier
-	memWatch         *memAuthorityWatch
-	shards           *storeRouter
-	memTx            *effect.MemTx
-	memSummaries     *summary.Mem
+	pgPool       *pgxpool.Pool
+	pgNotifier   *pg.Notifier
+	memWatch     *memAuthorityWatch
+	shards       *storeRouter
+	shardLocator *atomic.Pointer[shard.AtomicLocator]
+	memTx        *effect.MemTx
+	memSummaries *summary.Mem
+	// ExecutionTx 允许非 PostgreSQL 存储后端注入单会话执行事务。
+	ExecutionTx service.ExecutionTransaction
+	// AuthorityWatch 允许非 PostgreSQL 存储后端注入权威变更订阅工厂。
+	AuthorityWatch   policy.AuthorityWatcher
 	Outbox           outbox.Store
 	Effects          effect.Effects
 	ProposalReceipts effect.ProposalReceipts
@@ -166,9 +173,24 @@ func Postgres(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock) Stores {
 	return PostgresShard(pool, n, clk, shard.DefaultLocator(), 0)
 }
 
+// BindLocator 将分片存储内部定位器切换为 Sharded 维护的热重载路由表。
+func (s Stores) BindLocator(loc *shard.AtomicLocator) {
+	if loc != nil && s.shardLocator != nil {
+		s.shardLocator.Store(loc)
+	}
+}
+
 func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator shard.Locator, id int) Stores {
+	loc := new(atomic.Pointer[shard.AtomicLocator])
+	if len(locator.Shards()) > 0 {
+		loc.Store(shard.NewAtomicLocator(locator, locator.Shards()))
+	}
 	selectPool := func(tgt shard.Target) (*pgxpool.Pool, error) {
-		got, err := locator.Locate(tgt)
+		cur := locator
+		if shared := loc.Load(); shared != nil {
+			cur = shared.Load()
+		}
+		got, err := cur.Locate(tgt)
 		if err != nil {
 			return nil, err
 		}
@@ -186,6 +208,7 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 	return Stores{
 		pgPool:           pool,
 		pgNotifier:       n,
+		shardLocator:     loc,
 		ModelStreams:     pgmodelstream.Store{Pool: pool, Notifier: n},
 		Revocations:      revocation.Protect(pgrevocation.Store{Pool: pool, Notifier: n}, d),
 		Budgets:          usage.ProtectBudgets(pgusage.Budgets{Pool: pool}, d),
@@ -271,6 +294,9 @@ func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Se
 }
 
 func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
+	if s.ExecutionTx != nil {
+		return s.ExecutionTx
+	}
 	if s.shards != nil {
 		return s.shards.executionTx(base)
 	}

@@ -237,6 +237,16 @@ func (t *Tracer) StartWithRemote(ctx context.Context, name Name, attrs ...Attrib
 		s.remoteTrace = true
 		s.traceFlags = tc.Flags
 		s.traceState = tc.State
+		var runID string
+		for _, a := range s.attrs {
+			if a.Key == FieldRun {
+				runID = a.Value.String()
+				break
+			}
+		}
+		if runID != "" && !hasAttr(s.attrs, FieldLinkTraceID) {
+			s.set(slog.String(FieldLinkTraceID, TraceID(runID)))
+		}
 		s.mu.Unlock()
 	}
 	return s, s.Context(ctx)
@@ -290,10 +300,14 @@ func (s *Span) Child(name Name) *Span {
 	flags := s.traceFlags
 	state := s.traceState
 	var inherited []slog.Attr
+	var runID string
 	for _, attr := range s.attrs {
 		switch attr.Key {
-		case FieldSession, FieldRun, FieldAttempt, FieldCall, FieldWorker, FieldKind, FieldBizVersion, FieldExecEpoch, FieldEffectID:
+		case FieldSession, FieldRun, FieldAttempt, FieldCall, FieldWorker, FieldKind, FieldBizVersion, FieldExecEpoch, FieldEffectID, FieldLinkTraceID:
 			inherited = append(inherited, attr)
+			if attr.Key == FieldRun {
+				runID = attr.Value.String()
+			}
 		}
 	}
 	s.mu.RUnlock()
@@ -311,6 +325,9 @@ func (s *Span) Child(name Name) *Span {
 	child.traceFlags = flags
 	child.traceState = state
 	child.attrs = append(child.attrs, inherited...)
+	if remote && runID != "" && !hasAttr(child.attrs, FieldLinkTraceID) {
+		child.set(slog.String(FieldLinkTraceID, TraceID(runID)))
+	}
 	child.mu.Unlock()
 	return child
 }
@@ -327,12 +344,20 @@ func (s *Span) Set(attrs ...Attribute) {
 		case "":
 			continue
 		case FieldRun:
+			runID := a.attr.Value.String()
 			if !s.remoteTrace {
-				s.traceID = TraceID(a.attr.Value.String())
+				s.traceID = TraceID(runID)
+			} else if runID != "" && !hasAttr(s.attrs, FieldLinkTraceID) {
+				// 保留外部 W3C traceID 时自动关联执行 ID 对应的确定性追踪链路。
+				s.set(slog.String(FieldLinkTraceID, TraceID(runID)))
 			}
 		}
 		s.set(a.attr)
 	}
+}
+
+func hasAttr(attrs []slog.Attr, key string) bool {
+	return slices.ContainsFunc(attrs, func(a slog.Attr) bool { return a.Key == key })
 }
 
 func (s *Span) set(a slog.Attr) {

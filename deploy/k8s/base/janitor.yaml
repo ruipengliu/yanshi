@@ -13,6 +13,12 @@ spec:
     spec:
       # 销毁已关闭 Session 的沙箱与保存的工作区：与沙箱控制器共用沙箱命名空间的权限（deploy/k8s/sandbox）。
       serviceAccountName: yanshi-sandbox-ctl
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: janitor}
       containers:
         - name: yanshi
           image: yanshi
@@ -23,3 +29,4 @@ spec:
             -sandbox-k8s-namespace=yanshi-sandbox]
           resources:
             requests: {cpu: 200m, memory: 256Mi}
+            limits: {cpu: 500m, memory: 512Mi}

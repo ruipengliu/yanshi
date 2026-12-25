@@ -93,10 +93,9 @@ func (s *State) recordStreamToolRequest(e *v2.Event) error {
 		// 同参重试与异参复用均拒绝追加，日志中每键只留一条事实。
 		return errors.New("duplicate StreamToolRequested key")
 	}
+	s.ensureWritable(streamToolsMap)
 	if s.streamToolRequests == nil {
 		s.streamToolRequests = make(map[streamToolRequestKey]struct{})
-	} else {
-		s.streamToolRequests = maps.Clone(s.streamToolRequests)
 	}
 	s.streamToolRequests[key] = struct{}{}
 	if s.ActiveCall != nil && m.GetStreamId() == s.ActiveCall.streamID && e.GetId() != "" {

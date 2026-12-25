@@ -7,10 +7,12 @@
 package adapter
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"strings"
 
@@ -21,14 +23,26 @@ import (
 )
 
 const (
-	// MaxBodyBytes limits JSON payloads accepted by capability adapter HTTP endpoints.
+	// MaxBodyBytes limits JSON and protobuf payloads accepted by capability adapter HTTP endpoints.
 	MaxBodyBytes = 8 << 20
-	// ContentTypeJSON is the canonical content type for adapter RPC exchanges.
+	// ContentTypeJSON is the JSON content type for adapter RPC exchanges.
 	ContentTypeJSON = "application/json"
+	// ContentTypeProto is the protobuf content type for adapter RPC exchanges.
+	ContentTypeProto = "application/x-protobuf"
 )
 
 // ErrNotFound is returned when an adapter HTTP request targets an unknown capability.
 var ErrNotFound = errors.New("adapter: capability not found")
+
+// Descriptor describes a capability contract served on POST /v2/adapter/descriptors.
+type Descriptor struct {
+	AdapterID     string                    `json:"adapter_id"`
+	ReceiverID    string                    `json:"receiver_id"`
+	BusinessLines []string                  `json:"business_lines,omitempty"`
+	Recipient     string                    `json:"recipient"`
+	Resource      string                    `json:"resource"`
+	Spec          *v2.AdapterCapabilitySpec `json:"spec"`
+}
 
 // Adapter implements a capability endpoint compatible with the Yanshi v2 side-effect ledger.
 type Adapter interface {
@@ -44,15 +58,26 @@ type Adapter interface {
 	Cancel(ctx context.Context, req *v2.CancelEffectRequest) (*v2.CancelEffectResponse, error)
 }
 
-// NewHTTPHandler serves /v2/adapter/{specs,prepare,dispatch,reconcile,cancel} for the given adapters.
-// Requests are decoded strictly (rejecting unknown fields) and dispatched by capability_id.
+// ControlledAdapter extends Adapter with descriptor publication and controlled dispatch execution
+// compatible with internal/extensions/httpadapter.Client.
+type ControlledAdapter interface {
+	Adapter
+	// Descriptor returns the adapter identity and capability contract exposed on /v2/adapter/descriptors.
+	Descriptor() Descriptor
+	// DispatchControlled verifies and executes a ControlledDispatch envelope.
+	DispatchControlled(ctx context.Context, req *v2.ControlledDispatch) (*v2.DispatchResponse, error)
+}
+
+// NewHTTPHandler serves /v2/adapter/{specs,descriptors,prepare,dispatch,controlled-dispatch,reconcile,cancel}
+// for the given adapters. Endpoints accept both application/json and application/x-protobuf payloads.
 //
 // Callers MUST wrap this handler with caller authentication middleware before exposing it over a network,
-// and invoke ProofGuard.VerifyDispatch with full binding fields inside Dispatch implementations for
-// approval-gated capabilities.
+// and invoke ProofGuard.AuthorizeControlled inside DispatchControlled implementations.
 func NewHTTPHandler(adapters ...Adapter) http.Handler {
 	byID := make(map[string]Adapter, len(adapters))
+	controlledByID := make(map[string]ControlledAdapter, len(adapters))
 	specs := make([]*v2.AdapterCapabilitySpec, 0, len(adapters))
+	descriptors := make([]Descriptor, 0, len(adapters))
 	for _, a := range adapters {
 		if a == nil || a.Spec() == nil || a.Spec().GetCapabilityId() == "" {
 			continue
@@ -60,6 +85,14 @@ func NewHTTPHandler(adapters ...Adapter) http.Handler {
 		id := a.Spec().GetCapabilityId()
 		byID[id] = a
 		specs = append(specs, a.Spec())
+		if ca, ok := a.(ControlledAdapter); ok {
+			controlledByID[id] = ca
+			desc := ca.Descriptor()
+			if desc.Spec == nil {
+				desc.Spec = a.Spec()
+			}
+			descriptors = append(descriptors, desc)
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v2/adapter/specs", func(w http.ResponseWriter, _ *http.Request) {
@@ -75,84 +108,207 @@ func NewHTTPHandler(adapters ...Adapter) http.Handler {
 		w.Header().Set("Content-Type", ContentTypeJSON)
 		_ = json.NewEncoder(w).Encode(map[string]any{"specs": out})
 	})
-	mux.HandleFunc("POST /v2/adapter/prepare", func(w http.ResponseWriter, r *http.Request) {
-		var req v2.PrepareRequest
-		if !readStrictJSON(w, r, &req) {
+	mux.HandleFunc("POST /v2/adapter/descriptors", func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
+		if err != nil || len(raw) > MaxBodyBytes {
+			http.Error(w, "invalid body", http.StatusBadRequest)
 			return
 		}
-		a, ok := byID[req.GetCapabilityId()]
+		if trimmed := bytes.TrimSpace(raw); len(trimmed) > 0 {
+			var empty struct{}
+			if decodeStrictObject(trimmed, &empty) != nil {
+				http.Error(w, "invalid request json", http.StatusBadRequest)
+				return
+			}
+		}
+		type wireDescriptor struct {
+			AdapterID     string          `json:"adapter_id"`
+			ReceiverID    string          `json:"receiver_id"`
+			BusinessLines []string        `json:"business_lines,omitempty"`
+			Recipient     string          `json:"recipient"`
+			Resource      string          `json:"resource"`
+			Spec          json.RawMessage `json:"spec"`
+		}
+		out := make([]wireDescriptor, 0, len(descriptors))
+		for _, desc := range descriptors {
+			specJSON, err := protojson.Marshal(desc.Spec)
+			if err != nil {
+				http.Error(w, "marshal descriptors failed", http.StatusInternalServerError)
+				return
+			}
+			out = append(out, wireDescriptor{
+				AdapterID:     desc.AdapterID,
+				ReceiverID:    desc.ReceiverID,
+				BusinessLines: desc.BusinessLines,
+				Recipient:     desc.Recipient,
+				Resource:      desc.Resource,
+				Spec:          specJSON,
+			})
+		}
+		w.Header().Set("Content-Type", ContentTypeJSON)
+		_ = json.NewEncoder(w).Encode(out)
+	})
+	mux.HandleFunc("POST /v2/adapter/prepare", func(w http.ResponseWriter, r *http.Request) {
+		var req v2.PrepareRequest
+		wantProto, ok := readProtoOrJSON(w, r, &req)
 		if !ok {
+			return
+		}
+		a, found := byID[req.GetCapabilityId()]
+		if !found {
 			http.Error(w, ErrNotFound.Error(), http.StatusNotFound)
 			return
 		}
 		resp, err := a.Prepare(r.Context(), &req)
-		writeProtoResponse(w, resp, err)
+		writeAdapterResponse(w, resp, err, wantProto, false)
 	})
 	mux.HandleFunc("POST /v2/adapter/dispatch", func(w http.ResponseWriter, r *http.Request) {
 		var req v2.DispatchRequest
-		if !readStrictJSON(w, r, &req) {
+		wantProto, ok := readProtoOrJSON(w, r, &req)
+		if !ok {
 			return
 		}
-		a, ok := byID[req.GetCapabilityId()]
-		if !ok {
+		a, found := byID[req.GetCapabilityId()]
+		if !found {
 			http.Error(w, ErrNotFound.Error(), http.StatusNotFound)
 			return
 		}
 		resp, err := a.Dispatch(r.Context(), &req)
-		writeProtoResponse(w, resp, err)
+		writeAdapterResponse(w, resp, err, wantProto, false)
+	})
+	mux.HandleFunc("POST /v2/adapter/controlled-dispatch", func(w http.ResponseWriter, r *http.Request) {
+		req, wantProto, ok := readControlledDispatch(w, r)
+		if !ok {
+			return
+		}
+		capID := req.GetRequest().GetCapabilityId()
+		if _, found := byID[capID]; !found {
+			http.Error(w, ErrNotFound.Error(), http.StatusNotFound)
+			return
+		}
+		ca, found := controlledByID[capID]
+		if !found {
+			http.Error(w, ErrExecutionDenied.Error(), http.StatusForbidden)
+			return
+		}
+		resp, err := ca.DispatchControlled(r.Context(), req)
+		writeAdapterResponse(w, resp, err, wantProto, true)
 	})
 	mux.HandleFunc("POST /v2/adapter/reconcile", func(w http.ResponseWriter, r *http.Request) {
 		var req v2.ReconcileRequest
-		if !readStrictJSON(w, r, &req) {
+		wantProto, ok := readProtoOrJSON(w, r, &req)
+		if !ok {
 			return
 		}
-		a, ok := byID[req.GetCapabilityId()]
-		if !ok {
+		a, found := byID[req.GetCapabilityId()]
+		if !found {
 			http.Error(w, ErrNotFound.Error(), http.StatusNotFound)
 			return
 		}
 		resp, err := a.Reconcile(r.Context(), &req)
-		writeProtoResponse(w, resp, err)
+		writeAdapterResponse(w, resp, err, wantProto, false)
 	})
 	mux.HandleFunc("POST /v2/adapter/cancel", func(w http.ResponseWriter, r *http.Request) {
 		var req v2.CancelEffectRequest
-		if !readStrictJSON(w, r, &req) {
+		wantProto, ok := readProtoOrJSON(w, r, &req)
+		if !ok {
 			return
 		}
-		a, ok := byID[req.GetCapabilityId()]
-		if !ok {
+		a, found := byID[req.GetCapabilityId()]
+		if !found {
 			http.Error(w, ErrNotFound.Error(), http.StatusNotFound)
 			return
 		}
 		resp, err := a.Cancel(r.Context(), &req)
-		writeProtoResponse(w, resp, err)
+		writeAdapterResponse(w, resp, err, wantProto, false)
 	})
 	return mux
 }
 
-func readStrictJSON(w http.ResponseWriter, r *http.Request, msg proto.Message) bool {
+func requestMediaType(r *http.Request) string {
+	media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		return strings.TrimSpace(r.Header.Get("Content-Type"))
+	}
+	return media
+}
+
+func prefersProto(r *http.Request, reqMedia string) bool {
+	if reqMedia == ContentTypeProto {
+		return true
+	}
+	return strings.Contains(r.Header.Get("Accept"), ContentTypeProto)
+}
+
+func readProtoOrJSON(w http.ResponseWriter, r *http.Request, msg proto.Message) (bool, bool) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
 	if err != nil || len(raw) > MaxBodyBytes {
 		http.Error(w, "invalid body", http.StatusBadRequest)
-		return false
+		return false, false
 	}
-	if err := protojson.Unmarshal(raw, msg); err != nil {
-		http.Error(w, "invalid request json", http.StatusBadRequest)
-		return false
+	media := requestMediaType(r)
+	switch media {
+	case ContentTypeProto:
+		if err := proto.Unmarshal(raw, msg); err != nil {
+			http.Error(w, "invalid request protobuf", http.StatusBadRequest)
+			return false, false
+		}
+	case ContentTypeJSON, "":
+		if err := protojson.Unmarshal(raw, msg); err != nil {
+			http.Error(w, "invalid request json", http.StatusBadRequest)
+			return false, false
+		}
+	default:
+		http.Error(w, "unsupported content type", http.StatusUnsupportedMediaType)
+		return false, false
 	}
-	return true
+	return prefersProto(r, media), true
 }
 
-func writeProtoResponse(w http.ResponseWriter, msg proto.Message, err error) {
+func readControlledDispatch(w http.ResponseWriter, r *http.Request) (*v2.ControlledDispatch, bool, bool) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, MaxBodyBytes+1))
+	if err != nil || len(raw) > MaxBodyBytes {
+		http.Error(w, "invalid body", http.StatusBadRequest)
+		return nil, false, false
+	}
+	media := requestMediaType(r)
+	var (
+		req *v2.ControlledDispatch
+	)
+	switch media {
+	case ContentTypeProto:
+		req, err = v2.DecodeControlledDispatchProto(raw)
+	case ContentTypeJSON, "":
+		req, err = v2.DecodeControlledDispatchJSON(raw)
+	default:
+		http.Error(w, "unsupported content type", http.StatusUnsupportedMediaType)
+		return nil, false, false
+	}
+	if err != nil {
+		http.Error(w, "invalid controlled dispatch", http.StatusBadRequest)
+		return nil, false, false
+	}
+	return req, prefersProto(r, media), true
+}
+
+func writeAdapterResponse(w http.ResponseWriter, msg proto.Message, err error, wantProto, controlled bool) {
 	if err != nil {
 		status := http.StatusUnprocessableEntity
 		switch {
-		case errors.Is(err, ErrInvalidToken), errors.Is(err, ErrApprovalExpired):
+		case errors.Is(err, ErrInvalidToken), errors.Is(err, ErrApprovalExpired), errors.Is(err, ErrExecutionExpired):
 			status = http.StatusUnauthorized
+		case errors.Is(err, ErrExecutionDenied):
+			status = http.StatusForbidden
 		case errors.Is(err, ErrReplayConflict):
 			status = http.StatusConflict
 		case errors.Is(err, ErrDispatchDeadline):
-			status = http.StatusGatewayTimeout
+			if controlled {
+				status = http.StatusGone
+			} else {
+				status = http.StatusGatewayTimeout
+			}
+		case controlled && errors.Is(err, ErrInvalidBinding):
+			status = http.StatusBadRequest
 		}
 		http.Error(w, strings.TrimSpace(err.Error()), status)
 		return
@@ -161,11 +317,21 @@ func writeProtoResponse(w http.ResponseWriter, msg proto.Message, err error) {
 		http.Error(w, "empty response", http.StatusInternalServerError)
 		return
 	}
-	b, err := protojson.Marshal(msg)
+	var (
+		b           []byte
+		contentType string
+	)
+	if wantProto {
+		b, err = proto.Marshal(msg)
+		contentType = ContentTypeProto
+	} else {
+		b, err = protojson.Marshal(msg)
+		contentType = ContentTypeJSON
+	}
 	if err != nil {
 		http.Error(w, "marshal response failed", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", ContentTypeJSON)
+	w.Header().Set("Content-Type", contentType)
 	_, _ = w.Write(b)
 }

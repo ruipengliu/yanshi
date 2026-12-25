@@ -37,60 +37,68 @@ func (s *State) Pieces() []Piece {
 	return out
 }
 
-func (s *State) visitPieces(emit func(Piece)) {
-	delegated := ""
+func delegatedInputID(s *State) string {
 	if p := s.Created.GetParent(); p != nil {
-		delegated = DelegatedInputID(p.GetEffectId())
+		return DelegatedInputID(p.GetEffectId())
 	}
+	return ""
+}
+
+func (s *State) visitPieces(emit func(Piece)) {
+	delegated := delegatedInputID(s)
 	for _, e := range s.History {
-		switch p := e.GetPayload().(type) {
-		case *v2.Event_InputAccepted:
-			m := p.InputAccepted
-			if m.GetSchedule() != nil {
-				emit(Piece{From: FromSchedule, Text: blockText(m.GetInput()), ScheduleInputID: m.GetInputId()})
+		visitEventPieces(e, delegated, emit)
+	}
+}
+
+func visitEventPieces(e *v2.Event, delegated string, emit func(Piece)) {
+	switch p := e.GetPayload().(type) {
+	case *v2.Event_InputAccepted:
+		m := p.InputAccepted
+		if m.GetSchedule() != nil {
+			emit(Piece{From: FromSchedule, Text: blockText(m.GetInput()), ScheduleInputID: m.GetInputId()})
+			return
+		}
+		blocks := m.GetInput()
+		if text := blockText(blocks); text != "" {
+			from := FromUser
+			if m.GetFromCall() != "" || (delegated != "" && m.GetInputId() == delegated) {
+				from = FromRelay
+			}
+			switch e.GetEnvelope().GetProvenance() {
+			case v2.Provenance_PROVENANCE_OTHER_PARTY:
+				from = FromOther
+			case v2.Provenance_PROVENANCE_MODEL_RELAY:
+				from = FromRelay
+			default:
+				if TaintFromEnvelope(e.GetEnvelope()).Untrusted() {
+					from = FromExternal
+				}
+			}
+			emit(Piece{From: from, Text: text})
+		}
+		var others []string
+		for _, c := range blocks {
+			g := c.GetAttested()
+			if g == nil || g.GetRedacted() {
 				continue
 			}
-			blocks := m.GetInput()
-			if text := blockText(blocks); text != "" {
-				from := FromUser
-				if m.GetFromCall() != "" || (delegated != "" && m.GetInputId() == delegated) {
-					from = FromRelay
-				}
-				switch e.GetEnvelope().GetProvenance() {
-				case v2.Provenance_PROVENANCE_OTHER_PARTY:
-					from = FromOther
-				case v2.Provenance_PROVENANCE_MODEL_RELAY:
-					from = FromRelay
-				default:
-					if TaintFromEnvelope(e.GetEnvelope()).Untrusted() {
-						from = FromExternal
-					}
-				}
-				emit(Piece{From: from, Text: text})
+			switch g.GetRole() {
+			case v2.ParticipantRole_PARTICIPANT_ROLE_END_USER:
+				emit(Piece{From: FromUser, Text: g.GetText()})
+			case v2.ParticipantRole_PARTICIPANT_ROLE_OTHER:
+				others = append(others, g.GetText())
 			}
-			var others []string
-			for _, c := range blocks {
-				g := c.GetAttested()
-				if g == nil || g.GetRedacted() {
-					continue
-				}
-				switch g.GetRole() {
-				case v2.ParticipantRole_PARTICIPANT_ROLE_END_USER:
-					emit(Piece{From: FromUser, Text: g.GetText()})
-				case v2.ParticipantRole_PARTICIPANT_ROLE_OTHER:
-					others = append(others, g.GetText())
-				}
-			}
-			if len(others) > 0 {
-				emit(Piece{From: FromOther, Text: strings.Join(others, "\n")})
-			}
-			for _, piece := range uiPieces(blocks) {
-				emit(piece)
-			}
-		case *v2.Event_CallTranscript:
-			if p.CallTranscript.GetRole() == "user" {
-				emit(Piece{From: FromUser, Text: p.CallTranscript.GetText()})
-			}
+		}
+		if len(others) > 0 {
+			emit(Piece{From: FromOther, Text: strings.Join(others, "\n")})
+		}
+		for _, piece := range uiPieces(blocks) {
+			emit(piece)
+		}
+	case *v2.Event_CallTranscript:
+		if p.CallTranscript.GetRole() == "user" {
+			emit(Piece{From: FromUser, Text: p.CallTranscript.GetText()})
 		}
 	}
 }
@@ -148,15 +156,23 @@ func taintFromEnvelope(e *v2.EventEnvelope, legacyResponseLine string) policy.Ta
 	}
 	seen, versioned := false, false
 	for _, c := range e.GetMandatory() {
-		var meta inheritedDisclosure
-		raw := c.GetValue()
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.DisallowUnknownFields()
 		isDisclosure := c.GetKind() == inheritedDisclosureConstraint
-		if isDisclosure && c.GetVersion() >= 2 {
+		if !isDisclosure {
+			t.Mandatory = append(t.Mandatory, c)
+			continue
+		}
+		if c.GetVersion() >= 2 {
 			versioned = true
 		}
-		if isDisclosure && !seen && len(raw) != 0 && raw[0] == '{' && json.Valid(raw) && decoder.Decode(&meta) == nil &&
+		raw := c.GetValue()
+		var meta inheritedDisclosure
+		decoded := false
+		if !seen && len(raw) != 0 && raw[0] == '{' && json.Valid(raw) {
+			decoder := json.NewDecoder(bytes.NewReader(raw))
+			decoder.DisallowUnknownFields()
+			decoded = decoder.Decode(&meta) == nil
+		}
+		if decoded &&
 			(c.GetVersion() == 1 && meta.ConsentOrigins == nil ||
 				c.GetVersion() == 2 && policy.ValidConsentOrigins(t.Labels, meta.ConsentOrigins)) {
 			seen = true
@@ -164,7 +180,7 @@ func taintFromEnvelope(e *v2.EventEnvelope, legacyResponseLine string) policy.Ta
 			t.RestrictDestinations, t.Destinations = meta.RestrictDestinations, meta.Destinations
 			t.Sources = append(t.Sources, meta.Sources...)
 			t.ConsentOrigins, t.UnboundOrigins = meta.ConsentOrigins, meta.UnboundOrigins
-		} else if isDisclosure && c.GetVersion() >= 2 {
+		} else if c.GetVersion() >= 2 {
 			t.Mandatory = append(t.Mandatory, &v2.MandatoryConstraint{})
 		} else {
 			t.Mandatory = append(t.Mandatory, c)
@@ -217,15 +233,186 @@ func TaintEnvelope(st *State, t policy.TaintContext) *v2.EventEnvelope {
 	return e
 }
 
-// SessionTaintContext 合并模型可见事实以及创建时固化的边界。
-func (s *State) SessionTaintContext() policy.TaintContext {
+// taintCache 保存某次投影快照处的不可变污点结果；更新时只整项替换指针，不原地修改。
+type taintCache struct {
+	created         *v2.SessionCreated
+	createdEnv      *v2.EventEnvelope
+	compactedEnv    *v2.EventEnvelope
+	schedulesLen    int
+	schedulesRev    uint64
+	historyLen      int
+	firstEvent      *v2.Event
+	lastEvent       *v2.Event
+	base            policy.TaintContext
+	rawHistory      policy.TaintContext
+	pieceProvenance v2.Provenance
+	session         policy.TaintContext
+}
+
+func (c *taintCache) baseMatches(s *State) bool {
+	return c.created == s.Created && c.createdEnv == s.CreatedEnvelope && c.compactedEnv == s.compactedDisclosure
+}
+
+func (c *taintCache) historyPrefixMatches(s *State) bool {
+	if c.schedulesLen != len(s.Schedules) || c.schedulesRev != s.schedulesRev || len(s.History) < c.historyLen {
+		return false
+	}
+	if c.historyLen == 0 {
+		return true
+	}
+	return s.History[0] == c.firstEvent && s.History[c.historyLen-1] == c.lastEvent
+}
+
+func clipTaint(t policy.TaintContext) policy.TaintContext {
+	t.Labels = slices.Clip(t.Labels)
+	t.ConsentOrigins = slices.Clip(t.ConsentOrigins)
+	t.UnboundOrigins = slices.Clip(t.UnboundOrigins)
+	t.Destinations = slices.Clip(t.Destinations)
+	t.CapabilityScope = slices.Clip(t.CapabilityScope)
+	t.Sources = slices.Clip(t.Sources)
+	t.Mandatory = slices.Clip(t.Mandatory)
+	return t
+}
+
+func isEmptyTaint(t policy.TaintContext) bool {
+	return t.Provenance == v2.Provenance_PROVENANCE_UNSPECIFIED &&
+		len(t.Labels) == 0 && len(t.ConsentOrigins) == 0 && len(t.UnboundOrigins) == 0 &&
+		len(t.Destinations) == 0 && !t.RestrictDestinations &&
+		t.ExpiresAt.IsZero() && len(t.CapabilityScope) == 0 && !t.RestrictCapabilities &&
+		len(t.Sources) == 0 && t.ApprovalExpiresAt.IsZero() && !t.ExplicitApproved &&
+		len(t.Mandatory) == 0
+}
+
+func mergePieceProvenance(cur v2.Provenance, p Provenance) v2.Provenance {
+	var from v2.Provenance
+	switch p {
+	case FromUser:
+		from = v2.Provenance_PROVENANCE_USER_DIRECT
+	case FromExternal:
+		from = v2.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
+	case FromOther:
+		from = v2.Provenance_PROVENANCE_OTHER_PARTY
+	case FromRelay:
+		from = v2.Provenance_PROVENANCE_MODEL_RELAY
+	case FromSchedule:
+		from = v2.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE
+	}
+	if cur == from {
+		return cur
+	}
+	return policy.Merge(policy.TaintContext{Provenance: cur}, policy.TaintContext{Provenance: from}).Provenance
+}
+
+func computeSessionBase(s *State) policy.TaintContext {
 	base := TaintFromEnvelope(s.CreatedEnvelope)
 	base = policy.Merge(base, policy.TaintContext{ExpiresAt: fromTS(s.Created.GetDeleteAt())})
 	if s.Created.GetParent() != nil {
 		base = policy.Merge(base, policy.TaintContext{Provenance: v2.Provenance_PROVENANCE_MODEL_RELAY})
 	}
-	base = policy.Merge(base, TaintFromEnvelope(s.compactedDisclosure))
-	return policy.Merge(base, s.historyTaint())
+	return clipTaint(policy.Merge(base, TaintFromEnvelope(s.compactedDisclosure)))
+}
+
+func historyEventTaintWithSchedule(e *v2.Event, schedules map[string]*Schedule) policy.TaintContext {
+	part := historyEventTaint(e)
+	if m := e.GetInputAccepted(); m != nil {
+		if mark := m.GetSchedule(); mark != nil {
+			part = policy.Merge(part, policy.TaintContext{Provenance: v2.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE})
+			if item := schedules[mark.GetScheduleId()]; item != nil {
+				part = policy.Merge(part, TaintFromEnvelope(item.Envelope))
+			}
+		}
+		if id := m.GetInputId(); id != "" && !capname.IsScheduleInput(id) && (e.GetEnvelope() != nil || part.Untrusted()) {
+			part.Sources = append(part.Sources, policy.SourceRef{Kind: "input", ID: id})
+		}
+	}
+	return part
+}
+
+func computeSessionTaint(base, rawHistory policy.TaintContext, pieceProv v2.Provenance) policy.TaintContext {
+	t := rawHistory
+	if t.Provenance != pieceProv {
+		t.Provenance = policy.Merge(policy.TaintContext{Provenance: t.Provenance}, policy.TaintContext{Provenance: pieceProv}).Provenance
+	}
+	t = policy.Merge(t, policy.TaintContext{})
+	return clipTaint(policy.Merge(base, t))
+}
+
+func buildTaintCache(s *State, prev *taintCache) *taintCache {
+	delegated := delegatedInputID(s)
+	start := 0
+	var base, rawHistory policy.TaintContext
+	var pieceProv v2.Provenance
+	if prev != nil {
+		start = prev.historyLen
+		base = prev.base
+		rawHistory = prev.rawHistory
+		pieceProv = prev.pieceProvenance
+	} else {
+		base = computeSessionBase(s)
+	}
+	var parts policy.TaintAccumulator
+	hasDelta := false
+	for _, e := range s.History[start:] {
+		part := historyEventTaintWithSchedule(e, s.Schedules)
+		if !isEmptyTaint(part) {
+			if !hasDelta {
+				if start > 0 {
+					parts.Add(rawHistory)
+				}
+				hasDelta = true
+			}
+			parts.Add(part)
+		}
+		visitEventPieces(e, delegated, func(p Piece) {
+			pieceProv = mergePieceProvenance(pieceProv, p.From)
+		})
+	}
+	var session policy.TaintContext
+	if prev != nil && !hasDelta && pieceProv == prev.pieceProvenance {
+		session = prev.session
+	} else {
+		if hasDelta {
+			rawHistory = clipTaint(parts.Take())
+		}
+		session = computeSessionTaint(base, rawHistory, pieceProv)
+	}
+	var first, last *v2.Event
+	if n := len(s.History); n > 0 {
+		first, last = s.History[0], s.History[n-1]
+	}
+	return &taintCache{
+		created:         s.Created,
+		createdEnv:      s.CreatedEnvelope,
+		compactedEnv:    s.compactedDisclosure,
+		schedulesLen:    len(s.Schedules),
+		schedulesRev:    s.schedulesRev,
+		historyLen:      len(s.History),
+		firstEvent:      first,
+		lastEvent:       last,
+		base:            base,
+		rawHistory:      rawHistory,
+		pieceProvenance: pieceProv,
+		session:         session,
+	}
+}
+
+// SessionTaintContext 合并模型可见事实以及创建时固化的边界。
+func (s *State) SessionTaintContext() policy.TaintContext {
+	if s.cachedTaint == nil {
+		return buildTaintCache(s, nil).session
+	}
+	cur := s.cachedTaint.Load()
+	if cur != nil && cur.baseMatches(s) && cur.historyPrefixMatches(s) {
+		if len(s.History) == cur.historyLen {
+			return cur.session
+		}
+		next := buildTaintCache(s, cur)
+		s.cachedTaint.Store(next)
+		return next.session
+	}
+	next := buildTaintCache(s, nil)
+	s.cachedTaint.Store(next)
+	return next.session
 }
 
 // CreatedDisclosureBounds 是写入只能继承、不能用单条来源替换的会话边界。
@@ -236,45 +423,6 @@ func (s *State) CreatedDisclosureBounds() policy.TaintContext {
 		CapabilityScope: t.CapabilityScope, RestrictCapabilities: t.RestrictCapabilities,
 		Destinations: t.Destinations, RestrictDestinations: t.RestrictDestinations,
 	}, policy.TaintContext{ExpiresAt: fromTS(s.Created.GetDeleteAt())})
-}
-
-func (s *State) historyTaint() policy.TaintContext {
-	var parts policy.TaintAccumulator
-	for _, e := range s.History {
-		part := historyEventTaint(e)
-		if m := e.GetInputAccepted(); m != nil {
-			if mark := m.GetSchedule(); mark != nil {
-				part = policy.Merge(part, policy.TaintContext{Provenance: v2.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE})
-				if item := s.Schedules[mark.GetScheduleId()]; item != nil {
-					part = policy.Merge(part, TaintFromEnvelope(item.Envelope))
-				}
-			}
-			if id := m.GetInputId(); id != "" && !capname.IsScheduleInput(id) && (e.GetEnvelope() != nil || part.Untrusted()) {
-				part.Sources = append(part.Sources, policy.SourceRef{Kind: "input", ID: id})
-			}
-		}
-		parts.Add(part)
-	}
-	t := parts.Take()
-	s.visitPieces(func(p Piece) {
-		var from v2.Provenance
-		switch p.From {
-		case FromUser:
-			from = v2.Provenance_PROVENANCE_USER_DIRECT
-		case FromExternal:
-			from = v2.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED
-		case FromOther:
-			from = v2.Provenance_PROVENANCE_OTHER_PARTY
-		case FromRelay:
-			from = v2.Provenance_PROVENANCE_MODEL_RELAY
-		case FromSchedule:
-			from = v2.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE
-		}
-		if t.Provenance != from {
-			t.Provenance = policy.Merge(policy.TaintContext{Provenance: t.Provenance}, policy.TaintContext{Provenance: from}).Provenance
-		}
-	})
-	return policy.Merge(t, policy.TaintContext{})
 }
 
 func (s *State) DisclosureRequest(exit policy.ExitKind, destination string) policy.DisclosureRequest {

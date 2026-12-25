@@ -133,6 +133,99 @@ func (s *Server) outboxV2Error(w http.ResponseWriter, err error) {
 	s.outboxError(w, err)
 }
 
+const (
+	defaultOutboxWait    = 25 * time.Second
+	defaultOutboxRecheck = time.Second
+)
+
+func (s *Server) parseOutboxWait(r *http.Request) (time.Duration, error) {
+	raw := r.URL.Query().Get("wait_ms")
+	if raw == "" {
+		return 0, nil
+	}
+	ms, err := parseUint(raw)
+	if err != nil {
+		return 0, outbox.ErrInvalid
+	}
+	if ms == 0 {
+		return 0, nil
+	}
+	maxWait := s.OutboxWait
+	if maxWait <= 0 {
+		maxWait = defaultOutboxWait
+	}
+	maxMS := uint64(maxWait / time.Millisecond)
+	if maxMS == 0 {
+		return maxWait, nil
+	}
+	if ms >= maxMS {
+		return maxWait, nil
+	}
+	return time.Duration(ms) * time.Millisecond, nil
+}
+
+func (s *Server) readOutboxWithWait(ctx context.Context, req outbox.Request, wait time.Duration) (outbox.Page, error) {
+	page, err := s.Outbox.Read(ctx, req)
+	if err != nil || len(page.Events) > 0 || wait <= 0 {
+		return page, err
+	}
+	var notify <-chan struct{}
+	var unsub func()
+	if sharded, ok := s.Outbox.(outbox.Shards); ok {
+		notify, unsub = sharded.SubscribeShard(req.Shard, req.BusinessLine)
+	} else {
+		notify, unsub = s.Outbox.Subscribe(req.BusinessLine)
+	}
+	if unsub != nil {
+		defer unsub()
+	}
+	recheck := s.OutboxRecheck
+	if recheck <= 0 {
+		recheck = defaultOutboxRecheck
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	// 先订阅再复读一次，避免漏掉首次读取与建立订阅之间的通知。
+	if next, err := s.Outbox.Read(waitCtx, req); err == nil {
+		page = next
+		if len(page.Events) > 0 {
+			return page, nil
+		}
+	} else if waitCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+		return page, nil
+	} else {
+		return outbox.Page{}, err
+	}
+	for {
+		timer := time.NewTimer(recheck)
+		select {
+		case <-waitCtx.Done():
+			timer.Stop()
+			if ctx.Err() != nil {
+				return outbox.Page{}, ctx.Err()
+			}
+			return page, nil
+		case _, ok := <-notify:
+			timer.Stop()
+			if !ok {
+				notify = nil
+			}
+		case <-timer.C:
+		}
+		next, err := s.Outbox.Read(waitCtx, req)
+		if err != nil {
+			if waitCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+				return page, nil
+			}
+			return outbox.Page{}, err
+		}
+		page = next
+		if len(page.Events) > 0 {
+			return page, nil
+		}
+	}
+}
+
 func (s *Server) readOutboxV2(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.outboxV2Request(w, r)
 	if !ok {
@@ -142,7 +235,12 @@ func (s *Server) readOutboxV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	page, err := s.Outbox.Read(r.Context(), req)
+	wait, err := s.parseOutboxWait(r)
+	if err != nil {
+		s.outboxError(w, err)
+		return
+	}
+	page, err := s.readOutboxWithWait(r.Context(), req, wait)
 	if err != nil {
 		s.outboxV2Error(w, err)
 		return

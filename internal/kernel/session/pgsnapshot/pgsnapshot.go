@@ -26,37 +26,18 @@ func (s Store) Get(ctx context.Context, id string) (*v2.SessionSnapshot, error) 
 		return nil, err
 	}
 	const query = `SELECT data FROM session_snapshots WHERE session_id = $1`
-	var (
-		b     []byte
-		found bool
-	)
+	var b []byte
 	if joined {
-		// 持有执行锁时不能再等池中另一条连接。嵌套事务用保存点隔离查询错误，
-		// 未命中在回调内转为 found=false，确保正常 RELEASE SAVEPOINT 且不吞掉保存点错误。
-		err = pgx.BeginFunc(ctx, tx, func(sub pgx.Tx) error {
-			qerr := sub.QueryRow(ctx, query, id).Scan(&b)
-			if errors.Is(qerr, pgx.ErrNoRows) {
-				return nil
-			}
-			if qerr != nil {
-				return qerr
-			}
-			found = true
-			return nil
-		})
+		// 沿用外层事务连接，不再为只读查询创建保存点；SQL 错误直接上抛交由外层回滚。
+		err = tx.QueryRow(ctx, query, id).Scan(&b)
 	} else {
 		err = s.Pool.QueryRow(ctx, query, id).Scan(&b)
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = nil
-		} else if err == nil {
-			found = true
-		}
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
-	}
-	if !found {
-		return nil, nil
 	}
 	snap := &v2.SessionSnapshot{}
 	if err := proto.Unmarshal(b, snap); err != nil {

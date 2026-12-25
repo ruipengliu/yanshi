@@ -145,10 +145,13 @@ type Worker struct {
 	cfg             Config
 	lease           *workqueue.Lease
 	st              *session.State
+	renewedMu       sync.Mutex
 	renewed         time.Time
+	claimStart      time.Time
 	execID          string
 	execEpoch       uint64
 	generationSeq   uint32
+	attemptActive   bool
 	attemptSpan     *tracing.Span
 	modelErrors     int
 	failingSince    time.Time
@@ -179,6 +182,19 @@ func (w *Worker) ID() string { return w.cfg.ID }
 
 func (w *Worker) now() time.Time { return w.cfg.Store.Clock.Now() }
 
+func (w *Worker) setRenewed(t time.Time) {
+	w.renewedMu.Lock()
+	w.renewed = t
+	w.renewedMu.Unlock()
+}
+
+func (w *Worker) lastRenewed() time.Time {
+	w.renewedMu.Lock()
+	t := w.renewed
+	w.renewedMu.Unlock()
+	return t
+}
+
 // Run 持续执行 Step 直到 ctx 结束，然后优雅停机移交租约。
 func (w *Worker) Run(ctx context.Context) {
 	stepCtx, cancelStep := context.WithCancel(context.WithoutCancel(ctx))
@@ -201,14 +217,18 @@ func (w *Worker) Run(ctx context.Context) {
 	}()
 	for ctx.Err() == nil && !w.killed.Load() {
 		if w.lease == nil && w.cfg.Idle != nil {
+			var claimed bool
 			w.cfg.Idle.Idle(ctx, func() bool {
-				did, err := w.Step(stepCtx)
+				did, err := w.claim(stepCtx)
 				if err != nil && ctx.Err() == nil {
-					w.cfg.Logger.Warn("worker step failed", "worker", w.cfg.ID, "err_code", tracing.ErrorCode(err))
+					w.cfg.Logger.Warn("worker claim failed", "worker", w.cfg.ID, "err_code", tracing.ErrorCode(err))
 				}
-				return w.lease != nil || (did && err == nil)
+				claimed = did && err == nil && w.lease != nil
+				return claimed
 			})
-			continue
+			if !claimed {
+				continue
+			}
 		}
 		did, err := w.Step(stepCtx)
 		if err != nil && ctx.Err() == nil {
@@ -233,27 +253,35 @@ func (w *Worker) Kill() {
 	}
 }
 
+func (w *Worker) claim(ctx context.Context) (bool, error) {
+	var claimStart time.Time
+	if w.cfg.Tracer.Enabled() {
+		claimStart = time.Now()
+	}
+	l, err := w.cfg.Queue.Claim(ctx, w.cfg.ID, w.cfg.LeaseTTL, w.cfg.Pool)
+	if errors.Is(err, workqueue.ErrEmpty) {
+		metrics.QueueClaims.WithLabelValues("empty").Inc()
+		return false, nil
+	}
+	if err != nil {
+		metrics.QueueClaims.WithLabelValues("error").Inc()
+		return false, err
+	}
+	metrics.QueueClaims.WithLabelValues("ok").Inc()
+	metrics.QueueWait.WithLabelValues("sessions", l.Class.Priority.String()).Observe(l.Waited.Seconds())
+	w.drop()
+	w.lease, w.claimStart = l, claimStart
+	w.setRenewed(w.now())
+	return true, nil
+}
+
 // Step 同步推进一件工作；返回 false 表示当前无事可做。
 func (w *Worker) Step(ctx context.Context) (bool, error) {
-	var claimStart time.Time
 	if w.lease == nil {
-		if w.cfg.Tracer.Enabled() {
-			claimStart = time.Now()
+		if did, err := w.claim(ctx); !did || err != nil {
+			return did, err
 		}
-		l, err := w.cfg.Queue.Claim(ctx, w.cfg.ID, w.cfg.LeaseTTL, w.cfg.Pool)
-		if errors.Is(err, workqueue.ErrEmpty) {
-			metrics.QueueClaims.WithLabelValues("empty").Inc()
-			return false, nil
-		}
-		if err != nil {
-			metrics.QueueClaims.WithLabelValues("error").Inc()
-			return false, err
-		}
-		metrics.QueueClaims.WithLabelValues("ok").Inc()
-		metrics.QueueWait.WithLabelValues("sessions", l.Class.Priority.String()).Observe(l.Waited.Seconds())
-		w.drop()
-		w.lease, w.renewed = l, w.now()
-	} else if w.now().Sub(w.renewed) >= w.cfg.LeaseTTL/3 {
+	} else if w.now().Sub(w.lastRenewed()) >= w.cfg.LeaseTTL/3 {
 		if err := w.cfg.Queue.Renew(ctx, w.lease, w.cfg.LeaseTTL); err != nil {
 			w.drop()
 			if errors.Is(err, workqueue.ErrLeaseLost) {
@@ -261,8 +289,10 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 			}
 			return false, err
 		}
-		w.renewed = w.now()
+		w.setRenewed(w.now())
 	}
+	claimStart := w.claimStart
+	w.claimStart = time.Time{}
 
 	if w.st == nil {
 		start := time.Now()

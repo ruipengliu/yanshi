@@ -130,8 +130,12 @@ func TestLongTransactionRetentionStartsAtPublication(t *testing.T) {
 	if rows, err := s.List(ctx, "bl"); err != nil || len(rows) != 2 {
 		t.Fatal("publication retention shorter than 72h")
 	}
-	if err := s.Maintain(ctx, clock.NewFake(first.Add(outbox.Retention)), 1); err != nil {
+	pruned, err := s.MaintainBatch(ctx, clock.NewFake(first.Add(outbox.Retention)), 1)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if pruned != 1 {
+		t.Fatalf("MaintainBatch(1) pruned %d, want 1", pruned)
 	}
 	var floor, target string
 	if err := pool.QueryRow(ctx, `SELECT floor::text,prune_target::text FROM outbox_stream`).Scan(&floor, &target); err != nil {
@@ -140,8 +144,12 @@ func TestLongTransactionRetentionStartsAtPublication(t *testing.T) {
 	if floor == target || target == "0" {
 		t.Fatal("floor advanced before batches completed")
 	}
-	if err := s.Maintain(ctx, clock.NewFake(first.Add(outbox.Retention)), 100); err != nil {
+	pruned, err = s.MaintainBatch(ctx, clock.NewFake(first.Add(outbox.Retention)), 100)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if pruned != 1 {
+		t.Fatalf("MaintainBatch(100) pruned %d, want 1", pruned)
 	}
 	if rows, err := s.List(ctx, "bl"); err != nil || len(rows) != 0 {
 		t.Fatal("ordinary or deletion envelope survived retention")

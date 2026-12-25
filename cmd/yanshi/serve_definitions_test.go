@@ -144,3 +144,106 @@ func servePinnedDecision(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(resp)
 }
+
+func TestDevDeciderGatingAndRoundTrip(t *testing.T) {
+	emptyReg, err := target.NewRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseCfg := func() *serveConfig {
+		return &serveConfig{
+			authMode:    "none",
+			storageKind: "memory",
+			targetsDirs: "targets",
+			roles:       map[string]bool{"gateway": true, "worker": true},
+		}
+	}
+
+	tmp := t.TempDir()
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+
+	if !shouldStartDevDecider(baseCfg(), emptyReg) {
+		t.Fatal("expected dev decider in default local mode without targets/")
+	}
+	for _, tc := range []struct {
+		name string
+		edit func(*serveConfig)
+	}{
+		{"explicit", func(c *serveConfig) { c.targetsExplicit = true }},
+		{"production", func(c *serveConfig) { c.production = true }},
+		{"jwt", func(c *serveConfig) { c.authMode = "jwt" }},
+		{"postgres", func(c *serveConfig) { c.storageKind = "postgres" }},
+		{"janitor-only", func(c *serveConfig) { c.roles = map[string]bool{"janitor": true} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := baseCfg()
+			tc.edit(cfg)
+			if shouldStartDevDecider(cfg, emptyReg) {
+				t.Fatalf("dev decider should be disabled for %s", tc.name)
+			}
+		})
+	}
+	if err := os.Mkdir("targets", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if shouldStartDevDecider(baseCfg(), emptyReg) {
+		t.Fatal("dev decider should be disabled when targets/ directory exists")
+	}
+
+	devTarget, closeDev, err := startDevDecider()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDev()
+	if devTarget.BusinessLine != "dev" || devTarget.ID != "assistant" || devTarget.Decider.GuaranteeTier != decider.TierL0Mediated {
+		t.Fatalf("unexpected dev target: %+v", devTarget)
+	}
+	reg, err := target.NewRegistry(devTarget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores := wiring.Memory(clock.Real{})
+	k := wiring.New(stores, wiring.Options{Targets: reg})
+	ctx := t.Context()
+	sid, err := k.Service.Create(ctx, service.CreateRequest{BusinessLine: "dev", EndUser: "alice", TargetID: "assistant"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := k.Service.Submit(ctx, sid, []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "hello"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := runtime.New(k.WorkerConfig("dev-worker", workqueue.Pool{}, nil))
+	for range 6 {
+		worked, err := worker.Step(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !worked {
+			break
+		}
+	}
+	st, err := k.Service.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exec := st.Executions[sub.ExecID]; exec == nil || exec.Status != session.ExecutionDone {
+		t.Fatalf("dev execution not done: %+v", exec)
+	}
+	var gotSpeech string
+	for _, ev := range st.History {
+		if out := ev.GetOutputDelivered(); out != nil {
+			gotSpeech = out.GetSpeechText()
+		}
+	}
+	if gotSpeech != "echo: hello" {
+		t.Fatalf("expected OutputDelivered speech_text %q, got %q", "echo: hello", gotSpeech)
+	}
+}

@@ -18,7 +18,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
 
-// peerServer 暴露内部增量、指标和探针。长连接跟随进程取消，避免等待远端退订。
+// peerServer 暴露内部增量、指标和探针。BaseContext 绑定存储上下文，确保 Worker 排空期间增量与监听连接不被 SIGTERM 提前中断；
+// HTTP 关闭受 serveRolesWithTimeout 的排空超时（max(5s, drainTimeout)）约束。
 func peerServer(ctx context.Context, advertise string, local *live.MemBus, log eventlog.Log, ready http.Handler, logger *slog.Logger) (live.Bus, *http.Server) {
 	token := os.Getenv("YANSHI_PEER_TOKEN")
 	mux := http.NewServeMux()
@@ -56,6 +57,15 @@ func (setup *runtimeSetup) gatewayServer(cfg *serveConfig, kernel *wiring.Kernel
 			LineBurst:      cfg.gatewayLineBurst,
 			MaxUserStreams: cfg.gatewayMaxUserStreams,
 		})
+	}
+	if rl := rt.HTTP.RateLimiter; rl != nil && rt.Channels != nil && rt.Channels.AllowRequest == nil {
+		rt.Channels.AllowRequest = func(businessLine, endUser string) bool {
+			release, ok := rl.Acquire(businessLine, endUser, false)
+			if ok {
+				release()
+			}
+			return ok
+		}
 	}
 	srv := &http.Server{
 		Addr:              cfg.addr,

@@ -19,7 +19,10 @@ from .adapter import (
     InvalidBindingError,
     InvalidTokenError,
     JWKSVerifier,
+    MemoryReceiptDeduper,
     ProofGuard,
+    ReceiptDeduper,
+    ReplayConflictError,
     TokenLifetime,
     compute_data_labels_sha256,
     compute_digest_binding,
@@ -28,6 +31,8 @@ from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
 from .jcs import canonicalize_json
 from .modelgw import ModelGatewayClient
 from .outbox import (
+    AsyncOutboxClient,
+    AsyncOutboxConsumer,
     MemoryCheckpointStore,
     OutboxClient,
     OutboxConsumer,
@@ -51,6 +56,8 @@ from .wire import decode_message, load_json
 __all__ = [
     "AdapterAuthError",
     "ApprovalExpiredError",
+    "AsyncOutboxClient",
+    "AsyncOutboxConsumer",
     "ControlledDecision",
     "ControlledExpectation",
     "DecideContext",
@@ -63,6 +70,7 @@ __all__ = [
     "InvalidTokenError",
     "JWKSVerifier",
     "MemoryCheckpointStore",
+    "MemoryReceiptDeduper",
     "ModelGatewayClient",
     "OutboxClient",
     "OutboxConsumer",
@@ -73,6 +81,8 @@ __all__ = [
     "OutboxPartitionError",
     "ProofGuard",
     "ProposalBuilder",
+    "ReceiptDeduper",
+    "ReplayConflictError",
     "TokenLifetime",
     "ToolSpec",
     "canonicalize_json",

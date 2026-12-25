@@ -6,6 +6,7 @@ metadata:
   name: yanshi-migrate
 spec:
   backoffLimit: 3
+  ttlSecondsAfterFinished: 86400
   template:
     metadata:
       labels:
@@ -27,6 +28,7 @@ spec:
             - {name: shards, mountPath: /etc/yanshi/shards, readOnly: true}
           resources:
             requests: {cpu: 100m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
       volumes:
         - name: shards
           secret: {secretName: yanshi-shards}

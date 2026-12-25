@@ -57,7 +57,7 @@ func Insert(ctx context.Context, tx pgx.Tx, envelopes []outbox.Envelope, notifie
 		}
 		seen[e.BusinessLine] = true
 		// 固定附加版本值，防止业务线名称末尾的冒号数字被 Notifier 当作版本。
-		if _, err := tx.Exec(ctx, `SELECT pg_notify($1,$2)`, n.Channel(pg.TopicOutbox, e.BusinessLine), e.BusinessLine+":0"); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT pg_notify($1,$2)`, n.Channel(pg.TopicOutbox, e.BusinessLine), pg.SafeNotifyPayload(e.BusinessLine+":0")); err != nil {
 			return err
 		}
 	}
@@ -87,6 +87,6 @@ func (s Store) List(ctx context.Context, businessLine string) ([]outbox.Envelope
 }
 
 func (s Store) DeleteSession(ctx context.Context, sessionID string) error {
-	_, err := s.Pool.Exec(ctx, `DELETE FROM outbox WHERE session_id=$1 AND kind <> 'session_deleted'`, sessionID)
+	_, err := pg.Exec(ctx, s.Pool, `DELETE FROM outbox WHERE session_id=$1 AND kind <> 'session_deleted'`, sessionID)
 	return err
 }

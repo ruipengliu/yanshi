@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -130,7 +131,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	}
 	w.execID, w.execEpoch, w.modelErrors = exec.ExecID, nextEpoch, 0
 	w.generationSeq = 0
-	w.attemptSpan = span
+	w.attemptActive, w.attemptSpan = true, span
 	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
 	metrics.Attempts.WithLabelValues(kind).Inc()
 	if exhausted {
@@ -144,12 +145,32 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 }
 
 func (w *Worker) endAttempt(outcome tracing.Outcome) {
-	w.attemptSpan.End(outcome)
+	if w.attemptSpan != nil {
+		w.attemptSpan.End(outcome)
+	}
 	w.attemptSpan = nil
+	w.attemptActive = false
+}
+
+func (w *Worker) recordRunFinished(status string, exec *session.Execution) {
+	agent := "unknown"
+	if ref := w.st.Target; ref != nil && ref.GetTargetId() != "" {
+		if ref.GetVersion() != "" {
+			agent = ref.GetTargetId() + "@" + ref.GetVersion()
+		} else {
+			agent = ref.GetTargetId()
+		}
+	}
+	metrics.RunsFinished.WithLabelValues(status, agent).Inc()
+	if !exec.RequestedAt.IsZero() {
+		if d := w.now().Sub(exec.RequestedAt); d >= 0 {
+			metrics.RunDuration.WithLabelValues(status, agent).Observe(d.Seconds())
+		}
+	}
 }
 
 func (w *Worker) observeAttempt() {
-	if w.attemptSpan == nil {
+	if !w.attemptActive {
 		return
 	}
 	exec := w.st.Executions[w.execID]
@@ -159,8 +180,10 @@ func (w *Worker) observeAttempt() {
 	}
 	switch exec.Status {
 	case session.ExecutionDone:
+		w.recordRunFinished("done", exec)
 		w.endAttempt(tracing.Done)
 	case session.ExecutionFailed:
+		w.recordRunFinished("failed", exec)
 		w.endAttempt(tracing.Failed)
 	case session.ExecutionInterrupted:
 		w.endAttempt(tracing.Interrupted)
@@ -249,10 +272,15 @@ var errSuperseded = errors.New("execution superseded")
 // during 执行耗时操作 fn，期间监视 ExecutionInterrupted/ExecutionStarted 与可选 Heartbeat。
 func (w *Worker) during(ctx context.Context, exec *session.Execution, fn func(context.Context) error) error {
 	opCtx, cancel := context.WithCancelCause(ctx)
+	var wg sync.WaitGroup
+	// defer 按后进先出执行，先 cancel 再等待后台监视退出，避免 fn panic 时阻塞。
+	defer wg.Wait()
 	defer cancel(nil)
 
 	lease := *w.lease
-	go w.watchSupersede(opCtx, cancel, w.st.SessionID, exec.ExecID, w.st.Seq)
+	wg.Go(func() {
+		w.watchSupersede(opCtx, cancel, w.st.SessionID, exec.ExecID, w.st.Seq)
+	})
 	var heartbeatDone chan struct{}
 	if w.cfg.Heartbeat > 0 {
 		heartbeatDone = make(chan struct{})
@@ -274,18 +302,19 @@ func (w *Worker) during(ctx context.Context, exec *session.Execution, fn func(co
 						}
 						return
 					}
+					w.setRenewed(w.now())
 				}
 			}
 		}()
 	}
 
 	err := fn(opCtx)
+	cancel(context.Cause(opCtx))
 	if heartbeatDone != nil {
-		cause := context.Cause(opCtx)
-		cancel(cause)
 		<-heartbeatDone
 		w.lease.Expires = lease.Expires
 	}
+	wg.Wait()
 	if errors.Is(context.Cause(opCtx), errSuperseded) {
 		return errSuperseded
 	}

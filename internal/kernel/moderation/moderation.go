@@ -26,6 +26,8 @@ const (
 type Image struct {
 	ArtifactID string
 	MimeType   string
+	Size       int64
+	SHA256     string
 }
 
 type Request struct {
@@ -45,6 +47,8 @@ type Request struct {
 type Audio struct {
 	ArtifactID string
 	MimeType   string
+	Size       int64
+	SHA256     string
 }
 
 // Verdict 是检查结果。Labels 是提供商给出的违规类别，用于统计与审计，不含原文。

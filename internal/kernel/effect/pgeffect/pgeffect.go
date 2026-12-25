@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type backend struct{ pool *pgxpool.Pool }
@@ -32,15 +33,30 @@ func New(pool *pgxpool.Pool, clk clock.Clock, deleted lifecycle.Deletions) (*eff
 
 type txKey struct{}
 
+// txState 记录同一事务内已验证的隔离级别与已持锁且通过墓碑/围栏校验的会话，
+// 避免同一事务内重复执行 SHOW transaction_isolation、advisory lock 与墓碑查询。
+type txState struct {
+	verifiedIsolation bool
+	lockedSessions    map[string]bool
+}
+
 type scope struct {
-	pool *pgxpool.Pool
-	tx   pgx.Tx
+	pool  *pgxpool.Pool
+	tx    pgx.Tx
+	state *txState
 }
 
 // WithTx 让提案接受、效果转移和事件调用共用同一个 Session 的事务。
 // 调用方必须将任一步失败视为整体失败并回滚。
 func WithTx(ctx context.Context, pool *pgxpool.Pool, tx pgx.Tx) context.Context {
-	return context.WithValue(pg.WithTx(ctx, pool, tx), txKey{}, scope{pool, tx})
+	if prev, ok := ctx.Value(txKey{}).(scope); ok && prev.pool == pool && prev.tx == tx && prev.state != nil {
+		return ctx
+	}
+	return context.WithValue(pg.WithTx(ctx, pool, tx), txKey{}, scope{
+		pool:  pool,
+		tx:    tx,
+		state: &txState{},
+	})
 }
 
 func (b backend) inTx(ctx context.Context, f func(context.Context, pgx.Tx) error) error {
@@ -51,19 +67,30 @@ func (b backend) inTx(ctx context.Context, f func(context.Context, pgx.Tx) error
 		if s.pool != b.pool {
 			return fmt.Errorf("pgeffect: transaction belongs to another pool")
 		}
-		var isolation string
-		if err := s.tx.QueryRow(ctx, "SHOW transaction_isolation").Scan(&isolation); err != nil {
-			return err
-		}
-		if isolation != "read committed" {
-			return fmt.Errorf("pgeffect: session writes require read committed isolation")
+		if s.state == nil || !s.state.verifiedIsolation {
+			var isolation string
+			if err := s.tx.QueryRow(ctx, "SHOW transaction_isolation").Scan(&isolation); err != nil {
+				return err
+			}
+			if isolation != "read committed" {
+				return fmt.Errorf("pgeffect: session writes require read committed isolation")
+			}
+			if s.state != nil {
+				s.state.verifiedIsolation = true
+			}
 		}
 		return f(ctx, s.tx)
 	}
 	if pg.CheckPool(ctx, nil) != nil {
 		return fmt.Errorf("pgeffect: use WithTx to join the session transaction")
 	}
-	return pgx.BeginTxFunc(ctx, b.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error { return f(WithTx(ctx, b.pool, tx), tx) })
+	return pgx.BeginTxFunc(ctx, b.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		return f(context.WithValue(pg.WithTx(ctx, b.pool, tx), txKey{}, scope{
+			pool:  b.pool,
+			tx:    tx,
+			state: &txState{verifiedIsolation: true},
+		}), tx)
+	})
 }
 
 // 事务内的墓碑复查沿用同一连接，避免小连接池因二次借连接而阻塞。
@@ -73,8 +100,13 @@ type txDeletions struct {
 }
 
 func (d txDeletions) Get(ctx context.Context, sid string) (*lifecycle.Tombstone, error) {
-	if _, ok := ctx.Value(txKey{}).(scope); !ok {
+	s, ok := ctx.Value(txKey{}).(scope)
+	if !ok {
 		return d.Deletions.Get(ctx, sid)
+	}
+	if s.pool == d.pool && s.state != nil && s.state.lockedSessions[sid] {
+		// 本事务已持有 sid 的 443447 事务锁且确认无墓碑，并发清扫者须等待本事务提交后才会清扫。
+		return nil, lifecycle.ErrNotFound
 	}
 	r, err := d.reader(ctx)
 	if err != nil {
@@ -110,15 +142,41 @@ func (b backend) reader(ctx context.Context) (rowReader, error) {
 const lockSession = `SELECT pg_advisory_xact_lock(hashtextextended($1, 443447))`
 
 func lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) error {
+	var state *txState
+	if s, ok := ctx.Value(txKey{}).(scope); ok && s.state != nil {
+		state = s.state
+		if state.lockedSessions[sid] {
+			return nil
+		}
+	}
 	if _, err := tx.Exec(ctx, lockSession, sid); err != nil {
 		return err
 	}
-	var gone bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`, sid).Scan(&gone); err != nil {
+	// 必须在取得事务锁后的新语句中检查墓碑与围栏，确保 READ COMMITTED 下看到持锁等待期间提交的状态。
+	slot := pg.SessionSlotArg(sid)
+	var gone, fenced bool
+	var err error
+	if slot >= 0 {
+		err = tx.QueryRow(ctx, `SELECT
+			EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1),
+			EXISTS (SELECT 1 FROM slot_fences WHERE slot = $2 AND state = 'fenced')`, sid, slot).Scan(&gone, &fenced)
+	} else {
+		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`, sid).Scan(&gone)
+	}
+	if err != nil {
 		return err
+	}
+	if fenced {
+		return shard.ErrSlotFenced
 	}
 	if gone {
 		return effect.ErrDeleted
+	}
+	if state != nil {
+		if state.lockedSessions == nil {
+			state.lockedSessions = make(map[string]bool)
+		}
+		state.lockedSessions[sid] = true
 	}
 	return nil
 }
@@ -426,8 +484,12 @@ func (p proposals) HasSession(ctx context.Context, sid string) (bool, error) {
 func (b backend) ReconcileStats(ctx context.Context) (effect.ReconcileStats, error) {
 	var out effect.ReconcileStats
 	var oldest *time.Time
-	err := b.pool.QueryRow(ctx, `SELECT count(next_reconcile_at),count(*) FILTER(WHERE outcome_knowledge='unknown'),
- min(dispatched_at) FILTER(WHERE next_reconcile_at IS NOT NULL) FROM effects WHERE dispatch_stage='dispatch_started'`).Scan(&out.Pending, &out.Unknown, &oldest)
+	err := b.pool.QueryRow(ctx, `SELECT p.pending,
+		(SELECT count(*) FROM effects WHERE dispatch_stage='dispatch_started' AND outcome_knowledge='unknown'),
+		p.oldest
+		FROM (SELECT count(*) AS pending, min(dispatched_at) AS oldest
+			FROM effects
+			WHERE dispatch_stage='dispatch_started' AND next_reconcile_at IS NOT NULL) p`).Scan(&out.Pending, &out.Unknown, &oldest)
 	if oldest != nil {
 		out.Oldest = *oldest
 	}

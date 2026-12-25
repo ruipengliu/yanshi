@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import re
 import urllib.error
 import urllib.parse
@@ -92,7 +94,14 @@ class OutboxClient:
             params.append(("limit", str(limit)))
         return decode_message(self._get(handle, "recovery", params), "RecoverOutboxResponse")
 
-    def _get(self, handle: str, operation: str, params: list[tuple[str, str]]) -> Any:
+    def _get(
+        self,
+        handle: str,
+        operation: str,
+        params: list[tuple[str, str]],
+        *,
+        bearer_token: str | None = None,
+    ) -> Any:
         path = f"{self._base_url}/v2/outbox/partitions"
         if operation:
             if not _HANDLE_RE.fullmatch(handle):
@@ -104,7 +113,10 @@ class OutboxClient:
             query.append(("kinds", kind))
         url = f"{path}?{urllib.parse.urlencode(query)}"
         headers: dict[str, str] = {}
-        if self._bearer is not None:
+        if bearer_token is not None:
+            if bearer_token:
+                headers["Authorization"] = f"Bearer {bearer_token}"
+        elif self._bearer is not None:
             headers["Authorization"] = f"Bearer {self._bearer()}"
         req = urllib.request.Request(url, headers=headers, method="GET")
         is_point_read = any(k == "session_id" for k, _ in params)
@@ -134,11 +146,99 @@ class OutboxClient:
             raise OutboxError(f"outbox HTTP {exc.code}") from exc
 
 
+class AsyncOutboxClient:
+    """Async wrapper over ``OutboxClient`` running stdlib HTTP calls off the event loop."""
+
+    def __init__(
+        self,
+        base_url: str,
+        business_line: str,
+        kinds: list[str] | None = None,
+        bearer: Callable[[], Any] | None = None,
+        timeout: float = 15.0,
+    ) -> None:
+        self._sync = OutboxClient(
+            base_url=base_url,
+            business_line=business_line,
+            kinds=kinds,
+            bearer=None,
+            timeout=timeout,
+        )
+        self._bearer = bearer
+
+    async def _resolve_bearer(self) -> str | None:
+        if self._bearer is None:
+            return None
+        token = self._bearer()
+        if inspect.isawaitable(token):
+            token = await token
+        return str(token)
+
+    async def discover(self) -> dict[str, Any]:
+        """List available and temporarily unavailable Outbox v2 partitions."""
+        token = await self._resolve_bearer()
+        return decode_message(await asyncio.to_thread(self._sync._get, "", "", [], bearer_token=token), "DiscoverOutboxResponse")
+
+    async def read(self, handle: str, token: str = "", limit: int = 0) -> dict[str, Any]:
+        """Read a page of committed envelopes for one partition handle."""
+        params: list[tuple[str, str]] = []
+        if token:
+            params.append(("token", token))
+        if limit:
+            params.append(("limit", str(limit)))
+        bearer_tok = await self._resolve_bearer()
+        return decode_message(
+            await asyncio.to_thread(self._sync._get, handle, "events", params, bearer_token=bearer_tok),
+            "ReadOutboxResponse",
+        )
+
+    async def account(
+        self, handle: str, head: str, end_user: str, after_session: str = "", limit: int = 0
+    ) -> dict[str, Any]:
+        """Enumerate sessions belonging to an end user for partition recovery."""
+        params: list[tuple[str, str]] = [("end_user", end_user)]
+        if head:
+            params.append(("token", head))
+        if after_session:
+            params.append(("after_session", after_session))
+        if limit:
+            params.append(("limit", str(limit)))
+        bearer_tok = await self._resolve_bearer()
+        return decode_message(
+            await asyncio.to_thread(self._sync._get, handle, "recovery", params, bearer_token=bearer_tok),
+            "RecoverOutboxResponse",
+        )
+
+    async def facts(
+        self, handle: str, head: str, session_id: str, after_seq: int = 0, snapshot_seq: int = 0, limit: int = 0
+    ) -> dict[str, Any]:
+        """Read point-in-time session events for Outbox v2 recovery."""
+        params: list[tuple[str, str]] = [("session_id", session_id), ("after_seq", str(after_seq))]
+        if head:
+            params.append(("token", head))
+        if snapshot_seq > 0:
+            params.append(("snapshot_seq", str(snapshot_seq)))
+        if limit:
+            params.append(("limit", str(limit)))
+        bearer_tok = await self._resolve_bearer()
+        return decode_message(
+            await asyncio.to_thread(self._sync._get, handle, "recovery", params, bearer_token=bearer_tok),
+            "RecoverOutboxResponse",
+        )
+
+
 class CheckpointStore(Protocol):
     """Durable store tracking the latest committed cursor token per partition handle."""
 
     def load(self, handle: str) -> str: ...
     def save(self, handle: str, token: str) -> None: ...
+
+
+class AsyncCheckpointStore(Protocol):
+    """Sync or async store tracking the latest committed cursor token per partition handle."""
+
+    def load(self, handle: str) -> Any: ...
+    def save(self, handle: str, token: str) -> Any: ...
 
 
 @dataclass
@@ -179,4 +279,38 @@ class OutboxConsumer:
             next_token = page.get("nextToken", "")
             if next_token:
                 self._checkpoints.save(handle, next_token)
+        return delivered
+
+
+class AsyncOutboxConsumer:
+    """Async Outbox v2 consumer supporting sync or async handlers and checkpoint stores."""
+
+    def __init__(self, client: AsyncOutboxClient, checkpoints: AsyncCheckpointStore, limit: int = 100) -> None:
+        self._client = client
+        self._checkpoints = checkpoints
+        self._limit = limit
+
+    async def poll_once(self, handle_events: Callable[[str, list[dict[str, Any]]], Any]) -> int:
+        """Poll each available partition once without blocking the event loop."""
+        disc = await self._client.discover()
+        delivered = 0
+        for part in disc.get("partitions", []):
+            handle = part.get("handle", "")
+            if not handle:
+                continue
+            token = self._checkpoints.load(handle)
+            if inspect.isawaitable(token):
+                token = await token
+            page = await self._client.read(handle, token=token, limit=self._limit)
+            events = list(page.get("events", []))
+            if events:
+                res = handle_events(handle, events)
+                if inspect.isawaitable(res):
+                    await res
+                delivered += len(events)
+            next_token = page.get("nextToken", "")
+            if next_token:
+                saved = self._checkpoints.save(handle, next_token)
+                if inspect.isawaitable(saved):
+                    await saved
         return delivered

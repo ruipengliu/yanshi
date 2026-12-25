@@ -158,7 +158,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/v2/", auth.Middleware(v, api))
 	if s.ModelEndpoint != nil {
 		for path, handler := range map[string]http.HandlerFunc{
-			modelapi.ModelBasePath + "/chat/completions":     s.ModelEndpoint.ServeExecutionChat,
+			modelapi.ModelBasePath + "/chat/completions":     s.modelChat,
 			modelapi.ModelBasePath + "/speech/transcribe":    s.modelTranscribe,
 			modelapi.ModelBasePath + "/speech/synthesize":    s.modelSynthesize,
 			modelapi.ModelBasePath + "/streams/{key}/cancel": s.cancelModelStream,

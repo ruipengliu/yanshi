@@ -9,6 +9,8 @@ import (
 )
 
 type CallView struct {
+	// Context 为发起通话的调用方上下文；nil 时回退为 context.Background()。
+	Context      context.Context
 	SessionID    string
 	BusinessLine string
 	EndUser      string
@@ -19,8 +21,9 @@ type CallView struct {
 }
 
 type MediaPlan struct {
-	Model  string
-	Config realtime.Config
+	Model           string
+	Config          realtime.Config
+	FallbackReplies *ToolReplies
 }
 
 // ToolAction 将事实映射成待提交的输入或无效参数回执。提交时由内核复核事实、通话和输入。

@@ -96,6 +96,7 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 		if binder, ok := s.Outbox.(interface{ BindShard(int) }); ok {
 			binder.BindShard(id)
 		}
+		s.BindLocator(r.locator)
 		// 存储装配只复制一次。后续仅在路由器内部共享这份只读的接口集合。
 		r.stores[id] = &s
 	}

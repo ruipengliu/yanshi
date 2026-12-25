@@ -114,3 +114,14 @@ jobs:
       - run: make deps-up && make sim-quick
       - if: always()
         run: make deps-down
+
+  bench-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: make deps-up && make bench-gate
+      - if: always()
+        run: make deps-down

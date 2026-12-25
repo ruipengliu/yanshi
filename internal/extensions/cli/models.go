@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/model/openai"
 	"github.com/ruipengliu/yanshi/internal/platform/model/openaicompat"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
+	openairt "github.com/ruipengliu/yanshi/internal/platform/realtime/openai"
 )
 
 // DefaultModelLimits 是调用真实模型提供商的默认约束（model.Limits）：每次调用 10 分钟时限，含排队与重试的总时限
@@ -153,8 +154,21 @@ func (p Providers) Speech(asrRef, ttsRef, ttsVoice string) (*openaicompat.Speech
 	return sp, nil
 }
 
-func RealtimeGateway(_ *slog.Logger) *realtime.Gateway {
-	return realtime.NewGateway()
+// RealtimeGateway 按环境变量装配实时语音提供商；相关环境变量均未设置时不注册任何提供商。
+func RealtimeGateway(logger *slog.Logger) *realtime.Gateway {
+	gw := realtime.NewGateway()
+	key := os.Getenv("OPENAI_API_KEY")
+	endpoint := os.Getenv("YANSHI_REALTIME_OPENAI_URL")
+	if key != "" || endpoint != "" {
+		if endpoint == "" {
+			endpoint = openairt.DefaultURL
+		}
+		gw.Register("openai", openairt.New(endpoint, key))
+		if logger != nil {
+			logger.Info("realtime provider configured", "provider", "openai", "has_url", endpoint != "")
+		}
+	}
+	return gw
 }
 
 func EnvOr(key, def string) string {

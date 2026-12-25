@@ -72,7 +72,7 @@ func serve(args []string) error {
 		}
 		defer func() { _ = ln.Close() }()
 		logger.Info("adapter serving", "addr", ln.Addr().String())
-		return serveRoles(ctx, stop, roleServer{"adapter", ln, &http.Server{Handler: a2a, ReadHeaderTimeout: 10 * time.Second}})
+		return serveRolesWithTimeout(ctx, stop, httpShutdownTimeout(cfg.drainTimeout), roleServer{"adapter", ln, &http.Server{Handler: a2a, ReadHeaderTimeout: 10 * time.Second}})
 	}
 
 	setup, err := prepareRuntime(cfg, mcpSource, logger)
@@ -100,13 +100,32 @@ func serve(args []string) error {
 	if err := listeners.bind(cfg, listenAdapter, adapterToken); err != nil {
 		return err
 	}
+	if shouldStartDevDecider(cfg, setup.targets) {
+		devTarget, closeDevDecider, err := startDevDecider()
+		if err != nil {
+			return err
+		}
+		// 置于 wg.Wait() 之后关闭（LIFO defer），保证 Worker 排空前默认目标仍可用。
+		defer closeDevDecider()
+		if err := setup.targets.Register(devTarget); err != nil {
+			return fmt.Errorf("register default dev target: %w", err)
+		}
+		logger.Info(`default dev target "assistant" active; run 'yanshi chat' or open /console`,
+			"business_line", devTarget.BusinessLine, "target", devTarget.ID, "decider_url", devTarget.Decider.URL)
+	}
 
 	opts := &setup.opts
-	b, closeStorage, err := cfg.openStorage(ctx, opts.Clock, logger)
+	// 存储与内部实时总线使用独立上下文，防止 SIGTERM 取消 ctx 后在 Worker 排空期提前中断 PG LISTEN 通知。
+	storageCtx, stopStorage := context.WithCancel(context.Background())
+	b, closeStorage, err := cfg.openStorage(storageCtx, opts.Clock, logger)
 	if err != nil {
+		stopStorage()
 		return err
 	}
-	defer closeStorage()
+	defer func() {
+		stopStorage()
+		closeStorage()
+	}()
 	opts.Limits.Meter, opts.Limits.Quotas = b.metering(setup.prices, setup.limits, logger)
 	var started atomic.Bool
 	ready := &readiness{st: b, roles: roles, serving: func() bool { return started.Load() && ctx.Err() == nil }}
@@ -117,11 +136,11 @@ func serve(args []string) error {
 	opts.Blobs = blobs
 	proc := ids.Random()()[:8]
 	var servers []roleServer
-	local := live.NewMemBusWithDeletions(ctx, b.Deletions)
+	local := live.NewMemBusWithDeletions(storageCtx, b.Deletions)
 	opts.Observability.Live, opts.Observability.LiveEndpoint = local, listeners.peerEndpoint
 	if listeners.peer != nil {
 		var srv *http.Server
-		opts.Observability.Live, srv = peerServer(ctx, opts.Observability.LiveEndpoint, local, b.Log, ready, logger)
+		opts.Observability.Live, srv = peerServer(storageCtx, opts.Observability.LiveEndpoint, local, b.Log, ready, logger)
 		servers = append(servers, roleServer{"peer", listeners.peer, srv})
 	}
 
@@ -168,8 +187,9 @@ func serve(args []string) error {
 	if listeners.adapter != nil {
 		logger.Info("adapter serving", "addr", listeners.adapter.Addr().String())
 	}
-	err = serveRoles(ctx, stop, servers...)
+	err = serveRolesWithTimeout(ctx, stop, httpShutdownTimeout(cfg.drainTimeout), servers...)
 	wg.Wait()
+	stopStorage()
 	if setup.traceExporter != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if serr := setup.traceExporter.Shutdown(shutdownCtx); serr != nil {

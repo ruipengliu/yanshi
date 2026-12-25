@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,10 +25,21 @@ import (
 )
 
 const (
-	ContentTypeJSON   = "application/json"
-	ContentTypeNDJSON = "application/x-ndjson"
-	MaxBodyBytes      = 8 << 20
+	ContentTypeJSON       = "application/json"
+	ContentTypeNDJSON     = "application/x-ndjson"
+	MaxBodyBytes          = 8 << 20
+	MaxExactSnapshotBytes = 64 << 10
+	ProtocolMajor         = 2
+	ProtocolMinor         = 0
+	TierL0Mediated        = "TIER_L0_MEDIATED"
+	TierStepCheckpoint    = "TIER_STEP_CHECKPOINT"
 )
+
+var defaultRequiredSemantics = []string{
+	"strict_proposal_json",
+	"effect_intents",
+	"durable_control",
+}
 
 // DraftWriter streams incremental text and reasoning deltas before a remote Decider returns its final Proposal.
 // The kernel worker assigns stream generations, enforces disclosure gates, and emits StreamCancelled signals.
@@ -46,7 +58,10 @@ type DeciderHandler struct {
 	GuaranteeTier           string
 	RequiredSemantics       []string
 	SupportedMandatoryKinds []string
-	Decide                  StreamingDeciderFunc
+	// Mandatory validates mandatory constraints on incoming facts and outgoing proposals.
+	// When nil, any mandatory constraint is rejected fail-closed.
+	Mandatory v2.MandatoryValidator
+	Decide    StreamingDeciderFunc
 }
 
 // Handler returns an http.Handler mounting POST /negotiate and POST /decide.
@@ -55,6 +70,21 @@ func (h DeciderHandler) Handler() http.Handler {
 	mux.HandleFunc("POST /negotiate", h.handleNegotiate)
 	mux.HandleFunc("POST /decide", h.handleDecide)
 	return mux
+}
+
+func knownTier(tier string) bool {
+	return tier == TierL0Mediated || tier == TierStepCheckpoint
+}
+
+func supports(have, needed []string) bool {
+	seen := make(map[string]bool, len(needed))
+	for _, name := range needed {
+		if name == "" || seen[name] || !slices.Contains(have, name) {
+			return false
+		}
+		seen[name] = true
+	}
+	return true
 }
 
 func (h DeciderHandler) handleNegotiate(w http.ResponseWriter, r *http.Request) {
@@ -70,25 +100,32 @@ func (h DeciderHandler) handleNegotiate(w http.ResponseWriter, r *http.Request) 
 	}
 	tier := h.GuaranteeTier
 	if tier == "" {
-		tier = req.GetGuaranteeTier()
-		if tier == "" {
-			tier = "l0_mediated"
-		}
+		tier = TierL0Mediated
 	}
-	required := h.RequiredSemantics
-	if len(required) == 0 {
-		required = req.GetRequiredSemantics()
-	}
-	mandatory := h.SupportedMandatoryKinds
-	if len(mandatory) == 0 {
-		mandatory = req.GetSupportedMandatoryKinds()
+	semantics := h.RequiredSemantics
+	if len(semantics) == 0 {
+		semantics = defaultRequiredSemantics
 	}
 	resp := &v2.NegotiateResponse{
-		ProtocolMajor:           req.GetProtocolMajor(),
-		ProtocolMinor:           req.GetProtocolMinor(),
-		GuaranteeTier:           tier,
-		RequiredSemantics:       required,
-		SupportedMandatoryKinds: mandatory,
+		ProtocolMajor: ProtocolMajor,
+		ProtocolMinor: ProtocolMinor,
+		GuaranteeTier: tier,
+	}
+	switch {
+	case req.GetProtocolMajor() != ProtocolMajor:
+		resp.RejectionCode = "unsupported_protocol"
+	case !knownTier(tier) || (req.GetGuaranteeTier() != "" && req.GetGuaranteeTier() != tier):
+		resp.RejectionCode = "unsupported_guarantee_tier"
+	case !supports(semantics, req.GetRequiredSemantics()):
+		resp.RejectionCode = "unsupported_required_semantics"
+	case !supports(h.SupportedMandatoryKinds, h.SupportedMandatoryKinds) ||
+		!supports(req.GetSupportedMandatoryKinds(), h.SupportedMandatoryKinds) ||
+		!supports(h.SupportedMandatoryKinds, req.GetSupportedMandatoryKinds()):
+		resp.RejectionCode = "unsupported_mandatory_kinds"
+	default:
+		resp.ProtocolMinor = min(req.GetProtocolMinor(), ProtocolMinor)
+		resp.RequiredSemantics = slices.Clone(req.GetRequiredSemantics())
+		resp.SupportedMandatoryKinds = slices.Clone(h.SupportedMandatoryKinds)
 	}
 	b, err := protojson.Marshal(resp)
 	if err != nil {
@@ -96,7 +133,63 @@ func (h DeciderHandler) handleNegotiate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	w.Header().Set("Content-Type", ContentTypeJSON)
+	if resp.GetRejectionCode() != "" {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+	}
 	_, _ = w.Write(b)
+}
+
+// validateDecide 校验决策请求信封与事实窗口连续性（与内核 decider.ValidateDecide 保持一致）。
+func validateDecide(req *v2.DecideRequest) error {
+	if req.GetSessionId() == "" || req.GetExecId() == "" || req.GetBizVersion() == "" || req.GetExecEpoch() == 0 ||
+		req.GetConsumedSeq() > req.GetFactsThrough() ||
+		(req.GetExactSnapshotArtifactRef() != "" && len(req.GetExactSnapshot()) != 0) ||
+		len(req.GetExactSnapshot()) > MaxExactSnapshotBytes {
+		return errors.New("invalid decide envelope")
+	}
+	seq, through := req.GetConsumedSeq(), req.GetFactsThrough()
+	facts, hidden := req.GetNewFacts(), req.GetSupersededFacts()
+	for len(facts) > 0 || len(hidden) > 0 {
+		if seq >= through {
+			return errors.New("decide facts exceed upper bound")
+		}
+		if len(hidden) > 0 && hidden[0].GetFromSeq() == seq+1 {
+			end := hidden[0].GetThroughSeq()
+			if end <= seq || end > through {
+				return errors.New("invalid superseded fact range")
+			}
+			seq, hidden = end, hidden[1:]
+			continue
+		}
+		if len(facts) == 0 || facts[0].GetSeq() != seq+1 || facts[0].GetSessionId() != req.GetSessionId() {
+			return errors.New("invalid decide fact sequence")
+		}
+		seq, facts = seq+1, facts[1:]
+	}
+	if seq != through {
+		return errors.New("incomplete decide fact sequence")
+	}
+	return nil
+}
+
+func checkMandatory(req *v2.DecideRequest, validate v2.MandatoryValidator) error {
+	for _, fact := range req.GetNewFacts() {
+		for _, c := range fact.GetEnvelope().GetMandatory() {
+			if c.GetKind() == "" || c.GetVersion() == 0 || validate == nil || !validate(c) {
+				return errors.New("unsupported mandatory fact constraint")
+			}
+		}
+	}
+	return nil
+}
+
+func checkBinding(req *v2.DecideRequest, proposal *v2.Proposal) error {
+	if proposal.GetExecId() != req.GetExecId() || proposal.GetExecEpoch() != req.GetExecEpoch() ||
+		proposal.GetExpectedStateRev() != req.GetStateRev() || proposal.GetConsumedSeq() < req.GetConsumedSeq() ||
+		proposal.GetConsumedSeq() > req.GetFactsThrough() {
+		return errors.New("proposal does not match the decision request")
+	}
+	return nil
 }
 
 func (h DeciderHandler) handleDecide(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +205,14 @@ func (h DeciderHandler) handleDecide(w http.ResponseWriter, r *http.Request) {
 	var req v2.DecideRequest
 	if err := protojson.Unmarshal(raw, &req); err != nil {
 		http.Error(w, "invalid decide request", http.StatusBadRequest)
+		return
+	}
+	if err := validateDecide(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := checkMandatory(&req, h.Mandatory); err != nil {
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
 	wantsNDJSON := strings.Contains(r.Header.Get("Accept"), ContentTypeNDJSON)
@@ -141,7 +242,23 @@ func (h DeciderHandler) handleDecide(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if prop == nil {
+		if !wroteHeader {
+			http.Error(w, "empty proposal", http.StatusInternalServerError)
+		}
+		return
+	}
 	propBytes, err := protojson.Marshal(prop)
+	if err != nil {
+		if !wroteHeader {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+		return
+	}
+	decoded, err := v2.DecodeProposalJSON(propBytes, h.Mandatory)
+	if err == nil {
+		err = checkBinding(&req, decoded)
+	}
 	if err != nil {
 		if !wroteHeader {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

@@ -10,8 +10,8 @@ import (
 
 const (
 	defaultMaxRateBuckets = 65_536
+	rateLimitShards       = 32
 	streamPattern         = "GET /v2/sessions/{id}/stream"
-	eventsPattern         = "GET /v2/sessions/{id}/events"
 )
 
 // RateLimitConfig 配置按业务线和用户的令牌桶速率与并发流上限（0 表示不限）。
@@ -26,21 +26,108 @@ type RateLimitConfig struct {
 }
 
 type tokenBucket struct {
+	key    string
 	tokens float64
 	last   time.Time
+	prev   *tokenBucket
+	next   *tokenBucket
+}
+
+// lruBuckets 是有界双向链表 LRU 令牌桶：满时仅淘汰最久未使用的桶，
+// 被持续限流的活跃攻击者每次访问都会移至表头而不会被淘汰清零。
+type lruBuckets struct {
+	max   int
+	items map[string]*tokenBucket
+	head  *tokenBucket // MRU
+	tail  *tokenBucket // LRU
+}
+
+func newLRUBuckets(maxBuckets int) lruBuckets {
+	return lruBuckets{
+		max:   maxBuckets,
+		items: make(map[string]*tokenBucket),
+	}
+}
+
+func (l *lruBuckets) moveToFront(b *tokenBucket) {
+	if l.head == b {
+		return
+	}
+	l.unlink(b)
+	l.pushFront(b)
+}
+
+func (l *lruBuckets) pushFront(b *tokenBucket) {
+	b.prev = nil
+	b.next = l.head
+	if l.head != nil {
+		l.head.prev = b
+	} else {
+		l.tail = b
+	}
+	l.head = b
+}
+
+func (l *lruBuckets) unlink(b *tokenBucket) {
+	if b.prev != nil {
+		b.prev.next = b.next
+	} else if l.head == b {
+		l.head = b.next
+	}
+	if b.next != nil {
+		b.next.prev = b.prev
+	} else if l.tail == b {
+		l.tail = b.prev
+	}
+	b.prev, b.next = nil, nil
+}
+
+func (l *lruBuckets) allow(key string, rps float64, burst int, now time.Time) bool {
+	if rps <= 0 {
+		return true
+	}
+	b, ok := l.items[key]
+	if !ok {
+		if len(l.items) >= l.max && l.tail != nil {
+			victim := l.tail
+			l.unlink(victim)
+			delete(l.items, victim.key)
+		}
+		b = &tokenBucket{key: key, tokens: float64(burst), last: now}
+		l.items[key] = b
+		l.pushFront(b)
+	} else {
+		elapsed := now.Sub(b.last).Seconds()
+		if elapsed > 0 {
+			b.tokens = min(float64(burst), b.tokens+elapsed*rps)
+			b.last = now
+		}
+		// 即使当前拒绝，也刷新活跃位置，避免攻击者靠高频泛洪把自己挤出限流表。
+		l.moveToFront(b)
+	}
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+type rateShard struct {
+	mu      sync.Mutex
+	users   lruBuckets
+	lines   lruBuckets
+	streams map[string]int
 }
 
 // RateLimiter 在鉴权后执行按业务线/EndUser 的请求限流与并发长连接数限制。
 type RateLimiter struct {
-	cfg     RateLimitConfig
-	now     func() time.Time
-	mu      sync.Mutex
-	users   map[string]*tokenBucket
-	lines   map[string]*tokenBucket
-	streams map[string]int
+	cfg      RateLimitConfig
+	now      func() time.Time
+	perShard int
+	shards   [rateLimitShards]rateShard
 }
 
-// NewRateLimiter 构造线程安全的有界网关限流器。
+// NewRateLimiter 构造线程安全的有界分片 LRU 网关限流器。
 func NewRateLimiter(cfg RateLimitConfig) *RateLimiter {
 	if cfg.MaxBuckets <= 0 {
 		cfg.MaxBuckets = defaultMaxRateBuckets
@@ -55,39 +142,33 @@ func NewRateLimiter(cfg RateLimitConfig) *RateLimiter {
 	if now == nil {
 		now = time.Now
 	}
-	return &RateLimiter{
-		cfg:     cfg,
-		now:     now,
-		users:   make(map[string]*tokenBucket),
-		lines:   make(map[string]*tokenBucket),
-		streams: make(map[string]int),
+	perShard := max(1, cfg.MaxBuckets/rateLimitShards)
+	rl := &RateLimiter{
+		cfg:      cfg,
+		now:      now,
+		perShard: perShard,
 	}
+	for i := range rl.shards {
+		rl.shards[i] = rateShard{
+			users:   newLRUBuckets(perShard),
+			lines:   newLRUBuckets(perShard),
+			streams: make(map[string]int),
+		}
+	}
+	return rl
 }
 
-func (l *RateLimiter) allowLocked(m map[string]*tokenBucket, key string, rps float64, burst int, now time.Time) bool {
-	if rps <= 0 {
-		return true
+func shardIndex(key string) int {
+	const (
+		offset64 uint64 = 14695981039346656037
+		prime64  uint64 = 1099511628211
+	)
+	h := offset64
+	for i := 0; i < len(key); i++ {
+		h ^= uint64(key[i])
+		h *= prime64
 	}
-	b, ok := m[key]
-	if !ok {
-		if len(m) >= l.cfg.MaxBuckets {
-			// 有界内存保护：满时清空重新计桶，防止高基数键耗尽内存。
-			clear(m)
-		}
-		b = &tokenBucket{tokens: float64(burst), last: now}
-		m[key] = b
-	} else {
-		elapsed := now.Sub(b.last).Seconds()
-		if elapsed > 0 {
-			b.tokens = min(float64(burst), b.tokens+elapsed*rps)
-			b.last = now
-		}
-	}
-	if b.tokens < 1 {
-		return false
-	}
-	b.tokens--
-	return true
+	return int(h & (rateLimitShards - 1))
 }
 
 // Acquire 校验令牌桶与并发流额度，并返回一个在流式请求结束时必须调用的释放函数。
@@ -95,36 +176,46 @@ func (l *RateLimiter) Acquire(businessLine, endUser string, isStream bool) (func
 	if l == nil {
 		return func() {}, true
 	}
-	userKey := businessLine + "\x00" + endUser
 	now := l.now()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.allowLocked(l.lines, businessLine, l.cfg.LineRPS, l.cfg.LineBurst, now) {
-		return nil, false
-	}
-	if endUser != "" && !l.allowLocked(l.users, userKey, l.cfg.UserRPS, l.cfg.UserBurst, now) {
-		return nil, false
-	}
-	if isStream && endUser != "" && l.cfg.MaxUserStreams > 0 {
-		if l.streams[userKey] >= l.cfg.MaxUserStreams {
+	if l.cfg.LineRPS > 0 {
+		ls := &l.shards[shardIndex(businessLine)]
+		ls.mu.Lock()
+		ok := ls.lines.allow(businessLine, l.cfg.LineRPS, l.cfg.LineBurst, now)
+		ls.mu.Unlock()
+		if !ok {
 			return nil, false
 		}
-		if len(l.streams) >= l.cfg.MaxBuckets {
-			if _, exists := l.streams[userKey]; !exists {
+	}
+	if endUser == "" {
+		return func() {}, true
+	}
+	userKey := businessLine + "\x00" + endUser
+	us := &l.shards[shardIndex(userKey)]
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	if !us.users.allow(userKey, l.cfg.UserRPS, l.cfg.UserBurst, now) {
+		return nil, false
+	}
+	if isStream && l.cfg.MaxUserStreams > 0 {
+		if us.streams[userKey] >= l.cfg.MaxUserStreams {
+			return nil, false
+		}
+		if len(us.streams) >= l.perShard {
+			if _, exists := us.streams[userKey]; !exists {
 				return nil, false
 			}
 		}
-		l.streams[userKey]++
+		us.streams[userKey]++
 		var once sync.Once
 		return func() {
 			once.Do(func() {
-				l.mu.Lock()
-				if n := l.streams[userKey]; n <= 1 {
-					delete(l.streams, userKey)
+				us.mu.Lock()
+				if n := us.streams[userKey]; n <= 1 {
+					delete(us.streams, userKey)
 				} else {
-					l.streams[userKey] = n - 1
+					us.streams[userKey] = n - 1
 				}
-				l.mu.Unlock()
+				us.mu.Unlock()
 			})
 		}, true
 	}
@@ -135,7 +226,8 @@ func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFu
 	if s.RateLimiter == nil {
 		return next
 	}
-	isStream := pattern == streamPattern || pattern == eventsPattern
+	// GET /v2/sessions/{id}/events 立即返回 JSON 快照，仅持久 SSE 流占用并发流槽位。
+	isStream := pattern == streamPattern
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, _ := auth.FromContext(r.Context())
 		release, ok := s.RateLimiter.Acquire(p.BusinessLine, p.EndUser, isStream)
@@ -147,4 +239,24 @@ func (s *Server) rateLimit(pattern string, next http.HandlerFunc) http.HandlerFu
 		defer release()
 		next(w, r)
 	}
+}
+
+func (s *Server) allowModelPrincipal(businessLine, endUser string) bool {
+	if s.RateLimiter == nil {
+		return true
+	}
+	release, ok := s.RateLimiter.Acquire(businessLine, endUser, false)
+	if ok {
+		release()
+	}
+	return ok
+}
+
+func (s *Server) allowModel(w http.ResponseWriter, businessLine, endUser string) bool {
+	if s.allowModelPrincipal(businessLine, endUser) {
+		return true
+	}
+	w.Header().Set("Retry-After", "1")
+	writeJSON(w, http.StatusTooManyRequests, errorResponse{Error: "rate_limited", Code: codeRateLimited})
+	return false
 }

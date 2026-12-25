@@ -157,9 +157,11 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 		fn   func(context.Context) error
 	}{
 		{"negotiate", h.testNegotiate},
+		{"mandatory_constraint_negotiation_reject", h.testMandatoryConstraintReject},
 		{"single_turn_execution", h.testSingleTurnExecution},
 		{"idempotent_decide_replay", h.testIdempotentDecideReplay},
 		{"multi_turn_followup", h.testMultiTurnFollowup},
+		{"exact_snapshot_continuity", h.testExactSnapshotContinuity},
 		{"step_token_model_gate", h.testStepTokenModelGate},
 	}
 	report := &Report{Cases: make([]CaseResult, 0, len(cases))}

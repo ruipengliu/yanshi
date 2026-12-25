@@ -8,7 +8,20 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	dto "github.com/prometheus/client_model/go"
+
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 )
+
+func counterValue(t *testing.T, v interface{ Write(*dto.Metric) error }) float64 {
+	t.Helper()
+	var m dto.Metric
+	if err := v.Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	return m.GetCounter().GetValue()
+}
 
 func TestOTLPExporterFlushesZeroPIISpans(t *testing.T) {
 	var mu sync.Mutex
@@ -108,11 +121,109 @@ func TestOTLPExporterDropsWhenQueueFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := NewWithExporter(nil, exp)
+	droppedBefore := counterValue(t, metrics.OTLPSpansDropped.WithLabelValues())
 	for range 50 {
 		tr.Start(ModelCall, Session("s")).End(OK)
 	}
 	if exp.Dropped() == 0 {
 		t.Fatal("expected dropped count > 0 when bounded queue saturates")
 	}
+	if got := counterValue(t, metrics.OTLPSpansDropped.WithLabelValues()); got <= droppedBefore {
+		t.Fatalf("OTLPSpansDropped counter did not increase: before=%v after=%v", droppedBefore, got)
+	}
 	_ = exp.Shutdown(context.Background())
+}
+
+func TestOTLPRemoteRunAutoLinkAndMetrics(t *testing.T) {
+	var mu sync.Mutex
+	var received []otlpSpan
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req otlpRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad", http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		for _, rs := range req.ResourceSpans {
+			for _, ss := range rs.ScopeSpans {
+				received = append(received, ss.Spans...)
+			}
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	exp, err := NewExporter(ExporterConfig{
+		Endpoint:      srv.URL,
+		QueueSize:     16,
+		BatchSize:     10,
+		FlushInterval: 50 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := NewWithExporter(nil, exp)
+	inReq := httptest.NewRequest(http.MethodPost, "/v2/sessions", nil)
+	const remoteTID = "4bf92f3577b34da6a3ce929d0e0e4736"
+	inReq.Header.Set(HeaderTraceparent, "00-"+remoteTID+"-00f067aa0ba902b7-01")
+	ctx, _, ok := ExtractHTTP(inReq)
+	if !ok {
+		t.Fatal("ExtractHTTP failed")
+	}
+	// 直接在 StartWithRemote 传入 Run。
+	s1, _ := tr.StartWithRemote(ctx, RunSubmit, Session("s1"), Run("exec_direct"))
+	s1.End(OK)
+	// 在 StartWithRemote 之后通过 Set 补录 Run。
+	s2, _ := tr.StartWithRemote(ctx, RunSubmit, Session("s2"))
+	s2.Set(Run("exec_later"))
+	child := s2.Child(ModelCall)
+	child.End(OK)
+	s2.End(OK)
+
+	if err := exp.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(received) != 3 {
+		t.Fatalf("got %d spans, want 3", len(received))
+	}
+	wantLinks := map[string]bool{
+		TraceID("exec_direct"): false,
+		TraceID("exec_later"):  false,
+	}
+	for _, sp := range received {
+		if sp.TraceID != remoteTID {
+			t.Fatalf("span %s traceID = %q, want %q", sp.Name, sp.TraceID, remoteTID)
+		}
+		if len(sp.Links) != 1 {
+			t.Fatalf("span %s links = %+v, want 1 link", sp.Name, sp.Links)
+		}
+		if _, ok := wantLinks[sp.Links[0].TraceID]; !ok {
+			t.Fatalf("span %s unexpected link traceId %q", sp.Name, sp.Links[0].TraceID)
+		}
+		wantLinks[sp.Links[0].TraceID] = true
+	}
+	for k, seen := range wantLinks {
+		if !seen {
+			t.Fatalf("missing link traceId %q", k)
+		}
+	}
+
+	// 验证 OTLPExportErrors 计数在发送失败时累加。
+	errBefore := counterValue(t, metrics.OTLPExportErrors.WithLabelValues())
+	errExp, err := NewExporter(ExporterConfig{Endpoint: "http://127.0.0.1:0", BatchSize: 1, FlushInterval: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	errTr := NewWithExporter(nil, errExp)
+	errTr.Start(ModelCall, Session("s")).End(OK)
+	_ = errExp.Shutdown(context.Background())
+	if errExp.ExportErrors() == 0 {
+		t.Fatal("expected export errors > 0")
+	}
+	if got := counterValue(t, metrics.OTLPExportErrors.WithLabelValues()); got <= errBefore {
+		t.Fatalf("OTLPExportErrors counter did not increase: before=%v after=%v", errBefore, got)
+	}
 }

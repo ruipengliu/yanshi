@@ -37,6 +37,25 @@ secretGenerator:
   - name: yanshi-session-key
     literals:
       - YANSHI_SESSION_KEY_SECRET=CHANGE_ME_TO_A_RANDOM_SESSION_KEY
+  # 按角色最小权限分发的内核签名密钥与公钥（占位值，上线前替换为真实 PEM 与 32 字节 Base64 密钥）。
+  - name: yanshi-approval-keys
+    literals:
+      - example.pem=CHANGE_ME_APPROVAL_PRIVATE_PEM
+  - name: yanshi-approval-pub-keys
+    literals:
+      - example.pem=CHANGE_ME_APPROVAL_PUBLIC_PEM
+  - name: yanshi-execution-keys
+    literals:
+      - example.pem=CHANGE_ME_EXECUTION_PRIVATE_PEM
+  - name: yanshi-execution-pub-keys
+    literals:
+      - example.pem=CHANGE_ME_EXECUTION_PUBLIC_PEM
+  - name: yanshi-step-keys
+    literals:
+      - example.pem=CHANGE_ME_STEP_PRIVATE_PEM
+  - name: yanshi-outbox-v2-keys
+    literals:
+      - 'keys.json={"active_kid":"k1","keys":{"k1":"CHANGE_ME_BASE64_32_BYTES"},"partition_key":"CHANGE_ME_BASE64_32_BYTES"}'
 images:
   - name: yanshi
     newName: registry.example.com/yanshi

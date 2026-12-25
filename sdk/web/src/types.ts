@@ -64,6 +64,8 @@ export interface ClientConfig {
   /** Initial and maximum reconnect backoff in milliseconds (defaults: 500 and 30000). */
   minBackoffMs?: number;
   maxBackoffMs?: number;
+  /** Timeout in milliseconds waiting for the Welcome handshake frame (default: 10000). */
+  handshakeTimeoutMs?: number;
 }
 
 /** Callbacks for a session subscription. Invoked serially in arrival order. */

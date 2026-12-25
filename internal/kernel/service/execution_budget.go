@@ -211,6 +211,17 @@ func (s *Service) checkEffectBudgetForDispatch(ctx context.Context, key effect.K
 	if err != nil {
 		return "", err
 	}
+	return s.checkEffectBudgetForDispatchWith(ctx, st, row)
+}
+
+func (s *Service) checkEffectBudgetForDispatchWith(ctx context.Context, st *session.State, row effect.Effect) (string, error) {
+	if s.Budgets == nil || s.Effects == nil {
+		return "", ErrExecutionConfiguration
+	}
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return "", err
+	}
+	key := row.Key
 	exec := st.Executions[row.ExecID]
 	if exec == nil {
 		return "", ErrConflict

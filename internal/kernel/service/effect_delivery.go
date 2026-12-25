@@ -46,10 +46,17 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 	span := s.Tracer.Start(tracing.EffectDispatch, tracing.Session(sid), tracing.EffectID(effectID))
 	defer func() { span.End(model.TraceOutcome(err)) }()
 	key := effect.Key{SessionID: sid, EffectID: effectID}
+	budgeted := isBudgetedEffect(effectID)
+	if budgeted && (s.Budgets == nil || s.Effects == nil) {
+		return ErrExecutionConfiguration
+	}
+	st, row, err := s.loadForEffectCheck(ctx, key, !budgeted)
+	if err != nil {
+		return err
+	}
 	var rootSessionID string
-	if isBudgetedEffect(effectID) {
-		var err error
-		rootSessionID, err = s.checkEffectBudgetForDispatch(ctx, key)
+	if budgeted {
+		rootSessionID, err = s.checkEffectBudgetForDispatchWith(ctx, st, row)
 		if err != nil {
 			return err
 		}
@@ -59,7 +66,7 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 	command.RequiredParams = slices.Clone(command.RequiredParams)
 	command.Projection = proto.CloneOf(command.Projection)
 	command.Prepared = proto.CloneOf(command.Prepared)
-	checkedAt, err := s.checkEffectDisclosure(ctx, key, adapter.ID, command, &proof)
+	checkedAt, err := s.checkEffectDisclosureWith(ctx, st, row, adapter.ID, command, &proof)
 	if err != nil {
 		return err
 	}
@@ -117,7 +124,8 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 	if err != nil {
 		return err
 	}
-	if err := s.checkDispatchStillOpen(ctx, sid, key); err != nil {
+	openSt, openRow, err := s.checkDispatchStillOpen(ctx, sid, key)
+	if err != nil {
 		return err
 	}
 	if rootSessionID != "" && rootSessionID != sid {
@@ -125,7 +133,7 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 			return err
 		}
 	}
-	if _, err := s.checkEffectDisclosure(ctx, key, adapter.ID, command, &proof); err != nil {
+	if _, err := s.checkEffectDisclosureWith(ctx, openSt, openRow, adapter.ID, command, &proof); err != nil {
 		return err
 	}
 	remaining := sent.ReconcileUntil.Sub(s.Store.Clock.Now())
@@ -320,25 +328,28 @@ func (s *Service) authorizeEffectDispatch(ctx context.Context, ledger effect.Eff
 	return s.EffectApproval.VerifyDispatch(ctx, s.KernelKeys, proof.Token, command)
 }
 
-func (s *Service) checkDispatchStillOpen(ctx context.Context, sid string, key effect.Key) error {
+func (s *Service) checkDispatchStillOpen(ctx context.Context, sid string, key effect.Key) (*session.State, effect.Effect, error) {
 	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
-		return err
+		return nil, effect.Effect{}, err
 	}
 	st, err := s.Store.Load(ctx, sid)
 	if err != nil {
-		return err
+		return nil, effect.Effect{}, err
 	}
 	if st.Created == nil || st.Closed != nil || !st.DispatchedEffects[key.EffectID] {
-		return ErrConflict
+		return nil, effect.Effect{}, ErrConflict
 	}
 	row, err := s.Effects.Get(ctx, key)
 	if err != nil {
-		return err
+		return nil, effect.Effect{}, err
 	}
 	if row.CancelDisposition != effect.CancelNone || row.OutcomeKnowledge != effect.Pending || !s.Store.Clock.Now().Before(row.ReconcileUntil) {
-		return ErrConflict
+		return nil, effect.Effect{}, ErrConflict
 	}
-	return s.checkExecutionDeletion(ctx, sid)
+	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
+		return nil, effect.Effect{}, err
+	}
+	return st, row, nil
 }
 
 // AuthorizeEffectRetry 在对账器重投前复查已固化的披露约束；对账器独立校验绑定的批准凭证。

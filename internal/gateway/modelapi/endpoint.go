@@ -52,7 +52,9 @@ type Endpoint struct {
 	AuthorizeExecution func(context.Context, string) (ExecutionModelGrant, error)
 	Gateway            *modelgw.Gateway
 	IDs                ids.Generator
-	Logger             *slog.Logger
+	// AllowRequest 非 nil 时在步令牌鉴权通过后按业务线与用户执行限流。
+	AllowRequest func(businessLine, endUser string) bool
+	Logger       *slog.Logger
 }
 
 // ExecutionGrant 交由 L0/L1 裁决回调校验 Ed25519 步令牌、签名及执行绑定。
@@ -79,6 +81,11 @@ func (g ExecutionModelGrant) Admission() modelgw.Admission {
 }
 
 func (e *Endpoint) ServeExecutionChat(w http.ResponseWriter, r *http.Request) {
+	e.ServeExecutionChatLimited(w, r, e.AllowRequest)
+}
+
+// ServeExecutionChatLimited 在步令牌鉴权后执行可选的调用方限流回调，避免重复验签。
+func (e *Endpoint) ServeExecutionChatLimited(w http.ResponseWriter, r *http.Request, allow func(businessLine, endUser string) bool) {
 	ctx := r.Context()
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok || e.Gateway == nil || e.AuthorizeExecution == nil {
@@ -90,6 +97,11 @@ func (e *Endpoint) ServeExecutionChat(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or expired step token")
 		return
 	}
+	if allow != nil && !allow(grant.BusinessLine, grant.EndUser) {
+		w.Header().Set("Retry-After", "1")
+		writeError(w, http.StatusTooManyRequests, "rate_limited", "rate limit exceeded")
+		return
+	}
 	admission := grant.Admission()
 	generation, err := StreamGeneration(r)
 	if err != nil {
@@ -97,10 +109,10 @@ func (e *Endpoint) ServeExecutionChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admission.Stream.Generation = generation
-	span := e.Tracer.Start(tracing.LoopModel, tracing.Session(grant.SessionID), tracing.Run(grant.ExecID), tracing.ExecEpoch(grant.ExecEpoch))
+	span, ctx := e.Tracer.StartWithRemote(ctx, tracing.LoopModel, tracing.Session(grant.SessionID), tracing.Run(grant.ExecID), tracing.ExecEpoch(grant.ExecEpoch))
 	outcome := tracing.Error
 	defer func() { span.End(outcome) }()
-	ctx, cancel := context.WithDeadline(span.Context(ctx), grant.ExpiresAt)
+	ctx, cancel := context.WithDeadline(ctx, grant.ExpiresAt)
 	defer cancel()
 	_ = http.NewResponseController(w).SetReadDeadline(grant.ExpiresAt)
 	admission, err = e.Gateway.Preflight(ctx, admission)

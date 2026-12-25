@@ -92,6 +92,7 @@ func (s *State) applySchedule(e *v2.Event) error {
 			s.Schedules = map[string]*Schedule{}
 		}
 		s.Schedules[m.GetScheduleId()] = item
+		s.schedulesRev++
 		return nil
 	}
 	id := ""

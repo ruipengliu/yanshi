@@ -33,7 +33,7 @@ TypeOK ==
     /\ pruneTarget \in 0..MaxXID
     /\ epoch \in Nat
     /\ delivered \subseteq 1..MaxXID
-    /\ cursorXID \in 0..MaxXID
+    /\ cursorXID \in 0..(MaxXID + 1)
     /\ cursorEpoch \in Nat
 
 Init ==
@@ -104,5 +104,8 @@ Spec == Init /\ [][Next]_vars
 GaplessOrExplicitCursorExpiry ==
     (cursorEpoch = epoch /\ cursorXID >= floor /\ (pruneTarget = 0 \/ cursorXID >= pruneTarget)) =>
         \A x \in committed : (x < cursorXID /\ x >= floor) => x \in delivered
+
+\* 仅用于有限模型检验约束世代上界，不改变 Spec 对任意世代重启的语义。
+EpochBound == epoch <= 2
 
 =============================================================================

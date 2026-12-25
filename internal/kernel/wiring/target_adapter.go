@@ -16,6 +16,20 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 )
 
+// defaultTargetHTTPClient 在未显式传入 HTTPClient 时供全部远端执行目标共享 keep-alive 连接池。
+var defaultTargetHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	},
+	// 禁止自动跟随重定向，防止携带决策签名或内部请求头跳转至未授权目标。
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 // targetDirectory 将领域中性的 target.Registry 适配给 L0 服务、能力目录与 Worker，零业务/agentview 依赖。
 type targetDirectory struct {
 	reg       target.Registry
@@ -112,6 +126,10 @@ func (d targetDirectory) ExecutionLoop(businessLine, name, version string) (runt
 		}
 		profile.Mandatory = slices.Clone(t.RequiredMandatoryKinds)
 	}
+	httpClient := d.http
+	if httpClient == nil {
+		httpClient = defaultTargetHTTPClient
+	}
 	return &targetLoopClient{
 		target: t,
 		client: decider.Client{
@@ -119,7 +137,7 @@ func (d targetDirectory) ExecutionLoop(businessLine, name, version string) (runt
 			NegotiatePath: t.Decider.NegotiatePath,
 			DecidePath:    t.Decider.DecidePath,
 			Headers:       maps.Clone(t.Decider.Headers),
-			HTTP:          d.http,
+			HTTP:          httpClient,
 			Profile:       profile,
 			Mandatory:     d.mandatory,
 			Audit: func(ctx context.Context, a decider.Audit) {

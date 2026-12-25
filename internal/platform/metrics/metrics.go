@@ -164,4 +164,6 @@ var (
 	ReconcilePending = gauge("effect_reconcile_pending", "Effects scheduled for reconciliation.")
 	ReconcileUnknown = gauge("effect_reconcile_unknown", "Effects with unknown outcomes.")
 	ReconcileOldest  = gauge("effect_reconcile_oldest_seconds", "Age of oldest pending dispatch in seconds.")
+	OTLPSpansDropped = counter("otlp_spans_dropped_total", "因 OTLP 有界队列已满而丢弃的 Span 总数。")
+	OTLPExportErrors = counter("otlp_export_errors_total", "批量导出 OTLP Span 请求失败的次数。")
 )

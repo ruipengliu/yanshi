@@ -88,6 +88,7 @@ type Janitor struct {
 	// 按 ID 前进，长期有效的定时不能把后面的陈旧索引永久挡住。
 	scheduleCursors map[string]string
 	lease           *workqueue.Lease
+	renewed         time.Time
 }
 
 func (j *Janitor) init() {
@@ -196,22 +197,45 @@ func (j *Janitor) Step(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		j.lease = l
+		if j.Clock != nil {
+			j.renewed = j.Clock.Now()
+		}
 	} else if err := j.Queue.Renew(ctx, j.lease, j.LeaseTTL); err != nil {
-		j.lease = nil
+		j.lease, j.renewed = nil, time.Time{}
 		if errors.Is(err, workqueue.ErrLeaseLost) {
 			return true, nil
 		}
 		return false, err
+	} else if j.Clock != nil {
+		j.renewed = j.Clock.Now()
 	}
 	if err := j.process(ctx, j.lease.SessionID); err != nil {
 		return true, err
 	}
 	err := j.Queue.Release(ctx, j.lease, true)
-	j.lease = nil
+	j.lease, j.renewed = nil, time.Time{}
 	if errors.Is(err, workqueue.ErrLeaseLost) {
 		err = nil
 	}
 	return true, err
+}
+
+func (j *Janitor) renewLease(ctx context.Context) error {
+	if j.lease == nil || j.Clock == nil {
+		return nil
+	}
+	now := j.Clock.Now()
+	if now.Sub(j.renewed) < j.LeaseTTL/3 {
+		return nil
+	}
+	if err := j.Queue.Renew(ctx, j.lease, j.LeaseTTL); err != nil {
+		if errors.Is(err, workqueue.ErrLeaseLost) {
+			j.lease, j.renewed = nil, time.Time{}
+		}
+		return err
+	}
+	j.renewed = now
+	return nil
 }
 
 func (j *Janitor) stage(ctx context.Context, name string) error {
@@ -269,11 +293,17 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	if err := j.stage(ctx, "interrupt"); err != nil {
 		return err
 	}
+	if err := j.renewLease(ctx); err != nil {
+		return err
+	}
 	if err := j.interrupt(ctx, st); err != nil {
 		return err
 	}
 	// 2. 请求曾执行过调用的设备清除本地记录（设备离线时上线后送达）。
 	if err := j.stage(ctx, "forget"); err != nil {
+		return err
+	}
+	if err := j.renewLease(ctx); err != nil {
 		return err
 	}
 	if err := j.forgetOnDevices(ctx, sid, st); err != nil {
@@ -283,6 +313,9 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	if err := j.stage(ctx, "children"); err != nil {
 		return err
 	}
+	if err := j.renewLease(ctx); err != nil {
+		return err
+	}
 	if err := j.deleteChildren(ctx, sid, st, reason); err != nil {
 		return err
 	}
@@ -290,11 +323,17 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	if err := j.stage(ctx, "withdraw"); err != nil {
 		return err
 	}
+	if err := j.renewLease(ctx); err != nil {
+		return err
+	}
 	if err := j.sweep(ctx, sid, reason, endUser); err != nil {
 		return err
 	}
 	// 6. 删除日志与快照；索引保留到第二遍清扫结束，供 Inbox 取得真实 EndUser。
 	if err := j.stage(ctx, "log"); err != nil {
+		return err
+	}
+	if err := j.renewLease(ctx); err != nil {
 		return err
 	}
 	if err := j.Store.Log.Delete(ctx, sid); err != nil {
@@ -307,6 +346,9 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	}
 	// 7. 再扫一遍：清除"先写、后查"窗口中漏进来的写入。
 	if err := j.stage(ctx, "sweep"); err != nil {
+		return err
+	}
+	if err := j.renewLease(ctx); err != nil {
 		return err
 	}
 	if err := j.sweep(ctx, sid, reason, endUser); err != nil {

@@ -46,7 +46,7 @@ func (s *Service) controlledCommand(ctx context.Context, st *session.State, row 
 		return effect.ApprovalInput{}, ErrExecutionConfiguration
 	}
 	if isBudgetedEffect(row.EffectID) {
-		if _, err := s.checkEffectBudgetForDispatch(ctx, row.Key); err != nil {
+		if _, err := s.checkEffectBudgetForDispatchWith(ctx, st, row); err != nil {
 			return effect.ApprovalInput{}, err
 		}
 	}
@@ -57,7 +57,7 @@ func (s *Service) controlledCommand(ctx context.Context, st *session.State, row 
 	if !cmd.RequiresPrepare && (len(cmd.ParamsJSON) == 0 || cmd.Projection == nil) {
 		return effect.ApprovalInput{}, ErrInvalid
 	}
-	if _, err := s.checkEffectDisclosure(ctx, row.Key, row.AdapterID, cmd, nil); err != nil {
+	if _, err := s.checkEffectDisclosureWith(ctx, st, row, row.AdapterID, cmd, nil); err != nil {
 		return effect.ApprovalInput{}, err
 	}
 	return cmd, nil

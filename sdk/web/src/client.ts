@@ -72,6 +72,7 @@ export class Client {
   #stopped = false;
   #nextId = 0;
   #wake: (() => void) | null = null;
+  #abortHandshake: (() => void) | null = null;
 
   constructor(cfg: ClientConfig) {
     this.#cfg = cfg;
@@ -87,6 +88,7 @@ export class Client {
   /** Closes the connection and halts reconnects; pending requests reject with `StoppedError`. */
   stop(): void {
     this.#stopped = true;
+    this.#abortHandshake?.();
     this.#ws?.close(1000, "client stopped");
     this.#wake?.();
     this.#failPending(new StoppedError());
@@ -135,9 +137,31 @@ export class Client {
     ws.binaryType = "arraybuffer";
     this.#ws = ws;
     let welcomed = false;
+    const handshakeTimeoutMs = cfg.handshakeTimeoutMs ?? 10_000;
+    let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearHandshakeTimer = () => {
+      if (handshakeTimer !== undefined) {
+        clearTimeout(handshakeTimer);
+        handshakeTimer = undefined;
+      }
+    };
     const offer = create(StreamFeaturesSchema, { version: 1, receivedAck: true, renderedSampleAck: cfg.renderedSampleAck });
     try {
       await new Promise<void>((resolve, reject) => {
+        this.#abortHandshake = () => {
+          if (!welcomed) {
+            clearHandshakeTimer();
+            reject(new StoppedError());
+          }
+        };
+        if (handshakeTimeoutMs > 0) {
+          handshakeTimer = setTimeout(() => {
+            if (!welcomed) {
+              ws.close(1002, "handshake timeout");
+              reject(new Error("handshake timeout"));
+            }
+          }, handshakeTimeoutMs);
+        }
         ws.onopen = () => {
           const hello = create(NodeMessageSchema, {
             msg: {
@@ -161,6 +185,7 @@ export class Client {
           try {
             ws.send(toBinary(NodeMessageSchema, hello));
           } catch (e) {
+            clearHandshakeTimer();
             reject(e);
           }
         };
@@ -169,17 +194,20 @@ export class Client {
           try {
             m = decode(ev.data);
           } catch (e) {
+            clearHandshakeTimer();
             ws.close(1002, "bad frame");
             reject(e);
             return;
           }
           if (!welcomed) {
+            clearHandshakeTimer();
             if (m.msg.case !== "welcome") {
               ws.close(1002, "expected welcome");
               reject(new Error(`expected welcome, got ${m.msg.case}`));
               return;
             }
             welcomed = true;
+            this.#abortHandshake = null;
             this.#features = intersectStreamFeatures(offer, m.msg.value.streamFeatures);
             try {
               this.#attach(ws);
@@ -198,6 +226,7 @@ export class Client {
           // Followed by onclose, which settles the promise.
         };
         ws.onclose = (ev) => {
+          clearHandshakeTimer();
           const code = (ev as { code?: number } | undefined)?.code;
           reject(new Error(`connection closed${code ? ` (${code})` : ""}`));
         };
@@ -205,6 +234,8 @@ export class Client {
     } catch (e) {
       if (!welcomed) throw e;
     } finally {
+      clearHandshakeTimer();
+      this.#abortHandshake = null;
       this.#detach(ws);
     }
     return welcomed;

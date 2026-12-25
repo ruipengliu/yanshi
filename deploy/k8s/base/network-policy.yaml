@@ -33,13 +33,14 @@ spec:
             matchLabels: {app.kubernetes.io/name: yanshi}
       ports:
         - {port: 7070}
-    # PostgreSQL（PgBouncer 与直连）、对象存储、出口网关：overlay 中改为实际网段。
+    # PostgreSQL（PgBouncer 与直连）、对象存储、出口网关与 Kubernetes apiserver（sandbox-ctl/janitor）：overlay 中改为实际网段。
     - to:
         - ipBlock: {cidr: 10.0.0.0/8}
       ports:
         - {port: 5432}
         - {port: 6432}
         - {port: 443}
+        - {port: 6443}
         - {port: 8333}
 ---
 # NetworkPolicy 的来源与端口按组合放行。入口只访问网关，监控只采集内部端口。

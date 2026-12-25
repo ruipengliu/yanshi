@@ -4,12 +4,16 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -22,7 +26,121 @@ const (
 	MaxHTTPBody           = 8 << 20
 	MaxExactSnapshotBytes = 64 << 10
 	ContentTypeNDJSON     = "application/x-ndjson"
+	maxNegotiateCacheSize = 1024
+	negotiateCacheTTL     = 5 * time.Minute
 )
+
+var (
+	negotiateNow = time.Now
+
+	defaultHTTPClient = &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			MaxIdleConns:          256,
+			MaxIdleConnsPerHost:   64,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+
+	negCache = negotiationCache{
+		entries: make(map[negotiationCacheKey]negotiationCacheEntry),
+	}
+)
+
+type negotiationCacheKey struct {
+	baseURL       string
+	negotiatePath string
+	profileKey    string
+	client        *http.Client
+}
+
+type negotiationCacheEntry struct {
+	resp      *v2.NegotiateResponse
+	expiresAt time.Time
+}
+
+type negotiationCache struct {
+	mu      sync.Mutex
+	entries map[negotiationCacheKey]negotiationCacheEntry
+}
+
+func (n *negotiationCache) get(key negotiationCacheKey, now time.Time) (*v2.NegotiateResponse, bool) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	entry, ok := n.entries[key]
+	if !ok {
+		return nil, false
+	}
+	if !now.Before(entry.expiresAt) {
+		delete(n.entries, key)
+		return nil, false
+	}
+	return entry.resp, true
+}
+
+func (n *negotiationCache) put(key negotiationCacheKey, resp *v2.NegotiateResponse, now time.Time) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if _, exists := n.entries[key]; !exists && len(n.entries) >= maxNegotiateCacheSize {
+		for k, v := range n.entries {
+			if !now.Before(v.expiresAt) {
+				delete(n.entries, k)
+			}
+		}
+		if len(n.entries) >= maxNegotiateCacheSize {
+			var oldestKey negotiationCacheKey
+			var oldestExp time.Time
+			first := true
+			for k, v := range n.entries {
+				if first || v.expiresAt.Before(oldestExp) {
+					oldestKey, oldestExp, first = k, v.expiresAt, false
+				}
+			}
+			delete(n.entries, oldestKey)
+		}
+	}
+	n.entries[key] = negotiationCacheEntry{
+		resp:      proto.CloneOf(resp),
+		expiresAt: now.Add(negotiateCacheTTL),
+	}
+}
+
+func (n *negotiationCache) delete(key negotiationCacheKey) {
+	n.mu.Lock()
+	delete(n.entries, key)
+	n.mu.Unlock()
+}
+
+func sortedCopy(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := slices.Clone(in)
+	slices.Sort(out)
+	return out
+}
+
+func buildProfileKey(p Profile) string {
+	b, _ := json.Marshal(struct {
+		Major     uint32
+		Minor     uint32
+		Tier      string
+		Required  []string
+		Mandatory []string
+		Semantics []string
+	}{
+		Major:     ProtocolMajor,
+		Minor:     ProtocolMinor,
+		Tier:      p.Tier,
+		Required:  sortedCopy(p.Required),
+		Mandatory: sortedCopy(p.Mandatory),
+		Semantics: sortedCopy(p.Semantics),
+	})
+	return string(b)
+}
 
 // DraftDelta 表示远端 v2 决策器在 application/x-ndjson 流式响应中发出的草稿增量。
 // 流代次、chunk_seq、披露裁决与 StreamCancelled 仍统一由 Worker 掌控。
@@ -106,16 +224,49 @@ func CheckBinding(req *v2.DecideRequest, proposal *v2.Proposal) error {
 	return nil
 }
 
+func (c Client) httpClient() *http.Client {
+	if c.HTTP != nil {
+		return c.HTTP
+	}
+	return defaultHTTPClient
+}
+
+func (c Client) negotiatePath() string {
+	if c.NegotiatePath != "" {
+		return c.NegotiatePath
+	}
+	return "/negotiate"
+}
+
+func (c Client) negotiateKey() negotiationCacheKey {
+	return negotiationCacheKey{
+		baseURL:       strings.TrimRight(c.URL, "/"),
+		negotiatePath: c.negotiatePath(),
+		profileKey:    buildProfileKey(c.Profile),
+		client:        c.httpClient(),
+	}
+}
+
+func (c Client) negotiateCached(ctx context.Context) (*v2.NegotiateResponse, negotiationCacheKey, error) {
+	key := c.negotiateKey()
+	now := negotiateNow()
+	if cached, ok := negCache.get(key, now); ok {
+		return cached, key, nil
+	}
+	resp, err := c.Negotiate(ctx)
+	if err != nil {
+		return nil, key, err
+	}
+	negCache.put(key, resp, now)
+	return resp, key, nil
+}
+
 func (c Client) Negotiate(ctx context.Context) (*v2.NegotiateResponse, error) {
 	req := &v2.NegotiateRequest{
 		ProtocolMajor: ProtocolMajor, ProtocolMinor: ProtocolMinor, GuaranteeTier: c.Profile.Tier,
 		RequiredSemantics: c.Profile.Required, SupportedMandatoryKinds: c.Profile.Mandatory,
 	}
-	path := c.NegotiatePath
-	if path == "" {
-		path = "/negotiate"
-	}
-	body, status, err := c.Post(ctx, path, req)
+	body, status, err := c.Post(ctx, c.negotiatePath(), req)
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +296,7 @@ func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, o
 	if err := CheckMandatory(req, c.Mandatory); err != nil {
 		return nil, err
 	}
-	protocol, err := c.Negotiate(ctx)
+	protocol, cacheKey, err := c.negotiateCached(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +319,9 @@ func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, o
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, MaxHTTPBody))
+		if shouldInvalidateNegotiation(resp.StatusCode) {
+			negCache.delete(cacheKey)
+		}
 		return nil, &StatusError{Status: resp.StatusCode}
 	}
 
@@ -183,9 +337,11 @@ func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, o
 		out, err = v2.DecodeProposalJSON(raw, c.Mandatory)
 	}
 	if err != nil {
+		negCache.delete(cacheKey)
 		return nil, fmt.Errorf("%w: %w", ErrInvalidProposal, err)
 	}
 	if err := CheckBinding(req, out); err != nil {
+		negCache.delete(cacheKey)
 		return nil, err
 	}
 	if unmanaged {
@@ -195,6 +351,15 @@ func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, o
 		out.OptionalMeta[UnmanagedEffects] = "true"
 	}
 	return out, nil
+}
+
+func shouldInvalidateNegotiation(status int) bool {
+	switch status {
+	case http.StatusUnprocessableEntity, http.StatusUpgradeRequired, http.StatusNotFound, http.StatusMethodNotAllowed:
+		return true
+	default:
+		return false
+	}
 }
 
 func decodeNDJSONProposal(r io.Reader, mandatory v2.MandatoryValidator, onDelta func(DraftDelta)) (*v2.Proposal, error) {
@@ -264,11 +429,7 @@ func (c Client) doPost(ctx context.Context, path string, payload proto.Message, 
 		req.Header.Set("Accept", accept)
 	}
 	tracing.InjectHTTP(ctx, req.Header)
-	hc := c.HTTP
-	if hc == nil {
-		hc = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	}
-	resp, err := hc.Do(req)
+	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, context.Cause(ctx)

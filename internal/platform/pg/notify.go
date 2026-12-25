@@ -2,6 +2,8 @@ package pg
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -12,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -411,8 +414,38 @@ func (n *Notifier) calibrateLoop(ctx context.Context) {
 	}
 }
 
+// MaxNotifyPayloadBytes 为 PostgreSQL pg_notify（上限 8000 字节）预留安全余量。
+const MaxNotifyPayloadBytes = 7900
+
+// SafeNotifyPayload 确保通知负载字节长度严格小于 MaxNotifyPayloadBytes，
+// 防止 PostgreSQL 22023（payload string too long）导致业务事务回滚。
+// 超长负载按 UTF-8 字符边界截断并附带 SHA-256 摘要，若末尾带 ":<uint64>" 版本号则尽量保留。
+func SafeNotifyPayload(payload string) string {
+	if len(payload) < MaxNotifyPayloadBytes {
+		return payload
+	}
+	sum := sha256.Sum256([]byte(payload))
+	hashSuffix := "~" + hex.EncodeToString(sum[:8])
+	suffix := ""
+	if i := strings.LastIndexByte(payload, ':'); i >= 0 && len(payload)-i <= 21 {
+		if _, err := strconv.ParseUint(payload[i+1:], 10, 64); err == nil {
+			suffix = payload[i:]
+		}
+	}
+	keep := MaxNotifyPayloadBytes - 1 - len(hashSuffix) - len(suffix)
+	if keep < 0 {
+		keep = 0
+	}
+	// 回退到 UTF-8 字符起始字节，避免截断多字节字符触发 22021 错误。
+	for keep > 0 && !utf8.RuneStart(payload[keep]) {
+		keep--
+	}
+	return payload[:keep] + hashSuffix + suffix
+}
+
 // calibrate 唤醒一批订阅者重查：先是重连后待重查的键（每秒 RecheckRate 个），再按轮转顺序校准
 // （额度按"每个键每 CalibrateInterval 一次"累积，每秒不超过 CalibrateBudget）。
+// 退订键随游标推进惰性交换移除，避免每 100ms 持有 n.mu 全量扫描 n.ring。
 func (n *Notifier) calibrate(tick time.Duration) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -424,29 +457,44 @@ func (n *Notifier) calibrate(tick time.Duration) {
 		n.pending = n.pending[:len(n.pending)-1]
 		wake(n.subs[k], true)
 	}
-	// 移除已没有订阅者的键（惰性维护轮转顺序）。
-	live := n.ring[:0]
-	for _, k := range n.ring {
-		if len(n.subs[k]) > 0 {
-			live = append(live, k)
-		} else {
-			delete(n.inRing, k)
+	if len(n.subs) == 0 {
+		if len(n.ring) > 0 {
+			clear(n.ring)
+			n.ring = n.ring[:0]
+			clear(n.inRing)
 		}
+		n.cursor = 0
+		n.credit = 0
+		return
 	}
-	clear(n.ring[len(live):])
-	n.ring = live
-	if len(n.ring) == 0 || n.CalibrateInterval <= 0 {
+	if n.CalibrateInterval <= 0 || len(n.ring) == 0 {
 		n.credit = 0
 		return
 	}
 	limit := n.CalibrateBudget * tick.Seconds()
-	n.credit = min(n.credit+float64(len(n.ring))*tick.Seconds()/n.CalibrateInterval.Seconds(), max(limit, 1))
-	for ; n.credit >= 1; n.credit-- {
+	n.credit = min(n.credit+float64(len(n.subs))*tick.Seconds()/n.CalibrateInterval.Seconds(), max(limit, 1))
+	maxSkips := max(int(n.credit)*8, 64)
+	skips := 0
+	for n.credit >= 1 && len(n.ring) > 0 {
 		if n.cursor >= len(n.ring) {
 			n.cursor = 0
 		}
-		wake(n.subs[n.ring[n.cursor]], true)
+		k := n.ring[n.cursor]
+		if len(n.subs[k]) == 0 {
+			delete(n.inRing, k)
+			last := len(n.ring) - 1
+			n.ring[n.cursor] = n.ring[last]
+			n.ring[last] = ""
+			n.ring = n.ring[:last]
+			skips++
+			if skips >= maxSkips {
+				break
+			}
+			continue
+		}
+		wake(n.subs[k], true)
 		n.cursor++
+		n.credit--
 	}
 }
 

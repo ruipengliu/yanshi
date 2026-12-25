@@ -78,6 +78,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 	}
 	allowed := m.AllowedRealtimeModels(st.Created.GetBusinessLine(), st.Target)
 	view := callapi.CallView{
+		Context:      ctx,
 		SessionID:    st.SessionID,
 		BusinessLine: st.Created.GetBusinessLine(),
 		EndUser:      st.Created.GetEndUser(),
@@ -135,12 +136,24 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 	if backlog == 0 {
 		backlog = 15
 	}
+	replies := m.Orchestrator.Replies()
+	if plan.FallbackReplies != nil {
+		if plan.FallbackReplies.Unavailable != "" {
+			replies.Unavailable = plan.FallbackReplies.Unavailable
+		}
+		if plan.FallbackReplies.InvalidParams != "" {
+			replies.InvalidParams = plan.FallbackReplies.InvalidParams
+		}
+		if plan.FallbackReplies.TranscriptBlocked != "" {
+			replies.TranscriptBlocked = plan.FallbackReplies.TranscriptBlocked
+		}
+	}
 	c := &Call{m: m, sid: req.SessionID, id: req.CallID, meterID: cs.MeterID, businessLine: a.Scope.BusinessLine,
 		rt: rt, out: out, outCancel: req.Cancelled, backlog: backlog,
 		terminalID: req.DeviceID, features: req.Features,
 		evidenceWake: make(chan struct{}, 1), evidenceDone: make(chan struct{}),
 		responseIDs: map[string]struct{}{}, remoteCancels: map[string]*remoteCancel{}, writes: make(chan func(), 64), drained: make(chan struct{}), done: make(chan struct{}),
-		replies: m.Orchestrator.Replies()}
+		replies: replies}
 	c.ctx, c.cancel = mediaCtx, stopMedia
 	c.wctx, c.wcancel = context.WithCancel(context.WithoutCancel(ctx))
 	c.observer = m.Orchestrator.Attach(c.ctx, execSeed(st), mediaOutput{c})
@@ -266,16 +279,35 @@ func (c *Call) sendLocked(e *v2.CallEvent) error {
 func (c *Call) Audio(pcm []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.muted || c.ended {
+	if c.muted || c.ended || len(pcm) == 0 {
 		return
 	}
-	c.buf = append(c.buf, pcm...)
-	if max := c.backlog * realtime.FrameBytes; len(c.buf) > max {
-		drop := len(c.buf) - max
-		drop += (realtime.FrameBytes - drop%realtime.FrameBytes) % realtime.FrameBytes
-		metrics.CallAudioDropped.WithLabelValues().Add(float64(drop / realtime.FrameBytes))
-		c.buf = append([]byte(nil), c.buf[drop:]...)
+	maxBytes := c.backlog * realtime.FrameBytes
+	if maxBytes <= 0 {
+		return
 	}
+	total := len(c.buf) + len(pcm)
+	if total <= maxBytes {
+		c.buf = append(c.buf, pcm...)
+		return
+	}
+	// 先计算需丢弃的整帧字节数，避免超大 pcm 直接 append 造成临时大内存分配。
+	drop := total - maxBytes
+	drop += (realtime.FrameBytes - drop%realtime.FrameBytes) % realtime.FrameBytes
+	if drop >= total {
+		metrics.CallAudioDropped.WithLabelValues().Add(float64(total / realtime.FrameBytes))
+		c.buf = nil
+		return
+	}
+	metrics.CallAudioDropped.WithLabelValues().Add(float64(drop / realtime.FrameBytes))
+	next := make([]byte, total-drop)
+	if drop >= len(c.buf) {
+		copy(next, pcm[drop-len(c.buf):])
+	} else {
+		kept := copy(next, c.buf[drop:])
+		copy(next[kept:], pcm)
+	}
+	c.buf = next
 }
 
 // Control 处理设备的控制消息。

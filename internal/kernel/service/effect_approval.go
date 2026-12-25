@@ -140,13 +140,22 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 
 // RecheckEffectRetry 在重投落盘前和实际发送前核对跨分片预算、披露与取消屏障。
 func (s *Service) RecheckEffectRetry(ctx context.Context, key effect.Key) error {
-	if isBudgetedEffect(key.EffectID) {
-		if _, err := s.checkEffectBudgetForDispatch(ctx, key); err != nil {
+	budgeted := isBudgetedEffect(key.EffectID)
+	if budgeted && (s.Budgets == nil || s.Effects == nil) {
+		return ErrExecutionConfiguration
+	}
+	st, row, err := s.loadForEffectCheck(ctx, key, !budgeted)
+	if err != nil {
+		return err
+	}
+	if budgeted {
+		if _, err := s.checkEffectBudgetForDispatchWith(ctx, st, row); err != nil {
 			return err
 		}
 	}
-	if err := s.AuthorizeEffectRetry(ctx, key); err != nil {
+	if _, err := s.checkEffectDisclosureWith(ctx, st, row, row.AdapterID, effect.ApprovalInput{}, nil); err != nil {
 		return err
 	}
-	return s.checkDispatchStillOpen(ctx, key.SessionID, key)
+	_, _, err = s.checkDispatchStillOpen(ctx, key.SessionID, key)
+	return err
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 const maxPrepareCallBody = 4 << 20
@@ -44,13 +45,17 @@ func (r RemoteOrchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, e
 		Target:                &yanshiv2.TargetRef{TargetId: tgt.ID, Version: tgt.Version},
 		CallId:                view.CallID,
 		FactsThrough:          view.FactsThrough,
+		RecentEvents:          slices.Clone(view.History),
 		AllowedRealtimeModels: slices.Clone(tgt.AllowedRealtimeModels),
 	}
 	body, err := protojson.Marshal(reqProto)
 	if err != nil {
 		return callapi.MediaPlan{}, err
 	}
-	ctx := context.Background()
+	ctx := view.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	var cancel context.CancelFunc
 	if tgt.Call.Timeout > 0 {
 		ctx, cancel = context.WithTimeout(ctx, tgt.Call.Timeout)
@@ -64,6 +69,7 @@ func (r RemoteOrchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, e
 	for k, v := range tgt.Call.Headers {
 		httpReq.Header.Set(k, v)
 	}
+	tracing.InjectHTTP(ctx, httpReq.Header)
 	hc := r.HTTP
 	if hc == nil {
 		hc = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -104,10 +110,24 @@ func (r RemoteOrchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, e
 			Text: turn.GetText(),
 		})
 	}
-	return callapi.MediaPlan{
+	plan := callapi.MediaPlan{
 		Model:  prepared.GetModel(),
 		Config: cfg,
-	}, nil
+	}
+	if fb := prepared.GetFallbackReplies(); fb != nil {
+		replies := r.Replies()
+		if v := fb.GetUnavailable(); v != "" {
+			replies.Unavailable = v
+		}
+		if v := fb.GetInvalidParams(); v != "" {
+			replies.InvalidParams = v
+		}
+		if v := fb.GetTranscriptBlocked(); v != "" {
+			replies.TranscriptBlocked = v
+		}
+		plan.FallbackReplies = &replies
+	}
+	return plan, nil
 }
 
 // OnCallFact 将实时语音模型的工具调用事实转为结构化输入，唤醒常规 v2 Execution 管线。

@@ -37,26 +37,53 @@ type QueueAdmission struct {
 	Refresh time.Duration
 	Clock   clock.Clock
 
-	mu        sync.Mutex
-	at        time.Time
-	waits     map[string]time.Duration
-	rejecting map[string]bool
+	mu         sync.Mutex
+	refreshing bool
+	at         time.Time
+	waits      map[string]time.Duration
+	rejecting  map[string]bool
+}
+
+func (a *QueueAdmission) refreshDepths(ctx context.Context) ([]workqueue.Depth, error) {
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	return a.Stats.Depths(dctx)
 }
 
 func (a *QueueAdmission) Admit(ctx context.Context, businessLine string) error {
 	if a == nil || a.MaxWait <= 0 {
 		return nil
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	now := a.Clock.Now()
 	refresh := a.Refresh
 	if refresh <= 0 {
 		refresh = 2 * time.Second
 	}
-	if a.waits == nil || now.Sub(a.at) >= refresh {
-		depths, err := a.Stats.Depths(ctx)
+	a.mu.Lock()
+	needRefresh := (a.waits == nil || now.Sub(a.at) >= refresh) && !a.refreshing
+	if needRefresh {
+		a.refreshing = true
+	}
+	rejected := a.rejecting[businessLine]
+	a.mu.Unlock()
+
+	if needRefresh {
+		var depths []workqueue.Depth
+		var err error
+		defer func() {
+			// 确保 Depths panic 时也能释放刷新标记，不阻塞后续刷新。
+			if r := recover(); r != nil {
+				a.mu.Lock()
+				a.refreshing = false
+				a.mu.Unlock()
+				panic(r)
+			}
+		}()
+		depths, err = a.refreshDepths(ctx)
+		a.mu.Lock()
+		a.refreshing = false
 		if err != nil {
+			a.mu.Unlock()
 			// 统计失败时放行：准入是保护，不应成为新的单点。
 			return nil
 		}
@@ -79,8 +106,10 @@ func (a *QueueAdmission) Admit(ctx context.Context, businessLine string) error {
 				a.rejecting[bl] = true
 			}
 		}
+		rejected = a.rejecting[businessLine]
+		a.mu.Unlock()
 	}
-	if !a.rejecting[businessLine] {
+	if !rejected {
 		return nil
 	}
 	metrics.AdmissionRejections.WithLabelValues(businessLine).Inc()

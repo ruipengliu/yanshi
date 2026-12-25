@@ -3,6 +3,8 @@ package service_test
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -198,5 +200,74 @@ func TestSubmitRechecksAdmissionWhenSteerBecomesRun(t *testing.T) {
 				t.Fatalf("missing delegated exec: %+v", result)
 			}
 		})
+	}
+}
+
+type blockingStats struct {
+	started chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+	ctxErr  atomic.Value
+	depths  []workqueue.Depth
+}
+
+func (b *blockingStats) Depths(ctx context.Context) ([]workqueue.Depth, error) {
+	b.calls.Add(1)
+	select {
+	case <-b.started:
+	default:
+		close(b.started)
+	}
+	<-b.release
+	if err := ctx.Err(); err != nil {
+		b.ctxErr.Store(err.Error())
+		return nil, err
+	}
+	return b.depths, nil
+}
+
+func TestQueueAdmissionNonBlockingAndCancelledCtx(t *testing.T) {
+	clk := clock.NewFake(time.Unix(1000, 0))
+	stats := &blockingStats{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+		depths:  interactiveWait("bl", time.Minute),
+	}
+	a := &service.QueueAdmission{Stats: stats, MaxWait: 5 * time.Second, ResumeWait: time.Second, Clock: clk}
+
+	// 取消调用方 ctx 不应取消传入 Depths 的上下文，也不应引起 fail-open 绕过。
+	reqCtx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	firstErr := make(chan error, 1)
+	wg.Go(func() {
+		firstErr <- a.Admit(reqCtx, "bl")
+	})
+	<-stats.started
+	cancel()
+
+	// 刷新进行中时，并发调用方应立即返回而不阻塞在 Depths 上。
+	concurrentDone := make(chan error, 1)
+	wg.Go(func() {
+		concurrentDone <- a.Admit(t.Context(), "bl")
+	})
+	select {
+	case err := <-concurrentDone:
+		if err != nil {
+			t.Fatalf("concurrent caller during initial refresh got unexpected error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("concurrent Admit blocked while Depths was refreshing")
+	}
+
+	close(stats.release)
+	wg.Wait()
+	if got := stats.ctxErr.Load(); got != nil {
+		t.Fatalf("Depths context was cancelled by caller: %v", got)
+	}
+	if err := <-firstErr; !errors.Is(err, service.ErrOverloaded) {
+		t.Fatalf("expected ErrOverloaded after refresh despite cancelled caller ctx, got %v", err)
+	}
+	if stats.calls.Load() != 1 {
+		t.Fatalf("expected singleflight Depths call count = 1, got %d", stats.calls.Load())
 	}
 }

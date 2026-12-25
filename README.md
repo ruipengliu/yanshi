@@ -1,6 +1,6 @@
 # Yanshi
 
-**An open-source distributed Agent Harness** — a neutral, verifiable execution substrate that separates durable runtime guarantees from fast-evolving agent orchestration.
+**An open-source distributed Agent Harness** — a neutral, fail-closed execution substrate that separates durable runtime guarantees from fast-evolving agent intelligence.
 
 [简体中文](./README.zh-CN.md) · [Vision](docs/vision.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
@@ -10,30 +10,79 @@
 
 ## Why Yanshi?
 
-Agent frameworks, models, and orchestration patterns evolve rapidly, while production requirements for real-world execution remain constant: processes crash, network replies drop, tasks span hours or days, and untrusted inputs can trigger unintended actions.
+Agent frameworks, models, and orchestration loops evolve every week. Production realities do not: processes crash mid-step, network replies vanish, tasks span hours or days, and untrusted inputs can induce unintended side effects.
 
-Yanshi separates **what changes fast** from **what must never break**:
+Yanshi draws a strict line between **what changes fast** and **what must never break**:
 
-- **Your agent owns intelligence & domain logic** — loops, prompts, tools, workflows, memory schemas, and user experience, in any language or framework.
-- **Yanshi owns durable & safe execution** — fault-tolerant state progression, honest side-effect governance, non-bypassable authorization and privacy boundaries, multi-surface/multimodal collaboration, and zero-PII observability.
+- **Your agent owns intelligence & domain logic** — prompts, reasoning loops, workflows, memory schemas, tools, and user experience, in any language or framework.
+- **Yanshi owns durable & safe execution** — fault-tolerant state progression, honest side-effect governance, non-bypassable approval/execution proofs and privacy boundaries, multi-surface/multimodal collaboration, and zero-PII observability.
 
-Read [docs/vision.md](docs/vision.md) for the project's long-term vision, boundary philosophy, and guiding principles.
+Read [docs/vision.md](docs/vision.md) for the long-term vision, boundary philosophy, and guiding principles.
 
-## Getting Started
+## Architecture at a Glance
 
-Concrete interfaces, protocols, and SDKs live directly in the repository:
+```mermaid
+flowchart LR
+  Clients["Apps / CLI / Devices / Voice"] --> Gateway["Gateway (HTTP / WS / SSE / Outbox)"]
+  Gateway --> Kernel["Kernel & Store (Durable Log / Policy / Proofs)"]
+  Kernel --> Workers["Workers (Leases / Retries / Fencing)"]
+  Kernel --> Sandbox["Sandbox Controller (Isolated Pods / Docker)"]
+  Workers --> Deciders["External v2 Deciders (Your Agent)"]
+  Workers --> Adapters["Effect Adapters (MCP / A2A / HTTP)"]
+  Workers --> Models["Model Providers"]
+```
 
-- **Build & run locally**:
-  ```bash
-  go build -o bin/yanshi ./cmd/yanshi
-  ./bin/yanshi --help
-  ```
-- **Explore contracts and SDKs**: browse `proto/`, `api/`, and `sdk/`.
-- **Run checks & tests**: see [Makefile](Makefile) for available lint, test, and simulation targets.
+- **Fail-closed by default**: missing keys, unknown constraints, or incompatible protocol negotiations halt execution before side effects occur.
+- **Zero-PII observability**: operational logs, metrics, and traces record controlled error codes rather than raw user payloads or error strings.
+- **Single binary, separable roles**: run every role together locally or split them across horizontally scaled Kubernetes deployments under `deploy/k8s/`.
+
+## 60-Second Quickstart
+
+Build the single binary and start the zero-config local runtime (in-memory storage, loopback auth, and a built-in `assistant` v2 echo Decider when no `targets/` directory is present):
+
+```bash
+go build -o bin/yanshi ./cmd/yanshi
+./bin/yanshi --help
+
+# Terminal 1: start the local runtime (add -console to inspect via /console)
+./bin/yanshi serve
+
+# Terminal 2: chat over the v2 streaming protocol
+./bin/yanshi chat
+```
+
+For production deployments, run `yanshi migrate` ahead of rollout, enable `-production` with PostgreSQL, object storage, JWT auth, role-scoped keys, and hardened manifests in `deploy/k8s/`. Run `yanshi outbox rotate-epoch -yes` after PITR recovery before reopening traffic.
+
+## Contracts & SDKs
+
+Explore the repository directly — code, protocol definitions, and tests are the single source of truth:
+
+| Path | Purpose |
+| --- | --- |
+| `proto/` | Wire protocol definitions (source of truth for v2 execution, events, and adapters) |
+| `api/` | Generated Go contract types and RFC 8785 JCS canonicalization helpers |
+| `sdk/go/` | Lightweight Go SDK for v2 Deciders, effect adapters, and clients |
+| `sdk/python/` | Python SDK for async Deciders, model gateway calls, adapters, and outbox consumers |
+| `sdk/web/` | TypeScript SDK for browsers/Node.js clients, adapters, and outbox consumers |
+| `sdk/nodesdk/` | Go SDK for connecting desktop/device HostApps as Nodes |
+| `sdk/mobile/` | Mobile bindings for iOS and Android |
+| `deploy/` | Dockerfile, Kubernetes manifests, failover compose stack, and observability rules |
+
+## Verification
+
+Use [Makefile](Makefile) to run repository checks and tests:
+
+```bash
+go run ./scripts/docrefs          # Validate docs links, paths, and Go references
+go run ./scripts/archlint         # Enforce layer boundaries and zero-PII logging
+make lint                         # Full lint suite (Go, proto, Web SDK)
+make check-observability          # Validate metrics, alerts, and dashboard queries
+make test                         # Race tests and deterministic simulation suite
+```
 
 ## Documentation & Source of Truth
 
-Yanshi keeps documentation intentionally minimal so it never restricts evolution or drifts from reality:
+Yanshi keeps documentation intentionally minimal so it never restricts evolution or drifts from implementation:
 
 - [Project Vision & Direction](docs/vision.md) — long-term goals, boundaries, and decision principles.
 - [Contributing](CONTRIBUTING.md) & [Security Policy](SECURITY.md) — collaboration and vulnerability reporting.

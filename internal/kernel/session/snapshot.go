@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -159,6 +160,7 @@ func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
 		History:             snap.GetHistory(),
 		DelegatedExecID:     snap.GetDelegatedExecId(),
 		EffectDisclosures:   cloneByteMap(snap.GetEffectDisclosures()),
+		cachedTaint:         new(atomic.Pointer[taintCache]),
 	}
 	if len(snap.GetStreamToolRequests()) != 0 {
 		s.streamToolRequests = make(map[streamToolRequestKey]struct{}, len(snap.GetStreamToolRequests()))

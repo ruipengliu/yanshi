@@ -320,6 +320,26 @@ func (x routedOutbox) List(ctx context.Context, businessLine string) ([]outbox.E
 func (x routedOutbox) Maintain(ctx context.Context, clk clock.Clock, batch int) error {
 	return x.r.each(ctx, "Outbox.Maintain", func(ctx context.Context, s *Stores) error { return s.Outbox.Maintain(ctx, clk, batch) })
 }
+
+// MaintainBatch 向各分片转发批量清理并汇总实际删除行数，兼容未实现该接口的存储。
+func (x routedOutbox) MaintainBatch(ctx context.Context, clk clock.Clock, batch int) (int, error) {
+	parts, err := collect(ctx, x.r, "Outbox.MaintainBatch", true, func(ctx context.Context, s *Stores) (int, error) {
+		if bm, ok := s.Outbox.(interface {
+			MaintainBatch(context.Context, clock.Clock, int) (int, error)
+		}); ok {
+			return bm.MaintainBatch(ctx, clk, batch)
+		}
+		if err := s.Outbox.Maintain(ctx, clk, batch); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	})
+	var total int
+	for _, n := range parts {
+		total += n
+	}
+	return total, err
+}
 func (x routedOutbox) Stats(ctx context.Context) (outbox.Stats, error) {
 	parts, err := collect(ctx, x.r, "Outbox.Stats", true, func(ctx context.Context, s *Stores) (outbox.Stats, error) { return s.Outbox.Stats(ctx) })
 	if err != nil {
