@@ -55,8 +55,9 @@ type key struct {
 }
 
 type Mem struct {
-	mu   sync.Mutex
-	rows map[key]time.Time
+	mu       sync.Mutex
+	rows     map[key]time.Time
+	OnChange func(endUser string)
 }
 
 func NewMem() *Mem { return &Mem{rows: map[key]time.Time{}} }
@@ -78,18 +79,30 @@ func (m *Mem) Put(_ context.Context, bl, eu string, kind Kind, at time.Time) err
 
 func (m *Mem) Delete(_ context.Context, bl, eu string, kind Kind) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.rows, key{bl, eu, kind})
+	k := key{bl, eu, kind}
+	_, existed := m.rows[k]
+	delete(m.rows, k)
+	cb := m.OnChange
+	m.mu.Unlock()
+	if existed && cb != nil {
+		cb(eu)
+	}
 	return nil
 }
 
 func (m *Mem) DeleteEndUser(_ context.Context, bl, eu string) error {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	var changed bool
 	for k := range m.rows {
 		if k.businessLine == bl && k.endUser == eu {
 			delete(m.rows, k)
+			changed = true
 		}
+	}
+	cb := m.OnChange
+	m.mu.Unlock()
+	if changed && cb != nil {
+		cb(eu)
 	}
 	return nil
 }

@@ -63,11 +63,14 @@ type serveConfig struct {
 	mcpDir, kernelApprovalKeys, kernelStepKeys, kernelExecutionKeys string
 	adapterJWKSFile, adapterJWKSURL, executionCheckURL              string
 	adapterCatalog, a2aAdapterURL                                   string
+	adapterEndpoints                                                string
 	adapterAddr, a2aConfig, adapterURL                              string
+	pushWebhookURL, wakeWebhookURL                                  string
+	asrModel, ttsModel, ttsVoice                                    string
 
 	controllers                             int
 	blobKind, blobDir, s3Endpoint, s3Bucket string
-	s3SSL                                   bool
+	s3SSL, s3IAMAuth                        bool
 	peerAddr, peerAdvertise                 string
 	leaseTTL                                time.Duration
 
@@ -76,8 +79,12 @@ type serveConfig struct {
 	blDir, audience, pricing                        string
 	moderationKind, moderationURL, moderationTerms  string
 	moderationTimeout                               time.Duration
+	allowUnmoderatedProd                            bool
 	admissionMaxWait, admissionResumeWait           time.Duration
 	usageRetention, callPlaybackGrace               time.Duration
+	gatewayUserRPS, gatewayLineRPS                  float64
+	gatewayUserBurst, gatewayLineBurst              int
+	gatewayMaxUserStreams                           int
 
 	providersPath    string
 	sbx              *cli.SandboxFlags
@@ -124,14 +131,21 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	fs.StringVar(&cfg.adapterAddr, "adapter-addr", "", "Adapter 的内部 HTTP 监听地址；没有 Worker 时默认 127.0.0.1:8081")
 	fs.StringVar(&cfg.adapterCatalog, "adapter-catalog", os.Getenv("YANSHI_ADAPTER_CATALOG"), "Gateway 和 Worker 使用的无凭据适配器目录 JSON 文件")
 	fs.StringVar(&cfg.a2aAdapterURL, "a2a-adapter-url", os.Getenv("YANSHI_A2A_ADAPTER_URL"), "Worker 访问的内部 A2A Adapter URL")
+	fs.StringVar(&cfg.adapterEndpoints, "adapter-endpoints", os.Getenv("YANSHI_ADAPTER_ENDPOINTS"), "外部通用 HTTP v2 效果适配器地址，逗号分隔 adapter_id=url")
 	fs.StringVar(&cfg.a2aConfig, "a2a-config", "", "A2A 出站登记 JSON 文件，仅由 Adapter 角色读取")
 	fs.StringVar(&cfg.adapterURL, "adapter-url", os.Getenv("YANSHI_ADAPTER_URL"), "没有 Adapter 角色的 Worker 访问的内部 Adapter URL")
+	fs.StringVar(&cfg.pushWebhookURL, "push-webhook-url", os.Getenv("YANSHI_PUSH_WEBHOOK_URL"), "签名推送提醒 Webhook URL（密钥由 YANSHI_PUSH_WEBHOOK_SECRET 提供）")
+	fs.StringVar(&cfg.wakeWebhookURL, "wake-webhook-url", os.Getenv("YANSHI_WAKE_WEBHOOK_URL"), "签名离线设备唤醒 Webhook URL（密钥由 YANSHI_WAKE_WEBHOOK_SECRET 提供）")
+	fs.StringVar(&cfg.asrModel, "asr-model", os.Getenv("YANSHI_ASR_MODEL"), "OpenAI 兼容语音识别模型引用（provider/model）")
+	fs.StringVar(&cfg.ttsModel, "tts-model", os.Getenv("YANSHI_TTS_MODEL"), "OpenAI 兼容语音合成模型引用（provider/model）")
+	fs.StringVar(&cfg.ttsVoice, "tts-voice", cli.EnvOr("YANSHI_TTS_VOICE", "alloy"), "OpenAI 兼容语音合成默认音色")
 	fs.IntVar(&cfg.controllers, "sandbox-controllers", 2, "沙箱控制器数量")
 	fs.StringVar(&cfg.blobKind, "blob", "fs", "工件内容存储：fs | s3")
 	fs.StringVar(&cfg.blobDir, "blob-dir", "data/artifacts", "工件目录（blob=fs）")
 	fs.StringVar(&cfg.s3Endpoint, "s3-endpoint", cli.EnvOr("YANSHI_S3_ENDPOINT", "127.0.0.1:58333"), "S3 地址 host:port（blob=s3）")
 	fs.StringVar(&cfg.s3Bucket, "s3-bucket", cli.EnvOr("YANSHI_S3_BUCKET", "yanshi-artifacts"), "S3 桶")
 	fs.BoolVar(&cfg.s3SSL, "s3-ssl", false, "S3 使用 HTTPS")
+	fs.BoolVar(&cfg.s3IAMAuth, "s3-iam-auth", false, "S3 使用默认 IAM 凭据链（IRSA / Workload Identity / EnvAWS）")
 	fs.StringVar(&cfg.peerAddr, "peer-addr", "", "内部监听地址：实时增量与 /metrics；storage=postgres 默认 127.0.0.1:0，off 表示关闭")
 	fs.StringVar(&cfg.peerAdvertise, "peer-advertise", "", "其他进程访问本进程内部地址所用的 URL")
 	fs.DurationVar(&cfg.leaseTTL, "lease-ttl", 10*time.Second, "工作队列租约时长（心跳为其 1/3）")
@@ -143,14 +157,20 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	fs.StringVar(&cfg.audience, "auth-audience", "yanshi", "本部署标识，令牌 aud 须包含它")
 	fs.StringVar(&cfg.pricing, "pricing", "", "价格表；为空或不存在时用量只计 token")
 	fs.StringVar(&cfg.moderationKind, "moderation", "none", "内容安全提供商：mock | http | none；逗号分隔为容灾链")
-	fs.StringVar(&cfg.moderationURL, "moderation-url", os.Getenv("YANSHI_MODERATION_URL"), "-moderation 包含 http 时的审核 Webhook 地址")
+	fs.StringVar(&cfg.moderationURL, "moderation-url", os.Getenv("YANSHI_MODERATION_URL"), "-moderation 包含 http 时的审核 Webhook 地址（多个以逗号分隔）")
 	fs.StringVar(&cfg.moderationTerms, "moderation-terms", "", "mock 提供商关键词文件")
 	fs.DurationVar(&cfg.moderationTimeout, "moderation-timeout", 3*time.Second, "容灾链每个提供商的时限")
+	fs.BoolVar(&cfg.allowUnmoderatedProd, "allow-unmoderated-production", false, "显式允许在 -production 下使用 -moderation=none")
 	fs.DurationVar(&cfg.admissionMaxWait, "admission-max-wait", 0, "Submit 准入等待上限，0 表示不启用")
 	fs.DurationVar(&cfg.admissionResumeWait, "admission-resume-wait", 0, "Submit 准入恢复阈值，默认为上限一半")
 	fs.BoolVar(&cfg.faultsOn, "faults", false, "调试部署：开启服务端故障注入与 /v2/debug/* 接口")
 	fs.DurationVar(&cfg.usageRetention, "usage-retention", 400*24*time.Hour, "用量记录保留期")
 	fs.DurationVar(&cfg.callPlaybackGrace, "call-playback-grace", 0, "通话预计播放结束宽限，0 使用默认 1 秒")
+	fs.Float64Var(&cfg.gatewayUserRPS, "gateway-user-rps", 0, "网关单用户 RPS 令牌桶上限，0 不限")
+	fs.IntVar(&cfg.gatewayUserBurst, "gateway-user-burst", 0, "网关单用户突发请求数上限，0 取 max(rps,1)")
+	fs.Float64Var(&cfg.gatewayLineRPS, "gateway-line-rps", 0, "网关单业务线 RPS 令牌桶上限，0 不限")
+	fs.IntVar(&cfg.gatewayLineBurst, "gateway-line-burst", 0, "网关单业务线突发请求数上限，0 取 max(rps,1)")
+	fs.IntVar(&cfg.gatewayMaxUserStreams, "gateway-max-user-streams", 0, "网关单用户并发流式订阅上限，0 不限")
 	fs.StringVar(&cfg.providersPath, "providers", "", "附加 OpenAI 兼容模型提供商 YAML 配置文件")
 	cfg.modelLimits = cli.DefaultModelLimits
 	fs.DurationVar(&cfg.modelLimits.Timeout, "model-timeout", cfg.modelLimits.Timeout, "一次模型调用时限")
@@ -220,6 +240,10 @@ func (cfg *serveConfig) validateProductionDispatch() error {
 		return errors.New("-production requires an HTTPS -adapter-url")
 	case cfg.executionCheckURL != "" && !validA2AURL(cfg.executionCheckURL, true):
 		return errors.New("-production requires an HTTPS -execution-check-url")
+	case cfg.pushWebhookURL != "" && (!validA2AURL(cfg.pushWebhookURL, true) || strings.TrimSpace(os.Getenv("YANSHI_PUSH_WEBHOOK_SECRET")) == ""):
+		return errors.New("-production requires an HTTPS -push-webhook-url and YANSHI_PUSH_WEBHOOK_SECRET")
+	case cfg.wakeWebhookURL != "" && (!validA2AURL(cfg.wakeWebhookURL, true) || strings.TrimSpace(os.Getenv("YANSHI_WAKE_WEBHOOK_SECRET")) == ""):
+		return errors.New("-production requires an HTTPS -wake-webhook-url and YANSHI_WAKE_WEBHOOK_SECRET")
 	case cfg.faultsOn:
 		return errors.New("-production forbids -faults")
 	case cfg.consoleOn:
@@ -230,6 +254,20 @@ func (cfg *serveConfig) validateProductionDispatch() error {
 		return errors.New("-production requires -kernel-approval-keys")
 	case needsKeys && strings.TrimSpace(cfg.kernelExecutionKeys) == "":
 		return errors.New("-production requires -kernel-execution-keys")
+	}
+	if cfg.adapterEndpoints != "" {
+		endpoints, err := parseAdapterEndpoints(cfg.adapterEndpoints)
+		if err != nil {
+			return err
+		}
+		for id, rawURL := range endpoints {
+			if !validA2AURL(rawURL, true) {
+				return fmt.Errorf("-production requires an HTTPS endpoint for adapter %q", id)
+			}
+			if adapterEndpointToken(id) == "" {
+				return fmt.Errorf("-production requires an adapter token for %q", id)
+			}
+		}
 	}
 	return nil
 }
@@ -243,6 +281,14 @@ func (cfg *serveConfig) configureRuntime() error {
 	}
 	if cfg.shards != "" && cfg.storageKind != "postgres" {
 		return errors.New("-shards requires -storage postgres")
+	}
+	if cfg.s3IAMAuth && (strings.TrimSpace(os.Getenv("YANSHI_S3_ACCESS_KEY")) != "") != (strings.TrimSpace(os.Getenv("YANSHI_S3_SECRET_KEY")) != "") {
+		return errors.New("-s3-iam-auth forbids partial static S3 credentials")
+	}
+	if cfg.adapterEndpoints != "" {
+		if _, err := parseAdapterEndpoints(cfg.adapterEndpoints); err != nil {
+			return err
+		}
 	}
 	return cfg.configureWorkers()
 }
@@ -302,15 +348,14 @@ func (cfg *serveConfig) validateProduction() error {
 		return errors.New("-production requires -blob=s3")
 	case !cfg.s3SSL:
 		return errors.New("-production requires -s3-ssl=true")
-	case cfg.moderationKind != "http":
-		return errors.New("-production requires -moderation=http without mock or disabled fallback")
-	case strings.TrimSpace(cfg.moderationURL) == "":
-		return errors.New("-production requires -moderation-url or YANSHI_MODERATION_URL")
 	}
-	if u, err := url.Parse(cfg.moderationURL); err != nil || u.Scheme != "https" || u.Hostname() == "" {
-		return errors.New("-production requires an HTTPS URL for -moderation-url or YANSHI_MODERATION_URL")
+	if err := cfg.validateProductionModeration(); err != nil {
+		return err
 	}
-	required := []string{"YANSHI_S3_ACCESS_KEY", "YANSHI_S3_SECRET_KEY"}
+	var required []string
+	if !cfg.s3IAMAuth {
+		required = append(required, "YANSHI_S3_ACCESS_KEY", "YANSHI_S3_SECRET_KEY")
+	}
 	if cfg.peerAddr != "" && cfg.peerAddr != "off" && !loopback(cfg.peerAddr) {
 		required = append(required, "YANSHI_PEER_TOKEN")
 	}
@@ -320,6 +365,41 @@ func (cfg *serveConfig) validateProduction() error {
 		}
 	}
 	return cfg.sbx.ValidateProduction()
+}
+
+func (cfg *serveConfig) validateProductionModeration() error {
+	kinds := splitTrimmed(cfg.moderationKind)
+	if len(kinds) == 0 {
+		return errors.New("-production requires -moderation=http without mock or disabled fallback")
+	}
+	if len(kinds) == 1 && kinds[0] == "none" && cfg.allowUnmoderatedProd {
+		return nil
+	}
+	for _, k := range kinds {
+		if k != "http" {
+			return errors.New("-production requires -moderation=http without mock or disabled fallback")
+		}
+	}
+	urls := splitTrimmed(cfg.moderationURL)
+	if len(urls) == 0 {
+		return errors.New("-production requires -moderation-url or YANSHI_MODERATION_URL")
+	}
+	for _, raw := range urls {
+		if u, err := url.Parse(raw); err != nil || u.Scheme != "https" || u.Hostname() == "" {
+			return errors.New("-production requires an HTTPS URL for -moderation-url or YANSHI_MODERATION_URL")
+		}
+	}
+	return nil
+}
+
+func splitTrimmed(raw string) []string {
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func validA2AURL(raw string, httpsOnly bool) bool {

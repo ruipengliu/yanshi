@@ -25,15 +25,17 @@ type Range struct {
 }
 
 type Config struct {
-	Shards []int   `json:"shards"`
-	Ranges []Range `json:"ranges"`
+	Shards []int        `json:"shards"`
+	Ranges []Range      `json:"ranges"`
+	Fences []FenceRange `json:"fences,omitempty"`
 }
 
 // Table 在构造时复制配置，调用方之后修改切片不会改变路由。
 type Table struct {
-	slots [SlotCount]int
-	valid bool
-	known map[int]bool
+	slots  [SlotCount]int
+	fences [SlotCount]SlotState
+	valid  bool
+	known  map[int]bool
 }
 
 func NewTable(c Config) (Table, error) {
@@ -65,6 +67,9 @@ func NewTable(c Config) (Table, error) {
 		if !ok {
 			return Table{}, fmt.Errorf("shard: missing slot %d", slot)
 		}
+	}
+	if err := applyFences(&table, c.Fences); err != nil {
+		return Table{}, err
 	}
 	table.valid = true
 	table.known = known

@@ -370,9 +370,9 @@ func (x routedOutbox) SubscribeShard(id int, businessLine string) (<-chan struct
 	return s.Outbox.Subscribe(businessLine)
 }
 func (x routedOutbox) ShardIDs() []int            { return append([]int(nil), x.r.ids...) }
-func (x routedOutbox) Identity() (string, string) { return x.r.locator.Identity() }
+func (x routedOutbox) Identity() (string, string) { return x.r.locator.Load().Identity() }
 
-func (x routedOutbox) Slots(id int) []int { return x.r.locator.Slots(id) }
+func (x routedOutbox) Slots(id int) []int { return x.r.locator.Load().Slots(id) }
 
 // 游标环扫保证暂时不能完成的候选会重试，也不会永久挡住同库后面的候选。
 func (r *storeRouter) scanIDs(ctx context.Context, path string, limit int, fn func(context.Context, *Stores) ([]string, error)) ([]string, error) {

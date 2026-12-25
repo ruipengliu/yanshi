@@ -645,6 +645,7 @@ func afterExecution(tx service.ExecutionTransaction, after func(context.Context,
 func newExecutionCore(t *testing.T, stores wiring.Stores, clk clock.Clock, gen ids.Generator) (*wiring.Kernel, *v2.Proposal, effect.ApprovalInput) {
 	t.Helper()
 	core := wiring.New(stores, wiring.Options{Clock: clk, IDs: func(string) ids.Generator { return gen }, Blobs: artifact.NewMemBlobs(),
+		Security: wiring.SecurityOptions{ConsentEnabled: func(string, consent.Kind) bool { return true }},
 		ResolveEffect: func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
 			return service.EffectPolicy{
 				AdapterID: "adapter", AllowWithoutApproval: true, ReconcileUntil: clk.Now().Add(time.Hour),

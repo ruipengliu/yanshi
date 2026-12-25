@@ -182,7 +182,7 @@ func fanoutRouter(t *testing.T) *storeRouter {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &storeRouter{locator: l, ids: l.Shards(), stores: map[int]*Stores{0: {}, 1: {}}, positions: map[string]*scanPosition{}, fanout: FanoutOptions{Concurrency: 2, ShardTimeout: 20 * time.Millisecond, Budget: 60 * time.Millisecond}}
+	return &storeRouter{locator: shard.NewAtomicLocator(l, l.Shards()), ids: l.Shards(), stores: map[int]*Stores{0: {}, 1: {}}, positions: map[string]*scanPosition{}, fanout: FanoutOptions{Concurrency: 2, ShardTimeout: 20 * time.Millisecond, Budget: 60 * time.Millisecond}}
 }
 
 func TestFanoutBoundsAndIndependentProgress(t *testing.T) {
@@ -246,7 +246,9 @@ func TestSpentCompleteCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.locator = changed
+	if err := r.locator.Swap(changed); err != nil {
+		t.Fatal(err)
+	}
 	b.failed.Store(true)
 	if _, err := read("bl"); !errors.Is(err, shard.ErrUnavailable) {
 		t.Fatal("changed identity reused cache")
@@ -312,7 +314,7 @@ func TestFanoutEightShardsSpansTwoWaves(t *testing.T) {
 		u.failed.Store(id%2 == 0) // 四个失联分片分散在两波中
 		stores[id] = &Stores{Usage: u}
 	}
-	r := &storeRouter{locator: l, ids: l.Shards(), stores: stores, positions: map[string]*scanPosition{},
+	r := &storeRouter{locator: shard.NewAtomicLocator(l, l.Shards()), ids: l.Shards(), stores: stores, positions: map[string]*scanPosition{},
 		fanout: FanoutOptions{Concurrency: 4, ShardTimeout: 20 * time.Millisecond, Budget: time.Second}}
 	var active, peak atomic.Int32
 	firsts := map[int]bool{}

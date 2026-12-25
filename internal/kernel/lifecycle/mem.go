@@ -215,6 +215,7 @@ func (x *MemIndex) LookupSession(_ context.Context, id string) (*Session, error)
 // MemDeletions 是 Deletions 的进程内实现。
 type MemDeletions struct {
 	outbox   *memoutbox.Store
+	OnChange func(sessionID, endUser string)
 	mu       sync.Mutex
 	tombs    map[string]*Tombstone
 	requests map[string]*Request
@@ -258,8 +259,8 @@ func (d *MemDeletions) Mark(ctx context.Context, t *Tombstone) (bool, error) {
 		return false, err
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if _, ok := d.tombs[t.SessionID]; ok {
+		d.mu.Unlock()
 		return false, nil
 	}
 	envelope := outbox.Deleted(t.BusinessLine, t.SessionID, t.Reason, t.RequestID)
@@ -270,6 +271,11 @@ func (d *MemDeletions) Mark(ctx context.Context, t *Tombstone) (bool, error) {
 		d.tombs[t.SessionID] = &cp
 		return nil
 	})
+	cb := d.OnChange
+	d.mu.Unlock()
+	if err == nil && cb != nil {
+		cb(t.SessionID, "")
+	}
 	return err == nil, err
 }
 

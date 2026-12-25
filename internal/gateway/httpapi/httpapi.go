@@ -67,7 +67,9 @@ type Server struct {
 	Faults *faults.Injector
 	// Speech 为 nil 或未配置提供商时，语音识别与播报接口返回 501。
 	Speech Speech
-	Logger *slog.Logger
+	// RateLimiter 非 nil 时对已鉴权的业务请求施加每用户/每业务线令牌桶与并发流上限。
+	RateLimiter *RateLimiter
+	Logger      *slog.Logger
 }
 
 // routes 是需要鉴权的业务接口；授权矩阵测试据此检查每个接口都被覆盖。
@@ -150,7 +152,7 @@ func (s *Server) Handler() http.Handler {
 	routes := s.routes()
 	routes[executionCheckRoute] = s.checkExecution
 	for p, h := range routes {
-		api.Handle(p, instrument(p, s.enforceClientAccess(p, h)))
+		api.Handle(p, instrument(p, s.enforceClientAccess(p, s.rateLimit(p, h))))
 	}
 	mux := http.NewServeMux()
 	mux.Handle("/v2/", auth.Middleware(v, api))

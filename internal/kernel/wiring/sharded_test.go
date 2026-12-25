@@ -429,21 +429,25 @@ func TestAllQueuesReturnLeaseToOrigin(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for id := range 2 {
+			seen := map[int]bool{}
+			for i := range 2 {
 				lease, err := q.Claim(ctx, "w", time.Minute, workqueue.Pool{})
-				if err != nil || lease.Shard != id {
-					t.Fatalf("claim %d: %+v %v", id, lease, err)
+				if err != nil || seen[lease.Shard] {
+					t.Fatalf("claim %d: %+v %v (seen=%v)", i, lease, err, seen)
 				}
+				seen[lease.Shard] = true
 				if err := q.Park(ctx, lease, clk.Now().Add(time.Second)); err != nil {
 					t.Fatal(err)
 				}
 			}
 			clk.Advance(time.Second)
-			for id := range 2 {
+			reseen := map[int]bool{}
+			for i := range 2 {
 				lease, err := q.Claim(ctx, "w2", time.Minute, workqueue.Pool{})
-				if err != nil || lease.Shard != id {
-					t.Fatalf("reclaim %d: %+v %v", id, lease, err)
+				if err != nil || reseen[lease.Shard] {
+					t.Fatalf("reclaim %d: %+v %v (seen=%v)", i, lease, err, reseen)
 				}
+				reseen[lease.Shard] = true
 				if err := q.Renew(ctx, lease, time.Minute); err != nil {
 					t.Fatal(err)
 				}

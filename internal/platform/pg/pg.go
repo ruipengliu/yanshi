@@ -26,6 +26,13 @@ func Open(ctx context.Context, dsn, schema string) (*pgxpool.Pool, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.ConnConfig.ConnectTimeout == 0 {
+		cfg.ConnConfig.ConnectTimeout = 5 * time.Second
+	}
+	cfg.MaxConnLifetime = 30 * time.Minute
+	cfg.MaxConnLifetimeJitter = 5 * time.Minute
+	cfg.MaxConnIdleTime = 5 * time.Minute
+	cfg.HealthCheckPeriod = 30 * time.Second
 	if schema != "" {
 		// public 在后：跨 schema 共享的公共对象（如 public.shard_identity）与扩展位于 public 中。
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema + ", public"

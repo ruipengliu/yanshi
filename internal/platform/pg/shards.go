@@ -36,6 +36,7 @@ type TableKey struct {
 var Tables = map[string]TableKey{
 	// 每个数据库独立一行，不是集中在库 0 的单元控制数据。
 	"shard_identity":     {Class: Global},
+	"slot_fences":        {Class: Global},
 	"outbox_stream":      {Class: Global},
 	"outbox_checkpoints": {Class: Global},
 	"outbox": {Class: BySession, Column: "session_id",

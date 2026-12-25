@@ -1,0 +1,315 @@
+// Package httpadapter 实现面向外部独立 HTTP v2 效果适配器的通用受控客户端。
+package httpadapter
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/authority"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/sdk/go/adapter"
+)
+
+const (
+	// HTTPPrefix 是外部通用 HTTP v2 效果适配器的路由前缀。
+	HTTPPrefix         = "/v2/adapter/"
+	adapterTokenHeader = "X-Yanshi-Adapter-Token" //nolint:gosec // G101: HTTP header name, not a credential
+	maxResponseBytes   = 1 << 20
+	defaultTimeout     = 20 * time.Second
+)
+
+// ErrAdapterResponse 表示远端适配器返回了缺失或无法解析的响应。
+var ErrAdapterResponse = errors.New("httpadapter: invalid adapter response")
+
+// Descriptor 是远端适配器在 /v2/adapter/descriptors 公开的能力声明。
+type Descriptor struct {
+	AdapterID     string                    `json:"adapter_id"`
+	ReceiverID    string                    `json:"receiver_id"`
+	BusinessLines []string                  `json:"business_lines,omitempty"`
+	Recipient     string                    `json:"recipient"`
+	Resource      string                    `json:"resource"`
+	Spec          *v2.AdapterCapabilitySpec `json:"spec"`
+}
+
+// Client 通过 HTTP v2 契约调用单个外部效果适配器，强制受控派发。
+type Client struct {
+	adapterID string
+	base      string
+	token     string
+	http      *http.Client
+}
+
+var (
+	_ effect.AdapterClient           = (*Client)(nil)
+	_ effect.ControlledAdapterClient = (*Client)(nil)
+)
+
+// New 构造通用外部效果适配器客户端；禁用重定向并禁止传输层自动重放请求体。
+func New(adapterID, baseURL, token string, client *http.Client) (*Client, error) {
+	if strings.TrimSpace(adapterID) == "" {
+		return nil, effect.ErrInvalid
+	}
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.User != nil || strings.ContainsAny(baseURL, "?#\\") {
+		return nil, effect.ErrInvalid
+	}
+	h := http.Client{Timeout: defaultTimeout}
+	if client != nil {
+		h = *client
+		if h.Timeout == 0 {
+			h.Timeout = defaultTimeout
+		}
+	}
+	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &Client{
+		adapterID: adapterID,
+		base:      strings.TrimRight(baseURL, "/"),
+		token:     token,
+		http:      &h,
+	}, nil
+}
+
+// AdapterID 返回本客户端绑定的适配器标识。
+func (c *Client) AdapterID() string { return c.adapterID }
+
+// Descriptors 拉取远端适配器声明的能力描述符并按 proto 规则严格解码 spec。
+func (c *Client) Descriptors(ctx context.Context) ([]Descriptor, error) {
+	raw, _, err := c.do(ctx, "descriptors", "application/json", []byte("{}"))
+	if err != nil {
+		return nil, err
+	}
+	var items []struct {
+		AdapterID     string          `json:"adapter_id"`
+		ReceiverID    string          `json:"receiver_id"`
+		BusinessLines []string        `json:"business_lines"`
+		Recipient     string          `json:"recipient"`
+		Resource      string          `json:"resource"`
+		Spec          json.RawMessage `json:"spec"`
+	}
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, ErrAdapterResponse
+	}
+	out := make([]Descriptor, 0, len(items))
+	for _, it := range items {
+		spec := new(v2.AdapterCapabilitySpec)
+		if err := protojson.Unmarshal(it.Spec, spec); err != nil {
+			return nil, ErrAdapterResponse
+		}
+		pb, err := proto.Marshal(spec)
+		if err != nil {
+			return nil, ErrAdapterResponse
+		}
+		strict, err := v2.DecodeAdapterCapabilitySpecProto(pb)
+		if err != nil {
+			return nil, ErrAdapterResponse
+		}
+		out = append(out, Descriptor{
+			AdapterID:     it.AdapterID,
+			ReceiverID:    it.ReceiverID,
+			BusinessLines: it.BusinessLines,
+			Recipient:     it.Recipient,
+			Resource:      it.Resource,
+			Spec:          strict,
+		})
+	}
+	return out, nil
+}
+
+// VerifyCatalog 核对远端描述符与本地目录登记的绑定字段完全一致。
+func VerifyCatalog(descriptors []Descriptor, regs []authority.AdapterRegistration) error {
+	for _, r := range regs {
+		matched := false
+		for _, d := range descriptors {
+			a, b := r.Spec, d.Spec
+			if a == nil || b == nil || a.CapabilityId != b.CapabilityId || a.CapabilityVersion != b.CapabilityVersion {
+				continue
+			}
+			if matched || r.AdapterID != d.AdapterID || r.ReceiverID != d.ReceiverID ||
+				(r.Recipient != "" && r.Recipient != d.Recipient) || (r.Resource != "" && r.Resource != d.Resource) ||
+				a.CanonicalizerVersion != b.CanonicalizerVersion || a.IdempotencyMode != b.IdempotencyMode ||
+				a.IdempotencyWindowSeconds != b.IdempotencyWindowSeconds || a.ReconcileMode != b.ReconcileMode ||
+				a.CancelMode != b.CancelMode || a.RequiresPrepare != b.RequiresPrepare ||
+				len(d.BusinessLines) > 0 && (r.BusinessLine == "" || !slices.Contains(d.BusinessLines, r.BusinessLine)) {
+				return errors.New("httpadapter: descriptor mismatch")
+			}
+			matched = true
+		}
+		if !matched {
+			return errors.New("httpadapter: missing descriptor for catalog registration")
+		}
+	}
+	return nil
+}
+
+// Prepare 在提案绑定前向远端适配器申请不可变命令与同源审批展示清单。
+func (c *Client) Prepare(ctx context.Context, req *v2.PrepareRequest) (*v2.PrepareResponse, error) {
+	if req == nil {
+		return nil, effect.ErrInvalid
+	}
+	resp := new(v2.PrepareResponse)
+	if err := c.callProto(ctx, "prepare", req, resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// Dispatch 拒绝非受控派发。
+func (c *Client) Dispatch(context.Context, effect.Effect) (*effect.Evidence, error) {
+	return nil, adapter.ErrExecutionDenied
+}
+
+// DispatchControlled 通过 protobuf 发送受控派发信封并绑定回执证据。
+func (c *Client) DispatchControlled(ctx context.Context, row effect.Effect, d *v2.ControlledDispatch) (*effect.Evidence, error) {
+	if row.AdapterID != c.adapterID || row.DispatchStage != effect.DispatchStarted || d == nil {
+		return nil, effect.ErrInvalid
+	}
+	resp := new(v2.DispatchResponse)
+	if err := c.callProto(ctx, "controlled-dispatch", d, resp); err != nil {
+		return nil, err
+	}
+	return bindEvidence(row, resp.GetEvidence())
+}
+
+// Reconcile 主动向远端适配器对账未决效果。
+func (c *Client) Reconcile(ctx context.Context, row effect.Effect) (*effect.Evidence, error) {
+	if row.AdapterID != c.adapterID || row.DispatchStage != effect.DispatchStarted || row.DispatchEpoch < 0 {
+		return nil, effect.ErrInvalid
+	}
+	resp := new(v2.ReconcileResponse)
+	err := c.callProto(ctx, "reconcile", &v2.ReconcileRequest{
+		EffectId:          row.EffectID,
+		CapabilityId:      row.CapabilityID,
+		CapabilityVersion: row.CapabilityVersion,
+		DispatchEpoch:     uint64(row.DispatchEpoch),
+	}, resp)
+	if err != nil {
+		return nil, err
+	}
+	return bindEvidence(row, resp.GetEvidence())
+}
+
+// Cancel 请求远端适配器取消已派发效果。
+func (c *Client) Cancel(ctx context.Context, row effect.Effect) (*effect.Evidence, error) {
+	if row.AdapterID != c.adapterID || row.DispatchStage != effect.DispatchStarted || row.DispatchEpoch < 0 {
+		return nil, effect.ErrInvalid
+	}
+	resp := new(v2.CancelEffectResponse)
+	err := c.callProto(ctx, "cancel", &v2.CancelEffectRequest{
+		EffectId:          row.EffectID,
+		CapabilityId:      row.CapabilityID,
+		CapabilityVersion: row.CapabilityVersion,
+		DispatchEpoch:     uint64(row.DispatchEpoch),
+	}, resp)
+	if err != nil {
+		return nil, err
+	}
+	return bindEvidence(row, resp.GetEvidence())
+}
+
+func (c *Client) callProto(ctx context.Context, method string, in, out proto.Message) error {
+	payload, err := proto.Marshal(in)
+	if err != nil {
+		return effect.ErrInvalid
+	}
+	raw, contentType, err := c.do(ctx, method, "application/x-protobuf", payload)
+	if err != nil {
+		return err
+	}
+	media, _, _ := mime.ParseMediaType(contentType)
+	switch media {
+	case "application/x-protobuf":
+		if err := proto.Unmarshal(raw, out); err != nil {
+			return ErrAdapterResponse
+		}
+	case "application/json", "":
+		if err := (protojson.UnmarshalOptions{}).Unmarshal(raw, out); err != nil {
+			return ErrAdapterResponse
+		}
+	default:
+		return ErrAdapterResponse
+	}
+	return nil
+}
+
+func (c *Client) do(ctx context.Context, method, contentType string, body []byte) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+HTTPPrefix+method, bytes.NewReader(body))
+	if err != nil {
+		return nil, "", effect.ErrInvalid
+	}
+	req.GetBody = nil
+	req.Header.Set("Content-Type", contentType)
+	if c.token != "" {
+		req.Header.Set(adapterTokenHeader, c.token)
+	}
+	tracing.InjectHTTP(ctx, req.Header)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, "", ErrAdapterResponse
+	}
+	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+		if err != nil || len(raw) > maxResponseBytes {
+			return nil, "", ErrAdapterResponse
+		}
+		return raw, resp.Header.Get("Content-Type"), nil
+	case http.StatusUnauthorized:
+		return nil, "", adapter.ErrInvalidToken
+	case http.StatusForbidden:
+		return nil, "", adapter.ErrExecutionDenied
+	case http.StatusConflict:
+		return nil, "", adapter.ErrReplayConflict
+	case http.StatusGone:
+		return nil, "", adapter.ErrDispatchDeadline
+	case http.StatusBadRequest:
+		return nil, "", effect.ErrInvalid
+	default:
+		return nil, "", ErrAdapterResponse
+	}
+}
+
+func bindEvidence(row effect.Effect, ev *v2.AdapterEvidence) (*effect.Evidence, error) {
+	if ev == nil {
+		return nil, nil
+	}
+	var outcome effect.OutcomeKnowledge
+	switch ev.GetOutcomeKnowledge() {
+	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING:
+		outcome = effect.Pending
+	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED:
+		outcome = effect.Succeeded
+	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
+		outcome = effect.FailedConfirmed
+	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
+		outcome = effect.Unknown
+	default:
+		return nil, effect.ErrInvalid
+	}
+	return &effect.Evidence{
+		Key:                  row.Key,
+		AdapterID:            row.AdapterID,
+		Recipient:            row.Recipient,
+		ParamsSHA256:         row.ParamsSHA256,
+		DispatchEpoch:        row.DispatchEpoch,
+		ReceiverReceiptID:    ev.GetReceiverReceiptId(),
+		Outcome:              outcome,
+		CancellationVerified: ev.GetCancelDisposition() == v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED,
+		EvidenceRef:          ev.GetEvidenceRef(),
+	}, nil
+}

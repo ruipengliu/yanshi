@@ -14,9 +14,10 @@ import (
 // MemMeta 是 MetaStore 的进程内实现。
 type MemMeta struct {
 	// Locator 只校验唯一目标，装配层已选定本存储。
-	Locator *shard.Locator
-	mu      sync.Mutex
-	m       map[string]*Meta
+	Locator  *shard.Locator
+	OnChange func(sessionID string)
+	mu       sync.Mutex
+	m        map[string]*Meta
 }
 
 func NewMemMeta() *MemMeta { return &MemMeta{m: map[string]*Meta{}} }
@@ -37,14 +38,23 @@ func (s *MemMeta) Create(_ context.Context, m *Meta) error {
 
 func (s *MemMeta) BlockSession(_ context.Context, sid string, at time.Time) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var changed bool
 	for _, m := range s.m {
 		if m.SessionID == sid && m.PurgeState != PurgePurged {
 			if m.BlockedAt.IsZero() {
 				m.BlockedAt = at
+				changed = true
 			}
-			m.PurgeState = PurgeBlocked
+			if m.PurgeState != PurgeBlocked {
+				m.PurgeState = PurgeBlocked
+				changed = true
+			}
 		}
+	}
+	cb := s.OnChange
+	s.mu.Unlock()
+	if changed && cb != nil {
+		cb(sid)
 	}
 	return nil
 }
@@ -128,9 +138,15 @@ func (s *MemBlobs) Delete(_ context.Context, key string) error {
 
 func (s *MemMeta) Delete(_ context.Context, sessionID, id string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	var changed bool
 	if m := s.m[id]; m != nil && m.SessionID == sessionID {
 		delete(s.m, id)
+		changed = true
+	}
+	cb := s.OnChange
+	s.mu.Unlock()
+	if changed && cb != nil {
+		cb(sessionID)
 	}
 	return nil
 }

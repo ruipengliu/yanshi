@@ -23,6 +23,7 @@ type routedQueue struct {
 	timeout time.Duration
 	mu      sync.Mutex
 	next    int
+	hot     map[int]bool
 	ready   chan struct{}
 	// 仅模拟维护全局逻辑顺序；生产只用每库的持久队列顺序与公平轮转。
 	ordered  bool
@@ -32,13 +33,14 @@ type routedQueue struct {
 
 func newRoutedQueue(ctx context.Context, r *storeRouter, get func(*Stores) workqueue.Queue, sandbox bool, opts ShardOptions) *routedQueue {
 	q := &routedQueue{r: r, get: get, sandbox: sandbox, timeout: opts.ClaimTimeout,
-		ready: make(chan struct{}, 1), ordered: opts.DeterministicQueues, order: map[string]uint64{}}
-	for _, id := range r.ids {
+		hot: map[int]bool{}, ready: make(chan struct{}, 1), ordered: opts.DeterministicQueues, order: map[string]uint64{}}
+	for pos, id := range r.ids {
 		if signaler, ok := get(r.stores[id]).(workqueue.Signaler); ok {
 			ch := signaler.Ready()
 			if ch == nil {
 				continue
 			}
+			shardPos := pos
 			go func() {
 				for {
 					select {
@@ -48,6 +50,9 @@ func newRoutedQueue(ctx context.Context, r *storeRouter, get func(*Stores) workq
 						if !ok {
 							return
 						}
+						q.mu.Lock()
+						q.hot[shardPos] = true
+						q.mu.Unlock()
 						select {
 						case q.ready <- struct{}{}:
 						default:
@@ -67,7 +72,7 @@ func (q *routedQueue) target(key string) (int, error) {
 		}
 		key = sandbox.SessionOf(key)
 	}
-	return q.r.locator.Locate(shard.Target{Kind: shard.SessionData, Key: key})
+	return q.r.locator.Load().Locate(shard.Target{Kind: shard.SessionData, Key: key})
 }
 
 func (q *routedQueue) pick(ctx context.Context, key string) (workqueue.Queue, int, error) {
@@ -137,14 +142,24 @@ func (q *routedQueue) Claim(ctx context.Context, holder string, ttl time.Duratio
 	defer cancel()
 	q.mu.Lock()
 	start := q.next
-	q.next = (q.next + 1) % len(q.r.ids)
+	q.next = (start + 1) % len(q.r.ids)
+	hotOrder := make([]int, 0, len(q.r.ids))
+	coldOrder := make([]int, 0, len(q.r.ids))
+	for offset := range q.r.ids {
+		pos := (start + offset) % len(q.r.ids)
+		if q.hot[pos] {
+			hotOrder = append(hotOrder, pos)
+		} else {
+			coldOrder = append(coldOrder, pos)
+		}
+	}
+	hotOrder = append(hotOrder, coldOrder...)
 	q.mu.Unlock()
 	var errs []error
-	for offset := range q.r.ids {
+	for _, pos := range hotOrder {
 		if err := ctx.Err(); err != nil {
-			return nil, errors.Join(append(errs, shardFailure(q.r.ids[(start+offset)%len(q.r.ids)], err))...)
+			return nil, errors.Join(append(errs, shardFailure(q.r.ids[pos], err))...)
 		}
-		pos := (start + offset) % len(q.r.ids)
 		id := q.r.ids[pos]
 		attempt, cancel := context.WithTimeout(ctx, q.timeout)
 		s, err := q.r.at(attempt, id)
@@ -173,7 +188,11 @@ func (q *routedQueue) Claim(ctx context.Context, holder string, ttl time.Duratio
 			q.mu.Unlock()
 			return lease, nil
 		}
-		if !errors.Is(err, workqueue.ErrEmpty) {
+		if errors.Is(err, workqueue.ErrEmpty) {
+			q.mu.Lock()
+			delete(q.hot, pos)
+			q.mu.Unlock()
+		} else {
 			if !onlyUnavailable(err) {
 				return nil, err
 			}
@@ -321,7 +340,7 @@ func (q *routedQueue) claimOrdered(ctx context.Context, holder string, ttl time.
 			return nil, err
 		}
 		if best == nil || candidate.Class.Priority > best.Class.Priority ||
-			candidate.Class.Priority == best.Class.Priority && q.order[candidate.SessionID] < q.order[best.SessionID] {
+			candidate.Class.Priority == best.Class.Priority && q.orderLess(candidate.SessionID, best.SessionID) {
 			best, source = candidate, id
 		}
 	}
@@ -338,6 +357,12 @@ func (q *routedQueue) claimOrdered(ctx context.Context, holder string, ttl time.
 		lease.Shard, lease.Sharded = source, true
 	}
 	return lease, err
+}
+
+func (q *routedQueue) orderLess(a, b string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.order[a] < q.order[b]
 }
 
 type routedWakingWithQueue struct {

@@ -1,7 +1,6 @@
 package pg
 
 import (
-	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -37,6 +36,8 @@ const (
 	TopicDeletions Topic = "yanshi_deletions"
 	// TopicModelStreams 的负载是 Session ID，提示 owner 复查流的租约与取消。
 	TopicModelStreams Topic = "yanshi_model_streams"
+	// TopicAuthority 的负载是 "eu:<EndUser>" 或 "ses:<SessionID>"，提示撤回、同意变更或工件封禁。
+	TopicAuthority Topic = "yanshi_authority"
 )
 
 // Notifier 用一条专用连接 LISTEN 通知频道，并按 (频道, 键) 把通知分发给订阅者。
@@ -215,9 +216,38 @@ func (n *Notifier) listen(ctx context.Context) error {
 	clear(n.listening)
 	reconnect := n.generation > 0
 	n.mu.Unlock()
+	var waitMu sync.Mutex
+	var cancelWait context.CancelFunc
+	var pendingAdd bool
+	stopAdded := make(chan struct{})
+	addedDone := make(chan struct{})
+	go func() {
+		defer close(addedDone)
+		for {
+			select {
+			case <-stopAdded:
+				return
+			case <-n.added:
+				waitMu.Lock()
+				if cancelWait != nil {
+					cancelWait()
+				} else {
+					pendingAdd = true
+				}
+				waitMu.Unlock()
+			}
+		}
+	}()
+	defer func() {
+		close(stopAdded)
+		<-addedDone
+	}()
 	first := true
 	nextBeat, sentAt := time.Now().Add(n.Heartbeat), time.Time{}
 	for {
+		waitMu.Lock()
+		pendingAdd = false
+		waitMu.Unlock()
 		for _, ch := range n.unlistened() {
 			if err := exec("LISTEN " + pgx.Identifier{ch}.Sanitize()); err != nil {
 				return fail(err)
@@ -247,14 +277,18 @@ func (n *Notifier) listen(ctx context.Context) error {
 		// 等待通知、新频道要监听或心跳到点。中断等待（取消 ctx）不会关闭连接：pgx 以读超时实现取消，
 		// 未读完的消息留在缓冲区中，下次等待继续读取。
 		wctx, cancel := context.WithDeadline(ctx, wake)
-		go func() {
-			select {
-			case <-n.added:
-				cancel()
-			case <-wctx.Done():
-			}
-		}()
+		waitMu.Lock()
+		if pendingAdd {
+			pendingAdd = false
+			cancel()
+		} else {
+			cancelWait = cancel
+		}
+		waitMu.Unlock()
 		note, err := conn.Conn().WaitForNotification(wctx)
+		waitMu.Lock()
+		cancelWait = nil
+		waitMu.Unlock()
 		interrupted := wctx.Err() != nil && ctx.Err() == nil
 		cancel()
 		if err != nil && !interrupted {
@@ -484,6 +518,48 @@ func (n *Notifier) Subscribe(topic Topic, key string) (<-chan struct{}, func()) 
 	return s.ch, func() { n.unsubscribe(s) }
 }
 
+// EnsureListening 订阅 (topic, key) 并确认当前连接已完成该频道的 LISTEN。
+// 若 Notifier 未就绪或短时内未能确认 LISTEN，返回 trusted=false 并自动退订。
+func (n *Notifier) EnsureListening(ctx context.Context, topic Topic, key string) (<-chan struct{}, func(), bool) {
+	if n == nil || !n.running.Load() || !n.connected.Load() {
+		return nil, func() {}, false
+	}
+	s := n.subscribe(topic, key)
+	confirm := func() (<-chan struct{}, func(), bool) {
+		n.mu.Lock()
+		ok := n.connected.Load() && n.listening[s.channel]
+		if ok {
+			s.recheck = false
+			if !s.notified {
+				select {
+				case <-s.ch:
+				default:
+				}
+			}
+		}
+		n.mu.Unlock()
+		if !ok {
+			return nil, nil, false
+		}
+		return s.ch, func() { n.unsubscribe(s) }, true
+	}
+	if ch, stop, ok := confirm(); ok {
+		return ch, stop, true
+	}
+	t := time.NewTimer(100 * time.Millisecond)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+	case <-s.ch:
+	case <-t.C:
+	}
+	if ch, stop, ok := confirm(); ok {
+		return ch, stop, true
+	}
+	n.unsubscribe(s)
+	return nil, func() {}, false
+}
+
 // WaitAbove 阻塞直到 (topic, key) 的值大于 after，返回该值。有缓存的通知值时直接使用；
 // 只有缓存缺失（尚无带值的通知、连接重建、缓存淘汰）或被唤醒重查时才调用 query 查询。
 func (n *Notifier) WaitAbove(ctx context.Context, topic Topic, key string, after uint64, query func(context.Context) (uint64, error)) (uint64, error) {
@@ -562,47 +638,4 @@ func (n *Notifier) WaitForNotification(ctx context.Context, topic Topic, key str
 		case <-s.ch:
 		}
 	}
-}
-
-// lru 是按最近使用淘汰的缓存。容量满时整体清空会让所有等待者同时回退到查询（活跃键多于容量时反复发生），
-// 按最近使用淘汰只影响最久不用的键。
-type lru struct {
-	cap   int
-	order *list.List // 前端最近使用
-	items map[string]*list.Element
-}
-
-type lruEntry struct {
-	key   string
-	value uint64
-}
-
-func newLRU(capacity int) *lru {
-	return &lru{cap: capacity, order: list.New(), items: map[string]*list.Element{}}
-}
-
-func (c *lru) get(key string) (uint64, bool) {
-	e, ok := c.items[key]
-	if !ok {
-		return 0, false
-	}
-	c.order.MoveToFront(e)
-	return e.Value.(*lruEntry).value, true
-}
-
-func (c *lru) put(key string, value uint64) {
-	if e, ok := c.items[key]; ok {
-		e.Value.(*lruEntry).value = value
-		c.order.MoveToFront(e)
-		return
-	}
-	c.items[key] = c.order.PushFront(&lruEntry{key, value})
-	if c.order.Len() > c.cap {
-		delete(c.items, c.order.Remove(c.order.Back()).(*lruEntry).key)
-	}
-}
-
-func (c *lru) clear() {
-	c.order.Init()
-	clear(c.items)
 }

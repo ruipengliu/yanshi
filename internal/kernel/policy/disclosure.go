@@ -70,6 +70,17 @@ type AuthoritativeRevocations interface {
 
 type ArtifactCheck func(context.Context, string, string) (*artifact.Meta, error)
 
+// AuthorityWatch 跟踪与一次流式响应相关的权威变更信号（同意撤回、来源撤回、工件封禁或删除）。
+type AuthorityWatch struct {
+	// Poll 非阻塞报告自上次检查以来是否收到任何权威失效或连接中断信号。
+	Poll    func() bool
+	Stop    func()
+	Trusted bool
+}
+
+// AuthorityWatcher 为指定会话与用户订阅权威变更信号。
+type AuthorityWatcher func(ctx context.Context, sessionID, endUser string) AuthorityWatch
+
 type Evaluator struct {
 	Consents    consent.Store
 	Revocations AuthoritativeRevocations
@@ -77,6 +88,7 @@ type Evaluator struct {
 	CheckMemorySource   func(context.Context, string, string, summary.SourceVersion) (bool, string, error)
 	ArtifactBlocked     ArtifactCheck
 	CheckSnapshotSource func(ctx context.Context, sessionID, businessLine, endUser, ref string) error
+	WatchAuthority      AuthorityWatcher
 	Clock               clock.Clock
 	CheckContext        func(context.Context) error
 	MandatoryValidator  v2.MandatoryValidator
@@ -231,6 +243,18 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 		d.Decision = Allow
 	}
 	return d, nil
+}
+
+// WatchStream 订阅流式响应依赖的权威变更信号。
+// 存在风控 Hook、记忆来源引用或未配置推送源时返回 Trusted=false，由调用方回退至逐块复核。
+func (e *Evaluator) WatchStream(ctx context.Context, req DisclosureRequest) AuthorityWatch {
+	if e == nil || e.WatchAuthority == nil || len(e.Hooks) > 0 || req.SessionID == "" {
+		return AuthorityWatch{Stop: func() {}}
+	}
+	if slices.ContainsFunc(req.Sources, func(s SourceRef) bool { return s.Kind == "memory" }) {
+		return AuthorityWatch{Stop: func() {}}
+	}
+	return e.WatchAuthority(ctx, req.SessionID, req.EndUser)
 }
 
 func needsApproval(req DisclosureRequest, labels []string) bool {

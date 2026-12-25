@@ -60,17 +60,57 @@ func loopback(addr string) bool {
 }
 
 // moderatorFor 按配置顺序组装审核链。仅在超时或出错时切换，明确拒绝不可绕过。
-func moderatorFor(kinds, endpointURL, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
-	names := strings.Split(kinds, ",")
+func moderatorFor(kinds, endpointURLs, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
+	names := splitTrimmed(kinds)
+	if len(names) == 0 {
+		return nil, fmt.Errorf("unknown moderation provider %q (mock | http | none)", kinds)
+	}
+	urls := splitTrimmed(endpointURLs)
+	httpCount := 0
+	for _, k := range names {
+		if k == "http" {
+			httpCount++
+		}
+	}
+	if httpCount == 1 && len(names) == 1 && len(urls) > 1 {
+		f := moderation.Failover{Timeout: timeout}
+		for i, u := range urls {
+			m, err := httpModerator(u, timeout, logger)
+			if err != nil {
+				return nil, err
+			}
+			f.Names = append(f.Names, fmt.Sprintf("http-%d", i+1))
+			f.Providers = append(f.Providers, m)
+		}
+		logger.Info("content moderation failover", "providers", f.Names, "timeout", timeout)
+		return f, nil
+	}
+	if httpCount > 1 && len(urls) > 1 && len(urls) != httpCount {
+		return nil, errors.New("-moderation-url count must be 1 or match the number of http providers in -moderation")
+	}
 	if len(names) == 1 {
-		return moderatorOf(names[0], endpointURL, termsPath, timeout, logger)
+		u := ""
+		if len(urls) == 1 {
+			u = urls[0]
+		}
+		return moderatorOf(names[0], u, termsPath, timeout, logger)
 	}
 	f := moderation.Failover{Names: names, Timeout: timeout}
+	urlIdx := 0
 	for _, k := range names {
 		if k == "none" {
 			return nil, fmt.Errorf("-moderation %s: none cannot be part of a failover chain", kinds)
 		}
-		m, err := moderatorOf(k, endpointURL, termsPath, timeout, logger)
+		u := ""
+		if k == "http" && len(urls) > 0 {
+			if len(urls) == 1 {
+				u = urls[0]
+			} else {
+				u = urls[urlIdx]
+				urlIdx++
+			}
+		}
+		m, err := moderatorOf(k, u, termsPath, timeout, logger)
 		if err != nil {
 			return nil, err
 		}
@@ -78,6 +118,19 @@ func moderatorFor(kinds, endpointURL, termsPath string, timeout time.Duration, l
 	}
 	logger.Info("content moderation failover", "providers", names, "timeout", timeout)
 	return f, nil
+}
+
+func httpModerator(endpointURL string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
+	u, err := url.Parse(endpointURL)
+	if err != nil || endpointURL == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		return nil, errors.New("-moderation http requires an http(s) -moderation-url or YANSHI_MODERATION_URL")
+	}
+	var headers map[string]string
+	if tok := os.Getenv("YANSHI_MODERATION_TOKEN"); tok != "" {
+		headers = map[string]string{"Authorization": "Bearer " + tok}
+	}
+	logger.Info("content moderation uses HTTP webhook", "timeout", timeout)
+	return moderation.HTTP{URL: endpointURL, Headers: headers, Timeout: timeout}, nil
 }
 
 func moderatorOf(kind, endpointURL, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
@@ -98,16 +151,7 @@ func moderatorOf(kind, endpointURL, termsPath string, timeout time.Duration, log
 		logger.Warn("content moderation uses the MOCK provider (keyword list): replace it with a real provider before launch", "terms", len(m.Terms))
 		return m, nil
 	case "http":
-		u, err := url.Parse(endpointURL)
-		if err != nil || endpointURL == "" || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return nil, errors.New("-moderation http requires an http(s) -moderation-url or YANSHI_MODERATION_URL")
-		}
-		var headers map[string]string
-		if tok := os.Getenv("YANSHI_MODERATION_TOKEN"); tok != "" {
-			headers = map[string]string{"Authorization": "Bearer " + tok}
-		}
-		logger.Info("content moderation uses HTTP webhook", "timeout", timeout)
-		return moderation.HTTP{URL: endpointURL, Headers: headers, Timeout: timeout}, nil
+		return httpModerator(endpointURL, timeout, logger)
 	}
 	return nil, fmt.Errorf("unknown moderation provider %q (mock | http | none)", kind)
 }

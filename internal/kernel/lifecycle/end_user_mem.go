@@ -17,15 +17,22 @@ func cloneEndUser(b *EndUserTombstone) *EndUserTombstone {
 
 func (d *MemDeletions) MarkEndUser(_ context.Context, b *EndUserTombstone) (*EndUserTombstone, error) {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	k := [2]string{b.BusinessLine, b.EndUser}
 	if d.endUsers == nil {
 		d.endUsers = map[[2]string]*EndUserTombstone{}
 	}
+	var created bool
 	if d.endUsers[k] == nil {
 		d.endUsers[k] = &EndUserTombstone{BusinessLine: b.BusinessLine, EndUser: b.EndUser, RequestID: b.RequestID, RequestedAt: b.RequestedAt}
+		created = true
 	}
-	return cloneEndUser(d.endUsers[k]), nil
+	out := cloneEndUser(d.endUsers[k])
+	cb := d.OnChange
+	d.mu.Unlock()
+	if created && cb != nil {
+		cb("", b.EndUser)
+	}
+	return out, nil
 }
 
 func (d *MemDeletions) GetEndUser(_ context.Context, businessLine, endUser string) (*EndUserTombstone, error) {

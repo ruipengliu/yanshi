@@ -59,8 +59,8 @@ func (r *readiness) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "not accepting work", http.StatusServiceUnavailable)
 		return
 	}
-	if r.st.routingDigest != "" {
-		w.Header().Set("X-Yanshi-Routing", r.st.routingDigest)
+	if digest := r.st.getRoutingDigest(); digest != "" {
+		w.Header().Set("X-Yanshi-Routing", digest)
 	}
 	if len(r.st.shardConnections) > 0 {
 		rows, ready := r.shardReport(req.Context())

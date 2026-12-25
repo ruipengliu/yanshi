@@ -37,7 +37,7 @@ func newSpentCache(opts ShardOptions) *spentCache {
 }
 
 func (r *storeRouter) spent(ctx context.Context, line, user string, from, to time.Time) (int64, error) {
-	version, digest := r.locator.Identity()
+	version, digest := r.locator.Load().Identity()
 	key := spentKey{version, digest, line, user, from.UTC(), to.UTC()}
 	cache := r.usageCache
 	now := cache.now()

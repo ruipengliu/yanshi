@@ -45,7 +45,7 @@ type storeRouter struct {
 	activityNext  int
 	effectNext    int
 	budgetNext    int
-	locator       shard.Locator
+	locator       *shard.AtomicLocator
 	ids           []int
 	stores        map[int]*Stores
 	sessionQueue  *routedQueue
@@ -58,7 +58,7 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 	if len(ids) == 0 || len(ids) != len(parts) {
 		return Stores{}, fmt.Errorf("app: shard stores do not match locator")
 	}
-	r := &storeRouter{locator: locator, ids: ids, stores: make(map[int]*Stores, len(parts)),
+	r := &storeRouter{locator: shard.NewAtomicLocator(locator, ids), ids: ids, stores: make(map[int]*Stores, len(parts)),
 		positions: map[string]*scanPosition{}, fanout: opts.Fanout.defaults(), deterministic: opts.DeterministicQueues,
 		available: opts.Available, usageCache: newSpentCache(opts)}
 	for _, id := range ids {
@@ -121,8 +121,24 @@ func Sharded(ctx context.Context, locator shard.Locator, parts map[int]Stores, o
 	}, nil
 }
 
+// SwapLocator 在不中断连接池的前提下原子切换分片路由表（在线迁槽热重载）。
+func (s Stores) SwapLocator(next shard.Locator) error {
+	if s.shards == nil {
+		return fmt.Errorf("app: cannot swap locator on non-sharded stores")
+	}
+	return s.shards.locator.Swap(next)
+}
+
+// Locator 返回当前生效的不可变路由表快照。
+func (s Stores) Locator() shard.Locator {
+	if s.shards == nil {
+		return shard.DefaultLocator()
+	}
+	return s.shards.locator.Load()
+}
+
 func (r *storeRouter) pick(ctx context.Context, kind shard.Kind, key string) (*Stores, error) {
-	id, err := r.locator.Locate(shard.Target{Kind: kind, Key: key})
+	id, err := r.locator.Load().Locate(shard.Target{Kind: kind, Key: key})
 	if err != nil {
 		return nil, err
 	}

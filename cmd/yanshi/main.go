@@ -9,6 +9,7 @@ import (
 const usageText = `usage:
   yanshi serve [flags]       启动服务（gateway / worker / sandbox / janitor / adapter，默认全角色）
   yanshi migrate [flags]     应用 PostgreSQL 迁移（生产中作为发布前的独立任务，serve 以 -migrate=false 启动）
+  yanshi reshard [flags]     在线迁移固定槽位并执行围栏排空与校验
   yanshi keygen [flags]      生成开发用的业务线密钥对（serve -auth jwt）
   yanshi token [flags]       用业务线私钥签发令牌
   yanshi node [flags]        模拟电脑上的 HostApp，把共享目录作为 Node 接入
@@ -29,6 +30,8 @@ func main() {
 		err = serve(os.Args[2:])
 	case "migrate":
 		err = migrateCmd(os.Args[2:])
+	case "reshard":
+		err = reshardCmd(os.Args[2:])
 	case "keygen":
 		err = keygen(os.Args[2:])
 	case "token":

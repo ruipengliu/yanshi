@@ -31,11 +31,28 @@ func (l Locator) digest() string {
 		shards = append(shards, id)
 	}
 	sort.Ints(shards)
-	b, _ := json.Marshal(struct {
-		Version string
-		Slots   [SlotCount]int
-		Shards  []int
-	}{l.version, l.table.slots, shards})
+	hasFence := false
+	for _, st := range l.table.fences {
+		if st != SlotActive {
+			hasFence = true
+			break
+		}
+	}
+	var b []byte
+	if hasFence {
+		b, _ = json.Marshal(struct {
+			Version string
+			Slots   [SlotCount]int
+			Fences  [SlotCount]SlotState
+			Shards  []int
+		}{l.version, l.table.slots, l.table.fences, shards})
+	} else {
+		b, _ = json.Marshal(struct {
+			Version string
+			Slots   [SlotCount]int
+			Shards  []int
+		}{l.version, l.table.slots, shards})
+	}
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -56,11 +73,20 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 			Last  *int `json:"last"`
 			Shard *int `json:"shard"`
 		} `json:"ranges"`
+		Fences []struct {
+			First *int      `json:"first"`
+			Last  *int      `json:"last"`
+			State SlotState `json:"state"`
+		} `json:"fences"`
 	}
 	if err := DecodeConfig(data, &raw); err != nil {
 		return err
 	}
-	next := Config{Shards: make([]int, len(raw.Shards)), Ranges: make([]Range, len(raw.Ranges))}
+	next := Config{
+		Shards: make([]int, len(raw.Shards)),
+		Ranges: make([]Range, len(raw.Ranges)),
+		Fences: make([]FenceRange, len(raw.Fences)),
+	}
 	for i, id := range raw.Shards {
 		if id == nil {
 			return fmt.Errorf("shard: missing shard id at index %d", i)
@@ -72,6 +98,12 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 			return fmt.Errorf("shard: range %d requires first, last and shard", i)
 		}
 		next.Ranges[i] = Range{First: *r.First, Last: *r.Last, Shard: *r.Shard}
+	}
+	for i, f := range raw.Fences {
+		if f.First == nil || f.Last == nil || f.State == "" {
+			return fmt.Errorf("shard: fence %d requires first, last and state", i)
+		}
+		next.Fences[i] = FenceRange{First: *f.First, Last: *f.Last, State: f.State}
 	}
 	*c = next
 	return nil

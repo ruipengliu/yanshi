@@ -35,10 +35,16 @@ func scanEndUser(row pgx.Row) (*lifecycle.EndUserTombstone, error) {
 }
 
 func (d Deletions) MarkEndUser(ctx context.Context, b *lifecycle.EndUserTombstone) (*lifecycle.EndUserTombstone, error) {
-	return scanEndUser(d.Pool.QueryRow(ctx, `INSERT INTO end_user_tombstones
-		(business_line, end_user, request_id, requested_at) VALUES ($1, $2, $3, $4)
-		ON CONFLICT (end_user, business_line) DO UPDATE SET end_user = EXCLUDED.end_user
-		RETURNING `+endUserColumns, b.BusinessLine, b.EndUser, b.RequestID, b.RequestedAt))
+	key := "eu:" + b.EndUser
+	return scanEndUser(d.Pool.QueryRow(ctx, `WITH ins AS (
+		INSERT INTO end_user_tombstones
+			(business_line, end_user, request_id, requested_at) VALUES ($1, $2, $3, $4)
+			ON CONFLICT (end_user, business_line) DO UPDATE SET end_user = EXCLUDED.end_user
+			RETURNING `+endUserColumns+`),
+		note AS (SELECT pg_notify($5, $6) FROM ins)
+		SELECT ins.business_line, ins.end_user, ins.request_id, ins.requested_at, ins.sealed, ins.session_ids, ins.revision, ins.completed_at, ins.expires_at
+		FROM ins LEFT JOIN note ON true`,
+		b.BusinessLine, b.EndUser, b.RequestID, b.RequestedAt, d.Notifier.Channel(pg.TopicAuthority, key), key))
 }
 
 func (d Deletions) GetEndUser(ctx context.Context, businessLine, endUser string) (*lifecycle.EndUserTombstone, error) {

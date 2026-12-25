@@ -44,6 +44,10 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
+	if r.URL.Path == Path && r.Header.Get("Upgrade") == muxUpgrade {
+		h.serveMux(w, r)
+		return
+	}
 	sid := strings.TrimPrefix(r.URL.Path, Path)
 	if sid == "" || strings.Contains(sid, "/") {
 		http.NotFound(w, r)
@@ -86,7 +90,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Bus 是跨进程的 live.Bus：发布只写本进程；订阅合并本进程的增量与当前 Attempt 执行进程的增量。
-// 同一 Session 在本进程的多个订阅（同一用户的几台设备、HTTP 与 Connection）共用一条到执行进程的拉取连接。
+// 对同一远端执行进程优先复用一条多路复用连接（yanshi-live-mux/v1）；旧对端自动回退为逐 Session 拉取。
 type Bus struct {
 	Local *live.MemBus
 	Log   eventlog.Log
@@ -98,8 +102,10 @@ type Bus struct {
 	Retry  time.Duration
 	Logger *slog.Logger
 
-	mu    sync.Mutex
-	pulls map[pullKey]*puller
+	mu     sync.Mutex
+	muxes  map[string]*muxConn
+	legacy map[string]bool
+	pulls  map[pullKey]*puller
 }
 
 type pullKey struct{ endpoint, sessionID string }
@@ -110,8 +116,26 @@ type puller struct {
 	cancel context.CancelFunc
 }
 
-// attach 让 out 收到 endpoint 上 sessionID 的增量，返回取消函数。最后一个订阅取消时断开连接。
 func (b *Bus) attach(endpoint, sessionID string, out *live.Queue) func() {
+	return b.attachMux(endpoint, sessionID, out)
+}
+
+func (b *Bus) detachLegacy(endpoint, sessionID string, out *live.Queue) func() {
+	k := pullKey{endpoint, sessionID}
+	p := b.pulls[k]
+	if p == nil {
+		return nil
+	}
+	delete(p.subs, out)
+	if len(p.subs) == 0 {
+		p.cancel()
+		delete(b.pulls, k)
+	}
+	return nil
+}
+
+// attachLegacy 让 out 收到 endpoint 上 sessionID 的增量（逐 Session NDJSON 回退），返回取消函数。
+func (b *Bus) attachLegacy(endpoint, sessionID string, out *live.Queue) func() {
 	k := pullKey{endpoint, sessionID}
 	b.mu.Lock()
 	defer b.mu.Unlock()

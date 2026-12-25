@@ -3,6 +3,7 @@ package s3blob
 
 import (
 	"context"
+	"errors"
 	"io"
 
 	"github.com/minio/minio-go/v7"
@@ -27,10 +28,24 @@ type Store struct {
 	prefix string
 }
 
-// New 连接对象存储并确保桶存在。
+// New 连接对象存储并确保桶存在。未提供静态密钥时使用默认 IAM 凭据链（IRSA / Workload Identity / EnvAWS）。
 func New(ctx context.Context, cfg Config) (*Store, error) {
+	var creds *credentials.Credentials
+	switch {
+	case cfg.AccessKey == "" && cfg.SecretKey == "":
+		creds = credentials.NewChainCredentials([]credentials.Provider{
+			&credentials.EnvAWS{},
+			&credentials.EnvMinio{},
+			&credentials.FileAWSCredentials{},
+			&credentials.IAM{},
+		})
+	case cfg.AccessKey == "" || cfg.SecretKey == "":
+		return nil, errors.New("s3blob: both AccessKey and SecretKey are required when using static credentials")
+	default:
+		creds = credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, "")
+	}
 	c, err := minio.New(cfg.Endpoint, &minio.Options{
-		Creds:  credentials.NewStaticV4(cfg.AccessKey, cfg.SecretKey, ""),
+		Creds:  creds,
 		Secure: cfg.UseSSL,
 	})
 	if err != nil {

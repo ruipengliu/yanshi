@@ -285,7 +285,7 @@ func TestServeA2AProductionPreflight(t *testing.T) {
 	for _, role := range []string{"gateway", "worker"} {
 		cfg.roles = map[string]bool{role: true}
 		cfg.a2aAdapterURL = "https://adapter.invalid"
-		if _, err := cfg.configureAdapterCatalog(&wiring.Options{}); err == nil || !strings.Contains(err.Error(), "signer") {
+		if _, _, _, err := cfg.configureAdapterCatalog(&wiring.Options{}); err == nil || !strings.Contains(err.Error(), "signer") {
 			t.Fatalf("missing %s signer: %v", role, err)
 		}
 	}

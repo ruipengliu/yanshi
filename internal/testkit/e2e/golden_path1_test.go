@@ -16,6 +16,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -332,7 +333,7 @@ func newGoldenPathWithStores(t *testing.T, idem v2.IdempotencyMode, poll v2.Reco
 	targets, err := target.NewRegistry(&target.Target{BusinessLine: goldenLine, ID: "payments", Version: "1", AllowedModels: []string{"script/any"}})
 	goldenMust(t, err)
 	g.stores = stores(g.clk)
-	g.core = wiring.New(g.stores, wiring.Options{Clock: g.clk, Targets: targets, Blobs: artifact.NewMemBlobs(), Security: wiring.SecurityOptions{KernelKeys: keys},
+	g.core = wiring.New(g.stores, wiring.Options{Clock: g.clk, Targets: targets, Blobs: artifact.NewMemBlobs(), Security: wiring.SecurityOptions{KernelKeys: keys, ConsentEnabled: func(string, consent.Kind) bool { return true }},
 		ResolveEffect: func(_ context.Context, _ *session.State, intent *v2.EffectIntent) (service.EffectPolicy, error) {
 			return service.EffectPolicy{AdapterID: goldenAdapter, Capability: g.specFor(intent.CapabilityId), ReconcileUntil: g.deadline,
 				RequiredParams: []string{"recipient", "amount"}}, nil

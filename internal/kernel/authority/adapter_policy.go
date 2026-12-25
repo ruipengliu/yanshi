@@ -90,16 +90,68 @@ func (r *Resolver) resolveTrustedAdapterEffect(ctx context.Context, st *session.
 	if ttl == 0 {
 		ttl = time.Hour
 	}
+	var prepared *v2.PrepareResponse
+	if reg.Spec.GetRequiresPrepare() {
+		prepared, err = r.prepareEffect(ctx, st, intent, reg)
+		if err != nil {
+			return zero, true, err
+		}
+	}
 	pol := service.EffectPolicy{
 		AdapterID: reg.AdapterID, ReceiverID: reg.ReceiverID, Operation: cmp.Or(reg.Operation, reg.Spec.CapabilityId),
 		PolicyVersion: reg.PolicyVersion, ExitKind: exit, LocalDestination: local, DestinationBusinessLine: q.BusinessLine,
 		AllowWithoutApproval: reg.ApprovalMode != ApprovalModeAlways, AllowUntrusted: reg.ApprovalMode == ApprovalModeExempt,
-		Capability: proto.CloneOf(reg.Spec), RequiredParams: fields, ReconcileUntil: now.Add(ttl),
+		Capability: proto.CloneOf(reg.Spec), RequiredParams: fields, ReconcileUntil: now.Add(ttl), Prepared: prepared,
 	}
 	if len(reg.AllowedDestinations) > 0 {
 		pol.AllowedDestinations = slices.Clone(reg.AllowedDestinations)
 	}
 	return pol, true, nil
+}
+
+func (r *Resolver) prepareEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent, reg AdapterRegistration) (*v2.PrepareResponse, error) {
+	if len(intent.ParamsJson) == 0 && st.DispatchedEffects[intent.IntentId] {
+		if r.Effects == nil {
+			return nil, service.ErrExecutionConfiguration
+		}
+		key := effect.Key{SessionID: st.SessionID, EffectID: intent.IntentId}
+		row, err := r.Effects.Get(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if row.Key != key || row.AdapterID != reg.AdapterID || row.Recipient != intent.Recipient || row.CapabilityID != intent.CapabilityId ||
+			row.CapabilityVersion != intent.CapabilityVersion || row.Resource != intent.Resource || row.DispatchStage != effect.DispatchStarted {
+			return nil, service.ErrInvalid
+		}
+		var proj *v2.SafetyProjection
+		if row.SafetyProjectionProto != "" {
+			proj = new(v2.SafetyProjection)
+			if err := proto.Unmarshal([]byte(row.SafetyProjectionProto), proj); err != nil {
+				return nil, fmt.Errorf("%w: invalid safety projection", service.ErrInvalid)
+			}
+		}
+		return &v2.PrepareResponse{
+			ImmutableCommand:   []byte(row.PreparedCommand),
+			DisplayManifestJcs: []byte(row.DisplayManifestJCS),
+			ResourceVersion:    row.ResourceVersion,
+			SafetyProjection:   proj,
+		}, nil
+	}
+	if reg.Preparer == nil {
+		return nil, service.ErrExecutionConfiguration
+	}
+	resp, err := reg.Preparer(ctx, &v2.PrepareRequest{
+		EffectId:          intent.GetIntentId(),
+		CapabilityId:      reg.Spec.CapabilityId,
+		CapabilityVersion: reg.Spec.CapabilityVersion,
+		ParamsJson:        intent.GetParamsJson(),
+		Recipient:         intent.GetRecipient(),
+		Resource:          intent.GetResource(),
+	})
+	if err != nil || resp == nil || resp.GetRejectionCode() != "" {
+		return nil, fmt.Errorf("%w: adapter prepare rejected", service.ErrInvalid)
+	}
+	return proto.CloneOf(resp), nil
 }
 
 // 对账器复核时只传效果 ID，核对账本身份后再取原始参数。

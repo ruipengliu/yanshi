@@ -352,3 +352,49 @@ func TestLocalPublishIsQueuedSynchronously(t *testing.T) {
 		t.Fatal("local End was not queued synchronously")
 	}
 }
+
+func TestMultipleSessionsShareSingleMuxConnection(t *testing.T) {
+	remote := &countingBus{MemBus: live.NewMemBus()}
+	var requests atomic.Int32
+	h := Handler{Local: remote, Token: "secret"}
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		h.ServeHTTP(w, r)
+	}))
+	b := &Bus{Client: srv.Client(), Local: live.NewMemBus(), Log: memlog.New(), Self: "http://self.internal", Token: "secret", Retry: 20 * time.Millisecond}
+
+	const n = 32
+	gen := ids.Sequential("mux")
+	sids := make([]string, n)
+	deltas := make([]<-chan live.Delta, n)
+	cancels := make([]func(), n)
+	for i := range n {
+		sid, err := gen.Session("u")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sids[i] = sid
+		var follow func(string)
+		deltas[i], follow, cancels[i] = b.SubscribeFollowing(sid)
+		follow(srv.URL)
+	}
+	eventually(t, "all 32 sessions subscribed on remote", func() bool { return remote.subs.Load() == n })
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("HTTP requests for %d sessions = %d, want 1 multiplexed connection", n, got)
+	}
+	for i, sid := range sids {
+		remote.Publish(live.Delta{SessionID: sid, RunID: "r", Attempt: 1, Generation: 1, ChunkSeq: 1, Text: sid})
+		select {
+		case got := <-deltas[i]:
+			if got.Text != sid {
+				t.Fatalf("session %d got %q, want %q", i, got.Text, sid)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("session %d delta timed out", i)
+		}
+	}
+	for _, cancel := range cancels {
+		cancel()
+	}
+	eventually(t, "all remote subscriptions closed", func() bool { return remote.subs.Load() == 0 })
+}

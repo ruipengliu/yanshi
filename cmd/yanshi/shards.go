@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -16,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 type shardConnection struct {
@@ -165,7 +168,48 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 		}
 		return acquired, total, capacity, acquires, empty, duration
 	})
-	_, st.routingDigest = locator.Identity()
+	_, digest := locator.Identity()
+	st.setRoutingDigest(digest)
+	reloadCh := make(chan os.Signal, 1)
+	signal.Notify(reloadCh, syscall.SIGHUP)
+	reloadDone := make(chan struct{})
+	stopped = append(stopped, reloadDone)
+	go func() {
+		defer close(reloadDone)
+		defer signal.Stop(reloadCh)
+		for {
+			select {
+			case <-nctx.Done():
+				return
+			case <-reloadCh:
+				raw, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-supplied CLI config path
+				if err != nil {
+					if logger != nil {
+						logger.Warn("shard config reload read failed", "err_code", tracing.ErrorCode(err))
+					}
+					continue
+				}
+				_, nextLoc, err := wiring.ParseShardConfig(raw)
+				if err != nil {
+					if logger != nil {
+						logger.Warn("shard config reload parse failed", "err_code", tracing.ErrorCode(err))
+					}
+					continue
+				}
+				if err := st.SwapLocator(nextLoc); err != nil {
+					if logger != nil {
+						logger.Warn("shard locator swap rejected", "err_code", tracing.ErrorCode(err))
+					}
+					continue
+				}
+				ver, nextDigest := nextLoc.Identity()
+				st.setRoutingDigest(nextDigest)
+				if logger != nil {
+					logger.Info("shard locator reloaded", "version", ver, "digest", nextDigest)
+				}
+			}
+		}
+	}()
 	return st, closeAll, nil
 }
 
@@ -213,6 +257,10 @@ func openShardPool(ctx context.Context, dsn string, direct bool) (*pgxpool.Pool,
 		return nil, err
 	}
 	cfg.ConnConfig.ConnectTimeout = time.Second
+	cfg.MaxConnLifetime = 30 * time.Minute
+	cfg.MaxConnLifetimeJitter = 5 * time.Minute
+	cfg.MaxConnIdleTime = 5 * time.Minute
+	cfg.HealthCheckPeriod = 30 * time.Second
 	if !direct {
 		cfg.ConnConfig.RuntimeParams["statement_timeout"] = "2000"
 		cfg.ConnConfig.RuntimeParams["lock_timeout"] = "1000"

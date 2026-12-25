@@ -206,21 +206,47 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		streamCtx, cancelStream := context.WithCancel(callCtx)
 		defer cancelStream()
 		var disclosureErr error
+		var authWatch policy.AuthorityWatch
+		defer func() {
+			if authWatch.Stop != nil {
+				authWatch.Stop()
+			}
+		}()
+		var authChecked bool
+		var authExpiry time.Time
+		var nextAuthRecheck time.Time
+		const streamAuthorityLease = 2 * time.Second
 		onDelta := func(d decider.DraftDelta) {
 			if buffered || disclosureErr != nil || streamCtx.Err() != nil {
 				return
 			}
 			if w.cfg.Policy != nil && replyPolicy.Restricted() {
-				decision, dErr := w.disclosureEvaluator().AuthorizeDisclosure(streamCtx, replyPolicy)
-				if dErr != nil || decision.Decision != policy.Allow {
-					disclosureErr = errors.Join(policy.ErrDenied, dErr)
-					w.cancelGeneration(draft, "disclosure")
-					cancelStream()
-					return
-				}
-				if needsStreamBuffer(decision.Labels) {
-					buffered = true
-					return
+				now := w.now()
+				needCheck := !authChecked ||
+					!authWatch.Trusted ||
+					(authWatch.Poll != nil && authWatch.Poll()) ||
+					(!authExpiry.IsZero() && !now.Before(authExpiry)) ||
+					!now.Before(nextAuthRecheck)
+				if needCheck {
+					evaluator := w.disclosureEvaluator()
+					if !authChecked {
+						// 先订阅后核验，避免订阅与首次权威查库之间漏掉撤回信号。
+						authWatch = evaluator.WatchStream(streamCtx, replyPolicy)
+					}
+					decision, dErr := evaluator.AuthorizeDisclosure(streamCtx, replyPolicy)
+					if dErr != nil || decision.Decision != policy.Allow {
+						disclosureErr = errors.Join(policy.ErrDenied, dErr)
+						w.cancelGeneration(draft, "disclosure")
+						cancelStream()
+						return
+					}
+					if needsStreamBuffer(decision.Labels) {
+						buffered = true
+						return
+					}
+					authChecked = true
+					authExpiry = earliestDisclosureExpiry(replyPolicy)
+					nextAuthRecheck = now.Add(streamAuthorityLease)
 				}
 			}
 			draft.ChunkSeq++

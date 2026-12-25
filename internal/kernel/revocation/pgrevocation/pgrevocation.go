@@ -14,7 +14,10 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
 
-type Store struct{ Pool *pgxpool.Pool }
+type Store struct {
+	Pool     *pgxpool.Pool
+	Notifier *pg.Notifier
+}
 
 var _ revocation.Store = Store{}
 
@@ -42,18 +45,24 @@ func (s Store) Revoke(ctx context.Context, r revocation.Record) (revocation.Reco
 	if err := pg.CheckPool(ctx, nil); err != nil {
 		return revocation.Record{}, err
 	}
+	key := "eu:" + r.EndUser
 	out, err := scan(r.Key, s.Pool.QueryRow(ctx, `
-		INSERT INTO source_revocations (end_user,business_line,source_kind,source_id,`+fields+`)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-		ON CONFLICT (end_user,business_line,source_kind,source_id) DO UPDATE SET
-			session_id = COALESCE(NULLIF(source_revocations.session_id,''), excluded.session_id),
-			min_valid_epoch = GREATEST(source_revocations.min_valid_epoch, excluded.min_valid_epoch),
-			revoked_at = CASE WHEN excluded.min_valid_epoch > source_revocations.min_valid_epoch THEN excluded.revoked_at ELSE source_revocations.revoked_at END,
-			reason = CASE WHEN excluded.min_valid_epoch > source_revocations.min_valid_epoch THEN excluded.reason ELSE source_revocations.reason END,
-			updated_at = CASE WHEN excluded.min_valid_epoch > source_revocations.min_valid_epoch THEN excluded.updated_at ELSE source_revocations.updated_at END
-		WHERE source_revocations.session_id IN ('', excluded.session_id) OR excluded.session_id = ''
-		RETURNING `+fields, r.EndUser, r.BusinessLine, r.Kind, r.ID, r.SessionID, int64(r.MinValidEpoch),
-		r.RevokedAt.Truncate(time.Microsecond), r.Reason, r.UpdatedAt.Truncate(time.Microsecond)))
+		WITH up AS (
+			INSERT INTO source_revocations (end_user,business_line,source_kind,source_id,`+fields+`)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			ON CONFLICT (end_user,business_line,source_kind,source_id) DO UPDATE SET
+				session_id = COALESCE(NULLIF(source_revocations.session_id,''), excluded.session_id),
+				min_valid_epoch = GREATEST(source_revocations.min_valid_epoch, excluded.min_valid_epoch),
+				revoked_at = CASE WHEN excluded.min_valid_epoch > source_revocations.min_valid_epoch THEN excluded.revoked_at ELSE source_revocations.revoked_at END,
+				reason = CASE WHEN excluded.min_valid_epoch > source_revocations.min_valid_epoch THEN excluded.reason ELSE source_revocations.reason END,
+				updated_at = CASE WHEN excluded.min_valid_epoch > source_revocations.min_valid_epoch THEN excluded.updated_at ELSE source_revocations.updated_at END
+			WHERE source_revocations.session_id IN ('', excluded.session_id) OR excluded.session_id = ''
+			RETURNING `+fields+`),
+		note AS (SELECT pg_notify($10, $11) FROM up)
+		SELECT up.session_id, up.min_valid_epoch, up.revoked_at, up.reason, up.updated_at FROM up LEFT JOIN note ON true`,
+		r.EndUser, r.BusinessLine, r.Kind, r.ID, r.SessionID, int64(r.MinValidEpoch),
+		r.RevokedAt.Truncate(time.Microsecond), r.Reason, r.UpdatedAt.Truncate(time.Microsecond),
+		s.Notifier.Channel(pg.TopicAuthority, key), key))
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = revocation.ErrInvalid
 	}

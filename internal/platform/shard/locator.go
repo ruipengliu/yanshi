@@ -46,9 +46,22 @@ func singleLocator() Locator {
 }
 
 // Locate 只认带版本的 ID：EndUser 按哈希取槽，其余从 ID 中读出槽位；无版本或损坏的 ID 报错，不回退。
+// 若目标槽位已进入 fenced 围栏，返回 ErrSlotFenced（包装 ErrUnavailable）。
 func (l Locator) Locate(target Target) (int, error) {
+	id, _, state, err := l.LocateSlot(target)
+	if err != nil {
+		return 0, err
+	}
+	if state == SlotFenced {
+		return 0, ErrSlotFenced
+	}
+	return id, nil
+}
+
+// LocateSlot 返回目标分片 ID、固定槽位号及当前迁槽围栏状态。
+func (l Locator) LocateSlot(target Target) (int, int, SlotState, error) {
 	if !l.table.valid || !validTarget(target) {
-		return 0, fmt.Errorf("shard: invalid locator or target")
+		return 0, 0, SlotActive, fmt.Errorf("shard: invalid locator or target")
 	}
 	var slot int
 	var err error
@@ -63,9 +76,14 @@ func (l Locator) Locate(target Target) (int, error) {
 		slot, err = SlotOf(target.Key)
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, SlotActive, err
 	}
-	return l.table.Shard(slot)
+	id, err := l.table.Shard(slot)
+	if err != nil {
+		return 0, 0, SlotActive, err
+	}
+	state, err := l.table.State(slot)
+	return id, slot, state, err
 }
 
 func validTarget(t Target) bool {

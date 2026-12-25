@@ -8,8 +8,9 @@ import (
 )
 
 type Mem struct {
-	mu   sync.Mutex
-	rows map[Key]Record
+	mu       sync.Mutex
+	rows     map[Key]Record
+	OnChange func(endUser string)
 }
 
 func NewMem() *Mem { return &Mem{rows: make(map[Key]Record)} }
@@ -19,10 +20,10 @@ func (m *Mem) Revoke(_ context.Context, r Record) (Record, error) {
 		return Record{}, ErrInvalid
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	prior, ok := m.rows[r.Key]
 	if ok {
 		if prior.SessionID != "" && r.SessionID != "" && r.SessionID != prior.SessionID {
+			m.mu.Unlock()
 			return Record{}, ErrInvalid
 		}
 		sid := r.SessionID
@@ -38,6 +39,11 @@ func (m *Mem) Revoke(_ context.Context, r Record) (Record, error) {
 	r.RevokedAt = r.RevokedAt.UTC().Truncate(time.Microsecond)
 	r.UpdatedAt = r.UpdatedAt.UTC().Truncate(time.Microsecond)
 	m.rows[r.Key] = r
+	cb := m.OnChange
+	m.mu.Unlock()
+	if cb != nil {
+		cb(r.EndUser)
+	}
 	return r, nil
 }
 

@@ -299,3 +299,16 @@ doneDrain:
 		t.Fatalf("expected grants deleted on EndUser erasure, got %+v err=%v", remaining, err)
 	}
 }
+
+func TestConsentEnabledNilFailsClosed(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(1700000000, 0))
+	k := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk})
+	if _, err := k.Service.PutConsent(ctx, "biz", "u1", "health"); err == nil {
+		t.Fatal("expected PutConsent to fail closed when ConsentEnabled is nil")
+	}
+	at, err := k.Service.GetAuthoritativeConsent(ctx, "biz", "u1", "health")
+	if err != nil || !at.IsZero() {
+		t.Fatalf("expected zero consent when ConsentEnabled is nil, got %v, %v", at, err)
+	}
+}

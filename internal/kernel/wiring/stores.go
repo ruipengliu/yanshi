@@ -63,6 +63,8 @@ import (
 // Stores 是纯 L0 内核所需的全部存储集合（不含向量记忆表与 pgvector 依赖）。
 type Stores struct {
 	pgPool           *pgxpool.Pool
+	pgNotifier       *pg.Notifier
+	memWatch         *memAuthorityWatch
 	shards           *storeRouter
 	memTx            *effect.MemTx
 	memSummaries     *summary.Mem
@@ -98,16 +100,28 @@ type Stores struct {
 
 // Memory 返回纯 L0 内存存储集合，供单机开发与确定性测试使用。
 func Memory(clk clock.Clock) Stores {
+	watch := newMemAuthorityWatch()
 	o := memoutbox.New()
 	inputs := inputindex.NewMem()
 	l, q := memlog.NewWithOutboxAndInputs(o, inputs), memqueue.New(clk)
 	d := lifecycle.NewMemDeletionsWithOutbox(o)
+	d.OnChange = func(sid, eu string) {
+		watch.notifySession(sid)
+		watch.notifyEndUser(eu)
+	}
 	effects, proposals, tx := effect.NewMemWithTx(clk, d)
 	summaries := summary.NewMem(clk)
 	dir, inbox := node.NewMemStores(clk)
+	revMem := revocation.NewMem()
+	revMem.OnChange = watch.notifyEndUser
+	artMem := artifact.NewMemMeta()
+	artMem.OnChange = watch.notifySession
+	consentMem := consent.NewMem()
+	consentMem.OnChange = watch.notifyEndUser
 	return Stores{
+		memWatch:         watch,
 		ModelStreams:     modelstream.NewMem(clk),
-		Revocations:      revocation.Protect(revocation.NewMem(), d),
+		Revocations:      revocation.Protect(revMem, d),
 		Budgets:          usage.ProtectBudgets(usage.NewMemBudgets(), d),
 		memTx:            tx,
 		memSummaries:     summaries,
@@ -123,7 +137,7 @@ func Memory(clk clock.Clock) Stores {
 		SandboxQueue:     memqueue.New(clk),
 		Ledger:           sandbox.NewMemLedger(),
 		Activity:         sandbox.NewMemActivity(),
-		ArtifactMeta:     artifact.NewMemMeta(),
+		ArtifactMeta:     artMem,
 		Index:            lifecycle.NewMemIndex(),
 		Deletions:        d,
 		Effects:          effects,
@@ -133,7 +147,7 @@ func Memory(clk clock.Clock) Stores {
 		Snapshots:        session.NewMemSnapshotsWithDeletions(d),
 		Usage:            usage.NewMem(),
 		Tiers:            usage.NewMemTiers(),
-		Consents:         consent.NewMem(),
+		Consents:         consentMem,
 		Presence:         presence.NewMem(),
 		Push:             notify.NewMemRegistry(),
 	}
@@ -171,8 +185,9 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 	effects, proposals := pgeffect.New(pool, clk, d)
 	return Stores{
 		pgPool:           pool,
+		pgNotifier:       n,
 		ModelStreams:     pgmodelstream.Store{Pool: pool, Notifier: n},
-		Revocations:      revocation.Protect(pgrevocation.Store{Pool: pool}, d),
+		Revocations:      revocation.Protect(pgrevocation.Store{Pool: pool, Notifier: n}, d),
 		Budgets:          usage.ProtectBudgets(pgusage.Budgets{Pool: pool}, d),
 		InputAcceptances: inputs,
 		Interactions:     l.InteractionIndex(),
@@ -186,7 +201,7 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 		SandboxQueue:     pgqueue.New(pool, clk, pgqueue.Sandboxes).WithNotifier(n),
 		Ledger:           pgsandbox.Ledger{Pool: pool},
 		Activity:         pgsandbox.Activity{Pool: pool},
-		ArtifactMeta:     pgartifact.Meta{Pool: pool, Select: selectPool},
+		ArtifactMeta:     pgartifact.Meta{Pool: pool, Select: selectPool, Notifier: n},
 		Index:            pglifecycle.Index{Pool: pool, Select: selectPool},
 		Deletions:        d,
 		Effects:          effects,
@@ -196,7 +211,7 @@ func PostgresShard(pool *pgxpool.Pool, n *pg.Notifier, clk clock.Clock, locator 
 		Snapshots:        pgsnapshot.Store{Pool: pool},
 		Usage:            pgusage.Store{Pool: pool},
 		Tiers:            pgusage.Tiers{Pool: pool},
-		Consents:         pgconsent.Store{Pool: pool},
+		Consents:         pgconsent.Store{Pool: pool, Notifier: n},
 		Presence:         pgpresence.Store{Pool: pool, Notifier: n},
 		Push:             pgnotify.Registry{Pool: pool},
 	}

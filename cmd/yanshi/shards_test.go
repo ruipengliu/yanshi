@@ -52,7 +52,7 @@ func TestOpenShardsMigrationsAndIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer close()
-	if len(st.shardConnections) != 2 || st.routingDigest == "" {
+	if len(st.shardConnections) != 2 || st.getRoutingDigest() == "" {
 		t.Fatal("missing shard connections or identity")
 	}
 	if err := (&readiness{st: st}).check(ctx); err != nil {

@@ -96,6 +96,7 @@ type ObservabilityOptions struct {
 	Live         live.Bus
 	LiveEndpoint string
 	Pusher       notify.Pusher
+	Waker        node.Waker
 	Injector     *faults.Injector
 }
 
@@ -204,7 +205,9 @@ func (k *Kernel) initPlatform() {
 		Dir: stores.Dir, Inbox: stores.Inbox, Store: k.Store, Auth: opts.Security.NodeAuth, Push: stores.Push,
 		Deletions: stores.Deletions, Clock: opts.Clock, Logger: opts.Observability.Logger, Tracer: opts.Observability.Tracer,
 	}
-	if opts.Observability.Logger != nil {
+	if opts.Observability.Waker != nil {
+		k.Hub.Waker = opts.Observability.Waker
+	} else if opts.Observability.Logger != nil {
 		k.Hub.Waker = node.LogWaker{Logger: opts.Observability.Logger}
 	}
 	if opts.Observability.Pusher != nil {
@@ -292,7 +295,8 @@ func (k *Kernel) initDisclosure() {
 	stores, opts := &k.Stores, &k.opts
 	enabled := opts.Security.ConsentEnabled
 	if enabled == nil {
-		enabled = func(string, consent.Kind) bool { return true }
+		// 与 Service.consentEnabled 对齐：未显式声明同意策略时默认安全失败（关闭）。
+		enabled = func(string, consent.Kind) bool { return false }
 	}
 	k.Service.ConsentEnabled = enabled
 	evaluator := &policy.Evaluator{
@@ -318,6 +322,9 @@ func (k *Kernel) initDisclosure() {
 		disclosureCheck.CheckSource = k.checkArtifactDisclosureSource
 		k.Service.RevocationChecker = summaryCheck
 		evaluator.Revocations = disclosureCheck
+		if opts.Security.Revocations == nil {
+			evaluator.WatchAuthority = stores.authorityWatcher()
+		}
 	}
 }
 

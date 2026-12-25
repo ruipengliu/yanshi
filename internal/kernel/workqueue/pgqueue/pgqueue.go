@@ -78,9 +78,9 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 	if !joined {
 		defer func() { _ = tx.Rollback(ctx) }()
 	}
-	// 通知与入队一起提交，到期表的撤回也属于同一事务。
+	// 通知与入队一起提交，到期表的撤回也属于同一事务。已租出项仅置 dirty，不广播无意义的认领唤醒。
 	_, err = tx.Exec(ctx, `WITH up AS (`+q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz")+`)
-		SELECT pg_notify($2, $3) FROM up`, sessionID, q.notifier.Channel(pg.TopicWork, q.table), q.table,
+		SELECT pg_notify($2, $3) FROM up WHERE up.claimable`, sessionID, q.notifier.Channel(pg.TopicWork, q.table), q.table,
 		class.BusinessLine, int16(class.Priority), q.clock.Now())
 	if err != nil || joined {
 		return err
@@ -91,7 +91,7 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 // Now 是队列的当前时间（入队时刻，UpsertSQL 的 ready_at）。
 func (q *Queue) Now() time.Time { return q.clock.Now() }
 
-// UpsertSQL 是入队的数据修改语句（RETURNING 1），供其他写入在同一语句中入队（pglog 的 eventlog.WakingLog）。
+// UpsertSQL 是入队的数据修改语句（RETURNING claimable），供其他写入在同一语句中入队（pglog 的 eventlog.WakingLog）。
 // 调用前须在同一事务中调用 JoinOrBeginEnqueue，串行化两张表之间的搬移。
 // rows 是产生 (session_id, business_line, priority, 当前时刻) 的查询：它没有行时不入队。
 // 已租出的项在归还时才变为可认领，挂起中的项被唤醒时从现在起算等待，已可认领的项保持原来的时刻。
@@ -104,7 +104,7 @@ func (q *Queue) UpsertSQL(rows string) string {
 			business_line = EXCLUDED.business_line, priority = EXCLUDED.priority,
 			ready_at = CASE WHEN NOT work_items.leased AND work_items.parked_until > EXCLUDED.ready_at
 				THEN EXCLUDED.ready_at ELSE work_items.ready_at END
-		RETURNING 1`)
+		RETURNING (NOT work_items.leased) AS claimable`)
 }
 
 // NotifyArgs 是入队通知的频道与负载。
@@ -120,17 +120,43 @@ func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p w
 	l := &workqueue.Lease{Holder: holder}
 	var prio int16
 	var since time.Time
-	// 索引 (priority DESC, ord) 使认领按优先级、再按入队顺序扫描。
+	// 三路 CTE 各自无锁命中部分索引（ready/parked/leased），最终仅对胜出的唯一一行加 FOR UPDATE SKIP LOCKED。
 	err := q.pool.QueryRow(ctx, q.q(`
-		WITH pick AS (
-			SELECT session_id, CASE WHEN leased THEN lease_expires ELSE ready_at END AS since FROM work_items
-			WHERE ((leased AND lease_expires <= $2)
-			    OR (NOT leased AND (parked_until IS NULL OR parked_until <= $2)))
+		WITH ready AS (
+			SELECT session_id, priority, ord, ready_at AS since FROM work_items
+			WHERE NOT leased AND parked_until IS NULL
 			  AND priority >= $4
 			  AND ($6::text = '' OR session_id = $6)
 			  AND (coalesce(array_length($5::text[], 1), 0) = 0 OR business_line = ANY ($5::text[]))
-			ORDER BY priority DESC, ord LIMIT 1
-			FOR UPDATE SKIP LOCKED)
+			ORDER BY priority DESC, ord LIMIT 64),
+		parked AS (
+			SELECT session_id, priority, ord, ready_at AS since FROM work_items
+			WHERE NOT leased AND parked_until IS NOT NULL AND parked_until <= $2
+			  AND priority >= $4
+			  AND ($6::text = '' OR session_id = $6)
+			  AND (coalesce(array_length($5::text[], 1), 0) = 0 OR business_line = ANY ($5::text[]))
+			ORDER BY priority DESC, ord LIMIT 64),
+		expired AS (
+			SELECT session_id, priority, ord, lease_expires AS since FROM work_items
+			WHERE leased AND lease_expires <= $2
+			  AND priority >= $4
+			  AND ($6::text = '' OR session_id = $6)
+			  AND (coalesce(array_length($5::text[], 1), 0) = 0 OR business_line = ANY ($5::text[]))
+			ORDER BY priority DESC, ord LIMIT 64),
+		candidates AS (
+			SELECT session_id, priority, ord, since FROM ready
+			UNION ALL
+			SELECT session_id, priority, ord, since FROM parked
+			UNION ALL
+			SELECT session_id, priority, ord, since FROM expired),
+		pick AS (
+			SELECT w.session_id, c.since FROM candidates c
+			JOIN work_items w ON w.session_id = c.session_id
+			WHERE ((NOT w.leased AND (w.parked_until IS NULL OR w.parked_until <= $2))
+				   OR (w.leased AND w.lease_expires <= $2))
+			  AND w.priority = c.priority AND w.ord = c.ord
+			ORDER BY c.priority DESC, c.ord LIMIT 1
+			FOR UPDATE OF w SKIP LOCKED)
 		UPDATE work_items w SET leased = true, holder = $1, token = nextval('work_seq'),
 			lease_expires = $3, dirty = false
 		FROM pick WHERE w.session_id = pick.session_id
@@ -262,9 +288,16 @@ func (q *Queue) Release(ctx context.Context, l *workqueue.Lease, done bool) erro
 func (q *Queue) Depths(ctx context.Context) ([]workqueue.Depth, error) {
 	now := q.clock.Now()
 	rows, err := q.pool.Query(ctx, q.q(`
-		SELECT business_line, priority, count(*), min(CASE WHEN leased THEN lease_expires ELSE ready_at END)
-		FROM work_items
-		WHERE (leased AND lease_expires <= $1) OR (NOT leased AND (parked_until IS NULL OR parked_until <= $1))
+		SELECT business_line, priority, count(*), min(since) FROM (
+			SELECT business_line, priority, ready_at AS since FROM work_items
+				WHERE NOT leased AND parked_until IS NULL
+			UNION ALL
+			SELECT business_line, priority, ready_at AS since FROM work_items
+				WHERE NOT leased AND parked_until IS NOT NULL AND parked_until <= $1
+			UNION ALL
+			SELECT business_line, priority, lease_expires AS since FROM work_items
+				WHERE leased AND lease_expires <= $1
+		) AS claimable
 		GROUP BY business_line, priority`), now)
 	if err != nil {
 		return nil, err
@@ -303,10 +336,27 @@ func (q *Queue) Remove(ctx context.Context, sessionID string) error {
 
 func (q *Queue) Peek(ctx context.Context, p workqueue.Pool) (*workqueue.Lease, error) {
 	l := &workqueue.Lease{}
-	err := q.pool.QueryRow(ctx, q.q(`SELECT session_id, business_line, priority FROM work_items
-		WHERE ((leased AND lease_expires <= $1) OR (NOT leased AND (parked_until IS NULL OR parked_until <= $1)))
-		AND priority >= $2 AND (coalesce(array_length($3::text[], 1), 0) = 0 OR business_line = ANY ($3::text[]))
-		AND ($4::text = '' OR session_id = $4) ORDER BY priority DESC, ord LIMIT 1`),
+	err := q.pool.QueryRow(ctx, q.q(`
+		SELECT session_id, business_line, priority FROM (
+			(SELECT session_id, business_line, priority, ord FROM work_items
+				WHERE NOT leased AND parked_until IS NULL
+				AND priority >= $2 AND (coalesce(array_length($3::text[], 1), 0) = 0 OR business_line = ANY ($3::text[]))
+				AND ($4::text = '' OR session_id = $4)
+				ORDER BY priority DESC, ord LIMIT 1)
+			UNION ALL
+			(SELECT session_id, business_line, priority, ord FROM work_items
+				WHERE NOT leased AND parked_until IS NOT NULL AND parked_until <= $1
+				AND priority >= $2 AND (coalesce(array_length($3::text[], 1), 0) = 0 OR business_line = ANY ($3::text[]))
+				AND ($4::text = '' OR session_id = $4)
+				ORDER BY priority DESC, ord LIMIT 1)
+			UNION ALL
+			(SELECT session_id, business_line, priority, ord FROM work_items
+				WHERE leased AND lease_expires <= $1
+				AND priority >= $2 AND (coalesce(array_length($3::text[], 1), 0) = 0 OR business_line = ANY ($3::text[]))
+				AND ($4::text = '' OR session_id = $4)
+				ORDER BY priority DESC, ord LIMIT 1)
+		) AS c
+		ORDER BY priority DESC, ord LIMIT 1`),
 		q.clock.Now(), int16(p.MinPriority), p.BusinessLines, p.SessionID).Scan(&l.SessionID, &l.Class.BusinessLine, &l.Class.Priority)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, workqueue.ErrEmpty

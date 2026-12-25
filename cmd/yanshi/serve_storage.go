@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -29,11 +30,18 @@ const devPGDSN = "postgres://yanshi:yanshi@127.0.0.1:54329/yanshi?sslmode=disabl
 // storage 是 serve 打开的存储及其运行状态（就绪检查用）。
 type storage struct {
 	shardConnections []*shardConnection
-	routingDigest    string
+	routingDigest    atomic.Value // string
 	wiring.Stores
 	// pool 与 notifier 只在 PostgreSQL 存储时非 nil。
 	pool     *pgxpool.Pool
 	notifier *pg.Notifier
+}
+
+func (s *storage) setRoutingDigest(d string) { s.routingDigest.Store(d) }
+
+func (s *storage) getRoutingDigest() string {
+	v, _ := s.routingDigest.Load().(string)
+	return v
 }
 
 // openStorage 按 kind 创建存储。postgres 模式下多个 serve 进程可共享同一数据库水平扩展。
@@ -139,9 +147,14 @@ func (cfg *serveConfig) openArtifacts(ctx context.Context) (artifact.BlobStore, 
 	case "fs":
 		blobs = fsblob.Store{Dir: cfg.blobDir}
 	case "s3":
+		var ak, sk string
+		if !cfg.s3IAMAuth {
+			ak = cli.EnvOr("YANSHI_S3_ACCESS_KEY", "yanshi")
+			sk = cli.EnvOr("YANSHI_S3_SECRET_KEY", "yanshi-dev-secret")
+		}
 		s3, err := s3blob.New(ctx, s3blob.Config{
 			Endpoint: cfg.s3Endpoint, Bucket: cfg.s3Bucket, UseSSL: cfg.s3SSL,
-			AccessKey: cli.EnvOr("YANSHI_S3_ACCESS_KEY", "yanshi"), SecretKey: cli.EnvOr("YANSHI_S3_SECRET_KEY", "yanshi-dev-secret"),
+			AccessKey: ak, SecretKey: sk,
 		})
 		if err != nil {
 			return nil, nil, fmt.Errorf("connect s3: %w", err)

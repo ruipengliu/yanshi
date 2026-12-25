@@ -386,11 +386,11 @@ func TestProductionMCPPreflight(t *testing.T) {
 
 func TestProductionA2AWorkerLines(t *testing.T) {
 	cfg := &serveConfig{production: true, roles: map[string]bool{"worker": true}, workerLines: []string{"other"}, a2aAdapterURL: "https://adapter.invalid", adapterCatalog: a2aTestFile(t, a2aCatalogJSON)}
-	if _, err := cfg.configureAdapterCatalog(&wiring.Options{}); err != nil {
+	if _, _, _, err := cfg.configureAdapterCatalog(&wiring.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	cfg.adapterCatalog = a2aTestFile(t, strings.Replace(a2aCatalogJSON, `"business_line":"biz"`, `"business_line":""`, 1))
-	if _, err := cfg.configureAdapterCatalog(&wiring.Options{}); err == nil || !strings.Contains(err.Error(), "business_line") {
+	if _, _, _, err := cfg.configureAdapterCatalog(&wiring.Options{}); err == nil || !strings.Contains(err.Error(), "business_line") {
 		t.Fatalf("未拒绝通配业务线: %v", err)
 	}
 }

@@ -287,7 +287,10 @@ func (s Store) Stats(ctx context.Context) (outbox.Stats, error) {
 		(pg_snapshot_xmax(pg_current_snapshot())::text::numeric - pg_snapshot_xmin(pg_current_snapshot())::text::numeric)::bigint,
 		coalesce((SELECT greatest(0,extract(epoch FROM clock_timestamp()-min(xact_start))) FROM pg_stat_activity
 			WHERE datname=current_database() AND xact_start IS NOT NULL AND pid<>pg_backend_pid()),0)::float8,
-		(SELECT count(*) FROM outbox), pg_total_relation_size('outbox')`).Scan(&st.WatermarkLag, &age, &st.Rows, &st.Bytes)
+		COALESCE((SELECT CASE WHEN c.reltuples >= 10000 THEN c.reltuples::bigint
+			ELSE (SELECT count(*) FROM (SELECT 1 FROM outbox LIMIT 10000) AS sample) END
+			FROM pg_class c WHERE c.oid = to_regclass('outbox')), 0),
+		pg_total_relation_size('outbox')`).Scan(&st.WatermarkLag, &age, &st.Rows, &st.Bytes)
 	st.OldestTransaction = time.Duration(age * float64(time.Second))
 	return st, err
 }

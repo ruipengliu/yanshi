@@ -77,7 +77,10 @@ func TestAuthoritativeConsentHonorsStorageAndDeletionBarrier(t *testing.T) {
 	now := time.Unix(1000, 0)
 	clk := clock.NewFake(now)
 	stores := wiring.Memory(clk)
-	svc := wiring.New(stores, wiring.Options{Clock: clk}).Service
+	svc := wiring.New(stores, wiring.Options{
+		Clock:    clk,
+		Security: wiring.SecurityOptions{ConsentEnabled: func(string, consent.Kind) bool { return true }},
+	}).Service
 	const kind consent.Kind = "finance"
 	if _, err := svc.PutConsent(ctx, "bl", "u", kind); err != nil {
 		t.Fatal(err)
@@ -149,8 +152,9 @@ func TestConsentRegrantAdvancesPastWithdrawal(t *testing.T) {
 			now := time.Unix(1000, 100)
 			writerClock, readerClock := clock.NewFake(now), clock.NewFake(now.Add(tc.elapsed))
 			stores := wiring.Memory(writerClock)
-			writer := wiring.New(stores, wiring.Options{Clock: writerClock}).Service
-			reader := wiring.New(stores, wiring.Options{Clock: readerClock}).Service
+			consentOn := wiring.SecurityOptions{ConsentEnabled: func(string, consent.Kind) bool { return true }}
+			writer := wiring.New(stores, wiring.Options{Clock: writerClock, Security: consentOn}).Service
+			reader := wiring.New(stores, wiring.Options{Clock: readerClock, Security: consentOn}).Service
 			const kind consent.Kind = "finance"
 			if _, err := writer.PutConsent(ctx, "bl", "u", kind); err != nil {
 				t.Fatal(err)
@@ -196,7 +200,8 @@ func TestPutConsentConflictsWithInterleavedWithdrawal(t *testing.T) {
 			deleteStores.Consents = consentWriteHooks{Store: stores.Consents, beforeDelete: func() error {
 				return tc.deleteErr
 			}}
-			deleter := wiring.New(deleteStores, wiring.Options{Clock: clk}).Service
+			consentOn := wiring.SecurityOptions{ConsentEnabled: func(string, consent.Kind) bool { return true }}
+			deleter := wiring.New(deleteStores, wiring.Options{Clock: clk, Security: consentOn}).Service
 			const kind consent.Kind = "finance"
 			putStores := stores
 			putStores.Consents = consentWriteHooks{Store: stores.Consents, afterPut: func() error {
@@ -207,7 +212,7 @@ func TestPutConsentConflictsWithInterleavedWithdrawal(t *testing.T) {
 				}
 				return nil
 			}}
-			putter := wiring.New(putStores, wiring.Options{Clock: clk}).Service
+			putter := wiring.New(putStores, wiring.Options{Clock: clk, Security: consentOn}).Service
 			if status, err := putter.PutConsent(ctx, "bl", "u", kind); status != nil || !errors.Is(err, service.ErrConflict) {
 				t.Fatalf("PutConsent during withdrawal = %+v, %v", status, err)
 			}

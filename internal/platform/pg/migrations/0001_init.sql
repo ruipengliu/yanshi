@@ -161,7 +161,7 @@ CREATE TABLE work_items (
     business_line text        NOT NULL DEFAULT '',
     priority      smallint    NOT NULL DEFAULT 2,
     ready_at      timestamptz NOT NULL DEFAULT now()
-);
+) WITH (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
 
 -- 远期停放不参与认领扫描；ord 保留 Park 后的同优先级顺序。
 CREATE TABLE work_dues (
@@ -174,15 +174,34 @@ CREATE TABLE work_dues (
 CREATE INDEX work_dues_due ON work_dues (due_at, session_id) INCLUDE (ord);
 
 -- 沙箱队列：语义同 work_items，键为沙箱 Node ID。
--- 先于 claim 索引执行 LIKE，避免自动生成多余的 *_priority_ord_idx。
-CREATE TABLE sandbox_items (LIKE work_items INCLUDING ALL);
+-- 先于部分索引执行 LIKE，避免自动生成多余索引。
+CREATE TABLE sandbox_items (LIKE work_items INCLUDING ALL)
+    WITH (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
 
 -- Janitor 工作队列：语义同 work_items，键为 Session ID。
-CREATE TABLE janitor_items (LIKE work_items INCLUDING ALL);
+CREATE TABLE janitor_items (LIKE work_items INCLUDING ALL)
+    WITH (fillfactor = 70, autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.02);
 
-CREATE INDEX work_items_claim ON work_items (priority DESC, ord);
-CREATE INDEX sandbox_items_claim ON sandbox_items (priority DESC, ord);
-CREATE INDEX janitor_items_claim ON janitor_items (priority DESC, ord);
+CREATE INDEX work_items_ready ON work_items (priority DESC, ord) INCLUDE (session_id, business_line)
+    WHERE NOT leased AND parked_until IS NULL;
+CREATE INDEX work_items_parked ON work_items (parked_until, priority DESC, ord) INCLUDE (session_id, business_line)
+    WHERE NOT leased AND parked_until IS NOT NULL;
+CREATE INDEX work_items_leased ON work_items (lease_expires, priority DESC, ord) INCLUDE (session_id, business_line)
+    WHERE leased;
+
+CREATE INDEX sandbox_items_ready ON sandbox_items (priority DESC, ord) INCLUDE (session_id, business_line)
+    WHERE NOT leased AND parked_until IS NULL;
+CREATE INDEX sandbox_items_parked ON sandbox_items (parked_until, priority DESC, ord) INCLUDE (session_id, business_line)
+    WHERE NOT leased AND parked_until IS NOT NULL;
+CREATE INDEX sandbox_items_leased ON sandbox_items (lease_expires, priority DESC, ord) INCLUDE (session_id, business_line)
+    WHERE leased;
+
+CREATE INDEX janitor_items_ready ON janitor_items (priority DESC, ord) INCLUDE (session_id, business_line)
+    WHERE NOT leased AND parked_until IS NULL;
+CREATE INDEX janitor_items_parked ON janitor_items (parked_until, priority DESC, ord) INCLUDE (session_id, business_line)
+    WHERE NOT leased AND parked_until IS NOT NULL;
+CREATE INDEX janitor_items_leased ON janitor_items (lease_expires, priority DESC, ord) INCLUDE (session_id, business_line)
+    WHERE leased;
 
 -- ============================================================================
 -- 5. 沙箱
@@ -655,3 +674,11 @@ CREATE INDEX model_streams_expired ON model_streams (lease_until, session_id)
     WHERE status = 'active';
 CREATE INDEX model_streams_pending_usage ON model_streams (lease_until, session_id)
     WHERE pending_usage IS NOT NULL;
+
+-- 在线迁槽围栏表：记录当前被冻结或迁出中的固定槽位，防止迁移期间双写。
+CREATE TABLE slot_fences (
+    slot         int         PRIMARY KEY CHECK (slot >= 0 AND slot < 1024),
+    state        text        NOT NULL CHECK (state IN ('migrating', 'fenced')),
+    target_shard int         NOT NULL,
+    updated_at   timestamptz NOT NULL DEFAULT now()
+);

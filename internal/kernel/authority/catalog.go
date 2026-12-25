@@ -40,6 +40,9 @@ type AdapterLookup struct {
 	Recipient, Resource                   string
 }
 
+// EffectPreparer 在提案绑定期调用远端或扩展适配器，返回不可变命令与同源审批展示清单。
+type EffectPreparer func(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error)
+
 // AdapterRegistration 的空业务线、目标、版本和资源匹配任意值。接收方必须满足所有已声明的目的端限制。
 type AdapterRegistration struct {
 	AdapterID, ReceiverID                  string
@@ -57,6 +60,7 @@ type AdapterRegistration struct {
 	ReconcileTTL                           time.Duration
 	ExitKind                               policy.ExitKind
 	LocalDestination                       *bool
+	Preparer                               EffectPreparer
 }
 
 // TrustedAdapterCatalog 仅在目标下完全未登记该能力时返回 ErrAdapterNotFound。
@@ -115,11 +119,14 @@ func ValidateAdapterRegistration(reg AdapterRegistration) error {
 	}
 	// 严格解码会将未指定模式补成 NONE，必须先检查原始声明。
 	s := reg.Spec
-	if s == nil || s.RequiresPrepare || s.CapabilityId == "" || s.CapabilityVersion == "" || s.CanonicalizerVersion == "" ||
+	if s == nil || s.CapabilityId == "" || s.CapabilityVersion == "" || s.CanonicalizerVersion == "" ||
 		s.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_UNSPECIFIED ||
 		s.ReconcileMode == v2.ReconcileMode_RECONCILE_MODE_UNSPECIFIED ||
 		s.CancelMode == v2.CancelMode_CANCEL_MODE_UNSPECIFIED ||
 		(s.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY) != (s.IdempotencyWindowSeconds > 0) {
+		return ErrInvalidAdapterRegistration
+	}
+	if s.RequiresPrepare && (reg.Preparer == nil || reg.AdapterID == effect.ThirdPartyA2AAdapterID || len(names) > 0) {
 		return ErrInvalidAdapterRegistration
 	}
 	for i, label := range s.AllowedDataLabels {

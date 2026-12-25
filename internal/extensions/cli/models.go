@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
@@ -115,6 +116,41 @@ func (p Providers) OpenAIEndpoints() []OpenAIEndpoint {
 		out = append(out, OpenAIEndpoint{Name: e.Name, Base: e.BaseURL, key: e.key, headers: e.Headers, effortSuffixes: e.EffortSuffixes, custom: true})
 	}
 	return out
+}
+
+func (p Providers) Speech(asrRef, ttsRef, ttsVoice string) (*openaicompat.SpeechProvider, error) {
+	if asrRef == "" && ttsRef == "" {
+		return nil, nil
+	}
+	eps := p.OpenAIEndpoints()
+	find := func(ref string) (OpenAIEndpoint, string, error) {
+		prov, mod, err := model.SplitRef(ref)
+		if err != nil {
+			return OpenAIEndpoint{}, "", err
+		}
+		for _, e := range eps {
+			if e.Name == prov {
+				return e, mod, nil
+			}
+		}
+		return OpenAIEndpoint{}, "", fmt.Errorf("unknown speech provider %q", prov)
+	}
+	sp := &openaicompat.SpeechProvider{TTSVoice: ttsVoice}
+	if asrRef != "" {
+		ep, mod, err := find(asrRef)
+		if err != nil {
+			return nil, err
+		}
+		sp.ASRBaseURL, sp.ASRAPIKey, sp.ASRHeaders, sp.ASRModel = ep.Base, ep.key, ep.headers, mod
+	}
+	if ttsRef != "" {
+		ep, mod, err := find(ttsRef)
+		if err != nil {
+			return nil, err
+		}
+		sp.TTSBaseURL, sp.TTSAPIKey, sp.TTSHeaders, sp.TTSModel = ep.Base, ep.key, ep.headers, mod
+	}
+	return sp, nil
 }
 
 func RealtimeGateway(_ *slog.Logger) *realtime.Gateway {

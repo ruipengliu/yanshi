@@ -15,8 +15,9 @@ import (
 )
 
 type Meta struct {
-	Pool   *pgxpool.Pool
-	Select pg.PoolSelector
+	Pool     *pgxpool.Pool
+	Select   pg.PoolSelector
+	Notifier *pg.Notifier
 }
 
 var _ artifact.MetaStore = Meta{}
@@ -44,9 +45,13 @@ func (s Meta) BlockSession(ctx context.Context, sid string, at time.Time) error 
 	if err != nil {
 		return err
 	}
-	_, err = pg.Exec(ctx, pool, `UPDATE artifacts SET blocked_at = coalesce(blocked_at, $2), purge_state = $3
-		WHERE session_id = $1 AND purge_state <> $4 AND (blocked_at IS NULL OR purge_state <> $3)`,
-		sid, at, artifact.PurgeBlocked, artifact.PurgePurged)
+	key := "ses:" + sid
+	_, err = pg.Exec(ctx, pool, `WITH upd AS (
+		UPDATE artifacts SET blocked_at = coalesce(blocked_at, $2), purge_state = $3
+		WHERE session_id = $1 AND purge_state <> $4 AND (blocked_at IS NULL OR purge_state <> $3)
+		RETURNING 1)
+		SELECT CASE WHEN count(*) > 0 THEN pg_notify($5, $6) END FROM upd`,
+		sid, at, artifact.PurgeBlocked, artifact.PurgePurged, s.Notifier.Channel(pg.TopicAuthority, key), key)
 	return err
 }
 
@@ -107,7 +112,11 @@ func (s Meta) Delete(ctx context.Context, sessionID, id string) error {
 	if err != nil {
 		return err
 	}
-	_, err = pg.Exec(ctx, pool, `DELETE FROM artifacts WHERE id = $1 AND session_id = $2`, id, sessionID)
+	key := "ses:" + sessionID
+	_, err = pg.Exec(ctx, pool, `WITH del AS (
+		DELETE FROM artifacts WHERE id = $1 AND session_id = $2 RETURNING 1)
+		SELECT pg_notify($3, $4) FROM del`,
+		id, sessionID, s.Notifier.Channel(pg.TopicAuthority, key), key)
 	return err
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -91,4 +92,15 @@ func decideCheckFailure(ctx context.Context, err error) error {
 		return err
 	}
 	return nil
+}
+
+func earliestDisclosureExpiry(req policy.DisclosureRequest) time.Time {
+	var exp time.Time
+	if !req.ExpiresAt.IsZero() {
+		exp = req.ExpiresAt
+	}
+	if req.ExplicitApproved && !req.ApprovalExpiresAt.IsZero() && (exp.IsZero() || req.ApprovalExpiresAt.Before(exp)) {
+		exp = req.ApprovalExpiresAt
+	}
+	return exp
 }

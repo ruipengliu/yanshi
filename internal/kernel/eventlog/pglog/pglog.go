@@ -197,7 +197,7 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 		WITH ins AS (`+insertSQL+`),
 		n AS (SELECT count(*) AS c FROM ins),
 		up AS (`+w.q.UpsertSQL(`SELECT $1::text, $8::text, $9::smallint, $10::timestamptz FROM n WHERE n.c > 0`)+`)
-		SELECT n.c, pg_notify($4, $5), (SELECT pg_notify($6, $7) FROM up) FROM n WHERE n.c > 0`,
+		SELECT n.c, pg_notify($4, $5), (SELECT pg_notify($6, $7) FROM up WHERE up.claimable) FROM n WHERE n.c > 0`,
 		sessionID, int64(expectedSeq), rows, w.l.notifier.Channel(pg.TopicEvents, sessionID),
 		fmt.Sprintf("%s:%d", sessionID, expectedSeq+uint64(len(events))), workCh, workPayload,
 		class.BusinessLine, int16(class.Priority), w.q.Now(),

@@ -13,7 +13,10 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
 
-type Store struct{ Pool *pgxpool.Pool }
+type Store struct {
+	Pool     *pgxpool.Pool
+	Notifier *pg.Notifier
+}
 
 var _ consent.Store = Store{}
 
@@ -35,11 +38,19 @@ func (s Store) Put(ctx context.Context, bl, eu string, kind consent.Kind, at tim
 }
 
 func (s Store) Delete(ctx context.Context, bl, eu string, kind consent.Kind) error {
-	_, err := pg.Exec(ctx, s.Pool, `DELETE FROM end_user_consents WHERE business_line = $1 AND end_user = $2 AND kind = $3`, bl, eu, string(kind))
+	key := "eu:" + eu
+	_, err := pg.Exec(ctx, s.Pool, `WITH del AS (
+		DELETE FROM end_user_consents WHERE business_line = $1 AND end_user = $2 AND kind = $3 RETURNING 1)
+		SELECT pg_notify($4, $5) FROM del`,
+		bl, eu, string(kind), s.Notifier.Channel(pg.TopicAuthority, key), key)
 	return err
 }
 
 func (s Store) DeleteEndUser(ctx context.Context, bl, eu string) error {
-	_, err := pg.Exec(ctx, s.Pool, `DELETE FROM end_user_consents WHERE business_line = $1 AND end_user = $2`, bl, eu)
+	key := "eu:" + eu
+	_, err := pg.Exec(ctx, s.Pool, `WITH del AS (
+		DELETE FROM end_user_consents WHERE business_line = $1 AND end_user = $2 RETURNING 1)
+		SELECT CASE WHEN count(*) > 0 THEN pg_notify($3, $4) END FROM del`,
+		bl, eu, s.Notifier.Channel(pg.TopicAuthority, key), key)
 	return err
 }

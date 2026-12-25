@@ -14,10 +14,12 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	adaptera2a "github.com/ruipengliu/yanshi/internal/extensions/a2a"
 	"github.com/ruipengliu/yanshi/internal/extensions/cli"
+	"github.com/ruipengliu/yanshi/internal/extensions/httpadapter"
 	"github.com/ruipengliu/yanshi/internal/gateway/modelapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/faults"
+	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -32,6 +34,8 @@ const devSessionKeySecret = "yanshi-dev-session-key-secret-v1" //nolint:gosec //
 // runtimeSetup 只包含由配置构造的纯 L0 依赖。存储、端口与后台任务由 serve 在预检通过后管理。
 type runtimeSetup struct {
 	a2aRegs       []wiring.AdapterRegistration
+	extRegs       []wiring.AdapterRegistration
+	extClients    map[string]*httpadapter.Client
 	opts          wiring.Options
 	targets       *target.MemRegistry
 	lines         []auth.BusinessLine
@@ -151,6 +155,27 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		logger.Warn("fault injection enabled (-faults): debug deployments only")
 	}
 	gw := providers.Gateway(logger, modelLimits, providerLimits, injector)
+	speechProvider, err := providers.Speech(cfg.asrModel, cfg.ttsModel, cfg.ttsVoice)
+	if err != nil {
+		return nil, fmt.Errorf("speech provider: %w", err)
+	}
+	var pusher notify.Pusher = notify.LogPusher{Logger: logger}
+	if cfg.pushWebhookURL != "" {
+		pusher = &notify.WebhookPusher{
+			URL:    cfg.pushWebhookURL,
+			Secret: os.Getenv("YANSHI_PUSH_WEBHOOK_SECRET"),
+			Clock:  clk,
+		}
+	}
+	var waker node.Waker
+	if cfg.wakeWebhookURL != "" {
+		waker = &node.WebhookWaker{
+			URL:    cfg.wakeWebhookURL,
+			Secret: os.Getenv("YANSHI_WAKE_WEBHOOK_SECRET"),
+			Clock:  clk,
+			Logger: logger,
+		}
+	}
 
 	loopMax := cfg.loopModelMax
 	if loopMax <= 0 {
@@ -176,6 +201,9 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		},
 		Models: wiring.ModelOptions{
 			Model:        gw,
+			Speech:       speechProvider,
+			ASRModel:     cfg.asrModel,
+			TTSModel:     cfg.ttsModel,
 			LoopModelMax: loopMax,
 		},
 		Limits: wiring.LimitOptions{
@@ -188,20 +216,22 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		Observability: wiring.ObservabilityOptions{
 			Logger:   logger,
 			Tracer:   tracer,
-			Pusher:   notify.LogPusher{Logger: logger},
+			Pusher:   pusher,
+			Waker:    waker,
 			Injector: injector,
 		},
 	}
 	if roles["gateway"] {
 		opts.Models.Realtime = cli.RealtimeGateway(logger)
 	}
-	a2aRegs, err := cfg.configureAdapterCatalog(&opts)
+	a2aRegs, extRegs, extClients, err := cfg.configureAdapterCatalog(&opts)
 	if err != nil {
 		return nil, err
 	}
 	configureLineLimits(&opts, lines)
 	return &runtimeSetup{
-		a2aRegs: a2aRegs, opts: opts, targets: targets, lines: lines, prices: prices, limits: limits,
+		a2aRegs: a2aRegs, extRegs: extRegs, extClients: extClients,
+		opts: opts, targets: targets, lines: lines, prices: prices, limits: limits,
 		clientAccess: clientAccess, outboxTokens: outboxTokens, traceExporter: traceExp,
 	}, nil
 }

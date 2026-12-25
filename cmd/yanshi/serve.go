@@ -92,6 +92,9 @@ func serve(args []string) error {
 	if err := setup.configureA2AWorker(ctx, cfg, adapterToken, localA2A.Adapter); err != nil {
 		return err
 	}
+	if err := setup.configureExternalAdapters(ctx, cfg); err != nil {
+		return err
+	}
 	var listeners roleListeners
 	defer listeners.close()
 	if err := listeners.bind(cfg, listenAdapter, adapterToken); err != nil {
@@ -140,7 +143,7 @@ func serve(args []string) error {
 		if localA2A.Adapter != nil {
 			handler.Handle(adaptera2a.HTTPPrefix, localA2A)
 		}
-		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second}
 		servers = append(servers, roleServer{"adapter", listeners.adapter, srv})
 	}
 	if err := cfg.configureAdmission(kernel, opts.Clock); err != nil {

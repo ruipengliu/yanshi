@@ -10,6 +10,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/extensions/console"
 	"github.com/ruipengliu/yanshi/internal/gateway"
+	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/live/peer"
@@ -25,7 +26,7 @@ func peerServer(ctx context.Context, advertise string, local *live.MemBus, log e
 	mux.Handle("/metrics", metrics.Handler())
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.Handle("GET /readyz", ready)
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second,
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 120 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx }}
 	bus := &peer.Bus{Local: local, Log: log, Self: advertise, Token: token, Logger: logger}
 	return bus, srv
@@ -47,10 +48,20 @@ func (setup *runtimeSetup) gatewayServer(cfg *serveConfig, kernel *wiring.Kernel
 		Extensions:    extensions,
 		PlaybackGrace: cfg.callPlaybackGrace,
 	})
+	if cfg.gatewayUserRPS > 0 || cfg.gatewayLineRPS > 0 || cfg.gatewayMaxUserStreams > 0 {
+		rt.HTTP.RateLimiter = httpapi.NewRateLimiter(httpapi.RateLimitConfig{
+			UserRPS:        cfg.gatewayUserRPS,
+			UserBurst:      cfg.gatewayUserBurst,
+			LineRPS:        cfg.gatewayLineRPS,
+			LineBurst:      cfg.gatewayLineBurst,
+			MaxUserStreams: cfg.gatewayMaxUserStreams,
+		})
+	}
 	srv := &http.Server{
 		Addr:              cfg.addr,
 		Handler:           rt.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	return srv, rt
 }
