@@ -51,8 +51,8 @@ func Run(t *testing.T, newStore func(*testing.T) revocation.Store) {
 	if exists, err := s.HasSessionForEndUser(ctx, key.EndUser, row.SessionID); exists || err != nil {
 		t.Fatalf("session residue = %v, %v", exists, err)
 	}
-	// 不绑定 session_id 的删会话屏障（例如 starnook.session）在物理删会话后必须继续存活。
-	sessKey := revocation.Key{BusinessLine: "bl", EndUser: "eu", Kind: "starnook.session", ID: "sess-a"}
+	// 不绑定 session_id 的删会话屏障（例如 example.session）在物理删会话后必须继续存活。
+	sessKey := revocation.Key{BusinessLine: "bl", EndUser: "eu", Kind: "example.session", ID: "sess-a"}
 	sessBarrier := revocation.Record{Key: sessKey, SessionID: "", MinValidEpoch: math.MaxInt64, RevokedAt: now, UpdatedAt: now, Reason: "session_deleted"}
 	if _, err := s.Revoke(ctx, sessBarrier); err != nil {
 		t.Fatal(err)

@@ -79,6 +79,9 @@ check-modules:
 	@if go list -deps ./cmd/yanshi | grep -E '^github\.com/ruipengliu/yanshi/examples/'; then \
 		echo "ERROR: cmd/yanshi imported examples/" >&2; exit 1; \
 	fi
+	@if GOWORK=off go list -m all | grep -E '^github\.com/ruipengliu/yanshi/examples(\s|$$)'; then \
+		echo "ERROR: root module depends on examples/" >&2; exit 1; \
+	fi
 	@echo "check-modules: all sub-modules and cmd/yanshi are clean"
 
 BUF_BREAKING_AGAINST ?= .git\#branch=main

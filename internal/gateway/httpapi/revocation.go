@@ -8,7 +8,7 @@ import (
 )
 
 // revokeSource 为外部业务线写入或单调推进权威来源版本屏障（仅服务令牌）。
-// 外部来源须使用带命名空间的 kind（如 starnook.memory、starnook.session），禁止使用内置保留 kind；
+// 外部来源须使用带命名空间的 kind（如 example.memory、example.session），禁止使用内置保留 kind；
 // 删会话屏障应将 session_id 留空，避免物理删除会话时清除该屏障。
 func (s *Server) revokeSource(w http.ResponseWriter, r *http.Request) {
 	// 先鉴权再读请求体，用户令牌无论请求内容如何都不能写入权威撤回屏障。

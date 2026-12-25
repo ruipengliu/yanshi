@@ -26,7 +26,6 @@ import (
 
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/examples/go-claims-workflow"
 	"github.com/ruipengliu/yanshi/internal/gateway"
 	"github.com/ruipengliu/yanshi/internal/gateway/modelapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
@@ -53,6 +52,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/model/echo"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/internal/testkit/e2e/workflow20"
 	adaptercore "github.com/ruipengliu/yanshi/sdk/go/adapter"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
@@ -92,7 +92,7 @@ func TestPlugPull20StepL1Process(t *testing.T) {
 	defer replies.Close()
 	defer requests.Close()
 	reads := &http.Client{Transport: plugpullPipeHTTP{in: requests, out: bufio.NewReader(replies)}, Timeout: 5 * time.Second}
-	flow := claims20step.New(claims20step.Config{
+	flow := workflow20.New(workflow20.Config{
 		Recipient: goldenUser, ScheduleID: plugpullSchedule, SourceRef: config.SourceRef,
 		SummaryRef: config.SummaryRef, ResumeAt: config.ResumeAt,
 		ReadArtifact: func(ctx context.Context, req *v2.DecideRequest, ref string) ([]byte, error) {
@@ -112,7 +112,7 @@ func TestPlugPull20StepL1Process(t *testing.T) {
 			return io.ReadAll(reply.Body)
 		},
 	})
-	handler := orchestrator.NewServerMux(flow, "", claims20step.ValidateMandatory)
+	handler := orchestrator.NewServerMux(flow, "", workflow20.ValidateMandatory)
 	if !config.Pipe {
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		goldenMust(t, err)
@@ -243,10 +243,10 @@ func (run *plugpullRun) startL1() *plugpullL1 {
 		t.Cleanup(hc.CloseIdleConnections)
 	}
 	profile := decider.StandardProfile(decider.TierL0Mediated)
-	profile.Mandatory = []string{claims20step.InheritedDisclosure}
+	profile.Mandatory = []string{workflow20.InheritedDisclosure}
 	profile.Required = []string{decider.StrictProposalJSON, decider.EffectIntents, decider.DurableControl}
 	p.client = decider.Client{URL: base, HTTP: hc, NegotiatePath: "/negotiate",
-		DecidePath: "/decide", Profile: profile, Mandatory: claims20step.ValidateMandatory}
+		DecidePath: "/decide", Profile: profile, Mandatory: workflow20.ValidateMandatory}
 	neg, err := p.client.Negotiate(ctx)
 	goldenMust(t, err)
 	if neg.GetProtocolMajor() != 2 || neg.GetGuaranteeTier() != decider.TierL0Mediated {
@@ -319,7 +319,7 @@ func TestPlugPull20StepMatrix(t *testing.T) {
 					p := newPlugpullRun(t, backend, mode)
 					p.l1Bin = l1Bin
 					t.Cleanup(func() { t.Logf("复现 -plugpull.seed=%d，切点命中 %v", *plugpullSeed, p.hits) })
-					for step := 1; step <= claims20step.StepCount; step++ {
+					for step := 1; step <= workflow20.StepCount; step++ {
 						p.step(step)
 					}
 					p.checkTruth()
@@ -330,7 +330,7 @@ func TestPlugPull20StepMatrix(t *testing.T) {
 						}
 					}
 					for _, name := range plugpullCuts[:3] {
-						if p.hits[name] != claims20step.StepCount {
+						if p.hits[name] != workflow20.StepCount {
 							t.Errorf("每步切点 %s = %d", name, p.hits[name])
 						}
 					}
@@ -349,7 +349,7 @@ func newPlugpullRun(t *testing.T, backend, mode string) *plugpullRun {
 		random: rand.New(rand.NewPCG(uint64(*plugpullSeed), 20)), hits: make(map[string]int), blobs: artifact.NewMemBlobs()}
 	if endpoint := os.Getenv("YANSHI_TEST_S3"); backend == "postgres" && endpoint != "" {
 		blobs, err := s3blob.New(ctx, s3blob.Config{Endpoint: endpoint, AccessKey: "yanshi",
-			SecretKey: "yanshi-dev-secret", Bucket: "yanshi-test", Prefix: "claims20step/" + ids.Random()() + "/"})
+			SecretKey: "yanshi-dev-secret", Bucket: "yanshi-test", Prefix: "workflow20/" + ids.Random()() + "/"})
 		goldenMust(t, err)
 		p.blobs = blobs
 		t.Cleanup(func() {
@@ -412,7 +412,7 @@ func newPlugpullRun(t *testing.T, backend, mode string) *plugpullRun {
 	}
 	p.inputRun = input.ExecID
 	goldenMust(t, p.svc.InterruptExecution(ctx, p.sid, input.ExecID, "user"))
-	p.startExecution(p.sid, plugpullExec, "", claims20step.Version, 1)
+	p.startExecution(p.sid, plugpullExec, "", workflow20.Version, 1)
 	p.startExecution(p.sid, "model-gateway", plugpullExec, "1", 1)
 	p.budgetKey = usage.BudgetKey{BusinessLine: goldenLine, EndUser: goldenUser, RootExecID: plugpullExec}
 	goldenMust(t, p.budget.InitBudget(ctx, goldenLine, goldenUser, plugpullExec, p.sid, map[string]int64{"claims": 10}, clk.Now()))
@@ -565,7 +565,7 @@ func (p *plugpullRun) step(n int) {
 	if lease.SessionID != p.sid {
 		p.t.Fatalf("接管了意外 Session %s", lease.SessionID)
 	}
-	p.startExecution(p.sid, plugpullExec, "", claims20step.Version, req.GetExecEpoch()+1)
+	p.startExecution(p.sid, plugpullExec, "", workflow20.Version, req.GetExecEpoch()+1)
 	_, err = p.svc.SubmitProposal(p.ctx, p.sid, stale, nil)
 	goldenError(p.t, err, service.ErrConflict)
 	_, _, _, err = p.svc.AuthorizeExecutionModel(p.ctx, req.GetStepToken())
@@ -854,7 +854,7 @@ func (p *plugpullRun) runChild(parentEffect string) {
 		SessionID: childID, Parent: &v2.ParentRef{SessionId: p.sid, ExecId: p.inputRun, EffectId: parentEffect,
 			Ancestors: []*v2.TargetRef{p.state().Created.GetTarget()}}})
 	goldenMust(p.t, err)
-	p.startExecution(p.child, "child", plugpullExec, claims20step.Version, 1)
+	p.startExecution(p.child, "child", plugpullExec, workflow20.Version, 1)
 	st, err := p.svc.Load(p.ctx, p.child)
 	goldenMust(p.t, err)
 	req, err := p.svc.BuildDecideRequest(p.ctx, st, "child")

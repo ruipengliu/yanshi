@@ -14,7 +14,7 @@ import (
 )
 
 // RevokeSourceRequest 为外部业务线登记或推进权威来源版本屏障的请求。
-// Kind 必须使用带业务线命名空间的类型（如 starnook.memory、starnook.session），禁止使用内置保留 kind；
+// Kind 必须使用带业务线命名空间的类型（如 example.memory、example.session），禁止使用内置保留 kind；
 // 登记“已删除来源会话”的屏障时须将 SessionID 留空，避免物理删除来源会话时一并清除该屏障。
 type RevokeSourceRequest struct {
 	BusinessLine  string

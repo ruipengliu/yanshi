@@ -743,7 +743,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 		t.Fatalf("missing transfer capability in %+v", caps)
 	}
 	intent := makeBoundIntent(t, "eff-high", v2.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", transferVer, "bank", "acct-dst", map[string]any{"amount": "100"})
-	intent.SourceDependencies = []*v2.SourceVersion{{SourceKind: "starnook.memory", SourceId: "mem-auth", SourceEpoch: 2}}
+	intent.SourceDependencies = []*v2.SourceVersion{{SourceKind: "example.memory", SourceId: "mem-auth", SourceEpoch: 2}}
 	prop, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "prop-high", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
@@ -814,7 +814,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 
 	// 4. 在途来源被撤回时，即便持有效 ApprovalProof 仍须在派发前复查被拒。
 	_, err = core.Service.RevokeSource(t.Context(), service.RevokeSourceRequest{
-		BusinessLine: "biz", EndUser: "user", Kind: "starnook.memory", ID: "mem-auth", MinValidEpoch: 3, Reason: "revoked",
+		BusinessLine: "biz", EndUser: "user", Kind: "example.memory", ID: "mem-auth", MinValidEpoch: 3, Reason: "revoked",
 	})
 	executionMust(t, err)
 	if err := core.Service.DispatchEffect(t.Context(), sid, effID, adapter, proof); !errors.Is(err, policy.ErrDenied) {
@@ -1212,7 +1212,7 @@ func TestPublicEffectApproval(t *testing.T) {
 						return moderation.Verdict{Block: true}, nil
 					})
 				}
-				intent.SourceDependencies = []*v2.SourceVersion{{SourceKind: "starnook.memory", SourceId: "mem-auth", SourceEpoch: 2}}
+				intent.SourceDependencies = []*v2.SourceVersion{{SourceKind: "example.memory", SourceId: "mem-auth", SourceEpoch: 2}}
 				prop, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 					ProposalId: "prop-high", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,

@@ -41,6 +41,7 @@ func TestForbiddenImports(t *testing.T) {
 		{"internal/gateway/httpapi/server.go", []string{"internal/extensions/mcp"}, "违反五层单向依赖：gateway (L2) 不得导入 extensions (L3)"},
 		{"internal/extensions/a2a/adapter.go", []string{"internal/testkit/sim"}, "违反五层单向依赖：extensions (L3) 不得导入 testkit (L4)"},
 		{"internal/extensions/a2a/demo.go", []string{"examples/showcase-chaos"}, "内部包不得导入 examples"},
+		{"internal/testkit/e2e/example_test.go", []string{"examples/go-claims-workflow"}, "内部包不得导入 examples"},
 		{"cmd/yanshi/main.go", []string{"internal/testkit/sim"}, "生产命令 cmd 不得导入 testkit 或 examples"},
 		{"api/jcs/jcs.go", []string{"internal/platform/clock"}, "公开契约模块 api 不得导入仓库内其他包"},
 		{"sdk/go/adapter/proof.go", []string{"internal/kernel/auth"}, "公开 SDK 不得导入 internal、cmd 或 examples"},

@@ -261,11 +261,11 @@ func forbiddenImport(source, target string, isTest bool) string {
 		if srcRank <= 1 && inTree(target, "internal/gateway", "internal/extensions", "internal/testkit", "examples") {
 			return fmt.Sprintf("L%d (%s) 不得反向导入上层或示例", srcRank, srcLayer)
 		}
-		if isTest {
-			return ""
-		}
 		if inTree(target, "examples") {
 			return "内部包不得导入 examples"
+		}
+		if isTest {
+			return ""
 		}
 		if tgtInternal && tgtRank > srcRank {
 			return fmt.Sprintf("违反五层单向依赖：%s (L%d) 不得导入 %s (L%d)", srcLayer, srcRank, tgtLayer, tgtRank)

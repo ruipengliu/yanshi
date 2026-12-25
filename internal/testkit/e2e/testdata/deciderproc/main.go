@@ -16,7 +16,7 @@ import (
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/examples/go-claims-workflow"
+	"github.com/ruipengliu/yanshi/internal/testkit/e2e/workflow20"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
@@ -39,7 +39,7 @@ func main() {
 	defer replies.Close()
 	defer requests.Close()
 	reads := &http.Client{Transport: pipeHTTP{in: requests, out: bufio.NewReader(replies)}, Timeout: 5 * time.Second}
-	flow := claims20step.New(claims20step.Config{
+	flow := workflow20.New(workflow20.Config{
 		Recipient: "customer", ScheduleID: "claim-deadline", SourceRef: cfg.SourceRef,
 		SummaryRef: cfg.SummaryRef, ResumeAt: cfg.ResumeAt,
 		ReadArtifact: func(ctx context.Context, req *v2.DecideRequest, ref string) ([]byte, error) {
@@ -59,7 +59,7 @@ func main() {
 			return io.ReadAll(reply.Body)
 		},
 	})
-	handler := orchestrator.NewServerMux(flow, "", claims20step.ValidateMandatory)
+	handler := orchestrator.NewServerMux(flow, "", workflow20.ValidateMandatory)
 	if !cfg.Pipe {
 		ln, err := net.Listen("tcp4", "127.0.0.1:0")
 		must(err)

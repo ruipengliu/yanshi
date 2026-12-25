@@ -67,7 +67,7 @@ func (s *Service) consentEnabled(bl string, kind consent.Kind) bool {
 	if s.ConsentEnabled != nil {
 		return s.ConsentEnabled(bl, kind)
 	}
-	return kind != "health"
+	return false
 }
 
 // PutConsent 登记 EndUser 对一类信息的单独同意：业务线在自己的产品中取得同意之后调用。

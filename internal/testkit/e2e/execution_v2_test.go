@@ -1132,7 +1132,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		mux := v2DecideMux(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
 			intent := makeOutputIntent(t, "reply-ns", "user", "safe namespaced reply")
 			intent.SourceDependencies = []*v2.SourceVersion{
-				{SourceKind: "starnook.memory", SourceId: "mem-1", SourceEpoch: 2},
+				{SourceKind: "example.memory", SourceId: "mem-1", SourceEpoch: 2},
 			}
 			return &v2.Proposal{
 				ProposalId: "prop-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
@@ -1151,7 +1151,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 
 		stores := wiring.Memory(clk)
 		core := wiring.New(stores, wiring.Options{Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), HTTPClient: loops})
-		// 验证命名空间 kind（如 starnook.memory）不会误触发内置 memory 回调 CheckMemorySource。
+		// 验证命名空间 kind（如 example.memory）不会误触发内置 memory 回调 CheckMemorySource。
 		core.Service.Policy = &policy.Evaluator{
 			Clock:       clk,
 			Consents:    stores.Consents,
@@ -1215,7 +1215,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		executionMust(t, err)
 
 		_, err = core.Service.RevokeSource(t.Context(), service.RevokeSourceRequest{
-			BusinessLine: "biz", EndUser: "user", Kind: "starnook.memory", ID: "mem-1", MinValidEpoch: 3, Reason: "muted",
+			BusinessLine: "biz", EndUser: "user", Kind: "example.memory", ID: "mem-1", MinValidEpoch: 3, Reason: "muted",
 		})
 		executionMust(t, err)
 
@@ -1226,7 +1226,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		}}))
 		intent := makeOutputIntent(t, "reply-revoked-s1", "user", "blocked draft")
 		intent.SourceDependencies = []*v2.SourceVersion{
-			{SourceKind: "starnook.memory", SourceId: "mem-1", SourceEpoch: 2},
+			{SourceKind: "example.memory", SourceId: "mem-1", SourceEpoch: 2},
 		}
 		_, err = core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 			ProposalId: "prop-revoked-s1", ExecId: sub.ExecID, ExecEpoch: 1,
@@ -1257,7 +1257,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		mux := v2DecideMux(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
 			intent := makeOutputIntent(t, "reply-midflight", "user", secretDraft)
 			intent.SourceDependencies = []*v2.SourceVersion{
-				{SourceKind: "starnook.memory", SourceId: "mem-2", SourceEpoch: 2},
+				{SourceKind: "example.memory", SourceId: "mem-2", SourceEpoch: 2},
 			}
 			// 先以 WAIT_EFFECTS 提交并落盘待派发 OUTPUT，再于派发前通过 HTTP 撤回屏障推进 epoch。
 			return &v2.Proposal{
@@ -1300,7 +1300,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		}}))
 		intent := makeOutputIntent(t, "reply-midflight", "user", secretDraft)
 		intent.SourceDependencies = []*v2.SourceVersion{
-			{SourceKind: "starnook.memory", SourceId: "mem-2", SourceEpoch: 2},
+			{SourceKind: "example.memory", SourceId: "mem-2", SourceEpoch: 2},
 		}
 		_, err = core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 			ProposalId: "prop-" + sub.ExecID, ExecId: sub.ExecID, ExecEpoch: 1,
@@ -1311,8 +1311,8 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		}, nil)
 		executionMust(t, err)
 
-		// 通过 POST /v1/revocations 将 starnook.memory/mem-2 的 min_valid_epoch 推进到 3。
-		revReq := httptest.NewRequest(http.MethodPost, "/v2/revocations", strings.NewReader(`{"end_user":"user","kind":"starnook.memory","id":"mem-2","min_valid_epoch":3,"reason":"muted_midflight"}`))
+		// 通过 POST /v2/revocations 将 example.memory/mem-2 的 min_valid_epoch 推进到 3。
+		revReq := httptest.NewRequest(http.MethodPost, "/v2/revocations", strings.NewReader(`{"end_user":"user","kind":"example.memory","id":"mem-2","min_valid_epoch":3,"reason":"muted_midflight"}`))
 		revReq.Header.Set("Authorization", "Bearer "+svcTok)
 		revRec := httptest.NewRecorder()
 		apiHandler.ServeHTTP(revRec, revReq)
@@ -1368,7 +1368,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		mux := v2DecideMux(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
 			intent := makeOutputIntent(t, "reply-sess-dep", "user", secretDraft)
 			intent.SourceDependencies = []*v2.SourceVersion{
-				{SourceKind: "starnook.session", SourceId: sourceSessionID, SourceEpoch: 1},
+				{SourceKind: "example.session", SourceId: sourceSessionID, SourceEpoch: 1},
 			}
 			return &v2.Proposal{
 				ProposalId: "prop-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
@@ -1411,7 +1411,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		}}))
 		intentB := makeOutputIntent(t, "reply-sess-dep", "user", secretDraft)
 		intentB.SourceDependencies = []*v2.SourceVersion{
-			{SourceKind: "starnook.session", SourceId: sourceSessionID, SourceEpoch: 1},
+			{SourceKind: "example.session", SourceId: sourceSessionID, SourceEpoch: 1},
 		}
 		_, err = core.Service.SubmitProposal(t.Context(), sidB, &v2.Proposal{
 			ProposalId: "prop-" + subB.ExecID, ExecId: subB.ExecID, ExecEpoch: 1,
@@ -1422,10 +1422,10 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		}, nil)
 		executionMust(t, err)
 
-		// 为“已删除会话 A”写入不绑定 session_id 的 starnook.session 撤回屏障。
+		// 为“已删除会话 A”写入不绑定 session_id 的 example.session 撤回屏障。
 		revBody, _ := json.Marshal(map[string]any{
 			"end_user":        "user",
-			"kind":            "starnook.session",
+			"kind":            "example.session",
 			"id":              sidA,
 			"min_valid_epoch": int64(math.MaxInt64),
 			"reason":          "session_deleted",
@@ -1448,10 +1448,10 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 			t.Fatal("expected session A to be physically deleted")
 		}
 		rec, found, err := stores.Revocations.Get(t.Context(), revocation.Key{
-			BusinessLine: "biz", EndUser: "user", Kind: "starnook.session", ID: sidA,
+			BusinessLine: "biz", EndUser: "user", Kind: "example.session", ID: sidA,
 		})
 		if err != nil || !found || rec.MinValidEpoch != math.MaxInt64 {
-			t.Fatalf("expected unbound starnook.session barrier to survive physical deletion: found=%v rec=%+v err=%v", found, rec, err)
+			t.Fatalf("expected unbound example.session barrier to survive physical deletion: found=%v rec=%+v err=%v", found, rec, err)
 		}
 
 		// 运行会话 B 的 Worker，验证派发前复查拦截在途输出。

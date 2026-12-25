@@ -109,7 +109,7 @@ func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 			if req.Stage == moderation.Output {
 				// 仅在 OUTPUT 审核窗口期撤回所依赖来源，验证审核通过后的二次披露检查拦截交付。
 				_, err := core.Service.RevokeSource(ctx, service.RevokeSourceRequest{
-					BusinessLine: "biz", EndUser: "user", Kind: "starnook.note", ID: "n1", MinValidEpoch: 2, Reason: "revoked_midflight",
+					BusinessLine: "biz", EndUser: "user", Kind: "example.note", ID: "n1", MinValidEpoch: 2, Reason: "revoked_midflight",
 				})
 				executionMust(t, err)
 			}
@@ -119,7 +119,7 @@ func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 			rec := httptest.NewRecorder()
 			v2DecideMux(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
 				out := makeOutputIntent(t, "out", "user", "hello")
-				out.SourceDependencies = []*v2.SourceVersion{{SourceKind: "starnook.note", SourceId: "n1", SourceEpoch: 1}}
+				out.SourceDependencies = []*v2.SourceVersion{{SourceKind: "example.note", SourceId: "n1", SourceEpoch: 1}}
 				return &v2.Proposal{
 					ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 					ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),

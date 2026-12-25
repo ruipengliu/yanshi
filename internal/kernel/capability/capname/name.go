@@ -19,11 +19,6 @@ const (
 	platformNodePrefix   = "@"
 	DelegationNodePrefix = platformNodePrefix + "agent/"
 	UserNodeID           = platformNodePrefix + "user"
-
-	AskUserCapability      = "ask_user"
-	ShowCardCapability     = "show_card"
-	MemorySaveCapability   = "memory_save"
-	MemoryForgetCapability = "memory_forget"
 )
 
 // Routed 生成 Catalog 暴露给模型的路由工具名。

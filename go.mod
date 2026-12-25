@@ -13,7 +13,6 @@ require (
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/ruipengliu/yanshi/api v0.0.0
-	github.com/ruipengliu/yanshi/examples v0.0.0
 	github.com/ruipengliu/yanshi/sdk/go v0.0.0
 	github.com/ruipengliu/yanshi/sdk/mobile v0.0.0
 	github.com/ruipengliu/yanshi/sdk/nodesdk v0.0.0
@@ -24,7 +23,6 @@ require (
 
 replace (
 	github.com/ruipengliu/yanshi/api => ./api
-	github.com/ruipengliu/yanshi/examples => ./examples
 	github.com/ruipengliu/yanshi/sdk/go => ./sdk/go
 	github.com/ruipengliu/yanshi/sdk/mobile => ./sdk/mobile
 	github.com/ruipengliu/yanshi/sdk/nodesdk => ./sdk/nodesdk
