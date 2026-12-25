@@ -1,9 +1,0 @@
-{
-  "name": "yanshi-ts-web-assistant",
-  "private": true,
-  "type": "module",
-  "license": "Apache-2.0",
-  "dependencies": {
-    "@yanshi/client": "file:../../sdk/web"
-  }
-}

@@ -32,20 +32,16 @@ func TestForbiddenImports(t *testing.T) {
 		{"internal/gateway/bad.go", []string{"internal/kernel/runtime"}, "网关不得依赖内核装配、执行或效果存储实现"},
 		{"internal/kernel/policy/bad.go", []string{authority, wiring, "internal/kernel/service", "internal/kernel/session", "internal/kernel/runtime", "internal/kernel/delegation"}, "L0 披露裁决（policy）不得依赖上层内核包"},
 		{"internal/kernel/authority/bad.go", []string{wiring}, "效果策略（authority）不得依赖装配层"},
-		{"internal/kernel/authority/reverse.go", []string{"internal/gateway", "internal/extensions/mcp", "internal/testkit/sim"}, "L1 (kernel) 不得反向导入上层或示例"},
+		{"internal/kernel/authority/reverse.go", []string{"internal/gateway", "internal/extensions/mcp", "internal/testkit/sim"}, "L1 (kernel) 不得反向导入上层"},
 		{"internal/platform/clock/clock.go", []string{"internal/kernel/session"}, "违反五层单向依赖：platform (L0) 不得导入 kernel (L1)"},
-		{"internal/platform/clock/clock_test.go", []string{"internal/gateway/httpapi"}, "L0 (platform) 不得反向导入上层或示例"},
-		{"internal/kernel/service/svc.go", []string{"internal/gateway/httpapi"}, "L1 (kernel) 不得反向导入上层或示例"},
-		{"internal/kernel/service/svc_test.go", []string{"internal/extensions/a2a"}, "L1 (kernel) 不得反向导入上层或示例"},
-		{"internal/kernel/service/examples_test.go", []string{"examples/showcase-chaos"}, "L1 (kernel) 不得反向导入上层或示例"},
+		{"internal/platform/clock/clock_test.go", []string{"internal/gateway/httpapi"}, "L0 (platform) 不得反向导入上层"},
+		{"internal/kernel/service/svc.go", []string{"internal/gateway/httpapi"}, "L1 (kernel) 不得反向导入上层"},
+		{"internal/kernel/service/svc_test.go", []string{"internal/extensions/a2a"}, "L1 (kernel) 不得反向导入上层"},
 		{"internal/gateway/httpapi/server.go", []string{"internal/extensions/mcp"}, "违反五层单向依赖：gateway (L2) 不得导入 extensions (L3)"},
 		{"internal/extensions/a2a/adapter.go", []string{"internal/testkit/sim"}, "违反五层单向依赖：extensions (L3) 不得导入 testkit (L4)"},
-		{"internal/extensions/a2a/demo.go", []string{"examples/showcase-chaos"}, "内部包不得导入 examples"},
-		{"internal/testkit/e2e/example_test.go", []string{"examples/go-claims-workflow"}, "内部包不得导入 examples"},
-		{"cmd/yanshi/main.go", []string{"internal/testkit/sim"}, "生产命令 cmd 不得导入 testkit 或 examples"},
+		{"cmd/yanshi/main.go", []string{"internal/testkit/sim"}, "生产命令 cmd 不得导入 testkit"},
 		{"api/jcs/jcs.go", []string{"internal/platform/clock"}, "公开契约模块 api 不得导入仓库内其他包"},
-		{"sdk/go/adapter/proof.go", []string{"internal/kernel/auth"}, "公开 SDK 不得导入 internal、cmd 或 examples"},
-		{"examples/demo/main.go", []string{"internal/kernel/service", "cmd/yanshi"}, "示例模块 examples 只能导入公开 api 与 sdk，不得导入内核内部包"},
+		{"sdk/go/adapter/proof.go", []string{"internal/kernel/auth"}, "公开 SDK 不得导入 internal 或 cmd"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.file, func(t *testing.T) {
@@ -72,7 +68,6 @@ func TestAllowedImports(t *testing.T) {
 		"internal/extensions/a2a/http.go":    {fixtureModule + "/internal/gateway/httpapi", fixtureModule + "/sdk/go/adapter"},
 		"internal/testkit/sim/sim.go":        {fixtureModule + "/internal/extensions/a2a", fixtureModule + "/internal/kernel/wiring"},
 		"cmd/yanshi/main.go":                 {fixtureModule + "/internal/extensions/console", fixtureModule + "/internal/gateway/httpapi", fixtureModule + "/internal/testkit/conformance"},
-		"examples/demo/main.go":              {fixtureModule + "/api/yanshi/v2", fixtureModule + "/sdk/go/adapter"},
 	} {
 		writeImportFixture(t, root, p, imports...)
 	}

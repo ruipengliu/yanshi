@@ -5,8 +5,8 @@
 // 另强制：
 //   - internal/ 非测试代码的操作日志只使用受控错误码（不含 testkit）；
 //   - internal/ 顶层只允许上述 5 个目录；
-//   - internal/platform 与 internal/kernel 的测试文件同样禁止反向导入 gateway/extensions/testkit/examples；
-//   - 公开 api 模块只能导入自身，公开 sdk 模块禁止导入 internal，examples 只能导入公开 api/sdk。
+//   - internal/platform 与 internal/kernel 的测试文件同样禁止反向导入 gateway/extensions/testkit；
+//   - 公开 api 模块只能导入自身，公开 sdk 模块禁止导入 internal 或 cmd。
 package main
 
 import (
@@ -245,24 +245,18 @@ func forbiddenImport(source, target string, isTest bool) string {
 	if inTree(source, "api") && !inTree(target, "api") {
 		return "公开契约模块 api 不得导入仓库内其他包"
 	}
-	if inTree(source, "sdk") && inTree(target, "internal", "cmd", "examples") {
-		return "公开 SDK 不得导入 internal、cmd 或 examples"
+	if inTree(source, "sdk") && inTree(target, "internal", "cmd") {
+		return "公开 SDK 不得导入 internal 或 cmd"
 	}
-	if inTree(source, "examples") && inTree(target, "internal", "cmd") {
-		return "示例模块 examples 只能导入公开 api 与 sdk，不得导入内核内部包"
-	}
-	if inTree(source, "cmd") && !inTree(target, "internal/testkit/conformance") && inTree(target, "internal/testkit", "examples") {
-		return "生产命令 cmd 不得导入 testkit 或 examples"
+	if inTree(source, "cmd") && !inTree(target, "internal/testkit/conformance") && inTree(target, "internal/testkit") {
+		return "生产命令 cmd 不得导入 testkit"
 	}
 
 	srcLayer, srcRank, srcInternal := internalLayerOf(source)
 	tgtLayer, tgtRank, tgtInternal := internalLayerOf(target)
 	if srcInternal {
-		if srcRank <= 1 && inTree(target, "internal/gateway", "internal/extensions", "internal/testkit", "examples") {
-			return fmt.Sprintf("L%d (%s) 不得反向导入上层或示例", srcRank, srcLayer)
-		}
-		if inTree(target, "examples") {
-			return "内部包不得导入 examples"
+		if srcRank <= 1 && inTree(target, "internal/gateway", "internal/extensions", "internal/testkit") {
+			return fmt.Sprintf("L%d (%s) 不得反向导入上层", srcRank, srcLayer)
 		}
 		if isTest {
 			return ""

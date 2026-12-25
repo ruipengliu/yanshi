@@ -21,14 +21,14 @@ Read [docs/vision.md](docs/vision.md) for the project's long-term vision, bounda
 
 ## Getting Started
 
-Concrete interfaces, protocols, SDKs, and runnable demos live directly in the repository:
+Concrete interfaces, protocols, and SDKs live directly in the repository:
 
 - **Build & run locally**:
   ```bash
   go build -o bin/yanshi ./cmd/yanshi
   ./bin/yanshi --help
   ```
-- **Explore contracts, SDKs, and examples**: browse `proto/`, `sdk/`, and `examples/`.
+- **Explore contracts and SDKs**: browse `proto/`, `api/`, and `sdk/`.
 - **Run checks & tests**: see [Makefile](Makefile) for available lint, test, and simulation targets.
 
 ## Documentation & Source of Truth

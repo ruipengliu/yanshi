@@ -21,14 +21,14 @@ Yanshi 将**易变的智能**与**不变的保障**清晰分离：
 
 ## 快速开始
 
-具体契约、多语言 SDK 与可运行示例直接体现在仓库代码中：
+具体契约与多语言 SDK 直接体现在仓库代码中：
 
 - **本地构建与运行**：
   ```bash
   go build -o bin/yanshi ./cmd/yanshi
   ./bin/yanshi --help
   ```
-- **浏览契约、SDK 与示例**：直接查看 `proto/`、`sdk/` 与 `examples/`。
+- **浏览契约与 SDK**：直接查看 `proto/`、`api/` 与 `sdk/`。
 - **运行检查与测试**：可用目标见 [Makefile](Makefile)。
 
 ## 文档与事实源

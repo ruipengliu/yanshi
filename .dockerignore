@@ -15,6 +15,5 @@ businesslines
 node_modules
 .pnpm-store
 docs
-examples
 *.key
 .DS_Store

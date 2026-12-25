@@ -50,20 +50,20 @@ gen: web-deps
 	go run ./scripts/loopwire
 
 lint-go: check-docs
-	test -z "$$(gofmt -l api internal cmd sdk scripts examples)" || (gofmt -l api internal cmd sdk scripts examples; exit 1)
+	test -z "$$(gofmt -l api internal cmd sdk scripts)" || (gofmt -l api internal cmd sdk scripts; exit 1)
 	go vet ./...
-	@for mod in api sdk/go sdk/nodesdk sdk/mobile examples; do \
+	@for mod in api sdk/go sdk/nodesdk sdk/mobile; do \
 		(cd $$mod && GOWORK=off go vet ./...) || exit 1; \
 	done
 	go run ./scripts/archlint
 
-# 校验各公开子模块在 GOWORK=off 下可独立构建测试、无服务端重依赖泄漏，且 cmd/yanshi 不反向依赖 examples/。
+# 校验各公开子模块在 GOWORK=off 下可独立构建测试、无服务端重依赖泄漏。
 check-modules:
-	@for mod in api sdk/go sdk/nodesdk sdk/mobile examples; do \
+	@for mod in api sdk/go sdk/nodesdk sdk/mobile; do \
 		echo "=== check-modules: $$mod ==="; \
 		(cd $$mod && GOWORK=off go test -race ./...) || exit 1; \
 	done
-	@for mod in api sdk/go examples; do \
+	@for mod in api sdk/go; do \
 		if (cd $$mod && GOWORK=off go list -m all | grep -E 'pgx|minio|prometheus|golang-jwt|x/mobile'); then \
 			echo "ERROR: $$mod leaked heavy server/mobile dependency" >&2; exit 1; \
 		fi; \
@@ -76,13 +76,7 @@ check-modules:
 			echo "ERROR: $$mod leaked heavy server/mobile dependency" >&2; exit 1; \
 		fi; \
 	done
-	@if go list -deps ./cmd/yanshi | grep -E '^github\.com/ruipengliu/yanshi/examples/'; then \
-		echo "ERROR: cmd/yanshi imported examples/" >&2; exit 1; \
-	fi
-	@if GOWORK=off go list -m all | grep -E '^github\.com/ruipengliu/yanshi/examples(\s|$$)'; then \
-		echo "ERROR: root module depends on examples/" >&2; exit 1; \
-	fi
-	@echo "check-modules: all sub-modules and cmd/yanshi are clean"
+	@echo "check-modules: all sub-modules are clean"
 
 BUF_BREAKING_AGAINST ?= .git\#branch=main
 

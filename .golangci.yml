@@ -54,9 +54,6 @@ linters:
         linters:
           - errcheck
           - gosec
-      - path: ^examples/
-        linters:
-          - gosec
 
 formatters:
   enable:

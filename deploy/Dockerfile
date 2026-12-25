@@ -6,7 +6,6 @@ COPY api/go.mod api/go.sum ./api/
 COPY sdk/go/go.mod sdk/go/go.sum ./sdk/go/
 COPY sdk/nodesdk/go.mod sdk/nodesdk/go.sum ./sdk/nodesdk/
 COPY sdk/mobile/go.mod sdk/mobile/go.sum ./sdk/mobile/
-COPY examples/go.mod examples/go.sum ./examples/
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/yanshi ./cmd/yanshi
