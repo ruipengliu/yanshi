@@ -67,7 +67,7 @@ func controlledSpec(s *v2.CapabilitySpec, d *v2.ControlledDispatch) *v2.AdapterC
 }
 
 // ExecuteControlled returns a bound durable receipt or authorizes one new attempt.
-// A duplicate call already in progress returns (nil, nil).
+// New attempts require an AtomicLedger. A duplicate in progress on a built-in ledger returns (nil, nil).
 func (e *Executor) ExecuteControlled(ctx context.Context, call *v2.ControlledInvoke) (*v2.InvokeResult, error) {
 	e.mu.Lock()
 	cfg := e.controlled
@@ -81,7 +81,10 @@ func (e *Executor) executeControlled(ctx context.Context, call *v2.ControlledInv
 	}
 	id, d := call.CallId, call.Dispatch
 	cmd, req := d.Command, d.Request
-	ctx, finish, gone := e.begin(ctx, id, cmd.SessionId)
+	ctx, finish, gone, err := e.begin(ctx, id, cmd.SessionId)
+	if err != nil {
+		return nil, err
+	}
 	if gone {
 		return nil, ErrControlledRejected
 	}
@@ -107,6 +110,10 @@ func (e *Executor) executeControlled(ctx context.Context, call *v2.ControlledInv
 	initial := rec.State
 	if initial == StateStarted && (rec.SessionID != cmd.SessionId || rec.EffectID != req.EffectId ||
 		rec.CommandBindingSHA256 != binding || rec.FirstStartedAt.IsZero()) {
+		return nil, ErrControlledRejected
+	}
+	al, ok := e.ledger.(AtomicLedger)
+	if !ok {
 		return nil, ErrControlledRejected
 	}
 	spec := controlledSpec(c.Spec, d)
@@ -137,32 +144,29 @@ func (e *Executor) executeControlled(ctx context.Context, call *v2.ControlledInv
 		}
 		saved := started
 		saved.State, saved.UpdatedAt, saved.Result = StateDone, e.now(), proto.CloneOf(res)
-		if err := e.ledger.Put(id, &saved); err != nil {
+		if err := al.CompleteStarted(id, &saved); err != nil {
 			return nil, err
 		}
 		return res, nil
 	}
-	if al, ok := e.ledger.(AtomicLedger); ok {
-		claimed, existing, err := al.ClaimStarted(id, &started)
-		if err != nil {
-			return nil, err
+
+	claimed, existing, err := al.ClaimStarted(id, &started)
+	if err != nil {
+		return nil, err
+	}
+	if !claimed {
+		if existing != nil && existing.State == StateDone {
+			return historicalReceipt(existing, d, binding)
 		}
-		if !claimed {
-			if existing != nil && existing.State == StateDone {
-				return historicalReceipt(existing, d, binding)
-			}
+		return nil, ErrControlledRejected
+	}
+	// Get 与认领之间可能已有另一投递启动，恢复判断必须沿用首次启动时间。
+	if existing != nil && existing.State == StateStarted {
+		initial, first = StateStarted, existing.FirstStartedAt
+		started.FirstStartedAt = first
+		if first.IsZero() {
 			return nil, ErrControlledRejected
 		}
-		// Get 与认领之间可能已有另一投递启动，恢复判断必须沿用首次启动时间。
-		if existing != nil && existing.State == StateStarted {
-			initial, first = StateStarted, existing.FirstStartedAt
-			started.FirstStartedAt = first
-			if first.IsZero() {
-				return nil, ErrControlledRejected
-			}
-		}
-	} else if err := e.ledger.Put(id, &started); err != nil {
-		return nil, err
 	}
 	retryUntil := first.Add(time.Duration(spec.IdempotencyWindowSeconds) * time.Second)
 	valid := func(at time.Time) bool {

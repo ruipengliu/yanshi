@@ -6,9 +6,11 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,60 +27,106 @@ import (
 type AtomicLedger interface {
 	Ledger
 	ClaimStarted(callID string, rec *Record) (claimed bool, existing *Record, err error)
+	// CompleteStarted commits only the current owner's result. Deleted, completed,
+	// or superseded claims must never be recreated or overwritten.
+	CompleteStarted(callID string, rec *Record) error
 }
 
 // MemLedger is a non-persistent Ledger implementation intended for tests.
 type MemLedger struct {
-	mu sync.Mutex
-	m  map[string]*Record
+	mu     sync.Mutex
+	m      map[string]*Record
+	active map[string]bool
 }
 
 func NewMemLedger() *MemLedger { return &MemLedger{m: map[string]*Record{}} }
 
+// ErrClaimLost means that the attempt no longer owns the persisted start.
+var ErrClaimLost = errors.New("nodesdk: call claim lost")
+
+func copyRecord(r *Record) *Record {
+	if r == nil {
+		return &Record{}
+	}
+	cp := *r
+	cp.Result = proto.CloneOf(r.Result)
+	return &cp
+}
+
 func (l *MemLedger) Get(id string) (*Record, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if r := l.m[id]; r != nil {
-		cp := *r
-		cp.Result = proto.CloneOf(r.Result)
-		return &cp, nil
+	return copyRecord(l.m[id]), nil
+}
+
+// 内存和文件账本共享同一套投递推进条件。不能用后到的时间延长首次执行窗口。
+func nextClaim(old, rec *Record) (next, existing *Record, err error) {
+	if rec == nil || rec.State != StateStarted || rec.EffectID == "" || rec.CommandBindingSHA256 == "" || rec.FirstStartedAt.IsZero() {
+		return nil, nil, ErrControlledRejected
 	}
-	return &Record{}, nil
+	cp := *rec
+	cp.Result = nil
+	if old == nil || old.State == StateNew {
+		return &cp, nil, nil
+	}
+	if old.State != StateStarted || old.FirstStartedAt.IsZero() || old.SessionID != rec.SessionID ||
+		old.EffectID != rec.EffectID || old.CommandBindingSHA256 != rec.CommandBindingSHA256 ||
+		old.DispatchEpoch > rec.DispatchEpoch || (old.DispatchEpoch == rec.DispatchEpoch && old.DeliveryNo >= rec.DeliveryNo) {
+		return nil, copyRecord(old), nil
+	}
+	cp.FirstStartedAt = old.FirstStartedAt
+	return &cp, copyRecord(&cp), nil
+}
+
+func ownsStart(id string, old, done *Record) bool {
+	return old != nil && old.State == StateStarted && done != nil && done.State == StateDone &&
+		done.Result != nil && done.Result.CallId == id && old.SessionID == done.SessionID &&
+		old.EffectID == done.EffectID && old.CommandBindingSHA256 == done.CommandBindingSHA256 &&
+		old.DispatchEpoch == done.DispatchEpoch && old.DeliveryNo == done.DeliveryNo &&
+		old.ExecutionJTI == done.ExecutionJTI && old.ApprovalJTI == done.ApprovalJTI &&
+		old.FirstStartedAt.Equal(done.FirstStartedAt)
 }
 
 // ClaimStarted atomically records a new call or advances a matching delivery.
 func (l *MemLedger) ClaimStarted(id string, rec *Record) (bool, *Record, error) {
-	if rec == nil || rec.State != StateStarted || rec.EffectID == "" || rec.CommandBindingSHA256 == "" {
-		return false, nil, ErrControlledRejected
-	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	next := *rec
-	next.Result = nil
-	var existing *Record
-	if old := l.m[id]; old != nil && old.State != StateNew {
-		if old.State != StateStarted || old.SessionID != rec.SessionID || old.EffectID != rec.EffectID ||
-			old.CommandBindingSHA256 != rec.CommandBindingSHA256 || old.DispatchEpoch > rec.DispatchEpoch ||
-			(old.DispatchEpoch == rec.DispatchEpoch && old.DeliveryNo >= rec.DeliveryNo) {
-			cp := *old
-			cp.Result = proto.CloneOf(old.Result)
-			return false, &cp, nil
-		}
-		next.FirstStartedAt = old.FirstStartedAt
-		cp := next
-		existing = &cp
+	next, existing, err := nextClaim(l.m[id], rec)
+	if next != nil {
+		l.m[id] = next
 	}
-	l.m[id] = &next
-	return true, existing, nil
+	return next != nil, existing, err
+}
+
+// CompleteStarted saves the receipt only if this delivery still owns the call.
+func (l *MemLedger) CompleteStarted(id string, rec *Record) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !ownsStart(id, l.m[id], rec) {
+		return ErrClaimLost
+	}
+	l.m[id] = copyRecord(rec)
+	return nil
 }
 
 func (l *MemLedger) Put(id string, r *Record) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	cp := *r
-	cp.Result = proto.CloneOf(r.Result)
-	l.m[id] = &cp
+	l.m[id] = copyRecord(r)
 	return nil
+}
+
+func (l *MemLedger) tryBeginCall(id string) (func(), error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.active[id] {
+		return nil, nil
+	}
+	if l.active == nil {
+		l.active = make(map[string]bool)
+	}
+	l.active[id] = true
+	return func() { l.mu.Lock(); delete(l.active, id); l.mu.Unlock() }, nil
 }
 
 func (l *MemLedger) Forget(sessionID string) error {
@@ -96,7 +144,7 @@ func (l *MemLedger) Prune(before time.Time) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	for id, r := range l.m {
-		if r.UpdatedAt.Before(before) {
+		if !l.active[id] && r.UpdatedAt.Before(before) {
 			delete(l.m, id)
 		}
 	}
@@ -112,7 +160,13 @@ var (
 )
 
 func (l FileLedger) path(id string) (string, error) {
+	// 结构化编号的文件名前缀不能再作为另一条普通调用的编号使用。
 	if safeID.MatchString(id) {
+		if len(id) == 66 && id[:2] == "h_" {
+			if _, err := hex.DecodeString(id[2:]); err == nil {
+				return "", errors.New("reserved call id")
+			}
+		}
 		return filepath.Join(l.Dir, id), nil
 	}
 	if structuredCallID.MatchString(id) {
@@ -173,7 +227,7 @@ func decodeRecord(id string, b []byte, modTime time.Time) (*Record, error) {
 		r.State = State(b[0])
 		b = b[1:]
 	}
-	if r.State > StateDone || (r.State != StateDone && len(b) != 0) {
+	if r.State == StateNew || r.State > StateDone || (r.State != StateDone && len(b) != 0) {
 		return nil, errors.New("corrupt ledger state")
 	}
 	if r.State == StateDone {
@@ -190,69 +244,92 @@ func (l FileLedger) Get(id string) (*Record, error) {
 	if err != nil {
 		return nil, err
 	}
-	b, err := os.ReadFile(p)
+	r, err := readRecord(p)
 	if errors.Is(err, os.ErrNotExist) {
 		return &Record{}, nil
 	}
-	if err != nil {
-		return nil, err
+	if err == nil && r.State == StateDone && r.Result.GetCallId() != id {
+		return nil, errors.New("nodesdk: invalid stored call id")
 	}
-	fi, err := os.Stat(p)
-	if err != nil {
-		return nil, err
-	}
-	return decodeRecord(id, b, fi.ModTime())
+	return r, err
 }
 
-// each 遍历全部记录；读取失败的文件跳过（由 Prune 按修改时间兜底清理）。
-func (l FileLedger) each(fn func(path string, r *Record) error) error {
-	entries, err := os.ReadDir(l.Dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+// 内容与旧格式的时间戳必须来自同一个已打开的文件。
+func readRecord(path string) (*Record, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, e := range entries {
-		if e.IsDir() || !safeID.MatchString(e.Name()) {
-			continue
-		}
-		p := filepath.Join(l.Dir, e.Name())
-		b, err := os.ReadFile(p)
+	defer f.Close()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return decodeRecord(filepath.Base(path), b, info.ModTime())
+}
+
+// 清理和替换共用元数据锁。无法读出的记录不能当成从未执行过。
+func (l FileLedger) clean(remove func(*Record) bool, skipRunning bool) error {
+	return l.transaction(func() error {
+		entries, err := os.ReadDir(l.Dir)
 		if err != nil {
-			continue
-		}
-		fi, err := e.Info()
-		if err != nil {
-			continue
-		}
-		r, err := decodeRecord(e.Name(), b, fi.ModTime())
-		if err != nil {
-			r = &Record{UpdatedAt: fi.ModTime()}
-		}
-		if err := fn(p, r); err != nil {
 			return err
 		}
-	}
-	return nil
+		var result error
+		changed := false
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() {
+				continue
+			}
+			p := filepath.Join(l.Dir, name)
+			// 崩溃可能留下未重命名的临时结果。持锁时不会有写入者使用它。
+			if !strings.HasPrefix(name, ".tmp-") {
+				if !safeID.MatchString(name) {
+					continue
+				}
+				r, err := readRecord(p)
+				if err != nil {
+					result = errors.Join(result, err)
+					continue
+				}
+				if !remove(r) {
+					continue
+				}
+				if skipRunning {
+					busy, err := l.busy(name)
+					if err != nil {
+						result = errors.Join(result, err)
+						continue
+					}
+					if busy {
+						continue
+					}
+				}
+			}
+			if err := removeIfExists(p); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				changed = true
+			}
+		}
+		if changed {
+			result = errors.Join(result, syncLedgerDir(l.Dir))
+		}
+		return result
+	})
 }
 
 func (l FileLedger) Forget(sessionID string) error {
-	return l.each(func(p string, r *Record) error {
-		if r.SessionID == sessionID {
-			return removeIfExists(p)
-		}
-		return nil
-	})
+	return l.clean(func(r *Record) bool { return r.SessionID == sessionID }, false)
 }
 
 func (l FileLedger) Prune(before time.Time) error {
-	return l.each(func(p string, r *Record) error {
-		if r.UpdatedAt.Before(before) {
-			return removeIfExists(p)
-		}
-		return nil
-	})
+	return l.clean(func(r *Record) bool { return r.UpdatedAt.Before(before) }, true)
 }
 
 func removeIfExists(p string) error {
@@ -263,12 +340,50 @@ func removeIfExists(p string) error {
 }
 
 func (l FileLedger) Put(id string, r *Record) error {
+	return l.transaction(func() error { return l.write(id, r) })
+}
+
+// ClaimStarted serializes delivery claims across processes sharing the directory.
+func (l FileLedger) ClaimStarted(id string, rec *Record) (bool, *Record, error) {
+	var next, existing *Record
+	err := l.transaction(func() error {
+		old, err := l.Get(id)
+		if err != nil {
+			return err
+		}
+		next, existing, err = nextClaim(old, rec)
+		if err != nil || next == nil {
+			return err
+		}
+		return l.write(id, next)
+	})
+	if err != nil {
+		return false, nil, err
+	}
+	return next != nil, existing, nil
+}
+
+// CompleteStarted saves the receipt only if this delivery still owns the call.
+func (l FileLedger) CompleteStarted(id string, done *Record) error {
+	return l.transaction(func() error {
+		old, err := l.Get(id)
+		if err != nil {
+			return err
+		}
+		if !ownsStart(id, old, done) {
+			return ErrClaimLost
+		}
+		return l.write(id, done)
+	})
+}
+
+func (l FileLedger) write(id string, r *Record) error {
 	p, err := l.path(id)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(l.Dir, 0o700); err != nil {
-		return err
+	if r == nil || (r.State != StateStarted && r.State != StateDone) || (r.State == StateDone && (r.Result == nil || r.Result.CallId != id)) {
+		return errors.New("nodesdk: invalid ledger record")
 	}
 	b := append([]byte(fileMagic), byte(r.State))
 	b = binary.BigEndian.AppendUint64(b, r.DispatchEpoch)
@@ -306,7 +421,7 @@ func (l FileLedger) Put(id string, r *Record) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), p)
+	return replaceRecord(f.Name(), p)
 }
 
 // HasSession reports whether any record belongs to sessionID (intended for tests and simulations verifying complete erasure).

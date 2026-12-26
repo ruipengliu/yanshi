@@ -22,7 +22,7 @@ type testAuthority struct {
 	now                    time.Time
 	checks, calls          int
 	deny, offline, advance bool
-	Ledger
+	AtomicLedger
 }
 
 func (a *testAuthority) VerifyApprovalProof(token, domain string, b adapter.ApprovalProofBinding) (adapter.TokenLifetime, error) {
@@ -47,16 +47,16 @@ func (a *testAuthority) CheckExecution(_ context.Context, r *v2.ExecutionCheckRe
 	return &v2.ExecutionCheckResponse{RequestId: r.RequestId, Authorized: !a.deny, ValidUntil: timestamppb.New(a.now.Add(time.Second))}, nil
 }
 
-func (a *testAuthority) Put(id string, r *Record) error {
+func (a *testAuthority) ClaimStarted(id string, r *Record) (bool, *Record, error) {
 	if a.advance && r.State == StateStarted {
 		a.now = a.now.Add(time.Second)
 	}
-	return a.Ledger.Put(id, r)
+	return a.AtomicLedger.ClaimStarted(id, r)
 }
 
 func setupControlled(t *testing.T, idempotent bool) (*Executor, *testAuthority, *v2.ControlledInvoke) {
 	t.Helper()
-	a := &testAuthority{now: time.Unix(1800000000, 0), Ledger: NewMemLedger()}
+	a := &testAuthority{now: time.Unix(1800000000, 0), AtomicLedger: NewMemLedger()}
 	e := NewExecutor(a, Capability{Spec: &v2.CapabilitySpec{Name: "send", Risk: v2.Risk_RISK_HIGH, Idempotent: idempotent},
 		Handler: func(ctx context.Context, raw string) ([]*v2.ContentBlock, error) {
 			a.calls++
@@ -317,7 +317,7 @@ func TestControlledWSWaiters(t *testing.T) {
 }
 
 type lostClaim struct {
-	Ledger
+	AtomicLedger
 	done bool
 }
 
@@ -333,7 +333,7 @@ func (l lostClaim) ClaimStarted(id string, r *Record) (bool, *Record, error) {
 func TestControlledLostClaim(t *testing.T) {
 	for _, done := range []bool{false, true} {
 		exec, a, call := setupControlled(t, true)
-		exec.ledger = lostClaim{Ledger: a, done: done}
+		exec.ledger = lostClaim{AtomicLedger: a, done: done}
 		res, err := exec.ExecuteControlled(t.Context(), call)
 		if a.calls != 0 || a.checks != 1 {
 			t.Fatal(a.calls, a.checks)

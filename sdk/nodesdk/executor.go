@@ -6,6 +6,8 @@ package nodesdk
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +24,9 @@ import (
 // ErrFailedConfirmed is reserved for business failures confirmed to have failed.
 // Ordinary errors cannot prove whether a side effect already took place.
 var ErrFailedConfirmed = errors.New("capability failed")
+
+// ErrCallConflict means that a call ID already belongs to a different command.
+var ErrCallConflict = errors.New("nodesdk: call identity conflict")
 
 // Handler may return business error content alongside ErrFailedConfirmed. Other errors leave the outcome unknown.
 type Handler func(ctx context.Context, argumentsJSON string) ([]*v2.ContentBlock, error)
@@ -137,7 +142,10 @@ func expiredResult(callID string, initial State) *v2.InvokeResult {
 // Execute runs an invocation or replays its stored result. Returns nil if the same call_id is already in flight.
 func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResult, error) {
 	id := inv.GetCallId()
-	ctx, finish, gone := e.begin(ctx, id, inv.GetSessionId())
+	ctx, finish, gone, err := e.begin(ctx, id, inv.GetSessionId())
+	if err != nil {
+		return nil, err
+	}
 	if gone {
 		return errorResult(id, "the session has been deleted; the call was not executed"), nil
 	}
@@ -172,10 +180,17 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 	if err != nil {
 		return nil, err
 	}
-	if rec.EffectID != "" || rec.CommandBindingSHA256 != "" {
+	if rec.EffectID != "" {
 		return nil, ErrControlledRejected
 	}
 	sid := inv.GetSessionId()
+	binding, err := invocationBinding(inv)
+	if err != nil {
+		return nil, err
+	}
+	if rec.State != StateNew && (rec.SessionID != sid || (rec.CommandBindingSHA256 != "" && rec.CommandBindingSHA256 != binding)) {
+		return nil, ErrCallConflict
+	}
 	// 写下记录之后复查：执行期间 Session 被清除时删除刚写下的记录（无论成功、出错还是被取消）。
 	defer func() {
 		if e.wasForgotten(sid) {
@@ -184,12 +199,17 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 	}()
 	initial := rec.State
 	if initial == StateDone {
+		if rec.Result == nil || rec.Result.CallId != id {
+			return nil, ErrCallConflict
+		}
 		return proto.CloneOf(rec.Result), nil
 	}
 	expired := func() bool {
 		return inv.GetDeadline() != nil && !e.now().Before(inv.GetDeadline().AsTime())
 	}
 	c, ok := e.caps[inv.GetCapability()]
+	saved := Record{SessionID: sid, CommandBindingSHA256: binding, FirstStartedAt: rec.FirstStartedAt}
+	save := e.ledger.Put
 	var res *v2.InvokeResult
 	switch {
 	case expired():
@@ -200,7 +220,14 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 	case !ok:
 		res = errorResult(id, fmt.Sprintf("capability %q is not provided by this node", inv.GetCapability()))
 	default:
-		if err := e.ledger.Put(id, &Record{State: StateStarted, SessionID: sid, UpdatedAt: e.now()}); err != nil {
+		saved.State, saved.UpdatedAt = StateStarted, e.now()
+		if saved.FirstStartedAt.IsZero() {
+			saved.FirstStartedAt = saved.UpdatedAt
+		}
+		if al, ok := e.ledger.(AtomicLedger); ok {
+			save = al.CompleteStarted
+		}
+		if err := e.ledger.Put(id, &saved); err != nil {
 			return nil, err
 		}
 		// 落盘期间可能过期。只有本次进入时为 StateNew，才能确认从未执行。
@@ -213,30 +240,67 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 			return nil, err
 		}
 	}
-	if err := e.ledger.Put(id, &Record{State: StateDone, Result: proto.CloneOf(res), SessionID: sid, UpdatedAt: e.now()}); err != nil {
+	saved.State, saved.Result, saved.UpdatedAt = StateDone, proto.CloneOf(res), e.now()
+	if err := save(id, &saved); err != nil {
 		return nil, err
 	}
 	return res, nil
 }
 
-// begin 让两种协议共享同一去重与删除屏障。
-func (e *Executor) begin(ctx context.Context, id, sid string) (context.Context, func(), bool) {
+// 将普通调用绑定到原始参数字节。下次送达可以更新截止时间，不能更改业务命令。
+func invocationBinding(inv *v2.Invoke) (string, error) {
+	b, err := (proto.MarshalOptions{Deterministic: true}).Marshal(&v2.Invoke{
+		SessionId: inv.GetSessionId(), ExecId: inv.GetExecId(), CallId: inv.GetCallId(),
+		Capability: inv.GetCapability(), ArgumentsJson: inv.GetArgumentsJson(),
+	})
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// 内置账本额外持有本地执行锁。分布式接收方通过投递号和条件提交判断所有权。
+type callLocker interface {
+	tryBeginCall(string) (release func(), err error)
+}
+
+// begin 让两种协议共享同一去重与删除屏障。不得在执行器互斥锁内等待文件操作。
+func (e *Executor) begin(ctx context.Context, id, sid string) (context.Context, func(), bool, error) {
+	if id == "" {
+		return ctx, nil, false, ErrCallConflict
+	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if _, busy := e.inflight[id]; busy {
-		return ctx, nil, false
+		e.mu.Unlock()
+		return ctx, nil, false, nil
 	}
 	if _, gone := e.forgotten[sid]; gone && sid != "" {
-		return ctx, nil, true
+		e.mu.Unlock()
+		return ctx, nil, true, nil
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	run, cancel := context.WithCancel(ctx)
 	e.inflight[id] = running{cancel: cancel, sessionID: sid}
-	return ctx, func() {
+	e.mu.Unlock()
+	var release func()
+	finish := func() {
+		if release != nil {
+			release()
+		}
 		e.mu.Lock()
 		delete(e.inflight, id)
 		e.mu.Unlock()
 		cancel()
-	}, false
+	}
+	if l, ok := e.ledger.(callLocker); ok {
+		var err error
+		release, err = l.tryBeginCall(id)
+		if err != nil || release == nil {
+			finish()
+			return ctx, nil, false, err
+		}
+	}
+	return run, finish, false, nil
 }
 
 func runHandler(ctx context.Context, h Handler, inv *v2.Invoke) (*v2.InvokeResult, error) {
