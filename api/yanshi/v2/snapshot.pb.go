@@ -298,8 +298,10 @@ type ExecutionSnapshot struct {
 	SuspendedUntil   *timestamppb.Timestamp `protobuf:"bytes,22,opt,name=suspended_until,json=suspendedUntil,proto3" json:"suspended_until,omitempty"`
 	Resume           bool                   `protobuf:"varint,23,opt,name=resume,proto3" json:"resume,omitempty"`
 	ParentExecId     string                 `protobuf:"bytes,24,opt,name=parent_exec_id,json=parentExecId,proto3" json:"parent_exec_id,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// 首次可发出完成提醒的事件序号。后续证据更正不重复提醒。
+	FirstResultSeq uint64 `protobuf:"varint,25,opt,name=first_result_seq,json=firstResultSeq,proto3" json:"first_result_seq,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *ExecutionSnapshot) Reset() {
@@ -498,6 +500,13 @@ func (x *ExecutionSnapshot) GetParentExecId() string {
 		return x.ParentExecId
 	}
 	return ""
+}
+
+func (x *ExecutionSnapshot) GetFirstResultSeq() uint64 {
+	if x != nil {
+		return x.FirstResultSeq
+	}
+	return 0
 }
 
 type EffectStateSnapshot struct {
@@ -826,7 +835,7 @@ const file_yanshi_v2_snapshot_proto_rawDesc = "" +
 	"\n" +
 	"generation\x18\x02 \x01(\x04R\n" +
 	"generation\x121\n" +
-	"\x15provider_tool_call_id\x18\x03 \x01(\tR\x12providerToolCallId\"\xd2\a\n" +
+	"\x15provider_tool_call_id\x18\x03 \x01(\tR\x12providerToolCallId\"\xfc\a\n" +
 	"\x11ExecutionSnapshot\x12\x17\n" +
 	"\aexec_id\x18\x01 \x01(\tR\x06execId\x12\x1f\n" +
 	"\vbiz_version\x18\x02 \x01(\tR\n" +
@@ -857,7 +866,8 @@ const file_yanshi_v2_snapshot_proto_rawDesc = "" +
 	"\x0esuspend_reason\x18\x15 \x01(\tR\rsuspendReason\x12C\n" +
 	"\x0fsuspended_until\x18\x16 \x01(\v2\x1a.google.protobuf.TimestampR\x0esuspendedUntil\x12\x16\n" +
 	"\x06resume\x18\x17 \x01(\bR\x06resume\x12$\n" +
-	"\x0eparent_exec_id\x18\x18 \x01(\tR\fparentExecId\"\xdc\x02\n" +
+	"\x0eparent_exec_id\x18\x18 \x01(\tR\fparentExecId\x12(\n" +
+	"\x10first_result_seq\x18\x19 \x01(\x04R\x0efirstResultSeq\"\xdc\x02\n" +
 	"\x13EffectStateSnapshot\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12H\n" +
 	"\x11outcome_knowledge\x18\x02 \x01(\x0e2\x1b.yanshi.v2.OutcomeKnowledgeR\x10outcomeKnowledge\x12K\n" +

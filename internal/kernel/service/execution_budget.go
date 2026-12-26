@@ -45,7 +45,7 @@ func (s *Service) ensureCallBudget(ctx context.Context, st *session.State, exec 
 	// 接收方已交付证据后可能没有第二次回调。消费新事实前补做跨分片结算，
 	// 据持久化回执补账，避免重新派发或再次写入工件。
 	for _, id := range exec.EffectIDs {
-		if !isBudgetedEffect(id) || st.EffectStates[id].OutcomeSeq <= exec.ConsumedSeq {
+		if !isBudgetedEffect(id) || st.EffectStates.Get(id).OutcomeSeq <= exec.ConsumedSeq {
 			continue
 		}
 		row, err := s.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: id})
@@ -222,7 +222,7 @@ func (s *Service) checkEffectBudgetForDispatchWith(ctx context.Context, st *sess
 		return "", err
 	}
 	key := row.Key
-	exec := st.Executions[row.ExecID]
+	exec := st.Executions.Get(row.ExecID)
 	if exec == nil {
 		return "", ErrConflict
 	}
@@ -293,7 +293,7 @@ func (s *Service) HoldUnknownEffectBudget(ctx context.Context, key effect.Key) e
 }
 
 func (s *Service) replayEffectBudget(ctx context.Context, st *session.State, row effect.Effect) error {
-	exec := st.Executions[row.ExecID]
+	exec := st.Executions.Get(row.ExecID)
 	if exec == nil {
 		return ErrExecutionConfiguration
 	}

@@ -136,11 +136,27 @@ func (s *Store) putSnapshot(ctx context.Context, st *State) error {
 
 // Sync 把 st 之后新追加的事件应用到 st。
 func (s *Store) Sync(ctx context.Context, st *State) error {
+	_, err := s.SyncEvents(ctx, st)
+	return err
+}
+
+// SyncEvents 同步投影并返回本次成功重放的事件。事件与投影可能共享数据，调用方只读。
+// 重放失败时不返回部分批次，避免根据未校验完的事件发出提醒。
+func (s *Store) SyncEvents(ctx context.Context, st *State) ([]*v2.Event, error) {
 	events, err := eventlog.ReadAll(ctx, s.Log, st.SessionID, st.Seq)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return replay(st, events)
+	if len(events) == 0 {
+		return nil, replay(st, events)
+	}
+	// 整批成功后才推进游标，否则下次同步会跳过本批前半段的提醒。
+	next := st.Clone()
+	if err := replay(next, events); err != nil {
+		return nil, err
+	}
+	*st = *next
+	return events, nil
 }
 
 func replay(st *State, events []*v2.Event) error {
@@ -220,16 +236,12 @@ func (s *Store) commit(ctx context.Context, st *State, d Decision) error {
 		}
 		e.SessionId, e.Seq, e.Time = st.SessionID, st.Seq+uint64(i)+1, now
 	}
-	next, err := st.after(events...)
-	if err != nil {
-		return invalidError{err}
-	}
-	envelopes, err := selectEnvelopes(st, events)
+	next, envelopes, err := st.prepareCommit(events...)
 	if err != nil {
 		return invalidError{err}
 	}
 	if d.Wake {
-		_, err = s.Waking.AppendAndEnqueue(ctx, st.SessionID, st.Seq, next.WorkClass(), envelopes, events...)
+		_, err = s.Waking.AppendAndEnqueue(ctx, st.SessionID, st.Seq, workqueue.Wake{Class: next.WorkClass(), Admission: d.Admission}, envelopes, events...)
 	} else {
 		_, err = s.Log.Append(ctx, st.SessionID, st.Seq, envelopes, events...)
 	}
@@ -255,11 +267,8 @@ func (s *Store) commit(ctx context.Context, st *State, d Decision) error {
 	if err != nil {
 		return err
 	}
-	for _, e := range events {
-		if err := st.Apply(e); err != nil {
-			return err
-		}
-	}
+	// 追加成功且删除复查通过后，才发布已校验的投影。失败路径保留原投影。
+	*st = *next
 	return nil
 }
 
@@ -267,6 +276,8 @@ func (s *Store) commit(ctx context.Context, st *State, d Decision) error {
 type Decision struct {
 	Events []*v2.Event
 	Wake   bool
+	// Admission 是本次唤醒的入队限制，只在开启新交互执行时设置。
+	Admission workqueue.Admission
 	// PreserveEventID 是批次中已用 ids.Generator.ForSession 分配 ID 的事件。
 	PreserveEventID *v2.Event
 }

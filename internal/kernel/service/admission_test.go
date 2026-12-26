@@ -193,8 +193,8 @@ func TestSubmitRechecksAdmissionWhenSteerBecomesRun(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.want != nil && (result != nil || st.Active() != nil || len(st.Executions) != 1) {
-				t.Fatalf("rejected input started an exec: %+v, execs %d", result, len(st.Executions))
+			if tc.want != nil && (result != nil || st.Active() != nil || st.Executions.Len() != 1) {
+				t.Fatalf("rejected input started an exec: %+v, execs %d", result, st.Executions.Len())
 			}
 			if tc.want == nil && (result == nil || result.Steered || st.Active() == nil || st.Active().ExecID != result.ExecID) {
 				t.Fatalf("missing delegated exec: %+v", result)
@@ -269,5 +269,153 @@ func TestQueueAdmissionNonBlockingAndCancelledCtx(t *testing.T) {
 	}
 	if stats.calls.Load() != 1 {
 		t.Fatalf("expected singleflight Depths call count = 1, got %d", stats.calls.Load())
+	}
+}
+
+type sampledStats struct {
+	calls  int
+	err    error
+	depths []workqueue.Depth
+}
+
+func (s *sampledStats) Depths(context.Context) ([]workqueue.Depth, error) {
+	s.calls++
+	return s.depths, s.err
+}
+
+func TestQueueAdmissionFailedRefresh(t *testing.T) {
+	clk := clock.NewFake(time.Unix(1000, 0))
+	stats := &sampledStats{depths: interactiveWait("busy", time.Minute)}
+	a := &service.QueueAdmission{Stats: stats, MaxWait: time.Second, Clock: clk}
+	check := func(line string, want error) {
+		t.Helper()
+		if err := a.Admit(t.Context(), line); !errors.Is(err, want) {
+			t.Fatalf("line %s: %v, want %v", line, err, want)
+		}
+	}
+	check("busy", service.ErrOverloaded)
+	clk.Advance(3 * time.Second)
+	stats.err = errors.New("statistics unavailable")
+	for range 10 {
+		check("busy", service.ErrOverloaded)
+		check("quiet", nil)
+	}
+	if stats.calls != 2 {
+		t.Fatalf("failed refresh repeated %d times", stats.calls-1)
+	}
+	clk.Advance(3 * time.Second)
+	stats.err, stats.depths = nil, nil
+	check("busy", nil)
+}
+
+func TestAdmissionFullRetryAndSteer(t *testing.T) {
+	ctx := t.Context()
+	s, clk, sid := scheduleService(t, "UTC")
+	s.MaxReadyPerClass = 1
+	var first *service.SubmitResult
+	// 交错两次同 ID 提交，后一次在队列检查时才发现第一次已经写入。
+	s.Store.Waking = &hookedWaking{WakingLog: s.Store.Waking, before: func() {
+		var err error
+		first, err = s.SubmitWithID(ctx, sid, "same", model.TextBlocks("first"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}}
+	retry, err := s.SubmitWithID(ctx, sid, "same", model.TextBlocks("first"))
+	if err != nil || !retry.Duplicate || retry.ExecID != first.ExecID {
+		t.Fatalf("retry = %+v, %v", retry, err)
+	}
+	steer, err := s.SubmitWithID(ctx, sid, "more", model.TextBlocks("steer"))
+	if err != nil || !steer.Steered || steer.ExecID != first.ExecID {
+		t.Fatalf("steer = %+v, %v", steer, err)
+	}
+	other, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u2", TargetID: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var busy *service.OverloadedError
+	if res, err := s.SubmitWithID(ctx, other, "later", model.TextBlocks("new")); res != nil || !errors.As(err, &busy) || !busy.RetryAt.After(clk.Now()) {
+		t.Fatalf("new = %+v, %v", res, err)
+	}
+	if res, err := s.SubmitDelegated(ctx, other, "later", model.TextBlocks("child"), nil); err != nil || res.Duplicate || res.Steered {
+		t.Fatalf("child = %+v, %v", res, err)
+	}
+	if err := s.Interrupt(ctx, sid, first.ExecID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAdmissionRejectsRedoWithoutSuperseding(t *testing.T) {
+	s, sid, original := redoFixture(t)
+	s.MaxReadyPerClass = 1
+	if res, err := s.Redo(t.Context(), sid, "retry", original); res != nil || !errors.Is(err, service.ErrOverloaded) {
+		t.Fatalf("redo = %+v, %v", res, err)
+	}
+	st, err := s.Load(t.Context(), sid)
+	if err != nil || st.Active() != nil || st.SupersededExecs[original] {
+		t.Fatalf("rejected redo changed original: %v", err)
+	}
+}
+
+func TestUserAdmissionUsesSessionOwner(t *testing.T) {
+	ctx := t.Context()
+	s, clk, sid := scheduleService(t, "UTC")
+	s.MaxActivePerUser = 1
+	submit := func(id string) (*service.SubmitResult, error) {
+		return s.SubmitWithID(ctx, id, "first", model.TextBlocks("first"))
+	}
+	if res, err := submit(sid); err == nil || res != nil || errors.Is(err, service.ErrOverloaded) {
+		t.Fatalf("missing key: %+v, %v", res, err)
+	}
+	s.SessionKeySecret = make([]byte, 32)
+	first, err := submit(sid)
+	if err != nil || first.Duplicate || first.Steered {
+		t.Fatalf("first: %+v, %v", first, err)
+	}
+	retry, err := submit(sid)
+	if err != nil || !retry.Duplicate || retry.ExecID != first.ExecID {
+		t.Fatalf("duplicate: %+v, %v", retry, err)
+	}
+	if res, err := s.Submit(ctx, sid, model.TextBlocks("steer")); err != nil || !res.Steered {
+		t.Fatalf("steer: %+v, %v", res, err)
+	}
+	create := func(user string) string {
+		t.Helper()
+		id, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: user, TargetID: "a"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	other := create("u")
+	var busy *service.OverloadedError
+	if res, err := submit(other); res != nil || !errors.As(err, &busy) || !busy.RetryAt.After(clk.Now()) {
+		t.Fatalf("same owner: %+v, %v", res, err)
+	}
+	if res, err := submit(create("u2")); err != nil || res.Duplicate || res.Steered {
+		t.Fatalf("different owner: %+v, %v", res, err)
+	}
+	if res, err := s.SubmitDelegated(ctx, other, "first", model.TextBlocks("child"), nil); err != nil || res.Duplicate || res.Steered {
+		t.Fatalf("delegated: %+v, %v", res, err)
+	}
+}
+
+func TestUserAdmissionRejectsRedoWithoutSuperseding(t *testing.T) {
+	ctx := t.Context()
+	s, sid, original := redoFixture(t)
+	s.MaxActivePerUser, s.SessionKeySecret = 1, make([]byte, 32)
+	other, err := s.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Submit(ctx, other, model.TextBlocks("first")); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := s.Redo(ctx, sid, "retry", original); res != nil || !errors.Is(err, service.ErrOverloaded) {
+		t.Fatalf("redo = %+v, %v", res, err)
+	}
+	st, err := s.Load(ctx, sid)
+	if err != nil || st.Active() != nil || st.SupersededExecs[original] {
+		t.Fatalf("rejected redo changed original: %v", err)
 	}
 }

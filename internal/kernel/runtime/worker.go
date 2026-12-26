@@ -328,17 +328,16 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		w.readDeadline = time.Time{}
 	}
 	if exec == nil {
-		if w.st.Closed == nil {
-			if doneExec := pendingDoneExecution(w.st); doneExec != nil {
-				handled, err := w.dispatchPendingEffect(ctx, doneExec.ExecID)
-				if handled || err != nil {
-					return true, err
-				}
-				return true, w.parkExecution(ctx, doneExec, w.now().Add(w.cfg.ApprovalTimeout))
+		pending, failed := w.st.DoneWork()
+		if pending != nil {
+			handled, err := w.dispatchPendingEffect(ctx, pending.ExecID)
+			if handled || err != nil {
+				return true, err
 			}
-			if failedExec := unhandledFailedDoneExecution(w.st); failedExec != nil {
-				return true, w.failPostDoneExecution(ctx, failedExec, failedExec.UnhandledFailedEffectReason(w.st), "effect failed after done")
-			}
+			return true, w.parkExecution(ctx, pending, w.now().Add(w.cfg.ApprovalTimeout))
+		}
+		if failed != nil {
+			return true, w.failPostDoneExecution(ctx, failed, failed.UnhandledFailedEffectReason(w.st), "effect failed after done")
 		}
 		if open := w.st.OpenSchedules(); w.cfg.Schedules != nil && len(open) > 0 && !open[0].NextDue.After(w.now()) {
 			err := w.cfg.Schedules.FireSchedule(ctx, w.st, open[0].Created.GetScheduleId())
@@ -362,7 +361,24 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		if until, ok := w.st.NextScheduleDue(); ok {
 			return true, w.park(ctx, until)
 		}
+		// 本轮投影已没有待办。只能确认读到的事件，不能吞掉并发的新输入或普通唤醒。
+		w.lease.HandledThrough = w.st.Seq
 		return true, w.release(ctx, true)
+	}
+	// 上一轮结束后若新输入已经到达，交回队尾再认领。保留当前执行内部的连续步骤，
+	// 不给尚未开始的新执行写挂起事件，也不消耗它的接管预算。
+	if w.execID != "" && exec.ExecID != w.execID {
+		if last := w.st.Executions.Get(w.execID); last != nil && last.Status.Terminal() {
+			// 新输入可能使上一轮的派发提交冲突。交回队列之前先推进仍然可派发的动作，
+			// 不等待外部回执或尚未通过的审批。
+			if last.Status == session.ExecutionDone && w.st.Closed == nil && hasDispatchWork(w.st, last, w.now()) {
+				handled, err := w.dispatchPendingEffect(ctx, last.ExecID)
+				if handled || err != nil {
+					return true, err
+				}
+			}
+			return true, w.release(ctx, false)
+		}
 	}
 	if !w.cfg.Pool.Admits(w.st.WorkClass()) {
 		return true, w.handOff(ctx, exec, "pool")

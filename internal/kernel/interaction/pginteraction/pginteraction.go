@@ -94,31 +94,29 @@ func (s Store) write(ctx context.Context, sid string, after uint64, events []*v2
 	if len(events) == 0 {
 		return nil
 	}
-	key := sid
 	return pg.InTx(ctx, s.Pool, func(tx pgx.Tx) error {
 		end := after + uint64(len(events))
-		if after == 0 {
-			if _, err := tx.Exec(ctx, `INSERT INTO interaction_index_state (session_id, indexed_through_seq)
-				VALUES ($1,0) ON CONFLICT DO NOTHING`, key); err != nil {
-				return err
-			}
-		}
 		start := after
 		if appendOnly {
 			// 冷索引保持原水位，第一条需要查索引的请求补读缺失前缀。
-			tag, err := tx.Exec(ctx, `UPDATE interaction_index_state SET indexed_through_seq = $3
-				WHERE `+sessionMatch+` AND indexed_through_seq = $2`, key, after, end)
+			updated, err := advanceWatermark(ctx, tx, sid, after, end)
 			if err != nil {
 				return err
 			}
-			if tag.RowsAffected() == 0 {
+			if !updated {
 				if interaction.RequiresWatermark(events) {
 					return interaction.ErrNotReady
 				}
 				return nil
 			}
 		} else {
-			err := tx.QueryRow(ctx, watermark+` FOR UPDATE`, key).Scan(&start)
+			if after == 0 {
+				if _, err := tx.Exec(ctx, `INSERT INTO interaction_index_state (session_id, indexed_through_seq)
+				VALUES ($1,0) ON CONFLICT DO NOTHING`, sid); err != nil {
+					return err
+				}
+			}
+			err := tx.QueryRow(ctx, watermark+` FOR UPDATE`, sid).Scan(&start)
 			if errors.Is(err, pgx.ErrNoRows) || err == nil && start < after {
 				return interaction.ErrGap
 			}
@@ -126,18 +124,32 @@ func (s Store) write(ctx context.Context, sid string, after uint64, events []*v2
 				return err
 			}
 		}
-		changes := &batchChanges{sid: key}
+		changes := &batchChanges{sid: sid}
 		for seq := start + 1; seq <= end; seq++ {
 			interaction.Apply(changes, seq, events[seq-after-1])
 		}
 		if !appendOnly {
-			changes.batch.Queue(`UPDATE interaction_index_state SET indexed_through_seq = $2 WHERE `+sessionMatch, key, end)
+			changes.batch.Queue(`UPDATE interaction_index_state SET indexed_through_seq = $2 WHERE `+sessionMatch, sid, end)
 		}
 		if changes.batch.Len() == 0 {
 			return nil
 		}
 		return tx.SendBatch(ctx, &changes.batch).Close()
 	})
+}
+
+// 新会话在一次往返中建立水位。旧页重试与回填相遇时不能回退，非首页也不能越过缺口。
+func advanceWatermark(ctx context.Context, tx pgx.Tx, sid string, after, end uint64) (bool, error) {
+	if after == 0 {
+		tag, err := tx.Exec(ctx, `INSERT INTO interaction_index_state (session_id, indexed_through_seq)
+			VALUES ($1, $2) ON CONFLICT (session_id) DO UPDATE
+			SET indexed_through_seq = EXCLUDED.indexed_through_seq
+			WHERE interaction_index_state.indexed_through_seq = 0`, sid, end)
+		return tag.RowsAffected() != 0, err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE interaction_index_state SET indexed_through_seq = $3
+		WHERE `+sessionMatch+` AND indexed_through_seq = $2`, sid, after, end)
+	return tag.RowsAffected() != 0, err
 }
 
 type batchChanges struct {

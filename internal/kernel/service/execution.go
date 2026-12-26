@@ -88,8 +88,8 @@ func (l executionLog) Append(ctx context.Context, sid string, seq uint64, out []
 
 type executionWaking struct{ eventlog.WakingLog }
 
-func (w executionWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	return executionAppendResult(w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, out, events...))
+func (w executionWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	return executionAppendResult(w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, out, events...))
 }
 
 func executionAppendResult(seq uint64, err error) (uint64, error) {

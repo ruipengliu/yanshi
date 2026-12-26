@@ -66,7 +66,7 @@ func (w *World) stepEffects(quiescing bool) error {
 		}
 		return w.finishEffect(ctx, e)
 	}
-	if e.abandonedClaim == 0 && (e.scenario == effectKeyedRetry || e.scenario == effectPolled) {
+	if e.abandonedClaim == 0 && (e.scenario == effectKeyedRetry || e.scenario == effectQueryableRetry || e.scenario == effectPolled) {
 		claims, err := w.stores.Effects.ClaimDueReconciles(ctx, time.Duration(2+w.effectRNG.IntN(5))*time.Second, 1)
 		if err != nil {
 			return err
@@ -215,7 +215,7 @@ func (w *World) finishEffect(ctx context.Context, e *simEffect) error {
 	if err != nil {
 		return err
 	}
-	track := st.EffectStates[key.EffectID]
+	track := st.EffectStates.Get(key.EffectID)
 	projectedCancel := v2.CancelDisposition_CANCEL_DISPOSITION_NONE
 	if cancel == effect.CancelRequested {
 		projectedCancel = v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED
@@ -235,6 +235,12 @@ func (w *World) finishEffect(ctx context.Context, e *simEffect) error {
 	}
 	if e.abandonedClaim != 0 {
 		w.Stats.EffectsTakeovers++
+	}
+	if e.scenario == effectQueryableRetry {
+		if e.abandonedClaim == 0 || e.calls != 1 || e.polls != 1 {
+			return fmt.Errorf("invariant: recovered via %d polls and %d deliveries after a lost receipt", e.polls, e.calls)
+		}
+		w.Stats.EffectsRecoveredByQuery++
 	}
 	w.Stats.EffectsKeyedRetries += e.calls - 1
 	w.Stats.EffectsPolls += e.polls

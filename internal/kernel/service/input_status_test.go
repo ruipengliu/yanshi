@@ -374,7 +374,7 @@ func referenceInputStatus(t *testing.T, events []*v2.Event, inputID string) serv
 	if ref == nil {
 		return out
 	}
-	exec := st.Executions[ref.ExecID]
+	exec := st.Executions.Get(ref.ExecID)
 	out.Found, out.InputID, out.ExecID = true, inputID, ref.ExecID
 	out.ExecStatus, out.ExecEpoch = exec.Status, exec.ExecEpoch
 	for i, e := range events {

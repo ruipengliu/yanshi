@@ -163,12 +163,12 @@ func testTreeBudget(t *testing.T, backend string) {
 		locations[loc] = true
 		st, err := core.Service.Load(ctx, id)
 		executionMust(t, err)
-		if len(st.Executions) != 1 {
+		if st.Executions.Len() != 1 {
 			t.Fatalf("missing execution for %s", name)
 		}
-		for _, ex := range st.Executions {
+		for _, ex := range st.Executions.All {
 			if name == "leaf" || name == "right" {
-				if len(ex.EffectIDs) == 1 && st.EffectStates[ex.EffectIDs[0]].OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+				if len(ex.EffectIDs) == 1 && st.EffectStates.Get(ex.EffectIDs[0]).OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
 					accepted++
 				}
 				if len(ex.EffectIDs) == 0 && ex.FailureCode == "budget_exceeded" {

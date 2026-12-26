@@ -36,7 +36,8 @@ func benchCmd(args []string) error {
 	rate := fs.Float64("rate", 0, "每秒请求提交数；大于 0 时按固定计划开放式到达")
 	targetID := fs.String("target", "bench", "Execution Target ID")
 	key := fs.String("key", os.Getenv("YANSHI_KEY"), "业务线私钥；为空时不带令牌")
-	runTimeout := fs.Duration("run-timeout", 2*time.Minute, "等待首条公开 OutputDelivered 的上限，含 HTTP 提交，适用于回复型目标")
+	success := fs.String("success-event", "execution_done", "成功标准为 execution_done 或 first_output_delivered")
+	runTimeout := fs.Duration("run-timeout", 2*time.Minute, "单次执行的总等待上限，含 HTTP 提交")
 	out := fs.String("out", "", "把结果写为 JSON")
 	_ = fs.Parse(args)
 	if *sessions <= 0 || *duration <= 0 || *warmup < 0 || *runTimeout <= 0 || *rate < 0 || math.IsNaN(*rate) || math.IsInf(*rate, 0) || *rate > 1e6 {
@@ -58,7 +59,10 @@ func benchCmd(args []string) error {
 			return errors.New("servers must contain HTTP URLs")
 		}
 	}
-	rec := &benchRecorder{duration: *duration}
+	if *success != "execution_done" && *success != "first_output_delivered" {
+		return errors.New("invalid -success-event")
+	}
+	rec := &benchRecorder{duration: *duration, firstOutput: *success == "first_output_delivered"}
 	var followers sync.WaitGroup
 	makeUser := func(i int) *benchUser {
 		u := &benchUser{urls: urls, target: *targetID, timeout: *runTimeout, rec: rec,
@@ -372,8 +376,19 @@ func (u *benchUser) followOnce(ctx context.Context, base, sid string, last *stri
 				}
 				switch p := e.GetPayload().(type) {
 				case *v2.Event_OutputDelivered:
-					// 普通 SSE 公开交付事实，不公开提案终态。按执行号统计首条回复。
-					send(benchSignal{execID: p.OutputDelivered.GetExecId(), status: "completed", at: now})
+					if u.rec != nil && u.rec.firstOutput {
+						send(benchSignal{execID: p.OutputDelivered.GetExecId(), status: "completed", at: now})
+					}
+				case *v2.Event_ProposalAccepted:
+					switch p.ProposalAccepted.GetControlKind() {
+					case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
+						if u.rec != nil && u.rec.firstOutput {
+							continue
+						}
+						send(benchSignal{execID: p.ProposalAccepted.GetExecId(), status: "completed", at: now})
+					case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+						send(benchSignal{execID: p.ProposalAccepted.GetExecId(), status: "failed", at: now})
+					}
 				case *v2.Event_OutputBlocked:
 					send(benchSignal{execID: p.OutputBlocked.GetExecId(), status: "failed", at: now})
 				case *v2.Event_ExecutionInterrupted:

@@ -15,6 +15,8 @@ import (
 var (
 	// ErrEmpty 表示当前没有可认领的 Session。
 	ErrEmpty = errors.New("workqueue: empty")
+	// ErrFull 表示本次有容量限制的唤醒被拒绝，未写入任何事件。
+	ErrFull = errors.New("workqueue: full")
 	// ErrLeaseLost 表示租约已过期并可能已被他人认领。
 	ErrLeaseLost = errors.New("workqueue: lease lost")
 )
@@ -62,6 +64,47 @@ func (p Priority) String() string {
 type Class struct {
 	BusinessLine string
 	Priority     Priority
+}
+
+// UserTag 由服务端从会话的业务线和用户派生。零值不跟踪，禁止用作指标标签。
+type UserTag [32]byte
+
+// Bytes 供持久化队列写入，零值对应 SQL NULL。
+func (t UserTag) Bytes() []byte {
+	if t == (UserTag{}) {
+		return nil
+	}
+	return t[:]
+}
+
+// Admission 只随开启新交互执行的决策传递。上限为零时关闭对应检查。
+// 两项检查都在会话所在分片、同一工作类别内执行。
+type Admission struct {
+	// MaxReady 限制同类可认领的会话数量。
+	MaxReady int
+	// MaxActivePerUser 统计当前用户已接收且尚未办结或停放的会话，含已租出的项。
+	MaxActivePerUser int
+	UserTag          UserTag
+}
+
+func (a Admission) Enabled() bool {
+	return a.MaxReady > 0 || a.MaxActivePerUser > 0
+}
+
+// Wake 描述本次原子追加。后续普通唤醒保留队列中的用户标记，永远不继承准入检查。
+type Wake struct {
+	Class Class
+	Admission
+}
+
+func (w Wake) Validate(events int) error {
+	if w.MaxReady < 0 || w.MaxActivePerUser < 0 || w.Enabled() && events == 0 {
+		return errors.New("workqueue: invalid admission limit or missing events")
+	}
+	if (w.MaxActivePerUser > 0) != (w.UserTag != (UserTag{})) {
+		return errors.New("workqueue: user limit and tag must be set together")
+	}
+	return nil
 }
 
 // Work 是活跃 Run 已经做的工作；没有活跃 Run 时为零值。
@@ -113,6 +156,9 @@ type Lease struct {
 	Expires time.Time
 	// Waited 是这项工作在被认领之前已可认领多久（排队等待；租约过期后被接管的，从过期时算起）。
 	Waited time.Duration
+	// HandledThrough 仅用于本次 Release(done=true)，表示已检查到该事件且无待办。
+	// 零值不确认任何唤醒。普通入队和该序号以后的唤醒仍须再次领取。
+	HandledThrough uint64
 }
 
 type Queue interface {
@@ -136,7 +182,8 @@ type Queue interface {
 	Park(ctx context.Context, lease *Lease, until time.Time) error
 
 	// Release 归还租约。done=true 表示 Session 已无待办工作，从队列移除
-	// （除非认领后又被 Enqueue）；done=false 表示立即可被他人认领。类别更新为 lease.Class（见 ReturnedClass）。
+	// （普通入队或 HandledThrough 未覆盖的唤醒除外）。done=false 表示立即可被他人认领。
+	// 类别更新为 lease.Class（见 ReturnedClass）。
 	Release(ctx context.Context, lease *Lease, done bool) error
 }
 

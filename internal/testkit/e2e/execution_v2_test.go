@@ -173,7 +173,7 @@ func TestExecutionV2EndToEndAndStepToken(t *testing.T) {
 	runWorkerSteps(t, w, 10, func() bool {
 		cur, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		r := cur.Executions[sub.ExecID]
+		r := cur.Executions.Get(sub.ExecID)
 		return r != nil && r.Status == session.ExecutionDone
 	})
 
@@ -188,8 +188,8 @@ func TestExecutionV2EndToEndAndStepToken(t *testing.T) {
 
 	st, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
-	r := st.Executions[sub.ExecID]
-	exec := st.Executions[sub.ExecID]
+	r := st.Executions.Get(sub.ExecID)
+	exec := st.Executions.Get(sub.ExecID)
 	if exec == nil || exec.Active || exec.Status != session.ExecutionDone || exec.StartSeq != r.StartSeq || len(exec.PendingEffectIDs(st)) != 0 {
 		t.Fatalf("unexpected execution projection: %+v (run start seq=%d)", exec, r.StartSeq)
 	}
@@ -307,7 +307,7 @@ func TestExecutionV2StartSeqCaps8MiBWindow(t *testing.T) {
 	runWorkerSteps(t, w, 10, func() bool {
 		cur, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		r := cur.Executions[sub.ExecID]
+		r := cur.Executions.Get(sub.ExecID)
 		return r != nil && r.Status == session.ExecutionDone
 	})
 
@@ -316,7 +316,7 @@ func TestExecutionV2StartSeqCaps8MiBWindow(t *testing.T) {
 	}
 	cur, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
-	newRun := cur.Executions[sub.ExecID]
+	newRun := cur.Executions.Get(sub.ExecID)
 	if len(captured.GetNewFacts()) == 0 || captured.GetNewFacts()[0].GetSeq() != newRun.StartSeq {
 		t.Fatalf("expected new_facts to start at requested_seq=%d, got first seq=%d (total=%d)",
 			newRun.StartSeq, captured.GetNewFacts()[0].GetSeq(), len(captured.GetNewFacts()))
@@ -390,7 +390,7 @@ func TestExecutionV2BarrierExhaustionAndRollover(t *testing.T) {
 	runWorkerSteps(t, w, 20, func() bool {
 		st, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		return st.Active() == nil && len(st.Executions) >= 2
+		return st.Active() == nil && st.Executions.Len() >= 2
 	})
 
 	// 初始 1 次 + MaxBarrierRetries(2) = 3 次决策，之后稳定失败并滚动到下一 Run。
@@ -399,18 +399,18 @@ func TestExecutionV2BarrierExhaustionAndRollover(t *testing.T) {
 	}
 	st, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
-	firstExec := st.Executions[sub.ExecID]
+	firstExec := st.Executions.Get(sub.ExecID)
 	if firstExec == nil || firstExec.Status != session.ExecutionFailed || firstExec.FailureCode != "barrier_exhausted" {
 		t.Fatalf("expected first execution failed with barrier_exhausted, got %+v", firstExec)
 	}
 	runs := st.Executions
 	var secondExec *session.Execution
-	for id, ex := range runs {
+	for id, ex := range runs.All {
 		if id != sub.ExecID {
 			secondExec = ex
 		}
 	}
-	if len(runs) != 2 || secondExec == nil || secondExec.Status != session.ExecutionDone {
+	if runs.Len() != 2 || secondExec == nil || secondExec.Status != session.ExecutionDone {
 		t.Fatalf("expected [failed, done] runs, got %+v", runs)
 	}
 	wantSteered := []string{"steer-1", "steer-2", "steer-3"}
@@ -481,7 +481,7 @@ func TestExecutionV2MultiBusinessLineIsolation(t *testing.T) {
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			r := st.Executions[sub.ExecID]
+			r := st.Executions.Get(sub.ExecID)
 			return r != nil && r.Status == session.ExecutionDone
 		})
 	}
@@ -585,8 +585,8 @@ func TestExecutionV2InterruptDuringDecideFencesTokenAndLateProposal(t *testing.T
 
 	st, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
-	r := st.Executions[sub.ExecID]
-	exec := st.Executions[sub.ExecID]
+	r := st.Executions.Get(sub.ExecID)
+	exec := st.Executions.Get(sub.ExecID)
 	if r == nil || r.Status != session.ExecutionInterrupted || exec == nil || exec.Active || exec.Status != session.ExecutionInterrupted || exec.ExecEpoch != 2 {
 		t.Fatalf("unexpected run/exec after interrupt: run=%+v exec=%+v", r, exec)
 	}
@@ -666,11 +666,11 @@ func TestExecutionV2InterruptCancelsPendingEffects(t *testing.T) {
 
 	st, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
-	effID := st.Executions[sub.ExecID].EffectIDs[0]
-	if r := st.Executions[sub.ExecID]; r == nil || r.Status != session.ExecutionInterrupted {
+	effID := st.Executions.Get(sub.ExecID).EffectIDs[0]
+	if r := st.Executions.Get(sub.ExecID); r == nil || r.Status != session.ExecutionInterrupted {
 		t.Fatalf("expected run interrupted, got %+v", r)
 	}
-	track := st.EffectStates[effID]
+	track := st.EffectStates.Get(effID)
 	if track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH ||
 		track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED {
 		t.Fatalf("unexpected effect track after interrupt: %+v", track)
@@ -733,7 +733,7 @@ func TestExecutionV2RedoCreatesNewExecutionAndFiltersHistory(t *testing.T) {
 	runWorkerSteps(t, w, 10, func() bool {
 		st, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		return st.Executions[run1.ExecID].Status == session.ExecutionDone
+		return st.Executions.Get(run1.ExecID).Status == session.ExecutionDone
 	})
 
 	run2, err := core.Service.Redo(t.Context(), sid, "redo-1", run1.ExecID)
@@ -745,14 +745,14 @@ func TestExecutionV2RedoCreatesNewExecutionAndFiltersHistory(t *testing.T) {
 	runWorkerSteps(t, w, 10, func() bool {
 		st, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		r := st.Executions[run2.ExecID]
+		r := st.Executions.Get(run2.ExecID)
 		return r != nil && r.Status == session.ExecutionDone
 	})
 
 	st, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
-	if !st.SupersededExecs[run1.ExecID] || st.Executions[run2.ExecID] == nil || st.Executions[run2.ExecID].ExecID != run2.ExecID {
-		t.Fatalf("unexpected redo state: superseded=%v exec=%+v", st.SupersededExecs, st.Executions[run2.ExecID])
+	if !st.SupersededExecs[run1.ExecID] || st.Executions.Get(run2.ExecID) == nil || st.Executions.Get(run2.ExecID).ExecID != run2.ExecID {
+		t.Fatalf("unexpected redo state: superseded=%v exec=%+v", st.SupersededExecs, st.Executions.Get(run2.ExecID))
 	}
 
 	// 验证即使在 StartSeq=0 从头构建 DecideRequest 时，也不会将已重答 run1 的脏事件带入 new_facts。
@@ -851,13 +851,13 @@ func TestExecutionV2SessionClosedAndDeletionStopWakeup(t *testing.T) {
 	runWorkerSteps(t, w, 10, func() bool {
 		st, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		r := st.Executions[sub.ExecID]
+		r := st.Executions.Get(sub.ExecID)
 		return r != nil && r.Status == session.ExecutionWaiting
 	})
 
 	st, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
-	effID := st.Executions[sub.ExecID].PendingEffectIDs(st)[0]
+	effID := st.Executions.Get(sub.ExecID).PendingEffectIDs(st)[0]
 
 	if len(receiver.dispatched) != 1 || receiver.dispatched[0].EffectID != effID {
 		t.Fatal("expected exactly one delivery before close")
@@ -1013,13 +1013,13 @@ func TestExecutionV2OutputModerationBlockAndUnavailableRetry(t *testing.T) {
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			r := st.Executions[sub.ExecID]
+			r := st.Executions.Get(sub.ExecID)
 			return r != nil && r.Status == session.ExecutionFailed && r.FailureCode == "moderation_blocked" && len(r.PendingEffectIDs(st)) == 0
 		})
 
 		st, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		effID := st.Executions[sub.ExecID].EffectIDs[0]
+		effID := st.Executions.Get(sub.ExecID).EffectIDs[0]
 		row, err := stores.Effects.Get(t.Context(), effect.Key{SessionID: sid, EffectID: effID})
 		executionMust(t, err)
 		if row.ParamsJSON != "" || row.SafetyProjectionProto != "" {
@@ -1102,7 +1102,7 @@ func TestExecutionV2OutputModerationBlockAndUnavailableRetry(t *testing.T) {
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			r := st.Executions[sub.ExecID]
+			r := st.Executions.Get(sub.ExecID)
 			return r != nil && modCalls.Load() == 1 && len(r.PendingEffectIDs(st)) == 1
 		})
 
@@ -1111,7 +1111,7 @@ func TestExecutionV2OutputModerationBlockAndUnavailableRetry(t *testing.T) {
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			r := st.Executions[sub.ExecID]
+			r := st.Executions.Get(sub.ExecID)
 			return r != nil && r.Status == session.ExecutionDone && len(r.PendingEffectIDs(st)) == 0
 		})
 		if decideCalls.Load() != 1 || modCalls.Load() != 2 {
@@ -1172,7 +1172,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			r := st.Executions[sub.ExecID]
+			r := st.Executions.Get(sub.ExecID)
 			return r != nil && r.Status == session.ExecutionDone
 		})
 
@@ -1190,7 +1190,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		}
 		_, err = core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 			ProposalId: "prop-reserved-active", ExecId: sub2.ExecID, ExecEpoch: 1,
-			ExpectedStateRev: st2.Executions[sub2.ExecID].StateRev, ConsumedSeq: st2.Seq,
+			ExpectedStateRev: st2.Executions.Get(sub2.ExecID).StateRev, ConsumedSeq: st2.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
 			Intents: []*v2.EffectIntent{badIntent},
@@ -1230,7 +1230,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		}
 		_, err = core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 			ProposalId: "prop-revoked-s1", ExecId: sub.ExecID, ExecEpoch: 1,
-			ExpectedStateRev: st.Executions[sub.ExecID].StateRev, ConsumedSeq: st.Seq,
+			ExpectedStateRev: st.Executions.Get(sub.ExecID).StateRev, ConsumedSeq: st.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
 			Intents: []*v2.EffectIntent{intent},
@@ -1240,7 +1240,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		}
 		after, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		if len(after.EffectStates) != 0 {
+		if after.EffectStates.Len() != 0 {
 			t.Fatalf("expected zero committed effects, got %+v", after.EffectStates)
 		}
 	})
@@ -1304,7 +1304,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		}
 		_, err = core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 			ProposalId: "prop-" + sub.ExecID, ExecId: sub.ExecID, ExecEpoch: 1,
-			ExpectedStateRev: st0.Executions[sub.ExecID].StateRev, ConsumedSeq: st0.Seq,
+			ExpectedStateRev: st0.Executions.Get(sub.ExecID).StateRev, ConsumedSeq: st0.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
 			Intents: []*v2.EffectIntent{intent},
@@ -1325,7 +1325,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			r := st.Executions[sub.ExecID]
+			r := st.Executions.Get(sub.ExecID)
 			return r != nil && r.Status == session.ExecutionFailed && r.FailureCode == "source_revoked" && len(r.PendingEffectIDs(st)) == 0
 		})
 
@@ -1415,7 +1415,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		}
 		_, err = core.Service.SubmitProposal(t.Context(), sidB, &v2.Proposal{
 			ProposalId: "prop-" + subB.ExecID, ExecId: subB.ExecID, ExecEpoch: 1,
-			ExpectedStateRev: stB0.Executions[subB.ExecID].StateRev, ConsumedSeq: stB0.Seq,
+			ExpectedStateRev: stB0.Executions.Get(subB.ExecID).StateRev, ConsumedSeq: stB0.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
 			Intents: []*v2.EffectIntent{intentB},
@@ -1459,7 +1459,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sidB)
 			executionMust(t, err)
-			r := st.Executions[subB.ExecID]
+			r := st.Executions.Get(subB.ExecID)
 			return r != nil && r.Status == session.ExecutionFailed && r.FailureCode == "source_revoked" && len(r.PendingEffectIDs(st)) == 0
 		})
 

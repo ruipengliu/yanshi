@@ -126,8 +126,9 @@ type conn struct {
 	// text 为 true 时以 protojson 文本帧收发，由第一帧（Hello）的类型决定。
 	text bool
 	// features 在握手期间设置，之后只读。
-	features *v2.StreamFeatures
-	writer   frameWriter
+	features   *v2.StreamFeatures
+	writer     frameWriter
+	deliveries deliveries
 }
 
 var pj = protojson.MarshalOptions{UseProtoNames: true}
@@ -302,14 +303,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-type deliveryKey struct {
-	callID            string
-	epoch, deliveryNo uint64
-}
-
 // 同一连接上可重投新序号。撤回按调用去重，每个调用只发一次 Cancel。
 func (g *Gateway) deliver(ctx context.Context, c *conn, nc *node.Conn) error {
-	sent := map[deliveryKey]bool{}
 	for {
 		pending, version, err := g.Hub.Inbox.PendingItems(ctx, nc.EndUser, nc.NodeID)
 		if err != nil {
@@ -322,7 +317,7 @@ func (g *Gateway) deliver(ctx context.Context, c *conn, nc *node.Conn) error {
 				return node.ErrUnsupportedPayload
 			}
 			live[id] = true
-			key := deliveryKey{callID: id}
+			var epoch, number uint64
 			ci := item.GetControlledInvoke()
 			if ci != nil {
 				if nc.DispatchSelection.GetVersion() != 1 {
@@ -330,9 +325,9 @@ func (g *Gateway) deliver(ctx context.Context, c *conn, nc *node.Conn) error {
 					continue
 				}
 				req := ci.Dispatch.Request
-				key.epoch, key.deliveryNo = req.DispatchEpoch, req.DeliveryNo
+				epoch, number = req.DispatchEpoch, req.DeliveryNo
 			}
-			if sent[key] {
+			if !c.deliveries.begin(id, epoch, number) {
 				continue
 			}
 			if ci != nil {
@@ -343,19 +338,9 @@ func (g *Gateway) deliver(ctx context.Context, c *conn, nc *node.Conn) error {
 			if err != nil {
 				return err
 			}
-			sent[key] = true
 		}
-		cancelled := map[string]bool{}
-		for k := range sent {
-			if live[k.callID] {
-				continue
-			}
-			delete(sent, k)
-			if cancelled[k.callID] {
-				continue
-			}
-			cancelled[k.callID] = true
-			if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Cancel{Cancel: &v2.Cancel{CallId: k.callID}}}); err != nil {
+		for _, id := range c.deliveries.withdrawn(live) {
+			if err := c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Cancel{Cancel: &v2.Cancel{CallId: id}}}); err != nil {
 				return err
 			}
 		}
@@ -424,6 +409,8 @@ func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle fu
 		if res.GetDispatchBinding() != nil && nc.DispatchSelection.GetVersion() != 1 {
 			return node.ErrConflict
 		}
+		binding := res.GetDispatchBinding()
+		c.deliveries.answer(res.GetCallId(), binding.GetDispatchEpoch(), binding.GetDeliveryNo())
 		nodeID := nc.NodeID
 		if err := g.Hub.Result(ctx, nc.EndUser, nodeID, res); err != nil {
 			// 未确认的结果会在重连后因重新投递而再次返回。

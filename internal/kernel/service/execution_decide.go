@@ -42,7 +42,7 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
 		return nil, err
 	}
-	exec := st.Executions[execID]
+	exec := st.Executions.Get(execID)
 	if st.Closed != nil || exec == nil || !exec.Active || exec.ConsumedSeq > st.Seq || !executionSourceRunOpen(st, exec) {
 		return nil, ErrConflict
 	}
@@ -167,7 +167,7 @@ func (s *Service) AuthorizeExecutionModel(ctx context.Context, token string) (*s
 	if err != nil {
 		return nil, binding, life, err
 	}
-	exec := st.Executions[claim.ExecID]
+	exec := st.Executions.Get(claim.ExecID)
 	if st.Closed != nil || exec == nil || !exec.Active || exec.ExecEpoch != claim.ExecEpoch ||
 		!executionSourceRunOpen(st, exec) ||
 		st.Created.GetBusinessLine() != claim.BusinessLine || st.Created.GetEndUser() != claim.EndUser {

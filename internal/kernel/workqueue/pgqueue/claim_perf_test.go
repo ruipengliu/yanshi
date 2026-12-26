@@ -21,8 +21,8 @@ func TestClaimUsesPartialIndexesAndSuppressesLeasedNotify(t *testing.T) {
 
 	// 写入 2000 条活跃租约与 2000 条未到期停放项（ord 均早于就绪项），验证认领不会扫描它们。
 	if _, err := pool.Exec(ctx, `
-		INSERT INTO work_items (session_id, leased, holder, token, lease_expires, ord, business_line, priority, ready_at)
-		SELECT 'leased-' || i, true, 'w', i, $1, nextval('work_seq'), 'bench', 2, $2
+		INSERT INTO work_items (session_id, leased, holder, token, lease_expires, ord, business_line, priority, ready_at, admission_user)
+		SELECT 'leased-' || i, true, 'w', i, $1, nextval('work_seq'), 'bench', 2, $2, decode(lpad(to_hex(i), 64, '0'), 'hex')
 		FROM generate_series(1, 2000) i`, clk.Now().Add(time.Minute), clk.Now()); err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +87,34 @@ func TestClaimUsesPartialIndexesAndSuppressesLeasedNotify(t *testing.T) {
 		t.Fatalf("expected O(1) buffer hits with 4000 non-claimable rows, got plan: %s", planJSON)
 	}
 	t.Logf("claim EXPLAIN shared hit blocks with 4000 non-claimable rows: %d", root[0].Plan.SharedHitBlocks)
+
+	// 直接解释生产查询。跳过唯一的一条就绪项后，不应继续扫描四千条未到期记录。
+	err = pool.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+atCapacitySQL,
+		"bench", int16(workqueue.Interactive), clk.Now(), 1).Scan(&planJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(planJSON, &root); err != nil {
+		t.Fatal(err)
+	}
+	if len(root) == 0 || root[0].Plan.SharedHitBlocks > 64 {
+		t.Fatalf("admission scanned unavailable rows: %s", planJSON)
+	}
+	t.Logf("admission EXPLAIN shared hit blocks with 4000 non-claimable rows: %d", root[0].Plan.SharedHitBlocks)
+
+	// 查找已占用名额的用户，2000 条活跃租约各有不同的标签。
+	err = pool.QueryRow(ctx, "EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+userCapacitySQL,
+		"bench", int16(workqueue.Interactive), workqueue.UserTag{31: 1}.Bytes(), "ses_v1_000_000_new", 0).Scan(&planJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(planJSON, &root); err != nil {
+		t.Fatal(err)
+	}
+	if len(root) == 0 || root[0].Plan.SharedHitBlocks > 64 {
+		t.Fatalf("user admission scanned unrelated rows: %s", planJSON)
+	}
+	t.Logf("user admission EXPLAIN shared hit blocks with 4000 non-claimable rows: %d", root[0].Plan.SharedHitBlocks)
 
 	// 验证已租出项再次 Enqueue 只置 dirty，不发 TopicWork 通知。
 	listenConn, err := pool.Acquire(ctx)

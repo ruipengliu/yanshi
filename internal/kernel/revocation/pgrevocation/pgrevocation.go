@@ -66,15 +66,17 @@ func (s Store) Revoke(ctx context.Context, r revocation.Record) (revocation.Reco
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = revocation.ErrInvalid
 	}
-	return out, err
+	return out, pg.SlotError(err)
 }
 
 func (s Store) Get(ctx context.Context, k revocation.Key) (revocation.Record, bool, error) {
 	if err := pg.CheckPool(ctx, nil); err != nil {
 		return revocation.Record{}, false, err
 	}
-	r, err := scan(k, s.Pool.QueryRow(ctx, `SELECT `+fields+` FROM source_revocations
-		WHERE end_user=$1 AND business_line=$2 AND source_kind=$3 AND source_id=$4`, k.EndUser, k.BusinessLine, k.Kind, k.ID))
+	r, err := pg.UserRow(ctx, s.Pool, k.EndUser, func(row pgx.Row) (revocation.Record, error) {
+		return scan(k, row)
+	}, `SELECT `+fields+` FROM source_revocations
+        WHERE end_user=$1 AND business_line=$2 AND source_kind=$3 AND source_id=$4`, k.EndUser, k.BusinessLine, k.Kind, k.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return revocation.Record{}, false, nil
 	}

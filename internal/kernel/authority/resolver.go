@@ -245,7 +245,7 @@ func (r *Resolver) CheckChildDelegationLimits(ctx context.Context, st *session.S
 	}
 	open := 0
 	if r.Effects != nil {
-		for effID, track := range st.EffectStates {
+		for effID, track := range st.EffectStates.All {
 			if effID == excludeEffectID ||
 				track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
 				track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {

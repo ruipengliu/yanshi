@@ -25,12 +25,12 @@ type hookedWaking struct {
 	calls  int
 }
 
-func (w *hookedWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *hookedWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if hook := w.before; hook != nil {
 		w.before = nil
 		hook()
 	}
-	n, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+	n, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
 	if err == nil {
 		w.calls++
 		if w.lose {

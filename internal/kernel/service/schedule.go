@@ -193,7 +193,7 @@ func (s *Service) FireSchedule(ctx context.Context, st *session.State, scheduleI
 			&v2.Event{Envelope: envelope, Payload: &v2.Event_ScheduleFired{ScheduleFired: &v2.ScheduleFired{ScheduleId: scheduleID, DueAt: scheduleTS(c.Fire), NextDue: scheduleTS(c.Next), ExecId: execID}}},
 			&v2.Event{Envelope: envelope, Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: execID, Input: item.Created.GetInput(), InputId: session.ScheduleInputID(scheduleID, c.Fire), Schedule: &v2.ScheduleMark{ScheduleId: scheduleID, DueAt: scheduleTS(c.Fire)}}}},
 		)
-		fired, prev = true, lastInputAt(st)
+		fired, prev = true, st.Executions.LastRequestedAt()
 		return session.Decision{Events: events}, nil
 	})
 	if err != nil {

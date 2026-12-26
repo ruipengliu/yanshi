@@ -354,7 +354,7 @@ func TestCallLongTaskAndApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	effID := ""
-	for id, tr := range st2.EffectStates {
+	for id, tr := range st2.EffectStates.All {
 		if tr.Approval != nil && tr.Decision == nil {
 			effID = id
 		}

@@ -71,17 +71,25 @@ func checkInputID(inputID string) error {
 	return nil
 }
 
-// newExecutionInputEvents 只在决定开启新执行的那次重算中检查准入和配额。插话在冲突后可能变成新执行。
-func (s *Service) newExecutionInputEvents(ctx context.Context, st *session.State, req *v2.InputAccepted, admission bool) ([]*v2.Event, error) {
+// newExecutionInput 只在决定开启新执行的那次重算中检查准入和配额。插话在冲突后可能变成新执行。
+func (s *Service) newExecutionInput(ctx context.Context, st *session.State, req *v2.InputAccepted, admission bool) (session.Decision, error) {
 	if err := s.admitRun(ctx, st, admission); err != nil {
-		return nil, err
+		return session.Decision{}, err
 	}
 	if req.GetRedoOf() != "" {
 		// 补齐所读前缀，旧执行的交互必须与本次重答一起失效。
 		if _, err := s.lookupInteraction(ctx, st, ""); err != nil {
-			return nil, err
+			return session.Decision{}, err
 		}
 	}
 	req.ExecId = "exec_" + s.Store.IDs()
-	return []*v2.Event{{Payload: &v2.Event_InputAccepted{InputAccepted: req}}}, nil
+	d := session.Decision{Events: []*v2.Event{{Payload: &v2.Event_InputAccepted{InputAccepted: req}}}, Wake: true}
+	if admission {
+		var err error
+		d.Admission, err = s.queueAdmission(st.Created.GetBusinessLine(), st.Created.GetEndUser())
+		if err != nil {
+			return session.Decision{}, err
+		}
+	}
+	return d, nil
 }

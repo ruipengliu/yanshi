@@ -72,10 +72,11 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 	}
 	var sent effect.Effect
 	err = s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		if st.Closed != nil || st.DispatchedEffects[effectID] || st.Seq != checkedAt {
+		track, ok := st.EffectStates.Lookup(effectID)
+		if st.Closed != nil || track.Dispatched || st.Seq != checkedAt {
 			return session.Decision{}, ErrConflict
 		}
-		if _, ok := st.EffectStates[effectID]; !ok {
+		if !ok {
 			return session.Decision{}, ErrNotFound
 		}
 		row, err := stores.Effects.Get(ctx, key)
@@ -85,7 +86,7 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 		if row.Key != key || row.AdapterID != adapter.ID {
 			return session.Decision{}, ErrInvalid
 		}
-		exec := st.Executions[row.ExecID]
+		exec := st.Executions.Get(row.ExecID)
 		if exec != nil && !executionSourceRunOpen(st, exec) {
 			return session.Decision{}, ErrConflict
 		}
@@ -112,7 +113,7 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 			return session.Decision{}, effect.ErrInvalid
 		}
 		event := &v2.Event{
-			Envelope: executionEnvelope(st, st.Executions[sent.ExecID]),
+			Envelope: executionEnvelope(st, st.Executions.Get(sent.ExecID)),
 			Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
 				EffectId: sent.EffectID, AdapterId: sent.AdapterID, CapabilityVersion: sent.CapabilityVersion,
 				DeliveryNo: uint64(sent.DeliveryNo), DispatchEpoch: uint64(sent.DispatchEpoch),
@@ -165,7 +166,7 @@ func (s *Service) cancelExecutionEffects(ctx context.Context, st *session.State,
 	if st == nil || st.Closed != nil || s.Effects == nil || s.ExecutionTransaction == nil {
 		return nil
 	}
-	exec := st.Executions[execID]
+	exec := st.Executions.Get(execID)
 	if exec == nil {
 		return nil
 	}
@@ -223,7 +224,7 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 			endUser string
 			needed  bool
 		}{}
-		track, exists := st.EffectStates[effectID]
+		track, exists := st.EffectStates.Lookup(effectID)
 		if !exists {
 			return session.Decision{}, ErrNotFound
 		}
@@ -241,7 +242,7 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 				if err != nil {
 					return session.Decision{}, err
 				}
-				if current.DispatchStage != effect.Ready || current.ApprovalProofID != proofID || current.DeliveryNo != 0 || st.DispatchedEffects[effectID] {
+				if current.DispatchStage != effect.Ready || current.ApprovalProofID != proofID || current.DeliveryNo != 0 || track.Dispatched {
 					return session.Decision{}, ErrConflict
 				}
 			}
@@ -254,17 +255,17 @@ func (s *Service) cancelEffectWithProof(ctx context.Context, sid, effectID, reas
 			return session.Decision{}, err
 		}
 		if (row.AdapterID == effect.NodeAdapterID || row.AdapterID == effect.SandboxAdapterID) &&
-			(row.DispatchStage == effect.DispatchStarted || st.DispatchedEffects[effectID]) {
+			(row.DispatchStage == effect.DispatchStarted || track.Dispatched) {
 			cancelNode.endUser = st.Created.GetEndUser()
 			cancelNode.nodeID = row.Recipient
 			cancelNode.needed = true
 		}
 		if row.AdapterID == effect.ChildExecutionAdapterID &&
-			(row.DispatchStage == effect.DispatchStarted || st.DispatchedEffects[effectID]) {
+			(row.DispatchStage == effect.DispatchStarted || track.Dispatched) {
 			cancelChild.endUser = st.Created.GetEndUser()
 			cancelChild.needed = true
 		}
-		exec := st.Executions[row.ExecID]
+		exec := st.Executions.Get(row.ExecID)
 		if isReplay {
 			return session.Decision{}, nil
 		}
@@ -336,7 +337,7 @@ func (s *Service) checkDispatchStillOpen(ctx context.Context, sid string, key ef
 	if err != nil {
 		return nil, effect.Effect{}, err
 	}
-	if st.Created == nil || st.Closed != nil || !st.DispatchedEffects[key.EffectID] {
+	if st.Created == nil || st.Closed != nil || !st.EffectStates.Get(key.EffectID).Dispatched {
 		return nil, effect.Effect{}, ErrConflict
 	}
 	row, err := s.Effects.Get(ctx, key)
@@ -354,10 +355,24 @@ func (s *Service) checkDispatchStillOpen(ctx context.Context, sid string, key ef
 
 // AuthorizeEffectRetry 在对账器重投前复查已固化的披露约束；对账器独立校验绑定的批准凭证。
 func (s *Service) AuthorizeEffectRetry(ctx context.Context, key effect.Key) error {
-	row, err := s.Effects.Get(ctx, key)
-	if err != nil {
+	_, _, err := s.checkRetryDisclosure(ctx, key)
+	return err
+}
+
+// CheckEffectBeforePoll 复核披露策略并报告首投审批状态。复用同一份会话和账本快照，不签发执行许可。
+func (s *Service) CheckEffectBeforePoll(ctx context.Context, key effect.Key) error {
+	st, row, err := s.checkRetryDisclosure(ctx, key)
+	if err != nil || row.ApprovalProofID == "" {
 		return err
 	}
-	_, err = s.checkEffectDisclosure(ctx, key, row.AdapterID, effect.ApprovalInput{}, nil)
-	return err
+	return row.CheckDispatchApproval(st.Created.GetBusinessLine(), s.KernelKeys)
+}
+
+func (s *Service) checkRetryDisclosure(ctx context.Context, key effect.Key) (*session.State, effect.Effect, error) {
+	st, row, err := s.loadForEffectCheck(ctx, key, true)
+	if err != nil {
+		return nil, effect.Effect{}, err
+	}
+	_, err = s.checkEffectDisclosureWith(ctx, st, row, row.AdapterID, effect.ApprovalInput{}, nil)
+	return st, row, err
 }

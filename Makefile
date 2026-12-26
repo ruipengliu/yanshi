@@ -155,8 +155,10 @@ sim-quick:
 
 # 核心热路径微基准与结构性零退化门禁（不含 -race，避免竞态插桩干扰分配计数）。
 bench-gate: deps-up
-	go test -run '^$$' -bench='^Benchmark(BuildDecideRequest|Check|RestoreSnapshot)$$' -benchmem -benchtime=200ms ./internal/kernel/service ./internal/kernel/session
-	YANSHI_BENCH_GATE=1 go test -v -run '^TestBenchGate$$' -bench=. -benchmem -benchtime=200ms ./internal/testkit/benchgate
+	YANSHI_BENCH_GATE=1 go test -v -run '^Test(BenchGate|ProposalCheckAllocations)$$' -bench=. -benchmem -benchtime=200ms ./internal/testkit/benchgate
+	YANSHI_BENCH_GATE=1 go test -v -run '^TestEffectProjectionMemory$$' ./internal/kernel/session
+	go test -run '^TestMemTxOnlyBacksUpTouchedRows$$' -bench='^BenchmarkMemTx$$' -benchmem -benchtime=200ms ./internal/kernel/effect
+	go test -run '^$$' -bench='^Benchmark(BuildDecideRequest|CommitProjection|Check|ActiveExecution|EffectProjection|TerminalProjection|DoneWork|SnapshotRestore|RestoreSnapshot)$$' -benchmem -benchtime=200ms ./internal/kernel/service ./internal/kernel/session
 
 build: build-yanshi
 

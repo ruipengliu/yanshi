@@ -58,7 +58,7 @@ func TestStalledTakeoversAcrossWorkersAndSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exec := st.Executions["r1"]; exec.Status != session.ExecutionFailed || exec.FailureCode != "max_takeovers_exceeded" || exec.StateRev != 1 {
+	if exec := st.Executions.Get("r1"); exec.Status != session.ExecutionFailed || exec.FailureCode != "max_takeovers_exceeded" || exec.StateRev != 1 {
 		t.Fatalf("poison execution = %+v", exec)
 	}
 	mustStep(t, w)
@@ -201,7 +201,7 @@ func TestWaitingExecutionTakeovers(t *testing.T) {
 				clk.Advance(w.cfg.LeaseTTL)
 			}
 			mustStep(t, w)
-			if got := w.st.Executions["r1"]; got.Status != session.ExecutionFailed || got.FailureCode != "max_takeovers_exceeded" {
+			if got := w.st.Executions.Get("r1"); got.Status != session.ExecutionFailed || got.FailureCode != "max_takeovers_exceeded" {
 				t.Fatalf("unbounded recovery: %+v", got)
 			}
 			wantDispatch := phase == "dispatch" || phase == "approval timeout"
@@ -374,5 +374,70 @@ func TestDuringHeartbeat(t *testing.T) {
 				}
 			})
 		})
+	}
+}
+
+// 终态一可见，客户端可能立即发下一条输入。不能用同一份租约插队，跳过已经排队的其他会话。
+func TestWorkerYieldsBetweenExecutions(t *testing.T) {
+	ctx := t.Context()
+	d := newDrainSetup(t, 0)
+	mustStep(t, d.w)
+	st := d.w.st.Clone()
+	const other = "ses_v1_000_000_s2"
+	if err := d.q.Enqueue(ctx, other, st.WorkClass()); err != nil {
+		t.Fatal(err)
+	}
+	done := &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		ExecId: "r1", ExecEpoch: 1, ProposalId: "finished", StateRev: 1, ConsumedSeq: st.Seq, ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+	}}}
+	next := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r2"}}}
+	if err := d.store.Commit(ctx, st, done, next); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.q.Enqueue(ctx, d.sid, st.WorkClass()); err != nil {
+		t.Fatal(err)
+	}
+	mustStep(t, d.w)
+	if d.w.lease != nil {
+		t.Fatal("worker reused previous execution lease")
+	}
+	for _, want := range []string{other, d.sid} {
+		lease, err := d.q.Claim(ctx, "next", time.Minute, workqueue.Pool{})
+		if err != nil || lease.SessionID != want {
+			t.Fatalf("queue order: got %+v %v, want %s", lease, err, want)
+		}
+	}
+}
+
+func TestWorkerFinishesReadyOutputBeforeYield(t *testing.T) {
+	ctx := t.Context()
+	d := newDrainSetup(t, 0)
+	mustStep(t, d.w)
+	st := d.w.st.Clone()
+	done := &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		ExecId: "r1", ExecEpoch: 1, ProposalId: "done", StateRev: 1, ConsumedSeq: st.Seq, EffectIds: []string{"answer"},
+		ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
+	}}}
+	next := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r2"}}}
+	if err := d.store.Commit(ctx, st, done, next); err != nil {
+		t.Fatal(err)
+	}
+	dispatched := 0
+	d.w.cfg.ExecutionService = fakeExecService{dispatch: func(ctx context.Context, st *session.State, id string) (bool, error) {
+		if id != "r1" {
+			t.Fatalf("unexpected execution %s", id)
+		}
+		dispatched++
+		return true, d.store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+			EffectId: "answer", AdapterId: "output", CapabilityVersion: "1",
+		}}})
+	}}
+	mustStep(t, d.w)
+	if dispatched != 1 || d.w.lease == nil {
+		t.Fatalf("dispatch count %d", dispatched)
+	}
+	mustStep(t, d.w)
+	if dispatched != 1 || d.w.lease != nil || !d.q.Has(d.sid) {
+		t.Fatal("expected next execution to be queued once")
 	}
 }

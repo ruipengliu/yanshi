@@ -41,6 +41,7 @@ func Run(t *testing.T, newStores func(*testing.T, clock.Clock) Stores) {
 	run(t, newStores, "proposal", proposals)
 	run(t, newStores, "cancel", cancellation)
 	run(t, newStores, "late_evidence", lateEvidence)
+	run(t, newStores, "complete_output", completeOutput)
 	run(t, newStores, "claim", claim)
 	run(t, newStores, "tombstone", tombstone)
 	run(t, newStores, "approved_execution", approvedExecution)
@@ -563,5 +564,71 @@ func prepare(t *testing.T, s Stores, c *clock.Fake) {
 		}
 		_, err = s.Effects.BumpAuthorizationEpoch(ctx, in.Key)
 		wantError(t, err, effect.ErrTransition)
+	}
+}
+
+func completeOutput(t *testing.T, s Stores, c *clock.Fake) {
+	ctx := t.Context()
+	create := func(id, adapter string) effect.Effect {
+		t.Helper()
+		in := newEffect(t, c, id)
+		in.AdapterID, in.ParamsJSON, in.SafetyProjectionProto = adapter, "{}", "projection"
+		_, err := s.Effects.Create(ctx, in)
+		must(t, err)
+		got, err := s.Effects.Get(ctx, in.Key)
+		must(t, err)
+		return got
+	}
+	proof := effect.VerifiedApproval{}
+	external := create("remote", "external")
+	_, err := s.Effects.CompleteOutput(ctx, external, proof, "r")
+	wantError(t, err, effect.ErrInvalid)
+	cancelled := create("cancelled", effect.OutputAdapterID)
+	_, err = s.Effects.RequestCancel(ctx, cancelled.Key)
+	must(t, err)
+	_, err = s.Effects.CompleteOutput(ctx, cancelled, proof, "r")
+	wantError(t, err, effect.ErrConflict)
+
+	row := create("output", effect.OutputAdapterID)
+	stale := row
+	stale.ParamsJSON = "other"
+	_, err = s.Effects.CompleteOutput(ctx, stale, proof, "r")
+	wantError(t, err, effect.ErrConflict)
+	// 派发检查通过后回执失败，不能留下半次交付。
+	_, err = s.Effects.CompleteOutput(ctx, row, proof, "")
+	wantError(t, err, effect.ErrInvalid)
+	got, err := s.Effects.Get(ctx, row.Key)
+	must(t, err)
+	if got != row {
+		t.Fatal("failed output changed ledger")
+	}
+
+	// 两个 Worker 拿到同一个审核版本，最多一个能写入。
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	for range 2 {
+		wg.Go(func() {
+			_, err := s.Effects.CompleteOutput(ctx, row, proof, "r")
+			results <- err
+		})
+	}
+	wg.Wait()
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	must(t, first)
+	wantError(t, second, effect.ErrConflict)
+	got, err = s.Effects.Get(ctx, row.Key)
+	must(t, err)
+	if got.OutcomeKnowledge != effect.Succeeded || got.DispatchStage != effect.DispatchStarted ||
+		got.DeliveryNo != 1 || got.DispatchEpoch != 1 || !got.NextReconcileAt.IsZero() ||
+		got.ParamsJSON != "" || got.SafetyProjectionProto != "" {
+		t.Fatal("output was not settled and scrubbed exactly once")
+	}
+	_, inserted, err := s.Effects.RecordEvidence(ctx, evidence(got, "r", effect.Succeeded))
+	must(t, err)
+	if inserted {
+		t.Fatal("missing atomic output receipt")
 	}
 }

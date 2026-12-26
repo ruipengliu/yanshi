@@ -404,9 +404,9 @@ type memExecutionWaking struct {
 	pending *memExecutionAppend
 }
 
-func (w memExecutionWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w memExecutionWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	return w.pending.stage(sid, seq, len(events), func() error {
-		_, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+		_, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
 		return err
 	})
 }

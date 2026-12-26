@@ -49,11 +49,11 @@ func (s *Service) RecordUnknownEffectOutcome(ctx context.Context, row effect.Eff
 		return err
 	}
 	return s.updateExecution(ctx, row.SessionID, func(_ context.Context, _ ExecutionStores, st *session.State) (session.Decision, error) {
-		if st.Closed != nil || !st.DispatchedEffects[row.EffectID] {
+		if st.Closed != nil {
 			return session.Decision{}, nil
 		}
-		track, ok := st.EffectStates[row.EffectID]
-		if !ok || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+		track := st.EffectStates.Get(row.EffectID)
+		if !track.Dispatched || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
 			return session.Decision{}, nil
 		}
 		factID, err := executionID("fact", st.SessionID, row.EffectID, "unknown")
@@ -69,7 +69,7 @@ func (s *Service) RecordUnknownEffectOutcome(ctx context.Context, row effect.Eff
 		}
 		return session.Decision{
 			Events: []*v2.Event{{
-				Envelope: executionEnvelope(st, st.Executions[row.ExecID]),
+				Envelope: executionEnvelope(st, st.Executions.Get(row.ExecID)),
 				Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
 					EffectId:          row.EffectID,
 					FactId:            factID,

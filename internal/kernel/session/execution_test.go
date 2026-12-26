@@ -31,8 +31,8 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	takeover := proto.CloneOf(start)
 	takeover.GetExecutionStarted().ExecEpoch = 2
 	mustApply(clone, takeover)
-	if st.Executions["exec"].ExecEpoch != 1 || clone.Executions["exec"].StateRev != 1 ||
-		clone.Executions["exec"].BizStateVersion != "state-v1" {
+	if st.Executions.Get("exec").ExecEpoch != 1 || clone.Executions.Get("exec").StateRev != 1 ||
+		clone.Executions.Get("exec").BizStateVersion != "state-v1" {
 		t.Fatal("takeover changed earlier projection or lost recovery state")
 	}
 	if err := applyNext(clone, proto.CloneOf(start)); err == nil {
@@ -57,7 +57,7 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	if err != nil || !session.Equal(clone, restored) {
 		t.Fatalf("snapshot mismatch: %v", err)
 	}
-	exec := restored.Executions["exec"]
+	exec := restored.Executions.Get("exec")
 	if exec.Active || exec.Status != session.ExecutionInterrupted || exec.ExactSnapshot != nil || exec.ExactSnapshotRef != "artifact://example" {
 		t.Fatalf("unexpected recovered execution: %+v", exec)
 	}
@@ -66,14 +66,14 @@ func TestExecutionTakeoverAndSnapshot(t *testing.T) {
 	unknown.GetEffectEvidenceRecorded().OutcomeKnowledge = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN
 	unknown.GetEffectEvidenceRecorded().FactId = "unknown"
 	mustApply(restored, unknown)
-	if restored.Executions["exec"].ExactSnapshotRef == "" {
+	if restored.Executions.Get("exec").ExactSnapshotRef == "" {
 		t.Fatal("unknown lost recovery reference")
 	}
 	mustApply(restored, evidence)
-	if restored.Executions["exec"].ExactSnapshotRef != "" || !restored.DispatchedEffects["effect"] || clone.Executions["exec"].ExactSnapshotRef == "" {
+	if restored.Executions.Get("exec").ExactSnapshotRef != "" || !restored.EffectStates.Get("effect").Dispatched || clone.Executions.Get("exec").ExactSnapshotRef == "" {
 		t.Fatal("late settlement damaged effect index or prior snapshot")
 	}
-	if restored.EffectStates["effect"].OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+	if restored.EffectStates.Get("effect").OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
 		t.Fatal("late evidence did not update effect state")
 	}
 }
@@ -139,7 +139,7 @@ func TestExecutionControlRecovery(t *testing.T) {
 			if err != nil || !session.Equal(st, restored) {
 				t.Fatalf("snapshot recovery: %v", err)
 			}
-			exec := restored.Executions["exec"]
+			exec := restored.Executions.Get("exec")
 			if exec.Status != tc.status || exec.ControlKind != tc.kind || exec.FailureCode != p.GetFailureCode() || !slices.Equal(exec.WaitEffectIDs, p.GetWaitEffectIds()) {
 				t.Fatalf("recovered execution = %+v", exec)
 			}
@@ -148,7 +148,7 @@ func TestExecutionControlRecovery(t *testing.T) {
 			if err := applyNext(restored, takeover); (err == nil) != exec.Active {
 				t.Fatalf("takeover = %v, active = %v", err, exec.Active)
 			}
-			exec = restored.Executions["exec"]
+			exec = restored.Executions.Get("exec")
 			if exec.Status != tc.status || exec.ControlKind != tc.kind {
 				t.Fatalf("takeover changed control: %+v", exec)
 			}
@@ -179,7 +179,7 @@ func TestExecutionControlRecovery(t *testing.T) {
 			if err := applyNext(restored, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{By: "user"}}}); err != nil {
 				t.Fatal(err)
 			}
-			closed := restored.Executions["exec"]
+			closed := restored.Executions.Get("exec")
 			want := tc.status
 			if exec.Active {
 				want = session.ExecutionInterrupted
@@ -239,7 +239,7 @@ func TestExecutionStartSeqAndSnapshot(t *testing.T) {
 	if err := applyNext(st, start); err != nil {
 		t.Fatal(err)
 	}
-	exec := st.Executions["exec"]
+	exec := st.Executions.Get("exec")
 	if exec.StartSeq != baseSeq || exec.ConsumedSeq != baseSeq-1 {
 		t.Fatalf("start_seq/consumed_seq = %d/%d, want %d/%d", exec.StartSeq, exec.ConsumedSeq, baseSeq, baseSeq-1)
 	}
@@ -254,8 +254,8 @@ func TestExecutionStartSeqAndSnapshot(t *testing.T) {
 	if err != nil || !session.Equal(st, restored) {
 		t.Fatalf("snapshot mismatch: %v", err)
 	}
-	if restored.Executions["exec"].StartSeq != baseSeq {
-		t.Fatalf("restored start_seq = %d, want %d", restored.Executions["exec"].StartSeq, baseSeq)
+	if restored.Executions.Get("exec").StartSeq != baseSeq {
+		t.Fatalf("restored start_seq = %d, want %d", restored.Executions.Get("exec").StartSeq, baseSeq)
 	}
 
 	// 接管不可篡改已记录的 start_seq，且保留 ConsumedSeq。
@@ -271,9 +271,9 @@ func TestExecutionStartSeqAndSnapshot(t *testing.T) {
 	if err := applyNext(restored, takeover); err != nil {
 		t.Fatal(err)
 	}
-	if restored.Executions["exec"].ConsumedSeq != accepted.GetProposalAccepted().GetConsumedSeq() ||
-		restored.Executions["exec"].StartSeq != baseSeq {
-		t.Fatalf("takeover altered consumed/start seq: %+v", restored.Executions["exec"])
+	if restored.Executions.Get("exec").ConsumedSeq != accepted.GetProposalAccepted().GetConsumedSeq() ||
+		restored.Executions.Get("exec").StartSeq != baseSeq {
+		t.Fatalf("takeover altered consumed/start seq: %+v", restored.Executions.Get("exec"))
 	}
 }
 
@@ -299,7 +299,7 @@ func TestExecutionInterruptAndSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	exec := st.Executions["r-int"]
+	exec := st.Executions.Get("r-int")
 	if !slices.Equal(exec.EffectIDs, []string{"eff-pending"}) || !slices.Equal(exec.PendingEffectIDs(st), []string{"eff-pending"}) {
 		t.Fatalf("unexpected pending effects: %+v", exec)
 	}
@@ -309,7 +309,7 @@ func TestExecutionInterruptAndSnapshot(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	exec = st.Executions["r-int"]
+	exec = st.Executions.Get("r-int")
 	if exec.Active || exec.Status != session.ExecutionInterrupted || exec.ExecEpoch != 2 || len(exec.WaitEffectIDs) != 0 {
 		t.Fatalf("unexpected interrupted execution: %+v", exec)
 	}
@@ -318,8 +318,8 @@ func TestExecutionInterruptAndSnapshot(t *testing.T) {
 	if err != nil || !session.Equal(st, restored) {
 		t.Fatalf("snapshot mismatch after interrupt: %v", err)
 	}
-	if !slices.Equal(restored.Executions["r-int"].EffectIDs, []string{"eff-pending"}) {
-		t.Fatalf("restored EffectIDs mismatch: %v", restored.Executions["r-int"].EffectIDs)
+	if !slices.Equal(restored.Executions.Get("r-int").EffectIDs, []string{"eff-pending"}) {
+		t.Fatalf("restored EffectIDs mismatch: %v", restored.Executions.Get("r-int").EffectIDs)
 	}
 }
 
@@ -365,7 +365,7 @@ func TestTerminalExecutionPayload(t *testing.T) {
 			if err != nil || !session.Equal(st, restored) {
 				t.Fatalf("round trip: %v", err)
 			}
-			for _, ex := range restored.Executions {
+			for _, ex := range restored.Executions.All {
 				if ex.Active || ex.Status != status || ex.ExactSnapshot != nil || ex.StateRev != 1 {
 					t.Fatal("lost terminal index or retained payload")
 				}
@@ -404,7 +404,7 @@ func TestTerminalSnapshotFallbackAndDelta(t *testing.T) {
 			t.Fatal(err)
 		}
 		loaded, err := store.Load(ctx, st.SessionID)
-		if err != nil || !session.Equal(st, loaded) || loaded.Executions["exec"].ExactSnapshot != nil || loaded.Executions["exec"].CallBudget.GetLimit() != 1 {
+		if err != nil || !session.Equal(st, loaded) || loaded.Executions.Get("exec").ExactSnapshot != nil || loaded.Executions.Get("exec").CallBudget.GetLimit() != 1 {
 			t.Fatalf("old=%t delta differs: %v", old, err)
 		}
 	}

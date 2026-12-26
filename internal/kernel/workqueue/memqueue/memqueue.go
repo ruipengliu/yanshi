@@ -3,6 +3,7 @@ package memqueue
 
 import (
 	"context"
+	"math"
 	"sync"
 	"time"
 
@@ -13,12 +14,14 @@ import (
 type item struct {
 	sessionID string
 	class     workqueue.Class
+	user      workqueue.UserTag
 	holder    string
 	token     uint64
 	expires   time.Time
 	leased    bool
 	// dirty 表示租出期间被再次 Enqueue。
-	dirty bool
+	dirty   bool
+	wakeSeq uint64 // dirty 时为待确认的最大事件序号，0 表示含有普通唤醒
 	// parkedUntil 非零时，未租出的 item 在此之前不可认领。
 	parkedUntil time.Time
 	// readyAt 是未租出的 item 变为可认领的时刻（Lease.Waited 与积压统计）。
@@ -53,14 +56,36 @@ func (q *Queue) find(id string) (int, *item) {
 }
 
 func (q *Queue) Enqueue(_ context.Context, sessionID string, class workqueue.Class) error {
-	return q.EnqueueIf(sessionID, class, func() error { return nil })
+	return q.EnqueueIf(sessionID, workqueue.Wake{Class: class}, 0, func() error { return nil })
 }
 
 // EnqueueIf 在持有队列锁时执行 write，write 成功才入队：其他队列操作（认领、挂起、释放）看不到 write 已生效
-// 而尚未入队的状态。memlog 以此实现 eventlog.WakingLog。
-func (q *Queue) EnqueueIf(sessionID string, class workqueue.Class, write func() error) error {
+// 而尚未入队的状态。wakeSeq 为本批最后一个事件的序号，普通入队传 0。
+func (q *Queue) EnqueueIf(sessionID string, wake workqueue.Wake, wakeSeq uint64, write func() error) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	class := wake.Class
+	if wake.Enabled() {
+		now := q.clock.Now()
+		ready, active := 0, 0
+		for _, it := range q.items {
+			if it.class != class {
+				continue
+			}
+			if wake.MaxReady > 0 && it.claimable(now) {
+				ready++
+				if ready >= wake.MaxReady {
+					return workqueue.ErrFull
+				}
+			}
+			if wake.MaxActivePerUser > 0 && it.user == wake.UserTag && it.sessionID != sessionID {
+				active++
+				if active >= wake.MaxActivePerUser {
+					return workqueue.ErrFull
+				}
+			}
+		}
+	}
 	if err := write(); err != nil {
 		return err
 	}
@@ -72,7 +97,18 @@ func (q *Queue) EnqueueIf(sessionID string, class workqueue.Class, write func() 
 	}()
 	now := q.clock.Now()
 	if _, it := q.find(sessionID); it != nil {
+		if wake.MaxActivePerUser > 0 {
+			it.user = wake.UserTag
+		}
 		if it.leased {
+			switch {
+			case !it.dirty:
+				it.wakeSeq = wakeSeq
+			case it.wakeSeq == 0 || wakeSeq == 0:
+				it.wakeSeq = 0
+			default:
+				it.wakeSeq = max(it.wakeSeq, wakeSeq)
+			}
 			it.dirty = true // 归还时才变为可认领
 		} else if now.Before(it.parkedUntil) {
 			it.readyAt = now // 唤醒挂起的
@@ -80,7 +116,7 @@ func (q *Queue) EnqueueIf(sessionID string, class workqueue.Class, write func() 
 		it.parkedUntil, it.class = time.Time{}, class
 		return nil
 	}
-	q.items = append(q.items, &item{sessionID: sessionID, class: class, readyAt: now})
+	q.items = append(q.items, &item{sessionID: sessionID, class: class, readyAt: now, user: wake.UserTag})
 	return nil
 }
 
@@ -180,6 +216,8 @@ func (q *Queue) Park(_ context.Context, l *workqueue.Lease, until time.Time) err
 	if it.dirty {
 		it.dirty, it.parkedUntil, it.readyAt = false, time.Time{}, q.clock.Now()
 	} else {
+		// 真正停放后让出用户名额。租期内有新增唤醒时仍占用。
+		it.user = workqueue.UserTag{}
 		it.parkedUntil, it.readyAt = until, until
 	}
 	q.items = append(append(q.items[:i], q.items[i+1:]...), it)
@@ -193,7 +231,7 @@ func (q *Queue) Release(_ context.Context, l *workqueue.Lease, done bool) error 
 	if it == nil {
 		return workqueue.ErrLeaseLost
 	}
-	if done && !it.dirty {
+	if done && (!it.dirty || it.wakeSeq != 0 && it.wakeSeq <= l.HandledThrough && l.HandledThrough <= math.MaxInt64) {
 		q.items = append(q.items[:i], q.items[i+1:]...)
 		return nil
 	}

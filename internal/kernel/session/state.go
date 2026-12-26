@@ -34,12 +34,10 @@ type State struct {
 	Inputs     []InputRef
 	ActiveCall *ActiveCall
 	// DelegatedExecID 是委托派生的子 Session 中主委托 Execution ID。
-	DelegatedExecID   string
-	Schedules         map[string]*Schedule
-	Executions        map[string]*Execution
-	DispatchedEffects map[string]bool
-	EffectStates      map[string]EffectTrack
-	EffectDisclosures map[string][]byte
+	DelegatedExecID string
+	Schedules       map[string]*Schedule
+	Executions      ExecutionIndex
+	EffectStates    EffectIndex
 	// pendingSchedule 仅在同批 ScheduleFired 与紧随其后的 InputAccepted 之间存在。
 	pendingSchedule *v2.Event
 	// ownedMaps 仅记录运行期独占写权限，不属于快照。nil 与零均视作共享。
@@ -65,37 +63,28 @@ func Reduce(events []*v2.Event) (*State, error) {
 
 // Active 返回当前活跃的 Execution（按 ExecID 稳定排序取首个活跃项）；无活跃执行时返回 nil。
 func (s *State) Active() *Execution {
-	if s == nil || len(s.Executions) == 0 {
+	if s == nil || len(s.Executions.active) == 0 {
 		return nil
 	}
-	var best *Execution
-	for _, exec := range s.Executions {
-		if !exec.Active {
-			continue
-		}
-		if best == nil || exec.ExecID < best.ExecID {
-			best = exec
-		}
-	}
-	return best
+	return s.Executions.active[0]
 }
 
 // HasActiveInputExecution 报告是否存在由非 steered InputAccepted 启动且仍活跃的 Execution。
 // 独立的无输入编排执行（例如理赔主流程）不应阻塞定时任务触发。
 func (s *State) HasActiveInputExecution() bool {
-	if s == nil {
+	if s.Active() == nil {
 		return false
 	}
-	for _, e := range s.History {
-		if in := e.GetInputAccepted(); in != nil && !in.GetSteered() {
-			if exec := s.Executions[in.GetExecId()]; exec != nil && exec.Active {
+	for _, ref := range s.Inputs {
+		if !ref.Steered {
+			if exec := s.Executions.Get(ref.ExecID); exec != nil && exec.Active {
 				return true
 			}
 		}
 	}
-	for _, ref := range s.Inputs {
-		if !ref.Steered {
-			if exec := s.Executions[ref.ExecID]; exec != nil && exec.Active {
+	for _, e := range s.History {
+		if in := e.GetInputAccepted(); in != nil && !in.GetSteered() {
+			if exec := s.Executions.Get(in.GetExecId()); exec != nil && exec.Active {
 				return true
 			}
 		}
@@ -103,19 +92,9 @@ func (s *State) HasActiveInputExecution() bool {
 	return false
 }
 
-// ExecutionStatus 返回指定 execID 的投影条目。
-func (s *State) ExecutionByID(execID string) *Execution {
-	if s == nil {
-		return nil
-	}
-	return s.Executions[execID]
-}
-
 const (
 	executionsMap uint32 = 1 << iota
-	dispatchedMap
 	effectStatesMap
-	disclosuresMap
 	schedulesMap
 	streamToolsMap
 )
@@ -173,16 +152,10 @@ func (s *State) ensureWritable(mask uint32) {
 		return
 	}
 	if need&executionsMap != 0 {
-		s.Executions = maps.Clone(s.Executions)
-	}
-	if need&dispatchedMap != 0 {
-		s.DispatchedEffects = maps.Clone(s.DispatchedEffects)
+		s.Executions = s.Executions.fork()
 	}
 	if need&effectStatesMap != 0 {
-		s.EffectStates = maps.Clone(s.EffectStates)
-	}
-	if need&disclosuresMap != 0 {
-		s.EffectDisclosures = maps.Clone(s.EffectDisclosures)
+		s.EffectStates.items = s.EffectStates.items.fork()
 	}
 	if need&schedulesMap != 0 {
 		s.Schedules = maps.Clone(s.Schedules)
@@ -193,25 +166,14 @@ func (s *State) ensureWritable(mask uint32) {
 	s.ownedMaps.Store(owned | mask)
 }
 
-func cloneByteMap(m map[string][]byte) map[string][]byte {
-	if m == nil {
-		return nil
-	}
-	out := make(map[string][]byte, len(m))
-	for k, v := range m {
-		out[k] = slices.Clone(v)
-	}
-	return out
-}
-
 // Check 校验 events 能否依次应用到 s 之后，不修改 s。
 func (s *State) Check(events ...*v2.Event) error {
-	// 末尾提案没有后继事件需要读取它的写入结果。
+	// 只预演前缀。最后一条提案经过同样的检查，无需再物化一份投影。
 	if n := len(events); n > 0 && events[n-1].GetProposalAccepted() != nil && s.pendingSchedule == nil {
 		st := s
 		if n > 1 {
 			var err error
-			st, err = s.preview(events[:n-1]...)
+			st, err = s.preview(events[:n-1], nil)
 			if err != nil {
 				return err
 			}
@@ -220,29 +182,18 @@ func (s *State) Check(events ...*v2.Event) error {
 		if e.GetSeq() == 0 {
 			e = withSeq(e, st.Seq+1)
 		}
-		err := st.checkHeader(e)
-		if err == nil {
-			err = st.proposalEvent(e, e.GetProposalAccepted(), true)
+		if err := st.checkNext(e); err != nil {
+			return eventError(e, err)
 		}
-		if err != nil {
-			return fmt.Errorf("session %s seq %d: %w", e.GetSessionId(), e.GetSeq(), err)
-		}
-		return nil
+		_, _, err := st.planProposal(e, e.GetProposalAccepted())
+		return eventError(e, err)
 	}
-	_, err := s.preview(events...)
+	_, err := s.preview(events, nil)
 	return err
 }
 
-func (s *State) after(events ...*v2.Event) (*State, error) {
-	cp, err := s.preview(events...)
-	if err == nil {
-		s.shareMaps()
-		cp.copyTaintCache(s)
-	}
-	return cp, err
-}
-
-func (s *State) preview(events ...*v2.Event) (*State, error) {
+// 预演时可以按事件读取应用前的状态。回调不得修改投影，也不能在整批提交前产生外部副作用。
+func (s *State) preview(events []*v2.Event, before func(*State, *v2.Event)) (*State, error) {
 	if s.pendingSchedule != nil {
 		return nil, fmt.Errorf("cannot append after an unpaired ScheduleFired")
 	}
@@ -250,6 +201,9 @@ func (s *State) preview(events ...*v2.Event) (*State, error) {
 	for i, e := range events {
 		if e.GetSeq() == 0 {
 			e = withSeq(e, s.Seq+uint64(i)+1)
+		}
+		if before != nil {
+			before(cp, e)
 		}
 		if err := cp.Apply(e); err != nil {
 			return nil, err
@@ -270,7 +224,11 @@ func withSeq(e *v2.Event, seq uint64) *v2.Event {
 
 // Apply 把一个事件应用到状态上；事件违反状态机时返回错误且状态不变。
 func (s *State) Apply(e *v2.Event) error {
-	if err := s.apply(e); err != nil {
+	return eventError(e, s.apply(e))
+}
+
+func eventError(e *v2.Event, err error) error {
+	if err != nil {
 		return fmt.Errorf("session %s seq %d: %w", e.GetSessionId(), e.GetSeq(), err)
 	}
 	return nil

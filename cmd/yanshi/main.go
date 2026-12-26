@@ -24,7 +24,7 @@ const usageText = `usage: yanshi <command> [flags]
 
 验证与压测:
   conformance [flags]        运行 v2 Decider 协议一致性套件
-  bench [flags]              回复型目标压测，按首条公开回复统计
+  bench [flags]              按执行终态或首条公开回复统计压测结果
 
 运行 yanshi <command> -h 查看参数。`
 

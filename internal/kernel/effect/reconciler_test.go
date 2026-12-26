@@ -91,7 +91,7 @@ func TestReconcilerNeverBlindlyRetries(t *testing.T) {
 	}
 }
 
-func TestReconcilerRetriesWithinWindowThenPolls(t *testing.T) {
+func TestReconcilerRetriesOnlyAfterEmptyPollWithinWindow(t *testing.T) {
 	r, e, c, a := reconcilerFixture(t)
 	e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	e.IdempotencyWindowSeconds = 2
@@ -103,11 +103,11 @@ func TestReconcilerRetriesWithinWindowThenPolls(t *testing.T) {
 	must(t, r.Step(t.Context(), 1))
 	c.Advance(2 * time.Second)
 	must(t, r.Step(t.Context(), 1))
-	if len(a.dispatched) != 2 || len(a.polled) != 1 {
+	if len(a.dispatched) != 2 || len(a.polled) != 3 {
 		t.Fatalf("dispatched=%d polled=%d", len(a.dispatched), len(a.polled))
 	}
 	for i, sent := range a.dispatched {
-		if sent.Key != e.Key || sent.DeliveryNo != int64(i+2) || sent.DispatchEpoch != first.DispatchEpoch {
+		if a.polled[i].DeliveryNo != int64(i+1) || sent.Key != e.Key || sent.DeliveryNo != int64(i+2) || sent.DispatchEpoch != first.DispatchEpoch {
 			t.Fatalf("retry changed identity: %+v", sent)
 		}
 	}
@@ -115,7 +115,7 @@ func TestReconcilerRetriesWithinWindowThenPolls(t *testing.T) {
 	must(t, r.Step(t.Context(), 1))
 	got, err := r.Effects.Get(t.Context(), e.Key)
 	must(t, err)
-	if len(a.polled) != 1 || got.OutcomeKnowledge != effect.Unknown {
+	if len(a.polled) != 3 || got.OutcomeKnowledge != effect.Unknown {
 		t.Fatalf("expired effect = %+v, polled=%d", got, len(a.polled))
 	}
 }
@@ -347,6 +347,28 @@ func TestReconcilerStopsRetryOnInvalidProof(t *testing.T) {
 
 func TestReconcilerUsesRefreshedClosedStateForPoll(t *testing.T) {
 	r, e, _, a := reconcilerFixture(t)
+	e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
+	e.CancelMode = v2.CancelMode_CANCEL_MODE_REQUEST
+	e.AcceptsLateEvidence = false
+	open := true
+	r.SessionStatus = func(context.Context, effect.Effect) (effect.SessionStatus, error) {
+		return effect.SessionStatus{Open: open}, nil
+	}
+	a.cancel = func(effect.Effect) *effect.Evidence {
+		open = false
+		return nil
+	}
+	start(t, r, e)
+	_, err := r.Effects.RequestCancel(t.Context(), e.Key)
+	must(t, err)
+	must(t, r.Step(t.Context(), 1))
+	if len(a.cancelled) != 1 || len(a.dispatched) != 0 || len(a.polled) != 0 {
+		t.Fatalf("closed effect was contacted after cancel: dispatched=%d polled=%d", len(a.dispatched), len(a.polled))
+	}
+}
+
+func TestReconcilerClosesWhileAuthorizingAfterEmptyPoll(t *testing.T) {
+	r, e, _, a := reconcilerFixture(t)
 	e.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 	e.IdempotencyWindowSeconds = 30
 	e.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
@@ -356,12 +378,15 @@ func TestReconcilerUsesRefreshedClosedStateForPoll(t *testing.T) {
 		return effect.SessionStatus{Open: open}, nil
 	}
 	r.AuthorizeDispatch = func(context.Context, effect.Effect) (effect.VerifiedApproval, error) {
+		if len(a.polled) != 1 || !open {
+			t.Fatal("expected exactly one query before authorization")
+		}
 		open = false
 		return effect.VerifiedApproval{}, nil
 	}
 	start(t, r, e)
 	must(t, r.Step(t.Context(), 1))
-	if len(a.dispatched) != 0 || len(a.polled) != 0 {
+	if len(a.dispatched) != 0 || len(a.polled) != 1 {
 		t.Fatalf("closed effect was contacted: dispatched=%d polled=%d", len(a.dispatched), len(a.polled))
 	}
 }

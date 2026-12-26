@@ -33,7 +33,7 @@ func (w *World) expireApprovedEffect(ctx context.Context, e *simEffect) error {
 	if err != nil {
 		return err
 	}
-	if !st.EffectStates[key.EffectID].Decision.GetApproved() {
+	if !st.EffectStates.Get(key.EffectID).Decision.GetApproved() {
 		return errors.New("invariant: approval not committed")
 	}
 	w.effectSim.adapters[e.command.Audience] = e
@@ -51,7 +51,7 @@ func (w *World) expireApprovedEffect(ctx context.Context, e *simEffect) error {
 	if err != nil {
 		return err
 	}
-	if e.calls != 0 || row.DeliveryNo != 0 || row.CancelDisposition != effect.CancelledBeforeDispatch || row.OutcomeKnowledge != effect.FailedConfirmed || after.Seq != st.Seq+1 || after.DispatchedEffects[key.EffectID] || after.EffectStates[key.EffectID].CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH {
+	if e.calls != 0 || row.DeliveryNo != 0 || row.CancelDisposition != effect.CancelledBeforeDispatch || row.OutcomeKnowledge != effect.FailedConfirmed || after.Seq != st.Seq+1 || after.EffectStates.Get(key.EffectID).Dispatched || after.EffectStates.Get(key.EffectID).CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH {
 		return fmt.Errorf("invariant: expired approval %s deliveries=%d calls=%d", key.EffectID, row.DeliveryNo, e.calls)
 	}
 	if err := w.checkEffectBudget(ctx, e, key, usage.BudgetReleasedUnstarted, 0, 0); err != nil {

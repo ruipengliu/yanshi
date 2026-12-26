@@ -80,6 +80,7 @@ type serveConfig struct {
 	moderationKind, moderationURL, moderationTerms  string
 	moderationTimeout                               time.Duration
 	allowUnmoderatedProd                            bool
+	admissionMaxReady, admissionMaxActivePerUser    int
 	admissionMaxWait, admissionResumeWait           time.Duration
 	usageRetention, callPlaybackGrace               time.Duration
 	gatewayUserRPS, gatewayLineRPS                  float64
@@ -161,6 +162,8 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	fs.StringVar(&cfg.moderationTerms, "moderation-terms", "", "mock 提供商关键词文件")
 	fs.DurationVar(&cfg.moderationTimeout, "moderation-timeout", 3*time.Second, "容灾链每个提供商的时限")
 	fs.BoolVar(&cfg.allowUnmoderatedProd, "allow-unmoderated-production", false, "显式允许在 -production 下使用 -moderation=none")
+	fs.IntVar(&cfg.admissionMaxActivePerUser, "admission-max-active-per-user", 0, "每分片每业务线的单用户交互会话上限，含已领取的工作，0 表示关闭")
+	fs.IntVar(&cfg.admissionMaxReady, "admission-max-ready", 0, "每分片每业务线交互队列可认领数达到此值时拒绝新执行，0 表示关闭")
 	fs.DurationVar(&cfg.admissionMaxWait, "admission-max-wait", 0, "Submit 准入等待上限，0 表示不启用")
 	fs.DurationVar(&cfg.admissionResumeWait, "admission-resume-wait", 0, "Submit 准入恢复阈值，默认为上限一半")
 	fs.BoolVar(&cfg.faultsOn, "faults", false, "调试部署：开启服务端故障注入与 /v2/debug/* 接口")
@@ -194,6 +197,15 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 			cfg.targetsExplicit = true
 		}
 	})
+	if cfg.admissionMaxActivePerUser < 0 {
+		return nil, errors.New("-admission-max-active-per-user must be non-negative")
+	}
+	if cfg.admissionMaxReady < 0 {
+		return nil, errors.New("-admission-max-ready must be non-negative")
+	}
+	if cfg.admissionMaxWait < 0 || cfg.admissionResumeWait < 0 || cfg.admissionResumeWait > 0 && cfg.admissionResumeWait >= cfg.admissionMaxWait {
+		return nil, errors.New("-admission-max-wait must be non-negative and -admission-resume-wait must be zero or below the maximum")
+	}
 	if cfg.callPlaybackGrace < 0 {
 		return nil, fmt.Errorf("call-playback-grace must be non-negative")
 	}

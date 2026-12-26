@@ -96,6 +96,10 @@ type Service struct {
 	ConsentEnabled func(string, consent.Kind) bool
 	// Admission 非空时，交互工作积压过高的业务线暂不接受新执行（ErrOverloaded）。
 	Admission Admission
+	// MaxReadyPerClass 由入队事务检查。零值关闭数量限制，等待时间准入独立生效。
+	MaxReadyPerClass int
+	// MaxActivePerUser 仅限制新交互执行，与业务线排队上限可以独立启用。
+	MaxActivePerUser int
 	// RecentDevice 非空时，没有注明来源设备的输入注明 EndUser 最近在前台使用的设备（设备歧义消解）；
 	// 返回空串表示不知道。经 Connection 提交的输入由网关注明来源设备。
 	RecentDevice func(ctx context.Context, businessLine, endUser string) string

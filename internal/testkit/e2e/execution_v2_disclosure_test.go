@@ -107,7 +107,7 @@ func TestExecutionV2OutboxOutputDeliveredAndNoPrematureEmit(t *testing.T) {
 
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			exec := st.Executions[sub.ExecID]
+			exec := st.Executions.Get(sub.ExecID)
 
 			intent := makeOutputIntent(t, "out-1", "client-a", "safe delivered text")
 			_, err = core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
@@ -141,7 +141,7 @@ func TestExecutionV2OutboxOutputDeliveredAndNoPrematureEmit(t *testing.T) {
 			// 2. 派发 OUTPUT 后，同事务可读到精确带 proposal_id、effect_id、run_id 的 output_delivered 及 run_completed。
 			st, err = core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			effectID := st.Executions[exec.ExecID].EffectIDs[0]
+			effectID := st.Executions.Get(exec.ExecID).EffectIDs[0]
 			handled, err := core.Service.DeliverPendingOutput(t.Context(), st, exec.ExecID)
 			executionMust(t, err)
 			if !handled {
@@ -210,7 +210,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 		st, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
 		_, err = core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
-			ProposalId: "prop-mod", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions[sub.ExecID].StateRev,
+			ProposalId: "prop-mod", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions.Get(sub.ExecID).StateRev,
 			ConsumedSeq: st.Seq, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 			Intents: []*v2.EffectIntent{makeOutputIntent(t, "o1", "u", "secret raw text")},
 			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
@@ -219,7 +219,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 
 		st, err = core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		effectID := st.Executions[sub.ExecID].EffectIDs[0]
+		effectID := st.Executions.Get(sub.ExecID).EffectIDs[0]
 		handled, err := core.Service.DeliverPendingOutput(t.Context(), st, sub.ExecID)
 		executionMust(t, err)
 		if !handled {
@@ -262,7 +262,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 		intent := makeOutputIntent(t, "o-rev", "u", "derived answer")
 		intent.SourceDependencies = []*v2.SourceVersion{{SourceKind: "doc", SourceId: "doc-1", SourceEpoch: 1}}
 		_, err = core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
-			ProposalId: "prop-rev", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions[sub.ExecID].StateRev,
+			ProposalId: "prop-rev", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions.Get(sub.ExecID).StateRev,
 			ConsumedSeq: st.Seq, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 			Intents: []*v2.EffectIntent{intent},
 			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
@@ -277,7 +277,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 
 		st, err = core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		effectID := st.Executions[sub.ExecID].EffectIDs[0]
+		effectID := st.Executions.Get(sub.ExecID).EffectIDs[0]
 		handled, err := core.Service.DeliverPendingOutput(t.Context(), st, sub.ExecID)
 		executionMust(t, err)
 		if !handled {
@@ -352,7 +352,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 		runWorkerSteps(t, w, 20, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			return st.Active() == nil && len(st.Executions) >= 2
+			return st.Active() == nil && st.Executions.Len() >= 2
 		})
 		envs, _ := readOutboxV2Until(t, client, part.GetHandle(), part.GetRecoveryToken(), 1)
 		if len(envs) != 1 || envs[0].GetKind() != string(outbox.OutputBlocked) ||
@@ -389,7 +389,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 		st, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
 		_, err = core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
-			ProposalId: "prop-int", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions[sub.ExecID].StateRev,
+			ProposalId: "prop-int", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions.Get(sub.ExecID).StateRev,
 			ConsumedSeq: st.Seq, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 			Intents: []*v2.EffectIntent{makeOutputIntent(t, "o-int", "u", "pending output")},
 			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
@@ -398,7 +398,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 
 		st, err = core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		effectID := st.Executions[sub.ExecID].EffectIDs[0]
+		effectID := st.Executions.Get(sub.ExecID).EffectIDs[0]
 
 		// 派发前中断 Run，须在取消未派发 OUTPUT 同一事务原子产出 output_blocked(reason="interrupted")。
 		executionMust(t, core.Service.Interrupt(t.Context(), sid, sub.ExecID))
@@ -502,7 +502,7 @@ func TestExecutionV2OutboxEffectReconciliationAndRecovery410(t *testing.T) {
 	outIntent := makeOutputIntent(t, "out-ok", "user", "delivered text")
 	_, err = core.Service.SubmitProposal(t.Context(), sid1, &v2.Proposal{
 		ProposalId: "prop-step-0", ExecId: sub1.ExecID, ExecEpoch: 1,
-		ExpectedStateRev: st1.Executions[sub1.ExecID].StateRev, ConsumedSeq: st1.Seq,
+		ExpectedStateRev: st1.Executions.Get(sub1.ExecID).StateRev, ConsumedSeq: st1.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Intents: []*v2.EffectIntent{capIntent, interIntent, outIntent},
 		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
@@ -513,8 +513,8 @@ func TestExecutionV2OutboxEffectReconciliationAndRecovery410(t *testing.T) {
 
 	st1, err = core.Service.Load(t.Context(), sid1)
 	executionMust(t, err)
-	capEffectID := st1.Executions[sub1.ExecID].EffectIDs[0]
-	outEffectID := st1.Executions[sub1.ExecID].EffectIDs[2]
+	capEffectID := st1.Executions.Get(sub1.ExecID).EffectIDs[0]
+	outEffectID := st1.Executions.Get(sub1.ExecID).EffectIDs[2]
 
 	// 派发外部 capability（立即 unknown）、interaction（interaction_pending）和内置 output（output_delivered）。
 	for _, fn := range []func(context.Context, *session.State) (bool, error){
@@ -602,7 +602,7 @@ func TestExecutionV2OutboxEffectReconciliationAndRecovery410(t *testing.T) {
 	st2, err := core.Service.Load(t.Context(), sid2)
 	executionMust(t, err)
 	_, err = core.Service.SubmitProposal(t.Context(), sid2, &v2.Proposal{
-		ProposalId: "prop-2", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: st2.Executions[sub2.ExecID].StateRev,
+		ProposalId: "prop-2", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: st2.Executions.Get(sub2.ExecID).StateRev,
 		ConsumedSeq: st2.Seq, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Intents: []*v2.EffectIntent{makeOutputIntent(t, "o-blk", "u", "blocked text")},
 		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},

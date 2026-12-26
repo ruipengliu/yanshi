@@ -25,6 +25,7 @@ func TestMoveSlotsLateCommit(t *testing.T) {
 	src, n := pgtest.FreshDatabase(t)
 	dst, _ := pgtest.FreshDatabase(t)
 	user, sid, slot := pickUserAndSession(t, func(s int) bool { return s < 128 })
+	mustSucceed(t, pg.SetSlotFences(ctx, dst, []int{slot}, shard.SlotFenced, 0))
 	tx, err := src.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +83,7 @@ func TestMoveSlotsRetryAfterCutover(t *testing.T) {
 	src, n := pgtest.FreshDatabase(t)
 	dst, m := pgtest.FreshDatabase(t)
 	user, sid, slot := pickUserAndSession(t, func(s int) bool { return s < 128 })
+	mustSucceed(t, pg.SetSlotFences(ctx, dst, []int{slot}, shard.SlotFenced, 0))
 	if _, err := pglog.New(src, n).Append(ctx, sid, 0, nil, &v2.Event{Id: "first", Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "b", EndUser: user}}}); err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +121,7 @@ func TestMoveSlotsPrecopyVisibility(t *testing.T) {
 	src, _ := pgtest.FreshDatabase(t)
 	dst, _ := pgtest.FreshDatabase(t)
 	_, sid, slot := pickUserAndSession(t, func(s int) bool { return s < 128 })
+	mustSucceed(t, pg.SetSlotFences(ctx, dst, []int{slot}, shard.SlotFenced, 0))
 	now := clock.NewFake(time.Now().UTC())
 	q := pgqueue.New(src, now, pgqueue.Sessions)
 	class := workqueue.Class{BusinessLine: "b", Priority: workqueue.Interactive}
@@ -201,12 +204,12 @@ func TestSlotGuardCoverage(t *testing.T) {
 	}
 	var ok bool
 	if err := pool.QueryRow(ctx, `WITH slots AS (SELECT n,'ses_v1_0'||substr('0123456789abcdefghijklmnopqrstuv',n/32+1,1)||substr('0123456789abcdefghijklmnopqrstuv',n%32+1,1)||'_0vv_test-ABC_23' AS id FROM generate_series(0,1023) n)
- SELECT bool_and(session_slot(id) IS NOT DISTINCT FROM n AND session_slot('sbx_'||id) IS NOT DISTINCT FROM n) FROM slots`).Scan(&ok); err != nil || !ok {
+ SELECT bool_and(yanshi_session_slot(id) IS NOT DISTINCT FROM n AND yanshi_session_slot('sbx_'||id) IS NOT DISTINCT FROM n) FROM slots`).Scan(&ok); err != nil || !ok {
 		t.Fatalf("session slot encoding: %v", err)
 	}
 	for _, user := range []string{"alice", "用户-甲", "José"} {
 		var slot int
-		if err := pool.QueryRow(ctx, "SELECT end_user_slot($1)", user).Scan(&slot); err != nil || slot != shard.Hash(user) {
+		if err := pool.QueryRow(ctx, "SELECT yanshi_user_slot($1)", user).Scan(&slot); err != nil || slot != shard.Hash(user) {
 			t.Errorf("user slot mismatch: %v", err)
 		}
 	}
@@ -217,6 +220,7 @@ func TestMoveSlotsVerificationRollbackAndResume(t *testing.T) {
 	src, _ := pgtest.Fresh(t)
 	dst, _ := pgtest.Fresh(t)
 	_, sid, slot := pickUserAndSession(t, func(int) bool { return true })
+	mustSucceed(t, pg.SetSlotFences(ctx, dst, []int{slot}, shard.SlotFenced, 0))
 	if _, err := src.Exec(ctx, `INSERT INTO events(session_id,seq,data,schema_version) VALUES($1,1,'a',2)`, sid); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +276,7 @@ func TestSlotGuardUsesTableSchema(t *testing.T) {
 	if _, err := src.Exec(ctx, `INSERT INTO events(session_id,seq,data,schema_version) VALUES($1,1,'a',2)`, sid); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := src.Exec(ctx, `UPDATE slot_guards SET phase='sealed',move_id=gen_random_uuid(),peer_id=gen_random_uuid(),target_shard=1 WHERE slot=$1`, slot); err != nil {
+	if _, err := src.Exec(ctx, `UPDATE slot_fences SET state='fenced',target_shard=1 WHERE slot=$1`, slot); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := src.Begin(ctx)
@@ -281,10 +285,10 @@ func TestSlotGuardUsesTableSchema(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	// 调用者即使在会话的临时 schema 里创建同名可写锁点，也不得覆盖表的真实围栏。
-	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE slot_guards(slot integer,phase text) ON COMMIT DROP`); err != nil {
+	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE slot_fences(slot integer,state text) ON COMMIT DROP`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO pg_temp.slot_guards VALUES($1,'open')`, slot); err != nil {
+	if _, err := tx.Exec(ctx, `INSERT INTO pg_temp.slot_fences VALUES($1,'')`, slot); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, "DELETE FROM events WHERE session_id=$1", sid); !pg.IsUnavailable(err) {

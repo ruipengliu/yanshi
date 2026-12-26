@@ -156,9 +156,26 @@ func (w *World) CheckInvariants() error {
 			return fmt.Errorf("invariant: session %s snapshot diverges from Reduce at seq %d (version %d)", sid, c.seq, session.ProjectionVersion)
 		}
 		active := 0
-		for _, ex := range c.state.Executions {
+		// 用全量遍历独立核对回放与快照各自派生的工作索引。
+		var pending, failed string
+		for _, ex := range c.state.Executions.All {
 			if ex.Active {
 				active++
+			}
+			if c.state.Closed == nil && ex.Status == session.ExecutionDone {
+				if len(ex.PendingEffectIDs(&c.state)) != 0 {
+					if pending == "" || ex.ExecID < pending {
+						pending = ex.ExecID
+					}
+				} else if len(ex.UnhandledFailedEffects(&c.state)) != 0 && (failed == "" || ex.ExecID < failed) {
+					failed = ex.ExecID
+				}
+			}
+		}
+		for _, st := range []*session.State{loaded, &c.state} {
+			p, f := st.DoneWork()
+			if p != st.Executions.Get(pending) || f != st.Executions.Get(failed) {
+				return fmt.Errorf("invariant: post-done work index diverges at seq %d", c.seq)
 			}
 		}
 		if active > 1 {

@@ -116,7 +116,7 @@ func TestManagedCallTakeover(t *testing.T) {
 			runWorkerSteps(t, worker, 10, func() bool {
 				st, err := core.Service.Load(ctx, sid)
 				executionMust(t, err)
-				ex := st.Executions[sub.ExecID]
+				ex := st.Executions.Get(sub.ExecID)
 				return ex != nil && ex.ExecEpoch == 1
 			})
 			if mode == "removed" {
@@ -165,13 +165,13 @@ func TestManagedCallTakeover(t *testing.T) {
 			runWorkerSteps(t, worker, 24, func() bool {
 				st, err := core.Service.Load(ctx, sid)
 				executionMust(t, err)
-				ex := st.Executions[sub.ExecID]
+				ex := st.Executions.Get(sub.ExecID)
 				return ex != nil && (ex.Status == session.ExecutionDone || ex.Status == session.ExecutionFailed)
 			})
 			st, err := core.Service.Load(ctx, sid)
 			executionMust(t, err)
 
-			ex := st.Executions[sub.ExecID]
+			ex := st.Executions.Get(sub.ExecID)
 			if ex.CallBudget.GetVersion() != 1 || ex.ExecEpoch < 2 {
 				t.Fatalf("missing budget or takeover: %+v", ex)
 			}

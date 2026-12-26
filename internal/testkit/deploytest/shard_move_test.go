@@ -178,7 +178,7 @@ func TestShardMoveKernel(t *testing.T) {
 	good := e.createOnShard(owner, 0)
 	for range 3 { // 搬迁前的已确认数据：Run、工具结果与出站信封
 		run := e.kernelInput(moving, "call clock_now {}")
-		e.run(moving, run, "completed")
+		e.waitExecutionDone(moving, run)
 		e.waitCompletion(moving, run, "")
 	}
 	pool := e.shardPools[1]
@@ -205,7 +205,7 @@ func TestShardMoveKernel(t *testing.T) {
 			default:
 			}
 			run := e.kernelInput(moving, "call clock_now {}")
-			e.run(moving, run, "completed")
+			e.waitExecutionDone(moving, run)
 			report.CopyOps++
 		}
 	}()
@@ -257,7 +257,7 @@ func TestShardMoveKernel(t *testing.T) {
 				healthyErr = err
 				return
 			}
-			e.run(good, submitted.ID, "completed")
+			e.waitExecutionDone(good, submitted.ID)
 			report.HealthyOps++
 		}
 	}()
@@ -340,7 +340,7 @@ func TestShardMoveKernel(t *testing.T) {
 	e.verifyInputLoad(loadSession, attempts)
 	// 搬迁后：分片 1 的新 Run、出站消费（旧游标继续）、删除与生产 serve 的身份核验。
 	run := e.kernelInput(moving, "call clock_now {}")
-	e.run(moving, run, "completed")
+	e.waitExecutionDone(moving, run)
 	e.waitCompletion(moving, run, head)
 	e.verifyServeIdentity()
 	if code, _ := e.kernelRequest("DELETE", "/v2/sessions/"+moving, nil, nil); code < 200 || code >= 300 {

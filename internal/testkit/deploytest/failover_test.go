@@ -298,7 +298,7 @@ func TestFailoverKernel(t *testing.T) {
 	must(t, pool.QueryRow(e.ctx, `SELECT stream_epoch FROM outbox_stream`).Scan(&epoch))
 	// 先保留已确认 Event/信封，再让一个真实工具在结果写日志前跨越切换。
 	run := e.kernelInput(bad, "call clock_now {}")
-	e.run(bad, run, "completed")
+	e.waitExecutionDone(bad, run)
 	e.waitCompletion(bad, run, "")
 	_, err = eventlog.ReadAll(e.ctx, e.core.Stores.Log, bad, 0)
 	must(t, err)
@@ -312,7 +312,7 @@ func TestFailoverKernel(t *testing.T) {
 	_, err = blocker.Exec(e.ctx, `SELECT pg_current_xact_id()`)
 	must(t, err)
 	blockedRun := e.kernelInput(bad, "call clock_now {}")
-	e.run(bad, blockedRun, "completed")
+	e.waitExecutionDone(bad, blockedRun)
 	page, err := e.core.Stores.Outbox.Read(e.ctx, outbox.Request{BusinessLine: businessLine, Shard: 1, After: head})
 	must(t, err)
 	if len(page.Events) != 0 {
@@ -372,7 +372,7 @@ func TestFailoverKernel(t *testing.T) {
 				ID string `json:"exec_id"`
 			}
 			must(t, json.Unmarshal(raw, &submitted))
-			e.run(good, submitted.ID, "completed")
+			e.waitExecutionDone(good, submitted.ID)
 			eventually(t, "healthy shard consumes completion during outage", func() bool {
 				page, err := e.core.Stores.Outbox.Read(e.ctx, outbox.Request{BusinessLine: businessLine, Shard: 0, After: healthyCursor, Limit: 1000})
 				must(t, err)
@@ -422,7 +422,7 @@ func TestFailoverKernel(t *testing.T) {
 		t.Fatal("replication changed shard identity/schema/epoch")
 	}
 	close(probe.release)
-	e.run(bad, inflight, "completed")
+	e.waitExecutionDone(bad, inflight)
 	code, raw := e.kernelRequest("POST", "/v2/sessions/"+bad+"/inputs", map[string]string{"input_id": unknownID, "text": "切换期间输入"}, nil)
 	if code != 202 {
 		t.Fatalf("retry input: %d", code)
@@ -444,7 +444,7 @@ func TestFailoverKernel(t *testing.T) {
 		ID string `json:"exec_id"`
 	}
 	must(t, json.Unmarshal(raw, &submitted))
-	e.run(bad, submitted.ID, "completed")
+	e.waitExecutionDone(bad, submitted.ID)
 	after, err := eventlog.ReadAll(e.ctx, e.core.Stores.Log, bad, 0)
 	must(t, err)
 	if len(after) < len(prefix) {

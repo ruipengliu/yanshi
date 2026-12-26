@@ -103,11 +103,8 @@ func (p budgetProbe) Dispatch(ctx context.Context, _ effect.Effect) (*effect.Evi
 }
 
 func TestTracingPreservesAdapterBudgetWithSlowSnapshots(t *testing.T) {
-	for _, dispatch := range []bool{false, true} {
-		name, wantReads, spanName := "poll", 1, tracing.EffectReconcileAttempt
-		if dispatch {
-			name, wantReads, spanName = "dispatch", 3, tracing.EffectDispatch
-		}
+	for _, name := range []string{"poll", "dispatch", "poll_then_dispatch"} {
+		dispatch := name != "poll"
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 			defer cancel()
@@ -138,6 +135,9 @@ func TestTracingPreservesAdapterBudgetWithSlowSnapshots(t *testing.T) {
 				if dispatch {
 					row.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 					row.IdempotencyWindowSeconds = 60
+					if name == "dispatch" {
+						row.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_NONE
+					}
 				}
 				// 此用例只测调用预算，披露策略由独立用例覆盖。
 				ledger := stores.Effects
@@ -145,12 +145,21 @@ func TestTracingPreservesAdapterBudgetWithSlowSnapshots(t *testing.T) {
 				executionMust(t, err)
 				_, err = ledger.MarkDispatchStarted(ctx, key, effect.Dispatch{ReconcileAt: clk.Now()})
 				executionMust(t, err)
-				called := false
+				var calls int
 				r := effect.Reconciler{
 					Clock: clk, Effects: ledger, Tracer: tracer, SessionStatus: core.Service.EffectSessionStatus,
 					OnOutcome: func(context.Context, effect.Effect, bool) {},
 					Adapter: budgetProbe{check: func(callCtx context.Context) {
-						called = true
+						calls++
+						wantReads, spanName := 1, tracing.EffectReconcileAttempt
+						switch name {
+						case "dispatch":
+							wantReads, spanName = 3, tracing.EffectDispatch
+						case "poll_then_dispatch":
+							if calls == 2 {
+								wantReads, spanName = 3, tracing.EffectDispatch
+							}
+						}
 						got, ok := callCtx.Deadline()
 						if !ok || !got.Equal(wantDeadline) || callCtx.Err() != nil {
 							t.Fatalf("tracing=%v: adapter deadline=%v, want %v, err=%v", enabled, got, wantDeadline, callCtx.Err())
@@ -169,8 +178,12 @@ func TestTracingPreservesAdapterBudgetWithSlowSnapshots(t *testing.T) {
 					}},
 				}
 				executionMust(t, r.Step(ctx, 1))
-				if !called {
-					t.Fatalf("tracing=%v: adapter was skipped", enabled)
+				want := 1
+				if name == "poll_then_dispatch" {
+					want = 2
+				}
+				if calls != want {
+					t.Fatalf("tracing=%v: got %d calls, want %d", enabled, calls, want)
 				}
 			}
 		})

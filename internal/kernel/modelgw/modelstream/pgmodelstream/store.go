@@ -135,7 +135,7 @@ func (s Store) Due(ctx context.Context, limit int) ([]modelstream.Record, error)
 		t := s.Clock.Now()
 		now = &t
 	}
-	const order = ` AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=session_slot(session_id) AND f.state='fenced')
+	const order = ` AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=yanshi_session_slot(session_id) AND f.state='fenced')
         ORDER BY lease_until, session_id COLLATE "C", stream_key COLLATE "C", exec_id COLLATE "C", exec_epoch, generation LIMIT $2`
 	// 两类候选分别限批，持续失败的计量回执不能挤占到期封代。
 	rows, err := s.Pool.Query(ctx, `SELECT `+columns+` FROM (

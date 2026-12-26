@@ -1,6 +1,7 @@
 package wiring_test
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,20 @@ func TestExecutionLoopRejectsMissingVersion(t *testing.T) {
 	if loop, ok, err := loops.ExecutionLoop("bl", "assistant", ""); loop != nil || ok || !errors.Is(err, target.ErrInvalid) {
 		t.Fatalf("missing version: loop=%T ok=%t err=%v", loop, ok, err)
 	}
+}
+
+// 只计算真正领到的工作，轮询空队列不计数。此测试在同一协程手动步进。
+type countedSessionQueue struct {
+	workqueue.Queue
+	claims int
+}
+
+func (q *countedSessionQueue) Claim(ctx context.Context, holder string, ttl time.Duration, pool workqueue.Pool) (*workqueue.Lease, error) {
+	l, err := q.Queue.Claim(ctx, holder, ttl, pool)
+	if err == nil {
+		q.claims++
+	}
+	return l, err
 }
 
 type deciderTransport struct{ handler http.Handler }
@@ -237,22 +252,31 @@ func TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance(t *testing.T) {
 	}
 
 	// 2. 用纯 L0 Worker 步进推进执行直到完成。
-	w := runtime.New(k.WorkerConfig("w1", workqueue.Pool{MinPriority: workqueue.Interactive}, nil))
+	cfg := k.WorkerConfig("w1", workqueue.Pool{MinPriority: workqueue.Interactive}, nil)
+	queue := &countedSessionQueue{Queue: cfg.Queue}
+	cfg.Queue = queue
+	w := runtime.New(cfg)
+	idle := false
 	for range 12 {
 		worked, err := w.Step(ctx)
 		if err != nil {
 			t.Fatalf("Worker.Step: %v", err)
 		}
 		if !worked {
+			idle = true
 			break
 		}
+	}
+
+	if !idle || queue.claims != 1 {
+		t.Fatalf("single output: claims=%d idle=%v, want one claim followed by idle", queue.claims, idle)
 	}
 
 	st, err := k.Service.Load(ctx, sid)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	exec := st.Executions[subRes.ExecID]
+	exec := st.Executions.Get(subRes.ExecID)
 	if exec == nil || exec.Status != session.ExecutionDone {
 		t.Fatalf("expected ExecutionDone, got %+v", exec)
 	}

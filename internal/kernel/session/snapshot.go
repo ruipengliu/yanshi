@@ -17,7 +17,7 @@ import (
 )
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增。
-const ProjectionVersion = 57
+const ProjectionVersion = 60
 
 // ErrSnapshotCorrupt 表示快照缓存字节损坏或与当前协议不兼容，读取方可按缓存未命中退回完整日志重放。
 var ErrSnapshotCorrupt = errors.New("session: corrupt snapshot")
@@ -59,7 +59,6 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 		CompactedDisclosure: s.compactedDisclosure,
 		History:             s.History,
 		DelegatedExecId:     s.DelegatedExecID,
-		EffectDisclosures:   cloneByteMap(s.EffectDisclosures),
 	}
 	for key := range s.streamToolRequests {
 		snap.StreamToolRequests = append(snap.StreamToolRequests, &v2.StreamToolRequestKey{
@@ -70,7 +69,8 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 		return cmp.Or(strings.Compare(a.GetStreamId(), b.GetStreamId()), cmp.Compare(a.GetGeneration(), b.GetGeneration()),
 			strings.Compare(a.GetProviderToolCallId(), b.GetProviderToolCallId()))
 	})
-	for _, exec := range s.Executions {
+	snap.Executions = make([]*v2.ExecutionSnapshot, 0, s.Executions.Len())
+	for _, exec := range s.Executions.All {
 		snap.Executions = append(snap.Executions, &v2.ExecutionSnapshot{
 			ExecId:           exec.ExecID,
 			RootExecId:       exec.RootExecID,
@@ -96,18 +96,20 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 			SuspendReason:    exec.SuspendReason,
 			SuspendedUntil:   ts(exec.SuspendedUntil),
 			Resume:           exec.Resume,
+			FirstResultSeq:   exec.FirstResultSeq,
 		})
 	}
-	slices.SortFunc(snap.Executions, func(a, b *v2.ExecutionSnapshot) int {
-		return strings.Compare(a.GetExecId(), b.GetExecId())
-	})
-	for id, dispatched := range s.DispatchedEffects {
-		if dispatched {
+	snap.EffectStates = make([]*v2.EffectStateSnapshot, 0, s.EffectStates.Len())
+	for id, track := range s.EffectStates.All {
+		if track.Dispatched {
 			snap.DispatchedEffects = append(snap.DispatchedEffects, id)
 		}
-	}
-	slices.Sort(snap.DispatchedEffects)
-	for id, track := range s.EffectStates {
+		if track.Disclosure != nil {
+			if snap.EffectDisclosures == nil {
+				snap.EffectDisclosures = make(map[string][]byte)
+			}
+			snap.EffectDisclosures[id] = slices.Clone(track.Disclosure)
+		}
 		snap.EffectStates = append(snap.EffectStates, &v2.EffectStateSnapshot{
 			EffectId:          id,
 			OutcomeKnowledge:  track.OutcomeKnowledge,
@@ -117,9 +119,6 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 			Decision:          track.Decision,
 		})
 	}
-	slices.SortFunc(snap.EffectStates, func(a, b *v2.EffectStateSnapshot) int {
-		return strings.Compare(a.GetEffectId(), b.GetEffectId())
-	})
 	for id := range s.SupersededExecs {
 		snap.SupersededExecs = append(snap.SupersededExecs, id)
 	}
@@ -159,7 +158,6 @@ func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
 		compactedDisclosure: snap.GetCompactedDisclosure(),
 		History:             snap.GetHistory(),
 		DelegatedExecID:     snap.GetDelegatedExecId(),
-		EffectDisclosures:   cloneByteMap(snap.GetEffectDisclosures()),
 		cachedTaint:         new(atomic.Pointer[taintCache]),
 	}
 	if len(snap.GetStreamToolRequests()) != 0 {
@@ -168,60 +166,82 @@ func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
 			s.streamToolRequests[streamToolRequestKey{key.GetStreamId(), key.GetGeneration(), key.GetProviderToolCallId()}] = struct{}{}
 		}
 	}
-	if len(snap.GetExecutions()) != 0 {
-		s.Executions = make(map[string]*Execution, len(snap.GetExecutions()))
-		for _, exec := range snap.GetExecutions() {
-			control := exec.GetControlKind()
-			if control.Descriptor().Values().ByNumber(control.Number()) == nil {
-				return nil, fmt.Errorf("snapshot execution %q has unknown control kind %d", exec.GetExecId(), control)
+	effects, err := restoreEffects(snap)
+	if err != nil {
+		return nil, err
+	}
+	for _, exec := range snap.GetExecutions() {
+		control := exec.GetControlKind()
+		if control.Descriptor().Values().ByNumber(control.Number()) == nil {
+			return nil, fmt.Errorf("snapshot execution %q has unknown control kind %d", exec.GetExecId(), control)
+		}
+		if err := validateCallBudget(exec.GetCallBudget()); err != nil {
+			return nil, err
+		}
+		root := exec.GetRootExecId()
+		if root == "" {
+			root = exec.GetExecId()
+		}
+		record := &Execution{
+			ExecID:           exec.GetExecId(),
+			RootExecID:       root,
+			ParentExecID:     exec.GetParentExecId(),
+			BizVersion:       exec.GetBizVersion(),
+			ExecEpoch:        exec.GetExecEpoch(),
+			StateRev:         exec.GetStateRev(),
+			ConsumedSeq:      exec.GetConsumedSeq(),
+			StartSeq:         exec.GetStartSeq(),
+			ExactSnapshot:    slices.Clone(exec.GetExactSnapshot()),
+			ExactSnapshotRef: exec.GetExactSnapshotRef(),
+			BizStateVersion:  exec.GetBizStateVersion(),
+			Active:           exec.GetActive(),
+			Status:           ExecutionStatus(exec.GetStatus()),
+			ControlKind:      control,
+			WaitEffectIDs:    slices.Clone(exec.GetWaitEffectIds()),
+			EffectIDs:        slices.Clone(exec.GetEffectIds()),
+			ResumeAt:         fromTS(exec.GetResumeAt()),
+			FailureCode:      exec.GetFailureCode(),
+			CallBudget:       proto.CloneOf(exec.GetCallBudget()),
+			RequestedAt:      fromTS(exec.GetRequestedAt()),
+			LiveEndpoint:     exec.GetLiveEndpoint(),
+			SuspendReason:    exec.GetSuspendReason(),
+			SuspendedUntil:   fromTS(exec.GetSuspendedUntil()),
+			Resume:           exec.GetResume(),
+			FirstResultSeq:   exec.GetFirstResultSeq(),
+		}
+		if record.FirstResultSeq > s.Seq || (record.FirstResultSeq != 0 && record.Status != ExecutionDone && record.Status != ExecutionFailed) {
+			return nil, errors.New("snapshot has invalid first result sequence")
+		}
+		if record.ExecID == "" || s.Executions.load(record.ExecID, record) {
+			return nil, errors.New("snapshot has missing or duplicate execution id")
+		}
+		s.Executions.indexRecord(record, nil)
+		var work doneEffects
+		for _, id := range record.EffectIDs {
+			tr := effects[id]
+			if tr == nil || tr.ownerID != "" {
+				return nil, errors.New("snapshot has missing or duplicate effect owner")
 			}
-			if err := validateCallBudget(exec.GetCallBudget()); err != nil {
-				return nil, err
-			}
-			root := exec.GetRootExecId()
-			if root == "" {
-				root = exec.GetExecId()
-			}
-			s.Executions[exec.GetExecId()] = &Execution{
-				ExecID:           exec.GetExecId(),
-				RootExecID:       root,
-				ParentExecID:     exec.GetParentExecId(),
-				BizVersion:       exec.GetBizVersion(),
-				ExecEpoch:        exec.GetExecEpoch(),
-				StateRev:         exec.GetStateRev(),
-				ConsumedSeq:      exec.GetConsumedSeq(),
-				StartSeq:         exec.GetStartSeq(),
-				ExactSnapshot:    slices.Clone(exec.GetExactSnapshot()),
-				ExactSnapshotRef: exec.GetExactSnapshotRef(),
-				BizStateVersion:  exec.GetBizStateVersion(),
-				Active:           exec.GetActive(),
-				Status:           ExecutionStatus(exec.GetStatus()),
-				ControlKind:      control,
-				WaitEffectIDs:    slices.Clone(exec.GetWaitEffectIds()),
-				EffectIDs:        slices.Clone(exec.GetEffectIds()),
-				ResumeAt:         fromTS(exec.GetResumeAt()),
-				FailureCode:      exec.GetFailureCode(),
-				CallBudget:       proto.CloneOf(exec.GetCallBudget()),
-				RequestedAt:      fromTS(exec.GetRequestedAt()),
-				LiveEndpoint:     exec.GetLiveEndpoint(),
-				SuspendReason:    exec.GetSuspendReason(),
-				SuspendedUntil:   fromTS(exec.GetSuspendedUntil()),
-				Resume:           exec.GetResume(),
+			tr.ownerID = record.ExecID
+			if record.Status == ExecutionDone {
+				work.observe(tr, record.ConsumedSeq)
 			}
 		}
-	}
-	if len(snap.GetDispatchedEffects()) != 0 {
-		s.DispatchedEffects = make(map[string]bool, len(snap.GetDispatchedEffects()))
-		for _, id := range snap.GetDispatchedEffects() {
-			s.DispatchedEffects[id] = true
+		for _, id := range record.WaitEffectIDs {
+			if effects[id] == nil {
+				return nil, errors.New("snapshot waits for unknown effect")
+			}
+		}
+		switch {
+		case work.pending:
+			s.Executions.pending.load(record.ExecID, record)
+		case work.failed:
+			s.Executions.failed.load(record.ExecID, record)
 		}
 	}
-	for _, track := range snap.GetEffectStates() {
-		s.setEffectTrack(track.GetEffectId(), EffectTrack{
-			Approval: track.GetApproval(), Decision: track.GetDecision(),
-			OutcomeKnowledge: track.GetOutcomeKnowledge(), CancelDisposition: track.GetCancelDisposition(),
-			OutcomeSeq: track.GetOutcomeSeq(),
-		})
+	for _, tr := range snap.GetEffectStates() {
+		id := tr.GetEffectId()
+		s.EffectStates.items.load(id, effects[id])
 	}
 	if len(snap.GetSupersededExecs()) > 0 {
 		s.SupersededExecs = make(map[string]bool, len(snap.GetSupersededExecs()))
@@ -229,10 +249,10 @@ func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
 			s.SupersededExecs[id] = true
 		}
 	}
+	if n := len(snap.GetSchedules()); n != 0 {
+		s.Schedules = make(map[string]*Schedule, n)
+	}
 	for _, item := range snap.GetSchedules() {
-		if s.Schedules == nil {
-			s.Schedules = map[string]*Schedule{}
-		}
 		s.Schedules[item.GetCreated().GetScheduleId()] = &Schedule{
 			Created: item.GetCreated(), Envelope: item.GetEnvelope(), Last: fromTS(item.GetLast()), NextDue: fromTS(item.GetNextDue()),
 		}
@@ -252,4 +272,35 @@ func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
 		}
 	}
 	return s, nil
+}
+
+// 恢复时用一张临时表核对派发、披露与执行归属，验证后再按快照顺序装入只读索引。
+func restoreEffects(snap *v2.SessionSnapshot) (map[string]*EffectTrack, error) {
+	effects := make(map[string]*EffectTrack, len(snap.GetEffectStates()))
+	for _, track := range snap.GetEffectStates() {
+		id := track.GetEffectId()
+		if id == "" || effects[id] != nil {
+			return nil, errors.New("snapshot has missing or duplicate effect id")
+		}
+		effects[id] = &EffectTrack{
+			Approval: track.GetApproval(), Decision: track.GetDecision(),
+			OutcomeKnowledge: track.GetOutcomeKnowledge(), CancelDisposition: track.GetCancelDisposition(),
+			OutcomeSeq: track.GetOutcomeSeq(),
+		}
+	}
+	for _, id := range snap.GetDispatchedEffects() {
+		tr := effects[id]
+		if tr == nil || tr.Dispatched {
+			return nil, errors.New("snapshot has missing or duplicate dispatch id")
+		}
+		tr.Dispatched = true
+	}
+	for id, disclosure := range snap.GetEffectDisclosures() {
+		tr := effects[id]
+		if tr == nil {
+			return nil, errors.New("snapshot discloses unknown effect")
+		}
+		tr.Disclosure = slices.Clone(disclosure)
+	}
+	return effects, nil
 }

@@ -15,7 +15,7 @@ func (s *State) RedoBlocker(execID string) string {
 	if s.Closed != nil {
 		return "session_closed"
 	}
-	exec := s.Executions[execID]
+	exec := s.Executions.Get(execID)
 	if exec == nil || execID == "" {
 		return "not_found"
 	}
@@ -67,12 +67,12 @@ func (s *State) supersede(execID string) {
 		s.SupersededExecs = map[string]bool{}
 	}
 	s.SupersededExecs[execID] = true
-	if exec := s.Executions[execID]; exec != nil && exec.Active {
+	if exec := s.Executions.Get(execID); exec != nil && exec.Active {
 		closed := *exec
 		closed.Active = false
 		closed.Status = ExecutionClosed
 		closed.WaitEffectIDs = nil
 		closed.trimSettled(s)
-		s.Executions[execID] = &closed
+		s.setExecution(closed)
 	}
 }

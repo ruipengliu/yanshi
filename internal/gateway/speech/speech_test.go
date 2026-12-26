@@ -187,7 +187,7 @@ func TestSpeakSelectsOnlyDeliveredSpeechText(t *testing.T) {
 	e.SessionId = "private"
 	e.Envelope = &v2.EventEnvelope{BusinessLine: "private"}
 	st := &session.State{
-		Executions: map[string]*session.Execution{execID: {ExecID: execID}},
+		Executions: session.NewExecutionIndex(session.Execution{ExecID: execID}),
 		History:    []*v2.Event{e},
 	}
 	provider := &fakeProvider{}
@@ -252,7 +252,7 @@ func TestSpeakDeliveredTextFallback(t *testing.T) {
 	st := &session.State{
 		SessionID:  "s",
 		Created:    &v2.SessionCreated{BusinessLine: "biz", EndUser: "u"},
-		Executions: map[string]*session.Execution{"e": {ExecID: "e"}},
+		Executions: session.NewExecutionIndex(session.Execution{ExecID: "e"}),
 		History: []*v2.Event{
 			delivered("delivered", "e", "", `{"text":"已交付","extra":"不可朗读"}`),
 			{Id: "blocked", Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{ExecId: "e", Reason: "blocked"}}},

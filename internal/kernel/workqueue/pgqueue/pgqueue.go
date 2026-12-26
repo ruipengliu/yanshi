@@ -85,7 +85,7 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 		WITH fence AS (
 			SELECT ($7::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $7 AND state = 'fenced')) AS fenced
 		),
-		up AS (`+q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz FROM fence WHERE NOT fence.fenced")+`)
+		up AS (`+q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz, NULL::bigint, NULL::bytea FROM fence WHERE NOT fence.fenced")+`)
 		SELECT (SELECT fenced FROM fence), (SELECT pg_notify($2, $3) FROM up WHERE up.claimable)`,
 		sessionID, q.notifier.Channel(pg.TopicWork, q.table), q.table,
 		class.BusinessLine, int16(class.Priority), q.clock.Now(), pg.SessionSlotArg(sessionID),
@@ -94,7 +94,7 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 		return shard.ErrSlotFenced
 	}
 	if err != nil || joined {
-		return err
+		return pg.SlotError(err)
 	}
 	return tx.Commit(ctx)
 }
@@ -104,14 +104,25 @@ func (q *Queue) Now() time.Time { return q.clock.Now() }
 
 // UpsertSQL 是入队的数据修改语句（RETURNING claimable），供其他写入在同一语句中入队（pglog 的 eventlog.WakingLog）。
 // 调用前须在同一事务中调用 JoinOrBeginEnqueue，串行化两张表之间的搬移。
-// rows 是产生 (session_id, business_line, priority, 当前时刻) 的查询：它没有行时不入队。
-// 已租出的项在归还时才变为可认领，挂起中的项被唤醒时从现在起算等待，已可认领的项保持原来的时刻。
+// rows 返回会话、业务线、优先级、当前时间、事件末序号及用户标记。普通入队的后两项为 NULL。
+// 已租出的项在归还时才可认领，挂起中的项从现在起算等待，已可认领的项保持原来的时刻。
 func (q *Queue) UpsertSQL(rows string) string {
+	var col, value, merge string
+	if q.table == Sessions {
+		col, value = ", wake_seq, admission_user", ", r.wake_seq, r.admission_user"
+		// 只有 dirty 为真时旧序号才属于当前租期。普通唤醒不能被之后的事件覆盖。
+		merge = `admission_user = coalesce(EXCLUDED.admission_user, work_items.admission_user),
+			wake_seq = CASE
+			WHEN NOT work_items.dirty THEN EXCLUDED.wake_seq
+			WHEN work_items.wake_seq IS NULL OR EXCLUDED.wake_seq IS NULL THEN NULL
+			ELSE greatest(work_items.wake_seq, EXCLUDED.wake_seq) END, `
+	}
 	return q.q(`
-		INSERT INTO work_items (session_id, business_line, priority, ready_at, ord)
-		SELECT r.*, nextval('work_seq') FROM (` + rows + `) AS r
+		INSERT INTO work_items (session_id, business_line, priority, ready_at, ord` + col + `)
+		SELECT r.session_id, r.business_line, r.priority, r.ready_at, nextval('work_seq')` + value + `
+		FROM (` + rows + `) AS r(session_id, business_line, priority, ready_at, wake_seq, admission_user)
 		ON CONFLICT (session_id) DO UPDATE
-		SET dirty = work_items.dirty OR work_items.leased, parked_until = NULL,
+		SET ` + merge + `dirty = work_items.dirty OR work_items.leased, parked_until = NULL,
 			business_line = EXCLUDED.business_line, priority = EXCLUDED.priority,
 			ready_at = CASE WHEN NOT work_items.leased AND work_items.parked_until > EXCLUDED.ready_at
 				THEN EXCLUDED.ready_at ELSE work_items.ready_at END
@@ -125,10 +136,7 @@ func (q *Queue) NotifyArgs(sessionID string) (channel, payload string) {
 
 // fencedPredicate 构造与 shard.SessionSlotOf 对齐的槽位围栏过滤条件，在 LIMIT 64 之前排除围栏行以防饿死。
 func (q *Queue) fencedPredicate(col string) string {
-	if q.table == Sandboxes {
-		return `NOT EXISTS (SELECT 1 FROM fenced f WHERE starts_with(` + col + `, 'sbx_' || f.prefix))`
-	}
-	return `NOT EXISTS (SELECT 1 FROM fenced f WHERE starts_with(` + col + `, f.prefix))`
+	return `NOT EXISTS (SELECT 1 FROM fenced f WHERE f.slot = yanshi_session_slot(` + col + `))`
 }
 
 func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p workqueue.Pool) (*workqueue.Lease, error) {
@@ -149,10 +157,7 @@ func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p w
 	// 三路 CTE 各自无锁命中覆盖 ready_at 的部分索引，并在 LIMIT 64 之前跳过围栏槽位，最终仅对胜出的唯一一行加 FOR UPDATE SKIP LOCKED。
 	err := q.pool.QueryRow(ctx, q.q(`
 		WITH fenced AS (
-			SELECT 'ses_v1_0' ||
-				substr('0123456789abcdefghijklmnopqrstuv', ((slot / 32) % 32) + 1, 1) ||
-				substr('0123456789abcdefghijklmnopqrstuv', (slot % 32) + 1, 1) || '_' AS prefix
-			FROM slot_fences
+			SELECT slot FROM slot_fences
 			WHERE state = 'fenced'),
 		ready AS (
 			SELECT session_id, priority, ord, ready_at AS since FROM work_items
@@ -275,8 +280,13 @@ func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) e
 			return tx.Commit(ctx)
 		}
 	}
+	var parkUser string
+	if q.table == Sessions {
+		// 远期停放已移出 work_items。近期停放同样释放名额，租约期间的唤醒除外。
+		parkUser = "admission_user = CASE WHEN dirty THEN admission_user END, "
+	}
 	tag, err := tx.Exec(ctx, q.q(`
-		UPDATE work_items SET leased = false, ord = nextval('work_seq'),
+		UPDATE work_items SET `+parkUser+`leased = false, ord = nextval('work_seq'),
 			parked_until = CASE WHEN dirty THEN NULL ELSE $4::timestamptz END,
 			ready_at = CASE WHEN dirty THEN $3 ELSE $4::timestamptz END, dirty = false,
 			business_line = $5, priority = `+returnedPriority("$5", "$6")+`
@@ -300,7 +310,13 @@ func (q *Queue) Release(ctx context.Context, l *workqueue.Lease, done bool) erro
 	}
 	now := q.clock.Now()
 	if done {
-		tag, err := pg.Exec(ctx, q.pool, q.q(`DELETE FROM work_items WHERE `+held+` AND NOT dirty`), l.SessionID, tok, now)
+		condition := "NOT dirty"
+		args := []any{l.SessionID, tok, now}
+		if q.table == Sessions && l.HandledThrough > 0 && l.HandledThrough <= math.MaxInt64 {
+			condition = "(NOT dirty OR wake_seq <= $4)"
+			args = append(args, int64(l.HandledThrough))
+		}
+		tag, err := pg.Exec(ctx, q.pool, q.q(`DELETE FROM work_items WHERE `+held+` AND `+condition), args...)
 		if err != nil {
 			return err
 		}

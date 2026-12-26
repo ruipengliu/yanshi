@@ -1,0 +1,113 @@
+package nodesdk
+
+import (
+	"context"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"google.golang.org/protobuf/proto"
+)
+
+// 两个执行器各自有一份进程内状态。第一个处理器已经生效，写回执前阻塞。
+func TestSharedLedgerDuringDelivery(t *testing.T) {
+	for _, name := range []string{"mem", "file"} {
+		for _, controlled := range []bool{false, true} {
+			mode := "plain"
+			if controlled {
+				mode = "controlled"
+			}
+			t.Run(name+"/"+mode, func(t *testing.T) {
+				ledger := ledgers(t)[name]
+				var runs atomic.Int32
+				entered, release := make(chan struct{}), make(chan struct{})
+				first, a, call := setupControlled(t, true)
+				second, b, _ := setupControlled(t, true)
+				first.ledger, second.ledger = ledger, ledger
+				a.AtomicLedger, b.AtomicLedger = ledger.(AtomicLedger), ledger.(AtomicLedger)
+				handler := func(ctx context.Context, _ string) ([]*v2.ContentBlock, error) {
+					if Invocation(ctx).CallId == call.CallId && runs.Add(1) == 1 {
+						close(entered)
+						<-release
+					}
+					return text("ok"), nil
+				}
+				for _, exec := range []*Executor{first, second} {
+					c := exec.caps["send"]
+					c.Handler = handler
+					exec.caps["send"] = c
+				}
+				run := func(e *Executor, next bool) (*v2.InvokeResult, error) {
+					if !controlled {
+						return e.Execute(t.Context(), &v2.Invoke{SessionId: "s", ExecId: "r", CallId: call.CallId, Capability: "send", ArgumentsJson: "{}"})
+					}
+					req := proto.CloneOf(call)
+					if next {
+						req.Dispatch.Request.DeliveryNo++
+					}
+					return e.ExecuteControlled(t.Context(), req)
+				}
+				type response struct {
+					result *v2.InvokeResult
+					err    error
+				}
+				done := make(chan response, 1)
+				go func() { r, err := run(first, false); done <- response{r, err} }()
+				select {
+				case <-entered:
+				case out := <-done:
+					t.Fatalf("first delivery did not run: %v", out.err)
+				case <-time.After(5 * time.Second):
+					t.Fatal("first delivery stalled")
+				}
+				// 第二个编号必须仍可前进，不能用全局锁包住外部动作。
+				other, err := second.Execute(t.Context(), &v2.Invoke{SessionId: "s", CallId: "other", Capability: "send"})
+				if err != nil || other.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+					t.Error("unrelated call blocked", err)
+				}
+				got, err := run(second, true)
+				close(release)
+				out := <-done
+				if got != nil || err != nil || out.err != nil || runs.Load() != 1 {
+					t.Errorf("busy receipt=%t error=%v first=%v handler runs=%d", got != nil, err, out.err, runs.Load())
+				}
+				replayed, err := run(second, true)
+				if err != nil || !proto.Equal(replayed, out.result) || runs.Load() != 1 {
+					t.Errorf("replay err=%v handler runs=%d", err, runs.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestLegacyReceiptCommandBinding(t *testing.T) {
+	for name, ledger := range ledgers(t) {
+		t.Run(name, func(t *testing.T) {
+			var count int
+			e := NewExecutor(ledger, Capability{Spec: &v2.CapabilitySpec{Name: "send"}, Handler: func(context.Context, string) ([]*v2.ContentBlock, error) { count++; return text("first"), nil }})
+			inv := &v2.Invoke{CallId: "once", SessionId: "s", ExecId: "r", Capability: "send", ArgumentsJson: "{}"}
+			original, err := e.Execute(t.Context(), inv)
+			if err != nil || original == nil {
+				t.Fatal(err)
+			}
+			for _, change := range []func(*v2.Invoke){
+				func(i *v2.Invoke) { i.SessionId = "other" },
+				func(i *v2.Invoke) { i.ExecId = "other" },
+				func(i *v2.Invoke) { i.Capability = "other" },
+				func(i *v2.Invoke) { i.ArgumentsJson = "[]" },
+			} {
+				bad := proto.CloneOf(inv)
+				change(bad)
+				res, err := NewExecutor(ledger).Execute(t.Context(), bad)
+				if err == nil || res != nil {
+					t.Error("different command received another command's receipt")
+				}
+			}
+			res, err := NewExecutor(ledger).Execute(t.Context(), inv)
+			if err != nil || !proto.Equal(res, original) || count != 1 {
+				t.Fatal("original receipt changed", err)
+			}
+		})
+	}
+}

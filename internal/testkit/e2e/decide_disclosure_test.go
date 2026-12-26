@@ -221,8 +221,8 @@ func TestDecideDisclosureParity(t *testing.T) {
 			if tc.want == http.StatusForbidden {
 				st, err := k.Service.Load(ctx, sid)
 				executionMust(t, err)
-				if sent != nil || st.Executions["exec"].FailureCode != "disclosure_denied" {
-					t.Fatalf("disclosed=%t, failure=%q", sent != nil, st.Executions["exec"].FailureCode)
+				if sent != nil || st.Executions.Get("exec").FailureCode != "disclosure_denied" {
+					t.Fatalf("disclosed=%t, failure=%q", sent != nil, st.Executions.Get("exec").FailureCode)
 				}
 				return
 			}

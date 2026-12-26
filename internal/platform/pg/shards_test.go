@@ -10,6 +10,7 @@ import (
 
 var (
 	createTableRE = regexp.MustCompile(`(?is)CREATE TABLE (?:IF NOT EXISTS )?(?:public\.)?(\w+)\s*\((.*?)\);`)
+	dropTableRE   = regexp.MustCompile(`(?i)DROP TABLE (?:IF EXISTS )?(?:public\.)?(\w+)\s*;`)
 	addColumnRE   = regexp.MustCompile(`(?i)ALTER TABLE (\w+) ADD COLUMN (\w+)`)
 	likeRE        = regexp.MustCompile(`(?i)^\s*LIKE (\w+)`)
 )
@@ -50,6 +51,9 @@ func tableColumns(t *testing.T) map[string]map[string]bool {
 	}
 	for _, m := range addColumnRE.FindAllStringSubmatch(sql, -1) {
 		cols[strings.ToLower(m[1])][strings.ToLower(m[2])] = true
+	}
+	for _, m := range dropTableRE.FindAllStringSubmatch(sql, -1) {
+		delete(cols, strings.ToLower(m[1]))
 	}
 	return cols
 }
@@ -95,7 +99,7 @@ func TestKernelMigrationsExcludeVectorAndMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"migrations/0001_init.sql", "migrations/0002_perf_tuning.sql", "migrations/0003_slot_guards.sql"}
+	want := []string{"migrations/0001_init.sql", "migrations/0002_perf_tuning.sql", "migrations/0003_slot_guards.sql", "migrations/0004_slot_ownership.sql", "migrations/0005_event_wakes.sql", "migrations/0006_queue_admission.sql", "migrations/0007_user_admission.sql"}
 	if !slices.Equal(files, want) {
 		t.Fatalf("expected kernel migrations %v, got %v", want, files)
 	}

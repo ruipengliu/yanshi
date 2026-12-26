@@ -116,8 +116,8 @@ func (a kernelExecutionAdapter) ExecutionRoot(ctx context.Context, st *session.S
 	if err != nil || expected != st.SessionID || p.Created.EndUser != st.Created.EndUser || p.Created.BusinessLine != st.Created.BusinessLine || p.Closed != nil {
 		return "", nil, service.ErrConflict
 	}
-	if ex := p.Executions[parent.ExecId]; ex != nil {
-		if !p.DispatchedEffects[parent.EffectId] || !slices.Contains(ex.EffectIDs, parent.EffectId) {
+	if ex := p.Executions.Get(parent.ExecId); ex != nil {
+		if !p.EffectStates.Get(parent.EffectId).Dispatched || !slices.Contains(ex.EffectIDs, parent.EffectId) {
 			return "", nil, service.ErrConflict
 		}
 		return ex.RootExecID, proto.CloneOf(ex.CallBudget), nil

@@ -130,7 +130,7 @@ func (s *Service) Speak(ctx context.Context, st *session.State, execID string) (
 	if deliveredText == nil {
 		deliveredText = DefaultDeliveredText
 	}
-	if st.ExecutionByID(execID) == nil {
+	if st.Executions.Get(execID) == nil {
 		return nil, fmt.Errorf("%w: execution %s", service.ErrNotFound, execID)
 	}
 	if st.SupersededExecs[execID] {

@@ -1,98 +1,109 @@
 -------------------------- MODULE SlotReshardFence --------------------------
 EXTENDS Naturals
 
-(* 单批槽位，初始目标不服务该批数据。普通写者和租约分别建模。
-   提交目标事务时同时发布数据、接管标记和世代。路由加载可滞后。
-   崩溃只丢失未提交的暂存数据，重试在持久化阶段继续。 *)
+(*
+  一个槽的一次交接。两库独立提交，路由可以晚于数据库切换。
+  Keys 可以是事件、同意或撤回记录。0 表示删除，last 表示已确认的事实。
+  模型不假设写入者使用最新路由。两侧的写入只依赖本库围栏和事务锁。
+  同一槽位的其他目标、反向迁移和真实锁超时由双库回归测试覆盖。
+*)
 CONSTANTS Keys, Leases, MaxVer
-VARIABLES phase, src, dst, staged, writers, leases, latest, version, route, epoch, retry
-vars == <<phase, src, dst, staged, writers, leases, latest, version, route, epoch, retry>>
+VARIABLES src, dst, last, pending, leases, locked, staged, srcGen, dstGen, routed, purged
+
+vars == <<src, dst, last, pending, leases, locked, staged, srcGen, dstGen, routed, purged>>
+Rows == [Keys -> 0..MaxVer]
 Empty == [k \in Keys |-> 0]
-Owned == phase \in {"owned","purged"}
-Writable == phase \in {"open","draining"}
+SrcOpen == srcGen = 0 /\ ~locked
+DstOpen == dstGen = 1
+ActiveDB == IF DstOpen THEN dst ELSE src
 
 TypeOK ==
-    /\ phase \in {"open","draining","sealed","owned","purged"}
-    /\ src \in [Keys -> 0..MaxVer]
-    /\ dst \in [Keys -> 0..MaxVer]
-    /\ staged \subseteq Keys
-    /\ writers \subseteq Keys
-    /\ leases \subseteq Leases
-    /\ latest \in [Keys -> 0..MaxVer]
-    /\ version \in [Keys -> 0..MaxVer]
-    /\ route \in {"src","dst"}
-    /\ epoch \in 0..1
-    /\ retry \in BOOLEAN
+    /\ src \in Rows /\ dst \in Rows /\ last \in Rows /\ staged \in Rows
+    /\ pending \subseteq Keys /\ leases \subseteq Leases
+    /\ locked \in BOOLEAN /\ routed \in BOOLEAN /\ purged \in BOOLEAN
+    /\ srcGen \in 0..1 /\ dstGen \in 0..1
 
 Init ==
-    /\ phase = "open" /\ route = "src" /\ epoch = 0 /\ retry=FALSE
-    /\ src = Empty /\ dst = Empty /\ latest = Empty /\ version = Empty
-    /\ staged = {} /\ writers = {} /\ leases = {}
+    /\ src = Empty /\ last = Empty
+    /\ dst \in Rows \* 旧副本可以包含额外的行或错误内容。
+    /\ pending = {} /\ leases = {} /\ locked = FALSE /\ staged = Empty
+    /\ srcGen = 0 /\ dstGen = 0 /\ routed = FALSE /\ purged = FALSE
 
+\* 源库写入在检查围栏后继续持共享锁，提交和检查是两个步骤。
 BeginWrite(k) ==
-    /\ Writable /\ k \notin writers
-    /\ writers' = writers \cup {k}
-    /\ UNCHANGED <<phase,src,dst,staged,leases,latest,version,route,epoch,retry>>
+    /\ SrcOpen /\ k \notin pending
+    /\ pending' = pending \cup {k}
+    /\ UNCHANGED <<src, dst, last, leases, locked, staged, srcGen, dstGen, routed, purged>>
 
-\* 0 表示删除，版本单调增加。普通事务可在排空期间结束。
-Commit(k,v) ==
-    /\ v \in 0..MaxVer /\ (v=0 \/ v=version[k]+1)
-    /\ \/ /\ k \in writers
-          /\ src' = [src EXCEPT ![k]=v] /\ dst'=dst
-          /\ writers'=writers \ {k}
-       \/ /\ route="dst"
-          /\ dst' = [dst EXCEPT ![k]=v] /\ src'=src
-          /\ writers'=writers
-    /\ latest'=[latest EXCEPT ![k]=v]
-    /\ version'=[version EXCEPT ![k]=IF v=0 THEN @ ELSE v]
-    /\ UNCHANGED <<phase,staged,leases,route,epoch,retry>>
+CommitWrite(k,v) ==
+    /\ k \in pending
+    /\ pending' = pending \ {k}
+    /\ src' = [src EXCEPT ![k] = v]
+    /\ last' = [last EXCEPT ![k] = v]
+    /\ UNCHANGED <<dst, leases, locked, staged, srcGen, dstGen, routed, purged>>
 
 Lease(l) ==
-    /\ \/ /\ phase="open" /\ leases'=leases \cup {l}
-       \/ /\ l \in leases /\ leases'=leases \ {l}
-    /\ UNCHANGED <<phase,src,dst,staged,writers,latest,version,route,epoch,retry>>
+    /\ SrcOpen
+    /\ leases' = IF l \in leases THEN leases \ {l} ELSE leases \cup {l}
+    /\ UNCHANGED <<src, dst, last, pending, locked, staged, srcGen, dstGen, routed, purged>>
 
-Fence ==
-    /\ phase="open" /\ writers={} /\ phase'="draining"
-    /\ UNCHANGED <<src,dst,staged,writers,leases,latest,version,route,epoch,retry>>
+\* 首次复制和两端封写后的重试共用路径。已开放的目标禁止重入。
+LockAndStage ==
+    /\ ~locked /\ dstGen = 0 /\ pending = {} /\ leases = {}
+    /\ locked' = TRUE /\ staged' = src
+    /\ UNCHANGED <<src, dst, last, pending, leases, srcGen, dstGen, routed, purged>>
 
-Seal ==
-    /\ phase="draining" /\ leases={} /\ writers={} /\ phase'="sealed"
-    /\ UNCHANGED <<src,dst,staged,writers,leases,latest,version,route,epoch,retry>>
+SealSource ==
+    /\ locked /\ srcGen = 0 /\ staged = src
+    /\ srcGen' = 1
+    /\ UNCHANGED <<src, dst, last, pending, leases, locked, staged, dstGen, routed, purged>>
 
-Stage(k) ==
-    /\ phase="sealed" /\ staged'=staged \cup {k}
-    /\ UNCHANGED <<phase,src,dst,writers,leases,latest,version,route,epoch,retry>>
+\* 在任一提交边界崩溃，未提交的目标暂存数据丢弃。源世代只在提交后改变。
+Abort ==
+    /\ locked
+    /\ locked' = FALSE /\ staged' = Empty
+    /\ UNCHANGED <<src, dst, last, pending, leases, srcGen, dstGen, routed, purged>>
 
-Publish ==
-    /\ phase="sealed" /\ staged=Keys
-    /\ dst'=src /\ phase'="owned" /\ epoch'=epoch+1 /\ staged'={}
-    /\ UNCHANGED <<src,writers,leases,latest,version,route,retry>>
+Activate ==
+    /\ locked /\ srcGen = 1 /\ dstGen = 0
+    /\ dstGen' = 1 /\ dst' = staged
+    /\ locked' = FALSE /\ staged' = Empty
+    /\ UNCHANGED <<src, last, pending, leases, srcGen, routed, purged>>
 
-CrashAndRetry ==
-    /\ staged'={} /\ retry'=TRUE
-    /\ UNCHANGED <<phase,src,dst,writers,leases,latest,version,route,epoch>>
+WriteDestination(k,v) ==
+    /\ DstOpen
+    /\ dst' = [dst EXCEPT ![k] = v]
+    /\ last' = [last EXCEPT ![k] = v]
+    /\ UNCHANGED <<src, pending, leases, locked, staged, srcGen, dstGen, routed, purged>>
 
-Reload ==
-    /\ Owned /\ route'="dst"
-    /\ UNCHANGED <<phase,src,dst,staged,writers,leases,latest,version,epoch,retry>>
+Route ==
+    /\ ~routed /\ DstOpen
+    /\ routed' = TRUE
+    /\ UNCHANGED <<src, dst, last, pending, leases, locked, staged, srcGen, dstGen, purged>>
 
 Purge ==
-    /\ phase="owned" /\ phase'="purged" /\ src'=Empty
-    /\ UNCHANGED <<dst,staged,writers,leases,latest,version,route,epoch,retry>>
+    /\ DstOpen /\ srcGen = 1 /\ ~purged
+    /\ src' = Empty /\ purged' = TRUE
+    /\ UNCHANGED <<dst, last, pending, leases, locked, staged, srcGen, dstGen, routed>>
 
 Next ==
-    \/ \E k \in Keys : BeginWrite(k) \/ Stage(k) \/ (\E v \in 0..MaxVer : Commit(k,v))
+    \/ \E k \in Keys : BeginWrite(k)
+    \/ \E k \in Keys, v \in 0..MaxVer : CommitWrite(k,v) \/ WriteDestination(k,v)
     \/ \E l \in Leases : Lease(l)
-    \/ Fence \/ Seal \/ Publish \/ CrashAndRetry \/ Reload \/ Purge
-
-Authority == IF Owned THEN dst ELSE src
-NoLostCommittedWrites == Authority = latest
-NoDeletedRowResurrection == \A k \in Keys : latest[k]=0 => Authority[k]=0
-SingleOwnerAfterCutover == /\ (~Writable => (writers={} /\ leases={}))
-                           /\ (route="dst" => Owned)
-                           /\ (Owned <=> epoch=1)
-NoPartialVisibility == ~Owned => dst=Empty
+    \/ LockAndStage \/ SealSource \/ Abort \/ Activate \/ Route \/ Purge
 
 Spec == Init /\ [][Next]_vars
+NoLostCommittedWrites == \A k \in Keys : last[k] > 0 => ActiveDB[k] = last[k]
+NoDeletedRowResurrection == \A k \in Keys : last[k] = 0 => ActiveDB[k] = 0
+NoPartialVisibility ==
+    /\ DstOpen => (dst = last /\ staged = Empty)
+    /\ locked => staged = src
+
+SingleOwnerAfterCutover ==
+    /\ ~(SrcOpen /\ DstOpen)
+    /\ (locked \/ srcGen = 1) => (pending = {} /\ leases = {})
+    /\ DstOpen => (srcGen = 1 /\ ~locked)
+    /\ routed => DstOpen
+    /\ purged => (DstOpen /\ src = Empty)
+
 =============================================================================

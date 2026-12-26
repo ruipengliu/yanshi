@@ -93,17 +93,30 @@ func TestShardedRouting(t *testing.T) {
 			eu := userIn(l, 1)
 			sids := []string{keysIn(t, l, 0, eu), keysIn(t, l, 1, eu)}
 			must(s.Deletions.CreateRequest(ctx, &lifecycle.Request{ID: "request", BusinessLine: "bl", CreatedAt: clk.Now()}))
+			wake := workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}, Admission: workqueue.Admission{MaxReady: 1, MaxActivePerUser: 1, UserTag: workqueue.UserTag{1}}}
 			for id, sid := range sids {
-				_, err := s.Waking.AppendAndEnqueue(ctx, sid, 0, workqueue.Class{}, nil, &v2.Event{})
+				_, err := s.Waking.AppendAndEnqueue(ctx, sid, 0, wake, nil, &v2.Event{})
 				must(err)
 				rows, err := parts[1-id].Log.Read(ctx, sid, 0, 10)
 				must(err)
 				if len(rows) != 0 {
 					t.Fatal("log written to wrong shard")
 				}
-				_, err = s.Waking.AppendAndEnqueue(ctx, sid, 0, workqueue.Class{}, nil, &v2.Event{})
+				_, err = s.Waking.AppendAndEnqueue(ctx, sid, 0, wake, nil, &v2.Event{})
 				if !errors.Is(err, eventlog.ErrConflict) {
 					t.Fatalf("conflict: %v", err)
+				}
+				// 同一业务线在每个分片各有一个名额，另一个会话不能绕过本分片限制。
+				otherSID := keysIn(t, l, id, "other-"+eu)
+				userOnly := wake
+				userOnly.MaxReady = 0
+				if _, err := s.Waking.AppendAndEnqueue(ctx, otherSID, 0, userOnly, nil, &v2.Event{}); !errors.Is(err, workqueue.ErrFull) {
+					t.Fatalf("shard %d user capacity: %v", id, err)
+				}
+				otherUser := wake
+				otherUser.UserTag = workqueue.UserTag{2}
+				if _, err := s.Waking.AppendAndEnqueue(ctx, otherSID, 0, otherUser, nil, &v2.Event{}); !errors.Is(err, workqueue.ErrFull) {
+					t.Fatalf("shard %d at capacity: %v", id, err)
 				}
 				inserted, err := s.Index.Put(ctx, &lifecycle.Session{ID: sid, EndUser: eu, BusinessLine: "bl", CreatedAt: clk.Now(), LastInputAt: clk.Now()})
 				must(err)
@@ -484,7 +497,7 @@ func TestPostgresShardUnavailable(t *testing.T) {
 		t.Fatalf("unavailable shard omitted or misclassified: %v", err)
 	}
 	good := keysIn(t, l, 1, "owner")
-	if _, err := s.Waking.AppendAndEnqueue(ctx, good, 0, workqueue.Class{}, nil, &v2.Event{}); err != nil {
+	if _, err := s.Waking.AppendAndEnqueue(ctx, good, 0, workqueue.Wake{}, nil, &v2.Event{}); err != nil {
 		t.Fatal(err)
 	}
 	lease, err := s.Queue.Claim(ctx, "w", time.Minute, workqueue.Pool{})

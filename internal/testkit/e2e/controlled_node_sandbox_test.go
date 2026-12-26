@@ -69,7 +69,7 @@ func controlledProposal(t *testing.T, k *wiring.Kernel, text string) (effect.Key
 		if err != nil {
 			t.Fatal(err)
 		}
-		for id := range st.EffectStates {
+		for id := range st.EffectStates.All {
 			return effect.Key{SessionID: sid, EffectID: id}, w, stepErr
 		}
 		if stepErr != nil {

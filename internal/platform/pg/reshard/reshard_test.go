@@ -214,6 +214,9 @@ func TestMoveSlotsFKOrderDeleteSyncSequenceEpochAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := pg.SetSlotFences(ctx, dst, moveSlots, shard.SlotFenced, 0); err != nil {
+		t.Fatal(err)
+	}
 	rep, err := reshard.MoveSlots(ctx, src, dst, moveSlots, reshard.Options{
 		TargetShard:  1,
 		DrainTimeout: 2 * time.Second,
@@ -308,6 +311,9 @@ func TestMoveSlotsDrainsSandboxAndModelStreamLeases(t *testing.T) {
 			VALUES ($1, true, 'h1', 1, now() + interval '1 minute', 1, 'bl', 2, now())`, "sbx_"+sid); err != nil {
 			t.Fatal(err)
 		}
+		if err := pg.SetSlotFences(ctx, dst, []int{slot}, shard.SlotFenced, 0); err != nil {
+			t.Fatal(err)
+		}
 		_, err := reshard.MoveSlots(ctx, src, dst, []int{slot}, reshard.Options{
 			TargetShard: 1, DrainTimeout: 120 * time.Millisecond, PollInterval: 20 * time.Millisecond,
 		})
@@ -332,6 +338,9 @@ func TestMoveSlotsDrainsSandboxAndModelStreamLeases(t *testing.T) {
 				session_id, stream_key, exec_id, exec_epoch, generation, stream_kind,
 				owner, owner_epoch, lease_until, cancel_id, cancel_reason, status, terminal_evidence
 			) VALUES ($1, 'sk', 'exec-1', 1, 1, 'model', 'owner', 1, now() + interval '1 minute', '', '', 'active', '')`, sid); err != nil {
+			t.Fatal(err)
+		}
+		if err := pg.SetSlotFences(ctx, dst, []int{slot}, shard.SlotFenced, 0); err != nil {
 			t.Fatal(err)
 		}
 		_, err := reshard.MoveSlots(ctx, src, dst, []int{slot}, reshard.Options{
@@ -392,7 +401,7 @@ func TestDBEnforcedSlotFences(t *testing.T) {
 	if _, err := logStore.Append(ctx, fencedSID, 0, nil, ev); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
 		t.Fatalf("pglog.Append on fenced slot = %v, want ErrSlotFenced", err)
 	}
-	if _, err := waking.AppendAndEnqueue(ctx, fencedSID, 0, workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}, nil, ev); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
+	if _, err := waking.AppendAndEnqueue(ctx, fencedSID, 0, workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}}, nil, ev); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
 		t.Fatalf("AppendAndEnqueue on fenced slot = %v, want ErrSlotFenced", err)
 	}
 	if err := q.Enqueue(ctx, fencedSID, workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
@@ -442,6 +451,9 @@ func TestReconcileDeletesSingleConnOver256Rows(t *testing.T) {
 	}
 	defer singleDst.Close()
 
+	if err := pg.SetSlotFences(ctx, singleDst, []int{slot}, shard.SlotFenced, 0); err != nil {
+		t.Fatal(err)
+	}
 	rep, err := reshard.MoveSlots(ctx, src, singleDst, []int{slot}, reshard.Options{
 		TargetShard:  1,
 		DrainTimeout: time.Second,

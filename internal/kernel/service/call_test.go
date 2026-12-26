@@ -125,7 +125,7 @@ type pausedCallInputAppend struct {
 	paused  atomic.Bool
 }
 
-func (w *pausedCallInputAppend) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *pausedCallInputAppend) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if w.paused.CompareAndSwap(false, true) {
 		close(w.entered)
 		select {
@@ -134,7 +134,7 @@ func (w *pausedCallInputAppend) AppendAndEnqueue(ctx context.Context, sid string
 			return 0, ctx.Err()
 		}
 	}
-	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
 }
 
 func TestSubmitFromCallConflictAfterCallIDReuse(t *testing.T) {

@@ -216,14 +216,14 @@ func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *te
 	runWorkerSteps(t, w, 40, func() bool {
 		st, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		exec := st.Executions[sub.ExecID]
+		exec := st.Executions.Get(sub.ExecID)
 		if exec == nil || len(exec.EffectIDs) < 3 {
 			return false
 		}
 		scheduleEffID, childEffID, interactionEffID = exec.EffectIDs[0], exec.EffectIDs[1], exec.EffectIDs[2]
 		return st.Schedules["daily-reminder"] != nil &&
-			st.EffectStates[childEffID].OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED &&
-			st.DispatchedEffects[interactionEffID]
+			st.EffectStates.Get(childEffID).OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED &&
+			st.EffectStates.Get(interactionEffID).Dispatched
 	})
 
 	// 响应 INTERACTION，唤醒父 Execution 进入第 2 轮 Decide 并发送 OUTPUT。
@@ -236,7 +236,7 @@ func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *te
 	runWorkerSteps(t, w, 15, func() bool {
 		st, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		r := st.Executions[sub.ExecID]
+		r := st.Executions.Get(sub.ExecID)
 		return r != nil && r.Status == session.ExecutionDone
 	})
 	if !gotChildSuccess.Load() {
@@ -270,7 +270,7 @@ func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *te
 	cancelIntent := makeBoundIntent(t, "cancel-target-eff", v2.EffectKind_EFFECT_KIND_CANCEL, "", "", "user", targetID, map[string]any{"target_effect_id": targetID})
 	cancelIntent.TargetEffectId = targetID
 	pCancel, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
-		ProposalId: "prop-cancel", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: st2b.Executions[sub2.ExecID].StateRev, ConsumedSeq: st2b.Seq,
+		ProposalId: "prop-cancel", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: st2b.Executions.Get(sub2.ExecID).StateRev, ConsumedSeq: st2b.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{cancelIntent},
@@ -385,7 +385,7 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 				runWorkerSteps(t, w, 12, func() bool {
 					st, err := core.Service.Load(ctx, sid)
 					executionMust(t, err)
-					return st.Executions[sub.ExecID].Status == session.ExecutionFailed
+					return st.Executions.Get(sub.ExecID).Status == session.ExecutionFailed
 				})
 				b, err := stores.Budgets.GetBudget(ctx, "biz", "user", sub.ExecID)
 				executionMust(t, err)
@@ -397,7 +397,7 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 			runWorkerSteps(t, w, 15, func() bool {
 				st, err := core.Service.Load(ctx, sid)
 				executionMust(t, err)
-				r := st.Executions[sub.ExecID]
+				r := st.Executions.Get(sub.ExecID)
 				stubA.mu.Lock()
 				da := len(stubA.dispatched)
 				stubA.mu.Unlock()
@@ -422,7 +422,7 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 			runWorkerSteps(t, w, 5, func() bool {
 				st, err := core.Service.Load(ctx, sid)
 				executionMust(t, err)
-				r := st.Executions[sub.ExecID]
+				r := st.Executions.Get(sub.ExecID)
 				return r != nil && r.Status == session.ExecutionWaiting
 			})
 			if turn.Load() != 1 {
@@ -439,8 +439,8 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 			runWorkerSteps(t, w, 10, func() bool {
 				st, err := core.Service.Load(ctx, sid)
 				executionMust(t, err)
-				r := st.Executions[sub.ExecID]
-				exec := st.Executions[sub.ExecID]
+				r := st.Executions.Get(sub.ExecID)
+				exec := st.Executions.Get(sub.ExecID)
 				return turn.Load() == 2 && r != nil && r.Status == session.ExecutionWaiting &&
 					exec != nil && exec.Status == session.ExecutionWaiting && !exec.ResumeAt.IsZero()
 			})
@@ -457,7 +457,7 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 			runWorkerSteps(t, w, 10, func() bool {
 				st, err := core.Service.Load(ctx, sid)
 				executionMust(t, err)
-				r := st.Executions[sub.ExecID]
+				r := st.Executions.Get(sub.ExecID)
 				return r != nil && r.Status == session.ExecutionDone
 			})
 			budget, err = stores.Budgets.GetBudget(ctx, "biz", "user", sub.ExecID)
@@ -533,7 +533,7 @@ func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			r := st.Executions[sub.ExecID]
+			r := st.Executions.Get(sub.ExecID)
 			return r != nil && r.Status == session.ExecutionWaiting && len(noProofStub.dispatched) == 1
 		})
 
@@ -554,7 +554,7 @@ func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			r := st.Executions[sub.ExecID]
+			r := st.Executions.Get(sub.ExecID)
 			return r != nil && r.Status == session.ExecutionDone
 		})
 		if !sawUnknownFact.Load() {
@@ -833,7 +833,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 	}}))
 	intent2 := makeBoundIntent(t, "eff-high-2", v2.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", transferVer, "bank", "acct-dst", map[string]any{"amount": "50"})
 	prop2, err := core.Service.SubmitProposal(t.Context(), sid2, &v2.Proposal{
-		ProposalId: "prop-high-2", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: st1.Executions[sub2.ExecID].StateRev, ConsumedSeq: st1.Seq,
+		ProposalId: "prop-high-2", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: st1.Executions.Get(sub2.ExecID).StateRev, ConsumedSeq: st1.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{intent2},
@@ -1224,8 +1224,8 @@ func TestPublicEffectApproval(t *testing.T) {
 					after, loadErr := core.Service.Load(t.Context(), sid)
 					executionMust(t, loadErr)
 					if err == nil || mode == "blocked" && !errors.Is(err, moderation.ErrRejected) || mode == "unavailable" && !errors.Is(err, moderation.ErrUnavailable) ||
-						len(after.EffectStates) != 0 || after.Executions[sub.ExecID].StateRev != 0 || dispatched.Load() != 0 {
-						t.Fatalf("unsafe proposal: err=%v effects=%d", err, len(after.EffectStates))
+						after.EffectStates.Len() != 0 || after.Executions.Get(sub.ExecID).StateRev != 0 || dispatched.Load() != 0 {
+						t.Fatalf("unsafe proposal: err=%v effects=%d", err, after.EffectStates.Len())
 					}
 					return
 				}
@@ -1254,7 +1254,7 @@ func TestPublicEffectApproval(t *testing.T) {
 				if mode == "deadline" || mode == "late" {
 					st, err := core.Service.Load(t.Context(), sid)
 					executionMust(t, err)
-					deadline := st.EffectStates[effID].Approval.Deadline.AsTime()
+					deadline := st.EffectStates.Get(effID).Approval.Deadline.AsTime()
 					clk.Advance(deadline.Sub(clk.Now()) - time.Microsecond)
 					handled, err := core.DispatchPendingEffect(t.Context(), st, sub.ExecID)
 					executionMust(t, err)
@@ -1275,7 +1275,7 @@ func TestPublicEffectApproval(t *testing.T) {
 					}
 					st, err = core.Service.Load(t.Context(), sid)
 					executionMust(t, err)
-					if ready, _ := st.Executions[sub.ExecID].ReadyToResume(st, clk.Now()); !ready || dispatched.Load() != 0 || st.EffectStates[effID].Decision.GetBy() != "timeout" {
+					if ready, _ := st.Executions.Get(sub.ExecID).ReadyToResume(st, clk.Now()); !ready || dispatched.Load() != 0 || st.EffectStates.Get(effID).Decision.GetBy() != "timeout" {
 						t.Fatal("timeout did not unblock execution")
 					}
 					return
@@ -1297,7 +1297,7 @@ func TestPublicEffectApproval(t *testing.T) {
 					wg.Wait()
 					st, err := core.Service.Load(t.Context(), sid)
 					executionMust(t, err)
-					if tr := st.EffectStates[effID]; tr.Approval != nil || tr.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED || tr.Decision.GetBy() == "timeout" || dispatched.Load() != 0 {
+					if tr := st.EffectStates.Get(effID); tr.Approval != nil || tr.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED || tr.Decision.GetBy() == "timeout" || dispatched.Load() != 0 {
 						t.Fatal("inconsistent race result")
 					}
 					return
@@ -1417,8 +1417,8 @@ func TestPublicEffectApproval(t *testing.T) {
 					executionMust(t, err)
 					after, err := core.Service.Load(t.Context(), sid)
 					executionMust(t, err)
-					tr := after.EffectStates[effID]
-					ready, _ := after.Executions[sub.ExecID].ReadyToResume(after, clk.Now())
+					tr := after.EffectStates.Get(effID)
+					ready, _ := after.Executions.Get(sub.ExecID).ReadyToResume(after, clk.Now())
 					if !ready || after.Seq != st.Seq+1 || !tr.Decision.GetApproved() || tr.Approval != nil ||
 						tr.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH ||
 						row.CancelDisposition != effect.CancelledBeforeDispatch || row.OutcomeKnowledge != effect.FailedConfirmed ||
@@ -1457,6 +1457,6 @@ func TestPublicEffectApproval(t *testing.T) {
 
 type crashApprovalWake struct{}
 
-func (crashApprovalWake) AppendAndEnqueue(context.Context, string, uint64, workqueue.Class, []outbox.Envelope, ...*v2.Event) (uint64, error) {
+func (crashApprovalWake) AppendAndEnqueue(context.Context, string, uint64, workqueue.Wake, []outbox.Envelope, ...*v2.Event) (uint64, error) {
 	return 0, errors.New("crash before wake")
 }

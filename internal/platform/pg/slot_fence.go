@@ -3,6 +3,7 @@ package pg
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -11,42 +12,38 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
-// SetSlotFences 写入或更新指定固定槽位的迁槽围栏状态。
-func SetSlotFences(ctx context.Context, pool *pgxpool.Pool, slots []int, state shard.SlotState, targetShard int) error {
-	if len(slots) == 0 {
-		return nil
+// BindShardSlots 首次分片部署登记写入归属。旧配置重启或重跑初始化不能恢复迁出槽位。
+func BindShardSlots(ctx context.Context, pool *pgxpool.Pool, loc shard.Locator, id int) error {
+	if !slices.Contains(loc.Shards(), id) {
+		return fmt.Errorf("pg: unknown shard %d", id)
 	}
+	_, err := pool.Exec(ctx, `UPDATE slot_fences SET bound=true,
+        state = CASE WHEN slot=ANY($1::int[]) THEN state ELSE 'fenced' END
+        WHERE NOT bound AND generation=0`, loc.Slots(id))
+	return err
+}
+
+// SetSlotFences 只允许在尚未绑定归属的独立库设围栏。迁槽必须经过带版本校验的交接。
+func SetSlotFences(ctx context.Context, pool *pgxpool.Pool, slots []int, state shard.SlotState, targetShard int) error {
 	if state != shard.SlotMigrating && state != shard.SlotFenced {
 		return fmt.Errorf("pg: invalid slot fence state %q", state)
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		for _, slot := range slots {
-			if slot < 0 || slot >= shard.SlotCount {
-				return fmt.Errorf("pg: invalid slot %d", slot)
-			}
-			if _, err := tx.Exec(ctx, `INSERT INTO slot_fences (slot, state, target_shard, updated_at)
-				VALUES ($1, $2, $3, now())
-				ON CONFLICT (slot) DO UPDATE SET state = EXCLUDED.state, target_shard = EXCLUDED.target_shard, updated_at = now()`,
-				slot, string(state), targetShard); err != nil {
-				return err
-			}
+		tag, err := tx.Exec(ctx, `UPDATE slot_fences SET state=$2,target_shard=$3,updated_at=now()
+            WHERE slot=ANY($1::int[]) AND generation=0 AND NOT bound AND state<>'fenced'`, slots, string(state), targetShard)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != int64(len(slots)) {
+			return fmt.Errorf("pg: invalid or bound slots")
 		}
 		return nil
 	})
 }
 
-// ClearSlotFences 清除指定固定槽位的迁槽围栏记录。
-func ClearSlotFences(ctx context.Context, pool *pgxpool.Pool, slots []int) error {
-	if len(slots) == 0 {
-		return nil
-	}
-	_, err := pool.Exec(ctx, `DELETE FROM slot_fences WHERE slot = ANY($1::int[])`, slots)
-	return err
-}
-
 // ListSlotFences 返回数据库中当前存在的所有围栏槽位状态。
 func ListSlotFences(ctx context.Context, pool *pgxpool.Pool) (map[int]shard.SlotState, error) {
-	rows, err := pool.Query(ctx, `SELECT slot, state FROM slot_fences`)
+	rows, err := pool.Query(ctx, `SELECT slot, state FROM slot_fences WHERE state <> ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +79,7 @@ func CheckSlotFence(ctx context.Context, q interface {
 		return nil
 	}
 	var fenced bool
-	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state = 'fenced')`, slot).Scan(&fenced); err != nil {
+	if err := q.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).Scan(&fenced); err != nil {
 		return err
 	}
 	if fenced {

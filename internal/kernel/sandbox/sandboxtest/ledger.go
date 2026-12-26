@@ -83,8 +83,16 @@ func RunLedger(t *testing.T, newLedger func(*testing.T) sandbox.Ledger) {
 		}
 		next.State = nodesdk.StateDone
 		next.Result = &v2.InvokeResult{CallId: "c"}
-		if err := bound.Put("c", &next); err != nil {
+		stale := rec
+		stale.State, stale.Result = nodesdk.StateDone, next.Result
+		if err := bound.CompleteStarted("c", &stale); !errors.Is(err, nodesdk.ErrClaimLost) {
+			t.Fatal("accepted stale completion", err)
+		}
+		if err := bound.CompleteStarted("c", &next); err != nil {
 			t.Fatal(err)
+		}
+		if err := bound.CompleteStarted("c", &next); !errors.Is(err, nodesdk.ErrClaimLost) {
+			t.Fatal("overwrote completed record", err)
 		}
 		next.Result.CallId = "mutated"
 		rec.DispatchEpoch++
@@ -94,6 +102,16 @@ func RunLedger(t *testing.T, newLedger func(*testing.T) sandbox.Ledger) {
 				t.Fatalf("done: %+v %v", done, err)
 			}
 			done.Result.CallId = "changed"
+		}
+		if err := bound.Forget(sid); err != nil {
+			t.Fatal(err)
+		}
+		next.Result.CallId = "c"
+		if err := bound.CompleteStarted("c", &next); !errors.Is(err, nodesdk.ErrClaimLost) {
+			t.Fatal("recreated deleted record", err)
+		}
+		if got := get(t, l, sid, "c"); got.State != nodesdk.StateNew {
+			t.Fatal("record resurrected")
 		}
 	})
 	t.Run("StateAndSessionIsolation", func(t *testing.T) {

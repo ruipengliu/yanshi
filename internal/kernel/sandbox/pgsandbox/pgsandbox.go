@@ -116,7 +116,7 @@ func recordArgs(callID string, r *nodesdk.Record, result []byte) ([]any, error) 
 
 // ClaimStarted 只允许同一受控命令推进投递，接管不能重置幂等窗口。
 func (l Ledger) ClaimStarted(sessionID, callID string, r *nodesdk.Record) (bool, *nodesdk.Record, error) {
-	if sessionID == "" || r == nil || r.SessionID != sessionID || r.State != nodesdk.StateStarted || r.EffectID == "" || r.CommandBindingSHA256 == "" {
+	if sessionID == "" || r == nil || r.SessionID != sessionID || r.State != nodesdk.StateStarted || r.EffectID == "" || r.CommandBindingSHA256 == "" || r.FirstStartedAt.IsZero() {
 		return false, nil, nodesdk.ErrControlledRejected
 	}
 	args, err := recordArgs(callID, r, nil)
@@ -140,7 +140,7 @@ func (l Ledger) ClaimStarted(sessionID, callID string, r *nodesdk.Record) (bool,
 			UPDATE sandbox_ledger SET dispatch_epoch = $5, delivery_no = $6,
 				execution_jti = $7, approval_jti = $8, updated_at = $9, result = NULL
 			WHERE session_id = $1 AND call_id = $2 AND state = 1
-				AND effect_id = $3 AND command_binding_sha256 = $4
+				AND effect_id = $3 AND command_binding_sha256 = $4 AND first_started_at IS NOT NULL
 				AND (dispatch_epoch < $5 OR (dispatch_epoch = $5 AND delivery_no < $6))`,
 			sessionID, callID, r.EffectID, r.CommandBindingSHA256, r.DispatchEpoch, r.DeliveryNo,
 			r.ExecutionJTI, r.ApprovalJTI, updatedAt(r))
@@ -155,6 +155,34 @@ func (l Ledger) ClaimStarted(sessionID, callID string, r *nodesdk.Record) (bool,
 		return false, nil, err
 	}
 	return claimed, existing, nil
+}
+
+// CompleteStarted 仅允许当前投递完成记录。删除或接管之后迟到的结果不能重新写入。
+func (l Ledger) CompleteStarted(sessionID, callID string, r *nodesdk.Record) error {
+	if sessionID == "" || r == nil || r.SessionID != sessionID || r.State != nodesdk.StateDone || r.Result == nil || r.Result.CallId != callID || r.FirstStartedAt.IsZero() {
+		return nodesdk.ErrClaimLost
+	}
+	data, err := proto.Marshal(r.Result)
+	if err != nil {
+		return err
+	}
+	args, err := recordArgs(callID, r, data)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
+	defer cancel()
+	tag, err := l.Pool.Exec(ctx, `UPDATE sandbox_ledger SET state=$3,result=$4,updated_at=$5
+        WHERE session_id=$1 AND call_id=$2 AND state=1 AND effect_id=$6 AND dispatch_epoch=$7
+          AND delivery_no=$8 AND execution_jti=$9 AND approval_jti=$10
+          AND command_binding_sha256=$11 AND first_started_at=$12`, args...)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return nodesdk.ErrClaimLost
+	}
+	return nil
 }
 
 func (l Ledger) Forget(sessionID string) error {
@@ -219,7 +247,7 @@ func (a Activity) ClaimIdle(ctx context.Context, before time.Time, limit int) ([
 	rows, err := a.Pool.Query(ctx, `
 		DELETE FROM sandbox_activity WHERE sandbox_id IN (
 			SELECT sandbox_id FROM sandbox_activity WHERE last_active < $1
-            AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=session_slot(sandbox_id) AND f.state='fenced')
+            AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=yanshi_session_slot(sandbox_id) AND f.state='fenced')
 			ORDER BY sandbox_id LIMIT $2 FOR UPDATE SKIP LOCKED)
 		RETURNING sandbox_id`, before, limit)
 	if err != nil {

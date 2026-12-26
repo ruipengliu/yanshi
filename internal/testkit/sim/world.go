@@ -91,12 +91,12 @@ type Stats struct {
 	OutboxEffectUnknown, OutboxEffectReconciled, OutboxEffectAfterClose                  int
 	OutboxOutputDelivered, OutboxOutputBlocked, OutboxInteractionPending                 int
 
-	EffectsProposed, EffectsDispatched, EffectsSucceeded, EffectsUnknown                  int
-	EffectsCancelled, EffectsReconciled, EffectsAfterClose, EffectLateRejectedOnTombstone int
-	EffectsRepliesLost, EffectsWorkerCrashes, EffectsTakeovers                            int
-	EffectsKeyedRetries, EffectsPolls, EffectsCancelCalls, EffectsExpired                 int
-	EffectsApprovalExpired, EffectsNodeUnknown, EffectsNodeReplay, EffectsBudgetRecovered int
-	EffectsBudgetTakeover, EffectsBudgetReleased                                          int
+	EffectsProposed, EffectsDispatched, EffectsSucceeded, EffectsUnknown                           int
+	EffectsCancelled, EffectsReconciled, EffectsAfterClose, EffectLateRejectedOnTombstone          int
+	EffectsRepliesLost, EffectsWorkerCrashes, EffectsTakeovers                                     int
+	EffectsRecoveredByQuery, EffectsKeyedRetries, EffectsPolls, EffectsCancelCalls, EffectsExpired int
+	EffectsApprovalExpired, EffectsNodeUnknown, EffectsNodeReplay, EffectsBudgetRecovered          int
+	EffectsBudgetTakeover, EffectsBudgetReleased                                                   int
 
 	Executions, Steers, Interrupts, Crashes, Takeovers, Retried, Failed int
 	DeciderFaults, ProposalsAccepted, LocalCapabilities, Summaries      int

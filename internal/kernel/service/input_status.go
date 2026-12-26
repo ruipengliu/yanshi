@@ -168,7 +168,7 @@ func (s *Service) backfillDerived(ctx context.Context, index derivedIndex, sid s
 }
 
 func (s *Service) inputExecEvidence(ctx context.Context, st *session.State, hit inputindex.Acceptance) (InputStatus, error) {
-	exec := st.Executions[hit.RunID]
+	exec := st.Executions.Get(hit.RunID)
 	if exec == nil || hit.CausalRootSeq == 0 || hit.CausalRootSeq > hit.AcceptedSeq {
 		return InputStatus{}, fmt.Errorf("input index points to an invalid Execution %s", hit.RunID)
 	}

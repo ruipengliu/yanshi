@@ -123,3 +123,48 @@ func (r *cancelOnFlush) Flush() {
 	r.ResponseRecorder.Flush()
 	r.cancel()
 }
+
+func TestPublicEventPageBoundAndResume(t *testing.T) {
+	e := newAuthzFixture(t)
+	st, err := e.api.Service.Load(t.Context(), e.sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := st.Seq
+	batch := make([]*v2.Event, 258)
+	for i := range batch {
+		batch[i] = &v2.Event{Payload: &v2.Event_ContentModerated{ContentModerated: &v2.ContentModerated{Stage: "output"}}}
+	}
+	if err := e.api.Service.Store.Commit(t.Context(), st, batch...); err != nil {
+		t.Fatal(err)
+	}
+	token := e.token(t, "demo/u1", time.Hour)
+	handler := e.api.Handler()
+	for _, query := range []string{"", "&limit=0", "&limit=18446744073709551615"} {
+		cursor := after
+		for _, size := range []int{256, 2} {
+			path := fmt.Sprintf("/v2/sessions/%s/events?after=%d%s", e.sid, cursor, query)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			var page struct {
+				Events []json.RawMessage `json:"events"`
+				Next   uint64            `json:"next_after"`
+			}
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &page) != nil || len(page.Events) != size {
+				t.Fatalf("page %s status=%d length=%d", query, rec.Code, len(page.Events))
+			}
+			for _, raw := range page.Events {
+				event := &v2.Event{}
+				if err := protojson.Unmarshal(raw, event); err != nil || event.GetSeq() != cursor+1 {
+					t.Fatalf("invalid event after %d: %v", cursor, err)
+				}
+				cursor++
+			}
+			if cursor < st.Seq && page.Next != cursor || cursor == st.Seq && page.Next != 0 {
+				t.Fatalf("cursor=%d next=%d", cursor, page.Next)
+			}
+		}
+	}
+}

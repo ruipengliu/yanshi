@@ -31,9 +31,10 @@ func approvalSummary(row effect.Effect, deadline time.Time, names []string) (str
 
 // 旧待办缺少可复核的清单时只允许否决和到期取消。JWT 使用整秒，剩余不足一秒不能签发。
 func (s *Service) checkedApprovalDeadline(st *session.State, row effect.Effect) (time.Time, error) {
-	a := st.EffectStates[row.EffectID].Approval
+	track := st.EffectStates.Get(row.EffectID)
+	a := track.Approval
 	var binding disclosureBinding
-	if a == nil || st.Closed != nil || json.Unmarshal(st.EffectDisclosures[row.EffectID], &binding) != nil {
+	if a == nil || st.Closed != nil || json.Unmarshal(track.Disclosure, &binding) != nil {
 		return time.Time{}, ErrConflict
 	}
 	deadline := a.Deadline.AsTime()
@@ -60,7 +61,7 @@ func (s *Service) ExpireEffectApproval(ctx context.Context, sid, id string) erro
 func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool, by string) error {
 	key := effect.Key{SessionID: sid, EffectID: id}
 	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
-		tr := st.EffectStates[id]
+		tr := st.EffectStates.Get(id)
 		a := tr.Approval
 		if st.Closed != nil {
 			return session.Decision{}, ErrConflict
@@ -71,13 +72,13 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 				execID = row.ExecID
 			}
 		}
-		if exec := st.Executions[execID]; exec != nil && exec.Status.Terminal() {
+		if exec := st.Executions.Get(execID); exec != nil && exec.Status.Terminal() {
 			return session.Decision{}, ErrConflict
 		}
 		if d := tr.Decision; d != nil && d.GetApproved() == approve && d.GetBy() == by {
 			return session.Decision{}, nil
 		}
-		if st.DispatchedEffects[id] {
+		if tr.Dispatched {
 			return session.Decision{}, ErrConflict
 		}
 		expired := !s.Store.Clock.Now().Before(a.GetDeadline().AsTime())
@@ -124,7 +125,7 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 				reason = "approval_timeout"
 			}
 			events = append(events, &v2.Event{
-				Envelope: executionEnvelope(st, st.Executions[row.ExecID]),
+				Envelope: executionEnvelope(st, st.Executions.Get(row.ExecID)),
 				Payload:  &v2.Event_EffectCancelRequested{EffectCancelRequested: &v2.EffectCancelRequested{EffectId: id, Reason: reason}},
 			})
 		}

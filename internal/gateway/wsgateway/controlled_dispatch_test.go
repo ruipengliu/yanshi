@@ -170,3 +170,89 @@ func TestControlledDelivery(t *testing.T) {
 		}
 	}
 }
+
+// 让收件箱消费方在结果处理函数返回前观察到删除，确定性复现 Cancel 抢在 ResultAck 前送达。
+type receiptInbox struct {
+	node.Inbox
+	initial  uint64
+	observed chan struct{}
+}
+
+func (in *receiptInbox) Remove(ctx context.Context, user, id, call string) error {
+	if err := in.Inbox.Remove(ctx, user, id, call); err != nil {
+		return err
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-in.observed:
+		return nil
+	}
+}
+
+func (in *receiptInbox) Wait(ctx context.Context, user, id string, version uint64) error {
+	if version > in.initial {
+		select {
+		case in.observed <- struct{}{}:
+		default:
+		}
+	}
+	return in.Inbox.Wait(ctx, user, id, version)
+}
+
+func TestReceiptDoesNotCancelCompletedCall(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	dir, inbox := node.NewMemStores(clock.Real{})
+	if err := inbox.Put(ctx, "u", "pc", &v2.Invoke{CallId: "done"}); err != nil {
+		t.Fatal(err)
+	}
+	_, version, err := inbox.PendingItems(ctx, "u", "pc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := &receiptInbox{Inbox: inbox, initial: version, observed: make(chan struct{}, 1)}
+	g := &Gateway{Hub: &node.Hub{Dir: dir, Inbox: in, Auth: node.InsecureDevAuth{}}}
+	srv := httptest.NewTestServer(t, g)
+	defer g.Shutdown()
+	ws := connectedNode(t, srv)
+	read := func() *v2.GatewayMessage {
+		t.Helper()
+		_, raw, err := ws.Read(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg := &v2.GatewayMessage{}
+		if err := protojson.Unmarshal(raw, msg); err != nil {
+			t.Fatal(err)
+		}
+		return msg
+	}
+	if id := read().GetInvoke().GetCallId(); id != "done" {
+		t.Fatal("expected pending invocation")
+	}
+	if err := ws.Write(ctx, websocket.MessageText, []byte(`{"result":{"call_id":"done"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	if msg := read(); msg.GetResultAck().GetCallId() != "done" {
+		t.Fatalf("want ResultAck, got %T", msg.GetMsg())
+	}
+}
+
+func TestLateReceiptDoesNotHideWithdrawal(t *testing.T) {
+	var d deliveries
+	if !d.begin("a", 1, 1) || !d.begin("a", 1, 2) || d.begin("a", 1, 1) || d.begin("a", 1, 2) {
+		t.Fatal("delivery order")
+	}
+	d.answer("a", 1, 1)
+	if !d.begin("b", 1, 1) {
+		t.Fatal("new delivery")
+	}
+	d.answer("b", 1, 1)
+	if got := d.withdrawn(nil); len(got) != 1 || got[0] != "a" {
+		t.Fatalf("withdrawn=%v", got)
+	}
+	if got := d.withdrawn(nil); len(got) != 0 || len(d.sent) != 0 {
+		t.Fatal("retained completed delivery")
+	}
+}

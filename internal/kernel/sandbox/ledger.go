@@ -11,6 +11,7 @@ import (
 // Ledger 用真实 Session 隔离外部 call_id；槽位与 call_id 的外形都不能代替归属键。
 type Ledger interface {
 	ClaimStarted(sessionID, callID string, rec *nodesdk.Record) (bool, *nodesdk.Record, error)
+	CompleteStarted(sessionID, callID string, rec *nodesdk.Record) error
 	Get(sessionID, callID string) (*nodesdk.Record, error)
 	Put(sessionID, callID string, r *nodesdk.Record) error
 	Forget(sessionID string) error
@@ -38,6 +39,13 @@ func (l boundLedger) ClaimStarted(callID string, rec *nodesdk.Record) (bool, *no
 		return false, nil, fmt.Errorf("sandbox ledger: session mismatch")
 	}
 	return l.Ledger.ClaimStarted(l.sessionID, callID, rec)
+}
+
+func (l boundLedger) CompleteStarted(callID string, r *nodesdk.Record) error {
+	if r == nil || l.sessionID == "" || r.SessionID != l.sessionID {
+		return nodesdk.ErrClaimLost
+	}
+	return l.Ledger.CompleteStarted(l.sessionID, callID, r)
 }
 
 func (l boundLedger) Put(callID string, r *nodesdk.Record) error {
@@ -95,6 +103,23 @@ func (m *MemLedger) ClaimStarted(sessionID, callID string, rec *nodesdk.Record) 
 		cp.UpdatedAt = time.Now()
 	}
 	return m.sessionLedger(sessionID).ClaimStarted(callID, &cp)
+}
+
+func (m *MemLedger) CompleteStarted(sessionID, callID string, r *nodesdk.Record) error {
+	if r == nil || sessionID == "" || r.SessionID != sessionID {
+		return nodesdk.ErrClaimLost
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l := m.sessions[sessionID]
+	if l == nil {
+		return nodesdk.ErrClaimLost
+	}
+	cp := *r
+	if cp.UpdatedAt.IsZero() {
+		cp.UpdatedAt = time.Now()
+	}
+	return l.CompleteStarted(callID, &cp)
 }
 
 func (m *MemLedger) Put(sessionID, callID string, r *nodesdk.Record) error {

@@ -97,7 +97,7 @@ func TestStreamDisclosureWatchCachesWithinLeaseAndAbortsOnPush(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			exec := cur.Executions[p.GetExecId()]
+			exec := cur.Executions.Get(p.GetExecId())
 			err = store.Commit(ctx, cur, &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
 				ExecId: p.GetExecId(), ExecEpoch: p.GetExecEpoch(), ProposalId: p.GetProposalId(),
 				StateRev: exec.StateRev + 1, ConsumedSeq: cur.Seq,
@@ -168,6 +168,11 @@ func TestStreamDisclosureWatchCachesWithinLeaseAndAbortsOnPush(t *testing.T) {
 		return nil, errors.New("stream should have aborted")
 	}}
 	w.cfg.ExecutionLoops = fakeLoops{loop: abortLoop}
+	// 新执行必须重新排队，再取得自己的代次。下面仍验证第六块之前收到撤回。
+	mustStep(t, w)
+	if w.lease != nil {
+		t.Fatal("expected previous lease to be released")
+	}
 	if _, err := w.Step(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +204,7 @@ func TestStreamDisclosureWatchCachesWithinLeaseAndAbortsOnPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Executions["exec2"].FailureCode != "disclosure_denied" {
-		t.Fatalf("failure code = %q, want disclosure_denied", st.Executions["exec2"].FailureCode)
+	if st.Executions.Get("exec2").FailureCode != "disclosure_denied" {
+		t.Fatalf("failure code = %q, want disclosure_denied", st.Executions.Get("exec2").FailureCode)
 	}
 }

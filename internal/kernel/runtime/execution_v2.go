@@ -163,7 +163,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 				if err := w.cfg.Store.Sync(opCtx, w.st); err != nil {
 					return err
 				}
-				if updated := w.st.Executions[exec.ExecID]; updated == nil || !updated.Active || updated.StateRev != exec.StateRev || updated.ExecEpoch != exec.ExecEpoch {
+				if updated := w.st.Executions.Get(exec.ExecID); updated == nil || !updated.Active || updated.StateRev != exec.StateRev || updated.ExecEpoch != exec.ExecEpoch {
 					return nil
 				}
 				rebuilt, err := w.cfg.ExecutionService.BuildDecideRequest(opCtx, w.st, exec.ExecID)
@@ -326,7 +326,7 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 		if syncErr := w.cfg.Store.Sync(ctx, w.st); syncErr != nil {
 			return syncErr
 		}
-		if cur := w.st.Executions[exec.ExecID]; cur == nil || !cur.Active || cur.StateRev != proposal.ExpectedStateRev || cur.ExecEpoch != proposal.ExecEpoch {
+		if cur := w.st.Executions.Get(exec.ExecID); cur == nil || !cur.Active || cur.StateRev != proposal.ExpectedStateRev || cur.ExecEpoch != proposal.ExecEpoch {
 			return nil
 		}
 		w.modelErrors++
@@ -340,13 +340,11 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 	}
 	w.modelErrors = 0
 	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
-	prevSeq := w.st.Seq
-	if err := w.cfg.Store.Sync(ctx, w.st); err != nil {
+	if err := w.syncAndNotify(ctx); err != nil {
 		return err
 	}
-	w.notifyRange(ctx, prevSeq, w.st.Seq)
 	w.observeAttempt()
-	if updated := w.st.Executions[exec.ExecID]; updated != nil {
+	if updated := w.st.Executions.Get(exec.ExecID); updated != nil {
 		if updated.Status == session.ExecutionWaiting && hasDispatchWork(w.st, updated, w.now()) {
 			handled, err := w.dispatchPendingEffect(ctx, updated.ExecID)
 			if handled || err != nil {
@@ -369,38 +367,6 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 	return nil
 }
 
-func pendingDoneExecution(st *session.State) *session.Execution {
-	if st == nil || st.Closed != nil {
-		return nil
-	}
-	var best *session.Execution
-	for _, exec := range st.Executions {
-		if exec == nil || exec.Status != session.ExecutionDone || len(exec.PendingEffectIDs(st)) == 0 {
-			continue
-		}
-		if best == nil || exec.ExecID < best.ExecID {
-			best = exec
-		}
-	}
-	return best
-}
-
-func unhandledFailedDoneExecution(st *session.State) *session.Execution {
-	if st == nil || st.Closed != nil {
-		return nil
-	}
-	var best *session.Execution
-	for _, exec := range st.Executions {
-		if exec == nil || exec.Status != session.ExecutionDone || len(exec.PendingEffectIDs(st)) > 0 || len(exec.UnhandledFailedEffects(st)) == 0 {
-			continue
-		}
-		if best == nil || exec.ExecID < best.ExecID {
-			best = exec
-		}
-	}
-	return best
-}
-
 func (w *Worker) dispatchPendingEffect(ctx context.Context, execID string) (bool, error) {
 	handled, err := w.cfg.ExecutionService.DispatchPendingEffect(ctx, w.st, execID)
 	if errors.Is(err, moderation.ErrUnavailable) {
@@ -410,11 +376,9 @@ func (w *Worker) dispatchPendingEffect(ctx context.Context, execID string) (bool
 		return handled, err
 	}
 	if handled {
-		prevSeq := w.st.Seq
-		if syncErr := w.cfg.Store.Sync(ctx, w.st); syncErr != nil {
+		if syncErr := w.syncAndNotify(ctx); syncErr != nil {
 			return true, syncErr
 		}
-		w.notifyRange(ctx, prevSeq, w.st.Seq)
 		w.observeAttempt()
 		return true, nil
 	}
@@ -426,7 +390,7 @@ func (w *Worker) exhaustBarrier(ctx context.Context, exec *session.Execution) er
 	var committed bool
 	err := w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
 		committed = false
-		cur := st.Executions[exec.ExecID]
+		cur := st.Executions.Get(exec.ExecID)
 		if cur == nil || !w.owns(cur) || cur.StateRev != exec.StateRev {
 			return session.Decision{}, nil
 		}
@@ -563,7 +527,7 @@ func sanitizeV2Error(err error) error {
 
 func (w *Worker) parkExecution(ctx context.Context, exec *session.Execution, until time.Time) error {
 	for _, id := range exec.PendingEffectIDs(w.st) {
-		tr := w.st.EffectStates[id]
+		tr := w.st.EffectStates.Get(id)
 		if a := tr.Approval; a != nil && tr.Decision == nil && a.Deadline.AsTime().Before(until) {
 			until = a.Deadline.AsTime()
 		}

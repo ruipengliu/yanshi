@@ -53,11 +53,11 @@ func (d *Delegator) parentWaiting(ctx context.Context, p *v2.ParentRef) (bool, e
 	if st.Closed != nil {
 		return false, nil
 	}
-	exec := st.Executions[p.GetExecId()]
+	exec := st.Executions.Get(p.GetExecId())
 	if exec == nil || exec.Status.Terminal() {
 		return false, nil
 	}
-	if tr, ok := st.EffectStates[p.GetEffectId()]; ok {
+	if tr, ok := st.EffectStates.Lookup(p.GetEffectId()); ok {
 		return tr.OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING &&
 			tr.CancelDisposition == v2.CancelDisposition_CANCEL_DISPOSITION_NONE, nil
 	}
@@ -70,7 +70,7 @@ func (d *Delegator) Report(ctx context.Context, child *session.State) error {
 	if p == nil || child.DelegatedExecID == "" {
 		return nil
 	}
-	exec := child.Executions[child.DelegatedExecID]
+	exec := child.Executions.Get(child.DelegatedExecID)
 	if exec == nil || !exec.Status.Terminal() {
 		return nil
 	}
@@ -171,7 +171,7 @@ func (d *Delegator) lastMessage(ctx context.Context, child *session.State, execI
 		return e.GetSeq() < child.Seq
 	})
 	if text == "" {
-		if exec := child.Executions[execID]; exec != nil && exec.FailureCode != "" {
+		if exec := child.Executions.Get(execID); exec != nil && exec.FailureCode != "" {
 			text = exec.FailureCode
 		} else {
 			text = "(no reply)"

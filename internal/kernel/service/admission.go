@@ -2,8 +2,10 @@ package service
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
-	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +29,21 @@ type Admission interface {
 	Admit(ctx context.Context, businessLine string) error
 }
 
+// queueAdmission 仅使用会话里已经确认的归属。各网关沿用同一会话密钥，
+// 通过独立用途前缀隔离幂等会话 ID。队列不保存用户原文，也不按路由槽位猜测用户身份。
+func (s *Service) queueAdmission(line, user string) (workqueue.Admission, error) {
+	a := workqueue.Admission{MaxReady: s.MaxReadyPerClass, MaxActivePerUser: s.MaxActivePerUser}
+	if a.MaxActivePerUser > 0 {
+		if len(s.SessionKeySecret) < 32 || line == "" || user == "" || strings.ContainsRune(line, 0) || strings.ContainsRune(user, 0) {
+			return workqueue.Admission{}, errors.New("service: user admission requires a session key and valid session ownership")
+		}
+		mac := hmac.New(sha256.New, s.SessionKeySecret)
+		_, _ = mac.Write([]byte("yanshi.queue-user.v1\x00" + line + "\x00" + user))
+		a.UserTag = workqueue.UserTag(mac.Sum(nil))
+	}
+	return a, nil
+}
+
 // QueueAdmission 按交互工作的排队等待判定：业务线中等得最久的交互工作超过 MaxWait 时开始拒绝新 Run，
 // 回落到 ResumeWait 以下才恢复（滞回：在阈值附近不来回切换）。等待取自队列的积压统计（workqueue.Stats），
 // 本进程每 Refresh 至多查询一次。积压是排队时长的直接测量，不必另行估计处理速率。
@@ -40,78 +57,67 @@ type QueueAdmission struct {
 	mu         sync.Mutex
 	refreshing bool
 	at         time.Time
-	waits      map[string]time.Duration
+	sampled    bool
 	rejecting  map[string]bool
 }
 
-func (a *QueueAdmission) refreshDepths(ctx context.Context) ([]workqueue.Depth, error) {
+// refresh 是唯一的刷新者。快照发布后只读，慢查询和归并不占用互斥锁。
+// 查询失败时沿用上次决定并保留刷新间隔，避免放行已积压的业务线或反复访问故障库。
+func (a *QueueAdmission) refresh(ctx context.Context, previous map[string]bool) map[string]bool {
+	next := previous
+	defer func() {
+		a.mu.Lock()
+		a.at, a.sampled, a.refreshing = a.Clock.Now(), true, false
+		a.rejecting = next
+		a.mu.Unlock()
+	}()
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	return a.Stats.Depths(dctx)
+	depths, err := a.Stats.Depths(dctx)
+	if err != nil {
+		return previous
+	}
+	resume := a.ResumeWait
+	if resume <= 0 {
+		resume = max(time.Nanosecond, a.MaxWait/2)
+	}
+	rejecting := make(map[string]bool)
+	for _, d := range depths {
+		bl := d.Class.BusinessLine
+		if d.Class.Priority == workqueue.Interactive && (d.OldestWait > a.MaxWait || previous[bl] && d.OldestWait >= resume) {
+			rejecting[bl] = true
+		}
+	}
+	next = rejecting
+	return next
 }
 
 func (a *QueueAdmission) Admit(ctx context.Context, businessLine string) error {
 	if a == nil || a.MaxWait <= 0 {
 		return nil
 	}
-	now := a.Clock.Now()
 	refresh := a.Refresh
 	if refresh <= 0 {
 		refresh = 2 * time.Second
 	}
 	a.mu.Lock()
-	needRefresh := (a.waits == nil || now.Sub(a.at) >= refresh) && !a.refreshing
+	snapshot := a.rejecting
+	needRefresh := !a.refreshing && (!a.sampled || a.Clock.Now().Sub(a.at) >= refresh)
 	if needRefresh {
 		a.refreshing = true
 	}
-	rejected := a.rejecting[businessLine]
 	a.mu.Unlock()
-
 	if needRefresh {
-		var depths []workqueue.Depth
-		var err error
-		defer func() {
-			// 确保 Depths panic 时也能释放刷新标记，不阻塞后续刷新。
-			if r := recover(); r != nil {
-				a.mu.Lock()
-				a.refreshing = false
-				a.mu.Unlock()
-				panic(r)
-			}
-		}()
-		depths, err = a.refreshDepths(ctx)
-		a.mu.Lock()
-		a.refreshing = false
-		if err != nil {
-			a.mu.Unlock()
-			// 统计失败时放行：准入是保护，不应成为新的单点。
-			return nil
-		}
-		a.waits, a.at = map[string]time.Duration{}, now
-		for _, d := range depths {
-			if d.Class.Priority == workqueue.Interactive {
-				a.waits[d.Class.BusinessLine] = max(a.waits[d.Class.BusinessLine], d.OldestWait)
-			}
-		}
-		if a.rejecting == nil {
-			a.rejecting = map[string]bool{}
-		}
-		for bl, on := range a.rejecting {
-			if on && a.waits[bl] < a.ResumeWait {
-				a.rejecting[bl] = false
-			}
-		}
-		for bl, w := range a.waits {
-			if w > a.MaxWait {
-				a.rejecting[bl] = true
-			}
-		}
-		rejected = a.rejecting[businessLine]
-		a.mu.Unlock()
+		snapshot = a.refresh(ctx, snapshot)
 	}
-	if !rejected {
-		return nil
+	if snapshot[businessLine] {
+		return overloaded(businessLine, a.Clock.Now(), refresh)
 	}
+	return nil
+}
+
+func overloaded(businessLine string, now time.Time, retry time.Duration) error {
 	metrics.AdmissionRejections.WithLabelValues(businessLine).Inc()
-	return fmt.Errorf("%w (business line %s)", &OverloadedError{RetryAt: now.Add(refresh + time.Duration(now.UnixNano()%int64(refresh)))}, businessLine)
+	jitter := time.Duration(now.UnixNano()) % retry
+	return &OverloadedError{RetryAt: now.Add(retry).Add(max(0, jitter))}
 }

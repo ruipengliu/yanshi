@@ -218,6 +218,9 @@ func TestOnlineSlotMigrationAndHotSwap(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := pg.SetSlotFences(ctx, p1, moveSlots, shard.SlotFenced, 0); err != nil {
+		t.Fatal(err)
+	}
 	rep, err := reshard.MoveSlots(ctx, p0, p1, moveSlots, reshard.Options{
 		TargetShard: 1, DrainTimeout: 2 * time.Second, PurgeSource: true,
 	})
@@ -371,6 +374,9 @@ func TestOnlineSlotMigrationSandboxDrainAndFence(t *testing.T) {
 	if _, err := p0.Exec(ctx, `
 		INSERT INTO sandbox_items (session_id, leased, holder, token, lease_expires, ord, business_line, priority, ready_at)
 		VALUES ($1, true, 'h1', 1, now() + interval '1 minute', 1, 'bl', 2, now())`, "sbx_"+sid); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.SetSlotFences(ctx, p1, []int{slot}, shard.SlotFenced, 0); err != nil {
 		t.Fatal(err)
 	}
 	_, err := reshard.MoveSlots(ctx, p0, p1, []int{slot}, reshard.Options{

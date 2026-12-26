@@ -56,6 +56,8 @@ func TestGoldenPath1(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newGoldenPath(t, tc.idem, tc.poll)
 			p := g.approveTransfer(time.Minute)
+			// 模拟接收方的查询索引晚于写入，空答时仍须在去重窗口内按原键重投。
+			g.receiver.receiptDelayed = tc.idem == keyed
 			g.loseFirstReply(p, tc.idem != keyed)
 			g.consumeWake()
 
@@ -75,7 +77,10 @@ func TestGoldenPath1(t *testing.T) {
 				g.requestCancel(p)
 				close(resume)
 				goldenMust(t, <-done)
-				calls, _, cancels := g.receiver.transcript()
+				calls, polls, cancels := g.receiver.transcript()
+				if !slices.Equal(polls, []string{p.command.EffectID}) {
+					t.Fatalf("expected one lookup before redelivery, got %d", len(polls))
+				}
 				if len(calls) != 2 || calls[0] != calls[1] || calls[1].proof != p.proof.Token || len(cancels) != 0 {
 					t.Fatalf("keyed retry changed effect or approval, or sent after cancellation: calls=%d cancels=%d", len(calls), len(cancels))
 				}
@@ -445,7 +450,7 @@ func (g *goldenPath) adapter(p goldenPayment) service.EffectDispatchAdapter {
 			if err != nil {
 				return nil, err
 			}
-			if !st.DispatchedEffects[row.EffectID] || stored.DispatchStage != effect.DispatchStarted || stored.ApprovalProofID != proof.ID {
+			if !st.EffectStates.Get(row.EffectID).Dispatched || stored.DispatchStage != effect.DispatchStarted || stored.ApprovalProofID != proof.ID {
 				return nil, errors.New("receiver called before the effect dispatch and approval were committed")
 			}
 			return g.receiver.deliver(ctx, command, g.specFor(row.CapabilityID), proof, row.ReconcileUntil, row.DispatchEpoch)
@@ -548,6 +553,11 @@ func (g *goldenPath) assertOutcome(p goldenPayment, outcome effect.OutcomeKnowle
 
 func (g *goldenPath) assertEvidence(p goldenPayment, receipt string, kind outbox.Kind, outcome v2.OutcomeKnowledge) uint64 {
 	g.t.Helper()
+	return g.assertEvidenceWithCancel(p, receipt, kind, outcome, v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED)
+}
+
+func (g *goldenPath) assertEvidenceWithCancel(p goldenPayment, receipt string, kind outbox.Kind, outcome v2.OutcomeKnowledge, want v2.CancelDisposition) uint64 {
+	g.t.Helper()
 	events, err := eventlog.ReadAll(g.ctx, g.stores.Log, g.sid, 0)
 	goldenMust(g.t, err)
 	var seq uint64
@@ -555,7 +565,7 @@ func (g *goldenPath) assertEvidence(p goldenPayment, receipt string, kind outbox
 		fact := event.GetEffectEvidenceRecorded()
 		if fact.GetReceiverReceiptId() == receipt {
 			if seq != 0 || fact.EffectId != p.command.EffectID || fact.OutcomeKnowledge != outcome ||
-				fact.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED {
+				fact.CancelDisposition != want {
 				g.t.Fatalf("incorrect effect evidence for receipt %s at seq %d", receipt, event.Seq)
 			}
 			seq = event.Seq
@@ -668,12 +678,13 @@ type goldenDelivery struct {
 type goldenReceiver struct {
 	guard adaptercore.ProofGuard
 
-	mu            sync.Mutex
-	actionCounter int
-	dispatchCalls []goldenDelivery
-	polls         []string
-	cancels       []string
-	settled       map[string]effect.Evidence
+	mu             sync.Mutex
+	receiptDelayed bool
+	actionCounter  int
+	dispatchCalls  []goldenDelivery
+	polls          []string
+	cancels        []string
+	settled        map[string]effect.Evidence
 }
 
 func (r *goldenReceiver) deliver(ctx context.Context, cmd effect.ApprovalInput, spec *v2.AdapterCapabilitySpec,
@@ -751,6 +762,9 @@ func (a goldenRecovery) Reconcile(_ context.Context, row effect.Effect) (*effect
 	r.polls = append(r.polls, row.EffectID)
 	if a.spec.ReconcileMode != v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID {
 		return nil, errors.New("receiver does not support polling")
+	}
+	if r.receiptDelayed {
+		return nil, nil
 	}
 	ev, ok := r.settled[row.EffectID]
 	if !ok {

@@ -2,7 +2,9 @@ package pg_test
 
 import (
 	"context"
+	"io/fs"
 	"slices"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -255,4 +257,69 @@ func readCatalogStrings(ctx context.Context, pool *pgxpool.Pool, query string) (
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// TestUpgradeSlotGuards 用已发布的 0003 建库，确认未完成的交接会阻止升级，完成后归属仍然有效。
+func TestUpgradeSlotGuards(t *testing.T) {
+	ctx := t.Context()
+	dsn := pgtest.DSN(t)
+	admin, err := pg.Open(ctx, dsn, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	var schema string
+	if err := admin.QueryRow(ctx, "SELECT 't_upgrade_'||replace(gen_random_uuid()::text,'-','')").Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = admin.Exec(context.WithoutCancel(ctx), "DROP SCHEMA "+schema+" CASCADE") }()
+	pool, err := pg.Open(ctx, dsn, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	old := fstest.MapFS{}
+	for _, name := range []string{"0001_init.sql", "0002_perf_tuning.sql", "0003_slot_guards.sql"} {
+		path := "migrations/" + name
+		data, err := fs.ReadFile(pg.MigrationsFS(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		old[path] = &fstest.MapFile{Data: data}
+	}
+	if err := pg.MigrateFS(ctx, pool, old); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE slot_guards SET phase='draining',target_shard=1,
+        peer_id=gen_random_uuid(),move_id='00000000-0000-0000-0000-000000000001' WHERE slot IN (0,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.Migrate(ctx, pool); err == nil || !strings.Contains(err.Error(), "incomplete slot transfer") {
+		t.Fatalf("unexpected upgrade result: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE slot_guards SET phase='sealed' WHERE slot IN (0,1);
+        UPDATE slot_guards SET phase='owned',target_shard=0,peer_id=gen_random_uuid(),move_id=gen_random_uuid() WHERE slot=2`); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	var sealed, owned, fresh int
+	if err := pool.QueryRow(ctx, `SELECT
+        count(*) FILTER (WHERE slot IN (0,1) AND bound AND generation=1 AND state='fenced' AND move_size=2
+          AND move_id='00000000-0000-0000-0000-000000000001' AND target_shard=1),
+        count(*) FILTER (WHERE slot=2 AND bound AND generation=1 AND state='' AND move_size=1),
+        count(*) FILTER (WHERE NOT bound AND generation=0 AND state='' AND move_id IS NULL)
+        FROM slot_fences`).Scan(&sealed, &owned, &fresh); err != nil || sealed != 2 || owned != 1 || fresh != 1021 {
+		t.Fatalf("after upgrade sealed=%d owned=%d fresh=%d: %v", sealed, owned, fresh, err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO events(session_id,seq,data) VALUES('ses_v1_000_000_a',1,'x')`); !pg.IsUnavailable(err) {
+		t.Fatalf("source fence lost: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO events(session_id,seq,data) VALUES('ses_v1_002_000_a',1,'x')`); err != nil {
+		t.Fatal(err)
+	}
 }

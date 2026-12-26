@@ -32,7 +32,7 @@ func TestQuotaSuspendsRechecksQuietlyAndResumes(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			exec := st.Executions[p.GetExecId()]
+			exec := st.Executions.Get(p.GetExecId())
 			err = store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
 				ExecId: p.GetExecId(), ExecEpoch: p.GetExecEpoch(), ProposalId: p.GetProposalId(),
 				StateRev: exec.StateRev + 1, ConsumedSeq: st.Seq,
@@ -105,7 +105,7 @@ func TestQuotaSuspendsRechecksQuietlyAndResumes(t *testing.T) {
 	for range 4 {
 		step()
 	}
-	if exec := load().Executions["r1"]; exec == nil || exec.Status != session.ExecutionDone {
+	if exec := load().Executions.Get("r1"); exec == nil || exec.Status != session.ExecutionDone {
 		t.Fatalf("execution after quota lifted = %+v, want ExecutionDone", exec)
 	}
 }

@@ -56,7 +56,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 			appendEvents := func(ctx context.Context, s Stores, sid string, seq uint64, env []outbox.Envelope, events ...*v2.Event) error {
 				var err error
 				if wake {
-					_, err = s.Waking.AppendAndEnqueue(ctx, sid, seq, class, env, events...)
+					_, err = s.Waking.AppendAndEnqueue(ctx, sid, seq, workqueue.Wake{Class: class}, env, events...)
 				} else {
 					_, err = s.Log.Append(ctx, sid, seq, env, events...)
 				}

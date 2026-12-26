@@ -118,12 +118,24 @@ type waking struct {
 	q *memqueue.Queue
 }
 
-func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	var head uint64
-	err := w.q.EnqueueIf(sessionID, class, func() (err error) {
+func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	if err := wake.Validate(len(events)); err != nil {
+		return 0, err
+	}
+	var head, wakeSeq uint64
+	if len(events) != 0 {
+		wakeSeq = expectedSeq + uint64(len(events))
+	}
+	err := w.q.EnqueueIf(sessionID, wake, wakeSeq, func() (err error) {
 		head, err = w.l.Append(ctx, sessionID, expectedSeq, envelopes, events...)
 		return err
 	})
+	if err == workqueue.ErrFull {
+		// 并发重试可能已被另一请求写入。优先报告冲突，让调用方重新读取回执。
+		if seq, _ := w.l.HeadHint(sessionID); seq != expectedSeq {
+			return 0, eventlog.ErrConflict
+		}
+	}
 	return head, err
 }
 

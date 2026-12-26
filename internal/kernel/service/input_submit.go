@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -96,10 +98,10 @@ func (s *Service) submitInput(ctx context.Context, sessionID string, in submitte
 	var prev time.Time
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
 		decision, res, err := s.decideInput(ctx, st, &p)
-		result, prev = res, lastInputAt(st)
+		result, prev = res, st.Executions.LastRequestedAt()
 		return decision, err
 	})
-	return s.finishSubmit(ctx, st.Created.GetEndUser(), sessionID, prev, result, err, span)
+	return s.finishSubmit(ctx, st, prev, result, err, span)
 }
 
 func (s *Service) prepareInput(ctx context.Context, st *session.State, p *preparedInput) (*SubmitResult, error) {
@@ -151,31 +153,33 @@ func (s *Service) decideInput(ctx context.Context, st *session.State, p *prepare
 	if p.fromCall != "" && (st.ActiveCall == nil || st.ActiveCall.ID != p.fromCall) {
 		return session.Decision{}, nil, fmt.Errorf("%w: call %s is not active", ErrConflict, p.fromCall)
 	}
-	var events []*v2.Event
-	for _, c := range p.copies {
-		events = append(events, &v2.Event{Payload: &v2.Event_ArtifactCopied{ArtifactCopied: c}})
-	}
-
+	decision := session.Decision{Wake: true}
 	res := &SubmitResult{}
 	if active := st.Active(); active != nil {
 		in := &v2.InputAccepted{ExecId: active.ExecID, InputId: p.inputID, Input: p.blocks, Steered: true, FromCall: p.fromCall}
-		events = append(events, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: in}})
+		decision.Events = []*v2.Event{{Payload: &v2.Event_InputAccepted{InputAccepted: in}}}
 		res.ExecID, res.Steered = active.ExecID, true
 	} else {
 		req := &v2.InputAccepted{Input: p.blocks, InputId: p.inputID, FromCall: p.fromCall}
-		next, err := s.newExecutionInputEvents(ctx, st, req, !p.delegated)
+		decision, err = s.newExecutionInput(ctx, st, req, !p.delegated)
 		if err != nil {
 			return session.Decision{}, nil, err
 		}
-		events = append(events, next...)
 		res.ExecID = req.GetExecId()
+	}
+	if len(p.copies) > 0 {
+		events := make([]*v2.Event, 0, len(p.copies)+len(decision.Events))
+		for _, c := range p.copies {
+			events = append(events, &v2.Event{Payload: &v2.Event_ArtifactCopied{ArtifactCopied: c}})
+		}
+		decision.Events = append(events, decision.Events...)
 	}
 	if p.callFact != nil || s.Policy != nil && s.Policy.Revocations != nil {
 		from := v2.Provenance_PROVENANCE_USER_DIRECT
 		if p.relayed() {
 			from = v2.Provenance_PROVENANCE_MODEL_RELAY
 		}
-		for _, e := range events {
+		for _, e := range decision.Events {
 			if e.GetInputAccepted() != nil {
 				e.Envelope = &v2.EventEnvelope{BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser(),
 					Provenance: from, ArtifactRefs: session.ArtifactRefs(p.blocks), CausalEventId: p.callFact.GetId()}
@@ -184,11 +188,15 @@ func (s *Service) decideInput(ctx context.Context, st *session.State, p *prepare
 	}
 
 	// 仅新接受的输入与唤醒同批提交，重放返回零事件。
-	return session.Decision{Events: events, Wake: true}, res, nil
+	return decision, res, nil
 }
 
 // finishSubmit 共用写入后的 touch；丢响应重试只返回首次结果，不重复更新索引。
-func (s *Service) finishSubmit(ctx context.Context, endUser, sessionID string, prev time.Time, res *SubmitResult, err error, span *tracing.Span) (*SubmitResult, error) {
+func (s *Service) finishSubmit(ctx context.Context, st *session.State, prev time.Time, res *SubmitResult, err error, span *tracing.Span) (*SubmitResult, error) {
+	sessionID, endUser := st.SessionID, st.Created.GetEndUser()
+	if errors.Is(err, workqueue.ErrFull) && !errors.Is(err, session.ErrGone) {
+		return nil, overloaded(st.Created.GetBusinessLine(), s.Store.Clock.Now(), time.Second)
+	}
 	if err != nil {
 		return nil, gone(sessionID, err)
 	}
@@ -203,17 +211,6 @@ func (s *Service) finishSubmit(ctx context.Context, endUser, sessionID string, p
 		return res, err
 	}
 	return res, nil
-}
-
-// lastInputAt 返回最近一次执行的请求时间，没有时为零值。
-func lastInputAt(st *session.State) time.Time {
-	var latest time.Time
-	for _, exec := range st.Executions {
-		if exec.RequestedAt.After(latest) {
-			latest = exec.RequestedAt
-		}
-	}
-	return latest
 }
 
 // submitReceipt 按接受输入的独立键返回首次回执。
