@@ -90,7 +90,7 @@ func (q *Queue) Promote(ctx context.Context, before time.Time, limit int) (int, 
 		return 0, fmt.Errorf("pgqueue: promotion requires standalone transactions: %w", err)
 	}
 	rows, err := q.pool.Query(ctx, `SELECT session_id, ord FROM work_dues
-		WHERE due_at <= $1 ORDER BY due_at, session_id LIMIT $2`, before, limit)
+		WHERE due_at <= $1 AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=session_slot(session_id) AND f.state='fenced') ORDER BY due_at, session_id LIMIT $2`, before, limit)
 	if err != nil {
 		return 0, err
 	}

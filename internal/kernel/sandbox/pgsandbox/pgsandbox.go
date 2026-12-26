@@ -219,6 +219,7 @@ func (a Activity) ClaimIdle(ctx context.Context, before time.Time, limit int) ([
 	rows, err := a.Pool.Query(ctx, `
 		DELETE FROM sandbox_activity WHERE sandbox_id IN (
 			SELECT sandbox_id FROM sandbox_activity WHERE last_active < $1
+            AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=session_slot(sandbox_id) AND f.state='fenced')
 			ORDER BY sandbox_id LIMIT $2 FOR UPDATE SKIP LOCKED)
 		RETURNING sandbox_id`, before, limit)
 	if err != nil {

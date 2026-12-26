@@ -102,18 +102,11 @@ func (m *TaintAccumulator) Add(part TaintContext) {
 	out.ApprovalExpiresAt = earliest(out.ApprovalExpiresAt, part.ApprovalExpiresAt)
 	out.Mandatory = append(out.Mandatory, part.Mandatory...)
 	out.Sources = append(out.Sources, part.Sources...)
-	out.Labels = append(out.Labels, part.Labels...)
+	out.Labels = part.AppendLabels(out.Labels)
 	out.ConsentOrigins = append(out.ConsentOrigins, part.consentOrigins()...)
 	out.UnboundOrigins = append(out.UnboundOrigins, part.unboundOrigins()...)
 	if ar, br := provenanceRank(out.Provenance), provenanceRank(part.Provenance); br > ar || (ar == br && part.Provenance > out.Provenance) {
 		out.Provenance = part.Provenance
-	}
-	if ExternalProvenance(part.Provenance) {
-		out.Labels = append(out.Labels, UntrustedExternal)
-	}
-	// 来源排序可能让网页覆盖旁听枚举，A2A 禁发标签须在合并时留下。
-	if part.Provenance == v2.Provenance_PROVENANCE_OTHER_PARTY {
-		out.Labels = append(out.Labels, NoThirdPartyA2A)
 	}
 	if !out.RestrictDestinations || part.RestrictDestinations {
 		out.Destinations, out.RestrictDestinations = intersect(out.Destinations, out.RestrictDestinations, part.Destinations, part.RestrictDestinations)
@@ -232,4 +225,17 @@ func Tighten(base, hook DisclosureDecision) DisclosureDecision {
 	}
 	return DisclosureDecision{Decision: decision, RequiredApproval: required, Labels: labels,
 		Destinations: destinations, RestrictDestinations: restricted}
+}
+
+// AppendLabels 仅投影显式标签与来源隐含标签。授权仍须合并完整的 TaintContext。
+func (t TaintContext) AppendLabels(dst []string) []string {
+	dst = append(dst, t.Labels...)
+	if ExternalProvenance(t.Provenance) {
+		dst = append(dst, UntrustedExternal)
+	}
+	// 来源排序可能让网页覆盖旁听枚举，A2A 禁发标签须在合并时留下。
+	if t.Provenance == v2.Provenance_PROVENANCE_OTHER_PARTY {
+		dst = append(dst, NoThirdPartyA2A)
+	}
+	return dst
 }

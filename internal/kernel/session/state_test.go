@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -177,5 +178,46 @@ func TestWorkClass(t *testing.T) {
 	}
 	if got := st.WorkClass(); got != (workqueue.Class{BusinessLine: "bl", Priority: workqueue.Resumed}) {
 		t.Fatalf("resumed long active class = %+v, want Resumed", got)
+	}
+}
+
+func TestCheckProposalMatchesReplayWithoutMutation(t *testing.T) {
+	st, err := Reduce(build(created(), requested("r"), attempt("r", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := st.Snapshot()
+	for _, tc := range []struct {
+		name   string
+		change func(*v2.Event)
+	}{
+		{"done", func(*v2.Event) {}},
+		{"epoch", func(e *v2.Event) { e.GetProposalAccepted().ExecEpoch++ }},
+		{"foreign", func(e *v2.Event) { e.SessionId = "other" }},
+		{"gap", func(e *v2.Event) { e.Seq = st.Seq + 2 }},
+		{"duplicate", func(e *v2.Event) { e.GetProposalAccepted().EffectIds = []string{"a", "a"} }},
+		{"waiting", func(e *v2.Event) {
+			p := e.GetProposalAccepted()
+			p.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+			p.EffectIds = []string{"a"}
+			p.WaitEffectIds = []string{"a"}
+		}},
+		{"disclosure", func(e *v2.Event) {
+			e.Envelope = &v2.EventEnvelope{Mandatory: []*v2.MandatoryConstraint{{Kind: EffectDisclosuresConstraint, Version: 1, Value: []byte("invalid")}}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := completed("r", 1)
+			e.SessionId = st.SessionID
+			tc.change(e)
+			got := st.Check(e)
+			_, want := st.preview(e)
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("check=%v, replay=%v", got, want)
+			}
+			if !proto.Equal(before, st.Snapshot()) {
+				t.Fatal("validation mutated session")
+			}
+		})
 	}
 }

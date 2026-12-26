@@ -15,7 +15,7 @@ const usageText = `usage: yanshi <command> [flags]
 
 数据与运维:
   migrate [flags]            应用 PostgreSQL 迁移（生产中作为发布前的独立任务，serve 以 -migrate=false 启动）
-  reshard [flags]            在线迁移固定槽位并执行围栏排空与校验
+  reshard [flags]            暂停所选槽位写入，排空后复制并校验
   outbox <subcommand>        出站事件流运维（例如 rotate-epoch）
 
 身份与密钥:
@@ -24,7 +24,7 @@ const usageText = `usage: yanshi <command> [flags]
 
 验证与压测:
   conformance [flags]        运行 v2 Decider 协议一致性套件
-  bench [flags]              压测客户端
+  bench [flags]              回复型目标压测，按首条公开回复统计
 
 运行 yanshi <command> -h 查看参数。`
 

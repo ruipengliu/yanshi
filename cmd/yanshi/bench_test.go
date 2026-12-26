@@ -13,10 +13,13 @@ import (
 	"testing/synctest"
 	"time"
 
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/extensions/cli"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
+	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
+	"google.golang.org/protobuf/encoding/protojson"
 )
 
 func TestBenchDevTokenRenewal(t *testing.T) {
@@ -244,5 +247,36 @@ func TestGatewayBenchUsesGuard(t *testing.T) {
 	_, err := gw.Generate(ctx, &model.Request{Model: "bench/latency=0,ttft=0,turns=0"}, func(model.Delta) { delta = true })
 	if err == nil || delta {
 		t.Fatalf("bench bypassed Guard: delta=%t error=%v", delta, err)
+	}
+}
+
+func TestBenchPublicReply(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for _, id := range []string{"other", "expected"} {
+			e := feed.Public(&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: id}}})
+			data, err := protojson.Marshal(e)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			fmt.Fprintf(w, "event: event\ndata: %s\n\n", data)
+		}
+		fmt.Fprint(w, "event: token_expired\ndata: {}\n\n")
+	}))
+	defer srv.Close()
+	start := time.Now()
+	rec := &benchRecorder{start: start, duration: time.Minute}
+	u := &benchUser{rec: rec}
+	signals := make(chan benchSignal, 2)
+	var last string
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if err := u.followOnce(ctx, srv.URL, "sid", &last, signals, nil); err != nil {
+		t.Fatal(err)
+	}
+	rec.wait(ctx, "expected", start, benchRun{submitted: start}, signals)
+	res := rec.result(1, 1)
+	if res.SuccessEvent != "first_output_delivered" || res.Runs["completed"] != 1 || len(signals) != 0 {
+		t.Fatalf("unexpected result %+v", res)
 	}
 }

@@ -57,7 +57,14 @@ for i in $(seq 0 $((P - 1))); do
   if [ "$i" -lt "$API" ]; then servers+=("http://127.0.0.1:$((18300 + i))"); fi
 done
 for i in $(seq 0 $((P - 1))); do
-  until curl -sf "127.0.0.1:$((18300 + i))/healthz" >/dev/null; do sleep 0.2; done
+  deadline=$((SECONDS + 60))
+  until curl --max-time 2 -sf "127.0.0.1:$((18300 + i))/healthz" >/dev/null; do
+    if ! kill -0 "${pids[$i]}" 2>/dev/null || (( SECONDS >= deadline )); then
+      echo "serve-$i 启动失败或超时，详见 $OUT/serve-$i.log" >&2
+      exit 1
+    fi
+    sleep 0.2
+  done
 done
 
 if [ -n "$FAULT_AFTER" ]; then
@@ -95,8 +102,8 @@ import json, sys
 d = json.load(open(sys.argv[1]))
 done = d['Runs'].get('completed', 0)
 per_run = f"{int(sys.argv[2]) / done:.1f}" if done else "-"
-print(f"runs/s={d['RunsPerSecond']:.1f}  runs={d['Runs']}  latency={d['LatencyMs']}  ttft_p50={d['TTFTMs'] and d['TTFTMs']['p50']}  errors={d['Errors']}")
+print(f"replies/s={d['RunsPerSecond']:.1f}  runs={d['Runs']}  latency={d['LatencyMs']}  ttft_p50={d['TTFTMs'] and d['TTFTMs']['p50']}  errors={d['Errors']}")
 print(f"statements={sys.argv[2]}  per_run={per_run}")
 if sys.argv[3] != "0" and not done:
-    sys.exit(f"压测失败：采样期间没有完成的 Run，详见 {sys.argv[1]}")
+    sys.exit(f"压测失败：采样期间没有收到公开回复，详见 {sys.argv[1]}")
 EOF

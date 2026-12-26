@@ -32,7 +32,7 @@ func IsUnavailable(err error) bool {
 	}
 	var database *pgconn.PgError
 	if errors.As(err, &database) {
-		return strings.HasPrefix(database.Code, "08") || database.Code == "57P01" ||
+		return database.Code == "YS001" || strings.HasPrefix(database.Code, "08") || database.Code == "57P01" ||
 			database.Code == "57P02" || database.Code == "57P03"
 	}
 	return false

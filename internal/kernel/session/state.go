@@ -206,6 +206,29 @@ func cloneByteMap(m map[string][]byte) map[string][]byte {
 
 // Check 校验 events 能否依次应用到 s 之后，不修改 s。
 func (s *State) Check(events ...*v2.Event) error {
+	// 末尾提案没有后继事件需要读取它的写入结果。
+	if n := len(events); n > 0 && events[n-1].GetProposalAccepted() != nil && s.pendingSchedule == nil {
+		st := s
+		if n > 1 {
+			var err error
+			st, err = s.preview(events[:n-1]...)
+			if err != nil {
+				return err
+			}
+		}
+		e := events[n-1]
+		if e.GetSeq() == 0 {
+			e = withSeq(e, st.Seq+1)
+		}
+		err := st.checkHeader(e)
+		if err == nil {
+			err = st.proposalEvent(e, e.GetProposalAccepted(), true)
+		}
+		if err != nil {
+			return fmt.Errorf("session %s seq %d: %w", e.GetSessionId(), e.GetSeq(), err)
+		}
+		return nil
+	}
 	_, err := s.preview(events...)
 	return err
 }

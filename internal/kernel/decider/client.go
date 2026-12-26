@@ -169,6 +169,9 @@ type Client struct {
 	Audit         func(context.Context, Audit)
 }
 
+// ErrRequestTooLarge 表示编码后的请求超过 Go 和 Python 决策端共同的接收上限。
+var ErrRequestTooLarge = errors.New("execution request exceeds HTTP size limit")
+
 var ErrInvalidProposal = errors.New("execution loop returned invalid proposal")
 
 // ValidateDecide 验证修订绑定以及事实窗口。强制约束由适配入口逐条校验。
@@ -416,6 +419,10 @@ func (c Client) doPost(ctx context.Context, path string, payload proto.Message, 
 	body, err := protojson.Marshal(payload)
 	if err != nil {
 		return nil, err
+	}
+	// 按实际 JSON 字节数判定，避免低估二进制字段与转义字符。不能截断事实窗口。
+	if len(body) > MaxHTTPBody {
+		return nil, ErrRequestTooLarge
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.URL, "/")+path, bytes.NewReader(body))
 	if err != nil {

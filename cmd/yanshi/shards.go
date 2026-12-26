@@ -27,6 +27,7 @@ type shardConnection struct {
 	notifier     *pg.Notifier
 	mu           sync.Mutex
 	checked      time.Time
+	refreshing   chan struct{}
 	status       shardStatus
 	verify       func(pg.DatabaseID) bool
 }
@@ -281,13 +282,35 @@ type shardStatus struct {
 }
 
 func (p *shardConnection) probe(ctx context.Context) shardStatus {
+	// 刷新只由一个协程负责。过期时所有调用者都可按自己的截止时间退出，
+	// 不持互斥锁等待网络，也不让某个已取消请求污染整个分片的缓存。
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if time.Since(p.checked) < time.Second {
 		status := p.status
+		p.mu.Unlock()
 		status.Listen = p.notifier != nil && p.notifier.Ready()
 		return status
 	}
+	if p.refreshing == nil {
+		p.refreshing = make(chan struct{})
+		go p.refresh(context.WithoutCancel(ctx))
+	}
+	done := p.refreshing
+	p.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return shardStatus{Shard: p.id}
+	case <-done:
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if time.Since(p.checked) >= time.Second {
+			return shardStatus{Shard: p.id}
+		}
+		return p.status
+	}
+}
+
+func (p *shardConnection) refresh(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	status := shardStatus{Shard: p.id, Listen: p.notifier != nil && p.notifier.Ready()}
@@ -303,6 +326,9 @@ func (p *shardConnection) probe(ctx context.Context) shardStatus {
 			status.Identity = p.verify(sqlID)
 		}
 	}
+	p.mu.Lock()
 	p.checked, p.status = time.Now(), status
-	return status
+	close(p.refreshing)
+	p.refreshing = nil
+	p.mu.Unlock()
 }

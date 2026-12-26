@@ -15,7 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/pg/reshard"
 )
 
-// reshardCmd 执行固定槽位的三阶段在线迁移（预拷贝 → 写围栏排空 → 追平校验）。
+// reshardCmd 执行固定槽位的停写迁移（排空、封存、校验后原子发布）。
 func reshardCmd(args []string) error {
 	fs := flag.NewFlagSet("reshard", flag.ExitOnError)
 	fromDSN := fs.String("from-dsn", "", "源分片直连 PostgreSQL DSN")
@@ -46,7 +46,19 @@ func reshardCmd(args []string) error {
 	}
 	defer dst.Close()
 
+	from, _, err := pg.DatabaseIdentity(ctx, src)
+	if err != nil {
+		return fmt.Errorf("read source identity: %w", err)
+	}
+	to, _, err := pg.DatabaseIdentity(ctx, dst)
+	if err != nil {
+		return fmt.Errorf("read destination identity: %w", err)
+	}
+	if from.Instance == to.Instance || from.Shard == to.Shard || to.Shard != *targetShard {
+		return errors.New("reshard: source or destination identity mismatch")
+	}
 	rep, err := reshard.MoveSlots(ctx, src, dst, slots, reshard.Options{
+		RequireEmpty: true,
 		TargetShard:  *targetShard,
 		DrainTimeout: *drainTimeout,
 		DryRun:       *dryRun,

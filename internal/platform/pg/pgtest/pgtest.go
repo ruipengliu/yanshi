@@ -267,11 +267,12 @@ BEGIN
 		RAISE EXCEPTION 'schema migrations mismatch';
 	END IF;
 
+	EXECUTE format('UPDATE %%I.slot_guards SET phase=''open'',move_id=NULL,peer_id=NULL,target_shard=NULL WHERE phase<>''open''',s);
 	FOR r IN
 		SELECT c.oid, c.relname
 		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = s AND c.relkind = 'r' AND c.relname NOT IN ('schema_migrations', 'outbox_stream')
+		WHERE n.nspname = s AND c.relkind = 'r' AND c.relname NOT IN ('schema_migrations', 'outbox_stream', 'slot_guards')
 	LOOP
 		EXECUTE format('SELECT EXISTS (SELECT 1 FROM %%I.%%I LIMIT 1)', s, r.relname) INTO has_rows;
 		IF has_rows THEN
@@ -287,7 +288,8 @@ BEGIN
 		END IF;
 	END LOOP;
 
-	-- outbox_stream 由 0001_init.sql 预置单行，回收时重建为默认值以获得全新 epoch 与 cursor_key。
+
+    -- outbox_stream 由 0001_init.sql 预置单行，回收时重建为默认值以获得全新 epoch 与 cursor_key。
 	EXECUTE format('DELETE FROM %%I.outbox_stream', s);
 	EXECUTE format('INSERT INTO %%I.outbox_stream (singleton) VALUES (true)', s);
 

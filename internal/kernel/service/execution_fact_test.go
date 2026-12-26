@@ -129,3 +129,23 @@ func TestActiveFactLabelsIncludeNonHistoryFacts(t *testing.T) {
 		t.Fatalf("未知标签未拒绝: %v", err)
 	}
 }
+
+func TestActiveLabelsMatchFullTaintMerge(t *testing.T) {
+	st := &session.State{Created: &v2.SessionCreated{BusinessLine: "shop"}}
+	var ref policy.TaintAccumulator
+	ref.Add(st.SessionTaintContext())
+	var facts []*v2.Event
+	for _, p := range v2.Provenance_value {
+		e := &v2.EventEnvelope{BusinessLine: "shop", Provenance: v2.Provenance(p), DataLabels: []string{"sensitivity:internal", "sensitivity:internal", "consent:support"}}
+		ref.Add(session.TaintFromEnvelope(e))
+		facts = append(facts, &v2.Event{Envelope: e})
+	}
+	want, err := policy.NormalizeLabels(ref.Take().Labels)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := activeFactLabels(st, facts)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("labels %v, want %v: %v", got, want, err)
+	}
+}

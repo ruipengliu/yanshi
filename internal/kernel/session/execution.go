@@ -216,8 +216,6 @@ func (s *State) applyExecution(e *v2.Event) error {
 		}
 		next.ExecEpoch = m.GetExecEpoch()
 		s.setExecution(id, next)
-	case *v2.Event_ProposalAccepted:
-		return s.applyProposalAccepted(p.ProposalAccepted)
 	case *v2.Event_ExecutionSuspended:
 		m := p.ExecutionSuspended
 		exec := s.Executions[m.GetExecId()]
@@ -310,7 +308,7 @@ func (s *State) applyExecution(e *v2.Event) error {
 	return nil
 }
 
-func (s *State) applyProposalAccepted(m *v2.ProposalAccepted) error {
+func (s *State) proposal(m *v2.ProposalAccepted, checkOnly bool) error {
 	id := m.GetExecId()
 	exec := s.Executions[id]
 	postDoneFail := exec != nil && exec.Status == ExecutionDone && len(exec.UnhandledFailedEffects(s)) > 0 &&
@@ -364,6 +362,15 @@ func (s *State) applyProposalAccepted(m *v2.ProposalAccepted) error {
 	default:
 		return fmt.Errorf("ProposalAccepted has unknown control_kind %d", next.ControlKind)
 	}
+	// 校验和提交共用上面的全部规则。仅试算最后一个提案时无需物化投影。
+	if checkOnly {
+		return nil
+	}
+	writes := uint32(executionsMap)
+	if len(effects) > 0 {
+		writes |= effectStatesMap
+	}
+	s.ensureWritable(writes)
 	next.StateRev, next.ConsumedSeq = m.GetStateRev(), m.GetConsumedSeq()
 	next.ExactSnapshot, next.ExactSnapshotRef = slices.Clone(m.GetExactSnapshot()), m.GetExactSnapshotArtifactRef()
 	next.BizStateVersion = m.GetBizStateVersion()

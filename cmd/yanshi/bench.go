@@ -36,7 +36,7 @@ func benchCmd(args []string) error {
 	rate := fs.Float64("rate", 0, "每秒请求提交数；大于 0 时按固定计划开放式到达")
 	targetID := fs.String("target", "bench", "Execution Target ID")
 	key := fs.String("key", os.Getenv("YANSHI_KEY"), "业务线私钥；为空时不带令牌")
-	runTimeout := fs.Duration("run-timeout", 2*time.Minute, "单次执行的总等待上限，含 HTTP 提交")
+	runTimeout := fs.Duration("run-timeout", 2*time.Minute, "等待首条公开 OutputDelivered 的上限，含 HTTP 提交，适用于回复型目标")
 	out := fs.String("out", "", "把结果写为 JSON")
 	_ = fs.Parse(args)
 	if *sessions <= 0 || *duration <= 0 || *warmup < 0 || *runTimeout <= 0 || *rate < 0 || math.IsNaN(*rate) || math.IsInf(*rate, 0) || *rate > 1e6 {
@@ -294,6 +294,7 @@ func (u *benchUser) runOne(planned time.Time) {
 		u.rec.record(run)
 		return
 	}
+	run.submitLatency = time.Since(t0)
 	u.rec.wait(ctx, sub.ExecID, t0, run, u.signals)
 }
 
@@ -370,10 +371,9 @@ func (u *benchUser) followOnce(ctx context.Context, base, sid string, last *stri
 					continue
 				}
 				switch p := e.GetPayload().(type) {
-				case *v2.Event_ProposalAccepted:
-					if p.ProposalAccepted.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
-						send(benchSignal{execID: p.ProposalAccepted.GetExecId(), status: "completed", at: now})
-					}
+				case *v2.Event_OutputDelivered:
+					// 普通 SSE 公开交付事实，不公开提案终态。按执行号统计首条回复。
+					send(benchSignal{execID: p.OutputDelivered.GetExecId(), status: "completed", at: now})
 				case *v2.Event_OutputBlocked:
 					send(benchSignal{execID: p.OutputBlocked.GetExecId(), status: "failed", at: now})
 				case *v2.Event_ExecutionInterrupted:

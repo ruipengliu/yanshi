@@ -55,11 +55,12 @@ type benchRecorder struct {
 }
 
 type benchRun struct {
-	status    string
-	submitted time.Time
-	latency   time.Duration
-	ttft      time.Duration
-	lag       time.Duration
+	submitLatency time.Duration
+	status        string
+	submitted     time.Time
+	latency       time.Duration
+	ttft          time.Duration
+	lag           time.Duration
 }
 
 func (r *benchRecorder) fail(kind string, err error) {
@@ -122,6 +123,9 @@ func (r *benchRecorder) brief() string {
 }
 
 type benchResult struct {
+	// completed 与 LatencyMs 均以首条公开回复为准，不能推断执行已结束。
+	SuccessEvent      string
+	SubmitMs          map[string]float64
 	Sessions, Servers int
 	Parameters        benchParameters
 	SuccessRate       float64
@@ -156,12 +160,15 @@ func percentiles(ds []time.Duration) map[string]float64 {
 func (r *benchRecorder) result(sessions, servers int) benchResult {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	res := benchResult{Sessions: sessions, Servers: servers, Runs: map[string]int{}, Errors: r.errs, ErrorSamples: r.lastErr}
-	var lat, ttft, lag []time.Duration
+	res := benchResult{SuccessEvent: "first_output_delivered", Sessions: sessions, Servers: servers, Runs: map[string]int{}, Errors: r.errs, ErrorSamples: r.lastErr}
+	var lat, ttft, lag, submit []time.Duration
 	lastSecond := int(r.duration.Seconds())
 	seconds := map[int]*benchSecond{}
 	for _, run := range r.runs {
 		res.Runs[run.status]++
+		if run.submitLatency > 0 {
+			submit = append(submit, run.submitLatency)
+		}
 		done := run.submitted.Add(run.lag + run.latency)
 		lag = append(lag, run.lag)
 		if run.status != "completed" {
@@ -188,6 +195,7 @@ func (r *benchRecorder) result(sessions, servers int) benchResult {
 		res.SuccessRate = float64(res.Runs["completed"]) / float64(len(r.runs))
 	}
 	res.TTFTSamples = len(ttft)
+	res.SubmitMs = percentiles(submit)
 	res.ArrivalLagMs = percentiles(lag)
 	if res.Seconds > 0 {
 		res.RunsPerSecond = float64(res.Runs["completed"]) / res.Seconds

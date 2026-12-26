@@ -101,25 +101,8 @@ func (k *Kernel) dispatchReadyEffect(ctx context.Context, st *session.State, row
 		return true, k.Service.DispatchCancelEffect(ctx, sid, effID)
 	case effect.ChildExecutionAdapterID:
 		return true, k.dispatchChildExecutionEffect(ctx, st, row)
-	case effect.NodeAdapterID, effect.SandboxAdapterID:
-		return true, k.dispatchReceiverEffect(ctx, st, row)
-	case effect.CapabilityAdapterID:
-		return true, k.dispatchCatalogCapabilityEffect(ctx, st, row)
 	default:
-		if custom := k.opts.EffectAdapters[row.AdapterID]; custom != nil && k.Authority.AdapterCatalog != nil {
-			cmd, err := service.ApprovalInputFromEffect(st, row)
-			if err != nil {
-				return true, err
-			}
-			return true, k.Service.DispatchEffect(ctx, sid, effID, service.EffectDispatchAdapter{
-				ID:      row.AdapterID,
-				Command: cmd,
-				Dispatch: func(callCtx context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
-					return k.dispatchCustomAdapter(callCtx, custom, sent)
-				},
-			}, service.ApprovalProofFromEffect(row))
-		}
-		return false, service.ErrExecutionConfiguration
+		return (compositeAdapter{kernel: k}).first(ctx, st, row)
 	}
 }
 
@@ -364,35 +347,15 @@ func (k *Kernel) retryTool(ctx context.Context, e effect.Effect) (*session.State
 
 // Reconciler 返回绑定到纯 L0 内核存储与适配器的效果账本对账器。
 func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
-	a := compositeAdapter{kernel: k, adapters: k.opts.EffectAdapters, fallback: adapter}
+	a := compositeAdapter{kernel: k, fallback: adapter}
 	return effect.Reconciler{
 		Clock:   k.Store.Clock,
 		Effects: k.Stores.Effects,
 		Adapter: a,
 		Tracer:  k.opts.Observability.Tracer,
 		AuthorizeDispatch: func(ctx context.Context, e effect.Effect) (effect.VerifiedApproval, error) {
-			if e.AdapterID == effect.CapabilityAdapterID {
-				if _, _, err := k.retryTool(ctx, e); err != nil {
-					return effect.VerifiedApproval{}, err
-				}
-			} else if e.AdapterID == effect.NodeAdapterID || e.AdapterID == effect.SandboxAdapterID {
-				if _, _, err := k.retryReceiver(ctx, e); err != nil {
-					return effect.VerifiedApproval{}, err
-				}
-			} else if client := a.client(e.AdapterID); client == nil {
-				return effect.VerifiedApproval{}, service.ErrExecutionConfiguration
-			} else if _, controlled := client.(effect.ControlledAdapterClient); controlled {
-				// 重投落盘会消耗投递序号，须先确认当前业务线可签发执行许可。
-				st, err := k.Service.Load(ctx, e.SessionID)
-				if err != nil {
-					return effect.VerifiedApproval{}, err
-				}
-				keys := k.opts.Security.KernelKeys
-				if keys == nil || !keys.CanSignExecutionProof(st.Created.GetBusinessLine()) {
-					return effect.VerifiedApproval{}, service.ErrExecutionConfiguration
-				}
-			} else if k.opts.Security.RequireControlledDispatch {
-				return effect.VerifiedApproval{}, service.ErrExecutionConfiguration
+			if err := a.checkRetry(ctx, e); err != nil {
+				return effect.VerifiedApproval{}, err
 			}
 			if err := k.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
 				return effect.VerifiedApproval{}, retryAuthorizationError(err)
@@ -472,56 +435,6 @@ func (k *Kernel) RunReconciler(ctx context.Context, interval time.Duration, batc
 		case <-ticker.C:
 		}
 	}
-}
-
-type compositeAdapter struct {
-	kernel   *Kernel
-	adapters map[string]effect.AdapterClient
-	fallback effect.AdapterClient
-}
-
-func (c compositeAdapter) client(id string) effect.AdapterClient {
-	if c.adapters != nil && c.adapters[id] != nil {
-		return c.adapters[id]
-	}
-	return c.fallback
-}
-
-func (c compositeAdapter) Dispatch(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
-	if e.AdapterID == effect.NodeAdapterID || e.AdapterID == effect.SandboxAdapterID {
-		st, tool, err := c.kernel.retryReceiver(ctx, e)
-		if err != nil {
-			return nil, err
-		}
-		err = c.kernel.sendControlled(ctx, st, e, tool)
-		recordDispatch(e.AdapterID, err)
-		return nil, err
-	}
-	if e.AdapterID == effect.CapabilityAdapterID {
-		st, tool, err := c.kernel.retryTool(ctx, e)
-		if err != nil {
-			return nil, err
-		}
-		return c.kernel.invokeCatalog(ctx, st, tool, e.ExecID, e)
-	}
-	if cl := c.client(e.AdapterID); cl != nil {
-		return c.kernel.dispatchCustomAdapter(ctx, cl, e)
-	}
-	return nil, service.ErrExecutionConfiguration
-}
-
-func (c compositeAdapter) Reconcile(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
-	if cl := c.client(e.AdapterID); cl != nil {
-		return cl.Reconcile(ctx, e)
-	}
-	return nil, nil
-}
-
-func (c compositeAdapter) Cancel(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
-	if cl := c.client(e.AdapterID); cl != nil {
-		return cl.Cancel(ctx, e)
-	}
-	return nil, nil
 }
 
 type budgetReconcileEffects struct {

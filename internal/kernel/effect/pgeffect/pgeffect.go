@@ -377,6 +377,7 @@ func (b backend) Claim(ctx context.Context, now, until time.Time, limit int) ([]
 		SELECT session_id,effect_id FROM effects
 		WHERE dispatch_stage='dispatch_started' AND next_reconcile_at <= $1
 			AND (reconcile_lease_until IS NULL OR reconcile_lease_until <= $1)
+            AND NOT EXISTS (SELECT FROM slot_fences f WHERE f.slot=session_slot(effects.session_id) AND f.state='fenced')
 		ORDER BY next_reconcile_at, session_id COLLATE "C", effect_id COLLATE "C" LIMIT $3 FOR UPDATE SKIP LOCKED
 	), claimed AS (
 		UPDATE effects e SET reconcile_claim=e.reconcile_claim+1,reconcile_lease_until=$2,updated_at=$1

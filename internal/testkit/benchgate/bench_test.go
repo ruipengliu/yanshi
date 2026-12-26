@@ -59,6 +59,7 @@ func BenchmarkAppendAndEnqueue(b *testing.B) {
 		b.Fatal(err)
 	}
 	seq := uint64(1)
+	waking := log.Waking(q)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -67,13 +68,11 @@ func BenchmarkAppendAndEnqueue(b *testing.B) {
 			Id:      fmt.Sprintf("ev-%d", i+1),
 			Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: fmt.Sprintf("ex-%d", i+1), InputId: fmt.Sprintf("in-%d", i+1)}},
 		}
-		if _, err := log.Append(ctx, sid, seq, nil, ev); err != nil {
+		if _, err := waking.AppendAndEnqueue(ctx, sid, seq, workqueue.Class{BusinessLine: "bench", Priority: workqueue.Interactive}, nil, ev); err != nil {
 			b.Fatal(err)
 		}
 		seq++
-		if err := q.Enqueue(ctx, sid, workqueue.Class{BusinessLine: "bench", Priority: workqueue.Interactive}); err != nil {
-			b.Fatal(err)
-		}
+
 	}
 }
 
@@ -121,7 +120,7 @@ func BenchmarkWorkQueueClaimInflight(b *testing.B) {
 	}
 }
 
-func BenchmarkBuildDecideRequest(b *testing.B) {
+func BenchmarkCheckAndTaintContext(b *testing.B) {
 	st := &session.State{
 		SessionID: "ses_v1_000_000_dec",
 		Seq:       2,

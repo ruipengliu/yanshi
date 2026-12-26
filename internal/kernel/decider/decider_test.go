@@ -189,3 +189,16 @@ func TestDeciderNegotiationCache(t *testing.T) {
 		t.Fatalf("expected negotiate=3 after TTL expiry, got %d", negCalls.Load())
 	}
 }
+
+func TestOversizedDecideRequestNeverSent(t *testing.T) {
+	profile := decider.StandardProfile(decider.TierL0Mediated)
+	mux := http.NewServeMux()
+	mux.Handle("/negotiate", profile.HTTPHandler())
+	mux.HandleFunc("/decide", func(http.ResponseWriter, *http.Request) { t.Error("oversized request sent") })
+	c := decider.Client{URL: "http://decider.test", HTTP: &http.Client{Transport: handlerTransport{mux}}, Profile: profile}
+	// 原始字符串低于上限，JSON 转义后超过上限。
+	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "b", ExecEpoch: 1, OptionalMeta: map[string]string{"escaped": strings.Repeat("\n", orchestrator.MaxHTTPBody/2)}}
+	if _, err := c.HandleDecide(t.Context(), req); !errors.Is(err, decider.ErrRequestTooLarge) {
+		t.Fatalf("size check: %v", err)
+	}
+}

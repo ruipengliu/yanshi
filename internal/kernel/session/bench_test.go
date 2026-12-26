@@ -2,6 +2,7 @@ package session
 
 import (
 	"fmt"
+	"google.golang.org/protobuf/proto"
 	"testing"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -12,7 +13,9 @@ func benchState(b *testing.B, execs int) *State {
 	evs = append(evs, created())
 	for i := range execs {
 		id := fmt.Sprintf("r%d", i)
-		evs = append(evs, requested(id), attempt(id, 1), completed(id, 1))
+		done := completed(id, 1)
+		done.GetProposalAccepted().ConsumedSeq = uint64(len(evs) + 2)
+		evs = append(evs, requested(id), attempt(id, 1), done)
 	}
 	evs = append(evs, requested("live"), attempt("live", 1))
 	st, err := Reduce(build(evs...))
@@ -24,7 +27,7 @@ func benchState(b *testing.B, execs int) *State {
 
 // BenchmarkCheck：每次提交的校验代价不应随已结束执行数量显著增长。
 func BenchmarkCheck(b *testing.B) {
-	for _, n := range []int{10, 100, 1000} {
+	for _, n := range []int{10, 100, 1000, 10000} {
 		st := benchState(b, n)
 		payload := &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
 			ExecId: "live", ExecEpoch: 1, ProposalId: "p", StateRev: 1, ConsumedSeq: st.Seq - 1,
@@ -60,6 +63,31 @@ func BenchmarkSessionTaintContext(b *testing.B) {
 					b.Fatal("输入来源丢失")
 				}
 			}
+		})
+	}
+}
+
+// 复用仓库的 benchState，仅测快照从字节恢复为可用投影的代价。
+func BenchmarkRestoreSnapshot(b *testing.B) {
+	for _, n := range []int{10, 1000, 10000} {
+		b.Run(fmt.Sprintf("%dexecs", n), func(b *testing.B) {
+			st := benchState(b, n)
+			raw, err := proto.Marshal(st.Snapshot())
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				var snap v2.SessionSnapshot
+				if err := proto.Unmarshal(raw, &snap); err != nil {
+					b.Fatal(err)
+				}
+				next, err := FromSnapshot(&snap)
+				if err != nil || next.Seq != st.Seq {
+					b.Fatal(err)
+				}
+			}
+			b.ReportMetric(float64(len(raw)), "snapshot-B")
 		})
 	}
 }

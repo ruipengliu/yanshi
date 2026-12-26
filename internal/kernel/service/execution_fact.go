@@ -89,14 +89,14 @@ func filterSupersededFacts(st *session.State, facts []*v2.Event) ([]*v2.Event, [
 }
 
 func activeFactLabels(st *session.State, facts []*v2.Event) ([]string, error) {
-	var taint policy.TaintAccumulator
-	taint.Add(st.SessionTaintContext())
+	// 这里只输出标签，避免重复复制和排序已由会话投影维护的来源、约束与同意记录。
+	labels := st.SessionTaintContext().AppendLabels(nil)
 	for _, fact := range facts {
 		if envelope := fact.GetEnvelope(); envelope != nil {
-			taint.Add(session.TaintFromEnvelope(envelope))
+			labels = session.TaintFromEnvelope(envelope).AppendLabels(labels)
 		}
 	}
-	return policy.NormalizeLabels(taint.Take().Labels)
+	return policy.NormalizeLabels(slices.Compact(labels))
 }
 
 func checkCommitBarrier(ctx context.Context, log eventlog.Log, st *session.State, exec *session.Execution, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
