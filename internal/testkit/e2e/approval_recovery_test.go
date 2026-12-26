@@ -46,7 +46,7 @@ func TestApprovalA2AProjection(t *testing.T) {
 	st, err := core.Service.Load(ctx, sid)
 	executionMust(t, err)
 	var manifest struct{ Params map[string]string }
-	executionMust(t, json.Unmarshal([]byte(st.EffectStates[res.EffectIdsByIntent["send"]].Approval.GetSummary()), &manifest))
+	executionMust(t, json.Unmarshal([]byte(st.EffectStates.Get(res.EffectIdsByIntent["send"]).Approval.GetSummary()), &manifest))
 	if manifest.Params["task"] != "request" || manifest.Params["context"] != "details" {
 		t.Fatal("incomplete A2A manifest")
 	}
@@ -112,7 +112,7 @@ func TestExpiredApprovalAfterDispatch(t *testing.T) {
 			}
 			st, err := svc.Load(ctx, sid)
 			executionMust(t, err)
-			if after.OutcomeKnowledge != want || after.CancelDisposition != effect.CancelNone || after.DeliveryNo != 1 || calls != 1 || !after.ReconcileLeaseUntil.IsZero() || st.EffectStates[key.EffectID].OutcomeSeq == 0 {
+			if after.OutcomeKnowledge != want || after.CancelDisposition != effect.CancelNone || after.DeliveryNo != 1 || calls != 1 || !after.ReconcileLeaseUntil.IsZero() || st.EffectStates.Get(key.EffectID).OutcomeSeq == 0 {
 				t.Fatalf("outcome=%s deliveries=%d lease=%v", after.OutcomeKnowledge, after.DeliveryNo, after.ReconcileLeaseUntil)
 			}
 		})
@@ -190,7 +190,7 @@ func TestExpiredApprovalCompensation(t *testing.T) {
 			executionMust(t, err)
 			budget, err := stores.Budgets.GetBudget(ctx, "biz", "user", "exec")
 			executionMust(t, err)
-			if after.Seq != before+1 || after.EffectStates[key.EffectID].OutcomeSeq != after.Seq || budget.Reserved["calls"] != 0 || budget.Consumed["calls"] != 0 {
+			if after.Seq != before+1 || after.EffectStates.Get(key.EffectID).OutcomeSeq != after.Seq || budget.Reserved["calls"] != 0 || budget.Consumed["calls"] != 0 {
 				t.Fatal("duplicate expiry or unreleased budget")
 			}
 		})

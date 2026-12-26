@@ -38,12 +38,12 @@ type executionConflict struct {
 	active bool
 }
 
-func (w *executionConflict) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *executionConflict) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if w.active {
 		// 让底层日志自行裁决旧游标，PG 也会尝试搬移已停放的队列项。
 		seq--
 	}
-	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
 }
 
 func TestSummaryExecutionTransaction(t *testing.T) {
@@ -369,7 +369,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			}
 			state, err := core.Store.Load(ctx, sid)
 			executionMust(t, err)
-			if execution := state.Executions[proposal.GetExecId()]; execution == nil || execution.ExactSnapshotRef != proposal.NewExactSnapshotArtifactRef {
+			if execution := state.Executions.Get(proposal.GetExecId()); execution == nil || execution.ExactSnapshotRef != proposal.NewExactSnapshotArtifactRef {
 				t.Fatal("committed execution is missing its snapshot artifact reference")
 			}
 			key := effect.Key{SessionID: sid, EffectID: first.reply.GetEffectIdsByIntent()["send"]}
@@ -388,7 +388,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 					executionMust(t, err)
 					row, err := stores.Effects.Get(ctx, key)
 					executionMust(t, err)
-					if !st.DispatchedEffects[key.EffectID] || sent != row || sent.DeliveryNo != 1 {
+					if !st.EffectStates.Get(key.EffectID).Dispatched || sent != row || sent.DeliveryNo != 1 {
 						t.Fatalf("dispatch was not committed before adapter call: %+v", row)
 					}
 					evidence = effect.Evidence{Key: key, AdapterID: sent.AdapterID, Recipient: sent.Recipient,
@@ -412,7 +412,7 @@ func TestDefaultExecutionTransaction(t *testing.T) {
 			st, err := core.Store.Load(ctx, sid)
 			executionMust(t, err)
 			var closeEvs []*v2.Event
-			for _, ex := range st.Executions {
+			for _, ex := range st.Executions.All {
 				if ex != nil && ex.Active {
 					closeEvs = append(closeEvs, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: ex.ExecID, By: "user"}}})
 				}

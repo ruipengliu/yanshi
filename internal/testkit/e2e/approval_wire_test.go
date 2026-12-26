@@ -166,7 +166,7 @@ func TestApprovalAcrossConnections(t *testing.T) {
 				runWorkerSteps(t, worker, 16, func() bool {
 					st, err := core.Service.Load(ctx, sid)
 					executionMust(t, err)
-					ex := st.Executions[sub.ExecID]
+					ex := st.Executions.Get(sub.ExecID)
 					return ex != nil && ex.Status == session.ExecutionDone && len(ex.PendingEffectIDs(st)) == 0
 				})
 				if approve && calls.Load() != 1 || !approve && calls.Load() != 0 {

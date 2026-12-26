@@ -44,7 +44,7 @@ func requireEffectCoverage(t *testing.T, total Stats) {
 	}
 	requireCoverage(t, total, "EffectsProposed", "EffectsDispatched", "EffectsSucceeded", "EffectsUnknown",
 		"EffectsCancelled", "EffectsReconciled", "EffectsAfterClose", "EffectLateRejectedOnTombstone",
-		"EffectsRepliesLost", "EffectsWorkerCrashes", "EffectsTakeovers", "EffectsKeyedRetries", "EffectsPolls", "EffectsCancelCalls",
+		"EffectsRepliesLost", "EffectsWorkerCrashes", "EffectsTakeovers", "EffectsRecoveredByQuery", "EffectsKeyedRetries", "EffectsPolls", "EffectsCancelCalls",
 		"EffectsExpired", "OutboxEffectUnknown", "OutboxEffectReconciled", "OutboxEffectAfterClose")
 }
 

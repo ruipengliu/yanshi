@@ -109,16 +109,8 @@ func (s Store) write(ctx context.Context, sid string, after uint64, events []*v2
 		return nil
 	}
 	return s.inTx(ctx, func(tx pgx.Tx) error {
-		if appendOnly && after > 0 {
-			// 先用同一归约器判定本页是否只推进水位。没有新增输入且未切换 Run 时，
-			// 无须读出旧因果根。条件更新与回填互斥，冷索引或旧页均不越过缺口。
-			next, rows, err := inputindex.ApplyPage(inputindex.IndexState{IndexedThroughSeq: after}, sid, after, events)
-			if err != nil {
-				return err
-			}
-			if len(rows) == 0 && next.CurrentRunSeq == 0 {
-				_, err = tx.Exec(ctx, `UPDATE input_acceptance_state SET indexed_through_seq = $3, updated_at = $4
-					WHERE session_id = $1 AND indexed_through_seq = $2`, sid, after, next.IndexedThroughSeq, next.UpdatedAt)
+		if appendOnly {
+			if handled, err := appendIndependent(ctx, tx, sid, after, events); handled || err != nil {
 				return err
 			}
 		}
@@ -154,6 +146,42 @@ func (s Store) write(ctx context.Context, sid string, after uint64, events []*v2
 			sid, next.IndexedThroughSeq, next.CurrentRunID, next.CurrentRunSeq, next.UpdatedAt)
 		return err
 	})
+}
+
+// appendIndependent 只处理无需读取上一轮执行信息就能确定结果的页。
+// 条件更新与回填串行。水位落后或已前进时，不得插入任何输入记录。
+func appendIndependent(ctx context.Context, tx pgx.Tx, sid string, after uint64, events []*v2.Event) (bool, error) {
+	next, rows, err := inputindex.ApplyPage(inputindex.IndexState{IndexedThroughSeq: after}, sid, after, events)
+	if err != nil {
+		return false, err
+	}
+	if len(rows) == 0 && next.CurrentRunSeq == 0 {
+		if after == 0 {
+			_, err = tx.Exec(ctx, `INSERT INTO input_acceptance_state (session_id,indexed_through_seq,updated_at)
+				VALUES ($1,$2,$3) ON CONFLICT (session_id) DO UPDATE
+				SET indexed_through_seq=EXCLUDED.indexed_through_seq, updated_at=EXCLUDED.updated_at
+				WHERE input_acceptance_state.indexed_through_seq=0`, sid, next.IndexedThroughSeq, next.UpdatedAt)
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE input_acceptance_state SET indexed_through_seq = $3, updated_at = $4
+				WHERE session_id = $1 AND indexed_through_seq = $2`, sid, after, next.IndexedThroughSeq, next.UpdatedAt)
+		}
+		return true, err
+	}
+	// 因果根在本页时，接受记录和当前执行均由本页确定。追加到旧执行的输入仍须读取旧根。
+	if after == 0 || len(rows) != 1 || rows[0].CausalRootSeq <= after {
+		return false, nil
+	}
+	a := rows[0]
+	_, err = tx.Exec(ctx, `WITH advanced AS (
+			UPDATE input_acceptance_state SET indexed_through_seq=$3,current_run_id=$4,current_run_seq=$5,updated_at=$6
+			WHERE session_id=$1 AND indexed_through_seq=$2 RETURNING session_id
+		)
+		INSERT INTO input_acceptances
+			(session_id, input_id, accepted_seq, event_id, run_id, kind, answered_call_id, causal_root_seq, created_at)
+		SELECT session_id,$7,$8,$9,$10,$11,$12,$13,$14 FROM advanced`,
+		sid, after, next.IndexedThroughSeq, next.CurrentRunID, next.CurrentRunSeq, next.UpdatedAt,
+		a.InputID, a.AcceptedSeq, a.EventID, a.RunID, a.Kind, a.AnsweredCallID, a.CausalRootSeq, a.CreatedAt)
+	return true, err
 }
 
 func (s Store) DeleteSession(ctx context.Context, sid string) error {

@@ -48,8 +48,12 @@ func (d Deletions) MarkEndUser(ctx context.Context, b *lifecycle.EndUserTombston
 }
 
 func (d Deletions) GetEndUser(ctx context.Context, businessLine, endUser string) (*lifecycle.EndUserTombstone, error) {
-	return scanEndUser(d.Pool.QueryRow(ctx, `SELECT `+endUserColumns+` FROM end_user_tombstones
-		WHERE business_line = $1 AND end_user = $2`, businessLine, endUser))
+	b, err := pg.UserRow(ctx, d.Pool, endUser, scanEndUser, `SELECT `+endUserColumns+` FROM end_user_tombstones
+        WHERE business_line=$1 AND end_user=$2`, businessLine, endUser)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, lifecycle.ErrNotFound
+	}
+	return b, err
 }
 
 func (d Deletions) AddEndUserSessions(ctx context.Context, b *lifecycle.EndUserTombstone, ids []string) error {

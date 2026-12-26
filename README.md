@@ -53,6 +53,20 @@ go build -o bin/yanshi ./cmd/yanshi
 
 For production deployments, run `yanshi migrate` ahead of rollout, enable `-production` with PostgreSQL, object storage, JWT auth, role-scoped keys, and hardened manifests in `deploy/k8s/`. Run `yanshi outbox rotate-epoch -yes` after PITR recovery before reopening traffic.
 
+### Limiting the backlog during traffic spikes
+
+Set the same `-admission-max-ready=N` on all gateways that accept input. Each database shard checks the number of ready interactive sessions per business line. At N, new executions and redos receive HTTP 503 with `overloaded` and `Retry-After`. Retry with the original `input_id` after the suggested delay. Receipts for accepted inputs, steering and approvals remain available. Timers and expiring leases can still make work ready, so N only governs admission of new executions.
+
+If one user fills the queue, set `-admission-max-active-per-user=M`. Each user can hold up to M sessions admitted under this check per shard, business line and priority. Claimed work still counts. Completion, removal or parking frees a slot. Timers and internal work for existing executions bypass this check. Choose M below N to leave space for others. This limits one user's share without guaranteeing round-robin execution.
+
+Both count limits default to zero (off). Use either or both and optionally set `-admission-max-wait` for the oldest waiting session. Measure queue times under your workload before choosing limits. PostgreSQL requires migration 0007 and the default read committed isolation level. Use the same limits and session key on all gateways. The queue identifies users by a tag derived from the key. Drain existing work before enabling the user limit or rotating the key because older work will not count against the new limit.
+
+### Recovering a missing receipt
+
+When a receiver supports both lookup by effect ID (`POLL_BY_EFFECT_ID`) and deduplicated retries (`KEYED_RETRY`), Yanshi looks up the receipt first. Only a successful lookup with no receipt permits a fresh authorization check and a retry within the deduplication window. Pending or unknown receipts and lookup errors defer the decision. Receivers should distinguish an empty response from an unresolved receipt or a failed lookup and deduplicate by `effect_id` for the entire advertised window.
+
+Lookup-only receivers are never sent the command again. Retry-only receivers get the same key within the retry deadline. If reconciliation reaches its deadline without a confirmed result, Yanshi records the outcome as unknown. The action may have taken effect. Check the original action before compensating or retrying manually.
+
 ## Contracts & SDKs
 
 Explore the repository directly — code, protocol definitions, and tests are the single source of truth:

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -37,8 +37,76 @@ type MemTx struct {
 type memTxKey struct{}
 
 type memTxScope struct {
-	tx  *MemTx
-	sid string
+	tx        *MemTx
+	sid       string
+	closed    atomic.Bool
+	effects   map[Key]priorEffect
+	proposals map[[2]string]priorProposal
+}
+
+type priorEffect struct {
+	row      Effect
+	exists   bool
+	receipts map[string]Receipt
+}
+
+type priorProposal struct {
+	row    ProposalReceipt
+	exists bool
+}
+
+// 只在首次写入前保留旧值。只读事务不扫描或复制其他执行的账本。
+func (m *memEffects) remember(ctx context.Context, key Key) {
+	scope, _ := ctx.Value(memTxKey{}).(*memTxScope)
+	if scope == nil {
+		return
+	}
+	if _, seen := scope.effects[key]; seen {
+		return
+	}
+	if scope.effects == nil {
+		scope.effects = make(map[Key]priorEffect)
+	}
+	row, exists := m.effects[key]
+	scope.effects[key] = priorEffect{row, exists, maps.Clone(m.receipts[key])}
+}
+
+func (m *memProposals) remember(ctx context.Context, key [2]string) {
+	scope, _ := ctx.Value(memTxKey{}).(*memTxScope)
+	if scope == nil {
+		return
+	}
+	if _, seen := scope.proposals[key]; seen {
+		return
+	}
+	if scope.proposals == nil {
+		scope.proposals = make(map[[2]string]priorProposal)
+	}
+	// ResultJSON 在读写边界复制，存储内的切片不会被原地修改。
+	row, exists := m.receipts[key]
+	scope.proposals[key] = priorProposal{row, exists}
+}
+
+func (s *memTxScope) rollback() {
+	for key, old := range s.effects {
+		if old.exists {
+			s.tx.effects.effects[key] = old.row
+		} else {
+			delete(s.tx.effects.effects, key)
+		}
+		if old.receipts != nil {
+			s.tx.effects.receipts[key] = old.receipts
+		} else {
+			delete(s.tx.effects.receipts, key)
+		}
+	}
+	for key, old := range s.proposals {
+		if old.exists {
+			s.tx.proposals.receipts[key] = old.row
+		} else {
+			delete(s.tx.proposals.receipts, key)
+		}
+	}
 }
 
 // Run 串行执行单个 Session 的写入，失败时恢复该 Session 的账本与回执。
@@ -52,41 +120,23 @@ func (m *MemTx) Run(ctx context.Context, sid string, fn func(context.Context) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	effects := make(map[Key]Effect)
-	receipts := make(map[Key]map[string]Receipt)
-	proposals := make(map[[2]string]ProposalReceipt)
-	for key, row := range m.effects.effects {
-		if key.SessionID == sid {
-			effects[key] = row
-			if rs := m.effects.receipts[key]; rs != nil {
-				receipts[key] = maps.Clone(rs)
-			}
-		}
-	}
-	for key, row := range m.proposals.receipts {
-		if key[0] == sid {
-			// 后端在读写边界复制 ResultJSON，保存的切片不会被原地修改。
-			proposals[key] = row
-		}
-	}
+	scope := &memTxScope{tx: m, sid: sid}
 	committed := false
 	defer func() {
+		scope.closed.Store(true)
 		if !committed {
-			m.effects.deleteSession(sid)
-			m.proposals.deleteSession(sid)
-			maps.Copy(m.effects.effects, effects)
-			maps.Copy(m.effects.receipts, receipts)
-			maps.Copy(m.proposals.receipts, proposals)
+			scope.rollback()
 		}
+		scope.effects, scope.proposals = nil, nil
 	}()
-	err := fn(context.WithValue(ctx, memTxKey{}, memTxScope{tx: m, sid: sid}))
+	err := fn(context.WithValue(ctx, memTxKey{}, scope))
 	committed = err == nil
 	return err
 }
 
 func (m *MemTx) lock(ctx context.Context, sid string) (func(), error) {
-	if scope, ok := ctx.Value(memTxKey{}).(memTxScope); ok {
-		if scope.tx != m || sid == "" || scope.sid != sid {
+	if scope, ok := ctx.Value(memTxKey{}).(*memTxScope); ok {
+		if scope.closed.Load() || scope.tx != m || sid == "" || scope.sid != sid {
 			return nil, fmt.Errorf("%w: memory execution transaction belongs to another session or store", ErrInvalid)
 		}
 		return func() {}, nil
@@ -113,6 +163,7 @@ func (m *memEffects) Insert(ctx context.Context, e Effect) error {
 	if _, ok := m.effects[e.Key]; ok {
 		return ErrConflict
 	}
+	m.remember(ctx, e.Key)
 	m.effects[e.Key] = e
 	return nil
 }
@@ -159,6 +210,10 @@ func (m *memEffects) Update(ctx context.Context, key Key, f func(*Effect, PutRec
 	if err != nil {
 		return Effect{}, err
 	}
+	if id == "" && e == m.effects[key] {
+		return e, nil
+	}
+	m.remember(ctx, key)
 	if id != "" {
 		if m.receipts[key] == nil {
 			m.receipts[key] = map[string]Receipt{}
@@ -167,6 +222,36 @@ func (m *memEffects) Update(ctx context.Context, key Key, f func(*Effect, PutRec
 	}
 	m.effects[key] = e
 	return e, nil
+}
+
+func (e *Effect) reconcileDue(now time.Time) bool {
+	return e.DispatchStage == DispatchStarted && !e.NextReconcileAt.IsZero() &&
+		!now.Before(e.NextReconcileAt) && !now.Before(e.ReconcileLeaseUntil)
+}
+
+func (e *Effect) reconcileOrder() ReconcileOrder {
+	return ReconcileOrder{key: e.Key, at: e.NextReconcileAt}
+}
+
+func (m *memEffects) PeekDue(ctx context.Context, now time.Time) (Key, time.Time, error) {
+	unlock, err := m.tx.lock(ctx, "")
+	if err != nil {
+		return Key{}, time.Time{}, err
+	}
+	defer unlock()
+	if err := ctx.Err(); err != nil {
+		return Key{}, time.Time{}, err
+	}
+	var first ReconcileOrder
+	for _, e := range m.effects {
+		if e.reconcileDue(now) && (first.at.IsZero() || e.reconcileOrder().Compare(first) < 0) {
+			first = e.reconcileOrder()
+		}
+	}
+	if first.at.IsZero() {
+		return Key{}, time.Time{}, ErrNotFound
+	}
+	return first.key, first.at, nil
 }
 
 func (m *memEffects) Claim(ctx context.Context, now, until time.Time, limit int) ([]Effect, error) {
@@ -180,19 +265,12 @@ func (m *memEffects) Claim(ctx context.Context, now, until time.Time, limit int)
 	}
 	var rows []Effect
 	for _, e := range m.effects {
-		if e.DispatchStage == DispatchStarted && !e.NextReconcileAt.IsZero() &&
-			!now.Before(e.NextReconcileAt) && !now.Before(e.ReconcileLeaseUntil) {
+		if e.reconcileDue(now) {
 			rows = append(rows, e)
 		}
 	}
 	slices.SortFunc(rows, func(a, b Effect) int {
-		if c := a.NextReconcileAt.Compare(b.NextReconcileAt); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.SessionID, b.SessionID); c != 0 {
-			return c
-		}
-		return strings.Compare(a.EffectID, b.EffectID)
+		return a.reconcileOrder().Compare(b.reconcileOrder())
 	})
 	rows = rows[:min(limit, len(rows))]
 	for i := range rows {
@@ -210,7 +288,13 @@ func (m *memEffects) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	defer unlock()
-	m.deleteSession(sid)
+	for key := range m.effects {
+		if key.SessionID == sid {
+			m.remember(ctx, key)
+			delete(m.effects, key)
+			delete(m.receipts, key)
+		}
+	}
 	return nil
 }
 
@@ -237,15 +321,6 @@ func (m *memEffects) HasSession(ctx context.Context, sid string) (bool, error) {
 		}
 	}
 	return false, nil
-}
-
-func (m *memEffects) deleteSession(sid string) {
-	for key := range m.effects {
-		if key.SessionID == sid {
-			delete(m.effects, key)
-			delete(m.receipts, key)
-		}
-	}
 }
 
 type memProposals struct {
@@ -286,6 +361,7 @@ func (m *memProposals) PutProposalReceipt(ctx context.Context, r ProposalReceipt
 	}
 	stored := r
 	stored.ResultJSON = bytes.Clone(r.ResultJSON)
+	m.remember(ctx, key)
 	m.receipts[key] = stored
 	return r, nil
 }
@@ -296,7 +372,12 @@ func (m *memProposals) DeleteSession(ctx context.Context, sid string) error {
 		return err
 	}
 	defer unlock()
-	m.deleteSession(sid)
+	for key := range m.receipts {
+		if key[0] == sid {
+			m.remember(ctx, key)
+			delete(m.receipts, key)
+		}
+	}
 	return nil
 }
 
@@ -318,14 +399,6 @@ func (m *memProposals) HasSession(ctx context.Context, sid string) (bool, error)
 		}
 	}
 	return false, nil
-}
-
-func (m *memProposals) deleteSession(sid string) {
-	for key := range m.receipts {
-		if key[0] == sid {
-			delete(m.receipts, key)
-		}
-	}
 }
 
 func (m *memEffects) ReconcileStats(ctx context.Context) (ReconcileStats, error) {

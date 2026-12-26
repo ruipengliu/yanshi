@@ -29,6 +29,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -62,80 +63,111 @@ type environment struct {
 
 func newDrillDecider(t *testing.T) *httptest.Server {
 	t.Helper()
-	mux := orchestrator.NewServerMux(orchestrator.DecideFunc(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
-		var lastInput string
-		hasEvidence := false
-		for _, ev := range req.GetNewFacts() {
-			if in := ev.GetInputAccepted(); in != nil {
-				var sb strings.Builder
-				for _, b := range in.GetInput() {
-					sb.WriteString(b.GetText().GetText())
+	srv := httptest.NewServer(orchestrator.NewServerMux(orchestrator.DecideFunc(drillProposal), "", nil))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// 演练只使用该次请求声明的工具版本和执行所属用户，不预设工具版本或固定收件人。
+func drillProposal(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+	var lastInput, owner string
+	hasEvidence := false
+	for _, ev := range req.GetNewFacts() {
+		// 输入在负载中标明执行号。回执看事件信封，避免上一轮输出阻止本轮工具调用。
+		if in := ev.GetInputAccepted(); in != nil && in.GetExecId() == req.GetExecId() {
+			var sb strings.Builder
+			for _, b := range in.GetInput() {
+				sb.WriteString(b.GetText().GetText())
+			}
+			lastInput = sb.String()
+		}
+		envelope := ev.GetEnvelope()
+		if envelope.GetExecId() != req.GetExecId() {
+			continue
+		}
+		if envelope.GetEndUser() != "" {
+			if owner != "" && owner != envelope.GetEndUser() {
+				return nil, fmt.Errorf("conflicting execution owners")
+			}
+			owner = envelope.GetEndUser()
+		}
+		if ev.GetEffectEvidenceRecorded() != nil {
+			hasEvidence = true
+		}
+	}
+	if strings.HasPrefix(lastInput, "call ") && !hasEvidence {
+		fields := strings.Fields(strings.TrimPrefix(lastInput, "call "))
+		if len(fields) == 0 {
+			return nil, fmt.Errorf("missing drill capability")
+		}
+		capID := fields[0]
+		var version string
+		for _, spec := range req.GetCapabilities() {
+			if spec.GetCapabilityId() == capID {
+				if version != "" || spec.GetCapabilityVersion() == "" {
+					return nil, fmt.Errorf("invalid drill capability binding")
 				}
-				lastInput = sb.String()
-			}
-			if ev.GetEffectEvidenceRecorded() != nil {
-				hasEvidence = true
+				version = spec.GetCapabilityVersion()
 			}
 		}
-		if strings.HasPrefix(lastInput, "call ") && !hasEvidence {
-			fields := strings.Fields(strings.TrimPrefix(lastInput, "call "))
-			capID := fields[0]
-			args := json.RawMessage(`{}`)
-			if len(fields) > 1 {
-				args = json.RawMessage(fields[1])
-			}
-			digest, err := jcs.ParamsSHA256(args)
-			if err != nil {
-				return nil, err
-			}
-			return &v2.Proposal{
-				ProposalId:       "call-" + req.GetExecId(),
-				ExecId:           req.GetExecId(),
-				ExecEpoch:        req.GetExecEpoch(),
-				ExpectedStateRev: req.GetStateRev(),
-				ConsumedSeq:      req.GetFactsThrough(),
-				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-				Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
-				Intents: []*v2.EffectIntent{{
-					IntentId:          "inv-1",
-					Kind:              v2.EffectKind_EFFECT_KIND_CAPABILITY,
-					CapabilityId:      capID,
-					CapabilityVersion: "v1",
-					Recipient:         "local",
-					Resource:          "cap://" + capID,
-					ParamsJson:        args,
-					SafetyProjection:  &v2.SafetyProjection{Recipient: "local", PayloadSha256: digest},
-				}},
-			}, nil
+		if version == "" {
+			return nil, fmt.Errorf("drill capability not offered")
 		}
-		outParams, _ := json.Marshal(map[string]string{"text": "done"})
-		digest, err := jcs.ParamsSHA256(outParams)
+		args := json.RawMessage(`{}`)
+		if len(fields) > 1 {
+			args = json.RawMessage(fields[1])
+		}
+		digest, err := jcs.ParamsSHA256(args)
 		if err != nil {
 			return nil, err
 		}
 		return &v2.Proposal{
-			ProposalId:       "done-" + req.GetExecId(),
+			ProposalId:       "call-" + req.GetExecId(),
 			ExecId:           req.GetExecId(),
 			ExecEpoch:        req.GetExecEpoch(),
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
 			Intents: []*v2.EffectIntent{{
-				IntentId:          "out-1",
-				Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
-				CapabilityId:      "output",
-				CapabilityVersion: "v1",
-				Recipient:         "drill-user",
-				Resource:          "output://drill-user",
-				ParamsJson:        outParams,
-				SafetyProjection:  &v2.SafetyProjection{Recipient: "drill-user", PayloadSha256: digest, Texts: []string{"done"}},
+				IntentId:          "inv-1",
+				Kind:              v2.EffectKind_EFFECT_KIND_CAPABILITY,
+				CapabilityId:      capID,
+				CapabilityVersion: version,
+				Recipient:         "local",
+				Resource:          "cap://" + capID,
+				ParamsJson:        args,
+				SafetyProjection:  &v2.SafetyProjection{Recipient: "local", PayloadSha256: digest},
 			}},
 		}, nil
-	}), "", nil)
-	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
-	return srv
+	}
+	if owner == "" {
+		return nil, fmt.Errorf("missing execution owner")
+	}
+	outParams, _ := json.Marshal(map[string]string{"text": "done"})
+	digest, err := jcs.ParamsSHA256(outParams)
+	if err != nil {
+		return nil, err
+	}
+	return &v2.Proposal{
+		ProposalId:       "done-" + req.GetExecId(),
+		ExecId:           req.GetExecId(),
+		ExecEpoch:        req.GetExecEpoch(),
+		ExpectedStateRev: req.GetStateRev(),
+		ConsumedSeq:      req.GetFactsThrough(),
+		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
+		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		Intents: []*v2.EffectIntent{{
+			IntentId:          "out-1",
+			Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
+			CapabilityId:      "output",
+			CapabilityVersion: "v1",
+			Recipient:         owner,
+			Resource:          "output://" + owner,
+			ParamsJson:        outParams,
+			SafetyProjection:  &v2.SafetyProjection{Recipient: owner, PayloadSha256: digest, Texts: []string{"done"}},
+		}},
+	}, nil
 }
 
 func newKernel(t *testing.T, dsns []string) *environment {
@@ -248,23 +280,26 @@ func newKernel(t *testing.T, dsns []string) *environment {
 	return e
 }
 
-func (e *environment) run(sid, id, status string) {
+func (e *environment) waitExecutionDone(sid, id string) {
 	e.t.Helper()
-	eventually(e.t, "Execution "+id+" "+status, func() bool {
+	eventually(e.t, "Execution "+id+" "+string(session.ExecutionDone), func() bool {
 		code, raw := e.kernelRequest("GET", "/v2/sessions/"+sid, nil, nil)
 		if code != http.StatusOK {
 			e.t.Fatalf("kernel Session unavailable: %d", code)
 		}
 		var view struct {
 			Executions []struct {
-				ID     string `json:"exec_id"`
-				Status string `json:"status"`
+				ID     string                  `json:"exec_id"`
+				Status session.ExecutionStatus `json:"status"`
 			} `json:"executions"`
 		}
 		must(e.t, json.Unmarshal(raw, &view))
 		for _, r := range view.Executions {
 			if r.ID == id {
-				return r.Status == status
+				if r.Status.Terminal() && r.Status != session.ExecutionDone {
+					e.t.Fatalf("execution reached unexpected terminal status %q", r.Status)
+				}
+				return r.Status == session.ExecutionDone
 			}
 		}
 		return false
@@ -327,4 +362,41 @@ func request(ctx context.Context, address, method, token string, in any) (int, j
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	return resp.StatusCode, raw
+}
+
+func TestDrillProposalBindsCurrentExecution(t *testing.T) {
+	ctx := t.Context()
+	current := &v2.EventEnvelope{ExecId: "now", EndUser: "healthy-1"}
+	prior := &v2.EventEnvelope{ExecId: "previous", EndUser: "prior-user"}
+	evidence := func(owner *v2.EventEnvelope) *v2.Event {
+		return &v2.Event{Envelope: owner, Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{}}}
+	}
+	req := &v2.DecideRequest{
+		ExecId: current.ExecId,
+		Capabilities: []*v2.CapabilitySummary{
+			{CapabilityId: "clock_now", CapabilityVersion: "cap:other"},
+			{CapabilityId: "failover_probe", CapabilityVersion: "cap:active"},
+		},
+		NewFacts: []*v2.Event{
+			{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: current.ExecId, Input: model.TextBlocks("call failover_probe {}")}}},
+			evidence(prior),
+			{Envelope: current, Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{}}},
+		},
+	}
+	proposal, err := drillProposal(ctx, req)
+	must(t, err)
+	if len(proposal.Intents) != 1 || proposal.Intents[0].CapabilityId != "failover_probe" || proposal.Intents[0].CapabilityVersion != "cap:active" {
+		t.Fatal("previous receipt suppressed the call or the wrong capability was chosen")
+	}
+	req.Capabilities = nil
+	if _, err = drillProposal(ctx, req); err == nil {
+		t.Fatal("accepted unadvertised capability")
+	}
+	req.NewFacts = append(req.NewFacts, evidence(current))
+	proposal, err = drillProposal(ctx, req)
+	must(t, err)
+	if len(proposal.Intents) != 1 || proposal.Intents[0].Kind != v2.EffectKind_EFFECT_KIND_OUTPUT ||
+		proposal.Intents[0].Recipient != current.EndUser || proposal.Intents[0].SafetyProjection.GetRecipient() != current.EndUser {
+		t.Fatal("expected a single output for the current owner")
+	}
 }

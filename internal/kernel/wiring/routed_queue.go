@@ -372,14 +372,14 @@ type routedWakingWithQueue struct {
 
 var _ eventlog.WakingLog = routedWakingWithQueue{}
 
-func (x routedWakingWithQueue) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (x routedWakingWithQueue) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	ctx, cancel := x.r.attempt(ctx)
 	defer cancel()
 	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
 	if err != nil {
 		return 0, err
 	}
-	head, err := s.Waking.AppendAndEnqueue(ctx, sessionID, expectedSeq, class, envelopes, events...)
+	head, err := s.Waking.AppendAndEnqueue(ctx, sessionID, expectedSeq, wake, envelopes, events...)
 	if err == nil {
 		x.queue.remember(sessionID, false)
 	}

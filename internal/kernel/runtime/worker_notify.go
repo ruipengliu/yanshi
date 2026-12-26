@@ -2,29 +2,20 @@ package runtime
 
 import (
 	"context"
-	"math"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
-	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
-// notifyRange 读取 (afterSeq, upToSeq] 区间新提交的事件并发出提醒。
-func (w *Worker) notifyRange(ctx context.Context, afterSeq, upToSeq uint64) {
-	if w.cfg.Notify == nil || w.st == nil || upToSeq <= afterSeq {
-		return
-	}
-	span := upToSeq - afterSeq
-	if span > math.MaxInt {
-		w.cfg.Logger.Warn("event range exceeds limit for notification", "session", w.st.SessionID)
-		return
-	}
-	events, err := w.cfg.Store.Log.Read(ctx, w.st.SessionID, afterSeq, int(span))
+// 提醒仅使用这次同步实际应用的事件，避免二次读取不同时间点的日志。
+func (w *Worker) syncAndNotify(ctx context.Context) error {
+	events, err := w.cfg.Store.SyncEvents(ctx, w.st)
 	if err != nil {
-		w.cfg.Logger.Warn("read events for notification failed", "session", w.st.SessionID, "err_code", tracing.ErrorCode(err))
-		return
+		return err
 	}
 	w.notifyCommitted(events)
+	return nil
 }
 
 // notifyCommitted 为刚写入的、需要 EndUser 注意的事件发出提醒。只在写入时发一次：
@@ -49,19 +40,21 @@ func (w *Worker) notifyCommitted(events []*v2.Event) {
 			n.Kind = notify.Question
 			n.RunID = p.InteractionOpened.GetExecId()
 			n.CallID = p.InteractionOpened.GetInteractionId()
-		case *v2.Event_ProposalAccepted:
-			kind := p.ProposalAccepted.GetControlKind()
-			if kind != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE && kind != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
-				continue
+		case *v2.Event_ProposalAccepted, *v2.Event_EffectEvidenceRecorded:
+			// DONE 仍可能在审核或外部派发时失败。只在第一个可报告结果的事件上提醒。
+			var exec *session.Execution
+			if proposal := e.GetProposalAccepted(); proposal != nil {
+				exec = w.st.Executions.Get(proposal.GetExecId())
+			} else {
+				exec = w.st.EffectOwner(e.GetEffectEvidenceRecorded().GetEffectId())
 			}
-			execID := p.ProposalAccepted.GetExecId()
-			exec := w.st.Executions[execID]
-			if exec == nil || exec.RequestedAt.IsZero() || e.GetTime() == nil || e.GetTime().AsTime().Sub(exec.RequestedAt) < w.cfg.NotifyRunsAfter {
+			if exec == nil || exec.FirstResultSeq == 0 || e.GetSeq() != exec.FirstResultSeq ||
+				exec.RequestedAt.IsZero() || e.GetTime() == nil || e.GetTime().AsTime().Sub(exec.RequestedAt) < w.cfg.NotifyRunsAfter {
 				continue
 			}
 			n.Kind = notify.RunFinished
-			n.RunID = execID
-			n.Failed = kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL
+			n.RunID = exec.ExecID
+			n.Failed = exec.Status == session.ExecutionFailed
 		default:
 			continue
 		}

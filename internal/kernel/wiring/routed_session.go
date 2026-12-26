@@ -111,6 +111,12 @@ func (x routedEffects) MarkDispatchStarted(ctx context.Context, key effect.Key, 
 	})
 }
 
+func (x routedEffects) CompleteOutput(ctx context.Context, expected effect.Effect, proof effect.VerifiedApproval, receiptID string) (effect.Effect, error) {
+	return routeValue(ctx, x.r, shard.SessionData, expected.SessionID, func(ctx context.Context, s *Stores) (effect.Effect, error) {
+		return s.Effects.CompleteOutput(ctx, expected, proof, receiptID)
+	})
+}
+
 func (x routedEffects) ConsumeApproval(ctx context.Context, key effect.Key, proof effect.VerifiedApproval) error {
 	return routeErr(ctx, x.r, shard.SessionData, key.SessionID, func(ctx context.Context, s *Stores) error {
 		return s.Effects.ConsumeApproval(ctx, key, proof)

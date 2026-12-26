@@ -371,8 +371,11 @@ func (u *benchUser) followOnce(ctx context.Context, base, sid string, last *stri
 				}
 				switch p := e.GetPayload().(type) {
 				case *v2.Event_ProposalAccepted:
-					if p.ProposalAccepted.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
+					switch p.ProposalAccepted.GetControlKind() {
+					case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
 						send(benchSignal{execID: p.ProposalAccepted.GetExecId(), status: "completed", at: now})
+					case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+						send(benchSignal{execID: p.ProposalAccepted.GetExecId(), status: "failed", at: now})
 					}
 				case *v2.Event_OutputBlocked:
 					send(benchSignal{execID: p.OutputBlocked.GetExecId(), status: "failed", at: now})

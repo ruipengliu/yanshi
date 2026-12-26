@@ -52,7 +52,7 @@ func (s *Service) DelegationResult(ctx context.Context, sessionID, _, effectID s
 	if st.Created == nil {
 		return session.ErrGone
 	}
-	if s.Effects == nil || !st.DispatchedEffects[effectID] {
+	if s.Effects == nil || !st.EffectStates.Get(effectID).Dispatched {
 		return session.ErrInvalid
 	}
 	row, err := s.Effects.Get(ctx, effect.Key{SessionID: sessionID, EffectID: effectID})

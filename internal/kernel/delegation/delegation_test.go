@@ -306,7 +306,7 @@ func TestDelegationUsesParentApproval(t *testing.T) {
 			if _, err := core.Service.Load(ctx, cid); !errors.Is(err, service.ErrNotFound) {
 				t.Fatalf("unapproved delegation created child: %v", err)
 			}
-			approval := parent.EffectStates[inv.GetCallId()].Approval
+			approval := parent.EffectStates.Get(inv.GetCallId()).Approval
 			if approval == nil {
 				t.Fatal("expected SubmitProposal to record ApprovalRequested")
 			}

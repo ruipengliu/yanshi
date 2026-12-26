@@ -23,7 +23,7 @@ import (
 )
 
 // ShardOptions 统一约束分片调用；零值使用生产默认预算。
-// DeterministicQueues 只用于单线程模拟，按全局入队/归还顺序选择各库候选。
+// DeterministicQueues 只用于单线程模拟，按单库的规则合并工作队列和到期核对队列。
 type ShardOptions struct {
 	ClaimTimeout time.Duration
 	Fanout       FanoutOptions
@@ -214,9 +214,51 @@ func (x routedEffects) ClaimDueReconciles(ctx context.Context, lease time.Durati
 	if limit <= 0 || lease < time.Microsecond {
 		return nil, effect.ErrInvalid
 	}
+	if x.r.deterministic {
+		return x.claimOrdered(ctx, lease, limit)
+	}
 	return claimAcrossShards(ctx, x.r, &x.r.effectNext, limit, func(ctx context.Context, s *Stores, n int) ([]effect.Effect, error) {
 		return s.Effects.ClaimDueReconciles(ctx, lease, n)
 	})
+}
+
+// 单线程模拟先比较各库队首，再只认领最早的一条。删除复查过滤的记录也占用一次
+// 认领额度，否则多库会比单库提前处理下一条。生产继续分片轮转，不增加只读查询。
+func (x routedEffects) claimOrdered(ctx context.Context, lease time.Duration, limit int) ([]effect.Effect, error) {
+	var rows []effect.Effect
+	for range limit {
+		var best effect.ReconcileOrder
+		var selected effect.Effects
+		for _, id := range x.r.ids {
+			part, err := x.r.at(ctx, id)
+			if err != nil {
+				return rows, err
+			}
+			p, ok := part.Effects.(effect.ReconcilePeeker)
+			if !ok {
+				return rows, fmt.Errorf("app: shard %d lacks effect simulation peek", id)
+			}
+			next, err := p.PeekDueReconcile(ctx)
+			if errors.Is(err, effect.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return rows, err
+			}
+			if selected == nil || next.Compare(best) < 0 {
+				selected, best = part.Effects, next
+			}
+		}
+		if selected == nil {
+			break
+		}
+		batch, err := selected.ClaimDueReconciles(ctx, lease, 1)
+		rows = append(rows, batch...)
+		if err != nil {
+			return rows, err
+		}
+	}
+	return rows, nil
 }
 
 func (x routedBudgets) ClaimBudgetChecks(ctx context.Context, now time.Time, limit int) ([]usage.BudgetReservation, error) {
@@ -284,8 +326,8 @@ type trackedExecutionWake struct {
 	woke *bool
 }
 
-func (w trackedExecutionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	head, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+func (w trackedExecutionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	head, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
 	if err == nil {
 		*w.woke = true
 	}

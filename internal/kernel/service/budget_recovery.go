@@ -57,18 +57,18 @@ func (s *Service) repairReservation(ctx context.Context, r usage.BudgetReservati
 		return err
 	}
 	if readErr == nil {
-		exec := st.Executions[row.ExecID]
+		exec := st.Executions.Get(row.ExecID)
 		if exec == nil || executionBudgetKey(st, exec) != r.BudgetKey || o.ExecID != "" && o.ExecID != row.ExecID {
 			return usage.ErrBudgetConflict
 		}
 		// 不重发、不取消。只采纳效果账本已有的确证或未知结论。
 		return s.applyBudgetOutcome(ctx, &row, &r)
 	}
-	exec := st.Executions[o.ExecID]
+	exec := st.Executions.Get(o.ExecID)
 	if exec == nil || executionBudgetKey(st, exec) != r.BudgetKey {
 		return usage.ErrBudgetConflict
 	}
-	if _, ok := st.EffectStates[r.EffectID]; ok || st.DispatchedEffects[r.EffectID] {
+	if _, ok := st.EffectStates.Lookup(r.EffectID); ok {
 		return nil
 	}
 	fenceID, err := executionID("prop", r.SessionID, "budget_rejected", o.ReceiptID, o.Digest)
@@ -96,7 +96,7 @@ func (b *effectSettlement) capture(st *session.State, row effect.Effect) error {
 	if !isBudgetedEffect(row.EffectID) {
 		return nil
 	}
-	exec := st.Executions[row.ExecID]
+	exec := st.Executions.Get(row.ExecID)
 	if exec == nil {
 		return ErrExecutionConfiguration
 	}

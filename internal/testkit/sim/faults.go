@@ -49,8 +49,8 @@ type simExecTxWake struct {
 	woke *bool
 }
 
-func (w simExecTxWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	head, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+func (w simExecTxWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	head, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
 	if err == nil {
 		*w.woke = true
 	}
@@ -93,16 +93,16 @@ type flakyWaking struct {
 	w *World
 }
 
-func (l flakyWaking) AppendAndEnqueue(ctx context.Context, sid string, expected uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l flakyWaking) AppendAndEnqueue(ctx context.Context, sid string, expected uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if ctx.Value(inExecTxKey{}) != nil {
-		return l.WakingLog.AppendAndEnqueue(ctx, sid, expected, class, envelopes, events...)
+		return l.WakingLog.AppendAndEnqueue(ctx, sid, expected, wake, envelopes, events...)
 	}
 	if l.w.faults && l.w.chance(0.04) {
 		l.w.Stats.WakeFaults++
 		if l.w.chance(0.5) {
 			return 0, &storeFault{}
 		}
-		if _, err := l.WakingLog.AppendAndEnqueue(ctx, sid, expected, class, envelopes, events...); err != nil {
+		if _, err := l.WakingLog.AppendAndEnqueue(ctx, sid, expected, wake, envelopes, events...); err != nil {
 			return 0, err
 		}
 		if err := l.w.interleave(); err != nil {
@@ -110,7 +110,7 @@ func (l flakyWaking) AppendAndEnqueue(ctx context.Context, sid string, expected 
 		}
 		return 0, &storeFault{written: true}
 	}
-	head, err := l.WakingLog.AppendAndEnqueue(ctx, sid, expected, class, envelopes, events...)
+	head, err := l.WakingLog.AppendAndEnqueue(ctx, sid, expected, wake, envelopes, events...)
 	if err != nil {
 		return 0, err
 	}

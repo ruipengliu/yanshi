@@ -129,11 +129,11 @@ func TestLateResultAcknowledgment(t *testing.T) {
 	}
 }
 
-func (l *downLog) AppendAndEnqueue(ctx context.Context, sid string, expected uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l *downLog) AppendAndEnqueue(ctx context.Context, sid string, expected uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if l.down {
 		return 0, errors.New("database unavailable")
 	}
-	return l.WakingLog.AppendAndEnqueue(ctx, sid, expected, class, envelopes, events...)
+	return l.WakingLog.AppendAndEnqueue(ctx, sid, expected, wake, envelopes, events...)
 }
 
 // 结果没有写入日志时不能确认：Inbox 保留调用，设备重连后从账本重新返回，结果最终写入。
@@ -185,8 +185,8 @@ func TestResultNotAcknowledgedUntilStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	final, _ := store.Load(ctx, "ses_v1_000_000_s1")
-	if final.EffectStates["c1"].OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
-		t.Fatalf("result not stored after redelivery: %+v", final.EffectStates["c1"])
+	if final.EffectStates.Get("c1").OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+		t.Fatalf("result not stored after redelivery: %+v", final.EffectStates.Get("c1"))
 	}
 	// 结果与唤醒在同一事务中：Session 已在队列中，等 Worker 推进。
 	if l, err := queue.Claim(ctx, "w", time.Second, workqueue.Pool{}); err != nil || l.SessionID != "ses_v1_000_000_s1" {
@@ -218,7 +218,7 @@ func (w nodeTestResultWriter) NodeResult(ctx context.Context, sid, execID, callI
 		outcome = v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED
 	}
 	return w.store.Update(ctx, st, func(cur *session.State) (session.Decision, error) {
-		track, ok := cur.EffectStates[callID]
+		track, ok := cur.EffectStates.Lookup(callID)
 		if !ok || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
 			return session.Decision{}, session.ErrInvalid
 		}

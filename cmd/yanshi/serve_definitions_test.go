@@ -115,7 +115,7 @@ func TestServeWorkerUsesPinnedTargetAfterReload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if exec := st.Executions[sub.ExecID]; st.Target.GetVersion() != "v1" || exec == nil || exec.Status != session.ExecutionDone {
+			if exec := st.Executions.Get(sub.ExecID); st.Target.GetVersion() != "v1" || exec == nil || exec.Status != session.ExecutionDone {
 				t.Fatalf("target=%v execution=%+v", st.Target, exec)
 			}
 		})
@@ -234,7 +234,7 @@ func TestDevDeciderGatingAndRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exec := st.Executions[sub.ExecID]; exec == nil || exec.Status != session.ExecutionDone {
+	if exec := st.Executions.Get(sub.ExecID); exec == nil || exec.Status != session.ExecutionDone {
 		t.Fatalf("dev execution not done: %+v", exec)
 	}
 	var gotSpeech string

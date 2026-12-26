@@ -116,7 +116,7 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pendingByExec := map[string][]*waitingView{}
-	for _, tr := range st.EffectStates {
+	for _, tr := range st.EffectStates.All {
 		if a := tr.Approval; a != nil && tr.Decision == nil {
 			pendingByExec[a.GetExecId()] = append(pendingByExec[a.GetExecId()], &waitingView{
 				Kind:     "approval",
@@ -126,16 +126,15 @@ func (s *Server) get(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
-	execIDs := make([]string, 0, len(st.Executions))
-	for id := range st.Executions {
-		execIDs = append(execIDs, id)
+	ordered := make([]*session.Execution, 0, st.Executions.Len())
+	for _, exec := range st.Executions.All {
+		ordered = append(ordered, exec)
 	}
-	slices.SortFunc(execIDs, func(a, b string) int {
-		return cmp.Or(cmp.Compare(st.Executions[a].StartSeq, st.Executions[b].StartSeq), strings.Compare(a, b))
+	slices.SortFunc(ordered, func(a, b *session.Execution) int {
+		return cmp.Or(cmp.Compare(a.StartSeq, b.StartSeq), strings.Compare(a.ExecID, b.ExecID))
 	})
-	executions := make([]executionView, 0, len(execIDs))
-	for _, id := range execIDs {
-		ex := st.Executions[id]
+	executions := make([]executionView, 0, len(ordered))
+	for _, ex := range ordered {
 		ev := executionView{
 			ExecID:      ex.ExecID,
 			Status:      string(ex.Status),

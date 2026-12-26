@@ -699,3 +699,42 @@ func TestHiddenFromListSessions(t *testing.T) {
 		})
 	}
 }
+
+// 已有 demo 的交互工作正在排队。只暂拒同一业务线的新执行，保留插话与其他业务线的容量。
+func TestAdmissionHTTP(t *testing.T) {
+	e := newAuthzFixture(t)
+	svc := e.api.Service
+	svc.MaxReadyPerClass = 1
+	h := e.api.Handler()
+	create := func(line string) string {
+		t.Helper()
+		sid, err := svc.Create(t.Context(), service.CreateRequest{BusinessLine: line, EndUser: "u2", TargetID: "echo"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sid
+	}
+	submit := func(sid, principal string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v2/sessions/"+sid+"/inputs", strings.NewReader(`{"text":"hi","input_id":"retry"}`))
+		req.Header.Set("Authorization", "Bearer "+e.token(t, principal, time.Hour))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("status = %d, want %d: %s", w.Code, want, w.Body.String())
+		}
+		return w
+	}
+	other := create("demo")
+	denied := submit(other, "demo/u2", http.StatusServiceUnavailable)
+	var info struct{ Code string }
+	if err := json.Unmarshal(denied.Body.Bytes(), &info); err != nil || info.Code != "overloaded" || !slices.Contains([]string{"1", "2"}, denied.Header().Get("Retry-After")) {
+		t.Fatalf("invalid overload response: %v, %v", denied.Header(), err)
+	}
+	submit(e.sid, "demo/u1", http.StatusAccepted)
+	submit(create("other"), "other/u2", http.StatusAccepted)
+	st, err := svc.Load(t.Context(), other)
+	if err != nil || st.Active() != nil {
+		t.Fatalf("rejected input started: %v", err)
+	}
+}

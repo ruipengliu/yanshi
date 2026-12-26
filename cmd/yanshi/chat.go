@@ -264,7 +264,11 @@ func (c *client) render(e *v2.Event) {
 	case *v2.Event_ExecutionSuspended:
 		fmt.Println("[等待中：审批、定时或外部证据]")
 	case *v2.Event_ProposalAccepted:
-		if p.ProposalAccepted.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
+		kind := p.ProposalAccepted.GetControlKind()
+		if kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE || kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
+			if kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
+				fmt.Println("\n[执行失败]")
+			}
 			c.mu.Lock()
 			if c.active == p.ProposalAccepted.GetExecId() {
 				c.active = ""

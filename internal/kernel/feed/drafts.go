@@ -31,7 +31,7 @@ func (ds *drafts) lookup(run string) *output {
 		return f
 	}
 	f := &output{}
-	if r := ds.initial.Executions[run]; r != nil {
+	if r := ds.initial.Executions.Get(run); r != nil {
 		if r.ExecEpoch > math.MaxUint32 {
 			f.attempt, f.terminal = math.MaxUint32, true
 		} else {

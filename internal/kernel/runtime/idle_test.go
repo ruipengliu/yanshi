@@ -63,7 +63,7 @@ func (s fakeExecService) BuildDecideRequest(ctx context.Context, st *session.Sta
 	if s.build != nil {
 		return s.build(ctx, st, execID)
 	}
-	exec := st.Executions[execID]
+	exec := st.Executions.Get(execID)
 	return &v2.DecideRequest{
 		SessionId: st.SessionID, ExecId: execID, ExecEpoch: exec.ExecEpoch,
 		StateRev: exec.StateRev, FactsThrough: st.Seq,
@@ -161,7 +161,7 @@ func TestPoisonStepFailsExecutionAfterMaxModelErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec := loaded.Executions["exec1"]
+	exec := loaded.Executions.Get("exec1")
 	if exec == nil || exec.Status != session.ExecutionFailed || exec.FailureCode != "decider_failed" {
 		t.Fatalf("exec = %+v, want ExecutionFailed(decider_failed)", exec)
 	}

@@ -18,6 +18,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
+	"github.com/ruipengliu/yanshi/internal/kernel/inputindex/pginputindex"
+	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/live/peer"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -48,8 +50,11 @@ func BenchmarkAppendAndEnqueue(b *testing.B) {
 	ctx := b.Context()
 	pool, notifier := pgtest.Fresh(b)
 	clk := clock.NewFake(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC))
-	log := pglog.New(pool, notifier)
-	q := pgqueue.New(pool, clk, pgqueue.Sessions)
+	// 与生产装配一样，在同一事务里推进输入和交互索引，并唤醒队列。
+	log := pglog.New(pool, notifier).WithInputIndex(pginputindex.Store{Pool: pool}).
+		WithInteractionIndex(pginteraction.Store{Pool: pool})
+	waking := log.Waking(pgqueue.New(pool, clk, pgqueue.Sessions).WithNotifier(notifier))
+	class := workqueue.Class{BusinessLine: "bench", Priority: workqueue.Interactive}
 
 	const sid = "ses_v1_000_000_bench"
 	if _, err := log.Append(ctx, sid, 0, nil, &v2.Event{
@@ -67,13 +72,11 @@ func BenchmarkAppendAndEnqueue(b *testing.B) {
 			Id:      fmt.Sprintf("ev-%d", i+1),
 			Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: fmt.Sprintf("ex-%d", i+1), InputId: fmt.Sprintf("in-%d", i+1)}},
 		}
-		if _, err := log.Append(ctx, sid, seq, nil, ev); err != nil {
-			b.Fatal(err)
+		next, err := waking.AppendAndEnqueue(ctx, sid, seq, workqueue.Wake{Class: class}, nil, ev)
+		if err != nil || next != seq+1 {
+			b.Fatalf("append-and-enqueue seq=%d: next=%d err=%v", seq, next, err)
 		}
-		seq++
-		if err := q.Enqueue(ctx, sid, workqueue.Class{BusinessLine: "bench", Priority: workqueue.Interactive}); err != nil {
-			b.Fatal(err)
-		}
+		seq = next
 	}
 }
 
@@ -121,7 +124,7 @@ func BenchmarkWorkQueueClaimInflight(b *testing.B) {
 	}
 }
 
-func BenchmarkBuildDecideRequest(b *testing.B) {
+func BenchmarkTaintAndProposalCheck(b *testing.B) {
 	st := &session.State{
 		SessionID: "ses_v1_000_000_dec",
 		Seq:       2,
@@ -137,9 +140,7 @@ func BenchmarkBuildDecideRequest(b *testing.B) {
 			&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: id}}},
 		)
 	}
-	st.Executions = map[string]*session.Execution{
-		"live": {ExecID: "live", ExecEpoch: 1, Active: true, Status: session.ExecutionRunning, StateRev: 1},
-	}
+	st.Executions = session.NewExecutionIndex(session.Execution{ExecID: "live", ExecEpoch: 1, Active: true, Status: session.ExecutionRunning, StateRev: 1})
 	checkEv := &v2.Event{
 		SessionId: st.SessionID,
 		Seq:       st.Seq + 1,
@@ -232,6 +233,32 @@ func BenchmarkLiveBusAndPeerMux(b *testing.B) {
 	b.StopTimer()
 	stop()
 	<-drainDone
+}
+
+// 校验简单提案时只应读当前执行。用大量已结束的执行放大复制历史映射的回归。
+func TestProposalCheckAllocations(t *testing.T) {
+	if os.Getenv("YANSHI_BENCH_GATE") != "1" {
+		t.Skip("set YANSHI_BENCH_GATE=1 (make bench-gate)")
+	}
+	records := make([]session.Execution, 10001)
+	records[0] = session.Execution{ExecID: "live", ExecEpoch: 1, Active: true, Status: session.ExecutionRunning}
+	for i := range 10000 {
+		records[i+1] = session.Execution{ExecID: fmt.Sprintf("done-%d", i), Status: session.ExecutionDone}
+	}
+	st := &session.State{SessionID: "s", Seq: 30001, Created: &v2.SessionCreated{BusinessLine: "bench"},
+		Executions: session.NewExecutionIndex(records...)}
+	ev := &v2.Event{SessionId: st.SessionID, Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+		ExecId: "live", ExecEpoch: 1, ProposalId: "p", StateRev: 1, ConsumedSeq: st.Seq,
+		ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE,
+	}}}
+	allocs := testing.AllocsPerRun(100, func() {
+		if err := st.Check(ev); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if allocs > 2 || st.Executions.Get("live").StateRev != 0 {
+		t.Fatalf("proposal check allocs=%.2f state_rev=%d, want <=2 and unchanged state", allocs, st.Executions.Get("live").StateRev)
+	}
 }
 
 // TestBenchGate 校验核心热路径的结构性与零退化不变量。
@@ -566,7 +593,7 @@ func (b *blockingExecService) ExecutionRoot(_ context.Context, st *session.State
 }
 
 func (b *blockingExecService) BuildDecideRequest(_ context.Context, st *session.State, execID string) (*v2.DecideRequest, error) {
-	ex := st.Executions[execID]
+	ex := st.Executions.Get(execID)
 	return &v2.DecideRequest{
 		SessionId: st.SessionID, ExecId: execID, ExecEpoch: ex.ExecEpoch,
 		BizVersion: ex.BizVersion, StateRev: ex.StateRev, FactsThrough: st.Seq,

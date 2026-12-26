@@ -80,7 +80,7 @@ func TestP0EventReplay(t *testing.T) {
 		t.Fatalf("unexpected replay seq %d", st.Seq)
 	}
 	legacyState.Seq = st.Seq
-	legacyState.Executions, legacyState.DispatchedEffects, legacyState.EffectStates = st.Executions, st.DispatchedEffects, st.EffectStates
+	legacyState.Executions, legacyState.EffectStates = st.Executions, st.EffectStates
 	legacyState.History = st.History
 	if !session.Equal(st, legacyState) {
 		t.Fatal("new facts changed legacy projection")

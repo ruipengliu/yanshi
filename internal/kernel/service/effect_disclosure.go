@@ -287,7 +287,7 @@ func (s *Service) checkEffectDisclosureWith(ctx context.Context, st *session.Sta
 		return 0, err
 	}
 	t := st.SessionTaintContext()
-	data := st.EffectDisclosures[key.EffectID]
+	data := st.EffectStates.Get(key.EffectID).Disclosure
 	if adapterID == effect.ThirdPartyA2AAdapterID && len(data) == 0 {
 		return 0, policy.ErrDenied
 	}

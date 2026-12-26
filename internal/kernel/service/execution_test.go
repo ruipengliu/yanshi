@@ -47,9 +47,9 @@ type executionWake struct {
 	count int
 }
 
-func (w *executionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *executionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	w.count++
-	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
 }
 
 func executionService(t *testing.T) (*service.Service, string, *executionWake) {
@@ -149,7 +149,7 @@ func TestExecutionProposalReplayAndDecide(t *testing.T) {
 	}
 	req.ExactSnapshot[0] = 'x'
 	req.NewFacts[0].GetProposalAccepted().ExecId = "changed"
-	if string(st.Executions["exec"].ExactSnapshot) != "private" {
+	if string(st.Executions.Get("exec").ExactSnapshot) != "private" {
 		t.Fatal("request shares recovery state with projection")
 	}
 	facts, err := s.Store.Log.Read(ctx, sid, 2, 1)
@@ -265,7 +265,7 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 		ID: "adapter", Command: command,
 		Dispatch: func(ctx context.Context, sent effect.Effect, command effect.ApprovalInput, proof effect.ApprovalProof) (*effect.Evidence, error) {
 			st, err := s.Store.Load(ctx, sid)
-			if err != nil || !st.DispatchedEffects[id] || sent.DispatchStage != effect.DispatchStarted || sent.DeliveryNo != 1 {
+			if err != nil || !st.EffectStates.Get(id).Dispatched || sent.DispatchStage != effect.DispatchStarted || sent.DeliveryNo != 1 {
 				t.Fatalf("dispatch state is not recorded: %+v, %v", sent, err)
 			}
 			if _, err := s.EffectApproval.VerifyExecution(ctx, s.KernelKeys, proof.Token, command); err != nil || proof.ID != sent.ApprovalProofID {
@@ -359,7 +359,7 @@ func TestExecutionMissingTransactionFailsClosed(t *testing.T) {
 
 type conflictingExecutionWaking struct{ eventlog.WakingLog }
 
-func (conflictingExecutionWaking) AppendAndEnqueue(context.Context, string, uint64, workqueue.Class, []outbox.Envelope, ...*v2.Event) (uint64, error) {
+func (conflictingExecutionWaking) AppendAndEnqueue(context.Context, string, uint64, workqueue.Wake, []outbox.Envelope, ...*v2.Event) (uint64, error) {
 	return 0, eventlog.ErrConflict
 }
 
@@ -469,7 +469,7 @@ func TestDisclosureEffectIntentsAndRevokedDispatch(t *testing.T) {
 				t.Fatalf("dispatch after immediate withdrawal: %v", err)
 			}
 			st, err := s.Load(ctx, sid)
-			if err != nil || st.DispatchedEffects[id] || sent {
+			if err != nil || st.EffectStates.Get(id).Dispatched || sent {
 				t.Fatalf("denied dispatch recorded as sent: %v", err)
 			}
 			if err := cs.Put(ctx, "biz", "user", consent.Kind("health"), s.Store.Clock.Now()); err != nil {
@@ -589,7 +589,7 @@ func TestExecutionControlSubmissionAndTerminalReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec := st.Executions["exec"]
+	exec := st.Executions.Get("exec")
 	if exec.Active || exec.Status != session.ExecutionFailed || exec.FailureCode != "business_error" {
 		t.Fatalf("terminal execution = %+v", exec)
 	}
@@ -634,7 +634,7 @@ func TestWaitEffectsResolveIntentIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := st.Executions["exec"].WaitEffectIDs; !slices.Equal(got, []string{out.GetEffectIdsByIntent()["lookup-1"]}) || got[0] == "" {
+	if got := st.Executions.Get("exec").WaitEffectIDs; !slices.Equal(got, []string{out.GetEffectIdsByIntent()["lookup-1"]}) || got[0] == "" {
 		t.Fatalf("waited effects = %v, receipt = %v", got, out)
 	}
 }
@@ -776,7 +776,7 @@ func TestInteractionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, _ := st.Executions["exec"].ReadyToResume(st, s.Store.Clock.Now()); ready || !st.DispatchedEffects[id] {
+	if ready, _ := st.Executions.Get("exec").ReadyToResume(st, s.Store.Clock.Now()); ready || !st.EffectStates.Get(id).Dispatched {
 		t.Fatal("opening did not leave a dispatched effect waiting")
 	}
 	outsider := resp
@@ -810,7 +810,7 @@ func TestInteractionLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ready, _ := after.Executions["exec"].ReadyToResume(after, s.Store.Clock.Now()); !ready || wake.count != wakes+1 || after.Seq != st.Seq+2 {
+	if ready, _ := after.Executions.Get("exec").ReadyToResume(after, s.Store.Clock.Now()); !ready || wake.count != wakes+1 || after.Seq != st.Seq+2 {
 		t.Fatalf("response did not resume exactly once: seq=%d wakes=%d ready=%v", after.Seq, wake.count, ready)
 	}
 	events, err := s.Store.Log.Read(ctx, sid, st.Seq, 2)

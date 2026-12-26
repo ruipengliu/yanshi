@@ -16,6 +16,7 @@ require (
 	github.com/ruipengliu/yanshi/sdk/go v0.0.0
 	github.com/ruipengliu/yanshi/sdk/mobile v0.0.0
 	github.com/ruipengliu/yanshi/sdk/nodesdk v0.0.0
+	github.com/tidwall/btree v1.8.2
 	golang.org/x/text v0.42.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1

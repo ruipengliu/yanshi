@@ -483,7 +483,7 @@ func (p *plugpullRun) serveManagedArtifact(w http.ResponseWriter, r *http.Reques
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
-	exec := st.Executions[plugpullExec]
+	exec := st.Executions.Get(plugpullExec)
 	var grantedRef string
 	// 每次只允许读该步的工件，接受提案后同一代次仍可重算丢回包的决策。
 	switch exec.StateRev {
@@ -583,7 +583,7 @@ func (p *plugpullRun) step(n int) {
 		_, err := p.svc.SubmitProposal(p.ctx, p.sid, proposal, nil)
 		p.budget.unavailable = false
 		goldenError(p.t, err, shard.ErrUnavailable)
-		if got := p.state().Executions[plugpullExec].StateRev; got != 3 {
+		if got := p.state().Executions.Get(plugpullExec).StateRev; got != 3 {
 			p.t.Fatalf("分片不可用时推进到了修订 %d", got)
 		}
 		p.hits["shard_unavailable"]++
@@ -680,7 +680,7 @@ func (p *plugpullRun) before(n int) {
 		old := ev
 		old.ReceiverReceiptID, old.Outcome = "delayed-pending", effect.Pending
 		goldenMust(p.t, p.svc.RecordEffectEvidence(p.ctx, old))
-		if state := p.state().EffectStates[p.transfer]; state.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+		if state := p.state().EffectStates.Get(p.transfer); state.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
 			p.t.Fatal("晚到的待确认回执覆盖了已确认成功")
 		}
 		p.hits["out_of_order_receipts_and_cancel"]++
@@ -1028,7 +1028,7 @@ func (p *plugpullRun) startTransfer() {
 	st := p.state()
 	row, err := p.stores.Effects.Get(p.ctx, p.transferCommand.Key)
 	goldenMust(p.t, err)
-	if !st.DispatchedEffects[p.transfer] || row.DispatchStage != effect.DispatchStarted || row.ApprovalProofID != p.transferProof.ID ||
+	if !st.EffectStates.Get(p.transfer).Dispatched || row.DispatchStage != effect.DispatchStarted || row.ApprovalProofID != p.transferProof.ID ||
 		p.receiver.actions[p.transfer] != 0 {
 		p.t.Fatal("接收方执行前缺持久派发和批准记录")
 	}
@@ -1188,7 +1188,7 @@ func (p *plugpullRun) checkTruth() {
 	p.t.Helper()
 	events, reduced := p.checkSessionTruth(p.sid)
 	p.checkSessionTruth(p.child)
-	if reduced.Executions[plugpullExec].Status != session.ExecutionDone {
+	if reduced.Executions.Get(plugpullExec).Status != session.ExecutionDone {
 		p.t.Fatal("根执行尚未结案")
 	}
 	p.managedMu.Lock()
@@ -1248,16 +1248,16 @@ func (p *plugpullRun) checkSessionTruth(sid string) ([]*v2.Event, *session.State
 	if !proto.Equal(reduced.Snapshot(), restored.Snapshot()) {
 		p.t.Fatalf("Session %s 的日志归约与持久快照终态不同", sid)
 	}
-	for id, track := range reduced.EffectStates {
+	for id, track := range reduced.EffectStates.All {
 		row, err := p.stores.Effects.Get(p.ctx, effect.Key{SessionID: sid, EffectID: id})
 		goldenMust(p.t, err)
 		wantOutcome := effect.OutcomeKnowledge(strings.ToLower(strings.TrimPrefix(track.OutcomeKnowledge.String(), "OUTCOME_KNOWLEDGE_")))
 		wantCancel := effect.CancelDisposition(strings.ToLower(strings.TrimPrefix(track.CancelDisposition.String(), "CANCEL_DISPOSITION_")))
 		if row.OutcomeKnowledge == effect.Pending || row.OutcomeKnowledge == effect.Unknown ||
 			row.OutcomeKnowledge != wantOutcome || row.CancelDisposition != wantCancel ||
-			(row.DispatchStage == effect.DispatchStarted) != reduced.DispatchedEffects[id] {
+			(row.DispatchStage == effect.DispatchStarted) != reduced.EffectStates.Get(id).Dispatched {
 			p.t.Errorf("效果 %s 的终态与日志投影不一致: %s/%s/%s，预期 %s/%s，已派发=%t",
-				id, row.OutcomeKnowledge, row.CancelDisposition, row.DispatchStage, wantOutcome, wantCancel, reduced.DispatchedEffects[id])
+				id, row.OutcomeKnowledge, row.CancelDisposition, row.DispatchStage, wantOutcome, wantCancel, reduced.EffectStates.Get(id).Dispatched)
 		}
 	}
 	return events, reduced

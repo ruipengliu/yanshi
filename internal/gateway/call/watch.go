@@ -19,7 +19,7 @@ func execSeed(st *session.State) callapi.ExecSeed {
 	}
 	seed := callapi.ExecSeed{ID: active.ExecID}
 	for _, id := range active.EffectIDs {
-		track, ok := st.EffectStates[id]
+		track, ok := st.EffectStates.Lookup(id)
 		if !ok {
 			continue
 		}

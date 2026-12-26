@@ -2,9 +2,12 @@ package pg
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -338,4 +341,35 @@ func TestCalibrateLazyCompaction(t *testing.T) {
 	if ringLen != 0 || inRingLen != 0 {
 		t.Fatalf("expected empty ring after all unsubscribed, got ring=%d inRing=%d", ringLen, inRingLen)
 	}
+}
+
+func TestWaitQueryDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		n := NewNotifier(nil, nil)
+		wire := fmt.Errorf("write failed: %w", os.ErrDeadlineExceeded)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		_, err := n.WaitAbove(ctx, TopicEvents, "s", 0, func(ctx context.Context) (uint64, error) {
+			<-ctx.Done()
+			return 0, wire
+		})
+		if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, wire) {
+			t.Fatalf("lost deadline or transport error: %v", err)
+		}
+		for _, wait := range []func(context.Context, Topic, string, func(context.Context) (bool, error)) error{n.WaitFor, n.WaitForNotification} {
+			err = wait(ctx, TopicEvents, "s", func(context.Context) (bool, error) {
+				t.Fatal("expired wait queried the database")
+				return false, nil
+			})
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("expired wait: %v", err)
+			}
+			active, stop := context.WithTimeout(t.Context(), time.Minute)
+			err = wait(active, TopicEvents, "s", func(context.Context) (bool, error) { return false, wire })
+			stop()
+			if !errors.Is(err, wire) || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("independent transport timeout misclassified: %v", err)
+			}
+		}
+	})
 }

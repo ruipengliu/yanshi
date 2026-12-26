@@ -187,12 +187,12 @@ func TestTracingAcrossRoles(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if ex := st.Executions[res.ExecID]; ex != nil && ex.Status == session.ExecutionDone {
+		if ex := st.Executions.Get(res.ExecID); ex != nil && ex.Status == session.ExecutionDone {
 			break
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("parent execution did not complete: %v", st.Executions[res.ExecID])
+			t.Fatalf("parent execution did not complete: %v", st.Executions.Get(res.ExecID))
 		case <-time.After(5 * time.Millisecond):
 		}
 	}

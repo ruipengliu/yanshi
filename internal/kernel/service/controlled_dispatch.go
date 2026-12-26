@@ -107,7 +107,7 @@ func (s *Service) BuildControlledDispatch(ctx context.Context, key effect.Key, o
 		return nil, err
 	}
 	now := s.Store.Clock.Now()
-	if !executionSourceRunOpen(st, st.Executions[row.ExecID]) || row.Key != key || !dispatchable(row, now) || row.AuthorizationEpoch == 0 ||
+	if !executionSourceRunOpen(st, st.Executions.Get(row.ExecID)) || row.Key != key || !dispatchable(row, now) || row.AuthorizationEpoch == 0 ||
 		(row.DeliveryNo >= 2 && (row.IdempotencyMode != v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY || !now.Before(row.RetryDeadline()))) {
 		return nil, effect.ErrTransition
 	}
@@ -115,7 +115,7 @@ func (s *Service) BuildControlledDispatch(ctx context.Context, key effect.Key, o
 	if err != nil {
 		return nil, err
 	}
-	d, err := decodeDisclosure(st.EffectDisclosures[key.EffectID])
+	d, err := decodeDisclosure(st.EffectStates.Get(key.EffectID).Disclosure)
 	if err != nil {
 		return nil, err
 	}
@@ -312,10 +312,10 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 	if st.Closed != nil {
 		return deny("session_closed", nil)
 	}
-	if !executionSourceRunOpen(st, st.Executions[row.ExecID]) {
+	if !executionSourceRunOpen(st, st.Executions.Get(row.ExecID)) {
 		return deny("execution_closed", nil)
 	}
-	d, err := decodeDisclosure(st.EffectDisclosures[key.EffectID])
+	d, err := decodeDisclosure(st.EffectStates.Get(key.EffectID).Disclosure)
 	if err != nil {
 		return deny("policy_denied", err, policy.ErrDenied)
 	}
@@ -382,7 +382,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 	if current.Closed != nil {
 		return deny("session_closed", nil)
 	}
-	if !executionSourceRunOpen(current, current.Executions[row.ExecID]) {
+	if !executionSourceRunOpen(current, current.Executions.Get(row.ExecID)) {
 		return deny("execution_closed", nil)
 	}
 	if err := ctx.Err(); err != nil {

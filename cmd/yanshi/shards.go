@@ -104,6 +104,9 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 				if err = pg.InitShardIdentity(ctx, part.direct, id); err != nil {
 					return fail(fmt.Errorf("shard %d identity mismatch", id))
 				}
+				if err = pg.BindShardSlots(ctx, part.direct, locator, id); err != nil {
+					return fail(fmt.Errorf("shard %d slot binding failed", id))
+				}
 			}
 			sqlID, sqlSchema, identityErr := pg.DatabaseIdentity(ctx, part.pool)
 			directID, directSchema, directErr := pg.DatabaseIdentity(ctx, part.direct)
@@ -235,6 +238,9 @@ func migrateShards(ctx context.Context, path string) error {
 		err = pg.Migrate(ctx, pool)
 		if err == nil {
 			err = pg.InitShardIdentity(ctx, pool, id)
+		}
+		if err == nil {
+			err = pg.BindShardSlots(ctx, pool, locator, id)
 		}
 		identity, _, identityErr := pg.DatabaseIdentity(ctx, pool)
 		pool.Close()

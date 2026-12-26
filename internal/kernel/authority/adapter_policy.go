@@ -110,7 +110,7 @@ func (r *Resolver) resolveTrustedAdapterEffect(ctx context.Context, st *session.
 }
 
 func (r *Resolver) prepareEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent, reg AdapterRegistration) (*v2.PrepareResponse, error) {
-	if len(intent.ParamsJson) == 0 && st.DispatchedEffects[intent.IntentId] {
+	if len(intent.ParamsJson) == 0 && st.EffectStates.Get(intent.IntentId).Dispatched {
 		if r.Effects == nil {
 			return nil, service.ErrExecutionConfiguration
 		}
@@ -156,7 +156,7 @@ func (r *Resolver) prepareEffect(ctx context.Context, st *session.State, intent 
 
 // 对账器复核时只传效果 ID，核对账本身份后再取原始参数。
 func (r *Resolver) effectParams(ctx context.Context, st *session.State, intent *v2.EffectIntent, adapterID string) ([]byte, error) {
-	if len(intent.ParamsJson) != 0 || !st.DispatchedEffects[intent.IntentId] {
+	if len(intent.ParamsJson) != 0 || !st.EffectStates.Get(intent.IntentId).Dispatched {
 		return intent.ParamsJson, nil
 	}
 	if r.Effects == nil {

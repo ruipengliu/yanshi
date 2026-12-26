@@ -52,13 +52,13 @@ func (s *Service) Redo(ctx context.Context, sessionID, inputID, expectedExecID s
 			return session.Decision{}, err
 		}
 		req := &v2.InputAccepted{InputId: inputID, Input: input, RedoOf: expectedExecID}
-		events, err := s.newExecutionInputEvents(ctx, st, req, true)
+		decision, err := s.newExecutionInput(ctx, st, req, true)
 		if err != nil {
 			return session.Decision{}, err
 		}
 		res = &SubmitResult{ExecID: req.GetExecId()}
-		prev = lastInputAt(st)
-		return session.Decision{Events: events, Wake: true}, nil
+		prev = st.Executions.LastRequestedAt()
+		return decision, nil
 	})
-	return s.finishSubmit(ctx, st.Created.GetEndUser(), sessionID, prev, res, err, span)
+	return s.finishSubmit(ctx, st, prev, res, err, span)
 }

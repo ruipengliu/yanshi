@@ -34,7 +34,7 @@ func terminalState(t testing.TB, n int) *session.State {
 }
 func TestTerminalPayload(t *testing.T) {
 	s := terminalState(t, 100)
-	if len(s.Executions["exec-0000"].ExactSnapshot) > 0 {
+	if len(s.Executions.Get("exec-0000").ExactSnapshot) > 0 {
 		t.Fatal("retained settled payload")
 	}
 	events := sampleContractEvents()
@@ -53,13 +53,13 @@ func TestTerminalPayload(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, state := range []*session.State{s, restored} {
-		if len(state.Executions[p.ExecId].ExactSnapshot) == 0 {
+		if len(state.Executions.Get(p.ExecId).ExactSnapshot) == 0 {
 			t.Fatal("discarded pending effect state")
 		}
 		if err := applyNext(state, proto.CloneOf(events[4])); err != nil {
 			t.Fatal(err)
 		}
-		if len(state.Executions[p.ExecId].ExactSnapshot) > 0 {
+		if len(state.Executions.Get(p.ExecId).ExactSnapshot) > 0 {
 			t.Fatal("retained settled state")
 		}
 	}

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -223,8 +222,7 @@ func (w *World) act(ctx context.Context) error {
 	if st.Closed != nil {
 		return nil
 	}
-	for _, id := range slices.Sorted(maps.Keys(st.EffectStates)) {
-		tr := st.EffectStates[id]
+	for id, tr := range st.EffectStates.All {
 		if tr.Approval != nil && tr.Decision == nil {
 			approve := w.chance(0.75)
 			if err := w.svc.Decide(ctx, sid, id, approve, "end_user:"+w.users[i]); err == nil {
@@ -310,7 +308,7 @@ func (w *World) maybeRedo(ctx context.Context) error {
 		return nil
 	}
 	var lastExec string
-	for id := range st.Executions {
+	for id := range st.Executions.All {
 		if id > lastExec {
 			lastExec = id
 		}
@@ -468,8 +466,7 @@ func (w *World) quiesce() error {
 			if st.Active() != nil {
 				active = true
 			}
-			for _, id := range slices.Sorted(maps.Keys(st.EffectStates)) {
-				tr := st.EffectStates[id]
+			for id, tr := range st.EffectStates.All {
 				if tr.OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING &&
 					tr.CancelDisposition == v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
 					active = true

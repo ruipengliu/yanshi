@@ -35,6 +35,7 @@ const (
 	effectExpired
 	effectCancelled
 	effectApprovalExpired
+	effectQueryableRetry
 	effectNodeReceipt
 )
 
@@ -46,14 +47,14 @@ func (s effectScenario) capability() *v2.AdapterCapabilitySpec {
 		CancelMode:      v2.CancelMode_CANCEL_MODE_NONE,
 	}
 	switch s {
-	case effectKeyedRetry:
+	case effectKeyedRetry, effectQueryableRetry:
 		spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
 		spec.IdempotencyWindowSeconds = 240
 	case effectPolled:
 		spec.CancelMode = v2.CancelMode_CANCEL_MODE_REQUEST
 	}
 	switch s {
-	case effectPolled, effectClosed, effectDeleted, effectExpired:
+	case effectQueryableRetry, effectPolled, effectClosed, effectDeleted, effectExpired:
 		spec.ReconcileMode = v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID
 	}
 	return spec
@@ -179,7 +180,7 @@ func (w *World) initEffects() error {
 	w.effectSim.svc = w.effectSim.core.Service
 	plan := []effectScenario{effectDelivered}
 	if w.opts.Faults {
-		plan = append(plan, effectKeyedRetry, effectPolled, effectUnknown, effectClosed, effectDeleted, effectExpired, effectCancelled, effectApprovalExpired, effectNodeReceipt)
+		plan = append(plan, effectKeyedRetry, effectQueryableRetry, effectPolled, effectUnknown, effectClosed, effectDeleted, effectExpired, effectCancelled, effectApprovalExpired, effectNodeReceipt)
 	}
 	w.effectRNG.Shuffle(len(plan), func(i, j int) { plan[i], plan[j] = plan[j], plan[i] })
 	w.effectSim.remaining = plan

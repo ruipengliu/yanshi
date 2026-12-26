@@ -15,6 +15,12 @@ func TestServeChecksOptionsBeforeLoadingDefinitions(t *testing.T) {
 		{"positionals", "unexpected argument", []string{"mistake", "-faults"}},
 		{"mixed", "-interactive-workers", []string{"-workers=3", "-interactive-workers=3"}},
 		{"pool", "-worker-pool", []string{"-worker-pool=unknown"}},
+		{"negative user limit", "-admission-max-active-per-user", []string{"-admission-max-active-per-user=-1"}},
+		{"negative capacity", "-admission-max-ready", []string{"-admission-max-ready=-1"}},
+		{"negative wait", "-admission-max-wait", []string{"-admission-max-wait=-1s"}},
+		{"negative resume", "-admission-resume-wait", []string{"-admission-resume-wait=-1s"}},
+		{"resume only", "-admission-resume-wait", []string{"-admission-resume-wait=2s"}},
+		{"no hysteresis", "-admission-resume-wait", []string{"-admission-max-wait=1s", "-admission-resume-wait=1s"}},
 		{"negative", "-workers", []string{"-workers=-1"}},
 		{"sandbox", "unknown sandbox", []string{"-sandbox=typo"}},
 	} {

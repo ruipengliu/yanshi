@@ -267,11 +267,14 @@ BEGIN
 		RAISE EXCEPTION 'schema migrations mismatch';
 	END IF;
 
+	-- 回收时先复位围栏，避免清理数据时命中上一用例的封写状态。
+	EXECUTE format('UPDATE %%I.slot_fences SET state = '''', target_shard = 0, generation = 0,
+		peer_id = NULL, bound = false, slot_id = gen_random_uuid() WHERE state <> '''' OR generation <> 0 OR bound', s);
 	FOR r IN
 		SELECT c.oid, c.relname
 		FROM pg_class c
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = s AND c.relkind = 'r' AND c.relname NOT IN ('schema_migrations', 'outbox_stream')
+		WHERE n.nspname = s AND c.relkind = 'r' AND c.relname NOT IN ('schema_migrations', 'outbox_stream', 'slot_fences')
 	LOOP
 		EXECUTE format('SELECT EXISTS (SELECT 1 FROM %%I.%%I LIMIT 1)', s, r.relname) INTO has_rows;
 		IF has_rows THEN

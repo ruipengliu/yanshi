@@ -34,7 +34,7 @@ func (s *Service) DeliverPendingOutput(ctx context.Context, st *session.State, e
 	if s == nil || s.Effects == nil || s.Store == nil || st == nil {
 		return false, nil
 	}
-	exec := st.Executions[execID]
+	exec := st.Executions.Get(execID)
 	if exec == nil {
 		return false, nil
 	}
@@ -83,8 +83,11 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 	if err != nil {
 		return err
 	}
-	exec := st.Executions[row.ExecID]
-	if st.Closed != nil || exec == nil || executionAborted(exec.Status) || st.DispatchedEffects[effectID] {
+	if row.Key != key {
+		return ErrInvalid
+	}
+	exec := st.Executions.Get(row.ExecID)
+	if st.Closed != nil || exec == nil || executionAborted(exec.Status) || st.EffectStates.Get(effectID).Dispatched {
 		return nil
 	}
 	if row.AdapterID != effect.OutputAdapterID || row.OutcomeKnowledge != effect.Pending || row.CancelDisposition != effect.CancelNone {
@@ -120,8 +123,7 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 	}
 
 	// 派发前在事务外执行披露与权威撤回复查（遵守单键分片约束）。
-	checkedAt, err := s.checkEffectDisclosure(ctx, key, effect.OutputAdapterID, command, nil)
-	if err != nil {
+	if _, err := s.checkEffectDisclosure(ctx, key, effect.OutputAdapterID, command, nil); err != nil {
 		if errors.Is(err, policy.ErrDenied) || errors.Is(err, ErrSourceErased) {
 			return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)
 		}
@@ -145,68 +147,82 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 		return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "moderation_blocked", verdict.Labels)
 	}
 
-	// 内容安全审核返回后、写事件前再次复查来源撤回与披露授权，关掉审核窗口期的竞态缝隙。
-	recheckedAt, recheckErr := s.checkEffectDisclosure(ctx, key, effect.OutputAdapterID, command, nil)
-	if recheckErr != nil {
-		if errors.Is(recheckErr, policy.ErrDenied) || errors.Is(recheckErr, ErrSourceErased) {
-			return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)
-		}
-		return recheckErr
+	// 审核后重新读取会话和账本。审核结论只绑定本次请求的具体载荷，不缓存披露授权。
+	latest, current, err := s.loadForEffectCheck(ctx, key, true)
+	if err != nil {
+		return err
 	}
-	checkedAt = recheckedAt
-
+	if current != row {
+		return ErrConflict
+	}
 	var budget effectSettlement
 	if isBudgetedEffect(effectID) && s.Budgets != nil {
 		budget.key = executionBudgetKey(st, exec)
 	}
-	err = s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	for attempt := 0; ; attempt++ {
+		if latest.Created.GetBusinessLine() != st.Created.GetBusinessLine() || latest.Created.GetEndUser() != st.Created.GetEndUser() {
+			return ErrConflict
+		}
+		checkedAt, err := s.checkEffectDisclosureWith(ctx, latest, row, effect.OutputAdapterID, command, nil)
+		if err != nil {
+			if errors.Is(err, policy.ErrDenied) || errors.Is(err, ErrSourceErased) {
+				return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)
+			}
+			return err
+		}
+		advanced, err := s.commitReviewedOutput(ctx, row, command, checkedAt, &budget)
+		if err != nil || advanced == nil {
+			return s.settleCommitted(ctx, &budget, err)
+		}
+		// 仅对内容固定的纯文本在本次调用内再试一次。附件需要重新解析元数据，
+		// 或持续有写入时，把重试交还 Worker，避免占住其他会话的时间。
+		if attempt != 0 || len(payloadRefs) != 0 || len(proj.GetArtifactRefs()) != 0 {
+			return ErrConflict
+		}
+		latest = advanced
+	}
+}
+
+// commitReviewedOutput 返回非空投影时没有写入。调用者必须在事务外按新投影重新核对披露权限。
+func (s *Service) commitReviewedOutput(ctx context.Context, row effect.Effect, command effect.ApprovalInput, checkedAt uint64, budget *effectSettlement) (*session.State, error) {
+	sid, effectID := row.SessionID, row.EffectID
+	var advanced *session.State
+	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+		advanced = nil
 		budget.row = effect.Effect{}
-		curExec := st.Executions[row.ExecID]
-		if st.Closed != nil || st.Seq != checkedAt || st.DispatchedEffects[effectID] ||
-			curExec == nil || executionAborted(curExec.Status) {
+		curExec := st.Executions.Get(row.ExecID)
+		if st.Closed != nil || st.Seq < checkedAt || curExec == nil || executionAborted(curExec.Status) {
 			return session.Decision{}, ErrConflict
 		}
-		track, ok := st.EffectStates[effectID]
-		if !ok || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
+		track, ok := st.EffectStates.Lookup(effectID)
+		if !ok || track.Dispatched || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
 			track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return session.Decision{}, ErrConflict
 		}
-		curRow, err := stores.Effects.Get(ctx, key)
-		if err != nil {
-			return session.Decision{}, err
+		if st.Seq > checkedAt {
+			advanced = st
+			return session.Decision{}, nil
 		}
-		if curRow.AdapterID != effect.OutputAdapterID || curRow.ProposalID == "" || len(curRow.ParamsJSON) == 0 {
+		if row.ProposalID == "" || row.DispatchStage != effect.Ready {
 			return session.Decision{}, ErrInvalid
 		}
-		command.ApprovalTarget = approvalTarget(st, curRow, curRow.ApprovalApprover, curRow.ApprovalRevocationEpoch)
-		verified, err := s.authorizeEffectDispatch(ctx, stores.Effects, curRow, command, ApprovalProofFromEffect(curRow))
+		command.ApprovalTarget = approvalTarget(st, row, row.ApprovalApprover, row.ApprovalRevocationEpoch)
+		verified, err := s.authorizeEffectDispatch(ctx, stores.Effects, row, command, ApprovalProofFromEffect(row))
 		if err != nil {
 			return session.Decision{}, err
 		}
-		sent, err := stores.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{
-			Proof: verified, ReconcileAt: stores.Store.Clock.Now().Add(effectCallTimeout),
-		})
+		receiptID := "output:" + effectID
+		sent, err := stores.Effects.CompleteOutput(ctx, row, verified, receiptID)
+		if errors.Is(err, effect.ErrConflict) {
+			return session.Decision{}, ErrConflict
+		}
 		if err != nil {
 			return session.Decision{}, err
 		}
-		ev := effect.Evidence{
-			Key:               key,
-			AdapterID:         effect.OutputAdapterID,
-			Recipient:         curRow.Recipient,
-			ParamsSHA256:      curRow.ParamsSHA256,
-			DispatchEpoch:     sent.DispatchEpoch,
-			ReceiverReceiptID: "output:" + effectID,
-			Outcome:           effect.Succeeded,
-		}
-		settled, _, err := stores.Effects.RecordEvidence(ctx, ev)
-		if err != nil {
-			return session.Decision{}, err
-		}
-		budget.row = settled
+		budget.row = sent
 
-		exec := st.Executions[curRow.ExecID]
-		env := executionEnvelope(st, exec)
-		factID, err := executionID("fact", sid, effectID, ev.ReceiverReceiptID)
+		env := executionEnvelope(st, curExec)
+		factID, err := executionID("fact", sid, effectID, receiptID)
 		if err != nil {
 			return session.Decision{}, err
 		}
@@ -225,7 +241,7 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 			{
 				Envelope: env,
 				Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
-					EffectId: effectID, FactId: factID, ReceiverReceiptId: ev.ReceiverReceiptID,
+					EffectId: effectID, FactId: factID, ReceiverReceiptId: receiptID,
 					DispatchEpoch: uint64(sent.DispatchEpoch), OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 					CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE,
 				}},
@@ -233,14 +249,14 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 			{
 				Envelope: env,
 				Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
-					ExecId: curRow.ExecID, ProposalId: curRow.ProposalID, EffectId: effectID,
-					ParamsJson: []byte(curRow.ParamsJSON), SafetyProjection: proj, SpeechText: extractSpeechText([]byte(curRow.ParamsJSON)),
+					ExecId: row.ExecID, ProposalId: row.ProposalID, EffectId: effectID,
+					ParamsJson: []byte(row.ParamsJSON), SafetyProjection: command.Projection, SpeechText: extractSpeechText([]byte(row.ParamsJSON)),
 				}},
 			},
 		}
 		return session.Decision{Events: events}, nil
 	})
-	return s.settleCommitted(ctx, &budget, err)
+	return advanced, err
 }
 
 func (s *Service) blockOutputEffect(ctx context.Context, sid, effectID, execID, proposalID, reason string, labels []string) error {
@@ -258,12 +274,12 @@ func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID
 	var cancelled []string
 	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		cancelled = nil
-		exec := st.Executions[execID]
-		if st.Closed != nil || exec == nil || executionAborted(exec.Status) || st.DispatchedEffects[effectID] {
+		exec := st.Executions.Get(execID)
+		if st.Closed != nil || exec == nil || executionAborted(exec.Status) {
 			return session.Decision{}, ErrConflict
 		}
-		track, ok := st.EffectStates[effectID]
-		if !ok || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
+		track, ok := st.EffectStates.Lookup(effectID)
+		if !ok || track.Dispatched || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
 			track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return session.Decision{}, ErrConflict
 		}
@@ -281,7 +297,7 @@ func (s *Service) rejectPendingEffect(ctx context.Context, sid, effectID, execID
 		cancelled = append(cancelled, effectID)
 		// 混合正文和工具的提案若在交付时被拒绝，不能留下仍可派发的兄弟调用。
 		for _, id := range exec.PendingEffectIDs(st) {
-			if id == effectID || st.DispatchedEffects[id] {
+			if id == effectID || st.EffectStates.Get(id).Dispatched {
 				continue
 			}
 			siblingKey := effect.Key{SessionID: sid, EffectID: id}

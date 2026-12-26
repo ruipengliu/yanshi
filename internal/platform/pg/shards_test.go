@@ -95,7 +95,7 @@ func TestKernelMigrationsExcludeVectorAndMemory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"migrations/0001_init.sql", "migrations/0002_perf_tuning.sql"}
+	want := []string{"migrations/0001_init.sql", "migrations/0002_perf_tuning.sql", "migrations/0003_slot_ownership.sql", "migrations/0004_slot_functions.sql", "migrations/0005_event_wakes.sql", "migrations/0006_queue_admission.sql", "migrations/0007_user_admission.sql"}
 	if !slices.Equal(files, want) {
 		t.Fatalf("expected kernel migrations %v, got %v", want, files)
 	}

@@ -13,10 +13,8 @@ import (
 
 func TestExecSeedIncludesOnlyPendingApprovals(t *testing.T) {
 	st := &session.State{
-		Executions: map[string]*session.Execution{
-			"exec_1": {ExecID: "exec_1", Active: true, EffectIDs: []string{"eff_ok", "eff_wait"}},
-		},
-		EffectStates: map[string]session.EffectTrack{
+		Executions: session.NewExecutionIndex(session.Execution{ExecID: "exec_1", Active: true, EffectIDs: []string{"eff_ok", "eff_wait"}}),
+		EffectStates: session.NewEffectIndex(map[string]session.EffectTrack{
 			"eff_ok": {
 				Approval: &v2.ApprovalRequested{EffectId: "eff_ok", Summary: "已决"},
 				Decision: &v2.ApprovalDecided{EffectId: "eff_ok", Approved: true},
@@ -24,7 +22,7 @@ func TestExecSeedIncludesOnlyPendingApprovals(t *testing.T) {
 			"eff_wait": {
 				Approval: &v2.ApprovalRequested{EffectId: "eff_wait", Summary: "待确认"},
 			},
-		},
+		}),
 	}
 	seed := execSeed(st)
 	if seed.ID != "exec_1" {

@@ -53,7 +53,7 @@ func TestTakeoverReadFailureBudget(t *testing.T) {
 			if name == "transient" {
 				log.readPage = nil
 				mustStep(t, w)
-				if !w.readDeadline.IsZero() || w.st.Executions["r1"].FailureCode != "max_takeovers_exceeded" {
+				if !w.readDeadline.IsZero() || w.st.Executions.Get("r1").FailureCode != "max_takeovers_exceeded" {
 					t.Fatal("successful retry did not finish takeover and clear budget")
 				}
 				return

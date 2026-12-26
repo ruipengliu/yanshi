@@ -109,7 +109,7 @@ func (d *Delegator) Dispatch(ctx context.Context, nodeID string, inv *v2.Invoke)
 	}
 	req := parent.DisclosureRequest(policy.ExitCapabilityAdapter, inv.GetCapability())
 	req.Local, req.AllowUntrusted = true, true
-	if tr, ok := parent.EffectStates[inv.GetCallId()]; ok && tr.Decision != nil && tr.Decision.GetApproved() && tr.Approval != nil {
+	if tr, ok := parent.EffectStates.Lookup(inv.GetCallId()); ok && tr.Decision != nil && tr.Decision.GetApproved() && tr.Approval != nil {
 		req.ExplicitApproved, req.ApprovalExpiresAt = true, tr.Approval.GetDeadline().AsTime()
 	}
 	for _, id := range args.Artifacts {

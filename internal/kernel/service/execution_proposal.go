@@ -201,7 +201,7 @@ func traceProposalEffects(span *tracing.Span, result *v2.SubmitProposalResponse)
 }
 
 func (s *Service) proposalExecution(st *session.State, p *v2.Proposal) (*session.Execution, error) {
-	exec := st.Executions[p.GetExecId()]
+	exec := st.Executions.Get(p.GetExecId())
 	if st.Closed != nil || exec == nil || !exec.Active || exec.ExecEpoch != p.GetExecEpoch() ||
 		!executionSourceRunOpen(st, exec) ||
 		exec.StateRev != p.GetExpectedStateRev() || exec.StateRev == math.MaxUint64 ||
@@ -359,7 +359,7 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 	return session.Decision{Events: append(append([]*v2.Event{event}, summaryEvents...), approvalEvents...), Wake: wake}, out, nil
 }
 
-func recordProposalControl(accepted *v2.ProposalAccepted, control *v2.WaitOrDone, mapping map[string]string, existing map[string]session.EffectTrack) error {
+func recordProposalControl(accepted *v2.ProposalAccepted, control *v2.WaitOrDone, mapping map[string]string, existing session.EffectIndex) error {
 	switch control.GetKind() {
 	case v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE:
 		accepted.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE
@@ -382,7 +382,7 @@ func recordProposalControl(accepted *v2.ProposalAccepted, control *v2.WaitOrDone
 			if mapped, ok := mapping[id]; ok && explicit {
 				id = mapped
 			}
-			if _, ok := existing[id]; id == "" || (!ok && !newEffects[id]) {
+			if _, ok := existing.Lookup(id); id == "" || (!ok && !newEffects[id]) {
 				return fmt.Errorf("%w: invalid wait effect %q", ErrInvalid, id)
 			}
 			if !seen[id] {

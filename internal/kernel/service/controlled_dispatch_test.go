@@ -411,7 +411,7 @@ func TestControlledDispatchEpoch(t *testing.T) {
 			mustControlled(t, err)
 			st, err = s.Load(ctx, key.SessionID)
 			mustControlled(t, err)
-			if current.DispatchStage != effect.Ready || current.DeliveryNo != 0 || st.DispatchedEffects[key.EffectID] {
+			if current.DispatchStage != effect.Ready || current.DeliveryNo != 0 || st.EffectStates.Get(key.EffectID).Dispatched {
 				t.Fatal("撤回后已落盘派发")
 			}
 		})

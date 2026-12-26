@@ -5,7 +5,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 )
 
-// SelectEnvelope 从事件应用前的合法投影选择纯 v2 出站信封；调用方须先校验整批事件。
+// SelectEnvelope 从事件应用前的合法投影选择纯 v2 出站信封；信封仅在整批校验通过后才可使用。
 func SelectEnvelope(before *State, e *v2.Event) *outbox.Envelope {
 	var kind outbox.Kind
 	var execID, callID, proposalID, effectID, reason string
@@ -72,23 +72,25 @@ func SelectEnvelope(before *State, e *v2.Event) *outbox.Envelope {
 	}
 }
 
-func selectEnvelopes(st *State, events []*v2.Event) ([]outbox.Envelope, error) {
-	before := st.Clone()
+// prepareCommit 只预演一次。出站信封依赖每个事件应用前的状态，唤醒与提交使用最终投影。
+func (s *State) prepareCommit(events ...*v2.Event) (*State, []outbox.Envelope, error) {
 	var envelopes []outbox.Envelope
-	for _, e := range events {
-		if envelope := SelectEnvelope(before, e); envelope != nil {
-			envelopes = append(envelopes, *envelope)
+	next, err := s.preview(events, func(before *State, e *v2.Event) {
+		if env := SelectEnvelope(before, e); env != nil {
+			envelopes = append(envelopes, *env)
 		}
-		if err := before.Apply(e); err != nil {
-			return nil, err
-		}
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	return envelopes, nil
+	s.shareMaps()
+	next.copyTaintCache(s)
+	return next, envelopes, nil
 }
 
 // ReplayOutboxIDs 按与在线提交相同的信封规则重建前缀中的 Outbox ID。
 func ReplayOutboxIDs(events []*v2.Event) ([]string, error) {
-	envelopes, err := selectEnvelopes(&State{}, events)
+	_, envelopes, err := (&State{}).prepareCommit(events...)
 	if err != nil {
 		return nil, err
 	}

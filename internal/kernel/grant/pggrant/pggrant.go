@@ -45,22 +45,13 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
 	return err
 }
 
-func (s *Store) Get(ctx context.Context, endUser, id string) (*grant.Grant, error) {
-	if err := pg.CheckPool(ctx, s.Pool); err != nil {
-		return nil, err
-	}
+const grantColumns = "id, end_user, from_line, to_line, scopes, created_at, expires_at, revoked_at"
+
+func scanGrant(row pgx.Row) (*grant.Grant, error) {
 	var g grant.Grant
 	var scopes []string
 	var expires, revoked sql.NullTime
-	err := s.Pool.QueryRow(ctx, `
-SELECT id, end_user, from_line, to_line, scopes, created_at, expires_at, revoked_at
-FROM data_grants
-WHERE end_user = $1 AND id = $2`, endUser, id).Scan(
-		&g.ID, &g.EndUser, &g.From, &g.To, &scopes, &g.CreatedAt, &expires, &revoked)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, grant.ErrNotFound
-	}
-	if err != nil {
+	if err := row.Scan(&g.ID, &g.EndUser, &g.From, &g.To, &scopes, &g.CreatedAt, &expires, &revoked); err != nil {
 		return nil, err
 	}
 	g.Scopes = toScopes(scopes)
@@ -73,36 +64,23 @@ WHERE end_user = $1 AND id = $2`, endUser, id).Scan(
 	return &g, nil
 }
 
+func (s *Store) Get(ctx context.Context, endUser, id string) (*grant.Grant, error) {
+	g, err := pg.UserRow(ctx, s.Pool, endUser, scanGrant, `SELECT `+grantColumns+` FROM data_grants
+        WHERE end_user=$1 AND id=$2`, endUser, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, grant.ErrNotFound
+	}
+	return g, err
+}
+
 func (s *Store) List(ctx context.Context, endUser, businessLine string) ([]*grant.Grant, error) {
-	if err := pg.CheckPool(ctx, s.Pool); err != nil {
-		return nil, err
-	}
-	rows, err := s.Pool.Query(ctx, `
-SELECT id, end_user, from_line, to_line, scopes, created_at, expires_at, revoked_at
-FROM data_grants
-WHERE end_user = $1 AND (from_line = $2 OR to_line = $2)
-ORDER BY created_at ASC, id ASC`, endUser, businessLine)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanGrants(rows)
+	return pg.UserRows(ctx, s.Pool, endUser, scanGrant, `SELECT `+grantColumns+` FROM data_grants
+        WHERE end_user=$1 AND (from_line=$2 OR to_line=$2) ORDER BY created_at,id`, endUser, businessLine)
 }
 
 func (s *Store) ToReader(ctx context.Context, endUser, to string) ([]*grant.Grant, error) {
-	if err := pg.CheckPool(ctx, s.Pool); err != nil {
-		return nil, err
-	}
-	rows, err := s.Pool.Query(ctx, `
-SELECT id, end_user, from_line, to_line, scopes, created_at, expires_at, revoked_at
-FROM data_grants
-WHERE end_user = $1 AND to_line = $2
-ORDER BY created_at ASC, id ASC`, endUser, to)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	return scanGrants(rows)
+	return pg.UserRows(ctx, s.Pool, endUser, scanGrant, `SELECT `+grantColumns+` FROM data_grants
+        WHERE end_user=$1 AND to_line=$2 ORDER BY created_at,id`, endUser, to)
 }
 
 func (s *Store) Revoke(ctx context.Context, endUser, id string, at time.Time) error {
@@ -132,29 +110,4 @@ func toScopes(raw []string) []grant.Scope {
 		out[i] = grant.Scope(s)
 	}
 	return out
-}
-
-func scanGrants(rows interface {
-	Next() bool
-	Scan(...any) error
-	Err() error
-}) ([]*grant.Grant, error) {
-	var out []*grant.Grant
-	for rows.Next() {
-		var g grant.Grant
-		var scopes []string
-		var expires, revoked sql.NullTime
-		if err := rows.Scan(&g.ID, &g.EndUser, &g.From, &g.To, &scopes, &g.CreatedAt, &expires, &revoked); err != nil {
-			return nil, err
-		}
-		g.Scopes = toScopes(scopes)
-		if expires.Valid {
-			g.ExpiresAt = expires.Time
-		}
-		if revoked.Valid {
-			g.RevokedAt = revoked.Time
-		}
-		out = append(out, &g)
-	}
-	return out, rows.Err()
 }

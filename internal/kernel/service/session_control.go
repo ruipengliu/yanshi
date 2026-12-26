@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
@@ -44,7 +43,7 @@ func (s *Service) InterruptExecution(ctx context.Context, sessionID, execID, by 
 	var interrupted *v2.Event
 	err = s.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
 		cancel, interrupted = false, nil
-		exec := st.Executions[execID]
+		exec := st.Executions.Get(execID)
 		if exec == nil {
 			return session.Decision{}, fmt.Errorf("%w: execution %s", ErrNotFound, execID)
 		}
@@ -75,7 +74,7 @@ func (s *Service) InterruptExecution(ctx context.Context, sessionID, execID, by 
 
 func (s *Service) traceInterrupted(st *session.State, e *v2.Event) {
 	if s.Tracer.Enabled() {
-		if exec := st.Executions[e.GetExecutionInterrupted().GetExecId()]; exec != nil {
+		if exec := st.Executions.Get(e.GetExecutionInterrupted().GetExecId()); exec != nil {
 			s.Tracer.Record(tracing.RunEnd, exec.RequestedAt, e.GetTime().AsTime(), tracing.Interrupted,
 				tracing.Session(st.SessionID), tracing.Run(exec.ExecID), tracing.ExecEpoch(exec.ExecEpoch))
 		}
@@ -92,14 +91,8 @@ func wakeOnEnding(st *session.State) bool {
 // 交给 Janitor 销毁沙箱工作区。每一步都幂等；任一步失败时返回错误，重试 Close 会再做一遍。
 func (s *Service) afterClose(ctx context.Context, st *session.State) error {
 	if s.Effects != nil && (s.Nodes != nil || s.CancelChild != nil) {
-		effIDs := make([]string, 0, len(st.EffectStates))
-		for effID := range st.EffectStates {
-			effIDs = append(effIDs, effID)
-		}
-		slices.Sort(effIDs)
-		for _, effID := range effIDs {
-			track := st.EffectStates[effID]
-			if !st.DispatchedEffects[effID] || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+		for effID, track := range st.EffectStates.All {
+			if !track.Dispatched || track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
 				continue
 			}
 			row, err := s.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: effID})
@@ -149,13 +142,7 @@ func (s *Service) Close(ctx context.Context, sessionID, by, reason string) error
 			}
 		}
 		var events []*v2.Event
-		execIDs := make([]string, 0, len(st.Executions))
-		for execID := range st.Executions {
-			execIDs = append(execIDs, execID)
-		}
-		slices.Sort(execIDs)
-		for _, execID := range execIDs {
-			exec := st.Executions[execID]
+		for _, exec := range st.Executions.All {
 			if !exec.Status.Terminal() {
 				ev := &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: exec.ExecID, By: by}}}
 				interrupted = append(interrupted, ev)

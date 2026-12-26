@@ -184,7 +184,7 @@ func testBudgetRecovery(t *testing.T, mode string, postgres bool) {
 		}
 		st, err := s.Load(ctx, sid)
 		executionMust(t, err)
-		if st.Executions["exec"].Status != session.ExecutionFailed || st.Executions["exec"].Active {
+		if st.Executions.Get("exec").Status != session.ExecutionFailed || st.Executions.Get("exec").Active {
 			t.Fatal("拒绝未提交 ExecutionFailed")
 		}
 		check(k, usage.BudgetReserved, 1, 0)

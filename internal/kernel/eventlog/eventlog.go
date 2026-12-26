@@ -53,7 +53,8 @@ type HeadHinter interface {
 // 实现只能把与自己同一存储的日志与队列组合起来（memlog 与 memqueue、pglog 与 pgqueue），
 // 不能退回"先追加、再入队"两步：没有原子实现就不提供 WakingLog。实现必须通过 eventlogtest.RunWaking。
 type WakingLog interface {
-	// AppendAndEnqueue 与 Log.Append 相同，追加成功时在同一事务中以 class 入队（语义同 workqueue.Queue.Enqueue）：
-	// 二者同时生效或同时不生效。冲突时返回 ErrConflict，队列不变。
-	AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error)
+	// AppendAndEnqueue 与 Log.Append 相同，追加成功时在同一事务中以 wake.Class 入队（语义同 workqueue.Queue.Enqueue）：
+	// 二者同时生效或同时不生效。冲突时先返回 ErrConflict 以便重算。容量不足返回 workqueue.ErrFull。
+	// 有容量限制的唤醒必须包含事件，检查与写入之间不允许其他受限请求抢占名额。
+	AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error)
 }

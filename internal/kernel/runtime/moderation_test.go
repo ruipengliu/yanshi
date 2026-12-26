@@ -87,7 +87,7 @@ func TestDispatchPendingEffectParksOnModerationUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Executions["exec1"].PendingEffectIDs(loaded)) != 0 {
-		t.Fatalf("pending effects remained after blocked output: %+v", loaded.Executions["exec1"])
+	if len(loaded.Executions.Get("exec1").PendingEffectIDs(loaded)) != 0 {
+		t.Fatalf("pending effects remained after blocked output: %+v", loaded.Executions.Get("exec1"))
 	}
 }

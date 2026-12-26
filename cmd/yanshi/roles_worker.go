@@ -21,16 +21,14 @@ func (cfg *serveConfig) configureAdmission(kernel *wiring.Kernel, clk clock.Cloc
 	// 经 HTTP 的输入注明最近在前台使用的设备（设备歧义消解）；经 Connection 的由网关注明。
 	svc.RecentDevice = (&notify.RecentDevices{Registry: b.Push, TTL: 30 * time.Second, Clock: clk}).Label
 
+	svc.MaxReadyPerClass = cfg.admissionMaxReady
+	svc.MaxActivePerUser = cfg.admissionMaxActivePerUser
 	if cfg.admissionMaxWait > 0 {
 		st, ok := b.Queue.(workqueue.Stats)
 		if !ok {
 			return fmt.Errorf("-admission-max-wait: the %s work queue does not report its backlog", cfg.storageKind)
 		}
-		resume := cfg.admissionResumeWait
-		if resume <= 0 {
-			resume = cfg.admissionMaxWait / 2
-		}
-		svc.Admission = &service.QueueAdmission{Stats: st, MaxWait: cfg.admissionMaxWait, ResumeWait: resume, Clock: clk}
+		svc.Admission = &service.QueueAdmission{Stats: st, MaxWait: cfg.admissionMaxWait, ResumeWait: cfg.admissionResumeWait, Clock: clk}
 	}
 	return nil
 }

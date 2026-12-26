@@ -9,6 +9,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"math"
+	"net"
 	"strconv"
 	"strings"
 	"sync"
@@ -608,6 +609,32 @@ func (n *Notifier) EnsureListening(ctx context.Context, topic Topic, key string)
 	return nil, func() {}, false
 }
 
+// waitQuery 避免在监听就绪前调用方已离开时再访问数据库。
+// 驱动的读写超时可能先于上下文定时器返回。仅在等待已截止或被取消时补充原因，
+// 用 Join 保留底层错误，避免将更短的网络超时误判成调用方超时。
+func waitQuery[T any](ctx context.Context, query func(context.Context) (T, error)) (T, error) {
+	if err := ctx.Err(); err != nil {
+		var zero T
+		return zero, err
+	}
+	value, err := query(ctx)
+	if err == nil {
+		return value, nil
+	}
+	cause := ctx.Err()
+	if cause == nil {
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			cause = context.DeadlineExceeded
+		}
+	}
+	if cause != nil && !errors.Is(err, cause) {
+		if timeout, ok := errors.AsType[net.Error](err); ok && timeout.Timeout() {
+			return value, errors.Join(cause, err)
+		}
+	}
+	return value, err
+}
+
 // WaitAbove 阻塞直到 (topic, key) 的值大于 after，返回该值。有缓存的通知值时直接使用；
 // 只有缓存缺失（尚无带值的通知、连接重建、缓存淘汰）或被唤醒重查时才调用 query 查询。
 func (n *Notifier) WaitAbove(ctx context.Context, topic Topic, key string, after uint64, query func(context.Context) (uint64, error)) (uint64, error) {
@@ -621,7 +648,7 @@ func (n *Notifier) WaitAbove(ctx context.Context, topic Topic, key string, after
 		}
 		if !ok {
 			var err error
-			if v, err = query(ctx); err != nil {
+			if v, err = waitQuery(ctx, query); err != nil {
 				return 0, err
 			}
 		}
@@ -651,7 +678,7 @@ func (n *Notifier) WaitFor(ctx context.Context, topic Topic, key string, check f
 	n.awaitListening(ctx, s)
 	for {
 		n.takeRecheck(s)
-		done, err := check(ctx)
+		done, err := waitQuery(ctx, check)
 		if err != nil || done {
 			return err
 		}
@@ -676,7 +703,7 @@ func (n *Notifier) WaitForNotification(ctx context.Context, topic Topic, key str
 		if notified {
 			return nil
 		}
-		done, err := check(ctx)
+		done, err := waitQuery(ctx, check)
 		if err != nil || done {
 			return err
 		}

@@ -37,7 +37,7 @@ func TestTransactionMetadata(t *testing.T) {
 		}
 		var err error
 		if wake {
-			_, err = log.Waking(queue).AppendAndEnqueue(ctx, sid, 0, workqueue.Class{BusinessLine: "bl"}, envelopes, events...)
+			_, err = log.Waking(queue).AppendAndEnqueue(ctx, sid, 0, workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl"}}, envelopes, events...)
 		} else {
 			_, err = log.Append(ctx, sid, 0, envelopes, events...)
 		}

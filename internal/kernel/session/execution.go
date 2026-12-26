@@ -59,6 +59,8 @@ type Execution struct {
 	SuspendedUntil                               time.Time
 	// Resume 表示用户刚做出审批或交互回应，下一次状态推进前应优先于普通后台任务被认领。
 	Resume bool
+	// FirstResultSeq 标记首次失败或全部效果结算后可报告成功的事件，迟到更正不改变该序号。
+	FirstResultSeq uint64
 }
 
 // ReadyToResume 以持久效果证据或调用方提供的时钟判断执行是否可以恢复。
@@ -101,7 +103,7 @@ func (e *Execution) ReadyToResume(st *State, now time.Time) (ready bool, parkUnt
 			return false, time.Time{}
 		}
 		for _, id := range e.WaitEffectIDs {
-			effect, ok := st.EffectStates[id]
+			effect, ok := st.EffectStates.Lookup(id)
 			if !ok {
 				return false, time.Time{}
 			}
@@ -120,6 +122,9 @@ func (e *Execution) ReadyToResume(st *State, now time.Time) (ready bool, parkUnt
 }
 
 type EffectTrack struct {
+	ownerID           string // 由提案或快照执行表派生，不依赖回执信封。
+	Dispatched        bool
+	Disclosure        []byte
 	Approval          *v2.ApprovalRequested
 	Decision          *v2.ApprovalDecided
 	OutcomeKnowledge  v2.OutcomeKnowledge
@@ -173,7 +178,7 @@ func (s *State) applyExecution(e *v2.Event) error {
 		if next.StartSeq > 0 {
 			next.ConsumedSeq = next.StartSeq - 1
 		}
-		if prior := s.Executions[id]; prior != nil {
+		if prior := s.Executions.Get(id); prior != nil {
 			if !prior.Active && prior.ExecEpoch > 0 {
 				return fmt.Errorf("ExecutionStarted cannot revive inactive execution %s", id)
 			}
@@ -215,12 +220,10 @@ func (s *State) applyExecution(e *v2.Event) error {
 			next.Resume = false
 		}
 		next.ExecEpoch = m.GetExecEpoch()
-		s.setExecution(id, next)
-	case *v2.Event_ProposalAccepted:
-		return s.applyProposalAccepted(p.ProposalAccepted)
+		s.setExecution(next)
 	case *v2.Event_ExecutionSuspended:
 		m := p.ExecutionSuspended
-		exec := s.Executions[m.GetExecId()]
+		exec := s.Executions.Get(m.GetExecId())
 		if exec == nil || !exec.Active || (m.GetExecEpoch() != 0 && m.GetExecEpoch() != exec.ExecEpoch) {
 			return errors.New("ExecutionSuspended requires an active execution with matching epoch")
 		}
@@ -229,10 +232,10 @@ func (s *State) applyExecution(e *v2.Event) error {
 		next.SuspendReason = m.GetReason()
 		next.SuspendedUntil = fromTS(m.GetUntil())
 		next.LiveEndpoint = ""
-		s.setExecution(m.GetExecId(), next)
+		s.setExecution(next)
 	case *v2.Event_ExecutionInterrupted:
 		m := p.ExecutionInterrupted
-		exec := s.Executions[m.GetExecId()]
+		exec := s.Executions.Get(m.GetExecId())
 		if exec == nil || (!exec.Active && (exec.Status != ExecutionDone || len(exec.PendingEffectIDs(s)) == 0)) {
 			return errors.New("ExecutionInterrupted requires an active execution")
 		}
@@ -247,35 +250,36 @@ func (s *State) applyExecution(e *v2.Event) error {
 			next.ExecEpoch++
 		}
 		next.trimSettled(s)
-		s.setExecution(m.GetExecId(), next)
+		s.setExecution(next)
 	case *v2.Event_EffectDispatched:
 		m := p.EffectDispatched
 		id := m.GetEffectId()
 		if id == "" || m.GetAdapterId() == "" || m.GetCapabilityVersion() == "" {
 			return errors.New("EffectDispatched missing effect_id, adapter_id or capability_version")
 		}
-		if track, ok := s.EffectStates[id]; !ok {
-			s.setEffectTrack(id, pendingEffect)
+		track, ok := s.EffectStates.Lookup(id)
+		if !ok {
+			track = pendingEffect
 		} else if track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return fmt.Errorf("EffectDispatched after cancellation for %s", id)
 		}
-		if s.DispatchedEffects == nil {
-			s.DispatchedEffects = map[string]bool{}
-		}
-		s.DispatchedEffects[id] = true
+		track.Dispatched = true
+		s.setEffectTrack(id, track)
 	case *v2.Event_EffectCancelRequested:
 		id := p.EffectCancelRequested.GetEffectId()
-		track, ok := s.EffectStates[id]
+		track, ok := s.EffectStates.Lookup(id)
 		if id == "" || !ok {
 			return fmt.Errorf("EffectCancelRequested references unknown effect %q", id)
 		}
 		if track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			return nil
 		}
-		if s.DispatchedEffects[id] {
+		if track.Dispatched {
 			track.CancelDisposition = v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED
 		} else {
 			track = EffectTrack{
+				ownerID:           track.ownerID,
+				Disclosure:        track.Disclosure,
 				Decision:          track.Decision,
 				OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
 				CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH,
@@ -283,17 +287,17 @@ func (s *State) applyExecution(e *v2.Event) error {
 			}
 		}
 		s.setEffectTrack(id, track)
-		s.trimEffectOwner(e.GetEnvelope().GetExecId(), id)
+		s.refreshEffectOwner(track.ownerID)
 	case *v2.Event_EffectEvidenceRecorded:
 		m := p.EffectEvidenceRecorded
 		id := m.GetEffectId()
 		if id == "" || m.GetFactId() == "" {
 			return errors.New("EffectEvidenceRecorded missing effect_id or fact_id")
 		}
-		if !s.DispatchedEffects[id] {
+		track := s.EffectStates.Get(id)
+		if !track.Dispatched {
 			return fmt.Errorf("EffectEvidenceRecorded references undispatched effect %s", id)
 		}
-		track := s.EffectStates[id]
 		if m.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNSPECIFIED {
 			if m.GetOutcomeKnowledge() != track.OutcomeKnowledge {
 				track.OutcomeSeq = e.GetSeq()
@@ -305,30 +309,30 @@ func (s *State) applyExecution(e *v2.Event) error {
 		}
 		s.setEffectTrack(id, track)
 		s.mergeCompactedDisclosure(e.GetEnvelope())
-		s.trimEffectOwner(e.GetEnvelope().GetExecId(), id)
+		s.refreshEffectOwner(track.ownerID)
 	}
 	return nil
 }
 
-func (s *State) applyProposalAccepted(m *v2.ProposalAccepted) error {
+func (s *State) nextExecution(m *v2.ProposalAccepted) (Execution, error) {
 	id := m.GetExecId()
-	exec := s.Executions[id]
+	exec := s.Executions.Get(id)
 	postDoneFail := exec != nil && exec.Status == ExecutionDone && len(exec.UnhandledFailedEffects(s)) > 0 &&
 		m.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL
 	if id == "" || m.GetProposalId() == "" || exec == nil || (!exec.Active && !postDoneFail) || m.GetExecEpoch() != exec.ExecEpoch {
-		return errors.New("ProposalAccepted requires an active execution with matching exec_epoch and a proposal_id")
+		return Execution{}, errors.New("ProposalAccepted requires an active execution with matching exec_epoch and a proposal_id")
 	}
 	if m.GetStateRev() == 0 || m.GetStateRev() != exec.StateRev+1 ||
 		m.GetConsumedSeq() < exec.ConsumedSeq || m.GetConsumedSeq() > s.Seq {
-		return errors.New("ProposalAccepted has invalid state_rev or consumed_seq")
+		return Execution{}, errors.New("ProposalAccepted has invalid state_rev or consumed_seq")
 	}
 	if len(m.GetExactSnapshot()) > MaxExactSnapshotBytes || (len(m.GetExactSnapshot()) > 0 && m.GetExactSnapshotArtifactRef() != "") {
-		return errors.New("ProposalAccepted has invalid exact snapshot")
+		return Execution{}, errors.New("ProposalAccepted has invalid exact snapshot")
 	}
 	effects := make(map[string]bool, len(m.GetEffectIds()))
 	for _, effectID := range m.GetEffectIds() {
-		if _, exists := s.EffectStates[effectID]; effectID == "" || exists || effects[effectID] {
-			return fmt.Errorf("ProposalAccepted has empty or duplicate effect %q", effectID)
+		if _, exists := s.EffectStates.Lookup(effectID); effectID == "" || exists || effects[effectID] {
+			return Execution{}, fmt.Errorf("ProposalAccepted has empty or duplicate effect %q", effectID)
 		}
 		effects[effectID] = true
 	}
@@ -341,20 +345,20 @@ func (s *State) applyProposalAccepted(m *v2.ProposalAccepted) error {
 	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_UNSPECIFIED, v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
 	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS:
 		if len(m.GetWaitEffectIds()) == 0 {
-			return errors.New("ProposalAccepted requires wait_effect_ids")
+			return Execution{}, errors.New("ProposalAccepted requires wait_effect_ids")
 		}
 		seen := make(map[string]bool, len(m.GetWaitEffectIds()))
 		for _, wid := range m.GetWaitEffectIds() {
-			_, exists := s.EffectStates[wid]
+			_, exists := s.EffectStates.Lookup(wid)
 			if wid == "" || seen[wid] || (!exists && !effects[wid]) {
-				return fmt.Errorf("ProposalAccepted has invalid wait effect %q", wid)
+				return Execution{}, fmt.Errorf("ProposalAccepted has invalid wait effect %q", wid)
 			}
 			seen[wid] = true
 		}
-		next.Status, next.WaitEffectIDs = ExecutionWaiting, slices.Clone(m.GetWaitEffectIds())
+		next.Status, next.WaitEffectIDs = ExecutionWaiting, m.GetWaitEffectIds()
 	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
 		if at := m.GetResumeAt(); at.CheckValid() != nil || at.AsTime().IsZero() {
-			return errors.New("ProposalAccepted requires valid resume_at")
+			return Execution{}, errors.New("ProposalAccepted requires valid resume_at")
 		}
 		next.Status, next.ResumeAt = ExecutionWaiting, m.GetResumeAt().AsTime()
 	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
@@ -362,20 +366,41 @@ func (s *State) applyProposalAccepted(m *v2.ProposalAccepted) error {
 	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
 		next.Active, next.Status, next.FailureCode, next.LiveEndpoint = false, ExecutionFailed, m.GetFailureCode(), ""
 	default:
-		return fmt.Errorf("ProposalAccepted has unknown control_kind %d", next.ControlKind)
+		return Execution{}, fmt.Errorf("ProposalAccepted has unknown control_kind %d", next.ControlKind)
 	}
 	next.StateRev, next.ConsumedSeq = m.GetStateRev(), m.GetConsumedSeq()
+	return next, nil
+}
+
+func (s *State) publishProposal(m *v2.ProposalAccepted, next Execution, disclosures map[string][]byte) {
+	next.WaitEffectIDs = slices.Clone(next.WaitEffectIDs)
 	next.ExactSnapshot, next.ExactSnapshotRef = slices.Clone(m.GetExactSnapshot()), m.GetExactSnapshotArtifactRef()
 	next.BizStateVersion = m.GetBizStateVersion()
 	if len(m.GetEffectIds()) > 0 {
-		next.EffectIDs = append(slices.Clone(exec.EffectIDs), m.GetEffectIds()...)
+		next.EffectIDs = append(slices.Clone(next.EffectIDs), m.GetEffectIds()...)
 	}
-	for effectID := range effects {
-		s.setEffectTrack(effectID, pendingEffect)
+	for _, effectID := range m.GetEffectIds() {
+		track := pendingEffect
+		track.ownerID = next.ExecID
+		track.Disclosure = disclosures[effectID]
+		s.setEffectTrack(effectID, track)
 	}
 	next.trimSettled(s)
-	s.setExecution(id, next)
-	return nil
+	s.setExecution(next)
+}
+
+func (tr EffectTrack) pending() bool {
+	return tr.OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING
+}
+
+func (tr EffectTrack) unhandledFailure(consumed uint64) bool {
+	switch tr.OutcomeKnowledge {
+	case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
+		v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
+		v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
+		return tr.OutcomeSeq == 0 || tr.OutcomeSeq > consumed
+	}
+	return false
 }
 
 // PendingEffectIDs 返回本执行名下仍处于 pending 的效果 ID 列表。
@@ -385,8 +410,8 @@ func (e *Execution) PendingEffectIDs(st *State) []string {
 	}
 	var out []string
 	for _, id := range e.EffectIDs {
-		track, ok := st.EffectStates[id]
-		if !ok || track.OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING {
+		track, ok := st.EffectStates.Lookup(id)
+		if !ok || track.pending() {
 			out = append(out, id)
 		}
 	}
@@ -400,17 +425,8 @@ func (e *Execution) UnhandledFailedEffects(st *State) []string {
 	}
 	var out []string
 	for _, id := range e.EffectIDs {
-		track, ok := st.EffectStates[id]
-		if !ok {
-			continue
-		}
-		switch track.OutcomeKnowledge {
-		case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
-			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN,
-			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW:
-			if track.OutcomeSeq == 0 || track.OutcomeSeq > e.ConsumedSeq {
-				out = append(out, id)
-			}
+		if st.EffectStates.Get(id).unhandledFailure(e.ConsumedSeq) {
+			out = append(out, id)
 		}
 	}
 	return out
@@ -419,7 +435,7 @@ func (e *Execution) UnhandledFailedEffects(st *State) []string {
 // UnhandledFailedEffectReason 返回未消费异常效果对应的精确失败码。
 func (e *Execution) UnhandledFailedEffectReason(st *State) string {
 	for _, id := range e.UnhandledFailedEffects(st) {
-		if st.EffectStates[id].OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
+		if st.EffectStates.Get(id).OutcomeKnowledge == v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
 			return "effect_outcome_unknown_after_done"
 		}
 	}
@@ -461,26 +477,12 @@ func (s *State) EventSuperseded(e *v2.Event) bool {
 	return execID != "" && s.SupersededExecs[execID]
 }
 
-func (s *State) setExecution(id string, exec Execution) {
-	if s.Executions == nil {
-		s.Executions = map[string]*Execution{}
-	}
-	s.Executions[id] = &exec
-}
-
-func (s *State) setEffectTrack(id string, track EffectTrack) {
-	if s.EffectStates == nil {
-		s.EffectStates = map[string]EffectTrack{}
-	}
-	s.EffectStates[id] = track
-}
-
 func (e *Execution) trimSettled(s *State) {
 	if e.Active {
 		return
 	}
 	for _, id := range e.EffectIDs {
-		switch s.EffectStates[id].OutcomeKnowledge {
+		switch s.EffectStates.Get(id).OutcomeKnowledge {
 		case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
 			v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED:
 		default:
@@ -491,20 +493,26 @@ func (e *Execution) trimSettled(s *State) {
 	e.ExactSnapshotRef = ""
 }
 
-func (s *State) trimEffectOwner(execID, id string) {
+func (s *State) refreshEffectOwner(execID string) {
 	if execID == "" {
-		for key, e := range s.Executions {
-			if slices.Contains(e.EffectIDs, id) {
-				execID = key
-				break
-			}
-		}
+		return
 	}
-	e := s.Executions[execID]
-	if e == nil || e.Active || (len(e.ExactSnapshot) == 0 && e.ExactSnapshotRef == "") {
+	e := s.Executions.Get(execID)
+	if e == nil || e.Active {
+		return
+	}
+	if e.Status != ExecutionDone && len(e.ExactSnapshot) == 0 && e.ExactSnapshotRef == "" {
 		return
 	}
 	next := *e
 	next.trimSettled(s)
-	s.setExecution(execID, next)
+	s.setExecution(next)
+}
+
+// EffectOwner 以提案绑定的执行为准，独立派发的效果没有所属执行。
+func (s *State) EffectOwner(id string) *Execution {
+	if tr := s.EffectStates.items.Get(id); tr != nil && tr.ownerID != "" {
+		return s.Executions.Get(tr.ownerID)
+	}
+	return nil
 }

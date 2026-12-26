@@ -50,7 +50,7 @@ func BenchmarkBuildDecideRequest(b *testing.B) {
 	for _, n := range []int{1, 32, 256, 1024} {
 		b.Run(fmt.Sprint(n, "inputs"), func(b *testing.B) {
 			st := &session.State{SessionID: "s", Seq: uint64(n), Created: &v2.SessionCreated{BusinessLine: "biz"},
-				Executions: map[string]*session.Execution{"exec": {ExecID: "exec", Active: true, Status: session.ExecutionRunning}}}
+				Executions: session.NewExecutionIndex(session.Execution{ExecID: "exec", Active: true, Status: session.ExecutionRunning})}
 			for i := range n {
 				st.History = append(st.History, &v2.Event{SessionId: "s", Seq: uint64(i + 1), Envelope: &v2.EventEnvelope{
 					BusinessLine: "biz", Provenance: v2.Provenance_PROVENANCE_USER_DIRECT, DataLabels: []string{"sensitivity:internal"}},

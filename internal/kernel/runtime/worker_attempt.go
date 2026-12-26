@@ -173,7 +173,7 @@ func (w *Worker) observeAttempt() {
 	if !w.attemptActive {
 		return
 	}
-	exec := w.st.Executions[w.execID]
+	exec := w.st.Executions.Get(w.execID)
 	if exec == nil || exec.ExecEpoch != w.execEpoch {
 		w.endAttempt(tracing.Lost)
 		return
@@ -210,18 +210,15 @@ func (w *Worker) failureEvent(cur *session.Execution, epoch uint64, code string)
 func (w *Worker) failExecution(ctx context.Context, exec *session.Execution, code, _ string) error {
 	code = strings.ToValidUTF8(code, "\uFFFD")
 	w.cfg.Logger.Warn("execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", code)
-	var committed bool
-	var prevSeq uint64
+	var committed []*v2.Event
 	err := w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
-		committed = false
-		prevSeq = st.Seq
-		cur := st.Executions[exec.ExecID]
+		committed = nil
+		cur := st.Executions.Get(exec.ExecID)
 		if cur == nil || !w.owns(cur) {
 			return session.Decision{}, nil
 		}
-		ev := w.failureEvent(cur, cur.ExecEpoch, code)
-		committed = true
-		return session.Decision{Events: []*v2.Event{ev}}, nil
+		committed = []*v2.Event{w.failureEvent(cur, cur.ExecEpoch, code)}
+		return session.Decision{Events: committed}, nil
 	})
 	if errors.Is(err, session.ErrGone) {
 		w.drop()
@@ -230,8 +227,8 @@ func (w *Worker) failExecution(ctx context.Context, exec *session.Execution, cod
 	if err != nil {
 		return err
 	}
-	if committed {
-		w.notifyRange(ctx, prevSeq, w.st.Seq)
+	if len(committed) > 0 {
+		w.notifyCommitted(committed)
 		w.observeAttempt()
 	}
 	return nil
@@ -240,18 +237,15 @@ func (w *Worker) failExecution(ctx context.Context, exec *session.Execution, cod
 func (w *Worker) failPostDoneExecution(ctx context.Context, exec *session.Execution, code, _ string) error {
 	code = strings.ToValidUTF8(code, "\uFFFD")
 	w.cfg.Logger.Warn("post-done execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", code)
-	var committed bool
-	var prevSeq uint64
+	var committed []*v2.Event
 	err := w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
-		committed = false
-		prevSeq = st.Seq
-		cur := st.Executions[exec.ExecID]
+		committed = nil
+		cur := st.Executions.Get(exec.ExecID)
 		if cur == nil || cur.Status != session.ExecutionDone || len(cur.PendingEffectIDs(st)) > 0 || len(cur.UnhandledFailedEffects(st)) == 0 {
 			return session.Decision{}, nil
 		}
-		ev := w.failureEvent(cur, cur.ExecEpoch, code)
-		committed = true
-		return session.Decision{Events: []*v2.Event{ev}}, nil
+		committed = []*v2.Event{w.failureEvent(cur, cur.ExecEpoch, code)}
+		return session.Decision{Events: committed}, nil
 	})
 	if errors.Is(err, session.ErrGone) {
 		w.drop()
@@ -260,8 +254,8 @@ func (w *Worker) failPostDoneExecution(ctx context.Context, exec *session.Execut
 	if err != nil {
 		return err
 	}
-	if committed {
-		w.notifyRange(ctx, prevSeq, w.st.Seq)
+	if len(committed) > 0 {
+		w.notifyCommitted(committed)
 		w.observeAttempt()
 	}
 	return nil

@@ -520,11 +520,12 @@ func TestBuiltinPoliciesAndChildLimits(t *testing.T) {
 		t.Fatalf("超过委托深度仍放行 %v", err)
 	}
 	st.Created.Parent = nil
-	st.EffectStates = map[string]session.EffectTrack{}
+	tracks := map[string]session.EffectTrack{}
 	r.Effects = childEffects{}
 	for _, id := range []string{"a", "b", "c", "d"} {
-		st.EffectStates[id] = session.EffectTrack{OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING, CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE}
+		tracks[id] = session.EffectTrack{OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING, CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE}
 	}
+	st.EffectStates = session.NewEffectIndex(tracks)
 	if err := r.CheckChildDelegationLimits(t.Context(), st, ""); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("超过并发上限仍放行 %v", err)
 	}

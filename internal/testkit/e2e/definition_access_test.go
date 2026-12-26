@@ -162,7 +162,7 @@ func TestWorkerContinuesSessionAfterTargetRemoved(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		exec := st.Executions[sub.ExecID]
+		exec := st.Executions.Get(sub.ExecID)
 		if exec != nil && exec.Status == session.ExecutionDone {
 			return
 		}

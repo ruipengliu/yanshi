@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -24,6 +25,8 @@ type Effects interface {
 	Get(context.Context, Key) (Effect, error)
 	Approve(context.Context, Key, VerifiedApproval) (Effect, error)
 	MarkDispatchStarted(context.Context, Key, Dispatch) (Effect, error)
+	// CompleteOutput 将已审核的本地输出与成功回执一次入账。必须与交付事件处于同一事务。
+	CompleteOutput(context.Context, Effect, VerifiedApproval, string) (Effect, error)
 	ConsumeApproval(context.Context, Key, VerifiedApproval) error
 	ConsumeExecution(context.Context, Key, VerifiedExecution) (Effect, error)
 	BumpAuthorizationEpoch(context.Context, Key) (Effect, error)
@@ -31,6 +34,7 @@ type Effects interface {
 	RecordEvidence(context.Context, Evidence) (Effect, bool, error)
 	// limit 是整次认领的上限。有部分成功时，即使有错误也要处理已返回的认领。
 	ClaimDueReconciles(ctx context.Context, lease time.Duration, limit int) ([]Effect, error)
+	// next 为零才提交 Unknown。非零只安排下次检查，不可绕过会话的未知事件事务。
 	FinishReconcile(ctx context.Context, key Key, claim int64, next time.Time) (Effect, error)
 	DeleteSession(context.Context, string) error
 }
@@ -48,6 +52,8 @@ type Backend interface {
 	Get(context.Context, Key) (Effect, error)
 	Update(context.Context, Key, func(*Effect, PutReceipt) error) (Effect, error)
 	Claim(context.Context, time.Time, time.Time, int) ([]Effect, error)
+	// PeekDue 只读最早到期的排序键，供确定性模拟使用。无候选时返回 ErrNotFound。
+	PeekDue(context.Context, time.Time) (Key, time.Time, error)
 	DeleteSession(context.Context, string) error
 }
 
@@ -198,36 +204,40 @@ func (l *Ledger) Approve(ctx context.Context, key Key, proof VerifiedApproval) (
 
 func (l *Ledger) MarkDispatchStarted(ctx context.Context, key Key, d Dispatch) (Effect, error) {
 	return l.update(ctx, key, func(e *Effect, _ PutReceipt, now time.Time) error {
-		if e.CancelDisposition != CancelNone || e.OutcomeKnowledge != Pending || !now.Before(e.ReconcileUntil) {
-			return ErrTransition
-		}
-		if e.ApprovalProofID != "" {
-			if err := d.Proof.matches(*e, dispatchStage, now); err != nil {
-				return err
-			}
-		}
-		switch e.DispatchStage {
-		case Ready:
-			if d.Claim != 0 {
-				return ErrClaimLost
-			}
-			e.DispatchStage, e.DispatchedAt = DispatchStarted, now
-			e.DispatchEpoch++
-			e.NextReconcileAt = boundedReconcileAt(d.ReconcileAt, now, e.ReconcileUntil)
-		case DispatchStarted:
-			if err := e.checkClaim(d.Claim, now); err != nil {
-				return err
-			}
-			if !e.canRetry(now) || e.LastRetryClaim == d.Claim {
-				return ErrTransition
-			}
-			e.LastRetryClaim = d.Claim
-		default:
-			return ErrTransition
-		}
-		e.DeliveryNo++
-		return nil
+		return e.startDispatch(d, now)
 	})
+}
+
+func (e *Effect) startDispatch(d Dispatch, now time.Time) error {
+	if e.CancelDisposition != CancelNone || e.OutcomeKnowledge != Pending || !now.Before(e.ReconcileUntil) {
+		return ErrTransition
+	}
+	if e.ApprovalProofID != "" {
+		if err := d.Proof.matches(*e, dispatchStage, now); err != nil {
+			return err
+		}
+	}
+	switch e.DispatchStage {
+	case Ready:
+		if d.Claim != 0 {
+			return ErrClaimLost
+		}
+		e.DispatchStage, e.DispatchedAt = DispatchStarted, now
+		e.DispatchEpoch++
+		e.NextReconcileAt = boundedReconcileAt(d.ReconcileAt, now, e.ReconcileUntil)
+	case DispatchStarted:
+		if err := e.checkClaim(d.Claim, now); err != nil {
+			return err
+		}
+		if !e.canRetry(now) || e.LastRetryClaim == d.Claim {
+			return ErrTransition
+		}
+		e.LastRetryClaim = d.Claim
+	default:
+		return ErrTransition
+	}
+	e.DeliveryNo++
+	return nil
 }
 
 func (e Effect) checkClaim(claim int64, now time.Time) error {
@@ -326,54 +336,112 @@ func (l *Ledger) RequestCancel(ctx context.Context, key Key) (Effect, error) {
 func (l *Ledger) RecordEvidence(ctx context.Context, evidence Evidence) (Effect, bool, error) {
 	var inserted bool
 	effect, err := l.update(ctx, evidence.Key, func(e *Effect, put PutReceipt, now time.Time) error {
-		if e.DispatchStage != DispatchStarted || (evidence.AfterClose && !e.AcceptsLateEvidence) {
-			return ErrTransition
-		}
-		if evidence.ReceiverReceiptID == "" || evidence.DispatchEpoch != e.DispatchEpoch ||
-			evidence.AdapterID != e.AdapterID || evidence.Recipient != e.Recipient || evidence.ParamsSHA256 != e.ParamsSHA256 {
-			return ErrInvalid
-		}
-		switch evidence.Outcome {
-		case Pending, Succeeded, FailedConfirmed, Unknown:
-		default:
-			return ErrInvalid
-		}
-		cancel := CancelNone
-		if evidence.CancellationVerified {
-			if evidence.Outcome != FailedConfirmed || evidence.EvidenceRef == "" ||
-				(e.CancelDisposition != CancelRequested && e.CancelDisposition != CancellationAcknowledged) {
-				return ErrInvalid
-			}
-			cancel = CancellationAcknowledged
-		}
 		var err error
-		inserted, err = put(evidence.ReceiverReceiptID, Receipt{evidence.DispatchEpoch, evidence.Outcome, cancel, evidence.EvidenceRef}, now)
-		if err != nil || !inserted {
+		inserted, err = e.recordEvidence(evidence, put, now)
+		return err
+	})
+	return effect, inserted && err == nil, err
+}
+
+// 本地输出没有外部调用窗口。持锁比较审核时的整行，派发、回执与清理共用一次更新。
+// 不能用于外部适配器，它们必须先持久化派发状态才能发出请求。
+func (l *Ledger) CompleteOutput(ctx context.Context, expected Effect, proof VerifiedApproval, receiptID string) (Effect, error) {
+	if expected.AdapterID != OutputAdapterID {
+		return Effect{}, ErrInvalid
+	}
+	return l.update(ctx, expected.Key, func(e *Effect, put PutReceipt, now time.Time) error {
+		if *e != expected {
+			return ErrConflict
+		}
+		if err := e.startDispatch(Dispatch{Proof: proof}, now); err != nil {
 			return err
 		}
-		if e.OutcomeKnowledge == Unknown && !e.AcceptsLateEvidence {
-			return ErrTransition
+		inserted, err := e.recordEvidence(Evidence{
+			Key: e.Key, AdapterID: OutputAdapterID, Recipient: e.Recipient, ParamsSHA256: e.ParamsSHA256,
+			DispatchEpoch: e.DispatchEpoch, ReceiverReceiptID: receiptID, Outcome: Succeeded,
+		}, put, now)
+		if err != nil {
+			return err
 		}
-		if cancel == CancellationAcknowledged {
-			e.CancelDisposition = cancel
-		}
-		switch {
-		case e.OutcomeKnowledge == ConflictedReview:
-		case (e.AdapterID == NodeAdapterID || e.AdapterID == SandboxAdapterID) && e.OutcomeKnowledge == Pending && evidence.Outcome == Unknown:
-			e.OutcomeKnowledge = Unknown
-			e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}
-		case e.OutcomeKnowledge.terminal() && evidence.Outcome.terminal() && e.OutcomeKnowledge != evidence.Outcome:
-			e.OutcomeKnowledge = ConflictedReview
-		case !e.OutcomeKnowledge.terminal() && evidence.Outcome.terminal():
-			e.OutcomeKnowledge = evidence.Outcome
-		}
-		if e.OutcomeKnowledge.terminal() {
-			e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}
-			e.clearPayload()
+		if !inserted {
+			return ErrConflict
 		}
 		return nil
 	})
-	return effect, inserted && err == nil, err
+}
+
+func (e *Effect) recordEvidence(evidence Evidence, put PutReceipt, now time.Time) (bool, error) {
+	if e.DispatchStage != DispatchStarted || (evidence.AfterClose && !e.AcceptsLateEvidence) {
+		return false, ErrTransition
+	}
+	if evidence.ReceiverReceiptID == "" || evidence.DispatchEpoch != e.DispatchEpoch ||
+		evidence.AdapterID != e.AdapterID || evidence.Recipient != e.Recipient || evidence.ParamsSHA256 != e.ParamsSHA256 {
+		return false, ErrInvalid
+	}
+	switch evidence.Outcome {
+	case Pending, Succeeded, FailedConfirmed, Unknown:
+	default:
+		return false, ErrInvalid
+	}
+	cancel := CancelNone
+	if evidence.CancellationVerified {
+		if evidence.Outcome != FailedConfirmed || evidence.EvidenceRef == "" ||
+			(e.CancelDisposition != CancelRequested && e.CancelDisposition != CancellationAcknowledged) {
+			return false, ErrInvalid
+		}
+		cancel = CancellationAcknowledged
+	}
+	inserted, err := put(evidence.ReceiverReceiptID, Receipt{evidence.DispatchEpoch, evidence.Outcome, cancel, evidence.EvidenceRef}, now)
+	if err != nil || !inserted {
+		return false, err
+	}
+	if e.OutcomeKnowledge == Unknown && !e.AcceptsLateEvidence {
+		return false, ErrTransition
+	}
+	if cancel == CancellationAcknowledged {
+		e.CancelDisposition = cancel
+	}
+	switch {
+	case e.OutcomeKnowledge == ConflictedReview:
+	case (e.AdapterID == NodeAdapterID || e.AdapterID == SandboxAdapterID) && e.OutcomeKnowledge == Pending && evidence.Outcome == Unknown:
+		e.OutcomeKnowledge = Unknown
+		e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}
+	case e.OutcomeKnowledge.terminal() && evidence.Outcome.terminal() && e.OutcomeKnowledge != evidence.Outcome:
+		e.OutcomeKnowledge = ConflictedReview
+	case !e.OutcomeKnowledge.terminal() && evidence.Outcome.terminal():
+		e.OutcomeKnowledge = evidence.Outcome
+	}
+	if e.OutcomeKnowledge.terminal() {
+		e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}
+		e.clearPayload()
+	}
+	return true, nil
+}
+
+// ReconcileOrder 只用于比较模拟队列的顺序。实际返回动作仍须经过认领和删除复查。
+type ReconcileOrder struct {
+	key Key
+	at  time.Time
+}
+
+func (a ReconcileOrder) Compare(b ReconcileOrder) int {
+	if c := a.at.Compare(b.at); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.key.SessionID, b.key.SessionID); c != 0 {
+		return c
+	}
+	return strings.Compare(a.key.EffectID, b.key.EffectID)
+}
+
+// ReconcilePeeker 不改变认领次数或租约。只在单线程确定性模拟中由分片路由使用。
+type ReconcilePeeker interface {
+	PeekDueReconcile(context.Context) (ReconcileOrder, error)
+}
+
+func (l *Ledger) PeekDueReconcile(ctx context.Context) (ReconcileOrder, error) {
+	k, at, err := l.backend.PeekDue(ctx, storageTime(l.clock.Now()))
+	return ReconcileOrder{key: k, at: at}, err
 }
 
 func (l *Ledger) ClaimDueReconciles(ctx context.Context, lease time.Duration, limit int) ([]Effect, error) {
@@ -400,7 +468,8 @@ func (l *Ledger) FinishReconcile(ctx context.Context, key Key, claim int64, next
 			return err
 		}
 		e.ReconcileLeaseUntil = time.Time{}
-		if next.IsZero() || !now.Before(e.ReconcileUntil) {
+		// 等待行锁时若跨过截止点，仍将任务排在截止点，供下一次认领立即处理。
+		if next.IsZero() {
 			e.OutcomeKnowledge, e.NextReconcileAt = Unknown, time.Time{}
 			return nil
 		}

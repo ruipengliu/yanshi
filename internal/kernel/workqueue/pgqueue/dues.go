@@ -69,7 +69,7 @@ func (q *Queue) JoinOrBeginEnqueue(ctx context.Context, sid string) (pgx.Tx, boo
 			if !joined {
 				_ = tx.Rollback(ctx)
 			}
-			return nil, joined, err
+			return nil, joined, pg.SlotError(err)
 		}
 	}
 	return tx, joined, nil

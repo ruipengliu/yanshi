@@ -130,7 +130,7 @@ func TestShardCapacity(t *testing.T) {
 					for range runsPerSession {
 						at := time.Now()
 						run := e.kernelInput(created.ID, "call failover_probe {}")
-						e.run(created.ID, run, "completed")
+						e.waitExecutionDone(created.ID, run)
 						found := false
 						eventually(t, "capacity outbox consumption", func() bool {
 							page, err := e.core.Stores.Outbox.Read(e.ctx, outbox.Request{BusinessLine: businessLine, Shard: id, After: cursors[id], Limit: 1000})

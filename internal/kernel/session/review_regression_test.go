@@ -52,45 +52,42 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 				NextDue:  now.Add(time.Hour),
 			},
 		},
-		Executions: map[string]*Execution{
-			"exec-1": {
-				ExecID:           "exec-1",
-				RootExecID:       "root-1",
-				ParentExecID:     "parent-1",
-				BizVersion:       "v1",
-				ExecEpoch:        2,
-				StateRev:         3,
-				ConsumedSeq:      5,
-				StartSeq:         2,
-				ExactSnapshot:    []byte("snap"),
-				ExactSnapshotRef: "art_1",
-				BizStateVersion:  "b1",
-				Active:           true,
-				Status:           ExecutionWaiting,
-				ControlKind:      v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
-				WaitEffectIDs:    []string{"eff-1"},
-				EffectIDs:        []string{"eff-1"},
-				ResumeAt:         now.Add(time.Minute),
-				FailureCode:      "none",
-				CallBudget:       &v2.ExecutionCallBudget{Version: 1, Limit: proto.Int64(10)},
-				RequestedAt:      now,
-				LiveEndpoint:     "http://127.0.0.1:7070",
-				SuspendReason:    "wait",
-				SuspendedUntil:   now.Add(2 * time.Minute),
-				Resume:           true,
-			},
-		},
-		DispatchedEffects: map[string]bool{"eff-1": true},
-		EffectStates: map[string]EffectTrack{
+		Executions: NewExecutionIndex(Execution{
+			ExecID:           "exec-1",
+			RootExecID:       "root-1",
+			ParentExecID:     "parent-1",
+			BizVersion:       "v1",
+			ExecEpoch:        2,
+			StateRev:         3,
+			ConsumedSeq:      5,
+			StartSeq:         2,
+			ExactSnapshot:    []byte("snap"),
+			ExactSnapshotRef: "art_1",
+			BizStateVersion:  "b1",
+			Active:           true,
+			Status:           ExecutionWaiting,
+			ControlKind:      v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS,
+			WaitEffectIDs:    []string{"eff-1"},
+			EffectIDs:        []string{"eff-1"},
+			ResumeAt:         now.Add(time.Minute),
+			FailureCode:      "none",
+			CallBudget:       &v2.ExecutionCallBudget{Version: 1, Limit: proto.Int64(10)},
+			RequestedAt:      now,
+			LiveEndpoint:     "http://127.0.0.1:7070",
+			SuspendReason:    "wait",
+			SuspendedUntil:   now.Add(2 * time.Minute),
+			Resume:           true,
+		}, Execution{ExecID: "finished", RootExecID: "finished", Status: ExecutionDone, FirstResultSeq: 7}),
+		EffectStates: NewEffectIndex(map[string]EffectTrack{
 			"eff-1": {
+				Dispatched: true, Disclosure: []byte(`{"ok":true}`),
 				Approval:          &v2.ApprovalRequested{ExecId: "exec-1", EffectId: "eff-1", Deadline: timestamppb.New(now.Add(time.Minute))},
 				Decision:          &v2.ApprovalDecided{ExecId: "exec-1", EffectId: "eff-1", Approved: true, By: "u"},
 				OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING,
 				CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_NONE,
 				OutcomeSeq:        7,
 			},
-		},
-		EffectDisclosures: map[string][]byte{"eff-1": []byte(`{"ok":true}`)},
+		}),
 	}
 
 	// 检查 State 上除临时字段外全部非零（防止新增字段漏写测试与快照）。
@@ -104,11 +101,18 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 			t.Fatalf("State.%s is zero in fixture; add it to TestSnapshotCoversEveryField and Snapshot/FromSnapshot", name)
 		}
 	}
-	ev := reflect.ValueOf(st.Executions["exec-1"]).Elem()
+	ev := reflect.ValueOf(st.Executions.Get("exec-1")).Elem()
 	for i := range ev.NumField() {
 		name := ev.Type().Field(i).Name
 		if name == "WorkerID" {
 			// WorkerID 属于运行期非持久化字段。
+			continue
+		}
+		// 等待中的执行没有完成序号，用独立的已完成执行验证该字段。
+		if name == "FirstResultSeq" {
+			if st.Executions.Get("finished").FirstResultSeq != 7 {
+				t.Fatal("missing first result sequence in completed fixture")
+			}
 			continue
 		}
 		if ev.Field(i).IsZero() {
@@ -135,7 +139,13 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 	if !Equal(st, got) {
 		t.Fatal("FromSnapshot diverged from original State")
 	}
-	if !got.Executions["exec-1"].Resume {
+	if got.Executions.Get("finished").FirstResultSeq != 7 {
+		t.Fatal("first result sequence lost during snapshot round trip")
+	}
+	if got.Active() != got.Executions.Get("exec-1") || len(got.Executions.active) != 1 {
+		t.Fatal("active index not rebuilt")
+	}
+	if !got.Executions.Get("exec-1").Resume {
 		t.Fatal("Execution.Resume was not preserved across snapshot round-trip")
 	}
 }
@@ -313,7 +323,7 @@ func TestReadyToResumeHonorsSuspendedUntil(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec := st.Executions["r1"]
+	exec := st.Executions.Get("r1")
 	ready, park := exec.ReadyToResume(st, t0)
 	if ready || !park.Equal(until) {
 		t.Fatalf("before until: ready=%v park=%v, want false/%v", ready, park, until)

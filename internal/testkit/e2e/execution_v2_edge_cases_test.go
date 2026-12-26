@@ -78,7 +78,7 @@ func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			r := st.Executions[sub.ExecID]
+			r := st.Executions.Get(sub.ExecID)
 			return r != nil && r.Status == session.ExecutionFailed && r.FailureCode == "invalid_safety_projection" && len(r.PendingEffectIDs(st)) == 0
 		})
 		events, err := stores.Log.Read(t.Context(), sid, 0, 100)
@@ -139,7 +139,7 @@ func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			r := st.Executions[sub.ExecID]
+			r := st.Executions.Get(sub.ExecID)
 			return r != nil && r.Status == session.ExecutionFailed && r.FailureCode == "source_revoked" && len(r.PendingEffectIDs(st)) == 0
 		})
 		events, err := stores.Log.Read(t.Context(), sid, 0, 100)
@@ -208,7 +208,7 @@ func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 		w := runtime.New(core.WorkerConfig("w1", workqueue.Pool{}, nil))
 		runWorkerSteps(t, w, 10, func() bool {
 			stNow, _ := core.Service.Load(t.Context(), sid)
-			return stNow.Executions[runID].Status == session.ExecutionFailed
+			return stNow.Executions.Get(runID).Status == session.ExecutionFailed
 		})
 		if decideCount.Load() != 1 || hookCalls.Load() < 3 {
 			t.Fatalf("expected post-debounce disclosure denial on 3rd check to block 2nd Decide, decide=%d hooks=%d", decideCount.Load(), hookCalls.Load())
@@ -622,7 +622,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 	stReady2, err := core.Service.Load(t.Context(), sid)
 	executionMust(t, err)
 	pNet, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
-		ProposalId: "p-mcp-net", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: stReady2.Executions[sub.ExecID].StateRev, ConsumedSeq: stReady2.Seq,
+		ProposalId: "p-mcp-net", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: stReady2.Executions.Get(sub.ExecID).StateRev, ConsumedSeq: stReady2.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{mcpTransportErr},
@@ -713,7 +713,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 		}
 		stDone, err := core.Service.Load(t.Context(), sid)
 		executionMust(t, err)
-		if stDone.EffectStates[effID].OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
+		if stDone.EffectStates.Get(effID).OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN {
 			t.Fatalf("expected OUTCOME_KNOWLEDGE_UNKNOWN event persisted atomically")
 		}
 	})
@@ -761,7 +761,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 		runWorkerSteps(t, w, 10, func() bool {
 			st, err := core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
-			return st.Executions[sub.ExecID].Status == session.ExecutionFailed
+			return st.Executions.Get(sub.ExecID).Status == session.ExecutionFailed
 		})
 		events, err := stores.Log.Read(t.Context(), sid, 0, 100)
 		executionMust(t, err)
@@ -805,14 +805,14 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 			_, _ = wRej.Step(t.Context())
 			st, err := coreRej.Service.Load(t.Context(), sidRej)
 			executionMust(t, err)
-			if st.Executions[subRej.ExecID].Status == session.ExecutionFailed {
+			if st.Executions.Get(subRej.ExecID).Status == session.ExecutionFailed {
 				break
 			}
 		}
 		stRej, err := coreRej.Service.Load(t.Context(), sidRej)
 		executionMust(t, err)
-		if stRej.Executions[subRej.ExecID].Status != session.ExecutionFailed {
-			t.Fatalf("expected RunFailed after repeated rejected proposals, got %v", stRej.Executions[subRej.ExecID].Status)
+		if stRej.Executions.Get(subRej.ExecID).Status != session.ExecutionFailed {
+			t.Fatalf("expected RunFailed after repeated rejected proposals, got %v", stRej.Executions.Get(subRej.ExecID).Status)
 		}
 
 		// 外部畸形提案字段原文不得泄露到 RunFailed.reason。
@@ -876,11 +876,11 @@ func (f failAppendLog) Append(ctx context.Context, sid string, seq uint64, out [
 	return f.Log.Append(ctx, sid, seq, out, events...)
 }
 
-func (f failAppendLog) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (f failAppendLog) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if f.fail.Load() {
 		return 0, errors.New("injected append failure")
 	}
-	return f.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, out, events...)
+	return f.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, out, events...)
 }
 
 type riskHookFunc func(context.Context, policy.DisclosureRequest, policy.DisclosureDecision) (policy.DisclosureDecision, error)

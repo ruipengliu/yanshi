@@ -1,10 +1,16 @@
 package session
 
 import (
+	"context"
 	"fmt"
+	"os"
 	"testing"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
 
 func benchState(b *testing.B, execs int) *State {
@@ -12,7 +18,9 @@ func benchState(b *testing.B, execs int) *State {
 	evs = append(evs, created())
 	for i := range execs {
 		id := fmt.Sprintf("r%d", i)
-		evs = append(evs, requested(id), attempt(id, 1), completed(id, 1))
+		done := completed(id, 1)
+		done.GetProposalAccepted().ConsumedSeq = uint64(len(evs) + 2)
+		evs = append(evs, requested(id), attempt(id, 1), done)
 	}
 	evs = append(evs, requested("live"), attempt("live", 1))
 	st, err := Reduce(build(evs...))
@@ -58,6 +66,127 @@ func BenchmarkSessionTaintContext(b *testing.B) {
 			for b.Loop() {
 				if len(st.SessionTaintContext().Sources) != n {
 					b.Fatal("输入来源丢失")
+				}
+			}
+		})
+	}
+}
+
+// commitBenchLog 省去网络和序列化，只测一次成功提交的投影、校验和信封组装。
+type commitBenchLog struct{ eventlog.Log }
+
+func (commitBenchLog) Append(_ context.Context, _ string, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	if len(envelopes) != 1 || envelopes[0].Kind != outbox.RunCompleted {
+		return 0, fmt.Errorf("missing completion envelope")
+	}
+	return seq + uint64(len(events)), nil
+}
+
+func BenchmarkCommitProjection(b *testing.B) {
+	for _, n := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprint(n, "execs"), func(b *testing.B) {
+			base := benchState(b, n)
+			store := Store{Log: commitBenchLog{}, IDs: ids.Sequential("e"), Clock: clock.Real{}}
+			b.ReportAllocs()
+			for b.Loop() {
+				st := base.Clone()
+				e := completed("live", 1)
+				e.GetProposalAccepted().ConsumedSeq = st.Seq - 1
+				if err := store.Commit(b.Context(), st, e); err != nil {
+					b.Fatal(err)
+				}
+				if st.Seq != base.Seq+1 || st.Executions.Get("live").Active {
+					b.Fatal("invalid post-commit state")
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkActiveExecution(b *testing.B) {
+	for _, n := range []int{10, 1000, 10000} {
+		b.Run(fmt.Sprint(n, "execs"), func(b *testing.B) {
+			st := benchState(b, n)
+			b.ReportAllocs()
+			for b.Loop() {
+				if st.Active().ExecID != "live" {
+					b.Fatal("unexpected active execution")
+				}
+			}
+		})
+	}
+}
+
+// 固定公开历史长度，考察一次带效果、输出和回执的提交对旧执行表及效果表规模的敏感度。
+func BenchmarkEffectProjection(b *testing.B) {
+	for _, n := range []int{100, 1000, 10000} {
+		b.Run(fmt.Sprint(n, "effects"), func(b *testing.B) {
+			benchmarkEffectCommit(b, n)
+		})
+	}
+}
+
+func benchmarkEffectCommit(b *testing.B, n int) {
+	st := cloneFixture(b, n)
+	proposal := cloneProposal()
+	proposal.GetProposalAccepted().ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
+	batch := []*v2.Event{
+		proposal, cloneDispatch("new"),
+		{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+			ExecId: "live", ProposalId: "p", EffectId: "new", ParamsJson: []byte("{}"),
+		}}},
+		{Envelope: &v2.EventEnvelope{ExecId: "live"}, Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
+			EffectId: "new", FactId: "receipt", OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED,
+		}}},
+	}
+	for i, e := range batch {
+		e.SessionId, e.Seq = st.SessionID, st.Seq+uint64(i)+1
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		next, envelopes, err := st.prepareCommit(batch...)
+		if err != nil || next.Seq != st.Seq+4 || len(envelopes) != 3 || next.Active() != nil {
+			b.Fatalf("invalid effect commit, envelopes=%d err=%v", len(envelopes), err)
+		}
+	}
+}
+
+// 控制每次提交的额外分配字节，避免只计次数而漏掉一次大表拷贝。
+func TestEffectProjectionMemory(t *testing.T) {
+	if os.Getenv("YANSHI_BENCH_GATE") != "1" {
+		t.Skip("run via make bench-gate")
+	}
+	result := testing.Benchmark(func(b *testing.B) { benchmarkEffectCommit(b, 10000) })
+	const maxBytes = 32 << 10
+	if got := result.AllocedBytesPerOp(); got == 0 || got > maxBytes {
+		t.Fatalf("effect commit allocated %d bytes/op, budget %d", got, maxBytes)
+	}
+	t.Logf("effect commit: %d bytes/op", result.AllocedBytesPerOp())
+}
+
+func BenchmarkSnapshotRestore(b *testing.B) {
+	for _, n := range []int{100, 10000} {
+		b.Run(fmt.Sprint(n, "effects"), func(b *testing.B) {
+			snap := cloneFixture(b, n).Snapshot()
+			b.ReportAllocs()
+			for b.Loop() {
+				st, err := FromSnapshot(snap)
+				if err != nil || st.Seq != snap.Seq {
+					b.Fatalf("restore: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkDoneWork(b *testing.B) {
+	for _, n := range []int{100, 10000} {
+		b.Run(fmt.Sprint(n, "execs"), func(b *testing.B) {
+			st := benchState(b, n)
+			b.ReportAllocs()
+			for b.Loop() {
+				if p, f := st.DoneWork(); p != nil || f != nil {
+					b.Fatal("unexpected work")
 				}
 			}
 		})

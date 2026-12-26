@@ -31,7 +31,7 @@ func (l badAnchorLog) Read(ctx context.Context, id string, after uint64, limit i
 }
 
 func TestLoadReadOnlySnapshotValidation(t *testing.T) {
-	for _, name := range []string{"Valid", "Corrupt", "WrongSession", "OldVersion", "WrongAnchorSeq", "WrongAnchorSession", "Deleted"} {
+	for _, name := range []string{"Valid", "Corrupt", "UnknownEffect", "WrongSession", "OldVersion", "WrongAnchorSeq", "WrongAnchorSession", "Deleted"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			store, want := updateFixture(t, memlog.New())
@@ -43,6 +43,8 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 			switch name {
 			case "Valid":
 				wantBase = snap.Seq
+			case "UnknownEffect":
+				snap.Executions[0].EffectIds = []string{"missing"}
 			case "WrongSession":
 				snap.SessionId = "other"
 			case "OldVersion":

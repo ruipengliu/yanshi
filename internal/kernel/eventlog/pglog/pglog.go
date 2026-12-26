@@ -167,7 +167,7 @@ func (l *Log) appended(sessionID string, expectedSeq uint64, events []*v2.Event,
 		return 0, eventlog.ErrConflict
 	}
 	if err != nil {
-		return 0, err
+		return 0, pg.SlotError(err)
 	}
 	for i, e := range events {
 		e.SessionId, e.Seq = sessionID, expectedSeq+uint64(i)+1
@@ -184,7 +184,11 @@ type waking struct {
 	q *pgqueue.Queue
 }
 
-func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	if err := wake.Validate(len(events)); err != nil {
+		return 0, err
+	}
+	class := wake.Class
 	if !w.q.UsesPool(w.l.pool) {
 		return 0, fmt.Errorf("pglog: waking queue belongs to another pool")
 	}
@@ -208,6 +212,21 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 	if !joined {
 		defer func() { _ = tx.Rollback(ctx) }()
 	}
+	if wake.Enabled() {
+		if err := w.q.CheckCapacity(ctx, tx, sessionID, wake); err != nil {
+			if errors.Is(err, workqueue.ErrFull) {
+				// 重试可能与第一次提交并发。若日志已前进，先重算以找回已提交的回执。
+				head, readErr := w.l.head(pg.WithTx(ctx, w.l.pool, tx), sessionID)
+				if readErr != nil {
+					return 0, readErr
+				}
+				if head != expectedSeq {
+					return 0, eventlog.ErrConflict
+				}
+			}
+			return 0, err
+		}
+	}
 	// 入队只在插入了事件时发生（up 读 ins 的行数）；槽位围栏或主键冲突使整条语句不提交入队与通知。
 	workCh, workPayload := w.q.NotifyArgs(sessionID)
 	var fenced bool
@@ -218,14 +237,14 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 		),
 		ins AS (`+insertSQL+`),
 		n AS (SELECT count(*) AS c FROM ins),
-		up AS (`+w.q.UpsertSQL(`SELECT $1::text, $8::text, $9::smallint, $10::timestamptz FROM n WHERE n.c > 0`)+`)
+		up AS (`+w.q.UpsertSQL(`SELECT $1::text, $8::text, $9::smallint, $10::timestamptz, $2::bigint + n.c, $12::bytea FROM n WHERE n.c > 0`)+`)
 		SELECT (SELECT fenced FROM fence), n.c,
 			CASE WHEN n.c > 0 THEN pg_notify($4, $5) END,
 			(SELECT pg_notify($6, $7) FROM up WHERE up.claimable)
 		FROM n`,
 		sessionID, int64(expectedSeq), rows, w.l.notifier.Channel(pg.TopicEvents, sessionID),
 		pg.SafeNotifyPayload(fmt.Sprintf("%s:%d", sessionID, expectedSeq+uint64(len(events)))), workCh, workPayload,
-		class.BusinessLine, int16(class.Priority), w.q.Now(), pg.SessionSlotArg(sessionID),
+		class.BusinessLine, int16(class.Priority), w.q.Now(), pg.SessionSlotArg(sessionID), wake.UserTag.Bytes(),
 	).Scan(&fenced, &inserted, nil, nil)
 	if err == nil && fenced {
 		return 0, shard.ErrSlotFenced

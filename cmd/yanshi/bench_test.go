@@ -246,3 +246,86 @@ func TestGatewayBenchUsesGuard(t *testing.T) {
 		t.Fatalf("bench bypassed Guard: delta=%t error=%v", delta, err)
 	}
 }
+
+func TestBenchTerminalEvents(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, body := range []string{
+			`{"output_delivered":{"exec_id":"many"}}`,
+			`{"output_delivered":{"exec_id":"many"}}`,
+			`{"proposal_accepted":{"exec_id":"many","control_kind":"EXECUTION_CONTROL_KIND_DONE"}}`,
+			`{"proposal_accepted":{"exec_id":"empty","control_kind":"EXECUTION_CONTROL_KIND_DONE"}}`,
+			`{"proposal_accepted":{"exec_id":"fail","control_kind":"EXECUTION_CONTROL_KIND_FAIL"}}`,
+			`{"execution_interrupted":{"exec_id":"stop"}}`,
+		} {
+			fmt.Fprintf(w, "event: event\ndata: %s\n\n", body)
+		}
+	}))
+	defer srv.Close()
+	out := make(chan benchSignal, 8)
+	last := ""
+	_ = (&benchUser{}).followOnce(t.Context(), srv.URL, "s", &last, out, make(chan struct{}, 1))
+	if len(out) != 4 {
+		t.Fatalf("terminal signal count: %d", len(out))
+	}
+	for _, want := range []string{"many/completed", "empty/completed", "fail/failed", "stop/interrupted"} {
+		got := <-out
+		if got.execID+"/"+got.status != want {
+			t.Fatalf("signal: %+v, want %s", got, want)
+		}
+	}
+}
+
+// 一秒采样。终态恰好落在窗口右端点时属于收尾。左端点的预热终态计入吞吐。
+func TestBenchWindowSeparatesCompletionsAndDrain(t *testing.T) {
+	start := time.Unix(100, 0)
+	r := &benchRecorder{start: start, duration: time.Second}
+	add := func(planned, lag, elapsed int, status string) {
+		r.record(benchRun{submitted: start.Add(time.Duration(planned) * time.Millisecond), lag: time.Duration(lag) * time.Millisecond, latency: time.Duration(elapsed) * time.Millisecond, status: status})
+	}
+	add(-2000, 0, 1000, "completed")
+	add(-500, 0, 500, "completed")
+	add(-200, 0, 2300, "timeout")
+	add(0, 0, 300, "completed")
+	add(300, 0, 200, "429")
+	add(700, 0, 300, "completed")
+	add(800, 400, 200, "completed")
+	add(900, 50, 0, "setup_failed")
+	add(1000, 0, 100, "completed")
+	got := r.result(9, 1)
+	want := benchWindow{
+		Planned: 5, Started: 3, Completed: 2, Failed: 1, CompletedFromWarmup: 1,
+		InFlightAtStart: 2, InFlightAtEnd: 2, LateStarts: 1, LateCompletions: 2, DrainMs: 1100,
+	}
+	if got.Window != want || got.RunsPerSecond != 2 || got.SuccessRate != 0.6 || got.Runs["completed"] != 3 || got.Runs["setup_failed"] != 1 || got.Runs["timeout"] != 0 {
+		t.Fatalf("window=%+v rate=%v runs=%v success=%v", got.Window, got.RunsPerSecond, got.Runs, got.SuccessRate)
+	}
+	if got.LatencyMs["p99"] != 300 || got.ScheduledLatencyMs["p99"] != 600 || got.ArrivalLagMs["p99"] != 400 {
+		t.Fatal("generator delay was lost or counted twice")
+	}
+	if len(got.Timeline) != 3 || got.Timeline[0].Planned != 5 || got.Timeline[0].InFlight != 2 ||
+		got.Timeline[1].InFlight != 1 || got.Timeline[1].Completed != 2 || got.Timeline[2].Failed != 1 || got.Timeline[2].InFlight != 0 {
+		t.Fatalf("timeline=%+v", got.Timeline)
+	}
+}
+
+func TestBenchWindowOverload(t *testing.T) {
+	start := time.Unix(100, 0)
+	r := &benchRecorder{start: start, duration: 250 * time.Millisecond}
+	for i := range 10 {
+		r.record(benchRun{submitted: start.Add(time.Duration(i) * 20 * time.Millisecond), latency: time.Second, status: "completed"})
+	}
+	got := r.result(10, 1)
+	if got.RunsPerSecond != 0 || got.SuccessRate != 1 || got.Window.InFlightAtEnd != 10 || got.Window.LateCompletions != 10 || got.Window.DrainMs != 930 {
+		t.Fatalf("overload hidden by drain: %+v", got.Window)
+	}
+}
+
+func TestBenchWindowShortSample(t *testing.T) {
+	start := time.Unix(100, 0)
+	r := &benchRecorder{start: start, duration: 500 * time.Millisecond}
+	r.record(benchRun{submitted: start, latency: 100 * time.Microsecond, status: "completed"})
+	got := r.result(1, 1)
+	if got.RunsPerSecond != 2 || got.Window.DrainMs != 0 || len(got.Timeline) != 1 || got.Timeline[0].MaxLatencyMs != 0.1 {
+		t.Fatalf("subsecond report: %+v", got)
+	}
+}

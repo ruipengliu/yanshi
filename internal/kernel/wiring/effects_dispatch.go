@@ -32,13 +32,14 @@ func (k *Kernel) DispatchPendingEffect(ctx context.Context, st *session.State, e
 	if k == nil || k.Stores.Effects == nil || k.Service == nil || k.Store == nil || st == nil {
 		return false, nil
 	}
-	exec := st.Executions[execID]
+	exec := st.Executions.Get(execID)
 	if exec == nil {
 		return false, nil
 	}
 	sid := st.SessionID
 	for _, effectID := range exec.PendingEffectIDs(st) {
-		if st.DispatchedEffects[effectID] {
+		track := st.EffectStates.Get(effectID)
+		if track.Dispatched {
 			continue
 		}
 		row, err := k.Stores.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: effectID})
@@ -49,7 +50,7 @@ func (k *Kernel) DispatchPendingEffect(ctx context.Context, st *session.State, e
 			return false, err
 		}
 		if row.DispatchStage == effect.AwaitingApproval && st.Closed == nil {
-			if a := st.EffectStates[effectID].Approval; a != nil && !k.now().Before(a.Deadline.AsTime()) {
+			if a := track.Approval; a != nil && !k.now().Before(a.Deadline.AsTime()) {
 				err := k.Service.ExpireEffectApproval(ctx, sid, effectID)
 				if errors.Is(err, service.ErrConflict) {
 					return true, k.Store.Sync(ctx, st)
@@ -370,6 +371,12 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 		Effects: k.Stores.Effects,
 		Adapter: a,
 		Tracer:  k.opts.Observability.Tracer,
+		CheckBeforePoll: func(ctx context.Context, key effect.Key) error {
+			if err := k.Service.CheckEffectBeforePoll(ctx, key); err != nil {
+				return retryAuthorizationError(err)
+			}
+			return nil
+		},
 		AuthorizeDispatch: func(ctx context.Context, e effect.Effect) (effect.VerifiedApproval, error) {
 			if e.AdapterID == effect.CapabilityAdapterID {
 				if _, _, err := k.retryTool(ctx, e); err != nil {
@@ -408,7 +415,7 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 				return effect.SessionStatus{}, err
 			}
 			status := effect.SessionStatus{Open: st.Closed == nil}
-			if exec := st.Executions[row.ExecID]; exec != nil {
+			if exec := st.Executions.Get(row.ExecID); exec != nil {
 				status.RunID = exec.ExecID
 				status.BizVersion = exec.BizVersion
 				status.ExecEpoch = exec.ExecEpoch

@@ -103,6 +103,13 @@ func TestDeletedSummaryAndInputIndexInvariants(t *testing.T) {
 	}
 }
 
+// 第 93 号场景收尾时，最早需要核对的动作属于已删除的会话。
+// 单分片和双分片必须在同一轮处理下一条动作。快速回归的种子范围也要覆盖这一交错。
+func TestReconcileAfterDeletionAcrossShards(t *testing.T) {
+	t.Parallel()
+	runShardSeed(t, 93, nil)
+}
+
 // TestShardedMemoryMatchesSingle 不需要 PostgreSQL；现有单库 Fingerprint 路径与随机流保持原样。
 func TestShardedMemoryMatchesSingle(t *testing.T) {
 	t.Parallel()

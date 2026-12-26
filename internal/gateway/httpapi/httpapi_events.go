@@ -48,38 +48,62 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	const maxBatchSize = 256
+	// 按可见事件分页，固定在鉴权时已加载的日志头。内部事件过多时允许返回空页和续读位置。
+	const maxPage = 256
+	const maxScan = 4096
+	const maxPageBytes = 8 << 20
+	if limit == 0 || limit > maxPage {
+		limit = maxPage
+	}
 	out := []json.RawMessage{}
 	cursor := after
-	for {
-		// 页大小按公开事件计算，单批日志读取有界。limit 为 0 时沿用全量读取。
-		batchSize := int(min(limit-uint64(len(out)), maxBatchSize))
+	used := 0
+	end := st.Seq
+	if after < end && end-after > maxScan {
+		end = after + maxScan
+	}
+page:
+	for cursor < end {
+		// 被隐藏的事件不占公开页大小。单次多读一批，避免小 limit 下逐条查询。
+		batchSize := int(min(end-cursor, maxPage))
 		events, err := s.Service.Store.Log.Read(r.Context(), id, cursor, batchSize)
 		if err != nil {
 			s.fail(w, err)
 			return
 		}
-		for _, e := range events {
-			if excludeSuperseded && st.EventSuperseded(e) {
-				continue
-			}
-			pub := feed.Public(e)
-			if pub == nil {
-				continue
-			}
-			b, err := pj.Marshal(pub)
-			if err != nil {
-				s.fail(w, err)
-				return
-			}
-			out = append(out, b)
-		}
-		if limit == 0 || uint64(len(out)) == limit || len(events) < batchSize {
+		if len(events) == 0 {
 			break
 		}
-		cursor = events[len(events)-1].GetSeq()
+		for _, e := range events {
+			if e.GetSeq() != cursor+1 {
+				s.fail(w, errors.New("event log sequence gap"))
+				return
+			}
+			if !excludeSuperseded || !st.EventSuperseded(e) {
+				if pub := feed.Public(e); pub != nil {
+					b, err := pj.Marshal(pub)
+					if err != nil {
+						s.fail(w, err)
+						return
+					}
+					// 单个大事件仍能单独前进。超出本页的事件不推进游标。
+					if used+len(b) > maxPageBytes && len(out) > 0 {
+						break page
+					}
+					out = append(out, b)
+					used += len(b)
+				}
+			}
+			cursor = e.GetSeq()
+			if uint64(len(out)) == limit {
+				break page
+			}
+		}
 	}
 	res := map[string]any{"events": out}
+	if cursor > after && cursor < st.Seq {
+		res["next_after"] = cursor
+	}
 	if len(st.SupersededExecs) > 0 {
 		res["superseded_execs"] = slices.Sorted(maps.Keys(st.SupersededExecs))
 	}

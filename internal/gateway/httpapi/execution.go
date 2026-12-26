@@ -34,7 +34,7 @@ func (s *Server) executionStatus(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	exec := st.Executions[r.PathValue("exec_id")]
+	exec := st.Executions.Get(r.PathValue("exec_id"))
 	if exec == nil {
 		s.fail(w, service.ErrNotFound)
 		return

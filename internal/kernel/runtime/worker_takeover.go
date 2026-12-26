@@ -14,8 +14,8 @@ import (
 // 等待中的执行仍可能有工作。已派发的效果只等回执；未决审批到期时由 Worker 处理超时。
 func hasDispatchWork(st *session.State, exec *session.Execution, now time.Time) bool {
 	for _, id := range exec.PendingEffectIDs(st) {
-		tr := st.EffectStates[id]
-		if st.DispatchedEffects[id] || tr.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
+		tr := st.EffectStates.Get(id)
+		if tr.Dispatched || tr.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE {
 			continue
 		}
 		if tr.Approval == nil || tr.Decision.GetApproved() ||

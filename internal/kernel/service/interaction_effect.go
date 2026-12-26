@@ -124,10 +124,10 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 	span := s.Tracer.Start(tracing.InteractionOpen, tracing.Session(sid), tracing.EffectID(req.EffectID))
 	defer func() { span.End(model.TraceOutcome(err)) }()
 	return s.updateInteraction(ctx, sid, key.EffectID, func(ctx context.Context, stores ExecutionStores, st *session.State, indexed interaction.Row) (session.Decision, error) {
-		if st.Closed != nil || indexed.OpenedSeq != 0 || st.DispatchedEffects[key.EffectID] || st.Seq != checkedAt {
+		track, ok := st.EffectStates.Lookup(key.EffectID)
+		if st.Closed != nil || indexed.OpenedSeq != 0 || track.Dispatched || st.Seq != checkedAt {
 			return session.Decision{}, ErrConflict
 		}
-		track, ok := st.EffectStates[key.EffectID]
 		if !ok {
 			return session.Decision{}, ErrNotFound
 		}
@@ -138,7 +138,7 @@ func (s *Service) OpenInteraction(ctx context.Context, sid string, req Interacti
 		if err != nil {
 			return session.Decision{}, err
 		}
-		exec := st.Executions[row.ExecID]
+		exec := st.Executions.Get(row.ExecID)
 		setExecutionTrace(span, exec)
 		if exec != nil && !executionSourceRunOpen(st, exec) {
 			return session.Decision{}, ErrConflict
@@ -234,7 +234,7 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 		if !userDevice && !policy.ExternalProvenance(provenance) {
 			return session.Decision{}, policy.ErrDenied
 		}
-		exec := st.Executions[row.ExecID]
+		exec := st.Executions.Get(row.ExecID)
 		setExecutionTrace(span, exec)
 		response := &v2.InteractionResponded{InteractionId: key.EffectID, Version: resp.Version,
 			ResponseId: resp.ResponseID, Responder: resp.Responder, ResponseSha256: resp.ResponseSHA256, ResponseRef: resp.ResponseRef}
@@ -259,8 +259,8 @@ func (s *Service) RespondInteraction(ctx context.Context, sid string, resp Inter
 			}
 			return session.Decision{}, budget.capture(st, row)
 		}
-		track, ok := st.EffectStates[key.EffectID]
-		if !ok || !st.DispatchedEffects[key.EffectID] ||
+		track, ok := st.EffectStates.Lookup(key.EffectID)
+		if !ok || !track.Dispatched ||
 			track.CancelDisposition != v2.CancelDisposition_CANCEL_DISPOSITION_NONE ||
 			track.OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING ||
 			indexed.InvalidatedSeq != 0 || st.SupersededExecs[indexed.ExecID] || indexed.Version != resp.Version {
@@ -335,7 +335,7 @@ func interactionResponseTaintMatches(prior *v2.EventEnvelope, provenance v2.Prov
 
 func isInteractionEffect(st *session.State, id string) bool {
 	var binding disclosureBinding
-	return json.Unmarshal(st.EffectDisclosures[id], &binding) == nil && binding.Kind == v2.EffectKind_EFFECT_KIND_INTERACTION
+	return json.Unmarshal(st.EffectStates.Get(id).Disclosure, &binding) == nil && binding.Kind == v2.EffectKind_EFFECT_KIND_INTERACTION
 }
 
 func interactionEffect(ctx context.Context, stores ExecutionStores, st *session.State, key effect.Key) (effect.Effect, error) {
@@ -343,7 +343,7 @@ func interactionEffect(ctx context.Context, stores ExecutionStores, st *session.
 	if err != nil {
 		return effect.Effect{}, err
 	}
-	if row.Key != key || st.Executions[row.ExecID] == nil {
+	if row.Key != key || st.Executions.Get(row.ExecID) == nil {
 		return effect.Effect{}, ErrExecutionConfiguration
 	}
 	if !isInteractionEffect(st, key.EffectID) {

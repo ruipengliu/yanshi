@@ -339,7 +339,7 @@ func TestLiveStreamTrace(t *testing.T) {
 				event: func(*v2.Event) error { cancel(); return nil },
 			}
 			src := Source{Log: log, Live: bus, Tracer: tracer}
-			st := &session.State{SessionID: sid, Executions: map[string]*session.Execution{run: {ExecID: run, ExecEpoch: 2, Active: true, Status: session.ExecutionRunning}}}
+			st := &session.State{SessionID: sid, Executions: session.NewExecutionIndex(session.Execution{ExecID: run, ExecEpoch: 2, Active: true, Status: session.ExecutionRunning})}
 			err := src.Stream(ctx, st, 0, sink)
 			wantErr, wantCount := context.Canceled, int64(2)
 			if outcome == "error" {

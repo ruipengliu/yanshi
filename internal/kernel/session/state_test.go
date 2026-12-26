@@ -78,12 +78,12 @@ func TestHappyPathWithEffectAndTakeover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r1 := st.Executions["r1"]
+	r1 := st.Executions.Get("r1")
 	if r1 == nil || r1.Status != ExecutionDone || r1.ExecEpoch != 2 || r1.StateRev != 2 {
 		t.Fatalf("r1 = %+v", r1)
 	}
-	if st.EffectStates["c1"].OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
-		t.Fatalf("effect = %+v", st.EffectStates["c1"])
+	if st.EffectStates.Get("c1").OutcomeKnowledge != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED {
+		t.Fatalf("effect = %+v", st.EffectStates.Get("c1"))
 	}
 	if a := st.Active(); a == nil || a.ExecID != "r2" || a.Status != ExecutionRunning {
 		t.Fatalf("active = %+v", a)

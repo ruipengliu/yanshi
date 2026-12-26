@@ -71,7 +71,7 @@ func TestWorkerGenerationMonotonicityAndNonEmptyEnd(t *testing.T) {
 			if err != nil {
 				return nil, err
 			}
-			exec := cur.Executions[p.GetExecId()]
+			exec := cur.Executions.Get(p.GetExecId())
 			err = store.Commit(ctx, cur, &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
 				ExecId: p.GetExecId(), ExecEpoch: p.GetExecEpoch(), ProposalId: p.GetProposalId(),
 				StateRev: exec.StateRev + 1, ConsumedSeq: cur.Seq,

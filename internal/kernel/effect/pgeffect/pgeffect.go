@@ -368,16 +368,31 @@ func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effe
 	return result, err
 }
 
+const reconcileDueSQL = `FROM effects
+		WHERE dispatch_stage='dispatch_started' AND next_reconcile_at <= $1
+			AND (reconcile_lease_until IS NULL OR reconcile_lease_until <= $1)
+		ORDER BY next_reconcile_at, session_id COLLATE "C", effect_id COLLATE "C"`
+
+func (b backend) PeekDue(ctx context.Context, now time.Time) (effect.Key, time.Time, error) {
+	if err := pg.CheckPool(ctx, nil); err != nil {
+		return effect.Key{}, time.Time{}, err
+	}
+	var key effect.Key
+	var at time.Time
+	err := b.pool.QueryRow(ctx, `SELECT session_id,effect_id,next_reconcile_at `+reconcileDueSQL+` LIMIT 1`, now).Scan(&key.SessionID, &key.EffectID, &at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = effect.ErrNotFound
+	}
+	return key, at, err
+}
+
 func (b backend) Claim(ctx context.Context, now, until time.Time, limit int) ([]effect.Effect, error) {
 	// 扫描仅用于候选认领，所有履约写入仍按单个 Session 路由。
 	if pg.CheckPool(ctx, nil) != nil {
 		return nil, fmt.Errorf("pgeffect: reconciliation scan requires a standalone transaction")
 	}
 	rows, err := b.pool.Query(ctx, `WITH due AS (
-		SELECT session_id,effect_id FROM effects
-		WHERE dispatch_stage='dispatch_started' AND next_reconcile_at <= $1
-			AND (reconcile_lease_until IS NULL OR reconcile_lease_until <= $1)
-		ORDER BY next_reconcile_at, session_id COLLATE "C", effect_id COLLATE "C" LIMIT $3 FOR UPDATE SKIP LOCKED
+		SELECT session_id,effect_id `+reconcileDueSQL+` LIMIT $3 FOR UPDATE SKIP LOCKED
 	), claimed AS (
 		UPDATE effects e SET reconcile_claim=e.reconcile_claim+1,reconcile_lease_until=$2,updated_at=$1
 		FROM due WHERE e.session_id=due.session_id AND e.effect_id=due.effect_id RETURNING e.*

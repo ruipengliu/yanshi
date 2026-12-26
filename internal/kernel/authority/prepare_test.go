@@ -150,7 +150,7 @@ func TestRequiresPrepareReconcileReconstruction(t *testing.T) {
 	}
 	st := &session.State{
 		SessionID: sid, Created: &v2.SessionCreated{BusinessLine: "bl"},
-		Target: &v2.TargetRef{TargetId: "tgt", Version: "v1"}, DispatchedEffects: map[string]bool{eid: true},
+		Target: &v2.TargetRef{TargetId: "tgt", Version: "v1"}, EffectStates: session.NewEffectIndex(map[string]session.EffectTrack{eid: {Dispatched: true}}),
 	}
 	pol, err := r.ResolveEffect(ctx, st, &v2.EffectIntent{
 		IntentId: eid, Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "charge", CapabilityVersion: "1", Recipient: "billing-svc", Resource: "invoice",

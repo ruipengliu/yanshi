@@ -88,10 +88,10 @@ func (h *harness) createAndRun(ctx context.Context, sid, inputID, text string) (
 		if err != nil {
 			return nil, sid, err
 		}
-		if ex, ok := st.Executions[sub.ExecID]; ok && ex.Status == session.ExecutionDone {
+		if ex := st.Executions.Get(sub.ExecID); ex != nil && ex.Status == session.ExecutionDone {
 			return st, sid, nil
 		}
-		if ex, ok := st.Executions[sub.ExecID]; ok && (ex.Status == session.ExecutionFailed || ex.Status == session.ExecutionInterrupted) {
+		if ex := st.Executions.Get(sub.ExecID); ex != nil && (ex.Status == session.ExecutionFailed || ex.Status == session.ExecutionInterrupted) {
 			return st, sid, fmt.Errorf("execution %s ended with status %s (%s)", sub.ExecID, ex.Status, ex.FailureCode)
 		}
 		if !did {
@@ -106,8 +106,8 @@ func (h *harness) testSingleTurnExecution(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(st.Executions) != 1 {
-		return fmt.Errorf("expected 1 execution, got %d", len(st.Executions))
+	if st.Executions.Len() != 1 {
+		return fmt.Errorf("expected 1 execution, got %d", st.Executions.Len())
 	}
 	return nil
 }
@@ -188,8 +188,8 @@ func (h *harness) testMultiTurnFollowup(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("turn 2: %w", err)
 	}
-	if len(st.Executions) != 2 {
-		return fmt.Errorf("expected 2 executions after follow-up, got %d", len(st.Executions))
+	if st.Executions.Len() != 2 {
+		return fmt.Errorf("expected 2 executions after follow-up, got %d", st.Executions.Len())
 	}
 	return nil
 }

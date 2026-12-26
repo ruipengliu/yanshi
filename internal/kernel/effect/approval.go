@@ -264,13 +264,29 @@ func (e Effect) CheckApprovalLifetime(domain string, keys *auth.KernelKeyring, n
 	if !e.UpdatedAt.IsZero() && !now.Before(e.UpdatedAt.Add(MaxApprovalTTL)) {
 		return auth.ErrApprovalExpired
 	}
+	return e.verifyStoredApproval(domain, keys)
+}
+
+// CheckDispatchApproval 核查首投凭证，只能用于报告已派发动作的审批状态。
+// 首投后 UpdatedAt 还会变化，不能用它推断到期时间。真正重投仍需 VerifyDispatch。
+func (e Effect) CheckDispatchApproval(domain string, keys *auth.KernelKeyring) error {
+	if e.ApprovalProofID == "" || e.DispatchStage != DispatchStarted || e.DeliveryNo <= 0 {
+		return ErrInvalid
+	}
+	return e.verifyStoredApproval(domain, keys)
+}
+
+func (e Effect) verifyStoredApproval(domain string, keys *auth.KernelKeyring) error {
 	if keys == nil {
 		return ErrInvalid
 	}
 	target := ApprovalTarget{Key: e.Key, Audience: e.AdapterID, CapabilityVersion: e.CapabilityVersion,
 		Resource: e.Resource, Approver: e.ApprovalApprover, RevocationEpoch: e.ApprovalRevocationEpoch}
 	binding := ApprovalBinding{ParamsSHA256: e.ParamsSHA256, ProjectionSHA256: e.ProjectionSHA256}
-	_, err := keys.VerifyApprovalProof(e.ApprovalProofToken, domain, tokenBinding(target, binding))
+	lifetime, err := keys.VerifyApprovalProof(e.ApprovalProofToken, domain, tokenBinding(target, binding))
+	if err == nil && lifetime.JTI != e.ApprovalProofID {
+		return ErrInvalid
+	}
 	return err
 }
 

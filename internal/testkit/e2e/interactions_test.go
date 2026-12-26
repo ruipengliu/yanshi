@@ -39,8 +39,8 @@ var errInteractionReplyLost = errors.New("transaction committed but reply was lo
 
 type lostInputReply struct{ eventlog.WakingLog }
 
-func (w lostInputReply) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	n, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+func (w lostInputReply) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	n, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
 	if err == nil {
 		err = errInteractionReplyLost
 	}
@@ -411,7 +411,7 @@ func checkPersistentResponse(t *testing.T, stores wiring.Stores, sid string, clk
 	executionMust(t, s.RespondInteraction(ctx, sid, a.response))
 	executionMust(t, core.Store.Sync(ctx, st))
 	var closeEvs []*v2.Event
-	for _, ex := range st.Executions {
+	for _, ex := range st.Executions.All {
 		if ex != nil && ex.Active {
 			closeEvs = append(closeEvs, &v2.Event{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: ex.ExecID, By: "user"}}})
 		}
@@ -547,9 +547,9 @@ type countedInteractionWake struct {
 	calls *int
 }
 
-func (w countedInteractionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, class workqueue.Class, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w countedInteractionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	*w.calls++
-	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, class, envelopes, events...)
+	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
 }
 
 func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string, clk *clock.Fake, gen ids.Generator) {

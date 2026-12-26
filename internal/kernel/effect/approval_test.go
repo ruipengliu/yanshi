@@ -194,15 +194,24 @@ func TestApprovalConsumption(t *testing.T) {
 		must(t, err)
 		approve, err := a.VerifyApproval(ctx, r, proof.Token, in)
 		must(t, err)
-		_, err = ledger.Approve(ctx, e.Key, approve)
+		ready, err := ledger.Approve(ctx, e.Key, approve)
 		must(t, err)
+		must(t, ready.CheckApprovalLifetime(in.Domain, r, c.Now()))
+		if err := ready.CheckDispatchApproval(in.Domain, r); !errors.Is(err, effect.ErrInvalid) {
+			t.Fatalf("checked unsent approval as dispatched: %v", err)
+		}
 		if _, err := ledger.MarkDispatchStarted(ctx, e.Key, effect.Dispatch{Proof: approve}); err == nil {
 			t.Fatal("approval-stage proof used to dispatch")
 		}
 		dispatch, err := a.VerifyDispatch(ctx, r, proof.Token, in)
 		must(t, err)
-		_, err = ledger.MarkDispatchStarted(ctx, e.Key, effect.Dispatch{Proof: dispatch})
+		sent, err := ledger.MarkDispatchStarted(ctx, e.Key, effect.Dispatch{Proof: dispatch})
 		must(t, err)
+		must(t, sent.CheckDispatchApproval(in.Domain, r))
+		sent.ApprovalProofID += "-other"
+		if err := sent.CheckDispatchApproval(in.Domain, r); !errors.Is(err, effect.ErrInvalid) {
+			t.Fatalf("accepted different approval ID: %v", err)
+		}
 		execute, err := a.VerifyExecution(ctx, r, proof.Token, in)
 		must(t, err)
 		must(t, ledger.ConsumeApproval(ctx, e.Key, execute))

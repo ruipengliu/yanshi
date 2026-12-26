@@ -214,22 +214,11 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 				} else if _, tracked := callFacts[cause]; tracked && e.GetInputAccepted().GetFromCall() != "" {
 					delete(callFacts, cause)
 					event = e
-				} else if event == nil {
-					if pa := e.GetProposalAccepted(); pa != nil &&
-						(pa.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE ||
-							pa.GetControlKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL) {
-						event = &v2.Event{
-							Seq:       e.GetSeq(),
-							Time:      e.GetTime(),
-							SessionId: e.GetSessionId(),
-							Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
-								ExecId:      pa.GetExecId(),
-								EffectIds:   slices.Clone(pa.GetEffectIds()),
-								ControlKind: pa.GetControlKind(),
-								FailureCode: pa.GetFailureCode(),
-							}},
-						}
-					}
+				} else if event.GetProposalAccepted() != nil {
+					// 仅通话协调方需要关联动作和失败码。公开投影已隔离内部提案。
+					visible := event.GetProposalAccepted()
+					visible.EffectIds = slices.Clone(e.GetProposalAccepted().GetEffectIds())
+					visible.FailureCode = e.GetProposalAccepted().GetFailureCode()
 				}
 			}
 			if event != nil {
@@ -354,7 +343,7 @@ func Project(e *v2.Event, aud Audience) (*v2.Event, bool) {
 		*v2.Event_CallEnded, *v2.Event_DecisionMade, *v2.Event_ScheduleCreated,
 		*v2.Event_ScheduleCancelled, *v2.Event_ScheduleFired, *v2.Event_ScheduleSkipped,
 		*v2.Event_ArtifactCopied, *v2.Event_StreamEvidenceRecorded,
-		*v2.Event_OutputDelivered, *v2.Event_OutputBlocked:
+		*v2.Event_OutputDelivered, *v2.Event_OutputBlocked, *v2.Event_ProposalAccepted:
 	default:
 		return nil, false
 	}
@@ -363,6 +352,17 @@ func Project(e *v2.Event, aud Audience) (*v2.Event, bool) {
 		return nil, false
 	}
 	switch p := payload.(type) {
+	case *v2.Event_ProposalAccepted:
+		// 只公开执行状态。快照、动作列表、失败原因和未知字段不得从提案透传。
+		m := p.ProposalAccepted
+		if m.GetExecId() == "" || (m.GetControlKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE &&
+			m.GetControlKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL) {
+			return nil, false
+		}
+		return &v2.Event{Id: e.GetId(), SessionId: e.GetSessionId(), Seq: e.GetSeq(), Time: publicTime(e.GetTime()),
+			Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
+				ExecId: m.GetExecId(), ControlKind: m.GetControlKind(),
+			}}}, true
 	case *v2.Event_StreamEvidenceRecorded:
 		if p.StreamEvidenceRecorded == nil {
 			return nil, false
@@ -409,12 +409,16 @@ func Project(e *v2.Event, aud Audience) (*v2.Event, bool) {
 	return cp, true
 }
 
+func publicTime(stamped *timestamppb.Timestamp) *timestamppb.Timestamp {
+	if stamped == nil || !stamped.IsValid() {
+		return nil
+	}
+	return timestamppb.New(stamped.AsTime())
+}
+
 // publicInteraction 只披露经 L0 提交的交互状态控制字段。作用域、业务类型、响应主体和受控载荷均由权威路径持有。
 func publicInteraction(e *v2.Event) *v2.Event {
-	var at *timestamppb.Timestamp
-	if stamped := e.GetTime(); stamped != nil && stamped.IsValid() {
-		at = timestamppb.New(stamped.AsTime())
-	}
+	at := publicTime(e.GetTime())
 	if p, ok := e.GetPayload().(*v2.Event_InteractionOpened); ok && p != nil {
 		m := p.InteractionOpened
 		if m.GetInteractionId() == "" || m.GetVersion() == 0 {

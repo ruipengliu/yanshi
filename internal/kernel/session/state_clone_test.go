@@ -20,14 +20,14 @@ func cloneFixture(t testing.TB, n int) *State {
 		t.Fatal(err)
 	}
 	st.Schedules = make(map[string]*Schedule, n)
-	st.DispatchedEffects = make(map[string]bool, n)
-	st.EffectDisclosures = make(map[string][]byte, n)
 	for i := range n {
 		id := fmt.Sprintf("id-%d", i)
-		st.setExecution(id, Execution{ExecID: id, Status: ExecutionDone, ExactSnapshot: []byte("snapshot"), EffectIDs: []string{id}})
-		st.setEffectTrack(id, pendingEffect)
-		st.DispatchedEffects[id] = true
-		st.EffectDisclosures[id] = []byte(`{"PolicyVersion":"v1","ReceiverID":"peer"}`)
+		st.setExecution(Execution{ExecID: id, RootExecID: id, Status: ExecutionDone, ExactSnapshot: []byte("snapshot"), EffectIDs: []string{id}})
+		track := pendingEffect
+		track.ownerID = id
+		track.Dispatched = true
+		track.Disclosure = []byte(`{"PolicyVersion":"v1","ReceiverID":"peer"}`)
+		st.setEffectTrack(id, track)
 		st.Schedules[id] = &Schedule{Created: &v2.ScheduleCreated{ScheduleId: id}}
 	}
 	st.Schedules["id-0"].NextDue = time.Unix(100, 0)
@@ -165,22 +165,22 @@ func TestStateCloneBatchIsolation(t *testing.T) {
 	if err := st.Check(proposal, dispatch, proposal); err == nil {
 		t.Fatal("Check accepted duplicate proposal")
 	}
-	if _, err := st.after(proposal, dispatch, proposal); err == nil {
+	if _, _, err := st.prepareCommit(proposal, dispatch, proposal); err == nil {
 		t.Fatal("after accepted duplicate proposal")
 	}
 	if !proto.Equal(st.Snapshot(), before) {
 		t.Fatal("trial append changed original projection")
 	}
-	next, err := st.after(proposal, dispatch)
+	next, _, err := st.prepareCommit(proposal, dispatch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(next.EffectDisclosures["new"]) != "{}" || !next.DispatchedEffects["new"] {
+	if string(next.EffectStates.Get("new").Disclosure) != "{}" || !next.EffectStates.Get("new").Dispatched {
 		t.Fatal("missing new effect")
 	}
 	grandchild := next.Clone()
 	applyCloneEvents(t, next, cloneDispatch("later"))
-	if grandchild.DispatchedEffects["later"] || !proto.Equal(st.Snapshot(), before) {
+	if grandchild.EffectStates.Get("later").Dispatched || !proto.Equal(st.Snapshot(), before) {
 		t.Fatal("nested clone leaked a dispatch")
 	}
 }
@@ -206,4 +206,87 @@ func TestStateConcurrentClone(t *testing.T) {
 	if !proto.Equal(st.Snapshot(), before) {
 		t.Fatal("concurrent clone changed original projection")
 	}
+}
+
+func TestProposalCheckMatchesApply(t *testing.T) {
+	base := cloneFixture(t, 8)
+	for _, tc := range []struct {
+		name   string
+		change func(*State, *v2.Event)
+		valid  bool
+	}{
+		{"continue", func(*State, *v2.Event) {}, true},
+		{"closed", func(st *State, _ *v2.Event) { st.Closed = &v2.SessionClosed{} }, false},
+		{"wrong session", func(_ *State, e *v2.Event) { e.SessionId = "another" }, false},
+		{"gap", func(_ *State, e *v2.Event) { e.Seq++ }, false},
+		{"wrong epoch", func(_ *State, e *v2.Event) { e.GetProposalAccepted().ExecEpoch++ }, false},
+		{"disclosure missing", func(_ *State, e *v2.Event) { e.Envelope.Mandatory[0].Value = []byte("{}") }, false},
+		{"wait", func(_ *State, e *v2.Event) {
+			m := e.GetProposalAccepted()
+			m.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+			m.WaitEffectIds = []string{"new"}
+		}, true},
+		{"unknown effect", func(_ *State, e *v2.Event) {
+			m := e.GetProposalAccepted()
+			m.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
+			m.WaitEffectIds = []string{"missing"}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := base.Clone()
+			e := cloneProposal()
+			e.Seq, e.SessionId = st.Seq+1, st.SessionID
+			tc.change(st, e)
+			before := proto.CloneOf(st.Snapshot())
+			check := st.Check(e)
+			if !proto.Equal(st.Snapshot(), before) {
+				t.Fatal("Check mutated state")
+			}
+			apply := st.Apply(e)
+			if (check == nil) != tc.valid || (apply == nil) != tc.valid {
+				t.Fatalf("check=%v apply=%v", check, apply)
+			}
+			if apply != nil && !proto.Equal(st.Snapshot(), before) {
+				t.Fatal("rejected proposal mutated state")
+			}
+		})
+	}
+}
+
+func TestActiveIndexAcrossForkAndRestore(t *testing.T) {
+	base, err := Reduce(build(created(), requested("z"), requested("a"), requested("m")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHead := func(st *State, want string) {
+		t.Helper()
+		active := st.Active()
+		if want == "" {
+			if active != nil || st.HasActiveInputExecution() || len(st.Executions.active) != 0 {
+				t.Fatal("expected empty active index")
+			}
+			return
+		}
+		if active == nil || active != st.Executions.Get(want) || !active.Active || !st.HasActiveInputExecution() {
+			t.Fatalf("active=%v want %s", active, want)
+		}
+	}
+	assertHead(base, "a")
+	fork := base.Clone()
+	applyCloneEvents(t, fork, interrupted("a"))
+	assertHead(fork, "m")
+	assertHead(base, "a")
+	restored, err := FromSnapshot(fork.Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertHead(restored, "m")
+	applyCloneEvents(t, restored, interrupted("m"))
+	assertHead(restored, "z")
+	applyCloneEvents(t, restored, interrupted("z"))
+	assertHead(restored, "")
+	applyCloneEvents(t, restored, requested("b"))
+	assertHead(restored, "b")
+	assertHead(fork, "m")
+	assertHead(base, "a")
 }

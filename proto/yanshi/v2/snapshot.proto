@@ -61,6 +61,8 @@ message ExecutionSnapshot {
   google.protobuf.Timestamp suspended_until = 22;
   bool resume = 23;
   string parent_exec_id = 24;
+  // 首次可发出完成提醒的事件序号。后续证据更正不重复提醒。
+  uint64 first_result_seq = 25;
 }
 
 message EffectStateSnapshot {

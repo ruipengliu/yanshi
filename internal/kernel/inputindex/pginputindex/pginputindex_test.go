@@ -72,3 +72,67 @@ func TestAdvanceWatermarkInAppendTransaction(t *testing.T) {
 		t.Fatalf("回滚后水位发生改变: %v, %v", st, err)
 	}
 }
+
+// 追加只在连续水位上写入接受记录。旧根来自前页时，单条 SQL 不得猜测其位置。
+func TestInputAppendRoundTripsAndCausality(t *testing.T) {
+	const sid = "ses_v1_000_000_causal"
+	ctx := t.Context()
+	pool, _ := pgtest.Fresh(t)
+	s := pginputindex.Store{Pool: pool}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	counter := &countedTx{Tx: tx}
+	joined := pg.WithTx(ctx, pool, counter)
+	ts := timestamppb.New(time.Unix(1700000000, 0))
+	page := func(after uint64, events ...*v2.Event) {
+		t.Helper()
+		counter.roundTrips = 0
+		if err := s.IndexAppend(joined, sid, after, events); err != nil {
+			t.Fatal(err)
+		}
+		if counter.roundTrips != 1 {
+			t.Fatalf("append after %d took %d round trips", after, counter.roundTrips)
+		}
+	}
+	plain := &v2.Event{Time: ts, Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{}}}
+	input := func(id string, steered bool) *v2.Event {
+		return &v2.Event{Id: "e-" + id, Time: ts, Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "run", InputId: id, Steered: steered}}}
+	}
+	check := func(id string, through, seq uint64) {
+		t.Helper()
+		rows, err := s.Lookup(joined, sid, id, through)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if seq == 0 {
+			if len(rows) != 0 {
+				t.Fatal("index crossed a gap or rewrote an old page")
+			}
+			return
+		}
+		if len(rows) != 1 || rows[0].CausalRootSeq != 2 || rows[0].AcceptedSeq != seq || rows[0].EventID != "e-"+id || rows[0].RunID != "run" {
+			t.Fatalf("incorrect input index for %s", id)
+		}
+	}
+	page(0, plain)
+	page(2, input("gap", false))
+	page(1, input("first", false))
+	page(1, input("stale", false))
+	page(0, plain)
+	check("first", 2, 2)
+	if err := s.IndexAppend(joined, sid, 2, []*v2.Event{input("steer", true)}); err != nil {
+		t.Fatal(err)
+	}
+	check("steer", 3, 3)
+	check("gap", 3, 0)
+	check("stale", 3, 0)
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.HasSession(ctx, sid); err != nil || ok {
+		t.Fatalf("index survived rollback: %v", err)
+	}
+}
