@@ -16,7 +16,7 @@
 
 业务与直连池建立连接时核验主库可写、`fsync` 与 `full_page_writes` 已开启，并要求 `synchronous_commit` 等待本地 WAL 刷盘。经事务代理时，须保证所有后端、账号和事务的设置都满足同一条件。建连检查无法覆盖后续配置变化。涉及副本容灾时，按 [PostgreSQL 的提交语义](https://www.postgresql.org/docs/16/runtime-config-wal.html#GUC-SYNCHRONOUS-COMMIT) 另行核对提交模式、同步副本与故障域，参见[主备演练](../deploy/failover/README.md)。
 
-1. 升级前用原版工具完成所有排空或接收中的迁槽，停掉旧写者与调度任务。用目标版本的 `yanshi migrate -shards "$YANSHI_SHARDS"` 初始化或校验所有分片，确认每个分片都已应用 `0002_receipt_metadata.sql`、`0003_session_barrier.sql`、`0004_queue_fences.sql`、`0005_event_notifications.sql` 和 `0006_creation_replays.sql`。正在迁槽时切换会被拒绝。先在同规模副本上测并发写延迟和 WAL，安排发布窗口。迁移器和启动检查要求版本记录依次匹配目标程序内置的迁移，未知版本、历史缺口、同号文件都会被拒绝。分片迁移先核对全部 SQL 与直连路径指向同一可写主库和 schema，迁移本身逐库提交。运行账号需要访问新增表并可执行锁定读。迁槽使用可建临时表和调整序列的直连账号。
+1. 升级前用原版工具完成所有排空或接收中的迁槽，停掉旧写者与调度任务。用目标版本的 `yanshi migrate -shards "$YANSHI_SHARDS"` 初始化或校验所有分片，确认每个分片都已应用 `0002_receipt_metadata.sql`、`0003_session_barrier.sql`、`0004_queue_fences.sql`、`0005_event_notifications.sql`、`0006_creation_replays.sql` 和 `0007_user_read_fences.sql`。正在迁槽时切换会被拒绝。先在同规模副本上测并发写延迟和 WAL，安排发布窗口。迁移器和启动检查要求版本记录依次匹配目标程序内置的迁移，未知版本、历史缺口、同号文件都会被拒绝。分片迁移先核对全部 SQL 与直连路径指向同一可写主库和 schema，迁移本身逐库提交。运行账号需要访问新增表并可执行锁定读。使用可写主库和读已提交隔离级别，确认运行账号可对 `slot_fences` 取得 `ROW EXCLUSIVE` 表锁。预检两侧的 `slot_change` 触发器和共享锁容量，按最大并发迁槽批次以及首次绑定的 1,024 个槽位留出余量。迁槽使用可建临时表和调整序列的直连账号。
 2. 升级全部写者和后台任务并确认目标槽位已在目标库封写，再启动迁槽。核对当前路由确实将该批槽位交给源库，目标尚未服务这些槽位。确认没有旧版未完成的迁槽和预复制残留。命令会检查两个数据库的身份、目标分片号、表结构和新批次目标数据。它无法替代对部署路由的核对。
 3. 预检并选择能在停写预算内处理的一小批槽位。会话与用户索引可能属于不同槽位。确认对象存储仍可访问。数据库直连参数可使用独立的 PostgreSQL service 配置，避免在进程列表中暴露密码。服务启动亦支持声明式 `-config yanshi.yaml`（严格校验未知字段，显式命令行参数优先）。
 

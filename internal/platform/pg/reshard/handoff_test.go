@@ -345,3 +345,25 @@ func TestMoveSlotsDrainBlocksNewSessionAndAbort(t *testing.T) {
 		t.Fatalf("new session seq=1 still blocked after AbortDrain: %v", err)
 	}
 }
+
+func TestMoveSlotsRequiresReadGuard(t *testing.T) {
+	ctx := t.Context()
+	src, _ := pgtest.Fresh(t)
+	dst, _ := pgtest.Fresh(t)
+	_, sid, slot := pickUserAndSession(t, func(s int) bool { return s < 128 })
+	slots := []int{slot}
+	mustSucceed(t, pg.SetSlotFences(ctx, dst, slots, shard.SlotFenced, 0))
+	_, err := dst.Exec(ctx, "ALTER TABLE slot_fences DISABLE TRIGGER slot_change")
+	mustSucceed(t, err)
+	defer func() {
+		_, err := dst.Exec(ctx, "ALTER TABLE slot_fences ENABLE ALWAYS TRIGGER slot_change")
+		mustSucceed(t, err)
+	}()
+	if _, err := reshard.MoveSlots(ctx, src, dst, slots, reshard.Options{TargetShard: 1, DryRun: true}); err == nil || !strings.Contains(err.Error(), "invalid slot change guard") {
+		t.Fatalf("disabled read guard: %v", err)
+	}
+	mustSucceed(t, pg.CheckSlotFence(ctx, src, sid))
+	if err := pg.CheckSlotFence(ctx, dst, sid); !shard.IsFenced(err) {
+		t.Fatalf("destination unexpectedly open: %v", err)
+	}
+}

@@ -106,6 +106,7 @@ func TestKernelMigrationsExcludeVectorAndMemory(t *testing.T) {
 		"migrations/0004_queue_fences.sql",
 		"migrations/0005_event_notifications.sql",
 		"migrations/0006_creation_replays.sql",
+		"migrations/0007_user_read_fences.sql",
 	}
 	if !slices.Equal(files, want) {
 		t.Fatalf("expected kernel migrations %v, got %v", want, files)
