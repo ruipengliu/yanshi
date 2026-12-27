@@ -32,13 +32,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/model/echo"
+	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/internal/testkit/conformance"
 	sdkadapter "github.com/ruipengliu/yanshi/sdk/go/adapter"
 	sdkkernel "github.com/ruipengliu/yanshi/sdk/go/kernel"
@@ -164,12 +165,11 @@ type polyEnv struct {
 	adapterSrv   *httptest.Server
 }
 
-func newPolyglotEnv(t *testing.T) *polyEnv {
+func newPolyglotEnv(t *testing.T, st wiring.Stores) *polyEnv {
 	t.Helper()
 	ctx := t.Context()
 	clk := clock.Real{}
 	keys := deploymentKeys(clk)
-	st := wiring.Memory(clk)
 	tokens := testOutboxCodec(t)
 	gw := model.NewGateway()
 	gw.Register("echo", echo.Provider{})
@@ -411,25 +411,26 @@ func (e *polyEnv) mintControlledDispatch(t *testing.T, intentID string, prepared
 	return row, d
 }
 
-func (e *polyEnv) seedOutbox(prefix string) []string {
+func (e *polyEnv) seedOutbox(sid string) []string {
 	e.t.Helper()
-	store := e.stores.Outbox.(*memoutbox.Store)
-	evs := []outbox.Envelope{
-		{
-			EnvelopeID: outbox.ID(prefix+"-s1", 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u",
-			SessionID: prefix + "-s1", Seq: 1, Kind: outbox.OutputDelivered,
-			ExecID: "exec-1", ProposalID: "prop-1", EffectID: "eff-1",
-		},
-		{
-			EnvelopeID: outbox.ID(prefix+"-s1", 2, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u",
-			SessionID: prefix + "-s1", Seq: 2, Kind: outbox.OutputBlocked,
-			ExecID: "exec-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
-		},
-	}
-	if err := store.Commit(e.t.Context(), evs, func() error { return nil }); err != nil {
-		e.t.Fatal(err)
-	}
-	return []string{evs[0].EnvelopeID, evs[1].EnvelopeID}
+	// 通过真实日志事务写入两类事件，三种 SDK 与两种存储共用同一组信封和水位断言。
+	st := &session.State{SessionID: sid}
+	executionMust(e.t, e.core.Store.Commit(e.t.Context(), st,
+		&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
+			BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "dev", Version: "1"},
+		}}},
+		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "1"}}},
+		&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+			EffectId: "eff-1", AdapterId: "output", CapabilityVersion: "1", DeliveryNo: 1, DispatchEpoch: 1,
+		}}},
+		&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+			ExecId: "exec", ProposalId: "prop-1", EffectId: "eff-1", ParamsJson: []byte(`{"text":"ok"}`),
+		}}},
+		&v2.Event{Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+			ExecId: "exec", ExecEpoch: 1, ProposalId: "prop-2", EffectId: "eff-2", Reason: "moderation_blocked",
+		}}},
+	))
+	return []string{outbox.ID(sid, 4, outbox.OutputDelivered), outbox.ID(sid, 5, outbox.OutputBlocked)}
 }
 
 func marshalDispatchJSON(t *testing.T, d *v2.ControlledDispatch) string {
@@ -442,7 +443,17 @@ func marshalDispatchJSON(t *testing.T, d *v2.ControlledDispatch) string {
 }
 
 func TestPolyglotInterop(t *testing.T) {
-	e := newPolyglotEnv(t)
+	runPolyglotInterop(t, wiring.Memory(clock.Real{}))
+}
+
+func TestPolyglotInteropPostgres(t *testing.T) {
+	pool, n := pgtest.Fresh(t)
+	runPolyglotInterop(t, wiring.Postgres(pool, n, clock.Real{}))
+}
+
+func runPolyglotInterop(t *testing.T, stores wiring.Stores) {
+	t.Helper()
+	e := newPolyglotEnv(t, stores)
 	outboxIDs := e.seedOutbox("ses_v1_000_000_poly")
 	// 只有同业务线的真实墓碑支持删除确认。缺少创建事实的会话可能还在创建中。
 	for _, line := range []string{"bl", "other"} {

@@ -43,6 +43,7 @@ test("Outbox recovery never rounds cursors", async () => {
   assert.equal(requests, 2);
 });
 const vectors = JSON.parse(readFileSync(new URL("../../../../testdata/outbox/contract.json", import.meta.url), "utf8")) as {
+  defaultKinds: string[];
   poll: {
     name: string;
     kinds?: string[];
@@ -60,6 +61,7 @@ const vectors = JSON.parse(readFileSync(new URL("../../../../testdata/outbox/con
 for (const tc of vectors.poll) {
   test(`Outbox poll ${tc.name}`, async () => {
     const requests: string[] = [];
+    const filters: string[][] = [];
     const store = new MemoryOutboxCheckpointStore();
     store.save("p", "old");
     const client = new OutboxClient({
@@ -68,6 +70,7 @@ for (const tc of vectors.poll) {
       kinds: tc.kinds,
       fetch: async (input) => {
         const url = new URL(String(input));
+        filters.push(url.searchParams.getAll("kinds"));
         if (url.pathname === "/v2/outbox/partitions") return Response.json(tc.discovery);
         requests.push(url.pathname + "?" + url.searchParams.get("token"));
         return Response.json(tc.page ?? {});
@@ -92,6 +95,10 @@ for (const tc of vectors.poll) {
       await assert.rejects(poll, OutboxError);
       assert.equal(calls, 0);
     } else assert.equal(await poll(), tc.delivered);
+    if (!tc.kinds?.length) {
+      assert.ok(filters.length > 0);
+      for (const kinds of filters) assert.deepEqual(kinds, vectors.defaultKinds);
+    }
     assert.deepEqual(requests, Array(tc.reads).fill("/v2/outbox/partitions/p/events?old"));
     assert.equal(store.load("p"), tc.cursor);
     assert.equal(store.load("off"), "");

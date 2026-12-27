@@ -2,7 +2,9 @@ package outbox_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -272,5 +274,20 @@ func TestOutputEnvelopes(t *testing.T) {
 		if err := outbox.Validate(env); err == nil {
 			t.Fatalf("invalid case %d accepted: %+v", i, env)
 		}
+	}
+}
+
+func TestOutboxDefaultFilterContract(t *testing.T) {
+	var contract struct{ DefaultKinds []outbox.Kind }
+	raw, err := os.ReadFile("../../../testdata/outbox/contract.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &contract); err != nil {
+		t.Fatal(err)
+	}
+	req, err := (outbox.Request{BusinessLine: "bl"}).Normalize()
+	if err != nil || len(contract.DefaultKinds) == 0 || !slices.Equal(req.Kinds, contract.DefaultKinds) {
+		t.Fatalf("server defaults: %v, want %v, err=%v", req.Kinds, contract.DefaultKinds, err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -19,7 +20,8 @@ import (
 // 三种 SDK 共用真实响应格式和相同的消费、丢回包及错误分类断言。
 func TestOutboxContract(t *testing.T) {
 	var vectors struct {
-		Poll []struct {
+		DefaultKinds []string
+		Poll         []struct {
 			Name, Cursor     string
 			Kinds            []string
 			Discovery, Page  json.RawMessage
@@ -43,6 +45,9 @@ func TestOutboxContract(t *testing.T) {
 		t.Run(tc.Name, func(t *testing.T) {
 			var reads atomic.Int32
 			client := contractClient(t, func(w http.ResponseWriter, r *http.Request) {
+				if len(tc.Kinds) == 0 && !slices.Equal(r.URL.Query()["kinds"], vectors.DefaultKinds) {
+					t.Error("unexpected default outbox filter")
+				}
 				if r.URL.Path == "/v2/outbox/partitions" {
 					_, _ = w.Write(tc.Discovery)
 					return

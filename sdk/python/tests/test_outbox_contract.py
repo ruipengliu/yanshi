@@ -46,6 +46,7 @@ def endpoint() -> Iterator[tuple[str, dict[str, Any]]]:
                 data = (case["raw"] + " " * case.get("pad", 0)).encode(case.get("encoding", "utf-8"))
             else:
                 status = 200
+                state["filters"].append(parse_qs(url.query).get("kinds"))
                 if url.path == "/v2/outbox/partitions":
                     data = json.dumps(case["discovery"]).encode()
                 else:
@@ -80,7 +81,7 @@ def run(result: Any) -> Any:
 @pytest.mark.parametrize("case", VECTORS["poll"], ids=lambda case: case["name"])
 def test_poll_contract(endpoint, asynchronous: bool, case: dict[str, Any]) -> None:
     base, state = endpoint
-    state.update(case=case, paths=[])
+    state.update(case=case, paths=[], filters=[])
     store = MemoryCheckpointStore({"p": "old"})
     consumer = (
         AsyncOutboxConsumer(AsyncOutboxClient(base, "bl", kinds=case.get("kinds")), store, limit=2)
@@ -108,6 +109,8 @@ def test_poll_contract(endpoint, asynchronous: bool, case: dict[str, Any]) -> No
     else:
         assert run(consumer.poll_once(handle)) == case["delivered"]
     assert state["paths"] == [("/v2/outbox/partitions/p/events", ["old"])] * case["reads"]
+    if not case.get("kinds"):
+        assert state["filters"] and all(kinds == VECTORS["defaultKinds"] for kinds in state["filters"])
     assert store.cursors == {"p": case["cursor"]}
 
 

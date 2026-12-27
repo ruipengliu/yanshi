@@ -1,4 +1,5 @@
 {
+  "defaultKinds": ["approval_requested", "execution_completed", "execution_failed", "session_closed", "session_deleted"],
   "poll": [
     {
       "name": "oversized-live-page",
