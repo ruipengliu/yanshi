@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"slices"
@@ -54,8 +55,14 @@ type Limits struct {
 	BreakerCooldown time.Duration
 }
 
-// Validate 拒绝会把全部并发份额留给后台 Run 的配置。
+// Validate 拒绝无效的资源限制以及会把全部并发份额留给后台 Run 的配置。
 func (l Limits) Validate() error {
+	if l.MaxConcurrency < 0 || l.RPS < 0 || math.IsNaN(l.RPS) || math.IsInf(l.RPS, 0) {
+		return errors.New("model concurrency and rps must be finite and non-negative")
+	}
+	if l.Timeout < 0 || l.Deadline < 0 || l.Retries < 0 || l.Backoff < 0 || l.MaxBackoff < 0 {
+		return errors.New("model timeouts and retry settings must be non-negative")
+	}
 	if l.MinBackground < 0 {
 		return errors.New("model min background must be non-negative")
 	}

@@ -3,12 +3,22 @@ package model
 import (
 	"context"
 	"errors"
+	"math"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
+
+func TestInvalidModelLimits(t *testing.T) {
+	for _, limit := range []Limits{{RPS: math.NaN()}, {RPS: math.Inf(1)}, {RPS: -1}, {MaxConcurrency: -1},
+		{Timeout: -1}, {Deadline: -1}, {Retries: -1}, {Backoff: -1}, {MaxBackoff: -1}} {
+		if limit.Validate() == nil {
+			t.Errorf("accepted invalid model limit: %+v", limit)
+		}
+	}
+}
 
 // scripted 依次返回 errs 中的错误（nil 表示成功）；emit 为真时失败前先输出一段增量。
 type scripted struct {
