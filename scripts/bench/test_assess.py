@@ -126,6 +126,38 @@ class AssessmentTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.check()
 
+    def test_queue_deadline_uses_cumulative_claims_including_warmup(self):
+        metric = 'yanshi_queue_wait_seconds_bucket{priority="interactive",queue="sessions",le="%s"} %s'
+        stats = [metric % ("0.05", "9.90e+02"), metric % ("+Inf", 1000)]
+        self.assertEqual(assess.queue_counts(stats, 50), (990, 1000))
+        for lines in (
+            stats[:1], stats[1:], stats + stats, [stats[0], metric % ("+Inf", 989)],
+            [*stats, metric % ("0.025", 991)],
+            [metric % ("0.05", 0), metric % ("+Inf", 0)],
+            [metric % ("0.05", "NaN"), stats[1]], [metric % ("0.05", 0.5), stats[1]],
+            [line.replace("interactive", "background") for line in stats],
+        ):
+            with self.subTest(lines=lines), self.assertRaises(ValueError):
+                assess.queue_counts(lines, 50)
+        with self.assertRaises(ValueError):
+            assess.queue_counts(stats, 49)
+
+    def test_memory_budget_needs_continuous_samples(self):
+        def row(t, rss=256, server=0):
+            return json.dumps({"unix_ms": t, "server": server,
+                               "values": None if rss is None else {"process_resident_memory_bytes": rss}})
+
+        samples = [row(10), row(5010, 512), row(10010)]
+        self.assertEqual(assess.sampled_rss(samples, 5, 15), 512)
+        for rows in (
+            [], samples[:2], [row(10), row(10010), row(15010)],
+            [row(10), row(10), row(5010)], [row(10), row(20), row(30)],
+            [row(10), row(5010, server=1), row(10010)],
+            *([row(10), row(5010, bad), row(10010)] for bad in (None, 0, True, math.inf)),
+        ):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                assess.sampled_rss(rows, 5, 15)
+
     def test_exit_status_and_private_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -133,19 +165,38 @@ class AssessmentTest(unittest.TestCase):
             marker = "private-marker"
             self.report["ErrorSamples"] = {"internal": marker}
 
-            def check_status(expected):
+            def check_status(expected, *extra):
                 for name, data in results:
                     (path / f"{name}.json").write_text(json.dumps(data), encoding="utf-8")
                 output = subprocess.run(
                     [sys.executable, "-B", assess.__file__, tmp, "--rate", "200", "--seconds", "5",
-                     "--min-success", "0.999", "--p99-ms", "250", "--p999-ms", "1000"],
+                     "--min-success", "0.999", "--p99-ms", "250", "--p999-ms", "1000", *extra],
                     capture_output=True, text=True, check=False,
                 )
                 self.assertEqual(output.returncode, expected)
                 self.assertNotIn(marker, output.stdout + output.stderr)
                 self.assertNotIn("Traceback", output.stderr)
+                if expected != 2:
+                    return json.loads(output.stdout)
 
             check_status(0)
+            self.cfg.update(processes="1", sample_every_seconds="5")
+            resources = ("--queue-p99-ms", "50", "--sampled-rss-mib", "128")
+            check_status(2, *resources)
+            histogram = 'yanshi_queue_wait_seconds_bucket{priority="interactive",queue="sessions",le="%s"} %d\n'
+            metrics = path / "metrics-0.txt"
+            metrics.write_text(histogram % ("0.05", 990) + histogram % ("+Inf", 1000), encoding="utf-8")
+            (path / "resources.jsonl").write_text(json.dumps({
+                "unix_ms": 100, "server": 0, "values": {"process_resident_memory_bytes": 128 * 2**20},
+            }), encoding="utf-8")
+            self.assertEqual(check_status(0, *resources)["queue_claims"], 1000)
+            metrics.write_text(histogram % ("0.05", 989) + histogram % ("+Inf", 1000), encoding="utf-8")
+            self.assertEqual(check_status(1, *resources[:-1], "127")["missed"], ["queue_p99", "sampled_rss"])
+            self.cfg["processes"] = "2"
+            check_status(2, *resources)
+            metrics.write_text(marker, encoding="utf-8")
+            self.cfg["processes"] = "1"
+            check_status(2, *resources)
             self.report["ScheduledLatencyMs"]["p99"] = 251
             check_status(1)
             self.cfg["rate"] = marker
