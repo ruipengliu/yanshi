@@ -9,7 +9,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Generator
 from dataclasses import dataclass, field
 from http.client import HTTPResponse
 from typing import Any, Callable, Protocol
@@ -387,16 +387,12 @@ class OutboxRecovery(Protocol):
     def confirm_deletion(self, session_id: str) -> None | Awaitable[None]: ...
 
 
-def _sync(value: Any) -> Any:
+def _sync(value: object) -> object:
     if inspect.isawaitable(value):
         if inspect.iscoroutine(value):
             value.close()
         raise OutboxError("awaitable callback requires AsyncOutboxConsumer")
     return value
-
-
-async def _resolve(value: Any) -> Any:
-    return await value if inspect.isawaitable(value) else value
 
 
 def _completed(value: Any) -> None:
@@ -419,6 +415,87 @@ def _cursor(value: str, retained: bool, recovery: OutboxRecovery | None) -> str:
     return value
 
 
+# 同步和异步入口共享一份进度规则。每个 yield 交出一次调用的返回值，入口
+# 负责等待并送回结果。读失败回到原调用点处理，写失败或取消直接中止本轮。
+@dataclass(frozen=True, slots=True)
+class _Subscription:
+    client: OutboxClient | AsyncOutboxClient
+    checkpoints: AsyncCheckpointStore
+    limit: int
+    recovery: OutboxRecovery | None
+    retained: bool
+
+    def __post_init__(self) -> None:
+        if type(self.limit) is not int or not 1 <= self.limit <= 200:
+            raise ValueError("invalid outbox page size")
+        if type(self.retained) is not bool or (self.retained and self.recovery is not None):
+            raise ValueError("choose a single outbox recovery mode")
+
+    def poll(
+        self, handle_events: Callable[[str, list[dict[str, Any]]], None | Awaitable[None]]
+    ) -> Generator[object, Any, int]:
+        view = yield self.client.discover()
+        delivered = 0
+        for handle, head in _ready_heads(view).items():
+            saved = yield self.checkpoints.load(handle)
+            token = _cursor(saved, self.retained, self.recovery)
+            if not token and self.recovery is not None:
+                yield from self._recover(handle, head, self.recovery)
+                continue
+            try:
+                page = yield self.client.read(handle, token=token, limit=self.limit)
+            except (OutboxExpiredError, OutboxEpochError, OutboxPartitionError):
+                if self.recovery is None:
+                    raise
+                # 分区视图可能已经过时，只使用重新发现的安全起点。
+                current = yield self.client.discover()
+                if head := _ready_heads(current).get(handle):
+                    yield from self._recover(handle, head, self.recovery)
+                continue
+            events = page.get("events", [])
+            if events:
+                count = len(events)
+                _completed((yield handle_events(handle, events)))
+                delivered += count
+            _completed((yield self.checkpoints.save(handle, page["nextToken"])))
+        return delivered
+
+    def _recover(self, handle: str, head: str, target: OutboxRecovery) -> Generator[object, Any, None]:
+        def recover_session(sid: str) -> Generator[object, Any, None]:
+            after = yield target.through_seq(sid)
+            if after is None:
+                return
+            snapshot = 0
+            while True:
+                try:
+                    page = yield self.client.facts(handle, head, sid, after, snapshot, self.limit)
+                except OutboxDeletedError:
+                    _completed((yield target.confirm_deletion(sid)))
+                    return
+                if page.get("outOfPartition"):
+                    return
+                after, snapshot = page["throughSeq"], page["snapshotSeq"]
+                _completed((yield target.apply_facts(sid, page.get("facts", []), after)))
+                if not page.get("more"):
+                    return
+
+        owner = ""
+        while owner := _next_id((yield target.next_account(owner)), owner):
+            cursor = ""
+            while True:
+                page = yield self.client.account(handle, head, owner, cursor, self.limit)
+                for sid in page.get("sessionIds", []):
+                    yield from recover_session(sid)
+                cursor = page.get("nextSession", "")
+                if not cursor:
+                    break
+        # 未出现在账户列表里不足以证明删除。确认完已知会话才能提交安全起点。
+        known = ""
+        while known := _next_id((yield target.next_known_session(known)), known):
+            yield from recover_session(known)
+        _completed((yield self.checkpoints.save(handle, head)))
+
+
 class OutboxConsumer:
     """Poll partitions with at-least-once delivery and a single writer per checkpoint.
 
@@ -434,77 +511,19 @@ class OutboxConsumer:
         self, client: OutboxClient, checkpoints: CheckpointStore, limit: int = 100, *,
         recovery: OutboxRecovery | None = None, start_from_retained: bool = False,
     ) -> None:
-        if type(limit) is not int or not 1 <= limit <= 200:
-            raise ValueError("invalid outbox page size")
-        if type(start_from_retained) is not bool or (start_from_retained and recovery is not None):
-            raise ValueError("choose a single outbox recovery mode")
-        self._client = client
-        self._checkpoints = checkpoints
-        self._limit = limit
-        self._recovery = recovery
-        self._retained = start_from_retained
+        self._subscription = _Subscription(client, checkpoints, limit, recovery, start_from_retained)
 
     def poll_once(self, handle_events: Callable[[str, list[dict[str, Any]]], None]) -> int:
         """Recover or poll each ready partition once, returning live envelopes delivered."""
-        disc = self._client.discover()
-        delivered = 0
-        for handle, head in _ready_heads(disc).items():
-            token = _cursor(_sync(self._checkpoints.load(handle)), self._retained, self._recovery)
-            if not token and self._recovery is not None:
-                self._recover(handle, head, self._recovery)
-                continue
-            try:
-                page = self._client.read(handle, token=token, limit=self._limit)
-            except (OutboxExpiredError, OutboxEpochError, OutboxPartitionError):
-                if self._recovery is None:
-                    raise
-                # 当前发现结果可能已经过时，重查后只处理仍可用的分区。
-                current = _ready_heads(self._client.discover()).get(handle)
-                if current:
-                    self._recover(handle, current, self._recovery)
-                continue
-            events = page.get("events", [])
-            if events:
-                count = len(events)
-                _completed(_sync(handle_events(handle, events)))
-                delivered += count
-            _completed(_sync(self._checkpoints.save(handle, page["nextToken"])))
-        return delivered
-
-    def _recover(self, handle: str, head: str, target: OutboxRecovery) -> None:
-        def recover_session(sid: str) -> None:
-            after = _sync(target.through_seq(sid))
-            if after is None:
-                return
-            snapshot = 0
+        steps = self._subscription.poll(handle_events)
+        try:
+            value: object = None
             while True:
-                try:
-                    page = self._client.facts(handle, head, sid, after, snapshot, self._limit)
-                except OutboxDeletedError:
-                    _completed(_sync(target.confirm_deletion(sid)))
-                    return
-                if page.get("outOfPartition"):
-                    return
-                after, snapshot = page["throughSeq"], page["snapshotSeq"]
-                _completed(_sync(target.apply_facts(sid, page.get("facts", []), after)))
-                if not page.get("more"):
-                    return
-
-        owner = ""
-        while owner := _next_id(_sync(target.next_account(owner)), owner):
-            cursor = ""
-            while True:
-                page = self._client.account(handle, head, owner, cursor, self._limit)
-                for sid in page.get("sessionIds", []):
-                    recover_session(sid)
-                cursor = page.get("nextSession", "")
-                if not cursor:
-                    break
-        # 未出现在账户列表里不足以证明删除。确认完已知会话才能提交安全起点。
-        known = ""
-        while known := _next_id(_sync(target.next_known_session(known)), known):
-            recover_session(known)
-        _completed(_sync(self._checkpoints.save(handle, head)))
+                value = _sync(steps.send(value))
+        except StopIteration as done:
+            return done.value
+        finally:
+            steps.close()
 
 
 class AsyncOutboxConsumer:
@@ -517,76 +536,24 @@ class AsyncOutboxConsumer:
         self, client: AsyncOutboxClient, checkpoints: AsyncCheckpointStore, limit: int = 100, *,
         recovery: OutboxRecovery | None = None, start_from_retained: bool = False,
     ) -> None:
-        if type(limit) is not int or not 1 <= limit <= 200:
-            raise ValueError("invalid outbox page size")
-        if type(start_from_retained) is not bool or (start_from_retained and recovery is not None):
-            raise ValueError("choose a single outbox recovery mode")
-        self._client = client
-        self._checkpoints = checkpoints
-        self._limit = limit
-        self._recovery = recovery
-        self._retained = start_from_retained
+        self._subscription = _Subscription(client, checkpoints, limit, recovery, start_from_retained)
 
     async def poll_once(
         self, handle_events: Callable[[str, list[dict[str, Any]]], None | Awaitable[None]]
     ) -> int:
         """Recover or poll each ready partition once, returning live envelopes delivered."""
-        disc = await self._client.discover()
-        delivered = 0
-        for handle, head in _ready_heads(disc).items():
-            token = _cursor(await _resolve(self._checkpoints.load(handle)), self._retained, self._recovery)
-            if not token and self._recovery is not None:
-                await self._recover(handle, head, self._recovery)
-                continue
-            try:
-                page = await self._client.read(handle, token=token, limit=self._limit)
-            except (OutboxExpiredError, OutboxEpochError, OutboxPartitionError):
-                if self._recovery is None:
-                    raise
-                # 当前发现结果可能已经过时，重查后只处理仍可用的分区。
-                current = _ready_heads(await self._client.discover()).get(handle)
-                if current:
-                    await self._recover(handle, current, self._recovery)
-                continue
-            events = page.get("events", [])
-            if events:
-                count = len(events)
-                _completed(await _resolve(handle_events(handle, events)))
-                delivered += count
-            _completed(await _resolve(self._checkpoints.save(handle, page["nextToken"])))
-        return delivered
-
-    async def _recover(self, handle: str, head: str, target: OutboxRecovery) -> None:
-        async def recover_session(sid: str) -> None:
-            after = await _resolve(target.through_seq(sid))
-            if after is None:
-                return
-            snapshot = 0
+        steps = self._subscription.poll(handle_events)
+        try:
+            pending = next(steps)
             while True:
                 try:
-                    page = await self._client.facts(handle, head, sid, after, snapshot, self._limit)
-                except OutboxDeletedError:
-                    _completed(await _resolve(target.confirm_deletion(sid)))
-                    return
-                if page.get("outOfPartition"):
-                    return
-                after, snapshot = page["throughSeq"], page["snapshotSeq"]
-                _completed(await _resolve(target.apply_facts(sid, page.get("facts", []), after)))
-                if not page.get("more"):
-                    return
-
-        owner = ""
-        while owner := _next_id(await _resolve(target.next_account(owner)), owner):
-            cursor = ""
-            while True:
-                page = await self._client.account(handle, head, owner, cursor, self._limit)
-                for sid in page.get("sessionIds", []):
-                    await recover_session(sid)
-                cursor = page.get("nextSession", "")
-                if not cursor:
-                    break
-        # 未出现在账户列表里不足以证明删除。确认完已知会话才能提交安全起点。
-        known = ""
-        while known := _next_id(await _resolve(target.next_known_session(known)), known):
-            await recover_session(known)
-        _completed(await _resolve(self._checkpoints.save(handle, head)))
+                    value = await pending if inspect.isawaitable(pending) else pending
+                except OutboxError as error:
+                    # 协议错误只能由发起读取的步骤解释，业务回调抛出的同类错误不得触发重扫。
+                    pending = steps.throw(error)
+                else:
+                    pending = steps.send(value)
+        except StopIteration as done:
+            return done.value
+        finally:
+            steps.close()

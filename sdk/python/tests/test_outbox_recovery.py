@@ -19,6 +19,7 @@ from yanshi.outbox import (
     OutboxClient,
     OutboxConsumer,
     OutboxError,
+    OutboxExpiredError,
 )
 
 V = json.loads((Path(__file__).resolve().parents[3] / "testdata/outbox/recovery.json").read_text())
@@ -214,3 +215,67 @@ def test_recovery_waits_for_application_writes(server, asynchronous: bool, step:
         run(consumer.poll_once(lambda _, __: None))
     assert len(state["calls"]) == (3 if step == "apply_facts" else len(V["pages"]))
     assert ckpt.load("p") == ""
+
+
+def test_cancelled_delivery_retains_checkpoint(server) -> None:
+    base, state = server
+    state.update(case={}, expired=False, reads=[], calls=[])
+    ckpt = MemoryCheckpointStore({"p": "safe"})
+    consumer = AsyncOutboxConsumer(AsyncOutboxClient(base, "bl"), ckpt)
+    seen = []
+
+    async def scenario() -> None:
+        entered = asyncio.Event()
+        committed = asyncio.Event()
+
+        async def handler(_handle: str, events: list[dict[str, Any]]) -> None:
+            seen.extend(e["envelopeId"] for e in events)
+            entered.set()
+            await committed.wait()
+
+        poll = asyncio.create_task(consumer.poll_once(handler))
+        async with asyncio.timeout(5):
+            await entered.wait()
+            poll.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await poll
+        assert ckpt.load("p") == "safe"
+        committed.set()
+        assert await consumer.poll_once(handler) == 1
+
+    asyncio.run(scenario())
+    assert ckpt.load("p") == "next"
+    assert state["reads"] == ["safe", "safe"] and seen == ["d", "d"]
+
+
+def test_async_store_failure_does_not_restart_recovery(server) -> None:
+    base, state = server
+    state.update(case={}, expired=False, reads=[], calls=[])
+
+    class Store:
+        attempts = 0
+        token = "safe"
+
+        async def load(self, handle: str) -> str:
+            return self.token
+
+        async def save(self, handle: str, token: str) -> None:
+            self.attempts += 1
+            await asyncio.sleep(0)
+            if self.attempts == 1:
+                raise OutboxExpiredError("application write failed")
+            self.token = token
+
+    store = Store()
+    consumer = AsyncOutboxConsumer(AsyncOutboxClient(base, "bl"), store, recovery=Replica())
+    seen = []
+
+    async def handle(_handle: str, events: list[dict[str, Any]]) -> None:
+        seen.extend(e["envelopeId"] for e in events)
+
+    with pytest.raises(OutboxExpiredError, match="application write failed"):
+        asyncio.run(consumer.poll_once(handle))
+    assert store.token == "safe"
+    assert asyncio.run(consumer.poll_once(handle)) == 1
+    assert state["reads"] == ["safe", "safe"] and seen == ["d", "d"]
+    assert store.token == "next" and not state["calls"]
