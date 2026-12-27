@@ -105,13 +105,35 @@
       "reads": 1, "delivered": 1, "cursor": "next"
     },
     {
+      "name": "not-subscribed-to-deletion",
+      "kinds": ["execution_completed"],
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"execution_completed","seq":"1"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "default-excludes-delivery",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"output_delivered","seq":"2","execId":"x","effectId":"f","proposalId":"p"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "explicit-excludes-default",
+      "kinds": ["output_delivered,output_blocked","approval_requested"],
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"execution_failed","seq":"2"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
       "name": "output-delivered",
+      "kinds": ["output_blocked,output_delivered","approval_requested"],
       "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
       "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"output_delivered","seq":"2","execId":"x","effectId":"f","proposalId":"p"}],"nextToken":"next"},
       "reads": 1, "delivered": 1, "cursor": "next"
     },
     {
       "name": "output-blocked",
+      "kinds": ["approval_requested","output_blocked"],
       "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
       "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"output_blocked","seq":"2","execId":"x","reason":"denied"}],"nextToken":"next"},
       "reads": 1, "delivered": 1, "cursor": "next"
@@ -172,12 +194,14 @@
     },
     {
       "name": "delivery-needs-effect",
+      "kinds": ["session_closed","output_delivered"],
       "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
       "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"output_delivered","seq":"2","execId":"x","proposalId":"p"}],"nextToken":"next"},
       "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
     },
     {
       "name": "blocked-needs-reason",
+      "kinds": ["session_closed","output_blocked"],
       "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
       "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"output_blocked","seq":"2","execId":"x"}],"nextToken":"next"},
       "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"

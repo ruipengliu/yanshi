@@ -88,6 +88,8 @@ export interface RecoverOutboxResult {
 export interface OutboxClientConfig {
   baseUrl: string;
   businessLine: string;
+  /** Defaults to execution completion and failure, approval requests, session closure and deletion.
+   * An envelope outside the selected kinds invalidates the entire page. */
   kinds?: string[];
   bearer?: () => string | Promise<string>;
   fetch?: typeof globalThis.fetch;
@@ -181,11 +183,9 @@ function responseError(status: number, raw: string, pointRead: boolean): OutboxE
   return generic;
 }
 
+const defaultKinds = ["execution_completed", "execution_failed", "approval_requested", "session_closed", "session_deleted"];
 const eventKinds = new Set([
-  "execution_completed",
-  "execution_failed",
-  "approval_requested",
-  "session_closed",
+  ...defaultKinds,
   "interaction_pending",
   "effect_unknown",
   "effect_reconciled",
@@ -267,7 +267,8 @@ export class OutboxClient {
       throw new OutboxError("invalid outbox baseUrl or businessLine");
     }
     this.#businessLine = cfg.businessLine;
-    this.#kinds = [...(cfg.kinds ?? [])];
+    const kinds = cfg.kinds?.length ? cfg.kinds : defaultKinds;
+    this.#kinds = [...new Set(kinds.flatMap((value) => value.split(",")))].sort();
     this.#bearer = cfg.bearer;
     this.#fetchFn = cfg.fetch ?? globalThis.fetch.bind(globalThis);
   }
@@ -284,7 +285,7 @@ export class OutboxClient {
     if ((page.events?.length ?? 0) > size) throw new OutboxError("oversized outbox page");
     if (!page.nextToken) throw new OutboxError("missing next token");
     for (const e of page.events ?? []) {
-      if (!validEnvelope(e, this.#businessLine)) throw new OutboxError("invalid outbox envelope");
+      if (!this.#kinds.includes(e.kind ?? "") || !validEnvelope(e, this.#businessLine)) throw new OutboxError("invalid outbox envelope");
     }
     return page;
   }

@@ -46,6 +46,8 @@ type Client struct {
 }
 
 // NewClient constructs a Client invoking bearer on each request so service tokens can rotate.
+// An empty filter selects execution completion and failure, approval requests, session closure
+// and deletion. An envelope outside the selected kinds invalidates the entire page.
 // Callers should configure request timeouts on httpClient. Redirects are never followed.
 func NewClient(baseURL, businessLine string, kinds []string, bearer func(context.Context) (string, error), httpClient *http.Client) (*Client, error) {
 	base, err := url.Parse(baseURL)
@@ -58,8 +60,15 @@ func NewClient(baseURL, businessLine string, kinds []string, bearer func(context
 	}
 	client := *httpClient
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if len(kinds) == 0 {
+		kinds = []string{"execution_completed", "execution_failed", "approval_requested", "session_closed", "session_deleted"}
+	} else {
+		// 网关允许重复参数和逗号分隔。请求与响应校验共用同一份过滤条件。
+		kinds = strings.Split(strings.Join(kinds, ","), ",")
+	}
+	slices.Sort(kinds)
 	return &Client{baseURL: strings.TrimRight(base.String(), "/"), businessLine: businessLine,
-		kinds: slices.Clone(kinds), bearer: bearer, http: &client}, nil
+		kinds: slices.Compact(kinds), bearer: bearer, http: &client}, nil
 }
 
 func (c *Client) Discover(ctx context.Context) (*v2.DiscoverOutboxResponse, error) {
@@ -72,7 +81,7 @@ func (c *Client) Read(ctx context.Context, handle, token string, limit int) (*v2
 	if err := c.get(ctx, handle, "events", pageQuery(token, limit), response); err != nil {
 		return nil, err
 	}
-	if err := validatePage(response, c.businessLine, limit); err != nil {
+	if err := validatePage(response, c.businessLine, c.kinds, limit); err != nil {
 		return nil, err
 	}
 	return response, nil

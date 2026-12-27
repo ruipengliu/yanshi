@@ -95,8 +95,9 @@ def _ready_heads(view: dict[str, Any]) -> dict[str, str]:
     return ready
 
 
+_DEFAULT_KINDS = ("execution_completed", "execution_failed", "approval_requested", "session_closed", "session_deleted")
 _EVENT_KINDS = frozenset({
-    "execution_completed", "execution_failed", "approval_requested", "session_closed",
+    *_DEFAULT_KINDS,
     "interaction_pending", "effect_unknown", "effect_reconciled", "effect_reconciled_after_close",
 })
 
@@ -165,7 +166,11 @@ def _check_facts(page: dict[str, Any], sid: str, after: int, pinned: int, limit:
 
 
 class OutboxClient:
-    """HTTP client targeting Yanshi Outbox v2 partition discovery, read, and recovery routes."""
+    """HTTP client for Outbox v2 partition discovery, reads, and recovery.
+
+    An empty filter selects execution completion and failure, approval requests,
+    session closure and deletion. An unexpected kind invalidates the entire page.
+    """
 
     def __init__(
         self,
@@ -187,7 +192,7 @@ class OutboxClient:
             raise ValueError("invalid outbox base_url or business_line")
         self._base_url = base_url.rstrip("/")
         self._business_line = business_line
-        self._kinds = list(kinds or [])
+        self._kinds = tuple(sorted({kind for value in kinds or _DEFAULT_KINDS for kind in value.split(",")}))
         self._bearer = bearer
         self._timeout = timeout
 
@@ -207,7 +212,7 @@ class OutboxClient:
         if not page.get("nextToken"):
             raise OutboxError("missing next token")
         for event in page.get("events", []):
-            if not _valid_envelope(event, self._business_line):
+            if event.get("kind") not in self._kinds or not _valid_envelope(event, self._business_line):
                 raise OutboxError("invalid outbox envelope")
         return page
 

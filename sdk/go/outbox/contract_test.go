@@ -21,6 +21,7 @@ func TestOutboxContract(t *testing.T) {
 	var vectors struct {
 		Poll []struct {
 			Name, Cursor     string
+			Kinds            []string
 			Discovery, Page  json.RawMessage
 			Invalid, Retry   bool
 			Reads, Delivered int
@@ -51,7 +52,7 @@ func TestOutboxContract(t *testing.T) {
 					t.Error("unexpected partition or cursor")
 				}
 				_, _ = w.Write(tc.Page)
-			})
+			}, tc.Kinds...)
 			store := &pollStore{checkpoint: Checkpoint{Phase: Follow, Cursor: "old"}, fail: tc.Retry}
 			poll := func() (int, error) {
 				c, err := NewConsumer(client, store, store, Options{PageSize: 2})
@@ -112,11 +113,11 @@ func TestOutboxContract(t *testing.T) {
 	}
 }
 
-func contractClient(t *testing.T, handler http.HandlerFunc) *Client {
+func contractClient(t *testing.T, handler http.HandlerFunc, kinds ...string) *Client {
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	c, err := NewClient(srv.URL, "bl", nil, nil, srv.Client())
+	c, err := NewClient(srv.URL, "bl", kinds, nil, srv.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

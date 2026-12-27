@@ -45,6 +45,7 @@ test("Outbox recovery never rounds cursors", async () => {
 const vectors = JSON.parse(readFileSync(new URL("../../../../testdata/outbox/contract.json", import.meta.url), "utf8")) as {
   poll: {
     name: string;
+    kinds?: string[];
     discovery: unknown;
     page?: unknown;
     reads: number;
@@ -64,6 +65,7 @@ for (const tc of vectors.poll) {
     const client = new OutboxClient({
       baseUrl,
       businessLine: "bl",
+      kinds: tc.kinds,
       fetch: async (input) => {
         const url = new URL(String(input));
         if (url.pathname === "/v2/outbox/partitions") return Response.json(tc.discovery);

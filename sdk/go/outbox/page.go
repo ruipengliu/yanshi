@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -17,7 +18,7 @@ func exceedsPage(n uint64, limit int) bool {
 }
 
 // 验证整页后才能开启业务事务。独立 Source 也要经过这道检查，不能信任它已做过 HTTP 校验。
-func validatePage(page *v2.ReadOutboxResponse, line string, limit int) error {
+func validatePage(page *v2.ReadOutboxResponse, line string, kinds []string, limit int) error {
 	if exceedsPage(uint64(len(page.GetEvents())), limit) {
 		return errors.New("outbox: oversized envelope page")
 	}
@@ -25,7 +26,7 @@ func validatePage(page *v2.ReadOutboxResponse, line string, limit int) error {
 		return errors.New("outbox: missing next token")
 	}
 	for _, e := range page.GetEvents() {
-		if (line != "" && e.GetBusinessLine() != line) || !validEnvelope(e) {
+		if (line != "" && e.GetBusinessLine() != line) || (kinds != nil && !slices.Contains(kinds, e.GetKind())) || !validEnvelope(e) {
 			return errors.New("outbox: invalid envelope")
 		}
 	}

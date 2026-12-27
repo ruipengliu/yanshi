@@ -253,7 +253,7 @@ func (c *Consumer) follow(ctx context.Context, key PartitionKey, p Checkpoint) (
 	if err != nil {
 		return 0, err
 	}
-	if err := validatePage(page, "", c.opts.PageSize); err != nil {
+	if err := validatePage(page, "", nil, c.opts.PageSize); err != nil {
 		return 0, err
 	}
 	next := p
