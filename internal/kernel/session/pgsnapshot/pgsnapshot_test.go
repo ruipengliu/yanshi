@@ -11,6 +11,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/pgsnapshot"
@@ -73,6 +74,16 @@ func TestStore(t *testing.T) {
 	snapshottest.Run(t, func(t *testing.T) session.Snapshots {
 		pool, _ := pgtest.Fresh(t)
 		return pgsnapshot.Store{Pool: pool}
+	})
+}
+
+func TestHeadRepair(t *testing.T) {
+	pool, n := pgtest.Fresh(t)
+	snapshottest.RunHeadRepair(t, pglog.New(pool, n), pgsnapshot.Store{Pool: pool}, func(t *testing.T, id string) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), `UPDATE session_snapshots SET data=$1 WHERE session_id=$2`, []byte{0xff}, id); err != nil {
+			t.Fatal(err)
+		}
 	})
 }
 

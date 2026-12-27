@@ -7,3 +7,12 @@ func Equal(a, b *State) bool {
 	sa, sb := a.Snapshot(), b.Snapshot()
 	return sa != nil && sb != nil && proto.Equal(sa, sb)
 }
+
+// CorruptSnapshot 只在测试中破坏帧，保留行身份和序号。
+func (s *MemSnapshots) CorruptSnapshot(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	row := s.m[id]
+	row.data = []byte{0xff}
+	s.m[id] = row
+}

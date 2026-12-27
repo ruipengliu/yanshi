@@ -26,8 +26,29 @@ var ErrSnapshotCorrupt = snapshotcodec.ErrCorrupt
 // Snapshots 存放每个 Session 最新的投影快照缓存（不是事实源）。
 type Snapshots interface {
 	Get(ctx context.Context, sessionID string) (*v2.SessionSnapshot, error)
+	// 序号只前进。同序号只允许用有效的当前投影修复损坏或过时的缓存。
 	Put(ctx context.Context, snap *v2.SessionSnapshot) error
 	Delete(ctx context.Context, sessionID string) error
+}
+
+// CanRepairSnapshot 仅用于同序号冲突。旧进程不能覆盖新版本，重放结果也必须能再次恢复。
+func CanRepairSnapshot(data []byte, next *v2.SessionSnapshot) bool {
+	if next.GetVersion() != ProjectionVersion || next.GetCreated().GetBusinessLine() == "" || next.GetCreated().GetEndUser() == "" {
+		return false
+	}
+	old, err := snapshotcodec.Decode(data, next.GetSessionId(), next.GetSeq())
+	if err == nil {
+		if old.GetVersion() > ProjectionVersion {
+			return false
+		}
+		if old.GetCreated() != nil {
+			if _, err := FromSnapshot(old); err == nil {
+				return false
+			}
+		}
+	}
+	_, err = FromSnapshot(next)
+	return err == nil
 }
 
 func ts(t time.Time) *timestamppb.Timestamp {

@@ -20,6 +20,11 @@ func TestMemSnapshots(t *testing.T) {
 	snapshottest.Run(t, func(*testing.T) session.Snapshots { return session.NewMemSnapshots() })
 }
 
+func TestMemHeadRepair(t *testing.T) {
+	snaps := session.NewMemSnapshots()
+	snapshottest.RunHeadRepair(t, memlog.New(), snaps, func(_ *testing.T, id string) { snaps.CorruptSnapshot(id) })
+}
+
 type failingSnapshotDeletions struct {
 	lifecycle.Deletions
 	err error
