@@ -43,7 +43,7 @@ def endpoint() -> Iterator[tuple[str, dict[str, Any]]]:
             if "status" in case:
                 state["paths"].append(url.path)
                 status = case["status"]
-                data = (case["raw"] + " " * case.get("pad", 0)).encode()
+                data = (case["raw"] + " " * case.get("pad", 0)).encode(case.get("encoding", "utf-8"))
             else:
                 status = 200
                 if url.path == "/v2/outbox/partitions":
@@ -54,6 +54,8 @@ def endpoint() -> Iterator[tuple[str, dict[str, Any]]]:
             self.send_response(status)
             if status == 307:
                 self.send_header("Location", "/redirect")
+            if case.get("truncated"):
+                self.send_header("Content-Length", str(len(data) + 1))
             self.end_headers()
             self.wfile.write(data)
 
@@ -138,3 +140,14 @@ def test_endpoint_and_error_privacy(cls) -> None:
         run(cls("https://example.invalid", "bl", bearer=token).discover())
     assert "private-marker" not in str(exc.value)
     assert exc.value.__cause__ is None
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-32"])
+@pytest.mark.parametrize("status", [200, 404])
+def test_outbox_rejects_non_utf8(endpoint, encoding: str, status: int) -> None:
+    base, state = endpoint
+    raw = '{"code":"not_found","reason":"outbox_session_not_found"}' if status == 404 else '{"throughSeq":"123"}'
+    state.update(case={"status": status, "raw": raw, "encoding": encoding}, paths=[])
+    with pytest.raises(OutboxError) as exc:
+        OutboxClient(base, "bl").facts("p", "head", "s")
+    assert type(exc.value) is OutboxError

@@ -354,7 +354,6 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
               proposalId: "pr1",
               targetId: "t1",
               targetVersion: "v1",
-              deletionRequestId: "dr1",
             },
           ],
           next_token: "tok2",
@@ -370,7 +369,7 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
     got.push(`${h}:${ev.envelopeId}:${ev.sessionId}:${ev.effectId}:${ev.targetId}:${ev.deletionRequestId}`);
   });
   assert.equal(count, 1);
-  assert.deepEqual(got, ["p0:env1:s1:ef1:t1:dr1"]);
+  assert.deepEqual(got, ["p0:env1:s1:ef1:t1:undefined"]);
   assert.equal(ckpt.load("p0"), "tok2");
 
   const disc = await client.discover();

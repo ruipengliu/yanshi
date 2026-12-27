@@ -314,6 +314,10 @@ def test_outbox_client_and_async_consumer() -> None:
                             "envelopeId": "env1",
                             "sessionId": "s1",
                             "kind": "output_delivered",
+                            "seq": "1",
+                            "execId": "exec",
+                            "proposalId": "proposal",
+                            "effectId": "effect",
                             "businessLine": "bl",
                         }
                     ],

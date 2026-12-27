@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,6 +28,7 @@ func TestOutboxContract(t *testing.T) {
 		Errors []struct {
 			Name, Op, Raw, Want string
 			Status, Pad         int
+			Truncated           bool
 		}
 	}
 	raw, err := os.ReadFile("../../../testdata/outbox/contract.json")
@@ -76,8 +78,12 @@ func TestOutboxContract(t *testing.T) {
 					t.Error("followed redirect")
 				}
 				w.Header().Set("Location", "/redirect")
+				body := tc.Raw + strings.Repeat(" ", tc.Pad)
+				if tc.Truncated {
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)+1))
+				}
 				w.WriteHeader(tc.Status)
-				_, _ = io.WriteString(w, tc.Raw+strings.Repeat(" ", tc.Pad))
+				_, _ = io.WriteString(w, body)
 			})
 			var err error
 			switch tc.Op {

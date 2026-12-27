@@ -75,9 +75,120 @@
       "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
       "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"4"},{"envelopeId":"incomplete","businessLine":"bl","sessionId":"s"}],"nextToken":"bad"},
       "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "minimal-deletion",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted"}],"nextToken":"next"},
+      "reads": 1, "delivered": 1, "cursor": "next"
+    },
+    {
+      "name": "deletion-request",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted","seq":"0","reason":"erased","deletionRequestId":"d"}],"nextToken":"next"},
+      "reads": 1, "delivered": 1, "cursor": "next"
+    },
+    {
+      "name": "ordinary-with-call-id",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"approval_requested","seq":"2","effectId":"call"}],"nextToken":"next"},
+      "reads": 1, "delivered": 1, "cursor": "next"
+    },
+    {
+      "name": "output-delivered",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"output_delivered","seq":"2","execId":"x","effectId":"f","proposalId":"p"}],"nextToken":"next"},
+      "reads": 1, "delivered": 1, "cursor": "next"
+    },
+    {
+      "name": "output-blocked",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"output_blocked","seq":"2","execId":"x","reason":"denied"}],"nextToken":"next"},
+      "reads": 1, "delivered": 1, "cursor": "next"
+    },
+    {
+      "name": "deletion-rejects-seq",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted","seq":"7"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "deletion-rejects-endUser",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted","endUser":"7"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "deletion-rejects-execId",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted","execId":"7"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "deletion-rejects-targetId",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted","targetId":"7"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "deletion-rejects-targetVersion",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted","targetVersion":"7"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "deletion-rejects-proposalId",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted","proposalId":"7"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "deletion-rejects-effectId",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted","effectId":"7"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "ordinary-needs-sequence",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_closed"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "ordinary-rejects-deletion",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"approval_requested","seq":"2","deletionRequestId":"d"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "delivery-needs-effect",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"output_delivered","seq":"2","execId":"x","proposalId":"p"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "blocked-needs-reason",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"output_blocked","seq":"2","execId":"x"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "unsupported-kind",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"private_unknown","seq":"2"}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "reject-nul-id",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"9007199254740993"},{"envelopeId":"e","businessLine":"bl","sessionId":"u\u0000x","kind":"session_deleted","execId":""}],"nextToken":"next"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
     }
   ],
   "errors": [
+    {"name":"surrogate-deletion","op":"facts","status":404,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_session_not_found\",\"error\":\"\\ud800\"}","want":"generic"},
+    {"name":"surrogate-token","op":"read","status":200,"raw":"{\"nextToken\":\"\\udc01\"}","want":"generic"},
+    {"name":"surrogate-error-key","op":"read","status":410,"raw":"{\"code\":\"gone\",\"reason\":\"outbox_epoch_changed\",\"\\ud800\":\"detail\"}","want":"generic"},
     {"name":"epoch","op":"read","status":410,"raw":"{\"code\":\"gone\",\"reason\":\"outbox_epoch_changed\"}","want":"epoch"},
     {"name":"expired","op":"read","status":410,"raw":"{\"code\":\"gone\",\"reason\":\"outbox_cursor_expired\"}","want":"expired"},
     {"name":"retired","op":"facts","status":404,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_unknown_partition\"}","want":"partition"},
@@ -92,6 +203,10 @@
     {"name":"unavailable","op":"facts","status":503,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_session_not_found\"}","want":"generic"},
     {"name":"redirect","op":"read","status":307,"raw":"{}","want":"generic"},
     {"name":"partial-content","op":"read","status":206,"raw":"{\"nextToken\":\"partial\"}","want":"generic"},
+    {"name":"null-field","op":"facts","status":404,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_session_not_found\",\"error\":null}","want":"generic"},
+    {"name":"truncated-epoch","op":"read","status":410,"raw":"{\"code\":\"gone\",\"reason\":\"outbox_epoch_changed\"}","truncated":true,"want":"generic"},
+    {"name":"truncated-missing","op":"facts","status":404,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_session_not_found\"}","truncated":true,"want":"generic"},
+    {"name":"truncated-page","op":"read","status":200,"raw":"{\"nextToken\":\"partial\"}","truncated":true,"want":"generic"},
     {"name":"invalid-json","op":"read","status":200,"raw":"private-marker","want":"generic"},
     {"name":"duplicate-token","op":"read","status":200,"raw":"{\"nextToken\":\"t1\",\"nextToken\":\"t2\"}","want":"generic"},
     {"name":"unknown-field","op":"read","status":200,"raw":"{\"nextToken\":\"t1\",\"private-marker\":true}","want":"generic"}

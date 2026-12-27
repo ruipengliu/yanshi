@@ -181,6 +181,28 @@ function responseError(status: number, raw: string, pointRead: boolean): OutboxE
   return generic;
 }
 
+const eventKinds = new Set([
+  "execution_completed",
+  "execution_failed",
+  "approval_requested",
+  "session_closed",
+  "interaction_pending",
+  "effect_unknown",
+  "effect_reconciled",
+  "effect_reconciled_after_close",
+]);
+
+function validEnvelope(e: OutboxEnvelope, line: string): boolean {
+  if (!e.envelopeId || !e.sessionId || e.businessLine !== line || Object.values(e).some((v) => v.includes("\0"))) return false;
+  if (e.kind === "session_deleted") {
+    return !(e.seq && e.seq !== "0") && !e.endUser && !e.execId && !e.effectId && !e.proposalId && !e.targetId && !e.targetVersion;
+  }
+  if (!e.seq || e.seq === "0" || e.deletionRequestId) return false;
+  if (e.kind === "output_delivered") return !!e.execId && !!e.proposalId && !!e.effectId && !e.reason;
+  if (e.kind === "output_blocked") return !!e.execId && !!e.reason;
+  return eventKinds.has(e.kind ?? "") && !e.reason && !e.proposalId;
+}
+
 export class OutboxClient {
   readonly #baseUrl: string;
   readonly #businessLine: string;
@@ -214,8 +236,7 @@ export class OutboxClient {
     const page = (await this.#get(handle, "events", q)) as ReadOutboxResult;
     if (!page.nextToken) throw new OutboxError("missing next token");
     for (const e of page.events ?? []) {
-      if (!e.envelopeId || !e.kind || !e.sessionId || e.businessLine !== this.#businessLine)
-        throw new OutboxError("invalid outbox envelope");
+      if (!validEnvelope(e, this.#businessLine)) throw new OutboxError("invalid outbox envelope");
     }
     return page;
   }
@@ -266,7 +287,8 @@ export class OutboxClient {
     if (resp.status !== 200) throw responseError(resp.status, raw, q.has("session_id"));
     const schema = { "": DiscoverOutboxResponseSchema, events: ReadOutboxResponseSchema, recovery: RecoverOutboxResponseSchema }[operation];
     try {
-      return toJson(schema, fromJsonString(schema, raw));
+      // 在解析器把裸数字转换成近似值前，拒绝有精度损失的输入。
+      return toJson(schema, fromJsonString(schema, canonicalizeJSON(raw)));
     } catch {
       throw new OutboxError("invalid outbox response");
     }

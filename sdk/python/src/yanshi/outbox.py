@@ -10,6 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from http.client import HTTPResponse
 from typing import Any, Callable, Protocol
 
 from .wire import decode_message, load_json
@@ -43,15 +44,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _read_body(response: HTTPResponse, limit: int) -> bytes:
+    # 定长 read 可能在连接提前关闭时只返回前缀。即使前缀是合法 JSON 也不能认作完整回执。
+    raw = response.read(limit + 1)
+    if len(raw) > limit or response.length not in (0, None):
+        raise ValueError
+    return raw
+
+
 def _http_error(exc: urllib.error.HTTPError, point_read: bool) -> OutboxError:
     generic = OutboxError(f"outbox HTTP {exc.code}")
     if exc.code not in (404, 410):
         return generic
     try:
-        raw = exc.read(4097)
-        if len(raw) > 4096:
-            return generic
-        detail = load_json(raw)
+        detail = load_json(_read_body(exc.fp, 4096))
         if not isinstance(detail, dict) or not all(isinstance(v, str) for v in detail.values()):
             return generic
     except Exception:
@@ -86,6 +92,31 @@ def _ready_handles(view: dict[str, Any]) -> list[str]:
         elif part.get("status") != "OUTBOX_PARTITION_STATUS_UNAVAILABLE" or part.get("recoveryToken"):
             raise OutboxError("invalid partition status")
     return ready
+
+
+_EVENT_KINDS = frozenset({
+    "execution_completed", "execution_failed", "approval_requested", "session_closed",
+    "interaction_pending", "effect_unknown", "effect_reconciled", "effect_reconciled_after_close",
+})
+
+
+def _valid_envelope(event: dict[str, Any], line: str) -> bool:
+    if event.get("businessLine") != line or not event.get("envelopeId") or not event.get("sessionId"):
+        return False
+    if any(isinstance(v, str) and "\x00" in v for v in event.values()):
+        return False
+    kind = event.get("kind")
+    if kind == "session_deleted":
+        return not any(event.get(k) for k in (
+            "seq", "endUser", "execId", "effectId", "proposalId", "targetId", "targetVersion",
+        ))
+    if not event.get("seq") or event.get("deletionRequestId"):
+        return False
+    if kind == "output_delivered":
+        return all(event.get(k) for k in ("execId", "proposalId", "effectId")) and not event.get("reason")
+    if kind == "output_blocked":
+        return bool(event.get("execId") and event.get("reason"))
+    return kind in _EVENT_KINDS and not event.get("reason") and not event.get("proposalId")
 
 
 class OutboxClient:
@@ -130,9 +161,7 @@ class OutboxClient:
         if not page.get("nextToken"):
             raise OutboxError("missing next token")
         for event in page.get("events", []):
-            if event.get("businessLine") != self._business_line or not all(
-                event.get(field) for field in ("envelopeId", "sessionId", "kind")
-            ):
+            if not _valid_envelope(event, self._business_line):
                 raise OutboxError("invalid outbox envelope")
         return page
 
@@ -185,11 +214,9 @@ class OutboxClient:
         try:
             req = urllib.request.Request(url, headers=headers, method="GET")
             with urllib.request.build_opener(_NoRedirect).open(req, timeout=self._timeout) as resp:
-                raw = resp.read(_MAX_BODY + 1)
-                if resp.status != 200 or len(raw) > _MAX_BODY:
+                if resp.status != 200:
                     raise ValueError
-                if resp.length not in (0, None):
-                    raise ValueError
+                raw = _read_body(resp, _MAX_BODY)
         except urllib.error.HTTPError as exc:
             with exc:
                 raise _http_error(exc, any(k == "session_id" for k, _ in params)) from None
@@ -232,7 +259,7 @@ class AsyncOutboxClient:
             value = str(token)
         except Exception:
             raise OutboxError("outbox credential provider failed") from None
-        # Each concurrent request owns its token and reuses the synchronous wire contract.
+        # 每个并发请求独占自己的凭据，复用同步客户端的协议检查。
         client = copy.copy(self._sync)
         client._bearer = lambda: value
         return client

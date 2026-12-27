@@ -253,13 +253,8 @@ func (c *Consumer) follow(ctx context.Context, key PartitionKey, p Checkpoint) (
 	if err != nil {
 		return 0, err
 	}
-	if page.GetNextToken() == "" {
-		return 0, errors.New("outbox: missing next token")
-	}
-	for _, e := range page.GetEvents() {
-		if e.GetEnvelopeId() == "" || e.GetSessionId() == "" || e.GetKind() == "" {
-			return 0, errors.New("outbox: invalid envelope")
-		}
+	if err := validatePage(page, ""); err != nil {
+		return 0, err
 	}
 	next := p
 	next.Cursor = page.GetNextToken()

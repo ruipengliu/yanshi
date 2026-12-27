@@ -72,10 +72,8 @@ func (c *Client) Read(ctx context.Context, handle, token string, limit int) (*v2
 	if err := c.get(ctx, handle, "events", pageQuery(token, limit), response); err != nil {
 		return nil, err
 	}
-	for _, e := range response.GetEvents() {
-		if e.GetBusinessLine() != c.businessLine {
-			return nil, errors.New("outbox: mismatched business line")
-		}
+	if err := validatePage(response, c.businessLine); err != nil {
+		return nil, err
 	}
 	return response, nil
 }
@@ -155,7 +153,7 @@ func (c *Client) get(ctx context.Context, handle, operation string, q url.Values
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// net/url.Error may include URLs containing credentials.
+		// 底层错误可能包含带凭据的请求地址。
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -188,9 +186,14 @@ func responseError(resp *http.Response, pointRead bool) error {
 		return generic
 	}
 	// 只接受完整、无重复字段的错误。自由文本和通用 404 不能驱动删除或换代。
-	var body map[string]string
+	var body map[string]any
 	if _, err := jcs.Canonicalize(raw); err != nil || json.Unmarshal(raw, &body) != nil {
 		return generic
+	}
+	for _, value := range body {
+		if _, ok := value.(string); !ok {
+			return generic
+		}
 	}
 	code, reason := body["code"], body["reason"]
 	switch {

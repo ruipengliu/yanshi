@@ -53,7 +53,7 @@ const vectors = JSON.parse(readFileSync(new URL("../../../../testdata/outbox/con
     invalid?: boolean;
     retry?: boolean;
   }[];
-  errors: { name: string; op: string; status: number; raw: string; pad?: number; want: keyof typeof errors }[];
+  errors: { name: string; op: string; status: number; raw: string; pad?: number; truncated?: boolean; want: keyof typeof errors }[];
 };
 
 for (const tc of vectors.poll) {
@@ -102,7 +102,18 @@ for (const tc of vectors.errors) {
       businessLine: "bl",
       fetch: async (_input, init) => {
         redirect = init?.redirect;
-        return new Response(tc.raw + " ".repeat(tc.pad ?? 0), { status: tc.status });
+        const data = tc.raw + " ".repeat(tc.pad ?? 0);
+        if (!tc.truncated) return new Response(data, { status: tc.status });
+        // 模拟浏览器已给出一段完整 JSON，随后因响应未收全而中断读取。
+        const interrupted = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(data));
+          },
+          pull(controller) {
+            controller.error(new Error("private-marker"));
+          },
+        });
+        return new Response(interrupted, { status: tc.status });
       },
     });
     await assert.rejects(
@@ -131,5 +142,12 @@ test("Outbox endpoint and error privacy", async () => {
       () => client.discover(),
       (err: unknown) => err instanceof OutboxError && !err.message.includes("private-marker"),
     );
+  }
+});
+
+test("Outbox rejects imprecise numeric cursors before JSON conversion", async () => {
+  for (const raw of ['{"throughSeq":9007199254740995}', '{"snapshotSeq":18446744073709551615}', '{"throughSeq":1.00000000000000000001}']) {
+    const client = new OutboxClient({ baseUrl, businessLine: "bl", fetch: async () => new Response(raw) });
+    await assert.rejects(client.facts("p", "head", "s"), OutboxError);
   }
 });

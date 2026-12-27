@@ -11,11 +11,26 @@ func TestFollowCountsCommittedAttempt(t *testing.T) {
 	store := &consumerTestStore{attempts: 2}
 	c := &Consumer{store: store, source: consumerTestSource{t: t, page: &v2.ReadOutboxResponse{
 		NextToken: "next",
-		Events:    []*v2.OutboxEnvelope{{EnvelopeId: "e1", SessionId: "s1", Kind: "session_closed"}},
+		Events:    []*v2.OutboxEnvelope{{EnvelopeId: "e1", SessionId: "s1", BusinessLine: "bl", Seq: 1, Kind: "session_closed"}},
 	}}}
 	n, err := c.follow(t.Context(), PartitionKey{Handle: "partition"}, Checkpoint{Cursor: "old"})
 	if err != nil || n != 1 || store.committed.applied != 1 || store.committed.saved.Cursor != "next" {
 		t.Fatalf("follow = %d, %v; committed = %+v", n, err, store.committed)
+	}
+}
+
+func TestFollowRejectsContradictoryDeletionFromSource(t *testing.T) {
+	store := &consumerTestStore{attempts: 1}
+	c := &Consumer{store: store, source: consumerTestSource{t: t, page: &v2.ReadOutboxResponse{
+		NextToken: "next",
+		Events: []*v2.OutboxEnvelope{
+			{EnvelopeId: "e1", SessionId: "s1", BusinessLine: "bl", Seq: 1, Kind: "session_closed"},
+			{EnvelopeId: "e2", SessionId: "s1", BusinessLine: "bl", Seq: 3, Kind: "session_deleted"},
+		},
+	}}}
+	n, err := c.follow(t.Context(), PartitionKey{Handle: "partition"}, Checkpoint{Cursor: "old"})
+	if err == nil || n != 0 || store.committed.applied != 0 || store.committed.saved.Cursor != "" || store.committed.session.Gone {
+		t.Fatalf("contradictory deletion affected checkpoint: n=%d, err=%v, tx=%+v", n, err, store.committed)
 	}
 }
 
