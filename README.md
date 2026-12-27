@@ -53,6 +53,8 @@ go build -o bin/yanshi ./cmd/yanshi
 
 **Upgrading an existing deployment requires a write pause.** Drain outstanding work, reconcile unconfirmed effects, and stop all old writers before migration. Deploy the runtime, gateways, and SDKs together. See the [upgrade and verification guide](docs/operations.md) (Chinese).
 
+Configure the final HTTP endpoints for chat, embeddings, transcription, and speech synthesis. These clients reject redirects. A stream can end with an authorization error after a visible prefix. Treat that reply as incomplete.
+
 For production deployments, run `yanshi migrate` ahead of rollout, enable `-production` (or pass declarative `-config yanshi.yaml`) with PostgreSQL, object storage, JWT auth (static PEM or per-line `jwks_url`), role-scoped keys, optional HTTP policy/sandbox extensions (`-sandbox=http`), and hardened manifests in `deploy/k8s/`. Run `yanshi outbox rotate-epoch -yes` after PITR recovery before reopening traffic.
 
 ### Limiting the backlog during traffic spikes
