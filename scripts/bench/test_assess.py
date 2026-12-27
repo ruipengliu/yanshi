@@ -26,6 +26,7 @@ class AssessmentTest(unittest.TestCase):
         self.db = {"synchronous_commit": "on", "fsync": "on", "full_page_writes": "on"}
         self.report = {
             "SuccessEvent": "first_output_delivered",
+            "WindowStart": "1970-01-01T00:00:00Z",
             "Seconds": 5,
             "Sessions": 512,
             "ReadySessions": 512,
@@ -148,7 +149,8 @@ class AssessmentTest(unittest.TestCase):
                                "values": None if rss is None else {"process_resident_memory_bytes": rss}})
 
         samples = [row(10), row(5010, 512), row(10010)]
-        self.assertEqual(assess.sampled_rss(samples, 5, 15), 512)
+        start = self.report["WindowStart"]
+        self.assertEqual(assess.sampled_rss(samples, 5, 15, start), 512)
         for rows in (
             [], samples[:2], [row(10), row(10010), row(15010)],
             [row(10), row(10), row(5010)], [row(10), row(20), row(30)],
@@ -156,7 +158,15 @@ class AssessmentTest(unittest.TestCase):
             *([row(10), row(5010, bad), row(10010)] for bad in (None, 0, True, math.inf)),
         ):
             with self.subTest(rows=rows), self.assertRaises(ValueError):
-                assess.sampled_rss(rows, 5, 15)
+                assess.sampled_rss(rows, 5, 15, start)
+
+        # 预热和排空可比正式窗口更长，仅比对总跨度会误判。
+        window = "1970-01-01T08:00:30.000000001+08:00"
+        all_rows = [row(t, 1024 if t == 10 else 256) for t in range(10, 70000, 5000)]
+        self.assertEqual(assess.sampled_rss(all_rows, 5, 15, window), 1024)
+        for rows in (all_rows[:3], all_rows[:8], all_rows[8:], all_rows[9:]):
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                assess.sampled_rss(rows, 5, 15, window)
 
     def test_exit_status_and_private_diagnostics(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -190,6 +200,10 @@ class AssessmentTest(unittest.TestCase):
                 "unix_ms": 100, "server": 0, "values": {"process_resident_memory_bytes": 128 * 2**20},
             }), encoding="utf-8")
             self.assertEqual(check_status(0, *resources)["queue_claims"], 1000)
+            for start in ["1970-01-01T00:00:30Z", "1970-01-01T00:00:00", None, marker]:
+                self.report["WindowStart"] = start
+                check_status(2, *resources)
+            self.report["WindowStart"] = "1970-01-01T00:00:00Z"
             metrics.write_text(histogram % ("0.05", 989) + histogram % ("+Inf", 1000), encoding="utf-8")
             self.assertEqual(check_status(1, *resources[:-1], "127")["missed"], ["queue_p99", "sampled_rss"])
             self.cfg["processes"] = "2"

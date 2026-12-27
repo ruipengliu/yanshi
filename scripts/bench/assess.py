@@ -4,6 +4,7 @@ import argparse
 import json
 import math
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -50,9 +51,13 @@ def queue_counts(lines, budget_ms):
     return within, total
 
 
-def sampled_rss(lines, interval, seconds):
+def sampled_rss(lines, interval, seconds, window_start):
     require(0 < interval <= seconds, "invalid sample interval")
-    first = previous = None
+    require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)",
+                         window_start), "invalid window start")
+    start = datetime.fromisoformat(window_start.replace("Z", "+00:00")).timestamp() * 1000
+    end = start + seconds * 1000
+    first = previous = measured_first = measured_last = None
     peak = 0
     for line in lines:
         row = json.loads(line)
@@ -64,13 +69,20 @@ def sampled_rss(lines, interval, seconds):
             first = now
         else:
             require(0 < now - previous <= 1500 * interval, "gap in RSS samples")
+        if start <= now < end:
+            if measured_first is None:
+                measured_first = now
+            measured_last = now
         peak = max(peak, rss)
         previous = now
     require(first is not None and previous - first >= (seconds - interval) * 1000, "short RSS series")
+    # 保留建连、预热和排空阶段的峰值，但窗口外的样本不能代替正式测量。
+    require(measured_first is not None and measured_first - start <= 1500 * interval
+            and end - measured_last <= 1500 * interval, "RSS series misses the measurement window")
     return peak
 
 
-def check_resources(directory, config, result, seconds, queue_ms, rss_mib):
+def check_resources(directory, config, result, report, queue_ms, rss_mib):
     if queue_ms is None and rss_mib is None:
         return
     require(config["processes"] == "1", "resource gates require one process")
@@ -84,7 +96,7 @@ def check_resources(directory, config, result, seconds, queue_ms, rss_mib):
     if rss_mib is not None:
         require(number(rss_mib) and rss_mib > 0, "invalid RSS budget")
         with (directory / "resources.jsonl").open(encoding="utf-8") as lines:
-            peak = sampled_rss(lines, int(config["sample_every_seconds"]), seconds)
+            peak = sampled_rss(lines, int(config["sample_every_seconds"]), report["Seconds"], report["WindowStart"])
         result["sampled_rss_mib"] = peak / 2**20
         if result["sampled_rss_mib"] > rss_mib:
             result["missed"].append("sampled_rss")
@@ -190,7 +202,7 @@ def main():
         stats = [json.loads((directory / f"{file}.json").read_text(encoding="utf-8"))
                  for file in ("manifest", "database", "bench")]
         result = evaluate(Target(**args), *stats)
-        check_resources(directory, stats[0], result, args["seconds"], queue_ms, rss_mib)
+        check_resources(directory, stats[0], result, stats[2], queue_ms, rss_mib)
     except (OSError, KeyError, TypeError, AttributeError, ValueError, OverflowError, RecursionError):
         parser.error("缺少稳态压测证据，配置与目标不符或统计结果不一致")
     print(json.dumps(result, allow_nan=False))
