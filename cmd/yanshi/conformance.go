@@ -15,7 +15,7 @@ func conformanceCmd(args []string) error {
 	fs := flag.NewFlagSet("conformance", flag.ContinueOnError)
 	deciderURL := fs.String("decider-url", "", "待测 v2 Decider 根地址（例如 http://127.0.0.1:8090）")
 	timeout := fs.Duration("timeout", 30*time.Second, "单个一致性场景超时时长")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if *deciderURL == "" {

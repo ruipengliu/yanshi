@@ -141,24 +141,27 @@ type serveYAML struct {
 func applyServeYAML(fs *flag.FlagSet, explicit map[string]bool, path string) error {
 	raw, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-supplied CLI config path
 	if err != nil {
-		return fmt.Errorf("read -config %q: %w", path, err)
+		return errors.New("cannot read -config file; check its path and permissions")
 	}
 	var doc serveYAML
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
-		return fmt.Errorf("parse -config %q: %w", path, err)
+		return errors.New("invalid -config YAML; check syntax, field names and types")
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return fmt.Errorf("parse -config %q: unexpected trailing YAML document", path)
+		return errors.New("parse -config: unexpected trailing YAML document")
 	}
 
 	setStr := func(name string, v *string) error {
 		if v == nil || explicit[name] {
 			return nil
 		}
-		return fs.Set(name, *v)
+		if err := fs.Set(name, *v); err != nil {
+			return fmt.Errorf("invalid -config value for -%s", name)
+		}
+		return nil
 	}
 	setBool := func(name string, v *bool) error {
 		if v == nil || explicit[name] {
@@ -333,7 +336,7 @@ func applyServeYAML(fs *flag.FlagSet, explicit map[string]bool, path string) err
 	}
 	for _, fn := range checks {
 		if err := fn(); err != nil {
-			return fmt.Errorf("apply -config %q: %w", path, err)
+			return err
 		}
 	}
 	return nil

@@ -101,7 +101,7 @@ type serveConfig struct {
 
 func parseServeConfig(args []string) (*serveConfig, error) {
 	var cfg serveConfig
-	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	cli.PrivateStringVar(fs, &cfg.configPath, "config", os.Getenv("YANSHI_CONFIG"), "声明式 YAML 配置文件路径（命令行显式参数优先）")
 	fs.BoolVar(&cfg.production, "production", false, "启用生产部署配置检查，在连接存储和启动工作进程前拒绝开发配置")
 	cli.PrivateStringVar(fs, &cfg.shards, "shards", os.Getenv("YANSHI_SHARDS"), "所有角色共用的分片部署配置 JSON（要求 storage=postgres）")
@@ -193,7 +193,7 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	fs.IntVar(&cfg.modelLimits.BreakerThreshold, "model-breaker-threshold", 0, "连续上游失败触发模型熔断的阈值，0 禁用")
 	fs.DurationVar(&cfg.modelLimits.BreakerCooldown, "model-breaker-cooldown", 0, "模型熔断冷却时长，0 使用默认 30 秒")
 	fs.Var(&cfg.modelLimitSpecs, "model-limit", "覆盖指定提供商的准入参数，格式 provider:key=value[,key=value...]")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		return nil, err
 	}
 	if fs.NArg() != 0 {

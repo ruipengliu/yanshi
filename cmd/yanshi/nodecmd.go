@@ -24,7 +24,7 @@ import (
 
 // nodeCmd 模拟电脑上的 HostApp：把 root 目录下的文件能力作为 Node 接入。
 func nodeCmd(args []string) error {
-	fs := flag.NewFlagSet("node", flag.ExitOnError)
+	fs := flag.NewFlagSet("node", flag.ContinueOnError)
 	server := fs.String("server", "ws://127.0.0.1:8080/v2/connect", "网关地址")
 	root := fs.String("root", ".", "允许访问的目录")
 	label := cli.PrivateString(fs, "label", hostname(), "设备标签")
@@ -34,7 +34,9 @@ func nodeCmd(args []string) error {
 	var mcpServers multiFlag
 	fs.Var(&mcpServers, "mcp", "把本机 stdio 型 MCP Server 桥接为设备能力，格式 name=command，可重复")
 	tf := cli.AddTokenFlags(fs)
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 
 	token, businessLine, err := tf.Source(*bl, *user)
 	if err != nil {
@@ -43,40 +45,40 @@ func nodeCmd(args []string) error {
 
 	absRoot, err := filepath.Abs(*root)
 	if err != nil {
-		return err
+		return errors.New("cannot resolve -root")
 	}
 	nodeID, err := loadNodeID(*state)
 	if err != nil {
-		return err
+		return errors.New("cannot load node identity in -state")
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	apiBase, err := nodesdk.APIBaseFromGateway(*server)
 	if err != nil {
-		return err
+		return errors.New("invalid -server URL")
 	}
 	arts := &kernel.Client{BaseURL: apiBase, TokenSource: token}
 	shared, err := os.OpenRoot(absRoot)
 	if err != nil {
-		return err
+		return errors.New("cannot open shared directory (-root)")
 	}
 	defer func() { _ = shared.Close() }()
 	caps := fileCapabilities(shared, arts)
 	upload := func(ctx context.Context, name, mime string, data []byte) (*v2.ContentBlock, error) {
 		return arts.UploadArtifact(ctx, nodesdk.Invocation(ctx).GetSessionId(), name, mime, bytes.NewReader(data))
 	}
-	for _, spec := range mcpServers {
+	for i, spec := range mcpServers {
 		name, command, ok := strings.Cut(spec, "=")
-		if !ok {
-			return fmt.Errorf("-mcp %q: want name=command", spec)
+		if !ok || strings.TrimSpace(name) == "" || strings.TrimSpace(command) == "" {
+			return fmt.Errorf("-mcp #%d: want name=command", i+1)
 		}
 		cs, err := nodesdk.ConnectMCPCommand(context.Background(), command)
 		if err != nil {
-			return fmt.Errorf("start MCP server %s: %w", name, err)
+			return fmt.Errorf("cannot start -mcp server #%d", i+1)
 		}
 		defer func() { _ = cs.Close() }()
 		mcpCaps, err := nodesdk.MCPCapabilities(context.Background(), name, cs, upload)
 		if err != nil {
-			return err
+			return fmt.Errorf("cannot list capabilities of -mcp server #%d", i+1)
 		}
 		fmt.Printf("已桥接本机 MCP Server %s：%d 个工具\n", name, len(mcpCaps))
 		caps = append(caps, mcpCaps...)

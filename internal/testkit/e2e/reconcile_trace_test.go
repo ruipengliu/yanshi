@@ -28,7 +28,12 @@ func (p *tracePoller) Reconcile(ctx context.Context, _ effect.Effect) (*effect.E
 }
 
 func TestReconcileAttemptTraceWithoutReceipt(t *testing.T) {
-	for outcome, pollErr := range map[string]error{"no_evidence": nil, "timeout": context.DeadlineExceeded} {
+	for outcome, pollErr := range map[string]error{
+		"no_evidence": nil,
+		"timeout":     errors.Join(context.DeadlineExceeded, errors.New(privateMarker)),
+		"canceled":    errors.Join(context.Canceled, errors.New(privateMarker)),
+		"error":       errors.New(privateMarker),
+	} {
 		t.Run(outcome, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(1700000000, 0))
@@ -61,6 +66,7 @@ func TestReconcileAttemptTraceWithoutReceipt(t *testing.T) {
 				t.Fatalf("adapter attempt = %v, error = %v", poller.attempt, err)
 			}
 			records := recorder.Records()
+			checkTelemetryPrivacy(t, records, nil)
 			if len(records) != 1 {
 				t.Fatalf("expected one attempt span, got %d", len(records))
 			}

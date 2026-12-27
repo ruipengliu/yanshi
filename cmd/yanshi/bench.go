@@ -25,7 +25,7 @@ func benchCmd(args []string) error {
 		defer stop()
 		return runBenchEcho(ctx, os.Stdout)
 	}
-	fs := flag.NewFlagSet("bench", flag.ExitOnError)
+	fs := flag.NewFlagSet("bench", flag.ContinueOnError)
 	servers := fs.String("servers", "http://127.0.0.1:8080", "API 地址，逗号分隔；Session 轮流分配")
 	sessions := fs.Int("sessions", 50, "闭环并发会话数或开放式复用池大小")
 	userCount := fs.Int("users", 0, "模拟终端用户数，按会话轮流分配，0 表示每条会话使用独立用户")
@@ -40,7 +40,9 @@ func benchCmd(args []string) error {
 	success := fs.String("success-event", "execution_done", "成功标准为 execution_done 或 first_output_delivered")
 	runTimeout := fs.Duration("run-timeout", 2*time.Minute, "单次执行的总等待上限，含 HTTP 提交")
 	out := fs.String("out", "", "把结果写为 JSON")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	if fs.NArg() != 0 {
 		return errors.New("unexpected bench arguments")
 	}

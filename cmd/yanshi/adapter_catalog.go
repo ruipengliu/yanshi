@@ -49,14 +49,14 @@ type catalogEntry struct {
 
 func parseAdapterEndpoints(raw string) (map[string]string, error) {
 	out := make(map[string]string)
-	for _, item := range splitTrimmed(raw) {
+	for i, item := range splitTrimmed(raw) {
 		id, endpoint, ok := strings.Cut(item, "=")
 		id, endpoint = strings.TrimSpace(id), strings.TrimSpace(endpoint)
 		if !ok || id == "" || endpoint == "" || !validA2AURL(endpoint, false) {
-			return nil, fmt.Errorf("invalid -adapter-endpoints entry %q", item)
+			return nil, fmt.Errorf("invalid -adapter-endpoints entry #%d (want id=url)", i+1)
 		}
 		if _, dup := out[id]; dup {
-			return nil, fmt.Errorf("duplicate -adapter-endpoints id %q", id)
+			return nil, fmt.Errorf("duplicate -adapter-endpoints id at entry #%d", i+1)
 		}
 		out[id] = endpoint
 	}

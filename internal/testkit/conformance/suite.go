@@ -3,6 +3,7 @@ package conformance
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
+	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -23,6 +25,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/model/echo"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/sdk/go/orchestrator"
 )
 
@@ -37,6 +40,24 @@ type Options struct {
 	DeciderURL string
 	Timeout    time.Duration
 	Out        io.Writer
+}
+
+// mismatch 只包含本地协议断言、步骤和数值。外部错误可能含 URL、响应正文和业务快照。
+type mismatch string
+
+func (m mismatch) Error() string { return string(m) }
+
+func reportDetail(err error) string {
+	if m, ok := errors.AsType[mismatch](err); ok {
+		return string(m)
+	}
+	if status, ok := errors.AsType[*decider.StatusError](err); ok {
+		return fmt.Sprintf("decider HTTP %d", status.Status)
+	}
+	if errors.Is(err, decider.ErrInvalidProposal) {
+		return "invalid proposal"
+	}
+	return tracing.ErrorCode(err)
 }
 
 // CaseResult 记录单个一致性场景的执行结果。
@@ -176,7 +197,7 @@ func Run(ctx context.Context, opts Options) (*Report, error) {
 			Duration: time.Since(start),
 		}
 		if err != nil {
-			res.Detail = err.Error()
+			res.Detail = reportDetail(err)
 		}
 		report.Cases = append(report.Cases, res)
 		if opts.Out != nil {

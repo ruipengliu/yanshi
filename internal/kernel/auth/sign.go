@@ -73,19 +73,26 @@ func (k *SigningKey) MarshalPEM() ([]byte, error) {
 func LoadSigningKey(path string) (*SigningKey, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		switch {
+		case errors.Is(err, os.ErrNotExist):
+			return nil, fmt.Errorf("read signing key (-key): %w", os.ErrNotExist)
+		case errors.Is(err, os.ErrPermission):
+			return nil, fmt.Errorf("read signing key (-key): %w", os.ErrPermission)
+		default:
+			return nil, errors.New("cannot read signing key (-key)")
+		}
 	}
 	block, _ := pem.Decode(b)
 	if block == nil {
-		return nil, fmt.Errorf("%s: not PEM", path)
+		return nil, errors.New("signing key is not PEM")
 	}
 	priv, err := x509.ParsePKCS8PrivateKey(block.Bytes)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, errors.New("expected a PKCS#8 signing key")
 	}
 	k := &SigningKey{KID: block.Headers["kid"], BusinessLine: block.Headers["business_line"]}
 	if k.KID == "" || k.BusinessLine == "" {
-		return nil, fmt.Errorf("%s: PEM headers kid and business_line are required", path)
+		return nil, errors.New("signing key PEM headers kid and business_line are required")
 	}
 	switch p := priv.(type) {
 	case ed25519.PrivateKey:

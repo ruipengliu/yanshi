@@ -17,7 +17,7 @@ import (
 
 // reshardCmd 执行固定槽位的受控迁移，两端核对归属后在目标事务中复制、校验并切换。
 func reshardCmd(args []string) error {
-	fs := flag.NewFlagSet("reshard", flag.ExitOnError)
+	fs := flag.NewFlagSet("reshard", flag.ContinueOnError)
 	fromDSN := fs.String("from-dsn", "", "源分片直连 PostgreSQL DSN")
 	toDSN := fs.String("to-dsn", "", "目标分片直连 PostgreSQL DSN")
 	slotsRaw := fs.String("slots", "", "待迁移槽位列表或闭区间，例如 0-127,256")
@@ -26,7 +26,9 @@ func reshardCmd(args []string) error {
 	drainTimeout := fs.Duration("drain-timeout", 15*time.Second, "等待活跃租约和事务锁的超时")
 	abortOnDrainTimeout := fs.Bool("abort-on-drain-timeout", false, "排空超时后自动回滚源端 draining 并清理目标预留")
 	dryRun := fs.Bool("dry-run", false, "预检两端归属和表结构并统计待迁移行数，不修改数据库")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 
 	if *fromDSN == "" || *toDSN == "" || *slotsRaw == "" || *targetShard < 0 || *generation < 0 {
 		return errors.New("reshard requires -from-dsn, -to-dsn, -slots, a non-negative -target-shard and generation")

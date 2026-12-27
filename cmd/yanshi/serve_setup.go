@@ -51,11 +51,11 @@ type runtimeSetup struct {
 
 func parseAllowRelay(raw string) (func(businessLine, destination string) bool, error) {
 	allowed := make(map[string]map[string]bool)
-	for _, entry := range splitTrimmed(raw) {
+	for i, entry := range splitTrimmed(raw) {
 		bl, dest, ok := strings.Cut(entry, "=")
 		bl, dest = strings.TrimSpace(bl), strings.TrimSpace(dest)
 		if !ok || bl == "" || dest == "" {
-			return nil, fmt.Errorf("invalid -allow-relay entry %q (want business_line=destination or *)", entry)
+			return nil, fmt.Errorf("invalid -allow-relay entry #%d (want business_line=destination or *)", i+1)
 		}
 		if allowed[bl] == nil {
 			allowed[bl] = make(map[string]bool)

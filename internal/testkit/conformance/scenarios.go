@@ -25,42 +25,62 @@ import (
 )
 
 func (h *harness) testNegotiate(ctx context.Context) error {
-	raw, err := protojson.Marshal(&v2.NegotiateRequest{
-		ProtocolMajor: 2,
-		ProtocolMinor: 0,
-		GuaranteeTier: orchestrator.TierL0Mediated,
-	})
+	neg, err := h.negotiate(ctx, nil, http.StatusOK)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.deciderURL+"/negotiate", bytes.NewReader(raw))
+	if neg.GetRejectionCode() != "" {
+		return mismatch("negotiation rejected")
+	}
+	if neg.GetProtocolMajor() != 2 || neg.GetGuaranteeTier() != orchestrator.TierL0Mediated {
+		return mismatch("invalid protocol major or guarantee tier")
+	}
+	return nil
+}
+
+func (h *harness) testMandatoryConstraintReject(ctx context.Context) error {
+	neg, err := h.negotiate(ctx, []string{"unknown_mandatory_kind"}, http.StatusUnprocessableEntity)
 	if err != nil {
 		return err
+	}
+	if neg.GetRejectionCode() == "" {
+		return mismatch("expected non-empty rejection_code for unknown mandatory kind")
+	}
+	return nil
+}
+
+func (h *harness) negotiate(ctx context.Context, mandatory []string, want int) (*v2.NegotiateResponse, error) {
+	raw, err := protojson.Marshal(&v2.NegotiateRequest{
+		ProtocolMajor:           2,
+		GuaranteeTier:           orchestrator.TierL0Mediated,
+		SupportedMandatoryKinds: mandatory,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.deciderURL+"/negotiate", bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := h.httpClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
+	if resp.StatusCode != want {
+		return nil, mismatch(fmt.Sprintf("POST /negotiate returned HTTP %d, want %d", resp.StatusCode, want))
 	}
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("POST /negotiate returned HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	const maxResponse = 1 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+	if err != nil {
+		return nil, err
 	}
 	var neg v2.NegotiateResponse
-	if err := protojson.Unmarshal(body, &neg); err != nil {
-		return fmt.Errorf("decode NegotiateResponse: %w", err)
+	if len(body) > maxResponse || protojson.Unmarshal(body, &neg) != nil {
+		return nil, mismatch("invalid or oversized NegotiateResponse")
 	}
-	if neg.GetRejectionCode() != "" {
-		return fmt.Errorf("negotiation rejected: %s", neg.GetRejectionCode())
-	}
-	if neg.GetProtocolMajor() != 2 || neg.GetGuaranteeTier() == "" {
-		return fmt.Errorf("invalid NegotiateResponse: major=%d tier=%q", neg.GetProtocolMajor(), neg.GetGuaranteeTier())
-	}
-	return nil
+	return &neg, nil
 }
 
 func (h *harness) createAndRun(ctx context.Context, sid, inputID, text string) (*session.State, string, error) {
@@ -92,13 +112,13 @@ func (h *harness) createAndRun(ctx context.Context, sid, inputID, text string) (
 			return st, sid, nil
 		}
 		if ex := st.Executions.Get(sub.ExecID); ex != nil && (ex.Status == session.ExecutionFailed || ex.Status == session.ExecutionInterrupted) {
-			return st, sid, fmt.Errorf("execution %s ended with status %s (%s)", sub.ExecID, ex.Status, ex.FailureCode)
+			return st, sid, mismatch(fmt.Sprintf("execution ended with status %s", ex.Status))
 		}
 		if !did {
 			break
 		}
 	}
-	return nil, sid, fmt.Errorf("execution %s did not reach completed status", sub.ExecID)
+	return nil, sid, mismatch("execution did not reach completed status")
 }
 
 func (h *harness) testSingleTurnExecution(ctx context.Context) error {
@@ -107,7 +127,7 @@ func (h *harness) testSingleTurnExecution(ctx context.Context) error {
 		return err
 	}
 	if st.Executions.Len() != 1 {
-		return fmt.Errorf("expected 1 execution, got %d", st.Executions.Len())
+		return mismatch(fmt.Sprintf("expected 1 execution, got %d", st.Executions.Len()))
 	}
 	return nil
 }
@@ -161,7 +181,7 @@ func (h *harness) checkDecideReplay(ctx context.Context, req *v2.DecideRequest) 
 			}
 			canonical, err := jcs.Canonicalize(intent.GetParamsJson())
 			if err != nil {
-				return fmt.Errorf("decide attempt %d: invalid intents[%d].params_json", i+1, j)
+				return mismatch(fmt.Sprintf("decide attempt %d: invalid intents[%d].params_json", i+1, j))
 			}
 			intent.ParamsJson = canonical
 		}
@@ -170,10 +190,10 @@ func (h *harness) checkDecideReplay(ctx context.Context, req *v2.DecideRequest) 
 			continue
 		}
 		if first.GetProposalId() != prop.GetProposalId() {
-			return fmt.Errorf("replay changed proposal_id")
+			return mismatch("replay changed proposal_id")
 		}
 		if !proto.Equal(first, prop) {
-			return fmt.Errorf("replay changed proposal content")
+			return mismatch("replay changed proposal content")
 		}
 	}
 	return nil
@@ -189,44 +209,7 @@ func (h *harness) testMultiTurnFollowup(ctx context.Context) error {
 		return fmt.Errorf("turn 2: %w", err)
 	}
 	if st.Executions.Len() != 2 {
-		return fmt.Errorf("expected 2 executions after follow-up, got %d", st.Executions.Len())
-	}
-	return nil
-}
-
-func (h *harness) testMandatoryConstraintReject(ctx context.Context) error {
-	raw, err := protojson.Marshal(&v2.NegotiateRequest{
-		ProtocolMajor:           2,
-		ProtocolMinor:           0,
-		GuaranteeTier:           orchestrator.TierL0Mediated,
-		SupportedMandatoryKinds: []string{"unknown_mandatory_kind"},
-	})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.deciderURL+"/negotiate", bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := h.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return err
-	}
-	if resp.StatusCode != http.StatusUnprocessableEntity {
-		return fmt.Errorf("POST /negotiate with unknown mandatory kind returned HTTP %d, want 422: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var neg v2.NegotiateResponse
-	if err := protojson.Unmarshal(body, &neg); err != nil {
-		return fmt.Errorf("decode rejection NegotiateResponse: %w", err)
-	}
-	if neg.GetRejectionCode() == "" {
-		return fmt.Errorf("expected non-empty rejection_code for unknown mandatory kind")
+		return mismatch(fmt.Sprintf("expected 2 executions after follow-up, got %d", st.Executions.Len()))
 	}
 	return nil
 }
@@ -277,7 +260,7 @@ func (h *harness) testExactSnapshotContinuity(ctx context.Context) error {
 		return fmt.Errorf("build decide request with exact_snapshot: %w", err)
 	}
 	if !bytes.Equal(req.GetExactSnapshot(), seedSnap) || req.GetBizStateVersion() != seedVer {
-		return fmt.Errorf("exact_snapshot not forwarded: got (%q, %q), want (%q, %q)", req.GetExactSnapshot(), req.GetBizStateVersion(), seedSnap, seedVer)
+		return mismatch("exact_snapshot or biz_state_version not forwarded")
 	}
 	client := decider.Client{
 		URL:     h.deciderURL,
@@ -310,10 +293,10 @@ func (h *harness) testExactSnapshotContinuity(ctx context.Context) error {
 			return fmt.Errorf("build follow-up decide request step %d: %w", step+2, err)
 		}
 		if !bytes.Equal(req.GetExactSnapshot(), wantNextSnap) || req.GetBizStateVersion() != wantNextVer {
-			return fmt.Errorf("step %d exact_snapshot continuity mismatch: got (%q, %q), want (%q, %q)", step+2, req.GetExactSnapshot(), req.GetBizStateVersion(), wantNextSnap, wantNextVer)
+			return mismatch(fmt.Sprintf("step %d exact_snapshot or biz_state_version mismatch", step+2))
 		}
 	}
-	return fmt.Errorf("stateful exact_snapshot continuation did not terminate within 4 steps")
+	return mismatch("stateful exact_snapshot continuation did not terminate within 4 steps")
 }
 
 func (h *harness) testStepTokenModelGate(ctx context.Context) error {
@@ -375,14 +358,14 @@ func (h *harness) testStepTokenModelGate(ctx context.Context) error {
 		return err
 	}
 	if code != http.StatusOK || !strings.Contains(body, "echo: gate-check") {
-		return fmt.Errorf("valid step_token rejected: HTTP %d %s", code, strings.TrimSpace(body))
+		return mismatch(fmt.Sprintf("valid step_token failed model gate: HTTP %d", code))
 	}
 	badCode, _, err := call(tok + "tampered")
 	if err != nil {
 		return err
 	}
 	if badCode != http.StatusUnauthorized {
-		return fmt.Errorf("tampered step_token returned HTTP %d, want 401", badCode)
+		return mismatch(fmt.Sprintf("tampered step_token returned HTTP %d, want 401", badCode))
 	}
 	return nil
 }

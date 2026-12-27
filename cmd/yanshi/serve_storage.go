@@ -111,11 +111,13 @@ func migrateOrCheck(ctx context.Context, pool *pgxpool.Pool, migrate bool) error
 // migrateCmd 应用 PostgreSQL 迁移后退出。多个进程同时启动时由迁移锁串行化；生产部署中作为发布前的独立任务运行，
 // 使大表上的迁移（如 CREATE INDEX CONCURRENTLY，pg.NoTransaction）不必在每个 serve 进程启动时执行。
 func migrateCmd(args []string) error {
-	fs := flag.NewFlagSet("migrate", flag.ExitOnError)
+	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	shards := cli.PrivateString(fs, "shards", os.Getenv("YANSHI_SHARDS"), "分片部署配置 JSON")
 	// 迁移持会话级 advisory lock，须直连：优先取直连地址（YANSHI_PG_LISTEN_DSN），而不是可能经事务池的 YANSHI_PG_DSN。
 	dsn := cli.PrivateString(fs, "pg-dsn", cli.EnvOr("YANSHI_PG_LISTEN_DSN", cli.EnvOr("YANSHI_PG_DSN", devPGDSN)), "直连 PostgreSQL 的地址（不能经 PgBouncer 事务池）")
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *shards != "" {

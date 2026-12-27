@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -34,10 +35,35 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/model/echo"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
+
+// 标记只出现在业务正文、用户身份和外部错误中。即使检测失败也不输出原始采样。
+const privateMarker = "sensitive-e2e-fixture"
+
+func checkTelemetryPrivacy(t *testing.T, records []slog.Record, logs []byte) {
+	t.Helper()
+	var spans bytes.Buffer
+	dst := slog.NewJSONHandler(&spans, nil)
+	for _, r := range records {
+		if err := dst.Handle(t.Context(), r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scrape := httptest.NewRecorder()
+	metrics.Handler().ServeHTTP(scrape, httptest.NewRequest("GET", "/metrics", nil))
+	if len(records) == 0 || scrape.Code != http.StatusOK || !bytes.Contains(scrape.Body.Bytes(), []byte("yanshi_")) {
+		t.Fatal("missing spans or metrics")
+	}
+	for source, data := range map[string][]byte{"spans": spans.Bytes(), "logs": logs, "metrics": scrape.Body.Bytes()} {
+		if bytes.Contains(data, []byte(privateMarker)) {
+			t.Errorf("%s exposed a private field", source)
+		}
+	}
+}
 
 func TestTracingAcrossRoles(t *testing.T) {
 	t.Parallel()
@@ -74,13 +100,21 @@ func TestTracingAcrossRoles(t *testing.T) {
 		t.Fatal(err)
 	}
 	tracer, recorder := tracing.NewRecorder()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	defer func() {
+		if !bytes.Contains(logs.Bytes(), []byte("node connected")) {
+			t.Error("missing node connection logs")
+		}
+		checkTelemetryPrivacy(t, recorder.Records(), logs.Bytes())
+	}()
 	stores := wiring.Memory(clk)
 	models := model.NewGateway()
 	models.Register("echo", echo.Provider{})
 	localCap := capability.Func{
 		S: capability.Spec{Name: "local_note", ReadOnly: true, Risk: v2.Risk_RISK_LOW},
 		Fn: func(context.Context, capability.Invocation) ([]*v2.ContentBlock, error) {
-			return model.TextBlocks("local ok"), nil
+			return model.TextBlocks("local ok " + privateMarker), nil
 		},
 	}
 
@@ -105,7 +139,7 @@ func TestTracingAcrossRoles(t *testing.T) {
 		},
 		Models:        wiring.ModelOptions{Model: models},
 		Limits:        wiring.LimitOptions{SandboxTools: true, DefaultTimeout: time.Minute},
-		Observability: wiring.ObservabilityOptions{Tracer: tracer},
+		Observability: wiring.ObservabilityOptions{Tracer: tracer, Logger: logger},
 	}
 	gwCore = wiring.New(stores, opts)
 	modelEndpoint = gateway.New(gwCore, gateway.Options{}).Models
@@ -119,9 +153,11 @@ func TestTracingAcrossRoles(t *testing.T) {
 	defer func() { cancel(); roles.Wait() }()
 
 	listener := &traceListener{pending: make(chan net.Conn), closed: make(chan struct{})}
-	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: &wsgateway.Gateway{Hub: gwCore.Hub}}}
+	ws := &wsgateway.Gateway{Hub: gwCore.Hub}
+	server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: ws}}
 	server.Start()
 	defer server.Close()
+	defer ws.Shutdown()
 	transport := &http.Transport{DialContext: listener.dial}
 	defer transport.CloseIdleConnections()
 	dial := func() *websocket.Conn {
@@ -134,7 +170,7 @@ func TestTracingAcrossRoles(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = conn.CloseNow() })
 		writeTraceNode(ctx, t, conn, &v2.NodeMessage{Msg: &v2.NodeMessage_Hello{Hello: &v2.Hello{
-			NodeId: "device", Label: "phone", BusinessLine: "bl", EndUser: "u",
+			NodeId: "device", Label: "phone", BusinessLine: "bl", EndUser: privateMarker,
 			Capabilities: []*v2.CapabilitySpec{{Name: "probe", Idempotent: true, Risk: v2.Risk_RISK_LOW}},
 		}}})
 		if msg := readTraceNode(ctx, t, conn); msg.GetWelcome() == nil {
@@ -143,11 +179,11 @@ func TestTracingAcrossRoles(t *testing.T) {
 		return conn
 	}
 	device := dial()
-	sid, err := gwCore.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "parent"})
+	sid, err := gwCore.Service.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: privateMarker, TargetID: "parent"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := gwCore.Service.Submit(ctx, sid, model.TextBlocks("trace-all"))
+	res, err := gwCore.Service.Submit(ctx, sid, model.TextBlocks("trace-all "+privateMarker))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +200,7 @@ func TestTracingAcrossRoles(t *testing.T) {
 		t.Fatalf("redelivered Invoke = %v, want %v", replay, first)
 	}
 	writeTraceNode(ctx, t, device, &v2.NodeMessage{Msg: &v2.NodeMessage_Result{Result: &v2.InvokeResult{
-		CallId: replay.GetCallId(), Content: model.TextBlocks("device result"),
+		CallId: replay.GetCallId(), Content: model.TextBlocks("device result " + privateMarker),
 	}}})
 	for {
 		if msg := readTraceNode(ctx, t, device); msg.GetResultAck().GetCallId() == first.GetCallId() {
@@ -176,7 +212,7 @@ func TestTracingAcrossRoles(t *testing.T) {
 	opened := awaitTrace(ctx, t, recorder, traceID, "interaction.open", "")
 	intID := traceFields(opened[len(opened)-1])[tracing.FieldEffectID].String()
 	if err := gwCore.Service.RespondInteraction(ctx, sid, service.InteractionResponse{
-		EffectID: intID, Version: 1, ResponseID: "r-trace", Responder: "u", ResponseSHA256: strings.Repeat("a", 64),
+		EffectID: intID, Version: 1, ResponseID: "r-trace", Responder: privateMarker, ResponseSHA256: strings.Repeat("a", 64),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -227,14 +263,14 @@ func (d *traceDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.P
 		return nil, err
 	}
 	if st.Target.GetTargetId() == "helper" {
-		return e2eOutputProposal(prop, st.Created.GetEndUser(), req.GetSessionId(), "helper done", nil)
+		return e2eOutputProposal(prop, st.Created.GetEndUser(), req.GetSessionId(), "helper done "+privateMarker, nil)
 	}
 	if req.GetStateRev() > 0 {
-		return e2eOutputProposal(prop, st.Created.GetEndUser(), req.GetSessionId(), "trace done", nil)
+		return e2eOutputProposal(prop, st.Created.GetEndUser(), req.GetSessionId(), "trace done "+privateMarker, nil)
 	}
 	// 通过 /v2/model/chat/completions 触发 loop.model span。
 	mr := httptest.NewRequest("POST", modelapi.ModelBasePath+"/chat/completions",
-		strings.NewReader(`{"model":"echo/any","messages":[{"role":"user","content":"trace"}]}`))
+		strings.NewReader(`{"model":"echo/any","messages":[{"role":"user","content":"`+privateMarker+`"}]}`))
 	mr.Header.Set("Authorization", "Bearer "+req.GetStepToken())
 	mw := httptest.NewRecorder()
 	d.models().ServeExecutionChat(mw, mr)
@@ -274,7 +310,7 @@ func (d *traceDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.P
 	}
 	childArgs := json.RawMessage(`{"task":"echo"}`)
 	childDigest, _ := jcs.ParamsSHA256(childArgs)
-	intArgs := json.RawMessage(`{"question":"Continue?"}`)
+	intArgs := json.RawMessage(`{"question":"` + privateMarker + `"}`)
 	intDigest, _ := jcs.ParamsSHA256(intArgs)
 	endUser := st.Created.GetEndUser()
 	prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
@@ -293,7 +329,7 @@ func (d *traceDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.P
 			IntentId: "i1", Kind: v2.EffectKind_EFFECT_KIND_INTERACTION,
 			CapabilityId: "interaction", CapabilityVersion: "v1",
 			Recipient: endUser, Resource: "interaction://user", ParamsJson: intArgs,
-			SafetyProjection: &v2.SafetyProjection{Recipient: endUser, PayloadSha256: intDigest, Texts: []string{"Continue?"}},
+			SafetyProjection: &v2.SafetyProjection{Recipient: endUser, PayloadSha256: intDigest, Texts: []string{privateMarker}},
 		},
 	}
 	return prop, nil
@@ -379,7 +415,7 @@ func (traceMCPSource) Tools(context.Context, string, []string) ([]capability.Too
 	cp := capability.Func{
 		S: capability.Spec{Name: "mcp_fixture__note", ReadOnly: true, Risk: v2.Risk_RISK_LOW},
 		Fn: func(context.Context, capability.Invocation) ([]*v2.ContentBlock, error) {
-			return model.TextBlocks("MCP result"), nil
+			return model.TextBlocks("MCP result " + privateMarker), nil
 		},
 	}
 	return []capability.Tool{{Spec: cp.Spec(), Local: cp}}, nil
