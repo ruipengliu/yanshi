@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -43,6 +44,85 @@ import (
 
 // 标记只出现在业务正文、用户身份和外部错误中。即使检测失败也不输出原始采样。
 const privateMarker = "sensitive-e2e-fixture"
+
+// 同一条追踪同时写入进程内记录、结构化日志与真实 OTLP 请求。
+// 先等待角色退出与批次排空，再核对每条 Span，防止用空采样证明隐私。
+func captureTelemetry(t *testing.T, wantLog string) (*tracing.Tracer, *tracing.Recorder, *slog.Logger) {
+	t.Helper()
+	var logs bytes.Buffer
+	sink := slog.NewJSONHandler(&logs, nil)
+	recorder := &tracing.Recorder{Handler: slog.DiscardHandler}
+	delivered := make(map[string]string)
+	var mu sync.Mutex
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			ResourceSpans []struct {
+				ScopeSpans []struct {
+					Spans []struct{ SpanID, Name string }
+				}
+			}
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4<<20))
+		if err != nil || r.Method != http.MethodPost || r.URL.Path != "/v1/traces" || r.Header.Get("Content-Type") != "application/json" ||
+			json.Unmarshal(body, &payload) != nil || bytes.Contains(body, []byte(privateMarker)) {
+			t.Error("unsafe or invalid OTLP request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, resource := range payload.ResourceSpans {
+			for _, scope := range resource.ScopeSpans {
+				for _, span := range scope.Spans {
+					if span.SpanID == "" || span.Name == "" || delivered[span.SpanID] != "" {
+						t.Error("missing or duplicate OTLP identity")
+					}
+					delivered[span.SpanID] = span.Name
+				}
+			}
+		}
+	}))
+	t.Cleanup(collector.Close)
+	exp, err := tracing.NewExporter(tracing.ExporterConfig{Endpoint: collector.URL, BatchSize: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 5*time.Second)
+		defer cancel()
+		if err := exp.Shutdown(ctx); err != nil || exp.Dropped() != 0 || exp.ExportErrors() != 0 {
+			t.Errorf("incomplete export: drops=%d errors=%d", exp.Dropped(), exp.ExportErrors())
+			return
+		}
+		if logs.Len() == 0 || !bytes.Contains(logs.Bytes(), []byte(wantLog)) {
+			t.Error("missing expected structured log")
+		}
+		records := recorder.Records()
+		checkTelemetryPrivacy(t, records, logs.Bytes())
+		mu.Lock()
+		defer mu.Unlock()
+		if len(records) != len(delivered) {
+			t.Errorf("recorded %d spans, exported %d", len(records), len(delivered))
+		}
+		for _, record := range records {
+			var spanID, name string
+			record.Attrs(func(a slog.Attr) bool {
+				switch a.Key {
+				case tracing.FieldSpanID:
+					spanID = a.Value.String()
+				case tracing.FieldName:
+					name = a.Value.String()
+				}
+				return true
+			})
+			if name == "" || delivered[spanID] != name {
+				t.Error("exported span differs from the recorded span")
+			}
+		}
+	})
+	tracer := tracing.NewWithExporter(slog.New(slog.NewMultiHandler(recorder, sink)), exp)
+	return tracer, recorder, slog.New(sink)
+}
 
 func checkTelemetryPrivacy(t *testing.T, records []slog.Record, logs []byte) {
 	t.Helper()
@@ -99,15 +179,7 @@ func TestTracingAcrossRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tracer, recorder := tracing.NewRecorder()
-	var logs bytes.Buffer
-	logger := slog.New(slog.NewJSONHandler(&logs, nil))
-	defer func() {
-		if !bytes.Contains(logs.Bytes(), []byte("node connected")) {
-			t.Error("missing node connection logs")
-		}
-		checkTelemetryPrivacy(t, recorder.Records(), logs.Bytes())
-	}()
+	tracer, recorder, logger := captureTelemetry(t, "node connected")
 	stores := wiring.Memory(clk)
 	models := model.NewGateway()
 	models.Register("echo", echo.Provider{})

@@ -70,30 +70,6 @@ func parseAllowRelay(raw string) (func(businessLine, destination string) bool, e
 
 func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *slog.Logger) (*runtimeSetup, error) {
 	roles := cfg.roles
-	var traceExp *tracing.Exporter
-	ep := cli.EnvOr("YANSHI_OTEL_EXPORTER_OTLP_ENDPOINT",
-		cli.EnvOr("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")))
-	if ep != "" {
-		var err error
-		traceExp, err = tracing.NewExporter(tracing.ExporterConfig{
-			Endpoint:    ep,
-			ServiceName: cli.EnvOr("OTEL_SERVICE_NAME", "yanshi"),
-			Headers:     parseOTLPHeaders(cli.EnvOr("OTEL_EXPORTER_OTLP_TRACES_HEADERS", os.Getenv("OTEL_EXPORTER_OTLP_HEADERS"))),
-		})
-		if err != nil {
-			return nil, fmt.Errorf("otlp trace exporter: %w", err)
-		}
-		logger.Info("otlp trace exporter configured", "service", cli.EnvOr("OTEL_SERVICE_NAME", "yanshi"))
-	}
-	var tracer *tracing.Tracer
-	switch {
-	case cfg.trace && traceExp != nil:
-		tracer = tracing.NewWithExporter(logger, traceExp)
-	case traceExp != nil:
-		tracer = tracing.NewWithExporter(nil, traceExp)
-	case cfg.trace:
-		tracer = tracing.New(logger)
-	}
 	providers, err := cli.LoadProviders(cfg.providersPath)
 	if err != nil {
 		return nil, errors.New("cannot load -providers, check provider definitions and credentials")
@@ -271,7 +247,6 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		},
 		Observability: wiring.ObservabilityOptions{
 			Logger:   logger,
-			Tracer:   tracer,
 			Pusher:   pusher,
 			Waker:    waker,
 			Injector: injector,
@@ -285,6 +260,30 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		return nil, err
 	}
 	configureLineLimits(&opts, lines)
+	// 配置全部通过后才启动导出协程，随返回的运行时释放。
+	var traceExp *tracing.Exporter
+	ep := cli.EnvOr("YANSHI_OTEL_EXPORTER_OTLP_ENDPOINT",
+		cli.EnvOr("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")))
+	if ep != "" {
+		var err error
+		traceExp, err = tracing.NewExporter(tracing.ExporterConfig{
+			Endpoint:    ep,
+			ServiceName: cli.EnvOr("OTEL_SERVICE_NAME", "yanshi"),
+			Headers:     parseOTLPHeaders(cli.EnvOr("OTEL_EXPORTER_OTLP_TRACES_HEADERS", os.Getenv("OTEL_EXPORTER_OTLP_HEADERS"))),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("otlp trace exporter: %w", err)
+		}
+		logger.Info("otlp trace exporter configured", "service", cli.EnvOr("OTEL_SERVICE_NAME", "yanshi"))
+	}
+	switch {
+	case cfg.trace && traceExp != nil:
+		opts.Observability.Tracer = tracing.NewWithExporter(logger, traceExp)
+	case traceExp != nil:
+		opts.Observability.Tracer = tracing.NewWithExporter(nil, traceExp)
+	case cfg.trace:
+		opts.Observability.Tracer = tracing.New(logger)
+	}
 	return &runtimeSetup{
 		a2aRegs: a2aRegs, extRegs: extRegs, extClients: extClients,
 		opts: opts, targets: targets, lines: lines, prices: prices, limits: limits,

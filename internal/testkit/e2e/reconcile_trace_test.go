@@ -37,8 +37,8 @@ func TestReconcileAttemptTraceWithoutReceipt(t *testing.T) {
 		t.Run(outcome, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(1700000000, 0))
-			tracer, recorder := tracing.NewRecorder()
-			core := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk, Observability: wiring.ObservabilityOptions{Tracer: tracer}})
+			tracer, recorder, logger := captureTelemetry(t, "effect.reconcile.attempt")
+			core := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk, Observability: wiring.ObservabilityOptions{Tracer: tracer, Logger: logger}})
 			gen := ids.Sequential("trace")
 			sid, err := gen.Session("user")
 			executionMust(t, err)
@@ -66,7 +66,6 @@ func TestReconcileAttemptTraceWithoutReceipt(t *testing.T) {
 				t.Fatalf("adapter attempt = %v, error = %v", poller.attempt, err)
 			}
 			records := recorder.Records()
-			checkTelemetryPrivacy(t, records, nil)
 			if len(records) != 1 {
 				t.Fatalf("expected one attempt span, got %d", len(records))
 			}
