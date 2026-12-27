@@ -277,6 +277,37 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 	})
 }
 
+// ReadCreations 保留空日志的位置，一页只往返一次。读取实际首项，不能把缺少序号 1 的残缺日志当作空日志。
+func (l *Log) ReadCreations(ctx context.Context, ids []string) ([]*v2.Event, error) {
+	tx, joined, err := pg.Tx(ctx, l.pool)
+	if err != nil {
+		return nil, err
+	}
+	query := l.pool.Query
+	if joined {
+		query = tx.Query
+	}
+	rows, err := query(ctx, `SELECT k.sid, e.seq, e.data, e.schema_version
+		FROM unnest($1::text[]) WITH ORDINALITY AS k(sid,ord)
+		LEFT JOIN LATERAL (
+			SELECT seq, data, schema_version FROM events WHERE session_id=k.sid ORDER BY seq LIMIT 1
+		) AS e ON true ORDER BY k.ord`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v2.Event, error) {
+		var sid string
+		var row eventRow
+		if err := r.Scan(&sid, &row.seq, &row.data, &row.schema); err != nil {
+			return nil, err
+		}
+		if !row.seq.Valid {
+			return nil, nil
+		}
+		return row.decode(sid, 1)
+	})
+}
+
 func (l *Log) head(ctx context.Context, sessionID string) (uint64, error) {
 	tx, joined, err := pg.Tx(ctx, l.pool)
 	if err != nil {

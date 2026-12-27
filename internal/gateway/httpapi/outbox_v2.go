@@ -22,6 +22,7 @@ import (
 )
 
 var errOutboxPartition = errors.New(reasonOutboxUnknownPartition)
+var errOutboxDeleted = errors.New("outbox: confirmed deletion")
 
 func (s *Server) outboxV2Request(w http.ResponseWriter, r *http.Request) (outbox.Request, bool) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -324,7 +325,7 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 	var scope lifecycle.Scope
 	var err error
 	switch {
-	case s.Service == nil || (owner != "" && s.Service.Index == nil) || (sid != "" && s.Service.Store == nil):
+	case s.Service == nil || s.Service.Store == nil || s.Service.Store.Log == nil || (owner != "" && s.Service.Index == nil):
 		s.outboxError(w, errors.New("outbox recovery unavailable"))
 		return
 	case owner != "":
@@ -335,6 +336,9 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			if inPartition {
 				response, scope, err = s.recoverOutboxSession(r, req, sid)
+				if errors.Is(err, service.ErrNotFound) {
+					err = s.outboxAbsence(r, req.BusinessLine, sid)
+				}
 			} else {
 				response.OutOfPartition = true
 			}
@@ -357,12 +361,12 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		var gone bool
 		gone, err = lifecycle.Blocked(ctx, s.Service.Deletions, scope)
 		if gone && err == nil {
-			err = service.ErrNotFound
+			err = errOutboxDeleted
 		}
 	}
 	if err != nil {
 		switch {
-		case sid != "" && (errors.Is(err, service.ErrNotFound) || errors.Is(err, shard.ErrInvalidID)):
+		case sid != "" && (errors.Is(err, errOutboxDeleted) || errors.Is(err, shard.ErrInvalidID)):
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: service.ErrNotFound.Error(), Code: codeNotFound, Reason: reasonOutboxSessionMissing})
 		case errors.Is(err, service.ErrNotFound), errors.Is(err, shard.ErrInvalidID), errors.Is(err, service.ErrInvalid):
 			s.fail(w, err)
@@ -372,6 +376,38 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeOutboxV2(w, response)
+}
+
+// 未创建、无权访问和已经删除对普通读者都是 404。恢复方会持久化删除结论，
+// 只有归属相符的会话墓碑或已核验创建事实对应的用户屏障可以支持这个结论。
+func (s *Server) outboxAbsence(r *http.Request, line, sid string) error {
+	d := s.Service.Deletions
+	if d == nil {
+		return service.ErrNotFound
+	}
+	ctx := owned(r)
+	t, err := d.Get(ctx, sid)
+	if err == nil {
+		if t != nil && t.SessionID == sid && t.BusinessLine == line {
+			return errOutboxDeleted
+		}
+		return service.ErrNotFound
+	}
+	if !errors.Is(err, lifecycle.ErrNotFound) {
+		return err
+	}
+	scope, err := service.SessionScope(ctx, s.Service.Store.Log, sid)
+	if err != nil {
+		return err
+	}
+	if scope.BusinessLine == line {
+		if gone, err := lifecycle.EndUserDeleted(ctx, d, line, scope.EndUser); err != nil {
+			return err
+		} else if gone {
+			return errOutboxDeleted
+		}
+	}
+	return service.ErrNotFound
 }
 
 func (s *Server) recoverOutboxAccount(r *http.Request, req outbox.Request, owner string, owns func(string) (bool, error)) (*v2.RecoverOutboxResponse, error) {
@@ -400,6 +436,22 @@ func (s *Server) recoverOutboxAccount(r *http.Request, req outbox.Request, owner
 	// 续读水位取分片过滤前的最后一项，即使本分片的结果页为空。
 	if next != "" && (len(page) == 0 || next != after) {
 		return nil, errors.New("inconsistent outbox recovery cursor")
+	}
+	// 创建先写索引再写日志。空日志不能进入补读集合，随后产生的信封仍可从固定水位续读。
+	ids := response.SessionIds
+	created, err := eventlog.Creations(r.Context(), s.Service.Store.Log, ids)
+	if err != nil {
+		return nil, err
+	}
+	response.SessionIds = ids[:0]
+	for i, row := range created {
+		if row == nil {
+			continue
+		}
+		if c := row.GetSessionCreated(); c.GetBusinessLine() != req.BusinessLine || c.GetEndUser() != owner {
+			return nil, errors.New("inconsistent outbox recovery owner")
+		}
+		response.SessionIds = append(response.SessionIds, ids[i])
 	}
 	return response, nil
 }

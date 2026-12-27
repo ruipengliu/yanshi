@@ -38,6 +38,24 @@ func (x routedLog) Read(ctx context.Context, sessionID string, after uint64, lim
 	})
 }
 
+func (x routedLog) ReadCreations(ctx context.Context, ids []string) ([]*v2.Event, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return routeValue(ctx, x.r, shard.SessionData, ids[0], func(ctx context.Context, s *Stores) ([]*v2.Event, error) {
+		for _, id := range ids[1:] {
+			part, err := x.r.pick(ctx, shard.SessionData, id)
+			if err != nil {
+				return nil, err
+			}
+			if part != s {
+				return nil, eventlog.ErrInvalidPage
+			}
+		}
+		return eventlog.Creations(ctx, s.Log, ids)
+	})
+}
+
 func (x routedLog) Wait(ctx context.Context, sessionID string, after uint64) (uint64, error) {
 	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
 	if err != nil {
