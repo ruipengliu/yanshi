@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -50,10 +51,10 @@ func (p Providers) ModelLimits(defaults model.Limits, minBackgroundSet bool, spe
 	for _, spec := range specs {
 		name, fields, ok := strings.Cut(spec, ":")
 		if !ok {
-			return nil, fmt.Errorf("-model-limit %q: want provider:key=value[,key=value...]", spec)
+			return nil, errors.New("-model-limit expects provider:key=value[,key=value...]")
 		}
 		if !slices.Contains(guarded, name) {
-			return nil, fmt.Errorf("-model-limit: unknown guarded provider %q (%s)", name, strings.Join(guarded, " | "))
+			return nil, errors.New("-model-limit: unknown guarded provider, check -providers")
 		}
 		l, exists := limits[name]
 		if !exists {
@@ -62,38 +63,38 @@ func (p Providers) ModelLimits(defaults model.Limits, minBackgroundSet bool, spe
 		for _, field := range strings.Split(fields, ",") {
 			key, value, ok := strings.Cut(field, "=")
 			if !ok || value == "" {
-				return nil, fmt.Errorf("-model-limit %s: want key=value, got %q", name, field)
+				return nil, errors.New("-model-limit: want key=value")
 			}
 			var err error
 			switch key {
 			case "concurrency":
 				l.MaxConcurrency, err = strconv.Atoi(value)
 				if err != nil || l.MaxConcurrency < 0 {
-					return nil, fmt.Errorf("-model-limit %s: concurrency must be a non-negative integer, got %q", name, value)
+					return nil, errors.New("-model-limit: concurrency must be a non-negative integer")
 				}
 			case "min-background":
 				l.MinBackground, err = strconv.Atoi(value)
 				if err != nil {
-					return nil, fmt.Errorf("-model-limit %s: min-background must be an integer, got %q", name, value)
+					return nil, errors.New("-model-limit: min-background must be an integer")
 				}
 				providerMinSet[name] = true
 			case "rps":
 				l.RPS, err = strconv.ParseFloat(value, 64)
 				if err != nil || l.RPS < 0 || math.IsNaN(l.RPS) || math.IsInf(l.RPS, 0) {
-					return nil, fmt.Errorf("-model-limit %s: rps must be a finite non-negative number, got %q", name, value)
+					return nil, errors.New("-model-limit: rps must be a finite non-negative number")
 				}
 			case "breaker-threshold":
 				l.BreakerThreshold, err = strconv.Atoi(value)
 				if err != nil || l.BreakerThreshold < 0 {
-					return nil, fmt.Errorf("-model-limit %s: breaker-threshold must be a non-negative integer, got %q", name, value)
+					return nil, errors.New("-model-limit: breaker-threshold must be a non-negative integer")
 				}
 			case "breaker-cooldown":
 				l.BreakerCooldown, err = time.ParseDuration(value)
 				if err != nil || l.BreakerCooldown < 0 {
-					return nil, fmt.Errorf("-model-limit %s: breaker-cooldown must be a non-negative duration, got %q", name, value)
+					return nil, errors.New("-model-limit: breaker-cooldown must be a non-negative duration")
 				}
 			default:
-				return nil, fmt.Errorf("-model-limit %s: unknown key %q", name, key)
+				return nil, errors.New("-model-limit: unknown key")
 			}
 		}
 		limits[name] = l
@@ -104,9 +105,9 @@ func (p Providers) ModelLimits(defaults model.Limits, minBackgroundSet bool, spe
 			resolved, err := ConfigureModelLimits(l, minBackgroundSet || providerMinSet[name])
 			if err != nil {
 				if !slices.Contains(builtinGuardedProviders, name) {
-					return nil, fmt.Errorf("%s: provider %q limits: %w", p.path, name, err)
+					return nil, fmt.Errorf("-model-limit or -providers: %w", err)
 				}
-				return nil, fmt.Errorf("-model-limit %s: %w", name, err)
+				return nil, fmt.Errorf("-model-limit: %w", err)
 			}
 			limits[name] = resolved
 		}

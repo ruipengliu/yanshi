@@ -133,3 +133,32 @@ func TestServeOmitsConfigPaths(t *testing.T) {
 		})
 	}
 }
+
+func TestServeOmitsLimitAndPricingValues(t *testing.T) {
+	const marker = "private-serve-fixture"
+	t.Setenv("YANSHI_SHARDS", "")
+	t.Setenv("YANSHI_SESSION_KEY_SECRET", strings.Repeat("s", 32))
+	t.Setenv("YANSHI_OUTBOX_V2_KEYS", "")
+	d := t.TempDir()
+	privateDir := filepath.Join(d, marker)
+	if err := os.Mkdir(privateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	badPrice := filepath.Join(d, "prices.yaml")
+	writeProviderTestConfig(t, badPrice, "models:\n  provider/model: {input: "+marker+"}\n")
+	for _, tc := range []struct{ name, flag, value string }{
+		{"spec", "model-limit", marker},
+		{"provider", "model-limit", marker + ":rps=1"},
+		{"key", "model-limit", "openai:" + marker + "=1"},
+		{"number", "model-limit", "openai:rps=" + marker},
+		{"directory", "pricing", privateDir},
+		{"price", "pricing", badPrice},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := []string{"-roles=gateway", "-targets=" + t.TempDir(), "-storage=invalid", "-moderation=mock", "-" + tc.flag + "=" + tc.value}
+			if err := serve(args); err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), "-"+tc.flag) {
+				t.Error("unsafe or imprecise serve diagnostic")
+			}
+		})
+	}
+}
