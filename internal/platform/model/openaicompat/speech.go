@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
 
 const (
@@ -65,14 +67,11 @@ func (p *SpeechProvider) Recognize(ctx context.Context, audio []byte) (string, t
 	if err := mw.Close(); err != nil {
 		return "", 0, err
 	}
-	endpoint := strings.TrimRight(p.ASRBaseURL, "/") + "/audio/transcriptions"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, &body)
-	if err != nil {
-		return "", 0, err
-	}
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	applySpeechHeaders(req, p.ASRAPIKey, p.ASRHeaders)
-	resp, err := p.httpClient().Do(req)
+	headers := make(http.Header)
+	headers.Set("Content-Type", mw.FormDataContentType())
+	applySpeechHeaders(headers, p.ASRAPIKey, p.ASRHeaders)
+	endpoint := model.HTTPEndpoint{BaseURL: p.ASRBaseURL, Client: p.httpClient()}
+	resp, err := endpoint.Post(ctx, "/audio/transcriptions", p.ASRModel, headers, &body)
 	if err != nil {
 		return "", 0, err
 	}
@@ -115,14 +114,11 @@ func (p *SpeechProvider) Synthesize(ctx context.Context, text string) ([]byte, i
 	if err != nil {
 		return nil, 0, err
 	}
-	endpoint := strings.TrimRight(p.TTSBaseURL, "/") + "/audio/speech"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return nil, 0, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	applySpeechHeaders(req, p.TTSAPIKey, p.TTSHeaders)
-	resp, err := p.httpClient().Do(req)
+	headers := make(http.Header)
+	headers.Set("Content-Type", "application/json")
+	applySpeechHeaders(headers, p.TTSAPIKey, p.TTSHeaders)
+	endpoint := model.HTTPEndpoint{BaseURL: p.TTSBaseURL, Client: p.httpClient()}
+	resp, err := endpoint.Post(ctx, "/audio/speech", p.TTSModel, headers, bytes.NewReader(payload))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -143,12 +139,12 @@ func (p *SpeechProvider) Synthesize(ctx context.Context, text string) ([]byte, i
 	return raw, defaultPCMRate, nil
 }
 
-func applySpeechHeaders(req *http.Request, apiKey string, headers map[string]string) {
+func applySpeechHeaders(dst http.Header, apiKey string, headers map[string]string) {
 	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
+		dst.Set("Authorization", "Bearer "+apiKey)
 	}
 	for k, v := range headers {
-		req.Header.Set(k, v)
+		dst.Set(k, v)
 	}
 }
 

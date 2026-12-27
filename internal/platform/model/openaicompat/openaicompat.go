@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -32,9 +31,7 @@ type Provider struct {
 	EffortSuffixes map[string]string
 	// PreserveModelID 用于转发到内核网关，提供商由内核选择并解释完整引用的后缀。
 	PreserveModelID bool
-	// ProtectEndpoint 对配置文件中的端点禁用重定向，并去除传输错误中的 URL 凭据。
-	ProtectEndpoint bool
-	// Client 为 nil 时使用 DefaultClient。
+	// Client 为 nil 时使用共享的模型客户端。
 	Client *http.Client
 	// StallTimeout 是流式响应两次收到数据之间的最长间隔（默认 2 分钟），超过时以 model.ErrStalled 结束：
 	// 连接可能已经断开而未被察觉，不能让 Worker 无限等下去。
@@ -44,100 +41,14 @@ type Provider struct {
 	thoughtSigs thoughtSigCache
 }
 
-// DefaultClient 是调用模型的 HTTP 客户端。http.DefaultClient 没有建连与等待响应头的时限，且每个主机只保留
-// 2 个空闲连接：并发的流式调用多了，每次都要重新握手。整次调用的时限由 model.Guard 控制，这里不设。
-var DefaultClient = &http.Client{Transport: &http.Transport{
-	Proxy:                 http.ProxyFromEnvironment,
-	DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-	TLSHandshakeTimeout:   10 * time.Second,
-	ResponseHeaderTimeout: 2 * time.Minute,
-	MaxIdleConns:          1024,
-	MaxIdleConnsPerHost:   256,
-	IdleConnTimeout:       90 * time.Second,
-	ForceAttemptHTTP2:     true,
-}}
-
-func (p *Provider) endpoint(path string) string {
-	base := p.BaseURL
-	if p.ProtectEndpoint {
-		if i := strings.IndexAny(base, "?#"); i >= 0 {
-			return strings.TrimRight(base[:i], "/") + path + base[i:]
-		}
-	}
-	return strings.TrimRight(base, "/") + path
-}
-
-func (p *Provider) setHeaders(req *http.Request) {
+func (p *Provider) setHeaders(ctx context.Context, headers http.Header) {
 	for name, value := range p.Headers {
-		req.Header.Set(name, value)
+		headers.Set(name, value)
 	}
 	if p.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+p.APIKey)
+		headers.Set("Authorization", "Bearer "+p.APIKey)
 	}
-	tracing.InjectHTTP(req.Context(), req.Header)
-}
-
-func (p *Provider) client() *http.Client {
-	c := p.Client
-	if c == nil {
-		c = DefaultClient
-	}
-	if !p.ProtectEndpoint {
-		return c
-	}
-	protected := *c
-	base := c.Transport
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	protected.Transport = noRedirectTransport{base: base}
-	return &protected
-}
-
-type noRedirectTransport struct {
-	base http.RoundTripper
-}
-
-func (t noRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.base.RoundTrip(req)
-	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		// Client 在调用 CheckRedirect 前解析 Location，坏地址可能被写进错误。
-		resp.Header.Del("Location")
-	}
-	return resp, err
-}
-
-// RedactEndpointURL 去除可能携带凭据的 URL 部分。解析失败时省略地址。
-func RedactEndpointURL(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		return ""
-	}
-	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
-	return u.String()
-}
-
-func (p *Provider) transportError(err error, requestURL string) error {
-	var urlErr *url.Error
-	if p.ProtectEndpoint && errors.As(err, &urlErr) {
-		clean := *urlErr
-		// net/http 可能已解码错误地址中的用户名，只使用原请求地址。
-		clean.URL = RedactEndpointURL(requestURL)
-		return &clean
-	}
-	return err
-}
-
-func (p *Provider) do(req *http.Request, modelID string) (*http.Response, error) {
-	resp, err := p.client().Do(req)
-	if err != nil {
-		return nil, p.transportError(err, req.URL.String())
-	}
-	if p.ProtectEndpoint && resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		_ = resp.Body.Close()
-		return nil, &model.ProviderError{Model: modelID, Status: resp.StatusCode}
-	}
-	return resp, nil
+	tracing.InjectHTTP(ctx, headers)
 }
 
 // stallReader 每收到数据就推迟定时器；定时器触发时请求被取消，阻塞的读取随之返回。
@@ -521,15 +432,12 @@ func (p *Provider) Generate(ctx context.Context, req *model.Request, onDelta fun
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	endpoint := p.endpoint("/chat/completions")
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, p.transportError(err, endpoint)
-	}
-	hreq.Header.Set("Content-Type", "application/json")
-	hreq.Header.Set("Accept", "text/event-stream")
-	p.setHeaders(hreq)
-	resp, err := p.do(hreq, req.Model)
+	headers := make(http.Header)
+	headers.Set("Content-Type", "application/json")
+	headers.Set("Accept", "text/event-stream")
+	p.setHeaders(ctx, headers)
+	endpoint := model.HTTPEndpoint{BaseURL: p.BaseURL, Client: p.Client}
+	resp, err := endpoint.Post(ctx, "/chat/completions", req.Model, headers, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
