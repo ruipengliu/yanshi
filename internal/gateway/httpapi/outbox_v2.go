@@ -366,7 +366,7 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		switch {
-		case sid != "" && (errors.Is(err, errOutboxDeleted) || errors.Is(err, shard.ErrInvalidID)):
+		case sid != "" && errors.Is(err, errOutboxDeleted):
 			writeJSON(w, http.StatusNotFound, errorResponse{Error: service.ErrNotFound.Error(), Code: codeNotFound, Reason: reasonOutboxSessionMissing})
 		case errors.Is(err, service.ErrNotFound), errors.Is(err, shard.ErrInvalidID), errors.Is(err, service.ErrInvalid):
 			s.fail(w, err)

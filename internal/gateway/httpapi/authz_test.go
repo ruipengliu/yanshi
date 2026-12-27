@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -737,5 +738,29 @@ func TestAdmissionHTTP(t *testing.T) {
 	st, err := svc.Load(t.Context(), other)
 	if err != nil || st.Active() != nil {
 		t.Fatalf("rejected input started: %v", err)
+	}
+}
+
+type unavailableCreateBarrier struct{ lifecycle.Deletions }
+
+func (unavailableCreateBarrier) GetEndUser(context.Context, string, string) (*lifecycle.EndUserTombstone, error) {
+	return nil, errors.New("private-authority")
+}
+
+func TestKeyedCreateMasksBarrierFailure(t *testing.T) {
+	env := newAuthzEnv(t)
+	token := env.token(t, "demo/u1", time.Minute)
+	svc := env.api.Service
+	original := svc.Deletions
+	svc.Deletions = unavailableCreateBarrier{original}
+	const request = `{"target_id":"echo","idempotency_key":"new-key"}`
+	code, body := env.do(t, http.MethodPost, "/v2/sessions", token, request)
+	if code != http.StatusNotFound || strings.Contains(body, "private-") {
+		t.Errorf("compensation returned status=%d, private cause leaked=%t", code, strings.Contains(body, "private-"))
+	}
+	svc.Deletions = original
+	again, replay := env.do(t, http.MethodPost, "/v2/sessions", token, request)
+	if again != http.StatusNotFound || replay != body {
+		t.Errorf("retry after withdrawal returned status=%d, same public error=%t", again, replay == body)
 	}
 }

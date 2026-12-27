@@ -54,28 +54,21 @@ func (s *Server) outboxRequest(w http.ResponseWriter, r *http.Request) (outbox.R
 	return req, true
 }
 
+var outboxErrors = []errorRule{
+	{outbox.ErrInvalid, http.StatusBadRequest, codeInvalidArgument, ""},
+	{outbox.ErrCursor, http.StatusBadRequest, codeInvalidArgument, ""},
+	{outbox.ErrScope, http.StatusForbidden, codeForbidden, ""},
+	{outbox.ErrShard, http.StatusNotFound, codeNotFound, ""},
+	{outbox.ErrFilter, http.StatusConflict, codeConflict, reasonOutboxFilterChanged},
+	{outbox.ErrEpoch, http.StatusGone, codeGone, reasonOutboxEpochChanged},
+	{outbox.ErrExpired, http.StatusGone, codeGone, reasonOutboxCursorExpired},
+}
+
 func (s *Server) outboxError(w http.ResponseWriter, err error) {
-	var status int
-	var body errorResponse
-	switch {
-	case errors.Is(err, outbox.ErrInvalid), errors.Is(err, outbox.ErrCursor):
-		status, body.Code = http.StatusBadRequest, codeInvalidArgument
-	case errors.Is(err, outbox.ErrScope):
-		status, body.Code = http.StatusForbidden, codeForbidden
-	case errors.Is(err, outbox.ErrShard):
-		status, body.Code = http.StatusNotFound, codeNotFound
-	case errors.Is(err, outbox.ErrFilter):
-		status, body.Code, body.Reason = http.StatusConflict, codeConflict, reasonOutboxFilterChanged
-	case errors.Is(err, outbox.ErrEpoch):
-		status, body.Code, body.Reason = http.StatusGone, codeGone, reasonOutboxEpochChanged
-	case errors.Is(err, outbox.ErrExpired):
-		status, body.Code, body.Reason = http.StatusGone, codeGone, reasonOutboxCursorExpired
-	default:
-		// 数据库错误不回传 SQL 或参数，消费者只需知道本分片不可用。
+	status, body := classifyError(err, outboxErrors)
+	if status == http.StatusInternalServerError {
 		w.Header().Set("Retry-After", "1")
-		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "outbox_unavailable", Code: codeOutboxUnavailable})
-		return
+		status, body = http.StatusServiceUnavailable, errorResponse{Error: "outbox_unavailable", Code: codeOutboxUnavailable}
 	}
-	body.Error = err.Error()
 	writeJSON(w, status, body)
 }

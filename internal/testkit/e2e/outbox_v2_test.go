@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -223,8 +224,8 @@ func TestOutboxV2RecoveryInvalidSessionID(t *testing.T) {
 			}
 			part := view.GetPartitions()[0]
 			page, err := client.Facts(ctx, part.GetHandle(), part.GetRecoveryToken(), "invalid-id", 0, 0, 1)
-			if !errors.Is(err, sdk.ErrDeleted) || page.GetOutOfPartition() {
-				t.Fatalf("malformed session must return 404: %v, %v", page, err)
+			if err == nil || !strings.Contains(err.Error(), "HTTP 404") || errors.Is(err, sdk.ErrDeleted) || page != nil {
+				t.Fatalf("malformed session must return an unconfirmed 404: %v, %v", page, err)
 			}
 			if len(parts) > 1 {
 				other := keysIn(t, tt.locator, 1, "owner")
