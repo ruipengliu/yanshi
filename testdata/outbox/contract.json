@@ -1,6 +1,16 @@
 {
   "poll": [
     {
+      "name": "oversized-live-page",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[
+        {"envelopeId":"a","businessLine":"bl","sessionId":"a","kind":"session_deleted"},
+        {"envelopeId":"b","businessLine":"bl","sessionId":"b","kind":"session_deleted"},
+        {"envelopeId":"c","businessLine":"bl","sessionId":"c","kind":"session_deleted"}
+      ],"nextToken":"next"},
+      "reads": 1, "delivered": 0, "cursor": "old", "invalid": true
+    },
+    {
       "name": "ready-with-offline-peer",
       "discovery": {"topologyVersion":"v","partitions":[{"handle":"off","status":"OUTBOX_PARTITION_STATUS_UNAVAILABLE"},{"handle":"p","status":"OUTBOX_PARTITION_STATUS_READY","recoveryToken":"safe"}]},
       "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","seq":"9007199254740993","kind":"session_closed"}],"nextToken":"next"},

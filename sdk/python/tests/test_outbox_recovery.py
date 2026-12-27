@@ -114,8 +114,8 @@ def test_recovery_contract(server, asynchronous: bool, case: dict[str, Any]) -> 
         ckpt.save("p", case["cursor"])
     replica = AsyncReplica() if asynchronous else Replica()
     consumer = (
-        AsyncOutboxConsumer(AsyncOutboxClient(base, "bl"), ckpt, recovery=replica)
-        if asynchronous else OutboxConsumer(OutboxClient(base, "bl"), ckpt, recovery=replica)
+        AsyncOutboxConsumer(AsyncOutboxClient(base, "bl"), ckpt, limit=2, recovery=replica)
+        if asynchronous else OutboxConsumer(OutboxClient(base, "bl"), ckpt, limit=2, recovery=replica)
     )
     delivered: list[str] = []
 

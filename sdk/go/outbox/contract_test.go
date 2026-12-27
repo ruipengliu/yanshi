@@ -54,7 +54,7 @@ func TestOutboxContract(t *testing.T) {
 			})
 			store := &pollStore{checkpoint: Checkpoint{Phase: Follow, Cursor: "old"}, fail: tc.Retry}
 			poll := func() (int, error) {
-				c, err := NewConsumer(client, store, store, Options{})
+				c, err := NewConsumer(client, store, store, Options{PageSize: 2})
 				if err != nil {
 					t.Fatal(err)
 				}

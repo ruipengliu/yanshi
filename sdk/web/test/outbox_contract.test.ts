@@ -71,7 +71,7 @@ for (const tc of vectors.poll) {
         return Response.json(tc.page ?? {});
       },
     });
-    const consumer = new OutboxConsumer(client, store);
+    const consumer = new OutboxConsumer(client, store, { limit: 2 });
     let calls = 0;
     const poll = () =>
       consumer.pollOnce(async (handle, events) => {

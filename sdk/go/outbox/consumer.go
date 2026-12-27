@@ -58,7 +58,7 @@ func NewConsumer(source Source, accounts Accounts, store CheckpointStore, opts O
 		return nil, errors.New("outbox: invalid consumer options")
 	}
 	if opts.PageSize == 0 {
-		opts.PageSize = 100
+		opts.PageSize = defaultPageSize
 	}
 	if opts.PollInterval == 0 {
 		opts.PollInterval = 250 * time.Millisecond
@@ -253,7 +253,7 @@ func (c *Consumer) follow(ctx context.Context, key PartitionKey, p Checkpoint) (
 	if err != nil {
 		return 0, err
 	}
-	if err := validatePage(page, ""); err != nil {
+	if err := validatePage(page, "", c.opts.PageSize); err != nil {
 		return 0, err
 	}
 	next := p

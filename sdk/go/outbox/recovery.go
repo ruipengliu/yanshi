@@ -36,7 +36,7 @@ func (c *Consumer) scan(ctx context.Context, key PartitionKey, p Checkpoint) (Tr
 		if err != nil {
 			return "", "", err
 		}
-		if err := validateAccount(page, p.SessionCursor); err != nil {
+		if err := validateAccount(page, p.SessionCursor, c.opts.PageSize); err != nil {
 			return "", "", err
 		}
 		next.Pending, next.NextSession = page.GetSessionIds(), page.GetNextSession()
@@ -105,7 +105,7 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 	if err != nil {
 		return "", err
 	}
-	if err := validateFacts(page, sid, known.ThroughSeq, p.SnapshotSeq); err != nil {
+	if err := validateFacts(page, sid, known.ThroughSeq, p.SnapshotSeq, c.opts.PageSize); err != nil {
 		return "", err
 	}
 	if page.GetOutOfPartition() {

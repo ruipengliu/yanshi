@@ -83,8 +83,8 @@ def test_poll_contract(endpoint, asynchronous: bool, case: dict[str, Any]) -> No
     state.update(case=case, paths=[])
     store = MemoryCheckpointStore({"p": "old"})
     consumer = (
-        AsyncOutboxConsumer(AsyncOutboxClient(base, "bl"), store)
-        if asynchronous else OutboxConsumer(OutboxClient(base, "bl"), store)
+        AsyncOutboxConsumer(AsyncOutboxClient(base, "bl"), store, limit=2)
+        if asynchronous else OutboxConsumer(OutboxClient(base, "bl"), store, limit=2)
     )
     calls = []
 

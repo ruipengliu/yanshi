@@ -120,7 +120,17 @@ def _valid_envelope(event: dict[str, Any], line: str) -> bool:
     return kind in _EVENT_KINDS and not event.get("reason") and not event.get("proposalId")
 
 
-def _check_account(page: dict[str, Any], after: str) -> None:
+def _page_limit(params: list[tuple[str, str]], limit: int) -> int:
+    if type(limit) is not int or limit < 0:
+        raise OutboxError("invalid outbox page size")
+    if limit:
+        params.append(("limit", str(limit)))
+    return limit or 100
+
+
+def _check_account(page: dict[str, Any], after: str, limit: int) -> None:
+    if len(page.get("sessionIds", [])) > limit:
+        raise OutboxError("oversized outbox directory")
     if any(page.get(k) for k in ("facts", "throughSeq", "snapshotSeq", "more", "outOfPartition")):
         raise OutboxError("unexpected session data")
     last = after
@@ -133,7 +143,7 @@ def _check_account(page: dict[str, Any], after: str) -> None:
         raise OutboxError("invalid outbox session cursor")
 
 
-def _check_facts(page: dict[str, Any], sid: str, after: int, pinned: int) -> None:
+def _check_facts(page: dict[str, Any], sid: str, after: int, pinned: int, limit: int) -> None:
     if page.get("sessionIds") or page.get("nextSession"):
         raise OutboxError("unexpected account data")
     through, snapshot = page.get("throughSeq", 0), page.get("snapshotSeq", 0)
@@ -143,7 +153,7 @@ def _check_facts(page: dict[str, Any], sid: str, after: int, pinned: int) -> Non
             raise OutboxError("conflicting outbox partition response")
         return
     if (
-        not snapshot or not after <= through <= snapshot or (pinned and pinned != snapshot)
+        not snapshot or not after <= through <= snapshot or through - after > limit or (pinned and pinned != snapshot)
         or more != (through < snapshot) or (more and after == through)
     ):
         raise OutboxError("invalid outbox fact scan progress")
@@ -190,9 +200,10 @@ class OutboxClient:
         params: list[tuple[str, str]] = []
         if token:
             params.append(("token", token))
-        if limit:
-            params.append(("limit", str(limit)))
+        size = _page_limit(params, limit)
         page = self._get(handle, "events", params)
+        if len(page.get("events", [])) > size:
+            raise OutboxError("oversized outbox page")
         if not page.get("nextToken"):
             raise OutboxError("missing next token")
         for event in page.get("events", []):
@@ -207,10 +218,9 @@ class OutboxClient:
             params.append(("token", head))
         if after_session:
             params.append(("after_session", after_session))
-        if limit:
-            params.append(("limit", str(limit)))
+        size = _page_limit(params, limit)
         page = self._get(handle, "recovery", params)
-        _check_account(page, after_session)
+        _check_account(page, after_session, size)
         return page
 
     def facts(
@@ -224,10 +234,9 @@ class OutboxClient:
             params.append(("token", head))
         if snapshot_seq > 0:
             params.append(("snapshot_seq", str(snapshot_seq)))
-        if limit:
-            params.append(("limit", str(limit)))
+        size = _page_limit(params, limit)
         page = self._get(handle, "recovery", params)
-        _check_facts(page, session_id, after_seq, snapshot_seq)
+        _check_facts(page, session_id, after_seq, snapshot_seq, size)
         return page
 
     def _get(

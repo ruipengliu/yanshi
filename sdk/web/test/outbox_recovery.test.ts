@@ -73,6 +73,7 @@ for (const tc of [...vectors.starts, ...vectors.invalid]) {
       },
     });
     const consumer = new OutboxConsumer(client, store, {
+      limit: 2,
       recovery: {
         nextAccount: (after) => (after ? "" : "u"),
         nextKnownSession: async (after) => (after === "" ? "t" : after === "t" ? "z" : ""),

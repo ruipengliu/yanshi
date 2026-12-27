@@ -203,7 +203,14 @@ function validEnvelope(e: OutboxEnvelope, line: string): boolean {
   return eventKinds.has(e.kind ?? "") && !e.reason && !e.proposalId;
 }
 
-function checkAccount(page: RecoverOutboxResult, after: string): void {
+function pageLimit(q: URLSearchParams, limit: number): number {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new OutboxError("invalid outbox page size");
+  if (limit) q.set("limit", String(limit));
+  return limit || 100;
+}
+
+function checkAccount(page: RecoverOutboxResult, after: string, limit: number): void {
+  if ((page.sessionIds?.length ?? 0) > limit) throw new OutboxError("oversized outbox directory");
   if (page.facts?.length || page.throughSeq || page.snapshotSeq || page.more || page.outOfPartition) {
     throw new OutboxError("unexpected session data");
   }
@@ -216,7 +223,7 @@ function checkAccount(page: RecoverOutboxResult, after: string): void {
   if (cursor && (cursor <= after || cursor < last || cursor.includes("\0"))) throw new OutboxError("invalid outbox session cursor");
 }
 
-function checkFacts(page: RecoverOutboxResult, sid: string, after: bigint, pinned: bigint): void {
+function checkFacts(page: RecoverOutboxResult, sid: string, after: bigint, pinned: bigint, limit: number): void {
   if (page.sessionIds?.length || page.nextSession) throw new OutboxError("unexpected account data");
   const through = BigInt(page.throughSeq ?? 0);
   const snapshot = BigInt(page.snapshotSeq ?? 0);
@@ -229,6 +236,7 @@ function checkFacts(page: RecoverOutboxResult, sid: string, after: bigint, pinne
     !snapshot ||
     through < after ||
     through > snapshot ||
+    through - after > BigInt(limit) ||
     (pinned && pinned !== snapshot) ||
     more !== through < snapshot ||
     (more && through === after)
@@ -271,8 +279,9 @@ export class OutboxClient {
   async read(handle: string, token = "", limit = 0): Promise<ReadOutboxResult> {
     const q = new URLSearchParams();
     if (token) q.set("token", token);
-    if (limit > 0) q.set("limit", String(limit));
+    const size = pageLimit(q, limit);
     const page = (await this.#get(handle, "events", q)) as ReadOutboxResult;
+    if ((page.events?.length ?? 0) > size) throw new OutboxError("oversized outbox page");
     if (!page.nextToken) throw new OutboxError("missing next token");
     for (const e of page.events ?? []) {
       if (!validEnvelope(e, this.#businessLine)) throw new OutboxError("invalid outbox envelope");
@@ -284,9 +293,9 @@ export class OutboxClient {
     const q = new URLSearchParams({ end_user: endUser });
     if (head) q.set("token", head);
     if (afterSession) q.set("after_session", afterSession);
-    if (limit > 0) q.set("limit", String(limit));
+    const size = pageLimit(q, limit);
     const page = (await this.#get(handle, "recovery", q)) as RecoverOutboxResult;
-    checkAccount(page, afterSession);
+    checkAccount(page, afterSession, size);
     return page;
   }
 
@@ -303,9 +312,9 @@ export class OutboxClient {
     if (head) q.set("token", head);
     const snapshot = sequence(snapshotSeq);
     if (snapshot !== "0") q.set("snapshot_seq", snapshot);
-    if (limit > 0) q.set("limit", String(limit));
+    const size = pageLimit(q, limit);
     const page = (await this.#get(handle, "recovery", q)) as RecoverOutboxResult;
-    checkFacts(page, sessionId, BigInt(afterSeq), BigInt(snapshot));
+    checkFacts(page, sessionId, BigInt(afterSeq), BigInt(snapshot), size);
     return page;
   }
 

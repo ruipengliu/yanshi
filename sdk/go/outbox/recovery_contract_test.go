@@ -80,7 +80,7 @@ func TestRecoveryContract(t *testing.T) {
 			if tc.Cursor != "" {
 				store.checkpoint = Checkpoint{Phase: Follow, Cursor: tc.Cursor}
 			}
-			c, err := NewConsumer(client, store, store, Options{})
+			c, err := NewConsumer(client, store, store, Options{PageSize: 2})
 			if err != nil {
 				t.Fatal(err)
 			}

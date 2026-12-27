@@ -92,3 +92,67 @@ func TestOutboxV2OutputEnvelopesSerialization(t *testing.T) {
 		t.Fatalf("unexpected output_blocked payload: %+v", matched[1])
 	}
 }
+
+// 读取扩展是信任边界。即使第一页开头合法，也不能在整页验证前外发或签发下一页令牌。
+type invalidOutboxReader struct {
+	outbox.Reader
+	page outbox.Page
+	head string
+}
+
+func (r invalidOutboxReader) Read(context.Context, outbox.Request) (outbox.Page, error) {
+	return r.page, nil
+}
+
+func (r invalidOutboxReader) Head(context.Context, outbox.Request) (string, error) {
+	return r.head, nil
+}
+
+func TestOutboxV2RejectsInvalidReaderPage(t *testing.T) {
+	const sid = "ses_v1_000_000_private_marker"
+	event := func(n uint64) outbox.Envelope {
+		return outbox.Envelope{
+			EnvelopeID: outbox.ID(sid, n, outbox.ExecutionCompleted), BusinessLine: "demo",
+			SessionID: sid, Seq: n, Kind: outbox.ExecutionCompleted,
+		}
+	}
+	for name, corrupt := range map[string]func(*outbox.Page){
+		"line":      func(p *outbox.Page) { p.Events[1].BusinessLine = "other" },
+		"kind":      func(p *outbox.Page) { p.Events[1] = outbox.Deleted("demo", sid, "erase", "") },
+		"identity":  func(p *outbox.Page) { p.Events[1].Seq++ },
+		"payload":   func(p *outbox.Page) { p.Events[1].Reason = "private_marker" },
+		"oversized": func(p *outbox.Page) { p.Events = append(p.Events, event(3)) },
+		"missing":   func(p *outbox.Page) { p.Next = "" },
+		"too_long":  func(p *outbox.Page) { p.Next = strings.Repeat("x", 4097) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newAuthzFixture(t)
+			page := outbox.Page{Events: []outbox.Envelope{event(1), event(2)}, Next: "next"}
+			corrupt(&page)
+			e.api.Outbox = invalidOutboxReader{Reader: e.api.Outbox, page: page}
+			e.srv = httptest.NewServer(e.api.Handler())
+			t.Cleanup(e.srv.Close)
+			handle := e.api.OutboxTokens.Handle("demo", 0)
+			path := "/v2/outbox/partitions/" + handle + "/events?kinds=execution_completed&limit=2"
+			status, body := e.do(t, http.MethodGet, path, e.token(t, "demo/", time.Hour), nil)
+			if status != http.StatusServiceUnavailable || strings.Contains(body, "private_marker") ||
+				strings.Contains(body, "nextToken") || strings.Contains(body, "envelopeId") {
+				t.Fatalf("invalid page status %d, exposed data or cursor", status)
+			}
+		})
+	}
+}
+
+func TestOutboxV2DiscoveryRequiresUsableHead(t *testing.T) {
+	for _, head := range []string{"", strings.Repeat("x", 4097)} {
+		e := newAuthzFixture(t)
+		e.api.Outbox = invalidOutboxReader{Reader: e.api.Outbox, head: head}
+		e.srv = httptest.NewServer(e.api.Handler())
+		t.Cleanup(e.srv.Close)
+		status, body := e.do(t, http.MethodGet, "/v2/outbox/partitions", e.token(t, "demo/", time.Hour), nil)
+		if status != http.StatusOK || !strings.Contains(body, "OUTBOX_PARTITION_STATUS_UNAVAILABLE") ||
+			strings.Contains(body, "recoveryToken") {
+			t.Errorf("discovery with %d-byte head returned status %d or advertised an invalid token", len(head), status)
+		}
+	}
+}

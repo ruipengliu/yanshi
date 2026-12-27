@@ -58,6 +58,14 @@ func (s *Server) writeOutboxV2(w http.ResponseWriter, data proto.Message) {
 	_, _ = w.Write(raw) //nolint:gosec // G705: application/json protojson response
 }
 
+func (s *Server) outboxHead(ctx context.Context, req outbox.Request) (string, error) {
+	head, err := s.Outbox.Head(ctx, req)
+	if err == nil && !outbox.ValidCursorSize(head) {
+		return "", errors.New("outbox: invalid recovery head")
+	}
+	return head, err
+}
+
 func (s *Server) discoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.outboxV2Request(w, r)
 	if !ok {
@@ -91,7 +99,7 @@ func (s *Server) discoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 					Handle: s.OutboxTokens.Handle(req.BusinessLine, ids[i]),
 					Status: v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_UNAVAILABLE,
 				}
-				if head, err := s.Outbox.Head(ctx, partReq); err == nil {
+				if head, err := s.outboxHead(ctx, partReq); err == nil {
 					part.Status = v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_READY
 					part.RecoveryToken = s.OutboxTokens.Seal(part.Handle, req, head)
 				}
@@ -242,6 +250,9 @@ func (s *Server) readOutboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := s.readOutboxWithWait(r.Context(), req, wait)
+	if err == nil {
+		err = page.Validate(req)
+	}
 	if err != nil {
 		s.outboxV2Error(w, err)
 		return
@@ -292,7 +303,7 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if _, err := s.Outbox.Head(ctx, req); err != nil {
+	if _, err := s.outboxHead(ctx, req); err != nil {
 		s.outboxV2Error(w, err)
 		return
 	}
@@ -330,7 +341,7 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// 迁槽先换代再清源。点读取后的复验避免把清源造成的 404 当作业务删除。
-	if _, epochErr := s.Outbox.Head(ctx, req); epochErr != nil {
+	if _, epochErr := s.outboxHead(ctx, req); epochErr != nil {
 		s.outboxV2Error(w, epochErr)
 		return
 	}

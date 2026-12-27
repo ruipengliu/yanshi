@@ -72,7 +72,7 @@ func (c *Client) Read(ctx context.Context, handle, token string, limit int) (*v2
 	if err := c.get(ctx, handle, "events", pageQuery(token, limit), response); err != nil {
 		return nil, err
 	}
-	if err := validatePage(response, c.businessLine); err != nil {
+	if err := validatePage(response, c.businessLine, limit); err != nil {
 		return nil, err
 	}
 	return response, nil
@@ -88,7 +88,7 @@ func (c *Client) Account(ctx context.Context, handle, head, owner, after string,
 	if err := c.get(ctx, handle, "recovery", q, page); err != nil {
 		return nil, err
 	}
-	if err := validateAccount(page, after); err != nil {
+	if err := validateAccount(page, after, limit); err != nil {
 		return nil, err
 	}
 	return page, nil
@@ -105,7 +105,7 @@ func (c *Client) Facts(ctx context.Context, handle, head, session string, after,
 	if err := c.get(ctx, handle, "recovery", q, page); err != nil {
 		return nil, err
 	}
-	if err := validateFacts(page, session, after, snapshot); err != nil {
+	if err := validateFacts(page, session, after, snapshot, limit); err != nil {
 		return nil, err
 	}
 	return page, nil

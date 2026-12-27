@@ -15,6 +15,8 @@
   ],
   "page": {"events":[{"envelopeId":"d","businessLine":"bl","sessionId":"z","kind":"session_deleted"}],"nextToken":"next"},
   "invalid": [
+    {"name":"oversized-directory","index":0,"response":{"sessionIds":["a","b","c"]}},
+    {"name":"scan-beyond-page","index":2,"response":{"throughSeq":"3","more":true,"snapshotSeq":"4"}},
     {"name":"mixed-account","index":0,"response":{"sessionIds":["s"],"throughSeq":"7"}},
     {"name":"stalled-account","index":1,"response":{"nextSession":"a"}},
     {"name":"backwards-account","index":1,"response":{"sessionIds":["s","b"]}},
