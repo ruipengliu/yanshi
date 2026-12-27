@@ -619,17 +619,38 @@ async def check_async():
     assert not resp.get("authorized", False)
     assert resp.get("rejectionCode")
 
-    # AsyncOutboxConsumer 首轮拉取全量，二轮拉取 0 重复。
+    # AsyncOutboxConsumer 显式从保留期起点读取，二轮拉取 0 重复。
     ac = AsyncOutboxClient(base, "bl", kinds=["output_delivered", "output_blocked"], bearer=lambda: tok)
     acp = MemoryCheckpointStore()
-    aconsumer = AsyncOutboxConsumer(ac, acp)
+    aconsumer = AsyncOutboxConsumer(ac, acp, start_from_retained=True)
     seen = []
     n1 = await aconsumer.poll_once(lambda _h, evs: seen.extend(e["envelopeId"] for e in evs))
     assert n1 == len(cfg["expected_outbox"]), (n1, cfg["expected_outbox"])
     assert seen == cfg["expected_outbox"], seen
     n2 = await aconsumer.poll_once(lambda _h, evs: seen.extend(e["envelopeId"] for e in evs))
     assert n2 == 0, n2
+    # 按 2 条原日志一页恢复，必须跨过内部事件并逐个确认已知会话。
+    class Replica:
+        def __init__(self):
+            self.progress, self.inputs, self.gone = {}, set(), []
+        def next_account(self, after): return "" if after else "u"
+        def next_known_session(self, after): return "" if after else "ses_v1_000_000_missing"
+        def through_seq(self, sid): return self.progress.get(sid, 0)
+        async def apply_facts(self, sid, facts, through):
+            assert through > self.through_seq(sid)
+            assert all(f["sessionId"] == sid and "effectDispatched" not in f for f in facts)
+            if any("inputAccepted" in f for f in facts): self.inputs.add(sid)
+            self.progress[sid] = through
+        def confirm_deletion(self, sid): self.gone.append(sid)
+
+    replica, progress = Replica(), MemoryCheckpointStore()
+    recovery = AsyncOutboxConsumer(ac, progress, limit=2, recovery=replica)
+    assert await recovery.poll_once(lambda *args: None) == 0
+    assert replica.gone == ["ses_v1_000_000_missing"]
+    for key in ["dispatch_json", "dispatch_prep"]:
+        assert cfg[key]["command"]["sessionId"] in replica.inputs
     part = (await ac.discover())["partitions"][0]
+    assert progress.load(part["handle"])
     for handle, expected in [(part["handle"], OutboxDeletedError), ("unknown", OutboxPartitionError)]:
         try:
             await ac.facts(handle, part["recoveryToken"], "ses_v1_000_000_missing")
@@ -637,10 +658,10 @@ async def check_async():
             continue
         raise AssertionError("expected an explicit point-read error")
 
-# 同步 OutboxConsumer 首轮拉取全量，二轮拉取 0 重复。
+# 同步 OutboxConsumer 显式从保留期起点读取，二轮拉取 0 重复。
 sc = OutboxClient(base, "bl", kinds=["output_delivered", "output_blocked"], bearer=lambda: tok)
 scp = MemoryCheckpointStore()
-sconsumer = OutboxConsumer(sc, scp)
+sconsumer = OutboxConsumer(sc, scp, start_from_retained=True)
 s_seen = []
 sn1 = sconsumer.poll_once(lambda _h, evs: s_seen.extend(e["envelopeId"] for e in evs))
 assert sn1 == len(cfg["expected_outbox"]), (sn1, s_seen)
@@ -831,7 +852,7 @@ function expect(prefix, requiresPrepare) {
 
 const client = new sdk.OutboxClient({ baseUrl: base, businessLine: "bl", kinds: ["output_delivered", "output_blocked"], bearer: () => tok });
 const cp = new sdk.MemoryOutboxCheckpointStore();
-const consumer = new sdk.OutboxConsumer(client, cp);
+const consumer = new sdk.OutboxConsumer(client, cp, {startFromRetained:true});
 const seen = [];
 const n1 = await consumer.pollOnce((_h, evs) => {
   for (const ev of evs) seen.push(ev.envelopeId);
@@ -842,7 +863,25 @@ const n2 = await consumer.pollOnce((_h, evs) => {
   for (const ev of evs) seen.push(ev.envelopeId);
 });
 assert.equal(n2, 0);
+const inputs = new Set(), gone = [], through = new Map();
+const progress = new sdk.MemoryOutboxCheckpointStore();
+const recovery = new sdk.OutboxConsumer(client, progress, {limit:2, recovery:{
+  nextAccount: after => after ? "" : "u",
+  nextKnownSession: after => after ? "" : "ses_v1_000_000_missing",
+  throughSeq: sid => through.get(sid) ?? "0",
+  applyFacts: (sid, facts, next) => {
+    assert.ok(BigInt(next) > BigInt(through.get(sid) ?? "0"));
+    assert.ok(facts.every(f => f.sessionId === sid && !f.effectDispatched));
+    if (facts.some(f => f.inputAccepted)) inputs.add(sid);
+    through.set(sid, next);
+  },
+  confirmDeletion: async sid => {gone.push(sid);},
+}});
+assert.equal(await recovery.pollOnce(() => {}), 0);
+assert.deepEqual(gone, ["ses_v1_000_000_missing"]);
+for (const key of ["dispatch_json","dispatch_prep"]) assert.ok(inputs.has(cfg[key].command.sessionId));
 const part = (await client.discover()).partitions[0];
+assert.ok(progress.load(part.handle));
 await assert.rejects(client.facts(part.handle, part.recoveryToken, "ses_v1_000_000_missing"), sdk.OutboxDeletedError);
 await assert.rejects(client.facts("unknown", part.recoveryToken, "ses_v1_000_000_missing"), sdk.OutboxPartitionError);
 

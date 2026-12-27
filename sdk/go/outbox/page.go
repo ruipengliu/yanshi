@@ -50,3 +50,49 @@ func validEnvelope(e *v2.OutboxEnvelope) bool {
 		return false
 	}
 }
+
+func validateAccount(page *v2.RecoverOutboxResponse, after string) error {
+	if page == nil || page.GetOutOfPartition() || len(page.GetFacts()) != 0 ||
+		page.GetThroughSeq() != 0 || page.GetSnapshotSeq() != 0 || page.GetMore() {
+		return errors.New("outbox: invalid account response")
+	}
+	last := after
+	for _, sid := range page.GetSessionIds() {
+		if sid <= last || strings.IndexByte(sid, 0) >= 0 {
+			return errors.New("outbox: unordered session list")
+		}
+		last = sid
+	}
+	if next := page.GetNextSession(); next != "" && (next <= after || next < last || strings.IndexByte(next, 0) >= 0) {
+		return errors.New("outbox: invalid session cursor")
+	}
+
+	return nil
+}
+
+func validateFacts(page *v2.RecoverOutboxResponse, sid string, after, pinned uint64) error {
+	if page.GetNextSession() != "" || len(page.GetSessionIds()) != 0 {
+		return errors.New("outbox: unexpected account data")
+	}
+	through, snapshot, more := page.GetThroughSeq(), page.GetSnapshotSeq(), page.GetMore()
+	if page.GetOutOfPartition() {
+		if pinned != 0 || snapshot != 0 || through != 0 || more || len(page.GetFacts()) != 0 {
+			return errors.New("outbox: conflicting partition response")
+		}
+		return nil
+	}
+	if snapshot == 0 || through < after || through > snapshot ||
+		(pinned != 0 && pinned != snapshot) || more != (through < snapshot) ||
+		(more && through == after) {
+		return errors.New("outbox: invalid fact scan progress")
+	}
+	seq := after
+	for _, fact := range page.GetFacts() {
+		if fact.GetSessionId() != sid || fact.GetSeq() <= seq || fact.GetSeq() > through {
+			return errors.New("outbox: unordered fact page")
+		}
+		seq = fact.GetSeq()
+	}
+
+	return nil
+}

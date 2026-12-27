@@ -41,6 +41,7 @@ from .outbox import (
     OutboxError,
     OutboxExpiredError,
     OutboxPartitionError,
+    OutboxRecovery,
 )
 from .tools import (
     ToolSpec,
@@ -79,6 +80,7 @@ __all__ = [
     "OutboxError",
     "OutboxExpiredError",
     "OutboxPartitionError",
+    "OutboxRecovery",
     "ProofGuard",
     "ProposalBuilder",
     "ReceiptDeduper",

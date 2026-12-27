@@ -84,8 +84,14 @@ func (c *Client) Account(ctx context.Context, handle, head, owner, after string,
 	if after != "" {
 		q.Set("after_session", after)
 	}
-	response := &v2.RecoverOutboxResponse{}
-	return response, c.get(ctx, handle, "recovery", q, response)
+	page := &v2.RecoverOutboxResponse{}
+	if err := c.get(ctx, handle, "recovery", q, page); err != nil {
+		return nil, err
+	}
+	if err := validateAccount(page, after); err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 func (c *Client) Facts(ctx context.Context, handle, head, session string, after, snapshot uint64, limit int) (*v2.RecoverOutboxResponse, error) {
@@ -95,8 +101,14 @@ func (c *Client) Facts(ctx context.Context, handle, head, session string, after,
 	if snapshot > 0 {
 		q.Set("snapshot_seq", strconv.FormatUint(snapshot, 10))
 	}
-	response := &v2.RecoverOutboxResponse{}
-	return response, c.get(ctx, handle, "recovery", q, response)
+	page := &v2.RecoverOutboxResponse{}
+	if err := c.get(ctx, handle, "recovery", q, page); err != nil {
+		return nil, err
+	}
+	if err := validateFacts(page, session, after, snapshot); err != nil {
+		return nil, err
+	}
+	return page, nil
 }
 
 func pageQuery(token string, limit int) url.Values {

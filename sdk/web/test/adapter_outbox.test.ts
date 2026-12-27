@@ -327,10 +327,9 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
         );
       }
       if (url.includes("/recovery?")) {
+        if (url.includes("end_user=")) return Response.json({ session_ids: ["s1"], next_session: "s2" });
         return new Response(
           JSON.stringify({
-            sessionIds: ["s1"],
-            nextSession: "s2",
             through_seq: "3",
             snapshot_seq: "5",
             facts: [{ session_id: "s1", seq: "3" }],
@@ -364,7 +363,7 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
   });
   const ckpt = new MemoryOutboxCheckpointStore();
   const got: string[] = [];
-  const count = await new OutboxConsumer(client, ckpt).pollOnce((h, evs) => {
+  const count = await new OutboxConsumer(client, ckpt, { startFromRetained: true }).pollOnce((h, evs) => {
     const ev = evs[0]!;
     got.push(`${h}:${ev.envelopeId}:${ev.sessionId}:${ev.effectId}:${ev.targetId}:${ev.deletionRequestId}`);
   });
@@ -378,8 +377,9 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
   assert.equal(disc.partitions?.[0]?.recoveryToken, "rt0");
 
   const rec = await client.facts("p0", "rt0", "s1", 0, 5);
-  assert.deepEqual(rec.sessionIds, ["s1"]);
-  assert.equal(rec.nextSession, "s2");
+  const account = await client.account("p0", "rt0", "u1");
+  assert.deepEqual(account.sessionIds, ["s1"]);
+  assert.equal(account.nextSession, "s2");
   assert.equal(rec.throughSeq, "3");
   assert.equal(rec.snapshotSeq, "5");
   assert.equal(rec.facts?.length, 1);
