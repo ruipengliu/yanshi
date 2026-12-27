@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
 
 // 使用真实的命令入口，包括解析时的帮助和退出。子进程只接收合成配置，失败时不回显正文。
@@ -24,6 +28,11 @@ func TestHelpOmitsEnvironmentValues(t *testing.T) {
 		{"token -h", "-key", false},
 		{"chat -unknown-flag", "-token", true},
 		{"serve -workers=" + marker, "-workers", true},
+		{"serve -roles=" + marker, "-roles", true},
+		{"serve -blob=" + marker, "-blob", true},
+		{"serve -worker-pool=" + marker + " -shards=", "-worker-pool", true},
+		{"serve -sandbox=" + marker, "sandbox", true},
+		{"serve -log-format=" + marker + " -shards=", "-log-format", true},
 		{"chat --" + marker, "-token", true},
 		{"token", "yanshi:", true},
 		{"node", "yanshi:", true},
@@ -81,6 +90,45 @@ func TestNodeConnectionErrorsOmitArguments(t *testing.T) {
 			err := nodeCmd(append([]string{"-key=", "-token=", "-state", t.TempDir()}, args...))
 			if err == nil || strings.Contains(err.Error(), marker) {
 				t.Fatal("unsafe or missing node diagnostic")
+			}
+		})
+	}
+}
+
+func TestChatUploadOmitsPrivatePath(t *testing.T) {
+	const marker = "private-upload-fixture"
+	root := filepath.Join(t.TempDir(), marker)
+	if err := os.Mkdir(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	c := &chatSession{gateway: &kernel.Client{}}
+	for _, path := range []string{root, filepath.Join(root, "missing")} {
+		if err := c.command(t.Context(), "/upload "+path); err == nil || strings.Contains(err.Error(), marker) || errors.Is(err, kernel.ErrInvalidRequest) {
+			t.Error("upload exposed the private path or attempted to submit an invalid file")
+		}
+	}
+}
+
+func TestServeOmitsConfigPaths(t *testing.T) {
+	const marker = "private-serve-fixture"
+	t.Setenv("YANSHI_SHARDS", "")
+	t.Setenv("YANSHI_SESSION_KEY_SECRET", strings.Repeat("s", 32))
+	t.Setenv("YANSHI_OUTBOX_V2_KEYS", "")
+	d := t.TempDir()
+	path := filepath.Join(d, marker)
+	for _, flag := range []string{"-providers", "-targets", "-businesslines", "-kernel-approval-keys", "-kernel-step-keys", "-kernel-execution-keys", "-outbox-v2-keys", "-session-key-secret-file", "-moderation-terms", "-auth", "-storage", "-moderation"} {
+		t.Run(flag, func(t *testing.T) {
+			args := []string{"-roles=gateway", "-targets=" + d, "-storage=invalid", "-moderation=mock"}
+			if flag == "-businesslines" {
+				args = append(args, "-auth=jwt")
+			}
+			if flag == "-auth" || flag == "-storage" || flag == "-moderation" {
+				args = append(args, flag+"="+marker)
+			} else {
+				args = append(args, flag+"="+path)
+			}
+			if err := serve(args); err == nil || strings.Contains(err.Error(), marker) || !strings.Contains(err.Error(), strings.TrimPrefix(flag, "-")) {
+				t.Error("unsafe or imprecise serve diagnostic")
 			}
 		})
 	}

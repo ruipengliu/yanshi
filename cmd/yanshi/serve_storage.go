@@ -87,7 +87,7 @@ func openStorage(ctx context.Context, kind, dsn, listenDSN string, notifyShards 
 		go n.Run(nctx)
 		return &storage{Stores: wiring.Postgres(pool, n, clk), pool: pool, notifier: n}, func() { cancel(); unregisterPool(); closeAll() }, nil
 	}
-	return nil, nil, fmt.Errorf("unknown storage %q (memory | postgres)", kind)
+	return nil, nil, fmt.Errorf("unknown -storage (memory | postgres)")
 }
 
 // migrateOrCheck 在开发时直接迁移；生产中迁移由独立任务完成，这里只确认没有遗漏：版本不一致的进程不应启动。

@@ -51,7 +51,7 @@ func (f *SandboxFlags) Validate() error {
 		}
 		return nil
 	}
-	return fmt.Errorf("unknown sandbox %q (none | docker | k8s | http)", *f.kind)
+	return fmt.Errorf("unknown sandbox (none | docker | k8s | http)")
 }
 
 // ValidateProduction 允许关闭沙箱。启用时须选择独立的 Kubernetes RuntimeClass 或带令牌的 HTTPS 远程沙箱。

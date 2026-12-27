@@ -30,7 +30,7 @@ func parseRoles(list string) (map[string]bool, error) {
 			continue
 		}
 		if !slices.Contains(allRoles, r) {
-			return nil, fmt.Errorf("unknown role %q (%s | all)", r, strings.Join(allRoles, " | "))
+			return nil, fmt.Errorf("unknown role in -roles (%s | all)", strings.Join(allRoles, " | "))
 		}
 		roles[r] = true
 	}
@@ -314,10 +314,10 @@ func (cfg *serveConfig) validateProductionDispatch() error {
 		}
 		for id, rawURL := range endpoints {
 			if !validA2AURL(rawURL, true) {
-				return fmt.Errorf("-production requires an HTTPS endpoint for adapter %q", id)
+				return errors.New("-production requires HTTPS for all -adapter-endpoints")
 			}
 			if adapterEndpointToken(id) == "" {
-				return fmt.Errorf("-production requires an adapter token for %q", id)
+				return errors.New("-production requires an adapter token for each of the -adapter-endpoints")
 			}
 		}
 	}
@@ -329,7 +329,7 @@ func (cfg *serveConfig) configureRuntime() error {
 		return err
 	}
 	if cfg.blobKind != "fs" && cfg.blobKind != "s3" {
-		return fmt.Errorf("unknown blob store %q (fs | s3)", cfg.blobKind)
+		return errors.New("unknown -blob store (fs | s3)")
 	}
 	if cfg.shards != "" && cfg.storageKind != "postgres" {
 		return errors.New("-shards requires -storage postgres")
@@ -374,7 +374,7 @@ func (cfg *serveConfig) configureWorkers() error {
 			return fmt.Errorf("-interactive-workers must leave at least one worker for long runs (got %d of %d); use -worker-pool interactive for a dedicated interactive pool", cfg.interactiveWorkers, cfg.workers)
 		}
 	default:
-		return fmt.Errorf("unknown -worker-pool %q (mixed | interactive | any)", cfg.workerPool)
+		return errors.New("unknown -worker-pool (mixed | interactive | any)")
 	}
 	return nil
 }

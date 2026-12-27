@@ -29,7 +29,7 @@ func serveLogger(out io.Writer, format string) (*slog.Logger, error) {
 	case "json":
 		return slog.New(slog.NewJSONHandler(out, nil)), nil
 	default:
-		return nil, fmt.Errorf("-log-format: use text or json, got %q", format)
+		return nil, errors.New("-log-format requires text or json")
 	}
 }
 

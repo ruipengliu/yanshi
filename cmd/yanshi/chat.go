@@ -126,9 +126,12 @@ func (c *chatSession) command(ctx context.Context, line string) error {
 		path, note, _ := strings.Cut(strings.TrimSpace(rest), " ")
 		f, err := os.Open(path)
 		if err != nil {
-			return err
+			return errors.New("无法打开上传文件，请检查路径和读取权限")
 		}
 		defer func() { _ = f.Close() }()
+		if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+			return errors.New("只能上传可读的普通文件")
+		}
 		block, err := c.gateway.UploadArtifact(ctx, c.sid, filepath.Base(path), "", f)
 		if err != nil {
 			return err

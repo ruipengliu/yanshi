@@ -42,18 +42,18 @@ func loadServeTargets(dirsSpec string, explicit bool) (*target.MemRegistry, erro
 			if errors.Is(err, os.ErrNotExist) && !explicit && dir == "targets" {
 				continue
 			}
-			return nil, fmt.Errorf("load targets %q: %w", dir, err)
+			return nil, errors.New("load targets failed, check the -targets directory and definitions")
 		}
 		if !info.IsDir() {
-			return nil, fmt.Errorf("targets path %q must be a directory", dir)
+			return nil, errors.New("-targets must name a directory")
 		}
 		loaded, err := target.LoadDir(dir)
 		if err != nil {
-			return nil, fmt.Errorf("load targets %q: %w", dir, err)
+			return nil, errors.New("load targets failed, check the -targets directory and definitions")
 		}
 		for _, t := range loaded.ListAll("") {
 			if err := reg.Register(t); err != nil {
-				return nil, fmt.Errorf("register target %s/%s@%s: %w", t.BusinessLine, t.ID, t.Version, err)
+				return nil, errors.New("cannot register -targets definitions, check for duplicate versions")
 			}
 		}
 	}

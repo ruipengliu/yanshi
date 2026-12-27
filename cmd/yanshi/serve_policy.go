@@ -27,24 +27,27 @@ func authenticator(mode, addr, dir, audience string, insecureRemote bool, clk cl
 	switch mode {
 	case "none":
 		if !loopback(addr) && !insecureRemote {
-			return nil, nil, nil, fmt.Errorf("-auth none only allows a loopback -addr (got %s); use -auth jwt, or -insecure-remote for a trusted LAN while debugging", addr)
+			return nil, nil, nil, errors.New("-auth none requires a loopback -addr, use -auth jwt for remote access")
 		}
 		return auth.Insecure{}, node.InsecureDevAuth{}, nil, nil
 	case "jwt":
 		lines, err := auth.LoadDir(dir)
+		if errors.Is(err, auth.ErrIdentityDomain) {
+			return nil, nil, nil, fmt.Errorf("-businesslines: %w", auth.ErrIdentityDomain)
+		}
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, errors.New("cannot load or validate -businesslines configuration")
 		}
 		if len(lines) == 0 {
-			return nil, nil, nil, fmt.Errorf("no business lines in %s; run yanshi keygen for a dev key", dir)
+			return nil, nil, nil, errors.New("no business lines in -businesslines directory, run yanshi keygen for a dev key")
 		}
 		v, err := auth.NewJWT(audience, clk, lines...)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, errors.New("cannot load or validate -businesslines configuration")
 		}
 		return v, node.TokenAuth{Verifier: v}, lines, nil
 	}
-	return nil, nil, nil, fmt.Errorf("unknown auth %q (none | jwt)", mode)
+	return nil, nil, nil, errors.New("unknown -auth (none | jwt)")
 }
 
 func loopback(addr string) bool {
@@ -59,11 +62,13 @@ func loopback(addr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+var errUnknownModeration = errors.New("unknown -moderation provider (mock | http | none)")
+
 // moderatorFor 按配置顺序组装审核链。仅在超时或出错时切换，明确拒绝不可绕过。
 func moderatorFor(kinds, endpointURLs, termsPath string, timeout time.Duration, logger *slog.Logger) (moderation.Moderator, error) {
 	names := splitTrimmed(kinds)
 	if len(names) == 0 {
-		return nil, fmt.Errorf("unknown moderation provider %q (mock | http | none)", kinds)
+		return nil, errUnknownModeration
 	}
 	urls := splitTrimmed(endpointURLs)
 	httpCount := 0
@@ -99,7 +104,7 @@ func moderatorFor(kinds, endpointURLs, termsPath string, timeout time.Duration, 
 	urlIdx := 0
 	for _, k := range names {
 		if k == "none" {
-			return nil, fmt.Errorf("-moderation %s: none cannot be part of a failover chain", kinds)
+			return nil, errors.New("-moderation cannot include none in a failover chain")
 		}
 		u := ""
 		if k == "http" && len(urls) > 0 {
@@ -143,7 +148,7 @@ func moderatorOf(kind, endpointURL, termsPath string, timeout time.Duration, log
 		if termsPath != "" {
 			terms, err := moderation.LoadTerms(termsPath)
 			if err != nil {
-				return nil, fmt.Errorf("load moderation terms: %w", err)
+				return nil, errors.New("cannot load -moderation-terms")
 			}
 			m.Terms = terms
 		}
@@ -153,7 +158,7 @@ func moderatorOf(kind, endpointURL, termsPath string, timeout time.Duration, log
 	case "http":
 		return httpModerator(endpointURL, timeout, logger)
 	}
-	return nil, fmt.Errorf("unknown moderation provider %q (mock | http | none)", kind)
+	return nil, errUnknownModeration
 }
 
 // configureLineLimits 将业务线级受管调用上限写入纯 L0 wiring.Options。
@@ -220,7 +225,7 @@ func loadRoleKeys(stepDir, approvalDir, executionDir string, gateway, worker boo
 		}
 		entries, err := os.ReadDir(cfg.dir)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("cannot read -kernel-%s-keys directory", cfg.name)
 		}
 		signers := make(map[string]string)
 		for _, entry := range entries {
@@ -230,26 +235,26 @@ func loadRoleKeys(stepDir, approvalDir, executionDir string, gateway, worker boo
 			}
 			data, err := os.ReadFile(filepath.Join(cfg.dir, entry.Name()))
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("cannot read a PEM file in -kernel-%s-keys", cfg.name)
 			}
 			domain, kid, explicit := strings.Cut(stem, "@")
 			if !explicit {
 				kid = cfg.name + "-" + domain
 			} else if strings.Contains(kid, "@") {
-				return nil, fmt.Errorf("invalid kernel key filename %q", entry.Name())
+				return nil, fmt.Errorf("invalid key filename in -kernel-%s-keys", cfg.name)
 			}
 			block, _ := pem.Decode(data)
 			if cfg.verifyOnly || (block != nil && block.Type == "PUBLIC KEY") {
 				err = keys.LoadPublicPEM(cfg.purpose, domain, kid, data)
 			} else {
 				if signers[domain] != "" {
-					return nil, fmt.Errorf("multiple %s signers for %q", cfg.name, domain)
+					return nil, fmt.Errorf("multiple signers for the same domain in -kernel-%s-keys", cfg.name)
 				}
 				err = keys.LoadPEM(cfg.purpose, domain, kid, data)
 				signers[domain] = kid
 			}
 			if err != nil {
-				return nil, fmt.Errorf("load %s key for %q: %w", cfg.name, domain, err)
+				return nil, fmt.Errorf("invalid PEM or key role in -kernel-%s-keys", cfg.name)
 			}
 			if _, ok := signers[domain]; !ok {
 				signers[domain] = ""
@@ -261,7 +266,7 @@ func loadRoleKeys(stepDir, approvalDir, executionDir string, gateway, worker boo
 		if !cfg.verifyOnly {
 			for domain, kid := range signers {
 				if kid == "" {
-					return nil, fmt.Errorf("missing %s signer for %q", cfg.name, domain)
+					return nil, fmt.Errorf("missing signer in -kernel-%s-keys", cfg.name)
 				}
 				if err := keys.PromoteKey(cfg.purpose, domain, kid); err != nil {
 					return nil, err

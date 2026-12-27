@@ -340,7 +340,7 @@ func assertProviderMissingPrice(t *testing.T, err error, ref string, quota bool)
 
 func assertProviderPricingPassed(t *testing.T, err error) {
 	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), "stop-after-pricing") {
+	if !errors.Is(err, errUnknownModeration) || strings.Contains(err.Error(), "stop-after-pricing") {
 		t.Fatalf("expected start to pass pricing validation and stop during moderation setup, got %v", err)
 	}
 }

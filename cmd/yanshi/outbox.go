@@ -28,7 +28,7 @@ func loadOutboxTokens(path string) (*outbox.TokenCodec, error) {
 	}
 	data, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-supplied CLI config path
 	if err != nil {
-		return nil, fmt.Errorf("read outbox key file: %w", err)
+		return nil, fmt.Errorf("cannot read -outbox-v2-keys")
 	}
 	var config outbox.TokenConfig
 	if err := json.Unmarshal(data, &config); err != nil {

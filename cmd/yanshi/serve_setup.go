@@ -96,7 +96,7 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 	}
 	providers, err := cli.LoadProviders(cfg.providersPath)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("cannot load -providers, check provider definitions and credentials")
 	}
 	modelLimits, err := cli.ConfigureModelLimits(cfg.modelLimits, cfg.minBackgroundSet)
 	if err != nil {
@@ -128,7 +128,7 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 			rerr := jv.RefreshJWKS(rctx)
 			cancel()
 			if rerr != nil {
-				return nil, fmt.Errorf("initial business line jwks refresh: %w", rerr)
+				return nil, errors.New("initial JWKS refresh failed for -businesslines")
 			}
 		}
 	}
@@ -340,7 +340,7 @@ func (cfg *serveConfig) gatewaySecrets(logger *slog.Logger) ([]byte, *outbox.Tok
 	if cfg.sessionKeySecretFile != "" {
 		sessionKeySecret, err = os.ReadFile(filepath.Clean(cfg.sessionKeySecretFile)) //nolint:gosec // G703: operator-supplied CLI config path
 		if err != nil {
-			return nil, nil, fmt.Errorf("read session key secret file: %w", err)
+			return nil, nil, errors.New("cannot read -session-key-secret-file")
 		}
 	}
 	if (len(sessionKeySecret) != 0 || cfg.sessionKeySecretFile != "") && len(sessionKeySecret) < 32 {
