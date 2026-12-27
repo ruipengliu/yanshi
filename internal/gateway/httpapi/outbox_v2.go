@@ -21,7 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
-var errOutboxPartition = errors.New("outbox_unknown_partition")
+var errOutboxPartition = errors.New(reasonOutboxUnknownPartition)
 
 func (s *Server) outboxV2Request(w http.ResponseWriter, r *http.Request) (outbox.Request, bool) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -127,7 +127,7 @@ func (s *Server) bindOutboxV2(w http.ResponseWriter, r *http.Request, req outbox
 
 func (s *Server) outboxV2Error(w http.ResponseWriter, err error) {
 	if errors.Is(err, outbox.ErrShard) || errors.Is(err, errOutboxPartition) {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: errOutboxPartition.Error(), Code: codeNotFound})
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: errOutboxPartition.Error(), Code: codeNotFound, Reason: reasonOutboxUnknownPartition})
 		return
 	}
 	s.outboxError(w, err)
@@ -310,6 +310,7 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		return err == nil && slices.Contains(slots, slot), err
 	}
 	response := &v2.RecoverOutboxResponse{}
+	var scope lifecycle.Scope
 	var err error
 	switch {
 	case s.Service == nil || (owner != "" && s.Service.Index == nil) || (sid != "" && s.Service.Store == nil):
@@ -322,7 +323,7 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		inPartition, err = owns(sid)
 		if err == nil {
 			if inPartition {
-				response, err = s.recoverOutboxSession(r, req, sid)
+				response, scope, err = s.recoverOutboxSession(r, req, sid)
 			} else {
 				response.OutOfPartition = true
 			}
@@ -333,8 +334,25 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		s.outboxV2Error(w, epochErr)
 		return
 	}
+	// 世代复验可能阻塞，返回前以实际归属核验注销屏障。账户列表为空仍须
+	// 走已知会话的逐条确认，单凭缺席不能作删除判断。
+	if err == nil && owner != "" {
+		var gone bool
+		gone, err = lifecycle.EndUserDeleted(ctx, s.Service.Deletions, req.BusinessLine, owner)
+		if gone {
+			response = &v2.RecoverOutboxResponse{}
+		}
+	} else if err == nil && scope.SessionID != "" {
+		var gone bool
+		gone, err = lifecycle.Blocked(ctx, s.Service.Deletions, scope)
+		if gone && err == nil {
+			err = service.ErrNotFound
+		}
+	}
 	if err != nil {
 		switch {
+		case sid != "" && (errors.Is(err, service.ErrNotFound) || errors.Is(err, shard.ErrInvalidID)):
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: service.ErrNotFound.Error(), Code: codeNotFound, Reason: reasonOutboxSessionMissing})
 		case errors.Is(err, service.ErrNotFound), errors.Is(err, shard.ErrInvalidID), errors.Is(err, service.ErrInvalid):
 			s.fail(w, err)
 		default:
@@ -359,15 +377,15 @@ func (s *Server) recoverOutboxAccount(r *http.Request, req outbox.Request, owner
 	return response, nil
 }
 
-func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid string) (*v2.RecoverOutboxResponse, error) {
+func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid string) (*v2.RecoverOutboxResponse, lifecycle.Scope, error) {
 	q := r.URL.Query()
 	after, err := parseUint(q.Get("after_seq"))
 	if err != nil {
-		return nil, err
+		return nil, lifecycle.Scope{}, err
 	}
 	snapshot, err := parseUint(q.Get("snapshot_seq"))
 	if err != nil {
-		return nil, err
+		return nil, lifecycle.Scope{}, err
 	}
 	// 迁槽停写期间仍可恢复。复用快照读与删除校验，禁止该路径刷新快照。
 	store := *s.Service.Store
@@ -376,24 +394,24 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 	ctx := owned(r)
 	st, err := reader.Load(ctx, sid)
 	if err != nil {
-		return nil, err
+		return nil, lifecycle.Scope{}, err
 	}
 	if st.Created.GetBusinessLine() != req.BusinessLine {
-		return nil, service.ErrNotFound
+		return nil, lifecycle.Scope{}, service.ErrNotFound
 	}
 	if snapshot == 0 {
 		snapshot = st.Seq
 	}
 	if after > snapshot || snapshot > st.Seq {
-		return nil, service.ErrInvalid
+		return nil, lifecycle.Scope{}, service.ErrInvalid
 	}
 	response := &v2.RecoverOutboxResponse{ThroughSeq: after, SnapshotSeq: snapshot}
 	if after == snapshot {
-		return response, nil
+		return response, st.LifecycleScope(), nil
 	}
 	limit := min(req.Limit, 256)
 	if limit <= 0 {
-		return nil, outbox.ErrInvalid
+		return nil, lifecycle.Scope{}, outbox.ErrInvalid
 	}
 	batch := limit
 	if rem := snapshot - after; rem <= 256 && int(rem) < batch {
@@ -401,23 +419,14 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 	}
 	rows, err := store.Log.Read(ctx, sid, after, batch)
 	if err != nil {
-		return nil, err
-	}
-	if reader.Deletions != nil {
-		deleted, err := lifecycle.Deleted(ctx, reader.Deletions, sid)
-		if err != nil {
-			return nil, err
-		}
-		if deleted {
-			return nil, service.ErrNotFound
-		}
+		return nil, lifecycle.Scope{}, err
 	}
 	if len(rows) != batch {
 		// 删除与日志读取并发时重新走访问检查，只有确证的 404 才能判删。
 		if _, err := reader.Load(ctx, sid); err != nil {
-			return nil, err
+			return nil, lifecycle.Scope{}, err
 		}
-		return nil, errors.New("incomplete outbox recovery fact page")
+		return nil, lifecycle.Scope{}, errors.New("incomplete outbox recovery fact page")
 	}
 	for _, event := range rows {
 		response.ThroughSeq = event.GetSeq()
@@ -426,5 +435,5 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 		}
 	}
 	response.More = response.ThroughSeq < snapshot
-	return response, nil
+	return response, st.LifecycleScope(), nil
 }

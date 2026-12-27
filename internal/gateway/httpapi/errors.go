@@ -52,9 +52,11 @@ const (
 
 // 出站流的客户端据此选择恢复路径，错误文字可独立演进。
 const (
-	reasonOutboxFilterChanged = "outbox_filter_changed"
-	reasonOutboxEpochChanged  = "outbox_epoch_changed"
-	reasonOutboxCursorExpired = "outbox_cursor_expired"
+	reasonOutboxFilterChanged    = "outbox_filter_changed"
+	reasonOutboxEpochChanged     = "outbox_epoch_changed"
+	reasonOutboxCursorExpired    = "outbox_cursor_expired"
+	reasonOutboxSessionMissing   = "outbox_session_not_found"
+	reasonOutboxUnknownPartition = "outbox_unknown_partition"
 )
 
 type errorResponse struct {

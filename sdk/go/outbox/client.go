@@ -17,6 +17,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
@@ -45,18 +46,20 @@ type Client struct {
 }
 
 // NewClient constructs a Client invoking bearer on each request so service tokens can rotate.
-// Callers should configure request timeouts on httpClient.
+// Callers should configure request timeouts on httpClient. Redirects are never followed.
 func NewClient(baseURL, businessLine string, kinds []string, bearer func(context.Context) (string, error), httpClient *http.Client) (*Client, error) {
 	base, err := url.Parse(baseURL)
-	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" ||
-		base.User != nil || base.RawQuery != "" || base.Fragment != "" || businessLine == "" {
+	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
+		base.User != nil || strings.ContainsAny(baseURL, "?#") || businessLine == "" {
 		return nil, errors.New("outbox: invalid endpoint or business line")
 	}
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 15 * time.Second}
 	}
+	client := *httpClient
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{baseURL: strings.TrimRight(base.String(), "/"), businessLine: businessLine,
-		kinds: slices.Clone(kinds), bearer: bearer, http: httpClient}, nil
+		kinds: slices.Clone(kinds), bearer: bearer, http: &client}, nil
 }
 
 func (c *Client) Discover(ctx context.Context) (*v2.DiscoverOutboxResponse, error) {
@@ -66,7 +69,15 @@ func (c *Client) Discover(ctx context.Context) (*v2.DiscoverOutboxResponse, erro
 
 func (c *Client) Read(ctx context.Context, handle, token string, limit int) (*v2.ReadOutboxResponse, error) {
 	response := &v2.ReadOutboxResponse{}
-	return response, c.get(ctx, handle, "events", pageQuery(token, limit), response)
+	if err := c.get(ctx, handle, "events", pageQuery(token, limit), response); err != nil {
+		return nil, err
+	}
+	for _, e := range response.GetEvents() {
+		if e.GetBusinessLine() != c.businessLine {
+			return nil, errors.New("outbox: mismatched business line")
+		}
+	}
+	return response, nil
 }
 
 func (c *Client) Account(ctx context.Context, handle, head, owner, after string, limit int) (*v2.RecoverOutboxResponse, error) {
@@ -112,10 +123,14 @@ func (e *httpError) Error() string {
 
 func (e *httpError) Unwrap() error { return e.cause }
 
+func validHandle(handle string) bool {
+	return handle != "" && strings.Trim(handle, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == ""
+}
+
 func (c *Client) get(ctx context.Context, handle, operation string, q url.Values, out proto.Message) error {
 	path := c.baseURL + "/v2/outbox/partitions"
 	if operation != "" {
-		if handle == "" || strings.Trim(handle, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" {
+		if !validHandle(handle) {
 			return errors.New("outbox: invalid partition handle")
 		}
 		path += "/" + handle + "/" + operation
@@ -126,12 +141,15 @@ func (c *Client) get(ctx context.Context, handle, operation string, q url.Values
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, path+"?"+q.Encode(), nil)
 	if err != nil {
-		return err
+		return errors.New("outbox: invalid request")
 	}
 	if c.bearer != nil {
 		token, err := c.bearer(ctx)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.New("outbox: credential provider failed")
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -152,30 +170,38 @@ func (c *Client) get(ctx context.Context, handle, operation string, q url.Values
 	if err != nil || len(raw) > maxBody {
 		return errors.New("outbox: failed to read HTTP response")
 	}
-	if err := (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(raw, out); err != nil {
+	if err := protojson.Unmarshal(raw, out); err != nil {
+		proto.Reset(out)
 		return errors.New("outbox: invalid HTTP response")
 	}
 	return nil
 }
 
 func responseError(resp *http.Response, pointRead bool) error {
-	var body struct {
-		Code   string `json:"code"`
-		Reason string `json:"reason"`
-		Error  string `json:"error"`
-	}
-	_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body)
 	status := resp.StatusCode
-	cause := errors.New(http.StatusText(status))
-	switch {
-	case status == http.StatusGone && body.Reason == ErrEpoch.Error():
-		cause = ErrEpoch
-	case status == http.StatusGone && body.Reason == ErrExpired.Error():
-		cause = ErrExpired
-	case status == http.StatusNotFound && body.Error == ErrPartition.Error():
-		cause = ErrPartition
-	case status == http.StatusNotFound && pointRead && body.Code == "not_found":
-		cause = ErrDeleted
+	generic := &httpError{status: status, cause: errors.New(http.StatusText(status))}
+	if status != http.StatusGone && status != http.StatusNotFound {
+		return generic
 	}
-	return &httpError{status: status, cause: cause}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4097))
+	if err != nil || len(raw) > 4096 {
+		return generic
+	}
+	// 只接受完整、无重复字段的错误。自由文本和通用 404 不能驱动删除或换代。
+	var body map[string]string
+	if _, err := jcs.Canonicalize(raw); err != nil || json.Unmarshal(raw, &body) != nil {
+		return generic
+	}
+	code, reason := body["code"], body["reason"]
+	switch {
+	case status == http.StatusGone && code == "gone" && reason == ErrEpoch.Error():
+		generic.cause = ErrEpoch
+	case status == http.StatusGone && code == "gone" && reason == ErrExpired.Error():
+		generic.cause = ErrExpired
+	case status == http.StatusNotFound && code == "not_found" && reason == ErrPartition.Error():
+		generic.cause = ErrPartition
+	case status == http.StatusNotFound && pointRead && code == "not_found" && reason == ErrDeleted.Error():
+		generic.cause = ErrDeleted
+	}
+	return generic
 }

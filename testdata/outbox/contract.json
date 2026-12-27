@@ -1,0 +1,99 @@
+{
+  "poll": [
+    {
+      "name": "ready-with-offline-peer",
+      "discovery": {"topologyVersion":"v","partitions":[{"handle":"off","status":"OUTBOX_PARTITION_STATUS_UNAVAILABLE"},{"handle":"p","status":"OUTBOX_PARTITION_STATUS_READY","recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","seq":"9007199254740993","kind":"session_closed"}],"nextToken":"next"},
+      "reads": 1, "delivered": 1, "cursor": "next"
+    },
+    {
+      "name": "retry-uncommitted-handler",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_deleted","deletionRequestId":"r"}],"nextToken":"next"},
+      "retry": true, "reads": 2, "delivered": 1, "cursor": "next"
+    },
+    {
+      "name": "unavailable-retains-cursor",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":2}]},
+      "reads": 0, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "empty-page-advances",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"nextToken":"new"},
+      "reads": 1, "delivered": 0, "cursor": "new"
+    },
+    {
+      "name": "duplicate-handle",
+      "discovery": {"topologyVersion":"v","partitions":[{"handle":"p","status":1,"recoveryToken":"safe"},{"handle":"p","status":2}]},
+      "invalid": true, "reads": 0, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "invalid-peer-aborts-before-read",
+      "discovery": {"topologyVersion":"v","partitions":[{"handle":"p","status":1,"recoveryToken":"safe"},{"handle":"bad/path","status":2}]},
+      "invalid": true, "reads": 0, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "missing-version",
+      "discovery": {"singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "invalid": true, "reads": 0, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "wrong-topology",
+      "discovery": {"topologyVersion":"v","partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "invalid": true, "reads": 0, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "missing-status",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","recoveryToken":"safe"}]},
+      "invalid": true, "reads": 0, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "ready-without-head",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1}]},
+      "invalid": true, "reads": 0, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "offline-with-head",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":2,"recoveryToken":"bad"}]},
+      "invalid": true, "reads": 0, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "missing-cursor",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"1"}]},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "wrong-line",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"e","businessLine":"other","sessionId":"s","kind":"session_closed","seq":"1"}],"nextToken":"bad"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    },
+    {
+      "name": "malformed-tail-aborts-whole-page",
+      "discovery": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+      "page": {"events":[{"envelopeId":"ok","businessLine":"bl","sessionId":"s","kind":"session_closed","seq":"4"},{"envelopeId":"incomplete","businessLine":"bl","sessionId":"s"}],"nextToken":"bad"},
+      "invalid": true, "reads": 1, "delivered": 0, "cursor": "old"
+    }
+  ],
+  "errors": [
+    {"name":"epoch","op":"read","status":410,"raw":"{\"code\":\"gone\",\"reason\":\"outbox_epoch_changed\"}","want":"epoch"},
+    {"name":"expired","op":"read","status":410,"raw":"{\"code\":\"gone\",\"reason\":\"outbox_cursor_expired\"}","want":"expired"},
+    {"name":"retired","op":"facts","status":404,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_unknown_partition\"}","want":"partition"},
+    {"name":"point-missing","op":"facts","status":404,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_session_not_found\"}","want":"deleted"},
+    {"name":"account-no-deletion","op":"account","status":404,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_session_not_found\"}","want":"generic"},
+    {"name":"ambiguous-404","op":"facts","status":404,"raw":"{\"code\":\"not_found\",\"error\":\"private-marker\"}","want":"generic"},
+    {"name":"contradictory","op":"facts","status":404,"raw":"{\"code\":\"unavailable\",\"reason\":\"outbox_session_not_found\"}","want":"generic"},
+    {"name":"duplicate-keys","op":"facts","status":404,"raw":"{\"code\":\"other\",\"code\":\"not_found\",\"reason\":\"outbox_session_not_found\"}","want":"generic"},
+    {"name":"trailing-bytes","op":"facts","status":404,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_session_not_found\"} private-marker","want":"generic"},
+    {"name":"malformed-alert","op":"read","status":410,"raw":"{\"reason\":\"outbox_epoch_changed\",\"code\":false}","want":"generic"},
+    {"name":"oversized-error","op":"facts","status":404,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_session_not_found\"}","pad":4097,"want":"generic"},
+    {"name":"unavailable","op":"facts","status":503,"raw":"{\"code\":\"not_found\",\"reason\":\"outbox_session_not_found\"}","want":"generic"},
+    {"name":"redirect","op":"read","status":307,"raw":"{}","want":"generic"},
+    {"name":"partial-content","op":"read","status":206,"raw":"{\"nextToken\":\"partial\"}","want":"generic"},
+    {"name":"invalid-json","op":"read","status":200,"raw":"private-marker","want":"generic"},
+    {"name":"duplicate-token","op":"read","status":200,"raw":"{\"nextToken\":\"t1\",\"nextToken\":\"t2\"}","want":"generic"},
+    {"name":"unknown-field","op":"read","status":200,"raw":"{\"nextToken\":\"t1\",\"private-marker\":true}","want":"generic"}
+  ]
+}

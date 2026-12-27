@@ -567,7 +567,7 @@ import asyncio, json, sys, urllib.request
 from yanshi import (
     AsyncOutboxClient, AsyncOutboxConsumer, ControlledExpectation,
     HTTPExecutionChecker, JWKSVerifier, MemoryCheckpointStore,
-    MemoryReceiptDeduper, OutboxClient, OutboxConsumer, ProofGuard,
+    MemoryReceiptDeduper, OutboxClient, OutboxConsumer, OutboxDeletedError, OutboxPartitionError, ProofGuard,
 )
 
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -629,6 +629,13 @@ async def check_async():
     assert seen == cfg["expected_outbox"], seen
     n2 = await aconsumer.poll_once(lambda _h, evs: seen.extend(e["envelopeId"] for e in evs))
     assert n2 == 0, n2
+    part = (await ac.discover())["partitions"][0]
+    for handle, expected in [(part["handle"], OutboxDeletedError), ("unknown", OutboxPartitionError)]:
+        try:
+            await ac.facts(handle, part["recoveryToken"], "ses_v1_000_000_missing")
+        except expected:
+            continue
+        raise AssertionError("expected an explicit point-read error")
 
 # 同步 OutboxConsumer 首轮拉取全量，二轮拉取 0 重复。
 sc = OutboxClient(base, "bl", kinds=["output_delivered", "output_blocked"], bearer=lambda: tok)
@@ -835,6 +842,9 @@ const n2 = await consumer.pollOnce((_h, evs) => {
   for (const ev of evs) seen.push(ev.envelopeId);
 });
 assert.equal(n2, 0);
+const part = (await client.discover()).partitions[0];
+await assert.rejects(client.facts(part.handle, part.recoveryToken, "ses_v1_000_000_missing"), sdk.OutboxDeletedError);
+await assert.rejects(client.facts("unknown", part.recoveryToken, "ses_v1_000_000_missing"), sdk.OutboxPartitionError);
 
 const decJson = await guard.authorizeControlled(cfg.dispatch_json, expect("json", false));
 assert.ok(decJson.executionJti && decJson.approvalJti);

@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from yanshi.outbox import (
+    AsyncOutboxClient,
+    AsyncOutboxConsumer,
+    MemoryCheckpointStore,
+    OutboxClient,
+    OutboxConsumer,
+    OutboxDeletedError,
+    OutboxEpochError,
+    OutboxError,
+    OutboxExpiredError,
+    OutboxPartitionError,
+)
+
+VECTORS = json.loads((Path(__file__).resolve().parents[3] / "testdata/outbox/contract.json").read_text())
+ERRORS = {
+    "deleted": OutboxDeletedError, "epoch": OutboxEpochError, "expired": OutboxExpiredError,
+    "partition": OutboxPartitionError, "generic": OutboxError,
+}
+
+
+@pytest.fixture(scope="module")
+def endpoint() -> Iterator[tuple[str, dict[str, Any]]]:
+    state: dict[str, Any] = {}
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            url = urlsplit(self.path)
+            case = state["case"]
+            if "status" in case:
+                state["paths"].append(url.path)
+                status = case["status"]
+                data = (case["raw"] + " " * case.get("pad", 0)).encode()
+            else:
+                status = 200
+                if url.path == "/v2/outbox/partitions":
+                    data = json.dumps(case["discovery"]).encode()
+                else:
+                    state["paths"].append((url.path, parse_qs(url.query).get("token")))
+                    data = json.dumps(case.get("page", {})).encode()
+            self.send_response(status)
+            if status == 307:
+                self.send_header("Location", "/redirect")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}", state
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def run(result: Any) -> Any:
+    return asyncio.run(result) if inspect.isawaitable(result) else result
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("case", VECTORS["poll"], ids=lambda case: case["name"])
+def test_poll_contract(endpoint, asynchronous: bool, case: dict[str, Any]) -> None:
+    base, state = endpoint
+    state.update(case=case, paths=[])
+    store = MemoryCheckpointStore({"p": "old"})
+    consumer = (
+        AsyncOutboxConsumer(AsyncOutboxClient(base, "bl"), store)
+        if asynchronous else OutboxConsumer(OutboxClient(base, "bl"), store)
+    )
+    calls = []
+
+    def handle(partition: str, events: list[dict[str, Any]]) -> None:
+        calls.append(partition)
+        if case.get("retry") and len(calls) == 1:
+            raise RuntimeError("handler aborted")
+        if events[0]["kind"] == "session_closed":
+            assert events[0]["seq"] == 9007199254740993
+
+    if case.get("retry"):
+        with pytest.raises(RuntimeError, match="handler aborted"):
+            run(consumer.poll_once(handle))
+        assert store.cursors == {"p": "old"}
+    if case.get("invalid"):
+        with pytest.raises(OutboxError):
+            run(consumer.poll_once(handle))
+        assert not calls
+    else:
+        assert run(consumer.poll_once(handle)) == case["delivered"]
+    assert state["paths"] == [("/v2/outbox/partitions/p/events", ["old"])] * case["reads"]
+    assert store.cursors == {"p": case["cursor"]}
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("case", VECTORS["errors"], ids=lambda case: case["name"])
+def test_error_contract(endpoint, asynchronous: bool, case: dict[str, Any]) -> None:
+    base, state = endpoint
+    state.update(case=case, paths=[])
+    client = (AsyncOutboxClient if asynchronous else OutboxClient)(base, "bl")
+    with pytest.raises(OutboxError) as exc:
+        if case["op"] == "facts":
+            run(client.facts("p", "head", "s"))
+        elif case["op"] == "account":
+            run(client.account("p", "head", "owner"))
+        else:
+            run(client.read("p", "old"))
+    assert type(exc.value) is ERRORS[case["want"]]
+    assert "private-marker" not in str(exc.value)
+    assert len(state["paths"]) == 1
+
+
+@pytest.mark.parametrize("cls", [OutboxClient, AsyncOutboxClient])
+def test_endpoint_and_error_privacy(cls) -> None:
+    for endpoint in ("https://private-marker@host", "https://host?private-marker", "https://host#private-marker"):
+        with pytest.raises(ValueError):
+            cls(endpoint, "bl")
+
+    def token() -> str:
+        raise ValueError("private-marker")
+
+    with pytest.raises(OutboxError) as exc:
+        run(cls("https://example.invalid", "bl", bearer=token).discover())
+    assert "private-marker" not in str(exc.value)
+    assert exc.value.__cause__ is None

@@ -1,5 +1,9 @@
 // Resumable Outbox v2 HTTP client and consumer for TypeScript (browser and Node 22+).
 
+import { fromJsonString, toJson } from "@bufbuild/protobuf";
+import { DiscoverOutboxResponseSchema, ReadOutboxResponseSchema, RecoverOutboxResponseSchema } from "./gen/yanshi/v2/outbox_pb.js";
+import { canonicalizeJSON } from "./jcs.js";
+
 export class OutboxError extends Error {
   constructor(
     message: string,
@@ -42,7 +46,6 @@ export interface OutboxPartition {
   handle: string;
   status?: string;
   recoveryToken?: string;
-  [key: string]: unknown;
 }
 
 export interface OutboxEnvelope {
@@ -50,7 +53,7 @@ export interface OutboxEnvelope {
   businessLine?: string;
   endUser?: string;
   sessionId?: string;
-  seq?: string | number;
+  seq?: string;
   kind?: string;
   execId?: string;
   effectId?: string;
@@ -59,43 +62,27 @@ export interface OutboxEnvelope {
   targetVersion?: string;
   reason?: string;
   deletionRequestId?: string;
-  streamEpoch?: string;
-  headSeq?: string | number;
-  [key: string]: unknown;
 }
 
 export interface DiscoverOutboxResult {
   topologyVersion?: string;
   singlePartition?: boolean;
   partitions?: OutboxPartition[];
-  unavailable?: string[];
-  streamEpoch?: string;
-  headSeq?: string | number;
-  [key: string]: unknown;
 }
 
 export interface ReadOutboxResult {
   events?: OutboxEnvelope[];
   nextToken?: string;
-  streamEpoch?: string;
-  headSeq?: string | number;
-  [key: string]: unknown;
 }
 
 export interface RecoverOutboxResult {
   sessionIds?: string[];
   nextSession?: string;
-  throughSeq?: string | number;
+  throughSeq?: string;
   more?: boolean;
   outOfPartition?: boolean;
-  snapshotSeq?: string | number;
+  snapshotSeq?: string;
   facts?: Array<Record<string, unknown>>;
-  streamEpoch?: string;
-  headSeq?: string | number;
-  sessions?: Array<Record<string, unknown>>;
-  events?: Array<Record<string, unknown>>;
-  next?: string;
-  [key: string]: unknown;
 }
 
 export interface OutboxClientConfig {
@@ -125,6 +112,75 @@ export class MemoryOutboxCheckpointStore implements OutboxCheckpointStore {
 
 const HANDLE_RE = /^[A-Za-z0-9_-]+$/;
 
+function sequence(value: number | bigint | string): string {
+  const text = String(value);
+  if (
+    (typeof value === "number" && !Number.isSafeInteger(value)) ||
+    !/^(0|[1-9][0-9]{0,19})$/.test(text) ||
+    BigInt(text) > 0xffff_ffff_ffff_ffffn
+  )
+    throw new OutboxError("invalid outbox sequence");
+  return text;
+}
+
+function readyHandles(view: DiscoverOutboxResult): string[] {
+  const parts = view.partitions ?? [];
+  if (!view.topologyVersion || !parts.length || !!view.singlePartition !== (parts.length === 1)) {
+    throw new OutboxError("invalid outbox discovery");
+  }
+  const ready: string[] = [];
+  const seen = new Set<string>();
+  for (const { handle, status, recoveryToken } of parts) {
+    if (!handle || !HANDLE_RE.test(handle) || seen.has(handle)) throw new OutboxError("invalid partition handle");
+    seen.add(handle);
+    if (status === "OUTBOX_PARTITION_STATUS_READY" && recoveryToken) ready.push(handle);
+    else if (status !== "OUTBOX_PARTITION_STATUS_UNAVAILABLE" || recoveryToken) throw new OutboxError("invalid partition status");
+  }
+  return ready;
+}
+
+async function readBody(response: Response, limit: number): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new OutboxError("empty outbox response");
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let raw = "";
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) return raw + decoder.decode();
+      limit -= value.byteLength;
+      if (limit < 0) throw new OutboxError("outbox response too large");
+      raw += decoder.decode(value, { stream: true });
+    }
+  } catch (error) {
+    void reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function responseError(status: number, raw: string, pointRead: boolean): OutboxError {
+  const generic = new OutboxError(`outbox HTTP ${status}`, status);
+  if (status !== 404 && status !== 410) return generic;
+  let detail: Record<string, unknown>;
+  try {
+    detail = JSON.parse(canonicalizeJSON(raw));
+    if (!detail || typeof detail !== "object" || Object.values(detail).some((v) => typeof v !== "string")) return generic;
+  } catch {
+    return generic;
+  }
+  if (status === 410 && detail.code === "gone") {
+    if (detail.reason === "outbox_epoch_changed") return new OutboxEpochError();
+    if (detail.reason === "outbox_cursor_expired") return new OutboxExpiredError();
+  }
+  if (status === 404 && detail.code === "not_found") {
+    if (detail.reason === "outbox_unknown_partition") return new OutboxPartitionError();
+    if (pointRead && detail.reason === "outbox_session_not_found") return new OutboxDeletedError();
+  }
+  return generic;
+}
+
 export class OutboxClient {
   readonly #baseUrl: string;
   readonly #businessLine: string;
@@ -133,10 +189,14 @@ export class OutboxClient {
   readonly #fetchFn: typeof globalThis.fetch;
 
   constructor(cfg: OutboxClientConfig) {
-    if (!cfg.baseUrl || !cfg.businessLine) {
+    try {
+      const u = new URL(cfg.baseUrl);
+      if (!["http:", "https:"].includes(u.protocol) || u.username || u.password || /[?#]/.test(cfg.baseUrl) || !cfg.businessLine)
+        throw new Error();
+      this.#baseUrl = u.href.replace(/\/+$/, "");
+    } catch {
       throw new OutboxError("invalid outbox baseUrl or businessLine");
     }
-    this.#baseUrl = cfg.baseUrl.replace(/\/+$/, "");
     this.#businessLine = cfg.businessLine;
     this.#kinds = [...(cfg.kinds ?? [])];
     this.#bearer = cfg.bearer;
@@ -151,7 +211,13 @@ export class OutboxClient {
     const q = new URLSearchParams();
     if (token) q.set("token", token);
     if (limit > 0) q.set("limit", String(limit));
-    return (await this.#get(handle, "events", q)) as ReadOutboxResult;
+    const page = (await this.#get(handle, "events", q)) as ReadOutboxResult;
+    if (!page.nextToken) throw new OutboxError("missing next token");
+    for (const e of page.events ?? []) {
+      if (!e.envelopeId || !e.kind || !e.sessionId || e.businessLine !== this.#businessLine)
+        throw new OutboxError("invalid outbox envelope");
+    }
+    return page;
   }
 
   async account(handle: string, head: string, endUser: string, afterSession = "", limit = 0): Promise<RecoverOutboxResult> {
@@ -162,15 +228,24 @@ export class OutboxClient {
     return (await this.#get(handle, "recovery", q)) as RecoverOutboxResult;
   }
 
-  async facts(handle: string, head: string, sessionId: string, afterSeq = 0, snapshotSeq = 0, limit = 0): Promise<RecoverOutboxResult> {
-    const q = new URLSearchParams({ session_id: sessionId, after_seq: String(afterSeq) });
+  /** Reuse returned decimal strings or pass bigint for sequence numbers beyond the safe integer range. */
+  async facts(
+    handle: string,
+    head: string,
+    sessionId: string,
+    afterSeq: number | bigint | string = 0,
+    snapshotSeq: number | bigint | string = 0,
+    limit = 0,
+  ): Promise<RecoverOutboxResult> {
+    const q = new URLSearchParams({ session_id: sessionId, after_seq: sequence(afterSeq) });
     if (head) q.set("token", head);
-    if (snapshotSeq > 0) q.set("snapshot_seq", String(snapshotSeq));
+    const snapshot = sequence(snapshotSeq);
+    if (snapshot !== "0") q.set("snapshot_seq", snapshot);
     if (limit > 0) q.set("limit", String(limit));
     return (await this.#get(handle, "recovery", q)) as RecoverOutboxResult;
   }
 
-  async #get(handle: string, operation: string, q: URLSearchParams): Promise<unknown> {
+  async #get(handle: string, operation: "" | "events" | "recovery", q: URLSearchParams): Promise<unknown> {
     let path = `${this.#baseUrl}/v2/outbox/partitions`;
     if (operation) {
       if (!HANDLE_RE.test(handle)) throw new OutboxError("invalid partition handle");
@@ -178,21 +253,23 @@ export class OutboxClient {
     }
     q.set("business_line", this.#businessLine);
     for (const kind of this.#kinds) q.append("kinds", kind);
-    const headers: Record<string, string> = {};
-    if (this.#bearer) headers.Authorization = `Bearer ${await this.#bearer()}`;
-    const resp = await this.#fetchFn(`${path}?${q.toString()}`, { method: "GET", headers });
-    if (resp.ok) return resp.json();
-    let body: { code?: string; reason?: string; error?: string } = {};
+    let resp: Response;
+    let raw: string;
     try {
-      body = (await resp.json()) as typeof body;
+      const headers: Record<string, string> = {};
+      if (this.#bearer) headers.Authorization = `Bearer ${await this.#bearer()}`;
+      resp = await this.#fetchFn(`${path}?${q.toString()}`, { method: "GET", headers, redirect: "error" });
+      raw = await readBody(resp, resp.status === 200 ? 64 << 20 : 4096);
     } catch {
-      // Ignore non-JSON error body.
+      throw new OutboxError("outbox transport or response failed");
     }
-    if (resp.status === 410 && body.reason === "outbox_epoch_changed") throw new OutboxEpochError();
-    if (resp.status === 410 && body.reason === "outbox_cursor_expired") throw new OutboxExpiredError();
-    if (resp.status === 404 && body.error === "outbox_unknown_partition") throw new OutboxPartitionError();
-    if (resp.status === 404 && q.has("session_id") && body.code === "not_found") throw new OutboxDeletedError();
-    throw new OutboxError(`outbox HTTP ${resp.status}`, resp.status);
+    if (resp.status !== 200) throw responseError(resp.status, raw, q.has("session_id"));
+    const schema = { "": DiscoverOutboxResponseSchema, events: ReadOutboxResponseSchema, recovery: RecoverOutboxResponseSchema }[operation];
+    try {
+      return toJson(schema, fromJsonString(schema, raw));
+    } catch {
+      throw new OutboxError("invalid outbox response");
+    }
   }
 }
 
@@ -204,22 +281,22 @@ export class OutboxConsumer {
   constructor(client: OutboxClient, checkpoints: OutboxCheckpointStore, limit = 100) {
     this.#client = client;
     this.#checkpoints = checkpoints;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new OutboxError("invalid outbox page size");
     this.#limit = limit;
   }
 
   async pollOnce(handler: (handle: string, events: OutboxEnvelope[]) => void | Promise<void>): Promise<number> {
     const disc = await this.#client.discover();
     let delivered = 0;
-    for (const part of disc.partitions ?? []) {
-      if (!part.handle) continue;
-      const token = await this.#checkpoints.load(part.handle);
-      const page = await this.#client.read(part.handle, token, this.#limit);
+    for (const handle of readyHandles(disc)) {
+      const token = await this.#checkpoints.load(handle);
+      const page = await this.#client.read(handle, token, this.#limit);
       const events = page.events ?? [];
       if (events.length > 0) {
-        await handler(part.handle, events);
+        await handler(handle, events);
         delivered += events.length;
       }
-      if (page.nextToken) await this.#checkpoints.save(part.handle, page.nextToken);
+      if (page.nextToken) await this.#checkpoints.save(handle, page.nextToken);
     }
     return delivered;
   }

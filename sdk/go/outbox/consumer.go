@@ -164,7 +164,7 @@ func (c *Consumer) discover(ctx context.Context) error {
 		key := PartitionKey{Handle: part.GetHandle(), Single: view.GetSinglePartition()}
 		ready := part.GetStatus() == v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_READY
 		unavailable := part.GetStatus() == v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_UNAVAILABLE
-		if key.Handle == "" || active[key] != nil || (!ready && !unavailable) || ready != (part.GetRecoveryToken() != "") {
+		if !validHandle(key.Handle) || active[key] != nil || (!ready && !unavailable) || ready != (part.GetRecoveryToken() != "") {
 			return errors.New("outbox: invalid partition discovery")
 		}
 		active[key] = part
@@ -256,15 +256,17 @@ func (c *Consumer) follow(ctx context.Context, key PartitionKey, p Checkpoint) (
 	if page.GetNextToken() == "" {
 		return 0, errors.New("outbox: missing next token")
 	}
+	for _, e := range page.GetEvents() {
+		if e.GetEnvelopeId() == "" || e.GetSessionId() == "" || e.GetKind() == "" {
+			return 0, errors.New("outbox: invalid envelope")
+		}
+	}
 	next := p
 	next.Cursor = page.GetNextToken()
 	n := 0
 	err = c.save(ctx, key, p, next, func(tx Tx) error {
 		n = 0
 		for _, e := range page.GetEvents() {
-			if e.GetEnvelopeId() == "" || e.GetSessionId() == "" || e.GetKind() == "" {
-				return errors.New("outbox: invalid envelope")
-			}
 			first, err := tx.ClaimEnvelope(e.GetEnvelopeId())
 			if err != nil {
 				return err

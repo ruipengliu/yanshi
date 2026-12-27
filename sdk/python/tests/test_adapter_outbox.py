@@ -296,13 +296,17 @@ def test_outbox_client_and_async_consumer() -> None:
                 self.send_response(mode["status"])
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(json.dumps({"reason": mode["reason"]}).encode("utf-8"))
+                self.wfile.write(json.dumps({"code": "gone", "reason": mode["reason"]}).encode("utf-8"))
                 return
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             if self.path.startswith("/v2/outbox/partitions?"):
-                body = {"partitions": [{"handle": "p0", "recoveryToken": "rt0"}]}
+                body = {
+                    "topologyVersion": "tv1",
+                    "singlePartition": True,
+                    "partitions": [{"handle": "p0", "status": "OUTBOX_PARTITION_STATUS_READY", "recoveryToken": "rt0"}],
+                }
             elif "/events?" in self.path:
                 body = {
                     "events": [
