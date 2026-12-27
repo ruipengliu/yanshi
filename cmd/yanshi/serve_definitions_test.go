@@ -237,7 +237,7 @@ func TestDevDeciderGatingAndRoundTrip(t *testing.T) {
 	if exec := st.Executions.Get(sub.ExecID); exec == nil || exec.Status != session.ExecutionDone {
 		t.Fatalf("dev execution not done: %+v", exec)
 	}
-	history, err := k.Service.Conversation(ctx, st, sub.ExecID)
+	history, err := k.Service.DeliveredReplies(ctx, st, sub.ExecID)
 	if err != nil {
 		t.Fatal(err)
 	}

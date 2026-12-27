@@ -186,20 +186,7 @@ func (s *Service) proposalConflict(ctx context.Context, st *session.State, confl
 	if !errors.Is(cause, ErrConflict) || conflict.GetStatus() != v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT || st == nil || conflict.GetFactsThrough() != st.Seq {
 		return nil, nil, cause
 	}
-	if err := s.checkSessionAccess(ctx, st); err != nil {
-		return nil, nil, err
-	}
-	if st.Target.GetTargetId() == "" {
-		return nil, nil, policy.ErrDenied
-	}
-	decision, err := s.disclosureEvaluator().AuthorizeDisclosure(ctx, st.DecisionDisclosure(s.AcceptRelay))
-	if err != nil {
-		return nil, nil, err
-	}
-	if decision.Decision != policy.Allow {
-		return nil, nil, policy.ErrDenied
-	}
-	if err := s.checkLiveHead(ctx, st); err != nil {
+	if err := s.AuthorizeDecisionHistory(ctx, st); err != nil {
 		return nil, nil, err
 	}
 	return conflict, nil, cause

@@ -34,7 +34,7 @@ func (g *Gateway) Transcribe(ctx context.Context, a Admission, audio []byte) (st
 		return "", err
 	}
 	defer call.close()
-	if err := call.startProvider(); err != nil {
+	if err := call.startProvider(a); err != nil {
 		return "", err
 	}
 	text, duration, err := g.Speech.Recognize(call.ctx, audio)
@@ -72,6 +72,12 @@ func (g *Gateway) Synthesize(ctx context.Context, a Admission, text string) ([]b
 	if g.Moderator == nil && !a.authorizedReply {
 		return nil, 0, moderation.ErrUnavailable
 	}
+	if g.Moderator != nil && a.BeforeProvider != nil {
+		// 审核服务也会收到正文。完成审核后仍须在合成前复核。
+		if err := a.BeforeProvider(callCtx); err != nil {
+			return nil, 0, err
+		}
+	}
 	v, err := moderation.Check(callCtx, g.Moderator, moderation.ForOutput(a.Scope.BusinessLine, a.Scope.SessionID, text))
 	if err != nil {
 		return nil, 0, err
@@ -84,7 +90,7 @@ func (g *Gateway) Synthesize(ctx context.Context, a Admission, text string) ([]b
 		return nil, 0, err
 	}
 	defer call.close()
-	if err := call.startProvider(); err != nil {
+	if err := call.startProvider(a); err != nil {
 		return nil, 0, err
 	}
 	pcm, rate, err := g.Speech.Synthesize(call.ctx, text)

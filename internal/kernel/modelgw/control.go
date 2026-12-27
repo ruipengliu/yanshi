@@ -207,7 +207,19 @@ func (c *streamCall) err() error {
 	return c.ctx.Err()
 }
 
-func (c *streamCall) startProvider() error {
+func (c *streamCall) startProvider(a Admission) error {
+	if err := c.err(); err != nil {
+		return err
+	}
+	// 前置检查后可能阻塞在审核、配额或持久租约上。拒绝时保留未调用提供商的证据。
+	if err := c.g.checkDeletion(c.ctx, a); err != nil {
+		return err
+	}
+	if a.BeforeProvider != nil {
+		if err := a.BeforeProvider(c.ctx); err != nil {
+			return err
+		}
+	}
 	if err := c.err(); err != nil {
 		return err
 	}

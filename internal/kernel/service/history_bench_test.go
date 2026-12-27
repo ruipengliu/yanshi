@@ -147,7 +147,7 @@ func TestHistoryRecoveryAgreement(t *testing.T) {
 		if !proto.Equal(full.Snapshot(), st.Snapshot()) || !reflect.DeepEqual(full.SessionTaintContext(), st.SessionTaintContext()) {
 			t.Fatalf("projection or disclosure diverged with %d tail events", suffix)
 		}
-		history, err := s.Conversation(ctx, st, "")
+		history, err := s.Conversation(ctx, st)
 		if err != nil || !slices.EqualFunc(want, history, func(a, b *v2.Event) bool { return proto.Equal(a, b) }) {
 			t.Fatalf("history diverged with %d tail events: %v", suffix, err)
 		}

@@ -125,7 +125,7 @@ func TestProposalEffectIntentBindings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			replies, err := s.Conversation(ctx, st, "")
+			replies, err := s.Conversation(ctx, st)
 			if err != nil || len(replies) == 0 {
 				t.Fatalf("missing history: %v", err)
 			}

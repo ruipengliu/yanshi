@@ -40,6 +40,8 @@ type Admission struct {
 	StepKey       string
 	Stream        Stream
 	OnUsage       func(string, *v2.Usage)
+	// BeforeProvider 在配额、内容审核和租约完成后，复核本次发送所依赖的历史与权限。
+	BeforeProvider func(context.Context) error
 
 	checked         bool
 	authorizedReply bool
@@ -299,7 +301,7 @@ func (g *Gateway) generate(ctx context.Context, a Admission, req *model.Request,
 		return nil, err
 	}
 	defer call.close()
-	if err := call.startProvider(); err != nil {
+	if err := call.startProvider(a); err != nil {
 		return nil, err
 	}
 	var delta func(model.Delta)

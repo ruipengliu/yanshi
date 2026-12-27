@@ -30,7 +30,7 @@ type Piece struct {
 	ScheduleInputID string
 }
 
-// Pieces 按 History 顺序返回带来源的内容片段。
+// Pieces 按 ContextFacts 顺序返回带来源的内容片段。
 func (s *State) Pieces() []Piece {
 	var out []Piece
 	s.visitPieces(func(piece Piece) { out = append(out, piece) })
@@ -458,8 +458,13 @@ func (s *State) ExternalDisclosure(destination string) policy.DisclosureRequest 
 
 // DecisionDisclosure 让初次决策和冲突补读使用同一目的端与中继策略。
 func (s *State) DecisionDisclosure(acceptRelay func(string, string) bool) policy.DisclosureRequest {
+	return s.RelayDisclosure(s.Target.GetTargetId(), acceptRelay)
+}
+
+// RelayDisclosure 将转发许可限制到本次接收方。许可不放行敏感标签。
+func (s *State) RelayDisclosure(recipient string, acceptRelay func(string, string) bool) policy.DisclosureRequest {
 	bl := s.Created.GetBusinessLine()
-	dest := bl + "/" + s.Target.GetTargetId()
+	dest := bl + "/" + recipient
 	req := s.ExternalDisclosure(dest)
 	if acceptRelay != nil && acceptRelay(bl, dest) {
 		req.AllowUntrusted = true

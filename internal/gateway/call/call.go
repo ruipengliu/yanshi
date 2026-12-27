@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/gateway/call/callapi"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
@@ -66,12 +67,28 @@ type StartRequest struct {
 	Connected func(*Call)
 }
 
+// 只在尚未调用实时提供商，且本地最终检查明确拒绝旧水位时重做无状态准备。
+var errStalePlan = errors.New("stale call plan")
+
 // Start 打开实时语音模型、记录 CallStarted，开始中转。out 把消息发给发起的设备（可被并发调用，须自行串行化）；
 // 成功时先发出 CallReady。调用方须已确认设备有权访问该 Session。
 func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.CallEvent) error) (*Call, error) {
+	for range 8 {
+		c, err := m.start(ctx, req, out)
+		if !errors.Is(err, errStalePlan) {
+			return c, err
+		}
+	}
+	return nil, service.ErrConflict
+}
+
+func (m *Manager) start(ctx context.Context, req StartRequest, out func(*v2.CallEvent) error) (*Call, error) {
 	st, err := m.Service.Load(ctx, req.SessionID)
 	if err != nil {
 		return nil, err
+	}
+	if st.Closed != nil || (st.ActiveCall != nil && st.ActiveCall.ID == req.CallID) {
+		return nil, service.ErrConflict
 	}
 	if m.Orchestrator == nil || m.AllowedRealtimeModels == nil {
 		return nil, ErrNotSupported
@@ -86,7 +103,10 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 		FactsThrough: st.Seq,
 		Target:       &v2.TargetRef{TargetId: st.Target.GetTargetId(), Version: st.Target.GetVersion()},
 	}
-	history, err := m.Service.Conversation(ctx, st, "")
+	history, err := m.Service.Conversation(ctx, st)
+	if errors.Is(err, service.ErrHistoryChanged) {
+		return nil, errStalePlan
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +114,12 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 		if fact := historyEvent(e); fact != nil {
 			view.History = append(view.History, fact)
 		}
+	}
+	if err := m.Service.AuthorizeDecisionHistory(ctx, st); err != nil {
+		if errors.Is(err, service.ErrHistoryChanged) {
+			return nil, errStalePlan
+		}
+		return nil, err
 	}
 	plan, err := m.Orchestrator.Prepare(view)
 	if err != nil {
@@ -105,6 +131,13 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 	a := modelgw.Admission{
 		Scope:    usage.Scope{SessionID: req.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
 		TargetID: st.Target.GetTargetId() + "@" + st.Target.GetVersion(), AllowedModels: allowed,
+	}
+	a.BeforeProvider = func(check context.Context) error {
+		err := m.Service.AuthorizeModelHistory(check, st)
+		if errors.Is(err, service.ErrHistoryChanged) {
+			return errStalePlan
+		}
+		return err
 	}
 	// 请求取消只控制握手。接通后由媒体持有者负责关闭网关会话。
 	mediaCtx, stopMedia := context.WithCancel(context.WithoutCancel(ctx))
@@ -118,7 +151,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 			opened, openErr := m.Gateway.OpenRealtime(mediaCtx, a, plan.Model, plan.Config)
 			rt = opened
 			switch {
-			case openErr == nil, errors.Is(openErr, usage.ErrExceeded):
+			case openErr == nil, errors.Is(openErr, usage.ErrExceeded), errors.Is(openErr, errStalePlan), errors.Is(openErr, service.ErrNotFound), errors.Is(openErr, policy.ErrDenied):
 				return openErr
 			case errors.Is(openErr, modelgw.ErrDeleted):
 				return service.ErrNotFound

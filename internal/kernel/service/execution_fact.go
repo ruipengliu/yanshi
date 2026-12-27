@@ -58,13 +58,17 @@ func cachedFacts(st *session.State, sid string, after, through uint64) ([]*v2.Ev
 	if !ok || uint64(len(rows)) != through-after {
 		return nil, false
 	}
+	return rows, contiguousFacts(rows, sid, after)
+}
+
+func contiguousFacts(rows []*v2.Event, sid string, after uint64) bool {
 	for _, e := range rows {
 		after++
 		if e.GetSessionId() != sid || e.GetSeq() != after {
-			return nil, false
+			return false
 		}
 	}
-	return rows, true
+	return true
 }
 
 func executionFactsFromState(ctx context.Context, log eventlog.Log, st *session.State, sid string, after, through uint64) ([]*v2.Event, error) {
@@ -105,68 +109,13 @@ func walkFacts(ctx context.Context, log eventlog.Log, sid string, after, through
 		if len(page) == 0 {
 			return session.ErrGone
 		}
-		for _, e := range page {
-			if e.GetSeq() != after+1 || e.GetSeq() > through || e.GetSessionId() != sid {
-				return fmt.Errorf("execution facts: invalid sequence at %d", after)
-			}
-			after = e.GetSeq()
+		if uint64(len(page)) > through-after || !contiguousFacts(page, sid, after) {
+			return fmt.Errorf("execution facts: invalid sequence after %d", after)
 		}
+		after += uint64(len(page))
 		visit(page)
 	}
 	return nil
-}
-
-// Conversation 按需读取通话历史。指定执行时仅收集该执行的已交付回复。
-// 返回的是只读事实，调用方还须按照目的端的最小披露范围构造视图。
-func (s *Service) Conversation(ctx context.Context, st *session.State, execID string) ([]*v2.Event, error) {
-	if s == nil || s.Store == nil || s.Store.Log == nil {
-		return nil, ErrExecutionConfiguration
-	}
-	if st == nil || st.SessionID == "" || !hasSessionAccess(ctx, st) {
-		return nil, ErrNotFound
-	}
-	var after uint64
-	if execID != "" {
-		exec := st.Executions.Get(execID)
-		if exec == nil {
-			return nil, ErrNotFound
-		}
-		if st.SupersededExecs[execID] {
-			return nil, ErrConflict
-		}
-		if exec.StartSeq > st.Seq {
-			return nil, ErrConflict
-		}
-		if exec.StartSeq != 0 {
-			after = exec.StartSeq - 1
-		}
-	}
-	var facts []*v2.Event
-	collect := func(page []*v2.Event) {
-		for _, e := range page {
-			if st.EventSuperseded(e) {
-				continue
-			}
-			if execID != "" {
-				if e.GetOutputDelivered().GetExecId() == execID {
-					facts = append(facts, e)
-				}
-				continue
-			}
-			if e.GetInputAccepted() != nil || e.GetOutputDelivered() != nil || e.GetCallTranscript() != nil || e.GetStreamEvidenceRecorded().GetEvidenceVersion() >= 1 {
-				facts = append(facts, e)
-			}
-		}
-	}
-	if page, ok := cachedFacts(st, st.SessionID, after, st.Seq); ok {
-		collect(page)
-	} else if err := walkFacts(ctx, s.Store.Log, st.SessionID, after, st.Seq, collect); err != nil {
-		return nil, gone(st.SessionID, err)
-	}
-	if err := s.checkLiveHead(ctx, st); err != nil {
-		return nil, gone(st.SessionID, err)
-	}
-	return facts, nil
 }
 
 // 仅在完整日志通过序号校验后标记重答区间，不能把缺页解释为重答。

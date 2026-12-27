@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -274,5 +275,49 @@ func TestSpeakDeliveredTextFallback(t *testing.T) {
 		&v2.Event{Id: "blocked", Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{ExecId: "e", Reason: "blocked"}}})
 	if _, err := sp.Speak(t.Context(), st, "e"); err != nil || provider.text != "已交付" {
 		t.Fatalf("text=%q err=%v", provider.text, err)
+	}
+}
+
+type changeDuringReview func() error
+
+func (f changeDuringReview) Check(context.Context, moderation.Request) (moderation.Verdict, error) {
+	return moderation.Verdict{}, f()
+}
+
+func TestSpeakRechecksAfterReview(t *testing.T) {
+	ctx := t.Context()
+	provider := &fakeProvider{}
+	st := &session.State{
+		SessionID:  "s",
+		Created:    &v2.SessionCreated{BusinessLine: "biz", EndUser: "u"},
+		Executions: session.NewExecutionIndex(session.Execution{ExecID: "e"}),
+	}
+	svc := withHistory(t, st, delivered("delivered", "e", "allowed", `{}`))
+	svc.Deletions = lifecycle.NewMemDeletions()
+	sp := &speech.Service{Sessions: svc, Gateway: &modelgw.Gateway{Speech: provider, TTSModel: "p/tts", Deletions: svc.Deletions,
+		Moderator: changeDuringReview(func() error {
+			_, err := svc.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "biz", EndUser: "u", RequestID: "gone", RequestedAt: time.Now()})
+			return err
+		})}}
+	if _, err := sp.Speak(ctx, st, "e"); !errors.Is(err, service.ErrNotFound) || provider.text != "" {
+		t.Fatalf("speech after erasure: sent=%t, err=%v", provider.text != "", err)
+	}
+}
+
+func TestSpeakRejectsBeforeReview(t *testing.T) {
+	provider := &fakeProvider{}
+	st := &session.State{
+		SessionID:       "s",
+		Created:         &v2.SessionCreated{BusinessLine: "biz", EndUser: "u"},
+		CreatedEnvelope: &v2.EventEnvelope{DataLabels: []string{"sensitivity:private"}},
+		Executions:      session.NewExecutionIndex(session.Execution{ExecID: "e"}),
+	}
+	svc := withHistory(t, st, delivered("delivered", "e", "private", `{}`))
+	svc.AcceptRelay = func(_, _ string) bool { return true }
+	reviewed := false
+	sp := &speech.Service{Sessions: svc, Gateway: &modelgw.Gateway{Speech: provider, TTSModel: "p/tts",
+		Moderator: changeDuringReview(func() error { reviewed = true; return nil })}}
+	if _, err := sp.Speak(t.Context(), st, "e"); !errors.Is(err, policy.ErrDenied) || reviewed || provider.text != "" {
+		t.Fatalf("protected speech: reviewed=%t sent=%t, err=%v", reviewed, provider.text != "", err)
 	}
 }

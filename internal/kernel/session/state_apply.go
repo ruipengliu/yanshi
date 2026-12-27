@@ -224,7 +224,6 @@ func (s *State) apply(e *v2.Event) error {
 	return nil
 }
 
-// planProposal 同时供只读校验与实际提交调用。所有检查在写入投影前完成。
 func proposalDisclosures(e *v2.Event, m *v2.ProposalAccepted) (map[string][]byte, error) {
 	var disclosures map[string][]byte
 	for _, c := range e.GetEnvelope().GetMandatory() {
@@ -244,6 +243,7 @@ func proposalDisclosures(e *v2.Event, m *v2.ProposalAccepted) (map[string][]byte
 	return disclosures, nil
 }
 
+// planProposal 同时供只读校验与实际提交调用。所有检查在写入投影前完成。
 func (s *State) planProposal(e *v2.Event, m *v2.ProposalAccepted) (Execution, map[string][]byte, error) {
 	disclosures, err := proposalDisclosures(e, m)
 	if err != nil {

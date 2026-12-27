@@ -131,23 +131,14 @@ func (s *Service) Speak(ctx context.Context, st *session.State, execID string) (
 	if deliveredText == nil {
 		deliveredText = DefaultDeliveredText
 	}
-	if st.Executions.Get(execID) == nil {
-		return nil, fmt.Errorf("%w: execution %s", service.ErrNotFound, execID)
-	}
-	if st.SupersededExecs[execID] {
-		return nil, fmt.Errorf("%w: execution %s has been superseded", service.ErrConflict, execID)
-	}
 	var replies []*v2.Event
 	sources := make(map[string]struct{})
-	history, err := s.Sessions.Conversation(ctx, st, execID)
+	history, err := s.Sessions.DeliveredReplies(ctx, st, execID)
 	if err != nil {
 		return nil, err
 	}
 	for _, e := range history {
 		out := e.GetOutputDelivered()
-		if out == nil || out.GetExecId() != execID {
-			continue
-		}
 		text := strings.TrimSpace(deliveredText(out))
 		if text == "" {
 			continue
@@ -170,7 +161,9 @@ func (s *Service) Speak(ctx context.Context, st *session.State, execID string) (
 	if _, ok := sources[source]; source == "" || !ok {
 		return nil, fmt.Errorf("%w: output source for execution %s", service.ErrNotFound, execID)
 	}
-	pcm, rate, err := s.Gateway.SynthesizeReply(ctx, admission(st, s.Gateway.TTSModel), text)
+	a := admission(st, s.Gateway.TTSModel)
+	a.BeforeProvider = func(check context.Context) error { return s.Sessions.AuthorizeModelHistory(check, st) }
+	pcm, rate, err := s.Gateway.SynthesizeReply(ctx, a, text)
 	if err != nil {
 		if errors.Is(err, modelgw.ErrSpeechProvider) {
 			s.log().Warn("speech synthesize failed", "session", st.SessionID, "exec", execID, "err_code", tracing.ErrorCode(err))

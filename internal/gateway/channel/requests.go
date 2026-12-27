@@ -16,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/gateway/call"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
@@ -110,8 +111,8 @@ func (h *Handler) clientError(err error) *v2.ClientError {
 	switch {
 	case errors.Is(err, service.ErrNotFound), errors.Is(err, shard.ErrInvalidID):
 		e.Code = "not_found"
-	case errors.Is(err, errForbidden):
-		e.Code = "forbidden"
+	case errors.Is(err, policy.ErrDenied), errors.Is(err, errForbidden):
+		e.Code, e.Message = "forbidden", "forbidden"
 	case errors.Is(err, service.ErrInvalid):
 		e.Code = "invalid"
 	case errors.Is(err, service.ErrConflict):

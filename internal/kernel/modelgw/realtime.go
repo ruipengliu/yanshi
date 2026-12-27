@@ -58,7 +58,7 @@ func (g *Gateway) OpenRealtime(ctx context.Context, a Admission, ref string, cfg
 		finish()
 		return nil, err
 	}
-	if err := call.startProvider(); err != nil {
+	if err := call.startProvider(a); err != nil {
 		call.close()
 		finish()
 		return nil, err
