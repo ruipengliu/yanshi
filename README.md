@@ -77,12 +77,14 @@ Explore the repository directly — code, protocol definitions, and tests are th
 | --- | --- |
 | `proto/` | Wire protocol definitions (source of truth for v2 execution, events, and adapters) |
 | `api/` | Generated Go contract types and RFC 8785 JCS canonicalization helpers |
-| `sdk/go/` | Lightweight Go SDK for v2 Deciders, effect adapters, and clients |
+| `sdk/go/` | Go SDK for v2 Deciders, effect adapters, clients, and outbox consumers |
 | `sdk/python/` | Python SDK for async Deciders, model gateway calls, adapters, and outbox consumers |
 | `sdk/web/` | TypeScript SDK for browsers/Node.js clients, adapters, and outbox consumers |
 | `sdk/nodesdk/` | Go SDK for connecting desktop/device HostApps as Nodes |
 | `sdk/mobile/` | Mobile bindings for iOS and Android |
 | `deploy/` | Dockerfile, Kubernetes manifests, failover compose stack, and observability rules |
+
+**Recovering an outbox subscription.** Keep a separate checkpoint for each subscriber, business line, and event filter. Use [Go’s transactional store](sdk/go/outbox/checkpoint.go) or supply `OutboxRecovery` in [Python](sdk/python/src/yanshi/outbox.py) or [TypeScript](sdk/web/src/outbox.ts). Include retired accounts and previously known sessions in recovery. A missing listing alone cannot confirm deletion. Deduplicate live events by envelope ID. See the [shared recovery cases](testdata/outbox/recovery.json) for gaps, retries, and deletion.
 
 ## Verification
 

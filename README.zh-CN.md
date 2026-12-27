@@ -77,12 +77,14 @@ go build -o bin/yanshi ./cmd/yanshi
 | --- | --- |
 | `proto/` | 协议定义（v2 执行、事件与适配器契约的事实源） |
 | `api/` | 生成的 Go 契约类型与 RFC 8785 JCS 规范化工具 |
-| `sdk/go/` | 面向 v2 Decider、效果适配器与客户端的轻量 Go SDK |
+| `sdk/go/` | 面向 v2 Decider、效果适配器、客户端与出站流消费的 Go SDK |
 | `sdk/python/` | 面向异步 Decider、模型网关、适配器与出站流消费的 Python SDK |
 | `sdk/web/` | 面向浏览器/Node.js 客户端、适配器与出站流消费的 TypeScript SDK |
 | `sdk/nodesdk/` | 将桌面/设备 HostApp 接入为 Node 的 Go SDK |
 | `sdk/mobile/` | 面向 iOS 与 Android 的移动端绑定 |
 | `deploy/` | Dockerfile、Kubernetes 清单、故障演练编排与可观测性规则 |
+
+**恢复出站订阅。** 按订阅者、业务线和事件过滤条件隔离检查点。使用 [Go 事务存储接口](sdk/go/outbox/checkpoint.go)，或在 [Python](sdk/python/src/yanshi/outbox.py) 和 [TypeScript](sdk/web/src/outbox.ts) 中实现 `OutboxRecovery`。恢复目录应包含已注销账户和历史已知会话。仅凭列表里缺少某条记录无法确认删除。实时事件按信封 ID 去重。缺口、重试和删除的示例见[跨语言恢复用例](testdata/outbox/recovery.json)。
 
 ## 验证命令
 
