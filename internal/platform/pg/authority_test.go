@@ -202,3 +202,17 @@ func TestUserReadRejectsDisabledGuard(t *testing.T) {
 		t.Fatalf("disabled guard returned %t, err=%v", value, err)
 	}
 }
+
+func TestUserReadLockNamespace(t *testing.T) {
+	ctx := t.Context()
+	pool, _ := pgtest.Fresh(t)
+	const user = "reader"
+	// 队列按业务线和用户使用两段 int16 优先级，槽位不能和这些键或单 bigint 锁相撞。
+	isolated, err := pg.UserRow(ctx, pool, user, scanUserValue[bool], `SELECT EXISTS (
+        SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'
+        AND granted AND mode='ShareLock' AND objsubid=2
+        AND classid::bigint=(2 << 16)+$1::int AND objid='slot_fences'::regclass::oid)`, shard.Hash(user))
+	if err != nil || !isolated {
+		t.Fatalf("separate slot lock namespace=%t err=%v", isolated, err)
+	}
+}

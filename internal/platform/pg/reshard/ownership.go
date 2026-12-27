@@ -53,7 +53,7 @@ func lockOwners(ctx context.Context, tx pgx.Tx, slots []int, timeout time.Durati
 	}
 	// 先锁行，再排空已获准的独立权威读。保持相同顺序，交接检查到提交期间
 	// 不允许新读进入。普通写者只持行锁，独立读不再请求行锁。
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock('slot_fences'::regclass::int, slot)
+	if _, err := tx.Exec(ctx, `SELECT yanshi_lock_slot(slot, true)
         FROM unnest($1::int[]) AS slots(slot) ORDER BY slot`, slots); err != nil {
 		return nil, err
 	}

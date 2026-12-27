@@ -1,15 +1,31 @@
+-- 队列容量锁的第一键为 int16 优先级或该值加 2^16。槽位另起一段，
+-- 第二键用表 OID 隔离同库的不同 schema。双整数锁与单 bigint 锁也不重叠。
+CREATE FUNCTION yanshi_lock_slot(s int, writer boolean) RETURNS void
+LANGUAGE plpgsql VOLATILE STRICT AS $$
+DECLARE
+    lock_class CONSTANT int := (2 << 16) + s;
+    relation_id CONSTANT int := 'slot_fences'::regclass::int;
+BEGIN
+    IF writer THEN
+        PERFORM pg_advisory_xact_lock(lock_class, relation_id);
+    ELSE
+        PERFORM pg_advisory_xact_lock_shared(lock_class, relation_id);
+    END IF;
+END
+$$;
+
 -- 同时覆盖初始绑定、手动围栏和直接 SQL。归属可变，槽号不可重排。
 CREATE FUNCTION lock_slot_change() RETURNS trigger
-LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'UPDATE' AND OLD.slot <> NEW.slot THEN
         RAISE EXCEPTION 'slot number is immutable';
     END IF;
     IF TG_OP = 'DELETE' THEN
-        PERFORM pg_advisory_xact_lock(TG_RELID::int, OLD.slot);
+        PERFORM yanshi_lock_slot(OLD.slot, true);
         RETURN OLD;
     END IF;
-    PERFORM pg_advisory_xact_lock(TG_RELID::int, NEW.slot);
+    PERFORM yanshi_lock_slot(NEW.slot, true);
     RETURN NEW;
 END
 $$;
@@ -34,8 +50,7 @@ BEGIN
 END
 $$;
 
--- 独立的用户权威查询只锁归属，不写入槽位行。两整数的事务锁以表 OID 区分
--- 同库不同 schema，和会话、队列使用的 bigint 锁不重叠。写事务仍先锁行。
+-- 独立的用户权威查询只锁归属，不写入槽位行。写事务仍先锁行。
 CREATE FUNCTION yanshi_guard_user_read(s int, joined boolean) RETURNS boolean
 LANGUAGE plpgsql VOLATILE STRICT AS $$
 BEGIN
@@ -47,7 +62,7 @@ BEGIN
         RETURN yanshi_guard_slot(s);
     END IF;
     PERFORM yanshi_require_slot_guard();
-    PERFORM pg_advisory_xact_lock_shared('slot_fences'::regclass::int, s);
+    PERFORM yanshi_lock_slot(s, false);
     -- 等待交接后在新快照上判定。缺行与封写都不能作为无撤回记录处理。
     IF NOT EXISTS (SELECT FROM slot_fences WHERE slot = s AND state <> 'fenced') THEN
         RAISE EXCEPTION USING ERRCODE = 'YS001', MESSAGE = 'slot is not readable';
@@ -57,10 +72,15 @@ END
 $$;
 
 DO $guard$
+DECLARE
+    signature text;
 BEGIN
-    EXECUTE format('ALTER FUNCTION %I.yanshi_require_slot_guard() SET search_path = pg_catalog, %I, pg_temp',
-                   current_schema(), current_schema());
-    EXECUTE format('ALTER FUNCTION %I.yanshi_guard_user_read(int, boolean) SET search_path = pg_catalog, %I, pg_temp',
-                   current_schema(), current_schema());
+    FOREACH signature IN ARRAY ARRAY[
+        'yanshi_lock_slot(int, boolean)', 'lock_slot_change()',
+        'yanshi_require_slot_guard()', 'yanshi_guard_user_read(int, boolean)'
+    ] LOOP
+        EXECUTE format('ALTER FUNCTION %I.%s SET search_path = pg_catalog, %I, pg_temp',
+                       current_schema(), signature, current_schema());
+    END LOOP;
 END
 $guard$;
