@@ -30,6 +30,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -443,6 +444,17 @@ func marshalDispatchJSON(t *testing.T, d *v2.ControlledDispatch) string {
 func TestPolyglotInterop(t *testing.T) {
 	e := newPolyglotEnv(t)
 	outboxIDs := e.seedOutbox("ses_v1_000_000_poly")
+	// 只有同业务线的真实墓碑支持删除确认。缺少创建事实的会话可能还在创建中。
+	for _, line := range []string{"bl", "other"} {
+		id := "ses_v1_000_000_deleted"
+		if line == "other" {
+			id = "ses_v1_000_000_foreign"
+		}
+		_, err := e.stores.Deletions.Mark(t.Context(), &lifecycle.Tombstone{
+			SessionID: id, BusinessLine: line, Reason: "end_user", RequestedAt: e.clk.Now(),
+		})
+		executionMust(t, err)
+	}
 
 	t.Run("go_adapter_and_decider", func(t *testing.T) {
 		ctx := t.Context()
@@ -567,7 +579,7 @@ import asyncio, json, sys, urllib.request
 from yanshi import (
     AsyncOutboxClient, AsyncOutboxConsumer, ControlledExpectation,
     HTTPExecutionChecker, JWKSVerifier, MemoryCheckpointStore,
-    MemoryReceiptDeduper, OutboxClient, OutboxConsumer, OutboxDeletedError, OutboxPartitionError, ProofGuard,
+    MemoryReceiptDeduper, OutboxClient, OutboxConsumer, OutboxDeletedError, OutboxError, OutboxPartitionError, ProofGuard,
 )
 
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -634,7 +646,7 @@ async def check_async():
         def __init__(self):
             self.progress, self.inputs, self.gone = {}, set(), []
         def next_account(self, after): return "" if after else "u"
-        def next_known_session(self, after): return "" if after else "ses_v1_000_000_missing"
+        def next_known_session(self, after): return "" if after else "ses_v1_000_000_deleted"
         def through_seq(self, sid): return self.progress.get(sid, 0)
         async def apply_facts(self, sid, facts, through):
             assert through > self.through_seq(sid)
@@ -646,17 +658,24 @@ async def check_async():
     replica, progress = Replica(), MemoryCheckpointStore()
     recovery = AsyncOutboxConsumer(ac, progress, limit=2, recovery=replica)
     assert await recovery.poll_once(lambda *args: None) == 0
-    assert replica.gone == ["ses_v1_000_000_missing"]
+    assert replica.gone == ["ses_v1_000_000_deleted"]
     for key in ["dispatch_json", "dispatch_prep"]:
         assert cfg[key]["command"]["sessionId"] in replica.inputs
     part = (await ac.discover())["partitions"][0]
     assert progress.load(part["handle"])
     for handle, expected in [(part["handle"], OutboxDeletedError), ("unknown", OutboxPartitionError)]:
         try:
-            await ac.facts(handle, part["recoveryToken"], "ses_v1_000_000_missing")
+            await ac.facts(handle, part["recoveryToken"], "ses_v1_000_000_deleted")
         except expected:
             continue
         raise AssertionError("expected an explicit point-read error")
+    for sid in ["ses_v1_000_000_missing", "ses_v1_000_000_foreign"]:
+        try:
+            await ac.facts(part["handle"], part["recoveryToken"], sid)
+        except OutboxError as exc:
+            assert type(exc) is OutboxError
+            continue
+        raise AssertionError("no confirmation for unknown or foreign sessions")
 
 # 同步 OutboxConsumer 显式从保留期起点读取，二轮拉取 0 重复。
 sc = OutboxClient(base, "bl", kinds=["output_delivered", "output_blocked"], bearer=lambda: tok)
@@ -867,7 +886,7 @@ const inputs = new Set(), gone = [], through = new Map();
 const progress = new sdk.MemoryOutboxCheckpointStore();
 const recovery = new sdk.OutboxConsumer(client, progress, {limit:2, recovery:{
   nextAccount: after => after ? "" : "u",
-  nextKnownSession: after => after ? "" : "ses_v1_000_000_missing",
+  nextKnownSession: after => after ? "" : "ses_v1_000_000_deleted",
   throughSeq: sid => through.get(sid) ?? "0",
   applyFacts: (sid, facts, next) => {
     assert.ok(BigInt(next) > BigInt(through.get(sid) ?? "0"));
@@ -878,12 +897,16 @@ const recovery = new sdk.OutboxConsumer(client, progress, {limit:2, recovery:{
   confirmDeletion: async sid => {gone.push(sid);},
 }});
 assert.equal(await recovery.pollOnce(() => {}), 0);
-assert.deepEqual(gone, ["ses_v1_000_000_missing"]);
+assert.deepEqual(gone, ["ses_v1_000_000_deleted"]);
 for (const key of ["dispatch_json","dispatch_prep"]) assert.ok(inputs.has(cfg[key].command.sessionId));
 const part = (await client.discover()).partitions[0];
 assert.ok(progress.load(part.handle));
-await assert.rejects(client.facts(part.handle, part.recoveryToken, "ses_v1_000_000_missing"), sdk.OutboxDeletedError);
-await assert.rejects(client.facts("unknown", part.recoveryToken, "ses_v1_000_000_missing"), sdk.OutboxPartitionError);
+await assert.rejects(client.facts(part.handle, part.recoveryToken, "ses_v1_000_000_deleted"), sdk.OutboxDeletedError);
+await assert.rejects(client.facts("unknown", part.recoveryToken, "ses_v1_000_000_deleted"), sdk.OutboxPartitionError);
+
+for (const sid of ["ses_v1_000_000_missing", "ses_v1_000_000_foreign"]) {
+  await assert.rejects(client.facts(part.handle, part.recoveryToken, sid), e => e.constructor === sdk.OutboxError && e.status === 404);
+}
 
 const decJson = await guard.authorizeControlled(cfg.dispatch_json, expect("json", false));
 assert.ok(decJson.executionJti && decJson.approvalJti);
