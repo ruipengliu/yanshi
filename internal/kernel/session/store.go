@@ -221,52 +221,65 @@ func (s *Store) SnapshotIfDue(ctx context.Context, st *State, baseSeq uint64) er
 	return nil
 }
 
-// readProjection 同一次读取校验快照所在的事件并取得增量。日志删除后残留的快照
-// 不能让 Session 复活，快照也不能改变调用方指定的 Session。
-func (s *Store) readProjection(ctx context.Context, sessionID string, skipIfDeleted bool) (*State, []*v2.Event, eventlog.Visibility, error) {
-	full := func() (*State, []*v2.Event, eventlog.Visibility, error) {
-		events, err := eventlog.ReadAll(ctx, s.Log, sessionID, 0)
-		return &State{SessionID: sessionID}, events, eventlog.Visibility{}, err
+func usableSnapshot(snap *v2.SessionSnapshot, sid string) bool {
+	return snap.GetSessionId() == sid && snap.GetSeq() > 0 && snap.GetCreated() != nil
+}
+
+// ReadLogProjection 供单库与路由器没有联合查询时使用。锚点或增量不可信时退回完整日志。
+// 删除后残留的快照不能让会话复活，读取故障也不能视为缓存未命中。
+func ReadLogProjection(ctx context.Context, log eventlog.Log, snaps Snapshots, sid string) (eventlog.Projection, error) {
+	if snaps != nil {
+		snap, err := snaps.Get(ctx, sid)
+		if err != nil && !errors.Is(err, ErrSnapshotCorrupt) {
+			return eventlog.Projection{}, err
+		}
+		if err == nil && usableSnapshot(snap, sid) {
+			rows, err := eventlog.ReadAll(ctx, log, sid, snap.GetSeq()-1)
+			if err != nil && !errors.Is(err, eventlog.ErrInvalidPage) {
+				return eventlog.Projection{}, err
+			}
+			if len(rows) > 0 {
+				return eventlog.Projection{Snapshot: snap, Events: rows[1:]}, nil
+			}
+		}
 	}
-	if loader, ok := s.Log.(eventlog.ProjectionLoader); ok {
-		include := s.Snapshots != nil && IntegratedSnapshots(s.Log, s.Snapshots)
-		p, err := loader.LoadProjection(ctx, sessionID, include, skipIfDeleted)
+	rows, err := eventlog.ReadAll(ctx, log, sid, 0)
+	return eventlog.Projection{Events: rows}, err
+}
+
+// 联合查询也必须核对快照身份与版本。投影不兼容时只重试一次无快照查询，
+// 取重试返回的可见性，不能沿用前一次读取的归属证明。
+func (s *Store) readProjection(ctx context.Context, sid string, skipIfDeleted bool) (*State, []*v2.Event, eventlog.Visibility, error) {
+	loader, integrated := s.Log.(eventlog.ProjectionLoader)
+	include := s.Snapshots != nil && (!integrated || IntegratedSnapshots(s.Log, s.Snapshots))
+	for {
+		var p eventlog.Projection
+		var err error
+		if integrated {
+			p, err = loader.LoadProjection(ctx, sid, include, skipIfDeleted)
+		} else {
+			var snaps Snapshots
+			if include {
+				snaps = s.Snapshots
+			}
+			p, err = ReadLogProjection(ctx, s.Log, snaps, sid)
+		}
 		if err != nil {
 			return nil, nil, eventlog.Visibility{}, err
 		}
-		if p.Snapshot != nil && (!p.Deleted || !skipIfDeleted) {
-			if st, restoreErr := FromSnapshot(p.Snapshot); restoreErr == nil {
+		if p.Snapshot == nil || (p.Deleted && skipIfDeleted) {
+			return &State{SessionID: sid}, p.Events, p.Visibility, nil
+		}
+		if !include {
+			return nil, nil, eventlog.Visibility{}, ErrSnapshotCorrupt
+		}
+		if usableSnapshot(p.Snapshot, sid) {
+			if st, err := FromSnapshot(p.Snapshot); err == nil {
 				return st, p.Events, p.Visibility, nil
 			}
-			p, err = loader.LoadProjection(ctx, sessionID, false, skipIfDeleted)
 		}
-		return &State{SessionID: sessionID}, p.Events, p.Visibility, err
+		include = false
 	}
-	if s.Snapshots == nil {
-		return full()
-	}
-	snap, err := s.Snapshots.Get(ctx, sessionID)
-	if err != nil {
-		if errors.Is(err, ErrSnapshotCorrupt) {
-			return full()
-		}
-		return nil, nil, eventlog.Visibility{}, err
-	}
-	if snap.GetSessionId() != sessionID || snap.GetSeq() == 0 || snap.GetCreated() == nil {
-		return full()
-	}
-	st, err := FromSnapshot(snap)
-	if err != nil {
-		return full()
-	}
-	events, err := eventlog.ReadAll(ctx, s.Log, sessionID, st.Seq-1)
-	if err != nil {
-		return nil, nil, eventlog.Visibility{}, err
-	}
-	if len(events) == 0 || events[0].GetSeq() != st.Seq || events[0].GetSessionId() != sessionID {
-		return full()
-	}
-	return st, events[1:], eventlog.Visibility{}, nil
 }
 
 func (s *Store) putSnapshot(ctx context.Context, st *State) error {
@@ -533,7 +546,7 @@ const historyPage = 512
 // （如 Janitor 的设备清除），这些路径罕见或在后台，不在活跃推进的代价之内。
 func ScanLog(ctx context.Context, log eventlog.Log, sessionID string, fn func(*v2.Event) bool) error {
 	for after := uint64(0); ; {
-		page, err := log.Read(ctx, sessionID, after, historyPage)
+		page, err := eventlog.ReadPage(ctx, log, sessionID, after, historyPage)
 		if err != nil {
 			return err
 		}

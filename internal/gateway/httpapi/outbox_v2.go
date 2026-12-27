@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"math"
 	"net/http"
 	"slices"
 	"sync"
@@ -14,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -364,15 +364,31 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) recoverOutboxAccount(r *http.Request, req outbox.Request, owner string, owns func(string) (bool, error)) (*v2.RecoverOutboxResponse, error) {
-	page, next, err := s.Service.Index.ListStable(r.Context(), req.BusinessLine, owner, r.URL.Query().Get("after_session"), min(req.Limit, 200))
+	after, limit := r.URL.Query().Get("after_session"), min(req.Limit, 200)
+	page, next, err := s.Service.Index.ListStable(r.Context(), req.BusinessLine, owner, after, limit)
 	if err != nil {
 		return nil, err
 	}
+	if len(page) > limit {
+		return nil, errors.New("oversized outbox recovery index page")
+	}
 	response := &v2.RecoverOutboxResponse{NextSession: next}
 	for _, session := range page {
-		if inPartition, _ := owns(session.ID); inPartition {
+		if session == nil || session.BusinessLine != req.BusinessLine || session.EndUser != owner || session.ID <= after {
+			return nil, errors.New("inconsistent outbox recovery index")
+		}
+		inPartition, err := owns(session.ID)
+		if err != nil {
+			return nil, errors.New("invalid outbox recovery index identity")
+		}
+		if inPartition {
 			response.SessionIds = append(response.SessionIds, session.ID)
 		}
+		after = session.ID
+	}
+	// 续读水位取分片过滤前的最后一项，即使本分片的结果页为空。
+	if next != "" && (len(page) == 0 || next != after) {
+		return nil, errors.New("inconsistent outbox recovery cursor")
 	}
 	return response, nil
 }
@@ -389,7 +405,7 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 	}
 	// 迁槽停写期间仍可恢复。复用快照读与删除校验，禁止该路径刷新快照。
 	store := *s.Service.Store
-	store.SnapshotEvery = math.MaxInt
+	store.DisableSnapshotWrite = true
 	reader := &service.Service{Store: &store, Deletions: s.Service.Deletions}
 	ctx := owned(r)
 	st, err := reader.Load(ctx, sid)
@@ -417,7 +433,7 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 	if rem := snapshot - after; rem <= 256 && int(rem) < batch {
 		batch = int(rem)
 	}
-	rows, err := store.Log.Read(ctx, sid, after, batch)
+	rows, err := eventlog.ReadPage(ctx, store.Log, sid, after, batch)
 	if err != nil {
 		return nil, lifecycle.Scope{}, err
 	}

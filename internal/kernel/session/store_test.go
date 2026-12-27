@@ -90,3 +90,58 @@ func TestUpdatePreservesOnlyTheExplicitSessionEventID(t *testing.T) {
 		t.Fatalf("预分配 ID = %q，预期 %q，提交错误 = %v", e.GetId(), id, err)
 	}
 }
+
+type wrongSnapshotLog struct {
+	*memlog.Log
+	snap *v2.SessionSnapshot
+}
+
+func (l wrongSnapshotLog) LoadProjection(ctx context.Context, sid string, include, _ bool) (eventlog.Projection, error) {
+	if include {
+		return eventlog.Projection{Snapshot: l.snap}, nil
+	}
+	rows, err := l.Read(ctx, sid, 0, 0)
+	return eventlog.Projection{Events: rows}, err
+}
+
+func (wrongSnapshotLog) SyncProjection(context.Context, lifecycle.Scope, uint64) (eventlog.ProjectionDelta, error) {
+	return eventlog.ProjectionDelta{}, errors.New("unexpected delta")
+}
+
+type integratedCache struct{ Snapshots }
+
+func (integratedCache) IntegratedWithLog(eventlog.Log) bool { return true }
+
+func TestIntegratedSnapshotBoundToSession(t *testing.T) {
+	ctx := t.Context()
+	log := memlog.New()
+	for _, sid := range []string{"target", "other"} {
+		if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, build(created(), requested(sid))...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := &Store{Log: log}
+	other, err := store.Load(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"foreign", "missing_created", "zero_seq"} {
+		t.Run(mode, func(t *testing.T) {
+			snap := other.Snapshot()
+			if mode != "foreign" {
+				snap.SessionId = "target"
+			}
+			switch mode {
+			case "missing_created":
+				snap.Created = nil
+			case "zero_seq":
+				snap.Seq = 0
+			}
+			reader := &Store{Log: wrongSnapshotLog{log, snap}, Snapshots: integratedCache{}}
+			got, base, err := reader.LoadReadOnly(ctx, "target")
+			if err != nil || base != 0 || got.SessionID != "target" || got.Executions.Get("target") == nil || got.Executions.Get("other") != nil {
+				t.Errorf("accepted bad projection: base=%d err=%v", base, err)
+			}
+		})
+	}
+}

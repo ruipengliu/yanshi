@@ -48,7 +48,7 @@ func waitBeforeStart(st *session.State, exec *session.Execution, now time.Time) 
 var errInvalidTakeoverLog = errors.New("invalid takeover log")
 
 // takeoversExhausted 判断再接管一次是否会超限。每段的首个 Started 是基线，
-// 此后同一执行未推进又启动才算一次。History 不含这些事件，按投影序号从日志尾部
+// 此后同一执行未推进又启动才算一次。上下文不含这些事件，按投影序号从日志尾部
 // 逆向分页，遇到进展或足够多的启动即止，快照恢复与全量重放的判断相同。
 func (w *Worker) takeoversExhausted(ctx context.Context, exec *session.Execution) (bool, error) {
 	limit := w.cfg.MaxTakeovers

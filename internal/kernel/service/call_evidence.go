@@ -29,18 +29,13 @@ func (s *Service) ReviewCallText(ctx context.Context, businessLine, sid, text st
 	return ReviewedCallText{text: text}, nil
 }
 
-// activeCallFacts 读截至本次乐观并发决策的日志。压缩可裁剪 History，不能移走去重与恢复需要的事实。
+// activeCallFacts 读截至本次乐观并发决策的日志。快照可裁剪上下文，不能移走去重与恢复需要的事实。
 func (s *Service) activeCallFacts(ctx context.Context, st *session.State) (string, []*v2.StreamEvidenceRecorded, error) {
-	const pageSize = 128
 	var facts []*v2.StreamEvidenceRecorded
 	for end := st.Seq; end > 0; {
-		count := min(end, pageSize)
-		page, err := s.Store.Log.Read(ctx, st.SessionID, end-count, int(count))
+		page, err := s.readCallLogPage(ctx, st.SessionID, end)
 		if err != nil {
 			return "", nil, err
-		}
-		if uint64(len(page)) != count {
-			return "", nil, session.ErrGone
 		}
 		for i := len(page) - 1; i >= 0; i-- {
 			ev := page[i]
@@ -51,7 +46,7 @@ func (s *Service) activeCallFacts(ctx context.Context, st *session.State) (strin
 				facts = append(facts, f)
 			}
 		}
-		end -= count
+		end -= uint64(len(page))
 	}
 	return "", nil, fmt.Errorf("session %s has active call without CallStarted", st.SessionID)
 }

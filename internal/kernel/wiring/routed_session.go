@@ -2,7 +2,6 @@ package wiring
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -93,37 +92,11 @@ func (x routedLog) LoadProjection(ctx context.Context, sessionID string, include
 			}
 			return p, err
 		}
-		var snap *v2.SessionSnapshot
-		var err error
-		if includeSnapshot && s.Snapshots != nil {
-			snap, err = s.Snapshots.Get(ctx, sessionID)
-			if err != nil && !errors.Is(err, session.ErrSnapshotCorrupt) {
-				return eventlog.Projection{}, err
-			}
-			if err != nil {
-				snap = nil
-			}
+		var snaps session.Snapshots
+		if includeSnapshot {
+			snaps = s.Snapshots
 		}
-		after := uint64(0)
-		if snap != nil && snap.GetSessionId() == sessionID && snap.GetSeq() > 0 && snap.GetCreated() != nil {
-			after = snap.GetSeq() - 1
-		} else {
-			snap = nil
-		}
-		events, err := eventlog.ReadAll(ctx, s.Log, sessionID, after)
-		if err != nil {
-			return eventlog.Projection{}, err
-		}
-		if snap != nil && (len(events) == 0 || events[0].GetSeq() != snap.GetSeq() || events[0].GetSessionId() != sessionID) {
-			snap = nil
-			events, err = eventlog.ReadAll(ctx, s.Log, sessionID, 0)
-			if err != nil {
-				return eventlog.Projection{}, err
-			}
-		} else if snap != nil {
-			events = events[1:]
-		}
-		return eventlog.Projection{Snapshot: snap, Events: events}, nil
+		return session.ReadLogProjection(ctx, s.Log, snaps, sessionID)
 	})
 }
 

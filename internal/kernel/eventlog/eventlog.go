@@ -18,6 +18,9 @@ import (
 // ErrConflict 表示 Append 时日志末尾已不是 expectedSeq。
 var ErrConflict = errors.New("eventlog: append conflict")
 
+// ErrInvalidPage 表示读取不满足归属、序号或数量约束，不能发布其中任何事件。
+var ErrInvalidPage = errors.New("eventlog: inconsistent event page")
+
 // ErrGone 表示会话已被删除，不能再追加新事件。
 var ErrGone = lifecycle.ErrGone
 
@@ -61,9 +64,32 @@ func ValidateAppend(scope lifecycle.Scope, expectedSeq uint64, count int, envelo
 	return nil
 }
 
+// Contiguous 检查未裁剪的原始页，必须在过滤公开事件或复用缓存之前调用。
+func Contiguous(rows []*v2.Event, sessionID string, after uint64) bool {
+	for _, e := range rows {
+		after++
+		if after == 0 || e.GetSessionId() != sessionID || e.GetSeq() != after {
+			return false
+		}
+	}
+	return true
+}
+
+// ReadPage 在整页通过归属、序号和数量校验后返回原始事件。已知日志头的读者另行判断缺页。
+func ReadPage(ctx context.Context, l Log, sessionID string, after uint64, limit int) ([]*v2.Event, error) {
+	rows, err := l.Read(ctx, sessionID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	if (limit > 0 && len(rows) > limit) || !Contiguous(rows, sessionID, after) {
+		return nil, ErrInvalidPage
+	}
+	return rows, nil
+}
+
 // ReadAll 读取 seq > after 的全部事件。
 func ReadAll(ctx context.Context, l Log, sessionID string, after uint64) ([]*v2.Event, error) {
-	return l.Read(ctx, sessionID, after, 0)
+	return ReadPage(ctx, l, sessionID, after, 0)
 }
 
 // CheckHead 校验调用者投影的锚点仍是实际日志尾。HeadHint 可能滞后，不能用于外发授权。

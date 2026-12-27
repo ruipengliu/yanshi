@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"slices"
 
 	"google.golang.org/protobuf/proto"
@@ -58,17 +57,7 @@ func cachedFacts(st *session.State, sid string, after, through uint64) ([]*v2.Ev
 	if !ok || uint64(len(rows)) != through-after {
 		return nil, false
 	}
-	return rows, contiguousFacts(rows, sid, after)
-}
-
-func contiguousFacts(rows []*v2.Event, sid string, after uint64) bool {
-	for _, e := range rows {
-		after++
-		if e.GetSessionId() != sid || e.GetSeq() != after {
-			return false
-		}
-	}
-	return true
+	return rows, eventlog.Contiguous(rows, sid, after)
 }
 
 func executionFactsFromState(ctx context.Context, log eventlog.Log, st *session.State, sid string, after, through uint64) ([]*v2.Event, error) {
@@ -102,15 +91,12 @@ func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, th
 // walkFacts 按固定水位分页读取并核对完整性。所有页面通过后才能发布结果。
 func walkFacts(ctx context.Context, log eventlog.Log, sid string, after, through uint64, visit func([]*v2.Event)) error {
 	for after < through {
-		page, err := log.Read(ctx, sid, after, int(min(through-after, 512)))
+		page, err := eventlog.ReadPage(ctx, log, sid, after, int(min(through-after, 512)))
 		if err != nil {
 			return err
 		}
 		if len(page) == 0 {
 			return session.ErrGone
-		}
-		if uint64(len(page)) > through-after || !contiguousFacts(page, sid, after) {
-			return fmt.Errorf("execution facts: invalid sequence after %d", after)
 		}
 		after += uint64(len(page))
 		visit(page)

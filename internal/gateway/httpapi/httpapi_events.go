@@ -14,7 +14,9 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 )
@@ -24,6 +26,7 @@ const sseWriteTimeout = 15 * time.Second
 var pj = protojson.MarshalOptions{}
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	id := r.PathValue("id")
 	st, ok := s.session(w, r)
 	if !ok {
@@ -66,19 +69,16 @@ page:
 	for cursor < end {
 		// 被隐藏的事件不占公开页大小。单次多读一批，避免小 limit 下逐条查询。
 		batchSize := int(min(end-cursor, maxPage))
-		events, err := s.Service.Store.Log.Read(r.Context(), id, cursor, batchSize)
+		events, err := eventlog.ReadPage(r.Context(), s.Service.Store.Log, id, cursor, batchSize)
 		if err != nil {
 			s.fail(w, err)
 			return
 		}
 		if len(events) == 0 {
-			break
+			s.fail(w, errors.New("incomplete event page"))
+			return
 		}
 		for _, e := range events {
-			if e.GetSeq() != cursor+1 {
-				s.fail(w, errors.New("event log sequence gap"))
-				return
-			}
 			if !excludeSuperseded || !st.EventSuperseded(e) {
 				if pub := feed.Public(e); pub != nil {
 					b, err := pj.Marshal(pub)
@@ -106,6 +106,13 @@ page:
 	}
 	if len(st.SupersededExecs) > 0 {
 		res["superseded_execs"] = slices.Sorted(maps.Keys(st.SupersededExecs))
+	}
+	if gone, err := lifecycle.Blocked(r.Context(), s.Service.Deletions, st.LifecycleScope()); err != nil {
+		s.fail(w, err)
+		return
+	} else if gone {
+		s.fail(w, service.ErrNotFound)
+		return
 	}
 	writeJSON(w, http.StatusOK, res)
 }
