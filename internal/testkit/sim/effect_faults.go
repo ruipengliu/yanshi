@@ -141,7 +141,15 @@ func (w *World) recoverNodeSettlement(ctx context.Context, e *simEffect) error {
 	}
 	for _, event := range events {
 		if ev := event.GetEffectEvidenceRecorded(); ev != nil {
-			receipt := &effect.Evidence{Key: key, AdapterID: row.AdapterID, Recipient: row.Recipient, ParamsSHA256: row.ParamsSHA256, DispatchEpoch: row.DispatchEpoch, ReceiverReceiptID: ev.ReceiverReceiptId, EvidenceRef: ev.EvidenceRef, EvidenceSHA256: ev.EvidenceSha256, EvidenceMediaType: ev.EvidenceMediaType}
+			if event.GetEnvelope().GetProvenance() != v2.Provenance_PROVENANCE_EXTERNAL_UNTRUSTED {
+				return errors.New("invariant: node evidence lost external provenance")
+			}
+			receipt := &effect.Evidence{
+				Key: key, AdapterID: row.AdapterID, Recipient: row.Recipient, ParamsSHA256: row.ParamsSHA256,
+				DispatchEpoch: row.DispatchEpoch, ReceiverReceiptID: ev.ReceiverReceiptId,
+				EvidenceRef: ev.EvidenceRef, EvidenceSHA256: ev.EvidenceSha256, EvidenceMediaType: ev.EvidenceMediaType,
+				Untrusted: true,
+			}
 			switch ev.OutcomeKnowledge {
 			case v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN:
 				receipt.Outcome = effect.Unknown

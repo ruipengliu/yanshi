@@ -9,12 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -66,14 +63,16 @@ func executionService(t *testing.T) (*service.Service, string, *executionWake) {
 	queue := memqueue.New(clk)
 	wake := &executionWake{WakingLog: log.Waking(queue), queue: queue}
 	deletions := lifecycle.NewMemDeletionsWithOutbox(notifications)
-	ledger, receipts := effect.NewMem(clk, deletions)
+	ledger, receipts, tx := effect.NewMemWithTx(clk, deletions)
 	store := &session.Store{Log: log, IDs: gen, Clock: clk, Waking: wake, Outbox: notifications, Deletions: deletions}
 	s := &service.Service{
 		Store: store, Effects: ledger, ProposalReceipts: receipts, Deletions: deletions,
 		EffectApproval: effect.Approval{Clock: clk, IDs: gen},
-		// 这些用例单线程验证服务决策，回滚行为由持久存储的事务实现负责。
-		ExecutionTransaction: func(ctx context.Context, _ string, f func(context.Context, service.ExecutionStores) error) error {
-			return f(ctx, service.ExecutionStores{Store: store, Proposals: receipts, Effects: ledger})
+		// 复用内存事务的单会话限制与账本回滚。完整装配另验证日志及队列原子性。
+		ExecutionTransaction: func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
+			return tx.Run(ctx, scope.SessionID, func(ctx context.Context) error {
+				return f(ctx, service.ExecutionStores{Store: store, Proposals: receipts, Effects: ledger})
+			})
 		},
 	}
 	st := &session.State{SessionID: sid}
@@ -123,11 +122,6 @@ func TestExecutionProposalReplayAndDecide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Store.Commit(ctx, st.Clone(), &v2.Event{Payload: &v2.Event_InteractionResponded{
-		InteractionResponded: &v2.InteractionResponded{InteractionId: "i", ResponseId: "r"},
-	}}); err != nil {
-		t.Fatal(err)
-	}
 	if s.KernelKeys, err = auth.NewKernelKeyring(s.Store.Clock, 0); err != nil {
 		t.Fatal(err)
 	}
@@ -138,6 +132,22 @@ func TestExecutionProposalReplayAndDecide(t *testing.T) {
 	if err != nil || req.GetFactsThrough() != 3 || req.GetConsumedSeq() != 2 || string(req.GetExactSnapshot()) != "private" ||
 		len(req.GetNewFacts()) != 1 || len(req.GetNewFacts()[0].GetProposalAccepted().GetExactSnapshot()) != 0 {
 		t.Fatalf("decide = %v, %v", req, err)
+	}
+	if err := s.Store.Commit(ctx, st.Clone(), &v2.Event{Payload: &v2.Event_InteractionResponded{
+		InteractionResponded: &v2.InteractionResponded{InteractionId: "i", ResponseId: "r"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	// 已构造的请求保持原水位。提交新事实后，不得再向旧投影签发第二份请求或步令牌。
+	if stale, err := s.BuildDecideRequest(ctx, st, "exec"); stale != nil || !errors.Is(err, service.ErrConflict) {
+		t.Fatalf("stale request built=%t, err=%v", stale != nil, err)
+	}
+	fresh, err := s.Store.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated, err := s.BuildDecideRequest(ctx, fresh, "exec"); err != nil || updated.GetFactsThrough() != 4 || len(updated.GetNewFacts()) != 2 || req.GetFactsThrough() != 3 || len(req.GetNewFacts()) != 1 {
+		t.Fatalf("decision boundary changed: old=%d new=%d err=%v", req.GetFactsThrough(), updated.GetFactsThrough(), err)
 	}
 	binding := auth.StepTokenBinding{Audience: "model-gateway", ExecID: "exec", ExecEpoch: 1, SessionID: sid, BusinessLine: "biz", EndUser: "user"}
 	if _, err := s.KernelKeys.VerifyStepToken(req.GetStepToken(), "biz", binding); err != nil {
@@ -373,16 +383,16 @@ func TestExecutionProposalRetriesFromNewTransaction(t *testing.T) {
 	provisional.Store.Waking = conflictingExecutionWaking{provisional.Store.Waking}
 	do := s.ExecutionTransaction
 	calls := 0
-	s.ExecutionTransaction = func(ctx context.Context, sid string, f func(context.Context, service.ExecutionStores) error) error {
+	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
 		calls++
 		if calls > 1 {
-			return do(ctx, sid, f)
+			return do(ctx, scope, f)
 		}
-		err := provisional.ExecutionTransaction(ctx, sid, f)
+		err := provisional.ExecutionTransaction(ctx, scope, f)
 		if err == nil {
 			t.Fatal("provisional append did not conflict")
 		}
-		st, loadErr := s.Store.Load(ctx, sid)
+		st, loadErr := s.Store.Load(ctx, scope.SessionID)
 		if loadErr != nil {
 			t.Fatal(loadErr)
 		}
@@ -420,14 +430,7 @@ func TestDisclosureEffectIntentsAndRevokedDispatch(t *testing.T) {
 			ctx := t.Context()
 			s, sid, _ := executionService(t)
 			cs, revoked := consent.NewMem(), revocation.NewMem()
-			s.Policy = &policy.Evaluator{Clock: s.Store.Clock, Consents: cs, Revocations: revocation.Checker{Store: revoked},
-				CheckContext: func(ctx context.Context) error { return pg.CheckPool(ctx, nil) }}
-			baseTx := s.ExecutionTransaction
-			s.ExecutionTransaction = func(ctx context.Context, sid string, apply func(context.Context, service.ExecutionStores) error) error {
-				return baseTx(ctx, sid, func(ctx context.Context, stores service.ExecutionStores) error {
-					return apply(pg.WithTx(ctx, &pgxpool.Pool{}, nil), stores)
-				})
-			}
+			s.Policy = &policy.Evaluator{Clock: s.Store.Clock, Consents: cs, Revocations: revocation.Checker{Store: revoked}}
 			s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
 				return service.EffectPolicy{ExitKind: tc.exit, AdapterID: "adapter", AllowWithoutApproval: true, RequiredParams: []string{"message"},
 					Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs",
@@ -941,8 +944,8 @@ func TestInteractionBudgetRecovery(t *testing.T) {
 				wantErr = shard.ErrUnavailable
 			} else {
 				wantErr = errors.New("commit reply lost")
-				s.ExecutionTransaction = func(ctx context.Context, sid string, run func(context.Context, service.ExecutionStores) error) error {
-					if err := tx(ctx, sid, run); err != nil {
+				s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, run func(context.Context, service.ExecutionStores) error) error {
+					if err := tx(ctx, scope, run); err != nil {
 						return err
 					}
 					return wantErr
@@ -1105,8 +1108,8 @@ func TestInteractionRejectsLateEvidenceForLegacyRow(t *testing.T) {
 	ctx := t.Context()
 	s, sid, _ := executionService(t)
 	tx := s.ExecutionTransaction
-	s.ExecutionTransaction = func(ctx context.Context, sid string, run func(context.Context, service.ExecutionStores) error) error {
-		return tx(ctx, sid, func(ctx context.Context, stores service.ExecutionStores) error {
+	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, run func(context.Context, service.ExecutionStores) error) error {
+		return tx(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
 			stores.Effects = legacyLateInteractionEffects{stores.Effects}
 			return run(ctx, stores)
 		})

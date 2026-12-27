@@ -33,8 +33,8 @@ func approvalSummary(row effect.Effect, deadline time.Time, names []string) (str
 func (s *Service) checkedApprovalDeadline(st *session.State, row effect.Effect) (time.Time, error) {
 	track := st.EffectStates.Get(row.EffectID)
 	a := track.Approval
-	var binding disclosureBinding
-	if a == nil || st.Closed != nil || json.Unmarshal(track.Disclosure, &binding) != nil {
+	binding, err := effectDisclosure(st, row.EffectID)
+	if a == nil || st.Closed != nil || err != nil {
 		return time.Time{}, ErrConflict
 	}
 	deadline := a.Deadline.AsTime()
@@ -136,27 +136,5 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 	if err == nil && !approve && isBudgetedEffect(id) {
 		return s.CancelEffect(context.WithoutCancel(ctx), sid, id)
 	}
-	return err
-}
-
-// RecheckEffectRetry 在重投落盘前和实际发送前核对跨分片预算、披露与取消屏障。
-func (s *Service) RecheckEffectRetry(ctx context.Context, key effect.Key) error {
-	budgeted := isBudgetedEffect(key.EffectID)
-	if budgeted && (s.Budgets == nil || s.Effects == nil) {
-		return ErrExecutionConfiguration
-	}
-	st, row, err := s.loadForEffectCheck(ctx, key, !budgeted)
-	if err != nil {
-		return err
-	}
-	if budgeted {
-		if _, err := s.checkEffectBudgetForDispatchWith(ctx, st, row); err != nil {
-			return err
-		}
-	}
-	if _, err := s.checkEffectDisclosureWith(ctx, st, row, row.AdapterID, effect.ApprovalInput{}, nil); err != nil {
-		return err
-	}
-	_, _, err = s.checkDispatchStillOpen(ctx, key.SessionID, key)
 	return err
 }

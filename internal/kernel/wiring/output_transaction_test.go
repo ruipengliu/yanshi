@@ -10,6 +10,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -57,7 +58,7 @@ func TestOutputAppendRollback(t *testing.T) {
 			}
 			tx := stores.executionTx(&session.Store{Clock: clk, IDs: gen})
 			commit := func(seq uint64) error {
-				return tx(ctx, sid, func(ctx context.Context, x service.ExecutionStores) error {
+				return tx(ctx, lifecycle.Scope{SessionID: sid}, func(ctx context.Context, x service.ExecutionStores) error {
 					if _, err := x.Effects.CompleteOutput(ctx, before, effect.VerifiedApproval{}, "receipt"); err != nil {
 						return err
 					}

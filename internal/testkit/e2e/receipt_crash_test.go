@@ -177,9 +177,18 @@ func (s delayedReconcileWrite) FinishReconcile(ctx context.Context, key effect.K
 func TestReceiptDeadlineCommit(t *testing.T) {
 	for _, backend := range []string{"memory", "postgres"} {
 		t.Run(backend, func(t *testing.T) {
+			var holdHorizon func() pgx.Tx
 			stores := wiring.Memory
 			if backend == "postgres" {
 				pool, n := pgtest.Fresh(t)
+				holdHorizon = func() pgx.Tx {
+					tx, err := pool.Begin(t.Context())
+					goldenMust(t, err)
+					t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+					_, err = tx.Exec(t.Context(), "SELECT pg_current_xact_id()")
+					goldenMust(t, err)
+					return tx
+				}
 				stores = func(clk clock.Clock) wiring.Stores { return wiring.Postgres(pool, n, clk) }
 			}
 			g := newGoldenPathWithStores(t, v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE, v2.ReconcileMode_RECONCILE_MODE_POLL_BY_EFFECT_ID, stores)
@@ -210,7 +219,28 @@ func TestReceiptDeadlineCommit(t *testing.T) {
 			}
 			g.assertQueueEmpty()
 			g.clk.Advance(row.ReconcileLeaseUntil.Sub(g.clk.Now()))
+			var earlier pgx.Tx
+			if holdHorizon != nil {
+				earlier = holdHorizon()
+			}
 			goldenMust(t, r.Step(g.ctx, 2))
+			if earlier != nil {
+				// 更早的未结束事务挡住流式读取，不能挡住已提交的物理行。
+				rows, err := g.stores.Outbox.List(g.ctx, goldenLine)
+				goldenMust(t, err)
+				var count int
+				for _, e := range rows {
+					if e.SessionID == g.sid && e.Seq == seq+1 && e.Kind == outbox.EffectUnknown {
+						count++
+					}
+				}
+				page, err := g.stores.Outbox.Read(g.ctx, outbox.Request{BusinessLine: goldenLine, Kinds: []outbox.Kind{outbox.EffectUnknown}})
+				goldenMust(t, err)
+				if count != 1 || len(page.Events) != 0 {
+					t.Fatalf("before horizon advanced: committed=%d published=%d", count, len(page.Events))
+				}
+				goldenMust(t, earlier.Rollback(g.ctx))
+			}
 			g.assertOutcome(p, effect.Unknown, effect.CancelNone, 1)
 			g.assertEvidenceWithCancel(p, "reconcile:unknown", outbox.EffectUnknown, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN, v2.CancelDisposition_CANCEL_DISPOSITION_NONE)
 			g.consumeWake()

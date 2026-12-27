@@ -91,7 +91,17 @@ func (c *Client) Run(ctx context.Context) error {
 		if errors.As(err, &busy) {
 			wait = max(wait, busy.retryAfter)
 		}
-		c.cfg.Logger.Warn("node connection lost", "err", err, "retry_in", wait)
+		// 错误、标签与调用参数来自远端或宿主。日志只记录固定分类与重试间隔。
+		kind := "handshake"
+		switch {
+		case busy != nil:
+			kind = "busy"
+		case errors.Is(err, errNodeToken):
+			kind = "credentials"
+		case connected:
+			kind = "disconnected"
+		}
+		c.cfg.Logger.Warn("node connection lost", "kind", kind, "retry_in", wait)
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -112,13 +122,15 @@ func (e *busyError) Error() string {
 }
 func (e *busyError) Unwrap() error { return e.err }
 
+var errNodeToken = errors.New("node credentials unavailable")
+
 // session 处理一条连接直到断开；返回是否曾成功握手。
 func (c *Client) session(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	token, err := tokenOf(ctx, c.cfg.TokenSource, c.cfg.Token)
 	if err != nil {
-		return false, fmt.Errorf("token: %w", err)
+		return false, errNodeToken
 	}
 	conn, resp, err := websocket.Dial(ctx, c.cfg.URL, nil)
 	if err != nil {
@@ -199,7 +211,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 		cfg.Checker = checks
 		controlled = &cfg
 	}
-	c.cfg.Logger.Info("node connected", "label", w.GetLabel())
+	c.cfg.Logger.Info("node connected")
 	if c.cfg.OnConnected != nil {
 		c.cfg.OnConnected(w.GetLabel())
 	}
@@ -237,7 +249,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 			}
 			go func(fs *v2.ForgetSession) {
 				if err := c.cfg.Executor.Forget(fs.GetSessionId()); err != nil {
-					c.cfg.Logger.Error("forget session failed", "call", fs.GetCallId(), "err", err)
+					c.cfg.Logger.Error("forget session failed")
 					return
 				}
 				_ = send(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_ForgetAck{ForgetAck: &v2.ForgetSessionAck{CallId: fs.GetCallId()}}})
@@ -250,7 +262,7 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 				res, err := c.cfg.Executor.Execute(ctx, inv)
 				if err != nil || res == nil {
 					if err != nil && !errors.Is(err, context.Canceled) {
-						c.cfg.Logger.Error("execute failed", "call", inv.GetCallId(), "err", err)
+						c.cfg.Logger.Error("execute failed", "identity_conflict", errors.Is(err, ErrCallConflict))
 					}
 					return
 				}
@@ -314,7 +326,7 @@ func (c *Client) pruneLoop(ctx context.Context) {
 	defer t.Stop()
 	for {
 		if err := c.cfg.Executor.Prune(time.Now().Add(-retention)); err != nil {
-			c.cfg.Logger.Warn("ledger prune failed", "err", err)
+			c.cfg.Logger.Warn("ledger prune failed")
 		}
 		select {
 		case <-ctx.Done():

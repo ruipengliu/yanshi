@@ -121,11 +121,11 @@ func handleDevDecide(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid decide request", http.StatusBadRequest)
 		return
 	}
-	if err := decider.ValidateDecide(&req); err != nil {
+	if err := v2.ValidateDecide(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}
-	if err := decider.CheckMandatory(&req, nil); err != nil {
+	if err := v2.ValidateFactConstraints(&req, nil); err != nil {
 		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 		return
 	}

@@ -254,6 +254,17 @@ func (d *MemDeletions) WaitDeleted(ctx context.Context, sessionID string) error 
 	}
 }
 
+// CommitLive 让日志与删除记录使用同一把锁和同一份信封存储。
+// apply 在两把锁内执行，不能再次访问删除记录或信封。
+func (d *MemDeletions) CommitLive(ctx context.Context, sessionID string, envelopes []outbox.Envelope, apply func() error) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.tombs[sessionID] != nil {
+		return ErrGone
+	}
+	return d.outbox.Commit(ctx, envelopes, apply)
+}
+
 func (d *MemDeletions) Mark(ctx context.Context, t *Tombstone) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err

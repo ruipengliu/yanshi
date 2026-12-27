@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
@@ -106,7 +107,7 @@ func (s *MemStore) Prune(ctx context.Context, now time.Time) error {
 type PGStore struct{ pool *pgxpool.Pool }
 
 func OpenPG(ctx context.Context, dsn string) (*PGStore, error) {
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := pg.Open(ctx, dsn, "")
 	if err != nil {
 		return nil, err
 	}

@@ -7,6 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 type transactionKey struct{}
@@ -23,7 +25,7 @@ func WithTx(ctx context.Context, pool *pgxpool.Pool, tx pgx.Tx) context.Context 
 	if prev, ok := ctx.Value(transactionKey{}).(transactionScope); ok && prev.pool == pool && prev.tx == tx {
 		return ctx
 	}
-	return context.WithValue(ctx, transactionKey{}, transactionScope{pool: pool, tx: tx, state: &SessionTxState{}})
+	return context.WithValue(txscope.Bind(ctx, ""), transactionKey{}, transactionScope{pool: pool, tx: tx, state: &SessionTxState{}})
 }
 
 // Tx 返回绑定到当前连接池的事务，跨库调用返回错误。
@@ -51,10 +53,15 @@ func Exec(ctx context.Context, pool *pgxpool.Pool, sql string, args ...any) (pgc
 
 // CheckPool 拒绝在已有事务中跨库调用；不能把事务的一部分静默独立提交。
 func CheckPool(ctx context.Context, pool *pgxpool.Pool) error {
-	if scope, ok := ctx.Value(transactionKey{}).(transactionScope); ok && scope.pool != pool {
-		return fmt.Errorf("pg: transaction belongs to another pool")
+	if pool != nil {
+		if scope, ok := ctx.Value(transactionKey{}).(transactionScope); ok {
+			if scope.pool != pool {
+				return fmt.Errorf("pg: transaction belongs to another pool")
+			}
+			return nil
+		}
 	}
-	return nil
+	return txscope.RequireOutside(ctx)
 }
 
 // InTx 沿用当前的同库事务；独立调用则开启事务。

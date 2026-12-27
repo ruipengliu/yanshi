@@ -7,14 +7,12 @@ import (
 	"testing"
 	"testing/iotest"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 type evidenceFaults struct {
@@ -55,8 +53,8 @@ func TestEffectResultInfrastructureErrors(t *testing.T) {
 		})
 	}
 	s := &Service{Artifacts: evidenceFaults{stat: shard.ErrUnavailable}, RevocationChecker: revocation.Checker{Store: revocation.NewMem()}}
-	ctx := pg.WithTx(t.Context(), &pgxpool.Pool{}, nil)
-	if views, err := s.populateEffectResultViews(ctx, st, facts); views != nil || err == nil || err.Error() != pg.CheckPool(ctx, nil).Error() {
+	ctx := txscope.Bind(t.Context(), "sid")
+	if views, err := s.populateEffectResultViews(ctx, st, facts); views != nil || !errors.Is(err, txscope.ErrInTransaction) {
 		t.Fatalf("cross-pool check: views=%v err=%v", views, err)
 	}
 	canceled, cancel := context.WithCancel(ctx)

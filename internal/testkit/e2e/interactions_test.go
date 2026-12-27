@@ -367,8 +367,8 @@ func checkPersistentResponse(t *testing.T, stores wiring.Stores, sid string, clk
 	other := newResponse("answer-b", "user/tablet")
 	tx := s.ExecutionTransaction
 	var drop atomic.Bool
-	s.ExecutionTransaction = func(ctx context.Context, sid string, run func(context.Context, service.ExecutionStores) error) error {
-		err := tx(ctx, sid, run)
+	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, run func(context.Context, service.ExecutionStores) error) error {
+		err := tx(ctx, scope, run)
 		if err == nil && drop.CompareAndSwap(false, true) {
 			return errInteractionReplyLost
 		}
@@ -573,13 +573,13 @@ func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string
 		Responder: "user/phone", ResponseSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte("已确认")))}
 	tx := s.ExecutionTransaction
 	wakes := 0
-	s.ExecutionTransaction = func(ctx context.Context, sid string, run func(context.Context, service.ExecutionStores) error) error {
-		return tx(ctx, sid, func(ctx context.Context, st service.ExecutionStores) error {
+	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, run func(context.Context, service.ExecutionStores) error) error {
+		return tx(ctx, scope, func(ctx context.Context, st service.ExecutionStores) error {
 			st.Store.Waking = countedInteractionWake{WakingLog: st.Store.Waking, calls: &wakes}
 			return run(ctx, st)
 		})
 	}
-	executionMust(t, s.ExecutionTransaction(ctx, sid, func(ctx context.Context, st service.ExecutionStores) error {
+	executionMust(t, s.ExecutionTransaction(ctx, lifecycle.Scope{SessionID: sid}, func(ctx context.Context, st service.ExecutionStores) error {
 		projection, err := st.Store.Load(ctx, sid)
 		if err != nil {
 			return err

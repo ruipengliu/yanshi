@@ -55,6 +55,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/realtime/fake"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
+	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
@@ -322,7 +323,7 @@ func (e *env) startNode(ledger nodesdk.Ledger) func() {
 	text := func(s string) []*v2.ContentBlock {
 		return []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: s}}}}
 	}
-	arts := &nodesdk.Artifacts{BaseURL: e.srv.URL, TokenSource: userToken}
+	arts := &kernel.Client{BaseURL: e.srv.URL, TokenSource: userToken}
 	exec := nodesdk.NewExecutor(ledger,
 		nodesdk.Capability{
 			Spec: &v2.CapabilitySpec{Name: "upload_file", Idempotent: true, Risk: v2.Risk_RISK_LOW},
@@ -335,7 +336,7 @@ func (e *env) startNode(ledger nodesdk.Ledger) func() {
 				if !ok {
 					return nil, fmt.Errorf("no such file %s", in.Path)
 				}
-				b, err := arts.Upload(ctx, nodesdk.Invocation(ctx).GetSessionId(), in.Path, "", bytes.NewReader(data))
+				b, err := arts.UploadArtifact(ctx, nodesdk.Invocation(ctx).GetSessionId(), in.Path, "", bytes.NewReader(data))
 				if err != nil {
 					return nil, err
 				}
@@ -347,14 +348,11 @@ func (e *env) startNode(ledger nodesdk.Ledger) func() {
 			Handler: func(ctx context.Context, args string) ([]*v2.ContentBlock, error) {
 				var in struct{ Artifact, Path string }
 				_ = json.Unmarshal([]byte(args), &in)
-				body, _, sid, err := arts.Download(ctx, in.Artifact)
+				body, _, err := arts.DownloadArtifact(ctx, nodesdk.Invocation(ctx).GetSessionId(), in.Artifact)
 				if err != nil {
 					return nil, err
 				}
 				defer body.Close()
-				if sid != nodesdk.Invocation(ctx).GetSessionId() {
-					return nil, fmt.Errorf("artifact belongs to another session")
-				}
 				data, err := io.ReadAll(body)
 				if err != nil {
 					return nil, err

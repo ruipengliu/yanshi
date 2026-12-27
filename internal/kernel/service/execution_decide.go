@@ -28,6 +28,8 @@ type DecideOptions struct {
 	AllowedModels []string
 	Capabilities  []*v2.CapabilitySummary
 	OptionalMeta  map[string]string
+	// 仅供内核在签发步令牌前裁决披露。此时摘要仍待来源及日志水位核验。
+	CheckDisclosure func(*v2.DecideRequest) error
 }
 
 // BuildDecideRequest 从给定投影取固定上界，只向该执行提供自己的精确恢复状态。
@@ -38,14 +40,6 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	}
 	if st == nil || st.Created == nil {
 		return nil, ErrNotFound
-	}
-	validSums, liveChecked, sumErr := s.validSummariesLive(ctx, st)
-	if !liveChecked {
-		if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
-			return nil, err
-		}
-	} else if sumErr != nil {
-		return nil, sumErr
 	}
 	exec := st.Executions.Get(execID)
 	if st.Closed != nil || exec == nil || !exec.Active || exec.ConsumedSeq > st.Seq || !executionSourceRunOpen(st, exec) {
@@ -60,6 +54,12 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 		}
 	}
 
+	// 首次初始化预算可能写入用户库，不能用已失效的投影创建预算。
+	if exec.CallBudget != nil && exec.CallBudget.Limit != nil {
+		if err := s.checkLiveHead(ctx, st); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.ensureCallBudget(ctx, st, exec); err != nil {
 		return nil, err
 	}
@@ -91,16 +91,22 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	if err != nil {
 		return nil, err
 	}
-	if liveChecked {
-		req.ValidSummaries = validSums
-	} else {
-		req.ValidSummaries, err = s.validSummaries(ctx, st)
-		if err != nil {
+	req.EffectResults, err = s.populateEffectResultViews(ctx, st, req.NewFacts)
+	if err != nil {
+		return nil, err
+	}
+	if opts.CheckDisclosure != nil {
+		if err := opts.CheckDisclosure(req); err != nil {
 			return nil, err
 		}
 	}
-	req.EffectResults, err = s.populateEffectResultViews(ctx, st, req.NewFacts)
+	// 含策略钩子、工件读取在内的准备工作可能阻塞。外发前必须使用最新的
+	// 会话、用户及摘要视图，任何新事实都要求调用者重建整份请求。
+	req.ValidSummaries, err = s.decisionSummaries(ctx, st)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	businessLine := st.Created.GetBusinessLine()

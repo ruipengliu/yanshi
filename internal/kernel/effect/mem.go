@@ -12,6 +12,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 func NewMem(clk clock.Clock, deleted lifecycle.Deletions) (*Ledger, *Proposals) {
@@ -112,7 +113,7 @@ func (s *memTxScope) rollback() {
 // Run 串行执行单个 Session 的写入，失败时恢复该 Session 的账本与回执。
 // 回调须同步使用事务上下文，并在末尾追加事件、信封与唤醒。
 func (m *MemTx) Run(ctx context.Context, sid string, fn func(context.Context) error) error {
-	if ctx.Value(memTxKey{}) != nil {
+	if txscope.RequireOutside(ctx) != nil {
 		return fmt.Errorf("%w: nested memory execution transaction", ErrInvalid)
 	}
 	m.mu.Lock()
@@ -129,15 +130,30 @@ func (m *MemTx) Run(ctx context.Context, sid string, fn func(context.Context) er
 		}
 		scope.effects, scope.proposals = nil, nil
 	}()
-	err := fn(context.WithValue(ctx, memTxKey{}, scope))
+	err := fn(context.WithValue(txscope.Bind(ctx, sid), memTxKey{}, scope))
 	committed = err == nil
 	return err
 }
 
+// CheckStore 供分片路由核对事务归属，事务外不限制合法路由。
+func (m *MemTx) CheckStore(ctx context.Context) error {
+	scope, ok := ctx.Value(memTxKey{}).(*memTxScope)
+	if !ok {
+		return txscope.RequireOutside(ctx)
+	}
+	if scope.closed.Load() || scope.tx != m {
+		return fmt.Errorf("%w: memory transaction expired or belongs to another store", ErrInvalid)
+	}
+	return nil
+}
+
 func (m *MemTx) lock(ctx context.Context, sid string) (func(), error) {
+	if err := m.CheckStore(ctx); err != nil {
+		return nil, err
+	}
 	if scope, ok := ctx.Value(memTxKey{}).(*memTxScope); ok {
-		if scope.closed.Load() || scope.tx != m || sid == "" || scope.sid != sid {
-			return nil, fmt.Errorf("%w: memory execution transaction belongs to another session or store", ErrInvalid)
+		if sid == "" || scope.sid != sid {
+			return nil, fmt.Errorf("%w: memory transaction belongs to another session", ErrInvalid)
 		}
 		return func() {}, nil
 	}

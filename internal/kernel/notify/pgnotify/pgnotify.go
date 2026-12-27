@@ -45,6 +45,12 @@ func (r Registry) List(ctx context.Context, bl, eu string) ([]*notify.Device, er
 	})
 }
 
+func (r Registry) RejectToken(ctx context.Context, d notify.Device) error {
+	_, err := pg.Exec(ctx, r.Pool, `DELETE FROM push_devices WHERE business_line=$1 AND end_user=$2 AND device_id=$3 AND platform=$4 AND token=$5`,
+		d.BusinessLine, d.EndUser, d.DeviceID, d.Platform, d.Token)
+	return err
+}
+
 func (r Registry) Unregister(ctx context.Context, bl, eu, dev string) error {
 	_, err := r.Pool.Exec(ctx, `DELETE FROM push_devices WHERE business_line = $1 AND end_user = $2 AND device_id = $3`, bl, eu, dev)
 	return err

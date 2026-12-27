@@ -36,6 +36,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -898,13 +899,13 @@ func (p *plugpullRun) answer() {
 	var enteredOnce, contenderOnce sync.Once
 	transaction := p.svc.ExecutionTransaction
 	defer func() { p.svc.ExecutionTransaction = transaction }()
-	p.svc.ExecutionTransaction = func(ctx context.Context, sid string, apply func(context.Context, service.ExecutionStores) error) error {
+	p.svc.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, apply func(context.Context, service.ExecutionStores) error) error {
 		i, competing := ctx.Value(deviceKey{}).(int)
 		if !competing {
-			return transaction(ctx, sid, apply)
+			return transaction(ctx, scope, apply)
 		}
 		if i == first {
-			return transaction(ctx, sid, func(ctx context.Context, stores service.ExecutionStores) error {
+			return transaction(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
 				enteredOnce.Do(func() { close(txEntered) })
 				if err := goldenWait(ctx, contenderAtTx); err != nil {
 					return err
@@ -916,7 +917,7 @@ func (p *plugpullRun) answer() {
 			return err
 		}
 		contenderOnce.Do(func() { close(contenderAtTx) })
-		return transaction(ctx, sid, apply)
+		return transaction(ctx, scope, apply)
 	}
 	done := make(chan result, 2)
 	for i := range replies {
@@ -945,16 +946,17 @@ func (p *plugpullRun) answer() {
 
 func (p *plugpullRun) approve(id string, intent *v2.EffectIntent) (effect.ApprovalInput, effect.ApprovalProof) {
 	p.t.Helper()
-	rules, err := p.resolve(p.ctx, p.state(), intent)
+	row, err := p.stores.Effects.Get(p.ctx, effect.Key{SessionID: p.sid, EffectID: id})
 	goldenMust(p.t, err)
-	cmd := effect.ApprovalInput{ApprovalTarget: effect.ApprovalTarget{
-		Key: effect.Key{SessionID: p.sid, EffectID: id}, Audience: goldenAdapter, Domain: goldenLine,
-		CapabilityID: intent.GetCapabilityId(), CapabilityVersion: intent.GetCapabilityVersion(),
-		Recipient: intent.GetRecipient(), Resource: intent.GetResource(), Approver: goldenApprover,
-	}, RequiresPrepare: true, Prepared: rules.Prepared}
+	cmd, err := service.ApprovalInputFromEffect(p.state(), row)
+	goldenMust(p.t, err)
+	if cmd.CapabilityID != intent.GetCapabilityId() || cmd.CapabilityVersion != intent.GetCapabilityVersion() ||
+		cmd.Resource != intent.GetResource() || cmd.Recipient != intent.GetRecipient() || cmd.Domain != goldenLine ||
+		cmd.Audience != goldenAdapter || !cmd.RequiresPrepare {
+		p.t.Fatal("账本命令与批准目标不匹配")
+	}
+	cmd.Approver = goldenApprover
 	bound, err := p.svc.EffectApproval.Bind(p.ctx, cmd)
-	goldenMust(p.t, err)
-	row, err := p.stores.Effects.Get(p.ctx, cmd.Key)
 	goldenMust(p.t, err)
 	cmd.RevocationEpoch = row.AuthorizationEpoch
 	if row.ParamsSHA256 != bound.ParamsSHA256 || row.ProjectionSHA256 != bound.ProjectionSHA256 ||
@@ -1024,7 +1026,13 @@ func (p *plugpullRun) startTransfer() {
 			},
 		}, p.transferProof)
 	}()
-	goldenMust(p.t, goldenWait(p.ctx, p.dispatched))
+	select {
+	case <-p.dispatched:
+	case err := <-p.workerResult:
+		p.t.Fatalf("派发回调前 Worker 已退出，错误为 %v", err)
+	case <-p.ctx.Done():
+		p.t.Fatal(p.ctx.Err())
+	}
 	st := p.state()
 	row, err := p.stores.Effects.Get(p.ctx, p.transferCommand.Key)
 	goldenMust(p.t, err)

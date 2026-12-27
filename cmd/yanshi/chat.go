@@ -2,71 +2,35 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
-	"google.golang.org/protobuf/encoding/protojson"
-
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/extensions/cli"
+	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
-type client struct {
-	base  string
-	token nodesdk.TokenSource
-	mu    sync.Mutex
-	// active 是最近一个未结束的 Execution，用于 /stop。
+type chatSession struct {
+	gateway *kernel.Client
+	sid     string
+	out     io.Writer
+
+	mu     sync.Mutex
 	active string
-	// approvals 是待审批的效果 ID，按到达顺序。
-	approvals []string
-}
-
-func (c *client) authorize(req *http.Request) error {
-	if c.token == nil {
-		return nil
-	}
-	t, err := c.token(req.Context())
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+t)
-	return nil
-}
-
-func (c *client) post(path string, body any, out any) error {
-	b, _ := json.Marshal(body)
-	req, err := http.NewRequest(http.MethodPost, c.base+path, bytes.NewReader(b))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if err := c.authorize(req); err != nil {
-		return err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 {
-		msg, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("%s: %s %s", path, resp.Status, bytes.TrimSpace(msg))
-	}
-	if out != nil {
-		return json.NewDecoder(resp.Body).Decode(out)
-	}
-	return nil
+	// 终端一次只发送一条命令。在 HTTP 应答前，订阅可能已处理这一输入甚至执行终态。
+	awaitingInput string
+	approvals     []string
 }
 
 func chat(args []string) error {
@@ -76,229 +40,238 @@ func chat(args []string) error {
 	targetVersion := fs.String("target-version", "", "Execution Target 版本（为空取默认版本）")
 	user := fs.String("user", "dev", "终端用户 ID")
 	bl := fs.String("business-line", "dev", "业务线")
+	timeout := fs.Duration("request-timeout", 2*time.Minute, "创建会话或单条命令的请求上限，不含订阅")
 	tf := cli.AddTokenFlags(fs)
 	_ = fs.Parse(args)
+	if *timeout <= 0 {
+		return errors.New("request timeout must be positive")
+	}
 
 	token, businessLine, err := tf.Source(*bl, *user)
 	if err != nil {
 		return err
 	}
-	c := &client{base: strings.TrimRight(*server, "/"), token: token}
-	var created struct {
-		SessionID string `json:"session_id"`
-	}
-	createReq := map[string]string{"business_line": businessLine, "end_user": *user, "target_id": *targetID}
-	if *targetVersion != "" {
-		createReq["target_version"] = *targetVersion
-	}
-	if err := c.post("/v2/sessions", createReq, &created); err != nil {
-		return err
-	}
-	sid := created.SessionID
-	fmt.Printf("session %s · 直接输入即可对话；运行中输入会作为插话；/stop 中断；/approve、/deny 审批；/upload <文件> [说明] 上传；Ctrl-D 退出\n", sid)
-
+	c := &chatSession{gateway: &kernel.Client{BaseURL: *server, TokenSource: token}, out: os.Stdout}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go c.follow(ctx, sid)
+	open, stop := context.WithTimeout(ctx, *timeout)
+	c.sid, err = c.gateway.CreateSession(open, kernel.CreateSessionRequest{
+		BusinessLine: businessLine, EndUser: *user, TargetID: *targetID, TargetVersion: *targetVersion,
+		IdempotencyKey: nodesdk.NewInputID(),
+	})
+	stop()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("session %s · 直接输入即可对话；运行中输入会作为插话；/stop 中断；/approve <效果号>、/deny <效果号> 审批；/upload <文件> [说明] 上传；Ctrl-D 退出\n", c.sid)
 
+	done := make(chan struct{})
+	go func() { defer close(done); c.follow(ctx) }()
 	in := bufio.NewScanner(os.Stdin)
 	for in.Scan() {
 		line := strings.TrimSpace(in.Text())
-		switch {
-		case line == "":
-		case line == "/stop":
-			c.mu.Lock()
-			execID := c.active
-			c.mu.Unlock()
-			if execID == "" {
-				fmt.Println("[没有进行中的执行]")
-				continue
-			}
-			if err := c.post("/v2/sessions/"+sid+"/executions/"+execID+"/interrupt", struct{}{}, nil); err != nil {
-				fmt.Println("[中断失败]", err)
-			}
-		case strings.HasPrefix(line, "/upload "):
-			path, note, _ := strings.Cut(strings.TrimSpace(strings.TrimPrefix(line, "/upload ")), " ")
-			block, err := c.upload(sid, path)
-			if err != nil {
-				fmt.Println("[上传失败]", err)
-				continue
-			}
-			if note == "" {
-				note = "我上传了一个文件。"
-			}
-			content := []json.RawMessage{json.RawMessage(mustProtoJSON(block))}
-			var res struct {
-				ExecID string `json:"exec_id"`
-			}
-			if err := c.post("/v2/sessions/"+sid+"/inputs", map[string]any{"text": note, "content": content}, &res); err != nil {
-				fmt.Println("[发送失败]", err)
-				continue
-			}
-			c.mu.Lock()
-			c.active = res.ExecID
-			c.mu.Unlock()
-		case line == "/approve" || line == "/deny":
-			c.mu.Lock()
-			var effectID string
-			if len(c.approvals) > 0 {
-				effectID, c.approvals = c.approvals[0], c.approvals[1:]
-			}
-			c.mu.Unlock()
-			if effectID == "" {
-				fmt.Println("[没有待审批的效果]")
-				continue
-			}
-			body := map[string]any{"approve": line == "/approve", "by": "chat"}
-			if err := c.post("/v2/sessions/"+sid+"/approvals/"+effectID, body, nil); err != nil {
-				fmt.Println("[审批失败]", err)
-			}
+		if line == "" {
+			continue
+		}
+		select {
+		case <-done:
+			return errors.New("会话订阅已结束")
 		default:
-			var res struct {
-				ExecID  string `json:"exec_id"`
-				Steered bool   `json:"steered"`
-			}
-			if err := c.post("/v2/sessions/"+sid+"/inputs", map[string]string{"text": line}, &res); err != nil {
-				fmt.Println("[发送失败]", err)
-				continue
-			}
-			c.mu.Lock()
-			c.active = res.ExecID
-			c.mu.Unlock()
+		}
+		cmd, stop := context.WithTimeout(ctx, *timeout)
+		err := c.command(cmd, line)
+		stop()
+		if err != nil {
+			fmt.Println("[请求未确认]", err)
 		}
 	}
+	cancel()
+	<-done
 	return in.Err()
 }
 
-func (c *client) follow(ctx context.Context, sid string) {
-	var last string
+func (c *chatSession) command(ctx context.Context, line string) error {
+	op, arg, _ := strings.Cut(line, " ")
+	switch op {
+	case "/stop":
+		if arg != "" {
+			return errors.New("用法为 /stop")
+		}
+		c.mu.Lock()
+		id := c.active
+		c.mu.Unlock()
+		if id == "" {
+			return errors.New("没有进行中的执行")
+		}
+		return c.gateway.InterruptExecution(ctx, c.sid, id)
+	case "/approve", "/deny":
+		// 用户输入期间订阅仍可移除上一个请求。审批始终绑定明确展示的效果号。
+		id := strings.TrimSpace(arg)
+		c.mu.Lock()
+		pending := id != "" && slices.Contains(c.approvals, id)
+		c.mu.Unlock()
+		if !pending {
+			return errors.New("请指定仍待审批的效果号")
+		}
+		if err := c.gateway.DecideApproval(ctx, c.sid, id, op == "/approve"); err != nil {
+			return err
+		}
+		c.removeApproval(id)
+		return nil
+	}
+	req := kernel.SubmitInputRequest{Text: line, InputID: nodesdk.NewInputID()}
+	if rest, ok := strings.CutPrefix(line, "/upload "); ok {
+		path, note, _ := strings.Cut(strings.TrimSpace(rest), " ")
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = f.Close() }()
+		block, err := c.gateway.UploadArtifact(ctx, c.sid, filepath.Base(path), "", f)
+		if err != nil {
+			return err
+		}
+		if note == "" {
+			note = "我上传了一个文件。"
+		}
+		req.Text, req.Content = note, []*v2.ContentBlock{block}
+	}
+	c.mu.Lock()
+	c.awaitingInput = req.InputID
+	c.mu.Unlock()
+	reply, err := c.gateway.SubmitInput(ctx, c.sid, req)
+	c.mu.Lock()
+	if c.awaitingInput == req.InputID && err == nil {
+		c.active = reply.ExecID
+	}
+	c.awaitingInput = ""
+	c.mu.Unlock()
+	return err
+}
+
+func (c *chatSession) removeApproval(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if i := slices.Index(c.approvals, id); i >= 0 {
+		c.approvals = slices.Delete(c.approvals, i, i+1)
+	}
+}
+
+func (c *chatSession) follow(ctx context.Context) {
+	var last uint64
+	h := kernel.StreamHandler{
+		Event: c.render,
+		Delta: func(d *v2.LiveDelta) error {
+			if d.GetText() == "" {
+				return nil
+			}
+			if d.GetChunkSeq() <= 1 || d.GetSnapshot() {
+				if _, err := fmt.Fprint(c.out, "\n[草稿] "); err != nil {
+					return err
+				}
+			}
+			_, err := fmt.Fprint(c.out, d.GetText())
+			return err
+		},
+		Cancelled: func(*v2.StreamCancelled) error {
+			_, err := fmt.Fprintln(c.out, "\n[草稿已取消]")
+			return err
+		},
+	}
 	for ctx.Err() == nil {
-		if err := c.followOnce(ctx, sid, &last); err != nil && ctx.Err() == nil {
-			fmt.Println("[订阅中断，重连]", err)
-			select {
-			case <-ctx.Done():
-			case <-time.After(time.Second):
+		next, err := c.gateway.StreamSession(ctx, c.sid, last, h)
+		last = next
+		if ctx.Err() != nil {
+			return
+		}
+		var status *kernel.StatusError
+		if errors.Is(err, kernel.ErrSessionDeleted) || errors.Is(err, kernel.ErrInvalidResponse) ||
+			(errors.As(err, &status) && (status.Status == 401 || status.Status == 403 || status.Status == 404)) {
+			_, _ = fmt.Fprintln(c.out, "\n[订阅已终止]", err)
+			return
+		}
+		if !errors.Is(err, kernel.ErrTokenExpired) {
+			if _, writeErr := fmt.Fprintln(c.out, "\n[订阅中断，重连]", err); writeErr != nil {
+				return
 			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
 		}
 	}
 }
 
-func (c *client) followOnce(ctx context.Context, sid string, last *string) error {
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/v2/sessions/"+sid+"/stream", nil)
-	if *last != "" {
-		req.Header.Set("Last-Event-ID", *last)
-	}
-	if err := c.authorize(req); err != nil {
-		return err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("stream: %s", resp.Status)
-	}
-	sc := bufio.NewScanner(resp.Body)
-	sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-	var kind string
-	for sc.Scan() {
-		line := sc.Text()
-		if id, ok := strings.CutPrefix(line, "id: "); ok {
-			*last = id
-			continue
-		}
-		if k, ok := strings.CutPrefix(line, "event: "); ok {
-			kind = k
-			continue
-		}
-		data, ok := strings.CutPrefix(line, "data: ")
-		if !ok {
-			continue
-		}
-		switch kind {
-		case "delta":
-			var d struct {
-				Text string `json:"text"`
-			}
-			_ = json.Unmarshal([]byte(data), &d)
-			fmt.Print(d.Text)
-		case "event":
-			e := &v2.Event{}
-			if protojson.Unmarshal([]byte(data), e) == nil {
-				c.render(e)
-			}
-		}
-	}
-	return sc.Err()
-}
-
-func (c *client) render(e *v2.Event) {
+func (c *chatSession) render(e *v2.Event) error {
+	var message string
 	switch p := e.GetPayload().(type) {
+	case *v2.Event_InputAccepted:
+		c.mu.Lock()
+		c.active = p.InputAccepted.GetExecId()
+		if c.awaitingInput == p.InputAccepted.GetInputId() {
+			c.awaitingInput = ""
+		}
+		c.mu.Unlock()
+	case *v2.Event_ExecutionStarted:
+		c.mu.Lock()
+		c.active = p.ExecutionStarted.GetExecId()
+		c.mu.Unlock()
 	case *v2.Event_OutputDelivered:
-		if text := p.OutputDelivered.GetSpeechText(); text != "" {
-			fmt.Printf("\n%s\n", text)
+		var content struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(p.OutputDelivered.GetParamsJson(), &content) == nil && content.Text != "" {
+			message = "\n[回复] " + content.Text
 		} else {
-			fmt.Printf("\n[输出 %s]\n", p.OutputDelivered.GetEffectId())
+			message = fmt.Sprintf("\n[输出 %s]", p.OutputDelivered.GetEffectId())
 		}
 	case *v2.Event_OutputBlocked:
-		fmt.Printf("\n[输出被拦截 %s] %s\n", p.OutputBlocked.GetEffectId(), p.OutputBlocked.GetReason())
+		message = fmt.Sprintf("\n[输出被拦截 %s] %s", p.OutputBlocked.GetEffectId(), p.OutputBlocked.GetReason())
 	case *v2.Event_EffectDispatched:
-		fmt.Printf("[已派发效果 %s (%s)]\n", p.EffectDispatched.GetEffectId(), p.EffectDispatched.GetAdapterId())
+		message = fmt.Sprintf("[已派发效果 %s (%s)]", p.EffectDispatched.GetEffectId(), p.EffectDispatched.GetAdapterId())
 	case *v2.Event_EffectEvidenceRecorded:
-		fmt.Printf("[效果证据 %s: %s]\n", p.EffectEvidenceRecorded.GetEffectId(), p.EffectEvidenceRecorded.GetOutcomeKnowledge().String())
+		message = fmt.Sprintf("[效果证据 %s · %s]", p.EffectEvidenceRecorded.GetEffectId(), p.EffectEvidenceRecorded.GetOutcomeKnowledge())
 	case *v2.Event_ApprovalRequested:
+		id := p.ApprovalRequested.GetEffectId()
 		c.mu.Lock()
-		c.approvals = append(c.approvals, p.ApprovalRequested.GetEffectId())
-		c.mu.Unlock()
-		fmt.Printf("[需要审批 %s] %s —— 输入 /approve 或 /deny\n", p.ApprovalRequested.GetEffectId(), p.ApprovalRequested.GetSummary())
-	case *v2.Event_ApprovalDecided:
-		c.mu.Lock()
-		for i, id := range c.approvals {
-			if id == p.ApprovalDecided.GetEffectId() {
-				c.approvals = append(c.approvals[:i], c.approvals[i+1:]...)
-				break
-			}
+		if !slices.Contains(c.approvals, id) {
+			c.approvals = append(c.approvals, id)
 		}
 		c.mu.Unlock()
+		message = fmt.Sprintf("[需要审批 %s] %q\n输入 /approve %s 或 /deny %s", id, p.ApprovalRequested.GetSummary(), id, id)
+	case *v2.Event_ApprovalDecided:
+		c.removeApproval(p.ApprovalDecided.GetEffectId())
 	case *v2.Event_ExecutionSuspended:
-		fmt.Println("[等待中：审批、定时或外部证据]")
+		message = "[等待审批、定时或外部证据]"
 	case *v2.Event_ProposalAccepted:
-		kind := p.ProposalAccepted.GetControlKind()
-		if kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE || kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
-			if kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL {
-				fmt.Println("\n[执行失败]")
-			}
-			c.mu.Lock()
-			if c.active == p.ProposalAccepted.GetExecId() {
-				c.active = ""
-			}
-			c.mu.Unlock()
+		switch p.ProposalAccepted.GetControlKind() {
+		case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
+			message = "\n[执行失败]"
+			fallthrough
+		case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
+			c.finish(p.ProposalAccepted.GetExecId())
 		}
 	case *v2.Event_ExecutionInterrupted:
+		c.finish(p.ExecutionInterrupted.GetExecId())
+		message = "\n[已中断]"
+	case *v2.Event_SessionClosed:
 		c.mu.Lock()
-		if c.active == p.ExecutionInterrupted.GetExecId() {
-			c.active = ""
-		}
+		c.active, c.awaitingInput, c.approvals = "", "", nil
 		c.mu.Unlock()
-		fmt.Println("\n[已中断]")
+		message = "[会话已关闭]"
 	}
+	if message == "" {
+		return nil
+	}
+	_, err := fmt.Fprintln(c.out, message)
+	return err
 }
 
-func (c *client) upload(sid, path string) (*v2.ContentBlock, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
+func (c *chatSession) finish(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.active == id {
+		c.active = ""
 	}
-	defer func() { _ = f.Close() }()
-	a := &nodesdk.Artifacts{BaseURL: c.base, TokenSource: c.token}
-	return a.Upload(context.Background(), sid, filepath.Base(path), "", f)
-}
-
-func mustProtoJSON(b *v2.ContentBlock) []byte {
-	out, err := protojson.Marshal(b)
-	if err != nil {
-		panic(err)
-	}
-	return out
 }

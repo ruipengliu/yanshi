@@ -147,6 +147,10 @@ MESSAGES = {
         "effectResults": ("[]EffectResultView", ""),
         "supersededFacts": ("[]SupersededFactRange", ""),
     },
+    "DecideStreamLine": {
+        "delta": ("DraftDelta", "line"),
+        "proposal": ("Proposal", "line"),
+    },
     "DecisionMade": {
         "execId": ("string", ""),
         "execEpoch": ("uint64", ""),
@@ -175,6 +179,10 @@ MESSAGES = {
     "DispatchResponse": {
         "evidence": ("AdapterEvidence", ""),
     },
+    "DraftDelta": {
+        "text": ("string", ""),
+        "reasoning": ("string", ""),
+    },
     "EffectCancelRequested": {
         "effectId": ("string", ""),
         "reason": ("string", ""),
@@ -199,6 +207,26 @@ MESSAGES = {
         "dispatchEpoch": ("uint64", ""),
         "evidenceSha256": ("string", ""),
         "evidenceMediaType": ("string", ""),
+    },
+    "EffectIntent": {
+        "intentId": ("string", ""),
+        "kind": ("EffectKind", ""),
+        "capabilityId": ("string", ""),
+        "capabilityVersion": ("string", ""),
+        "recipient": ("string", ""),
+        "resource": ("string", ""),
+        "paramsJson": ("bytes", ""),
+        "safetyProjection": ("SafetyProjection", ""),
+        "compensationOf": ("string", ""),
+        "mandatory": ("[]MandatoryConstraint", ""),
+        "optionalMeta": ("map", ""),
+        "targetEffectId": ("string", ""),
+        "artifactRefs": ("[]string", ""),
+        "dataLabels": ("[]string", ""),
+        "sourceBinding": ("SourceBinding", ""),
+        "modelParamsJson": ("bytes", ""),
+        "sourceDependencies": ("[]SourceVersion", ""),
+        "speechText": ("string", ""),
     },
     "EffectResultBody": {
         "content": ("[]ContentBlock", ""),
@@ -429,6 +457,22 @@ MESSAGES = {
         "resourceVersion": ("string", ""),
         "rejectionCode": ("string", ""),
     },
+    "Proposal": {
+        "proposalId": ("string", ""),
+        "execId": ("string", ""),
+        "execEpoch": ("uint64", ""),
+        "expectedStateRev": ("uint64", ""),
+        "consumedSeq": ("uint64", ""),
+        "barrier": ("CommitBarrier", ""),
+        "newExactSnapshot": ("bytes", ""),
+        "newExactSnapshotArtifactRef": ("string", ""),
+        "bizStateVersion": ("string", ""),
+        "intents": ("[]EffectIntent", ""),
+        "summaries": ("[]SummaryProposal", ""),
+        "control": ("WaitOrDone", ""),
+        "mandatory": ("[]MandatoryConstraint", ""),
+        "optionalMeta": ("map", ""),
+    },
     "ProposalAccepted": {
         "execId": ("string", ""),
         "proposalId": ("string", ""),
@@ -520,6 +564,12 @@ MESSAGES = {
         "timeZone": ("string", ""),
         "hiddenFromList": ("bool", ""),
     },
+    "SourceBinding": {
+        "eventSeq": ("uint64", ""),
+        "selector": ("string", ""),
+        "sourceSha256": ("string", ""),
+        "ruleVersion": ("uint32", ""),
+    },
     "SourceVersion": {
         "sourceKind": ("string", ""),
         "sourceId": ("string", ""),
@@ -580,6 +630,15 @@ MESSAGES = {
     "SummaryCheckpointRecorded": {
         "summary": ("SummaryCheckpointMeta", ""),
     },
+    "SummaryProposal": {
+        "summaryId": ("string", ""),
+        "strategyVersion": ("string", ""),
+        "fromSeq": ("uint64", ""),
+        "throughSeq": ("uint64", ""),
+        "summaryRef": ("string", ""),
+        "sourceDependencies": ("[]SourceVersion", ""),
+        "parentSummaryIds": ("[]string", ""),
+    },
     "SupersededFactRange": {
         "fromSeq": ("uint64", ""),
         "throughSeq": ("uint64", ""),
@@ -603,11 +662,19 @@ MESSAGES = {
         "content": ("string", ""),
         "device": ("string", ""),
     },
+    "WaitOrDone": {
+        "kind": ("ExecutionControlKind", ""),
+        "effectIds": ("[]string", ""),
+        "resumeAt": ("Timestamp", ""),
+        "failureCode": ("string", ""),
+    },
 }
 
 ENUMS = {
     "CallTranscript.Playback": {"PLAYBACK_UNSPECIFIED": 0, "PLAYBACK_CONFIRMED": 1, "PLAYBACK_UNVERIFIED": 2},
     "CancelDisposition": {"CANCEL_DISPOSITION_UNSPECIFIED": 0, "CANCEL_DISPOSITION_NONE": 1, "CANCEL_DISPOSITION_CANCEL_REQUESTED": 2, "CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH": 3, "CANCEL_DISPOSITION_CANCELLATION_ACKNOWLEDGED": 4},
+    "CommitBarrier": {"COMMIT_BARRIER_UNSPECIFIED": 0, "COMMIT_BARRIER_STATE_ONLY": 1, "COMMIT_BARRIER_NO_UNCONSUMED_FACTS": 2, "COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS": 3},
+    "EffectKind": {"EFFECT_KIND_UNSPECIFIED": 0, "EFFECT_KIND_CAPABILITY": 1, "EFFECT_KIND_OUTPUT": 2, "EFFECT_KIND_INTERACTION": 3, "EFFECT_KIND_SCHEDULE": 4, "EFFECT_KIND_CHILD_EXECUTION": 5, "EFFECT_KIND_CANCEL": 6, "EFFECT_KIND_STREAM_COMMAND": 7},
     "ExecutionControlKind": {"EXECUTION_CONTROL_KIND_UNSPECIFIED": 0, "EXECUTION_CONTROL_KIND_CONTINUE": 1, "EXECUTION_CONTROL_KIND_WAIT_EFFECTS": 2, "EXECUTION_CONTROL_KIND_WAIT_TIMER": 3, "EXECUTION_CONTROL_KIND_DONE": 4, "EXECUTION_CONTROL_KIND_FAIL": 5},
     "OutboxPartitionStatus": {"OUTBOX_PARTITION_STATUS_UNSPECIFIED": 0, "OUTBOX_PARTITION_STATUS_READY": 1, "OUTBOX_PARTITION_STATUS_UNAVAILABLE": 2},
     "OutcomeKnowledge": {"OUTCOME_KNOWLEDGE_UNSPECIFIED": 0, "OUTCOME_KNOWLEDGE_PENDING": 1, "OUTCOME_KNOWLEDGE_SUCCEEDED": 2, "OUTCOME_KNOWLEDGE_FAILED_CONFIRMED": 3, "OUTCOME_KNOWLEDGE_UNKNOWN": 4, "OUTCOME_KNOWLEDGE_CONFLICTED_REVIEW": 5},

@@ -33,7 +33,8 @@ export interface ClientConfig {
   /** Persistent device ID (Hello.node_id) preserved across reloads for presence and notifications. */
   deviceId: string;
   /**
-   * Returns a business-line-issued end-user token on each connect attempt.
+   * Returns a nonempty business-line-issued end-user token on each connection
+   * attempt. A failed refresh never falls back to static or anonymous access.
    */
   tokenSource?: () => string | Promise<string>;
   /** Static token used only when tokenSource is omitted (development). */

@@ -54,6 +54,11 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 	if err != nil {
 		return nil, nil, err
 	}
+	if migrate {
+		if err := migrateShardSet(ctx, config, locator); err != nil {
+			return nil, nil, err
+		}
+	}
 	nctx, cancel := context.WithCancel(ctx)
 	st := &storage{}
 	var stopped []<-chan struct{}
@@ -95,6 +100,9 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 		part.verify = func(identity pg.DatabaseID) bool {
 			identityMu.Lock()
 			defer identityMu.Unlock()
+			if identity.Shard != id || identity.Instance == "" {
+				return false
+			}
 			if owner, ok := owners[identity.Instance]; ok && owner != id {
 				return false
 			}
@@ -105,26 +113,21 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 			return true
 		}
 		st.shardConnections = append(st.shardConnections, part)
-		if part.pool, err = openShardPool(ctx, db.SQLDSN, false); err != nil {
+		if part.pool, err = pg.OpenShard(ctx, db.SQLDSN, false); err != nil {
 			return fail(fmt.Errorf("shard %d SQL configuration invalid", id))
 		}
-		if part.direct, err = openShardPool(ctx, db.DirectDSN, true); err != nil {
+		if part.direct, err = pg.OpenShard(ctx, db.DirectDSN, true); err != nil {
 			return fail(fmt.Errorf("shard %d direct configuration invalid", id))
 		}
 		probe, stop := context.WithTimeout(ctx, 2*time.Second)
 		reachable := part.direct.Ping(probe) == nil && part.pool.Ping(probe) == nil
 		stop()
 		if reachable || migrate {
-			if err = migrateOrCheck(ctx, part.direct, migrate); err != nil {
-				return fail(fmt.Errorf("shard %d migrations unavailable", id))
+			if err := pg.CheckNotificationPools(ctx, part.pool, part.direct); err != nil {
+				return fail(fmt.Errorf("shard %d database connection mismatch", id))
 			}
-			if migrate {
-				if err = pg.InitShardIdentity(ctx, part.direct, id); err != nil {
-					return fail(fmt.Errorf("shard %d identity mismatch", id))
-				}
-				if err = pg.BindShardSlots(ctx, part.direct, locator, id); err != nil {
-					return fail(fmt.Errorf("shard %d slot binding failed", id))
-				}
+			if err = migrateOrCheck(ctx, part.direct, false); err != nil {
+				return fail(fmt.Errorf("shard %d migrations unavailable", id))
 			}
 			sqlID, sqlSchema, identityErr := pg.DatabaseIdentity(ctx, part.pool)
 			directID, directSchema, directErr := pg.DatabaseIdentity(ctx, part.direct)
@@ -142,7 +145,7 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 				return fail(fmt.Errorf("shard %d SQL migrations unavailable", id))
 			}
 		}
-		part.notifier = pg.NewNotifier(part.direct, logger).WithShards(notifyShards)
+		part.notifier = pg.NewNotifier(part.direct, logger).WithShards(notifyShards).WithAuthority(part.pool, part.verify)
 		done := make(chan struct{})
 		stopped = append(stopped, done)
 		go func() { defer close(done); part.notifier.Run(nctx) }()
@@ -266,56 +269,61 @@ func migrateShards(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	byID := map[int]wiring.ShardDatabase{}
-	identities := map[string]bool{}
-	for _, db := range config.Databases {
-		byID[db.ID] = db
+	if err := migrateShardSet(ctx, config, locator); err != nil {
+		return err
 	}
 	for _, id := range locator.Shards() {
-		pool, err := pg.OpenDirect(ctx, byID[id].DirectDSN)
-		if err != nil {
-			return fmt.Errorf("shard %d direct connection failed", id)
-		}
-		err = pg.Migrate(ctx, pool)
-		if err == nil {
-			err = pg.InitShardIdentity(ctx, pool, id)
-		}
-		if err == nil {
-			err = pg.BindShardSlots(ctx, pool, locator, id)
-		}
-		identity, _, identityErr := pg.DatabaseIdentity(ctx, pool)
-		pool.Close()
-		if err != nil || identityErr != nil {
-			return fmt.Errorf("shard %d migration or identity failed", id)
-		}
-		if identities[identity.Instance] {
-			return fmt.Errorf("shard %d duplicates a database", id)
-		}
-		identities[identity.Instance] = true
 		fmt.Printf("shard %d migrated\n", id)
 	}
 	return nil
 }
 
-// 先构造可重连的池，断片不妨碍健康片冷启动；每条 SQL 与建连都有上界。
-func openShardPool(ctx context.Context, dsn string, direct bool) (*pgxpool.Pool, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		return nil, err
+// 所有分片通过只读预检后才允许在第一个库上改表。跨库 DDL 仍需逐库
+// 提交，中途失败后保留已经完成的进度，修复原因并用相同配置重跑。
+func migrateShardSet(ctx context.Context, config wiring.ShardConfig, locator shard.Locator) error {
+	pools := make(map[int]*pgxpool.Pool, len(config.Databases))
+	for _, db := range config.Databases {
+		direct, err := pg.OpenDirect(ctx, db.DirectDSN)
+		if err != nil {
+			return fmt.Errorf("shard %d direct connection failed", db.ID)
+		}
+		defer direct.Close()
+		pool, err := pg.OpenShard(ctx, db.SQLDSN, false)
+		if err != nil {
+			return fmt.Errorf("shard %d SQL configuration invalid", db.ID)
+		}
+		err = pg.CheckNotificationPools(ctx, pool, direct)
+		pool.Close()
+		if err != nil {
+			return fmt.Errorf("shard %d database connection mismatch", db.ID)
+		}
+		if _, err := pg.Pending(ctx, direct); err != nil {
+			return fmt.Errorf("shard %d migration history unavailable or incompatible", db.ID)
+		}
+		pools[db.ID] = direct
 	}
-	cfg.ConnConfig.ConnectTimeout = time.Second
-	cfg.MaxConnLifetime = 30 * time.Minute
-	cfg.MaxConnLifetimeJitter = 5 * time.Minute
-	cfg.MaxConnIdleTime = 5 * time.Minute
-	cfg.HealthCheckPeriod = 30 * time.Second
-	if !direct {
-		cfg.ConnConfig.RuntimeParams["statement_timeout"] = "2000"
-		cfg.ConnConfig.RuntimeParams["lock_timeout"] = "1000"
+	if err := pg.CheckShardAssignments(ctx, pools); err != nil {
+		return err
 	}
-	if direct {
-		cfg.MaxConns = 4
+	identities := map[string]bool{}
+	for _, id := range locator.Shards() {
+		pool := pools[id]
+		if err := pg.Migrate(ctx, pool); err != nil {
+			return fmt.Errorf("shard %d migration failed", id)
+		}
+		if err := pg.InitShardIdentity(ctx, pool, id); err != nil {
+			return fmt.Errorf("shard %d identity mismatch", id)
+		}
+		identity, _, err := pg.DatabaseIdentity(ctx, pool)
+		if err != nil || identities[identity.Instance] {
+			return fmt.Errorf("shard %d missing or duplicate identity", id)
+		}
+		identities[identity.Instance] = true
+		if err := pg.BindShardSlots(ctx, pool, locator, id); err != nil {
+			return fmt.Errorf("shard %d slot binding failed", id)
+		}
 	}
-	return pgxpool.NewWithConfig(ctx, cfg)
+	return nil
 }
 
 type shardStatus struct {
@@ -368,6 +376,9 @@ func (p *shardConnection) refresh(ctx context.Context) {
 		sqlID, sqlSchema, err := pg.DatabaseIdentity(ctx, p.pool)
 		directID, directSchema, directErr := pg.DatabaseIdentity(ctx, p.direct)
 		status.Identity = err == nil && directErr == nil && sqlID.Shard == p.id && sqlID == directID && sqlSchema == directSchema
+		if status.Identity {
+			status.Identity = pg.CheckNotificationPools(ctx, p.pool, p.direct) == nil
+		}
 		if status.Identity && p.verify != nil {
 			status.Identity = p.verify(sqlID)
 		}

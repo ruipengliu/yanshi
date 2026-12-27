@@ -4,7 +4,6 @@ package pglifecycle
 import (
 	"context"
 	"errors"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -15,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 type Index struct {
@@ -220,33 +220,11 @@ var (
 	_ lifecycle.Watcher   = Deletions{}
 )
 
-var (
-	inFlightMarks atomic.Int64
-	markEpoch     atomic.Uint64
-)
-
-// SnapshotMarkGen 返回当前无在途 Mark 时的墓碑代数（>=1）；若本进程正有 Mark 进行中则返回 0。
-// 仅用于同进程安全跳过多余复查，多进程一致性仍由会话锁与提交前 SQL 墓碑检查保证。
-func SnapshotMarkGen() uint64 {
-	if inFlightMarks.Load() != 0 {
-		return 0
-	}
-	e := markEpoch.Load()
-	if inFlightMarks.Load() != 0 {
-		return 0
-	}
-	return e + 1
-}
-
-// IntegratedWithSessionShard 报告删除墓碑与会话日志、快照、效果表共处同一 PostgreSQL 分片库。
-func (Deletions) IntegratedWithSessionShard() bool { return true }
-
 func (d Deletions) Mark(ctx context.Context, t *lifecycle.Tombstone) (bool, error) {
-	inFlightMarks.Add(1)
-	defer func() {
-		markEpoch.Add(1)
-		inFlightMarks.Add(-1)
-	}()
+	// 墓碑触发器会获取会话锁。不能在另一个事务持锁时另开连接重入。
+	if err := txscope.RequireOutside(ctx); err != nil {
+		return false, err
+	}
 	var req *string
 	if t.RequestID != "" {
 		req = &t.RequestID

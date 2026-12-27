@@ -118,8 +118,17 @@ func TestExecutionLoopMandatoryValidator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cfg.ExecutionService.SubmitProposal(ctx, sid, p); err != nil {
-		t.Fatal(err)
+	before := st.Seq
+	result, write, err := cfg.ExecutionService.SubmitProposalWithState(ctx, st, p)
+	events := write.Events()
+	if err != nil || result.GetStatus() != v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED || len(events) == 0 || st.Seq != before+uint64(len(events)) || events[len(events)-1].GetSeq() != st.Seq {
+		t.Fatalf("submit: result=%v, events=%d, seq=%d, error=%v", result.GetStatus(), len(events), st.Seq, err)
+	}
+	committed := st.Seq
+	replay, write, err := cfg.ExecutionService.SubmitProposalWithState(ctx, st, p)
+	events = write.Events()
+	if err != nil || replay.GetStatus() != result.GetStatus() || write != nil || len(events) != 0 || st.Seq != committed {
+		t.Fatalf("replay: result=%v, events=%d, seq=%d, error=%v", replay.GetStatus(), len(events), st.Seq, err)
 	}
 }
 

@@ -133,6 +133,11 @@ func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// 同一调用者可能有多个会话。设备明确绑定会话时，在打开内容前拒绝歧义或错配。
+	if owners := r.Header.Values("X-Yanshi-Session"); len(owners) != 0 && (len(owners) != 1 || owners[0] != authorized.SessionID) {
+		s.fail(w, artifact.ErrNotFound)
+		return
+	}
 	m, rc, err := s.Artifacts.Open(r.Context(), authorized.SessionID, r.PathValue("id"))
 	if err != nil {
 		s.fail(w, err)
@@ -143,6 +148,7 @@ func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.FormatInt(m.Size, 10))
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": m.Name}))
 	w.Header().Set("X-Yanshi-Session", m.SessionID)
+	w.Header().Set("X-Yanshi-Artifact-SHA256", m.SHA256)
 	w.Header().Set("X-Yanshi-Artifact-Name", url.QueryEscape(m.Name))
 	_, _ = io.Copy(w, rc)
 }

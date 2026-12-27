@@ -339,7 +339,7 @@ func (r *Resolver) TightenEffectPolicy(base, override service.EffectPolicy) (ser
 	if changed(base.AdapterID, override.AdapterID) || changed(base.ReceiverID, override.ReceiverID) ||
 		changed(base.DestinationBusinessLine, override.DestinationBusinessLine) || changed(base.Operation, override.Operation) ||
 		changed(base.PolicyVersion, override.PolicyVersion) || override.ExitKind != 0 && override.ExitKind != base.ExitKind ||
-		override.Prepared != nil && !proto.Equal(base.Prepared, override.Prepared) ||
+		override.Preparer != nil || override.Prepared != nil ||
 		override.AllowWithoutApproval && !base.AllowWithoutApproval || override.AllowUntrusted && !base.AllowUntrusted ||
 		override.LocalDestination && !base.LocalDestination {
 		return invalid, service.ErrInvalid

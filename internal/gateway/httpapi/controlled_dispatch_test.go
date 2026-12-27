@@ -20,7 +20,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
@@ -45,9 +44,10 @@ func httpCheckRequest(t *testing.T, e *authzEnv, adapterID string) *v2.Execution
 	}
 	s.KernelKeys = ring
 	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
-		return service.EffectPolicy{AdapterID: adapterID, AllowWithoutApproval: true, Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1"}}, nil
+		return service.EffectPolicy{AdapterID: adapterID, AllowWithoutApproval: true, ReconcileUntil: s.Store.Clock.Now().Add(time.Minute),
+			Capability: &v2.AdapterCapabilitySpec{CapabilityId: "send", CapabilityVersion: "1", CanonicalizerVersion: "jcs"}}, nil
 	}
-	key, err := effect.NewKey(ids.Random(), e.sid)
+	st, err := s.Load(ctx, e.sid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,20 +57,19 @@ func httpCheckRequest(t *testing.T, e *authzEnv, adapterID string) *v2.Execution
 		t.Fatal(err)
 	}
 	projection := &v2.SafetyProjection{PayloadSha256: hash, Recipient: "receiver"}
-	binding, err := s.EffectApproval.Bind(ctx, effect.ApprovalInput{ApprovalTarget: effect.ApprovalTarget{Key: key, Recipient: "receiver", CapabilityID: "send"}, ParamsJSON: params, Projection: projection})
+	// 走真实提案路径，为授权检查留下可复核的目标和来源证据。
+	proposal := &v2.Proposal{
+		ProposalId: "http-check", ExecId: e.execID, ExecEpoch: 1, ConsumedSeq: st.Seq,
+		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, NewExactSnapshot: []byte("snapshot"),
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
+		Intents: []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "1",
+			Recipient: "receiver", Resource: "resource", ParamsJson: params, SafetyProjection: projection}},
+	}
+	resp, err := s.SubmitProposal(ctx, e.sid, proposal, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := proto.Marshal(projection)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = s.Effects.Create(ctx, effect.Effect{Key: key, ExecID: e.execID, AdapterID: adapterID, CapabilityID: "send", CapabilityVersion: "1",
-		DispatchStage: effect.Ready, Recipient: "receiver", Resource: "resource", ReconcileUntil: s.Store.Clock.Now().Add(time.Minute),
-		ParamsJSON: string(params), SafetyProjectionProto: string(raw), ParamsSHA256: binding.ParamsSHA256, ProjectionSHA256: binding.ProjectionSHA256})
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := effect.Key{SessionID: e.sid, EffectID: resp.GetEffectIdsByIntent()["send"]}
 	if _, err = s.Effects.MarkDispatchStarted(ctx, key, effect.Dispatch{}); err != nil {
 		t.Fatal(err)
 	}

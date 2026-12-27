@@ -70,8 +70,8 @@ func (j *Janitor) Sweep(ctx context.Context) (result error) {
 	}
 	deadline := j.Clock.Now().Add(j.PromoteBudget)
 	// 默认 Horizon 一小时覆盖多轮一分钟的 Sweep；停摆超过它会晚到，不能提前执行。
-	for _, q := range j.Queues {
-		if d, ok := q.(workqueue.Deferrer); ok {
+	for _, item := range j.queues() {
+		if d, ok := item.queue.(workqueue.Deferrer); ok {
 			for {
 				now := j.Clock.Now()
 				if !now.Before(deadline) {

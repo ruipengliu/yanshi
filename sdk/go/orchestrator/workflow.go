@@ -23,7 +23,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 )
 
-const MaxExactSnapshotBytes = 64 << 10
+const MaxExactSnapshotBytes = v2.MaxExactSnapshotBytes
 
 // ArtifactUploader writes immutable content idempotently by (sessionID, proposalID), returning the same ref on retry.
 type ArtifactUploader interface {

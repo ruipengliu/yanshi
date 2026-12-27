@@ -20,6 +20,12 @@ func (e *ContractDecodeError) Unwrap() error { return e.Err }
 // MandatoryValidator 由 L0 的注册表提供，须识别约束的类型、版本和值。缺省时拒绝所有强制约束。
 type MandatoryValidator func(*MandatoryConstraint) bool
 
+// Accepts checks the constraint header and passes an independent copy to the validator.
+// A nil validator cannot accept any mandatory constraint.
+func (v MandatoryValidator) Accepts(c *MandatoryConstraint) bool {
+	return v != nil && c.GetKind() != "" && c.GetVersion() != 0 && v(proto.CloneOf(c))
+}
+
 type contractUnmarshal func([]byte, proto.Message) error
 
 func decodeContract[T proto.Message](raw []byte, msg T, unmarshal contractUnmarshal, validate func(T) error) (T, error) {
@@ -74,6 +80,10 @@ func validateProposal(p *Proposal, mandatory MandatoryValidator) error {
 	if p.GetProposalId() == "" || p.GetExecId() == "" || p.GetExecEpoch() == 0 {
 		return errors.New("proposal requires proposal_id, exec_id and exec_epoch")
 	}
+	if len(p.GetNewExactSnapshot()) > MaxExactSnapshotBytes ||
+		(len(p.GetNewExactSnapshot()) > 0 && p.GetNewExactSnapshotArtifactRef() != "") {
+		return errors.New("invalid proposal snapshot")
+	}
 	if !knownEnum(p.GetBarrier()) || !knownEnum(p.GetControl().GetKind()) {
 		return errors.New("proposal requires a known barrier and control kind")
 	}
@@ -125,7 +135,7 @@ func validateIntent(intent *EffectIntent, mandatory MandatoryValidator) error {
 
 func validateMandatory(constraints []*MandatoryConstraint, validate MandatoryValidator) error {
 	for _, constraint := range constraints {
-		if constraint.GetKind() == "" || constraint.GetVersion() == 0 || validate == nil || !validate(constraint) {
+		if !validate.Accepts(constraint) {
 			return errors.New("unrecognized or invalid mandatory constraint")
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 // 队列表：Sessions 是 Worker 的工作队列，Sandboxes 是沙箱控制器的队列。
@@ -33,6 +34,7 @@ type Queue struct {
 	clock   clock.Clock
 	table   string
 	horizon time.Duration
+	plans   [workqueue.Interactive + 1]queuePlan
 
 	notifier  *pg.Notifier
 	readyOnce sync.Once
@@ -59,7 +61,11 @@ func New(pool *pgxpool.Pool, c clock.Clock, table string) *Queue {
 	if table != Sessions && table != Sandboxes && table != Janitor {
 		panic("pgqueue: unknown table " + table)
 	}
-	return &Queue{pool: pool, clock: c, table: table, horizon: workqueue.DefaultHorizon}
+	q := &Queue{pool: pool, clock: c, table: table, horizon: workqueue.DefaultHorizon}
+	for i := range q.plans {
+		q.plans[i] = q.buildPlan(workqueue.Priority(i))
+	}
+	return q
 }
 
 // q 把 SQL 中的 work_items 替换为本队列的表名。
@@ -163,13 +169,72 @@ func (q *Queue) NotifyArgs(sessionID string) (channel, payload string) {
 	return q.notifier.Channel(pg.TopicWork, q.table), q.table
 }
 
-// fencedPredicate 构造与 shard.SessionSlotOf 对齐的槽位围栏过滤条件，在 LIMIT 64 之前排除围栏行以防饿死。
-func (q *Queue) fencedPredicate(col string) string {
-	return `NOT EXISTS (SELECT 1 FROM fenced f WHERE f.slot = yanshi_session_slot(` + col + `))`
+type queuePlan struct{ claim, peek string }
+
+func (q *Queue) plan(minimum workqueue.Priority) queuePlan {
+	if minimum >= 0 && int(minimum) < len(q.plans) {
+		return q.plans[minimum]
+	}
+	return q.buildPlan(minimum)
+}
+
+// 为每个优先级池编译固定查询。通用计划不能估计绑定参数的最低优先级，容易
+// 退化成先读出全部就绪项再排序。只内联 int16 枚举，租户、会话等仍绑定参数。
+// OFFSET 0 将按索引归并与池过滤分开，防止规划器把可选条件推进每个分支。
+func (q *Queue) buildPlan(minimum workqueue.Priority) queuePlan {
+	branch := func(condition string) string {
+		return fmt.Sprintf(`(SELECT session_id, business_line, priority, ord FROM work_items
+			WHERE %s AND priority >= %d
+			ORDER BY priority DESC, ord)`, condition, int16(minimum))
+	}
+	candidates := q.q(`
+		WITH fenced AS (
+			SELECT slot FROM slot_fences WHERE state <> ''
+		), available AS (
+			` + branch("NOT leased AND parked_until IS NULL") + `
+			UNION ALL
+			` + branch("NOT leased AND parked_until IS NOT NULL AND parked_until <= $1") + `
+			UNION ALL
+			` + branch("leased AND lease_expires <= $1") + `
+			ORDER BY priority DESC, ord OFFSET 0
+		), candidates AS (
+            SELECT * FROM available
+            WHERE (coalesce(array_length($2::text[], 1), 0) = 0 OR business_line = ANY ($2))
+			  AND ($3::text = '' OR session_id = $3)
+			  AND (NOT EXISTS (SELECT FROM fenced)
+				   OR NOT EXISTS (SELECT FROM fenced f WHERE f.slot = yanshi_session_slot(session_id)))
+		)`)
+	return queuePlan{
+		claim: candidates + q.q(takeLeaseSQL),
+		peek:  candidates + ` SELECT session_id, business_line, priority FROM candidates ORDER BY priority DESC, ord LIMIT 1`,
+	}
+}
+
+// 每次只对当前候选取行锁。若行已被锁住或其类别和就绪状态发生变化，继续取下一行。
+const takeLeaseSQL = `, pick AS (
+		SELECT locked.session_id, locked.since FROM candidates c
+		CROSS JOIN LATERAL (
+			SELECT w.session_id, CASE WHEN w.leased THEN w.lease_expires ELSE w.ready_at END AS since
+			FROM work_items w
+			WHERE w.session_id = c.session_id AND w.ord = c.ord
+			  AND w.priority = c.priority AND w.business_line = c.business_line
+			  AND ((NOT w.leased AND (w.parked_until IS NULL OR w.parked_until <= $1))
+				   OR (w.leased AND w.lease_expires <= $1))
+			FOR UPDATE SKIP LOCKED
+		) locked
+		ORDER BY c.priority DESC, c.ord LIMIT 1
+	)
+	UPDATE work_items w SET leased = true, holder = $4, token = nextval('work_seq'),
+		lease_expires = $5, dirty = false
+	FROM pick WHERE w.session_id = pick.session_id
+	RETURNING w.session_id, w.token, w.lease_expires, w.business_line, w.priority, pick.since`
+
+func claimArgs(holder string, now time.Time, ttl time.Duration, p workqueue.Pool) []any {
+	return []any{now, p.BusinessLines, p.SessionID, holder, now.Add(ttl)}
 }
 
 func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p workqueue.Pool) (*workqueue.Lease, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return nil, fmt.Errorf("pgqueue: claim requires a standalone transaction: %w", err)
 	}
 	if p.SessionID != "" {
@@ -181,64 +246,14 @@ func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p w
 	l := &workqueue.Lease{Holder: holder}
 	var prio int16
 	var since time.Time
-	notFenced := q.fencedPredicate("session_id")
-	notFencedW := q.fencedPredicate("w.session_id")
-	// 三路 CTE 各自无锁命中覆盖 ready_at 的部分索引，并在 LIMIT 64 之前跳过围栏槽位，最终仅对胜出的唯一一行加 FOR UPDATE SKIP LOCKED。
-	err := q.pool.QueryRow(ctx, q.q(`
-		WITH fenced AS (
-			SELECT slot FROM slot_fences
-			WHERE state <> ''),
-		ready AS (
-			SELECT session_id, priority, ord, ready_at AS since FROM work_items
-			WHERE NOT leased AND parked_until IS NULL
-			  AND priority >= $4
-			  AND ($6::text = '' OR session_id = $6)
-			  AND (coalesce(array_length($5::text[], 1), 0) = 0 OR business_line = ANY ($5::text[]))
-			  AND `+notFenced+`
-			ORDER BY priority DESC, ord LIMIT 64),
-		parked AS (
-			SELECT session_id, priority, ord, ready_at AS since FROM work_items
-			WHERE NOT leased AND parked_until IS NOT NULL AND parked_until <= $2
-			  AND priority >= $4
-			  AND ($6::text = '' OR session_id = $6)
-			  AND (coalesce(array_length($5::text[], 1), 0) = 0 OR business_line = ANY ($5::text[]))
-			  AND `+notFenced+`
-			ORDER BY priority DESC, ord LIMIT 64),
-		expired AS (
-			SELECT session_id, priority, ord, lease_expires AS since FROM work_items
-			WHERE leased AND lease_expires <= $2
-			  AND priority >= $4
-			  AND ($6::text = '' OR session_id = $6)
-			  AND (coalesce(array_length($5::text[], 1), 0) = 0 OR business_line = ANY ($5::text[]))
-			  AND `+notFenced+`
-			ORDER BY priority DESC, ord LIMIT 64),
-		candidates AS (
-			SELECT session_id, priority, ord, since FROM ready
-			UNION ALL
-			SELECT session_id, priority, ord, since FROM parked
-			UNION ALL
-			SELECT session_id, priority, ord, since FROM expired),
-		pick AS (
-			SELECT w.session_id, c.since FROM candidates c
-			JOIN work_items w ON w.session_id = c.session_id
-			WHERE ((NOT w.leased AND (w.parked_until IS NULL OR w.parked_until <= $2))
-				   OR (w.leased AND w.lease_expires <= $2))
-			  AND w.priority = c.priority AND w.ord = c.ord
-			  AND `+notFencedW+`
-			ORDER BY c.priority DESC, c.ord LIMIT 1
-			FOR UPDATE OF w SKIP LOCKED)
-		UPDATE work_items w SET leased = true, holder = $1, token = nextval('work_seq'),
-			lease_expires = $3, dirty = false
-		FROM pick WHERE w.session_id = pick.session_id
-		RETURNING w.session_id, w.token, w.lease_expires, w.business_line, w.priority, pick.since`),
-		holder, now, now.Add(ttl), int16(p.MinPriority), p.BusinessLines, p.SessionID).Scan(&l.SessionID, &l.Token, &l.Expires, &l.Class.BusinessLine, &prio, &since)
+	err := q.pool.QueryRow(ctx, q.plan(p.MinPriority).claim, claimArgs(holder, now, ttl, p)...).Scan(&l.SessionID, &l.Token, &l.Expires, &l.Class.BusinessLine, &prio, &since)
 	l.Waited = max(now.Sub(since), 0)
 	l.Class.Priority = workqueue.Priority(prio)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, workqueue.ErrEmpty
 	}
 	if err != nil {
-		return nil, err
+		return nil, pg.SlotError(err)
 	}
 	return l, nil
 }
@@ -417,28 +432,8 @@ func (q *Queue) Remove(ctx context.Context, sessionID string) error {
 
 func (q *Queue) Peek(ctx context.Context, p workqueue.Pool) (*workqueue.Lease, error) {
 	l := &workqueue.Lease{}
-	err := q.pool.QueryRow(ctx, q.q(`
-		SELECT session_id, business_line, priority FROM (
-			(SELECT session_id, business_line, priority, ord FROM work_items
-				WHERE NOT leased AND parked_until IS NULL
-				AND priority >= $2 AND (coalesce(array_length($3::text[], 1), 0) = 0 OR business_line = ANY ($3::text[]))
-				AND ($4::text = '' OR session_id = $4)
-				ORDER BY priority DESC, ord LIMIT 1)
-			UNION ALL
-			(SELECT session_id, business_line, priority, ord FROM work_items
-				WHERE NOT leased AND parked_until IS NOT NULL AND parked_until <= $1
-				AND priority >= $2 AND (coalesce(array_length($3::text[], 1), 0) = 0 OR business_line = ANY ($3::text[]))
-				AND ($4::text = '' OR session_id = $4)
-				ORDER BY priority DESC, ord LIMIT 1)
-			UNION ALL
-			(SELECT session_id, business_line, priority, ord FROM work_items
-				WHERE leased AND lease_expires <= $1
-				AND priority >= $2 AND (coalesce(array_length($3::text[], 1), 0) = 0 OR business_line = ANY ($3::text[]))
-				AND ($4::text = '' OR session_id = $4)
-				ORDER BY priority DESC, ord LIMIT 1)
-		) AS c
-		ORDER BY priority DESC, ord LIMIT 1`),
-		q.clock.Now(), int16(p.MinPriority), p.BusinessLines, p.SessionID).Scan(&l.SessionID, &l.Class.BusinessLine, &l.Class.Priority)
+	err := q.pool.QueryRow(ctx, q.plan(p.MinPriority).peek,
+		q.clock.Now(), p.BusinessLines, p.SessionID).Scan(&l.SessionID, &l.Class.BusinessLine, &l.Class.Priority)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, workqueue.ErrEmpty
 	}

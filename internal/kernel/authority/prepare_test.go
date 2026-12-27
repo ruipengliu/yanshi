@@ -16,9 +16,9 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
-func TestRequiresPrepareCatalogAndRetry(t *testing.T) {
+func TestResolvingPreparedAdapterDoesNotDiscloseParameters(t *testing.T) {
 	ctx := t.Context()
-	base := func(prep authority.EffectPreparer) authority.AdapterRegistration {
+	base := func(prep effect.Preparer) authority.AdapterRegistration {
 		return authority.AdapterRegistration{
 			AdapterID:     "billing",
 			ReceiverID:    "billing:main",
@@ -54,22 +54,10 @@ func TestRequiresPrepareCatalogAndRetry(t *testing.T) {
 		t.Fatalf("expected error with raw ApprovalParams on RequiresPrepare, got %v", err)
 	}
 
-	proj := &v2.SafetyProjection{Recipient: "billing-svc", PayloadSha256: "abc", Texts: []string{"charge $10"}}
-	wantPrep := &v2.PrepareResponse{
-		ImmutableCommand:   []byte(`{"amount":10}`),
-		DisplayManifestJcs: []byte(`{"amount":10}`),
-		ResourceVersion:    "rev1",
-		SafetyProjection:   proj,
-	}
-	reject := false
-	cat, err := authority.NewStaticAdapterCatalog(base(func(_ context.Context, req *v2.PrepareRequest) (*v2.PrepareResponse, error) {
-		if reject {
-			return &v2.PrepareResponse{RejectionCode: "bad_amount"}, nil
-		}
-		if req.GetCapabilityId() != "charge" {
-			t.Fatalf("unexpected capability %q", req.GetCapabilityId())
-		}
-		return proto.CloneOf(wantPrep), nil
+	called := false
+	cat, err := authority.NewStaticAdapterCatalog(base(func(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error) {
+		called = true
+		return nil, errors.New("unexpected prepare during resolution")
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -99,12 +87,11 @@ func TestRequiresPrepareCatalogAndRetry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !proto.Equal(pol.Prepared, wantPrep) {
-		t.Fatalf("prepared mismatch: got %v, want %v", pol.Prepared, wantPrep)
+	if called || pol.Preparer == nil || !pol.Capability.GetRequiresPrepare() {
+		t.Fatalf("catalog resolution invoked or lost preparer, called=%t", called)
 	}
-	reject = true
-	if _, err := r.ResolveEffect(ctx, st, intent); !errors.Is(err, service.ErrInvalid) {
-		t.Fatalf("expected rejection error, got %v", err)
+	if _, err := r.TightenEffectPolicy(pol, service.EffectPolicy{Preparer: pol.Preparer}); !errors.Is(err, service.ErrInvalid) {
+		t.Fatalf("override must not replace the trusted preparer: %v", err)
 	}
 }
 
@@ -158,8 +145,14 @@ func TestRequiresPrepareReconcileReconstruction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if called || pol.Prepared.GetResourceVersion() != "rev2" || !proto.Equal(pol.Prepared.GetSafetyProjection(), proj) {
-		t.Fatalf("unexpected retry prepare result: called=%v prepared=%v", called, pol.Prepared)
+	row, err := r.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: eid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := service.ApprovalInputFromEffect(st, row)
+	if err != nil || called || !pol.Capability.GetRequiresPrepare() || cmd.Prepared.GetResourceVersion() != "rev2" ||
+		!proto.Equal(cmd.Prepared.GetSafetyProjection(), proj) {
+		t.Fatalf("reconstruction failed, called=%t err=%v", called, err)
 	}
 }
 

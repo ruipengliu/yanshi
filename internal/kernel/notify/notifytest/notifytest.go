@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 )
 
@@ -31,6 +32,7 @@ func ids(t *testing.T, r notify.Registry, bl, eu string) []string {
 func Run(t *testing.T, newRegistry func(t *testing.T) notify.Registry) {
 	ctx := context.Background()
 
+	t.Run("TokenRotation", func(t *testing.T) { checkTokenRotation(t, newRegistry(t)) })
 	t.Run("OrderedByRecency", func(t *testing.T) {
 		r := newRegistry(t)
 		for i, id := range []string{"a", "b", "c"} {
@@ -100,4 +102,31 @@ func Run(t *testing.T, newRegistry func(t *testing.T) notify.Registry) {
 			t.Fatal("deletion reached another end user or business line")
 		}
 	})
+}
+
+type rotateWhilePushing struct{ reg notify.Registry }
+
+func (p rotateWhilePushing) Push(ctx context.Context, d *notify.Device, _ notify.Message) error {
+	// 新令牌在旧令牌的拒绝应答之前已登记。推送实现也可能复用或改写传入的结构。
+	d.Token = "new"
+	if err := p.reg.Register(ctx, d, t0); err != nil {
+		return err
+	}
+	return notify.ErrInvalidToken
+}
+
+func checkTokenRotation(t *testing.T, reg notify.Registry) {
+	ctx := t.Context()
+	if err := reg.Register(ctx, dev("a", "old"), t0); err != nil {
+		t.Fatal(err)
+	}
+	n := notify.Notifier{Registry: reg, Deletions: lifecycle.NewMemDeletions(), Pusher: rotateWhilePushing{reg}}
+	out, err := n.Deliver(ctx, notify.Notification{Kind: notify.Approval, BusinessLine: "bl", EndUser: "u", SessionID: "ses_v1_000_000_a"})
+	if out != notify.PushFailed || err != nil {
+		t.Fatal(out, err)
+	}
+	ds, err := reg.List(ctx, "bl", "u")
+	if err != nil || len(ds) != 1 || ds[0].Token != "new" {
+		t.Fatalf("concurrent registration was lost, count=%d err=%v", len(ds), err)
+	}
 }

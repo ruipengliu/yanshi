@@ -1,14 +1,26 @@
 #!/usr/bin/env bash
-# 固定工具版本与摘要，状态目录和下载文件不进入工作树。
+# 固定到上游已签名提交中的二进制。发布标签下的同名文件会随构建变化。
 set -euo pipefail
 cd "$(dirname "$0")/../docs/specs"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-jar=${TLA_JAR:-$work/tla2tools.jar}
-if [[ -z ${TLA_JAR:-} ]]; then
-  curl --retry 3 --max-time 90 -fsSL https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar -o "$jar"
+revision=96ad1f0b73619c56909928f4e1c2d7437060b8b3
+blob=348a7191a545df53fade62dd1d2b554a6df81f48
+digest=c953c663948041f6b198935952233aacc09bef81784c929acb26eae07bedc72c
+jar="$work/tla2tools.jar"
+if [[ -n ${TLA_JAR:-} ]]; then
+  # 不让清单中的相对 Class-Path 加载外部目录里未经校验的其他 JAR。
+  cp "$TLA_JAR" "$jar"
+else
+  if ! curl --retry 1 --max-time 45 -fsSL -H 'Accept: application/vnd.github.raw+json' \
+    "https://api.github.com/repos/tlaplus/vscode-tlaplus/git/blobs/$blob" -o "$jar"; then
+    curl --retry 2 --max-time 45 -fsSL \
+      "https://raw.githubusercontent.com/tlaplus/vscode-tlaplus/$revision/tools/tla2tools.jar" -o "$jar"
+  fi
 fi
-echo "9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1  $jar" | sha256sum -c -
+printf '%s  %s\n' "$digest" "$jar" | sha256sum -c -
+cp ./*.tla ./*.cfg "$work/"
+cd "$work"
 for model in SlotReshardFence EventLogTombstone EffectLifecycle OutboxWatermark; do
   java -Xmx768m -XX:+UseParallelGC -cp "$jar" tlc2.TLC -metadir "$work/$model" -config "$model.cfg" "$model.tla"
 done

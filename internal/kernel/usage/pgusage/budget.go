@@ -11,6 +11,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 type Budgets struct{ Pool *pgxpool.Pool }
@@ -49,7 +50,7 @@ func (s Budgets) InitBudget(ctx context.Context, bl, eu, root, sid string, limit
 	if err != nil {
 		return err
 	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -68,7 +69,7 @@ func (s Budgets) InitBudget(ctx context.Context, bl, eu, root, sid string, limit
 }
 
 func (s Budgets) GetBudget(ctx context.Context, bl, eu, root string) (usage.ExecutionBudget, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return usage.ExecutionBudget{}, err
 	}
 	k := usage.BudgetKey{BusinessLine: bl, EndUser: eu, RootExecID: root}
@@ -76,7 +77,7 @@ func (s Budgets) GetBudget(ctx context.Context, bl, eu, root string) (usage.Exec
 }
 
 func (s Budgets) GetReservation(ctx context.Context, k usage.BudgetReservationKey) (usage.BudgetReservation, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return usage.BudgetReservation{}, err
 	}
 	return scanReservation(k, s.Pool.QueryRow(ctx, reservationSelect+" AND dimension=$5",
@@ -84,7 +85,7 @@ func (s Budgets) GetReservation(ctx context.Context, k usage.BudgetReservationKe
 }
 
 func (s Budgets) ListReservations(ctx context.Context, k usage.BudgetKey, effectID string) ([]usage.BudgetReservation, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return nil, err
 	}
 	rows, err := s.Pool.Query(ctx, reservationSelect+" ORDER BY dimension", k.BusinessLine, k.EndUser, k.RootExecID, effectID)
@@ -146,7 +147,7 @@ func lockReservation(ctx context.Context, tx pgx.Tx, k usage.BudgetReservationKe
 }
 
 func (s Budgets) withBudget(ctx context.Context, k usage.BudgetKey, fn func(pgx.Tx, *usage.ExecutionBudget) (bool, error)) error {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -203,7 +204,7 @@ func (s Budgets) DeleteEndUser(ctx context.Context, bl, eu string) error {
 }
 
 func (s Budgets) DeleteSessionForEndUser(ctx context.Context, eu, sid string) error {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return err
 	}
 	return pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
@@ -226,7 +227,7 @@ func (s Budgets) HasEndUser(ctx context.Context, bl, eu string) (bool, error) {
 }
 
 func (s Budgets) exists(ctx context.Context, sql, eu, value string) (bool, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return false, err
 	}
 	var exists bool
@@ -250,7 +251,7 @@ func collectOpen(rows pgx.Rows, err error) ([]usage.BudgetReservation, error) {
 }
 
 func (s Budgets) OpenReservations(ctx context.Context, k usage.BudgetKey) ([]usage.BudgetReservation, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return nil, err
 	}
 	return collectOpen(s.Pool.Query(ctx, `SELECT `+openColumns+` FROM budget_reservations r
@@ -262,7 +263,7 @@ func (s Budgets) ClaimBudgetChecks(ctx context.Context, now time.Time, limit int
 	if limit <= 0 {
 		return nil, usage.ErrBudgetConflict
 	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return nil, err
 	}
 	return collectOpen(s.Pool.Query(ctx, `WITH due AS (

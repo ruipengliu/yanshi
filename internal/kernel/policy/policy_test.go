@@ -345,3 +345,72 @@ func TestExactSnapshotDisclosureFailsClosed(t *testing.T) {
 		})
 	}
 }
+
+func TestDisclosureExpiresDuringEvaluation(t *testing.T) {
+	for _, change := range []string{"expires", "approval", "authority", "cancel", "expired_at_entry", "cancelled_at_entry"} {
+		t.Run(change, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			clk := clock.NewFake(time.Unix(200, 0))
+			req := policy.DisclosureRequest{Exit: policy.ExitReplyArtifact, Local: true, BusinessLine: "biz", EndUser: "user", Destination: "user"}
+			req.ExpiresAt = clk.Now().Add(time.Second)
+			var calls int
+			risk := hook(func(_ context.Context, _ policy.DisclosureRequest, d policy.DisclosureDecision) (policy.DisclosureDecision, error) {
+				calls++
+				switch change {
+				case "cancel":
+					cancel()
+				case "authority": // 下游检查执行时才过期。
+				default:
+					clk.Advance(time.Second)
+				}
+				return d, nil
+			})
+			e := &policy.Evaluator{Clock: clk, Hooks: []policy.RiskHook{risk}}
+			switch change {
+			case "approval":
+				req.Exit = policy.ExitThirdPartyA2A
+				req.ExplicitApproved = true
+				req.ApprovalExpiresAt = req.ExpiresAt
+				req.ExpiresAt = time.Time{}
+			case "authority":
+				req.Exit = policy.ExitExternalLoop
+				req.ExactSnapshotArtifactRef = "artifact://snapshot"
+				e.CheckSnapshotSource = func(context.Context, string, string, string, string) error { clk.Advance(time.Second); return nil }
+			case "expired_at_entry":
+				clk.Advance(time.Second)
+			case "cancelled_at_entry":
+				cancel()
+			}
+			d, err := e.AuthorizeDisclosure(ctx, req)
+			if !errors.Is(err, policy.ErrDenied) || d.Decision != policy.Deny {
+				t.Fatalf("released decision=%v err=%v", d.Decision, err)
+			}
+			if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
+				t.Fatalf("lost cancellation: %v", err)
+			}
+			if change == "expired_at_entry" || change == "cancelled_at_entry" {
+				if calls != 0 {
+					t.Fatal("called hook for invalid request")
+				}
+			} else if calls != 1 {
+				t.Fatal("hook did not run exactly once")
+			}
+		})
+	}
+}
+
+func TestMandatoryValidatorsSeeOriginalConstraint(t *testing.T) {
+	c := &v2.MandatoryConstraint{Kind: "unsupported", Version: 1, Value: []byte("a")}
+	e := &policy.Evaluator{MandatoryValidator: func(copy *v2.MandatoryConstraint) bool {
+		copy.Kind = "accepted"
+		copy.Value[0] = 'b'
+		return false
+	}}
+	req := policy.DisclosureRequest{Exit: policy.ExitReplyArtifact, Local: true,
+		TaintContext:       policy.TaintContext{Mandatory: []*v2.MandatoryConstraint{c}},
+		MandatoryValidator: func(copy *v2.MandatoryConstraint) bool { return copy.Kind == "accepted" }}
+	if d, err := e.AuthorizeDisclosure(t.Context(), req); !errors.Is(err, policy.ErrDenied) || d.Decision != policy.Deny || c.Kind != "unsupported" || string(c.Value) != "a" {
+		t.Fatalf("constraint changed across validators, decision=%v err=%v", d.Decision, err)
+	}
+}

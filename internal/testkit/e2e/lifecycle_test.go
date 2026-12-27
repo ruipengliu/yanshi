@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	sandboxdocker "github.com/ruipengliu/yanshi/internal/kernel/sandbox/docker"
+	sdkkernel "github.com/ruipengliu/yanshi/sdk/go/kernel"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
@@ -215,4 +216,30 @@ func TestDeleteEndUser(t *testing.T) {
 			t.Errorf("session %s still has events", sid)
 		}
 	}
+}
+
+func TestSDKTracksAccountDeletion(t *testing.T) {
+	t.Parallel()
+	server := instance(t, memStores(), 2, true)
+	client := sdkkernel.Client{BaseURL: server.URL, HTTP: server.Client(), Token: serviceToken(t)}
+	ctx := t.Context()
+	for range 2 {
+		if _, err := client.CreateSession(ctx, sdkkernel.CreateSessionRequest{EndUser: "u", TargetID: "dev"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, err := client.DeleteEndUser(ctx, "", "u")
+	if err != nil || id == "" {
+		t.Fatalf("missing deletion ID, err=%v", err)
+	}
+	eventually(t, "gateway confirms account cleanup", 15*time.Second, func() bool {
+		progress, err := client.GetDeletion(ctx, "", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if progress.RequestID != id || progress.Sessions != 2 {
+			t.Fatalf("wrong receipt, sessions=%d", progress.Sessions)
+		}
+		return progress.Done && progress.Completed == 2
+	})
 }

@@ -14,13 +14,14 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
 )
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增。
-const ProjectionVersion = 60
+const ProjectionVersion = 61
 
 // ErrSnapshotCorrupt 表示快照缓存字节损坏或与当前协议不兼容，读取方可按缓存未命中退回完整日志重放。
-var ErrSnapshotCorrupt = errors.New("session: corrupt snapshot")
+var ErrSnapshotCorrupt = snapshotcodec.ErrCorrupt
 
 // Snapshots 存放每个 Session 最新的投影快照缓存（不是事实源）。
 type Snapshots interface {
@@ -131,6 +132,9 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 	slices.SortFunc(snap.Schedules, func(a, b *v2.ScheduleSnapshot) int {
 		return strings.Compare(a.GetCreated().GetScheduleId(), b.GetCreated().GetScheduleId())
 	})
+	if len(s.Inputs) > 0 {
+		snap.Inputs = make([]*v2.InputSnapshot, 0, len(s.Inputs))
+	}
 	for _, in := range s.Inputs {
 		snap.Inputs = append(snap.Inputs, &v2.InputSnapshot{Id: in.ID, ExecId: in.ExecID, Steered: in.Steered})
 	}
@@ -147,6 +151,9 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
 	if snap.GetVersion() != ProjectionVersion {
 		return nil, fmt.Errorf("snapshot version %d, projection version %d", snap.GetVersion(), ProjectionVersion)
+	}
+	if len(snap.GetInputs()) > MaxRecentInputs {
+		return nil, errors.New("snapshot exceeds recent input window")
 	}
 	s := &State{
 		SessionID:           snap.GetSessionId(),
@@ -256,6 +263,9 @@ func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
 		s.Schedules[item.GetCreated().GetScheduleId()] = &Schedule{
 			Created: item.GetCreated(), Envelope: item.GetEnvelope(), Last: fromTS(item.GetLast()), NextDue: fromTS(item.GetNextDue()),
 		}
+	}
+	if n := len(snap.GetInputs()); n > 0 {
+		s.Inputs = make([]InputRef, 0, n)
 	}
 	for _, in := range snap.GetInputs() {
 		s.Inputs = append(s.Inputs, InputRef{ID: in.GetId(), ExecID: in.GetExecId(), Steered: in.GetSteered()})

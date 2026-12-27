@@ -133,12 +133,31 @@ func (m *TaintAccumulator) Take() TaintContext {
 	out.ConsentOrigins = slices.Compact(out.ConsentOrigins)
 	slices.Sort(out.UnboundOrigins)
 	out.UnboundOrigins = slices.Compact(out.UnboundOrigins)
-	slices.SortFunc(out.Sources, func(a, b SourceRef) int {
-		return cmp.Or(cmp.Compare(a.BusinessLine, b.BusinessLine), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID),
-			cmp.Compare(a.Epoch, b.Epoch), cmp.Compare(a.VersionRef, b.VersionRef))
-	})
-	out.Sources = slices.Compact(out.Sources)
+	out.Sources = sortSources(out.Sources)
 	return out
+}
+
+func compareSource(a, b SourceRef) int {
+	return cmp.Or(cmp.Compare(a.BusinessLine, b.BusinessLine), cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.ID, b.ID),
+		cmp.Compare(a.Epoch, b.Epoch), cmp.Compare(a.VersionRef, b.VersionRef))
+}
+
+func sortSources(refs []SourceRef) []SourceRef {
+	slices.SortFunc(refs, compareSource)
+	return slices.Compact(refs)
+}
+
+// authoritySources 只供读取。合并后的来源通常已有序且唯一，只有新增工件、乱序或重复时才需私有副本。
+func authoritySources(refs, artifacts []SourceRef) []SourceRef {
+	if len(artifacts) != 0 {
+		return sortSources(slices.Concat(refs, artifacts))
+	}
+	for i := 1; i < len(refs); i++ {
+		if compareSource(refs[i-1], refs[i]) >= 0 {
+			return sortSources(slices.Clone(refs))
+		}
+	}
+	return refs
 }
 
 func (t TaintContext) unboundOrigins() []string {

@@ -23,6 +23,10 @@ import (
 
 const MaxApprovalTTL = 5 * time.Minute
 
+// Preparer 在披露授权通过后，按稳定的效果 ID 取得不可变命令与审批展示清单。
+// 实现必须只读，同一请求可能因提交中断被重试。
+type Preparer func(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error)
+
 type ContentCheck func(context.Context, *v2.SafetyProjection) error
 
 type ApprovalTarget struct {

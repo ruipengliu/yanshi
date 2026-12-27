@@ -118,8 +118,8 @@ func Memory(clk clock.Clock) Stores {
 	watch := newMemAuthorityWatch()
 	o := memoutbox.New()
 	inputs := inputindex.NewMem()
-	l, q := memlog.NewWithOutboxAndInputs(o, inputs), memqueue.New(clk)
 	d := lifecycle.NewMemDeletionsWithOutbox(o)
+	l, q := memlog.NewWithStores(d, inputs), memqueue.New(clk)
 	d.OnChange = func(sid, eu string) {
 		watch.notifySession(sid)
 		watch.notifyEndUser(eu)
@@ -311,8 +311,9 @@ func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
 	if s.Log == nil || s.Effects == nil || s.ProposalReceipts == nil || (s.pgPool == nil && s.memTx == nil) {
 		return nil
 	}
-	return func(ctx context.Context, sid string, fn func(context.Context, service.ExecutionStores) error) error {
-		store := *base
+	return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+		sid := scope.SessionID
+		store := *base.TransactionView()
 		store.Log, store.Waking, store.Deletions = s.Log, s.Waking, s.Deletions
 		// 分片路由已选定，快照与日志使用同一个后端，事务内只读快照；若 base 显式关闭快照则保持关闭。
 		if base.Snapshots != nil {
@@ -320,27 +321,21 @@ func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
 		} else {
 			store.Snapshots = nil
 		}
-		store.DisableSnapshotWrite = true
-		store.Outbox, store.Interactions = nil, nil
 		exec := service.ExecutionStores{Store: &store, Proposals: s.ProposalReceipts, Effects: s.Effects, Summaries: s.Summaries, Interactions: s.Interactions}
 		if s.pgPool != nil {
-			var committedGen uint64
-			err := pg.BeginSessionTx(ctx, s.pgPool, sid, func(txCtx context.Context, _ pgx.Tx) error {
+			return pg.BeginSessionTx(ctx, s.pgPool, sid, func(txCtx context.Context, _ pgx.Tx) error {
+				if log, ok := s.Log.(*pglog.Log); ok && log.UsesPool(s.pgPool) && log.CoversDeletions(s.Deletions) {
+					exec.DeletionGuard = log
+				}
 				if err := fn(txCtx, exec); err != nil {
 					return err
 				}
 				state := pg.SessionState(txCtx, s.pgPool)
-				if _, ok := s.Deletions.(pglifecycle.Deletions); ok && state != nil &&
-					state.TombstoneCleanAtMarkGen != 0 && state.TombstoneCleanAtMarkGen == pglifecycle.SnapshotMarkGen() {
-					committedGen = state.TombstoneCleanAtMarkGen
+				if exec.DeletionGuard != nil && state != nil && state.LiveSessions[sid] {
 					return nil
 				}
 				return checkTombstone(txCtx, s.Deletions, sid)
 			})
-			if err == nil && committedGen != 0 && committedGen == pglifecycle.SnapshotMarkGen() {
-				service.MarkExecutionTombstoneClean(ctx, committedGen)
-			}
-			return err
 		}
 		return s.memTx.Run(ctx, sid, func(txCtx context.Context) error {
 			commit := func(txCtx context.Context) error {

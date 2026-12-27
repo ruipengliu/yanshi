@@ -12,9 +12,11 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 // EffectDispatchAdapter 是 L0 注册的派发端。接收方在执行前仍须核对命令、凭证和截止时间。
@@ -54,10 +56,8 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 	if err != nil {
 		return err
 	}
-	var rootSessionID string
 	if budgeted {
-		rootSessionID, err = s.checkEffectBudgetForDispatchWith(ctx, st, row)
-		if err != nil {
+		if _, err := s.checkEffectBudgetForDispatchWith(ctx, st, row); err != nil {
 			return err
 		}
 	}
@@ -71,7 +71,7 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 		return err
 	}
 	var sent effect.Effect
-	err = s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	_, _, err = s.updateExecutionWithState(ctx, sid, st, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		track, ok := st.EffectStates.Lookup(effectID)
 		if st.Closed != nil || track.Dispatched || st.Seq != checkedAt {
 			return session.Decision{}, ErrConflict
@@ -125,19 +125,10 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 	if err != nil {
 		return err
 	}
-	openSt, openRow, err := s.checkDispatchStillOpen(ctx, sid, key)
-	if err != nil {
+	if err := s.recheckDelivery(ctx, sent, command, &proof); err != nil {
 		return err
 	}
-	if rootSessionID != "" && rootSessionID != sid {
-		if err := s.checkExecutionDeletion(ctx, rootSessionID); err != nil {
-			return err
-		}
-	}
-	if _, err := s.checkEffectDisclosureWith(ctx, openSt, openRow, adapter.ID, command, &proof); err != nil {
-		return err
-	}
-	remaining := sent.ReconcileUntil.Sub(s.Store.Clock.Now())
+	remaining := sent.NextReconcileAt.Sub(s.Store.Clock.Now())
 	if remaining <= 0 {
 		return effect.ErrTransition
 	}
@@ -329,28 +320,84 @@ func (s *Service) authorizeEffectDispatch(ctx context.Context, ledger effect.Eff
 	return s.EffectApproval.VerifyDispatch(ctx, s.KernelKeys, proof.Token, command)
 }
 
-func (s *Service) checkDispatchStillOpen(ctx context.Context, sid string, key effect.Key) (*session.State, effect.Effect, error) {
-	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
-		return nil, effect.Effect{}, err
+// RecheckEffectRetry 绑定这次领取或重投的账本记录，不能用同一键的最新记录替旧投递做授权。
+func (s *Service) RecheckEffectRetry(ctx context.Context, row effect.Effect) error {
+	return s.recheckDelivery(ctx, row, effect.ApprovalInput{}, nil)
+}
+
+// 派发标记已经提交，其他效果仍可在交付前追加结果。只有日志向前推进才重读，
+// 每轮重新核对整套权限。账本代次变化、钩子拒绝或实际调用出错都不在这里重试。
+func (s *Service) recheckDelivery(ctx context.Context, sent effect.Effect, command effect.ApprovalInput, proof *effect.ApprovalProof) error {
+	if s.Store == nil || s.Store.Clock == nil || s.Effects == nil {
+		return ErrExecutionConfiguration
 	}
-	st, err := s.Store.Load(ctx, sid)
+	if err := txscope.RequireOutside(ctx); err != nil {
+		return err
+	}
+	// 限制一个交付连续占用工作协程的轮次。持续写入时保留已提交的派发记录，交给对账器。
+	const maxChecks = 8
+	for range maxChecks {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		st, err := s.loadVisible(ctx, sent.SessionID)
+		if err != nil {
+			return err
+		}
+		if !st.EffectStates.Get(sent.EffectID).Dispatched || !executionSourceRunOpen(st, st.Executions.Get(sent.ExecID)) {
+			return ErrConflict
+		}
+		if err := s.requireDelivery(ctx, sent); err != nil {
+			return err
+		}
+		var root string
+		if isBudgetedEffect(sent.EffectID) {
+			root, err = s.checkEffectBudgetForDispatchWith(ctx, st, sent)
+			if err != nil {
+				return err
+			}
+		}
+		if err := s.checkLiveHead(ctx, st); errors.Is(err, eventlog.ErrConflict) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if _, err := s.evaluateEffectDisclosure(ctx, st, sent, sent.AdapterID, command, proof); err != nil {
+			return err
+		}
+		// 钩子可能跨过取消、撤权或另一轮投递。账本更新不一定会推进会话日志。
+		if err := s.requireDelivery(ctx, sent); err != nil {
+			return err
+		}
+		if root != "" && root != sent.SessionID {
+			if err := s.checkExecutionDeletion(ctx, root); err != nil {
+				return err
+			}
+		}
+		if err := s.checkLiveHead(ctx, st); errors.Is(err, eventlog.ErrConflict) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if sent.ApprovalProofID != "" {
+			if err := sent.CheckDispatchApproval(st.Created.GetBusinessLine(), s.KernelKeys); err != nil {
+				return err
+			}
+		}
+		return ctx.Err()
+	}
+	return ErrConflict
+}
+
+func (s *Service) requireDelivery(ctx context.Context, sent effect.Effect) error {
+	row, err := s.Effects.Get(ctx, sent.Key)
 	if err != nil {
-		return nil, effect.Effect{}, err
+		return err
 	}
-	if st.Created == nil || st.Closed != nil || !st.EffectStates.Get(key.EffectID).Dispatched {
-		return nil, effect.Effect{}, ErrConflict
+	if row != sent || !dispatchable(row, s.Store.Clock.Now()) {
+		return ErrConflict
 	}
-	row, err := s.Effects.Get(ctx, key)
-	if err != nil {
-		return nil, effect.Effect{}, err
-	}
-	if row.CancelDisposition != effect.CancelNone || row.OutcomeKnowledge != effect.Pending || !s.Store.Clock.Now().Before(row.ReconcileUntil) {
-		return nil, effect.Effect{}, ErrConflict
-	}
-	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
-		return nil, effect.Effect{}, err
-	}
-	return st, row, nil
+	return nil
 }
 
 // AuthorizeEffectRetry 在对账器重投前复查已固化的披露约束；对账器独立校验绑定的批准凭证。

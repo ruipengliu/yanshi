@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -334,8 +333,8 @@ func interactionResponseTaintMatches(prior *v2.EventEnvelope, provenance v2.Prov
 }
 
 func isInteractionEffect(st *session.State, id string) bool {
-	var binding disclosureBinding
-	return json.Unmarshal(st.EffectStates.Get(id).Disclosure, &binding) == nil && binding.Kind == v2.EffectKind_EFFECT_KIND_INTERACTION
+	binding, err := effectDisclosure(st, id)
+	return err == nil && binding.Kind == v2.EffectKind_EFFECT_KIND_INTERACTION
 }
 
 func interactionEffect(ctx context.Context, stores ExecutionStores, st *session.State, key effect.Key) (effect.Effect, error) {

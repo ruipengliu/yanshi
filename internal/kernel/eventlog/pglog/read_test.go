@@ -11,6 +11,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
 
@@ -83,6 +84,54 @@ func BenchmarkReadEvents(b *testing.B) {
 				if err != nil || len(rows) != tc.n {
 					b.Fatalf("读取日志条数 %d: %v", len(rows), err)
 				}
+			}
+		})
+	}
+}
+
+// 查询使用行键定位，公开订阅和增量重放使用消息中的身份。行与消息不能各自可信却彼此矛盾。
+func TestReadersRejectBrokenEventIdentity(t *testing.T) {
+	ctx := t.Context()
+	pool, n := pgtest.Fresh(t)
+	log := pglog.New(pool, n)
+	for _, name := range []string{"session", "sequence", "row", "gap"} {
+		t.Run(name, func(t *testing.T) {
+			batch := messageBatch(3, 17)
+			if _, err := log.Append(ctx, name, 0, nil, batch...); err != nil {
+				t.Fatal(err)
+			}
+			bad := proto.CloneOf(batch[2])
+			seq := 3
+			switch name {
+			case "session":
+				bad.SessionId = "another"
+			case "sequence":
+				bad.Seq = 4
+			case "row":
+				seq = 4
+			case "gap":
+				seq = 4
+				bad.Seq = 4
+			}
+			raw, err := proto.Marshal(bad)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tag, err := pool.Exec(ctx, `UPDATE events SET seq=$1,data=$2 WHERE session_id=$3 AND seq=3`, seq, raw, name)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("fixture %v: %v", tag, err)
+			}
+			if got, err := log.Read(ctx, name, 1, 10); err == nil || len(got) > 0 {
+				t.Errorf("Read returned a partial or inconsistent log, rows=%d err=%v", len(got), err)
+			}
+			if _, got, _, err := log.LoadProjection(ctx, name, true, true); err == nil || len(got) > 0 {
+				t.Errorf("LoadProjection returned a partial or inconsistent log, rows=%d err=%v", len(got), err)
+			}
+			if got, err := log.SyncProjection(ctx, lifecycle.Scope{SessionID: name}, 1); err == nil || len(got.Events) > 0 {
+				t.Errorf("SyncProjection returned a partial or inconsistent log, rows=%d err=%v", len(got.Events), err)
+			}
+			if got, err := log.Read(ctx, name, 0, 2); err != nil || len(got) != 2 {
+				t.Errorf("valid prefix rows=%d err=%v", len(got), err)
 			}
 		})
 	}

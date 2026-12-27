@@ -3,11 +3,12 @@ package pgsnapshot_test
 import (
 	"context"
 	"errors"
-	"strings"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
@@ -16,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshottest"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 func TestGetInExecutionTransaction(t *testing.T) {
@@ -36,11 +38,11 @@ func TestGetInExecutionTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	txCtx := pg.WithTx(ctx, pool, tx)
-	if err := s.Put(txCtx, &v2.SessionSnapshot{SessionId: id, Seq: 2}); err == nil || !strings.Contains(err.Error(), "another pool") {
-		t.Fatalf("Put inside execution tx = %v, want pool error", err)
+	if err := s.Put(txCtx, &v2.SessionSnapshot{SessionId: id, Seq: 2}); !errors.Is(err, txscope.ErrInTransaction) {
+		t.Fatalf("Put inside execution tx = %v, want txscope.ErrInTransaction", err)
 	}
-	if err := s.Delete(txCtx, id); err == nil || !strings.Contains(err.Error(), "another pool") {
-		t.Fatalf("Delete inside execution tx = %v, want pool error", err)
+	if err := s.Delete(txCtx, id); !errors.Is(err, txscope.ErrInTransaction) {
+		t.Fatalf("Delete inside execution tx = %v, want txscope.ErrInTransaction", err)
 	}
 	if snap, err := s.Get(txCtx, id); err != nil || snap.GetSeq() != 1 {
 		t.Fatalf("Get = %v, %v", snap, err)
@@ -87,4 +89,57 @@ func TestSnapshotDeletionBarrier(t *testing.T) {
 			t.Errorf("session_snapshots after Complete: %d rows", count)
 		}
 	})
+}
+
+func TestStoredSnapshotValidatesRowIdentity(t *testing.T) {
+	pool, _ := pgtest.Fresh(t)
+	s := pgsnapshot.Store{Pool: pool}
+	ctx := t.Context()
+	id := "ses_v1_000_000_identity"
+	snap := &v2.SessionSnapshot{Version: session.ProjectionVersion, SessionId: id, Seq: 17, Created: &v2.SessionCreated{BusinessLine: "biz", EndUser: "u"}}
+	if err := s.Put(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		"UPDATE session_snapshots SET seq=-1 WHERE session_id=$1",
+		"UPDATE session_snapshots SET seq=0 WHERE session_id=$1",
+		"UPDATE session_snapshots SET seq=18 WHERE session_id=$1",
+		"UPDATE session_snapshots SET seq=17,session_id='ses_v1_000_000_other' WHERE session_id=$1",
+	} {
+		if _, err := pool.Exec(ctx, query, id); err != nil {
+			t.Fatal(err)
+		}
+		var storedID string
+		if err := pool.QueryRow(ctx, "SELECT session_id FROM session_snapshots").Scan(&storedID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.Get(ctx, storedID); got != nil || !errors.Is(err, session.ErrSnapshotCorrupt) {
+			t.Error("snapshot row does not match its payload")
+		}
+	}
+}
+
+func TestRepetitiveSnapshotReducesTransfer(t *testing.T) {
+	pool, _ := pgtest.Fresh(t)
+	s := pgsnapshot.Store{Pool: pool}
+	ctx := t.Context()
+	id := "ses_v1_000_000_large"
+	snap := &v2.SessionSnapshot{Version: session.ProjectionVersion, SessionId: id, Seq: 2000, Created: &v2.SessionCreated{BusinessLine: "biz", EndUser: "u"}}
+	for i := range 1000 {
+		snap.Executions = append(snap.Executions, &v2.ExecutionSnapshot{ExecId: fmt.Sprintf("exec_%d", i), BizVersion: "contract-version", ExecEpoch: 1, StartSeq: uint64(i + 1), Status: "done"})
+	}
+	if err := s.Put(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(ctx, id)
+	if err != nil || !proto.Equal(got, snap) {
+		t.Fatal("snapshot round trip changed contents")
+	}
+	var transfer int
+	if err := pool.QueryRow(ctx, "SELECT octet_length(data) FROM session_snapshots WHERE session_id=$1", id).Scan(&transfer); err != nil {
+		t.Fatal(err)
+	}
+	if transfer >= proto.Size(snap)/2 {
+		t.Errorf("repetitive snapshot wire bytes=%d raw=%d", transfer, proto.Size(snap))
+	}
 }

@@ -1,0 +1,12 @@
+[
+  {"name":"explicit","accept":"application/x-ndjson, application/json","stream":true,"terminal":true},
+  {"name":"json","accept":"application/json","stream":false,"terminal":true},
+  {"name":"wildcard","accept":"*/*","stream":false,"terminal":true},
+  {"name":"case_and_params","accept":"APPLICATION/X-NDJSON; charset=utf-8; q=0.7","stream":true,"terminal":true},
+  {"name":"zero_quality","accept":"application/x-ndjson;q=0, application/json","stream":false,"terminal":true},
+  {"name":"invalid_quality","accept":"application/x-ndjson;q=abc","stream":false,"terminal":true},
+  {"name":"invalid_suffix","accept":"application/x-ndjson-extra","stream":false,"terminal":true},
+  {"name":"invalid_prefix","accept":"not-application/x-ndjson","stream":false,"terminal":true},
+  {"name":"terminal_overflow","accept":"application/x-ndjson","size":8388508,"stream":true,"terminal":false},
+  {"name":"delta_overflow","accept":"application/x-ndjson","size":8388608,"stream":true,"terminal":false,"overflow":true}
+]

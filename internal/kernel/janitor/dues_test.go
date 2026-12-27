@@ -59,7 +59,7 @@ func TestSweepPromotesDues(t *testing.T) {
 				q.err = errors.New("promotion failed")
 			}
 			j := e.core.Janitor("j", sandbox.NewFake(), nil, 0)
-			j.Queues = map[string]workqueue.Queue{"sessions": q}
+			j.WorkQueue = q
 			j.PromoteBudget = tc.budget
 			err := j.Sweep(context.Background())
 			if !errors.Is(err, q.err) {

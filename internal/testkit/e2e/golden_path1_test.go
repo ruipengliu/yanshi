@@ -20,6 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/outbox/outboxtest"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
@@ -574,12 +575,17 @@ func (g *goldenPath) assertEvidenceWithCancel(p goldenPayment, receipt string, k
 	if seq == 0 {
 		g.t.Fatalf("missing evidence for receipt %s", receipt)
 	}
-	req := outbox.Request{BusinessLine: goldenLine, Kinds: []outbox.Kind{kind}}
-	page, err := g.stores.Outbox.Read(g.ctx, req)
+	// 提交后立刻检查物理行。消费者还要等安全水位越过本次事务，两种保证分别断言。
+	rows, err := g.stores.Outbox.List(g.ctx, goldenLine)
 	goldenMust(g.t, err)
-	if len(page.Events) != 1 || page.Events[0].SessionID != g.sid || page.Events[0].CallID != p.command.EffectID ||
-		page.Events[0].Seq != seq || page.Events[0].Kind != kind {
-		g.t.Fatalf("wrong %s envelope at evidence seq %d: %+v", kind, seq, page.Events)
+	rows = slices.DeleteFunc(rows, func(e outbox.Envelope) bool { return e.Kind != kind })
+	if len(rows) != 1 || rows[0].SessionID != g.sid || rows[0].CallID != p.command.EffectID || rows[0].Seq != seq {
+		g.t.Fatalf("wrong %s envelope at evidence seq %d, count=%d", kind, seq, len(rows))
+	}
+	req := outbox.Request{BusinessLine: goldenLine, Kinds: []outbox.Kind{kind}}
+	page := outboxtest.Published(g.t, g.stores.Outbox, req, 1)
+	if !slices.Equal(page.Events, rows) {
+		g.t.Fatalf("published %s envelope differs from committed row at seq %d", kind, seq)
 	}
 	return seq
 }

@@ -1,0 +1,15 @@
+[
+  {"name":"empty","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v"},"status":200},
+  {"name":"merged","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v","stateRev":"8","consumedSeq":"2","factsThrough":"8","supersededFacts":[{"fromSeq":"3","throughSeq":"4"},{"fromSeq":"6","throughSeq":"7"}],"newFacts":[{"sessionId":"s","seq":"5"},{"sessionId":"s","seq":"8"}]},"status":200},
+  {"name":"large_range","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v","factsThrough":"18446744073709551615","supersededFacts":[{"fromSeq":"1","throughSeq":"18446744073709551615"}]},"status":200},
+  {"name":"missing_version","request":{"sessionId":"s","execId":"x","execEpoch":"1"},"status":400},
+  {"name":"zero_epoch","request":{"sessionId":"s","execId":"x","execEpoch":"0","bizVersion":"v"},"status":400},
+  {"name":"ambiguous_snapshot","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v","exactSnapshot":"YQ==","exactSnapshotArtifactRef":"ref"},"status":400},
+  {"name":"past_bound","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v","consumedSeq":"1"},"status":400},
+  {"name":"gap","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v","factsThrough":"2","newFacts":[{"sessionId":"s","seq":"2"}]},"status":400},
+  {"name":"tail","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v","factsThrough":"2","newFacts":[{"sessionId":"s","seq":"1"}]},"status":400},
+  {"name":"foreign","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v","factsThrough":"1","newFacts":[{"sessionId":"other","seq":"1"}]},"status":400},
+  {"name":"overlap","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v","factsThrough":"2","newFacts":[{"sessionId":"s","seq":"2"}],"supersededFacts":[{"fromSeq":"1","throughSeq":"2"}]},"status":400},
+  {"name":"bad_range","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v","factsThrough":"3","supersededFacts":[{"fromSeq":"1","throughSeq":"4"}]},"status":400},
+  {"name":"unsupported","request":{"sessionId":"s","execId":"x","execEpoch":"1","bizVersion":"v","factsThrough":"1","newFacts":[{"sessionId":"s","seq":"1","envelope":{"mandatory":[{"kind":"unknown","version":1}]}}]},"status":422}
+]

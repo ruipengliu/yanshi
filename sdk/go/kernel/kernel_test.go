@@ -205,3 +205,37 @@ func TestCallPrepareHandler(t *testing.T) {
 		t.Fatalf("unexpected response: %+v err=%v", out, err)
 	}
 }
+
+func TestStandaloneAndMountedDecidersEnforceDeclaredKinds(t *testing.T) {
+	body, err := protojson.Marshal(&v2.DecideRequest{SessionId: "s", ExecId: "e", ExecEpoch: 1, BizVersion: "v", FactsThrough: 1, NewFacts: []*v2.Event{
+		{SessionId: "s", Seq: 1, Envelope: &v2.EventEnvelope{Mandatory: []*v2.MandatoryConstraint{{Kind: "private", Version: 1}}}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		validator v2.MandatoryValidator
+		want      int
+	}{
+		{"undeclared", func(*v2.MandatoryConstraint) bool { return true }, http.StatusUnprocessableEntity},
+		{"missing validator", nil, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			h := kernel.DeciderHandler{SupportedMandatoryKinds: []string{"public"}, Mandatory: tc.validator, Decide: func(context.Context, *v2.DecideRequest, kernel.DraftWriter) (*v2.Proposal, error) {
+				calls++
+				return nil, nil
+			}}
+			for _, handler := range []http.Handler{h.Handler(), h.DecideHTTPHandler()} {
+				req := httptest.NewRequest(http.MethodPost, "/decide", bytes.NewReader(body))
+				req.Header.Set("Content-Type", kernel.ContentTypeJSON)
+				w := httptest.NewRecorder()
+				handler.ServeHTTP(w, req)
+				if w.Code != tc.want || calls != 0 {
+					t.Errorf("status=%d calls=%d want=%d", w.Code, calls, tc.want)
+				}
+			}
+		})
+	}
+}

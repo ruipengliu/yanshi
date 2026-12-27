@@ -15,6 +15,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 )
@@ -22,7 +23,7 @@ import (
 type Log struct {
 	mu           sync.Mutex
 	sessions     map[string]*stream
-	outbox       *memoutbox.Store
+	deletions    *lifecycle.MemDeletions
 	inputs       inputindex.Store
 	interactions *interaction.Mem
 }
@@ -36,11 +37,12 @@ type stream struct {
 func New() *Log { return NewWithOutbox(memoutbox.New()) }
 
 func NewWithOutbox(o *memoutbox.Store) *Log {
-	return NewWithOutboxAndInputs(o, inputindex.NewMem())
+	return NewWithStores(lifecycle.NewMemDeletionsWithOutbox(o), inputindex.NewMem())
 }
 
-func NewWithOutboxAndInputs(o *memoutbox.Store, inputs inputindex.Store) *Log {
-	return &Log{sessions: map[string]*stream{}, outbox: o, inputs: inputs, interactions: interaction.NewMem()}
+// NewWithStores 让追加、索引、信封和删除共用提交边界。
+func NewWithStores(d *lifecycle.MemDeletions, inputs inputindex.Store) *Log {
+	return &Log{sessions: map[string]*stream{}, deletions: d, inputs: inputs, interactions: interaction.NewMem()}
 }
 
 // WithInputIndex 在装配日志时设置索引。
@@ -81,11 +83,14 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	s := l.stream(sessionID)
-	if uint64(len(s.events)) != expectedSeq {
+	var head uint64
+	if s := l.sessions[sessionID]; s != nil {
+		head = uint64(len(s.events))
+	}
+	if head != expectedSeq {
 		return 0, eventlog.ErrConflict
 	}
-	err := l.outbox.Commit(ctx, envelopes, func() error {
+	err := l.deletions.CommitLive(ctx, sessionID, envelopes, func() error {
 		if err := l.interactions.CommitAppend(sessionID, expectedSeq, events, func() error {
 			if l.inputs != nil {
 				return l.inputs.IndexAppend(ctx, sessionID, expectedSeq, events)
@@ -94,6 +99,7 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 		}); err != nil {
 			return err
 		}
+		s := l.stream(sessionID)
 		for i, e := range events {
 			e.SessionId = sessionID
 			e.Seq = expectedSeq + uint64(i) + 1
@@ -108,7 +114,7 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 	if err != nil {
 		return 0, err
 	}
-	return uint64(len(s.events)), nil
+	return head + uint64(len(events)), nil
 }
 
 // Waking 返回日志与 q 的原子组合（eventlog.WakingLog）：追加在队列锁内完成，成功才入队。

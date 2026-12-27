@@ -244,7 +244,8 @@ func TestWorkerTurnPostgresRTTBudget(t *testing.T) {
 			Intents:          []*v2.EffectIntent{makeOutputIntent(t, "reply-1", "user", "hello breakdown")},
 		}
 		tracer.reset()
-		if _, _, err := core.Service.SubmitProposalWithState(t.Context(), st, proposal, nil); err != nil {
+		_, write, err := core.Service.SubmitProposalWithState(t.Context(), st, proposal, nil)
+		if err != nil {
 			t.Fatalf("SubmitProposalWithState failed: %v", err)
 		}
 		subRTTs, subOps := tracer.snapshot()
@@ -254,7 +255,7 @@ func TestWorkerTurnPostgresRTTBudget(t *testing.T) {
 		}
 
 		tracer.reset()
-		handled, _, err := core.DispatchPendingEffectWithEvents(t.Context(), st, execID)
+		handled, _, err := core.DispatchPendingEffectWithEvents(t.Context(), st, execID, write)
 		if err != nil || !handled {
 			t.Fatalf("DispatchPendingEffectWithEvents handled=%v err=%v", handled, err)
 		}

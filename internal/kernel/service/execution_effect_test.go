@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/authority"
@@ -22,8 +24,8 @@ func TestRetryRejectsInvalidPersistedDisclosure(t *testing.T) {
 		name, data string
 		want       error
 	}{
-		{"legacy", "{} \n", nil},
-		{"matching", `{"ReceiverID":"peer","PolicyVersion":"v1","Operation":"send","CanonicalizerVersion":"jcs"}`, nil},
+		{"incomplete", "{} \n", policy.ErrDenied},
+		{"missing_scope", `{"ReceiverID":"peer","PolicyVersion":"v1","Operation":"send","CanonicalizerVersion":"jcs"}`, policy.ErrDenied},
 		{"receiver_changed", `{"ReceiverID":"old"}`, policy.ErrDenied},
 		{"policy_changed", `{"PolicyVersion":"old"}`, policy.ErrDenied},
 		{"operation_changed", `{"Operation":"old"}`, policy.ErrDenied},
@@ -138,5 +140,41 @@ func TestProposalRejectsStreamCommand(t *testing.T) {
 	resp, err := s.SubmitProposal(t.Context(), sid, p, nil)
 	if resp != nil || !errors.Is(err, service.ErrInvalid) || !strings.Contains(err.Error(), "EFFECT_KIND_STREAM_COMMAND") {
 		t.Fatalf("SubmitProposal: response=%v err=%v", resp, err)
+	}
+}
+
+// 已落库的有效授权也只能用于当时审核的目标和规则。
+func TestRetryChecksCurrentDisclosureIdentity(t *testing.T) {
+	for _, field := range []string{"receiver", "policy", "operation", "canonicalizer", "missing_receiver", "missing_policy"} {
+		t.Run(field, func(t *testing.T) {
+			f := planControlled(t, effect.CapabilityAdapterID, false, false)
+			ctx := t.Context()
+			if err := f.s.AuthorizeEffectRetry(ctx, f.key); err != nil {
+				t.Fatalf("matching binding: %v", err)
+			}
+			resolve := f.s.ResolveEffect
+			f.s.ResolveEffect = func(ctx context.Context, st *session.State, in *v2.EffectIntent) (service.EffectPolicy, error) {
+				rules, err := resolve(ctx, st, in)
+				switch field {
+				case "receiver":
+					rules.ReceiverID = "other"
+				case "policy":
+					rules.PolicyVersion = "p3"
+				case "operation":
+					rules.Operation = "other"
+				case "canonicalizer":
+					rules.Capability = proto.CloneOf(rules.Capability)
+					rules.Capability.CanonicalizerVersion = "other"
+				case "missing_receiver":
+					rules.ReceiverID = ""
+				case "missing_policy":
+					rules.PolicyVersion = ""
+				}
+				return rules, err
+			}
+			if err := f.s.AuthorizeEffectRetry(ctx, f.key); !errors.Is(err, policy.ErrDenied) {
+				t.Fatalf("changed binding accepted: %v", err)
+			}
+		})
 	}
 }

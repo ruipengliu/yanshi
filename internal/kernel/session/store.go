@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"math"
 	"slices"
 	"strings"
@@ -14,13 +15,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
 
 // Store 是读写 Session 日志的唯一入口：写入前用投影校验，写入后同步本地投影。
@@ -30,7 +29,7 @@ type Store struct {
 	Clock clock.Clock
 
 	// Snapshots 非空时，Load 从最新快照加上其后的日志恢复投影；加载时若快照之后的事件
-	// 达到 SnapshotEvery（默认 200）条，就写入新快照。
+	// 达到 SnapshotEvery 条，就写入新快照。默认首轮错峰，之后每 200 条一次。
 	Snapshots     Snapshots
 	SnapshotEvery int
 	// DisableSnapshotWrite 用于事务内的 Store 副本，确保回调直接调用 Load 也不会写回。
@@ -45,20 +44,30 @@ type Store struct {
 	Waking eventlog.WakingLog
 }
 
-func isIntegratedSnapshots(snaps Snapshots) bool {
+// TransactionView 让事务内的读写共用日志和快照源，写回快照与删除复查由事务边界负责。
+func (s *Store) TransactionView() *Store {
+	if s.DisableSnapshotWrite && s.Interactions == nil && s.Outbox == nil {
+		return s
+	}
+	view := *s
+	view.DisableSnapshotWrite = true
+	view.Interactions, view.Outbox = nil, nil
+	return &view
+}
+
+// IntegratedSnapshots 报告日志能否在同一次读取中使用配置的快照源。
+func IntegratedSnapshots(log eventlog.Log, snaps Snapshots) bool {
 	if snaps == nil {
 		return true
 	}
-	intg, ok := snaps.(interface{ IntegratedWithLog() bool })
-	return ok && intg.IntegratedWithLog()
+	intg, ok := snaps.(interface{ IntegratedWithLog(eventlog.Log) bool })
+	return ok && intg.IntegratedWithLog(log)
 }
 
-func isIntegratedDeletions(d lifecycle.Deletions) bool {
-	if d == nil {
-		return false
-	}
-	intg, ok := d.(interface{ IntegratedWithSessionShard() bool })
-	return ok && intg.IntegratedWithSessionShard()
+// CoversDeletions 报告日志是否与指定的删除记录使用同一存储边界。
+func (s *Store) CoversDeletions(d lifecycle.Deletions) bool {
+	guard, ok := s.Log.(eventlog.DeletionGuard)
+	return ok && guard.CoversDeletions(d)
 }
 
 // Load 读取 Session 并投影。Session 不存在时返回 Seq 为 0 的空状态；已标墓碑但尚未清理日志的会话仍会完整重放，供 Janitor 等内部流程使用。
@@ -75,55 +84,81 @@ func (s *Store) Load(ctx context.Context, sessionID string) (*State, error) {
 	return st, nil
 }
 
-// LoadLive 面向对外读路径：在底层日志支持 ProjectionLoader 且快照共库时
-// 在单次 SQL 往返中短路已标墓碑的会话并返回墓碑状态（deleted）与是否已核验墓碑（deletedChecked）。
-func (s *Store) LoadLive(ctx context.Context, sessionID string) (*State, bool, bool, error) {
-	st, baseSeq, deleted, deletedChecked, err := s.loadReadOnly(ctx, sessionID, true)
+// LifecycleScope 从会话自身取归属，不接收订阅者或外部决策器给出的用户身份。
+func (st *State) LifecycleScope() lifecycle.Scope {
+	return lifecycle.Scope{SessionID: st.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()}
+}
+
+// LoadLive 在发布投影或写回快照前核对权威删除记录。只有同一存储的联合查询才能代替复查。
+func (s *Store) LoadLive(ctx context.Context, sessionID string, deletions lifecycle.Deletions) (*State, error) {
+	st, baseSeq, deleted, checked, err := s.loadReadOnly(ctx, sessionID, true)
 	if err != nil {
-		return nil, false, false, err
+		return nil, err
+	}
+	if !deleted && deletions != nil {
+		if !checked || !s.CoversDeletions(deletions) {
+			deleted, err = lifecycle.Deleted(ctx, deletions, sessionID)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if !deleted && st.Created != nil {
+		deleted, err = lifecycle.EndUserDeleted(ctx, deletions, st.Created.GetBusinessLine(), st.Created.GetEndUser())
+		if err != nil {
+			return nil, err
+		}
 	}
 	if deleted {
-		return &State{SessionID: sessionID}, true, deletedChecked, nil
+		return nil, ErrGone
 	}
 	if err := s.SnapshotIfDue(ctx, st, baseSeq); err != nil {
-		return nil, false, deletedChecked, err
+		return nil, err
 	}
-	return st, false, deletedChecked, nil
+	return st, nil
 }
 
 // LoadReadOnly 与 Load 共用锚点校验和重放，但不写快照或复查删除记录。
 // 返回的基准序号是实际采用的快照序号，全量重放时为 0。
 func (s *Store) LoadReadOnly(ctx context.Context, sessionID string) (*State, uint64, error) {
-	st, baseSeq, _, _, err := s.loadReadOnly(ctx, sessionID, false)
+	st, baseSeq, deleted, _, err := s.loadReadOnly(ctx, sessionID, true)
+	if deleted {
+		return nil, 0, ErrGone
+	}
 	return st, baseSeq, err
 }
 
 // LoadOrSyncReadOnly 在 known 有效且日志支持 SyncProjection 时，用单次 SQL 往返核验锚点、
 // 墓碑与槽位围栏并仅重放增量事件；否则退回 LoadReadOnly。
-func (s *Store) LoadOrSyncReadOnly(ctx context.Context, sessionID string, known *State) (*State, uint64, error) {
-	if known != nil && known.SessionID == sessionID && known.Created != nil && known.Seq > 0 {
-		if loader, ok := s.Log.(eventlog.ProjectionLoader); ok {
-			events, anchorOK, deleted, err := loader.SyncProjection(ctx, sessionID, known.Seq)
-			if err != nil {
-				return nil, 0, err
-			}
-			if deleted {
-				return nil, 0, ErrGone
-			}
-			if anchorOK {
-				if len(events) == 0 {
-					return known.Clone(), known.Seq, nil
-				}
-				st := known.Clone()
-				if err := replay(st, events); err != nil {
-					return nil, 0, err
-				}
-				metrics.SessionLoadEvents.WithLabelValues().Observe(float64(len(events)))
-				return st, st.Seq, nil
-			}
+func (s *Store) LoadOrSyncReadOnly(ctx context.Context, scope lifecycle.Scope, known *State) (*State, uint64, error) {
+	sessionID := scope.SessionID
+	loader, ok := s.Log.(eventlog.ProjectionLoader)
+	if !ok || !IntegratedSnapshots(s.Log, s.Snapshots) || known == nil || known.SessionID != sessionID || known.Created == nil || known.Seq == 0 {
+		if gone, err := lifecycle.EndUserDeleted(ctx, s.Deletions, scope.BusinessLine, scope.EndUser); err != nil {
+			return nil, 0, err
+		} else if gone {
+			return nil, 0, ErrGone
 		}
+		return s.LoadReadOnly(ctx, sessionID)
 	}
-	return s.LoadReadOnly(ctx, sessionID)
+	delta, err := loader.SyncProjection(ctx, scope, known.Seq)
+	if err != nil {
+		return nil, 0, err
+	}
+	if delta.Deleted {
+		return nil, 0, ErrGone
+	}
+	if !delta.AnchorOK {
+		return s.LoadReadOnly(ctx, sessionID)
+	}
+	st := known.Clone()
+	if err := replay(st, delta.Events); err != nil {
+		return nil, 0, err
+	}
+	if len(delta.Events) > 0 {
+		metrics.SessionLoadEvents.WithLabelValues().Observe(float64(len(delta.Events)))
+	}
+	return st, delta.SnapshotSeq, nil
 }
 
 func (s *Store) loadReadOnly(ctx context.Context, sessionID string, skipIfDeleted bool) (*State, uint64, bool, bool, error) {
@@ -151,6 +186,11 @@ func (s *Store) SnapshotIfDue(ctx context.Context, st *State, baseSeq uint64) er
 	every := s.SnapshotEvery
 	if every <= 0 {
 		every = 200
+		if baseSeq == 0 {
+			// 批量启动的会话按 ID 固定错开首次快照，避开短会话，且不延长重放上限。
+			const first = 40
+			every = first + int(crc32.ChecksumIEEE([]byte(st.SessionID))%uint32(every-first+1))
+		}
 	}
 	if st.Seq-baseSeq >= uint64(every) {
 		return s.putSnapshot(ctx, st)
@@ -165,9 +205,9 @@ func (s *Store) readProjection(ctx context.Context, sessionID string, skipIfDele
 		events, err := eventlog.ReadAll(ctx, s.Log, sessionID, 0)
 		return &State{SessionID: sessionID}, events, false, false, err
 	}
-	if loader, ok := s.Log.(eventlog.ProjectionLoader); ok && isIntegratedSnapshots(s.Snapshots) {
-		loadCtx, sumGen, delGen := pg.WithProjectionSummaryTracker(ctx)
-		snap, events, deleted, err := loader.LoadProjection(loadCtx, sessionID, s.Snapshots != nil, skipIfDeleted)
+	if loader, ok := s.Log.(eventlog.ProjectionLoader); ok {
+		include := s.Snapshots != nil && IntegratedSnapshots(s.Log, s.Snapshots)
+		snap, events, deleted, err := loader.LoadProjection(ctx, sessionID, include, skipIfDeleted)
 		if err != nil {
 			return nil, nil, false, false, err
 		}
@@ -175,19 +215,12 @@ func (s *Store) readProjection(ctx context.Context, sessionID string, skipIfDele
 			return &State{SessionID: sessionID}, nil, true, true, nil
 		}
 		if snap == nil {
-			st := &State{SessionID: sessionID}
-			if !deleted && *sumGen != 0 && *delGen != 0 {
-				st.SetNoSummaryCheckpointsClean(*sumGen, *delGen)
-			}
-			return st, events, deleted, true, nil
+			return &State{SessionID: sessionID}, events, deleted, true, nil
 		}
 		st, err := FromSnapshot(snap)
 		if err != nil {
-			events, err = eventlog.ReadAll(ctx, s.Log, sessionID, 0)
+			_, events, deleted, err = loader.LoadProjection(ctx, sessionID, false, skipIfDeleted)
 			return &State{SessionID: sessionID}, events, deleted, true, err
-		}
-		if !deleted && *sumGen != 0 && *delGen != 0 {
-			st.SetNoSummaryCheckpointsClean(*sumGen, *delGen)
 		}
 		return st, events, deleted, true, nil
 	}
@@ -246,7 +279,6 @@ func (s *Store) SyncEvents(ctx context.Context, st *State) ([]*v2.Event, error) 
 		return nil, err
 	}
 	if len(events) == 0 {
-		st.ClearReadyEffects()
 		return nil, replay(st, events)
 	}
 	// 整批成功后才推进游标，否则下次同步会跳过本批前半段的提醒。
@@ -254,7 +286,6 @@ func (s *Store) SyncEvents(ctx context.Context, st *State) ([]*v2.Event, error) 
 	if err := replay(next, events); err != nil {
 		return nil, err
 	}
-	next.ClearReadyEffects()
 	*st = *next
 	return events, nil
 }
@@ -285,7 +316,7 @@ func (e invalidError) Error() string   { return e.err.Error() }
 func (e invalidError) Unwrap() []error { return []error{ErrInvalid, e.err} }
 
 // ErrGone 表示 Session 已删除：追加冲突后同步发现日志变短，或写后复查发现删除记录。
-var ErrGone = errors.New("session log is gone")
+var ErrGone = eventlog.ErrGone
 
 // SyncAfterConflict 在追加冲突后同步投影。冲突必然意味着日志前进了；若同步没有读到新事件，
 // 日志只可能已被删除，返回 ErrGone，调用方应放弃而不是重试。
@@ -304,7 +335,7 @@ func (s *Store) SyncAfterConflict(ctx context.Context, st *State) error {
 // 事件违反状态机时返回校验错误（ErrInvalid）；日志已前进时返回 eventlog.ErrConflict，st 不变，
 // 调用方应 Sync 后重新决策。
 func (s *Store) Commit(ctx context.Context, st *State, events ...*v2.Event) error {
-	return s.commit(ctx, st, Decision{Events: events})
+	return s.CommitDecision(ctx, st, Decision{Events: events})
 }
 
 // ErrNoWaking 表示 Store 没有配置 Waking：CommitAndWake 不退回"先追加、再入队"两步。
@@ -314,10 +345,14 @@ var ErrNoWaking = errors.New("session: store has no waking log")
 // 用于需要 Worker 随后推进的外部写入：输入、审批、回答、Node 结果。Worker 自己的提交不用它：Worker 提交
 // RunSuspended 后紧接着 Park，此时入队会使 Park 失效。
 func (s *Store) CommitAndWake(ctx context.Context, st *State, events ...*v2.Event) error {
-	return s.commit(ctx, st, Decision{Events: events, Wake: true})
+	return s.CommitDecision(ctx, st, Decision{Events: events, Wake: true})
 }
 
-func (s *Store) commit(ctx context.Context, st *State, d Decision) error {
+// CommitDecision 只尝试一次。调用方在有其他写入的事务中遇到冲突时必须回滚整个事务。
+func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error {
+	if len(d.Events) == 0 {
+		return nil
+	}
 	if d.Wake && s.Waking == nil {
 		return ErrNoWaking
 	}
@@ -341,15 +376,16 @@ func (s *Store) commit(ctx context.Context, st *State, d Decision) error {
 	if err != nil {
 		return invalidError{err}
 	}
-	appendCtx, cleanGen := pg.WithStandaloneTombstoneTracker(ctx)
+	guard, _ := s.Log.(eventlog.DeletionGuard)
 	if d.Wake {
-		_, err = s.Waking.AppendAndEnqueue(appendCtx, st.SessionID, st.Seq, workqueue.Wake{Class: next.WorkClass(), Admission: d.Admission}, envelopes, events...)
+		guard, _ = s.Waking.(eventlog.DeletionGuard)
+		_, err = s.Waking.AppendAndEnqueue(ctx, st.SessionID, st.Seq, workqueue.Wake{Class: next.WorkClass(), Admission: d.Admission}, envelopes, events...)
 	} else {
-		_, err = s.Log.Append(appendCtx, st.SessionID, st.Seq, envelopes, events...)
+		_, err = s.Log.Append(ctx, st.SessionID, st.Seq, envelopes, events...)
 	}
-	tombstoneClean := err == nil && isIntegratedDeletions(s.Deletions) && *cleanGen != 0 && *cleanGen == pglifecycle.SnapshotMarkGen()
+	guarded := err == nil && guard != nil && guard.CoversDeletions(s.Deletions)
 	// 丢响应也可能已经提交；复查不能只放在成功返回的分支，且不能继承已取消的请求。
-	if !tombstoneClean && (s.Interactions != nil || s.Outbox != nil && len(envelopes) > 0) {
+	if !guarded && (s.Interactions != nil || s.Outbox != nil && len(envelopes) > 0) {
 		gone, recheckErr := lifecycle.Recheck(context.WithoutCancel(ctx), s.Deletions, st.SessionID, func(ctx context.Context) error {
 			var cleanup error
 			if s.Outbox != nil && len(envelopes) > 0 {
@@ -413,10 +449,7 @@ func (s *Store) UpdateEvents(ctx context.Context, st *State, decide func(*State)
 		if err != nil {
 			return nil, err
 		}
-		if len(d.Events) == 0 {
-			return nil, nil
-		}
-		err = s.commit(ctx, st, d)
+		err = s.CommitDecision(ctx, st, d)
 		if err == nil {
 			return d.Events, nil
 		}

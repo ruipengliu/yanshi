@@ -219,3 +219,16 @@ func TestUpdateTooManyConflicts(t *testing.T) {
 		t.Fatalf("seq = %d, want %d", st.Seq, want)
 	}
 }
+
+// 外层事务负责回滚与重试。单次提交通知调用者冲突，不同步也不消费投影。
+func TestCommitDecisionReturnsConflictWithoutSync(t *testing.T) {
+	log := memlog.New()
+	store, st := updateFixture(t, log)
+	if err := store.Commit(t.Context(), st.Clone(), steered("r1")); err != nil {
+		t.Fatal(err)
+	}
+	err := store.CommitDecision(t.Context(), st, Decision{Events: []*v2.Event{steered("r1")}})
+	if !errors.Is(err, eventlog.ErrConflict) || st.Seq != 3 || head(t, log) != 4 {
+		t.Fatalf("single attempt got err=%v seq=%d head=%d", err, st.Seq, head(t, log))
+	}
+}

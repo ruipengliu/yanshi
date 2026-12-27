@@ -95,7 +95,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 	for i := range v.NumField() {
 		name := v.Type().Field(i).Name
 		if name == "pendingSchedule" || name == "ownedMaps" || name == "cachedTaint" || name == "schedulesRev" ||
-			name == "tailEvents" || name == "noSummariesGen" || name == "tombstoneCleanGen" || name == "readyEffects" {
+			name == "tailEvents" {
 			// 以上均为运行期临时状态或缓存/提示字段，不进入持久化快照。
 			continue
 		}
@@ -213,7 +213,7 @@ func TestCorruptSnapshotFallsBackToFullReplay(t *testing.T) {
 	}
 	snaps := NewMemSnapshots()
 	snaps.mu.Lock()
-	snaps.m["s"] = []byte{0xff, 0xff, 0xff, 0x01, 0x02}
+	snaps.m["s"] = snapshotRow{seq: 1, data: []byte{0xff, 0xff, 0xff, 0x01, 0x02}}
 	snaps.mu.Unlock()
 
 	store := &Store{Log: log, Snapshots: snaps, SnapshotEvery: 100}
@@ -387,5 +387,35 @@ func TestContinueBackoffAfterLostReply(t *testing.T) {
 	}
 	if ready, park := st.Active().ReadyToResume(st, until); !ready || !park.IsZero() {
 		t.Fatalf("retry due: ready=%t park=%v", ready, park)
+	}
+}
+
+// 从满缓存派生的两个投影可以独立推进，已返回的只读切片也不能被后来的追加改写。
+func TestTailCacheForkIsolation(t *testing.T) {
+	for _, gap := range []bool{false, true} {
+		s := &State{SessionID: "s", Seq: maxTailEvents}
+		for i := range maxTailEvents {
+			s.recordTailEvent(&v2.Event{SessionId: s.SessionID, Seq: uint64(i + 1)})
+		}
+		before, ok := s.CachedEventsRange(0, s.Seq)
+		if !ok || len(before) != maxTailEvents {
+			t.Fatal("missing complete tail")
+		}
+		cp := s.Clone()
+		cp.Seq++
+		if gap {
+			cp.Seq++
+		}
+		last := &v2.Event{SessionId: s.SessionID, Seq: cp.Seq}
+		cp.recordTailEvent(last)
+		if got, ok := cp.CachedEventsRange(cp.Seq-1, cp.Seq); !ok || len(got) != 1 || got[0] != last {
+			t.Errorf("missing new event, gap=%t", gap)
+		}
+		if _, ok := cp.CachedEventsRange(0, cp.Seq); ok {
+			t.Errorf("cache reports an incomplete range, gap=%t", gap)
+		}
+		if _, ok = s.CachedEventsRange(0, s.Seq); !ok || before[0].GetSeq() != 1 || before[maxTailEvents-1].GetSeq() != s.Seq {
+			t.Errorf("fork mutated the original tail, gap=%t first=%d last=%d", gap, before[0].GetSeq(), before[maxTailEvents-1].GetSeq())
+		}
 	}
 }

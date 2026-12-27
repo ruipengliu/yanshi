@@ -17,6 +17,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
@@ -157,5 +158,21 @@ func assertErrorResponse(t *testing.T, w *httptest.ResponseRecorder, status int,
 	wantJSON, _ := json.Marshal(wantBody)
 	if w.Code != status || string(gotJSON) != string(wantJSON) || w.Header().Get("Retry-After") != retryAfter {
 		t.Fatalf("got %d %s Retry-After=%q, want %d %s Retry-After=%q", w.Code, w.Body, w.Header().Get("Retry-After"), status, wantJSON, retryAfter)
+	}
+}
+
+func TestFailProposalMasksDetails(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		body   errorResponse
+		retry  string
+	}{
+		{session.ErrGone, 404, errorResponse{Error: service.ErrNotFound.Error(), Code: "not_found"}, ""},
+		{service.ErrPrepareUnavailable, 503, errorResponse{Error: service.ErrPrepareUnavailable.Error(), Code: "unavailable"}, "1"},
+	} {
+		w := httptest.NewRecorder()
+		(&Server{}).fail(w, fmt.Errorf("synthetic detail: %w", tc.err))
+		assertErrorResponse(t, w, tc.status, tc.body, tc.retry)
 	}
 }

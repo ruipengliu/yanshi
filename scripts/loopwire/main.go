@@ -1,4 +1,4 @@
-// Command loopwire 从生成的 Go 描述符导出 Python 适配器严格解码所需的两个请求及其依赖。
+// Command loopwire 从生成的 Go 描述符导出 Python 适配器严格解码所需的协议消息及其依赖。
 package main
 
 import (
@@ -32,6 +32,7 @@ func generate() []byte {
 	s := schema{make(map[string]string), make(map[string]string)}
 	s.message((&v2.NegotiateRequest{}).ProtoReflect().Descriptor())
 	s.message((&v2.DecideRequest{}).ProtoReflect().Descriptor())
+	s.message((&v2.DecideStreamLine{}).ProtoReflect().Descriptor())
 	s.message((&v2.PrepareCallRequest{}).ProtoReflect().Descriptor())
 	s.message((&v2.ControlledDispatch{}).ProtoReflect().Descriptor())
 	s.message((&v2.PrepareRequest{}).ProtoReflect().Descriptor())

@@ -51,6 +51,10 @@ var (
 )
 
 var (
+	PushDropped             = counter("push_dropped_total", "后台推送并发已满时放弃的提醒数量，不影响会话中已提交的待办。")
+	EventRelayUnavailable   = gauge("event_relay_unavailable", "投递事件提示失败且尚未恢复的本进程数据库连接池数。")
+	EventRelayDelay         = histogram("event_relay_delay_seconds", "成功投递批次中最早一条提示从写入到投递事务读取的秒数。", latency)
+	EventRelayPublished     = counter("event_relay_published_total", "已提交的事件提示数量，合并相同提示后计数。")
 	OutboxWatermarkLag      = gaugeVec("outbox_watermark_lag_transactions", "当前事务上界与安全水位的距离。", "shard")
 	OutboxOldestTransaction = gaugeVec("outbox_oldest_transaction_seconds", "最老活跃事务的年龄。", "shard")
 	OutboxConsumerLag       = gaugeVec("outbox_consumer_lag_transactions", "最近读取返回位置距安全水位的事务数；不代表业务处理确认。", "shard", "business_line")

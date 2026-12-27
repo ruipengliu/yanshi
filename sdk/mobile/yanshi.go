@@ -29,6 +29,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
+	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
@@ -457,17 +458,15 @@ func (c *Client) UploadArtifact(sessionID, name, mimeType string, data []byte) (
 	if err != nil {
 		return nil, err
 	}
-	arts := &nodesdk.Artifacts{BaseURL: base}
+	arts := &kernel.Client{BaseURL: base}
 	c.mu.Lock()
 	src, fixed := c.tokens, c.cfg.Token
 	c.mu.Unlock()
-	arts.TokenSource = func(context.Context) (string, error) {
-		if src != nil {
-			return tokenFrom(src)
-		}
-		return fixed, nil
+	arts.Token = fixed
+	if src != nil {
+		arts.TokenSource = func(context.Context) (string, error) { return tokenFrom(src) }
 	}
-	b, err := arts.Upload(ctx, sessionID, name, mimeType, bytes.NewReader(data))
+	b, err := arts.UploadArtifact(ctx, sessionID, name, mimeType, bytes.NewReader(data))
 	if err != nil {
 		return nil, err
 	}

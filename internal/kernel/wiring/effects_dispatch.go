@@ -29,12 +29,12 @@ import (
 )
 
 func (k *Kernel) DispatchPendingEffect(ctx context.Context, st *session.State, execID string) (bool, error) {
-	handled, _, err := k.DispatchPendingEffectWithEvents(ctx, st, execID)
+	handled, _, err := k.DispatchPendingEffectWithEvents(ctx, st, execID, nil)
 	return handled, err
 }
 
 // DispatchPendingEffectWithEvents 与 DispatchPendingEffect 相同，并在内置输出直接提交时返回已提交事件，避免 Worker 二次读日志。
-func (k *Kernel) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string) (bool, []*v2.Event, error) {
+func (k *Kernel) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v2.Event, error) {
 	if k == nil || k.Stores.Effects == nil || k.Service == nil || k.Store == nil || st == nil {
 		return false, nil, nil
 	}
@@ -48,13 +48,8 @@ func (k *Kernel) DispatchPendingEffectWithEvents(ctx context.Context, st *sessio
 		if track.Dispatched {
 			continue
 		}
-		var row effect.Effect
-		if cached, ok := st.TakeReadyEffect(effectID); ok {
-			if e, ok := cached.(effect.Effect); ok && e.SessionID == sid && e.EffectID == effectID {
-				row = e
-			}
-		}
-		if row.EffectID == "" {
+		row, cached := fresh.TakeReadyEffect(st, effectID)
+		if !cached {
 			var err error
 			row, err = k.Stores.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: effectID})
 			if errors.Is(err, effect.ErrNotFound) {
@@ -350,7 +345,7 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 			if err := a.checkRetry(ctx, e); err != nil {
 				return effect.VerifiedApproval{}, err
 			}
-			if err := k.Service.RecheckEffectRetry(ctx, e.Key); err != nil {
+			if err := k.Service.RecheckEffectRetry(ctx, e); err != nil {
 				return effect.VerifiedApproval{}, retryAuthorizationError(err)
 			}
 			return k.Service.AuthorizeEffectDispatch(ctx, e)
@@ -358,20 +353,8 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 		ReconcileBudgets: k.Service.ReconcileBudgets,
 		RecordEvidence:   k.Service.RecordEffectEvidence,
 		FinishUnknown:    k.Service.FinishUnknownEffect,
-		SessionStatus: func(ctx context.Context, row effect.Effect) (effect.SessionStatus, error) {
-			st, err := k.Store.Load(ctx, row.SessionID)
-			if err != nil {
-				return effect.SessionStatus{}, err
-			}
-			status := effect.SessionStatus{Open: st.Closed == nil}
-			if exec := st.Executions.Get(row.ExecID); exec != nil {
-				status.ExecID = exec.ExecID
-				status.BizVersion = exec.BizVersion
-				status.ExecEpoch = exec.ExecEpoch
-			}
-			return status, nil
-		},
-		OnOutcome: func(context.Context, effect.Effect, bool) {},
+		SessionStatus:    k.Service.EffectSessionStatus,
+		OnOutcome:        func(context.Context, effect.Effect, bool) {},
 	}
 }
 

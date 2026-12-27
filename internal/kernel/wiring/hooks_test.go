@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -101,7 +102,7 @@ func TestStoresOptionalHooksAndPooledHTTPClient(t *testing.T) {
 	stores := Memory(clk)
 
 	txCalled := false
-	stores.ExecutionTx = func(_ context.Context, _ string, _ func(context.Context, service.ExecutionStores) error) error {
+	stores.ExecutionTx = func(_ context.Context, _ lifecycle.Scope, _ func(context.Context, service.ExecutionStores) error) error {
 		txCalled = true
 		return nil
 	}
@@ -127,7 +128,7 @@ func TestStoresOptionalHooksAndPooledHTTPClient(t *testing.T) {
 	if k.Service.ExecutionTransaction == nil {
 		t.Fatal("expected ExecutionTransaction hook to be wired")
 	}
-	if err := k.Service.ExecutionTransaction(t.Context(), "sid", nil); err != nil || !txCalled {
+	if err := k.Service.ExecutionTransaction(t.Context(), lifecycle.Scope{SessionID: "sid"}, nil); err != nil || !txCalled {
 		t.Fatalf("ExecutionTx hook not called (err=%v, called=%v)", err, txCalled)
 	}
 	if k.Service.Policy == nil || k.Service.Policy.WatchAuthority == nil {

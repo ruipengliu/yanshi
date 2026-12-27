@@ -10,6 +10,7 @@ import inspect
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from email.message import Message
 from typing import Any, Awaitable, Callable
 
 from starlette.applications import Starlette
@@ -19,11 +20,26 @@ from starlette.routing import Route
 
 from .tools import output_intent
 from .wire import decode_message, load_json
+from .wire_schema import ENUMS
 
 TIER_L0_MEDIATED = "TIER_L0_MEDIATED"
+TIER_STEP_CHECKPOINT = "TIER_STEP_CHECKPOINT"
+STANDARD_SEMANTICS = ("strict_proposal_json", "effect_intents", "durable_control")
+MAX_NEGOTIATE_BYTES = 64 * 1024
+MAX_EXACT_SNAPSHOT_BYTES = 64 * 1024
 CONTENT_TYPE_NDJSON = "application/x-ndjson"
 MAX_BODY_BYTES = 8 * 1024 * 1024
 DEFAULT_DRAFT_QUEUE_SIZE = 256
+
+
+def _supports(have: list[str], needed: list[str]) -> bool:
+    available, requested = set(have), set(needed)
+    return (
+        "" not in available
+        and len(available) == len(have)
+        and len(requested) == len(needed)
+        and requested <= available
+    )
 
 
 def _deterministic_proposal_id(exec_id: str, exec_epoch: int, state_rev: int) -> str:
@@ -57,6 +73,33 @@ def _format_rfc3339(value: str | datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _validate_window(req: dict[str, Any], snapshot: bytes) -> None:
+    seq, through = req.get("consumedSeq", 0), req.get("factsThrough", 0)
+    if (
+        not req.get("sessionId") or not req.get("execId") or not req.get("bizVersion")
+        or not req.get("execEpoch") or seq > through
+        or (snapshot and req.get("exactSnapshotArtifactRef")) or len(snapshot) > MAX_EXACT_SNAPSHOT_BYTES
+    ):
+        raise ValueError("invalid decide envelope")
+    # 合并两个已排序的序列，不展开跨度可能超过内存的撤回范围。
+    facts, spans = iter(req.get("newFacts", [])), iter(req.get("supersededFacts", []))
+    fact, span = next(facts, None), next(spans, None)
+    while fact is not None or span is not None:
+        if seq >= through:
+            raise ValueError("decide facts exceed upper bound")
+        if span is not None and span.get("fromSeq") == seq + 1:
+            end = span.get("throughSeq", 0)
+            if not seq < end <= through:
+                raise ValueError("invalid superseded fact range")
+            seq, span = end, next(spans, None)
+        elif fact is not None and fact.get("seq") == seq + 1 and fact.get("sessionId") == req["sessionId"]:
+            seq, fact = seq + 1, next(facts, None)
+        else:
+            raise ValueError("invalid decide fact sequence")
+    if seq != through:
+        raise ValueError("incomplete decide fact sequence")
+
+
 @dataclass(frozen=True)
 class DecideContext:
     """Parsed view of a Yanshi v2 ``DecideRequest``."""
@@ -64,6 +107,8 @@ class DecideContext:
     raw: dict[str, Any]
     session_id: str
     exec_id: str
+    biz_version: str
+    consumed_seq: int
     exec_epoch: int
     state_rev: int
     facts_through: int
@@ -86,8 +131,11 @@ class DecideContext:
         req = decode_message(data, "DecideRequest")
         snapshot_b64 = req.get("exactSnapshot", "")
         snapshot_bytes = base64.b64decode(snapshot_b64) if snapshot_b64 else b""
+        _validate_window(req, snapshot_bytes)
         return cls(
             raw=data,
+            biz_version=req["bizVersion"],
+            consumed_seq=req.get("consumedSeq", 0),
             session_id=req.get("sessionId", ""),
             exec_id=req.get("execId", ""),
             exec_epoch=req.get("execEpoch", 0),
@@ -222,34 +270,59 @@ class ProposalBuilder:
         return out
 
 
+def _wire_bytes(value: Any) -> bytes:
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
+
+
+def _accepts_drafts(headers: list[str]) -> bool:
+    for header in headers:
+        for token in header.split(","):
+            if token.partition(";")[0].strip().lower() != CONTENT_TYPE_NDJSON:
+                continue
+            item = Message()
+            item["Content-Type"] = token
+            try:
+                if 0 < float(item.get_param("q", "1")) <= 1:
+                    return True
+            except (TypeError, ValueError):
+                continue
+    return False
+
+
 class DraftStream:
-    """Streams live draft deltas before emitting the terminal Proposal."""
+    """Send incremental deltas. Only the app can emit a terminal proposal."""
 
     def __init__(self, enabled: bool, *, maxsize: int = DEFAULT_DRAFT_QUEUE_SIZE) -> None:
+        if maxsize <= 0:
+            raise ValueError("a positive draft queue capacity is required")
         self.enabled = enabled
-        self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=maxsize)
+        self._queue: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=maxsize)
+        self._remaining = MAX_BODY_BYTES
+        self._closed = False
+        self._failed = False
 
     async def send_delta(self, text: str = "", reasoning: str = "") -> None:
-        """Emit an incremental visible text or reasoning delta chunk."""
-        if not self.enabled or (not text and not reasoning):
+        """Send one delta during the callback. A failed write aborts the response."""
+        if self._closed or self._failed:
+            raise RuntimeError("draft stream closed")
+        if not self.enabled:
             return
-        delta: dict[str, str] = {}
-        if text:
-            delta["text"] = text
-        if reasoning:
-            delta["reasoning"] = reasoning
-        await self._queue.put({"delta": delta})
-
-    async def finish(self, proposal: dict[str, Any]) -> None:
-        await self._queue.put({"proposal": proposal})
-        await self._queue.put(None)
-
-    async def iter_ndjson(self) -> Any:
-        while True:
-            item = await self._queue.get()
-            if item is None:
-                break
-            yield (json.dumps(item, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+        try:
+            if not isinstance(text, str) or not isinstance(reasoning, str):
+                raise ValueError("invalid draft delta")
+            if not text and not reasoning:
+                return
+            if len(text) + len(reasoning) > self._remaining:
+                raise ValueError("draft exceeds response limit")
+            delta = {k: v for k, v in (("text", text), ("reasoning", reasoning)) if v}
+            line = _wire_bytes({"delta": delta}) + b"\n"
+            if len(line) > self._remaining:
+                raise ValueError("draft exceeds response limit")
+            self._remaining -= len(line)
+            await self._queue.put(line)
+        except (Exception, asyncio.CancelledError):
+            self._failed = True
+            raise
 
 
 DecideHandler = Callable[..., dict[str, Any] | ProposalBuilder | Awaitable[dict[str, Any] | ProposalBuilder]]
@@ -265,12 +338,14 @@ class DeciderApp:
         guarantee_tier: str = TIER_L0_MEDIATED,
         supported_mandatory_kinds: list[str] | None = None,
         required_semantics: list[str] | None = None,
+        mandatory_validator: Callable[[dict[str, Any]], bool] | None = None,
         max_body_bytes: int = MAX_BODY_BYTES,
     ) -> None:
         self._handler = handler
+        self._mandatory_validator = mandatory_validator
         self.guarantee_tier = guarantee_tier
         self.supported_mandatory_kinds = list(supported_mandatory_kinds or [])
-        self.required_semantics = list(required_semantics or [])
+        self.required_semantics = list(STANDARD_SEMANTICS if required_semantics is None else required_semantics)
         self.max_body_bytes = max_body_bytes
         self.app = Starlette(
             routes=[
@@ -288,7 +363,9 @@ class DeciderApp:
         await self.app(scope, receive, send)
 
     async def _handle_negotiate(self, request: Request) -> Response:
-        raw_body = await _read_bounded_body(request, self.max_body_bytes)
+        if self.supported_mandatory_kinds and self._mandatory_validator is None:
+            return JSONResponse({"error": "mandatory validator required"}, status_code=503)
+        raw_body = await _read_bounded_body(request, min(self.max_body_bytes, MAX_NEGOTIATE_BYTES))
         if raw_body is None:
             return JSONResponse({"error": "request body too large"}, status_code=413)
         try:
@@ -308,20 +385,65 @@ class DeciderApp:
         if major != 2:
             resp["rejectionCode"] = "unsupported_protocol"
             return JSONResponse(resp, status_code=422)
-        if tier and tier != self.guarantee_tier:
+        if self.guarantee_tier not in (TIER_L0_MEDIATED, TIER_STEP_CHECKPOINT) or (tier and tier != self.guarantee_tier):
             resp["rejectionCode"] = "unsupported_guarantee_tier"
             return JSONResponse(resp, status_code=422)
-        if req_sem and not set(req_sem) <= set(self.required_semantics):
+        if not _supports(self.required_semantics, req_sem):
             resp["rejectionCode"] = "unsupported_required_semantics"
             return JSONResponse(resp, status_code=422)
-        if req_mand and not set(req_mand) <= set(self.supported_mandatory_kinds):
+        if len(req_mand) != len(self.supported_mandatory_kinds) or not _supports(
+            self.supported_mandatory_kinds, req_mand
+        ):
             resp["rejectionCode"] = "unsupported_mandatory_kinds"
             return JSONResponse(resp, status_code=422)
         resp["requiredSemantics"] = req_sem
         resp["supportedMandatoryKinds"] = self.supported_mandatory_kinds
         return JSONResponse(resp, status_code=200)
 
+    def _allows_constraints(self, message: dict[str, Any]) -> bool:
+        for rule in message.get("mandatory", []):
+            if (
+                not rule.get("kind") or not rule.get("version")
+                or rule["kind"] not in self.supported_mandatory_kinds
+                or self._mandatory_validator is None or self._mandatory_validator(rule) is not True
+            ):
+                return False
+        return True
+
+    def _encode_proposal(self, ctx: DecideContext, proposal: dict[str, Any]) -> bytes:
+        # 校验实际将要发送的字节，保留原始 uint64 字符串表示。
+        raw = _wire_bytes(proposal)
+        if len(raw) > MAX_BODY_BYTES:
+            raise ValueError("decision exceeds response limit")
+        p = decode_message(load_json(raw), "Proposal")
+        snapshot = p.get("newExactSnapshot", "")
+        if (
+            not p.get("proposalId") or p.get("execId") != ctx.exec_id or p.get("execEpoch") != ctx.exec_epoch
+            or p.get("expectedStateRev", 0) != ctx.state_rev
+            or not ctx.consumed_seq <= p.get("consumedSeq", 0) <= ctx.facts_through
+            or not ENUMS["CommitBarrier"].get(p.get("barrier", ""))
+            or not ENUMS["ExecutionControlKind"].get(p.get("control", {}).get("kind", ""))
+            or (snapshot and p.get("newExactSnapshotArtifactRef"))
+            or len(base64.b64decode(snapshot)) > MAX_EXACT_SNAPSHOT_BYTES
+            or not self._allows_constraints(p)
+        ):
+            raise ValueError("invalid decision")
+        for intent in p.get("intents", []):
+            kind = intent.get("kind", "")
+            if not intent.get("intentId") or not ENUMS["EffectKind"].get(kind) or not self._allows_constraints(intent):
+                raise ValueError("invalid intent")
+            if kind == "EFFECT_KIND_CAPABILITY" and not (intent.get("capabilityId") and intent.get("capabilityVersion")):
+                raise ValueError("incomplete capability")
+            if kind == "EFFECT_KIND_CANCEL" and not intent.get("targetEffectId"):
+                raise ValueError("missing cancellation target")
+            for dep in intent.get("sourceDependencies", []):
+                if not dep.get("sourceKind") or not dep.get("sourceId") or dep.get("sourceEpoch", 0) >= 2**63:
+                    raise ValueError("invalid source dependency")
+        return raw
+
     async def _handle_decide(self, request: Request) -> Response:
+        if self.supported_mandatory_kinds and self._mandatory_validator is None:
+            return JSONResponse({"error": "mandatory validator required"}, status_code=503)
         raw_body = await _read_bounded_body(request, self.max_body_bytes)
         if raw_body is None:
             return JSONResponse({"error": "request body too large"}, status_code=413)
@@ -330,45 +452,56 @@ class DeciderApp:
             ctx = DecideContext.from_payload(body, traceparent=request.headers.get("traceparent", ""))
         except (ValueError, OverflowError, RecursionError):
             return JSONResponse({"error": "invalid decide request"}, status_code=400)
-        if self._handler is None:
+        try:
+            if any(not self._allows_constraints(fact.get("envelope", {})) for fact in ctx.new_facts):
+                return JSONResponse({"error": "unsupported mandatory constraint"}, status_code=422)
+        except Exception:
+            return JSONResponse({"error": "constraint validation failed"}, status_code=500)
+        handler = self._handler
+        if handler is None:
             return JSONResponse({"error": "decider handler not registered"}, status_code=501)
-        accepts_ndjson = CONTENT_TYPE_NDJSON in request.headers.get("accept", "")
-        sig = inspect.signature(self._handler)
-        wants_draft = len(sig.parameters) >= 2
+        wants_draft = len(inspect.signature(handler).parameters) >= 2
+        draft = DraftStream(enabled=wants_draft and _accepts_drafts(request.headers.getlist("accept")))
 
-        if accepts_ndjson and wants_draft:
-            draft = DraftStream(enabled=True)
+        async def invoke() -> bytes:
+            try:
+                result = handler(ctx, draft) if wants_draft else handler(ctx)
+                if inspect.isawaitable(result):
+                    result = await result
+            finally:
+                draft._closed = True
+            return self._encode_proposal(ctx, result.build() if isinstance(result, ProposalBuilder) else result)
+
+        if not draft.enabled:
+            try:
+                return Response(await invoke(), media_type="application/json")
+            except Exception:
+                return JSONResponse({"error": "decision failed"}, status_code=500)
+
+        async def body_stream() -> Any:
+            # 流开启后无法再更改 HTTP 状态。出错时以缺失终帧表示失败，不能伪造完成。
+            closed = False
 
             async def runner() -> None:
                 try:
-                    result = self._handler(ctx, draft)  # type: ignore[misc]
-                    if inspect.isawaitable(result):
-                        result = await result
-                    prop = result.build() if isinstance(result, ProposalBuilder) else result
-                    await draft.finish(prop)
-                except asyncio.CancelledError:
-                    raise
+                    proposal = b'{"proposal":' + await invoke() + b"}\n"
+                    if not draft._failed and len(proposal) <= draft._remaining:
+                        await draft._queue.put(proposal)
                 except Exception:
-                    await draft._queue.put(None)
-                    raise
+                    return
+                finally:
+                    if not closed:
+                        await draft._queue.put(None)
 
             task = asyncio.create_task(runner())
+            try:
+                while (line := await draft._queue.get()) is not None:
+                    yield line
+            finally:
+                closed = True
+                if not task.done():
+                    task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
-            async def body_stream() -> Any:
-                try:
-                    async for chunk in draft.iter_ndjson():
-                        yield chunk
-                finally:
-                    if not task.done():
-                        task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await task
-
-            return StreamingResponse(body_stream(), media_type=CONTENT_TYPE_NDJSON)
-
-        draft = DraftStream(enabled=False)
-        result = self._handler(ctx, draft) if wants_draft else self._handler(ctx)
-        if inspect.isawaitable(result):
-            result = await result
-        prop = result.build() if isinstance(result, ProposalBuilder) else result
-        return JSONResponse(prop, status_code=200)
+        return StreamingResponse(body_stream(), media_type=CONTENT_TYPE_NDJSON)

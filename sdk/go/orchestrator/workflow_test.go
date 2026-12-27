@@ -148,7 +148,7 @@ func TestHTTPRejectsUnknownFieldsAndMandatory(t *testing.T) {
 	}{
 		{`{"sessionId":"s","execId":"e","execEpoch":"1","bizVersion":"business","unknown":true}`, http.StatusBadRequest},
 		{`{"sessionId":"s","execId":"e","execEpoch":"1","bizVersion":"business","optionalMeta":{"future":"ok"}}`, http.StatusOK},
-		{`{"sessionId":"s","execId":"e","execEpoch":"1","bizVersion":"business","factsThrough":"1","newFacts":[{"seq":"1","sessionId":"s","envelope":{"mandatory":[{"kind":"unknown","version":1}]}}]}`, http.StatusBadRequest},
+		{`{"sessionId":"s","execId":"e","execEpoch":"1","bizVersion":"business","factsThrough":"1","newFacts":[{"seq":"1","sessionId":"s","envelope":{"mandatory":[{"kind":"unknown","version":1}]}}]}`, http.StatusUnprocessableEntity},
 	} {
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, httptest.NewRequest("POST", "/decide", strings.NewReader(test.body)))

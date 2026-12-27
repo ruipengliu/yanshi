@@ -70,8 +70,10 @@ func planControlled(t *testing.T, adapterID string, approved, prepared bool) *co
 		SourceDependencies: []*v2.SourceVersion{{SourceKind: "biz.input", SourceId: "source", SourceEpoch: 1}}}
 	if prepared {
 		immutable := []byte{0, 1, 255}
-		rules.Prepared = &v2.PrepareResponse{ImmutableCommand: immutable, ResourceVersion: "r1", DisplayManifestJcs: []byte(`{"item":"x"}`),
-			SafetyProjection: &v2.SafetyProjection{Recipient: "node", PayloadSha256: fmt.Sprintf("%x", sha256.Sum256(immutable))}}
+		rules.Preparer = func(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error) {
+			return &v2.PrepareResponse{ImmutableCommand: immutable, ResourceVersion: "r1", DisplayManifestJcs: []byte(`{"item":"x"}`),
+				SafetyProjection: &v2.SafetyProjection{Recipient: "node", PayloadSha256: fmt.Sprintf("%x", sha256.Sum256(immutable))}}, nil
+		}
 	}
 	s.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
 		return rules, nil
@@ -79,7 +81,7 @@ func planControlled(t *testing.T, adapterID string, approved, prepared bool) *co
 	p.Intents = []*v2.EffectIntent{intent}
 	result, err := s.SubmitProposal(ctx, sid, p, nil)
 	mustControlled(t, err)
-	rules.Prepared = nil
+	rules.Preparer = nil
 	key := effect.Key{SessionID: sid, EffectID: result.GetEffectIdsByIntent()["send"]}
 	return &controlledFixture{s: s, key: key, spec: spec, caller: service.ExecutionCaller{Kind: service.CallerAdapter, BusinessLine: "biz", ReceiverID: "receiver"}}
 }
@@ -398,9 +400,9 @@ func TestControlledDispatchEpoch(t *testing.T) {
 				revoke()
 			} else {
 				tx := s.ExecutionTransaction
-				s.ExecutionTransaction = func(ctx context.Context, sid string, apply func(context.Context, service.ExecutionStores) error) error {
+				s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, apply func(context.Context, service.ExecutionStores) error) error {
 					revoke()
-					return tx(ctx, sid, apply)
+					return tx(ctx, scope, apply)
 				}
 			}
 			err = s.DispatchEffect(ctx, key.SessionID, key.EffectID, a, proof)
@@ -450,6 +452,10 @@ type failedRevocations struct {
 
 func (r failedRevocations) Get(context.Context, revocation.Key) (revocation.Record, bool, error) {
 	return revocation.Record{}, false, r.fault
+}
+
+func (r failedRevocations) Barriers(context.Context, string, string, []revocation.Ref, lifecycle.EndUserDeletions) (revocation.BarrierSet, error) {
+	return revocation.BarrierSet{}, r.fault
 }
 
 type failedDeletionCheck struct {

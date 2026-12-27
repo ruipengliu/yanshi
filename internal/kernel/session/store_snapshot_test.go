@@ -1,7 +1,9 @@
 package session
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -9,6 +11,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
 )
 
 // 只破坏增量查询返回的锚点，完整日志仍可正常重放。
@@ -31,7 +34,7 @@ func (l badAnchorLog) Read(ctx context.Context, id string, after uint64, limit i
 }
 
 func TestLoadReadOnlySnapshotValidation(t *testing.T) {
-	for _, name := range []string{"Valid", "Corrupt", "UnknownEffect", "WrongSession", "OldVersion", "WrongAnchorSeq", "WrongAnchorSession", "Deleted"} {
+	for _, name := range []string{"Valid", "Corrupt", "UnknownEffect", "OversizedInputWindow", "WrongSession", "OldVersion", "WrongAnchorSeq", "WrongAnchorSession", "Deleted"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			store, want := updateFixture(t, memlog.New())
@@ -45,6 +48,8 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 				wantBase = snap.Seq
 			case "UnknownEffect":
 				snap.Executions[0].EffectIds = []string{"missing"}
+			case "OversizedInputWindow":
+				snap.Inputs = make([]*v2.InputSnapshot, MaxRecentInputs+1)
 			case "WrongSession":
 				snap.SessionId = "other"
 			case "OldVersion":
@@ -57,7 +62,7 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 				}
 				want = &State{SessionID: "s"}
 			}
-			data, err := proto.Marshal(snap)
+			data, err := snapshotcodec.Encode(snap)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -65,7 +70,7 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 				data = []byte{0xff}
 			}
 			snaps := NewMemSnapshots()
-			snaps.m["s"] = data
+			snaps.m["s"] = snapshotRow{seq: snap.GetSeq(), data: data}
 			store.Snapshots, store.SnapshotEvery = snaps, 1
 			got, base, err := store.LoadReadOnly(ctx, "s")
 			if err != nil || base != wantBase || !Equal(got, want) {
@@ -83,5 +88,24 @@ func TestLoadReadOnlySnapshotValidation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMemSnapshotRejectsPlausibleCorruption(t *testing.T) {
+	snaps := NewMemSnapshots()
+	_, st := updateFixture(t, memlog.New())
+	base := st.Snapshot()
+	base.Created.BusinessLine = "source-owner"
+	if err := snaps.Put(t.Context(), base); err != nil {
+		t.Fatal(err)
+	}
+	data := snaps.m[base.SessionId].data
+	offset := bytes.Index(data, []byte("source-owner"))
+	if offset < 0 {
+		t.Fatal("expected short, uncompressed fixture")
+	}
+	data[offset] ^= 1
+	if got, err := snaps.Get(t.Context(), base.SessionId); got != nil || !errors.Is(err, ErrSnapshotCorrupt) {
+		t.Error("valid protobuf with altered ownership escaped detection")
 	}
 }

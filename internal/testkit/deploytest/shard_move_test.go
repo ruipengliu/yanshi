@@ -2,7 +2,7 @@ package deploytest
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/rand"
 	"fmt"
 	"os"
 	"os/exec"
@@ -52,6 +52,7 @@ func moveDSNs(t *testing.T) (primary, newhost string) {
 	if os.Getenv("YANSHI_TEST_FAILOVER") != "1" {
 		t.Skip("use make shard-move; never uses shared PostgreSQL")
 	}
+	drillProject(t)
 	primary, newhost = os.Getenv("YANSHI_FAILOVER_PRIMARY"), os.Getenv("YANSHI_FAILOVER_NEWHOST")
 	for dsn, port := range map[string]uint16{primary: 55430, newhost: 55433, os.Getenv("YANSHI_TEST_PG"): 55432} {
 		cfg, err := pgx.ParseConfig(dsn)
@@ -193,28 +194,17 @@ func TestShardMoveKernel(t *testing.T) {
 	// 在线建新主机：基础备份期间分片 1 照常服务（逐个完成 Run；高频输入负载放在备份之后，
 	// 以免积压随备份时长增长、拖慢之后的出站核对）。
 	must(t, src.QueryRow(ctx, `SELECT sum(pg_database_size(datname))::bigint FROM pg_database`).Scan(&report.ClusterBytes))
-	copyDone := make(chan struct{})
-	var copyOps sync.WaitGroup
-	copyOps.Add(1)
-	go func() {
-		defer copyOps.Done()
-		for {
-			select {
-			case <-copyDone:
-				return
-			default:
-			}
-			run := e.kernelInput(moving, "call clock_now {}")
-			e.waitExecutionDone(moving, run)
-			report.CopyOps++
-		}
-	}()
+	stopCopy := e.startWorkflowLoad(moving)
+	defer stopCopy()
 	copyStart := time.Now()
-	up := exec.Command("docker", "compose", "-p", "yanshi-failover", "-f", "../../../deploy/failover/compose.yaml", "--profile", "move", "up", "-d", "--wait", "newhost")
+	up := exec.CommandContext(t.Context(), "docker", "compose", "-p", drillProject(t), "-f", "../../../deploy/failover/compose.yaml", "--profile", "move", "up", "-d", "--wait", "newhost")
 	out, err := up.CombinedOutput()
 	report.CopyMS = time.Since(copyStart).Milliseconds()
-	close(copyDone)
-	copyOps.Wait()
+	var copyErr error
+	report.CopyOps, copyErr = stopCopy()
+	if copyErr != nil {
+		t.Fatalf("moving shard during copy: %v", copyErr)
+	}
 	if err != nil {
 		t.Fatalf("start new host: %v: %s", err, out)
 	}
@@ -229,45 +219,20 @@ func TestShardMoveKernel(t *testing.T) {
 	_, err = src.Exec(ctx, `SELECT pg_reload_conf()`)
 	must(t, err)
 	waitSync(t, src, "shard_move_target", 10*time.Minute)
+	requireDurableWriter(t, pool, "shard_move_target")
 	report.CatchupMS = time.Since(catchup).Milliseconds()
 	dst := admin(t, newhost)
 
 	// 停写窗口：只冻结分片 1；分片 0 的健康操作在窗口内并行进行。
-	windowDone := make(chan struct{})
-	var healthy sync.WaitGroup
-	var healthyErr error
-	healthy.Add(1)
-	go func() {
-		defer healthy.Done()
-		for {
-			select {
-			case <-windowDone:
-				return
-			default:
-			}
-			code, raw := e.kernelRequest("POST", "/v2/sessions/"+good+"/inputs", map[string]string{"input_id": randomID(t), "text": "call clock_now {}"}, nil)
-			if code != 202 {
-				healthyErr = fmt.Errorf("healthy shard input during move: %d", code)
-				return
-			}
-			var submitted struct {
-				ID string `json:"exec_id"`
-			}
-			if err := json.Unmarshal(raw, &submitted); err != nil {
-				healthyErr = err
-				return
-			}
-			e.waitExecutionDone(good, submitted.ID)
-			report.HealthyOps++
-		}
-	}()
+	stopHealthy := e.startWorkflowLoad(good)
+	defer stopHealthy()
 	report.mu.Lock()
 	report.active = true
 	report.mu.Unlock()
 	window := time.Now()
 	e.shardProxies[1].cut(true)
 	for range 2 {
-		if code, _ := e.kernelRequest("POST", "/v2/sessions/"+moving+"/inputs", map[string]string{"input_id": randomID(t), "text": "冻结期间"}, &report.failoverReport); code != 503 {
+		if code, _ := e.kernelRequest("POST", "/v2/sessions/"+moving+"/inputs", map[string]string{"input_id": rand.Text(), "text": "冻结期间"}, &report.failoverReport); code != 503 {
 			t.Fatalf("frozen shard must return retryable 503: %d", code)
 		}
 	}
@@ -296,10 +261,9 @@ func TestShardMoveKernel(t *testing.T) {
 	report.mu.Lock()
 	report.active = false
 	report.mu.Unlock()
-	close(windowDone)
-	healthy.Wait()
-	if healthyErr != nil {
-		t.Fatal(healthyErr)
+	report.HealthyOps, err = stopHealthy()
+	if err != nil {
+		t.Fatalf("healthy shard during switch: %v", err)
 	}
 	if report.HealthyOps == 0 {
 		t.Fatal("healthy shard did not serve during the move")
@@ -337,13 +301,45 @@ func TestShardMoveKernel(t *testing.T) {
 		t.Fatal("move changed routing identity")
 	}
 	attempts := stopLoad()
-	e.verifyInputLoad(loadSession, attempts)
+	report.Load = e.verifyInputLoad(loadSession, attempts)
 	// 搬迁后：分片 1 的新 Run、出站消费（旧游标继续）、删除与生产 serve 的身份核验。
 	run := e.kernelInput(moving, "call clock_now {}")
 	e.waitExecutionDone(moving, run)
 	e.waitCompletion(moving, run, head)
+	requireDurableWriter(t, pool, "")
 	e.verifyServeIdentity()
 	if code, _ := e.kernelRequest("DELETE", "/v2/sessions/"+moving, nil, nil); code < 200 || code >= 300 {
 		t.Fatalf("delete after move: %d", code)
 	}
+}
+
+// 两个窗口共用一种负载。后台不调用 FailNow，停下后再由测试主协程核对计数与错误。
+func (e *environment) startWorkflowLoad(sid string) func() (int, error) {
+	stop, done := make(chan struct{}), make(chan struct{})
+	var completed int
+	var failure error
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			id, err := e.submitInput(sid, "call clock_now {}")
+			if err == nil {
+				err = e.awaitExecution(sid, id)
+			}
+			if err != nil {
+				failure = err
+				return
+			}
+			completed++
+		}
+	}()
+	return sync.OnceValues(func() (int, error) {
+		close(stop)
+		<-done
+		return completed, failure
+	})
 }

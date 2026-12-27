@@ -3,10 +3,12 @@ package deploytest
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -14,12 +16,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strconv"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -33,16 +37,30 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
+type loadReport struct {
+	Attempts            int `json:"attempts"`
+	Acknowledged        int `json:"acknowledged"`
+	Replayed            int `json:"replayed"`
+	RecoveredWithoutAck int `json:"recovered_without_ack"`
+	Verified            int `json:"verified"`
+}
+
 type failoverReport struct {
-	Kind         string         `json:"kind"`
-	Passed       bool           `json:"passed"`
-	ElapsedMS    int64          `json:"elapsed_ms"`
-	WindowMS     int64          `json:"switch_window_ms"`
-	RecoveryMS   int64          `json:"recovery_ms"`
-	Requests     map[string]int `json:"window_requests"`
-	MaxRequestMS int64          `json:"max_request_ms"`
-	mu           sync.Mutex
-	active       bool
+	FaultDelayMS       int64          `json:"fault_delay_ms"`
+	StableServiceMS    int64          `json:"stable_service_ms,omitempty"`
+	ConfirmedPrefix    int            `json:"confirmed_prefix,omitempty"`
+	ConfirmedEnvelopes int            `json:"confirmed_envelopes,omitempty"`
+	VerifiedEffects    int            `json:"verified_effects,omitempty"`
+	Load               loadReport     `json:"load"`
+	Kind               string         `json:"kind"`
+	Passed             bool           `json:"passed"`
+	ElapsedMS          int64          `json:"elapsed_ms"`
+	WindowMS           int64          `json:"switch_window_ms"`
+	RecoveryMS         int64          `json:"recovery_ms"`
+	Requests           map[string]int `json:"window_requests"`
+	MaxRequestMS       int64          `json:"max_request_ms"`
+	mu                 sync.Mutex
+	active             bool
 }
 
 func (r *failoverReport) record(kind string, duration time.Duration) {
@@ -67,7 +85,11 @@ func writeResult(t *testing.T, name string, result any) {
 			defer row.mu.Unlock()
 		}
 	}
-	path := filepath.Join("../../..", "eval-results", "failover", name+".json")
+	dir := os.Getenv("YANSHI_FAILOVER_RESULTS")
+	if !filepath.IsAbs(dir) {
+		t.Fatal("missing isolated drill results directory")
+	}
+	path := filepath.Join(dir, name+".json")
 	must(t, os.MkdirAll(filepath.Dir(path), 0700))
 	raw, err := json.MarshalIndent(result, "", "  ")
 	must(t, err)
@@ -80,6 +102,7 @@ func failoverDSNs(t *testing.T) (string, string) {
 	if os.Getenv("YANSHI_TEST_FAILOVER") != "1" && os.Getenv("YANSHI_TEST_CAPACITY") != "1" {
 		t.Skip("use make failover or make shard-capacity; never uses shared PostgreSQL")
 	}
+	drillProject(t)
 	primary, standby := os.Getenv("YANSHI_FAILOVER_PRIMARY"), os.Getenv("YANSHI_FAILOVER_STANDBY")
 	// 防止直接 go test 继承共享开发地址；控制命令只能操作本文件对应的项目。
 	for i, dsn := range []string{primary, standby, os.Getenv("YANSHI_TEST_PG")} {
@@ -111,11 +134,38 @@ func failoverDSNs(t *testing.T) (string, string) {
 	return primary, standby
 }
 
+var drillName = regexp.MustCompile(`^yanshi-failover-[a-z0-9]{12}$`)
+
+func drillProject(t *testing.T) string {
+	t.Helper()
+	name := os.Getenv("YANSHI_FAILOVER_PROJECT")
+	if !drillName.MatchString(name) {
+		t.Fatal("use scripts/failover.sh to create an isolated drill project")
+	}
+	return name
+}
+
+// 管理连接和真实业务写入池可以有不同的 GUC。必须通过代理后的写入池核验。
+func requireDurableWriter(t *testing.T, pool *pgxpool.Pool, standby string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var ready bool
+	must(t, pool.QueryRow(ctx, `SELECT current_setting('synchronous_commit') = 'on'
+		AND current_setting('fsync') = 'on' AND NOT pg_is_in_recovery()
+		AND ($1::text = '' OR (current_setting('synchronous_standby_names') = 'FIRST 1 (' || $1 || ')'
+			AND EXISTS (SELECT 1 FROM pg_stat_replication
+				WHERE application_name=$1 AND sync_state='sync' AND state='streaming')))`, standby).Scan(&ready))
+	if !ready || pool.Config().ConnConfig.RuntimeParams["synchronous_commit"] != "on" {
+		t.Fatal("application writer is missing synchronous durability")
+	}
+}
+
 func composeFailover(t *testing.T, args ...string) []byte {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-p", "yanshi-failover", "-f", "../../../deploy/failover/compose.yaml"}, args...)...)
+	cmd := exec.CommandContext(ctx, "docker", append([]string{"compose", "-p", drillProject(t), "-f", "../../../deploy/failover/compose.yaml"}, args...)...)
 	raw, err := cmd.Output()
 	if err != nil {
 		t.Fatal("isolated Compose operation failed")
@@ -123,7 +173,22 @@ func composeFailover(t *testing.T, args ...string) []byte {
 	return raw
 }
 
-// 关闭唯一应用入口后提升，确认旧主停机后才开放新主；期间健康片仍可运行。
+// 在持续输入、未提交事务和未回写效果同时存在时改变断开时点。保留毫秒值供重现。
+func faultDelay(t *testing.T) int64 {
+	t.Helper()
+	if configured := os.Getenv("YANSHI_FAILOVER_DELAY_MS"); configured != "" {
+		ms, err := strconv.ParseInt(configured, 10, 64)
+		if err != nil || ms < 0 || ms > 1000 {
+			t.Fatal("YANSHI_FAILOVER_DELAY_MS must be in [0,1000]")
+		}
+		return ms
+	}
+	ms, err := rand.Int(rand.Reader, big.NewInt(401))
+	must(t, err)
+	return ms.Int64()
+}
+
+// 切断代理并强制终止旧主，确认旧主已停机后才允许提升。故障窗口内健康片仍可运行。
 func switchDatabase(t *testing.T, proxy *tcpProxy, standby string, during func(), report *failoverReport) {
 	t.Helper()
 	started := time.Now()
@@ -131,6 +196,10 @@ func switchDatabase(t *testing.T, proxy *tcpProxy, standby string, during func()
 	report.active = true
 	report.mu.Unlock()
 	proxy.cut(true)
+	composeFailover(t, "kill", "-s", "SIGKILL", "primary")
+	if len(composeFailover(t, "ps", "--status", "running", "-q", "primary")) != 0 {
+		t.Fatal("old primary still running")
+	}
 	// during 中的 Fatal/Goexit 也要先完成提升与 fencing，随后 schema 清理才能通过原代理到新主。
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -142,10 +211,6 @@ func switchDatabase(t *testing.T, proxy *tcpProxy, standby string, during func()
 		must(t, conn.QueryRow(ctx, `SELECT pg_promote(true, 20)`).Scan(&promoted))
 		if !promoted {
 			t.Fatal("standby not promoted")
-		}
-		composeFailover(t, "stop", "-t", "1", "primary")
-		if len(composeFailover(t, "ps", "--status", "running", "-q", "primary")) != 0 {
-			t.Fatal("old primary still running")
 		}
 		var recovery bool
 		must(t, conn.QueryRow(ctx, `SELECT pg_is_in_recovery()`).Scan(&recovery))
@@ -292,6 +357,7 @@ func TestFailoverKernel(t *testing.T) {
 	healthyCursor, err := e.core.Stores.Outbox.Head(e.ctx, outbox.Request{BusinessLine: businessLine, Shard: 0})
 	must(t, err)
 	pool := e.shardPools[1]
+	requireDurableWriter(t, pool, "failover_standby")
 	identity, schema, err := pg.DatabaseIdentity(e.ctx, pool)
 	must(t, err)
 	var epoch string
@@ -354,17 +420,26 @@ func TestFailoverKernel(t *testing.T) {
 	for len(ch) > 0 {
 		<-ch
 	}
-	unknownID := randomID(t)
+	unknownID := rand.Text()
 	loadSession := e.createOnShard(e.endUser, 1)
+	probeSession := e.createOnShard(e.endUser, 1)
+	report.FaultDelayMS = faultDelay(t)
 	stopLoad := e.startInputLoad(loadSession, report)
 	defer stopLoad()
+	select {
+	case <-time.After(time.Duration(report.FaultDelayMS) * time.Millisecond):
+	case <-t.Context().Done():
+		t.Fatal("interrupted before failover")
+	}
+	requireDurableWriter(t, pool, "failover_standby")
+	faultAt := time.Now()
 	switchDatabase(t, e.shardProxies[1], standby, func() {
 		for range 3 {
 			code, _ := e.kernelRequest("POST", "/v2/sessions/"+bad+"/inputs", map[string]string{"input_id": unknownID, "text": "切换期间输入"}, report)
 			if code != 503 {
 				t.Fatalf("unavailable input must return retryable 503: %d", code)
 			}
-			code, raw := e.kernelRequest("POST", "/v2/sessions/"+good+"/inputs", map[string]string{"input_id": randomID(t), "text": "call clock_now {}"}, report)
+			code, raw := e.kernelRequest("POST", "/v2/sessions/"+good+"/inputs", map[string]string{"input_id": rand.Text(), "text": "call clock_now {}"}, report)
 			if code != 202 {
 				t.Fatalf("healthy shard input: %d", code)
 			}
@@ -397,6 +472,7 @@ func TestFailoverKernel(t *testing.T) {
 		defer cancel()
 		return pool.Ping(ctx) == nil && n.Generation() > generation && n.Ready()
 	})
+	requireDurableWriter(t, pool, "")
 	select {
 	case <-ch:
 	case <-time.After(5 * time.Second):
@@ -422,7 +498,18 @@ func TestFailoverKernel(t *testing.T) {
 		t.Fatal("replication changed shard identity/schema/epoch")
 	}
 	close(probe.release)
+	// 单次连接恢复不足以证明业务已恢复。复核在途执行及同分片连续三次新请求的终态与信封。
 	e.waitExecutionDone(bad, inflight)
+	e.waitCompletion(bad, inflight, "")
+	for range 3 {
+		check := e.kernelInput(probeSession, "call clock_now {}")
+		e.waitExecutionDone(probeSession, check)
+		e.waitCompletion(probeSession, check, "")
+	}
+	report.StableServiceMS = time.Since(faultAt).Milliseconds()
+	if report.StableServiceMS > 60_000 {
+		t.Fatal("affected shard did not resume stable service within one minute")
+	}
 	code, raw := e.kernelRequest("POST", "/v2/sessions/"+bad+"/inputs", map[string]string{"input_id": unknownID, "text": "切换期间输入"}, nil)
 	if code != 202 {
 		t.Fatalf("retry input: %d", code)
@@ -481,7 +568,6 @@ func TestFailoverKernel(t *testing.T) {
 		}
 		return false
 	})
-	e.waitCompletion(bad, inflight, "")
 	e.waitCompletion(bad, blockedRun, "")
 	probe.verify(t)
 	probe.mu.Lock()
@@ -504,7 +590,10 @@ func TestFailoverKernel(t *testing.T) {
 			t.Fatal("effect evidence was lost or duplicated")
 		}
 	}
-	e.verifyInputLoad(loadSession, attempts)
+	report.ConfirmedPrefix = len(prefix)
+	report.ConfirmedEnvelopes = len(envelopes)
+	report.VerifiedEffects = len(calls)
+	report.Load = e.verifyInputLoad(loadSession, attempts)
 	e.verifyServeIdentity()
 	code, _ = e.kernelRequest("DELETE", "/v2/sessions/"+bad, nil, nil)
 	if code < 200 || code >= 300 {
@@ -540,7 +629,13 @@ func (e *environment) verifyServeIdentity() {
 	defer cancel()
 	targetDir := filepath.Join(e.t.TempDir(), "targets")
 	must(e.t, os.MkdirAll(targetDir, 0755))
-	cmd := exec.CommandContext(ctx, filepath.Join(e.root, "bin/yanshi"), "serve", "-storage", "postgres", "-shards", path, "-migrate=false", "-roles", "gateway", "-addr", address, "-auth", "none", "-targets", targetDir, "-mcp", filepath.Join(e.t.TempDir(), "absent"))
+	binary := filepath.Join(e.t.TempDir(), "yanshi")
+	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./cmd/yanshi")
+	build.Dir = e.root
+	if output, err := build.CombinedOutput(); err != nil {
+		e.t.Fatalf("build drill gateway: %v\n%s", err, output)
+	}
+	cmd := exec.CommandContext(ctx, binary, "serve", "-storage", "postgres", "-shards", path, "-migrate=false", "-roles", "gateway", "-addr", address, "-auth", "none", "-targets", targetDir, "-mcp", filepath.Join(e.t.TempDir(), "absent"))
 	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
 	must(e.t, cmd.Start())
 	done := make(chan struct{})
@@ -579,15 +674,27 @@ func (e *environment) verifyServeIdentity() {
 }
 
 func (e *environment) kernelInput(sid, text string) string {
-	code, raw := e.kernelRequest("POST", "/v2/sessions/"+sid+"/inputs", map[string]string{"input_id": randomID(e.t), "text": text}, nil)
-	if code != 202 {
-		e.t.Fatalf("kernel input: %d", code)
+	e.t.Helper()
+	id, err := e.submitInput(sid, text)
+	must(e.t, err)
+	return id
+}
+
+func (e *environment) submitInput(sid, text string) (string, error) {
+	code, raw := e.kernelRequest(http.MethodPost, "/v2/sessions/"+sid+"/inputs", map[string]string{"input_id": rand.Text(), "text": text}, nil)
+	if code != http.StatusAccepted {
+		return "", fmt.Errorf("kernel input: %d", code)
 	}
 	var submitted struct {
 		ID string `json:"exec_id"`
 	}
-	must(e.t, json.Unmarshal(raw, &submitted))
-	return submitted.ID
+	if err := json.Unmarshal(raw, &submitted); err != nil {
+		return "", err
+	}
+	if submitted.ID == "" {
+		return "", errors.New("kernel input missing execution ID")
+	}
+	return submitted.ID, nil
 }
 
 type inputAttempt struct {
@@ -599,17 +706,25 @@ type inputAttempt struct {
 func (e *environment) startInputLoad(sid string, report *failoverReport) func() []inputAttempt {
 	stop, done := make(chan struct{}), make(chan struct{})
 	var once sync.Once
-	var attempts []inputAttempt
+	submit := func(i int) inputAttempt {
+		id := fmt.Sprintf("failover-load-%d", i)
+		code, raw := e.kernelRequest("POST", "/v2/sessions/"+sid+"/inputs", map[string]string{"input_id": id, "text": "持续输入"}, report)
+		var reply struct {
+			Run string `json:"exec_id"`
+		}
+		_ = json.Unmarshal(raw, &reply)
+		return inputAttempt{id, reply.Run, code}
+	}
+	// 防止在一个成功回包都没有的空窗口里给出已确认写入不丢的结论。
+	first := submit(0)
+	if first.Status != http.StatusAccepted || first.Run == "" {
+		e.t.Fatalf("load preflight: status=%d", first.Status)
+	}
+	attempts := []inputAttempt{first}
 	go func() {
 		defer close(done)
-		for i := 0; ; i++ {
-			id := fmt.Sprintf("failover-load-%d", i)
-			code, raw := e.kernelRequest("POST", "/v2/sessions/"+sid+"/inputs", map[string]string{"input_id": id, "text": "持续输入"}, report)
-			var reply struct {
-				Run string `json:"exec_id"`
-			}
-			_ = json.Unmarshal(raw, &reply)
-			attempts = append(attempts, inputAttempt{id, reply.Run, code})
+		for i := 1; ; i++ {
+			attempts = append(attempts, submit(i))
 			select {
 			case <-stop:
 				return
@@ -620,7 +735,27 @@ func (e *environment) startInputLoad(sid string, report *failoverReport) func() 
 	return func() []inputAttempt { once.Do(func() { close(stop) }); <-done; return attempts }
 }
 
-func (e *environment) verifyInputLoad(sid string, attempts []inputAttempt) {
+// 重试之前先查原始日志，区分已确认、已提交但没有回包、确实需要补交三种情况。
+func (r *loadReport) checkInput(attempt inputAttempt, stored string) (replay bool, err error) {
+	switch attempt.Status {
+	case http.StatusAccepted:
+		if stored == "" || attempt.Run != stored {
+			return false, errors.New("confirmed input lost or execution changed")
+		}
+		r.Acknowledged++
+	case http.StatusServiceUnavailable, 0:
+		if stored == "" {
+			return true, nil
+		}
+		r.RecoveredWithoutAck++
+	default:
+		return false, fmt.Errorf("unexpected load status: %d", attempt.Status)
+	}
+	return false, nil
+}
+
+func (e *environment) verifyInputLoad(sid string, attempts []inputAttempt) loadReport {
+	report := loadReport{Attempts: len(attempts)}
 	if len(attempts) == 0 {
 		e.t.Fatal("no continuous load")
 	}
@@ -629,24 +764,20 @@ func (e *environment) verifyInputLoad(sid string, attempts []inputAttempt) {
 	known := map[string]string{}
 	for _, event := range before {
 		if input := event.GetInputAccepted(); input != nil {
+			if input.GetInputId() == "" || input.GetExecId() == "" {
+				e.t.Fatal("incomplete input identity before replay")
+			}
 			known[input.GetInputId()] = input.GetExecId()
 		}
 	}
 	for _, attempt := range attempts {
-		if attempt.Status != 202 && attempt.Status != 503 && attempt.Status != 0 {
-			e.t.Fatalf("unexpected load status: %d", attempt.Status)
-		}
-		// 先核对完整日志再重试，避免重提掩盖切换时丢失的已确认输入。
-		if run, ok := known[attempt.ID]; ok {
-			if attempt.Status == 202 && run != attempt.Run {
-				e.t.Fatal("confirmed input changed Execution")
-			}
+		replay, err := report.checkInput(attempt, known[attempt.ID])
+		must(e.t, err)
+		if !replay {
 			continue
 		}
-		if attempt.Status == 202 {
-			e.t.Fatal("confirmed input lost")
-		}
 		code, _ := e.kernelRequest("POST", "/v2/sessions/"+sid+"/inputs", map[string]string{"input_id": attempt.ID, "text": "持续输入"}, nil)
+		report.Replayed++
 		if code != 202 {
 			e.t.Fatal("input replay did not recover")
 		}
@@ -663,7 +794,15 @@ func (e *environment) verifyInputLoad(sid string, attempts []inputAttempt) {
 		if counts[attempt.ID] != 1 {
 			e.t.Fatal("input replay duplicated or lost event")
 		}
+		report.Verified++
 	}
+	if report.Acknowledged+report.RecoveredWithoutAck+report.Replayed != report.Verified {
+		e.t.Fatal("unclassified input after recovery")
+	}
+	if report.Acknowledged == 0 {
+		e.t.Fatal("continuous load did not confirm any input")
+	}
+	return report
 }
 
 // 将传输断开与截止分别计数；正文只在内存中用于断言，报告不保存。
@@ -710,4 +849,37 @@ func observedRequest(ctx context.Context, address, method, token string, in any,
 		report.record("http_"+strconv.Itoa(resp.StatusCode), time.Since(at))
 	}
 	return resp.StatusCode, raw
+}
+
+func TestFailoverInputAccounting(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		status           int
+		reply, stored    string
+		replay, rejected bool
+	}{
+		{"acknowledged", 202, "run", "run", false, false},
+		{"disconnect_after_commit", 0, "", "run", false, false},
+		{"unavailable_after_commit", 503, "", "run", false, false},
+		{"disconnect_before_commit", 0, "", "", true, false},
+		{"unavailable_before_commit", 503, "", "", true, false},
+		{"ack_lost", 202, "run", "", false, true},
+		{"invalid_ack", 202, "", "", false, true},
+		{"different_run", 202, "run", "different", false, true},
+		{"unexpected_status", 400, "", "run", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var load loadReport
+			replay, err := load.checkInput(inputAttempt{Status: tc.status, Run: tc.reply}, tc.stored)
+			if (err != nil) != tc.rejected || replay != tc.replay {
+				t.Fatalf("replay=%v err=%v", replay, err)
+			}
+			if err != nil {
+				return
+			}
+			if (load.Acknowledged == 1) != (tc.status == 202) || (load.RecoveredWithoutAck == 1) != (tc.status != 202 && !replay) {
+				t.Fatalf("load=%+v", load)
+			}
+		})
+	}
 }

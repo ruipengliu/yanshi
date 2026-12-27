@@ -154,6 +154,7 @@ type Worker struct {
 	attemptActive   bool
 	attemptSpan     *tracing.Span
 	modelErrors     int
+	pending         *pendingCommit
 	failingSince    time.Time
 	readDeadline    time.Time
 	callToolRetryAt time.Time
@@ -312,6 +313,14 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		if err != nil {
 			return w.readFailure(ctx, err)
 		}
+	} else if w.pending != nil {
+		// 丢回包后的第一次重试必须绕过可能滞后的日志头提示。
+		if err := w.syncAndNotify(ctx); err != nil {
+			return w.readFailure(ctx, err)
+		}
+		if !w.pending.current(w.st, w.st.Active()) {
+			w.pending = nil
+		}
 	} else if !w.readDeadline.IsZero() || !w.upToDate() {
 		if err := w.cfg.Store.Sync(ctx, w.st); err != nil {
 			return w.readFailure(ctx, err)
@@ -330,14 +339,14 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 	if exec == nil {
 		pending, failed := w.st.DoneWork()
 		if pending != nil {
-			handled, err := w.dispatchPendingEffect(ctx, pending.ExecID)
+			handled, err := w.dispatchPendingEffect(ctx, pending.ExecID, nil)
 			if handled || err != nil {
 				return true, err
 			}
 			return true, w.parkExecution(ctx, pending, w.now().Add(w.cfg.ApprovalTimeout))
 		}
 		if failed != nil {
-			return true, w.failPostDoneExecution(ctx, failed, failed.UnhandledFailedEffectReason(w.st), "effect failed after done")
+			return true, w.failPostDoneExecution(ctx, failed.ExecID)
 		}
 		if open := w.st.OpenSchedules(); w.cfg.Schedules != nil && len(open) > 0 && !open[0].NextDue.After(w.now()) {
 			err := w.cfg.Schedules.FireSchedule(ctx, w.st, open[0].Created.GetScheduleId())
@@ -372,7 +381,7 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 			// 新输入可能使上一轮的派发提交冲突。交回队列之前先推进仍然可派发的动作，
 			// 不等待外部回执或尚未通过的审批。
 			if last.Status == session.ExecutionDone && w.st.Closed == nil && hasDispatchWork(w.st, last, w.now()) {
-				handled, err := w.dispatchPendingEffect(ctx, last.ExecID)
+				handled, err := w.dispatchPendingEffect(ctx, last.ExecID, nil)
 				if handled || err != nil {
 					return true, err
 				}
@@ -402,12 +411,12 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 	err := w.advanceExecution(ctx, exec)
 	if err == nil && w.cfg.Faults != nil && w.lease != nil {
 		if _, crash := w.cfg.Faults.Take(ctx, faults.WorkerCrash); crash {
-			w.cfg.Logger.Warn("injected worker crash", "worker", w.cfg.ID, "session", w.st.SessionID, "exec", exec.ExecID)
+			w.cfg.Logger.Warn("injected worker crash", "worker", w.cfg.ID)
 			w.drop()
 			return true, nil
 		}
 	}
-	if err == nil || ctx.Err() != nil {
+	if err == nil || ctx.Err() != nil || errors.Is(err, errCommitPending) {
 		w.failingSince = time.Time{}
 		return true, err
 	}
@@ -415,7 +424,7 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		w.failingSince = w.now()
 	} else if w.now().Sub(w.failingSince) >= w.cfg.StepErrorBudget {
 		w.failingSince = time.Time{}
-		return true, w.failExecution(ctx, exec, "internal_error", err.Error())
+		return true, w.failExecution(ctx, exec, "internal_error")
 	}
 	return true, err
 }

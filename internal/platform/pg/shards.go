@@ -13,7 +13,7 @@ const (
 	// ByEndUser 的键是 EndUser，不含业务线：跨业务线数据授权（data_grants）允许一条业务线按授权范围读取同一 EndUser 在另一条业务线的数据，
 	// 注销账号与跨线授权查询都应留在一个分片内。
 	ByEndUser KeyClass = "end_user"
-	// Global 是数据量与写入量都很小的表，不分片。
+	// Global 表由各数据库独立维护，不跟随业务槽位迁移。
 	Global KeyClass = "global"
 )
 
@@ -35,10 +35,11 @@ type TableKey struct {
 // Tables 是全部表的分片键。
 var Tables = map[string]TableKey{
 	// 每个数据库独立一行，不是集中在库 0 的单元控制数据。
-	"shard_identity":     {Class: Global},
-	"slot_fences":        {Class: Global},
-	"outbox_stream":      {Class: Global},
-	"outbox_checkpoints": {Class: Global},
+	"shard_identity":      {Class: Global},
+	"slot_fences":         {Class: Global},
+	"event_notifications": {Class: Global}, // 数据库本地的投递提示，不随槽迁移。
+	"outbox_stream":       {Class: Global},
+	"outbox_checkpoints":  {Class: Global},
 	"outbox": {Class: BySession, Column: "session_id",
 		Offline: []string{"List / Read / Head：业务线服务端按分片读取信封与安全起点", "Maintain：扫描候选后逐 Session 分批清理", "Stats：Janitor 统计保留空间"}},
 	"end_user_tiers":          {Class: ByEndUser, Column: "end_user"},

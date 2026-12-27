@@ -2,7 +2,14 @@ package pg
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -13,7 +20,7 @@ type DatabaseID struct {
 	Shard    int
 }
 
-func DatabaseIdentity(ctx context.Context, pool *pgxpool.Pool) (DatabaseID, string, error) {
+func DatabaseIdentity(ctx context.Context, pool rowQuerier) (DatabaseID, string, error) {
 	var id DatabaseID
 	var schema string
 	err := pool.QueryRow(ctx, `SELECT instance_id::text, shard_id, current_schema()
@@ -37,6 +44,38 @@ func InitShardIdentity(ctx context.Context, pool *pgxpool.Pool, shardID int) err
 	}
 	if id.Shard != shardID {
 		return fmt.Errorf("pg: shard identity mismatch")
+	}
+	return nil
+}
+
+// CheckShardAssignments 在首条迁移 DDL 前检查全部目标。新库可能没有身份表，
+// 对每个目标持有同一随机事务锁即可识别同一物理数据库的多个地址。
+func CheckShardAssignments(ctx context.Context, pools map[int]*pgxpool.Pool) error {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	key := rand.Text()
+	seen := make(map[string]bool, len(pools))
+	for _, id := range slices.Sorted(maps.Keys(pools)) {
+		tx, err := pools[id].Begin(ctx)
+		if err != nil {
+			return fmt.Errorf("shard %d preflight unavailable", id)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		var locked, assignedTable bool
+		if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0)), to_regclass('public.shard_identity') IS NOT NULL`, key).Scan(&locked, &assignedTable); err != nil || !locked {
+			return fmt.Errorf("shard %d duplicate or unverified database", id)
+		}
+		if !assignedTable {
+			continue
+		}
+		current, _, err := DatabaseIdentity(ctx, tx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil || current.Shard != id || seen[current.Instance] {
+			return fmt.Errorf("shard %d existing identity mismatch", id)
+		}
+		seen[current.Instance] = true
 	}
 	return nil
 }

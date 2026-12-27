@@ -40,9 +40,6 @@ type AdapterLookup struct {
 	Recipient, Resource                   string
 }
 
-// EffectPreparer 在提案绑定期调用远端或扩展适配器，返回不可变命令与同源审批展示清单。
-type EffectPreparer func(context.Context, *v2.PrepareRequest) (*v2.PrepareResponse, error)
-
 // AdapterRegistration 的空业务线、目标、版本和资源匹配任意值。接收方必须满足所有已声明的目的端限制。
 type AdapterRegistration struct {
 	AdapterID, ReceiverID                  string
@@ -60,7 +57,7 @@ type AdapterRegistration struct {
 	ReconcileTTL                           time.Duration
 	ExitKind                               policy.ExitKind
 	LocalDestination                       *bool
-	Preparer                               EffectPreparer
+	Preparer                               effect.Preparer
 }
 
 // TrustedAdapterCatalog 仅在目标下完全未登记该能力时返回 ErrAdapterNotFound。

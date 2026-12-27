@@ -453,3 +453,108 @@ test("handshakeTimeoutMs aborts a half-open socket and triggers reconnect", asyn
   assert.equal(c.connected, true);
   c.stop();
 });
+
+test("handshake failures use a browser-valid close code and reconnect", async () => {
+  const net = new FakeNetwork();
+  const c = client(net);
+  try {
+    const s = await net.socket(1);
+    const close = s.close.bind(s);
+    s.close = (code = 1000) => {
+      if (code !== 1000 && (code < 3000 || code > 4999)) {
+        throw new DOMException("invalid browser close code", "InvalidAccessError");
+      }
+      close(code);
+    };
+    s.open();
+    await s.next("hello");
+    s.onmessage?.({ data: "not a gateway message" });
+    assert.equal(s.closed, true);
+    await net.connect(2);
+    assert.equal(c.connected, true);
+  } finally {
+    c.stop();
+  }
+});
+
+test("stop immediately fences sends and callbacks even if the close event is delayed", async () => {
+  const net = new FakeNetwork();
+  const c = client(net);
+  const s = await net.connect(1);
+  const rec = new Recorder();
+  c.subscribe("s", 0n, rec);
+  const sent = s.sent.length;
+  const close = s.close.bind(s);
+  s.close = () => {
+    /* simulate a delayed close */
+  };
+  try {
+    c.stop();
+    pushEvent(s, "s", 1n);
+    assert.equal(c.connected, false);
+    assert.equal(rec.events.length, 0);
+    await assert.rejects(c.decide("s", "effect", true), StoppedError);
+    await assert.rejects(c.startCall("s", { onAudio() {} }), StoppedError);
+    assert.equal(s.sent.length, sent);
+  } finally {
+    close();
+  }
+});
+
+test("empty or failed credential refreshes never downgrade the connection", async () => {
+  const net = new FakeNetwork();
+  const failures: unknown[] = [];
+  let n = 0;
+  const c = client(net, {
+    token: "stale",
+    tokenSource() {
+      if (++n === 1) throw new Error("secret-marker");
+      return n === 2 ? "   " : "fresh";
+    },
+    onDisconnected: (e) => failures.push(e),
+  });
+  try {
+    const s = await net.connect(1);
+    assert.equal((await s.next("hello")).token, "fresh");
+    assert.equal(failures.length, 2);
+    assert.ok(failures.every((e) => !String(e).includes("secret-marker")));
+  } finally {
+    c.stop();
+  }
+});
+
+test("aborted offline requests and calls are released before reconnect", async () => {
+  const net = new FakeNetwork();
+  const c = client(net);
+  try {
+    await net.socket(1);
+    const ac = new AbortController();
+    const pending = [c.decide("s", "effect", true, { signal: ac.signal }), c.startCall("s", { onAudio() {} }, { signal: ac.signal })];
+    ac.abort(new Error("cancelled offline"));
+    await Promise.all(pending.map((p) => assert.rejects(p, /cancelled offline/)));
+    await assert.rejects(c.decide("s", "effect", false, { signal: ac.signal }), /cancelled offline/);
+    const s = await net.connect(1);
+    assert.deepEqual(
+      s.sent.map((m) => m.msg.case),
+      ["hello"],
+    );
+  } finally {
+    c.stop();
+  }
+});
+
+test("a rejected hello closes the abandoned socket before reconnect", async () => {
+  const net = new FakeNetwork();
+  const c = client(net);
+  try {
+    const s = await net.socket(1);
+    s.send = () => {
+      throw new Error("transport unavailable");
+    };
+    s.open();
+    await net.connect(2);
+    assert.equal(s.closed, true);
+  } finally {
+    c.stop();
+  }
+});

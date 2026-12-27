@@ -10,6 +10,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 var _ workqueue.Deferrer = (*Queue)(nil)
@@ -67,7 +68,7 @@ func (q *Queue) Promote(ctx context.Context, before time.Time, limit int) (int, 
 	if q.table != Sessions || limit <= 0 {
 		return 0, nil
 	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return 0, fmt.Errorf("pgqueue: promotion requires standalone transactions: %w", err)
 	}
 	rows, err := q.pool.Query(ctx, `SELECT session_id, ord FROM work_dues

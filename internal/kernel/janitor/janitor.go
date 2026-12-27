@@ -52,8 +52,8 @@ type Janitor struct {
 	Nodes node.Directory
 	// Ledger 是沙箱控制器共享的去重账本，定期清理过期记录。
 	Ledger sandbox.Ledger
-	// Queues 是统计积压的队列，键为指标中的队列名。
-	Queues    map[string]workqueue.Queue
+	// WorkQueue 持有执行租约。删除时在设备清理和级联删除之前先撤销它。
+	WorkQueue workqueue.Queue
 	Index     lifecycle.Index
 	Deletions lifecycle.Deletions
 	// EndUserGrace 在全部 Session 与 EndUser 数据清除完成之后起算。
@@ -140,6 +140,16 @@ func (j *Janitor) Run(ctx context.Context) {
 	}
 }
 
+// 固定扫描顺序，避免共享的到期迁移预算受 map 遍历顺序影响。
+type namedQueue struct {
+	name  string
+	queue workqueue.Queue
+}
+
+func (j *Janitor) queues() [3]namedQueue {
+	return [3]namedQueue{{"sessions", j.WorkQueue}, {"sandboxes", j.Workspaces.Queue}, {"janitor", j.Queue}}
+}
+
 // sampleDepths 统计 Session、沙箱与清理队列的积压，写入指标。
 func (j *Janitor) sampleDepths(ctx context.Context) {
 	if j.Outbox != nil {
@@ -154,7 +164,8 @@ func (j *Janitor) sampleDepths(ctx context.Context) {
 	}
 	metrics.QueueReady.Reset()
 	metrics.QueueOldestWait.Reset()
-	for name, q := range j.Queues {
+	for _, item := range j.queues() {
+		name, q := item.name, item.queue
 		st, ok := q.(workqueue.Stats)
 		if !ok {
 			continue
@@ -286,14 +297,14 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 			endUser = entry.EndUser
 		}
 	}
-	// 1. 中断活跃的 Run：持有它的 Worker 因 fencing 失效而停止，不再派发新调用。
+	// 1. 墓碑已禁止追加。撤销租约使在途 Worker 无法续租，后续两遍清扫仍会撤回迟到的唤醒。
 	if err := j.stage(ctx, "interrupt"); err != nil {
 		return err
 	}
 	if err := j.renewLease(ctx); err != nil {
 		return err
 	}
-	if err := j.interrupt(ctx, st); err != nil {
+	if err := j.WorkQueue.Remove(ctx, sid); err != nil {
 		return err
 	}
 	// 2. 请求曾执行过调用的设备清除本地记录（设备离线时上线后送达）。
@@ -360,22 +371,8 @@ func (j *Janitor) delete(ctx context.Context, sid string, st *session.State, rea
 	if err := j.Deletions.Complete(ctx, sid, j.Clock.Now()); err != nil {
 		return err
 	}
-	j.Logger.Info("session deleted", "session", sid)
+	j.Logger.Info("session deleted")
 	return nil
-}
-
-func (j *Janitor) interrupt(ctx context.Context, st *session.State) error {
-	err := j.Store.Update(ctx, st, func(st *session.State) (session.Decision, error) {
-		a := st.Active()
-		if st.Created == nil || a == nil {
-			return session.Decision{}, nil
-		}
-		return session.Decision{Events: []*v2.Event{{Payload: &v2.Event_ExecutionInterrupted{ExecutionInterrupted: &v2.ExecutionInterrupted{ExecId: a.ExecID, By: "deletion"}}}}}, nil
-	})
-	if errors.Is(err, session.ErrGone) {
-		return nil
-	}
-	return err
 }
 
 // forgetOnDevices 请求曾执行过该 Session 调用的设备清除本地记录。

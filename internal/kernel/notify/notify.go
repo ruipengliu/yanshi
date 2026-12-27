@@ -16,8 +16,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -66,7 +68,9 @@ type Registry interface {
 	Touch(ctx context.Context, businessLine, endUser, deviceID string, at time.Time) error
 	// List 返回 EndUser 的推送设备，按 LastActive 从近到远（相同时按 DeviceID）。
 	List(ctx context.Context, businessLine, endUser string) ([]*Device, error)
-	// Unregister 删除一台设备（令牌失效、用户退出登录）。
+	// RejectToken 只撤销实际被拒绝的平台与令牌，保护同时更新的登记。
+	RejectToken(ctx context.Context, rejected Device) error
+	// Unregister 在用户退出登录时删除一台设备。
 	Unregister(ctx context.Context, businessLine, endUser, deviceID string) error
 	// DeleteEndUser 删除 EndUser 的全部推送设备（注销账号）。
 	DeleteEndUser(ctx context.Context, businessLine, endUser string) error
@@ -94,7 +98,7 @@ type LogPusher struct{ Logger *slog.Logger }
 
 func (p LogPusher) Push(_ context.Context, d *Device, m Message) error {
 	if p.Logger != nil {
-		p.Logger.Info("push (stub)", "device", d.DeviceID, "platform", d.Platform, "kind", m.Kind, "session", m.SessionID, "call", m.CallID)
+		p.Logger.Info("push (stub)", "kind", m.Kind)
 	}
 	return nil
 }
@@ -110,11 +114,16 @@ const (
 )
 
 type Notifier struct {
-	Registry Registry
-	Presence presence.Store
-	Pusher   Pusher
-	Clock    clock.Clock
-	Logger   *slog.Logger
+	Deletions lifecycle.Deletions
+	// MaxInFlight 限制后台提醒并发。提醒是尽力而为的，满载时保留会话中的待办，丢弃本次提醒。
+	MaxInFlight int
+	once        sync.Once
+	slots       chan struct{}
+	Registry    Registry
+	Presence    presence.Store
+	Pusher      Pusher
+	Clock       clock.Clock
+	Logger      *slog.Logger
 	// Timeout 是一次提醒（含逐台重试）的上限，默认 10 秒。
 	Timeout time.Duration
 }
@@ -128,21 +137,41 @@ func (n *Notifier) log() *slog.Logger {
 
 // Notify 在后台处理一次提醒，不阻塞调用方（Worker 的执行路径）。
 func (n *Notifier) Notify(ctx context.Context, x Notification) {
+	n.once.Do(func() {
+		capacity := n.MaxInFlight
+		if capacity <= 0 {
+			capacity = 128
+		}
+		n.slots = make(chan struct{}, capacity)
+	})
+	select {
+	case n.slots <- struct{}{}:
+	default:
+		metrics.PushDropped.WithLabelValues().Inc()
+		return
+	}
 	timeout := n.Timeout
 	if timeout == 0 {
 		timeout = 10 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	go func() {
+		defer func() { <-n.slots }()
 		defer cancel()
 		if _, err := n.Deliver(ctx, x); err != nil {
-			n.log().Warn("notification failed", "session", x.SessionID, "kind", x.Kind, "err_code", tracing.ErrorCode(err))
+			n.log().Warn("notification failed", "err_code", tracing.ErrorCode(err))
 		}
 	}()
 }
 
 // Deliver 同步处理一次提醒，返回结果（测试与模拟直接调用它）。
 func (n *Notifier) Deliver(ctx context.Context, x Notification) (Outcome, error) {
+	if n.Registry == nil || n.Pusher == nil || n.Deletions == nil || (n.Presence != nil && n.Clock == nil) {
+		return "", errors.New("notify: incomplete delivery configuration")
+	}
+	if x.BusinessLine == "" || x.EndUser == "" || x.SessionID == "" || (x.Kind != Approval && x.Kind != Interaction && x.Kind != ExecutionFinished) {
+		return "", errors.New("notify: invalid notification")
+	}
 	if n.Presence != nil {
 		entries, _, err := n.Presence.List(ctx, x.SessionID, n.Clock.Now())
 		if err != nil {
@@ -162,21 +191,37 @@ func (n *Notifier) Deliver(ctx context.Context, x Notification) (Outcome, error)
 		return NoDevice, nil
 	}
 	m := Message{Kind: x.Kind, SessionID: x.SessionID, ExecID: x.ExecID, CallID: x.CallID, Failed: x.Failed}
+	scope := lifecycle.Scope{SessionID: x.SessionID, BusinessLine: x.BusinessLine, EndUser: x.EndUser}
 	for _, d := range devices {
-		err := n.Pusher.Push(ctx, d, m)
+		if d == nil || d.BusinessLine != x.BusinessLine || d.EndUser != x.EndUser {
+			return "", errors.New("notify: device ownership mismatch")
+		}
+		// 设备列表可能先于注销或会话删除读取。每次发给下一台设备前都重新确认。
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		gone, err := lifecycle.Blocked(ctx, n.Deletions, scope)
+		if err != nil {
+			return "", err
+		}
+		if gone {
+			return "", lifecycle.ErrGone
+		}
+		sent := *d
+		err = n.Pusher.Push(ctx, &sent, m)
 		if err == nil {
-			n.log().Info("notification pushed", "session", x.SessionID, "kind", x.Kind, "device", d.DeviceID)
+			n.log().Info("notification pushed", "kind", x.Kind)
 			return Pushed, nil
 		}
 		if errors.Is(err, ErrInvalidToken) {
-			if err := n.Registry.Unregister(ctx, d.BusinessLine, d.EndUser, d.DeviceID); err != nil {
+			if err := n.Registry.RejectToken(ctx, *d); err != nil {
 				return "", err
 			}
 		}
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		n.log().Warn("push failed, trying next device", "session", x.SessionID, "device", d.DeviceID, "err_code", tracing.ErrorCode(err))
+		n.log().Warn("push failed, trying next device", "err_code", tracing.ErrorCode(err))
 	}
 	return PushFailed, nil
 }

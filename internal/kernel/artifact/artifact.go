@@ -132,10 +132,12 @@ type limitReader struct {
 func (l *limitReader) Read(p []byte) (int, error) {
 	if l.left <= 0 {
 		var one [1]byte
-		if n, _ := l.r.Read(one[:]); n > 0 {
+		n, err := l.r.Read(one[:])
+		if n > 0 {
 			return 0, ErrTooLarge
 		}
-		return 0, io.EOF
+		// 读到上限还不能断言文件完整。保留暂时无数据与传输失败。
+		return 0, err
 	}
 	if int64(len(p)) > l.left {
 		p = p[:l.left]

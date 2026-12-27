@@ -63,7 +63,7 @@ export class Client {
   // In-flight and active calls on this connection keyed by call_id.
   readonly #calls = new Map<string, Call>();
   // Requests awaiting connection readiness.
-  #waiters: Array<{ resolve(): void; reject(e: unknown): void }> = [];
+  readonly #waiters = new Set<{ resolve(): void; reject(e: unknown): void }>();
   #ws: WebSocketLike | null = null;
   // True after Welcome is received and requests/subscriptions may be sent.
   #ready = false;
@@ -72,7 +72,7 @@ export class Client {
   #stopped = false;
   #nextId = 0;
   #wake: (() => void) | null = null;
-  #abortHandshake: (() => void) | null = null;
+  #abortConnection: (() => void) | null = null;
 
   constructor(cfg: ClientConfig) {
     this.#cfg = cfg;
@@ -87,13 +87,19 @@ export class Client {
 
   /** Closes the connection and halts reconnects; pending requests reject with `StoppedError`. */
   stop(): void {
+    if (this.#stopped) return;
     this.#stopped = true;
-    this.#abortHandshake?.();
-    this.#ws?.close(1000, "client stopped");
     this.#wake?.();
+    this.#abortConnection?.();
     this.#failPending(new StoppedError());
     for (const w of this.#waiters) w.reject(new StoppedError());
-    this.#waiters = [];
+    this.#waiters.clear();
+    // 浏览器的关闭事件可能延后，先同步终止本地收发和通话。
+    const ws = this.#ws;
+    if (ws) {
+      this.#detach(ws);
+      ws.close(1000, "client stopped");
+    }
   }
 
   get connected(): boolean {
@@ -112,7 +118,8 @@ export class Client {
         reason = e;
       }
       if (this.#stopped) return;
-      this.#cfg.onDisconnected?.(reason);
+      this.#call(() => this.#cfg.onDisconnected?.(reason));
+      if (this.#stopped) return;
       const delay = backoff + Math.random() * (backoff / 2);
       await new Promise<void>((resolve) => {
         const t = setTimeout(resolve, delay);
@@ -129,8 +136,17 @@ export class Client {
   // Runs a single connection lifecycle until close; returns whether handshake succeeded.
   async #connection(): Promise<boolean> {
     const cfg = this.#cfg;
-    const token = cfg.tokenSource ? await cfg.tokenSource() : (cfg.token ?? "");
-    const pushToken = cfg.pushToken ? await cfg.pushToken() : "";
+    let token = cfg.token ?? "";
+    let pushToken = "";
+    try {
+      if (cfg.tokenSource) {
+        token = await cfg.tokenSource();
+        if (!token.trim()) throw new Error("missing credentials");
+      }
+      if (!this.#stopped && cfg.pushToken) pushToken = await cfg.pushToken();
+    } catch {
+      throw new Error("connection credentials unavailable");
+    }
     if (this.#stopped) return false;
     const factory = cfg.webSocket ?? ((url: string) => new WebSocket(url) as unknown as WebSocketLike);
     const ws = factory(cfg.url);
@@ -147,20 +163,17 @@ export class Client {
     };
     const offer = create(StreamFeaturesSchema, { version: 1, receivedAck: true, renderedSampleAck: cfg.renderedSampleAck });
     try {
-      await new Promise<void>((resolve, reject) => {
-        this.#abortHandshake = () => {
-          if (!welcomed) {
-            clearHandshakeTimer();
-            reject(new StoppedError());
-          }
+      await new Promise<void>((_, reject) => {
+        this.#abortConnection = () => reject(new StoppedError());
+        const fail = (err: unknown) => {
+          clearHandshakeTimer();
+          reject(err);
+          this.#detach(ws);
+          // 浏览器发起的关闭只能使用 1000 或 3000 到 4999。
+          ws.close(4002, "connection failed");
         };
         if (handshakeTimeoutMs > 0) {
-          handshakeTimer = setTimeout(() => {
-            if (!welcomed) {
-              ws.close(1002, "handshake timeout");
-              reject(new Error("handshake timeout"));
-            }
-          }, handshakeTimeoutMs);
+          handshakeTimer = setTimeout(() => fail(new Error("handshake timeout")), handshakeTimeoutMs);
         }
         ws.onopen = () => {
           const hello = create(NodeMessageSchema, {
@@ -185,35 +198,29 @@ export class Client {
           try {
             ws.send(toBinary(NodeMessageSchema, hello));
           } catch (e) {
-            clearHandshakeTimer();
-            reject(e);
+            fail(e);
           }
         };
         ws.onmessage = (ev) => {
           let m: GatewayMessage;
           try {
             m = decode(ev.data);
-          } catch (e) {
-            clearHandshakeTimer();
-            ws.close(1002, "bad frame");
-            reject(e);
+          } catch {
+            fail(new Error("invalid gateway frame"));
             return;
           }
           if (!welcomed) {
             clearHandshakeTimer();
             if (m.msg.case !== "welcome") {
-              ws.close(1002, "expected welcome");
-              reject(new Error(`expected welcome, got ${m.msg.case}`));
+              fail(new Error("expected welcome"));
               return;
             }
             welcomed = true;
-            this.#abortHandshake = null;
             this.#features = intersectStreamFeatures(offer, m.msg.value.streamFeatures);
             try {
               this.#attach(ws);
             } catch (e) {
-              ws.close(1011, "resubscribe failed");
-              reject(e);
+              fail(e);
               return;
             }
             const label = m.msg.value.label;
@@ -235,7 +242,7 @@ export class Client {
       if (!welcomed) throw e;
     } finally {
       clearHandshakeTimer();
-      this.#abortHandshake = null;
+      this.#abortConnection = null;
       this.#detach(ws);
     }
     return welcomed;
@@ -248,9 +255,8 @@ export class Client {
       if (sub.focused) ws.send(encode(activityMsg(sid, true, false)));
     }
     this.#ready = true;
-    const waiters = this.#waiters;
-    this.#waiters = [];
-    for (const w of waiters) w.resolve();
+    for (const w of this.#waiters) w.resolve();
+    this.#waiters.clear();
   }
 
   // Invoked on disconnect: rejects pending requests with DisconnectedError and ends active calls.
@@ -439,13 +445,33 @@ export class Client {
     this.#send(activityMsg(sessionId, focused, typing));
   }
 
+  #waitForConnection(signal?: AbortSignal): Promise<void> {
+    if (this.#stopped) throw new StoppedError();
+    signal?.throwIfAborted();
+    return new Promise<void>((resolve, reject) => {
+      const abort = () => {
+        this.#waiters.delete(waiter);
+        reject(signal?.reason);
+      };
+      const waiter = {
+        resolve: () => {
+          signal?.removeEventListener("abort", abort);
+          resolve();
+        },
+        reject: (err: unknown) => {
+          signal?.removeEventListener("abort", abort);
+          reject(err);
+        },
+      };
+      this.#waiters.add(waiter);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+  }
+
   /** Sends a client request and awaits its response, waiting for connection readiness if needed. */
   async request(req: ClientRequestInit, opts: RequestOptions = {}): Promise<ClientResponse> {
     const { signal } = opts;
-    while (!this.#ready) {
-      if (this.#stopped) throw new StoppedError();
-      await abortable(new Promise<void>((resolve, reject) => this.#waiters.push({ resolve, reject })), signal);
-    }
+    while (!this.#ready) await this.#waitForConnection(signal);
     // Do not send already-aborted requests so side-effecting ops (e.g. approvals) never fire.
     signal?.throwIfAborted();
     const requestId = `r${++this.#nextId}`;
@@ -465,10 +491,7 @@ export class Client {
    * Rejects with `RequestError` if the session is missing, unsupported, or over quota.
    */
   async startCall(sessionId: string, handler: CallHandler, opts: RequestOptions = {}): Promise<Call> {
-    while (!this.#ready) {
-      if (this.#stopped) throw new StoppedError();
-      await abortable(new Promise<void>((resolve, reject) => this.#waiters.push({ resolve, reject })), opts.signal);
-    }
+    while (!this.#ready) await this.#waitForConnection(opts.signal);
     opts.signal?.throwIfAborted();
     const id = "call_" + newInputId().slice(3);
     const ws = this.#ws!;

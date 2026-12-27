@@ -47,6 +47,34 @@ func (x routedLog) Delete(ctx context.Context, sessionID string) error {
 	})
 }
 
+func (x routedLog) CoversDeletions(deletions lifecycle.Deletions) bool {
+	d, ok := deletions.(routedDeletions)
+	if !ok || x.r != d.r || len(x.r.stores) == 0 {
+		return false
+	}
+	for _, s := range x.r.stores {
+		pl, ok := s.Log.(eventlog.ProjectionLoader)
+		if !ok || !pl.CoversDeletions(s.Deletions) {
+			return false
+		}
+	}
+	return true
+}
+
+func (x routedWakingWithQueue) CoversDeletions(deletions lifecycle.Deletions) bool {
+	d, ok := deletions.(routedDeletions)
+	if !ok || x.r != d.r || len(x.r.stores) == 0 {
+		return false
+	}
+	for _, s := range x.r.stores {
+		guard, ok := s.Waking.(eventlog.DeletionGuard)
+		if !ok || !guard.CoversDeletions(s.Deletions) {
+			return false
+		}
+	}
+	return true
+}
+
 func (x routedLog) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (*v2.SessionSnapshot, []*v2.Event, bool, error) {
 	type res struct {
 		snap    *v2.SessionSnapshot
@@ -93,33 +121,37 @@ func (x routedLog) LoadProjection(ctx context.Context, sessionID string, include
 	return r.snap, r.events, r.deleted, err
 }
 
-func (x routedLog) SyncProjection(ctx context.Context, sessionID string, afterSeq uint64) ([]*v2.Event, bool, bool, error) {
-	type res struct {
-		events   []*v2.Event
-		anchorOK bool
-		deleted  bool
-	}
-	r, err := routeValue(ctx, x.r, shard.SessionData, sessionID, func(ctx context.Context, s *Stores) (res, error) {
-		if pl, ok := s.Log.(eventlog.ProjectionLoader); ok {
-			events, anchorOK, deleted, err := pl.SyncProjection(ctx, sessionID, afterSeq)
-			return res{events: events, anchorOK: anchorOK, deleted: deleted}, err
-		}
-		return res{}, nil
+func (x routedLog) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, expected uint64) (bool, error) {
+	_, blocked, err := readVisible(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (struct{}, bool, error) {
+		gone, err := eventlog.CheckLiveHead(ctx, s.Log, s.Deletions, local, expected)
+		return struct{}{}, gone, err
 	})
-	return r.events, r.anchorOK, r.deleted, err
+	return blocked, err
+}
+
+func (x routedLog) SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSeq uint64) (eventlog.ProjectionDelta, error) {
+	delta, blocked, err := readVisible(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (eventlog.ProjectionDelta, bool, error) {
+		if pl, ok := s.Log.(eventlog.ProjectionLoader); ok {
+			delta, err := pl.SyncProjection(ctx, local, afterSeq)
+			return delta, delta.Deleted, err
+		}
+		return eventlog.ProjectionDelta{}, false, nil
+	})
+	delta.Deleted = blocked
+	return delta, err
 }
 
 type routedSnapshots struct{ r *storeRouter }
 
 var _ session.Snapshots = routedSnapshots{}
 
-func (x routedSnapshots) IntegratedWithLog() bool {
-	if len(x.r.stores) == 0 {
+func (x routedSnapshots) IntegratedWithLog(log eventlog.Log) bool {
+	l, ok := log.(routedLog)
+	if !ok || x.r != l.r || len(x.r.stores) == 0 {
 		return false
 	}
 	for _, s := range x.r.stores {
-		intg, ok := s.Snapshots.(interface{ IntegratedWithLog() bool })
-		if !ok || !intg.IntegratedWithLog() {
+		if !session.IntegratedSnapshots(s.Log, s.Snapshots) {
 			return false
 		}
 	}
@@ -168,104 +200,6 @@ func (x routedEffects) Create(ctx context.Context, e effect.Effect) (effect.Effe
 	return routeValue(ctx, x.r, shard.SessionData, e.SessionID, func(ctx context.Context, s *Stores) (effect.Effect, error) {
 		return s.Effects.Create(ctx, e)
 	})
-}
-
-func (x routedEffects) CreateMany(ctx context.Context, rows []effect.Effect) ([]effect.Effect, error) {
-	if len(rows) == 0 {
-		return nil, nil
-	}
-	sid := rows[0].SessionID
-	same := true
-	for _, row := range rows[1:] {
-		if row.SessionID != sid {
-			same = false
-			break
-		}
-	}
-	if !same {
-		out := make([]effect.Effect, 0, len(rows))
-		for _, row := range rows {
-			created, err := x.Create(ctx, row)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, created)
-		}
-		return out, nil
-	}
-	return routeValue(ctx, x.r, shard.SessionData, sid, func(ctx context.Context, s *Stores) ([]effect.Effect, error) {
-		if batcher, ok := s.Effects.(interface {
-			CreateMany(context.Context, []effect.Effect) ([]effect.Effect, error)
-		}); ok {
-			return batcher.CreateMany(ctx, rows)
-		}
-		out := make([]effect.Effect, 0, len(rows))
-		for _, row := range rows {
-			created, err := s.Effects.Create(ctx, row)
-			if err != nil {
-				return nil, err
-			}
-			out = append(out, created)
-		}
-		return out, nil
-	})
-}
-
-func (x routedEffects) CreateWithProposalReceipt(ctx context.Context, proposals effect.ProposalReceipts, rows []effect.Effect, r effect.ProposalReceipt) ([]effect.Effect, effect.ProposalReceipt, error) {
-	if len(rows) == 0 {
-		stored, err := proposals.PutProposalReceipt(ctx, r)
-		return nil, stored, err
-	}
-	rp, ok := proposals.(routedProposalReceipts)
-	if !ok || rp.r != x.r {
-		stored, err := proposals.PutProposalReceipt(ctx, r)
-		if err != nil {
-			return nil, effect.ProposalReceipt{}, err
-		}
-		created, err := x.CreateMany(ctx, rows)
-		return created, stored, err
-	}
-	same := true
-	for _, row := range rows {
-		if row.SessionID != r.SessionID {
-			same = false
-			break
-		}
-	}
-	if !same {
-		stored, err := proposals.PutProposalReceipt(ctx, r)
-		if err != nil {
-			return nil, effect.ProposalReceipt{}, err
-		}
-		created, err := x.CreateMany(ctx, rows)
-		return created, stored, err
-	}
-	type res struct {
-		created []effect.Effect
-		stored  effect.ProposalReceipt
-	}
-	out, err := routeValue(ctx, x.r, shard.SessionData, r.SessionID, func(ctx context.Context, s *Stores) (res, error) {
-		if batcher, ok := s.Effects.(interface {
-			CreateWithProposalReceipt(context.Context, effect.ProposalReceipts, []effect.Effect, effect.ProposalReceipt) ([]effect.Effect, effect.ProposalReceipt, error)
-		}); ok {
-			created, stored, err := batcher.CreateWithProposalReceipt(ctx, s.ProposalReceipts, rows, r)
-			return res{created: created, stored: stored}, err
-		}
-		stored, err := s.ProposalReceipts.PutProposalReceipt(ctx, r)
-		if err != nil {
-			return res{}, err
-		}
-		created := make([]effect.Effect, 0, len(rows))
-		for _, row := range rows {
-			c, err := s.Effects.Create(ctx, row)
-			if err != nil {
-				return res{}, err
-			}
-			created = append(created, c)
-		}
-		return res{created: created, stored: stored}, nil
-	})
-	return out.created, out.stored, err
 }
 
 func (x routedEffects) Get(ctx context.Context, key effect.Key) (effect.Effect, error) {
@@ -488,27 +422,18 @@ func (x routedSummaries) HasSession(ctx context.Context, sid string) (bool, erro
 	})
 }
 
-func (x routedSummaries) ListValidLive(ctx context.Context, sid string, through uint64) ([]summary.Checkpoint, bool, error) {
-	type res struct {
-		rows    []summary.Checkpoint
-		deleted bool
-	}
-	r, err := routeValue(ctx, x.r, shard.SessionData, sid, func(ctx context.Context, s *Stores) (res, error) {
-		if lr, ok := s.Summaries.(interface {
-			ListValidLive(context.Context, string, uint64) ([]summary.Checkpoint, bool, error)
-		}); ok {
-			rows, deleted, err := lr.ListValidLive(ctx, sid, through)
-			return res{rows: rows, deleted: deleted}, err
-		}
-		rows, err := s.Summaries.ListValid(ctx, sid, through)
-		if err != nil {
-			return res{}, err
-		}
-		if s.Deletions == nil {
-			return res{rows: rows}, nil
-		}
-		gone, err := lifecycle.Deleted(ctx, s.Deletions, sid)
-		return res{rows: rows, deleted: gone}, err
+func (x routedSummaries) CoversDeletions(deletions lifecycle.Deletions) bool {
+	d, ok := deletions.(routedDeletions)
+	return ok && d.r == x.r
+}
+
+func (x routedSummaries) CoversLog(log eventlog.Log) bool {
+	l, ok := log.(routedLog)
+	return ok && l.r == x.r
+}
+
+func (x routedSummaries) ListValidLive(ctx context.Context, scope lifecycle.Scope, through uint64) ([]summary.Checkpoint, bool, error) {
+	return readVisible(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) ([]summary.Checkpoint, bool, error) {
+		return summary.ListLive(ctx, s.Summaries, s.Deletions, s.Log, local, through)
 	})
-	return r.rows, r.deleted, err
 }

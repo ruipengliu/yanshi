@@ -309,7 +309,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		err = ctx.Err()
 	}
 	if err != nil && !errors.Is(err, context.Canceled) {
-		g.log().Info("node connection closed", "node", nc.NodeID, "err_code", tracing.ErrorCode(err))
+		g.log().Info("node connection closed", "err_code", tracing.ErrorCode(err))
 	}
 }
 
@@ -331,7 +331,7 @@ func (g *Gateway) deliver(ctx context.Context, c *conn, nc *node.Conn) error {
 			ci := item.GetControlledInvoke()
 			if ci != nil {
 				if nc.DispatchSelection.GetVersion() != 1 {
-					g.log().Warn("controlled delivery skipped: protocol not negotiated", "node", nc.NodeID)
+					g.log().Warn("controlled delivery skipped: protocol not negotiated")
 					continue
 				}
 				req := ci.Dispatch.Request

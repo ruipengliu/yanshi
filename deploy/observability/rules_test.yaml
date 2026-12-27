@@ -153,3 +153,32 @@ tests:
         exp_alerts:
           - exp_labels: {cell: east, shard: "0", severity: warning}
             exp_annotations: {summary: '单元 east 分片 0 SQL 连接池占用率超过 90%'}
+  - name: 通知发布中断、恢复与持续积压
+    interval: 1m
+    input_series:
+      - series: 'yanshi_event_relay_unavailable{job="yanshi",cell="a",instance="p1"}'
+        values: '0 1 1 0 0'
+      - series: 'yanshi_event_relay_unavailable{job="yanshi",cell="a",instance="p2"}'
+        values: '0x6'
+      - series: 'yanshi_event_relay_delay_seconds_bucket{job="yanshi",cell="b",le="1.024"}'
+        values: '0+70x8'
+      - series: 'yanshi_event_relay_delay_seconds_bucket{job="yanshi",cell="b",le="2.048"}'
+        values: '0+100x8'
+      - series: 'yanshi_event_relay_delay_seconds_bucket{job="yanshi",cell="b",le="+Inf"}'
+        values: '0+100x8'
+    alert_rule_test:
+      - alertname: YanshiEventRelayUnavailable
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {severity: warning, cell: a}
+            exp_annotations:
+              summary: '单元 a 有进程无法投递事件通知'
+      - alertname: YanshiEventRelayUnavailable
+        eval_time: 3m
+        exp_alerts: []
+      - alertname: YanshiEventRelayLag
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {severity: warning, cell: b}
+            exp_annotations:
+              summary: '单元 b 通知批次最老提示延迟 P99 超过 1 秒'

@@ -291,6 +291,11 @@ func (w *World) fingerprintEffect(ctx context.Context, e *simEffect, row effect.
 			return err
 		}
 		conflict := *ev
+		conflict.Untrusted = !ev.Untrusted
+		if err := w.effectSim.svc.RecordEffectEvidence(ctx, conflict); !errors.Is(err, effect.ErrConflict) {
+			return fmt.Errorf("invariant: effect %s accepted changed provenance: %w", row.EffectID, err)
+		}
+		conflict = *ev
 		conflict.EvidenceRef = "different"
 		if err := w.effectSim.svc.RecordEffectEvidence(ctx, conflict); !errors.Is(err, effect.ErrConflict) {
 			return fmt.Errorf("invariant: effect %s did not deduplicate receipt %s: %w", row.EffectID, ev.ReceiverReceiptID, err)

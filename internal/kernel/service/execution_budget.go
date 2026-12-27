@@ -12,7 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 const budgetEffectPrefix = "effb"
@@ -73,7 +73,7 @@ func checkCallBudget(st *session.State, exec *session.Execution, b usage.Executi
 
 // 新执行只按首个启动事件计费。旧 Worker 用 Run ID 作执行 ID，仅能力提案需查
 // 已有树账本；独立创建的旧执行仍由适配器显式提供 BudgetCharges。
-func (s *Service) chargeManagedCalls(ctx context.Context, st *session.State, exec *session.Execution, intents []*v2.EffectIntent) (bool, error) {
+func (s *Service) chargeManagedCalls(exec *session.Execution, intents []*v2.EffectIntent) (bool, error) {
 	if !slices.ContainsFunc(intents, func(in *v2.EffectIntent) bool { return in.GetKind() == v2.EffectKind_EFFECT_KIND_CAPABILITY }) {
 		return false, nil
 	}
@@ -86,45 +86,23 @@ func (s *Service) chargeManagedCalls(ctx context.Context, st *session.State, exe
 	return true, nil
 }
 
-func (s *Service) reserveProposalBudget(ctx context.Context, knownSt *session.State, sid string, p *v2.Proposal, receiptID, digest string, preflight *proposalDisclosure) ([]usage.BudgetReserveRequest, bool, error) {
-	if s.Budgets == nil || len(p.GetIntents()) == 0 {
-		return nil, true, nil
-	}
-	if s.Store == nil || s.Store.Clock == nil {
-		return nil, false, ErrExecutionConfiguration
-	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
-		return nil, false, err
-	}
-	st := knownSt
-	if st == nil || st.SessionID != sid || st.Created == nil || st.Seq == 0 {
-		var err error
-		st, err = s.Load(ctx, sid)
-		if err != nil {
-			return nil, false, err
-		}
-	}
-	exec, err := s.proposalExecution(st, p)
-	if err != nil {
-		return nil, false, err
-	}
-	_, _, requests, err := s.planEffects(ctx, st, exec, p, digest, preflight)
-	if err != nil || len(requests) == 0 {
-		return nil, err == nil, err
+func (s *Service) reserveProposalBudget(ctx context.Context, st *session.State, exec *session.Execution, receiptID, digest string, requests []usage.BudgetReserveRequest) (bool, error) {
+	if len(requests) == 0 {
+		return true, nil
 	}
 	k := requests[0].BudgetKey
 	b, err := s.Budgets.GetBudget(ctx, k.BusinessLine, k.EndUser, k.RootExecID)
 	if errors.Is(err, usage.ErrBudgetNotFound) {
-		return nil, false, errors.Join(usage.ErrBudgetExceeded, err)
+		return false, errors.Join(usage.ErrBudgetExceeded, err)
 	}
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
 	if err := checkCallBudget(st, exec, b); err != nil {
-		return nil, false, err
+		return false, err
 	}
 	if err := s.checkExecutionDeletion(ctx, b.RootSessionID); err != nil {
-		return nil, false, err
+		return false, err
 	}
 	for i := range requests {
 		requests[i].Origin = usage.BudgetOrigin{ExecID: exec.ExecID, ExecEpoch: exec.ExecEpoch, StateRev: exec.StateRev, ReceiptID: receiptID, Digest: digest}
@@ -134,26 +112,26 @@ func (s *Service) reserveProposalBudget(ctx context.Context, knownSt *session.St
 		// 接管不能等后台轮询。只在额度不足时核对此树，绝不持预算锁跨分片调用。
 		open, readErr := s.Budgets.OpenReservations(ctx, k)
 		if readErr != nil {
-			return nil, false, readErr
+			return false, readErr
 		}
 		if len(open) == 0 && len(b.Reserved) == 0 {
-			return nil, false, err
+			return false, err
 		}
 		repairErr := s.repairReservations(ctx, open)
 		rows, err = s.Budgets.ReserveBatch(ctx, requests)
 		if errors.Is(err, usage.ErrBudgetExceeded) && repairErr != nil {
-			return nil, false, repairErr
+			return false, repairErr
 		}
 	}
 	if errors.Is(err, usage.ErrBudgetNotFound) {
-		return nil, false, errors.Join(usage.ErrBudgetExceeded, err)
+		return false, errors.Join(usage.ErrBudgetExceeded, err)
 	}
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
 	// 并行提交可能已完成。仍进事务查正式回执，但已释放的预留不能支持新的接受。
 	funded := !slices.ContainsFunc(rows, func(r usage.BudgetReservation) bool { return r.State != usage.BudgetReserved })
-	return requests, funded, nil
+	return funded, nil
 }
 
 func (s *Service) releaseRejectedBudget(ctx context.Context, sid, receiptID, fenceID, digest string,
@@ -204,7 +182,7 @@ func (s *Service) checkEffectBudgetForDispatch(ctx context.Context, key effect.K
 	if s.Budgets == nil || s.Effects == nil {
 		return "", ErrExecutionConfiguration
 	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return "", err
 	}
 	st, err := s.Load(ctx, key.SessionID)
@@ -222,7 +200,7 @@ func (s *Service) checkEffectBudgetForDispatchWith(ctx context.Context, st *sess
 	if s.Budgets == nil || s.Effects == nil {
 		return "", ErrExecutionConfiguration
 	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return "", err
 	}
 	key := row.Key
@@ -281,7 +259,7 @@ func (s *Service) HoldUnknownEffectBudget(ctx context.Context, key effect.Key) e
 	if !isBudgetedEffect(key.EffectID) {
 		return nil
 	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return err
 	}
 	post := context.WithoutCancel(ctx)

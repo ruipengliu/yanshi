@@ -9,16 +9,17 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/api/yanshi/v2/negotiation"
+	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
 
-const MaxHTTPBody = 8 << 20
+const MaxHTTPBody = kernel.MaxBodyBytes
 
 type DecideHandler interface {
 	HandleDecide(context.Context, *v2.DecideRequest) (*v2.Proposal, error)
@@ -28,8 +29,8 @@ type DecideHandler interface {
 type Decider = DecideHandler
 
 const (
-	TierL0Mediated     = "TIER_L0_MEDIATED"
-	TierStepCheckpoint = "TIER_STEP_CHECKPOINT"
+	TierL0Mediated     = negotiation.TierL0Mediated
+	TierStepCheckpoint = negotiation.TierStepCheckpoint
 )
 
 type DecideFunc func(context.Context, *v2.DecideRequest) (*v2.Proposal, error)
@@ -38,146 +39,32 @@ func (f DecideFunc) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v
 	return f(ctx, req)
 }
 
-// ValidateDecide validates revision binding and fact window; mandatory constraints are checked by the adapter entry point.
-func ValidateDecide(req *v2.DecideRequest) error {
-	if req.GetSessionId() == "" || req.GetExecId() == "" || req.GetBizVersion() == "" || req.GetExecEpoch() == 0 ||
-		req.GetConsumedSeq() > req.GetFactsThrough() ||
-		(req.GetExactSnapshotArtifactRef() != "" && len(req.GetExactSnapshot()) != 0) ||
-		len(req.GetExactSnapshot()) > MaxExactSnapshotBytes {
-		return errors.New("invalid decide envelope")
-	}
-	// Merge visible facts and superseded ranges in sequence order without expanding large ranges or allowing gaps, duplicates, or reordering.
-	seq, through := req.GetConsumedSeq(), req.GetFactsThrough()
-	facts, hidden := req.GetNewFacts(), req.GetSupersededFacts()
-	for len(facts) > 0 || len(hidden) > 0 {
-		if seq >= through {
-			return errors.New("decide facts exceed upper bound")
-		}
-		if len(hidden) > 0 && hidden[0].GetFromSeq() == seq+1 {
-			end := hidden[0].GetThroughSeq()
-			if end <= seq || end > through {
-				return errors.New("invalid superseded fact range")
-			}
-			seq, hidden = end, hidden[1:]
-			continue
-		}
-		if len(facts) == 0 || facts[0].GetSeq() != seq+1 || facts[0].GetSessionId() != req.GetSessionId() {
-			return errors.New("invalid decide fact sequence")
-		}
-		seq, facts = seq+1, facts[1:]
-	}
-	if seq != through {
-		return errors.New("incomplete decide fact sequence")
-	}
-	return nil
-}
+// ValidateDecide checks execution identity and the fact window.
+func ValidateDecide(req *v2.DecideRequest) error { return v2.ValidateDecide(req) }
 
-func CheckMandatory(req *v2.DecideRequest, validate v2.MandatoryValidator) error {
-	for _, fact := range req.GetNewFacts() {
-		for _, c := range fact.GetEnvelope().GetMandatory() {
-			if c.GetKind() == "" || c.GetVersion() == 0 || validate == nil || !validate(c) {
-				return errors.New("unsupported mandatory fact constraint")
-			}
-		}
-	}
-	return nil
-}
-
-func CheckBinding(req *v2.DecideRequest, proposal *v2.Proposal) error {
-	if proposal.GetExecId() != req.GetExecId() || proposal.GetExecEpoch() != req.GetExecEpoch() ||
-		proposal.GetExpectedStateRev() != req.GetStateRev() || proposal.GetConsumedSeq() < req.GetConsumedSeq() ||
-		proposal.GetConsumedSeq() > req.GetFactsThrough() {
-		return errors.New("proposal does not match the decision request")
-	}
-	return nil
-}
-
-// HTTPHandler handles a single decide step; deployers may wrap it with authentication middleware.
+// HTTPHandler serves a unary decision endpoint with the same checks as a streaming decider.
 func HTTPHandler(handler DecideHandler, mandatory v2.MandatoryValidator) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxHTTPBody))
-		req := &v2.DecideRequest{}
-		if err != nil || protojson.Unmarshal(body, req) != nil || ValidateDecide(req) != nil || CheckMandatory(req, mandatory) != nil {
-			http.Error(w, "invalid decide request", http.StatusBadRequest)
-			return
-		}
-		p, err := handler.HandleDecide(r.Context(), req)
-		if err != nil {
-			http.Error(w, "decision failed", http.StatusUnprocessableEntity)
-			return
-		}
-		raw, err := protojson.Marshal(p)
-		if err == nil {
-			_, err = v2.DecodeProposalJSON(raw, mandatory)
-		}
-		if err != nil || CheckBinding(req, p) != nil {
-			http.Error(w, "invalid decision", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(raw)
-	})
+	return unary(handler, mandatory).DecideHTTPHandler()
+}
+
+func unary(handler DecideHandler, mandatory v2.MandatoryValidator) kernel.DeciderHandler {
+	h := kernel.DeciderHandler{
+		Mandatory: mandatory,
+		Decide: func(ctx context.Context, req *v2.DecideRequest, _ kernel.DraftWriter) (*v2.Proposal, error) {
+			return handler.HandleDecide(ctx, req)
+		},
+	}
+	if supporter, ok := handler.(interface{ SupportedMandatoryKinds() []string }); ok {
+		h.SupportedMandatoryKinds = supporter.SupportedMandatoryKinds()
+	}
+	return h
 }
 
 // NegotiateHandler negotiates guarantee tier and supported mandatory constraints over the v2 wire protocol.
 func NegotiateHandler(guaranteeTier string, supportedMandatory ...string) http.Handler {
-	mandatory := slices.Clone(supportedMandatory)
-	semantics := []string{"strict_proposal_json", "effect_intents", "durable_control"}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-		req := &v2.NegotiateRequest{}
-		raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
-		if err != nil || protojson.Unmarshal(raw, req) != nil {
-			http.Error(w, "invalid negotiation request", http.StatusBadRequest)
-			return
-		}
-		out := &v2.NegotiateResponse{ProtocolMajor: 2, GuaranteeTier: guaranteeTier}
-		switch {
-		case req.GetProtocolMajor() != 2:
-			out.RejectionCode = "unsupported_protocol"
-		case (guaranteeTier != TierL0Mediated && guaranteeTier != TierStepCheckpoint) ||
-			(req.GetGuaranteeTier() != "" && req.GetGuaranteeTier() != guaranteeTier):
-			out.RejectionCode = "unsupported_guarantee_tier"
-		case !supportsNegotiation(semantics, req.GetRequiredSemantics()):
-			out.RejectionCode = "unsupported_required_semantics"
-		case !supportsNegotiation(mandatory, req.GetSupportedMandatoryKinds()) ||
-			!supportsNegotiation(req.GetSupportedMandatoryKinds(), mandatory):
-			out.RejectionCode = "unsupported_mandatory_kinds"
-		default:
-			out.SupportedMandatoryKinds = mandatory
-			out.RequiredSemantics = req.GetRequiredSemantics()
-		}
-		body, err := protojson.Marshal(out)
-		if err != nil {
-			http.Error(w, "invalid negotiation response", http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if out.GetRejectionCode() != "" {
-			w.WriteHeader(http.StatusUnprocessableEntity)
-		}
-		_, _ = w.Write(body)
-	})
-}
-
-func supportsNegotiation(have, needed []string) bool {
-	seen := make(map[string]bool, len(needed))
-	for _, name := range needed {
-		if name == "" || seen[name] || !slices.Contains(have, name) {
-			return false
-		}
-		seen[name] = true
-	}
-	return true
+	profile := negotiation.StandardProfile(guaranteeTier)
+	profile.Mandatory = supportedMandatory
+	return profile.HTTPHandler()
 }
 
 // NewServerMux exposes an L0-mediated Entry B server; deciders advertising mandatory constraints may implement SupportedMandatoryKinds.
@@ -194,12 +81,10 @@ func NewServerMux(decider Decider, token string, mandatory v2.MandatoryValidator
 			handler.ServeHTTP(w, r)
 		})
 	}
-	var kinds []string
-	if supporter, ok := decider.(interface{ SupportedMandatoryKinds() []string }); ok && mandatory != nil {
-		kinds = supporter.SupportedMandatoryKinds()
-	}
-	mux.Handle("POST /negotiate", protected(NegotiateHandler(TierL0Mediated, kinds...)))
-	mux.Handle("POST /decide", protected(HTTPHandler(decider, mandatory)))
+	h := unary(decider, mandatory)
+	api := protected(h.Handler())
+	mux.Handle("POST /negotiate", api)
+	mux.Handle("POST /decide", api)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		mux.ServeHTTP(w, r)
@@ -223,7 +108,8 @@ func (c Client) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pr
 	if err := ValidateDecide(req); err != nil {
 		return nil, err
 	}
-	if err := CheckMandatory(req, c.Mandatory); err != nil {
+	binding := v2.BindingFor(req)
+	if err := v2.ValidateFactConstraints(req, c.Mandatory); err != nil {
 		return nil, err
 	}
 	path := c.DecidePath
@@ -238,7 +124,7 @@ func (c Client) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pr
 	if err != nil {
 		return nil, err
 	}
-	if err := CheckBinding(req, p); err != nil {
+	if err := binding.Check(p); err != nil {
 		return nil, err
 	}
 	return p, nil
@@ -259,7 +145,7 @@ func (c Client) BuildDecideRequest(ctx context.Context, sessionID, execID string
 	if err := ValidateDecide(req); err != nil {
 		return nil, err
 	}
-	return req, CheckMandatory(req, c.Mandatory)
+	return req, v2.ValidateFactConstraints(req, c.Mandatory)
 }
 
 // Submit sends the caller proposal; callers may safely replay the identical proposal after a lost response.

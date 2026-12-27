@@ -14,14 +14,17 @@ import (
 
 // keyedCreateCheck 保留一个 (业务线, EndUser, 键) 的创建历史，日志清除后仍能发现重复写入。
 type keyedCreateCheck struct {
-	request service.CreateRequest
-	writes  []string
+	request    service.CreateRequest
+	sid        string
+	writes     int
+	wantWrites int
 }
 
 type keyedCreateLog struct {
 	eventlog.Log
 	check        *keyedCreateCheck
 	beforeAppend func(string) error
+	afterAppend  func(string) error
 }
 
 func (l keyedCreateLog) Append(ctx context.Context, sid string, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
@@ -29,6 +32,10 @@ func (l keyedCreateLog) Append(ctx context.Context, sid string, expected uint64,
 		if e.GetSessionCreated() == nil {
 			continue
 		}
+		if l.check.sid != "" && l.check.sid != sid {
+			return 0, fmt.Errorf("invariant: keyed create switched session")
+		}
+		l.check.sid = sid
 		if l.beforeAppend != nil {
 			if err := l.beforeAppend(sid); err != nil {
 				return 0, err
@@ -36,36 +43,48 @@ func (l keyedCreateLog) Append(ctx context.Context, sid string, expected uint64,
 		}
 		seq, err := l.Log.Append(ctx, sid, expected, envelopes, events...)
 		if err == nil {
-			l.check.writes = append(l.check.writes, sid)
+			l.check.writes++
+			if l.afterAppend != nil {
+				if err := l.afterAppend(sid); err != nil {
+					return seq, err
+				}
+			}
 		}
 		return seq, err
 	}
 	return l.Log.Append(ctx, sid, expected, envelopes, events...)
 }
 
-func (w *World) attemptKeyedCreate(check *keyedCreateCheck, beforeAppend func(string) error) (string, error) {
+func (w *World) attemptKeyedCreate(check *keyedCreateCheck, beforeAppend, afterAppend func(string) error) (string, error) {
 	log := w.store.Log
-	w.store.Log = keyedCreateLog{Log: log, check: check, beforeAppend: beforeAppend}
+	w.store.Log = keyedCreateLog{Log: log, check: check, beforeAppend: beforeAppend, afterAppend: afterAppend}
 	defer func() { w.store.Log = log }()
 	return w.svc.Create(context.Background(), check.request)
 }
 
 func (w *World) exerciseKeyedCreates() error {
 	ctx := context.Background()
-	for _, mode := range []string{"reply", "delete", "logout"} {
-		check := keyedCreateCheck{request: service.CreateRequest{
+	for _, mode := range []string{"reply", "delete-before", "delete-after", "logout"} {
+		check := keyedCreateCheck{wantWrites: 1, request: service.CreateRequest{
 			BusinessLine: simBusinessLine, EndUser: "sim-create-" + mode, TargetID: simTargetID, IdempotencyKey: "intent",
 		}}
-		var beforeAppend func(string) error
+		var beforeAppend, afterAppend func(string) error
 		switch mode {
-		case "delete":
-			// 在索引已绑定、日志尚未写入时删除，迫使创建走写后复查。
-			beforeAppend = func(sid string) error {
+		case "delete-before", "delete-after":
+			remove := func(sid string) error {
 				if err := w.svc.Delete(ctx, sid, "end_user", ""); err != nil {
 					return err
 				}
 				w.Stats.CreateDeletionRaces++
 				return nil
+			}
+			if mode == "delete-before" {
+				// 索引已绑定、日志未提交，删除必须挡住第一次追加。
+				check.wantWrites = 0
+				beforeAppend = remove
+			} else {
+				// 已追加、调用还未返回，写后检查必须隐藏会话并触发清理。
+				afterAppend = remove
 			}
 		case "logout":
 			// 注销扫描索引后，迟到的创建才开始写入，必须通过屏障加入清理。
@@ -80,12 +99,12 @@ func (w *World) exerciseKeyedCreates() error {
 				return nil
 			}
 		}
-		_, err := w.attemptKeyedCreate(&check, beforeAppend)
+		_, err := w.attemptKeyedCreate(&check, beforeAppend, afterAppend)
 		w.endUserWriteHook = nil
-		if len(check.writes) != 1 {
-			return fmt.Errorf("invariant: keyed create (%s) wrote %d SessionCreated events: %w", mode, len(check.writes), err)
+		if check.sid == "" || check.writes != check.wantWrites {
+			return fmt.Errorf("invariant: keyed create (%s) wrote %d SessionCreated events, want %d: %w", mode, check.writes, check.wantWrites, err)
 		}
-		sid := check.writes[0]
+		sid := check.sid
 		w.tracef("keyed create %s (%s)", sid, mode)
 		if mode == "reply" {
 			if err != nil {
@@ -93,9 +112,9 @@ func (w *World) exerciseKeyedCreates() error {
 			}
 			// 客户端没有收到第一次的 ID，只能带原来的键重试。
 			w.Stats.CreateRepliesLost++
-			got, err := w.attemptKeyedCreate(&check, nil)
-			if err != nil || got != sid || len(check.writes) != 1 {
-				return fmt.Errorf("invariant: retry after lost create reply for %s returned %s, %w, writes %d", sid, got, err, len(check.writes))
+			got, err := w.attemptKeyedCreate(&check, nil, nil)
+			if err != nil || got != sid || check.writes != check.wantWrites {
+				return fmt.Errorf("invariant: retry after lost create reply for %s returned %s, %w, writes %d", sid, got, err, check.writes)
 			}
 			w.Stats.CreateReplays++
 			if err := w.svc.Delete(ctx, sid, "end_user", ""); err != nil {
@@ -114,9 +133,9 @@ func (w *World) exerciseKeyedCreates() error {
 }
 
 func (w *World) retryDeletedKeyedCreate(check *keyedCreateCheck) error {
-	got, err := w.attemptKeyedCreate(check, nil)
-	if got != "" || !errors.Is(err, service.ErrNotFound) || len(check.writes) != 1 {
-		return fmt.Errorf("invariant: retry of deleted keyed Session %s returned %s, %w, writes %d", check.writes[0], got, err, len(check.writes))
+	got, err := w.attemptKeyedCreate(check, nil, nil)
+	if got != "" || !errors.Is(err, service.ErrNotFound) || check.writes != check.wantWrites {
+		return fmt.Errorf("invariant: retry of deleted keyed Session %s returned %s, %w, writes %d", check.sid, got, err, check.writes)
 	}
 	return nil
 }
@@ -125,7 +144,7 @@ func (w *World) checkDeletedKeyedCreates() error {
 	ctx := context.Background()
 	for i := range w.keyedCreates {
 		check := &w.keyedCreates[i]
-		sid := check.writes[0]
+		sid := check.sid
 		// 在 Janitor 删除日志和索引、注销屏障也已移除后，只有 Session 删除记录还能拦截旧键。
 		if err := w.retryDeletedKeyedCreate(check); err != nil {
 			return err

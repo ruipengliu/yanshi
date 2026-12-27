@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/extensions/a2a"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
@@ -157,8 +158,8 @@ func TestExpiredApprovalCompensation(t *testing.T) {
 			}
 			clk.Advance(effect.MaxApprovalTTL)
 			tx := svc.ExecutionTransaction
-			svc.ExecutionTransaction = func(ctx context.Context, id string, fn func(context.Context, service.ExecutionStores) error) error {
-				return tx(ctx, id, func(ctx context.Context, stores service.ExecutionStores) error {
+			svc.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+				return tx(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
 					copyStore := *stores.Store
 					copyStore.Waking = crashApprovalWake{}
 					stores.Store = &copyStore

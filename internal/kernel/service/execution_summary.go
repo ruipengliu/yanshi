@@ -7,46 +7,27 @@ import (
 	"slices"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
-	"github.com/ruipengliu/yanshi/internal/kernel/summary/pgsummary"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
-func (s *Service) validSummaries(ctx context.Context, st *session.State) ([]*v2.SummaryCheckpointMeta, error) {
-	if s.Summaries == nil {
-		return nil, nil
+func (s *Service) decisionSummaries(ctx context.Context, st *session.State) ([]*v2.SummaryCheckpointMeta, error) {
+	rows, deleted, err := summary.ListLive(ctx, s.Summaries, s.Deletions, s.Store.Log, st.LifecycleScope(), st.Seq)
+	if errors.Is(err, eventlog.ErrConflict) {
+		return nil, errors.Join(ErrConflict, err)
 	}
-	rows, err := s.Summaries.ListValid(ctx, st.SessionID, st.Seq)
 	if err != nil {
 		return nil, err
 	}
-	return s.filterValidSummaries(ctx, st, rows)
-}
-
-func (s *Service) validSummariesLive(ctx context.Context, st *session.State) ([]*v2.SummaryCheckpointMeta, bool, error) {
-	if s.Summaries == nil {
-		return nil, false, nil
-	}
-	lr, ok := s.Summaries.(interface {
-		ListValidLive(context.Context, string, uint64) ([]summary.Checkpoint, bool, error)
-	})
-	if !ok || !isIntegratedDeletions(s.Deletions) {
-		return nil, false, nil
-	}
-	if st.NoSummaryCheckpointsClean(pgsummary.SnapshotWriteGen(), pglifecycle.SnapshotMarkGen()) {
-		return nil, true, nil
-	}
-	rows, deleted, err := lr.ListValidLive(ctx, st.SessionID, st.Seq)
-	if err != nil {
-		return nil, true, err
-	}
 	if deleted {
-		return nil, true, session.ErrGone
+		return nil, session.ErrGone
 	}
-	out, err := s.filterValidSummaries(ctx, st, rows)
-	return out, true, err
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return s.filterValidSummaries(ctx, st, rows)
 }
 
 func (s *Service) filterValidSummaries(ctx context.Context, st *session.State, rows []summary.Checkpoint) ([]*v2.SummaryCheckpointMeta, error) {
@@ -70,7 +51,7 @@ func (s *Service) filterValidSummaries(ctx context.Context, st *session.State, r
 				return false, err
 			}
 		}
-		if s.RevocationChecker != nil && len(c.SourceDependencies) > 0 && pg.CheckPool(ctx, nil) != nil {
+		if s.RevocationChecker != nil && len(c.SourceDependencies) > 0 && txscope.RequireOutside(ctx) != nil {
 			return false, fmt.Errorf("%w: summary revocations require a transaction-free context", ErrExecutionConfiguration)
 		}
 		err := summary.CheckSources(ctx, s.RevocationChecker, st.Created.GetBusinessLine(), st.Created.GetEndUser(), c.SourceDependencies)
@@ -90,7 +71,28 @@ func (s *Service) filterValidSummaries(ctx context.Context, st *session.State, r
 			out = append(out, summaryMeta(c))
 		}
 	}
+	// 来源撤回查询可能跨库，完成时再次检查其间是否发生接管或删除。
+	if err := s.checkLiveHead(ctx, st); err != nil {
+		return nil, err
+	}
 	return out, nil
+}
+
+func (s *Service) checkLiveHead(ctx context.Context, st *session.State) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !hasSessionAccess(ctx, st) {
+		return ErrNotFound
+	}
+	gone, err := eventlog.CheckLiveHead(ctx, s.Store.Log, s.Deletions, st.LifecycleScope(), st.Seq)
+	if gone && err == nil {
+		return session.ErrGone
+	}
+	if errors.Is(err, eventlog.ErrConflict) {
+		return errors.Join(ErrConflict, err)
+	}
+	return err
 }
 
 func summaryMeta(c summary.Checkpoint) *v2.SummaryCheckpointMeta {
@@ -147,7 +149,7 @@ func (s *Service) precheckProposalSummaries(ctx context.Context, sid string, pro
 	if s.Summaries == nil || s.Store == nil || s.Store.Log == nil {
 		return ErrExecutionConfiguration
 	}
-	if pg.CheckPool(ctx, nil) != nil {
+	if txscope.RequireOutside(ctx) != nil {
 		return fmt.Errorf("%w: summary revocations require a transaction-free context", ErrExecutionConfiguration)
 	}
 	incoming := make(map[string]bool, len(proposals))

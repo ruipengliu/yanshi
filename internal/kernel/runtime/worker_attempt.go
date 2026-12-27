@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -12,6 +11,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -130,6 +130,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		return nil
 	}
 	w.execID, w.execEpoch, w.modelErrors = exec.ExecID, nextEpoch, 0
+	w.pending = nil
 	w.generationSeq = 0
 	w.attemptActive, w.attemptSpan = true, span
 	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
@@ -207,45 +208,43 @@ func (w *Worker) failureEvent(cur *session.Execution, epoch uint64, code string)
 	}
 }
 
-func (w *Worker) failExecution(ctx context.Context, exec *session.Execution, code, _ string) error {
-	code = strings.ToValidUTF8(code, "\uFFFD")
-	w.cfg.Logger.Warn("execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", code)
-	var committed []*v2.Event
-	err := w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
-		committed = nil
-		cur := st.Executions.Get(exec.ExecID)
-		if cur == nil || !w.owns(cur) {
-			return session.Decision{}, nil
+func (w *Worker) failExecution(ctx context.Context, exec *session.Execution, code string) error {
+	epoch, rev := exec.ExecEpoch, exec.StateRev
+	return w.recordFailure(ctx, exec.ExecID, func(_ *session.State, cur *session.Execution) string {
+		if !w.owns(cur) || cur.ExecEpoch != epoch || cur.StateRev != rev {
+			return ""
 		}
-		committed = []*v2.Event{w.failureEvent(cur, cur.ExecEpoch, code)}
-		return session.Decision{Events: committed}, nil
+		return code
 	})
-	if errors.Is(err, session.ErrGone) {
-		w.drop()
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if len(committed) > 0 {
-		w.notifyCommitted(committed)
-		w.observeAttempt()
-	}
-	return nil
 }
 
-func (w *Worker) failPostDoneExecution(ctx context.Context, exec *session.Execution, code, _ string) error {
-	code = strings.ToValidUTF8(code, "\uFFFD")
-	w.cfg.Logger.Warn("post-done execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", code)
-	var committed []*v2.Event
-	err := w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
-		committed = nil
-		cur := st.Executions.Get(exec.ExecID)
+func (w *Worker) failPostDoneExecution(ctx context.Context, execID string) error {
+	return w.recordFailure(ctx, execID, func(st *session.State, cur *session.Execution) string {
 		if cur == nil || cur.Status != session.ExecutionDone || len(cur.PendingEffectIDs(st)) > 0 || len(cur.UnhandledFailedEffects(st)) == 0 {
+			return ""
+		}
+		return cur.UnhandledFailedEffectReason(st)
+	})
+}
+
+// recordFailure 仅对仍有效的执行写入内核失败事件。删除期间依赖可能返回
+// “权限拒绝”，不能把这个中间结果当作新的业务失败。冲突重试也要重新检查。
+func (w *Worker) recordFailure(ctx context.Context, execID string, reason func(*session.State, *session.Execution) string) error {
+	var code string
+	committed, err := w.cfg.Store.UpdateEvents(ctx, w.st, func(st *session.State) (session.Decision, error) {
+		cur := st.Executions.Get(execID)
+		code = reason(st, cur)
+		if code == "" {
 			return session.Decision{}, nil
 		}
-		committed = []*v2.Event{w.failureEvent(cur, cur.ExecEpoch, code)}
-		return session.Decision{Events: committed}, nil
+		gone, err := lifecycle.Blocked(ctx, w.cfg.Store.Deletions, st.LifecycleScope())
+		if err != nil {
+			return session.Decision{}, err
+		}
+		if gone {
+			return session.Decision{}, session.ErrGone
+		}
+		return session.Decision{Events: []*v2.Event{w.failureEvent(cur, cur.ExecEpoch, code)}}, nil
 	})
 	if errors.Is(err, session.ErrGone) {
 		w.drop()
@@ -255,6 +254,7 @@ func (w *Worker) failPostDoneExecution(ctx context.Context, exec *session.Execut
 		return err
 	}
 	if len(committed) > 0 {
+		w.cfg.Logger.Warn("execution failed", "code", code)
 		w.notifyCommitted(committed)
 		w.observeAttempt()
 	}
@@ -272,8 +272,9 @@ func (w *Worker) during(ctx context.Context, exec *session.Execution, fn func(co
 	defer cancel(nil)
 
 	lease := *w.lease
+	sid, execID, after := w.st.SessionID, exec.ExecID, w.st.Seq
 	wg.Go(func() {
-		w.watchSupersede(opCtx, cancel, w.st.SessionID, exec.ExecID, w.st.Seq)
+		w.watchSupersede(opCtx, cancel, sid, execID, after)
 	})
 	var heartbeatDone chan struct{}
 	if w.cfg.Heartbeat > 0 {

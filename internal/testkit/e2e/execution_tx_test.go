@@ -218,9 +218,9 @@ func TestSummaryProposalRevocationAfterCommit(t *testing.T) {
 		return revoked, "erasure", nil
 	})
 	tx := s.ExecutionTransaction
-	s.ExecutionTransaction = func(ctx context.Context, sid string, f func(context.Context, service.ExecutionStores) error) error {
+	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
 		transactions++
-		err := tx(ctx, sid, func(txCtx context.Context, stores service.ExecutionStores) error {
+		err := tx(ctx, scope, func(txCtx context.Context, stores service.ExecutionStores) error {
 			return f(context.WithValue(txCtx, transactionKey{}, true), stores)
 		})
 		revoked = true
@@ -506,14 +506,14 @@ func TestExplicitExecutionOptions(t *testing.T) {
 			},
 		},
 	})
-	core.Service.ExecutionTransaction = func(context.Context, string, func(context.Context, service.ExecutionStores) error) error {
+	core.Service.ExecutionTransaction = func(context.Context, lifecycle.Scope, func(context.Context, service.ExecutionStores) error) error {
 		return explicit
 	}
 	approval := core.Service.EffectApproval
 	if approval.Clock != approvalClock || approval.IDs() != "approval-1" || approval.Artifacts != approvalArtifacts {
 		t.Fatal("explicit approval configuration was replaced")
 	}
-	if err := core.Service.ExecutionTransaction(t.Context(), "session", nil); !errors.Is(err, explicit) {
+	if err := core.Service.ExecutionTransaction(t.Context(), lifecycle.Scope{SessionID: "session"}, nil); !errors.Is(err, explicit) {
 		t.Fatalf("explicit transaction = %v", err)
 	}
 }
@@ -577,17 +577,17 @@ func TestExecutionRecheckRequeuesCompletedDeletion(t *testing.T) {
 	injected := errors.New("temporary failure deleting execution log")
 	core.Store.Log = &failOnceExecutionLogDelete{Log: stores.Log, err: injected}
 	tx := core.Service.ExecutionTransaction
-	core.Service.ExecutionTransaction = func(ctx context.Context, sid string, fn func(context.Context, service.ExecutionStores) error) error {
-		if err := tx(ctx, sid, fn); err != nil {
+	core.Service.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+		if err := tx(ctx, scope, fn); err != nil {
 			return err
 		}
 		// 复查前模拟已完成清扫的墓碑与迟到执行写入同时可见。
 		if _, err := stores.Deletions.Mark(ctx, &lifecycle.Tombstone{
-			SessionID: sid, BusinessLine: "biz", Reason: "erasure", RequestedAt: clk.Now(),
+			SessionID: scope.SessionID, BusinessLine: "biz", Reason: "erasure", RequestedAt: clk.Now(),
 		}); err != nil {
 			return err
 		}
-		return stores.Deletions.Complete(ctx, sid, clk.Now())
+		return stores.Deletions.Complete(ctx, scope.SessionID, clk.Now())
 	}
 	if reply, err := core.Service.SubmitProposal(ctx, sid, proposal, nil); reply != nil || !errors.Is(err, session.ErrGone) || !errors.Is(err, injected) {
 		t.Fatalf("submission racing a completed deletion = %v, %v", reply, err)
@@ -632,8 +632,8 @@ func (a executionPoller) Reconcile(context.Context, effect.Effect) (*effect.Evid
 }
 
 func afterExecution(tx service.ExecutionTransaction, after func(context.Context, service.ExecutionStores) error) service.ExecutionTransaction {
-	return func(ctx context.Context, sid string, fn func(context.Context, service.ExecutionStores) error) error {
-		return tx(ctx, sid, func(ctx context.Context, stores service.ExecutionStores) error {
+	return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+		return tx(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
 			if err := fn(ctx, stores); err != nil {
 				return err
 			}
@@ -831,8 +831,8 @@ func TestRejectedProposalReleasesBudget(t *testing.T) {
 	p.NewExactSnapshotArtifactRef = ""
 	p.ProposalId = "effect-conflict"
 	tx := s.ExecutionTransaction
-	s.ExecutionTransaction = func(ctx context.Context, sid string, f func(context.Context, service.ExecutionStores) error) error {
-		return tx(ctx, sid, func(ctx context.Context, stores service.ExecutionStores) error {
+	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
+		return tx(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
 			stores.Effects = conflictOnEffectCreate{stores.Effects}
 			return f(ctx, stores)
 		})
@@ -906,8 +906,8 @@ func TestTwoChildExecutionsShareRootBudget(t *testing.T) {
 	}, effect.ApprovalProof{}))
 	tx := s.ExecutionTransaction
 	lost := errors.New("lost Session commit reply")
-	s.ExecutionTransaction = func(ctx context.Context, sid string, f func(context.Context, service.ExecutionStores) error) error {
-		if err := tx(ctx, sid, f); err != nil {
+	s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
+		if err := tx(ctx, scope, f); err != nil {
 			return err
 		}
 		return lost
@@ -966,7 +966,7 @@ func TestReconcilerPollsFirstDeliveryWhenDisclosureRejectsRetry(t *testing.T) {
 			if transient == nil {
 				executionMust(t, stores.Consents.Delete(ctx, "biz", "user", "export"))
 			} else {
-				svc.Policy.CheckContext = func(context.Context) error { return transient }
+				svc.Policy.Hooks = append(svc.Policy.Hooks, failingRiskHook(transient))
 			}
 			clk.Advance(6 * time.Second)
 			reconciler := core.Reconciler(executionPoller{effect.Evidence{Key: key, ReceiverReceiptID: "first-receipt", AdapterID: first.AdapterID,

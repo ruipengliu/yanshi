@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 type backend struct{ pool *pgxpool.Pool }
@@ -108,7 +109,7 @@ func (b backend) reader(ctx context.Context) (rowReader, error) {
 	return b.pool, nil
 }
 
-// 创建与清扫使用统一会话锁（443447）；外部事务中的插入尚未提交时，Janitor 也必须等到它可见后再清扫。
+// 创建与清扫使用统一会话锁；外部事务中的插入尚未提交时，Janitor 也必须等到它可见后再清扫。
 // 先标墓碑再清扫，所以先拿到锁的清扫者结束后，创建者会读到墓碑并拒绝插入。
 func (b backend) lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) error {
 	state := pg.SessionState(ctx, b.pool)
@@ -125,7 +126,7 @@ func (b backend) lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) err
 	if slot >= 0 {
 		err = tx.QueryRow(ctx, `SELECT
 			EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1),
-			EXISTS (SELECT 1 FROM slot_fences WHERE slot = $2 AND state = 'fenced')`, sid, slot).Scan(&gone, &fenced)
+			NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $2 AND state <> 'fenced')`, sid, slot).Scan(&gone, &fenced)
 	} else {
 		err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`, sid).Scan(&gone)
 	}
@@ -227,27 +228,33 @@ func uint64EpochArg(v uint64) (int64, error) {
 	return int64(v), nil
 }
 
+// 单条写入和与回执合批的写入共用同一列顺序。
+func insertEffectArgs(e effect.Effect) ([]any, error) {
+	revEpoch, err := uint64EpochArg(e.ApprovalRevocationEpoch)
+	if err != nil {
+		return nil, err
+	}
+	return []any{e.SessionID, e.EffectID, e.ExecID, e.AdapterID, e.CapabilityID, e.CapabilityVersion,
+		e.IdempotencyMode, int64(e.IdempotencyWindowSeconds), e.ReconcileMode, e.CancelMode, e.DispatchStage,
+		e.OutcomeKnowledge, e.CancelDisposition, e.ParamsSHA256, e.ProjectionSHA256, e.ApprovalProofID,
+		e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
+		e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, e.Recipient, e.Resource, e.CompensationOf, e.TargetEffectID,
+		e.ReconcileUntil, e.AcceptsLateEvidence, e.UpdatedAt, e.CreatedAt,
+		e.ProposalID, nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto),
+		e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
+		nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion}, nil
+}
+
 func (b backend) Insert(ctx context.Context, e effect.Effect) error {
 	return b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := b.lockLiveSession(ctx, tx, e.SessionID); err != nil {
 			return err
 		}
-		revEpoch, err := uint64EpochArg(e.ApprovalRevocationEpoch)
+		args, err := insertEffectArgs(e)
 		if err != nil {
 			return err
 		}
-		tag, err := pg.Exec(ctx, b.pool, `INSERT INTO effects (`+columns+`)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-				NULL,$27,0,0,NULL,$28,NULL,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40) ON CONFLICT DO NOTHING`,
-			e.SessionID, e.EffectID, e.ExecID, e.AdapterID, e.CapabilityID, e.CapabilityVersion,
-			e.IdempotencyMode, int64(e.IdempotencyWindowSeconds), e.ReconcileMode, e.CancelMode, e.DispatchStage,
-			e.OutcomeKnowledge, e.CancelDisposition, e.ParamsSHA256, e.ProjectionSHA256, e.ApprovalProofID,
-			e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
-			e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, e.Recipient, e.Resource, e.CompensationOf, e.TargetEffectID,
-			e.ReconcileUntil, e.AcceptsLateEvidence, e.UpdatedAt, e.CreatedAt,
-			e.ProposalID, nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto),
-			e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
-			nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
+		tag, err := tx.Exec(ctx, insertEffectSQL, args...)
 		if err == nil && tag.RowsAffected() == 0 {
 			return effect.ErrConflict
 		}
@@ -295,9 +302,9 @@ func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effe
 		var at time.Time
 		if err := f(&e, func(id string, incoming effect.Receipt, created time.Time) (bool, error) {
 			var old effect.Receipt
-			err := tx.QueryRow(ctx, `SELECT dispatch_epoch, outcome_knowledge, cancel_disposition, evidence_ref
+			err := tx.QueryRow(ctx, `SELECT dispatch_epoch, outcome_knowledge, cancel_disposition, evidence_ref, metadata_sha256
 				FROM effect_receipts WHERE session_id=$1 AND effect_id=$2 AND receiver_receipt_id=$3`,
-				key.SessionID, key.EffectID, id).Scan(&old.DispatchEpoch, &old.Outcome, &old.Cancel, &old.EvidenceRef)
+				key.SessionID, key.EffectID, id).Scan(&old.DispatchEpoch, &old.Outcome, &old.Cancel, &old.EvidenceRef, &old.MetadataSHA256)
 			if errors.Is(err, pgx.ErrNoRows) {
 				receiptID, receipt, at = id, incoming, created
 				return true, nil
@@ -315,8 +322,8 @@ func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effe
 			return err
 		}
 		const insertReceiptSQL = `INSERT INTO effect_receipts
-			(session_id,effect_id,receiver_receipt_id,dispatch_epoch,outcome_knowledge,cancel_disposition,evidence_ref,created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`
+			(session_id,effect_id,receiver_receipt_id,dispatch_epoch,outcome_knowledge,cancel_disposition,evidence_ref,metadata_sha256,created_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`
 		const updateEffectSQL = `UPDATE effects SET dispatch_stage=$3,outcome_knowledge=$4,cancel_disposition=$5,
 			approval_proof_id=$6,approval_proof_token=$7,approval_approver=$8,approval_revocation_epoch=$9,
 			approval_consumed=$10,delivery_no=$11,dispatch_epoch=$12,next_reconcile_at=$13,
@@ -327,7 +334,7 @@ func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effe
 		if receiptID != "" && changed {
 			batch := &pgx.Batch{}
 			batch.Queue(insertReceiptSQL, key.SessionID, key.EffectID, receiptID, receipt.DispatchEpoch,
-				receipt.Outcome, receipt.Cancel, receipt.EvidenceRef, at)
+				receipt.Outcome, receipt.Cancel, receipt.EvidenceRef, receipt.MetadataSHA256, at)
 			batch.Queue(updateEffectSQL,
 				e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition,
 				e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
@@ -341,7 +348,7 @@ func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effe
 			}
 		} else if receiptID != "" {
 			if _, err = tx.Exec(ctx, insertReceiptSQL, key.SessionID, key.EffectID, receiptID, receipt.DispatchEpoch,
-				receipt.Outcome, receipt.Cancel, receipt.EvidenceRef, at); err != nil {
+				receipt.Outcome, receipt.Cancel, receipt.EvidenceRef, receipt.MetadataSHA256, at); err != nil {
 				return err
 			}
 		} else if changed {
@@ -370,7 +377,7 @@ const reconcileDueSQL = `FROM effects
 		ORDER BY next_reconcile_at, session_id COLLATE "C", effect_id COLLATE "C"`
 
 func (b backend) PeekDue(ctx context.Context, now time.Time) (effect.Key, time.Time, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return effect.Key{}, time.Time{}, err
 	}
 	var key effect.Key
@@ -384,7 +391,7 @@ func (b backend) PeekDue(ctx context.Context, now time.Time) (effect.Key, time.T
 
 func (b backend) Claim(ctx context.Context, now, until time.Time, limit int) ([]effect.Effect, error) {
 	// 扫描仅用于候选认领，所有履约写入仍按单个 Session 路由。
-	if pg.CheckPool(ctx, nil) != nil {
+	if txscope.RequireOutside(ctx) != nil {
 		return nil, fmt.Errorf("pgeffect: reconciliation scan requires a standalone transaction")
 	}
 	rows, err := b.pool.Query(ctx, `WITH due AS (
@@ -464,60 +471,6 @@ func (p proposals) GetProposalReceipt(ctx context.Context, sid, id string) (effe
 	return scanProposal(ctx, r, sid, id)
 }
 
-func (b backend) InsertMany(ctx context.Context, rows []effect.Effect) error {
-	if len(rows) == 0 {
-		return nil
-	}
-	if len(rows) == 1 {
-		return b.Insert(ctx, rows[0])
-	}
-	return b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		seen := make(map[string]bool, 1)
-		for _, e := range rows {
-			if _, err := uint64EpochArg(e.ApprovalRevocationEpoch); err != nil {
-				return err
-			}
-			if !seen[e.SessionID] {
-				seen[e.SessionID] = true
-				if err := b.lockLiveSession(ctx, tx, e.SessionID); err != nil {
-					return err
-				}
-			}
-		}
-		batch := &pgx.Batch{}
-		for _, e := range rows {
-			revEpoch, err := uint64EpochArg(e.ApprovalRevocationEpoch)
-			if err != nil {
-				return err
-			}
-			batch.Queue(`INSERT INTO effects (`+columns+`)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
-					NULL,$27,0,0,NULL,$28,NULL,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40) ON CONFLICT DO NOTHING`,
-				e.SessionID, e.EffectID, e.ExecID, e.AdapterID, e.CapabilityID, e.CapabilityVersion,
-				e.IdempotencyMode, int64(e.IdempotencyWindowSeconds), e.ReconcileMode, e.CancelMode, e.DispatchStage,
-				e.OutcomeKnowledge, e.CancelDisposition, e.ParamsSHA256, e.ProjectionSHA256, e.ApprovalProofID,
-				e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
-				e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, e.Recipient, e.Resource, e.CompensationOf, e.TargetEffectID,
-				e.ReconcileUntil, e.AcceptsLateEvidence, e.UpdatedAt, e.CreatedAt,
-				e.ProposalID, nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto),
-				e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
-				nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
-		}
-		br := tx.SendBatch(ctx, batch)
-		defer func() { _ = br.Close() }()
-		for range rows {
-			tag, err := br.Exec()
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() == 0 {
-				return effect.ErrConflict
-			}
-		}
-		return br.Close()
-	})
-}
-
 const insertProposalCTE = `WITH ins AS (
 	INSERT INTO proposal_receipts
 		(session_id,proposal_id,proposal_digest,accepted_seq,result_json,created_at)
@@ -533,73 +486,65 @@ const insertEffectSQL = `INSERT INTO effects (` + columns + `)
 	VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
 		NULL,$27,0,0,NULL,$28,NULL,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40) ON CONFLICT DO NOTHING`
 
-func (b backend) InsertWithProposalReceipt(ctx context.Context, other effect.ProposalReceipts, rows []effect.Effect, in effect.ProposalReceipt) (effect.ProposalReceipt, bool, error) {
-	otherP, ok := other.(proposals)
-	if !ok || otherP.pool != b.pool {
-		return effect.ProposalReceipt{}, false, nil
+func scanStoredProposal(row pgx.Row, in effect.ProposalReceipt) (effect.ProposalReceipt, error) {
+	out := effect.ProposalReceipt{SessionID: in.SessionID, ProposalID: in.ProposalID}
+	err := row.Scan(&out.ProposalDigest, &out.AcceptedSeq, &out.ResultJSON, &out.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return effect.ProposalReceipt{}, effect.ErrNotFound
 	}
-	var out effect.ProposalReceipt
-	err := b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		seen := make(map[string]bool, 1)
-		seen[in.SessionID] = true
-		if err := b.lockLiveSession(ctx, tx, in.SessionID); err != nil {
-			return err
-		}
-		for _, e := range rows {
-			if _, err := uint64EpochArg(e.ApprovalRevocationEpoch); err != nil {
-				return err
-			}
-			if !seen[e.SessionID] {
-				seen[e.SessionID] = true
-				if err := b.lockLiveSession(ctx, tx, e.SessionID); err != nil {
-					return err
-				}
-			}
-		}
-		batch := &pgx.Batch{}
-		batch.Queue(insertProposalCTE, in.SessionID, in.ProposalID, in.ProposalDigest, in.AcceptedSeq, in.ResultJSON, in.CreatedAt)
-		for _, e := range rows {
-			revEpoch, err := uint64EpochArg(e.ApprovalRevocationEpoch)
-			if err != nil {
-				return err
-			}
-			batch.Queue(insertEffectSQL,
-				e.SessionID, e.EffectID, e.ExecID, e.AdapterID, e.CapabilityID, e.CapabilityVersion,
-				e.IdempotencyMode, int64(e.IdempotencyWindowSeconds), e.ReconcileMode, e.CancelMode, e.DispatchStage,
-				e.OutcomeKnowledge, e.CancelDisposition, e.ParamsSHA256, e.ProjectionSHA256, e.ApprovalProofID,
-				e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
-				e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, e.Recipient, e.Resource, e.CompensationOf, e.TargetEffectID,
-				e.ReconcileUntil, e.AcceptsLateEvidence, e.UpdatedAt, e.CreatedAt,
-				e.ProposalID, nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto),
-				e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
-				nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
-		}
-		br := tx.SendBatch(ctx, batch)
-		defer func() { _ = br.Close() }()
-		out = effect.ProposalReceipt{SessionID: in.SessionID, ProposalID: in.ProposalID}
-		err := br.QueryRow().Scan(&out.ProposalDigest, &out.AcceptedSeq, &out.ResultJSON, &out.CreatedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return effect.ErrNotFound
-		}
+	if err != nil {
+		return effect.ProposalReceipt{}, err
+	}
+	if out.ProposalDigest != in.ProposalDigest {
+		return effect.ProposalReceipt{}, effect.ErrProposalDigestConflict
+	}
+	out.CreatedAt = out.CreatedAt.UTC()
+	return out, nil
+}
+
+func (b backend) InsertWithProposalReceipt(ctx context.Context, other effect.ProposalReceipts, rows []effect.Effect, in effect.ProposalReceipt) error {
+	p, ok := other.(proposals)
+	if !ok || p.pool != b.pool {
+		return effect.ErrInvalid
+	}
+	tx, joined, err := pg.Tx(ctx, b.pool)
+	if err != nil {
+		return err
+	}
+	if !joined {
+		return effect.ErrInvalid
+	}
+	if err := b.lockLiveSession(ctx, tx, in.SessionID); err != nil {
+		return err
+	}
+	batch := &pgx.Batch{}
+	batch.Queue(insertProposalCTE, in.SessionID, in.ProposalID, in.ProposalDigest, in.AcceptedSeq, in.ResultJSON, in.CreatedAt)
+	for _, e := range rows {
+		args, err := insertEffectArgs(e)
 		if err != nil {
 			return err
 		}
-		out.CreatedAt = out.CreatedAt.UTC()
-		if out.ProposalDigest != in.ProposalDigest {
-			return effect.ErrProposalDigestConflict
+		batch.Queue(insertEffectSQL, args...)
+	}
+	br := tx.SendBatch(ctx, batch)
+	defer func() { _ = br.Close() }()
+	stored, err := scanStoredProposal(br.QueryRow(), in)
+	if err != nil {
+		return err
+	}
+	if stored.AcceptedSeq != in.AcceptedSeq {
+		return effect.ErrConflict
+	}
+	for range rows {
+		tag, err := br.Exec()
+		if err != nil {
+			return err
 		}
-		for range rows {
-			tag, err := br.Exec()
-			if err != nil {
-				return err
-			}
-			if tag.RowsAffected() == 0 {
-				return effect.ErrConflict
-			}
+		if tag.RowsAffected() == 0 {
+			return effect.ErrConflict
 		}
-		return br.Close()
-	})
-	return out, true, err
+	}
+	return br.Close()
 }
 
 func (b backend) CompleteOutputFast(ctx context.Context, expected, updated effect.Effect, receiptID string, now time.Time) error {
@@ -689,17 +634,9 @@ func (p proposals) PutProposalReceipt(ctx context.Context, in effect.ProposalRec
 		if err := p.lockLiveSession(ctx, tx, in.SessionID); err != nil {
 			return err
 		}
-		out = effect.ProposalReceipt{SessionID: in.SessionID, ProposalID: in.ProposalID}
-		err := tx.QueryRow(ctx, insertProposalCTE,
-			in.SessionID, in.ProposalID, in.ProposalDigest, in.AcceptedSeq, in.ResultJSON, in.CreatedAt).
-			Scan(&out.ProposalDigest, &out.AcceptedSeq, &out.ResultJSON, &out.CreatedAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return effect.ErrNotFound
-		}
-		out.CreatedAt = out.CreatedAt.UTC()
-		if err == nil && out.ProposalDigest != in.ProposalDigest {
-			return effect.ErrProposalDigestConflict
-		}
+		var err error
+		out, err = scanStoredProposal(tx.QueryRow(ctx, insertProposalCTE,
+			in.SessionID, in.ProposalID, in.ProposalDigest, in.AcceptedSeq, in.ResultJSON, in.CreatedAt), in)
 		return err
 	})
 	return out, err

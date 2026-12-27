@@ -8,6 +8,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -61,14 +62,14 @@ func (w *World) wrapExecutionTx(base service.ExecutionTransaction) service.Execu
 	if base == nil {
 		return nil
 	}
-	return func(ctx context.Context, sid string, fn func(context.Context, service.ExecutionStores) error) error {
+	return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
 		if w.faults && w.chance(0.02) {
 			w.Stats.WakeFaults++
 			return &storeFault{}
 		}
 		woke := false
 		txCtx := context.WithValue(ctx, inExecTxKey{}, true)
-		err := base(txCtx, sid, func(txCtx context.Context, stores service.ExecutionStores) error {
+		err := base(txCtx, scope, func(txCtx context.Context, stores service.ExecutionStores) error {
 			if stores.Store != nil && stores.Store.Waking != nil {
 				stores.Store.Waking = simExecTxWake{WakingLog: stores.Store.Waking, woke: &woke}
 			}

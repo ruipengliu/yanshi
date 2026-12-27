@@ -79,14 +79,9 @@ func (k *Kernel) ExecutionOptions(ctx context.Context, st *session.State) (servi
 
 // DecideRequest 为 HTTP 拉取方构造与 Worker 外发时相同的已授权视图。
 func (k *Kernel) DecideRequest(ctx context.Context, st *session.State, execID string) (*v2.DecideRequest, error) {
-	req, err := (kernelExecutionAdapter{kernel: k}).BuildDecideRequest(ctx, st, execID)
-	if err != nil {
-		return nil, err
-	}
-	if err := runtime.AuthorizeDecideRequest(ctx, st, req, k.Service.Policy, k.opts.Security.AcceptRelay); err != nil {
-		return nil, err
-	}
-	return req, nil
+	return (kernelExecutionAdapter{kernel: k}).BuildDecideRequest(ctx, st, execID, func(req *v2.DecideRequest) error {
+		return runtime.AuthorizeDecideRequest(ctx, st, req, k.Service.Policy, k.opts.Security.AcceptRelay)
+	})
 }
 
 type kernelExecutionAdapter struct {
@@ -128,28 +123,24 @@ func (a kernelExecutionAdapter) ExecutionRoot(ctx context.Context, st *session.S
 	return id, budget, nil
 }
 
-func (a kernelExecutionAdapter) BuildDecideRequest(ctx context.Context, st *session.State, execID string) (*v2.DecideRequest, error) {
+func (a kernelExecutionAdapter) BuildDecideRequest(ctx context.Context, st *session.State, execID string, check func(*v2.DecideRequest) error) (*v2.DecideRequest, error) {
 	opts, err := a.kernel.ExecutionOptions(ctx, st)
 	if err != nil {
 		return nil, err
 	}
+	if check == nil {
+		return nil, policy.ErrDenied
+	}
+	opts.CheckDisclosure = check
 	return a.kernel.Service.BuildDecideRequest(ctx, st, execID, opts)
 }
 
-func (a kernelExecutionAdapter) SubmitProposal(ctx context.Context, sid string, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
-	return a.kernel.Service.SubmitProposal(ctx, sid, p, a.kernel.opts.ExecutionMandatory)
-}
-
-func (a kernelExecutionAdapter) SubmitProposalWithState(ctx context.Context, st *session.State, p *v2.Proposal) (*v2.SubmitProposalResponse, []*v2.Event, error) {
+func (a kernelExecutionAdapter) SubmitProposalWithState(ctx context.Context, st *session.State, p *v2.Proposal) (*v2.SubmitProposalResponse, *service.CommittedProposal, error) {
 	return a.kernel.Service.SubmitProposalWithState(ctx, st, p, a.kernel.opts.ExecutionMandatory)
 }
 
-func (a kernelExecutionAdapter) DispatchPendingEffect(ctx context.Context, st *session.State, execID string) (bool, error) {
-	return a.kernel.DispatchPendingEffect(ctx, st, execID)
-}
-
-func (a kernelExecutionAdapter) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string) (bool, []*v2.Event, error) {
-	return a.kernel.DispatchPendingEffectWithEvents(ctx, st, execID)
+func (a kernelExecutionAdapter) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v2.Event, error) {
+	return a.kernel.DispatchPendingEffectWithEvents(ctx, st, execID, fresh)
 }
 
 // WorkerConfig 返回纯 L0 v2 Execution Worker 配置。

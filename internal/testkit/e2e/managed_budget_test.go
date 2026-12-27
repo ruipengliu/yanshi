@@ -127,7 +127,10 @@ func TestManagedCallTakeover(t *testing.T) {
 				if _, err := core.Service.BuildDecideRequest(ctx, st, sub.ExecID); !errors.Is(err, service.ErrExecutionConfiguration) {
 					t.Fatalf("direct decision bypassed limit: %v", err)
 				}
-				if _, err := cfg.ExecutionService.BuildDecideRequest(ctx, st, sub.ExecID); !errors.Is(err, service.ErrExecutionConfiguration) {
+				if _, err := cfg.ExecutionService.BuildDecideRequest(ctx, st, sub.ExecID, func(*v2.DecideRequest) error {
+					t.Fatal("disclosure requested without budget configuration")
+					return nil
+				}); !errors.Is(err, service.ErrExecutionConfiguration) {
 					t.Fatalf("missing budget service allowed: %v", err)
 				}
 				core.Service.Budgets = stores.Budgets

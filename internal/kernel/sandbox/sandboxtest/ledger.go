@@ -206,12 +206,25 @@ func RunLedger(t *testing.T, newLedger func(*testing.T) sandbox.Ledger) {
 		if invoked != 2 {
 			t.Fatalf("executed %d times, want once per session", invoked)
 		}
-		if err := l.Put("ses_v1_000_000_s1", "crashed", &nodesdk.Record{SessionID: "ses_v1_000_000_s1", State: nodesdk.StateStarted, UpdatedAt: t0}); err != nil {
-			t.Fatal(err)
+		// 用真实执行器落盘命令绑定，模拟宿主动作开始后丢失回包。
+		inv := &v2.Invoke{SessionId: "ses_v1_000_000_s1", CallId: "crashed", Capability: "execute"}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		interrupted := cap
+		interrupted.Handler = func(context.Context, string) ([]*v2.ContentBlock, error) {
+			cancel()
+			return nil, context.Canceled
 		}
-		e := nodesdk.NewExecutor(sandbox.BindLedger(l, "ses_v1_000_000_s1"), cap)
-		res, err := e.Execute(context.Background(), &v2.Invoke{SessionId: "ses_v1_000_000_s1", CallId: "crashed", Capability: "execute"})
-		if err != nil || !res.GetIsError() || invoked != 2 {
+		bound := sandbox.BindLedger(l, inv.SessionId)
+		if res, err := nodesdk.NewExecutor(bound, interrupted).Execute(ctx, inv); res != nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("interrupted call returned %v, %v", res, err)
+		}
+		if rec := get(t, l, inv.SessionId, inv.CallId); rec.State != nodesdk.StateStarted || rec.CommandBindingSHA256 == "" {
+			t.Fatal("interrupted call did not preserve command identity")
+		}
+		e := nodesdk.NewExecutor(bound, cap)
+		res, err := e.Execute(t.Context(), inv)
+		if err != nil || !res.GetIsError() || res.GetOutcomeKnowledge() != v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_UNKNOWN || invoked != 2 {
 			t.Fatalf("started call executed again: %v, %v, %d", res, err, invoked)
 		}
 		e = nodesdk.NewExecutor(sandbox.BindLedger(failPut{Ledger: l}, "ses_v1_000_000_s1"), cap)

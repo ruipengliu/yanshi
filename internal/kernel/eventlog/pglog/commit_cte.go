@@ -3,22 +3,16 @@ package pglog
 import (
 	"context"
 	"fmt"
-	"math"
 
 	"github.com/jackc/pgx/v5"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
-	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex/pginputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
@@ -122,77 +116,51 @@ func (l *Log) planCTE(sessionID string, expectedSeq uint64, events []*v2.Event) 
 	return ip, xp, true
 }
 
-func (l *Log) tryAppendCTE(
-	ctx context.Context,
-	tx pgx.Tx,
-	joined bool,
-	sessionID string,
-	expectedSeq uint64,
-	rows [][]byte,
-	events []*v2.Event,
-	envelopes []outbox.Envelope,
-	q *pgqueue.Queue,
-	wake workqueue.Wake,
-) (handled bool, newSeq uint64, err error) {
-	ip, xp, ok := l.planCTE(sessionID, expectedSeq, events)
-	if !ok {
-		return false, 0, nil
-	}
+func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows [][]byte, ip inputPlan, xp interPlan) error {
+	sessionID, expectedSeq := batch.sid, batch.expected
+	q, wake, envelopes := batch.queue, batch.wake, batch.envelopes
+	var err error
 	var ob pgoutbox.BatchArgs
 	if len(envelopes) > 0 {
 		ob, err = pgoutbox.PrepareBatchArgs(envelopes, l.notifier)
 		if err != nil {
-			return true, 0, err
+			return err
 		}
 	}
 
 	state := pg.SessionState(ctx, l.pool)
-	checkDeleted := joined && state != nil && state.LockedSessions[sessionID]
-	observeDeleted := !checkDeleted && tx == nil && pg.HasStandaloneTombstoneTracker(ctx)
-	var markGen uint64
-	if checkDeleted || observeDeleted {
-		markGen = pglifecycle.SnapshotMarkGen()
-	}
-
-	endSeq := expectedSeq + uint64(len(events))
-	if expectedSeq > math.MaxInt64 || endSeq < expectedSeq || endSeq > math.MaxInt64 {
-		return true, 0, fmt.Errorf("pglog: sequence overflows int64")
-	}
+	locked := state != nil && state.ReadCommittedVerified && state.LockedSessions[sessionID]
+	endSeq := expectedSeq + uint64(len(rows))
 	var b argBuilder
 	pSID := b.add(sessionID)
-	pExpected := b.add(int64(expectedSeq))
+	pExpected := b.add(expectedSeq)
 	pRows := b.add(rows)
 	pSlot := b.add(pg.SessionSlotArg(sessionID))
-	pEvCh := b.add(l.notifier.Channel(pg.TopicEvents, sessionID))
-	pEvPayload := b.add(pg.SafeNotifyPayload(fmt.Sprintf("%s:%d", sessionID, endSeq)))
+	key := eventKey(sessionID)
+	pEvCh := b.add(l.notifier.Channel(pg.TopicEvents, key))
+	pEvPayload := b.add(fmt.Sprintf("%s:%d", key, endSeq))
 
-	fenceSQL := fmt.Sprintf("(%s::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = %s AND state = 'fenced')) AS fenced", pSlot, pSlot)
-	deletedExpr := "false AS deleted"
-	deletedGuard := ""
-	if checkDeleted || observeDeleted {
-		deletedExpr = fmt.Sprintf("EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = %s) AS deleted", pSID)
-	}
-	if checkDeleted {
-		deletedGuard = " AND NOT (SELECT deleted FROM fence)"
+	fenceSQL := fmt.Sprintf("(%s::int >= 0 AND NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = %s AND state <> 'fenced')) AS fenced", pSlot, pSlot)
+	deletedExpr := "yanshi_session_deleted(" + pSID + ") AS deleted"
+	if locked {
+		deletedExpr = "EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = " + pSID + ") AS deleted"
 	}
 
 	ctes := fmt.Sprintf(`fence AS (SELECT %s, %s),
 ins AS (
 	INSERT INTO events (session_id, seq, data, schema_version)
 	SELECT %s, %s + t.ord, t.d, 2 FROM unnest(%s::bytea[]) WITH ORDINALITY AS t(d, ord)
-	WHERE NOT (SELECT fenced FROM fence)%s
+	WHERE NOT (SELECT fenced OR deleted FROM fence)
 	  AND (SELECT coalesce(max(seq), 0) FROM events WHERE session_id = %s) = %s
 	RETURNING 1
 ),
-n AS (SELECT count(*) AS c FROM ins)`, fenceSQL, deletedExpr, pSID, pExpected, pRows, deletedGuard, pSID, pExpected)
+n AS (SELECT count(*) AS c FROM ins)`, fenceSQL, deletedExpr, pSID, pExpected, pRows, pSID, pExpected)
 
-	finalSelect := fmt.Sprintf(`SELECT (SELECT fenced FROM fence), (SELECT deleted FROM fence), n.c,
-	CASE WHEN n.c > 0 THEN pg_notify(%s, %s) END`, pEvCh, pEvPayload)
+	signals := fmt.Sprintf(`SELECT %s::text, %s::text FROM n WHERE n.c > 0`, pEvCh, pEvPayload)
 
 	if q != nil {
-		pWorkCh, pWorkPayload := b.add(""), b.add("")
 		ch, pl := q.NotifyArgs(sessionID)
-		b.args[len(b.args)-2], b.args[len(b.args)-1] = ch, pl
+		pWorkCh, pWorkPayload := b.add(ch), b.add(pl)
 		pBL := b.add(wake.Class.BusinessLine)
 		pPrio := b.add(int16(wake.Class.Priority))
 		pNow := b.add(q.Now())
@@ -211,8 +179,7 @@ cleared_due AS (
 		}
 		ctes += fmt.Sprintf(`,
 up AS (%s)`, upsert)
-		finalSelect += fmt.Sprintf(`,
-	(SELECT pg_notify(%s, %s) FROM up WHERE up.claimable)`, pWorkCh, pWorkPayload)
+		signals += fmt.Sprintf(` UNION ALL SELECT %s::text, %s::text FROM up WHERE up.claimable`, pWorkCh, pWorkPayload)
 	}
 
 	if len(envelopes) > 0 {
@@ -239,8 +206,8 @@ ob_ins AS (
 	WHERE (SELECT c FROM n) > 0
 	RETURNING 1
 )`, pEnvIDs, pBLs, pSIDs, pSeqs, pKinds, pEUs, pExecIDs, pCallIDs, pTargetIDs, pVers, pReasons, pReqs, pProps, pEffs)
-		finalSelect += fmt.Sprintf(`,
-	(SELECT count(*) FROM (SELECT pg_notify(t.ch, t.p) FROM unnest(%s::text[], %s::text[]) AS t(ch, p) WHERE (SELECT c FROM n) > 0) _ob)`, pObChs, pObPls)
+		signals += fmt.Sprintf(` UNION ALL SELECT t.ch,t.p FROM unnest(%s::text[], %s::text[]) AS t(ch,p)
+            WHERE (SELECT c FROM n)>0`, pObChs, pObPls)
 	}
 
 	switch ip.mode {
@@ -291,7 +258,7 @@ in_ins AS (
 
 	switch xp.mode {
 	case interWatermarkOnly, interBindRun:
-		pEnd := b.add(int64(endSeq))
+		pEnd := b.add(endSeq)
 		if expectedSeq == 0 {
 			ctes += fmt.Sprintf(`,
 ix_adv AS (
@@ -325,47 +292,28 @@ ix_bind AS (
 		}
 	}
 
-	sql := "WITH " + ctes + "\n" + finalSelect + "\nFROM n"
-	// pg_notify 返回 void（OID 2278）；必须传无类型 nil 让 pgx 丢弃该列。
+	sql := "WITH " + ctes + ", notifications AS (INSERT INTO event_notifications (channel,payload) " + signals +
+		") SELECT (SELECT fenced FROM fence), (SELECT deleted FROM fence), n.c FROM n"
 	var fenced, deleted bool
 	var inserted int64
-	scanTargets := []any{&fenced, &deleted, &inserted, nil}
-	if q != nil {
-		scanTargets = append(scanTargets, nil)
-	}
-	if len(envelopes) > 0 {
-		scanTargets = append(scanTargets, nil)
-	}
-
 	var queryRow func(context.Context, string, ...any) pgx.Row
 	if tx != nil {
 		queryRow = tx.QueryRow
 	} else {
 		queryRow = l.pool.QueryRow
 	}
-	err = queryRow(ctx, sql, b.args...).Scan(scanTargets...)
+	err = queryRow(ctx, sql, b.args...).Scan(&fenced, &deleted, &inserted)
 	if err == nil && fenced {
-		return true, 0, shard.ErrSlotFenced
+		return shard.ErrSlotFenced
 	}
-	if err == nil && checkDeleted && deleted {
-		return true, 0, effect.ErrDeleted
+	if err == nil && deleted {
+		return eventlog.ErrGone
 	}
 	if err == nil && inserted == 0 {
-		return true, 0, eventlog.ErrConflict
+		return eventlog.ErrConflict
 	}
-	if err == nil && checkDeleted && inserted > 0 && !deleted && markGen != 0 {
-		state.TombstoneCleanAtMarkGen = markGen
-		if state.LiveSessions == nil {
-			state.LiveSessions = make(map[string]bool)
-		}
-		state.LiveSessions[sessionID] = true
+	if err == nil && locked {
+		l.markLive(ctx, sessionID)
 	}
-	if err == nil && observeDeleted && inserted > 0 && !deleted && markGen != 0 {
-		pg.MarkStandaloneTombstoneClean(ctx, markGen)
-	}
-	if err == nil && tx == nil {
-		l.notifier.NoteCommitted(pg.TopicEvents, sessionID, endSeq)
-	}
-	next, err := l.appended(sessionID, expectedSeq, events, err)
-	return true, next, err
+	return err
 }

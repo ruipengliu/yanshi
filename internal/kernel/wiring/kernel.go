@@ -41,7 +41,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -216,7 +215,7 @@ func (k *Kernel) initPlatform() {
 	}
 	if opts.Observability.Pusher != nil {
 		k.Notifier = &notify.Notifier{
-			Registry: stores.Push, Presence: stores.Presence, Pusher: opts.Observability.Pusher,
+			Registry: stores.Push, Deletions: stores.Deletions, Presence: stores.Presence, Pusher: opts.Observability.Pusher,
 			Clock: opts.Clock, Logger: opts.Observability.Logger,
 		}
 	}
@@ -307,9 +306,6 @@ func (k *Kernel) initDisclosure() {
 		Consents: kernelConsents{Store: stores.Consents, enabled: enabled},
 		Clock:    opts.Clock,
 		Hooks:    opts.Security.DisclosureHooks,
-		CheckContext: func(ctx context.Context) error {
-			return pg.CheckPool(ctx, nil)
-		},
 	}
 	if stores.ArtifactMeta != nil {
 		evaluator.ArtifactBlocked = k.Artifacts.Stat
@@ -320,10 +316,11 @@ func (k *Kernel) initDisclosure() {
 	if stores.Revocations != nil {
 		summaryCheck := revocation.Checker{
 			Store: stores.Revocations, Deletions: stores.Deletions,
-			Additional: opts.Security.Revocations, CheckSource: k.checkSummarySource,
+			Additional: opts.Security.Revocations,
+			Checks:     map[string]revocation.SourceCheck{"consent": k.checkConsentSource, "artifact": k.checkSummaryArtifact},
 		}
 		disclosureCheck := summaryCheck
-		disclosureCheck.CheckSource = k.checkArtifactDisclosureSource
+		disclosureCheck.Checks = map[string]revocation.SourceCheck{"artifact": k.checkArtifactDisclosureSource}
 		k.Service.RevocationChecker = summaryCheck
 		evaluator.Revocations = disclosureCheck
 		switch {
@@ -335,14 +332,12 @@ func (k *Kernel) initDisclosure() {
 	}
 }
 
-func (k *Kernel) checkSummarySource(ctx context.Context, bl, eu string, src summary.SourceVersion) (bool, string, error) {
-	if src.Kind == "consent" {
-		at, err := k.Service.GetAuthoritativeConsent(ctx, bl, eu, consent.Kind(src.ID))
-		return err == nil && (at.IsZero() || src.Epoch != uint64(max(0, at.UnixMicro()))), "consent_withdrawn", err
-	}
-	if src.Kind != "artifact" {
-		return false, "", nil
-	}
+func (k *Kernel) checkConsentSource(ctx context.Context, bl, eu string, src summary.SourceVersion) (bool, string, error) {
+	at, err := k.Service.GetAuthoritativeConsent(ctx, bl, eu, consent.Kind(src.ID))
+	return err == nil && (at.IsZero() || src.Epoch != uint64(max(0, at.UnixMicro()))), "consent_withdrawn", err
+}
+
+func (k *Kernel) checkSummaryArtifact(ctx context.Context, _, _ string, src summary.SourceVersion) (bool, string, error) {
 	id, ok := artifact.ParseURI(src.VersionRef)
 	if !ok {
 		id, ok = artifact.ParseURI(src.ID)
@@ -361,9 +356,6 @@ func (k *Kernel) checkSummarySource(ctx context.Context, bl, eu string, src summ
 }
 
 func (k *Kernel) checkArtifactDisclosureSource(ctx context.Context, _, _ string, src summary.SourceVersion) (bool, string, error) {
-	if src.Kind != "artifact" {
-		return false, "", nil
-	}
 	if k.Artifacts.Meta == nil {
 		return true, "source_erased", nil
 	}
@@ -514,8 +506,8 @@ func (k *Kernel) Janitor(id string, provider sandbox.Provider, retention map[str
 		ID: id, Queue: k.Stores.JanitorQueue, Outbox: k.Stores.Outbox, Service: k.Service, Store: k.Store,
 		Data: SessionData(k.Stores, workspaces, k.Artifacts), Artifacts: k.Artifacts,
 		Workspaces: workspaces, Inbox: k.Stores.Inbox, Nodes: k.Stores.Dir, Ledger: k.Stores.Ledger,
-		Queues: map[string]workqueue.Queue{"sessions": k.Stores.Queue, "sandboxes": k.Stores.SandboxQueue, "janitor": k.Stores.JanitorQueue},
-		Index:  k.Stores.Index, Deletions: k.Stores.Deletions, Retention: retention, Clock: k.opts.Clock, Logger: k.opts.Observability.Logger,
+		WorkQueue: k.Stores.Queue,
+		Index:     k.Stores.Index, Deletions: k.Stores.Deletions, Retention: retention, Clock: k.opts.Clock, Logger: k.opts.Observability.Logger,
 		LeaseTTL: k.opts.Limits.LeaseTTL, Usage: k.Stores.Usage, UsageRetention: usageRetention, Presence: k.Stores.Presence,
 		EndUserGrace: k.opts.Limits.EndUserGrace, EndUserData: k.EndUserData, ReapModelStreams: k.ModelGateway.ReapStreams,
 		ContinueIndependent: k.Stores.shards != nil && !k.Stores.shards.deterministic,

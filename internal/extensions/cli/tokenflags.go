@@ -20,8 +20,8 @@ type TokenFlags struct {
 
 func AddTokenFlags(fs *flag.FlagSet) *TokenFlags {
 	return &TokenFlags{
-		token:    fs.String("token", os.Getenv("YANSHI_TOKEN"), "访问令牌（也可用环境变量 YANSHI_TOKEN）"),
-		key:      fs.String("key", os.Getenv("YANSHI_KEY"), "业务线私钥文件（yanshi keygen 生成）；给出时自行签发令牌，业务线取自密钥"),
+		token:    PrivateString(fs, "token", os.Getenv("YANSHI_TOKEN"), "访问令牌（也可用环境变量 YANSHI_TOKEN）"),
+		key:      PrivateString(fs, "key", os.Getenv("YANSHI_KEY"), "业务线私钥文件（yanshi keygen 生成）；给出时自行签发令牌，业务线取自密钥"),
 		audience: fs.String("audience", "yanshi", "令牌的 aud，须与 serve -auth-audience 一致"),
 		ttl:      fs.Duration("token-ttl", time.Hour, "自行签发的令牌有效期"),
 	}

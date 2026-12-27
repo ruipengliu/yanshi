@@ -98,15 +98,26 @@ func (c compositeAdapter) checkRetry(ctx context.Context, e effect.Effect) error
 
 func (c compositeAdapter) Dispatch(ctx context.Context, e effect.Effect) (*effect.Evidence, error) {
 	r := c.route(e.AdapterID)
+	var st *session.State
+	var tool capability.Tool
 	if r.reload != nil {
-		st, tool, err := r.reload(ctx, e)
+		var err error
+		st, tool, err = r.reload(ctx, e)
 		if err != nil {
 			return nil, err
 		}
-		return r.send(ctx, st, tool, e)
-	}
-	if r.client == nil {
+	} else if r.client == nil || c.kernel.Authority.AdapterCatalog == nil {
 		return nil, service.ErrExecutionConfiguration
+	}
+	// 预检和重投落盘后，目录查询、调度与状态读取都可能跨过撤权或超时。
+	if err := c.kernel.Service.RecheckEffectRetry(ctx, e); err != nil {
+		return nil, retryAuthorizationError(err)
+	}
+	if err := e.CheckRetryHandoff(c.kernel.Store.Clock.Now()); err != nil {
+		return nil, err
+	}
+	if r.send != nil {
+		return r.send(ctx, st, tool, e)
 	}
 	return c.kernel.dispatchCustomAdapter(ctx, r.client, e)
 }

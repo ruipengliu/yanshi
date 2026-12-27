@@ -264,6 +264,13 @@ func forbiddenImport(source, target string, isTest bool) string {
 		if tgtInternal && tgtRank > srcRank {
 			return fmt.Sprintf("违反五层单向依赖：%s (L%d) 不得导入 %s (L%d)", srcLayer, srcRank, tgtLayer, tgtRank)
 		}
+		if inTree(source, "internal/kernel/session") && inTree(target, "internal/kernel/effect") {
+			return "会话投影不得依赖效果账本"
+		}
+		if inTree(source, "internal/kernel/service") && (inTree(target, "internal/platform/pg") ||
+			inTree(target, "internal/kernel") && strings.HasPrefix(filepath.Base(target), "pg")) {
+			return "应用服务不得依赖 PostgreSQL 实现"
+		}
 		if inTree(source, "internal/kernel/policy") && inTree(target,
 			"internal/kernel/session", "internal/kernel/service", "internal/kernel/runtime", "internal/kernel/delegation", wiring, authority) {
 			return "L0 披露裁决（policy）不得依赖上层内核包"

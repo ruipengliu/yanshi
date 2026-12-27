@@ -147,21 +147,35 @@ func (r *storeRouter) pick(ctx context.Context, kind shard.Kind, key string) (*S
 }
 
 func (r *storeRouter) executionTx(base *session.Store) service.ExecutionTransaction {
-	return func(ctx context.Context, sid string, fn func(context.Context, service.ExecutionStores) error) error {
+	return func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+		sid := scope.SessionID
 		part, err := r.pick(ctx, shard.SessionData, sid)
 		if err != nil {
 			return err
+		}
+		local, blocked, err := r.localScope(ctx, part, scope)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return session.ErrGone
 		}
 		tx := part.executionTx(base)
 		if tx == nil {
 			return service.ErrExecutionConfiguration
 		}
-		if !r.deterministic {
-			return tx(ctx, sid, fn)
-		}
 		woke := false
-		err = tx(ctx, sid, func(ctx context.Context, stores service.ExecutionStores) error {
-			if stores.Store.Waking != nil {
+		err = tx(ctx, local, func(ctx context.Context, stores service.ExecutionStores) error {
+			if scope.EndUser != "" && local.EndUser == "" {
+				stores.CoversRemoteOwner = func(d lifecycle.Deletions, checked lifecycle.Scope) bool {
+					x, ok := d.(routedDeletions)
+					return ok && x.r == r && scope == checked
+				}
+			}
+			if stores.DeletionGuard != nil && stores.DeletionGuard.CoversDeletions(part.Deletions) {
+				stores.DeletionGuard = routedLog{r}
+			}
+			if r.deterministic && stores.Store.Waking != nil {
 				stores.Store.Waking = trackedExecutionWake{stores.Store.Waking, &woke}
 			}
 			return fn(ctx, stores)
@@ -178,7 +192,11 @@ func (r *storeRouter) at(ctx context.Context, id int) (*Stores, error) {
 	if !ok {
 		return nil, fmt.Errorf("app: shard %d is not assembled", id)
 	}
-	if err := pg.CheckPool(ctx, s.pgPool); err != nil {
+	if s.memTx != nil {
+		if err := s.memTx.CheckStore(ctx); err != nil {
+			return nil, err
+		}
+	} else if err := pg.CheckPool(ctx, s.pgPool); err != nil {
 		return nil, err
 	}
 	if r.available != nil {

@@ -262,3 +262,15 @@ func runShardSeed(t *testing.T, seed uint64, dsns []string) Stats {
 
 	return dual.Stats
 }
+
+// 第 58 号场景在策略检查与执行失败之间删除会话。各后端都应直接停止执行。
+func TestDisclosureDenialAfterDeletionAcrossShards(t *testing.T) {
+	t.Parallel()
+	runShardSeed(t, 58, nil)
+}
+
+// 注销与纯状态提案交错，单库和跨库必须在相同的逻辑事务边界接受故障注入。
+func TestProposalDuringErasureAcrossShards(t *testing.T) {
+	t.Parallel()
+	runShardSeed(t, 56, nil)
+}

@@ -12,7 +12,7 @@ import (
 )
 
 // MaxExactSnapshotBytes 是随事件提交的精确恢复状态上限。
-const MaxExactSnapshotBytes = 64 << 10
+const MaxExactSnapshotBytes = v2.MaxExactSnapshotBytes
 
 type ExecutionStatus string
 

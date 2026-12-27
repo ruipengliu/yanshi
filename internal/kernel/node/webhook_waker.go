@@ -59,7 +59,7 @@ func (w *WebhookWaker) Wake(ctx context.Context, info *Info) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, w.URL, bytes.NewReader(body))
 	if err != nil {
-		w.logWarn(info.NodeID, err)
+		w.logWarn(err)
 		return
 	}
 	req.GetBody = nil
@@ -79,20 +79,20 @@ func (w *WebhookWaker) Wake(ctx context.Context, info *Info) {
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		w.logWarn(info.NodeID, err)
+		w.logWarn(err)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if w.Logger != nil {
-			w.Logger.Warn("node wake webhook rejected", "node", info.NodeID, "status", resp.StatusCode)
+			w.Logger.Warn("node wake webhook rejected", "status", resp.StatusCode)
 		}
 	}
 }
 
-func (w *WebhookWaker) logWarn(nodeID string, err error) {
+func (w *WebhookWaker) logWarn(err error) {
 	if w.Logger != nil {
-		w.Logger.Warn("node wake webhook failed", "node", nodeID, "err_code", tracing.ErrorCode(err))
+		w.Logger.Warn("node wake webhook failed", "err_code", tracing.ErrorCode(err))
 	}
 }

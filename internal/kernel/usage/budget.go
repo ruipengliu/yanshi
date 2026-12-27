@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 var (
@@ -224,7 +224,7 @@ func (p protectedBudgets) recheck(ctx context.Context, k BudgetKey, sessions map
 }
 
 func (p protectedBudgets) InitBudget(ctx context.Context, bl, eu, root, sid string, limits map[string]int64, at time.Time) error {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return err
 	}
 	err := p.BudgetStore.InitBudget(ctx, bl, eu, root, sid, limits, at)
@@ -240,7 +240,7 @@ func (p protectedBudgets) Reserve(ctx context.Context, req BudgetReserveRequest)
 }
 
 func (p protectedBudgets) ReserveBatch(ctx context.Context, reqs []BudgetReserveRequest) ([]BudgetReservation, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return nil, err
 	}
 	if err := ValidateBudgetBatch(reqs); err != nil {
@@ -255,7 +255,7 @@ func (p protectedBudgets) ReserveBatch(ctx context.Context, reqs []BudgetReserve
 }
 
 func (p protectedBudgets) Settle(ctx context.Context, k BudgetReservationKey, actual int64, at time.Time) (BudgetReservation, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return BudgetReservation{}, err
 	}
 	r, err := p.BudgetStore.Settle(ctx, k, actual, at)
@@ -263,7 +263,7 @@ func (p protectedBudgets) Settle(ctx context.Context, k BudgetReservationKey, ac
 }
 
 func (p protectedBudgets) ReleaseUnstarted(ctx context.Context, k BudgetReservationKey, at time.Time) (BudgetReservation, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return BudgetReservation{}, err
 	}
 	r, err := p.BudgetStore.ReleaseUnstarted(ctx, k, at)
@@ -271,7 +271,7 @@ func (p protectedBudgets) ReleaseUnstarted(ctx context.Context, k BudgetReservat
 }
 
 func (p protectedBudgets) MarkUnknown(ctx context.Context, k BudgetReservationKey, at time.Time) (BudgetReservation, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return BudgetReservation{}, err
 	}
 	r, err := p.BudgetStore.MarkUnknown(ctx, k, at)

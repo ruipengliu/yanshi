@@ -161,9 +161,24 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 			return ctx.Err()
 		}
 	}
+	// 通知用于尽早结束空闲连接，不能证明仍可交付。慢端可能在同批两次写出之间被删除。
+	scope := st.LifecycleScope()
+	checkDelivery := func() error {
+		if err := stopped(); err != nil {
+			return err
+		}
+		gone, err := lifecycle.Blocked(ctx, s.Deletions, scope)
+		if err != nil {
+			return err
+		}
+		if gone {
+			return ErrDeleted
+		}
+		return stopped()
+	}
 	ds := drafts{initial: st, queue: deltas, outputs: make(map[string]*output), closed: st.Closed != nil}
 	ds.emit = func(d live.Delta) error {
-		if err := stopped(); err != nil {
+		if err := checkDelivery(); err != nil {
 			return err
 		}
 		if d.CancelStarted != nil && d.CancelID != "" {
@@ -221,7 +236,7 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 				}
 			}
 			if event != nil {
-				if err := stopped(); err != nil {
+				if err := checkDelivery(); err != nil {
 					return err
 				}
 				if err := sink.Event(event); err != nil {
@@ -265,8 +280,8 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 			return ErrDeleted
 		case <-ping.C:
 			if s.Deletions != nil && !watching {
-				if gone, _ := lifecycle.Deleted(ctx, s.Deletions, id); gone {
-					return ErrDeleted
+				if err := checkDelivery(); err != nil {
+					return err
 				}
 			}
 			if err := sink.Ping(); err != nil {
@@ -286,10 +301,8 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 			read = true
 		case d, ok := <-deltas:
 			if !ok {
-				if s.Deletions != nil {
-					if gone, _ := lifecycle.Deleted(ctx, s.Deletions, id); gone {
-						return ErrDeleted
-					}
+				if err := checkDelivery(); err != nil {
+					return err
 				}
 				return ErrLiveDisconnected
 			}

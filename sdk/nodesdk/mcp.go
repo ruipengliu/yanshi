@@ -147,8 +147,9 @@ func MCPContent(ctx context.Context, res *mcp.CallToolResult, upload Uploader) (
 
 // MCPCapabilities exposes tools from a local MCP server as device capabilities named "<server>_<tool>"
 // (shown to models as "<label>__<server>_<tool>"). Read-only tools skip approval; others require end-user approval.
-// When arts is non-nil, image and audio results are uploaded as artifacts in the active session.
-func MCPCapabilities(ctx context.Context, server string, cs *mcp.ClientSession, arts *Artifacts) ([]Capability, error) {
+// The optional upload callback receives the invocation context for image and
+// audio artifacts. Bind those uploads to Invocation(ctx).GetSessionId().
+func MCPCapabilities(ctx context.Context, server string, cs *mcp.ClientSession, upload Uploader) ([]Capability, error) {
 	server = SafeName(server, 24)
 	var caps []Capability
 	for tool, err := range cs.Tools(ctx, nil) {
@@ -168,12 +169,6 @@ func MCPCapabilities(ctx context.Context, server string, cs *mcp.ClientSession, 
 				res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: json.RawMessage(args)})
 				if err != nil {
 					return nil, err
-				}
-				var upload Uploader
-				if inv := Invocation(ctx); arts != nil && inv != nil {
-					upload = func(ctx context.Context, n, mt string, data []byte) (*v2.ContentBlock, error) {
-						return arts.Upload(ctx, inv.GetSessionId(), n, mt, strings.NewReader(string(data)))
-					}
 				}
 				content, isErr, err := MCPContent(ctx, res, upload)
 				if err != nil {

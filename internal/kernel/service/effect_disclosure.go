@@ -1,12 +1,10 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"math"
 	"slices"
@@ -18,39 +16,21 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
-type disclosureBinding struct {
-	ConsentVersion       uint32 `json:",omitempty"`
-	Exit                 policy.ExitKind
-	Kind                 v2.EffectKind
-	Taint                policy.TaintContext
-	ArtifactRefs         []string
-	RequiresApproval     bool
-	ApprovalParams       []string `json:",omitempty"`
-	CanonicalizerVersion string   `json:",omitempty"`
-	PolicyVersion        string   `json:",omitempty"`
-	Operation            string   `json:",omitempty"`
-	ReceiverID           string   `json:",omitempty"`
-	SessionSeq           uint64   `json:",omitempty"`
-}
-
 type checkedDisclosure struct {
-	rules   EffectPolicy
-	binding disclosureBinding
-}
-
-type proposalDisclosure struct {
-	seq     uint64
-	intents map[string]checkedDisclosure
+	effectID string
+	prepared *v2.PrepareResponse
+	rules    EffectPolicy
+	binding  disclosureBinding
 }
 
 func (s *Service) disclosureEvaluator() *policy.Evaluator {
 	if s.Policy != nil {
 		return s.Policy
 	}
-	e := &policy.Evaluator{Consents: s.Consents, CheckContext: func(ctx context.Context) error { return pg.CheckPool(ctx, nil) }}
+	e := &policy.Evaluator{Consents: s.Consents}
 	if s.Revocations != nil {
 		e.Revocations = revocation.Checker{Store: s.Revocations, Deletions: s.Deletions}
 	}
@@ -137,51 +117,18 @@ func effectIntentExit(intent *v2.EffectIntent, rules EffectPolicy) policy.ExitKi
 	return intentExit(intent.GetKind(), rules.ExitKind)
 }
 
-func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p *v2.Proposal, digest string, mandatory v2.MandatoryValidator) (*proposalDisclosure, *v2.SubmitProposalResponse, error) {
-	return s.precheckProposalDisclosureWithState(ctx, nil, sid, p, digest, mandatory)
-}
-
-func (s *Service) precheckProposalDisclosureWithState(ctx context.Context, knownSt *session.State, sid string, p *v2.Proposal, digest string, mandatory v2.MandatoryValidator) (*proposalDisclosure, *v2.SubmitProposalResponse, error) {
-	if len(p.GetIntents()) == 0 {
-		return nil, nil, nil
-	}
-	if s.Store == nil || s.Store.Log == nil {
-		return nil, nil, ErrExecutionConfiguration
-	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
-		return nil, nil, errors.Join(policy.ErrDenied, err)
-	}
-	st := knownSt
-	if st == nil || st.SessionID != sid || st.Created == nil {
-		var err error
-		st, err = s.Load(ctx, sid)
-		if err != nil {
-			return nil, nil, err
-		}
-	}
-	exec, err := s.proposalExecution(st, p)
-	if err != nil {
-		return nil, nil, err
-	}
-	if conflict, err := checkCommitBarrier(ctx, s.Store.Log, st, exec, p); err != nil {
-		return nil, conflict, err
-	}
-	checked, err := s.checkProposalIntents(ctx, st, exec, p, digest, mandatory)
-	return checked, nil, err
-}
-
-func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, exec *session.Execution, p *v2.Proposal, digest string, mandatory v2.MandatoryValidator) (*proposalDisclosure, error) {
+func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, exec *session.Execution, p *v2.Proposal, digest string, mandatory v2.MandatoryValidator) ([]checkedDisclosure, error) {
 	if s.ResolveEffect == nil {
 		return nil, ErrExecutionConfiguration
 	}
-	chargeCalls, err := s.chargeManagedCalls(ctx, st, exec, p.GetIntents())
+	chargeCalls, err := s.chargeManagedCalls(exec, p.GetIntents())
 	if err != nil {
 		return nil, err
 	}
-	checked := &proposalDisclosure{seq: st.Seq, intents: make(map[string]checkedDisclosure, len(p.GetIntents()))}
+	checked := make([]checkedDisclosure, len(p.GetIntents()))
 	base := st.SessionTaintContext()
 	evaluator := s.disclosureEvaluator()
-	for _, intent := range p.GetIntents() {
+	for i, intent := range p.GetIntents() {
 		rules, err := s.ResolveEffect(ctx, st, proto.CloneOf(intent))
 		if err != nil {
 			return nil, err
@@ -194,9 +141,13 @@ func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, e
 			charges["calls"] = 1
 			rules.BudgetCharges = charges
 		}
+		id, err := proposalEffectID(st.SessionID, p, digest, intent, rules)
+		if err != nil {
+			return nil, err
+		}
 		exit := effectIntentExit(intent, rules)
 		binding := disclosureBinding{
-			Exit: exit, Kind: intent.GetKind(), ConsentVersion: 2,
+			Exit: exit, Kind: intent.GetKind(),
 			CanonicalizerVersion: rules.Capability.GetCanonicalizerVersion(), PolicyVersion: rules.PolicyVersion,
 			Operation: rules.Operation, ReceiverID: rules.ReceiverID, SessionSeq: st.Seq,
 		}
@@ -220,6 +171,9 @@ func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, e
 		req.ArtifactRefs = slices.Concat(intent.GetArtifactRefs(), intent.GetSafetyProjection().GetArtifactRefs(), rules.Prepared.GetSafetyProjection().GetArtifactRefs())
 		d, err := evaluator.AuthorizeDisclosure(ctx, req)
 		if err != nil {
+			return nil, err
+		}
+		if err := validateEffectIntent(intent, rules); err != nil {
 			return nil, err
 		}
 		t.Labels, t.Destinations, t.RestrictDestinations = d.Labels, d.Destinations, d.RestrictDestinations
@@ -246,7 +200,11 @@ func (s *Service) checkProposalIntents(ctx context.Context, st *session.State, e
 				return nil, err
 			}
 		}
-		checked.intents[intent.GetIntentId()] = checkedDisclosure{rules, binding}
+		if rules.Preparer != nil && d.RequiredApproval {
+			// 参数披露本身需要审批时，不能先发送参数生成审批清单。
+			return nil, policy.ErrDenied
+		}
+		checked[i] = checkedDisclosure{effectID: id, rules: rules, binding: binding, prepared: proto.CloneOf(rules.Prepared)}
 	}
 	return checked, nil
 }
@@ -255,7 +213,7 @@ func (s *Service) loadForEffectCheck(ctx context.Context, key effect.Key, wrapDe
 	if s.Store == nil || s.Effects == nil {
 		return nil, effect.Effect{}, ErrExecutionConfiguration
 	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		if wrapDenied {
 			return nil, effect.Effect{}, errors.Join(policy.ErrDenied, err)
 		}
@@ -281,10 +239,23 @@ func (s *Service) checkEffectDisclosure(ctx context.Context, key effect.Key, ada
 }
 
 func (s *Service) checkEffectDisclosureWith(ctx context.Context, st *session.State, row effect.Effect, adapterID string, command effect.ApprovalInput, proof *effect.ApprovalProof) (uint64, error) {
+	seq, err := s.evaluateEffectDisclosure(ctx, st, row, adapterID, command, proof)
+	if err != nil {
+		return 0, err
+	}
+	// 策略钩子、授权查询与审批核验可能跨过注销或接管。外发、轮询与重试共用此检查。
+	if err := s.checkLiveHead(ctx, st); err != nil {
+		return 0, err
+	}
+	return seq, nil
+}
+
+// evaluateEffectDisclosure 只评估给定的投影。调用方仍须检查当前版本或在同一版本的事务中提交。
+func (s *Service) evaluateEffectDisclosure(ctx context.Context, st *session.State, row effect.Effect, adapterID string, command effect.ApprovalInput, proof *effect.ApprovalProof) (uint64, error) {
 	if s.Store == nil || s.Effects == nil {
 		return 0, ErrExecutionConfiguration
 	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return 0, errors.Join(policy.ErrDenied, err)
 	}
 	key := effect.Key{SessionID: st.SessionID, EffectID: row.EffectID}
@@ -295,28 +266,9 @@ func (s *Service) checkEffectDisclosureWith(ctx context.Context, st *session.Sta
 		return 0, err
 	}
 	t := st.SessionTaintContext()
-	data := st.EffectStates.Get(key.EffectID).Disclosure
-	if adapterID == effect.ThirdPartyA2AAdapterID && len(data) == 0 {
-		return 0, policy.ErrDenied
-	}
-	if len(data) == 0 && s.Policy == nil && !t.Restricted() {
-		return st.Seq, nil
-	}
-	binding, err := decodeDisclosure(data)
+	binding, err := effectDisclosure(st, key.EffectID)
 	if err != nil {
 		return 0, err
-	}
-	switch binding.ConsentVersion {
-	case 0:
-		if len(binding.Taint.ConsentOrigins) == 0 {
-			binding.Taint = binding.Taint.BindConsentOrigins(st.Created.GetBusinessLine())
-		}
-	case 2:
-		if !policy.ValidConsentOrigins(binding.Taint.Labels, binding.Taint.ConsentOrigins) {
-			return 0, policy.ErrDenied
-		}
-	default:
-		return 0, policy.ErrDenied
 	}
 	if s.ResolveEffect == nil {
 		return 0, ErrExecutionConfiguration
@@ -337,17 +289,29 @@ func (s *Service) checkEffectDisclosureWith(ctx context.Context, st *session.Sta
 		// 对账器重投没有现场命令，检查器必须复核账本中的实际参数。
 		intent.ParamsJson = []byte(row.ParamsJSON)
 	}
-	rules, err := s.ResolveEffect(ctx, st, intent)
+	// 解析器可以改写自己的输入，不能借用已绑定命令或投影的切片。
+	rules, err := s.ResolveEffect(ctx, st, proto.CloneOf(intent))
 	if err != nil {
 		return 0, err
 	}
-	if rules.AdapterID != row.AdapterID || rules.Capability.GetCapabilityId() != row.CapabilityID ||
+	if rules.Capability.GetRequiresPrepare() != (row.PreparedCommand != "") ||
+		rules.AdapterID != row.AdapterID || rules.Capability.GetCapabilityId() != row.CapabilityID ||
 		rules.Capability.GetCapabilityVersion() != row.CapabilityVersion || effectIntentExit(intent, rules) != binding.Exit ||
-		binding.ReceiverID != "" && rules.ReceiverID != binding.ReceiverID ||
-		binding.PolicyVersion != "" && rules.PolicyVersion != binding.PolicyVersion ||
-		binding.Operation != "" && rules.Operation != binding.Operation ||
-		binding.CanonicalizerVersion != "" && rules.Capability.GetCanonicalizerVersion() != binding.CanonicalizerVersion {
+		rules.ReceiverID != binding.ReceiverID ||
+		rules.PolicyVersion != binding.PolicyVersion ||
+		rules.Operation != binding.Operation ||
+		rules.Capability.GetCanonicalizerVersion() != binding.CanonicalizerVersion {
 		return 0, policy.ErrDenied
+	}
+	if rules.Capability.GetRequiresPrepare() {
+		stored, err := ApprovalInputFromEffect(st, row)
+		if err != nil {
+			return 0, err
+		}
+		if proof != nil && (!command.RequiresPrepare || !proto.Equal(stored.Prepared, command.Prepared)) {
+			return 0, policy.ErrDenied
+		}
+		command.Prepared = stored.Prepared
 	}
 	if binding.Exit == policy.ExitThirdPartyA2A {
 		if err := s.checkA2AAncestors(ctx, st); err != nil {
@@ -412,19 +376,4 @@ func (s *Service) checkA2AAncestors(ctx context.Context, st *session.State) erro
 		}
 	}
 	return nil
-}
-
-func decodeDisclosure(data []byte) (*disclosureBinding, error) {
-	binding := &disclosureBinding{Exit: policy.ExitCapabilityAdapter, Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY}
-	if len(data) != 0 {
-		dec := json.NewDecoder(bytes.NewReader(data))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&binding) != nil || binding == nil {
-			return nil, policy.ErrDenied
-		}
-		if _, err := dec.Token(); err != io.EOF {
-			return nil, policy.ErrDenied
-		}
-	}
-	return binding, nil
 }

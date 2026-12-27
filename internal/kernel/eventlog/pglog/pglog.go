@@ -6,12 +6,11 @@ package pglog
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
-
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -22,10 +21,10 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
+	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
-	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type indexWriter interface {
@@ -72,83 +71,119 @@ func (l *Log) indexAppend(ctx context.Context, tx pgx.Tx, sid string, expected u
 	return nil
 }
 
+// 订阅键只供路由，既不落盘原始会话标识，也不让超长或带冒号的键改变通知格式。
+func eventKey(sid string) string {
+	sum := sha256.Sum256([]byte(sid))
+	return hex.EncodeToString(sum[:])
+}
+
 func (l *Log) noteCommitted(ctx context.Context, joined bool, sessionID string, endSeq uint64) {
 	if !joined {
-		l.notifier.NoteCommitted(pg.TopicEvents, sessionID, endSeq)
+		l.notifier.NoteCommitted(pg.TopicEvents, eventKey(sessionID), endSeq)
 		return
 	}
 	pg.OnSessionTxCommit(ctx, l.pool, func() {
-		l.notifier.NoteCommitted(pg.TopicEvents, sessionID, endSeq)
+		l.notifier.NoteCommitted(pg.TopicEvents, eventKey(sessionID), endSeq)
 	})
 }
 
 var _ eventlog.Log = (*Log)(nil)
 
 func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	return l.appendBatch(ctx, appendBatch{sid: sessionID, expected: expectedSeq, events: events, envelopes: envelopes})
+}
+
+// Waking 将日志、入队、到期表恢复与通知绑定到同一个事务。
+func (l *Log) Waking(q *pgqueue.Queue) eventlog.WakingLog { return waking{l: l, q: q} }
+
+type waking struct {
+	l *Log
+	q *pgqueue.Queue
+}
+
+func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	if err := wake.Validate(len(events)); err != nil {
+		return 0, err
+	}
+	if w.q == nil || !w.q.UsesPool(w.l.pool) {
+		return 0, fmt.Errorf("pglog: waking queue belongs to another pool")
+	}
+	return w.l.appendBatch(ctx, appendBatch{sid: sessionID, expected: expectedSeq, events: events, envelopes: envelopes, queue: w.q, wake: wake})
+}
+
+type appendBatch struct {
+	sid       string
+	expected  uint64
+	events    []*v2.Event
+	envelopes []outbox.Envelope
+	queue     *pgqueue.Queue
+	wake      workqueue.Wake
+}
+
+// 所有追加都使用同一条事件写入语句。索引变化复杂时在同一事务内补写索引，
+// 不能再维护一套独立的围栏、墓碑、队列、信封或提交通知逻辑。
+func (l *Log) appendBatch(ctx context.Context, a appendBatch) (uint64, error) {
 	tx, joined, err := pg.Tx(ctx, l.pool)
 	if err != nil {
 		return 0, err
 	}
-	if err := outbox.ValidateAppend(sessionID, expectedSeq, len(events), envelopes); err != nil {
+	if err := outbox.ValidateAppend(a.sid, a.expected, len(a.events), a.envelopes); err != nil {
 		return 0, err
 	}
-	if len(events) == 0 {
-		return expectedSeq, nil
+	if len(a.events) == 0 {
+		if a.queue != nil {
+			return a.expected, a.queue.Enqueue(ctx, a.sid, a.wake.Class)
+		}
+		return a.expected, nil
 	}
-	rows, err := marshal(sessionID, expectedSeq, events)
+	if a.expected > math.MaxInt64-uint64(len(a.events)) {
+		return 0, fmt.Errorf("pglog: sequence overflows int64")
+	}
+	rows, err := marshal(a.sid, a.expected, a.events)
 	if err != nil {
 		return 0, err
 	}
-	if expectedSeq > math.MaxInt64 {
-		return 0, fmt.Errorf("pglog: expected sequence overflows int64")
+	ip, xp, inline := l.planCTE(a.sid, a.expected, a.events)
+	if !inline {
+		ip, xp = inputPlan{}, interPlan{}
 	}
-	if handled, next, err := l.tryAppendCTE(ctx, tx, joined, sessionID, expectedSeq, rows, events, envelopes, nil, workqueue.Wake{}); handled {
-		if err == nil && joined {
-			l.noteCommitted(ctx, true, sessionID, next)
-		}
-		return next, err
-	}
-	// 事件与信封共用事务；出站失败或槽位被围栏冻结时事件与通知均不落库。
-	if !joined {
+	switch {
+	case a.queue != nil:
+		tx, joined, err = a.queue.JoinOrBeginEnqueue(ctx, a.sid)
+	case !inline && !joined:
 		tx, err = l.pool.Begin(ctx)
-		if err != nil {
-			return 0, err
-		}
+	}
+	if err != nil {
+		return 0, err
+	}
+	if tx != nil && !joined {
 		defer func() { _ = tx.Rollback(ctx) }()
 	}
-	var fenced bool
-	var inserted int64
-	err = tx.QueryRow(ctx, `
-		WITH fence AS (
-			SELECT ($6::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $6 AND state = 'fenced')) AS fenced
-		),
-		ins AS (`+insertSQL+`),
-		n AS (SELECT count(*) AS c FROM ins)
-		SELECT (SELECT fenced FROM fence), n.c,
-			CASE WHEN n.c > 0 THEN pg_notify($4, $5) END
-		FROM n`,
-		sessionID, int64(expectedSeq), rows, l.notifier.Channel(pg.TopicEvents, sessionID),
-		pg.SafeNotifyPayload(fmt.Sprintf("%s:%d", sessionID, expectedSeq+uint64(len(events)))),
-		pg.SessionSlotArg(sessionID),
-	).Scan(&fenced, &inserted, nil)
-	if err == nil && fenced {
-		return 0, shard.ErrSlotFenced
+	if a.wake.Enabled() {
+		if err := a.queue.CheckCapacity(ctx, tx, a.sid, a.wake); err != nil {
+			if errors.Is(err, workqueue.ErrFull) {
+				// 重试可能与第一次提交并发。日志已前进时让上层先找回回执。
+				head, readErr := l.head(pg.WithTx(ctx, l.pool, tx), a.sid)
+				if readErr != nil {
+					return 0, readErr
+				}
+				if head != a.expected {
+					return 0, eventlog.ErrConflict
+				}
+			}
+			return 0, err
+		}
 	}
-	if err == nil && inserted == 0 {
-		return 0, eventlog.ErrConflict
+	err = l.writeBatch(ctx, tx, a, rows, ip, xp)
+	if err == nil && !inline {
+		err = l.indexAppend(ctx, tx, a.sid, a.expected, a.events)
 	}
-	if err == nil {
-		err = pgoutbox.Insert(ctx, tx, envelopes, l.notifier)
-	}
-	if err == nil {
-		err = l.indexAppend(ctx, tx, sessionID, expectedSeq, events)
-	}
-	if err == nil && !joined {
+	if err == nil && tx != nil && !joined {
 		err = tx.Commit(ctx)
 	}
-	next, err := l.appended(sessionID, expectedSeq, events, err)
+	next, err := l.appended(a.sid, a.expected, a.events, err)
 	if err == nil {
-		l.noteCommitted(ctx, joined, sessionID, next)
+		l.noteCommitted(ctx, joined, a.sid, next)
 	}
 	return next, err
 }
@@ -157,15 +192,6 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 var ErrUnsupportedEventSchema = errors.New("pglog: unsupported event schema version")
 
 const eventSchemaVersion int16 = 2
-
-// insertSQL 只在槽位未冻结且日志末尾是 expectedSeq 时插入事件；并发的同 seq 追加由主键冲突裁决。
-// 参数：$1 session_id、$2 expectedSeq、$3 序列化的事件，依赖上层 CTE fence。
-const insertSQL = `
-	INSERT INTO events (session_id, seq, data, schema_version)
-	SELECT $1, $2 + t.ord, t.d, 2 FROM unnest($3::bytea[]) WITH ORDINALITY AS t(d, ord)
-	WHERE NOT (SELECT fenced FROM fence)
-	  AND (SELECT coalesce(max(seq), 0) FROM events WHERE session_id = $1) = $2
-	RETURNING 1`
 
 // marshal 序列化 events。序列化时临时填入 Session 与 seq，成功后才写回调用方的事件（appended）：冲突时调用方
 // 同步后以同一批事件重试，留下的旧 seq 会使重试校验失败（与 memlog 一致，eventlogtest 检查）。
@@ -198,117 +224,29 @@ func (l *Log) appended(sessionID string, expectedSeq uint64, events []*v2.Event,
 	return expectedSeq + uint64(len(events)), nil
 }
 
-// Waking 返回日志与 q 的原子组合（eventlog.WakingLog）：到期表恢复、追加、入队与通知在同一事务中提交。
-// q 必须与日志使用同一个数据库。
-func (l *Log) Waking(q *pgqueue.Queue) eventlog.WakingLog { return waking{l: l, q: q} }
-
-type waking struct {
-	l *Log
-	q *pgqueue.Queue
+// eventRow 只在当前行有效。普通读取、快照恢复和增量同步都按实际行键核对消息身份。
+// 下一次 Next 或 Close 会使 DriverBytes 失效，返回的消息必须持有自己的字节。
+type eventRow struct {
+	seq    pgtype.Int8
+	data   pgtype.DriverBytes
+	schema pgtype.Int2
 }
 
-func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	if err := wake.Validate(len(events)); err != nil {
-		return 0, err
+func (row *eventRow) decode(sessionID string, expected uint64) (*v2.Event, error) {
+	if !row.schema.Valid || row.schema.Int16 != eventSchemaVersion {
+		return nil, fmt.Errorf("%w: got %d, want %d (in-place v1->v2 upgrade is not supported)", ErrUnsupportedEventSchema, row.schema.Int16, eventSchemaVersion)
 	}
-	class := wake.Class
-	if !w.q.UsesPool(w.l.pool) {
-		return 0, fmt.Errorf("pglog: waking queue belongs to another pool")
+	if !row.seq.Valid || row.seq.Int64 <= 0 || uint64(row.seq.Int64) != expected {
+		return nil, errors.New("pglog: non-contiguous event rows")
 	}
-	if err := outbox.ValidateAppend(sessionID, expectedSeq, len(events), envelopes); err != nil {
-		return 0, err
+	e := &v2.Event{}
+	if err := (proto.UnmarshalOptions{NoLazyDecoding: true}).Unmarshal(row.data, e); err != nil {
+		return nil, fmt.Errorf("decode event: %w", err)
 	}
-	if len(events) == 0 {
-		return expectedSeq, w.q.Enqueue(ctx, sessionID, class)
+	if e.GetSessionId() != sessionID || e.GetSeq() != expected {
+		return nil, errors.New("pglog: event identity differs from row")
 	}
-	rows, err := marshal(sessionID, expectedSeq, events)
-	if err != nil {
-		return 0, err
-	}
-	if expectedSeq > math.MaxInt64 {
-		return 0, fmt.Errorf("pglog: expected sequence overflows int64")
-	}
-	tx, joined, err := w.q.JoinOrBeginEnqueue(ctx, sessionID)
-	if err != nil {
-		return 0, err
-	}
-	if !joined {
-		defer func() { _ = tx.Rollback(ctx) }()
-	}
-	if wake.Enabled() {
-		if err := w.q.CheckCapacity(ctx, tx, sessionID, wake); err != nil {
-			if errors.Is(err, workqueue.ErrFull) {
-				// 重试可能与第一次提交并发。若日志已前进，先重算以找回已提交的回执。
-				head, readErr := w.l.head(pg.WithTx(ctx, w.l.pool, tx), sessionID)
-				if readErr != nil {
-					return 0, readErr
-				}
-				if head != expectedSeq {
-					return 0, eventlog.ErrConflict
-				}
-			}
-			return 0, err
-		}
-	}
-	if handled, next, err := w.l.tryAppendCTE(ctx, tx, joined, sessionID, expectedSeq, rows, events, envelopes, w.q, wake); handled {
-		if err == nil && !joined {
-			err = tx.Commit(ctx)
-		}
-		if err == nil {
-			w.l.noteCommitted(ctx, joined, sessionID, next)
-		}
-		return next, err
-	}
-	// 入队只在插入了事件时发生（up 读 ins 的行数）；槽位围栏或主键冲突使整条语句不提交入队与通知。
-	workCh, workPayload := w.q.NotifyArgs(sessionID)
-	upRows := `SELECT $1::text, $8::text, $9::smallint, $10::timestamptz, $2::bigint + n.c, $12::bytea FROM n WHERE n.c > 0`
-	var dueCTE, upsert string
-	if w.q.UsesSessionsTable() {
-		dueCTE = `cleared_due AS (
-			DELETE FROM work_dues WHERE session_id = $1 AND (SELECT c FROM n) > 0 RETURNING ord, due_at
-		),`
-		upsert = w.q.UpsertWithDuesSQL(upRows, "cleared_due")
-	} else {
-		upsert = w.q.UpsertSQL(upRows)
-	}
-	var fenced bool
-	var inserted int64
-	err = tx.QueryRow(ctx, `
-		WITH fence AS (
-			SELECT ($11::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $11 AND state = 'fenced')) AS fenced
-		),
-		ins AS (`+insertSQL+`),
-		n AS (SELECT count(*) AS c FROM ins),
-		`+dueCTE+`
-		up AS (`+upsert+`)
-		SELECT (SELECT fenced FROM fence), n.c,
-			CASE WHEN n.c > 0 THEN pg_notify($4, $5) END,
-			(SELECT pg_notify($6, $7) FROM up WHERE up.claimable)
-		FROM n`,
-		sessionID, int64(expectedSeq), rows, w.l.notifier.Channel(pg.TopicEvents, sessionID),
-		pg.SafeNotifyPayload(fmt.Sprintf("%s:%d", sessionID, expectedSeq+uint64(len(events)))), workCh, workPayload,
-		class.BusinessLine, int16(class.Priority), w.q.Now(), pg.SessionSlotArg(sessionID), wake.UserTag.Bytes(),
-	).Scan(&fenced, &inserted, nil, nil)
-	if err == nil && fenced {
-		return 0, shard.ErrSlotFenced
-	}
-	if err == nil && inserted == 0 {
-		return 0, eventlog.ErrConflict
-	}
-	if err == nil {
-		err = pgoutbox.Insert(ctx, tx, envelopes, w.l.notifier)
-	}
-	if err == nil {
-		err = w.l.indexAppend(ctx, tx, sessionID, expectedSeq, events)
-	}
-	if err == nil && !joined {
-		err = tx.Commit(ctx)
-	}
-	next, err := w.l.appended(sessionID, expectedSeq, events, err)
-	if err == nil {
-		w.l.noteCommitted(ctx, joined, sessionID, next)
-	}
-	return next, err
+	return e, nil
 }
 
 func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v2.Event, error) {
@@ -323,7 +261,7 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 	if joined {
 		query = tx.Query
 	}
-	q := `SELECT data, schema_version FROM events WHERE session_id = $1 AND seq > $2 ORDER BY seq`
+	q := `SELECT seq, data, schema_version FROM events WHERE session_id = $1 AND seq > $2 ORDER BY seq`
 	args := []any{sessionID, int64(after)}
 	if limit > 0 {
 		q += ` LIMIT $3`
@@ -333,23 +271,15 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 	if err != nil {
 		return nil, err
 	}
-	// DriverBytes 借用当前行，必须在 Next 或 Close 前解码。仅返回由
-	// proto.Unmarshal 持有数据的事件，避免每行再复制整段序列化内容。
-	var b pgtype.DriverBytes
-	var schemaVer int16
-	dest := []any{&b, &schemaVer}
+	var row eventRow
+	dest := []any{&row.seq, &row.data, &row.schema}
+	expected := after
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v2.Event, error) {
 		if err := r.Scan(dest...); err != nil {
 			return nil, err
 		}
-		if schemaVer != eventSchemaVersion {
-			return nil, fmt.Errorf("%w: got %d, want %d (in-place v1->v2 upgrade is not supported)", ErrUnsupportedEventSchema, schemaVer, eventSchemaVersion)
-		}
-		e := &v2.Event{}
-		if err := proto.Unmarshal(b, e); err != nil {
-			return nil, fmt.Errorf("decode event: %w", err)
-		}
-		return e, nil
+		expected++
+		return row.decode(sessionID, expected)
 	})
 }
 
@@ -385,7 +315,7 @@ func (l *Log) Wait(ctx context.Context, sessionID string, after uint64) (uint64,
 			return head, err
 		}
 	}
-	return l.notifier.WaitAbove(ctx, pg.TopicEvents, sessionID, after, func(ctx context.Context) (uint64, error) {
+	return l.notifier.WaitAbove(ctx, pg.TopicEvents, eventKey(sessionID), after, func(ctx context.Context) (uint64, error) {
 		return l.head(ctx, sessionID)
 	})
 }
@@ -422,5 +352,5 @@ func (l *Log) Delete(ctx context.Context, sessionID string) error {
 
 // HeadHint 来自本进程收到的提交通知（pg.Notifier 的缓存）。
 func (l *Log) HeadHint(sessionID string) (uint64, bool) {
-	return l.notifier.Latest(pg.TopicEvents, sessionID)
+	return l.notifier.Latest(pg.TopicEvents, eventKey(sessionID))
 }

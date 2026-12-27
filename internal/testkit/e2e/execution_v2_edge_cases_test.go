@@ -23,6 +23,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -671,8 +672,8 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 				"async-ext": &y5AdapterStub{onDispatch: func(context.Context, effect.Effect) (*effect.Evidence, error) { return nil, nil }},
 			}})
 		origTx := core.Service.ExecutionTransaction
-		core.Service.ExecutionTransaction = func(ctx context.Context, sid string, apply func(context.Context, service.ExecutionStores) error) error {
-			return origTx(ctx, sid, func(tx context.Context, es service.ExecutionStores) error {
+		core.Service.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, apply func(context.Context, service.ExecutionStores) error) error {
+			return origTx(ctx, scope, func(tx context.Context, es service.ExecutionStores) error {
 				wrapped := failAppendLog{Log: es.Store.Log, WakingLog: es.Store.Waking, fail: &failLogAppend}
 				es.Store = &session.Store{Log: wrapped, Waking: wrapped, IDs: es.Store.IDs, Clock: es.Store.Clock}
 				return apply(tx, es)
@@ -899,4 +900,10 @@ type riskHookFunc func(context.Context, policy.DisclosureRequest, policy.Disclos
 
 func (f riskHookFunc) TightenDisclosure(ctx context.Context, req policy.DisclosureRequest, d policy.DisclosureDecision) (policy.DisclosureDecision, error) {
 	return f(ctx, req, d)
+}
+
+func failingRiskHook(cause error) policy.RiskHook {
+	return riskHookFunc(func(context.Context, policy.DisclosureRequest, policy.DisclosureDecision) (policy.DisclosureDecision, error) {
+		return policy.DisclosureDecision{}, cause
+	})
 }

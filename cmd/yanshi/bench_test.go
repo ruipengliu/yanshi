@@ -19,6 +19,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
+	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 	"google.golang.org/protobuf/encoding/protojson"
 )
 
@@ -40,11 +41,11 @@ func TestBenchDevTokenRenewal(t *testing.T) {
 		u.useSigningKey(key)
 		for _, delay := range []time.Duration{0, time.Hour} {
 			time.Sleep(delay)
-			req := httptest.NewRequest(http.MethodPost, "/v2/sessions", nil)
-			if err := u.authorize(req); err != nil {
+			token, err := u.token(t.Context())
+			if err != nil {
 				t.Fatal(err)
 			}
-			p, err := verifier.Verify(auth.BearerToken(req))
+			p, err := verifier.Verify(token)
 			if err != nil || p.BusinessLine != u.businessLine || p.EndUser != u.endUser || time.Until(p.Expires) != time.Hour {
 				t.Fatal("压测令牌未通过开发业务线验签或未按期续签")
 			}
@@ -64,8 +65,9 @@ func TestBenchStreamReconnect(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
 				if auth.BearerToken(r) == "first" {
-					fmt.Fprint(w, "id: 42\nevent: event\ndata: {}\n\n", tc.tail)
+					fmt.Fprint(w, "id: 42\nevent: event\ndata: "+`{"session_id":"s","seq":"42","session_created":{}}`+"\n\n", tc.tail)
 					return
 				}
 				if r.URL.Path != tc.node+"/v2/sessions/s/stream" || r.Header.Get("Last-Event-ID") != "42" || auth.BearerToken(r) != "next" {
@@ -92,11 +94,12 @@ func TestBenchStreamReconnect(t *testing.T) {
 
 func TestBenchFirstBodyDelta(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
 		for _, delta := range []string{
-			`{"exec_id":"r","reasoning":"思考"}`,
-			`{"exec_id":"r","text":""}`,
-			`{"exec_id":"r","end":true}`,
-			`{"exec_id":"r","text":"正文"}`,
+			`{"session_id":"s","exec_id":"r","reasoning":"思考"}`,
+			`{"session_id":"s","exec_id":"r","text":""}`,
+			`{"session_id":"s","exec_id":"r","end":true}`,
+			`{"session_id":"s","exec_id":"r","text":"正文"}`,
 		} {
 			fmt.Fprintf(w, "event: delta\ndata: %s\n\n", delta)
 		}
@@ -104,8 +107,8 @@ func TestBenchFirstBodyDelta(t *testing.T) {
 	defer srv.Close()
 	u := &benchUser{}
 	out := make(chan benchSignal, 8)
-	last := ""
-	_ = u.followOnce(context.Background(), srv.URL, "s", &last, out, make(chan struct{}, 1))
+	var last uint64
+	_ = u.followOnce(context.Background(), &kernel.Client{BaseURL: srv.URL}, "s", &last, out, make(chan struct{}, 1))
 	if len(out) != 1 {
 		t.Fatalf("body signals: %d", len(out))
 	}
@@ -134,13 +137,13 @@ func TestBenchHTTPFailureClasses(t *testing.T) {
 			fmt.Fprint(w, "private-content")
 		}))
 		u := &benchUser{urls: []string{srv.URL}}
-		err := u.do(context.Background(), "POST", "/", nil, nil)
+		_, err := u.gateway(0).SubmitText(t.Context(), "s", "input")
 		srv.Close()
 		want := "failed"
 		if status == 429 || status == 503 {
 			want = fmt.Sprint(status)
 		}
-		if benchFailure(err) != want || err.Error() != fmt.Sprintf("HTTP status %d", status) {
+		if benchFailure(err) != want || err.Error() != fmt.Sprintf("kernel HTTP status %d", status) {
 			t.Fatal(err)
 		}
 	}
@@ -192,6 +195,7 @@ func TestBenchConcurrentArrivalsDoNotWaitForCompletion(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		arrived <- struct{}{}
 		<-release
+		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(map[string]string{"exec_id": "r"})
 	}))
 	defer srv.Close()
@@ -205,7 +209,11 @@ func TestBenchConcurrentArrivalsDoNotWaitForCompletion(t *testing.T) {
 		users = append(users, u)
 	}
 	start := time.Now()
-	work.Go(func() { benchOpenArrivals(users, start, start.Add(time.Second), 20, &work) })
+	plan, err := (benchLoad{duration: 100 * time.Millisecond, rate: 20}).plan(2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work.Go(func() { plan.run(users, start, r, &work) })
 	for range 2 {
 		select {
 		case <-arrived:
@@ -252,7 +260,8 @@ func TestGatewayBenchUsesGuard(t *testing.T) {
 
 func TestBenchTerminalEvents(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for _, body := range []string{
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i, body := range []string{
 			`{"output_delivered":{"exec_id":"many"}}`,
 			`{"output_delivered":{"exec_id":"many"}}`,
 			`{"proposal_accepted":{"exec_id":"many","control_kind":"EXECUTION_CONTROL_KIND_DONE"}}`,
@@ -260,13 +269,13 @@ func TestBenchTerminalEvents(t *testing.T) {
 			`{"proposal_accepted":{"exec_id":"fail","control_kind":"EXECUTION_CONTROL_KIND_FAIL"}}`,
 			`{"execution_interrupted":{"exec_id":"stop"}}`,
 		} {
-			fmt.Fprintf(w, "event: event\ndata: %s\n\n", body)
+			fmt.Fprintf(w, "id: %d\nevent: event\ndata: {\"session_id\":\"s\",\"seq\":%d,%s\n\n", i+1, i+1, body[1:])
 		}
 	}))
 	defer srv.Close()
 	out := make(chan benchSignal, 8)
-	last := ""
-	_ = (&benchUser{}).followOnce(t.Context(), srv.URL, "s", &last, out, make(chan struct{}, 1))
+	var last uint64
+	_ = (&benchUser{}).followOnce(t.Context(), &kernel.Client{BaseURL: srv.URL}, "s", &last, out, make(chan struct{}, 1))
 	if len(out) != 4 {
 		t.Fatalf("terminal signal count: %d", len(out))
 	}
@@ -335,14 +344,15 @@ func TestBenchWindowShortSample(t *testing.T) {
 
 func TestBenchPublicReply(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		for _, id := range []string{"other", "expected"} {
-			e := feed.Public(&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: id}}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		for i, id := range []string{"other", "expected"} {
+			e := feed.Public(&v2.Event{SessionId: "sid", Seq: uint64(i + 1), Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: id}}})
 			data, err := protojson.Marshal(e)
 			if err != nil {
 				t.Error(err)
 				return
 			}
-			fmt.Fprintf(w, "event: event\ndata: %s\n\n", data)
+			fmt.Fprintf(w, "id: %d\nevent: event\ndata: %s\n\n", i+1, data)
 		}
 		fmt.Fprint(w, "event: token_expired\ndata: {}\n\n")
 	}))
@@ -351,15 +361,34 @@ func TestBenchPublicReply(t *testing.T) {
 	rec := &benchRecorder{firstOutput: true, start: start, duration: time.Minute}
 	u := &benchUser{rec: rec}
 	signals := make(chan benchSignal, 2)
-	var last string
+	var last uint64
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if err := u.followOnce(ctx, srv.URL, "sid", &last, signals, nil); err != nil {
+	if err := u.followOnce(ctx, &kernel.Client{BaseURL: srv.URL}, "sid", &last, signals, nil); err != nil {
 		t.Fatal(err)
 	}
 	rec.wait(ctx, "expected", start, benchRun{submitted: start}, signals)
 	res := rec.result(1, 1)
 	if res.SuccessEvent != "first_output_delivered" || res.Runs["completed"] != 1 || len(signals) != 0 {
 		t.Fatalf("unexpected result %+v", res)
+	}
+}
+
+// 预热末尾的计划可能直到采样期才被调度。它消耗当期容量，但不能改变当期计划数。
+func TestBenchWindowCountsDeferredWarmup(t *testing.T) {
+	start := time.Unix(100, 0)
+	r := &benchRecorder{start: start, duration: time.Second}
+	r.record(benchRun{submitted: start.Add(-time.Millisecond), lag: time.Millisecond, latency: time.Millisecond, status: "completed"})
+	r.record(benchRun{submitted: start.Add(-time.Millisecond), lag: 2 * time.Millisecond, latency: 2 * time.Second, status: "timeout"})
+	r.record(benchRun{submitted: start, latency: time.Millisecond, status: "completed"})
+	got := r.result(3, 1)
+	w := got.Window
+	raw, err := json.Marshal(w)
+	var counts map[string]float64
+	if err != nil || json.Unmarshal(raw, &counts) != nil {
+		t.Fatal("invalid window report")
+	}
+	if w.Started != 3 || counts["StartedFromWarmup"] != 2 || w.CompletedFromWarmup != 1 || w.InFlightAtStart != 0 || w.InFlightAtEnd != 1 || w.Planned != 1 || w.Completed != 2 || got.Runs["completed"] != 1 {
+		t.Fatalf("window=%+v runs=%v", w, got.Runs)
 	}
 }

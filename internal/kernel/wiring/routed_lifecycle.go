@@ -77,17 +77,48 @@ type routedDeletions struct{ r *storeRouter }
 
 var _ lifecycle.Deletions = routedDeletions{}
 
-func (x routedDeletions) IntegratedWithSessionShard() bool {
-	if len(x.r.stores) == 0 {
-		return false
+// localScope 只把当前分片拥有的身份交给同库联合查询，异库用户须先在归属库通过校验。
+func (r *storeRouter) localScope(ctx context.Context, part *Stores, scope lifecycle.Scope) (lifecycle.Scope, bool, error) {
+	if scope.EndUser == "" {
+		return scope, false, nil
 	}
-	for _, s := range x.r.stores {
-		intg, ok := s.Deletions.(interface{ IntegratedWithSessionShard() bool })
-		if !ok || !intg.IntegratedWithSessionShard() {
-			return false
+	owner, err := r.pick(ctx, shard.EndUser, scope.EndUser)
+	if err != nil || owner == part {
+		return scope, false, err
+	}
+	blocked, err := lifecycle.EndUserDeleted(ctx, owner.Deletions, scope.BusinessLine, scope.EndUser)
+	return lifecycle.Scope{SessionID: scope.SessionID}, blocked, err
+}
+
+// readVisible 在会话库返回前后检查异库用户。任一检查失效时丢弃整个结果。
+// 同库路径由本地存储一次完成，跨库检查不冒充全局原子快照。
+func readVisible[T any](ctx context.Context, r *storeRouter, scope lifecycle.Scope,
+	read func(context.Context, *Stores, lifecycle.Scope) (T, bool, error)) (T, bool, error) {
+	return routePair(ctx, r, shard.SessionData, scope.SessionID, func(ctx context.Context, s *Stores) (T, bool, error) {
+		var zero T
+		local, blocked, err := r.localScope(ctx, s, scope)
+		if blocked || err != nil {
+			return zero, blocked, err
 		}
-	}
-	return true
+		value, blocked, err := read(ctx, s, local)
+		if blocked || err != nil {
+			return zero, blocked, err
+		}
+		if scope.EndUser != "" && local.EndUser == "" {
+			if _, blocked, err := r.localScope(ctx, s, scope); blocked || err != nil {
+				return zero, blocked, err
+			}
+		}
+		return value, false, nil
+	})
+}
+
+func (x routedDeletions) Blocked(ctx context.Context, scope lifecycle.Scope) (bool, error) {
+	_, blocked, err := readVisible(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (struct{}, bool, error) {
+		gone, err := lifecycle.Blocked(ctx, s.Deletions, local)
+		return struct{}{}, gone, err
+	})
+	return blocked, err
 }
 
 func (x routedDeletions) Get(ctx context.Context, sessionID string) (*lifecycle.Tombstone, error) {
@@ -153,6 +184,15 @@ func (x routedRevocations) Revoke(ctx context.Context, row revocation.Record) (r
 func (x routedRevocations) Get(ctx context.Context, k revocation.Key) (revocation.Record, bool, error) {
 	return routePair(ctx, x.r, shard.EndUser, k.EndUser, func(ctx context.Context, s *Stores) (revocation.Record, bool, error) {
 		return revocation.Unprotect(s.Revocations).Get(ctx, k)
+	})
+}
+
+func (x routedRevocations) Barriers(ctx context.Context, bl, eu string, refs []revocation.Ref, d lifecycle.EndUserDeletions) (revocation.BarrierSet, error) {
+	return routeValue(ctx, x.r, shard.EndUser, eu, func(ctx context.Context, s *Stores) (revocation.BarrierSet, error) {
+		if local, ok := d.(routedDeletions); ok && local.r == x.r {
+			d = s.Deletions
+		}
+		return s.Revocations.Barriers(ctx, bl, eu, refs, d)
 	})
 }
 

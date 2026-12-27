@@ -89,3 +89,17 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: '单元 {{ $labels.cell }} 分片 {{ $labels.shard }} SQL 连接池占用率超过 90%'
+      - alert: YanshiEventRelayUnavailable
+        expr: max by (cell) (yanshi_event_relay_unavailable{job="yanshi",cell!=""}) > 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: '单元 {{ $labels.cell }} 有进程无法投递事件通知'
+      - alert: YanshiEventRelayLag
+        expr: |
+          histogram_quantile(0.99, sum by (cell, le)
+            (rate(yanshi_event_relay_delay_seconds_bucket{job="yanshi",cell!=""}[5m]))) > 1
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: '单元 {{ $labels.cell }} 通知批次最老提示延迟 P99 超过 1 秒'

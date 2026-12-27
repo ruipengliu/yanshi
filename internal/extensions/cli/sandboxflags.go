@@ -30,7 +30,7 @@ func AddSandboxFlags(fs *flag.FlagSet) *SandboxFlags {
 		kind:         fs.String("sandbox", "none", "代码沙箱：none | docker（开发）| k8s（生产）| http（远程沙箱）"),
 		image:        fs.String("sandbox-image", "yanshi-sandbox:dev", "沙箱镜像（make sandbox-image 构建）"),
 		runtime:      fs.String("sandbox-runtime", "", "sandbox=docker 的容器运行时，如 runsc（gVisor）"),
-		httpURL:      fs.String("sandbox-http-url", os.Getenv("YANSHI_SANDBOX_HTTP_URL"), "sandbox=http 的远程沙箱服务地址（令牌由 YANSHI_SANDBOX_HTTP_TOKEN 提供）"),
+		httpURL:      PrivateString(fs, "sandbox-http-url", os.Getenv("YANSHI_SANDBOX_HTTP_URL"), "sandbox=http 的远程沙箱服务地址（令牌由 YANSHI_SANDBOX_HTTP_TOKEN 提供）"),
 		runtimeClass: fs.String("sandbox-runtime-class", "gvisor", "sandbox=k8s 的 RuntimeClass（默认 gVisor；有 KVM 的部署可用 kata；空为节点默认运行时，只用于开发）"),
 		k8sNamespace: fs.String("sandbox-k8s-namespace", "yanshi-sandbox", "sandbox=k8s 的沙箱命名空间（须有拒绝全部网络的 NetworkPolicy）"),
 		k8sAPI:       fs.String("sandbox-k8s-api", "", "sandbox=k8s 的 apiserver 地址；为空时用 Pod 内的 ServiceAccount"),

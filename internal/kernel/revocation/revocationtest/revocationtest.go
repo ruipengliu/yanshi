@@ -66,9 +66,28 @@ func Run(t *testing.T, newStore func(*testing.T) revocation.Store) {
 	if revoked, reason, err := checker.CheckAuthoritative(ctx, "bl", "eu", []summary.SourceVersion{{Kind: sessKey.Kind, ID: sessKey.ID, Epoch: 1}}); err != nil || !revoked || reason != "session_deleted" {
 		t.Fatalf("unbound session barrier check = %v, %q, %v; want true", revoked, reason, err)
 	}
+	// 不同种类与标识必须成对匹配；同一个来源出现在不同版本时逐次判断。
+	live := summary.SourceVersion{Kind: key.Kind, ID: key.ID, Epoch: 3}
+	old := summary.SourceVersion{Kind: key.Kind, ID: key.ID, Epoch: 1}
+	removed := summary.SourceVersion{Kind: sessKey.Kind, ID: sessKey.ID}
+	row.MinValidEpoch = 3
 	row.SessionID = ""
 	if _, err := s.Revoke(ctx, row); err != nil {
 		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		sources []summary.SourceVersion
+		reason  string
+	}{
+		{nil, ""},
+		{[]summary.SourceVersion{live}, ""},
+		{[]summary.SourceVersion{{Kind: key.Kind, ID: sessKey.ID}, {Kind: sessKey.Kind, ID: key.ID}}, ""},
+		{[]summary.SourceVersion{live, old, removed}, "erased"},
+		{[]summary.SourceVersion{live, removed, old}, "session_deleted"},
+	} {
+		if revoked, reason, err := checker.CheckAuthoritative(ctx, "bl", "eu", tc.sources); err != nil || revoked != (tc.reason != "") || reason != tc.reason {
+			t.Errorf("ordered batch = %t, %q, %v; want reason %q", revoked, reason, err, tc.reason)
+		}
 	}
 	if exists, err := s.HasEndUser(ctx, key.BusinessLine, key.EndUser); !exists || err != nil {
 		t.Fatalf("user row exists = %v, %v", exists, err)

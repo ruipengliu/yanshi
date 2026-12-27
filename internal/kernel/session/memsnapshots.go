@@ -1,21 +1,25 @@
 package session
 
 import (
+	"bytes"
 	"context"
-	"fmt"
 	"sync"
-
-	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
 )
 
 // MemSnapshots 是 Snapshots 的进程内实现。存放序列化后的副本，与持久化实现一样不与调用方共享对象。
 type MemSnapshots struct {
 	mu        sync.Mutex
-	m         map[string][]byte
+	m         map[string]snapshotRow
 	deletions lifecycle.Deletions
+}
+
+type snapshotRow struct {
+	seq  uint64
+	data []byte
 }
 
 func NewMemSnapshots() *MemSnapshots { return NewMemSnapshotsWithDeletions(nil) }
@@ -23,29 +27,29 @@ func NewMemSnapshots() *MemSnapshots { return NewMemSnapshotsWithDeletions(nil) 
 // NewMemSnapshotsWithDeletions 在快照锁内查墓碑。装配的 MemDeletions.Get 只取自身锁，
 // 替换实现时不得在持有删除记录锁时回调快照存储。
 func NewMemSnapshotsWithDeletions(d lifecycle.Deletions) *MemSnapshots {
-	return &MemSnapshots{m: map[string][]byte{}, deletions: d}
+	return &MemSnapshots{m: map[string]snapshotRow{}, deletions: d}
 }
 
 var _ Snapshots = (*MemSnapshots)(nil)
 
 func (s *MemSnapshots) Get(_ context.Context, id string) (*v2.SessionSnapshot, error) {
 	s.mu.Lock()
-	b, ok := s.m[id]
+	row, ok := s.m[id]
 	s.mu.Unlock()
 	if !ok {
 		return nil, nil
 	}
-	snap := &v2.SessionSnapshot{}
-	if err := proto.Unmarshal(b, snap); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrSnapshotCorrupt, err)
-	}
-	return snap, nil
+	return snapshotcodec.Decode(row.data, id, row.seq)
 }
 
 func (s *MemSnapshots) Put(ctx context.Context, snap *v2.SessionSnapshot) error {
-	b, err := proto.Marshal(snap)
+	b, err := snapshotcodec.Encode(snap)
 	if err != nil {
 		return err
+	}
+	// 长期保留压缩结果时释放比载荷大的工作区。
+	if cap(b) > 2*len(b) {
+		b = bytes.Clone(b)
 	}
 	id := snap.GetSessionId()
 	s.mu.Lock()
@@ -55,13 +59,10 @@ func (s *MemSnapshots) Put(ctx context.Context, snap *v2.SessionSnapshot) error 
 			return err
 		}
 	}
-	if old, ok := s.m[id]; ok {
-		prev := &v2.SessionSnapshot{}
-		if proto.Unmarshal(old, prev) == nil && prev.GetSeq() >= snap.GetSeq() {
-			return nil
-		}
+	if old, ok := s.m[id]; ok && old.seq >= snap.GetSeq() {
+		return nil
 	}
-	s.m[id] = b
+	s.m[id] = snapshotRow{seq: snap.GetSeq(), data: b}
 	return nil
 }
 

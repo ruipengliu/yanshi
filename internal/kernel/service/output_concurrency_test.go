@@ -12,6 +12,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -91,14 +92,14 @@ func TestOutputAuthorizationRace(t *testing.T) {
 			})
 			// 在事务开始前精确插入并发写，避免用睡眠碰运气。
 			run := s.ExecutionTransaction
-			s.ExecutionTransaction = func(ctx context.Context, sid string, fn func(context.Context, service.ExecutionStores) error) error {
+			s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
 				transactions++
 				switch tc.name {
 				case "ledger changed before commit":
 					changeLedger()
 				case "next input", "attachment and new input", "continuous input", "withdrawn after new input":
 					if transactions == 1 || tc.name == "continuous input" {
-						st, err := s.Load(ctx, sid)
+						st, err := s.Load(ctx, scope.SessionID)
 						requireInteractionError(t, err, nil)
 						id := "new" + strconv.Itoa(transactions)
 						err = s.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{InputId: id, ExecId: id}}})
@@ -106,7 +107,7 @@ func TestOutputAuthorizationRace(t *testing.T) {
 						denied = tc.name == "withdrawn after new input"
 					}
 				}
-				return run(ctx, sid, fn)
+				return run(ctx, scope, fn)
 			}
 			err = s.DeliverOutputEffect(ctx, sid, key.EffectID)
 			if !errors.Is(err, tc.want) || reviews != 1 || transactions != tc.transactions {

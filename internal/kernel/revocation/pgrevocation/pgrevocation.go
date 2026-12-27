@@ -10,8 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 type Store struct {
@@ -42,7 +45,7 @@ func (s Store) Revoke(ctx context.Context, r revocation.Record) (revocation.Reco
 	if !r.Valid() || r.MinValidEpoch > math.MaxInt64 {
 		return revocation.Record{}, revocation.ErrInvalid
 	}
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return revocation.Record{}, err
 	}
 	key := "eu:" + r.EndUser
@@ -70,7 +73,7 @@ func (s Store) Revoke(ctx context.Context, r revocation.Record) (revocation.Reco
 }
 
 func (s Store) Get(ctx context.Context, k revocation.Key) (revocation.Record, bool, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return revocation.Record{}, false, err
 	}
 	r, err := pg.UserRow(ctx, s.Pool, k.EndUser, func(row pgx.Row) (revocation.Record, error) {
@@ -83,8 +86,59 @@ func (s Store) Get(ctx context.Context, k revocation.Key) (revocation.Record, bo
 	return r, err == nil, err
 }
 
+// Barriers 同一业务线与用户只取一次归属锁。两个数组按位置配对，
+// 不能分别匹配种类与标识，否则不同来源会互相影响。
+func (s Store) Barriers(ctx context.Context, bl, eu string, refs []revocation.Ref, d lifecycle.EndUserDeletions) (revocation.BarrierSet, error) {
+	if err := txscope.RequireOutside(ctx); err != nil {
+		return revocation.BarrierSet{}, err
+	}
+	if s.Pool == nil {
+		return revocation.BarrierSet{}, revocation.ErrInvalid
+	}
+	owner, ok := d.(pglifecycle.Deletions)
+	combined := ok && owner.Pool == s.Pool
+	kinds, ids := make([]string, len(refs)), make([]string, len(refs))
+	for i, ref := range refs {
+		kinds[i], ids[i] = ref.Kind, ref.ID
+	}
+	type hit struct {
+		ref     revocation.Ref
+		barrier revocation.Barrier
+		deleted bool
+	}
+	rows, err := pg.UserRows(ctx, s.Pool, eu, func(row pgx.Row) (hit, error) {
+		var h hit
+		err := row.Scan(&h.ref.Kind, &h.ref.ID, &h.barrier.MinValidEpoch, &h.barrier.Reason, &h.deleted)
+		return h, err
+	}, `SELECT source_kind,source_id,min_valid_epoch,reason,false
+		FROM source_revocations WHERE end_user=$1 AND business_line=$2
+		AND (source_kind,source_id) IN (SELECT * FROM unnest($3::text[], $4::text[]))
+		UNION ALL
+		SELECT '', '', 0, '', true WHERE $5 AND EXISTS (
+			SELECT FROM end_user_tombstones WHERE end_user=$1 AND business_line=$2
+		)`, eu, bl, kinds, ids, combined)
+	if err != nil {
+		return revocation.BarrierSet{}, err
+	}
+	var out revocation.BarrierSet
+	if combined {
+		out.Owner = revocation.OwnerUnmarked
+	}
+	for _, r := range rows {
+		if r.deleted {
+			out.Owner = revocation.OwnerDeleted
+			continue
+		}
+		if out.Sources == nil {
+			out.Sources = make(map[revocation.Ref]revocation.Barrier, len(rows))
+		}
+		out.Sources[r.ref] = r.barrier
+	}
+	return out, nil
+}
+
 func (s Store) DeleteSessionForEndUser(ctx context.Context, eu, sid string) error {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return err
 	}
 	_, err := pg.Exec(ctx, s.Pool, `DELETE FROM source_revocations WHERE end_user=$1 AND session_id=$2 AND session_id <> ''`, eu, sid)
@@ -106,7 +160,7 @@ func (s Store) HasSessionForEndUser(ctx context.Context, eu, sid string) (bool, 
 }
 
 func (s Store) exists(ctx context.Context, query, eu, key string) (bool, error) {
-	if err := pg.CheckPool(ctx, nil); err != nil {
+	if err := txscope.RequireOutside(ctx); err != nil {
 		return false, err
 	}
 	var found bool

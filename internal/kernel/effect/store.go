@@ -91,10 +91,12 @@ func (p *Proposals) HasSession(ctx context.Context, sid string) (bool, error) {
 	return p.backend.HasSession(ctx, sid)
 }
 
-func (p *Proposals) Backend() ProposalReceipts { return p.backend }
+func (r ProposalReceipt) valid() bool {
+	return sameSlot(r.SessionID, r.ProposalID) && validDigest(r.ProposalDigest) && r.AcceptedSeq > 0 && json.Valid(r.ResultJSON)
+}
 
 func (p *Proposals) PutProposalReceipt(ctx context.Context, r ProposalReceipt) (ProposalReceipt, error) {
-	if !sameSlot(r.SessionID, r.ProposalID) || !validDigest(r.ProposalDigest) || r.AcceptedSeq <= 0 || !json.Valid(r.ResultJSON) {
+	if !r.valid() {
 		return ProposalReceipt{}, ErrInvalid
 	}
 	if err := checkDeleted(ctx, p.deleted, r.SessionID); err != nil {
@@ -134,13 +136,9 @@ func recheck(ctx context.Context, d lifecycle.Deletions, sid string, withdraw fu
 	return errors.Join(writeErr, err)
 }
 
-func (l *Ledger) Create(ctx context.Context, e Effect) (Effect, error) {
-	now := storageTime(l.clock.Now())
+func initializeEffect(e Effect, now time.Time) (Effect, error) {
 	e.ReconcileUntil = storageTime(e.ReconcileUntil)
 	if err := e.validateNew(now); err != nil {
-		return Effect{}, err
-	}
-	if err := checkDeleted(ctx, l.deleted, e.SessionID); err != nil {
 		return Effect{}, err
 	}
 	e.OutcomeKnowledge, e.CancelDisposition = Pending, CancelNone
@@ -150,135 +148,21 @@ func (l *Ledger) Create(ctx context.Context, e Effect) (Effect, error) {
 	e.DeliveryNo, e.DispatchEpoch, e.ReconcileClaim, e.LastRetryClaim = 0, 0, 0, 0
 	e.DispatchedAt, e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}, time.Time{}
 	e.CreatedAt, e.UpdatedAt = now, now
+	return e, nil
+}
+
+func (l *Ledger) Create(ctx context.Context, row Effect) (Effect, error) {
+	e, err := initializeEffect(row, storageTime(l.clock.Now()))
+	if err != nil {
+		return Effect{}, err
+	}
+	if err := checkDeleted(ctx, l.deleted, e.SessionID); err != nil {
+		return Effect{}, err
+	}
 	if err := recheck(ctx, l.deleted, e.SessionID, l.DeleteSession, l.backend.Insert(ctx, e)); err != nil {
 		return Effect{}, err
 	}
 	return e, nil
-}
-
-// CreateMany 在单事务内批量创建多条效果；后端实现 InsertMany 时合并为一次 Batch 往返。
-func (l *Ledger) CreateMany(ctx context.Context, rows []Effect) ([]Effect, error) {
-	if len(rows) == 0 {
-		return nil, nil
-	}
-	if len(rows) == 1 {
-		created, err := l.Create(ctx, rows[0])
-		if err != nil {
-			return nil, err
-		}
-		return []Effect{created}, nil
-	}
-	now := storageTime(l.clock.Now())
-	out := make([]Effect, len(rows))
-	checked := make(map[string]bool, 1)
-	for i, e := range rows {
-		e.ReconcileUntil = storageTime(e.ReconcileUntil)
-		if err := e.validateNew(now); err != nil {
-			return nil, err
-		}
-		if !checked[e.SessionID] {
-			checked[e.SessionID] = true
-			if err := checkDeleted(ctx, l.deleted, e.SessionID); err != nil {
-				return nil, err
-			}
-		}
-		e.OutcomeKnowledge, e.CancelDisposition = Pending, CancelNone
-		e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, e.ApprovalRevocationEpoch, e.ApprovalConsumed = "", "", "", 0, false
-		e.AuthorizationEpoch, e.ConsumedDeliveryNo = 1, 0
-		e.ExecutionProofID, e.ExecutionProofExpiresAt = "", time.Time{}
-		e.DeliveryNo, e.DispatchEpoch, e.ReconcileClaim, e.LastRetryClaim = 0, 0, 0, 0
-		e.DispatchedAt, e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}, time.Time{}
-		e.CreatedAt, e.UpdatedAt = now, now
-		out[i] = e
-	}
-	var err error
-	if batcher, ok := l.backend.(interface {
-		InsertMany(context.Context, []Effect) error
-	}); ok {
-		err = batcher.InsertMany(ctx, out)
-	} else {
-		for _, e := range out {
-			if err = l.backend.Insert(ctx, e); err != nil {
-				break
-			}
-		}
-	}
-	for sid := range checked {
-		if rerr := recheck(ctx, l.deleted, sid, l.DeleteSession, err); rerr != nil {
-			return nil, rerr
-		}
-		err = nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-// CreateWithProposalReceipt 在同事务同批往返内写入提案回执并批量创建效果；若后端不支持合并则顺序执行。
-func (l *Ledger) CreateWithProposalReceipt(ctx context.Context, proposals ProposalReceipts, rows []Effect, r ProposalReceipt) ([]Effect, ProposalReceipt, error) {
-	if !sameSlot(r.SessionID, r.ProposalID) || !validDigest(r.ProposalDigest) || r.AcceptedSeq <= 0 || !json.Valid(r.ResultJSON) {
-		return nil, ProposalReceipt{}, ErrInvalid
-	}
-	if len(rows) == 0 {
-		stored, err := proposals.PutProposalReceipt(ctx, r)
-		return nil, stored, err
-	}
-	now := storageTime(l.clock.Now())
-	r.CreatedAt = now
-	out := make([]Effect, len(rows))
-	checked := make(map[string]bool, 1)
-	checked[r.SessionID] = true
-	if err := checkDeleted(ctx, l.deleted, r.SessionID); err != nil {
-		return nil, ProposalReceipt{}, err
-	}
-	for i, e := range rows {
-		e.ReconcileUntil = storageTime(e.ReconcileUntil)
-		if err := e.validateNew(now); err != nil {
-			return nil, ProposalReceipt{}, err
-		}
-		if !checked[e.SessionID] {
-			checked[e.SessionID] = true
-			if err := checkDeleted(ctx, l.deleted, e.SessionID); err != nil {
-				return nil, ProposalReceipt{}, err
-			}
-		}
-		e.OutcomeKnowledge, e.CancelDisposition = Pending, CancelNone
-		e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, e.ApprovalRevocationEpoch, e.ApprovalConsumed = "", "", "", 0, false
-		e.AuthorizationEpoch, e.ConsumedDeliveryNo = 1, 0
-		e.ExecutionProofID, e.ExecutionProofExpiresAt = "", time.Time{}
-		e.DeliveryNo, e.DispatchEpoch, e.ReconcileClaim, e.LastRetryClaim = 0, 0, 0, 0
-		e.DispatchedAt, e.NextReconcileAt, e.ReconcileLeaseUntil = time.Time{}, time.Time{}, time.Time{}
-		e.CreatedAt, e.UpdatedAt = now, now
-		out[i] = e
-	}
-	if pStd, ok := proposals.(*Proposals); ok {
-		if batcher, ok := l.backend.(interface {
-			InsertWithProposalReceipt(context.Context, ProposalReceipts, []Effect, ProposalReceipt) (ProposalReceipt, bool, error)
-		}); ok {
-			stored, handled, err := batcher.InsertWithProposalReceipt(ctx, pStd.Backend(), out, r)
-			if handled {
-				for sid := range checked {
-					if rerr := recheck(ctx, l.deleted, sid, func(ctx context.Context, sid string) error {
-						return errors.Join(pStd.DeleteSession(ctx, sid), l.DeleteSession(ctx, sid))
-					}, err); rerr != nil {
-						return nil, ProposalReceipt{}, rerr
-					}
-					err = nil
-				}
-				return out, stored, nil
-			}
-		}
-	}
-	stored, err := proposals.PutProposalReceipt(ctx, r)
-	if err != nil {
-		return nil, ProposalReceipt{}, err
-	}
-	created, err := l.CreateMany(ctx, rows)
-	if err != nil {
-		return nil, ProposalReceipt{}, err
-	}
-	return created, stored, nil
 }
 
 func (l *Ledger) Get(ctx context.Context, key Key) (Effect, error) {
@@ -364,6 +248,17 @@ func (e *Effect) startDispatch(d Dispatch, now time.Time) error {
 		return ErrTransition
 	}
 	e.DeliveryNo++
+	return nil
+}
+
+// CheckRetryHandoff 要求投递已记在当前领取轮次上。查询目录或等待策略回调不能延长租约与去重窗口。
+func (e Effect) CheckRetryHandoff(now time.Time) error {
+	if err := e.checkClaim(e.ReconcileClaim, now); err != nil {
+		return err
+	}
+	if e.DispatchStage != DispatchStarted || e.DeliveryNo < 2 || e.LastRetryClaim != e.ReconcileClaim || !e.canRetry(now) {
+		return ErrTransition
+	}
 	return nil
 }
 
@@ -541,7 +436,11 @@ func (e *Effect) recordEvidence(evidence Evidence, put PutReceipt, now time.Time
 		}
 		cancel = CancellationAcknowledged
 	}
-	inserted, err := put(evidence.ReceiverReceiptID, Receipt{evidence.DispatchEpoch, evidence.Outcome, cancel, evidence.EvidenceRef}, now)
+	receipt, err := evidence.receipt(cancel)
+	if err != nil {
+		return false, err
+	}
+	inserted, err := put(evidence.ReceiverReceiptID, receipt, now)
 	if err != nil || !inserted {
 		return false, err
 	}

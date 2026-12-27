@@ -10,6 +10,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/ruipengliu/yanshi/internal/extensions/cli"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 )
 
@@ -61,7 +62,7 @@ func keygen(args []string) error {
 // tokenCmd 用业务线私钥签发一个令牌并打印。
 func tokenCmd(args []string) error {
 	fs := flag.NewFlagSet("token", flag.ExitOnError)
-	key := fs.String("key", os.Getenv("YANSHI_KEY"), "业务线私钥文件")
+	key := cli.PrivateString(fs, "key", os.Getenv("YANSHI_KEY"), "业务线私钥文件")
 	user := fs.String("user", "", "终端用户；为空时签发服务令牌")
 	audience := fs.String("audience", "yanshi", "令牌的 aud")
 	ttl := fs.Duration("ttl", time.Hour, "有效期")

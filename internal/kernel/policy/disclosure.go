@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 var ErrDenied = errors.New("disclosure denied")
@@ -90,7 +91,6 @@ type Evaluator struct {
 	CheckSnapshotSource func(ctx context.Context, sessionID, businessLine, endUser, ref string) error
 	WatchAuthority      AuthorityWatcher
 	Clock               clock.Clock
-	CheckContext        func(context.Context) error
 	MandatoryValidator  v2.MandatoryValidator
 	Hooks               []RiskHook
 }
@@ -119,8 +119,7 @@ func CheckBoundary(req DisclosureRequest) ([]string, error) {
 	if req.Exit < ExitReplyArtifact || req.Exit > ExitThirdPartyA2A || provenanceRank(req.Provenance) == 7 {
 		return nil, fmt.Errorf("%w: unknown exit or provenance", ErrDenied)
 	}
-	t := Merge(req.TaintContext, TaintContext{})
-	labels, err := NormalizeLabels(t.Labels)
+	labels, err := NormalizeLabels(req.AppendLabels(nil))
 	if err != nil {
 		return nil, err
 	}
@@ -140,13 +139,17 @@ func CheckBoundary(req DisclosureRequest) ([]string, error) {
 	local := req.Local && line == req.BusinessLine && req.Exit != ExitExternalLoop && req.Exit != ExitThirdPartyA2A
 	ownerReply := local && req.EndUser != "" && req.Destination == req.EndUser &&
 		(req.Exit == ExitReplyArtifact || req.Exit == ExitInteractionCard)
+	var unbound []string
+	if ownerReply {
+		unbound = req.unboundOrigins()
+	}
 	for _, label := range labels {
 		if label == NoThirdPartyA2A {
 			continue
 		}
 		origin, fromLine := strings.CutPrefix(label, businessLinePrefix)
 		foreign := fromLine && origin != line
-		if foreign && ownerReply && !slices.Contains(t.UnboundOrigins, origin) && slices.ContainsFunc(req.Sources, func(s SourceRef) bool {
+		if foreign && ownerReply && !slices.Contains(unbound, origin) && slices.ContainsFunc(req.Sources, func(s SourceRef) bool {
 			return s.Kind == "memory" && s.ID != "" && s.BusinessLine == origin && s.VersionRef == line
 		}) {
 			// 静态检查只认绑定的来源。权威检查随后验证这条记忆及其 Grant。
@@ -160,34 +163,41 @@ func CheckBoundary(req DisclosureRequest) ([]string, error) {
 	return labels, nil
 }
 
+// 期限同样约束风控和权威查询的等待时间。取消原因需保留给上层区分中断和策略拒绝。
+func (e *Evaluator) checkWindow(ctx context.Context, req DisclosureRequest) error {
+	if err := ctx.Err(); err != nil {
+		return &DisclosureFailure{reason: "evaluation cancelled", Cause: err}
+	}
+	if req.ExpiresAt.IsZero() && !req.ExplicitApproved {
+		return nil
+	}
+	if e.Clock == nil {
+		return fmt.Errorf("%w: clock unavailable", ErrDenied)
+	}
+	now := e.Clock.Now()
+	if (!req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt)) || (req.ExplicitApproved && !now.Before(req.ApprovalExpiresAt)) {
+		return fmt.Errorf("%w: disclosure or approval expired", ErrDenied)
+	}
+	return nil
+}
+
 func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureRequest) (DisclosureDecision, error) {
 	if e == nil {
 		e = &Evaluator{}
 	}
-	if e.CheckContext != nil {
-		if err := e.CheckContext(ctx); err != nil {
-			return deny("invalid storage context", err)
-		}
+	if err := txscope.RequireOutside(ctx); err != nil {
+		return deny("invalid storage context", err)
 	}
 	labels, err := CheckBoundary(req)
 	if err != nil {
 		return DisclosureDecision{Decision: Deny}, err
 	}
-	for _, c := range req.Mandatory {
-		if c.GetKind() == "" || c.GetVersion() == 0 ||
-			((e.MandatoryValidator == nil || !e.MandatoryValidator(c)) &&
-				(req.MandatoryValidator == nil || !req.MandatoryValidator(c))) {
-			return denied("unknown mandatory constraint")
-		}
+	if err := e.checkWindow(ctx, req); err != nil {
+		return DisclosureDecision{Decision: Deny}, err
 	}
-	if !req.ExpiresAt.IsZero() || req.ExplicitApproved {
-		if e.Clock == nil {
-			return denied("clock unavailable")
-		}
-		now := e.Clock.Now()
-		if (!req.ExpiresAt.IsZero() && !now.Before(req.ExpiresAt)) ||
-			(req.ExplicitApproved && !now.Before(req.ApprovalExpiresAt)) {
-			return denied("disclosure or approval expired")
+	for _, c := range req.Mandatory {
+		if !e.MandatoryValidator.Accepts(c) && !req.MandatoryValidator.Accepts(c) {
+			return denied("unknown mandatory constraint")
 		}
 	}
 	d := DisclosureDecision{Labels: labels, Destinations: slices.Clone(req.Destinations), RestrictDestinations: req.RestrictDestinations}
@@ -195,6 +205,9 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 		d.Decision, d.RequiredApproval = RequireApproval, true
 	}
 	for _, hook := range e.Hooks {
+		if err := e.checkWindow(ctx, req); err != nil {
+			return DisclosureDecision{Decision: Deny}, err
+		}
 		if hook == nil {
 			return denied("risk hook unavailable")
 		}
@@ -235,8 +248,16 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 	if needsApproval(req, d.Labels) {
 		d.Decision, d.RequiredApproval = RequireApproval, true
 	}
+	if len(e.Hooks) > 0 || len(req.Mandatory) > 0 {
+		if err := e.checkWindow(ctx, req); err != nil {
+			return DisclosureDecision{Decision: Deny}, err
+		}
+	}
 	if err := e.checkAuthorities(ctx, req); err != nil {
 		return deny("authority check failed", err)
+	}
+	if err := e.checkWindow(ctx, req); err != nil {
+		return DisclosureDecision{Decision: Deny}, err
 	}
 	d.ConsentOrigins = slices.Clone(req.ConsentOrigins)
 	if d.RequiredApproval && req.ExplicitApproved {
@@ -292,7 +313,7 @@ func (e *Evaluator) checkAuthorities(ctx context.Context, req DisclosureRequest)
 			return err
 		}
 	}
-	sources := slices.Clone(req.Sources)
+	var artifacts []SourceRef
 	refs := slices.Clone(req.ArtifactRefs)
 	slices.Sort(refs)
 	for _, ref := range slices.Compact(refs) {
@@ -308,27 +329,36 @@ func (e *Evaluator) checkAuthorities(ctx context.Context, req DisclosureRequest)
 			return artifact.ErrNotFound
 		}
 		if e.Revocations != nil {
-			sources = append(sources, SourceRef{Kind: "artifact", ID: id, VersionRef: ref})
+			artifacts = append(artifacts, SourceRef{Kind: "artifact", ID: id, VersionRef: ref})
 		}
 	}
+	return e.checkSourceBatches(ctx, req.BusinessLine, req.EndUser, authoritySources(req.Sources, artifacts))
+}
+
+// 来源已按原业务线排序。空业务线绑定到本次请求，可能与后面显式声明的同一条业务线合并。
+// 批次按首次出现的次序核验，不让 map 的遍历顺序决定拒绝原因。
+func (e *Evaluator) checkSourceBatches(ctx context.Context, businessLine, user string, sources []SourceRef) error {
 	byLine := map[string][]summary.SourceVersion{}
 	var lines []string
-	for _, source := range Merge(TaintContext{Sources: sources}, TaintContext{}).Sources {
+	for _, source := range sources {
 		if source.Kind == "" || source.ID == "" {
 			return errors.New("invalid source reference")
 		}
 		line := source.BusinessLine
 		if line == "" {
-			line = req.BusinessLine
+			line = businessLine
 		}
 		if _, ok := byLine[line]; !ok {
 			lines = append(lines, line)
+			if sources[0].BusinessLine == sources[len(sources)-1].BusinessLine {
+				byLine[line] = make([]summary.SourceVersion, 0, len(sources))
+			}
 		}
 		byLine[line] = append(byLine[line], summary.SourceVersion{Kind: source.Kind, ID: source.ID,
 			Epoch: source.Epoch, VersionRef: source.VersionRef})
 	}
 	for _, line := range lines {
-		if err := e.checkSources(ctx, line, req.EndUser, byLine[line]); err != nil {
+		if err := e.checkSources(ctx, line, user, byLine[line]); err != nil {
 			return err
 		}
 	}
@@ -359,6 +389,13 @@ func (e *Evaluator) checkSources(ctx context.Context, line, user string, src []s
 	if e.Revocations == nil || line == "" || user == "" {
 		return errors.New("revocation authority unavailable")
 	}
+	// 撤回核验器可以改写它收到的切片。记忆授权独立核验，必须绑定原始来源。
+	var memories []summary.SourceVersion
+	for _, source := range src {
+		if source.Kind == "memory" {
+			memories = append(memories, source)
+		}
+	}
 	revoked, _, err := e.Revocations.CheckAuthoritative(ctx, line, user, src)
 	if err != nil {
 		return err
@@ -366,10 +403,7 @@ func (e *Evaluator) checkSources(ctx context.Context, line, user string, src []s
 	if revoked {
 		return fmt.Errorf("%w: source revoked", ErrWithdrawn)
 	}
-	for _, source := range src {
-		if source.Kind != "memory" {
-			continue
-		}
+	for _, source := range memories {
 		if e.CheckMemorySource == nil {
 			return errors.New("memory grant authority unavailable")
 		}

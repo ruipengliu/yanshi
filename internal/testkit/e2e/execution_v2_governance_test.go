@@ -1305,8 +1305,8 @@ func TestPublicEffectApproval(t *testing.T) {
 				if mode == "rollback" || mode == "lost_reply" || mode == "before_wake" {
 					tx := core.Service.ExecutionTransaction
 					crash := errors.New("crash")
-					core.Service.ExecutionTransaction = func(ctx context.Context, id string, fn func(context.Context, service.ExecutionStores) error) error {
-						err := tx(ctx, id, func(ctx context.Context, stores service.ExecutionStores) error {
+					core.Service.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
+						err := tx(ctx, scope, func(ctx context.Context, stores service.ExecutionStores) error {
 							if mode == "before_wake" {
 								copyStore := *stores.Store
 								copyStore.Waking = crashApprovalWake{}
@@ -1386,7 +1386,7 @@ func TestPublicEffectApproval(t *testing.T) {
 						core.Catalog.Local = capability.NewRegistry()
 					}
 					if mode == "expired_revoked" {
-						core.Service.Policy.CheckContext = func(context.Context) error { return policy.ErrWithdrawn }
+						core.Service.Policy.Hooks = append(core.Service.Policy.Hooks, failingRiskHook(policy.ErrWithdrawn))
 					}
 					if mode == "expired_blocked" {
 						core.Service.EffectApproval.CheckContent = func(context.Context, *v2.SafetyProjection) error { return moderation.ErrRejected }

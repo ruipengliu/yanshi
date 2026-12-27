@@ -47,62 +47,6 @@ type State struct {
 	schedulesRev uint64
 	// tailEvents 仅用于运行期缓存末尾连续事件（最多 maxTailEvents 条），避免 BuildDecideRequest/checkCommitBarrier 回查日志。
 	tailEvents []*v2.Event
-	// noSummariesGen 与 tombstoneCleanGen 记录 LoadProjection 确认该会话无摘要检查点且无墓碑时的代数。
-	noSummariesGen    uint64
-	tombstoneCleanGen uint64
-	// readyEffects 仅用于运行期缓存刚在同进程提案事务中创建的 Ready effect 记录，避免立刻再查库。
-	readyEffects map[string]any
-}
-
-// NoSummaryCheckpointsClean 报告当前无摘要检查点提示在给定代数下是否仍然有效。
-func (s *State) NoSummaryCheckpointsClean(curSummaryGen, curTombstoneGen uint64) bool {
-	return s != nil && curSummaryGen != 0 && curTombstoneGen != 0 &&
-		s.noSummariesGen == curSummaryGen && s.tombstoneCleanGen == curTombstoneGen
-}
-
-// SetNoSummaryCheckpointsClean 记录 LoadProjection 确认无摘要检查点且无墓碑时的代数。
-func (s *State) SetNoSummaryCheckpointsClean(summaryGen, tombstoneGen uint64) {
-	if s == nil {
-		return
-	}
-	s.noSummariesGen = summaryGen
-	s.tombstoneCleanGen = tombstoneGen
-}
-
-// CacheReadyEffect 缓存刚在提交事务内创建的 Ready 效果对象。
-func (s *State) CacheReadyEffect(effectID string, row any) {
-	if s == nil || effectID == "" || row == nil {
-		return
-	}
-	if s.readyEffects == nil {
-		s.readyEffects = make(map[string]any)
-	}
-	s.readyEffects[effectID] = row
-}
-
-// TakeReadyEffect 取出并消费缓存的 Ready 效果对象（不命中返回 false），确保冲突重试回源读取。
-func (s *State) TakeReadyEffect(effectID string) (any, bool) {
-	if s == nil || len(s.readyEffects) == 0 {
-		return nil, false
-	}
-	v, ok := s.readyEffects[effectID]
-	if ok {
-		delete(s.readyEffects, effectID)
-	}
-	return v, ok
-}
-
-// ClearReadyEffects 清空所有缓存的 Ready 效果对象。
-func (s *State) ClearReadyEffects() {
-	if s != nil {
-		s.readyEffects = nil
-	}
-}
-
-func (s *State) dropReadyEffect(effectID string) {
-	if s != nil && len(s.readyEffects) > 0 {
-		delete(s.readyEffects, effectID)
-	}
 }
 
 const maxTailEvents = 512
@@ -113,13 +57,10 @@ func (s *State) recordTailEvent(e *v2.Event) {
 	}
 	n := len(s.tailEvents)
 	if n > 0 && s.tailEvents[n-1].GetSeq()+1 != e.GetSeq() {
-		s.tailEvents = s.tailEvents[:0]
-		n = 0
-	}
-	if n >= maxTailEvents {
-		copy(s.tailEvents, s.tailEvents[1:])
-		s.tailEvents[n-1] = e
-		return
+		s.tailEvents = nil
+	} else if n >= maxTailEvents {
+		// Clone 共享只读前缀。只移动窗口，不能覆盖旧投影仍在读取的槽位。
+		s.tailEvents = s.tailEvents[1:]
 	}
 	s.tailEvents = append(s.tailEvents, e)
 }
@@ -146,7 +87,7 @@ func (s *State) CachedEventsRange(after, through uint64) ([]*v2.Event, bool) {
 	if startOff >= uint64(n) || endOff > uint64(n) || startOff >= endOff {
 		return nil, false
 	}
-	return s.tailEvents[startOff:endOff], true
+	return s.tailEvents[startOff:endOff:endOff], true
 }
 
 // Reduce 从空状态依次应用 events。
@@ -236,7 +177,6 @@ func (s *State) fork() *State {
 	cp.History = slices.Clip(s.History)
 	cp.Inputs = slices.Clone(s.Inputs)
 	cp.tailEvents = slices.Clip(s.tailEvents)
-	cp.readyEffects = maps.Clone(s.readyEffects)
 	if s.ActiveCall != nil {
 		c := *s.ActiveCall
 		cp.ActiveCall = &c

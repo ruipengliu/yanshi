@@ -12,12 +12,10 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
-	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -33,10 +31,14 @@ type ExecutionStores struct {
 	Effects      effect.Effects
 	Summaries    summary.Store
 	Interactions interaction.Store
+	// DeletionGuard 只在事务已持有会话锁且提交前会检查同库墓碑时提供。
+	DeletionGuard eventlog.DeletionGuard
+	// CoversRemoteOwner 仅在路由器已向异库核验用户时设置。不能用其它路由或身份的结果跳过本地检查。
+	CoversRemoteOwner func(lifecycle.Deletions, lifecycle.Scope) bool
 }
 
 // ExecutionTransaction 在单个 Session 分片中执行回调。回调失败须回滚全部写入。
-type ExecutionTransaction func(context.Context, string, func(context.Context, ExecutionStores) error) error
+type ExecutionTransaction func(context.Context, lifecycle.Scope, func(context.Context, ExecutionStores) error) error
 
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
@@ -78,51 +80,6 @@ func (s *Service) checkExecutionDeletion(ctx context.Context, sid string) error 
 	return err
 }
 
-// errExecAppendConflict 让冲突先退出事务，下一次再重新读取日志并重算。
-var errExecAppendConflict = errors.New("execution append conflict")
-
-type executionLog struct{ eventlog.Log }
-
-func (l executionLog) Append(ctx context.Context, sid string, seq uint64, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	return executionAppendResult(l.Log.Append(ctx, sid, seq, out, events...))
-}
-
-type executionProjectionLog struct {
-	executionLog
-	eventlog.ProjectionLoader
-}
-
-type executionWaking struct{ eventlog.WakingLog }
-
-func (w executionWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	return executionAppendResult(w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, out, events...))
-}
-
-func executionAppendResult(seq uint64, err error) (uint64, error) {
-	if errors.Is(err, eventlog.ErrConflict) {
-		return 0, errExecAppendConflict
-	}
-	return seq, err
-}
-
-type tombstoneCleanKey struct{}
-
-// WithTombstoneCleanTracker 返回附带墓碑校验代数槽位的 ctx，供默认 PostgreSQL executionTx 回传已通过的锁内校验。
-func withTombstoneCleanTracker(ctx context.Context) (context.Context, *uint64) {
-	var gen uint64
-	return context.WithValue(ctx, tombstoneCleanKey{}, &gen), &gen
-}
-
-// MarkExecutionTombstoneClean 由默认 PostgreSQL executionTx 在事务提交成功且锁内墓碑校验代数仍匹配时调用。
-func MarkExecutionTombstoneClean(ctx context.Context, gen uint64) {
-	if gen == 0 {
-		return
-	}
-	if slot, ok := ctx.Value(tombstoneCleanKey{}).(*uint64); ok && slot != nil {
-		*slot = gen
-	}
-}
-
 func (s *Service) updateExecution(ctx context.Context, sid string, decide func(context.Context, ExecutionStores, *session.State) (session.Decision, error)) error {
 	_, _, err := s.updateExecutionWithState(ctx, sid, nil, decide)
 	return err
@@ -132,63 +89,82 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 	if s.ExecutionTransaction == nil || s.Store == nil || s.Store.Log == nil || s.Store.Clock == nil || s.Effects == nil {
 		return nil, nil, ErrExecutionConfiguration
 	}
-	curKnown := known
-	for attempt := range session.MaxCommitRetries {
-		useKnown := attempt == 0 && curKnown != nil && curKnown.SessionID == sid && curKnown.Created != nil && curKnown.Seq > 0
-		if !useKnown {
-			if err := s.checkExecutionDeletion(ctx, sid); err != nil {
-				return nil, nil, err
-			}
+	scope := lifecycle.Scope{SessionID: sid}
+	if known != nil {
+		if known.SessionID != sid || known.Created == nil {
+			return nil, nil, ErrNotFound
 		}
+		scope = known.LifecycleScope()
+	}
+	curKnown := known
+	for range session.MaxCommitRetries {
 		var st *session.State
 		var baseSeq uint64
 		var committed []*v2.Event
-		txCtx, cleanGen := withTombstoneCleanTracker(ctx)
-		err := s.ExecutionTransaction(txCtx, sid, func(tx context.Context, stores ExecutionStores) error {
+		var guarded, remoteOwner bool
+		err := s.ExecutionTransaction(ctx, scope, func(tx context.Context, stores ExecutionStores) error {
 			if stores.Store == nil || stores.Store.Log == nil || stores.Store.IDs == nil ||
 				stores.Store.Clock == nil || stores.Proposals == nil || stores.Effects == nil {
 				return ErrExecutionConfiguration
 			}
-			store := *stores.Store
-			// 事务内只读快照，用同一分片的日志校验锚点。写后删除复查留在事务外。
-			store.DisableSnapshotWrite = true
-			store.Outbox, store.Interactions = nil, nil
-			if pl, ok := store.Log.(eventlog.ProjectionLoader); ok {
-				store.Log = executionProjectionLog{executionLog: executionLog{store.Log}, ProjectionLoader: pl}
-			} else {
-				store.Log = executionLog{store.Log}
+			// 事务可能切换到分片或由调用方替换，只信任本次事务提供的删除屏障。
+			local := scope
+			if stores.CoversRemoteOwner != nil {
+				if !stores.CoversRemoteOwner(s.Deletions, scope) {
+					return ErrExecutionConfiguration
+				}
+				remoteOwner = true
+				local = lifecycle.Scope{SessionID: sid}
 			}
-			if store.Waking != nil {
-				store.Waking = executionWaking{store.Waking}
+			guarded = stores.DeletionGuard != nil && stores.DeletionGuard.CoversDeletions(s.Deletions)
+			if !guarded {
+				if gone, err := lifecycle.Blocked(tx, s.Deletions, local); err != nil {
+					return err
+				} else if gone {
+					return session.ErrGone
+				}
+				local = lifecycle.Scope{SessionID: sid}
 			}
-			stores.Store = &store
+			stores.Store = stores.Store.TransactionView()
 			var err error
-			if useKnown {
-				st, baseSeq, err = store.LoadOrSyncReadOnly(tx, sid, curKnown)
-			} else {
-				st, baseSeq, err = store.LoadReadOnly(tx, sid)
-			}
+			st, baseSeq, err = stores.Store.LoadOrSyncReadOnly(tx, local, curKnown)
 			if err != nil {
 				return err
 			}
-			if st.Created == nil {
+			if !hasSessionAccess(tx, st) || (known != nil && st.LifecycleScope() != scope) {
 				return ErrNotFound
 			}
-			committed, err = store.UpdateEvents(tx, st, func(st *session.State) (session.Decision, error) {
-				return decide(tx, stores, st)
-			})
-			return err
+			d, err := decide(tx, stores, st)
+			if err != nil {
+				return err
+			}
+			if err := stores.Store.CommitDecision(tx, st, d); err != nil {
+				return err
+			}
+			committed = d.Events
+			return nil
 		})
-		if errors.Is(err, errExecAppendConflict) || errors.Is(err, eventlog.ErrConflict) {
+		if errors.Is(err, eventlog.ErrConflict) {
+			metrics.CommitConflicts.WithLabelValues().Inc()
 			curKnown = nil
 			continue
+		}
+		// 跨库没有全局事务。用户注销或归属库失联时，本地可能已提交，但不能返回投影和回执。
+		if err == nil && remoteOwner {
+			blocked, checkErr := lifecycle.EndUserDeleted(ctx, s.Deletions, scope.BusinessLine, scope.EndUser)
+			if checkErr != nil {
+				return nil, nil, checkErr
+			}
+			if blocked {
+				return nil, nil, session.ErrGone
+			}
 		}
 		if err == nil && st != nil {
 			// Worker 续租后只做 Sync。锁释放后用已提交投影推进快照，
 			// 缓存写入失败留待下次重试，不能把已提交的执行报告为失败。
 			_ = s.Store.SnapshotIfDue(ctx, st, baseSeq)
 		}
-		if err == nil && *cleanGen != 0 && *cleanGen == pglifecycle.SnapshotMarkGen() {
+		if err == nil && guarded {
 			return st, committed, nil
 		}
 		// 即使事务返回丢回包之类的错误，也可能已经成功提交。

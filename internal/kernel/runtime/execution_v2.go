@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,14 +11,13 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
-	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 )
 
 // ExecutionLoop 是单个外部 v2 Decider 的调用契约。
@@ -44,20 +42,16 @@ type ExecutionLoops interface {
 // ExecutionService 是 Worker 驱动 v2 执行所需的 L0 服务子集。
 type ExecutionService interface {
 	ExecutionRoot(context.Context, *session.State, string) (string, *v2.ExecutionCallBudget, error)
-	BuildDecideRequest(ctx context.Context, st *session.State, execID string) (*v2.DecideRequest, error)
-	SubmitProposal(ctx context.Context, sid string, p *v2.Proposal) (*v2.SubmitProposalResponse, error)
-	DispatchPendingEffect(ctx context.Context, st *session.State, execID string) (bool, error)
-}
-
-// StatefulExecutionService 是 ExecutionService 的可选扩展，允许复用 Worker 已加载的投影并返回已提交事件。
-type StatefulExecutionService interface {
-	SubmitProposalWithState(ctx context.Context, st *session.State, p *v2.Proposal) (*v2.SubmitProposalResponse, []*v2.Event, error)
-	DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string) (bool, []*v2.Event, error)
+	// 调用 check 裁决披露，再以权威存储核对会话版本与删除屏障。
+	BuildDecideRequest(ctx context.Context, st *session.State, execID string, check func(*v2.DecideRequest) error) (*v2.DecideRequest, error)
+	// 两条写路径都接收当前投影。返回本次提交的新事件，回执重放不得再次返回原事件。
+	SubmitProposalWithState(ctx context.Context, st *session.State, p *v2.Proposal) (*v2.SubmitProposalResponse, *service.CommittedProposal, error)
+	DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v2.Event, error)
 }
 
 func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) error {
 	if w.cfg.ExecutionService == nil || w.cfg.ExecutionLoops == nil {
-		return w.failExecution(ctx, exec, "config_error", "execution service or loops not configured")
+		return w.failExecution(ctx, exec, "config_error")
 	}
 	if stopped, err := w.suspendOverQuota(ctx); err != nil || stopped {
 		return err
@@ -72,18 +66,18 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		var err error
 		tgt, err = w.cfg.Targets.Resolve(w.st.Created.GetBusinessLine(), w.st.Target.GetTargetId(), w.st.Target.GetVersion())
 		if err != nil {
-			return w.failExecution(ctx, exec, "target_not_found", err.Error())
+			return w.failExecution(ctx, exec, "target_not_found")
 		}
 	}
 	loop, ok, err := w.cfg.ExecutionLoops.ExecutionLoop(w.st.Created.GetBusinessLine(), w.st.Target.GetTargetId(), w.st.Target.GetVersion())
 	if err != nil {
-		return w.failExecution(ctx, exec, "target_error", err.Error())
+		return w.failExecution(ctx, exec, "target_error")
 	}
 	if !ok || loop == nil {
-		return w.failExecution(ctx, exec, "target_not_found", "no execution loop registered for target")
+		return w.failExecution(ctx, exec, "target_not_found")
 	}
 	if hasDispatchWork(w.st, exec, w.now()) {
-		handled, err := w.dispatchPendingEffect(ctx, exec.ExecID)
+		handled, err := w.dispatchPendingEffect(ctx, exec.ExecID, nil)
 		if handled || err != nil {
 			return err
 		}
@@ -98,22 +92,15 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		}
 	}
 	if tgt != nil && tgt.MaxRevisions > 0 && exec.StateRev >= tgt.MaxRevisions {
-		return w.failExecution(ctx, exec, "max_revisions_exceeded", fmt.Sprintf("exceeded %d revisions", tgt.MaxRevisions))
+		return w.failExecution(ctx, exec, "max_revisions_exceeded")
 	}
 
-	req, err := w.cfg.ExecutionService.BuildDecideRequest(ctx, w.st, exec.ExecID)
-	if errors.Is(err, session.ErrGone) {
-		w.drop()
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if err := w.authorizeV2Disclosure(ctx, tgt, req); err != nil {
-		if errors.Is(err, policy.ErrDenied) {
-			return w.failExecution(ctx, exec, "disclosure_denied", policy.ErrDenied.Error())
+	if pending := w.pending; pending != nil {
+		if !w.now().Before(pending.deadline) {
+			// 存储未恢复时不要再写合成失败事件，保留原执行供后续认领。
+			return errors.Join(errCommitPending, w.parkLease(ctx, w.now().Add(w.cfg.StepErrorBudget)))
 		}
-		return err
+		return w.commitDecision(ctx, exec, pending.proposal, loop.MaxBarrierRetries())
 	}
 
 	debouncing := w.barrierExecID == exec.ExecID && w.barrierStateRev == exec.StateRev && w.barrierRetries > 0 && loop.Debounce() > 0
@@ -132,7 +119,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		var genErr error
 		draft, genErr = w.nextGeneration()
 		if genErr != nil {
-			return w.failExecution(ctx, exec, "generation_exhausted", genErr.Error())
+			return w.failExecution(ctx, exec, "generation_exhausted")
 		}
 		end = draft
 		end.End, end.ChunkSeq = true, 1
@@ -148,6 +135,12 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 			defer watchGeneration(opCtx, func() { w.cancelGeneration(stream, "interrupted") })()
 		}
 		if debouncing {
+			// 已撤权时不进入等待。这里只校验必需的历史和恢复快照，窗口结束后
+			// 再构建最新决策视图、逐项裁决证据正文，避免提前签发步令牌。
+			base := &v2.DecideRequest{SessionId: w.st.SessionID, ExactSnapshotArtifactRef: exec.ExactSnapshotRef}
+			if err := w.authorizeV2Disclosure(opCtx, tgt, base); err != nil {
+				return err
+			}
 			timer := time.NewTimer(loop.Debounce())
 			select {
 			case <-opCtx.Done():
@@ -162,29 +155,24 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 				if updated := w.st.Executions.Get(exec.ExecID); updated == nil || !updated.Active || updated.StateRev != exec.StateRev || updated.ExecEpoch != exec.ExecEpoch {
 					return nil
 				}
-				rebuilt, err := w.cfg.ExecutionService.BuildDecideRequest(opCtx, w.st, exec.ExecID)
-				if err != nil {
-					return err
-				}
-				req = rebuilt
 			}
+		}
+		var authorized *v2.DecideRequest
+		req, err := w.cfg.ExecutionService.BuildDecideRequest(opCtx, w.st, exec.ExecID, func(req *v2.DecideRequest) error {
 			if err := w.authorizeV2Disclosure(opCtx, tgt, req); err != nil {
 				return err
 			}
+			authorized = req
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		if req == nil || req != authorized {
+			return policy.ErrDenied
 		}
 		if err := opCtx.Err(); err != nil {
 			return err
-		}
-		if debouncing {
-			if d := w.cfg.Store.Deletions; d != nil {
-				gone, err := lifecycle.Deleted(opCtx, d, w.st.SessionID)
-				if err != nil {
-					return err
-				}
-				if gone {
-					return session.ErrGone
-				}
-			}
 		}
 		callCtx := opCtx
 		if timeout := loop.Timeout(); timeout > 0 {
@@ -259,7 +247,9 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		}
 		return callErr
 	})
-	if errors.Is(err, errSuperseded) {
+	if errors.Is(err, errSuperseded) || (!deciderCalled && errors.Is(err, eventlog.ErrConflict)) {
+		// 通知可能滞后，不能用旧日志头提示重复尝试相同投影。
+		w.st = nil
 		return nil
 	}
 	if errors.Is(err, session.ErrGone) {
@@ -267,17 +257,17 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		return nil
 	}
 	if errors.Is(err, policy.ErrDenied) {
-		return w.failExecution(ctx, exec, "disclosure_denied", policy.ErrDenied.Error())
+		return w.failExecution(ctx, exec, "disclosure_denied")
 	}
 	if err != nil {
-		// 防抖后的重建和披露复查失败不消耗 Decider 调用重试次数。
-		if debouncing && !deciderCalled {
+		// 构造请求或披露复查失败不消耗 Decider 调用重试次数。
+		if !deciderCalled {
 			return err
 		}
 		w.modelErrors++
-		w.backoffExecutionV2(ctx)
+		w.backoffExecution(ctx, w.modelErrors)
 		if w.modelErrors >= w.cfg.MaxModelErrors {
-			return w.failExecution(ctx, exec, "decider_failed", sanitizeV2Error(err).Error())
+			return w.failExecution(ctx, exec, "decider_failed")
 		}
 		return sanitizeV2Error(err)
 	}
@@ -294,23 +284,16 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		w.cfg.Meter.Loop(ctx, w.usageScope(), "use_"+w.cfg.Store.IDs(), label, bl+"/"+w.st.Target.GetTargetId(), w.now())
 	}
 	endDraft()
+	w.modelErrors = 0
 	return w.commitDecision(ctx, exec, proposal, loop.MaxBarrierRetries())
 }
 
 func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, proposal *v2.Proposal, retries int) error {
-	var resp *v2.SubmitProposalResponse
-	var committed []*v2.Event
-	var err error
-	if stateful, ok := w.cfg.ExecutionService.(StatefulExecutionService); ok {
-		resp, committed, err = stateful.SubmitProposalWithState(ctx, w.st, proposal)
-	} else {
-		resp, err = w.cfg.ExecutionService.SubmitProposal(ctx, w.st.SessionID, proposal)
-	}
-	if errors.Is(err, usage.ErrBudgetExceeded) {
-		return w.failExecution(ctx, exec, "budget_exceeded", usage.ErrBudgetExceeded.Error())
-	}
+	before := w.st.Seq
+	resp, committed, err := w.cfg.ExecutionService.SubmitProposalWithState(ctx, w.st, proposal)
 	if resp != nil && resp.GetStatus() == v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT &&
 		resp.GetRejectionCode() == "unconsumed_facts" {
+		w.pending = nil
 		if w.barrierExecID != exec.ExecID || w.barrierStateRev != exec.StateRev {
 			w.barrierExecID, w.barrierStateRev, w.barrierRetries = exec.ExecID, exec.StateRev, 0
 		}
@@ -320,85 +303,61 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 		}
 		return w.exhaustBarrier(ctx, exec)
 	}
-	if errors.Is(err, session.ErrGone) {
-		w.drop()
-		return nil
-	}
-	if errors.Is(err, policy.ErrDenied) {
-		return w.failExecution(ctx, exec, "disclosure_denied", err.Error())
-	}
 	if err != nil {
-		if syncErr := w.cfg.Store.Sync(ctx, w.st); syncErr != nil {
-			return syncErr
-		}
-		if cur := w.st.Executions.Get(exec.ExecID); cur == nil || !cur.Active || cur.StateRev != proposal.ExpectedStateRev || cur.ExecEpoch != proposal.ExecEpoch {
-			return nil
-		}
-		w.modelErrors++
-		if w.modelErrors >= w.cfg.MaxModelErrors {
-			return w.failExecution(ctx, exec, "decider_failed", sanitizeV2Error(err).Error())
-		}
-		return sanitizeV2Error(err)
+		return w.commitFailure(ctx, exec, proposal, before, err)
 	}
+	w.pending = nil
 	if resp.GetStatus() != v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED {
-		return w.failExecution(ctx, exec, "proposal_rejected", fmt.Sprintf("proposal rejected (%s)", resp.GetRejectionCode()))
+		return w.failExecution(ctx, exec, "proposal_rejected")
 	}
 	w.modelErrors = 0
 	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
-	if len(committed) > 0 {
-		w.notifyCommitted(committed)
-	} else if err := w.syncAndNotify(ctx); err != nil {
+	if err := w.afterExecutionWrite(ctx, committed.Events()); err != nil {
 		return err
 	}
-	w.observeAttempt()
 	if updated := w.st.Executions.Get(exec.ExecID); updated != nil {
 		if updated.Status == session.ExecutionWaiting && hasDispatchWork(w.st, updated, w.now()) {
-			handled, err := w.dispatchPendingEffect(ctx, updated.ExecID)
+			handled, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed)
 			if handled || err != nil {
 				return err
 			}
 		}
 		if updated.Status == session.ExecutionDone {
 			if len(updated.PendingEffectIDs(w.st)) > 0 {
-				handled, err := w.dispatchPendingEffect(ctx, updated.ExecID)
+				handled, err := w.dispatchPendingEffect(ctx, updated.ExecID, committed)
 				if handled || err != nil {
 					return err
 				}
 				return w.parkExecution(ctx, updated, w.now().Add(w.cfg.ApprovalTimeout))
 			}
 			if len(updated.UnhandledFailedEffects(w.st)) > 0 {
-				return w.failPostDoneExecution(ctx, updated, updated.UnhandledFailedEffectReason(w.st), "effect failed after done")
+				return w.failPostDoneExecution(ctx, updated.ExecID)
 			}
 		}
 	}
 	return nil
 }
 
-func (w *Worker) dispatchPendingEffect(ctx context.Context, execID string) (bool, error) {
-	var handled bool
-	var committed []*v2.Event
-	var err error
-	if stateful, ok := w.cfg.ExecutionService.(StatefulExecutionService); ok {
-		handled, committed, err = stateful.DispatchPendingEffectWithEvents(ctx, w.st, execID)
-	} else {
-		handled, err = w.cfg.ExecutionService.DispatchPendingEffect(ctx, w.st, execID)
-	}
+func (w *Worker) dispatchPendingEffect(ctx context.Context, execID string, fresh *service.CommittedProposal) (bool, error) {
+	handled, committed, err := w.cfg.ExecutionService.DispatchPendingEffectWithEvents(ctx, w.st, execID, fresh)
 	if errors.Is(err, moderation.ErrUnavailable) {
 		return true, w.park(ctx, w.now().Add(w.cfg.ModerationRetry))
 	}
-	if err != nil {
+	if err != nil || !handled {
 		return handled, err
 	}
-	if handled {
-		if len(committed) > 0 {
-			w.notifyCommitted(committed)
-		} else if syncErr := w.syncAndNotify(ctx); syncErr != nil {
-			return true, syncErr
-		}
-		w.observeAttempt()
-		return true, nil
+	return true, w.afterExecutionWrite(ctx, committed)
+}
+
+// 直接提交已同步投影。回执重放或异步效果路径只从当前位置补读。
+func (w *Worker) afterExecutionWrite(ctx context.Context, committed []*v2.Event) error {
+	if len(committed) > 0 {
+		w.notifyCommitted(committed)
+	} else if err := w.syncAndNotify(ctx); err != nil {
+		return err
 	}
-	return false, nil
+	w.observeAttempt()
+	return nil
 }
 
 func (w *Worker) exhaustBarrier(ctx context.Context, exec *session.Execution) error {
@@ -479,12 +438,12 @@ func (w *Worker) executionEnvelope(execID string, epoch uint64, bizVersion strin
 	}
 }
 
-func (w *Worker) backoffExecutionV2(ctx context.Context) {
+func (w *Worker) backoffExecution(ctx context.Context, failures int) {
 	base := w.cfg.ExecutionBackoff
 	if base <= 0 {
 		return
 	}
-	shift := min(w.modelErrors, 5)
+	shift := min(failures, 5)
 	delay := min(base<<shift, 5*time.Second)
 	timer := time.NewTimer(delay)
 	defer timer.Stop()

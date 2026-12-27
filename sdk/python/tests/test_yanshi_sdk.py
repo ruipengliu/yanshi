@@ -109,9 +109,11 @@ def test_decider_app_negotiate_unary_and_ndjson() -> None:
             "sessionId": "s1",
             "execId": "e1",
             "execEpoch": "1",
+            "bizVersion": "v1",
+            "consumedSeq": "1",
             "stateRev": "0",
             "factsThrough": "2",
-            "newFacts": [{"seq": "2", "inputAccepted": {"input": [{"text": {"text": "world"}}]}}],
+            "newFacts": [{"sessionId": "s1", "seq": "2", "inputAccepted": {"input": [{"text": {"text": "world"}}]}}],
         }
 
         code, _, body = _post_json(f"{base}/decide", decide_req)
@@ -171,14 +173,17 @@ def test_decider_rejects_malformed_requests() -> None:
 
 
 def test_decide_context_validates_and_normalizes_payload() -> None:
-    payload = {"exec_id": "e", "exec_epoch": "2", "new_facts": [{"call_transcript": {"playback": 1}}]}
+    payload = {
+        "session_id": "s", "exec_id": "e", "exec_epoch": "2", "biz_version": "v1", "facts_through": "1",
+        "new_facts": [{"session_id": "s", "seq": "1", "call_transcript": {"playback": 1}}],
+    }
     ctx = DecideContext.from_payload(payload)
     assert ctx.raw is payload
     assert ctx.exec_id == "e" and ctx.exec_epoch == 2
-    assert ctx.new_facts == [{"callTranscript": {"playback": "PLAYBACK_CONFIRMED"}}]
+    assert ctx.new_facts == [{"sessionId": "s", "seq": 1, "callTranscript": {"playback": "PLAYBACK_CONFIRMED"}}]
     for invalid in ({"execEpoch": -1}, {"stateRev": "1e0"}, {"newFacts": [{"inputAccepted": {}, "callEnded": {}}]}):
         with pytest.raises(ValueError):
-            DecideContext.from_payload(invalid)
+            DecideContext.from_payload({**payload, **invalid})
 
 
 def test_model_gateway_client_forwards_step_token_and_traceparent() -> None:
@@ -234,6 +239,8 @@ def test_async_decider_ergonomics_and_model_stream() -> None:
             "execEpoch": "1",
             "stateRev": "2",
             "factsThrough": "4",
+            "bizVersion": "v1",
+            "newFacts": [{"sessionId": "s1", "seq": "3"}, {"sessionId": "s1", "seq": "4"}],
             "exactSnapshot": base64.b64encode(b"snap-bytes").decode("ascii"),
             "bizStateVersion": "v3",
             "capabilities": [{"capabilityId": "c1", "capabilityVersion": "1"}],

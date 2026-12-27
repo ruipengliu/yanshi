@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,12 +20,12 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/api/yanshi/v2/negotiation"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 const (
-	MaxHTTPBody           = 8 << 20
-	MaxExactSnapshotBytes = 64 << 10
+	MaxHTTPBody           = v2.MaxDecisionBodyBytes
 	ContentTypeNDJSON     = "application/x-ndjson"
 	maxNegotiateCacheSize = 1024
 	negotiateCacheTTL     = 5 * time.Minute
@@ -51,10 +52,8 @@ var (
 )
 
 type negotiationCacheKey struct {
-	baseURL       string
-	negotiatePath string
-	profileKey    string
-	client        *http.Client
+	endpoint [sha256.Size]byte
+	client   *http.Client
 }
 
 type negotiationCacheEntry struct {
@@ -123,25 +122,6 @@ func sortedCopy(in []string) []string {
 	return out
 }
 
-func buildProfileKey(p Profile) string {
-	b, _ := json.Marshal(struct {
-		Major     uint32
-		Minor     uint32
-		Tier      string
-		Required  []string
-		Mandatory []string
-		Semantics []string
-	}{
-		Major:     ProtocolMajor,
-		Minor:     ProtocolMinor,
-		Tier:      p.Tier,
-		Required:  sortedCopy(p.Required),
-		Mandatory: sortedCopy(p.Mandatory),
-		Semantics: sortedCopy(p.Semantics),
-	})
-	return string(b)
-}
-
 // DraftDelta 表示远端 v2 决策器在 application/x-ndjson 流式响应中发出的草稿增量。
 // 流代次、chunk_seq、披露裁决与 StreamCancelled 仍统一由 Worker 掌控。
 type DraftDelta struct {
@@ -174,59 +154,6 @@ var ErrRequestTooLarge = errors.New("execution request exceeds HTTP size limit")
 
 var ErrInvalidProposal = errors.New("execution loop returned invalid proposal")
 
-// ValidateDecide 验证修订绑定以及事实窗口。强制约束由适配入口逐条校验。
-func ValidateDecide(req *v2.DecideRequest) error {
-	if req.GetSessionId() == "" || req.GetExecId() == "" || req.GetBizVersion() == "" || req.GetExecEpoch() == 0 ||
-		req.GetConsumedSeq() > req.GetFactsThrough() ||
-		(req.GetExactSnapshotArtifactRef() != "" && len(req.GetExactSnapshot()) != 0) ||
-		len(req.GetExactSnapshot()) > MaxExactSnapshotBytes {
-		return errors.New("invalid decide envelope")
-	}
-	seq, through := req.GetConsumedSeq(), req.GetFactsThrough()
-	facts, hidden := req.GetNewFacts(), req.GetSupersededFacts()
-	for len(facts) > 0 || len(hidden) > 0 {
-		if seq >= through {
-			return errors.New("decide facts exceed upper bound")
-		}
-		if len(hidden) > 0 && hidden[0].GetFromSeq() == seq+1 {
-			end := hidden[0].GetThroughSeq()
-			if end <= seq || end > through {
-				return errors.New("invalid superseded fact range")
-			}
-			seq, hidden = end, hidden[1:]
-			continue
-		}
-		if len(facts) == 0 || facts[0].GetSeq() != seq+1 || facts[0].GetSessionId() != req.GetSessionId() {
-			return errors.New("invalid decide fact sequence")
-		}
-		seq, facts = seq+1, facts[1:]
-	}
-	if seq != through {
-		return errors.New("incomplete decide fact sequence")
-	}
-	return nil
-}
-
-func CheckMandatory(req *v2.DecideRequest, validate v2.MandatoryValidator) error {
-	for _, fact := range req.GetNewFacts() {
-		for _, c := range fact.GetEnvelope().GetMandatory() {
-			if c.GetKind() == "" || c.GetVersion() == 0 || validate == nil || !validate(c) {
-				return errors.New("unsupported mandatory fact constraint")
-			}
-		}
-	}
-	return nil
-}
-
-func CheckBinding(req *v2.DecideRequest, proposal *v2.Proposal) error {
-	if proposal.GetExecId() != req.GetExecId() || proposal.GetExecEpoch() != req.GetExecEpoch() ||
-		proposal.GetExpectedStateRev() != req.GetStateRev() || proposal.GetConsumedSeq() < req.GetConsumedSeq() ||
-		proposal.GetConsumedSeq() > req.GetFactsThrough() {
-		return errors.New("proposal does not match the decision request")
-	}
-	return nil
-}
-
 func (c Client) httpClient() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
@@ -241,16 +168,33 @@ func (c Client) negotiatePath() string {
 	return "/negotiate"
 }
 
-func (c Client) negotiateKey() negotiationCacheKey {
-	return negotiationCacheKey{
-		baseURL:       strings.TrimRight(c.URL, "/"),
-		negotiatePath: c.negotiatePath(),
-		profileKey:    buildProfileKey(c.Profile),
-		client:        c.httpClient(),
+func (c Client) decidePath() string {
+	if c.DecidePath != "" {
+		return c.DecidePath
 	}
+	return "/decide"
+}
+
+func (c Client) negotiateKey() negotiationCacheKey {
+	// 同一网关可按路径和认证头选择不同的决策端。缓存键不保留明文凭据。
+	p := c.Profile
+	raw, _ := json.Marshal(struct {
+		URL, Negotiate, Decide string
+		Headers                map[string]string
+		Profile                Profile
+	}{
+		URL: strings.TrimRight(c.URL, "/"), Negotiate: c.negotiatePath(), Decide: c.decidePath(),
+		Headers: c.Headers, Profile: Profile{Tier: p.Tier, Mandatory: sortedCopy(p.Mandatory), Semantics: sortedCopy(p.Semantics), Required: sortedCopy(p.Required)},
+	})
+	return negotiationCacheKey{endpoint: sha256.Sum256(raw), client: c.httpClient()}
 }
 
 func (c Client) negotiateCached(ctx context.Context) (*v2.NegotiateResponse, negotiationCacheKey, error) {
+	// Cookie 随请求改变且由传输层管理，无法预先确定有效身份。
+	if c.httpClient().Jar != nil {
+		resp, err := c.Negotiate(ctx)
+		return resp, negotiationCacheKey{}, err
+	}
 	key := c.negotiateKey()
 	now := negotiateNow()
 	if cached, ok := negCache.get(key, now); ok {
@@ -269,7 +213,7 @@ func (c Client) Negotiate(ctx context.Context) (*v2.NegotiateResponse, error) {
 		ProtocolMajor: ProtocolMajor, ProtocolMinor: ProtocolMinor, GuaranteeTier: c.Profile.Tier,
 		RequiredSemantics: c.Profile.Required, SupportedMandatoryKinds: c.Profile.Mandatory,
 	}
-	body, status, err := c.Post(ctx, c.negotiatePath(), req)
+	body, status, err := c.postNegotiation(ctx, req)
 	if err != nil {
 		return nil, err
 	}
@@ -280,7 +224,7 @@ func (c Client) Negotiate(ctx context.Context) (*v2.NegotiateResponse, error) {
 	if err := protojson.Unmarshal(body, resp); err != nil {
 		return nil, errors.New("invalid negotiation response")
 	}
-	if err := CheckNegotiation(c.Profile, req, resp); err != nil {
+	if err := c.Profile.CheckResponse(req, resp); err != nil {
 		return nil, err
 	}
 	return resp, nil
@@ -293,10 +237,15 @@ func (c Client) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pr
 // HandleDecideStream 调用远端决策端点。响应为 application/x-ndjson 时按行透传 DraftDelta 并在终行解码 Proposal；
 // 响应为 application/json 时直接解码单条 Proposal。
 func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, onDelta func(DraftDelta)) (*v2.Proposal, error) {
-	if err := ValidateDecide(req); err != nil {
+	if err := v2.ValidateDecide(req); err != nil {
 		return nil, err
 	}
-	if err := CheckMandatory(req, c.Mandatory); err != nil {
+	if len(c.Profile.Mandatory) > 0 && c.Mandatory == nil {
+		return nil, errors.New("mandatory validator required")
+	}
+	c.Mandatory = c.Profile.Validator(c.Mandatory)
+	binding := v2.BindingFor(req)
+	if err := v2.ValidateFactConstraints(req, c.Mandatory); err != nil {
 		return nil, err
 	}
 	protocol, cacheKey, err := c.negotiateCached(ctx)
@@ -307,15 +256,11 @@ func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, o
 	if c.Audit != nil {
 		c.Audit(ctx, Audit{req.GetSessionId(), req.GetExecId(), protocol.GetGuaranteeTier(), unmanaged})
 	}
-	path := c.DecidePath
-	if path == "" {
-		path = "/decide"
-	}
 	accept := "application/json"
 	if onDelta != nil {
 		accept = ContentTypeNDJSON + ", application/json"
 	}
-	resp, err := c.doPost(ctx, path, req, accept)
+	resp, err := c.doPost(ctx, c.decidePath(), req, accept, MaxHTTPBody)
 	if err != nil {
 		return nil, err
 	}
@@ -343,7 +288,7 @@ func (c Client) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, o
 		negCache.delete(cacheKey)
 		return nil, fmt.Errorf("%w: %w", ErrInvalidProposal, err)
 	}
-	if err := CheckBinding(req, out); err != nil {
+	if err := binding.Check(out); err != nil {
 		negCache.delete(cacheKey)
 		return nil, err
 	}
@@ -402,26 +347,26 @@ func decodeNDJSONProposal(r io.Reader, mandatory v2.MandatoryValidator, onDelta 
 	return proposal, nil
 }
 
-func (c Client) Post(ctx context.Context, path string, payload proto.Message) ([]byte, int, error) {
-	resp, err := c.doPost(ctx, path, payload, "application/json")
+func (c Client) postNegotiation(ctx context.Context, payload *v2.NegotiateRequest) ([]byte, int, error) {
+	resp, err := c.doPost(ctx, c.negotiatePath(), payload, "application/json", negotiation.MaxBodyBytes)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxHTTPBody+1))
-	if err != nil || len(raw) > MaxHTTPBody {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, negotiation.MaxBodyBytes+1))
+	if err != nil || len(raw) > negotiation.MaxBodyBytes {
 		return nil, 0, fmt.Errorf("invalid execution response size")
 	}
 	return raw, resp.StatusCode, nil
 }
 
-func (c Client) doPost(ctx context.Context, path string, payload proto.Message, accept string) (*http.Response, error) {
+func (c Client) doPost(ctx context.Context, path string, payload proto.Message, accept string, limit int) (*http.Response, error) {
 	body, err := protojson.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
 	// 按实际 JSON 字节数判定，避免低估二进制字段与转义字符。不能截断事实窗口。
-	if len(body) > MaxHTTPBody {
+	if len(body) > limit {
 		return nil, ErrRequestTooLarge
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.URL, "/")+path, bytes.NewReader(body))

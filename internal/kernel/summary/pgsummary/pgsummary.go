@@ -5,34 +5,19 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
-
-var (
-	inFlightSummaryWrites atomic.Int64
-	summaryWriteEpoch     atomic.Uint64
-)
-
-// SnapshotWriteGen 返回当前无在途摘要写入时的代数（>=1）；若本进程正有 Record 进行中则返回 0。
-// 仅用于同进程安全跳过零摘要会话的重复查询，多进程一致性仍由会话锁与写前检查保证。
-func SnapshotWriteGen() uint64 {
-	if inFlightSummaryWrites.Load() != 0 {
-		return 0
-	}
-	e := summaryWriteEpoch.Load()
-	if inFlightSummaryWrites.Load() != 0 {
-		return 0
-	}
-	return e + 1
-}
 
 type Store struct {
 	Pool  *pgxpool.Pool
@@ -60,11 +45,6 @@ func (s Store) write(ctx context.Context, sid string, f func(pgx.Tx) error) erro
 }
 
 func (s Store) Record(ctx context.Context, c summary.Checkpoint) error {
-	inFlightSummaryWrites.Add(1)
-	defer func() {
-		summaryWriteEpoch.Add(1)
-		inFlightSummaryWrites.Add(-1)
-	}()
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -156,8 +136,18 @@ func (s Store) ListValid(ctx context.Context, sid string, through uint64) ([]sum
 	})
 }
 
-// ListValidLive 在单次 SQL 往返中同时检查会话墓碑并读取有效摘要检查点。
-func (s Store) ListValidLive(ctx context.Context, sid string, through uint64) ([]summary.Checkpoint, bool, error) {
+func (s Store) CoversDeletions(deletions lifecycle.Deletions) bool {
+	d, ok := deletions.(pglifecycle.Deletions)
+	return ok && d.Pool == s.Pool
+}
+
+func (s Store) CoversLog(log eventlog.Log) bool {
+	l, ok := log.(interface{ UsesPool(*pgxpool.Pool) bool })
+	return ok && l.UsesPool(s.Pool)
+}
+
+// ListValidLive 在同一语句快照里核验会话版本、墓碑、用户注销、槽位围栏与摘要。
+func (s Store) ListValidLive(ctx context.Context, scope lifecycle.Scope, through uint64) ([]summary.Checkpoint, bool, error) {
 	tx, joined, err := pg.Tx(ctx, s.Pool)
 	if err != nil {
 		return nil, false, err
@@ -166,24 +156,26 @@ func (s Store) ListValidLive(ctx context.Context, sid string, through uint64) ([
 	if joined {
 		query = tx.Query
 	}
-	rows, err := query(ctx, `WITH live AS (
-		SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1) AS deleted
-	)
-	SELECT l.deleted, s.summary_id, s.exec_id, s.biz_version, s.strategy_version, s.from_seq, s.through_seq,
+	if through > math.MaxInt64 {
+		return nil, false, eventlog.ErrConflict
+	}
+	args := append(pglifecycle.VisibilityArgs(scope), int64(through))
+	rows, err := query(ctx, `WITH checked AS MATERIALIZED (`+pglifecycle.LiveHeadSQL+`)
+    SELECT l.deleted, l.fenced, l.at_head, s.summary_id, s.exec_id, s.biz_version, s.strategy_version, s.from_seq, s.through_seq,
 		s.summary_ref, s.source_deps_json, s.parent_summary_ids, s.created_at
-	FROM live l
+	FROM checked l
 	LEFT JOIN LATERAL (
 		SELECT summary_id, exec_id, biz_version, strategy_version, from_seq, through_seq,
 			summary_ref, source_deps_json, parent_summary_ids, created_at
 		FROM summary_checkpoints
-		WHERE session_id = $1 AND through_seq <= $2 AND invalidated_at IS NULL
+		WHERE session_id = $1 AND through_seq <= $6 AND invalidated_at IS NULL
 		ORDER BY through_seq, summary_id COLLATE "C"
-	) s ON NOT l.deleted`, sid, min(through, math.MaxInt64))
+	) s ON l.at_head AND NOT l.deleted AND NOT l.fenced ORDER BY s.through_seq, s.summary_id COLLATE "C"`, args...)
 	if err != nil {
 		return nil, false, err
 	}
 	defer rows.Close()
-	var deleted bool
+	var deleted, fenced, atHead bool
 	var out []summary.Checkpoint
 	for rows.Next() {
 		var id, execID, bizVer, stratVer, ref *string
@@ -191,15 +183,21 @@ func (s Store) ListValidLive(ctx context.Context, sid string, through uint64) ([
 		var deps []byte
 		var parents []string
 		var createdAt *time.Time
-		if err := rows.Scan(&deleted, &id, &execID, &bizVer, &stratVer, &fromSeq, &throughSeq,
+		if err := rows.Scan(&deleted, &fenced, &atHead, &id, &execID, &bizVer, &stratVer, &fromSeq, &throughSeq,
 			&ref, &deps, &parents, &createdAt); err != nil {
 			return nil, false, err
+		}
+		if fenced {
+			return nil, false, shard.ErrSlotFenced
+		}
+		if !deleted && !atHead {
+			return nil, false, eventlog.ErrConflict
 		}
 		if deleted || id == nil {
 			continue
 		}
 		c := summary.Checkpoint{
-			SessionID:        sid,
+			SessionID:        scope.SessionID,
 			SummaryID:        *id,
 			ExecID:           *execID,
 			BizVersion:       *bizVer,

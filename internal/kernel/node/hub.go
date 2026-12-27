@@ -175,16 +175,16 @@ func (h *Hub) Connect(ctx context.Context, hello *v2.Hello) (*Conn, error) {
 	if err := h.registerPush(ctx, hello, id, label); err != nil {
 		return nil, err
 	}
-	h.log().Info("node connected", "node", hello.GetNodeId(), "capabilities", len(hello.GetCapabilities()))
+	h.log().Info("node connected", "capabilities", len(hello.GetCapabilities()))
 	return &Conn{NodeID: hello.GetNodeId(), Label: label, BusinessLine: id.BusinessLine, EndUser: id.EndUser,
 		Expires: id.Expires, gen: gen, DispatchSelection: selection}, nil
 }
 
 func (h *Hub) Disconnect(ctx context.Context, c *Conn) {
 	_ = h.Dir.SetOffline(ctx, c.EndUser, c.NodeID, c.gen)
-	h.log().Info("node disconnected", "node", c.NodeID)
+	h.log().Info("node disconnected")
 	if err := h.wakeWaiting(ctx, c.EndUser, c.NodeID); err != nil {
-		h.log().Warn("wake on disconnect failed", "node", c.NodeID, "err_code", tracing.ErrorCode(err))
+		h.log().Warn("wake on disconnect failed", "err_code", tracing.ErrorCode(err))
 	}
 }
 
@@ -222,7 +222,7 @@ func (h *Hub) wakeWaiting(ctx context.Context, endUser, nodeID string) error {
 			return err
 		}
 		metrics.DisconnectWakes.WithLabelValues().Inc()
-		h.log().Info("session woken on node disconnect", "node", nodeID, "session", sid)
+		h.log().Info("session woken on node disconnect")
 	}
 	return nil
 }
@@ -384,12 +384,12 @@ func (h *Hub) commitResult(ctx context.Context, nodeID, sid, execID, id string, 
 	switch {
 	case errors.Is(err, session.ErrGone):
 		span.End(tracing.Lost)
-		h.log().Info("node result dropped", "session", sid, "call", id, "reason", "session deleted")
+		h.log().Info("node result dropped", "reason", "session deleted")
 		return nil
 	case errors.Is(err, session.ErrInvalid):
 		span.End(tracing.Lost)
 		// 校验失败：执行已终态或效果已了结（超时、重复结果、取消），结果作废。
-		h.log().Info("node result dropped", "session", sid, "call", id, "err_code", tracing.ErrorCode(err))
+		h.log().Info("node result dropped", "err_code", tracing.ErrorCode(err))
 		return nil
 	}
 	if err == nil {
@@ -404,17 +404,12 @@ func (h *Hub) commitResult(ctx context.Context, nodeID, sid, execID, id string, 
 	return err
 }
 
-// ResultDispatchTime 保留追踪辅助签名；纯 v2 效果派发耗时由账本与追踪 span 自身记录。
-func ResultDispatchTime(*session.State, string, string) time.Time {
-	return time.Time{}
-}
-
 // LogWaker 只记录唤醒请求，不连接真实推送通道。
 type LogWaker struct{ Logger *slog.Logger }
 
 func (w LogWaker) Wake(_ context.Context, info *Info) {
 	if w.Logger != nil {
-		w.Logger.Info("wake offline node (push stub)", "node", info.NodeID)
+		w.Logger.Info("wake offline node (push stub)")
 	}
 }
 

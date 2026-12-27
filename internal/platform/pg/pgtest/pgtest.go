@@ -8,11 +8,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"io/fs"
 	"net/url"
 	"os"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,13 +76,20 @@ func randHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// openPool 打开测试连接池，仅在连接级别关闭 synchronous_commit，不影响服务器配置与压测。
-func openPool(ctx context.Context, dsn, schema string, maxConns int32) (*pgxpool.Pool, error) {
+// 只有可丢失的本地夹具允许异步提交。演练及显式指定的写入端点必须等待 WAL 落盘。
+type commitMode string
+
+const (
+	synchronous commitMode = "on"
+	disposable  commitMode = "off"
+)
+
+func openPool(ctx context.Context, dsn, schema string, maxConns int32, mode commitMode) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
-	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = "off"
+	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = string(mode)
 	if schema != "" {
 		// public 在后：跨 schema 共享的公共对象（如 public.shard_identity）与扩展位于 public 中。
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema + ", public"
@@ -112,29 +117,18 @@ func openPool(ctx context.Context, dsn, schema string, maxConns int32) (*pgxpool
 // 避免并发初始化争抢 pg_type_typname_nsp_index。
 func loadFastBootstrapSQL() (string, error) {
 	bootstrapOnce.Do(func() {
-		fsys := pg.MigrationsFS()
-		files, err := fs.Glob(fsys, "migrations/*.sql")
+		plan, err := pg.LoadMigrations(pg.MigrationsFS())
 		if err != nil {
 			bootstrapErr = err
 			return
 		}
-		sort.Strings(files)
 		var buf strings.Builder
 		var versions []string
 		var migSum int64
 		buf.WriteString("BEGIN;\nCREATE TABLE schema_migrations (version int PRIMARY KEY);\n")
-		for _, f := range files {
-			v, err := strconv.Atoi(strings.SplitN(strings.TrimPrefix(f, "migrations/"), "_", 2)[0])
-			if err != nil {
-				bootstrapErr = fmt.Errorf("migration %s: bad version prefix", f)
-				return
-			}
-			b, err := fs.ReadFile(fsys, f)
-			if err != nil {
-				bootstrapErr = err
-				return
-			}
-			sql := shardIdentityRE.ReplaceAllString(string(b), "")
+		for _, m := range plan {
+			v, f := m.Version, m.Name
+			sql := shardIdentityRE.ReplaceAllString(m.SQL, "")
 			sql = concurrentlyRE.ReplaceAllString(sql, "CREATE ${1}INDEX")
 			sql = strings.TrimSpace(sql)
 			buf.WriteString("\n-- ")
@@ -155,7 +149,7 @@ func loadFastBootstrapSQL() (string, error) {
 		}
 		buf.WriteString("COMMIT;\n")
 		bootstrapSQL = buf.String()
-		bootstrapMigCount = len(files)
+		bootstrapMigCount = len(plan)
 		bootstrapMigSum = migSum
 	})
 	return bootstrapSQL, bootstrapErr
@@ -174,7 +168,7 @@ func ensureDB(ctx context.Context, dsn string) (*dbEntry, error) {
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 	if entry.admin == nil {
-		admin, err := openPool(ctx, dsn, "", 8)
+		admin, err := openPool(ctx, dsn, "", 8, synchronous)
 		if err != nil {
 			return nil, err
 		}
@@ -192,7 +186,7 @@ func ensureDB(ctx context.Context, dsn string) (*dbEntry, error) {
 		defer func() {
 			_, _ = entry.admin.Exec(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS "+bootSchema+" CASCADE")
 		}()
-		bootPool, err := openPool(ctx, dsn, bootSchema, 2)
+		bootPool, err := openPool(ctx, dsn, bootSchema, 2, synchronous)
 		if err != nil {
 			return nil, err
 		}
@@ -343,11 +337,16 @@ func AwaitXminHorizon(t testing.TB, pool *pgxpool.Pool) {
 // Fresh 创建一个独立 schema、完成迁移，并启动 Notifier；测试结束时清理或回收到干净池。
 func Fresh(t testing.TB) (*pgxpool.Pool, *pg.Notifier) {
 	t.Helper()
-	return FreshAt(t, DSN(t))
+	return freshAt(t, DSN(t), disposable)
 }
 
-// FreshAt 在指定数据库中隔离 schema；双库测试的两个地址必须来自不同的 Database。
+// FreshAt 在指定数据库中隔离 schema，所有连接均使用 synchronous_commit=on，适用于持久性演练。
 func FreshAt(t testing.TB, dsn string) (*pgxpool.Pool, *pg.Notifier) {
+	t.Helper()
+	return freshAt(t, dsn, synchronous)
+}
+
+func freshAt(t testing.TB, dsn string, mode commitMode) (*pgxpool.Pool, *pg.Notifier) {
 	t.Helper()
 	ctx := context.Background()
 	fastSQL, err := loadFastBootstrapSQL()
@@ -378,7 +377,7 @@ func FreshAt(t testing.TB, dsn string) (*pgxpool.Pool, *pg.Notifier) {
 		}
 		created = true
 	}
-	pool, err := openPool(ctx, dsn, schema, 0)
+	pool, err := openPool(ctx, dsn, schema, 0, mode)
 	if err != nil {
 		_, _ = entry.admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
 		t.Fatal(err)
@@ -578,5 +577,5 @@ func Database(t testing.TB) string {
 
 func FreshDatabase(t testing.TB) (*pgxpool.Pool, *pg.Notifier) {
 	t.Helper()
-	return FreshAt(t, Database(t))
+	return freshAt(t, Database(t), disposable)
 }

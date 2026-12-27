@@ -115,7 +115,7 @@ func (s *Service) BuildControlledDispatch(ctx context.Context, key effect.Key, o
 	if err != nil {
 		return nil, err
 	}
-	d, err := decodeDisclosure(st.EffectStates.Get(key.EffectID).Disclosure)
+	d, err := effectDisclosure(st, key.EffectID)
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +315,7 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 	if !executionSourceRunOpen(st, st.Executions.Get(row.ExecID)) {
 		return deny("execution_closed", nil)
 	}
-	d, err := decodeDisclosure(st.EffectStates.Get(key.EffectID).Disclosure)
+	d, err := effectDisclosure(st, key.EffectID)
 	if err != nil {
 		return deny("policy_denied", err, policy.ErrDenied)
 	}

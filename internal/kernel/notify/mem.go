@@ -64,6 +64,16 @@ func byRecency(a, b *Device) int {
 	return strings.Compare(a.DeviceID, b.DeviceID)
 }
 
+func (m *MemRegistry) RejectToken(_ context.Context, d Device) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := key(d.BusinessLine, d.EndUser, d.DeviceID)
+	if current := m.devices[k]; current != nil && current.Platform == d.Platform && current.Token == d.Token {
+		delete(m.devices, k)
+	}
+	return nil
+}
+
 func (m *MemRegistry) Unregister(_ context.Context, bl, eu, dev string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

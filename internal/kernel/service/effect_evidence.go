@@ -17,7 +17,11 @@ import (
 
 // EffectSessionStatus 复用对账的关闭检查，尝试追踪沿用该次读取的执行身份。
 func (s *Service) EffectSessionStatus(ctx context.Context, row effect.Effect) (effect.SessionStatus, error) {
-	st, err := s.Load(ctx, row.SessionID)
+	st, err := s.loadVisible(ctx, row.SessionID)
+	if errors.Is(err, session.ErrGone) {
+		// 关闭后可以查询允许迟到的回执。注销或删除后不再把账本行交给适配器。
+		return effect.SessionStatus{}, errors.Join(effect.ErrDeleted, err)
+	}
 	if err != nil {
 		return effect.SessionStatus{}, err
 	}

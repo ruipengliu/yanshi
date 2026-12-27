@@ -10,7 +10,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
-	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 // RevokeSourceRequest 为外部业务线登记或推进权威来源版本屏障的请求。
@@ -56,7 +56,7 @@ func (s *Service) RevokeSource(ctx context.Context, req RevokeSourceRequest) (*R
 	if s == nil || s.Revocations == nil || s.Store == nil || s.Store.Clock == nil {
 		return nil, ErrExecutionConfiguration
 	}
-	if pg.CheckPool(ctx, nil) != nil {
+	if txscope.RequireOutside(ctx) != nil {
 		return nil, fmt.Errorf("%w: revocations require a transaction-free context", ErrExecutionConfiguration)
 	}
 	if req.BusinessLine == "" || req.EndUser == "" || req.ID == "" || req.MinValidEpoch > math.MaxInt64 {

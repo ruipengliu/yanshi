@@ -45,7 +45,7 @@ func (s *storage) getRoutingDigest() string {
 }
 
 // openStorage 按 kind 创建存储。postgres 模式下多个 serve 进程可共享同一数据库水平扩展。
-// listenDSN 非空时，LISTEN 与迁移锁经它直连（SQL 走 dsn，可以是 PgBouncer 的事务池：事务池不保留会话状态，
+// listenDSN 非空时，LISTEN、批量投递与迁移锁经它直连（SQL 走 dsn，可以是 PgBouncer 的事务池：事务池不保留会话状态，
 // LISTEN 与会话级 advisory lock 在其上不可用）。notifyShards 是 PostgreSQL 通知的分片数，
 // 所有进程须一致。migrate 为 false 时不执行迁移，只检查迁移都已应用（生产中由独立的 yanshi migrate 任务执行）。
 func openStorage(ctx context.Context, kind, dsn, listenDSN string, notifyShards int, migrate bool, clk clock.Clock, logger *slog.Logger) (*storage, func(), error) {
@@ -70,6 +70,10 @@ func openStorage(ctx context.Context, kind, dsn, listenDSN string, notifyShards 
 				direct.Close()
 			}
 		}
+		if err := pg.CheckNotificationPools(ctx, pool, direct); err != nil {
+			closeAll()
+			return nil, nil, fmt.Errorf("check postgres connections: %w", err)
+		}
 		if err := migrateOrCheck(ctx, direct, migrate); err != nil {
 			closeAll()
 			return nil, nil, err
@@ -78,7 +82,7 @@ func openStorage(ctx context.Context, kind, dsn, listenDSN string, notifyShards 
 			s := pool.Stat()
 			return s.AcquiredConns(), s.TotalConns(), s.MaxConns(), s.AcquireCount(), s.EmptyAcquireCount(), s.AcquireDuration()
 		})
-		n := pg.NewNotifier(direct, logger).WithShards(notifyShards)
+		n := pg.NewNotifier(direct, logger).WithShards(notifyShards).WithAuthority(pool, nil)
 		nctx, cancel := context.WithCancel(ctx)
 		go n.Run(nctx)
 		return &storage{Stores: wiring.Postgres(pool, n, clk), pool: pool, notifier: n}, func() { cancel(); unregisterPool(); closeAll() }, nil
@@ -108,9 +112,9 @@ func migrateOrCheck(ctx context.Context, pool *pgxpool.Pool, migrate bool) error
 // 使大表上的迁移（如 CREATE INDEX CONCURRENTLY，pg.NoTransaction）不必在每个 serve 进程启动时执行。
 func migrateCmd(args []string) error {
 	fs := flag.NewFlagSet("migrate", flag.ExitOnError)
-	shards := fs.String("shards", os.Getenv("YANSHI_SHARDS"), "分片部署配置 JSON")
+	shards := cli.PrivateString(fs, "shards", os.Getenv("YANSHI_SHARDS"), "分片部署配置 JSON")
 	// 迁移持会话级 advisory lock，须直连：优先取直连地址（YANSHI_PG_LISTEN_DSN），而不是可能经事务池的 YANSHI_PG_DSN。
-	dsn := fs.String("pg-dsn", cli.EnvOr("YANSHI_PG_LISTEN_DSN", cli.EnvOr("YANSHI_PG_DSN", devPGDSN)), "直连 PostgreSQL 的地址（不能经 PgBouncer 事务池）")
+	dsn := cli.PrivateString(fs, "pg-dsn", cli.EnvOr("YANSHI_PG_LISTEN_DSN", cli.EnvOr("YANSHI_PG_DSN", devPGDSN)), "直连 PostgreSQL 的地址（不能经 PgBouncer 事务池）")
 	_ = fs.Parse(args)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -41,6 +41,7 @@ func Run(t *testing.T, newStores func(*testing.T, clock.Clock) Stores) {
 	run(t, newStores, "proposal", proposals)
 	run(t, newStores, "cancel", cancellation)
 	run(t, newStores, "late_evidence", lateEvidence)
+	run(t, newStores, "receipt_identity", receiptIdentity)
 	run(t, newStores, "complete_output", completeOutput)
 	run(t, newStores, "claim", claim)
 	run(t, newStores, "tombstone", tombstone)
@@ -142,6 +143,46 @@ func cancellation(t *testing.T, s Stores, c *clock.Fake) {
 		}
 	} else if got.CancelDisposition != effect.CancelledBeforeDispatch || got.DeliveryNo != 0 {
 		t.Fatalf("pre-dispatch cancellation = %+v", got)
+	}
+}
+
+func receiptIdentity(t *testing.T, s Stores, c *clock.Fake) {
+	ctx := t.Context()
+	in := newEffect(t, c, "identity")
+	_, err := s.Effects.Create(ctx, in)
+	must(t, err)
+	row, err := s.Effects.MarkDispatchStarted(ctx, in.Key, effect.Dispatch{})
+	must(t, err)
+	ev := evidence(row, "success", effect.Succeeded)
+	ev.EvidenceRef, ev.EvidenceSHA256, ev.EvidenceMediaType = "proof", digest, "text/plain"
+	ev.Labels = []string{"sensitivity:private", "consent:read"}
+	original, inserted, err := s.Effects.RecordEvidence(ctx, ev)
+	must(t, err)
+	if !inserted || ev.Labels[0] != "sensitivity:private" {
+		t.Fatal("first evidence missing or caller's labels mutated")
+	}
+	for name, change := range map[string]func(*effect.Evidence){
+		"outcome":    func(v *effect.Evidence) { v.Outcome = effect.FailedConfirmed },
+		"ref":        func(v *effect.Evidence) { v.EvidenceRef = "other" },
+		"digest":     func(v *effect.Evidence) { v.EvidenceSHA256 = strings.Repeat("b", 64) },
+		"media_type": func(v *effect.Evidence) { v.EvidenceMediaType = "text/html" },
+		"untrusted":  func(v *effect.Evidence) { v.Untrusted = true },
+		"labels":     func(v *effect.Evidence) { v.Labels = []string{"consent:read"} },
+	} {
+		v := ev
+		change(&v)
+		if _, inserted, err := s.Effects.RecordEvidence(ctx, v); inserted || !errors.Is(err, effect.ErrConflict) {
+			t.Errorf("same receipt ID with changed %s: inserted=%t err=%v", name, inserted, err)
+		}
+	}
+	// 接收时会话已关闭、标签顺序或重复次数变化都不改变证据本身。
+	ev.AfterClose = true
+	ev.Labels = []string{"consent:read", "sensitivity:private", "consent:read"}
+	c.Advance(time.Second)
+	current, inserted, err := s.Effects.RecordEvidence(ctx, ev)
+	must(t, err)
+	if inserted || current != original {
+		t.Fatal("replay replaced the original receipt or effect")
 	}
 }
 

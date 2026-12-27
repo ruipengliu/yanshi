@@ -24,6 +24,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/live/peer"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -595,18 +596,19 @@ func (b *blockingExecService) ExecutionRoot(_ context.Context, st *session.State
 	return execID, nil, nil
 }
 
-func (b *blockingExecService) BuildDecideRequest(_ context.Context, st *session.State, execID string) (*v2.DecideRequest, error) {
+func (b *blockingExecService) BuildDecideRequest(_ context.Context, st *session.State, execID string, check func(*v2.DecideRequest) error) (*v2.DecideRequest, error) {
 	ex := st.Executions.Get(execID)
-	return &v2.DecideRequest{
+	req := &v2.DecideRequest{
 		SessionId: st.SessionID, ExecId: execID, ExecEpoch: ex.ExecEpoch,
 		BizVersion: ex.BizVersion, StateRev: ex.StateRev, FactsThrough: st.Seq,
-	}, nil
+	}
+	return req, check(req)
 }
 
-func (b *blockingExecService) SubmitProposal(context.Context, string, *v2.Proposal) (*v2.SubmitProposalResponse, error) {
-	return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil
+func (b *blockingExecService) SubmitProposalWithState(context.Context, *session.State, *v2.Proposal) (*v2.SubmitProposalResponse, *service.CommittedProposal, error) {
+	return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil, nil
 }
 
-func (b *blockingExecService) DispatchPendingEffect(context.Context, *session.State, string) (bool, error) {
-	return false, nil
+func (b *blockingExecService) DispatchPendingEffectWithEvents(context.Context, *session.State, string, *service.CommittedProposal) (bool, []*v2.Event, error) {
+	return false, nil, nil
 }

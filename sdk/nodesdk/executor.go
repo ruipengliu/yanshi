@@ -24,7 +24,7 @@ import (
 // Ordinary errors cannot prove whether a side effect already took place.
 var ErrFailedConfirmed = errors.New("capability failed")
 
-// ErrCallConflict means that a call ID already belongs to a different command.
+// ErrCallConflict means a stored call cannot be bound to the supplied command.
 var ErrCallConflict = errors.New("nodesdk: call identity conflict")
 
 // Handler may return business error content alongside ErrFailedConfirmed. Other errors leave the outcome unknown.
@@ -153,6 +153,9 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 	if err != nil {
 		return nil, err
 	}
+	if rec == nil || (rec.State != StateNew && rec.State != StateStarted && rec.State != StateDone) {
+		return nil, ErrCallConflict
+	}
 	if rec.EffectID != "" {
 		return nil, ErrControlledRejected
 	}
@@ -161,7 +164,7 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 	if err != nil {
 		return nil, err
 	}
-	if rec.State != StateNew && (rec.SessionID != sid || (rec.CommandBindingSHA256 != "" && rec.CommandBindingSHA256 != binding)) {
+	if rec.State != StateNew && (rec.SessionID != sid || rec.CommandBindingSHA256 != binding) {
 		return nil, ErrCallConflict
 	}
 	// 写下记录之后复查：执行期间 Session 被清除时删除刚写下的记录（无论成功、出错还是被取消）。

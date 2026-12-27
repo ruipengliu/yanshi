@@ -35,6 +35,8 @@ func TestForbiddenImports(t *testing.T) {
 		{"internal/kernel/authority/reverse.go", []string{"internal/gateway", "internal/extensions/mcp", "internal/testkit/sim"}, "L1 (kernel) 不得反向导入上层"},
 		{"internal/platform/clock/clock.go", []string{"internal/kernel/session"}, "违反五层单向依赖：platform (L0) 不得导入 kernel (L1)"},
 		{"internal/platform/clock/clock_test.go", []string{"internal/gateway/httpapi"}, "L0 (platform) 不得反向导入上层"},
+		{"internal/kernel/session/state.go", []string{"internal/kernel/effect", "internal/kernel/effect/pgeffect"}, "会话投影不得依赖效果账本"},
+		{"internal/kernel/service/storage.go", []string{"internal/platform/pg", "internal/kernel/effect/pgeffect", "internal/kernel/eventlog/pglog", "internal/kernel/usage/pgusage"}, "应用服务不得依赖 PostgreSQL 实现"},
 		{"internal/kernel/service/svc.go", []string{"internal/gateway/httpapi"}, "L1 (kernel) 不得反向导入上层"},
 		{"internal/kernel/service/svc_test.go", []string{"internal/extensions/a2a"}, "L1 (kernel) 不得反向导入上层"},
 		{"internal/gateway/httpapi/server.go", []string{"internal/extensions/mcp"}, "违反五层单向依赖：gateway (L2) 不得导入 extensions (L3)"},

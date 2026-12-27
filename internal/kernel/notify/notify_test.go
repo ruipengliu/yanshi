@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify/notifytest"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
@@ -46,7 +47,7 @@ func setup(t *testing.T) (*notify.Notifier, *fakePusher, *presence.Mem, *notify.
 			t.Fatal(err)
 		}
 	}
-	return &notify.Notifier{Registry: reg, Presence: pres, Pusher: push, Clock: clock.NewFake(t0.Add(time.Hour))}, push, pres, reg
+	return &notify.Notifier{Deletions: lifecycle.NewMemDeletions(), Registry: reg, Presence: pres, Pusher: push, Clock: clock.NewFake(t0.Add(time.Hour))}, push, pres, reg
 }
 
 var approval = notify.Notification{Kind: notify.Approval, BusinessLine: "bl", EndUser: "u", SessionID: "ses_v1_000_000_s1", ExecID: "r1", CallID: "c1"}

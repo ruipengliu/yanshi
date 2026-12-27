@@ -4,8 +4,6 @@ package deploytest
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -282,10 +280,16 @@ func newKernel(t *testing.T, dsns []string) *environment {
 
 func (e *environment) waitExecutionDone(sid, id string) {
 	e.t.Helper()
-	eventually(e.t, "Execution "+id+" "+string(session.ExecutionDone), func() bool {
-		code, raw := e.kernelRequest("GET", "/v2/sessions/"+sid, nil, nil)
+	must(e.t, e.awaitExecution(sid, id))
+}
+
+func (e *environment) awaitExecution(sid, id string) error {
+	ctx, cancel := context.WithTimeout(e.ctx, 45*time.Second)
+	defer cancel()
+	for {
+		code, raw := e.kernelRequest(http.MethodGet, "/v2/sessions/"+sid, nil, nil)
 		if code != http.StatusOK {
-			e.t.Fatalf("kernel Session unavailable: %d", code)
+			return fmt.Errorf("kernel session unavailable: %d", code)
 		}
 		var view struct {
 			Executions []struct {
@@ -293,17 +297,23 @@ func (e *environment) waitExecutionDone(sid, id string) {
 				Status session.ExecutionStatus `json:"status"`
 			} `json:"executions"`
 		}
-		must(e.t, json.Unmarshal(raw, &view))
+		if err := json.Unmarshal(raw, &view); err != nil {
+			return err
+		}
 		for _, r := range view.Executions {
-			if r.ID == id {
-				if r.Status.Terminal() && r.Status != session.ExecutionDone {
-					e.t.Fatalf("execution reached unexpected terminal status %q", r.Status)
+			if r.ID == id && r.Status.Terminal() {
+				if r.Status != session.ExecutionDone {
+					return fmt.Errorf("execution reached unexpected terminal status %q", r.Status)
 				}
-				return r.Status == session.ExecutionDone
+				return nil
 			}
 		}
-		return false
-	})
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for execution completion: %w", ctx.Err())
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
 }
 
 func (e *environment) waitCompletion(sid, run, after string) {
@@ -333,13 +343,6 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
-func randomID(t *testing.T) string {
-	var data [24]byte
-	_, err := rand.Read(data[:])
-	must(t, err)
-	return hex.EncodeToString(data[:])
-}
-
 func request(ctx context.Context, address, method, token string, in any) (int, json.RawMessage) {
 	var body io.Reader
 	if in != nil {

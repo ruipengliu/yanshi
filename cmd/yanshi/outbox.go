@@ -55,8 +55,8 @@ func outboxCmd(args []string) error {
 func outboxRotateEpochCmd(args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("outbox rotate-epoch", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	shards := fs.String("shards", os.Getenv("YANSHI_SHARDS"), "分片部署配置 JSON（按 DirectDSN 逐片轮转）")
-	dsn := fs.String("pg-dsn", cli.EnvOr("YANSHI_PG_LISTEN_DSN", os.Getenv("YANSHI_PG_DSN")), "单库直连 PostgreSQL DSN")
+	shards := cli.PrivateString(fs, "shards", os.Getenv("YANSHI_SHARDS"), "分片部署配置 JSON（按 DirectDSN 逐片轮转）")
+	dsn := cli.PrivateString(fs, "pg-dsn", cli.EnvOr("YANSHI_PG_LISTEN_DSN", os.Getenv("YANSHI_PG_DSN")), "单库直连 PostgreSQL DSN")
 	yes := fs.Bool("yes", false, "确认轮转 outbox_stream 世代（会使既有消费游标失效，仅在 PITR 恢复后执行）")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

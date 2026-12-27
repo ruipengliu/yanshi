@@ -26,6 +26,13 @@ func TestMigrateFS(t *testing.T) {
 		"migrations/9001_table.sql": {Data: []byte("CREATE TABLE mig_t (id int);\nINSERT INTO mig_t VALUES (1);\n")},
 		"migrations/9002_index.sql": {Data: []byte(pg.NoTransaction + "\nCREATE INDEX CONCURRENTLY IF NOT EXISTS mig_t_id ON mig_t (id);\n")},
 	}
+	plan, err := pg.LoadMigrations(pg.MigrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range plan {
+		fsys[m.Name] = &fstest.MapFile{Data: []byte(m.SQL)}
+	}
 	pending, err := pg.PendingFS(ctx, pool, fsys)
 	if err != nil || !slices.Equal(pending, []string{"migrations/9001_table.sql", "migrations/9002_index.sql"}) {
 		t.Fatalf("pending = %v, %v", pending, err)
@@ -47,15 +54,15 @@ func TestMigrateFS(t *testing.T) {
 		t.Fatalf("pending after migrate = %v, %v", pending, err)
 	}
 	// 失败的迁移整体回滚，不记录版本。
-	bad := fstest.MapFS{"migrations/9003_bad.sql": {Data: []byte("CREATE TABLE mig_u (id int);\nSELECT no_such_function();\n")}}
-	if err := pg.MigrateFS(ctx, pool, bad); err == nil {
+	fsys["migrations/9003_bad.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE mig_u (id int);\nSELECT no_such_function();\n")}
+	if err := pg.MigrateFS(ctx, pool, fsys); err == nil {
 		t.Fatal("broken migration succeeded")
 	}
 	var exists bool
 	if err := pool.QueryRow(ctx, `SELECT to_regclass('mig_u') IS NOT NULL`).Scan(&exists); err != nil || exists {
 		t.Fatalf("partial migration left behind (exists %v, err %v)", exists, err)
 	}
-	if pending, _ := pg.PendingFS(ctx, pool, bad); len(pending) != 1 {
+	if pending, _ := pg.PendingFS(ctx, pool, fsys); len(pending) != 1 {
 		t.Fatalf("failed migration recorded as applied: pending %v", pending)
 	}
 }
@@ -290,6 +297,61 @@ func TestBaselineSlotFencesAndGuards(t *testing.T) {
 		t.Fatalf("fenced slot allowed write: %v", err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO events(session_id,seq,data) VALUES('ses_v1_002_000_a',1,'x')`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMigrationHistoryRequiresKnownPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		statement string
+	}{
+		{"future", "INSERT INTO schema_migrations (version) VALUES (2147483647)"},
+		{"gap", "DELETE FROM schema_migrations WHERE version=2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, _ := pgtest.Fresh(t)
+			ctx := t.Context()
+			if _, err := pool.Exec(ctx, tc.statement); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pg.Pending(ctx, pool); err == nil {
+				t.Error("startup accepted inconsistent migration history")
+			}
+			if err := pg.Migrate(ctx, pool); err == nil {
+				t.Error("migration accepted inconsistent history")
+			}
+		})
+	}
+}
+
+func TestMigrationPlanHasUniqueNumericOrder(t *testing.T) {
+	pool, err := pg.Open(t.Context(), pgtest.Database(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	plan := fstest.MapFS{
+		"migrations/10_insert.sql": {Data: []byte("INSERT INTO test_order VALUES (1)")},
+		"migrations/2_table.sql":   {Data: []byte("CREATE TABLE test_order(id int)")},
+	}
+	pending, err := pg.PendingFS(t.Context(), pool, plan)
+	if err != nil || !slices.Equal(pending, []string{"migrations/2_table.sql", "migrations/10_insert.sql"}) {
+		t.Errorf("migration order=%v err=%v", pending, err)
+	}
+	plan["migrations/02_duplicate.sql"] = &fstest.MapFile{Data: []byte("CREATE TABLE duplicate(id int)")}
+	if _, err := pg.PendingFS(t.Context(), pool, plan); err == nil {
+		t.Error("readiness accepted duplicate version")
+	}
+	if err := pg.MigrateFS(t.Context(), pool, plan); err == nil {
+		t.Error("migration silently skipped duplicate version")
+	}
+	var touched bool
+	if err := pool.QueryRow(t.Context(), "SELECT to_regclass('schema_migrations') IS NOT NULL").Scan(&touched); err != nil || touched {
+		t.Fatalf("invalid plan modified database, err=%v", err)
+	}
+	delete(plan, "migrations/02_duplicate.sql")
+	if err := pg.MigrateFS(t.Context(), pool, plan); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -15,6 +15,9 @@ import (
 	"time"
 )
 
+// ErrGone 表示删除记录已生效，禁止再写入会话。
+var ErrGone = errors.New("lifecycle: session is gone")
+
 var ErrNotFound = errors.New("lifecycle: not found")
 
 // TouchEvery 是 Session 索引中最后输入时间的精度：与上一个 Run 落在同一个 TouchEvery 时段内的输入不更新索引，

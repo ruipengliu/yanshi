@@ -32,6 +32,7 @@ check-local: lint-go
 	go test -race $(PKGS)
 
 tools:
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 	go install github.com/bufbuild/buf/cmd/buf@v1.50.0
 	go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.6
 	go install golang.org/x/tools/cmd/goimports@v0.50.0
@@ -156,8 +157,10 @@ sim-quick:
 
 # 核心热路径微基准与结构性零退化门禁（不含 -race，避免竞态插桩干扰分配计数）。
 bench-gate: deps-up
+	bash -n scripts/bench.sh
+	python3 -B -m unittest discover -s scripts/bench
 	YANSHI_BENCH_GATE=1 go test -v -run '^Test(BenchGate|ProposalCheckAllocations)$$' -bench=. -benchmem -benchtime=200ms ./internal/testkit/benchgate
-	YANSHI_BENCH_GATE=1 go test -v -run '^TestEffectProjectionMemory$$' ./internal/kernel/session
+	YANSHI_BENCH_GATE=1 go test -v -run '^Test(EffectProjection|AuthorityBatch|CompressedSnapshot)Memory$$' ./internal/kernel/session ./internal/kernel/policy ./internal/kernel/session/snapshotcodec
 	go test -run '^TestMemTxOnlyBacksUpTouchedRows$$' -bench='^BenchmarkMemTx$$' -benchmem -benchtime=200ms ./internal/kernel/effect
 	go test -run '^$$' -bench='^Benchmark(BuildDecideRequest|CommitProjection|Check|ActiveExecution|EffectProjection|TerminalProjection|DoneWork|SnapshotRestore|RestoreSnapshot)$$' -benchmem -benchtime=200ms ./internal/kernel/service ./internal/kernel/session
 
@@ -170,15 +173,15 @@ build-yanshi:
 sandbox-image:
 	docker build -t yanshi-sandbox:dev deploy/sandbox
 
-# 独立的 yanshi-failover 项目，不使用 deps-up 的共享数据库。
-failover: build-yanshi
+# 演练使用独立的 Compose 项目及临时构建的网关。
+failover:
 	scripts/failover.sh
 
 failover-down:
 	scripts/failover.sh down
 
 # 整片搬迁演练，默认 1 GB 与 10 GB，可用 YANSHI_MOVE_GB 改写。
-shard-move: build-yanshi
+shard-move:
 	scripts/failover.sh move
 
 shard-capacity:

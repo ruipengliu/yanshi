@@ -8,6 +8,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
@@ -128,16 +129,16 @@ func testBudgetRecovery(t *testing.T, mode string, postgres bool) {
 		// 第一份提案已预留但尚未取得提交锁。此时插入一次后台核对和另一份抢额度的提案。
 		tx := s.ExecutionTransaction
 		interleaved := false
-		s.ExecutionTransaction = func(ctx context.Context, id string, fn func(context.Context, service.ExecutionStores) error) error {
+		s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, fn func(context.Context, service.ExecutionStores) error) error {
 			s.ExecutionTransaction = tx
 			restart()
 			_, competitor, _ := newExecutionCore(t, stores, clk, gen)
 			competitor.ProposalId = "other"
-			if _, err := s.SubmitProposal(ctx, id, competitor, nil); !errors.Is(err, usage.ErrBudgetExceeded) {
+			if _, err := s.SubmitProposal(ctx, scope.SessionID, competitor, nil); !errors.Is(err, usage.ErrBudgetExceeded) {
 				t.Fatalf("concurrent admission: %v", err)
 			}
 			interleaved = true
-			return tx(ctx, id, fn)
+			return tx(ctx, scope, fn)
 		}
 		t.Cleanup(func() {
 			if !interleaved {

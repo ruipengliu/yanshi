@@ -39,27 +39,18 @@ func (s *Service) DeliverPendingOutput(ctx context.Context, st *session.State, e
 		return false, nil
 	}
 	for _, effectID := range exec.PendingEffectIDs(st) {
-		var row effect.Effect
-		if cached, ok := st.TakeReadyEffect(effectID); ok {
-			if e, ok := cached.(effect.Effect); ok && e.SessionID == st.SessionID && e.EffectID == effectID {
-				row = e
-			}
+		row, err := s.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: effectID})
+		if errors.Is(err, effect.ErrNotFound) {
+			continue
 		}
-		if row.EffectID == "" {
-			var err error
-			row, err = s.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: effectID})
-			if errors.Is(err, effect.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return false, err
-			}
+		if err != nil {
+			return false, err
 		}
 		if row.AdapterID != effect.OutputAdapterID {
 			continue
 		}
 		beforeSeq := st.Seq
-		_, err := s.DeliverOutputWithState(ctx, st, row)
+		_, err = s.DeliverOutputWithState(ctx, st, row)
 		if errors.Is(err, ErrConflict) {
 			if syncErr := s.Store.Sync(ctx, st); syncErr != nil {
 				return false, syncErr
@@ -146,7 +137,7 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 	}
 
 	// 派发前在事务外执行披露与权威撤回复查（遵守单键分片约束），复用已读取投影与效果行。
-	checkedAt, err := s.checkEffectDisclosureWith(ctx, st, row, effect.OutputAdapterID, command, nil)
+	checkedAt, err := s.evaluateEffectDisclosure(ctx, st, row, effect.OutputAdapterID, command, nil)
 	if err != nil {
 		if errors.Is(err, policy.ErrDenied) || errors.Is(err, ErrSourceErased) {
 			return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)
@@ -163,6 +154,11 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 		return nil, err
 	}
 	// 写前审核真实交付内容：不可用时返回 ErrUnavailable 供 Worker 退避重投；命中违禁时只拦不改。
+	if s.Moderator != nil {
+		if err := s.checkLiveHead(ctx, st); err != nil {
+			return nil, err
+		}
+	}
 	verdict, merr := moderation.Check(ctx, s.Moderator, modReq)
 	if merr != nil {
 		return nil, merr
@@ -193,7 +189,7 @@ func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State,
 			return nil, ErrConflict
 		}
 		if !skipInitialDisclosureRecheck || attempt > 0 {
-			checkedAt, err = s.checkEffectDisclosureWith(ctx, latest, row, effect.OutputAdapterID, command, nil)
+			checkedAt, err = s.evaluateEffectDisclosure(ctx, latest, row, effect.OutputAdapterID, command, nil)
 			if err != nil {
 				if errors.Is(err, policy.ErrDenied) || errors.Is(err, ErrSourceErased) {
 					return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)

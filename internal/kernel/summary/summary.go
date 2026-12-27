@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
 
@@ -54,6 +55,43 @@ type Store interface {
 	SweepInvalidated(ctx context.Context, sid string) error
 	DeleteSession(ctx context.Context, sid string) error
 	HasSession(ctx context.Context, sid string) (bool, error)
+}
+
+// LiveReader 在同一份存储视图中校验日志尾、墓碑并读取有效摘要。
+type LiveReader interface {
+	CoversDeletions(lifecycle.Deletions) bool
+	CoversLog(eventlog.Log) bool
+	ListValidLive(context.Context, lifecycle.Scope, uint64) ([]Checkpoint, bool, error)
+}
+
+// ListLive 只允许当前投影参与决策。组合读取必须和真实日志及删除记录同源。
+// 分离的存储在读完摘要后再核验，不能把另一连接池或旧投影的水位当成授权。
+func ListLive(ctx context.Context, store Store, deletions lifecycle.Deletions, log eventlog.Log, scope lifecycle.Scope, through uint64) ([]Checkpoint, bool, error) {
+	live, integrated := store.(LiveReader)
+	var rows []Checkpoint
+	var err error
+	if integrated {
+		var deleted bool
+		rows, deleted, err = live.ListValidLive(ctx, scope, through)
+		if deleted || err != nil {
+			return nil, deleted, err
+		}
+	} else if store != nil {
+		rows, err = store.ListValid(ctx, scope.SessionID, through)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	if !integrated || !live.CoversLog(log) {
+		if deleted, err := eventlog.CheckLiveHead(ctx, log, deletions, scope, through); deleted || err != nil {
+			return nil, deleted, err
+		}
+	} else if !live.CoversDeletions(deletions) {
+		if deleted, err := lifecycle.Blocked(ctx, deletions, scope); deleted || err != nil {
+			return nil, deleted, err
+		}
+	}
+	return rows, false, nil
 }
 
 func (c Checkpoint) Clone() Checkpoint {

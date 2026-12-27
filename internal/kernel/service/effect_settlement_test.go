@@ -7,6 +7,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
@@ -80,8 +81,8 @@ func TestEffectBudgetSettlement(t *testing.T) {
 			ev.Outcome, ev.ReceiverReceiptID = effect.FailedConfirmed, "failed"
 			tx := s.ExecutionTransaction
 			if mode == "lost_reply" {
-				s.ExecutionTransaction = func(ctx context.Context, id string, f func(context.Context, service.ExecutionStores) error) error {
-					if err := tx(ctx, id, f); err != nil {
+				s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
+					if err := tx(ctx, scope, f); err != nil {
 						return err
 					}
 					return shard.ErrUnavailable

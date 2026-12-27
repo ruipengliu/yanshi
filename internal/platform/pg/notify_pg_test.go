@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 )
@@ -128,5 +130,164 @@ func TestWaiterConvergesAfterListenerLoss(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("generation %d did not advance past %d", n.Generation(), gen)
 		}
+	}
+}
+
+// 模拟发布事务失败。未发送的提示必须仍能重试，持续失败的进程不能继续报告就绪。
+func TestRelayRecovery(t *testing.T) {
+	pool, n := pgtest.Fresh(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	wait := func(want bool) {
+		t.Helper()
+		for n.Ready() != want {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("notifier did not become ready=%v", want)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	wait(true)
+	ch, stop, ok := n.EnsureListening(ctx, pg.TopicWork, "recovery")
+	if !ok {
+		t.Fatal("subscription failed")
+	}
+	defer stop()
+	select {
+	case <-ch:
+	default:
+	}
+	if _, err := pool.Exec(ctx, `
+      CREATE FUNCTION reject_relay() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'delivery unavailable'; END $$;
+      CREATE TRIGGER reject_relay BEFORE DELETE ON event_notifications FOR EACH ROW EXECUTE FUNCTION reject_relay()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO event_notifications (channel,payload) VALUES ($1,'recovery')", n.Channel(pg.TopicWork, "recovery")); err != nil {
+		t.Fatal(err)
+	}
+	wait(false)
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM event_notifications").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("lost pending notification: %d, %v", count, err)
+	}
+	select {
+	case <-ch:
+		t.Fatal("observed an aborted NOTIFY")
+	default:
+	}
+	if _, err := pool.Exec(ctx, `
+        DROP TRIGGER reject_relay ON event_notifications;
+        DROP FUNCTION reject_relay()`); err != nil {
+		t.Fatal(err)
+	}
+	wait(true)
+	select {
+	case <-ch:
+	case <-ctx.Done():
+		t.Fatal("committed notification not delivered")
+	}
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM event_notifications").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("notification not drained: %d, %v", count, err)
+	}
+}
+
+// 已经 LISTEN 不能证明后台提示可以投递。首个批次被阻塞时不得放行流量。
+func TestRelayReadinessRequiresSuccessfulProbe(t *testing.T) {
+	pool, _ := pgtest.Fresh(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "LOCK TABLE event_notifications IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	n := pg.NewNotifier(pool, nil)
+	done := make(chan struct{})
+	go func() { defer close(done); n.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	for n.Generation() == 0 && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	if n.Generation() == 0 || n.Ready() {
+		t.Fatalf("LISTEN generation=%d ready=%v before first probe", n.Generation(), n.Ready())
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for !n.Ready() && ctx.Err() == nil {
+		time.Sleep(time.Millisecond)
+	}
+	if !n.Ready() {
+		t.Fatal("did not become ready after first probe")
+	}
+}
+
+// 固定一条监听、一条投递连接。投递没有换连接也不能永久沿用失效的分片证明。
+func TestRelayRechecksLiveConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cfg, err := pgxpool.ParseConfig(pgtest.Database(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 2
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := pg.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.InitShardIdentity(ctx, pool, 7); err != nil {
+		t.Fatal(err)
+	}
+	initial, _, err := pg.DatabaseIdentity(ctx, pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := pg.NewNotifier(pool, nil).WithAuthority(pool, func(id pg.DatabaseID) bool {
+		return id == initial
+	})
+	done := make(chan struct{})
+	go func() { defer close(done); n.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	wait := func(want bool) {
+		t.Helper()
+		until := time.Now().Add(3 * time.Second)
+		for n.Ready() != want && time.Now().Before(until) && ctx.Err() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if n.Ready() != want || ctx.Err() != nil {
+			t.Fatalf("relay did not reach ready=%t", want)
+		}
+	}
+	wait(true)
+	listener := n.ListenerPID()
+	if _, err := pool.Exec(ctx, `WITH changed AS (
+		UPDATE public.shard_identity SET instance_id=gen_random_uuid() RETURNING singleton)
+		INSERT INTO event_notifications(channel,payload) SELECT 'relay_test','pending' FROM changed`); err != nil {
+		t.Fatal(err)
+	}
+	n.NoteCommitted(pg.TopicWork, "relay_test", 1)
+	wait(false)
+	var pending int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM event_notifications").Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("unverified target consumed notification, pending=%d err=%v", pending, err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE public.shard_identity SET instance_id=$1", initial.Instance); err != nil {
+		t.Fatal(err)
+	}
+	wait(true)
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM event_notifications").Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("verified target did not recover pending work, pending=%d err=%v", pending, err)
+	}
+	if n.ListenerPID() != listener {
+		t.Error("test unexpectedly replaced the listener")
 	}
 }

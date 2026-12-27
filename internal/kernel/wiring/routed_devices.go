@@ -274,6 +274,12 @@ func (x routedPush) List(ctx context.Context, businessLine, endUser string) ([]*
 	})
 }
 
+func (x routedPush) RejectToken(ctx context.Context, d notify.Device) error {
+	return routeErr(ctx, x.r, shard.EndUser, d.EndUser, func(ctx context.Context, s *Stores) error {
+		return s.Push.RejectToken(ctx, d)
+	})
+}
+
 func (x routedPush) Unregister(ctx context.Context, businessLine, endUser, deviceID string) error {
 	return routeErr(ctx, x.r, shard.EndUser, endUser, func(ctx context.Context, s *Stores) error {
 		return s.Push.Unregister(ctx, businessLine, endUser, deviceID)

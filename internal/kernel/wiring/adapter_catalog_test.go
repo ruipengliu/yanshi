@@ -13,6 +13,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -385,5 +386,86 @@ func TestAdapterControlledRetryNeedsBusinessLineSigner(t *testing.T) {
 	adapterMust(t, err)
 	if current.DeliveryNo != 1 || len(client.rows) != 1 {
 		t.Fatalf("deliveries=%d calls=%d", current.DeliveryNo, len(client.rows))
+	}
+}
+
+type retryRecorder struct {
+	effect.AdapterClient
+	rows []effect.Effect
+}
+
+func (r *retryRecorder) Dispatch(_ context.Context, e effect.Effect) (*effect.Evidence, error) {
+	r.rows = append(r.rows, e)
+	return nil, nil
+}
+
+// 对账器在预检和派发标记之后还会读取状态。此时即使接收方没有受控协议，也不能把失效的命令交给它。
+func TestRetryChecksAtHandoff(t *testing.T) {
+	for _, phase := range []string{"erased", "cancelled", "stale", "expired", "lost_claim"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			r := registration()
+			r.Spec.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY
+			r.Spec.IdempotencyWindowSeconds = 180
+			client := &retryRecorder{}
+			k, st, in := adapterKernel(t, Options{AdapterCatalog: mustCatalog(t, r), EffectAdapters: map[string]effect.AdapterClient{r.AdapterID: client}})
+			row, err := submitAdapter(ctx, k, st, in)
+			adapterMust(t, err)
+			adapterMust(t, k.Service.Decide(ctx, st.SessionID, row.EffectID, true, "user"))
+			st, err = k.Service.Load(ctx, st.SessionID)
+			adapterMust(t, err)
+			handled, err := k.DispatchPendingEffect(ctx, st, row.ExecID)
+			adapterMust(t, err)
+			if !handled || len(client.rows) != 1 {
+				t.Fatal("missing first dispatch")
+			}
+			clk := k.Store.Clock.(*clock.Fake)
+			clk.Advance(time.Minute)
+			rc := k.Reconciler(nil)
+			status := rc.SessionStatus
+			changed := false
+			rc.SessionStatus = func(ctx context.Context, e effect.Effect) (effect.SessionStatus, error) {
+				current, err := status(ctx, e)
+				if err != nil || e.DeliveryNo != 2 || changed {
+					return current, err
+				}
+				changed = true
+				switch phase {
+				case "erased":
+					_, err = k.Service.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "biz", EndUser: "user", RequestID: "remove", RequestedAt: clk.Now()})
+					adapterMust(t, err)
+				case "cancelled":
+					adapterMust(t, k.Service.CancelEffect(ctx, e.SessionID, e.EffectID))
+				}
+				return current, nil
+			}
+			err = rc.Step(ctx, 1)
+			if !changed {
+				t.Fatalf("missing retry, err=%v", err)
+			}
+			if phase == "erased" || phase == "cancelled" {
+				if len(client.rows) != 1 {
+					t.Fatalf("sent after %s, err=%v", phase, err)
+				}
+				return
+			}
+			adapterMust(t, err)
+			if len(client.rows) != 2 {
+				t.Fatal("valid retry not delivered")
+			}
+			sent := client.rows[1]
+			switch phase {
+			case "stale":
+				sent = client.rows[0]
+				if _, err := rc.AuthorizeDispatch(ctx, sent); err == nil {
+					t.Error("preflight accepted a superseded delivery")
+				}
+			case "expired":
+				clk.Advance(3 * time.Minute)
+			}
+			if _, err := rc.Adapter.Dispatch(ctx, sent); err == nil || len(client.rows) != 2 {
+				t.Fatalf("accepted old delivery, count=%d err=%v", len(client.rows), err)
+			}
+		})
 	}
 }

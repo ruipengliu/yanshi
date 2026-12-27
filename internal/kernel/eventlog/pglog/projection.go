@@ -6,28 +6,38 @@ import (
 	"math"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"google.golang.org/protobuf/proto"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
-	"github.com/ruipengliu/yanshi/internal/kernel/summary/pgsummary"
+	"github.com/ruipengliu/yanshi/internal/kernel/session/snapshotcodec"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 var _ eventlog.ProjectionLoader = (*Log)(nil)
 
-// LoadProjection 在单次 SQL 往返中同时读取墓碑状态、槽位围栏、摘要存在性、可选快照以及锚点及其之后的事件。
+func (l *Log) UsesPool(pool *pgxpool.Pool) bool { return pool != nil && l.pool == pool }
+
+func (l *Log) CoversDeletions(deletions lifecycle.Deletions) bool {
+	d, ok := deletions.(pglifecycle.Deletions)
+	return ok && l.UsesPool(d.Pool)
+}
+
+func (w waking) CoversDeletions(deletions lifecycle.Deletions) bool {
+	return w.l.CoversDeletions(deletions)
+}
+
+// LoadProjection 在单次 SQL 往返中同时读取墓碑状态、槽位围栏、可选快照以及锚点及其之后的事件。
 // 若快照字节损坏或无法与锚点事件对齐，退回全量读取。
 func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (*v2.SessionSnapshot, []*v2.Event, bool, error) {
 	tx, joined, err := pg.Tx(ctx, l.pool)
 	if err != nil {
 		return nil, nil, false, err
 	}
-	l.notifier.WarmChannel(pg.TopicEvents, sessionID)
-	sumGen := pgsummary.SnapshotWriteGen()
-	delGen := pglifecycle.SnapshotMarkGen()
+	l.notifier.WarmChannel(pg.TopicEvents, eventKey(sessionID))
 	query := l.pool.Query
 	if joined {
 		query = tx.Query
@@ -35,8 +45,7 @@ func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnaps
 	rows, err := query(ctx, `WITH meta AS (
 		SELECT
 			EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1) AS deleted,
-			($4::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $4 AND state = 'fenced')) AS fenced,
-			EXISTS (SELECT 1 FROM summary_checkpoints WHERE session_id = $1) AS has_summaries,
+			($4::int >= 0 AND NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $4 AND state <> 'fenced')) AS fenced,
 			snap.seq AS snap_seq,
 			snap.data AS snap_data
 		FROM (SELECT 1) _
@@ -47,10 +56,9 @@ func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnaps
 	SELECT
 		m.deleted,
 		m.fenced,
-		m.has_summaries,
-		CASE WHEN row_number() OVER (ORDER BY e.seq NULLS FIRST) = 1 THEN m.snap_data END,
-		e.data,
-		e.schema_version
+		m.snap_seq,
+		CASE WHEN e.seq = m.snap_seq THEN m.snap_data END,
+		e.seq, e.data, e.schema_version
 	FROM meta m
 	LEFT JOIN LATERAL (
 		SELECT seq, data, schema_version FROM events
@@ -65,140 +73,158 @@ func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnaps
 	}
 	defer rows.Close()
 
-	var deleted, fenced, hasSummaries bool
-	var snapBytes []byte
+	var deleted, fenced bool
+	var snap *v2.SessionSnapshot
+	var snapSeq pgtype.Int8
 	var haveSnap bool
 	var events []*v2.Event
-	var evBytes pgtype.DriverBytes
-	var schemaVer *int16
+	var row eventRow
+	var rowSnap pgtype.DriverBytes
+	dest := []any{&deleted, &fenced, &snapSeq, &rowSnap, &row.seq, &row.data, &row.schema}
+	expected := uint64(1)
 	for rows.Next() {
-		var rowSnap pgtype.DriverBytes
-		if err := rows.Scan(&deleted, &fenced, &hasSummaries, &rowSnap, &evBytes, &schemaVer); err != nil {
+		if err := rows.Scan(dest...); err != nil {
 			return nil, nil, false, err
 		}
-		if !haveSnap && rowSnap != nil {
+		if !haveSnap && snapSeq.Valid {
 			haveSnap = true
-			snapBytes = append([]byte(nil), rowSnap...)
+			// 驱动在下一次 Next 时可复用缓冲区。丢失锚点或校验失败统一退回日志。
+			if rowSnap != nil && snapSeq.Int64 > 0 {
+				expected = uint64(snapSeq.Int64)
+				snap, _ = snapshotcodec.Decode(rowSnap, sessionID, expected)
+			}
 		}
-		if schemaVer == nil {
+		if !row.seq.Valid || (haveSnap && snap == nil) {
 			continue
 		}
-		if *schemaVer != eventSchemaVersion {
-			return nil, nil, false, fmt.Errorf("%w: got %d, want %d (in-place v1->v2 upgrade is not supported)", ErrUnsupportedEventSchema, *schemaVer, eventSchemaVersion)
+		e, err := row.decode(sessionID, expected)
+		if err != nil {
+			return nil, nil, false, err
 		}
-		e := &v2.Event{}
-		if err := proto.Unmarshal(evBytes, e); err != nil {
-			return nil, nil, false, fmt.Errorf("decode event: %w", err)
-		}
+		expected++
 		events = append(events, e)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, false, err
 	}
-	if fenced && joined {
-		if state := pg.SessionState(ctx, l.pool); state != nil && state.LockedSessions[sessionID] {
-			return nil, nil, false, shard.ErrSlotFenced
-		}
+	if fenced {
+		return nil, nil, false, shard.ErrSlotFenced
 	}
 	if deleted && skipIfDeleted {
 		return nil, nil, true, nil
 	}
-	if !deleted && !fenced {
-		if !hasSummaries && sumGen != 0 && delGen != 0 {
-			pg.MarkProjectionSummaryClean(ctx, sumGen, delGen)
-		}
-		if joined {
-			if state := pg.SessionState(ctx, l.pool); state != nil && state.LockedSessions[sessionID] {
-				if state.LiveSessions == nil {
-					state.LiveSessions = make(map[string]bool)
-				}
-				state.LiveSessions[sessionID] = true
-			}
-		}
+	if !deleted && joined {
+		l.markLive(ctx, sessionID)
 	}
 	if !includeSnapshot || !haveSnap {
 		return nil, events, deleted, nil
 	}
-	snap := &v2.SessionSnapshot{}
-	if err := proto.Unmarshal(snapBytes, snap); err != nil ||
-		snap.GetSessionId() != sessionID || snap.GetSeq() == 0 || snap.GetCreated() == nil ||
+	if snap.GetCreated() == nil ||
 		len(events) == 0 || events[0].GetSeq() != snap.GetSeq() || events[0].GetSessionId() != sessionID {
-		all, err := l.Read(ctx, sessionID, 0, 0)
-		return nil, all, deleted, err
+		return l.LoadProjection(ctx, sessionID, false, skipIfDeleted)
 	}
 	return snap, events[1:], deleted, nil
 }
 
 // SyncProjection 在单次 SQL 往返中核验墓碑、槽位围栏和已知锚点 seq，并返回增量事件。
 // 当在已持有统一会话锁的 SessionTx 中验证通过时，将 sid 记入 LiveSessions 避免后续 pgeffect 重复查库。
-func (l *Log) SyncProjection(ctx context.Context, sessionID string, afterSeq uint64) ([]*v2.Event, bool, bool, error) {
+func (l *Log) SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSeq uint64) (eventlog.ProjectionDelta, error) {
+	sessionID := scope.SessionID
 	if afterSeq > math.MaxInt64 {
-		return nil, false, false, fmt.Errorf("pglog: cursor sequence overflows int64")
+		return eventlog.ProjectionDelta{}, fmt.Errorf("pglog: cursor sequence overflows int64")
 	}
 	tx, joined, err := pg.Tx(ctx, l.pool)
 	if err != nil {
-		return nil, false, false, err
+		return eventlog.ProjectionDelta{}, err
 	}
-	l.notifier.WarmChannel(pg.TopicEvents, sessionID)
+	l.notifier.WarmChannel(pg.TopicEvents, eventKey(sessionID))
 	query := l.pool.Query
 	if joined {
 		query = tx.Query
 	}
-	rows, err := query(ctx, `WITH meta AS (
-		SELECT
-			EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1) AS deleted,
-			($3::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $3 AND state = 'fenced')) AS fenced,
-			EXISTS (SELECT 1 FROM events WHERE session_id = $1 AND seq = $2) AS anchor_ok
+	args := append(pglifecycle.VisibilityArgs(scope), int64(afterSeq))
+	rows, err := query(ctx, `WITH visibility AS (`+pglifecycle.VisibilitySQL+`), meta AS (
+		SELECT deleted, fenced,
+			EXISTS (SELECT 1 FROM events WHERE session_id = $1 AND seq = $6) AS anchor_ok,
+			coalesce((SELECT seq FROM session_snapshots WHERE session_id = $1), 0) AS snapshot_seq
+		FROM visibility
 	)
-	SELECT m.deleted, m.fenced, m.anchor_ok, e.data, e.schema_version
+	SELECT m.deleted, m.fenced, m.anchor_ok, m.snapshot_seq, e.seq, e.data, e.schema_version
 	FROM meta m
 	LEFT JOIN LATERAL (
 		SELECT seq, data, schema_version FROM events
-		WHERE session_id = $1 AND seq > $2 AND m.anchor_ok AND NOT m.deleted AND NOT m.fenced
+		WHERE session_id = $1 AND seq > $6 AND m.anchor_ok AND NOT m.deleted AND NOT m.fenced
 		ORDER BY seq
 	) e ON true
-	ORDER BY e.seq NULLS FIRST`, sessionID, int64(afterSeq), pg.SessionSlotArg(sessionID))
+	ORDER BY e.seq NULLS FIRST`, args...)
 	if err != nil {
-		return nil, false, false, err
+		return eventlog.ProjectionDelta{}, err
 	}
 	defer rows.Close()
 
-	var deleted, fenced, anchorOK bool
-	var events []*v2.Event
-	var evBytes pgtype.DriverBytes
-	var schemaVer *int16
+	var delta eventlog.ProjectionDelta
+	var fenced bool
+	var row eventRow
+	dest := []any{&delta.Deleted, &fenced, &delta.AnchorOK, &delta.SnapshotSeq, &row.seq, &row.data, &row.schema}
 	for rows.Next() {
-		if err := rows.Scan(&deleted, &fenced, &anchorOK, &evBytes, &schemaVer); err != nil {
-			return nil, false, false, err
+		if err := rows.Scan(dest...); err != nil {
+			return eventlog.ProjectionDelta{}, err
 		}
-		if schemaVer == nil {
+		if !row.seq.Valid {
 			continue
 		}
-		if *schemaVer != eventSchemaVersion {
-			return nil, false, false, fmt.Errorf("%w: got %d, want %d (in-place v1->v2 upgrade is not supported)", ErrUnsupportedEventSchema, *schemaVer, eventSchemaVersion)
+		e, err := row.decode(sessionID, afterSeq+uint64(len(delta.Events))+1)
+		if err != nil {
+			return eventlog.ProjectionDelta{}, err
 		}
-		e := &v2.Event{}
-		if err := proto.Unmarshal(evBytes, e); err != nil {
-			return nil, false, false, fmt.Errorf("decode event: %w", err)
-		}
-		events = append(events, e)
+		delta.Events = append(delta.Events, e)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, false, err
+		return eventlog.ProjectionDelta{}, err
 	}
 	if fenced {
-		return nil, false, false, shard.ErrSlotFenced
+		return eventlog.ProjectionDelta{}, shard.ErrSlotFenced
 	}
-	if deleted {
-		return nil, anchorOK, true, nil
+	if joined && delta.AnchorOK && !delta.Deleted {
+		l.markLive(ctx, sessionID)
 	}
-	if joined && anchorOK {
-		if state := pg.SessionState(ctx, l.pool); state != nil && state.LockedSessions[sessionID] {
-			if state.LiveSessions == nil {
-				state.LiveSessions = make(map[string]bool)
-			}
-			state.LiveSessions[sessionID] = true
-		}
+	return delta, nil
+}
+
+func (l *Log) markLive(ctx context.Context, sessionID string) {
+	state := pg.SessionState(ctx, l.pool)
+	if state == nil || !state.LockedSessions[sessionID] {
+		return
 	}
-	return events, anchorOK, false, nil
+	if state.LiveSessions == nil {
+		state.LiveSessions = make(map[string]bool)
+	}
+	state.LiveSessions[sessionID] = true
+}
+
+// CheckLiveHead 只取授权所需的三个判定值，不加载快照或事件正文。
+func (l *Log) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, expected uint64) (bool, error) {
+	if expected > math.MaxInt64 {
+		return false, eventlog.ErrConflict
+	}
+	tx, joined, err := pg.Tx(ctx, l.pool)
+	if err != nil {
+		return false, err
+	}
+	query := l.pool.QueryRow
+	if joined {
+		query = tx.QueryRow
+	}
+	args := append(pglifecycle.VisibilityArgs(scope), int64(expected))
+	var deleted, fenced, atHead bool
+	if err := query(ctx, pglifecycle.LiveHeadSQL, args...).Scan(&deleted, &fenced, &atHead); err != nil {
+		return false, err
+	}
+	if fenced {
+		return false, shard.ErrSlotFenced
+	}
+	if !deleted && !atHead {
+		return false, eventlog.ErrConflict
+	}
+	return deleted, nil
 }

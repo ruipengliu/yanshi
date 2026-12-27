@@ -9,6 +9,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -59,29 +60,36 @@ func (s fakeExecService) ExecutionRoot(_ context.Context, _ *session.State, exec
 	return execID, nil, nil
 }
 
-func (s fakeExecService) BuildDecideRequest(ctx context.Context, st *session.State, execID string) (*v2.DecideRequest, error) {
+func (s fakeExecService) BuildDecideRequest(ctx context.Context, st *session.State, execID string, check func(*v2.DecideRequest) error) (*v2.DecideRequest, error) {
 	if s.build != nil {
-		return s.build(ctx, st, execID)
+		req, err := s.build(ctx, st, execID)
+		if err != nil {
+			return nil, err
+		}
+		return req, check(req)
 	}
 	exec := st.Executions.Get(execID)
-	return &v2.DecideRequest{
+	req := &v2.DecideRequest{
 		SessionId: st.SessionID, ExecId: execID, ExecEpoch: exec.ExecEpoch,
 		StateRev: exec.StateRev, FactsThrough: st.Seq,
-	}, nil
+	}
+	return req, check(req)
 }
 
-func (s fakeExecService) SubmitProposal(ctx context.Context, sid string, p *v2.Proposal) (*v2.SubmitProposalResponse, error) {
+func (s fakeExecService) SubmitProposalWithState(ctx context.Context, st *session.State, p *v2.Proposal) (*v2.SubmitProposalResponse, *service.CommittedProposal, error) {
 	if s.submit != nil {
-		return s.submit(ctx, sid, p)
+		res, err := s.submit(ctx, st.SessionID, p)
+		return res, nil, err
 	}
-	return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil
+	return &v2.SubmitProposalResponse{Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED}, nil, nil
 }
 
-func (s fakeExecService) DispatchPendingEffect(ctx context.Context, st *session.State, execID string) (bool, error) {
+func (s fakeExecService) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string, fresh *service.CommittedProposal) (bool, []*v2.Event, error) {
 	if s.dispatch != nil {
-		return s.dispatch(ctx, st, execID)
+		ok, err := s.dispatch(ctx, st, execID)
+		return ok, nil, err
 	}
-	return false, nil
+	return false, nil, nil
 }
 
 func sessionCreated() *v2.Event {

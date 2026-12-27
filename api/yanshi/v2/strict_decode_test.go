@@ -27,3 +27,21 @@ func TestStrictDecodersV2(t *testing.T) {
 		t.Fatalf("expected ContractDecodeError for missing model, got %v", err)
 	}
 }
+
+func TestMandatoryValidatorCannotRewriteContract(t *testing.T) {
+	replace := func(c *v2.MandatoryConstraint) bool { c.Kind = "other"; c.Value[0] = 'z'; return true }
+	raw := []byte(`{"proposalId":"p1","execId":"e1","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"EXECUTION_CONTROL_KIND_DONE"},"mandatory":[{"kind":"one","version":1,"value":"YQ=="}]}`)
+	p, err := v2.DecodeProposalJSON(raw, replace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := p.GetMandatory()[0]
+	if c.Kind != "one" || string(c.Value) != "a" {
+		t.Error("validator rewrote proposal")
+	}
+	c = &v2.MandatoryConstraint{Kind: "one", Version: 1, Value: []byte("a")}
+	req := &v2.DecideRequest{NewFacts: []*v2.Event{{Envelope: &v2.EventEnvelope{Mandatory: []*v2.MandatoryConstraint{c}}}}}
+	if err := v2.ValidateFactConstraints(req, replace); err != nil || c.Kind != "one" || string(c.Value) != "a" {
+		t.Errorf("validator rewrote input fact, err=%v", err)
+	}
+}

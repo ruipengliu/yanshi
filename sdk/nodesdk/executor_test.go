@@ -29,6 +29,21 @@ func ledgers(t *testing.T) map[string]Ledger {
 	return map[string]Ledger{"mem": NewMemLedger(), "file": FileLedger{Dir: t.TempDir()}}
 }
 
+func putBoundRecord(t *testing.T, ledger Ledger, inv *v2.Invoke, result *v2.InvokeResult) {
+	t.Helper()
+	binding, err := invocationBinding(inv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := &Record{State: StateStarted, SessionID: inv.GetSessionId(), CommandBindingSHA256: binding}
+	if result != nil {
+		record.State, record.Result = StateDone, result
+	}
+	if err := ledger.Put(inv.GetCallId(), record); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDuplicateDeliveryExecutesOnce(t *testing.T) {
 	for name, l := range ledgers(t) {
 		t.Run(name, func(t *testing.T) {
@@ -55,8 +70,8 @@ func TestCrashMidExecution(t *testing.T) {
 	for name, l := range ledgers(t) {
 		t.Run(name, func(t *testing.T) {
 			// 模拟上次执行时进程被杀：ledger 停在 started。
-			_ = l.Put("c1", &Record{State: StateStarted})
-			_ = l.Put("c2", &Record{State: StateStarted})
+			putBoundRecord(t, l, &v2.Invoke{CallId: "c1", Capability: "send"}, nil)
+			putBoundRecord(t, l, &v2.Invoke{CallId: "c2", Capability: "read"}, nil)
 			n := 0
 			h := func(context.Context, string) ([]*v2.ContentBlock, error) { n++; return text("ok"), nil }
 			e := NewExecutor(l,
@@ -219,9 +234,7 @@ func checkStartedDeadline(t *testing.T, idempotent bool, elapsed time.Duration) 
 		t.Run(name, func(t *testing.T) {
 			deadline := time.Unix(100, 0)
 			inv := &v2.Invoke{CallId: "c1", Capability: "send", Deadline: timestamppb.New(deadline)}
-			if err := backing.Put(inv.CallId, &Record{State: StateStarted}); err != nil {
-				t.Fatal(err)
-			}
+			putBoundRecord(t, backing, inv, nil)
 			l := &recordingLedger{Ledger: backing}
 			calls := 0
 			e := NewExecutor(l, Capability{
@@ -253,9 +266,7 @@ func TestDoneAfterDeadlineReturnsOriginalReceipt(t *testing.T) {
 			inv := &v2.Invoke{CallId: "c1", Capability: "send", Deadline: timestamppb.New(deadline)}
 			want := &v2.InvokeResult{CallId: inv.CallId, Content: text("sent"),
 				OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum()}
-			if err := backing.Put(inv.CallId, &Record{State: StateDone, Result: want}); err != nil {
-				t.Fatal(err)
-			}
+			putBoundRecord(t, backing, inv, want)
 			l := &recordingLedger{Ledger: backing}
 			e := NewExecutor(l)
 			e.Now = func() time.Time { return deadline.Add(time.Second) }
@@ -297,9 +308,7 @@ func TestDeadlineExpiresDuringStartedPersistence(t *testing.T) {
 				l := &advancingLedger{Ledger: backing, now: time.Unix(100, 0)}
 				inv := &v2.Invoke{CallId: "c1", Capability: "send", Deadline: timestamppb.New(l.now.Add(time.Second))}
 				if tc.initial == StateStarted {
-					if err := backing.Put(inv.CallId, &Record{State: StateStarted}); err != nil {
-						t.Fatal(err)
-					}
+					putBoundRecord(t, backing, inv, nil)
 				}
 				calls := 0
 				e := NewExecutor(l, Capability{
@@ -366,9 +375,7 @@ func TestExecutorStartedAndCompletedStatus(t *testing.T) {
 func TestCrashBeforeCapabilityRemoval(t *testing.T) {
 	for name, ledger := range ledgers(t) {
 		t.Run(name, func(t *testing.T) {
-			if err := ledger.Put("lost", &Record{State: StateStarted}); err != nil {
-				t.Fatal(err)
-			}
+			putBoundRecord(t, ledger, &v2.Invoke{CallId: "lost", Capability: "removed"}, nil)
 			// 升级后能力被移除，无法据此证明旧版本没有执行。
 			for range 2 {
 				result, err := NewExecutor(ledger).Execute(t.Context(), &v2.Invoke{CallId: "lost", Capability: "removed"})

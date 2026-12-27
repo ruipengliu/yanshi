@@ -14,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
@@ -60,17 +61,7 @@ func TestOpenShardsMigrationsAndIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 连接字符串不同也必须拒绝同一个 database。
-	alias := first + " application_name=same-database-alias"
-	if strings.HasPrefix(first, "postgres://") || strings.HasPrefix(first, "postgresql://") {
-		u, err := url.Parse(first)
-		if err != nil {
-			t.Fatal(err)
-		}
-		q := u.Query()
-		q.Set("application_name", "same-database-alias")
-		u.RawQuery = q.Encode()
-		alias = u.String()
-	}
+	alias := withTestDSNParam(t, first, "application_name", "same-database-alias")
 	path = writeShardConfig(t, first, alias)
 	if _, close, err := openShards(ctx, path, 1, false, clock.Real{}, logger); err == nil {
 		close()
@@ -262,4 +253,254 @@ func TestShardSymlinkAtomicReload(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	t.Fatal("symlink atomic swap did not trigger shard config reload")
+}
+
+func TestStorageChecksNotifierBeforeMigration(t *testing.T) {
+	db, other := pgtest.Database(t), pgtest.Database(t)
+	limit := func(dsn string) string { return withTestDSNParam(t, dsn, "pool_max_conns", "1") }
+	for _, tc := range []struct {
+		name, sql, direct string
+		ok                bool
+	}{
+		{"listen_starves_writes", limit(db), "", false},
+		{"different_primary", db, other, false},
+		{"same_primary", limit(db), db, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			_, stop, err := openStorage(ctx, "postgres", tc.sql, tc.direct, 1, true, clock.Real{}, nil)
+			if err == nil {
+				stop()
+			}
+			if (err == nil) != tc.ok {
+				t.Fatalf("storage readiness mismatch, accepted=%v", err == nil)
+			}
+		})
+	}
+}
+
+func TestShardMigrationRejectsMismatchedDirectBeforeWrites(t *testing.T) {
+	first, second, other := pgtest.Database(t), pgtest.Database(t), pgtest.Database(t)
+	path := writeShardConfig(t, first, second)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg wiring.ShardConfig
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Databases[1].DirectDSN = other
+	data, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrateShards(t.Context(), path); err == nil {
+		t.Fatal("accepted unrelated direct database for migration")
+	}
+	for _, dsn := range []string{first, second, other} {
+		pool, err := pg.OpenShard(t.Context(), dsn, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var touched bool
+		err = pool.QueryRow(t.Context(), "SELECT to_regclass('schema_migrations') IS NOT NULL").Scan(&touched)
+		pool.Close()
+		if err != nil || touched {
+			t.Fatalf("migration before verifying all database pairs: touched=%v err=%v", touched, err)
+		}
+	}
+}
+
+func TestShardMigrationChecksAssignedIDsBeforeAnyDDL(t *testing.T) {
+	ctx := t.Context()
+	first, second, fresh := pgtest.Database(t), pgtest.Database(t), pgtest.Database(t)
+	if err := migrateShards(ctx, writeShardConfig(t, first, second)); err != nil {
+		t.Fatal(err)
+	}
+	// 最后一对 SQL 与直连彼此匹配，但数据库已经属于分片 0。
+	if err := migrateShards(ctx, writeShardConfig(t, fresh, first)); err == nil {
+		t.Fatal("reassigned an initialized database")
+	}
+	pool, err := pg.OpenShard(ctx, fresh, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var changed bool
+	if err := pool.QueryRow(ctx, "SELECT to_regclass('schema_migrations') IS NOT NULL").Scan(&changed); err != nil || changed {
+		t.Fatalf("first database migrated despite misassigned peer, changed=%v err=%v", changed, err)
+	}
+}
+
+func TestShardColdStartCannotDrainUnverifiedDatabase(t *testing.T) {
+	ctx := t.Context()
+	first, second := pgtest.Database(t), pgtest.Database(t)
+	if err := migrateShards(ctx, writeShardConfig(t, first, second)); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pg.OpenShard(ctx, second, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, `INSERT INTO event_notifications(channel,payload) VALUES ('verification_probe','test')`); err != nil {
+		t.Fatal(err)
+	}
+	path := writeShardConfig(t, first, second)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg wiring.ShardConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Databases[1].SQLDSN = "postgres://unused@127.0.0.1:1/unavailable?sslmode=disable&connect_timeout=1"
+	raw, err = json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	st, closeAll, err := openShards(ctx, path, 1, false, clock.Real{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeAll()
+	// 未证实与 SQL 指向同一主库时，进程不能在直连目标消费批量通知。
+	observe := time.NewTimer(300 * time.Millisecond)
+	defer observe.Stop()
+	ticks := time.NewTicker(15 * time.Millisecond)
+	defer ticks.Stop()
+	for {
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM event_notifications WHERE channel='verification_probe'").Scan(&n); err != nil || n != 1 {
+			t.Fatalf("drained unverified notification, pending=%d err=%v", n, err)
+		}
+		if st.shardConnections[1].notifier.Ready() {
+			t.Fatal("notifier ready without a matching SQL authority")
+		}
+		select {
+		case <-observe.C:
+			return
+		case <-ticks.C:
+		}
+	}
+}
+
+func TestShardAliasesRejectedBeforeDDL(t *testing.T) {
+	ctx := t.Context()
+	first := pgtest.Database(t)
+	alias, err := url.Parse(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := alias.Query()
+	q.Set("application_name", "second_alias")
+	alias.RawQuery = q.Encode()
+	if err := migrateShards(ctx, writeShardConfig(t, first, alias.String())); err == nil {
+		t.Fatal("aliases accepted as distinct databases")
+	}
+	pool, err := pg.OpenShard(ctx, first, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var changed bool
+	if err := pool.QueryRow(ctx, "SELECT to_regclass('schema_migrations') IS NOT NULL").Scan(&changed); err != nil || changed {
+		t.Fatalf("migration changed an unassigned database with aliases, changed=%v err=%v", changed, err)
+	}
+}
+
+func TestNotifierRevalidatesIdentityAfterDisconnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	first, second := pgtest.Database(t), pgtest.Database(t)
+	st, closeAll, err := openShards(ctx, writeShardConfig(t, first, second), 1, true, clock.Real{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeAll()
+	part := st.shardConnections[1]
+	n := part.notifier
+	wait := func(ready bool) {
+		t.Helper()
+		for n.Ready() != ready && ctx.Err() == nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if n.Ready() != ready {
+			t.Fatalf("want notifier ready=%v", ready)
+		}
+	}
+	wait(true)
+	var original string
+	if err := part.pool.QueryRow(ctx, "SELECT instance_id::text FROM public.shard_identity").Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.pool.Exec(ctx, "UPDATE public.shard_identity SET instance_id=gen_random_uuid()"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.pool.Exec(ctx, "SELECT pg_terminate_backend($1)", n.ListenerPID()); err != nil {
+		t.Fatal(err)
+	}
+	wait(false)
+	if _, err := part.pool.Exec(ctx, `INSERT INTO event_notifications(channel,payload) VALUES ('verification_probe','test')`); err != nil {
+		t.Fatal(err)
+	}
+	// 等待至少一次重连尝试。错误的新身份既不能就绪，也不能让后台投递继续消费。
+	until := time.Now().Add(1500 * time.Millisecond)
+	for time.Now().Before(until) {
+		if n.Ready() {
+			t.Fatal("reconnected to unverified shard")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	var pending int
+	query := "SELECT count(*) FROM event_notifications WHERE channel='verification_probe'"
+	if err := part.pool.QueryRow(ctx, query).Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("unexpected relay on changed identity pending=%d err=%v", pending, err)
+	}
+	if _, err := part.pool.Exec(ctx, "UPDATE public.shard_identity SET instance_id=$1", original); err != nil {
+		t.Fatal(err)
+	}
+	wait(true)
+	if err := part.pool.QueryRow(ctx, query).Scan(&pending); err != nil || pending != 0 {
+		t.Fatalf("relay did not resume after identity restored pending=%d err=%v", pending, err)
+	}
+}
+
+func withTestDSNParam(t *testing.T, dsn, key, value string) string {
+	t.Helper()
+	if !strings.HasPrefix(dsn, "postgres://") && !strings.HasPrefix(dsn, "postgresql://") {
+		return dsn + " " + key + "=" + value
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := u.Query()
+	values.Set(key, value)
+	u.RawQuery = values.Encode()
+	return u.String()
+}
+
+func TestShardWriterRejectsNonDurableConnection(t *testing.T) {
+	dsn := withTestDSNParam(t, pgtest.Database(t), "synchronous_commit", "off")
+	ctx := t.Context()
+	for _, direct := range []bool{false, true} {
+		pool, err := pg.OpenShard(ctx, dsn, direct)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := pool.Ping(ctx); err == nil {
+			t.Errorf("shard writer returned a non-durable connection direct=%v", direct)
+		}
+		pool.Close()
+	}
 }

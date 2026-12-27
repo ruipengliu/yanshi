@@ -51,6 +51,8 @@ go build -o bin/yanshi ./cmd/yanshi
 ./bin/yanshi chat
 ```
 
+**存量部署升级需要停写。** 请先排空任务，逐笔核对尚未确认的外部操作，停掉所有旧写者后再迁移。运行时、网关和 SDK 需要一起升级。详见[升级与验证指南](docs/operations.md)。
+
 生产部署请先独立执行 `yanshi migrate`，再以 `-production`（或声明式 `-config yanshi.yaml`）配合 PostgreSQL、对象存储、JWT 鉴权（静态公钥或业务线级 `jwks_url`）、按角色隔离的密钥、可选 HTTP 策略/沙箱扩展（`-sandbox=http`）与 `deploy/k8s/` 加固清单运行。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -yes` 轮转出站流世代。
 
 ### 高峰时限制排队

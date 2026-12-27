@@ -136,37 +136,30 @@ func WithAccess(ctx context.Context, allows func(businessLine, endUser string) b
 
 // Load 返回 Session 的当前投影；ctx 带有 WithAccess 时同时校验归属。
 func (s *Service) Load(ctx context.Context, sessionID string) (*session.State, error) {
-	st, deleted, deletedChecked, err := s.Store.LoadLive(ctx, sessionID)
+	st, err := s.loadVisible(ctx, sessionID)
+	return st, gone(sessionID, err)
+}
+
+func (s *Service) loadVisible(ctx context.Context, sessionID string) (*session.State, error) {
+	if s.Store == nil || s.Store.Log == nil {
+		return nil, ErrExecutionConfiguration
+	}
+	st, err := s.Store.LoadLive(ctx, sessionID, s.Deletions)
 	if err != nil {
 		return nil, err
 	}
-	if deleted {
+	if !hasSessionAccess(ctx, st) {
 		return nil, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
-	}
-	if st.Created == nil {
-		return nil, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
-	}
-	if allows, _ := ctx.Value(accessKey{}).(func(string, string) bool); allows != nil && !allows(st.Created.GetBusinessLine(), st.Created.GetEndUser()) {
-		return nil, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
-	}
-	// 有删除记录的 Session 对外不可见，即使清理尚未完成。
-	if s.Deletions != nil && (!deletedChecked || !isIntegratedDeletions(s.Deletions)) {
-		if gone, err := lifecycle.Deleted(ctx, s.Deletions, sessionID); err != nil || gone {
-			if gone {
-				return nil, fmt.Errorf("%w: session %s", ErrNotFound, sessionID)
-			}
-			return nil, err
-		}
 	}
 	return st, nil
 }
 
-func isIntegratedDeletions(d lifecycle.Deletions) bool {
-	if d == nil {
-		return true
+func hasSessionAccess(ctx context.Context, st *session.State) bool {
+	if st == nil || st.Created == nil {
+		return false
 	}
-	intg, ok := d.(interface{ IntegratedWithSessionShard() bool })
-	return ok && intg.IntegratedWithSessionShard()
+	allows, _ := ctx.Value(accessKey{}).(func(string, string) bool)
+	return allows == nil || allows(st.Created.GetBusinessLine(), st.Created.GetEndUser())
 }
 
 // gone 把"日志已被删除"转换为不存在。

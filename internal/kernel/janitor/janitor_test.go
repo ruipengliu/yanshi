@@ -2,6 +2,7 @@ package janitor_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
@@ -275,5 +277,47 @@ func TestParentDeletionDuringDelegationKeepsReason(t *testing.T) {
 				t.Fatalf("child race: %+v, %v", tomb, err)
 			}
 		})
+	}
+}
+
+func TestDeleteRevokesLeaseBeforeExternalCleanupWithoutLogAppend(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	sid := e.session(t, "day")
+	st, err := e.core.Store.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.core.Store.CommitAndWake(ctx, st, &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "v1"}}}); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := e.stors.Queue.Claim(ctx, "w", time.Minute, workqueue.Pool{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.core.Service.Delete(ctx, sid, "end_user", ""); err != nil {
+		t.Fatal(err)
+	}
+	// 删除记录生效后，即使是清理器也不能再尝试追加中断事件。
+	oldIDs := e.core.Store.IDs
+	idsUsed := 0
+	e.core.Store.IDs = func() string { idsUsed++; return oldIDs() }
+	checked := false
+	j := e.core.Janitor("j", sandbox.NewFake(), nil, 0)
+	j.BeforeStage = func(ctx context.Context, stage string) {
+		if stage != "forget" {
+			return
+		}
+		checked = true
+		if err := e.stors.Queue.Renew(ctx, lease, time.Minute); !errors.Is(err, workqueue.ErrLeaseLost) {
+			t.Errorf("worker still holds lease before device cleanup: %v", err)
+		}
+		if idsUsed != 0 {
+			t.Errorf("allocated %d event IDs after deletion", idsUsed)
+		}
+	}
+	drain(t, j)
+	if !checked {
+		t.Fatal("device cleanup was not reached")
 	}
 }

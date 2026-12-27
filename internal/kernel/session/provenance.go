@@ -304,6 +304,29 @@ func computeSessionBase(s *State) policy.TaintContext {
 	return clipTaint(policy.Merge(base, TaintFromEnvelope(s.compactedDisclosure)))
 }
 
+func inputSourceID(e *v2.Event, untrusted bool) string {
+	id := e.GetInputAccepted().GetInputId()
+	if id == "" || capname.IsScheduleInput(id) || (e.GetEnvelope() == nil && !untrusted) {
+		return ""
+	}
+	return id
+}
+
+// InputSourcesThrough 只引用可由已持久化信封直接还原的普通输入，按日志顺序排列。
+// 没有信封、依赖上下文才能判定的来源由效果单独保存。Inputs 仅含近期窗口，不能用来追溯。
+func (s *State) InputSourcesThrough(through uint64) []string {
+	var ids []string
+	for _, e := range s.History {
+		if e.GetSeq() == 0 || e.GetSeq() > through {
+			continue
+		}
+		if id := inputSourceID(e, false); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
 func historyEventTaintWithSchedule(e *v2.Event, schedules map[string]*Schedule) policy.TaintContext {
 	part := historyEventTaint(e)
 	if m := e.GetInputAccepted(); m != nil {
@@ -313,7 +336,7 @@ func historyEventTaintWithSchedule(e *v2.Event, schedules map[string]*Schedule) 
 				part = policy.Merge(part, TaintFromEnvelope(item.Envelope))
 			}
 		}
-		if id := m.GetInputId(); id != "" && !capname.IsScheduleInput(id) && (e.GetEnvelope() != nil || part.Untrusted()) {
+		if id := inputSourceID(e, part.Untrusted()); id != "" {
 			part.Sources = append(part.Sources, policy.SourceRef{Kind: "input", ID: id})
 		}
 	}

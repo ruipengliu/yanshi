@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
 
@@ -212,10 +214,38 @@ type Evidence struct {
 
 // Receipt 只保存已核对归属的证据。AfterClose 属于接收时上下文，可以在重复回执之间改变。
 type Receipt struct {
-	DispatchEpoch int64
-	Outcome       OutcomeKnowledge
-	Cancel        CancelDisposition
-	EvidenceRef   string
+	DispatchEpoch  int64
+	Outcome        OutcomeKnowledge
+	Cancel         CancelDisposition
+	EvidenceRef    string
+	MetadataSHA256 string
+}
+
+// 标签按集合比较。元数据只保存用于判等的摘要，避免在回执表复制用户标签。
+// 缺少全部元数据时保留空串，使本地输出的原子写入与通用转移路径一致。
+func (ev Evidence) receipt(cancel CancelDisposition) (Receipt, error) {
+	r := Receipt{DispatchEpoch: ev.DispatchEpoch, Outcome: ev.Outcome, Cancel: cancel, EvidenceRef: ev.EvidenceRef}
+	if ev.EvidenceSHA256 == "" && ev.EvidenceMediaType == "" && !ev.Untrusted && len(ev.Labels) == 0 {
+		return r, nil
+	}
+	if ev.EvidenceSHA256 != "" && !validDigest(ev.EvidenceSHA256) || !utf8.ValidString(ev.EvidenceMediaType) {
+		return Receipt{}, ErrInvalid
+	}
+	labels, err := policy.NormalizeLabels(ev.Labels)
+	if err != nil {
+		return Receipt{}, errors.Join(ErrInvalid, err)
+	}
+	payload, err := json.Marshal(struct {
+		SHA256    string   `json:"sha256"`
+		MediaType string   `json:"media_type"`
+		Untrusted bool     `json:"untrusted"`
+		Labels    []string `json:"labels,omitempty"`
+	}{ev.EvidenceSHA256, ev.EvidenceMediaType, ev.Untrusted, labels})
+	if err != nil {
+		return Receipt{}, err
+	}
+	r.MetadataSHA256 = digest(payload)
+	return r, nil
 }
 
 type Dispatch struct {

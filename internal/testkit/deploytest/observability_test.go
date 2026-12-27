@@ -34,6 +34,7 @@ func TestObservability(t *testing.T) {
 	metrics.UsageRecordErrors.WithLabelValues()
 	metrics.ReconcileErrors.WithLabelValues("demo")
 	metrics.CommitConflicts.WithLabelValues()
+	metrics.EventRelayDelay.WithLabelValues()
 	defer metrics.RegisterPool(func() (int32, int32, int32, int64, int64, time.Duration) {
 		return 0, 0, 1, 0, 0, 0
 	})()

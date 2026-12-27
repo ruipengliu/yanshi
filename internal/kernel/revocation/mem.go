@@ -5,6 +5,8 @@ import (
 	"maps"
 	"sync"
 	"time"
+
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
 
 type Mem struct {
@@ -52,6 +54,24 @@ func (m *Mem) Get(_ context.Context, k Key) (Record, bool, error) {
 	defer m.mu.Unlock()
 	r, ok := m.rows[k]
 	return r, ok, nil
+}
+
+func (m *Mem) Barriers(ctx context.Context, bl, eu string, refs []Ref, _ lifecycle.EndUserDeletions) (BarrierSet, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return BarrierSet{}, err
+	}
+	var out map[Ref]Barrier
+	for _, ref := range refs {
+		if rec, ok := m.rows[Key{BusinessLine: bl, EndUser: eu, Kind: ref.Kind, ID: ref.ID}]; ok {
+			if out == nil {
+				out = make(map[Ref]Barrier)
+			}
+			out[ref] = Barrier{MinValidEpoch: rec.MinValidEpoch, Reason: rec.Reason}
+		}
+	}
+	return BarrierSet{Sources: out}, nil
 }
 
 func (m *Mem) DeleteSessionForEndUser(_ context.Context, eu, sid string) error {
