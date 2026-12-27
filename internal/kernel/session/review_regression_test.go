@@ -11,6 +11,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
 
 // TestSnapshotCoversEveryField 用反射守护 State 及嵌套结构体的每个持久化字段都被 Snapshot/FromSnapshot 完整覆盖。
@@ -37,7 +38,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 		compactedDisclosure: &v2.EventEnvelope{DataLabels: []string{"origin:bl:ext"}},
 		Target:              &v2.TargetRef{TargetId: "t1", Version: "v2"},
 		SupersededExecs:     map[string]bool{"old-exec": true},
-		History:             []*v2.Event{toolEv},
+		ContextFacts:        []*v2.Event{toolEv},
 		streamToolRequests:  map[streamToolRequestKey]struct{}{{streamID: "st-1", generation: 1, providerToolCallID: "ptc-1"}: {}},
 		pendingCallTools:    map[string]*v2.Event{"ev-tool-1": toolEv},
 		Closed:              &v2.SessionClosed{By: "user", Reason: "done"},
@@ -80,7 +81,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 		}, Execution{ExecID: "finished", RootExecID: "finished", Status: ExecutionDone, FirstResultSeq: 7}),
 		EffectStates: NewEffectIndex(map[string]EffectTrack{
 			"eff-1": {
-				Dispatched: true, Disclosure: []byte(`{"ok":true}`),
+				Dispatched: true, disclosure: []byte(`{"ok":true}`),
 				Approval:          &v2.ApprovalRequested{ExecId: "exec-1", EffectId: "eff-1", Deadline: timestamppb.New(now.Add(time.Minute))},
 				Decision:          &v2.ApprovalDecided{ExecId: "exec-1", EffectId: "eff-1", Approved: true, By: "u"},
 				OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING,
@@ -208,7 +209,7 @@ func TestSnapshotPendingCallToolsKeyMatchesReduce(t *testing.T) {
 func TestCorruptSnapshotFallsBackToFullReplay(t *testing.T) {
 	ctx := context.Background()
 	log := memlog.New()
-	if _, err := log.Append(ctx, "s", 0, nil, build(created(), requested("r1"))...); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, build(created(), requested("r1"))...); err != nil {
 		t.Fatal(err)
 	}
 	snaps := NewMemSnapshots()

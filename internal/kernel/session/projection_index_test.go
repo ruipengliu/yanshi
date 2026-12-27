@@ -38,7 +38,7 @@ func TestEffectBranchesAndLateReceipt(t *testing.T) {
 		{late, true, v2.CancelDisposition_CANCEL_DISPOSITION_CANCEL_REQUESTED, v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED},
 	} {
 		tr := tc.st.EffectStates.Get("new")
-		if tr.Dispatched != tc.dispatched || tr.CancelDisposition != tc.cancel || tr.OutcomeKnowledge != tc.outcome || string(tr.Disclosure) != "{}" {
+		if tr.Dispatched != tc.dispatched || tr.CancelDisposition != tc.cancel || tr.OutcomeKnowledge != tc.outcome || string(tr.disclosure) != "{}" {
 			t.Fatalf("wrong branch state for %v/%v", tc.cancel, tc.outcome)
 		}
 		restored, err := FromSnapshot(tc.st.Snapshot())

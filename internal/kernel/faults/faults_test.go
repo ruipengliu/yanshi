@@ -113,3 +113,26 @@ func TestModelFaults(t *testing.T) {
 		t.Fatalf("moderation: %v", err)
 	}
 }
+
+func TestCutCannotMaskAttemptDenial(t *testing.T) {
+	in := &Injector{}
+	if _, err := in.Add(Rule{Kind: ModelStreamCut, Count: 1}); err != nil {
+		t.Fatal(err)
+	}
+	m := Model{Next: textModel{"private-response"}, Injector: in}
+	g := &model.Guard{Provider: m, Limits: model.Limits{Retries: 1}}
+	var attempts int
+	denied := errors.New("private-authority")
+	_, err := model.GenerateChecked(t.Context(), g, &model.Request{Model: "m"}, func(model.Delta) { t.Error("unexpected disclosure") }, func(context.Context) error {
+		attempts++
+		// 拒绝在故障注入之后、实际传输之前生效。
+		_, recent := in.Snapshot()
+		if len(recent) != 1 {
+			t.Error("checked before injection")
+		}
+		return denied
+	})
+	if !errors.Is(err, denied) || attempts != 1 {
+		t.Errorf("checks=%d err=%v", attempts, err)
+	}
+}

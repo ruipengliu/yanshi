@@ -28,7 +28,7 @@ func loadOutboxTokens(path string) (*outbox.TokenCodec, error) {
 	}
 	data, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-supplied CLI config path
 	if err != nil {
-		return nil, fmt.Errorf("read outbox key file: %w", err)
+		return nil, fmt.Errorf("cannot read -outbox-v2-keys")
 	}
 	var config outbox.TokenConfig
 	if err := json.Unmarshal(data, &config); err != nil {
@@ -48,7 +48,7 @@ func outboxCmd(args []string) error {
 	case "rotate-epoch":
 		return outboxRotateEpochCmd(args[1:], os.Stdout)
 	default:
-		return fmt.Errorf("unknown outbox subcommand %q (rotate-epoch)", args[0])
+		return errors.New("unknown outbox subcommand (rotate-epoch)")
 	}
 }
 
@@ -58,7 +58,7 @@ func outboxRotateEpochCmd(args []string, out io.Writer) error {
 	shards := cli.PrivateString(fs, "shards", os.Getenv("YANSHI_SHARDS"), "分片部署配置 JSON（按 DirectDSN 逐片轮转）")
 	dsn := cli.PrivateString(fs, "pg-dsn", cli.EnvOr("YANSHI_PG_LISTEN_DSN", os.Getenv("YANSHI_PG_DSN")), "单库直连 PostgreSQL DSN")
 	yes := fs.Bool("yes", false, "确认轮转 outbox_stream 世代（会使既有消费游标失效，仅在 PITR 恢复后执行）")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlags(fs, args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}

@@ -10,6 +10,7 @@ import (
 )
 
 // 权威查询必须先确认本库归属。即使查不到撤回记录或删除屏障，也不能跳过检查。
+// 独立查询只做只读操作。已加入事务时后续还可能写入，必须遵循写者的行锁顺序。
 // pgx 批处理把两个语句放在同一事务、一次往返内，第二条语句的快照在加锁之后取得。
 func readUser[T any](ctx context.Context, pool *pgxpool.Pool, user string, decode func(pgx.Rows) (T, error), query string, args ...any) (T, error) {
 	var zero, out T
@@ -22,7 +23,7 @@ func readUser[T any](ctx context.Context, pool *pgxpool.Pool, user string, decod
 		send = tx.SendBatch
 	}
 	var batch pgx.Batch
-	batch.Queue("SELECT yanshi_guard_slot($1)", shard.Hash(user))
+	batch.Queue("SELECT yanshi_guard_user_read($1, $2)", shard.Hash(user), joined)
 	batch.Queue(query, args...).Query(func(rows pgx.Rows) error {
 		var err error
 		out, err = decode(rows)

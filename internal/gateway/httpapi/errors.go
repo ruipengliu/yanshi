@@ -52,9 +52,11 @@ const (
 
 // 出站流的客户端据此选择恢复路径，错误文字可独立演进。
 const (
-	reasonOutboxFilterChanged = "outbox_filter_changed"
-	reasonOutboxEpochChanged  = "outbox_epoch_changed"
-	reasonOutboxCursorExpired = "outbox_cursor_expired"
+	reasonOutboxFilterChanged    = "outbox_filter_changed"
+	reasonOutboxEpochChanged     = "outbox_epoch_changed"
+	reasonOutboxCursorExpired    = "outbox_cursor_expired"
+	reasonOutboxSessionMissing   = "outbox_session_not_found"
+	reasonOutboxUnknownPartition = "outbox_unknown_partition"
 )
 
 type errorResponse struct {
@@ -67,66 +69,85 @@ type errorResponse struct {
 // errForbidden 用于调用方自报的身份与令牌不符；访问别人的资源则返回 404，不泄露其存在。
 var errForbidden = errors.New("forbidden")
 
+// 错误链保留给内核做恢复判断。对外只使用匹配到的公开哨兵，不能回显包装文字或并列的存储故障。
+// 多个错误同时成立时优先使用排在前面的分类。
+type errorRule struct {
+	cause  error
+	status int
+	code   string
+	reason string
+}
+
+func classifyError(err error, rules []errorRule) (int, errorResponse) {
+	for _, rule := range rules {
+		if errors.Is(err, rule.cause) {
+			return rule.status, errorResponse{Error: rule.cause.Error(), Code: rule.code, Reason: rule.reason}
+		}
+	}
+	return http.StatusInternalServerError, errorResponse{Error: "request failed", Code: codeInternal}
+}
+
+var requestErrors = []errorRule{
+	{shard.ErrUnavailable, http.StatusServiceUnavailable, codeShardUnavailable, ""},
+	{session.ErrGone, http.StatusNotFound, codeNotFound, ""},
+	{service.ErrPrepareUnavailable, http.StatusServiceUnavailable, codeUnavailable, ""},
+	{service.ErrNotFound, http.StatusNotFound, codeNotFound, ""},
+	{shard.ErrInvalidID, http.StatusNotFound, codeNotFound, ""},
+	{errForbidden, http.StatusForbidden, codeForbidden, ""},
+	{policy.ErrDenied, http.StatusForbidden, codeForbidden, ""},
+	{grant.ErrDenied, http.StatusForbidden, codeForbidden, ""},
+	{service.ErrInvalid, http.StatusBadRequest, codeInvalidArgument, ""},
+	{artifact.ErrReservedType, http.StatusBadRequest, codeInvalidArgument, ""},
+	{grant.ErrInvalid, http.StatusBadRequest, codeInvalidArgument, ""},
+	{target.ErrInvalid, http.StatusBadRequest, codeInvalidArgument, ""},
+	{service.ErrSourceErased, http.StatusGone, codeSourceErased, ""},
+	{usage.ErrBudgetExceeded, http.StatusConflict, codeBudgetExceeded, ""},
+	{service.ErrConflict, http.StatusConflict, codeConflict, ""},
+	{service.ErrInteractionIndexNotReady, http.StatusServiceUnavailable, codeInteractionIndex, ""},
+	{service.ErrInputIndexNotReady, http.StatusServiceUnavailable, codeInputIndexNotReady, ""},
+	{artifact.ErrNotFound, http.StatusNotFound, codeNotFound, ""},
+	{grant.ErrNotFound, http.StatusNotFound, codeNotFound, ""},
+	{target.ErrNotFound, http.StatusNotFound, codeNotFound, ""},
+	{artifact.ErrUnavailable, http.StatusServiceUnavailable, codeUnavailable, ""},
+	{artifact.ErrTooLarge, http.StatusRequestEntityTooLarge, codeTooLarge, ""},
+	{moderation.ErrRejected, http.StatusUnprocessableEntity, codeModerationRejected, ""},
+	{speech.ErrNotConfigured, http.StatusNotImplemented, codeNotImplemented, ""},
+	{speech.ErrProvider, http.StatusBadGateway, codeProviderError, ""},
+	{speech.ErrUnavailable, http.StatusServiceUnavailable, codeUnavailable, ""},
+	{moderation.ErrUnavailable, http.StatusServiceUnavailable, codeModerationUnavailable, ""},
+	{model.ErrBusy, http.StatusTooManyRequests, codeRateLimited, ""},
+	{speech.ErrTimeout, http.StatusGatewayTimeout, codeTimeout, ""},
+	{context.DeadlineExceeded, http.StatusGatewayTimeout, codeTimeout, ""},
+	{service.ErrOverloaded, http.StatusServiceUnavailable, codeOverloaded, ""},
+	{usage.ErrExceeded, http.StatusTooManyRequests, codeQuotaExceeded, ""},
+}
+
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	_, sharded := s.Outbox.(outbox.Shards)
-	status := http.StatusInternalServerError
-	body := errorResponse{Code: codeInternal}
-	switch {
-	case errors.Is(err, shard.ErrUnavailable):
-		status, body.Code = http.StatusServiceUnavailable, codeShardUnavailable
-	case errors.Is(err, session.ErrGone):
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: service.ErrNotFound.Error(), Code: codeNotFound})
-		return
-	case errors.Is(err, service.ErrPrepareUnavailable):
+	status, body := classifyError(err, requestErrors)
+	switch body.Code {
+	case codeNotFound:
+		// 无法解析、无权读取、已删除和从未存在对普通请求不可区分。
+		body.Error = service.ErrNotFound.Error()
+	case codeUnavailable:
+		if errors.Is(err, service.ErrPrepareUnavailable) {
+			w.Header().Set("Retry-After", "1")
+		}
+	case codeInteractionIndex:
 		w.Header().Set("Retry-After", "1")
-		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: service.ErrPrepareUnavailable.Error(), Code: codeUnavailable})
-		return
-	case errors.Is(err, service.ErrNotFound), errors.Is(err, shard.ErrInvalidID):
-		// 无法解析的 ID 不可能指向任何对象，按不存在处理。
-		status, body.Code = http.StatusNotFound, codeNotFound
-	case errors.Is(err, errForbidden), errors.Is(err, policy.ErrDenied), errors.Is(err, grant.ErrDenied):
-		status, body.Code = http.StatusForbidden, codeForbidden
-	case errors.Is(err, service.ErrInvalid), errors.Is(err, artifact.ErrReservedType), errors.Is(err, grant.ErrInvalid), errors.Is(err, target.ErrInvalid):
-		status, body.Code = http.StatusBadRequest, codeInvalidArgument
-	case errors.Is(err, service.ErrSourceErased):
-		status, body.Code = http.StatusGone, codeSourceErased
-	case errors.Is(err, usage.ErrBudgetExceeded):
-		status, body.Code = http.StatusConflict, codeBudgetExceeded
-	case errors.Is(err, service.ErrConflict):
-		status, body.Code = http.StatusConflict, codeConflict
-	case errors.Is(err, service.ErrInteractionIndexNotReady):
-		status, body.Code = http.StatusServiceUnavailable, codeInteractionIndex
-		w.Header().Set("Retry-After", "1")
-	case errors.Is(err, service.ErrInputIndexNotReady):
-		status, body.Code = http.StatusServiceUnavailable, codeInputIndexNotReady
-	case errors.Is(err, artifact.ErrNotFound), errors.Is(err, grant.ErrNotFound), errors.Is(err, target.ErrNotFound):
-		status, body.Code = http.StatusNotFound, codeNotFound
-	case errors.Is(err, artifact.ErrTooLarge):
-		status, body.Code = http.StatusRequestEntityTooLarge, codeTooLarge
-	case errors.Is(err, moderation.ErrRejected):
-		status, body.Code = http.StatusUnprocessableEntity, codeModerationRejected
-	case errors.Is(err, speech.ErrNotConfigured):
-		status, body.Code = http.StatusNotImplemented, codeNotImplemented
-	case errors.Is(err, speech.ErrProvider):
-		status, body.Code = http.StatusBadGateway, codeProviderError
-	case errors.Is(err, speech.ErrUnavailable):
-		status, body.Code = http.StatusServiceUnavailable, codeUnavailable
-	case errors.Is(err, moderation.ErrUnavailable):
-		status, body.Code = http.StatusServiceUnavailable, codeModerationUnavailable
-	case errors.Is(err, model.ErrBusy):
-		status, body.Code = http.StatusTooManyRequests, codeRateLimited
-	case errors.Is(err, speech.ErrTimeout), errors.Is(err, context.DeadlineExceeded):
-		status, body.Code = http.StatusGatewayTimeout, codeTimeout
-	case errors.Is(err, service.ErrOverloaded):
-		status, body.Code = http.StatusServiceUnavailable, codeOverloaded
+	case codeConflict:
+		var reason *service.ReasonError
+		if errors.As(err, &reason) {
+			body.Reason = reason.Reason
+		}
+	case codeOverloaded:
 		var ov *service.OverloadedError
 		if errors.As(err, &ov) {
 			w.Header().Set("Retry-After", strconv.Itoa(max(int(math.Ceil(time.Until(ov.RetryAt).Seconds())), 1)))
 		}
-	case errors.Is(err, usage.ErrExceeded):
-		status, body.Code = http.StatusTooManyRequests, codeQuotaExceeded
+	case codeQuotaExceeded:
 		var ex *usage.ExceededError
-		if errors.As(err, &ex) {
+		if errors.As(err, &ex) && ex.Period != nil {
 			secs := int(math.Ceil(time.Until(ex.Period.ResetAt).Seconds()))
 			w.Header().Set("Retry-After", strconv.Itoa(max(secs, 1)))
 			body.Quota = ex.Period
@@ -139,17 +160,8 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "shard_unavailable", Code: codeShardUnavailable})
 		return
 	}
-	if status == http.StatusInternalServerError {
-		if s.Logger != nil {
-			s.Logger.Error("request failed", "err_code", tracing.ErrorCode(err))
-		}
-		body.Error = "request failed"
-	} else {
-		body.Error = err.Error()
-	}
-	var reason *service.ReasonError
-	if errors.As(err, &reason) {
-		body.Reason = reason.Reason
+	if status == http.StatusInternalServerError && s.Logger != nil {
+		s.Logger.Error("request failed", "err_code", tracing.ErrorCode(err))
 	}
 	writeJSON(w, status, body)
 }

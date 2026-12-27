@@ -1,0 +1,32 @@
+{
+  "view": {"topologyVersion":"v","singlePartition":true,"partitions":[{"handle":"p","status":1,"recoveryToken":"safe"}]},
+  "starts": [
+    {"name":"fresh","cursor":""},
+    {"name":"epoch","cursor":"old","status":410,"error":{"code":"gone","reason":"outbox_epoch_changed"}},
+    {"name":"expired","cursor":"old","status":410,"error":{"code":"gone","reason":"outbox_cursor_expired"}}
+  ],
+  "pages": [
+    {"owner":"u","response":{"nextSession":"a"}},
+    {"owner":"u","afterSession":"a","response":{"sessionIds":["s"]}},
+    {"session":"s","after":"0","response":{"throughSeq":"2","more":true,"snapshotSeq":"4","facts":[{"sessionId":"s","seq":"2"}]}},
+    {"session":"s","after":"2","snapshot":"4","response":{"throughSeq":"4","snapshotSeq":"4","facts":[{"sessionId":"s","seq":"3"}]}},
+    {"session":"t","after":"0","response":{"outOfPartition":true}},
+    {"session":"z","after":"0","status":404,"response":{"code":"not_found","reason":"outbox_session_not_found"}}
+  ],
+  "page": {"events":[{"envelopeId":"d","businessLine":"bl","sessionId":"z","kind":"session_deleted"}],"nextToken":"next"},
+  "invalid": [
+    {"name":"oversized-directory","index":0,"response":{"sessionIds":["a","b","c"]}},
+    {"name":"scan-beyond-page","index":2,"response":{"throughSeq":"3","more":true,"snapshotSeq":"4"}},
+    {"name":"mixed-account","index":0,"response":{"sessionIds":["s"],"throughSeq":"7"}},
+    {"name":"stalled-account","index":1,"response":{"nextSession":"a"}},
+    {"name":"backwards-account","index":1,"response":{"sessionIds":["s","b"]}},
+    {"name":"mixed-session","index":2,"response":{"throughSeq":"1","snapshotSeq":"1","sessionIds":["s"]}},
+    {"name":"mismatched-fact","index":2,"response":{"throughSeq":"1","snapshotSeq":"1","facts":[{"sessionId":"other","seq":"1"}]}},
+    {"name":"duplicate-fact","index":2,"response":{"throughSeq":"2","snapshotSeq":"2","facts":[{"sessionId":"s","seq":"1"},{"sessionId":"s","seq":"1"}]}},
+    {"name":"stalled-facts","index":2,"response":{"more":true,"snapshotSeq":"2"}},
+    {"name":"changed-snapshot","index":3,"response":{"throughSeq":"5","snapshotSeq":"5"}},
+    {"name":"false-end","index":3,"response":{"throughSeq":"3","snapshotSeq":"4"}},
+    {"name":"mixed-absence","index":4,"response":{"outOfPartition":true,"throughSeq":"1","snapshotSeq":"1"}},
+    {"name":"unconfirmed-absence","index":5,"status":404,"response":{"code":"not_found"}}
+  ]
+}

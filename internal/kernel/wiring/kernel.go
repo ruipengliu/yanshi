@@ -312,6 +312,7 @@ func (k *Kernel) initDisclosure() {
 		evaluator.CheckSnapshotSource = k.Service.CheckSnapshotSource
 	}
 	k.Service.Policy = evaluator
+	k.Service.AcceptRelay = opts.Security.AcceptRelay
 	k.Delegator.Policy = evaluator
 	if stores.Revocations != nil {
 		summaryCheck := revocation.Checker{

@@ -26,6 +26,7 @@ import (
 
 var (
 	ErrNotFound     = errors.New("artifact: not found")
+	ErrUnavailable  = errors.New("artifact: content store unavailable")
 	ErrTooLarge     = errors.New("artifact: too large")
 	ErrReservedType = errors.New("artifact: reserved media type")
 )
@@ -149,6 +150,9 @@ func (l *limitReader) Read(p []byte) (int, error) {
 
 // Put 写入一个新工件。mimeType 为空时按文件名扩展名、再按内容推断。
 func (s *Service) Put(ctx context.Context, sessionID, name, mimeType string, r io.Reader) (*Meta, error) {
+	if s.Blobs == nil {
+		return nil, ErrUnavailable
+	}
 	if sessionID == "" {
 		return nil, errors.New("artifact: session is required")
 	}
@@ -208,6 +212,9 @@ func (s *Service) Put(ctx context.Context, sessionID, name, mimeType string, r i
 // PutImmutable 供可重放的内部写入使用。同一 Session、文件名、类型和内容只对应一个工件。
 // 同键并发写入的字节完全相同，单个请求失败时不能清除另一个请求已提交的对象。
 func (s *Service) PutImmutable(ctx context.Context, sid, name, mediaType string, data []byte) (*Meta, error) {
+	if s.Blobs == nil {
+		return nil, ErrUnavailable
+	}
 	max := s.MaxSize
 	if max == 0 {
 		max = DefaultMaxSize
@@ -255,6 +262,9 @@ func (s *Service) PutImmutable(ctx context.Context, sid, name, mediaType string,
 // Session，按 Session 删除互不影响。dstID 由调用方确定性地推导，重复调用返回已有的副本，派发与回写因此幂等。
 // 顺序同 Put：先复制内容、再建元数据、再先写后查目标 Session 的删除记录。
 func (s *Service) Copy(ctx context.Context, srcSession, srcID, dstSession, dstID string) (*Meta, error) {
+	if s.Blobs == nil {
+		return nil, ErrUnavailable
+	}
 	if m, err := s.Meta.Get(ctx, dstSession, dstID); err == nil {
 		return s.attachment(ctx, m)
 	} else if !errors.Is(err, ErrNotFound) {
@@ -312,6 +322,9 @@ func (s *Service) DeleteSession(ctx context.Context, sessionID string) error {
 }
 
 func (s *Service) delete(ctx context.Context, sessionID, id string) error {
+	if s.Blobs == nil {
+		return ErrUnavailable
+	}
 	if err := s.Blobs.Delete(ctx, id); err != nil {
 		return err
 	}
@@ -395,6 +408,9 @@ func (s *Service) Open(ctx context.Context, sessionID, id string) (*Meta, io.Rea
 	if _, err := s.Stat(ctx, sessionID, id); err != nil {
 		return nil, nil, err
 	}
+	if s.Blobs == nil {
+		return nil, nil, ErrUnavailable
+	}
 	rc, err := s.Blobs.Get(ctx, id)
 	if err != nil {
 		return nil, nil, err
@@ -472,6 +488,9 @@ func (s *Service) ReadExactSnapshot(ctx context.Context, sid, ref string) ([]byt
 	}
 	if m.MimeType != exactSnapshotType {
 		return nil, ErrNotFound
+	}
+	if s.Blobs == nil {
+		return nil, ErrUnavailable
 	}
 	rc, err := s.Blobs.Get(ctx, id)
 	if err != nil {

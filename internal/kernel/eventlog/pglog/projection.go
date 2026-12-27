@@ -32,33 +32,42 @@ func (w waking) CoversDeletions(deletions lifecycle.Deletions) bool {
 
 // LoadProjection 在单次 SQL 往返中同时读取墓碑状态、槽位围栏、可选快照以及锚点及其之后的事件。
 // 若快照字节损坏或无法与锚点事件对齐，退回全量读取。
-func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (*v2.SessionSnapshot, []*v2.Event, bool, error) {
+func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (eventlog.Projection, error) {
 	tx, joined, err := pg.Tx(ctx, l.pool)
 	if err != nil {
-		return nil, nil, false, err
+		return eventlog.Projection{}, err
 	}
 	l.notifier.WarmChannel(pg.TopicEvents, eventKey(sessionID))
 	query := l.pool.Query
 	if joined {
 		query = tx.Query
 	}
-	rows, err := query(ctx, `WITH meta AS (
+	rows, err := query(ctx, `WITH meta AS MATERIALIZED (
 		SELECT
 			EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1) AS deleted,
 			($4::int >= 0 AND NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $4 AND state <> 'fenced')) AS fenced,
 			snap.seq AS snap_seq,
-			snap.data AS snap_data
+			snap.data AS snap_data, owner.business_line, owner.end_user
 		FROM (SELECT 1) _
 		LEFT JOIN LATERAL (
 			SELECT seq, data FROM session_snapshots WHERE session_id = $1 AND $2::boolean
 		) snap ON true
+		LEFT JOIN LATERAL (
+			SELECT s.business_line, s.end_user FROM sessions s
+			WHERE $3::boolean AND s.session_id = $1
+			  AND EXISTS (SELECT FROM slot_fences WHERE slot = yanshi_user_slot(s.end_user) AND state <> 'fenced')
+			  AND NOT EXISTS (SELECT FROM end_user_tombstones t
+			                  WHERE t.business_line = s.business_line AND t.end_user = s.end_user)
+		) owner ON true
 	)
 	SELECT
 		m.deleted,
 		m.fenced,
 		m.snap_seq,
 		CASE WHEN e.seq = m.snap_seq THEN m.snap_data END,
-		e.seq, e.data, e.schema_version
+		e.seq, e.data, e.schema_version,
+		CASE WHEN e.seq = coalesce(m.snap_seq, 1) THEN m.business_line END,
+		CASE WHEN e.seq = coalesce(m.snap_seq, 1) THEN m.end_user END
 	FROM meta m
 	LEFT JOIN LATERAL (
 		SELECT seq, data, schema_version FROM events
@@ -69,22 +78,28 @@ func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnaps
 	) e ON NOT ($3::boolean AND m.deleted) AND NOT m.fenced
 	ORDER BY e.seq NULLS FIRST`, sessionID, includeSnapshot, skipIfDeleted, pg.SessionSlotArg(sessionID))
 	if err != nil {
-		return nil, nil, false, err
+		return eventlog.Projection{}, err
 	}
 	defer rows.Close()
 
 	var deleted, fenced bool
+	var line, user pgtype.Text
+	// sessions 只提供联合核验的候选身份。无索引、用户已注销或异库归属时由调用方复查。
+	live := lifecycle.Scope{SessionID: sessionID}
 	var snap *v2.SessionSnapshot
 	var snapSeq pgtype.Int8
 	var haveSnap bool
 	var events []*v2.Event
 	var row eventRow
 	var rowSnap pgtype.DriverBytes
-	dest := []any{&deleted, &fenced, &snapSeq, &rowSnap, &row.seq, &row.data, &row.schema}
+	dest := []any{&deleted, &fenced, &snapSeq, &rowSnap, &row.seq, &row.data, &row.schema, &line, &user}
 	expected := uint64(1)
 	for rows.Next() {
 		if err := rows.Scan(dest...); err != nil {
-			return nil, nil, false, err
+			return eventlog.Projection{}, err
+		}
+		if line.Valid && user.Valid {
+			live.BusinessLine, live.EndUser = line.String, user.String
 		}
 		if !haveSnap && snapSeq.Valid {
 			haveSnap = true
@@ -99,31 +114,32 @@ func (l *Log) LoadProjection(ctx context.Context, sessionID string, includeSnaps
 		}
 		e, err := row.decode(sessionID, expected)
 		if err != nil {
-			return nil, nil, false, err
+			return eventlog.Projection{}, err
 		}
 		expected++
 		events = append(events, e)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, nil, false, err
+		return eventlog.Projection{}, err
 	}
 	if fenced {
-		return nil, nil, false, shard.ErrSlotFenced
+		return eventlog.Projection{}, shard.ErrSlotFenced
 	}
 	if deleted && skipIfDeleted {
-		return nil, nil, true, nil
+		return eventlog.Projection{Visibility: eventlog.Visibility{Deleted: true}}, nil
 	}
 	if !deleted && joined {
 		l.markLive(ctx, sessionID)
 	}
+	visibility := eventlog.Visibility{Deleted: deleted, Live: live}
 	if !includeSnapshot || !haveSnap {
-		return nil, events, deleted, nil
+		return eventlog.Projection{Events: events, Visibility: visibility}, nil
 	}
 	if snap.GetCreated() == nil ||
 		len(events) == 0 || events[0].GetSeq() != snap.GetSeq() || events[0].GetSessionId() != sessionID {
 		return l.LoadProjection(ctx, sessionID, false, skipIfDeleted)
 	}
-	return snap, events[1:], deleted, nil
+	return eventlog.Projection{Snapshot: snap, Events: events[1:], Visibility: visibility}, nil
 }
 
 // SyncProjection 在单次 SQL 往返中核验墓碑、槽位围栏和已知锚点 seq，并返回增量事件。

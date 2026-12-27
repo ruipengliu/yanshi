@@ -34,7 +34,7 @@ type chatSession struct {
 }
 
 func chat(args []string) error {
-	fs := flag.NewFlagSet("chat", flag.ExitOnError)
+	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
 	server := fs.String("server", "http://127.0.0.1:8080", "yanshi 服务地址")
 	targetID := fs.String("target", "assistant", "Execution Target ID")
 	targetVersion := fs.String("target-version", "", "Execution Target 版本（为空取默认版本）")
@@ -42,7 +42,9 @@ func chat(args []string) error {
 	bl := fs.String("business-line", "dev", "业务线")
 	timeout := fs.Duration("request-timeout", 2*time.Minute, "创建会话或单条命令的请求上限，不含订阅")
 	tf := cli.AddTokenFlags(fs)
-	_ = fs.Parse(args)
+	if err := parseFlags(fs, args); err != nil {
+		return err
+	}
 	if *timeout <= 0 {
 		return errors.New("request timeout must be positive")
 	}
@@ -124,9 +126,12 @@ func (c *chatSession) command(ctx context.Context, line string) error {
 		path, note, _ := strings.Cut(strings.TrimSpace(rest), " ")
 		f, err := os.Open(path)
 		if err != nil {
-			return err
+			return errors.New("无法打开上传文件，请检查路径和读取权限")
 		}
 		defer func() { _ = f.Close() }()
+		if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+			return errors.New("只能上传可读的普通文件")
+		}
 		block, err := c.gateway.UploadArtifact(ctx, c.sid, filepath.Base(path), "", f)
 		if err != nil {
 			return err

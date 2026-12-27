@@ -18,15 +18,20 @@ import (
 // ErrConflict 表示 Append 时日志末尾已不是 expectedSeq。
 var ErrConflict = errors.New("eventlog: append conflict")
 
+// ErrInvalidPage 表示读取不满足归属、序号或数量约束，不能发布其中任何事件。
+var ErrInvalidPage = errors.New("eventlog: inconsistent event page")
+
 // ErrGone 表示会话已被删除，不能再追加新事件。
 var ErrGone = lifecycle.ErrGone
 
 type Log interface {
 	// Append 原子地追加 events 与已由合法投影派生的 envelopes，仅当日志末尾 seq 等于 expectedSeq 时成功。
-	// 信封必须属于同一 Session、同一批事件；任何失败不得留下事件或信封。
+	// 批次必须非空。追加时须同时核验会话墓碑和 scope 中的本库用户屏障，事务包装层必须原样转交归属。
+	// 信封必须属于同一 Session、同一批事件。本库事务只能全部提交或全部回滚。
+	// 若提交回包丢失或异库归属复查失败，调用方不能假定未提交，须按幂等标识核对事实。
 	// 实现为每个事件设置 session_id 与 seq（会修改入参），返回新的末尾 seq。
 	// 追加后事件视为不可变，调用方不得再修改。
-	Append(ctx context.Context, sessionID string, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error)
+	Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error)
 
 	// Read 按顺序返回 seq > after 的事件，最多 limit 条；limit <= 0 表示不限。
 	// 返回的事件不可修改。
@@ -40,9 +45,51 @@ type Log interface {
 	Delete(ctx context.Context, sessionID string) error
 }
 
+// ValidateAppend 防止事务错误地把其他 Session 或批次的信封带入。
+func ValidateAppend(scope lifecycle.Scope, expectedSeq uint64, count int, envelopes []outbox.Envelope) error {
+	if err := scope.Validate(); err != nil {
+		return err
+	}
+	if count <= 0 {
+		return errors.New("eventlog: empty append")
+	}
+	for _, e := range envelopes {
+		if err := outbox.Validate(e); err != nil {
+			return err
+		}
+		if e.SessionID != scope.SessionID || e.Kind == outbox.SessionDeleted || e.Seq <= expectedSeq || e.Seq-expectedSeq > uint64(count) {
+			return errors.New("eventlog: envelope outside event batch")
+		}
+	}
+	return nil
+}
+
+// Contiguous 检查未裁剪的原始页，必须在过滤公开事件或复用缓存之前调用。
+func Contiguous(rows []*v2.Event, sessionID string, after uint64) bool {
+	for _, e := range rows {
+		after++
+		if after == 0 || e.GetSessionId() != sessionID || e.GetSeq() != after {
+			return false
+		}
+	}
+	return true
+}
+
+// ReadPage 在整页通过归属、序号和数量校验后返回原始事件。已知日志头的读者另行判断缺页。
+func ReadPage(ctx context.Context, l Log, sessionID string, after uint64, limit int) ([]*v2.Event, error) {
+	rows, err := l.Read(ctx, sessionID, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	if (limit > 0 && len(rows) > limit) || !Contiguous(rows, sessionID, after) {
+		return nil, ErrInvalidPage
+	}
+	return rows, nil
+}
+
 // ReadAll 读取 seq > after 的全部事件。
 func ReadAll(ctx context.Context, l Log, sessionID string, after uint64) ([]*v2.Event, error) {
-	return l.Read(ctx, sessionID, after, 0)
+	return ReadPage(ctx, l, sessionID, after, 0)
 }
 
 // CheckHead 校验调用者投影的锚点仍是实际日志尾。HeadHint 可能滞后，不能用于外发授权。
@@ -89,12 +136,25 @@ type DeletionGuard interface {
 	CoversDeletions(lifecycle.Deletions) bool
 }
 
+// Visibility 仅对这次读取生效。Live 只包含本次在同一存储核实的身份，
+// 读者必须与重放后会话的实际归属逐项比对。空值表示仍需独立检查。
+type Visibility struct {
+	Deleted bool
+	Live    lifecycle.Scope
+}
+
+type Projection struct {
+	Snapshot *v2.SessionSnapshot
+	Events   []*v2.Event
+	Visibility
+}
+
 // ProjectionLoader 是 Log 的可选单 RTT 读取扩展：
 // LoadProjection 在单次查询中返回墓碑状态、可选快照及锚点之后的事件；
 // SyncProjection 在单次查询中校验会话与用户墓碑、槽位围栏与已知锚点，并返回增量事件。
 type ProjectionLoader interface {
 	DeletionGuard
-	LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (snap *v2.SessionSnapshot, events []*v2.Event, deleted bool, err error)
+	LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (Projection, error)
 	SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSeq uint64) (ProjectionDelta, error)
 }
 
@@ -106,6 +166,6 @@ type ProjectionLoader interface {
 type WakingLog interface {
 	// AppendAndEnqueue 与 Log.Append 相同，追加成功时在同一事务中以 wake.Class 入队（语义同 workqueue.Queue.Enqueue）：
 	// 二者同时生效或同时不生效。冲突时先返回 ErrConflict 以便重算。容量不足返回 workqueue.ErrFull。
-	// 有容量限制的唤醒必须包含事件，检查与写入之间不允许其他受限请求抢占名额。
-	AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error)
+	// 所有追加必须包含事件。启用准入时，检查与写入之间不允许其他受限请求抢占名额。
+	AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error)
 }

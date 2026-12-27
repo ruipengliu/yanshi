@@ -128,7 +128,7 @@ func TestSubmitNotesRecentDevice(t *testing.T) {
 			t.Fatal(err)
 		}
 		st, _ := svc.Load(ctx, sid)
-		for _, e := range st.History {
+		for _, e := range st.ContextFacts {
 			for _, b := range e.GetInputAccepted().GetInput() {
 				if u := b.GetUiContext(); u != nil && e.GetSeq() == st.Seq {
 					return u.GetDevice()

@@ -11,6 +11,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
@@ -54,7 +55,7 @@ func TestCommittedNotificationsSurviveWriterExit(t *testing.T) {
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			wake := workqueue.Wake{Class: workqueue.Class{BusinessLine: "biz", Priority: workqueue.Interactive}}
 			env := []outbox.Envelope{{EnvelopeID: outbox.ID(sid, 1, outbox.ExecutionCompleted), BusinessLine: "biz", SessionID: sid, Seq: 1, Kind: outbox.ExecutionCompleted}}
-			if _, err := log.AppendAndEnqueue(pg.WithTx(ctx, pool, tx), sid, 0, wake, env, &v2.Event{Id: "sensitive-event-id"}); err != nil {
+			if _, err := log.AppendAndEnqueue(pg.WithTx(ctx, pool, tx), lifecycle.SessionOnly(sid), 0, wake, env, &v2.Event{Id: "sensitive-event-id"}); err != nil {
 				return err
 			}
 			var n int

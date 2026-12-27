@@ -53,13 +53,26 @@ func (s *MemSnapshots) Put(ctx context.Context, snap *v2.SessionSnapshot) error 
 	}
 	id := snap.GetSessionId()
 	s.mu.Lock()
+	old, ok := s.m[id]
+	if ok && old.seq == snap.GetSeq() {
+		// 恢复投影时不占用所有会话的互斥锁。重新加锁后核对原行，并重新检查删除记录。
+		s.mu.Unlock()
+		if bytes.Equal(old.data, b) || !CanRepairSnapshot(old.data, snap) {
+			return nil
+		}
+		s.mu.Lock()
+		if current := s.m[id]; current.seq != old.seq || !bytes.Equal(current.data, old.data) {
+			s.mu.Unlock()
+			return nil
+		}
+	}
 	defer s.mu.Unlock()
 	if s.deletions != nil {
 		if gone, err := lifecycle.Deleted(ctx, s.deletions, id); err != nil || gone {
 			return err
 		}
 	}
-	if old, ok := s.m[id]; ok && old.seq >= snap.GetSeq() {
+	if old.seq > snap.GetSeq() {
 		return nil
 	}
 	s.m[id] = snapshotRow{seq: snap.GetSeq(), data: b}

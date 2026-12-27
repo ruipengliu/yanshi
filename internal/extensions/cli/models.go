@@ -4,7 +4,6 @@ package cli
 import (
 	"fmt"
 	"log/slog"
-	"net/url"
 	"os"
 	"time"
 
@@ -71,13 +70,9 @@ func (p Providers) Gateway(logger *slog.Logger, defaults model.Limits, providerL
 	}
 	for _, e := range p.OpenAIEndpoints() {
 		limits := registerGuard(e.Name, &openaicompat.Provider{
-			BaseURL: e.Base, APIKey: e.key, Headers: e.headers, EffortSuffixes: e.effortSuffixes, ProtectEndpoint: e.custom,
+			BaseURL: e.Base, APIKey: e.key, Headers: e.headers, EffortSuffixes: e.effortSuffixes,
 		})
-		base := e.Base
-		if e.custom {
-			base = e.ReportBaseURL()
-		}
-		logger.Info("model provider configured", "provider", e.Name, "has_base_url", base != "",
+		logger.Info("model provider configured", "provider", e.Name, "has_base_url", e.Base != "",
 			"max_concurrency", limits.MaxConcurrency, "min_background", limits.MinBackground, "rps", limits.RPS, "timeout", limits.Timeout)
 	}
 	return gw
@@ -86,19 +81,6 @@ func (p Providers) Gateway(logger *slog.Logger, defaults model.Limits, providerL
 type OpenAIEndpoint struct {
 	Name, Base, key         string
 	headers, effortSuffixes map[string]string
-	custom                  bool
-}
-
-// ReportBaseURL 去掉可能包含凭据的 URL 部分，供日志与评测报告使用。
-func (e OpenAIEndpoint) ReportBaseURL() string {
-	if e.custom {
-		return openaicompat.RedactEndpointURL(e.Base)
-	}
-	if u, err := url.Parse(e.Base); err == nil {
-		u.User, u.RawQuery = nil, ""
-		return u.String()
-	}
-	return e.Base
 }
 
 // OpenAIEndpoints 返回已配置的 OpenAI 兼容提供商；评测据此记录所用提供商的 base URL（报告的来源）。
@@ -114,7 +96,7 @@ func (p Providers) OpenAIEndpoints() []OpenAIEndpoint {
 		out = append(out, OpenAIEndpoint{Name: "local", Base: base, key: os.Getenv("YANSHI_LOCAL_API_KEY")})
 	}
 	for _, e := range p.entries {
-		out = append(out, OpenAIEndpoint{Name: e.Name, Base: e.BaseURL, key: e.key, headers: e.Headers, effortSuffixes: e.EffortSuffixes, custom: true})
+		out = append(out, OpenAIEndpoint{Name: e.Name, Base: e.BaseURL, key: e.key, headers: e.Headers, effortSuffixes: e.EffortSuffixes})
 	}
 	return out
 }

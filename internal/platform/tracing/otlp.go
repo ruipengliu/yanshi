@@ -46,10 +46,9 @@ type Exporter struct {
 	ch           chan otlpSpan
 	dropped      atomic.Uint64
 	exportErrors atomic.Uint64
-	closed       atomic.Bool
-	stopCh       chan struct{}
 	done         chan struct{}
-	once         sync.Once
+	mu           sync.Mutex
+	closed       bool
 }
 
 // NewExporter 创建并启动 OTLP/HTTP JSON Exporter。endpoint 为空时返回 nil。
@@ -77,10 +76,12 @@ func NewExporter(cfg ExporterConfig) (*Exporter, error) {
 	if interval <= 0 {
 		interval = defaultFlushInterval
 	}
-	client := cfg.Client
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+	client := http.Client{Timeout: 10 * time.Second}
+	if cfg.Client != nil {
+		client = *cfg.Client
 	}
+	// 只向显式配置的接收端提交数据与凭据。客户端和传输层可由调用方共享。
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	hdrs := make(map[string]string, len(cfg.Headers))
 	for k, v := range cfg.Headers {
 		hdrs[k] = v
@@ -89,11 +90,10 @@ func NewExporter(cfg ExporterConfig) (*Exporter, error) {
 		url:           ep,
 		serviceName:   svc,
 		headers:       hdrs,
-		client:        client,
+		client:        &client,
 		batchSize:     bsize,
 		flushInterval: interval,
 		ch:            make(chan otlpSpan, qsize),
-		stopCh:        make(chan struct{}),
 		done:          make(chan struct{}),
 	}
 	go e.run()
@@ -117,7 +117,7 @@ func (e *Exporter) ExportErrors() uint64 {
 }
 
 func (e *Exporter) enqueueFields(traceID, spanID, parentSpanID, name string, flags byte, start, end time.Time, outcome Outcome, rawAttrs []slog.Attr) {
-	if e == nil || e.closed.Load() || flags&1 == 0 || traceID == "" {
+	if e == nil || flags&1 == 0 || traceID == "" {
 		return
 	}
 	attrs := make([]otlpKeyValue, 0, len(rawAttrs)+1)
@@ -147,9 +147,17 @@ func (e *Exporter) enqueueFields(traceID, spanID, parentSpanID, name string, fla
 		Links:             links,
 		Status:            otlpStatus{Code: statusCode},
 	}
+	// 编码不持锁。最后一次入队与关闭共享一个原子边界，网络导出不阻塞请求。
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
 	select {
 	case e.ch <- item:
+		e.mu.Unlock()
 	default:
+		e.mu.Unlock()
 		e.dropped.Add(1)
 		metrics.OTLPSpansDropped.WithLabelValues().Inc()
 	}
@@ -170,30 +178,22 @@ func (e *Exporter) run() {
 			metrics.OTLPExportErrors.WithLabelValues().Inc()
 		}
 		cancel()
+		clear(batch)
 		batch = batch[:0]
 	}
 	for {
 		select {
-		case item := <-e.ch:
+		case item, ok := <-e.ch:
+			if !ok {
+				flush()
+				return
+			}
 			batch = append(batch, item)
 			if len(batch) >= e.batchSize {
 				flush()
 			}
 		case <-ticker.C:
 			flush()
-		case <-e.stopCh:
-			for {
-				select {
-				case item := <-e.ch:
-					batch = append(batch, item)
-					if len(batch) >= e.batchSize {
-						flush()
-					}
-				default:
-					flush()
-					return
-				}
-			}
 		}
 	}
 }
@@ -203,10 +203,12 @@ func (e *Exporter) Shutdown(ctx context.Context) error {
 	if e == nil {
 		return nil
 	}
-	e.once.Do(func() {
-		e.closed.Store(true)
-		close(e.stopCh)
-	})
+	e.mu.Lock()
+	if !e.closed {
+		e.closed = true
+		close(e.ch)
+	}
+	e.mu.Unlock()
 	select {
 	case <-e.done:
 		return nil

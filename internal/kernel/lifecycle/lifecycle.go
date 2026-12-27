@@ -175,6 +175,11 @@ type Request struct {
 
 type Deletions interface {
 	EndUserDeletions
+	// ConfirmCreationReplay 与 WithdrawCreation 按会话串行。确认后不能因创建方的临时读故障撤回；
+	// 已有墓碑时返回 ErrGone。真实删除仍使用 Mark。
+	ConfirmCreationReplay(ctx context.Context, sessionID string) error
+	// WithdrawCreation 仅补偿未确认的新建。已有重放确认、后续事实或墓碑时不写入并返回 false。
+	WithdrawCreation(ctx context.Context, t *Tombstone) (bool, error)
 	// Mark 在同一事务写入删除记录与 session_deleted 信封；已存在时不变并返回 false。
 	Mark(ctx context.Context, t *Tombstone) (bool, error)
 	Get(ctx context.Context, sessionID string) (*Tombstone, error)

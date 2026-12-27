@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
@@ -52,6 +53,31 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 
 	runUserAdmission(t, setup)
 
+	t.Run("RejectIncompleteAppend", func(t *testing.T) {
+		_, s := setup(t)
+		for i, tc := range []struct {
+			line, user string
+			empty      bool
+		}{{"bl", "", false}, {"", "owner", false}, {"bl", "owner", true}, {"", "", true}} {
+			sid := fmt.Sprintf("ses_v1_000_000_incomplete%d", i)
+			scope := lifecycle.Scope{SessionID: sid, BusinessLine: tc.line, EndUser: tc.user}
+			var batch []*v2.Event
+			if !tc.empty {
+				batch = []*v2.Event{ev("bad")}
+			}
+			if _, err := s.Waking.AppendAndEnqueue(ctx, scope, 0, unbounded, nil, batch...); err == nil {
+				t.Errorf("accepted incomplete waking append %d", i)
+			}
+			if _, err := s.Log.Append(ctx, scope, 0, nil, batch...); err == nil {
+				t.Errorf("accepted incomplete append %d", i)
+			}
+			if events, err := eventlog.ReadAll(ctx, s.Log, sid, 0); err != nil || len(events) != 0 {
+				t.Errorf("incomplete append %d left events or failed read", i)
+			}
+		}
+		empty(t, s.Queue)
+	})
+
 	t.Run("AdmissionConcurrent", func(t *testing.T) {
 		_, s := setup(t)
 		const contenders, limit = 24, 3
@@ -67,50 +93,56 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 				e := ev("input")
 				e.GetInputAccepted().InputId = "first"
 				<-start
-				_, err := s.Waking.AppendAndEnqueue(ctx, sid, 0, wake, nil, e)
+				_, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 0, wake, nil, e)
 				done <- result{sid, err}
 			}()
 		}
 		close(start)
 		var accepted, denied []string
-		for range contenders {
-			r := <-done
+		var results [contenders]result
+		for i := range results {
+			results[i] = <-done
+		}
+		inspector, ok := s.Queue.(workqueue.Inspector)
+		if !ok {
+			t.Fatal("cannot check queue membership")
+		}
+		for _, r := range results {
 			switch {
 			case r.err == nil:
 				accepted = append(accepted, r.sid)
 			case errors.Is(r.err, workqueue.ErrFull):
 				denied = append(denied, r.sid)
-			default:
-				t.Errorf("unexpected append failure: %v", r.err)
+			}
+			// 即使丢回包也核对全部请求。超时既不是确认成功，也不能当作队满。
+			rows, logErr := eventlog.ReadAll(ctx, s.Log, r.sid, 0)
+			indexed, indexErr := s.Inputs.HasSession(ctx, r.sid)
+			seq, interactionErr := s.Interactions.Watermark(ctx, r.sid)
+			queued, queueErr := inspector.Contains(ctx, r.sid)
+			if err := errors.Join(logErr, indexErr, interactionErr, queueErr); err != nil {
+				t.Errorf("inspect admission: %v", err)
+				continue
+			}
+			committed := len(rows) == 1 && rows[0].GetInputAccepted().GetInputId() == "first" && indexed && seq == 1 && queued
+			absent := len(rows) == 0 && !indexed && seq == 0 && !queued
+			matches := r.err == nil && committed || errors.Is(r.err, workqueue.ErrFull) && absent
+			if !matches {
+				t.Errorf("admission err=%v events=%d indexed=%t watermark=%d queued=%t", r.err, len(rows), indexed, seq, queued)
 			}
 		}
 		if len(accepted) != limit || len(denied) != contenders-limit {
 			t.Fatalf("accepted %d, denied %d, limit %d", len(accepted), len(denied), limit)
 		}
-		for _, sid := range denied {
-			rows, err := eventlog.ReadAll(ctx, s.Log, sid, 0)
-			if err != nil || len(rows) != 0 {
-				t.Fatalf("rejected append left events: %d, %v", len(rows), err)
-			}
-			indexed, err := s.Inputs.HasSession(ctx, sid)
-			if err != nil || indexed {
-				t.Fatalf("rejected append indexed: %t, %v", indexed, err)
-			}
-			seq, err := s.Interactions.Watermark(ctx, sid)
-			if err != nil || seq != 0 {
-				t.Fatalf("interaction watermark: %d, %v", seq, err)
-			}
-		}
 		// 写冲突优先于队满，调用方才能在重算时找回成功回执。
-		if _, err := s.Waking.AppendAndEnqueue(ctx, accepted[0], 0, wake, nil, ev("retry")); !errors.Is(err, eventlog.ErrConflict) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(accepted[0]), 0, wake, nil, ev("retry")); !errors.Is(err, eventlog.ErrConflict) {
 			t.Fatalf("stale write at capacity: %v", err)
 		}
 		// 领取释放一个等待名额，即使持有者仍在处理。
 		first := claim(t, s.Queue)
-		if _, err := s.Waking.AppendAndEnqueue(ctx, denied[0], 0, wake, nil, ev("retry")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(denied[0]), 0, wake, nil, ev("retry")); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Waking.AppendAndEnqueue(ctx, denied[1], 0, wake, nil, ev("extra")); !errors.Is(err, workqueue.ErrFull) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(denied[1]), 0, wake, nil, ev("extra")); !errors.Is(err, workqueue.ErrFull) {
 			t.Fatalf("over-admitted: %v", err)
 		}
 		if err := s.Queue.Release(ctx, first, true); err != nil {
@@ -129,7 +161,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		wake := workqueue.Wake{Class: class, Admission: workqueue.Admission{MaxReady: 1}}
 		submit := func(name string, w workqueue.Wake, want error) {
 			t.Helper()
-			_, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_"+name, 0, w, nil, ev(name))
+			_, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_"+name), 0, w, nil, ev(name))
 			if !errors.Is(err, want) {
 				t.Fatalf("%s: %v, want %v", name, err, want)
 			}
@@ -162,18 +194,18 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		other.Class = workqueue.Class{BusinessLine: class.BusinessLine, Priority: workqueue.Background}
 		submit("background", other, nil)
 		submit("unbounded", workqueue.Wake{Class: class}, nil)
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_empty", 0, wake, nil); err == nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_empty"), 0, wake, nil); err == nil {
 			t.Fatal("bounded empty append accepted")
 		}
 		wake.MaxReady = -1
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_invalid", 0, wake, nil, ev("invalid")); err == nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_invalid"), 0, wake, nil, ev("invalid")); err == nil {
 			t.Fatal("negative limit accepted")
 		}
 	})
 
 	t.Run("AppendsAndEnqueues", func(t *testing.T) {
 		_, s := setup(t)
-		head, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 0, unbounded, nil, ev("a"), ev("b"))
+		head, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, unbounded, nil, ev("a"), ev("b"))
 		if err != nil || head != 2 {
 			t.Fatalf("append = %d, %v", head, err)
 		}
@@ -192,7 +224,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		open := &v2.Event{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{
 			ExecId: "exec", InteractionId: id, Version: 1,
 		}}}
-		if _, err := s.Log.Append(ctx, sid, 0, nil, open); err != nil {
+		if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, open); err != nil {
 			t.Fatal(err)
 		}
 		before, err := s.Interactions.Lookup(ctx, sid, id, 1)
@@ -203,7 +235,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 			response := &v2.Event{Payload: &v2.Event_InteractionResponded{
 				InteractionResponded: &v2.InteractionResponded{InteractionId: id, ResponseId: "rejected"},
 			}}
-			if _, err := s.Waking.AppendAndEnqueue(ctx, sid, expected, unbounded, nil, response); !errors.Is(err, eventlog.ErrConflict) {
+			if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), expected, unbounded, nil, response); !errors.Is(err, eventlog.ErrConflict) {
 				t.Fatalf("expected %d: err = %v", expected, err)
 			}
 			seq, err := s.Interactions.Watermark(ctx, sid)
@@ -218,10 +250,10 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		empty(t, s.Queue)
 		// 以同一批事件重试（"提交成功但回包丢失"后的重试）：第一次生效，第二次冲突，队列中只有一项。
 		e := ev("b")
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 1, unbounded, nil, e); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, unbounded, nil, e); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 1, unbounded, nil, ev("b")); !errors.Is(err, eventlog.ErrConflict) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, unbounded, nil, ev("b")); !errors.Is(err, eventlog.ErrConflict) {
 			t.Fatalf("retry err = %v", err)
 		}
 		l := claim(t, s.Queue)
@@ -235,7 +267,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 	t.Run("ColdRedoLeavesQueueUnchanged", func(t *testing.T) {
 		_, s := setup(t)
 		const sid = "ses_v1_000_000_s"
-		if _, err := s.Log.Append(ctx, sid, 0, nil, ev("a")); err != nil {
+		if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Interactions.DeleteSession(ctx, sid); err != nil {
@@ -244,7 +276,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		redo := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{
 			ExecId: "new", RedoOf: "old", InputId: "redo",
 		}}}
-		if _, err := s.Waking.AppendAndEnqueue(ctx, sid, 1, unbounded, nil, redo); !errors.Is(err, interaction.ErrNotReady) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 1, unbounded, nil, redo); !errors.Is(err, interaction.ErrNotReady) {
 			t.Fatalf("cold redo: %v", err)
 		}
 		events, err := s.Log.Read(ctx, sid, 1, 1)
@@ -264,7 +296,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 
 	t.Run("WakesParked", func(t *testing.T) {
 		c, s := setup(t)
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 0, unbounded, nil, ev("a")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, unbounded, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
 		l := claim(t, s.Queue)
@@ -273,11 +305,11 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		}
 		empty(t, s.Queue)
 		// 冲突不能把到期表恢复成可认领项，且恢复本身必须回滚。
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 0, unbounded, nil, ev("conflict")); !errors.Is(err, eventlog.ErrConflict) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, unbounded, nil, ev("conflict")); !errors.Is(err, eventlog.ErrConflict) {
 			t.Fatalf("parked conflict = %v", err)
 		}
 		empty(t, s.Queue)
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 1, unbounded, nil, ev("b")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, unbounded, nil, ev("b")); err != nil {
 			t.Fatal(err)
 		}
 		claim(t, s.Queue)
@@ -285,12 +317,12 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 
 	t.Run("DuringLeaseSurvivesParkAndRelease", func(t *testing.T) {
 		c, s := setup(t)
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 0, unbounded, nil, ev("a")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, unbounded, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
 		// 持有者读到的日志不含随后的追加，据此挂起或以 done 释放：追加仍须被看到。
 		l := claim(t, s.Queue)
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 1, unbounded, nil, ev("b")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, unbounded, nil, ev("b")); err != nil {
 			t.Fatal(err)
 		}
 		l.HandledThrough = 2 // 挂起不能确认已处理完所有工作。
@@ -298,7 +330,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 			t.Fatal(err)
 		}
 		l = claim(t, s.Queue)
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 2, unbounded, nil, ev("c")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 2, unbounded, nil, ev("c")); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Queue.Release(ctx, l, true); err != nil {
@@ -326,7 +358,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 				_, s := setup(t)
 				appendEvents := func(seq uint64, events ...*v2.Event) {
 					t.Helper()
-					if _, err := s.Waking.AppendAndEnqueue(ctx, sid, seq, unbounded, nil, events...); err != nil {
+					if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), seq, unbounded, nil, events...); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -367,13 +399,13 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 	t.Run("ExpiredLeaseCannotConfirmNewWork", func(t *testing.T) {
 		c, s := setup(t)
 		const sid = "ses_v1_000_000_expired"
-		if _, err := s.Waking.AppendAndEnqueue(ctx, sid, 0, unbounded, nil, ev("a")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 0, unbounded, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
 		old := claim(t, s.Queue)
 		c.Advance(2 * time.Minute)
 		current := claim(t, s.Queue)
-		if _, err := s.Waking.AppendAndEnqueue(ctx, sid, 1, unbounded, nil, ev("b")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 1, unbounded, nil, ev("b")); err != nil {
 			t.Fatal(err)
 		}
 		old.HandledThrough = 2
@@ -389,11 +421,11 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 	t.Run("ConcurrentWakeSurvivesConfirmation", func(t *testing.T) {
 		_, s := setup(t)
 		const sid = "ses_v1_000_000_race"
-		if _, err := s.Waking.AppendAndEnqueue(ctx, sid, 0, unbounded, nil, ev("a")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 0, unbounded, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
 		l := claim(t, s.Queue)
-		if _, err := s.Waking.AppendAndEnqueue(ctx, sid, 1, unbounded, nil, ev("b")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 1, unbounded, nil, ev("b")); err != nil {
 			t.Fatal(err)
 		}
 		l.HandledThrough = 2
@@ -403,7 +435,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		go func() { <-start; errs <- s.Queue.Release(ctx, l, true) }()
 		go func() {
 			<-start
-			_, err := s.Waking.AppendAndEnqueue(ctx, sid, 2, unbounded, nil, ev("c"))
+			_, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 2, unbounded, nil, ev("c"))
 			errs <- err
 		}()
 		go func() { <-start; errs <- s.Queue.Enqueue(ctx, sid, class) }()
@@ -425,7 +457,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 
 	t.Run("NoResurrectionAfterDelete", func(t *testing.T) {
 		_, s := setup(t)
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 0, unbounded, nil, ev("a")); err != nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, unbounded, nil, ev("a")); err != nil {
 			t.Fatal(err)
 		}
 		// 删除：清除日志与队列项之后，基于旧投影的迟到写入冲突，不留下队列项。
@@ -435,7 +467,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		if err := s.Log.Delete(ctx, "ses_v1_000_000_s"); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 1, unbounded, nil, ev("b")); !errors.Is(err, eventlog.ErrConflict) {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 1, unbounded, nil, ev("b")); !errors.Is(err, eventlog.ErrConflict) {
 			t.Fatalf("late append err = %v", err)
 		}
 		empty(t, s.Queue)
@@ -445,7 +477,7 @@ func RunWaking(t *testing.T, newStores func(t *testing.T, c clock.Clock) WakingS
 		_, s := setup(t)
 		bad := ev("a")
 		bad.GetInputAccepted().ExecId = "\xff" // 非法 UTF-8 无法序列化
-		if _, err := s.Waking.AppendAndEnqueue(ctx, "ses_v1_000_000_s", 0, unbounded, nil, bad); err == nil {
+		if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, unbounded, nil, bad); err == nil {
 			t.Fatal("append of unserializable event succeeded")
 		}
 		empty(t, s.Queue)

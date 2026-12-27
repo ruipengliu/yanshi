@@ -11,6 +11,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -75,7 +76,7 @@ func TestMoveSlotsFKOrderDeleteSyncSequenceEpochAndPurge(t *testing.T) {
 		{userMove, sidMove},
 		{userKeep, sidKeep},
 	} {
-		if _, err := srcLog.Append(ctx, tc.sid, 0, nil, &v2.Event{
+		if _, err := srcLog.Append(ctx, lifecycle.SessionOnly(tc.sid), 0, nil, &v2.Event{
 			Id:      "ev1",
 			Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: tc.user}},
 		}); err != nil {
@@ -398,10 +399,10 @@ func TestDBEnforcedSlotFences(t *testing.T) {
 		Id:      "ev1",
 		Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: user}},
 	}
-	if _, err := logStore.Append(ctx, fencedSID, 0, nil, ev); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
+	if _, err := logStore.Append(ctx, lifecycle.SessionOnly(fencedSID), 0, nil, ev); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
 		t.Fatalf("pglog.Append on fenced slot = %v, want ErrSlotFenced", err)
 	}
-	if _, err := waking.AppendAndEnqueue(ctx, fencedSID, 0, workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}}, nil, ev); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
+	if _, err := waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(fencedSID), 0, workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}}, nil, ev); !shard.IsFenced(err) || !pg.IsUnavailable(err) {
 		t.Fatalf("AppendAndEnqueue on fenced slot = %v, want ErrSlotFenced", err)
 	}
 	if err := q.Enqueue(ctx, fencedSID, workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}); !shard.IsFenced(err) || !pg.IsUnavailable(err) {

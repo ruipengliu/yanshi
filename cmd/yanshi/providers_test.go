@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -171,11 +172,16 @@ func TestCustomProvidersIndependentLimitsStreamingUsageAndCancellation(t *testin
 	}
 }
 
-func TestServeListsCustomProvidersForUnknownModelLimit(t *testing.T) {
+func TestServeRejectsUnknownModelLimitWithoutEchoingProviders(t *testing.T) {
 	path := customProvidersFile(t, "https://openrouter.example", "https://gemini.example")
-	err := serve([]string{"-providers", path, "-model-limit=typo:rps=1", "-targets=" + t.TempDir()})
-	if err == nil || !strings.Contains(err.Error(), `unknown guarded provider "typo" (bench | openai | anthropic | gemini | ollama | local | openrouter | gemini-gw)`) {
-		t.Fatalf("serve error = %v, want available providers", err)
+	providers, err := cli.LoadProviders(path)
+	if err != nil || strings.Join(providers.GuardedNames(), " | ") != "bench | openai | anthropic | gemini | ollama | local | openrouter | gemini-gw" {
+		t.Fatal("guarded provider set is incomplete")
+	}
+	err = serve([]string{"-providers", path, "-model-limit=typo:rps=1", "-targets=" + t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "unknown guarded provider") || strings.Contains(err.Error(), "typo") ||
+		strings.Contains(err.Error(), "gemini-gw") || strings.Contains(err.Error(), "openrouter") {
+		t.Fatal("expected a private diagnostic for the unknown provider")
 	}
 }
 
@@ -208,9 +214,9 @@ func TestServeRequiresPricesForCustomProviderModels(t *testing.T) {
 				assertProviderPricingPassed(t, err)
 				return
 			}
-			if err == nil || !strings.Contains(err.Error(), "has no price") || !strings.Contains(err.Error(), missing+"/vendor/chat:fast") ||
-				!strings.Contains(err.Error(), pricing) {
-				t.Fatalf("expected missing price for %s: %v", missing, err)
+			assertProviderMissingPrice(t, err, missing+"/vendor/chat:fast", false)
+			if strings.Contains(err.Error(), pricing) {
+				t.Fatal("missing price diagnostic exposed the configured path")
 			}
 		})
 	}
@@ -332,7 +338,9 @@ func providerPricingFixture(t *testing.T) ([]string, string) {
 
 func assertProviderMissingPrice(t *testing.T, err error, ref string, quota bool) {
 	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), "has no price") || !strings.Contains(err.Error(), ref) ||
+	var missing *missingPrices
+	if !errors.As(err, &missing) || !slices.Contains(missing.models, ref) || missing.quota != quota ||
+		!strings.Contains(err.Error(), "has no price") || !strings.Contains(err.Error(), "-pricing") || strings.Contains(err.Error(), ref) ||
 		strings.Contains(err.Error(), "quotas are configured") != quota {
 		t.Fatalf("expected startup to reject missing price for %s with quota=%v, got %v", ref, quota, err)
 	}
@@ -340,7 +348,7 @@ func assertProviderMissingPrice(t *testing.T, err error, ref string, quota bool)
 
 func assertProviderPricingPassed(t *testing.T, err error) {
 	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), "stop-after-pricing") {
+	if !errors.Is(err, errUnknownModeration) || strings.Contains(err.Error(), "stop-after-pricing") {
 		t.Fatalf("expected start to pass pricing validation and stop during moderation setup, got %v", err)
 	}
 }

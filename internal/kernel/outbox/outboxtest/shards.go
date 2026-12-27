@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 )
 
@@ -22,7 +23,7 @@ func RunShards(t *testing.T, s Stores, sessions [2]string) {
 		}
 		heads[id] = head
 		e := outbox.Envelope{EnvelopeID: outbox.ID(sid, 1, outbox.ExecutionCompleted), BusinessLine: req.BusinessLine, SessionID: sid, Seq: 1, Kind: outbox.ExecutionCompleted}
-		if _, err := s.Log.Append(ctx, sid, 0, []outbox.Envelope{e}, &v2.Event{}); err != nil {
+		if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, []outbox.Envelope{e}, &v2.Event{}); err != nil {
 			t.Fatal(err)
 		}
 	}

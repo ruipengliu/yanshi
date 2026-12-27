@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"google.golang.org/protobuf/proto"
 )
 
 func (c *Consumer) scan(ctx context.Context, key PartitionKey, p Checkpoint) (TransitionKind, string, error) {
@@ -36,16 +37,8 @@ func (c *Consumer) scan(ctx context.Context, key PartitionKey, p Checkpoint) (Tr
 		if err != nil {
 			return "", "", err
 		}
-		last := p.SessionCursor
-		for _, sid := range page.GetSessionIds() {
-			if sid == "" || nextID(sid, last) != nil {
-				return "", "", errors.New("outbox: unordered session list")
-			}
-			last = sid
-		}
-		if nextID(page.GetNextSession(), p.SessionCursor) != nil ||
-			(page.GetNextSession() != "" && page.GetNextSession() < last) {
-			return "", "", errors.New("outbox: invalid session cursor")
+		if err := validateAccount(page, p.SessionCursor, c.opts.PageSize); err != nil {
+			return "", "", err
 		}
 		next.Pending, next.NextSession = page.GetSessionIds(), page.GetNextSession()
 		if len(next.Pending) == 0 {
@@ -89,7 +82,7 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 		next.SnapshotSeq = 0
 		finish(&next)
 	}
-	// Shared session progress may already have advanced past this round's snapshot via another catch-up pass.
+	// 其他分区的补读可能已经推进了共享会话水位。
 	if known.Gone || (p.SnapshotSeq != 0 && known.ThroughSeq >= p.SnapshotSeq) ||
 		(p.Phase == Confirm && key.Single && known.SingleSeenHandle == key.Handle && known.SingleSeenRound == p.Round) {
 		complete()
@@ -113,24 +106,14 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 	if err != nil {
 		return "", err
 	}
+	if err := validateFacts(page, sid, known.ThroughSeq, p.SnapshotSeq, c.opts.PageSize); err != nil {
+		return "", err
+	}
 	if page.GetOutOfPartition() {
 		complete()
 		return "", c.save(ctx, key, p, next, nil)
 	}
-	through, snapshot := page.GetThroughSeq(), page.GetSnapshotSeq()
-	more := page.GetMore()
-	if snapshot == 0 || through < known.ThroughSeq || through > snapshot ||
-		(p.SnapshotSeq != 0 && p.SnapshotSeq != snapshot) || more != (through < snapshot) ||
-		(more && through == known.ThroughSeq) {
-		return "", errors.New("outbox: invalid fact scan progress")
-	}
-	seq := known.ThroughSeq
-	for _, fact := range page.GetFacts() {
-		if fact.GetSessionId() != sid || fact.GetSeq() <= seq || fact.GetSeq() > through {
-			return "", errors.New("outbox: unordered fact page")
-		}
-		seq = fact.GetSeq()
-	}
+	through, snapshot, more := page.GetThroughSeq(), page.GetSnapshotSeq(), page.GetMore()
 	if more {
 		next.SnapshotSeq = snapshot
 	} else {
@@ -144,7 +127,7 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 		var fresh []*v2.Event
 		for _, fact := range page.GetFacts() {
 			if fact.GetSeq() > state.ThroughSeq {
-				fresh = append(fresh, fact)
+				fresh = append(fresh, proto.CloneOf(fact))
 			}
 		}
 		if len(fresh) > 0 {

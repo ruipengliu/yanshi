@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"fmt"
 	"slices"
 
 	"google.golang.org/protobuf/proto"
@@ -49,46 +48,60 @@ func projectExecutionFact(e *v2.Event) *v2.Event {
 	return fact
 }
 
+// cachedFacts 只复用同一会话的完整连续区间，局部缓存缺页时重新读取权威日志。
+func cachedFacts(st *session.State, sid string, after, through uint64) ([]*v2.Event, bool) {
+	if st == nil || st.SessionID != sid {
+		return nil, false
+	}
+	rows, ok := st.CachedEventsRange(after, through)
+	if !ok || uint64(len(rows)) != through-after {
+		return nil, false
+	}
+	return rows, eventlog.Contiguous(rows, sid, after)
+}
+
 func executionFactsFromState(ctx context.Context, log eventlog.Log, st *session.State, sid string, after, through uint64) ([]*v2.Event, error) {
-	if st != nil && st.SessionID == sid {
-		if cached, ok := st.CachedEventsRange(after, through); ok {
-			if len(cached) == 0 {
-				return nil, nil
-			}
-			facts := make([]*v2.Event, 0, len(cached))
-			for _, e := range cached {
-				if e.GetSeq() != after+1 || e.GetSeq() > through || e.GetSessionId() != sid {
-					return executionFacts(ctx, log, sid, after, through)
-				}
-				after = e.GetSeq()
-				facts = append(facts, projectExecutionFact(e))
-			}
-			return facts, nil
+	if cached, ok := cachedFacts(st, sid, after, through); ok {
+		if len(cached) == 0 {
+			return nil, nil
 		}
+		facts := make([]*v2.Event, len(cached))
+		for i, e := range cached {
+			facts[i] = projectExecutionFact(e)
+		}
+		return facts, nil
 	}
 	return executionFacts(ctx, log, sid, after, through)
 }
 
 func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, through uint64) ([]*v2.Event, error) {
 	var facts []*v2.Event
-	for after < through {
-		page, err := log.Read(ctx, sid, after, int(min(through-after, 512)))
-		if err != nil {
-			return nil, err
-		}
-		if len(page) == 0 {
-			return nil, session.ErrGone
-		}
+	err := walkFacts(ctx, log, sid, after, through, func(page []*v2.Event) {
 		facts = slices.Grow(facts, len(page))
 		for _, e := range page {
-			if e.GetSeq() != after+1 || e.GetSeq() > through || e.GetSessionId() != sid {
-				return nil, fmt.Errorf("execution facts: invalid sequence at %d", after)
-			}
-			after = e.GetSeq()
 			facts = append(facts, projectExecutionFact(e))
 		}
+	})
+	if err != nil {
+		return nil, err
 	}
 	return facts, nil
+}
+
+// walkFacts 按固定水位分页读取并核对完整性。所有页面通过后才能发布结果。
+func walkFacts(ctx context.Context, log eventlog.Log, sid string, after, through uint64, visit func([]*v2.Event)) error {
+	for after < through {
+		page, err := eventlog.ReadPage(ctx, log, sid, after, int(min(through-after, 512)))
+		if err != nil {
+			return err
+		}
+		if len(page) == 0 {
+			return session.ErrGone
+		}
+		after += uint64(len(page))
+		visit(page)
+	}
+	return nil
 }
 
 // 仅在完整日志通过序号校验后标记重答区间，不能把缺页解释为重答。

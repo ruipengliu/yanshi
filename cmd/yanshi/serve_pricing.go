@@ -15,6 +15,24 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
+// missingPrices 在内部保留缺价清单，命令行只报告配置项、范围与数量。
+type missingPrices struct {
+	models []string
+	quota  bool
+	noFile bool
+}
+
+func (e *missingPrices) Error() string {
+	source := "-pricing"
+	if e.noFile {
+		source = "no -pricing file configured"
+	}
+	if e.quota {
+		return fmt.Sprintf("quotas are configured but %s has no price for %d models", source, len(e.models))
+	}
+	return fmt.Sprintf("%s has no price for %d custom provider models", source, len(e.models))
+}
+
 // loadPricing 加载价格表并汇总各业务线配额。
 // 任一业务线配置了配额时，所有已登记 Target（含退役在途版本）引用的模型与实时模型都必须定价；
 // 自定义提供商的模型即使没有业务线配额也须定价。
@@ -29,7 +47,7 @@ func loadPricing(path string, lines []auth.BusinessLine, targets *target.MemRegi
 			prices, err = nil, nil
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("load price list: %w", err)
+			return nil, nil, errors.New("cannot load -pricing, check file permissions and price definitions")
 		}
 	}
 	if prices != nil {
@@ -57,10 +75,7 @@ func loadPricing(path string, lines []auth.BusinessLine, targets *target.MemRegi
 	}
 	if len(missing) > 0 {
 		if len(limits) > 0 {
-			if path == "" {
-				return nil, nil, fmt.Errorf("quotas are configured but no -pricing file configured; has no price for %v", missing)
-			}
-			return nil, nil, fmt.Errorf("quotas are configured but %s has no price for %v", path, missing)
+			return nil, nil, &missingPrices{models: missing, quota: true, noFile: path == ""}
 		}
 		var custom []string
 		for _, ref := range missing {
@@ -69,12 +84,9 @@ func loadPricing(path string, lines []auth.BusinessLine, targets *target.MemRegi
 			}
 		}
 		if len(custom) > 0 {
-			if path == "" {
-				return nil, nil, fmt.Errorf("no -pricing file configured; has no price for custom provider models %v", custom)
-			}
-			return nil, nil, fmt.Errorf("%s has no price for custom provider models %v", path, custom)
+			return nil, nil, &missingPrices{models: custom, noFile: path == ""}
 		}
-		logger.Warn("models without price: usage is recorded at zero cost", "models", missing)
+		logger.Warn("models without price: usage is recorded at zero cost", "model_count", len(missing))
 	}
 	return prices, limits, nil
 }

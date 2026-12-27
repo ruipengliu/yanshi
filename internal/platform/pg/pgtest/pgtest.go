@@ -84,11 +84,12 @@ const (
 	disposable  commitMode = "off"
 )
 
-func openPool(ctx context.Context, dsn, schema string, maxConns int32, mode commitMode) (*pgxpool.Pool, error) {
+func openPool(ctx context.Context, dsn, schema string, maxConns int32, mode commitMode, tracer pgx.QueryTracer) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, err
 	}
+	cfg.ConnConfig.Tracer = tracer
 	cfg.ConnConfig.RuntimeParams["synchronous_commit"] = string(mode)
 	if schema != "" {
 		// public 在后：跨 schema 共享的公共对象（如 public.shard_identity）与扩展位于 public 中。
@@ -168,7 +169,7 @@ func ensureDB(ctx context.Context, dsn string) (*dbEntry, error) {
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
 	if entry.admin == nil {
-		admin, err := openPool(ctx, dsn, "", 8, synchronous)
+		admin, err := openPool(ctx, dsn, "", 8, synchronous, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -186,7 +187,7 @@ func ensureDB(ctx context.Context, dsn string) (*dbEntry, error) {
 		defer func() {
 			_, _ = entry.admin.Exec(context.WithoutCancel(ctx), "DROP SCHEMA IF EXISTS "+bootSchema+" CASCADE")
 		}()
-		bootPool, err := openPool(ctx, dsn, bootSchema, 2, synchronous)
+		bootPool, err := openPool(ctx, dsn, bootSchema, 2, synchronous, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -337,16 +338,22 @@ func AwaitXminHorizon(t testing.TB, pool *pgxpool.Pool) {
 // Fresh 创建一个独立 schema、完成迁移，并启动 Notifier；测试结束时清理或回收到干净池。
 func Fresh(t testing.TB) (*pgxpool.Pool, *pg.Notifier) {
 	t.Helper()
-	return freshAt(t, DSN(t), disposable)
+	return freshAt(t, DSN(t), disposable, nil)
 }
 
 // FreshAt 在指定数据库中隔离 schema，所有连接均使用 synchronous_commit=on，适用于持久性演练。
 func FreshAt(t testing.TB, dsn string) (*pgxpool.Pool, *pg.Notifier) {
 	t.Helper()
-	return freshAt(t, dsn, synchronous)
+	return freshAt(t, dsn, synchronous, nil)
 }
 
-func freshAt(t testing.TB, dsn string, mode commitMode) (*pgxpool.Pool, *pg.Notifier) {
+// FreshAtTraced 在业务池上观察阶段耗时，管理连接与迁移使用各自的连接池。
+func FreshAtTraced(t testing.TB, dsn string, tracer pgx.QueryTracer) (*pgxpool.Pool, *pg.Notifier) {
+	t.Helper()
+	return freshAt(t, dsn, synchronous, tracer)
+}
+
+func freshAt(t testing.TB, dsn string, mode commitMode, tracer pgx.QueryTracer) (*pgxpool.Pool, *pg.Notifier) {
 	t.Helper()
 	ctx := context.Background()
 	fastSQL, err := loadFastBootstrapSQL()
@@ -377,7 +384,7 @@ func freshAt(t testing.TB, dsn string, mode commitMode) (*pgxpool.Pool, *pg.Noti
 		}
 		created = true
 	}
-	pool, err := openPool(ctx, dsn, schema, 0, mode)
+	pool, err := openPool(ctx, dsn, schema, 0, mode, tracer)
 	if err != nil {
 		_, _ = entry.admin.Exec(ctx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE")
 		t.Fatal(err)
@@ -577,5 +584,5 @@ func Database(t testing.TB) string {
 
 func FreshDatabase(t testing.TB) (*pgxpool.Pool, *pg.Notifier) {
 	t.Helper()
-	return freshAt(t, Database(t), disposable)
+	return freshAt(t, Database(t), disposable, nil)
 }

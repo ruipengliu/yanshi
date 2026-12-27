@@ -207,8 +207,19 @@ func (c *streamCall) err() error {
 	return c.ctx.Err()
 }
 
-func (c *streamCall) startProvider() error {
+// 租约可能在权威检查期间失效。调用与交付都要在等待结束后再次检查。
+func (c *streamCall) authorize(ctx context.Context, a Admission) error {
 	if err := c.err(); err != nil {
+		return err
+	}
+	if err := c.g.recheck(ctx, a); err != nil {
+		return err
+	}
+	return c.err()
+}
+
+func (c *streamCall) startProvider(ctx context.Context, a Admission) error {
+	if err := c.authorize(ctx, a); err != nil {
 		return err
 	}
 	c.started = true

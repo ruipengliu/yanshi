@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Awaitable, Generator
 from dataclasses import dataclass, field
+from http.client import HTTPResponse
 from typing import Any, Callable, Protocol
 
 from .wire import decode_message, load_json
@@ -34,11 +37,140 @@ class OutboxPartitionError(OutboxError):
 
 
 class OutboxDeletedError(OutboxError):
-    """Requested session was deleted."""
+    """The owning partition confirmed this session is unavailable to this subscriber."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def _read_body(response: HTTPResponse, limit: int) -> bytes:
+    # 定长 read 可能在连接提前关闭时只返回前缀。即使前缀是合法 JSON 也不能认作完整回执。
+    raw = response.read(limit + 1)
+    if len(raw) > limit or response.length not in (0, None):
+        raise ValueError
+    return raw
+
+
+def _http_error(exc: urllib.error.HTTPError, point_read: bool) -> OutboxError:
+    generic = OutboxError(f"outbox HTTP {exc.code}")
+    if exc.code not in (404, 410):
+        return generic
+    try:
+        detail = load_json(_read_body(exc.fp, 4096))
+        if not isinstance(detail, dict) or not all(isinstance(v, str) for v in detail.values()):
+            return generic
+    except Exception:
+        return generic
+    code, reason = detail.get("code"), detail.get("reason")
+    if exc.code == 410 and code == "gone":
+        if reason == "outbox_epoch_changed":
+            return OutboxEpochError(reason)
+        if reason == "outbox_cursor_expired":
+            return OutboxExpiredError(reason)
+    if exc.code == 404 and code == "not_found":
+        if reason == "outbox_unknown_partition":
+            return OutboxPartitionError(reason)
+        if point_read and reason == "outbox_session_not_found":
+            return OutboxDeletedError(reason)
+    return generic
+
+
+def _ready_heads(view: dict[str, Any]) -> dict[str, str]:
+    parts = view.get("partitions", [])
+    if not view.get("topologyVersion") or not parts or view.get("singlePartition", False) != (len(parts) == 1):
+        raise OutboxError("invalid outbox discovery")
+    seen: set[str] = set()
+    ready = {}
+    for part in parts:
+        handle = part.get("handle", "")
+        if not _HANDLE_RE.fullmatch(handle) or handle in seen:
+            raise OutboxError("invalid partition handle")
+        seen.add(handle)
+        if part.get("status") == "OUTBOX_PARTITION_STATUS_READY" and part.get("recoveryToken"):
+            ready[handle] = part["recoveryToken"]
+        elif part.get("status") != "OUTBOX_PARTITION_STATUS_UNAVAILABLE" or part.get("recoveryToken"):
+            raise OutboxError("invalid partition status")
+    return ready
+
+
+_DEFAULT_KINDS = ("execution_completed", "execution_failed", "approval_requested", "session_closed", "session_deleted")
+_EVENT_KINDS = frozenset({
+    *_DEFAULT_KINDS,
+    "interaction_pending", "effect_unknown", "effect_reconciled", "effect_reconciled_after_close",
+})
+
+
+def _valid_envelope(event: dict[str, Any], line: str) -> bool:
+    if event.get("businessLine") != line or not event.get("envelopeId") or not event.get("sessionId"):
+        return False
+    if any(isinstance(v, str) and "\x00" in v for v in event.values()):
+        return False
+    kind = event.get("kind")
+    if kind == "session_deleted":
+        return not any(event.get(k) for k in (
+            "seq", "endUser", "execId", "effectId", "proposalId", "targetId", "targetVersion",
+        ))
+    if not event.get("seq") or event.get("deletionRequestId"):
+        return False
+    if kind == "output_delivered":
+        return all(event.get(k) for k in ("execId", "proposalId", "effectId")) and not event.get("reason")
+    if kind == "output_blocked":
+        return bool(event.get("execId") and event.get("reason"))
+    return kind in _EVENT_KINDS and not event.get("reason") and not event.get("proposalId")
+
+
+def _page_limit(params: list[tuple[str, str]], limit: int) -> int:
+    if type(limit) is not int or limit < 0:
+        raise OutboxError("invalid outbox page size")
+    if limit:
+        params.append(("limit", str(limit)))
+    return limit or 100
+
+
+def _check_account(page: dict[str, Any], after: str, limit: int) -> None:
+    if len(page.get("sessionIds", [])) > limit:
+        raise OutboxError("oversized outbox directory")
+    if any(page.get(k) for k in ("facts", "throughSeq", "snapshotSeq", "more", "outOfPartition")):
+        raise OutboxError("unexpected session data")
+    last = after
+    for sid in page.get("sessionIds", []):
+        if sid <= last or "\0" in sid:
+            raise OutboxError("unordered outbox session list")
+        last = sid
+    cursor = page.get("nextSession", "")
+    if cursor and (cursor <= after or cursor < last or "\0" in cursor):
+        raise OutboxError("invalid outbox session cursor")
+
+
+def _check_facts(page: dict[str, Any], sid: str, after: int, pinned: int, limit: int) -> None:
+    if page.get("sessionIds") or page.get("nextSession"):
+        raise OutboxError("unexpected account data")
+    through, snapshot = page.get("throughSeq", 0), page.get("snapshotSeq", 0)
+    more = page.get("more", False)
+    if page.get("outOfPartition"):
+        if pinned or through or snapshot or more or page.get("facts"):
+            raise OutboxError("conflicting outbox partition response")
+        return
+    if (
+        not snapshot or not after <= through <= snapshot or through - after > limit or (pinned and pinned != snapshot)
+        or more != (through < snapshot) or (more and after == through)
+    ):
+        raise OutboxError("invalid outbox fact scan progress")
+    for fact in page.get("facts", []):
+        seq = fact.get("seq", 0)
+        if fact.get("sessionId") != sid or not after < seq <= through:
+            raise OutboxError("unordered outbox fact page")
+        after = seq
 
 
 class OutboxClient:
-    """HTTP client targeting Yanshi Outbox v2 partition discovery, read, and recovery routes."""
+    """HTTP client for Outbox v2 partition discovery, reads, and recovery.
+
+    An empty filter selects execution completion and failure, approval requests,
+    session closure and deletion. An unexpected kind invalidates the entire page.
+    """
 
     def __init__(
         self,
@@ -48,27 +180,41 @@ class OutboxClient:
         bearer: Callable[[], str] | None = None,
         timeout: float = 15.0,
     ) -> None:
-        parsed = urllib.parse.urlparse(base_url)
-        if parsed.scheme not in ("http", "https") or not parsed.netloc or not business_line:
+        try:
+            parsed = urllib.parse.urlsplit(base_url)
+            valid = (
+                parsed.scheme in ("http", "https") and parsed.hostname and parsed.username is None
+                and "?" not in base_url and "#" not in base_url and parsed.port != 0
+            )
+        except ValueError:
+            valid = False
+        if not valid or not business_line:
             raise ValueError("invalid outbox base_url or business_line")
         self._base_url = base_url.rstrip("/")
         self._business_line = business_line
-        self._kinds = list(kinds or [])
+        self._kinds = tuple(sorted({kind for value in kinds or _DEFAULT_KINDS for kind in value.split(",")}))
         self._bearer = bearer
         self._timeout = timeout
 
     def discover(self) -> dict[str, Any]:
         """List available and temporarily unavailable Outbox v2 partitions."""
-        return decode_message(self._get("", "", []), "DiscoverOutboxResponse")
+        return self._get("", "", [])
 
     def read(self, handle: str, token: str = "", limit: int = 0) -> dict[str, Any]:
         """Read a page of committed envelopes for one partition handle."""
         params: list[tuple[str, str]] = []
         if token:
             params.append(("token", token))
-        if limit:
-            params.append(("limit", str(limit)))
-        return decode_message(self._get(handle, "events", params), "ReadOutboxResponse")
+        size = _page_limit(params, limit)
+        page = self._get(handle, "events", params)
+        if len(page.get("events", [])) > size:
+            raise OutboxError("oversized outbox page")
+        if not page.get("nextToken"):
+            raise OutboxError("missing next token")
+        for event in page.get("events", []):
+            if event.get("kind") not in self._kinds or not _valid_envelope(event, self._business_line):
+                raise OutboxError("invalid outbox envelope")
+        return page
 
     def account(self, handle: str, head: str, end_user: str, after_session: str = "", limit: int = 0) -> dict[str, Any]:
         """Enumerate sessions belonging to an end user for partition recovery."""
@@ -77,31 +223,33 @@ class OutboxClient:
             params.append(("token", head))
         if after_session:
             params.append(("after_session", after_session))
-        if limit:
-            params.append(("limit", str(limit)))
-        return decode_message(self._get(handle, "recovery", params), "RecoverOutboxResponse")
+        size = _page_limit(params, limit)
+        page = self._get(handle, "recovery", params)
+        _check_account(page, after_session, size)
+        return page
 
     def facts(
         self, handle: str, head: str, session_id: str, after_seq: int = 0, snapshot_seq: int = 0, limit: int = 0
     ) -> dict[str, Any]:
         """Read point-in-time session events for Outbox v2 recovery."""
+        if any(type(seq) is not int or not 0 <= seq < 2**64 for seq in (after_seq, snapshot_seq)):
+            raise OutboxError("invalid outbox sequence")
         params: list[tuple[str, str]] = [("session_id", session_id), ("after_seq", str(after_seq))]
         if head:
             params.append(("token", head))
         if snapshot_seq > 0:
             params.append(("snapshot_seq", str(snapshot_seq)))
-        if limit:
-            params.append(("limit", str(limit)))
-        return decode_message(self._get(handle, "recovery", params), "RecoverOutboxResponse")
+        size = _page_limit(params, limit)
+        page = self._get(handle, "recovery", params)
+        _check_facts(page, session_id, after_seq, snapshot_seq, size)
+        return page
 
     def _get(
         self,
         handle: str,
         operation: str,
         params: list[tuple[str, str]],
-        *,
-        bearer_token: str | None = None,
-    ) -> Any:
+    ) -> dict[str, Any]:
         path = f"{self._base_url}/v2/outbox/partitions"
         if operation:
             if not _HANDLE_RE.fullmatch(handle):
@@ -113,37 +261,27 @@ class OutboxClient:
             query.append(("kinds", kind))
         url = f"{path}?{urllib.parse.urlencode(query)}"
         headers: dict[str, str] = {}
-        if bearer_token is not None:
-            if bearer_token:
-                headers["Authorization"] = f"Bearer {bearer_token}"
-        elif self._bearer is not None:
-            headers["Authorization"] = f"Bearer {self._bearer()}"
-        req = urllib.request.Request(url, headers=headers, method="GET")
-        is_point_read = any(k == "session_id" for k, _ in params)
-        try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
-                raw = resp.read(_MAX_BODY + 1)
-                if len(raw) > _MAX_BODY:
-                    raise OutboxError("outbox response exceeded maximum size")
-                return load_json(raw)
-        except urllib.error.HTTPError as exc:
-            body_raw = exc.read(4096)
-            detail: dict[str, Any] = {}
+        if self._bearer is not None:
             try:
-                parsed = load_json(body_raw)
-                if isinstance(parsed, dict):
-                    detail = parsed
+                headers["Authorization"] = f"Bearer {self._bearer()}"
             except Exception:
-                pass
-            if exc.code == 410 and detail.get("reason") == "outbox_epoch_changed":
-                raise OutboxEpochError("outbox_epoch_changed") from exc
-            if exc.code == 410 and detail.get("reason") == "outbox_cursor_expired":
-                raise OutboxExpiredError("outbox_cursor_expired") from exc
-            if exc.code == 404 and detail.get("error") == "outbox_unknown_partition":
-                raise OutboxPartitionError("outbox_unknown_partition") from exc
-            if exc.code == 404 and is_point_read and detail.get("code") == "not_found":
-                raise OutboxDeletedError("outbox_session_not_found") from exc
-            raise OutboxError(f"outbox HTTP {exc.code}") from exc
+                raise OutboxError("outbox credential provider failed") from None
+        try:
+            req = urllib.request.Request(url, headers=headers, method="GET")
+            with urllib.request.build_opener(_NoRedirect).open(req, timeout=self._timeout) as resp:
+                if resp.status != 200:
+                    raise ValueError
+                raw = _read_body(resp, _MAX_BODY)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                raise _http_error(exc, any(k == "session_id" for k, _ in params)) from None
+        except Exception:
+            raise OutboxError("outbox transport or response failed") from None
+        schema = {"": "DiscoverOutboxResponse", "events": "ReadOutboxResponse", "recovery": "RecoverOutboxResponse"}
+        try:
+            return decode_message(load_json(raw), schema[operation])
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            raise OutboxError("invalid outbox response") from None
 
 
 class AsyncOutboxClient:
@@ -166,65 +304,40 @@ class AsyncOutboxClient:
         )
         self._bearer = bearer
 
-    async def _resolve_bearer(self) -> str | None:
+    async def _client(self) -> OutboxClient:
         if self._bearer is None:
-            return None
-        token = self._bearer()
-        if inspect.isawaitable(token):
-            token = await token
-        return str(token)
+            return self._sync
+        try:
+            token = self._bearer()
+            if inspect.isawaitable(token):
+                token = await token
+            value = str(token)
+        except Exception:
+            raise OutboxError("outbox credential provider failed") from None
+        # 每个并发请求独占自己的凭据，复用同步客户端的协议检查。
+        client = copy.copy(self._sync)
+        client._bearer = lambda: value
+        return client
 
     async def discover(self) -> dict[str, Any]:
         """List available and temporarily unavailable Outbox v2 partitions."""
-        token = await self._resolve_bearer()
-        return decode_message(await asyncio.to_thread(self._sync._get, "", "", [], bearer_token=token), "DiscoverOutboxResponse")
+        return await asyncio.to_thread((await self._client()).discover)
 
     async def read(self, handle: str, token: str = "", limit: int = 0) -> dict[str, Any]:
         """Read a page of committed envelopes for one partition handle."""
-        params: list[tuple[str, str]] = []
-        if token:
-            params.append(("token", token))
-        if limit:
-            params.append(("limit", str(limit)))
-        bearer_tok = await self._resolve_bearer()
-        return decode_message(
-            await asyncio.to_thread(self._sync._get, handle, "events", params, bearer_token=bearer_tok),
-            "ReadOutboxResponse",
-        )
+        return await asyncio.to_thread((await self._client()).read, handle, token, limit)
 
     async def account(
         self, handle: str, head: str, end_user: str, after_session: str = "", limit: int = 0
     ) -> dict[str, Any]:
         """Enumerate sessions belonging to an end user for partition recovery."""
-        params: list[tuple[str, str]] = [("end_user", end_user)]
-        if head:
-            params.append(("token", head))
-        if after_session:
-            params.append(("after_session", after_session))
-        if limit:
-            params.append(("limit", str(limit)))
-        bearer_tok = await self._resolve_bearer()
-        return decode_message(
-            await asyncio.to_thread(self._sync._get, handle, "recovery", params, bearer_token=bearer_tok),
-            "RecoverOutboxResponse",
-        )
+        return await asyncio.to_thread((await self._client()).account, handle, head, end_user, after_session, limit)
 
     async def facts(
         self, handle: str, head: str, session_id: str, after_seq: int = 0, snapshot_seq: int = 0, limit: int = 0
     ) -> dict[str, Any]:
         """Read point-in-time session events for Outbox v2 recovery."""
-        params: list[tuple[str, str]] = [("session_id", session_id), ("after_seq", str(after_seq))]
-        if head:
-            params.append(("token", head))
-        if snapshot_seq > 0:
-            params.append(("snapshot_seq", str(snapshot_seq)))
-        if limit:
-            params.append(("limit", str(limit)))
-        bearer_tok = await self._resolve_bearer()
-        return decode_message(
-            await asyncio.to_thread(self._sync._get, handle, "recovery", params, bearer_token=bearer_tok),
-            "RecoverOutboxResponse",
-        )
+        return await asyncio.to_thread((await self._client()).facts, handle, head, session_id, after_seq, snapshot_seq, limit)
 
 
 class CheckpointStore(Protocol):
@@ -237,8 +350,8 @@ class CheckpointStore(Protocol):
 class AsyncCheckpointStore(Protocol):
     """Sync or async store tracking the latest committed cursor token per partition handle."""
 
-    def load(self, handle: str) -> Any: ...
-    def save(self, handle: str, token: str) -> Any: ...
+    def load(self, handle: str) -> str | Awaitable[str]: ...
+    def save(self, handle: str, token: str) -> None | Awaitable[None]: ...
 
 
 @dataclass
@@ -254,63 +367,193 @@ class MemoryCheckpointStore:
         self.cursors[handle] = token
 
 
-class OutboxConsumer:
-    """Polls all discovered Outbox v2 partitions and advances checkpoints after handler success."""
+class OutboxRecovery(Protocol):
+    """Application-owned recovery state for one subscriber.
 
-    def __init__(self, client: OutboxClient, checkpoints: CheckpointStore, limit: int = 100) -> None:
-        self._client = client
-        self._checkpoints = checkpoints
-        self._limit = limit
+    Enumerate all accounts (including retired accounts) and known session IDs in
+    increasing, immutable order. Return an empty string at the end of each list.
+    Return zero for an unseen session and None for a confirmed deletion. Commit
+    each fact page and its scan position atomically, including empty pages.
+    Operations must be idempotent across retries and overlapping live events.
+    The async consumer also accepts awaitable results for every method.
+    """
+
+    def next_account(self, after: str) -> str | Awaitable[str]: ...
+    def next_known_session(self, after: str) -> str | Awaitable[str]: ...
+    def through_seq(self, session_id: str) -> int | None | Awaitable[int | None]: ...
+    def apply_facts(
+        self, session_id: str, facts: list[dict[str, Any]], through_seq: int
+    ) -> None | Awaitable[None]: ...
+    def confirm_deletion(self, session_id: str) -> None | Awaitable[None]: ...
+
+
+def _sync(value: object) -> object:
+    if inspect.isawaitable(value):
+        if inspect.iscoroutine(value):
+            value.close()
+        raise OutboxError("awaitable callback requires AsyncOutboxConsumer")
+    return value
+
+
+def _completed(value: Any) -> None:
+    # 生成器尚未执行，协程也可能又返回一层待执行操作。两者都不能用来确认交付。
+    if value is not None:
+        if inspect.iscoroutine(value):
+            value.close()
+        raise OutboxError("outbox writes must complete and return None")
+
+
+def _next_id(value: str, after: str) -> str:
+    if not isinstance(value, str) or (value and (value <= after or "\0" in value)):
+        raise OutboxError("invalid recovery directory position")
+    return value
+
+
+def _cursor(value: str, retained: bool, recovery: OutboxRecovery | None) -> str:
+    if not isinstance(value, str) or (not value and not retained and recovery is None):
+        raise OutboxError("no outbox cursor: configure recovery or explicitly start from retained events")
+    return value
+
+
+# 同步和异步入口共享一份进度规则。每个 yield 交出一次调用的返回值，入口
+# 负责等待并送回结果。读失败回到原调用点处理，写失败或取消直接中止本轮。
+@dataclass(frozen=True, slots=True)
+class _Subscription:
+    client: OutboxClient | AsyncOutboxClient
+    checkpoints: AsyncCheckpointStore
+    limit: int
+    recovery: OutboxRecovery | None
+    retained: bool
+
+    def __post_init__(self) -> None:
+        if type(self.limit) is not int or not 1 <= self.limit <= 200:
+            raise ValueError("invalid outbox page size")
+        if type(self.retained) is not bool or (self.retained and self.recovery is not None):
+            raise ValueError("choose a single outbox recovery mode")
+
+    def poll(
+        self, handle_events: Callable[[str, list[dict[str, Any]]], None | Awaitable[None]]
+    ) -> Generator[object, Any, int]:
+        view = yield self.client.discover()
+        delivered = 0
+        for handle, head in _ready_heads(view).items():
+            saved = yield self.checkpoints.load(handle)
+            token = _cursor(saved, self.retained, self.recovery)
+            if not token and self.recovery is not None:
+                yield from self._recover(handle, head, self.recovery)
+                continue
+            try:
+                page = yield self.client.read(handle, token=token, limit=self.limit)
+            except (OutboxExpiredError, OutboxEpochError, OutboxPartitionError):
+                if self.recovery is None:
+                    raise
+                # 分区视图可能已经过时，只使用重新发现的安全起点。
+                current = yield self.client.discover()
+                if head := _ready_heads(current).get(handle):
+                    yield from self._recover(handle, head, self.recovery)
+                continue
+            events = page.get("events", [])
+            if events:
+                count = len(events)
+                _completed((yield handle_events(handle, events)))
+                delivered += count
+            _completed((yield self.checkpoints.save(handle, page["nextToken"])))
+        return delivered
+
+    def _recover(self, handle: str, head: str, target: OutboxRecovery) -> Generator[object, Any, None]:
+        def recover_session(sid: str) -> Generator[object, Any, None]:
+            after = yield target.through_seq(sid)
+            if after is None:
+                return
+            snapshot = 0
+            while True:
+                try:
+                    page = yield self.client.facts(handle, head, sid, after, snapshot, self.limit)
+                except OutboxDeletedError:
+                    _completed((yield target.confirm_deletion(sid)))
+                    return
+                if page.get("outOfPartition"):
+                    return
+                after, snapshot = page["throughSeq"], page["snapshotSeq"]
+                _completed((yield target.apply_facts(sid, page.get("facts", []), after)))
+                if not page.get("more"):
+                    return
+
+        owner = ""
+        while owner := _next_id((yield target.next_account(owner)), owner):
+            cursor = ""
+            while True:
+                page = yield self.client.account(handle, head, owner, cursor, self.limit)
+                for sid in page.get("sessionIds", []):
+                    yield from recover_session(sid)
+                cursor = page.get("nextSession", "")
+                if not cursor:
+                    break
+        # 未出现在账户列表里不足以证明删除。确认完已知会话才能提交安全起点。
+        known = ""
+        while known := _next_id((yield target.next_known_session(known)), known):
+            yield from recover_session(known)
+        _completed((yield self.checkpoints.save(handle, head)))
+
+
+class OutboxConsumer:
+    """Poll partitions with at-least-once delivery and a single writer per checkpoint.
+
+    With recovery configured, a missing or expired cursor triggers an account
+    scan and confirmation of known sessions before the next poll. Set
+    start_from_retained=True only for a feed that can tolerate missing history.
+    That mode never silently restarts an expired cursor. Handlers must deduplicate
+    events by envelope ID if persisting the cursor fails after delivery.
+    Handlers, recovery writes and checkpoint saves must return None or raise.
+    """
+
+    def __init__(
+        self, client: OutboxClient, checkpoints: CheckpointStore, limit: int = 100, *,
+        recovery: OutboxRecovery | None = None, start_from_retained: bool = False,
+    ) -> None:
+        self._subscription = _Subscription(client, checkpoints, limit, recovery, start_from_retained)
 
     def poll_once(self, handle_events: Callable[[str, list[dict[str, Any]]], None]) -> int:
-        """Poll each available partition once, returning total delivered envelopes."""
-        disc = self._client.discover()
-        delivered = 0
-        for part in disc.get("partitions", []):
-            handle = part.get("handle", "")
-            if not handle:
-                continue
-            token = self._checkpoints.load(handle)
-            page = self._client.read(handle, token=token, limit=self._limit)
-            events = list(page.get("events", []))
-            if events:
-                handle_events(handle, events)
-                delivered += len(events)
-            next_token = page.get("nextToken", "")
-            if next_token:
-                self._checkpoints.save(handle, next_token)
-        return delivered
+        """Recover or poll each ready partition once, returning live envelopes delivered."""
+        steps = self._subscription.poll(handle_events)
+        try:
+            value: object = None
+            while True:
+                value = _sync(steps.send(value))
+        except StopIteration as done:
+            return done.value
+        finally:
+            steps.close()
 
 
 class AsyncOutboxConsumer:
-    """Async Outbox v2 consumer supporting sync or async handlers and checkpoint stores."""
+    """Async OutboxConsumer accepting synchronous and asynchronous application callbacks.
 
-    def __init__(self, client: AsyncOutboxClient, checkpoints: AsyncCheckpointStore, limit: int = 100) -> None:
-        self._client = client
-        self._checkpoints = checkpoints
-        self._limit = limit
+    Handlers, recovery writes and checkpoint saves must resolve to None or raise.
+    """
 
-    async def poll_once(self, handle_events: Callable[[str, list[dict[str, Any]]], Any]) -> int:
-        """Poll each available partition once without blocking the event loop."""
-        disc = await self._client.discover()
-        delivered = 0
-        for part in disc.get("partitions", []):
-            handle = part.get("handle", "")
-            if not handle:
-                continue
-            token = self._checkpoints.load(handle)
-            if inspect.isawaitable(token):
-                token = await token
-            page = await self._client.read(handle, token=token, limit=self._limit)
-            events = list(page.get("events", []))
-            if events:
-                res = handle_events(handle, events)
-                if inspect.isawaitable(res):
-                    await res
-                delivered += len(events)
-            next_token = page.get("nextToken", "")
-            if next_token:
-                saved = self._checkpoints.save(handle, next_token)
-                if inspect.isawaitable(saved):
-                    await saved
-        return delivered
+    def __init__(
+        self, client: AsyncOutboxClient, checkpoints: AsyncCheckpointStore, limit: int = 100, *,
+        recovery: OutboxRecovery | None = None, start_from_retained: bool = False,
+    ) -> None:
+        self._subscription = _Subscription(client, checkpoints, limit, recovery, start_from_retained)
+
+    async def poll_once(
+        self, handle_events: Callable[[str, list[dict[str, Any]]], None | Awaitable[None]]
+    ) -> int:
+        """Recover or poll each ready partition once, returning live envelopes delivered."""
+        steps = self._subscription.poll(handle_events)
+        try:
+            pending = next(steps)
+            while True:
+                try:
+                    value = await pending if inspect.isawaitable(pending) else pending
+                except OutboxError as error:
+                    # 协议错误只能由发起读取的步骤解释，业务回调抛出的同类错误不得触发重扫。
+                    pending = steps.throw(error)
+                else:
+                    pending = steps.send(value)
+        except StopIteration as done:
+            return done.value
+        finally:
+            steps.close()

@@ -267,14 +267,11 @@ func (p *Provider) multimodalEmbedOne(ctx context.Context, modelID, text string)
 
 // postEmbed 发出嵌入请求；非 200 时返回 ProviderError（不含正文：它可能回显输入）。
 func (p *Provider) postEmbed(ctx context.Context, path, modelID string, body []byte) (*http.Response, error) {
-	endpoint := p.endpoint(path)
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, p.transportError(err, endpoint)
-	}
-	hreq.Header.Set("Content-Type", "application/json")
-	p.setHeaders(hreq)
-	resp, err := p.do(hreq, modelID)
+	headers := make(http.Header)
+	headers.Set("Content-Type", "application/json")
+	p.setHeaders(ctx, headers)
+	endpoint := model.HTTPEndpoint{BaseURL: p.BaseURL, Client: p.Client}
+	resp, err := endpoint.Post(ctx, path, modelID, headers, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

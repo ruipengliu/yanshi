@@ -270,12 +270,12 @@ type hookedCreateLog struct {
 	before, after func()
 }
 
-func (l *hookedCreateLog) Append(ctx context.Context, id string, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l *hookedCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if run := l.before; run != nil {
 		l.before = nil
 		run()
 	}
-	seq, err := l.Log.Append(ctx, id, expected, envelopes, events...)
+	seq, err := l.Log.Append(ctx, scope, expected, envelopes, events...)
 	if err == nil && l.after != nil {
 		l.after()
 	}
@@ -394,6 +394,113 @@ func TestKeyedCreateConflictCannotWithdrawWinner(t *testing.T) {
 	}
 }
 
+type failedCreateAppend struct {
+	eventlog.Log
+	before func()
+	err    error
+}
+
+func (l *failedCreateAppend) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	if run := l.before; run != nil {
+		l.before = nil
+		run()
+		return 0, l.err
+	}
+	return l.Log.Append(ctx, scope, expected, envelopes, events...)
+}
+
+func TestKeyedCreateUnknownAppendCannotWithdrawWinner(t *testing.T) {
+	ctx := t.Context()
+	svc, _, req := keyedCreateService(t)
+	deletions := svc.Deletions
+	readErr := errors.New("owner store unavailable")
+	log := &failedCreateAppend{Log: svc.Store.Log, err: readErr}
+	svc.Store.Log = log
+	var id string
+	log.before = func() {
+		// 同键请求先补写并获得确认。本次追加在异库前查即失败，未进入会话库。
+		var err error
+		id, err = svc.Create(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.Deletions = createBarrierReads{Deletions: deletions, err: readErr}
+	}
+	if got, replay, err := svc.CreateWithReplay(ctx, req); got != "" || replay || !errors.Is(err, readErr) || errors.Is(err, service.ErrNotFound) {
+		t.Errorf("failed create = %q, %v, %v", got, replay, err)
+	}
+	if _, err := deletions.Get(ctx, id); !errors.Is(err, lifecycle.ErrNotFound) {
+		t.Fatal("a different writer withdrew the acknowledged Session")
+	}
+	svc.Deletions = deletions
+	if got, replay, err := svc.CreateWithReplay(ctx, req); got != id || !replay || err != nil {
+		t.Fatalf("retry of acknowledged Session = %q, %v, %v", got, replay, err)
+	}
+}
+
+func TestKeyedCreateCannotWithdrawAcknowledgedReplay(t *testing.T) {
+	ctx := t.Context()
+	svc, _, req := keyedCreateService(t)
+	deletions := svc.Deletions
+	log := &hookedCreateLog{Log: svc.Store.Log}
+	svc.Store.Log = log
+	readErr := errors.New("owner store unavailable")
+	var acknowledged string
+	log.after = func() {
+		// 首次写入已经提交，原请求尚未复查。另一请求看见了事实并成功重放。
+		id, replay, err := svc.CreateWithReplay(ctx, req)
+		if id == "" || !replay || err != nil {
+			t.Fatalf("concurrent replay = %q, %v, %v", id, replay, err)
+		}
+		acknowledged = id
+		svc.Deletions = createBarrierReads{Deletions: deletions, err: readErr}
+	}
+	if got, err := svc.Create(ctx, req); got != "" || !errors.Is(err, readErr) || errors.Is(err, service.ErrNotFound) {
+		t.Errorf("failed original create = %q, %v", got, err)
+	}
+	svc.Deletions = deletions
+	if got, replay, err := svc.CreateWithReplay(ctx, req); got == "" || got != acknowledged || !replay || err != nil {
+		t.Fatalf("retry of acknowledged replay = %q, %v, %v", got, replay, err)
+	}
+	if _, err := svc.DeleteEndUser(ctx, req.BusinessLine, req.EndUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Create(ctx, req); !errors.Is(err, service.ErrNotFound) {
+		t.Fatalf("a real erasure must still win: %v", err)
+	}
+}
+
+type eraseDuringReplay struct {
+	lifecycle.Deletions
+	req service.CreateRequest
+}
+
+func (d eraseDuringReplay) ConfirmCreationReplay(ctx context.Context, id string) error {
+	if err := d.Deletions.ConfirmCreationReplay(ctx, id); err != nil {
+		return err
+	}
+	_, err := d.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
+		BusinessLine: d.req.BusinessLine, EndUser: d.req.EndUser, RequestID: "erase", RequestedAt: time.Now(),
+	})
+	return err
+}
+
+func TestKeyedCreateErasureWhileConfirmingReplay(t *testing.T) {
+	ctx := t.Context()
+	svc, _, req := keyedCreateService(t)
+	id, err := svc.Create(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.Deletions = eraseDuringReplay{Deletions: svc.Deletions, req: req}
+	if got, replay, err := svc.CreateWithReplay(ctx, req); got != "" || replay || !errors.Is(err, service.ErrNotFound) {
+		t.Errorf("replayed after erasure = %q, %v, %v", got, replay, err)
+	}
+	if tomb, err := svc.Deletions.Get(ctx, id); err != nil || tomb.RequestID != "erase" {
+		t.Fatalf("creation was not tracked by erasure: %v", err)
+	}
+}
+
 func TestKeyedCreateDisconnectAfterAppend(t *testing.T) {
 	svc, _, req := keyedCreateService(t)
 	ctx, disconnect := context.WithCancel(context.Background())
@@ -413,8 +520,8 @@ type ambiguousCreateLog struct {
 	err error
 }
 
-func (l ambiguousCreateLog) Append(ctx context.Context, id string, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	if _, err := l.Log.Append(ctx, id, expected, envelopes, events...); err != nil {
+func (l ambiguousCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	if _, err := l.Log.Append(ctx, scope, expected, envelopes, events...); err != nil {
 		return 0, err
 	}
 	return 0, l.err

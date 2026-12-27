@@ -40,51 +40,51 @@ func TestGenerateDoesNotRetryAfterDelta(t *testing.T) {
 	}
 }
 
-func TestLocalRunAdmissionAndMetering(t *testing.T) {
+func TestGatewayAdmissionAndMetering(t *testing.T) {
 	now := time.Now()
 	clk := clock.NewFake(now)
 	used := usage.NewMem()
 	calls := 0
 	g := &modelgw.Gateway{
 		Clock: clk,
+		IDs:   ids.Sequential("usage"),
 		Meter: &usage.Meter{Store: used, Prices: &usage.PriceList{}},
 		Model: generate(func(_ context.Context, _ *model.Request, _ func(model.Delta)) (*model.Response, error) {
 			calls++
+			if calls == 2 {
+				clk.Advance(time.Minute)
+			}
 			return &model.Response{Usage: &v2.Usage{InputTokens: uint64(calls)}}, nil
 		}),
 	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	deadline := now.Add(time.Minute)
+	ctx := t.Context()
 	a := modelgw.Admission{Scope: usage.Scope{BusinessLine: "biz", SessionID: "s", EndUser: "u"},
-		AllowedModels: []string{"p/m"}, Stream: modelgw.Stream{Key: "run", SessionID: "s", Epoch: 1}}
-	run, provider := g.BindCompaction(ctx, a, func() bool { return clk.Now().Before(deadline) }, ids.Sequential("usage"))
+		AllowedModels: []string{"p/m"}, ExpiresAt: now.Add(time.Minute)}
 	req := &model.Request{Model: "p/other"}
-	if _, err := provider.Generate(t.Context(), req, nil); !errors.Is(err, modelgw.ErrDenied) {
+	if _, err := g.Generate(ctx, a, req, nil); !errors.Is(err, modelgw.ErrDenied) {
 		t.Fatalf("越权模型返回 %v", err)
 	}
 	req.Model = "p/m"
-	if _, err := g.Generate(t.Context(), modelgw.Admission{}, req, nil); !errors.Is(err, modelgw.ErrDenied) {
+	if _, err := g.Generate(ctx, modelgw.Admission{}, req, nil); !errors.Is(err, modelgw.ErrDenied) {
 		t.Fatalf("空白名单返回 %v", err)
 	}
+	if _, err := g.Generate(ctx, a, req, nil); err != nil {
+		t.Fatal(err)
+	}
+	// 第二次调用在返回前过期，第三次一开始就过期。实际已发生的两次调用都必须计量。
 	for range 2 {
-		if _, err := provider.Generate(t.Context(), req, nil); err != nil {
-			t.Fatal(err)
+		if resp, err := g.Generate(ctx, a, req, nil); resp != nil || !errors.Is(err, modelgw.ErrExpired) {
+			t.Fatalf("过期授权交付=%t，错误 %v", resp != nil, err)
 		}
 	}
-	clk.Advance(time.Minute)
-	if _, err := provider.Generate(t.Context(), req, nil); !errors.Is(err, modelgw.ErrExpired) {
-		t.Fatalf("过期租约返回 %v", err)
-	}
+	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	run.Finish(t.Context(), true)
-	run.Finish(t.Context(), true)
-	if _, err := provider.Generate(t.Context(), req, nil); !errors.Is(err, modelgw.ErrExpired) {
-		t.Fatalf("已关闭句柄返回 %v", err)
+	if _, err := g.Generate(canceled, a, req, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("已取消请求返回 %v", err)
 	}
-	rows, err := used.Report(t.Context(), usage.Query{BusinessLine: "biz", GroupBy: usage.ByModel, From: now.Add(-time.Hour), To: now.Add(time.Hour)})
-	if err != nil || calls != 2 || len(rows) != 1 || rows[0].Calls != 1 || rows[0].InputTokens != 2 {
-		t.Fatalf("两次压缩尝试只计最终摘要：调用 %d 次，用量 %v，错误 %v", calls, rows, err)
+	rows, err := used.Report(ctx, usage.Query{BusinessLine: "biz", GroupBy: usage.ByModel, From: now.Add(-time.Hour), To: now.Add(time.Hour)})
+	if err != nil || calls != 2 || len(rows) != 1 || rows[0].Calls != 2 || rows[0].InputTokens != 3 {
+		t.Fatalf("模型调用 %d 次，用量 %v，错误 %v", calls, rows, err)
 	}
 }
 

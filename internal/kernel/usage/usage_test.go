@@ -3,6 +3,10 @@ package usage_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,6 +18,32 @@ import (
 
 func TestMem(t *testing.T) {
 	usagetest.Run(t, func(*testing.T) usage.Store { return usage.NewMem() })
+}
+
+func TestInvalidPricesAndQuotasFailClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prices.yaml")
+	for _, field := range []string{
+		"models: {model: {input: %s}}", "models: {model: {output: %s}}",
+		"models: {model: {cached_input: %s}}", "models: {model: {input_audio: %s}}",
+		"models: {model: {output_audio: %s}}", "sandbox: {per_hour: %s}", "loops: {loop: {per_step: %s}}",
+	} {
+		for _, n := range []string{"-1", ".nan", ".inf", "-.inf", "0", "1.5"} {
+			if err := os.WriteFile(path, []byte(fmt.Sprintf(field, n)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, err := usage.LoadPriceList(path)
+			if (err == nil) != (n == "0" || n == "1.5") {
+				t.Errorf("wrong price validity for %s (%s)", field, n)
+			}
+		}
+	}
+	for _, n := range []float64{-1, math.NaN(), math.Inf(1), 1e15, 1e-9, 0, 1e-6} {
+		for _, limits := range []usage.Limits{{Monthly: n}, {EndUserDaily: n}} {
+			if (limits.Prepare() == nil) != (n == 0 || n == 1e-6) {
+				t.Errorf("wrong quota validity for %v", n)
+			}
+		}
+	}
 }
 
 func TestPrices(t *testing.T) {

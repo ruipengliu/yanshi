@@ -2,7 +2,6 @@ package wiring
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -21,15 +20,39 @@ type routedLog struct{ r *storeRouter }
 
 var _ eventlog.Log = routedLog{}
 
-func (x routedLog) Append(ctx context.Context, sessionID string, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	return routeValue(ctx, x.r, shard.SessionData, sessionID, func(ctx context.Context, s *Stores) (uint64, error) {
-		return s.Log.Append(ctx, sessionID, expectedSeq, envelopes, events...)
+func (x routedLog) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	// 异库在追加前后均核验。复查失败时事件可能已生效，调用方须重新同步，不能据此授权外发。
+	head, blocked, err := withVisibleOwner(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (uint64, bool, error) {
+		head, err := s.Log.Append(ctx, local, expectedSeq, envelopes, events...)
+		return head, false, err
 	})
+	if blocked {
+		return 0, eventlog.ErrGone
+	}
+	return head, err
 }
 
 func (x routedLog) Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v2.Event, error) {
 	return routeValue(ctx, x.r, shard.SessionData, sessionID, func(ctx context.Context, s *Stores) ([]*v2.Event, error) {
 		return s.Log.Read(ctx, sessionID, after, limit)
+	})
+}
+
+func (x routedLog) ReadCreations(ctx context.Context, ids []string) ([]*v2.Event, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	return routeValue(ctx, x.r, shard.SessionData, ids[0], func(ctx context.Context, s *Stores) ([]*v2.Event, error) {
+		for _, id := range ids[1:] {
+			part, err := x.r.pick(ctx, shard.SessionData, id)
+			if err != nil {
+				return nil, err
+			}
+			if part != s {
+				return nil, eventlog.ErrInvalidPage
+			}
+		}
+		return eventlog.Creations(ctx, s.Log, ids)
 	})
 }
 
@@ -53,7 +76,7 @@ func (x routedLog) CoversDeletions(deletions lifecycle.Deletions) bool {
 		return false
 	}
 	for _, s := range x.r.stores {
-		pl, ok := s.Log.(eventlog.ProjectionLoader)
+		pl, ok := s.Log.(eventlog.DeletionGuard)
 		if !ok || !pl.CoversDeletions(s.Deletions) {
 			return false
 		}
@@ -75,54 +98,28 @@ func (x routedWakingWithQueue) CoversDeletions(deletions lifecycle.Deletions) bo
 	return true
 }
 
-func (x routedLog) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (*v2.SessionSnapshot, []*v2.Event, bool, error) {
-	type res struct {
-		snap    *v2.SessionSnapshot
-		events  []*v2.Event
-		deleted bool
-	}
-	r, err := routeValue(ctx, x.r, shard.SessionData, sessionID, func(ctx context.Context, s *Stores) (res, error) {
+func (x routedLog) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (eventlog.Projection, error) {
+	return routeValue(ctx, x.r, shard.SessionData, sessionID, func(ctx context.Context, s *Stores) (eventlog.Projection, error) {
 		if pl, ok := s.Log.(eventlog.ProjectionLoader); ok {
-			snap, events, deleted, err := pl.LoadProjection(ctx, sessionID, includeSnapshot, skipIfDeleted)
-			return res{snap: snap, events: events, deleted: deleted}, err
-		}
-		var snap *v2.SessionSnapshot
-		var err error
-		if includeSnapshot && s.Snapshots != nil {
-			snap, err = s.Snapshots.Get(ctx, sessionID)
-			if err != nil && !errors.Is(err, session.ErrSnapshotCorrupt) {
-				return res{}, err
+			p, err := pl.LoadProjection(ctx, sessionID, includeSnapshot, skipIfDeleted)
+			// 会话所在库不能为另一库的用户背书。路由失败时也应由上层按实际归属复查。
+			if user := p.Live.EndUser; user != "" {
+				if owner, pickErr := x.r.pick(ctx, shard.EndUser, user); pickErr != nil || owner != s {
+					p.Live = lifecycle.Scope{SessionID: sessionID}
+				}
 			}
-			if err != nil {
-				snap = nil
-			}
+			return p, err
 		}
-		after := uint64(0)
-		if snap != nil && snap.GetSessionId() == sessionID && snap.GetSeq() > 0 && snap.GetCreated() != nil {
-			after = snap.GetSeq() - 1
-		} else {
-			snap = nil
+		var snaps session.Snapshots
+		if includeSnapshot {
+			snaps = s.Snapshots
 		}
-		events, err := eventlog.ReadAll(ctx, s.Log, sessionID, after)
-		if err != nil {
-			return res{}, err
-		}
-		if snap != nil && (len(events) == 0 || events[0].GetSeq() != snap.GetSeq() || events[0].GetSessionId() != sessionID) {
-			snap = nil
-			events, err = eventlog.ReadAll(ctx, s.Log, sessionID, 0)
-			if err != nil {
-				return res{}, err
-			}
-		} else if snap != nil {
-			events = events[1:]
-		}
-		return res{snap: snap, events: events}, nil
+		return session.ReadLogProjection(ctx, s.Log, snaps, sessionID)
 	})
-	return r.snap, r.events, r.deleted, err
 }
 
 func (x routedLog) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, expected uint64) (bool, error) {
-	_, blocked, err := readVisible(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (struct{}, bool, error) {
+	_, blocked, err := withVisibleOwner(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (struct{}, bool, error) {
 		gone, err := eventlog.CheckLiveHead(ctx, s.Log, s.Deletions, local, expected)
 		return struct{}{}, gone, err
 	})
@@ -130,7 +127,7 @@ func (x routedLog) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, exp
 }
 
 func (x routedLog) SyncProjection(ctx context.Context, scope lifecycle.Scope, afterSeq uint64) (eventlog.ProjectionDelta, error) {
-	delta, blocked, err := readVisible(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (eventlog.ProjectionDelta, bool, error) {
+	delta, blocked, err := withVisibleOwner(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (eventlog.ProjectionDelta, bool, error) {
 		if pl, ok := s.Log.(eventlog.ProjectionLoader); ok {
 			delta, err := pl.SyncProjection(ctx, local, afterSeq)
 			return delta, delta.Deleted, err
@@ -433,7 +430,7 @@ func (x routedSummaries) CoversLog(log eventlog.Log) bool {
 }
 
 func (x routedSummaries) ListValidLive(ctx context.Context, scope lifecycle.Scope, through uint64) ([]summary.Checkpoint, bool, error) {
-	return readVisible(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) ([]summary.Checkpoint, bool, error) {
+	return withVisibleOwner(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) ([]summary.Checkpoint, bool, error) {
 		return summary.ListLive(ctx, s.Summaries, s.Deletions, s.Log, local, through)
 	})
 }

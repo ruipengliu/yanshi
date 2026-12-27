@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"math"
 	"net/http"
 	"slices"
 	"sync"
@@ -14,6 +13,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -21,7 +21,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
-var errOutboxPartition = errors.New("outbox_unknown_partition")
+var errOutboxPartition = errors.New(reasonOutboxUnknownPartition)
+var errOutboxDeleted = errors.New("outbox: confirmed deletion")
 
 func (s *Server) outboxV2Request(w http.ResponseWriter, r *http.Request) (outbox.Request, bool) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -58,6 +59,14 @@ func (s *Server) writeOutboxV2(w http.ResponseWriter, data proto.Message) {
 	_, _ = w.Write(raw) //nolint:gosec // G705: application/json protojson response
 }
 
+func (s *Server) outboxHead(ctx context.Context, req outbox.Request) (string, error) {
+	head, err := s.Outbox.Head(ctx, req)
+	if err == nil && !outbox.ValidCursorSize(head) {
+		return "", errors.New("outbox: invalid recovery head")
+	}
+	return head, err
+}
+
 func (s *Server) discoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 	req, ok := s.outboxV2Request(w, r)
 	if !ok {
@@ -91,7 +100,7 @@ func (s *Server) discoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 					Handle: s.OutboxTokens.Handle(req.BusinessLine, ids[i]),
 					Status: v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_UNAVAILABLE,
 				}
-				if head, err := s.Outbox.Head(ctx, partReq); err == nil {
+				if head, err := s.outboxHead(ctx, partReq); err == nil {
 					part.Status = v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_READY
 					part.RecoveryToken = s.OutboxTokens.Seal(part.Handle, req, head)
 				}
@@ -127,7 +136,7 @@ func (s *Server) bindOutboxV2(w http.ResponseWriter, r *http.Request, req outbox
 
 func (s *Server) outboxV2Error(w http.ResponseWriter, err error) {
 	if errors.Is(err, outbox.ErrShard) || errors.Is(err, errOutboxPartition) {
-		writeJSON(w, http.StatusNotFound, errorResponse{Error: errOutboxPartition.Error(), Code: codeNotFound})
+		writeJSON(w, http.StatusNotFound, errorResponse{Error: errOutboxPartition.Error(), Code: codeNotFound, Reason: reasonOutboxUnknownPartition})
 		return
 	}
 	s.outboxError(w, err)
@@ -242,6 +251,9 @@ func (s *Server) readOutboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page, err := s.readOutboxWithWait(r.Context(), req, wait)
+	if err == nil {
+		err = page.Validate(req)
+	}
 	if err != nil {
 		s.outboxV2Error(w, err)
 		return
@@ -292,7 +304,7 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if _, err := s.Outbox.Head(ctx, req); err != nil {
+	if _, err := s.outboxHead(ctx, req); err != nil {
 		s.outboxV2Error(w, err)
 		return
 	}
@@ -310,9 +322,10 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		return err == nil && slices.Contains(slots, slot), err
 	}
 	response := &v2.RecoverOutboxResponse{}
+	var scope lifecycle.Scope
 	var err error
 	switch {
-	case s.Service == nil || (owner != "" && s.Service.Index == nil) || (sid != "" && s.Service.Store == nil):
+	case s.Service == nil || s.Service.Store == nil || s.Service.Store.Log == nil || (owner != "" && s.Service.Index == nil):
 		s.outboxError(w, errors.New("outbox recovery unavailable"))
 		return
 	case owner != "":
@@ -322,19 +335,39 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 		inPartition, err = owns(sid)
 		if err == nil {
 			if inPartition {
-				response, err = s.recoverOutboxSession(r, req, sid)
+				response, scope, err = s.recoverOutboxSession(r, req, sid)
+				if errors.Is(err, service.ErrNotFound) {
+					err = s.outboxAbsence(r, req.BusinessLine, sid)
+				}
 			} else {
 				response.OutOfPartition = true
 			}
 		}
 	}
 	// 迁槽先换代再清源。点读取后的复验避免把清源造成的 404 当作业务删除。
-	if _, epochErr := s.Outbox.Head(ctx, req); epochErr != nil {
+	if _, epochErr := s.outboxHead(ctx, req); epochErr != nil {
 		s.outboxV2Error(w, epochErr)
 		return
 	}
+	// 世代复验可能阻塞，返回前以实际归属核验注销屏障。账户列表为空仍须
+	// 走已知会话的逐条确认，单凭缺席不能作删除判断。
+	if err == nil && owner != "" {
+		var gone bool
+		gone, err = lifecycle.EndUserDeleted(ctx, s.Service.Deletions, req.BusinessLine, owner)
+		if gone {
+			response = &v2.RecoverOutboxResponse{}
+		}
+	} else if err == nil && scope.SessionID != "" {
+		var gone bool
+		gone, err = lifecycle.Blocked(ctx, s.Service.Deletions, scope)
+		if gone && err == nil {
+			err = errOutboxDeleted
+		}
+	}
 	if err != nil {
 		switch {
+		case sid != "" && errors.Is(err, errOutboxDeleted):
+			writeJSON(w, http.StatusNotFound, errorResponse{Error: service.ErrNotFound.Error(), Code: codeNotFound, Reason: reasonOutboxSessionMissing})
 		case errors.Is(err, service.ErrNotFound), errors.Is(err, shard.ErrInvalidID), errors.Is(err, service.ErrInvalid):
 			s.fail(w, err)
 		default:
@@ -345,79 +378,134 @@ func (s *Server) recoverOutboxV2(w http.ResponseWriter, r *http.Request) {
 	s.writeOutboxV2(w, response)
 }
 
+// 未创建、无权访问和已经删除对普通读者都是 404。恢复方会持久化删除结论，
+// 只有归属相符的会话墓碑或已核验创建事实对应的用户屏障可以支持这个结论。
+func (s *Server) outboxAbsence(r *http.Request, line, sid string) error {
+	d := s.Service.Deletions
+	if d == nil {
+		return service.ErrNotFound
+	}
+	ctx := owned(r)
+	t, err := d.Get(ctx, sid)
+	if err == nil {
+		if t != nil && t.SessionID == sid && t.BusinessLine == line {
+			return errOutboxDeleted
+		}
+		return service.ErrNotFound
+	}
+	if !errors.Is(err, lifecycle.ErrNotFound) {
+		return err
+	}
+	scope, err := service.SessionScope(ctx, s.Service.Store.Log, sid)
+	if err != nil {
+		return err
+	}
+	if scope.BusinessLine == line {
+		if gone, err := lifecycle.EndUserDeleted(ctx, d, line, scope.EndUser); err != nil {
+			return err
+		} else if gone {
+			return errOutboxDeleted
+		}
+	}
+	return service.ErrNotFound
+}
+
 func (s *Server) recoverOutboxAccount(r *http.Request, req outbox.Request, owner string, owns func(string) (bool, error)) (*v2.RecoverOutboxResponse, error) {
-	page, next, err := s.Service.Index.ListStable(r.Context(), req.BusinessLine, owner, r.URL.Query().Get("after_session"), min(req.Limit, 200))
+	after, limit := r.URL.Query().Get("after_session"), min(req.Limit, 200)
+	page, next, err := s.Service.Index.ListStable(r.Context(), req.BusinessLine, owner, after, limit)
 	if err != nil {
 		return nil, err
 	}
+	if len(page) > limit {
+		return nil, errors.New("oversized outbox recovery index page")
+	}
 	response := &v2.RecoverOutboxResponse{NextSession: next}
 	for _, session := range page {
-		if inPartition, _ := owns(session.ID); inPartition {
+		if session == nil || session.BusinessLine != req.BusinessLine || session.EndUser != owner || session.ID <= after {
+			return nil, errors.New("inconsistent outbox recovery index")
+		}
+		inPartition, err := owns(session.ID)
+		if err != nil {
+			return nil, errors.New("invalid outbox recovery index identity")
+		}
+		if inPartition {
 			response.SessionIds = append(response.SessionIds, session.ID)
 		}
+		after = session.ID
+	}
+	// 续读水位取分片过滤前的最后一项，即使本分片的结果页为空。
+	if next != "" && (len(page) == 0 || next != after) {
+		return nil, errors.New("inconsistent outbox recovery cursor")
+	}
+	// 创建先写索引再写日志。空日志不能进入补读集合，随后产生的信封仍可从固定水位续读。
+	ids := response.SessionIds
+	created, err := eventlog.Creations(r.Context(), s.Service.Store.Log, ids)
+	if err != nil {
+		return nil, err
+	}
+	response.SessionIds = ids[:0]
+	for i, row := range created {
+		if row == nil {
+			continue
+		}
+		if c := row.GetSessionCreated(); c.GetBusinessLine() != req.BusinessLine || c.GetEndUser() != owner {
+			return nil, errors.New("inconsistent outbox recovery owner")
+		}
+		response.SessionIds = append(response.SessionIds, ids[i])
 	}
 	return response, nil
 }
 
-func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid string) (*v2.RecoverOutboxResponse, error) {
+func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid string) (*v2.RecoverOutboxResponse, lifecycle.Scope, error) {
 	q := r.URL.Query()
 	after, err := parseUint(q.Get("after_seq"))
 	if err != nil {
-		return nil, err
+		return nil, lifecycle.Scope{}, err
 	}
 	snapshot, err := parseUint(q.Get("snapshot_seq"))
 	if err != nil {
-		return nil, err
+		return nil, lifecycle.Scope{}, err
 	}
 	// 迁槽停写期间仍可恢复。复用快照读与删除校验，禁止该路径刷新快照。
 	store := *s.Service.Store
-	store.SnapshotEvery = math.MaxInt
+	store.DisableSnapshotWrite = true
 	reader := &service.Service{Store: &store, Deletions: s.Service.Deletions}
 	ctx := owned(r)
 	st, err := reader.Load(ctx, sid)
 	if err != nil {
-		return nil, err
+		return nil, lifecycle.Scope{}, err
 	}
 	if st.Created.GetBusinessLine() != req.BusinessLine {
-		return nil, service.ErrNotFound
+		return nil, lifecycle.Scope{}, service.ErrNotFound
 	}
 	if snapshot == 0 {
 		snapshot = st.Seq
 	}
 	if after > snapshot || snapshot > st.Seq {
-		return nil, service.ErrInvalid
+		return nil, lifecycle.Scope{}, service.ErrInvalid
 	}
 	response := &v2.RecoverOutboxResponse{ThroughSeq: after, SnapshotSeq: snapshot}
 	if after == snapshot {
-		return response, nil
+		return response, st.LifecycleScope(), nil
 	}
 	limit := min(req.Limit, 256)
 	if limit <= 0 {
-		return nil, outbox.ErrInvalid
+		return nil, lifecycle.Scope{}, outbox.ErrInvalid
 	}
 	batch := limit
 	if rem := snapshot - after; rem <= 256 && int(rem) < batch {
 		batch = int(rem)
 	}
-	rows, err := store.Log.Read(ctx, sid, after, batch)
+	rows, err := eventlog.ReadPage(ctx, store.Log, sid, after, batch)
 	if err != nil {
-		return nil, err
-	}
-	if reader.Deletions != nil {
-		deleted, err := lifecycle.Deleted(ctx, reader.Deletions, sid)
-		if err != nil {
-			return nil, err
-		}
-		if deleted {
-			return nil, service.ErrNotFound
-		}
+		return nil, lifecycle.Scope{}, err
 	}
 	if len(rows) != batch {
 		// 删除与日志读取并发时重新走访问检查，只有确证的 404 才能判删。
 		if _, err := reader.Load(ctx, sid); err != nil {
-			return nil, err
+			return nil, lifecycle.Scope{}, err
 		}
-		return nil, errors.New("incomplete outbox recovery fact page")
+		return nil, lifecycle.Scope{}, errors.New("incomplete outbox recovery fact page")
 	}
 	for _, event := range rows {
 		response.ThroughSeq = event.GetSeq()
@@ -426,5 +514,5 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 		}
 	}
 	response.More = response.ThroughSeq < snapshot
-	return response, nil
+	return response, st.LifecycleScope(), nil
 }

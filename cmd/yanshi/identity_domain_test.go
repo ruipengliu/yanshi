@@ -47,7 +47,7 @@ func TestServeRejectsInvalidIdentityDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := serve([]string{"-auth=jwt", "-businesslines=" + dir, "-targets=" + t.TempDir(), "-storage=invalid"})
-	if err == nil || !strings.Contains(err.Error(), "identity_domain") {
+	if err == nil || !strings.Contains(err.Error(), "identity_domain") || strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), " bad ") {
 		t.Fatalf("serve err = %v, want identity_domain validation error", err)
 	}
 }

@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -43,5 +45,41 @@ func TestCreateDeleteAt(t *testing.T) {
 		} else if !st.Created.GetDeleteAt().AsTime().Equal(at) {
 			t.Fatal("event lost deadline")
 		}
+	}
+}
+
+type delayedHistoryHead struct {
+	eventlog.Log
+	wait func()
+}
+
+func (delayedHistoryHead) CoversDeletions(d lifecycle.Deletions) bool { return d == nil }
+
+func (log delayedHistoryHead) CheckLiveHead(ctx context.Context, scope lifecycle.Scope, expected uint64) (bool, error) {
+	log.wait()
+	return eventlog.CheckLiveHead(ctx, log.Log, nil, scope, expected)
+}
+
+func TestHistoryExpiryDuringHeadCheck(t *testing.T) {
+	ctx := t.Context()
+	svc, clk, _ := scheduleService(t, "UTC")
+	sid, err := svc.Create(ctx, service.CreateRequest{BusinessLine: "bl", EndUser: "u", TargetID: "a", DeleteAt: clk.Now().Add(time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := svc.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AuthorizeModelHistory(ctx, st); err != nil {
+		t.Fatalf("initial check: %v", err)
+	}
+	var reads int
+	svc.Store.Log = delayedHistoryHead{Log: svc.Store.Log, wait: func() {
+		reads++
+		clk.Advance(time.Second)
+	}}
+	if err := svc.AuthorizeModelHistory(ctx, st); !errors.Is(err, policy.ErrDenied) || reads != 1 {
+		t.Errorf("expired during head check: reads=%d err=%v", reads, err)
 	}
 }

@@ -28,12 +28,17 @@ func (p *tracePoller) Reconcile(ctx context.Context, _ effect.Effect) (*effect.E
 }
 
 func TestReconcileAttemptTraceWithoutReceipt(t *testing.T) {
-	for outcome, pollErr := range map[string]error{"no_evidence": nil, "timeout": context.DeadlineExceeded} {
+	for outcome, pollErr := range map[string]error{
+		"no_evidence": nil,
+		"timeout":     errors.Join(context.DeadlineExceeded, errors.New(privateMarker)),
+		"canceled":    errors.Join(context.Canceled, errors.New(privateMarker)),
+		"error":       errors.New(privateMarker),
+	} {
 		t.Run(outcome, func(t *testing.T) {
 			ctx := t.Context()
 			clk := clock.NewFake(time.Unix(1700000000, 0))
-			tracer, recorder := tracing.NewRecorder()
-			core := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk, Observability: wiring.ObservabilityOptions{Tracer: tracer}})
+			tracer, recorder, logger := captureTelemetry(t, "effect.reconcile.attempt")
+			core := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk, Observability: wiring.ObservabilityOptions{Tracer: tracer, Logger: logger}})
 			gen := ids.Sequential("trace")
 			sid, err := gen.Session("user")
 			executionMust(t, err)

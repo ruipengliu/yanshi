@@ -110,7 +110,7 @@ func (s *Service) ApproveEffect(ctx context.Context, sid, effectID, approver str
 	command.RevocationEpoch = row.AuthorizationEpoch
 	deadline := row.ReconcileUntil
 	if !command.RequiresPrepare {
-		deadline, err = s.checkedApprovalDeadline(st, row)
+		deadline, err = s.checkedApprovalDeadline(ctx, s.Store, st, row)
 		if err != nil {
 			return effect.ApprovalProof{}, err
 		}

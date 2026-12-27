@@ -332,11 +332,6 @@ func interactionResponseTaintMatches(prior *v2.EventEnvelope, provenance v2.Prov
 	return err == nil && priorProvenance == provenance && slices.Equal(priorLabels, labels)
 }
 
-func isInteractionEffect(st *session.State, id string) bool {
-	binding, err := effectDisclosure(st, id)
-	return err == nil && binding.Kind == v2.EffectKind_EFFECT_KIND_INTERACTION
-}
-
 func interactionEffect(ctx context.Context, stores ExecutionStores, st *session.State, key effect.Key) (effect.Effect, error) {
 	row, err := stores.Effects.Get(ctx, key)
 	if err != nil {
@@ -345,7 +340,11 @@ func interactionEffect(ctx context.Context, stores ExecutionStores, st *session.
 	if row.Key != key || st.Executions.Get(row.ExecID) == nil {
 		return effect.Effect{}, ErrExecutionConfiguration
 	}
-	if !isInteractionEffect(st, key.EffectID) {
+	binding, err := effectDisclosure(ctx, stores.Store, st, key.EffectID)
+	if err != nil {
+		return effect.Effect{}, err
+	}
+	if binding.Kind != v2.EffectKind_EFFECT_KIND_INTERACTION {
 		return effect.Effect{}, ErrInvalid
 	}
 	return row, nil

@@ -2,12 +2,16 @@ package e2e
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -17,6 +21,65 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
 )
+
+type eraseDuringRecovery struct {
+	outbox.Reader
+	deletions lifecycle.Deletions
+	heads     atomic.Int32
+}
+
+func (r *eraseDuringRecovery) Head(ctx context.Context, req outbox.Request) (string, error) {
+	head, err := r.Reader.Head(ctx, req)
+	// 无游标的发现不参与计数。第二次核对世代发生在读完本页之后。
+	if err == nil && req.After != "" && r.heads.Add(1) == 2 {
+		_, err = r.deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{
+			BusinessLine: "biz", EndUser: "user", RequestID: "erase", RequestedAt: time.Now(),
+		})
+	}
+	return head, err
+}
+
+func TestOutboxV2RecoveryErasureDuringEpochCheck(t *testing.T) {
+	for _, target := range []string{"account", "session"} {
+		t.Run(target, func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.Real{}
+			stores := wiring.Memory(clk)
+			k := wiring.New(stores, wiring.Options{Clock: clk})
+			const sid = "ses_v1_000_000_origin"
+			seedExecution(ctx, t, k.Store, sid)
+			if _, err := stores.Index.Put(ctx, &lifecycle.Session{ID: sid, BusinessLine: "biz", EndUser: "user"}); err != nil {
+				t.Fatal(err)
+			}
+			reader := &eraseDuringRecovery{Reader: stores.Outbox, deletions: stores.Deletions}
+			srv := httptest.NewServer((&httpapi.Server{Service: k.Service, Outbox: reader, OutboxTokens: testOutboxCodec(t)}).Handler())
+			defer srv.Close()
+			client, err := sdk.NewClient(srv.URL, "biz", nil, nil, srv.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := client.Discover(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			part := view.GetPartitions()[0]
+			if target == "session" {
+				page, err := client.Facts(ctx, part.GetHandle(), part.GetRecoveryToken(), sid, 0, 0, 10)
+				if !errors.Is(err, sdk.ErrDeleted) || len(page.GetFacts()) != 0 {
+					t.Errorf("point read after erasure returned %d facts, err=%v", len(page.GetFacts()), err)
+				}
+			} else {
+				page, err := client.Account(ctx, part.GetHandle(), part.GetRecoveryToken(), "user", "", 10)
+				if err != nil || len(page.GetSessionIds()) != 0 || page.GetNextSession() != "" {
+					t.Errorf("account page after erasure returned %d IDs, err=%v", len(page.GetSessionIds()), err)
+				}
+			}
+			if gone, err := lifecycle.EndUserDeleted(ctx, stores.Deletions, "biz", "user"); err != nil || !gone {
+				t.Fatal("erasure did not run")
+			}
+		})
+	}
+}
 
 func TestOutboxV2Topology(t *testing.T) {
 	ctx := t.Context()
@@ -161,8 +224,8 @@ func TestOutboxV2RecoveryInvalidSessionID(t *testing.T) {
 			}
 			part := view.GetPartitions()[0]
 			page, err := client.Facts(ctx, part.GetHandle(), part.GetRecoveryToken(), "invalid-id", 0, 0, 1)
-			if !errors.Is(err, sdk.ErrDeleted) || page.GetOutOfPartition() {
-				t.Fatalf("malformed session must return 404: %v, %v", page, err)
+			if err == nil || !strings.Contains(err.Error(), "HTTP 404") || errors.Is(err, sdk.ErrDeleted) || page != nil {
+				t.Fatalf("malformed session must return an unconfirmed 404: %v, %v", page, err)
 			}
 			if len(parts) > 1 {
 				other := keysIn(t, tt.locator, 1, "owner")

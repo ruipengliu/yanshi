@@ -8,6 +8,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
@@ -38,7 +39,10 @@ func TestAppendRollsBackAfterIndexFailure(t *testing.T) {
 	wake := workqueue.Wake{Class: workqueue.Class{BusinessLine: "biz", Priority: workqueue.Interactive}}
 	env := []outbox.Envelope{{EnvelopeID: outbox.ID(id, 1, outbox.ExecutionCompleted), BusinessLine: "biz", SessionID: id, Seq: 1, Kind: outbox.ExecutionCompleted}}
 	event := &v2.Event{Id: "event"}
-	appendOnce := func() error { _, err := log.Waking(queue).AppendAndEnqueue(ctx, id, 0, wake, env, event); return err }
+	appendOnce := func() error {
+		_, err := log.Waking(queue).AppendAndEnqueue(ctx, lifecycle.SessionOnly(id), 0, wake, env, event)
+		return err
+	}
 	check := func(want int) {
 		t.Helper()
 		for _, table := range []string{"events", "interaction_index_state", "work_items", "outbox"} {

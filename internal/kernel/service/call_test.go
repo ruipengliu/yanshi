@@ -13,6 +13,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
@@ -125,7 +126,7 @@ type pausedCallInputAppend struct {
 	paused  atomic.Bool
 }
 
-func (w *pausedCallInputAppend) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *pausedCallInputAppend) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if w.paused.CompareAndSwap(false, true) {
 		close(w.entered)
 		select {
@@ -134,7 +135,7 @@ func (w *pausedCallInputAppend) AppendAndEnqueue(ctx context.Context, sid string
 			return 0, ctx.Err()
 		}
 	}
-	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
+	return w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 }
 
 func TestSubmitFromCallConflictAfterCallIDReuse(t *testing.T) {

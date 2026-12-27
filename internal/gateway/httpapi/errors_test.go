@@ -45,6 +45,7 @@ func TestFailErrorResponse(t *testing.T) {
 		{"invalid", service.ErrInvalid, 400, "invalid_argument"},
 		{"conflict", service.ErrConflict, 409, "conflict"},
 		{"redo", redo, 409, "conflict"},
+		{"content store unavailable", artifact.ErrUnavailable, 503, "unavailable"},
 		{"too large", artifact.ErrTooLarge, 413, "too_large"},
 		{"rejected", moderation.ErrRejected, 422, "moderation_rejected"},
 		{"not implemented", speech.ErrNotConfigured, 501, "not_implemented"},
@@ -60,14 +61,19 @@ func TestFailErrorResponse(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			(&Server{}).fail(w, tc.err)
+			(&Server{}).fail(w, errors.Join(errors.New("private-storage"), tc.err))
 			want := errorResponse{Error: tc.err.Error(), Code: tc.code}
 			var retryAfter string
 			switch tc.name {
+			case "invalid ID", "artifact not found":
+				want.Error = service.ErrNotFound.Error()
+			case "disclosure denied":
+				want.Error = policy.ErrDenied.Error()
 			case "redo":
+				want.Error = service.ErrConflict.Error()
 				want.Reason = "not_completed"
 			case "quota with period":
-				want.Quota, retryAfter = period, "1"
+				want.Error, want.Quota, retryAfter = usage.ErrExceeded.Error(), period, "1"
 			case "overloaded", "shard unavailable":
 				retryAfter = "1"
 			}
@@ -135,7 +141,7 @@ func TestOutboxErrorResponse(t *testing.T) {
 	} {
 		t.Run(tc.err.Error(), func(t *testing.T) {
 			w := httptest.NewRecorder()
-			(&Server{}).outboxError(w, tc.err)
+			(&Server{}).outboxError(w, fmt.Errorf("private-cursor: %w", tc.err))
 			assertErrorResponse(t, w, tc.status, tc.body, tc.retry)
 		})
 	}

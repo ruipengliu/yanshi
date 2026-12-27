@@ -50,7 +50,7 @@ func TestStreamRecoversFromWaitErrors(t *testing.T) {
 	ev := func(i int) *v2.Event {
 		return &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r" + string(rune('0'+i))}}}
 	}
-	if _, err := log.Append(ctx, "ses_v1_000_000_s1", 0, nil, ev(1)); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s1"), 0, nil, ev(1)); err != nil {
 		t.Fatal(err)
 	}
 	sink := chanSink{events: make(chan *v2.Event, 8)}
@@ -62,7 +62,7 @@ func TestStreamRecoversFromWaitErrors(t *testing.T) {
 	defer func() { cancel(); <-stopped }() // 先于下一个用例修改退避参数结束
 	for i := 1; i <= 3; i++ {
 		if i > 1 {
-			if _, err := log.Append(ctx, "ses_v1_000_000_s1", uint64(i-1), nil, ev(i)); err != nil {
+			if _, err := log.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s1"), uint64(i-1), nil, ev(i)); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -91,7 +91,7 @@ func TestStreamAdvancesPastHiddenEvents(t *testing.T) {
 			ProposalId: "p", ExactSnapshot: []byte("private snapshot"),
 		}}}
 	}
-	if _, err := log.Append(ctx, sid, 0, nil, visible(), hidden()); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, visible(), hidden()); err != nil {
 		t.Fatal(err)
 	}
 	sink := chanSink{events: make(chan *v2.Event, 8)}
@@ -113,7 +113,7 @@ func TestStreamAdvancesPastHiddenEvents(t *testing.T) {
 			t.Fatalf("no log read after %d: %v", want, ctx.Err())
 		}
 	}
-	if _, err := log.Append(ctx, sid, 2, nil, hidden(), visible()); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 2, nil, hidden(), visible()); err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []uint64{1, 4} {
@@ -190,7 +190,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	started := &v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{
 		ExecId: run, BizVersion: "v1", ExecEpoch: 1, LiveEndpoint: endpoint,
 	}}}
-	if _, err := log.Append(ctx, sid, 0, nil, started, hidden()); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, started, hidden()); err != nil {
 		t.Fatal(err)
 	}
 	checkEndpoint(endpoint)
@@ -200,7 +200,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	}
 
 	// Hub 只发来 seq 4，订阅者须从已读的隐藏事件 seq 2 之后补读。
-	if _, err := log.Append(ctx, sid, 2, nil, hidden(), hidden()); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 2, nil, hidden(), hidden()); err != nil {
 		t.Fatal(err)
 	}
 	if got := receiveStreamValue(ctx, t, log.reads); got != 2 {
@@ -218,7 +218,7 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	}
 
 	completed := &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}}
-	if _, err := log.Append(ctx, sid, 4, nil, completed); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 4, nil, completed); err != nil {
 		t.Fatal(err)
 	}
 	checkEndpoint("")
@@ -329,7 +329,7 @@ func TestLiveStreamTrace(t *testing.T) {
 					case "canceled":
 						cancel()
 					case "done":
-						_, err := log.Append(ctx, sid, 0, nil, &v2.Event{Payload: &v2.Event_SessionClosed{
+						_, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v2.Event{Payload: &v2.Event_SessionClosed{
 							SessionClosed: &v2.SessionClosed{},
 						}})
 						return err

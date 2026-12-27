@@ -244,3 +244,37 @@ func TestConformanceVerifiesStatefulExactSnapshot(t *testing.T) {
 		t.Fatal("expected stateful decider to receive step 2 exact_snapshot")
 	}
 }
+
+func TestConformanceReportOmitsRemoteValues(t *testing.T) {
+	const marker = "private-conformance-fixture"
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"body", http.StatusBadRequest, marker},
+		{"rejection", http.StatusOK, `{"rejectionCode":"` + marker + `"}`},
+		{"malformed", http.StatusOK, `{"` + marker + `":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			t.Cleanup(srv.Close)
+			var out bytes.Buffer
+			report, err := Run(t.Context(), Options{DeciderURL: srv.URL, Out: &out, Timeout: 2 * time.Second})
+			if err != nil || report.Passed() || !strings.Contains(out.String(), "[FAIL] negotiate") {
+				t.Fatal("expected a negotiation failure with a report")
+			}
+			for _, c := range report.Cases {
+				if strings.Contains(c.Detail, marker) || (!c.Passed && c.Detail == "") {
+					t.Errorf("unsafe or missing detail for %s", c.Name)
+				}
+			}
+			if strings.Contains(out.String(), marker) || tc.status == http.StatusBadRequest && !strings.Contains(out.String(), "400") {
+				t.Fatal("diagnostics must retain HTTP status but exclude remote values")
+			}
+		})
+	}
+}

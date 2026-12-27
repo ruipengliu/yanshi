@@ -214,12 +214,13 @@ func (x *MemIndex) LookupSession(_ context.Context, id string) (*Session, error)
 
 // MemDeletions 是 Deletions 的进程内实现。
 type MemDeletions struct {
-	outbox   *memoutbox.Store
-	OnChange func(sessionID, endUser string)
-	mu       sync.Mutex
-	tombs    map[string]*Tombstone
-	requests map[string]*Request
-	endUsers map[[2]string]*EndUserTombstone
+	outbox    *memoutbox.Store
+	OnChange  func(sessionID, endUser string)
+	mu        sync.Mutex
+	tombs     map[string]*Tombstone
+	confirmed map[string]bool
+	requests  map[string]*Request
+	endUsers  map[[2]string]*EndUserTombstone
 	// marked 在每次新增删除记录时关闭并换新，唤醒 WaitDeleted。
 	marked chan struct{}
 }
@@ -229,7 +230,7 @@ func NewMemDeletions() *MemDeletions {
 }
 
 func NewMemDeletionsWithOutbox(o *memoutbox.Store) *MemDeletions {
-	return &MemDeletions{outbox: o, tombs: map[string]*Tombstone{}, requests: map[string]*Request{}, marked: make(chan struct{})}
+	return &MemDeletions{outbox: o, tombs: map[string]*Tombstone{}, confirmed: map[string]bool{}, requests: map[string]*Request{}, marked: make(chan struct{})}
 }
 
 var (
@@ -256,21 +257,46 @@ func (d *MemDeletions) WaitDeleted(ctx context.Context, sessionID string) error 
 
 // CommitLive 让日志与删除记录使用同一把锁和同一份信封存储。
 // apply 在两把锁内执行，不能再次访问删除记录或信封。
-func (d *MemDeletions) CommitLive(ctx context.Context, sessionID string, envelopes []outbox.Envelope, apply func() error) error {
+func (d *MemDeletions) CommitLive(ctx context.Context, scope Scope, head uint64, envelopes []outbox.Envelope, apply func() error) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.tombs[sessionID] != nil {
+	if d.tombs[scope.SessionID] != nil || scope.EndUser != "" && d.endUsers[[2]string{scope.BusinessLine, scope.EndUser}] != nil {
 		return ErrGone
 	}
-	return d.outbox.Commit(ctx, envelopes, apply)
+	err := d.outbox.Commit(ctx, envelopes, apply)
+	if err == nil && head > 1 {
+		d.confirmed[scope.SessionID] = true
+	}
+	return err
+}
+
+func (d *MemDeletions) ConfirmCreationReplay(ctx context.Context, id string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d.tombs[id] != nil {
+		return ErrGone
+	}
+	d.confirmed[id] = true
+	return nil
+}
+
+func (d *MemDeletions) WithdrawCreation(ctx context.Context, t *Tombstone) (bool, error) {
+	return d.mark(ctx, t, true)
 }
 
 func (d *MemDeletions) Mark(ctx context.Context, t *Tombstone) (bool, error) {
+	return d.mark(ctx, t, false)
+}
+
+func (d *MemDeletions) mark(ctx context.Context, t *Tombstone, creationOnly bool) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
 	d.mu.Lock()
-	if _, ok := d.tombs[t.SessionID]; ok {
+	if d.tombs[t.SessionID] != nil || creationOnly && d.confirmed[t.SessionID] {
 		d.mu.Unlock()
 		return false, nil
 	}
@@ -279,6 +305,7 @@ func (d *MemDeletions) Mark(ctx context.Context, t *Tombstone) (bool, error) {
 		close(d.marked)
 		d.marked = make(chan struct{})
 		cp := *t
+		delete(d.confirmed, t.SessionID)
 		d.tombs[t.SessionID] = &cp
 		return nil
 	})

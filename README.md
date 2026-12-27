@@ -53,6 +53,8 @@ go build -o bin/yanshi ./cmd/yanshi
 
 **Upgrading an existing deployment requires a write pause.** Drain outstanding work, reconcile unconfirmed effects, and stop all old writers before migration. Deploy the runtime, gateways, and SDKs together. See the [upgrade and verification guide](docs/operations.md) (Chinese).
 
+Configure the final HTTP endpoints for chat, embeddings, transcription, and speech synthesis. These clients reject redirects. A stream can end with an authorization error after a visible prefix. Treat that reply as incomplete.
+
 For production deployments, run `yanshi migrate` ahead of rollout, enable `-production` (or pass declarative `-config yanshi.yaml`) with PostgreSQL, object storage, JWT auth (static PEM or per-line `jwks_url`), role-scoped keys, optional HTTP policy/sandbox extensions (`-sandbox=http`), and hardened manifests in `deploy/k8s/`. Run `yanshi outbox rotate-epoch -yes` after PITR recovery before reopening traffic.
 
 ### Limiting the backlog during traffic spikes
@@ -77,12 +79,14 @@ Explore the repository directly — code, protocol definitions, and tests are th
 | --- | --- |
 | `proto/` | Wire protocol definitions (source of truth for v2 execution, events, and adapters) |
 | `api/` | Generated Go contract types and RFC 8785 JCS canonicalization helpers |
-| `sdk/go/` | Lightweight Go SDK for v2 Deciders, effect adapters, and clients |
+| `sdk/go/` | Go SDK for v2 Deciders, effect adapters, clients, and outbox consumers |
 | `sdk/python/` | Python SDK for async Deciders, model gateway calls, adapters, and outbox consumers |
 | `sdk/web/` | TypeScript SDK for browsers/Node.js clients, adapters, and outbox consumers |
 | `sdk/nodesdk/` | Go SDK for connecting desktop/device HostApps as Nodes |
 | `sdk/mobile/` | Mobile bindings for iOS and Android |
 | `deploy/` | Dockerfile, Kubernetes manifests, failover compose stack, and observability rules |
+
+**Recovering an outbox subscription.** Keep a separate checkpoint for each subscriber, business line, and event filter. Use [Go’s transactional store](sdk/go/outbox/checkpoint.go) or supply `OutboxRecovery` in [Python](sdk/python/src/yanshi/outbox.py) or [TypeScript](sdk/web/src/outbox.ts). Include retired accounts and previously known sessions in recovery. A missing listing alone cannot confirm deletion. Deduplicate live events by envelope ID. Complete handlers, recovery writes, and checkpoint saves before returning. Return `None` in Python or `undefined` in TypeScript. Signal failures by raising or rejecting. See the [shared recovery cases](testdata/outbox/recovery.json) for gaps, retries, and deletion.
 
 ## Verification
 

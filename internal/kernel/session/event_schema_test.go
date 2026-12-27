@@ -13,6 +13,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -61,7 +62,7 @@ func TestP0EventReplay(t *testing.T) {
 	events = append(events, legacy[:beforeClose]...)
 	events = append(events, added...)
 	events = append(events, legacy[beforeClose])
-	if _, err := log.Append(ctx, "s", 0, nil, events...); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, events...); err != nil {
 		t.Fatal(err)
 	}
 	st, err := (&session.Store{Log: log}).Load(ctx, "s")
@@ -69,7 +70,7 @@ func TestP0EventReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacyLog := memlog.New()
-	if _, err := legacyLog.Append(ctx, "s", 0, nil, legacy...); err != nil {
+	if _, err := legacyLog.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, legacy...); err != nil {
 		t.Fatal(err)
 	}
 	legacyState, err := (&session.Store{Log: legacyLog}).Load(ctx, "s")
@@ -81,7 +82,7 @@ func TestP0EventReplay(t *testing.T) {
 	}
 	legacyState.Seq = st.Seq
 	legacyState.Executions, legacyState.EffectStates = st.Executions, st.EffectStates
-	legacyState.History = st.History
+	legacyState.ContextFacts = st.ContextFacts
 	if !session.Equal(st, legacyState) {
 		t.Fatal("new facts changed legacy projection")
 	}
@@ -221,7 +222,7 @@ func TestP0V29SnapshotReplaysLog(t *testing.T) {
 	late := &v2.Event{Payload: &v2.Event_EffectEvidenceRecorded{EffectEvidenceRecorded: &v2.EffectEvidenceRecorded{
 		EffectId: "effect", FactId: "late",
 	}}}
-	if _, err := log.Append(ctx, "s", 0, nil, append(events, late)...); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, append(events, late)...); err != nil {
 		t.Fatal(err)
 	}
 	snapshots := session.NewMemSnapshots()

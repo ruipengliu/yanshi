@@ -21,38 +21,45 @@ func (q *Queue) CheckCapacity(ctx context.Context, tx pgx.Tx, sid string, wake w
 	if wake.MaxActivePerUser > 0 {
 		// 用户锁与业务线锁使用不重叠的第一键，标签已经包含业务线。
 		const userLockNamespace int32 = 1 << 16
-		if err := lockCapacity(ctx, tx, userLockNamespace+int32(priority), hex.EncodeToString(wake.UserTag[:])); err != nil {
-			return err
-		}
 		// 正在归还的同一会话可以继续使用自己的名额。
-		if err := checkRoom(tx.QueryRow(ctx, userCapacitySQL, line, priority, wake.UserTag.Bytes(), sid, wake.MaxActivePerUser-1)); err != nil {
+		check := func() pgx.Row {
+			return tx.QueryRow(ctx, userCapacitySQL, line, priority, wake.UserTag.Bytes(), sid, wake.MaxActivePerUser-1)
+		}
+		if err := checkCapacity(ctx, tx, userLockNamespace+int32(priority), hex.EncodeToString(wake.UserTag[:]), check); err != nil {
 			return err
 		}
 	}
 	if wake.MaxReady > 0 {
-		if err := lockCapacity(ctx, tx, int32(priority), line); err != nil {
-			return err
-		}
-		return checkRoom(tx.QueryRow(ctx, atCapacitySQL, line, priority, q.Now(), wake.MaxReady-1))
+		return checkCapacity(ctx, tx, int32(priority), line, func() pgx.Row {
+			return tx.QueryRow(ctx, atCapacitySQL, line, priority, q.Now(), wake.MaxReady-1)
+		})
 	}
 	return nil
 }
 
-// 锁与查询必须分成两条语句，后者的新快照才能看到前任的提交。
-// 使用双整数键，与会话锁分属不同空间。碰撞只会让两个无关请求串行，计数按完整键查询。
-func lockCapacity(ctx context.Context, tx pgx.Tx, scope int32, key string) error {
+// 容量锁只串行化可能获准的请求。竞争时，已提交的满额快照足以拒绝，
+// 有空位则必须等到持锁后用独立语句重新计数，防止并发请求共用最后一个名额。
+func checkCapacity(ctx context.Context, tx pgx.Tx, scope int32, key string, count func() pgx.Row) error {
+	const lockKey = `$1::int, hashtext(current_schema() || ':cap:' || $2::text)`
 	var isolation string
-	err := tx.QueryRow(ctx, `
-		SELECT current_setting('transaction_isolation'),
-			pg_advisory_xact_lock($1::int, hashtext(current_schema() || ':cap:' || $2::text))`,
-		scope, key).Scan(&isolation, nil)
+	var locked bool
+	err := tx.QueryRow(ctx, `SELECT current_setting('transaction_isolation'), pg_try_advisory_xact_lock(`+lockKey+`)`,
+		scope, key).Scan(&isolation, &locked)
 	if err != nil {
 		return err
 	}
 	if isolation != "read committed" {
 		return errors.New("pgqueue: admission requires read committed")
 	}
-	return nil
+	if !locked {
+		if err := checkRoom(count()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+lockKey+`)`, scope, key); err != nil {
+			return err
+		}
+	}
+	return checkRoom(count())
 }
 
 func checkRoom(row pgx.Row) error {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -17,11 +18,11 @@ import (
 // stampingLog 在判定冲突之前就给事件编号（早先 pglog 的行为）。
 type stampingLog struct{ *memlog.Log }
 
-func (l stampingLog) Append(ctx context.Context, sid string, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l stampingLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	for i, e := range events {
 		e.Seq = expected + uint64(i) + 1
 	}
-	return l.Log.Append(ctx, sid, expected, envelopes, events...)
+	return l.Log.Append(ctx, scope, expected, envelopes, events...)
 }
 
 // 冲突后同步、以同一批事件重试必须成功：Worker 与 Hub 的冲突重试都复用原来的事件。
@@ -30,7 +31,7 @@ func TestCommitRetriesSameEventsAfterConflict(t *testing.T) {
 	for name, log := range map[string]eventlog.Log{"memlog": memlog.New(), "stamping": stampingLog{memlog.New()}} {
 		t.Run(name, func(t *testing.T) {
 			store := &Store{Log: log, IDs: ids.Sequential("e"), Clock: clock.Real{}}
-			if _, err := log.Append(ctx, "s", 0, nil, build(created(), requested("r1"), attempt("r1", 1))...); err != nil {
+			if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, build(created(), requested("r1"), attempt("r1", 1))...); err != nil {
 				t.Fatal(err)
 			}
 			mine, err := store.Load(ctx, "s")
@@ -87,5 +88,60 @@ func TestUpdatePreservesOnlyTheExplicitSessionEventID(t *testing.T) {
 	e.Id = id
 	if err := update(); err != nil || e.GetId() != id {
 		t.Fatalf("预分配 ID = %q，预期 %q，提交错误 = %v", e.GetId(), id, err)
+	}
+}
+
+type wrongSnapshotLog struct {
+	*memlog.Log
+	snap *v2.SessionSnapshot
+}
+
+func (l wrongSnapshotLog) LoadProjection(ctx context.Context, sid string, include, _ bool) (eventlog.Projection, error) {
+	if include {
+		return eventlog.Projection{Snapshot: l.snap}, nil
+	}
+	rows, err := l.Read(ctx, sid, 0, 0)
+	return eventlog.Projection{Events: rows}, err
+}
+
+func (wrongSnapshotLog) SyncProjection(context.Context, lifecycle.Scope, uint64) (eventlog.ProjectionDelta, error) {
+	return eventlog.ProjectionDelta{}, errors.New("unexpected delta")
+}
+
+type integratedCache struct{ Snapshots }
+
+func (integratedCache) IntegratedWithLog(eventlog.Log) bool { return true }
+
+func TestIntegratedSnapshotBoundToSession(t *testing.T) {
+	ctx := t.Context()
+	log := memlog.New()
+	for _, sid := range []string{"target", "other"} {
+		if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, build(created(), requested(sid))...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store := &Store{Log: log}
+	other, err := store.Load(ctx, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"foreign", "missing_created", "zero_seq"} {
+		t.Run(mode, func(t *testing.T) {
+			snap := other.Snapshot()
+			if mode != "foreign" {
+				snap.SessionId = "target"
+			}
+			switch mode {
+			case "missing_created":
+				snap.Created = nil
+			case "zero_seq":
+				snap.Seq = 0
+			}
+			reader := &Store{Log: wrongSnapshotLog{log, snap}, Snapshots: integratedCache{}}
+			got, base, err := reader.LoadReadOnly(ctx, "target")
+			if err != nil || base != 0 || got.SessionID != "target" || got.Executions.Get("target") == nil || got.Executions.Get("other") != nil {
+				t.Errorf("accepted bad projection: base=%d err=%v", base, err)
+			}
+		})
 	}
 }

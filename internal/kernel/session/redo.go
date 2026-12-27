@@ -46,7 +46,7 @@ func (s *State) checkRedo(m *v2.InputAccepted) error {
 		return fmt.Errorf("redo: platform_input")
 	}
 	var want []*v2.ContentBlock
-	for _, e := range s.History {
+	for _, e := range s.ContextFacts {
 		if in := e.GetInputAccepted(); in != nil && in.GetExecId() == m.GetRedoOf() && !in.GetSteered() {
 			want = in.GetInput()
 			break

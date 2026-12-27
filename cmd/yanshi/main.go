@@ -2,7 +2,10 @@
 package main
 
 import (
+	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -28,6 +31,26 @@ const usageText = `usage: yanshi <command> [flags]
   bench [flags]              按执行终态或首条公开回复统计压测结果
 
 运行 yanshi <command> -h 查看参数。`
+
+var errInvalidFlags = errors.New("invalid command flags")
+
+// flag 默认向 stderr 写入解析失败的原始参数和值。只打印注册过的选项及帮助。
+func parseFlags(fs *flag.FlagSet, args []string) error {
+	output := fs.Output()
+	fs.SetOutput(io.Discard)
+	err := fs.Parse(args)
+	fs.SetOutput(output)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, flag.ErrHelp) {
+		fs.SetOutput(os.Stdout)
+		fs.Usage()
+		return flag.ErrHelp
+	}
+	fs.Usage()
+	return errInvalidFlags
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -63,8 +86,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, usageText)
 		os.Exit(2)
 	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "yanshi:", err)
-		os.Exit(1)
+	if err == nil || errors.Is(err, flag.ErrHelp) {
+		return
 	}
+	fmt.Fprintln(os.Stderr, "yanshi:", err)
+	if errors.Is(err, errInvalidFlags) {
+		os.Exit(2)
+	}
+	os.Exit(1)
 }

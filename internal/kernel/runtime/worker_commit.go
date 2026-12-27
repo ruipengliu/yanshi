@@ -36,16 +36,14 @@ func (p *pendingCommit) current(st *session.State, exec *session.Execution) bool
 // 不把存储异常计入模型失败，也不把底层错误文本带到日志或执行事件。
 func (w *Worker) commitFailure(ctx context.Context, exec *session.Execution, proposal *v2.Proposal, before uint64, cause error) error {
 	if errors.Is(cause, session.ErrGone) || errors.Is(cause, effect.ErrDeleted) {
-		w.drop()
-		return nil
+		return w.releaseAfterGone(ctx)
 	}
 	if w.pending == nil {
 		w.pending = &pendingCommit{proposal: proto.CloneOf(proposal), seq: before, deadline: w.now().Add(w.cfg.StepErrorBudget)}
 	}
 	if err := w.syncAndNotify(ctx); err != nil {
 		if errors.Is(err, session.ErrGone) {
-			w.drop()
-			return nil
+			return w.releaseAfterGone(ctx)
 		}
 		return errCommitPending
 	}

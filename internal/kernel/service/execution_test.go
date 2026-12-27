@@ -44,9 +44,9 @@ type executionWake struct {
 	count int
 }
 
-func (w *executionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *executionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	w.count++
-	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
+	return w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 }
 
 func executionService(t *testing.T) (*service.Service, string, *executionWake) {
@@ -308,9 +308,41 @@ func TestExecutionDispatchAndEvidenceAfterClose(t *testing.T) {
 	if err := s.DispatchEffect(ctx, sid, id, adapter, proof); err != nil {
 		t.Fatal(err)
 	}
+	// 强制从结算后的快照重启。重复回执必须回查原提案，不能重建审批或产生第二份事实。
+	settled, err := s.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Store.Snapshots = session.NewMemSnapshots()
+	snap := settled.Snapshot()
+	if len(snap.GetEffectDisclosures()[id]) > 0 {
+		t.Fatal("settled disclosure retained")
+	}
+	if err := s.Store.Snapshots.Put(ctx, snap); err != nil {
+		t.Fatal(err)
+	}
+	originalLog := s.Store.Log
+	reads := 0
+	s.Store.Log = conversationLog{Log: originalLog, after: p.ConsumedSeq, rewrite: func(page []*v2.Event) []*v2.Event {
+		reads++
+		if len(page) != 1 || page[0].GetProposalAccepted().GetProposalId() != p.ProposalId {
+			t.Fatal("unexpected disclosure page")
+		}
+		if reads == 1 {
+			return nil
+		}
+		return page
+	}}
+	if err := s.RecordEffectEvidence(ctx, evidence); err == nil {
+		t.Fatal("missing proposal was accepted")
+	}
 	if err := s.RecordEffectEvidence(ctx, evidence); err != nil {
 		t.Fatal(err)
 	}
+	if reads != 2 {
+		t.Fatalf("expected two disclosure checks, got %d", reads)
+	}
+	s.Store.Log = originalLog
 	seen := map[string]bool{}
 	for _, record := range recorder.Records() {
 		attrs := map[string]slog.Value{}
@@ -369,7 +401,7 @@ func TestExecutionMissingTransactionFailsClosed(t *testing.T) {
 
 type conflictingExecutionWaking struct{ eventlog.WakingLog }
 
-func (conflictingExecutionWaking) AppendAndEnqueue(context.Context, string, uint64, workqueue.Wake, []outbox.Envelope, ...*v2.Event) (uint64, error) {
+func (conflictingExecutionWaking) AppendAndEnqueue(context.Context, lifecycle.Scope, uint64, workqueue.Wake, []outbox.Envelope, ...*v2.Event) (uint64, error) {
 	return 0, eventlog.ErrConflict
 }
 

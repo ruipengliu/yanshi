@@ -7,7 +7,7 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/testkit/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-affected check-no-sim check-docs check-modules check-observability check-local gen lint lint-go test test-race test-sim sim sim-quick bench-gate build build-yanshi tools deps-up deps-down sandbox-image web web-deps mobile failover failover-down shard-capacity shard-move
+.PHONY: check check-affected check-no-sim check-docs check-modules check-observability check-local gen lint lint-go test test-race test-pgqueue test-sim sim sim-quick bench-gate build build-yanshi tools deps-up deps-down sandbox-image web web-deps mobile failover failover-down shard-capacity shard-move
 
 # 默认目标保留主线的完整检查。分支开发与合入按 AGENTS.md 选择下列目标。
 check: lint test
@@ -88,13 +88,18 @@ lint: lint-go web-deps
 	cd sdk/web && pnpm lint
 
 # 全量种子由确定性调度推进。另以 -race 并行运行确定性用例，检查不同 World 是否共享可变状态。
-LPT_RACE_PKGS := ./internal/testkit/e2e ./internal/kernel/wiring ./cmd/yanshi ./internal/kernel/workqueue/pgqueue ./internal/gateway/httpapi ./internal/kernel/sandbox/docker ./internal/platform/pg ./internal/kernel/effect ./internal/kernel/effect/pgeffect ./internal/kernel/sandbox/k8s ./sdk/nodesdk
+LPT_RACE_PKGS := ./internal/testkit/e2e ./internal/kernel/wiring ./cmd/yanshi ./internal/gateway/httpapi ./internal/kernel/sandbox/docker ./internal/platform/pg ./internal/kernel/effect ./internal/kernel/effect/pgeffect ./internal/kernel/sandbox/k8s ./sdk/nodesdk
 RACE_SKIP_REGEX := ^github\.com/ruipengliu/yanshi/(cmd/yanshi|sdk/nodesdk|internal/testkit/(sim|e2e)|internal/kernel/(wiring|workqueue/pgqueue|sandbox/docker|effect|effect/pgeffect|sandbox/k8s)|internal/gateway/httpapi|internal/platform/pg)$$
 SIM_PG_REGEX := ^Test(EffectsPostgresMatchesMemory|EffectsShardedMatchesMemory|PostgresMatchesMemory|ShardedPostgresMatchesMemory)$$
 SIM_DET_REGEX := ^Test(Simulation|EffectsSimulation|ScheduleSimulation)IsDeterministic$$
 
+# 即使另建数据库，其他包密集建删表也会让 PostgreSQL 后端的系统目录缓存失效。
+# 先独立运行整个队列包，保留冷热计划的块数上限和并发认领竞态测试。
+test-pgqueue: deps-up
+	go test -race -count=1 ./internal/kernel/workqueue/pgqueue
+
 # make check / make test：后台以 GOMAXPROCS=2 并行运行纯内存确定性模拟，随后独占跑完 PG 单/双库差分与 -race 确定性校验。
-test: deps-up web
+test: test-pgqueue web
 	@sim_log=$$(mktemp); trap 'rm -f "$$sim_log"' EXIT; \
 	echo "GOMAXPROCS=2 GOGC=400 go test -skip '$(SIM_PG_REGEX)' ./internal/testkit/sim (parallel with test-race)"; \
 	(YANSHI_TEST_PG= GOMAXPROCS=2 GOGC=400 go test -skip '$(SIM_PG_REGEX)' ./internal/testkit/sim >"$$sim_log" 2>&1) & sim_pid=$$!; \
@@ -106,7 +111,7 @@ test: deps-up web
 	GOGC=400 go test -parallel 16 ./internal/testkit/sim -run '$(SIM_PG_REGEX)'
 	go test -race ./internal/testkit/sim -run '$(SIM_DET_REGEX)'
 
-test-race: deps-up web
+test-race: test-pgqueue web
 	go test -p 6 -race $(LPT_RACE_PKGS) $$(go list ./... | grep -Ev '$(RACE_SKIP_REGEX)')
 
 # 独立分步目标（如 make check-no-sim && make test-sim）单条完整运行 internal/testkit/sim 全量内存与 PG 差分用例。
@@ -160,9 +165,9 @@ bench-gate: deps-up
 	bash -n scripts/bench.sh
 	python3 -B -m unittest discover -s scripts/bench
 	YANSHI_BENCH_GATE=1 go test -v -run '^Test(BenchGate|ProposalCheckAllocations)$$' -bench=. -benchmem -benchtime=200ms ./internal/testkit/benchgate
-	YANSHI_BENCH_GATE=1 go test -v -run '^Test(EffectProjection|AuthorityBatch|CompressedSnapshot)Memory$$' ./internal/kernel/session ./internal/kernel/policy ./internal/kernel/session/snapshotcodec
+	YANSHI_BENCH_GATE=1 go test -v -run '^Test(EffectProjection|AuthorityBatch|CompressedSnapshot|HistoryRecovery)Memory$$' ./internal/kernel/service ./internal/kernel/session ./internal/kernel/policy ./internal/kernel/session/snapshotcodec
 	go test -run '^TestMemTxOnlyBacksUpTouchedRows$$' -bench='^BenchmarkMemTx$$' -benchmem -benchtime=200ms ./internal/kernel/effect
-	go test -run '^$$' -bench='^Benchmark(BuildDecideRequest|CommitProjection|Check|ActiveExecution|EffectProjection|TerminalProjection|DoneWork|SnapshotRestore|RestoreSnapshot)$$' -benchmem -benchtime=200ms ./internal/kernel/service ./internal/kernel/session
+	go test -run '^$$' -bench='^Benchmark(HistoryRecovery|BuildDecideRequest|CommitProjection|Check|ActiveExecution|EffectProjection|TerminalProjection|DoneWork|SnapshotRestore|RestoreSnapshot)$$' -benchmem -benchtime=200ms ./internal/kernel/service ./internal/kernel/session
 
 build: build-yanshi
 

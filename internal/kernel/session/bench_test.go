@@ -10,6 +10,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -57,7 +58,7 @@ func BenchmarkSessionTaintContext(b *testing.B) {
 		st := &State{Created: &v2.SessionCreated{BusinessLine: "shop"}}
 		for i := range n {
 			id := fmt.Sprintf("input-%06d", n-i)
-			st.History = append(st.History,
+			st.ContextFacts = append(st.ContextFacts,
 				&v2.Event{Envelope: &v2.EventEnvelope{BusinessLine: "shop", Provenance: v2.Provenance_PROVENANCE_USER_DIRECT},
 					Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: id, InputId: id, Input: textBlocks("用户输入")}}},
 				&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: id}}},
@@ -77,7 +78,7 @@ func BenchmarkSessionTaintContext(b *testing.B) {
 // commitBenchLog 省去网络和序列化，只测一次成功提交的投影、校验和信封组装。
 type commitBenchLog struct{ eventlog.Log }
 
-func (commitBenchLog) Append(_ context.Context, _ string, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (commitBenchLog) Append(_ context.Context, _ lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if len(envelopes) != 1 || envelopes[0].Kind != outbox.ExecutionCompleted {
 		return 0, fmt.Errorf("missing completion envelope")
 	}

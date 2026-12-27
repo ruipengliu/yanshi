@@ -156,17 +156,19 @@ func LoadPriceList(path string) (*PriceList, error) {
 	if err := yaml.Unmarshal(b, p); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	for m, pr := range p.Models {
-		if pr.Input < 0 || pr.Output < 0 || (pr.CachedInput != nil && *pr.CachedInput < 0) {
-			return nil, fmt.Errorf("%s: negative price for %s", path, m)
+	valid := func(price float64) bool { return price >= 0 && !math.IsInf(price, 0) }
+	optional := func(price *float64) bool { return price == nil || valid(*price) }
+	for _, pr := range p.Models {
+		if !valid(pr.Input) || !valid(pr.Output) || !optional(pr.CachedInput) || !optional(pr.InputAudio) || !optional(pr.OutputAudio) {
+			return nil, errors.New("model prices must be finite and non-negative")
 		}
 	}
-	if p.Sandbox.PerHour < 0 {
-		return nil, fmt.Errorf("%s: negative sandbox price", path)
+	if !valid(p.Sandbox.PerHour) {
+		return nil, errors.New("sandbox price must be finite and non-negative")
 	}
-	for k, pr := range p.Loops {
-		if pr.PerStep < 0 {
-			return nil, fmt.Errorf("%s: negative price for loop %s", path, k)
+	for _, pr := range p.Loops {
+		if !valid(pr.PerStep) || math.Round(pr.PerStep*1e6) >= 1<<63 {
+			return nil, errors.New("loop prices must be finite, non-negative and representable in micro yuan")
 		}
 	}
 	return p, nil
@@ -284,16 +286,21 @@ type Limits struct {
 
 func (l Limits) Enabled() bool { return l.Monthly > 0 || l.EndUserDaily > 0 || len(l.Tiers) > 0 }
 
+func positiveQuota(amount float64) bool {
+	micros := math.Round(amount * 1e6)
+	return micros > 0 && micros < 1<<63
+}
+
 // Prepare 校验并加载时区；业务线配置加载时调用。
 func (l *Limits) Prepare() error {
-	if l.Monthly < 0 || l.EndUserDaily < 0 {
-		return errors.New("quota: limits must not be negative")
+	if l.Monthly != 0 && !positiveQuota(l.Monthly) || l.EndUserDaily != 0 && !positiveQuota(l.EndUserDaily) {
+		return errors.New("quota: limits must be zero or positive and representable in micro yuan")
 	}
 	for name, tier := range l.Tiers {
 		if !tierName.MatchString(name) {
 			return fmt.Errorf("quota: invalid tier name %q", name)
 		}
-		if !(tier.EndUserDaily > 0) || math.IsInf(tier.EndUserDaily, 0) || math.Round(tier.EndUserDaily*1e6) >= 1<<63 || Yuan(tier.EndUserDaily) <= 0 {
+		if !positiveQuota(tier.EndUserDaily) {
 			return fmt.Errorf("quota: tier %s end_user_daily must be positive and representable in micro yuan", name)
 		}
 	}

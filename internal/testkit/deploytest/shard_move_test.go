@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -25,19 +26,25 @@ import (
 // 不含原始 EndUser、输入、DSN 或游标。
 type moveReport struct {
 	failoverReport
-	Shard          int          `json:"shard"`
-	BallastGB      int          `json:"ballast_gb"`
-	ClusterBytes   int64        `json:"cluster_bytes"`
-	CopyMS         int64        `json:"copy_ms"`    // 在线基础备份到新主机开始流复制（入口开放）
-	CatchupMS      int64        `json:"catchup_ms"` // 切到同步到 sync_state=sync（入口开放）
-	DigestMS       int64        `json:"digest_ms"`  // 停写窗口内比对两端行数与内容摘要的耗时（已含在 switch_window_ms 中）
-	HealthyOps     int          `json:"healthy_ops_in_window"`
-	CopyOps        int          `json:"moving_shard_runs_during_copy"` // 基础备份期间分片 1 逐个完成的 Run
-	Tables         []tableCheck `json:"tables"`
-	IdentitySame   bool         `json:"shard_identity_unchanged"`
-	EpochSame      bool         `json:"outbox_epoch_unchanged"`
-	RoutingVersion string       `json:"routing_version"`
-	RoutingDigest  string       `json:"routing_digest"`
+	phase          string
+	timings        pgtest.Timings
+	HTTP           map[string]pgtest.Timing `json:"http_by_phase"`
+	Database       map[string]pgtest.Timing `json:"moving_database_by_phase"`
+	Generation     int64                    `json:"slot_generation"`
+	FenceUnchanged bool                     `json:"active_fence_unchanged"`
+	Shard          int                      `json:"shard"`
+	BallastGB      int                      `json:"ballast_gb"`
+	ClusterBytes   int64                    `json:"cluster_bytes"`
+	CopyMS         int64                    `json:"copy_ms"`    // 在线基础备份到新主机开始流复制（入口开放）
+	CatchupMS      int64                    `json:"catchup_ms"` // 切到同步到 sync_state=sync（入口开放）
+	DigestMS       int64                    `json:"digest_ms"`  // 停写窗口内比对两端行数与内容摘要的耗时（已含在 switch_window_ms 中）
+	HealthyOps     int                      `json:"healthy_ops_in_window"`
+	CopyOps        int                      `json:"moving_shard_runs_during_copy"` // 基础备份期间分片 1 逐个完成的 Run
+	Tables         []tableCheck             `json:"tables"`
+	IdentitySame   bool                     `json:"shard_identity_unchanged"`
+	EpochSame      bool                     `json:"outbox_epoch_unchanged"`
+	RoutingVersion string                   `json:"routing_version"`
+	RoutingDigest  string                   `json:"routing_digest"`
 }
 
 type tableCheck struct {
@@ -156,6 +163,7 @@ func TestShardMoveKernel(t *testing.T) {
 	t.Cleanup(func() {
 		report.ElapsedMS = time.Since(started).Milliseconds()
 		report.Passed = !t.Failed()
+		report.Database = report.timings.Snapshot()
 		writeResult(t, fmt.Sprintf("shard-move-%dg", gb), report)
 	})
 	src := admin(t, primary)
@@ -167,7 +175,8 @@ func TestShardMoveKernel(t *testing.T) {
 	must(t, err)
 	fillBallast(t, primary, gb)
 
-	e := newKernel(t, []string{pgtest.Database(t), primary})
+	report.setPhase("baseline")
+	e := newKernel(t, []string{pgtest.Database(t), primary}, report)
 	report.RoutingVersion, report.RoutingDigest = e.locator.Identity()
 	moving := e.createOnShard(e.endUser, 1)
 	owner := ""
@@ -183,6 +192,13 @@ func TestShardMoveKernel(t *testing.T) {
 		e.waitCompletion(moving, run, "")
 	}
 	pool := e.shardPools[1]
+	requireDurableWriter(t, pool, "")
+	generation := func() int64 {
+		var gen int64
+		must(t, pool.QueryRow(e.ctx, `SELECT generation FROM slot_fences WHERE slot=$1 AND state=''`, pg.SessionSlotArg(moving)).Scan(&gen))
+		return gen
+	}
+	report.Generation = generation()
 	identity, schema, err := pg.DatabaseIdentity(e.ctx, pool)
 	must(t, err)
 	var epoch string
@@ -194,6 +210,7 @@ func TestShardMoveKernel(t *testing.T) {
 	// 在线建新主机：基础备份期间分片 1 照常服务（逐个完成 Run；高频输入负载放在备份之后，
 	// 以免积压随备份时长增长、拖慢之后的出站核对）。
 	must(t, src.QueryRow(ctx, `SELECT sum(pg_database_size(datname))::bigint FROM pg_database`).Scan(&report.ClusterBytes))
+	report.setPhase("copy")
 	stopCopy := e.startWorkflowLoad(moving)
 	defer stopCopy()
 	copyStart := time.Now()
@@ -211,6 +228,11 @@ func TestShardMoveKernel(t *testing.T) {
 	if report.CopyOps == 0 {
 		t.Fatal("moving shard did not serve during the base backup")
 	}
+	report.setPhase("catchup")
+	prefix, err := eventlog.ReadAll(e.ctx, e.core.Stores.Log, moving, 0)
+	must(t, err)
+	envelopes, err := e.core.Stores.Outbox.List(e.ctx, businessLine)
+	must(t, err)
 	stopLoad := e.startInputLoad(loadSession, &report.failoverReport)
 	defer stopLoad()
 	catchup := time.Now()
@@ -229,6 +251,7 @@ func TestShardMoveKernel(t *testing.T) {
 	report.mu.Lock()
 	report.active = true
 	report.mu.Unlock()
+	report.setPhase("freeze")
 	window := time.Now()
 	e.shardProxies[1].cut(true)
 	for range 2 {
@@ -258,6 +281,7 @@ func TestShardMoveKernel(t *testing.T) {
 	}
 	e.shardProxies[1].switchTo(t, newhost)
 	report.WindowMS = time.Since(window).Milliseconds()
+	report.setPhase("reconnect")
 	report.mu.Lock()
 	report.active = false
 	report.mu.Unlock()
@@ -300,7 +324,15 @@ func TestShardMoveKernel(t *testing.T) {
 	if v, d := e.locator.Identity(); v != report.RoutingVersion || d != report.RoutingDigest {
 		t.Fatal("move changed routing identity")
 	}
+	report.FenceUnchanged = generation() == report.Generation
+	if !report.FenceUnchanged {
+		t.Fatal("move changed the source slot generation")
+	}
 	attempts := stopLoad()
+	report.setPhase("verify")
+	e.verifyPrefix(moving, prefix, envelopes)
+	report.ConfirmedPrefix = len(prefix)
+	report.ConfirmedEnvelopes = len(envelopes)
 	report.Load = e.verifyInputLoad(loadSession, attempts)
 	// 搬迁后：分片 1 的新 Run、出站消费（旧游标继续）、删除与生产 serve 的身份核验。
 	run := e.kernelInput(moving, "call clock_now {}")
@@ -311,6 +343,10 @@ func TestShardMoveKernel(t *testing.T) {
 	if code, _ := e.kernelRequest("DELETE", "/v2/sessions/"+moving, nil, nil); code < 200 || code >= 300 {
 		t.Fatalf("delete after move: %d", code)
 	}
+	eventually(t, "Janitor resumes cleanup after move", func() bool {
+		events, err := eventlog.ReadAll(e.ctx, e.core.Stores.Log, moving, 0)
+		return err == nil && len(events) == 0
+	})
 }
 
 // 两个窗口共用一种负载。后台不调用 FailNow，停下后再由测试主协程核对计数与错误。

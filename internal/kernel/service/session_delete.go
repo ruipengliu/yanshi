@@ -42,6 +42,10 @@ func (s *Service) markDeletion(ctx context.Context, sessionID, businessLine, rea
 		Reason: reason, RequestID: requestID, RequestedAt: s.Store.Clock.Now()}); err != nil {
 		return err
 	}
+	return s.afterDeletionMark(ctx, sessionID, businessLine)
+}
+
+func (s *Service) afterDeletionMark(ctx context.Context, sessionID, businessLine string) error {
 	var blockErr error
 	if artifacts, ok := s.Artifacts.(interface {
 		BlockSession(context.Context, string) error

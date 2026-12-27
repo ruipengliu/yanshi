@@ -25,7 +25,7 @@ func (w *Worker) owns(exec *session.Execution) bool {
 func (w *Worker) suspendRunning(ctx context.Context, reason string, until time.Time) error {
 	return w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
 		cur := st.Active()
-		if !w.owns(cur) {
+		if !w.owns(cur) || w.leaseExpired() {
 			return session.Decision{}, nil
 		}
 		if wait, _ := waitBeforeStart(st, cur, w.now()); wait {
@@ -54,7 +54,6 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		_, err = w.readFailure(ctx, err)
 		return err
 	}
-	w.readDeadline = time.Time{}
 	nextEpoch := exec.ExecEpoch + 1
 	root := exec.RootExecID
 	budget := exec.CallBudget
@@ -64,6 +63,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		if w.cfg.ExecutionService != nil {
 			r, b, err := w.cfg.ExecutionService.ExecutionRoot(ctx, w.st, exec.ExecID)
 			if err != nil {
+				_, err = w.readFailure(ctx, err)
 				return err
 			}
 			root, budget = r, b
@@ -80,6 +80,9 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		if bizVersion == "" {
 			bizVersion = "1"
 		}
+	}
+	if w.dropExpired() {
+		return nil
 	}
 	kind := "start"
 	if exec.ExecEpoch > 0 {
@@ -110,7 +113,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	expectedSeq := w.st.Seq
 	var written bool
 	err = w.cfg.Store.Update(ctx, w.st, func(st *session.State) (session.Decision, error) {
-		written = st.Seq == expectedSeq
+		written = st.Seq == expectedSeq && !w.leaseExpired()
 		if !written {
 			return session.Decision{}, nil
 		}
@@ -118,13 +121,15 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	})
 	if errors.Is(err, session.ErrGone) {
 		span.End(tracing.Lost)
-		w.drop()
-		return nil
+		return w.release(ctx, true)
 	}
 	if err != nil {
 		span.End(tracing.Error)
+		_, err = w.readFailure(ctx, err)
 		return err
 	}
+	// 尾部同步成功不代表能写入接管事件，只有归属检查和本次更新结束才清空连续错误预算。
+	w.readDeadline = time.Time{}
 	if !written {
 		span.End(tracing.Lost)
 		return nil
@@ -234,21 +239,23 @@ func (w *Worker) recordFailure(ctx context.Context, execID string, reason func(*
 	committed, err := w.cfg.Store.UpdateEvents(ctx, w.st, func(st *session.State) (session.Decision, error) {
 		cur := st.Executions.Get(execID)
 		code = reason(st, cur)
-		if code == "" {
+		if code == "" || w.leaseExpired() {
 			return session.Decision{}, nil
 		}
-		gone, err := lifecycle.Blocked(ctx, w.cfg.Store.Deletions, st.LifecycleScope())
-		if err != nil {
+		// 有些授权路径在删除期间只能返回拒绝。先核实是否还需要构造失败事件，
+		// 避免为已删除的会话分配事件 ID，提交时仍需串行核验。
+		if gone, err := lifecycle.Blocked(ctx, w.cfg.Store.Deletions, st.LifecycleScope()); err != nil {
 			return session.Decision{}, err
-		}
-		if gone {
+		} else if gone {
 			return session.Decision{}, session.ErrGone
+		}
+		if w.leaseExpired() {
+			return session.Decision{}, nil
 		}
 		return session.Decision{Events: []*v2.Event{w.failureEvent(cur, cur.ExecEpoch, code)}}, nil
 	})
 	if errors.Is(err, session.ErrGone) {
-		w.drop()
-		return nil
+		return w.release(ctx, true)
 	}
 	if err != nil {
 		return err
@@ -293,11 +300,13 @@ func (w *Worker) during(ctx context.Context, exec *session.Execution, fn func(co
 					}
 					if err := w.cfg.Queue.Renew(opCtx, &lease, w.cfg.LeaseTTL); err != nil {
 						if opCtx.Err() == nil {
-							cancel(errSuperseded)
+							cancel(errors.Join(errSuperseded, err))
 						}
 						return
 					}
-					w.setRenewed(w.now())
+					w.expiryMu.Lock()
+					w.lease.Expires = lease.Expires
+					w.expiryMu.Unlock()
 				}
 			}
 		}()
@@ -307,11 +316,10 @@ func (w *Worker) during(ctx context.Context, exec *session.Execution, fn func(co
 	cancel(context.Cause(opCtx))
 	if heartbeatDone != nil {
 		<-heartbeatDone
-		w.lease.Expires = lease.Expires
 	}
 	wg.Wait()
 	if errors.Is(context.Cause(opCtx), errSuperseded) {
-		return errSuperseded
+		return context.Cause(opCtx)
 	}
 	return err
 }

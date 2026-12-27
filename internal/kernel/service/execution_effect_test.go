@@ -125,7 +125,11 @@ func TestProposalEffectIntentBindings(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := st.History[len(st.History)-1].GetOutputDelivered().GetSpeechText(); got != "ok" {
+			replies, err := s.Conversation(ctx, st)
+			if err != nil || len(replies) == 0 {
+				t.Fatalf("missing history: %v", err)
+			}
+			if got := replies[len(replies)-1].GetOutputDelivered().GetSpeechText(); got != "ok" {
 				t.Fatalf("delivered speech_text = %q", got)
 			}
 		})

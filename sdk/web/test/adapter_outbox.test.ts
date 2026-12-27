@@ -314,28 +314,26 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
     fetch: async (input) => {
       const url = String(input);
       if (status !== 200) {
-        return new Response(JSON.stringify({ reason }), { status });
+        return new Response(JSON.stringify({ code: "gone", reason }), { status });
       }
       if (url.includes("/partitions?")) {
         return new Response(
           JSON.stringify({
-            topologyVersion: "tv1",
+            topology_version: "tv1",
             singlePartition: true,
-            partitions: [{ handle: "p0", recoveryToken: "rt0" }],
+            partitions: [{ handle: "p0", status: "OUTBOX_PARTITION_STATUS_READY", recovery_token: "rt0" }],
           }),
           { status: 200 },
         );
       }
       if (url.includes("/recovery?")) {
+        if (url.includes("end_user=")) return Response.json({ session_ids: ["s1"], next_session: "s2" });
         return new Response(
           JSON.stringify({
-            sessionIds: ["s1"],
-            nextSession: "s2",
-            throughSeq: "3",
-            snapshotSeq: "5",
-            facts: [{ seq: "3" }],
-            streamEpoch: "ep1",
-            headSeq: "5",
+            through_seq: "3",
+            snapshot_seq: "5",
+            facts: [{ session_id: "s1", seq: "3" }],
+            more: true,
           }),
           { status: 200 },
         );
@@ -344,7 +342,9 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
         JSON.stringify({
           events: [
             {
-              envelopeId: "env1",
+              envelope_id: "env1",
+              kind: "output_delivered",
+              seq: "1",
               businessLine: "bl",
               endUser: "u1",
               sessionId: "s1",
@@ -353,12 +353,9 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
               proposalId: "pr1",
               targetId: "t1",
               targetVersion: "v1",
-              deletionRequestId: "dr1",
             },
           ],
-          nextToken: "tok2",
-          streamEpoch: "ep1",
-          headSeq: "1",
+          next_token: "tok2",
         }),
         { status: 200 },
       );
@@ -366,12 +363,12 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
   });
   const ckpt = new MemoryOutboxCheckpointStore();
   const got: string[] = [];
-  const count = await new OutboxConsumer(client, ckpt).pollOnce((h, evs) => {
+  const count = await new OutboxConsumer(client, ckpt, { startFromRetained: true }).pollOnce((h, evs) => {
     const ev = evs[0]!;
     got.push(`${h}:${ev.envelopeId}:${ev.sessionId}:${ev.effectId}:${ev.targetId}:${ev.deletionRequestId}`);
   });
   assert.equal(count, 1);
-  assert.deepEqual(got, ["p0:env1:s1:ef1:t1:dr1"]);
+  assert.deepEqual(got, ["p0:env1:s1:ef1:t1:undefined"]);
   assert.equal(ckpt.load("p0"), "tok2");
 
   const disc = await client.discover();
@@ -380,13 +377,14 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
   assert.equal(disc.partitions?.[0]?.recoveryToken, "rt0");
 
   const rec = await client.facts("p0", "rt0", "s1", 0, 5);
-  assert.deepEqual(rec.sessionIds, ["s1"]);
-  assert.equal(rec.nextSession, "s2");
+  const account = await client.account("p0", "rt0", "u1");
+  assert.deepEqual(account.sessionIds, ["s1"]);
+  assert.equal(account.nextSession, "s2");
   assert.equal(rec.throughSeq, "3");
   assert.equal(rec.snapshotSeq, "5");
   assert.equal(rec.facts?.length, 1);
-  assert.equal(rec.streamEpoch, "ep1");
-  assert.equal(rec.headSeq, "5");
+  assert.equal(rec.more, true);
+  assert.equal(rec.facts?.[0]?.sessionId, "s1");
 
   status = 410;
   reason = "outbox_epoch_changed";

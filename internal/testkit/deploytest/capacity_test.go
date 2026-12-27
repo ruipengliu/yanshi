@@ -63,7 +63,7 @@ func TestShardCapacity(t *testing.T) {
 			for i := range dsns {
 				dsns[i] = pgtest.Database(t)
 			}
-			e := newKernel(t, dsns)
+			e := newKernel(t, dsns, nil)
 			var startLSN string
 			must(t, e.kernelPool.QueryRow(e.ctx, `SELECT pg_current_wal_lsn()::text`).Scan(&startLSN))
 			var mu sync.Mutex

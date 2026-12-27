@@ -307,7 +307,13 @@ func (p *effectProbe) verify(t *testing.T) {
 func (e *environment) kernelRequest(method, path string, body any, report *failoverReport) (int, json.RawMessage) {
 	ctx, cancel := context.WithTimeout(e.ctx, 3*time.Second)
 	defer cancel()
-	return observedRequest(ctx, e.kernel.URL+path, method, e.serviceToken, body, report)
+	phase := e.move.requestPhase()
+	start := time.Now()
+	code, raw := observedRequest(ctx, e.kernel.URL+path, method, e.serviceToken, body, report)
+	if e.move != nil {
+		e.move.recordHTTP(phase, method, code, raw, time.Since(start))
+	}
+	return code, raw
 }
 func (e *environment) createOnShard(owner string, wanted int) string {
 	for range 64 {
@@ -344,7 +350,7 @@ func TestFailoverKernel(t *testing.T) {
 		report.Passed = !t.Failed()
 		writeResult(t, "kernel", report)
 	})
-	e := newKernel(t, []string{pgtest.Database(t), primary})
+	e := newKernel(t, []string{pgtest.Database(t), primary}, nil)
 	bad := e.createOnShard(e.endUser, 1)
 	owner := ""
 	for i := 0; owner == ""; i++ {
@@ -532,32 +538,7 @@ func TestFailoverKernel(t *testing.T) {
 	}
 	must(t, json.Unmarshal(raw, &submitted))
 	e.waitExecutionDone(bad, submitted.ID)
-	after, err := eventlog.ReadAll(e.ctx, e.core.Stores.Log, bad, 0)
-	must(t, err)
-	if len(after) < len(prefix) {
-		t.Fatal("confirmed events lost")
-	}
-	for i, event := range after {
-		if event.GetSeq() != uint64(i+1) {
-			t.Fatal("seq is not contiguous")
-		}
-		if i < len(prefix) && !proto.Equal(event, prefix[i]) {
-			t.Fatal("confirmed event changed")
-		}
-	}
-	rows, err := e.core.Stores.Outbox.List(e.ctx, businessLine)
-	must(t, err)
-	for _, old := range envelopes {
-		found := false
-		for _, current := range rows {
-			if reflect.DeepEqual(old, current) {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatal("confirmed envelope lost")
-		}
-	}
+	after := e.verifyPrefix(bad, prefix, envelopes)
 	eventually(t, "old cursor reaches formerly blocked envelope", func() bool {
 		page, err := e.core.Stores.Outbox.Read(e.ctx, outbox.Request{BusinessLine: businessLine, Shard: 1, After: head, Limit: 1000})
 		must(t, err)
@@ -603,6 +584,42 @@ func TestFailoverKernel(t *testing.T) {
 		events, err := eventlog.ReadAll(e.ctx, e.core.Stores.Log, bad, 0)
 		return err == nil && len(events) == 0
 	})
+}
+
+// 同步切换与整片搬迁都要逐项核对入口已确认的日志前缀与出站信封。
+func (e *environment) verifyPrefix(sid string, prefix []*v2.Event, envelopes []outbox.Envelope) []*v2.Event {
+	t := e.t
+	t.Helper()
+	if len(prefix) == 0 || len(envelopes) == 0 {
+		t.Fatal("no confirmed prefix or outbox envelopes")
+	}
+	after, err := eventlog.ReadAll(e.ctx, e.core.Stores.Log, sid, 0)
+	must(t, err)
+	if len(after) < len(prefix) {
+		t.Fatal("confirmed events lost")
+	}
+	for i, event := range after {
+		if event.GetSeq() != uint64(i+1) {
+			t.Fatal("seq is not contiguous")
+		}
+		if i < len(prefix) && !proto.Equal(event, prefix[i]) {
+			t.Fatal("confirmed event changed")
+		}
+	}
+	rows, err := e.core.Stores.Outbox.List(e.ctx, businessLine)
+	must(t, err)
+	for _, old := range envelopes {
+		found := false
+		for _, current := range rows {
+			if reflect.DeepEqual(old, current) {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("confirmed envelope lost")
+		}
+	}
+	return after
 }
 
 // 使用生产 serve 的只读身份/迁移核对与 /readyz，不以测试自己的 SELECT 替代启动核对。

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
 
 func TestPublicEventEndpointsFilterInternalEvents(t *testing.T) {
@@ -166,5 +169,60 @@ func TestPublicEventPageBoundAndResume(t *testing.T) {
 				t.Fatalf("cursor=%d next=%d", cursor, page.Next)
 			}
 		}
+	}
+}
+
+type eventPageHook struct {
+	eventlog.Log
+	edit func([]*v2.Event) []*v2.Event
+}
+
+func (l eventPageHook) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+	rows, err := l.Log.Read(ctx, sid, after, limit)
+	if err == nil && limit > 0 && len(rows) > 0 {
+		return l.edit(rows), nil
+	}
+	return rows, err
+}
+
+func TestPublicEventPageBoundToSession(t *testing.T) {
+	for _, mode := range []string{"foreign", "too_many", "empty", "erased"} {
+		t.Run(mode, func(t *testing.T) {
+			e := newAuthzFixture(t)
+			svc := e.api.Service
+			edited := false
+			svc.Store.Log = eventPageHook{Log: svc.Store.Log, edit: func(rows []*v2.Event) []*v2.Event {
+				edited = true
+				switch mode {
+				case "foreign":
+					bad := proto.CloneOf(rows[0])
+					bad.SessionId = "ses_v1_000_000_other"
+					return append([]*v2.Event{bad}, rows[1:]...)
+				case "too_many":
+					bad := proto.CloneOf(rows[len(rows)-1])
+					bad.Seq++
+					return append(slices.Clip(rows), bad)
+				case "empty":
+					return nil
+				default:
+					_, err := svc.Deletions.MarkEndUser(t.Context(), &lifecycle.EndUserTombstone{BusinessLine: "demo", EndUser: "u1", RequestID: "erase", RequestedAt: time.Now()})
+					if err != nil {
+						t.Fatal(err)
+					}
+					return rows
+				}
+			}}
+			r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v2/sessions/"+e.sid+"/events", nil)
+			r.Header.Set("Authorization", "Bearer "+e.token(t, "demo/u1", time.Hour))
+			rec := httptest.NewRecorder()
+			e.api.Handler().ServeHTTP(rec, r)
+			want := http.StatusInternalServerError
+			if mode == "erased" {
+				want = http.StatusNotFound
+			}
+			if !edited || rec.Code != want || strings.Contains(rec.Body.String(), `"events"`) {
+				t.Errorf("unsafe page: edited=%t status=%d", edited, rec.Code)
+			}
+		})
 	}
 }

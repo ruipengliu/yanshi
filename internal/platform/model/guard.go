@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"math/big"
 	"net"
 	"slices"
@@ -54,8 +55,14 @@ type Limits struct {
 	BreakerCooldown time.Duration
 }
 
-// Validate 拒绝会把全部并发份额留给后台 Run 的配置。
+// Validate 拒绝无效的资源限制以及会把全部并发份额留给后台 Run 的配置。
 func (l Limits) Validate() error {
+	if l.MaxConcurrency < 0 || l.RPS < 0 || math.IsNaN(l.RPS) || math.IsInf(l.RPS, 0) {
+		return errors.New("model concurrency and rps must be finite and non-negative")
+	}
+	if l.Timeout < 0 || l.Deadline < 0 || l.Retries < 0 || l.Backoff < 0 || l.MaxBackoff < 0 {
+		return errors.New("model timeouts and retry settings must be non-negative")
+	}
 	if l.MinBackground < 0 {
 		return errors.New("model min background must be non-negative")
 	}
@@ -143,6 +150,10 @@ func (c admissionClass) String() string {
 }
 
 func (g *Guard) Generate(ctx context.Context, req *Request, onDelta func(Delta)) (*Response, error) {
+	return g.GenerateChecked(ctx, req, onDelta, nil)
+}
+
+func (g *Guard) GenerateChecked(ctx context.Context, req *Request, onDelta func(Delta), before BeforeAttempt) (*Response, error) {
 	var resp *Response
 	err := g.do(ctx, req.Model, func(ctx context.Context) (bool, error) {
 		emitted := false
@@ -151,7 +162,7 @@ func (g *Guard) Generate(ctx context.Context, req *Request, onDelta func(Delta))
 			cb = func(d Delta) { emitted = true; onDelta(d) }
 		}
 		var err error
-		resp, err = g.Provider.Generate(ctx, req, cb)
+		resp, err = GenerateChecked(ctx, g.Provider, req, cb, before)
 		// 已经输出过增量时不重试：订阅者已经看到了这次的部分输出。
 		return !emitted, err
 	})
@@ -256,6 +267,14 @@ func (g *Guard) attempt(ctx context.Context, modelID string, call func(context.C
 		defer cancel()
 	}
 	safe, err := call(actx)
+	// 本地授权失败可能也带着超时或 503。没有访问上游，不能重试、计入熔断或占住探测名额。
+	var denied *attemptDenied
+	if err != nil && errors.As(err, &denied) {
+		if g.breaker != nil {
+			g.breaker.releaseProbe()
+		}
+		return false, err
+	}
 	if err != nil && ctx.Err() == nil && errors.Is(actx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("model %s: %w after %s", modelID, ErrTimeout, g.Limits.Timeout)
 	}
@@ -365,8 +384,9 @@ func jitterDuration(limit time.Duration) time.Duration {
 // Retryable 报告失败是否是暂时的：限流、服务端错误、连接中断、流停滞。上下文超长、参数错误、鉴权失败、
 // 超时与取消不重试。
 func Retryable(err error) bool {
+	var denied *attemptDenied
 	switch {
-	case err == nil, errors.Is(err, ErrContextOverflow), errors.Is(err, ErrTimeout),
+	case err == nil, errors.As(err, &denied), errors.Is(err, ErrContextOverflow), errors.Is(err, ErrTimeout),
 		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return false
 	case errors.Is(err, ErrStalled), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, syscall.ECONNRESET),

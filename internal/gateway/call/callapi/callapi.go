@@ -42,6 +42,7 @@ type ToolReplies struct {
 
 type Orchestrator interface {
 	ToolPolicy
+	// Prepare 是无状态的计划生成。日志推进时同一通话可用更新的 FactsThrough 重新准备。
 	Prepare(CallView) (MediaPlan, error)
 	Attach(context.Context, ExecSeed, Media) Observer
 	Replies() ToolReplies

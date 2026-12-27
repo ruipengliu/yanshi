@@ -1,0 +1,195 @@
+package e2e
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/gateway/httpapi"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
+	sdk "github.com/ruipengliu/yanshi/sdk/go/outbox"
+)
+
+func TestOutboxV2RecoveryDuringCreation(t *testing.T) {
+	for _, backend := range []string{"memory", "postgres"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.Real{}
+			stores := wiring.Memory(clk)
+			if backend == "postgres" {
+				pool, n := pgtest.Fresh(t)
+				stores = wiring.Postgres(pool, n, clk)
+			}
+			k := wiring.New(stores, wiring.Options{Clock: clk})
+			const pending, present = "ses_v1_000_000_a", "ses_v1_000_000_b"
+			for _, sid := range []string{pending, present} {
+				_, err := stores.Index.Put(ctx, &lifecycle.Session{ID: sid, BusinessLine: "biz", EndUser: "user",
+					CreatedAt: time.Now(), LastInputAt: time.Now()})
+				executionMust(t, err)
+			}
+			seedExecution(ctx, t, k.Store, present)
+			tokens := testOutboxCodec(t)
+			srv := httptest.NewServer((&httpapi.Server{Service: k.Service, Outbox: stores.Outbox, OutboxTokens: tokens}).Handler())
+			defer srv.Close()
+			client, err := sdk.NewClient(srv.URL, "biz", nil, nil, srv.Client())
+			executionMust(t, err)
+			view, err := client.Discover(ctx)
+			executionMust(t, err)
+			part := view.GetPartitions()[0]
+			page, err := client.Account(ctx, part.GetHandle(), part.GetRecoveryToken(), "user", "", 1)
+			executionMust(t, err)
+			if len(page.GetSessionIds()) != 0 || page.GetNextSession() != pending {
+				t.Error("a pending creation must advance only the index cursor")
+			}
+			if _, err := client.Facts(ctx, part.GetHandle(), part.GetRecoveryToken(), pending, 0, 0, 1); err == nil || errors.Is(err, sdk.ErrDeleted) {
+				t.Errorf("an empty log is not evidence of deletion: %v", err)
+			}
+			state := newABACheckpoint()
+			c, err := sdk.NewConsumer(client, abaAccounts{"user"}, state, sdk.Options{PageSize: 1})
+			executionMust(t, err)
+			key := sdk.PartitionKey{Handle: part.GetHandle(), Single: true}
+			abaUntil(t, c, abaFollowing(state, key))
+			if state.data.confirmed[pending] || state.data.sessions[pending].Gone || state.data.sessions[present].ThroughSeq != 2 {
+				t.Error("recovery falsely confirmed deletion or skipped the next page")
+			}
+			// 在固定恢复水位之后完成创建和关闭。必须实际交付信封，不能仅认领后跳过。
+			st := &session.State{SessionID: pending}
+			executionMust(t, k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
+				BusinessLine: "biz", EndUser: "user", Target: &v2.TargetRef{TargetId: "companion", Version: "1"},
+			}}}))
+			executionMust(t, k.Store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{Reason: "fixture"}}}))
+			id := outbox.ID(pending, 2, outbox.SessionClosed)
+			abaUntil(t, c, func() bool { return state.data.claims[id] })
+			if _, ok := state.data.applied[id]; !ok {
+				t.Error("cursor advanced past the first real envelope")
+			}
+		})
+	}
+}
+
+type brokenRecoveryIndex struct {
+	lifecycle.Index
+	mode, sid string
+}
+
+func (x brokenRecoveryIndex) ListStable(_ context.Context, line, owner, _ string, _ int) ([]*lifecycle.Session, string, error) {
+	one := &lifecycle.Session{ID: x.sid, BusinessLine: line, EndUser: owner}
+	page := []*lifecycle.Session{one}
+	var next string
+	switch x.mode {
+	case "line":
+		one.BusinessLine = "other"
+	case "owner":
+		one.EndUser = "other"
+	case "slot":
+		one.ID = "invalid-session"
+	case "duplicate":
+		page = append(page, one)
+	case "cursor":
+		next = x.sid + "skip"
+	}
+	return page, next, nil
+}
+
+type brokenRecoveryLog struct {
+	eventlog.Log
+	mode string
+}
+
+func (l brokenRecoveryLog) ReadCreations(ctx context.Context, ids []string) ([]*v2.Event, error) {
+	rows, err := eventlog.Creations(ctx, l.Log, ids)
+	if err == nil && len(rows) > 0 {
+		bad := proto.CloneOf(rows[0])
+		switch l.mode {
+		case "short":
+			return rows[1:], nil
+		case "swapped":
+			bad.SessionId = "ses_v1_000_000_other"
+		case "wrong_user":
+			bad.GetSessionCreated().EndUser = "other"
+		case "wrong_line":
+			bad.GetSessionCreated().BusinessLine = "another"
+		case "no_creation":
+			bad.Payload = nil
+		}
+		rows[0] = bad
+	}
+	return rows, err
+}
+
+func (l brokenRecoveryLog) Read(ctx context.Context, sid string, after uint64, limit int) ([]*v2.Event, error) {
+	page, err := l.Log.Read(ctx, sid, after, limit)
+	if err == nil && limit == 2 && len(page) == 2 {
+		bad := proto.CloneOf(page[1])
+		switch l.mode {
+		case "foreign":
+			bad.SessionId = "ses_v1_000_000_other"
+		case "gap":
+			bad.Seq++
+		case "rewind":
+			bad.Seq--
+		}
+		return []*v2.Event{page[0], bad}, nil
+	}
+	return page, err
+}
+
+func TestOutboxV2RecoveryRejectsUnboundPages(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.Real{}
+	loc := splitLocator(t)
+	parts := map[int]wiring.Stores{}
+	for _, id := range loc.Shards() {
+		parts[id] = wiring.MemoryShard(clk, loc)
+	}
+	stores, err := wiring.Sharded(ctx, loc, parts, wiring.ShardOptions{})
+	executionMust(t, err)
+	sid := keysIn(t, loc, 0, "user")
+	for _, mode := range []string{"line", "owner", "slot", "duplicate", "cursor", "foreign", "gap", "rewind",
+		"short", "swapped", "wrong_user", "wrong_line", "no_creation"} {
+		t.Run(mode, func(t *testing.T) {
+			k := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk})
+			seedExecution(ctx, t, k.Store, sid)
+			k.Service.Index = brokenRecoveryIndex{Index: k.Service.Index, mode: mode, sid: sid}
+			k.Store.Log = brokenRecoveryLog{Log: k.Store.Log, mode: mode}
+			srv := httptest.NewServer((&httpapi.Server{Service: k.Service, Outbox: stores.Outbox, OutboxTokens: testOutboxCodec(t)}).Handler())
+			defer srv.Close()
+			// 观察实际状态码，不允许客户端的第二道校验掩盖服务端的错误放行。
+			var status int
+			rt := srv.Client().Transport
+			hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				resp, err := rt.RoundTrip(r)
+				if err == nil {
+					status = resp.StatusCode
+				}
+				return resp, err
+			})}
+			client, err := sdk.NewClient(srv.URL, "biz", nil, nil, hc)
+			executionMust(t, err)
+			view, err := client.Discover(ctx)
+			executionMust(t, err)
+			part := view.GetPartitions()[0]
+			switch mode {
+			case "foreign", "gap", "rewind":
+				_, err = client.Facts(ctx, part.GetHandle(), part.GetRecoveryToken(), sid, 0, 0, 2)
+			default:
+				_, err = client.Account(ctx, part.GetHandle(), part.GetRecoveryToken(), "user", "", 2)
+			}
+			if status < 500 || err == nil || errors.Is(err, sdk.ErrDeleted) {
+				t.Errorf("invalid storage page exposed a usable response or deletion: status=%d", status)
+			}
+		})
+	}
+}

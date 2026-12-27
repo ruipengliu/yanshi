@@ -39,8 +39,8 @@ var errInteractionReplyLost = errors.New("transaction committed but reply was lo
 
 type lostInputReply struct{ eventlog.WakingLog }
 
-func (w lostInputReply) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	n, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
+func (w lostInputReply) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	n, err := w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 	if err == nil {
 		err = errInteractionReplyLost
 	}
@@ -547,9 +547,9 @@ type countedInteractionWake struct {
 	calls *int
 }
 
-func (w countedInteractionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w countedInteractionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	*w.calls++
-	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
+	return w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 }
 
 func checkLegacyResponseAfterRedo(t *testing.T, stores wiring.Stores, sid string, clk *clock.Fake, gen ids.Generator) {

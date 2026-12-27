@@ -246,7 +246,7 @@ func (s *Service) duplicateInput(ctx context.Context, st *session.State, inputID
 	if len(hits) == 0 {
 		return nil, nil
 	}
-	if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
+	if err := s.checkSessionAccess(ctx, st); err != nil {
 		return nil, err
 	}
 	switch len(hits) {

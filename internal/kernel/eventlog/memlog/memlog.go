@@ -68,11 +68,16 @@ func (l *Log) stream(id string) *stream {
 	return s
 }
 
-func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l *Log) CoversDeletions(d lifecycle.Deletions) bool {
+	return d == l.deletions
+}
+
+func (l *Log) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	sessionID := scope.SessionID
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if err := outbox.ValidateAppend(sessionID, expectedSeq, len(events), envelopes); err != nil {
+	if err := eventlog.ValidateAppend(scope, expectedSeq, len(events), envelopes); err != nil {
 		return 0, err
 	}
 	// 与持久化实现一致：无法序列化的事件（如含非法 UTF-8）一律拒绝，而不是只在内存中存在。
@@ -90,7 +95,7 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 	if head != expectedSeq {
 		return 0, eventlog.ErrConflict
 	}
-	err := l.deletions.CommitLive(ctx, sessionID, envelopes, func() error {
+	err := l.deletions.CommitLive(ctx, scope, head+uint64(len(events)), envelopes, func() error {
 		if err := l.interactions.CommitAppend(sessionID, expectedSeq, events, func() error {
 			if l.inputs != nil {
 				return l.inputs.IndexAppend(ctx, sessionID, expectedSeq, events)
@@ -125,16 +130,17 @@ type waking struct {
 	q *memqueue.Queue
 }
 
-func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	if err := wake.Validate(len(events)); err != nil {
+func (w waking) CoversDeletions(d lifecycle.Deletions) bool { return w.l.CoversDeletions(d) }
+
+func (w waking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	sessionID := scope.SessionID
+	if err := wake.Validate(); err != nil {
 		return 0, err
 	}
-	var head, wakeSeq uint64
-	if len(events) != 0 {
-		wakeSeq = expectedSeq + uint64(len(events))
-	}
+	var head uint64
+	wakeSeq := expectedSeq + uint64(len(events))
 	err := w.q.EnqueueIf(sessionID, wake, wakeSeq, func() (err error) {
-		head, err = w.l.Append(ctx, sessionID, expectedSeq, envelopes, events...)
+		head, err = w.l.Append(ctx, scope, expectedSeq, envelopes, events...)
 		return err
 	})
 	if errors.Is(err, workqueue.ErrFull) {

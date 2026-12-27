@@ -296,13 +296,17 @@ def test_outbox_client_and_async_consumer() -> None:
                 self.send_response(mode["status"])
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(json.dumps({"reason": mode["reason"]}).encode("utf-8"))
+                self.wfile.write(json.dumps({"code": "gone", "reason": mode["reason"]}).encode("utf-8"))
                 return
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             if self.path.startswith("/v2/outbox/partitions?"):
-                body = {"partitions": [{"handle": "p0", "recoveryToken": "rt0"}]}
+                body = {
+                    "topologyVersion": "tv1",
+                    "singlePartition": True,
+                    "partitions": [{"handle": "p0", "status": "OUTBOX_PARTITION_STATUS_READY", "recoveryToken": "rt0"}],
+                }
             elif "/events?" in self.path:
                 body = {
                     "events": [
@@ -310,6 +314,10 @@ def test_outbox_client_and_async_consumer() -> None:
                             "envelopeId": "env1",
                             "sessionId": "s1",
                             "kind": "output_delivered",
+                            "seq": "1",
+                            "execId": "exec",
+                            "proposalId": "proposal",
+                            "effectId": "effect",
                             "businessLine": "bl",
                         }
                     ],
@@ -330,7 +338,7 @@ def test_outbox_client_and_async_consumer() -> None:
         client = OutboxClient(base, "bl", kinds=["output_delivered"], bearer=lambda: "svc-tok")
         ckpt = MemoryCheckpointStore()
         seen: list[tuple[str, list[dict[str, Any]]]] = []
-        count = OutboxConsumer(client, ckpt).poll_once(lambda h, evs: seen.append((h, evs)))
+        count = OutboxConsumer(client, ckpt, start_from_retained=True).poll_once(lambda h, evs: seen.append((h, evs)))
         assert count == 1
         assert ckpt.load("p0") == "tok2"
         assert seen[0][1][0]["envelopeId"] == "env1"
@@ -343,7 +351,7 @@ def test_outbox_client_and_async_consumer() -> None:
             async def handle(h: str, evs: list[dict[str, Any]]) -> None:
                 aseen.append(f"{h}:{evs[0]['envelopeId']}")
 
-            got = await AsyncOutboxConsumer(aclient, ackpt).poll_once(handle)
+            got = await AsyncOutboxConsumer(aclient, ackpt, start_from_retained=True).poll_once(handle)
             assert got == 1
             assert aseen == ["p0:env1"]
             assert ackpt.load("p0") == "tok2"

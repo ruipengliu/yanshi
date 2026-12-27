@@ -2,6 +2,7 @@
 package pgsnapshot
 
 import (
+	"bytes"
 	"context"
 	"errors"
 
@@ -75,7 +76,7 @@ func (s Store) Put(ctx context.Context, snap *v2.SessionSnapshot) error {
 	seqArg := snap.GetSeq()
 	id := snap.GetSessionId()
 	return s.write(ctx, id, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `
+		tag, err := tx.Exec(ctx, `
 			INSERT INTO session_snapshots (session_id, seq, data)
 			SELECT $1, $2, $3
 			WHERE NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)
@@ -84,6 +85,24 @@ func (s Store) Put(ctx context.Context, snap *v2.SessionSnapshot) error {
 			WHERE session_snapshots.seq < EXCLUDED.seq
 			  AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`,
 			id, seqArg, b)
+		if err != nil || tag.RowsAffected() != 0 {
+			return err
+		}
+		// 只有写入未推进时才回读。仍在该会话的快照锁内，且写回必须再次检查墓碑。
+		var old []byte
+		err = tx.QueryRow(ctx, `
+			SELECT data FROM session_snapshots WHERE session_id = $1 AND seq = $2
+			AND NOT EXISTS (SELECT FROM session_tombstones WHERE session_id = $1)`, id, seqArg).Scan(&old)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil || bytes.Equal(old, b) || !session.CanRepairSnapshot(old, snap) {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE session_snapshots SET data = $3, updated_at = now()
+			WHERE session_id = $1 AND seq = $2
+			AND NOT EXISTS (SELECT FROM session_tombstones WHERE session_id = $1)`, id, seqArg, b)
 		return err
 	})
 }

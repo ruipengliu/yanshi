@@ -31,6 +31,9 @@ func lockOwners(ctx context.Context, tx pgx.Tx, slots []int, timeout time.Durati
 	if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout',$1,true)`, fmt.Sprintf("%dms", max(timeout.Milliseconds(), 1))); err != nil {
 		return nil, err
 	}
+	if _, err := tx.Exec(ctx, "SELECT yanshi_require_slot_guard()"); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `SELECT slot,state,generation,slot_id::text,coalesce(peer_id::text,''),target_shard,
         coalesce(move_id::text,''),coalesce(incoming_id::text,''),coalesce(move_size,0)
         FROM slot_fences WHERE slot=ANY($1::int[]) ORDER BY slot FOR UPDATE`, slots)
@@ -47,6 +50,12 @@ func lockOwners(ctx context.Context, tx pgx.Tx, slots []int, timeout time.Durati
 	}
 	if len(out) != len(slots) {
 		return nil, ErrOwnership
+	}
+	// 先锁行，再排空已获准的独立权威读。保持相同顺序，交接检查到提交期间
+	// 不允许新读进入。普通写者只持行锁，独立读不再请求行锁。
+	if _, err := tx.Exec(ctx, `SELECT yanshi_lock_slot(slot, true)
+        FROM unnest($1::int[]) AS slots(slot) ORDER BY slot`, slots); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

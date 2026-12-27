@@ -40,6 +40,8 @@ type Admission struct {
 	StepKey       string
 	Stream        Stream
 	OnUsage       func(string, *v2.Usage)
+	// Reauthorize 在每次外发和交付之前复核原授权，包括排队后的重试与流式增量。
+	Reauthorize func(context.Context) error
 
 	checked         bool
 	authorizedReply bool
@@ -135,8 +137,19 @@ func (g *Gateway) CheckDeletion(ctx context.Context, scope usage.Scope) error {
 	return nil
 }
 
-func (g *Gateway) checkDeletion(ctx context.Context, a Admission) error {
-	return g.CheckDeletion(ctx, a.Scope)
+func (g *Gateway) recheck(ctx context.Context, a Admission) error {
+	if err := g.CheckDeletion(ctx, a.Scope); err != nil {
+		return err
+	}
+	if a.Reauthorize != nil {
+		if err := a.Reauthorize(ctx); err != nil {
+			return err
+		}
+	}
+	if !a.ExpiresAt.IsZero() && !g.Now().Before(a.ExpiresAt) {
+		return ErrExpired
+	}
+	return ctx.Err()
 }
 
 // Preflight 保留 HTTP 在读取请求正文前检查删除屏障的顺序。
@@ -182,7 +195,7 @@ func (g *Gateway) start(ctx context.Context, a Admission, ref, where string) (co
 		ctx, closeGrant = context.WithTimeout(ctx, remaining)
 	}
 	if !a.checked {
-		if err := g.checkDeletion(ctx, a); err != nil {
+		if err := g.CheckDeletion(ctx, a.Scope); err != nil {
 			closeGrant()
 			return nil, nil, err
 		}
@@ -278,10 +291,6 @@ func (g *Gateway) Cancel(streamKey string, generation uint64) bool {
 }
 
 func (g *Gateway) Generate(ctx context.Context, a Admission, req *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
-	return g.generate(ctx, a, req, onDelta, nil)
-}
-
-func (g *Gateway) generate(ctx context.Context, a Admission, req *model.Request, onDelta func(model.Delta), providerExited func()) (*model.Response, error) {
 	if req == nil {
 		return nil, ErrDenied
 	}
@@ -299,20 +308,28 @@ func (g *Gateway) generate(ctx context.Context, a Admission, req *model.Request,
 		return nil, err
 	}
 	defer call.close()
-	if err := call.startProvider(); err != nil {
-		return nil, err
-	}
+	// 增量回调按 Provider 契约同步执行。拒绝后只取消上游，保留租约上下文结清已有调用。
+	providerCtx, stop := context.WithCancel(call.ctx)
+	defer stop()
 	var delta func(model.Delta)
+	var deliveryErr error
 	if onDelta != nil {
 		delta = func(d model.Delta) {
-			if call.err() == nil && callCtx.Err() == nil {
-				onDelta(d)
+			if deliveryErr != nil {
+				return
 			}
+			if deliveryErr = call.authorize(providerCtx, a); deliveryErr != nil {
+				stop()
+				return
+			}
+			onDelta(d)
 		}
 	}
-	resp, callErr := g.Model.Generate(call.ctx, req, delta)
-	if providerExited != nil {
-		providerExited()
+	resp, callErr := model.GenerateChecked(providerCtx, g.Model, req, delta, func(attempt context.Context) error {
+		return call.startProvider(attempt, a)
+	})
+	if !call.started {
+		return nil, callErr
 	}
 	var evidence modelstream.Evidence
 	if resp != nil && callErr == nil {
@@ -326,7 +343,9 @@ func (g *Gateway) generate(ctx context.Context, a Admission, req *model.Request,
 	if err := call.complete(evidence, receipt); err != nil {
 		return nil, err
 	}
-	if callErr == nil {
+	if deliveryErr != nil {
+		callErr = deliveryErr
+	} else if callErr == nil {
 		callErr = call.err()
 	}
 	if resp == nil {
@@ -358,10 +377,8 @@ func (g *Gateway) generate(ctx context.Context, a Admission, req *model.Request,
 		checkCtx, cancel = context.WithDeadline(context.WithoutCancel(callCtx), deadline)
 		defer cancel()
 	}
-	err = g.checkDeletion(checkCtx, a)
+	err = g.recheck(checkCtx, a)
 	switch {
-	case checkCtx.Err() != nil && err == nil:
-		err = checkCtx.Err()
 	case err == nil && callCtx.Err() != nil:
 		err = callCtx.Err()
 	case err == nil:

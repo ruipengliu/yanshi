@@ -6,10 +6,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -37,7 +39,7 @@ func appendN(t *testing.T, l *memlog.Log, from, n int) {
 	t.Helper()
 	for i := range n {
 		e := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: fmt.Sprint(from + i)}}}
-		if _, err := l.Append(context.Background(), "ses_v1_000_000_s1", uint64(from+i-1), nil, e); err != nil {
+		if _, err := l.Append(context.Background(), lifecycle.SessionOnly("ses_v1_000_000_s1"), uint64(from+i-1), nil, e); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -60,6 +62,10 @@ func receive(t *testing.T, sink chanSink, from, to uint64) {
 // 同一 Session 的订阅者共用一个读者：新事件只读一次日志，与订阅数无关；跟不上的订阅者从日志补读，不丢事件、
 // 不拖慢其他订阅者；最后一个订阅者离开后读者结束。
 func TestHubSharesOneReader(t *testing.T) {
+	synctest.Test(t, checkSharedReader)
+}
+
+func checkSharedReader(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	log := &countingLog{Log: memlog.New()}
 	appendN(t, log.Log, 1, 3)
@@ -69,18 +75,24 @@ func TestHubSharesOneReader(t *testing.T) {
 	const subscribers = 20
 	sinks := make([]chanSink, subscribers)
 	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
 	for i := range sinks {
 		sinks[i] = chanSink{events: make(chan *v2.Event, 1024)}
 		wg.Go(func() { _ = src.Stream(ctx, &session.State{SessionID: "ses_v1_000_000_s1"}, 0, sinks[i]) })
 	}
 	slow := slowSink{chanSink: chanSink{events: make(chan *v2.Event, 1024)}, gate: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(slow.gate) })
+	defer release()
 	wg.Go(func() { _ = src.Stream(ctx, &session.State{SessionID: "ses_v1_000_000_s1"}, 0, slow) })
 	for _, s := range sinks {
 		receive(t, s, 1, 3) // 各自补齐此前的事件
 	}
 
+	// 确认慢端已加入并阻塞于第一次写出，避免把迟到订阅者的首次读取误当成溢出补读。
+	synctest.Wait()
 	before := log.reads.Load()
-	const fresh = 100
+	const fresh = max(100, followerBuffer+1)
 	for i := range fresh {
 		appendN(t, log.Log, 4+i, 1)
 		for _, s := range sinks {
@@ -91,8 +103,19 @@ func TestHubSharesOneReader(t *testing.T) {
 	if reads := log.reads.Load() - before; reads > fresh+5 {
 		t.Fatalf("%d log reads for %d events and %d subscribers", reads, fresh, subscribers+1)
 	}
-	close(slow.gate)
+	synctest.Wait()
+	blocked := log.reads.Load()
+	release()
 	receive(t, slow.chanSink, 1, 3+fresh)
+	synctest.Wait()
+	if reads := log.reads.Load() - blocked; reads != 1 {
+		t.Fatalf("slow subscriber made %d catch-up reads, want 1", reads)
+	}
+	appendN(t, log.Log, 4+fresh, 1)
+	receive(t, slow.chanSink, 4+fresh, 4+fresh)
+	for _, s := range sinks {
+		receive(t, s, 4+fresh, 4+fresh)
+	}
 
 	cancel()
 	wg.Wait()
@@ -148,7 +171,7 @@ func TestHubIndependentSessions(t *testing.T) {
 		f, stop := h.join("other", 0)
 		// 拿住映射锁期间读者也应能扇出。
 		h.mu.Lock()
-		_, err := log.Append(ctx, "other", 0, nil, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}})
+		_, err := log.Append(ctx, lifecycle.SessionOnly("other"), 0, nil, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}})
 		if err == nil {
 			select {
 			case batch := <-f.batches:
@@ -189,7 +212,7 @@ func TestHubConcurrentJoinLeave(t *testing.T) {
 			for seq := uint64(1); seq <= 50; seq++ {
 				f, leave := h.join(id, seq-1)
 				e := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{}}}
-				if _, err := log.Append(ctx, id, seq-1, nil, e); err != nil {
+				if _, err := log.Append(ctx, lifecycle.SessionOnly(id), seq-1, nil, e); err != nil {
 					t.Error(err)
 					leave()
 					return

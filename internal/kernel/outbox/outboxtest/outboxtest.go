@@ -56,9 +56,9 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 			appendEvents := func(ctx context.Context, s Stores, sid string, seq uint64, env []outbox.Envelope, events ...*v2.Event) error {
 				var err error
 				if wake {
-					_, err = s.Waking.AppendAndEnqueue(ctx, sid, seq, workqueue.Wake{Class: class}, env, events...)
+					_, err = s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), seq, workqueue.Wake{Class: class}, env, events...)
 				} else {
-					_, err = s.Log.Append(ctx, sid, seq, env, events...)
+					_, err = s.Log.Append(ctx, lifecycle.SessionOnly(sid), seq, env, events...)
 				}
 				return err
 			}
@@ -208,7 +208,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 		a, b, c := envelope("ses_v1_000_000_a", 1), envelope("ses_v1_000_000_b", 1), envelope("ses_v1_000_000_c", 1)
 		b.BusinessLine = "other"
 		for _, e := range []outbox.Envelope{c, b, a} {
-			if _, err := s.Log.Append(ctx, e.SessionID, 0, []outbox.Envelope{e}, event()); err != nil {
+			if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(e.SessionID), 0, []outbox.Envelope{e}, event()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -226,7 +226,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 	})
 	t.Run("MarkAtomicIdempotentAndSurvivesDeletion", func(t *testing.T) {
 		s := fresh(t)
-		if _, err := s.Log.Append(ctx, "ses_v1_000_000_s", 0, []outbox.Envelope{envelope("ses_v1_000_000_s", 1)}, event()); err != nil {
+		if _, err := s.Log.Append(ctx, lifecycle.SessionOnly("ses_v1_000_000_s"), 0, []outbox.Envelope{envelope("ses_v1_000_000_s", 1)}, event()); err != nil {
 			t.Fatal(err)
 		}
 		tomb := &lifecycle.Tombstone{SessionID: "ses_v1_000_000_s", BusinessLine: "bl", Reason: "account_deletion", RequestID: "request", RequestedAt: time.Unix(100, 0)}
@@ -349,8 +349,8 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 
 type lostResponse struct{ eventlog.Log }
 
-func (l lostResponse) Append(ctx context.Context, sid string, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	_, err := l.Log.Append(ctx, sid, seq, envelopes, events...)
+func (l lostResponse) Append(ctx context.Context, scope lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	_, err := l.Log.Append(ctx, scope, seq, envelopes, events...)
 	if err != nil {
 		return 0, err
 	}

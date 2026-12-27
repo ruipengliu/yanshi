@@ -53,6 +53,8 @@ go build -o bin/yanshi ./cmd/yanshi
 
 **存量部署升级需要停写。** 请先排空任务，逐笔核对尚未确认的外部操作，停掉所有旧写者后再迁移。运行时、网关和 SDK 需要一起升级。详见[升级与验证指南](docs/operations.md)。
 
+对话、嵌入、转写与语音合成请直接配置最终 HTTP 地址，客户端将拒绝重定向。流式回复在部分内容可见后仍可能因撤权中断。此时应将回复标记为未完成。
+
 生产部署请先独立执行 `yanshi migrate`，再以 `-production`（或声明式 `-config yanshi.yaml`）配合 PostgreSQL、对象存储、JWT 鉴权（静态公钥或业务线级 `jwks_url`）、按角色隔离的密钥、可选 HTTP 策略/沙箱扩展（`-sandbox=http`）与 `deploy/k8s/` 加固清单运行。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -yes` 轮转出站流世代。
 
 ### 高峰时限制排队
@@ -77,12 +79,14 @@ go build -o bin/yanshi ./cmd/yanshi
 | --- | --- |
 | `proto/` | 协议定义（v2 执行、事件与适配器契约的事实源） |
 | `api/` | 生成的 Go 契约类型与 RFC 8785 JCS 规范化工具 |
-| `sdk/go/` | 面向 v2 Decider、效果适配器与客户端的轻量 Go SDK |
+| `sdk/go/` | 面向 v2 Decider、效果适配器、客户端与出站流消费的 Go SDK |
 | `sdk/python/` | 面向异步 Decider、模型网关、适配器与出站流消费的 Python SDK |
 | `sdk/web/` | 面向浏览器/Node.js 客户端、适配器与出站流消费的 TypeScript SDK |
 | `sdk/nodesdk/` | 将桌面/设备 HostApp 接入为 Node 的 Go SDK |
 | `sdk/mobile/` | 面向 iOS 与 Android 的移动端绑定 |
 | `deploy/` | Dockerfile、Kubernetes 清单、故障演练编排与可观测性规则 |
+
+**恢复出站订阅。** 按订阅者、业务线和事件过滤条件隔离检查点。使用 [Go 事务存储接口](sdk/go/outbox/checkpoint.go)，或在 [Python](sdk/python/src/yanshi/outbox.py) 和 [TypeScript](sdk/web/src/outbox.ts) 中实现 `OutboxRecovery`。恢复目录应包含已注销账户和历史已知会话。仅凭列表里缺少某条记录无法确认删除。实时事件按信封 ID 去重。事件处理、恢复写入和检查点保存须在完成后再返回。Python 返回 `None`，TypeScript 返回 `undefined`，失败时抛出异常或拒绝 Promise。缺口、重试和删除的示例见[跨语言恢复用例](testdata/outbox/recovery.json)。
 
 ## 验证命令
 

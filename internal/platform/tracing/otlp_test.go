@@ -3,9 +3,11 @@ package tracing
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -225,5 +227,66 @@ func TestOTLPRemoteRunAutoLinkAndMetrics(t *testing.T) {
 	}
 	if got := counterValue(t, metrics.OTLPExportErrors.WithLabelValues()); got <= errBefore {
 		t.Fatalf("OTLPExportErrors counter did not increase: before=%v after=%v", errBefore, got)
+	}
+}
+
+// 在构造导出属性与实际入队之间关闭。队列排空后不能遗留无人再读取的记录。
+type delayedAttribute struct{ started, resume chan struct{} }
+
+func (d delayedAttribute) String() string {
+	close(d.started)
+	<-d.resume
+	return "test"
+}
+
+func TestOTLPShutdownDuringEncode(t *testing.T) {
+	collector := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("export after shutdown")
+	}))
+	defer collector.Close()
+	exp, err := NewExporter(ExporterConfig{Endpoint: collector.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attr := delayedAttribute{make(chan struct{}), make(chan struct{})}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		exp.enqueueFields("trace", "span", "", "test", 1, time.Now(), time.Now(), OK, []slog.Attr{slog.Any("delay", attr)})
+	}()
+	select {
+	case <-attr.started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing encode barrier")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	err = exp.Shutdown(ctx)
+	close(attr.resume)
+	<-done
+	if err != nil || len(exp.ch) != 0 || exp.Shutdown(ctx) != nil {
+		t.Fatal("orphan span after shutdown")
+	}
+}
+
+func TestOTLPDoesNotRedirectTelemetry(t *testing.T) {
+	var forwarded atomic.Bool
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { forwarded.Store(true) }))
+	defer other.Close()
+	collector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL, http.StatusTemporaryRedirect)
+	}))
+	defer collector.Close()
+	client := collector.Client()
+	exp, err := NewExporter(ExporterConfig{Endpoint: collector.URL, Client: client, Headers: map[string]string{"X-Collector": "private"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	NewWithExporter(nil, exp).Start(ModelCall).End(OK)
+	if err := exp.Shutdown(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if forwarded.Load() || exp.ExportErrors() != 1 || client.CheckRedirect != nil {
+		t.Fatal("collector redirect forwarded telemetry or changed the caller's client")
 	}
 }

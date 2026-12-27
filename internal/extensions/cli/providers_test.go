@@ -198,7 +198,7 @@ func TestCustomProviderTransportErrorsRedactURL(t *testing.T) {
 	}
 }
 
-func TestCustomProviderDoesNotFollowRedirects(t *testing.T) {
+func TestModelProvidersDoNotFollowRedirects(t *testing.T) {
 	var targetRequests atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		targetRequests.Add(1)
@@ -217,13 +217,20 @@ func TestCustomProviderDoesNotFollowRedirects(t *testing.T) {
 	defer upstream.Close()
 
 	t.Setenv("YANSHI_LOCAL_BASE_URL", upstream.URL)
+	t.Setenv("YANSHI_LOCAL_API_KEY", "fixture-local")
+	t.Setenv("OLLAMA_HOST", upstream.URL)
+	t.Setenv("OLLAMA_API_KEY", "fixture-ollama")
+	for _, key := range []string{"ANTHROPIC", "GEMINI", "OPENAI"} {
+		t.Setenv(key+"_BASE_URL", upstream.URL)
+		t.Setenv(key+"_API_KEY", "fixture-header")
+	}
 	providers, err := cli.LoadProviders(providerFile(t, "providers:\n  - name: gateway\n    base_url: "+
 		upstream.URL+"?token=fixture-query\n    headers: {X-API-Key: fixture-header}\n  - name: bad-location\n    base_url: "+upstream.URL+"?bad-location=1\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	gw := providers.Gateway(slog.New(slog.DiscardHandler), model.Limits{}, nil, nil)
-	for _, name := range []string{"gateway", "bad-location"} {
+	for _, name := range []string{"gateway", "bad-location", "local", "anthropic", "gemini", "openai", "ollama"} {
 		_, err := gw.Generate(t.Context(), &model.Request{Model: name + "/chat"}, nil)
 		var pe *model.ProviderError
 		if !errors.As(err, &pe) || pe.Status != http.StatusFound || targetRequests.Load() != 0 {
@@ -233,8 +240,38 @@ func TestCustomProviderDoesNotFollowRedirects(t *testing.T) {
 			t.Fatal("redirect error exposed URL credentials")
 		}
 	}
-	_, err = gw.Generate(t.Context(), &model.Request{Model: "local/chat"}, nil)
-	if err != nil || targetRequests.Load() != 1 {
-		t.Fatal("built-in local provider must retain its redirect handling")
+}
+
+func TestSpeechRejectsProviderRedirects(t *testing.T) {
+	var forwarded atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		forwarded.Add(1)
+		_, _ = fmt.Fprint(w, `{"text":"unexpected"}`)
+	}))
+	defer target.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("token") != "fixture-query" {
+			t.Error("lost the configured query")
+		}
+		w.Header().Set("Location", target.URL+"?token=fixture-redirect")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+	}))
+	defer upstream.Close()
+	t.Setenv("YANSHI_LOCAL_BASE_URL", upstream.URL+"/v1?token=fixture-query")
+	t.Setenv("YANSHI_LOCAL_API_KEY", "fixture-local")
+	provider, err := (cli.Providers{}).Speech("local/asr", "local/tts", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, asr := provider.Recognize(t.Context(), []byte("private-audio"))
+	_, _, tts := provider.Synthesize(t.Context(), "private-text")
+	for _, failure := range []error{asr, tts} {
+		var pe *model.ProviderError
+		if !errors.As(failure, &pe) || pe.Status != http.StatusTemporaryRedirect || strings.Contains(failure.Error(), "fixture-") {
+			t.Error("expected sanitized redirect rejection")
+		}
+	}
+	if n := forwarded.Load(); n != 0 {
+		t.Errorf("secondary endpoint received %d requests", n)
 	}
 }

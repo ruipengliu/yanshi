@@ -36,6 +36,7 @@ func (s *Service) disclosureEvaluator() *policy.Evaluator {
 	}
 	if s.Artifacts != nil {
 		e.ArtifactBlocked = s.Artifacts.Stat
+		e.CheckSnapshotSource = s.CheckSnapshotSource
 	}
 	if s.Store != nil {
 		e.Clock = s.Store.Clock
@@ -266,7 +267,7 @@ func (s *Service) evaluateEffectDisclosure(ctx context.Context, st *session.Stat
 		return 0, err
 	}
 	t := st.SessionTaintContext()
-	binding, err := effectDisclosure(st, key.EffectID)
+	binding, err := effectDisclosure(ctx, s.Store, st, key.EffectID)
 	if err != nil {
 		return 0, err
 	}

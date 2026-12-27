@@ -29,7 +29,7 @@ func serveLogger(out io.Writer, format string) (*slog.Logger, error) {
 	case "json":
 		return slog.New(slog.NewJSONHandler(out, nil)), nil
 	default:
-		return nil, fmt.Errorf("-log-format: use text or json, got %q", format)
+		return nil, errors.New("-log-format requires text or json")
 	}
 }
 
@@ -79,6 +79,15 @@ func serve(args []string) error {
 	setup, err := prepareRuntime(cfg, mcpSource, logger)
 	if err != nil {
 		return err
+	}
+	if setup.traceExporter != nil {
+		defer func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			if serr := setup.traceExporter.Shutdown(shutdownCtx); serr != nil {
+				logger.Warn("otlp trace exporter shutdown failed", "err_code", tracing.ErrorCode(serr))
+			}
+			cancel()
+		}()
 	}
 	if setup.jwtVerifier != nil && setup.jwtVerifier.HasJWKS() {
 		setup.jwtVerifier.StartJWKSRefresh(ctx, auth.DefaultJWKSInterval, func(err error) {
@@ -196,12 +205,5 @@ func serve(args []string) error {
 	err = serveRolesWithTimeout(ctx, stop, httpShutdownTimeout(cfg.drainTimeout), servers...)
 	wg.Wait()
 	stopStorage()
-	if setup.traceExporter != nil {
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if serr := setup.traceExporter.Shutdown(shutdownCtx); serr != nil {
-			logger.Warn("otlp trace exporter shutdown failed", "err_code", tracing.ErrorCode(serr))
-		}
-		cancel()
-	}
 	return err
 }

@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
@@ -129,7 +130,7 @@ func CallToolDisposition(e *v2.Event) (SubmitResult, bool) {
 
 func (s *Service) readCallLogPage(ctx context.Context, sid string, end uint64) ([]*v2.Event, error) {
 	count := min(end, 128)
-	page, err := s.Store.Log.Read(ctx, sid, end-count, int(count))
+	page, err := eventlog.ReadPage(ctx, s.Store.Log, sid, end-count, int(count))
 	if err == nil && uint64(len(page)) != count {
 		err = session.ErrGone
 	}
@@ -171,7 +172,7 @@ scan:
 		}
 		end -= uint64(len(page))
 	}
-	if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
+	if err := s.checkSessionAccess(ctx, st); err != nil {
 		return nil, err
 	}
 	if readErr != nil || !started || accepted == nil {

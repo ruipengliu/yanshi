@@ -24,7 +24,7 @@ func scheduleProjection(t *testing.T) (*session.Store, *session.State, *v2.Sched
 	clk := clock.NewFake(time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC))
 	store := &session.Store{Log: memlog.New(), Clock: clk, IDs: ids.Sequential("s")}
 	st := &session.State{SessionID: "ses_v1_000_000_s"}
-	if err := store.Commit(context.Background(), st, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{TimeZone: "UTC", Target: &v2.TargetRef{TargetId: "t", Version: "v1"}}}}); err != nil {
+	if err := store.Commit(context.Background(), st, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u", TimeZone: "UTC", Target: &v2.TargetRef{TargetId: "t", Version: "v1"}}}}); err != nil {
 		t.Fatal(err)
 	}
 	m := &v2.ScheduleCreated{ScheduleId: "one", Input: model.TextBlocks("提醒"), TimeZone: "UTC", At: "2026-10-28T01:00:00", Start: timestamppb.New(clk.Now()), NextDue: timestamppb.New(clk.Now().Add(time.Hour)), By: "service"}

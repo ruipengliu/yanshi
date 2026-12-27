@@ -49,13 +49,20 @@ func OnSessionTxCommit(ctx context.Context, pool *pgxpool.Pool, fn func()) bool 
 	return true
 }
 
+const lockSessionSQL = "SELECT yanshi_lock_session($1)"
+
+// QueueSessionLock 把会话锁排在读写语句之前，后续语句才能看见等待期间的提交。
+func QueueSessionLock(batch *pgx.Batch, sid string) {
+	batch.Queue(lockSessionSQL, sessionLockKey(sid))
+}
+
 // LockSession 在当前事务中对 sid 获取统一会话顾问锁；若同一事务已持有则直接跳过。
 func LockSession(ctx context.Context, pool *pgxpool.Pool, tx pgx.Tx, sid string) error {
 	st := SessionState(ctx, pool)
 	if st != nil && st.LockedSessions[sid] {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, "SELECT yanshi_lock_session($1)", sessionLockKey(sid)); err != nil {
+	if _, err := tx.Exec(ctx, lockSessionSQL, sessionLockKey(sid)); err != nil {
 		return err
 	}
 	if st != nil {

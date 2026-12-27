@@ -18,7 +18,6 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
-	"github.com/ruipengliu/yanshi/internal/platform/model/openaicompat"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -240,34 +239,20 @@ func (p *Provider) Generate(ctx context.Context, req *model.Request, onDelta fun
 	if base == "" {
 		base = DefaultBaseURL
 	}
-	endpoint := base + "/models/" + url.PathEscape(req.Model) + ":streamGenerateContent?alt=sse"
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
+	path := "/models/" + url.PathEscape(req.Model) + ":streamGenerateContent?alt=sse"
+	headers := make(http.Header)
 	for k, v := range p.Headers {
-		hreq.Header.Set(k, v)
+		headers.Set(k, v)
 	}
-	hreq.Header.Set("Content-Type", "application/json")
-	hreq.Header.Set("Accept", "text/event-stream")
+	headers.Set("Content-Type", "application/json")
+	headers.Set("Accept", "text/event-stream")
 	if p.APIKey != "" {
-		hreq.Header.Set("x-goog-api-key", p.APIKey)
+		headers.Set("x-goog-api-key", p.APIKey)
 	}
-	tracing.InjectHTTP(ctx, hreq.Header)
-	client := p.Client
-	if client == nil {
-		client = openaicompat.DefaultClient
-	}
-	protected := *client
-	protected.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := protected.Do(hreq)
+	tracing.InjectHTTP(ctx, headers)
+	endpoint := model.HTTPEndpoint{BaseURL: base, Client: p.Client}
+	resp, err := endpoint.Post(ctx, path, req.Model, headers, bytes.NewReader(body))
 	if err != nil {
-		var urlErr *url.Error
-		if errors.As(err, &urlErr) {
-			clean := *urlErr
-			clean.URL = openaicompat.RedactEndpointURL(hreq.URL.String())
-			return nil, &clean
-		}
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()

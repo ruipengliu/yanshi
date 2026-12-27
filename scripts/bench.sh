@@ -199,6 +199,13 @@ docker compose exec -T postgres psql -XqAt -v ON_ERROR_STOP=1 -U yanshi -d "$DB"
     'shared_blks_read',sum(shared_blks_read),'shared_blks_hit',sum(shared_blks_hit),
     'shared_blks_dirtied',sum(shared_blks_dirtied),'shared_blks_written',sum(shared_blks_written),
     'database_bytes',pg_database_size(current_database()),
+    'session_queue',(SELECT json_build_object(
+        'pending',count(*),'ready',count(since),'leased',count(*) FILTER (WHERE active),
+        'oldest_ready_ms',greatest(0,round(extract(epoch FROM now()-min(since))*1000,3)))
+      FROM (SELECT leased AND lease_expires > now() AS active,
+              CASE WHEN leased AND lease_expires <= now() THEN lease_expires
+                   WHEN NOT leased AND (parked_until IS NULL OR parked_until <= now()) THEN ready_at END AS since
+            FROM work_items) AS queue),
     'pending_notifications',(SELECT count(*) FROM event_notifications))
   FROM pg_stat_statements WHERE toplevel AND dbid=(SELECT oid FROM pg_database WHERE datname=current_database())" >"$OUT/database.json"
 
@@ -227,6 +234,7 @@ if 'Window' in d:
 # 语句计数包含准备会话、预热、采样与收尾，不能直接除以采样成功数。
 db = json.load(open(sys.argv[2]))
 print(f"statements_all_phases={db['calls']} wal_bytes_all_phases={db['wal_bytes']}")
+print(f"session_queue_after_client={db['session_queue']} pending_notifications={db['pending_notifications']}")
 if sys.argv[3] != "0" and not done:
     sys.exit(f"压测失败，所有采样请求均未成功，详见 {sys.argv[1]}")
 EOF

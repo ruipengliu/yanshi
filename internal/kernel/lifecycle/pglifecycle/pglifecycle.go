@@ -14,7 +14,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox/pgoutbox"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
-	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 type Index struct {
@@ -220,38 +219,65 @@ var (
 	_ lifecycle.Watcher   = Deletions{}
 )
 
+func (d Deletions) ConfirmCreationReplay(ctx context.Context, id string) error {
+	return pg.BeginSessionTx(ctx, d.Pool, id, func(ctx context.Context, tx pgx.Tx) error {
+		var gone bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM session_tombstones WHERE session_id=$1)`, id).Scan(&gone); err != nil {
+			return err
+		}
+		if gone {
+			return lifecycle.ErrGone
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO session_creation_replays(session_id) VALUES($1) ON CONFLICT DO NOTHING`, id)
+		return err
+	})
+}
+
+func (d Deletions) WithdrawCreation(ctx context.Context, t *lifecycle.Tombstone) (bool, error) {
+	return d.mark(ctx, t, true)
+}
+
 func (d Deletions) Mark(ctx context.Context, t *lifecycle.Tombstone) (bool, error) {
-	// 墓碑触发器会获取会话锁。不能在另一个事务持锁时另开连接重入。
-	if err := txscope.RequireOutside(ctx); err != nil {
-		return false, err
-	}
-	var req *string
-	if t.RequestID != "" {
-		req = &t.RequestID
-	}
-	// 删除信封只在首次 Mark 产生，与删除记录、通知一起提交或回滚。
-	tx, err := d.Pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	err = tx.QueryRow(ctx, `
-		WITH ins AS (
-			INSERT INTO session_tombstones (session_id, business_line, reason, request_id, requested_at)
-			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (session_id) DO NOTHING
-			RETURNING 1)
-		SELECT pg_notify($6, $1) FROM ins`,
-		t.SessionID, t.BusinessLine, t.Reason, req, t.RequestedAt, d.Notifier.Channel(pg.TopicDeletions, t.SessionID)).Scan(nil)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err == nil {
-		err = pgoutbox.Insert(ctx, tx, []outbox.Envelope{outbox.Deleted(t.BusinessLine, t.SessionID, t.Reason, t.RequestID)}, d.Notifier)
-	}
-	if err == nil {
-		err = tx.Commit(ctx)
-	}
-	return err == nil, err
+	return d.mark(ctx, t, false)
+}
+
+func (d Deletions) mark(ctx context.Context, t *lifecycle.Tombstone, creationOnly bool) (bool, error) {
+	var marked bool
+	err := pg.BeginSessionTx(ctx, d.Pool, t.SessionID, func(ctx context.Context, tx pgx.Tx) error {
+		// 加锁后的新快照才能看见等待期间完成的重放或新写入。
+		if creationOnly {
+			var confirmed bool
+			err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM session_creation_replays WHERE session_id=$1)
+				OR EXISTS(SELECT FROM events WHERE session_id=$1 AND seq>1)`, t.SessionID).Scan(&confirmed)
+			if err != nil || confirmed {
+				return err
+			}
+		}
+		var req *string
+		if t.RequestID != "" {
+			req = &t.RequestID
+		}
+		// 删除信封只在首次 Mark 产生，与删除记录、通知一起提交或回滚。
+		err := tx.QueryRow(ctx, `
+			WITH ins AS (
+				INSERT INTO session_tombstones (session_id, business_line, reason, request_id, requested_at)
+				VALUES ($1, $2, $3, $4, $5) ON CONFLICT (session_id) DO NOTHING
+				RETURNING 1)
+			SELECT pg_notify($6, $1) FROM ins`,
+			t.SessionID, t.BusinessLine, t.Reason, req, t.RequestedAt, d.Notifier.Channel(pg.TopicDeletions, t.SessionID)).Scan(nil)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM session_creation_replays WHERE session_id=$1`, t.SessionID); err != nil {
+			return err
+		}
+		marked = true
+		return pgoutbox.Insert(ctx, tx, []outbox.Envelope{outbox.Deleted(t.BusinessLine, t.SessionID, t.Reason, t.RequestID)}, d.Notifier)
+	})
+	return marked && err == nil, err
 }
 
 // noNotifierPoll 是没有 Notifier 时等待删除的轮询间隔。有 Notifier 时靠通知，兜底由 Notifier 的校准统一限速。

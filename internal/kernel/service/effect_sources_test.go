@@ -66,7 +66,10 @@ func TestEffectInputEvidence(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			data := st.EffectStates.Get(key.EffectID).Disclosure
+			data, err := st.EffectDisclosure(ctx, s.Store.Log, key.EffectID)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if len(data) > 2048 || bytes.Contains(data, []byte("input-0001")) || !bytes.Contains(data, []byte("declared")) {
 				t.Errorf("effect evidence must preserve explicit dependencies without embedding the session input list; size=%d", len(data))
 			}

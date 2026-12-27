@@ -2,6 +2,7 @@ package feed
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -92,6 +93,12 @@ func (h *Hub) read(ctx context.Context, id string, pos uint64, sh *shared) {
 		if err == nil && head > pos && ctx.Err() == nil {
 			events, err = eventlog.ReadAll(ctx, h.Log, id, pos)
 		}
+		if errors.Is(err, eventlog.ErrInvalidPage) && head > pos {
+			// 共享批次不完整时只通知补读。订阅者仍以自己的已交付水位从权威日志取回整页。
+			pos = head
+			sh.publish(nil)
+			continue
+		}
 		// 删除后缓存的通知可能仍指向旧水位。空读时也要退避，不能跳过尚未读到的事件。
 		if err != nil || len(events) == 0 || events[len(events)-1].GetSeq() <= pos {
 			backoff = waitRetry(ctx, backoff)
@@ -99,18 +106,25 @@ func (h *Hub) read(ctx context.Context, id string, pos uint64, sh *shared) {
 		}
 		backoff = waitRetryMin
 		pos = events[len(events)-1].GetSeq()
-		sh.mu.Lock()
-		for f := range sh.subs {
+		sh.publish(events)
+	}
+}
+
+func (sh *shared) publish(events []*v2.Event) {
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	for f := range sh.subs {
+		if len(events) > 0 {
 			select {
 			case f.batches <- events:
+				continue
 			default:
-				select {
-				case f.lagged <- struct{}{}:
-				default:
-				}
 			}
 		}
-		sh.mu.Unlock()
+		select {
+		case f.lagged <- struct{}{}:
+		default:
+		}
 	}
 }
 

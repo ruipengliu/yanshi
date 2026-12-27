@@ -21,7 +21,7 @@ func TestPieces(t *testing.T) {
 	}
 	ui := &v2.ContentBlock{Kind: &v2.ContentBlock_UiContext{UiContext: &v2.UIContext{Screen: "网页", Content: "第三方"}}}
 	deviceOnly := &v2.ContentBlock{Kind: &v2.ContentBlock_UiContext{UiContext: &v2.UIContext{Device: "phone"}}}
-	st := &State{Created: &v2.SessionCreated{}, History: []*v2.Event{
+	st := &State{Created: &v2.SessionCreated{}, ContextFacts: []*v2.Event{
 		{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r1", Input: append(textBlocks("我不吃香菜"), ui, deviceOnly)}}},
 		{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r1", Steered: true, Input: textBlocks("转述的任务"), FromCall: "vc1"}}},
 		{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r1", Steered: true, Input: []*v2.ContentBlock{
@@ -57,7 +57,7 @@ func TestPieces(t *testing.T) {
 
 // 委托派生的子 Session：委托的任务由父执行写成，是转述；子 Session 中用户之后的输入仍是本人的话。
 func TestPiecesDelegatedTask(t *testing.T) {
-	st := &State{Created: &v2.SessionCreated{Parent: &v2.ParentRef{EffectId: "pc1"}}, History: []*v2.Event{
+	st := &State{Created: &v2.SessionCreated{Parent: &v2.ParentRef{EffectId: "pc1"}}, ContextFacts: []*v2.Event{
 		{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r1", InputId: DelegatedInputID("pc1"), Input: textBlocks("任务")}}},
 		{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "r2", Input: textBlocks("用户补充")}}},
 	}}
@@ -119,7 +119,7 @@ func TestSessionTaintContextCacheParityAndAllocs(t *testing.T) {
 	}
 
 	// 历史缩短时必须失效重建。
-	st.History = st.History[:10]
+	st.ContextFacts = st.ContextFacts[:10]
 	gotShrunk := st.SessionTaintContext()
 	wantShrunk := buildTaintCache(st, nil).session
 	if !reflect.DeepEqual(gotShrunk, wantShrunk) || len(gotShrunk.Sources) != 10 {

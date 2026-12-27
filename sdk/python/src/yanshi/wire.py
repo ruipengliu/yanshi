@@ -15,6 +15,9 @@ from .wire_schema import ENUMS, MESSAGES
 def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in pairs:
+        key.encode("utf-8")
+        if isinstance(value, str):
+            value.encode("utf-8")
         if key in out:
             raise ValueError("duplicate JSON field")
         out[key] = value
@@ -26,8 +29,8 @@ def _invalid_number(_: str) -> None:
 
 
 def load_json(body: bytes) -> Any:
-    """Parse JSON bytes while rejecting duplicate keys and non-finite numeric constants."""
-    return json.loads(body, object_pairs_hook=_object, parse_constant=_invalid_number)
+    """Parse UTF-8 JSON, rejecting duplicate keys and non-finite numeric constants."""
+    return json.loads(body.decode("utf-8"), object_pairs_hook=_object, parse_constant=_invalid_number)
 
 
 def decode_message(value: Any, name: str) -> dict[str, Any]:

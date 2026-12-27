@@ -117,7 +117,7 @@ func (l *Log) planCTE(sessionID string, expectedSeq uint64, events []*v2.Event) 
 }
 
 func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows [][]byte, ip inputPlan, xp interPlan) error {
-	sessionID, expectedSeq := batch.sid, batch.expected
+	sessionID, expectedSeq := batch.scope.SessionID, batch.expected
 	q, wake, envelopes := batch.queue, batch.wake, batch.envelopes
 	var err error
 	var ob pgoutbox.BatchArgs
@@ -140,13 +140,18 @@ func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows
 	pEvCh := b.add(l.notifier.Channel(pg.TopicEvents, key))
 	pEvPayload := b.add(fmt.Sprintf("%s:%d", key, endSeq))
 
-	fenceSQL := fmt.Sprintf("(%s::int >= 0 AND NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = %s AND state <> 'fenced')) AS fenced", pSlot, pSlot)
-	deletedExpr := "yanshi_session_deleted(" + pSID + ") AS deleted"
+	fenceSQL := fmt.Sprintf("(%s::int >= 0 AND NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = %s AND state <> 'fenced'))", pSlot, pSlot)
+	deletedExpr := "yanshi_session_deleted(" + pSID + ")"
 	if locked {
-		deletedExpr = "EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = " + pSID + ") AS deleted"
+		deletedExpr = "EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = " + pSID + ")"
+	}
+	if owner := batch.scope; owner.EndUser != "" {
+		slot, line, user := b.add(shard.Hash(owner.EndUser)), b.add(owner.BusinessLine), b.add(owner.EndUser)
+		fenceSQL += " OR NOT EXISTS (SELECT FROM slot_fences WHERE slot = " + slot + " AND state <> 'fenced')"
+		deletedExpr += " OR EXISTS (SELECT FROM end_user_tombstones WHERE business_line = " + line + " AND end_user = " + user + ")"
 	}
 
-	ctes := fmt.Sprintf(`fence AS (SELECT %s, %s),
+	ctes := fmt.Sprintf(`fence AS (SELECT %s AS fenced, %s AS deleted),
 ins AS (
 	INSERT INTO events (session_id, seq, data, schema_version)
 	SELECT %s, %s + t.ord, t.d, 2 FROM unnest(%s::bytea[]) WITH ORDINALITY AS t(d, ord)
@@ -296,13 +301,22 @@ ix_bind AS (
 		") SELECT (SELECT fenced FROM fence), (SELECT deleted FROM fence), n.c FROM n"
 	var fenced, deleted bool
 	var inserted int64
-	var queryRow func(context.Context, string, ...any) pgx.Row
+	queryRow, sendBatch := l.pool.QueryRow, l.pool.SendBatch
 	if tx != nil {
-		queryRow = tx.QueryRow
-	} else {
-		queryRow = l.pool.QueryRow
+		queryRow, sendBatch = tx.QueryRow, tx.SendBatch
 	}
-	err = queryRow(ctx, sql, b.args...).Scan(&fenced, &deleted, &inserted)
+	if batch.scope.EndUser != "" && !locked {
+		// 先锁后查，两个语句共用一次往返和一个事务。用户墓碑不能用等锁前的语句快照。
+		// 独立追加仍由 yanshi_session_deleted 核验 READ COMMITTED 隔离级别。
+		var stmts pgx.Batch
+		pg.QueueSessionLock(&stmts, sessionID)
+		stmts.Queue(sql, b.args...).QueryRow(func(row pgx.Row) error {
+			return row.Scan(&fenced, &deleted, &inserted)
+		})
+		err = sendBatch(ctx, &stmts).Close()
+	} else {
+		err = queryRow(ctx, sql, b.args...).Scan(&fenced, &deleted, &inserted)
+	}
 	if err == nil && fenced {
 		return shard.ErrSlotFenced
 	}

@@ -99,6 +99,36 @@ type Provider interface {
 	Generate(ctx context.Context, req *Request, onDelta func(Delta)) (*Response, error)
 }
 
+// BeforeAttempt 在排队、限速和退避之后运行，每次独立外发都需要重新取得许可。
+// 它只属于调用链，不随 Request 交给提供商或写入请求体。
+type BeforeAttempt func(context.Context) error
+
+// 路由或重试中间件继续向内传递检查。普通 Provider 的一次 Generate 对应一次外发。
+type forwardingProvider interface {
+	GenerateChecked(context.Context, *Request, func(Delta), BeforeAttempt) (*Response, error)
+}
+
+type attemptDenied struct{ cause error }
+
+func (e *attemptDenied) Error() string { return "model attempt denied" }
+func (e *attemptDenied) Unwrap() error { return e.cause }
+
+// GenerateChecked 将检查放在最终 Provider 的调用点，避免排队或重试沿用旧授权。
+func GenerateChecked(ctx context.Context, p Provider, req *Request, onDelta func(Delta), before BeforeAttempt) (*Response, error) {
+	if before != nil {
+		if next, ok := p.(forwardingProvider); ok {
+			return next.GenerateChecked(ctx, req, onDelta, before)
+		}
+		if err := before(ctx); err != nil {
+			return nil, &attemptDenied{cause: err}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, &attemptDenied{cause: err}
+		}
+	}
+	return p.Generate(ctx, req, onDelta)
+}
+
 // Embedder 是可选的 Provider 能力：计算文本的嵌入向量（Memory 检索）。
 type Embedder interface {
 	Embed(ctx context.Context, model string, texts []string) ([][]float32, error)
@@ -124,6 +154,10 @@ func SplitRef(ref string) (provider, model string, err error) {
 
 // Generate 中 req.Model 是完整的 "provider/model" 引用。
 func (g *Gateway) Generate(ctx context.Context, req *Request, onDelta func(Delta)) (*Response, error) {
+	return g.GenerateChecked(ctx, req, onDelta, nil)
+}
+
+func (g *Gateway) GenerateChecked(ctx context.Context, req *Request, onDelta func(Delta), before BeforeAttempt) (*Response, error) {
 	provider, m, err := SplitRef(req.Model)
 	if err != nil {
 		return nil, err
@@ -134,7 +168,7 @@ func (g *Gateway) Generate(ctx context.Context, req *Request, onDelta func(Delta
 	}
 	r := *req
 	r.Model = m
-	return p.Generate(ctx, &r, onDelta)
+	return GenerateChecked(ctx, p, &r, onDelta, before)
 }
 
 // Text 返回内容块中所有文本的拼接。

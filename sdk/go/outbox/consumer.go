@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"google.golang.org/protobuf/proto"
 )
 
 type TransitionKind string
@@ -58,7 +60,7 @@ func NewConsumer(source Source, accounts Accounts, store CheckpointStore, opts O
 		return nil, errors.New("outbox: invalid consumer options")
 	}
 	if opts.PageSize == 0 {
-		opts.PageSize = 100
+		opts.PageSize = defaultPageSize
 	}
 	if opts.PollInterval == 0 {
 		opts.PollInterval = 250 * time.Millisecond
@@ -164,7 +166,7 @@ func (c *Consumer) discover(ctx context.Context) error {
 		key := PartitionKey{Handle: part.GetHandle(), Single: view.GetSinglePartition()}
 		ready := part.GetStatus() == v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_READY
 		unavailable := part.GetStatus() == v2.OutboxPartitionStatus_OUTBOX_PARTITION_STATUS_UNAVAILABLE
-		if key.Handle == "" || active[key] != nil || (!ready && !unavailable) || ready != (part.GetRecoveryToken() != "") {
+		if !validHandle(key.Handle) || active[key] != nil || (!ready && !unavailable) || ready != (part.GetRecoveryToken() != "") {
 			return errors.New("outbox: invalid partition discovery")
 		}
 		active[key] = part
@@ -244,7 +246,10 @@ func (c *Consumer) save(ctx context.Context, key PartitionKey, old, next Checkpo
 				return err
 			}
 		}
-		return tx.Save(next)
+		// Update 可在事务回滚后重试，不能将上一次调用接触过的可变数据带入下一次。
+		checkpoint := next
+		checkpoint.Pending = slices.Clone(next.Pending)
+		return tx.Save(checkpoint)
 	})
 }
 
@@ -253,8 +258,8 @@ func (c *Consumer) follow(ctx context.Context, key PartitionKey, p Checkpoint) (
 	if err != nil {
 		return 0, err
 	}
-	if page.GetNextToken() == "" {
-		return 0, errors.New("outbox: missing next token")
+	if err := validatePage(page, "", nil, c.opts.PageSize); err != nil {
+		return 0, err
 	}
 	next := p
 	next.Cursor = page.GetNextToken()
@@ -262,9 +267,6 @@ func (c *Consumer) follow(ctx context.Context, key PartitionKey, p Checkpoint) (
 	err = c.save(ctx, key, p, next, func(tx Tx) error {
 		n = 0
 		for _, e := range page.GetEvents() {
-			if e.GetEnvelopeId() == "" || e.GetSessionId() == "" || e.GetKind() == "" {
-				return errors.New("outbox: invalid envelope")
-			}
 			first, err := tx.ClaimEnvelope(e.GetEnvelopeId())
 			if err != nil {
 				return err
@@ -278,7 +280,7 @@ func (c *Consumer) follow(ctx context.Context, key PartitionKey, p Checkpoint) (
 			}
 			deletion := e.GetKind() == "session_deleted"
 			if !state.Gone || deletion {
-				if err := tx.ApplyEnvelope(e); err != nil {
+				if err := tx.ApplyEnvelope(proto.CloneOf(e)); err != nil {
 					return err
 				}
 			}

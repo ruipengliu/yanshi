@@ -41,6 +41,25 @@ type Page struct {
 	Next   string     `json:"next"`
 }
 
+// ValidCursorSize 限制存储游标的长度。游标的真实性、世代和保留水位仍由存储核验。
+func ValidCursorSize(cursor string) bool { return len(cursor) > 0 && len(cursor) <= 4096 }
+
+// Validate 在签发下一页令牌和交付首条信封之前，按规范化请求检查整页。
+func (p Page) Validate(r Request) error {
+	if !ValidCursorSize(p.Next) || len(p.Events) > r.Limit {
+		return errors.New("outbox: invalid reader page")
+	}
+	for _, e := range p.Events {
+		if e.BusinessLine != r.BusinessLine || !slices.Contains(r.Kinds, e.Kind) {
+			return errors.New("outbox: unexpected envelope scope")
+		}
+		if err := Validate(e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Position 的 ID=0 表示已扫描到 XID 的开头；真实行号从 1 起，不能跳过该事务。
 type Position struct {
 	XID uint64 `json:"xid8"`
@@ -122,7 +141,7 @@ func (s StreamState) Start(r Request) (Position, error) {
 	if r.After == "" {
 		return floor, nil
 	}
-	if len(r.After) > 4096 {
+	if !ValidCursorSize(r.After) {
 		return Position{}, ErrCursor
 	}
 	body, signature, ok := strings.Cut(r.After, ".")

@@ -30,14 +30,16 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-	"github.com/ruipengliu/yanshi/internal/kernel/outbox/memoutbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/model/echo"
+	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
 	"github.com/ruipengliu/yanshi/internal/testkit/conformance"
 	sdkadapter "github.com/ruipengliu/yanshi/sdk/go/adapter"
 	sdkkernel "github.com/ruipengliu/yanshi/sdk/go/kernel"
@@ -163,12 +165,11 @@ type polyEnv struct {
 	adapterSrv   *httptest.Server
 }
 
-func newPolyglotEnv(t *testing.T) *polyEnv {
+func newPolyglotEnv(t *testing.T, st wiring.Stores) *polyEnv {
 	t.Helper()
 	ctx := t.Context()
 	clk := clock.Real{}
 	keys := deploymentKeys(clk)
-	st := wiring.Memory(clk)
 	tokens := testOutboxCodec(t)
 	gw := model.NewGateway()
 	gw.Register("echo", echo.Provider{})
@@ -410,25 +411,26 @@ func (e *polyEnv) mintControlledDispatch(t *testing.T, intentID string, prepared
 	return row, d
 }
 
-func (e *polyEnv) seedOutbox(prefix string) []string {
+func (e *polyEnv) seedOutbox(sid string) []string {
 	e.t.Helper()
-	store := e.stores.Outbox.(*memoutbox.Store)
-	evs := []outbox.Envelope{
-		{
-			EnvelopeID: outbox.ID(prefix+"-s1", 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u",
-			SessionID: prefix + "-s1", Seq: 1, Kind: outbox.OutputDelivered,
-			ExecID: "exec-1", ProposalID: "prop-1", EffectID: "eff-1",
-		},
-		{
-			EnvelopeID: outbox.ID(prefix+"-s1", 2, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u",
-			SessionID: prefix + "-s1", Seq: 2, Kind: outbox.OutputBlocked,
-			ExecID: "exec-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
-		},
-	}
-	if err := store.Commit(e.t.Context(), evs, func() error { return nil }); err != nil {
-		e.t.Fatal(err)
-	}
-	return []string{evs[0].EnvelopeID, evs[1].EnvelopeID}
+	// 通过真实日志事务写入两类事件，三种 SDK 与两种存储共用同一组信封和水位断言。
+	st := &session.State{SessionID: sid}
+	executionMust(e.t, e.core.Store.Commit(e.t.Context(), st,
+		&v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
+			BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "dev", Version: "1"},
+		}}},
+		&v2.Event{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: "exec", ExecEpoch: 1, BizVersion: "1"}}},
+		&v2.Event{Payload: &v2.Event_EffectDispatched{EffectDispatched: &v2.EffectDispatched{
+			EffectId: "eff-1", AdapterId: "output", CapabilityVersion: "1", DeliveryNo: 1, DispatchEpoch: 1,
+		}}},
+		&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{
+			ExecId: "exec", ProposalId: "prop-1", EffectId: "eff-1", ParamsJson: []byte(`{"text":"ok"}`),
+		}}},
+		&v2.Event{Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{
+			ExecId: "exec", ExecEpoch: 1, ProposalId: "prop-2", EffectId: "eff-2", Reason: "moderation_blocked",
+		}}},
+	))
+	return []string{outbox.ID(sid, 4, outbox.OutputDelivered), outbox.ID(sid, 5, outbox.OutputBlocked)}
 }
 
 func marshalDispatchJSON(t *testing.T, d *v2.ControlledDispatch) string {
@@ -441,8 +443,29 @@ func marshalDispatchJSON(t *testing.T, d *v2.ControlledDispatch) string {
 }
 
 func TestPolyglotInterop(t *testing.T) {
-	e := newPolyglotEnv(t)
+	runPolyglotInterop(t, wiring.Memory(clock.Real{}))
+}
+
+func TestPolyglotInteropPostgres(t *testing.T) {
+	pool, n := pgtest.Fresh(t)
+	runPolyglotInterop(t, wiring.Postgres(pool, n, clock.Real{}))
+}
+
+func runPolyglotInterop(t *testing.T, stores wiring.Stores) {
+	t.Helper()
+	e := newPolyglotEnv(t, stores)
 	outboxIDs := e.seedOutbox("ses_v1_000_000_poly")
+	// 只有同业务线的真实墓碑支持删除确认。缺少创建事实的会话可能还在创建中。
+	for _, line := range []string{"bl", "other"} {
+		id := "ses_v1_000_000_deleted"
+		if line == "other" {
+			id = "ses_v1_000_000_foreign"
+		}
+		_, err := e.stores.Deletions.Mark(t.Context(), &lifecycle.Tombstone{
+			SessionID: id, BusinessLine: line, Reason: "end_user", RequestedAt: e.clk.Now(),
+		})
+		executionMust(t, err)
+	}
 
 	t.Run("go_adapter_and_decider", func(t *testing.T) {
 		ctx := t.Context()
@@ -567,7 +590,7 @@ import asyncio, json, sys, urllib.request
 from yanshi import (
     AsyncOutboxClient, AsyncOutboxConsumer, ControlledExpectation,
     HTTPExecutionChecker, JWKSVerifier, MemoryCheckpointStore,
-    MemoryReceiptDeduper, OutboxClient, OutboxConsumer, ProofGuard,
+    MemoryReceiptDeduper, OutboxClient, OutboxConsumer, OutboxDeletedError, OutboxError, OutboxPartitionError, ProofGuard,
 )
 
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -619,21 +642,56 @@ async def check_async():
     assert not resp.get("authorized", False)
     assert resp.get("rejectionCode")
 
-    # AsyncOutboxConsumer 首轮拉取全量，二轮拉取 0 重复。
+    # AsyncOutboxConsumer 显式从保留期起点读取，二轮拉取 0 重复。
     ac = AsyncOutboxClient(base, "bl", kinds=["output_delivered", "output_blocked"], bearer=lambda: tok)
     acp = MemoryCheckpointStore()
-    aconsumer = AsyncOutboxConsumer(ac, acp)
+    aconsumer = AsyncOutboxConsumer(ac, acp, start_from_retained=True)
     seen = []
     n1 = await aconsumer.poll_once(lambda _h, evs: seen.extend(e["envelopeId"] for e in evs))
     assert n1 == len(cfg["expected_outbox"]), (n1, cfg["expected_outbox"])
     assert seen == cfg["expected_outbox"], seen
     n2 = await aconsumer.poll_once(lambda _h, evs: seen.extend(e["envelopeId"] for e in evs))
     assert n2 == 0, n2
+    # 按 2 条原日志一页恢复，必须跨过内部事件并逐个确认已知会话。
+    class Replica:
+        def __init__(self):
+            self.progress, self.inputs, self.gone = {}, set(), []
+        def next_account(self, after): return "" if after else "u"
+        def next_known_session(self, after): return "" if after else "ses_v1_000_000_deleted"
+        def through_seq(self, sid): return self.progress.get(sid, 0)
+        async def apply_facts(self, sid, facts, through):
+            assert through > self.through_seq(sid)
+            assert all(f["sessionId"] == sid and "effectDispatched" not in f for f in facts)
+            if any("inputAccepted" in f for f in facts): self.inputs.add(sid)
+            self.progress[sid] = through
+        def confirm_deletion(self, sid): self.gone.append(sid)
 
-# 同步 OutboxConsumer 首轮拉取全量，二轮拉取 0 重复。
+    replica, progress = Replica(), MemoryCheckpointStore()
+    recovery = AsyncOutboxConsumer(ac, progress, limit=2, recovery=replica)
+    assert await recovery.poll_once(lambda *args: None) == 0
+    assert replica.gone == ["ses_v1_000_000_deleted"]
+    for key in ["dispatch_json", "dispatch_prep"]:
+        assert cfg[key]["command"]["sessionId"] in replica.inputs
+    part = (await ac.discover())["partitions"][0]
+    assert progress.load(part["handle"])
+    for handle, expected in [(part["handle"], OutboxDeletedError), ("unknown", OutboxPartitionError)]:
+        try:
+            await ac.facts(handle, part["recoveryToken"], "ses_v1_000_000_deleted")
+        except expected:
+            continue
+        raise AssertionError("expected an explicit point-read error")
+    for sid in ["ses_v1_000_000_missing", "ses_v1_000_000_foreign"]:
+        try:
+            await ac.facts(part["handle"], part["recoveryToken"], sid)
+        except OutboxError as exc:
+            assert type(exc) is OutboxError
+            continue
+        raise AssertionError("no confirmation for unknown or foreign sessions")
+
+# 同步 OutboxConsumer 显式从保留期起点读取，二轮拉取 0 重复。
 sc = OutboxClient(base, "bl", kinds=["output_delivered", "output_blocked"], bearer=lambda: tok)
 scp = MemoryCheckpointStore()
-sconsumer = OutboxConsumer(sc, scp)
+sconsumer = OutboxConsumer(sc, scp, start_from_retained=True)
 s_seen = []
 sn1 = sconsumer.poll_once(lambda _h, evs: s_seen.extend(e["envelopeId"] for e in evs))
 assert sn1 == len(cfg["expected_outbox"]), (sn1, s_seen)
@@ -824,7 +882,7 @@ function expect(prefix, requiresPrepare) {
 
 const client = new sdk.OutboxClient({ baseUrl: base, businessLine: "bl", kinds: ["output_delivered", "output_blocked"], bearer: () => tok });
 const cp = new sdk.MemoryOutboxCheckpointStore();
-const consumer = new sdk.OutboxConsumer(client, cp);
+const consumer = new sdk.OutboxConsumer(client, cp, {startFromRetained:true});
 const seen = [];
 const n1 = await consumer.pollOnce((_h, evs) => {
   for (const ev of evs) seen.push(ev.envelopeId);
@@ -835,6 +893,31 @@ const n2 = await consumer.pollOnce((_h, evs) => {
   for (const ev of evs) seen.push(ev.envelopeId);
 });
 assert.equal(n2, 0);
+const inputs = new Set(), gone = [], through = new Map();
+const progress = new sdk.MemoryOutboxCheckpointStore();
+const recovery = new sdk.OutboxConsumer(client, progress, {limit:2, recovery:{
+  nextAccount: after => after ? "" : "u",
+  nextKnownSession: after => after ? "" : "ses_v1_000_000_deleted",
+  throughSeq: sid => through.get(sid) ?? "0",
+  applyFacts: (sid, facts, next) => {
+    assert.ok(BigInt(next) > BigInt(through.get(sid) ?? "0"));
+    assert.ok(facts.every(f => f.sessionId === sid && !f.effectDispatched));
+    if (facts.some(f => f.inputAccepted)) inputs.add(sid);
+    through.set(sid, next);
+  },
+  confirmDeletion: async sid => {gone.push(sid);},
+}});
+assert.equal(await recovery.pollOnce(() => {}), 0);
+assert.deepEqual(gone, ["ses_v1_000_000_deleted"]);
+for (const key of ["dispatch_json","dispatch_prep"]) assert.ok(inputs.has(cfg[key].command.sessionId));
+const part = (await client.discover()).partitions[0];
+assert.ok(progress.load(part.handle));
+await assert.rejects(client.facts(part.handle, part.recoveryToken, "ses_v1_000_000_deleted"), sdk.OutboxDeletedError);
+await assert.rejects(client.facts("unknown", part.recoveryToken, "ses_v1_000_000_deleted"), sdk.OutboxPartitionError);
+
+for (const sid of ["ses_v1_000_000_missing", "ses_v1_000_000_foreign"]) {
+  await assert.rejects(client.facts(part.handle, part.recoveryToken, sid), e => e.constructor === sdk.OutboxError && e.status === 404);
+}
 
 const decJson = await guard.authorizeControlled(cfg.dispatch_json, expect("json", false));
 assert.ok(decJson.executionJti && decJson.approvalJti);

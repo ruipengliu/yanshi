@@ -18,6 +18,7 @@ func Run(t *testing.T, newStore func(t *testing.T) session.Snapshots) {
 		return &v2.SessionSnapshot{Version: session.ProjectionVersion, SessionId: id, Seq: seq,
 			Created: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u"}, DispatchedEffects: []string{"c1"}}
 	}
+	t.Run("SameSeq", func(t *testing.T) { checkSameSeq(t, newStore(t)) })
 	t.Run("PutKeepsNewestAndDelete", func(t *testing.T) {
 		s := newStore(t)
 		if got, err := s.Get(ctx, "ses_v1_000_000_s1"); err != nil || got != nil {
