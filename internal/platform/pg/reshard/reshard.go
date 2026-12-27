@@ -28,7 +28,9 @@ type Options struct {
 	Generation   int64
 	DrainTimeout time.Duration
 	PollInterval time.Duration
-	DryRun       bool
+	// AbortOnDrainTimeout 为 true 且排空超时时自动调用 AbortDrain，回滚 draining 状态并释放目标库预留。
+	AbortOnDrainTimeout bool
+	DryRun              bool
 	// PurgeSource 在一致性校验通过、序列推进与世代轮换后，按外键逆序清理源分片已迁出槽位。
 	PurgeSource bool
 }

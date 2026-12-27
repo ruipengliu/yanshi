@@ -592,39 +592,6 @@ func TestCallGenerationAndCancellation(t *testing.T) {
 	}
 }
 
-func TestCallLegacyInterruptStopsCurrentPlayback(t *testing.T) {
-	e, st := callEnv(t, 0)
-	phone := e.dialCall("phone")
-	sid := phone.createSession()
-	phone.start(sid, "legacy")
-	phone.waitFor("ready", func(e *v2.CallEvent) bool { return e.GetReady() != nil })
-	eventually(t, "session opened", 5*time.Second, func() bool { return len(st.voice.Sessions()) == 1 })
-	voice := st.voice.Sessions()[0]
-	audio := func(id string) realtime.Event {
-		return realtime.Event{Kind: realtime.AssistantAudio, ResponseID: id, Audio: []byte{1, 2}}
-	}
-	voice.Emit(audio("old"))
-	old := phone.waitFor("first audio", func(e *v2.CallEvent) bool { return e.GetAudio().GetResponseId() == "old" }).GetAudio()
-	if old.GetGeneration() != 0 || old.GetChunkSeq() != 0 {
-		t.Fatalf("旧端收到了代次字段：%v", old)
-	}
-	phone.control("legacy", v2.CallAction_CALL_ACTION_INTERRUPT)
-	phone.waitFor("legacy playback stop", func(e *v2.CallEvent) bool { return e.GetSpeech() != nil })
-	voice.Emit(audio("old"), audio("new"), realtime.Event{Kind: realtime.ResponseDone, ResponseID: "new"})
-	phone.waitFor("next response done", func(e *v2.CallEvent) bool { return e.GetResponseDone().GetResponseId() == "new" })
-	if got := phone.count(func(e *v2.CallEvent) bool { return e.GetAudio().GetResponseId() == "old" }); got != 1 {
-		t.Fatalf("旧代音频写出了 %d 次", got)
-	}
-	if got := phone.count(func(e *v2.CallEvent) bool { return e.GetAudio().GetResponseId() == "new" }); got != 1 {
-		t.Fatalf("新代音频写出了 %d 次", got)
-	}
-	phone.mu.Lock()
-	defer phone.mu.Unlock()
-	if len(phone.cancellations) != 0 {
-		t.Fatal("旧端收到了顶层取消帧")
-	}
-}
-
 func TestCallPlaysFinalEvidenceFromAuthenticatedTerminal(t *testing.T) {
 	e, st := callEnv(t, 0)
 	features := &v2.StreamFeatures{Version: 1, ReceivedAck: true, RenderedSampleAck: true}

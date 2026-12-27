@@ -62,7 +62,7 @@ func TestAdvanceWatermarkInAppendTransaction(t *testing.T) {
 		t.Errorf("仅推进水位用了 %d 次数据库往返", counter.roundTrips)
 	}
 	st, err := s.State(ctx, sid)
-	if err != nil || st.IndexedThroughSeq != 3 || st.CurrentRunID != "run" || st.CurrentRunSeq != 1 || !st.UpdatedAt.Equal(end.AsTime()) {
+	if err != nil || st.IndexedThroughSeq != 3 || st.CurrentExecID != "run" || st.CurrentExecSeq != 1 || !st.UpdatedAt.Equal(end.AsTime()) {
 		t.Fatalf("事务内状态 %v, %v", st, err)
 	}
 	if err := tx.Rollback(ctx); err != nil {
@@ -113,7 +113,7 @@ func TestInputAppendRoundTripsAndCausality(t *testing.T) {
 			}
 			return
 		}
-		if len(rows) != 1 || rows[0].CausalRootSeq != 2 || rows[0].AcceptedSeq != seq || rows[0].EventID != "e-"+id || rows[0].RunID != "run" {
+		if len(rows) != 1 || rows[0].CausalRootSeq != 2 || rows[0].AcceptedSeq != seq || rows[0].EventID != "e-"+id || rows[0].ExecID != "run" {
 			t.Fatalf("incorrect input index for %s", id)
 		}
 	}

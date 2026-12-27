@@ -112,14 +112,14 @@ func (s *memSession) BindRun(execID, runID string) {
 func (s *memSession) Open(row Row) {
 	if _, exists := s.rows[row.ID]; !exists {
 		if row.ExecID != "" {
-			row.SourceRunID = s.executions[row.ExecID]
+			row.SourceExecID = s.executions[row.ExecID]
 		}
 		row.ResponderScope = slices.Clone(row.ResponderScope)
 		s.rows[row.ID] = row
-		if s.pending[row.SourceRunID] == nil {
-			s.pending[row.SourceRunID] = map[string]bool{}
+		if s.pending[row.SourceExecID] == nil {
+			s.pending[row.SourceExecID] = map[string]bool{}
 		}
-		s.pending[row.SourceRunID][row.ID] = true
+		s.pending[row.SourceExecID][row.ID] = true
 	}
 }
 
@@ -134,10 +134,10 @@ func (s *memSession) Settle(id, responseID, digest string, seq uint64, consume b
 		row.InvalidatedSeq = seq
 	}
 	s.rows[id] = row
-	pending := s.pending[row.SourceRunID]
+	pending := s.pending[row.SourceExecID]
 	delete(pending, id)
 	if len(pending) == 0 {
-		delete(s.pending, row.SourceRunID)
+		delete(s.pending, row.SourceExecID)
 	}
 }
 

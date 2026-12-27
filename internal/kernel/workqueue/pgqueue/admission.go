@@ -44,7 +44,7 @@ func lockCapacity(ctx context.Context, tx pgx.Tx, scope int32, key string) error
 	var isolation string
 	err := tx.QueryRow(ctx, `
 		SELECT current_setting('transaction_isolation'),
-			pg_advisory_xact_lock($1::int, hashtext('work_items'::regclass::oid::text || ':' || $2::text))`,
+			pg_advisory_xact_lock($1::int, hashtext(current_schema() || ':cap:' || $2::text))`,
 		scope, key).Scan(&isolation, nil)
 	if err != nil {
 		return err

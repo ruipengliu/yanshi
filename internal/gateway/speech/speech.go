@@ -182,7 +182,7 @@ func admission(st *session.State, ref string) modelgw.Admission {
 	}
 	return modelgw.Admission{
 		Scope:         usage.Scope{SessionID: st.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
-		Agent:         targetRef,
+		TargetID:      targetRef,
 		AllowedModels: []string{ref},
 	}
 }

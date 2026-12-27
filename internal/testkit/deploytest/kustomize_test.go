@@ -32,8 +32,23 @@ type deploymentObject struct {
 		Ingress     []inboundRule
 		Template    struct {
 			Spec struct {
-				Token          *bool  `yaml:"automountServiceAccountToken"`
-				ServiceAccount string `yaml:"serviceAccountName"`
+				Token           *bool  `yaml:"automountServiceAccountToken"`
+				ServiceAccount  string `yaml:"serviceAccountName"`
+				SecurityContext *struct {
+					RunAsNonRoot   *bool `yaml:"runAsNonRoot"`
+					SeccompProfile *struct {
+						Type string `yaml:"type"`
+					} `yaml:"seccompProfile"`
+				} `yaml:"securityContext"`
+				Containers []struct {
+					SecurityContext *struct {
+						AllowPrivilegeEscalation *bool `yaml:"allowPrivilegeEscalation"`
+						ReadOnlyRootFilesystem   *bool `yaml:"readOnlyRootFilesystem"`
+						Capabilities             *struct {
+							Drop []string `yaml:"drop"`
+						} `yaml:"capabilities"`
+					} `yaml:"securityContext"`
+				} `yaml:"containers"`
 			}
 		}
 	}
@@ -63,9 +78,28 @@ func TestKustomizeRoleBoundaries(t *testing.T) {
 			workloads++
 			name := obj.Metadata.Name
 			pod := obj.Spec.Template.Spec
-			needAPI := name == "yanshi-janitor" || name == "yanshi-sandbox-ctl"
-			if (pod.Token == nil || *pod.Token) != needAPI || (pod.ServiceAccount == "yanshi-sandbox-ctl") != needAPI {
-				t.Errorf("%s 的 Kubernetes API 身份与职责不符", name)
+			wantSA := ""
+			switch name {
+			case "yanshi-sandbox-ctl":
+				wantSA = "yanshi-sandbox-ctl"
+			case "yanshi-janitor":
+				wantSA = "yanshi-janitor"
+			}
+			needAPI := wantSA != ""
+			if (pod.Token == nil || *pod.Token) != needAPI || pod.ServiceAccount != wantSA {
+				t.Errorf("%s 的 Kubernetes API 身份 (%q) 与职责不符 (want %q)", name, pod.ServiceAccount, wantSA)
+			}
+			if pod.SecurityContext == nil || pod.SecurityContext.RunAsNonRoot == nil || !*pod.SecurityContext.RunAsNonRoot ||
+				pod.SecurityContext.SeccompProfile == nil || pod.SecurityContext.SeccompProfile.Type != "RuntimeDefault" {
+				t.Errorf("%s 缺少 PodSecurity restricted Pod 安全上下文", name)
+			}
+			for _, c := range pod.Containers {
+				sc := c.SecurityContext
+				if sc == nil || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation ||
+					sc.ReadOnlyRootFilesystem == nil || !*sc.ReadOnlyRootFilesystem ||
+					sc.Capabilities == nil || !slices.Contains(sc.Capabilities.Drop, "ALL") {
+					t.Errorf("%s 容器缺少 PodSecurity restricted 安全上下文", name)
+				}
 			}
 		case "NetworkPolicy":
 			target := obj.Spec.PodSelector.Labels

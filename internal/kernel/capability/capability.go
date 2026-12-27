@@ -51,7 +51,7 @@ type Spec struct {
 // 可作为下游的幂等键。
 type Invocation struct {
 	SessionID string
-	RunID     string
+	ExecID    string
 	CallID    string
 	Arguments string
 	// BusinessLine 与 EndUser 是 Session 的所属方，供按用户隔离数据的能力使用（如 Memory）。
@@ -61,11 +61,9 @@ type Invocation struct {
 	State *session.State
 }
 
-// Result 是一次进程内调用的完整结果，可信页由平台审核和渲染。
+// Result 是一次进程内调用的完整结果。
 type Result struct {
 	Content []*v2.ContentBlock
-	// Page 是经同业务线登记筛选的结构化页，Worker 校验、审核并渲染。
-	Page json.RawMessage
 }
 
 // ResultInvoker 是可选的 Capability 能力：除内容外还给出只由平台写入 ToolResult 的字段。Worker 优先调用它。

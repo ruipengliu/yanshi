@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"hash/maphash"
 	"net/http"
 	"sync"
 	"time"
@@ -123,6 +124,7 @@ type rateShard struct {
 type RateLimiter struct {
 	cfg      RateLimitConfig
 	now      func() time.Time
+	seed     maphash.Seed
 	perShard int
 	shards   [rateLimitShards]rateShard
 }
@@ -146,6 +148,7 @@ func NewRateLimiter(cfg RateLimitConfig) *RateLimiter {
 	rl := &RateLimiter{
 		cfg:      cfg,
 		now:      now,
+		seed:     maphash.MakeSeed(),
 		perShard: perShard,
 	}
 	for i := range rl.shards {
@@ -158,17 +161,47 @@ func NewRateLimiter(cfg RateLimitConfig) *RateLimiter {
 	return rl
 }
 
-func shardIndex(key string) int {
-	const (
-		offset64 uint64 = 14695981039346656037
-		prime64  uint64 = 1099511628211
-	)
-	h := offset64
-	for i := 0; i < len(key); i++ {
-		h ^= uint64(key[i])
-		h *= prime64
+func (l *RateLimiter) shardIndex(key string) int {
+	return int(maphash.String(l.seed, key) & (rateLimitShards - 1))
+}
+
+func (l *RateLimiter) acquireStreamLocked(us *rateShard, userKey string) (func(), bool) {
+	if l.cfg.MaxUserStreams <= 0 {
+		return func() {}, true
 	}
-	return int(h & (rateLimitShards - 1))
+	if us.streams[userKey] >= l.cfg.MaxUserStreams {
+		return nil, false
+	}
+	if len(us.streams) >= l.perShard {
+		if _, exists := us.streams[userKey]; !exists {
+			return nil, false
+		}
+	}
+	us.streams[userKey]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			us.mu.Lock()
+			if n := us.streams[userKey]; n <= 1 {
+				delete(us.streams, userKey)
+			} else {
+				us.streams[userKey] = n - 1
+			}
+			us.mu.Unlock()
+		})
+	}, true
+}
+
+// AcquireStream 仅为持久流（SSE 或 WebSocket）占用单用户并发流槽位，不消耗请求令牌。
+func (l *RateLimiter) AcquireStream(businessLine, endUser string) (func(), bool) {
+	if l == nil || endUser == "" || l.cfg.MaxUserStreams <= 0 {
+		return func() {}, true
+	}
+	userKey := businessLine + "\x00" + endUser
+	us := &l.shards[l.shardIndex(userKey)]
+	us.mu.Lock()
+	defer us.mu.Unlock()
+	return l.acquireStreamLocked(us, userKey)
 }
 
 // Acquire 校验令牌桶与并发流额度，并返回一个在流式请求结束时必须调用的释放函数。
@@ -178,7 +211,7 @@ func (l *RateLimiter) Acquire(businessLine, endUser string, isStream bool) (func
 	}
 	now := l.now()
 	if l.cfg.LineRPS > 0 {
-		ls := &l.shards[shardIndex(businessLine)]
+		ls := &l.shards[l.shardIndex(businessLine)]
 		ls.mu.Lock()
 		ok := ls.lines.allow(businessLine, l.cfg.LineRPS, l.cfg.LineBurst, now)
 		ls.mu.Unlock()
@@ -190,34 +223,14 @@ func (l *RateLimiter) Acquire(businessLine, endUser string, isStream bool) (func
 		return func() {}, true
 	}
 	userKey := businessLine + "\x00" + endUser
-	us := &l.shards[shardIndex(userKey)]
+	us := &l.shards[l.shardIndex(userKey)]
 	us.mu.Lock()
 	defer us.mu.Unlock()
 	if !us.users.allow(userKey, l.cfg.UserRPS, l.cfg.UserBurst, now) {
 		return nil, false
 	}
-	if isStream && l.cfg.MaxUserStreams > 0 {
-		if us.streams[userKey] >= l.cfg.MaxUserStreams {
-			return nil, false
-		}
-		if len(us.streams) >= l.perShard {
-			if _, exists := us.streams[userKey]; !exists {
-				return nil, false
-			}
-		}
-		us.streams[userKey]++
-		var once sync.Once
-		return func() {
-			once.Do(func() {
-				us.mu.Lock()
-				if n := us.streams[userKey]; n <= 1 {
-					delete(us.streams, userKey)
-				} else {
-					us.streams[userKey] = n - 1
-				}
-				us.mu.Unlock()
-			})
-		}, true
+	if isStream {
+		return l.acquireStreamLocked(us, userKey)
 	}
 	return func() {}, true
 }

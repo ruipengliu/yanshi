@@ -16,7 +16,7 @@ func TestV2TokenScopeAndRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := (Request{BusinessLine: "demo", Shard: 13, Kinds: []Kind{Question, RunCompleted, Question}}).Normalize()
+	req, err := (Request{BusinessLine: "demo", Shard: 13, Kinds: []Kind{InteractionPending, ExecutionCompleted, InteractionPending}}).Normalize()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestV2TokenScopeAndRotation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	same, _ := (Request{BusinessLine: "demo", Kinds: []Kind{RunCompleted, Question}}).Normalize()
+	same, _ := (Request{BusinessLine: "demo", Kinds: []Kind{ExecutionCompleted, InteractionPending}}).Normalize()
 	if got, err := rotated.Open(handle, same, token); err != nil || got != v1 {
 		t.Fatalf("normalized filter or old kid: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestV2TokenScopeAndRotation(t *testing.T) {
 	}
 	otherLine, otherFilter := req, req
 	otherLine.BusinessLine = "other"
-	otherFilter.Kinds = []Kind{Question}
+	otherFilter.Kinds = []Kind{InteractionPending}
 	for _, tc := range []struct {
 		handle string
 		req    Request

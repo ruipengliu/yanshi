@@ -1,0 +1,78 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+func TestServeYAMLConfigAndCLIOverride(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "yanshi.yaml")
+	content := `
+addr: "127.0.0.1:9090"
+roles: [gateway, worker]
+workers:
+  count: 8
+  pool: any
+gateway:
+  user_rps: 12.5
+  max_user_streams: 4
+admission:
+  cluster_max_ready: 100
+models:
+  breaker_threshold: 5
+  breaker_cooldown: 15s
+  model_limits:
+    - "openai:concurrency=10,breaker-threshold=3"
+security:
+  allow_relay:
+    - "bl1=dest1"
+    - "bl2=*"
+`
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// CLI -workers=12 必须覆盖 YAML 中的 8。
+	cfg, err := parseServeConfig([]string{"-config", cfgPath, "-workers", "12"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.addr != "127.0.0.1:9090" || cfg.workers != 12 || cfg.workerPool != "any" {
+		t.Fatalf("unexpected cfg: addr=%s workers=%d pool=%s", cfg.addr, cfg.workers, cfg.workerPool)
+	}
+	if cfg.gatewayUserRPS != 12.5 || cfg.gatewayMaxUserStreams != 4 || cfg.admissionClusterMaxReady != 100 {
+		t.Fatalf("unexpected limits: rps=%v streams=%d cluster=%d", cfg.gatewayUserRPS, cfg.gatewayMaxUserStreams, cfg.admissionClusterMaxReady)
+	}
+	if cfg.modelLimits.BreakerThreshold != 5 || cfg.modelLimits.BreakerCooldown != 15*time.Second {
+		t.Fatalf("unexpected breaker limits: %+v", cfg.modelLimits)
+	}
+	if len(cfg.modelLimitSpecs) != 1 || cfg.allowRelay != "bl1=dest1,bl2=*" {
+		t.Fatalf("unexpected slices: specs=%v relay=%q", cfg.modelLimitSpecs, cfg.allowRelay)
+	}
+}
+
+func TestServeYAMLRejectsUnknownField(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "bad.yaml")
+	if err := os.WriteFile(cfgPath, []byte("unknown_option: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseServeConfig([]string{"-config", cfgPath}); err == nil {
+		t.Fatal("expected fail-closed error for unknown YAML field")
+	}
+}
+
+func TestParseAllowRelay(t *testing.T) {
+	fn, err := parseAllowRelay("bl1=dest1,bl2=*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fn("bl1", "dest1") || fn("bl1", "dest2") || !fn("bl2", "anything") || fn("bl3", "dest1") {
+		t.Fatal("unexpected static allow-relay decision")
+	}
+	if _, err := parseAllowRelay("invalid-entry"); err == nil {
+		t.Fatal("expected invalid allow-relay entry error")
+	}
+}

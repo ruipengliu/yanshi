@@ -14,7 +14,7 @@ import (
 
 // Redo 以最后一个已完成执行的原输入开启新执行，接受即替代；绝不转成插话。
 func (s *Service) Redo(ctx context.Context, sessionID, inputID, expectedExecID string) (*SubmitResult, error) {
-	span := s.Tracer.Start(tracing.RunSubmit, tracing.Session(sessionID))
+	span := s.Tracer.Start(tracing.ExecSubmit, tracing.Session(sessionID))
 	if expectedExecID == "" {
 		return nil, fmt.Errorf("%w: expected_exec_id is required", ErrInvalid)
 	}

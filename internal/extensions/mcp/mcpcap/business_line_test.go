@@ -20,27 +20,15 @@ import (
 
 func TestSameNameServersAcrossBusinessLines(t *testing.T) {
 	dir := t.TempDir()
-	register := func(line, tool string, attested bool) {
+	register := func(line, tool string) {
 		srv := mcp.NewServer(&mcp.Implementation{Name: "shared", Version: "1"}, nil)
 		srv.AddTool(&mcp.Tool{Name: tool, InputSchema: json.RawMessage(`{"type":"object"}`)},
 			func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-				_, pageOptions := req.Params.Meta["yanshi/page_options"]
-				cites, hasCitations := req.Params.Meta["yanshi/captures"]
-				if pageOptions != attested || hasCitations != attested || req.Params.Meta["yanshi/business_line"] != line {
+				if req.Params.Meta["yanshi/business_line"] != line {
 					return nil, fmt.Errorf("incorrect MCP metadata for %s", line)
-				}
-				if attested {
-					raw, err := json.Marshal(cites)
-					if err != nil {
-						return nil, fmt.Errorf("missing citation for %s: %w", line, err)
-					}
-					if !strings.Contains(string(raw), "other-1") {
-						return nil, fmt.Errorf("missing citation for %s", line)
-					}
 				}
 				return &mcp.CallToolResult{
 					Content: []mcp.Content{&mcp.TextContent{Text: line}},
-					Meta:    mcp.Meta{"yanshi/page": map[string]string{"kind": "empty"}},
 				}, nil
 			})
 		handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
@@ -52,14 +40,14 @@ func TestSameNameServersAcrossBusinessLines(t *testing.T) {
 			handler.ServeHTTP(w, r)
 		}))
 		t.Cleanup(hs.Close)
-		config := fmt.Sprintf("name: shared\nbusiness_line: %s\nurl: %s\nheaders: {Authorization: 'Bearer %s-token'}\nattests_speakers: %t\ncite_captures: %t\n",
-			line, hs.URL, line, attested, attested)
+		config := fmt.Sprintf("name: shared\nbusiness_line: %s\nurl: %s\nheaders: {Authorization: 'Bearer %s-token'}\n",
+			line, hs.URL, line)
 		if err := writeFile(filepath.Join(dir, line+".yaml"), config); err != nil {
 			t.Fatal(err)
 		}
 	}
-	register("bl", "attested", true)
-	register("other", "ordinary", false)
+	register("bl", "first")
+	register("other", "ordinary")
 	servers, err := mcpcap.LoadDir(dir)
 	if err != nil || len(servers) != 2 {
 		t.Fatalf("load same name across lines: %v", err)
@@ -71,32 +59,27 @@ func TestSameNameServersAcrossBusinessLines(t *testing.T) {
 		t.Fatalf("duplicate registration in the same business line: %v", err)
 	}
 
-	connector := &mcpcap.Connector{PageOptions: testMCPPageOptions, Servers: servers, Log: citationNamespaceLog(t)}
+	connector := &mcpcap.Connector{Servers: servers}
 	defer connector.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	for _, line := range []string{"bl", "other", "bl", "other"} {
-		attested := line == "bl"
 		wantName := "mcp_shared__ordinary"
-		if attested {
-			wantName = "mcp_shared__attested"
+		if line == "bl" {
+			wantName = "mcp_shared__first"
 		}
 		tools, err := connector.Tools(ctx, line, []string{"shared/*"})
 		if err != nil || len(tools) != 1 || tools[0].Spec.Name != wantName {
 			t.Fatalf("%s tools = %+v, %v", line, tools, err)
 		}
 		res, err := tools[0].Local.(capability.ResultInvoker).InvokeResult(ctx, capability.Invocation{
-			BusinessLine: line, EndUser: "u", SessionID: "ses_v1_000_000_s", Arguments: `{"ref":"#2.0"}`,
+			BusinessLine: line, EndUser: "u", SessionID: "ses_v1_000_000_s", Arguments: `{}`,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if attested {
-			if len(res.Page) == 0 || len(res.Content) != 0 {
-				t.Fatalf("%s attested result = %+v", line, res)
-			}
-		} else if len(res.Page) != 0 || model.Text(res.Content) != line {
-			t.Fatalf("%s ordinary result = %+v", line, res)
+		if model.Text(res.Content) != line {
+			t.Fatalf("%s result = %+v", line, res)
 		}
 	}
 }

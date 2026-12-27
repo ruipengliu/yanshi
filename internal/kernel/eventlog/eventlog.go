@@ -47,6 +47,14 @@ type HeadHinter interface {
 	HeadHint(sessionID string) (head uint64, ok bool)
 }
 
+// ProjectionLoader 是 Log 的可选单 RTT 读取扩展：
+// LoadProjection 在单次查询中返回墓碑状态、可选快照及锚点之后的事件；
+// SyncProjection 在单次查询中校验墓碑、槽位围栏与已知锚点，并返回增量事件。
+type ProjectionLoader interface {
+	LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (snap *v2.SessionSnapshot, events []*v2.Event, deleted bool, err error)
+	SyncProjection(ctx context.Context, sessionID string, afterSeq uint64) (events []*v2.Event, anchorOK, deleted bool, err error)
+}
+
 // WakingLog 在追加的同一事务中把 Session 放入工作队列。外部写入（输入、审批、回答、
 // Node 结果）之后必须有 Worker 推进 Session；追加与入队分两步时，二者之间崩溃会使 Run 停在原地，直到下一次输入。
 //

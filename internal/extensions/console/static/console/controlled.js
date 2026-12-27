@@ -280,20 +280,20 @@ async function computeDigests({ sessionId, capabilityId, recipient, paramsText, 
     !safetyProjection ||
     typeof safetyProjection !== "object" ||
     safetyProjection.recipient !== recipient ||
-    safetyProjection.payload_sha256 !== paramsSha
+    safetyProjection.payloadSha256 !== paramsSha
   ) {
     throw new Error("safety projection mismatch");
   }
   const projected = {};
   if (Array.isArray(safetyProjection.texts) && safetyProjection.texts.length > 0) projected.texts = safetyProjection.texts;
-  if (Array.isArray(safetyProjection.artifact_refs) && safetyProjection.artifact_refs.length > 0) {
-    projected.artifact_refs = safetyProjection.artifact_refs;
+  if (Array.isArray(safetyProjection.artifactRefs) && safetyProjection.artifactRefs.length > 0) {
+    projected.artifact_refs = safetyProjection.artifactRefs;
   }
-  if (Array.isArray(safetyProjection.external_urls) && safetyProjection.external_urls.length > 0) {
-    projected.external_urls = safetyProjection.external_urls;
+  if (Array.isArray(safetyProjection.externalUrls) && safetyProjection.externalUrls.length > 0) {
+    projected.external_urls = safetyProjection.externalUrls;
   }
   projected.recipient = safetyProjection.recipient;
-  projected.payload_sha256 = safetyProjection.payload_sha256;
+  projected.payload_sha256 = safetyProjection.payloadSha256;
   const projInner = await paramsSHA256(JSON.stringify(projected));
   const projSha = await sha256Hex(`yanshi.approval-projection.v1\0${projInner}${sessionId}\0${capabilityId}`);
   return { paramsSha, projSha };
@@ -371,48 +371,48 @@ const EXECUTION_CLAIMS = new Set([
 
 export async function authorizeControlled({ dispatch, capabilities, deviceId, businessLine, jwks, checkExecution, nowMs = Date.now() }) {
   if (!jwks) throw new Error("trusted jwks not loaded");
-  if (!dispatch || dispatch.protocol_version !== 1 || !dispatch.request || !dispatch.command || !dispatch.authorization) {
+  if (!dispatch || dispatch.protocolVersion !== 1 || !dispatch.request || !dispatch.command || !dispatch.authorization) {
     throw new Error("invalid controlled dispatch envelope");
   }
   const { request: req, command: cmd, authorization: auth } = dispatch;
-  if (!cmd.json || typeof cmd.json.params_json !== "string") throw new Error("missing json command payload");
-  if (cmd.adapter_id !== "node" || cmd.receiver_id !== deviceId) throw new Error("receiver identity mismatch");
+  if (!cmd.json || typeof cmd.json.paramsJson !== "string") throw new Error("missing json command payload");
+  if (cmd.adapterId !== "node" || cmd.receiverId !== deviceId) throw new Error("receiver identity mismatch");
 
   const localCap = (capabilities ?? []).find((c) => c.name === cmd.operation);
   if (!localCap) throw new Error(`undeclared capability ${cmd.operation}`);
-  if (businessLine && cmd.business_line !== businessLine) throw new Error("business_line mismatch");
-  const domain = businessLine || cmd.business_line;
-  if (!validText(domain, cmd.end_user, cmd.session_id, cmd.exec_id, req.effect_id, cmd.recipient, cmd.resource, cmd.operation)) {
+  if (businessLine && cmd.businessLine !== businessLine) throw new Error("businessLine mismatch");
+  const domain = businessLine || cmd.businessLine;
+  if (!validText(domain, cmd.endUser, cmd.sessionId, cmd.execId, req.effectId, cmd.recipient, cmd.resource, cmd.operation)) {
     throw new Error("missing required command fields");
   }
-  if (!validText(req.capability_id, req.capability_version, cmd.canonicalizer_version, cmd.policy_version)) {
+  if (!validText(req.capabilityId, req.capabilityVersion, cmd.canonicalizerVersion, cmd.policyVersion)) {
     throw new Error("missing capability or policy metadata");
   }
-  if (!HEX64_RE.test(req.params_sha256 ?? "") || !HEX64_RE.test(cmd.projection_sha256 ?? "")) {
+  if (!HEX64_RE.test(req.paramsSha256 ?? "") || !HEX64_RE.test(cmd.projectionSha256 ?? "")) {
     throw new Error("invalid digest format");
   }
 
-  const dispatchEpoch = parseUint64(req.dispatch_epoch);
-  const deliveryNo = parseUint64(req.delivery_no);
-  const sessionSeq = parseUint64(cmd.session_seq ?? 0);
-  const revocationEpoch = parseUint64(auth.revocation_epoch ?? 0);
-  if (dispatchEpoch === 0n || deliveryNo === 0n) throw new Error("zero dispatch_epoch or delivery_no");
+  const dispatchEpoch = parseUint64(req.dispatchEpoch);
+  const deliveryNo = parseUint64(req.deliveryNo);
+  const sessionSeq = parseUint64(cmd.sessionSeq ?? 0);
+  const revocationEpoch = parseUint64(auth.revocationEpoch ?? 0);
+  if (dispatchEpoch === 0n || deliveryNo === 0n) throw new Error("zero dispatchEpoch or deliveryNo");
 
   const deadline = parseTimestamp(req.deadline);
   if (nowMs >= deadline.ms) throw new Error("dispatch deadline passed");
 
-  const paramsText = TEXT_DECODER.decode(fromB64Standard(cmd.json.params_json));
+  const paramsText = TEXT_DECODER.decode(fromB64Standard(cmd.json.paramsJson));
   const { paramsSha, projSha } = await computeDigests({
-    sessionId: cmd.session_id,
-    capabilityId: req.capability_id,
+    sessionId: cmd.sessionId,
+    capabilityId: req.capabilityId,
     recipient: cmd.recipient,
     paramsText,
-    safetyProjection: cmd.json.safety_projection,
+    safetyProjection: cmd.json.safetyProjection,
   });
-  if (paramsSha !== req.params_sha256 || projSha !== cmd.projection_sha256) {
+  if (paramsSha !== req.paramsSha256 || projSha !== cmd.projectionSha256) {
     throw new Error("command digest binding mismatch");
   }
-  const dataLabelsSha = await computeDataLabelsSHA256(cmd.data_labels);
+  const dataLabelsSha = await computeDataLabelsSHA256(cmd.dataLabels);
 
   const hasApproved = !!auth.approved;
   const hasExempt = !!auth.exempt;
@@ -423,8 +423,8 @@ export async function authorizeControlled({ dispatch, capabilities, deviceId, bu
   let approvalExp = 0;
   if (hasApproved) {
     const ap = auth.approved;
-    if (!validText(ap.approval_proof, ap.approver)) throw new Error("missing approval proof fields");
-    const claims = await verifyProofSignature(ap.approval_proof, jwks, domain, "approval_proof");
+    if (!validText(ap.approvalProof, ap.approver)) throw new Error("missing approval proof fields");
+    const claims = await verifyProofSignature(ap.approvalProof, jwks, domain, "approval_proof");
     checkAllowedKeys(claims, APPROVAL_CLAIMS);
     const aud = parseAudience(claims.aud);
     if (aud.length !== 1 || aud[0] !== "node") throw new Error("approval audience mismatch");
@@ -434,8 +434,8 @@ export async function authorizeControlled({ dispatch, capabilities, deviceId, bu
       !validText(claims.jti) ||
       claims.iss ||
       claims.sub ||
-      claims.effect_id !== req.effect_id ||
-      claims.capability_version !== req.capability_version ||
+      claims.effect_id !== req.effectId ||
+      claims.capability_version !== req.capabilityVersion ||
       claims.resource !== cmd.resource ||
       claims.params_sha256 !== paramsSha ||
       claims.projection_sha256 !== projSha ||
@@ -451,7 +451,7 @@ export async function authorizeControlled({ dispatch, capabilities, deviceId, bu
     approvalExp = claims.exp;
   }
 
-  const execClaims = await verifyProofSignature(auth.execution_proof, jwks, domain, "execution_proof");
+  const execClaims = await verifyProofSignature(auth.executionProof, jwks, domain, "execution_proof");
   checkAllowedKeys(execClaims, EXECUTION_CLAIMS);
   const execAud = parseAudience(execClaims.aud);
   if (execAud.length !== 1 || execAud[0] !== "node") throw new Error("execution audience mismatch");
@@ -460,22 +460,22 @@ export async function authorizeControlled({ dispatch, capabilities, deviceId, bu
     execClaims.domain !== domain ||
     !validText(execClaims.jti) ||
     execClaims.protocol_version !== 1 ||
-    execClaims.business_line !== cmd.business_line ||
-    execClaims.end_user !== cmd.end_user ||
-    execClaims.session_id !== cmd.session_id ||
-    execClaims.exec_id !== cmd.exec_id ||
-    execClaims.effect_id !== req.effect_id ||
-    execClaims.adapter_id !== cmd.adapter_id ||
-    execClaims.receiver_id !== cmd.receiver_id ||
+    execClaims.business_line !== cmd.businessLine ||
+    execClaims.end_user !== cmd.endUser ||
+    execClaims.session_id !== cmd.sessionId ||
+    execClaims.exec_id !== cmd.execId ||
+    execClaims.effect_id !== req.effectId ||
+    execClaims.adapter_id !== cmd.adapterId ||
+    execClaims.receiver_id !== cmd.receiverId ||
     execClaims.recipient !== cmd.recipient ||
     execClaims.resource !== cmd.resource ||
     execClaims.operation !== cmd.operation ||
-    execClaims.capability_id !== req.capability_id ||
-    execClaims.capability_version !== req.capability_version ||
-    execClaims.canonicalizer_version !== cmd.canonicalizer_version ||
+    execClaims.capability_id !== req.capabilityId ||
+    execClaims.capability_version !== req.capabilityVersion ||
+    execClaims.canonicalizer_version !== cmd.canonicalizerVersion ||
     execClaims.params_sha256 !== paramsSha ||
     execClaims.projection_sha256 !== projSha ||
-    execClaims.policy_version !== cmd.policy_version ||
+    execClaims.policy_version !== cmd.policyVersion ||
     execClaims.data_labels_sha256 !== dataLabelsSha ||
     parseUint64(execClaims.dispatch_epoch) !== dispatchEpoch ||
     parseUint64(execClaims.delivery_no) !== deliveryNo ||
@@ -499,26 +499,26 @@ export async function authorizeControlled({ dispatch, capabilities, deviceId, bu
   }
   if (nowMs < execClaims.iat * 1000 || nowMs >= execClaims.exp * 1000) throw new Error("execution proof expired");
 
-  const reqId = `chk:${req.effect_id}:${deliveryNo.toString()}:${Math.random().toString(16).slice(2, 10)}`;
+  const reqId = `chk:${req.effectId}:${deliveryNo.toString()}:${Math.random().toString(16).slice(2, 10)}`;
   const checkResp = await checkExecution({
-    request_id: reqId,
-    session_id: cmd.session_id,
-    effect_id: req.effect_id,
-    dispatch_epoch: dispatchEpoch.toString(),
-    delivery_no: deliveryNo.toString(),
-    execution_proof: auth.execution_proof,
+    requestId: reqId,
+    sessionId: cmd.sessionId,
+    effectId: req.effectId,
+    dispatchEpoch: dispatchEpoch.toString(),
+    deliveryNo: deliveryNo.toString(),
+    executionProof: auth.executionProof,
   });
   const checkedNow = Date.now();
   if (
     !checkResp ||
-    checkResp.request_id !== reqId ||
+    checkResp.requestId !== reqId ||
     checkResp.authorized !== true ||
-    checkResp.rejection_code ||
-    parseUint64(checkResp.revocation_epoch ?? 0) !== revocationEpoch
+    checkResp.rejectionCode ||
+    parseUint64(checkResp.revocationEpoch ?? 0) !== revocationEpoch
   ) {
-    throw new Error(`online execution check denied: ${checkResp?.rejection_code || "unauthorized"}`);
+    throw new Error(`online execution check denied: ${checkResp?.rejectionCode || "unauthorized"}`);
   }
-  const validUntil = parseTimestamp(checkResp.valid_until);
+  const validUntil = parseTimestamp(checkResp.validUntil);
   if (checkedNow >= validUntil.ms || checkedNow >= execClaims.exp * 1000 || checkedNow >= deadline.ms) {
     throw new Error("execution authorization window expired");
   }
@@ -528,11 +528,11 @@ export async function authorizeControlled({ dispatch, capabilities, deviceId, bu
     executionJti: execClaims.jti,
     approvalJti,
     binding: {
-      effect_id: req.effect_id,
-      dispatch_epoch: dispatchEpoch.toString(),
-      delivery_no: deliveryNo.toString(),
-      params_sha256: paramsSha,
-      execution_jti: execClaims.jti,
+      effectId: req.effectId,
+      dispatchEpoch: dispatchEpoch.toString(),
+      deliveryNo: deliveryNo.toString(),
+      paramsSha256: paramsSha,
+      executionJti: execClaims.jti,
     },
   };
 }

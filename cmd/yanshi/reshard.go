@@ -24,6 +24,7 @@ func reshardCmd(args []string) error {
 	targetShard := fs.Int("target-shard", -1, "目标分片编号（写入源库 slot_fences）")
 	generation := fs.Int64("generation", 0, "预期的源槽位世代，初次为 0，同一操作重试保持不变")
 	drainTimeout := fs.Duration("drain-timeout", 15*time.Second, "等待活跃租约和事务锁的超时")
+	abortOnDrainTimeout := fs.Bool("abort-on-drain-timeout", false, "排空超时后自动回滚源端 draining 并清理目标预留")
 	dryRun := fs.Bool("dry-run", false, "预检两端归属和表结构并统计待迁移行数，不修改数据库")
 	_ = fs.Parse(args)
 
@@ -59,11 +60,12 @@ func reshardCmd(args []string) error {
 		return errors.New("reshard requires distinct initialized shards and a matching -target-shard")
 	}
 	rep, err := reshard.MoveSlots(ctx, src, dst, slots, reshard.Options{
-		TargetShard:  *targetShard,
-		RequireEmpty: true,
-		Generation:   *generation,
-		DrainTimeout: *drainTimeout,
-		DryRun:       *dryRun,
+		TargetShard:         *targetShard,
+		RequireEmpty:        true,
+		Generation:          *generation,
+		DrainTimeout:        *drainTimeout,
+		AbortOnDrainTimeout: *abortOnDrainTimeout,
+		DryRun:              *dryRun,
 	})
 	if err != nil {
 		return err

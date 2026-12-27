@@ -1,4 +1,9 @@
 # Janitor：关闭、删除、保留策略与清理，并定期统计各队列积压（yanshi_queue_ready）。靠租约互斥，1～2 个。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: yanshi-janitor
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -11,8 +16,8 @@ spec:
     metadata:
       labels: {app.kubernetes.io/name: yanshi, app.kubernetes.io/component: janitor}
     spec:
-      # 销毁已关闭 Session 的沙箱与保存的工作区：与沙箱控制器共用沙箱命名空间的权限（deploy/k8s/sandbox）。
-      serviceAccountName: yanshi-sandbox-ctl
+      # 销毁已关闭 Session 的沙箱：独立最小权限 ServiceAccount（仅 delete/get/list Pods，无 exec）。
+      serviceAccountName: yanshi-janitor
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone

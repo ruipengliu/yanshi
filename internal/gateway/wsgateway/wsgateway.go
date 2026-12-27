@@ -38,6 +38,8 @@ type Gateway struct {
 	// 是一次数据库事务：不限制时重连风暴会压垮数据库。
 	MaxHandshakes int
 	HandshakeWait time.Duration
+	// AcquireStream 非 nil 时为每个带 EndUser 的 WebSocket 会话占用并发流槽位（与 SSE 共享上限）。
+	AcquireStream func(businessLine, endUser string) (func(), bool)
 
 	once  sync.Once
 	slots chan struct{}
@@ -131,13 +133,10 @@ type conn struct {
 	deliveries deliveries
 }
 
-var pj = protojson.MarshalOptions{UseProtoNames: true}
+var pj = protojson.MarshalOptions{}
 var readJSON = protojson.UnmarshalOptions{DiscardUnknown: true}
 
 func (c *conn) encode(m *v2.GatewayMessage) (websocket.MessageType, []byte, error) {
-	if c.features == nil {
-		m = legacyMessage(m)
-	}
 	typ, marshal := websocket.MessageBinary, proto.Marshal
 	if c.text {
 		typ, marshal = websocket.MessageText, pj.Marshal
@@ -232,6 +231,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.log().Warn("node rejected", "err_code", tracing.ErrorCode(err))
 		_ = ws.Close(websocket.StatusPolicyViolation, err.Error())
 		return
+	}
+	if g.AcquireStream != nil && nc.EndUser != "" {
+		releaseStream, allowed := g.AcquireStream(nc.BusinessLine, nc.EndUser)
+		if !allowed {
+			offline, stop := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			g.Hub.Disconnect(offline, nc)
+			stop()
+			_ = ws.Close(websocket.StatusPolicyViolation, "rate_limited")
+			return
+		}
+		defer releaseStream()
 	}
 	if !nc.ClientOnly {
 		// 断开时用独立 context 标记离线，避免请求 context 已取消导致漏标。
@@ -332,8 +342,10 @@ func (g *Gateway) deliver(ctx context.Context, c *conn, nc *node.Conn) error {
 			}
 			if ci != nil {
 				err = c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_ControlledInvoke{ControlledInvoke: ci}})
+			} else if fs := item.GetForgetSession(); fs != nil {
+				err = c.send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_ForgetSession{ForgetSession: fs}})
 			} else {
-				err = g.sendInvoke(ctx, c.send, item.GetLegacyInvoke())
+				err = g.sendInvoke(ctx, c.send, item.GetInvoke())
 			}
 			if err != nil {
 				return err
@@ -353,7 +365,7 @@ func (g *Gateway) deliver(ctx context.Context, c *conn, nc *node.Conn) error {
 func (g *Gateway) sendInvoke(ctx context.Context, send func(context.Context, *v2.GatewayMessage) error, inv *v2.Invoke) error {
 	var span *tracing.Span
 	if inv.GetExecId() != "" {
-		span = g.Hub.Tracer.Start(tracing.NodeDeliver, tracing.Session(inv.GetSessionId()), tracing.Run(inv.GetExecId()),
+		span = g.Hub.Tracer.Start(tracing.NodeDeliver, tracing.Session(inv.GetSessionId()), tracing.Exec(inv.GetExecId()),
 			tracing.Call(inv.GetCallId()))
 	}
 	err := send(ctx, &v2.GatewayMessage{Msg: &v2.GatewayMessage_Invoke{Invoke: inv}})
@@ -400,6 +412,13 @@ func (g *Gateway) receive(ctx context.Context, c *conn, nc *node.Conn, handle fu
 			continue
 		}
 		if handle != nil && handle(m) {
+			continue
+		}
+		if fa := m.GetForgetAck(); fa != nil && !nc.ClientOnly && fa.GetCallId() != "" {
+			c.deliveries.answer(fa.GetCallId(), 0, 0)
+			if err := g.Hub.AckForget(ctx, nc.EndUser, nc.NodeID, fa.GetCallId()); err != nil {
+				return err
+			}
 			continue
 		}
 		res := m.GetResult()

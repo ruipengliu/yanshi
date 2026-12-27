@@ -283,3 +283,62 @@ func TestTokenBucketPacesCalls(t *testing.T) {
 		t.Fatalf("15 calls took %s; the bucket did not pace them", d)
 	}
 }
+
+func TestGuardCircuitBreaker(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	clk := clock.NewFake(now)
+
+	// 400 客户端错误不应触发熔断。
+	bad := &scripted{errs: []error{&ProviderError{Status: 400}, &ProviderError{Status: 400}, &ProviderError{Status: 400}}}
+	bg, _ := newGuard(bad, Limits{BreakerThreshold: 2, BreakerCooldown: 10 * time.Second})
+	bg.init()
+	bg.breaker.now = clk.Now
+	for range 3 {
+		if _, err := bg.Generate(context.Background(), &Request{Model: "m"}, nil); errors.Is(err, ErrCircuitOpen) {
+			t.Fatalf("400 error must not trip breaker: %v", err)
+		}
+	}
+
+	// 连续 2 次上游 503 触发熔断，冷却期内直接返回 ErrCircuitOpen。
+	p := &scripted{errs: []error{
+		&ProviderError{Status: 503},
+		&ProviderError{Status: 503},
+		&ProviderError{Status: 503}, // 半开探测失败，再次打开
+		nil,                         // 第二次半开探测成功，恢复闭合
+	}}
+	g, _ := newGuard(p, Limits{BreakerThreshold: 2, BreakerCooldown: 10 * time.Second})
+	g.init()
+	g.breaker.now = clk.Now
+
+	if _, err := g.Generate(context.Background(), &Request{Model: "m"}, nil); err == nil || errors.Is(err, ErrCircuitOpen) {
+		t.Fatalf("1st failure unexpected: %v", err)
+	}
+	if _, err := g.Generate(context.Background(), &Request{Model: "m"}, nil); err == nil || errors.Is(err, ErrCircuitOpen) {
+		t.Fatalf("2nd failure unexpected: %v", err)
+	}
+	if _, err := g.Generate(context.Background(), &Request{Model: "m"}, nil); !errors.Is(err, ErrCircuitOpen) {
+		t.Fatalf("expected ErrCircuitOpen while cooling down, got %v", err)
+	}
+	if p.calls != 2 {
+		t.Fatalf("open breaker must not call provider, calls=%d", p.calls)
+	}
+
+	// 冷却后放行一次半开探测；失败则立即重新打开。
+	clk.Advance(10 * time.Second)
+	if _, err := g.Generate(context.Background(), &Request{Model: "m"}, nil); err == nil || errors.Is(err, ErrCircuitOpen) {
+		t.Fatalf("expected half-open probe failure, got %v", err)
+	}
+	if _, err := g.Generate(context.Background(), &Request{Model: "m"}, nil); !errors.Is(err, ErrCircuitOpen) {
+		t.Fatalf("expected re-opened breaker after failed probe, got %v", err)
+	}
+
+	// 再次冷却后探测成功，恢复正常放行。
+	clk.Advance(10 * time.Second)
+	resp, err := g.Generate(context.Background(), &Request{Model: "m"}, nil)
+	if err != nil || Text(resp.Content) != "好" {
+		t.Fatalf("expected recovery on half-open probe, resp=%v err=%v", resp, err)
+	}
+	if _, err := g.Generate(context.Background(), &Request{Model: "m"}, nil); err != nil {
+		t.Fatalf("expected closed breaker after recovery, got %v", err)
+	}
+}

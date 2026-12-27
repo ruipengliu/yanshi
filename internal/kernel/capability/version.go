@@ -17,7 +17,7 @@ func ToolVersion(tool Tool) *v2.CapabilityVersion {
 	}
 	spec := tool.Spec
 	fields := []any{spec.Name, spec.Description, string(spec.InputSchema), spec.Idempotent, spec.ReadOnly,
-		spec.Risk, targetID, tool.Agent, tool.Capability, tool.Timeout}
+		spec.Risk, targetID, tool.TargetID, tool.Capability, tool.Timeout}
 	if len(spec.ApprovalParams) != 0 || spec.ApprovalRecipient != "" {
 		fields = append(fields, spec.ApprovalParams, spec.ApprovalRecipient)
 	}

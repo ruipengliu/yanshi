@@ -24,7 +24,7 @@ func TestObservability(t *testing.T) {
 	}
 	metrics.HTTPRequests.WithLabelValues(route, "202")
 	metrics.HTTPDuration.WithLabelValues(route)
-	metrics.RunsFinished.WithLabelValues("completed", "demo")
+	metrics.ExecutionsFinished.WithLabelValues("completed", "demo")
 	metrics.ModelAdmissionWait.WithLabelValues("demo", "interactive")
 	metrics.QueueOldestWait.WithLabelValues("sessions", "demo", workqueue.Interactive.String())
 	metrics.StreamCancelGateway.WithLabelValues("call")
@@ -35,6 +35,9 @@ func TestObservability(t *testing.T) {
 	metrics.ReconcileErrors.WithLabelValues("demo")
 	metrics.CommitConflicts.WithLabelValues()
 	defer metrics.RegisterPool(func() (int32, int32, int32, int64, int64, time.Duration) {
+		return 0, 0, 1, 0, 0, 0
+	})()
+	defer metrics.RegisterShardPool("0", func() (int32, int32, int32, int64, int64, time.Duration) {
 		return 0, 0, 1, 0, 0, 0
 	})()
 

@@ -18,7 +18,7 @@ type simNotifier struct{ w *World }
 
 func (s simNotifier) Notify(ctx context.Context, n notify.Notification) {
 	w := s.w
-	key := fmt.Sprintf("%s/%s/%s/%s", n.SessionID, n.Kind, n.RunID, n.CallID)
+	key := fmt.Sprintf("%s/%s/%s/%s", n.SessionID, n.Kind, n.ExecID, n.CallID)
 	if w.notified[key] {
 		w.violations = append(w.violations, "notified twice: "+key)
 	}
@@ -53,22 +53,22 @@ func (w *World) checkNotification(ctx context.Context, n notify.Notification) er
 				return nil
 			}
 		case *v2.Event_InteractionOpened:
-			if n.Kind == notify.Question && p.InteractionOpened.GetInteractionId() == n.CallID {
+			if n.Kind == notify.Interaction && p.InteractionOpened.GetInteractionId() == n.CallID {
 				return nil
 			}
 		case *v2.Event_ProposalAccepted:
 			kind := p.ProposalAccepted.GetControlKind()
-			if n.Kind == notify.RunFinished && p.ProposalAccepted.GetExecId() == n.RunID &&
+			if n.Kind == notify.ExecutionFinished && p.ProposalAccepted.GetExecId() == n.ExecID &&
 				(kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE || kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL) {
 				return nil
 			}
 		case *v2.Event_ExecutionInterrupted:
-			if n.Kind == notify.RunFinished && p.ExecutionInterrupted.GetExecId() == n.RunID {
+			if n.Kind == notify.ExecutionFinished && p.ExecutionInterrupted.GetExecId() == n.ExecID {
 				return nil
 			}
 		}
 	}
-	return fmt.Errorf("invariant: notification %s/%s for %s has no committed event", n.Kind, n.CallID+n.RunID, n.SessionID)
+	return fmt.Errorf("invariant: notification %s/%s for %s has no committed event", n.Kind, n.CallID+n.ExecID, n.SessionID)
 }
 
 // simPusher 是推送通道：故障模式下随机失败或报告令牌无效（设备随之撤销登记，重连时重新登记）。

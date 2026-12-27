@@ -36,7 +36,7 @@ func RecordInboxPayload(version int16) {
 	label := "unknown"
 	switch version {
 	case 0:
-		label = "v0_legacy"
+		label = "v0_direct"
 	case 1:
 		label = "v1_controlled"
 	}
@@ -48,6 +48,6 @@ func RecordControlledRejection(kind, reason string) {
 	if boundedLabel(kind, "", "node", "sandbox", "mcp", "a2a") == "" {
 		return
 	}
-	reason = boundedLabel(reason, "denied", "invalid_proof", "binding_mismatch", "expired", "replay", "legacy_blocked", "config")
+	reason = boundedLabel(reason, "denied", "invalid_proof", "binding_mismatch", "expired", "replay", "uncontrolled_blocked", "config")
 	controlledRejection.WithLabelValues(kind, reason).Inc()
 }

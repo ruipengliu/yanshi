@@ -29,7 +29,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
-	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/platform/configenv"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
@@ -50,11 +49,6 @@ type Server struct {
 		// TaintGated 为经 NoApproval 放宽的写工具恢复按来源审批。
 		TaintGated []string `yaml:"taint_gated"`
 	} `yaml:"tools"`
-	// CiteCaptures 为 true 时，调用参数中的旁听引用编号（"#57.3"）由平台按发起调用的 Session 解析，被引用片段的说话人
-	// 放在 _meta["yanshi/captures"] 中交给业务线。
-	CiteCaptures bool `yaml:"cite_captures"`
-	// AttestsSpeakers 只为同业务线的结构化页提供说话人信任锚。
-	AttestsSpeakers bool `yaml:"attests_speakers"`
 }
 
 type serverKey struct{ businessLine, name string }
@@ -161,15 +155,11 @@ func ToolName(server, tool string) string {
 type Connector struct {
 	Controlled *ControlledConfig
 	Servers    []Server
-	// PageOptions 提供登记了可信页的 MCP Server 所需的分页元数据。
-	PageOptions func(int) any
 	// Artifacts 非 nil 时，结果中的图片、音频保存为 Session 的工件。
 	Artifacts *artifact.Service
 	// HTTPClient 为 nil 时使用默认客户端。
 	HTTPClient *http.Client
 	Logger     *slog.Logger
-	// Log 是 Session 日志，用于解析旁听引用（Server.CiteCaptures）；为 nil 时不解析。
-	Log eventlog.Log
 	// CacheTTL 是工具列表的缓存时长，默认 5 分钟。
 	CacheTTL time.Duration
 
@@ -339,7 +329,6 @@ func toolSpec(s Server, t *mcp.Tool) (capability.Spec, bool) {
 
 // remoteTool 沿用进程内结果接缝，把模型内容与平台元数据分别交给 Worker。
 type remoteTool struct {
-	PageValidator
 	spec      capability.Spec
 	connector *Connector
 	server    Server
@@ -368,8 +357,8 @@ func (t remoteTool) Invoke(ctx context.Context, inv capability.Invocation) ([]*v
 }
 
 func (t remoteTool) InvokeResult(ctx context.Context, inv capability.Invocation) (capability.Result, error) {
-	if cfg := t.connector.Controlled; cfg != nil && (!cfg.AllowLegacyReadOnly || !t.spec.ReadOnly || t.spec.Risk != v2.Risk_RISK_LOW) {
-		metrics.RecordControlledRejection("mcp", "legacy_blocked")
+	if t.connector.Controlled != nil {
+		metrics.RecordControlledRejection("mcp", "uncontrolled_blocked")
 		return capability.Result{}, ErrControlledDispatchRequired
 	}
 	st, err := t.connector.state(ctx, t.server, false)
@@ -388,30 +377,6 @@ func (c *Connector) call(ctx context.Context, st *conn, s Server, tool string, i
 		args = json.RawMessage(`{}`)
 	}
 	meta := mcp.Meta{"yanshi/business_line": inv.BusinessLine, "yanshi/end_user": inv.EndUser, "yanshi/session": inv.SessionID}
-	if s.AttestsSpeakers {
-		metrics.RecordLegacyPath(metrics.LegacyMCPAttestsSpeakers)
-		if c.PageOptions == nil {
-			return capability.Result{}, fmt.Errorf("可信片段分页策略未配置")
-		}
-		options := c.PageOptions(0)
-		if options == nil {
-			return capability.Result{}, fmt.Errorf("可信片段分页策略未返回选项")
-		}
-		meta["yanshi/page_options"] = options
-	}
-	if s.CiteCaptures && s.BusinessLine == inv.BusinessLine && c.Log != nil {
-		var through uint64
-		if inv.State != nil {
-			through = inv.State.Seq
-		}
-		cites, err := AttestedCitations(ctx, c.Log, inv.SessionID, through, args)
-		if err != nil {
-			return capability.Result{}, err
-		}
-		if len(cites) > 0 {
-			meta["yanshi/captures"] = cites
-		}
-	}
 	if canStart != nil && !canStart() {
 		return capability.Result{}, ErrControlledDispatchRejected
 	}
@@ -424,22 +389,6 @@ func (c *Connector) call(ctx context.Context, st *conn, s Server, tool string, i
 			c.mu.Unlock()
 		}
 		return capability.Result{}, fmt.Errorf("MCP %s/%s: %w", s.Name, tool, err)
-	}
-	// 必须先丢弃业务线 content：连媒体上传与错误回显也不能绕过页审核。
-	if s.AttestsSpeakers && s.BusinessLine == inv.BusinessLine {
-		if value, ok := res.Meta["yanshi/page"]; ok {
-			if res.IsError {
-				return capability.Result{}, &capability.ToolError{Message: "业务线返回的旁听页无效：调用失败"}
-			}
-			raw, err := json.Marshal(value)
-			if err != nil {
-				return capability.Result{}, invalidPage()
-			}
-			if _, err := parsePage(raw, meta["yanshi/page_options"]); err != nil {
-				return capability.Result{}, err
-			}
-			return capability.Result{Page: raw}, nil
-		}
 	}
 	var upload nodesdk.Uploader
 	if c.Artifacts != nil {
@@ -477,4 +426,18 @@ func (c *Connector) Close() {
 		_ = x.session.Close()
 	}
 	c.conns = nil
+}
+
+func serverGlobs(server string, patterns []string) ([]string, error) {
+	var globs []string
+	for _, p := range patterns {
+		srv, glob, ok := strings.Cut(p, "/")
+		if !ok {
+			return nil, fmt.Errorf("bad MCP capability pattern %q: want mcp:<server>/<glob>", capability.MCPPrefix+p)
+		}
+		if m, _ := path.Match(srv, server); m {
+			globs = append(globs, glob)
+		}
+	}
+	return globs, nil
 }

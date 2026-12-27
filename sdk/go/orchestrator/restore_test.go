@@ -56,7 +56,7 @@ func TestRejectInvalidWorkflowRestoreBeforeRunning(t *testing.T) {
 			}
 		})
 	}
-	if got := decide(t, r, req); got.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
+	if got := decide(t, r, req); got.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
 		t.Fatal("原始快照无法恢复")
 	}
 }
@@ -137,7 +137,7 @@ func TestRestoreLoopToFirstStep(t *testing.T) {
 	req := &v2.DecideRequest{SessionId: "s", ExecId: "e", BizVersion: "biz", ExecEpoch: 1}
 	p := decide(t, r, req)
 	advance(req, p)
-	if got := decide(t, r, req); got.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
+	if got := decide(t, r, req); got.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
 		t.Fatal("零游标无法恢复")
 	}
 }

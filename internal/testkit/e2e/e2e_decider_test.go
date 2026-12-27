@@ -65,7 +65,7 @@ func (d *scriptedV2Decider) handleDecideHTTP(base http.Handler) http.HandlerFunc
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
-			pj := protojson.MarshalOptions{UseProtoNames: true}
+			pj := protojson.MarshalOptions{}
 			w.Header().Set("Content-Type", decider.ContentTypeNDJSON)
 			flusher, _ := w.(http.Flusher)
 			for i := 0; i < count; i++ {
@@ -162,7 +162,7 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v2.DecideRequest) (
 		ExpectedStateRev: req.GetStateRev(),
 		ConsumedSeq:      req.GetFactsThrough(),
 		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}
 
 	var endUser string
@@ -215,7 +215,7 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v2.DecideRequest) (
 	// 多行非委托能力调用（例如先 search 再 create_ticket）按 StateRev 顺序推进。
 	if len(callLines) > 1 && !allChildCalls(callLines) && int(req.GetStateRev()) < len(callLines) {
 		intent := d.buildCallIntent(ctx, req, callLines[req.GetStateRev()], fmt.Sprintf("cap-%d", req.GetStateRev()+1))
-		prop.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}
+		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 		prop.Intents = []*v2.EffectIntent{intent}
 		return prop, nil
 	}
@@ -232,14 +232,14 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v2.DecideRequest) (
 
 	if len(callLines) > 0 {
 		if allChildCalls(callLines) {
-			prop.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}
+			prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 			for i, line := range callLines {
 				prop.Intents = append(prop.Intents, d.buildCallIntent(ctx, req, line, fmt.Sprintf("child-%d", i+1)))
 			}
 			return prop, nil
 		}
 		intent := d.buildCallIntent(ctx, req, callLines[0], "cap-1")
-		prop.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}
+		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 		prop.Intents = []*v2.EffectIntent{intent}
 		return prop, nil
 	}
@@ -251,7 +251,7 @@ func (d *scriptedV2Decider) decide(ctx context.Context, req *v2.DecideRequest) (
 	if strings.HasPrefix(trimmed, "ask ") {
 		payload, _ := json.Marshal(map[string]any{"kind": "question", "version": 1, "question": trimmed})
 		digest, _ := jcs.ParamsSHA256(payload)
-		prop.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}
+		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 		prop.Intents = []*v2.EffectIntent{{
 			IntentId:          "int-1",
 			Kind:              v2.EffectKind_EFFECT_KIND_INTERACTION,

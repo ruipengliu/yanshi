@@ -167,8 +167,6 @@ MESSAGES = {
         "effectId": ("string", ""),
         "deliveryNo": ("uint64", ""),
         "dispatchEpoch": ("uint64", ""),
-        "capabilityProof": ("string", ""),
-        "immutableCommandRef": ("string", ""),
         "capabilityId": ("string", ""),
         "capabilityVersion": ("string", ""),
         "paramsSha256": ("string", ""),
@@ -205,7 +203,6 @@ MESSAGES = {
     "EffectResultBody": {
         "content": ("[]ContentBlock", ""),
         "isError": ("bool", ""),
-        "pageJson": ("bytes", ""),
         "truncated": ("bool", ""),
     },
     "EffectResultView": {
@@ -376,7 +373,6 @@ MESSAGES = {
         "execId": ("string", ""),
         "targetId": ("string", ""),
         "targetVersion": ("string", ""),
-        "consentKind": ("string", ""),
     },
     "OutboxPartition": {
         "handle": ("string", ""),
@@ -465,11 +461,11 @@ MESSAGES = {
     "RecoverOutboxResponse": {
         "sessionIds": ("[]string", ""),
         "nextSession": ("string", ""),
+        "facts": ("[]Event", ""),
         "throughSeq": ("uint64", ""),
         "more": ("bool", ""),
         "outOfPartition": ("bool", ""),
         "snapshotSeq": ("uint64", ""),
-        "v2Facts": ("[]Event", ""),
     },
     "SafetyProjection": {
         "texts": ("[]string", ""),

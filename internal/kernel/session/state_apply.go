@@ -78,6 +78,13 @@ func (s *State) apply(e *v2.Event) error {
 		if err := s.applyExecution(e); err != nil {
 			return err
 		}
+		if d := e.GetEffectDispatched(); d != nil {
+			s.dropReadyEffect(d.GetEffectId())
+		} else if c := e.GetEffectCancelRequested(); c != nil {
+			s.dropReadyEffect(c.GetEffectId())
+		} else if ev := e.GetEffectEvidenceRecorded(); ev != nil {
+			s.dropReadyEffect(ev.GetEffectId())
+		}
 	case *v2.Event_ApprovalRequested:
 		m := p.ApprovalRequested
 		track, ok := s.EffectStates.Lookup(m.GetEffectId())
@@ -98,6 +105,7 @@ func (s *State) apply(e *v2.Event) error {
 		}
 		track.Decision = m
 		s.setEffectTrack(m.GetEffectId(), track)
+		s.dropReadyEffect(m.GetEffectId())
 		if a := s.Active(); a != nil && a.ExecID == m.GetExecId() {
 			next := *a
 			next.Resume = true
@@ -132,6 +140,8 @@ func (s *State) apply(e *v2.Event) error {
 		if p.SummaryCheckpointRecorded.GetSummary().GetSummaryId() == "" {
 			return errors.New("SummaryCheckpointRecorded missing summary_id")
 		}
+		s.noSummariesGen = 0
+		s.tombstoneCleanGen = 0
 	case *v2.Event_SummaryCheckpointInvalidated:
 		if p.SummaryCheckpointInvalidated.GetSummaryId() == "" {
 			return errors.New("SummaryCheckpointInvalidated missing summary_id")
@@ -192,6 +202,7 @@ func (s *State) apply(e *v2.Event) error {
 			return fmt.Errorf("session closed while call %s is active", s.ActiveCall.ID)
 		}
 		s.Closed = p.SessionClosed
+		s.ClearReadyEffects()
 	case *v2.Event_CallStarted:
 		m := p.CallStarted
 		if s.ActiveCall != nil {

@@ -18,6 +18,9 @@ import (
 
 type Store struct{ Pool *pgxpool.Pool }
 
+// UsesPool 报告索引是否与给定连接池共库，供 pglog 单条 CTE 原子写入判断。
+func (s Store) UsesPool(pool *pgxpool.Pool) bool { return s.Pool == pool }
+
 var _ interaction.Store = Store{}
 
 const sessionMatch = `session_id = $1`
@@ -48,7 +51,7 @@ func (s Store) Lookup(ctx context.Context, sid, id string, through uint64) (inte
 	var interactionID, execID, kind, sourceRunID, responseID, digest []byte
 	var scope [][]byte
 	err = query(ctx, `SELECT i.interaction_id, i.exec_id, i.kind,
-		i.source_run_id, coalesce(i.version,0)::text, i.responder_scope, i.deadline, coalesce(i.deadline_ns_remainder,0),
+		i.source_exec_id, coalesce(i.version,0)::text, i.responder_scope, i.deadline, coalesce(i.deadline_ns_remainder,0),
 		coalesce(i.opened_seq,0), coalesce(i.responded_seq,0), coalesce(i.invalidated_seq,0),
 		i.response_id, i.response_digest
 		FROM interaction_index_state w
@@ -68,7 +71,7 @@ func (s Store) Lookup(ctx context.Context, sid, id string, through uint64) (inte
 		return interaction.Row{}, err
 	}
 	r.Version, err = strconv.ParseUint(version, 10, 64)
-	r.ID, r.ExecID, r.Kind, r.SourceRunID = string(interactionID), string(execID), string(kind), string(sourceRunID)
+	r.ID, r.ExecID, r.Kind, r.SourceExecID = string(interactionID), string(execID), string(kind), string(sourceRunID)
 	r.ResponseID, r.ResponseDigest = string(responseID), string(digest)
 	for _, value := range scope {
 		r.ResponderScope = append(r.ResponderScope, string(value))
@@ -162,7 +165,7 @@ const interactionMatch = sessionMatch + ` AND interaction_id_hash = sha256($2) A
 
 func (b *batchChanges) BindRun(execID, runID string) {
 	// 水位行已加锁。只跳过原始键完全相同的写入，摘要碰撞由唯一约束拒绝。
-	b.batch.Queue(`INSERT INTO interaction_executions (session_id, source_run_id, exec_id)
+	b.batch.Queue(`INSERT INTO interaction_executions (session_id, source_exec_id, exec_id)
 		SELECT $1, $2::bytea, $3 WHERE NOT EXISTS (SELECT 1 FROM interaction_executions WHERE `+executionMatch+`)`,
 		b.sid, []byte(runID), []byte(execID))
 }
@@ -177,12 +180,12 @@ func (b *batchChanges) Open(r interaction.Row) {
 		scope[i] = []byte(value)
 	}
 	b.batch.Queue(`INSERT INTO interactions
-		(session_id, interaction_id, exec_id, kind, version, responder_scope, deadline, deadline_ns_remainder, source_run_id, opened_seq)
+		(session_id, interaction_id, exec_id, kind, version, responder_scope, deadline, deadline_ns_remainder, source_exec_id, opened_seq)
 		SELECT $1, $2, $3, $4::bytea, $5::text::numeric, $6::bytea[], $7::timestamptz, $8::smallint,
-			coalesce((SELECT source_run_id FROM interaction_executions WHERE `+executionMatch+`),$9::bytea), $10::bigint
+			coalesce((SELECT source_exec_id FROM interaction_executions WHERE `+executionMatch+`),$9::bytea), $10::bigint
 		WHERE NOT EXISTS (SELECT 1 FROM interactions WHERE `+interactionMatch+`)`,
 		b.sid, []byte(r.ID), []byte(r.ExecID), []byte(r.Kind), strconv.FormatUint(r.Version, 10), scope,
-		deadline, r.Deadline.Nanosecond()%1000, []byte(r.SourceRunID), r.OpenedSeq)
+		deadline, r.Deadline.Nanosecond()%1000, []byte(r.SourceExecID), r.OpenedSeq)
 }
 
 func (b *batchChanges) Settle(id, responseID, digest string, seq uint64, consume bool) {
@@ -197,7 +200,7 @@ func (b *batchChanges) Settle(id, responseID, digest string, seq uint64, consume
 
 func (b *batchChanges) Invalidate(runID, kind string, seq uint64) {
 	const base = `UPDATE interactions SET invalidated_seq = $2 WHERE ` + sessionMatch + ` AND NOT consumed AND invalidated_seq = 0`
-	const runMatch = ` AND source_run_id_hash = sha256($3) AND source_run_id = $3`
+	const runMatch = ` AND source_exec_id_hash = sha256($3) AND source_exec_id = $3`
 	switch {
 	case runID == "":
 		b.batch.Queue(base, b.sid, seq)

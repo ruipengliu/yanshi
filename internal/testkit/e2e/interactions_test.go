@@ -304,7 +304,7 @@ func proposeInteraction(t *testing.T, stores wiring.Stores, sid, sourceRun strin
 	intent.Kind = v2.EffectKind_EFFECT_KIND_INTERACTION
 	intent.CapabilityId, intent.CapabilityVersion = "", ""
 	intent.Recipient, intent.SafetyProjection.Recipient = "user", "user"
-	proposal.Control.Kind = v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS
+	proposal.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
 	result, err := s.SubmitProposal(ctx, sid, proposal, nil)
 	executionMust(t, err)
 	return core, result.GetEffectIdsByIntent()[intent.GetIntentId()]
@@ -476,7 +476,7 @@ func checkOpenWithNULSourceRun(t *testing.T, stores wiring.Stores, sid string, c
 	executionMust(t, err)
 	row, err := stores.Interactions.Lookup(ctx, sid, id, st.Seq)
 	executionMust(t, err)
-	if row.OpenedSeq != st.Seq || row.ExecID != "exec" || row.SourceRunID != sourceExec {
+	if row.OpenedSeq != st.Seq || row.ExecID != "exec" || row.SourceExecID != sourceExec {
 		t.Fatalf("interaction lost legacy exec: %+v", row)
 	}
 	envelopes, err := stores.Outbox.List(ctx, "biz")
@@ -535,10 +535,10 @@ func checkLongKeysColdBackfill(t *testing.T, stores wiring.Stores, sid string, c
 	}
 	row, err := stores.Interactions.Lookup(ctx, sid, interactionID, watermark)
 	executionMust(t, err)
-	if row.ID != interactionID || row.ExecID != execID || row.SourceRunID != execID ||
+	if row.ID != interactionID || row.ExecID != execID || row.SourceExecID != execID ||
 		row.OpenedSeq != st.Seq-1 || row.InvalidatedSeq != watermark {
 		t.Fatalf("long keys did not survive backfill and Redo: interaction=%t exec=%t source=%t opened=%d invalidated=%d",
-			row.ID == interactionID, row.ExecID == execID, row.SourceRunID == execID, row.OpenedSeq, row.InvalidatedSeq)
+			row.ID == interactionID, row.ExecID == execID, row.SourceExecID == execID, row.OpenedSeq, row.InvalidatedSeq)
 	}
 }
 

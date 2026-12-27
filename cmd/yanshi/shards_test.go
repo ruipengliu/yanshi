@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -178,4 +179,87 @@ func TestShardProbeWaitRespectsCancellation(t *testing.T) {
 	if got := p.probe(ctx); got.Shard != 7 || got.SQL || got.Identity {
 		t.Fatalf("expired result reused: %+v", got)
 	}
+}
+
+func TestShardSymlinkAtomicReload(t *testing.T) {
+	first, second := pgtest.Database(t), pgtest.Database(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	v1Dir := filepath.Join(dir, "..v1")
+	v2Dir := filepath.Join(dir, "..v2")
+	if err := os.MkdirAll(v1Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(v2Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(p, ver string) {
+		cfg := wiring.ShardConfig{
+			Version:   ver,
+			Table:     shard.Config{Shards: []int{0, 1}, Ranges: []shard.Range{{First: 0, Last: 511, Shard: 0}, {First: 512, Last: 1023, Shard: 1}}},
+			Databases: []wiring.ShardDatabase{{ID: 0, SQLDSN: first, DirectDSN: first}, {ID: 1, SQLDSN: second, DirectDSN: second}},
+		}
+		b, err := json.Marshal(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(v1Dir, "shards.json"), "v1")
+	write(filepath.Join(v2Dir, "shards.json"), "v2")
+	if err := migrateShards(ctx, filepath.Join(v1Dir, "shards.json")); err != nil {
+		t.Fatal(err)
+	}
+	dataLink := filepath.Join(dir, "..data")
+	if err := os.Symlink(v1Dir, dataLink); err != nil {
+		t.Fatal(err)
+	}
+	cfgLink := filepath.Join(dir, "shards.json")
+	if err := os.Symlink(filepath.Join("..data", "shards.json"), cfgLink); err != nil {
+		t.Fatal(err)
+	}
+	oldInterval := shardWatchInterval
+	shardWatchInterval = 20 * time.Millisecond
+	defer func() { shardWatchInterval = oldInterval }()
+
+	st, closeAll, err := openShards(ctx, cfgLink, 1, false, clock.Real{}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeAll()
+	initial := st.getRoutingDigest()
+
+	// 验证逐分片连接池指标已导出。
+	families, err := metrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasShardMetric := false
+	for _, f := range families {
+		if f.GetName() == "yanshi_db_shard_pool_max_conns" && len(f.Metric) == 2 {
+			hasShardMetric = true
+		}
+	}
+	if !hasShardMetric {
+		t.Fatal("expected yanshi_db_shard_pool_max_conns for 2 shards")
+	}
+
+	// 原子切换 ..data 软链（无 SIGHUP），轮询器须自动加载新版本。
+	tmpLink := filepath.Join(dir, "..data_tmp")
+	if err := os.Symlink(v2Dir, tmpLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpLink, dataLink); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if st.getRoutingDigest() != initial {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("symlink atomic swap did not trigger shard config reload")
 }

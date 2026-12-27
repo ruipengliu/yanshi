@@ -28,9 +28,9 @@ type reusedNodeInbox struct {
 	beforePut func()
 }
 
-func (in reusedNodeInbox) Put(ctx context.Context, endUser, id string, inv *v2.Invoke) error {
+func (in reusedNodeInbox) PutItem(ctx context.Context, endUser, id string, item *v2.InboxItem) error {
 	in.beforePut()
-	return in.Inbox.Put(ctx, endUser, id, inv)
+	return in.Inbox.PutItem(ctx, endUser, id, item)
 }
 
 func TestForgetDoesNotFollowNodeReusedByAnotherBusinessLine(t *testing.T) {

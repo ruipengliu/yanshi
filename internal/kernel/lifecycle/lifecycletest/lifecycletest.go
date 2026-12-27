@@ -32,7 +32,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 	ctx := context.Background()
 	put := func(t *testing.T, x lifecycle.Index, id, bl, eu string, at time.Time) {
 		t.Helper()
-		if _, err := x.Put(ctx, &lifecycle.Session{ID: sid(id), BusinessLine: bl, EndUser: eu, Agent: "a", CreatedAt: at, LastInputAt: at}); err != nil {
+		if _, err := x.Put(ctx, &lifecycle.Session{ID: sid(id), BusinessLine: bl, EndUser: eu, TargetID: "a", CreatedAt: at, LastInputAt: at}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -238,7 +238,7 @@ func RunIndex(t *testing.T, newIndex func(t *testing.T) lifecycle.Index) {
 func runRetentionByAgent(t *testing.T, x lifecycle.Index) {
 	ctx := context.Background()
 	for _, s := range []*lifecycle.Session{
-		{ID: sid("day1"), Agent: "day"}, {ID: sid("day2"), Agent: "day"}, {ID: sid("proj"), Agent: "project"}, {ID: sid("chat"), Agent: "assistant"},
+		{ID: sid("day1"), TargetID: "day"}, {ID: sid("day2"), TargetID: "day"}, {ID: sid("proj"), TargetID: "project"}, {ID: sid("chat"), TargetID: "assistant"},
 	} {
 		s.BusinessLine, s.EndUser, s.CreatedAt, s.LastInputAt = "bl", "u", t0, t0
 		if _, err := x.Put(ctx, s); err != nil {
@@ -248,7 +248,7 @@ func runRetentionByAgent(t *testing.T, x lifecycle.Index) {
 			t.Fatal(err)
 		}
 	}
-	_, _ = x.Put(ctx, &lifecycle.Session{ID: sid("open"), BusinessLine: "bl", EndUser: "u", Agent: "day", CreatedAt: t0, LastInputAt: t0})
+	_, _ = x.Put(ctx, &lifecycle.Session{ID: sid("open"), BusinessLine: "bl", EndUser: "u", TargetID: "day", CreatedAt: t0, LastInputAt: t0})
 	later := t0.Add(48 * time.Hour)
 	cases := []struct {
 		f            lifecycle.AgentFilter

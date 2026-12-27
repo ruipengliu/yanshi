@@ -125,7 +125,7 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 		return "", errors.New("outbox: invalid fact scan progress")
 	}
 	seq := known.ThroughSeq
-	for _, fact := range page.GetV2Facts() {
+	for _, fact := range page.GetFacts() {
 		if fact.GetSessionId() != sid || fact.GetSeq() <= seq || fact.GetSeq() > through {
 			return "", errors.New("outbox: unordered fact page")
 		}
@@ -142,7 +142,7 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 			return err
 		}
 		var fresh []*v2.Event
-		for _, fact := range page.GetV2Facts() {
+		for _, fact := range page.GetFacts() {
 			if fact.GetSeq() > state.ThroughSeq {
 				fresh = append(fresh, fact)
 			}

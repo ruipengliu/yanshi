@@ -319,9 +319,9 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
       if (url.includes("/partitions?")) {
         return new Response(
           JSON.stringify({
-            topology_version: "tv1",
-            single_partition: true,
-            partitions: [{ handle: "p0", recovery_token: "rt0" }],
+            topologyVersion: "tv1",
+            singlePartition: true,
+            partitions: [{ handle: "p0", recoveryToken: "rt0" }],
           }),
           { status: 200 },
         );
@@ -329,13 +329,13 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
       if (url.includes("/recovery?")) {
         return new Response(
           JSON.stringify({
-            session_ids: ["s1"],
-            next_session: "s2",
-            through_seq: "3",
-            snapshot_seq: "5",
-            v2_facts: [{ seq: "3" }],
-            stream_epoch: "ep1",
-            head_seq: "5",
+            sessionIds: ["s1"],
+            nextSession: "s2",
+            throughSeq: "3",
+            snapshotSeq: "5",
+            facts: [{ seq: "3" }],
+            streamEpoch: "ep1",
+            headSeq: "5",
           }),
           { status: 200 },
         );
@@ -344,21 +344,21 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
         JSON.stringify({
           events: [
             {
-              envelope_id: "env1",
-              business_line: "bl",
-              end_user: "u1",
-              session_id: "s1",
-              exec_id: "ex1",
-              effect_id: "ef1",
-              proposal_id: "pr1",
-              target_id: "t1",
-              target_version: "v1",
-              deletion_request_id: "dr1",
+              envelopeId: "env1",
+              businessLine: "bl",
+              endUser: "u1",
+              sessionId: "s1",
+              execId: "ex1",
+              effectId: "ef1",
+              proposalId: "pr1",
+              targetId: "t1",
+              targetVersion: "v1",
+              deletionRequestId: "dr1",
             },
           ],
-          next_token: "tok2",
-          stream_epoch: "ep1",
-          head_seq: "1",
+          nextToken: "tok2",
+          streamEpoch: "ep1",
+          headSeq: "1",
         }),
         { status: 200 },
       );
@@ -384,7 +384,7 @@ test("OutboxClient and OutboxConsumer normalize snake_case Go responses and hand
   assert.equal(rec.nextSession, "s2");
   assert.equal(rec.throughSeq, "3");
   assert.equal(rec.snapshotSeq, "5");
-  assert.equal(rec.v2Facts?.length, 1);
+  assert.equal(rec.facts?.length, 1);
   assert.equal(rec.streamEpoch, "ep1");
   assert.equal(rec.headSeq, "5");
 

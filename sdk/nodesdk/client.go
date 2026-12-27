@@ -231,8 +231,19 @@ func (c *Client) session(ctx context.Context) (bool, error) {
 					_ = send(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_Result{Result: res}})
 				}
 			}(m.ControlledInvoke)
+		case *v2.GatewayMessage_ForgetSession:
+			if c.cfg.Executor == nil || m.ForgetSession.GetCallId() == "" || m.ForgetSession.GetSessionId() == "" {
+				continue
+			}
+			go func(fs *v2.ForgetSession) {
+				if err := c.cfg.Executor.Forget(fs.GetSessionId()); err != nil {
+					c.cfg.Logger.Error("forget session failed", "call", fs.GetCallId(), "err", err)
+					return
+				}
+				_ = send(ctx, &v2.NodeMessage{Msg: &v2.NodeMessage_ForgetAck{ForgetAck: &v2.ForgetSessionAck{CallId: fs.GetCallId()}}})
+			}(m.ForgetSession)
 		case *v2.GatewayMessage_Invoke:
-			if c.cfg.Executor == nil || !c.allowLegacy(m.Invoke) {
+			if c.cfg.Executor == nil || c.cfg.Controlled != nil {
 				continue
 			}
 			go func(inv *v2.Invoke) {
@@ -264,8 +275,8 @@ func (c *Client) read(ctx context.Context, conn *websocket.Conn) (*v2.GatewayMes
 	if err := proto.Unmarshal(b, m); err != nil {
 		return nil, err
 	}
-	if m.GetInvoke() != nil && c.cfg.Controlled != nil {
-		// 禁止用追加裸调用覆盖同帧的受控分支。
+	if (m.GetInvoke() != nil || m.GetForgetSession() != nil) && c.cfg.Controlled != nil {
+		// 禁止用追加裸调用或清除指令覆盖同帧的受控分支。
 		if _, _, n := protowire.ConsumeField(b); n != len(b) {
 			return nil, ErrControlledRejected
 		}
@@ -311,15 +322,6 @@ func (c *Client) pruneLoop(ctx context.Context) {
 		case <-t.C:
 		}
 	}
-}
-
-func (c *Client) allowLegacy(inv *v2.Invoke) bool {
-	cfg := c.cfg.Controlled
-	if cfg == nil || inv.GetCapability() == ForgetCapability {
-		return true
-	}
-	spec := c.cfg.Executor.caps[inv.GetCapability()].Spec
-	return cfg.AllowLegacyReadOnly && spec.GetRisk() == v2.Risk_RISK_LOW && spec.GetReadOnly()
 }
 
 // 每条连接独享等待表。传入的调用上下文派生自该连接，断线立即取消。

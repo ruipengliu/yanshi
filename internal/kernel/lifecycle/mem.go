@@ -175,13 +175,13 @@ func (x *MemIndex) pick(keep func(*Session) bool, limit int) []string {
 
 func (x *MemIndex) IdleBefore(ctx context.Context, businessLine string, agents AgentFilter, t time.Time, limit int) ([]string, error) {
 	return x.pick(func(s *Session) bool {
-		return s.ID > ScanAfter(ctx) && s.BusinessLine == businessLine && agents.Match(s.Agent) && s.ClosedAt.IsZero() && s.NextDue.IsZero() && s.LastInputAt.Before(t)
+		return s.ID > ScanAfter(ctx) && s.BusinessLine == businessLine && agents.Match(s.TargetID) && s.ClosedAt.IsZero() && s.NextDue.IsZero() && s.LastInputAt.Before(t)
 	}, limit), nil
 }
 
 func (x *MemIndex) ClosedBefore(ctx context.Context, businessLine string, agents AgentFilter, t time.Time, limit int) ([]string, error) {
 	return x.pick(func(s *Session) bool {
-		return s.ID > ScanAfter(ctx) && s.BusinessLine == businessLine && agents.Match(s.Agent) && !s.ClosedAt.IsZero() && s.ClosedAt.Before(t)
+		return s.ID > ScanAfter(ctx) && s.BusinessLine == businessLine && agents.Match(s.TargetID) && !s.ClosedAt.IsZero() && s.ClosedAt.Before(t)
 	}, limit), nil
 }
 

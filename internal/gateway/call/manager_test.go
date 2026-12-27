@@ -423,7 +423,7 @@ func newDoneDeciderServer(t *testing.T) *httptest.Server {
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}
 		out, err := protojson.Marshal(prop)
 		if err != nil {

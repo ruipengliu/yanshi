@@ -92,7 +92,7 @@ func TestExecutionV2OutboxOutputDeliveredAndNoPrematureEmit(t *testing.T) {
 			client, err := sdk.NewClient(srv.URL, "biz", []string{
 				string(outbox.OutputDelivered),
 				string(outbox.OutputBlocked),
-				string(outbox.RunCompleted),
+				string(outbox.ExecutionCompleted),
 			}, nil, srv.Client())
 			executionMust(t, err)
 			view, err := client.Discover(t.Context())
@@ -118,7 +118,7 @@ func TestExecutionV2OutboxOutputDeliveredAndNoPrematureEmit(t *testing.T) {
 				ConsumedSeq:      st.Seq,
 				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 				Intents:          []*v2.EffectIntent{intent},
-				Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil)
 			executionMust(t, err)
 
@@ -138,7 +138,7 @@ func TestExecutionV2OutboxOutputDeliveredAndNoPrematureEmit(t *testing.T) {
 				}
 			}
 
-			// 2. 派发 OUTPUT 后，同事务可读到精确带 proposal_id、effect_id、run_id 的 output_delivered 及 run_completed。
+			// 2. 派发 OUTPUT 后，同事务可读到精确带 proposal_id、effect_id、run_id 的 output_delivered 及 execution_completed。
 			st, err = core.Service.Load(t.Context(), sid)
 			executionMust(t, err)
 			effectID := st.Executions.Get(exec.ExecID).EffectIDs[0]
@@ -213,7 +213,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 			ProposalId: "prop-mod", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions.Get(sub.ExecID).StateRev,
 			ConsumedSeq: st.Seq, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 			Intents: []*v2.EffectIntent{makeOutputIntent(t, "o1", "u", "secret raw text")},
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil)
 		executionMust(t, err)
 
@@ -265,7 +265,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 			ProposalId: "prop-rev", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions.Get(sub.ExecID).StateRev,
 			ConsumedSeq: st.Seq, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 			Intents: []*v2.EffectIntent{intent},
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil)
 		executionMust(t, err)
 
@@ -312,7 +312,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 								ProposalId: "prop-done", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 								ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 								Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-								Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+								Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 							}, nil
 						}
 					}
@@ -326,7 +326,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 				ProposalId: fmt.Sprintf("prop-%d", n), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		})
 		hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -392,7 +392,7 @@ func TestExecutionV2OutboxOutputBlockedAllFourReasons(t *testing.T) {
 			ProposalId: "prop-int", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions.Get(sub.ExecID).StateRev,
 			ConsumedSeq: st.Seq, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 			Intents: []*v2.EffectIntent{makeOutputIntent(t, "o-int", "u", "pending output")},
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil)
 		executionMust(t, err)
 
@@ -450,14 +450,14 @@ func TestExecutionV2OutboxEffectReconciliationAndRecovery410(t *testing.T) {
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 				Intents: []*v2.EffectIntent{capIntent, interIntent, outIntent},
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 			}, nil
 		}
 		return &v2.Proposal{
 			ProposalId: fmt.Sprintf("prop-step-%d", n), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 			ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	})
 	hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -505,7 +505,7 @@ func TestExecutionV2OutboxEffectReconciliationAndRecovery410(t *testing.T) {
 		ExpectedStateRev: st1.Executions.Get(sub1.ExecID).StateRev, ConsumedSeq: st1.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Intents: []*v2.EffectIntent{capIntent, interIntent, outIntent},
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 	}, nil)
 	executionMust(t, err)
 	_ = steps
@@ -605,7 +605,7 @@ func TestExecutionV2OutboxEffectReconciliationAndRecovery410(t *testing.T) {
 		ProposalId: "prop-2", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: st2.Executions.Get(sub2.ExecID).StateRev,
 		ConsumedSeq: st2.Seq, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Intents: []*v2.EffectIntent{makeOutputIntent(t, "o-blk", "u", "blocked text")},
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}, nil)
 	executionMust(t, err)
 	executionMust(t, core.Service.Interrupt(t.Context(), sid2, sub2.ExecID))
@@ -637,7 +637,7 @@ func TestExecutionV2OutboxEffectReconciliationAndRecovery410(t *testing.T) {
 			executionMust(t, err)
 			snapshotSeq = factsPage.GetSnapshotSeq()
 			afterSeq = factsPage.GetThroughSeq()
-			for _, f := range factsPage.GetV2Facts() {
+			for _, f := range factsPage.GetFacts() {
 				if f.GetOutputDelivered() != nil {
 					sawDeliveredFact = true
 				}

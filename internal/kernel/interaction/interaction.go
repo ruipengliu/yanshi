@@ -15,7 +15,7 @@ var (
 )
 
 type Row struct {
-	ID, ExecID, Kind, SourceRunID           string
+	ID, ExecID, Kind, SourceExecID          string
 	Version                                 uint64
 	ResponderScope                          []string
 	Deadline                                time.Time

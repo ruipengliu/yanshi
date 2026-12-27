@@ -60,7 +60,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			respond(w, reply, err)
 		}
 	case HTTPPrefix + "dispatch":
-		metrics.RecordControlledRejection("a2a", "legacy_blocked")
+		metrics.RecordControlledRejection("a2a", "uncontrolled_blocked")
 		http.Error(w, "A2A dispatch requires controlled-dispatch", http.StatusForbidden)
 	case HTTPPrefix + "descriptors":
 		reply, err := h.Descriptors(ctx)

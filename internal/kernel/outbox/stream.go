@@ -89,11 +89,11 @@ func (r Request) Normalize() (Request, error) {
 	}
 	r.Kinds = slices.Clone(r.Kinds)
 	if len(r.Kinds) == 0 {
-		r.Kinds = []Kind{RunCompleted, RunFailed, Question, ApprovalRequested, BackgroundSettled, SessionClosed, SessionDeleted}
+		r.Kinds = []Kind{ExecutionCompleted, ExecutionFailed, ApprovalRequested, SessionClosed, SessionDeleted}
 	}
 	for _, k := range r.Kinds {
 		switch k {
-		case RunCompleted, RunFailed, Question, ApprovalRequested, BackgroundSettled, SessionClosed, SessionDeleted,
+		case ExecutionCompleted, ExecutionFailed, ApprovalRequested, SessionClosed, SessionDeleted,
 			EffectUnknown, EffectReconciled, EffectReconciledAfterClose, InteractionPending,
 			OutputDelivered, OutputBlocked:
 		default:

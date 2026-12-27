@@ -132,7 +132,7 @@
         {
           "refId": "A",
           "legendFormat": "{{status}}",
-          "expr": "sum by (status) (rate(yanshi_runs_finished_total{job=\"yanshi\",cell=\"$cell\"}[5m]))",
+          "expr": "sum by (status) (rate(yanshi_executions_finished_total{job=\"yanshi\",cell=\"$cell\"}[5m]))",
           "instant": false,
           "range": true
         }
@@ -294,16 +294,16 @@
     },
     {
       "id": 14,
-      "title": "兼容路径调用",
+      "title": "分片 SQL 连接池 · 占用率",
       "type": "timeseries",
       "datasource": {"type": "prometheus", "uid": "$source"},
       "gridPos": {"x": 12, "y": 44, "h": 8, "w": 12},
-      "fieldConfig": {"defaults": {"unit": "ops", "noValue": "无数据"}, "overrides": []},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "无数据"}, "overrides": []},
       "targets": [
         {
           "refId": "A",
-          "legendFormat": "{{path}}",
-          "expr": "sum by (path) (rate(yanshi_legacy_path_hits_total{job=\"yanshi\",cell=\"$cell\"}[5m]))",
+          "legendFormat": "shard {{shard}}",
+          "expr": "max by (shard) (yanshi_db_shard_pool_acquired_conns{job=\"yanshi\",cell=\"$cell\"} / (yanshi_db_shard_pool_max_conns{job=\"yanshi\",cell=\"$cell\"} > 0))",
           "instant": false,
           "range": true
         }

@@ -105,6 +105,14 @@ type Stores struct {
 	Push             notify.Registry
 }
 
+// ShardCount 返回当前存储拓扑的活动分片数（单库或内存返回 1）。
+func (s Stores) ShardCount() int {
+	if s.shards != nil && len(s.shards.ids) > 0 {
+		return len(s.shards.ids)
+	}
+	return 1
+}
+
 // Memory 返回纯 L0 内存存储集合，供单机开发与确定性测试使用。
 func Memory(clk clock.Clock) Stores {
 	watch := newMemAuthorityWatch()
@@ -316,19 +324,23 @@ func (s Stores) executionTx(base *session.Store) service.ExecutionTransaction {
 		store.Outbox, store.Interactions = nil, nil
 		exec := service.ExecutionStores{Store: &store, Proposals: s.ProposalReceipts, Effects: s.Effects, Summaries: s.Summaries, Interactions: s.Interactions}
 		if s.pgPool != nil {
-			if err := pg.CheckPool(ctx, nil); err != nil {
-				return err
-			}
-			return pgx.BeginTxFunc(ctx, s.pgPool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-				if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "execution:"+sid); err != nil {
-					return err
-				}
-				txCtx := pgeffect.WithTx(ctx, s.pgPool, tx)
+			var committedGen uint64
+			err := pg.BeginSessionTx(ctx, s.pgPool, sid, func(txCtx context.Context, _ pgx.Tx) error {
 				if err := fn(txCtx, exec); err != nil {
 					return err
 				}
+				state := pg.SessionState(txCtx, s.pgPool)
+				if _, ok := s.Deletions.(pglifecycle.Deletions); ok && state != nil &&
+					state.TombstoneCleanAtMarkGen != 0 && state.TombstoneCleanAtMarkGen == pglifecycle.SnapshotMarkGen() {
+					committedGen = state.TombstoneCleanAtMarkGen
+					return nil
+				}
 				return checkTombstone(txCtx, s.Deletions, sid)
 			})
+			if err == nil && committedGen != 0 && committedGen == pglifecycle.SnapshotMarkGen() {
+				service.MarkExecutionTombstoneClean(ctx, committedGen)
+			}
+			return err
 		}
 		return s.memTx.Run(ctx, sid, func(txCtx context.Context) error {
 			commit := func(txCtx context.Context) error {

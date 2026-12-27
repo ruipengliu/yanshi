@@ -23,7 +23,7 @@ func (s *Service) EffectSessionStatus(ctx context.Context, row effect.Effect) (e
 	}
 	status := effect.SessionStatus{Open: st.Closed == nil}
 	if exec := st.Executions.Get(row.ExecID); exec != nil {
-		status.RunID, status.BizVersion, status.ExecEpoch = exec.ExecID, exec.BizVersion, exec.ExecEpoch
+		status.ExecID, status.BizVersion, status.ExecEpoch = exec.ExecID, exec.BizVersion, exec.ExecEpoch
 	}
 	return status, nil
 }

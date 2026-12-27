@@ -64,7 +64,7 @@ func TestDecideDisclosureParity(t *testing.T) {
 					ExecId: req.ExecId, ExecEpoch: req.ExecEpoch, ProposalId: "done",
 					ExpectedStateRev: req.StateRev, ConsumedSeq: req.FactsThrough,
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				}, nil
 			})
 			client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

@@ -14,9 +14,9 @@ func SelectEnvelope(before *State, e *v2.Event) *outbox.Envelope {
 		m := p.ProposalAccepted
 		switch m.GetControlKind() {
 		case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
-			kind, execID = outbox.RunCompleted, m.GetExecId()
+			kind, execID = outbox.ExecutionCompleted, m.GetExecId()
 		case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
-			kind, execID = outbox.RunFailed, m.GetExecId()
+			kind, execID = outbox.ExecutionFailed, m.GetExecId()
 		}
 	case *v2.Event_InteractionOpened:
 		m := p.InteractionOpened
@@ -56,19 +56,19 @@ func SelectEnvelope(before *State, e *v2.Event) *outbox.Envelope {
 		return nil
 	}
 	return &outbox.Envelope{
-		EnvelopeID:   outbox.ID(before.SessionID, e.GetSeq(), kind),
-		BusinessLine: before.Created.GetBusinessLine(),
-		EndUser:      before.Created.GetEndUser(),
-		SessionID:    before.SessionID,
-		Seq:          e.GetSeq(),
-		Kind:         kind,
-		RunID:        execID,
-		CallID:       callID,
-		Agent:        before.Target.GetTargetId(),
-		AgentVersion: before.Target.GetVersion(),
-		Reason:       reason,
-		ProposalID:   proposalID,
-		EffectID:     effectID,
+		EnvelopeID:    outbox.ID(before.SessionID, e.GetSeq(), kind),
+		BusinessLine:  before.Created.GetBusinessLine(),
+		EndUser:       before.Created.GetEndUser(),
+		SessionID:     before.SessionID,
+		Seq:           e.GetSeq(),
+		Kind:          kind,
+		ExecID:        execID,
+		CallID:        callID,
+		TargetID:      before.Target.GetTargetId(),
+		TargetVersion: before.Target.GetVersion(),
+		Reason:        reason,
+		ProposalID:    proposalID,
+		EffectID:      effectID,
 	}
 }
 

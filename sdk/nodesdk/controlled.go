@@ -29,8 +29,6 @@ type ControlledConfig struct {
 	Checker                                 adapter.ExecutionChecker
 	MaxCheckWindow                          time.Duration
 	Deduper                                 adapter.ReceiptDeduper
-	// AllowLegacyReadOnly permits legacy calls only for explicitly low-risk read-only capabilities.
-	AllowLegacyReadOnly bool
 }
 
 // SetControlled configures authorization for direct calls to ExecuteControlled.
@@ -104,7 +102,7 @@ func (e *Executor) executeControlled(ctx context.Context, call *v2.ControlledInv
 		return nil, ErrControlledRejected
 	}
 	c, ok := e.caps[cmd.Operation]
-	if !ok || c.Handler == nil || cmd.GetJson() == nil || cmd.Operation == ForgetCapability {
+	if !ok || c.Handler == nil || cmd.GetJson() == nil {
 		return nil, ErrControlledRejected
 	}
 	initial := rec.State

@@ -42,6 +42,7 @@ message NodeMessage {
     CallControl call_control = 9;
     PlaybackAck playback_ack = 10;
     ExecutionCheckRequest execution_check = 11;
+    ForgetSessionAck forget_ack = 12;
   }
 }
 
@@ -60,6 +61,7 @@ message GatewayMessage {
     StreamCancelled stream_cancelled = 11;
     ControlledInvoke controlled_invoke = 12;
     ExecutionCheckResponse execution_checked = 13;
+    ForgetSession forget_session = 14;
   }
 }
 
@@ -370,9 +372,19 @@ message DispatchReceiptBinding {
   string execution_jti = 5;
 }
 
+message ForgetSession {
+  string call_id = 1;
+  string session_id = 2;
+}
+
+message ForgetSessionAck {
+  string call_id = 1;
+}
+
 message InboxItem {
   oneof item {
-    Invoke legacy_invoke = 1;
+    Invoke invoke = 1;
     ControlledInvoke controlled_invoke = 2;
+    ForgetSession forget_session = 3;
   }
 }

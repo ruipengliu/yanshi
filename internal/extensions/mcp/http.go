@@ -37,8 +37,6 @@ type Handler struct {
 	RequireControlled bool
 	Source            capability.MCPSource
 	Token             string
-	// RestoreContext 恢复旁听引用的序号上界与可信页的预算，供既有连接器使用。
-	RestoreContext func(inv *capability.Invocation, sessionSeq uint64, maxToolResult int)
 }
 
 func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -58,8 +56,8 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == invokePath {
 		conn, _ := h.Source.(*mcpcap.Connector)
-		if h.RequireControlled || (conn != nil && conn.Controlled != nil && !conn.Controlled.AllowLegacyReadOnly) {
-			metrics.RecordControlledRejection("mcp", "legacy_blocked")
+		if h.RequireControlled || (conn != nil && conn.Controlled != nil) {
+			metrics.RecordControlledRejection("mcp", "uncontrolled_blocked")
 			http.Error(w, "MCP tools require controlled dispatch", http.StatusForbidden)
 			return
 		}
@@ -145,7 +143,7 @@ func (h Handler) invoke(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if !tool.Spec.ReadOnly || tool.Spec.Risk != v2.Risk_RISK_LOW {
-			metrics.RecordControlledRejection("mcp", "legacy_blocked")
+			metrics.RecordControlledRejection("mcp", "uncontrolled_blocked")
 			http.Error(w, "write MCP tools require controlled dispatch", http.StatusForbidden)
 			return
 		}
@@ -161,10 +159,7 @@ func (h Handler) invoke(w http.ResponseWriter, r *http.Request) {
 	}
 	inv := capability.Invocation{
 		BusinessLine: req.BusinessLine, EndUser: req.EndUser, SessionID: req.SessionID,
-		RunID: req.RunID, CallID: req.CallID, Arguments: req.Arguments,
-	}
-	if h.RestoreContext != nil {
-		h.RestoreContext(&inv, req.SessionSeq, req.MaxToolResult)
+		ExecID: req.ExecID, CallID: req.CallID, Arguments: req.Arguments,
 	}
 	result, err := invokeTool(r.Context(), target, inv)
 	writeResult(w, result, err)
@@ -210,7 +205,7 @@ func writeResult(w http.ResponseWriter, result capability.Result, err error) {
 		writeJSON(w, invokeResponse{Error: &message, IsToolError: capability.IsToolError(err)})
 		return
 	}
-	out := invokeResponse{Page: result.Page}
+	var out invokeResponse
 	for _, block := range result.Content {
 		data, err := protojson.Marshal(block)
 		if err != nil {
@@ -298,12 +293,6 @@ func (response invokeResponse) result() (capability.Result, error) {
 			return capability.Result{}, &capability.ToolError{Message: *response.Error}
 		}
 		return capability.Result{}, errors.New(*response.Error)
-	}
-	if len(response.Page) != 0 {
-		if _, err := (mcpcap.PageValidator{}).AttestedSegments(response.Page); err != nil || len(response.Content) != 0 {
-			return capability.Result{}, &capability.ToolError{Message: "适配器返回的旁听页无效"}
-		}
-		return capability.Result{Page: response.Page}, nil
 	}
 	var result capability.Result
 	for _, data := range response.Content {

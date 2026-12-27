@@ -136,3 +136,20 @@ tests:
         exp_alerts:
           - exp_labels: {cell: east, role: worker, severity: critical}
             exp_annotations: {summary: '运行时角色指标采集不可用'}
+  - name: 分片 SQL 连接池饱和告警
+    interval: 1m
+    input_series:
+      - series: 'yanshi_db_shard_pool_acquired_conns{job="yanshi",cell="east",shard="0"}'
+        values: '19x10'
+      - series: 'yanshi_db_shard_pool_max_conns{job="yanshi",cell="east",shard="0"}'
+        values: '20x10'
+      - series: 'yanshi_db_shard_pool_acquired_conns{job="yanshi",cell="east",shard="1"}'
+        values: '4x10'
+      - series: 'yanshi_db_shard_pool_max_conns{job="yanshi",cell="east",shard="1"}'
+        values: '20x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: YanshiShardPoolSaturated
+        exp_alerts:
+          - exp_labels: {cell: east, shard: "0", severity: warning}
+            exp_annotations: {summary: '单元 east 分片 0 SQL 连接池占用率超过 90%'}

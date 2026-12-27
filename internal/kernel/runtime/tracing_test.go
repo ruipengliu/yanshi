@@ -64,7 +64,7 @@ func TestExecutionTracing(t *testing.T) {
 					ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 					ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				})
 				if err != nil {
 					http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -139,14 +139,14 @@ func TestExecutionTracing(t *testing.T) {
 			for _, f := range fields {
 				got = append(got, f[tracing.FieldName].String()+"/"+f[tracing.FieldOutcome].String())
 			}
-			want := []string{"run.submit/ok", "queue.claim/ok"}
+			want := []string{"exec.submit/ok", "queue.claim/ok"}
 			switch tc {
 			case "handoff":
-				want = append(want, "run.attempt/handoff", "queue.claim/ok", "proposal.commit/ok", "run.attempt/done")
+				want = append(want, "exec.attempt/handoff", "queue.claim/ok", "proposal.commit/ok", "exec.attempt/done")
 			case "interrupt", "close":
-				want = append(want, "run.end/interrupted", "run.attempt/lost")
+				want = append(want, "exec.end/interrupted", "exec.attempt/lost")
 			default:
-				want = append(want, "proposal.commit/ok", "run.attempt/done")
+				want = append(want, "proposal.commit/ok", "exec.attempt/done")
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("spans = %v, want %v", got, want)
@@ -173,10 +173,10 @@ func tracedFields(t *testing.T, records []slog.Record, sid, execID string) []map
 	allowed := map[string]bool{
 		tracing.FieldTraceID: true, tracing.FieldSpanID: true, tracing.FieldParentSpanID: true, tracing.FieldName: true,
 		tracing.FieldStart: true, tracing.FieldDuration: true, tracing.FieldOutcome: true, tracing.FieldSession: true,
-		tracing.FieldRun: true, tracing.FieldAttempt: true, tracing.FieldWorker: true, tracing.FieldQueueWait: true,
+		tracing.FieldExec: true, tracing.FieldExecEpoch: true, tracing.FieldWorker: true, tracing.FieldQueueWait: true,
 		tracing.FieldFirstToken: true, tracing.FieldRetries: true, tracing.FieldKind: true, tracing.FieldCall: true,
 		tracing.FieldLinkTraceID: true, tracing.FieldTurn: true, tracing.FieldFirstDelta: true, tracing.FieldDeltas: true,
-		tracing.FieldExecEpoch: true, tracing.FieldBizVersion: true,
+		tracing.FieldBizVersion: true,
 	}
 	var fields []map[string]slog.Value
 	for _, rec := range records {
@@ -195,13 +195,13 @@ func tracedFields(t *testing.T, records []slog.Record, sid, execID string) []map
 			t.Fatalf("unexpected Session in %v", f)
 		}
 		if f[tracing.FieldName].String() == "queue.claim" {
-			if _, hasRun := f[tracing.FieldRun]; hasRun {
+			if _, hasRun := f[tracing.FieldExec]; hasRun {
 				t.Fatalf("claim has a Run ID: %v", f)
 			}
 			if _, hasTrace := f[tracing.FieldTraceID]; hasTrace {
 				t.Fatalf("claim has a trace ID: %v", f)
 			}
-		} else if f[tracing.FieldRun].String() != execID || f[tracing.FieldTraceID].String() != tracing.TraceID(execID) {
+		} else if f[tracing.FieldExec].String() != execID || f[tracing.FieldTraceID].String() != tracing.TraceID(execID) {
 			t.Fatalf("unexpected Run or trace ID in %v", f)
 		}
 		fields = append(fields, f)

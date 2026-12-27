@@ -124,7 +124,7 @@ func TestInteractionResponseEndpointAndVisibleStableSessions(t *testing.T) {
 	prop, err := krn.Service.SubmitProposal(t.Context(), sid1, &v2.Proposal{
 		ProposalId: "p-int-http", ExecId: res.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st1b.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{{
 			IntentId: "int-1", Kind: v2.EffectKind_EFFECT_KIND_INTERACTION,
 			Recipient: "u1", Resource: "interaction://u1/1", ParamsJson: interParams,

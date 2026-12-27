@@ -28,13 +28,12 @@ var (
 
 // ControlledConfig 只持有公钥验签器和在线复核入口。
 type ControlledConfig struct {
-	Verifier            adapter.ProofVerifier
-	ExecutionVerifier   adapter.ExecutionProofVerifier
-	Checker             adapter.ExecutionChecker
-	Deduper             adapter.ProofDeduper
-	Now                 func() time.Time
-	MaxCheckWindow      time.Duration
-	AllowLegacyReadOnly bool
+	Verifier          adapter.ProofVerifier
+	ExecutionVerifier adapter.ExecutionProofVerifier
+	Checker           adapter.ExecutionChecker
+	Deduper           adapter.ProofDeduper
+	Now               func() time.Time
+	MaxCheckWindow    time.Duration
 }
 
 type localCheck func(context.Context, *v2.ExecutionCheckRequest, service.ExecutionCaller) (*v2.ExecutionCheckResponse, error)
@@ -197,7 +196,7 @@ func (c *Connector) InvokeControlled(ctx context.Context, d *v2.ControlledDispat
 		return capability.Result{}, adapter.ErrReplayConflict
 	}
 	inv := capability.Invocation{
-		BusinessLine: cmd.BusinessLine, EndUser: cmd.EndUser, SessionID: cmd.SessionId, RunID: cmd.ExecId, CallID: req.EffectId,
+		BusinessLine: cmd.BusinessLine, EndUser: cmd.EndUser, SessionID: cmd.SessionId, ExecID: cmd.ExecId, CallID: req.EffectId,
 		Arguments: string(cmd.GetJson().GetParamsJson()), State: &session.State{Seq: cmd.SessionSeq},
 	}
 	// 复核窗口只限制启动时刻。解析引用也会耗时，实际发送前再检查一次。

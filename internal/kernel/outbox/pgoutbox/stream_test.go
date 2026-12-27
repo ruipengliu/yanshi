@@ -29,7 +29,7 @@ func beginOutbox(t *testing.T, pool *pgxpool.Pool) pgx.Tx {
 
 func insertOutbox(t *testing.T, tx pgx.Tx, sid string, seq uint64) outbox.Envelope {
 	t.Helper()
-	e := outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, outbox.RunCompleted), BusinessLine: "bl", SessionID: sid, Seq: seq, Kind: outbox.RunCompleted}
+	e := outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, outbox.ExecutionCompleted), BusinessLine: "bl", SessionID: sid, Seq: seq, Kind: outbox.ExecutionCompleted}
 	if err := pgoutbox.Insert(context.Background(), tx, []outbox.Envelope{e}); err != nil {
 		t.Fatal(err)
 	}

@@ -146,7 +146,7 @@ func (m *MemInbox) notify(key nodeKey) {
 }
 
 func (m *MemInbox) Put(ctx context.Context, endUser, nodeID string, inv *v2.Invoke) error {
-	return m.PutItem(ctx, endUser, nodeID, &v2.InboxItem{Item: &v2.InboxItem_LegacyInvoke{LegacyInvoke: inv}})
+	return m.PutItem(ctx, endUser, nodeID, &v2.InboxItem{Item: &v2.InboxItem_Invoke{Invoke: inv}})
 }
 
 func (m *MemInbox) PutItem(_ context.Context, endUser, nodeID string, item *v2.InboxItem) error {
@@ -210,7 +210,7 @@ func (m *MemInbox) remove(endUser, nodeID, callID string, dropEmptyVersion bool)
 }
 
 func (m *MemInbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error) {
-	return LegacyPending(m.PendingItems(ctx, endUser, nodeID))
+	return DirectPending(m.PendingItems(ctx, endUser, nodeID))
 }
 
 func (m *MemInbox) PendingItems(_ context.Context, endUser, nodeID string) ([]*v2.InboxItem, uint64, error) {

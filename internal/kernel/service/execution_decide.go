@@ -39,8 +39,13 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	if st == nil || st.Created == nil {
 		return nil, ErrNotFound
 	}
-	if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
-		return nil, err
+	validSums, liveChecked, sumErr := s.validSummariesLive(ctx, st)
+	if !liveChecked {
+		if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
+			return nil, err
+		}
+	} else if sumErr != nil {
+		return nil, sumErr
 	}
 	exec := st.Executions.Get(execID)
 	if st.Closed != nil || exec == nil || !exec.Active || exec.ConsumedSeq > st.Seq || !executionSourceRunOpen(st, exec) {
@@ -77,7 +82,7 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	for _, cap := range opts.Capabilities {
 		req.Capabilities = append(req.Capabilities, proto.CloneOf(cap))
 	}
-	facts, err := executionFacts(ctx, s.Store.Log, st.SessionID, req.ConsumedSeq, req.FactsThrough)
+	facts, err := executionFactsFromState(ctx, s.Store.Log, st, st.SessionID, req.ConsumedSeq, req.FactsThrough)
 	if err != nil {
 		return nil, err
 	}
@@ -86,9 +91,13 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	if err != nil {
 		return nil, err
 	}
-	req.ValidSummaries, err = s.validSummaries(ctx, st)
-	if err != nil {
-		return nil, err
+	if liveChecked {
+		req.ValidSummaries = validSums
+	} else {
+		req.ValidSummaries, err = s.validSummaries(ctx, st)
+		if err != nil {
+			return nil, err
+		}
 	}
 	req.EffectResults, err = s.populateEffectResultViews(ctx, st, req.NewFacts)
 	if err != nil {
@@ -121,9 +130,6 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 		if err != nil {
 			return nil, err
 		}
-	}
-	if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
-		return nil, err
 	}
 	return req, nil
 }

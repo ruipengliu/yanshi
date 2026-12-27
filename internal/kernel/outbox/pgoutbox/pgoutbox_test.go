@@ -29,7 +29,7 @@ func TestTransactionMetadata(t *testing.T) {
 		var envelopes []outbox.Envelope
 		var events []*v2.Event
 		for seq := uint64(1); seq <= 2; seq++ {
-			envelopes = append(envelopes, outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, outbox.RunCompleted), BusinessLine: "bl", SessionID: sid, Seq: seq, Kind: outbox.RunCompleted})
+			envelopes = append(envelopes, outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, outbox.ExecutionCompleted), BusinessLine: "bl", SessionID: sid, Seq: seq, Kind: outbox.ExecutionCompleted})
 			events = append(events, &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
 				ExecId: "r", ExecEpoch: 1, ProposalId: "p", StateRev: 1,
 				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,

@@ -66,7 +66,7 @@ func TestOTLPExporterFlushesZeroPIISpans(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := NewWithExporter(nil, exp)
-	s := tr.Start(EffectDispatch, Session("s1"), Run("r1"), EffectID("eff_1"), Count(Retries, 2))
+	s := tr.Start(EffectDispatch, Session("s1"), Exec("r1"), EffectID("eff_1"), Count(Retries, 2))
 	s.End(Error)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -172,11 +172,11 @@ func TestOTLPRemoteRunAutoLinkAndMetrics(t *testing.T) {
 		t.Fatal("ExtractHTTP failed")
 	}
 	// 直接在 StartWithRemote 传入 Run。
-	s1, _ := tr.StartWithRemote(ctx, RunSubmit, Session("s1"), Run("exec_direct"))
+	s1, _ := tr.StartWithRemote(ctx, ExecSubmit, Session("s1"), Exec("exec_direct"))
 	s1.End(OK)
 	// 在 StartWithRemote 之后通过 Set 补录 Run。
-	s2, _ := tr.StartWithRemote(ctx, RunSubmit, Session("s2"))
-	s2.Set(Run("exec_later"))
+	s2, _ := tr.StartWithRemote(ctx, ExecSubmit, Session("s2"))
+	s2.Set(Exec("exec_later"))
 	child := s2.Child(ModelCall)
 	child.End(OK)
 	s2.End(OK)

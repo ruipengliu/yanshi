@@ -14,8 +14,16 @@ spec:
     spec:
       automountServiceAccountToken: false
       restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: migrate
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
           image: yanshi
           args: ["migrate"]
           # 与各角色同一份分片配置：逐片迁移并初始化 shard_identity，全部片成功才算完成。

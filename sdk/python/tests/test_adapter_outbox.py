@@ -302,19 +302,18 @@ def test_outbox_client_and_async_consumer() -> None:
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             if self.path.startswith("/v2/outbox/partitions?"):
-                body = {"partitions": [{"handle": "p0", "recovery_token": "rt0"}]}
+                body = {"partitions": [{"handle": "p0", "recoveryToken": "rt0"}]}
             elif "/events?" in self.path:
-                # Emit snake_case matching Go protojson UseProtoNames: true.
                 body = {
                     "events": [
                         {
-                            "envelope_id": "env1",
-                            "session_id": "s1",
+                            "envelopeId": "env1",
+                            "sessionId": "s1",
                             "kind": "output_delivered",
-                            "business_line": "bl",
+                            "businessLine": "bl",
                         }
                     ],
-                    "next_token": "tok2",
+                    "nextToken": "tok2",
                 }
             else:
                 body = {"events": []}

@@ -31,65 +31,39 @@ func New(pool *pgxpool.Pool, clk clock.Clock, deleted lifecycle.Deletions) (*eff
 	return effect.NewLedger(b, clk, deleted), effect.NewProposals(proposals{b}, clk, deleted)
 }
 
-type txKey struct{}
-
-// txState 记录同一事务内已验证的隔离级别与已持锁且通过墓碑/围栏校验的会话，
-// 避免同一事务内重复执行 SHOW transaction_isolation、advisory lock 与墓碑查询。
-type txState struct {
-	verifiedIsolation bool
-	lockedSessions    map[string]bool
-}
-
-type scope struct {
-	pool  *pgxpool.Pool
-	tx    pgx.Tx
-	state *txState
-}
-
 // WithTx 让提案接受、效果转移和事件调用共用同一个 Session 的事务。
 // 调用方必须将任一步失败视为整体失败并回滚。
 func WithTx(ctx context.Context, pool *pgxpool.Pool, tx pgx.Tx) context.Context {
-	if prev, ok := ctx.Value(txKey{}).(scope); ok && prev.pool == pool && prev.tx == tx && prev.state != nil {
-		return ctx
-	}
-	return context.WithValue(pg.WithTx(ctx, pool, tx), txKey{}, scope{
-		pool:  pool,
-		tx:    tx,
-		state: &txState{},
-	})
+	return pg.WithTx(ctx, pool, tx)
 }
 
 func (b backend) inTx(ctx context.Context, f func(context.Context, pgx.Tx) error) error {
-	if err := pg.CheckPool(ctx, b.pool); err != nil {
+	tx, joined, err := pg.Tx(ctx, b.pool)
+	if err != nil {
 		return err
 	}
-	if s, ok := ctx.Value(txKey{}).(scope); ok {
-		if s.pool != b.pool {
-			return fmt.Errorf("pgeffect: transaction belongs to another pool")
-		}
-		if s.state == nil || !s.state.verifiedIsolation {
+	if joined {
+		state := pg.SessionState(ctx, b.pool)
+		if state == nil || !state.ReadCommittedVerified {
 			var isolation string
-			if err := s.tx.QueryRow(ctx, "SHOW transaction_isolation").Scan(&isolation); err != nil {
+			if err := tx.QueryRow(ctx, "SHOW transaction_isolation").Scan(&isolation); err != nil {
 				return err
 			}
 			if isolation != "read committed" {
 				return fmt.Errorf("pgeffect: session writes require read committed isolation")
 			}
-			if s.state != nil {
-				s.state.verifiedIsolation = true
+			if state != nil {
+				state.ReadCommittedVerified = true
 			}
 		}
-		return f(ctx, s.tx)
-	}
-	if pg.CheckPool(ctx, nil) != nil {
-		return fmt.Errorf("pgeffect: use WithTx to join the session transaction")
+		return f(ctx, tx)
 	}
 	return pgx.BeginTxFunc(ctx, b.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		return f(context.WithValue(pg.WithTx(ctx, b.pool, tx), txKey{}, scope{
-			pool:  b.pool,
-			tx:    tx,
-			state: &txState{verifiedIsolation: true},
-		}), tx)
+		txCtx := pg.WithTx(ctx, b.pool, tx)
+		if state := pg.SessionState(txCtx, b.pool); state != nil {
+			state.ReadCommittedVerified = true
+		}
+		return f(txCtx, tx)
 	})
 }
 
@@ -100,20 +74,19 @@ type txDeletions struct {
 }
 
 func (d txDeletions) Get(ctx context.Context, sid string) (*lifecycle.Tombstone, error) {
-	s, ok := ctx.Value(txKey{}).(scope)
-	if !ok {
-		return d.Deletions.Get(ctx, sid)
-	}
-	if s.pool == d.pool && s.state != nil && s.state.lockedSessions[sid] {
-		// 本事务已持有 sid 的 443447 事务锁且确认无墓碑，并发清扫者须等待本事务提交后才会清扫。
-		return nil, lifecycle.ErrNotFound
-	}
-	r, err := d.reader(ctx)
+	tx, joined, err := pg.Tx(ctx, d.pool)
 	if err != nil {
 		return nil, err
 	}
+	if !joined {
+		return d.Deletions.Get(ctx, sid)
+	}
+	if state := pg.SessionState(ctx, d.pool); state != nil && state.LiveSessions[sid] {
+		// 本事务已持有统一会话锁且确认无墓碑，并发清扫者须等待本事务提交后才会清扫。
+		return nil, lifecycle.ErrNotFound
+	}
 	var gone bool
-	err = r.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`, sid).Scan(&gone)
+	err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $1)`, sid).Scan(&gone)
 	if err == nil && !gone {
 		return nil, lifecycle.ErrNotFound
 	}
@@ -125,31 +98,24 @@ type rowReader interface {
 }
 
 func (b backend) reader(ctx context.Context) (rowReader, error) {
-	if err := pg.CheckPool(ctx, b.pool); err != nil {
+	tx, joined, err := pg.Tx(ctx, b.pool)
+	if err != nil {
 		return nil, err
 	}
-	if s, ok := ctx.Value(txKey{}).(scope); ok && s.pool == b.pool {
-		return s.tx, nil
-	}
-	if pg.CheckPool(ctx, nil) != nil {
-		return nil, fmt.Errorf("pgeffect: use WithTx to read in the session transaction")
+	if joined {
+		return tx, nil
 	}
 	return b.pool, nil
 }
 
-// 创建与清扫使用同一 Session 锁；外部事务中的插入尚未提交时，Janitor 也必须等到它可见后再清扫。
+// 创建与清扫使用统一会话锁（443447）；外部事务中的插入尚未提交时，Janitor 也必须等到它可见后再清扫。
 // 先标墓碑再清扫，所以先拿到锁的清扫者结束后，创建者会读到墓碑并拒绝插入。
-const lockSession = `SELECT pg_advisory_xact_lock(hashtextextended($1, 443447))`
-
-func lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) error {
-	var state *txState
-	if s, ok := ctx.Value(txKey{}).(scope); ok && s.state != nil {
-		state = s.state
-		if state.lockedSessions[sid] {
-			return nil
-		}
+func (b backend) lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) error {
+	state := pg.SessionState(ctx, b.pool)
+	if state != nil && state.LiveSessions[sid] {
+		return nil
 	}
-	if _, err := tx.Exec(ctx, lockSession, sid); err != nil {
+	if err := pg.LockSession(ctx, b.pool, tx, sid); err != nil {
 		return err
 	}
 	// 必须在取得事务锁后的新语句中检查墓碑与围栏，确保 READ COMMITTED 下看到持锁等待期间提交的状态。
@@ -173,10 +139,10 @@ func lockLiveSession(ctx context.Context, tx pgx.Tx, sid string) error {
 		return effect.ErrDeleted
 	}
 	if state != nil {
-		if state.lockedSessions == nil {
-			state.lockedSessions = make(map[string]bool)
+		if state.LiveSessions == nil {
+			state.LiveSessions = make(map[string]bool)
 		}
-		state.lockedSessions[sid] = true
+		state.LiveSessions[sid] = true
 	}
 	return nil
 }
@@ -254,13 +220,21 @@ func nullableBytes(s string) []byte {
 	return []byte(s)
 }
 
+func uint64EpochArg(v uint64) (int64, error) {
+	if v > math.MaxInt64 {
+		return 0, effect.ErrInvalid
+	}
+	return int64(v), nil
+}
+
 func (b backend) Insert(ctx context.Context, e effect.Effect) error {
 	return b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := lockLiveSession(ctx, tx, e.SessionID); err != nil {
+		if err := b.lockLiveSession(ctx, tx, e.SessionID); err != nil {
 			return err
 		}
-		if e.ApprovalRevocationEpoch > math.MaxInt64 {
-			return effect.ErrInvalid
+		revEpoch, err := uint64EpochArg(e.ApprovalRevocationEpoch)
+		if err != nil {
+			return err
 		}
 		tag, err := pg.Exec(ctx, b.pool, `INSERT INTO effects (`+columns+`)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
@@ -268,7 +242,7 @@ func (b backend) Insert(ctx context.Context, e effect.Effect) error {
 			e.SessionID, e.EffectID, e.ExecID, e.AdapterID, e.CapabilityID, e.CapabilityVersion,
 			e.IdempotencyMode, int64(e.IdempotencyWindowSeconds), e.ReconcileMode, e.CancelMode, e.DispatchStage,
 			e.OutcomeKnowledge, e.CancelDisposition, e.ParamsSHA256, e.ProjectionSHA256, e.ApprovalProofID,
-			e.ApprovalProofToken, e.ApprovalApprover, int64(e.ApprovalRevocationEpoch),
+			e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
 			e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, e.Recipient, e.Resource, e.CompensationOf, e.TargetEffectID,
 			e.ReconcileUntil, e.AcceptsLateEvidence, e.UpdatedAt, e.CreatedAt,
 			e.ProposalID, nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto),
@@ -307,7 +281,7 @@ func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effe
 		if !validPGText(key.SessionID, key.EffectID) {
 			return effect.ErrNotFound
 		}
-		if err := lockLiveSession(ctx, tx, key.SessionID); err != nil {
+		if err := b.lockLiveSession(ctx, tx, key.SessionID); err != nil {
 			return err
 		}
 		e, err := scanEffect(tx.QueryRow(ctx, `SELECT `+columns+` FROM effects WHERE session_id=$1 AND effect_id=$2 FOR UPDATE`, key.SessionID, key.EffectID))
@@ -335,35 +309,56 @@ func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effe
 		}); err != nil {
 			return err
 		}
-		if receiptID != "" {
-			if _, err = pg.Exec(ctx, b.pool, `INSERT INTO effect_receipts
-				(session_id,effect_id,receiver_receipt_id,dispatch_epoch,outcome_knowledge,cancel_disposition,evidence_ref,created_at)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, key.SessionID, key.EffectID, receiptID, receipt.DispatchEpoch,
-				receipt.Outcome, receipt.Cancel, receipt.EvidenceRef, at); err != nil {
-				return err
-			}
+		changed := e != before
+		revEpoch, err := uint64EpochArg(e.ApprovalRevocationEpoch)
+		if changed && err != nil {
+			return err
 		}
-		if e != before {
-			if e.ApprovalRevocationEpoch > math.MaxInt64 {
-				return effect.ErrInvalid
-			}
-			_, err = pg.Exec(ctx, b.pool, `UPDATE effects SET dispatch_stage=$3,outcome_knowledge=$4,cancel_disposition=$5,
-				approval_proof_id=$6,approval_proof_token=$7,approval_approver=$8,approval_revocation_epoch=$9,
-				approval_consumed=$10,delivery_no=$11,dispatch_epoch=$12,next_reconcile_at=$13,
-				reconcile_lease_until=$14,dispatched_at=$15,updated_at=$16,last_retry_claim=$17,
-				params_json=$18,safety_projection_proto=$19,target_effect_id=$20,
-				authorization_epoch=$21,execution_proof_id=$22,execution_proof_expires_at=$23,consumed_delivery_no=$24,
-				prepared_command=$25,display_manifest_jcs=$26,resource_version=$27 WHERE session_id=$1 AND effect_id=$2`,
+		const insertReceiptSQL = `INSERT INTO effect_receipts
+			(session_id,effect_id,receiver_receipt_id,dispatch_epoch,outcome_knowledge,cancel_disposition,evidence_ref,created_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`
+		const updateEffectSQL = `UPDATE effects SET dispatch_stage=$3,outcome_knowledge=$4,cancel_disposition=$5,
+			approval_proof_id=$6,approval_proof_token=$7,approval_approver=$8,approval_revocation_epoch=$9,
+			approval_consumed=$10,delivery_no=$11,dispatch_epoch=$12,next_reconcile_at=$13,
+			reconcile_lease_until=$14,dispatched_at=$15,updated_at=$16,last_retry_claim=$17,
+			params_json=$18,safety_projection_proto=$19,target_effect_id=$20,
+			authorization_epoch=$21,execution_proof_id=$22,execution_proof_expires_at=$23,consumed_delivery_no=$24,
+			prepared_command=$25,display_manifest_jcs=$26,resource_version=$27 WHERE session_id=$1 AND effect_id=$2`
+		if receiptID != "" && changed {
+			batch := &pgx.Batch{}
+			batch.Queue(insertReceiptSQL, key.SessionID, key.EffectID, receiptID, receipt.DispatchEpoch,
+				receipt.Outcome, receipt.Cancel, receipt.EvidenceRef, at)
+			batch.Queue(updateEffectSQL,
 				e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition,
-				e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, int64(e.ApprovalRevocationEpoch),
+				e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
 				e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, nullable(e.NextReconcileAt), nullable(e.ReconcileLeaseUntil),
 				nullable(e.DispatchedAt), e.UpdatedAt, e.LastRetryClaim,
 				nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto), e.TargetEffectID,
 				e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
 				nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
+			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+		} else if receiptID != "" {
+			if _, err = tx.Exec(ctx, insertReceiptSQL, key.SessionID, key.EffectID, receiptID, receipt.DispatchEpoch,
+				receipt.Outcome, receipt.Cancel, receipt.EvidenceRef, at); err != nil {
+				return err
+			}
+		} else if changed {
+			_, err = tx.Exec(ctx, updateEffectSQL,
+				e.SessionID, e.EffectID, e.DispatchStage, e.OutcomeKnowledge, e.CancelDisposition,
+				e.ApprovalProofID, e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
+				e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, nullable(e.NextReconcileAt), nullable(e.ReconcileLeaseUntil),
+				nullable(e.DispatchedAt), e.UpdatedAt, e.LastRetryClaim,
+				nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto), e.TargetEffectID,
+				e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
+				nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
+			if err != nil {
+				return err
+			}
 		}
 		result = e
-		return err
+		return nil
 	})
 	return result, err
 }
@@ -429,14 +424,16 @@ func (b backend) deleteSession(ctx context.Context, sid, table string) error {
 		_, err := pg.Exec(ctx, b.pool, `DELETE FROM `+table+` WHERE session_id=$1`, sid)
 		return err
 	}
-	if pg.CheckPool(ctx, nil) != nil {
-		if _, err := pg.Exec(ctx, b.pool, lockSession, sid); err != nil {
+	if tx, joined, err := pg.Tx(ctx, b.pool); err != nil {
+		return err
+	} else if joined {
+		if err := pg.LockSession(ctx, b.pool, tx, sid); err != nil {
 			return err
 		}
 		return del(ctx)
 	}
 	return b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, lockSession, sid); err != nil {
+		if err := pg.LockSession(ctx, b.pool, tx, sid); err != nil {
 			return err
 		}
 		return del(ctx)
@@ -467,22 +464,241 @@ func (p proposals) GetProposalReceipt(ctx context.Context, sid, id string) (effe
 	return scanProposal(ctx, r, sid, id)
 }
 
-func (p proposals) PutProposalReceipt(ctx context.Context, in effect.ProposalReceipt) (effect.ProposalReceipt, error) {
+func (b backend) InsertMany(ctx context.Context, rows []effect.Effect) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	if len(rows) == 1 {
+		return b.Insert(ctx, rows[0])
+	}
+	return b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		seen := make(map[string]bool, 1)
+		for _, e := range rows {
+			if _, err := uint64EpochArg(e.ApprovalRevocationEpoch); err != nil {
+				return err
+			}
+			if !seen[e.SessionID] {
+				seen[e.SessionID] = true
+				if err := b.lockLiveSession(ctx, tx, e.SessionID); err != nil {
+					return err
+				}
+			}
+		}
+		batch := &pgx.Batch{}
+		for _, e := range rows {
+			revEpoch, err := uint64EpochArg(e.ApprovalRevocationEpoch)
+			if err != nil {
+				return err
+			}
+			batch.Queue(`INSERT INTO effects (`+columns+`)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
+					NULL,$27,0,0,NULL,$28,NULL,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40) ON CONFLICT DO NOTHING`,
+				e.SessionID, e.EffectID, e.ExecID, e.AdapterID, e.CapabilityID, e.CapabilityVersion,
+				e.IdempotencyMode, int64(e.IdempotencyWindowSeconds), e.ReconcileMode, e.CancelMode, e.DispatchStage,
+				e.OutcomeKnowledge, e.CancelDisposition, e.ParamsSHA256, e.ProjectionSHA256, e.ApprovalProofID,
+				e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
+				e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, e.Recipient, e.Resource, e.CompensationOf, e.TargetEffectID,
+				e.ReconcileUntil, e.AcceptsLateEvidence, e.UpdatedAt, e.CreatedAt,
+				e.ProposalID, nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto),
+				e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
+				nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
+		}
+		br := tx.SendBatch(ctx, batch)
+		defer func() { _ = br.Close() }()
+		for range rows {
+			tag, err := br.Exec()
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return effect.ErrConflict
+			}
+		}
+		return br.Close()
+	})
+}
+
+const insertProposalCTE = `WITH ins AS (
+	INSERT INTO proposal_receipts
+		(session_id,proposal_id,proposal_digest,accepted_seq,result_json,created_at)
+	VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING
+	RETURNING proposal_digest,accepted_seq,result_json,created_at
+)
+SELECT proposal_digest,accepted_seq,result_json,created_at FROM ins
+UNION ALL
+SELECT proposal_digest,accepted_seq,result_json,created_at FROM proposal_receipts
+WHERE session_id=$1 AND proposal_id=$2 AND NOT EXISTS (SELECT 1 FROM ins)`
+
+const insertEffectSQL = `INSERT INTO effects (` + columns + `)
+	VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,
+		NULL,$27,0,0,NULL,$28,NULL,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40) ON CONFLICT DO NOTHING`
+
+func (b backend) InsertWithProposalReceipt(ctx context.Context, other effect.ProposalReceipts, rows []effect.Effect, in effect.ProposalReceipt) (effect.ProposalReceipt, bool, error) {
+	otherP, ok := other.(proposals)
+	if !ok || otherP.pool != b.pool {
+		return effect.ProposalReceipt{}, false, nil
+	}
 	var out effect.ProposalReceipt
-	err := p.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
-		if err := lockLiveSession(ctx, tx, in.SessionID); err != nil {
+	err := b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		seen := make(map[string]bool, 1)
+		seen[in.SessionID] = true
+		if err := b.lockLiveSession(ctx, tx, in.SessionID); err != nil {
 			return err
 		}
-		_, err := pg.Exec(ctx, p.pool, `INSERT INTO proposal_receipts
-			(session_id,proposal_id,proposal_digest,accepted_seq,result_json,created_at)
-			VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
-			in.SessionID, in.ProposalID, in.ProposalDigest, in.AcceptedSeq, in.ResultJSON, in.CreatedAt)
+		for _, e := range rows {
+			if _, err := uint64EpochArg(e.ApprovalRevocationEpoch); err != nil {
+				return err
+			}
+			if !seen[e.SessionID] {
+				seen[e.SessionID] = true
+				if err := b.lockLiveSession(ctx, tx, e.SessionID); err != nil {
+					return err
+				}
+			}
+		}
+		batch := &pgx.Batch{}
+		batch.Queue(insertProposalCTE, in.SessionID, in.ProposalID, in.ProposalDigest, in.AcceptedSeq, in.ResultJSON, in.CreatedAt)
+		for _, e := range rows {
+			revEpoch, err := uint64EpochArg(e.ApprovalRevocationEpoch)
+			if err != nil {
+				return err
+			}
+			batch.Queue(insertEffectSQL,
+				e.SessionID, e.EffectID, e.ExecID, e.AdapterID, e.CapabilityID, e.CapabilityVersion,
+				e.IdempotencyMode, int64(e.IdempotencyWindowSeconds), e.ReconcileMode, e.CancelMode, e.DispatchStage,
+				e.OutcomeKnowledge, e.CancelDisposition, e.ParamsSHA256, e.ProjectionSHA256, e.ApprovalProofID,
+				e.ApprovalProofToken, e.ApprovalApprover, revEpoch,
+				e.ApprovalConsumed, e.DeliveryNo, e.DispatchEpoch, e.Recipient, e.Resource, e.CompensationOf, e.TargetEffectID,
+				e.ReconcileUntil, e.AcceptsLateEvidence, e.UpdatedAt, e.CreatedAt,
+				e.ProposalID, nullableBytes(e.ParamsJSON), nullableBytes(e.SafetyProjectionProto),
+				e.AuthorizationEpoch, e.ExecutionProofID, nullable(e.ExecutionProofExpiresAt), e.ConsumedDeliveryNo,
+				nullableBytes(e.PreparedCommand), nullableBytes(e.DisplayManifestJCS), e.ResourceVersion)
+		}
+		br := tx.SendBatch(ctx, batch)
+		defer func() { _ = br.Close() }()
+		out = effect.ProposalReceipt{SessionID: in.SessionID, ProposalID: in.ProposalID}
+		err := br.QueryRow().Scan(&out.ProposalDigest, &out.AcceptedSeq, &out.ResultJSON, &out.CreatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return effect.ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
-		out, err = scanProposal(ctx, tx, in.SessionID, in.ProposalID)
-		if err == nil && out.ProposalDigest != in.ProposalDigest {
+		out.CreatedAt = out.CreatedAt.UTC()
+		if out.ProposalDigest != in.ProposalDigest {
+			return effect.ErrProposalDigestConflict
+		}
+		for range rows {
+			tag, err := br.Exec()
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				return effect.ErrConflict
+			}
+		}
+		return br.Close()
+	})
+	return out, true, err
+}
+
+func (b backend) CompleteOutputFast(ctx context.Context, expected, updated effect.Effect, receiptID string, now time.Time) error {
+	revEpoch, err := uint64EpochArg(expected.ApprovalRevocationEpoch)
+	if err != nil {
+		return err
+	}
+	if _, err := uint64EpochArg(updated.ApprovalRevocationEpoch); err != nil {
+		return err
+	}
+	return b.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if !validPGText(expected.SessionID, expected.EffectID, receiptID) {
+			return effect.ErrNotFound
+		}
+		if err := b.lockLiveSession(ctx, tx, expected.SessionID); err != nil {
+			return err
+		}
+		var found, inserted bool
+		err := tx.QueryRow(ctx, `WITH cur AS (
+			SELECT 1 FROM effects WHERE session_id=$1 AND effect_id=$2 FOR UPDATE
+		), upd AS (
+			UPDATE effects SET
+				dispatch_stage='dispatch_started', outcome_knowledge='succeeded', cancel_disposition='none',
+				approval_proof_token='', delivery_no=$47, dispatch_epoch=$48,
+				next_reconcile_at=NULL, reconcile_lease_until=NULL, dispatched_at=$49, updated_at=$50,
+				params_json=NULL, safety_projection_proto=NULL, prepared_command=NULL, display_manifest_jcs=NULL
+			WHERE session_id=$1 AND effect_id=$2
+				AND EXISTS (SELECT 1 FROM cur)
+				AND NOT EXISTS (SELECT 1 FROM effect_receipts WHERE session_id=$1 AND effect_id=$2 AND receiver_receipt_id=$46)
+				AND exec_id=$3 AND adapter_id=$4 AND capability_id=$5 AND capability_version=$6
+				AND idempotency_mode=$7 AND idempotency_window_seconds=$8 AND reconcile_mode=$9 AND cancel_mode=$10
+				AND dispatch_stage=$11 AND outcome_knowledge=$12 AND cancel_disposition=$13
+				AND params_sha256=$14 AND projection_sha256=$15 AND approval_proof_id=$16
+				AND approval_proof_token=$17 AND approval_approver=$18 AND approval_revocation_epoch=$19
+				AND approval_consumed=$20 AND delivery_no=$21 AND dispatch_epoch=$22
+				AND recipient=$23 AND resource=$24 AND compensation_of=$25 AND target_effect_id=$26
+				AND next_reconcile_at IS NOT DISTINCT FROM $27 AND reconcile_until=$28
+				AND reconcile_claim=$29 AND last_retry_claim=$30
+				AND reconcile_lease_until IS NOT DISTINCT FROM $31 AND accepts_late_evidence=$32
+				AND dispatched_at IS NOT DISTINCT FROM $33 AND updated_at=$34 AND created_at=$35
+				AND proposal_id=$36 AND params_json IS NOT DISTINCT FROM $37
+				AND safety_projection_proto IS NOT DISTINCT FROM $38
+				AND authorization_epoch=$39 AND execution_proof_id=$40
+				AND execution_proof_expires_at IS NOT DISTINCT FROM $41 AND consumed_delivery_no=$42
+				AND prepared_command IS NOT DISTINCT FROM $43 AND display_manifest_jcs IS NOT DISTINCT FROM $44
+				AND resource_version=$45
+			RETURNING 1
+		), ins_rec AS (
+			INSERT INTO effect_receipts
+				(session_id,effect_id,receiver_receipt_id,dispatch_epoch,outcome_knowledge,cancel_disposition,evidence_ref,created_at)
+			SELECT $1,$2,$46,$48,'succeeded','none','',$50 FROM upd
+			RETURNING 1
+		)
+		SELECT EXISTS (SELECT 1 FROM cur), EXISTS (SELECT 1 FROM ins_rec)`,
+			expected.SessionID, expected.EffectID, expected.ExecID, expected.AdapterID, expected.CapabilityID, expected.CapabilityVersion,
+			expected.IdempotencyMode, int64(expected.IdempotencyWindowSeconds), expected.ReconcileMode, expected.CancelMode,
+			expected.DispatchStage, expected.OutcomeKnowledge, expected.CancelDisposition,
+			expected.ParamsSHA256, expected.ProjectionSHA256, expected.ApprovalProofID,
+			expected.ApprovalProofToken, expected.ApprovalApprover, revEpoch,
+			expected.ApprovalConsumed, expected.DeliveryNo, expected.DispatchEpoch,
+			expected.Recipient, expected.Resource, expected.CompensationOf, expected.TargetEffectID,
+			nullable(expected.NextReconcileAt), expected.ReconcileUntil,
+			expected.ReconcileClaim, expected.LastRetryClaim,
+			nullable(expected.ReconcileLeaseUntil), expected.AcceptsLateEvidence,
+			nullable(expected.DispatchedAt), expected.UpdatedAt, expected.CreatedAt,
+			expected.ProposalID, nullableBytes(expected.ParamsJSON), nullableBytes(expected.SafetyProjectionProto),
+			expected.AuthorizationEpoch, expected.ExecutionProofID, nullable(expected.ExecutionProofExpiresAt), expected.ConsumedDeliveryNo,
+			nullableBytes(expected.PreparedCommand), nullableBytes(expected.DisplayManifestJCS), expected.ResourceVersion,
+			receiptID, updated.DeliveryNo, updated.DispatchEpoch, nullable(updated.DispatchedAt), now).
+			Scan(&found, &inserted)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return effect.ErrNotFound
+		}
+		if !inserted {
 			return effect.ErrConflict
+		}
+		return nil
+	})
+}
+
+func (p proposals) PutProposalReceipt(ctx context.Context, in effect.ProposalReceipt) (effect.ProposalReceipt, error) {
+	var out effect.ProposalReceipt
+	err := p.inTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		if err := p.lockLiveSession(ctx, tx, in.SessionID); err != nil {
+			return err
+		}
+		out = effect.ProposalReceipt{SessionID: in.SessionID, ProposalID: in.ProposalID}
+		err := tx.QueryRow(ctx, insertProposalCTE,
+			in.SessionID, in.ProposalID, in.ProposalDigest, in.AcceptedSeq, in.ResultJSON, in.CreatedAt).
+			Scan(&out.ProposalDigest, &out.AcceptedSeq, &out.ResultJSON, &out.CreatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return effect.ErrNotFound
+		}
+		out.CreatedAt = out.CreatedAt.UTC()
+		if err == nil && out.ProposalDigest != in.ProposalDigest {
+			return effect.ErrProposalDigestConflict
 		}
 		return err
 	})

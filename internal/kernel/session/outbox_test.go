@@ -38,8 +38,8 @@ func TestSelectEnvelope(t *testing.T) {
 		kind                             outbox.Kind
 		run, call, proposal, effect, rsn string
 	}{
-		{"completed", base(), completed("r1", 1), outbox.RunCompleted, "r1", "", "", "", ""},
-		{"failed", base(), failed("r1", 1), outbox.RunFailed, "r1", "", "", "", ""},
+		{"completed", base(), completed("r1", 1), outbox.ExecutionCompleted, "r1", "", "", "", ""},
+		{"failed", base(), failed("r1", 1), outbox.ExecutionFailed, "r1", "", "", "", ""},
 		{"approval", base(proposalAccept(1, "c")), &v2.Event{Payload: &v2.Event_ApprovalRequested{ApprovalRequested: &v2.ApprovalRequested{ExecId: "r1", ExecEpoch: 1, EffectId: "c", Deadline: timestamppb.New(time.Unix(1_700_000_000, 0))}}}, outbox.ApprovalRequested, "r1", "c", "", "", ""},
 		{"interaction", base(), &v2.Event{Payload: &v2.Event_InteractionOpened{InteractionOpened: &v2.InteractionOpened{ExecId: "r1", InteractionId: "i1", Version: 1}}}, outbox.InteractionPending, "r1", "i1", "", "", ""},
 		{"closed", base(completed("r1", 1)), closed(), outbox.SessionClosed, "", "", "", "", ""},
@@ -83,7 +83,7 @@ func TestSelectEnvelope(t *testing.T) {
 				return
 			}
 			want := &outbox.Envelope{EnvelopeID: outbox.ID("ses_v1_000_000_s", tc.event.Seq, tc.kind), BusinessLine: "bl", EndUser: "u", SessionID: "ses_v1_000_000_s",
-				Seq: tc.event.Seq, Kind: tc.kind, RunID: tc.run, CallID: tc.call, Agent: st.Target.GetTargetId(), AgentVersion: st.Target.GetVersion(),
+				Seq: tc.event.Seq, Kind: tc.kind, ExecID: tc.run, CallID: tc.call, TargetID: st.Target.GetTargetId(), TargetVersion: st.Target.GetVersion(),
 				ProposalID: tc.proposal, EffectID: tc.effect, Reason: tc.rsn}
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("envelope=%+v want=%+v", got, want)
@@ -114,10 +114,10 @@ func TestCommitEnvelopeUsesPerEventTarget(t *testing.T) {
 		if err != nil || len(got) != 3 {
 			t.Fatalf("got=%+v err=%v", got, err)
 		}
-		if got[0].AgentVersion != "1" || got[1].AgentVersion != "2" || got[2].AgentVersion != "2" {
+		if got[0].TargetVersion != "1" || got[1].TargetVersion != "2" || got[2].TargetVersion != "2" {
 			t.Fatalf("wrong versions: %+v", got)
 		}
-		if got[0].Kind != outbox.RunCompleted || got[1].Kind != outbox.RunFailed || got[2].Kind != outbox.SessionClosed {
+		if got[0].Kind != outbox.ExecutionCompleted || got[1].Kind != outbox.ExecutionFailed || got[2].Kind != outbox.SessionClosed {
 			t.Fatalf("wrong kinds: %+v", got)
 		}
 	}

@@ -86,8 +86,8 @@ type Stats struct {
 	EndUserUsageIDs, EndUserGrantIDs                                  int
 
 	OutboxReads, OutboxConsumerCrashes, OutboxRedeliveries, OutboxConsumed, OutboxPruned int
-	OutboxRunCompleted, OutboxRunFailed, OutboxQuestions, OutboxApprovals                int
-	OutboxBackgroundSettled, OutboxSessionClosed, OutboxSessionDeleted                   int
+	OutboxExecutionCompleted, OutboxExecutionFailed, OutboxApprovals                     int
+	OutboxSessionClosed, OutboxSessionDeleted                                            int
 	OutboxEffectUnknown, OutboxEffectReconciled, OutboxEffectAfterClose                  int
 	OutboxOutputDelivered, OutboxOutputBlocked, OutboxInteractionPending                 int
 

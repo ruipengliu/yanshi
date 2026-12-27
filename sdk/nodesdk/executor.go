@@ -8,7 +8,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -81,10 +80,6 @@ type Ledger interface {
 	Prune(before time.Time) error
 }
 
-// ForgetCapability is the reserved capability name used by the platform to deliver per-session local record deletion
-// over offline inbox delivery and retries.
-const ForgetCapability = "__forget_session"
-
 // DefaultLedgerRetention is the default retention period for device-side ledger records.
 const DefaultLedgerRetention = 7 * 24 * time.Hour
 
@@ -154,28 +149,6 @@ func (e *Executor) Execute(ctx context.Context, inv *v2.Invoke) (*v2.InvokeResul
 	}
 	defer finish()
 
-	if inv.GetCapability() == ForgetCapability {
-		// 目标 Session 在参数中：该调用本身不属于任何 Session，不会随 Session 的清理被撤回。
-		var args struct {
-			SessionID string `json:"session_id"`
-		}
-		if err := json.Unmarshal([]byte(inv.GetArgumentsJson()), &args); err != nil || args.SessionID == "" {
-			return errorResult(id, "forget: session_id is required"), nil
-		}
-		// 先记、后清：此后完成的调用会发现标记并删除自己写下的记录；正在执行的随之取消。
-		e.mu.Lock()
-		e.forgotten[args.SessionID] = e.now()
-		for _, r := range e.inflight {
-			if r.sessionID == args.SessionID {
-				r.cancel()
-			}
-		}
-		e.mu.Unlock()
-		if err := e.ledger.Forget(args.SessionID); err != nil {
-			return nil, err
-		}
-		return &v2.InvokeResult{CallId: id, OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(), Content: []*v2.ContentBlock{{Kind: &v2.ContentBlock_Text{Text: &v2.Text{Text: "forgotten"}}}}}, nil
-	}
 	rec, err := e.ledger.Get(id)
 	if err != nil {
 		return nil, err
@@ -368,6 +341,23 @@ func (e *Executor) Cancel(callID string) {
 	if r, ok := e.inflight[callID]; ok {
 		r.cancel()
 	}
+}
+
+// Forget marks sessionID as deleted, cancels in-flight invocations for it, and removes its ledger records.
+func (e *Executor) Forget(sessionID string) error {
+	if sessionID == "" {
+		return errors.New("forget: session_id is required")
+	}
+	// 先记、后清：此后完成的调用会发现标记并删除自己写下的记录；正在执行的随之取消。
+	e.mu.Lock()
+	e.forgotten[sessionID] = e.now()
+	for _, r := range e.inflight {
+		if r.sessionID == sessionID {
+			r.cancel()
+		}
+	}
+	e.mu.Unlock()
+	return e.ledger.Forget(sessionID)
 }
 
 // Prune removes ledger records older than before and drops equally old forgotten-session markers.

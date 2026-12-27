@@ -344,7 +344,7 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string) string {
 		err = c.join(ctx, s, sid)
 	}
 	if err == nil {
-		sink := &sink{send: c.send, features: c.id.StreamFeatures}
+		sink := &sink{send: c.send}
 		src := feed.Source{Log: h.Service.Store.Log, Live: h.Live, Deletions: h.Service.Deletions, Hub: h.Feeds}
 		streamCtx := ctx
 		if h.Presence != nil {
@@ -371,28 +371,27 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string) string {
 }
 
 type sink struct {
-	send     func(*v2.GatewayMessage) error
-	features *v2.StreamFeatures
-	current  live.Delta
+	send    func(*v2.GatewayMessage) error
+	current live.Delta
 }
 
 func (k *sink) Event(e *v2.Event) error {
-	if current := k.current; current.RunID != "" {
+	if current := k.current; current.ExecID != "" {
 		switch p := e.GetPayload().(type) {
 		case *v2.Event_OutputDelivered:
-			if e.GetSeq() > current.AfterSeq && p.OutputDelivered.GetExecId() == current.RunID {
+			if e.GetSeq() > current.AfterSeq && p.OutputDelivered.GetExecId() == current.ExecID {
 				k.current = live.Delta{}
 			}
 		case *v2.Event_OutputBlocked:
-			if e.GetSeq() > current.AfterSeq && p.OutputBlocked.GetExecId() == current.RunID {
+			if e.GetSeq() > current.AfterSeq && p.OutputBlocked.GetExecId() == current.ExecID {
 				k.current = live.Delta{}
 			}
 		case *v2.Event_ProposalAccepted:
-			if p.ProposalAccepted.GetExecId() == current.RunID {
+			if p.ProposalAccepted.GetExecId() == current.ExecID {
 				k.current = live.Delta{}
 			}
 		case *v2.Event_ExecutionInterrupted:
-			if p.ExecutionInterrupted.GetExecId() == current.RunID {
+			if p.ExecutionInterrupted.GetExecId() == current.ExecID {
 				k.current = live.Delta{}
 			}
 		}
@@ -401,28 +400,16 @@ func (k *sink) Event(e *v2.Event) error {
 }
 
 func (k *sink) Delta(d live.Delta) error {
-	sameDraft := k.current.RunID == d.RunID && k.current.Attempt == d.Attempt && k.current.AfterSeq == d.AfterSeq
+	sameDraft := k.current.ExecID == d.ExecID && k.current.ExecEpoch == d.ExecEpoch && k.current.AfterSeq == d.AfterSeq
 	same := sameDraft && k.current.StreamID == d.StreamID && k.current.Generation == d.Generation
 	if cancelled := d.Cancellation(); cancelled != nil {
-		if k.features.GetVersion() != 0 {
-			return k.send(&v2.GatewayMessage{Msg: &v2.GatewayMessage_StreamCancelled{StreamCancelled: cancelled}})
-		}
-		if !same {
-			return nil
-		}
-		d.End = true
+		return k.send(&v2.GatewayMessage{Msg: &v2.GatewayMessage_StreamCancelled{StreamCancelled: cancelled}})
 	}
 	if d.End {
 		if same {
 			k.current = live.Delta{}
 		}
-		if !same && k.features.GetVersion() == 0 {
-			return nil
-		}
 	} else {
-		if !same && sameDraft && k.features.GetVersion() == 0 {
-			d.Snapshot = true
-		}
 		k.current = d
 		k.current.Text, k.current.Reasoning = "", ""
 	}

@@ -257,7 +257,7 @@ func (w *World) startEffect(ctx context.Context, e *simEffect) error {
 	e.proposal = &v2.Proposal{
 		ProposalId: "transfer", ExecId: req.ExecId, ExecEpoch: req.ExecEpoch,
 		ExpectedStateRev: req.StateRev, ConsumedSeq: req.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE}, Intents: []*v2.EffectIntent{intent},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}, Intents: []*v2.EffectIntent{intent},
 	}
 	var orphan effect.Key
 	if e.scenario == effectCancelled {

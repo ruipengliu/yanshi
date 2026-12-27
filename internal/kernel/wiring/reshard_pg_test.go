@@ -109,7 +109,7 @@ func TestOnlineSlotMigrationAndHotSwap(t *testing.T) {
 			t.Fatal(err)
 		}
 		ok, err := stores.Index.Put(ctx, &lifecycle.Session{
-			ID: tc.sid, BusinessLine: "bl", EndUser: tc.user, Agent: "a1", CreatedAt: now, LastInputAt: now,
+			ID: tc.sid, BusinessLine: "bl", EndUser: tc.user, TargetID: "a1", CreatedAt: now, LastInputAt: now,
 		})
 		if err != nil || !ok {
 			t.Fatalf("Index.Put(%s) = %v, %v", tc.sid, ok, err)

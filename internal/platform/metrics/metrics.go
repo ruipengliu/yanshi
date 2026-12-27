@@ -18,9 +18,6 @@ var Registry = prometheus.NewRegistry()
 
 func init() {
 	Registry.MustRegister(collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}), pools)
-	for i, path := range legacyPathNames {
-		legacyPathCounters[i] = legacyPathHits.WithLabelValues(path)
-	}
 }
 
 func counter(name, help string, labels ...string) *prometheus.CounterVec {
@@ -47,39 +44,11 @@ func gauge(name, help string) prometheus.Gauge {
 	return g
 }
 
-// latency 覆盖 1ms 到约 1 分钟；runDuration 覆盖到小时级。
+// latency 覆盖 1ms 到约 1 分钟；execDuration 覆盖到小时级。
 var (
-	latency     = prometheus.ExponentialBuckets(0.001, 2, 17)
-	runDuration = prometheus.ExponentialBuckets(0.05, 2, 18)
+	latency      = prometheus.ExponentialBuckets(0.001, 2, 17)
+	execDuration = prometheus.ExponentialBuckets(0.05, 2, 18)
 )
-
-// LegacyPath 只接受仓内已登记的兼容路径，避免用租户或调用参数扩展标签。
-type LegacyPath uint8
-
-const (
-	LegacyCardEvent LegacyPath = iota
-	LegacyOneshotRoute
-	LegacyAgentDefCall
-	LegacyOutboxV1
-	LegacyMCPAttestsSpeakers
-	LegacyEntryA
-	LegacyControlledDispatch
-)
-
-var legacyPathNames = [...]string{
-	"card_event", "oneshot_route", "agent_def_call", "outbox_v1_cursor", "mcp_attests_speakers",
-	"entry_a", "controlled_dispatch_legacy",
-}
-
-var legacyPathHits = counter("legacy_path_hits_total", "在线兼容路径命中次数。", "path")
-
-var legacyPathCounters [len(legacyPathNames)]prometheus.Counter
-
-func RecordLegacyPath(path LegacyPath) {
-	if int(path) < len(legacyPathCounters) {
-		legacyPathCounters[path].Inc()
-	}
-}
 
 var (
 	OutboxWatermarkLag      = gaugeVec("outbox_watermark_lag_transactions", "当前事务上界与安全水位的距离。", "shard")
@@ -94,15 +63,15 @@ var (
 	FaultsInjected      = counter("faults_injected_total", "注入的故障次数（调试部署）。", "kind")
 	ModelDeadlines      = counter("model_deadlines_total", "模型调用在总时限（含排队与重试等待）内没有结果的次数。", "provider")
 	ModelAdmissionWait  = histogram("model_admission_wait_seconds", "模型调用在提供商准入（速率与并发上限）处排队的时间；class = interactive | background。", latency, "provider", "class")
-	RunsFinished        = counter("runs_finished_total", "进入终态的 Run；agent = name@version，用于比较灰度版本。", "status", "agent")
-	RunDuration         = histogram("run_duration_seconds", "Run 从请求到终态的时长。", runDuration, "status", "agent")
-	Attempts            = counter("attempts_total", "开始的 Attempt；kind = start | takeover | resume。", "kind")
+	ExecutionsFinished  = counter("executions_finished_total", "进入终态的 Execution；target = id@version，用于比较灰度版本。", "status", "target")
+	ExecutionDuration   = histogram("execution_duration_seconds", "Execution 从请求到终态的时长。", execDuration, "status", "target")
+	ExecutionEpochs     = counter("execution_epochs_total", "开始的 Execution epoch；kind = start | takeover | resume。", "kind")
 	CommitConflicts     = counter("commit_conflicts_total", "追加事件时的乐观并发冲突。")
 	SessionLoadEvents   = histogram("session_load_events", "加载 Session 时回放的事件数（最新快照之后的部分）。", prometheus.ExponentialBuckets(1, 2, 16))
 	SessionLoad         = histogram("session_load_seconds", "认领 Session 时读取并投影日志的耗时。", latency)
 	QueuePromoted       = counter("queue_promoted_total", "从到期表移回工作队列的项数。")
 	QueueClaims         = counter("queue_claims_total", "Worker 认领工作队列的结果；result = ok | empty | error。", "result")
-	QueueWait           = histogram("queue_wait_seconds", "工作在被认领之前已可认领多久（排队等待）；priority = interactive | resumed | background。", runDuration, "queue", "priority")
+	QueueWait           = histogram("queue_wait_seconds", "工作在被认领之前已可认领多久（排队等待）；priority = interactive | resumed | background。", execDuration, "queue", "priority")
 	Decisions           = counter("decisions_total", "判断；outcome 为选中的选项，或 error（判断不可用，走默认路径）。", "kind", "outcome")
 	DecisionDuration    = histogram("decision_duration_seconds", "一次判断的耗时。", latency, "kind")
 	AdmissionRejections = counter("admission_rejections_total", "因交互工作积压过高而拒绝的新 Run（Submit 准入）。", "business_line")

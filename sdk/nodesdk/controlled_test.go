@@ -216,30 +216,6 @@ func TestControlledRecovery(t *testing.T) {
 	}
 }
 
-func TestControlledLegacyPolicy(t *testing.T) {
-	e, _, _ := setupControlled(t, false)
-	cfg := &ControlledConfig{}
-	c := NewClient(Config{Executor: e, Controlled: cfg})
-	inv := &v2.Invoke{Capability: "send"}
-	spec := e.caps["send"].Spec
-	spec.ReadOnly = proto.Bool(true)
-	if c.allowLegacy(inv) || !c.allowLegacy(&v2.Invoke{Capability: ForgetCapability}) {
-		t.Fatal("legacy default")
-	}
-	cfg.AllowLegacyReadOnly = true
-	if c.allowLegacy(inv) {
-		t.Fatal("high risk")
-	}
-	spec.Risk = v2.Risk_RISK_LOW
-	if !c.allowLegacy(inv) {
-		t.Fatal("read-only")
-	}
-	spec.ReadOnly = nil
-	if c.allowLegacy(inv) {
-		t.Fatal("unspecified read-only")
-	}
-}
-
 type keyTransport func(*http.Request) (*http.Response, error)
 
 func (f keyTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

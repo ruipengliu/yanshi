@@ -85,8 +85,8 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	if exec.ExecEpoch > 0 {
 		kind = "takeover"
 	}
-	span := w.cfg.Tracer.Start(tracing.RunAttempt,
-		tracing.Session(w.st.SessionID), tracing.Run(exec.ExecID), tracing.ExecEpoch(nextEpoch), tracing.Worker(w.cfg.ID))
+	span := w.cfg.Tracer.Start(tracing.ExecAttempt,
+		tracing.Session(w.st.SessionID), tracing.Exec(exec.ExecID), tracing.ExecEpoch(nextEpoch), tracing.Worker(w.cfg.ID))
 	started := &v2.ExecutionStarted{
 		ExecId:       exec.ExecID,
 		ExecEpoch:    nextEpoch,
@@ -133,7 +133,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	w.generationSeq = 0
 	w.attemptActive, w.attemptSpan = true, span
 	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
-	metrics.Attempts.WithLabelValues(kind).Inc()
+	metrics.ExecutionEpochs.WithLabelValues(kind).Inc()
 	if exhausted {
 		w.cfg.Logger.Warn("execution failed", "session", w.st.SessionID, "exec", exec.ExecID, "code", "max_takeovers_exceeded")
 		w.notifyCommitted(events)
@@ -161,10 +161,10 @@ func (w *Worker) recordRunFinished(status string, exec *session.Execution) {
 			agent = ref.GetTargetId()
 		}
 	}
-	metrics.RunsFinished.WithLabelValues(status, agent).Inc()
+	metrics.ExecutionsFinished.WithLabelValues(status, agent).Inc()
 	if !exec.RequestedAt.IsZero() {
 		if d := w.now().Sub(exec.RequestedAt); d >= 0 {
-			metrics.RunDuration.WithLabelValues(status, agent).Observe(d.Seconds())
+			metrics.ExecutionDuration.WithLabelValues(status, agent).Observe(d.Seconds())
 		}
 	}
 }

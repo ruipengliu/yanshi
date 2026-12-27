@@ -15,6 +15,7 @@ import (
 	"time"
 
 	adaptera2a "github.com/ruipengliu/yanshi/internal/extensions/a2a"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -78,6 +79,11 @@ func serve(args []string) error {
 	setup, err := prepareRuntime(cfg, mcpSource, logger)
 	if err != nil {
 		return err
+	}
+	if setup.jwtVerifier != nil && setup.jwtVerifier.HasJWKS() {
+		setup.jwtVerifier.StartJWKSRefresh(ctx, auth.DefaultJWKSInterval, func(err error) {
+			logger.Warn("business line jwks refresh failed", "err_code", tracing.ErrorCode(err))
+		})
 	}
 	var localA2A adaptera2a.Handler
 	localCheck := &localA2ACheck{}
@@ -147,7 +153,7 @@ func serve(args []string) error {
 	kernel := wiring.New(b.Stores, *opts)
 	localCheck.svc = kernel.Service
 	if mcpConn != nil {
-		mcpConn.Artifacts, mcpConn.Log = kernel.Artifacts, b.Log
+		mcpConn.Artifacts = kernel.Artifacts
 		defer mcpConn.Close()
 		// 仅登记 A2A 时，独立的公钥与本地复核配置无需满足 MCP 的远程复核要求。
 		if cfg.a2aConfig == "" || len(mcpConn.Servers) > 0 {

@@ -59,7 +59,7 @@ func (s Store) Record(ctx context.Context, e *usage.Entry) error {
 	}
 	_, err = s.Pool.Exec(ctx, `
 		WITH ins AS (
-			INSERT INTO usage_entries (id, business_line, end_user, kind, model, input_tokens, output_tokens, sandbox_millis, cost, at, agent, cached_input_tokens, idempotency_key)
+			INSERT INTO usage_entries (id, business_line, end_user, kind, model, input_tokens, output_tokens, sandbox_millis, cost, at, target_id, cached_input_tokens, idempotency_key)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $13, $14)
 			ON CONFLICT DO NOTHING
 			RETURNING business_line, end_user, date_trunc('hour', at, 'UTC') AS hour, cost, input_tokens, output_tokens, sandbox_millis
@@ -70,7 +70,7 @@ func (s Store) Record(ctx context.Context, e *usage.Entry) error {
 		ON CONFLICT (business_line, end_user, hour, shard) DO UPDATE SET
 			cost = h.cost + EXCLUDED.cost, input_tokens = h.input_tokens + EXCLUDED.input_tokens,
 			output_tokens = h.output_tokens + EXCLUDED.output_tokens, sandbox_millis = h.sandbox_millis + EXCLUDED.sandbox_millis`,
-		e.ID, e.BusinessLine, e.EndUser, string(e.Kind), e.Model, inputTokens, outputTokens, sandboxMillis, e.Cost, e.At, e.Agent, shardOf(e.ID), cachedInputTokens, e.DedupKey())
+		e.ID, e.BusinessLine, e.EndUser, string(e.Kind), e.Model, inputTokens, outputTokens, sandboxMillis, e.Cost, e.At, e.TargetID, shardOf(e.ID), cachedInputTokens, e.DedupKey())
 	return err
 }
 
@@ -97,8 +97,8 @@ func (s Store) Report(ctx context.Context, q usage.Query) ([]usage.Row, error) {
 		key = `end_user`
 	case usage.ByModel:
 		key = `model`
-	case usage.ByAgent:
-		key = `agent`
+	case usage.ByTarget:
+		key = `target_id`
 	default:
 		return nil, errors.New("usage: unknown group_by")
 	}

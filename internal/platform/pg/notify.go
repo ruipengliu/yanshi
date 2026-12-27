@@ -61,6 +61,7 @@ type Notifier struct {
 	pool   *pgxpool.Pool
 	logger *slog.Logger
 	shards uint32
+	prefix string
 
 	// Heartbeat 是心跳间隔，HeartbeatTimeout 是心跳未回来即判定连接失效的时限。
 	Heartbeat, HeartbeatTimeout time.Duration
@@ -84,6 +85,8 @@ type Notifier struct {
 	// listening 是当前连接已经 LISTEN 的频道。频道在连接存续期间只增不减：取消监听后再监听，
 	// 中间的通知会丢失，而缓存（latest）会把丢失前的旧值当作最新值。
 	listening map[string]bool
+	// warmChannels 记录需要预先 LISTEN 的频道，便于本地提交后直接更新 latest 缓存。
+	warmChannels map[string]bool
 	// added 在有订阅者的频道尚未 LISTEN 时收到信号，使监听循环中断等待、补上 LISTEN。
 	added chan struct{}
 	// latest 是各键最近通知的值，只记录已 LISTEN 频道上的通知，因此只要记录始于本次连接建立之后，
@@ -126,12 +129,39 @@ const calibrateTick = 100 * time.Millisecond
 
 var errHeartbeat = errors.New("pg notifier: heartbeat not received")
 
+func notifierSchemaPrefix(pool *pgxpool.Pool) string {
+	if pool == nil {
+		return ""
+	}
+	sp := pool.Config().ConnConfig.RuntimeParams["search_path"]
+	seg, _, _ := strings.Cut(sp, ",")
+	seg = strings.Trim(strings.TrimSpace(seg), "\"")
+	if seg == "" || strings.EqualFold(seg, "public") || seg == "$user" {
+		return ""
+	}
+	if len(seg) <= 32 {
+		safe := true
+		for i := range len(seg) {
+			c := seg[i]
+			if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
+				safe = false
+				break
+			}
+		}
+		if safe {
+			return seg + "_"
+		}
+	}
+	h := sha256.Sum256([]byte(seg))
+	return "s_" + hex.EncodeToString(h[:6]) + "_"
+}
+
 func NewNotifier(pool *pgxpool.Pool, logger *slog.Logger) *Notifier {
 	if logger == nil {
 		logger = slog.New(slog.DiscardHandler)
 	}
-	return &Notifier{pool: pool, logger: logger, shards: 1, subs: map[string]map[*subscription]struct{}{},
-		inRing: map[string]bool{}, listening: map[string]bool{}, added: make(chan struct{}, 1), latest: newLRU(latestCap),
+	return &Notifier{pool: pool, logger: logger, shards: 1, prefix: notifierSchemaPrefix(pool), subs: map[string]map[*subscription]struct{}{},
+		inRing: map[string]bool{}, listening: map[string]bool{}, warmChannels: map[string]bool{}, added: make(chan struct{}, 1), latest: newLRU(latestCap),
 		Heartbeat: DefaultHeartbeat, HeartbeatTimeout: DefaultHeartbeatTimeout, CalibrateInterval: DefaultCalibrateInterval,
 		CalibrateBudget: DefaultCalibrateBudget, RecheckRate: DefaultRecheckRate}
 }
@@ -151,12 +181,26 @@ func (n *Notifier) WithShards(shards int) *Notifier {
 
 // Channel 返回 (topic, key) 的通知所在频道。nil 的 Notifier（未启用通知）使用单一分片。
 func (n *Notifier) Channel(topic Topic, key string) string {
-	if n == nil || n.shards <= 1 {
+	if n == nil {
 		return string(topic)
+	}
+	if n.shards <= 1 {
+		return n.prefix + string(topic)
 	}
 	h := fnv.New32a()
 	h.Write([]byte(key))
-	return fmt.Sprintf("%s_%d", topic, h.Sum32()%n.shards)
+	return fmt.Sprintf("%s%s_%d", n.prefix, topic, h.Sum32()%n.shards)
+}
+
+// Listening 报告指定频道当前是否已在 LISTEN 连接上生效。
+func (n *Notifier) Listening(channel string) bool {
+	if n == nil {
+		return false
+	}
+	n.mu.Lock()
+	ok := n.listening[channel]
+	n.mu.Unlock()
+	return ok
 }
 
 // Run 维持 LISTEN 连接直到 ctx 结束，断开后重连；同时执行校准与重连后的重查。
@@ -326,11 +370,17 @@ func (n *Notifier) onConnected(reconnect bool) {
 	}
 }
 
-// unlistened 返回有订阅者而当前连接尚未 LISTEN 的频道。
+// unlistened 返回有订阅者或已预热而当前连接尚未 LISTEN 的频道。
 func (n *Notifier) unlistened() []string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	var out []string
+	for ch := range n.warmChannels {
+		if _, ok := n.listening[ch]; !ok {
+			n.listening[ch] = false
+			out = append(out, ch)
+		}
+	}
 	for _, set := range n.subs {
 		for s := range set {
 			if _, ok := n.listening[s.channel]; !ok {
@@ -668,6 +718,53 @@ func (n *Notifier) Latest(topic Topic, key string) (uint64, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.latest.get(n.Channel(topic, key) + "\x00" + key)
+}
+
+// WarmTopic 在单分片模式下预先登记 topic 频道以便监听循环建立连接后即 LISTEN，
+// 配合 NoteCommitted 避免本地提交后等待异步 NOTIFY 到达。
+func (n *Notifier) WarmTopic(topic Topic) {
+	if n == nil || n.shards > 1 {
+		return
+	}
+	n.warmChannel(string(topic))
+}
+
+// WarmChannel 预先登记 (topic, key) 所在分片频道以便监听循环尽快 LISTEN。
+func (n *Notifier) WarmChannel(topic Topic, key string) {
+	if n == nil {
+		return
+	}
+	n.warmChannel(n.Channel(topic, key))
+}
+
+func (n *Notifier) warmChannel(ch string) {
+	n.mu.Lock()
+	n.warmChannels[ch] = true
+	_, listening := n.listening[ch]
+	n.mu.Unlock()
+	if !listening {
+		select {
+		case n.added <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// NoteCommitted 在事务提交成功后更新已处于 LISTEN 状态的频道缓存，
+// 消除本地提交完成与异步 NOTIFY 到达之间的竞态窗口；未 LISTEN 时不写入缓存。
+func (n *Notifier) NoteCommitted(topic Topic, key string, value uint64) {
+	if n == nil || value == 0 || !n.running.Load() || !n.connected.Load() {
+		return
+	}
+	ch := n.Channel(topic, key)
+	k := ch + "\x00" + key
+	n.mu.Lock()
+	if n.connected.Load() && n.listening[ch] {
+		if cur, _ := n.latest.get(k); value > cur {
+			n.latest.put(k, value)
+		}
+	}
+	n.mu.Unlock()
 }
 
 // WaitFor 在 check 返回 true 前阻塞：先订阅、等 LISTEN 生效再检查，避免检查与订阅之间的通知丢失；

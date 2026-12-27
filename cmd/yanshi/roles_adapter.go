@@ -16,19 +16,9 @@ import (
 	adaptermcp "github.com/ruipengliu/yanshi/internal/extensions/mcp"
 	"github.com/ruipengliu/yanshi/internal/extensions/mcp/mcpcap"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
-	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
-
-func defaultMCPPageOptions(budget int) any {
-	return map[string]any{
-		"limit":     500,
-		"max_chars": 6000,
-		"gap_ms":    300000,
-		"max_bytes": max(budget, 4096),
-	}
-}
 
 func configureMCPAccess(roles map[string]bool, dir, adapterURL, token string, client *http.Client, logger *slog.Logger) (capability.MCPSource, *mcpcap.Connector, error) {
 	if roles["adapter"] {
@@ -39,7 +29,7 @@ func configureMCPAccess(roles map[string]bool, dir, adapterURL, token string, cl
 		for _, s := range servers {
 			logger.Info("MCP server registered", "name", s.Name, "business_line", s.BusinessLine)
 		}
-		conn := &mcpcap.Connector{Servers: servers, PageOptions: defaultMCPPageOptions, Logger: logger}
+		conn := &mcpcap.Connector{Servers: servers, Logger: logger}
 		if roles["worker"] && len(servers) > 0 {
 			return conn, conn, nil
 		}
@@ -84,14 +74,7 @@ func adapterListenAddr(roles map[string]bool, addr, token string) (string, error
 }
 
 func serveAdapterMux(connector *mcpcap.Connector, token string) http.Handler {
-	return adaptermcp.Handler{
-		Source: connector, Token: token,
-		RestoreContext: func(inv *capability.Invocation, seq uint64, _ int) {
-			if seq != 0 {
-				inv.State = &session.State{Seq: seq}
-			}
-		},
-	}
+	return adaptermcp.Handler{Source: connector, Token: token}
 }
 
 func bindAdapter(addr, token string) (net.Listener, error) {
@@ -141,7 +124,6 @@ func (cfg *serveConfig) configureMCPControlled(ctx context.Context, conn *mcpcap
 		if err != nil {
 			return err
 		}
-		controlled.AllowLegacyReadOnly = cfg.legacyReadOnlyDispatch
 		conn.Controlled = controlled
 		return nil
 	}
@@ -155,7 +137,7 @@ func (cfg *serveConfig) configureMCPControlled(ctx context.Context, conn *mcpcap
 	if err != nil {
 		return err
 	}
-	controlled := &mcpcap.ControlledConfig{AllowLegacyReadOnly: cfg.legacyReadOnlyDispatch, Checker: checker, Now: now, Deduper: adapter.NewMemDeduper(now, 0)}
+	controlled := &mcpcap.ControlledConfig{Checker: checker, Now: now, Deduper: adapter.NewMemDeduper(now, 0)}
 	if cfg.adapterJWKSFile != "" {
 		v, err := adapter.LoadVerifierFromJWKSFile(cfg.adapterJWKSFile, now)
 		if err != nil {

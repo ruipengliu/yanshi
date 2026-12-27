@@ -276,7 +276,7 @@ func (s *Service) indexCreation(ctx context.Context, c *sessionCreation) error {
 	now := s.Store.Clock.Now()
 	c.progress = creationWriteAttempted
 	inserted, err := s.Index.Put(ctx, &lifecycle.Session{ID: c.id, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
-		Agent: c.target.GetTargetId(), CreatedAt: now, LastInputAt: now, DeleteAt: req.DeleteAt, HiddenFromList: req.HiddenFromList})
+		TargetID: c.target.GetTargetId(), CreatedAt: now, LastInputAt: now, DeleteAt: req.DeleteAt, HiddenFromList: req.HiddenFromList})
 	if err != nil {
 		return err
 	}
@@ -298,7 +298,7 @@ func (s *Service) indexCreation(ctx context.Context, c *sessionCreation) error {
 		return ErrConflict
 	}
 	c.progress = creationExisting
-	if req.IdempotencyKey != "" && (indexed.Agent != req.TargetID || !sameCreateDeadline(indexed.DeleteAt, req.DeleteAt) ||
+	if req.IdempotencyKey != "" && (indexed.TargetID != req.TargetID || !sameCreateDeadline(indexed.DeleteAt, req.DeleteAt) ||
 		indexed.HiddenFromList != req.HiddenFromList) {
 		return ErrConflict
 	}

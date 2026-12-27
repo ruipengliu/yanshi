@@ -2,6 +2,7 @@ package wiring
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -9,6 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
@@ -45,9 +47,84 @@ func (x routedLog) Delete(ctx context.Context, sessionID string) error {
 	})
 }
 
+func (x routedLog) LoadProjection(ctx context.Context, sessionID string, includeSnapshot, skipIfDeleted bool) (*v2.SessionSnapshot, []*v2.Event, bool, error) {
+	type res struct {
+		snap    *v2.SessionSnapshot
+		events  []*v2.Event
+		deleted bool
+	}
+	r, err := routeValue(ctx, x.r, shard.SessionData, sessionID, func(ctx context.Context, s *Stores) (res, error) {
+		if pl, ok := s.Log.(eventlog.ProjectionLoader); ok {
+			snap, events, deleted, err := pl.LoadProjection(ctx, sessionID, includeSnapshot, skipIfDeleted)
+			return res{snap: snap, events: events, deleted: deleted}, err
+		}
+		var snap *v2.SessionSnapshot
+		var err error
+		if includeSnapshot && s.Snapshots != nil {
+			snap, err = s.Snapshots.Get(ctx, sessionID)
+			if err != nil && !errors.Is(err, session.ErrSnapshotCorrupt) {
+				return res{}, err
+			}
+			if err != nil {
+				snap = nil
+			}
+		}
+		after := uint64(0)
+		if snap != nil && snap.GetSessionId() == sessionID && snap.GetSeq() > 0 && snap.GetCreated() != nil {
+			after = snap.GetSeq() - 1
+		} else {
+			snap = nil
+		}
+		events, err := eventlog.ReadAll(ctx, s.Log, sessionID, after)
+		if err != nil {
+			return res{}, err
+		}
+		if snap != nil && (len(events) == 0 || events[0].GetSeq() != snap.GetSeq() || events[0].GetSessionId() != sessionID) {
+			snap = nil
+			events, err = eventlog.ReadAll(ctx, s.Log, sessionID, 0)
+			if err != nil {
+				return res{}, err
+			}
+		} else if snap != nil {
+			events = events[1:]
+		}
+		return res{snap: snap, events: events}, nil
+	})
+	return r.snap, r.events, r.deleted, err
+}
+
+func (x routedLog) SyncProjection(ctx context.Context, sessionID string, afterSeq uint64) ([]*v2.Event, bool, bool, error) {
+	type res struct {
+		events   []*v2.Event
+		anchorOK bool
+		deleted  bool
+	}
+	r, err := routeValue(ctx, x.r, shard.SessionData, sessionID, func(ctx context.Context, s *Stores) (res, error) {
+		if pl, ok := s.Log.(eventlog.ProjectionLoader); ok {
+			events, anchorOK, deleted, err := pl.SyncProjection(ctx, sessionID, afterSeq)
+			return res{events: events, anchorOK: anchorOK, deleted: deleted}, err
+		}
+		return res{}, nil
+	})
+	return r.events, r.anchorOK, r.deleted, err
+}
+
 type routedSnapshots struct{ r *storeRouter }
 
 var _ session.Snapshots = routedSnapshots{}
+
+func (x routedSnapshots) IntegratedWithLog() bool {
+	if len(x.r.stores) == 0 {
+		return false
+	}
+	for _, s := range x.r.stores {
+		intg, ok := s.Snapshots.(interface{ IntegratedWithLog() bool })
+		if !ok || !intg.IntegratedWithLog() {
+			return false
+		}
+	}
+	return true
+}
 
 func (x routedSnapshots) Get(ctx context.Context, sessionID string) (*v2.SessionSnapshot, error) {
 	return routeValue(ctx, x.r, shard.SessionData, sessionID, func(ctx context.Context, s *Stores) (*v2.SessionSnapshot, error) {
@@ -91,6 +168,104 @@ func (x routedEffects) Create(ctx context.Context, e effect.Effect) (effect.Effe
 	return routeValue(ctx, x.r, shard.SessionData, e.SessionID, func(ctx context.Context, s *Stores) (effect.Effect, error) {
 		return s.Effects.Create(ctx, e)
 	})
+}
+
+func (x routedEffects) CreateMany(ctx context.Context, rows []effect.Effect) ([]effect.Effect, error) {
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	sid := rows[0].SessionID
+	same := true
+	for _, row := range rows[1:] {
+		if row.SessionID != sid {
+			same = false
+			break
+		}
+	}
+	if !same {
+		out := make([]effect.Effect, 0, len(rows))
+		for _, row := range rows {
+			created, err := x.Create(ctx, row)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, created)
+		}
+		return out, nil
+	}
+	return routeValue(ctx, x.r, shard.SessionData, sid, func(ctx context.Context, s *Stores) ([]effect.Effect, error) {
+		if batcher, ok := s.Effects.(interface {
+			CreateMany(context.Context, []effect.Effect) ([]effect.Effect, error)
+		}); ok {
+			return batcher.CreateMany(ctx, rows)
+		}
+		out := make([]effect.Effect, 0, len(rows))
+		for _, row := range rows {
+			created, err := s.Effects.Create(ctx, row)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, created)
+		}
+		return out, nil
+	})
+}
+
+func (x routedEffects) CreateWithProposalReceipt(ctx context.Context, proposals effect.ProposalReceipts, rows []effect.Effect, r effect.ProposalReceipt) ([]effect.Effect, effect.ProposalReceipt, error) {
+	if len(rows) == 0 {
+		stored, err := proposals.PutProposalReceipt(ctx, r)
+		return nil, stored, err
+	}
+	rp, ok := proposals.(routedProposalReceipts)
+	if !ok || rp.r != x.r {
+		stored, err := proposals.PutProposalReceipt(ctx, r)
+		if err != nil {
+			return nil, effect.ProposalReceipt{}, err
+		}
+		created, err := x.CreateMany(ctx, rows)
+		return created, stored, err
+	}
+	same := true
+	for _, row := range rows {
+		if row.SessionID != r.SessionID {
+			same = false
+			break
+		}
+	}
+	if !same {
+		stored, err := proposals.PutProposalReceipt(ctx, r)
+		if err != nil {
+			return nil, effect.ProposalReceipt{}, err
+		}
+		created, err := x.CreateMany(ctx, rows)
+		return created, stored, err
+	}
+	type res struct {
+		created []effect.Effect
+		stored  effect.ProposalReceipt
+	}
+	out, err := routeValue(ctx, x.r, shard.SessionData, r.SessionID, func(ctx context.Context, s *Stores) (res, error) {
+		if batcher, ok := s.Effects.(interface {
+			CreateWithProposalReceipt(context.Context, effect.ProposalReceipts, []effect.Effect, effect.ProposalReceipt) ([]effect.Effect, effect.ProposalReceipt, error)
+		}); ok {
+			created, stored, err := batcher.CreateWithProposalReceipt(ctx, s.ProposalReceipts, rows, r)
+			return res{created: created, stored: stored}, err
+		}
+		stored, err := s.ProposalReceipts.PutProposalReceipt(ctx, r)
+		if err != nil {
+			return res{}, err
+		}
+		created := make([]effect.Effect, 0, len(rows))
+		for _, row := range rows {
+			c, err := s.Effects.Create(ctx, row)
+			if err != nil {
+				return res{}, err
+			}
+			created = append(created, c)
+		}
+		return res{created: created, stored: stored}, nil
+	})
+	return out.created, out.stored, err
 }
 
 func (x routedEffects) Get(ctx context.Context, key effect.Key) (effect.Effect, error) {
@@ -311,4 +486,29 @@ func (x routedSummaries) HasSession(ctx context.Context, sid string) (bool, erro
 	return routeValue(ctx, x.r, shard.SessionData, sid, func(ctx context.Context, s *Stores) (bool, error) {
 		return s.Summaries.HasSession(ctx, sid)
 	})
+}
+
+func (x routedSummaries) ListValidLive(ctx context.Context, sid string, through uint64) ([]summary.Checkpoint, bool, error) {
+	type res struct {
+		rows    []summary.Checkpoint
+		deleted bool
+	}
+	r, err := routeValue(ctx, x.r, shard.SessionData, sid, func(ctx context.Context, s *Stores) (res, error) {
+		if lr, ok := s.Summaries.(interface {
+			ListValidLive(context.Context, string, uint64) ([]summary.Checkpoint, bool, error)
+		}); ok {
+			rows, deleted, err := lr.ListValidLive(ctx, sid, through)
+			return res{rows: rows, deleted: deleted}, err
+		}
+		rows, err := s.Summaries.ListValid(ctx, sid, through)
+		if err != nil {
+			return res{}, err
+		}
+		if s.Deletions == nil {
+			return res{rows: rows}, nil
+		}
+		gone, err := lifecycle.Deleted(ctx, s.Deletions, sid)
+		return res{rows: rows, deleted: gone}, err
+	})
+	return r.rows, r.deleted, err
 }

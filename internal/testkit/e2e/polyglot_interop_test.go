@@ -368,7 +368,7 @@ func (e *polyEnv) mintControlledDispatch(t *testing.T, intentID string, prepared
 		ExpectedStateRev: 0,
 		ConsumedSeq:      st.Seq,
 		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		Intents:          []*v2.EffectIntent{intent},
 	}, nil)
 	if err != nil {
@@ -417,12 +417,12 @@ func (e *polyEnv) seedOutbox(prefix string) []string {
 		{
 			EnvelopeID: outbox.ID(prefix+"-s1", 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u",
 			SessionID: prefix + "-s1", Seq: 1, Kind: outbox.OutputDelivered,
-			RunID: "exec-1", ProposalID: "prop-1", EffectID: "eff-1",
+			ExecID: "exec-1", ProposalID: "prop-1", EffectID: "eff-1",
 		},
 		{
 			EnvelopeID: outbox.ID(prefix+"-s1", 2, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u",
 			SessionID: prefix + "-s1", Seq: 2, Kind: outbox.OutputBlocked,
-			RunID: "exec-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
+			ExecID: "exec-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
 		},
 	}
 	if err := store.Commit(e.t.Context(), evs, func() error { return nil }); err != nil {
@@ -507,7 +507,7 @@ func TestPolyglotInterop(t *testing.T) {
 					ExpectedStateRev: r.GetStateRev(),
 					ConsumedSeq:      r.GetFactsThrough(),
 					Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-					Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+					Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 					Intents:          []*v2.EffectIntent{outIntent},
 				}, nil
 			},
@@ -738,7 +738,7 @@ finally:
 		if len(deltas) != 2 || deltas[0].Text != "py-" || deltas[0].Reasoning != "step1" || deltas[1].Text != "hello" {
 			t.Fatalf("unexpected NDJSON deltas: %+v", deltas)
 		}
-		if prop.GetExecId() != "ex-py-1" || prop.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE || len(prop.GetIntents()) != 1 {
+		if prop.GetExecId() != "ex-py-1" || prop.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE || len(prop.GetIntents()) != 1 {
 			t.Fatalf("unexpected python proposal: %+v", prop)
 		}
 		_ = stdin.Close()

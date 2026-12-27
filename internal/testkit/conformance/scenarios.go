@@ -262,7 +262,7 @@ func (h *harness) testExactSnapshotContinuity(ctx context.Context) error {
 		ExpectedStateRev: 0,
 		ConsumedSeq:      st.Seq,
 		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		NewExactSnapshot: seedSnap,
 		BizStateVersion:  seedVer,
 	}, nil); err != nil {
@@ -299,10 +299,10 @@ func (h *harness) testExactSnapshotContinuity(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if prop.GetControl().GetKind() == v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
+		if prop.GetControl().GetKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
 			return nil
 		}
-		if prop.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+		if prop.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
 			return nil
 		}
 		req, err = h.svc.BuildDecideRequest(ctx, st, sub.ExecID)

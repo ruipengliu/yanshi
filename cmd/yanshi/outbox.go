@@ -43,7 +43,7 @@ func outboxCmd(args []string) error {
 	}
 	switch args[0] {
 	case "-h", "--help", "help":
-		fmt.Fprintln(os.Stdout, outboxUsageText)
+		_, _ = fmt.Fprintln(os.Stdout, outboxUsageText)
 		return nil
 	case "rotate-epoch":
 		return outboxRotateEpochCmd(args[1:], os.Stdout)

@@ -115,7 +115,6 @@ func TestProofGuardPrepareAndReplay(t *testing.T) {
 		EffectId:          "eff_1",
 		CapabilityId:      "pay.transfer",
 		CapabilityVersion: "v1",
-		CapabilityProof:   token,
 		ParamsSha256:      digests.ParamsSHA256,
 		Deadline:          timestamppb.New(now.Add(30 * time.Second)),
 	}
@@ -124,12 +123,12 @@ func TestProofGuardPrepareAndReplay(t *testing.T) {
 		Verifier: adapter.NewJWKSVerifier(srv.URL, srv.Client(), func() time.Time { return now }, 0),
 		Deduper:  &adapter.MemDeduper{},
 	}
-	replay, err := guard.Authorize(context.Background(), req, spec, cmd)
+	replay, err := guard.Authorize(context.Background(), req, token, spec, cmd)
 	if err != nil || replay {
 		t.Fatalf("first authorize = replay:%v err:%v, want false, nil", replay, err)
 	}
 	// Keyed retry reuses proof safely.
-	replay, err = guard.Authorize(context.Background(), req, spec, cmd)
+	replay, err = guard.Authorize(context.Background(), req, token, spec, cmd)
 	if err != nil || !replay {
 		t.Fatalf("retry authorize = replay:%v err:%v, want true, nil", replay, err)
 	}
@@ -138,13 +137,13 @@ func TestProofGuardPrepareAndReplay(t *testing.T) {
 	badPrepared := proto.Clone(prepared).(*v2.PrepareResponse)
 	badPrepared.ResourceVersion = "rev-8"
 	badCmd.Prepared = badPrepared
-	if _, err := guard.Authorize(context.Background(), req, spec, badCmd); !errors.Is(err, adapter.ErrInvalidToken) {
+	if _, err := guard.Authorize(context.Background(), req, token, spec, badCmd); !errors.Is(err, adapter.ErrInvalidToken) {
 		t.Fatalf("tampered command err = %v, want ErrInvalidToken", err)
 	}
 	// Non-idempotent replay must return ErrReplayConflict.
 	nonIdem := proto.Clone(spec).(*v2.AdapterCapabilitySpec)
 	nonIdem.IdempotencyMode = v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE
-	if _, err := guard.Authorize(context.Background(), req, nonIdem, cmd); !errors.Is(err, adapter.ErrReplayConflict) {
+	if _, err := guard.Authorize(context.Background(), req, token, nonIdem, cmd); !errors.Is(err, adapter.ErrReplayConflict) {
 		t.Fatalf("non-idempotent replay err = %v, want ErrReplayConflict", err)
 	}
 }
@@ -183,9 +182,9 @@ func TestProofGuardRejectsExpiredAndUnknownFields(t *testing.T) {
 	spec := &v2.AdapterCapabilitySpec{CapabilityId: "cap", CapabilityVersion: "v1", IdempotencyMode: v2.IdempotencyMode_IDEMPOTENCY_MODE_NONE}
 	req := &v2.DispatchRequest{
 		EffectId: "eff_2", CapabilityId: "cap", CapabilityVersion: "v1",
-		CapabilityProof: expired, ParamsSha256: digests.ParamsSHA256, Deadline: timestamppb.New(now.Add(time.Minute)),
+		ParamsSha256: digests.ParamsSHA256, Deadline: timestamppb.New(now.Add(time.Minute)),
 	}
-	if _, err := guard.Authorize(context.Background(), req, spec, cmd); !errors.Is(err, adapter.ErrApprovalExpired) {
+	if _, err := guard.Authorize(context.Background(), req, expired, spec, cmd); !errors.Is(err, adapter.ErrApprovalExpired) {
 		t.Fatalf("expired proof err = %v, want ErrApprovalExpired", err)
 	}
 }

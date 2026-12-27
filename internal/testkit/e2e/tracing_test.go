@@ -219,7 +219,7 @@ func (d *traceDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.P
 		ExpectedStateRev: req.GetStateRev(),
 		ConsumedSeq:      req.GetFactsThrough(),
 		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}
 	k := d.kernel()
 	st, err := k.Store.Load(ctx, req.GetSessionId())
@@ -277,7 +277,7 @@ func (d *traceDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.P
 	intArgs := json.RawMessage(`{"question":"Continue?"}`)
 	intDigest, _ := jcs.ParamsSHA256(intArgs)
 	endUser := st.Created.GetEndUser()
-	prop.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}
+	prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 	prop.Intents = []*v2.EffectIntent{
 		capIntent("n1", "phone__probe", `{}`),
 		capIntent("s1", "sandbox__run_python", `{"code":"print(42)"}`),
@@ -322,9 +322,9 @@ func checkRoleTraceV2(t *testing.T, records []slog.Record, sid, execID, traceID 
 	t.Helper()
 	type key struct{ name, kind string }
 	want := map[key]bool{
-		{"run.submit", ""}:            true,
+		{"exec.submit", ""}:           true,
 		{"queue.claim", ""}:           true,
-		{"run.attempt", ""}:           true,
+		{"exec.attempt", ""}:          true,
 		{"loop.model", ""}:            true,
 		{"proposal.commit", ""}:       true,
 		{"effect.dispatch", ""}:       true,
@@ -344,7 +344,7 @@ func checkRoleTraceV2(t *testing.T, records []slog.Record, sid, execID, traceID 
 			k.kind = kind.String()
 		}
 		gotTrace := f[tracing.FieldTraceID].String()
-		if k.name == "run.submit" && f[tracing.FieldLinkTraceID].String() == traceID {
+		if k.name == "exec.submit" && f[tracing.FieldLinkTraceID].String() == traceID {
 			childTrace = gotTrace
 		}
 		if k.name == "queue.claim" {
@@ -355,7 +355,7 @@ func checkRoleTraceV2(t *testing.T, records []slog.Record, sid, execID, traceID 
 			continue
 		} else if f[tracing.FieldSession].String() != sid {
 			t.Fatalf("wrong session for span %v", f)
-		} else if run := f[tracing.FieldRun].String(); run != "" && run != execID {
+		} else if run := f[tracing.FieldExec].String(); run != "" && run != execID {
 			t.Fatalf("wrong exec for span %v", f)
 		}
 		seen[k]++

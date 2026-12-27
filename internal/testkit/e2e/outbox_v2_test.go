@@ -70,7 +70,7 @@ func TestOutboxV2Topology(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	event := outbox.Envelope{EnvelopeID: outbox.ID("stable", 1, outbox.Question), Kind: outbox.Question,
+	event := outbox.Envelope{EnvelopeID: outbox.ID("stable", 1, outbox.ExecutionCompleted), Kind: outbox.ExecutionCompleted,
 		SessionID: "stable", BusinessLine: "bl", Seq: 1}
 	if err := parts[2].Outbox.(*memoutbox.Store).Commit(ctx, []outbox.Envelope{event}, func() error { return nil }); err != nil {
 		t.Fatal(err)

@@ -37,8 +37,8 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 		return rows
 	}
 	envelope := func(sid string, seq uint64) outbox.Envelope {
-		return outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, outbox.RunCompleted), BusinessLine: "bl", EndUser: "u",
-			SessionID: sid, Seq: seq, Kind: outbox.RunCompleted, RunID: "r", Agent: "agent", AgentVersion: "v1"}
+		return outbox.Envelope{EnvelopeID: outbox.ID(sid, seq, outbox.ExecutionCompleted), BusinessLine: "bl", EndUser: "u",
+			SessionID: sid, Seq: seq, Kind: outbox.ExecutionCompleted, ExecID: "r", TargetID: "agent", TargetVersion: "v1"}
 	}
 	event := func() *v2.Event {
 		return &v2.Event{Payload: &v2.Event_ProposalAccepted{ProposalAccepted: &v2.ProposalAccepted{
@@ -109,7 +109,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 					go func() {
 						<-start
 						e := envelope("ses_v1_000_000_s", 1)
-						e.RunID = run
+						e.ExecID = run
 						ev := event()
 						ev.GetProposalAccepted().ExecId = run
 						results <- appendEvents(ctx, s, "ses_v1_000_000_s", 0, []outbox.Envelope{e}, ev)
@@ -132,7 +132,7 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 				}
 				events, err := s.Log.Read(ctx, "ses_v1_000_000_s", 0, 0)
 				got := list(t, s, "bl")
-				if err != nil || len(events) != 1 || len(got) != 1 || events[0].GetProposalAccepted().GetExecId() != got[0].RunID {
+				if err != nil || len(events) != 1 || len(got) != 1 || events[0].GetProposalAccepted().GetExecId() != got[0].ExecID {
 					t.Fatalf("conflicting commit leaked: events=%d envelopes=%+v err=%v", len(events), got, err)
 				}
 			})
@@ -177,16 +177,16 @@ func Run(t *testing.T, fresh func(*testing.T) Stores) {
 				del := outbox.Envelope{
 					EnvelopeID: outbox.ID("ses_v1_000_000_s", 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u",
 					SessionID: "ses_v1_000_000_s", Seq: 1, Kind: outbox.OutputDelivered,
-					RunID: "r1", ProposalID: "p1", EffectID: "e1", Agent: "agent", AgentVersion: "v1",
+					ExecID: "r1", ProposalID: "p1", EffectID: "e1", TargetID: "agent", TargetVersion: "v1",
 				}
 				blk := outbox.Envelope{
 					EnvelopeID: outbox.ID("ses_v1_000_000_s", 2, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u",
 					SessionID: "ses_v1_000_000_s", Seq: 2, Kind: outbox.OutputBlocked,
-					RunID: "r1", ProposalID: "p2", EffectID: "e2", Reason: "moderation_blocked", Agent: "agent", AgentVersion: "v1",
+					ExecID: "r1", ProposalID: "p2", EffectID: "e2", Reason: "moderation_blocked", TargetID: "agent", TargetVersion: "v1",
 				}
 				bad := outbox.Envelope{
 					EnvelopeID: outbox.ID("ses_v1_000_000_s", 3, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u",
-					SessionID: "ses_v1_000_000_s", Seq: 3, Kind: outbox.OutputBlocked, RunID: "r1",
+					SessionID: "ses_v1_000_000_s", Seq: 3, Kind: outbox.OutputBlocked, ExecID: "r1",
 				}
 				if err := appendEvents(ctx, s, "ses_v1_000_000_s", 0, []outbox.Envelope{del, blk},
 					&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: "r1", ProposalId: "p1", EffectId: "e1", ParamsJson: []byte(`{}`)}}},

@@ -12,6 +12,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
@@ -53,7 +54,7 @@ func executionID(prefix, sid string, parts ...string) (string, error) {
 
 func setExecutionTrace(span *tracing.Span, exec *session.Execution) {
 	if exec != nil {
-		span.Set(tracing.Run(exec.ExecID), tracing.BizVersion(exec.BizVersion), tracing.ExecEpoch(exec.ExecEpoch))
+		span.Set(tracing.Exec(exec.ExecID), tracing.BizVersion(exec.BizVersion), tracing.ExecEpoch(exec.ExecEpoch))
 	}
 }
 
@@ -86,6 +87,11 @@ func (l executionLog) Append(ctx context.Context, sid string, seq uint64, out []
 	return executionAppendResult(l.Log.Append(ctx, sid, seq, out, events...))
 }
 
+type executionProjectionLog struct {
+	executionLog
+	eventlog.ProjectionLoader
+}
+
 type executionWaking struct{ eventlog.WakingLog }
 
 func (w executionWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
@@ -99,17 +105,46 @@ func executionAppendResult(seq uint64, err error) (uint64, error) {
 	return seq, err
 }
 
-func (s *Service) updateExecution(ctx context.Context, sid string, decide func(context.Context, ExecutionStores, *session.State) (session.Decision, error)) error {
-	if s.ExecutionTransaction == nil || s.Store == nil || s.Store.Log == nil || s.Store.Clock == nil || s.Effects == nil {
-		return ErrExecutionConfiguration
+type tombstoneCleanKey struct{}
+
+// WithTombstoneCleanTracker 返回附带墓碑校验代数槽位的 ctx，供默认 PostgreSQL executionTx 回传已通过的锁内校验。
+func withTombstoneCleanTracker(ctx context.Context) (context.Context, *uint64) {
+	var gen uint64
+	return context.WithValue(ctx, tombstoneCleanKey{}, &gen), &gen
+}
+
+// MarkExecutionTombstoneClean 由默认 PostgreSQL executionTx 在事务提交成功且锁内墓碑校验代数仍匹配时调用。
+func MarkExecutionTombstoneClean(ctx context.Context, gen uint64) {
+	if gen == 0 {
+		return
 	}
-	for range session.MaxCommitRetries {
-		if err := s.checkExecutionDeletion(ctx, sid); err != nil {
-			return err
+	if slot, ok := ctx.Value(tombstoneCleanKey{}).(*uint64); ok && slot != nil {
+		*slot = gen
+	}
+}
+
+func (s *Service) updateExecution(ctx context.Context, sid string, decide func(context.Context, ExecutionStores, *session.State) (session.Decision, error)) error {
+	_, _, err := s.updateExecutionWithState(ctx, sid, nil, decide)
+	return err
+}
+
+func (s *Service) updateExecutionWithState(ctx context.Context, sid string, known *session.State, decide func(context.Context, ExecutionStores, *session.State) (session.Decision, error)) (*session.State, []*v2.Event, error) {
+	if s.ExecutionTransaction == nil || s.Store == nil || s.Store.Log == nil || s.Store.Clock == nil || s.Effects == nil {
+		return nil, nil, ErrExecutionConfiguration
+	}
+	curKnown := known
+	for attempt := range session.MaxCommitRetries {
+		useKnown := attempt == 0 && curKnown != nil && curKnown.SessionID == sid && curKnown.Created != nil && curKnown.Seq > 0
+		if !useKnown {
+			if err := s.checkExecutionDeletion(ctx, sid); err != nil {
+				return nil, nil, err
+			}
 		}
 		var st *session.State
 		var baseSeq uint64
-		err := s.ExecutionTransaction(ctx, sid, func(tx context.Context, stores ExecutionStores) error {
+		var committed []*v2.Event
+		txCtx, cleanGen := withTombstoneCleanTracker(ctx)
+		err := s.ExecutionTransaction(txCtx, sid, func(tx context.Context, stores ExecutionStores) error {
 			if stores.Store == nil || stores.Store.Log == nil || stores.Store.IDs == nil ||
 				stores.Store.Clock == nil || stores.Proposals == nil || stores.Effects == nil {
 				return ErrExecutionConfiguration
@@ -118,24 +153,34 @@ func (s *Service) updateExecution(ctx context.Context, sid string, decide func(c
 			// 事务内只读快照，用同一分片的日志校验锚点。写后删除复查留在事务外。
 			store.DisableSnapshotWrite = true
 			store.Outbox, store.Interactions = nil, nil
-			store.Log = executionLog{store.Log}
+			if pl, ok := store.Log.(eventlog.ProjectionLoader); ok {
+				store.Log = executionProjectionLog{executionLog: executionLog{store.Log}, ProjectionLoader: pl}
+			} else {
+				store.Log = executionLog{store.Log}
+			}
 			if store.Waking != nil {
 				store.Waking = executionWaking{store.Waking}
 			}
 			stores.Store = &store
 			var err error
-			st, baseSeq, err = store.LoadReadOnly(tx, sid)
+			if useKnown {
+				st, baseSeq, err = store.LoadOrSyncReadOnly(tx, sid, curKnown)
+			} else {
+				st, baseSeq, err = store.LoadReadOnly(tx, sid)
+			}
 			if err != nil {
 				return err
 			}
 			if st.Created == nil {
 				return ErrNotFound
 			}
-			return store.Update(tx, st, func(st *session.State) (session.Decision, error) {
+			committed, err = store.UpdateEvents(tx, st, func(st *session.State) (session.Decision, error) {
 				return decide(tx, stores, st)
 			})
+			return err
 		})
 		if errors.Is(err, errExecAppendConflict) || errors.Is(err, eventlog.ErrConflict) {
+			curKnown = nil
 			continue
 		}
 		if err == nil && st != nil {
@@ -143,10 +188,13 @@ func (s *Service) updateExecution(ctx context.Context, sid string, decide func(c
 			// 缓存写入失败留待下次重试，不能把已提交的执行报告为失败。
 			_ = s.Store.SnapshotIfDue(ctx, st, baseSeq)
 		}
+		if err == nil && *cleanGen != 0 && *cleanGen == pglifecycle.SnapshotMarkGen() {
+			return st, committed, nil
+		}
 		// 即使事务返回丢回包之类的错误，也可能已经成功提交。
-		return s.recheckExecutionDeletion(context.WithoutCancel(ctx), sid, err)
+		return st, committed, s.recheckExecutionDeletion(context.WithoutCancel(ctx), sid, err)
 	}
-	return session.ErrTooManyConflicts
+	return nil, nil, session.ErrTooManyConflicts
 }
 
 func (s *Service) recheckExecutionDeletion(ctx context.Context, sid string, writeErr error) error {

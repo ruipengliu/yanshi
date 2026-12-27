@@ -157,7 +157,7 @@ func TestParkRecordsSuspendedAttempt(t *testing.T) {
 			}
 			return true
 		})
-		if name == "run.attempt" {
+		if name == "exec.attempt" {
 			outcomes = append(outcomes, outcome)
 		}
 	}

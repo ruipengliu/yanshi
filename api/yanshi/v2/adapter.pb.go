@@ -446,18 +446,16 @@ func (x *PrepareResponse) GetRejectionCode() string {
 }
 
 type DispatchRequest struct {
-	state               protoimpl.MessageState `protogen:"open.v1"`
-	EffectId            string                 `protobuf:"bytes,1,opt,name=effect_id,json=effectId,proto3" json:"effect_id,omitempty"`
-	DeliveryNo          uint64                 `protobuf:"varint,2,opt,name=delivery_no,json=deliveryNo,proto3" json:"delivery_no,omitempty"`
-	DispatchEpoch       uint64                 `protobuf:"varint,3,opt,name=dispatch_epoch,json=dispatchEpoch,proto3" json:"dispatch_epoch,omitempty"`
-	CapabilityProof     string                 `protobuf:"bytes,4,opt,name=capability_proof,json=capabilityProof,proto3" json:"capability_proof,omitempty"`
-	ImmutableCommandRef string                 `protobuf:"bytes,5,opt,name=immutable_command_ref,json=immutableCommandRef,proto3" json:"immutable_command_ref,omitempty"`
-	CapabilityId        string                 `protobuf:"bytes,6,opt,name=capability_id,json=capabilityId,proto3" json:"capability_id,omitempty"`
-	CapabilityVersion   string                 `protobuf:"bytes,7,opt,name=capability_version,json=capabilityVersion,proto3" json:"capability_version,omitempty"`
-	ParamsSha256        string                 `protobuf:"bytes,8,opt,name=params_sha256,json=paramsSha256,proto3" json:"params_sha256,omitempty"`
-	Deadline            *timestamppb.Timestamp `protobuf:"bytes,9,opt,name=deadline,proto3" json:"deadline,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	EffectId          string                 `protobuf:"bytes,1,opt,name=effect_id,json=effectId,proto3" json:"effect_id,omitempty"`
+	DeliveryNo        uint64                 `protobuf:"varint,2,opt,name=delivery_no,json=deliveryNo,proto3" json:"delivery_no,omitempty"`
+	DispatchEpoch     uint64                 `protobuf:"varint,3,opt,name=dispatch_epoch,json=dispatchEpoch,proto3" json:"dispatch_epoch,omitempty"`
+	CapabilityId      string                 `protobuf:"bytes,4,opt,name=capability_id,json=capabilityId,proto3" json:"capability_id,omitempty"`
+	CapabilityVersion string                 `protobuf:"bytes,5,opt,name=capability_version,json=capabilityVersion,proto3" json:"capability_version,omitempty"`
+	ParamsSha256      string                 `protobuf:"bytes,6,opt,name=params_sha256,json=paramsSha256,proto3" json:"params_sha256,omitempty"`
+	Deadline          *timestamppb.Timestamp `protobuf:"bytes,7,opt,name=deadline,proto3" json:"deadline,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *DispatchRequest) Reset() {
@@ -509,20 +507,6 @@ func (x *DispatchRequest) GetDispatchEpoch() uint64 {
 		return x.DispatchEpoch
 	}
 	return 0
-}
-
-func (x *DispatchRequest) GetCapabilityProof() string {
-	if x != nil {
-		return x.CapabilityProof
-	}
-	return ""
-}
-
-func (x *DispatchRequest) GetImmutableCommandRef() string {
-	if x != nil {
-		return x.ImmutableCommandRef
-	}
-	return ""
 }
 
 func (x *DispatchRequest) GetCapabilityId() string {
@@ -1591,18 +1575,16 @@ const file_yanshi_v2_adapter_proto_rawDesc = "" +
 	"\x14display_manifest_jcs\x18\x02 \x01(\fR\x12displayManifestJcs\x12H\n" +
 	"\x11safety_projection\x18\x03 \x01(\v2\x1b.yanshi.v2.SafetyProjectionR\x10safetyProjection\x12)\n" +
 	"\x10resource_version\x18\x04 \x01(\tR\x0fresourceVersion\x12%\n" +
-	"\x0erejection_code\x18\x05 \x01(\tR\rrejectionCode\"\x86\x03\n" +
+	"\x0erejection_code\x18\x05 \x01(\tR\rrejectionCode\"\xa7\x02\n" +
 	"\x0fDispatchRequest\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12\x1f\n" +
 	"\vdelivery_no\x18\x02 \x01(\x04R\n" +
 	"deliveryNo\x12%\n" +
-	"\x0edispatch_epoch\x18\x03 \x01(\x04R\rdispatchEpoch\x12)\n" +
-	"\x10capability_proof\x18\x04 \x01(\tR\x0fcapabilityProof\x122\n" +
-	"\x15immutable_command_ref\x18\x05 \x01(\tR\x13immutableCommandRef\x12#\n" +
-	"\rcapability_id\x18\x06 \x01(\tR\fcapabilityId\x12-\n" +
-	"\x12capability_version\x18\a \x01(\tR\x11capabilityVersion\x12#\n" +
-	"\rparams_sha256\x18\b \x01(\tR\fparamsSha256\x126\n" +
-	"\bdeadline\x18\t \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"J\n" +
+	"\x0edispatch_epoch\x18\x03 \x01(\x04R\rdispatchEpoch\x12#\n" +
+	"\rcapability_id\x18\x04 \x01(\tR\fcapabilityId\x12-\n" +
+	"\x12capability_version\x18\x05 \x01(\tR\x11capabilityVersion\x12#\n" +
+	"\rparams_sha256\x18\x06 \x01(\tR\fparamsSha256\x126\n" +
+	"\bdeadline\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"J\n" +
 	"\x10DispatchResponse\x126\n" +
 	"\bevidence\x18\x01 \x01(\v2\x1a.yanshi.v2.AdapterEvidenceR\bevidence\"\xaa\x01\n" +
 	"\x10ReconcileRequest\x12\x1b\n" +

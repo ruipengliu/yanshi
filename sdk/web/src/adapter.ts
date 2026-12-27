@@ -3,8 +3,6 @@
 
 import { canonicalizeJSON } from "./jcs.js";
 
-export const APPROVAL_JWT_TYPE = "yanshi-approval+jwt";
-export const EXECUTION_JWT_TYPE = "yanshi-execution+jwt";
 export const DEFAULT_MAX_CHECK_WINDOW_MS = 2000;
 export const DEFAULT_APPROVAL_PROOF_MAX_TTL_SEC = 300;
 export const DEFAULT_EXECUTION_PROOF_MAX_TTL_SEC = 60;
@@ -527,7 +525,6 @@ export class JwksVerifier {
 
   async #verifyJwt(
     token: string,
-    legacyTyp: string,
     expectedPurpose: string,
     domain: string,
     maxTtlSec: number,
@@ -545,7 +542,7 @@ export class JwksVerifier {
       if (key !== "alg" && key !== "typ" && key !== "kid") throw new AdapterAuthError("unexpected JWT header field");
     }
     const typ = header.typ === undefined ? "" : header.typ;
-    if (typeof typ !== "string" || (typ !== "" && typ !== "JWT" && typ !== legacyTyp)) {
+    if (typeof typ !== "string" || (typ !== "" && typ !== "JWT")) {
       throw new AdapterAuthError("unexpected JWT typ");
     }
     if (header.alg !== "EdDSA") throw new AdapterAuthError("unexpected JWT alg");
@@ -587,7 +584,7 @@ export class JwksVerifier {
   }
 
   async verifyApprovalProof(token: string, domain: string, b: ApprovalBinding): Promise<TokenLifetime> {
-    const c = await this.#verifyJwt(token, APPROVAL_JWT_TYPE, "approval_proof", domain, this.#approvalMaxTtlSec, true);
+    const c = await this.#verifyJwt(token, "approval_proof", domain, this.#approvalMaxTtlSec, true);
     if (
       !singleAudienceMatches(c.aud, b.audience) ||
       c.effect_id !== b.effectId ||
@@ -606,7 +603,7 @@ export class JwksVerifier {
   }
 
   async verifyExecutionProof(token: string, domain: string, b: ExecutionBinding): Promise<TokenLifetime> {
-    const c = await this.#verifyJwt(token, EXECUTION_JWT_TYPE, "execution_proof", domain, this.#executionMaxTtlSec, false);
+    const c = await this.#verifyJwt(token, "execution_proof", domain, this.#executionMaxTtlSec, false);
     if (c.protocol_version !== 1 || (b.protocolVersion !== undefined && b.protocolVersion !== 1)) {
       throw new AdapterAuthError("execution proof protocol_version must be 1");
     }

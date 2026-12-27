@@ -25,7 +25,7 @@ func BindShardSlots(ctx context.Context, pool *pgxpool.Pool, loc shard.Locator, 
 
 // SetSlotFences 只允许在尚未绑定归属的独立库设围栏。迁槽必须经过带版本校验的交接。
 func SetSlotFences(ctx context.Context, pool *pgxpool.Pool, slots []int, state shard.SlotState, targetShard int) error {
-	if state != shard.SlotMigrating && state != shard.SlotFenced {
+	if state != shard.SlotDraining && state != shard.SlotFenced {
 		return fmt.Errorf("pg: invalid slot fence state %q", state)
 	}
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

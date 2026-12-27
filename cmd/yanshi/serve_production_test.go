@@ -211,9 +211,6 @@ func TestProductionDeploymentArgs(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s 启动参数错误: %v", object.Metadata.Name, err)
 				}
-				if cfg.legacyReadOnlyDispatch {
-					t.Errorf("%s 默认启用了旧派发路径", object.Metadata.Name)
-				}
 				if !cfg.roles["janitor"] {
 					approval, execution := "approval-pub", "execution-pub"
 					if cfg.roles["gateway"] {
@@ -292,7 +289,7 @@ func TestExecutionKeyRoleIsolation(t *testing.T) {
 			{"gateway", approval, executionPub, "-kernel-approval-keys"},
 			{"worker", approvalPub, execution, "-kernel-execution-keys"},
 		} {
-			cfg, err := parseServeConfig([]string{"-roles=" + tc.role, "-targets=" + dir, "-kernel-approval-keys=" + tc.approval, "-kernel-execution-keys=" + tc.execution, "-legacy-readonly-dispatch"})
+			cfg, err := parseServeConfig([]string{"-roles=" + tc.role, "-targets=" + dir, "-kernel-approval-keys=" + tc.approval, "-kernel-execution-keys=" + tc.execution})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -307,7 +304,7 @@ func TestExecutionKeyRoleIsolation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !setup.opts.Security.RequireControlledDispatch || !setup.opts.Security.LegacyReadOnlyDispatch {
+				if !setup.opts.Security.RequireControlledDispatch {
 					t.Fatal("未装配生产受控派发选项")
 				}
 			}
@@ -379,7 +376,7 @@ func TestProductionMCPPreflight(t *testing.T) {
 	if err := cfg.configureMCPControlled(t.Context(), conn, k); err != nil {
 		t.Fatal(err)
 	}
-	if conn.Controlled == nil || conn.Controlled.AllowLegacyReadOnly {
+	if conn.Controlled == nil {
 		t.Fatal("MCP 未默认强制受控")
 	}
 }

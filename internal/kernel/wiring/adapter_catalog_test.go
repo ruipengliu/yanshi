@@ -78,7 +78,7 @@ func adapterKernel(t *testing.T, opts Options) (*Kernel, *session.State, *v2.Eff
 func submitAdapter(ctx context.Context, k *Kernel, st *session.State, in *v2.EffectIntent) (effect.Effect, error) {
 	resp, err := k.Service.SubmitProposal(ctx, st.SessionID, &v2.Proposal{
 		ProposalId: "proposal", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: st.Seq, Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}, Intents: []*v2.EffectIntent{in},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}, Intents: []*v2.EffectIntent{in},
 	}, nil)
 	if err != nil {
 		return effect.Effect{}, err

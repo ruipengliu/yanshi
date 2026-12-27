@@ -4,8 +4,6 @@
 
 | 场景 | 向量 |
 |---|---|
-| 旧端 × 旧网关或新网关的降级输出 | `node-hello-legacy`、`gateway-welcome-legacy`、`*-legacy` |
-| 新端 × 旧网关 | `node-hello-modern` 或 `node-hello-receive` 与 `gateway-welcome-legacy` |
 | 新端 × 新网关 | `node-hello-modern/receive`、`gateway-welcome-modern/receive` 与 `gateway-ready-modern/receive` |
 | 草稿代次切换与取消 | `gateway-draft-*`、`gateway-cancel-draft`，流 ID 为 `run` |
 | 通话代次、片序、缺片与取消 | `gateway-audio-*`、`gateway-text-*`、`gateway-done-*`、`gateway-cancel-voice`，流 ID 为 `voice` |

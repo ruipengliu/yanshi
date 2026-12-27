@@ -31,7 +31,7 @@ func TestDeciderNegotiationAndStrictProposal(t *testing.T) {
 		return &v2.Proposal{
 			ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(), ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE}, OptionalMeta: map[string]string{"future": "ok"},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}, OptionalMeta: map[string]string{"future": "ok"},
 		}, nil
 	}), nil))
 	var audit decider.Audit
@@ -54,7 +54,7 @@ func TestDeciderNegotiationAndStrictProposal(t *testing.T) {
 			profile.HTTPHandler().ServeHTTP(w, r)
 			return
 		}
-		_, _ = w.Write([]byte(`{"proposalId":"p","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"WAIT_OR_DONE_KIND_DONE"},"future":true}`))
+		_, _ = w.Write([]byte(`{"proposalId":"p","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"EXECUTION_CONTROL_KIND_DONE"},"future":true}`))
 	})}}
 	var contract *v2.ContractDecodeError
 	if _, err := bad.HandleDecide(t.Context(), req); !errors.As(err, &contract) {
@@ -81,7 +81,7 @@ func TestDeciderNDJSONStreaming(t *testing.T) {
 		}
 	}
 
-	proposal := `{"proposal":{"proposalId":"p1","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"WAIT_OR_DONE_KIND_DONE"}}}` + "\n"
+	proposal := `{"proposal":{"proposalId":"p1","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"EXECUTION_CONTROL_KIND_DONE"}}}` + "\n"
 	valid := `{"delta":{"reasoning":"thinking..."}}` + "\n" +
 		`{"delta":{"text":"hello "}}` + "\n" +
 		`{"delta":{"text":"world"}}` + "\n" + proposal
@@ -141,7 +141,7 @@ func TestDeciderNegotiationCache(t *testing.T) {
 			return &v2.Proposal{
 				ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(), ExpectedStateRev: req.GetStateRev(),
 				ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		}), nil).ServeHTTP(w, r)
 	})

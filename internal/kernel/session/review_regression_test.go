@@ -94,7 +94,9 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 	v := reflect.ValueOf(st).Elem()
 	for i := range v.NumField() {
 		name := v.Type().Field(i).Name
-		if name == "pendingSchedule" || name == "ownedMaps" || name == "cachedTaint" || name == "schedulesRev" {
+		if name == "pendingSchedule" || name == "ownedMaps" || name == "cachedTaint" || name == "schedulesRev" ||
+			name == "tailEvents" || name == "noSummariesGen" || name == "tombstoneCleanGen" || name == "readyEffects" {
+			// 以上均为运行期临时状态或缓存/提示字段，不进入持久化快照。
 			continue
 		}
 		if v.Field(i).IsZero() {

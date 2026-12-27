@@ -864,7 +864,7 @@ func (p *plugpullRun) runChild(parentEffect string) {
 	goldenMust(p.t, orchestrator.BindIntent(intent, orchestrator.EffectTarget{Recipient: goldenUser, Resource: "claims"}))
 	reply, err := p.svc.SubmitProposal(p.ctx, p.child, &v2.Proposal{ProposalId: "child-review", ExecId: "child",
 		ExecEpoch: 1, ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Intents: []*v2.EffectIntent{intent}, Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE}}, nil)
+		Intents: []*v2.EffectIntent{intent}, Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}}, nil)
 	goldenMust(p.t, err)
 	p.checkBudget(3, 1)
 	p.dispatchPlain(p.child, reply.GetEffectIdsByIntent()["review"], intent, nil)
@@ -981,8 +981,8 @@ func (r *plugpullReceiver) deliver(ctx context.Context, row effect.Effect, cmd e
 	defer r.mu.Unlock()
 	r.deliveries[row.EffectID]++
 	replay, err := r.guard.Authorize(ctx, &v2.DispatchRequest{EffectId: row.EffectID, CapabilityId: row.CapabilityID,
-		CapabilityVersion: row.CapabilityVersion, ParamsSha256: row.ParamsSHA256, CapabilityProof: proof.Token,
-		Deadline: timestamppb.New(row.ReconcileUntil)}, spec, toAdapterCommand(cmd))
+		CapabilityVersion: row.CapabilityVersion, ParamsSha256: row.ParamsSHA256,
+		Deadline: timestamppb.New(row.ReconcileUntil)}, proof.Token, spec, toAdapterCommand(cmd))
 	if err != nil {
 		return nil, err
 	}
@@ -1161,7 +1161,7 @@ func (p *plugpullRun) revokeSource() {
 	_, err := p.svc.SubmitProposal(p.ctx, p.sid, &v2.Proposal{ProposalId: "probe", ExecId: req.GetExecId(),
 		ExecEpoch: 1, ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
 		NewExactSnapshotArtifactRef: artifact.URI(p.source.ID), BizStateVersion: "1",
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE}}, nil)
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}}, nil)
 	goldenMust(p.t, err)
 	_ = p.req("source-probe")
 	revoked := make(chan error, 1)

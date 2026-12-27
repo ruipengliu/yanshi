@@ -113,7 +113,6 @@ func TestConnectorInvokeControlled(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	cfg.AllowLegacyReadOnly = true
 	if _, err := write.(capability.ResultInvoker).InvokeResult(ctx, capability.Invocation{}); !errors.Is(err, ErrControlledDispatchRequired) {
 		t.Fatal(err)
 	}
@@ -162,14 +161,6 @@ func TestConnectorInvokeControlled(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("executed despite denial")
 	}
-	// 已在线放行后，解析页选项耗尽启动窗口也不能发送。
-	c.Servers[0].AttestsSpeakers = true
-	c.PageOptions = func(int) any { clk.Advance(time.Second); return true }
-	reject(t, d)
-	if calls.Load() != 0 {
-		t.Fatal("started outside check window")
-	}
-	c.Servers[0] = s
 	cfg.Deduper = adapter.NewMemDeduper(clk.Now, 0)
 	if _, err := write.(capability.ControlledInvoker).InvokeControlled(ctx, d); err != nil {
 		t.Fatal(err)
@@ -177,7 +168,7 @@ func TestConnectorInvokeControlled(t *testing.T) {
 	if _, err := c.InvokeControlled(ctx, d); !errors.Is(err, adapter.ErrReplayConflict) {
 		t.Fatal(err)
 	}
-	if calls.Load() != 1 || checks != 4 {
+	if calls.Load() != 1 || checks != 3 {
 		t.Fatalf("calls=%d checks=%d", calls.Load(), checks)
 	}
 }

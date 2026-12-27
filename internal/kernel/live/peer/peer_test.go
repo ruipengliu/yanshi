@@ -1,8 +1,9 @@
 package peer
 
 import (
+	"bufio"
 	"context"
-	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"sync"
@@ -86,7 +87,7 @@ func receive(t *testing.T, from *live.MemBus, deltas <-chan live.Delta, text str
 				return
 			}
 		case <-tick.C:
-			from.Publish(live.Delta{SessionID: "ses_v1_000_000_s1", RunID: "r1", Text: text})
+			from.Publish(live.Delta{SessionID: "ses_v1_000_000_s1", ExecID: "r1", Text: text})
 		case <-deadline:
 			t.Fatalf("delta %q never arrived", text)
 		}
@@ -139,7 +140,7 @@ func TestDeltasFollowTheExecutingProcess(t *testing.T) {
 
 func TestHandlerRequiresToken(t *testing.T) {
 	p, _, client := newPeers(t)
-	resp, err := client.Get(p.url + Path + "ses_v1_000_000_s1")
+	resp, err := client.Get(p.url + Path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +193,7 @@ func TestEndpointFollowsAttempts(t *testing.T) {
 // TestRemoteLateSubscriberGetsSnapshot：执行进程把正在生成的草稿补发给晚加入的远程订阅者。
 func TestRemoteLateSubscriberGetsSnapshot(t *testing.T) {
 	a, _, client := newPeers(t)
-	a.bus.Publish(live.Delta{SessionID: "ses_v1_000_000_s1", RunID: "r1", Attempt: 1, AfterSeq: 3, Text: "so far"})
+	a.bus.Publish(live.Delta{SessionID: "ses_v1_000_000_s1", ExecID: "r1", ExecEpoch: 1, AfterSeq: 3, Text: "so far"})
 	b := &Bus{Client: client, Local: live.NewMemBus(), Log: memlog.New(), Self: "http://b.internal", Token: "secret", Retry: 20 * time.Millisecond}
 	deltas, follow, cancel := b.SubscribeFollowing("ses_v1_000_000_s1")
 	defer cancel()
@@ -237,14 +238,14 @@ func TestRemoteSourceSwitchFencesQueuedNDJSON(t *testing.T) {
 	defer stop()
 	follow(a.url)
 	eventually(t, "first peer", func() bool { return a.bus.subs.Load() == 1 })
-	old := live.Delta{SessionID: "ses_v1_000_000_s1", StreamID: "r", RunID: "r", Attempt: 1, Generation: 1<<32 | 1, ChunkSeq: 1, Text: "old"}
+	old := live.Delta{SessionID: "ses_v1_000_000_s1", StreamID: "r", ExecID: "r", ExecEpoch: 1, Generation: 1<<32 | 1, ChunkSeq: 1, Text: "old"}
 	a.bus.Publish(old)
 	eventually(t, "queued old callback", func() bool { return len(deltas) == 1 })
 	follow(b.url)
 	a.bus.Publish(old.Cancel("interrupted"))
 	eventually(t, "next peer", func() bool { return b.bus.subs.Load() == 1 })
 	next := old
-	next.Attempt, next.Generation, next.Text = 2, 2<<32|1, "new"
+	next.ExecEpoch, next.Generation, next.Text = 2, 2<<32|1, "new"
 	b.bus.Publish(next)
 	select {
 	case got := <-deltas:
@@ -265,60 +266,77 @@ func TestRemoteSourceSwitchFencesQueuedNDJSON(t *testing.T) {
 	}
 }
 
-type blockedFlush struct {
-	http.ResponseWriter
-	once   sync.Once
-	ready  chan struct{}
-	resume <-chan struct{}
-	ctx    context.Context
+type blockingMuxConn struct {
+	net.Conn
+	gate     chan struct{}
+	once     sync.Once
+	stalling atomic.Bool
+	entered  chan struct{}
 }
 
-func (w *blockedFlush) Flush() {
-	w.once.Do(func() {
-		close(w.ready)
-		select {
-		case <-w.resume:
-		case <-w.ctx.Done():
-		}
-	})
-	w.ResponseWriter.(http.Flusher).Flush()
+func (c *blockingMuxConn) Write(p []byte) (int, error) {
+	if c.stalling.Load() {
+		c.once.Do(func() {
+			close(c.entered)
+			<-c.gate
+		})
+	}
+	return c.Conn.Write(p)
+}
+
+type blockingHijacker struct {
+	http.ResponseWriter
+	gate    chan struct{}
+	entered chan struct{}
+	onConn  func(*blockingMuxConn)
+}
+
+func (w *blockingHijacker) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, brw, err := w.ResponseWriter.(http.Hijacker).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	bc := &blockingMuxConn{Conn: c, gate: w.gate, entered: w.entered}
+	w.onConn(bc)
+	return bc, bufio.NewReadWriter(brw.Reader, bufio.NewWriter(bc)), nil
 }
 
 func TestUpstreamControlOverflowSignalsDisconnected(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	local := live.NewMemBus()
-
-	ready, resume := make(chan struct{}), make(chan struct{})
-	handler := Handler{Local: local}
+	local := &countingBus{MemBus: live.NewMemBus()}
+	gate, entered := make(chan struct{}), make(chan struct{})
+	h := Handler{Local: local}
+	var conn atomic.Pointer[blockingMuxConn]
 	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handler.ServeHTTP(&blockedFlush{ResponseWriter: w, ready: ready, resume: resume, ctx: ctx}, r)
+		h.ServeHTTP(&blockingHijacker{ResponseWriter: w, gate: gate, entered: entered, onConn: conn.Store}, r)
 	}))
-	downstream := &Bus{Client: srv.Client()}
+	downstream := &Bus{Client: srv.Client(), Local: live.NewMemBus(), Self: "http://self.internal", Retry: 20 * time.Millisecond}
 	const sid = "ses_v1_000_000_overflow"
-	got := make(chan live.Delta, 1)
-	result := make(chan error, 1)
-	go func() { result <- downstream.stream(ctx, srv.URL, sid, func(d live.Delta) { got <- d }) }()
+	deltas, follow, stop := downstream.SubscribeFollowing(sid)
+	defer stop()
+	follow(srv.URL)
+	eventually(t, "upstream subscribed", func() bool { return local.subs.Load() == 1 && conn.Load() != nil })
+	conn.Load().stalling.Store(true)
+	local.Publish(live.Delta{SessionID: sid, ExecID: "run", Generation: 1}.Cancel("stall"))
 	select {
-	case <-ready:
-	case <-ctx.Done():
-		t.Fatal("上游订阅未开始")
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(gate)
+		t.Fatal("mux writer did not stall")
 	}
-	for g := uint64(1); g <= 257; g++ {
-		d := live.Delta{SessionID: sid, RunID: "run", Generation: g}
-		local.Publish(d.Cancel("test"))
+	for g := uint64(2); g <= 300; g++ {
+		local.Publish(live.Delta{SessionID: sid, ExecID: "run", Generation: g}.Cancel("overflow"))
 	}
-	close(resume)
-	if err := <-result; !errors.Is(err, errControlOverflow) {
-		t.Fatalf("上游溢出返回 %v", err)
-	}
-	select {
-	case d := <-got:
-		if !d.Disconnected {
-			t.Fatalf("上游发送了 %+v", d)
+	close(gate)
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case _, ok := <-deltas:
+			if !ok {
+				return
+			}
+		case <-deadline:
+			t.Fatal("upstream overflow did not close mux subscription")
 		}
-	default:
-		t.Fatal("缺少 NDJSON 断开标记")
 	}
 }
 
@@ -330,8 +348,8 @@ func TestLocalPublishIsQueuedSynchronously(t *testing.T) {
 	deltas, _, cancel := b.SubscribeFollowing(sid)
 	defer cancel()
 
-	chunk := live.Delta{SessionID: sid, StreamID: "r1", RunID: "r1", Attempt: 1, Generation: 1, ChunkSeq: 1, Text: "tail"}
-	end := live.Delta{SessionID: sid, StreamID: "r1", RunID: "r1", Attempt: 1, Generation: 1, End: true}
+	chunk := live.Delta{SessionID: sid, StreamID: "r1", ExecID: "r1", ExecEpoch: 1, Generation: 1, ChunkSeq: 1, Text: "tail"}
+	end := live.Delta{SessionID: sid, StreamID: "r1", ExecID: "r1", ExecEpoch: 1, Generation: 1, End: true}
 	b.Publish(chunk)
 	b.Publish(end)
 
@@ -383,7 +401,7 @@ func TestMultipleSessionsShareSingleMuxConnection(t *testing.T) {
 		t.Fatalf("HTTP requests for %d sessions = %d, want 1 multiplexed connection", n, got)
 	}
 	for i, sid := range sids {
-		remote.Publish(live.Delta{SessionID: sid, RunID: "r", Attempt: 1, Generation: 1, ChunkSeq: 1, Text: sid})
+		remote.Publish(live.Delta{SessionID: sid, ExecID: "r", ExecEpoch: 1, Generation: 1, ChunkSeq: 1, Text: sid})
 		select {
 		case got := <-deltas[i]:
 			if got.Text != sid {

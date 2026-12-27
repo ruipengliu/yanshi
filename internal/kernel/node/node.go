@@ -152,13 +152,20 @@ var (
 	ErrUnsupportedPayload = errors.New("node: unsupported inbox payload version")
 )
 
-// InboxItemMeta 提取两类调用的存储键。
+// InboxItemMeta 提取三类收件箱条目的存储键。
 func InboxItemMeta(item *v2.InboxItem) (callID, sessionID string, ok bool) {
-	if inv := item.GetLegacyInvoke(); inv != nil {
-		return inv.CallId, inv.SessionId, inv.CallId != ""
+	switch x := item.GetItem().(type) {
+	case *v2.InboxItem_Invoke:
+		return x.Invoke.GetCallId(), x.Invoke.GetSessionId(), x.Invoke.GetCallId() != ""
+	case *v2.InboxItem_ControlledInvoke:
+		ci := x.ControlledInvoke
+		return ci.GetCallId(), ci.GetDispatch().GetCommand().GetSessionId(), ci.GetCallId() != "" && ci.GetDispatch().GetCommand() != nil
+	case *v2.InboxItem_ForgetSession:
+		fs := x.ForgetSession
+		return fs.GetCallId(), "", fs.GetCallId() != "" && fs.GetSessionId() != ""
+	default:
+		return "", "", false
 	}
-	ci := item.GetControlledInvoke()
-	return ci.GetCallId(), ci.GetDispatch().GetCommand().GetSessionId(), ci.GetCallId() != "" && ci.GetDispatch().GetCommand() != nil
 }
 
 // CompareControlledUpdate 按派发代次、投递序号比较已校验的调用。
@@ -178,7 +185,7 @@ func CompareControlledUpdate(cur, next *v2.ControlledInvoke) (bool, error) {
 	return false, nil
 }
 
-// InboxPayload 在内存和 PG 共享相同的版本边界。版本 0 只保存裸 Invoke。
+// InboxPayload 在内存和 PG 共享相同的版本边界。版本 0 保存裸 Invoke；版本 1 保存 InboxItem（ControlledInvoke 或 ForgetSession）。
 type InboxPayload struct {
 	Version int16
 	Data    []byte
@@ -188,12 +195,14 @@ func EncodeInboxItem(item *v2.InboxItem) (InboxPayload, error) {
 	if _, _, ok := InboxItemMeta(item); !ok {
 		return InboxPayload{}, errors.New("node: invalid inbox item")
 	}
-	if inv := item.GetLegacyInvoke(); inv != nil {
+	if inv := item.GetInvoke(); inv != nil {
 		b, err := proto.Marshal(inv)
 		return InboxPayload{Data: b}, err
 	}
-	if err := v2.ValidateControlledDispatch(item.GetControlledInvoke().Dispatch); err != nil {
-		return InboxPayload{}, err
+	if ci := item.GetControlledInvoke(); ci != nil {
+		if err := v2.ValidateControlledDispatch(ci.Dispatch); err != nil {
+			return InboxPayload{}, err
+		}
 	}
 	b, err := proto.Marshal(item)
 	if err != nil {
@@ -214,13 +223,13 @@ func (p InboxPayload) Decode() (*v2.InboxItem, error) {
 		if inv.CallId == "" {
 			return nil, ErrConflict
 		}
-		return &v2.InboxItem{Item: &v2.InboxItem_LegacyInvoke{LegacyInvoke: inv}}, nil
+		return &v2.InboxItem{Item: &v2.InboxItem_Invoke{Invoke: inv}}, nil
 	case 1:
 		it, err := v2.DecodeInboxItemProto(p.Data)
 		if err != nil {
 			return nil, err
 		}
-		if it.GetControlledInvoke() == nil {
+		if it.GetControlledInvoke() == nil && it.GetForgetSession() == nil {
 			return nil, ErrConflict
 		}
 		return it, nil
@@ -230,30 +239,37 @@ func (p InboxPayload) Decode() (*v2.InboxItem, error) {
 }
 
 func (p InboxPayload) ShouldReplace(next *v2.InboxItem) (bool, error) {
-	if (p.Version == 0) != (next.GetLegacyInvoke() != nil) {
+	if (p.Version == 0) != (next.GetInvoke() != nil) {
 		return false, ErrConflict
 	}
 	cur, err := p.Decode()
 	if err != nil {
 		return false, err
 	}
-	if inv := cur.GetLegacyInvoke(); inv != nil {
-		return Extends(inv, next.GetLegacyInvoke()), nil
+	if inv := cur.GetInvoke(); inv != nil {
+		return Extends(inv, next.GetInvoke()), nil
+	}
+	if fs := cur.GetForgetSession(); fs != nil {
+		nf := next.GetForgetSession()
+		if nf == nil || fs.CallId != nf.CallId || fs.SessionId != nf.SessionId {
+			return false, ErrConflict
+		}
+		return false, nil
 	}
 	return CompareControlledUpdate(cur.GetControlledInvoke(), next.GetControlledInvoke())
 }
 
-// LegacyPending 保留旧读取接口，禁止返回不完整的快照。
-func LegacyPending(items []*v2.InboxItem, version uint64, err error) ([]*v2.Invoke, uint64, error) {
+// DirectPending 只返回裸 Invoke 项，拒绝混合或受控条目以免返回不完整快照。
+func DirectPending(items []*v2.InboxItem, version uint64, err error) ([]*v2.Invoke, uint64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
 	var out []*v2.Invoke
 	for _, it := range items {
-		if it.GetLegacyInvoke() == nil {
+		if it.GetInvoke() == nil {
 			return nil, 0, ErrUnsupportedPayload
 		}
-		out = append(out, it.GetLegacyInvoke())
+		out = append(out, it.GetInvoke())
 	}
 	return out, version, nil
 }

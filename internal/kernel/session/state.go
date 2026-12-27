@@ -45,6 +45,108 @@ type State struct {
 	// cachedTaint 与 schedulesRev 仅用于运行期增量污点缓存，不属于快照。
 	cachedTaint  *atomic.Pointer[taintCache]
 	schedulesRev uint64
+	// tailEvents 仅用于运行期缓存末尾连续事件（最多 maxTailEvents 条），避免 BuildDecideRequest/checkCommitBarrier 回查日志。
+	tailEvents []*v2.Event
+	// noSummariesGen 与 tombstoneCleanGen 记录 LoadProjection 确认该会话无摘要检查点且无墓碑时的代数。
+	noSummariesGen    uint64
+	tombstoneCleanGen uint64
+	// readyEffects 仅用于运行期缓存刚在同进程提案事务中创建的 Ready effect 记录，避免立刻再查库。
+	readyEffects map[string]any
+}
+
+// NoSummaryCheckpointsClean 报告当前无摘要检查点提示在给定代数下是否仍然有效。
+func (s *State) NoSummaryCheckpointsClean(curSummaryGen, curTombstoneGen uint64) bool {
+	return s != nil && curSummaryGen != 0 && curTombstoneGen != 0 &&
+		s.noSummariesGen == curSummaryGen && s.tombstoneCleanGen == curTombstoneGen
+}
+
+// SetNoSummaryCheckpointsClean 记录 LoadProjection 确认无摘要检查点且无墓碑时的代数。
+func (s *State) SetNoSummaryCheckpointsClean(summaryGen, tombstoneGen uint64) {
+	if s == nil {
+		return
+	}
+	s.noSummariesGen = summaryGen
+	s.tombstoneCleanGen = tombstoneGen
+}
+
+// CacheReadyEffect 缓存刚在提交事务内创建的 Ready 效果对象。
+func (s *State) CacheReadyEffect(effectID string, row any) {
+	if s == nil || effectID == "" || row == nil {
+		return
+	}
+	if s.readyEffects == nil {
+		s.readyEffects = make(map[string]any)
+	}
+	s.readyEffects[effectID] = row
+}
+
+// TakeReadyEffect 取出并消费缓存的 Ready 效果对象（不命中返回 false），确保冲突重试回源读取。
+func (s *State) TakeReadyEffect(effectID string) (any, bool) {
+	if s == nil || len(s.readyEffects) == 0 {
+		return nil, false
+	}
+	v, ok := s.readyEffects[effectID]
+	if ok {
+		delete(s.readyEffects, effectID)
+	}
+	return v, ok
+}
+
+// ClearReadyEffects 清空所有缓存的 Ready 效果对象。
+func (s *State) ClearReadyEffects() {
+	if s != nil {
+		s.readyEffects = nil
+	}
+}
+
+func (s *State) dropReadyEffect(effectID string) {
+	if s != nil && len(s.readyEffects) > 0 {
+		delete(s.readyEffects, effectID)
+	}
+}
+
+const maxTailEvents = 512
+
+func (s *State) recordTailEvent(e *v2.Event) {
+	if s == nil || e == nil || e.GetSeq() == 0 {
+		return
+	}
+	n := len(s.tailEvents)
+	if n > 0 && s.tailEvents[n-1].GetSeq()+1 != e.GetSeq() {
+		s.tailEvents = s.tailEvents[:0]
+		n = 0
+	}
+	if n >= maxTailEvents {
+		copy(s.tailEvents, s.tailEvents[1:])
+		s.tailEvents[n-1] = e
+		return
+	}
+	s.tailEvents = append(s.tailEvents, e)
+}
+
+// CachedEventsRange 在本地尾部缓存完整覆盖 (after, through] 时返回对应切片（只读）。
+func (s *State) CachedEventsRange(after, through uint64) ([]*v2.Event, bool) {
+	if s == nil || through > s.Seq || after > through {
+		return nil, false
+	}
+	if after == through {
+		return nil, true
+	}
+	n := len(s.tailEvents)
+	if n == 0 {
+		return nil, false
+	}
+	first := s.tailEvents[0].GetSeq()
+	last := s.tailEvents[n-1].GetSeq()
+	if last != s.Seq || after+1 < first || through > last {
+		return nil, false
+	}
+	startOff := after + 1 - first
+	endOff := through - first + 1
+	if startOff >= uint64(n) || endOff > uint64(n) || startOff >= endOff {
+		return nil, false
+	}
+	return s.tailEvents[startOff:endOff], true
 }
 
 // Reduce 从空状态依次应用 events。
@@ -133,6 +235,8 @@ func (s *State) fork() *State {
 	cp.cachedTaint = nil
 	cp.History = slices.Clip(s.History)
 	cp.Inputs = slices.Clone(s.Inputs)
+	cp.tailEvents = slices.Clip(s.tailEvents)
+	cp.readyEffects = maps.Clone(s.readyEffects)
 	if s.ActiveCall != nil {
 		c := *s.ActiveCall
 		cp.ActiveCall = &c
@@ -169,24 +273,26 @@ func (s *State) ensureWritable(mask uint32) {
 // Check 校验 events 能否依次应用到 s 之后，不修改 s。
 func (s *State) Check(events ...*v2.Event) error {
 	// 只预演前缀。最后一条提案经过同样的检查，无需再物化一份投影。
-	if n := len(events); n > 0 && events[n-1].GetProposalAccepted() != nil && s.pendingSchedule == nil {
-		st := s
-		if n > 1 {
-			var err error
-			st, err = s.preview(events[:n-1], nil)
-			if err != nil {
-				return err
+	if len(events) > 0 && s.pendingSchedule == nil {
+		if last := events[len(events)-1]; last.GetProposalAccepted() != nil {
+			st := s
+			if len(events) > 1 {
+				var err error
+				st, err = s.preview(events[:len(events)-1], nil)
+				if err != nil {
+					return err
+				}
 			}
-		}
-		e := events[n-1]
-		if e.GetSeq() == 0 {
-			e = withSeq(e, st.Seq+1)
-		}
-		if err := st.checkNext(e); err != nil {
+			e := last
+			if e.GetSeq() == 0 {
+				e = withSeq(e, st.Seq+1)
+			}
+			if err := st.checkNext(e); err != nil {
+				return eventError(e, err)
+			}
+			_, _, err := st.planProposal(e, e.GetProposalAccepted())
 			return eventError(e, err)
 		}
-		_, _, err := st.planProposal(e, e.GetProposalAccepted())
-		return eventError(e, err)
 	}
 	_, err := s.preview(events, nil)
 	return err

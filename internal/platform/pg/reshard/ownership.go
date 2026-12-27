@@ -76,7 +76,7 @@ func handoff(src, dst []owner, opts Options) (phase, error) {
 			p = complete
 		case sealed && standby && d.incoming == s.move:
 			p = resume
-		case s.state == shard.SlotMigrating && s.gen == opts.Generation && s.peer == d.id && s.target == opts.TargetShard && standby && (d.incoming == "" || d.incoming == s.move):
+		case s.state == shard.SlotDraining && s.gen == opts.Generation && s.peer == d.id && s.target == opts.TargetShard && standby && (d.incoming == "" || d.incoming == s.move):
 			p = draining
 		case s.state == shard.SlotActive && s.gen == opts.Generation && standby && d.incoming == "":
 			p = start
@@ -102,7 +102,7 @@ func transition(ctx context.Context, tx pgx.Tx, peers []owner, opts Options, sta
 		ids[i] = p.id
 	}
 	gen := opts.Generation + 1
-	if state == shard.SlotMigrating {
+	if state == shard.SlotDraining {
 		gen = opts.Generation
 	}
 	tag, err := tx.Exec(ctx, `UPDATE slot_fences f SET state=$3, generation=$4, peer_id=p.id::uuid,
@@ -114,6 +114,75 @@ func transition(ctx context.Context, tx pgx.Tx, peers []owner, opts Options, sta
 	}
 	if tag.RowsAffected() != int64(len(slots)) {
 		return ErrOwnership
+	}
+	return nil
+}
+
+// AbortDrain 在源库仍处于 draining（尚未进入 fenced）时安全回滚排空状态并清除目标库预留。
+// 若任一槽位已进入 fenced 或世代/批次不匹配则返回 ErrOwnership。
+func AbortDrain(ctx context.Context, src, dst *pgxpool.Pool, slots []int, opts Options) error {
+	if src == nil || dst == nil || src == dst || len(slots) == 0 || opts.TargetShard < 0 || opts.Generation < 0 {
+		return fmt.Errorf("reshard: invalid source, target, slots or generation")
+	}
+	sorted := slices.Clone(slots)
+	slices.Sort(sorted)
+	for i := 1; i < len(sorted); i++ {
+		if sorted[i] == sorted[i-1] || sorted[i] < 0 || sorted[i] >= shard.SlotCount {
+			return fmt.Errorf("reshard: invalid or duplicate slot %d", sorted[i])
+		}
+	}
+	if opts.DrainTimeout <= 0 {
+		opts.DrainTimeout = 15 * time.Second
+	}
+	from, err := src.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = from.Rollback(context.Background()) }()
+	a, err := lockOwners(ctx, from, sorted, opts.DrainTimeout)
+	if err != nil {
+		return fmt.Errorf("lock source: %w", err)
+	}
+	to, err := dst.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = to.Rollback(context.Background()) }()
+	b, err := lockOwners(ctx, to, sorted, opts.DrainTimeout)
+	if err != nil {
+		return fmt.Errorf("lock destination: %w", err)
+	}
+	p, err := handoff(a, b, opts)
+	if err != nil || p != draining {
+		return ErrOwnership
+	}
+	moveID := a[0].move
+	for _, d := range b {
+		if d.incoming != "" && d.incoming != moveID {
+			return ErrOwnership
+		}
+	}
+	if opts.moveID != "" && opts.moveID != moveID {
+		return ErrOwnership
+	}
+	if _, err := to.Exec(ctx, `UPDATE slot_fences SET incoming_id=NULL, updated_at=clock_timestamp()
+		WHERE slot=ANY($1::int[]) AND (incoming_id IS NULL OR incoming_id=$2::uuid)`, sorted, moveID); err != nil {
+		return err
+	}
+	tag, err := from.Exec(ctx, `UPDATE slot_fences SET state='', peer_id=NULL, move_id=NULL, move_size=NULL, updated_at=clock_timestamp()
+		WHERE slot=ANY($1::int[]) AND state='draining' AND generation=$2 AND move_id=$3::uuid`,
+		sorted, opts.Generation, moveID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != int64(len(sorted)) {
+		return ErrOwnership
+	}
+	if err := to.Commit(ctx); err != nil {
+		return fmt.Errorf("clear destination reservation: %w", err)
+	}
+	if err := from.Commit(ctx); err != nil {
+		return fmt.Errorf("reopen source slots: %w", err)
 	}
 	return nil
 }
@@ -158,6 +227,11 @@ func MoveSlots(ctx context.Context, src, dst *pgxpool.Pool, slots []int, opts Op
 	}
 	// 围栏已提交后释放行锁，让原持有者归还租约。排空后再次锁定两侧并核对批次。
 	if err := waitLeasesDrained(ctx, src, slots, opts.DrainTimeout, opts.PollInterval); err != nil {
+		if opts.AbortOnDrainTimeout {
+			opts.moveID = rep.MoveID
+			abortErr := AbortDrain(context.WithoutCancel(ctx), src, dst, slots, opts)
+			return rep, errors.Join(err, abortErr)
+		}
 		return rep, err
 	}
 	opts.moveID = rep.MoveID
@@ -224,7 +298,7 @@ func moveLocked(ctx context.Context, src, dst *pgxpool.Pool, tables []tableMeta,
 				return rep, err
 			}
 			opts.moveID = rep.MoveID
-			if err := transition(ctx, from, b, opts, shard.SlotMigrating); err != nil {
+			if err := transition(ctx, from, b, opts, shard.SlotDraining); err != nil {
 				return rep, err
 			}
 			if err := from.Commit(ctx); err != nil {

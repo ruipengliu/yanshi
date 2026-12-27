@@ -138,3 +138,27 @@ func TestModelRoutesExtractTraceAndRateLimit(t *testing.T) {
 		t.Fatalf("code=%d retry-after=%q", w.Code, w.Header().Get("Retry-After"))
 	}
 }
+
+func TestRateLimiterAcquireStreamSharedWithSSE(t *testing.T) {
+	rl := NewRateLimiter(RateLimitConfig{
+		UserRPS:        10,
+		UserBurst:      10,
+		MaxUserStreams: 1,
+	})
+	relWS, ok := rl.AcquireStream("bl", "u1")
+	if !ok {
+		t.Fatal("expected first WS stream slot to succeed")
+	}
+	if _, ok := rl.Acquire("bl", "u1", true); ok {
+		t.Fatal("SSE stream must be blocked while WS holds the sole user stream slot")
+	}
+	relWS()
+	relSSE, ok := rl.Acquire("bl", "u1", true)
+	if !ok {
+		t.Fatal("SSE stream should succeed after WS releases slot")
+	}
+	if _, ok := rl.AcquireStream("bl", "u1"); ok {
+		t.Fatal("WS stream must be blocked while SSE holds the sole user stream slot")
+	}
+	relSSE()
+}

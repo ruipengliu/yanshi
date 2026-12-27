@@ -195,13 +195,45 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 	}
 }
 
+// SetRateLimiter 将限流器同时接入 HTTP/SSE、WebSocket 客户端请求与并发流槽位（SSE + WebSocket 共享上限）。
+func (r *Runtime) SetRateLimiter(rl *httpapi.RateLimiter) {
+	if r == nil {
+		return
+	}
+	if r.HTTP != nil {
+		r.HTTP.RateLimiter = rl
+	}
+	if rl == nil {
+		if r.Channels != nil {
+			r.Channels.AllowRequest = nil
+		}
+		if r.WS != nil {
+			r.WS.AcquireStream = nil
+		}
+		return
+	}
+	if r.Channels != nil && r.Channels.AllowRequest == nil {
+		r.Channels.AllowRequest = func(businessLine, endUser string) bool {
+			release, ok := rl.Acquire(businessLine, endUser, false)
+			if ok {
+				release()
+			}
+			return ok
+		}
+	}
+	if r.WS != nil {
+		r.WS.AcquireStream = rl.AcquireStream
+	}
+}
+
 // Handler 返回挂载了 /v2/* HTTP/SSE、WebSocket (/v2/connect, /v2/nodes/connect)、
-// /readyz、可选调试控制台与可选扩展路由的根 HTTP 处理器。
+// /livez、/readyz、可选调试控制台与可选扩展路由的根 HTTP 处理器。
 func (r *Runtime) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/", r.HTTP.Handler())
 	mux.Handle("/v2/connect", r.WS)
 	mux.Handle("/v2/nodes/connect", r.WS)
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	if r.opts.ReadyHandler != nil {
 		mux.Handle("GET /readyz", r.opts.ReadyHandler)
 	} else if r.opts.Ready != nil {

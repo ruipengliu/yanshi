@@ -79,13 +79,23 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 	if !joined {
 		defer func() { _ = tx.Rollback(ctx) }()
 	}
-	// 通知与入队一起提交，到期表的撤回也属于同一事务；槽位被围栏冻结时拒绝写入并返回 ErrSlotFenced。
+	// 通知、到期表撤回与入队在单条 CTE 内原子完成；槽位被围栏冻结时拒绝写入并返回 ErrSlotFenced。
+	var dueCTE, upsert string
+	if q.table == Sessions {
+		dueCTE = `cleared_due AS (
+			DELETE FROM work_dues WHERE session_id = $1 AND NOT (SELECT fenced FROM fence) RETURNING ord, due_at
+		),`
+		upsert = q.UpsertWithDuesSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz, NULL::bigint, NULL::bytea FROM fence WHERE NOT fence.fenced", "cleared_due")
+	} else {
+		upsert = q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz, NULL::bigint, NULL::bytea FROM fence WHERE NOT fence.fenced")
+	}
 	var fenced bool
 	err = tx.QueryRow(ctx, `
 		WITH fence AS (
 			SELECT ($7::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $7 AND state = 'fenced')) AS fenced
 		),
-		up AS (`+q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz, NULL::bigint, NULL::bytea FROM fence WHERE NOT fence.fenced")+`)
+		`+dueCTE+`
+		up AS (`+upsert+`)
 		SELECT (SELECT fenced FROM fence), (SELECT pg_notify($2, $3) FROM up WHERE up.claimable)`,
 		sessionID, q.notifier.Channel(pg.TopicWork, q.table), q.table,
 		class.BusinessLine, int16(class.Priority), q.clock.Now(), pg.SessionSlotArg(sessionID),
@@ -99,6 +109,9 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 	return tx.Commit(ctx)
 }
 
+// UsesSessionsTable 报告当前队列是否使用含 work_dues 的 Sessions 主队列表。
+func (q *Queue) UsesSessionsTable() bool { return q.table == Sessions }
+
 // Now 是队列的当前时间（入队时刻，UpsertSQL 的 ready_at）。
 func (q *Queue) Now() time.Time { return q.clock.Now() }
 
@@ -107,7 +120,23 @@ func (q *Queue) Now() time.Time { return q.clock.Now() }
 // rows 返回会话、业务线、优先级、当前时间、事件末序号及用户标记。普通入队的后两项为 NULL。
 // 已租出的项在归还时才可认领，挂起中的项从现在起算等待，已可认领的项保持原来的时刻。
 func (q *Queue) UpsertSQL(rows string) string {
+	return q.upsertSQL(rows, "")
+}
+
+// UpsertWithDuesSQL 与 UpsertSQL 相同，但直接消费同一语句中 dueCTE（RETURNING ord, due_at）删除的停放记录，
+// 保留原 ord 并取较早的 ready_at，避免单独发送 DELETE FROM work_dues。
+func (q *Queue) UpsertWithDuesSQL(rows, dueCTE string) string {
+	return q.upsertSQL(rows, dueCTE)
+}
+
+func (q *Queue) upsertSQL(rows, dueCTE string) string {
 	var col, value, merge string
+	readyExpr := "r.ready_at"
+	ordExpr := "nextval('work_seq')"
+	if dueCTE != "" && q.table == Sessions {
+		readyExpr = "LEAST(r.ready_at, COALESCE((SELECT due_at FROM " + dueCTE + "), r.ready_at))"
+		ordExpr = "COALESCE((SELECT ord FROM " + dueCTE + "), nextval('work_seq'))"
+	}
 	if q.table == Sessions {
 		col, value = ", wake_seq, admission_user", ", r.wake_seq, r.admission_user"
 		// 只有 dirty 为真时旧序号才属于当前租期。普通唤醒不能被之后的事件覆盖。
@@ -119,7 +148,7 @@ func (q *Queue) UpsertSQL(rows string) string {
 	}
 	return q.q(`
 		INSERT INTO work_items (session_id, business_line, priority, ready_at, ord` + col + `)
-		SELECT r.session_id, r.business_line, r.priority, r.ready_at, nextval('work_seq')` + value + `
+		SELECT r.session_id, r.business_line, r.priority, ` + readyExpr + `, ` + ordExpr + value + `
 		FROM (` + rows + `) AS r(session_id, business_line, priority, ready_at, wake_seq, admission_user)
 		ON CONFLICT (session_id) DO UPDATE
 		SET ` + merge + `dirty = work_items.dirty OR work_items.leased, parked_until = NULL,
@@ -158,7 +187,7 @@ func (q *Queue) Claim(ctx context.Context, holder string, ttl time.Duration, p w
 	err := q.pool.QueryRow(ctx, q.q(`
 		WITH fenced AS (
 			SELECT slot FROM slot_fences
-			WHERE state = 'fenced'),
+			WHERE state <> ''),
 		ready AS (
 			SELECT session_id, priority, ord, ready_at AS since FROM work_items
 			WHERE NOT leased AND parked_until IS NULL

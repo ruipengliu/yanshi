@@ -32,7 +32,7 @@ func TestGetInExecutionTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(context.Background())
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "execution:"+id); err != nil {
+	if err := pg.LockSession(ctx, pool, tx, id); err != nil {
 		t.Fatal(err)
 	}
 	txCtx := pg.WithTx(ctx, pool, tx)

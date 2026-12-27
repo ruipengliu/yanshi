@@ -21,7 +21,7 @@ import (
 
 const sseWriteTimeout = 15 * time.Second
 
-var pj = protojson.MarshalOptions{UseProtoNames: true}
+var pj = protojson.MarshalOptions{}
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -167,13 +167,6 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// sseDelta 在兼容既有 run_id/attempt 字段的同时补充 v2 exec_id/exec_epoch 字段。
-type sseDelta struct {
-	live.Delta
-	ExecID    string `json:"exec_id"`
-	ExecEpoch uint64 `json:"exec_epoch"`
-}
-
 // sseSink 把事件流写成 SSE：已提交事件带 id（seq），供 Last-Event-ID 续传。
 type sseSink struct {
 	w            io.Writer
@@ -210,11 +203,7 @@ func (k sseSink) Delta(d live.Delta) error {
 		_, err = fmt.Fprintf(k.w, "event: stream_cancelled\ndata: %s\n\n", b)
 		return err
 	}
-	b, err := json.Marshal(sseDelta{
-		Delta:     d,
-		ExecID:    d.RunID,
-		ExecEpoch: uint64(d.Attempt),
-	})
+	b, err := json.Marshal(d)
 	if err != nil {
 		return err
 	}

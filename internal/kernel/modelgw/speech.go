@@ -121,7 +121,7 @@ func (g *Gateway) recordSpeech(call *streamCall, a Admission, ref string, input,
 	if g.Meter != nil && g.Meter.Store != nil {
 		meterCtx, cancel := context.WithTimeout(context.WithoutCancel(call.ctx), 10*time.Second)
 		defer cancel()
-		g.Meter.Speech(meterCtx, a.Scope, "speech_"+g.id(), a.Agent, ref, input, output, g.Now())
+		g.Meter.Speech(meterCtx, a.Scope, "speech_"+g.id(), a.TargetID, ref, input, output, g.Now())
 	}
 	return nil
 }

@@ -32,9 +32,9 @@ type ControlledAdapterClient interface {
 
 // SessionStatus 由既有的关闭检查返回，并携带该投影中的执行身份。
 type SessionStatus struct {
-	Open              bool
-	RunID, BizVersion string
-	ExecEpoch         uint64
+	Open               bool
+	ExecID, BizVersion string
+	ExecEpoch          uint64
 }
 
 // Reconciler 每次 Step 认领有界批次。调用者决定何时驱动下一轮。
@@ -248,12 +248,12 @@ func (r Reconciler) call(ctx context.Context, e Effect, status SessionStatus, de
 	if remaining <= 0 {
 		return waitForEvidence, nil
 	}
-	runID := status.RunID
-	if runID == "" {
-		runID = e.ExecID
+	execID := status.ExecID
+	if execID == "" {
+		execID = e.ExecID
 	}
 	span := r.Tracer.Start(name, tracing.Session(e.SessionID), tracing.EffectID(e.EffectID),
-		tracing.Run(runID), tracing.BizVersion(status.BizVersion), tracing.ExecEpoch(status.ExecEpoch))
+		tracing.Exec(execID), tracing.BizVersion(status.BizVersion), tracing.ExecEpoch(status.ExecEpoch))
 	// 建 span 后按效果截止时间重算预算，追踪开销不能延长适配器调用窗口。
 	if remaining = deadline.Sub(r.Clock.Now()); remaining <= 0 {
 		span.End(tracing.Timeout)

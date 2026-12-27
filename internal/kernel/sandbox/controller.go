@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
@@ -54,8 +55,9 @@ type Controller struct {
 	// Idle 非空时，同一进程的控制器共享它：空闲时至多一个控制器轮询沙箱队列。
 	Idle *workqueue.IdleGate
 
-	lease    *workqueue.Lease
-	lastReap time.Time
+	lease       *workqueue.Lease
+	lastRenewed time.Time
+	lastReap    time.Time
 }
 
 // reapDue 报告是否到了回收空闲沙箱的时间：持有门控等待时也要定期离开，执行回收。
@@ -149,12 +151,20 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		c.lease = l
-	} else if err := c.Queue.Renew(ctx, c.lease, c.LeaseTTL); err != nil {
-		c.lease = nil
-		if errors.Is(err, workqueue.ErrLeaseLost) {
-			return true, nil
+		if c.Clock != nil {
+			c.lastRenewed = c.Clock.Now()
 		}
-		return false, err
+	} else if c.Clock == nil || c.Clock.Now().Sub(c.lastRenewed) >= c.LeaseTTL/3 {
+		if err := c.Queue.Renew(ctx, c.lease, c.LeaseTTL); err != nil {
+			c.lease, c.lastRenewed = nil, time.Time{}
+			if errors.Is(err, workqueue.ErrLeaseLost) {
+				return true, nil
+			}
+			return false, err
+		}
+		if c.Clock != nil {
+			c.lastRenewed = c.Clock.Now()
+		}
 	}
 
 	id := c.lease.SessionID
@@ -186,7 +196,10 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 	}
 	item := pending[0]
 	callID, sid, ok := node.InboxItemMeta(item)
-	inv, ci := item.GetLegacyInvoke(), item.GetControlledInvoke()
+	inv, ci := item.GetInvoke(), item.GetControlledInvoke()
+	if item.GetForgetSession() != nil {
+		return true, c.Hub.Inbox.Remove(ctx, endUser, id, callID)
+	}
 	execID := inv.GetExecId()
 	if ci != nil {
 		cmd := ci.GetDispatch().GetCommand()
@@ -194,7 +207,7 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 		ok = ok && cmd.GetReceiverId() == id && cmd.GetBusinessLine() == st.Created.GetBusinessLine() &&
 			cmd.GetEndUser() == endUser && cmd.GetAdapterId() == effect.SandboxAdapterID && v2.ValidateControlledDispatch(ci.Dispatch) == nil
 	} else if c.RequireControlled {
-		metrics.RecordControlledRejection("sandbox", "legacy_blocked")
+		metrics.RecordControlledRejection("sandbox", "uncontrolled_blocked")
 		return true, c.Hub.Inbox.Remove(ctx, endUser, id, callID)
 	}
 	if !ok || id != NodeID(sid) {
@@ -205,7 +218,7 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 	}
 
 	span := c.Tracer.StartAt(tracing.SandboxExec, claimed, tracing.Session(sid),
-		tracing.Run(execID), tracing.Call(callID), tracing.Kind(tracing.Sandbox))
+		tracing.Exec(execID), tracing.Call(callID), tracing.Kind(tracing.Sandbox))
 	defer span.End(tracing.Error)
 	prepare := span.Child(tracing.SandboxPrepare)
 	err = c.Activity.Touch(ctx, id, c.Clock.Now())
@@ -317,8 +330,12 @@ var errWithdrawn = errors.New("call withdrawn")
 // during 执行 fn；期间调用被撤回（中断）时取消 fn，配置了 Heartbeat 时持续续约。
 func (c *Controller) during(ctx context.Context, endUser, id, callID string, fn func(context.Context) (*v2.InvokeResult, error)) (*v2.InvokeResult, error) {
 	opCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	go func() {
+	var wg sync.WaitGroup
+	defer func() {
+		cancel(nil)
+		wg.Wait()
+	}()
+	wg.Go(func() {
 		for {
 			items, version, err := c.Hub.Inbox.PendingItems(opCtx, endUser, id)
 			if err != nil {
@@ -337,10 +354,10 @@ func (c *Controller) during(ctx context.Context, endUser, id, callID string, fn 
 				return
 			}
 		}
-	}()
-	if c.Heartbeat > 0 {
-		lease := c.lease
-		go func() {
+	})
+	if c.Heartbeat > 0 && c.lease != nil {
+		lease := *c.lease
+		wg.Go(func() {
 			t := time.NewTicker(c.Heartbeat)
 			defer t.Stop()
 			for {
@@ -348,13 +365,13 @@ func (c *Controller) during(ctx context.Context, endUser, id, callID string, fn 
 				case <-opCtx.Done():
 					return
 				case <-t.C:
-					if err := c.Queue.Renew(opCtx, lease, c.LeaseTTL); err != nil {
+					if err := c.Queue.Renew(opCtx, &lease, c.LeaseTTL); err != nil {
 						cancel(err)
 						return
 					}
 				}
 			}
-		}()
+		})
 	}
 	res, err := fn(opCtx)
 	if cause := context.Cause(opCtx); errors.Is(cause, errWithdrawn) {

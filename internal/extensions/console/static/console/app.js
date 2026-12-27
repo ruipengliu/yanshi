@@ -199,19 +199,19 @@ function renderSessions() {
   if (view) {
     for (const e of view.events) {
       const [kind, p] = payloadOf(e);
-      if (kind === "input_accepted") {
+      if (kind === "inputAccepted") {
         const txt = (p.input ?? []).map((b) => b?.text?.text ?? "").join("");
-        msgs.push(h("div", { class: "msg user" }, h("div", { class: "muted mono" }, `#${e.seq} input_accepted`), txt));
-      } else if (kind === "output_delivered") {
+        msgs.push(h("div", { class: "msg user" }, h("div", { class: "muted mono" }, `#${e.seq} inputAccepted`), txt));
+      } else if (kind === "outputDelivered") {
         msgs.push(
           h(
             "div",
             { class: "msg" },
-            h("div", { class: "muted mono" }, `#${e.seq} output_delivered · ${short(p.exec_id ?? "")}`),
-            view.reply(p.exec_id) || "(binary payload)",
+            h("div", { class: "muted mono" }, `#${e.seq} outputDelivered · ${short(p.execId ?? "")}`),
+            view.reply(p.execId) || "(binary payload)",
           ),
         );
-      } else if (kind === "output_blocked") {
+      } else if (kind === "outputBlocked") {
         msgs.push(h("div", { class: "msg" }, h("span", { class: "badge FAILED_CONFIRMED" }, "BLOCKED"), ` ${p.reason ?? ""}`));
       }
     }
@@ -300,8 +300,8 @@ function addSimNode() {
     label: `Sim Node ${state.nodes.length + 1}`,
     kind: "edge",
     capabilities: [
-      { name: "echo_hw", description: "Sample low-risk capability", input_schema_json: '{"type":"object"}', idempotent: true, risk: "RISK_LOW" },
-      { name: "wipe_cache", description: "Sample high-risk capability", input_schema_json: '{"type":"object"}', idempotent: true, risk: "RISK_HIGH" },
+      { name: "echo_hw", description: "Sample low-risk capability", inputSchemaJson: '{"type":"object"}', idempotent: true, risk: "RISK_LOW" },
+      { name: "wipe_cache", description: "Sample high-risk capability", inputSchemaJson: '{"type":"object"}', idempotent: true, risk: "RISK_HIGH" },
     ],
   });
   d.on(() => render());

@@ -41,7 +41,7 @@ func (m *Meter) Model(ctx context.Context, s Scope, id, agent, model string, u *
 	if m == nil || u == nil {
 		return
 	}
-	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Model, Model: model, Agent: agent,
+	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Model, Model: model, TargetID: agent,
 		InputTokens: u.GetInputTokens(), CachedInputTokens: u.GetCachedInputTokens(), OutputTokens: u.GetOutputTokens(),
 		Cost: m.Prices.ModelCost(model, u.GetInputTokens(), u.GetCachedInputTokens(), u.GetOutputTokens()), At: at})
 }
@@ -51,7 +51,7 @@ func (m *Meter) Loop(ctx context.Context, s Scope, id, agent, key string, at tim
 	if m == nil {
 		return
 	}
-	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Loop, Model: key, Agent: agent,
+	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Loop, Model: key, TargetID: agent,
 		Cost: m.Prices.LoopCost(key), At: at})
 }
 
@@ -60,7 +60,7 @@ func (m *Meter) Call(ctx context.Context, s Scope, id, agent, model string, t Ca
 	if m == nil {
 		return
 	}
-	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Call, Model: model, Agent: agent,
+	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Call, Model: model, TargetID: agent,
 		InputTokens: t.InputText + t.InputAudio, CachedInputTokens: min(t.CachedInput, t.InputText+t.InputAudio),
 		OutputTokens: t.OutputText + t.OutputAudio, Cost: m.Prices.CallCost(model, t), At: at})
 }
@@ -70,7 +70,7 @@ func (m *Meter) Speech(ctx context.Context, s Scope, id, agent, model string, in
 	if m == nil {
 		return
 	}
-	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Speech, Model: model, Agent: agent,
+	m.record(ctx, s, &Entry{ID: id, BusinessLine: s.BusinessLine, EndUser: s.EndUser, Kind: Speech, Model: model, TargetID: agent,
 		InputTokens: input, OutputTokens: output, Cost: m.Prices.ModelCost(model, input, 0, output), At: at})
 }
 
@@ -104,8 +104,8 @@ func (m *Meter) record(ctx context.Context, s Scope, e *Entry) {
 func (m *Meter) write(ctx context.Context, s Scope, e *Entry) error {
 	// 各入口仍只消费原来的一次生成器（沙箱与 Call 不消费）；在归属齐全处统一嵌 EndUser 槽。
 	// 原键完整保留为幂等键，摘要仅编码新 ID 的 token，不把 Session 槽继承到用量中。
-	e.LegacyID = e.ID
-	sum := sha256.Sum256([]byte(e.LegacyID))
+	e.IdempotencyKey = e.ID
+	sum := sha256.Sum256([]byte(e.IdempotencyKey))
 	id, err := ids.WithEndUser("use", hex.EncodeToString(sum[:]), s.EndUser)
 	if err == nil {
 		e.ID = id

@@ -29,12 +29,18 @@ import (
 )
 
 func (k *Kernel) DispatchPendingEffect(ctx context.Context, st *session.State, execID string) (bool, error) {
+	handled, _, err := k.DispatchPendingEffectWithEvents(ctx, st, execID)
+	return handled, err
+}
+
+// DispatchPendingEffectWithEvents 与 DispatchPendingEffect 相同，并在内置输出直接提交时返回已提交事件，避免 Worker 二次读日志。
+func (k *Kernel) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string) (bool, []*v2.Event, error) {
 	if k == nil || k.Stores.Effects == nil || k.Service == nil || k.Store == nil || st == nil {
-		return false, nil
+		return false, nil, nil
 	}
 	exec := st.Executions.Get(execID)
 	if exec == nil {
-		return false, nil
+		return false, nil, nil
 	}
 	sid := st.SessionID
 	for _, effectID := range exec.PendingEffectIDs(st) {
@@ -42,68 +48,79 @@ func (k *Kernel) DispatchPendingEffect(ctx context.Context, st *session.State, e
 		if track.Dispatched {
 			continue
 		}
-		row, err := k.Stores.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: effectID})
-		if errors.Is(err, effect.ErrNotFound) {
-			continue
+		var row effect.Effect
+		if cached, ok := st.TakeReadyEffect(effectID); ok {
+			if e, ok := cached.(effect.Effect); ok && e.SessionID == sid && e.EffectID == effectID {
+				row = e
+			}
 		}
-		if err != nil {
-			return false, err
+		if row.EffectID == "" {
+			var err error
+			row, err = k.Stores.Effects.Get(ctx, effect.Key{SessionID: sid, EffectID: effectID})
+			if errors.Is(err, effect.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return false, nil, err
+			}
 		}
 		if row.DispatchStage == effect.AwaitingApproval && st.Closed == nil {
 			if a := track.Approval; a != nil && !k.now().Before(a.Deadline.AsTime()) {
 				err := k.Service.ExpireEffectApproval(ctx, sid, effectID)
 				if errors.Is(err, service.ErrConflict) {
-					return true, k.Store.Sync(ctx, st)
+					return true, nil, k.Store.Sync(ctx, st)
 				}
-				return true, err
+				return true, nil, err
 			}
 		}
 		if row.DispatchStage != effect.Ready || row.OutcomeKnowledge != effect.Pending || row.CancelDisposition != effect.CancelNone {
 			continue
 		}
 		beforeSeq := st.Seq
-		handled, err := k.dispatchReadyEffect(ctx, st, row)
+		handled, events, err := k.dispatchReadyEffectWithEvents(ctx, st, row)
 		if errors.Is(err, auth.ErrApprovalExpired) && row.ApprovalProofID != "" {
-			handled, err = true, k.Service.CancelExpiredApproval(ctx, row.Key)
+			handled, events, err = true, nil, k.Service.CancelExpiredApproval(ctx, row.Key)
 		}
 		if errors.Is(err, service.ErrConflict) {
 			if syncErr := k.Store.Sync(ctx, st); syncErr != nil {
-				return false, syncErr
+				return false, nil, syncErr
 			}
 			if st.Seq > beforeSeq {
-				return true, nil
+				return true, nil, nil
 			}
 		}
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		if handled {
-			return true, nil
+			return true, events, nil
 		}
 	}
-	return false, nil
+	return false, nil, nil
 }
 
-func (k *Kernel) dispatchReadyEffect(ctx context.Context, st *session.State, row effect.Effect) (bool, error) {
+func (k *Kernel) dispatchReadyEffectWithEvents(ctx context.Context, st *session.State, row effect.Effect) (bool, []*v2.Event, error) {
 	if row.ApprovalProofID != "" {
 		if err := row.CheckApprovalLifetime(st.Created.GetBusinessLine(), k.Service.KernelKeys, k.now()); err != nil {
-			return true, err
+			return true, nil, err
 		}
 	}
 	sid, effID := row.SessionID, row.EffectID
 	switch row.AdapterID {
 	case effect.OutputAdapterID:
-		return true, k.Service.DeliverOutputEffect(ctx, sid, effID)
+		events, err := k.Service.DeliverOutputWithState(ctx, st, row)
+		return true, events, err
 	case effect.InteractionAdapterID:
-		return true, k.Service.DispatchInteractionEffect(ctx, sid, effID)
+		return true, nil, k.Service.DispatchInteractionEffect(ctx, sid, effID)
 	case effect.ScheduleAdapterID:
-		return true, k.Service.DispatchScheduleEffect(ctx, sid, effID)
+		return true, nil, k.Service.DispatchScheduleEffect(ctx, sid, effID)
 	case effect.CancelAdapterID:
-		return true, k.Service.DispatchCancelEffect(ctx, sid, effID)
+		return true, nil, k.Service.DispatchCancelEffect(ctx, sid, effID)
 	case effect.ChildExecutionAdapterID:
-		return true, k.dispatchChildExecutionEffect(ctx, st, row)
+		return true, nil, k.dispatchChildExecutionEffect(ctx, st, row)
 	default:
-		return (compositeAdapter{kernel: k}).first(ctx, st, row)
+		handled, err := (compositeAdapter{kernel: k}).first(ctx, st, row)
+		return handled, nil, err
 	}
 }
 
@@ -215,15 +232,10 @@ func (k *Kernel) dispatchCatalogCapabilityEffect(ctx context.Context, st *sessio
 	}, service.ApprovalProofFromEffect(row))
 }
 
-// 兼容页的格式归 MCP 扩展。只有经过校验的纯页结果才能按说话人推导来源。
-type attestedPageValidator interface {
-	AttestedSegments(json.RawMessage) ([]*v2.AttestedSegment, error)
-}
-
 func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool capability.Tool, execID string, sent effect.Effect) (evidence *effect.Evidence, err error) {
 	inv := capability.Invocation{
 		SessionID:    st.SessionID,
-		RunID:        execID,
+		ExecID:       execID,
 		CallID:       sent.EffectID,
 		Arguments:    sent.ParamsJSON,
 		BusinessLine: st.Created.GetBusinessLine(),
@@ -251,15 +263,10 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 		res, execErr = ci.InvokeControlled(callCtx, d)
 	} else {
 		if mcp {
-			// 有签发能力时缺失受控接口不能自动降级。生产只允许显式开启的只读兼容。
-			legacy := !enabled
-			if security.RequireControlledDispatch {
-				legacy = security.LegacyReadOnlyDispatch
-			}
-			if !legacy || !tool.Spec.ReadOnly || sent.ApprovalProofID != "" || tool.RequiresApproval() {
+			// 有签发能力或开启强制受控时拒绝直调降级；仅未启用密钥的非生产环境允许只读直调。
+			if enabled || security.RequireControlledDispatch || !tool.Spec.ReadOnly || sent.ApprovalProofID != "" || tool.RequiresApproval() {
 				return nil, service.ErrExecutionConfiguration
 			}
-			metrics.RecordLegacyPath(metrics.LegacyControlledDispatch)
 		}
 		if ri, ok := tool.Local.(capability.ResultInvoker); ok {
 			res, execErr = ri.InvokeResult(callCtx, inv)
@@ -274,25 +281,6 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 		return nil, execErr
 	}
 	untrusted := mcp
-	var labels []string
-	if !mcp && len(res.Page) != 0 {
-		res, execErr = capability.Result{}, &capability.ToolError{Message: "非 MCP 能力禁止返回旁听页"}
-	}
-	if mcp && len(res.Page) != 0 {
-		validator, ok := tool.Local.(attestedPageValidator)
-		if !ok || execErr != nil || len(res.Content) != 0 {
-			res, execErr = capability.Result{}, &capability.ToolError{Message: "旁听页来源或内容无效"}
-		} else if segments, err := validator.AttestedSegments(res.Page); err != nil {
-			res, execErr = capability.Result{}, &capability.ToolError{Message: "旁听页校验失败"}
-		} else {
-			untrusted = slices.ContainsFunc(segments, func(s *v2.AttestedSegment) bool {
-				return s.GetRole() != v2.ParticipantRole_PARTICIPANT_ROLE_END_USER
-			})
-			if len(segments) != 0 {
-				labels = []string{policy.NoThirdPartyA2A}
-			}
-		}
-	}
 	outcome := effect.Succeeded
 	isErr := false
 	if execErr != nil {
@@ -303,9 +291,8 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 		}
 	}
 	ref, sha, mediaType, artErr := k.Service.StoreEffectResultArtifact(context.WithoutCancel(callCtx), sent.SessionID, sent.EffectID, sent.DeliveryNo, &v2.EffectResultBody{
-		Content:  res.Content,
-		IsError:  isErr,
-		PageJson: res.Page,
+		Content: res.Content,
+		IsError: isErr,
 	})
 	if artErr != nil {
 		return nil, artErr
@@ -322,7 +309,6 @@ func (k *Kernel) invokeCatalog(callCtx context.Context, st *session.State, tool 
 		EvidenceSHA256:    sha,
 		EvidenceMediaType: mediaType,
 		Untrusted:         untrusted,
-		Labels:            labels,
 	}, nil
 }
 
@@ -379,7 +365,7 @@ func (k *Kernel) Reconciler(adapter effect.AdapterClient) effect.Reconciler {
 			}
 			status := effect.SessionStatus{Open: st.Closed == nil}
 			if exec := st.Executions.Get(row.ExecID); exec != nil {
-				status.RunID = exec.ExecID
+				status.ExecID = exec.ExecID
 				status.BizVersion = exec.BizVersion
 				status.ExecEpoch = exec.ExecEpoch
 			}

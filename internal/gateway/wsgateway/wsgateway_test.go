@@ -85,9 +85,9 @@ func TestInvokeDeliveryTrace(t *testing.T) {
 		f := make(map[string]slog.Value)
 		rec.Attrs(func(a slog.Attr) bool { f[a.Key] = a.Value; return true })
 		if f[tracing.FieldName].String() != "node.deliver" || f[tracing.FieldTraceID].String() != tracing.TraceID("exec") ||
-			f[tracing.FieldSession].String() != "session" || f[tracing.FieldRun].String() != "exec" ||
+			f[tracing.FieldSession].String() != "session" || f[tracing.FieldExec].String() != "exec" ||
 			f[tracing.FieldCall].String() != "call" || f[tracing.FieldOutcome].String() != []string{"ok", "canceled"}[i] ||
-			f[tracing.FieldAttempt].Kind() != slog.KindAny {
+			f[tracing.FieldExecEpoch].Kind() != slog.KindAny {
 			t.Errorf("delivery span = %v", f)
 		}
 	}

@@ -235,7 +235,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 		v := sessionSummary{
 			SessionID:   x.ID,
 			EndUser:     x.EndUser,
-			TargetID:    x.Agent,
+			TargetID:    x.TargetID,
 			CreatedAt:   x.CreatedAt,
 			LastInputAt: x.LastInputAt,
 		}

@@ -140,8 +140,16 @@ func (a kernelExecutionAdapter) SubmitProposal(ctx context.Context, sid string, 
 	return a.kernel.Service.SubmitProposal(ctx, sid, p, a.kernel.opts.ExecutionMandatory)
 }
 
+func (a kernelExecutionAdapter) SubmitProposalWithState(ctx context.Context, st *session.State, p *v2.Proposal) (*v2.SubmitProposalResponse, []*v2.Event, error) {
+	return a.kernel.Service.SubmitProposalWithState(ctx, st, p, a.kernel.opts.ExecutionMandatory)
+}
+
 func (a kernelExecutionAdapter) DispatchPendingEffect(ctx context.Context, st *session.State, execID string) (bool, error) {
 	return a.kernel.DispatchPendingEffect(ctx, st, execID)
+}
+
+func (a kernelExecutionAdapter) DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string) (bool, []*v2.Event, error) {
+	return a.kernel.DispatchPendingEffectWithEvents(ctx, st, execID)
 }
 
 // WorkerConfig 返回纯 L0 v2 Execution Worker 配置。

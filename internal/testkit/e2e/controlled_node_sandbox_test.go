@@ -356,38 +356,3 @@ func TestControlledRetry(t *testing.T) {
 		})
 	}
 }
-
-func TestControlledLegacyReadOnly(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		readOnly *bool
-	}{
-		{"explicit", proto.Bool(true)}, {"omitted", nil}, {"writable", proto.Bool(false)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			k, _ := controlledKernel(t)
-			token, err := userToken(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, err = k.Hub.Connect(ctx, &v2.Hello{Token: token, NodeId: "node-1", Label: "MacBook",
-				Capabilities: []*v2.CapabilitySpec{{Name: "query", ReadOnly: tc.readOnly, Risk: v2.Risk_RISK_LOW}}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, _, dispatchErr := controlledProposal(t, k, "call macbook__query")
-			items, _, err := k.Stores.Inbox.PendingItems(ctx, "u", "node-1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if tc.readOnly != nil && *tc.readOnly {
-				if dispatchErr != nil || len(items) != 1 || items[0].GetLegacyInvoke().GetCapability() != "query" {
-					t.Fatal("read-only dispatch", dispatchErr)
-				}
-			} else if !errors.Is(dispatchErr, service.ErrExecutionConfiguration) || len(items) != 0 {
-				t.Fatal("unsafe legacy dispatch", dispatchErr)
-			}
-		})
-	}
-}

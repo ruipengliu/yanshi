@@ -21,12 +21,12 @@ func indexConcurrentBinding(t *testing.T, x lifecycle.Index) {
 	var pending sync.WaitGroup
 	for i := range writers {
 		pending.Go(func() {
-			row := &lifecycle.Session{ID: id, BusinessLine: "bl", EndUser: "owner", Agent: fmt.Sprintf("agent-%d", i), CreatedAt: at, LastInputAt: at}
+			row := &lifecycle.Session{ID: id, BusinessLine: "bl", EndUser: "owner", TargetID: fmt.Sprintf("agent-%d", i), CreatedAt: at, LastInputAt: at}
 			<-start
 			if inserted, err := x.Put(ctx, row); err != nil {
 				t.Error(err)
 			} else if inserted {
-				winners <- row.Agent
+				winners <- row.TargetID
 			}
 		})
 	}
@@ -36,7 +36,7 @@ func indexConcurrentBinding(t *testing.T, x lifecycle.Index) {
 		t.Fatalf("successful index inserts = %d, want 1", len(winners))
 	}
 	winner := <-winners
-	if got, err := x.Get(ctx, "owner", id); err != nil || got.Agent != winner {
+	if got, err := x.Get(ctx, "owner", id); err != nil || got.TargetID != winner {
 		t.Fatalf("stored binding = %+v, %v, want %s", got, err, winner)
 	}
 }

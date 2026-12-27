@@ -223,7 +223,7 @@ func BenchmarkLiveBusAndPeerMux(b *testing.B) {
 		for range ch {
 		}
 	}()
-	delta := live.Delta{SessionID: sid, RunID: "r1", Attempt: 1, Generation: 1, ChunkSeq: 1, Text: "x"}
+	delta := live.Delta{SessionID: sid, ExecID: "r1", ExecEpoch: 1, Generation: 1, ChunkSeq: 1, Text: "x"}
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -279,7 +279,7 @@ func TestBenchGate(t *testing.T) {
 		for range ch {
 		}
 	}()
-	delta := live.Delta{SessionID: sid, RunID: "r1", Attempt: 1, Generation: 1, ChunkSeq: 1, Text: "x"}
+	delta := live.Delta{SessionID: sid, ExecID: "r1", ExecEpoch: 1, Generation: 1, ChunkSeq: 1, Text: "x"}
 	allocs := testing.AllocsPerRun(200, func() {
 		bus.Publish(delta)
 	})
@@ -431,7 +431,7 @@ func TestBenchGate(t *testing.T) {
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -540,6 +540,9 @@ func TestBenchGate(t *testing.T) {
 	if got := execSvc.distinctSessions(); got != 2 {
 		t.Fatalf("concurrent IdleGate workers claimed %d distinct sessions, want 2", got)
 	}
+
+	// 8. Worker 单轮核心路径 PostgreSQL RTT 预算门禁。
+	checkWorkerTurnRTTBudget(t)
 }
 
 func mustReadAll(t *testing.T, r *http.Request) []byte {

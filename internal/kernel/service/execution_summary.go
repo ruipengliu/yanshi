@@ -7,8 +7,10 @@ import (
 	"slices"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
+	"github.com/ruipengliu/yanshi/internal/kernel/summary/pgsummary"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 )
 
@@ -20,6 +22,34 @@ func (s *Service) validSummaries(ctx context.Context, st *session.State) ([]*v2.
 	if err != nil {
 		return nil, err
 	}
+	return s.filterValidSummaries(ctx, st, rows)
+}
+
+func (s *Service) validSummariesLive(ctx context.Context, st *session.State) ([]*v2.SummaryCheckpointMeta, bool, error) {
+	if s.Summaries == nil {
+		return nil, false, nil
+	}
+	lr, ok := s.Summaries.(interface {
+		ListValidLive(context.Context, string, uint64) ([]summary.Checkpoint, bool, error)
+	})
+	if !ok || !isIntegratedDeletions(s.Deletions) {
+		return nil, false, nil
+	}
+	if st.NoSummaryCheckpointsClean(pgsummary.SnapshotWriteGen(), pglifecycle.SnapshotMarkGen()) {
+		return nil, true, nil
+	}
+	rows, deleted, err := lr.ListValidLive(ctx, st.SessionID, st.Seq)
+	if err != nil {
+		return nil, true, err
+	}
+	if deleted {
+		return nil, true, session.ErrGone
+	}
+	out, err := s.filterValidSummaries(ctx, st, rows)
+	return out, true, err
+}
+
+func (s *Service) filterValidSummaries(ctx context.Context, st *session.State, rows []summary.Checkpoint) ([]*v2.SummaryCheckpointMeta, error) {
 	byID := make(map[string]summary.Checkpoint, len(rows))
 	for _, c := range rows {
 		byID[c.SummaryID] = c

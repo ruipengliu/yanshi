@@ -227,7 +227,7 @@ func testMCPTaint(t *testing.T, remote bool) {
 		executionMust(t, err)
 		checker, err := adapter.NewHTTPExecutionChecker(api.URL, serviceToken, api.Client())
 		executionMust(t, err)
-		conn.Controlled = &mcpcap.ControlledConfig{Verifier: v, ExecutionVerifier: v, Checker: checker, Deduper: adapter.NewMemDeduper(time.Now, 0), AllowLegacyReadOnly: true}
+		conn.Controlled = &mcpcap.ControlledConfig{Verifier: v, ExecutionVerifier: v, Checker: checker, Deduper: adapter.NewMemDeduper(time.Now, 0)}
 		adapterServer.Start()
 		t.Cleanup(adapterServer.Close)
 		legacy := httptest.NewServer(adaptermcp.Handler{Source: conn, Token: token})

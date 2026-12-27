@@ -27,10 +27,6 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/go/adapter"
 )
 
-func testMCPPageOptions(budget int) map[string]any {
-	return map[string]any{"limit": 500, "max_chars": 6000, "gap_ms": 300000, "max_bytes": max(budget, 4096)}
-}
-
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
@@ -57,17 +53,12 @@ func TestMCPDiscoveryAndInvocation(t *testing.T) {
 			writes.Add(1)
 			return &mcpsdk.CallToolResult{IsError: true, Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "refused"}}}, nil
 		})
-	backend.AddTool(&mcpsdk.Tool{Name: "page", InputSchema: schema, Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: true}},
-		func(context.Context, *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-			return &mcpsdk.CallToolResult{Meta: mcpsdk.Meta{"yanshi/page": map[string]string{"kind": "empty"}},
-				Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "业务线文本由平台丢弃"}}}, nil
-		})
 	upstream := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return backend }, &mcpsdk.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
 	registration := mcpcap.Server{Name: "crm", BusinessLine: "demo", URL: "https://external.invalid/mcp", Timeout: time.Second,
-		AttestsSpeakers: true, Headers: map[string]string{"Authorization": "Bearer external-secret"}}
+		Headers: map[string]string{"Authorization": "Bearer external-secret"}}
 	registration.Tools.NoApproval, registration.Tools.TaintGated = []string{"write"}, []string{"write"}
 	artifacts := &artifact.Service{Meta: artifact.NewMemMeta(), Blobs: artifact.NewMemBlobs(), IDs: ids.Random(), Clock: clock.Real{}}
-	connector := &mcpcap.Connector{PageOptions: func(b int) any { return testMCPPageOptions(b) }, Servers: []mcpcap.Server{registration}, Artifacts: artifacts, HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+	connector := &mcpcap.Connector{Servers: []mcpcap.Server{registration}, Artifacts: artifacts, HTTPClient: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		if req.URL.Host != "external.invalid" || req.Header.Get("Authorization") != "Bearer external-secret" || req.Header.Get(tokenHeader) != "" {
 			t.Error("credential was sent to the wrong destination")
 		}
@@ -98,7 +89,7 @@ func TestMCPDiscoveryAndInvocation(t *testing.T) {
 		t.Fatalf("filtered discovery: %v %v", filtered, err)
 	}
 	list, err := remote.Tools(ctx, "demo", []string{"crm/*"})
-	if err != nil || len(list) != 3 {
+	if err != nil || len(list) != 2 {
 		t.Fatalf("discovery: %v %v", list, err)
 	}
 	local, err := connector.Tools(ctx, "demo", []string{"crm/*"})
@@ -136,11 +127,6 @@ func TestMCPDiscoveryAndInvocation(t *testing.T) {
 	if _, err := write.Local.Invoke(ctx, args); !errors.Is(err, adapter.ErrExecutionDenied) || writes.Load() != 0 {
 		t.Fatalf("bare write = %v, calls=%d", err, writes.Load())
 	}
-	connector.Controlled = &mcpcap.ControlledConfig{ExecutionVerifier: testAuthority{}, Checker: testAuthority{}, AllowLegacyReadOnly: true}
-	d := testWriteDispatch(t, write, args)
-	if _, err := write.Local.(capability.ControlledInvoker).InvokeControlled(ctx, d); !capability.IsToolError(err) || err.Error() != "refused" || writes.Load() != 1 {
-		t.Fatalf("tool error = %v", err)
-	}
 	search := byName[mcpcap.ToolName("crm", "search.customers")]
 	blocks, err := search.Local.Invoke(ctx, args)
 	if err != nil || len(blocks) != 2 || blocks[0].GetText().GetText() != "客户" || !strings.HasPrefix(blocks[1].GetMedia().GetUri(), "artifact://") {
@@ -149,17 +135,21 @@ func TestMCPDiscoveryAndInvocation(t *testing.T) {
 	if list, err := artifacts.List(ctx, args.SessionID); err != nil || len(list) != 1 || list[0].MimeType != "image/png" {
 		t.Fatalf("session media artifact = %v, %v", list, err)
 	}
-	page := byName[mcpcap.ToolName("crm", "page")].Local.(capability.ResultInvoker)
-	res, err := page.InvokeResult(ctx, args)
-	if err != nil || string(res.Page) != `{"kind":"empty"}` || len(res.Content) != 0 {
-		t.Fatalf("page = %+v, %v", res, err)
-	}
-	args.BusinessLine = "another-line"
-	if _, err := search.Local.Invoke(ctx, args); err == nil {
+	otherArgs := args
+	otherArgs.BusinessLine = "another-line"
+	if _, err := search.Local.Invoke(ctx, otherArgs); err == nil {
 		t.Fatal("a tool discovered for one line was invoked for another")
 	}
 	if _, err := remote.invoke(ctx, invokeRequest{BusinessLine: "another-line", Server: "crm", Tool: "search.customers"}); err == nil {
 		t.Fatal("adapter invoked a tool across business lines")
+	}
+	connector.Controlled = &mcpcap.ControlledConfig{ExecutionVerifier: testAuthority{}, Checker: testAuthority{}}
+	if _, err := search.Local.Invoke(ctx, args); !errors.Is(err, adapter.ErrExecutionDenied) {
+		t.Fatalf("bare read under controlled dispatch = %v", err)
+	}
+	d := testWriteDispatch(t, write, args)
+	if _, err := write.Local.(capability.ControlledInvoker).InvokeControlled(ctx, d); !capability.IsToolError(err) || err.Error() != "refused" || writes.Load() != 1 {
+		t.Fatalf("tool error = %v", err)
 	}
 }
 
@@ -265,18 +255,6 @@ func TestControlledRoute(t *testing.T) {
 		_, err = remote.invokeControlled(t.Context(), &v2.ControlledDispatch{})
 		if err == nil || (tc.cause != nil && !errors.Is(err, tc.cause)) || (tc.cause == nil && (errors.Is(err, adapter.ErrExecutionDenied) || capability.IsToolError(err) || errors.Is(err, adapter.ErrInvalidToken))) {
 			t.Errorf("HTTP %d = %v", tc.status, err)
-		}
-	}
-}
-
-func TestAdapterRejectsMalformedOrMixedPage(t *testing.T) {
-	for _, response := range []invokeResponse{
-		{Page: json.RawMessage(`{"foo":"bar"}`)},
-		{Page: json.RawMessage(`{"kind":"empty"}`), Content: []json.RawMessage{json.RawMessage(`{"text":{"text":"unsafe"}}`)}},
-	} {
-		res, err := response.result()
-		if !capability.IsToolError(err) || len(res.Page) != 0 || len(res.Content) != 0 {
-			t.Fatalf("未拒绝适配器的非法页: %+v, %v", res, err)
 		}
 	}
 }

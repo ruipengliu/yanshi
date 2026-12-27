@@ -39,22 +39,22 @@ func parseRoles(list string) (map[string]bool, error) {
 
 // serveConfig 保存进程参数，按职责拆分为存储、运行时、鉴权安全与模型配置。
 type serveConfig struct {
-	production             bool
-	legacyReadOnlyDispatch bool
-	shards, addr           string
-	rolesFlag              string
-	targetsDirs            string
-	targetsExplicit        bool
-	consoleOn              bool
-	faultsOn               bool
-	loopModelMax           int
-	workers                int
-	interactiveWorkers     int
-	workerPool             string
-	workerBusinessLines    string
-	drainTimeout           time.Duration
-	logFormat              string
-	trace                  bool
+	configPath          string
+	production          bool
+	shards, addr        string
+	rolesFlag           string
+	targetsDirs         string
+	targetsExplicit     bool
+	consoleOn           bool
+	faultsOn            bool
+	loopModelMax        int
+	workers             int
+	interactiveWorkers  int
+	workerPool          string
+	workerBusinessLines string
+	drainTimeout        time.Duration
+	logFormat           string
+	trace               bool
 
 	storageKind, dsn, listenDSN string
 	notifyShards                int
@@ -66,6 +66,7 @@ type serveConfig struct {
 	adapterEndpoints                                                string
 	adapterAddr, a2aConfig, adapterURL                              string
 	pushWebhookURL, wakeWebhookURL                                  string
+	disclosureHookURL, relayPolicyURL, allowRelay                   string
 	asrModel, ttsModel, ttsVoice                                    string
 
 	controllers                             int
@@ -81,6 +82,8 @@ type serveConfig struct {
 	moderationTimeout                               time.Duration
 	allowUnmoderatedProd                            bool
 	admissionMaxReady, admissionMaxActivePerUser    int
+	admissionClusterMaxReady                        int
+	admissionClusterMaxActivePerUser                int
 	admissionMaxWait, admissionResumeWait           time.Duration
 	usageRetention, callPlaybackGrace               time.Duration
 	gatewayUserRPS, gatewayLineRPS                  float64
@@ -99,7 +102,7 @@ type serveConfig struct {
 func parseServeConfig(args []string) (*serveConfig, error) {
 	var cfg serveConfig
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	fs.BoolVar(&cfg.legacyReadOnlyDispatch, "legacy-readonly-dispatch", false, "仅允许无需审批的低风险只读节点与 MCP 工具兼容旧调用")
+	fs.StringVar(&cfg.configPath, "config", os.Getenv("YANSHI_CONFIG"), "声明式 YAML 配置文件路径（命令行显式参数优先）")
 	fs.BoolVar(&cfg.production, "production", false, "启用生产部署配置检查，在连接存储和启动工作进程前拒绝开发配置")
 	fs.StringVar(&cfg.shards, "shards", os.Getenv("YANSHI_SHARDS"), "所有角色共用的分片部署配置 JSON（要求 storage=postgres）")
 	fs.StringVar(&cfg.addr, "addr", "127.0.0.1:8080", "HTTP 监听地址")
@@ -137,6 +140,9 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	fs.StringVar(&cfg.adapterURL, "adapter-url", os.Getenv("YANSHI_ADAPTER_URL"), "没有 Adapter 角色的 Worker 访问的内部 Adapter URL")
 	fs.StringVar(&cfg.pushWebhookURL, "push-webhook-url", os.Getenv("YANSHI_PUSH_WEBHOOK_URL"), "签名推送提醒 Webhook URL（密钥由 YANSHI_PUSH_WEBHOOK_SECRET 提供）")
 	fs.StringVar(&cfg.wakeWebhookURL, "wake-webhook-url", os.Getenv("YANSHI_WAKE_WEBHOOK_URL"), "签名离线设备唤醒 Webhook URL（密钥由 YANSHI_WAKE_WEBHOOK_SECRET 提供）")
+	fs.StringVar(&cfg.disclosureHookURL, "disclosure-hook-url", os.Getenv("YANSHI_DISCLOSURE_HOOK_URL"), "外部零 PII 披露风控钩子 HTTP(S) URL，逗号分隔（令牌由 YANSHI_DISCLOSURE_HOOK_TOKEN 提供）")
+	fs.StringVar(&cfg.relayPolicyURL, "relay-policy-url", os.Getenv("YANSHI_RELAY_POLICY_URL"), "外部跨业务线转发裁决 HTTP(S) URL（令牌由 YANSHI_RELAY_POLICY_TOKEN 提供）")
+	fs.StringVar(&cfg.allowRelay, "allow-relay", os.Getenv("YANSHI_ALLOW_RELAY"), "静态转发允许列表，逗号分隔 business_line=destination 或 business_line=*")
 	fs.StringVar(&cfg.asrModel, "asr-model", os.Getenv("YANSHI_ASR_MODEL"), "OpenAI 兼容语音识别模型引用（provider/model）")
 	fs.StringVar(&cfg.ttsModel, "tts-model", os.Getenv("YANSHI_TTS_MODEL"), "OpenAI 兼容语音合成模型引用（provider/model）")
 	fs.StringVar(&cfg.ttsVoice, "tts-voice", cli.EnvOr("YANSHI_TTS_VOICE", "alloy"), "OpenAI 兼容语音合成默认音色")
@@ -164,6 +170,8 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	fs.BoolVar(&cfg.allowUnmoderatedProd, "allow-unmoderated-production", false, "显式允许在 -production 下使用 -moderation=none")
 	fs.IntVar(&cfg.admissionMaxActivePerUser, "admission-max-active-per-user", 0, "每分片每业务线的单用户交互会话上限，含已领取的工作，0 表示关闭")
 	fs.IntVar(&cfg.admissionMaxReady, "admission-max-ready", 0, "每分片每业务线交互队列可认领数达到此值时拒绝新执行，0 表示关闭")
+	fs.IntVar(&cfg.admissionClusterMaxActivePerUser, "admission-cluster-max-active-per-user", 0, "集群级每业务线单用户交互会话上限（按 ceil(limit/N_shards) 缩放），0 表示关闭")
+	fs.IntVar(&cfg.admissionClusterMaxReady, "admission-cluster-max-ready", 0, "集群级每业务线交互队列可认领上限（按 ceil(limit/N_shards) 缩放），0 表示关闭")
 	fs.DurationVar(&cfg.admissionMaxWait, "admission-max-wait", 0, "Submit 准入等待上限，0 表示不启用")
 	fs.DurationVar(&cfg.admissionResumeWait, "admission-resume-wait", 0, "Submit 准入恢复阈值，默认为上限一半")
 	fs.BoolVar(&cfg.faultsOn, "faults", false, "调试部署：开启服务端故障注入与 /v2/debug/* 接口")
@@ -182,12 +190,23 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 	fs.IntVar(&cfg.modelLimits.MaxConcurrency, "model-concurrency", 0, "本进程对每个模型提供商并发调用上限，0 不限")
 	fs.IntVar(&cfg.modelLimits.MinBackground, "model-min-background", 0, "后台最低在途份额")
 	fs.Float64Var(&cfg.modelLimits.RPS, "model-rps", 0, "本进程对每个模型提供商 RPS 上限，0 不限")
+	fs.IntVar(&cfg.modelLimits.BreakerThreshold, "model-breaker-threshold", 0, "连续上游失败触发模型熔断的阈值，0 禁用")
+	fs.DurationVar(&cfg.modelLimits.BreakerCooldown, "model-breaker-cooldown", 0, "模型熔断冷却时长，0 使用默认 30 秒")
 	fs.Var(&cfg.modelLimitSpecs, "model-limit", "覆盖指定提供商的准入参数，格式 provider:key=value[,key=value...]")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
 	if fs.NArg() != 0 {
 		return nil, errors.New("unexpected argument: serve accepts flags only")
+	}
+	explicit := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		explicit[f.Name] = true
+	})
+	if cfg.configPath != "" {
+		if err := applyServeYAML(fs, explicit, cfg.configPath); err != nil {
+			return nil, err
+		}
 	}
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
@@ -197,17 +216,31 @@ func parseServeConfig(args []string) (*serveConfig, error) {
 			cfg.targetsExplicit = true
 		}
 	})
-	if cfg.admissionMaxActivePerUser < 0 {
-		return nil, errors.New("-admission-max-active-per-user must be non-negative")
+	if cfg.admissionMaxActivePerUser < 0 || cfg.admissionClusterMaxActivePerUser < 0 {
+		return nil, errors.New("-admission-max-active-per-user and -admission-cluster-max-active-per-user must be non-negative")
 	}
-	if cfg.admissionMaxReady < 0 {
-		return nil, errors.New("-admission-max-ready must be non-negative")
+	if cfg.admissionMaxReady < 0 || cfg.admissionClusterMaxReady < 0 {
+		return nil, errors.New("-admission-max-ready and -admission-cluster-max-ready must be non-negative")
+	}
+	if cfg.admissionMaxActivePerUser > 0 && cfg.admissionClusterMaxActivePerUser > 0 {
+		return nil, errors.New("cannot set both -admission-max-active-per-user and -admission-cluster-max-active-per-user")
+	}
+	if cfg.admissionMaxReady > 0 && cfg.admissionClusterMaxReady > 0 {
+		return nil, errors.New("cannot set both -admission-max-ready and -admission-cluster-max-ready")
 	}
 	if cfg.admissionMaxWait < 0 || cfg.admissionResumeWait < 0 || cfg.admissionResumeWait > 0 && cfg.admissionResumeWait >= cfg.admissionMaxWait {
 		return nil, errors.New("-admission-max-wait must be non-negative and -admission-resume-wait must be zero or below the maximum")
 	}
 	if cfg.callPlaybackGrace < 0 {
 		return nil, fmt.Errorf("call-playback-grace must be non-negative")
+	}
+	if cfg.allowRelay != "" && cfg.relayPolicyURL != "" {
+		return nil, errors.New("cannot set both -allow-relay and -relay-policy-url")
+	}
+	if cfg.allowRelay != "" {
+		if _, err := parseAllowRelay(cfg.allowRelay); err != nil {
+			return nil, err
+		}
 	}
 	var err error
 	cfg.roles, err = parseRoles(cfg.rolesFlag)
@@ -256,6 +289,8 @@ func (cfg *serveConfig) validateProductionDispatch() error {
 		return errors.New("-production requires an HTTPS -push-webhook-url and YANSHI_PUSH_WEBHOOK_SECRET")
 	case cfg.wakeWebhookURL != "" && (!validA2AURL(cfg.wakeWebhookURL, true) || strings.TrimSpace(os.Getenv("YANSHI_WAKE_WEBHOOK_SECRET")) == ""):
 		return errors.New("-production requires an HTTPS -wake-webhook-url and YANSHI_WAKE_WEBHOOK_SECRET")
+	case cfg.relayPolicyURL != "" && !validA2AURL(cfg.relayPolicyURL, true):
+		return errors.New("-production requires an HTTPS -relay-policy-url")
 	case cfg.faultsOn:
 		return errors.New("-production forbids -faults")
 	case cfg.consoleOn:
@@ -266,6 +301,11 @@ func (cfg *serveConfig) validateProductionDispatch() error {
 		return errors.New("-production requires -kernel-approval-keys")
 	case needsKeys && strings.TrimSpace(cfg.kernelExecutionKeys) == "":
 		return errors.New("-production requires -kernel-execution-keys")
+	}
+	for _, raw := range splitTrimmed(cfg.disclosureHookURL) {
+		if !validA2AURL(raw, true) {
+			return errors.New("-production requires HTTPS URLs for -disclosure-hook-url")
+		}
 	}
 	if cfg.adapterEndpoints != "" {
 		endpoints, err := parseAdapterEndpoints(cfg.adapterEndpoints)

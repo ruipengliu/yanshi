@@ -119,7 +119,7 @@ func TestStoredNodeRiskRequiresApproval(t *testing.T) {
 			prop, err := core.Service.SubmitProposal(ctx, sid, &v2.Proposal{
 				ProposalId: "p", ExecId: sub.ExecID, ExecEpoch: 1, ConsumedSeq: st.Seq,
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 				Intents: []*v2.EffectIntent{intent},
 			}, nil)
 			executionMust(t, err)

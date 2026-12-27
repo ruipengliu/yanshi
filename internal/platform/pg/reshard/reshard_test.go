@@ -126,7 +126,7 @@ func TestMoveSlotsFKOrderDeleteSyncSequenceEpochAndPurge(t *testing.T) {
 		if _, err := src.Exec(ctx, `
 			INSERT INTO interactions (
 				session_id, interaction_id, exec_id, kind, version, responder_scope,
-				source_run_id, opened_seq
+				source_exec_id, opened_seq
 			) VALUES ($1, '\x696e7431', '\x657831', '\x61', 1, ARRAY['\x75'::bytea], '\x7231', 1)`,
 			tc.sid); err != nil {
 			t.Fatal(err)
@@ -187,7 +187,7 @@ func TestMoveSlotsFKOrderDeleteSyncSequenceEpochAndPurge(t *testing.T) {
 	if _, err := dst.Exec(ctx, `
 		INSERT INTO interactions (
 			session_id, interaction_id, exec_id, kind, version, responder_scope,
-			source_run_id, opened_seq
+			source_exec_id, opened_seq
 		) VALUES ($1, '\x7374616c65', '\x657831', '\x61', 1, ARRAY['\x75'::bytea], '\x7231', 1)`,
 		sidMove); err != nil {
 		t.Fatal(err)

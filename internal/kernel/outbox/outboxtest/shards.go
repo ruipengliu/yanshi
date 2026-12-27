@@ -21,7 +21,7 @@ func RunShards(t *testing.T, s Stores, sessions [2]string) {
 			t.Fatal(err)
 		}
 		heads[id] = head
-		e := outbox.Envelope{EnvelopeID: outbox.ID(sid, 1, outbox.RunCompleted), BusinessLine: req.BusinessLine, SessionID: sid, Seq: 1, Kind: outbox.RunCompleted}
+		e := outbox.Envelope{EnvelopeID: outbox.ID(sid, 1, outbox.ExecutionCompleted), BusinessLine: req.BusinessLine, SessionID: sid, Seq: 1, Kind: outbox.ExecutionCompleted}
 		if _, err := s.Log.Append(ctx, sid, 0, []outbox.Envelope{e}, &v2.Event{}); err != nil {
 			t.Fatal(err)
 		}

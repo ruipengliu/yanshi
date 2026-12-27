@@ -48,7 +48,7 @@ func TestWorkerNotifiesFirstResult(t *testing.T) {
 				if len(notices) != count {
 					t.Fatalf("got %d notices, want %d", len(notices), count)
 				}
-				if count > 0 && (notices[0].Kind != notify.RunFinished || notices[0].Failed != failed || notices[0].RunID != "r") {
+				if count > 0 && (notices[0].Kind != notify.ExecutionFinished || notices[0].Failed != failed || notices[0].ExecID != "r") {
 					t.Fatalf("unexpected completion, failed=%v", notices[0].Failed)
 				}
 			}
@@ -142,7 +142,7 @@ func TestNotifyOnlyFromValidatedSync(t *testing.T) {
 			t.Fatalf("corrupt=%v reads=%d notifications=%d err=%v", corrupt, log.reads, len(notices), err)
 		}
 		if !corrupt {
-			if err := w.syncAndNotify(t.Context()); err != nil || log.reads != 2 || len(notices) != 1 || notices[0].RunID != "r" {
+			if err := w.syncAndNotify(t.Context()); err != nil || log.reads != 2 || len(notices) != 1 || notices[0].ExecID != "r" {
 				t.Fatalf("repeat sync: reads=%d notifications=%d err=%v", log.reads, len(notices), err)
 			}
 		}

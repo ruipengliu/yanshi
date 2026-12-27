@@ -36,7 +36,7 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "-h", "--help", "help":
-		fmt.Fprintln(os.Stdout, usageText)
+		_, _ = fmt.Fprintln(os.Stdout, usageText)
 		os.Exit(0)
 	case "serve":
 		err = serve(os.Args[2:])

@@ -138,6 +138,10 @@ func effectIntentExit(intent *v2.EffectIntent, rules EffectPolicy) policy.ExitKi
 }
 
 func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p *v2.Proposal, digest string, mandatory v2.MandatoryValidator) (*proposalDisclosure, *v2.SubmitProposalResponse, error) {
+	return s.precheckProposalDisclosureWithState(ctx, nil, sid, p, digest, mandatory)
+}
+
+func (s *Service) precheckProposalDisclosureWithState(ctx context.Context, knownSt *session.State, sid string, p *v2.Proposal, digest string, mandatory v2.MandatoryValidator) (*proposalDisclosure, *v2.SubmitProposalResponse, error) {
 	if len(p.GetIntents()) == 0 {
 		return nil, nil, nil
 	}
@@ -147,9 +151,13 @@ func (s *Service) precheckProposalDisclosure(ctx context.Context, sid string, p 
 	if err := pg.CheckPool(ctx, nil); err != nil {
 		return nil, nil, errors.Join(policy.ErrDenied, err)
 	}
-	st, err := s.Load(ctx, sid)
-	if err != nil {
-		return nil, nil, err
+	st := knownSt
+	if st == nil || st.SessionID != sid || st.Created == nil {
+		var err error
+		st, err = s.Load(ctx, sid)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	exec, err := s.proposalExecution(st, p)
 	if err != nil {
@@ -301,7 +309,7 @@ func (s *Service) checkEffectDisclosureWith(ctx context.Context, st *session.Sta
 	switch binding.ConsentVersion {
 	case 0:
 		if len(binding.Taint.ConsentOrigins) == 0 {
-			binding.Taint = binding.Taint.BindLegacyConsentOrigins(st.Created.GetBusinessLine())
+			binding.Taint = binding.Taint.BindConsentOrigins(st.Created.GetBusinessLine())
 		}
 	case 2:
 		if !policy.ValidConsentOrigins(binding.Taint.Labels, binding.Taint.ConsentOrigins) {

@@ -27,7 +27,7 @@ func (m *blockingLoop) Decide(ctx context.Context, req *v2.DecideRequest) (*v2.P
 		return &v2.Proposal{
 			ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 			ConsumedSeq: req.GetFactsThrough(),
-			Control:     &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+			Control:     &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		}, nil
 	case <-ctx.Done():
 		return nil, ctx.Err()

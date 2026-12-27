@@ -31,7 +31,7 @@ func compliantDeciderServer(t *testing.T) *httptest.Server {
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			Intents: []*v2.EffectIntent{{
 				IntentId:          "out-1",
 				Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
@@ -72,7 +72,7 @@ func TestConformanceCatchesBadDeciderEpoch(t *testing.T) {
 			ExecId:     req.GetExecId(),
 			ExecEpoch:  req.GetExecEpoch() + 99,
 			Barrier:    v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control:    &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:    &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	}), "", nil)
 	srv := httptest.NewServer(mux)
@@ -145,7 +145,7 @@ func TestDecideReplayComparesDoneProposals(t *testing.T) {
 				return &v2.Proposal{
 					ProposalId: id, ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 					Intents: []*v2.EffectIntent{{
 						IntentId: "out", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, ParamsJson: []byte(params),
 					}},
@@ -169,7 +169,7 @@ func TestDecideReplayComparesDoneProposals(t *testing.T) {
 func TestDecideReplayRejectsTrailingNDJSON(t *testing.T) {
 	err := replayWithHandler(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/x-ndjson")
-		_, _ = io.WriteString(w, `{"proposal":{"proposalId":"p","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"WAIT_OR_DONE_KIND_DONE"}}}
+		_, _ = io.WriteString(w, `{"proposal":{"proposalId":"p","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"EXECUTION_CONTROL_KIND_DONE"}}}
 {"delta":{"text":"late"}}
 `)
 	}))
@@ -189,7 +189,7 @@ func TestConformanceCatchesBadMandatoryNegotiate(t *testing.T) {
 			ProposalId: "p-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 			ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	}), nil))
 	srv := httptest.NewServer(mux)
@@ -217,7 +217,7 @@ func TestConformanceVerifiesStatefulExactSnapshot(t *testing.T) {
 				ProposalId: "p-snap-2", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-				Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+				Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 				NewExactSnapshot: []byte(`{"step":2,"cursor":"beta"}`),
 				BizStateVersion:  "conf-snap-v2",
 			}, nil
@@ -229,7 +229,7 @@ func TestConformanceVerifiesStatefulExactSnapshot(t *testing.T) {
 			ProposalId: "p-done-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 			ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	}), "", nil)
 	srv := httptest.NewServer(mux)

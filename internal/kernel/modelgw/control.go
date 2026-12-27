@@ -305,6 +305,6 @@ func (g *Gateway) ReapStreams(ctx context.Context) error {
 
 func (c *streamCall) receipt(a Admission, kind usage.Kind, ref string, input, cached, output uint64) *usage.Entry {
 	return &usage.Entry{ID: "managed_" + c.g.id(), BusinessLine: a.Scope.BusinessLine, EndUser: a.Scope.EndUser,
-		Kind: kind, Agent: a.Agent, Model: ref, InputTokens: input, CachedInputTokens: cached, OutputTokens: output,
+		Kind: kind, TargetID: a.TargetID, Model: ref, InputTokens: input, CachedInputTokens: cached, OutputTokens: output,
 		Cost: c.g.Meter.Prices.ModelCost(ref, input, cached, output), At: c.g.Now()}
 }

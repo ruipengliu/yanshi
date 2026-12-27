@@ -28,8 +28,8 @@ func TestTraceID(t *testing.T) {
 func TestJSONSpan(t *testing.T) {
 	var out bytes.Buffer
 	tracer := New(slog.New(slog.NewJSONHandler(&out, nil)))
-	parent := tracer.Start(RunAttempt, Session("s"), Attempt(2), Worker("w"))
-	parent.Set(Run("r"))
+	parent := tracer.Start(ExecAttempt, Session("s"), ExecEpoch(2), Worker("w"))
+	parent.Set(Exec("r"))
 	span := parent.Child(ModelCall)
 	span.FirstToken()
 	span.FirstDelta()
@@ -52,7 +52,7 @@ func TestJSONSpan(t *testing.T) {
 	}
 	want := map[string]any{
 		"msg": "span", "level": "INFO", FieldTraceID: TraceID("r"), FieldParentSpanID: attempt[FieldSpanID],
-		FieldName: "model.call", FieldOutcome: "ok", FieldSession: "s", FieldRun: "r", FieldAttempt: float64(2),
+		FieldName: "model.call", FieldOutcome: "ok", FieldSession: "s", FieldExec: "r", FieldExecEpoch: float64(2),
 		FieldCall: "c", FieldWorker: "w", FieldRetries: float64(1), FieldLinkTraceID: TraceID("r2"),
 		FieldKind: "mcp", FieldTurn: float64(2), FieldDeltas: float64(3),
 	}
@@ -93,7 +93,7 @@ func TestJSONSpan(t *testing.T) {
 func TestDisabledTracer(t *testing.T) {
 	ctx := context.Background()
 	for _, tr := range []*Tracer{nil, {}, New(nil)} {
-		span := tr.Start(ModelCall, Run("r"))
+		span := tr.Start(ModelCall, Exec("r"))
 		if tr.Enabled() || span != nil || span.Child(ModelAdmission) != nil || span.Context(ctx) != ctx {
 			t.Fatal("disabled tracing returned an active span or changed the context")
 		}
@@ -105,7 +105,7 @@ func TestDisabledTracer(t *testing.T) {
 		if tr.StartAt(SandboxExec, time.Time{}, Kind(Sandbox)) != nil {
 			t.Fatal("disabled tracing opened a sandbox span")
 		}
-		tr.Record(RunEnd, time.Time{}, time.Time{}, Done, Run("r"))
+		tr.Record(ExecEnd, time.Time{}, time.Time{}, Done, Exec("r"))
 	}
 }
 
@@ -118,7 +118,7 @@ func BenchmarkDisabledTracer(b *testing.B) {
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				span := tc.tracer.Start(RunAttempt, Session("s"), Run("r"), Attempt(1), Worker("w"))
+				span := tc.tracer.Start(ExecAttempt, Session("s"), Exec("r"), ExecEpoch(1), Worker("w"))
 				child := span.Child(ModelCall)
 				_ = child.Context(ctx)
 				child.FirstToken()

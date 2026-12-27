@@ -77,6 +77,19 @@ type routedDeletions struct{ r *storeRouter }
 
 var _ lifecycle.Deletions = routedDeletions{}
 
+func (x routedDeletions) IntegratedWithSessionShard() bool {
+	if len(x.r.stores) == 0 {
+		return false
+	}
+	for _, s := range x.r.stores {
+		intg, ok := s.Deletions.(interface{ IntegratedWithSessionShard() bool })
+		if !ok || !intg.IntegratedWithSessionShard() {
+			return false
+		}
+	}
+	return true
+}
+
 func (x routedDeletions) Get(ctx context.Context, sessionID string) (*lifecycle.Tombstone, error) {
 	// 空 ID 不可能有合法删除记录；保留不存在的读语义，不把无效键送去任一分片。
 	if sessionID == "" {

@@ -71,8 +71,8 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := appendRows(t, s, "bl", "ses_v1_000_000_s", outbox.RunCompleted, outbox.Question, outbox.RunFailed)
-		appendRows(t, s, "other", "ses_v1_000_000_foreign", outbox.Question)
+		want := appendRows(t, s, "bl", "ses_v1_000_000_s", outbox.ExecutionCompleted, outbox.ApprovalRequested, outbox.ExecutionFailed)
+		appendRows(t, s, "other", "ses_v1_000_000_foreign", outbox.ApprovalRequested)
 		Published(t, s.Outbox, outbox.Request{BusinessLine: "bl"}, 3)
 		stats, err := s.Outbox.Stats(ctx)
 		if err != nil || stats.Rows != 4 || stats.Bytes <= 0 {
@@ -89,7 +89,7 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 		if page := read(t, s, req); len(page.Events) != 0 || page.Next == "" {
 			t.Fatalf("tail=%+v", page)
 		}
-		filtered := read(t, s, outbox.Request{BusinessLine: "bl", Kinds: []outbox.Kind{outbox.Question}})
+		filtered := read(t, s, outbox.Request{BusinessLine: "bl", Kinds: []outbox.Kind{outbox.ApprovalRequested}})
 		if !reflect.DeepEqual(filtered.Events, []outbox.Envelope{want[1]}) {
 			t.Fatal("filter or tenant isolation failed")
 		}
@@ -101,23 +101,23 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 		if !errors.Is(err, outbox.ErrScope) {
 			t.Fatalf("scope change=%v", err)
 		}
-		canonical := outbox.Request{BusinessLine: "bl", Kinds: []outbox.Kind{outbox.Question, outbox.RunCompleted}}
+		canonical := outbox.Request{BusinessLine: "bl", Kinds: []outbox.Kind{outbox.ApprovalRequested, outbox.ExecutionCompleted}}
 		page := read(t, s, canonical)
-		canonical.After, canonical.Kinds = page.Next, []outbox.Kind{outbox.RunCompleted, outbox.Question, outbox.Question}
+		canonical.After, canonical.Kinds = page.Next, []outbox.Kind{outbox.ExecutionCompleted, outbox.ApprovalRequested, outbox.ApprovalRequested}
 		read(t, s, canonical)
 	})
 	t.Run("EmptyProgressAndValidation", func(t *testing.T) {
 		s := fresh(t)
-		req := outbox.Request{BusinessLine: "bl", Kinds: []outbox.Kind{outbox.Question}}
+		req := outbox.Request{BusinessLine: "bl", Kinds: []outbox.Kind{outbox.ApprovalRequested}}
 		first := read(t, s, req)
-		appendRows(t, s, "bl", "ses_v1_000_000_s", outbox.RunCompleted)
+		appendRows(t, s, "bl", "ses_v1_000_000_s", outbox.ExecutionCompleted)
 		Published(t, s.Outbox, outbox.Request{BusinessLine: "bl"}, 1)
 		req.After = first.Next
 		page := read(t, s, req)
 		if len(page.Events) != 0 || page.Next == first.Next {
 			t.Fatal("empty filtered page did not advance")
 		}
-		appendRows(t, s, "other", "ses_v1_000_000_foreign", outbox.RunCompleted)
+		appendRows(t, s, "other", "ses_v1_000_000_foreign", outbox.ExecutionCompleted)
 		Published(t, s.Outbox, outbox.Request{BusinessLine: "other"}, 1)
 		req.After = page.Next
 		foreignProgress := read(t, s, req)
@@ -153,8 +153,8 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 		if err := s.Outbox.Maintain(ctx, clock.NewFake(now), 1); err != nil {
 			t.Fatal(err)
 		}
-		appendRows(t, s, "bl", "ses_v1_000_000_a", outbox.RunCompleted, outbox.Question)
-		appendRows(t, s, "bl", "ses_v1_000_000_b", outbox.RunCompleted)
+		appendRows(t, s, "bl", "ses_v1_000_000_a", outbox.ExecutionCompleted, outbox.ApprovalRequested)
+		appendRows(t, s, "bl", "ses_v1_000_000_b", outbox.ExecutionCompleted)
 		Published(t, s.Outbox, req, 3)
 		// 旧检查点不覆盖随后才可发布的行；经过四天也不能按写入时间删。
 		if err := s.Outbox.Maintain(ctx, clock.NewFake(now.Add(96*time.Hour)), 1); err != nil {
@@ -192,7 +192,7 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 		s := fresh(t)
 		req := outbox.Request{BusinessLine: "bl"}
 		old := read(t, s, req)
-		appendRows(t, s, "bl", "ses_v1_000_000_s", outbox.Question)
+		appendRows(t, s, "bl", "ses_v1_000_000_s", outbox.ApprovalRequested)
 		Published(t, s.Outbox, req, 1)
 		if err := s.Outbox.DeleteSession(ctx, "ses_v1_000_000_s"); err != nil {
 			t.Fatal(err)

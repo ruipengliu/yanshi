@@ -35,6 +35,40 @@ func cloneExecutionFact(e *v2.Event) *v2.Event {
 	return fact
 }
 
+func projectExecutionFact(e *v2.Event) *v2.Event {
+	fact := cloneExecutionFact(e)
+	if envelope := fact.GetEnvelope(); envelope != nil {
+		envelope.Mandatory = slices.DeleteFunc(envelope.Mandatory, func(c *v2.MandatoryConstraint) bool {
+			return c.GetKind() == session.EffectDisclosuresConstraint || c.GetKind() == session.InheritedDisclosureConstraint
+		})
+	}
+	if m := fact.GetSummaryCheckpointRecorded().GetSummary(); m != nil {
+		// 事件序列可重放；摘要引用须从实时检查过有效性的 ValidSummaries 获取。
+		m.SummaryRef, m.SourceDependencies = "", nil
+	}
+	return fact
+}
+
+func executionFactsFromState(ctx context.Context, log eventlog.Log, st *session.State, sid string, after, through uint64) ([]*v2.Event, error) {
+	if st != nil && st.SessionID == sid {
+		if cached, ok := st.CachedEventsRange(after, through); ok {
+			if len(cached) == 0 {
+				return nil, nil
+			}
+			facts := make([]*v2.Event, 0, len(cached))
+			for _, e := range cached {
+				if e.GetSeq() != after+1 || e.GetSeq() > through || e.GetSessionId() != sid {
+					return executionFacts(ctx, log, sid, after, through)
+				}
+				after = e.GetSeq()
+				facts = append(facts, projectExecutionFact(e))
+			}
+			return facts, nil
+		}
+	}
+	return executionFacts(ctx, log, sid, after, through)
+}
+
 func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, through uint64) ([]*v2.Event, error) {
 	var facts []*v2.Event
 	for after < through {
@@ -51,17 +85,7 @@ func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, th
 				return nil, fmt.Errorf("execution facts: invalid sequence at %d", after)
 			}
 			after = e.GetSeq()
-			fact := cloneExecutionFact(e)
-			if envelope := fact.GetEnvelope(); envelope != nil {
-				envelope.Mandatory = slices.DeleteFunc(envelope.Mandatory, func(c *v2.MandatoryConstraint) bool {
-					return c.GetKind() == session.EffectDisclosuresConstraint || c.GetKind() == session.InheritedDisclosureConstraint
-				})
-			}
-			if m := fact.GetSummaryCheckpointRecorded().GetSummary(); m != nil {
-				// 事件序列可重放；摘要引用须从实时检查过有效性的 ValidSummaries 获取。
-				m.SummaryRef, m.SourceDependencies = "", nil
-			}
-			facts = append(facts, fact)
+			facts = append(facts, projectExecutionFact(e))
 		}
 	}
 	return facts, nil
@@ -103,12 +127,12 @@ func checkCommitBarrier(ctx context.Context, log eventlog.Log, st *session.State
 	barrier := p.GetBarrier()
 	// 终结和等待需要稳定的日志上界。首版保守地对所有效果应用控制屏障。
 	allFacts := barrier == v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS ||
-		p.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE
+		p.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE
 	controls := barrier == v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS || len(p.GetIntents()) != 0
 	if p.GetConsumedSeq() == st.Seq || (!allFacts && !controls) {
 		return nil, nil
 	}
-	facts, err := executionFacts(ctx, log, st.SessionID, p.GetConsumedSeq(), st.Seq)
+	facts, err := executionFactsFromState(ctx, log, st, st.SessionID, p.GetConsumedSeq(), st.Seq)
 	if err != nil {
 		return nil, err
 	}

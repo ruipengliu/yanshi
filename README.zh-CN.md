@@ -51,15 +51,15 @@ go build -o bin/yanshi ./cmd/yanshi
 ./bin/yanshi chat
 ```
 
-生产部署请先独立执行 `yanshi migrate`，再以 `-production` 配合 PostgreSQL、对象存储、JWT 鉴权、按角色隔离的密钥与 `deploy/k8s/` 清单运行。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -yes` 轮转出站流世代。
+生产部署请先独立执行 `yanshi migrate`，再以 `-production`（或声明式 `-config yanshi.yaml`）配合 PostgreSQL、对象存储、JWT 鉴权（静态公钥或业务线级 `jwks_url`）、按角色隔离的密钥、可选 HTTP 策略/沙箱扩展（`-sandbox=http`）与 `deploy/k8s/` 加固清单运行。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -yes` 轮转出站流世代。
 
 ### 高峰时限制排队
 
-在所有接收输入的网关上设置相同的 `-admission-max-ready=N`。每个数据库分片为每条业务线分别检查可领取的交互会话数。达到 N 时，新执行和重答收到 HTTP 503、`overloaded` 和 `Retry-After`。按提示用原 `input_id` 重试。已接收输入的回执、插话和审批仍可处理。定时恢复和租约过期也能使任务就绪，因此 N 只约束新执行的接收。
+在所有接收输入的网关上设置相同的 `-admission-max-ready=N`（或集群级 `-admission-cluster-max-ready=N`，按 `ceil(N / N_shards)` 自动缩放到各分片）。每个数据库分片为每条业务线分别检查可领取的交互会话数。达到 N 时，新执行和重答收到 HTTP 503、`overloaded` 和 `Retry-After`。按提示用原 `input_id` 重试。已接收输入的回执、插话和审批仍可处理。定时恢复和租约过期也能使任务就绪，因此 N 只约束新执行的接收。
 
-如果一个人常常占满队列，可以加上 `-admission-max-active-per-user=M`。同一分片、业务线和优先级内，每位用户通过这项检查接收的会话最多占 M 个位置。工作进程领走后仍占用，办结、移除或真正停放后释放。定时恢复和已有执行的内部工作不受这项检查限制。若希望给其他人留空间，选取小于 N 的 M。这能限制单人占用，无法保证所有用户轮流执行。
+如果一个人常常占满队列，可以加上 `-admission-max-active-per-user=M`（或集群级 `-admission-cluster-max-active-per-user=M`）。同一分片、业务线和优先级内，每位用户通过这项检查接收的会话最多占 M 个位置。工作进程领走后仍占用，办结、移除或真正停放后释放。定时恢复和已有执行的内部工作不受这项检查限制。若希望给其他人留空间，选取小于 N 的 M。这能限制单人占用，无法保证所有用户轮流执行。
 
-两项数量限制均默认关闭，可单独开启，也可叠加 `-admission-max-wait` 限制最久等待时间。先用实际负载测量再选值。PostgreSQL 需要迁移至 0007 和默认的读已提交隔离级别。所有网关须保持相同的限额与会话密钥。队列用密钥派生的标记区分用户。首次启用或更换密钥前先排空已有工作，旧任务不会自动计入新额度。
+两项数量限制均默认关闭，可单独开启，也可叠加 `-admission-max-wait` 限制最久等待时间。先用实际负载测量再选值。PostgreSQL 基于合并后的 `0001_init.sql` 基线和默认的读已提交隔离级别。所有网关须保持相同的限额与会话密钥。队列用密钥派生的标记区分用户。首次启用或更换密钥前先排空已有工作，旧任务不会自动计入新额度。
 
 ### 外部动作丢失回执时
 

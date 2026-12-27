@@ -30,8 +30,8 @@ func TestSSEDeltaIncludesV2Fields(t *testing.T) {
 	sink := sseSink{w: rec, f: rec, rc: http.NewResponseController(rec), writeTimeout: 15 * time.Second}
 	err := sink.Delta(live.Delta{
 		SessionID: "ses_1",
-		RunID:     "exec_42",
-		Attempt:   3,
+		ExecID:    "exec_42",
+		ExecEpoch: 3,
 		Text:      "hi",
 	})
 	if err != nil {
@@ -59,8 +59,9 @@ func TestSSEDeltaIncludesV2Fields(t *testing.T) {
 	if err := json.Unmarshal([]byte(line), &payload); err != nil {
 		t.Fatalf("unmarshal delta: %v", err)
 	}
-	if payload["run_id"] != "exec_42" || payload["attempt"] != float64(3) ||
-		payload["exec_id"] != "exec_42" || payload["exec_epoch"] != float64(3) {
+	_, hasRun := payload["run_id"]
+	_, hasAttempt := payload["attempt"]
+	if payload["exec_id"] != "exec_42" || payload["exec_epoch"] != float64(3) || hasRun || hasAttempt {
 		t.Fatalf("unexpected delta payload: %+v", payload)
 	}
 }
@@ -157,7 +158,7 @@ func TestOutboxV2WaitMSLongPoll(t *testing.T) {
 	ev := outbox.Envelope{
 		EnvelopeID:   outbox.ID("ses_v1_000_000_w", 1, outbox.OutputDelivered),
 		BusinessLine: "demo", EndUser: "u1", SessionID: "ses_v1_000_000_w",
-		Seq: 1, Kind: outbox.OutputDelivered, RunID: "exec-w",
+		Seq: 1, Kind: outbox.OutputDelivered, ExecID: "exec-w",
 		ProposalID: "prop-w", EffectID: "eff-w",
 	}
 	if err := store.Commit(context.Background(), []outbox.Envelope{ev}, func() error { return nil }); err != nil {
@@ -168,7 +169,7 @@ func TestOutboxV2WaitMSLongPoll(t *testing.T) {
 		if res.err != nil {
 			t.Fatalf("readOutboxWithWait: %v", res.err)
 		}
-		if len(res.page.Events) != 1 || res.page.Events[0].RunID != "exec-w" {
+		if len(res.page.Events) != 1 || res.page.Events[0].ExecID != "exec-w" {
 			t.Fatalf("unexpected events: %+v", res.page.Events)
 		}
 	case <-time.After(time.Second):

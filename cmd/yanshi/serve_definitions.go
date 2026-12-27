@@ -157,7 +157,7 @@ func handleDevDecide(w http.ResponseWriter, r *http.Request) {
 		ConsumedSeq:      req.GetFactsThrough(),
 		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
 		Intents:          intents,
-		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}
 	propBytes, err := protojson.Marshal(prop)
 	if err != nil {

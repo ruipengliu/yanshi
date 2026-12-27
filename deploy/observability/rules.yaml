@@ -79,3 +79,13 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: '运行时采集目标缺少 cell 或 role 标签'
+      - alert: YanshiShardPoolSaturated
+        expr: |
+          max by (cell, shard) (
+            yanshi_db_shard_pool_acquired_conns{job="yanshi",cell!=""}
+            / (yanshi_db_shard_pool_max_conns{job="yanshi",cell!=""} > 0)
+          ) > 0.9
+        for: 3m
+        labels: {severity: warning}
+        annotations:
+          summary: '单元 {{ $labels.cell }} 分片 {{ $labels.shard }} SQL 连接池占用率超过 90%'

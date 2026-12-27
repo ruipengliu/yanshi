@@ -90,7 +90,7 @@ func baseProposal() *v2.Proposal {
 	return &v2.Proposal{
 		ProposalId: "proposal", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: 2,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, NewExactSnapshot: []byte("private"),
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 	}
 }
 
@@ -195,7 +195,7 @@ func TestExecutionProposalUpgradesBarriers(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := baseProposal()
-	done.Control.Kind = v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE
+	done.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 	if _, err := s.SubmitProposal(ctx, sid, done, nil); !errors.Is(err, service.ErrConflict) {
 		t.Fatalf("stale terminal control = %v", err)
 	}
@@ -545,7 +545,7 @@ func TestExecutionControlSubmissionAndTerminalReplay(t *testing.T) {
 	s, sid, _ := executionService(t)
 	clk := s.Store.Clock.(*clock.Fake)
 	wait := baseProposal()
-	wait.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER}
+	wait.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER}
 	if _, err := s.SubmitProposal(ctx, sid, wait, nil); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("missing resume_at: %v", err)
 	}
@@ -563,7 +563,7 @@ func TestExecutionControlSubmissionAndTerminalReplay(t *testing.T) {
 	}
 	next := baseProposal()
 	next.ProposalId, next.ExpectedStateRev, next.ConsumedSeq = "finish", first.GetStateRev(), st.Seq
-	next.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_FAIL, FailureCode: "business_error"}
+	next.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: "business_error"}
 	if _, err := s.SubmitProposal(ctx, sid, next, nil); !errors.Is(err, service.ErrConflict) {
 		t.Fatalf("early continuation = %v", err)
 	}
@@ -621,7 +621,7 @@ func TestWaitEffectsResolveIntentIDs(t *testing.T) {
 	p.Intents = []*v2.EffectIntent{{IntentId: "lookup-1", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY,
 		CapabilityId: "lookup", CapabilityVersion: "v1", ParamsJson: params, Recipient: "receiver", Resource: "resource",
 		SafetyProjection: &v2.SafetyProjection{Recipient: "receiver", PayloadSha256: hash}}}
-	p.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS, EffectIds: []string{"wrong"}}
+	p.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"wrong"}}
 	if _, err := s.SubmitProposal(ctx, sid, p, nil); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("unknown effect = %v", err)
 	}
@@ -642,23 +642,23 @@ func TestWaitEffectsResolveIntentIDs(t *testing.T) {
 func TestProposalWakeFollowsControlAndNewEffects(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		kind   v2.WaitOrDoneKind
+		kind   v2.ExecutionControlKind
 		intent bool
 		wake   bool
 	}{
-		{"continue", v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE, false, true},
-		{"timer", v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER, false, true},
-		{"done", v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE, false, false},
-		{"fail", v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_FAIL, false, false},
-		{"wait-existing", v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS, false, false},
-		{"wait-new", v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS, true, true},
-		{"done-with-intent", v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE, true, true},
+		{"continue", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE, false, true},
+		{"timer", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, false, true},
+		{"done", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, false, false},
+		{"fail", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, false, false},
+		{"wait-existing", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, false, false},
+		{"wait-new", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, true, true},
+		{"done-with-intent", v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, sid, wake := executionService(t)
 			p := baseProposal()
 			p.Control.Kind = tc.kind
-			if tc.kind == v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER {
+			if tc.kind == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER {
 				p.Control.ResumeAt = timestamppb.New(s.Store.Clock.Now().Add(time.Minute))
 			}
 			if tc.name == "wait-existing" {
@@ -739,7 +739,7 @@ func submitInteractionEffect(t *testing.T, s *service.Service, sid, recipient st
 	if kind == v2.EffectKind_EFFECT_KIND_CAPABILITY {
 		p.Intents[0].CapabilityId, p.Intents[0].CapabilityVersion = "confirm", "v1"
 	}
-	p.Control.Kind = v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS
+	p.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
 	reply, err := s.SubmitProposal(ctx, sid, p, nil)
 	if err != nil {
 		t.Fatal(err)

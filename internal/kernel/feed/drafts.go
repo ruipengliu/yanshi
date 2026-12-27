@@ -1,8 +1,6 @@
 package feed
 
 import (
-	"math"
-
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -21,9 +19,9 @@ type drafts struct {
 type output struct {
 	gate     live.Gate
 	last     live.Delta
-	attempt  uint32
+	epoch    uint64
 	terminal bool
-	settled  uint64 // 已提交或被审核拦截的正文水位，同一 Attempt 内可有多轮
+	settled  uint64 // 已提交或被审核拦截的正文水位，同一 Execution epoch 内可有多轮
 }
 
 func (ds *drafts) lookup(run string) *output {
@@ -32,11 +30,7 @@ func (ds *drafts) lookup(run string) *output {
 	}
 	f := &output{}
 	if r := ds.initial.Executions.Get(run); r != nil {
-		if r.ExecEpoch > math.MaxUint32 {
-			f.attempt, f.terminal = math.MaxUint32, true
-		} else {
-			f.attempt, f.terminal = uint32(r.ExecEpoch), r.Status.Terminal() || r.Status == session.ExecutionWaiting
-		}
+		f.epoch, f.terminal = r.ExecEpoch, r.Status.Terminal() || r.Status == session.ExecutionWaiting
 	}
 	ds.outputs[run] = f
 	return f
@@ -44,7 +38,7 @@ func (ds *drafts) lookup(run string) *output {
 
 func (ds *drafts) write(d live.Delta) error {
 	f := ds.lookup(d.StreamKey())
-	if d.CancelID == "" && (ds.closed || f.terminal || d.Attempt < f.attempt || d.AfterSeq < f.settled) {
+	if d.CancelID == "" && (ds.closed || f.terminal || d.ExecEpoch < f.epoch || d.AfterSeq < f.settled) {
 		return nil
 	}
 	if !f.gate.Accept(d) {
@@ -74,13 +68,8 @@ func (ds *drafts) before(e *v2.Event) error {
 	case *v2.Event_ExecutionStarted:
 		m := p.ExecutionStarted
 		f := ds.lookup(m.GetExecId())
-		epoch := m.GetExecEpoch()
-		if epoch > math.MaxUint32 {
-			f.attempt, f.terminal = math.MaxUint32, true
-			return ds.cancel(f, seq, "interrupted")
-		}
-		f.attempt, f.terminal = uint32(epoch), false
-		if f.last.Attempt < f.attempt {
+		f.epoch, f.terminal = m.GetExecEpoch(), false
+		if f.last.ExecEpoch < f.epoch {
 			return ds.cancel(f, seq, "interrupted")
 		}
 	case *v2.Event_ExecutionSuspended:
@@ -134,7 +123,7 @@ func (ds *drafts) finish(execID string, execEpoch uint64, seq uint64) error {
 		if !ok {
 			break
 		}
-		if d.StreamKey() != execID || (execEpoch != 0 && (execEpoch > math.MaxUint32 || d.Attempt != uint32(execEpoch))) || d.AfterSeq >= seq {
+		if d.StreamKey() != execID || (execEpoch != 0 && d.ExecEpoch != execEpoch) || d.AfterSeq >= seq {
 			ds.pending = new(d)
 			break
 		}

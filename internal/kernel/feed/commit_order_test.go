@@ -16,7 +16,7 @@ import (
 // 固定先读到提交日志、再有机会从增量队列取帧的顺序。模拟 Worker 先发布 End 再提交。
 func TestQueuedDraftBeforeCommit(t *testing.T) {
 	const sid, run = "ses_v1_000_000_s1", "r"
-	text := live.Delta{SessionID: sid, RunID: run, StreamID: run, Generation: 1, ChunkSeq: 1, AfterSeq: 1, Attempt: 1, Text: "first"}
+	text := live.Delta{SessionID: sid, ExecID: run, StreamID: run, Generation: 1, ChunkSeq: 1, AfterSeq: 1, ExecEpoch: 1, Text: "first"}
 	legacy := text
 	legacy.StreamID, legacy.Generation, legacy.ChunkSeq = "", 0, 0
 	end := text

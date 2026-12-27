@@ -13,14 +13,15 @@ import (
 )
 
 var (
-	ErrInvalid          = errors.New("effect: invalid input")
-	ErrNotFound         = errors.New("effect: not found")
-	ErrConflict         = errors.New("effect: conflicting identity")
-	ErrTransition       = errors.New("effect: invalid transition")
-	ErrClaimLost        = errors.New("effect: reconciliation claim lost")
-	ErrDeleted          = errors.New("effect: session deleted")
-	ErrReplay           = errors.New("effect: approval proof already consumed")
-	ErrDeliveryConsumed = fmt.Errorf("%w: delivery already consumed", ErrReplay)
+	ErrInvalid                = errors.New("effect: invalid input")
+	ErrNotFound               = errors.New("effect: not found")
+	ErrConflict               = errors.New("effect: conflicting identity")
+	ErrProposalDigestConflict = fmt.Errorf("%w: proposal digest mismatch", ErrConflict)
+	ErrTransition             = errors.New("effect: invalid transition")
+	ErrClaimLost              = errors.New("effect: reconciliation claim lost")
+	ErrDeleted                = errors.New("effect: session deleted")
+	ErrReplay                 = errors.New("effect: approval proof already consumed")
+	ErrDeliveryConsumed       = fmt.Errorf("%w: delivery already consumed", ErrReplay)
 )
 
 // ThirdPartyA2AAdapterID 固定第三方 Agent 的受信出口类别。

@@ -79,7 +79,7 @@ func Withdrawn(ctx context.Context, d lifecycle.Deletions, sessionID string) (bo
 // ResultWriter 写入设备返回的路由调用结果，并在同一事务中唤醒 Session。结果作废（调用已不在等待）时返回
 // session.ErrInvalid，Session 已删除时返回 session.ErrGone。
 type ResultWriter interface {
-	NodeResult(ctx context.Context, sessionID, runID, callID string, content []*v2.ContentBlock, isErr bool) error
+	NodeResult(ctx context.Context, sessionID, execID, callID string, content []*v2.ContentBlock, isErr bool) error
 }
 
 // LateResultWriter 处理设备补传的结果，负责核对结果归属并处理重复回执。
@@ -317,7 +317,10 @@ func (h *Hub) Result(ctx context.Context, endUser, nodeID string, res *v2.Invoke
 		return nil
 	}
 	id, sid, _ := InboxItemMeta(item)
-	execID := item.GetLegacyInvoke().GetExecId()
+	if item.GetForgetSession() != nil {
+		return ErrConflict
+	}
+	execID := item.GetInvoke().GetExecId()
 	if ci := item.GetControlledInvoke(); ci != nil {
 		req, b := ci.Dispatch.Request, res.GetDispatchBinding()
 		if b.GetEffectId() != req.EffectId || b.ParamsSha256 != req.ParamsSha256 || b.ExecutionJti == "" ||
@@ -329,13 +332,29 @@ func (h *Hub) Result(ctx context.Context, endUser, nodeID string, res *v2.Invoke
 		return ErrConflict
 	}
 	if sid == "" {
-		// 不属于任何 Session 的平台调用（如清除本地记录），没有结果要写入日志。
 		return h.Inbox.Remove(ctx, endUser, nodeID, id)
 	}
 	if err := h.commitResult(ctx, nodeID, sid, execID, id, res); err != nil {
 		return err
 	}
 	return h.Inbox.Remove(ctx, endUser, nodeID, id)
+}
+
+// AckForget 确认设备已处理 ForgetSession 并从收件箱移除；同名条目的类型不符时返回 ErrConflict。
+func (h *Hub) AckForget(ctx context.Context, endUser, nodeID, callID string) error {
+	pending, _, err := h.Inbox.PendingItems(ctx, endUser, nodeID)
+	if err != nil {
+		return err
+	}
+	for _, p := range pending {
+		if id, _, _ := InboxItemMeta(p); id == callID {
+			if p.GetForgetSession() == nil {
+				return ErrConflict
+			}
+			return h.Inbox.Remove(ctx, endUser, nodeID, callID)
+		}
+	}
+	return nil
 }
 
 // commitResult 写入结果，并在同一事务中唤醒 Session（CommitAndWake）：写入之后、撤下 Inbox 之前崩溃时，
@@ -347,7 +366,7 @@ func (h *Hub) commitResult(ctx context.Context, nodeID, sid, execID, id string, 
 		if capname.IsSandboxNode(nodeID) {
 			kind = tracing.Sandbox
 		}
-		span = h.Tracer.Start(tracing.ToolResult, tracing.Session(sid), tracing.Run(execID),
+		span = h.Tracer.Start(tracing.ToolResult, tracing.Session(sid), tracing.Exec(execID),
 			tracing.Call(id), tracing.Kind(kind))
 		ctx = span.Context(ctx)
 		defer span.End(tracing.Error)

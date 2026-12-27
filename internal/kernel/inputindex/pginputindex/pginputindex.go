@@ -17,14 +17,17 @@ import (
 
 type Store struct{ Pool *pgxpool.Pool }
 
+// UsesPool 报告索引是否与给定连接池共库，供 pglog 单条 CTE 原子写入判断。
+func (s Store) UsesPool(pool *pgxpool.Pool) bool { return s.Pool == pool }
+
 var _ inputindex.Store = Store{}
 
-const stateSQL = `SELECT indexed_through_seq, current_run_id, current_run_seq, updated_at
+const stateSQL = `SELECT indexed_through_seq, current_exec_id, current_exec_seq, updated_at
 	FROM input_acceptance_state WHERE session_id = $1`
 
 func scanState(r pgx.Row) (inputindex.IndexState, error) {
 	var st inputindex.IndexState
-	err := r.Scan(&st.IndexedThroughSeq, &st.CurrentRunID, &st.CurrentRunSeq, &st.UpdatedAt)
+	err := r.Scan(&st.IndexedThroughSeq, &st.CurrentExecID, &st.CurrentExecSeq, &st.UpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
@@ -58,11 +61,11 @@ func (s Store) Lookup(ctx context.Context, sid, id string, through uint64) ([]in
 		return nil, inputindex.ErrNotReady
 	}
 	// 一个查询快照须同时看到水位和接受行，避免并发清理把历史命中变成首次提交。
-	rows, err := query(ctx, `SELECT coalesce(a.accepted_seq, 0), coalesce(a.event_id, ''), coalesce(a.run_id, ''),
+	rows, err := query(ctx, `SELECT coalesce(a.accepted_seq, 0), coalesce(a.event_id, ''), coalesce(a.exec_id, ''),
 		coalesce(a.kind, ''), coalesce(a.answered_call_id, ''), coalesce(a.causal_root_seq, 0), a.created_at
 		FROM input_acceptance_state w
 		LEFT JOIN LATERAL (
-			SELECT accepted_seq, event_id, run_id, kind, answered_call_id, causal_root_seq, created_at
+			SELECT accepted_seq, event_id, exec_id, kind, answered_call_id, causal_root_seq, created_at
 			FROM input_acceptances
 			WHERE session_id = w.session_id AND input_id = $2 AND accepted_seq <= $3
 			ORDER BY accepted_seq LIMIT 2
@@ -75,7 +78,7 @@ func (s Store) Lookup(ctx context.Context, sid, id string, through uint64) ([]in
 	hits, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (inputindex.Acceptance, error) {
 		a := inputindex.Acceptance{SessionID: sid, InputID: id}
 		var at *time.Time
-		err := r.Scan(&a.AcceptedSeq, &a.EventID, &a.RunID, &a.Kind, &a.AnsweredCallID, &a.CausalRootSeq, &at)
+		err := r.Scan(&a.AcceptedSeq, &a.EventID, &a.ExecID, &a.Kind, &a.AnsweredCallID, &a.CausalRootSeq, &at)
 		if at != nil {
 			a.CreatedAt = *at
 		}
@@ -133,17 +136,17 @@ func (s Store) write(ctx context.Context, sid string, after uint64, events []*v2
 			batch := &pgx.Batch{}
 			for _, a := range rows {
 				batch.Queue(`INSERT INTO input_acceptances
-					(session_id, input_id, accepted_seq, event_id, run_id, kind, answered_call_id, causal_root_seq, created_at)
+					(session_id, input_id, accepted_seq, event_id, exec_id, kind, answered_call_id, causal_root_seq, created_at)
 					VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, sid, a.InputID, a.AcceptedSeq, a.EventID,
-					a.RunID, a.Kind, a.AnsweredCallID, a.CausalRootSeq, a.CreatedAt)
+					a.ExecID, a.Kind, a.AnsweredCallID, a.CausalRootSeq, a.CreatedAt)
 			}
 			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 				return err
 			}
 		}
-		_, err = tx.Exec(ctx, `UPDATE input_acceptance_state SET indexed_through_seq = $2, current_run_id = $3,
-			current_run_seq = $4, updated_at = $5 WHERE session_id = $1`,
-			sid, next.IndexedThroughSeq, next.CurrentRunID, next.CurrentRunSeq, next.UpdatedAt)
+		_, err = tx.Exec(ctx, `UPDATE input_acceptance_state SET indexed_through_seq = $2, current_exec_id = $3,
+			current_exec_seq = $4, updated_at = $5 WHERE session_id = $1`,
+			sid, next.IndexedThroughSeq, next.CurrentExecID, next.CurrentExecSeq, next.UpdatedAt)
 		return err
 	})
 }
@@ -155,7 +158,7 @@ func appendIndependent(ctx context.Context, tx pgx.Tx, sid string, after uint64,
 	if err != nil {
 		return false, err
 	}
-	if len(rows) == 0 && next.CurrentRunSeq == 0 {
+	if len(rows) == 0 && next.CurrentExecSeq == 0 {
 		if after == 0 {
 			_, err = tx.Exec(ctx, `INSERT INTO input_acceptance_state (session_id,indexed_through_seq,updated_at)
 				VALUES ($1,$2,$3) ON CONFLICT (session_id) DO UPDATE
@@ -173,14 +176,14 @@ func appendIndependent(ctx context.Context, tx pgx.Tx, sid string, after uint64,
 	}
 	a := rows[0]
 	_, err = tx.Exec(ctx, `WITH advanced AS (
-			UPDATE input_acceptance_state SET indexed_through_seq=$3,current_run_id=$4,current_run_seq=$5,updated_at=$6
+			UPDATE input_acceptance_state SET indexed_through_seq=$3,current_exec_id=$4,current_exec_seq=$5,updated_at=$6
 			WHERE session_id=$1 AND indexed_through_seq=$2 RETURNING session_id
 		)
 		INSERT INTO input_acceptances
-			(session_id, input_id, accepted_seq, event_id, run_id, kind, answered_call_id, causal_root_seq, created_at)
+			(session_id, input_id, accepted_seq, event_id, exec_id, kind, answered_call_id, causal_root_seq, created_at)
 		SELECT session_id,$7,$8,$9,$10,$11,$12,$13,$14 FROM advanced`,
-		sid, after, next.IndexedThroughSeq, next.CurrentRunID, next.CurrentRunSeq, next.UpdatedAt,
-		a.InputID, a.AcceptedSeq, a.EventID, a.RunID, a.Kind, a.AnsweredCallID, a.CausalRootSeq, a.CreatedAt)
+		sid, after, next.IndexedThroughSeq, next.CurrentExecID, next.CurrentExecSeq, next.UpdatedAt,
+		a.InputID, a.AcceptedSeq, a.EventID, a.ExecID, a.Kind, a.AnsweredCallID, a.CausalRootSeq, a.CreatedAt)
 	return true, err
 }
 

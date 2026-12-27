@@ -22,3 +22,18 @@ func TestServeLineLimits(t *testing.T) {
 		t.Fatalf("managed=%v", opts.Limits.ManagedCallLimits)
 	}
 }
+
+func TestScaleClusterLimit(t *testing.T) {
+	if got := scaleClusterLimit(5, 100, 4); got != 5 {
+		t.Fatalf("explicit per-shard must win, got %d", got)
+	}
+	if got := scaleClusterLimit(0, 10, 3); got != 4 {
+		t.Fatalf("ceil(10/3) = %d, want 4", got)
+	}
+	if got := scaleClusterLimit(0, 10, 0); got != 10 {
+		t.Fatalf("single shard fallback = %d, want 10", got)
+	}
+	if got := scaleClusterLimit(0, 0, 8); got != 0 {
+		t.Fatalf("disabled limit = %d, want 0", got)
+	}
+}

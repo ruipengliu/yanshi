@@ -72,7 +72,7 @@ func (g ExecutionModelGrant) Admission() modelgw.Admission {
 	}
 	return modelgw.Admission{
 		Scope:         usage.Scope{SessionID: g.SessionID, BusinessLine: g.BusinessLine, EndUser: g.EndUser},
-		Agent:         targetLabel,
+		TargetID:      targetLabel,
 		AllowedModels: g.AllowedModels,
 		ExpiresAt:     g.ExpiresAt,
 		StepKey:       fmt.Sprintf("%s/execution/%d", g.ExecID, g.ExecEpoch),
@@ -109,7 +109,7 @@ func (e *Endpoint) ServeExecutionChatLimited(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	admission.Stream.Generation = generation
-	span, ctx := e.Tracer.StartWithRemote(ctx, tracing.LoopModel, tracing.Session(grant.SessionID), tracing.Run(grant.ExecID), tracing.ExecEpoch(grant.ExecEpoch))
+	span, ctx := e.Tracer.StartWithRemote(ctx, tracing.LoopModel, tracing.Session(grant.SessionID), tracing.Exec(grant.ExecID), tracing.ExecEpoch(grant.ExecEpoch))
 	outcome := tracing.Error
 	defer func() { span.End(outcome) }()
 	ctx, cancel := context.WithDeadline(ctx, grant.ExpiresAt)

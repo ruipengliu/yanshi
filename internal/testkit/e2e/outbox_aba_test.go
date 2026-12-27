@@ -110,7 +110,7 @@ func (d *abaDrill) install(loc shard.Locator) {
 		resp, err := http.DefaultClient.Do(request)
 		d.must(err)
 		var view struct {
-			TopologyVersion string `json:"topology_version"`
+			TopologyVersion string `json:"topologyVersion"`
 		}
 		err = json.NewDecoder(resp.Body).Decode(&view)
 		_ = resp.Body.Close()

@@ -383,7 +383,7 @@ func (g *goldenPath) approve(id, capability, compensationOf string, ttl time.Dur
 	proposal := &v2.Proposal{
 		ProposalId: id + "-device-a", ExecId: req.ExecId, ExecEpoch: req.ExecEpoch, ExpectedStateRev: req.StateRev,
 		ConsumedSeq: req.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE}, Intents: []*v2.EffectIntent{intent},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}, Intents: []*v2.EffectIntent{intent},
 	}
 	reply, err := g.svc.SubmitProposal(g.ctx, g.sid, proposal, nil)
 	goldenMust(g.t, err)
@@ -697,8 +697,8 @@ func (r *goldenReceiver) deliver(ctx context.Context, cmd effect.ApprovalInput, 
 		return nil, err
 	}
 	replay, err := r.guard.Authorize(ctx, &v2.DispatchRequest{EffectId: cmd.EffectID, CapabilityId: cmd.CapabilityID,
-		CapabilityVersion: cmd.CapabilityVersion, ParamsSha256: hash, CapabilityProof: proof.Token, Deadline: timestamppb.New(deadline),
-	}, spec, toAdapterCommand(cmd))
+		CapabilityVersion: cmd.CapabilityVersion, ParamsSha256: hash, Deadline: timestamppb.New(deadline),
+	}, proof.Token, spec, toAdapterCommand(cmd))
 	if err != nil {
 		return nil, err
 	}

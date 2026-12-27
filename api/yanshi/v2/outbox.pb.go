@@ -329,14 +329,13 @@ type OutboxEnvelope struct {
 	SessionId         string                 `protobuf:"bytes,4,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
 	Seq               uint64                 `protobuf:"varint,5,opt,name=seq,proto3" json:"seq,omitempty"`
 	Kind              string                 `protobuf:"bytes,6,opt,name=kind,proto3" json:"kind,omitempty"`
-	Reason            string                 `protobuf:"bytes,11,opt,name=reason,proto3" json:"reason,omitempty"`
-	DeletionRequestId string                 `protobuf:"bytes,12,opt,name=deletion_request_id,json=deletionRequestId,proto3" json:"deletion_request_id,omitempty"`
-	ProposalId        string                 `protobuf:"bytes,13,opt,name=proposal_id,json=proposalId,proto3" json:"proposal_id,omitempty"`
-	EffectId          string                 `protobuf:"bytes,14,opt,name=effect_id,json=effectId,proto3" json:"effect_id,omitempty"`
-	ExecId            string                 `protobuf:"bytes,15,opt,name=exec_id,json=execId,proto3" json:"exec_id,omitempty"`
-	TargetId          string                 `protobuf:"bytes,16,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"`
-	TargetVersion     string                 `protobuf:"bytes,17,opt,name=target_version,json=targetVersion,proto3" json:"target_version,omitempty"`
-	ConsentKind       string                 `protobuf:"bytes,18,opt,name=consent_kind,json=consentKind,proto3" json:"consent_kind,omitempty"`
+	Reason            string                 `protobuf:"bytes,7,opt,name=reason,proto3" json:"reason,omitempty"`
+	DeletionRequestId string                 `protobuf:"bytes,8,opt,name=deletion_request_id,json=deletionRequestId,proto3" json:"deletion_request_id,omitempty"`
+	ProposalId        string                 `protobuf:"bytes,9,opt,name=proposal_id,json=proposalId,proto3" json:"proposal_id,omitempty"`
+	EffectId          string                 `protobuf:"bytes,10,opt,name=effect_id,json=effectId,proto3" json:"effect_id,omitempty"`
+	ExecId            string                 `protobuf:"bytes,11,opt,name=exec_id,json=execId,proto3" json:"exec_id,omitempty"`
+	TargetId          string                 `protobuf:"bytes,12,opt,name=target_id,json=targetId,proto3" json:"target_id,omitempty"`
+	TargetVersion     string                 `protobuf:"bytes,13,opt,name=target_version,json=targetVersion,proto3" json:"target_version,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
@@ -458,13 +457,6 @@ func (x *OutboxEnvelope) GetTargetId() string {
 func (x *OutboxEnvelope) GetTargetVersion() string {
 	if x != nil {
 		return x.TargetVersion
-	}
-	return ""
-}
-
-func (x *OutboxEnvelope) GetConsentKind() string {
-	if x != nil {
-		return x.ConsentKind
 	}
 	return ""
 }
@@ -763,14 +755,14 @@ type RecoverOutboxResponse struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	SessionIds []string               `protobuf:"bytes,1,rep,name=session_ids,json=sessionIds,proto3" json:"session_ids,omitempty"`
 	// 归属过滤可能产生空页，有 next_session 时仍须继续。
-	NextSession string `protobuf:"bytes,2,opt,name=next_session,json=nextSession,proto3" json:"next_session,omitempty"`
+	NextSession string   `protobuf:"bytes,2,opt,name=next_session,json=nextSession,proto3" json:"next_session,omitempty"`
+	Facts       []*Event `protobuf:"bytes,3,rep,name=facts,proto3" json:"facts,omitempty"`
 	// 原日志的扫描位置，包括未公开的事件。
 	ThroughSeq     uint64 `protobuf:"varint,4,opt,name=through_seq,json=throughSeq,proto3" json:"through_seq,omitempty"`
 	More           bool   `protobuf:"varint,5,opt,name=more,proto3" json:"more,omitempty"`
 	OutOfPartition bool   `protobuf:"varint,6,opt,name=out_of_partition,json=outOfPartition,proto3" json:"out_of_partition,omitempty"`
 	// 首次补读时取得，后续页固定同一上界。
-	SnapshotSeq   uint64   `protobuf:"varint,7,opt,name=snapshot_seq,json=snapshotSeq,proto3" json:"snapshot_seq,omitempty"`
-	V2Facts       []*Event `protobuf:"bytes,8,rep,name=v2_facts,json=v2Facts,proto3" json:"v2_facts,omitempty"`
+	SnapshotSeq   uint64 `protobuf:"varint,7,opt,name=snapshot_seq,json=snapshotSeq,proto3" json:"snapshot_seq,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -819,6 +811,13 @@ func (x *RecoverOutboxResponse) GetNextSession() string {
 	return ""
 }
 
+func (x *RecoverOutboxResponse) GetFacts() []*Event {
+	if x != nil {
+		return x.Facts
+	}
+	return nil
+}
+
 func (x *RecoverOutboxResponse) GetThroughSeq() uint64 {
 	if x != nil {
 		return x.ThroughSeq
@@ -847,13 +846,6 @@ func (x *RecoverOutboxResponse) GetSnapshotSeq() uint64 {
 	return 0
 }
 
-func (x *RecoverOutboxResponse) GetV2Facts() []*Event {
-	if x != nil {
-		return x.V2Facts
-	}
-	return nil
-}
-
 var File_yanshi_v2_outbox_proto protoreflect.FileDescriptor
 
 const file_yanshi_v2_outbox_proto_rawDesc = "" +
@@ -877,7 +869,7 @@ const file_yanshi_v2_outbox_proto_rawDesc = "" +
 	"\x05kinds\x18\x02 \x03(\tR\x05kinds\x12\x16\n" +
 	"\x06handle\x18\x03 \x01(\tR\x06handle\x12\x14\n" +
 	"\x05token\x18\x04 \x01(\tR\x05token\x12\x14\n" +
-	"\x05limit\x18\x05 \x01(\rR\x05limit\"\xfb\x03\n" +
+	"\x05limit\x18\x05 \x01(\rR\x05limit\"\x99\x03\n" +
 	"\x0eOutboxEnvelope\x12\x1f\n" +
 	"\venvelope_id\x18\x01 \x01(\tR\n" +
 	"envelopeId\x12#\n" +
@@ -887,17 +879,15 @@ const file_yanshi_v2_outbox_proto_rawDesc = "" +
 	"session_id\x18\x04 \x01(\tR\tsessionId\x12\x10\n" +
 	"\x03seq\x18\x05 \x01(\x04R\x03seq\x12\x12\n" +
 	"\x04kind\x18\x06 \x01(\tR\x04kind\x12\x16\n" +
-	"\x06reason\x18\v \x01(\tR\x06reason\x12.\n" +
-	"\x13deletion_request_id\x18\f \x01(\tR\x11deletionRequestId\x12\x1f\n" +
-	"\vproposal_id\x18\r \x01(\tR\n" +
+	"\x06reason\x18\a \x01(\tR\x06reason\x12.\n" +
+	"\x13deletion_request_id\x18\b \x01(\tR\x11deletionRequestId\x12\x1f\n" +
+	"\vproposal_id\x18\t \x01(\tR\n" +
 	"proposalId\x12\x1b\n" +
-	"\teffect_id\x18\x0e \x01(\tR\beffectId\x12\x17\n" +
-	"\aexec_id\x18\x0f \x01(\tR\x06execId\x12\x1b\n" +
-	"\ttarget_id\x18\x10 \x01(\tR\btargetId\x12%\n" +
-	"\x0etarget_version\x18\x11 \x01(\tR\rtargetVersion\x12!\n" +
-	"\fconsent_kind\x18\x12 \x01(\tR\vconsentKindJ\x04\b\a\x10\bJ\x04\b\b\x10\tJ\x04\b\t\x10\n" +
-	"J\x04\b\n" +
-	"\x10\vR\x06run_idR\acall_idR\x05agentR\ragent_version\"f\n" +
+	"\teffect_id\x18\n" +
+	" \x01(\tR\beffectId\x12\x17\n" +
+	"\aexec_id\x18\v \x01(\tR\x06execId\x12\x1b\n" +
+	"\ttarget_id\x18\f \x01(\tR\btargetId\x12%\n" +
+	"\x0etarget_version\x18\r \x01(\tR\rtargetVersion\"f\n" +
 	"\x12ReadOutboxResponse\x121\n" +
 	"\x06events\x18\x01 \x03(\v2\x19.yanshi.v2.OutboxEnvelopeR\x06events\x12\x1d\n" +
 	"\n" +
@@ -918,17 +908,17 @@ const file_yanshi_v2_outbox_proto_rawDesc = "" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x1b\n" +
 	"\tafter_seq\x18\x02 \x01(\x04R\bafterSeq\x12!\n" +
-	"\fsnapshot_seq\x18\x03 \x01(\x04R\vsnapshotSeq\"\x97\x02\n" +
+	"\fsnapshot_seq\x18\x03 \x01(\x04R\vsnapshotSeq\"\x85\x02\n" +
 	"\x15RecoverOutboxResponse\x12\x1f\n" +
 	"\vsession_ids\x18\x01 \x03(\tR\n" +
 	"sessionIds\x12!\n" +
-	"\fnext_session\x18\x02 \x01(\tR\vnextSession\x12\x1f\n" +
+	"\fnext_session\x18\x02 \x01(\tR\vnextSession\x12&\n" +
+	"\x05facts\x18\x03 \x03(\v2\x10.yanshi.v2.EventR\x05facts\x12\x1f\n" +
 	"\vthrough_seq\x18\x04 \x01(\x04R\n" +
 	"throughSeq\x12\x12\n" +
 	"\x04more\x18\x05 \x01(\bR\x04more\x12(\n" +
 	"\x10out_of_partition\x18\x06 \x01(\bR\x0eoutOfPartition\x12!\n" +
-	"\fsnapshot_seq\x18\a \x01(\x04R\vsnapshotSeq\x12+\n" +
-	"\bv2_facts\x18\b \x03(\v2\x10.yanshi.v2.EventR\av2FactsJ\x04\b\x03\x10\x04R\x05facts*\x8c\x01\n" +
+	"\fsnapshot_seq\x18\a \x01(\x04R\vsnapshotSeq*\x8c\x01\n" +
 	"\x15OutboxPartitionStatus\x12'\n" +
 	"#OUTBOX_PARTITION_STATUS_UNSPECIFIED\x10\x00\x12!\n" +
 	"\x1dOUTBOX_PARTITION_STATUS_READY\x10\x01\x12'\n" +
@@ -968,7 +958,7 @@ var file_yanshi_v2_outbox_proto_depIdxs = []int32{
 	5,  // 2: yanshi.v2.ReadOutboxResponse.events:type_name -> yanshi.v2.OutboxEnvelope
 	8,  // 3: yanshi.v2.RecoverOutboxRequest.account:type_name -> yanshi.v2.RecoverOutboxAccount
 	9,  // 4: yanshi.v2.RecoverOutboxRequest.session:type_name -> yanshi.v2.RecoverOutboxSession
-	11, // 5: yanshi.v2.RecoverOutboxResponse.v2_facts:type_name -> yanshi.v2.Event
+	11, // 5: yanshi.v2.RecoverOutboxResponse.facts:type_name -> yanshi.v2.Event
 	6,  // [6:6] is the sub-list for method output_type
 	6,  // [6:6] is the sub-list for method input_type
 	6,  // [6:6] is the sub-list for extension type_name

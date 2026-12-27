@@ -8,8 +8,16 @@ spec:
     spec:
       # 大于 -drain-timeout（默认 20 秒）：进行中的这一步写完日志、移交 Run 之后再退出。
       terminationGracePeriodSeconds: 40
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
       containers:
         - name: yanshi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
           env:
             - name: POD_IP
               valueFrom: {fieldRef: {fieldPath: status.podIP}}
@@ -22,7 +30,7 @@ spec:
           ports:
             - {name: peer, containerPort: 7070}
           livenessProbe:
-            httpGet: {path: /healthz, port: peer}
+            httpGet: {path: /livez, port: peer}
             periodSeconds: 10
           readinessProbe:
             # 数据库可达、LISTEN 连接已建立、迁移已全部应用。

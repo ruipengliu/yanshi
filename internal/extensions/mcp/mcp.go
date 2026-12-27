@@ -51,27 +51,23 @@ type toolSpec struct {
 }
 
 type invokeRequest struct {
-	BusinessLine  string `json:"business_line"`
-	Server        string `json:"server"`
-	Tool          string `json:"tool"`
-	EndUser       string `json:"end_user"`
-	SessionID     string `json:"session_id"`
-	RunID         string `json:"run_id"`
-	CallID        string `json:"call_id"`
-	Arguments     string `json:"arguments"`
-	SessionSeq    uint64 `json:"session_seq,omitempty"`
-	MaxToolResult int    `json:"max_tool_result,omitempty"`
+	BusinessLine string `json:"business_line"`
+	Server       string `json:"server"`
+	Tool         string `json:"tool"`
+	EndUser      string `json:"end_user"`
+	SessionID    string `json:"session_id"`
+	ExecID       string `json:"exec_id"`
+	CallID       string `json:"call_id"`
+	Arguments    string `json:"arguments"`
 }
 
 type invokeResponse struct {
 	Content     []json.RawMessage `json:"content,omitempty"`
-	Page        json.RawMessage   `json:"page,omitempty"`
 	Error       *string           `json:"error,omitempty"`
 	IsToolError bool              `json:"is_tool_error,omitempty"`
 }
 
 type remoteTool struct {
-	mcpcap.PageValidator
 	toolSpec
 	source       *RemoteSource
 	businessLine string
@@ -109,10 +105,7 @@ func (t remoteTool) InvokeResult(ctx context.Context, inv capability.Invocation)
 	label, tool, _ := capname.CutRouted(t.Spec().Name)
 	request := invokeRequest{
 		BusinessLine: inv.BusinessLine, Server: strings.TrimPrefix(label, capname.MCPToolPrefix), Tool: tool,
-		EndUser: inv.EndUser, SessionID: inv.SessionID, RunID: inv.RunID, CallID: inv.CallID, Arguments: inv.Arguments,
-	}
-	if inv.State != nil {
-		request.SessionSeq = inv.State.Seq
+		EndUser: inv.EndUser, SessionID: inv.SessionID, ExecID: inv.ExecID, CallID: inv.CallID, Arguments: inv.Arguments,
 	}
 	return t.source.invoke(ctx, request)
 }

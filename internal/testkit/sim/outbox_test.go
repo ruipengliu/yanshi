@@ -14,7 +14,7 @@ func TestOutboxInvariantRejectsFailedCommitEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	sid := w.sessions[0]
-	e := outbox.Envelope{EnvelopeID: outbox.ID(sid, 100, outbox.RunCompleted), BusinessLine: "bl", SessionID: sid, Seq: 100, Kind: outbox.RunCompleted}
+	e := outbox.Envelope{EnvelopeID: outbox.ID(sid, 100, outbox.ExecutionCompleted), BusinessLine: "bl", SessionID: sid, Seq: 100, Kind: outbox.ExecutionCompleted}
 	if err := w.stores.Outbox.(*memoutbox.Store).Commit(context.Background(), []outbox.Envelope{e}, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}

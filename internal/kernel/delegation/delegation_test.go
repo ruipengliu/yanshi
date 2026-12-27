@@ -260,7 +260,7 @@ func pendingDelegation(t *testing.T, clk *clock.Fake, hooks ...policy.RiskHook) 
 	prop, err := core.Service.SubmitProposal(ctx, pid, &v2.Proposal{
 		ProposalId: "p1", ExecId: sub.ExecID, ExecEpoch: 1, ConsumedSeq: st.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS, EffectIds: []string{"call"}},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"call"}},
 		Intents: []*v2.EffectIntent{{
 			IntentId: "call", Kind: v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
 			CapabilityId: "child", CapabilityVersion: "1", Recipient: "child", Resource: "child", ParamsJson: params,
@@ -534,7 +534,7 @@ func TestA2ADeniesCaptureAfterDelegation(t *testing.T) {
 			_, err = svc.SubmitProposal(ctx, cid, &v2.Proposal{
 				ProposalId: "a2a", ExecId: "child-exec", ExecEpoch: 1, ConsumedSeq: child.Seq,
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 				Intents: []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY,
 					CapabilityId: "travel", CapabilityVersion: "1", Recipient: "travel-agent", Resource: "book", ParamsJson: params,
 					SafetyProjection: &v2.SafetyProjection{Recipient: "travel-agent", PayloadSha256: hex.EncodeToString(digest[:])}}},

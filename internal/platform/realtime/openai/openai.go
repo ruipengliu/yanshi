@@ -7,7 +7,6 @@ package openai
 import (
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -489,9 +488,15 @@ func resample16to24(pcm []byte) []byte {
 	if n == 0 {
 		return nil
 	}
-	in := make([]int16, n)
+	in := make([]int32, n)
 	for i := range n {
-		in[i] = int16(binary.LittleEndian.Uint16(pcm[i*2:]))
+		lo := int32(pcm[i*2])
+		hi := int32(pcm[i*2+1])
+		v := (hi << 8) | lo
+		if v >= 32768 {
+			v -= 65536
+		}
+		in[i] = v
 	}
 	outCount := (n * 3) / 2
 	if outCount == 0 {
@@ -504,12 +509,12 @@ func resample16to24(pcm []byte) []byte {
 		rem := (oi * 2) % 3
 		var sample int32
 		if rem == 0 {
-			sample = int32(in[idx])
+			sample = in[idx]
 		} else {
-			a := int32(in[idx])
+			a := in[idx]
 			b := a
 			if idx+1 < n {
-				b = int32(in[idx+1])
+				b = in[idx+1]
 			}
 			sample = (a*(3-int32(rem)) + b*int32(rem)) / 3
 		}
@@ -518,7 +523,8 @@ func resample16to24(pcm []byte) []byte {
 		} else if sample < -32768 {
 			sample = -32768
 		}
-		binary.LittleEndian.PutUint16(out[oi*2:], uint16(int16(sample)))
+		out[oi*2] = byte(sample & 0xff)
+		out[oi*2+1] = byte((sample >> 8) & 0xff)
 	}
 	return out
 }

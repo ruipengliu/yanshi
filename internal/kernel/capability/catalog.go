@@ -81,8 +81,8 @@ type Tool struct {
 	NodeID     string
 	Capability string
 	Timeout    time.Duration
-	// Agent 非空表示委托工具：调用派生子 Session，NodeID 按调用推导（delegation.NodeID），这里为空。
-	Agent                 string
+	// TargetID 非空表示委托工具：调用派生子 Session，NodeID 按调用推导（delegation.NodeID），这里为空。
+	TargetID              string
 	ValidateUserArguments func(string) error
 }
 
@@ -119,16 +119,20 @@ type Catalog struct {
 	NodeCacheTTL time.Duration
 	Clock        clock.Clock
 
-	mu    sync.Mutex
-	nodes map[node.Scope]cachedNodes
+	mu      sync.Mutex
+	nodes   map[node.Scope]cachedNodes
+	nodeSeq uint64
 }
 
 type cachedNodes struct {
-	list []*node.Info
-	at   time.Time
+	list    []*node.Info
+	at      time.Time
+	usedSeq uint64
 }
 
-// listNodes 返回 scope 的 Node 列表，按 NodeCacheTTL 缓存。
+const maxCachedNodeScopes = 4096
+
+// listNodes 返回 scope 的 Node 列表，按 NodeCacheTTL 缓存（硬上限 4096 条 LRU）。
 func (c *Catalog) listNodes(ctx context.Context, scope node.Scope) ([]*node.Info, error) {
 	if c.NodeCacheTTL <= 0 {
 		return c.Nodes.List(ctx, scope)
@@ -136,6 +140,9 @@ func (c *Catalog) listNodes(ctx context.Context, scope node.Scope) ([]*node.Info
 	now := c.Clock.Now()
 	c.mu.Lock()
 	if e, ok := c.nodes[scope]; ok && now.Sub(e.at) < c.NodeCacheTTL {
+		c.nodeSeq++
+		e.usedSeq = c.nodeSeq
+		c.nodes[scope] = e
 		c.mu.Unlock()
 		return e.list, nil
 	}
@@ -149,14 +156,26 @@ func (c *Catalog) listNodes(ctx context.Context, scope node.Scope) ([]*node.Info
 	if c.nodes == nil {
 		c.nodes = map[node.Scope]cachedNodes{}
 	}
-	if len(c.nodes) >= 4096 {
+	if _, exists := c.nodes[scope]; !exists && len(c.nodes) >= maxCachedNodeScopes {
 		for k, e := range c.nodes {
 			if now.Sub(e.at) >= c.NodeCacheTTL {
 				delete(c.nodes, k)
 			}
 		}
+		for len(c.nodes) >= maxCachedNodeScopes {
+			var oldestKey node.Scope
+			var oldestSeq uint64
+			first := true
+			for k, e := range c.nodes {
+				if first || e.usedSeq < oldestSeq {
+					oldestKey, oldestSeq, first = k, e.usedSeq, false
+				}
+			}
+			delete(c.nodes, oldestKey)
+		}
 	}
-	c.nodes[scope] = cachedNodes{list: list, at: now}
+	c.nodeSeq++
+	c.nodes[scope] = cachedNodes{list: list, at: now, usedSeq: c.nodeSeq}
 	return list, nil
 }
 
@@ -223,8 +242,8 @@ func (c *Catalog) Tools(ctx context.Context, target Target, allow []string) ([]T
 				desc = "把任务委托给 Agent " + a.Name
 			}
 			agents = append(agents, Tool{
-				Spec:  Spec{Name: capname.Routed(capname.AgentLabel, a.Name), Description: desc, InputSchema: json.RawMessage(agentSchema), Risk: v2.Risk_RISK_LOW},
-				Agent: a.Name, Capability: a.Name, Timeout: a.Timeout,
+				Spec:     Spec{Name: capname.Routed(capname.AgentLabel, a.Name), Description: desc, InputSchema: json.RawMessage(agentSchema), Risk: v2.Risk_RISK_LOW},
+				TargetID: a.Name, Capability: a.Name, Timeout: a.Timeout,
 			})
 		}
 		out = append(out, byName(agents)...)

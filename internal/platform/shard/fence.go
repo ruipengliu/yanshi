@@ -9,9 +9,9 @@ import (
 type SlotState string
 
 const (
-	SlotActive    SlotState = ""
-	SlotMigrating SlotState = "migrating"
-	SlotFenced    SlotState = "fenced"
+	SlotActive   SlotState = ""
+	SlotDraining SlotState = "draining"
+	SlotFenced   SlotState = "fenced"
 )
 
 // ErrSlotFenced 表示目标槽位正处于迁槽围栏中，调用方可按 503 重试。
@@ -30,7 +30,7 @@ func applyFences(table *Table, fences []FenceRange) error {
 		if f.First < 0 || f.Last >= SlotCount || f.First > f.Last {
 			return fmt.Errorf("shard: invalid fence range %+v", f)
 		}
-		if f.State != SlotActive && f.State != SlotMigrating && f.State != SlotFenced {
+		if f.State != SlotActive && f.State != SlotDraining && f.State != SlotFenced {
 			return fmt.Errorf("shard: invalid fence state %q", f.State)
 		}
 		for slot := f.First; slot <= f.Last; slot++ {

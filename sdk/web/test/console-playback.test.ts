@@ -132,40 +132,33 @@ class TextSocket {
   }
   gateway(name: string) {
     const message = fromBinary(GatewayMessageSchema, vector(`gateway-${name}`));
-    this.push(toJson(GatewayMessageSchema, message, { useProtoFieldName: true }));
+    this.push(toJson(GatewayMessageSchema, message));
   }
 }
 
-test("console device negotiates stream_features and falls back cleanly on 1008", async (t) => {
+test("console device negotiates streamFeatures", async (t) => {
   const { SimDevice } = await import(consoleFile("device.js"));
   TextSocket.sockets = [];
   mockGlobal(t, "WebSocket", TextSocket);
   const device = new SimDevice({ url: "ws://fake", deviceId: "d", clientOnly: true, autoReconnect: false });
   t.after(() => device.disconnect());
   device.connect();
-  const first = TextSocket.sockets[0]!;
-  first.onopen?.();
-  assert.deepEqual(first.frames[0]?.hello?.stream_features, { version: 1, received_ack: true, rendered_sample_ack: false });
-  first.onclose?.({ code: 1008 });
-  assert.equal(TextSocket.sockets.length, 2);
-  const second = TextSocket.sockets[1]!;
-  second.onopen?.();
-  const legacy = nodeToJSON(fromBinary(NodeMessageSchema, vector("node-hello-legacy")));
-  const hello = second.frames[0]?.hello;
-  assert.deepEqual({ hello: { node_id: hello?.node_id, client_only: hello?.client_only } }, legacy);
-  assert.equal(hello?.stream_features, undefined);
-  second.gateway("welcome-legacy");
+  const ws = TextSocket.sockets[0]!;
+  ws.onopen?.();
+  assert.deepEqual(ws.frames[0]?.hello?.streamFeatures, { version: 1, receivedAck: true, renderedSampleAck: false });
+  ws.gateway("welcome-receive");
   assert.equal(device.online, true);
+  assert.deepEqual(device.features, { version: 1, receivedAck: true, renderedSampleAck: false });
 });
 
 test("console SessionView projects v2 executions and 3-state Effect Ledger", async () => {
   const { SessionView } = await import(consoleFile("device.js"));
   const view = new SessionView({ on: () => () => {} }, "s");
   const send = (seq: number, kind: string, fields: object) =>
-    view.onNotice({ type: "event", sessionId: "s", event: { session_id: "s", seq: String(seq), [kind]: fields } });
-  send(1, "execution_started", { exec_id: "e1", exec_epoch: 1, state_rev: 0 });
-  send(2, "effect_dispatched", { effect_id: "eff1", adapter_id: "stripe", recipient: "acct_1", delivery_no: 1, dispatch_epoch: 1 });
-  send(3, "effect_evidence_recorded", { effect_id: "eff1", outcome_knowledge: "OUTCOME_KNOWLEDGE_UNKNOWN" });
+    view.onNotice({ type: "event", sessionId: "s", event: { sessionId: "s", seq: String(seq), [kind]: fields } });
+  send(1, "executionStarted", { execId: "e1", execEpoch: 1, stateRev: 0 });
+  send(2, "effectDispatched", { effectId: "eff1", adapterId: "stripe", recipient: "acct_1", deliveryNo: 1, dispatchEpoch: 1 });
+  send(3, "effectEvidenceRecorded", { effectId: "eff1", outcomeKnowledge: "OUTCOME_KNOWLEDGE_UNKNOWN" });
   assert.equal(view.executions.get("e1")?.status, "RUNNING");
   assert.equal(view.effects.get("eff1")?.outcome, "UNKNOWN");
   assert.equal(view.effects.get("eff1")?.adapterId, "stripe");

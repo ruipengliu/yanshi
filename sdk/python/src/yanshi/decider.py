@@ -123,7 +123,7 @@ class DecideContext:
                 return "\n".join(parts)
         return ""
 
-    def proposal(self, control_kind: str = "WAIT_OR_DONE_KIND_DONE") -> ProposalBuilder:
+    def proposal(self, control_kind: str = "EXECUTION_CONTROL_KIND_DONE") -> ProposalBuilder:
         """Create a ProposalBuilder pre-bound to this request's revision and epoch."""
         return ProposalBuilder(self, control_kind=control_kind)
 
@@ -133,7 +133,7 @@ class ProposalBuilder:
     """Fluent builder producing wire-compliant Yanshi v2 ``Proposal`` dicts."""
 
     ctx: DecideContext
-    control_kind: str = "WAIT_OR_DONE_KIND_DONE"
+    control_kind: str = "EXECUTION_CONTROL_KIND_DONE"
     barrier: str = "COMMIT_BARRIER_STATE_ONLY"
     intents: list[dict[str, Any]] = field(default_factory=list)
     proposal_id: str | None = None
@@ -175,23 +175,23 @@ class ProposalBuilder:
 
     def continue_step(self) -> ProposalBuilder:
         """Continue the execution in a subsequent durable step."""
-        self.control_kind = "WAIT_OR_DONE_KIND_CONTINUE"
+        self.control_kind = "EXECUTION_CONTROL_KIND_CONTINUE"
         self._resume_at = ""
         return self
 
     def wait_effects(self) -> ProposalBuilder:
-        self.control_kind = "WAIT_OR_DONE_KIND_WAIT_EFFECTS"
+        self.control_kind = "EXECUTION_CONTROL_KIND_WAIT_EFFECTS"
         self._resume_at = ""
         return self
 
     def wait_timer(self, resume_at: str | datetime) -> ProposalBuilder:
         """Suspend execution until ``resume_at`` (RFC 3339 string or datetime)."""
-        self.control_kind = "WAIT_OR_DONE_KIND_WAIT_TIMER"
+        self.control_kind = "EXECUTION_CONTROL_KIND_WAIT_TIMER"
         self._resume_at = _format_rfc3339(resume_at)
         return self
 
     def done(self) -> ProposalBuilder:
-        self.control_kind = "WAIT_OR_DONE_KIND_DONE"
+        self.control_kind = "EXECUTION_CONTROL_KIND_DONE"
         self._resume_at = ""
         return self
 
@@ -200,7 +200,7 @@ class ProposalBuilder:
             self.ctx.exec_id, self.ctx.exec_epoch, self.ctx.state_rev
         )
         control: dict[str, Any] = {"kind": self.control_kind}
-        if self.control_kind == "WAIT_OR_DONE_KIND_WAIT_TIMER" and self._resume_at:
+        if self.control_kind == "EXECUTION_CONTROL_KIND_WAIT_TIMER" and self._resume_at:
             control["resumeAt"] = self._resume_at
         out: dict[str, Any] = {
             "proposalId": pid,

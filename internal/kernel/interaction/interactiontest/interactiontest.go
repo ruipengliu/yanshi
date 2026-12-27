@@ -77,7 +77,7 @@ func Run(t *testing.T, fresh func(*testing.T) interaction.Store) {
 				must(t, s.IndexAppend(ctx, sid, 0, events[:3]))
 				must(t, s.IndexAppend(ctx, sid, 3, events[3:]))
 			}
-			if row := lookup(effectID, 5); row.ID != effectID || row.ExecID != exec || row.SourceRunID != exec ||
+			if row := lookup(effectID, 5); row.ID != effectID || row.ExecID != exec || row.SourceExecID != exec ||
 				row.OpenedSeq != 3 || row.InvalidatedSeq != 5 || row.RespondedSeq != 0 || row.Version != math.MaxUint64 || !row.Deadline.Equal(deadline) ||
 				row.Kind != kind || !slices.Equal(row.ResponderScope, scope) {
 				t.Fatalf("structured interaction: %+v", row)

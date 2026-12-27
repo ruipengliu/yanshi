@@ -66,7 +66,7 @@ func TestOutputAuthorizationRace(t *testing.T) {
 			hash, err := jcs.ParamsSHA256(params)
 			requireInteractionError(t, err, nil)
 			p := baseProposal()
-			p.Control.Kind = v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE
+			p.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 			p.Intents = []*v2.EffectIntent{{
 				IntentId: "out", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, Recipient: "user", Resource: "reply", ParamsJson: params, ArtifactRefs: refs,
 				SafetyProjection: &v2.SafetyProjection{Recipient: "user", PayloadSha256: hash, Texts: []string{"ok"}, ArtifactRefs: refs},

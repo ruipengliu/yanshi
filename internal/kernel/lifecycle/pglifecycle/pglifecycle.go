@@ -4,6 +4,7 @@ package pglifecycle
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,9 +34,9 @@ func (x Index) Put(ctx context.Context, s *lifecycle.Session) (bool, error) {
 		nextDue = &s.NextDue
 	}
 	tag, err := x.Pool.Exec(ctx, `
-		INSERT INTO sessions (session_id, business_line, end_user, agent, created_at, last_input_at, delete_at, next_due, hidden_from_list)
+		INSERT INTO sessions (session_id, business_line, end_user, target_id, created_at, last_input_at, delete_at, next_due, hidden_from_list)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (session_id) DO NOTHING`,
-		s.ID, s.BusinessLine, s.EndUser, s.Agent, s.CreatedAt, s.LastInputAt, deadline, nextDue, s.HiddenFromList)
+		s.ID, s.BusinessLine, s.EndUser, s.TargetID, s.CreatedAt, s.LastInputAt, deadline, nextDue, s.HiddenFromList)
 	return tag.RowsAffected() == 1, err
 }
 
@@ -63,12 +64,12 @@ func (x Index) MarkClosed(ctx context.Context, endUser, id string, at time.Time)
 	return err
 }
 
-const columns = `session_id, business_line, end_user, agent, created_at, last_input_at, closed_at, delete_at, next_due, hidden_from_list`
+const columns = `session_id, business_line, end_user, target_id, created_at, last_input_at, closed_at, delete_at, next_due, hidden_from_list`
 
 func scan(row pgx.CollectableRow) (*lifecycle.Session, error) {
 	s := &lifecycle.Session{}
 	var closed, deadline, nextDue *time.Time
-	if err := row.Scan(&s.ID, &s.BusinessLine, &s.EndUser, &s.Agent, &s.CreatedAt, &s.LastInputAt, &closed, &deadline, &nextDue, &s.HiddenFromList); err != nil {
+	if err := row.Scan(&s.ID, &s.BusinessLine, &s.EndUser, &s.TargetID, &s.CreatedAt, &s.LastInputAt, &closed, &deadline, &nextDue, &s.HiddenFromList); err != nil {
 		return nil, err
 	}
 	s.CreatedAt, s.LastInputAt = s.CreatedAt.UTC(), s.LastInputAt.UTC()
@@ -166,8 +167,8 @@ func (x Index) IDsOf(ctx context.Context, businessLine, endUser string) ([]strin
 		ORDER BY last_input_at DESC, session_id DESC`, businessLine, endUser)
 }
 
-// 按 AgentDef 筛选：只含某个名称时走 (business_line, agent, …) 的索引（迁移 0016、0017），排除若干名称时走业务线的索引。
-const agentMatch = `($3 = '' AND NOT (agent = ANY($4)) OR agent = $3)`
+// 按执行目标筛选：只含某个名称时走 (business_line, target_id, …) 的索引，排除若干名称时走业务线的索引。
+const agentMatch = `($3 = '' AND NOT (target_id = ANY($4)) OR target_id = $3)`
 
 func (x Index) IdleBefore(ctx context.Context, businessLine string, agents lifecycle.AgentFilter, t time.Time, limit int) ([]string, error) {
 	return x.ids(ctx, `SELECT session_id FROM sessions WHERE business_line = $1 AND `+agentMatch+` AND closed_at IS NULL AND next_due IS NULL
@@ -219,7 +220,33 @@ var (
 	_ lifecycle.Watcher   = Deletions{}
 )
 
+var (
+	inFlightMarks atomic.Int64
+	markEpoch     atomic.Uint64
+)
+
+// SnapshotMarkGen 返回当前无在途 Mark 时的墓碑代数（>=1）；若本进程正有 Mark 进行中则返回 0。
+// 仅用于同进程安全跳过多余复查，多进程一致性仍由会话锁与提交前 SQL 墓碑检查保证。
+func SnapshotMarkGen() uint64 {
+	if inFlightMarks.Load() != 0 {
+		return 0
+	}
+	e := markEpoch.Load()
+	if inFlightMarks.Load() != 0 {
+		return 0
+	}
+	return e + 1
+}
+
+// IntegratedWithSessionShard 报告删除墓碑与会话日志、快照、效果表共处同一 PostgreSQL 分片库。
+func (Deletions) IntegratedWithSessionShard() bool { return true }
+
 func (d Deletions) Mark(ctx context.Context, t *lifecycle.Tombstone) (bool, error) {
+	inFlightMarks.Add(1)
+	defer func() {
+		markEpoch.Add(1)
+		inFlightMarks.Add(-1)
+	}()
 	var req *string
 	if t.RequestID != "" {
 		req = &t.RequestID

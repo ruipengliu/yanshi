@@ -34,10 +34,10 @@ final class Connected: NSObject, YanshiConnectionObserverProtocol {
 
 final class TakeNote: NSObject, YanshiCapabilityHandlerProtocol {
     func execute(_ invoke: Data?) throws -> Data {
-        let inv = try Yanshi_V1_Invoke(serializedBytes: invoke ?? Data())
-        var result = Yanshi_V1_InvokeResult()
+        let inv = try Yanshi_V2_Invoke(serializedBytes: invoke ?? Data())
+        var result = Yanshi_V2_InvokeResult()
         result.callID = inv.callID
-        var block = Yanshi_V1_ContentBlock()
+        var block = Yanshi_V2_ContentBlock()
         block.text.text = "note from swift"
         result.content = [block]
         return try result.serializedData()
@@ -47,11 +47,11 @@ final class TakeNote: NSObject, YanshiCapabilityHandlerProtocol {
 /// 回调在 SDK 的线程中调用：用锁保护，测试线程轮询。
 final class View: NSObject, YanshiSessionHandlerProtocol {
     private let lock = NSLock()
-    private var events: [Yanshi_V1_Event] = []
+    private var events: [Yanshi_V2_Event] = []
     private var deltas = 0
 
     func onEvent(_ event: Data?) {
-        guard let e = try? Yanshi_V1_Event(serializedBytes: event ?? Data()) else { return }
+        guard let e = try? Yanshi_V2_Event(serializedBytes: event ?? Data()) else { return }
         lock.withLock { events.append(e) }
     }
     func onDelta(_ delta: Data?) { lock.withLock { deltas += 1 } }
@@ -59,12 +59,22 @@ final class View: NSObject, YanshiSessionHandlerProtocol {
     func onEnded(_ reason: String?) {}
 
     var completed: Bool {
-        lock.withLock { events.contains { if case .runCompleted = $0.payload { true } else { false } } }
+        lock.withLock {
+            events.contains {
+                if case .proposalAccepted(let p) = $0.payload {
+                    return p.controlKind == .done
+                }
+                return false
+            }
+        }
     }
     var assistantText: String {
         lock.withLock {
             events.compactMap { e -> String? in
-                if case .assistantMessage(let m) = e.payload { m.content.map(\.text.text).joined() } else { nil }
+                if case .outputDelivered(let m) = e.payload {
+                    return m.safetyProjection.texts.joined()
+                }
+                return nil
             }.last ?? ""
         }
     }
@@ -84,10 +94,10 @@ final class View: NSObject, YanshiSessionHandlerProtocol {
 
 final class Voice: NSObject, YanshiCallHandlerProtocol {
     private let lock = NSLock()
-    private var events: [Yanshi_V1_CallEvent] = []
+    private var events: [Yanshi_V2_CallEvent] = []
 
     func onCallEvent(_ data: Data?) {
-        guard let event = try? Yanshi_V1_CallEvent(serializedBytes: data ?? Data()) else { return }
+        guard let event = try? Yanshi_V2_CallEvent(serializedBytes: data ?? Data()) else { return }
         lock.withLock { events.append(event) }
     }
 
@@ -141,8 +151,8 @@ final class Voice: NSObject, YanshiCallHandlerProtocol {
     }
 }
 
-func request(_ client: YanshiClient, _ req: Yanshi_V1_ClientRequest) throws -> Yanshi_V1_ClientResponse {
-    let resp = try Yanshi_V1_ClientResponse(serializedBytes: client.request(req.serializedData(), timeoutMillis: 5000))
+func request(_ client: YanshiClient, _ req: Yanshi_V2_ClientRequest) throws -> Yanshi_V2_ClientResponse {
+    let resp = try Yanshi_V2_ClientResponse(serializedBytes: client.request(req.serializedData(), timeoutMillis: 5000))
     check(!resp.hasError, "request failed: \(resp.error.code) \(resp.error.message)")
     return resp
 }
@@ -167,7 +177,7 @@ client.setTokenSource(Tokens(token))
 let connected = Connected()
 client.setObserver(connected)
 
-var spec = Yanshi_V1_CapabilitySpec()
+var spec = Yanshi_V2_CapabilitySpec()
 spec.name = "take_note"
 spec.description_p = "记一条笔记"
 spec.idempotent = true
@@ -176,8 +186,8 @@ try client.addCapability(spec.serializedData(), handler: TakeNote())
 try client.start()
 check(connected.ready.wait(timeout: .now() + 5) == .success, "not connected")
 
-var create = Yanshi_V1_ClientRequest()
-create.createSession.agent = "dev"
+var create = Yanshi_V2_ClientRequest()
+create.createSession.targetID = "dev"
 create.createSession.idempotencyKey = UUID().uuidString
 let sid = try request(client, create).sessionID
 check(!sid.isEmpty, "no session")
@@ -188,17 +198,17 @@ let view = View()
 let sub = try client.subscribe(sid, afterSeq: 0, handler: view)
 client.setActivity(sid, focused: true, typing: false)
 
-let submitted = try Yanshi_V1_ClientResponse(serializedBytes: client.submitText(sid, text: "call take_note", timeoutMillis: 5000))
-check(!submitted.runID.isEmpty, "submit returned no run")
-until("the run completes", { view.completed })
+let submitted = try Yanshi_V2_ClientResponse(serializedBytes: client.submitText(sid, text: "call take_note", timeoutMillis: 5000))
+check(!submitted.execID.isEmpty, "submit returned no execution")
+until("the execution completes", { view.completed })
 check(view.assistantText == "done: note from swift", "assistant saw \(view.assistantText)")
 check(view.seqs == Array(1...UInt64(view.seqs.count)), "events are not contiguous: \(view.seqs)")
 
 // 网关拒绝的请求以响应中的 error 表示。
-var decide = Yanshi_V1_ClientRequest()
+var decide = Yanshi_V2_ClientRequest()
 decide.decide.sessionID = "nope"
-decide.decide.callID = "x"
-let rejected = try Yanshi_V1_ClientResponse(serializedBytes: client.request(decide.serializedData(), timeoutMillis: 5000))
+decide.decide.effectID = "x"
+let rejected = try Yanshi_V2_ClientResponse(serializedBytes: client.request(decide.serializedData(), timeoutMillis: 5000))
 check(rejected.error.code == "not_found", "decide on a missing session: \(rejected)")
 
 // 用假语音模型验证 CallEvent protobuf、上行 PCM 与原生控制绑定。

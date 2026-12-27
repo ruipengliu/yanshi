@@ -12,13 +12,18 @@ import (
 type transactionKey struct{}
 
 type transactionScope struct {
-	pool *pgxpool.Pool
-	tx   pgx.Tx
+	pool  *pgxpool.Pool
+	tx    pgx.Tx
+	state *SessionTxState
 }
 
 // WithTx 让同一存储系统的操作沿用当前事务。调用方须保证事务内只有一个分片键。
+// 若 ctx 已绑定同一连接池与同一事务，保留既有 SessionTxState，避免嵌套调用丢弃锁与隔离级别缓存。
 func WithTx(ctx context.Context, pool *pgxpool.Pool, tx pgx.Tx) context.Context {
-	return context.WithValue(ctx, transactionKey{}, transactionScope{pool: pool, tx: tx})
+	if prev, ok := ctx.Value(transactionKey{}).(transactionScope); ok && prev.pool == pool && prev.tx == tx {
+		return ctx
+	}
+	return context.WithValue(ctx, transactionKey{}, transactionScope{pool: pool, tx: tx, state: &SessionTxState{}})
 }
 
 // Tx 返回绑定到当前连接池的事务，跨库调用返回错误。

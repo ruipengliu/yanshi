@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -21,6 +23,8 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
+var shardWatchInterval = 5 * time.Second
+
 type shardConnection struct {
 	id           int
 	pool, direct *pgxpool.Pool
@@ -32,11 +36,20 @@ type shardConnection struct {
 	verify       func(pg.DatabaseID) bool
 }
 
+func readShardConfigResolved(path string) ([]byte, error) {
+	clean := filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = resolved
+	}
+	return os.ReadFile(clean) //nolint:gosec // G703: operator-supplied CLI config path
+}
+
 func openShards(ctx context.Context, path string, notifyShards int, migrate bool, clk clock.Clock, logger *slog.Logger) (*storage, func(), error) {
-	data, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-supplied CLI config path
+	data, err := readShardConfigResolved(path)
 	if err != nil {
 		return nil, nil, err
 	}
+	lastHash := sha256.Sum256(data)
 	config, locator, err := wiring.ParseShardConfig(data)
 	if err != nil {
 		return nil, nil, err
@@ -45,10 +58,14 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 	st := &storage{}
 	var stopped []<-chan struct{}
 	var unregisterPool func()
+	var unregisterShards []func()
 	closeAll := func() {
 		cancel()
 		if unregisterPool != nil {
 			unregisterPool()
+		}
+		for _, fn := range unregisterShards {
+			fn()
 		}
 		for _, done := range stopped {
 			<-done
@@ -157,6 +174,13 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 	if err != nil {
 		return fail(err)
 	}
+	for _, part := range st.shardConnections {
+		pool := part.pool
+		unregisterShards = append(unregisterShards, metrics.RegisterShardPool(strconv.Itoa(part.id), func() (int32, int32, int32, int64, int64, time.Duration) {
+			stat := pool.Stat()
+			return stat.AcquiredConns(), stat.TotalConns(), stat.MaxConns(), stat.AcquireCount(), stat.EmptyAcquireCount(), stat.AcquireDuration()
+		}))
+	}
 	unregisterPool = metrics.RegisterPool(func() (int32, int32, int32, int64, int64, time.Duration) {
 		var acquired, total, capacity int32
 		var acquires, empty int64
@@ -174,6 +198,38 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 	})
 	_, digest := locator.Identity()
 	st.setRoutingDigest(digest)
+	reload := func(force bool) {
+		raw, err := readShardConfigResolved(path)
+		if err != nil {
+			if logger != nil {
+				logger.Warn("shard config reload read failed", "err_code", tracing.ErrorCode(err))
+			}
+			return
+		}
+		sum := sha256.Sum256(raw)
+		if !force && sum == lastHash {
+			return
+		}
+		_, nextLoc, err := wiring.ParseShardConfig(raw)
+		if err != nil {
+			if logger != nil {
+				logger.Warn("shard config reload parse failed", "err_code", tracing.ErrorCode(err))
+			}
+			return
+		}
+		if err := st.SwapLocator(nextLoc); err != nil {
+			if logger != nil {
+				logger.Warn("shard locator swap rejected", "err_code", tracing.ErrorCode(err))
+			}
+			return
+		}
+		lastHash = sum
+		ver, nextDigest := nextLoc.Identity()
+		st.setRoutingDigest(nextDigest)
+		if logger != nil {
+			logger.Info("shard locator reloaded", "version", ver, "digest", nextDigest)
+		}
+	}
 	reloadCh := make(chan os.Signal, 1)
 	signal.Notify(reloadCh, syscall.SIGHUP)
 	reloadDone := make(chan struct{})
@@ -181,36 +237,20 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 	go func() {
 		defer close(reloadDone)
 		defer signal.Stop(reloadCh)
+		var tickCh <-chan time.Time
+		if shardWatchInterval > 0 {
+			ticker := time.NewTicker(shardWatchInterval)
+			defer ticker.Stop()
+			tickCh = ticker.C
+		}
 		for {
 			select {
 			case <-nctx.Done():
 				return
 			case <-reloadCh:
-				raw, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-supplied CLI config path
-				if err != nil {
-					if logger != nil {
-						logger.Warn("shard config reload read failed", "err_code", tracing.ErrorCode(err))
-					}
-					continue
-				}
-				_, nextLoc, err := wiring.ParseShardConfig(raw)
-				if err != nil {
-					if logger != nil {
-						logger.Warn("shard config reload parse failed", "err_code", tracing.ErrorCode(err))
-					}
-					continue
-				}
-				if err := st.SwapLocator(nextLoc); err != nil {
-					if logger != nil {
-						logger.Warn("shard locator swap rejected", "err_code", tracing.ErrorCode(err))
-					}
-					continue
-				}
-				ver, nextDigest := nextLoc.Identity()
-				st.setRoutingDigest(nextDigest)
-				if logger != nil {
-					logger.Info("shard locator reloaded", "version", ver, "digest", nextDigest)
-				}
+				reload(true)
+			case <-tickCh:
+				reload(false)
 			}
 		}
 	}()

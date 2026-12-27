@@ -99,7 +99,7 @@ export const SCENARIOS = [
       const seqA = va.events.map((e) => e.seq);
       const seqB = vb.events.map((e) => e.seq);
       c.check(JSON.stringify(seqA) === JSON.stringify(seqB), "both devices observe identical event sequences");
-      c.check(!va.draft.active && !vb.draft.active, "drafts clear on committed output_delivered");
+      c.check(!va.draft.active && !vb.draft.active, "drafts clear on committed outputDelivered");
     },
   },
   {
@@ -134,9 +134,9 @@ export const SCENARIOS = [
       const first = await a.submitInput(sid, [{ text: { text: "once only" } }], id);
       const again = await b.submitInput(sid, [{ text: { text: "once only" } }], id);
       c.check(again.duplicate === true, "second submission returns duplicate=true");
-      c.check(again.execId === first.execId, "duplicate returns original exec_id");
+      c.check(again.execId === first.execId, "duplicate returns original execId");
       await waitUntil("single reply", () => va.replies.size === 1, 10_000, (fn) => va.on(fn));
-      c.check(va.payloads("input_accepted").length === 1, "exactly one input_accepted committed");
+      c.check(va.payloads("inputAccepted").length === 1, "exactly one inputAccepted committed");
     },
   },
   {
@@ -144,7 +144,7 @@ export const SCENARIOS = [
     title: "Device capability routing via Node WebSocket",
     async run(c) {
       const node = await c.device("edge-node", {
-        capabilities: [{ name: "echo_hw", description: "Echo hardware info", input_schema_json: '{"type":"object"}', idempotent: true, risk: "RISK_LOW" }],
+        capabilities: [{ name: "echo_hw", description: "Echo hardware info", inputSchemaJson: '{"type":"object"}', idempotent: true, risk: "RISK_LOW" }],
       });
       const sid = await node.createSession(c.env.target);
       const v = c.view(node, sid);
@@ -160,7 +160,7 @@ export const SCENARIOS = [
     title: "High-risk capability gated by cross-device approval",
     async run(c) {
       const node = await c.device("vault-node", {
-        capabilities: [{ name: "wipe_cache", description: "High risk op", input_schema_json: '{"type":"object"}', idempotent: true, risk: "RISK_HIGH" }],
+        capabilities: [{ name: "wipe_cache", description: "High risk op", inputSchemaJson: '{"type":"object"}', idempotent: true, risk: "RISK_HIGH" }],
       });
       const approver = await c.device("approver", { clientOnly: true });
       const sid = await node.createSession(c.env.target);
@@ -211,7 +211,7 @@ export const SCENARIOS = [
       const sub = await a.submitText(sid, "stream 100");
       await waitUntil("streaming started", () => va.draft.text.length > 0, 10_000, (fn) => va.on(fn));
       await a.interrupt(sid, sub.execId);
-      await waitUntil("execution interrupted", () => va.payloads("execution_interrupted").length === 1, 10_000, (fn) => va.on(fn));
+      await waitUntil("execution interrupted", () => va.payloads("executionInterrupted").length === 1, 10_000, (fn) => va.on(fn));
       c.check(!va.draft.active, "draft cleared after interrupt");
     },
   },
@@ -225,7 +225,7 @@ export const SCENARIOS = [
       c.view(a, sid);
       const vb = c.view(b, sid);
       a.setActivity(sid, true, false);
-      await waitUntil("b sees a focused", () => (vb.presence.viewers ?? []).some((v) => v.device_id === a.deviceId && v.focused), 10_000, (fn) =>
+      await waitUntil("b sees a focused", () => (vb.presence.viewers ?? []).some((v) => v.deviceId === a.deviceId && v.focused), 10_000, (fn) =>
         vb.on(fn),
       );
       c.check(true, "presence reflects focused viewer");
@@ -275,17 +275,17 @@ export const SCENARIOS = [
   },
   {
     id: "delivery-replay",
-    title: "Pure-v2 draft clearing on output_delivered, output_blocked, and execution_suspended",
+    title: "Pure-v2 draft clearing on outputDelivered, outputBlocked, and executionSuspended",
     async run(c) {
       const v = new SessionView({ on: () => () => {} }, "s");
       const send = (seq, kind, fields) =>
-        v.onNotice({ type: "event", sessionId: "s", event: { session_id: "s", seq: String(seq), [kind]: { exec_id: "e1", ...fields } } });
-      send(1, "output_delivered", { params_json: b64(new TextEncoder().encode('{"text":"first"}')) });
-      c.check(v.reply("e1") === "first", "initial output_delivered recorded");
-      for (const [i, kind] of ["execution_suspended", "output_blocked", "output_delivered"].entries()) {
-        v.onDelta({ exec_id: "e1", after_seq: String(i + 1), text: "draft" });
+        v.onNotice({ type: "event", sessionId: "s", event: { sessionId: "s", seq: String(seq), [kind]: { execId: "e1", ...fields } } });
+      send(1, "outputDelivered", { paramsJson: b64(new TextEncoder().encode('{"text":"first"}')) });
+      c.check(v.reply("e1") === "first", "initial outputDelivered recorded");
+      for (const [i, kind] of ["executionSuspended", "outputBlocked", "outputDelivered"].entries()) {
+        v.onDelta({ execId: "e1", afterSeq: String(i + 1), text: "draft" });
         c.check(v.draft.active === true, `draft active before ${kind}`);
-        send(i + 2, kind, kind === "output_delivered" ? { params_json: b64(new TextEncoder().encode('{"text":"second"}')) } : {});
+        send(i + 2, kind, kind === "outputDelivered" ? { paramsJson: b64(new TextEncoder().encode('{"text":"second"}')) } : {});
         c.check(v.draft.active === false, `draft cleared on ${kind}`);
         c.check(v.reply("e1") === (i === 2 ? "second" : "first"), `reply state right after ${kind}`);
       }

@@ -43,8 +43,8 @@ func TestMeterIDsFollowRealEndUserAndPreserveLegacyKeys(t *testing.T) {
 		t.Fatalf("recorded %d entries", len(store.entries))
 	}
 	for i, e := range store.entries {
-		if e.LegacyID != want[i] || e.DedupKey() != want[i] {
-			t.Fatalf("lost legacy identity: %+v", e)
+		if e.IdempotencyKey != want[i] || e.DedupKey() != want[i] {
+			t.Fatalf("lost idempotency identity: %+v", e)
 		}
 		if slot, err := ids.SlotOf(e.ID); err != nil || slot != shard.Hash(scope.EndUser) {
 			t.Fatalf("usage followed Session instead of EndUser: %s, %v", e.ID, err)

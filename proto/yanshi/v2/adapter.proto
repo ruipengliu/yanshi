@@ -59,12 +59,10 @@ message DispatchRequest {
   string effect_id = 1;
   uint64 delivery_no = 2;
   uint64 dispatch_epoch = 3;
-  string capability_proof = 4;
-  string immutable_command_ref = 5;
-  string capability_id = 6;
-  string capability_version = 7;
-  string params_sha256 = 8;
-  google.protobuf.Timestamp deadline = 9;
+  string capability_id = 4;
+  string capability_version = 5;
+  string params_sha256 = 6;
+  google.protobuf.Timestamp deadline = 7;
 }
 
 message DispatchResponse {

@@ -3,6 +3,7 @@ package memlog
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
@@ -130,7 +131,7 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 		head, err = w.l.Append(ctx, sessionID, expectedSeq, envelopes, events...)
 		return err
 	})
-	if err == workqueue.ErrFull {
+	if errors.Is(err, workqueue.ErrFull) {
 		// 并发重试可能已被另一请求写入。优先报告冲突，让调用方重新读取回执。
 		if seq, _ := w.l.HeadHint(sessionID); seq != expectedSeq {
 			return 0, eventlog.ErrConflict

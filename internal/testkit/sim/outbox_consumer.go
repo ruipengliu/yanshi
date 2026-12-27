@@ -20,11 +20,9 @@ type outboxConsumer struct {
 }
 
 var simOutboxKinds = []outbox.Kind{
-	outbox.RunCompleted,
-	outbox.RunFailed,
-	outbox.Question,
+	outbox.ExecutionCompleted,
+	outbox.ExecutionFailed,
 	outbox.ApprovalRequested,
-	outbox.BackgroundSettled,
 	outbox.SessionClosed,
 	outbox.SessionDeleted,
 	outbox.InteractionPending,

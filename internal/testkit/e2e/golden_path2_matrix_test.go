@@ -49,7 +49,6 @@ func TestGoldenPath2(t *testing.T) {
 	t.Run("vad_then_local_seed_65", func(t *testing.T) { goldenConsecutive(t, &delays) })
 	t.Run("missing_seed_69", goldenMissing)
 	t.Run("old_end_seed_71", goldenOldEnd)
-	t.Run("legacy_seed_76", goldenLegacy)
 	t.Run("same_device_seed_87", goldenSameDevice)
 	t.Run("close_delete_seed_98", goldenCloseDelete)
 	t.Run("gateway_crash_seed_109", func(t *testing.T) { recovery = goldenCrash(t, 109, false) })
@@ -546,43 +545,6 @@ func goldenMissing(t *testing.T) {
 	t.Log("seed=69 缺片=1 跨缺口消费=2")
 }
 
-func goldenLegacy(t *testing.T) {
-	const seed = 76
-	st, clk := goldenMemory()
-	e := &env{t: t, srv: instance(t, st, 0, true)}
-	phone := e.dialCall("phone")
-	sid := phone.createSession()
-	phone.start(sid, "legacy")
-	ready := phone.waitFor("旧端 CallReady", func(e *v2.CallEvent) bool { return e.GetReady() != nil }).GetReady()
-	voice := st.voice.Sessions()[0]
-	script, _ := goldenReply(seed, 1, 3, true)
-	voice.Emit(script...)
-	a := phone.waitFor("旧端音频", func(e *v2.CallEvent) bool { return e.GetAudio() != nil }).GetAudio()
-	d := phone.waitFor("旧端终帧", func(e *v2.CallEvent) bool { return e.GetResponseDone() != nil }).GetResponseDone()
-	if ready.GetEffectiveFeatures() != nil || ready.GetStreamId() != "" || a.GetGeneration() != 0 ||
-		a.GetChunkSeq() != 0 || d.GetGeneration() != 0 || d.GetTotalSamples() != 0 {
-		t.Fatal("未协商的连接收到新形状")
-	}
-	player := newGoldenPlayer()
-	legacyAudio := proto.CloneOf(a)
-	// 旧协议用第一条回复的到达顺序推导出首片位置。
-	legacyAudio.Generation = 1
-	player.enqueue(&v2.CallEvent{Kind: &v2.CallEvent_Audio{Audio: legacyAudio}})
-	player.consume(t, 1)
-	phone.control("legacy", v2.CallAction_CALL_ACTION_INTERRUPT)
-	phone.waitFor("旧端降级停播", func(e *v2.CallEvent) bool { return e.GetSpeech() != nil })
-	clk.Advance(301 * time.Millisecond)
-	f := goldenAwaitFinal(t, st.Log, sid, 1)
-	player.check(t, f.fact)
-	if f.fact.PlayedThrough != nil || f.fact.GetPlaybackCapability() != v2.PlaybackCapability_PLAYBACK_CAPABILITY_UNSPECIFIED ||
-		f.fact.GetPossiblyPlayedThrough() != 6 || f.transcript != nil {
-		t.Fatalf("旧端证据 = %v", f.fact)
-	}
-	phone.control("legacy", v2.CallAction_CALL_ACTION_HANGUP)
-	phone.waitFor("旧端挂断", isEnded("hangup"))
-	t.Log("seed=76 未协商=1 降级停播=1")
-}
-
 func goldenSameDevice(t *testing.T) {
 	const seed = 87
 	st, _ := goldenMemory()
@@ -736,7 +698,7 @@ func goldenOldEnd(t *testing.T) {
 	draft := goldenDraft{make(chan *v2.LiveDelta, 8), make(chan struct{})}
 	defer client.Subscribe(sid, 0, draft)()
 	goldenPlaybackNext(ctx, t, draft.initial)
-	old := live.Delta{SessionID: sid, RunID: "draft", StreamID: "draft", Attempt: 1, Generation: 1, ChunkSeq: 1, Text: "旧代"}
+	old := live.Delta{SessionID: sid, ExecID: "draft", StreamID: "draft", ExecEpoch: 1, Generation: 1, ChunkSeq: 1, Text: "旧代"}
 	bus.Publish(old)
 	goldenPlaybackNext(ctx, t, draft.deltas)
 	old.Text, old.End = "", true

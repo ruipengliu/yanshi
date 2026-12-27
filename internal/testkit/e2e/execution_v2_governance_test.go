@@ -140,7 +140,7 @@ func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *te
 				ProposalId: "child-prop", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				Intents: []*v2.EffectIntent{makeOutputIntent(t, "child-out", "user", "helper summary")},
 			}, nil
 		}
@@ -167,7 +167,7 @@ func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *te
 				ProposalId: "prop-1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 				Intents: []*v2.EffectIntent{schedIntent, childIntent, interIntent},
 			}, nil
 		case 2:
@@ -182,7 +182,7 @@ func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *te
 				ProposalId: "prop-2", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				Intents: []*v2.EffectIntent{
 					makeOutputIntent(t, "final-out", "user", "all non-output effects converged"),
 				},
@@ -260,7 +260,7 @@ func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *te
 	pTarget, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "prop-target", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st2.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		Intents: []*v2.EffectIntent{pendingSched},
 	}, nil)
 	executionMust(t, err)
@@ -272,7 +272,7 @@ func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *te
 	pCancel, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "prop-cancel", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: st2b.Executions.Get(sub2.ExecID).StateRev, ConsumedSeq: st2b.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{cancelIntent},
 	}, nil)
 	executionMust(t, err)
@@ -327,7 +327,7 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 						ProposalId: "prop-parallel", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 						ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 						Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-						Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+						Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 						Intents: []*v2.EffectIntent{
 							makeBoundIntent(t, "branch-a", v2.EffectKind_EFFECT_KIND_CAPABILITY, "branch_a", "v1", "adapter-a", "res-a", map[string]any{"n": 1}),
 							makeBoundIntent(t, "branch-b", v2.EffectKind_EFFECT_KIND_CAPABILITY, "branch_b", "v1", "adapter-b", "res-b", map[string]any{"n": 2}),
@@ -343,7 +343,7 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 						ProposalId: "prop-timer", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 						ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 						Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-						Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER, ResumeAt: timestamppb.New(resumeAt)},
+						Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, ResumeAt: timestamppb.New(resumeAt)},
 					}, nil
 				case 3:
 					if !clk.Now().Before(resumeAt) {
@@ -353,7 +353,7 @@ func TestExecutionV2WaitEffectsParallelAndWaitTimerPG(t *testing.T) {
 						ProposalId: "prop-done", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 						ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 						Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-						Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+						Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 						Intents: []*v2.EffectIntent{makeOutputIntent(t, "done-out", "user", "parallel and timer ok")},
 					}, nil
 				default:
@@ -494,7 +494,7 @@ func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
 					ProposalId: "prop-unknown-1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 					ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 					Intents: []*v2.EffectIntent{
 						makeBoundIntent(t, "wire-transfer", v2.EffectKind_EFFECT_KIND_CAPABILITY, "wire", "v1", "no-proof", "acct-1", map[string]any{"amt": 100}),
 					},
@@ -509,7 +509,7 @@ func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
 				ProposalId: "prop-unknown-2", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				Intents: []*v2.EffectIntent{makeOutputIntent(t, "out-unknown", "user", "transfer outcome is unknown; please check bank statement")},
 			}, nil
 		})
@@ -626,7 +626,7 @@ func TestExecutionV2ReconcilerThreeAdapterClassesCrashCancelLate(t *testing.T) {
 		prop, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 			ProposalId: "prop-reconcile", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 			Intents: []*v2.EffectIntent{intentPoll, intentRetry},
 		}, nil)
 		executionMust(t, err)
@@ -747,7 +747,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 	prop, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "prop-high", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{intent},
 	}, nil)
 	executionMust(t, err)
@@ -835,7 +835,7 @@ func TestExecutionV2ApprovalProofAndSecurityNegatives(t *testing.T) {
 	prop2, err := core.Service.SubmitProposal(t.Context(), sid2, &v2.Proposal{
 		ProposalId: "prop-high-2", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: st1.Executions.Get(sub2.ExecID).StateRev, ConsumedSeq: st1.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{intent2},
 	}, nil)
 	executionMust(t, err)
@@ -947,7 +947,7 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 		prop, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 			ProposalId: "prop-node", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 			Intents: []*v2.EffectIntent{nodeIntent},
 		}, nil)
 		executionMust(t, err)
@@ -1101,7 +1101,7 @@ func TestExecutionV2DeviceNodeDeadlineLateResultAndAdapterRoleSeparation(t *test
 		prop, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 			ProposalId: "prop-mcp", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 			Intents: []*v2.EffectIntent{mcpIntent},
 		}, nil)
 		executionMust(t, err)
@@ -1216,7 +1216,7 @@ func TestPublicEffectApproval(t *testing.T) {
 				prop, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 					ProposalId: "prop-high", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 					Intents: []*v2.EffectIntent{intent},
 				}, nil)
 				switch mode {

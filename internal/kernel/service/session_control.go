@@ -64,7 +64,7 @@ func (s *Service) InterruptExecution(ctx context.Context, sessionID, execID, by 
 	}
 	if interrupted != nil {
 		s.traceInterrupted(st, interrupted)
-		metrics.RunsFinished.WithLabelValues("interrupted", targetLabel(st.Target)).Inc()
+		metrics.ExecutionsFinished.WithLabelValues("interrupted", targetLabel(st.Target)).Inc()
 	}
 	if cancel {
 		return s.cancelExecutionEffects(ctx, st, execID, "interrupted")
@@ -75,8 +75,8 @@ func (s *Service) InterruptExecution(ctx context.Context, sessionID, execID, by 
 func (s *Service) traceInterrupted(st *session.State, e *v2.Event) {
 	if s.Tracer.Enabled() {
 		if exec := st.Executions.Get(e.GetExecutionInterrupted().GetExecId()); exec != nil {
-			s.Tracer.Record(tracing.RunEnd, exec.RequestedAt, e.GetTime().AsTime(), tracing.Interrupted,
-				tracing.Session(st.SessionID), tracing.Run(exec.ExecID), tracing.ExecEpoch(exec.ExecEpoch))
+			s.Tracer.Record(tracing.ExecEnd, exec.RequestedAt, e.GetTime().AsTime(), tracing.Interrupted,
+				tracing.Session(st.SessionID), tracing.Exec(exec.ExecID), tracing.ExecEpoch(exec.ExecEpoch))
 		}
 	}
 }
@@ -168,7 +168,7 @@ func (s *Service) Close(ctx context.Context, sessionID, by, reason string) error
 	}
 	for _, ev := range interrupted {
 		s.traceInterrupted(st, ev)
-		metrics.RunsFinished.WithLabelValues("interrupted", targetLabel(st.Target)).Inc()
+		metrics.ExecutionsFinished.WithLabelValues("interrupted", targetLabel(st.Target)).Inc()
 	}
 	return s.afterClose(ctx, st)
 }

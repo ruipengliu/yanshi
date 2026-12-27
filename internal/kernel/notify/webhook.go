@@ -38,7 +38,7 @@ type webhookPushPayload struct {
 	Platform     string `json:"platform"`
 	PushToken    string `json:"push_token"`
 	SessionID    string `json:"session_id"`
-	RunID        string `json:"run_id,omitempty"`
+	ExecID       string `json:"exec_id,omitempty"`
 	CallID       string `json:"call_id,omitempty"`
 	Failed       bool   `json:"failed,omitempty"`
 	Timestamp    int64  `json:"timestamp"`
@@ -60,7 +60,7 @@ func (p *WebhookPusher) Push(ctx context.Context, d *Device, m Message) error {
 		Platform:     d.Platform,
 		PushToken:    d.Token,
 		SessionID:    m.SessionID,
-		RunID:        m.RunID,
+		ExecID:       m.ExecID,
 		CallID:       m.CallID,
 		Failed:       m.Failed,
 		Timestamp:    now.Unix(),

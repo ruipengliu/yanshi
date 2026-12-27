@@ -112,7 +112,7 @@ func TestBackgroundResultTracing(t *testing.T) {
 			}
 			if found[tracing.FieldTraceID].String() != tracing.TraceID(execID) ||
 				found[tracing.FieldSession].String() != sid ||
-				found[tracing.FieldRun].String() != execID ||
+				found[tracing.FieldExec].String() != execID ||
 				found[tracing.FieldEffectID].String() != effID ||
 				found[tracing.FieldExecEpoch].Uint64() != 1 ||
 				found[tracing.FieldBizVersion].String() != "v1" {

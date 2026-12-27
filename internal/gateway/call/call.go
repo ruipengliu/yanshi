@@ -99,8 +99,8 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 		return nil, ErrNotSupported
 	}
 	a := modelgw.Admission{
-		Scope: usage.Scope{SessionID: req.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
-		Agent: st.Target.GetTargetId() + "@" + st.Target.GetVersion(), AllowedModels: allowed,
+		Scope:    usage.Scope{SessionID: req.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
+		TargetID: st.Target.GetTargetId() + "@" + st.Target.GetVersion(), AllowedModels: allowed,
 	}
 	// 请求取消只控制握手。接通后由媒体持有者负责关闭网关会话。
 	mediaCtx, stopMedia := context.WithCancel(context.WithoutCancel(ctx))

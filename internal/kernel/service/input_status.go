@@ -168,9 +168,9 @@ func (s *Service) backfillDerived(ctx context.Context, index derivedIndex, sid s
 }
 
 func (s *Service) inputExecEvidence(ctx context.Context, st *session.State, hit inputindex.Acceptance) (InputStatus, error) {
-	exec := st.Executions.Get(hit.RunID)
+	exec := st.Executions.Get(hit.ExecID)
 	if exec == nil || hit.CausalRootSeq == 0 || hit.CausalRootSeq > hit.AcceptedSeq {
-		return InputStatus{}, fmt.Errorf("input index points to an invalid Execution %s", hit.RunID)
+		return InputStatus{}, fmt.Errorf("input index points to an invalid Execution %s", hit.ExecID)
 	}
 	var matched, since inputEvidenceScan
 	var seen bool
@@ -189,7 +189,7 @@ scan:
 		for _, e := range events {
 			after = e.GetSeq()
 			if after == hit.CausalRootSeq {
-				if in := e.GetInputAccepted(); in == nil || in.GetExecId() != hit.RunID {
+				if in := e.GetInputAccepted(); in == nil || in.GetExecId() != hit.ExecID {
 					return InputStatus{}, fmt.Errorf("input index points to an invalid causal root at %d", after)
 				}
 			} else if in := e.GetInputAccepted(); in != nil && !in.GetSteered() {
@@ -203,10 +203,10 @@ scan:
 		}
 	}
 	if !seen {
-		return InputStatus{}, fmt.Errorf("input index points outside Execution %s", hit.RunID)
+		return InputStatus{}, fmt.Errorf("input index points outside Execution %s", hit.ExecID)
 	}
 	out := InputStatus{
-		Found: true, AsOfSeq: st.Seq, InputID: hit.InputID, ExecID: hit.RunID, EventID: hit.EventID,
+		Found: true, AsOfSeq: st.Seq, InputID: hit.InputID, ExecID: hit.ExecID, EventID: hit.EventID,
 		AcceptedSeq: hit.AcceptedSeq, AcceptanceKind: hit.Kind,
 		ExecStatus: exec.Status, ExecEpoch: exec.ExecEpoch, Calls: matched.facts.Calls,
 	}

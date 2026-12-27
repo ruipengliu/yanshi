@@ -28,7 +28,7 @@ func drain(ch <-chan Delta) []Delta {
 func TestLateSubscriberGetsSnapshot(t *testing.T) {
 	b := NewMemBus()
 	pub := func(after uint64, text string) {
-		b.Publish(Delta{SessionID: "ses_v1_000_000_s", RunID: "r", Attempt: 1, AfterSeq: after, Text: text})
+		b.Publish(Delta{SessionID: "ses_v1_000_000_s", ExecID: "r", ExecEpoch: 1, AfterSeq: after, Text: text})
 	}
 	pub(5, "hello ")
 	pub(5, "world")
@@ -39,7 +39,7 @@ func TestLateSubscriberGetsSnapshot(t *testing.T) {
 		t.Fatalf("late subscriber got %+v", got)
 	}
 
-	b.Publish(Delta{SessionID: "ses_v1_000_000_s", RunID: "r", Attempt: 1, AfterSeq: 5, End: true})
+	b.Publish(Delta{SessionID: "ses_v1_000_000_s", ExecID: "r", ExecEpoch: 1, AfterSeq: 5, End: true})
 	ch2, cancel2 := b.Subscribe("ses_v1_000_000_s")
 	defer cancel2()
 	if got := drain(ch2); len(got) != 0 {
@@ -99,9 +99,9 @@ func TestSnapshotAndDeltasNeitherGapNorOverlap(t *testing.T) {
 // TestSnapshotCarriesReasoning：晚加入者补齐思考过程与正文，二者分开。
 func TestSnapshotCarriesReasoning(t *testing.T) {
 	b := NewMemBus()
-	b.Publish(Delta{SessionID: "ses_v1_000_000_s", RunID: "r", Attempt: 1, AfterSeq: 3, Reasoning: "先想"})
-	b.Publish(Delta{SessionID: "ses_v1_000_000_s", RunID: "r", Attempt: 1, AfterSeq: 3, Reasoning: "一想"})
-	b.Publish(Delta{SessionID: "ses_v1_000_000_s", RunID: "r", Attempt: 1, AfterSeq: 3, Text: "答案"})
+	b.Publish(Delta{SessionID: "ses_v1_000_000_s", ExecID: "r", ExecEpoch: 1, AfterSeq: 3, Reasoning: "先想"})
+	b.Publish(Delta{SessionID: "ses_v1_000_000_s", ExecID: "r", ExecEpoch: 1, AfterSeq: 3, Reasoning: "一想"})
+	b.Publish(Delta{SessionID: "ses_v1_000_000_s", ExecID: "r", ExecEpoch: 1, AfterSeq: 3, Text: "答案"})
 	ch, cancel := b.Subscribe("ses_v1_000_000_s")
 	defer cancel()
 	if got := drain(ch); len(got) != 1 || !got[0].Snapshot || got[0].Reasoning != "先想一想" || got[0].Text != "答案" {
@@ -111,11 +111,11 @@ func TestSnapshotCarriesReasoning(t *testing.T) {
 
 func TestGenerationFencesDraftsAndFullQueues(t *testing.T) {
 	b := NewMemBus()
-	old := Delta{SessionID: "s", RunID: "run", StreamID: "run", Attempt: 1, Generation: 1<<32 | 1, ChunkSeq: 1, Text: "old"}
+	old := Delta{SessionID: "s", ExecID: "run", StreamID: "run", ExecEpoch: 1, Generation: 1<<32 | 1, ChunkSeq: 1, Text: "old"}
 	next := old
 	next.Generation, next.Text = old.Generation+1, "new"
 	other := next
-	other.RunID, other.StreamID, other.Text = "other", "other", "other"
+	other.ExecID, other.StreamID, other.Text = "other", "other", "other"
 	b.Publish(old)
 	b.Publish(next)
 	b.Publish(other)
@@ -151,7 +151,7 @@ func TestGenerationFencesDraftsAndFullQueues(t *testing.T) {
 
 func TestControlOnlyOverflowDisconnects(t *testing.T) {
 	q := NewQueue()
-	d := Delta{SessionID: "s", RunID: "r", StreamID: "r", Generation: 1}
+	d := Delta{SessionID: "s", ExecID: "r", StreamID: "r", Generation: 1}
 	for range cap(q.Deltas()) {
 		if !q.Offer(d.Cancel("test")) {
 			t.Fatal("控制队列过早断开")
@@ -168,7 +168,7 @@ func TestControlOnlyOverflowDisconnects(t *testing.T) {
 
 func TestMemBusReclaimsEndedRuns(t *testing.T) {
 	b := NewMemBus()
-	ended := Delta{SessionID: "recent", RunID: "run", Generation: 1<<32 | 1, ChunkSeq: 1, Text: "draft"}
+	ended := Delta{SessionID: "recent", ExecID: "run", Generation: 1<<32 | 1, ChunkSeq: 1, Text: "draft"}
 	for i := 0; i < 5000; i++ {
 		d := ended
 		d.SessionID = fmt.Sprint(i)
@@ -209,7 +209,7 @@ func TestMemBusReclaimsEndedRuns(t *testing.T) {
 
 func TestMemBusSessionDeletionPurgesLiveState(t *testing.T) {
 	b := NewMemBus()
-	d := Delta{SessionID: "deleted", RunID: "run", Generation: 1<<32 | 1, ChunkSeq: 1, Text: "draft"}
+	d := Delta{SessionID: "deleted", ExecID: "run", Generation: 1<<32 | 1, ChunkSeq: 1, Text: "draft"}
 	b.Publish(d)
 	ch, stop := b.Subscribe(d.SessionID)
 	defer stop()
@@ -229,11 +229,11 @@ func TestMemBusSessionDeletionPurgesLiveState(t *testing.T) {
 func TestMemBusFollowsSessionDeletion(t *testing.T) {
 	d := lifecycle.NewMemDeletions()
 	b := NewMemBusWithDeletions(t.Context(), d)
-	msg := Delta{SessionID: "deleted", RunID: "completed", Generation: 1, ChunkSeq: 1, Text: "previous"}
+	msg := Delta{SessionID: "deleted", ExecID: "completed", Generation: 1, ChunkSeq: 1, Text: "previous"}
 	b.Publish(msg)
 	msg.End = true
 	b.Publish(msg)
-	msg.End, msg.RunID = false, "active"
+	msg.End, msg.ExecID = false, "active"
 	b.Publish(msg)
 	ch, stop := b.Subscribe(msg.SessionID)
 	defer stop()
@@ -280,7 +280,7 @@ func TestMemBusIndependentShards(t *testing.T) {
 		}
 		wg.Go(func() {
 			for seq := range chunks {
-				b.Publish(Delta{SessionID: id, RunID: id, Generation: 1, ChunkSeq: uint64(seq + 1), Text: "x"})
+				b.Publish(Delta{SessionID: id, ExecID: id, Generation: 1, ChunkSeq: uint64(seq + 1), Text: "x"})
 			}
 		})
 		wg.Go(func() {
@@ -318,7 +318,7 @@ func BenchmarkMemBusParallelSessions(b *testing.B) {
 		id := fmt.Sprint(next.Add(1))
 		ch, stop := bus.Subscribe(id)
 		defer stop()
-		d := Delta{SessionID: id, RunID: id, Text: "x", Generation: 1}
+		d := Delta{SessionID: id, ExecID: id, Text: "x", Generation: 1}
 		for pb.Next() {
 			// 定期结束草稿，避免基准大部分时间都走超长草稿分支。
 			d.ChunkSeq++

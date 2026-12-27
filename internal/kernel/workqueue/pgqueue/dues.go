@@ -39,7 +39,7 @@ func (q *Queue) begin(ctx context.Context, sid string) (pgx.Tx, bool, error) {
 		}
 	}
 	if q.table == Sessions {
-		if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "work_dues:"+sid); err != nil {
+		if err = pg.LockSession(ctx, q.pool, tx, sid); err != nil {
 			if !joined {
 				_ = tx.Rollback(ctx)
 			}
@@ -49,30 +49,11 @@ func (q *Queue) begin(ctx context.Context, sid string) (pgx.Tx, bool, error) {
 	return tx, joined, nil
 }
 
-// JoinOrBeginEnqueue 为独立入队与日志事务内入队共用同一搬移边界。
+// JoinOrBeginEnqueue 为独立入队与日志事务内入队共用同一会话锁边界。
 // joined 为 false 时调用者负责提交或回滚，否则由外层事务负责。
-// 先恢复停放项，随后 UpsertSQL 按原语义唤醒并保留 ord；日志冲突时整个恢复也回滚。
+// work_dues 的恢复已折叠进 Enqueue 与 AppendAndEnqueue 的单条 CTE，不再多发一次往返。
 func (q *Queue) JoinOrBeginEnqueue(ctx context.Context, sid string) (pgx.Tx, bool, error) {
-	tx, joined, err := q.begin(ctx, sid)
-	if err != nil {
-		return nil, joined, err
-	}
-	if q.table == Sessions {
-		_, err = tx.Exec(ctx, `WITH moved AS (
-			DELETE FROM work_dues
-			WHERE session_id = $1
-			  AND ($2::int < 0 OR NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $2 AND state = 'fenced'))
-			RETURNING *)
-			INSERT INTO work_items (session_id, business_line, priority, ord, parked_until, ready_at)
-			SELECT session_id, business_line, priority, ord, due_at, due_at FROM moved`, sid, pg.SessionSlotArg(sid))
-		if err != nil {
-			if !joined {
-				_ = tx.Rollback(ctx)
-			}
-			return nil, joined, pg.SlotError(err)
-		}
-	}
-	return tx, joined, nil
+	return q.begin(ctx, sid)
 }
 
 type due struct {

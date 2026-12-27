@@ -209,8 +209,8 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	checkEndpoint(endpoint) // 仅含隐藏事件的补读也推进跟随。
 
 	// 若追踪未推进到 seq 4，补读期间滞留的另一 ExecEpoch 的增量会错误开启 span。
-	bus.deltas <- live.Delta{SessionID: sid, RunID: run, Attempt: 2, AfterSeq: 3}
-	bus.deltas <- live.Delta{SessionID: sid, RunID: run, Attempt: 1, AfterSeq: 4}
+	bus.deltas <- live.Delta{SessionID: sid, ExecID: run, ExecEpoch: 2, AfterSeq: 3}
+	bus.deltas <- live.Delta{SessionID: sid, ExecID: run, ExecEpoch: 1, AfterSeq: 4}
 	for _, want := range []uint64{3, 4} {
 		if d := receiveStreamValue(ctx, t, deltas); d.AfterSeq != want {
 			t.Fatalf("delta after %d, want %d", d.AfterSeq, want)
@@ -237,8 +237,8 @@ func TestSharedStreamAdvancesPastHiddenEvents(t *testing.T) {
 	}
 	fields := make(map[string]slog.Value)
 	spans[0].Attrs(func(a slog.Attr) bool { fields[a.Key] = a.Value; return true })
-	if fields[tracing.FieldName].String() != "live.stream" || fields[tracing.FieldRun].String() != run ||
-		fields[tracing.FieldAttempt].Uint64() != 1 || fields[tracing.FieldOutcome].String() != "done" ||
+	if fields[tracing.FieldName].String() != "live.stream" || fields[tracing.FieldExec].String() != run ||
+		fields[tracing.FieldExecEpoch].Uint64() != 1 || fields[tracing.FieldOutcome].String() != "done" ||
 		fields[tracing.FieldDeltas].Int64() != 1 || fields[tracing.FieldFirstDelta].Kind() != slog.KindFloat64 {
 		t.Fatalf("live stream span = %v", fields)
 	}
@@ -312,9 +312,9 @@ func TestLiveStreamTrace(t *testing.T) {
 			const sid, run = "ses_v1_000_000_s1", "run_1"
 			log := memlog.New()
 			bus := bufferedLive{deltas: make(chan live.Delta, 3)}
-			bus.deltas <- live.Delta{SessionID: sid, RunID: run, Attempt: 2, Text: "private"}
-			bus.deltas <- live.Delta{SessionID: sid, RunID: run, Attempt: 2, End: true}
-			bus.deltas <- live.Delta{SessionID: sid, RunID: run, Attempt: 2, Reasoning: "private"}
+			bus.deltas <- live.Delta{SessionID: sid, ExecID: run, ExecEpoch: 2, Text: "private"}
+			bus.deltas <- live.Delta{SessionID: sid, ExecID: run, ExecEpoch: 2, End: true}
+			bus.deltas <- live.Delta{SessionID: sid, ExecID: run, ExecEpoch: 2, Reasoning: "private"}
 			failed := errors.New("sink write failed")
 			frames := 0
 			sink := traceSink{
@@ -356,8 +356,8 @@ func TestLiveStreamTrace(t *testing.T) {
 			recs[0].Attrs(func(a slog.Attr) bool { f[a.Key] = a.Value; return true })
 			first := f[tracing.FieldFirstDelta]
 			if f[tracing.FieldName].String() != "live.stream" || f[tracing.FieldOutcome].String() != outcome ||
-				f[tracing.FieldTraceID].String() != tracing.TraceID(run) || f[tracing.FieldRun].String() != run ||
-				f[tracing.FieldSession].String() != sid || f[tracing.FieldAttempt].Uint64() != 2 ||
+				f[tracing.FieldTraceID].String() != tracing.TraceID(run) || f[tracing.FieldExec].String() != run ||
+				f[tracing.FieldSession].String() != sid || f[tracing.FieldExecEpoch].Uint64() != 2 ||
 				f[tracing.FieldDeltas].Int64() != wantCount || first.Kind() != slog.KindFloat64 ||
 				first.Float64() < 0 || first.Float64() > f[tracing.FieldDuration].Float64() {
 				t.Errorf("live stream span = %v", f)

@@ -49,7 +49,6 @@ import (
 // SecurityOptions 汇集身份校验、密钥、披露策略、同意与审核配置。
 type SecurityOptions struct {
 	RequireControlledDispatch bool
-	LegacyReadOnlyDispatch    bool
 
 	Auth             auth.Verifier
 	ClientAccess     *auth.ClientAccess
@@ -61,6 +60,7 @@ type SecurityOptions struct {
 	AcceptRelay      func(businessLine, destination string) bool
 	DisclosureHooks  []policy.RiskHook
 	Revocations      summary.RevocationChecker
+	WatchAuthority   policy.AuthorityWatcher
 	ConsentEnabled   func(businessLine string, kind consent.Kind) bool
 	IdentityDomain   func(businessLine string) (domain string, known bool)
 	Moderator        moderation.Moderator
@@ -326,7 +326,10 @@ func (k *Kernel) initDisclosure() {
 		disclosureCheck.CheckSource = k.checkArtifactDisclosureSource
 		k.Service.RevocationChecker = summaryCheck
 		evaluator.Revocations = disclosureCheck
-		if opts.Security.Revocations == nil {
+		switch {
+		case opts.Security.WatchAuthority != nil:
+			evaluator.WatchAuthority = opts.Security.WatchAuthority
+		case opts.Security.Revocations == nil:
 			evaluator.WatchAuthority = stores.authorityWatcher()
 		}
 	}

@@ -59,7 +59,6 @@ export interface OutboxEnvelope {
   targetVersion?: string;
   reason?: string;
   deletionRequestId?: string;
-  consentKind?: string;
   streamEpoch?: string;
   headSeq?: string | number;
   [key: string]: unknown;
@@ -90,98 +89,13 @@ export interface RecoverOutboxResult {
   more?: boolean;
   outOfPartition?: boolean;
   snapshotSeq?: string | number;
-  v2Facts?: Array<Record<string, unknown>>;
+  facts?: Array<Record<string, unknown>>;
   streamEpoch?: string;
   headSeq?: string | number;
   sessions?: Array<Record<string, unknown>>;
   events?: Array<Record<string, unknown>>;
   next?: string;
   [key: string]: unknown;
-}
-
-function pick<T>(obj: Record<string, unknown>, camel: string, snake: string): T | undefined {
-  return (camel in obj ? obj[camel] : obj[snake]) as T | undefined;
-}
-
-function normalizePartition(raw: unknown): OutboxPartition {
-  const rec = (raw ?? {}) as Record<string, unknown>;
-  const out: OutboxPartition = { ...rec, handle: String(rec.handle ?? "") };
-  const recoveryToken = pick<string>(rec, "recoveryToken", "recovery_token");
-  if (recoveryToken !== undefined) out.recoveryToken = recoveryToken;
-  return out;
-}
-
-function normalizeEnvelope(raw: unknown): OutboxEnvelope {
-  const rec = (raw ?? {}) as Record<string, unknown>;
-  const out: OutboxEnvelope = { ...rec };
-  const pairs: Array<[keyof OutboxEnvelope, string, string]> = [
-    ["envelopeId", "envelopeId", "envelope_id"],
-    ["businessLine", "businessLine", "business_line"],
-    ["endUser", "endUser", "end_user"],
-    ["sessionId", "sessionId", "session_id"],
-    ["execId", "execId", "exec_id"],
-    ["effectId", "effectId", "effect_id"],
-    ["proposalId", "proposalId", "proposal_id"],
-    ["targetId", "targetId", "target_id"],
-    ["targetVersion", "targetVersion", "target_version"],
-    ["deletionRequestId", "deletionRequestId", "deletion_request_id"],
-    ["consentKind", "consentKind", "consent_kind"],
-    ["streamEpoch", "streamEpoch", "stream_epoch"],
-    ["headSeq", "headSeq", "head_seq"],
-  ];
-  for (const [target, camel, snake] of pairs) {
-    const val = pick(rec, camel, snake);
-    if (val !== undefined) out[target] = val;
-  }
-  return out;
-}
-
-function normalizeDiscover(raw: unknown): DiscoverOutboxResult {
-  const rec = (raw ?? {}) as Record<string, unknown>;
-  const out: DiscoverOutboxResult = { ...rec };
-  const topologyVersion = pick<string>(rec, "topologyVersion", "topology_version");
-  if (topologyVersion !== undefined) out.topologyVersion = topologyVersion;
-  const singlePartition = pick<boolean>(rec, "singlePartition", "single_partition");
-  if (singlePartition !== undefined) out.singlePartition = singlePartition;
-  const streamEpoch = pick<string>(rec, "streamEpoch", "stream_epoch");
-  if (streamEpoch !== undefined) out.streamEpoch = streamEpoch;
-  const headSeq = pick<string | number>(rec, "headSeq", "head_seq");
-  if (headSeq !== undefined) out.headSeq = headSeq;
-  if (Array.isArray(rec.partitions)) out.partitions = rec.partitions.map(normalizePartition);
-  return out;
-}
-
-function normalizeRead(raw: unknown): ReadOutboxResult {
-  const rec = (raw ?? {}) as Record<string, unknown>;
-  const out: ReadOutboxResult = { ...rec };
-  const nextToken = pick<string>(rec, "nextToken", "next_token");
-  if (nextToken !== undefined) out.nextToken = nextToken;
-  const streamEpoch = pick<string>(rec, "streamEpoch", "stream_epoch");
-  if (streamEpoch !== undefined) out.streamEpoch = streamEpoch;
-  const headSeq = pick<string | number>(rec, "headSeq", "head_seq");
-  if (headSeq !== undefined) out.headSeq = headSeq;
-  if (Array.isArray(rec.events)) out.events = rec.events.map(normalizeEnvelope);
-  return out;
-}
-
-function normalizeRecover(raw: unknown): RecoverOutboxResult {
-  const rec = (raw ?? {}) as Record<string, unknown>;
-  const out: RecoverOutboxResult = { ...rec };
-  const pairs: Array<[keyof RecoverOutboxResult, string, string]> = [
-    ["sessionIds", "sessionIds", "session_ids"],
-    ["nextSession", "nextSession", "next_session"],
-    ["throughSeq", "throughSeq", "through_seq"],
-    ["outOfPartition", "outOfPartition", "out_of_partition"],
-    ["snapshotSeq", "snapshotSeq", "snapshot_seq"],
-    ["v2Facts", "v2Facts", "v2_facts"],
-    ["streamEpoch", "streamEpoch", "stream_epoch"],
-    ["headSeq", "headSeq", "head_seq"],
-  ];
-  for (const [target, camel, snake] of pairs) {
-    const val = pick(rec, camel, snake);
-    if (val !== undefined) out[target] = val;
-  }
-  return out;
 }
 
 export interface OutboxClientConfig {
@@ -230,14 +144,14 @@ export class OutboxClient {
   }
 
   async discover(): Promise<DiscoverOutboxResult> {
-    return normalizeDiscover(await this.#get("", "", new URLSearchParams()));
+    return (await this.#get("", "", new URLSearchParams())) as DiscoverOutboxResult;
   }
 
   async read(handle: string, token = "", limit = 0): Promise<ReadOutboxResult> {
     const q = new URLSearchParams();
     if (token) q.set("token", token);
     if (limit > 0) q.set("limit", String(limit));
-    return normalizeRead(await this.#get(handle, "events", q));
+    return (await this.#get(handle, "events", q)) as ReadOutboxResult;
   }
 
   async account(handle: string, head: string, endUser: string, afterSession = "", limit = 0): Promise<RecoverOutboxResult> {
@@ -245,7 +159,7 @@ export class OutboxClient {
     if (head) q.set("token", head);
     if (afterSession) q.set("after_session", afterSession);
     if (limit > 0) q.set("limit", String(limit));
-    return normalizeRecover(await this.#get(handle, "recovery", q));
+    return (await this.#get(handle, "recovery", q)) as RecoverOutboxResult;
   }
 
   async facts(handle: string, head: string, sessionId: string, afterSeq = 0, snapshotSeq = 0, limit = 0): Promise<RecoverOutboxResult> {
@@ -253,7 +167,7 @@ export class OutboxClient {
     if (head) q.set("token", head);
     if (snapshotSeq > 0) q.set("snapshot_seq", String(snapshotSeq));
     if (limit > 0) q.set("limit", String(limit));
-    return normalizeRecover(await this.#get(handle, "recovery", q));
+    return (await this.#get(handle, "recovery", q)) as RecoverOutboxResult;
   }
 
   async #get(handle: string, operation: string, q: URLSearchParams): Promise<unknown> {

@@ -182,7 +182,7 @@ func gatherRunTerminalMetrics(t *testing.T, status, agent string) (float64, uint
 				switch lp.GetName() {
 				case "status":
 					gotStatus = lp.GetValue()
-				case "agent":
+				case "target":
 					gotAgent = lp.GetValue()
 				}
 			}
@@ -190,9 +190,9 @@ func gatherRunTerminalMetrics(t *testing.T, status, agent string) (float64, uint
 				continue
 			}
 			switch fam.GetName() {
-			case "yanshi_runs_finished_total":
+			case "yanshi_executions_finished_total":
 				finished = m.GetCounter().GetValue()
-			case "yanshi_run_duration_seconds":
+			case "yanshi_execution_duration_seconds":
 				durationCount = m.GetHistogram().GetSampleCount()
 			}
 		}
@@ -236,7 +236,7 @@ func TestTerminalMetricsRecordedWithoutTracing(t *testing.T) {
 			return &v2.Proposal{
 				ProposalId: "p-done", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(), ExpectedStateRev: req.GetStateRev(),
 				ConsumedSeq: req.GetFactsThrough(), Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		}}},
 		ExecutionService: fakeExecService{

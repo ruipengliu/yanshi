@@ -131,9 +131,8 @@ func TestForgetWinsOverInflightCalls(t *testing.T) {
 				_, _ = e.Execute(context.Background(), &v2.Invoke{SessionId: "s1", CallId: "c1", Capability: "read"})
 			}()
 			<-entered
-			forget := &v2.Invoke{CallId: "f1", Capability: ForgetCapability, ArgumentsJson: `{"session_id":"s1"}`}
-			if r, err := e.Execute(context.Background(), forget); err != nil || r.GetIsError() {
-				t.Fatalf("forget: %v %v", r, err)
+			if err := e.Forget("s1"); err != nil {
+				t.Fatalf("forget: %v", err)
 			}
 			close(release)
 			<-done

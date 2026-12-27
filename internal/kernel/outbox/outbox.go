@@ -13,11 +13,9 @@ import (
 type Kind string
 
 const (
-	RunCompleted               Kind = "run_completed"
-	RunFailed                  Kind = "run_failed"
-	Question                   Kind = "question"
+	ExecutionCompleted         Kind = "execution_completed"
+	ExecutionFailed            Kind = "execution_failed"
 	ApprovalRequested          Kind = "approval_requested"
-	BackgroundSettled          Kind = "background_settled"
 	SessionClosed              Kind = "session_closed"
 	SessionDeleted             Kind = "session_deleted"
 	InteractionPending         Kind = "interaction_pending"
@@ -28,8 +26,8 @@ const (
 	OutputBlocked              Kind = "output_blocked"
 )
 
-// Envelope 不含内容；删除信封的 Seq 为零、EndUser 与 Agent 为空。
-// Agent 与 AgentVersion 分开保存，避免拼接名称与版本产生歧义。
+// Envelope 不含内容；删除信封的 Seq 为零、EndUser 与 TargetID 为空。
+// TargetID 与 TargetVersion 分开保存，避免拼接名称与版本产生歧义。
 type Envelope struct {
 	EnvelopeID        string `json:"envelope_id"`
 	BusinessLine      string `json:"business_line"`
@@ -37,10 +35,10 @@ type Envelope struct {
 	SessionID         string `json:"session_id"`
 	Seq               uint64 `json:"seq,omitempty"`
 	Kind              Kind   `json:"kind"`
-	RunID             string `json:"run_id,omitempty"`
+	ExecID            string `json:"exec_id,omitempty"`
 	CallID            string `json:"call_id,omitempty"`
-	Agent             string `json:"agent,omitempty"`
-	AgentVersion      string `json:"agent_version,omitempty"`
+	TargetID          string `json:"target_id,omitempty"`
+	TargetVersion     string `json:"target_version,omitempty"`
 	Reason            string `json:"reason,omitempty"`
 	DeletionRequestID string `json:"deletion_request_id,omitempty"`
 	ProposalID        string `json:"proposal_id,omitempty"`
@@ -74,29 +72,29 @@ func Validate(e Envelope) error {
 	if e.SessionID == "" || e.EnvelopeID != ID(e.SessionID, e.Seq, e.Kind) {
 		return fmt.Errorf("outbox: invalid envelope identity")
 	}
-	for _, s := range []string{e.BusinessLine, e.EndUser, e.SessionID, e.RunID, e.CallID, e.Agent, e.AgentVersion, e.Reason, e.DeletionRequestID, e.ProposalID, e.EffectID} {
+	for _, s := range []string{e.BusinessLine, e.EndUser, e.SessionID, e.ExecID, e.CallID, e.TargetID, e.TargetVersion, e.Reason, e.DeletionRequestID, e.ProposalID, e.EffectID} {
 		if !utf8.ValidString(s) || strings.ContainsRune(s, 0) {
 			return fmt.Errorf("outbox: invalid text encoding")
 		}
 	}
 	switch e.Kind {
 	case SessionDeleted:
-		if e.Seq != 0 || e.EndUser != "" || e.RunID != "" || e.CallID != "" || e.Agent != "" || e.AgentVersion != "" ||
+		if e.Seq != 0 || e.EndUser != "" || e.ExecID != "" || e.CallID != "" || e.TargetID != "" || e.TargetVersion != "" ||
 			e.ProposalID != "" || e.EffectID != "" {
 			return fmt.Errorf("outbox: deletion contains event identity")
 		}
-	case RunCompleted, RunFailed, Question, ApprovalRequested, BackgroundSettled, SessionClosed,
+	case ExecutionCompleted, ExecutionFailed, ApprovalRequested, SessionClosed,
 		EffectUnknown, EffectReconciled, EffectReconciledAfterClose, InteractionPending:
 		if e.Seq == 0 || e.Reason != "" || e.DeletionRequestID != "" || e.ProposalID != "" || e.EffectID != "" {
 			return fmt.Errorf("outbox: invalid ordinary envelope")
 		}
 	case OutputDelivered:
-		if e.Seq == 0 || e.RunID == "" || e.ProposalID == "" || e.EffectID == "" ||
+		if e.Seq == 0 || e.ExecID == "" || e.ProposalID == "" || e.EffectID == "" ||
 			e.CallID != "" || e.Reason != "" || e.DeletionRequestID != "" {
 			return fmt.Errorf("outbox: invalid output_delivered envelope")
 		}
 	case OutputBlocked:
-		if e.Seq == 0 || e.RunID == "" || e.Reason == "" ||
+		if e.Seq == 0 || e.ExecID == "" || e.Reason == "" ||
 			e.CallID != "" || e.DeletionRequestID != "" {
 			return fmt.Errorf("outbox: invalid output_blocked envelope")
 		}

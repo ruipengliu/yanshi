@@ -40,7 +40,10 @@ type Log struct {
 	interactions interaction.Store
 }
 
-func New(pool *pgxpool.Pool, n *pg.Notifier) *Log { return &Log{pool: pool, notifier: n} }
+func New(pool *pgxpool.Pool, n *pg.Notifier) *Log {
+	n.WarmTopic(pg.TopicEvents)
+	return &Log{pool: pool, notifier: n}
+}
 
 // WithInputIndex 在装配日志时设置索引。
 func (l *Log) WithInputIndex(inputs inputindex.Store) *Log {
@@ -69,6 +72,16 @@ func (l *Log) indexAppend(ctx context.Context, tx pgx.Tx, sid string, expected u
 	return nil
 }
 
+func (l *Log) noteCommitted(ctx context.Context, joined bool, sessionID string, endSeq uint64) {
+	if !joined {
+		l.notifier.NoteCommitted(pg.TopicEvents, sessionID, endSeq)
+		return
+	}
+	pg.OnSessionTxCommit(ctx, l.pool, func() {
+		l.notifier.NoteCommitted(pg.TopicEvents, sessionID, endSeq)
+	})
+}
+
 var _ eventlog.Log = (*Log)(nil)
 
 func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
@@ -88,6 +101,12 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 	}
 	if expectedSeq > math.MaxInt64 {
 		return 0, fmt.Errorf("pglog: expected sequence overflows int64")
+	}
+	if handled, next, err := l.tryAppendCTE(ctx, tx, joined, sessionID, expectedSeq, rows, events, envelopes, nil, workqueue.Wake{}); handled {
+		if err == nil && joined {
+			l.noteCommitted(ctx, true, sessionID, next)
+		}
+		return next, err
 	}
 	// 事件与信封共用事务；出站失败或槽位被围栏冻结时事件与通知均不落库。
 	if !joined {
@@ -127,7 +146,11 @@ func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, 
 	if err == nil && !joined {
 		err = tx.Commit(ctx)
 	}
-	return l.appended(sessionID, expectedSeq, events, err)
+	next, err := l.appended(sessionID, expectedSeq, events, err)
+	if err == nil {
+		l.noteCommitted(ctx, joined, sessionID, next)
+	}
+	return next, err
 }
 
 // ErrUnsupportedEventSchema 表示事件行的 schema_version 不是当前纯 v2 格式。
@@ -227,8 +250,27 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 			return 0, err
 		}
 	}
+	if handled, next, err := w.l.tryAppendCTE(ctx, tx, joined, sessionID, expectedSeq, rows, events, envelopes, w.q, wake); handled {
+		if err == nil && !joined {
+			err = tx.Commit(ctx)
+		}
+		if err == nil {
+			w.l.noteCommitted(ctx, joined, sessionID, next)
+		}
+		return next, err
+	}
 	// 入队只在插入了事件时发生（up 读 ins 的行数）；槽位围栏或主键冲突使整条语句不提交入队与通知。
 	workCh, workPayload := w.q.NotifyArgs(sessionID)
+	upRows := `SELECT $1::text, $8::text, $9::smallint, $10::timestamptz, $2::bigint + n.c, $12::bytea FROM n WHERE n.c > 0`
+	var dueCTE, upsert string
+	if w.q.UsesSessionsTable() {
+		dueCTE = `cleared_due AS (
+			DELETE FROM work_dues WHERE session_id = $1 AND (SELECT c FROM n) > 0 RETURNING ord, due_at
+		),`
+		upsert = w.q.UpsertWithDuesSQL(upRows, "cleared_due")
+	} else {
+		upsert = w.q.UpsertSQL(upRows)
+	}
 	var fenced bool
 	var inserted int64
 	err = tx.QueryRow(ctx, `
@@ -237,7 +279,8 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 		),
 		ins AS (`+insertSQL+`),
 		n AS (SELECT count(*) AS c FROM ins),
-		up AS (`+w.q.UpsertSQL(`SELECT $1::text, $8::text, $9::smallint, $10::timestamptz, $2::bigint + n.c, $12::bytea FROM n WHERE n.c > 0`)+`)
+		`+dueCTE+`
+		up AS (`+upsert+`)
 		SELECT (SELECT fenced FROM fence), n.c,
 			CASE WHEN n.c > 0 THEN pg_notify($4, $5) END,
 			(SELECT pg_notify($6, $7) FROM up WHERE up.claimable)
@@ -261,7 +304,11 @@ func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expected
 	if err == nil && !joined {
 		err = tx.Commit(ctx)
 	}
-	return w.l.appended(sessionID, expectedSeq, events, err)
+	next, err := w.l.appended(sessionID, expectedSeq, events, err)
+	if err == nil {
+		w.l.noteCommitted(ctx, joined, sessionID, next)
+	}
+	return next, err
 }
 
 func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit int) ([]*v2.Event, error) {

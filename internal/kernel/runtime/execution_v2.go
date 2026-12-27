@@ -49,6 +49,12 @@ type ExecutionService interface {
 	DispatchPendingEffect(ctx context.Context, st *session.State, execID string) (bool, error)
 }
 
+// StatefulExecutionService 是 ExecutionService 的可选扩展，允许复用 Worker 已加载的投影并返回已提交事件。
+type StatefulExecutionService interface {
+	SubmitProposalWithState(ctx context.Context, st *session.State, p *v2.Proposal) (*v2.SubmitProposalResponse, []*v2.Event, error)
+	DispatchPendingEffectWithEvents(ctx context.Context, st *session.State, execID string) (bool, []*v2.Event, error)
+}
+
 func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) error {
 	if w.cfg.ExecutionService == nil || w.cfg.ExecutionLoops == nil {
 		return w.failExecution(ctx, exec, "config_error", "execution service or loops not configured")
@@ -59,16 +65,6 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 	if w.st.Created.GetParent() != nil && w.cfg.Delegation != nil {
 		if stopped, err := w.cfg.Delegation.Reconcile(ctx, w.st); err != nil || stopped {
 			return err
-		}
-	}
-	if d := w.cfg.Store.Deletions; d != nil {
-		gone, err := lifecycle.Deleted(ctx, d, w.st.SessionID)
-		if err != nil {
-			return err
-		}
-		if gone {
-			w.drop()
-			return nil
 		}
 	}
 	var tgt *target.Target
@@ -179,13 +175,15 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		if err := opCtx.Err(); err != nil {
 			return err
 		}
-		if d := w.cfg.Store.Deletions; d != nil {
-			gone, err := lifecycle.Deleted(opCtx, d, w.st.SessionID)
-			if err != nil {
-				return err
-			}
-			if gone {
-				return session.ErrGone
+		if debouncing {
+			if d := w.cfg.Store.Deletions; d != nil {
+				gone, err := lifecycle.Deleted(opCtx, d, w.st.SessionID)
+				if err != nil {
+					return err
+				}
+				if gone {
+					return session.ErrGone
+				}
 			}
 		}
 		callCtx := opCtx
@@ -300,7 +298,14 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 }
 
 func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, proposal *v2.Proposal, retries int) error {
-	resp, err := w.cfg.ExecutionService.SubmitProposal(ctx, w.st.SessionID, proposal)
+	var resp *v2.SubmitProposalResponse
+	var committed []*v2.Event
+	var err error
+	if stateful, ok := w.cfg.ExecutionService.(StatefulExecutionService); ok {
+		resp, committed, err = stateful.SubmitProposalWithState(ctx, w.st, proposal)
+	} else {
+		resp, err = w.cfg.ExecutionService.SubmitProposal(ctx, w.st.SessionID, proposal)
+	}
 	if errors.Is(err, usage.ErrBudgetExceeded) {
 		return w.failExecution(ctx, exec, "budget_exceeded", usage.ErrBudgetExceeded.Error())
 	}
@@ -340,7 +345,9 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 	}
 	w.modelErrors = 0
 	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
-	if err := w.syncAndNotify(ctx); err != nil {
+	if len(committed) > 0 {
+		w.notifyCommitted(committed)
+	} else if err := w.syncAndNotify(ctx); err != nil {
 		return err
 	}
 	w.observeAttempt()
@@ -368,7 +375,14 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 }
 
 func (w *Worker) dispatchPendingEffect(ctx context.Context, execID string) (bool, error) {
-	handled, err := w.cfg.ExecutionService.DispatchPendingEffect(ctx, w.st, execID)
+	var handled bool
+	var committed []*v2.Event
+	var err error
+	if stateful, ok := w.cfg.ExecutionService.(StatefulExecutionService); ok {
+		handled, committed, err = stateful.DispatchPendingEffectWithEvents(ctx, w.st, execID)
+	} else {
+		handled, err = w.cfg.ExecutionService.DispatchPendingEffect(ctx, w.st, execID)
+	}
 	if errors.Is(err, moderation.ErrUnavailable) {
 		return true, w.park(ctx, w.now().Add(w.cfg.ModerationRetry))
 	}
@@ -376,7 +390,9 @@ func (w *Worker) dispatchPendingEffect(ctx context.Context, execID string) (bool
 		return handled, err
 	}
 	if handled {
-		if syncErr := w.syncAndNotify(ctx); syncErr != nil {
+		if len(committed) > 0 {
+			w.notifyCommitted(committed)
+		} else if syncErr := w.syncAndNotify(ctx); syncErr != nil {
 			return true, syncErr
 		}
 		w.observeAttempt()

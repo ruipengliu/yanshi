@@ -58,9 +58,9 @@ func TestApprovalAcrossConnections(t *testing.T) {
 					return model.TextBlocks("ok"), nil
 				}}
 				mux := v2DecideMux(func(_ context.Context, r *v2.DecideRequest) (*v2.Proposal, error) {
-					p := &v2.Proposal{ProposalId: fmt.Sprintf("p%d", r.StateRev), ExecId: r.ExecId, ExecEpoch: r.ExecEpoch, ExpectedStateRev: r.StateRev, ConsumedSeq: r.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS, Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE}}
+					p := &v2.Proposal{ProposalId: fmt.Sprintf("p%d", r.StateRev), ExecId: r.ExecId, ExecEpoch: r.ExecEpoch, ExpectedStateRev: r.StateRev, ConsumedSeq: r.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS, Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE}}
 					if r.StateRev == 0 {
-						p.Control.Kind = v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS
+						p.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
 						p.Intents = []*v2.EffectIntent{makeBoundIntent(t, "transfer", v2.EffectKind_EFFECT_KIND_CAPABILITY, "transfer", r.Capabilities[0].CapabilityVersion, "bank", "account", map[string]string{"amount": "100", "private": "omit-this"})}
 					} else {
 						p.Intents = []*v2.EffectIntent{makeOutputIntent(t, "done-out", "user", "done")}

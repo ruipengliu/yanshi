@@ -83,7 +83,7 @@ func TestServeApprovalKeys(t *testing.T) {
 	digest, err := jcs.ParamsSHA256(params)
 	must(err)
 	intent := &v2.EffectIntent{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "v1", Recipient: "box", Resource: "item", ParamsJson: params, SafetyProjection: &v2.SafetyProjection{PayloadSha256: digest, Recipient: "box", Texts: []string{"hidden"}}}
-	result, err := core.Service.SubmitProposal(ctx, sid, &v2.Proposal{ProposalId: "p", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: 3, Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE}, Intents: []*v2.EffectIntent{intent}}, nil)
+	result, err := core.Service.SubmitProposal(ctx, sid, &v2.Proposal{ProposalId: "p", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: 3, Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE}, Intents: []*v2.EffectIntent{intent}}, nil)
 	must(err)
 	key := effect.Key{SessionID: sid, EffectID: result.EffectIdsByIntent["send"]}
 	api := (&httpapi.Server{Service: core.Service, Auth: approvalPrincipal{}}).Handler()

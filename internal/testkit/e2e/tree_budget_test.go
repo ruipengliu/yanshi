@@ -63,9 +63,9 @@ func testTreeBudget(t *testing.T, backend string) {
 		mu.Lock()
 		sessions[name] = r.SessionId
 		mu.Unlock()
-		p := &v2.Proposal{ProposalId: fmt.Sprintf("p-%s-%d", name, r.StateRev), ExecId: r.ExecId, ExecEpoch: r.ExecEpoch, ExpectedStateRev: r.StateRev, ConsumedSeq: r.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS, Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}}
+		p := &v2.Proposal{ProposalId: fmt.Sprintf("p-%s-%d", name, r.StateRev), ExecId: r.ExecId, ExecEpoch: r.ExecEpoch, ExpectedStateRev: r.StateRev, ConsumedSeq: r.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS, Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}}
 		if r.StateRev != 0 {
-			p.Control.Kind = v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE
+			p.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 			return p, nil
 		}
 		versions := map[string]string{}

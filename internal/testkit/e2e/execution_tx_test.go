@@ -663,7 +663,7 @@ func newExecutionCore(t *testing.T, stores wiring.Stores, clk clock.Clock, gen i
 	projection := &v2.SafetyProjection{Recipient: "recipient", PayloadSha256: hash}
 	proposal := &v2.Proposal{ProposalId: "p", ExecId: "exec", ExecEpoch: 1, ConsumedSeq: 2,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		Intents: []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY,
 			CapabilityId: "send", CapabilityVersion: "v1",
 			Resource: "resource", Recipient: "recipient", ParamsJson: params, SafetyProjection: projection}},

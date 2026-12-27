@@ -34,11 +34,11 @@ func (w *Worker) notifyCommitted(events []*v2.Event) {
 		switch p := e.GetPayload().(type) {
 		case *v2.Event_ApprovalRequested:
 			n.Kind = notify.Approval
-			n.RunID = p.ApprovalRequested.GetExecId()
+			n.ExecID = p.ApprovalRequested.GetExecId()
 			n.CallID = p.ApprovalRequested.GetEffectId()
 		case *v2.Event_InteractionOpened:
-			n.Kind = notify.Question
-			n.RunID = p.InteractionOpened.GetExecId()
+			n.Kind = notify.Interaction
+			n.ExecID = p.InteractionOpened.GetExecId()
 			n.CallID = p.InteractionOpened.GetInteractionId()
 		case *v2.Event_ProposalAccepted, *v2.Event_EffectEvidenceRecorded:
 			// DONE 仍可能在审核或外部派发时失败。只在第一个可报告结果的事件上提醒。
@@ -52,8 +52,8 @@ func (w *Worker) notifyCommitted(events []*v2.Event) {
 				exec.RequestedAt.IsZero() || e.GetTime() == nil || e.GetTime().AsTime().Sub(exec.RequestedAt) < w.cfg.NotifyRunsAfter {
 				continue
 			}
-			n.Kind = notify.RunFinished
-			n.RunID = exec.ExecID
+			n.Kind = notify.ExecutionFinished
+			n.ExecID = exec.ExecID
 			n.Failed = exec.Status == session.ExecutionFailed
 		default:
 			continue

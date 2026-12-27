@@ -13,7 +13,7 @@ func runStableIndex(t *testing.T, x lifecycle.Index) {
 	ctx := context.Background()
 	put := func(id, line, user string) {
 		t.Helper()
-		if _, err := x.Put(ctx, &lifecycle.Session{ID: sid(id), BusinessLine: line, EndUser: user, Agent: "a", CreatedAt: t0, LastInputAt: t0}); err != nil {
+		if _, err := x.Put(ctx, &lifecycle.Session{ID: sid(id), BusinessLine: line, EndUser: user, TargetID: "a", CreatedAt: t0, LastInputAt: t0}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -33,7 +33,7 @@ func (s *Service) SubmitProposalJSON(ctx context.Context, sid string, raw []byte
 	if err != nil {
 		return nil, err
 	}
-	return s.submitProposal(ctx, sid, p, mandatory)
+	return s.submitProposal(ctx, sid, nil, p, mandatory)
 }
 
 func (s *Service) SubmitProposalProto(ctx context.Context, sid string, raw []byte, mandatory v2.MandatoryValidator) (*v2.SubmitProposalResponse, error) {
@@ -44,7 +44,7 @@ func (s *Service) SubmitProposalProto(ctx context.Context, sid string, raw []byt
 	if err != nil {
 		return nil, err
 	}
-	return s.submitProposal(ctx, sid, p, mandatory)
+	return s.submitProposal(ctx, sid, nil, p, mandatory)
 }
 
 func (s *Service) SubmitProposal(ctx context.Context, sid string, p *v2.Proposal, mandatory v2.MandatoryValidator) (*v2.SubmitProposalResponse, error) {
@@ -59,54 +59,94 @@ func (s *Service) SubmitProposal(ctx context.Context, sid string, p *v2.Proposal
 	if err != nil {
 		return nil, err
 	}
-	return s.submitProposal(ctx, sid, decoded, mandatory)
+	return s.submitProposal(ctx, sid, nil, decoded, mandatory)
 }
 
-func (s *Service) submitProposal(ctx context.Context, sid string, p *v2.Proposal, mandatory v2.MandatoryValidator) (_ *v2.SubmitProposalResponse, err error) {
+// SubmitProposalWithState 复用调用方已加载的投影避免预检与事务内全量重载，并返回新提交的事件。
+func (s *Service) SubmitProposalWithState(ctx context.Context, st *session.State, p *v2.Proposal, mandatory v2.MandatoryValidator) (*v2.SubmitProposalResponse, []*v2.Event, error) {
+	if st == nil || st.SessionID == "" {
+		return nil, nil, ErrNotFound
+	}
+	raw, err := proto.Marshal(p)
+	if err != nil {
+		return nil, nil, err
+	}
+	decoded, err := v2.DecodeProposalProto(raw, mandatory)
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.submitProposalWithEvents(ctx, st.SessionID, st, decoded, mandatory)
+}
+
+func (s *Service) submitProposal(ctx context.Context, sid string, knownSt *session.State, p *v2.Proposal, mandatory v2.MandatoryValidator) (*v2.SubmitProposalResponse, error) {
+	res, _, err := s.submitProposalWithEvents(ctx, sid, knownSt, p, mandatory)
+	return res, err
+}
+
+func (s *Service) submitProposalWithEvents(ctx context.Context, sid string, knownSt *session.State, p *v2.Proposal, mandatory v2.MandatoryValidator) (_ *v2.SubmitProposalResponse, _ []*v2.Event, err error) {
 	if s.ProposalReceipts == nil {
-		return nil, ErrExecutionConfiguration
+		return nil, nil, ErrExecutionConfiguration
 	}
 	digest, err := proposalDigest(p)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	receiptID, err := executionID("prop", sid, p.GetProposalId())
 	if err != nil {
-		return nil, fmt.Errorf("%w: invalid session_id", ErrInvalid)
+		return nil, nil, fmt.Errorf("%w: invalid session_id", ErrInvalid)
 	}
 	// 预留失败也可能是并行提交已经完成。只有查到正式回执才能覆盖预留错误。
-	replay := func(reserveErr error) (*v2.SubmitProposalResponse, error) {
+	replay := func(reserveErr error) (*v2.SubmitProposalResponse, []*v2.Event, error) {
 		result, err := lookupProposal(ctx, s.ProposalReceipts, sid, receiptID, digest)
 		if result == nil {
 			if reserveErr != nil {
 				err = errors.Join(reserveErr, err)
 			}
-			return nil, err
+			return nil, nil, err
 		}
 		if err := s.checkExecutionDeletion(ctx, sid); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return result, nil
+		return result, nil, nil
 	}
-	if result, err := replay(nil); result != nil || err != nil {
-		return result, err
+	hasKnown := knownSt != nil && knownSt.SessionID == sid && knownSt.Created != nil && knownSt.Seq > 0
+	skipInitialReplay := false
+	if hasKnown {
+		if exec := knownSt.Executions.Get(p.GetExecId()); exec != nil && exec.StateRev == p.GetExpectedStateRev() {
+			skipInitialReplay = true
+		}
+	}
+	if !skipInitialReplay {
+		if result, evs, err := replay(nil); result != nil || err != nil {
+			return result, evs, err
+		}
 	}
 
 	if err := s.precheckProposalSummaries(ctx, sid, p.GetSummaries()); err != nil {
-		return nil, err
+		if skipInitialReplay {
+			if result, evs, rerr := replay(nil); result != nil || rerr != nil {
+				return result, evs, rerr
+			}
+		}
+		return nil, nil, err
 	}
 
-	preflight, earlyConflict, err := s.precheckProposalDisclosure(ctx, sid, p, digest, mandatory)
+	preflight, earlyConflict, err := s.precheckProposalDisclosureWithState(ctx, knownSt, sid, p, digest, mandatory)
 	if err != nil {
-		return earlyConflict, err
+		if skipInitialReplay {
+			if result, evs, rerr := replay(nil); result != nil || rerr != nil {
+				return result, evs, rerr
+			}
+		}
+		return earlyConflict, nil, err
 	}
-	requests, funded, err := s.reserveProposalBudget(ctx, sid, p, receiptID, digest, preflight)
+	requests, funded, err := s.reserveProposalBudget(ctx, knownSt, sid, p, receiptID, digest, preflight)
 	if err != nil {
 		return replay(err)
 	}
 	fenceID, err := executionID("prop", sid, "budget_rejected", receiptID, digest)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	span := s.Tracer.Start(tracing.ProposalCommit, tracing.Session(sid))
@@ -116,7 +156,7 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v2.Proposal
 		preflight: preflight, requests: requests, funded: funded,
 	}
 	var outcome proposalOutcome
-	err = s.updateExecution(ctx, sid, func(tx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	updatedSt, committedEvents, err := s.updateExecutionWithState(ctx, sid, knownSt, func(tx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		decision, current, err := s.decideProposal(tx, stores, st, commit, span)
 		outcome = current
 		return decision, err
@@ -124,6 +164,16 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v2.Proposal
 	result := outcome.response
 	if err == nil {
 		traceProposalEffects(span, result)
+		if updatedSt != nil {
+			for _, created := range outcome.createdEffects {
+				if created.DispatchStage == effect.Ready {
+					updatedSt.CacheReadyEffect(created.EffectID, created)
+				}
+			}
+			if knownSt != nil {
+				*knownSt = *updatedSt
+			}
+		}
 	}
 	if len(requests) > 0 && (outcome.rejected || errors.Is(err, ErrProposalConflict) || (err == nil && result != nil)) {
 		err = errors.Join(err, s.releaseRejectedBudget(context.WithoutCancel(ctx), sid, receiptID, fenceID, digest, result, requests))
@@ -132,9 +182,12 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v2.Proposal
 		err = s.recheckProposalSummaries(context.WithoutCancel(ctx), sid, receiptID, digest, outcome.published, err)
 	}
 	if err != nil && (result == nil || result.GetStatus() != v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT || !errors.Is(err, ErrConflict)) {
-		return nil, err
+		return nil, nil, err
 	}
-	return result, err
+	if err == nil {
+		return result, committedEvents, nil
+	}
+	return result, nil, err
 }
 
 // 事务外完成的预检和预算预留在提交冲突后复用，事务内必须重新验证状态和版本。
@@ -148,15 +201,20 @@ type proposalCommit struct {
 
 // 每次事务产生独立结果。冲突重算时不能沿用上一次的回执、退款判定或摘要列表。
 type proposalOutcome struct {
-	response  *v2.SubmitProposalResponse
-	published []publishedSummary
-	rejected  bool
+	response       *v2.SubmitProposalResponse
+	published      []publishedSummary
+	createdEffects []effect.Effect
+	rejected       bool
 }
 
 func (s *Service) decideProposal(ctx context.Context, stores ExecutionStores, st *session.State, c *proposalCommit, span *tracing.Span) (session.Decision, proposalOutcome, error) {
-	prior, err := lookupProposal(ctx, stores.Proposals, st.SessionID, c.receiptID, c.digest)
-	if err != nil || prior != nil {
-		return session.Decision{}, proposalOutcome{response: prior}, err
+	curExec := st.Executions.Get(c.proposal.GetExecId())
+	atExpectedRev := curExec != nil && curExec.Active && curExec.ExecEpoch == c.proposal.GetExecEpoch() && curExec.StateRev == c.proposal.GetExpectedStateRev()
+	if !atExpectedRev {
+		prior, err := lookupProposal(ctx, stores.Proposals, st.SessionID, c.receiptID, c.digest)
+		if err != nil || prior != nil {
+			return session.Decision{}, proposalOutcome{response: prior}, err
+		}
 	}
 	if len(c.requests) > 0 {
 		fence, err := lookupProposal(ctx, stores.Proposals, st.SessionID, c.fenceID, c.digest)
@@ -298,25 +356,6 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 	if err != nil {
 		return session.Decision{}, out, err
 	}
-	var approvalEvents []*v2.Event
-	for i, row := range rows {
-		created, err := stores.Effects.Create(ctx, row)
-		if err == nil && created.DispatchStage == effect.AwaitingApproval && created.SafetyProjectionProto != "" {
-			var summary string
-			deadline := created.CreatedAt.Add(time.Hour)
-			if created.ReconcileUntil.Before(deadline) {
-				deadline = created.ReconcileUntil
-			}
-			fields := c.preflight.intents[p.Intents[i].IntentId].binding.ApprovalParams
-			summary, err = approvalSummary(created, deadline, fields)
-			approvalEvents = append(approvalEvents, &v2.Event{Payload: &v2.Event_ApprovalRequested{ApprovalRequested: &v2.ApprovalRequested{
-				ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, EffectId: created.EffectID, Summary: summary, Deadline: timestamppb.New(deadline),
-			}}})
-		}
-		if err != nil {
-			return session.Decision{}, out, err
-		}
-	}
 	reply := &v2.SubmitProposalResponse{
 		Status: v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_ACCEPTED, AcceptedSeq: st.Seq + 1,
 		StateRev: exec.StateRev + 1, FactsThrough: st.Seq, EffectIdsByIntent: mapping,
@@ -328,12 +367,72 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 	if reply.AcceptedSeq > math.MaxInt64 {
 		return session.Decision{}, out, effect.ErrInvalid
 	}
-	if _, err := stores.Proposals.PutProposalReceipt(ctx, effect.ProposalReceipt{
+	receipt := effect.ProposalReceipt{
 		SessionID: st.SessionID, ProposalID: c.receiptID, ProposalDigest: c.digest, AcceptedSeq: int64(reply.AcceptedSeq), ResultJSON: raw,
-	}); err != nil {
-		return session.Decision{}, out, err
 	}
-	out.response, out.published = reply, pending
+	var approvalEvents []*v2.Event
+	var createdRows []effect.Effect
+	var receiptSaved bool
+	if len(rows) > 0 {
+		if batcher, ok := stores.Effects.(interface {
+			CreateWithProposalReceipt(context.Context, effect.ProposalReceipts, []effect.Effect, effect.ProposalReceipt) ([]effect.Effect, effect.ProposalReceipt, error)
+		}); ok {
+			createdRows, _, err = batcher.CreateWithProposalReceipt(ctx, stores.Proposals, rows, receipt)
+			if err != nil {
+				if errors.Is(err, effect.ErrProposalDigestConflict) {
+					return session.Decision{}, out, ErrProposalConflict
+				}
+				return session.Decision{}, out, err
+			}
+			receiptSaved = true
+		}
+	}
+	if !receiptSaved {
+		if len(rows) > 1 {
+			if batcher, ok := stores.Effects.(interface {
+				CreateMany(context.Context, []effect.Effect) ([]effect.Effect, error)
+			}); ok {
+				createdRows, err = batcher.CreateMany(ctx, rows)
+				if err != nil {
+					return session.Decision{}, out, err
+				}
+			}
+		}
+		if createdRows == nil && len(rows) > 0 {
+			createdRows = make([]effect.Effect, 0, len(rows))
+			for _, row := range rows {
+				created, err := stores.Effects.Create(ctx, row)
+				if err != nil {
+					return session.Decision{}, out, err
+				}
+				createdRows = append(createdRows, created)
+			}
+		}
+		if _, err := stores.Proposals.PutProposalReceipt(ctx, receipt); err != nil {
+			if errors.Is(err, effect.ErrProposalDigestConflict) {
+				return session.Decision{}, out, ErrProposalConflict
+			}
+			return session.Decision{}, out, err
+		}
+	}
+	for i, created := range createdRows {
+		if created.DispatchStage == effect.AwaitingApproval && created.SafetyProjectionProto != "" {
+			var summary string
+			deadline := created.CreatedAt.Add(time.Hour)
+			if created.ReconcileUntil.Before(deadline) {
+				deadline = created.ReconcileUntil
+			}
+			fields := c.preflight.intents[p.Intents[i].IntentId].binding.ApprovalParams
+			summary, err = approvalSummary(created, deadline, fields)
+			if err != nil {
+				return session.Decision{}, out, err
+			}
+			approvalEvents = append(approvalEvents, &v2.Event{Payload: &v2.Event_ApprovalRequested{ApprovalRequested: &v2.ApprovalRequested{
+				ExecId: exec.ExecID, ExecEpoch: exec.ExecEpoch, EffectId: created.EffectID, Summary: summary, Deadline: timestamppb.New(deadline),
+			}}})
+		}
+	}
+	out.response, out.published, out.createdEffects = reply, pending, createdRows
 	event := &v2.Event{
 		Envelope: executionEnvelope(st, exec),
 		Payload:  &v2.Event_ProposalAccepted{ProposalAccepted: accepted},
@@ -361,9 +460,9 @@ func (s *Service) acceptProposal(ctx context.Context, stores ExecutionStores, st
 
 func recordProposalControl(accepted *v2.ProposalAccepted, control *v2.WaitOrDone, mapping map[string]string, existing session.EffectIndex) error {
 	switch control.GetKind() {
-	case v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE:
+	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE:
 		accepted.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE
-	case v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS:
+	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS:
 		accepted.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS
 		ids := control.GetEffectIds()
 		explicit := len(ids) != 0
@@ -390,15 +489,15 @@ func recordProposalControl(accepted *v2.ProposalAccepted, control *v2.WaitOrDone
 				accepted.WaitEffectIds = append(accepted.WaitEffectIds, id)
 			}
 		}
-	case v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER:
+	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER:
 		at := control.GetResumeAt()
 		if at.CheckValid() != nil || at.AsTime().IsZero() {
 			return fmt.Errorf("%w: wait requires valid resume_at", ErrInvalid)
 		}
 		accepted.ControlKind, accepted.ResumeAt = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, at
-	case v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE:
+	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE:
 		accepted.ControlKind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
-	case v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_FAIL:
+	case v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL:
 		accepted.ControlKind, accepted.FailureCode = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, control.GetFailureCode()
 	default:
 		return fmt.Errorf("%w: unknown proposal control", ErrInvalid)

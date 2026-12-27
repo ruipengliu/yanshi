@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 )
@@ -80,6 +81,16 @@ func (p Providers) ModelLimits(defaults model.Limits, minBackgroundSet bool, spe
 				l.RPS, err = strconv.ParseFloat(value, 64)
 				if err != nil || l.RPS < 0 || math.IsNaN(l.RPS) || math.IsInf(l.RPS, 0) {
 					return nil, fmt.Errorf("-model-limit %s: rps must be a finite non-negative number, got %q", name, value)
+				}
+			case "breaker-threshold":
+				l.BreakerThreshold, err = strconv.Atoi(value)
+				if err != nil || l.BreakerThreshold < 0 {
+					return nil, fmt.Errorf("-model-limit %s: breaker-threshold must be a non-negative integer, got %q", name, value)
+				}
+			case "breaker-cooldown":
+				l.BreakerCooldown, err = time.ParseDuration(value)
+				if err != nil || l.BreakerCooldown < 0 {
+					return nil, fmt.Errorf("-model-limit %s: breaker-cooldown must be a non-negative duration, got %q", name, value)
 				}
 			default:
 				return nil, fmt.Errorf("-model-limit %s: unknown key %q", name, key)

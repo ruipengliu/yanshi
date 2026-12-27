@@ -354,7 +354,7 @@ func (m *memProposals) PutProposalReceipt(ctx context.Context, r ProposalReceipt
 	key := [2]string{r.SessionID, r.ProposalID}
 	if old, ok := m.receipts[key]; ok {
 		if old.ProposalDigest != r.ProposalDigest {
-			return ProposalReceipt{}, ErrConflict
+			return ProposalReceipt{}, ErrProposalDigestConflict
 		}
 		old.ResultJSON = bytes.Clone(old.ResultJSON)
 		return old, nil

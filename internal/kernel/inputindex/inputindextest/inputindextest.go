@@ -46,7 +46,7 @@ func Run(t *testing.T, fresh func(*testing.T) inputindex.Store) {
 		check := func(through uint64, run string, root uint64) {
 			t.Helper()
 			st, err := s.State(ctx, sid)
-			if err != nil || st.IndexedThroughSeq != through || st.CurrentRunID != run || st.CurrentRunSeq != root {
+			if err != nil || st.IndexedThroughSeq != through || st.CurrentExecID != run || st.CurrentExecSeq != root {
 				t.Fatalf("状态 %+v, %v，期望 %d/%s/%d", st, err, through, run, root)
 			}
 		}

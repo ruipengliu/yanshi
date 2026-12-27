@@ -33,7 +33,7 @@ var (
 // Admission 由 L0 入口根据已核验的身份和配置构造。流标识只用于控制与计量。
 type Admission struct {
 	Scope         usage.Scope
-	Agent         string
+	TargetID      string
 	AllowedModels []string
 	Background    bool
 	ExpiresAt     time.Time
@@ -377,7 +377,7 @@ func (g *Gateway) meterModel(ctx context.Context, a Admission, ref string, u *v2
 	// 已消耗的用量独立结算，模型和身份期限只约束内容交付。
 	meterCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	g.Meter.Model(meterCtx, a.Scope, "use_"+g.id(), a.Agent, ref, u, g.Now())
+	g.Meter.Model(meterCtx, a.Scope, "use_"+g.id(), a.TargetID, ref, u, g.Now())
 	observeModel(a, ref, u)
 }
 

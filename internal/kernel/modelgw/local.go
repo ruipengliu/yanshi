@@ -134,7 +134,7 @@ func (r *LocalRun) Finish(ctx context.Context, accepted bool) {
 	ref, used := r.ref, r.used
 	r.mu.Unlock()
 	if record {
-		r.gateway.RecordRun(ctx, r.a.Scope, r.ids, r.a.Agent, ref, used)
+		r.gateway.RecordRun(ctx, r.a.Scope, r.ids, r.a.TargetID, ref, used)
 	}
 }
 

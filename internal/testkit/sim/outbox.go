@@ -104,16 +104,12 @@ func (w *World) observeEnvelope(e outbox.Envelope) {
 	}
 	w.observedEnvelopes[e.EnvelopeID] = true
 	switch e.Kind {
-	case outbox.RunCompleted:
-		w.Stats.OutboxRunCompleted++
-	case outbox.RunFailed:
-		w.Stats.OutboxRunFailed++
-	case outbox.Question:
-		w.Stats.OutboxQuestions++
+	case outbox.ExecutionCompleted:
+		w.Stats.OutboxExecutionCompleted++
+	case outbox.ExecutionFailed:
+		w.Stats.OutboxExecutionFailed++
 	case outbox.ApprovalRequested:
 		w.Stats.OutboxApprovals++
-	case outbox.BackgroundSettled:
-		w.Stats.OutboxBackgroundSettled++
 	case outbox.SessionClosed:
 		w.Stats.OutboxSessionClosed++
 	case outbox.SessionDeleted:
@@ -139,8 +135,8 @@ func (s effectsOutbox) Read(ctx context.Context, req outbox.Request) (outbox.Pag
 	// 默认订阅兼容旧消费者，效果场景显式订阅新增类型。
 	if len(req.Kinds) == 0 {
 		req.Kinds = []outbox.Kind{
-			outbox.RunCompleted, outbox.RunFailed, outbox.Question, outbox.ApprovalRequested,
-			outbox.BackgroundSettled, outbox.SessionClosed, outbox.SessionDeleted,
+			outbox.ExecutionCompleted, outbox.ExecutionFailed, outbox.ApprovalRequested,
+			outbox.SessionClosed, outbox.SessionDeleted,
 			outbox.EffectUnknown, outbox.EffectReconciled, outbox.EffectReconciledAfterClose,
 		}
 	}

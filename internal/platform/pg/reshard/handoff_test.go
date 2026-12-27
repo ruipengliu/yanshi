@@ -304,3 +304,43 @@ func TestMoveSlotsReservationAndBatchRetry(t *testing.T) {
 		t.Fatalf("resumed another batch: %+v", report)
 	}
 }
+
+func TestMoveSlotsDrainBlocksNewSessionAndAbort(t *testing.T) {
+	ctx := t.Context()
+	src, _ := pgtest.Fresh(t)
+	dst, _ := pgtest.Fresh(t)
+	slots := []int{0}
+	mustSucceed(t, pg.SetSlotFences(ctx, dst, slots, shard.SlotFenced, 0))
+	_, err := src.Exec(ctx, `INSERT INTO work_items(session_id,leased,holder,token,lease_expires,ord,business_line,priority,ready_at)
+        VALUES ('ses_v1_000_000_held',true,'owner',1,now()+interval '1 minute',1,'bl',2,now())`)
+	mustSucceed(t, err)
+	// 验证 AbortOnDrainTimeout 会在超时后自动回滚 source draining 并清除 target 预留。
+	opts := reshard.Options{TargetShard: 1, DrainTimeout: 100 * time.Millisecond, AbortOnDrainTimeout: true}
+	_, err = reshard.MoveSlots(ctx, src, dst, slots, opts)
+	if err == nil || !strings.Contains(err.Error(), "did not drain") {
+		t.Fatalf("expected drain timeout, got %v", err)
+	}
+	fences, err := pg.ListSlotFences(ctx, src)
+	mustSucceed(t, err)
+	if len(fences) != 0 {
+		t.Fatalf("source stayed fenced after AbortOnDrainTimeout: %+v", fences)
+	}
+	var reserved bool
+	mustSucceed(t, dst.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM slot_fences WHERE incoming_id IS NOT NULL)").Scan(&reserved))
+	if reserved {
+		t.Fatal("destination incoming_id was not cleared after AbortOnDrainTimeout")
+	}
+	// 手动进入 draining 状态后，新建 seq=1 被阻断，AbortDrain 恢复可写。
+	opts.AbortOnDrainTimeout = false
+	pending, err := reshard.MoveSlots(ctx, src, dst, slots, opts)
+	if err == nil || pending.MoveID == "" {
+		t.Fatalf("expected draining reservation, got %+v %v", pending, err)
+	}
+	if _, err := src.Exec(ctx, `INSERT INTO events(session_id,seq,data) VALUES('ses_v1_000_000_new',1,'x')`); !pg.IsUnavailable(err) {
+		t.Fatalf("new session seq=1 was allowed during draining: %v", err)
+	}
+	mustSucceed(t, reshard.AbortDrain(ctx, src, dst, slots, opts))
+	if _, err := src.Exec(ctx, `INSERT INTO events(session_id,seq,data) VALUES('ses_v1_000_000_new',1,'x')`); err != nil {
+		t.Fatalf("new session seq=1 still blocked after AbortDrain: %v", err)
+	}
+}

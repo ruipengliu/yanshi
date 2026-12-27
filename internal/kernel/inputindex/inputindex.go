@@ -15,15 +15,15 @@ var (
 )
 
 type Acceptance struct {
-	SessionID, InputID, EventID, RunID, Kind, AnsweredCallID string
-	AcceptedSeq, CausalRootSeq                               uint64
-	CreatedAt                                                time.Time
+	SessionID, InputID, EventID, ExecID, Kind, AnsweredCallID string
+	AcceptedSeq, CausalRootSeq                                uint64
+	CreatedAt                                                 time.Time
 }
 
 type IndexState struct {
 	IndexedThroughSeq uint64
-	CurrentRunID      string
-	CurrentRunSeq     uint64
+	CurrentExecID     string
+	CurrentExecSeq    uint64
 	UpdatedAt         time.Time
 }
 
@@ -47,7 +47,7 @@ func Extract(st IndexState, sid string, seq uint64, e *v2.Event) (IndexState, *A
 		return st, nil
 	}
 	if !m.GetSteered() {
-		st.CurrentRunID, st.CurrentRunSeq = m.GetExecId(), seq
+		st.CurrentExecID, st.CurrentExecSeq = m.GetExecId(), seq
 	}
 	if m.GetFromCall() != "" || m.GetInputId() == "" {
 		return st, nil
@@ -60,13 +60,13 @@ func Extract(st IndexState, sid string, seq uint64, e *v2.Event) (IndexState, *A
 		SessionID:   sid,
 		InputID:     m.GetInputId(),
 		EventID:     e.GetId(),
-		RunID:       m.GetExecId(),
+		ExecID:      m.GetExecId(),
 		Kind:        kind,
 		AcceptedSeq: seq,
 		CreatedAt:   st.UpdatedAt,
 	}
-	if hit.RunID == st.CurrentRunID {
-		hit.CausalRootSeq = st.CurrentRunSeq
+	if hit.ExecID == st.CurrentExecID {
+		hit.CausalRootSeq = st.CurrentExecSeq
 	}
 	return st, &hit
 }

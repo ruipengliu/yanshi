@@ -1,8 +1,6 @@
 package wiring
 
 import (
-	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -11,7 +9,6 @@ import (
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
-	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -122,55 +119,5 @@ func TestExternalReceiptTaintAndApproval(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-type mcpPageTool struct {
-	capability.Func
-	result capability.Result
-}
-
-func (tool mcpPageTool) InvokeResult(context.Context, capability.Invocation) (capability.Result, error) {
-	return tool.result, nil
-}
-
-type validatedMCPPageTool struct {
-	mcpPageTool
-	segments []*v2.AttestedSegment
-}
-
-func (tool validatedMCPPageTool) AttestedSegments(json.RawMessage) ([]*v2.AttestedSegment, error) {
-	return tool.segments, nil
-}
-
-func TestMCPEvidenceRequiresValidatedPage(t *testing.T) {
-	k, st, _ := adapterKernel(t, Options{Blobs: artifact.NewMemBlobs()})
-	k.opts.Security.KernelKeys = nil
-	k.opts.Security.LegacyReadOnlyDispatch = true
-	spec := capability.Spec{Name: "mcp_crm__read", Risk: v2.Risk_RISK_LOW, ReadOnly: true}
-	empty := mcpPageTool{result: capability.Result{Page: json.RawMessage(`{"kind":"empty"}`)}}
-	own := &v2.AttestedSegment{Role: v2.ParticipantRole_PARTICIPANT_ROLE_END_USER}
-	other := &v2.AttestedSegment{Role: v2.ParticipantRole_PARTICIPANT_ROLE_OTHER}
-	for _, tc := range []struct {
-		name                        string
-		local                       capability.Capability
-		untrusted, failed, captured bool
-	}{
-		{"ordinary", mcpPageTool{}, true, false, false},
-		{"unvalidated", mcpPageTool{result: capability.Result{Page: json.RawMessage(`{"foo":"bar"}`)}}, true, true, false},
-		{"extra-content", validatedMCPPageTool{mcpPageTool: mcpPageTool{result: capability.Result{Page: empty.result.Page, Content: model.TextBlocks("unsafe")}}}, true, true, false},
-		{"empty", validatedMCPPageTool{mcpPageTool: empty}, false, false, false},
-		{"wearer", validatedMCPPageTool{empty, []*v2.AttestedSegment{own}}, false, false, true},
-		{"other", validatedMCPPageTool{empty, []*v2.AttestedSegment{own, other}}, true, false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			key, err := effect.NewKey(k.Store.IDs, st.SessionID)
-			adapterMust(t, err)
-			ev, err := k.invokeCatalog(t.Context(), st, capability.Tool{Spec: spec, Local: tc.local}, "exec", effect.Effect{Key: key, AdapterID: effect.CapabilityAdapterID})
-			adapterMust(t, err)
-			if ev.Untrusted != tc.untrusted || (ev.Outcome == effect.FailedConfirmed) != tc.failed || slices.Contains(ev.Labels, policy.NoThirdPartyA2A) != tc.captured {
-				t.Fatalf("MCP 结果来源或披露限制不符: %+v", ev)
-			}
-		})
 	}
 }

@@ -104,7 +104,7 @@ func (d *simDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.Pro
 		ExpectedStateRev: req.GetStateRev(),
 		ConsumedSeq:      req.GetFactsThrough(),
 		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}
 
 	if req.GetTarget().GetTargetId() == simChildTargetID {
@@ -123,7 +123,7 @@ func (d *simDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.Pro
 	case strings.Contains(lastText, "[delegate]") && !hasEvidence && req.GetStateRev() == 0:
 		args, _ := json.Marshal(map[string]string{"target": simChildTargetID, "task": "subtask"})
 		digest, _ := jcs.ParamsSHA256(args)
-		prop.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}
+		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 		prop.Intents = []*v2.EffectIntent{{
 			IntentId:          "child-1",
 			Kind:              v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
@@ -138,7 +138,7 @@ func (d *simDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.Pro
 	case strings.Contains(lastText, "[cap]") && !hasEvidence && simEchoVer != "":
 		args := json.RawMessage(`{}`)
 		digest, _ := jcs.ParamsSHA256(args)
-		prop.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}
+		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 		prop.Intents = []*v2.EffectIntent{{
 			IntentId:          "cap-1",
 			Kind:              v2.EffectKind_EFFECT_KIND_CAPABILITY,
@@ -153,14 +153,14 @@ func (d *simDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.Pro
 	case strings.Contains(lastText, "[timer]") && req.GetStateRev() == 0:
 		resume := timestamppb.New(w.clock.Now().Add(2 * time.Second))
 		prop.Control = &v2.WaitOrDone{
-			Kind:     v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER,
+			Kind:     v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER,
 			ResumeAt: resume,
 		}
 		return prop, nil
 	case strings.Contains(lastText, "[interact]") && !hasInteraction && !hasResponse:
 		payload, _ := json.Marshal(map[string]string{"question": "proceed?"})
 		digest, _ := jcs.ParamsSHA256(payload)
-		prop.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}
+		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 		prop.Intents = []*v2.EffectIntent{{
 			IntentId:          "int-1",
 			Kind:              v2.EffectKind_EFFECT_KIND_INTERACTION,
@@ -173,7 +173,7 @@ func (d *simDecider) decide(ctx context.Context, req *v2.DecideRequest) (*v2.Pro
 		}}
 		return prop, nil
 	case strings.Contains(lastText, "[interact]") && hasInteraction && !hasResponse && pendingInteractionID != "":
-		prop.Control = &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS}
+		prop.Control = &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS}
 		return prop, nil
 	default:
 		if w.opts.Redo && strings.Contains(lastText, "hello") {

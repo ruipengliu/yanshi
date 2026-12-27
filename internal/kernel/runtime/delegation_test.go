@@ -114,7 +114,7 @@ func TestDelegationLimitsDepthAndFanout(t *testing.T) {
 		_, err = k.Service.SubmitProposal(ctx, sid, &v2.Proposal{
 			ProposalId: "p_" + intentID, ExecId: execID, ExecEpoch: 1, ConsumedSeq: st.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 			Intents: []*v2.EffectIntent{{
 				IntentId: intentID, Kind: v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
 				CapabilityId: "child", CapabilityVersion: "1", Recipient: "child", Resource: "child", ParamsJson: params,
@@ -141,7 +141,7 @@ func TestDelegationLimitsDepthAndFanout(t *testing.T) {
 	_, err = k.Service.SubmitProposal(ctx, top, &v2.Proposal{
 		ProposalId: "p_c2", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: st.Executions.Get(sub.ExecID).StateRev, ConsumedSeq: st.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		Intents: []*v2.EffectIntent{{
 			IntentId: "c2", Kind: v2.EffectKind_EFFECT_KIND_CHILD_EXECUTION,
 			CapabilityId: "child", CapabilityVersion: "1", Recipient: "child", Resource: "child", ParamsJson: params,

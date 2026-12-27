@@ -118,7 +118,7 @@ def test_decider_app_negotiate_unary_and_ndjson() -> None:
         assert code == 200
         prop = json.loads(body)
         assert prop["execId"] == "e1"
-        assert prop["control"]["kind"] == "WAIT_OR_DONE_KIND_DONE"
+        assert prop["control"]["kind"] == "EXECUTION_CONTROL_KIND_DONE"
         assert len(prop["intents"]) == 1
 
         code, ct, body = _post_json(f"{base}/decide", decide_req, headers={"Accept": "application/x-ndjson"})
@@ -252,11 +252,11 @@ def test_async_decider_ergonomics_and_model_stream() -> None:
     prop_timer = ctx.proposal().state(b"next", biz_state_version="v4").wait_timer("2026-12-26T00:00:00Z").build()
     assert base64.b64decode(prop_timer["newExactSnapshot"]) == b"next"
     assert prop_timer["bizStateVersion"] == "v4"
-    assert prop_timer["control"] == {"kind": "WAIT_OR_DONE_KIND_WAIT_TIMER", "resumeAt": "2026-12-26T00:00:00Z"}
+    assert prop_timer["control"] == {"kind": "EXECUTION_CONTROL_KIND_WAIT_TIMER", "resumeAt": "2026-12-26T00:00:00Z"}
 
     prop_cont = ctx.proposal().state(artifact_ref="artifact://x").continue_step().build()
     assert prop_cont["newExactSnapshotArtifactRef"] == "artifact://x"
-    assert prop_cont["control"] == {"kind": "WAIT_OR_DONE_KIND_CONTINUE"}
+    assert prop_cont["control"] == {"kind": "EXECUTION_CONTROL_KIND_CONTINUE"}
 
     # Body limit enforcement (413)
     def ok_handler(c: DecideContext):

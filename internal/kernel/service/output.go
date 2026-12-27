@@ -39,18 +39,27 @@ func (s *Service) DeliverPendingOutput(ctx context.Context, st *session.State, e
 		return false, nil
 	}
 	for _, effectID := range exec.PendingEffectIDs(st) {
-		row, err := s.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: effectID})
-		if errors.Is(err, effect.ErrNotFound) {
-			continue
+		var row effect.Effect
+		if cached, ok := st.TakeReadyEffect(effectID); ok {
+			if e, ok := cached.(effect.Effect); ok && e.SessionID == st.SessionID && e.EffectID == effectID {
+				row = e
+			}
 		}
-		if err != nil {
-			return false, err
+		if row.EffectID == "" {
+			var err error
+			row, err = s.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: effectID})
+			if errors.Is(err, effect.ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
 		}
 		if row.AdapterID != effect.OutputAdapterID {
 			continue
 		}
 		beforeSeq := st.Seq
-		err = s.DeliverOutputEffect(ctx, st.SessionID, effectID)
+		_, err := s.DeliverOutputWithState(ctx, st, row)
 		if errors.Is(err, ErrConflict) {
 			if syncErr := s.Store.Sync(ctx, st); syncErr != nil {
 				return false, syncErr
@@ -83,15 +92,29 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 	if err != nil {
 		return err
 	}
+	_, err = s.DeliverOutputWithState(ctx, st, row)
+	return err
+}
+
+// DeliverOutputWithState 复用已读取的会话投影和效果记录避免多次重载与重复 Get，并返回提交的事件。
+func (s *Service) DeliverOutputWithState(ctx context.Context, st *session.State, row effect.Effect) ([]*v2.Event, error) {
+	if s == nil || s.Store == nil || s.Effects == nil || s.ExecutionTransaction == nil {
+		return nil, ErrExecutionConfiguration
+	}
+	if st == nil || st.Created == nil || row.SessionID != st.SessionID || row.EffectID == "" {
+		return nil, ErrInvalid
+	}
+	sid, effectID := st.SessionID, row.EffectID
+	key := effect.Key{SessionID: sid, EffectID: effectID}
 	if row.Key != key {
-		return ErrInvalid
+		return nil, ErrInvalid
 	}
 	exec := st.Executions.Get(row.ExecID)
 	if st.Closed != nil || exec == nil || executionAborted(exec.Status) || st.EffectStates.Get(effectID).Dispatched {
-		return nil
+		return nil, nil
 	}
 	if row.AdapterID != effect.OutputAdapterID || row.OutcomeKnowledge != effect.Pending || row.CancelDisposition != effect.CancelNone {
-		return nil
+		return nil, nil
 	}
 
 	var proj *v2.SafetyProjection
@@ -102,15 +125,15 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 		}
 	}
 	if len(row.ParamsJSON) == 0 || proj == nil || len(proj.GetTexts()) == 0 {
-		return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
+		return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
 	}
 	payloadSHA, err := jcs.ParamsSHA256([]byte(row.ParamsJSON))
 	if err != nil || payloadSHA != proj.GetPayloadSha256() {
-		return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
+		return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
 	}
 	payloadTexts, payloadRefs, ok := extractOutputDeliverable([]byte(row.ParamsJSON))
 	if !ok || !safetyProjectionCoversDeliverable(proj, payloadTexts, payloadRefs) {
-		return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
+		return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
 	}
 	command := effect.ApprovalInput{
 		ApprovalTarget: approvalTarget(st, row, "", 0),
@@ -119,41 +142,47 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 	}
 	binding, err := s.EffectApproval.Bind(ctx, command)
 	if err != nil || binding.ParamsSHA256 != row.ParamsSHA256 || binding.ProjectionSHA256 != row.ProjectionSHA256 {
-		return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
+		return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
 	}
 
-	// 派发前在事务外执行披露与权威撤回复查（遵守单键分片约束）。
-	if _, err := s.checkEffectDisclosure(ctx, key, effect.OutputAdapterID, command, nil); err != nil {
+	// 派发前在事务外执行披露与权威撤回复查（遵守单键分片约束），复用已读取投影与效果行。
+	checkedAt, err := s.checkEffectDisclosureWith(ctx, st, row, effect.OutputAdapterID, command, nil)
+	if err != nil {
 		if errors.Is(err, policy.ErrDenied) || errors.Is(err, ErrSourceErased) {
-			return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)
+			return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)
 		}
-		return err
+		return nil, err
 	}
 
 	// 按已校验的真实交付载荷（而非单独信任 SafetyProjection）组装写前审核请求。
 	modReq, err := s.outputModerationRequest(ctx, st.Created.GetBusinessLine(), sid, proj, payloadTexts, payloadRefs)
 	if err != nil {
 		if errors.Is(err, ErrInvalid) {
-			return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
+			return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "invalid_safety_projection", nil)
 		}
-		return err
+		return nil, err
 	}
 	// 写前审核真实交付内容：不可用时返回 ErrUnavailable 供 Worker 退避重投；命中违禁时只拦不改。
 	verdict, merr := moderation.Check(ctx, s.Moderator, modReq)
 	if merr != nil {
-		return merr
+		return nil, merr
 	}
 	if verdict.Block {
-		return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "moderation_blocked", verdict.Labels)
+		return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "moderation_blocked", verdict.Labels)
 	}
 
-	// 审核后重新读取会话和账本。审核结论只绑定本次请求的具体载荷，不缓存披露授权。
-	latest, current, err := s.loadForEffectCheck(ctx, key, true)
-	if err != nil {
-		return err
-	}
-	if current != row {
-		return ErrConflict
+	// 若经过外部内容审核则重新读取会话与账本；未配置审核器时直接复用刚校验过的投影与行，提交事务内仍按 seq 核验。
+	latest := st
+	skipInitialDisclosureRecheck := s.Moderator == nil
+	if s.Moderator != nil {
+		var current effect.Effect
+		latest, current, err = s.loadForEffectCheck(ctx, key, true)
+		if err != nil {
+			return nil, err
+		}
+		if current != row {
+			return nil, ErrConflict
+		}
 	}
 	var budget effectSettlement
 	if isBudgetedEffect(effectID) && s.Budgets != nil {
@@ -161,33 +190,39 @@ func (s *Service) DeliverOutputEffect(ctx context.Context, sid, effectID string)
 	}
 	for attempt := 0; ; attempt++ {
 		if latest.Created.GetBusinessLine() != st.Created.GetBusinessLine() || latest.Created.GetEndUser() != st.Created.GetEndUser() {
-			return ErrConflict
+			return nil, ErrConflict
 		}
-		checkedAt, err := s.checkEffectDisclosureWith(ctx, latest, row, effect.OutputAdapterID, command, nil)
-		if err != nil {
-			if errors.Is(err, policy.ErrDenied) || errors.Is(err, ErrSourceErased) {
-				return s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)
+		if !skipInitialDisclosureRecheck || attempt > 0 {
+			checkedAt, err = s.checkEffectDisclosureWith(ctx, latest, row, effect.OutputAdapterID, command, nil)
+			if err != nil {
+				if errors.Is(err, policy.ErrDenied) || errors.Is(err, ErrSourceErased) {
+					return nil, s.blockOutputEffect(ctx, sid, effectID, row.ExecID, row.ProposalID, "source_revoked", nil)
+				}
+				return nil, err
 			}
-			return err
 		}
-		advanced, err := s.commitReviewedOutput(ctx, row, command, checkedAt, &budget)
+		advanced, committedSt, committedEvents, err := s.commitReviewedOutputWithState(ctx, latest, row, command, checkedAt, &budget)
 		if err != nil || advanced == nil {
-			return s.settleCommitted(ctx, &budget, err)
+			settleErr := s.settleCommitted(ctx, &budget, err)
+			if settleErr == nil && committedSt != nil {
+				*st = *committedSt
+			}
+			return committedEvents, settleErr
 		}
 		// 仅对内容固定的纯文本在本次调用内再试一次。附件需要重新解析元数据，
 		// 或持续有写入时，把重试交还 Worker，避免占住其他会话的时间。
 		if attempt != 0 || len(payloadRefs) != 0 || len(proj.GetArtifactRefs()) != 0 {
-			return ErrConflict
+			return nil, ErrConflict
 		}
 		latest = advanced
 	}
 }
 
-// commitReviewedOutput 返回非空投影时没有写入。调用者必须在事务外按新投影重新核对披露权限。
-func (s *Service) commitReviewedOutput(ctx context.Context, row effect.Effect, command effect.ApprovalInput, checkedAt uint64, budget *effectSettlement) (*session.State, error) {
+// commitReviewedOutputWithState 返回非空 advanced 时没有写入。调用者必须在事务外按新投影重新核对披露权限。
+func (s *Service) commitReviewedOutputWithState(ctx context.Context, knownSt *session.State, row effect.Effect, command effect.ApprovalInput, checkedAt uint64, budget *effectSettlement) (*session.State, *session.State, []*v2.Event, error) {
 	sid, effectID := row.SessionID, row.EffectID
 	var advanced *session.State
-	err := s.updateExecution(ctx, sid, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	updatedSt, committedEvents, err := s.updateExecutionWithState(ctx, sid, knownSt, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		advanced = nil
 		budget.row = effect.Effect{}
 		curExec := st.Executions.Get(row.ExecID)
@@ -256,7 +291,7 @@ func (s *Service) commitReviewedOutput(ctx context.Context, row effect.Effect, c
 		}
 		return session.Decision{Events: events}, nil
 	})
-	return advanced, err
+	return advanced, updatedSt, committedEvents, err
 }
 
 func (s *Service) blockOutputEffect(ctx context.Context, sid, effectID, execID, proposalID, reason string, labels []string) error {

@@ -106,7 +106,7 @@ func tools(t *testing.T, cat *capability.Catalog, allow ...string) map[string]ca
 
 func invoke(t *testing.T, tool capability.Tool, args string) ([]*v2.ContentBlock, error) {
 	t.Helper()
-	return tool.Local.Invoke(context.Background(), capability.Invocation{SessionID: "ses_v1_000_000_s1", RunID: "r", CallID: "c",
+	return tool.Local.Invoke(context.Background(), capability.Invocation{SessionID: "ses_v1_000_000_s1", ExecID: "r", CallID: "c",
 		Arguments: args, BusinessLine: "demo", EndUser: "u1"})
 }
 

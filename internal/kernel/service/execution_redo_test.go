@@ -70,7 +70,7 @@ func TestProposalConflictAfterRedo(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := baseProposal()
 			if name == "terminal" {
-				p.Control.Kind = v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE
+				p.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 			} else {
 				p.Intents = []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT}}
 			}

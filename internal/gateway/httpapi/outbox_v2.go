@@ -154,14 +154,15 @@ func (s *Server) parseOutboxWait(r *http.Request) (time.Duration, error) {
 	if maxWait <= 0 {
 		maxWait = defaultOutboxWait
 	}
-	maxMS := uint64(maxWait / time.Millisecond)
-	if maxMS == 0 {
+	maxMS := int64(maxWait / time.Millisecond)
+	if maxMS <= 0 {
 		return maxWait, nil
 	}
-	if ms >= maxMS {
+	if ms >= uint64(maxMS) {
 		return maxWait, nil
 	}
-	return time.Duration(ms) * time.Millisecond, nil
+	// 上方已校验 ms < maxMS，使用 int64 差值避免 uint64->int64 溢出告警。
+	return maxWait - time.Duration(uint64(maxMS)-ms)*time.Millisecond, nil //nolint:gosec // G115: bounded by uint64(maxMS) > ms
 }
 
 func (s *Server) readOutboxWithWait(ctx context.Context, req outbox.Request, wait time.Duration) (outbox.Page, error) {
@@ -261,11 +262,11 @@ func (s *Server) readOutboxV2(w http.ResponseWriter, r *http.Request) {
 			SessionId:         e.SessionID,
 			Seq:               e.Seq,
 			Kind:              string(e.Kind),
-			ExecId:            e.RunID,
+			ExecId:            e.ExecID,
 			EffectId:          effectID,
 			ProposalId:        e.ProposalID,
-			TargetId:          e.Agent,
-			TargetVersion:     e.AgentVersion,
+			TargetId:          e.TargetID,
+			TargetVersion:     e.TargetVersion,
 			Reason:            e.Reason,
 			DeletionRequestId: e.DeletionRequestID,
 		})
@@ -421,7 +422,7 @@ func (s *Server) recoverOutboxSession(r *http.Request, req outbox.Request, sid s
 	for _, event := range rows {
 		response.ThroughSeq = event.GetSeq()
 		if public := feed.Public(event); public != nil {
-			response.V2Facts = append(response.V2Facts, public)
+			response.Facts = append(response.Facts, public)
 		}
 	}
 	response.More = response.ThroughSeq < snapshot

@@ -2,6 +2,7 @@ package outbox_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -114,22 +115,31 @@ func holdEarlierTransaction(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { <-done })
 }
 
-func TestDefaultCursorCompatibility(t *testing.T) {
-	// 以原有七种默认类型签发的 v1 游标。
-	const legacy = "eyJ2IjoxLCJidXNpbmVzc19saW5lIjoiYmwiLCJzaGFyZCI6MCwic3RyZWFtX2Vwb2NoIjoidGVzdC1lcG9jaCIsImZpbHRlcl92ZXJzaW9uIjoi" +
-		"OWViYTJiNmQ3NDBiYmJlMDcxNTAwNWZlZDU0OGRkNDc1ZWI0Mzg0MzMyNzAwYjZiODc1MGE0NDJkNmUwYmZhMyIsInhpZDgiOjQyLCJpZCI6N30.gfjLUg0WwGfnsXKeBdR0zoNRRwAiaLV4XUYBME3EbGo"
+func TestDefaultCursorDeterminism(t *testing.T) {
 	state := outbox.StreamState{Epoch: "test-epoch", Key: []byte("test-key")}
-	req, err := (outbox.Request{BusinessLine: "bl", After: legacy}).Normalize()
+	want := outbox.Position{XID: 42, ID: 7}
+	base, err := (outbox.Request{BusinessLine: "bl"}).Normalize()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := outbox.Position{XID: 42, ID: 7}
+	cursor := state.Encode(base, want)
+	req, err := (outbox.Request{BusinessLine: "bl", After: cursor}).Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
 	got, err := state.Start(req)
 	if err != nil || got != want {
-		t.Fatalf("resume legacy cursor = %+v, %v", got, err)
+		t.Fatalf("resume default cursor = %+v, %v", got, err)
 	}
-	if state.Encode(req, want) != legacy {
+	if state.Encode(req, want) != cursor {
 		t.Fatal("default cursor changed")
+	}
+	changed, err := (outbox.Request{BusinessLine: "bl", After: cursor, Kinds: []outbox.Kind{outbox.ExecutionCompleted}}).Normalize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = state.Start(changed); !errors.Is(err, outbox.ErrFilter) {
+		t.Fatalf("expected ErrFilter on changed kinds, got %v", err)
 	}
 }
 
@@ -144,7 +154,7 @@ func TestEffectEnvelopes(t *testing.T) {
 			ctx := t.Context()
 			const sid = "session"
 			kinds := []outbox.Kind{outbox.EffectUnknown, outbox.EffectReconciled, outbox.EffectReconciledAfterClose, outbox.InteractionPending}
-			run := outbox.Envelope{EnvelopeID: outbox.ID(sid, 1, outbox.RunCompleted), Kind: outbox.RunCompleted, SessionID: sid,
+			run := outbox.Envelope{EnvelopeID: outbox.ID(sid, 1, outbox.ExecutionCompleted), Kind: outbox.ExecutionCompleted, SessionID: sid,
 				Seq: 1, BusinessLine: "bl", EndUser: "user"}
 			if _, err := s.Log.Append(ctx, sid, 0, []outbox.Envelope{run}, &v2.Event{Payload: &v2.Event_ProposalAccepted{
 				ProposalAccepted: &v2.ProposalAccepted{ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
@@ -162,7 +172,7 @@ func TestEffectEnvelopes(t *testing.T) {
 				}
 			}
 			for _, test := range []struct{ selection, want []outbox.Kind }{
-				{nil, []outbox.Kind{outbox.RunCompleted}},
+				{nil, []outbox.Kind{outbox.ExecutionCompleted}},
 				{kinds, kinds},
 				{[]outbox.Kind{outbox.EffectReconciledAfterClose}, []outbox.Kind{outbox.EffectReconciledAfterClose}},
 				{[]outbox.Kind{outbox.InteractionPending}, []outbox.Kind{outbox.InteractionPending}},
@@ -191,23 +201,23 @@ func TestOutputEnvelopes(t *testing.T) {
 			}
 			ctx := t.Context()
 			run := outbox.Envelope{
-				EnvelopeID: outbox.ID(sid, 1, outbox.RunCompleted), Kind: outbox.RunCompleted,
-				SessionID: sid, Seq: 1, BusinessLine: "bl", EndUser: "user", RunID: "run-1",
+				EnvelopeID: outbox.ID(sid, 1, outbox.ExecutionCompleted), Kind: outbox.ExecutionCompleted,
+				SessionID: sid, Seq: 1, BusinessLine: "bl", EndUser: "user", ExecID: "run-1",
 			}
 			delivered := outbox.Envelope{
 				EnvelopeID: outbox.ID(sid, 2, outbox.OutputDelivered), Kind: outbox.OutputDelivered,
 				SessionID: sid, Seq: 2, BusinessLine: "bl", EndUser: "user",
-				RunID: "run-1", ProposalID: "prop-1", EffectID: "eff-1",
+				ExecID: "run-1", ProposalID: "prop-1", EffectID: "eff-1",
 			}
 			blockedModeration := outbox.Envelope{
 				EnvelopeID: outbox.ID(sid, 3, outbox.OutputBlocked), Kind: outbox.OutputBlocked,
 				SessionID: sid, Seq: 3, BusinessLine: "bl", EndUser: "user",
-				RunID: "run-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
+				ExecID: "run-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
 			}
 			blockedBarrier := outbox.Envelope{
 				EnvelopeID: outbox.ID(sid, 4, outbox.OutputBlocked), Kind: outbox.OutputBlocked,
 				SessionID: sid, Seq: 4, BusinessLine: "bl", EndUser: "user",
-				RunID: "run-3", Reason: "barrier_exhausted",
+				ExecID: "run-3", Reason: "barrier_exhausted",
 			}
 			if _, err := s.Log.Append(ctx, sid, 0, []outbox.Envelope{run}, &v2.Event{Payload: &v2.Event_ProposalAccepted{
 				ProposalAccepted: &v2.ProposalAccepted{ExecId: "run-1", ExecEpoch: 1, ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
@@ -232,7 +242,7 @@ func TestOutputEnvelopes(t *testing.T) {
 
 			// 默认游标类型不得包含 output_delivered / output_blocked，保证历史游标向后兼容。
 			defaultPage := outboxtest.Published(t, s.Outbox, outbox.Request{BusinessLine: "bl"}, 1)
-			if len(defaultPage.Events) != 1 || defaultPage.Events[0].Kind != outbox.RunCompleted {
+			if len(defaultPage.Events) != 1 || defaultPage.Events[0].Kind != outbox.ExecutionCompleted {
 				t.Fatalf("default stream = %+v", defaultPage.Events)
 			}
 			want := []outbox.Envelope{delivered, blockedModeration, blockedBarrier}
@@ -251,11 +261,11 @@ func TestOutputEnvelopes(t *testing.T) {
 	}
 
 	invalid := []outbox.Envelope{
-		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputDelivered, RunID: "r", EffectID: "e"},
-		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputDelivered, RunID: "r", ProposalID: "p"},
-		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputDelivered, RunID: "r", ProposalID: "p", EffectID: "e", Reason: "bad"},
-		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputBlocked, RunID: "r"},
-		{EnvelopeID: outbox.ID(sid, 0, outbox.RunCompleted), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 0, Kind: outbox.RunCompleted, RunID: "r"},
+		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputDelivered, ExecID: "r", EffectID: "e"},
+		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputDelivered, ExecID: "r", ProposalID: "p"},
+		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputDelivered), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputDelivered, ExecID: "r", ProposalID: "p", EffectID: "e", Reason: "bad"},
+		{EnvelopeID: outbox.ID(sid, 1, outbox.OutputBlocked), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 1, Kind: outbox.OutputBlocked, ExecID: "r"},
+		{EnvelopeID: outbox.ID(sid, 0, outbox.ExecutionCompleted), BusinessLine: "bl", EndUser: "u", SessionID: sid, Seq: 0, Kind: outbox.ExecutionCompleted, ExecID: "r"},
 		{EnvelopeID: outbox.ID(sid, 0, outbox.SessionDeleted), BusinessLine: "bl", SessionID: sid, Kind: outbox.SessionDeleted, Reason: "service", EffectID: "e"},
 	}
 	for i, env := range invalid {

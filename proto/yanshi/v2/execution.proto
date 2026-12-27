@@ -64,8 +64,7 @@ message DecideStreamLine {
 message EffectResultBody {
   repeated ContentBlock content = 1;
   bool is_error = 2;
-  bytes page_json = 3;
-  bool truncated = 4;
+  bool truncated = 3;
 }
 
 message EffectResultView {
@@ -155,19 +154,10 @@ message CapabilitySummary {
 }
 
 message WaitOrDone {
-  WaitOrDoneKind kind = 1;
+  ExecutionControlKind kind = 1;
   repeated string effect_ids = 2;
   google.protobuf.Timestamp resume_at = 3;
   string failure_code = 4;
-}
-
-enum WaitOrDoneKind {
-  WAIT_OR_DONE_KIND_UNSPECIFIED = 0;
-  WAIT_OR_DONE_KIND_CONTINUE = 1;
-  WAIT_OR_DONE_KIND_WAIT_EFFECTS = 2;
-  WAIT_OR_DONE_KIND_WAIT_TIMER = 3;
-  WAIT_OR_DONE_KIND_DONE = 4;
-  WAIT_OR_DONE_KIND_FAIL = 5;
 }
 
 message SubmitProposalResponse {
@@ -186,15 +176,6 @@ enum SubmitProposalStatus {
   SUBMIT_PROPOSAL_STATUS_ACCEPTED = 1;
   SUBMIT_PROPOSAL_STATUS_CONFLICT = 2;
   SUBMIT_PROPOSAL_STATUS_REJECTED = 3;
-}
-
-message Fact {
-  string fact_id = 1;
-  string effect_id = 2;
-  OutcomeKnowledge outcome_knowledge = 3;
-  Provenance provenance = 4;
-  string evidence_ref = 5;
-  CancelDisposition cancel_disposition = 6;
 }
 
 message SupersededFactRange {

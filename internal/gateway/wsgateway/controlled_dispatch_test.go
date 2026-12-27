@@ -63,7 +63,7 @@ func TestControlledWebSocket(t *testing.T) {
 						t.Fatal(err)
 					}
 					if m.GetExecutionCheck() != nil && tc.name == "unknown" && typ == websocket.MessageText {
-						data = bytes.Replace(data, []byte(`"request_id"`), []byte(`"future":1,"request_id"`), 1)
+						data = bytes.Replace(data, []byte(`"requestId"`), []byte(`"future":1,"requestId"`), 1)
 					}
 					if err := ws.Write(ctx, typ, data); err != nil {
 						t.Fatal(err)

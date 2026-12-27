@@ -31,7 +31,6 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
-	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
 type Janitor struct {
@@ -200,14 +199,12 @@ func (j *Janitor) Step(ctx context.Context) (bool, error) {
 		if j.Clock != nil {
 			j.renewed = j.Clock.Now()
 		}
-	} else if err := j.Queue.Renew(ctx, j.lease, j.LeaseTTL); err != nil {
-		j.lease, j.renewed = nil, time.Time{}
+	} else if err := j.renewLease(ctx); err != nil {
 		if errors.Is(err, workqueue.ErrLeaseLost) {
+			j.lease, j.renewed = nil, time.Time{}
 			return true, nil
 		}
 		return false, err
-	} else if j.Clock != nil {
-		j.renewed = j.Clock.Now()
 	}
 	if err := j.process(ctx, j.lease.SessionID); err != nil {
 		return true, err
@@ -408,15 +405,15 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 		if info.Scope.BusinessLine != businessLine {
 			continue // 删除后同名 Node 已在另一业务线登记，不向新 Scope 投递旧调用。
 		}
-		inv := ForgetInvoke(sid)
-		if err := j.Inbox.Put(ctx, endUser, id, inv); err != nil {
+		item := ForgetItem(sid)
+		if err := j.Inbox.PutItem(ctx, endUser, id, item); err != nil {
 			return err
 		}
 		// 注销和跨业务线复用都可能发生在读取登记与投递之间。
 		info, err = j.Nodes.Get(ctx, endUser, id)
 		missing := errors.Is(err, node.ErrNotFound)
 		if missing || (err == nil && info.Scope.BusinessLine != businessLine) {
-			err = j.withdrawForget(context.WithoutCancel(ctx), endUser, id, inv, missing)
+			err = j.withdrawForget(context.WithoutCancel(ctx), endUser, id, item.GetForgetSession(), missing)
 		}
 		if err != nil {
 			return err
@@ -426,21 +423,21 @@ func (j *Janitor) forgetOnDevices(ctx context.Context, sid string, st *session.S
 }
 
 // 设备可能已重新登记。只撤回原清除请求，不能按同名 ID 误删新设备的受控调用。
-func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, inv *v2.Invoke, missing bool) error {
+func (j *Janitor) withdrawForget(ctx context.Context, endUser, id string, fs *v2.ForgetSession, missing bool) error {
 	items, _, err := j.Inbox.PendingItems(ctx, endUser, id)
 	if err != nil {
 		return err
 	}
 	for _, item := range items {
 		callID, _, _ := node.InboxItemMeta(item)
-		if callID == inv.CallId && !proto.Equal(item.GetLegacyInvoke(), inv) {
+		if callID == fs.GetCallId() && !proto.Equal(item.GetForgetSession(), fs) {
 			return nil
 		}
 	}
 	if missing {
-		return j.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, id, inv.CallId)
+		return j.Inbox.RemoveAndDropEmptyVersion(ctx, endUser, id, fs.GetCallId())
 	}
-	return j.Inbox.Remove(ctx, endUser, id, inv.CallId)
+	return j.Inbox.Remove(ctx, endUser, id, fs.GetCallId())
 }
 
 // deleteChildren 删除委托派生的子 Session：子 Session ID 记在父日志的 EffectDispatched 中（委托目标）。
@@ -476,11 +473,12 @@ func (j *Janitor) deleteChildren(ctx context.Context, sid string, st *session.St
 	return nil
 }
 
-// ForgetInvoke 是请求设备清除某 Session 本地记录的平台调用。它本身不属于任何 Session，
+// ForgetItem 是请求设备清除某 Session 本地记录的收件箱条目。它本身不属于任何 Session，
 // 因此不会随 Session 的清理被撤回。
-func ForgetInvoke(sessionID string) *v2.Invoke {
-	return &v2.Invoke{CallId: "forget_" + sessionID, Capability: nodesdk.ForgetCapability,
-		ArgumentsJson: fmt.Sprintf(`{"session_id":%q}`, sessionID)}
+func ForgetItem(sessionID string) *v2.InboxItem {
+	return &v2.InboxItem{Item: &v2.InboxItem_ForgetSession{ForgetSession: &v2.ForgetSession{
+		CallId: "forget_" + sessionID, SessionId: sessionID,
+	}}}
 }
 
 // sweep 按登记顺序清除除日志与索引之外的全部数据；幂等，可重复执行。retention 与 erasure 都跳过 KeepOnRetention 的数据。

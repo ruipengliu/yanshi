@@ -81,7 +81,7 @@ func (w *Workflow) Parallel(key string, branches map[string]StepFunc) *Workflow 
 			if err := branches[name](ctx); err != nil {
 				return err
 			}
-			if ctx.nextSet || ctx.proposal.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+			if ctx.nextSet || ctx.proposal.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
 				return errors.New("parallel branches must emit intents without changing workflow control")
 			}
 		}
@@ -156,7 +156,7 @@ func (s *StepContext) WaitEffects(ids ...string) error {
 	if len(ids) == 0 && len(s.proposal.GetIntents()) == 0 {
 		return errors.New("wait requires effects")
 	}
-	return s.control(&v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS, EffectIds: slices.Clone(ids)})
+	return s.control(&v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: slices.Clone(ids)})
 }
 
 func (s *StepContext) WaitTimer(at time.Time) error {
@@ -164,19 +164,19 @@ func (s *StepContext) WaitTimer(at time.Time) error {
 	if at.IsZero() || ts.CheckValid() != nil {
 		return errors.New("invalid resume time")
 	}
-	return s.control(&v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER, ResumeAt: ts})
+	return s.control(&v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER, ResumeAt: ts})
 }
 
 func (s *StepContext) Done() error {
-	return s.control(&v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE})
+	return s.control(&v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE})
 }
 
 func (s *StepContext) Fail(code string) error {
-	return s.control(&v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_FAIL, FailureCode: code})
+	return s.control(&v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_FAIL, FailureCode: code})
 }
 
 func (s *StepContext) control(value *v2.WaitOrDone) error {
-	if s.proposal.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+	if s.proposal.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
 		return errors.New("workflow step has multiple control decisions")
 	}
 	s.proposal.Control = value
@@ -307,7 +307,7 @@ func (r Runner) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pr
 		ProposalId: stableID("proposal", req, current.key), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 		ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(), BizStateVersion: w.BizStateVersion,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 	}
 	sc := &StepContext{Request: req, workflow: w, proposal: proposal, state: state, step: current.key}
 	if err := current.run(sc); err != nil {
@@ -317,13 +317,13 @@ func (r Runner) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pr
 	if !sc.nextSet {
 		state.Cursor++
 	}
-	if state.Cursor == len(w.steps) && proposal.GetControl().GetKind() == v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE {
+	if state.Cursor == len(w.steps) && proposal.GetControl().GetKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE {
 		if err := sc.Done(); err != nil {
 			return nil, err
 		}
 	}
-	if state.Cursor == len(w.steps) && (proposal.GetControl().GetKind() == v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER ||
-		proposal.GetControl().GetKind() == v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS) {
+	if state.Cursor == len(w.steps) && (proposal.GetControl().GetKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER ||
+		proposal.GetControl().GetKind() == v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS) {
 		return nil, errors.New("waiting workflow needs a continuation step")
 	}
 	state.Pending = nil

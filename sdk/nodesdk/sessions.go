@@ -33,7 +33,7 @@ type PresenceHandler interface {
 }
 
 // StreamCancellationHandler is an optional SessionHandler extension for stream cancellation signals.
-// The signal carries only a stream ID; hosts match drafts by run_id.
+// The signal carries only a stream ID; hosts match drafts by exec_id.
 type StreamCancellationHandler interface {
 	OnStreamCancelled(cancel *v2.StreamCancelled)
 }

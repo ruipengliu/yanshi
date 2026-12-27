@@ -252,11 +252,11 @@ type ProofGuard struct {
 	MaxCheckWindow time.Duration
 }
 
-// Authorize validates req against spec and cmd, claiming the proof jti in Deduper.
+// Authorize validates req and approvalProof against spec and cmd, claiming the proof jti in Deduper.
 // When replay is true, the caller must reuse the idempotency record for req.EffectId.
-func (g ProofGuard) Authorize(ctx context.Context, req *v2.DispatchRequest, spec *v2.AdapterCapabilitySpec, cmd CommandInput) (bool, error) {
+func (g ProofGuard) Authorize(ctx context.Context, req *v2.DispatchRequest, approvalProof string, spec *v2.AdapterCapabilitySpec, cmd CommandInput) (bool, error) {
 	if req == nil || spec == nil || g.Verifier == nil || g.Deduper == nil ||
-		req.GetCapabilityProof() == "" || len(req.ProtoReflect().GetUnknown()) != 0 ||
+		approvalProof == "" || len(req.ProtoReflect().GetUnknown()) != 0 ||
 		!validIdempotencyMode(spec.GetIdempotencyMode()) ||
 		req.GetEffectId() != cmd.EffectID ||
 		req.GetCapabilityId() != cmd.CapabilityID || req.GetCapabilityId() != spec.GetCapabilityId() ||
@@ -290,7 +290,7 @@ func (g ProofGuard) Authorize(ctx context.Context, req *v2.DispatchRequest, spec
 		Approver:          cmd.Approver,
 		RevocationEpoch:   cmd.RevocationEpoch,
 	}
-	life, err := g.Verifier.VerifyApprovalProof(req.GetCapabilityProof(), cmd.Domain, binding)
+	life, err := g.Verifier.VerifyApprovalProof(approvalProof, cmd.Domain, binding)
 	if err != nil {
 		return false, err
 	}

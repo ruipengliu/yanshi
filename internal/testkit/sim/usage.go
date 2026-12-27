@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ruipengliu/yanshi/internal/kernel/janitor"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
@@ -46,8 +45,8 @@ type checkedUsage struct {
 }
 
 func (s *checkedUsage) Record(ctx context.Context, e *usage.Entry) error {
-	if slot, err := ids.SlotOf(e.ID); err != nil || slot != shard.Hash(e.EndUser) || e.LegacyID == "" {
-		s.w.violations = append(s.w.violations, "usage ID lost real EndUser slot or legacy identity")
+	if slot, err := ids.SlotOf(e.ID); err != nil || slot != shard.Hash(e.EndUser) || e.IdempotencyKey == "" {
+		s.w.violations = append(s.w.violations, "usage ID lost real EndUser slot or idempotency key")
 	}
 	s.w.Stats.EndUserUsageIDs++
 	if e.Kind == usage.Model {
@@ -92,7 +91,7 @@ func (w *World) deleteAccount() error {
 			n.conn = nil
 		}
 		for _, sid := range append(w.known(), w.deleted...) {
-			if _, err := n.exec.Execute(ctx, janitor.ForgetInvoke(sid)); err != nil {
+			if err := n.exec.Forget(sid); err != nil {
 				return err
 			}
 		}

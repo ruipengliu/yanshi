@@ -86,7 +86,7 @@ func (s *Service) chargeManagedCalls(ctx context.Context, st *session.State, exe
 	return true, nil
 }
 
-func (s *Service) reserveProposalBudget(ctx context.Context, sid string, p *v2.Proposal, receiptID, digest string, preflight *proposalDisclosure) ([]usage.BudgetReserveRequest, bool, error) {
+func (s *Service) reserveProposalBudget(ctx context.Context, knownSt *session.State, sid string, p *v2.Proposal, receiptID, digest string, preflight *proposalDisclosure) ([]usage.BudgetReserveRequest, bool, error) {
 	if s.Budgets == nil || len(p.GetIntents()) == 0 {
 		return nil, true, nil
 	}
@@ -96,9 +96,13 @@ func (s *Service) reserveProposalBudget(ctx context.Context, sid string, p *v2.P
 	if err := pg.CheckPool(ctx, nil); err != nil {
 		return nil, false, err
 	}
-	st, err := s.Load(ctx, sid)
-	if err != nil {
-		return nil, false, err
+	st := knownSt
+	if st == nil || st.SessionID != sid || st.Created == nil || st.Seq == 0 {
+		var err error
+		st, err = s.Load(ctx, sid)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 	exec, err := s.proposalExecution(st, p)
 	if err != nil {

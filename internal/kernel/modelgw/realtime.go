@@ -120,7 +120,7 @@ func (g *Gateway) relayRealtime(ctx context.Context, finish func(), s *realtimeS
 				id = fmt.Sprintf("%s/%d/%d", callID, a.Stream.Generation, turn)
 			}
 			if g.Meter != nil && g.Meter.Store != nil {
-				g.Meter.Call(meterCtx, a.Scope, id, a.Agent, ref, usage.CallTokens{
+				g.Meter.Call(meterCtx, a.Scope, id, a.TargetID, ref, usage.CallTokens{
 					InputText: u.InputText, InputAudio: u.InputAudio, CachedInput: u.CachedInput,
 					OutputText: u.OutputText, OutputAudio: u.OutputAudio,
 				}, g.Now())

@@ -27,7 +27,10 @@ var ErrTimeout = errors.New("model call timed out")
 // ErrStalled 表示流式响应在 StallTimeout 内没有任何数据：连接多半已断开而未被察觉。尚未输出任何内容时可以重试。
 var ErrStalled = errors.New("model stream stalled")
 
-// Limits 是对一个提供商的调用约束。零值表示不限制、不重试。
+// ErrCircuitOpen 表示提供商连续上游失败触发熔断，当前冷却窗口内快速失败。
+var ErrCircuitOpen = errors.New("model circuit breaker open")
+
+// Limits 是对一个提供商的调用约束。零值表示不限制、不重试、不熔断。
 type Limits struct {
 	// Timeout 是一次调用（不含排队与重试等待）的时限。
 	Timeout time.Duration
@@ -45,12 +48,19 @@ type Limits struct {
 	// 提供商给出 Retry-After 时取较大者，且不受 MaxBackoff 截断：提前重试只会再被限流一次，白白消耗一次调用。
 	Retries             int
 	Backoff, MaxBackoff time.Duration
+	// BreakerThreshold 是连续上游失败（可重试错误或超时）触发熔断的阈值；0 表示禁用熔断器。
+	BreakerThreshold int
+	// BreakerCooldown 是熔断打开后拒绝请求的冷却时长；<= 0 时默认 30 秒。
+	BreakerCooldown time.Duration
 }
 
 // Validate 拒绝会把全部并发份额留给后台 Run 的配置。
 func (l Limits) Validate() error {
 	if l.MinBackground < 0 {
 		return errors.New("model min background must be non-negative")
+	}
+	if l.BreakerThreshold < 0 || l.BreakerCooldown < 0 {
+		return errors.New("model breaker settings must be non-negative")
 	}
 	if l.MaxConcurrency > 0 && l.MinBackground >= l.MaxConcurrency {
 		return errors.New("model min background must be less than model concurrency; for concurrency 1, set -model-min-background=0")
@@ -64,10 +74,11 @@ type Guard struct {
 	Provider Provider
 	Limits   Limits
 
-	once  sync.Once
-	gate  *admission
-	rate  *tokenBucket
-	sleep func(context.Context, time.Duration) error
+	once    sync.Once
+	gate    *admission
+	rate    *tokenBucket
+	breaker *circuitBreaker
+	sleep   func(context.Context, time.Duration) error
 }
 
 var (
@@ -82,6 +93,17 @@ func (g *Guard) init() {
 		}
 		if g.Limits.RPS > 0 {
 			g.rate = &tokenBucket{rate: g.Limits.RPS, burst: max(g.Limits.RPS, 1), now: time.Now}
+		}
+		if g.Limits.BreakerThreshold > 0 {
+			cooldown := g.Limits.BreakerCooldown
+			if cooldown <= 0 {
+				cooldown = 30 * time.Second
+			}
+			g.breaker = &circuitBreaker{
+				threshold: g.Limits.BreakerThreshold,
+				cooldown:  cooldown,
+				now:       time.Now,
+			}
 		}
 		if g.sleep == nil {
 			g.sleep = sleepCtx
@@ -196,6 +218,11 @@ func (g *Guard) retry(ctx context.Context, modelID string, call func(context.Con
 }
 
 func (g *Guard) attempt(ctx context.Context, modelID string, call func(context.Context) (bool, error)) (bool, error) {
+	if g.breaker != nil {
+		if !g.breaker.allow() {
+			return false, fmt.Errorf("model %s: %w", modelID, ErrCircuitOpen)
+		}
+	}
 	start := time.Now()
 	class := classOf(ctx)
 	span := tracing.FromContext(ctx).Child(tracing.ModelAdmission)
@@ -203,6 +230,9 @@ func (g *Guard) attempt(ctx context.Context, modelID string, call func(context.C
 	if g.gate != nil {
 		release, err := g.gate.acquire(ctx, class)
 		if err != nil {
+			if g.breaker != nil {
+				g.breaker.releaseProbe()
+			}
 			span.End(TraceOutcome(err))
 			return false, err
 		}
@@ -210,6 +240,9 @@ func (g *Guard) attempt(ctx context.Context, modelID string, call func(context.C
 	}
 	if g.rate != nil {
 		if err := g.rate.wait(ctx, g.sleep); err != nil {
+			if g.breaker != nil {
+				g.breaker.releaseProbe()
+			}
 			span.End(TraceOutcome(err))
 			return false, err
 		}
@@ -226,7 +259,61 @@ func (g *Guard) attempt(ctx context.Context, modelID string, call func(context.C
 	if err != nil && ctx.Err() == nil && errors.Is(actx.Err(), context.DeadlineExceeded) {
 		err = fmt.Errorf("model %s: %w after %s", modelID, ErrTimeout, g.Limits.Timeout)
 	}
+	if g.breaker != nil {
+		g.breaker.record(ctx.Err() == nil && isUpstreamFailure(err), err == nil || ctx.Err() != nil)
+	}
 	return safe, err
+}
+
+func isUpstreamFailure(err error) bool {
+	return err != nil && (Retryable(err) || errors.Is(err, ErrTimeout))
+}
+
+type circuitBreaker struct {
+	mu        sync.Mutex
+	threshold int
+	cooldown  time.Duration
+	now       func() time.Time
+	failures  int
+	openUntil time.Time
+	probing   bool
+}
+
+func (cb *circuitBreaker) allow() bool {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if cb.openUntil.IsZero() {
+		return true
+	}
+	if cb.now().Before(cb.openUntil) || cb.probing {
+		return false
+	}
+	cb.probing = true
+	return true
+}
+
+func (cb *circuitBreaker) releaseProbe() {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	cb.probing = false
+}
+
+func (cb *circuitBreaker) record(upstreamFail, resetProbe bool) {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if upstreamFail {
+		cb.failures++
+		if cb.probing || cb.failures >= cb.threshold {
+			cb.openUntil = cb.now().Add(cb.cooldown)
+			cb.probing = false
+		}
+		return
+	}
+	if resetProbe || !cb.probing {
+		cb.failures = 0
+		cb.openUntil = time.Time{}
+		cb.probing = false
+	}
 }
 
 // TraceOutcome 只按现有的错误类别记录结果。

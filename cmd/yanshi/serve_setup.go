@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
 	"github.com/ruipengliu/yanshi/internal/kernel/notify"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
@@ -42,8 +44,28 @@ type runtimeSetup struct {
 	prices        *usage.PriceList
 	limits        map[string]usage.Limits
 	clientAccess  *auth.ClientAccess
+	jwtVerifier   *auth.JWT
 	outboxTokens  *outbox.TokenCodec
 	traceExporter *tracing.Exporter
+}
+
+func parseAllowRelay(raw string) (func(businessLine, destination string) bool, error) {
+	allowed := make(map[string]map[string]bool)
+	for _, entry := range splitTrimmed(raw) {
+		bl, dest, ok := strings.Cut(entry, "=")
+		bl, dest = strings.TrimSpace(bl), strings.TrimSpace(dest)
+		if !ok || bl == "" || dest == "" {
+			return nil, fmt.Errorf("invalid -allow-relay entry %q (want business_line=destination or *)", entry)
+		}
+		if allowed[bl] == nil {
+			allowed[bl] = make(map[string]bool)
+		}
+		allowed[bl][dest] = true
+	}
+	return func(businessLine, destination string) bool {
+		m := allowed[businessLine]
+		return m != nil && (m["*"] || m[destination])
+	}, nil
 }
 
 func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *slog.Logger) (*runtimeSetup, error) {
@@ -98,6 +120,18 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 	if err != nil {
 		return nil, err
 	}
+	var jwtVerifier *auth.JWT
+	if jv, ok := verifier.(*auth.JWT); ok {
+		jwtVerifier = jv
+		if jv.HasJWKS() {
+			rctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			rerr := jv.RefreshJWKS(rctx)
+			cancel()
+			if rerr != nil {
+				return nil, fmt.Errorf("initial business line jwks refresh: %w", rerr)
+			}
+		}
+	}
 	var kernelKeys *auth.KernelKeyring
 	if (roles["gateway"] || roles["worker"]) && (cfg.kernelStepKeys != "" || cfg.kernelApprovalKeys != "" || cfg.kernelExecutionKeys != "") {
 		kernelKeys, err = loadRoleKeys(cfg.kernelStepKeys, cfg.kernelApprovalKeys, cfg.kernelExecutionKeys, roles["gateway"], roles["worker"], clk)
@@ -149,6 +183,27 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 	if err != nil {
 		return nil, err
 	}
+	var disclosureHooks []policy.RiskHook
+	for _, hookURL := range splitTrimmed(cfg.disclosureHookURL) {
+		h, err := httpadapter.NewDisclosureHookClient(hookURL, os.Getenv("YANSHI_DISCLOSURE_HOOK_TOKEN"), 3*time.Second, nil)
+		if err != nil {
+			return nil, fmt.Errorf("-disclosure-hook-url: %w", err)
+		}
+		disclosureHooks = append(disclosureHooks, h)
+	}
+	var acceptRelay func(businessLine, destination string) bool
+	if cfg.relayPolicyURL != "" {
+		rc, err := httpadapter.NewRelayPolicyClient(cfg.relayPolicyURL, os.Getenv("YANSHI_RELAY_POLICY_TOKEN"), 2*time.Second, nil)
+		if err != nil {
+			return nil, fmt.Errorf("-relay-policy-url: %w", err)
+		}
+		acceptRelay = rc.AcceptRelay
+	} else if cfg.allowRelay != "" {
+		acceptRelay, err = parseAllowRelay(cfg.allowRelay)
+		if err != nil {
+			return nil, err
+		}
+	}
 	var injector *faults.Injector
 	if cfg.faultsOn {
 		injector = &faults.Injector{}
@@ -188,13 +243,14 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		ApprovalFields: map[string]func(*v2.EffectIntent) ([]string, error){adaptera2a.AdapterID: adaptera2a.ApprovalParams},
 		Security: wiring.SecurityOptions{
 			RequireControlledDispatch: cfg.production,
-			LegacyReadOnlyDispatch:    cfg.legacyReadOnlyDispatch,
 			Auth:                      verifier,
 			ClientAccess:              clientAccess,
 			SessionKeySecret:          sessionKeySecret,
 			KernelKeys:                kernelKeys,
 			OutboxTokens:              outboxTokens,
 			NodeAuth:                  nodeAuth,
+			AcceptRelay:               acceptRelay,
+			DisclosureHooks:           disclosureHooks,
 			ConsentEnabled:            consentEnabled(cfg.authMode, lines),
 			IdentityDomain:            identityDomain(cfg.authMode, lines),
 			Moderator:                 moderator,
@@ -232,7 +288,7 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 	return &runtimeSetup{
 		a2aRegs: a2aRegs, extRegs: extRegs, extClients: extClients,
 		opts: opts, targets: targets, lines: lines, prices: prices, limits: limits,
-		clientAccess: clientAccess, outboxTokens: outboxTokens, traceExporter: traceExp,
+		clientAccess: clientAccess, jwtVerifier: jwtVerifier, outboxTokens: outboxTokens, traceExporter: traceExp,
 	}, nil
 }
 

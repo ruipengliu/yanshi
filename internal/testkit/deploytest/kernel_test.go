@@ -128,7 +128,7 @@ func drillProposal(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, erro
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 			Intents: []*v2.EffectIntent{{
 				IntentId:          "inv-1",
 				Kind:              v2.EffectKind_EFFECT_KIND_CAPABILITY,
@@ -156,7 +156,7 @@ func drillProposal(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, erro
 		ExpectedStateRev: req.GetStateRev(),
 		ConsumedSeq:      req.GetFactsThrough(),
 		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		Intents: []*v2.EffectIntent{{
 			IntentId:          "out-1",
 			Kind:              v2.EffectKind_EFFECT_KIND_OUTPUT,
@@ -316,7 +316,7 @@ func (e *environment) waitCompletion(sid, run, after string) {
 		after = page.Next
 		matches := 0
 		for _, row := range page.Events {
-			if row.RunID == run && row.Kind == outbox.RunCompleted {
+			if row.ExecID == run && row.Kind == outbox.ExecutionCompleted {
 				matches++
 			}
 		}

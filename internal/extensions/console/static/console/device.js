@@ -39,7 +39,7 @@ export function fromB64(str) {
   return out;
 }
 
-const ENVELOPE_KEYS = new Set(["id", "session_id", "seq", "time", "envelope"]);
+const ENVELOPE_KEYS = new Set(["id", "sessionId", "seq", "time", "envelope"]);
 
 export function payloadOf(e) {
   if (!e || typeof e !== "object") return ["unknown", {}];
@@ -54,9 +54,9 @@ export function textOf(blocks) {
 }
 
 export function deliveredText(output) {
-  if (!output?.params_json) return undefined;
+  if (!output?.paramsJson) return undefined;
   try {
-    const raw = typeof output.params_json === "string" ? fromB64(output.params_json) : output.params_json;
+    const raw = typeof output.paramsJson === "string" ? fromB64(output.paramsJson) : output.paramsJson;
     const obj = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
     return typeof obj?.text === "string" ? obj.text : undefined;
   } catch {
@@ -68,8 +68,8 @@ export function intersectFeatures(offer, accepted) {
   if (!offer?.version || !accepted?.version) return undefined;
   return {
     version: Math.min(offer.version, accepted.version),
-    receivedAck: !!(offer.received_ack && accepted.received_ack),
-    renderedSampleAck: !!(offer.rendered_sample_ack && accepted.rendered_sample_ack),
+    receivedAck: !!(offer.receivedAck && accepted.receivedAck),
+    renderedSampleAck: !!(offer.renderedSampleAck && accepted.renderedSampleAck),
   };
 }
 
@@ -105,10 +105,9 @@ export class SimDevice {
     this.invocations = [];
     this.frames = [];
     this.onInvoke = cfg.onInvoke ?? null;
-    this.offerFeatures = { version: 1, received_ack: true, rendered_sample_ack: false };
+    this.offerFeatures = { version: 1, receivedAck: true, renderedSampleAck: false };
     this._reconnectTimer = null;
     this._attempt = 0;
-    this._legacyFallback = false;
   }
 
   on(fn) {
@@ -176,26 +175,24 @@ export class SimDevice {
     let welcomed = false;
     ws.onopen = () => {
       const hello = {
-        node_id: this.deviceId,
+        nodeId: this.deviceId,
         token: this.token,
-        business_line: this.businessLine,
-        end_user: this.endUser,
+        businessLine: this.businessLine,
+        endUser: this.endUser,
         label: this.label,
         kind: this.kind,
-        sdk_version: "console/0.2.0",
-        client_only: this.clientOnly,
+        sdkVersion: "console/0.2.0",
+        clientOnly: this.clientOnly,
         capabilities: this.clientOnly ? [] : this.capabilities,
+        streamFeatures: this.offerFeatures,
       };
-      if (!this._legacyFallback) {
-        hello.stream_features = this.offerFeatures;
-        if (!this.clientOnly && this.jwks?.hasExecutionKeys) {
-          hello.dispatch_features = {
-            supported_versions: [1],
-            approval_proof: true,
-            execution_proof: true,
-            online_execution_check: true,
-          };
-        }
+      if (!this.clientOnly && this.jwks?.hasExecutionKeys) {
+        hello.dispatchFeatures = {
+          supportedVersions: [1],
+          approvalProof: true,
+          executionProof: true,
+          onlineExecutionCheck: true,
+        };
       }
       this._sendRaw(ws, { hello });
     };
@@ -212,11 +209,11 @@ export class SimDevice {
         welcomed = true;
         this._attempt = 0;
         this.online = true;
-        this.features = intersectFeatures(this._legacyFallback ? undefined : this.offerFeatures, msg.welcome.stream_features);
-        this.dispatchSelection = msg.welcome.dispatch_selection;
+        this.features = intersectFeatures(this.offerFeatures, msg.welcome.streamFeatures);
+        this.dispatchSelection = msg.welcome.dispatchSelection;
         for (const [sid, sub] of this.subs) {
-          this._sendRaw(ws, { subscribe: { session_id: sid, after_seq: String(sub.after) } });
-          if (sub.focused) this._sendRaw(ws, { activity: { session_id: sid, focused: true, typing: false } });
+          this._sendRaw(ws, { subscribe: { sessionId: sid, afterSeq: String(sub.after) } });
+          if (sub.focused) this._sendRaw(ws, { activity: { sessionId: sid, focused: true, typing: false } });
         }
         this._emit({ type: "welcome", welcome: msg.welcome });
         this._emit({ type: "status", online: true });
@@ -230,11 +227,6 @@ export class SimDevice {
       this.online = false;
       this._failPending(new DisconnectedError());
       this._emit({ type: "status", online: false, code: ev?.code });
-      if (!welcomed && ev?.code === 1008 && !this._legacyFallback) {
-        this._legacyFallback = true;
-        this._open();
-        return;
-      }
       if (!this.stopped && this.autoReconnect) {
         const delay = Math.min(200 * 2 ** this._attempt++, 5000);
         this._reconnectTimer = setTimeout(() => this._open(), delay);
@@ -262,7 +254,7 @@ export class SimDevice {
   _handle(msg) {
     if (msg.event) {
       const e = msg.event;
-      const sid = e.session_id;
+      const sid = e.sessionId;
       const seq = BigInt(e.seq ?? 0);
       const sub = this.subs.get(sid);
       if (sub) {
@@ -273,55 +265,68 @@ export class SimDevice {
       return;
     }
     if (msg.delta) {
-      this._emit({ type: "delta", sessionId: msg.delta.session_id, delta: msg.delta });
+      this._emit({ type: "delta", sessionId: msg.delta.sessionId, delta: msg.delta });
       return;
     }
     if (msg.presence) {
-      this._emit({ type: "presence", sessionId: msg.presence.session_id, presence: msg.presence });
+      this._emit({ type: "presence", sessionId: msg.presence.sessionId, presence: msg.presence });
       return;
     }
-    if (msg.subscription_ended) {
-      const { session_id: sid, reason } = msg.subscription_ended;
+    if (msg.subscriptionEnded) {
+      const { sessionId: sid, reason } = msg.subscriptionEnded;
       this.subs.delete(sid);
       this._emit({ type: "ended", sessionId: sid, reason });
       return;
     }
     if (msg.response) {
       const r = msg.response;
-      const p = this.pending.get(r.request_id);
+      const p = this.pending.get(r.requestId);
       if (!p) return;
-      this.pending.delete(r.request_id);
-      if (r.error) p.reject(new RequestError(r.error.code, r.error.message, r.error.retry_at));
+      this.pending.delete(r.requestId);
+      if (r.error) p.reject(new RequestError(r.error.code, r.error.message, r.error.retryAt));
       else p.resolve(r);
       return;
     }
-    if (msg.execution_checked) {
-      const r = msg.execution_checked;
-      const p = this.pendingChecks.get(r.request_id);
+    if (msg.executionChecked) {
+      const r = msg.executionChecked;
+      const p = this.pendingChecks.get(r.requestId);
       if (!p) return;
-      this.pendingChecks.delete(r.request_id);
+      this.pendingChecks.delete(r.requestId);
       p.resolve(r);
       return;
     }
-    if (msg.controlled_invoke) {
-      void this._handleControlledInvoke(msg.controlled_invoke);
+    if (msg.controlledInvoke) {
+      void this._handleControlledInvoke(msg.controlledInvoke);
+      return;
+    }
+    if (msg.forgetSession) {
+      const { callId, sessionId } = msg.forgetSession;
+      this.invocations = this.invocations.filter((x) => (x.sessionId ?? x.session_id) !== sessionId);
+      if (callId) this._send({ forgetAck: { callId } });
+      this._emit({ type: "forget_session", callId, sessionId });
       return;
     }
     if (msg.invoke) {
-      const cap = this.capabilities.find((c) => c.name === msg.invoke.capability);
-      if (this.dispatchSelection?.version === 1 || (this.jwks?.hasExecutionKeys && (!cap || cap.risk !== "RISK_LOW" || !cap.read_only))) {
-        this._emit({ type: "controlled_rejected", callId: msg.invoke.call_id ?? "", error: "legacy invoke rejected under controlled dispatch" });
+      if (this.dispatchSelection?.version === 1 || this.jwks?.hasExecutionKeys) {
+        this._emit({ type: "controlled_rejected", callId: msg.invoke.callId ?? "", error: "direct invoke rejected under controlled dispatch" });
         return;
       }
-      this._handleInvoke(msg.invoke);
+      this._handleInvoke({
+        callId: msg.invoke.callId,
+        sessionId: msg.invoke.sessionId,
+        execId: msg.invoke.execId,
+        capability: msg.invoke.capability,
+        argumentsJson: msg.invoke.argumentsJson,
+        deadline: msg.invoke.deadline,
+      });
       return;
     }
     if (msg.cancel) {
-      this._emit({ type: "cancel", callId: msg.cancel.call_id });
+      this._emit({ type: "cancel", callId: msg.cancel.callId });
       return;
     }
-    if (msg.result_ack) {
-      this._emit({ type: "result_ack", callId: msg.result_ack.call_id });
+    if (msg.resultAck) {
+      this._emit({ type: "result_ack", callId: msg.resultAck.callId });
     }
   }
 
@@ -331,11 +336,11 @@ export class SimDevice {
         reject(new DisconnectedError());
         return;
       }
-      this.pendingChecks.set(req.request_id, { resolve, reject });
+      this.pendingChecks.set(req.requestId, { resolve, reject });
       try {
-        this._send({ execution_check: req });
+        this._send({ executionCheck: req });
       } catch (err) {
-        this.pendingChecks.delete(req.request_id);
+        this.pendingChecks.delete(req.requestId);
         reject(err);
       }
     });
@@ -343,7 +348,7 @@ export class SimDevice {
 
   async _handleControlledInvoke(ci) {
     try {
-      const expectedFp = this.dispatchSelection?.keyset_sha256;
+      const expectedFp = this.dispatchSelection?.keysetSha256;
       if (!this.jwks || (expectedFp && this.jwks.fingerprint !== expectedFp)) {
         await this._ensureJWKS(true);
       }
@@ -362,18 +367,18 @@ export class SimDevice {
       const req = ci.dispatch.request;
       await this._handleInvoke(
         {
-          call_id: ci.call_id,
-          session_id: cmd.session_id,
-          exec_id: cmd.exec_id,
+          callId: ci.callId,
+          sessionId: cmd.sessionId,
+          execId: cmd.execId,
           capability: cmd.operation,
-          arguments_json: authz.paramsText,
+          argumentsJson: authz.paramsText,
           deadline: req.deadline,
           controlled: true,
         },
         authz.binding,
       );
     } catch (err) {
-      this._emit({ type: "controlled_rejected", callId: ci?.call_id ?? "", error: err?.message ?? String(err) });
+      this._emit({ type: "controlled_rejected", callId: ci?.callId ?? "", error: err?.message ?? String(err) });
     }
   }
 
@@ -383,7 +388,7 @@ export class SimDevice {
     if (this.onInvoke) {
       const custom = await this.onInvoke(inv, this);
       if (custom) {
-        this.sendResult(inv.call_id, { ...custom, dispatchBinding: custom.dispatchBinding ?? dispatchBinding });
+        this.sendResult(inv.callId, { ...custom, dispatchBinding: custom.dispatchBinding ?? dispatchBinding });
       }
       return;
     }
@@ -393,11 +398,11 @@ export class SimDevice {
       return;
     }
     if (this.mode === "error") {
-      this.sendResult(inv.call_id, { text: `simulated error on ${inv.capability}`, isError: true, dispatchBinding });
+      this.sendResult(inv.callId, { text: `simulated error on ${inv.capability}`, isError: true, dispatchBinding });
       return;
     }
     if (this.mode === "unknown") {
-      this.sendResult(inv.call_id, {
+      this.sendResult(inv.callId, {
         text: `outcome unknown on ${inv.capability}`,
         isError: true,
         outcomeKnowledge: "OUTCOME_KNOWLEDGE_UNKNOWN",
@@ -405,22 +410,22 @@ export class SimDevice {
       });
       return;
     }
-    this.sendResult(inv.call_id, {
-      text: `node(${this.deviceId}): ${inv.capability} ok ${inv.arguments_json ?? "{}"}`,
+    this.sendResult(inv.callId, {
+      text: `node(${this.deviceId}): ${inv.capability} ok ${inv.argumentsJson ?? "{}"}`,
       dispatchBinding,
     });
   }
 
   sendResult(callId, { text = "", isError = false, outcomeKnowledge, dispatchBinding } = {}) {
-    const rec = this.invocations.find((x) => x.call_id === callId);
+    const rec = this.invocations.find((x) => x.callId === callId);
     const binding = dispatchBinding ?? rec?.dispatchBinding;
     const result = {
-      call_id: callId,
+      callId,
       content: text ? [{ text: { text } }] : [],
-      is_error: isError,
+      isError,
     };
-    if (outcomeKnowledge) result.outcome_knowledge = outcomeKnowledge;
-    if (binding) result.dispatch_binding = binding;
+    if (outcomeKnowledge) result.outcomeKnowledge = outcomeKnowledge;
+    if (binding) result.dispatchBinding = binding;
     this._send({ result });
     if (rec) rec.state = isError ? "error" : "done";
     this._emit({ type: "result_sent", callId, isError });
@@ -430,19 +435,19 @@ export class SimDevice {
     const sub = this.subs.get(sessionId) ?? { after: BigInt(afterSeq), focused: false };
     if (BigInt(afterSeq) < sub.after) sub.after = BigInt(afterSeq);
     this.subs.set(sessionId, sub);
-    if (this.online) this._send({ subscribe: { session_id: sessionId, after_seq: String(sub.after) } });
+    if (this.online) this._send({ subscribe: { sessionId, afterSeq: String(sub.after) } });
   }
 
   unsubscribe(sessionId) {
     this.subs.delete(sessionId);
-    if (this.online) this._send({ unsubscribe: { session_id: sessionId } });
+    if (this.online) this._send({ unsubscribe: { sessionId } });
   }
 
   setActivity(sessionId, focused, typing = false) {
     const sub = this.subs.get(sessionId);
     if (!sub) return;
     sub.focused = !!focused;
-    if (this.online) this._send({ activity: { session_id: sessionId, focused: !!focused, typing: !!typing } });
+    if (this.online) this._send({ activity: { sessionId, focused: !!focused, typing: !!typing } });
   }
 
   request(op) {
@@ -454,7 +459,7 @@ export class SimDevice {
       const requestId = `c${++this.nextReq}`;
       this.pending.set(requestId, { resolve, reject });
       try {
-        this._send({ request: { request_id: requestId, ...op } });
+        this._send({ request: { requestId, ...op } });
       } catch (err) {
         this.pending.delete(requestId);
         reject(err);
@@ -465,9 +470,9 @@ export class SimDevice {
   async createSession(targetId, targetVersion = "", opts = {}) {
     const idempotencyKey = opts.idempotencyKey ?? newInputId();
     const r = await this.request({
-      create_session: { target_id: targetId, target_version: targetVersion, idempotency_key: idempotencyKey },
+      createSession: { targetId, targetVersion, idempotencyKey },
     });
-    return r.session_id;
+    return r.sessionId;
   }
 
   async submitText(sessionId, s, opts = {}) {
@@ -475,16 +480,16 @@ export class SimDevice {
   }
 
   async submitInput(sessionId, input, inputId = newInputId()) {
-    const r = await this.request({ submit: { session_id: sessionId, input, input_id: inputId } });
-    return { execId: r.exec_id ?? "", steered: !!r.steered, duplicate: !!r.duplicate };
+    const r = await this.request({ submit: { sessionId, input, inputId } });
+    return { execId: r.execId ?? "", steered: !!r.steered, duplicate: !!r.duplicate };
   }
 
   async interrupt(sessionId, execId) {
-    await this.request({ interrupt: { session_id: sessionId, exec_id: execId } });
+    await this.request({ interrupt: { sessionId, execId } });
   }
 
   async decide(sessionId, effectId, approve) {
-    await this.request({ decide: { session_id: sessionId, effect_id: effectId, approve: !!approve } });
+    await this.request({ decide: { sessionId, effectId, approve: !!approve } });
   }
 
   async respondInteraction(sessionId, interactionId, responseId, payloadObj = {}) {
@@ -493,21 +498,21 @@ export class SimDevice {
         ? payloadObj
         : new TextEncoder().encode(typeof payloadObj === "string" ? payloadObj : JSON.stringify(payloadObj));
     await this.request({
-      respond_interaction: {
-        session_id: sessionId,
-        interaction_id: interactionId,
-        response_id: responseId,
-        payload_json: b64(bytes),
+      respondInteraction: {
+        sessionId,
+        interactionId,
+        responseId,
+        payloadJson: b64(bytes),
       },
     });
   }
 
   async cancelEffect(sessionId, effectId) {
-    await this.request({ cancel_effect: { session_id: sessionId, effect_id: effectId } });
+    await this.request({ cancelEffect: { sessionId, effectId } });
   }
 
   async closeSession(sessionId, reason = "") {
-    await this.request({ close: { session_id: sessionId, reason } });
+    await this.request({ close: { sessionId, reason } });
   }
 }
 
@@ -557,13 +562,13 @@ export class SessionView {
   }
 
   onDelta(d) {
-    const afterSeq = BigInt(d.after_seq ?? 0);
+    const afterSeq = BigInt(d.afterSeq ?? 0);
     if (d.end) {
       this.draft = { active: false, execId: "", text: "", reasoning: "", afterSeq: -1n };
-    } else if (d.snapshot || !this.draft.active || d.exec_id !== this.draft.execId || afterSeq !== this.draft.afterSeq) {
+    } else if (d.snapshot || !this.draft.active || d.execId !== this.draft.execId || afterSeq !== this.draft.afterSeq) {
       this.draft = {
         active: true,
-        execId: d.exec_id ?? "",
+        execId: d.execId ?? "",
         text: d.text ?? "",
         reasoning: d.reasoning ?? "",
         afterSeq,
@@ -581,85 +586,85 @@ export class SessionView {
     const seq = BigInt(e.seq ?? 0);
 
     switch (kind) {
-      case "execution_started":
-        this.executions.set(p.exec_id, {
-          execId: p.exec_id,
-          epoch: p.exec_epoch ?? 0,
-          stateRev: p.state_rev ?? 0,
+      case "executionStarted":
+        this.executions.set(p.execId, {
+          execId: p.execId,
+          epoch: p.execEpoch ?? 0,
+          stateRev: p.stateRev ?? 0,
           status: "RUNNING",
         });
         break;
-      case "execution_suspended":
+      case "executionSuspended":
         this._clearDraftIfAfter(seq);
-        if (this.executions.has(p.exec_id)) this.executions.get(p.exec_id).status = "SUSPENDED";
+        if (this.executions.has(p.execId)) this.executions.get(p.execId).status = "SUSPENDED";
         break;
-      case "execution_interrupted":
+      case "executionInterrupted":
         this._clearDraftIfAfter(seq);
-        if (this.executions.has(p.exec_id)) this.executions.get(p.exec_id).status = "INTERRUPTED";
+        if (this.executions.has(p.execId)) this.executions.get(p.execId).status = "INTERRUPTED";
         break;
-      case "proposal_accepted": {
-        const cur = this.executions.get(p.exec_id) ?? { execId: p.exec_id, epoch: 0, stateRev: 0, status: "RUNNING" };
-        cur.stateRev = p.state_rev ?? cur.stateRev;
-        if (p.control_kind === "EXECUTION_CONTROL_KIND_DONE") cur.status = "DONE";
-        else if (p.control_kind === "EXECUTION_CONTROL_KIND_FAIL") cur.status = "FAILED";
-        this.executions.set(p.exec_id, cur);
+      case "proposalAccepted": {
+        const cur = this.executions.get(p.execId) ?? { execId: p.execId, epoch: 0, stateRev: 0, status: "RUNNING" };
+        cur.stateRev = p.stateRev ?? cur.stateRev;
+        if (p.controlKind === "EXECUTION_CONTROL_KIND_DONE") cur.status = "DONE";
+        else if (p.controlKind === "EXECUTION_CONTROL_KIND_FAIL") cur.status = "FAILED";
+        this.executions.set(p.execId, cur);
         break;
       }
-      case "output_delivered": {
+      case "outputDelivered": {
         this._clearDraftIfAfter(seq);
         const txt = deliveredText(p);
-        if (txt !== undefined && p.exec_id) this.replies.set(p.exec_id, txt);
-        if (this.executions.has(p.exec_id) && this.executions.get(p.exec_id).status === "RUNNING") {
-          this.executions.get(p.exec_id).status = "DONE";
+        if (txt !== undefined && p.execId) this.replies.set(p.execId, txt);
+        if (this.executions.has(p.execId) && this.executions.get(p.execId).status === "RUNNING") {
+          this.executions.get(p.execId).status = "DONE";
         }
         break;
       }
-      case "output_blocked":
+      case "outputBlocked":
         this._clearDraftIfAfter(seq);
         break;
-      case "approval_requested":
-        this.approvals.set(p.effect_id, {
-          effectId: p.effect_id,
-          execId: p.exec_id,
-          execEpoch: p.exec_epoch ?? 0,
+      case "approvalRequested":
+        this.approvals.set(p.effectId, {
+          effectId: p.effectId,
+          execId: p.execId,
+          execEpoch: p.execEpoch ?? 0,
           summary: p.summary ?? "",
           deadline: p.deadline,
         });
         break;
-      case "approval_decided":
-        this.approvals.delete(p.effect_id);
+      case "approvalDecided":
+        this.approvals.delete(p.effectId);
         break;
-      case "interaction_opened":
-        this.interactions.set(p.interaction_id, {
-          interactionId: p.interaction_id,
+      case "interactionOpened":
+        this.interactions.set(p.interactionId, {
+          interactionId: p.interactionId,
           version: p.version ?? 1,
           deadline: p.deadline,
         });
         break;
-      case "interaction_responded":
-        this.interactions.delete(p.interaction_id);
+      case "interactionResponded":
+        this.interactions.delete(p.interactionId);
         break;
-      case "effect_dispatched": {
-        const cur = this._effect(p.effect_id);
-        cur.adapterId = p.adapter_id ?? "";
-        cur.capabilityVersion = p.capability_version ?? "";
+      case "effectDispatched": {
+        const cur = this._effect(p.effectId);
+        cur.adapterId = p.adapterId ?? "";
+        cur.capabilityVersion = p.capabilityVersion ?? "";
         cur.recipient = p.recipient ?? "";
-        cur.deliveryNo = p.delivery_no ?? 0;
-        cur.dispatchEpoch = p.dispatch_epoch ?? 0;
+        cur.deliveryNo = p.deliveryNo ?? 0;
+        cur.dispatchEpoch = p.dispatchEpoch ?? 0;
         cur.dispatched = true;
         break;
       }
-      case "effect_cancel_requested": {
-        const cur = this._effect(p.effect_id);
+      case "effectCancelRequested": {
+        const cur = this._effect(p.effectId);
         cur.cancelled = true;
-        this.approvals.delete(p.effect_id);
+        this.approvals.delete(p.effectId);
         break;
       }
-      case "effect_evidence_recorded": {
-        const cur = this._effect(p.effect_id);
-        const k = String(p.outcome_knowledge ?? "").replace(/^OUTCOME_KNOWLEDGE_/, "");
+      case "effectEvidenceRecorded": {
+        const cur = this._effect(p.effectId);
+        const k = String(p.outcomeKnowledge ?? "").replace(/^OUTCOME_KNOWLEDGE_/, "");
         if (k && k !== "UNSPECIFIED") cur.outcome = k;
-        if (k && k !== "PENDING") this.approvals.delete(p.effect_id);
+        if (k && k !== "PENDING") this.approvals.delete(p.effectId);
         break;
       }
     }

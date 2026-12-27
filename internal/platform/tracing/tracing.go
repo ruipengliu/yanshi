@@ -22,8 +22,7 @@ const (
 	FieldDuration     = "duration_ms"
 	FieldOutcome      = "outcome"
 	FieldSession      = "session"
-	FieldRun          = "run"
-	FieldAttempt      = "attempt"
+	FieldExec         = "exec"
 	FieldCall         = "call"
 	FieldWorker       = "worker"
 	FieldRetries      = "retries"
@@ -41,12 +40,12 @@ const (
 type Name uint8
 
 const (
-	RunSubmit Name = iota
+	ExecSubmit Name = iota
 	QueueClaim
-	RunAttempt
+	ExecAttempt
 	ModelCall
 	ModelAdmission
-	RunEnd
+	ExecEnd
 	ToolCall
 	NodeDeliver
 	ToolResult
@@ -66,7 +65,7 @@ const (
 )
 
 var names = [...]string{
-	"run.submit", "queue.claim", "run.attempt", "model.call", "model.admission", "run.end",
+	"exec.submit", "queue.claim", "exec.attempt", "model.call", "model.admission", "exec.end",
 	"tool.call", "node.deliver", "tool.result", "sandbox.exec", "sandbox.prepare", "sandbox.run",
 	"loop.step", "loop.model", "live.stream", "proposal.commit", "effect.commit", "effect.dispatch", "effect.reconcile",
 	"effect.reconcile.attempt", "interaction.open", "interaction.respond",
@@ -122,10 +121,9 @@ var counts = [...]string{FieldRetries, FieldTurn, FieldDeltas}
 type Attribute struct{ attr slog.Attr }
 
 func Session(id string) Attribute { return Attribute{slog.String(FieldSession, id)} }
-func Run(id string) Attribute     { return Attribute{slog.String(FieldRun, id)} }
+func Exec(id string) Attribute    { return Attribute{slog.String(FieldExec, id)} }
 func Call(id string) Attribute    { return Attribute{slog.String(FieldCall, id)} }
 func Worker(id string) Attribute  { return Attribute{slog.String(FieldWorker, id)} }
-func Attempt(n uint32) Attribute  { return Attribute{slog.Uint64(FieldAttempt, uint64(n))} }
 
 func BizVersion(id string) Attribute { return Attribute{slog.String(FieldBizVersion, id)} }
 func ExecEpoch(n uint64) Attribute   { return Attribute{slog.Uint64(FieldExecEpoch, n)} }
@@ -239,7 +237,7 @@ func (t *Tracer) StartWithRemote(ctx context.Context, name Name, attrs ...Attrib
 		s.traceState = tc.State
 		var runID string
 		for _, a := range s.attrs {
-			if a.Key == FieldRun {
+			if a.Key == FieldExec {
 				runID = a.Value.String()
 				break
 			}
@@ -303,9 +301,9 @@ func (s *Span) Child(name Name) *Span {
 	var runID string
 	for _, attr := range s.attrs {
 		switch attr.Key {
-		case FieldSession, FieldRun, FieldAttempt, FieldCall, FieldWorker, FieldKind, FieldBizVersion, FieldExecEpoch, FieldEffectID, FieldLinkTraceID:
+		case FieldSession, FieldExec, FieldCall, FieldWorker, FieldKind, FieldBizVersion, FieldExecEpoch, FieldEffectID, FieldLinkTraceID:
 			inherited = append(inherited, attr)
-			if attr.Key == FieldRun {
+			if attr.Key == FieldExec {
 				runID = attr.Value.String()
 			}
 		}
@@ -343,7 +341,7 @@ func (s *Span) Set(attrs ...Attribute) {
 		switch a.attr.Key {
 		case "":
 			continue
-		case FieldRun:
+		case FieldExec:
 			runID := a.attr.Value.String()
 			if !s.remoteTrace {
 				s.traceID = TraceID(runID)

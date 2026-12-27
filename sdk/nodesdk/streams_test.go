@@ -138,10 +138,6 @@ func (g streamGateway) hello(name string) {
 	if want := nodeVector(g.t, name).GetHello(); !proto.Equal(got, want) {
 		g.t.Fatalf("Hello = %v, want %v", got, want)
 	}
-	got.StreamFeatures = nil
-	if legacy := nodeVector(g.t, "hello-legacy").GetHello(); !proto.Equal(got, legacy) {
-		g.t.Fatalf("Hello legacy fields = %v, want %v", got, legacy)
-	}
 }
 
 func (g streamGateway) call(c *Client, h CallHandler, variant string, wantRendered bool) *Call {
@@ -156,8 +152,7 @@ func (g streamGateway) call(c *Client, h CallHandler, variant string, wantRender
 		started <- result{call, err}
 	}()
 	start := g.read().GetCallStart()
-	if start == nil || start.GetPlayerFeatures().GetRenderedSampleAck() != wantRendered ||
-		(start.GetPlayerFeatures() == nil) != (variant == "legacy") {
+	if start == nil || start.GetPlayerFeatures().GetRenderedSampleAck() != wantRendered {
 		g.t.Fatalf("unexpected CallStart: %v", start)
 	}
 	g.vector("ready-"+variant, start.GetCallId())
@@ -177,50 +172,6 @@ func (s streamDraft) OnEvent(*v2.Event)                       {}
 func (s streamDraft) OnEnded(string)                          {}
 func (s streamDraft) OnDelta(d *v2.LiveDelta)                 { s.delta <- d }
 func (s streamDraft) OnStreamCancelled(d *v2.StreamCancelled) { s.cancel <- d }
-
-func TestCallsWithLegacyStreamVectors(t *testing.T) {
-	c, g := newStreamGateway(t, false)
-	h := streamDraft{make(chan *v2.LiveDelta, 8), make(chan *v2.StreamCancelled, 8)}
-	defer c.Subscribe("s", 0, h)()
-	g.hello("hello-receive")
-	g.vector("welcome-legacy", "")
-	if g.read().GetSubscribe().GetSessionId() != "s" {
-		t.Fatal("missing subscription")
-	}
-	g.vector("draft-legacy", "")
-	g.vector("cancel-draft", "")
-	g.vector("draft-end-legacy", "")
-	if d := waitStream(t, g.ctx, h.delta); d.GetGeneration() != 0 || d.GetText() != "old protocol" {
-		t.Fatalf("unexpected legacy delta %v", d)
-	}
-	if !waitStream(t, g.ctx, h.delta).GetEnd() || len(h.cancel) != 0 {
-		t.Fatal("legacy end was not delivered or cancellation was delivered")
-	}
-	events := make(chan *v2.CallEvent, 12)
-	call := g.call(c, CallHandler{OnEvent: func(_ *Call, e *v2.CallEvent) { events <- e }}, "legacy", false)
-	for _, name := range []string{"audio-legacy", "speech-legacy", "done-legacy"} {
-		g.vector(name, call.ID())
-	}
-	if waitStream(t, g.ctx, events).GetReady().GetOutputSampleRate() != 24000 ||
-		len(waitStream(t, g.ctx, events).GetAudio().GetPcm()) != 8 ||
-		waitStream(t, g.ctx, events).GetSpeech() == nil ||
-		waitStream(t, g.ctx, events).GetResponseDone().GetResponseId() != "answer" {
-		t.Fatal("legacy Call events changed")
-	}
-	if call.ReportConsumed(1, 0) {
-		t.Fatal("legacy playback reported evidence")
-	}
-	if err := call.Interrupt(g.ctx); err != nil {
-		t.Fatal(err)
-	}
-	ctrl := g.read().GetCallControl()
-	if ctrl != nil {
-		ctrl.CallId = "fixture-call"
-	}
-	if want := nodeVector(t, "interrupt-legacy").GetCallControl(); !proto.Equal(ctrl, want) {
-		t.Fatalf("Interrupt = %v, want %v", ctrl, want)
-	}
-}
 
 func TestCallsWithModernStreamVectors(t *testing.T) {
 	c, g := newStreamGateway(t, true)

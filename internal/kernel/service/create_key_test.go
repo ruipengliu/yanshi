@@ -140,7 +140,7 @@ func TestKeyedCreatePartialIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := svc.Index.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
-		Agent: req.TargetID, CreatedAt: clk.Now(), LastInputAt: clk.Now(), DeleteAt: req.DeleteAt}); err != nil {
+		TargetID: req.TargetID, CreatedAt: clk.Now(), LastInputAt: clk.Now(), DeleteAt: req.DeleteAt}); err != nil {
 		t.Fatal(err)
 	}
 	otherTarget, otherDeadline := req, req
@@ -176,7 +176,7 @@ func TestKeyedCreateChecksStoredScope(t *testing.T) {
 				}
 			default:
 				row := &lifecycle.Session{ID: id, BusinessLine: req.BusinessLine, EndUser: req.EndUser,
-					Agent: req.TargetID, CreatedAt: clk.Now(), LastInputAt: clk.Now()}
+					TargetID: req.TargetID, CreatedAt: clk.Now(), LastInputAt: clk.Now()}
 				if where == "index business line" {
 					row.BusinessLine = "other"
 				} else {
@@ -499,7 +499,7 @@ func TestKeyedCreateReadsIndexOnlyWhenAlreadyBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.Index.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: req.BusinessLine, EndUser: req.EndUser, Agent: req.TargetID, CreatedAt: clk.Now()}); err != nil {
+	if _, err := svc.Index.Put(ctx, &lifecycle.Session{ID: id, BusinessLine: req.BusinessLine, EndUser: req.EndUser, TargetID: req.TargetID, CreatedAt: clk.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := svc.CreateWithReplay(ctx, req); !errors.Is(err, readErr) {

@@ -68,7 +68,7 @@ func TestControllerTrace(t *testing.T) {
 				rec.Attrs(func(a slog.Attr) bool { f[a.Key] = a.Value; return true })
 				fields = append(fields, f)
 				if f[tracing.FieldName].String() != expectedNames[i] || f[tracing.FieldTraceID].String() != tracing.TraceID(run) ||
-					f[tracing.FieldSession].String() != sid || f[tracing.FieldRun].String() != run ||
+					f[tracing.FieldSession].String() != sid || f[tracing.FieldExec].String() != run ||
 					f[tracing.FieldCall].String() != call || f[tracing.FieldKind].String() != "sandbox" ||
 					f[tracing.FieldOutcome].String() != []string{"ok", outcome, outcome, outcome}[i] {
 					t.Errorf("controller span = %v", f)

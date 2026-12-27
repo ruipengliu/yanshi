@@ -21,8 +21,6 @@ from .ed25519 import verify_ed25519
 from .jcs import canonicalize_json
 from .wire import decode_message, load_json
 
-APPROVAL_JWT_TYPE = "yanshi-approval+jwt"
-EXECUTION_JWT_TYPE = "yanshi-execution+jwt"
 DEFAULT_MAX_CHECK_WINDOW = 2.0
 DEFAULT_APPROVAL_PROOF_MAX_TTL = 300
 DEFAULT_EXECUTION_PROOF_MAX_TTL = 60
@@ -267,7 +265,6 @@ class JWKSVerifier:
     def _verify_jwt(
         self,
         token: str,
-        legacy_typ: str,
         expected_purpose: str,
         domain: str,
         max_ttl: int,
@@ -292,7 +289,7 @@ class JWKSVerifier:
         if not set(header.keys()) <= {"alg", "typ", "kid"}:
             raise InvalidTokenError("unexpected JWT header field")
         typ = header.get("typ", "")
-        if not isinstance(typ, str) or typ not in ("", "JWT", legacy_typ):
+        if not isinstance(typ, str) or typ not in ("", "JWT"):
             raise InvalidTokenError("unexpected JWT typ")
         if header.get("alg") != "EdDSA":
             raise InvalidTokenError("unexpected JWT alg")
@@ -336,7 +333,6 @@ class JWKSVerifier:
         """Verify an approval proof JWT against expected binding fields."""
         claims = self._verify_jwt(
             token,
-            APPROVAL_JWT_TYPE,
             "approval_proof",
             domain,
             self._approval_max_ttl,
@@ -363,7 +359,6 @@ class JWKSVerifier:
         """Verify an execution proof JWT against expected binding fields."""
         claims = self._verify_jwt(
             token,
-            EXECUTION_JWT_TYPE,
             "execution_proof",
             domain,
             self._execution_max_ttl,

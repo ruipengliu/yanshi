@@ -78,7 +78,7 @@ func BenchmarkSessionTaintContext(b *testing.B) {
 type commitBenchLog struct{ eventlog.Log }
 
 func (commitBenchLog) Append(_ context.Context, _ string, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	if len(envelopes) != 1 || envelopes[0].Kind != outbox.RunCompleted {
+	if len(envelopes) != 1 || envelopes[0].Kind != outbox.ExecutionCompleted {
 		return 0, fmt.Errorf("missing completion envelope")
 	}
 	return seq + uint64(len(events)), nil

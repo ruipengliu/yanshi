@@ -57,7 +57,7 @@ func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 					ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 					ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 					Intents: []*v2.EffectIntent{{
 						IntentId: "out", Kind: v2.EffectKind_EFFECT_KIND_OUTPUT, CapabilityId: "output", CapabilityVersion: "v1",
 						Recipient: "user", Resource: "output://user/1", ParamsJson: params,
@@ -124,7 +124,7 @@ func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 					ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 					ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 					Intents: []*v2.EffectIntent{out},
 				}, nil
 			}).ServeHTTP(rec, r)
@@ -182,7 +182,7 @@ func TestExecutionV2CodexP1OutputAndDebounceHardening(t *testing.T) {
 				ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		})
 		loops := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -278,7 +278,7 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	if _, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "p-sbx-bad", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{badSandboxIntent},
 	}, nil); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("expected sandbox proposal with wrong recipient to fail closed with ErrInvalid, got %v", err)
@@ -290,7 +290,7 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	sbxResp, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "p-sbx-ok", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{sbxIntent},
 	}, nil)
 	executionMust(t, err)
@@ -332,7 +332,7 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	if _, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "p-ver", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{badVer},
 	}, nil); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("expected mismatched capability_version to fail closed, got %v", err)
@@ -343,7 +343,7 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	if _, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "p-depth", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{childIntent},
 	}, nil); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("expected CHILD_EXECUTION exceeding MaxDepth=1 to be rejected, got %v", err)
@@ -364,7 +364,7 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	if _, err := core.Service.SubmitProposal(t.Context(), sid2, &v2.Proposal{
 		ProposalId: "p-c1", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st2.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		Intents: []*v2.EffectIntent{c1},
 	}, nil); err != nil {
 		t.Fatalf("expected first child within MaxFanout=1 to succeed: %v", err)
@@ -374,7 +374,7 @@ func TestExecutionV2CodexP1CapabilitiesDelegationAndSandbox(t *testing.T) {
 	if _, err := core.Service.SubmitProposal(t.Context(), sid2, &v2.Proposal{
 		ProposalId: "p-c2", ExecId: sub2.ExecID, ExecEpoch: 1, ExpectedStateRev: 1, ConsumedSeq: st2After.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{c2},
 	}, nil); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("expected second child exceeding MaxFanout=1 to fail, got %v", err)
@@ -422,7 +422,7 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 	prop, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "p-high", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{highIntent},
 	}, nil)
 	executionMust(t, err)
@@ -455,7 +455,7 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 	pInt, err := core.Service.SubmitProposal(t.Context(), sidInt, &v2.Proposal{
 		ProposalId: "p-int", ExecId: subInt.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: stInt0.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		Intents: []*v2.EffectIntent{interIntent},
 	}, nil)
 	executionMust(t, err)
@@ -469,7 +469,7 @@ func TestExecutionV2CodexP1RunFencingApprovalAndCancelTarget(t *testing.T) {
 	if _, err := core.Service.SubmitProposal(t.Context(), sidInt, &v2.Proposal{
 		ProposalId: "p-cancel-bad", ExecId: subInt.ExecID, ExecEpoch: 1, ExpectedStateRev: 1, ConsumedSeq: stInt1.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{badCancel},
 	}, nil); !errors.Is(err, service.ErrInvalid) {
 		t.Fatalf("expected mismatched cancel target_effect_id to be rejected, got %v", err)
@@ -529,7 +529,8 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 	executionMust(t, err)
 	_, err = core.Hub.Connect(t.Context(), &v2.Hello{
 		NodeId: "phone-1", Label: "phone", BusinessLine: "biz", EndUser: "user",
-		Capabilities: []*v2.CapabilitySpec{{Name: "ping", Risk: v2.Risk_RISK_LOW, ReadOnly: proto.Bool(true)}},
+		Capabilities:     []*v2.CapabilitySpec{{Name: "ping", Risk: v2.Risk_RISK_LOW, ReadOnly: proto.Bool(true)}},
+		DispatchFeatures: &v2.DispatchFeatures{SupportedVersions: []uint32{1}, ApprovalProof: true, ExecutionProof: true, OnlineExecutionCheck: true},
 	})
 	executionMust(t, err)
 
@@ -558,7 +559,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 	prop, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "p-q1", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{echoIntent, nodeIntent, mcpErrIntent},
 	}, nil)
 	executionMust(t, err)
@@ -590,10 +591,21 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 	}
 
 	// 端侧节点返回结构化内容并检验 DecideRequest.EffectResults 是否正确加载三处结果。
-	pending, _, err := core.Hub.Inbox.Pending(t.Context(), "user", "phone-1")
+	pending, _, err := core.Hub.Inbox.PendingItems(t.Context(), "user", "phone-1")
 	executionMust(t, err)
+	ci := pending[0].GetControlledInvoke()
+	reqMeta := ci.GetDispatch().GetRequest()
 	executionMust(t, core.Hub.Result(t.Context(), "user", "phone-1", &v2.InvokeResult{
-		CallId: pending[0].GetCallId(), Content: model.TextBlocks("node-pong-payload"),
+		CallId:           ci.GetCallId(),
+		Content:          model.TextBlocks("node-pong-payload"),
+		OutcomeKnowledge: v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_SUCCEEDED.Enum(),
+		DispatchBinding: &v2.DispatchReceiptBinding{
+			EffectId:      reqMeta.GetEffectId(),
+			DispatchEpoch: reqMeta.GetDispatchEpoch(),
+			DeliveryNo:    reqMeta.GetDeliveryNo(),
+			ParamsSha256:  reqMeta.GetParamsSha256(),
+			ExecutionJti:  "jti-pong",
+		},
 	}))
 
 	// 推进到下轮 DecideRequest，验证 EffectResults 含 echo_cap / node / mcp IsError 工件引用与内联结果，事件日志不含大正文。
@@ -624,7 +636,7 @@ func TestExecutionV2CodexP1ResultArtifactsAsyncDeadlineUnknownMCP(t *testing.T) 
 	pNet, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "p-mcp-net", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: stReady2.Executions.Get(sub.ExecID).StateRev, ConsumedSeq: stReady2.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 		Intents: []*v2.EffectIntent{mcpTransportErr},
 	}, nil)
 	executionMust(t, err)
@@ -679,7 +691,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 		prop, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 			ProposalId: "p-u", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st0.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 			Intents: []*v2.EffectIntent{intent},
 		}, nil)
 		executionMust(t, err)
@@ -734,7 +746,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 					ProposalId: "p-done", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 					ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 					Intents: []*v2.EffectIntent{
 						makeBoundIntent(t, "late-fail", v2.EffectKind_EFFECT_KIND_CAPABILITY, "fail", "v1", "fail-ext", "res://1", map[string]any{}),
 					},
@@ -787,7 +799,7 @@ func TestExecutionV2CodexP1FinishUnknownDurabilityAndP2Fixes(t *testing.T) {
 					ProposalId: "p-bad-wait", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 					ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS, EffectIds: []string{"nonexistent"}},
+					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"nonexistent"}},
 				}, nil
 			}).ServeHTTP(rec, r)
 			return rec.Result(), nil

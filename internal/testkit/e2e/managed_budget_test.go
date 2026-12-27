@@ -62,7 +62,7 @@ func TestManagedCallTakeover(t *testing.T) {
 					ProposalId: fmt.Sprintf("p-%d-%d", r.ExecEpoch, r.StateRev),
 					ExecId:     r.ExecId, ExecEpoch: r.ExecEpoch, ExpectedStateRev: r.StateRev, ConsumedSeq: r.FactsThrough,
 					Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-					Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+					Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 				}
 				if turns <= 2 {
 					var ver string
@@ -74,7 +74,7 @@ func TestManagedCallTakeover(t *testing.T) {
 					p.Intents = []*v2.EffectIntent{makeBoundIntent(t, fmt.Sprintf("read-%d", turns), v2.EffectKind_EFFECT_KIND_CAPABILITY, "read", ver, "local", "item", map[string]string{})}
 					return p, nil
 				}
-				p.Control.Kind = v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE
+				p.Control.Kind = v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE
 				return p, nil
 			})
 			hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

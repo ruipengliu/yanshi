@@ -100,11 +100,9 @@ func (k *Kernel) sendReceiver(ctx context.Context, st *session.State, sent effec
 			}
 			return k.sendControlled(ctx, st, sent, tool)
 		}
-		// 原始目录保留可选 read_only 字段。未启用许可的旧部署仅兼容低风险调用。
+		// 未启用执行密钥的非生产环境仅允许无审批的低风险调用直接派发。
 		spec := info.Capability(tool.Capability)
-		if sent.ApprovalProofID != "" || tool.RequiresApproval() || spec.GetRisk() != v2.Risk_RISK_LOW ||
-			((enabled || security.RequireControlledDispatch) && !spec.GetReadOnly()) ||
-			(security.RequireControlledDispatch && !security.LegacyReadOnlyDispatch) {
+		if enabled || security.RequireControlledDispatch || sent.ApprovalProofID != "" || tool.RequiresApproval() || spec.GetRisk() != v2.Risk_RISK_LOW {
 			return fmt.Errorf("%w: controlled dispatch not negotiated", service.ErrExecutionConfiguration)
 		}
 	} else if enabled {
@@ -112,7 +110,6 @@ func (k *Kernel) sendReceiver(ctx context.Context, st *session.State, sent effec
 	} else if security.RequireControlledDispatch || sent.ApprovalProofID != "" || tool.RequiresApproval() {
 		return service.ErrExecutionConfiguration
 	}
-	metrics.RecordLegacyPath(metrics.LegacyControlledDispatch)
 	inv := &v2.Invoke{SessionId: st.SessionID, ExecId: sent.ExecID, CallId: service.NodeEffectCallID(st.SessionID, sent.EffectID),
 		Capability: fallbackStr(tool.Capability, sent.CapabilityID), ArgumentsJson: sent.ParamsJSON, Deadline: timestamppb.New(sent.ReconcileUntil)}
 	if sent.AdapterID == effect.NodeAdapterID {

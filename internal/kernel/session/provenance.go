@@ -140,10 +140,6 @@ type inheritedDisclosure struct {
 }
 
 func TaintFromEnvelope(e *v2.EventEnvelope) policy.TaintContext {
-	return taintFromEnvelope(e, "")
-}
-
-func taintFromEnvelope(e *v2.EventEnvelope, legacyResponseLine string) policy.TaintContext {
 	t := policy.TaintContext{
 		Provenance:           e.GetProvenance(),
 		Labels:               e.GetDataLabels(),
@@ -197,11 +193,7 @@ func taintFromEnvelope(e *v2.EventEnvelope, legacyResponseLine string) policy.Ta
 	if versioned {
 		return t
 	}
-	if legacyResponseLine != "" {
-		t.ConsentOrigins = policy.DeclareConsentLabels(t.Labels, legacyResponseLine).ConsentOrigins
-		return t
-	}
-	return t.BindLegacyConsentOrigins(e.GetBusinessLine())
+	return t.BindConsentOrigins(e.GetBusinessLine())
 }
 
 func TaintEnvelope(st *State, t policy.TaintContext) *v2.EventEnvelope {
@@ -476,7 +468,7 @@ func (s *State) mergeCompactedDisclosure(env *v2.EventEnvelope) {
 	if env == nil {
 		return
 	}
-	t := policy.Merge(TaintFromEnvelope(s.compactedDisclosure), taintFromEnvelope(env, s.Created.GetBusinessLine()))
+	t := policy.Merge(TaintFromEnvelope(s.compactedDisclosure), TaintFromEnvelope(env).BindConsentOrigins(s.Created.GetBusinessLine()))
 	if hasDisclosureConstraint(t) {
 		s.compactedDisclosure = TaintEnvelope(s, t)
 	}

@@ -55,7 +55,7 @@ func simulateControlled(t *testing.T, scenario string) string {
 	digest, err := jcs.ParamsSHA256(params)
 	must(err)
 	result, err := s.SubmitProposal(ctx, sid, &v2.Proposal{ProposalId: "transfer", ExecId: execID, ExecEpoch: 1, ConsumedSeq: st.Seq,
-		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY, Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		Intents: []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "transfer", CapabilityVersion: "v1",
 			Recipient: "alice", Resource: "account", ParamsJson: params, SafetyProjection: &v2.SafetyProjection{Recipient: "alice", PayloadSha256: digest}}},
 	}, nil)

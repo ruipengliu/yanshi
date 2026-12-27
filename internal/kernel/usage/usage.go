@@ -37,15 +37,15 @@ const Anonymous = "~"
 // Entry 是一条用量记录。金额单位是微元（10⁻⁶ 元）。
 type Entry struct {
 	ID string
-	// LegacyID 保留升级前的幂等键；不含 Session 或用户内容，匿名化后仍用于防止重复计量。
-	LegacyID     string
-	BusinessLine string
-	EndUser      string
-	Kind         Kind
+	// IdempotencyKey 保留全局幂等键；不含 Session 或用户内容，匿名化后仍用于防止重复计量。
+	IdempotencyKey string
+	BusinessLine   string
+	EndUser        string
+	Kind           Kind
 	// Model 是模型引用（provider/model）；沙箱执行为 "sandbox"。
 	Model string
-	// Agent 是发起调用的 AgentDef 版本（name@version），用于比较灰度版本的成本；沙箱执行为空。
-	Agent       string
+	// TargetID 是发起调用的 Target 版本（id@version），用于比较灰度版本的成本；沙箱执行为空。
+	TargetID    string
 	InputTokens uint64
 	// CachedInputTokens 是 InputTokens 中命中前缀缓存的部分。
 	CachedInputTokens uint64
@@ -55,10 +55,10 @@ type Entry struct {
 	At                time.Time
 }
 
-// DedupKey 保持历史全局幂等身份；ID 的新槽位格式不另算一次费用。
+// DedupKey 保持全局幂等身份；ID 的槽位格式不另算一次费用。
 func (e *Entry) DedupKey() string {
-	if e.LegacyID != "" {
-		return e.LegacyID
+	if e.IdempotencyKey != "" {
+		return e.IdempotencyKey
 	}
 	return e.ID
 }
@@ -76,7 +76,7 @@ const (
 	ByDay     GroupBy = "day"
 	ByEndUser GroupBy = "end_user"
 	ByModel   GroupBy = "model"
-	ByAgent   GroupBy = "agent"
+	ByTarget  GroupBy = "target"
 )
 
 // Query 汇总 [From, To) 内的用量；EndUser 为空表示整个业务线。按日汇总时日期取 Location 中的日期，

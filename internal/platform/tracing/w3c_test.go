@@ -70,7 +70,7 @@ func TestHTTPExtractInjectAndRemoteSpan(t *testing.T) {
 		t.Fatalf("fallback tracestate = %q, want %q", got, tc.State)
 	}
 
-	// StartWithRemote keeps the inbound trace ID even after Set(Run(...)).
+	// StartWithRemote keeps the inbound trace ID even after Set(Exec(...)).
 	tr := NewWithExporter(nil, nil)
 	if tr.Enabled() {
 		t.Fatal("tracer without logger or exporter must stay disabled")
@@ -81,8 +81,8 @@ func TestHTTPExtractInjectAndRemoteSpan(t *testing.T) {
 	}
 	defer exp.Shutdown(context.Background())
 	tr = NewWithExporter(nil, exp)
-	span, sctx := tr.StartWithRemote(ctx, RunSubmit, Session("s1"))
-	span.Set(Run("r1"))
+	span, sctx := tr.StartWithRemote(ctx, ExecSubmit, Session("s1"))
+	span.Set(Exec("r1"))
 	defer span.End(OK)
 
 	h2 := http.Header{}
@@ -115,7 +115,7 @@ func TestSpanTraceContextConcurrentAndUnsampled(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := NewWithExporter(nil, exp)
-	parent := tr.Start(RunSubmit, Session("s1"))
+	parent := tr.Start(ExecSubmit, Session("s1"))
 	child := parent.Child(ModelCall)
 	ptc, ok1 := parent.TraceContext()
 	ctc, ok2 := child.TraceContext()
@@ -146,7 +146,7 @@ func TestSpanTraceContextConcurrentAndUnsampled(t *testing.T) {
 	if !ok || rtc.Flags != 0 || rtc.State != "a=1,b=2" {
 		t.Fatalf("ExtractHTTP unsampled: ok=%v tc=%+v", ok, rtc)
 	}
-	unsampled, _ := tr.StartWithRemote(ctx, RunSubmit)
+	unsampled, _ := tr.StartWithRemote(ctx, ExecSubmit)
 	utc, ok := unsampled.TraceContext()
 	if !ok || utc.Flags != 0 {
 		t.Fatalf("unsampled span must keep flags=0, got %+v", utc)

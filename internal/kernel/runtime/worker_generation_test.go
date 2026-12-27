@@ -61,7 +61,7 @@ func TestWorkerGenerationMonotonicityAndNonEmptyEnd(t *testing.T) {
 			return &v2.Proposal{
 				ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ConsumedSeq: req.GetFactsThrough(),
-				Control:     &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control:     &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		}
 	}}
@@ -92,7 +92,7 @@ func TestWorkerGenerationMonotonicityAndNonEmptyEnd(t *testing.T) {
 	drainDeltas := func() {
 		for len(deltas) > 0 {
 			d := <-deltas
-			if d.StreamID != "exec1" || d.Attempt != 1 || d.Generation>>32 != 1 {
+			if d.StreamID != "exec1" || d.ExecEpoch != 1 || d.Generation>>32 != 1 {
 				t.Fatalf("unexpected delta header: %+v", d)
 			}
 			if d.End {

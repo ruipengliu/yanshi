@@ -56,6 +56,7 @@ lint-go: check-docs
 		(cd $$mod && GOWORK=off go vet ./...) || exit 1; \
 	done
 	go run ./scripts/archlint
+	PATH=$(GOBIN):$$PATH golangci-lint run --max-issues-per-linter=0 --max-same-issues=0
 
 # 校验各公开子模块在 GOWORK=off 下可独立构建测试、无服务端重依赖泄漏。
 check-modules:
@@ -82,7 +83,7 @@ BUF_BREAKING_AGAINST ?= .git\#branch=main
 
 lint: lint-go web-deps
 	PATH=$(GOBIN):$$PATH buf lint
-	PATH=$(GOBIN):$$PATH buf breaking --against '$(BUF_BREAKING_AGAINST)'
+	$(if $(strip $(BUF_BREAKING_AGAINST)),PATH=$(GOBIN):$$PATH buf breaking --against '$(BUF_BREAKING_AGAINST)')
 	cd sdk/web && pnpm lint
 
 # 全量种子由确定性调度推进。另以 -race 并行运行确定性用例，检查不同 World 是否共享可变状态。

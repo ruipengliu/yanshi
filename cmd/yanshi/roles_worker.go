@@ -21,8 +21,8 @@ func (cfg *serveConfig) configureAdmission(kernel *wiring.Kernel, clk clock.Cloc
 	// 经 HTTP 的输入注明最近在前台使用的设备（设备歧义消解）；经 Connection 的由网关注明。
 	svc.RecentDevice = (&notify.RecentDevices{Registry: b.Push, TTL: 30 * time.Second, Clock: clk}).Label
 
-	svc.MaxReadyPerClass = cfg.admissionMaxReady
-	svc.MaxActivePerUser = cfg.admissionMaxActivePerUser
+	svc.MaxReadyPerClass = scaleClusterLimit(cfg.admissionMaxReady, cfg.admissionClusterMaxReady, kernel.Stores.ShardCount())
+	svc.MaxActivePerUser = scaleClusterLimit(cfg.admissionMaxActivePerUser, cfg.admissionClusterMaxActivePerUser, kernel.Stores.ShardCount())
 	if cfg.admissionMaxWait > 0 {
 		st, ok := b.Queue.(workqueue.Stats)
 		if !ok {
@@ -31,6 +31,17 @@ func (cfg *serveConfig) configureAdmission(kernel *wiring.Kernel, clk clock.Cloc
 		svc.Admission = &service.QueueAdmission{Stats: st, MaxWait: cfg.admissionMaxWait, ResumeWait: cfg.admissionResumeWait, Clock: clk}
 	}
 	return nil
+}
+
+func scaleClusterLimit(perShard, cluster, shards int) int {
+	if perShard > 0 {
+		return perShard
+	}
+	if cluster <= 0 {
+		return 0
+	}
+	n := max(1, shards)
+	return (cluster + n - 1) / n
 }
 
 func (cfg *serveConfig) startWorkers(ctx context.Context, wg *sync.WaitGroup, kernel *wiring.Kernel, proc string) {

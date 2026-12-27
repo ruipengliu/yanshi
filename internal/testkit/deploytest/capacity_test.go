@@ -136,7 +136,7 @@ func TestShardCapacity(t *testing.T) {
 							page, err := e.core.Stores.Outbox.Read(e.ctx, outbox.Request{BusinessLine: businessLine, Shard: id, After: cursors[id], Limit: 1000})
 							must(t, err)
 							for _, row := range page.Events {
-								if row.RunID == run {
+								if row.ExecID == run {
 									found = true
 								}
 							}
@@ -189,7 +189,7 @@ func readCapacityDB(t *testing.T, pool *pgxpool.Pool, id int) capacityDB {
 	must(t, pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()`).Scan(&out.Connections))
 	must(t, pool.QueryRow(ctx, `SELECT count(DISTINCT end_user) FROM sessions`).Scan(&out.IndexedUsers))
 	must(t, pool.QueryRow(ctx, `SELECT count(DISTINCT session_id),count(*) FROM events`).Scan(&out.Sessions, &out.Events))
-	must(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind='run_completed'`).Scan(&out.Envelopes))
+	must(t, pool.QueryRow(ctx, `SELECT count(*) FROM outbox WHERE kind='execution_completed'`).Scan(&out.Envelopes))
 	must(t, pool.QueryRow(ctx, `SELECT coalesce(sum(n_tup_ins),0)::bigint,coalesce(sum(n_tup_upd),0)::bigint,coalesce(sum(n_tup_del),0)::bigint FROM pg_stat_user_tables WHERE schemaname=current_schema()`).Scan(&out.Inserted, &out.Updated, &out.Deleted))
 	return out
 }

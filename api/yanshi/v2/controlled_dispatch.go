@@ -4,19 +4,11 @@ import (
 	"errors"
 
 	"google.golang.org/protobuf/encoding/protojson"
-	"google.golang.org/protobuf/proto"
 )
-
-func unmarshalDispatchProto(raw []byte, msg proto.Message) error {
-	if err := checkContractWire(raw, msg.ProtoReflect().Descriptor(), true); err != nil {
-		return err
-	}
-	return proto.Unmarshal(raw, msg)
-}
 
 // DecodeControlledDispatchProto strictly decodes a binary controlled dispatch.
 func DecodeControlledDispatchProto(raw []byte) (*ControlledDispatch, error) {
-	return decodeContract(raw, &ControlledDispatch{}, unmarshalDispatchProto, ValidateControlledDispatch)
+	return decodeContract(raw, &ControlledDispatch{}, unmarshalContractProto, ValidateControlledDispatch)
 }
 
 // DecodeControlledDispatchJSON strictly decodes a ProtoJSON controlled dispatch.
@@ -34,9 +26,6 @@ func ValidateControlledDispatch(d *ControlledDispatch) error {
 	if r.GetEffectId() == "" || r.GetDeliveryNo() == 0 || r.GetDispatchEpoch() == 0 ||
 		r.GetCapabilityId() == "" || r.GetCapabilityVersion() == "" {
 		return errors.New("missing dispatch effect, delivery, epoch or capability binding")
-	}
-	if r.CapabilityProof != "" || r.ImmutableCommandRef != "" {
-		return errors.New("legacy proof and command reference are forbidden")
 	}
 	if !validSHA256(r.ParamsSha256) || r.Deadline.CheckValid() != nil {
 		return errors.New("invalid dispatch params_sha256 or deadline")
@@ -110,26 +99,37 @@ func validateBoundCommand(c *BoundCommand) error {
 	return nil
 }
 
-// DecodeInboxItemProto strictly decodes a legacy or controlled invocation in an inbox envelope.
+// DecodeInboxItemProto strictly decodes an invocation, controlled invocation, or forget_session in an inbox envelope.
 func DecodeInboxItemProto(raw []byte) (*InboxItem, error) {
-	return decodeContract(raw, &InboxItem{}, unmarshalDispatchProto, func(item *InboxItem) error {
-		if legacy := item.GetLegacyInvoke(); legacy != nil {
-			if ts := legacy.GetDeadline(); ts != nil {
+	return decodeContract(raw, &InboxItem{}, unmarshalContractProto, func(item *InboxItem) error {
+		switch x := item.Item.(type) {
+		case *InboxItem_Invoke:
+			if x.Invoke == nil {
+				return errors.New("empty invoke item")
+			}
+			if ts := x.Invoke.GetDeadline(); ts != nil {
 				return ts.CheckValid()
 			}
 			return nil
+		case *InboxItem_ControlledInvoke:
+			if x.ControlledInvoke.GetCallId() == "" {
+				return errors.New("controlled invoke requires call_id")
+			}
+			return ValidateControlledDispatch(x.ControlledInvoke.Dispatch)
+		case *InboxItem_ForgetSession:
+			if x.ForgetSession.GetCallId() == "" || x.ForgetSession.GetSessionId() == "" {
+				return errors.New("forget_session requires call_id and session_id")
+			}
+			return nil
+		default:
+			return errors.New("expected invoke, controlled_invoke, or forget_session")
 		}
-		call := item.GetControlledInvoke()
-		if call.GetCallId() == "" {
-			return errors.New("expected legacy invoke or controlled invoke with call_id")
-		}
-		return ValidateControlledDispatch(call.Dispatch)
 	})
 }
 
 // DecodeExecutionCheckRequestProto strictly decodes a binary execution check request.
 func DecodeExecutionCheckRequestProto(raw []byte) (*ExecutionCheckRequest, error) {
-	return decodeContract(raw, &ExecutionCheckRequest{}, unmarshalDispatchProto, validateExecutionCheckRequest)
+	return decodeContract(raw, &ExecutionCheckRequest{}, unmarshalContractProto, validateExecutionCheckRequest)
 }
 
 // DecodeExecutionCheckRequestJSON strictly decodes a ProtoJSON execution check request.
@@ -146,7 +146,7 @@ func validateExecutionCheckRequest(r *ExecutionCheckRequest) error {
 
 // DecodeExecutionCheckResponseProto strictly decodes a binary execution check response.
 func DecodeExecutionCheckResponseProto(raw []byte) (*ExecutionCheckResponse, error) {
-	return decodeContract(raw, &ExecutionCheckResponse{}, unmarshalDispatchProto, validateExecutionCheckResponse)
+	return decodeContract(raw, &ExecutionCheckResponse{}, unmarshalContractProto, validateExecutionCheckResponse)
 }
 
 // DecodeExecutionCheckResponseJSON strictly decodes a ProtoJSON execution check response.

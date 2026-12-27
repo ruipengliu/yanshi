@@ -51,15 +51,15 @@ go build -o bin/yanshi ./cmd/yanshi
 ./bin/yanshi chat
 ```
 
-For production deployments, run `yanshi migrate` ahead of rollout, enable `-production` with PostgreSQL, object storage, JWT auth, role-scoped keys, and hardened manifests in `deploy/k8s/`. Run `yanshi outbox rotate-epoch -yes` after PITR recovery before reopening traffic.
+For production deployments, run `yanshi migrate` ahead of rollout, enable `-production` (or pass declarative `-config yanshi.yaml`) with PostgreSQL, object storage, JWT auth (static PEM or per-line `jwks_url`), role-scoped keys, optional HTTP policy/sandbox extensions (`-sandbox=http`), and hardened manifests in `deploy/k8s/`. Run `yanshi outbox rotate-epoch -yes` after PITR recovery before reopening traffic.
 
 ### Limiting the backlog during traffic spikes
 
-Set the same `-admission-max-ready=N` on all gateways that accept input. Each database shard checks the number of ready interactive sessions per business line. At N, new executions and redos receive HTTP 503 with `overloaded` and `Retry-After`. Retry with the original `input_id` after the suggested delay. Receipts for accepted inputs, steering and approvals remain available. Timers and expiring leases can still make work ready, so N only governs admission of new executions.
+Set the same `-admission-max-ready=N` (or cluster-wide `-admission-cluster-max-ready=N`, scaled per shard as `ceil(N / N_shards)`) on all gateways that accept input. Each database shard checks the number of ready interactive sessions per business line. At N, new executions and redos receive HTTP 503 with `overloaded` and `Retry-After`. Retry with the original `input_id` after the suggested delay. Receipts for accepted inputs, steering and approvals remain available. Timers and expiring leases can still make work ready, so N only governs admission of new executions.
 
-If one user fills the queue, set `-admission-max-active-per-user=M`. Each user can hold up to M sessions admitted under this check per shard, business line and priority. Claimed work still counts. Completion, removal or parking frees a slot. Timers and internal work for existing executions bypass this check. Choose M below N to leave space for others. This limits one user's share without guaranteeing round-robin execution.
+If one user fills the queue, set `-admission-max-active-per-user=M` (or `-admission-cluster-max-active-per-user=M`). Each user can hold up to M sessions admitted under this check per shard, business line and priority. Claimed work still counts. Completion, removal or parking frees a slot. Timers and internal work for existing executions bypass this check. Choose M below N to leave space for others. This limits one user's share without guaranteeing round-robin execution.
 
-Both count limits default to zero (off). Use either or both and optionally set `-admission-max-wait` for the oldest waiting session. Measure queue times under your workload before choosing limits. PostgreSQL requires migration 0007 and the default read committed isolation level. Use the same limits and session key on all gateways. The queue identifies users by a tag derived from the key. Drain existing work before enabling the user limit or rotating the key because older work will not count against the new limit.
+Both count limits default to zero (off). Use either or both and optionally set `-admission-max-wait` for the oldest waiting session. Measure queue times under your workload before choosing limits. PostgreSQL uses the squashed `0001_init.sql` baseline and the default read committed isolation level. Use the same limits and session key on all gateways. The queue identifies users by a tag derived from the key. Drain existing work before enabling the user limit or rotating the key because older work will not count against the new limit.
 
 ### Recovering a missing receipt
 

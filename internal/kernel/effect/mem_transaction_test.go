@@ -75,7 +75,8 @@ func TestMemTxRollbackRestoresFirstVersion(t *testing.T) {
 		if panicOnExit {
 			func() {
 				defer func() {
-					if recover() != fail {
+					rec, _ := recover().(error)
+					if !errors.Is(rec, fail) {
 						t.Fatal("missing rollback panic")
 					}
 				}()

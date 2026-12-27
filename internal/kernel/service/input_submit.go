@@ -73,7 +73,7 @@ type preparedInput struct {
 }
 
 func (s *Service) submitInput(ctx context.Context, sessionID string, in submittedInput) (*SubmitResult, error) {
-	span := s.Tracer.Start(tracing.RunSubmit, tracing.Session(sessionID))
+	span := s.Tracer.Start(tracing.ExecSubmit, tracing.Session(sessionID))
 	if len(in.blocks) == 0 {
 		return nil, fmt.Errorf("%w: empty input", ErrInvalid)
 	}
@@ -204,7 +204,7 @@ func (s *Service) finishSubmit(ctx context.Context, st *session.State, prev time
 		return res, nil
 	}
 	// 此时提交及唤醒已生效，索引更新有独立的失败路径。
-	span.Set(tracing.Run(res.ExecID))
+	span.Set(tracing.Exec(res.ExecID))
 	span.End(tracing.OK)
 	// 按 TouchEvery 分段：输入与上一个执行落在不同段时更新。
 	if err := s.touch(ctx, endUser, sessionID, prev); err != nil {
@@ -252,7 +252,7 @@ func (s *Service) duplicateInput(ctx context.Context, st *session.State, inputID
 	switch len(hits) {
 	case 1:
 		hit := hits[0]
-		return &SubmitResult{Duplicate: true, ExecID: hit.RunID, Steered: hit.Kind != "requested"}, nil
+		return &SubmitResult{Duplicate: true, ExecID: hit.ExecID, Steered: hit.Kind != "requested"}, nil
 	default:
 		return nil, inputAcceptedMoreThanOnce()
 	}

@@ -35,7 +35,7 @@ func TestWebhookPusherSignatureAndInvalidToken(t *testing.T) {
 		Clock:  clock.NewFake(time.Unix(1700000000, 0)),
 	}
 	dev := &Device{BusinessLine: "bl", EndUser: "u1", DeviceID: "dev1", Platform: "apns", Token: "tok-xyz"}
-	msg := Message{Kind: Approval, SessionID: "ses1", RunID: "run1", CallID: "call1"}
+	msg := Message{Kind: Approval, SessionID: "ses1", ExecID: "run1", CallID: "call1"}
 	if err := p.Push(t.Context(), dev, msg); err != nil {
 		t.Fatalf("Push failed: %v", err)
 	}

@@ -18,8 +18,8 @@ import (
 
 type Delta struct {
 	SessionID string `json:"session_id"`
-	RunID     string `json:"run_id"`
-	Attempt   uint32 `json:"attempt"`
+	ExecID    string `json:"exec_id"`
+	ExecEpoch uint64 `json:"exec_epoch"`
 	// AfterSeq 是生成所依据的日志位置，也供旧端匹配草稿。
 	AfterSeq     uint64 `json:"after_seq,omitempty"`
 	StreamID     string `json:"stream_id,omitempty"`
@@ -42,12 +42,12 @@ type Delta struct {
 	End bool `json:"end,omitempty"`
 }
 
-// StreamKey 兼容只带 RunID 的旧增量。
+// StreamKey returns StreamID, falling back to ExecID when unset.
 func (d Delta) StreamKey() string {
 	if d.StreamID != "" {
 		return d.StreamID
 	}
-	return d.RunID
+	return d.ExecID
 }
 
 func (d Delta) Cancellation() *v2.StreamCancelled {
@@ -67,7 +67,7 @@ func (d Delta) Cancel(reason string) Delta {
 }
 
 func (d Delta) Proto() *v2.LiveDelta {
-	return &v2.LiveDelta{SessionId: d.SessionID, ExecId: d.RunID, ExecEpoch: uint64(d.Attempt), AfterSeq: d.AfterSeq,
+	return &v2.LiveDelta{SessionId: d.SessionID, ExecId: d.ExecID, ExecEpoch: d.ExecEpoch, AfterSeq: d.AfterSeq,
 		Text: d.Text, Reasoning: d.Reasoning, Snapshot: d.Snapshot, End: d.End, StreamId: d.StreamID, Generation: d.Generation, ChunkSeq: d.ChunkSeq}
 }
 
@@ -128,7 +128,7 @@ type draft struct {
 }
 
 func (d *draft) same(x Delta) bool {
-	return d.head.Generation == x.Generation && d.head.Attempt == x.Attempt && d.head.AfterSeq == x.AfterSeq
+	return d.head.Generation == x.Generation && d.head.ExecEpoch == x.ExecEpoch && d.head.AfterSeq == x.AfterSeq
 }
 
 type Bus interface {

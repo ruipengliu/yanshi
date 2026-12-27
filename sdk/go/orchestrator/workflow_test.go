@@ -50,7 +50,7 @@ func TestParallelBranchTimerAndRestore(t *testing.T) {
 	enc := proto.MarshalOptions{Deterministic: true}
 	before, _ := enc.Marshal(p)
 	after, _ := enc.Marshal(retry)
-	if !bytes.Equal(before, after) || p.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS ||
+	if !bytes.Equal(before, after) || p.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS ||
 		len(p.GetIntents()) != 2 || string(p.GetIntents()[0].GetParamsJson()) != `{"name":"a"}` {
 		t.Fatalf("parallel proposal = %v", p)
 	}
@@ -59,11 +59,11 @@ func TestParallelBranchTimerAndRestore(t *testing.T) {
 	branch := decide(t, run, req)
 	advance(req, branch)
 	timer := decide(t, run, req)
-	if timer.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_TIMER || !timer.GetControl().GetResumeAt().AsTime().Equal(at) {
+	if timer.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_TIMER || !timer.GetControl().GetResumeAt().AsTime().Equal(at) {
 		t.Fatalf("timer proposal = %v", timer)
 	}
 	advance(req, timer)
-	if done := decide(t, run, req); done.GetControl().GetKind() != v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE {
+	if done := decide(t, run, req); done.GetControl().GetKind() != v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE {
 		t.Fatalf("terminal proposal = %v", done)
 	}
 	req.BizStateVersion = "unknown"

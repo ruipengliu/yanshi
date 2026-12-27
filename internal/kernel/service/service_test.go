@@ -137,7 +137,7 @@ func TestDecideAfterRunEnded(t *testing.T) {
 	reply, err := svc.SubmitProposal(ctx, sid, &v2.Proposal{
 		ProposalId: "p1", ExecId: res.ExecID, ExecEpoch: 1, ConsumedSeq: st.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS, EffectIds: []string{"send"}},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS, EffectIds: []string{"send"}},
 		Intents: []*v2.EffectIntent{{
 			IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY, CapabilityId: "send", CapabilityVersion: "v1",
 			Recipient: "recipient", Resource: "resource", ParamsJson: params,

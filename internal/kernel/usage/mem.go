@@ -77,8 +77,8 @@ func (m *Mem) Report(_ context.Context, q Query) ([]Row, error) {
 			key = e.EndUser
 		case ByModel:
 			key = e.Model
-		case ByAgent:
-			key = e.Agent
+		case ByTarget:
+			key = e.TargetID
 		default:
 			return nil, errors.New("usage: unknown group_by")
 		}

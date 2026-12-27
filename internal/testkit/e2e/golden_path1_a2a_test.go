@@ -256,7 +256,7 @@ func newA2AFixture(t *testing.T, g *goldenPath, mode a2aMode, drop, hold bool, s
 	goldenMust(t, err)
 	proposal := &v2.Proposal{ProposalId: "send-a2a", ExecId: req.ExecId, ExecEpoch: req.ExecEpoch, ExpectedStateRev: req.StateRev,
 		ConsumedSeq: req.FactsThrough, Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_CONTINUE},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 		Intents: []*v2.EffectIntent{{IntentId: "send", Kind: v2.EffectKind_EFFECT_KIND_CAPABILITY,
 			CapabilityId: testA2ACapability, CapabilityVersion: spec.CapabilityVersion, Recipient: testA2ARecipient,
 			Resource: testA2AResource, ParamsJson: params, SafetyProjection: prepared.SafetyProjection, DataLabels: []string{"consent:health"}}}}

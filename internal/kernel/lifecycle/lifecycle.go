@@ -88,7 +88,7 @@ type Session struct {
 	ID           string
 	BusinessLine string
 	EndUser      string
-	Agent        string
+	TargetID     string
 	CreatedAt    time.Time
 	LastInputAt  time.Time
 	// ClosedAt 为零值表示未关闭。

@@ -17,9 +17,9 @@ func (w *Worker) nextGeneration() (live.Delta, error) {
 	w.generationSeq++
 	return live.Delta{
 		SessionID:  w.st.SessionID,
-		RunID:      w.execID,
+		ExecID:     w.execID,
 		StreamID:   w.execID,
-		Attempt:    uint32(w.execEpoch),
+		ExecEpoch:  w.execEpoch,
 		AfterSeq:   w.st.Seq,
 		Generation: w.execEpoch<<32 | uint64(w.generationSeq),
 	}, nil
@@ -29,7 +29,7 @@ func (w *Worker) cancelGeneration(d live.Delta, reason string) {
 	d = d.Cancel(reason)
 	w.cfg.Live.Publish(d)
 	w.cfg.ModelGateway.Cancel(d.StreamID, d.Generation)
-	w.cfg.Logger.Debug("model stream cancelled", "exec", d.RunID, "generation", d.Generation, "cancel_id", d.CancelID, "reason", reason)
+	w.cfg.Logger.Debug("model stream cancelled", "exec", d.ExecID, "generation", d.Generation, "cancel_id", d.CancelID, "reason", reason)
 }
 
 func watchGeneration(ctx context.Context, onCancel func()) func() {

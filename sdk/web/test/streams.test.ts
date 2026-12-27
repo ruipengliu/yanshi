@@ -27,57 +27,6 @@ function gateway(ws: FakeSocket, name: string, callId?: string): void {
 
 const ackCount = (ws: FakeSocket) => ws.sent.filter((m) => m.msg.case === "playbackAck").length;
 
-test("同一旧网关向量保留旧草稿、Call 回调及打断", { timeout: 3000 }, async (t) => {
-  const n = new FakeNetwork();
-  const c = new Client({ url: "ws://fake", deviceId: "d", webSocket: n.factory });
-  t.after(() => c.stop());
-  const draft = new Draft();
-  let cancelled = 0;
-  c.subscribe("s", 0n, {
-    onEvent: () => {},
-    onDelta: (d) => draft.onDelta(d),
-    onStreamCancelled: () => cancelled++,
-  });
-  c.start();
-  const ws = await n.socket(1);
-  ws.open();
-  const hello = await ws.next("hello");
-  assert.deepEqual({ ...hello, sdkVersion: "" }, node("hello-receive"));
-  gateway(ws, "welcome-legacy");
-  gateway(ws, "draft-legacy");
-  assert.equal(draft.text, "old protocol");
-  gateway(ws, "cancel-draft");
-  assert.equal(cancelled, 0);
-  gateway(ws, "draft-end-legacy");
-  assert.equal(draft.text, "");
-
-  const played: Array<[string, number, number]> = [];
-  const speech: string[] = [];
-  const pending = c.startCall("s", {
-    onAudio(pcm, id) {
-      played.push([id, pcm.length, arguments.length]);
-    },
-    onSpeech: () => speech.push("speech"),
-    onResponseDone(id) {
-      speech.push(`${id}/${arguments.length}`);
-    },
-  });
-  const start = await ws.next("callStart");
-  assert.equal(start.playerFeatures, undefined);
-  gateway(ws, "ready-legacy", start.callId);
-  const call = await pending;
-  gateway(ws, "audio-legacy", start.callId);
-  gateway(ws, "speech-legacy", start.callId);
-  gateway(ws, "done-legacy", start.callId);
-  assert.deepEqual(played, [["answer", 4, 2]]);
-  assert.deepEqual(speech, ["speech", "answer/1"]);
-  assert.equal(call.reportConsumed(1n, 0n), false);
-  call.interrupt();
-  const control = await ws.next("callControl");
-  assert.deepEqual({ ...control, callId: "fixture-call" }, node("interrupt-legacy"));
-  assert.equal(ackCount(ws), 0);
-});
-
 test("新网关向量过滤旧代，宿主确认停播后才发送含完整缺片的最终 ACK", { timeout: 4000 }, async (t) => {
   const n = new FakeNetwork();
   const c = new Client({ url: "ws://fake", deviceId: "d", webSocket: n.factory, renderedSampleAck: true });

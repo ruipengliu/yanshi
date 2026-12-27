@@ -25,9 +25,9 @@ import (
 type Kind string
 
 const (
-	Approval    Kind = "approval"
-	Question    Kind = "question"
-	RunFinished Kind = "run_finished"
+	Approval          Kind = "approval"
+	Interaction       Kind = "interaction"
+	ExecutionFinished Kind = "execution_finished"
 )
 
 // Notification 是一次需要 EndUser 注意的事情。
@@ -36,10 +36,10 @@ type Notification struct {
 	BusinessLine string
 	EndUser      string
 	SessionID    string
-	RunID        string
-	// CallID 是待审批或待回答的调用；RunFinished 时为空。
+	ExecID       string
+	// CallID 是待审批或待响应交互的 ID；ExecutionFinished 时为空。
 	CallID string
-	// Failed 在 RunFinished 时表示 Run 以失败结束。
+	// Failed 在 ExecutionFinished 时表示 Execution 以失败结束。
 	Failed bool
 }
 
@@ -79,7 +79,7 @@ var ErrInvalidToken = errors.New("notify: invalid push token")
 type Message struct {
 	Kind      Kind   `json:"kind"`
 	SessionID string `json:"session_id"`
-	RunID     string `json:"run_id,omitempty"`
+	ExecID    string `json:"exec_id,omitempty"`
 	CallID    string `json:"call_id,omitempty"`
 	Failed    bool   `json:"failed,omitempty"`
 }
@@ -161,7 +161,7 @@ func (n *Notifier) Deliver(ctx context.Context, x Notification) (Outcome, error)
 	if len(devices) == 0 {
 		return NoDevice, nil
 	}
-	m := Message{Kind: x.Kind, SessionID: x.SessionID, RunID: x.RunID, CallID: x.CallID, Failed: x.Failed}
+	m := Message{Kind: x.Kind, SessionID: x.SessionID, ExecID: x.ExecID, CallID: x.CallID, Failed: x.Failed}
 	for _, d := range devices {
 		err := n.Pusher.Push(ctx, d, m)
 		if err == nil {

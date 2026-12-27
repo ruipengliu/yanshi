@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"crypto/sha256"
 	"testing"
 	"time"
 
@@ -10,11 +11,12 @@ import (
 func TestSegmentEvidenceRequiresBoundAndLiveOriginal(t *testing.T) {
 	scope := Scope{BusinessLine: "bl", EndUser: "u", SessionID: "s"}
 	now := time.Unix(1, 0)
-	ev, err := LegacyEvidence([]byte(`{"segments":[{"ref":"0.0","speaker":"wearer","text":"原话"}]}`), scope, now.Add(time.Second))
-	if err != nil || len(ev) != 1 {
-		t.Fatalf("证据 = %v, %v", ev, err)
+	proof := SegmentEvidence{
+		Source:         scope,
+		Original:       &v2.AttestedSegment{SourceRef: "0.0", Role: v2.ParticipantRole_PARTICIPANT_ROLE_END_USER, Text: "原话"},
+		DeleteAt:       now.Add(time.Second),
+		OriginalSHA256: sha256.Sum256([]byte("原话")),
 	}
-	proof := ev[0]
 	if err := proof.Validate(scope, now, false); err != nil {
 		t.Fatal(err)
 	}

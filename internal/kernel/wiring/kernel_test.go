@@ -89,7 +89,7 @@ func TestExecutionLoopMandatoryValidator(t *testing.T) {
 	mux.Handle("/negotiate", profile.HTTPHandler())
 	mux.HandleFunc("/decide", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", decider.ContentTypeNDJSON)
-		_, _ = w.Write([]byte(`{"proposal":{"proposalId":"p","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"WAIT_OR_DONE_KIND_CONTINUE"},"mandatory":[{"kind":"custom.x","version":1}]}}`))
+		_, _ = w.Write([]byte(`{"proposal":{"proposalId":"p","execId":"e","execEpoch":"1","barrier":"COMMIT_BARRIER_STATE_ONLY","control":{"kind":"EXECUTION_CONTROL_KIND_CONTINUE"},"mandatory":[{"kind":"custom.x","version":1}]}}`))
 	})
 	opts.HTTPClient = &http.Client{Transport: deciderTransport{mux}}
 	opts.ExecutionMandatory = func(c *v2.MandatoryConstraint) bool {
@@ -177,7 +177,7 @@ func TestPureKernelEndToEndRemoteDeciderStreamingAndGovernance(t *testing.T) {
 					Texts:         []string{"Order #42 is shipped.", "Order forty two is shipped."},
 				},
 			}},
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}
 		propJSON, err := protojson.Marshal(prop)
 		if err != nil {

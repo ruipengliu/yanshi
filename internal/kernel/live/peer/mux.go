@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -205,11 +204,7 @@ func (mc *muxConn) signal() {
 
 func (mc *muxConn) run() {
 	for mc.ctx.Err() == nil {
-		fallback, err := mc.streamOnce()
-		if fallback {
-			mc.bus.fallbackToLegacy(mc.endpoint, mc)
-			return
-		}
+		err := mc.streamOnce()
 		if mc.ctx.Err() != nil {
 			return
 		}
@@ -222,12 +217,10 @@ func (mc *muxConn) run() {
 	}
 }
 
-var errMuxUnsupported = errors.New("live peer mux unsupported")
-
-func (mc *muxConn) streamOnce() (bool, error) {
+func (mc *muxConn) streamOnce() error {
 	req, err := http.NewRequestWithContext(mc.ctx, http.MethodGet, strings.TrimRight(mc.endpoint, "/")+Path, nil) //nolint:gosec // G704: operator-configured internal peer URL
 	if err != nil {
-		return false, err
+		return err
 	}
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", muxUpgrade)
@@ -240,20 +233,16 @@ func (mc *muxConn) streamOnce() (bool, error) {
 	}
 	resp, err := client.Do(req) //nolint:gosec // G704: operator-configured internal peer URL
 	if err != nil {
-		return false, err
-	}
-	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented {
-		_ = resp.Body.Close()
-		return true, errMuxUnsupported
+		return err
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols || resp.Header.Get("Upgrade") != muxUpgrade {
 		_ = resp.Body.Close()
-		return false, fmt.Errorf("live peer mux %s: http %d", mc.endpoint, resp.StatusCode)
+		return fmt.Errorf("live peer mux %s: http %d", mc.endpoint, resp.StatusCode)
 	}
 	rwc, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
 		_ = resp.Body.Close()
-		return true, errMuxUnsupported
+		return fmt.Errorf("live peer mux %s: response body not read-write", mc.endpoint)
 	}
 	defer func() { _ = rwc.Close() }()
 
@@ -315,7 +304,7 @@ func (mc *muxConn) streamOnce() (bool, error) {
 		}
 		var msg muxMsg
 		if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
-			return false, err
+			return err
 		}
 		var empty bool
 		mc.mu.Lock()
@@ -341,18 +330,14 @@ func (mc *muxConn) streamOnce() (bool, error) {
 		mc.mu.Unlock()
 		if empty {
 			mc.bus.closeEmptyMux(mc.endpoint, mc)
-			return false, nil
+			return nil
 		}
 	}
-	return false, sc.Err()
+	return sc.Err()
 }
 
 func (b *Bus) attachMux(endpoint, sessionID string, out *live.Queue) func() {
 	b.mu.Lock()
-	if b.legacy[endpoint] {
-		b.mu.Unlock()
-		return b.attachLegacy(endpoint, sessionID, out)
-	}
 	if b.muxes == nil {
 		b.muxes = map[string]*muxConn{}
 	}
@@ -383,8 +368,6 @@ func (b *Bus) attachMux(endpoint, sessionID string, out *live.Queue) func() {
 		once.Do(func() {
 			b.mu.Lock()
 			if b.muxes[endpoint] != mc {
-				// 若已回退到旧连接，取消由 legacy puller 管理。
-				b.detachLegacy(endpoint, sessionID, out)
 				b.mu.Unlock()
 				return
 			}
@@ -423,40 +406,5 @@ func (b *Bus) closeEmptyMux(endpoint string, mc *muxConn) {
 	if empty {
 		delete(b.muxes, endpoint)
 		mc.cancel()
-	}
-}
-
-func (b *Bus) fallbackToLegacy(endpoint string, mc *muxConn) {
-	type carry struct {
-		sid  string
-		subs []*live.Queue
-	}
-	b.mu.Lock()
-	if b.legacy == nil {
-		b.legacy = map[string]bool{}
-	}
-	b.legacy[endpoint] = true
-	if b.muxes[endpoint] == mc {
-		delete(b.muxes, endpoint)
-	}
-	mc.mu.Lock()
-	var carried []carry
-	for sid, ms := range mc.sessions {
-		subs := make([]*live.Queue, 0, len(ms.subs))
-		for q := range ms.subs {
-			subs = append(subs, q)
-		}
-		carried = append(carried, carry{sid: sid, subs: subs})
-	}
-	clear(mc.sessions)
-	clear(mc.bySubID)
-	mc.mu.Unlock()
-	mc.cancel()
-	b.mu.Unlock()
-
-	for _, c := range carried {
-		for _, q := range c.subs {
-			b.attachLegacy(endpoint, c.sid, q)
-		}
 	}
 }

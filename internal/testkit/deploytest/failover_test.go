@@ -195,7 +195,7 @@ func (p *effectProbe) newExecutor() *nodesdk.Executor {
 }
 func (p *effectProbe) capability() capability.Capability {
 	return capability.Func{S: capability.Spec{Name: "failover_probe", Risk: v2.Risk_RISK_LOW, Idempotent: true, InputSchema: json.RawMessage(`{"type":"object"}`)}, Fn: func(ctx context.Context, inv capability.Invocation) ([]*v2.ContentBlock, error) {
-		res, err := p.executor.Execute(ctx, &v2.Invoke{SessionId: inv.SessionID, ExecId: inv.RunID, CallId: inv.CallID, Capability: "failover_probe", ArgumentsJson: inv.Arguments})
+		res, err := p.executor.Execute(ctx, &v2.Invoke{SessionId: inv.SessionID, ExecId: inv.ExecID, CallId: inv.CallID, Capability: "failover_probe", ArgumentsJson: inv.Arguments})
 		if err != nil {
 			return nil, err
 		}
@@ -378,7 +378,7 @@ func TestFailoverKernel(t *testing.T) {
 				must(t, err)
 				healthyCursor = page.Next
 				for _, envelope := range page.Events {
-					if envelope.RunID == submitted.ID && envelope.Kind == outbox.RunCompleted {
+					if envelope.ExecID == submitted.ID && envelope.Kind == outbox.ExecutionCompleted {
 						return true
 					}
 				}
@@ -475,7 +475,7 @@ func TestFailoverKernel(t *testing.T) {
 		page, err := e.core.Stores.Outbox.Read(e.ctx, outbox.Request{BusinessLine: businessLine, Shard: 1, After: head, Limit: 1000})
 		must(t, err)
 		for _, row := range page.Events {
-			if row.RunID == blockedRun {
+			if row.ExecID == blockedRun {
 				return true
 			}
 		}

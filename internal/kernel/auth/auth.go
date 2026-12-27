@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -92,6 +93,8 @@ type BusinessLine struct {
 	// 只在声明了相同非空身份域的两条业务线之间创建与生效；为空表示独占，不与任何其他业务线共享。
 	IdentityDomain string `yaml:"identity_domain,omitempty"`
 	Keys           []Key  `yaml:"keys"`
+	// JWKSURL 指定业务线 HTTPS 公钥发现端点（与 Keys 互补，受限超时与周期刷新）。
+	JWKSURL string `yaml:"jwks_url,omitempty"`
 	// MaxTTL 是令牌允许的最长有效期，默认 1 小时。
 	MaxTTL time.Duration `yaml:"max_ttl"`
 	// Retention 是该业务线 Session 的保留策略。
@@ -133,6 +136,9 @@ func LoadDir(dir string) ([]BusinessLine, error) {
 		if err := validateIdentityDomain(bl.IdentityDomain); err != nil {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
+		if err := validateJWKSURL(bl.JWKSURL); err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
 		if bl.ManagedCallLimit != nil && *bl.ManagedCallLimit < 0 {
 			return nil, fmt.Errorf("%s: managed_call_limit must be nonnegative", f)
 		}
@@ -171,9 +177,13 @@ type verifyKey struct {
 
 // JWT 校验业务线签发的令牌。
 type JWT struct {
-	audience string
-	clock    clock.Clock
-	keys     map[string]*verifyKey
+	audience   string
+	clock      clock.Clock
+	keys       map[string]*verifyKey
+	jwksClient *http.Client
+	jwksLines  []jwksSource
+	refreshMu  sync.Mutex
+	remote     atomic.Pointer[map[string]*verifyKey]
 }
 
 // NewJWT 由业务线配置构造校验器；audience 是本部署的标识，令牌的 aud 必须包含它。
@@ -188,6 +198,9 @@ func NewJWT(audience string, c clock.Clock, lines ...BusinessLine) (*JWT, error)
 			return nil, fmt.Errorf("auth: business line name %q missing or duplicated", bl.Name)
 		}
 		if err := validateIdentityDomain(bl.IdentityDomain); err != nil {
+			return nil, fmt.Errorf("auth: business line %s: %w", bl.Name, err)
+		}
+		if err := validateJWKSURL(bl.JWKSURL); err != nil {
 			return nil, fmt.Errorf("auth: business line %s: %w", bl.Name, err)
 		}
 		names[bl.Name] = true
@@ -207,6 +220,9 @@ func NewJWT(audience string, c clock.Clock, lines ...BusinessLine) (*JWT, error)
 				return nil, fmt.Errorf("auth: business line %s key %s: %w", bl.Name, k.KID, err)
 			}
 			v.keys[k.KID] = &verifyKey{businessLine: bl.Name, alg: k.Alg, pub: pub, maxTTL: ttl}
+		}
+		if bl.JWKSURL != "" {
+			v.jwksLines = append(v.jwksLines, jwksSource{businessLine: bl.Name, url: bl.JWKSURL, maxTTL: ttl})
 		}
 	}
 	return v, nil
@@ -263,7 +279,7 @@ func (v *JWT) Verify(token string) (Principal, error) {
 	)
 	_, err := parser.ParseWithClaims(token, &c, func(t *jwt.Token) (any, error) {
 		kid, _ := t.Header["kid"].(string)
-		key = v.keys[kid]
+		key = v.lookupKey(kid)
 		if key == nil {
 			return nil, fmt.Errorf("unknown kid %q", kid)
 		}

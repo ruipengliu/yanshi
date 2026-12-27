@@ -69,7 +69,7 @@ func TestConsentOriginsSurviveMergeAndEnvelope(t *testing.T) {
 	}
 }
 
-func TestLegacyInteractionResponseConsentAfterWithdrawal(t *testing.T) {
+func TestUnboundInteractionResponseConsentAfterWithdrawal(t *testing.T) {
 	ctx := t.Context()
 	cs, barriers := consent.NewMem(), revocation.NewMem()
 	now := time.Unix(100, 0).UTC()
@@ -113,7 +113,7 @@ func TestV2ConsentEnvelopeRejectsIncompleteOrigins(t *testing.T) {
 		{"missing kind", `{"consent_origins":[{"kind":"health","business_line":"clinic"}]}`},
 		{"empty owner", `{"consent_origins":[{"kind":"health","business_line":"clinic"},{"kind":"medical","business_line":""}]}`},
 		{"unrelated origin", `{"consent_origins":[{"kind":"health","business_line":"clinic"},{"kind":"medical","business_line":"clinic"},{"kind":"other","business_line":"clinic"}]}`},
-		{"legacy field", `{"health_origins":["clinic"],"consent_origins":[{"kind":"health","business_line":"clinic"},{"kind":"medical","business_line":"clinic"}]}`},
+		{"unknown field", `{"unknown_origins":["clinic"],"consent_origins":[{"kind":"health","business_line":"clinic"},{"kind":"medical","business_line":"clinic"}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			taint := session.TaintFromEnvelope(&v2.EventEnvelope{BusinessLine: "reader",

@@ -185,7 +185,7 @@ func (in *Inbox) notify(ctx context.Context, tx pgx.Tx, endUser, nodeID string) 
 }
 
 func (in *Inbox) Put(ctx context.Context, endUser, nodeID string, inv *v2.Invoke) error {
-	return in.PutItem(ctx, endUser, nodeID, &v2.InboxItem{Item: &v2.InboxItem_LegacyInvoke{LegacyInvoke: inv}})
+	return in.PutItem(ctx, endUser, nodeID, &v2.InboxItem{Item: &v2.InboxItem_Invoke{Invoke: inv}})
 }
 
 func (in *Inbox) PutItem(ctx context.Context, endUser, nodeID string, item *v2.InboxItem) error {
@@ -283,7 +283,7 @@ func (in *Inbox) version(ctx context.Context, q interface {
 }
 
 func (in *Inbox) Pending(ctx context.Context, endUser, nodeID string) ([]*v2.Invoke, uint64, error) {
-	return node.LegacyPending(in.PendingItems(ctx, endUser, nodeID))
+	return node.DirectPending(in.PendingItems(ctx, endUser, nodeID))
 }
 
 func (in *Inbox) PendingItems(ctx context.Context, endUser, nodeID string) ([]*v2.InboxItem, uint64, error) {

@@ -114,7 +114,7 @@ func TestServeAdapterSplitRolesCall(t *testing.T) {
 	dir := t.TempDir()
 	logger := slog.New(slog.DiscardHandler)
 	t.Setenv("YANSHI_P1_ADAPTER_TEST_CRM_TOKEN", "external-secret")
-	config := "name: crm\nbusiness_line: demo\nurl: https://external.invalid/mcp\nattests_speakers: true\nheaders:\n  Authorization: 'Bearer ${YANSHI_P1_ADAPTER_TEST_CRM_TOKEN}'\n"
+	config := "name: crm\nbusiness_line: demo\nurl: https://external.invalid/mcp\nheaders:\n  Authorization: 'Bearer ${YANSHI_P1_ADAPTER_TEST_CRM_TOKEN}'\n"
 	if err := os.WriteFile(filepath.Join(dir, "crm.yaml"), []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -132,8 +132,8 @@ func TestServeAdapterSplitRolesCall(t *testing.T) {
 	backend := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "crm", Version: "1"}, nil)
 	backend.AddTool(&mcpsdk.Tool{Name: "lookup", InputSchema: json.RawMessage(`{"type":"object"}`), Annotations: &mcpsdk.ToolAnnotations{ReadOnlyHint: true}},
 		func(_ context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
-			if req.Params.Meta["yanshi/end_user"] != "u1" || req.Params.Meta["yanshi/page_options"] == nil {
-				t.Error("adapter did not restore the invocation identity and page options")
+			if req.Params.Meta["yanshi/end_user"] != "u1" {
+				t.Error("adapter did not restore the invocation identity")
 			}
 			return &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: "found"}}}, nil
 		})
@@ -193,7 +193,7 @@ func TestServeAdapterSplitRolesCall(t *testing.T) {
 	must(err)
 	standalone := wiring.New(wiring.Memory(clk), wiring.Options{Clock: clk})
 	must(cfg.configureMCPControlled(t.Context(), connector, standalone))
-	if _, ok := connector.Controlled.Checker.(*adapter.HTTPExecutionChecker); !ok || connector.Controlled.AllowLegacyReadOnly {
+	if _, ok := connector.Controlled.Checker.(*adapter.HTTPExecutionChecker); !ok {
 		t.Fatal("standalone checker not configured")
 	}
 	if _, err := tools[0].Local.Invoke(t.Context(), capability.Invocation{BusinessLine: "demo", Arguments: "{}"}); !errors.Is(err, adapter.ErrExecutionDenied) {

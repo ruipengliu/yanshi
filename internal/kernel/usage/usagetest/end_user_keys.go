@@ -40,7 +40,7 @@ func legacyKeys(t *testing.T, s usage.Store, newFirst, anonymousFirst bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	next.LegacyID = old.ID
+	next.IdempotencyKey = old.ID
 	first, retry := old, &next
 	if newFirst {
 		first, retry = retry, first

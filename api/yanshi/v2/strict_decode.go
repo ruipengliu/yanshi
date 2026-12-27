@@ -179,14 +179,14 @@ func knownEnum(value protoreflect.Enum) bool {
 }
 
 func unmarshalContractProto(raw []byte, msg proto.Message) error {
-	if err := checkContractWire(raw, msg.ProtoReflect().Descriptor(), false); err != nil {
+	if err := checkContractWire(raw, msg.ProtoReflect().Descriptor()); err != nil {
 		return err
 	}
 	return proto.Unmarshal(raw, msg)
 }
 
-// 受控派发须在反序列化前拒绝覆盖或合并单值字段。旧契约保留原有合并行为。
-func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor, strict bool) error {
+// 严格模式在反序列化前拒绝未知字段、重复标量、冲突 oneof 以及越界 int32/bool。
+func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor) error {
 	seen := make(map[protoreflect.Descriptor]bool)
 	for len(raw) > 0 {
 		number, wireType, n := protowire.ConsumeField(raw)
@@ -197,7 +197,7 @@ func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor, strict
 		if field == nil {
 			return fmt.Errorf("unknown field %d in %s", number, schema.FullName())
 		}
-		if strict && field.Cardinality() != protoreflect.Repeated {
+		if field.Cardinality() != protoreflect.Repeated {
 			// 同组 oneof 共用一个位置。每个 map entry 递归检查自己的 key 和 value。
 			var slot protoreflect.Descriptor = field
 			if group := field.ContainingOneof(); group != nil {
@@ -210,7 +210,7 @@ func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor, strict
 		}
 		_, _, tagSize := protowire.ConsumeTag(raw)
 		value := raw[tagSize:n]
-		if err := checkContractField(field, wireType, value, strict); err != nil {
+		if err := checkContractField(field, wireType, value); err != nil {
 			return err
 		}
 		raw = raw[n:]
@@ -218,7 +218,7 @@ func checkContractWire(raw []byte, schema protoreflect.MessageDescriptor, strict
 	return nil
 }
 
-func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.Type, value []byte, strict bool) error {
+func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.Type, value []byte) error {
 	switch field.Kind() {
 	case protoreflect.MessageKind, protoreflect.StringKind, protoreflect.BytesKind:
 		if wireType != protowire.BytesType {
@@ -226,7 +226,7 @@ func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.T
 		}
 		if field.Kind() == protoreflect.MessageKind {
 			body, _ := protowire.ConsumeBytes(value)
-			return checkContractWire(body, field.Message(), strict)
+			return checkContractWire(body, field.Message())
 		}
 		return nil
 	case protoreflect.BoolKind, protoreflect.EnumKind, protoreflect.Uint32Kind, protoreflect.Uint64Kind,
@@ -256,11 +256,11 @@ func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.T
 				return fmt.Errorf("integer out of range for %s", field.FullName())
 			}
 		case protoreflect.Int32Kind:
-			if strict && uint64(int64(int32(v))) != v {
+			if uint64(int64(int32(v))) != v {
 				return fmt.Errorf("integer out of range for %s", field.FullName())
 			}
 		case protoreflect.BoolKind:
-			if strict && v > 1 {
+			if v > 1 {
 				return fmt.Errorf("invalid boolean for %s", field.FullName())
 			}
 		}

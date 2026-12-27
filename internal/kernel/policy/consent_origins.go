@@ -31,15 +31,13 @@ func (t TaintContext) consentOrigins() []ConsentOrigin {
 			}
 		}
 		if len(out) == start {
+			for _, line := range OriginBusinessLines(t.Labels) {
+				out = append(out, ConsentOrigin{Kind: kind, BusinessLine: line})
+			}
 			out = append(out, ConsentOrigin{Kind: kind})
 		}
 	}
 	return out
-}
-
-// 兼容未记录声明方的旧信封。未知来源保留当前业务线与全部外部业务线的约束。
-func (t TaintContext) legacyConsentLines() []string {
-	return append(OriginBusinessLines(t.Labels), "")
 }
 
 // BindConsentOrigins 固化尚未绑定的本地声明。转交时显式来源沿用原业务线。
@@ -51,18 +49,6 @@ func (t TaintContext) BindConsentOrigins(businessLine string) TaintContext {
 		}
 	}
 	return t
-}
-
-// BindLegacyConsentOrigins 只供回放没有通用同意来源的持久格式使用。
-func (t TaintContext) BindLegacyConsentOrigins(businessLine string) TaintContext {
-	var origins []ConsentOrigin
-	for _, kind := range ConsentKinds(t.Labels) {
-		for _, line := range t.legacyConsentLines() {
-			origins = append(origins, ConsentOrigin{Kind: kind, BusinessLine: line})
-		}
-	}
-	t.ConsentOrigins = origins
-	return t.BindConsentOrigins(businessLine)
 }
 
 // ValidConsentOrigins 检查持久来源与标签逐项匹配，每个声明方都必须是有效业务线标识。

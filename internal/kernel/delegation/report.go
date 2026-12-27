@@ -284,7 +284,7 @@ func (d *Delegator) result(ctx context.Context, sessionID, execID, effectID, tex
 func (d *Delegator) write(ctx context.Context, sessionID, execID, effectID, childExecID string, content []*v2.ContentBlock, isErr bool, copies []*v2.ArtifactCopied, labels ...string) error {
 	var span *tracing.Span
 	if d.Tracer.Enabled() {
-		span = d.Tracer.Start(tracing.ToolResult, tracing.Session(sessionID), tracing.Run(execID), tracing.Call(effectID),
+		span = d.Tracer.Start(tracing.ToolResult, tracing.Session(sessionID), tracing.Exec(execID), tracing.Call(effectID),
 			tracing.Kind(tracing.Delegation), tracing.LinkRun(childExecID))
 		ctx = span.Context(ctx)
 		defer span.End(tracing.Error)

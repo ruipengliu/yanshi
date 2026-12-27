@@ -39,12 +39,12 @@ func TestOutboxV2OutputEnvelopesSerialization(t *testing.T) {
 	delivered := outbox.Envelope{
 		EnvelopeID: outbox.ID("ses_v1_000_000_o", 1, outbox.OutputDelivered), BusinessLine: "demo", EndUser: "u1",
 		SessionID: "ses_v1_000_000_o", Seq: 1, Kind: outbox.OutputDelivered,
-		RunID: "exec-1", ProposalID: "prop-1", EffectID: "eff-1",
+		ExecID: "exec-1", ProposalID: "prop-1", EffectID: "eff-1",
 	}
 	blocked := outbox.Envelope{
 		EnvelopeID: outbox.ID("ses_v1_000_000_o", 2, outbox.OutputBlocked), BusinessLine: "demo", EndUser: "u1",
 		SessionID: "ses_v1_000_000_o", Seq: 2, Kind: outbox.OutputBlocked,
-		RunID: "exec-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
+		ExecID: "exec-2", ProposalID: "prop-2", EffectID: "eff-2", Reason: "moderation_blocked",
 	}
 	if err := store.Commit(context.Background(), []outbox.Envelope{delivered, blocked}, func() error { return nil }); err != nil {
 		t.Fatal(err)
@@ -56,11 +56,11 @@ func TestOutboxV2OutputEnvelopesSerialization(t *testing.T) {
 	}
 	var resp struct {
 		Events []struct {
-			EnvelopeID string `json:"envelope_id"`
+			EnvelopeID string `json:"envelopeId"`
 			Kind       string `json:"kind"`
-			ExecID     string `json:"exec_id"`
-			ProposalID string `json:"proposal_id"`
-			EffectID   string `json:"effect_id"`
+			ExecID     string `json:"execId"`
+			ProposalID string `json:"proposalId"`
+			EffectID   string `json:"effectId"`
 			Reason     string `json:"reason"`
 		} `json:"events"`
 	}
@@ -68,11 +68,11 @@ func TestOutboxV2OutputEnvelopesSerialization(t *testing.T) {
 		t.Fatalf("unmarshal failed: %v %s", err, body)
 	}
 	var matched []struct {
-		EnvelopeID string `json:"envelope_id"`
+		EnvelopeID string `json:"envelopeId"`
 		Kind       string `json:"kind"`
-		ExecID     string `json:"exec_id"`
-		ProposalID string `json:"proposal_id"`
-		EffectID   string `json:"effect_id"`
+		ExecID     string `json:"execId"`
+		ProposalID string `json:"proposalId"`
+		EffectID   string `json:"effectId"`
 		Reason     string `json:"reason"`
 	}
 	for _, ev := range resp.Events {

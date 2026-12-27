@@ -145,7 +145,7 @@ func TestExecutionV2EndToEndAndStepToken(t *testing.T) {
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			Intents:          []*v2.EffectIntent{makeOutputIntent(t, "reply-1", "user", "echo: ping-v2")},
 		}, nil
 	}), nil))
@@ -232,7 +232,7 @@ func TestExecutionV2EndToEndAndStepToken(t *testing.T) {
 	streamRec := &streamCancelRecorder{ResponseRecorder: httptest.NewRecorder(), onSecondFlush: cancelStream}
 	api.ServeHTTP(streamRec, streamReq)
 	body := streamRec.Body.String()
-	if !strings.Contains(body, `"output_delivered"`) || !strings.Contains(body, "prop-"+sub.ExecID) || !strings.Contains(body, `"execution_started"`) {
+	if !strings.Contains(body, `"outputDelivered"`) || !strings.Contains(body, "prop-"+sub.ExecID) || !strings.Contains(body, `"executionStarted"`) {
 		t.Fatalf("expected OutputDelivered and ExecutionStarted in SSE /stream, got:\n%s", body)
 	}
 }
@@ -246,7 +246,7 @@ type streamCancelRecorder struct {
 func (r *streamCancelRecorder) Flush() {
 	r.ResponseRecorder.Flush()
 	r.flushes++
-	if r.flushes >= 1 && strings.Contains(r.Body.String(), `"output_delivered"`) && r.onSecondFlush != nil {
+	if r.flushes >= 1 && strings.Contains(r.Body.String(), `"outputDelivered"`) && r.onSecondFlush != nil {
 		r.onSecondFlush()
 	}
 }
@@ -274,7 +274,7 @@ func TestExecutionV2StartSeqCaps8MiBWindow(t *testing.T) {
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	})
 	hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -355,7 +355,7 @@ func TestExecutionV2BarrierExhaustionAndRollover(t *testing.T) {
 				ExpectedStateRev: req.GetStateRev(),
 				ConsumedSeq:      req.GetFactsThrough(),
 				Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			}, nil
 		}
 		// Run 1 每次决策期间都注入新 Steered 插话，触发连续 COMMIT_BARRIER_NO_UNCONSUMED_FACTS 冲突。
@@ -370,7 +370,7 @@ func TestExecutionV2BarrierExhaustionAndRollover(t *testing.T) {
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	})
 	hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -441,7 +441,7 @@ func TestExecutionV2MultiBusinessLineIsolation(t *testing.T) {
 			ProposalId: "p-a-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 			ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	})
 	muxB := v2DecideMux(func(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
@@ -450,7 +450,7 @@ func TestExecutionV2MultiBusinessLineIsolation(t *testing.T) {
 			ProposalId: "p-b-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 			ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	})
 	hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -526,7 +526,7 @@ func TestExecutionV2InterruptDuringDecideFencesTokenAndLateProposal(t *testing.T
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	})
 	hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -577,7 +577,7 @@ func TestExecutionV2InterruptDuringDecideFencesTokenAndLateProposal(t *testing.T
 		ExpectedStateRev: req.GetStateRev(),
 		ConsumedSeq:      req.GetFactsThrough(),
 		Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}
 	if _, err := core.Service.SubmitProposal(t.Context(), sid, lateProposal, nil); !errors.Is(err, service.ErrConflict) {
 		t.Fatalf("expected late proposal rejected with ErrConflict, got %v", err)
@@ -609,7 +609,7 @@ func TestExecutionV2InterruptCancelsPendingEffects(t *testing.T) {
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			Intents:          []*v2.EffectIntent{outputIntent},
 		}, nil
 	})
@@ -713,7 +713,7 @@ func TestExecutionV2RedoCreatesNewExecutionAndFiltersHistory(t *testing.T) {
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	})
 	hc := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -823,7 +823,7 @@ func TestExecutionV2SessionClosedAndDeletionStopWakeup(t *testing.T) {
 			ExpectedStateRev: req.GetStateRev(),
 			ConsumedSeq:      req.GetFactsThrough(),
 			Barrier:          v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control:          &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+			Control:          &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 			Intents:          []*v2.EffectIntent{capIntent},
 		}, nil
 	})
@@ -887,7 +887,7 @@ func TestExecutionV2SessionClosedAndDeletionStopWakeup(t *testing.T) {
 	if _, err := core.Service.SubmitProposal(t.Context(), sid, &v2.Proposal{
 		ProposalId: "after-close", ExecId: sub.ExecID, ExecEpoch: 1, ExpectedStateRev: 1, ConsumedSeq: closedSt.Seq,
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-		Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 	}, nil); !errors.Is(err, service.ErrConflict) {
 		t.Fatalf("expected ErrConflict submitting proposal on closed session, got %v", err)
 	}
@@ -950,7 +950,7 @@ func TestExecutionV2OutputRejectsInvalidSafetyProjection(t *testing.T) {
 			prop := &v2.Proposal{
 				ProposalId: "p-" + name, ExecId: "r1", ExecEpoch: 1, ExpectedStateRev: 0, ConsumedSeq: st.Seq,
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				Intents: []*v2.EffectIntent{intent},
 			}
 			if _, err := core.Service.SubmitProposal(t.Context(), sid, prop, nil); err == nil {
@@ -976,7 +976,7 @@ func TestExecutionV2OutputModerationBlockAndUnavailableRetry(t *testing.T) {
 				ProposalId: "prop-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				Intents: []*v2.EffectIntent{outputIntent},
 			}, nil
 		})
@@ -1066,7 +1066,7 @@ func TestExecutionV2OutputModerationBlockAndUnavailableRetry(t *testing.T) {
 				ProposalId: fmt.Sprintf("prop-%s-%d", req.GetExecId(), n), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				Intents: []*v2.EffectIntent{makeOutputIntent(t, "reply-ok", "user", "safe recovered reply")},
 			}, nil
 		})
@@ -1138,7 +1138,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 				ProposalId: "prop-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 				Intents: []*v2.EffectIntent{intent},
 			}, nil
 		})
@@ -1192,7 +1192,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 			ProposalId: "prop-reserved-active", ExecId: sub2.ExecID, ExecEpoch: 1,
 			ExpectedStateRev: st2.Executions.Get(sub2.ExecID).StateRev, ConsumedSeq: st2.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			Intents: []*v2.EffectIntent{badIntent},
 		}, nil)
 		if !errors.Is(err, service.ErrInvalid) {
@@ -1232,7 +1232,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 			ProposalId: "prop-revoked-s1", ExecId: sub.ExecID, ExecEpoch: 1,
 			ExpectedStateRev: st.Executions.Get(sub.ExecID).StateRev, ConsumedSeq: st.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			Intents: []*v2.EffectIntent{intent},
 		}, nil)
 		if !errors.Is(err, policy.ErrDenied) {
@@ -1264,7 +1264,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 				ProposalId: "prop-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 				Intents: []*v2.EffectIntent{intent},
 			}, nil
 		})
@@ -1306,7 +1306,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 			ProposalId: "prop-" + sub.ExecID, ExecId: sub.ExecID, ExecEpoch: 1,
 			ExpectedStateRev: st0.Executions.Get(sub.ExecID).StateRev, ConsumedSeq: st0.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			Intents: []*v2.EffectIntent{intent},
 		}, nil)
 		executionMust(t, err)
@@ -1374,7 +1374,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 				ProposalId: "prop-" + req.GetExecId(), ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 				ExpectedStateRev: req.GetStateRev(), ConsumedSeq: req.GetFactsThrough(),
 				Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-				Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_WAIT_EFFECTS},
+				Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_WAIT_EFFECTS},
 				Intents: []*v2.EffectIntent{intent},
 			}, nil
 		})
@@ -1417,7 +1417,7 @@ func TestExecutionV2EffectSourceDependenciesAndTwoStageRevocation(t *testing.T) 
 			ProposalId: "prop-" + subB.ExecID, ExecId: subB.ExecID, ExecEpoch: 1,
 			ExpectedStateRev: stB0.Executions.Get(subB.ExecID).StateRev, ConsumedSeq: stB0.Seq,
 			Barrier: v2.CommitBarrier_COMMIT_BARRIER_NO_UNCONSUMED_FACTS,
-			Control: &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 			Intents: []*v2.EffectIntent{intentB},
 		}, nil)
 		executionMust(t, err)

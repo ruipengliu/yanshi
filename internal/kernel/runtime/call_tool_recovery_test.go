@@ -92,7 +92,7 @@ func TestCallToolRecoveryPreservesActiveExecution(t *testing.T) {
 		return &v2.Proposal{
 			ProposalId: "p1", ExecId: req.GetExecId(), ExecEpoch: req.GetExecEpoch(),
 			ConsumedSeq: req.GetFactsThrough(),
-			Control:     &v2.WaitOrDone{Kind: v2.WaitOrDoneKind_WAIT_OR_DONE_KIND_DONE},
+			Control:     &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE},
 		}, nil
 	}}
 	execSvc := fakeExecService{

@@ -167,8 +167,6 @@ func TestControlledDispatchInvalidValues(t *testing.T) {
 	}
 	for name, mutate := range map[string]func(*ControlledDispatch){
 		"version":              func(d *ControlledDispatch) { d.ProtocolVersion = 2 },
-		"legacy proof":         func(d *ControlledDispatch) { d.Request.CapabilityProof = "proof" },
-		"legacy ref":           func(d *ControlledDispatch) { d.Request.ImmutableCommandRef = "ref" },
 		"short params":         func(d *ControlledDispatch) { d.Request.ParamsSha256 = "a" },
 		"uppercase params":     func(d *ControlledDispatch) { d.Request.ParamsSha256 = strings.Repeat("A", 64) },
 		"short projection":     func(d *ControlledDispatch) { d.Command.ProjectionSha256 = "abcd" },
@@ -226,10 +224,11 @@ func TestExecutionCheckInvalidResponse(t *testing.T) {
 }
 
 func TestDecodeInboxItemProto(t *testing.T) {
-	legacy := &InboxItem{Item: &InboxItem_LegacyInvoke{LegacyInvoke: &Invoke{CallId: "old"}}}
+	direct := &InboxItem{Item: &InboxItem_Invoke{Invoke: &Invoke{CallId: "old"}}}
 	call := &ControlledInvoke{CallId: "new", Dispatch: dispatchFixture()}
 	controlled := &InboxItem{Item: &InboxItem_ControlledInvoke{ControlledInvoke: call}}
-	for _, item := range []*InboxItem{legacy, controlled} {
+	forget := &InboxItem{Item: &InboxItem_ForgetSession{ForgetSession: &ForgetSession{CallId: "forget_s1", SessionId: "s1"}}}
+	for _, item := range []*InboxItem{direct, controlled, forget} {
 		raw := marshalWire(t, item)
 		got, err := DecodeInboxItemProto(raw)
 		if err != nil || !proto.Equal(got, item) {
@@ -238,9 +237,14 @@ func TestDecodeInboxItemProto(t *testing.T) {
 		requireRejected(t, append(raw, raw...), DecodeInboxItemProto)
 	}
 	requireRejected(t, nil, DecodeInboxItemProto)
-	requireRejected(t, append(marshalWire(t, legacy), marshalWire(t, controlled)...), DecodeInboxItemProto)
-	legacy.GetLegacyInvoke().Deadline = &timestamppb.Timestamp{Nanos: -1}
-	requireRejected(t, marshalWire(t, legacy), DecodeInboxItemProto)
+	requireRejected(t, append(marshalWire(t, direct), marshalWire(t, controlled)...), DecodeInboxItemProto)
+	direct.GetInvoke().Deadline = &timestamppb.Timestamp{Nanos: -1}
+	requireRejected(t, marshalWire(t, direct), DecodeInboxItemProto)
+	forget.GetForgetSession().SessionId = ""
+	requireRejected(t, marshalWire(t, forget), DecodeInboxItemProto)
+	forget.GetForgetSession().SessionId = "s1"
+	forget.GetForgetSession().CallId = ""
+	requireRejected(t, marshalWire(t, forget), DecodeInboxItemProto)
 	call.CallId = ""
 	requireRejected(t, marshalWire(t, controlled), DecodeInboxItemProto)
 	call.CallId = "new"
@@ -304,33 +308,33 @@ func TestDispatchWireRepeatedFields(t *testing.T) {
 	versions := &DispatchFeatures{SupportedVersions: []uint32{1, 300}}
 	var got DispatchFeatures
 	mixed := append(marshalWire(t, versions), wireVarint(1, 2)...)
-	if err := unmarshalDispatchProto(mixed, &got); err != nil || !proto.Equal(&got, &DispatchFeatures{SupportedVersions: []uint32{1, 300, 2}}) {
+	if err := unmarshalContractProto(mixed, &got); err != nil || !proto.Equal(&got, &DispatchFeatures{SupportedVersions: []uint32{1, 300, 2}}) {
 		t.Fatalf("mixed packed and unpacked versions: %v, %v", &got, err)
 	}
 	for _, packed := range [][]byte{{0x80}, protowire.AppendVarint([]byte{1}, 1<<32)} {
-		if err := unmarshalDispatchProto(wireBytes(1, packed), &got); err == nil {
+		if err := unmarshalContractProto(wireBytes(1, packed), &got); err == nil {
 			t.Fatal("accepted malformed packed values")
 		}
 	}
 	spec := &AdapterCapabilitySpec{OptionalMeta: map[string]string{"a": "1", "b": "2"}}
 	var result AdapterCapabilitySpec
-	if err := unmarshalDispatchProto(marshalWire(t, spec), &result); err != nil || !proto.Equal(&result, spec) {
+	if err := unmarshalContractProto(marshalWire(t, spec), &result); err != nil || !proto.Equal(&result, spec) {
 		t.Fatalf("map round trip: %v, %v", &result, err)
 	}
 	for _, n := range []protowire.Number{1, 2} {
 		entry := append(wireBytes(n, []byte("a")), wireBytes(n, []byte("b"))...)
-		if err := unmarshalDispatchProto(wireBytes(10, entry), &result); err == nil {
+		if err := unmarshalContractProto(wireBytes(10, entry), &result); err == nil {
 			t.Fatal("accepted duplicate map entry field")
 		}
 	}
-	if err := unmarshalDispatchProto(wireVarint(4, 99), &result); err == nil {
+	if err := unmarshalContractProto(wireVarint(4, 99), &result); err == nil {
 		t.Fatal("accepted unknown enum")
 	}
-	// 旧入口仍按 protobuf 原规则合并重复字段。
+	// 严格解码同样拒绝能力声明中的重复标量字段。
 	spec.CapabilityId, spec.CapabilityVersion, spec.CanonicalizerVersion = "old", "v1", "jcs"
 	raw := append(marshalWire(t, spec), wireBytes(1, []byte("new"))...)
-	if decoded, err := DecodeAdapterCapabilitySpecProto(raw); err != nil || decoded.CapabilityId != "new" {
-		t.Fatalf("legacy merge: %v, %v", decoded, err)
+	if _, err := DecodeAdapterCapabilitySpecProto(raw); err == nil {
+		t.Fatal("accepted duplicate scalar field in capability spec")
 	}
 }
 
