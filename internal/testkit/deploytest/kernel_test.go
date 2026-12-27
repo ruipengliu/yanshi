@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ruipengliu/yanshi/api/jcs"
@@ -44,6 +45,7 @@ import (
 const businessLine = "deploytest"
 
 type environment struct {
+	move                  *moveReport
 	t                     *testing.T
 	ctx                   context.Context
 	root                  string
@@ -168,14 +170,14 @@ func drillProposal(_ context.Context, req *v2.DecideRequest) (*v2.Proposal, erro
 	}, nil
 }
 
-func newKernel(t *testing.T, dsns []string) *environment {
+func newKernel(t *testing.T, dsns []string, move *moveReport) *environment {
 	t.Helper()
 	root, err := filepath.Abs("../../..")
 	must(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	e := &environment{
-		t: t, ctx: ctx, root: root, endUser: "drill-user", effects: newEffectProbe(t),
+		t: t, ctx: ctx, root: root, move: move, endUser: "drill-user", effects: newEffectProbe(t),
 		shardProxies: map[int]*tcpProxy{}, shardPools: map[int]*pgxpool.Pool{}, shardNotifiers: map[int]*pg.Notifier{},
 	}
 	e.decider = newDrillDecider(t)
@@ -196,7 +198,11 @@ func newKernel(t *testing.T, dsns []string) *environment {
 
 	for id, dsn := range dsns {
 		proxy, endpoint := newTCPProxy(t, dsn)
-		pool, notifier := pgtest.FreshAt(t, endpoint)
+		var tracer pgx.QueryTracer
+		if move != nil && id == move.Shard {
+			tracer = &move.timings
+		}
+		pool, notifier := pgtest.FreshAtTraced(t, endpoint, tracer)
 		e.shardPools[id], e.shardNotifiers[id], e.shardProxies[id] = pool, notifier, proxy
 	}
 	e.kernelPool = e.shardPools[0]

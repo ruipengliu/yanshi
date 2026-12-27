@@ -882,18 +882,18 @@ func (f failAppendLog) Delete(ctx context.Context, sid string) error {
 	return f.Log.Delete(ctx, sid)
 }
 
-func (f failAppendLog) Append(ctx context.Context, sid string, seq uint64, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (f failAppendLog) Append(ctx context.Context, scope lifecycle.Scope, seq uint64, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if f.fail.Load() {
 		return 0, errors.New("injected append failure")
 	}
-	return f.Log.Append(ctx, sid, seq, out, events...)
+	return f.Log.Append(ctx, scope, seq, out, events...)
 }
 
-func (f failAppendLog) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (f failAppendLog) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, out []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if f.fail.Load() {
 		return 0, errors.New("injected append failure")
 	}
-	return f.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, out, events...)
+	return f.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, out, events...)
 }
 
 type riskHookFunc func(context.Context, policy.DisclosureRequest, policy.DisclosureDecision) (policy.DisclosureDecision, error)

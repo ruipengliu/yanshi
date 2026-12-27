@@ -153,6 +153,13 @@ func (r *storeRouter) executionTx(base *session.Store) service.ExecutionTransact
 		if err != nil {
 			return err
 		}
+		if scope.EndUser == "" {
+			// 归属库可能与会话库分离，先从创建事件定位，事务内再用实际投影比对。
+			scope, err = service.SessionScope(ctx, part.Log, sid)
+			if err != nil {
+				return err
+			}
+		}
 		local, blocked, err := r.localScope(ctx, part, scope)
 		if err != nil {
 			return err
@@ -344,8 +351,8 @@ type trackedExecutionWake struct {
 	woke *bool
 }
 
-func (w trackedExecutionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	head, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
+func (w trackedExecutionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	head, err := w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 	if err == nil {
 		*w.woke = true
 	}

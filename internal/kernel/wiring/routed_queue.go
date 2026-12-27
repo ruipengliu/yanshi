@@ -10,6 +10,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
@@ -372,16 +373,16 @@ type routedWakingWithQueue struct {
 
 var _ eventlog.WakingLog = routedWakingWithQueue{}
 
-func (x routedWakingWithQueue) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	ctx, cancel := x.r.attempt(ctx)
-	defer cancel()
-	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
-	if err != nil {
-		return 0, err
-	}
-	head, err := s.Waking.AppendAndEnqueue(ctx, sessionID, expectedSeq, wake, envelopes, events...)
-	if err == nil {
-		x.queue.remember(sessionID, false)
+func (x routedWakingWithQueue) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	head, blocked, err := withVisibleOwner(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (uint64, bool, error) {
+		head, err := s.Waking.AppendAndEnqueue(ctx, local, expectedSeq, wake, envelopes, events...)
+		if err == nil {
+			x.queue.remember(local.SessionID, false)
+		}
+		return head, false, err
+	})
+	if blocked {
+		return 0, eventlog.ErrGone
 	}
 	return head, err
 }

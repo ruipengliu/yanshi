@@ -9,6 +9,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -50,7 +51,7 @@ func TestQueuedDraftBeforeCommit(t *testing.T) {
 			log := memlog.New()
 			events := append([]*v2.Event{{Payload: &v2.Event_ExecutionStarted{ExecutionStarted: &v2.ExecutionStarted{ExecId: run, BizVersion: "v1", ExecEpoch: 1}}}}, tc.events...)
 			events = append(events, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}})
-			if _, err := log.Append(ctx, sid, 0, nil, events...); err != nil {
+			if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, events...); err != nil {
 				t.Fatal(err)
 			}
 			bus := bufferedLive{deltas: make(chan live.Delta, 8)}

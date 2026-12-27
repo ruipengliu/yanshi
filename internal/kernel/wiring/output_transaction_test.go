@@ -40,7 +40,7 @@ func TestOutputAppendRollback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = stores.Log.Append(ctx, sid, 0, nil, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: "user"}}})
+			_, err = stores.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: "user"}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -62,7 +62,7 @@ func TestOutputAppendRollback(t *testing.T) {
 					if _, err := x.Effects.CompleteOutput(ctx, before, effect.VerifiedApproval{}, "receipt"); err != nil {
 						return err
 					}
-					_, err := x.Store.Log.Append(ctx, sid, seq, nil, &v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{EffectId: key.EffectID}}})
+					_, err := x.Store.Log.Append(ctx, lifecycle.SessionOnly(sid), seq, nil, &v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{EffectId: key.EffectID}}})
 					return err
 				})
 			}

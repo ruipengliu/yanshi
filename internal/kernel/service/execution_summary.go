@@ -176,16 +176,11 @@ func (s *Service) precheckProposalSummaries(ctx context.Context, sid string, pro
 	if len(sources) == 0 {
 		return nil
 	}
-	// 归属在创建事件中不可变。读取首条事件即可，预查无需加载或写入投影快照。
-	events, err := s.Store.Log.Read(ctx, sid, 0, 1)
+	scope, err := SessionScope(ctx, s.Store.Log, sid)
 	if err != nil {
 		return err
 	}
-	if len(events) == 0 || events[0].GetSessionCreated() == nil {
-		return ErrNotFound
-	}
-	created := events[0].GetSessionCreated()
-	return executionSummaryError(summary.CheckSources(ctx, s.RevocationChecker, created.GetBusinessLine(), created.GetEndUser(), sources))
+	return executionSummaryError(summary.CheckSources(ctx, s.RevocationChecker, scope.BusinessLine, scope.EndUser, sources))
 }
 
 func (s *Service) recordProposalSummaries(ctx context.Context, store summary.Store, st *session.State, exec *session.Execution,

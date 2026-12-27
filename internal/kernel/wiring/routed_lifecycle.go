@@ -79,6 +79,9 @@ var _ lifecycle.Deletions = routedDeletions{}
 
 // localScope 只把当前分片拥有的身份交给同库联合查询，异库用户须先在归属库通过校验。
 func (r *storeRouter) localScope(ctx context.Context, part *Stores, scope lifecycle.Scope) (lifecycle.Scope, bool, error) {
+	if err := scope.Validate(); err != nil {
+		return lifecycle.Scope{}, false, err
+	}
 	if scope.EndUser == "" {
 		return scope, false, nil
 	}
@@ -90,9 +93,9 @@ func (r *storeRouter) localScope(ctx context.Context, part *Stores, scope lifecy
 	return lifecycle.Scope{SessionID: scope.SessionID}, blocked, err
 }
 
-// readVisible 在会话库返回前后检查异库用户。任一检查失效时丢弃整个结果。
+// withVisibleOwner 在会话库操作前后检查异库用户。任一检查失效时都不返回结果。
 // 同库路径由本地存储一次完成，跨库检查不冒充全局原子快照。
-func readVisible[T any](ctx context.Context, r *storeRouter, scope lifecycle.Scope,
+func withVisibleOwner[T any](ctx context.Context, r *storeRouter, scope lifecycle.Scope,
 	read func(context.Context, *Stores, lifecycle.Scope) (T, bool, error)) (T, bool, error) {
 	return routePair(ctx, r, shard.SessionData, scope.SessionID, func(ctx context.Context, s *Stores) (T, bool, error) {
 		var zero T
@@ -114,7 +117,7 @@ func readVisible[T any](ctx context.Context, r *storeRouter, scope lifecycle.Sco
 }
 
 func (x routedDeletions) Blocked(ctx context.Context, scope lifecycle.Scope) (bool, error) {
-	_, blocked, err := readVisible(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (struct{}, bool, error) {
+	_, blocked, err := withVisibleOwner(ctx, x.r, scope, func(ctx context.Context, s *Stores, local lifecycle.Scope) (struct{}, bool, error) {
 		gone, err := lifecycle.Blocked(ctx, s.Deletions, local)
 		return struct{}{}, gone, err
 	})

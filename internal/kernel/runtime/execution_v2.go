@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 )
 
 // ExecutionLoop 是单个外部 v2 Decider 的调用契约。
@@ -128,7 +129,7 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 	}
 
 	var proposal *v2.Proposal
-	var deciderCalled bool
+	var deciderCalled, disclosureFailed bool
 	err = w.during(ctx, exec, func(opCtx context.Context) error {
 		if hasGeneration {
 			stream := draft
@@ -174,6 +175,9 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		if err := opCtx.Err(); err != nil {
 			return err
 		}
+		if w.leaseExpired() {
+			return errSuperseded
+		}
 		callCtx := opCtx
 		if timeout := loop.Timeout(); timeout > 0 {
 			var cancel context.CancelFunc
@@ -188,52 +192,30 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		}
 		replyPolicy := w.st.DisclosureRequest(policy.ExitReplyArtifact, w.st.Created.GetEndUser())
 		replyPolicy.Local = true
-		buffered := w.cfg.Policy != nil && needsStreamBuffer(replyPolicy.Labels)
+		disclosure := streamDisclosure{req: replyPolicy, evaluator: w.disclosureEvaluator(), clock: w.cfg.Store.Clock, buffered: needsStreamBuffer(replyPolicy.Labels)}
+		defer disclosure.close()
 		streamCtx, cancelStream := context.WithCancel(callCtx)
 		defer cancelStream()
 		var disclosureErr error
-		var authWatch policy.AuthorityWatch
-		defer func() {
-			if authWatch.Stop != nil {
-				authWatch.Stop()
-			}
-		}()
-		var authChecked bool
-		var authExpiry time.Time
-		var nextAuthRecheck time.Time
-		const streamAuthorityLease = 2 * time.Second
 		onDelta := func(d decider.DraftDelta) {
-			if buffered || disclosureErr != nil || streamCtx.Err() != nil {
+			if disclosureErr != nil || streamCtx.Err() != nil {
 				return
 			}
-			if w.cfg.Policy != nil && replyPolicy.Restricted() {
-				now := w.now()
-				needCheck := !authChecked ||
-					!authWatch.Trusted ||
-					(authWatch.Poll != nil && authWatch.Poll()) ||
-					(!authExpiry.IsZero() && !now.Before(authExpiry)) ||
-					!now.Before(nextAuthRecheck)
-				if needCheck {
-					evaluator := w.disclosureEvaluator()
-					if !authChecked {
-						// 先订阅后核验，避免订阅与首次权威查库之间漏掉撤回信号。
-						authWatch = evaluator.WatchStream(streamCtx, replyPolicy)
-					}
-					decision, dErr := evaluator.AuthorizeDisclosure(streamCtx, replyPolicy)
-					if dErr != nil || decision.Decision != policy.Allow {
-						disclosureErr = errors.Join(policy.ErrDenied, dErr)
-						w.cancelGeneration(draft, "disclosure")
-						cancelStream()
-						return
-					}
-					if needsStreamBuffer(decision.Labels) {
-						buffered = true
-						return
-					}
-					authChecked = true
-					authExpiry = earliestDisclosureExpiry(replyPolicy)
-					nextAuthRecheck = now.Add(streamAuthorityLease)
-				}
+			allow, err := disclosure.allow(streamCtx)
+			if err != nil {
+				disclosureErr = err
+				w.cancelGeneration(draft, "disclosure")
+				cancelStream()
+				return
+			}
+			if w.leaseExpired() {
+				disclosureErr = errSuperseded
+				w.cancelGeneration(draft, "interrupted")
+				cancelStream()
+				return
+			}
+			if !allow || streamCtx.Err() != nil {
+				return
 			}
 			draft.ChunkSeq++
 			end.ChunkSeq = draft.ChunkSeq + 1
@@ -243,25 +225,35 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		var callErr error
 		proposal, callErr = streamingLoop.DecideStream(streamCtx, req, onDelta)
 		if disclosureErr != nil {
+			disclosureFailed = true
 			return disclosureErr
 		}
 		return callErr
 	})
+	if errors.Is(err, workqueue.ErrLeaseLost) {
+		w.drop()
+		return nil
+	}
+	if w.dropExpired() {
+		if hasGeneration && draft.ChunkSeq > 0 && !disclosureFailed {
+			w.cancelGeneration(draft, "interrupted")
+		}
+		return nil
+	}
 	if errors.Is(err, errSuperseded) || (!deciderCalled && errors.Is(err, eventlog.ErrConflict)) {
 		// 通知可能滞后，不能用旧日志头提示重复尝试相同投影。
 		w.st = nil
 		return nil
 	}
 	if errors.Is(err, session.ErrGone) {
-		w.drop()
-		return nil
+		return w.releaseAfterGone(ctx)
 	}
 	if errors.Is(err, policy.ErrDenied) {
 		return w.failExecution(ctx, exec, "disclosure_denied")
 	}
 	if err != nil {
 		// 构造请求或披露复查失败不消耗 Decider 调用重试次数。
-		if !deciderCalled {
+		if !deciderCalled || disclosureFailed {
 			return err
 		}
 		w.modelErrors++
@@ -289,8 +281,15 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 }
 
 func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, proposal *v2.Proposal, retries int) error {
+	if w.dropExpired() {
+		return nil
+	}
 	before := w.st.Seq
 	resp, committed, err := w.cfg.ExecutionService.SubmitProposalWithState(ctx, w.st, proposal)
+	// 提案可能已提交。交由接管者按日志和提案回执恢复，旧持有者不再补写或启动派发。
+	if w.dropExpired() {
+		return nil
+	}
 	if resp != nil && resp.GetStatus() == v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT &&
 		resp.GetRejectionCode() == "unconsumed_facts" {
 		w.pending = nil
@@ -339,6 +338,9 @@ func (w *Worker) commitDecision(ctx context.Context, exec *session.Execution, pr
 }
 
 func (w *Worker) dispatchPendingEffect(ctx context.Context, execID string, fresh *service.CommittedProposal) (bool, error) {
+	if w.dropExpired() {
+		return true, nil
+	}
 	handled, committed, err := w.cfg.ExecutionService.DispatchPendingEffectWithEvents(ctx, w.st, execID, fresh)
 	if errors.Is(err, moderation.ErrUnavailable) {
 		return true, w.park(ctx, w.now().Add(w.cfg.ModerationRetry))
@@ -410,13 +412,15 @@ func (w *Worker) exhaustBarrier(ctx context.Context, exec *session.Execution) er
 				}},
 			})
 		}
+		if w.leaseExpired() {
+			return session.Decision{}, nil
+		}
 		committed = true
-		return session.Decision{Events: events}, nil
+		return session.Decision{RequireLive: true, Events: events}, nil
 	})
 	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
 	if errors.Is(err, session.ErrGone) {
-		w.drop()
-		return nil
+		return w.releaseAfterGone(ctx)
 	}
 	if err != nil {
 		return err

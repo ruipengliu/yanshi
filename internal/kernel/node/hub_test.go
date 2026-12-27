@@ -129,11 +129,11 @@ func TestLateResultAcknowledgment(t *testing.T) {
 	}
 }
 
-func (l *downLog) AppendAndEnqueue(ctx context.Context, sid string, expected uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l *downLog) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expected uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if l.down {
 		return 0, errors.New("database unavailable")
 	}
-	return l.WakingLog.AppendAndEnqueue(ctx, sid, expected, wake, envelopes, events...)
+	return l.WakingLog.AppendAndEnqueue(ctx, scope, expected, wake, envelopes, events...)
 }
 
 // 结果没有写入日志时不能确认：Inbox 保留调用，设备重连后从账本重新返回，结果最终写入。

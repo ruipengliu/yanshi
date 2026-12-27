@@ -38,12 +38,12 @@ type executionConflict struct {
 	active bool
 }
 
-func (w *executionConflict) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *executionConflict) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if w.active {
 		// 让底层日志自行裁决旧游标，PG 也会尝试搬移已停放的队列项。
 		seq--
 	}
-	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
+	return w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 }
 
 func TestSummaryExecutionTransaction(t *testing.T) {

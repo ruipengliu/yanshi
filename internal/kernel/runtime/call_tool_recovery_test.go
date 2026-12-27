@@ -249,7 +249,7 @@ func TestSettledAndOldCallToolsKeepIdleWorkerOffLog(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			w.lease, w.st, w.renewed = lease, st, clk.Now()
+			w.lease, w.st = lease, st
 			log.reads = 0
 			if did, err := w.Step(ctx); !did || err != nil || log.reads != 0 || recoveries != 0 {
 				t.Fatalf("idle step read log %d times, entered recovery %d times: did=%t err=%v", log.reads, recoveries, did, err)

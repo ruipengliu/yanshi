@@ -145,8 +145,7 @@ type Worker struct {
 	cfg             Config
 	lease           *workqueue.Lease
 	st              *session.State
-	renewedMu       sync.Mutex
-	renewed         time.Time
+	expiryMu        sync.Mutex
 	claimStart      time.Time
 	execID          string
 	execEpoch       uint64
@@ -182,19 +181,6 @@ func New(cfg Config) *Worker {
 func (w *Worker) ID() string { return w.cfg.ID }
 
 func (w *Worker) now() time.Time { return w.cfg.Store.Clock.Now() }
-
-func (w *Worker) setRenewed(t time.Time) {
-	w.renewedMu.Lock()
-	w.renewed = t
-	w.renewedMu.Unlock()
-}
-
-func (w *Worker) lastRenewed() time.Time {
-	w.renewedMu.Lock()
-	t := w.renewed
-	w.renewedMu.Unlock()
-	return t
-}
 
 // Run 持续执行 Step 直到 ctx 结束，然后优雅停机移交租约。
 func (w *Worker) Run(ctx context.Context) {
@@ -272,7 +258,6 @@ func (w *Worker) claim(ctx context.Context) (bool, error) {
 	metrics.QueueWait.WithLabelValues("sessions", l.Class.Priority.String()).Observe(l.Waited.Seconds())
 	w.drop()
 	w.lease, w.claimStart = l, claimStart
-	w.setRenewed(w.now())
 	return true, nil
 }
 
@@ -282,7 +267,7 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		if did, err := w.claim(ctx); !did || err != nil {
 			return did, err
 		}
-	} else if w.now().Sub(w.lastRenewed()) >= w.cfg.LeaseTTL/3 {
+	} else if w.lease.Expires.Sub(w.now()) <= w.cfg.LeaseTTL-w.cfg.LeaseTTL/3 {
 		if err := w.cfg.Queue.Renew(ctx, w.lease, w.cfg.LeaseTTL); err != nil {
 			w.drop()
 			if errors.Is(err, workqueue.ErrLeaseLost) {
@@ -290,14 +275,13 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 			}
 			return false, err
 		}
-		w.setRenewed(w.now())
 	}
 	claimStart := w.claimStart
 	w.claimStart = time.Time{}
 
 	if w.st == nil {
 		start := time.Now()
-		st, err := w.cfg.Store.Load(ctx, w.lease.SessionID)
+		st, err := w.cfg.Store.LoadLive(ctx, w.lease.SessionID, w.cfg.Store.Deletions)
 		if err == nil {
 			metrics.SessionLoad.WithLabelValues().Observe(metrics.Since(start))
 			w.st = st
@@ -326,6 +310,9 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 			return w.readFailure(ctx, err)
 		}
 	}
+	if w.dropExpired() {
+		return true, nil
+	}
 	w.observeAttempt()
 
 	if changed, err := w.recoverCallTools(ctx); changed || err != nil {
@@ -351,8 +338,7 @@ func (w *Worker) Step(ctx context.Context) (bool, error) {
 		if open := w.st.OpenSchedules(); w.cfg.Schedules != nil && len(open) > 0 && !open[0].NextDue.After(w.now()) {
 			err := w.cfg.Schedules.FireSchedule(ctx, w.st, open[0].Created.GetScheduleId())
 			if errors.Is(err, session.ErrGone) {
-				w.drop()
-				return true, nil
+				return true, w.releaseAfterGone(ctx)
 			}
 			if errors.Is(err, policy.ErrDenied) {
 				return true, nil
@@ -443,8 +429,7 @@ func (w *Worker) recoverCallTools(ctx context.Context) (bool, error) {
 	sid := w.st.SessionID
 	changed, err := w.cfg.RecoverCallTools(ctx, w.st)
 	if errors.Is(err, session.ErrGone) {
-		w.drop()
-		return true, nil
+		return true, w.releaseAfterGone(ctx)
 	}
 	w.callToolRetryAt = time.Time{}
 	if changed {

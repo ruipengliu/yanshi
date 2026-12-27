@@ -97,9 +97,9 @@ type Wake struct {
 	Admission
 }
 
-func (w Wake) Validate(events int) error {
-	if w.MaxReady < 0 || w.MaxActivePerUser < 0 || w.Enabled() && events == 0 {
-		return errors.New("workqueue: invalid admission limit or missing events")
+func (w Wake) Validate() error {
+	if w.MaxReady < 0 || w.MaxActivePerUser < 0 {
+		return errors.New("workqueue: invalid admission limit")
 	}
 	if (w.MaxActivePerUser > 0) != (w.UserTag != (UserTag{})) {
 		return errors.New("workqueue: user limit and tag must be set together")

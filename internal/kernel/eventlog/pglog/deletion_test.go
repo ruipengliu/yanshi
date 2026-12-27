@@ -10,7 +10,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/pg/pgtest"
@@ -37,7 +40,7 @@ func TestDeletionWaitsForSessionCommit(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			sid := deletingSession + path
 			blocked := func(ctx context.Context, tx pgx.Tx) error {
-				if _, err := log.Append(pg.WithTx(ctx, pool, tx), sid, 0, nil, &v2.Event{Id: "event"}); err != nil {
+				if _, err := log.Append(pg.WithTx(ctx, pool, tx), lifecycle.SessionOnly(sid), 0, nil, &v2.Event{Id: "event"}); err != nil {
 					return err
 				}
 				if err := mark(sid + "2"); err != nil {
@@ -85,7 +88,7 @@ func TestAppendRechecksAfterWaitingForDeletion(t *testing.T) {
 	pid := writer.Conn().PgConn().PID()
 	done := make(chan error, 1)
 	go func() {
-		_, err := log.Append(pg.WithTx(ctx, pool, writer), deletingSession, 0, nil, &v2.Event{Id: "late"})
+		_, err := log.Append(pg.WithTx(ctx, pool, writer), lifecycle.SessionOnly(deletingSession), 0, nil, &v2.Event{Id: "late"})
 		if err == nil {
 			err = writer.Commit(ctx)
 		} else {
@@ -111,10 +114,69 @@ func TestAppendRechecksAfterWaitingForDeletion(t *testing.T) {
 	if err := <-done; !errors.Is(err, session.ErrGone) {
 		t.Fatalf("late append = %v, want gone", err)
 	}
-	if _, err := log.Append(ctx, deletingSession, 0, nil, &v2.Event{Id: "late"}); !errors.Is(err, session.ErrGone) {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly(deletingSession), 0, nil, &v2.Event{Id: "late"}); !errors.Is(err, session.ErrGone) {
 		t.Fatalf("standalone append = %v, want gone", err)
 	}
 	if events, err := log.Read(ctx, deletingSession, 0, 0); err != nil || len(events) != 0 {
 		t.Fatalf("left %d events, err %v", len(events), err)
+	}
+}
+
+// 首次核验通过后追加仍可能等待会话锁。锁释放时必须看到已生效的用户屏障。
+func TestLiveAppendRechecksOwnerAfterLockWait(t *testing.T) {
+	pool, n := pgtest.Fresh(t)
+	log := pglog.New(pool, n)
+	d := pglifecycle.Deletions{Pool: pool, Notifier: n}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	blocker, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback(context.Background())
+	scope := lifecycle.Scope{SessionID: deletingSession, BusinessLine: "biz", EndUser: "u"}
+	if err := pg.LockSession(ctx, pool, blocker, scope.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	writer, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := writer.Conn().PgConn().PID()
+	done := make(chan error, 1)
+	go func() {
+		_, err := log.Append(pg.WithTx(ctx, pool, writer), scope, 0, nil, &v2.Event{Id: "late"})
+		if err == nil {
+			err = writer.Commit(ctx)
+		} else {
+			_ = writer.Rollback(context.Background())
+		}
+		done <- err
+	}()
+	var waiting bool
+	for !waiting {
+		select {
+		case err := <-done:
+			t.Fatalf("append skipped session lock: %v", err)
+		default:
+		}
+		if err := blocker.QueryRow(ctx, `SELECT pg_backend_pid() = ANY(pg_blocking_pids($1))`, pid).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := d.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: scope.BusinessLine, EndUser: scope.EndUser, RequestID: "erase", RequestedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, eventlog.ErrGone) {
+		t.Fatalf("late append: %v", err)
+	}
+	if _, err := log.Append(ctx, scope, 0, nil, &v2.Event{Id: "retry"}); !errors.Is(err, eventlog.ErrGone) {
+		t.Fatalf("standalone retry: %v", err)
+	}
+	if events, err := log.Read(ctx, scope.SessionID, 0, 0); err != nil || len(events) != 0 {
+		t.Fatalf("events=%d err=%v", len(events), err)
 	}
 }

@@ -395,9 +395,11 @@ type memExecutionLog struct {
 	pending *memExecutionAppend
 }
 
-func (l memExecutionLog) Append(ctx context.Context, sid string, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l memExecutionLog) Append(ctx context.Context, scope lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	sid := scope.SessionID
+
 	return l.pending.stage(sid, seq, len(events), func() error {
-		_, err := l.Log.Append(ctx, sid, seq, envelopes, events...)
+		_, err := l.Log.Append(ctx, scope, seq, envelopes, events...)
 		return err
 	})
 }
@@ -411,9 +413,11 @@ type memExecutionWaking struct {
 	pending *memExecutionAppend
 }
 
-func (w memExecutionWaking) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w memExecutionWaking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	sid := scope.SessionID
+
 	return w.pending.stage(sid, seq, len(events), func() error {
-		_, err := w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
+		_, err := w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 		return err
 	})
 }

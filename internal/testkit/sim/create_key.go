@@ -27,7 +27,9 @@ type keyedCreateLog struct {
 	afterAppend  func(string) error
 }
 
-func (l keyedCreateLog) Append(ctx context.Context, sid string, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l keyedCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	sid := scope.SessionID
+
 	for _, e := range events {
 		if e.GetSessionCreated() == nil {
 			continue
@@ -41,7 +43,7 @@ func (l keyedCreateLog) Append(ctx context.Context, sid string, expected uint64,
 				return 0, err
 			}
 		}
-		seq, err := l.Log.Append(ctx, sid, expected, envelopes, events...)
+		seq, err := l.Log.Append(ctx, scope, expected, envelopes, events...)
 		if err == nil {
 			l.check.writes++
 			if l.afterAppend != nil {
@@ -52,7 +54,7 @@ func (l keyedCreateLog) Append(ctx context.Context, sid string, expected uint64,
 		}
 		return seq, err
 	}
-	return l.Log.Append(ctx, sid, expected, envelopes, events...)
+	return l.Log.Append(ctx, scope, expected, envelopes, events...)
 }
 
 func (w *World) attemptKeyedCreate(check *keyedCreateCheck, beforeAppend, afterAppend func(string) error) (string, error) {

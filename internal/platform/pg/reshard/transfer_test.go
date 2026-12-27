@@ -10,6 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect/pgeffect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -31,7 +32,7 @@ func TestMoveSlotsLateCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err = pglog.New(src, n).Append(pg.WithTx(ctx, src, tx), sid, 0, nil, &v2.Event{Id: "first", Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "b", EndUser: user}}}); err != nil {
+	if _, err = pglog.New(src, n).Append(pg.WithTx(ctx, src, tx), lifecycle.SessionOnly(sid), 0, nil, &v2.Event{Id: "first", Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "b", EndUser: user}}}); err != nil {
 		t.Fatal(err)
 	}
 	// 等到迁移事务确实在等待这个写者，再放行提交，避免靠 sleep 猜测交错。
@@ -84,7 +85,7 @@ func TestMoveSlotsRetryAfterCutover(t *testing.T) {
 	dst, m := pgtest.FreshDatabase(t)
 	user, sid, slot := pickUserAndSession(t, func(s int) bool { return s < 128 })
 	mustSucceed(t, pg.SetSlotFences(ctx, dst, []int{slot}, shard.SlotFenced, 0))
-	if _, err := pglog.New(src, n).Append(ctx, sid, 0, nil, &v2.Event{Id: "first", Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "b", EndUser: user}}}); err != nil {
+	if _, err := pglog.New(src, n).Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v2.Event{Id: "first", Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "b", EndUser: user}}}); err != nil {
 		t.Fatal(err)
 	}
 	move := func() reshard.Report {
@@ -99,7 +100,7 @@ func TestMoveSlotsRetryAfterCutover(t *testing.T) {
 	if err := dst.QueryRow(ctx, "SELECT stream_epoch FROM outbox_stream").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pglog.New(dst, m).Append(ctx, sid, 1, nil, &v2.Event{Id: "second", Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec", InputId: "in"}}}); err != nil {
+	if _, err := pglog.New(dst, m).Append(ctx, lifecycle.SessionOnly(sid), 1, nil, &v2.Event{Id: "second", Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec", InputId: "in"}}}); err != nil {
 		t.Fatal(err)
 	}
 	rep := move()

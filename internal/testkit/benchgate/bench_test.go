@@ -20,6 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex/pginputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction/pginteraction"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/live/peer"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -58,7 +59,7 @@ func BenchmarkAppendAndEnqueue(b *testing.B) {
 	class := workqueue.Class{BusinessLine: "bench", Priority: workqueue.Interactive}
 
 	const sid = "ses_v1_000_000_bench"
-	if _, err := log.Append(ctx, sid, 0, nil, &v2.Event{
+	if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v2.Event{
 		Id:      "ev-0",
 		Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bench", EndUser: "u1", Target: &v2.TargetRef{TargetId: "t1", Version: "v1"}}},
 	}); err != nil {
@@ -73,7 +74,7 @@ func BenchmarkAppendAndEnqueue(b *testing.B) {
 			Id:      fmt.Sprintf("ev-%d", i+1),
 			Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: fmt.Sprintf("ex-%d", i+1), InputId: fmt.Sprintf("in-%d", i+1)}},
 		}
-		next, err := waking.AppendAndEnqueue(ctx, sid, seq, workqueue.Wake{Class: class}, nil, ev)
+		next, err := waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), seq, workqueue.Wake{Class: class}, nil, ev)
 		if err != nil || next != seq+1 {
 			b.Fatalf("append-and-enqueue seq=%d: next=%d err=%v", seq, next, err)
 		}

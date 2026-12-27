@@ -10,6 +10,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
@@ -37,7 +38,7 @@ func appendN(t *testing.T, l *memlog.Log, from, n int) {
 	t.Helper()
 	for i := range n {
 		e := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: fmt.Sprint(from + i)}}}
-		if _, err := l.Append(context.Background(), "ses_v1_000_000_s1", uint64(from+i-1), nil, e); err != nil {
+		if _, err := l.Append(context.Background(), lifecycle.SessionOnly("ses_v1_000_000_s1"), uint64(from+i-1), nil, e); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -148,7 +149,7 @@ func TestHubIndependentSessions(t *testing.T) {
 		f, stop := h.join("other", 0)
 		// 拿住映射锁期间读者也应能扇出。
 		h.mu.Lock()
-		_, err := log.Append(ctx, "other", 0, nil, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}})
+		_, err := log.Append(ctx, lifecycle.SessionOnly("other"), 0, nil, &v2.Event{Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{}}})
 		if err == nil {
 			select {
 			case batch := <-f.batches:
@@ -189,7 +190,7 @@ func TestHubConcurrentJoinLeave(t *testing.T) {
 			for seq := uint64(1); seq <= 50; seq++ {
 				f, leave := h.join(id, seq-1)
 				e := &v2.Event{Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{}}}
-				if _, err := log.Append(ctx, id, seq-1, nil, e); err != nil {
+				if _, err := log.Append(ctx, lifecycle.SessionOnly(id), seq-1, nil, e); err != nil {
 					t.Error(err)
 					leave()
 					return

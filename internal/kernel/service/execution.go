@@ -80,6 +80,23 @@ func (s *Service) checkExecutionDeletion(ctx context.Context, sid string) error 
 	return err
 }
 
+// SessionScope 只读取不可变的创建事件。没有现成投影的回执、审批等也必须在选定
+// 事务前知道用户归属，不能从适配器的收件人或会话索引推断。
+func SessionScope(ctx context.Context, log eventlog.Log, sid string) (lifecycle.Scope, error) {
+	events, err := log.Read(ctx, sid, 0, 1)
+	if err != nil {
+		return lifecycle.Scope{}, err
+	}
+	if len(events) != 1 || events[0].GetSessionId() != sid || events[0].GetSeq() != 1 {
+		return lifecycle.Scope{}, ErrNotFound
+	}
+	head := &session.State{SessionID: sid, Created: events[0].GetSessionCreated()}
+	if !hasSessionAccess(ctx, head) || head.Created.GetBusinessLine() == "" || head.Created.GetEndUser() == "" {
+		return lifecycle.Scope{}, ErrNotFound
+	}
+	return head.LifecycleScope(), nil
+}
+
 func (s *Service) updateExecution(ctx context.Context, sid string, decide func(context.Context, ExecutionStores, *session.State) (session.Decision, error)) error {
 	_, _, err := s.updateExecutionWithState(ctx, sid, nil, decide)
 	return err
@@ -107,23 +124,13 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 				stores.Store.Clock == nil || stores.Proposals == nil || stores.Effects == nil {
 				return ErrExecutionConfiguration
 			}
-			// 事务可能切换到分片或由调用方替换，只信任本次事务提供的删除屏障。
-			local := scope
-			if stores.CoversRemoteOwner != nil {
-				if !stores.CoversRemoteOwner(s.Deletions, scope) {
-					return ErrExecutionConfiguration
-				}
-				remoteOwner = true
-				local = lifecycle.Scope{SessionID: sid}
-			}
+			// 只有与本次事务同库的归属才能交给增量查询。未知归属先恢复一次投影，
+			// 再以创建事件中的真实身份核验。异库检查还必须绑定到同一条路由。
 			guarded = stores.DeletionGuard != nil && stores.DeletionGuard.CoversDeletions(s.Deletions)
-			if !guarded {
-				if gone, err := lifecycle.Blocked(tx, s.Deletions, local); err != nil {
-					return err
-				} else if gone {
-					return session.ErrGone
-				}
-				local = lifecycle.Scope{SessionID: sid}
+			remoteOwner = stores.CoversRemoteOwner != nil
+			local := lifecycle.Scope{SessionID: sid}
+			if guarded && !remoteOwner {
+				local = scope
 			}
 			stores.Store = stores.Store.TransactionView()
 			var err error
@@ -131,13 +138,33 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 			if err != nil {
 				return err
 			}
-			if !hasSessionAccess(tx, st) || (known != nil && st.LifecycleScope() != scope) {
+			if !hasSessionAccess(tx, st) || st.Created.GetEndUser() == "" || st.Created.GetBusinessLine() == "" {
 				return ErrNotFound
 			}
+			actual := st.LifecycleScope()
+			if scope.EndUser != "" && actual != scope {
+				return ErrNotFound
+			}
+			if remoteOwner && !stores.CoversRemoteOwner(s.Deletions, actual) {
+				return ErrExecutionConfiguration
+			}
+			if !guarded || (!remoteOwner && local.EndUser == "") {
+				check := actual
+				if remoteOwner {
+					check = lifecycle.Scope{SessionID: sid}
+				}
+				if gone, err := lifecycle.Blocked(tx, s.Deletions, check); err != nil {
+					return err
+				} else if gone {
+					return session.ErrGone
+				}
+			}
+			scope = actual
 			d, err := decide(tx, stores, st)
 			if err != nil {
 				return err
 			}
+			d.RequireLive = !remoteOwner
 			if err := stores.Store.CommitDecision(tx, st, d); err != nil {
 				return err
 			}

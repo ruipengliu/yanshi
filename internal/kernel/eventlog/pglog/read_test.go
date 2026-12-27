@@ -33,7 +33,7 @@ func TestReadRetainsEventBytes(t *testing.T) {
 	for i, e := range want {
 		e.ProtoReflect().SetUnknown(protowire.AppendBytes(protowire.AppendTag(nil, 50000, protowire.BytesType), bytes.Repeat([]byte{byte(i)}, 128)))
 	}
-	if _, err := log.Append(ctx, "s", 0, nil, want...); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, want...); err != nil {
 		t.Fatal(err)
 	}
 	got, err := log.Read(ctx, "s", 0, len(want))
@@ -73,7 +73,7 @@ func BenchmarkReadEvents(b *testing.B) {
 	log := pglog.New(pgtest.Fresh(b))
 	for _, tc := range []struct{ n, size int }{{1, 128}, {128, 256}, {128, 8192}} {
 		sid := fmt.Sprintf("%dx%d", tc.n, tc.size)
-		if _, err := log.Append(b.Context(), sid, 0, nil, messageBatch(tc.n, tc.size)...); err != nil {
+		if _, err := log.Append(b.Context(), lifecycle.SessionOnly(sid), 0, nil, messageBatch(tc.n, tc.size)...); err != nil {
 			b.Fatal(err)
 		}
 		b.Run(sid, func(b *testing.B) {
@@ -97,7 +97,7 @@ func TestReadersRejectBrokenEventIdentity(t *testing.T) {
 	for _, name := range []string{"session", "sequence", "row", "gap"} {
 		t.Run(name, func(t *testing.T) {
 			batch := messageBatch(3, 17)
-			if _, err := log.Append(ctx, name, 0, nil, batch...); err != nil {
+			if _, err := log.Append(ctx, lifecycle.SessionOnly(name), 0, nil, batch...); err != nil {
 				t.Fatal(err)
 			}
 			bad := proto.CloneOf(batch[2])
@@ -124,8 +124,8 @@ func TestReadersRejectBrokenEventIdentity(t *testing.T) {
 			if got, err := log.Read(ctx, name, 1, 10); err == nil || len(got) > 0 {
 				t.Errorf("Read returned a partial or inconsistent log, rows=%d err=%v", len(got), err)
 			}
-			if _, got, _, err := log.LoadProjection(ctx, name, true, true); err == nil || len(got) > 0 {
-				t.Errorf("LoadProjection returned a partial or inconsistent log, rows=%d err=%v", len(got), err)
+			if got, err := log.LoadProjection(ctx, name, true, true); err == nil || len(got.Events) > 0 {
+				t.Errorf("LoadProjection returned a partial or inconsistent log, rows=%d err=%v", len(got.Events), err)
 			}
 			if got, err := log.SyncProjection(ctx, lifecycle.Scope{SessionID: name}, 1); err == nil || len(got.Events) > 0 {
 				t.Errorf("SyncProjection returned a partial or inconsistent log, rows=%d err=%v", len(got.Events), err)

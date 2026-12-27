@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
 	"github.com/ruipengliu/yanshi/internal/kernel/grant/pggrant"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation"
 	"github.com/ruipengliu/yanshi/internal/kernel/revocation/pgrevocation"
@@ -39,7 +40,7 @@ func TestMoveSlotsCommitRetryAndReturn(t *testing.T) {
 	user, sid, slot := pickUserAndSession(t, func(s int) bool { return s < 128 })
 	slots := []int{slot}
 	a, b := pglog.New(src, ns), pglog.New(dst, nd)
-	_, err := a.Append(ctx, sid, 0, nil, &v2.Event{Id: "first", Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "demo", EndUser: user}}})
+	_, err := a.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v2.Event{Id: "first", Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "demo", EndUser: user}}})
 	mustSucceed(t, err)
 	opts := reshard.Options{TargetShard: 1, DrainTimeout: 100 * time.Millisecond}
 	if _, err = reshard.MoveSlots(ctx, src, dst, slots, opts); !errors.Is(err, reshard.ErrOwnership) {
@@ -53,7 +54,7 @@ func TestMoveSlotsCommitRetryAndReturn(t *testing.T) {
 	next := func(id string) *v2.Event {
 		return &v2.Event{Id: id, Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: id, InputId: id}}}
 	}
-	_, err = a.Append(pg.WithTx(ctx, src, tx), sid, 1, nil, next("second"))
+	_, err = a.Append(pg.WithTx(ctx, src, tx), lifecycle.SessionOnly(sid), 1, nil, next("second"))
 	mustSucceed(t, err)
 	rep, err := reshard.MoveSlots(ctx, src, dst, slots, opts)
 	var lock *pgconn.PgError
@@ -67,7 +68,7 @@ func TestMoveSlotsCommitRetryAndReturn(t *testing.T) {
 	if !rep.EventsMatch || rep.Generation != 1 || rep.DeltaRows["events"] != 2 {
 		t.Fatalf("missing late commit: %+v", rep)
 	}
-	_, err = b.Append(ctx, sid, 2, nil, next("third"))
+	_, err = b.Append(ctx, lifecycle.SessionOnly(sid), 2, nil, next("third"))
 	mustSucceed(t, err)
 	var epoch, after string
 	mustSucceed(t, dst.QueryRow(ctx, "SELECT stream_epoch FROM outbox_stream").Scan(&epoch))

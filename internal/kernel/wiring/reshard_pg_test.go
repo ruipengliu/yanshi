@@ -102,7 +102,7 @@ func TestOnlineSlotMigrationAndHotSwap(t *testing.T) {
 		{userMove, sidMove},
 		{userKeep, sidKeep},
 	} {
-		if _, err := stores.Log.Append(ctx, tc.sid, 0, nil, &v2.Event{
+		if _, err := stores.Log.Append(ctx, lifecycle.SessionOnly(tc.sid), 0, nil, &v2.Event{
 			Id:      "ev1",
 			Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: tc.user}},
 		}); err != nil {
@@ -285,7 +285,7 @@ func TestOnlineSlotMigrationAndHotSwap(t *testing.T) {
 	if err != nil || fences[slotMove] != shard.SlotFenced {
 		t.Fatalf("expected slot %d fenced on source: %v, %v", slotMove, fences, err)
 	}
-	if _, err := parts[0].Log.Append(ctx, sidMove, 0, nil, &v2.Event{
+	if _, err := parts[0].Log.Append(ctx, lifecycle.SessionOnly(sidMove), 0, nil, &v2.Event{
 		Id:      "ev-fenced",
 		Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "e0", InputId: "i0"}},
 	}); !shard.IsFenced(err) {
@@ -349,7 +349,7 @@ func TestOnlineSlotMigrationAndHotSwap(t *testing.T) {
 	}
 
 	// 热切后继续向目标分片追加事件，应无丢失且序号连续。
-	if _, err := stores.Log.Append(ctx, sidMove, 1, nil, &v2.Event{
+	if _, err := stores.Log.Append(ctx, lifecycle.SessionOnly(sidMove), 1, nil, &v2.Event{
 		Id:      "ev2",
 		Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "e1", InputId: "i1"}},
 	}); err != nil {

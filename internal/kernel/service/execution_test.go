@@ -44,9 +44,9 @@ type executionWake struct {
 	count int
 }
 
-func (w *executionWake) AppendAndEnqueue(ctx context.Context, sid string, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (w *executionWake) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, seq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	w.count++
-	return w.WakingLog.AppendAndEnqueue(ctx, sid, seq, wake, envelopes, events...)
+	return w.WakingLog.AppendAndEnqueue(ctx, scope, seq, wake, envelopes, events...)
 }
 
 func executionService(t *testing.T) (*service.Service, string, *executionWake) {
@@ -369,7 +369,7 @@ func TestExecutionMissingTransactionFailsClosed(t *testing.T) {
 
 type conflictingExecutionWaking struct{ eventlog.WakingLog }
 
-func (conflictingExecutionWaking) AppendAndEnqueue(context.Context, string, uint64, workqueue.Wake, []outbox.Envelope, ...*v2.Event) (uint64, error) {
+func (conflictingExecutionWaking) AppendAndEnqueue(context.Context, lifecycle.Scope, uint64, workqueue.Wake, []outbox.Envelope, ...*v2.Event) (uint64, error) {
 	return 0, eventlog.ErrConflict
 }
 

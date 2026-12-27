@@ -13,6 +13,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -82,8 +83,8 @@ type goldenRecoveryLog struct {
 	batches [][]*v2.Event
 }
 
-func (l *goldenRecoveryLog) Append(ctx context.Context, sid string, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	next, err := l.Log.Append(ctx, sid, seq, envelopes, events...)
+func (l *goldenRecoveryLog) Append(ctx context.Context, scope lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	next, err := l.Log.Append(ctx, scope, seq, envelopes, events...)
 	if err == nil {
 		l.batches = append(l.batches, events)
 	}

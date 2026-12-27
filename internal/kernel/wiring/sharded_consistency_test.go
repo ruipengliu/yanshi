@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact/artifacttest"
 	"github.com/ruipengliu/yanshi/internal/kernel/consent"
@@ -75,7 +77,14 @@ func TestShardedConsistency(t *testing.T) {
 					if backend == "memory" {
 						parts[id] = wiring.MemoryShard(c, locator)
 					} else {
-						p, n := pgtest.FreshAt(t, dsns[id])
+						var trace pgx.QueryTracer
+						if id == 0 && strings.HasSuffix(t.Name(), "/Waking/AdmissionConcurrent") {
+							var timings pgtest.Timings
+							timings.SetPhase("admission")
+							trace = &timings
+							t.Cleanup(func() { t.Logf("准入及回读各阶段耗时（次数、最大微秒） %v", timings.Snapshot()) })
+						}
+						p, n := pgtest.FreshAtTraced(t, dsns[id], trace)
 						parts[id] = wiring.PostgresShard(p, n, c, locator, id)
 					}
 				}

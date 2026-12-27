@@ -244,7 +244,7 @@ func TestInputStatusReadRaces(t *testing.T) {
 				}
 				e := &v2.Event{Id: "late", Time: timestamppb.New(clk.Now()), Payload: &v2.Event_InputAccepted{
 					InputAccepted: &v2.InputAccepted{ExecId: "late-exec", InputId: "late", Input: model.TextBlocks("新输入")}}}
-				if _, err := log.Append(ctx, sid, st.Seq, nil, e); err != nil {
+				if _, err := log.Append(ctx, lifecycle.SessionOnly(sid), st.Seq, nil, e); err != nil {
 					t.Fatal(err)
 				}
 			}}

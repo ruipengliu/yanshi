@@ -95,14 +95,14 @@ func TestShardedRouting(t *testing.T) {
 			must(s.Deletions.CreateRequest(ctx, &lifecycle.Request{ID: "request", BusinessLine: "bl", CreatedAt: clk.Now()}))
 			wake := workqueue.Wake{Class: workqueue.Class{BusinessLine: "bl", Priority: workqueue.Interactive}, Admission: workqueue.Admission{MaxReady: 1, MaxActivePerUser: 1, UserTag: workqueue.UserTag{1}}}
 			for id, sid := range sids {
-				_, err := s.Waking.AppendAndEnqueue(ctx, sid, 0, wake, nil, &v2.Event{})
+				_, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 0, wake, nil, &v2.Event{})
 				must(err)
 				rows, err := parts[1-id].Log.Read(ctx, sid, 0, 10)
 				must(err)
 				if len(rows) != 0 {
 					t.Fatal("log written to wrong shard")
 				}
-				_, err = s.Waking.AppendAndEnqueue(ctx, sid, 0, wake, nil, &v2.Event{})
+				_, err = s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(sid), 0, wake, nil, &v2.Event{})
 				if !errors.Is(err, eventlog.ErrConflict) {
 					t.Fatalf("conflict: %v", err)
 				}
@@ -110,12 +110,12 @@ func TestShardedRouting(t *testing.T) {
 				otherSID := keysIn(t, l, id, "other-"+eu)
 				userOnly := wake
 				userOnly.MaxReady = 0
-				if _, err := s.Waking.AppendAndEnqueue(ctx, otherSID, 0, userOnly, nil, &v2.Event{}); !errors.Is(err, workqueue.ErrFull) {
+				if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(otherSID), 0, userOnly, nil, &v2.Event{}); !errors.Is(err, workqueue.ErrFull) {
 					t.Fatalf("shard %d user capacity: %v", id, err)
 				}
 				otherUser := wake
 				otherUser.UserTag = workqueue.UserTag{2}
-				if _, err := s.Waking.AppendAndEnqueue(ctx, otherSID, 0, otherUser, nil, &v2.Event{}); !errors.Is(err, workqueue.ErrFull) {
+				if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(otherSID), 0, otherUser, nil, &v2.Event{}); !errors.Is(err, workqueue.ErrFull) {
 					t.Fatalf("shard %d at capacity: %v", id, err)
 				}
 				inserted, err := s.Index.Put(ctx, &lifecycle.Session{ID: sid, EndUser: eu, BusinessLine: "bl", CreatedAt: clk.Now(), LastInputAt: clk.Now()})
@@ -291,7 +291,7 @@ func TestShardFailureDoesNotBlockHealthyQueue(t *testing.T) {
 	if err != nil || lease.Shard != 1 {
 		t.Fatalf("healthy claim: %+v %v", lease, err)
 	}
-	if _, err := s.Log.Append(ctx, sid, 0, nil, &v2.Event{}); err != nil {
+	if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v2.Event{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Usage.Spent(ctx, "bl", "", time.Time{}, time.Time{}); err == nil {
@@ -490,14 +490,14 @@ func TestPostgresShardUnavailable(t *testing.T) {
 	// 独立 SQL 池关闭不影响测试 Notifier 持有的直连池；这是真实的目标库不可访问。
 	sql0.Close()
 	bad := keysIn(t, l, 0, "owner")
-	if _, err := s.Log.Append(ctx, bad, 0, nil, &v2.Event{}); err == nil {
+	if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(bad), 0, nil, &v2.Event{}); err == nil {
 		t.Fatal("unavailable shard request succeeded")
 	}
 	if _, err := s.Usage.Spent(ctx, "bl", "", time.Time{}, time.Time{}); !errors.Is(err, shard.ErrUnavailable) {
 		t.Fatalf("unavailable shard omitted or misclassified: %v", err)
 	}
 	good := keysIn(t, l, 1, "owner")
-	if _, err := s.Waking.AppendAndEnqueue(ctx, good, 0, workqueue.Wake{}, nil, &v2.Event{}); err != nil {
+	if _, err := s.Waking.AppendAndEnqueue(ctx, lifecycle.SessionOnly(good), 0, workqueue.Wake{}, nil, &v2.Event{}); err != nil {
 		t.Fatal(err)
 	}
 	lease, err := s.Queue.Claim(ctx, "w", time.Minute, workqueue.Pool{})

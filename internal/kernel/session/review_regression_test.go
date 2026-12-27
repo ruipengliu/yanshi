@@ -11,6 +11,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 )
 
 // TestSnapshotCoversEveryField 用反射守护 State 及嵌套结构体的每个持久化字段都被 Snapshot/FromSnapshot 完整覆盖。
@@ -208,7 +209,7 @@ func TestSnapshotPendingCallToolsKeyMatchesReduce(t *testing.T) {
 func TestCorruptSnapshotFallsBackToFullReplay(t *testing.T) {
 	ctx := context.Background()
 	log := memlog.New()
-	if _, err := log.Append(ctx, "s", 0, nil, build(created(), requested("r1"))...); err != nil {
+	if _, err := log.Append(ctx, lifecycle.SessionOnly("s"), 0, nil, build(created(), requested("r1"))...); err != nil {
 		t.Fatal(err)
 	}
 	snaps := NewMemSnapshots()

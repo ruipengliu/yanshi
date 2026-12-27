@@ -18,6 +18,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type countingRevocations struct {
@@ -33,7 +34,8 @@ func (r *countingRevocations) CheckAuthoritative(context.Context, string, string
 	return false, "", nil
 }
 
-func TestStreamDisclosureWatchCachesWithinLeaseAndAbortsOnPush(t *testing.T) {
+func restrictedStream(t *testing.T) (*clock.Fake, *memqueue.Queue, *session.Store, *session.State, policy.TaintContext) {
+	t.Helper()
 	ctx := t.Context()
 	clk := clock.NewFake(time.Unix(100, 0))
 	q := memqueue.New(clk)
@@ -55,6 +57,12 @@ func TestStreamDisclosureWatchCachesWithinLeaseAndAbortsOnPush(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	return clk, q, store, st, taint
+}
+
+func TestStreamDisclosureWatchCachesWithinLeaseAndAbortsOnPush(t *testing.T) {
+	ctx := t.Context()
+	clk, q, store, st, taint := restrictedStream(t)
 	revs := &countingRevocations{}
 	changed := make(chan struct{}, 1)
 	eval := &policy.Evaluator{
@@ -206,5 +214,110 @@ func TestStreamDisclosureWatchCachesWithinLeaseAndAbortsOnPush(t *testing.T) {
 	}
 	if st.Executions.Get("exec2").FailureCode != "disclosure_denied" {
 		t.Fatalf("failure code = %q, want disclosure_denied", st.Executions.Get("exec2").FailureCode)
+	}
+}
+
+type streamRevocations func() (bool, string, error)
+
+func (f streamRevocations) CheckAuthoritative(context.Context, string, string, []summary.SourceVersion) (bool, string, error) {
+	return f()
+}
+
+type observedStream struct {
+	live.Discard
+	data, cancels atomic.Int32
+}
+
+func (b *observedStream) Publish(d live.Delta) {
+	if d.Text != "" || d.Reasoning != "" {
+		b.data.Add(1)
+	}
+	if d.CancelReason == "disclosure" {
+		b.cancels.Add(1)
+	}
+}
+
+// 在总线入口计数，避免队列收到取消后清空数据，掩盖先前已经发布的那一帧。
+func TestStreamAuthorityAtPublish(t *testing.T) {
+	for _, mode := range []string{"during_check", "slow_check", "nil_poll", "disconnected", "lease_expired", "unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			clk, q, store, st, _ := restrictedStream(t)
+			bus := &observedStream{}
+			var streaming, revoked, dirty bool
+			checks, stopped := 0, 0
+			evaluator := &policy.Evaluator{
+				Clock: clk,
+				Revocations: streamRevocations(func() (bool, string, error) {
+					if !streaming {
+						return false, "", nil
+					}
+					checks++
+					if mode == "unavailable" {
+						return false, "", shard.ErrUnavailable
+					}
+					before := revoked
+					if checks == 1 {
+						switch mode {
+						case "during_check":
+							revoked, dirty = true, true
+						case "slow_check":
+							revoked = true
+							clk.Advance(2 * time.Second)
+						}
+					}
+					return before, "revoked", nil
+				}),
+				WatchAuthority: func(context.Context, string, string) policy.AuthorityWatch {
+					w := policy.AuthorityWatch{Trusted: true, Stop: func() { stopped++ }}
+					if mode != "nil_poll" {
+						w.Poll = func() bool {
+							if mode == "disconnected" {
+								return true
+							}
+							report := dirty
+							dirty = false
+							return report
+						}
+					}
+					return w
+				},
+			}
+			loop := streamingFakeLoop{fn: func(ctx context.Context, _ *v2.DecideRequest, emit func(decider.DraftDelta)) (*v2.Proposal, error) {
+				streaming = true
+				emit(decider.DraftDelta{Text: "first"})
+				if ctx.Err() == nil {
+					revoked = true
+					if mode == "lease_expired" {
+						clk.Advance(2 * time.Second)
+					}
+					emit(decider.DraftDelta{Reasoning: "second"})
+				}
+				return nil, ctx.Err()
+			}}
+			w := New(Config{ID: "w", Store: store, Queue: q, Policy: evaluator, Targets: testTargetRegistry(t), Live: bus,
+				ExecutionLoops: fakeLoops{loop: loop}, ExecutionService: fakeExecService{}, MaxModelErrors: 1, AcceptRelay: func(string, string) bool { return true }})
+			mustStep(t, w)
+			_, err := w.Step(ctx)
+			want := int32(1)
+			if mode == "unavailable" || mode == "during_check" || mode == "slow_check" {
+				want = 0
+			}
+			if bus.data.Load() != want || bus.cancels.Load() != 1 || stopped != 1 {
+				t.Errorf("data=%d want=%d cancels=%d stops=%d checks=%d", bus.data.Load(), want, bus.cancels.Load(), stopped, checks)
+			}
+			after, loadErr := store.Load(ctx, st.SessionID)
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			exec := after.Executions.Get("exec1")
+			if mode == "unavailable" {
+				if !errors.Is(err, shard.ErrUnavailable) || !exec.Active || exec.FailureCode != "" {
+					t.Errorf("authority failure consumed execution: %v failure=%q", err, exec.FailureCode)
+				}
+			} else if err != nil || exec.FailureCode != "disclosure_denied" {
+				t.Errorf("failure=%q err=%v", exec.FailureCode, err)
+			}
+		})
 	}
 }

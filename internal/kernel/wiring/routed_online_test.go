@@ -43,7 +43,7 @@ func TestRoutedOnline(t *testing.T) {
 		}
 		calls = 0
 	}
-	if _, err := s.Log.Append(ctx, sid, 0, nil, &v2.Event{}); err != nil {
+	if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, nil, &v2.Event{}); err != nil {
 		t.Fatal(err)
 	}
 	check(0)
@@ -104,7 +104,7 @@ func TestShardAssemblyIsIndependent(t *testing.T) {
 	}
 	for i := range after {
 		sid := keysIn(t, l, i, userIn(l, 1-i))
-		if _, err := routed.Log.Append(t.Context(), sid, 0, nil, &v2.Event{}); err != nil {
+		if _, err := routed.Log.Append(t.Context(), lifecycle.SessionOnly(sid), 0, nil, &v2.Event{}); err != nil {
 			t.Fatal(err)
 		}
 		for j, shard := range after {

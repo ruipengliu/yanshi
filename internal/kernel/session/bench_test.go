@@ -10,6 +10,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -77,7 +78,7 @@ func BenchmarkSessionTaintContext(b *testing.B) {
 // commitBenchLog 省去网络和序列化，只测一次成功提交的投影、校验和信封组装。
 type commitBenchLog struct{ eventlog.Log }
 
-func (commitBenchLog) Append(_ context.Context, _ string, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (commitBenchLog) Append(_ context.Context, _ lifecycle.Scope, seq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if len(envelopes) != 1 || envelopes[0].Kind != outbox.ExecutionCompleted {
 		return 0, fmt.Errorf("missing completion envelope")
 	}

@@ -127,7 +127,7 @@ func (d *abaDrill) create(sid, owner string) {
 		d.t.Fatal("create while migration is stopped")
 	}
 	now := time.Now()
-	_, err := d.stores.Log.Append(d.ctx, sid, 0, nil, &v2.Event{Time: timestamppb.New(now),
+	_, err := d.stores.Log.Append(d.ctx, lifecycle.SessionOnly(sid), 0, nil, &v2.Event{Time: timestamppb.New(now),
 		Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: owner, Target: &v2.TargetRef{TargetId: "dev", Version: "1"}}}})
 	d.must(err)
 	_, err = d.stores.Index.Put(d.ctx, &lifecycle.Session{ID: sid, BusinessLine: "bl", EndUser: owner,
@@ -143,7 +143,7 @@ func (d *abaDrill) close(sid, owner string) string {
 	id := outbox.ID(sid, 2, outbox.SessionClosed)
 	now := time.Now()
 	env := outbox.Envelope{EnvelopeID: id, BusinessLine: "bl", EndUser: owner, SessionID: sid, Seq: 2, Kind: outbox.SessionClosed}
-	_, err := d.stores.Log.Append(d.ctx, sid, 1, []outbox.Envelope{env}, &v2.Event{Time: timestamppb.New(now),
+	_, err := d.stores.Log.Append(d.ctx, lifecycle.SessionOnly(sid), 1, []outbox.Envelope{env}, &v2.Event{Time: timestamppb.New(now),
 		Payload: &v2.Event_SessionClosed{SessionClosed: &v2.SessionClosed{Reason: "fixture"}}})
 	d.must(err)
 	d.must(d.stores.Index.MarkClosed(d.ctx, owner, sid, now))

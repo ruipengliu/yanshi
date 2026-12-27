@@ -51,7 +51,7 @@ func RunStream(t *testing.T, fresh func(*testing.T) Stores) {
 				ControlKind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_DONE,
 			}}})
 		}
-		if _, err := s.Log.Append(ctx, sid, 0, env, events...); err != nil {
+		if _, err := s.Log.Append(ctx, lifecycle.SessionOnly(sid), 0, env, events...); err != nil {
 			t.Fatal(err)
 		}
 		return env

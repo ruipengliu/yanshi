@@ -21,6 +21,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/inputindex"
 	"github.com/ruipengliu/yanshi/internal/kernel/interaction"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
@@ -89,8 +90,8 @@ func (l *Log) noteCommitted(ctx context.Context, joined bool, sessionID string, 
 
 var _ eventlog.Log = (*Log)(nil)
 
-func (l *Log) Append(ctx context.Context, sessionID string, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	return l.appendBatch(ctx, appendBatch{sid: sessionID, expected: expectedSeq, events: events, envelopes: envelopes})
+func (l *Log) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	return l.appendBatch(ctx, appendBatch{scope: scope, expected: expectedSeq, events: events, envelopes: envelopes})
 }
 
 // Waking 将日志、入队、到期表恢复与通知绑定到同一个事务。
@@ -101,18 +102,18 @@ type waking struct {
 	q *pgqueue.Queue
 }
 
-func (w waking) AppendAndEnqueue(ctx context.Context, sessionID string, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	if err := wake.Validate(len(events)); err != nil {
+func (w waking) AppendAndEnqueue(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, wake workqueue.Wake, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	if err := wake.Validate(); err != nil {
 		return 0, err
 	}
 	if w.q == nil || !w.q.UsesPool(w.l.pool) {
 		return 0, fmt.Errorf("pglog: waking queue belongs to another pool")
 	}
-	return w.l.appendBatch(ctx, appendBatch{sid: sessionID, expected: expectedSeq, events: events, envelopes: envelopes, queue: w.q, wake: wake})
+	return w.l.appendBatch(ctx, appendBatch{scope: scope, expected: expectedSeq, events: events, envelopes: envelopes, queue: w.q, wake: wake})
 }
 
 type appendBatch struct {
-	sid       string
+	scope     lifecycle.Scope
 	expected  uint64
 	events    []*v2.Event
 	envelopes []outbox.Envelope
@@ -127,29 +128,23 @@ func (l *Log) appendBatch(ctx context.Context, a appendBatch) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if err := outbox.ValidateAppend(a.sid, a.expected, len(a.events), a.envelopes); err != nil {
+	if err := eventlog.ValidateAppend(a.scope, a.expected, len(a.events), a.envelopes); err != nil {
 		return 0, err
-	}
-	if len(a.events) == 0 {
-		if a.queue != nil {
-			return a.expected, a.queue.Enqueue(ctx, a.sid, a.wake.Class)
-		}
-		return a.expected, nil
 	}
 	if a.expected > math.MaxInt64-uint64(len(a.events)) {
 		return 0, fmt.Errorf("pglog: sequence overflows int64")
 	}
-	rows, err := marshal(a.sid, a.expected, a.events)
+	rows, err := marshal(a.scope.SessionID, a.expected, a.events)
 	if err != nil {
 		return 0, err
 	}
-	ip, xp, inline := l.planCTE(a.sid, a.expected, a.events)
+	ip, xp, inline := l.planCTE(a.scope.SessionID, a.expected, a.events)
 	if !inline {
 		ip, xp = inputPlan{}, interPlan{}
 	}
 	switch {
 	case a.queue != nil:
-		tx, joined, err = a.queue.JoinOrBeginEnqueue(ctx, a.sid)
+		tx, joined, err = a.queue.JoinOrBeginEnqueue(ctx, a.scope.SessionID)
 	case !inline && !joined:
 		tx, err = l.pool.Begin(ctx)
 	}
@@ -160,30 +155,29 @@ func (l *Log) appendBatch(ctx context.Context, a appendBatch) (uint64, error) {
 		defer func() { _ = tx.Rollback(ctx) }()
 	}
 	if a.wake.Enabled() {
-		if err := a.queue.CheckCapacity(ctx, tx, a.sid, a.wake); err != nil {
-			if errors.Is(err, workqueue.ErrFull) {
-				// 重试可能与第一次提交并发。日志已前进时让上层先找回回执。
-				head, readErr := l.head(pg.WithTx(ctx, l.pool, tx), a.sid)
-				if readErr != nil {
-					return 0, readErr
-				}
-				if head != a.expected {
-					return 0, eventlog.ErrConflict
-				}
-			}
+		// 此时已持有会话锁。重试先找回原回执，不必排队等待共享的准入名额。
+		// 写入语句仍检查序号和删除屏障。
+		head, err := l.head(pg.WithTx(ctx, l.pool, tx), a.scope.SessionID)
+		if err != nil {
+			return 0, err
+		}
+		if head != a.expected {
+			return 0, eventlog.ErrConflict
+		}
+		if err := a.queue.CheckCapacity(ctx, tx, a.scope.SessionID, a.wake); err != nil {
 			return 0, err
 		}
 	}
 	err = l.writeBatch(ctx, tx, a, rows, ip, xp)
 	if err == nil && !inline {
-		err = l.indexAppend(ctx, tx, a.sid, a.expected, a.events)
+		err = l.indexAppend(ctx, tx, a.scope.SessionID, a.expected, a.events)
 	}
 	if err == nil && tx != nil && !joined {
 		err = tx.Commit(ctx)
 	}
-	next, err := l.appended(a.sid, a.expected, a.events, err)
+	next, err := l.appended(a.scope.SessionID, a.expected, a.events, err)
 	if err == nil {
-		l.noteCommitted(ctx, joined, a.sid, next)
+		l.noteCommitted(ctx, joined, a.scope.SessionID, next)
 	}
 	return next, err
 }

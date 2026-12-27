@@ -1457,6 +1457,6 @@ func TestPublicEffectApproval(t *testing.T) {
 
 type crashApprovalWake struct{}
 
-func (crashApprovalWake) AppendAndEnqueue(context.Context, string, uint64, workqueue.Wake, []outbox.Envelope, ...*v2.Event) (uint64, error) {
+func (crashApprovalWake) AppendAndEnqueue(context.Context, lifecycle.Scope, uint64, workqueue.Wake, []outbox.Envelope, ...*v2.Event) (uint64, error) {
 	return 0, errors.New("crash before wake")
 }

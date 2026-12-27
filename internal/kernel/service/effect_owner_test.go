@@ -1,0 +1,115 @@
+package service_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/effect"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/shard"
+)
+
+type unavailableOwner struct{ lifecycle.Deletions }
+
+func (unavailableOwner) GetEndUser(context.Context, string, string) (*lifecycle.EndUserTombstone, error) {
+	return nil, shard.ErrUnavailable
+}
+
+// 已经发出的调用保留未知结果，归属核验失败不能把迟到的证据当成一次有效确认。
+func TestEvidenceRechecksOwnerAtTransaction(t *testing.T) {
+	for _, phase := range []string{"deleted", "offline", "live"} {
+		t.Run(phase, func(t *testing.T) {
+			ctx := t.Context()
+			s, sid, wake := executionService(t)
+			in, _ := submitInteractionEffect(t, s, sid, "user", v2.EffectKind_EFFECT_KIND_CAPABILITY, nil)
+			key := effect.Key{SessionID: sid, EffectID: in.EffectID}
+			read := func() effect.Effect {
+				t.Helper()
+				got, err := s.Effects.Get(ctx, key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return got
+			}
+			st, err := s.Load(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := read()
+			cmd, err := service.ApprovalInputFromEffect(st, row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls int
+			adapter := service.EffectDispatchAdapter{
+				ID: row.AdapterID, Command: cmd,
+				Dispatch: func(_ context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
+					calls++
+					ev := interactionEvidence(sent)
+					ev.Outcome, ev.ReceiverReceiptID = effect.Unknown, "unknown"
+					return &ev, nil
+				},
+			}
+			if err := s.DispatchEffect(ctx, sid, in.EffectID, adapter, effect.ApprovalProof{}); err != nil {
+				t.Fatal(err)
+			}
+			st, err = s.Load(ctx, sid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := wake.count
+			tx, d := s.ExecutionTransaction, s.Deletions
+			s.ExecutionTransaction = func(ctx context.Context, scope lifecycle.Scope, f func(context.Context, service.ExecutionStores) error) error {
+				switch phase {
+				case "deleted":
+					if _, err := d.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "biz", EndUser: "user", RequestID: "erase", RequestedAt: s.Store.Clock.Now()}); err != nil {
+						return err
+					}
+				case "offline":
+					s.Deletions = unavailableOwner{d}
+				}
+				return tx(ctx, scope, f)
+			}
+			row = read()
+			ev := interactionEvidence(row)
+			err = s.RecordEffectEvidence(ctx, ev)
+			s.Deletions, s.ExecutionTransaction = d, tx
+			if phase != "live" {
+				if phase == "deleted" && (!errors.Is(err, session.ErrGone) || !errors.Is(err, effect.ErrDeleted)) {
+					t.Errorf("deleted owner: %v", err)
+				}
+				if phase == "offline" && !errors.Is(err, shard.ErrUnavailable) {
+					t.Errorf("offline owner: %v", err)
+				}
+				if got := read(); got.OutcomeKnowledge != row.OutcomeKnowledge || wake.count != before {
+					t.Errorf("outcome=%s want=%s wakes=%d", got.OutcomeKnowledge, row.OutcomeKnowledge, wake.count-before)
+				}
+				if err := eventlog.CheckHead(ctx, s.Store.Log, sid, st.Seq); err != nil {
+					t.Errorf("log changed: %v", err)
+				}
+				if phase == "deleted" {
+					return
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			// 重连后只重交相同回执。先前请求若已成功，重交也不能重复唤醒或再次调用。
+			for range 2 {
+				if err := s.RecordEffectEvidence(ctx, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := read(); got.OutcomeKnowledge != effect.Succeeded || calls != 1 || wake.count != before+1 {
+				t.Fatalf("outcome=%s calls=%d wakes=%d", got.OutcomeKnowledge, calls, wake.count-before)
+			}
+			if err := eventlog.CheckHead(ctx, s.Store.Log, sid, st.Seq+1); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

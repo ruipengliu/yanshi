@@ -19,6 +19,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/pglog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/session/pgsnapshot"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
@@ -129,7 +130,7 @@ func profileToolResultSize(t *testing.T, size, n int, payload string) toolResult
 		start := time.Now()
 		for _, e := range events {
 			appendStart := time.Now()
-			next, err := log.Append(ctx, sid, seq, nil, e)
+			next, err := log.Append(ctx, lifecycle.SessionOnly(sid), seq, nil, e)
 			elapsed := time.Since(appendStart)
 			if err != nil {
 				t.Fatalf("追加事件 %d: %v", seq+1, err)

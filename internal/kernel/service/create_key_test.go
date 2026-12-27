@@ -270,12 +270,12 @@ type hookedCreateLog struct {
 	before, after func()
 }
 
-func (l *hookedCreateLog) Append(ctx context.Context, id string, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+func (l *hookedCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
 	if run := l.before; run != nil {
 		l.before = nil
 		run()
 	}
-	seq, err := l.Log.Append(ctx, id, expected, envelopes, events...)
+	seq, err := l.Log.Append(ctx, scope, expected, envelopes, events...)
 	if err == nil && l.after != nil {
 		l.after()
 	}
@@ -413,8 +413,8 @@ type ambiguousCreateLog struct {
 	err error
 }
 
-func (l ambiguousCreateLog) Append(ctx context.Context, id string, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
-	if _, err := l.Log.Append(ctx, id, expected, envelopes, events...); err != nil {
+func (l ambiguousCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	if _, err := l.Log.Append(ctx, scope, expected, envelopes, events...); err != nil {
 		return 0, err
 	}
 	return 0, l.err
