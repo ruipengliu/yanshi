@@ -106,6 +106,7 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 				SessionID:     binding.SessionID,
 				ExecID:        binding.ExecID,
 				ExecEpoch:     binding.ExecEpoch,
+				ThroughSeq:    st.Seq,
 				BusinessLine:  binding.BusinessLine,
 				EndUser:       binding.EndUser,
 				Target:        st.Target,

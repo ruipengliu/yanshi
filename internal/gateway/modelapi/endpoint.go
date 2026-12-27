@@ -9,10 +9,13 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
@@ -40,10 +43,11 @@ const DefaultEndpointMax = modelgw.DefaultRemoteMax
 // ExecutionModelGrant 是通过 v2 令牌验签与执行状态检查后授权的模型范围。
 type ExecutionModelGrant struct {
 	SessionID, ExecID, BusinessLine, EndUser string
-	ExecEpoch                                uint64
+	ExecEpoch, ThroughSeq                    uint64
 	Target                                   *v2.TargetRef
 	ExpiresAt                                time.Time
 	AllowedModels, AllowedSpeech             []string
+	recheck                                  func(context.Context) error
 }
 
 // Endpoint 提供纯 v2 步令牌模型网关 HTTP 入口（chat/completions、语音与流取消共用鉴权回调）。
@@ -62,7 +66,31 @@ func (e *Endpoint) ExecutionGrant(ctx context.Context, token string) (ExecutionM
 	if e == nil || e.AuthorizeExecution == nil || strings.TrimSpace(token) == "" {
 		return ExecutionModelGrant{}, ErrStepToken
 	}
-	return e.AuthorizeExecution(ctx, token)
+	grant, err := e.AuthorizeExecution(ctx, token)
+	if err != nil {
+		return ExecutionModelGrant{}, err
+	}
+	// 读正文、排队与审核都可能跨越一次撤权。复核只确认原授权，不允许换身份或改用新授权。
+	original := grant
+	original.Target = proto.CloneOf(grant.Target)
+	original.AllowedModels = slices.Clone(grant.AllowedModels)
+	original.AllowedSpeech = slices.Clone(grant.AllowedSpeech)
+	grant.recheck = func(check context.Context) error {
+		current, err := e.AuthorizeExecution(check, token)
+		if err != nil || !original.sameGrant(current) {
+			return ErrStepToken
+		}
+		return nil
+	}
+	return grant, nil
+}
+
+func (g ExecutionModelGrant) sameGrant(other ExecutionModelGrant) bool {
+	return g.SessionID == other.SessionID && g.ExecID == other.ExecID && g.ExecEpoch == other.ExecEpoch &&
+		g.ThroughSeq != 0 && g.ThroughSeq == other.ThroughSeq &&
+		g.BusinessLine == other.BusinessLine && g.EndUser == other.EndUser && g.ExpiresAt.Equal(other.ExpiresAt) &&
+		proto.Equal(g.Target, other.Target) && slices.Equal(g.AllowedModels, other.AllowedModels) &&
+		slices.Equal(g.AllowedSpeech, other.AllowedSpeech)
 }
 
 func (g ExecutionModelGrant) Admission() modelgw.Admission {
@@ -71,12 +99,13 @@ func (g ExecutionModelGrant) Admission() modelgw.Admission {
 		targetLabel += "@" + v
 	}
 	return modelgw.Admission{
-		Scope:         usage.Scope{SessionID: g.SessionID, BusinessLine: g.BusinessLine, EndUser: g.EndUser},
-		TargetID:      targetLabel,
-		AllowedModels: g.AllowedModels,
-		ExpiresAt:     g.ExpiresAt,
-		StepKey:       fmt.Sprintf("%s/execution/%d", g.ExecID, g.ExecEpoch),
-		Stream:        modelgw.Stream{Key: g.ExecID, SessionID: g.SessionID, ExecID: g.ExecID, Epoch: g.ExecEpoch},
+		Scope:          usage.Scope{SessionID: g.SessionID, BusinessLine: g.BusinessLine, EndUser: g.EndUser},
+		TargetID:       targetLabel,
+		AllowedModels:  g.AllowedModels,
+		BeforeProvider: g.recheck,
+		ExpiresAt:      g.ExpiresAt,
+		StepKey:        fmt.Sprintf("%s/execution/%d", g.ExecID, g.ExecEpoch),
+		Stream:         modelgw.Stream{Key: g.ExecID, SessionID: g.SessionID, ExecID: g.ExecID, Epoch: g.ExecEpoch},
 	}
 }
 
@@ -84,7 +113,7 @@ func (e *Endpoint) ServeExecutionChat(w http.ResponseWriter, r *http.Request) {
 	e.ServeExecutionChatLimited(w, r, e.AllowRequest)
 }
 
-// ServeExecutionChatLimited 在步令牌鉴权后执行可选的调用方限流回调，避免重复验签。
+// ServeExecutionChatLimited 在入口鉴权后只扣一次限流配额，外发时仍须复核步令牌。
 func (e *Endpoint) ServeExecutionChatLimited(w http.ResponseWriter, r *http.Request, allow func(businessLine, endUser string) bool) {
 	ctx := r.Context()
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -154,6 +183,8 @@ func (e *Endpoint) ServeExecutionChatLimited(w http.ResponseWriter, r *http.Requ
 	}
 	resp, callErr := e.Gateway.Generate(ctx, admission, in, onDelta)
 	switch {
+	case errors.Is(callErr, ErrStepToken):
+		out.fail(http.StatusUnauthorized, "invalid_api_key")
 	case errors.Is(callErr, modelgw.ErrQuotaCheck):
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "quota check failed")
 	case errors.Is(callErr, usage.ErrExceeded):

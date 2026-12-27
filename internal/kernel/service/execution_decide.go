@@ -140,7 +140,7 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	return req, nil
 }
 
-// AuthorizeExecutionModel 核对步令牌及仍然有效的执行代次。只在验签成功后读取存储。
+// AuthorizeExecutionModel 核对步令牌、执行代次和当前外发权限。只在验签成功后读取存储。
 func (s *Service) AuthorizeExecutionModel(ctx context.Context, token string) (*session.State, auth.StepTokenBinding, auth.KernelTokenLifetime, error) {
 	var binding auth.StepTokenBinding
 	var life auth.KernelTokenLifetime
@@ -186,6 +186,13 @@ func (s *Service) AuthorizeExecutionModel(ctx context.Context, token string) (*s
 		return nil, binding, life, auth.ErrInvalidKernelToken
 	}
 	if ready, _ := exec.ReadyToResume(st, s.Store.Clock.Now()); !ready {
+		return nil, binding, life, auth.ErrInvalidKernelToken
+	}
+	// 风控和来源核验可能阻塞。返回前须重新核对日志头、两层删除屏障和令牌时限。
+	if err := s.authorizeHistory(ctx, st, st.ExternalDisclosure(binding.BusinessLine+"/"+ExecutionModelAudience)); err != nil {
+		return nil, binding, life, err
+	}
+	if !s.Store.Clock.Now().Before(life.ExpiresAt) {
 		return nil, binding, life, auth.ErrInvalidKernelToken
 	}
 	return st, binding, life, nil

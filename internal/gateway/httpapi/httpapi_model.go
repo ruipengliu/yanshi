@@ -25,8 +25,12 @@ func (s *Server) modelRequest(w http.ResponseWriter, r *http.Request) (context.C
 			return ctx, cancel, grant, true
 		}
 	}
-	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired step token", "code": "invalid_api_key"})
+	writeStepTokenError(w)
 	return nil, nil, modelapi.ExecutionModelGrant{}, false
+}
+
+func writeStepTokenError(w http.ResponseWriter) {
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or expired step token", "code": "invalid_api_key"})
 }
 
 func (s *Server) modelSpeechAdmission(w http.ResponseWriter, r *http.Request, grant modelapi.ExecutionModelGrant) (modelgw.Admission, bool) {
@@ -65,7 +69,7 @@ func (s *Server) modelTranscribe(w http.ResponseWriter, r *http.Request) {
 	}
 	text, err := s.ModelEndpoint.Gateway.Transcribe(ctx, a, audio)
 	if err != nil {
-		s.fail(w, modelSpeechError(err))
+		s.failModelSpeech(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"text": text})
@@ -94,7 +98,7 @@ func (s *Server) modelSynthesize(w http.ResponseWriter, r *http.Request) {
 	}
 	pcm, rate, err := s.ModelEndpoint.Gateway.Synthesize(ctx, a, req.Text)
 	if err != nil {
-		s.fail(w, modelSpeechError(err))
+		s.failModelSpeech(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "audio/wav")
@@ -134,6 +138,14 @@ func (s *Server) cancelModelStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) failModelSpeech(w http.ResponseWriter, err error) {
+	if errors.Is(err, modelapi.ErrStepToken) {
+		writeStepTokenError(w)
+		return
+	}
+	s.fail(w, modelSpeechError(err))
 }
 
 func modelSpeechError(err error) error {
