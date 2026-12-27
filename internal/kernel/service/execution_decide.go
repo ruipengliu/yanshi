@@ -189,7 +189,9 @@ func (s *Service) AuthorizeExecutionModel(ctx context.Context, token string) (*s
 		return nil, binding, life, auth.ErrInvalidKernelToken
 	}
 	// 风控和来源核验可能阻塞。返回前须重新核对日志头、两层删除屏障和令牌时限。
-	if err := s.authorizeHistory(ctx, st, st.ExternalDisclosure(binding.BusinessLine+"/"+ExecutionModelAudience)); err != nil {
+	req := st.ExternalDisclosure(binding.BusinessLine + "/" + ExecutionModelAudience)
+	req.ExactSnapshotArtifactRef = exec.ExactSnapshotRef
+	if err := s.authorizeHistory(ctx, st, req); err != nil {
 		return nil, binding, life, err
 	}
 	if !s.Store.Clock.Now().Before(life.ExpiresAt) {

@@ -163,8 +163,8 @@ func CheckBoundary(req DisclosureRequest) ([]string, error) {
 	return labels, nil
 }
 
-// 期限同样约束风控和权威查询的等待时间。取消原因需保留给上层区分中断和策略拒绝。
-func (e *Evaluator) checkWindow(ctx context.Context, req DisclosureRequest) error {
+// CheckWindow 在阻塞操作后复核取消与期限，只能收紧已经取得的授权。
+func (e *Evaluator) CheckWindow(ctx context.Context, req DisclosureRequest) error {
 	if err := ctx.Err(); err != nil {
 		return &DisclosureFailure{reason: "evaluation cancelled", Cause: err}
 	}
@@ -192,7 +192,7 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 	if err != nil {
 		return DisclosureDecision{Decision: Deny}, err
 	}
-	if err := e.checkWindow(ctx, req); err != nil {
+	if err := e.CheckWindow(ctx, req); err != nil {
 		return DisclosureDecision{Decision: Deny}, err
 	}
 	for _, c := range req.Mandatory {
@@ -205,7 +205,7 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 		d.Decision, d.RequiredApproval = RequireApproval, true
 	}
 	for _, hook := range e.Hooks {
-		if err := e.checkWindow(ctx, req); err != nil {
+		if err := e.CheckWindow(ctx, req); err != nil {
 			return DisclosureDecision{Decision: Deny}, err
 		}
 		if hook == nil {
@@ -249,14 +249,14 @@ func (e *Evaluator) AuthorizeDisclosure(ctx context.Context, req DisclosureReque
 		d.Decision, d.RequiredApproval = RequireApproval, true
 	}
 	if len(e.Hooks) > 0 || len(req.Mandatory) > 0 {
-		if err := e.checkWindow(ctx, req); err != nil {
+		if err := e.CheckWindow(ctx, req); err != nil {
 			return DisclosureDecision{Decision: Deny}, err
 		}
 	}
 	if err := e.checkAuthorities(ctx, req); err != nil {
 		return deny("authority check failed", err)
 	}
-	if err := e.checkWindow(ctx, req); err != nil {
+	if err := e.CheckWindow(ctx, req); err != nil {
 		return DisclosureDecision{Decision: Deny}, err
 	}
 	d.ConsentOrigins = slices.Clone(req.ConsentOrigins)

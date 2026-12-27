@@ -352,3 +352,43 @@ func TestGuardCircuitBreaker(t *testing.T) {
 		t.Fatalf("expected closed breaker after recovery, got %v", err)
 	}
 }
+
+func TestGuardRechecksAfterQueue(t *testing.T) {
+	ctx := t.Context()
+	clk := clock.NewFake(time.Unix(10, 0))
+	p := &scripted{}
+	g, _ := newGuard(p, Limits{RPS: 1, MaxConcurrency: 1, Retries: 2, BreakerThreshold: 1, BreakerCooldown: time.Second})
+	g.init()
+	g.rate.now = clk.Now
+	g.breaker.now = clk.Now
+	// 半开探测已获准，再让下一次调用阻塞在令牌桶。
+	g.breaker.record(true, false)
+	clk.Advance(time.Second)
+	if err := g.rate.wait(ctx, g.sleep); err != nil {
+		t.Fatal(err)
+	}
+	var waits, checks int
+	g.sleep = func(_ context.Context, d time.Duration) error {
+		waits++
+		clk.Advance(d)
+		return nil
+	}
+	gateway := NewGateway()
+	gateway.Register("test", g)
+	req := &Request{Model: "test/model"}
+	denied := &ProviderError{Status: 503}
+	_, err := GenerateChecked(ctx, gateway, req, nil, func(ctx context.Context) error {
+		checks++
+		if waits == 0 || ctx.Err() != nil {
+			t.Error("checked outside admitted attempt")
+		}
+		return denied
+	})
+	if !errors.Is(err, denied) || Retryable(err) || p.calls != 0 || waits != 1 || checks != 1 {
+		t.Fatalf("denied check: waits=%d checks=%d calls=%d err=%v", waits, checks, p.calls, err)
+	}
+	// 拒绝不应归咎于上游，也不应让之后的半开探测永远拿不到名额。
+	if _, err := gateway.Generate(ctx, req, nil); err != nil || p.calls != 1 {
+		t.Fatalf("next probe: calls=%d err=%v", p.calls, err)
+	}
+}

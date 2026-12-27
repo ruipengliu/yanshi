@@ -162,7 +162,7 @@ func (s *Service) Speak(ctx context.Context, st *session.State, execID string) (
 		return nil, fmt.Errorf("%w: output source for execution %s", service.ErrNotFound, execID)
 	}
 	a := admission(st, s.Gateway.TTSModel)
-	a.BeforeProvider = func(check context.Context) error { return s.Sessions.AuthorizeModelHistory(check, st) }
+	a.Reauthorize = func(check context.Context) error { return s.Sessions.AuthorizeModelHistory(check, st) }
 	pcm, rate, err := s.Gateway.SynthesizeReply(ctx, a, text)
 	if err != nil {
 		if errors.Is(err, modelgw.ErrSpeechProvider) {

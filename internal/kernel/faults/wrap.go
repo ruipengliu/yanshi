@@ -19,6 +19,10 @@ type Model struct {
 }
 
 func (m Model) Generate(ctx context.Context, req *model.Request, onDelta func(model.Delta)) (*model.Response, error) {
+	return m.GenerateChecked(ctx, req, onDelta, nil)
+}
+
+func (m Model) GenerateChecked(ctx context.Context, req *model.Request, onDelta func(model.Delta), before model.BeforeAttempt) (*model.Response, error) {
 	if p, ok := m.Injector.Take(ctx, ModelDelay); ok {
 		select {
 		case <-ctx.Done():
@@ -35,13 +39,13 @@ func (m Model) Generate(ctx context.Context, req *model.Request, onDelta func(mo
 	}
 	p, cut := m.Injector.Take(ctx, ModelStreamCut)
 	if !cut {
-		return m.Next.Generate(ctx, req, onDelta)
+		return model.GenerateChecked(ctx, m.Next, req, onDelta, before)
 	}
 	// 转发增量直到 after_chars 个字符，然后像连接中断一样失败：订阅者已经看到了部分输出。
 	limit, sent := Param(p, "after_chars", 20), 0
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	_, err := m.Next.Generate(ctx, req, func(d model.Delta) {
+	_, err := model.GenerateChecked(ctx, m.Next, req, func(d model.Delta) {
 		if sent >= limit {
 			cancel()
 			return
@@ -53,8 +57,10 @@ func (m Model) Generate(ctx context.Context, req *model.Request, onDelta func(mo
 		if onDelta != nil && (d.Text != "" || d.Reasoning != "") {
 			onDelta(d)
 		}
-	})
-	_ = err // 无论模型是否已经输出完，结果都作废
+	}, before)
+	if err != nil && sent == 0 {
+		return nil, err // 尚未交付时保留原始拒绝，不能将它改成可重试的中断。
+	}
 	return nil, fmt.Errorf("model %s: %w (injected fault after %d characters)", req.Model, model.ErrStalled, sent)
 }
 

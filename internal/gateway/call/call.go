@@ -132,7 +132,7 @@ func (m *Manager) start(ctx context.Context, req StartRequest, out func(*v2.Call
 		Scope:    usage.Scope{SessionID: req.SessionID, BusinessLine: st.Created.GetBusinessLine(), EndUser: st.Created.GetEndUser()},
 		TargetID: st.Target.GetTargetId() + "@" + st.Target.GetVersion(), AllowedModels: allowed,
 	}
-	a.BeforeProvider = func(check context.Context) error {
+	a.Reauthorize = func(check context.Context) error {
 		err := m.Service.AuthorizeModelHistory(check, st)
 		if errors.Is(err, service.ErrHistoryChanged) {
 			return errStalePlan

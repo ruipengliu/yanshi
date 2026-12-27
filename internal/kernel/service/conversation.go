@@ -87,14 +87,18 @@ func (s *Service) authorizeHistory(ctx context.Context, st *session.State, req p
 	if err := s.checkSessionAccess(ctx, st); err != nil {
 		return err
 	}
-	decision, err := s.disclosureEvaluator().AuthorizeDisclosure(ctx, req)
+	evaluator := s.disclosureEvaluator()
+	decision, err := evaluator.AuthorizeDisclosure(ctx, req)
 	if err != nil {
 		return err
 	}
 	if decision.Decision != policy.Allow {
 		return policy.ErrDenied
 	}
-	return s.checkHistoryHead(ctx, st)
+	if err := s.checkHistoryHead(ctx, st); err != nil {
+		return err
+	}
+	return evaluator.CheckWindow(ctx, req)
 }
 
 func (s *Service) checkHistoryHead(ctx context.Context, st *session.State) error {

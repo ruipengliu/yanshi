@@ -99,13 +99,13 @@ func (g ExecutionModelGrant) Admission() modelgw.Admission {
 		targetLabel += "@" + v
 	}
 	return modelgw.Admission{
-		Scope:          usage.Scope{SessionID: g.SessionID, BusinessLine: g.BusinessLine, EndUser: g.EndUser},
-		TargetID:       targetLabel,
-		AllowedModels:  g.AllowedModels,
-		BeforeProvider: g.recheck,
-		ExpiresAt:      g.ExpiresAt,
-		StepKey:        fmt.Sprintf("%s/execution/%d", g.ExecID, g.ExecEpoch),
-		Stream:         modelgw.Stream{Key: g.ExecID, SessionID: g.SessionID, ExecID: g.ExecID, Epoch: g.ExecEpoch},
+		Scope:         usage.Scope{SessionID: g.SessionID, BusinessLine: g.BusinessLine, EndUser: g.EndUser},
+		TargetID:      targetLabel,
+		AllowedModels: g.AllowedModels,
+		Reauthorize:   g.recheck,
+		ExpiresAt:     g.ExpiresAt,
+		StepKey:       fmt.Sprintf("%s/execution/%d", g.ExecID, g.ExecEpoch),
+		Stream:        modelgw.Stream{Key: g.ExecID, SessionID: g.SessionID, ExecID: g.ExecID, Epoch: g.ExecEpoch},
 	}
 }
 
@@ -454,15 +454,21 @@ type outResponse struct {
 	Usage   *outUsage   `json:"usage,omitempty"`
 }
 
-func (o *responder) chunk(choices []outChoice, u *outUsage) {
+func (o *responder) appendChunk(buf []byte, choices []outChoice, u *outUsage) []byte {
+	b, _ := json.Marshal(outResponse{ID: o.id, Object: "chat.completion.chunk", Created: o.created, Model: o.model, Choices: choices, Usage: u})
+	buf = append(buf, "data: "...)
+	buf = append(buf, b...)
+	return append(buf, '\n', '\n')
+}
+
+func (o *responder) send(data []byte) {
 	if !o.started {
 		o.started = true
 		o.w.Header().Set("Content-Type", "text/event-stream")
 		o.w.Header().Set("Cache-Control", "no-cache")
 		o.w.WriteHeader(http.StatusOK)
 	}
-	b, _ := json.Marshal(outResponse{ID: o.id, Object: "chat.completion.chunk", Created: o.created, Model: o.model, Choices: choices, Usage: u})
-	_, _ = fmt.Fprintf(o.w, "data: %s\n\n", b)
+	_, _ = o.w.Write(data)
 	if f, ok := o.w.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -478,7 +484,7 @@ func (o *responder) delta(d model.Delta) {
 	if d.Text != "" {
 		m.Content = &d.Text
 	}
-	o.chunk([]outChoice{{Delta: m}}, nil)
+	o.send(o.appendChunk(nil, []outChoice{{Delta: m}}, nil))
 }
 
 func (o *responder) finish(resp *model.Response) {
@@ -511,28 +517,30 @@ func (o *responder) finish(resp *model.Response) {
 			Choices: []outChoice{{Message: m, FinishReason: &reason}}, Usage: u})
 		return
 	}
+	// 终态只取得一次交付许可。保留 SSE 分帧，在同一次写入中交付余文、工具参数与用量。
+	var tail []byte
 	if rest, rr := remainder(model.Text(resp.Content), o.text), remainder(resp.Reasoning, o.reasoning); rest != "" || rr != "" {
 		m := &outMessage{ReasoningContent: rr}
 		if rest != "" {
 			m.Content = &rest
 		}
-		if !o.started {
+		if !o.started && len(tail) == 0 {
 			m.Role = "assistant"
 		}
-		o.chunk([]outChoice{{Delta: m}}, nil)
+		tail = o.appendChunk(tail, []outChoice{{Delta: m}}, nil)
 	}
 	if len(calls) > 0 {
 		m := &outMessage{ToolCalls: calls}
-		if !o.started {
+		if !o.started && len(tail) == 0 {
 			m.Role = "assistant"
 		}
-		o.chunk([]outChoice{{Delta: m}}, nil)
+		tail = o.appendChunk(tail, []outChoice{{Delta: m}}, nil)
 	}
-	o.chunk([]outChoice{{Delta: &outMessage{}, FinishReason: &reason}}, nil)
+	tail = o.appendChunk(tail, []outChoice{{Delta: &outMessage{}, FinishReason: &reason}}, nil)
 	if o.usage {
-		o.chunk([]outChoice{}, u)
+		tail = o.appendChunk(tail, []outChoice{}, u)
 	}
-	_, _ = fmt.Fprint(o.w, "data: [DONE]\n\n")
+	o.send(append(tail, "data: [DONE]\n\n"...))
 }
 
 func remainder(full, sent string) string {

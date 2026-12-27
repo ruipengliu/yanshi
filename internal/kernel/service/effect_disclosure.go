@@ -36,6 +36,7 @@ func (s *Service) disclosureEvaluator() *policy.Evaluator {
 	}
 	if s.Artifacts != nil {
 		e.ArtifactBlocked = s.Artifacts.Stat
+		e.CheckSnapshotSource = s.CheckSnapshotSource
 	}
 	if s.Store != nil {
 		e.Clock = s.Store.Clock
