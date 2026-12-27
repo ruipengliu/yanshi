@@ -46,7 +46,7 @@ func delegatedInputID(s *State) string {
 
 func (s *State) visitPieces(emit func(Piece)) {
 	delegated := delegatedInputID(s)
-	for _, e := range s.History {
+	for _, e := range s.ContextFacts {
 		visitEventPieces(e, delegated, emit)
 	}
 }
@@ -246,13 +246,13 @@ func (c *taintCache) baseMatches(s *State) bool {
 }
 
 func (c *taintCache) historyPrefixMatches(s *State) bool {
-	if c.schedulesLen != len(s.Schedules) || c.schedulesRev != s.schedulesRev || len(s.History) < c.historyLen {
+	if c.schedulesLen != len(s.Schedules) || c.schedulesRev != s.schedulesRev || len(s.ContextFacts) < c.historyLen {
 		return false
 	}
 	if c.historyLen == 0 {
 		return true
 	}
-	return s.History[0] == c.firstEvent && s.History[c.historyLen-1] == c.lastEvent
+	return s.ContextFacts[0] == c.firstEvent && s.ContextFacts[c.historyLen-1] == c.lastEvent
 }
 
 func clipTaint(t policy.TaintContext) policy.TaintContext {
@@ -316,7 +316,7 @@ func inputSourceID(e *v2.Event, untrusted bool) string {
 // 没有信封、依赖上下文才能判定的来源由效果单独保存。Inputs 仅含近期窗口，不能用来追溯。
 func (s *State) InputSourcesThrough(through uint64) []string {
 	var ids []string
-	for _, e := range s.History {
+	for _, e := range s.ContextFacts {
 		if e.GetSeq() == 0 || e.GetSeq() > through {
 			continue
 		}
@@ -367,7 +367,7 @@ func buildTaintCache(s *State, prev *taintCache) *taintCache {
 	}
 	var parts policy.TaintAccumulator
 	hasDelta := false
-	for _, e := range s.History[start:] {
+	for _, e := range s.ContextFacts[start:] {
 		part := historyEventTaintWithSchedule(e, s.Schedules)
 		if !isEmptyTaint(part) {
 			if !hasDelta {
@@ -392,8 +392,8 @@ func buildTaintCache(s *State, prev *taintCache) *taintCache {
 		session = computeSessionTaint(base, rawHistory, pieceProv)
 	}
 	var first, last *v2.Event
-	if n := len(s.History); n > 0 {
-		first, last = s.History[0], s.History[n-1]
+	if n := len(s.ContextFacts); n > 0 {
+		first, last = s.ContextFacts[0], s.ContextFacts[n-1]
 	}
 	return &taintCache{
 		created:         s.Created,
@@ -401,7 +401,7 @@ func buildTaintCache(s *State, prev *taintCache) *taintCache {
 		compactedEnv:    s.compactedDisclosure,
 		schedulesLen:    len(s.Schedules),
 		schedulesRev:    s.schedulesRev,
-		historyLen:      len(s.History),
+		historyLen:      len(s.ContextFacts),
 		firstEvent:      first,
 		lastEvent:       last,
 		base:            base,
@@ -418,7 +418,7 @@ func (s *State) SessionTaintContext() policy.TaintContext {
 	}
 	cur := s.cachedTaint.Load()
 	if cur != nil && cur.baseMatches(s) && cur.historyPrefixMatches(s) {
-		if len(s.History) == cur.historyLen {
+		if len(s.ContextFacts) == cur.historyLen {
 			return cur.session
 		}
 		next := buildTaintCache(s, cur)
@@ -502,7 +502,7 @@ func (s *State) HasDisclosureConstraints() bool {
 	if hasDisclosureConstraint(TaintFromEnvelope(s.CreatedEnvelope)) || hasDisclosureConstraint(TaintFromEnvelope(s.compactedDisclosure)) {
 		return true
 	}
-	for _, event := range s.History {
+	for _, event := range s.ContextFacts {
 		if hasDisclosureConstraint(historyEventTaint(event)) {
 			return true
 		}

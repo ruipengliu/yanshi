@@ -26,7 +26,7 @@ func cloneFixture(t testing.TB, n int) *State {
 		track := pendingEffect
 		track.ownerID = id
 		track.Dispatched = true
-		track.Disclosure = []byte(`{"PolicyVersion":"v1","ReceiverID":"peer"}`)
+		track.disclosure = []byte(`{"PolicyVersion":"v1","ReceiverID":"peer"}`)
 		st.setEffectTrack(id, track)
 		st.Schedules[id] = &Schedule{Created: &v2.ScheduleCreated{ScheduleId: id}}
 	}
@@ -175,7 +175,7 @@ func TestStateCloneBatchIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(next.EffectStates.Get("new").Disclosure) != "{}" || !next.EffectStates.Get("new").Dispatched {
+	if string(next.EffectStates.Get("new").disclosure) != "{}" || !next.EffectStates.Get("new").Dispatched {
 		t.Fatal("missing new effect")
 	}
 	grandchild := next.Clone()

@@ -58,7 +58,7 @@ func BenchmarkSessionTaintContext(b *testing.B) {
 		st := &State{Created: &v2.SessionCreated{BusinessLine: "shop"}}
 		for i := range n {
 			id := fmt.Sprintf("input-%06d", n-i)
-			st.History = append(st.History,
+			st.ContextFacts = append(st.ContextFacts,
 				&v2.Event{Envelope: &v2.EventEnvelope{BusinessLine: "shop", Provenance: v2.Provenance_PROVENANCE_USER_DIRECT},
 					Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: id, InputId: id, Input: textBlocks("用户输入")}}},
 				&v2.Event{Payload: &v2.Event_OutputDelivered{OutputDelivered: &v2.OutputDelivered{ExecId: id}}},

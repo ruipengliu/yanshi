@@ -165,15 +165,16 @@ func TestRestoredEffectDisclosuresDoNotShareMap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	track := st.EffectStates.Get("e1")
-	track.Disclosure = []byte(`{"ok":true}`)
-	st.EffectStates = session.NewEffectIndex(map[string]session.EffectTrack{"e1": track})
-	restored, err := session.FromSnapshot(st.Snapshot())
+	snap := st.Snapshot()
+	snap.EffectDisclosures = map[string][]byte{"e1": []byte(`{"ok":true}`)}
+	restored, err := session.FromSnapshot(snap)
 	if err != nil {
 		t.Fatal(err)
 	}
-	restored.EffectStates.Get("e1").Disclosure[0] = 'X'
-	if st.EffectStates.Get("e1").Disclosure[0] == 'X' {
+	snap.EffectDisclosures["e1"][0] = 'X'
+	restored.Snapshot().EffectDisclosures["e1"][0] = 'Y'
+	data, err := restored.EffectDisclosure(t.Context(), nil, "e1")
+	if err != nil || string(data) != `{"ok":true}` {
 		t.Fatal("snapshot restore shared EffectDisclosures backing bytes")
 	}
 }

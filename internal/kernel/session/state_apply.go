@@ -115,7 +115,7 @@ func (s *State) apply(e *v2.Event) error {
 		if !s.EffectStates.Get(m.GetEffectId()).Dispatched {
 			return fmt.Errorf("OutputDelivered references undispatched effect %q", m.GetEffectId())
 		}
-		s.History = append(s.History, e)
+		s.recordOutput(e)
 	case *v2.Event_OutputBlocked:
 		m := p.OutputBlocked
 		if m.GetExecId() == "" || m.GetReason() == "" {
@@ -127,7 +127,7 @@ func (s *State) apply(e *v2.Event) error {
 		if m.GetEffectId() != "" && s.EffectStates.Get(m.GetEffectId()).Dispatched {
 			return fmt.Errorf("OutputBlocked references already-dispatched effect %q", m.GetEffectId())
 		}
-		s.History = append(s.History, e)
+		s.ContextFacts = append(s.ContextFacts, e)
 	case *v2.Event_SummaryCheckpointRecorded:
 		if p.SummaryCheckpointRecorded.GetSummary().GetSummaryId() == "" {
 			return errors.New("SummaryCheckpointRecorded missing summary_id")
@@ -140,7 +140,7 @@ func (s *State) apply(e *v2.Event) error {
 		if m := p.InteractionOpened; m.GetInteractionId() == "" || m.GetExecId() == "" {
 			return errors.New("InteractionOpened missing interaction_id or exec_id")
 		}
-		s.History = append(s.History, e)
+		s.ContextFacts = append(s.ContextFacts, e)
 	case *v2.Event_InteractionResponded:
 		if m := p.InteractionResponded; m.GetInteractionId() == "" || m.GetResponseId() == "" {
 			return errors.New("InteractionResponded missing interaction_id or response_id")
@@ -151,20 +151,20 @@ func (s *State) apply(e *v2.Event) error {
 			s.setExecution(next)
 		}
 		s.mergeCompactedDisclosure(e.GetEnvelope())
-		s.History = append(s.History, e)
+		s.ContextFacts = append(s.ContextFacts, e)
 	case *v2.Event_StreamEvidenceRecorded:
 		m := p.StreamEvidenceRecorded
 		if err := checkStreamEvidence(m); err != nil {
 			return err
 		}
 		if m.GetEvidenceVersion() >= 1 {
-			s.History = append(s.History, e)
+			s.ContextFacts = append(s.ContextFacts, e)
 		}
 	case *v2.Event_StreamToolRequested:
 		if err := s.recordStreamToolRequest(e); err != nil {
 			return err
 		}
-		s.History = append(s.History, e)
+		s.ContextFacts = append(s.ContextFacts, e)
 	case *v2.Event_StreamToolSettled:
 		if err := s.applyStreamToolSettlement(e); err != nil {
 			return err
@@ -209,7 +209,7 @@ func (s *State) apply(e *v2.Event) error {
 		if !slices.Contains(CallRoles, m.GetRole()) || m.GetText() == "" {
 			return fmt.Errorf("invalid call transcript (role %q, %d bytes)", m.GetRole(), len(m.GetText()))
 		}
-		s.History = append(s.History, e)
+		s.ContextFacts = append(s.ContextFacts, e)
 	case *v2.Event_CallEnded:
 		if err := s.checkCall(p.CallEnded.GetCallId()); err != nil {
 			return err
@@ -225,22 +225,30 @@ func (s *State) apply(e *v2.Event) error {
 }
 
 // planProposal 同时供只读校验与实际提交调用。所有检查在写入投影前完成。
-func (s *State) planProposal(e *v2.Event, m *v2.ProposalAccepted) (Execution, map[string][]byte, error) {
+func proposalDisclosures(e *v2.Event, m *v2.ProposalAccepted) (map[string][]byte, error) {
 	var disclosures map[string][]byte
 	for _, c := range e.GetEnvelope().GetMandatory() {
 		if c.GetKind() != EffectDisclosuresConstraint {
 			continue
 		}
 		if c.GetVersion() != 1 || disclosures != nil || json.Unmarshal(c.GetValue(), &disclosures) != nil || len(disclosures) != len(m.GetEffectIds()) {
-			return Execution{}, nil, fmt.Errorf("invalid effect disclosure evidence")
+			return nil, fmt.Errorf("invalid effect disclosure evidence")
 		}
 		for _, id := range m.GetEffectIds() {
 			if len(disclosures[id]) == 0 {
-				return Execution{}, nil, fmt.Errorf("missing effect disclosure evidence")
+				return nil, fmt.Errorf("missing effect disclosure evidence")
 			}
 		}
 	}
 
+	return disclosures, nil
+}
+
+func (s *State) planProposal(e *v2.Event, m *v2.ProposalAccepted) (Execution, map[string][]byte, error) {
+	disclosures, err := proposalDisclosures(e, m)
+	if err != nil {
+		return Execution{}, nil, err
+	}
 	next, err := s.nextExecution(m)
 	return next, disclosures, err
 }
@@ -292,7 +300,7 @@ func (s *State) applyInputAccepted(e *v2.Event, m *v2.InputAccepted) error {
 	}
 	s.pendingSchedule = nil
 	s.settleCallTool(e)
-	s.History = append(s.History, e)
+	s.ContextFacts = append(s.ContextFacts, e)
 	return nil
 }
 

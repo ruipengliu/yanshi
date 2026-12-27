@@ -24,8 +24,9 @@ type State struct {
 	Target *v2.TargetRef
 	// SupersededExecs 记录已被重答替代的历史 Execution ID；写时复制，副本间只读共享。
 	SupersededExecs map[string]bool
-	// History 是构成可信上下文、输出与通话事实的事件序列。
-	History            []*v2.Event
+	// ContextFacts 只保留构成授权、重答与调度依赖的事实。
+	// 完整对话和已交付的回复由服务按固定水位从日志读取。
+	ContextFacts       []*v2.Event
 	streamToolRequests map[streamToolRequestKey]struct{}
 	pendingCallTools   map[string]*v2.Event
 	// Closed 非 nil 表示 Session 已关闭；此后仅允许追加 ScheduleSkipped 与符合条件的迟到 EffectEvidenceRecorded。
@@ -125,7 +126,7 @@ func (s *State) HasActiveInputExecution() bool {
 			}
 		}
 	}
-	for _, e := range s.History {
+	for _, e := range s.ContextFacts {
 		if in := e.GetInputAccepted(); in != nil && !in.GetSteered() {
 			if exec := s.Executions.Get(in.GetExecId()); exec != nil && exec.Active {
 				return true
@@ -174,7 +175,7 @@ func (s *State) fork() *State {
 	cp := *s
 	cp.ownedMaps = nil
 	cp.cachedTaint = nil
-	cp.History = slices.Clip(s.History)
+	cp.ContextFacts = slices.Clip(s.ContextFacts)
 	cp.Inputs = slices.Clone(s.Inputs)
 	cp.tailEvents = slices.Clip(s.tailEvents)
 	if s.ActiveCall != nil {

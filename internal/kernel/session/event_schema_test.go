@@ -82,7 +82,7 @@ func TestP0EventReplay(t *testing.T) {
 	}
 	legacyState.Seq = st.Seq
 	legacyState.Executions, legacyState.EffectStates = st.Executions, st.EffectStates
-	legacyState.History = st.History
+	legacyState.ContextFacts = st.ContextFacts
 	if !session.Equal(st, legacyState) {
 		t.Fatal("new facts changed legacy projection")
 	}

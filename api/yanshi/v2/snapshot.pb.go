@@ -25,14 +25,15 @@ const (
 )
 
 type SessionSnapshot struct {
-	state               protoimpl.MessageState  `protogen:"open.v1"`
-	Version             uint32                  `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
-	SessionId           string                  `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Seq                 uint64                  `protobuf:"varint,3,opt,name=seq,proto3" json:"seq,omitempty"`
-	Created             *SessionCreated         `protobuf:"bytes,4,opt,name=created,proto3" json:"created,omitempty"`
-	Closed              *SessionClosed          `protobuf:"bytes,5,opt,name=closed,proto3" json:"closed,omitempty"`
-	Target              *TargetRef              `protobuf:"bytes,6,opt,name=target,proto3" json:"target,omitempty"`
-	CreatedEnvelope     *EventEnvelope          `protobuf:"bytes,7,opt,name=created_envelope,json=createdEnvelope,proto3" json:"created_envelope,omitempty"`
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	Version         uint32                 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	SessionId       string                 `protobuf:"bytes,2,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
+	Seq             uint64                 `protobuf:"varint,3,opt,name=seq,proto3" json:"seq,omitempty"`
+	Created         *SessionCreated        `protobuf:"bytes,4,opt,name=created,proto3" json:"created,omitempty"`
+	Closed          *SessionClosed         `protobuf:"bytes,5,opt,name=closed,proto3" json:"closed,omitempty"`
+	Target          *TargetRef             `protobuf:"bytes,6,opt,name=target,proto3" json:"target,omitempty"`
+	CreatedEnvelope *EventEnvelope         `protobuf:"bytes,7,opt,name=created_envelope,json=createdEnvelope,proto3" json:"created_envelope,omitempty"`
+	// 投影仍需的上下文事实。完整的输出正文按需从会话日志读取。
 	History             []*Event                `protobuf:"bytes,8,rep,name=history,proto3" json:"history,omitempty"`
 	Inputs              []*InputSnapshot        `protobuf:"bytes,9,rep,name=inputs,proto3" json:"inputs,omitempty"`
 	ActiveCall          *ActiveCallSnapshot     `protobuf:"bytes,10,opt,name=active_call,json=activeCall,proto3" json:"active_call,omitempty"`
@@ -517,8 +518,10 @@ type EffectStateSnapshot struct {
 	OutcomeSeq        uint64                 `protobuf:"varint,4,opt,name=outcome_seq,json=outcomeSeq,proto3" json:"outcome_seq,omitempty"`
 	Approval          *ApprovalRequested     `protobuf:"bytes,5,opt,name=approval,proto3" json:"approval,omitempty"`
 	Decision          *ApprovalDecided       `protobuf:"bytes,6,opt,name=decision,proto3" json:"decision,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// 含披露凭据的原始提案位置。已结算效果可按此位置核验原文。
+	DisclosureSeq uint64 `protobuf:"varint,7,opt,name=disclosure_seq,json=disclosureSeq,proto3" json:"disclosure_seq,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *EffectStateSnapshot) Reset() {
@@ -591,6 +594,13 @@ func (x *EffectStateSnapshot) GetDecision() *ApprovalDecided {
 		return x.Decision
 	}
 	return nil
+}
+
+func (x *EffectStateSnapshot) GetDisclosureSeq() uint64 {
+	if x != nil {
+		return x.DisclosureSeq
+	}
+	return 0
 }
 
 type ActiveCallSnapshot struct {
@@ -867,7 +877,7 @@ const file_yanshi_v2_snapshot_proto_rawDesc = "" +
 	"\x0fsuspended_until\x18\x16 \x01(\v2\x1a.google.protobuf.TimestampR\x0esuspendedUntil\x12\x16\n" +
 	"\x06resume\x18\x17 \x01(\bR\x06resume\x12$\n" +
 	"\x0eparent_exec_id\x18\x18 \x01(\tR\fparentExecId\x12(\n" +
-	"\x10first_result_seq\x18\x19 \x01(\x04R\x0efirstResultSeq\"\xdc\x02\n" +
+	"\x10first_result_seq\x18\x19 \x01(\x04R\x0efirstResultSeq\"\x83\x03\n" +
 	"\x13EffectStateSnapshot\x12\x1b\n" +
 	"\teffect_id\x18\x01 \x01(\tR\beffectId\x12H\n" +
 	"\x11outcome_knowledge\x18\x02 \x01(\x0e2\x1b.yanshi.v2.OutcomeKnowledgeR\x10outcomeKnowledge\x12K\n" +
@@ -875,7 +885,8 @@ const file_yanshi_v2_snapshot_proto_rawDesc = "" +
 	"\voutcome_seq\x18\x04 \x01(\x04R\n" +
 	"outcomeSeq\x128\n" +
 	"\bapproval\x18\x05 \x01(\v2\x1c.yanshi.v2.ApprovalRequestedR\bapproval\x126\n" +
-	"\bdecision\x18\x06 \x01(\v2\x1a.yanshi.v2.ApprovalDecidedR\bdecision\"\xe8\x01\n" +
+	"\bdecision\x18\x06 \x01(\v2\x1a.yanshi.v2.ApprovalDecidedR\bdecision\x12%\n" +
+	"\x0edisclosure_seq\x18\a \x01(\x04R\rdisclosureSeq\"\xe8\x01\n" +
 	"\x12ActiveCallSnapshot\x12\x17\n" +
 	"\acall_id\x18\x01 \x01(\tR\x06callId\x12\x1b\n" +
 	"\tdevice_id\x18\x02 \x01(\tR\bdeviceId\x129\n" +

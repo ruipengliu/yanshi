@@ -88,6 +88,7 @@ func DefaultDeliveredText(out *v2.OutputDelivered) string {
 }
 
 type Service struct {
+	Sessions      *service.Service
 	DeliveredText func(*v2.OutputDelivered) string
 	Gateway       *modelgw.Gateway
 	Selector      Selector
@@ -138,7 +139,11 @@ func (s *Service) Speak(ctx context.Context, st *session.State, execID string) (
 	}
 	var replies []*v2.Event
 	sources := make(map[string]struct{})
-	for _, e := range st.History {
+	history, err := s.Sessions.Conversation(ctx, st, execID)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range history {
 		out := e.GetOutputDelivered()
 		if out == nil || out.GetExecId() != execID {
 			continue

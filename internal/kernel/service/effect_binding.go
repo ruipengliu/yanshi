@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"slices"
@@ -98,8 +99,12 @@ func encodeDisclosure(st *session.State, id string, b disclosureBinding) ([]byte
 	return json.Marshal(record)
 }
 
-func effectDisclosure(st *session.State, id string) (*disclosureBinding, error) {
-	return decodeDisclosure(st, id, st.EffectStates.Get(id).Disclosure)
+func effectDisclosure(ctx context.Context, store *session.Store, st *session.State, id string) (*disclosureBinding, error) {
+	data, err := st.EffectDisclosure(ctx, store.Log, id)
+	if err != nil {
+		return nil, err
+	}
+	return decodeDisclosure(st, id, data)
 }
 
 // 缺失、版本未知或不能按原归属重建的证据不能用于审批、派发或重试。

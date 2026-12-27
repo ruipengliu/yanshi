@@ -70,8 +70,9 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 
 	feeds := &feed.Hub{Log: k.Stores.Log, Tracer: kopts.Observability.Tracer}
 	sp := &speech.Service{
-		Gateway: k.ModelGateway,
-		Logger:  kopts.Observability.Logger,
+		Sessions: k.Service,
+		Gateway:  k.ModelGateway,
+		Logger:   kopts.Observability.Logger,
 	}
 	feedSrc := feed.Source{
 		Log:       k.Stores.Log,

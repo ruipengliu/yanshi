@@ -178,7 +178,7 @@ func (w *World) stepControllers() error {
 func openInteractions(st *session.State) []*v2.InteractionOpened {
 	responded := map[string]bool{}
 	var opened []*v2.InteractionOpened
-	for _, ev := range st.History {
+	for _, ev := range st.ContextFacts {
 		if o := ev.GetInteractionOpened(); o != nil {
 			opened = append(opened, o)
 		}

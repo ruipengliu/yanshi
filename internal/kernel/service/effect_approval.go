@@ -30,10 +30,10 @@ func approvalSummary(row effect.Effect, deadline time.Time, names []string) (str
 }
 
 // 旧待办缺少可复核的清单时只允许否决和到期取消。JWT 使用整秒，剩余不足一秒不能签发。
-func (s *Service) checkedApprovalDeadline(st *session.State, row effect.Effect) (time.Time, error) {
+func (s *Service) checkedApprovalDeadline(ctx context.Context, store *session.Store, st *session.State, row effect.Effect) (time.Time, error) {
 	track := st.EffectStates.Get(row.EffectID)
 	a := track.Approval
-	binding, err := effectDisclosure(st, row.EffectID)
+	binding, err := effectDisclosure(ctx, store, st, row.EffectID)
 	if a == nil || st.Closed != nil || err != nil {
 		return time.Time{}, ErrConflict
 	}
@@ -96,7 +96,7 @@ func (s *Service) decideEffect(ctx context.Context, sid, id string, approve bool
 			ExecId: a.GetExecId(), EffectId: id, Approved: approve, By: by,
 		}}}}
 		if approve {
-			deadline, err := s.checkedApprovalDeadline(st, row)
+			deadline, err := s.checkedApprovalDeadline(ctx, stores.Store, st, row)
 			if err != nil {
 				return session.Decision{}, err
 			}

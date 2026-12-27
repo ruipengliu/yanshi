@@ -38,7 +38,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 		compactedDisclosure: &v2.EventEnvelope{DataLabels: []string{"origin:bl:ext"}},
 		Target:              &v2.TargetRef{TargetId: "t1", Version: "v2"},
 		SupersededExecs:     map[string]bool{"old-exec": true},
-		History:             []*v2.Event{toolEv},
+		ContextFacts:        []*v2.Event{toolEv},
 		streamToolRequests:  map[streamToolRequestKey]struct{}{{streamID: "st-1", generation: 1, providerToolCallID: "ptc-1"}: {}},
 		pendingCallTools:    map[string]*v2.Event{"ev-tool-1": toolEv},
 		Closed:              &v2.SessionClosed{By: "user", Reason: "done"},
@@ -81,7 +81,7 @@ func TestSnapshotCoversEveryField(t *testing.T) {
 		}, Execution{ExecID: "finished", RootExecID: "finished", Status: ExecutionDone, FirstResultSeq: 7}),
 		EffectStates: NewEffectIndex(map[string]EffectTrack{
 			"eff-1": {
-				Dispatched: true, Disclosure: []byte(`{"ok":true}`),
+				Dispatched: true, disclosure: []byte(`{"ok":true}`),
 				Approval:          &v2.ApprovalRequested{ExecId: "exec-1", EffectId: "eff-1", Deadline: timestamppb.New(now.Add(time.Minute))},
 				Decision:          &v2.ApprovalDecided{ExecId: "exec-1", EffectId: "eff-1", Approved: true, By: "u"},
 				OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_PENDING,

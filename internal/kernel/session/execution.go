@@ -123,8 +123,9 @@ func (e *Execution) ReadyToResume(st *State, now time.Time) (ready bool, parkUnt
 
 type EffectTrack struct {
 	ownerID           string // 由提案或快照执行表派生，不依赖回执信封。
+	disclosureSeq     uint64 // 原始提案的位置，已结算后按需核对日志
 	Dispatched        bool
-	Disclosure        []byte
+	disclosure        []byte
 	Approval          *v2.ApprovalRequested
 	Decision          *v2.ApprovalDecided
 	OutcomeKnowledge  v2.OutcomeKnowledge
@@ -279,7 +280,8 @@ func (s *State) applyExecution(e *v2.Event) error {
 		} else {
 			track = EffectTrack{
 				ownerID:           track.ownerID,
-				Disclosure:        track.Disclosure,
+				disclosureSeq:     track.disclosureSeq,
+				disclosure:        track.disclosure,
 				Decision:          track.Decision,
 				OutcomeKnowledge:  v2.OutcomeKnowledge_OUTCOME_KNOWLEDGE_FAILED_CONFIRMED,
 				CancelDisposition: v2.CancelDisposition_CANCEL_DISPOSITION_CANCELLED_BEFORE_DISPATCH,
@@ -382,7 +384,10 @@ func (s *State) publishProposal(m *v2.ProposalAccepted, next Execution, disclosu
 	for _, effectID := range m.GetEffectIds() {
 		track := pendingEffect
 		track.ownerID = next.ExecID
-		track.Disclosure = disclosures[effectID]
+		track.disclosure = disclosures[effectID]
+		if len(track.disclosure) != 0 {
+			track.disclosureSeq = s.Seq + 1
+		}
 		s.setEffectTrack(effectID, track)
 	}
 	next.trimSettled(s)

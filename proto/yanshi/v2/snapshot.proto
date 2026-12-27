@@ -16,6 +16,7 @@ message SessionSnapshot {
   SessionClosed closed = 5;
   TargetRef target = 6;
   EventEnvelope created_envelope = 7;
+  // 投影仍需的上下文事实。完整的输出正文按需从会话日志读取。
   repeated Event history = 8;
   repeated InputSnapshot inputs = 9;
   ActiveCallSnapshot active_call = 10;
@@ -72,6 +73,8 @@ message EffectStateSnapshot {
   uint64 outcome_seq = 4;
   ApprovalRequested approval = 5;
   ApprovalDecided decision = 6;
+  // 含披露凭据的原始提案位置。已结算效果可按此位置核验原文。
+  uint64 disclosure_seq = 7;
 }
 
 message ActiveCallSnapshot {

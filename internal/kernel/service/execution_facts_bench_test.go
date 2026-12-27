@@ -52,11 +52,11 @@ func BenchmarkBuildDecideRequest(b *testing.B) {
 			st := &session.State{SessionID: "s", Seq: uint64(n), Created: &v2.SessionCreated{BusinessLine: "biz"},
 				Executions: session.NewExecutionIndex(session.Execution{ExecID: "exec", Active: true, Status: session.ExecutionRunning})}
 			for i := range n {
-				st.History = append(st.History, &v2.Event{SessionId: "s", Seq: uint64(i + 1), Envelope: &v2.EventEnvelope{
+				st.ContextFacts = append(st.ContextFacts, &v2.Event{SessionId: "s", Seq: uint64(i + 1), Envelope: &v2.EventEnvelope{
 					BusinessLine: "biz", Provenance: v2.Provenance_PROVENANCE_USER_DIRECT, DataLabels: []string{"sensitivity:internal"}},
 					Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: "exec", InputId: fmt.Sprintf("input-%06d", i)}}})
 			}
-			s := Service{Store: &session.Store{Log: factHistory{events: st.History}}}
+			s := Service{Store: &session.Store{Log: factHistory{events: st.ContextFacts}}}
 			b.ReportAllocs()
 			for b.Loop() {
 				req, err := s.BuildDecideRequest(b.Context(), st, "exec")

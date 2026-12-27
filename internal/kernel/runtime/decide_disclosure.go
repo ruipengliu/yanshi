@@ -41,7 +41,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.Deci
 		base.AllowUntrusted = true
 		base.AllowedLabels = []string{policy.UntrustedExternal}
 	}
-	for _, fact := range st.History {
+	for _, fact := range st.ContextFacts {
 		base.ArtifactRefs = append(base.ArtifactRefs, session.EventArtifactRefs(fact)...)
 	}
 	base.ExactSnapshotArtifactRef = req.GetExactSnapshotArtifactRef()

@@ -11,6 +11,8 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/gateway/speech"
+	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -86,6 +88,7 @@ func TestTranscribeAndSpeak(t *testing.T) {
 	store := k.Store
 	prov := &fakeProvider{}
 	sp := &speech.Service{
+		Sessions: svc,
 		Gateway: &modelgw.Gateway{
 			Speech:    prov,
 			ASRModel:  "p/asr",
@@ -181,18 +184,31 @@ func TestTranscribeAndSpeak(t *testing.T) {
 	}
 }
 
+func withHistory(t *testing.T, st *session.State, events ...*v2.Event) *service.Service {
+	t.Helper()
+	log := memlog.New()
+	seq, err := log.Append(t.Context(), lifecycle.SessionOnly(st.SessionID), 0, nil, events...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Seq = seq
+	return &service.Service{Store: &session.Store{Log: log}}
+}
+
 func TestSpeakSelectsOnlyDeliveredSpeechText(t *testing.T) {
 	const execID = "exec_1"
 	e := delivered("out-1", execID, "", `{"speech_text":"只读朗读字段","text":"普通文本","extra":"private"}`)
 	e.SessionId = "private"
 	e.Envelope = &v2.EventEnvelope{BusinessLine: "private"}
 	st := &session.State{
+		SessionID:  "private",
+		Created:    &v2.SessionCreated{BusinessLine: "private", EndUser: "user"},
 		Executions: session.NewExecutionIndex(session.Execution{ExecID: execID}),
-		History:    []*v2.Event{e},
 	}
 	provider := &fakeProvider{}
 	sp := &speech.Service{
-		Gateway: &modelgw.Gateway{Speech: provider, TTSModel: "p/tts"},
+		Sessions: withHistory(t, st, e),
+		Gateway:  &modelgw.Gateway{Speech: provider, TTSModel: "p/tts"},
 		Selector: speechSelection(func(events []*v2.Event, exec string) (string, string) {
 			want := &v2.Event{
 				Id: "out-1",
@@ -253,11 +269,9 @@ func TestSpeakDeliveredTextFallback(t *testing.T) {
 		SessionID:  "s",
 		Created:    &v2.SessionCreated{BusinessLine: "biz", EndUser: "u"},
 		Executions: session.NewExecutionIndex(session.Execution{ExecID: "e"}),
-		History: []*v2.Event{
-			delivered("delivered", "e", "", `{"text":"已交付","extra":"不可朗读"}`),
-			{Id: "blocked", Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{ExecId: "e", Reason: "blocked"}}},
-		},
 	}
+	sp.Sessions = withHistory(t, st, delivered("delivered", "e", "", `{"text":"已交付","extra":"不可朗读"}`),
+		&v2.Event{Id: "blocked", Payload: &v2.Event_OutputBlocked{OutputBlocked: &v2.OutputBlocked{ExecId: "e", Reason: "blocked"}}})
 	if _, err := sp.Speak(t.Context(), st, "e"); err != nil || provider.text != "已交付" {
 		t.Fatalf("text=%q err=%v", provider.text, err)
 	}

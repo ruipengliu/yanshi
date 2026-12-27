@@ -18,7 +18,7 @@ import (
 )
 
 // ProjectionVersion 是投影语义的版本。改动 Apply 或 State 的字段时必须递增。
-const ProjectionVersion = 61
+const ProjectionVersion = 62
 
 // ErrSnapshotCorrupt 表示快照缓存字节损坏或与当前协议不兼容，读取方可按缓存未命中退回完整日志重放。
 var ErrSnapshotCorrupt = snapshotcodec.ErrCorrupt
@@ -58,7 +58,7 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 		Target:              s.Target,
 		CreatedEnvelope:     s.CreatedEnvelope,
 		CompactedDisclosure: s.compactedDisclosure,
-		History:             s.History,
+		History:             s.ContextFacts,
 		DelegatedExecId:     s.DelegatedExecID,
 	}
 	for key := range s.streamToolRequests {
@@ -105,14 +105,15 @@ func (s *State) Snapshot() *v2.SessionSnapshot {
 		if track.Dispatched {
 			snap.DispatchedEffects = append(snap.DispatchedEffects, id)
 		}
-		if track.Disclosure != nil {
+		if track.disclosure != nil && !track.archiveDisclosure() {
 			if snap.EffectDisclosures == nil {
 				snap.EffectDisclosures = make(map[string][]byte)
 			}
-			snap.EffectDisclosures[id] = slices.Clone(track.Disclosure)
+			snap.EffectDisclosures[id] = slices.Clone(track.disclosure)
 		}
 		snap.EffectStates = append(snap.EffectStates, &v2.EffectStateSnapshot{
 			EffectId:          id,
+			DisclosureSeq:     track.disclosureSeq,
 			OutcomeKnowledge:  track.OutcomeKnowledge,
 			CancelDisposition: track.CancelDisposition,
 			OutcomeSeq:        track.OutcomeSeq,
@@ -163,7 +164,7 @@ func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
 		Target:              snap.GetTarget(),
 		CreatedEnvelope:     snap.GetCreatedEnvelope(),
 		compactedDisclosure: snap.GetCompactedDisclosure(),
-		History:             snap.GetHistory(),
+		ContextFacts:        snap.GetHistory(),
 		DelegatedExecID:     snap.GetDelegatedExecId(),
 		cachedTaint:         new(atomic.Pointer[taintCache]),
 	}
@@ -248,7 +249,13 @@ func FromSnapshot(snap *v2.SessionSnapshot) (*State, error) {
 	}
 	for _, tr := range snap.GetEffectStates() {
 		id := tr.GetEffectId()
-		s.EffectStates.items.load(id, effects[id])
+		track := effects[id]
+		if track.disclosureSeq > 0 && (track.disclosureSeq > s.Seq || track.ownerID == "" ||
+			(track.OutcomeSeq != 0 && track.OutcomeSeq <= track.disclosureSeq) ||
+			(len(track.disclosure) == 0 && !track.archiveDisclosure())) {
+			return nil, errors.New("snapshot has invalid disclosure reference")
+		}
+		s.EffectStates.items.load(id, track)
 	}
 	if len(snap.GetSupersededExecs()) > 0 {
 		s.SupersededExecs = make(map[string]bool, len(snap.GetSupersededExecs()))
@@ -295,7 +302,8 @@ func restoreEffects(snap *v2.SessionSnapshot) (map[string]*EffectTrack, error) {
 		effects[id] = &EffectTrack{
 			Approval: track.GetApproval(), Decision: track.GetDecision(),
 			OutcomeKnowledge: track.GetOutcomeKnowledge(), CancelDisposition: track.GetCancelDisposition(),
-			OutcomeSeq: track.GetOutcomeSeq(),
+			OutcomeSeq:    track.GetOutcomeSeq(),
+			disclosureSeq: track.GetDisclosureSeq(),
 		}
 	}
 	for _, id := range snap.GetDispatchedEffects() {
@@ -310,7 +318,7 @@ func restoreEffects(snap *v2.SessionSnapshot) (map[string]*EffectTrack, error) {
 		if tr == nil {
 			return nil, errors.New("snapshot discloses unknown effect")
 		}
-		tr.Disclosure = slices.Clone(disclosure)
+		tr.disclosure = slices.Clone(disclosure)
 	}
 	return effects, nil
 }

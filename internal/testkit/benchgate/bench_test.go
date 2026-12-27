@@ -134,7 +134,7 @@ func BenchmarkTaintAndProposalCheck(b *testing.B) {
 	}
 	for i := range 128 {
 		id := fmt.Sprintf("in-%04d", i)
-		st.History = append(st.History,
+		st.ContextFacts = append(st.ContextFacts,
 			&v2.Event{
 				Envelope: &v2.EventEnvelope{BusinessLine: "bench", Provenance: v2.Provenance_PROVENANCE_USER_DIRECT},
 				Payload:  &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{ExecId: id, InputId: id}},

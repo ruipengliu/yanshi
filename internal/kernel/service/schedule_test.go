@@ -408,7 +408,7 @@ func TestScheduleDisclosureFreezesCeilingAndRechecksConsent(t *testing.T) {
 	if err := s.FireSchedule(ctx, st, "protected"); err != nil {
 		t.Fatal(err)
 	}
-	fired := st.History[len(st.History)-1].GetEnvelope()
+	fired := st.ContextFacts[len(st.ContextFacts)-1].GetEnvelope()
 	scope := fired.GetCapabilityScope()
 	if len(scope) != 1 || scope[0].GetCapabilityId() != "read" || !slices.Contains(fired.GetDataLabels(), policy.UntrustedExternal) ||
 		fired.GetProvenance() != v2.Provenance_PROVENANCE_USER_APPROVED_SCHEDULE {

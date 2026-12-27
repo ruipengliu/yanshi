@@ -84,7 +84,7 @@ func TestRedoLostResponseAndDuplicateAfterClose(t *testing.T) {
 		t.Fatal("redo did not supersede the original execution")
 	}
 	var origIn, redoIn *v2.InputAccepted
-	for _, e := range st.History {
+	for _, e := range st.ContextFacts {
 		if in := e.GetInputAccepted(); in != nil && !in.GetSteered() {
 			if in.GetExecId() == original {
 				origIn = in

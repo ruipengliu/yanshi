@@ -86,7 +86,11 @@ func (m *Manager) Start(ctx context.Context, req StartRequest, out func(*v2.Call
 		FactsThrough: st.Seq,
 		Target:       &v2.TargetRef{TargetId: st.Target.GetTargetId(), Version: st.Target.GetVersion()},
 	}
-	for _, e := range st.History {
+	history, err := m.Service.Conversation(ctx, st, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range history {
 		if fact := historyEvent(e); fact != nil {
 			view.History = append(view.History, fact)
 		}

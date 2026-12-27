@@ -165,9 +165,9 @@ bench-gate: deps-up
 	bash -n scripts/bench.sh
 	python3 -B -m unittest discover -s scripts/bench
 	YANSHI_BENCH_GATE=1 go test -v -run '^Test(BenchGate|ProposalCheckAllocations)$$' -bench=. -benchmem -benchtime=200ms ./internal/testkit/benchgate
-	YANSHI_BENCH_GATE=1 go test -v -run '^Test(EffectProjection|AuthorityBatch|CompressedSnapshot)Memory$$' ./internal/kernel/session ./internal/kernel/policy ./internal/kernel/session/snapshotcodec
+	YANSHI_BENCH_GATE=1 go test -v -run '^Test(EffectProjection|AuthorityBatch|CompressedSnapshot|HistoryRecovery)Memory$$' ./internal/kernel/service ./internal/kernel/session ./internal/kernel/policy ./internal/kernel/session/snapshotcodec
 	go test -run '^TestMemTxOnlyBacksUpTouchedRows$$' -bench='^BenchmarkMemTx$$' -benchmem -benchtime=200ms ./internal/kernel/effect
-	go test -run '^$$' -bench='^Benchmark(BuildDecideRequest|CommitProjection|Check|ActiveExecution|EffectProjection|TerminalProjection|DoneWork|SnapshotRestore|RestoreSnapshot)$$' -benchmem -benchtime=200ms ./internal/kernel/service ./internal/kernel/session
+	go test -run '^$$' -bench='^Benchmark(HistoryRecovery|BuildDecideRequest|CommitProjection|Check|ActiveExecution|EffectProjection|TerminalProjection|DoneWork|SnapshotRestore|RestoreSnapshot)$$' -benchmem -benchtime=200ms ./internal/kernel/service ./internal/kernel/session
 
 build: build-yanshi
 

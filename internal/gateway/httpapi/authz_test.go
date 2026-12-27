@@ -201,6 +201,7 @@ func newAuthzFixture(t *testing.T) *authzEnv {
 		Usage:        uses,
 		Faults:       injector,
 		Speech: &speech.Service{
+			Sessions: svc,
 			Gateway: &modelgw.Gateway{
 				Speech: fakeSpeech{}, ASRModel: "test/asr", TTSModel: "test/tts",
 				Clock: clk, Quotas: svc.Quotas, Deletions: svc.Deletions,

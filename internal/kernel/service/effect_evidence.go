@@ -61,8 +61,14 @@ func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.
 		}
 		ev.AfterClose = st.Closed != nil
 		// 旧交互账本可能仍标记为可收迟到证据，关闭屏障以已固化的效果类型为准。
-		if ev.AfterClose && isInteractionEffect(st, ev.EffectID) {
-			return session.Decision{}, effect.ErrTransition
+		if ev.AfterClose {
+			binding, err := effectDisclosure(ctx, stores.Store, st, ev.EffectID)
+			if err != nil {
+				return session.Decision{}, err
+			}
+			if binding.Kind == v2.EffectKind_EFFECT_KIND_INTERACTION {
+				return session.Decision{}, effect.ErrTransition
+			}
 		}
 		row, inserted, err := stores.Effects.RecordEvidence(ctx, ev)
 		if err != nil {

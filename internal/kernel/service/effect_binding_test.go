@@ -18,7 +18,7 @@ func TestDisclosureInputBinding(t *testing.T) {
 	input := func(seq uint64, id string) *v2.Event {
 		return &v2.Event{Seq: seq, SessionId: "s", Envelope: &v2.EventEnvelope{}, Payload: &v2.Event_InputAccepted{InputAccepted: &v2.InputAccepted{InputId: id}}}
 	}
-	st.History = []*v2.Event{input(2, "a"), input(3, "c"), input(5, "d"), input(9, "b")}
+	st.ContextFacts = []*v2.Event{input(2, "a"), input(3, "c"), input(5, "d"), input(9, "b")}
 	refs := []policy.SourceRef{
 		{Kind: "input", ID: "a"}, {Kind: "input", ID: "b"}, {Kind: "input", ID: "c"}, {Kind: "input", ID: "d"},
 		{Kind: "input", ID: "b", Epoch: 3, VersionRef: "new"},
@@ -45,7 +45,7 @@ func TestDisclosureInputBinding(t *testing.T) {
 	if got, err := decodeDisclosure(st, "sibling", data); got != nil || !errors.Is(err, policy.ErrDenied) {
 		t.Error("sibling reused disclosure")
 	}
-	st.History = append(st.History, input(11, "after"))
+	st.ContextFacts = append(st.ContextFacts, input(11, "after"))
 	st.Seq = 12
 	restored, err := decodeDisclosure(st, "effect", data)
 	if err != nil {

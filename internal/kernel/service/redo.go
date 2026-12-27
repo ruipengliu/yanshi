@@ -36,7 +36,7 @@ func (s *Service) Redo(ctx context.Context, sessionID, inputID, expectedExecID s
 			return session.Decision{}, &ReasonError{Err: fmt.Errorf("%w: redo: %s", ErrConflict, reason), Reason: reason}
 		}
 		var original []*v2.ContentBlock
-		for _, e := range st.History {
+		for _, e := range st.ContextFacts {
 			if in := e.GetInputAccepted(); in != nil && in.GetExecId() == expectedExecID && !in.GetSteered() {
 				original = in.GetInput()
 				break

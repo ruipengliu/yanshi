@@ -49,44 +49,122 @@ func projectExecutionFact(e *v2.Event) *v2.Event {
 	return fact
 }
 
-func executionFactsFromState(ctx context.Context, log eventlog.Log, st *session.State, sid string, after, through uint64) ([]*v2.Event, error) {
-	if st != nil && st.SessionID == sid {
-		if cached, ok := st.CachedEventsRange(after, through); ok {
-			if len(cached) == 0 {
-				return nil, nil
-			}
-			facts := make([]*v2.Event, 0, len(cached))
-			for _, e := range cached {
-				if e.GetSeq() != after+1 || e.GetSeq() > through || e.GetSessionId() != sid {
-					return executionFacts(ctx, log, sid, after, through)
-				}
-				after = e.GetSeq()
-				facts = append(facts, projectExecutionFact(e))
-			}
-			return facts, nil
+// cachedFacts 只复用同一会话的完整连续区间，局部缓存缺页时重新读取权威日志。
+func cachedFacts(st *session.State, sid string, after, through uint64) ([]*v2.Event, bool) {
+	if st == nil || st.SessionID != sid {
+		return nil, false
+	}
+	rows, ok := st.CachedEventsRange(after, through)
+	if !ok || uint64(len(rows)) != through-after {
+		return nil, false
+	}
+	for _, e := range rows {
+		after++
+		if e.GetSessionId() != sid || e.GetSeq() != after {
+			return nil, false
 		}
+	}
+	return rows, true
+}
+
+func executionFactsFromState(ctx context.Context, log eventlog.Log, st *session.State, sid string, after, through uint64) ([]*v2.Event, error) {
+	if cached, ok := cachedFacts(st, sid, after, through); ok {
+		if len(cached) == 0 {
+			return nil, nil
+		}
+		facts := make([]*v2.Event, len(cached))
+		for i, e := range cached {
+			facts[i] = projectExecutionFact(e)
+		}
+		return facts, nil
 	}
 	return executionFacts(ctx, log, sid, after, through)
 }
 
 func executionFacts(ctx context.Context, log eventlog.Log, sid string, after, through uint64) ([]*v2.Event, error) {
 	var facts []*v2.Event
+	err := walkFacts(ctx, log, sid, after, through, func(page []*v2.Event) {
+		facts = slices.Grow(facts, len(page))
+		for _, e := range page {
+			facts = append(facts, projectExecutionFact(e))
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return facts, nil
+}
+
+// walkFacts 按固定水位分页读取并核对完整性。所有页面通过后才能发布结果。
+func walkFacts(ctx context.Context, log eventlog.Log, sid string, after, through uint64, visit func([]*v2.Event)) error {
 	for after < through {
 		page, err := log.Read(ctx, sid, after, int(min(through-after, 512)))
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if len(page) == 0 {
-			return nil, session.ErrGone
+			return session.ErrGone
 		}
-		facts = slices.Grow(facts, len(page))
 		for _, e := range page {
 			if e.GetSeq() != after+1 || e.GetSeq() > through || e.GetSessionId() != sid {
-				return nil, fmt.Errorf("execution facts: invalid sequence at %d", after)
+				return fmt.Errorf("execution facts: invalid sequence at %d", after)
 			}
 			after = e.GetSeq()
-			facts = append(facts, projectExecutionFact(e))
 		}
+		visit(page)
+	}
+	return nil
+}
+
+// Conversation 按需读取通话历史。指定执行时仅收集该执行的已交付回复。
+// 返回的是只读事实，调用方还须按照目的端的最小披露范围构造视图。
+func (s *Service) Conversation(ctx context.Context, st *session.State, execID string) ([]*v2.Event, error) {
+	if s == nil || s.Store == nil || s.Store.Log == nil {
+		return nil, ErrExecutionConfiguration
+	}
+	if st == nil || st.SessionID == "" || !hasSessionAccess(ctx, st) {
+		return nil, ErrNotFound
+	}
+	var after uint64
+	if execID != "" {
+		exec := st.Executions.Get(execID)
+		if exec == nil {
+			return nil, ErrNotFound
+		}
+		if st.SupersededExecs[execID] {
+			return nil, ErrConflict
+		}
+		if exec.StartSeq > st.Seq {
+			return nil, ErrConflict
+		}
+		if exec.StartSeq != 0 {
+			after = exec.StartSeq - 1
+		}
+	}
+	var facts []*v2.Event
+	collect := func(page []*v2.Event) {
+		for _, e := range page {
+			if st.EventSuperseded(e) {
+				continue
+			}
+			if execID != "" {
+				if e.GetOutputDelivered().GetExecId() == execID {
+					facts = append(facts, e)
+				}
+				continue
+			}
+			if e.GetInputAccepted() != nil || e.GetOutputDelivered() != nil || e.GetCallTranscript() != nil || e.GetStreamEvidenceRecorded().GetEvidenceVersion() >= 1 {
+				facts = append(facts, e)
+			}
+		}
+	}
+	if page, ok := cachedFacts(st, st.SessionID, after, st.Seq); ok {
+		collect(page)
+	} else if err := walkFacts(ctx, s.Store.Log, st.SessionID, after, st.Seq, collect); err != nil {
+		return nil, gone(st.SessionID, err)
+	}
+	if err := s.checkLiveHead(ctx, st); err != nil {
+		return nil, gone(st.SessionID, err)
 	}
 	return facts, nil
 }

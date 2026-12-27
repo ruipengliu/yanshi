@@ -51,7 +51,7 @@ func newStreamState(t *testing.T) *session.State {
 func TestStreamEvidenceApply(t *testing.T) {
 	st := newStreamState(t)
 	confirmed := validStreamEvidence()
-	if err := applyNext(st, streamEvidenceEvent(confirmed)); err != nil || len(st.History) != 1 {
+	if err := applyNext(st, streamEvidenceEvent(confirmed)); err != nil || len(st.ContextFacts) != 1 {
 		t.Fatalf("confirmed evidence not retained: %v", err)
 	}
 	recovery := &v2.StreamEvidenceRecorded{EvidenceVersion: 1, StreamId: "stream", TerminalId: "terminal", UpperUnknown: true, EndReason: "gateway_crash"}
@@ -132,20 +132,20 @@ func TestStreamToolRequestApply(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := streamToolRequestEvent()
 			tc.change(e.GetStreamToolRequested())
-			if err := applyNext(st, e); err == nil || st.Seq != 1 || len(st.History) != 0 {
+			if err := applyNext(st, e); err == nil || st.Seq != 1 || len(st.ContextFacts) != 0 {
 				t.Fatalf("invalid tool request returned %v at seq %d", err, st.Seq)
 			}
 		})
 	}
 	e := streamToolRequestEvent()
-	if err := applyNext(st, e); err != nil || len(st.History) != 1 || st.History[0] != e {
+	if err := applyNext(st, e); err != nil || len(st.ContextFacts) != 1 || st.ContextFacts[0] != e {
 		t.Fatalf("tool request not retained in history: %v", err)
 	}
 	for _, params := range []string{`{}`, `{"changed":true}`} {
 		dupe := streamToolRequestEvent()
 		dupe.GetStreamToolRequested().Params = []byte(params)
-		if err := applyNext(st, dupe); err == nil || !strings.Contains(err.Error(), "duplicate StreamToolRequested key") || len(st.History) != 1 {
-			t.Fatalf("duplicate returned %v, history length %d", err, len(st.History))
+		if err := applyNext(st, dupe); err == nil || !strings.Contains(err.Error(), "duplicate StreamToolRequested key") || len(st.ContextFacts) != 1 {
+			t.Fatalf("duplicate returned %v, history length %d", err, len(st.ContextFacts))
 		}
 	}
 	other := streamToolRequestEvent()

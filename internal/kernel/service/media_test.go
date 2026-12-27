@@ -80,7 +80,7 @@ func TestMediaMustBeOwnArtifact(t *testing.T) {
 	}
 	st, _ := svc.Load(ctx, mine)
 	var logged *v2.Media
-	for _, e := range st.History {
+	for _, e := range st.ContextFacts {
 		for _, b := range e.GetInputAccepted().GetInput() {
 			if b.GetMedia() != nil {
 				logged = b.GetMedia()
