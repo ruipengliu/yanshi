@@ -34,16 +34,7 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.Deci
 		st.Created.GetBusinessLine() == "" || st.Target.GetTargetId() == "" {
 		return policy.ErrDenied
 	}
-	bl := st.Created.GetBusinessLine()
-	dest := bl + "/" + st.Target.GetTargetId()
-	base := st.DisclosureRequest(policy.ExitExternalLoop, dest)
-	if acceptRelay != nil && acceptRelay(bl, dest) {
-		base.AllowUntrusted = true
-		base.AllowedLabels = []string{policy.UntrustedExternal}
-	}
-	for _, fact := range st.ContextFacts {
-		base.ArtifactRefs = append(base.ArtifactRefs, session.EventArtifactRefs(fact)...)
-	}
+	base := st.DecisionDisclosure(acceptRelay)
 	base.ExactSnapshotArtifactRef = req.GetExactSnapshotArtifactRef()
 	d, err := evaluator.AuthorizeDisclosure(ctx, base)
 	if failure := decideCheckFailure(ctx, err); failure != nil {

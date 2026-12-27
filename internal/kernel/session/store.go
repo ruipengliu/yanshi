@@ -42,6 +42,8 @@ type Store struct {
 	Interactions interaction.Store
 	// Waking 是与 Log 同一存储的原子"追加并入队"，供 CommitAndWake 使用；为 nil 时 CommitAndWake 报错。
 	Waking eventlog.WakingLog
+	// 仅事务视图可绑定路由层已核验的异库用户，不能把凭据沿用到其它会话。
+	remoteOwner lifecycle.Scope
 }
 
 // TransactionView 让事务内的读写共用日志和快照源，写回快照与删除复查由事务边界负责。
@@ -52,6 +54,13 @@ func (s *Store) TransactionView() *Store {
 	view := *s
 	view.DisableSnapshotWrite = true
 	view.Interactions, view.Outbox = nil, nil
+	return &view
+}
+
+// WithRemoteOwner 只在路由器已验证完整身份的事务中使用。用户库的后置核验由事务外层完成。
+func (s *Store) WithRemoteOwner(verified lifecycle.Scope) *Store {
+	view := *s.TransactionView()
+	view.remoteOwner = verified
 	return &view
 }
 
@@ -357,6 +366,28 @@ func (s *Store) CommitAndWake(ctx context.Context, st *State, events ...*v2.Even
 	return s.CommitDecision(ctx, st, Decision{Events: events, Wake: true})
 }
 
+func (s *Store) commitScope(st *State) (lifecycle.Scope, error) {
+	scope := st.LifecycleScope()
+	if scope.BusinessLine == "" || scope.EndUser == "" || scope.SessionID == "" {
+		return lifecycle.Scope{}, invalidError{errors.New("append requires an owner")}
+	}
+	if s.remoteOwner == (lifecycle.Scope{}) {
+		return scope, nil
+	}
+	if s.remoteOwner != scope {
+		return lifecycle.Scope{}, invalidError{errors.New("mismatched remote owner")}
+	}
+	return lifecycle.SessionOnly(scope.SessionID), nil
+}
+
+func (s *Store) checkCommit(ctx context.Context, scope lifecycle.Scope) error {
+	gone, err := lifecycle.Blocked(ctx, s.Deletions, scope)
+	if gone {
+		return ErrGone
+	}
+	return err
+}
+
 // CommitDecision 只尝试一次。调用方在有其他写入的事务中遇到冲突时必须回滚整个事务。
 func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error {
 	if len(d.Events) == 0 {
@@ -364,9 +395,6 @@ func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error
 	}
 	if d.Wake && s.Waking == nil {
 		return ErrNoWaking
-	}
-	if d.RequireLive && (st.Created.GetBusinessLine() == "" || st.Created.GetEndUser() == "") {
-		return invalidError{errors.New("live append requires an existing session")}
 	}
 	if e := d.PreserveEventID; e != nil {
 		slot, err := ids.SessionSlotOf(st.SessionID)
@@ -393,16 +421,15 @@ func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error
 		guard, _ = s.Waking.(eventlog.DeletionGuard)
 	}
 	covered := guard != nil && guard.CoversDeletions(s.Deletions)
-	scope := lifecycle.SessionOnly(st.SessionID)
-	if d.RequireLive {
-		scope = st.LifecycleScope()
-		// 独立的删除记录需要单独核验，存储自身仍须在实际提交时检查本库屏障。
-		if !covered {
-			if gone, checkErr := lifecycle.Blocked(ctx, s.Deletions, scope); checkErr != nil {
-				return checkErr
-			} else if gone {
-				return ErrGone
-			}
+	// 从已验证的创建事件取得身份。包括首次创建、普通输入和定时任务，决策方无权关闭核验。
+	scope, err := s.commitScope(next)
+	if err != nil {
+		return err
+	}
+	// 独立的删除记录需要单独核验，存储自身仍须在实际提交时检查本库屏障。
+	if !covered {
+		if err := s.checkCommit(ctx, scope); err != nil {
+			return err
 		}
 	}
 	if d.Wake {
@@ -434,6 +461,13 @@ func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error
 	if err != nil {
 		return err
 	}
+	if !covered && scope.EndUser != "" {
+		if gone, err := lifecycle.EndUserDeleted(ctx, s.Deletions, scope.BusinessLine, scope.EndUser); err != nil {
+			return err
+		} else if gone {
+			return ErrGone
+		}
+	}
 	for _, e := range events {
 		next.recordTailEvent(e)
 	}
@@ -446,8 +480,6 @@ func (s *Store) CommitDecision(ctx context.Context, st *State, d Decision) error
 type Decision struct {
 	Events []*v2.Event
 	Wake   bool
-	// RequireLive 要求在追加时核验本库的会话与归属用户。异库用户另由路由层前后核验。
-	RequireLive bool
 	// Admission 是本次唤醒的入队限制，只在开启新交互执行时设置。
 	Admission workqueue.Admission
 	// PreserveEventID 是批次中已用 ids.Generator.ForSession 分配 ID 的事件。

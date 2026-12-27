@@ -35,7 +35,7 @@ func (w *Worker) suspendRunning(ctx context.Context, reason string, until time.T
 		if !until.IsZero() {
 			m.Until = timestamppb.New(until)
 		}
-		return session.Decision{RequireLive: true, Events: []*v2.Event{{
+		return session.Decision{Events: []*v2.Event{{
 			Envelope: w.executionEnvelope(cur.ExecID, cur.ExecEpoch, cur.BizVersion),
 			Payload:  &v2.Event_ExecutionSuspended{ExecutionSuspended: m},
 		}}}, nil
@@ -54,7 +54,6 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		_, err = w.readFailure(ctx, err)
 		return err
 	}
-	w.readDeadline = time.Time{}
 	nextEpoch := exec.ExecEpoch + 1
 	root := exec.RootExecID
 	budget := exec.CallBudget
@@ -64,6 +63,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		if w.cfg.ExecutionService != nil {
 			r, b, err := w.cfg.ExecutionService.ExecutionRoot(ctx, w.st, exec.ExecID)
 			if err != nil {
+				_, err = w.readFailure(ctx, err)
 				return err
 			}
 			root, budget = r, b
@@ -117,7 +117,7 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 		if !written {
 			return session.Decision{}, nil
 		}
-		return session.Decision{RequireLive: true, Events: events}, nil
+		return session.Decision{Events: events}, nil
 	})
 	if errors.Is(err, session.ErrGone) {
 		span.End(tracing.Lost)
@@ -125,8 +125,11 @@ func (w *Worker) startExecutionEpoch(ctx context.Context, exec *session.Executio
 	}
 	if err != nil {
 		span.End(tracing.Error)
+		_, err = w.readFailure(ctx, err)
 		return err
 	}
+	// 尾部同步成功不代表能写入接管事件，只有归属检查和本次更新结束才清空连续错误预算。
+	w.readDeadline = time.Time{}
 	if !written {
 		span.End(tracing.Lost)
 		return nil
@@ -249,7 +252,7 @@ func (w *Worker) recordFailure(ctx context.Context, execID string, reason func(*
 		if w.leaseExpired() {
 			return session.Decision{}, nil
 		}
-		return session.Decision{RequireLive: true, Events: []*v2.Event{w.failureEvent(cur, cur.ExecEpoch, code)}}, nil
+		return session.Decision{Events: []*v2.Event{w.failureEvent(cur, cur.ExecEpoch, code)}}, nil
 	})
 	if errors.Is(err, session.ErrGone) {
 		return w.release(ctx, true)

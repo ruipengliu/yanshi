@@ -24,7 +24,8 @@ var ErrGone = lifecycle.ErrGone
 type Log interface {
 	// Append 原子地追加 events 与已由合法投影派生的 envelopes，仅当日志末尾 seq 等于 expectedSeq 时成功。
 	// 批次必须非空。追加时须同时核验会话墓碑和 scope 中的本库用户屏障，事务包装层必须原样转交归属。
-	// 信封必须属于同一 Session、同一批事件；任何失败不得留下事件或信封。
+	// 信封必须属于同一 Session、同一批事件。本库事务只能全部提交或全部回滚。
+	// 若提交回包丢失或异库归属复查失败，调用方不能假定未提交，须按幂等标识核对事实。
 	// 实现为每个事件设置 session_id 与 seq（会修改入参），返回新的末尾 seq。
 	// 追加后事件视为不可变，调用方不得再修改。
 	Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error)

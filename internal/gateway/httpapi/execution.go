@@ -74,6 +74,7 @@ func (s *Server) executionDecide(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) executionProposal(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	// 先核对归属，因为回执重放快路径有意早于执行投影读取。
 	if _, ok := s.session(w, r); !ok {
 		return

@@ -10,6 +10,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -18,6 +19,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/memqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
@@ -320,4 +322,76 @@ func TestStreamAuthorityAtPublish(t *testing.T) {
 			}
 		})
 	}
+}
+
+type streamRisk func(policy.DisclosureRequest) policy.DisclosureDecision
+
+func (f streamRisk) TightenDisclosure(_ context.Context, r policy.DisclosureRequest, _ policy.DisclosureDecision) (policy.DisclosureDecision, error) {
+	return f(r), nil
+}
+
+// 无显式输入 ID 和标签的普通消息也必须服从对回复目的端单独设置的风控与注销屏障。
+func TestStreamFirstFrameWithPlainInput(t *testing.T) {
+	for _, mode := range []string{"deny", "erase", "unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			clk := clock.NewFake(time.Unix(100, 0))
+			q := memqueue.New(clk)
+			store := &session.Store{Log: memlog.New(), Deletions: lifecycle.NewMemDeletions(), Clock: clk, IDs: ids.Sequential("id")}
+			st := &session.State{SessionID: "ses_v1_000_000_stream"}
+			if err := store.Commit(ctx, st, sessionCreated(), &v2.Event{Payload: &v2.Event_InputAccepted{
+				InputAccepted: &v2.InputAccepted{ExecId: "exec", Input: model.TextBlocks("plain")},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			if err := q.Enqueue(ctx, st.SessionID, workqueue.Class{}); err != nil {
+				t.Fatal(err)
+			}
+			bus := &observedStream{}
+			var offline atomic.Bool
+			store.Deletions = offlineStreamOwner{store.Deletions, &offline}
+			var checked int
+			gate := streamRisk(func(r policy.DisclosureRequest) policy.DisclosureDecision {
+				if r.Exit == policy.ExitReplyArtifact {
+					checked++
+					switch mode {
+					case "deny":
+						return policy.DisclosureDecision{Decision: policy.Deny}
+					case "erase":
+						if _, err := store.Deletions.MarkEndUser(ctx, &lifecycle.EndUserTombstone{BusinessLine: "bl", EndUser: "u", RequestID: "erase", RequestedAt: clk.Now()}); err != nil {
+							t.Fatal(err)
+						}
+					case "unavailable":
+						offline.Store(true)
+					}
+				}
+				return policy.DisclosureDecision{Decision: policy.Allow}
+			})
+			loop := streamingFakeLoop{fn: func(call context.Context, _ *v2.DecideRequest, emit func(decider.DraftDelta)) (*v2.Proposal, error) {
+				emit(decider.DraftDelta{Text: "private"})
+				return nil, call.Err()
+			}}
+			w := New(Config{ID: "w", Store: store, Queue: q, Targets: testTargetRegistry(t), Live: bus, Policy: &policy.Evaluator{Clock: clk, Hooks: []policy.RiskHook{gate}}, ExecutionLoops: fakeLoops{loop: loop}, ExecutionService: fakeExecService{}, MaxModelErrors: 1})
+			mustStep(t, w)
+			_, err := w.Step(ctx)
+			if checked != 1 || bus.data.Load() != 0 || bus.cancels.Load() != 1 {
+				t.Fatalf("checks=%d published=%d cancelled=%d err=%v", checked, bus.data.Load(), bus.cancels.Load(), err)
+			}
+			if mode == "unavailable" && !errors.Is(err, shard.ErrUnavailable) || mode != "unavailable" && err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+type offlineStreamOwner struct {
+	lifecycle.Deletions
+	offline *atomic.Bool
+}
+
+func (d offlineStreamOwner) GetEndUser(ctx context.Context, bl, user string) (*lifecycle.EndUserTombstone, error) {
+	if d.offline.Load() {
+		return nil, shard.ErrUnavailable
+	}
+	return d.Deletions.GetEndUser(ctx, bl, user)
 }

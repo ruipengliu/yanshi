@@ -171,7 +171,7 @@ scan:
 		}
 		end -= uint64(len(page))
 	}
-	if err := s.checkExecutionDeletion(ctx, st.SessionID); err != nil {
+	if err := s.checkSessionAccess(ctx, st); err != nil {
 		return nil, err
 	}
 	if readErr != nil || !started || accepted == nil {

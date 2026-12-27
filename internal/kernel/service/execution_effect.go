@@ -86,7 +86,7 @@ func (s *Service) planEffects(ctx context.Context, st *session.State, p *v2.Prop
 			return nil, nil, err
 		}
 		if prior != nil {
-			if err := s.checkProposalAccess(ctx, st); err != nil {
+			if err := s.checkSessionAccess(ctx, st); err != nil {
 				return nil, nil, err
 			}
 			return nil, prior, nil

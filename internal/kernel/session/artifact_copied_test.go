@@ -20,7 +20,7 @@ func TestArtifactCopiedValidation(t *testing.T) {
 			ctx := context.Background()
 			store := &session.Store{Log: memlog.New(), Clock: clock.NewFake(time.Unix(0, 0)), IDs: ids.Sequential("e")}
 			st := &session.State{SessionID: sid}
-			if err := store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{Target: &v2.TargetRef{TargetId: "t", Version: "v1"}}}}); err != nil {
+			if err := store.Commit(ctx, st, &v2.Event{Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u", Target: &v2.TargetRef{TargetId: "t", Version: "v1"}}}}); err != nil {
 				t.Fatal(err)
 			}
 			m := &v2.ArtifactCopied{EffectId: "call", SourceSessionId: "ses_v1_001_000_p", SourceArtifactId: "art_v1_001_src", ArtifactId: "art_v1_005_dst"}

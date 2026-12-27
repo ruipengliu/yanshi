@@ -192,7 +192,10 @@ func (w *Worker) advanceExecution(ctx context.Context, exec *session.Execution) 
 		}
 		replyPolicy := w.st.DisclosureRequest(policy.ExitReplyArtifact, w.st.Created.GetEndUser())
 		replyPolicy.Local = true
-		disclosure := streamDisclosure{req: replyPolicy, evaluator: w.disclosureEvaluator(), clock: w.cfg.Store.Clock, buffered: needsStreamBuffer(replyPolicy.Labels)}
+		disclosure := streamDisclosure{
+			req: replyPolicy, evaluator: w.disclosureEvaluator(), clock: w.cfg.Store.Clock,
+			deletions: w.cfg.Store.Deletions, buffered: needsStreamBuffer(replyPolicy.Labels),
+		}
 		defer disclosure.close()
 		streamCtx, cancelStream := context.WithCancel(callCtx)
 		defer cancelStream()
@@ -416,7 +419,7 @@ func (w *Worker) exhaustBarrier(ctx context.Context, exec *session.Execution) er
 			return session.Decision{}, nil
 		}
 		committed = true
-		return session.Decision{RequireLive: true, Events: events}, nil
+		return session.Decision{Events: events}, nil
 	})
 	w.barrierExecID, w.barrierStateRev, w.barrierRetries = "", 0, 0
 	if errors.Is(err, session.ErrGone) {

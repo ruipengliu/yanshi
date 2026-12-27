@@ -152,7 +152,7 @@ type eraseOnEvidence struct {
 
 func (x eraseOnEvidence) RecordEvidence(ctx context.Context, ev effect.Evidence) (effect.Effect, bool, error) {
 	row, inserted, err := x.Effects.RecordEvidence(ctx, ev)
-	if err == nil && inserted {
+	if err == nil {
 		err = x.erase()
 	}
 	return row, inserted, err
@@ -160,16 +160,24 @@ func (x eraseOnEvidence) RecordEvidence(ctx context.Context, ev effect.Evidence)
 
 // 在效果行已经更新、会话事件尚未追加时提交注销，事务必须同时撤回账本、日志和唤醒。
 func TestEvidenceRollsBackWhenLocalOwnerDeletedDuringTransaction(t *testing.T) {
-	for _, backend := range []string{"memory", "postgres", "memory-after-stage"} {
+	for _, backend := range []string{"memory", "postgres", "memory-after-stage", "memory-replay", "postgres-replay"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx := t.Context()
 			stores := wiring.Memory(clock.Real{})
-			if backend == "postgres" {
+			if backend == "postgres" || backend == "postgres-replay" {
 				pool, n := pgtest.Fresh(t)
 				stores = wiring.Postgres(pool, n, clock.Real{})
 			}
 			k, st := activeProjection(t, stores)
 			ev := pendingReceipt(t, k, st)
+			if backend == "postgres-replay" || backend == "memory-replay" {
+				if err := k.Service.RecordEffectEvidence(ctx, ev); err != nil {
+					t.Fatal(err)
+				}
+				if err := k.Store.Sync(ctx, st); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := k.Stores.Queue.Remove(ctx, ev.SessionID); err != nil {
 				t.Fatal(err)
 			}

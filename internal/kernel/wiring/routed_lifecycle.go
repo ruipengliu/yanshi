@@ -108,7 +108,8 @@ func withVisibleOwner[T any](ctx context.Context, r *storeRouter, scope lifecycl
 			return zero, blocked, err
 		}
 		if scope.EndUser != "" && local.EndUser == "" {
-			if _, blocked, err := r.localScope(ctx, s, scope); blocked || err != nil {
+			// 前查后用户槽可能已迁回会话库。本地操作只收到会话身份，必须按最新路由实查用户墓碑。
+			if blocked, err := lifecycle.EndUserDeleted(ctx, routedDeletions{r}, scope.BusinessLine, scope.EndUser); blocked || err != nil {
 				return zero, blocked, err
 			}
 		}

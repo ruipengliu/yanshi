@@ -45,7 +45,8 @@ type TargetSelector interface {
 }
 
 type Service struct {
-	Policy *policy.Evaluator
+	Policy      *policy.Evaluator
+	AcceptRelay func(businessLine, destination string) bool
 	// CapabilityScope 由受信目录提供当前已授权的精确能力版本。
 	CapabilityScope func(context.Context, *session.State) ([]*v2.CapabilityVersion, error)
 	Tracer          *tracing.Tracer
@@ -160,6 +161,18 @@ func hasSessionAccess(ctx context.Context, st *session.State) bool {
 	}
 	allows, _ := ctx.Value(accessKey{}).(func(string, string) bool)
 	return allows == nil || allows(st.Created.GetBusinessLine(), st.Created.GetEndUser())
+}
+
+func (s *Service) checkSessionAccess(ctx context.Context, st *session.State) error {
+	if !hasSessionAccess(ctx, st) {
+		return ErrNotFound
+	}
+	if gone, err := lifecycle.Blocked(ctx, s.Deletions, st.LifecycleScope()); err != nil {
+		return err
+	} else if gone {
+		return session.ErrGone
+	}
+	return nil
 }
 
 // gone 把"日志已被删除"转换为不存在。

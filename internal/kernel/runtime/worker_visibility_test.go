@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
 type offlineOwner struct {
@@ -189,4 +191,28 @@ func TestWorkerReleasesOnlyConfirmedGoneWork(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkerYieldsLeaseWithOfflineOwnerAtEpochWrite(t *testing.T) {
+	ctx := t.Context()
+	f := newDrainSetup(t, 0)
+	clk := f.store.Clock.(*clock.Fake)
+	f.w.cfg.LeaseTTL = 30 * time.Second
+	f.w.cfg.StepErrorBudget = 3 * time.Second
+	d := lifecycle.NewMemDeletions()
+	f.store.Deletions = d
+	unavailable := errors.New("owner storage offline")
+	f.w.cfg.ExecutionService = beforeEpoch{change: func() {
+		f.store.Deletions = offlineOwner{d, unavailable}
+	}}
+	for i := range 2 {
+		if _, err := f.w.Step(ctx); !errors.Is(err, unavailable) {
+			t.Fatalf("attempt %d: %v", i, err)
+		}
+		if (f.w.lease == nil) != (i == 1) {
+			t.Fatalf("attempt %d lease retained=%t", i, f.w.lease != nil)
+		}
+		clk.Advance(f.w.cfg.StepErrorBudget)
+	}
+	f.assertReclaimable(t)
 }

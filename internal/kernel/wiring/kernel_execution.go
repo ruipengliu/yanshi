@@ -28,10 +28,7 @@ func (k *Kernel) AuthorizeModelStep(ctx context.Context, token string) (*session
 	if err != nil {
 		return nil, auth.StepTokenBinding{}, auth.KernelTokenLifetime{}, nil, policy.ErrDenied
 	}
-	req := st.DisclosureRequest(policy.ExitExternalLoop, binding.BusinessLine+"/model-gateway")
-	for _, fact := range st.ContextFacts {
-		req.ArtifactRefs = append(req.ArtifactRefs, session.EventArtifactRefs(fact)...)
-	}
+	req := st.ExternalDisclosure(binding.BusinessLine + "/model-gateway")
 	if k.Service.Policy != nil {
 		if d, err := k.Service.Policy.AuthorizeDisclosure(ctx, req); err != nil || d.Decision != policy.Allow {
 			return nil, auth.StepTokenBinding{}, auth.KernelTokenLifetime{}, nil, policy.ErrDenied

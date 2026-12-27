@@ -148,15 +148,21 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 			if remoteOwner && !stores.CoversRemoteOwner(s.Deletions, actual) {
 				return ErrExecutionConfiguration
 			}
-			if !guarded || (!remoteOwner && local.EndUser == "") {
+			checkOwner := func() error {
 				check := actual
 				if remoteOwner {
-					check = lifecycle.Scope{SessionID: sid}
+					check = lifecycle.SessionOnly(sid)
 				}
 				if gone, err := lifecycle.Blocked(tx, s.Deletions, check); err != nil {
 					return err
 				} else if gone {
 					return session.ErrGone
+				}
+				return nil
+			}
+			if !guarded || (!remoteOwner && local.EndUser == "") {
+				if err := checkOwner(); err != nil {
+					return err
 				}
 			}
 			scope = actual
@@ -164,7 +170,13 @@ func (s *Service) updateExecutionWithState(ctx context.Context, sid string, know
 			if err != nil {
 				return err
 			}
-			d.RequireLive = !remoteOwner
+			// 重复回执和仅更新账本的对账没有追加语句，不能依赖追加时的归属核验。
+			if len(d.Events) == 0 {
+				return checkOwner()
+			}
+			if remoteOwner {
+				stores.Store = stores.Store.WithRemoteOwner(actual)
+			}
 			if err := stores.Store.CommitDecision(tx, st, d); err != nil {
 				return err
 			}

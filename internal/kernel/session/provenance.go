@@ -447,6 +447,27 @@ func (s *State) DisclosureRequest(exit policy.ExitKind, destination string) poli
 	}
 }
 
+// ExternalDisclosure 同时绑定会话的来源与历史中的工件。模型入口和决策入口使用不同目的端。
+func (s *State) ExternalDisclosure(destination string) policy.DisclosureRequest {
+	req := s.DisclosureRequest(policy.ExitExternalLoop, destination)
+	for _, fact := range s.ContextFacts {
+		req.ArtifactRefs = append(req.ArtifactRefs, EventArtifactRefs(fact)...)
+	}
+	return req
+}
+
+// DecisionDisclosure 让初次决策和冲突补读使用同一目的端与中继策略。
+func (s *State) DecisionDisclosure(acceptRelay func(string, string) bool) policy.DisclosureRequest {
+	bl := s.Created.GetBusinessLine()
+	dest := bl + "/" + s.Target.GetTargetId()
+	req := s.ExternalDisclosure(dest)
+	if acceptRelay != nil && acceptRelay(bl, dest) {
+		req.AllowUntrusted = true
+		req.AllowedLabels = []string{policy.UntrustedExternal}
+	}
+	return req
+}
+
 // ArtifactRefs 只提取受管工件 URI。
 func ArtifactRefs(blocks []*v2.ContentBlock) []string {
 	var refs []string

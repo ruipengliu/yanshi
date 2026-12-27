@@ -10,6 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
+	"github.com/ruipengliu/yanshi/internal/platform/ids"
 )
 
 // keyedCreateCheck 保留一个 (业务线, EndUser, 键) 的创建历史，日志清除后仍能发现重复写入。
@@ -34,10 +35,9 @@ func (l keyedCreateLog) Append(ctx context.Context, scope lifecycle.Scope, expec
 		if e.GetSessionCreated() == nil {
 			continue
 		}
-		if l.check.sid != "" && l.check.sid != sid {
+		if l.check.sid != sid {
 			return 0, fmt.Errorf("invariant: keyed create switched session")
 		}
-		l.check.sid = sid
 		if l.beforeAppend != nil {
 			if err := l.beforeAppend(sid); err != nil {
 				return 0, err
@@ -66,10 +66,16 @@ func (w *World) attemptKeyedCreate(check *keyedCreateCheck, beforeAppend, afterA
 
 func (w *World) exerciseKeyedCreates() error {
 	ctx := context.Background()
-	for _, mode := range []string{"reply", "delete-before", "delete-after", "logout"} {
+	for _, mode := range []string{"reply", "delete-before", "delete-after", "logout", "logout-after"} {
 		check := keyedCreateCheck{wantWrites: 1, request: service.CreateRequest{
 			BusinessLine: simBusinessLine, EndUser: "sim-create-" + mode, TargetID: simTargetID, IdempotencyKey: "intent",
 		}}
+		req := check.request
+		sid, err := ids.KeyedSessionID(w.svc.SessionKeySecret, req.BusinessLine, req.EndUser, req.IdempotencyKey)
+		if err != nil {
+			return err
+		}
+		check.sid = sid
 		var beforeAppend, afterAppend func(string) error
 		switch mode {
 		case "delete-before", "delete-after":
@@ -88,28 +94,35 @@ func (w *World) exerciseKeyedCreates() error {
 				// 已追加、调用还未返回，写后检查必须隐藏会话并触发清理。
 				afterAppend = remove
 			}
-		case "logout":
-			// 注销扫描索引后，迟到的创建才开始写入，必须通过屏障加入清理。
-			w.endUserWriteBefore = true
-			w.endUserWriteHook = func() error {
-				user := check.request.EndUser
-				if _, err := w.svc.DeleteEndUser(ctx, "bl", user); err != nil {
+		case "logout", "logout-after":
+			logout := func() error {
+				if _, err := w.svc.DeleteEndUser(ctx, req.BusinessLine, req.EndUser); err != nil {
 					return err
 				}
-				w.deletedUsers = append(w.deletedUsers, user)
+				w.deletedUsers = append(w.deletedUsers, req.EndUser)
 				w.Stats.CreateEndUserDeletionRaces++
 				return nil
 			}
+			if mode == "logout" {
+				// 注销扫描后迟到的索引仍须清理，且不得再追加创建事件。
+				w.endUserWriteBefore = true
+				w.endUserWriteHook = logout
+				check.wantWrites = 0
+			} else {
+				// 创建事实已经提交，写后核验必须隐藏结果并清理唯一的一次追加。
+				afterAppend = func(string) error { return logout() }
+			}
 		}
-		_, err := w.attemptKeyedCreate(&check, beforeAppend, afterAppend)
-		w.endUserWriteHook = nil
-		if check.sid == "" || check.writes != check.wantWrites {
+		got, err := w.attemptKeyedCreate(&check, beforeAppend, afterAppend)
+		if w.endUserWriteHook != nil {
+			return fmt.Errorf("invariant: keyed create (%s) did not reach the index", mode)
+		}
+		if check.writes != check.wantWrites {
 			return fmt.Errorf("invariant: keyed create (%s) wrote %d SessionCreated events, want %d: %w", mode, check.writes, check.wantWrites, err)
 		}
-		sid := check.sid
 		w.tracef("keyed create %s (%s)", sid, mode)
 		if mode == "reply" {
-			if err != nil {
+			if err != nil || got != sid {
 				return fmt.Errorf("create before lost reply: %w", err)
 			}
 			// 客户端没有收到第一次的 ID，只能带原来的键重试。
@@ -122,7 +135,7 @@ func (w *World) exerciseKeyedCreates() error {
 			if err := w.svc.Delete(ctx, sid, "end_user", ""); err != nil {
 				return err
 			}
-		} else if !errors.Is(err, service.ErrNotFound) {
+		} else if got != "" || !errors.Is(err, service.ErrNotFound) {
 			return fmt.Errorf("invariant: keyed create during %s returned %w, want not_found", mode, err)
 		}
 		if err := w.retryDeletedKeyedCreate(&check); err != nil {

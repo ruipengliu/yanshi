@@ -5,7 +5,9 @@ import (
 	"errors"
 	"time"
 
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
+	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
@@ -15,6 +17,7 @@ const streamAuthorityLease = 2 * time.Second
 type streamDisclosure struct {
 	req               policy.DisclosureRequest
 	evaluator         *policy.Evaluator
+	deletions         lifecycle.Deletions
 	clock             clock.Clock
 	watch             policy.AuthorityWatch
 	until             time.Time
@@ -31,9 +34,6 @@ func (s *streamDisclosure) close() {
 func (s *streamDisclosure) allow(ctx context.Context) (bool, error) {
 	if s.buffered {
 		return false, nil
-	}
-	if !s.req.Restricted() {
-		return true, nil
 	}
 	if !s.started {
 		// 先订阅再读，信号在权威查询等待期间到达也必须作用于当前帧。
@@ -56,6 +56,13 @@ func (s *streamDisclosure) allow(ctx context.Context) (bool, error) {
 		if needsStreamBuffer(d.Labels) {
 			s.buffered = true
 			return false, nil
+		}
+		// 即使回复没有来源标签，风控等待期间仍可能注销或删除。不能用空来源列表代替存活证明。
+		scope := lifecycle.Scope{SessionID: s.req.SessionID, BusinessLine: s.req.BusinessLine, EndUser: s.req.EndUser}
+		if gone, err := lifecycle.Blocked(ctx, s.deletions, scope); err != nil {
+			return false, err
+		} else if gone {
+			return false, session.ErrGone
 		}
 		until := start.Add(streamAuthorityLease)
 		if expiry := earliestDisclosureExpiry(s.req); !expiry.IsZero() && expiry.Before(until) {

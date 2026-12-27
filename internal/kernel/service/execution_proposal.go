@@ -17,7 +17,6 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
-	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
@@ -60,7 +59,7 @@ func (s *Service) SubmitProposalWithState(ctx context.Context, st *session.State
 	}
 	// 纯状态提交在事务内随投影核对两层墓碑。若需在事务前访问外部数据，先做一次预检。
 	if len(p.GetIntents()) != 0 || len(p.GetSummaries()) != 0 {
-		if err := s.checkProposalAccess(ctx, st); err != nil {
+		if err := s.checkSessionAccess(ctx, st); err != nil {
 			return nil, nil, err
 		}
 	} else if !hasSessionAccess(ctx, st) {
@@ -86,18 +85,6 @@ func (s *Service) submitProposal(ctx context.Context, sid string, p *v2.Proposal
 	return res, err
 }
 
-func (s *Service) checkProposalAccess(ctx context.Context, st *session.State) error {
-	if !hasSessionAccess(ctx, st) {
-		return ErrNotFound
-	}
-	if gone, err := lifecycle.Blocked(ctx, s.Deletions, st.LifecycleScope()); err != nil {
-		return err
-	} else if gone {
-		return session.ErrGone
-	}
-	return nil
-}
-
 func (s *Service) submitProposalWithEvents(ctx context.Context, sid string, knownSt *session.State, p *v2.Proposal, mandatory v2.MandatoryValidator) (_ *v2.SubmitProposalResponse, _ *CommittedProposal, err error) {
 	if s.ProposalReceipts == nil {
 		return nil, nil, ErrExecutionConfiguration
@@ -116,7 +103,7 @@ func (s *Service) submitProposalWithEvents(ctx context.Context, sid string, know
 		if result == nil {
 			return nil, err
 		}
-		if err := s.checkProposalAccess(ctx, knownSt); err != nil {
+		if err := s.checkSessionAccess(ctx, knownSt); err != nil {
 			return nil, err
 		}
 		return result, nil
@@ -148,7 +135,7 @@ func (s *Service) submitProposalWithEvents(ctx context.Context, sid string, know
 		} else if rerr != nil {
 			return nil, nil, errors.Join(err, rerr)
 		}
-		return early, nil, err
+		return s.proposalConflict(ctx, knownSt, early, err)
 	}
 	requests := plan.requests
 	fenceID, err := executionID("prop", sid, "budget_rejected", receiptID, digest)
@@ -174,7 +161,7 @@ func (s *Service) submitProposalWithEvents(ctx context.Context, sid string, know
 		if updatedSt != nil {
 			*knownSt = *updatedSt
 			if len(committedEvents) == 0 && result != nil {
-				err = s.checkProposalAccess(ctx, updatedSt)
+				err = s.checkSessionAccess(ctx, updatedSt)
 			}
 		}
 	}
@@ -184,16 +171,38 @@ func (s *Service) submitProposalWithEvents(ctx context.Context, sid string, know
 	if len(outcome.published) > 0 && s.RevocationChecker != nil && !errors.Is(err, session.ErrGone) {
 		err = s.recheckProposalSummaries(context.WithoutCancel(ctx), sid, receiptID, digest, outcome.published, err)
 	}
-	if err != nil && (result == nil || result.GetStatus() != v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT || !errors.Is(err, ErrConflict)) {
+	if err != nil {
+		return s.proposalConflict(ctx, updatedSt, result, err)
+	}
+	if len(committedEvents) == 0 {
+		return result, nil, nil
+	}
+	return result, &CommittedProposal{events: committedEvents, seq: updatedSt.Seq, created: outcome.createdEffects}, nil
+}
+
+// 冲突正文是一次新的决策披露。预检和事务中的冲突均须退出事务后重新授权，
+// 最后确认响应对应的日志头、会话和用户仍然有效。核验失败时不返回部分事实。
+func (s *Service) proposalConflict(ctx context.Context, st *session.State, conflict *v2.SubmitProposalResponse, cause error) (*v2.SubmitProposalResponse, *CommittedProposal, error) {
+	if !errors.Is(cause, ErrConflict) || conflict.GetStatus() != v2.SubmitProposalStatus_SUBMIT_PROPOSAL_STATUS_CONFLICT || st == nil || conflict.GetFactsThrough() != st.Seq {
+		return nil, nil, cause
+	}
+	if err := s.checkSessionAccess(ctx, st); err != nil {
 		return nil, nil, err
 	}
-	if err == nil {
-		if len(committedEvents) == 0 {
-			return result, nil, nil
-		}
-		return result, &CommittedProposal{events: committedEvents, seq: updatedSt.Seq, created: outcome.createdEffects}, nil
+	if st.Target.GetTargetId() == "" {
+		return nil, nil, policy.ErrDenied
 	}
-	return result, nil, err
+	decision, err := s.disclosureEvaluator().AuthorizeDisclosure(ctx, st.DecisionDisclosure(s.AcceptRelay))
+	if err != nil {
+		return nil, nil, err
+	}
+	if decision.Decision != policy.Allow {
+		return nil, nil, policy.ErrDenied
+	}
+	if err := s.checkLiveHead(ctx, st); err != nil {
+		return nil, nil, err
+	}
+	return conflict, nil, cause
 }
 
 // 事务外完成的预检和预算预留在提交冲突后复用，事务内必须重新验证状态和版本。
