@@ -223,6 +223,8 @@ def test_model_gateway_client_forwards_step_token_and_traceparent() -> None:
         }
     finally:
         srv.shutdown()
+        srv.server_close()
+        t.join()
 
 
 def test_async_decider_ergonomics_and_model_stream() -> None:
@@ -327,6 +329,7 @@ def test_async_decider_ergonomics_and_model_stream() -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+        t.join()
 
 
 def test_live_yanshi_conformance_against_python_decider() -> None:
