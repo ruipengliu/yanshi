@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"google.golang.org/protobuf/proto"
 )
 
 func (c *Consumer) scan(ctx context.Context, key PartitionKey, p Checkpoint) (TransitionKind, string, error) {
@@ -126,7 +127,7 @@ func (c *Consumer) recoverSession(ctx context.Context, key PartitionKey, p Check
 		var fresh []*v2.Event
 		for _, fact := range page.GetFacts() {
 			if fact.GetSeq() > state.ThroughSeq {
-				fresh = append(fresh, fact)
+				fresh = append(fresh, proto.CloneOf(fact))
 			}
 		}
 		if len(fresh) > 0 {

@@ -350,8 +350,8 @@ class CheckpointStore(Protocol):
 class AsyncCheckpointStore(Protocol):
     """Sync or async store tracking the latest committed cursor token per partition handle."""
 
-    def load(self, handle: str) -> Any: ...
-    def save(self, handle: str, token: str) -> Any: ...
+    def load(self, handle: str) -> str | Awaitable[str]: ...
+    def save(self, handle: str, token: str) -> None | Awaitable[None]: ...
 
 
 @dataclass
@@ -399,6 +399,14 @@ async def _resolve(value: Any) -> Any:
     return await value if inspect.isawaitable(value) else value
 
 
+def _completed(value: Any) -> None:
+    # 生成器尚未执行，协程也可能又返回一层待执行操作。两者都不能用来确认交付。
+    if value is not None:
+        if inspect.iscoroutine(value):
+            value.close()
+        raise OutboxError("outbox writes must complete and return None")
+
+
 def _next_id(value: str, after: str) -> str:
     if not isinstance(value, str) or (value and (value <= after or "\0" in value)):
         raise OutboxError("invalid recovery directory position")
@@ -419,6 +427,7 @@ class OutboxConsumer:
     start_from_retained=True only for a feed that can tolerate missing history.
     That mode never silently restarts an expired cursor. Handlers must deduplicate
     events by envelope ID if persisting the cursor fails after delivery.
+    Handlers, recovery writes and checkpoint saves must return None or raise.
     """
 
     def __init__(
@@ -456,9 +465,10 @@ class OutboxConsumer:
                 continue
             events = page.get("events", [])
             if events:
-                _sync(handle_events(handle, events))
-                delivered += len(events)
-            _sync(self._checkpoints.save(handle, page["nextToken"]))
+                count = len(events)
+                _completed(_sync(handle_events(handle, events)))
+                delivered += count
+            _completed(_sync(self._checkpoints.save(handle, page["nextToken"])))
         return delivered
 
     def _recover(self, handle: str, head: str, target: OutboxRecovery) -> None:
@@ -471,12 +481,12 @@ class OutboxConsumer:
                 try:
                     page = self._client.facts(handle, head, sid, after, snapshot, self._limit)
                 except OutboxDeletedError:
-                    _sync(target.confirm_deletion(sid))
+                    _completed(_sync(target.confirm_deletion(sid)))
                     return
                 if page.get("outOfPartition"):
                     return
                 after, snapshot = page["throughSeq"], page["snapshotSeq"]
-                _sync(target.apply_facts(sid, page.get("facts", []), after))
+                _completed(_sync(target.apply_facts(sid, page.get("facts", []), after)))
                 if not page.get("more"):
                     return
 
@@ -494,11 +504,14 @@ class OutboxConsumer:
         known = ""
         while known := _next_id(_sync(target.next_known_session(known)), known):
             recover_session(known)
-        _sync(self._checkpoints.save(handle, head))
+        _completed(_sync(self._checkpoints.save(handle, head)))
 
 
 class AsyncOutboxConsumer:
-    """Async OutboxConsumer accepting synchronous and asynchronous application callbacks."""
+    """Async OutboxConsumer accepting synchronous and asynchronous application callbacks.
+
+    Handlers, recovery writes and checkpoint saves must resolve to None or raise.
+    """
 
     def __init__(
         self, client: AsyncOutboxClient, checkpoints: AsyncCheckpointStore, limit: int = 100, *,
@@ -514,7 +527,9 @@ class AsyncOutboxConsumer:
         self._recovery = recovery
         self._retained = start_from_retained
 
-    async def poll_once(self, handle_events: Callable[[str, list[dict[str, Any]]], Any]) -> int:
+    async def poll_once(
+        self, handle_events: Callable[[str, list[dict[str, Any]]], None | Awaitable[None]]
+    ) -> int:
         """Recover or poll each ready partition once, returning live envelopes delivered."""
         disc = await self._client.discover()
         delivered = 0
@@ -535,9 +550,10 @@ class AsyncOutboxConsumer:
                 continue
             events = page.get("events", [])
             if events:
-                await _resolve(handle_events(handle, events))
-                delivered += len(events)
-            await _resolve(self._checkpoints.save(handle, page["nextToken"]))
+                count = len(events)
+                _completed(await _resolve(handle_events(handle, events)))
+                delivered += count
+            _completed(await _resolve(self._checkpoints.save(handle, page["nextToken"])))
         return delivered
 
     async def _recover(self, handle: str, head: str, target: OutboxRecovery) -> None:
@@ -550,12 +566,12 @@ class AsyncOutboxConsumer:
                 try:
                     page = await self._client.facts(handle, head, sid, after, snapshot, self._limit)
                 except OutboxDeletedError:
-                    await _resolve(target.confirm_deletion(sid))
+                    _completed(await _resolve(target.confirm_deletion(sid)))
                     return
                 if page.get("outOfPartition"):
                     return
                 after, snapshot = page["throughSeq"], page["snapshotSeq"]
-                await _resolve(target.apply_facts(sid, page.get("facts", []), after))
+                _completed(await _resolve(target.apply_facts(sid, page.get("facts", []), after)))
                 if not page.get("more"):
                     return
 
@@ -573,4 +589,4 @@ class AsyncOutboxConsumer:
         known = ""
         while known := _next_id(await _resolve(target.next_known_session(known)), known):
             await recover_session(known)
-        await _resolve(self._checkpoints.save(handle, head))
+        _completed(await _resolve(self._checkpoints.save(handle, head)))

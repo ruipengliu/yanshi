@@ -145,7 +145,8 @@ func (s *pollStore) Update(_ context.Context, _ PartitionKey, _ uint64, apply fu
 
 type pollTx struct {
 	consumerTestTx
-	store *pollStore
+	store     *pollStore
+	sessionID string
 }
 
 var errHandler = errors.New("handler aborted")
@@ -159,7 +160,17 @@ func (tx *pollTx) ApplyEnvelope(e *v2.OutboxEnvelope) error {
 	if e.GetKind() == "session_closed" && e.GetSeq() != 9007199254740993 {
 		return errors.New("lost 64-bit precision")
 	}
+	// 业务方可能在落库后清空输入，不能据此改变要保存的会话身份。
+	tx.sessionID = e.GetSessionId()
+	e.Reset()
 	return nil
+}
+
+func (tx *pollTx) SaveSession(id string, state SessionCheckpoint) error {
+	if id == "" || id != tx.sessionID {
+		return errors.New("session binding changed after applying envelope")
+	}
+	return tx.consumerTestTx.SaveSession(id, state)
 }
 
 func TestEndpointAndErrorPrivacy(t *testing.T) {

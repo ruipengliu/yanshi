@@ -161,3 +161,56 @@ def test_sync_consumer_rejects_unawaited_handler(server) -> None:
     with pytest.raises(OutboxError):
         OutboxConsumer(OutboxClient(base, "bl"), ckpt).poll_once(handle)
     assert ckpt.load("p") == "safe"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_lazy_handler_never_acknowledges_a_page(server, asynchronous: bool) -> None:
+    base, state = server
+    state.update(case={}, expired=False, reads=[], calls=[])
+    ckpt = MemoryCheckpointStore({"p": "safe"})
+    consumer = (
+        AsyncOutboxConsumer(AsyncOutboxClient(base, "bl"), ckpt)
+        if asynchronous else OutboxConsumer(OutboxClient(base, "bl"), ckpt)
+    )
+
+    def deferred(_handle: str, events: list[dict[str, Any]]) -> Iterator[dict[str, Any]]:
+        yield from events
+
+    with pytest.raises(OutboxError):
+        run(consumer.poll_once(deferred))
+    assert ckpt.load("p") == "safe"
+
+
+def test_async_handler_cannot_return_an_unfinished_coroutine(server) -> None:
+    base, state = server
+    state.update(case={}, expired=False, reads=[], calls=[])
+    ckpt = MemoryCheckpointStore({"p": "safe"})
+
+    async def handle(_handle: str, _events: list[dict[str, Any]]) -> Any:
+        return asyncio.sleep(0)
+
+    with pytest.raises(OutboxError):
+        asyncio.run(AsyncOutboxConsumer(AsyncOutboxClient(base, "bl"), ckpt).poll_once(handle))
+    assert ckpt.load("p") == "safe"
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("step", ["apply_facts", "confirm_deletion"])
+def test_recovery_waits_for_application_writes(server, asynchronous: bool, step: str) -> None:
+    base, state = server
+    state.update(case={}, expired=False, reads=[], calls=[])
+    ckpt = MemoryCheckpointStore()
+    replica = Replica()
+
+    def deferred(*_args: Any) -> Iterator[None]:
+        yield None
+
+    setattr(replica, step, deferred)
+    consumer = (
+        AsyncOutboxConsumer(AsyncOutboxClient(base, "bl"), ckpt, 2, recovery=replica)
+        if asynchronous else OutboxConsumer(OutboxClient(base, "bl"), ckpt, 2, recovery=replica)
+    )
+    with pytest.raises(OutboxError, match="writes must complete"):
+        run(consumer.poll_once(lambda _, __: None))
+    assert len(state["calls"]) == (3 if step == "apply_facts" else len(V["pages"]))
+    assert ckpt.load("p") == ""

@@ -122,3 +122,53 @@ for (const tc of [...vectors.starts, ...vectors.invalid]) {
     });
   });
 }
+
+test("Outbox does not acknowledge a lazy handler", async () => {
+  const client = new OutboxClient({
+    baseUrl,
+    businessLine: "bl",
+    fetch: async (input) => Response.json(String(input).includes("/events") ? vectors.page : vectors.view),
+  });
+  const store = new MemoryOutboxCheckpointStore();
+  store.save("p", "safe");
+  const lazy: () => void = function* () {
+    yield 1;
+  };
+  await assert.rejects(new OutboxConsumer(client, store).pollOnce(lazy), OutboxError);
+  assert.equal(store.load("p"), "safe");
+});
+
+for (const step of ["applyFacts", "confirmDeletion"]) {
+  test(`Outbox recovery waits for ${step}`, async () => {
+    let pages = 0;
+    const client = new OutboxClient({
+      baseUrl,
+      businessLine: "bl",
+      fetch: async (input) => {
+        if (new URL(String(input)).pathname.endsWith("/partitions")) return Response.json(vectors.view);
+        const page = vectors.pages[pages++]!;
+        return Response.json(page.response, { status: page.status ?? 200 });
+      },
+    });
+    const store = new MemoryOutboxCheckpointStore();
+    const deferred: () => void = function* () {
+      yield 1;
+    };
+    const consumer = new OutboxConsumer(client, store, {
+      limit: 2,
+      recovery: {
+        nextAccount: (after) => (after ? "" : "u"),
+        nextKnownSession: (after) => (after === "" ? "t" : after === "t" ? "z" : ""),
+        throughSeq: () => "0",
+        applyFacts: step === "applyFacts" ? deferred : () => {},
+        confirmDeletion: step === "confirmDeletion" ? deferred : () => {},
+      },
+    });
+    await assert.rejects(
+      consumer.pollOnce(() => {}),
+      /writes must complete/,
+    );
+    assert.equal(pages, step === "applyFacts" ? 3 : vectors.pages.length);
+    assert.equal(store.load("p"), "");
+  });
+}

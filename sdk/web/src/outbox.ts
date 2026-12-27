@@ -372,6 +372,11 @@ export interface OutboxConsumerOptions {
   startFromRetained?: boolean;
 }
 
+function requireCompletion(result: unknown): void {
+  // 生成器返回对象时处理函数还没有执行，不能确认交付。
+  if (result !== undefined) throw new OutboxError("outbox writes must complete and return undefined");
+}
+
 function nextId(value: string, after: string): string {
   if (typeof value !== "string" || (value && (value <= after || value.includes("\0"))))
     throw new OutboxError("invalid recovery directory position");
@@ -381,6 +386,7 @@ function nextId(value: string, after: string): string {
 /**
  * Use one writer per checkpoint and deduplicate by envelope ID. Successful handling
  * precedes checkpoint persistence, so a failed save can cause redelivery.
+ * Handlers, recovery writes and checkpoint saves must resolve to undefined or throw.
  */
 export class OutboxConsumer {
   readonly #client: OutboxClient;
@@ -428,10 +434,11 @@ export class OutboxConsumer {
       }
       const events = page.events ?? [];
       if (events.length > 0) {
-        await handler(handle, events);
-        delivered += events.length;
+        const count = events.length;
+        requireCompletion(await handler(handle, events));
+        delivered += count;
       }
-      await this.#checkpoints.save(handle, page.nextToken!);
+      requireCompletion(await this.#checkpoints.save(handle, page.nextToken!));
     }
     return delivered;
   }
@@ -447,13 +454,13 @@ export class OutboxConsumer {
           page = await this.#client.facts(handle, head, sid, after, snapshot, this.#limit);
         } catch (err) {
           if (!(err instanceof OutboxDeletedError)) throw err;
-          await target.confirmDeletion(sid);
+          requireCompletion(await target.confirmDeletion(sid));
           return;
         }
         if (page.outOfPartition) return;
         after = page.throughSeq!;
         snapshot = page.snapshotSeq!;
-        await target.applyFacts(sid, page.facts ?? [], after);
+        requireCompletion(await target.applyFacts(sid, page.facts ?? [], after));
         if (!page.more) return;
       }
     };
@@ -469,6 +476,6 @@ export class OutboxConsumer {
     // 列表缺席不能证明删除，每个已知会话均须单独确认。
     let sid = "";
     while ((sid = nextId(await target.nextKnownSession(sid), sid))) await recoverSession(sid);
-    await this.#checkpoints.save(handle, head);
+    requireCompletion(await this.#checkpoints.save(handle, head));
   }
 }

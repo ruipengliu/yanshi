@@ -134,6 +134,12 @@ func (s *recoveryStore) Update(_ context.Context, _ PartitionKey, rev uint64, ap
 	if s.checkpoint.Revision != rev {
 		return errors.New("stale checkpoint")
 	}
+	// 模拟可串行化事务首次尝试被回滚。回调消费的参数不得污染下一次尝试。
+	previous := &recoveryTx{pollTx: pollTx{store: &s.pollStore}, through: s.through}
+	if err := apply(previous); err != nil {
+		return err
+	}
+	clear(previous.saved.Pending)
 	tx := &recoveryTx{pollTx: pollTx{store: &s.pollStore}, through: s.through}
 	if err := apply(tx); err != nil {
 		return err
@@ -168,6 +174,7 @@ func (tx *recoveryTx) SaveSession(id string, p SessionCheckpoint) error {
 func (tx *recoveryTx) ApplyFacts(_ string, events []*v2.Event) error {
 	for _, e := range events {
 		tx.facts = append(tx.facts, e.GetSeq())
+		e.Reset()
 	}
 	return nil
 }

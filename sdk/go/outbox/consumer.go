@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"google.golang.org/protobuf/proto"
 )
 
 type TransitionKind string
@@ -244,7 +246,10 @@ func (c *Consumer) save(ctx context.Context, key PartitionKey, old, next Checkpo
 				return err
 			}
 		}
-		return tx.Save(next)
+		// Update 可在事务回滚后重试，不能将上一次调用接触过的可变数据带入下一次。
+		checkpoint := next
+		checkpoint.Pending = slices.Clone(next.Pending)
+		return tx.Save(checkpoint)
 	})
 }
 
@@ -275,7 +280,7 @@ func (c *Consumer) follow(ctx context.Context, key PartitionKey, p Checkpoint) (
 			}
 			deletion := e.GetKind() == "session_deleted"
 			if !state.Gone || deletion {
-				if err := tx.ApplyEnvelope(e); err != nil {
+				if err := tx.ApplyEnvelope(proto.CloneOf(e)); err != nil {
 					return err
 				}
 			}

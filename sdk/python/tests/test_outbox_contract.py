@@ -94,6 +94,8 @@ def test_poll_contract(endpoint, asynchronous: bool, case: dict[str, Any]) -> No
             raise RuntimeError("handler aborted")
         if events[0]["kind"] == "session_closed":
             assert events[0]["seq"] == 9007199254740993
+        # 业务方可逐条取走事件，交付数以原始批次为准。
+        events.clear()
 
     if case.get("retry"):
         with pytest.raises(RuntimeError, match="handler aborted"):

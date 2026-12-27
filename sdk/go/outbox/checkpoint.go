@@ -56,7 +56,8 @@ type Accounts interface {
 // KnownSession returns the next known session strictly greater than after, or empty when complete.
 // Update verifies the revision inside a serializable transaction, invokes apply, and commits.
 // Because the SDK reloads after failure, Update may return an error when commit outcome is ambiguous.
-// Callbacks may only perform business writes inside the same transaction; missing Load/Session returns zero values without exposing mutable references.
+// A store may retry apply after a rollback. All business writes must stay in that transaction.
+// Load and Session return zero values for a missing entry and never expose mutable references.
 type CheckpointStore interface {
 	Partitions(context.Context) ([]PartitionKey, error)
 	Load(context.Context, PartitionKey) (Checkpoint, error)
@@ -65,6 +66,8 @@ type CheckpointStore interface {
 	Update(ctx context.Context, key PartitionKey, revision uint64, apply func(Tx) error) error
 }
 
+// Tx stages business changes and subscription progress together. Each attempt gets
+// independent copies of envelopes, facts and the pending session list.
 type Tx interface {
 	Save(Checkpoint) error
 	Session(sessionID string) (SessionCheckpoint, error)
@@ -74,6 +77,7 @@ type Tx interface {
 	ClaimEnvelope(envelopeID string) (bool, error)
 	ApplyEnvelope(*v2.OutboxEnvelope) error
 	ApplyFacts(sessionID string, facts []*v2.Event) error
-	// ConfirmDeletion is called only after per-ID HTTP 404 confirmation; deletion envelopes go through ApplyEnvelope.
+	// ConfirmDeletion requires explicit deletion evidence for this session.
+	// A missing directory entry or an unconfirmed 404 is insufficient.
 	ConfirmDeletion(sessionID string) error
 }

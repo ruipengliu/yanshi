@@ -81,6 +81,8 @@ for (const tc of vectors.poll) {
         if (tc.retry && calls === 1) throw new Error("handler aborted");
         assert.equal(handle, "p");
         if (events[0]?.kind === "session_closed") assert.equal(events[0]?.seq, "9007199254740993");
+        // 业务方可逐条取走事件，交付数以原始批次为准。
+        events.length = 0;
       });
     if (tc.retry) {
       await assert.rejects(poll, /handler aborted/);
