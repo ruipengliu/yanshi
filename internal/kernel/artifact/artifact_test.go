@@ -359,3 +359,54 @@ func TestExactSnapshotDeletionDuringRead(t *testing.T) {
 		t.Fatal("删除后仍能重放写入", err)
 	}
 }
+
+func TestMissingBlobStoreFailsClosed(t *testing.T) {
+	ctx := t.Context()
+	const sid = "ses_v1_000_000_session"
+	s := service(t, 0)
+	upload := func() (*artifact.Meta, error) {
+		return s.Put(ctx, sid, "file", "text/plain", strings.NewReader("input"))
+	}
+	m, err := upload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := s.PutExactSnapshot(ctx, sid, []byte("checkpoint"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 只剩元数据可用。读写正文都应返回错误，清理必须先封读并保留待重试记录。
+	store := s.Blobs
+	s.Blobs = nil
+	if got, err := upload(); got != nil || !errors.Is(err, artifact.ErrUnavailable) {
+		t.Error("upload succeeded")
+	}
+	if got, err := s.PutExactSnapshot(ctx, sid, []byte("another")); got != "" || !errors.Is(err, artifact.ErrUnavailable) {
+		t.Error("snapshot write succeeded")
+	}
+	if got, err := s.ReadExactSnapshot(ctx, sid, ref); got != nil || !errors.Is(err, artifact.ErrUnavailable) {
+		t.Error("snapshot read succeeded")
+	}
+	if got, r, err := s.Open(ctx, sid, m.ID); r != nil || got != nil || !errors.Is(err, artifact.ErrUnavailable) {
+		t.Error("attachment read succeeded")
+	}
+	if got, err := s.Copy(ctx, sid, m.ID, "ses_v1_000_000_dst", "art_v1_000_000_dst"); got != nil || !errors.Is(err, artifact.ErrUnavailable) {
+		t.Error("copy succeeded")
+	}
+	if err := s.DeleteSession(ctx, sid); !errors.Is(err, artifact.ErrUnavailable) {
+		t.Fatal("deletion was confirmed")
+	}
+	if got, err := s.Meta.Get(ctx, sid, m.ID); err != nil || got == nil || !got.Blocked() {
+		t.Fatalf("missing cleanup record: %v", err)
+	}
+	s.Blobs = store
+	if err := s.DeleteSession(ctx, sid); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if _, err := s.Meta.Get(ctx, sid, m.ID); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatalf("metadata survived: %v", err)
+	}
+	if _, err := store.Get(ctx, m.ID); !errors.Is(err, artifact.ErrNotFound) {
+		t.Fatalf("blob survived: %v", err)
+	}
+}
