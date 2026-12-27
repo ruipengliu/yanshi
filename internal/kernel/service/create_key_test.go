@@ -394,6 +394,50 @@ func TestKeyedCreateConflictCannotWithdrawWinner(t *testing.T) {
 	}
 }
 
+type failedCreateAppend struct {
+	eventlog.Log
+	before func()
+	err    error
+}
+
+func (l *failedCreateAppend) Append(ctx context.Context, scope lifecycle.Scope, expected uint64, envelopes []outbox.Envelope, events ...*v2.Event) (uint64, error) {
+	if run := l.before; run != nil {
+		l.before = nil
+		run()
+		return 0, l.err
+	}
+	return l.Log.Append(ctx, scope, expected, envelopes, events...)
+}
+
+func TestKeyedCreateUnknownAppendCannotWithdrawWinner(t *testing.T) {
+	ctx := t.Context()
+	svc, _, req := keyedCreateService(t)
+	deletions := svc.Deletions
+	readErr := errors.New("owner store unavailable")
+	log := &failedCreateAppend{Log: svc.Store.Log, err: readErr}
+	svc.Store.Log = log
+	var id string
+	log.before = func() {
+		// 同键请求先补写并获得确认。本次追加在异库前查即失败，未进入会话库。
+		var err error
+		id, err = svc.Create(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		svc.Deletions = createBarrierReads{Deletions: deletions, err: readErr}
+	}
+	if got, replay, err := svc.CreateWithReplay(ctx, req); got != "" || replay || !errors.Is(err, readErr) || errors.Is(err, service.ErrNotFound) {
+		t.Errorf("failed create = %q, %v, %v", got, replay, err)
+	}
+	if _, err := deletions.Get(ctx, id); !errors.Is(err, lifecycle.ErrNotFound) {
+		t.Fatal("a different writer withdrew the acknowledged Session")
+	}
+	svc.Deletions = deletions
+	if got, replay, err := svc.CreateWithReplay(ctx, req); got != id || !replay || err != nil {
+		t.Fatalf("retry of acknowledged Session = %q, %v, %v", got, replay, err)
+	}
+}
+
 func TestKeyedCreateDisconnectAfterAppend(t *testing.T) {
 	svc, _, req := keyedCreateService(t)
 	ctx, disconnect := context.WithCancel(context.Background())

@@ -48,10 +48,11 @@ func (s *Service) Create(ctx context.Context, req CreateRequest) (string, error)
 
 // sessionCreation 只属于一次创建请求。持久化状态与幂等绑定仍以 SessionCreated 为准。
 type sessionCreation struct {
-	req      CreateRequest
-	id       string
-	target   *v2.TargetRef
-	progress creationProgress
+	req              CreateRequest
+	id               string
+	target           *v2.TargetRef
+	progress         creationProgress
+	uncertainEventID string
 }
 
 // CreateWithReplay 另外返回本次是否重放已有的 Session，供 HTTP 区分 201 与 200。
@@ -238,10 +239,11 @@ func (s *Service) persistCreation(ctx context.Context, c *sessionCreation) (stri
 	}
 
 	c.progress = creationWriteAttempted
-	err := s.Store.Commit(ctx, st, &v2.Event{Envelope: envelope, Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
+	created := &v2.Event{Envelope: envelope, Payload: &v2.Event_SessionCreated{SessionCreated: &v2.SessionCreated{
 		BusinessLine: req.BusinessLine, EndUser: req.EndUser, Target: c.target, Parent: req.Parent, DeleteAt: deadline, TimeZone: req.TimeZone,
 		HiddenFromList: req.HiddenFromList,
-	}}})
+	}}}
+	err := s.Store.Commit(ctx, st, created)
 	if errors.Is(err, eventlog.ErrConflict) && (keyed || req.SessionID != "") {
 		// 冲突已确定本次没有追加。即使读回失败或参数不一致，也不能在屏障读故障时撤回胜者。
 		existing, loadErr := s.Store.Load(ctx, st.SessionID)
@@ -261,13 +263,13 @@ func (s *Service) persistCreation(ctx context.Context, c *sessionCreation) (stri
 		if keyed {
 			// 除明确的冲突与校验失败外，存储报错也可能已经提交。
 			if !errors.Is(err, session.ErrInvalid) {
-				c.progress = creationMayHaveCommitted
+				c.uncertainEventID = created.Id
 			}
 			err = gone(c.id, err)
 		}
 		return "", false, err
 	}
-	c.progress = creationMayHaveCommitted
+	c.progress = creationCommitted
 	return c.id, false, nil
 }
 
