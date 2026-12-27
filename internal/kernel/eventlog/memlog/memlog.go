@@ -95,7 +95,7 @@ func (l *Log) Append(ctx context.Context, scope lifecycle.Scope, expectedSeq uin
 	if head != expectedSeq {
 		return 0, eventlog.ErrConflict
 	}
-	err := l.deletions.CommitLive(ctx, scope, envelopes, func() error {
+	err := l.deletions.CommitLive(ctx, scope, head+uint64(len(events)), envelopes, func() error {
 		if err := l.interactions.CommitAppend(sessionID, expectedSeq, events, func() error {
 			if l.inputs != nil {
 				return l.inputs.IndexAppend(ctx, sessionID, expectedSeq, events)

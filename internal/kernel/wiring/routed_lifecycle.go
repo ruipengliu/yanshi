@@ -141,6 +141,18 @@ func (x routedDeletions) Complete(ctx context.Context, sessionID string, at time
 	})
 }
 
+func (x routedDeletions) ConfirmCreationReplay(ctx context.Context, id string) error {
+	return routeErr(ctx, x.r, shard.SessionData, id, func(ctx context.Context, s *Stores) error {
+		return s.Deletions.ConfirmCreationReplay(ctx, id)
+	})
+}
+
+func (x routedDeletions) WithdrawCreation(ctx context.Context, t *lifecycle.Tombstone) (bool, error) {
+	return routeValue(ctx, x.r, shard.SessionData, t.SessionID, func(ctx context.Context, s *Stores) (bool, error) {
+		return s.Deletions.WithdrawCreation(ctx, t)
+	})
+}
+
 func (x routedDeletions) Mark(ctx context.Context, t *lifecycle.Tombstone) (bool, error) {
 	return routeValue(ctx, x.r, shard.SessionData, t.SessionID, func(ctx context.Context, s *Stores) (bool, error) {
 		return s.Deletions.Mark(ctx, t)

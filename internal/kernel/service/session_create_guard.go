@@ -34,7 +34,7 @@ func (s *Service) ownsCreation(ctx context.Context, c *sessionCreation) (bool, e
 	return rows[0].GetId() == c.uncertainEventID && createOwnerMatches(c.req, rows[0].GetSessionCreated()), nil
 }
 
-func (s *Service) recheckCreation(ctx context.Context, c *sessionCreation, createErr error) error {
+func (s *Service) recheckCreation(ctx context.Context, c *sessionCreation, replay bool, createErr error) error {
 	req := c.req
 	keyed := req.IdempotencyKey != ""
 	mayHaveWritten := c.progress == creationWriteAttempted || c.progress == creationCommitted
@@ -48,21 +48,22 @@ func (s *Service) recheckCreation(ctx context.Context, c *sessionCreation, creat
 		if c.progress == creationUnbound {
 			return nil
 		}
-		var trackErr error
-		requestID := ""
-		if b != nil {
-			requestID = b.RequestID
-			trackErr = s.Deletions.AddEndUserSessions(ctx, b, []string{c.id})
-		}
-		return errors.Join(trackErr, s.markDeletion(ctx, c.id, req.BusinessLine, "account_deletion", requestID))
+		trackErr := s.Deletions.AddEndUserSessions(ctx, b, []string{c.id})
+		return errors.Join(trackErr, s.markDeletion(ctx, c.id, req.BusinessLine, "account_deletion", b.RequestID))
 	}
 	gone, checkErr := lifecycle.RecheckEndUser(checkCtx, s.Deletions, req.BusinessLine, req.EndUser, withdraw)
 	if checkErr != nil && !gone {
 		if own, err := s.ownsCreation(checkCtx, c); err != nil {
 			checkErr = errors.Join(checkErr, err)
 		} else if own {
-			checkErr = errors.Join(checkErr, withdraw(context.WithoutCancel(ctx), nil))
+			checkErr = errors.Join(checkErr, s.withdrawUnconfirmed(context.WithoutCancel(ctx), c))
 		}
+	} else if !gone && keyed && replay && createErr == nil && s.Deletions != nil {
+		// 另一进程可能刚完成首次追加、还没读到用户屏障。返回重放成功前先排除它的异常补偿。
+		confirmErr := s.Deletions.ConfirmCreationReplay(checkCtx, c.id)
+		// 确认可能等候会话锁，期间用户库可独立接受注销。
+		gone, checkErr = lifecycle.RecheckEndUser(checkCtx, s.Deletions, req.BusinessLine, req.EndUser, withdraw)
+		checkErr = errors.Join(confirmErr, checkErr)
 	}
 	sessionGone, sessionErr := lifecycle.Recheck(checkCtx, s.Deletions, c.id, func(ctx context.Context) error {
 		if !mayHaveWritten {
@@ -72,13 +73,23 @@ func (s *Service) recheckCreation(ctx context.Context, c *sessionCreation, creat
 	})
 
 	checkErr = errors.Join(checkErr, sessionErr)
-	if gone || sessionGone {
+	if gone || sessionGone || errors.Is(checkErr, lifecycle.ErrGone) {
 		return errors.Join(ErrNotFound, checkErr)
 	}
 	if checkErr != nil {
 		return errors.Join(createErr, checkErr)
 	}
 	return createErr
+}
+
+func (s *Service) withdrawUnconfirmed(ctx context.Context, c *sessionCreation) error {
+	marked, err := s.Deletions.WithdrawCreation(ctx, &lifecycle.Tombstone{
+		SessionID: c.id, BusinessLine: c.req.BusinessLine, Reason: "account_deletion", RequestedAt: s.Store.Clock.Now(),
+	})
+	if err != nil || !marked {
+		return err
+	}
+	return s.afterDeletionMark(ctx, c.id, c.req.BusinessLine)
 }
 
 // withdrawCreatedSession 兜住“索引已列入注销并清理、创建随后才追加日志”的窗口。

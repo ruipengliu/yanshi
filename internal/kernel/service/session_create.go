@@ -63,7 +63,7 @@ func (s *Service) CreateWithReplay(ctx context.Context, req CreateRequest) (sess
 	}
 	// 写索引、写日志和重放都可能和注销交错。所有出口共用一次复查。
 	defer func() {
-		if err = s.recheckCreation(ctx, c, err); err != nil {
+		if err = s.recheckCreation(ctx, c, replay, err); err != nil {
 			sessionID, replay = "", false
 		}
 	}()
