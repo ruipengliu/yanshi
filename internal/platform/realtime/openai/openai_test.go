@@ -208,6 +208,18 @@ func TestOpenAIRealtimeLifecycle(t *testing.T) {
 	if err := sess.Say("hello world"); err != nil {
 		t.Fatal(err)
 	}
+	var respObj map[string]any
+	for respObj == nil {
+		msg := <-received
+		if msg["type"] == "response.create" {
+			if r, ok := msg["response"].(map[string]any); ok {
+				respObj = r
+			}
+		}
+	}
+	if respObj["tool_choice"] != "none" {
+		t.Fatalf("Say response.tool_choice = %v, want none", respObj["tool_choice"])
+	}
 	for {
 		if ev := readEvent(); ev.Kind == realtime.ResponseDone {
 			break
@@ -215,5 +227,53 @@ func TestOpenAIRealtimeLifecycle(t *testing.T) {
 	}
 	if err := sess.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
+	}
+}
+
+func TestOpenAIRealtimeSafetyChecks(t *testing.T) {
+	// 1. 拨号失败不得泄漏查询串中的凭据。
+	p := openai.New("ws://127.0.0.1:1/v1/realtime?api_key=super-secret-token", "sk-test")
+	_, err := p.Open(t.Context(), realtime.Config{Model: "gpt-realtime"})
+	if err == nil {
+		t.Fatal("expected dial error")
+	}
+	if strings.Contains(err.Error(), "super-secret-token") {
+		t.Fatalf("dial error leaked URL credential: %v", err)
+	}
+
+	// 2. 服务端错误码必须经过 model.SafeCode 清洗，去除空格、引号与敏感文本。
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.CloseNow()
+		_, _, _ = conn.Read(r.Context()) // session.update
+		b, _ := json.Marshal(map[string]any{
+			"type":  "error",
+			"error": map[string]any{"code": "bad code! secret=123\n"},
+		})
+		_ = conn.Write(r.Context(), websocket.MessageText, b)
+		time.Sleep(50 * time.Millisecond)
+	}))
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/realtime"
+	sess, err := openai.New(wsURL, "sk-test").Open(t.Context(), realtime.Config{Model: "gpt-realtime"})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer sess.Close()
+
+	select {
+	case ev := <-sess.Events():
+		if ev.Kind != realtime.Failed || ev.Err == nil {
+			t.Fatalf("expected Failed event, got %+v", ev)
+		}
+		if strings.ContainsAny(ev.Err.Error(), "!\n") || strings.Contains(ev.Err.Error(), "bad code!") {
+			t.Fatalf("error code was not sanitized: %v", ev.Err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for Failed event")
 	}
 }

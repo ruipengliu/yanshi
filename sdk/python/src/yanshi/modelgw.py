@@ -5,8 +5,12 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, AsyncIterator
+
+MAX_SNAPSHOT_ARTIFACT_BYTES = 16 * 1024 * 1024
 
 
 class ModelGatewayError(RuntimeError):
@@ -198,3 +202,100 @@ class ModelGatewayClient:
                 except Exception:
                     pass
             thread.join(timeout=1.0)
+
+    def put_snapshot(
+        self,
+        *,
+        step_token: str,
+        data: bytes,
+        traceparent: str = "",
+    ) -> str:
+        """Upload an exact snapshot artifact to ``POST /v2/model/snapshots`` using ``step_token``."""
+        if not data or len(data) > MAX_SNAPSHOT_ARTIFACT_BYTES:
+            raise ValueError("snapshot size out of bounds")
+        headers = {
+            "Content-Type": "application/octet-stream",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {step_token}",
+        }
+        if traceparent:
+            headers["traceparent"] = traceparent
+        req = urllib.request.Request(
+            f"{self.gateway_url}/v2/model/snapshots",
+            data=data,
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout) as resp:  # noqa: S310
+                body = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise ModelGatewayError(exc.code, "snapshot_upload_failed", "snapshot upload failed") from exc
+        uri = body.get("uri", "") if isinstance(body, dict) else ""
+        if not isinstance(uri, str) or not uri.startswith("artifact://") or uri == "artifact://":
+            raise ModelGatewayError(502, "invalid_snapshot_uri", "gateway returned invalid snapshot artifact URI")
+        return uri
+
+    async def aput_snapshot(
+        self,
+        *,
+        step_token: str,
+        data: bytes,
+        traceparent: str = "",
+    ) -> str:
+        """Async wrapper around :meth:`put_snapshot`."""
+        return await asyncio.to_thread(
+            self.put_snapshot,
+            step_token=step_token,
+            data=data,
+            traceparent=traceparent,
+        )
+
+    def get_snapshot(
+        self,
+        *,
+        step_token: str,
+        artifact_ref: str,
+        traceparent: str = "",
+    ) -> bytes:
+        """Download an exact snapshot artifact from ``GET /v2/model/snapshots/{id}``."""
+        if not artifact_ref.startswith("artifact://"):
+            raise ValueError("invalid snapshot artifact reference")
+        artifact_id = artifact_ref[len("artifact://") :]
+        if not artifact_id or any(ch in artifact_id for ch in "/?#\\"):
+            raise ValueError("invalid snapshot artifact reference")
+        headers = {
+            "Accept": "application/octet-stream",
+            "Authorization": f"Bearer {step_token}",
+        }
+        if traceparent:
+            headers["traceparent"] = traceparent
+        quoted_id = urllib.parse.quote(artifact_id, safe="")
+        req = urllib.request.Request(
+            f"{self.gateway_url}/v2/model/snapshots/{quoted_id}",
+            headers=headers,
+            method="GET",
+        )
+        try:
+            with _NO_REDIRECT_OPENER.open(req, timeout=self.timeout) as resp:  # noqa: S310
+                raw = resp.read(MAX_SNAPSHOT_ARTIFACT_BYTES + 1)
+        except urllib.error.HTTPError as exc:
+            raise ModelGatewayError(exc.code, "snapshot_download_failed", "snapshot download failed") from exc
+        if len(raw) > MAX_SNAPSHOT_ARTIFACT_BYTES:
+            raise ModelGatewayError(413, "snapshot_too_large", "snapshot artifact exceeded maximum size")
+        return raw
+
+    async def aget_snapshot(
+        self,
+        *,
+        step_token: str,
+        artifact_ref: str,
+        traceparent: str = "",
+    ) -> bytes:
+        """Async wrapper around :meth:`get_snapshot`."""
+        return await asyncio.to_thread(
+            self.get_snapshot,
+            step_token=step_token,
+            artifact_ref=artifact_ref,
+            traceparent=traceparent,
+        )

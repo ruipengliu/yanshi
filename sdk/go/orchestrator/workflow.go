@@ -21,6 +21,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/sdk/go/kernel"
 )
 
 const MaxExactSnapshotBytes = v2.MaxExactSnapshotBytes
@@ -91,9 +92,10 @@ func (w *Workflow) Parallel(key string, branches map[string]StepFunc) *Workflow 
 }
 
 type Runner struct {
-	Workflow *Workflow
-	Uploader ArtifactUploader
-	Reader   ArtifactReader
+	Workflow     *Workflow
+	Uploader     ArtifactUploader
+	Reader       ArtifactReader
+	ModelGateway *ModelGatewayClient
 }
 
 type checkpoint struct {
@@ -112,9 +114,18 @@ type StepContext struct {
 	state    *checkpoint
 	proposal *v2.Proposal
 	workflow *Workflow
+	draft    kernel.DraftWriter
 	step     string
 	branch   string
 	nextSet  bool
+}
+
+// SendDraft streams an incremental text or reasoning delta when the caller negotiated streaming NDJSON.
+func (s *StepContext) SendDraft(text, reasoning string) error {
+	if s.draft == nil {
+		return nil
+	}
+	return s.draft.SendDelta(text, reasoning)
 }
 
 func (s *StepContext) Set(key string, value any) error {
@@ -277,6 +288,11 @@ func stableID(prefix string, req *v2.DecideRequest, keys ...string) string {
 
 // HandleDecide restores the step cursor and emits the updated cursor and intents in the same proposal.
 func (r Runner) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+	return r.HandleDecideStream(ctx, req, nil)
+}
+
+// HandleDecideStream runs the current workflow step with optional incremental draft streaming.
+func (r Runner) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, draft kernel.DraftWriter) (*v2.Proposal, error) {
 	w := r.Workflow
 	if w == nil || w.BizVersion == "" || w.BizStateVersion == "" || len(w.steps) == 0 {
 		return nil, errors.New("workflow requires both versions and at least one step")
@@ -309,7 +325,7 @@ func (r Runner) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pr
 		Barrier: v2.CommitBarrier_COMMIT_BARRIER_STATE_ONLY,
 		Control: &v2.WaitOrDone{Kind: v2.ExecutionControlKind_EXECUTION_CONTROL_KIND_CONTINUE},
 	}
-	sc := &StepContext{Request: req, workflow: w, proposal: proposal, state: state, step: current.key}
+	sc := &StepContext{Request: req, workflow: w, proposal: proposal, state: state, draft: draft, step: current.key}
 	if err := current.run(sc); err != nil {
 		return nil, err
 	}
@@ -339,10 +355,14 @@ func (r Runner) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Pr
 		proposal.NewExactSnapshot = raw
 		return proposal, nil
 	}
-	if r.Uploader == nil {
+	uploader := r.Uploader
+	if uploader == nil && r.ModelGateway != nil && req.GetStepToken() != "" {
+		uploader = r.ModelGateway.SnapshotStore(req.GetStepToken())
+	}
+	if uploader == nil {
 		return nil, errors.New("workflow snapshot exceeds 64 KiB and no artifact uploader is configured")
 	}
-	ref, err := r.Uploader.Upload(ctx, req.GetSessionId(), proposal.GetProposalId(), raw)
+	ref, err := uploader.Upload(ctx, req.GetSessionId(), proposal.GetProposalId(), raw)
 	if err != nil {
 		return nil, err
 	}
@@ -366,6 +386,9 @@ func (r Runner) restore(ctx context.Context, req *v2.DecideRequest, keys map[str
 		reader := r.Reader
 		if reader == nil {
 			reader, _ = r.Uploader.(ArtifactReader)
+		}
+		if reader == nil && r.ModelGateway != nil && req.GetStepToken() != "" {
+			reader = r.ModelGateway.SnapshotStore(req.GetStepToken())
 		}
 		if reader == nil {
 			return nil, errors.New("workflow snapshot artifact reader is unavailable")

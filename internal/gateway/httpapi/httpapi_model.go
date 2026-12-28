@@ -6,10 +6,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ruipengliu/yanshi/internal/gateway/modelapi"
 	"github.com/ruipengliu/yanshi/internal/gateway/speech"
+	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw/modelstream"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -164,4 +167,66 @@ func modelSpeechError(err error) error {
 		return speech.ErrUnavailable
 	}
 	return speech.GatewayError(err)
+}
+
+const maxExactSnapshotUploadBytes = 16 << 20
+
+func (s *Server) putModelSnapshot(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel, grant, ok := s.modelRequest(w, r)
+	if !ok {
+		return
+	}
+	defer cancel()
+	if !s.artifacts(w) {
+		return
+	}
+	body := newDeadlineReader(w, r.Body, artifactUploadReadTimeout)
+	defer func() { _ = body.rc.SetReadDeadline(time.Time{}) }()
+	data, err := io.ReadAll(io.LimitReader(body, maxExactSnapshotUploadBytes+1))
+	if err != nil {
+		s.fail(w, service.ErrInvalid)
+		return
+	}
+	if len(data) == 0 {
+		s.fail(w, service.ErrInvalid)
+		return
+	}
+	if len(data) > maxExactSnapshotUploadBytes {
+		s.fail(w, artifact.ErrTooLarge)
+		return
+	}
+	uri, err := s.Artifacts.PutExactSnapshot(ctx, grant.SessionID, data)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusCreated, map[string]string{"uri": uri})
+}
+
+func (s *Server) getModelSnapshot(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel, grant, ok := s.modelRequest(w, r)
+	if !ok {
+		return
+	}
+	defer cancel()
+	if !s.artifacts(w) {
+		return
+	}
+	id := r.PathValue("id")
+	if id == "" || strings.ContainsAny(id, "/?#\\") {
+		s.fail(w, artifact.ErrNotFound)
+		return
+	}
+	data, err := s.Artifacts.ReadExactSnapshot(ctx, grant.SessionID, artifact.URI(id))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	dw := newDeadlineWriter(w, artifactUploadReadTimeout)
+	defer func() { _ = dw.rc.SetWriteDeadline(time.Time{}) }()
+	_, _ = dw.Write(data)
 }

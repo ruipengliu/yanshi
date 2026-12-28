@@ -165,11 +165,34 @@ func (p *Provider) Exec(ctx context.Context, id string, req sandbox.ExecRequest)
 	return res, nil
 }
 
+const maxCopyInBytes = 128 << 20
+
+type boundedCopyIn struct {
+	r        io.Reader
+	left     int64
+	exceeded bool
+}
+
+func (b *boundedCopyIn) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	b.left -= int64(n)
+	if b.left < 0 {
+		b.exceeded = true
+		return 0, sandbox.ErrWorkspaceTooLarge
+	}
+	return n, err
+}
+
 func (p *Provider) CopyIn(ctx context.Context, id, path string, r io.Reader) error {
 	cmd := exec.CommandContext(ctx, "docker", "exec", "-i", container(id), "sh", "-c", `mkdir -p "$(dirname "$1")" && cat > "$1"`, "sh", path) //nolint:gosec // G204: fixed docker executable with argument slice
 	var errb bytes.Buffer
-	cmd.Stdin, cmd.Stderr = r, &errb
-	if err := cmd.Run(); err != nil {
+	br := &boundedCopyIn{r: r, left: maxCopyInBytes}
+	cmd.Stdin, cmd.Stderr = br, &errb
+	err := cmd.Run()
+	if br.exceeded {
+		return fmt.Errorf("copy into sandbox: %w", sandbox.ErrWorkspaceTooLarge)
+	}
+	if err != nil {
 		return fmt.Errorf("copy into sandbox: %w: %s", err, strings.TrimSpace(errb.String()))
 	}
 	return nil

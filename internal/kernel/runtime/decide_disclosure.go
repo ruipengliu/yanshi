@@ -42,6 +42,28 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.Deci
 		return policy.ErrDenied
 	}
 	base.ExactSnapshotArtifactRef = req.GetExactSnapshotArtifactRef()
+	var extraRefs []string
+	for _, view := range req.GetEffectResults() {
+		if view.GetInlineBody() == nil {
+			continue
+		}
+		ref := view.GetEvidenceRef()
+		if ref == "" || slices.Contains(base.ArtifactRefs, ref) || slices.Contains(extraRefs, ref) {
+			continue
+		}
+		extraRefs = append(extraRefs, ref)
+	}
+	if len(evaluator.Hooks) == 0 && len(extraRefs) > 0 {
+		allReq := base
+		allReq.ArtifactRefs = append(slices.Clip(base.ArtifactRefs), extraRefs...)
+		d, err := evaluator.AuthorizeDisclosure(ctx, allReq)
+		if failure := decideCheckFailure(ctx, err); failure != nil {
+			return failure
+		}
+		if err == nil && d.Decision == policy.Allow {
+			return ctx.Err()
+		}
+	}
 	d, err := evaluator.AuthorizeDisclosure(ctx, base)
 	if failure := decideCheckFailure(ctx, err); failure != nil {
 		return failure

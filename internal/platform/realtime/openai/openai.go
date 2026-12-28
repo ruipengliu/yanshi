@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
 )
 
@@ -80,7 +81,14 @@ func (p *Provider) Open(ctx context.Context, cfg realtime.Config) (realtime.Sess
 		HTTPHeader: hdr,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("openai realtime: dial failed: %w", err)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("openai realtime: dial failed: %w", ctxErr)
+		}
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) && urlErr.Timeout() {
+			return nil, errors.New("openai realtime: dial timed out")
+		}
+		return nil, errors.New("openai realtime: dial failed")
 	}
 	maxBytes := p.MaxEventBytes
 	if maxBytes <= 0 {
@@ -277,6 +285,7 @@ func (s *Session) Say(text string) error {
 		"type": "response.create",
 		"response": map[string]any{
 			"modalities":   []string{"audio", "text"},
+			"tool_choice":  "none",
 			"instructions": "Repeat verbatim without adding or altering any words: " + text,
 		},
 	})
@@ -472,9 +481,12 @@ func (s *Session) handleEvent(raw []byte) error {
 		code := "unknown"
 		if ev.Error != nil {
 			if ev.Error.Code != "" {
-				code = ev.Error.Code
+				code = model.SafeCode(ev.Error.Code)
 			} else if ev.Error.Type != "" {
-				code = ev.Error.Type
+				code = model.SafeCode(ev.Error.Type)
+			}
+			if code == "" {
+				code = "unknown"
 			}
 		}
 		return fmt.Errorf("openai realtime: server error code=%s", code)

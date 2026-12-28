@@ -78,6 +78,24 @@ func (d *deadlineReader) Read(p []byte) (int, error) {
 
 func (d *deadlineReader) Close() error { return d.r.Close() }
 
+// deadlineWriter 在每次写入分片前刷新底层连接的写截止时间，防止慢速下载长期占满连接与对象存储句柄。
+type deadlineWriter struct {
+	w       http.ResponseWriter
+	rc      *http.ResponseController
+	timeout time.Duration
+}
+
+func newDeadlineWriter(w http.ResponseWriter, timeout time.Duration) *deadlineWriter {
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+	return &deadlineWriter{w: w, rc: rc, timeout: timeout}
+}
+
+func (d *deadlineWriter) Write(p []byte) (int, error) {
+	_ = d.rc.SetWriteDeadline(time.Now().Add(d.timeout))
+	return d.w.Write(p)
+}
+
 func (s *Server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	if !s.artifacts(w) {
 		return
@@ -150,5 +168,7 @@ func (s *Server) downloadArtifact(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Yanshi-Session", m.SessionID)
 	w.Header().Set("X-Yanshi-Artifact-SHA256", m.SHA256)
 	w.Header().Set("X-Yanshi-Artifact-Name", url.QueryEscape(m.Name))
-	_, _ = io.Copy(w, rc)
+	dw := newDeadlineWriter(w, artifactUploadReadTimeout)
+	defer func() { _ = dw.rc.SetWriteDeadline(time.Time{}) }()
+	_, _ = io.Copy(dw, rc)
 }

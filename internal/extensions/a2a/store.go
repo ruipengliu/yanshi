@@ -122,6 +122,10 @@ func OpenPG(ctx context.Context, dsn string) (*PGStore, error) {
 			remote_task_id text NOT NULL DEFAULT '',
 			expires_at timestamptz NOT NULL
 		)`)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `CREATE INDEX IF NOT EXISTS a2a_claims_expires_at_idx ON a2a_claims (expires_at)`)
 		return err
 	})
 	if err != nil {
@@ -171,7 +175,21 @@ func (s *PGStore) BindTask(ctx context.Context, effectID, taskID string, now tim
 	return err
 }
 
+const a2aPruneBatchSize = 5000
+
 func (s *PGStore) Prune(ctx context.Context, now time.Time) error {
-	_, err := s.pool.Exec(ctx, "DELETE FROM a2a_claims WHERE expires_at <= $1", now)
-	return err
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tag, err := s.pool.Exec(ctx, `WITH dead AS (
+			SELECT ctid FROM a2a_claims WHERE expires_at <= $1 LIMIT $2
+		) DELETE FROM a2a_claims c USING dead WHERE c.ctid = dead.ctid`, now, a2aPruneBatchSize)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() < a2aPruneBatchSize {
+			return nil
+		}
+	}
 }

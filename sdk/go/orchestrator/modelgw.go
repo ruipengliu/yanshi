@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 )
@@ -291,4 +292,119 @@ func (c ModelGatewayClient) StreamChatCompletions(ctx context.Context, stepToken
 		return err
 	}
 	return fmt.Errorf("orchestrator: model stream ended before [DONE]: %w", io.ErrUnexpectedEOF)
+}
+
+// MaxSnapshotArtifactBytes is the maximum size allowed for spilled exact snapshot artifacts.
+const MaxSnapshotArtifactBytes = 16 << 20
+
+// SnapshotArtifactStore adapts a ModelGatewayClient and step_token to ArtifactUploader and ArtifactReader.
+type SnapshotArtifactStore struct {
+	Client    ModelGatewayClient
+	StepToken string
+	Options   ModelCallOptions
+}
+
+// Upload stores an exact snapshot artifact via POST /v2/model/snapshots.
+func (s SnapshotArtifactStore) Upload(ctx context.Context, _, _ string, data []byte) (string, error) {
+	return s.Client.UploadSnapshot(ctx, s.StepToken, data, s.Options)
+}
+
+// Read retrieves an exact snapshot artifact via GET /v2/model/snapshots/{id}.
+func (s SnapshotArtifactStore) Read(ctx context.Context, _, ref string) ([]byte, error) {
+	return s.Client.DownloadSnapshot(ctx, s.StepToken, ref, s.Options)
+}
+
+// SnapshotStore returns an ArtifactUploader and ArtifactReader backed by /v2/model/snapshots using stepToken.
+func (c ModelGatewayClient) SnapshotStore(stepToken string, opts ...ModelCallOptions) SnapshotArtifactStore {
+	var callOpts ModelCallOptions
+	if len(opts) > 0 {
+		callOpts = opts[0]
+	}
+	return SnapshotArtifactStore{Client: c, StepToken: stepToken, Options: callOpts}
+}
+
+// UploadSnapshot uploads an exact snapshot payload to POST /v2/model/snapshots using a short-lived step_token.
+func (c ModelGatewayClient) UploadSnapshot(ctx context.Context, stepToken string, data []byte, opts ...ModelCallOptions) (string, error) {
+	if strings.TrimSpace(c.GatewayURL) == "" {
+		return "", errors.New("orchestrator: model gateway URL is required")
+	}
+	if strings.TrimSpace(stepToken) == "" {
+		return "", errors.New("orchestrator: step token is required")
+	}
+	if len(data) == 0 || len(data) > MaxSnapshotArtifactBytes {
+		return "", errors.New("orchestrator: snapshot size out of bounds")
+	}
+	endpoint := strings.TrimRight(c.GatewayURL, "/") + "/v2/model/snapshots"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/octet-stream")
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+stepToken)
+	if len(opts) > 0 && opts[0].Traceparent != "" {
+		httpReq.Header.Set("traceparent", opts[0].Traceparent)
+	}
+	resp, err := c.httpClient().Do(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxHTTPBody+1))
+	if err != nil || len(raw) > MaxHTTPBody {
+		return "", errors.New("orchestrator: snapshot upload response unreadable")
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+		return "", decodeModelGatewayHTTPError(resp.StatusCode, raw)
+	}
+	var out struct {
+		URI string `json:"uri"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", fmt.Errorf("orchestrator: decode snapshot upload response: %w", err)
+	}
+	if !strings.HasPrefix(out.URI, "artifact://") || out.URI == "artifact://" {
+		return "", errors.New("orchestrator: invalid snapshot artifact URI")
+	}
+	return out.URI, nil
+}
+
+// DownloadSnapshot retrieves an exact snapshot artifact from GET /v2/model/snapshots/{id} using a short-lived step_token.
+func (c ModelGatewayClient) DownloadSnapshot(ctx context.Context, stepToken, ref string, opts ...ModelCallOptions) ([]byte, error) {
+	if strings.TrimSpace(c.GatewayURL) == "" {
+		return nil, errors.New("orchestrator: model gateway URL is required")
+	}
+	if strings.TrimSpace(stepToken) == "" {
+		return nil, errors.New("orchestrator: step token is required")
+	}
+	id, ok := strings.CutPrefix(ref, "artifact://")
+	if !ok || id == "" || strings.ContainsAny(id, "/?#\\") {
+		return nil, errors.New("orchestrator: invalid snapshot artifact reference")
+	}
+	endpoint := strings.TrimRight(c.GatewayURL, "/") + "/v2/model/snapshots/" + url.PathEscape(id)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Accept", "application/octet-stream")
+	httpReq.Header.Set("Authorization", "Bearer "+stepToken)
+	if len(opts) > 0 && opts[0].Traceparent != "" {
+		httpReq.Header.Set("traceparent", opts[0].Traceparent)
+	}
+	resp, err := c.httpClient().Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxSnapshotArtifactBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, decodeModelGatewayHTTPError(resp.StatusCode, raw)
+	}
+	if len(raw) > MaxSnapshotArtifactBytes {
+		return nil, errors.New("orchestrator: snapshot artifact exceeded maximum size")
+	}
+	return raw, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
@@ -119,4 +120,26 @@ func (m *Mem) HasSession(_ context.Context, sid string) (bool, error) {
 
 func (*Mem) Subscribe(context.Context, string) (<-chan struct{}, func()) {
 	return nil, func() {}
+}
+
+func (m *Mem) PruneSettled(_ context.Context, ephemeralBefore, generationBefore time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var pruned int
+	for k, r := range m.rows {
+		if r.Status == Active || r.Usage != nil {
+			continue
+		}
+		if (r.Generation == 0 && r.LeaseUntil.Before(ephemeralBefore)) || r.LeaseUntil.Before(generationBefore) {
+			delete(m.rows, k)
+			pruned++
+			if pruned >= limit {
+				break
+			}
+		}
+	}
+	return pruned, nil
 }

@@ -81,6 +81,11 @@ type Store interface {
 	Subscribe(context.Context, string) (<-chan struct{}, func())
 }
 
+// Pruner 是可选接口：分批清理已终结且用量已结清的历史模型流控制记录。
+type Pruner interface {
+	PruneSettled(ctx context.Context, ephemeralBefore, generationBefore time.Time, limit int) (int, error)
+}
+
 func Admit(ctx context.Context, s Store, key Key, kind Kind, owner string, ttl time.Duration) (Record, error) {
 	return s.Update(ctx, key, func(r Record, now time.Time) (Record, bool, error) {
 		if r.Status != "" {

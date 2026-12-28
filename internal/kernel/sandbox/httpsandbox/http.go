@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -22,9 +23,19 @@ const (
 	defaultTimeout    = 60 * time.Second
 	execTimeoutBuffer = 15 * time.Second
 	maxJSONBytes      = 4 << 20
+	maxFileCopyBytes  = 128 << 20
 	sandboxTokenHdr   = "X-Yanshi-Sandbox-Token" //nolint:gosec // G101: HTTP header name, not a credential
 	sandboxesPathPfx  = "/v2/sandboxes/"
 )
+
+var defaultTransport = &http.Transport{
+	Proxy:               http.ProxyFromEnvironment,
+	DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+	TLSHandshakeTimeout: 10 * time.Second,
+	MaxIdleConns:        128,
+	MaxIdleConnsPerHost: 16,
+	IdleConnTimeout:     90 * time.Second,
+}
 
 // Provider 通过远程 HTTP 契约驱动代码沙箱。
 type Provider struct {
@@ -50,6 +61,8 @@ func New(baseURL, token string, client *http.Client) (*Provider, error) {
 		if h.Timeout > 0 {
 			timeout = h.Timeout
 		}
+	} else {
+		h.Transport = defaultTransport
 	}
 	// 由单次请求的上下文截止时间控制超时，避免长时 Exec（最高 300s）被固定的 60s 客户端超时截断。
 	h.Timeout = 0
@@ -197,8 +210,14 @@ func (p *Provider) CopyOut(ctx context.Context, id, path string, w io.Writer) er
 	if err := checkStatus(resp, false); err != nil {
 		return err
 	}
-	_, err = io.Copy(w, resp.Body)
-	return err
+	n, err := io.Copy(w, io.LimitReader(resp.Body, maxFileCopyBytes+1))
+	if err != nil {
+		return err
+	}
+	if n > maxFileCopyBytes {
+		return errors.New("httpsandbox: file exceeds maximum copy size")
+	}
+	return nil
 }
 
 func (p *Provider) ReadFile(ctx context.Context, id, path string, maxBytes int) ([]byte, bool, error) {

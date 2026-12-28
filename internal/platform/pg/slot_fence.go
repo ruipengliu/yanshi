@@ -87,3 +87,30 @@ func CheckSlotFence(ctx context.Context, q interface {
 	}
 	return nil
 }
+
+// UserSlotArg 返回可用于 SQL 围栏判断的 EndUser 固定槽位编号；空串或匿名占位返回 -1。
+func UserSlotArg(endUser string) int {
+	if endUser == "" || endUser == "~" {
+		return -1
+	}
+	return shard.Hash(endUser)
+}
+
+// CheckUserSlotFence 检查 EndUser 所在固定槽位在 slot_fences 中是否处于 fenced 或缺失状态；
+// 对空串或匿名占位跳过检查。
+func CheckUserSlotFence(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, endUser string) error {
+	slot := UserSlotArg(endUser)
+	if slot < 0 {
+		return nil
+	}
+	var fenced bool
+	if err := q.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).Scan(&fenced); err != nil {
+		return err
+	}
+	if fenced {
+		return shard.ErrSlotFenced
+	}
+	return nil
+}

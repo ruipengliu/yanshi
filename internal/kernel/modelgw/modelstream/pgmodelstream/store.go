@@ -178,3 +178,20 @@ func (s Store) notify(ctx context.Context, tx pgx.Tx, sid string) error {
 	_, err := tx.Exec(ctx, `SELECT pg_notify($1, $2)`, s.Notifier.Channel(pg.TopicModelStreams, sid), sid)
 	return err
 }
+
+func (s Store) PruneSettled(ctx context.Context, ephemeralBefore, generationBefore time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	tag, err := s.Pool.Exec(ctx, `DELETE FROM model_streams WHERE ctid IN (
+		SELECT ctid FROM model_streams
+		WHERE status <> 'active' AND pending_usage IS NULL
+		  AND ((generation = 0 AND lease_until < $1) OR lease_until < $2)
+		  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state = 'fenced')
+		LIMIT $3
+	)`, ephemeralBefore, generationBefore, limit)
+	if err != nil {
+		return 0, err
+	}
+	return int(tag.RowsAffected()), nil
+}

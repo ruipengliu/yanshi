@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"sync"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 
@@ -21,7 +23,22 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
-const maxPrepareCallBody = 4 << 20
+const (
+	maxPrepareCallBody    = 4 << 20
+	defaultPrepareTimeout = 15 * time.Second
+)
+
+var defaultPrepareClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		MaxIdleConns:        128,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
 
 // RemoteOrchestrator 通过目标注册表的 CallEndpoint 跨进程调用 POST /v2/call/prepare，
 // 使实时语音通话初始化与工具回传彻底脱离进程内业务依赖。
@@ -56,11 +73,12 @@ func (r RemoteOrchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, e
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var cancel context.CancelFunc
-	if tgt.Call.Timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, tgt.Call.Timeout)
-		defer cancel()
+	timeout := tgt.Call.Timeout
+	if timeout <= 0 {
+		timeout = defaultPrepareTimeout
 	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, tgt.Call.PrepareURL, bytes.NewReader(body))
 	if err != nil {
 		return callapi.MediaPlan{}, err
@@ -72,7 +90,7 @@ func (r RemoteOrchestrator) Prepare(view callapi.CallView) (callapi.MediaPlan, e
 	tracing.InjectHTTP(ctx, httpReq.Header)
 	hc := r.HTTP
 	if hc == nil {
-		hc = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		hc = defaultPrepareClient
 	}
 	resp, err := hc.Do(httpReq)
 	if err != nil {

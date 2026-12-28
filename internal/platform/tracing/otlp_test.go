@@ -30,7 +30,7 @@ func TestOTLPExporterFlushesZeroPIISpans(t *testing.T) {
 	var gotPath string
 	var gotCT string
 	var received []otlpSpan
-	var serviceName string
+	var serviceName, instanceID, roles string
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req otlpRequest
@@ -44,8 +44,16 @@ func TestOTLPExporterFlushesZeroPIISpans(t *testing.T) {
 		gotCT = r.Header.Get("Content-Type")
 		for _, rs := range req.ResourceSpans {
 			for _, attr := range rs.Resource.Attributes {
-				if attr.Key == "service.name" && attr.Value.StringValue != nil {
+				if attr.Value.StringValue == nil {
+					continue
+				}
+				switch attr.Key {
+				case "service.name":
 					serviceName = *attr.Value.StringValue
+				case "service.instance.id":
+					instanceID = *attr.Value.StringValue
+				case "yanshi.roles":
+					roles = *attr.Value.StringValue
 				}
 			}
 			for _, ss := range rs.ScopeSpans {
@@ -60,6 +68,8 @@ func TestOTLPExporterFlushesZeroPIISpans(t *testing.T) {
 	exp, err := NewExporter(ExporterConfig{
 		Endpoint:      srv.URL,
 		ServiceName:   "yanshi-test",
+		InstanceID:    "node-01",
+		Roles:         "gateway,worker",
 		QueueSize:     16,
 		BatchSize:     10,
 		FlushInterval: 50 * time.Millisecond,
@@ -82,8 +92,8 @@ func TestOTLPExporterFlushesZeroPIISpans(t *testing.T) {
 	if gotPath != "/v1/traces" || gotCT != "application/json" {
 		t.Fatalf("unexpected request: path=%q ct=%q", gotPath, gotCT)
 	}
-	if serviceName != "yanshi-test" {
-		t.Fatalf("service.name = %q, want yanshi-test", serviceName)
+	if serviceName != "yanshi-test" || instanceID != "node-01" || roles != "gateway,worker" {
+		t.Fatalf("resource attrs = (service=%q instance=%q roles=%q)", serviceName, instanceID, roles)
 	}
 	if len(received) != 1 {
 		t.Fatalf("got %d spans, want 1", len(received))

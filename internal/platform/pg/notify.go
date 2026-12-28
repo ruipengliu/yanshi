@@ -9,6 +9,7 @@ import (
 	"hash/fnv"
 	"log/slog"
 	"math"
+	"math/rand/v2"
 	"net"
 	"strconv"
 	"strings"
@@ -215,19 +216,34 @@ func (n *Notifier) Run(ctx context.Context) {
 	var workers sync.WaitGroup
 	workers.Go(func() { n.calibrateLoop(ctx) })
 	defer workers.Wait()
+	backoff := 250 * time.Millisecond
 	for ctx.Err() == nil {
+		started := time.Now()
 		err := n.listen(ctx)
 		if ctx.Err() != nil {
 			return
 		}
+		if time.Since(started) >= n.HeartbeatTimeout {
+			backoff = 250 * time.Millisecond
+		}
 		n.connected.Store(false)
 		n.logger.Warn("pg notifier reconnecting", "err_code", tracing.ErrorCode(err))
 		n.invalidate() // 断线期间可能漏掉通知：缓存作废，重连后分批重查
+		wait := jitterDuration(backoff)
+		backoff = min(backoff*2, 4*time.Second)
 		select {
 		case <-ctx.Done():
-		case <-time.After(time.Second):
+		case <-time.After(wait):
 		}
 	}
+}
+
+func jitterDuration(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	// 在 [0.75*d, 1.25*d] 范围内随机抖动，打散故障切换后的多实例重连波峰。
+	return time.Duration(float64(d) * (0.75 + 0.5*rand.Float64())) //nolint:gosec // G404: non-security reconnect jitter
 }
 
 // Generation 返回连接的代：每次建立连接并完成 LISTEN 后加一。
@@ -313,11 +329,21 @@ func (n *Notifier) listen(ctx context.Context) error {
 		waitMu.Lock()
 		pendingAdd = false
 		waitMu.Unlock()
-		for _, ch := range n.unlistened() {
-			if err := exec("LISTEN " + pgx.Identifier{ch}.Sanitize()); err != nil {
+		if chs := n.unlistened(); len(chs) > 0 {
+			var batch pgx.Batch
+			for _, ch := range chs {
+				batch.Queue("LISTEN " + pgx.Identifier{ch}.Sanitize())
+			}
+			timeout := max(n.HeartbeatTimeout, time.Duration(len(chs))*50*time.Millisecond)
+			sctx, cancel := context.WithTimeout(ctx, timeout)
+			err := conn.SendBatch(sctx, &batch).Close()
+			cancel()
+			if err != nil {
 				return fail(err)
 			}
-			n.markListening(ch, first && reconnect)
+			for _, ch := range chs {
+				n.markListening(ch, first && reconnect)
+			}
 		}
 		if first {
 			n.onConnected(reconnect)
@@ -483,32 +509,45 @@ func (n *Notifier) calibrateLoop(ctx context.Context) {
 }
 
 // MaxNotifyPayloadBytes 为 PostgreSQL pg_notify（上限 8000 字节）预留安全余量。
-const MaxNotifyPayloadBytes = 7900
+const (
+	MaxNotifyPayloadBytes = 7900
+	// maxNotifyKeyBytes 为末尾可能附带的 ":<uint64>"（最多 21 字节）及余量预留空间，
+	// 保证 SafeNotifyKey 与 SafeNotifyPayload 对任意超长键产生完全一致的前缀。
+	maxNotifyKeyBytes = MaxNotifyPayloadBytes - 24
+)
 
-// SafeNotifyPayload 确保通知负载字节长度严格小于 MaxNotifyPayloadBytes，
-// 防止 PostgreSQL 22023（payload string too long）导致业务事务回滚。
-// 超长负载按 UTF-8 字符边界截断并附带 SHA-256 摘要，若末尾带 ":<uint64>" 版本号则尽量保留。
-func SafeNotifyPayload(payload string) string {
-	if len(payload) < MaxNotifyPayloadBytes {
-		return payload
+// SafeNotifyKey 对超长通知键按 UTF-8 字符边界截断并附加 SHA-256 摘要，使订阅索引与通知负载严格一致。
+func SafeNotifyKey(key string) string {
+	if len(key) <= maxNotifyKeyBytes {
+		return key
 	}
-	sum := sha256.Sum256([]byte(payload))
+	sum := sha256.Sum256([]byte(key))
 	hashSuffix := "~" + hex.EncodeToString(sum[:8])
-	suffix := ""
-	if i := strings.LastIndexByte(payload, ':'); i >= 0 && len(payload)-i <= 21 {
-		if _, err := strconv.ParseUint(payload[i+1:], 10, 64); err == nil {
-			suffix = payload[i:]
-		}
-	}
-	keep := MaxNotifyPayloadBytes - 1 - len(hashSuffix) - len(suffix)
+	keep := maxNotifyKeyBytes - len(hashSuffix)
 	if keep < 0 {
 		keep = 0
 	}
 	// 回退到 UTF-8 字符起始字节，避免截断多字节字符触发 22021 错误。
-	for keep > 0 && !utf8.RuneStart(payload[keep]) {
+	for keep > 0 && !utf8.RuneStart(key[keep]) {
 		keep--
 	}
-	return payload[:keep] + hashSuffix + suffix
+	return key[:keep] + hashSuffix
+}
+
+// SafeNotifyPayload 确保通知负载字节长度严格小于 MaxNotifyPayloadBytes，
+// 防止 PostgreSQL 22023（payload string too long）导致业务事务回滚。
+// 超长负载与键复用 SafeNotifyKey 保持一致，若末尾带 ":<uint64>" 版本号则尽量保留。
+func SafeNotifyPayload(payload string) string {
+	base, suffix := payload, ""
+	if i := strings.LastIndexByte(payload, ':'); i > 0 && len(payload)-i <= 21 {
+		if _, err := strconv.ParseUint(payload[i+1:], 10, 64); err == nil {
+			base, suffix = payload[:i], payload[i:]
+		}
+	}
+	if len(payload) < MaxNotifyPayloadBytes && len(base) <= maxNotifyKeyBytes {
+		return payload
+	}
+	return SafeNotifyKey(base) + suffix
 }
 
 // calibrate 唤醒一批订阅者重查：先是重连后待重查的键（每秒 RecheckRate 个），再按轮转顺序校准
@@ -568,7 +607,7 @@ func (n *Notifier) calibrate(tick time.Duration) {
 
 func (n *Notifier) subscribe(topic Topic, key string) *subscription {
 	channel := n.Channel(topic, key)
-	s := &subscription{key: channel + "\x00" + key, channel: channel, ch: make(chan struct{}, 1)}
+	s := &subscription{key: channel + "\x00" + SafeNotifyKey(key), channel: channel, ch: make(chan struct{}, 1)}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.subs[s.key] == nil {
@@ -734,7 +773,7 @@ func (n *Notifier) WaitAbove(ctx context.Context, topic Topic, key string, after
 func (n *Notifier) Latest(topic Topic, key string) (uint64, bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.latest.get(n.Channel(topic, key) + "\x00" + key)
+	return n.latest.get(n.Channel(topic, key) + "\x00" + SafeNotifyKey(key))
 }
 
 // WarmTopic 在单分片模式下预先登记 topic 频道以便监听循环建立连接后即 LISTEN，
@@ -778,7 +817,7 @@ func (n *Notifier) NoteCommitted(topic Topic, key string, value uint64) {
 	default:
 	}
 	ch := n.Channel(topic, key)
-	k := ch + "\x00" + key
+	k := ch + "\x00" + SafeNotifyKey(key)
 	n.mu.Lock()
 	if n.connected.Load() && n.listening[ch] {
 		if cur, _ := n.latest.get(k); value > cur {
@@ -800,7 +839,7 @@ func (n *Notifier) SignalLocal(topic Topic, key string) {
 	default:
 	}
 	ch := n.Channel(topic, key)
-	k := ch + "\x00" + key
+	k := ch + "\x00" + SafeNotifyKey(key)
 	n.mu.Lock()
 	if subs := n.subs[k]; len(subs) > 0 {
 		wake(subs, false)

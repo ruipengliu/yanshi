@@ -2,8 +2,14 @@ package wiring
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
+)
+
+const (
+	maxSpentCacheEntries = 1024
+	spentEvictBatch      = 64
 )
 
 type spentKey struct {
@@ -60,17 +66,34 @@ func (r *storeRouter) spent(ctx context.Context, line, user string, from, to tim
 	}
 	if !r.deterministic && cache.ttl > 0 {
 		cache.mu.Lock()
-		// 从扫描开始计时；慢扫描不能把旧数据的有效期延长。
-		for k, entry := range cache.entries {
-			if !now.Before(entry.Expires) {
-				delete(cache.entries, k)
+		if _, exists := cache.entries[key]; !exists && len(cache.entries) >= maxSpentCacheEntries {
+			// 从扫描开始计时；慢扫描不能把旧数据的有效期延长。
+			for k, entry := range cache.entries {
+				if !now.Before(entry.Expires) {
+					delete(cache.entries, k)
+				}
 			}
-		}
-		if len(cache.entries) >= 1024 {
-			clear(cache.entries)
+			if len(cache.entries) >= maxSpentCacheEntries {
+				evictEarliestSpent(cache.entries, spentEvictBatch)
+			}
 		}
 		cache.entries[key] = spentTotal{Shards: append([]int(nil), r.ids...), AsOf: now, Expires: now.Add(cache.ttl), Value: total}
 		cache.mu.Unlock()
 	}
 	return total, nil
+}
+
+func evictEarliestSpent(entries map[spentKey]spentTotal, n int) {
+	type expiring struct {
+		k   spentKey
+		exp time.Time
+	}
+	items := make([]expiring, 0, len(entries))
+	for k, v := range entries {
+		items = append(items, expiring{k: k, exp: v.Expires})
+	}
+	slices.SortFunc(items, func(a, b expiring) int { return a.exp.Compare(b.exp) })
+	for _, it := range items[:min(n, len(items))] {
+		delete(entries, it.k)
+	}
 }

@@ -6,7 +6,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -17,9 +16,10 @@ import (
 )
 
 const (
-	defaultTTSVoice  = "alloy"
-	defaultPCMRate   = 24000
-	maxSpeechPayload = 16 << 20
+	defaultTTSVoice      = "alloy"
+	defaultPCMRate       = 24000
+	defaultSpeechTimeout = 60 * time.Second
+	maxSpeechPayload     = 16 << 20
 )
 
 // SpeechProvider 实现与 OpenAI 兼容的 ASR（/audio/transcriptions）与 TTS（/audio/speech）接口。
@@ -36,13 +36,17 @@ type SpeechProvider struct {
 	TTSVoice   string
 
 	Client *http.Client
+	Guard  *model.Guard
 }
 
-func (p *SpeechProvider) httpClient() *http.Client {
-	if p.Client != nil {
-		return p.Client
+func (p *SpeechProvider) withDefaultTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if p.Client != nil && p.Client.Timeout > 0 {
+		return ctx, func() {}
 	}
-	return &http.Client{Timeout: 60 * time.Second}
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, defaultSpeechTimeout)
 }
 
 func (p *SpeechProvider) Recognize(ctx context.Context, audio []byte) (string, time.Duration, error) {
@@ -67,34 +71,51 @@ func (p *SpeechProvider) Recognize(ctx context.Context, audio []byte) (string, t
 	if err := mw.Close(); err != nil {
 		return "", 0, err
 	}
+	payload := body.Bytes()
 	headers := make(http.Header)
 	headers.Set("Content-Type", mw.FormDataContentType())
 	applySpeechHeaders(headers, p.ASRAPIKey, p.ASRHeaders)
-	endpoint := model.HTTPEndpoint{BaseURL: p.ASRBaseURL, Client: p.httpClient()}
-	resp, err := endpoint.Post(ctx, "/audio/transcriptions", p.ASRModel, headers, &body)
+	var text string
+	var dur time.Duration
+	err = p.Guard.Do(ctx, p.ASRModel, func(attemptCtx context.Context) (bool, error) {
+		callCtx, cancel := p.withDefaultTimeout(attemptCtx)
+		defer cancel()
+		endpoint := model.HTTPEndpoint{BaseURL: p.ASRBaseURL, Client: p.Client}
+		resp, err := endpoint.Post(callCtx, "/audio/transcriptions", p.ASRModel, headers, bytes.NewReader(payload))
+		if err != nil {
+			return true, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSpeechPayload+1))
+		if err != nil || len(raw) > maxSpeechPayload {
+			return true, errors.New("openaicompat: ASR response read failed")
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return true, &model.ProviderError{
+				Model:      p.ASRModel,
+				Status:     resp.StatusCode,
+				Code:       model.ErrorCode(raw),
+				RetryAfter: model.RetryAfter(resp.Header, time.Now()),
+			}
+		}
+		var parsed struct {
+			Text     string  `json:"text"`
+			Duration float64 `json:"duration"`
+		}
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return false, err
+		}
+		dur = time.Duration(parsed.Duration * float64(time.Second))
+		if dur <= 0 {
+			dur = estimateWAVDuration(audio)
+		}
+		text = strings.TrimSpace(parsed.Text)
+		return false, nil
+	})
 	if err != nil {
 		return "", 0, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSpeechPayload+1))
-	if err != nil || len(raw) > maxSpeechPayload {
-		return "", 0, errors.New("openaicompat: ASR response read failed")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", 0, fmt.Errorf("openaicompat: ASR HTTP %d", resp.StatusCode)
-	}
-	var parsed struct {
-		Text     string  `json:"text"`
-		Duration float64 `json:"duration"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return "", 0, err
-	}
-	dur := time.Duration(parsed.Duration * float64(time.Second))
-	if dur <= 0 {
-		dur = estimateWAVDuration(audio)
-	}
-	return strings.TrimSpace(parsed.Text), dur, nil
+	return text, dur, nil
 }
 
 func (p *SpeechProvider) Synthesize(ctx context.Context, text string) ([]byte, int, error) {
@@ -117,26 +138,43 @@ func (p *SpeechProvider) Synthesize(ctx context.Context, text string) ([]byte, i
 	headers := make(http.Header)
 	headers.Set("Content-Type", "application/json")
 	applySpeechHeaders(headers, p.TTSAPIKey, p.TTSHeaders)
-	endpoint := model.HTTPEndpoint{BaseURL: p.TTSBaseURL, Client: p.httpClient()}
-	resp, err := endpoint.Post(ctx, "/audio/speech", p.TTSModel, headers, bytes.NewReader(payload))
+	var outPCM []byte
+	var outRate int
+	err = p.Guard.Do(ctx, p.TTSModel, func(attemptCtx context.Context) (bool, error) {
+		callCtx, cancel := p.withDefaultTimeout(attemptCtx)
+		defer cancel()
+		endpoint := model.HTTPEndpoint{BaseURL: p.TTSBaseURL, Client: p.Client}
+		resp, err := endpoint.Post(callCtx, "/audio/speech", p.TTSModel, headers, bytes.NewReader(payload))
+		if err != nil {
+			return true, err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSpeechPayload+1))
+		if err != nil || len(raw) > maxSpeechPayload {
+			return true, errors.New("openaicompat: TTS response read failed")
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return true, &model.ProviderError{
+				Model:      p.TTSModel,
+				Status:     resp.StatusCode,
+				Code:       model.ErrorCode(raw),
+				RetryAfter: model.RetryAfter(resp.Header, time.Now()),
+			}
+		}
+		if pcm, rate, ok := parseWAVPCM(raw); ok {
+			outPCM, outRate = pcm, rate
+			return false, nil
+		}
+		if len(raw)%2 != 0 {
+			raw = raw[:len(raw)-1]
+		}
+		outPCM, outRate = raw, defaultPCMRate
+		return false, nil
+	})
 	if err != nil {
 		return nil, 0, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxSpeechPayload+1))
-	if err != nil || len(raw) > maxSpeechPayload {
-		return nil, 0, errors.New("openaicompat: TTS response read failed")
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, 0, fmt.Errorf("openaicompat: TTS HTTP %d", resp.StatusCode)
-	}
-	if pcm, rate, ok := parseWAVPCM(raw); ok {
-		return pcm, rate, nil
-	}
-	if len(raw)%2 != 0 {
-		raw = raw[:len(raw)-1]
-	}
-	return raw, defaultPCMRate, nil
+	return outPCM, outRate, nil
 }
 
 func applySpeechHeaders(dst http.Header, apiKey string, headers map[string]string) {

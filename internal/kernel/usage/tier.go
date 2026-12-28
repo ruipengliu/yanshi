@@ -2,6 +2,8 @@ package usage
 
 import (
 	"context"
+	"hash/fnv"
+	"slices"
 	"sync"
 	"time"
 
@@ -46,18 +48,31 @@ func (s *MemTiers) Delete(_ context.Context, bl, eu string) error {
 	return nil
 }
 
-// TierCacheTTL 与 serve 的配额用量缓存同为 5 秒；跨进程分配变更遵循配额的软上限。
-const TierCacheTTL = 5 * time.Second
+const (
+	// TierCacheTTL 与 serve 的配额用量缓存同为 5 秒；跨进程分配变更遵循配额的软上限。
+	TierCacheTTL       = 5 * time.Second
+	tierGenStripes     = 1024
+	maxTierCacheSize   = 4096
+	tierEvictBatchSize = 64
+)
+
+func tierStripe(bl, eu string) int {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(bl))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(eu))
+	return int(h.Sum64() % tierGenStripes)
+}
 
 // TierCache 只缓存档位读，删除屏障始终直接读 lifecycle 存储。
-// 全局世代避免为注销过的 EndUser 永久保留世代记录；其他键的写入只使在途读多查一次。
+// 分片世代避免为注销过的 EndUser 永久保留世代记录，并消除无关用户失效导致的在途读全量重试。
 type TierCache struct {
 	Store TierStore
 	Clock clock.Clock
 
-	mu         sync.Mutex
-	generation uint64
-	entries    map[tierKey]tierEntry
+	mu          sync.Mutex
+	generations [tierGenStripes]uint64
+	entries     map[tierKey]tierEntry
 }
 
 type tierEntry struct {
@@ -71,6 +86,7 @@ func NewTierCache(s TierStore, c clock.Clock) *TierCache {
 
 func (c *TierCache) Get(ctx context.Context, bl, eu string) (string, error) {
 	k := tierKey{bl, eu}
+	stripe := tierStripe(bl, eu)
 	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -81,20 +97,37 @@ func (c *TierCache) Get(ctx context.Context, bl, eu string) (string, error) {
 			c.mu.Unlock()
 			return e.tier, nil
 		}
-		generation := c.generation
+		generation := c.generations[stripe]
 		c.mu.Unlock()
 		tier, err := c.Store.Get(ctx, bl, eu)
 		if err != nil {
 			return "", err
 		}
 		c.mu.Lock()
-		if generation != c.generation {
+		if generation != c.generations[stripe] {
 			c.mu.Unlock()
 			continue // 失效前发起的读既不回填，也不把旧档位交给调用方。
 		}
-		for key, e := range c.entries {
-			if now.Sub(e.at) >= TierCacheTTL {
-				delete(c.entries, key)
+		if _, exists := c.entries[k]; !exists {
+			checked := 0
+			for ck, e := range c.entries {
+				if now.Sub(e.at) >= TierCacheTTL {
+					delete(c.entries, ck)
+				}
+				checked++
+				if checked >= 8 {
+					break
+				}
+			}
+			if len(c.entries) >= maxTierCacheSize {
+				for ck, e := range c.entries {
+					if now.Sub(e.at) >= TierCacheTTL {
+						delete(c.entries, ck)
+					}
+				}
+				if len(c.entries) >= maxTierCacheSize {
+					evictOldestTiers(c.entries, tierEvictBatchSize)
+				}
 			}
 		}
 		c.entries[k] = tierEntry{tier: tier, at: now}
@@ -103,11 +136,27 @@ func (c *TierCache) Get(ctx context.Context, bl, eu string) (string, error) {
 	}
 }
 
+func evictOldestTiers(entries map[tierKey]tierEntry, n int) {
+	type timed struct {
+		k  tierKey
+		at time.Time
+	}
+	items := make([]timed, 0, len(entries))
+	for k, e := range entries {
+		items = append(items, timed{k: k, at: e.at})
+	}
+	slices.SortFunc(items, func(a, b timed) int { return a.at.Compare(b.at) })
+	for _, it := range items[:min(n, len(items))] {
+		delete(entries, it.k)
+	}
+}
+
 // Invalidate 也供 Janitor 在存储事务结束后调用，防止提交前的读回填旧值。
 func (c *TierCache) Invalidate(bl, eu string) {
+	stripe := tierStripe(bl, eu)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.generation++
+	c.generations[stripe]++
 	delete(c.entries, tierKey{bl, eu})
 }
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
@@ -142,8 +143,33 @@ func (g *Gate) Accept(d Delta) bool {
 	return true
 }
 
-// maxDraft 限制晚加入者的补发长度。
+// maxDraft 限制晚加入者的补发长度与单帧增量上限。
 const maxDraft = 256 << 10
+
+func clampPairUTF8(text, reasoning string, limit int) (string, string) {
+	if limit <= 0 {
+		return "", ""
+	}
+	if len(reasoning) > limit {
+		reasoning = trimUTF8(reasoning, limit)
+		return "", reasoning
+	}
+	remain := limit - len(reasoning)
+	if len(text) > remain {
+		text = trimUTF8(text, remain)
+	}
+	return text, reasoning
+}
+
+func trimUTF8(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
+}
 
 type draft struct {
 	head            Delta
@@ -269,6 +295,9 @@ func (b *busShard) publish(d Delta) {
 			f.draft = nil
 		}
 	case !d.Snapshot:
+		if len(d.Text)+len(d.Reasoning) > maxDraft {
+			d.Text, d.Reasoning = clampPairUTF8(d.Text, d.Reasoning, maxDraft)
+		}
 		if f.draft == nil || !f.draft.same(d) {
 			f.draft = &draft{head: d}
 			f.draft.head.Text, f.draft.head.Reasoning = "", ""

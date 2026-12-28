@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"sync"
 	"time"
@@ -56,7 +57,7 @@ type Bus struct {
 	Self   string
 	Token  string
 	Client *http.Client
-	// Retry 是连接断开后的重连间隔，默认 1 秒。
+	// Retry 是连接断开后的基础重连间隔（指数退避并附带抖动），默认 1 秒。
 	Retry  time.Duration
 	Logger *slog.Logger
 
@@ -80,34 +81,45 @@ func (b *Bus) Subscribe(sessionID string) (<-chan live.Delta, func()) {
 func (b *Bus) follow(ctx context.Context, sessionID string, follow func(string)) {
 	var after uint64
 	var endpoint string
+	var streak int
 	for {
 		events, err := eventlog.ReadAll(ctx, b.Log, sessionID, after)
 		if err != nil {
-			if !b.sleep(ctx) {
+			if !b.sleepBackoff(ctx, streak) {
 				return
 			}
+			streak = min(streak+1, 4)
 			continue
 		}
+		streak = 0
 		if len(events) > 0 {
 			after = events[len(events)-1].GetSeq()
 			endpoint = live.Endpoint(endpoint, events)
 			follow(endpoint)
 		}
-		if _, err := b.Log.Wait(ctx, sessionID, after); err != nil && !b.sleep(ctx) {
+		if _, err := b.Log.Wait(ctx, sessionID, after); err != nil && !b.sleepBackoff(ctx, streak) {
 			return
 		}
 	}
 }
 
-func (b *Bus) sleep(ctx context.Context) bool {
-	d := b.Retry
-	if d == 0 {
-		d = time.Second
+func (b *Bus) sleepBackoff(ctx context.Context, streak int) bool {
+	base := b.Retry
+	if base <= 0 {
+		base = time.Second
 	}
+	ceiling := min(base<<min(streak, 4), 16*base)
+	half := ceiling / 2
+	d := half
+	if half > 0 {
+		d += time.Duration(rand.Int64N(int64(half) + 1)) //nolint:gosec // G404: non-security reconnect jitter
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
 	select {
 	case <-ctx.Done():
 		return false
-	case <-time.After(d):
+	case <-t.C:
 		return true
 	}
 }

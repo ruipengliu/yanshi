@@ -11,7 +11,7 @@ import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.message import Message
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -21,6 +21,9 @@ from starlette.routing import Route
 from .tools import output_intent
 from .wire import decode_message, load_json
 from .wire_schema import ENUMS
+
+if TYPE_CHECKING:
+    from .modelgw import ModelGatewayClient
 
 TIER_L0_MEDIATED = "TIER_L0_MEDIATED"
 TIER_STEP_CHECKPOINT = "TIER_STEP_CHECKPOINT"
@@ -175,6 +178,30 @@ class DecideContext:
         """Create a ProposalBuilder pre-bound to this request's revision and epoch."""
         return ProposalBuilder(self, control_kind=control_kind)
 
+    def resolve_exact_snapshot(self, client: ModelGatewayClient) -> bytes:
+        """Return inline exact snapshot bytes or fetch spilled bytes via ``step_token``."""
+        if self.exact_snapshot:
+            return self.exact_snapshot
+        if self.exact_snapshot_artifact_ref:
+            return client.get_snapshot(
+                step_token=self.step_token,
+                artifact_ref=self.exact_snapshot_artifact_ref,
+                traceparent=self.traceparent,
+            )
+        return b""
+
+    async def aresolve_exact_snapshot(self, client: ModelGatewayClient) -> bytes:
+        """Async version of :meth:`resolve_exact_snapshot`."""
+        if self.exact_snapshot:
+            return self.exact_snapshot
+        if self.exact_snapshot_artifact_ref:
+            return await client.aget_snapshot(
+                step_token=self.step_token,
+                artifact_ref=self.exact_snapshot_artifact_ref,
+                traceparent=self.traceparent,
+            )
+        return b""
+
 
 @dataclass
 class ProposalBuilder:
@@ -225,6 +252,42 @@ class ProposalBuilder:
         if biz_state_version:
             self._biz_state_version = biz_state_version
         return self
+
+    def exact_snapshot_spill(
+        self,
+        snapshot: bytes | str,
+        client: ModelGatewayClient,
+        *,
+        biz_state_version: str = "",
+    ) -> ProposalBuilder:
+        """Inline snapshot up to 64 KiB, or spill larger payloads via ``/v2/model/snapshots``."""
+        raw = snapshot.encode("utf-8") if isinstance(snapshot, str) else bytes(snapshot)
+        if len(raw) <= MAX_EXACT_SNAPSHOT_BYTES:
+            return self.state(raw, biz_state_version=biz_state_version)
+        uri = client.put_snapshot(
+            step_token=self.ctx.step_token,
+            data=raw,
+            traceparent=self.ctx.traceparent,
+        )
+        return self.state(artifact_ref=uri, biz_state_version=biz_state_version)
+
+    async def aexact_snapshot_spill(
+        self,
+        snapshot: bytes | str,
+        client: ModelGatewayClient,
+        *,
+        biz_state_version: str = "",
+    ) -> ProposalBuilder:
+        """Async version of :meth:`exact_snapshot_spill`."""
+        raw = snapshot.encode("utf-8") if isinstance(snapshot, str) else bytes(snapshot)
+        if len(raw) <= MAX_EXACT_SNAPSHOT_BYTES:
+            return self.state(raw, biz_state_version=biz_state_version)
+        uri = await client.aput_snapshot(
+            step_token=self.ctx.step_token,
+            data=raw,
+            traceparent=self.ctx.traceparent,
+        )
+        return self.state(artifact_ref=uri, biz_state_version=biz_state_version)
 
     def continue_step(self) -> ProposalBuilder:
         """Continue the execution in a subsequent durable step."""

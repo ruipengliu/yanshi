@@ -78,7 +78,9 @@ func (d Deletions) SealEndUser(ctx context.Context, b *lifecycle.EndUserTombston
 func (d Deletions) PendingEndUsers(ctx context.Context, limit int) ([]*lifecycle.EndUserTombstone, error) {
 	line, user, _ := strings.Cut(lifecycle.ScanAfter(ctx), "\x00")
 	rows, err := d.Pool.Query(ctx, `SELECT `+endUserColumns+` FROM end_user_tombstones
-		WHERE sealed AND completed_at IS NULL AND (business_line,end_user) > ($2,$3) ORDER BY business_line, end_user LIMIT $1`, limit, line, user)
+		WHERE sealed AND completed_at IS NULL AND (business_line,end_user) > ($2,$3)
+		AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
+		ORDER BY business_line, end_user LIMIT $1`, limit, line, user)
 	if err != nil {
 		return nil, err
 	}

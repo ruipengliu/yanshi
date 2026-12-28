@@ -96,6 +96,7 @@ func (d txDeletions) Get(ctx context.Context, sid string) (*lifecycle.Tombstone,
 
 type rowReader interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
+	SendBatch(context.Context, *pgx.Batch) pgx.BatchResults
 }
 
 func (b backend) reader(ctx context.Context) (rowReader, error) {
@@ -279,7 +280,31 @@ func (b backend) Get(ctx context.Context, key effect.Key) (effect.Effect, error)
 	if !validPGText(key.SessionID, key.EffectID) {
 		return effect.Effect{}, effect.ErrNotFound
 	}
-	return scanEffect(r.QueryRow(ctx, `SELECT `+columns+` FROM effects WHERE session_id=$1 AND effect_id=$2`, key.SessionID, key.EffectID))
+	slot := pg.SessionSlotArg(key.SessionID)
+	if slot < 0 {
+		return scanEffect(r.QueryRow(ctx, `SELECT `+columns+` FROM effects WHERE session_id=$1 AND effect_id=$2`, key.SessionID, key.EffectID))
+	}
+	var batch pgx.Batch
+	var fenced bool
+	var out effect.Effect
+	var scanErr error
+	batch.Queue(`SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&fenced)
+	})
+	batch.Queue(`SELECT `+columns+` FROM effects WHERE session_id=$1 AND effect_id=$2`, key.SessionID, key.EffectID).QueryRow(func(row pgx.Row) error {
+		out, scanErr = scanEffect(row)
+		if errors.Is(scanErr, effect.ErrNotFound) {
+			return nil
+		}
+		return scanErr
+	})
+	if err := r.SendBatch(ctx, &batch).Close(); err != nil {
+		return effect.Effect{}, err
+	}
+	if fenced {
+		return effect.Effect{}, shard.ErrSlotFenced
+	}
+	return out, scanErr
 }
 
 func (b backend) Update(ctx context.Context, key effect.Key, f func(*effect.Effect, effect.PutReceipt) error) (effect.Effect, error) {
@@ -468,7 +493,34 @@ func (p proposals) GetProposalReceipt(ctx context.Context, sid, id string) (effe
 	if !validPGText(sid, id) {
 		return effect.ProposalReceipt{}, effect.ErrNotFound
 	}
-	return scanProposal(ctx, r, sid, id)
+	slot := pg.SessionSlotArg(sid)
+	if slot < 0 {
+		return scanProposal(ctx, r, sid, id)
+	}
+	var batch pgx.Batch
+	var fenced bool
+	out := effect.ProposalReceipt{SessionID: sid, ProposalID: id}
+	var scanErr error
+	batch.Queue(`SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&fenced)
+	})
+	batch.Queue(proposalSelect, sid, id).QueryRow(func(row pgx.Row) error {
+		err := row.Scan(&out.ProposalDigest, &out.AcceptedSeq, &out.ResultJSON, &out.CreatedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			scanErr = effect.ErrNotFound
+			return nil
+		}
+		out.CreatedAt = out.CreatedAt.UTC()
+		scanErr = err
+		return err
+	})
+	if err := r.SendBatch(ctx, &batch).Close(); err != nil {
+		return effect.ProposalReceipt{}, err
+	}
+	if fenced {
+		return effect.ProposalReceipt{}, shard.ErrSlotFenced
+	}
+	return out, scanErr
 }
 
 const insertProposalCTE = `WITH ins AS (

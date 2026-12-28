@@ -11,6 +11,7 @@ import (
 
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/shard"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
@@ -73,28 +74,86 @@ func (s Budgets) GetBudget(ctx context.Context, bl, eu, root string) (usage.Exec
 		return usage.ExecutionBudget{}, err
 	}
 	k := usage.BudgetKey{BusinessLine: bl, EndUser: eu, RootExecID: root}
-	return scanBudget(k, s.Pool.QueryRow(ctx, budgetSelect, bl, eu, root))
+	slot := pg.UserSlotArg(eu)
+	if slot < 0 {
+		return scanBudget(k, s.Pool.QueryRow(ctx, budgetSelect, bl, eu, root))
+	}
+	var batch pgx.Batch
+	var fenced bool
+	var out usage.ExecutionBudget
+	var scanErr error
+	batch.Queue(`SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&fenced)
+	})
+	batch.Queue(budgetSelect, bl, eu, root).QueryRow(func(row pgx.Row) error {
+		out, scanErr = scanBudget(k, row)
+		if errors.Is(scanErr, usage.ErrBudgetNotFound) {
+			return nil
+		}
+		return scanErr
+	})
+	if err := s.Pool.SendBatch(ctx, &batch).Close(); err != nil {
+		return usage.ExecutionBudget{}, err
+	}
+	if fenced {
+		return usage.ExecutionBudget{}, shard.ErrSlotFenced
+	}
+	return out, scanErr
 }
 
 func (s Budgets) GetReservation(ctx context.Context, k usage.BudgetReservationKey) (usage.BudgetReservation, error) {
 	if err := txscope.RequireOutside(ctx); err != nil {
 		return usage.BudgetReservation{}, err
 	}
-	return scanReservation(k, s.Pool.QueryRow(ctx, reservationSelect+" AND dimension=$5",
-		k.BusinessLine, k.EndUser, k.RootExecID, k.EffectID, k.Dimension))
+	slot := pg.UserSlotArg(k.EndUser)
+	if slot < 0 {
+		return scanReservation(k, s.Pool.QueryRow(ctx, reservationSelect+" AND dimension=$5",
+			k.BusinessLine, k.EndUser, k.RootExecID, k.EffectID, k.Dimension))
+	}
+	var batch pgx.Batch
+	var fenced bool
+	var out usage.BudgetReservation
+	var scanErr error
+	batch.Queue(`SELECT NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $1 AND state <> 'fenced')`, slot).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&fenced)
+	})
+	batch.Queue(reservationSelect+" AND dimension=$5", k.BusinessLine, k.EndUser, k.RootExecID, k.EffectID, k.Dimension).QueryRow(func(row pgx.Row) error {
+		out, scanErr = scanReservation(k, row)
+		if errors.Is(scanErr, usage.ErrBudgetNotFound) {
+			return nil
+		}
+		return scanErr
+	})
+	if err := s.Pool.SendBatch(ctx, &batch).Close(); err != nil {
+		return usage.BudgetReservation{}, err
+	}
+	if fenced {
+		return usage.BudgetReservation{}, shard.ErrSlotFenced
+	}
+	return out, scanErr
 }
 
 func (s Budgets) ListReservations(ctx context.Context, k usage.BudgetKey, effectID string) ([]usage.BudgetReservation, error) {
 	if err := txscope.RequireOutside(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := s.Pool.Query(ctx, reservationSelect+" ORDER BY dimension", k.BusinessLine, k.EndUser, k.RootExecID, effectID)
+	rows, err := s.Pool.Query(ctx, reservationSelect+` AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced') ORDER BY dimension`,
+		k.BusinessLine, k.EndUser, k.RootExecID, effectID)
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (usage.BudgetReservation, error) {
+	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (usage.BudgetReservation, error) {
 		return scanReservation(usage.BudgetReservationKey{BudgetKey: k, EffectID: effectID}, row)
 	})
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		if err := pg.CheckUserSlotFence(ctx, s.Pool, k.EndUser); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (s Budgets) Reserve(ctx context.Context, req usage.BudgetReserveRequest) (usage.BudgetReservation, error) {
@@ -256,6 +315,7 @@ func (s Budgets) OpenReservations(ctx context.Context, k usage.BudgetKey) ([]usa
 	}
 	return collectOpen(s.Pool.Query(ctx, `SELECT `+openColumns+` FROM budget_reservations r
 WHERE business_line=$1 AND end_user=$2 AND root_exec_id=$3 AND state IN ('reserved','unknown_held')
+AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced')
 ORDER BY effect_id,dimension`, k.BusinessLine, k.EndUser, k.RootExecID))
 }
 

@@ -170,7 +170,7 @@ func New(stores Stores, opts Options) *Kernel {
 		Stores: stores,
 		opts:   opts,
 		targets: targetDirectory{
-			reg: opts.Targets, http: httpClient, logger: opts.Observability.Logger,
+			reg: opts.Targets, http: httpClient, clock: opts.Clock, logger: opts.Observability.Logger,
 			mandatory: opts.ExecutionMandatory,
 		},
 	}

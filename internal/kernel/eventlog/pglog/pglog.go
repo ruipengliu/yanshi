@@ -26,6 +26,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue/pgqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
+	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
 
 type indexWriter interface {
@@ -264,13 +265,16 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 		return nil, err
 	}
 	query := l.pool.Query
+	queryRow := l.pool.QueryRow
 	if joined {
 		query = tx.Query
+		queryRow = tx.QueryRow
 	}
-	q := `SELECT seq, data, schema_version FROM events WHERE session_id = $1 AND seq > $2 ORDER BY seq`
-	args := []any{sessionID, int64(after)}
+	slot := pg.SessionSlotArg(sessionID)
+	q := `SELECT seq, data, schema_version FROM events WHERE session_id = $1 AND seq > $2 AND ($3::int < 0 OR EXISTS (SELECT 1 FROM slot_fences WHERE slot = $3 AND state <> 'fenced')) ORDER BY seq`
+	args := []any{sessionID, int64(after), slot}
 	if limit > 0 {
-		q += ` LIMIT $3`
+		q += ` LIMIT $4`
 		args = append(args, limit)
 	}
 	rows, err := query(ctx, q, args...)
@@ -280,13 +284,30 @@ func (l *Log) Read(ctx context.Context, sessionID string, after uint64, limit in
 	var row eventRow
 	dest := []any{&row.seq, &row.data, &row.schema}
 	expected := after
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v2.Event, error) {
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v2.Event, error) {
 		if err := r.Scan(dest...); err != nil {
 			return nil, err
 		}
 		expected++
 		return row.decode(sessionID, expected)
 	})
+	if err != nil {
+		return nil, err
+	}
+	if len(out) == 0 && slot >= 0 {
+		if err := pg.CheckSlotFence(ctx, queryRowTarget{queryRow}, sessionID); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+type queryRowTarget struct {
+	fn func(context.Context, string, ...any) pgx.Row
+}
+
+func (q queryRowTarget) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return q.fn(ctx, sql, args...)
 }
 
 // ReadCreations 保留空日志的位置，一页只往返一次。读取实际首项，不能把缺少序号 1 的残缺日志当作空日志。
@@ -299,7 +320,9 @@ func (l *Log) ReadCreations(ctx context.Context, ids []string) ([]*v2.Event, err
 	if joined {
 		query = tx.Query
 	}
-	rows, err := query(ctx, `SELECT k.sid, e.seq, e.data, e.schema_version
+	rows, err := query(ctx, `SELECT k.sid,
+		EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(k.sid) AND f.state <> 'fenced') AS active,
+		e.seq, e.data, e.schema_version
 		FROM unnest($1::text[]) WITH ORDINALITY AS k(sid,ord)
 		LEFT JOIN LATERAL (
 			SELECT seq, data, schema_version FROM events WHERE session_id=k.sid ORDER BY seq LIMIT 1
@@ -309,9 +332,13 @@ func (l *Log) ReadCreations(ctx context.Context, ids []string) ([]*v2.Event, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (*v2.Event, error) {
 		var sid string
+		var active bool
 		var row eventRow
-		if err := r.Scan(&sid, &row.seq, &row.data, &row.schema); err != nil {
+		if err := r.Scan(&sid, &active, &row.seq, &row.data, &row.schema); err != nil {
 			return nil, err
+		}
+		if pg.SessionSlotArg(sid) >= 0 && !active {
+			return nil, shard.ErrSlotFenced
 		}
 		if !row.seq.Valid {
 			return nil, nil
@@ -329,10 +356,16 @@ func (l *Log) head(ctx context.Context, sessionID string) (uint64, error) {
 	if joined {
 		query = tx.QueryRow
 	}
+	slot := pg.SessionSlotArg(sessionID)
+	var fenced bool
 	var head int64
-	err = query(ctx, `SELECT coalesce(max(seq), 0) FROM events WHERE session_id = $1`, sessionID).Scan(&head)
+	err = query(ctx, `SELECT ($2::int >= 0 AND NOT EXISTS (SELECT 1 FROM slot_fences WHERE slot = $2 AND state <> 'fenced')),
+		coalesce((SELECT max(seq) FROM events WHERE session_id = $1), 0)`, sessionID, slot).Scan(&fenced, &head)
 	if err != nil {
 		return 0, err
+	}
+	if fenced {
+		return 0, shard.ErrSlotFenced
 	}
 	if head < 0 {
 		return 0, fmt.Errorf("pglog: negative head sequence")

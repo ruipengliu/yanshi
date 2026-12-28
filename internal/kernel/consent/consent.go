@@ -4,6 +4,8 @@ package consent
 
 import (
 	"context"
+	"hash/fnv"
+	"slices"
 	"sync"
 	"time"
 
@@ -107,18 +109,31 @@ func (m *Mem) DeleteEndUser(_ context.Context, bl, eu string) error {
 	return nil
 }
 
-// CacheTTL 与档位缓存（usage.TierCacheTTL）相同：开启与撤回跨进程至多 5 秒生效。
-const CacheTTL = 5 * time.Second
+const (
+	// CacheTTL 与档位缓存（usage.TierCacheTTL）相同：开启与撤回跨进程至多 5 秒生效。
+	CacheTTL              = 5 * time.Second
+	consentGenStripes     = 1024
+	maxConsentCacheSize   = 4096
+	consentEvictBatchSize = 64
+)
+
+func consentStripe(bl, eu string) int {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(bl))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(eu))
+	return int(h.Sum64() % consentGenStripes)
+}
 
 // Cache 缓存同意记录的读。本进程的写入与删除立即失效对应条目，撤回在本进程立即生效；做法同 usage.TierCache：
-// 全局世代使失效前发起的读既不回填，也不把旧值交给调用方。
+// 分片世代在不保留已注销 EndUser 键的前提下，使失效前发起的读既不回填也不把旧值交给调用方，同时避免无关用户互扰重试。
 type Cache struct {
 	Store Store
 	Clock clock.Clock
 
-	mu         sync.Mutex
-	generation uint64
-	entries    map[key]entry
+	mu          sync.Mutex
+	generations [consentGenStripes]uint64
+	entries     map[key]entry
 }
 
 type entry struct {
@@ -139,6 +154,7 @@ func (c *Cache) GetAuthoritative(ctx context.Context, bl, eu string, kind Kind) 
 
 func (c *Cache) Get(ctx context.Context, bl, eu string, kind Kind) (time.Time, error) {
 	k := key{bl, eu, kind}
+	stripe := consentStripe(bl, eu)
 	for {
 		if err := ctx.Err(); err != nil {
 			return time.Time{}, err
@@ -149,20 +165,37 @@ func (c *Cache) Get(ctx context.Context, bl, eu string, kind Kind) (time.Time, e
 			c.mu.Unlock()
 			return e.granted, nil
 		}
-		generation := c.generation
+		generation := c.generations[stripe]
 		c.mu.Unlock()
 		granted, err := c.Store.Get(ctx, bl, eu, kind)
 		if err != nil {
 			return time.Time{}, err
 		}
 		c.mu.Lock()
-		if generation != c.generation {
+		if generation != c.generations[stripe] {
 			c.mu.Unlock()
 			continue // 失效前发起的读可能看到撤回之前的同意。
 		}
-		for key, e := range c.entries {
-			if now.Sub(e.at) >= CacheTTL {
-				delete(c.entries, key)
+		if _, exists := c.entries[k]; !exists {
+			checked := 0
+			for ck, e := range c.entries {
+				if now.Sub(e.at) >= CacheTTL {
+					delete(c.entries, ck)
+				}
+				checked++
+				if checked >= 8 {
+					break
+				}
+			}
+			if len(c.entries) >= maxConsentCacheSize {
+				for ck, e := range c.entries {
+					if now.Sub(e.at) >= CacheTTL {
+						delete(c.entries, ck)
+					}
+				}
+				if len(c.entries) >= maxConsentCacheSize {
+					evictOldestConsents(c.entries, consentEvictBatchSize)
+				}
 			}
 		}
 		c.entries[k] = entry{granted: granted, at: now}
@@ -171,11 +204,27 @@ func (c *Cache) Get(ctx context.Context, bl, eu string, kind Kind) (time.Time, e
 	}
 }
 
+func evictOldestConsents(entries map[key]entry, n int) {
+	type timed struct {
+		k  key
+		at time.Time
+	}
+	items := make([]timed, 0, len(entries))
+	for k, e := range entries {
+		items = append(items, timed{k: k, at: e.at})
+	}
+	slices.SortFunc(items, func(a, b timed) int { return a.at.Compare(b.at) })
+	for _, it := range items[:min(n, len(items))] {
+		delete(entries, it.k)
+	}
+}
+
 // Invalidate 失效 EndUser 在业务线中全部类别的缓存；也供 Janitor 在存储事务结束后调用，防止提交前的读回填旧值。
 func (c *Cache) Invalidate(bl, eu string) {
+	stripe := consentStripe(bl, eu)
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.generation++
+	c.generations[stripe]++
 	for k := range c.entries {
 		if k.businessLine == bl && k.endUser == eu {
 			delete(c.entries, k)

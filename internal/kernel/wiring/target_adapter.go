@@ -14,6 +14,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/runtime"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
 )
 
 // defaultTargetHTTPClient 在未显式传入 HTTPClient 时供全部远端执行目标共享 keep-alive 连接池。
@@ -34,6 +35,7 @@ var defaultTargetHTTPClient = &http.Client{
 type targetDirectory struct {
 	reg       target.Registry
 	http      *http.Client
+	clock     clock.Clock
 	logger    *slog.Logger
 	mandatory v2.MandatoryValidator
 }
@@ -130,16 +132,21 @@ func (d targetDirectory) ExecutionLoop(businessLine, name, version string) (runt
 	if httpClient == nil {
 		httpClient = defaultTargetHTTPClient
 	}
+	var headers map[string]string
+	if len(t.Decider.Headers) > 0 {
+		headers = maps.Clone(t.Decider.Headers)
+	}
 	return &targetLoopClient{
 		target: t,
 		client: decider.Client{
 			URL:           t.Decider.URL,
 			NegotiatePath: t.Decider.NegotiatePath,
 			DecidePath:    t.Decider.DecidePath,
-			Headers:       maps.Clone(t.Decider.Headers),
+			Headers:       headers,
 			HTTP:          httpClient,
 			Profile:       profile,
 			Mandatory:     d.mandatory,
+			Clock:         d.clock,
 			Audit: func(ctx context.Context, a decider.Audit) {
 				if d.logger != nil {
 					d.logger.InfoContext(ctx, "kernel remote execution decision",

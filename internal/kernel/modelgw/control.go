@@ -311,6 +311,11 @@ func (g *Gateway) ReapStreams(ctx context.Context) error {
 			result = errors.Join(result, g.settleStream(ctx, row))
 		}
 	}
+	if pruner, ok := g.Streams.(modelstream.Pruner); ok {
+		now := g.Now()
+		_, err := pruner.PruneSettled(ctx, now.Add(-time.Hour), now.Add(-7*24*time.Hour), 500)
+		result = errors.Join(result, err)
+	}
 	return result
 }
 

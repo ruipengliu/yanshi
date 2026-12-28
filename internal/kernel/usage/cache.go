@@ -2,10 +2,16 @@ package usage
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+)
+
+const (
+	maxSpentCacheEntries = 4096
+	spentCacheEvictBatch = 64
 )
 
 // SpentCache 包装 Store，缓存 Spent 的结果 TTL：配额在每次提交与每次模型调用之前检查，
@@ -50,10 +56,38 @@ func (c *SpentCache) Spent(ctx context.Context, businessLine, endUser string, fr
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// 过期的条目同时清掉：周期（日、月）滚动后旧键不再被查询。
-	for key, e := range c.entries {
-		if now.Sub(e.at) >= c.TTL {
-			delete(c.entries, key)
+	if _, exists := c.entries[k]; !exists {
+		// 先惰性检查少量条目，仅在达到容量上限时执行全量过期清理与淘汰。
+		checked := 0
+		for ck, e := range c.entries {
+			if now.Sub(e.at) >= c.TTL {
+				delete(c.entries, ck)
+			}
+			checked++
+			if checked >= 8 {
+				break
+			}
+		}
+		if len(c.entries) >= maxSpentCacheEntries {
+			for ck, e := range c.entries {
+				if now.Sub(e.at) >= c.TTL {
+					delete(c.entries, ck)
+				}
+			}
+			if len(c.entries) >= maxSpentCacheEntries {
+				type timed struct {
+					k  spentKey
+					at time.Time
+				}
+				items := make([]timed, 0, len(c.entries))
+				for ck, e := range c.entries {
+					items = append(items, timed{k: ck, at: e.at})
+				}
+				slices.SortFunc(items, func(a, b timed) int { return a.at.Compare(b.at) })
+				for _, it := range items[:min(spentCacheEvictBatch, len(items))] {
+					delete(c.entries, it.k)
+				}
+			}
 		}
 	}
 	c.entries[k] = &spentEntry{spent: v, at: now}

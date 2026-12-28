@@ -166,6 +166,8 @@ func (s *Server) Handler() http.Handler {
 			pattern := "POST " + path
 			mux.Handle(pattern, instrument(pattern, handler))
 		}
+		mux.Handle("POST "+modelapi.ModelBasePath+"/snapshots", instrument("POST "+modelapi.ModelBasePath+"/snapshots", s.putModelSnapshot))
+		mux.Handle("GET "+modelapi.ModelBasePath+"/snapshots/{id}", instrument("GET "+modelapi.ModelBasePath+"/snapshots/{id}", s.getModelSnapshot))
 	}
 	if s.KernelJWKS != nil {
 		mux.Handle("GET /.well-known/yanshi-jwks.json", s.KernelJWKS)

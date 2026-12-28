@@ -186,6 +186,15 @@ func (g *Guard) Embed(ctx context.Context, modelID string, texts []string) ([][]
 // errDeadline 是总时限（Limits.Deadline）到期的原因。
 var errDeadline = errors.New("model call deadline")
 
+// Do 在 Guard 的并发、限速、熔断与重试策略下执行一次通用上游调用。g 为 nil 时直接执行。
+func (g *Guard) Do(ctx context.Context, modelID string, call func(context.Context) (bool, error)) error {
+	if g == nil {
+		_, err := call(ctx)
+		return err
+	}
+	return g.do(ctx, modelID, call)
+}
+
 // do 执行 call，按需排队、限时与重试。call 返回这次失败是否可以安全重试（例如尚未输出任何内容）。
 func (g *Guard) do(ctx context.Context, modelID string, call func(context.Context) (bool, error)) error {
 	if err := g.Limits.Validate(); err != nil {

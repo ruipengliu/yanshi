@@ -188,6 +188,7 @@ func (m *Manager) start(ctx context.Context, req StartRequest, out func(*v2.Call
 	c := &Call{m: m, sid: req.SessionID, id: req.CallID, meterID: cs.MeterID, businessLine: a.Scope.BusinessLine,
 		rt: rt, out: out, outCancel: req.Cancelled, backlog: backlog,
 		terminalID: req.DeviceID, features: req.Features,
+		outQ: make(chan func() error, maxOutQueue), outDrained: make(chan struct{}),
 		evidenceWake: make(chan struct{}, 1), evidenceDone: make(chan struct{}),
 		responseIDs: map[string]struct{}{}, remoteCancels: map[string]*remoteCancel{}, writes: make(chan func(), 64), drained: make(chan struct{}), done: make(chan struct{}),
 		replies: replies}
@@ -200,16 +201,26 @@ func (m *Manager) start(ctx context.Context, req StartRequest, out func(*v2.Call
 	if req.Connected != nil {
 		req.Connected(c)
 	}
-	c.send(&v2.CallEvent{Kind: &v2.CallEvent_Ready{Ready: &v2.CallReady{Model: plan.Model, Voice: plan.Config.Voice,
+	readyErr := c.out(&v2.CallEvent{CallId: c.id, Kind: &v2.CallEvent_Ready{Ready: &v2.CallReady{Model: plan.Model, Voice: plan.Config.Voice,
 		InputSampleRate: realtime.InputSampleRate, OutputSampleRate: realtime.OutputSampleRate,
 		StreamId: cs.MeterID, EffectiveFeatures: req.Features}}})
+	go c.sender()
 	go c.pace()
 	go c.listen()
 	go c.writer()
 	go c.renew()
 	go c.follow(st)
+	if readyErr != nil {
+		c.End(service.CallEndDisconnected)
+	}
 	return c, nil
 }
+
+// maxOutQueue 限制下行发送队列长度，避免慢消费端阻塞 outputMu 或无限堆积内存。
+const maxOutQueue = 512
+
+// errOutBackpressure 表示下行队列已满，必须断开慢连接。
+var errOutBackpressure = errors.New("call outbound queue full")
 
 // Call 是一个进行中的 Call。
 type Call struct {
@@ -231,6 +242,9 @@ type Call struct {
 	wctx    context.Context
 	wcancel context.CancelFunc
 	wg      sync.WaitGroup
+	// outQ 串行化异步下行发送，避免网络写入阻塞 outputMu；不纳入 wg，防止永久卡死的对端阻塞 finish。
+	outQ       chan func() error
+	outDrained chan struct{}
 	// writes 在结束时关闭（持有 mu、ended 置位之后），drained 在写入协程写完其中全部转写后关闭。
 	writes       chan func()
 	drained      chan struct{}
@@ -242,8 +256,9 @@ type Call struct {
 	evidence       []*response
 	evidenceFailed bool
 
-	// 输出与封代共用一把锁。持有 outputMu 时可短暂取得 mu，网络写入不持有 mu。
+	// 输出与封代共用一把锁。持有 outputMu 时可短暂取得 mu，网络写入不持有 outputMu 或 mu。
 	outputMu                   sync.Mutex
+	outClosed                  bool
 	generation, sentGeneration uint64
 	responseIDs                map[string]struct{}
 	remoteCancels              map[string]*remoteCancel
@@ -309,7 +324,32 @@ func (c *Call) send(e *v2.CallEvent) {
 
 func (c *Call) sendLocked(e *v2.CallEvent) error {
 	e.CallId = c.id
-	return c.out(e)
+	return c.enqueueOutLocked(func() error { return c.out(e) })
+}
+
+func (c *Call) enqueueOutLocked(fn func() error) error {
+	if c.outClosed {
+		return nil
+	}
+	if c.outQ == nil {
+		return fn()
+	}
+	select {
+	case c.outQ <- fn:
+		return nil
+	default:
+		return errOutBackpressure
+	}
+}
+
+func (c *Call) sender() {
+	defer close(c.outDrained)
+	for fn := range c.outQ {
+		if err := fn(); err != nil {
+			c.End(service.CallEndDisconnected)
+			return
+		}
+	}
 }
 
 // Audio 接收设备的麦克风音频（PCM 16 位、16 kHz）。积压超过上限时丢弃最旧的。
@@ -399,6 +439,10 @@ func (c *Call) end(reason string, record bool) {
 		close(c.writes) // 不再收下新的转写（recordLocked 持有 mu 并检查 ended）
 		c.mu.Unlock()
 		_ = c.writeCancellation(cancelled, started)
+		c.outClosed = true
+		if c.outQ != nil {
+			close(c.outQ)
+		}
 		for id, p := range c.remoteCancels {
 			c.finishRemote(id, p, false)
 		}
@@ -418,15 +462,18 @@ func (c *Call) end(reason string, record bool) {
 
 // finish 等已收下的转写写完，再记录结束：用户说完立即挂断时，最后一句话不丢，且排在 CallEnded 之前。
 func (c *Call) finish(reason string, record bool) {
-	drained, evidenceDone := c.drained, c.evidenceDone
+	drained, evidenceDone, outDrained := c.drained, c.evidenceDone, c.outDrained
+	outTimedOut := false
 	timer := time.NewTimer(drainTimeout + c.m.evidenceWindow())
 	defer timer.Stop()
-	for drained != nil || evidenceDone != nil {
+	for drained != nil || evidenceDone != nil || outDrained != nil {
 		select {
 		case <-drained:
 			drained = nil
 		case <-evidenceDone:
 			evidenceDone = nil
+		case <-outDrained:
+			outDrained = nil
 		case <-timer.C:
 			c.m.log().Warn("call writes not drained", "session", c.sid, "call", c.id)
 			c.wcancel()
@@ -434,6 +481,10 @@ func (c *Call) finish(reason string, record bool) {
 			<-c.evidenceDone
 			drained, evidenceDone = nil, nil
 			c.evidenceFailed = true
+			if outDrained != nil {
+				outDrained = nil
+				outTimedOut = true
+			}
 		}
 	}
 	c.wcancel()
@@ -444,8 +495,9 @@ func (c *Call) finish(reason string, record bool) {
 			c.m.log().Warn("call end not recorded", "session", c.sid, "call", c.id, "err_code", tracing.ErrorCode(err))
 		}
 	}
-
-	_ = c.out(&v2.CallEvent{CallId: c.id, Kind: &v2.CallEvent_Ended{Ended: &v2.CallEnded{CallId: c.id, Reason: reason}}})
+	if !outTimedOut {
+		_ = c.out(&v2.CallEvent{CallId: c.id, Kind: &v2.CallEvent_Ended{Ended: &v2.CallEnded{CallId: c.id, Reason: reason}}})
+	}
 	c.wg.Wait()
 	close(c.done)
 }

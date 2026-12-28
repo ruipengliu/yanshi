@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	muxUpgrade = "yanshi-live-mux/v1"
-	muxOpSub   = "sub"
-	muxOpUnsub = "unsub"
+	muxUpgrade      = "yanshi-live-mux/v1"
+	muxOpSub        = "sub"
+	muxOpUnsub      = "unsub"
+	muxWriteTimeout = 15 * time.Second
 )
 
 type muxCmd struct {
@@ -44,6 +45,7 @@ func (h Handler) serveMux(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = conn.Close() }()
+	_ = conn.SetWriteDeadline(time.Now().Add(muxWriteTimeout))
 	if _, err := brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: " + muxUpgrade + "\r\n\r\n"); err != nil {
 		return
 	}
@@ -61,6 +63,7 @@ func (h Handler) serveMux(w http.ResponseWriter, r *http.Request) {
 	send := func(msg muxMsg) bool {
 		writeMu.Lock()
 		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(muxWriteTimeout))
 		if err := enc.Encode(msg); err != nil {
 			cancel()
 			return false
@@ -89,6 +92,7 @@ func (h Handler) serveMux(w http.ResponseWriter, r *http.Request) {
 				return
 			case <-ping.C:
 				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(muxWriteTimeout))
 				_, err := brw.WriteString("\n")
 				if err == nil {
 					err = brw.Flush()
@@ -203,24 +207,29 @@ func (mc *muxConn) signal() {
 }
 
 func (mc *muxConn) run() {
+	var streak int
 	for mc.ctx.Err() == nil {
-		err := mc.streamOnce()
+		connected, err := mc.streamOnce()
 		if mc.ctx.Err() != nil {
 			return
+		}
+		if connected {
+			streak = 0
 		}
 		if err != nil && mc.bus.Logger != nil {
 			mc.bus.Logger.Debug("live peer mux stream ended", "err_code", tracing.ErrorCode(err))
 		}
-		if !mc.bus.sleep(mc.ctx) {
+		if !mc.bus.sleepBackoff(mc.ctx, streak) {
 			return
 		}
+		streak = min(streak+1, 4)
 	}
 }
 
-func (mc *muxConn) streamOnce() error {
+func (mc *muxConn) streamOnce() (bool, error) {
 	req, err := http.NewRequestWithContext(mc.ctx, http.MethodGet, strings.TrimRight(mc.endpoint, "/")+Path, nil) //nolint:gosec // G704: operator-configured internal peer URL
 	if err != nil {
-		return err
+		return false, err
 	}
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", muxUpgrade)
@@ -233,16 +242,16 @@ func (mc *muxConn) streamOnce() error {
 	}
 	resp, err := client.Do(req) //nolint:gosec // G704: operator-configured internal peer URL
 	if err != nil {
-		return err
+		return false, err
 	}
 	if resp.StatusCode != http.StatusSwitchingProtocols || resp.Header.Get("Upgrade") != muxUpgrade {
 		_ = resp.Body.Close()
-		return fmt.Errorf("live peer mux %s: http %d", mc.endpoint, resp.StatusCode)
+		return false, fmt.Errorf("live peer mux %s: http %d", mc.endpoint, resp.StatusCode)
 	}
 	rwc, ok := resp.Body.(io.ReadWriteCloser)
 	if !ok {
 		_ = resp.Body.Close()
-		return fmt.Errorf("live peer mux %s: response body not read-write", mc.endpoint)
+		return false, fmt.Errorf("live peer mux %s: response body not read-write", mc.endpoint)
 	}
 	defer func() { _ = rwc.Close() }()
 
@@ -268,12 +277,16 @@ func (mc *muxConn) streamOnce() error {
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		enc := json.NewEncoder(rwc)
+		deadline, hasDeadline := rwc.(interface{ SetWriteDeadline(time.Time) error })
 		for {
 			mc.mu.Lock()
 			cmds := mc.pending
 			mc.pending = nil
 			mc.mu.Unlock()
 			for _, cmd := range cmds {
+				if hasDeadline {
+					_ = deadline.SetWriteDeadline(time.Now().Add(muxWriteTimeout))
+				}
 				if err := enc.Encode(cmd); err != nil {
 					cancelConn()
 					return
@@ -297,14 +310,14 @@ func (mc *muxConn) streamOnce() error {
 	}()
 
 	sc := bufio.NewScanner(rwc)
-	sc.Buffer(make([]byte, 0, 64*1024), 1<<20)
+	sc.Buffer(make([]byte, 0, 64*1024), 4<<20)
 	for sc.Scan() {
 		if len(sc.Bytes()) == 0 {
 			continue
 		}
 		var msg muxMsg
 		if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
-			return err
+			return true, err
 		}
 		var empty bool
 		mc.mu.Lock()
@@ -330,10 +343,10 @@ func (mc *muxConn) streamOnce() error {
 		mc.mu.Unlock()
 		if empty {
 			mc.bus.closeEmptyMux(mc.endpoint, mc)
-			return nil
+			return true, nil
 		}
 	}
-	return sc.Err()
+	return true, sc.Err()
 }
 
 func (b *Bus) attachMux(endpoint, sessionID string, out *live.Queue) func() {

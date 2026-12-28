@@ -77,7 +77,8 @@ func (s Store) Record(ctx context.Context, e *usage.Entry) error {
 func (s Store) Spent(ctx context.Context, businessLine, endUser string, from, to time.Time) (int64, error) {
 	var sum int64
 	err := s.Pool.QueryRow(ctx, `SELECT COALESCE(sum(cost), 0)::bigint FROM usage_hourly
-		WHERE business_line = $1 AND end_user = $2 AND hour >= $3 AND hour < $4`,
+		WHERE business_line = $1 AND end_user = $2 AND hour >= $3 AND hour < $4
+		AND ($2 = '' OR $2 = '~' OR NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot($2) AND f.state = 'fenced'))`,
 		businessLine, endUser, from, to).Scan(&sum)
 	return sum, err
 }
@@ -103,12 +104,14 @@ func (s Store) Report(ctx context.Context, q usage.Query) ([]usage.Row, error) {
 		return nil, errors.New("usage: unknown group_by")
 	}
 	// 按字节序排序，与内存实现一致（匿名值 '~' 排在最后）。
+	// 排除源库已围栏未清空的用户明细，避免分片汇总重复计数。
 	rows, err := s.Pool.Query(ctx, `
 		SELECT * FROM (
 			SELECT `+key+` AS k, count(*), sum(cost)::bigint, sum(input_tokens)::bigint, sum(output_tokens)::bigint, sum(sandbox_millis)::bigint,
 				sum(cached_input_tokens)::bigint
 			FROM usage_entries
 			WHERE business_line = $1 AND ($2 = '' OR end_user = $2) AND at >= $3 AND at < $4
+				AND (end_user = '~' OR NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_user_slot(end_user) AND f.state = 'fenced'))
 			GROUP BY k
 		) t ORDER BY k COLLATE "C"`, args...)
 	if err != nil {
@@ -186,12 +189,32 @@ func (s Store) anonymize(ctx context.Context, endUser, key, entryFilter, hourlyF
 	return err
 }
 
+const pruneBatchSize = 5000
+
 func (s Store) Prune(ctx context.Context, before time.Time) error {
 	before = before.Truncate(time.Hour)
-	// before 已对齐整点，at < before 与"所在整点早于 before"等价，且能使用索引。
-	if _, err := s.Pool.Exec(ctx, `DELETE FROM usage_entries WHERE at < $1`, before); err != nil {
+	// before 已对齐整点，at < before 与"所在整点早于 before"等价，且能使用索引；分批删除避免触及分片 2s 语句超时。
+	if err := s.pruneBatched(ctx, `WITH dead AS (
+		SELECT ctid FROM usage_entries WHERE at < $1 LIMIT $2
+	) DELETE FROM usage_entries u USING dead WHERE u.ctid = dead.ctid`, before); err != nil {
 		return err
 	}
-	_, err := s.Pool.Exec(ctx, `DELETE FROM usage_hourly WHERE hour < $1`, before)
-	return err
+	return s.pruneBatched(ctx, `WITH dead AS (
+		SELECT ctid FROM usage_hourly WHERE hour < $1 LIMIT $2
+	) DELETE FROM usage_hourly u USING dead WHERE u.ctid = dead.ctid`, before)
+}
+
+func (s Store) pruneBatched(ctx context.Context, sql string, before time.Time) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tag, err := s.Pool.Exec(ctx, sql, before, pruneBatchSize)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() < pruneBatchSize {
+			return nil
+		}
+	}
 }

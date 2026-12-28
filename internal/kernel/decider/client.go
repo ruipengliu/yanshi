@@ -5,7 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +21,7 @@ import (
 
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/api/yanshi/v2/negotiation"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
@@ -162,6 +163,7 @@ type Client struct {
 	HTTP          *http.Client
 	Profile       Profile
 	Mandatory     v2.MandatoryValidator
+	Clock         clock.Clock
 	Audit         func(context.Context, Audit)
 }
 
@@ -175,6 +177,13 @@ func (c Client) httpClient() *http.Client {
 		return c.HTTP
 	}
 	return defaultHTTPClient
+}
+
+func (c Client) now() time.Time {
+	if c.Clock != nil {
+		return c.Clock.Now()
+	}
+	return negotiateNow()
 }
 
 func (c Client) negotiatePath() string {
@@ -191,18 +200,50 @@ func (c Client) decidePath() string {
 	return "/decide"
 }
 
+func writeHashString(h io.Writer, s string) {
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(s)))
+	_, _ = h.Write(lenBuf[:])
+	_, _ = io.WriteString(h, s)
+}
+
+func writeHashSlice(h io.Writer, items []string) {
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(items)))
+	_, _ = h.Write(lenBuf[:])
+	for _, s := range sortedCopy(items) {
+		writeHashString(h, s)
+	}
+}
+
 func (c Client) negotiateKey() negotiationCacheKey {
 	// 同一网关可按路径和认证头选择不同的决策端。缓存键不保留明文凭据。
+	h := sha256.New()
+	writeHashString(h, strings.TrimRight(c.URL, "/"))
+	writeHashString(h, c.negotiatePath())
+	writeHashString(h, c.decidePath())
+	var lenBuf [8]byte
+	binary.BigEndian.PutUint64(lenBuf[:], uint64(len(c.Headers)))
+	_, _ = h.Write(lenBuf[:])
+	if len(c.Headers) > 0 {
+		keys := make([]string, 0, len(c.Headers))
+		for k := range c.Headers {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			writeHashString(h, k)
+			writeHashString(h, c.Headers[k])
+		}
+	}
 	p := c.Profile
-	raw, _ := json.Marshal(struct {
-		URL, Negotiate, Decide string
-		Headers                map[string]string
-		Profile                Profile
-	}{
-		URL: strings.TrimRight(c.URL, "/"), Negotiate: c.negotiatePath(), Decide: c.decidePath(),
-		Headers: c.Headers, Profile: Profile{Tier: p.Tier, Mandatory: sortedCopy(p.Mandatory), Semantics: sortedCopy(p.Semantics), Required: sortedCopy(p.Required)},
-	})
-	return negotiationCacheKey{endpoint: sha256.Sum256(raw), client: c.httpClient()}
+	writeHashString(h, p.Tier)
+	writeHashSlice(h, p.Mandatory)
+	writeHashSlice(h, p.Semantics)
+	writeHashSlice(h, p.Required)
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return negotiationCacheKey{endpoint: sum, client: c.httpClient()}
 }
 
 func (c Client) negotiateCached(ctx context.Context) (*v2.NegotiateResponse, negotiationCacheKey, error) {
@@ -212,7 +253,7 @@ func (c Client) negotiateCached(ctx context.Context) (*v2.NegotiateResponse, neg
 		return resp, negotiationCacheKey{}, err
 	}
 	key := c.negotiateKey()
-	now := negotiateNow()
+	now := c.now()
 	if cached, ok := negCache.get(key, now); ok {
 		return cached, key, nil
 	}

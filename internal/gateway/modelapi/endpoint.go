@@ -191,8 +191,12 @@ func (e *Endpoint) ServeExecutionChatLimited(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	out := &responder{w: w, model: req.Model, stream: req.Stream,
+	genCtx, abortGen := context.WithCancel(ctx)
+	defer abortGen()
+	rc := http.NewResponseController(w)
+	out := &responder{w: w, rc: rc, abort: abortGen, model: req.Model, stream: req.Stream,
 		usage: req.StreamOptions != nil && req.StreamOptions.IncludeUsage}
+	defer func() { _ = out.rc.SetWriteDeadline(time.Time{}) }()
 	identify := sync.OnceFunc(func() {
 		out.id, out.created = "chatcmpl-"+e.IDs(), e.Gateway.Now().Unix()
 	})
@@ -203,7 +207,7 @@ func (e *Endpoint) ServeExecutionChatLimited(w http.ResponseWriter, r *http.Requ
 			out.delta(d)
 		}
 	}
-	resp, callErr := e.Gateway.Generate(ctx, admission, in, onDelta)
+	resp, callErr := e.Gateway.Generate(genCtx, admission, in, onDelta)
 	switch {
 	case errors.Is(callErr, ErrStepToken):
 		out.fail(http.StatusUnauthorized, "invalid_api_key")
@@ -537,8 +541,13 @@ func dataURL(u string) (mimeType string, data []byte, ok bool) {
 	return mimeType, data, err == nil
 }
 
+const sseWriteTimeout = 30 * time.Second
+
 type responder struct {
 	w               http.ResponseWriter
+	rc              *http.ResponseController
+	abort           context.CancelFunc
+	writeErr        error
 	model           string
 	id              string
 	created         int64
@@ -587,20 +596,39 @@ func (o *responder) appendChunk(buf []byte, choices []outChoice, u *outUsage) []
 	return append(buf, '\n', '\n')
 }
 
+func (o *responder) setWriteDeadline() {
+	if o.rc != nil {
+		_ = o.rc.SetWriteDeadline(time.Now().Add(sseWriteTimeout))
+	}
+}
+
 func (o *responder) send(data []byte) {
+	if o.writeErr != nil {
+		return
+	}
 	if !o.started {
 		o.started = true
 		o.w.Header().Set("Content-Type", "text/event-stream")
 		o.w.Header().Set("Cache-Control", "no-cache")
 		o.w.WriteHeader(http.StatusOK)
 	}
-	_, _ = o.w.Write(data)
+	o.setWriteDeadline()
+	if _, err := o.w.Write(data); err != nil {
+		o.writeErr = err
+		if o.abort != nil {
+			o.abort()
+		}
+		return
+	}
 	if f, ok := o.w.(http.Flusher); ok {
 		f.Flush()
 	}
 }
 
 func (o *responder) delta(d model.Delta) {
+	if o.writeErr != nil {
+		return
+	}
 	o.text += d.Text
 	o.reasoning += d.Reasoning
 	m := &outMessage{ReasoningContent: d.Reasoning}
@@ -614,6 +642,9 @@ func (o *responder) delta(d model.Delta) {
 }
 
 func (o *responder) finish(resp *model.Response) {
+	if o.writeErr != nil {
+		return
+	}
 	reason := resp.FinishReason
 	if reason == "" {
 		reason = "stop"
@@ -639,6 +670,7 @@ func (o *responder) finish(resp *model.Response) {
 			m.Content = &text
 		}
 		o.w.Header().Set("Content-Type", "application/json")
+		o.setWriteDeadline()
 		_ = json.NewEncoder(o.w).Encode(outResponse{ID: o.id, Object: "chat.completion", Created: o.created, Model: o.model,
 			Choices: []outChoice{{Message: m, FinishReason: &reason}}, Usage: u})
 		return
@@ -677,6 +709,10 @@ func remainder(full, sent string) string {
 }
 
 func (o *responder) fail(status int, code string) {
+	if o.writeErr != nil {
+		return
+	}
+	o.setWriteDeadline()
 	if !o.started {
 		writeError(o.w, status, code, "the model call failed")
 		return

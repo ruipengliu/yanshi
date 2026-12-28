@@ -24,7 +24,7 @@ type frameWriter struct {
 func newFrameWriter() frameWriter {
 	return frameWriter{
 		control: make(chan frame, 16),
-		stream:  make(chan frame, 8),
+		stream:  make(chan frame, 32),
 		done:    make(chan struct{}),
 	}
 }

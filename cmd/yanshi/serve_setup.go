@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -266,9 +267,16 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		cli.EnvOr("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT")))
 	if ep != "" {
 		var err error
+		instanceID, _ := os.Hostname()
+		if instanceID == "" {
+			instanceID = fmt.Sprintf("pid-%d", os.Getpid())
+		}
+		roleNames := strings.Join(slices.Sorted(maps.Keys(roles)), ",")
 		traceExp, err = tracing.NewExporter(tracing.ExporterConfig{
 			Endpoint:    ep,
 			ServiceName: cli.EnvOr("OTEL_SERVICE_NAME", "yanshi"),
+			InstanceID:  cli.EnvOr("OTEL_SERVICE_INSTANCE_ID", instanceID),
+			Roles:       roleNames,
 			Headers:     parseOTLPHeaders(cli.EnvOr("OTEL_EXPORTER_OTLP_TRACES_HEADERS", os.Getenv("OTEL_EXPORTER_OTLP_HEADERS"))),
 		})
 		if err != nil {

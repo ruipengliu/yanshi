@@ -118,7 +118,21 @@ func (p Providers) Speech(asrRef, ttsRef, ttsVoice string) (*openaicompat.Speech
 		}
 		return OpenAIEndpoint{}, "", fmt.Errorf("unknown speech provider %q", prov)
 	}
-	sp := &openaicompat.SpeechProvider{TTSVoice: ttsVoice}
+	sp := &openaicompat.SpeechProvider{
+		TTSVoice: ttsVoice,
+		Guard: &model.Guard{
+			Name: "speech",
+			Limits: model.Limits{
+				Timeout:          60 * time.Second,
+				MaxConcurrency:   32,
+				Retries:          2,
+				Backoff:          200 * time.Millisecond,
+				MaxBackoff:       2 * time.Second,
+				BreakerThreshold: 5,
+				BreakerCooldown:  30 * time.Second,
+			},
+		},
+	}
 	if asrRef != "" {
 		ep, mod, err := find(asrRef)
 		if err != nil {

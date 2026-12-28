@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"io"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -234,6 +236,20 @@ type RemoteSource struct {
 
 var _ capability.MCPSource = (*RemoteSource)(nil)
 
+const maxMCPResponseBytes = 16 << 20
+
+var defaultRemoteClient = &http.Client{
+	Timeout: 30 * time.Second,
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout: 10 * time.Second,
+		MaxIdleConns:        128,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
+
 func NewRemoteSource(baseURL, token string, client *http.Client) (*RemoteSource, error) {
 	base, err := url.Parse(baseURL)
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
@@ -241,7 +257,7 @@ func NewRemoteSource(baseURL, token string, client *http.Client) (*RemoteSource,
 		return nil, errors.New("adapter URL must be an http(s) URL without user credentials, query or fragment")
 	}
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultRemoteClient
 	}
 	remote := &RemoteSource{url: strings.TrimRight(base.String(), "/"), token: token, client: *client}
 	// 阻止对状态变更请求的重定向重发，避免令牌流向其他目的端。
@@ -329,7 +345,14 @@ func (s *RemoteSource) send(ctx context.Context, path, mediaType string, data []
 	defer func() { _ = res.Body.Close() }()
 	switch res.StatusCode {
 	case http.StatusOK:
-		return json.NewDecoder(res.Body).Decode(output)
+		raw, err := io.ReadAll(io.LimitReader(res.Body, maxMCPResponseBytes+1))
+		if err != nil {
+			return err
+		}
+		if len(raw) > maxMCPResponseBytes {
+			return errors.New("adapter MCP response exceeded maximum size")
+		}
+		return json.Unmarshal(raw, output)
 	case http.StatusForbidden:
 		return fmt.Errorf("%w: adapter MCP HTTP %d", adapter.ErrExecutionDenied, res.StatusCode)
 	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusUnsupportedMediaType:

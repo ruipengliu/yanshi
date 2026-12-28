@@ -232,6 +232,7 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 	reload := func(force bool) {
 		raw, err := readShardConfigResolved(path)
 		if err != nil {
+			metrics.ReleaseReloadErrors.WithLabelValues().Inc()
 			if logger != nil {
 				logger.Warn("shard config reload read failed", "err_code", tracing.ErrorCode(err))
 			}
@@ -243,12 +244,14 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 		}
 		_, nextLoc, err := wiring.ParseShardConfig(raw)
 		if err != nil {
+			metrics.ReleaseReloadErrors.WithLabelValues().Inc()
 			if logger != nil {
 				logger.Warn("shard config reload parse failed", "err_code", tracing.ErrorCode(err))
 			}
 			return
 		}
 		if err := st.SwapLocator(nextLoc); err != nil {
+			metrics.ReleaseReloadErrors.WithLabelValues().Inc()
 			if logger != nil {
 				logger.Warn("shard locator swap rejected", "err_code", tracing.ErrorCode(err))
 			}

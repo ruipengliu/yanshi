@@ -371,13 +371,10 @@ func (s *Service) CheckExecution(ctx context.Context, req *v2.ExecutionCheckRequ
 			return proofFailure(err)
 		}
 	}
-	if err := s.checkExecutionDeletion(ctx, key.SessionID); err != nil {
-		return deny("session_deleted", err, session.ErrGone, ErrNotFound, shard.ErrInvalidID)
-	}
-	// 消费与事件投影分属不同存储。复查期间关闭的会话和执行，已消费的序号不回退。
-	current, err := s.Load(ctx, key.SessionID)
+	// 消费与事件投影分属不同存储。使用增量同步复查墓碑、围栏与期间关闭的会话/执行，已消费的序号不回退。
+	current, err := s.syncVisible(ctx, st)
 	if err != nil {
-		return deny("session_deleted", err, session.ErrGone, ErrNotFound)
+		return deny("session_deleted", err, session.ErrGone, ErrNotFound, shard.ErrInvalidID)
 	}
 	if current.Closed != nil {
 		return deny("session_closed", nil)

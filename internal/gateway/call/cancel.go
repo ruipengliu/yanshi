@@ -38,7 +38,8 @@ func (c *Call) writeCancellation(cancelled *v2.StreamCancelled, started time.Tim
 	metrics.StreamCancelGateway.WithLabelValues("call").Observe(metrics.Since(started))
 	var err error
 	if c.outCancel != nil {
-		err = c.outCancel(cancelled)
+		cancelledCopy := cancelled
+		err = c.enqueueOutLocked(func() error { return c.outCancel(cancelledCopy) })
 	} else if c.sentGeneration == cancelled.GetGeneration() {
 		err = c.sendLocked(&v2.CallEvent{Kind: &v2.CallEvent_Speech{Speech: &v2.CallSpeech{}}})
 	}

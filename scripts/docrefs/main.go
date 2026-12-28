@@ -267,6 +267,25 @@ func docFiles() ([]string, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
+	if _, err := os.Stat("sdk"); err == nil {
+		err = filepath.WalkDir("sdk", func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() && (skipDirs[d.Name()] || strings.HasPrefix(d.Name(), ".")) {
+				return filepath.SkipDir
+			}
+			if !d.IsDir() && d.Name() == "README.md" {
+				files = append(files, filepath.ToSlash(path))
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	sort.Strings(files)
 	return files, nil
 }

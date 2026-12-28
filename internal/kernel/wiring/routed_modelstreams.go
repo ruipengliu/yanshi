@@ -3,6 +3,7 @@ package wiring
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw/modelstream"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
@@ -11,6 +12,7 @@ import (
 type routedModelStreams struct{ r *storeRouter }
 
 var _ modelstream.Store = routedModelStreams{}
+var _ modelstream.Pruner = routedModelStreams{}
 
 func (x routedModelStreams) Update(ctx context.Context, key modelstream.Key, change modelstream.Change) (modelstream.Record, error) {
 	return routeValue(ctx, x.r, shard.SessionData, key.SessionID, func(ctx context.Context, s *Stores) (modelstream.Record, error) {
@@ -85,4 +87,22 @@ func (x routedModelStreams) Subscribe(ctx context.Context, sid string) (<-chan s
 		return nil, func() {}
 	}
 	return s.ModelStreams.Subscribe(ctx, sid)
+}
+
+func (x routedModelStreams) PruneSettled(ctx context.Context, ephemeralBefore, generationBefore time.Time, limit int) (int, error) {
+	if limit <= 0 {
+		return 0, nil
+	}
+	parts, err := collect(ctx, x.r, "model_streams.prune", false, func(ctx context.Context, s *Stores) (int, error) {
+		p, ok := s.ModelStreams.(modelstream.Pruner)
+		if !ok {
+			return 0, nil
+		}
+		return p.PruneSettled(ctx, ephemeralBefore, generationBefore, limit)
+	})
+	var total int
+	for _, n := range parts {
+		total += n
+	}
+	return total, err
 }

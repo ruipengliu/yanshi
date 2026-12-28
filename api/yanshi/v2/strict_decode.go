@@ -125,8 +125,13 @@ func checkContractValue(fd protoreflect.FieldDescriptor, v protoreflect.Value) e
 		if !utf8.ValidString(v.String()) {
 			return fmt.Errorf("invalid UTF-8 in %s", fd.FullName())
 		}
+	case protoreflect.FloatKind, protoreflect.DoubleKind:
+		if math.IsNaN(v.Float()) || math.IsInf(v.Float(), 0) {
+			return fmt.Errorf("non-finite float in %s", fd.FullName())
+		}
 	case protoreflect.BoolKind, protoreflect.BytesKind, protoreflect.Uint32Kind, protoreflect.Uint64Kind,
-		protoreflect.Int32Kind, protoreflect.Int64Kind:
+		protoreflect.Int32Kind, protoreflect.Int64Kind, protoreflect.Sint32Kind, protoreflect.Sint64Kind,
+		protoreflect.Fixed32Kind, protoreflect.Fixed64Kind, protoreflect.Sfixed32Kind, protoreflect.Sfixed64Kind:
 	default:
 		return fmt.Errorf("unsupported field type for %s", fd.FullName())
 	}
@@ -322,11 +327,69 @@ func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.T
 			return checkContractWire(body, field.Message())
 		}
 		return nil
+	case protoreflect.FloatKind, protoreflect.Fixed32Kind, protoreflect.Sfixed32Kind:
+		if field.IsList() && wireType == protowire.BytesType {
+			var n int
+			value, n = protowire.ConsumeBytes(value)
+			if n < 0 {
+				return protowire.ParseError(n)
+			}
+		} else if wireType != protowire.Fixed32Type {
+			return fmt.Errorf("invalid wire type for %s", field.FullName())
+		}
+		if len(value)%4 != 0 {
+			return fmt.Errorf("truncated fixed32 value for %s", field.FullName())
+		}
+		for len(value) > 0 {
+			v, n := protowire.ConsumeFixed32(value)
+			if n < 0 {
+				return protowire.ParseError(n)
+			}
+			if field.Kind() == protoreflect.FloatKind {
+				f := float64(math.Float32frombits(v))
+				if math.IsNaN(f) || math.IsInf(f, 0) {
+					return fmt.Errorf("non-finite float in %s", field.FullName())
+				}
+			}
+			value = value[n:]
+		}
+		return nil
+	case protoreflect.DoubleKind, protoreflect.Fixed64Kind, protoreflect.Sfixed64Kind:
+		if field.IsList() && wireType == protowire.BytesType {
+			var n int
+			value, n = protowire.ConsumeBytes(value)
+			if n < 0 {
+				return protowire.ParseError(n)
+			}
+		} else if wireType != protowire.Fixed64Type {
+			return fmt.Errorf("invalid wire type for %s", field.FullName())
+		}
+		if len(value)%8 != 0 {
+			return fmt.Errorf("truncated fixed64 value for %s", field.FullName())
+		}
+		for len(value) > 0 {
+			v, n := protowire.ConsumeFixed64(value)
+			if n < 0 {
+				return protowire.ParseError(n)
+			}
+			if field.Kind() == protoreflect.DoubleKind {
+				f := math.Float64frombits(v)
+				if math.IsNaN(f) || math.IsInf(f, 0) {
+					return fmt.Errorf("non-finite float in %s", field.FullName())
+				}
+			}
+			value = value[n:]
+		}
+		return nil
 	case protoreflect.BoolKind, protoreflect.EnumKind, protoreflect.Uint32Kind, protoreflect.Uint64Kind,
-		protoreflect.Int32Kind, protoreflect.Int64Kind:
+		protoreflect.Int32Kind, protoreflect.Int64Kind, protoreflect.Sint32Kind, protoreflect.Sint64Kind:
 		// repeated 标量允许 packed 与逐个编码混用，逐项检查以免解码时截断。
 		if field.IsList() && wireType == protowire.BytesType {
-			value, _ = protowire.ConsumeBytes(value)
+			var n int
+			value, n = protowire.ConsumeBytes(value)
+			if n < 0 {
+				return protowire.ParseError(n)
+			}
 		} else if wireType != protowire.VarintType {
 			return fmt.Errorf("invalid wire type for %s", field.FullName())
 		}
@@ -344,7 +407,7 @@ func checkContractField(field protoreflect.FieldDescriptor, wireType protowire.T
 			if uint64(int64(enum)) != v || field.Enum().Values().ByNumber(enum) == nil {
 				return fmt.Errorf("unknown enum value for %s", field.FullName())
 			}
-		case protoreflect.Uint32Kind:
+		case protoreflect.Uint32Kind, protoreflect.Sint32Kind:
 			if v > math.MaxUint32 {
 				return fmt.Errorf("integer out of range for %s", field.FullName())
 			}

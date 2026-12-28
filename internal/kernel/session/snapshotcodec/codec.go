@@ -23,10 +23,11 @@ const (
 
 var (
 	ErrCorrupt    = errors.New("session: corrupt snapshot")
+	ErrTooLarge   = errors.New("session: snapshot exceeds max size")
 	checksumTable = crc32.MakeTable(crc32.Castagnoli)
 )
 
-// Encode 仅压缩可在限定空间内还原、且压缩确有收益的快照。
+// Encode 仅压缩可在限定空间内还原、且压缩确有收益的快照；超过 maxDecoded 时显式拒绝。
 func Encode(snap *v2.SessionSnapshot) ([]byte, error) {
 	if snap.GetSessionId() == "" || snap.GetSeq() == 0 || snap.GetSeq() > math.MaxInt64 {
 		return nil, errors.New("session: invalid snapshot identity")
@@ -37,7 +38,11 @@ func Encode(snap *v2.SessionSnapshot) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if raw := frame[1:]; len(raw) >= minCompress && len(raw) <= maxDecoded {
+	raw := frame[1:]
+	if len(raw) > maxDecoded {
+		return nil, ErrTooLarge
+	}
+	if len(raw) >= minCompress {
 		dst := make([]byte, 1, 1+s2.MaxEncodedLen(len(raw))+crc32.Size)
 		block := s2.EncodeBetter(dst[1:], raw)
 		if len(block) < len(raw) {
@@ -61,6 +66,9 @@ func Decode(data []byte, sessionID string, seq uint64) (*v2.SessionSnapshot, err
 	raw := data[1:end]
 	switch data[0] {
 	case plain:
+		if len(raw) > maxDecoded {
+			return nil, ErrCorrupt
+		}
 	case compressed:
 		n, err := s2.DecodedLen(raw)
 		if err != nil || n <= 0 || n > maxDecoded {

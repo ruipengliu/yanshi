@@ -25,6 +25,11 @@ type DecideHandler interface {
 	HandleDecide(context.Context, *v2.DecideRequest) (*v2.Proposal, error)
 }
 
+// StreamingDecideHandler extends DecideHandler with incremental draft streaming before returning the final proposal.
+type StreamingDecideHandler interface {
+	HandleDecideStream(context.Context, *v2.DecideRequest, kernel.DraftWriter) (*v2.Proposal, error)
+}
+
 // Decider receives facts from the kernel and returns a proposal for kernel adjudication.
 type Decider = DecideHandler
 
@@ -39,10 +44,21 @@ func (f DecideFunc) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v
 	return f(ctx, req)
 }
 
+// StreamingDecideFunc adapts a streaming decision callback to both DecideHandler and StreamingDecideHandler.
+type StreamingDecideFunc func(context.Context, *v2.DecideRequest, kernel.DraftWriter) (*v2.Proposal, error)
+
+func (f StreamingDecideFunc) HandleDecide(ctx context.Context, req *v2.DecideRequest) (*v2.Proposal, error) {
+	return f(ctx, req, nil)
+}
+
+func (f StreamingDecideFunc) HandleDecideStream(ctx context.Context, req *v2.DecideRequest, draft kernel.DraftWriter) (*v2.Proposal, error) {
+	return f(ctx, req, draft)
+}
+
 // ValidateDecide checks execution identity and the fact window.
 func ValidateDecide(req *v2.DecideRequest) error { return v2.ValidateDecide(req) }
 
-// HTTPHandler serves a unary decision endpoint with the same checks as a streaming decider.
+// HTTPHandler serves a unary or streaming decision endpoint using the same validation checks.
 func HTTPHandler(handler DecideHandler, mandatory v2.MandatoryValidator) http.Handler {
 	return unary(handler, mandatory).DecideHTTPHandler()
 }
@@ -50,7 +66,10 @@ func HTTPHandler(handler DecideHandler, mandatory v2.MandatoryValidator) http.Ha
 func unary(handler DecideHandler, mandatory v2.MandatoryValidator) kernel.DeciderHandler {
 	h := kernel.DeciderHandler{
 		Mandatory: mandatory,
-		Decide: func(ctx context.Context, req *v2.DecideRequest, _ kernel.DraftWriter) (*v2.Proposal, error) {
+		Decide: func(ctx context.Context, req *v2.DecideRequest, draft kernel.DraftWriter) (*v2.Proposal, error) {
+			if sh, ok := handler.(StreamingDecideHandler); ok {
+				return sh.HandleDecideStream(ctx, req, draft)
+			}
 			return handler.HandleDecide(ctx, req)
 		},
 	}

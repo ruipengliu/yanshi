@@ -27,6 +27,8 @@ const (
 type ExporterConfig struct {
 	Endpoint      string
 	ServiceName   string
+	InstanceID    string
+	Roles         string
 	Headers       map[string]string
 	QueueSize     int
 	BatchSize     int
@@ -38,6 +40,8 @@ type ExporterConfig struct {
 type Exporter struct {
 	url           string
 	serviceName   string
+	instanceID    string
+	roles         string
 	headers       map[string]string
 	client        *http.Client
 	batchSize     int
@@ -89,6 +93,8 @@ func NewExporter(cfg ExporterConfig) (*Exporter, error) {
 	e := &Exporter{
 		url:           ep,
 		serviceName:   svc,
+		instanceID:    strings.TrimSpace(cfg.InstanceID),
+		roles:         strings.TrimSpace(cfg.Roles),
 		headers:       hdrs,
 		client:        &client,
 		batchSize:     bsize,
@@ -218,10 +224,17 @@ func (e *Exporter) Shutdown(ctx context.Context) error {
 }
 
 func (e *Exporter) sendBatch(ctx context.Context, spans []otlpSpan) error {
+	resAttrs := []otlpKeyValue{stringKV("service.name", e.serviceName)}
+	if e.instanceID != "" {
+		resAttrs = append(resAttrs, stringKV("service.instance.id", e.instanceID))
+	}
+	if e.roles != "" {
+		resAttrs = append(resAttrs, stringKV("yanshi.roles", e.roles))
+	}
 	payload := otlpRequest{
 		ResourceSpans: []otlpResourceSpan{{
 			Resource: otlpResource{
-				Attributes: []otlpKeyValue{stringKV("service.name", e.serviceName)},
+				Attributes: resAttrs,
 			},
 			ScopeSpans: []otlpScopeSpan{{
 				Scope: otlpScope{Name: "github.com/ruipengliu/yanshi/tracing"},
