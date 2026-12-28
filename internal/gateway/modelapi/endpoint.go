@@ -1,6 +1,7 @@
 package modelapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -288,9 +290,15 @@ type chatRequest struct {
 	StreamOptions *struct {
 		IncludeUsage bool `json:"include_usage"`
 	} `json:"stream_options"`
-	MaxTokens           int `json:"max_tokens"`
-	MaxCompletionTokens int `json:"max_completion_tokens"`
-	N                   int `json:"n"`
+	MaxTokens           int             `json:"max_tokens"`
+	MaxCompletionTokens int             `json:"max_completion_tokens"`
+	N                   int             `json:"n"`
+	Temperature         *float64        `json:"temperature,omitempty"`
+	TopP                *float64        `json:"top_p,omitempty"`
+	Stop                json.RawMessage `json:"stop,omitempty"`
+	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
+	ResponseFormat      json.RawMessage `json:"response_format,omitempty"`
+	Seed                *int64          `json:"seed,omitempty"`
 }
 
 type chatMessage struct {
@@ -331,13 +339,44 @@ type chatTool struct {
 	} `json:"function"`
 }
 
+const maxStopSequences = 16
+
 func (r *chatRequest) decode() (*model.Request, error) {
 	if r.N > 1 {
 		return nil, errors.New("n > 1 is not supported")
 	}
-	out := &model.Request{Model: r.Model, MaxTokens: r.MaxCompletionTokens}
+	out := &model.Request{Model: r.Model, MaxTokens: r.MaxCompletionTokens, Seed: r.Seed}
 	if out.MaxTokens == 0 {
 		out.MaxTokens = r.MaxTokens
+	}
+	if r.Temperature != nil {
+		if math.IsNaN(*r.Temperature) || math.IsInf(*r.Temperature, 0) || *r.Temperature < 0 || *r.Temperature > 2 {
+			return nil, errors.New("temperature must be between 0 and 2")
+		}
+		v := *r.Temperature
+		out.Temperature = &v
+	}
+	if r.TopP != nil {
+		if math.IsNaN(*r.TopP) || math.IsInf(*r.TopP, 0) || *r.TopP < 0 || *r.TopP > 1 {
+			return nil, errors.New("top_p must be between 0 and 1")
+		}
+		v := *r.TopP
+		out.TopP = &v
+	}
+	if stop, err := decodeStop(r.Stop); err != nil {
+		return nil, err
+	} else if len(stop) > 0 {
+		out.Stop = stop
+	}
+	if tc, err := decodeToolChoice(r.ToolChoice); err != nil {
+		return nil, err
+	} else if len(tc) > 0 {
+		out.ToolChoice = tc
+	}
+	if rf, err := decodeResponseFormat(r.ResponseFormat); err != nil {
+		return nil, err
+	} else if len(rf) > 0 {
+		out.ResponseFormat = rf
 	}
 	var system []string
 	for i, m := range r.Messages {
@@ -373,6 +412,73 @@ func (r *chatRequest) decode() (*model.Request, error) {
 		out.Tools = append(out.Tools, model.ToolSpec{Name: t.Function.Name, Description: t.Function.Description, InputSchema: t.Function.Parameters})
 	}
 	return out, nil
+}
+
+func decodeStop(raw json.RawMessage) ([]string, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var single string
+	if json.Unmarshal(trimmed, &single) == nil {
+		if single == "" {
+			return nil, errors.New("stop sequence must not be empty")
+		}
+		return []string{single}, nil
+	}
+	var many []string
+	if err := json.Unmarshal(trimmed, &many); err != nil {
+		return nil, errors.New("stop must be a string or an array of strings")
+	}
+	if len(many) > maxStopSequences {
+		return nil, fmt.Errorf("stop supports at most %d sequences", maxStopSequences)
+	}
+	for _, s := range many {
+		if s == "" {
+			return nil, errors.New("stop sequence must not be empty")
+		}
+	}
+	return many, nil
+}
+
+func decodeToolChoice(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var mode string
+	if json.Unmarshal(trimmed, &mode) == nil {
+		switch mode {
+		case "none", "auto", "required":
+			return trimmed, nil
+		default:
+			return nil, errors.New("tool_choice string must be none, auto, or required")
+		}
+	}
+	var obj struct {
+		Type     string `json:"type"`
+		Function *struct {
+			Name string `json:"name"`
+		} `json:"function"`
+	}
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj.Type != "function" || obj.Function == nil || obj.Function.Name == "" {
+		return nil, errors.New("tool_choice must be none/auto/required or a named function selector")
+	}
+	return trimmed, nil
+}
+
+func decodeResponseFormat(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	var obj struct {
+		Type string `json:"type"`
+	}
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj.Type == "" {
+		return nil, errors.New("response_format must be a JSON object with a non-empty type")
+	}
+	return trimmed, nil
 }
 
 func contentBlocks(raw json.RawMessage, allowMedia bool) ([]*v2.ContentBlock, error) {

@@ -16,6 +16,7 @@ from .adapter import (
     DispatchDeadlineError,
     ExecutionDeniedError,
     HTTPExecutionChecker,
+    HTTPJWKSVerifier,
     InvalidBindingError,
     InvalidTokenError,
     JWKSVerifier,
@@ -26,6 +27,14 @@ from .adapter import (
     TokenLifetime,
     compute_data_labels_sha256,
     compute_digest_binding,
+)
+from .adapter_http import AdapterApp
+from .artifacts import (
+    ArtifactClient,
+    ArtifactDownload,
+    ArtifactError,
+    ArtifactIntegrityError,
+    ArtifactMeta,
 )
 from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
 from .jcs import canonicalize_json
@@ -55,8 +64,14 @@ from .tools import (
 from .wire import decode_message, load_json
 
 __all__ = [
+    "AdapterApp",
     "AdapterAuthError",
     "ApprovalExpiredError",
+    "ArtifactClient",
+    "ArtifactDownload",
+    "ArtifactError",
+    "ArtifactIntegrityError",
+    "ArtifactMeta",
     "AsyncOutboxClient",
     "AsyncOutboxConsumer",
     "ControlledDecision",
@@ -67,6 +82,7 @@ __all__ = [
     "DraftStream",
     "ExecutionDeniedError",
     "HTTPExecutionChecker",
+    "HTTPJWKSVerifier",
     "InvalidBindingError",
     "InvalidTokenError",
     "JWKSVerifier",

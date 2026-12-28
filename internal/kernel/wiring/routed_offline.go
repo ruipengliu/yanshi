@@ -10,6 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
+	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
@@ -28,13 +29,11 @@ func (x routedInbox) RemoveSession(ctx context.Context, endUser, sessionID strin
 	return x.r.each(ctx, "Inbox.RemoveSession", func(ctx context.Context, s *Stores) error { return s.Inbox.RemoveSession(ctx, "", sessionID) })
 }
 func (x routedLedger) Prune(before time.Time) error {
-	return x.r.each(context.Background(), "Ledger.Prune", func(ctx context.Context, s *Stores) error {
-		if p, ok := s.Ledger.(interface {
-			PruneContext(context.Context, time.Time) error
-		}); ok {
-			return p.PruneContext(ctx, before)
-		}
-		return s.Ledger.Prune(before)
+	return x.PruneContext(context.Background(), before)
+}
+func (x routedLedger) PruneContext(ctx context.Context, before time.Time) error {
+	return x.r.each(ctx, "Ledger.Prune", func(ctx context.Context, s *Stores) error {
+		return sandbox.PruneWithContext(ctx, s.Ledger, before)
 	})
 }
 func (x routedActivity) ClaimIdle(ctx context.Context, before time.Time, limit int) ([]string, error) {

@@ -98,54 +98,90 @@ func (x routedInbox) Wait(ctx context.Context, endUser, nodeID string, version u
 
 type routedLedger struct{ r *storeRouter }
 
-var _ sandbox.Ledger = routedLedger{}
+var _ sandbox.ContextLedger = routedLedger{}
 
 func (x routedLedger) Get(sessionID, callID string) (*nodesdk.Record, error) {
-	s, err := x.r.pick(context.Background(), shard.SessionData, sessionID)
+	return x.GetContext(context.Background(), sessionID, callID)
+}
+
+func (x routedLedger) GetContext(ctx context.Context, sessionID, callID string) (*nodesdk.Record, error) {
+	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
 	if err != nil {
 		return nil, err
+	}
+	if cl, ok := s.Ledger.(sandbox.ContextLedger); ok {
+		return cl.GetContext(ctx, sessionID, callID)
 	}
 	return s.Ledger.Get(sessionID, callID)
 }
 
 func (x routedLedger) ClaimStarted(sessionID, callID string, rec *nodesdk.Record) (bool, *nodesdk.Record, error) {
-	s, err := x.r.pick(context.Background(), shard.SessionData, sessionID)
+	return x.ClaimStartedContext(context.Background(), sessionID, callID, rec)
+}
+
+func (x routedLedger) ClaimStartedContext(ctx context.Context, sessionID, callID string, rec *nodesdk.Record) (bool, *nodesdk.Record, error) {
+	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
 	if err != nil {
 		return false, nil, err
+	}
+	if cl, ok := s.Ledger.(sandbox.ContextLedger); ok {
+		return cl.ClaimStartedContext(ctx, sessionID, callID, rec)
 	}
 	return s.Ledger.ClaimStarted(sessionID, callID, rec)
 }
 
 func (x routedLedger) CompleteStarted(sessionID, callID string, record *nodesdk.Record) error {
-	s, err := x.r.pick(context.Background(), shard.SessionData, sessionID)
+	return x.CompleteStartedContext(context.Background(), sessionID, callID, record)
+}
+
+func (x routedLedger) CompleteStartedContext(ctx context.Context, sessionID, callID string, record *nodesdk.Record) error {
+	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
 	if err != nil {
 		return err
+	}
+	if cl, ok := s.Ledger.(sandbox.ContextLedger); ok {
+		return cl.CompleteStartedContext(ctx, sessionID, callID, record)
 	}
 	return s.Ledger.CompleteStarted(sessionID, callID, record)
 }
 
 func (x routedLedger) Put(sessionID, callID string, record *nodesdk.Record) error {
-	s, err := x.r.pick(context.Background(), shard.SessionData, sessionID)
+	return x.PutContext(context.Background(), sessionID, callID, record)
+}
+
+func (x routedLedger) PutContext(ctx context.Context, sessionID, callID string, record *nodesdk.Record) error {
+	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
 	if err != nil {
 		return err
+	}
+	if cl, ok := s.Ledger.(sandbox.ContextLedger); ok {
+		return cl.PutContext(ctx, sessionID, callID, record)
 	}
 	return s.Ledger.Put(sessionID, callID, record)
 }
 
 func (x routedLedger) Forget(sessionID string) error {
-	s, err := x.r.pick(context.Background(), shard.SessionData, sessionID)
+	return x.ForgetContext(context.Background(), sessionID)
+}
+
+func (x routedLedger) ForgetContext(ctx context.Context, sessionID string) error {
+	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
 	if err != nil {
 		return err
 	}
-	return s.Ledger.Forget(sessionID)
+	return sandbox.ForgetWithContext(ctx, s.Ledger, sessionID)
 }
 
 func (x routedLedger) HasSession(sessionID string) (bool, error) {
-	s, err := x.r.pick(context.Background(), shard.SessionData, sessionID)
+	return x.HasSessionContext(context.Background(), sessionID)
+}
+
+func (x routedLedger) HasSessionContext(ctx context.Context, sessionID string) (bool, error) {
+	s, err := x.r.pick(ctx, shard.SessionData, sessionID)
 	if err != nil {
 		return false, err
 	}
-	return s.Ledger.HasSession(sessionID)
+	return sandbox.HasSessionWithContext(ctx, s.Ledger, sessionID)
 }
 
 type routedActivity struct{ r *storeRouter }

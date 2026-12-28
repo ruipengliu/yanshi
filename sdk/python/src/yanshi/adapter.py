@@ -262,6 +262,9 @@ class JWKSVerifier:
             parsed[kid] = (JWK(kid=kid, x=x, purpose=purpose, domain=domain), raw_pub)
         return cls(parsed, now=now, approval_max_ttl=approval_max_ttl, execution_max_ttl=execution_max_ttl)
 
+    def _lookup_key(self, kid: str) -> tuple[JWK, bytes] | None:
+        return self._keys.get(kid)
+
     def _verify_jwt(
         self,
         token: str,
@@ -294,11 +297,14 @@ class JWKSVerifier:
         if header.get("alg") != "EdDSA":
             raise InvalidTokenError("unexpected JWT alg")
         kid = header.get("kid")
-        if not _valid_text(kid) or kid not in self._keys:
+        if not _valid_text(kid):
+            raise InvalidTokenError("unknown JWT kid")
+        entry = self._lookup_key(kid)
+        if entry is None:
             raise InvalidTokenError("unknown JWT kid")
         if len(sig) != 64:
             raise InvalidTokenError("invalid Ed25519 signature length")
-        jwk, raw_pub = self._keys[kid]
+        jwk, raw_pub = entry
         if jwk.purpose != expected_purpose or jwk.domain != domain:
             raise InvalidTokenError("JWT key purpose or domain mismatch")
         signing_input = f"{parts[0]}.{parts[1]}".encode("ascii")
@@ -559,8 +565,84 @@ def compute_digest_binding(
     return params_sha, proj_sha
 
 
+class HTTPJWKSVerifier(JWKSVerifier):
+    """JWKS verifier that fetches keys from an HTTP(S) endpoint with TTL caching and unknown-kid refresh."""
+
+    def __init__(
+        self,
+        jwks_url: str,
+        *,
+        now: Callable[[], float] | None = None,
+        timeout: float = 5.0,
+        refresh_interval: float = 300.0,
+        min_refresh_interval: float = 10.0,
+        fetcher: Callable[[str, float], dict[str, Any]] | None = None,
+        approval_max_ttl: int = DEFAULT_APPROVAL_PROOF_MAX_TTL,
+        execution_max_ttl: int = DEFAULT_EXECUTION_PROOF_MAX_TTL,
+    ) -> None:
+        if not jwks_url or not (jwks_url.startswith("https://") or jwks_url.startswith("http://")):
+            raise ValueError("jwks_url must be an http(s) URL")
+        if refresh_interval <= 0 or min_refresh_interval < 0:
+            raise ValueError("refresh intervals must be valid")
+        super().__init__(
+            {},
+            now=now,
+            approval_max_ttl=approval_max_ttl,
+            execution_max_ttl=execution_max_ttl,
+        )
+        self._url = jwks_url
+        self._timeout = float(timeout)
+        self._refresh_interval = float(refresh_interval)
+        self._min_refresh_interval = float(min_refresh_interval)
+        self._fetcher = fetcher or self._default_fetch
+        self._lock = threading.Lock()
+        self._last_refresh = float("-inf")
+
+    @staticmethod
+    def _default_fetch(url: str, timeout: float) -> dict[str, Any]:
+        req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            doc = load_json(resp.read(1 << 20))
+        if not isinstance(doc, dict):
+            raise InvalidTokenError("JWKS response must be a JSON object")
+        return doc
+
+    def refresh(self, *, force: bool = False) -> None:
+        """Fetch and atomically replace cached JWKS keys."""
+        now = self._now()
+        with self._lock:
+            if not force and (now - self._last_refresh) < self._min_refresh_interval:
+                return
+            try:
+                doc = self._fetcher(self._url, self._timeout)
+                parsed = JWKSVerifier.from_jwks(
+                    doc,
+                    now=self._now,
+                    approval_max_ttl=self._approval_max_ttl,
+                    execution_max_ttl=self._execution_max_ttl,
+                )
+            except InvalidTokenError:
+                raise
+            except Exception as exc:
+                raise InvalidTokenError("JWKS refresh failed") from exc
+            self._keys = dict(parsed._keys)
+            self._last_refresh = now
+
+    def _lookup_key(self, kid: str) -> tuple[JWK, bytes] | None:
+        now = self._now()
+        if now - self._last_refresh >= self._refresh_interval:
+            self.refresh(force=True)
+        entry = self._keys.get(kid)
+        if entry is not None:
+            return entry
+        if now - self._last_refresh >= self._min_refresh_interval:
+            self.refresh(force=False)
+            return self._keys.get(kid)
+        return None
+
+
 class ReceiptDeduper(Protocol):
-    """Records consumed execution proof JTIs to block replay within the active TTL window.
+    """Records consumed execution and approval proof JTIs to block replay within the active TTL window.
 
     Implementations must raise ``ReplayConflictError`` or return ``False`` on replay.
     """
@@ -571,9 +653,9 @@ class ReceiptDeduper(Protocol):
 class MemoryReceiptDeduper:
     """Bounded, thread-safe in-memory ``ReceiptDeduper`` for single-process runs and tests.
 
-    Expired entries are evicted on write. If the map reaches ``max_entries`` while all entries
-    are still within their active TTL window, ``claim_execution`` fails closed by raising
-    ``ReplayConflictError``.
+    Tracks both execution proof JTIs and approval proof JTIs independently.
+    Expired entries are evicted on write. If either map reaches ``max_entries`` while all entries
+    are still within their active TTL window, claiming fails closed by raising ``ReplayConflictError``.
     """
 
     def __init__(
@@ -589,23 +671,37 @@ class MemoryReceiptDeduper:
         self._max_entries = int(max_entries)
         self._lock = threading.Lock()
         self._entries: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        self._approvals: OrderedDict[str, tuple[str, float]] = OrderedDict()
 
-    def claim_execution(self, effect_id: str, jti: str) -> bool:
+    def _claim_into(
+        self,
+        table: OrderedDict[str, tuple[str, float]],
+        effect_id: str,
+        jti: str,
+        label: str,
+    ) -> bool:
         if not _valid_text(effect_id, jti):
             raise InvalidTokenError("effect_id and jti are required")
         now = self._now()
         with self._lock:
-            while self._entries:
-                oldest_jti, (_, expires_at) = next(iter(self._entries.items()))
+            while table:
+                oldest_jti, (_, expires_at) = next(iter(table.items()))
                 if now < expires_at:
                     break
-                self._entries.pop(oldest_jti, None)
-            if jti in self._entries:
-                raise ReplayConflictError("execution proof jti replayed")
-            if len(self._entries) >= self._max_entries:
+                table.pop(oldest_jti, None)
+            if jti in table:
+                raise ReplayConflictError(f"{label} proof jti replayed")
+            if len(table) >= self._max_entries:
                 raise ReplayConflictError("receipt deduper capacity exceeded")
-            self._entries[jti] = (effect_id, now + self._window)
+            table[jti] = (effect_id, now + self._window)
             return True
+
+    def claim_execution(self, effect_id: str, jti: str) -> bool:
+        return self._claim_into(self._entries, effect_id, jti, "execution")
+
+    def claim_approval(self, effect_id: str, jti: str) -> bool:
+        """Record a consumed approval proof JTI to block approval replay across deliveries."""
+        return self._claim_into(self._approvals, effect_id, jti, "approval")
 
 
 class ExecutionChecker(Protocol):
@@ -816,6 +912,9 @@ class ProofGuard:
         if checked_at >= valid_until:
             raise DispatchDeadlineError("execution check window elapsed")
         if self._deduper is not None:
+            if approved and approval_jti and hasattr(self._deduper, "claim_approval"):
+                if not self._deduper.claim_approval(req["effectId"], approval_jti):
+                    raise ReplayConflictError("approval proof jti replayed")
             if not self._deduper.claim_execution(req["effectId"], exec_life.jti):
                 raise ReplayConflictError("execution proof jti replayed")
             if self._now() >= valid_until:

@@ -1,0 +1,249 @@
+"""Session-scoped Artifact HTTP client for Yanshi v2 with Fail-Closed SHA-256 verification."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+import hashlib
+import json
+from typing import Any
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+class ArtifactError(RuntimeError):
+    """Base error raised by ``ArtifactClient``."""
+
+
+class ArtifactIntegrityError(ArtifactError):
+    """Raised when downloaded artifact bytes fail SHA-256 verification or lack an authoritative digest."""
+
+
+@dataclass(frozen=True)
+class ArtifactMeta:
+    """Metadata returned by Yanshi's ``/v2/sessions/{id}/artifacts`` and ``/v2/artifacts/{id}/meta`` endpoints."""
+
+    id: str
+    session_id: str
+    name: str
+    mime_type: str
+    size: int
+    sha256: str
+    raw: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ArtifactDownload:
+    """Verified artifact payload downloaded from ``GET /v2/artifacts/{id}``."""
+
+    id: str
+    name: str
+    mime_type: str
+    sha256: str
+    data: bytes
+
+
+class ArtifactClient:
+    """Uploads, lists, inspects, and downloads verified artifacts from a Yanshi gateway."""
+
+    def __init__(
+        self,
+        gateway_url: str,
+        *,
+        token: str = "",
+        timeout: float = 30.0,
+        max_download_bytes: int = 64 << 20,
+    ) -> None:
+        if not gateway_url or not (gateway_url.startswith("https://") or gateway_url.startswith("http://")):
+            raise ValueError("gateway_url must be an http(s) URL")
+        self._base = gateway_url.rstrip("/")
+        self._token = token
+        self._timeout = float(timeout)
+        self._max_download_bytes = int(max_download_bytes)
+
+    def _headers(self, *, token: str | None = None, content_type: str = "", traceparent: str = "") -> dict[str, str]:
+        headers: dict[str, str] = {}
+        auth_tok = self._token if token is None else token
+        if auth_tok:
+            headers["Authorization"] = f"Bearer {auth_tok}"
+        if content_type:
+            headers["Content-Type"] = content_type
+        if traceparent:
+            headers["traceparent"] = traceparent
+        return headers
+
+    def upload(
+        self,
+        session_id: str,
+        name: str,
+        data: bytes,
+        *,
+        mime_type: str = "application/octet-stream",
+        token: str | None = None,
+        traceparent: str = "",
+    ) -> ArtifactMeta:
+        """Upload raw bytes as an immutable artifact bound to ``session_id``."""
+        if not session_id or not name:
+            raise ValueError("session_id and name are required")
+        qs = urllib.parse.urlencode({"name": name})
+        url = f"{self._base}/v2/sessions/{urllib.parse.quote(session_id, safe='')}/artifacts?{qs}"
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers=self._headers(token=token, content_type=mime_type, traceparent=traceparent),
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+                doc = json.loads(resp.read(1 << 20).decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise ArtifactError(f"artifact upload failed with HTTP {exc.code}") from exc
+        except Exception as exc:
+            raise ArtifactError("artifact upload failed") from exc
+        return _parse_meta(doc, default_session=session_id)
+
+    def list_session(
+        self,
+        session_id: str,
+        *,
+        token: str | None = None,
+        traceparent: str = "",
+    ) -> list[ArtifactMeta]:
+        """List artifacts belonging to ``session_id``."""
+        if not session_id:
+            raise ValueError("session_id is required")
+        url = f"{self._base}/v2/sessions/{urllib.parse.quote(session_id, safe='')}/artifacts"
+        req = urllib.request.Request(
+            url,
+            headers=self._headers(token=token, traceparent=traceparent),
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+                doc = json.loads(resp.read(4 << 20).decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise ArtifactError(f"artifact list failed with HTTP {exc.code}") from exc
+        except Exception as exc:
+            raise ArtifactError("artifact list failed") from exc
+        items = doc.get("artifacts", []) if isinstance(doc, dict) else []
+        return [_parse_meta(item, default_session=session_id) for item in items if isinstance(item, dict)]
+
+    def stat(
+        self,
+        artifact_id: str,
+        *,
+        token: str | None = None,
+        traceparent: str = "",
+    ) -> ArtifactMeta:
+        """Fetch metadata for ``artifact_id`` without downloading content."""
+        if not artifact_id:
+            raise ValueError("artifact_id is required")
+        url = f"{self._base}/v2/artifacts/{urllib.parse.quote(artifact_id, safe='')}/meta"
+        req = urllib.request.Request(
+            url,
+            headers=self._headers(token=token, traceparent=traceparent),
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+                doc = json.loads(resp.read(1 << 20).decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise ArtifactError(f"artifact stat failed with HTTP {exc.code}") from exc
+        except Exception as exc:
+            raise ArtifactError("artifact stat failed") from exc
+        return _parse_meta(doc, default_session="")
+
+    def download(
+        self,
+        artifact_id: str,
+        *,
+        expected_sha256: str = "",
+        token: str | None = None,
+        traceparent: str = "",
+    ) -> ArtifactDownload:
+        """Download artifact bytes and fail closed if ``X-Yanshi-Artifact-SHA256`` is missing or mismatches."""
+        if not artifact_id:
+            raise ValueError("artifact_id is required")
+        url = f"{self._base}/v2/artifacts/{urllib.parse.quote(artifact_id, safe='')}"
+        req = urllib.request.Request(
+            url,
+            headers=self._headers(token=token, traceparent=traceparent),
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+                raw = resp.read(self._max_download_bytes + 1)
+                header_sha = str(resp.headers.get("X-Yanshi-Artifact-SHA256", "")).strip().lower()
+                raw_name = str(resp.headers.get("X-Yanshi-Artifact-Name", ""))
+                mime_type = str(resp.headers.get("Content-Type", "application/octet-stream"))
+        except urllib.error.HTTPError as exc:
+            raise ArtifactError(f"artifact download failed with HTTP {exc.code}") from exc
+        except Exception as exc:
+            raise ArtifactError("artifact download failed") from exc
+        if len(raw) > self._max_download_bytes:
+            raise ArtifactError("artifact exceeds max_download_bytes")
+        if len(header_sha) != 64:
+            raise ArtifactIntegrityError("missing or malformed X-Yanshi-Artifact-SHA256 header")
+        actual_sha = hashlib.sha256(raw).hexdigest()
+        if actual_sha != header_sha:
+            raise ArtifactIntegrityError("artifact content sha256 mismatch")
+        if expected_sha256 and actual_sha != expected_sha256.strip().lower():
+            raise ArtifactIntegrityError("artifact sha256 does not match caller expectation")
+        return ArtifactDownload(
+            id=artifact_id,
+            name=urllib.parse.unquote(raw_name),
+            mime_type=mime_type,
+            sha256=actual_sha,
+            data=raw,
+        )
+
+    async def aupload(
+        self,
+        session_id: str,
+        name: str,
+        data: bytes,
+        *,
+        mime_type: str = "application/octet-stream",
+        token: str | None = None,
+        traceparent: str = "",
+    ) -> ArtifactMeta:
+        return await asyncio.to_thread(
+            self.upload,
+            session_id,
+            name,
+            data,
+            mime_type=mime_type,
+            token=token,
+            traceparent=traceparent,
+        )
+
+    async def adownload(
+        self,
+        artifact_id: str,
+        *,
+        expected_sha256: str = "",
+        token: str | None = None,
+        traceparent: str = "",
+    ) -> ArtifactDownload:
+        return await asyncio.to_thread(
+            self.download,
+            artifact_id,
+            expected_sha256=expected_sha256,
+            token=token,
+            traceparent=traceparent,
+        )
+
+
+def _parse_meta(doc: Any, *, default_session: str) -> ArtifactMeta:
+    if not isinstance(doc, dict):
+        raise ArtifactError("artifact metadata must be a JSON object")
+    return ArtifactMeta(
+        id=str(doc.get("id", "")),
+        session_id=str(doc.get("session_id", default_session)),
+        name=str(doc.get("name", "")),
+        mime_type=str(doc.get("mime_type", "")),
+        size=int(doc.get("size", 0)),
+        sha256=str(doc.get("sha256", "")),
+        raw=dict(doc),
+    )

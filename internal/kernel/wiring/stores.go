@@ -264,7 +264,7 @@ func SessionData(s Stores, workspaces sandbox.Workspaces, artifacts *artifact.Se
 		{Name: "work_queue", DeleteSession: s.Queue.Remove},
 		{Name: "model_streams", DeleteSession: s.ModelStreams.DeleteSession},
 		{Name: "sandbox", DeleteSession: workspaces.DeleteSession},
-		{Name: "sandbox_ledger", DeleteSession: func(_ context.Context, sid string) error { return s.Ledger.Forget(sid) }},
+		{Name: "sandbox_ledger", DeleteSession: func(ctx context.Context, sid string) error { return sandbox.ForgetWithContext(ctx, s.Ledger, sid) }},
 		{Name: "snapshots", DeleteSession: s.Snapshots.Delete},
 		{Name: "outbox", DeleteSession: s.Outbox.DeleteSession},
 		{Name: "proposal_receipts", DeleteSession: s.ProposalReceipts.DeleteSession},

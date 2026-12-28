@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,11 +57,51 @@ security:
 func TestServeYAMLRejectsUnknownField(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "bad.yaml")
-	if err := os.WriteFile(cfgPath, []byte("unknown_option: true\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("addr: 127.0.0.1:8080\nunknown_option: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parseServeConfig([]string{"-config", cfgPath}); err == nil {
+	_, err := parseServeConfig([]string{"-config", cfgPath})
+	if err == nil {
 		t.Fatal("expected fail-closed error for unknown YAML field")
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "line 2") || !strings.Contains(msg, "unknown_option") || strings.Contains(msg, "bad.yaml") {
+		t.Fatalf("expected structured line/field error without path echo, got: %s", msg)
+	}
+}
+
+func TestServeYAMLTypeMismatchRedactsSecretAndExpandsEnv(t *testing.T) {
+	dir := t.TempDir()
+	badType := filepath.Join(dir, "type.yaml")
+	secretVal := "super-secret-value-999"
+	if err := os.WriteFile(badType, []byte("workers:\n  count: "+secretVal+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := parseServeConfig([]string{"-config", badType})
+	if err == nil {
+		t.Fatal("expected type mismatch error")
+	}
+	if strings.Contains(err.Error(), secretVal) || strings.Contains(err.Error(), "type.yaml") {
+		t.Fatalf("error leaked raw YAML scalar value or path: %s", err.Error())
+	}
+	if !strings.Contains(err.Error(), "line 2") {
+		t.Fatalf("expected line diagnostic, got: %s", err.Error())
+	}
+
+	envCfg := filepath.Join(dir, "env.yaml")
+	if err := os.WriteFile(envCfg, []byte("addr: \"${YANSHI_TEST_ADDR}\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseServeConfig([]string{"-config", envCfg}); err == nil || !strings.Contains(err.Error(), "YANSHI_TEST_ADDR") {
+		t.Fatalf("expected fail-closed unset env error, got: %v", err)
+	}
+	t.Setenv("YANSHI_TEST_ADDR", "127.0.0.1:19090")
+	cfg, err := parseServeConfig([]string{"-config", envCfg})
+	if err != nil {
+		t.Fatalf("expected env expansion to succeed: %v", err)
+	}
+	if cfg.addr != "127.0.0.1:19090" {
+		t.Fatalf("addr = %q, want 127.0.0.1:19090", cfg.addr)
 	}
 }
 

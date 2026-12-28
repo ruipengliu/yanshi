@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/protobuf/encoding/protojson"
@@ -33,7 +34,10 @@ const (
 )
 
 // ErrAdapterResponse 表示远端适配器返回了缺失或无法解析的响应。
-var ErrAdapterResponse = errors.New("httpadapter: invalid adapter response")
+var (
+	ErrAdapterResponse      = errors.New("httpadapter: invalid adapter response")
+	errUnsupportedMediaType = errors.New("httpadapter: unsupported media type")
+)
 
 // Descriptor 是远端适配器在 /v2/adapter/descriptors 公开的能力声明。
 type Descriptor struct {
@@ -47,11 +51,18 @@ type Descriptor struct {
 
 // Client 通过 HTTP v2 契约调用单个外部效果适配器，强制受控派发。
 type Client struct {
-	adapterID string
-	base      string
-	token     string
-	http      *http.Client
+	adapterID  string
+	base       string
+	token      string
+	http       *http.Client
+	preferJSON atomic.Bool
 }
+
+// SetUseJSON 显式指定请求优先使用 ProtoJSON（application/json）而非二进制 Protobuf。
+func (c *Client) SetUseJSON(v bool) { c.preferJSON.Store(v) }
+
+// UseJSON 报告当前客户端是否使用 ProtoJSON 编码发送请求。
+func (c *Client) UseJSON() bool { return c.preferJSON.Load() }
 
 var (
 	_ effect.AdapterClient           = (*Client)(nil)
@@ -222,12 +233,17 @@ func (c *Client) Cancel(ctx context.Context, row effect.Effect) (*effect.Evidenc
 }
 
 func (c *Client) callProto(ctx context.Context, method string, in, out proto.Message) error {
-	payload, err := proto.Marshal(in)
-	if err != nil {
-		return effect.ErrInvalid
+	useJSON := c.preferJSON.Load()
+	raw, contentType, err := c.sendMessage(ctx, method, in, useJSON)
+	if errors.Is(err, errUnsupportedMediaType) && !useJSON {
+		// 415 表示远端在反序列化/执行业务前即拒绝了媒体类型，可安全切换至 ProtoJSON 重试并记住偏好。
+		c.preferJSON.Store(true)
+		raw, contentType, err = c.sendMessage(ctx, method, in, true)
 	}
-	raw, contentType, err := c.do(ctx, method, "application/x-protobuf", payload)
 	if err != nil {
+		if errors.Is(err, errUnsupportedMediaType) {
+			return ErrAdapterResponse
+		}
 		return err
 	}
 	media, _, _ := mime.ParseMediaType(contentType)
@@ -246,6 +262,25 @@ func (c *Client) callProto(ctx context.Context, method string, in, out proto.Mes
 	return nil
 }
 
+func (c *Client) sendMessage(ctx context.Context, method string, in proto.Message, useJSON bool) ([]byte, string, error) {
+	var (
+		payload     []byte
+		contentType string
+		err         error
+	)
+	if useJSON {
+		payload, err = (protojson.MarshalOptions{}).Marshal(in)
+		contentType = "application/json"
+	} else {
+		payload, err = proto.Marshal(in)
+		contentType = "application/x-protobuf"
+	}
+	if err != nil {
+		return nil, "", effect.ErrInvalid
+	}
+	return c.do(ctx, method, contentType, payload)
+}
+
 func (c *Client) do(ctx context.Context, method, contentType string, body []byte) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+HTTPPrefix+method, bytes.NewReader(body))
 	if err != nil {
@@ -253,6 +288,7 @@ func (c *Client) do(ctx context.Context, method, contentType string, body []byte
 	}
 	req.GetBody = nil
 	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Accept", "application/x-protobuf, application/json")
 	if c.token != "" {
 		req.Header.Set(adapterTokenHeader, c.token)
 	}
@@ -269,6 +305,8 @@ func (c *Client) do(ctx context.Context, method, contentType string, body []byte
 			return nil, "", ErrAdapterResponse
 		}
 		return raw, resp.Header.Get("Content-Type"), nil
+	case http.StatusUnsupportedMediaType:
+		return nil, "", errUnsupportedMediaType
 	case http.StatusUnauthorized:
 		return nil, "", adapter.ErrInvalidToken
 	case http.StatusForbidden:

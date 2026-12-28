@@ -12,6 +12,7 @@ import (
 const usageText = `usage: yanshi <command> [flags]
 
 运行与交互:
+  init [flags]               生成最小可运行的声明式开发脚手架（yanshi.yaml、targets/、businesslines/）
   serve [flags]              启动服务（gateway / worker / sandbox / janitor / adapter，默认全角色）
   chat [flags]               命令行对话客户端（v2 协议）
   node [flags]               模拟电脑上的 HostApp，把共享目录作为 Node 接入
@@ -62,6 +63,8 @@ func main() {
 	case "-h", "--help", "help":
 		_, _ = fmt.Fprintln(os.Stdout, usageText)
 		os.Exit(0)
+	case "init":
+		err = initCmd(os.Args[2:])
 	case "serve":
 		err = serve(os.Args[2:])
 	case "migrate":

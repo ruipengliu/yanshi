@@ -27,6 +27,7 @@ const (
 
 type jwksSource struct {
 	businessLine string
+	issuer       string
 	url          string
 	maxTTL       time.Duration
 }
@@ -43,15 +44,19 @@ type jwkEntry struct {
 	E   string `json:"e,omitempty"`
 }
 
+func validateHTTPSURL(raw, field string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "#\\") {
+		return fmt.Errorf("%s must be a valid HTTPS URL without userinfo or fragment", field)
+	}
+	return nil
+}
+
 func validateJWKSURL(raw string) error {
 	if raw == "" {
 		return nil
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "#\\") {
-		return fmt.Errorf("jwks_url must be a valid HTTPS URL without userinfo or fragment")
-	}
-	return nil
+	return validateHTTPSURL(raw, "jwks_url")
 }
 
 // HasJWKS 报告是否至少有一条业务线配置了远程 JWKS 发现端点。
@@ -182,7 +187,7 @@ func fetchBusinessLineJWKS(ctx context.Context, client *http.Client, src jwksSou
 		if err != nil {
 			return nil, fmt.Errorf("kid %q: %w", entry.Kid, err)
 		}
-		out[entry.Kid] = &verifyKey{businessLine: src.businessLine, alg: alg, pub: pub, maxTTL: src.maxTTL}
+		out[entry.Kid] = &verifyKey{businessLine: src.businessLine, issuer: src.issuer, alg: alg, pub: pub, maxTTL: src.maxTTL}
 	}
 	return out, nil
 }

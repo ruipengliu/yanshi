@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/sandbox"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
@@ -213,7 +214,7 @@ func (j *Janitor) Sweep(ctx context.Context) (result error) {
 			result = errors.Join(result, err)
 		}
 	}
-	err = j.Ledger.Prune(now.Add(-nodesdk.DefaultLedgerRetention))
+	err = sandbox.PruneWithContext(ctx, j.Ledger, now.Add(-nodesdk.DefaultLedgerRetention))
 	return errors.Join(result, err)
 }
 

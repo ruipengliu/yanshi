@@ -241,7 +241,13 @@ type wireRequest struct {
 	Logprobs    bool `json:"logprobs,omitempty"`
 	TopLogprobs int  `json:"top_logprobs,omitempty"`
 	// ReasoningEffort 取自模型 ID 的后缀（SplitEffort）；为空时不发送，由模型按默认方式思考。
-	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	ReasoningEffort string          `json:"reasoning_effort,omitempty"`
+	Temperature     *float64        `json:"temperature,omitempty"`
+	TopP            *float64        `json:"top_p,omitempty"`
+	Stop            []string        `json:"stop,omitempty"`
+	ToolChoice      json.RawMessage `json:"tool_choice,omitempty"`
+	ResponseFormat  json.RawMessage `json:"response_format,omitempty"`
+	Seed            *int64          `json:"seed,omitempty"`
 }
 
 // efforts 是可以写在模型 ID 后缀上的思考强度（OpenAI 与火山方舟的 reasoning_effort 取值）。
@@ -365,7 +371,22 @@ func content(blocks []*v2.ContentBlock, allowMedia bool) any {
 
 func encode(req *model.Request) *wireRequest {
 	id, effort := SplitEffort(req.Model)
-	w := &wireRequest{Model: id, Stream: true, MaxTokens: req.MaxTokens, ReasoningEffort: effort}
+	w := &wireRequest{
+		Model:           id,
+		Stream:          true,
+		MaxTokens:       req.MaxTokens,
+		ReasoningEffort: effort,
+		Temperature:     req.Temperature,
+		TopP:            req.TopP,
+		Stop:            req.Stop,
+		Seed:            req.Seed,
+	}
+	if tc := bytes.TrimSpace(req.ToolChoice); len(tc) > 0 && !bytes.Equal(tc, []byte("null")) {
+		w.ToolChoice = tc
+	}
+	if rf := bytes.TrimSpace(req.ResponseFormat); len(rf) > 0 && !bytes.Equal(rf, []byte("null")) {
+		w.ResponseFormat = rf
+	}
 	w.StreamOptions.IncludeUsage = true
 	if req.TopLogprobs > 0 {
 		w.Logprobs, w.TopLogprobs = true, req.TopLogprobs

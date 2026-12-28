@@ -90,6 +90,9 @@ type Key struct {
 // BusinessLine 是一条业务线的鉴权配置（businesslines/*.yaml）。
 type BusinessLine struct {
 	Name string `yaml:"name"`
+	// Issuer 声明该业务线签发 JWT 所使用的 iss 声明；为空时默认等于 Name，
+	// 非空时支持标准 OIDC HTTPS Issuer URL（例如 https://accounts.example.com），解耦内部业务线名与外部身份提供方标识。
+	Issuer string `yaml:"issuer,omitempty"`
 	// IdentityDomain 声明该业务线所属的 EndUser 身份域：跨业务线的 Memory Grant
 	// 只在声明了相同非空身份域的两条业务线之间创建与生效；为空表示独占，不与任何其他业务线共享。
 	IdentityDomain string `yaml:"identity_domain,omitempty"`
@@ -134,6 +137,9 @@ func LoadDir(dir string) ([]BusinessLine, error) {
 		if err := bl.ClientRoutes.Validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
+		if err := validateIssuer(bl.Issuer); err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
 		if err := validateIdentityDomain(bl.IdentityDomain); err != nil {
 			return nil, fmt.Errorf("%s: %w", f, err)
 		}
@@ -165,6 +171,23 @@ func validateIdentityDomain(domain string) error {
 	return nil
 }
 
+// validateIssuer 校验可选的 OIDC Issuer 声明：为空时默认等于业务线 Name；
+// 若包含 URL scheme（"://"），强制要求为不含 userinfo 或 fragment 的合法 HTTPS URL。
+func validateIssuer(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if strings.ContainsFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return errors.New("issuer must not contain whitespace or control characters")
+	}
+	if strings.Contains(raw, "://") {
+		if err := validateHTTPSURL(raw, "issuer"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // MaxTTLLimit 是任何业务线可配置的 max_ttl 上限：令牌不可吊销，有效期必须短。
 const MaxTTLLimit = 24 * time.Hour
 
@@ -173,6 +196,7 @@ const Leeway = time.Minute
 
 type verifyKey struct {
 	businessLine string
+	issuer       string
 	alg          string
 	pub          any
 	maxTTL       time.Duration
@@ -200,6 +224,9 @@ func NewJWT(audience string, c clock.Clock, lines ...BusinessLine) (*JWT, error)
 		if bl.Name == "" || names[bl.Name] {
 			return nil, fmt.Errorf("auth: business line name %q missing or duplicated", bl.Name)
 		}
+		if err := validateIssuer(bl.Issuer); err != nil {
+			return nil, fmt.Errorf("auth: business line %s: %w", bl.Name, err)
+		}
 		if err := validateIdentityDomain(bl.IdentityDomain); err != nil {
 			return nil, fmt.Errorf("auth: business line %s: %w", bl.Name, err)
 		}
@@ -207,6 +234,10 @@ func NewJWT(audience string, c clock.Clock, lines ...BusinessLine) (*JWT, error)
 			return nil, fmt.Errorf("auth: business line %s: %w", bl.Name, err)
 		}
 		names[bl.Name] = true
+		issuer := bl.Issuer
+		if issuer == "" {
+			issuer = bl.Name
+		}
 		ttl := bl.MaxTTL
 		if ttl == 0 {
 			ttl = time.Hour
@@ -222,10 +253,10 @@ func NewJWT(audience string, c clock.Clock, lines ...BusinessLine) (*JWT, error)
 			if err != nil {
 				return nil, fmt.Errorf("auth: business line %s key %s: %w", bl.Name, k.KID, err)
 			}
-			v.keys[k.KID] = &verifyKey{businessLine: bl.Name, alg: k.Alg, pub: pub, maxTTL: ttl}
+			v.keys[k.KID] = &verifyKey{businessLine: bl.Name, issuer: issuer, alg: k.Alg, pub: pub, maxTTL: ttl}
 		}
 		if bl.JWKSURL != "" {
-			v.jwksLines = append(v.jwksLines, jwksSource{businessLine: bl.Name, url: bl.JWKSURL, maxTTL: ttl})
+			v.jwksLines = append(v.jwksLines, jwksSource{businessLine: bl.Name, issuer: issuer, url: bl.JWKSURL, maxTTL: ttl})
 		}
 	}
 	return v, nil
@@ -295,7 +326,7 @@ func (v *JWT) Verify(token string) (Principal, error) {
 		return Principal{}, fmt.Errorf("%w: %w", ErrUnauthenticated, err)
 	}
 	switch {
-	case c.Issuer != key.businessLine:
+	case c.Issuer != key.issuer:
 		return Principal{}, fmt.Errorf("%w: issuer %q does not own the signing key", ErrUnauthenticated, c.Issuer)
 	case c.IssuedAt == nil:
 		return Principal{}, fmt.Errorf("%w: iat is required", ErrUnauthenticated)

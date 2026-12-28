@@ -251,8 +251,8 @@ func (c *Controller) Step(ctx context.Context) (bool, error) {
 	}
 	prepare.End(tracing.OK)
 	start := c.Clock.Now()
-	// 已核对沙箱 Node 与调用的 Session；每次执行绑定账本，共享持久记录承担接管去重。
-	exec := nodesdk.NewExecutor(BindLedger(c.Ledger, sid), Capabilities(c.Provider, c.Artifacts)...)
+	// 已核对沙箱 Node 与调用的 Session；每次执行绑定账本并透传上下文，共享持久记录承担接管去重。
+	exec := nodesdk.NewExecutor(BindLedgerContext(ctx, c.Ledger, sid), Capabilities(c.Provider, c.Artifacts)...)
 	if c.Clock != nil {
 		exec.Now = c.Clock.Now
 	}
@@ -454,11 +454,11 @@ func (c *Controller) recheckWorkspace(ctx context.Context, id string) (bool, err
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	sid := SessionOf(id)
-	return lifecycle.Recheck(ctx, deletions, sid, func(context.Context) error {
-		// 清理沿用这里的截止时间，账本的 Forget 使用其存储自己的超时。
+	return lifecycle.Recheck(ctx, deletions, sid, func(ctx context.Context) error {
+		// 清理与账本 Forget 统一沿用这里的截止时间。
 		err := c.destroy(ctx, id)
 		if c.Ledger != nil {
-			err = errors.Join(err, c.Ledger.Forget(sid))
+			err = errors.Join(err, ForgetWithContext(ctx, c.Ledger, sid))
 		}
 		return err
 	})

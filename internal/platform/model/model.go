@@ -73,6 +73,13 @@ type Request struct {
 	// MaxTokens > 0 时限制输出的 token 数；TopLogprobs > 0 时要求返回每个输出位置上概率最高的这么多个 token
 	// 及其对数概率（判断用的小模型读首个位置上选项标签的概率）。
 	MaxTokens, TopLogprobs int
+	// 推理控制参数：均为可选，未设置时不向供应商请求体输出对应字段。
+	Temperature    *float64
+	TopP           *float64
+	Stop           []string
+	ToolChoice     json.RawMessage
+	ResponseFormat json.RawMessage
+	Seed           *int64
 }
 
 type Response struct {

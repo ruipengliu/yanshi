@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -139,7 +140,8 @@ type serveYAML struct {
 }
 
 func applyServeYAML(fs *flag.FlagSet, explicit map[string]bool, path string) error {
-	raw, err := os.ReadFile(filepath.Clean(path)) //nolint:gosec // G703: operator-supplied CLI config path
+	clean := filepath.Clean(path)
+	raw, err := os.ReadFile(clean) //nolint:gosec // G703: operator-supplied CLI config path
 	if err != nil {
 		return errors.New("cannot read -config file; check its path and permissions")
 	}
@@ -147,7 +149,7 @@ func applyServeYAML(fs *flag.FlagSet, explicit map[string]bool, path string) err
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
 	dec.KnownFields(true)
 	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
-		return errors.New("invalid -config YAML; check syntax, field names and types")
+		return formatSanitizedYAMLError(err)
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
@@ -158,7 +160,11 @@ func applyServeYAML(fs *flag.FlagSet, explicit map[string]bool, path string) err
 		if v == nil || explicit[name] {
 			return nil
 		}
-		if err := fs.Set(name, *v); err != nil {
+		expanded, err := expandStrictEnv(*v)
+		if err != nil {
+			return fmt.Errorf("invalid -config for -%s: %w", name, err)
+		}
+		if err := fs.Set(name, expanded); err != nil {
 			return fmt.Errorf("invalid -config value for -%s", name)
 		}
 		return nil
@@ -340,4 +346,84 @@ func applyServeYAML(fs *flag.FlagSet, explicit map[string]bool, path string) err
 		}
 	}
 	return nil
+}
+
+var (
+	yamlFieldNotFoundRe = regexp.MustCompile(`^line (\d+): field ([^ ]+) not found in type `)
+	yamlTypeMismatchRe  = regexp.MustCompile(`^line (\d+): cannot unmarshal .+ into (.+)$`)
+	yamlSyntaxLineRe    = regexp.MustCompile(`line (\d+):`)
+	strictEnvNameRe     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+)
+
+// formatSanitizedYAMLError 返回带行号与脱敏字段/类型提示的结构化错误，绝不回显原始值、路径或敏感凭据。
+func formatSanitizedYAMLError(err error) error {
+	var typeErr *yaml.TypeError
+	if errors.As(err, &typeErr) && len(typeErr.Errors) > 0 {
+		parts := make([]string, 0, min(len(typeErr.Errors), 4))
+		for _, msg := range typeErr.Errors {
+			if len(parts) == 4 {
+				parts = append(parts, "...")
+				break
+			}
+			switch {
+			case yamlFieldNotFoundRe.MatchString(msg):
+				m := yamlFieldNotFoundRe.FindStringSubmatch(msg)
+				parts = append(parts, fmt.Sprintf("line %s: unknown field %q", m[1], m[2]))
+			case yamlTypeMismatchRe.MatchString(msg):
+				m := yamlTypeMismatchRe.FindStringSubmatch(msg)
+				parts = append(parts, fmt.Sprintf("line %s: type mismatch (expected %s)", m[1], strings.TrimSpace(m[2])))
+			default:
+				if m := yamlSyntaxLineRe.FindStringSubmatch(msg); len(m) == 2 {
+					parts = append(parts, fmt.Sprintf("line %s: invalid value", m[1]))
+				} else {
+					parts = append(parts, "invalid field or type")
+				}
+			}
+		}
+		return fmt.Errorf("invalid -config YAML: %s", strings.Join(parts, "; "))
+	}
+	if m := yamlSyntaxLineRe.FindStringSubmatch(err.Error()); len(m) == 2 {
+		return fmt.Errorf("invalid -config YAML at line %s: syntax error", m[1])
+	}
+	return errors.New("invalid -config YAML; check syntax, field names and types")
+}
+
+// expandStrictEnv 展开配置字符串中的 ${ENV_VAR} 引用（$$ 转义为字面 $）；
+// 未定义变量或非法变量名一律安全失败，且错误中仅包含变量名，不泄露环境变量值。
+func expandStrictEnv(raw string) (string, error) {
+	if !strings.ContainsRune(raw, '$') {
+		return raw, nil
+	}
+	var out strings.Builder
+	out.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '$' {
+			out.WriteByte(raw[i])
+			continue
+		}
+		if i+1 < len(raw) && raw[i+1] == '$' {
+			out.WriteByte('$')
+			i++
+			continue
+		}
+		if i+1 >= len(raw) || raw[i+1] != '{' {
+			out.WriteByte('$')
+			continue
+		}
+		end := strings.IndexByte(raw[i+2:], '}')
+		if end < 0 {
+			return "", errors.New("unclosed ${ENV_VAR} placeholder")
+		}
+		name := raw[i+2 : i+2+end]
+		if !strictEnvNameRe.MatchString(name) {
+			return "", fmt.Errorf("invalid environment variable name %q", name)
+		}
+		val, ok := os.LookupEnv(name)
+		if !ok {
+			return "", fmt.Errorf("environment variable %s is not set", name)
+		}
+		out.WriteString(val)
+		i += 2 + end
+	}
+	return out.String(), nil
 }

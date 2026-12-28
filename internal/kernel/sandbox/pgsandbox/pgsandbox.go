@@ -17,18 +17,32 @@ import (
 	"github.com/ruipengliu/yanshi/sdk/nodesdk"
 )
 
-// Ledger 由控制器按 Session 绑定给 SDK；SDK 账本不带 context，这里使用后台 context 并设超时。
+// Ledger 由控制器按 Session 绑定给 SDK；优先沿用调用方上下文，无截止时间时附加默认超时。
 type Ledger struct{ Pool *pgxpool.Pool }
 
-var _ sandbox.Ledger = Ledger{}
+var _ sandbox.ContextLedger = Ledger{}
 
 const ledgerTimeout = 10 * time.Second
 
+func withLedgerTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		return context.WithTimeout(context.Background(), ledgerTimeout)
+	}
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, ledgerTimeout)
+}
+
 func (l Ledger) Get(sessionID, callID string) (*nodesdk.Record, error) {
+	return l.GetContext(context.Background(), sessionID, callID)
+}
+
+func (l Ledger) GetContext(ctx context.Context, sessionID, callID string) (*nodesdk.Record, error) {
 	if sessionID == "" {
 		return nil, fmt.Errorf("sandbox ledger: Session is required")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
+	ctx, cancel := withLedgerTimeout(ctx)
 	defer cancel()
 	return scanRecord(l.Pool.QueryRow(ctx, selectRecord, sessionID, callID), sessionID)
 }
@@ -65,10 +79,14 @@ func scanRecord(row pgx.Row, sessionID string) (*nodesdk.Record, error) {
 }
 
 func (l Ledger) Put(sessionID, callID string, r *nodesdk.Record) error {
+	return l.PutContext(context.Background(), sessionID, callID, r)
+}
+
+func (l Ledger) PutContext(ctx context.Context, sessionID, callID string, r *nodesdk.Record) error {
 	if sessionID == "" || r.SessionID != sessionID {
 		return fmt.Errorf("sandbox ledger: session mismatch")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
+	ctx, cancel := withLedgerTimeout(ctx)
 	defer cancel()
 	var result []byte
 	if r.Result != nil {
@@ -116,6 +134,10 @@ func recordArgs(callID string, r *nodesdk.Record, result []byte) ([]any, error) 
 
 // ClaimStarted 只允许同一受控命令推进投递，接管不能重置幂等窗口。
 func (l Ledger) ClaimStarted(sessionID, callID string, r *nodesdk.Record) (bool, *nodesdk.Record, error) {
+	return l.ClaimStartedContext(context.Background(), sessionID, callID, r)
+}
+
+func (l Ledger) ClaimStartedContext(ctx context.Context, sessionID, callID string, r *nodesdk.Record) (bool, *nodesdk.Record, error) {
 	if sessionID == "" || r == nil || r.SessionID != sessionID || r.State != nodesdk.StateStarted || r.EffectID == "" || r.CommandBindingSHA256 == "" || r.FirstStartedAt.IsZero() {
 		return false, nil, nodesdk.ErrControlledRejected
 	}
@@ -123,7 +145,7 @@ func (l Ledger) ClaimStarted(sessionID, callID string, r *nodesdk.Record) (bool,
 	if err != nil {
 		return false, nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
+	ctx, cancel := withLedgerTimeout(ctx)
 	defer cancel()
 	var existing *nodesdk.Record
 	var claimed bool
@@ -159,6 +181,10 @@ func (l Ledger) ClaimStarted(sessionID, callID string, r *nodesdk.Record) (bool,
 
 // CompleteStarted 仅允许当前投递完成记录。删除或接管之后迟到的结果不能重新写入。
 func (l Ledger) CompleteStarted(sessionID, callID string, r *nodesdk.Record) error {
+	return l.CompleteStartedContext(context.Background(), sessionID, callID, r)
+}
+
+func (l Ledger) CompleteStartedContext(ctx context.Context, sessionID, callID string, r *nodesdk.Record) error {
 	if sessionID == "" || r == nil || r.SessionID != sessionID || r.State != nodesdk.StateDone || r.Result == nil || r.Result.CallId != callID || r.FirstStartedAt.IsZero() {
 		return nodesdk.ErrClaimLost
 	}
@@ -170,7 +196,7 @@ func (l Ledger) CompleteStarted(sessionID, callID string, r *nodesdk.Record) err
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
+	ctx, cancel := withLedgerTimeout(ctx)
 	defer cancel()
 	tag, err := l.Pool.Exec(ctx, `UPDATE sandbox_ledger SET state=$3,result=$4,updated_at=$5
         WHERE session_id=$1 AND call_id=$2 AND state=1 AND effect_id=$6 AND dispatch_epoch=$7
@@ -186,14 +212,22 @@ func (l Ledger) CompleteStarted(sessionID, callID string, r *nodesdk.Record) err
 }
 
 func (l Ledger) Forget(sessionID string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
+	return l.ForgetContext(context.Background(), sessionID)
+}
+
+func (l Ledger) ForgetContext(ctx context.Context, sessionID string) error {
+	ctx, cancel := withLedgerTimeout(ctx)
 	defer cancel()
 	_, err := l.Pool.Exec(ctx, `DELETE FROM sandbox_ledger WHERE session_id = $1`, sessionID)
 	return err
 }
 
 func (l Ledger) HasSession(sessionID string) (bool, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), ledgerTimeout)
+	return l.HasSessionContext(context.Background(), sessionID)
+}
+
+func (l Ledger) HasSessionContext(ctx context.Context, sessionID string) (bool, error) {
+	ctx, cancel := withLedgerTimeout(ctx)
 	defer cancel()
 	var exists bool
 	err := l.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sandbox_ledger WHERE session_id = $1)`, sessionID).Scan(&exists)
