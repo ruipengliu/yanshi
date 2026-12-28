@@ -44,7 +44,7 @@ func TestMoveSlotsLateCommit(t *testing.T) {
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		var blocked bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND locktype='transactionid' AND transactionid=pg_current_xact_id()::xid)").Scan(&blocked); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))").Scan(&blocked); err != nil {
 			t.Fatal(err)
 		}
 		if blocked {

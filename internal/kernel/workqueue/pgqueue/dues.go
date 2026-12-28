@@ -28,32 +28,37 @@ func (q *Queue) Horizon() time.Duration { return q.horizon }
 
 // begin 在读取之前取得事务锁；锁语句和后续读取分开，等待者才能看见前任提交的新行。
 // 行锁无法保护两表都暂时没有行的键。哈希碰撞至多串行化无关的键，不影响正确性。
-func (q *Queue) begin(ctx context.Context, sid string) (pgx.Tx, bool, error) {
+func (q *Queue) begin(ctx context.Context, sid string) (context.Context, pgx.Tx, bool, error) {
 	tx, joined, err := pg.Tx(ctx, q.pool)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, false, err
 	}
 	if !joined {
+		if q.table == Sessions {
+			txCtx, tx, err := pg.BeginLockedSessionTx(ctx, q.pool, sid)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			return txCtx, tx, false, nil
+		}
 		tx, err = q.pool.Begin(ctx)
 		if err != nil {
-			return nil, false, err
+			return nil, nil, false, err
 		}
+		return pg.WithTx(ctx, q.pool, tx), tx, false, nil
 	}
 	if q.table == Sessions {
 		if err = pg.LockSession(ctx, q.pool, tx, sid); err != nil {
-			if !joined {
-				_ = tx.Rollback(ctx)
-			}
-			return nil, joined, err
+			return nil, nil, joined, err
 		}
 	}
-	return tx, joined, nil
+	return ctx, tx, joined, nil
 }
 
 // JoinOrBeginEnqueue 为独立入队与日志事务内入队共用同一会话锁边界。
 // joined 为 false 时调用者负责提交或回滚，否则由外层事务负责。
 // work_dues 的恢复已折叠进 Enqueue 与 AppendAndEnqueue 的单条 CTE，不再多发一次往返。
-func (q *Queue) JoinOrBeginEnqueue(ctx context.Context, sid string) (pgx.Tx, bool, error) {
+func (q *Queue) JoinOrBeginEnqueue(ctx context.Context, sid string) (context.Context, pgx.Tx, bool, error) {
 	return q.begin(ctx, sid)
 }
 
@@ -117,14 +122,14 @@ func (q *Queue) Promote(ctx context.Context, before time.Time, limit int) (int, 
 }
 
 func (q *Queue) promote(ctx context.Context, d due, before time.Time) (int, error) {
-	tx, joined, err := q.begin(ctx, d.sid)
+	txCtx, tx, joined, err := q.begin(ctx, d.sid)
 	if err != nil {
 		return 0, err
 	}
 	if !joined {
-		defer func() { _ = tx.Rollback(ctx) }()
+		defer func() { _ = tx.Rollback(txCtx) }()
 	}
-	tag, err := tx.Exec(ctx, `WITH moved AS (
+	tag, err := tx.Exec(txCtx, `WITH moved AS (
 		DELETE FROM work_dues WHERE session_id = $1 AND ord = $2 AND due_at <= $3 RETURNING *)
 		INSERT INTO work_items (session_id, business_line, priority, ord, parked_until, ready_at)
 		SELECT session_id, business_line, priority, ord, due_at, due_at FROM moved`, d.sid, d.ord, before)
@@ -132,7 +137,7 @@ func (q *Queue) promote(ctx context.Context, d due, before time.Time) (int, erro
 		return 0, err
 	}
 	if !joined {
-		if err := tx.Commit(ctx); err != nil {
+		if err := tx.Commit(txCtx); err != nil {
 			return 0, err
 		}
 	}

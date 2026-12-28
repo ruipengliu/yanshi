@@ -33,8 +33,12 @@ func (s *Service) StoreEffectResultArtifact(ctx context.Context, sid, effectID s
 	if s == nil {
 		return "", "", "", ErrExecutionConfiguration
 	}
-	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
-		return "", "", "", err
+	artSvc, hasManagedDeletions := s.Artifacts.(*artifact.Service)
+	sameDeletions := hasManagedDeletions && s.Deletions != nil && artSvc.Deletions == s.Deletions
+	if !sameDeletions || body == nil {
+		if err := s.checkExecutionDeletion(ctx, sid); err != nil {
+			return "", "", "", err
+		}
 	}
 	if s.Artifacts == nil || body == nil {
 		return "", "", "", nil
@@ -53,14 +57,21 @@ func (s *Service) StoreEffectResultArtifact(ctx context.Context, sid, effectID s
 	}
 	meta, err := s.Artifacts.PutImmutable(ctx, sid, fmt.Sprintf("effect-%s-%d.json", effectID, deliveryNo), EffectResultMediaType, compact.Bytes())
 	if err != nil {
+		if sameDeletions && errors.Is(err, artifact.ErrNotFound) {
+			if delErr := s.checkExecutionDeletion(context.WithoutCancel(ctx), sid); delErr != nil {
+				return "", "", "", delErr
+			}
+		}
 		return "", "", "", err
 	}
-	post := context.WithoutCancel(ctx)
-	if delErr := s.checkExecutionDeletion(post, sid); delErr != nil {
-		if errors.Is(delErr, session.ErrGone) {
-			_ = s.Artifacts.DeleteSession(post, sid)
+	if !sameDeletions {
+		post := context.WithoutCancel(ctx)
+		if delErr := s.checkExecutionDeletion(post, sid); delErr != nil {
+			if errors.Is(delErr, session.ErrGone) {
+				_ = s.Artifacts.DeleteSession(post, sid)
+			}
+			return "", "", "", delErr
 		}
-		return "", "", "", delErr
 	}
 	return artifact.URI(meta.ID), meta.SHA256, EffectResultMediaType, nil
 }
@@ -99,24 +110,46 @@ func (s *Service) populateEffectResultViews(ctx context.Context, st *session.Sta
 			}
 			return nil, err
 		}
-		meta, err := s.executionArtifact(ctx, st.SessionID, view.EvidenceRef)
-		if err != nil {
-			if errors.Is(err, artifact.ErrNotFound) || errors.Is(err, ErrInvalid) {
+		limit := min(int64(MaxInlineEffectResultBytes), int64(MaxTotalInlineEffectResultBytes)-usedBytes)
+		var rc io.ReadCloser
+		if opener, ok := s.Artifacts.(interface {
+			OpenMax(context.Context, string, string, int64, string) (*artifact.Meta, io.ReadCloser, error)
+		}); ok {
+			meta, bodyRC, err := opener.OpenMax(ctx, st.SessionID, id, limit, view.EvidenceSha256)
+			if err != nil {
+				if errors.Is(err, artifact.ErrNotFound) || errors.Is(err, ErrInvalid) {
+					continue
+				}
+				return nil, err
+			}
+			if bodyRC == nil || meta == nil || meta.ID != id || meta.SessionID != st.SessionID || meta.Blocked() {
+				if bodyRC != nil {
+					_ = bodyRC.Close()
+				}
 				continue
 			}
-			return nil, err
-		}
-		if (view.EvidenceSha256 != "" && meta.SHA256 != view.EvidenceSha256) ||
-			meta.Size > MaxInlineEffectResultBytes ||
-			usedBytes+meta.Size > MaxTotalInlineEffectResultBytes {
-			continue
-		}
-		_, rc, err := s.Artifacts.Open(ctx, st.SessionID, id)
-		if err != nil {
-			if errors.Is(err, artifact.ErrNotFound) {
+			rc = bodyRC
+		} else {
+			meta, err := s.executionArtifact(ctx, st.SessionID, view.EvidenceRef)
+			if err != nil {
+				if errors.Is(err, artifact.ErrNotFound) || errors.Is(err, ErrInvalid) {
+					continue
+				}
+				return nil, err
+			}
+			if (view.EvidenceSha256 != "" && meta.SHA256 != view.EvidenceSha256) ||
+				meta.Size > MaxInlineEffectResultBytes ||
+				usedBytes+meta.Size > MaxTotalInlineEffectResultBytes {
 				continue
 			}
-			return nil, err
+			var openErr error
+			_, rc, openErr = s.Artifacts.Open(ctx, st.SessionID, id)
+			if openErr != nil {
+				if errors.Is(openErr, artifact.ErrNotFound) {
+					continue
+				}
+				return nil, openErr
+			}
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(rc, MaxInlineEffectResultBytes+1))
 		_ = rc.Close()

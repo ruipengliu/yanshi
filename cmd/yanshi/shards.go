@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -23,16 +24,24 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
-var shardWatchInterval = 5 * time.Second
+var (
+	shardWatchInterval    = 5 * time.Second
+	shardProbeInterval    = time.Second
+	shardMetadataInterval = time.Minute
+)
+
+type shardSnapshot struct {
+	status        shardStatus
+	checkedAt     time.Time
+	metaCheckedAt time.Time
+}
 
 type shardConnection struct {
 	id           int
 	pool, direct *pgxpool.Pool
 	notifier     *pg.Notifier
-	mu           sync.Mutex
-	checked      time.Time
-	refreshing   chan struct{}
-	status       shardStatus
+	refreshMu    sync.Mutex
+	latest       atomic.Pointer[shardSnapshot]
 	verify       func(pg.DatabaseID) bool
 }
 
@@ -144,11 +153,27 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 			if err = migrateOrCheck(ctx, part.pool, false); err != nil {
 				return fail(fmt.Errorf("shard %d SQL migrations unavailable", id))
 			}
+			var ver int
+			_ = part.pool.QueryRow(ctx, `SELECT coalesce(max(version),0) FROM schema_migrations`).Scan(&ver)
+			now := time.Now()
+			part.latest.Store(&shardSnapshot{
+				status:        shardStatus{Shard: id, SQL: true, Migrations: true, Version: ver, Identity: true},
+				checkedAt:     now,
+				metaCheckedAt: now,
+			})
+		} else {
+			part.latest.Store(&shardSnapshot{
+				status:    shardStatus{Shard: id},
+				checkedAt: time.Now(),
+			})
 		}
 		part.notifier = pg.NewNotifier(part.direct, logger).WithShards(notifyShards).WithAuthority(part.pool, part.verify)
 		done := make(chan struct{})
 		stopped = append(stopped, done)
 		go func() { defer close(done); part.notifier.Run(nctx) }()
+		probeDone := make(chan struct{})
+		stopped = append(stopped, probeDone)
+		go func() { defer close(probeDone); part.runProbeLoop(nctx) }()
 		if reachable {
 			ready, stop := context.WithTimeout(ctx, time.Second)
 			ticker := time.NewTicker(10 * time.Millisecond)
@@ -163,14 +188,17 @@ func openShards(ctx context.Context, path string, notifyShards int, migrate bool
 		}
 		parts[id] = wiring.PostgresShard(part.pool, part.notifier, clk, locator, id)
 	}
+	byShard := make(map[int]*shardConnection, len(st.shardConnections))
+	for _, part := range st.shardConnections {
+		byShard[part.id] = part
+	}
 	st.Stores, err = wiring.Sharded(nctx, locator, parts, wiring.ShardOptions{Available: func(ctx context.Context, id int) error {
-		for _, part := range st.shardConnections {
-			if part.id == id {
-				status := part.probe(ctx)
-				if status.SQL && status.Migrations && status.Identity {
-					return nil
-				}
-			}
+		part := byShard[id]
+		if part == nil {
+			return shard.ErrUnavailable
+		}
+		if part.available(ctx) {
+			return nil
 		}
 		return shard.ErrUnavailable
 	}})
@@ -335,57 +363,91 @@ type shardStatus struct {
 	Identity   bool `json:"identity"`
 }
 
-func (p *shardConnection) probe(ctx context.Context) shardStatus {
-	// 刷新只由一个协程负责。过期时所有调用者都可按自己的截止时间退出，
-	// 不持互斥锁等待网络，也不让某个已取消请求污染整个分片的缓存。
-	p.mu.Lock()
-	if time.Since(p.checked) < time.Second {
-		status := p.status
-		p.mu.Unlock()
-		status.Listen = p.notifier != nil && p.notifier.Ready()
-		return status
+func (p *shardConnection) available(ctx context.Context) bool {
+	if snap := p.latest.Load(); snap != nil {
+		return snap.status.SQL && snap.status.Migrations && snap.status.Identity
 	}
-	if p.refreshing == nil {
-		p.refreshing = make(chan struct{})
-		go p.refresh(context.WithoutCancel(ctx))
+	status := p.probe(ctx)
+	return status.SQL && status.Migrations && status.Identity
+}
+
+func (p *shardConnection) runProbeLoop(ctx context.Context) {
+	interval := shardProbeInterval
+	if interval <= 0 {
+		interval = time.Second
 	}
-	done := p.refreshing
-	p.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return shardStatus{Shard: p.id}
-	case <-done:
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if time.Since(p.checked) >= time.Second {
-			return shardStatus{Shard: p.id}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			p.refreshOnce(ctx, false)
 		}
-		return p.status
 	}
 }
 
-func (p *shardConnection) refresh(ctx context.Context) {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+func (p *shardConnection) probe(ctx context.Context) shardStatus {
+	if ctx.Err() != nil {
+		return shardStatus{Shard: p.id}
+	}
+	return p.refreshOnce(ctx, true)
+}
+
+// refreshOnce 执行轻量 Ping 探活；仅在首次未核验、故障恢复或超过 shardMetadataInterval 后复查迁移与库身份。
+// 调用方自带 ctx 且同步返回，不派生脱离生命周期的后台协程，避免 closeAll 关闭连接池后发生竞态。
+func (p *shardConnection) refreshOnce(ctx context.Context, forcePing bool) shardStatus {
+	if ctx.Err() != nil || p.pool == nil {
+		return shardStatus{Shard: p.id}
+	}
+	p.refreshMu.Lock()
+	defer p.refreshMu.Unlock()
+	if ctx.Err() != nil {
+		return shardStatus{Shard: p.id}
+	}
+	prev := p.latest.Load()
+	now := time.Now()
+	if !forcePing && prev != nil && now.Sub(prev.checkedAt) < shardProbeInterval/2 {
+		status := prev.status
+		status.Listen = p.notifier != nil && p.notifier.Ready()
+		return status
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	status := shardStatus{Shard: p.id, Listen: p.notifier != nil && p.notifier.Ready()}
-	status.SQL = p.pool.Ping(ctx) == nil
+	status.SQL = p.pool.Ping(probeCtx) == nil
+	var metaCheckedAt time.Time
 	if status.SQL {
-		pending, err := pg.Pending(ctx, p.pool)
-		status.Migrations = err == nil && len(pending) == 0
-		_ = p.pool.QueryRow(ctx, `SELECT coalesce(max(version),0) FROM schema_migrations`).Scan(&status.Version)
-		sqlID, sqlSchema, err := pg.DatabaseIdentity(ctx, p.pool)
-		directID, directSchema, directErr := pg.DatabaseIdentity(ctx, p.direct)
-		status.Identity = err == nil && directErr == nil && sqlID.Shard == p.id && sqlID == directID && sqlSchema == directSchema
-		if status.Identity {
-			status.Identity = pg.CheckNotificationPools(ctx, p.pool, p.direct) == nil
-		}
-		if status.Identity && p.verify != nil {
-			status.Identity = p.verify(sqlID)
+		needMeta := prev == nil || !prev.status.SQL || !prev.status.Migrations || !prev.status.Identity ||
+			prev.metaCheckedAt.IsZero() || now.Sub(prev.metaCheckedAt) >= shardMetadataInterval
+		if !needMeta {
+			status.Migrations = prev.status.Migrations
+			status.Version = prev.status.Version
+			status.Identity = prev.status.Identity
+			metaCheckedAt = prev.metaCheckedAt
+		} else {
+			pending, err := pg.Pending(probeCtx, p.pool)
+			status.Migrations = err == nil && len(pending) == 0
+			_ = p.pool.QueryRow(probeCtx, `SELECT coalesce(max(version),0) FROM schema_migrations`).Scan(&status.Version)
+			sqlID, sqlSchema, err := pg.DatabaseIdentity(probeCtx, p.pool)
+			directID, directSchema, directErr := pg.DatabaseIdentity(probeCtx, p.direct)
+			status.Identity = err == nil && directErr == nil && sqlID.Shard == p.id && sqlID == directID && sqlSchema == directSchema
+			if status.Identity {
+				status.Identity = pg.CheckNotificationPools(probeCtx, p.pool, p.direct) == nil
+			}
+			if status.Identity && p.verify != nil {
+				status.Identity = p.verify(sqlID)
+			}
+			if status.Migrations && status.Identity {
+				metaCheckedAt = time.Now()
+			}
 		}
 	}
-	p.mu.Lock()
-	p.checked, p.status = time.Now(), status
-	close(p.refreshing)
-	p.refreshing = nil
-	p.mu.Unlock()
+	p.latest.Store(&shardSnapshot{
+		status:        status,
+		checkedAt:     time.Now(),
+		metaCheckedAt: metaCheckedAt,
+	})
+	return status
 }

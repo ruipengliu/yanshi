@@ -61,9 +61,17 @@ func TestUserReadTransactionScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	// 已有事务随后可能写入，仍应先取得与写触发器相同的行锁。
-	if !assigned(pg.WithTx(ctx, pool, tx)) {
-		t.Error("joined read lost the row lock")
+	txCtx := pg.WithTx(ctx, pool, tx)
+	// 已有事务复用共享槽位咨询锁（与写触发器一致），既阻断并发迁槽也不分配额外事务号或 MultiXact。
+	if assigned(txCtx) {
+		t.Error("joined read unnecessarily assigned a transaction ID")
+	}
+	locked, err := pg.UserRow(txCtx, pool, "reader", scanUserValue[bool], `SELECT EXISTS (
+		SELECT FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'
+		AND granted AND mode='ShareLock' AND objsubid=2
+		AND classid::bigint=(2 << 16)+$1::int AND objid='slot_fences'::regclass::oid)`, shard.Hash("reader"))
+	if err != nil || !locked {
+		t.Fatalf("joined read lost the shared slot lock: locked=%t err=%v", locked, err)
 	}
 }
 

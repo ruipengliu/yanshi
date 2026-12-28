@@ -155,6 +155,27 @@ func (s *Service) loadVisible(ctx context.Context, sessionID string) (*session.S
 	return st, nil
 }
 
+// syncVisible 在已知投影锚点有效时走单往返增量同步（含墓碑与围栏核验），避免热路径反复解压整份快照。
+func (s *Service) syncVisible(ctx context.Context, known *session.State) (*session.State, error) {
+	if s.Store == nil || s.Store.Log == nil {
+		return nil, ErrExecutionConfiguration
+	}
+	if known == nil || known.Created == nil || known.Seq == 0 {
+		if known == nil {
+			return nil, ErrNotFound
+		}
+		return s.loadVisible(ctx, known.SessionID)
+	}
+	st, _, err := s.Store.LoadOrSyncReadOnly(ctx, known.LifecycleScope(), known)
+	if err != nil {
+		return nil, err
+	}
+	if !hasSessionAccess(ctx, st) {
+		return nil, fmt.Errorf("%w: session %s", ErrNotFound, st.SessionID)
+	}
+	return st, nil
+}
+
 func hasSessionAccess(ctx context.Context, st *session.State) bool {
 	if st == nil || st.Created == nil {
 		return false

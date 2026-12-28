@@ -78,12 +78,12 @@ var (
 )
 
 func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.Class) error {
-	tx, joined, err := q.JoinOrBeginEnqueue(ctx, sessionID)
+	txCtx, tx, joined, err := q.JoinOrBeginEnqueue(ctx, sessionID)
 	if err != nil {
 		return err
 	}
 	if !joined {
-		defer func() { _ = tx.Rollback(ctx) }()
+		defer func() { _ = tx.Rollback(txCtx) }()
 	}
 	// 通知、到期表撤回与入队在单条 CTE 内原子完成；槽位被围栏冻结时拒绝写入并返回 ErrSlotFenced。
 	var dueCTE, upsert string
@@ -95,25 +95,44 @@ func (q *Queue) Enqueue(ctx context.Context, sessionID string, class workqueue.C
 	} else {
 		upsert = q.UpsertSQL("SELECT $1, $4::text, $5::smallint, $6::timestamptz, NULL::bigint, NULL::bytea FROM fence WHERE NOT fence.fenced")
 	}
-	var fenced bool
-	err = tx.QueryRow(ctx, `
+	var fenced, claimable bool
+	err = tx.QueryRow(txCtx, `
 		WITH fence AS (
 			SELECT ($7::int >= 0 AND EXISTS (SELECT 1 FROM slot_fences WHERE slot = $7 AND state = 'fenced')) AS fenced
 		),
 		`+dueCTE+`
 		up AS (`+upsert+`)
-		SELECT (SELECT fenced FROM fence), (SELECT pg_notify($2, $3) FROM up WHERE up.claimable)`,
+		SELECT (SELECT fenced FROM fence),
+		       coalesce((SELECT claimable FROM up), false),
+		       (SELECT pg_notify($2, $3) FROM up WHERE up.claimable)`,
 		sessionID, q.notifier.Channel(pg.TopicWork, q.table), q.table,
 		class.BusinessLine, int16(class.Priority), q.clock.Now(), pg.SessionSlotArg(sessionID),
-	).Scan(&fenced, nil)
+	).Scan(&fenced, &claimable, nil)
 	if err == nil && fenced {
 		return shard.ErrSlotFenced
 	}
-	if err != nil || joined {
+	if err != nil {
 		return pg.SlotError(err)
 	}
-	return tx.Commit(ctx)
+	if joined {
+		if claimable {
+			pg.OnSessionTxCommit(txCtx, q.pool, func() {
+				q.notifier.SignalLocal(pg.TopicWork, q.table)
+			})
+		}
+		return nil
+	}
+	if err := tx.Commit(txCtx); err != nil {
+		return pg.SlotError(err)
+	}
+	if claimable {
+		q.notifier.SignalLocal(pg.TopicWork, q.table)
+	}
+	return nil
 }
+
+// Table 返回队列对应的 PostgreSQL 表名（同时作为 TopicWork 通知键）。
+func (q *Queue) Table() string { return q.table }
 
 // UsesSessionsTable 报告当前队列是否使用含 work_dues 的 Sessions 主队列表。
 func (q *Queue) UsesSessionsTable() bool { return q.table == Sessions }
@@ -181,6 +200,7 @@ func (q *Queue) plan(minimum workqueue.Priority) queuePlan {
 // 为每个优先级池编译固定查询。通用计划不能估计绑定参数的最低优先级，容易
 // 退化成先读出全部就绪项再排序。只内联 int16 枚举，租户、会话等仍绑定参数。
 // OFFSET 0 将按索引归并与池过滤分开，防止规划器把可选条件推进每个分支。
+// 对候选行按 slot_fences 主键逐行反连接（O(1)），避免多分片下每次认领物化数百条非归属围栏行。
 func (q *Queue) buildPlan(minimum workqueue.Priority) queuePlan {
 	branch := func(condition string) string {
 		return fmt.Sprintf(`(SELECT session_id, business_line, priority, ord FROM work_items
@@ -188,9 +208,7 @@ func (q *Queue) buildPlan(minimum workqueue.Priority) queuePlan {
 			ORDER BY priority DESC, ord)`, condition, int16(minimum))
 	}
 	candidates := q.q(`
-		WITH fenced AS (
-			SELECT slot FROM slot_fences WHERE state <> ''
-		), available AS (
+		WITH available AS (
 			` + branch("NOT leased AND parked_until IS NULL") + `
 			UNION ALL
 			` + branch("NOT leased AND parked_until IS NOT NULL AND parked_until <= $1") + `
@@ -198,11 +216,10 @@ func (q *Queue) buildPlan(minimum workqueue.Priority) queuePlan {
 			` + branch("leased AND lease_expires <= $1") + `
 			ORDER BY priority DESC, ord OFFSET 0
 		), candidates AS (
-            SELECT * FROM available
-            WHERE (coalesce(array_length($2::text[], 1), 0) = 0 OR business_line = ANY ($2))
+			SELECT * FROM available
+			WHERE (coalesce(array_length($2::text[], 1), 0) = 0 OR business_line = ANY ($2))
 			  AND ($3::text = '' OR session_id = $3)
-			  AND (NOT EXISTS (SELECT FROM fenced)
-				   OR NOT EXISTS (SELECT FROM fenced f WHERE f.slot = yanshi_session_slot(session_id)))
+			  AND NOT EXISTS (SELECT 1 FROM slot_fences f WHERE f.slot = yanshi_session_slot(session_id) AND f.state <> '')
 		)`)
 	return queuePlan{
 		claim: candidates + q.q(takeLeaseSQL),
@@ -298,16 +315,16 @@ func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) e
 	if err != nil {
 		return err
 	}
-	tx, joined, err := q.begin(ctx, l.SessionID)
+	txCtx, tx, joined, err := q.begin(ctx, l.SessionID)
 	if err != nil {
 		return err
 	}
 	if !joined {
-		defer func() { _ = tx.Rollback(ctx) }()
+		defer func() { _ = tx.Rollback(txCtx) }()
 	}
 	now := q.clock.Now()
 	if q.table == Sessions && until.After(now.Add(q.horizon)) {
-		tag, err := tx.Exec(ctx, `WITH moved AS (
+		tag, err := tx.Exec(txCtx, `WITH moved AS (
 			DELETE FROM work_items WHERE `+held+` AND NOT dirty RETURNING session_id)
 			INSERT INTO work_dues (session_id, business_line, priority, ord, due_at)
 			SELECT session_id, $5, $6, nextval('work_seq'), $4 FROM moved
@@ -321,7 +338,7 @@ func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) e
 			if joined {
 				return nil
 			}
-			return tx.Commit(ctx)
+			return tx.Commit(txCtx)
 		}
 	}
 	var parkUser string
@@ -329,7 +346,7 @@ func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) e
 		// 远期停放已移出 work_items。近期停放同样释放名额，租约期间的唤醒除外。
 		parkUser = "admission_user = CASE WHEN dirty THEN admission_user END, "
 	}
-	tag, err := tx.Exec(ctx, q.q(`
+	tag, err := tx.Exec(txCtx, q.q(`
 		UPDATE work_items SET `+parkUser+`leased = false, ord = nextval('work_seq'),
 			parked_until = CASE WHEN dirty THEN NULL ELSE $4::timestamptz END,
 			ready_at = CASE WHEN dirty THEN $3 ELSE $4::timestamptz END, dirty = false,
@@ -344,7 +361,7 @@ func (q *Queue) Park(ctx context.Context, l *workqueue.Lease, until time.Time) e
 	if joined {
 		return nil
 	}
-	return tx.Commit(ctx)
+	return tx.Commit(txCtx)
 }
 
 func (q *Queue) Release(ctx context.Context, l *workqueue.Lease, done bool) error {
@@ -409,25 +426,25 @@ func (q *Queue) Depths(ctx context.Context) ([]workqueue.Depth, error) {
 }
 
 func (q *Queue) Remove(ctx context.Context, sessionID string) error {
-	tx, joined, err := q.begin(ctx, sessionID)
+	txCtx, tx, joined, err := q.begin(ctx, sessionID)
 	if err != nil {
 		return err
 	}
 	if !joined {
-		defer func() { _ = tx.Rollback(ctx) }()
+		defer func() { _ = tx.Rollback(txCtx) }()
 	}
-	if _, err := tx.Exec(ctx, q.q(`DELETE FROM work_items WHERE session_id = $1`), sessionID); err != nil {
+	if _, err := tx.Exec(txCtx, q.q(`DELETE FROM work_items WHERE session_id = $1`), sessionID); err != nil {
 		return err
 	}
 	if q.table == Sessions {
-		if _, err := tx.Exec(ctx, `DELETE FROM work_dues WHERE session_id = $1`, sessionID); err != nil {
+		if _, err := tx.Exec(txCtx, `DELETE FROM work_dues WHERE session_id = $1`, sessionID); err != nil {
 			return err
 		}
 	}
 	if joined {
 		return nil
 	}
-	return tx.Commit(ctx)
+	return tx.Commit(txCtx)
 }
 
 func (q *Queue) Peek(ctx context.Context, p workqueue.Pool) (*workqueue.Lease, error) {

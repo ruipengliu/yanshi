@@ -85,10 +85,9 @@ func (s *Store) Load(ctx context.Context, sessionID string) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !visibility.Deleted {
-		if err := s.SnapshotIfDue(ctx, st, baseSeq); err != nil {
-			return nil, err
-		}
+	if !visibility.Deleted && ctx.Err() == nil {
+		// 快照仅是投影加速缓存，写回遇锁竞争或瞬时失败不得阻断读请求。
+		_ = s.SnapshotIfDue(ctx, st, baseSeq)
 	}
 	return st, nil
 }
@@ -123,8 +122,9 @@ func (s *Store) LoadLive(ctx context.Context, sessionID string, deletions lifecy
 			return nil, ErrGone
 		}
 	}
-	if err := s.SnapshotIfDue(ctx, st, baseSeq); err != nil {
-		return nil, err
+	if ctx.Err() == nil {
+		// 快照仅是投影加速缓存，写回遇锁竞争或瞬时失败不得阻断读请求。
+		_ = s.SnapshotIfDue(ctx, st, baseSeq)
 	}
 	return st, nil
 }

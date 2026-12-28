@@ -789,6 +789,25 @@ func (n *Notifier) NoteCommitted(topic Topic, key string, value uint64) {
 	n.mu.Unlock()
 }
 
+// SignalLocal 在事务提交成功后立即唤醒本进程内已订阅 (topic, key) 的等待者（如 TopicWork 空闲 Worker），
+// 并主动触发后台 event_notifications 中继，避免本地提交等待中继轮询周期。
+func (n *Notifier) SignalLocal(topic Topic, key string) {
+	if n == nil || !n.running.Load() {
+		return
+	}
+	select {
+	case n.committed <- struct{}{}:
+	default:
+	}
+	ch := n.Channel(topic, key)
+	k := ch + "\x00" + key
+	n.mu.Lock()
+	if subs := n.subs[k]; len(subs) > 0 {
+		wake(subs, false)
+	}
+	n.mu.Unlock()
+}
+
 // WaitFor 在 check 返回 true 前阻塞：先订阅、等 LISTEN 生效再检查，避免检查与订阅之间的通知丢失；
 // 每次通知、重查与校准时重新检查。
 func (n *Notifier) WaitFor(ctx context.Context, topic Topic, key string, check func(context.Context) (bool, error)) error {

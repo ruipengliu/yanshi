@@ -112,10 +112,10 @@ func (k *Kernel) dispatchReadyEffectWithEvents(ctx context.Context, st *session.
 	case effect.CancelAdapterID:
 		return true, nil, k.Service.DispatchCancelEffect(ctx, sid, effID)
 	case effect.ChildExecutionAdapterID:
-		return true, nil, k.dispatchChildExecutionEffect(ctx, st, row)
+		events, err := k.dispatchChildExecutionEffect(ctx, st, row)
+		return true, events, err
 	default:
-		handled, err := (compositeAdapter{kernel: k}).first(ctx, st, row)
-		return handled, nil, err
+		return (compositeAdapter{kernel: k}).first(ctx, st, row)
 	}
 }
 
@@ -145,13 +145,13 @@ func (k *Kernel) dispatchCustomAdapter(callCtx context.Context, custom effect.Ad
 	return cc.DispatchControlled(callCtx, sent, d)
 }
 
-func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.State, row effect.Effect) error {
+func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.State, row effect.Effect) ([]*v2.Event, error) {
 	if err := k.checkChildDelegationLimits(ctx, st, row.EffectID); err != nil {
-		return err
+		return nil, err
 	}
 	cmd, err := service.ApprovalInputFromEffect(st, row)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var params struct {
 		Target    string   `json:"target"`
@@ -161,16 +161,16 @@ func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.S
 	}
 	if len(row.ParamsJSON) > 0 {
 		if err := json.Unmarshal([]byte(row.ParamsJSON), &params); err != nil {
-			return fmt.Errorf("%w: invalid child_execution params", service.ErrInvalid)
+			return nil, fmt.Errorf("%w: invalid child_execution params", service.ErrInvalid)
 		}
 	}
 	targetID := fallbackStr(params.Target, row.Recipient)
 	task := fallbackStr(params.Task, row.Resource)
 	argsBytes, err := json.Marshal(delegation.Args{Task: task, Context: params.Context, Artifacts: params.Artifacts})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return k.Service.DispatchEffect(ctx, st.SessionID, row.EffectID, service.EffectDispatchAdapter{
+	return k.Service.DispatchEffectWithState(ctx, st, row, service.EffectDispatchAdapter{
 		ID:                 effect.ChildExecutionAdapterID,
 		InitialReconcileAt: row.ReconcileUntil,
 		Command:            cmd,
@@ -206,19 +206,19 @@ func (k *Kernel) dispatchChildExecutionEffect(ctx context.Context, st *session.S
 	}, service.ApprovalProofFromEffect(row))
 }
 
-func (k *Kernel) dispatchCatalogCapabilityEffect(ctx context.Context, st *session.State, row effect.Effect) error {
+func (k *Kernel) dispatchCatalogCapabilityEffect(ctx context.Context, st *session.State, row effect.Effect) ([]*v2.Event, error) {
 	tool, ok, err := k.findCatalogTool(ctx, st, row.CapabilityID, row.CapabilityVersion, row.Recipient)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok || tool.Local == nil {
-		return fmt.Errorf("%w: capability %q has no executable local/MCP provider", service.ErrInvalid, row.CapabilityID)
+		return nil, fmt.Errorf("%w: capability %q has no executable local/MCP provider", service.ErrInvalid, row.CapabilityID)
 	}
 	cmd, err := service.ApprovalInputFromEffect(st, row)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return k.Service.DispatchEffect(ctx, st.SessionID, row.EffectID, service.EffectDispatchAdapter{
+	return k.Service.DispatchEffectWithState(ctx, st, row, service.EffectDispatchAdapter{
 		ID:      effect.CapabilityAdapterID,
 		Command: cmd,
 		Dispatch: func(callCtx context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {

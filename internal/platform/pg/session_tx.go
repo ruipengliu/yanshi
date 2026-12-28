@@ -74,6 +74,25 @@ func LockSession(ctx context.Context, pool *pgxpool.Pool, tx pgx.Tx, sid string)
 	return nil
 }
 
+// BeginLockedSessionTx 以单次往返开启 READ COMMITTED 事务并获取 sid 的统一会话锁，
+// 返回带有已验证 SessionTxState 的事务上下文与事务句柄，由调用方负责提交或回滚。
+func BeginLockedSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string) (context.Context, pgx.Tx, error) {
+	if err := txscope.RequireOutside(ctx); err != nil {
+		return nil, nil, err
+	}
+	begin := "BEGIN ISOLATION LEVEL READ COMMITTED; SELECT yanshi_lock_session('" + sessionLockKey(sid) + "')"
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
+	if err != nil {
+		return nil, nil, err
+	}
+	state := &SessionTxState{
+		ReadCommittedVerified: true,
+		LockedSessions:        map[string]bool{sid: true},
+	}
+	txCtx := context.WithValue(txscope.Bind(ctx, sid), transactionKey{}, transactionScope{pool: pool, tx: tx, state: state})
+	return txCtx, tx, nil
+}
+
 // BeginSessionTx 开启 READ COMMITTED 事务，先获取统一会话顾问锁，
 // 并在事务成功提交后按注册顺序执行 onCommit 回调。
 func BeginSessionTx(ctx context.Context, pool *pgxpool.Pool, sid string, fn func(context.Context, pgx.Tx) error) error {

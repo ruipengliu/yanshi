@@ -13,6 +13,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
@@ -39,26 +40,56 @@ func bindDispatchEpoch(row effect.Effect, command *effect.ApprovalInput) error {
 
 // DispatchEffect 原子提交第一笔派发记录后才把命令交给适配器。
 func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adapter EffectDispatchAdapter, proof effect.ApprovalProof) (err error) {
+	_, err = s.dispatchEffect(ctx, sid, effectID, nil, effect.Effect{}, adapter, proof)
+	return err
+}
+
+// DispatchEffectWithState 复用调用方已加载的会话投影与效果账本行，沿用增量同步路径并在完成后回写最新投影；
+// 若本次连续提交未穿插其他并发事件，同时返回已提交事件供 Worker 免去二次读日志。
+func (s *Service) DispatchEffectWithState(ctx context.Context, knownSt *session.State, knownRow effect.Effect, adapter EffectDispatchAdapter, proof effect.ApprovalProof) ([]*v2.Event, error) {
+	if knownSt == nil {
+		return s.dispatchEffect(ctx, knownRow.SessionID, knownRow.EffectID, nil, effect.Effect{}, adapter, proof)
+	}
+	return s.dispatchEffect(ctx, knownSt.SessionID, knownRow.EffectID, knownSt, knownRow, adapter, proof)
+}
+
+func (s *Service) dispatchEffect(ctx context.Context, sid, effectID string, knownSt *session.State, knownRow effect.Effect, adapter EffectDispatchAdapter, proof effect.ApprovalProof) (_ []*v2.Event, err error) {
 	if err := s.checkExecutionDeletion(ctx, sid); err != nil {
-		return err
+		return nil, err
 	}
 	if adapter.ID == "" || adapter.Dispatch == nil || effectID == "" {
-		return ErrInvalid
+		return nil, ErrInvalid
 	}
 	span := s.Tracer.Start(tracing.EffectDispatch, tracing.Session(sid), tracing.EffectID(effectID))
 	defer func() { span.End(model.TraceOutcome(err)) }()
 	key := effect.Key{SessionID: sid, EffectID: effectID}
 	budgeted := isBudgetedEffect(effectID)
 	if budgeted && (s.Budgets == nil || s.Effects == nil) {
-		return ErrExecutionConfiguration
+		return nil, ErrExecutionConfiguration
 	}
-	st, row, err := s.loadForEffectCheck(ctx, key, !budgeted)
-	if err != nil {
-		return err
-	}
-	if budgeted {
-		if _, err := s.checkEffectBudgetForDispatchWith(ctx, st, row); err != nil {
-			return err
+	var st *session.State
+	var row effect.Effect
+	var startSeq uint64
+	usedKnown := knownSt != nil && knownSt.SessionID == sid && knownSt.Created != nil && knownSt.Seq > 0 && knownRow.Key == key
+	if usedKnown {
+		if s.Store == nil || s.Effects == nil {
+			return nil, ErrExecutionConfiguration
+		}
+		if err := txscope.RequireOutside(ctx); err != nil {
+			if !budgeted {
+				return nil, errors.Join(policy.ErrDenied, err)
+			}
+			return nil, err
+		}
+		if !hasSessionAccess(ctx, knownSt) {
+			return nil, ErrNotFound
+		}
+		st, row = knownSt, knownRow
+		startSeq = knownSt.Seq
+	} else {
+		st, row, err = s.loadForEffectCheck(ctx, key, !budgeted)
+		if err != nil {
+			return nil, err
 		}
 	}
 	command := adapter.Command
@@ -66,12 +97,30 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 	command.RequiredParams = slices.Clone(command.RequiredParams)
 	command.Projection = proto.CloneOf(command.Projection)
 	command.Prepared = proto.CloneOf(command.Prepared)
+	if budgeted {
+		if _, err := s.checkEffectBudgetForDispatchWith(ctx, st, row); err != nil {
+			return nil, err
+		}
+	}
 	checkedAt, err := s.checkEffectDisclosureWith(ctx, st, row, adapter.ID, command, &proof)
+	if errors.Is(err, eventlog.ErrConflict) && usedKnown {
+		// 调用方缓存投影已落后于日志头时回退到权威读取重验一次。
+		st, row, err = s.loadForEffectCheck(ctx, key, !budgeted)
+		if err != nil {
+			return nil, err
+		}
+		if budgeted {
+			if _, err := s.checkEffectBudgetForDispatchWith(ctx, st, row); err != nil {
+				return nil, err
+			}
+		}
+		checkedAt, err = s.checkEffectDisclosureWith(ctx, st, row, adapter.ID, command, &proof)
+	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var sent effect.Effect
-	_, _, err = s.updateExecutionWithState(ctx, sid, st, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	updatedSt, dispatchEvents, err := s.updateExecutionWithState(ctx, sid, st, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		track, ok := st.EffectStates.Lookup(effectID)
 		if st.Closed != nil || track.Dispatched || st.Seq != checkedAt {
 			return session.Decision{}, ErrConflict
@@ -123,26 +172,46 @@ func (s *Service) DispatchEffect(ctx context.Context, sid, effectID string, adap
 		return session.Decision{Events: []*v2.Event{event}}, nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := s.recheckDelivery(ctx, sent, command, &proof); err != nil {
-		return err
+	recheckedSt, err := s.recheckDeliveryWithState(ctx, updatedSt, true, sent, command, &proof)
+	if err != nil {
+		return nil, err
+	}
+	if recheckedSt != nil {
+		updatedSt = recheckedSt
 	}
 	remaining := sent.NextReconcileAt.Sub(s.Store.Clock.Now())
 	if remaining <= 0 {
-		return effect.ErrTransition
+		return nil, effect.ErrTransition
 	}
 	callCtx, cancel := context.WithTimeout(span.Context(ctx), min(remaining, effectCallTimeout))
 	proof.ID = sent.ApprovalProofID
 	ev, callErr := adapter.Dispatch(callCtx, sent, command, proof)
 	cancel()
 	if ev == nil {
-		return callErr
+		if callErr == nil && knownSt != nil && updatedSt != nil {
+			*knownSt = *updatedSt
+			if usedKnown && updatedSt.Seq == startSeq+uint64(len(dispatchEvents)) {
+				return dispatchEvents, nil
+			}
+		}
+		return nil, callErr
 	}
 	if ev.Key != key {
-		return errors.Join(callErr, effect.ErrInvalid)
+		return nil, errors.Join(callErr, effect.ErrInvalid)
 	}
-	return errors.Join(callErr, s.RecordEffectEvidence(context.WithoutCancel(ctx), *ev))
+	finalSt, evidenceEvents, recErr := s.recordEffectEvidenceWithState(context.WithoutCancel(ctx), updatedSt, *ev, nil)
+	if callErr == nil && recErr == nil && knownSt != nil && finalSt != nil {
+		*knownSt = *finalSt
+		combined := make([]*v2.Event, 0, len(dispatchEvents)+len(evidenceEvents))
+		combined = append(combined, dispatchEvents...)
+		combined = append(combined, evidenceEvents...)
+		if usedKnown && finalSt.Seq == startSeq+uint64(len(combined)) {
+			return combined, nil
+		}
+	}
+	return nil, errors.Join(callErr, recErr)
 }
 
 // CancelEffect 先提交取消事实，只有确认未派发才能释放占用。重复请求继续补做对账。
@@ -322,71 +391,96 @@ func (s *Service) authorizeEffectDispatch(ctx context.Context, ledger effect.Eff
 
 // RecheckEffectRetry 绑定这次领取或重投的账本记录，不能用同一键的最新记录替旧投递做授权。
 func (s *Service) RecheckEffectRetry(ctx context.Context, row effect.Effect) error {
-	return s.recheckDelivery(ctx, row, effect.ApprovalInput{}, nil)
+	_, err := s.recheckDeliveryWithState(ctx, nil, false, row, effect.ApprovalInput{}, nil)
+	return err
 }
 
 // 派发标记已经提交，其他效果仍可在交付前追加结果。只有日志向前推进才重读，
 // 每轮重新核对整套权限。账本代次变化、钩子拒绝或实际调用出错都不在这里重试。
-func (s *Service) recheckDelivery(ctx context.Context, sent effect.Effect, command effect.ApprovalInput, proof *effect.ApprovalProof) error {
+func (s *Service) recheckDeliveryWithState(ctx context.Context, known *session.State, freshCommit bool, sent effect.Effect, command effect.ApprovalInput, proof *effect.ApprovalProof) (*session.State, error) {
 	if s.Store == nil || s.Store.Clock == nil || s.Effects == nil {
-		return ErrExecutionConfiguration
+		return nil, ErrExecutionConfiguration
 	}
 	if err := txscope.RequireOutside(ctx); err != nil {
-		return err
+		return nil, err
 	}
 	// 限制一个交付连续占用工作协程的轮次。持续写入时保留已提交的派发记录，交给对账器。
 	const maxChecks = 8
+	st := known
 	for range maxChecks {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
-		st, err := s.loadVisible(ctx, sent.SessionID)
-		if err != nil {
-			return err
-		}
-		if !st.EffectStates.Get(sent.EffectID).Dispatched || !executionSourceRunOpen(st, st.Executions.Get(sent.ExecID)) {
-			return ErrConflict
-		}
-		if err := s.requireDelivery(ctx, sent); err != nil {
-			return err
+		if freshCommit && st != nil {
+			// 刚由本调用方在同一请求内提交 EffectDispatched：跳过钩子前重复全量加载，
+			// 钩子执行后仍强制执行 requireDelivery + checkLiveHead + CheckDispatchApproval 屏障。
+			freshCommit = false
+			if !st.EffectStates.Get(sent.EffectID).Dispatched || !executionSourceRunOpen(st, st.Executions.Get(sent.ExecID)) {
+				return nil, ErrConflict
+			}
+		} else {
+			var err error
+			if st != nil {
+				st, err = s.syncVisible(ctx, st)
+			} else {
+				st, err = s.loadVisible(ctx, sent.SessionID)
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !st.EffectStates.Get(sent.EffectID).Dispatched || !executionSourceRunOpen(st, st.Executions.Get(sent.ExecID)) {
+				return nil, ErrConflict
+			}
+			if err := s.requireDelivery(ctx, sent); err != nil {
+				return nil, err
+			}
 		}
 		var root string
 		if isBudgetedEffect(sent.EffectID) {
+			var err error
 			root, err = s.checkEffectBudgetForDispatchWith(ctx, st, sent)
 			if err != nil {
-				return err
+				return nil, err
 			}
 		}
-		if err := s.checkLiveHead(ctx, st); errors.Is(err, eventlog.ErrConflict) {
-			continue
-		} else if err != nil {
-			return err
+		if !knownFreshHead(st, known) {
+			if err := s.checkLiveHead(ctx, st); errors.Is(err, eventlog.ErrConflict) {
+				known = nil
+				continue
+			} else if err != nil {
+				return nil, err
+			}
 		}
+		known = nil
 		if _, err := s.evaluateEffectDisclosure(ctx, st, sent, sent.AdapterID, command, proof); err != nil {
-			return err
+			return nil, err
 		}
 		// 钩子可能跨过取消、撤权或另一轮投递。账本更新不一定会推进会话日志。
 		if err := s.requireDelivery(ctx, sent); err != nil {
-			return err
+			return nil, err
 		}
 		if root != "" && root != sent.SessionID {
 			if err := s.checkExecutionDeletion(ctx, root); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		if err := s.checkLiveHead(ctx, st); errors.Is(err, eventlog.ErrConflict) {
 			continue
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 		if sent.ApprovalProofID != "" {
 			if err := sent.CheckDispatchApproval(st.Created.GetBusinessLine(), s.KernelKeys); err != nil {
-				return err
+				return nil, err
 			}
 		}
-		return ctx.Err()
+		return st, ctx.Err()
 	}
-	return ErrConflict
+	return nil, ErrConflict
+}
+
+func knownFreshHead(st, initial *session.State) bool {
+	return st != nil && initial != nil && st == initial
 }
 
 func (s *Service) requireDelivery(ctx context.Context, sent effect.Effect) error {

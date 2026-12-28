@@ -41,11 +41,7 @@ func (s *Service) SubmitProposalProto(ctx context.Context, sid string, raw []byt
 }
 
 func (s *Service) SubmitProposal(ctx context.Context, sid string, p *v2.Proposal, mandatory v2.MandatoryValidator) (*v2.SubmitProposalResponse, error) {
-	raw, err := proto.Marshal(p)
-	if err != nil {
-		return nil, err
-	}
-	decoded, err := v2.DecodeProposalProto(raw, mandatory)
+	decoded, err := v2.ValidateProposal(p, mandatory)
 	if err != nil {
 		return nil, err
 	}
@@ -65,11 +61,7 @@ func (s *Service) SubmitProposalWithState(ctx context.Context, st *session.State
 	} else if !hasSessionAccess(ctx, st) {
 		return nil, nil, ErrNotFound
 	}
-	raw, err := proto.Marshal(p)
-	if err != nil {
-		return nil, nil, err
-	}
-	decoded, err := v2.DecodeProposalProto(raw, mandatory)
+	decoded, err := v2.ValidateProposal(p, mandatory)
 	if err != nil {
 		return nil, nil, err
 	}

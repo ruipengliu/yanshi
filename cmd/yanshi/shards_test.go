@@ -164,11 +164,15 @@ func TestShardPoolMetricsReassembly(t *testing.T) {
 }
 
 func TestShardProbeWaitRespectsCancellation(t *testing.T) {
-	p := &shardConnection{id: 7, refreshing: make(chan struct{}), status: shardStatus{SQL: true, Identity: true}}
+	p := &shardConnection{id: 7}
+	p.latest.Store(&shardSnapshot{status: shardStatus{Shard: 7, SQL: true, Migrations: true, Identity: true}})
+	if !p.available(t.Context()) {
+		t.Fatal("available did not reuse cached healthy status")
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if got := p.probe(ctx); got.Shard != 7 || got.SQL || got.Identity {
-		t.Fatalf("expired result reused: %+v", got)
+		t.Fatalf("cancelled probe reused cached result: %+v", got)
 	}
 }
 

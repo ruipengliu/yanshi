@@ -78,14 +78,18 @@ func eventKey(sid string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (l *Log) noteCommitted(ctx context.Context, joined bool, sessionID string, endSeq uint64) {
-	if !joined {
+func (l *Log) noteCommitted(ctx context.Context, joined bool, sessionID string, endSeq uint64, wakeTable string) {
+	notify := func() {
 		l.notifier.NoteCommitted(pg.TopicEvents, eventKey(sessionID), endSeq)
+		if wakeTable != "" {
+			l.notifier.SignalLocal(pg.TopicWork, wakeTable)
+		}
+	}
+	if !joined {
+		notify()
 		return
 	}
-	pg.OnSessionTxCommit(ctx, l.pool, func() {
-		l.notifier.NoteCommitted(pg.TopicEvents, eventKey(sessionID), endSeq)
-	})
+	pg.OnSessionTxCommit(ctx, l.pool, notify)
 }
 
 var _ eventlog.Log = (*Log)(nil)
@@ -142,42 +146,50 @@ func (l *Log) appendBatch(ctx context.Context, a appendBatch) (uint64, error) {
 	if !inline {
 		ip, xp = inputPlan{}, interPlan{}
 	}
+	txCtx := ctx
 	switch {
 	case a.queue != nil:
-		tx, joined, err = a.queue.JoinOrBeginEnqueue(ctx, a.scope.SessionID)
+		txCtx, tx, joined, err = a.queue.JoinOrBeginEnqueue(ctx, a.scope.SessionID)
 	case !inline && !joined:
 		tx, err = l.pool.Begin(ctx)
+		if err == nil {
+			txCtx = pg.WithTx(ctx, l.pool, tx)
+		}
 	}
 	if err != nil {
 		return 0, err
 	}
 	if tx != nil && !joined {
-		defer func() { _ = tx.Rollback(ctx) }()
+		defer func() { _ = tx.Rollback(txCtx) }()
 	}
 	if a.wake.Enabled() {
 		// 此时已持有会话锁。重试先找回原回执，不必排队等待共享的准入名额。
 		// 写入语句仍检查序号和删除屏障。
-		head, err := l.head(pg.WithTx(ctx, l.pool, tx), a.scope.SessionID)
+		head, err := l.head(pg.WithTx(txCtx, l.pool, tx), a.scope.SessionID)
 		if err != nil {
 			return 0, err
 		}
 		if head != a.expected {
 			return 0, eventlog.ErrConflict
 		}
-		if err := a.queue.CheckCapacity(ctx, tx, a.scope.SessionID, a.wake); err != nil {
+		if err := a.queue.CheckCapacity(txCtx, tx, a.scope.SessionID, a.wake); err != nil {
 			return 0, err
 		}
 	}
-	err = l.writeBatch(ctx, tx, a, rows, ip, xp)
+	claimable, err := l.writeBatch(txCtx, tx, a, rows, ip, xp)
 	if err == nil && !inline {
-		err = l.indexAppend(ctx, tx, a.scope.SessionID, a.expected, a.events)
+		err = l.indexAppend(txCtx, tx, a.scope.SessionID, a.expected, a.events)
 	}
 	if err == nil && tx != nil && !joined {
-		err = tx.Commit(ctx)
+		err = tx.Commit(txCtx)
 	}
 	next, err := l.appended(a.scope.SessionID, a.expected, a.events, err)
 	if err == nil {
-		l.noteCommitted(ctx, joined, a.scope.SessionID, next)
+		var wakeTable string
+		if claimable && a.queue != nil {
+			wakeTable = a.queue.Table()
+		}
+		l.noteCommitted(txCtx, joined, a.scope.SessionID, next, wakeTable)
 	}
 	return next, err
 }

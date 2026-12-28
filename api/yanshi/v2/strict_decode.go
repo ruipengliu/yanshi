@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"unicode/utf8"
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -48,6 +49,88 @@ func DecodeProposalJSON(raw []byte, mandatory MandatoryValidator) (*Proposal, er
 // DecodeProposalProto 严格解码 L1 的二进制提案。
 func DecodeProposalProto(raw []byte, mandatory MandatoryValidator) (*Proposal, error) {
 	return decodeProposal(raw, unmarshalContractProto, mandatory)
+}
+
+// ValidateProposal 直接在内存严格核验已构造的 Proposal（拒绝未知字段、未知枚举与非法 UTF-8）并返回独立副本，
+// 与 DecodeProposalProto 保持等价校验语义，避免无意义的 Marshal + Unmarshal 往返开销。
+func ValidateProposal(p *Proposal, mandatory MandatoryValidator) (*Proposal, error) {
+	if p == nil {
+		return nil, &ContractDecodeError{Err: errors.New("proposal requires proposal_id, exec_id and exec_epoch")}
+	}
+	cloned := proto.CloneOf(p)
+	if err := checkContractMessage(cloned.ProtoReflect()); err != nil {
+		return nil, &ContractDecodeError{Err: err}
+	}
+	if err := validateProposal(cloned, mandatory); err != nil {
+		return nil, &ContractDecodeError{Err: err}
+	}
+	return cloned, nil
+}
+
+func checkContractMessage(m protoreflect.Message) error {
+	if !m.IsValid() {
+		return nil
+	}
+	if len(m.GetUnknown()) > 0 {
+		return fmt.Errorf("unknown fields in %s", m.Descriptor().FullName())
+	}
+	var rangeErr error
+	m.Range(func(fd protoreflect.FieldDescriptor, v protoreflect.Value) bool {
+		switch {
+		case fd.IsList():
+			list := v.List()
+			for i := range list.Len() {
+				if err := checkContractValue(fd, list.Get(i)); err != nil {
+					rangeErr = err
+					return false
+				}
+			}
+		case fd.IsMap():
+			kv := fd.MapKey()
+			vv := fd.MapValue()
+			v.Map().Range(func(mk protoreflect.MapKey, mv protoreflect.Value) bool {
+				if kv.Kind() == protoreflect.StringKind && !utf8.ValidString(mk.String()) {
+					rangeErr = fmt.Errorf("invalid UTF-8 in %s", fd.FullName())
+					return false
+				}
+				if err := checkContractValue(vv, mv); err != nil {
+					rangeErr = err
+					return false
+				}
+				return true
+			})
+			if rangeErr != nil {
+				return false
+			}
+		default:
+			if err := checkContractValue(fd, v); err != nil {
+				rangeErr = err
+				return false
+			}
+		}
+		return true
+	})
+	return rangeErr
+}
+
+func checkContractValue(fd protoreflect.FieldDescriptor, v protoreflect.Value) error {
+	switch fd.Kind() {
+	case protoreflect.MessageKind:
+		return checkContractMessage(v.Message())
+	case protoreflect.EnumKind:
+		if fd.Enum().Values().ByNumber(v.Enum()) == nil {
+			return fmt.Errorf("unknown enum value for %s", fd.FullName())
+		}
+	case protoreflect.StringKind:
+		if !utf8.ValidString(v.String()) {
+			return fmt.Errorf("invalid UTF-8 in %s", fd.FullName())
+		}
+	case protoreflect.BoolKind, protoreflect.BytesKind, protoreflect.Uint32Kind, protoreflect.Uint64Kind,
+		protoreflect.Int32Kind, protoreflect.Int64Kind:
+	default:
+		return fmt.Errorf("unsupported field type for %s", fd.FullName())
+	}
+	return nil
 }
 
 // DecodeDecideStreamLineJSON 严格解码 POST /v2/decide 的单行 NDJSON 帧（DraftDelta 或 Proposal）。

@@ -56,6 +56,9 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.Deci
 		if view.GetInlineBody() == nil {
 			continue
 		}
+		if slices.Contains(base.ArtifactRefs, view.GetEvidenceRef()) {
+			continue
+		}
 		checkReq := base
 		checkReq.ArtifactRefs = append(slices.Clip(base.ArtifactRefs), view.GetEvidenceRef())
 		d, err := evaluator.AuthorizeDisclosure(ctx, checkReq)

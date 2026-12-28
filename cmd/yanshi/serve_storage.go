@@ -84,8 +84,17 @@ func openStorage(ctx context.Context, kind, dsn, listenDSN string, notifyShards 
 		})
 		n := pg.NewNotifier(direct, logger).WithShards(notifyShards).WithAuthority(pool, nil)
 		nctx, cancel := context.WithCancel(ctx)
-		go n.Run(nctx)
-		return &storage{Stores: wiring.Postgres(pool, n, clk), pool: pool, notifier: n}, func() { cancel(); unregisterPool(); closeAll() }, nil
+		notifierDone := make(chan struct{})
+		go func() {
+			defer close(notifierDone)
+			n.Run(nctx)
+		}()
+		return &storage{Stores: wiring.Postgres(pool, n, clk), pool: pool, notifier: n}, func() {
+			cancel()
+			unregisterPool()
+			<-notifierDone
+			closeAll()
+		}, nil
 	}
 	return nil, nil, fmt.Errorf("unknown -storage (memory | postgres)")
 }
@@ -123,7 +132,7 @@ func migrateCmd(args []string) error {
 	if *shards != "" {
 		return migrateShards(ctx, *shards)
 	}
-	pool, err := pg.Open(ctx, *dsn, "")
+	pool, err := pg.OpenDirect(ctx, *dsn)
 	if err != nil {
 		return fmt.Errorf("connect postgres: %w", err)
 	}

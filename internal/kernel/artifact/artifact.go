@@ -336,8 +336,34 @@ type countWriter struct{ n int64 }
 
 func (c *countWriter) Write(p []byte) (int, error) { c.n += int64(len(p)); return len(p), nil }
 
+type liveMetaStore interface {
+	CoversDeletions(lifecycle.Deletions) bool
+	GetLive(ctx context.Context, sessionID, id string) (*Meta, error)
+	LookupLive(ctx context.Context, id string) (*Meta, error)
+}
+
+func (s *Service) liveMeta() liveMetaStore {
+	if s.Deletions == nil {
+		return nil
+	}
+	if lm, ok := s.Meta.(liveMetaStore); ok && lm.CoversDeletions(s.Deletions) {
+		return lm
+	}
+	return nil
+}
+
 // Lookup 不打开内容；HTTP 必须先核对 Meta.SessionID 对应的真实 Session。
 func (s *Service) Lookup(ctx context.Context, id string) (*Meta, error) {
+	if lm := s.liveMeta(); lm != nil {
+		m, err := lm.LookupLive(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if m == nil || m.Blocked() || reservedMediaType(m.MimeType) {
+			return nil, ErrNotFound
+		}
+		return m, nil
+	}
 	m, err := s.Meta.Lookup(ctx, id)
 	if err != nil {
 		return nil, err
@@ -354,6 +380,16 @@ func (s *Service) attachment(ctx context.Context, m *Meta) (*Meta, error) {
 
 // CheckSource 仅供来源撤回检查，不授予读取或列举内部工件的权限。
 func (s *Service) CheckSource(ctx context.Context, id string) error {
+	if lm := s.liveMeta(); lm != nil {
+		m, err := lm.LookupLive(ctx, id)
+		if err != nil {
+			return err
+		}
+		if m == nil || m.Blocked() {
+			return ErrNotFound
+		}
+		return nil
+	}
 	m, err := s.Meta.Lookup(ctx, id)
 	if err != nil {
 		return err
@@ -374,6 +410,16 @@ func (s *Service) Stat(ctx context.Context, sessionID, id string) (*Meta, error)
 }
 
 func (s *Service) stat(ctx context.Context, sessionID, id string) (*Meta, error) {
+	if lm := s.liveMeta(); lm != nil {
+		m, err := lm.GetLive(ctx, sessionID, id)
+		if err != nil {
+			return nil, err
+		}
+		if m == nil || m.SessionID != sessionID || m.ID != id || m.Blocked() {
+			return nil, ErrNotFound
+		}
+		return m, nil
+	}
 	m, err := s.Meta.Get(ctx, sessionID, id)
 	if err != nil {
 		return nil, err
@@ -406,8 +452,25 @@ func (s *Service) visible(ctx context.Context, m *Meta) (*Meta, error) {
 }
 
 func (s *Service) Open(ctx context.Context, sessionID, id string) (*Meta, io.ReadCloser, error) {
-	if _, err := s.Stat(ctx, sessionID, id); err != nil {
+	return s.openWithLimit(ctx, sessionID, id, -1, "")
+}
+
+// OpenMax 在单次前置 Stat 中检查体积上限与可选摘要；超出上限或摘要不匹配时不打开底层对象存储并返回 rc == nil。
+// 读后仍复查一次 Stat，保持与 Open 相同的封读与删除屏障语义。
+func (s *Service) OpenMax(ctx context.Context, sessionID, id string, maxBytes int64, wantSHA256 string) (*Meta, io.ReadCloser, error) {
+	return s.openWithLimit(ctx, sessionID, id, maxBytes, wantSHA256)
+}
+
+func (s *Service) openWithLimit(ctx context.Context, sessionID, id string, maxBytes int64, wantSHA256 string) (*Meta, io.ReadCloser, error) {
+	m, err := s.Stat(ctx, sessionID, id)
+	if err != nil {
 		return nil, nil, err
+	}
+	if maxBytes >= 0 && m.Size > maxBytes {
+		return m, nil, nil
+	}
+	if wantSHA256 != "" && m.SHA256 != wantSHA256 {
+		return m, nil, nil
 	}
 	if s.Blobs == nil {
 		return nil, nil, ErrUnavailable
@@ -416,7 +479,7 @@ func (s *Service) Open(ctx context.Context, sessionID, id string) (*Meta, io.Rea
 	if err != nil {
 		return nil, nil, err
 	}
-	m, err := s.Stat(ctx, sessionID, id)
+	m, err = s.Stat(ctx, sessionID, id)
 	if err != nil {
 		_ = rc.Close()
 		return nil, nil, err

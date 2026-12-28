@@ -3,6 +3,7 @@ package wiring
 import (
 	"context"
 
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/capability"
 	"github.com/ruipengliu/yanshi/internal/kernel/effect"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
@@ -13,7 +14,7 @@ import (
 // 两次读取之间可能发生撤权或关闭，不能把预检结果缓存到实际发送阶段。
 type adapterRoute struct {
 	client effect.AdapterClient
-	first  func(context.Context, *session.State, effect.Effect) error
+	first  func(context.Context, *session.State, effect.Effect) ([]*v2.Event, error)
 	reload func(context.Context, effect.Effect) (*session.State, capability.Tool, error)
 	send   func(context.Context, *session.State, capability.Tool, effect.Effect) (*effect.Evidence, error)
 }
@@ -49,25 +50,27 @@ func (k *Kernel) resendTool(ctx context.Context, st *session.State, tool capabil
 	return k.invokeCatalog(ctx, st, tool, e.ExecID, e)
 }
 
-func (c compositeAdapter) first(ctx context.Context, st *session.State, row effect.Effect) (bool, error) {
+func (c compositeAdapter) first(ctx context.Context, st *session.State, row effect.Effect) (bool, []*v2.Event, error) {
 	r := c.route(row.AdapterID)
 	if r.first != nil {
-		return true, r.first(ctx, st, row)
+		events, err := r.first(ctx, st, row)
+		return true, events, err
 	}
 	k := c.kernel
 	if r.client == nil || k.Authority.AdapterCatalog == nil {
-		return false, service.ErrExecutionConfiguration
+		return false, nil, service.ErrExecutionConfiguration
 	}
 	cmd, err := service.ApprovalInputFromEffect(st, row)
 	if err != nil {
-		return true, err
+		return true, nil, err
 	}
-	return true, k.Service.DispatchEffect(ctx, row.SessionID, row.EffectID, service.EffectDispatchAdapter{
+	events, err := k.Service.DispatchEffectWithState(ctx, st, row, service.EffectDispatchAdapter{
 		ID: row.AdapterID, Command: cmd,
 		Dispatch: func(callCtx context.Context, sent effect.Effect, _ effect.ApprovalInput, _ effect.ApprovalProof) (*effect.Evidence, error) {
 			return k.dispatchCustomAdapter(callCtx, r.client, sent)
 		},
 	}, service.ApprovalProofFromEffect(row))
+	return true, events, err
 }
 
 func (c compositeAdapter) checkRetry(ctx context.Context, e effect.Effect) error {

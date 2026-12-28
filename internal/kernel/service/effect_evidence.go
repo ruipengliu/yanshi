@@ -37,7 +37,12 @@ func (s *Service) RecordEffectEvidence(ctx context.Context, ev effect.Evidence) 
 	return s.recordEffectEvidenceWithEvents(ctx, ev, nil)
 }
 
-func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.Evidence, preEvents []*v2.Event) (err error) {
+func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.Evidence, preEvents []*v2.Event) error {
+	_, _, err := s.recordEffectEvidenceWithState(ctx, nil, ev, preEvents)
+	return err
+}
+
+func (s *Service) recordEffectEvidenceWithState(ctx context.Context, knownSt *session.State, ev effect.Evidence, preEvents []*v2.Event) (_ *session.State, _ []*v2.Event, err error) {
 	defer func() {
 		// 对账器按效果错误判断已经清理的认领，同时保留服务调用方原有的错误分类。
 		switch {
@@ -48,12 +53,12 @@ func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.
 		}
 	}()
 	if err := s.checkExecutionDeletion(ctx, ev.SessionID); err != nil {
-		return err
+		return nil, nil, err
 	}
 	span := s.Tracer.Start(tracing.EffectReconcile, tracing.Session(ev.SessionID), tracing.EffectID(ev.EffectID))
 	defer func() { span.End(model.TraceOutcome(err)) }()
 	var budget effectSettlement
-	err = s.updateExecution(ctx, ev.SessionID, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
+	updatedSt, committed, err := s.updateExecutionWithState(ctx, ev.SessionID, knownSt, func(ctx context.Context, stores ExecutionStores, st *session.State) (session.Decision, error) {
 		budget = effectSettlement{}
 		prior := st.EffectStates.Get(ev.EffectID)
 		if !prior.Dispatched {
@@ -131,7 +136,7 @@ func (s *Service) recordEffectEvidenceWithEvents(ctx context.Context, ev effect.
 		return session.Decision{Events: events, Wake: wake}, nil
 	})
 
-	return s.settleEvidence(ctx, &budget, &ev, err)
+	return updatedSt, committed, s.settleEvidence(ctx, &budget, &ev, err)
 }
 
 func effectKnowledge(outcome effect.OutcomeKnowledge) v2.OutcomeKnowledge {

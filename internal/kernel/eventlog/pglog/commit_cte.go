@@ -116,7 +116,7 @@ func (l *Log) planCTE(sessionID string, expectedSeq uint64, events []*v2.Event) 
 	return ip, xp, true
 }
 
-func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows [][]byte, ip inputPlan, xp interPlan) error {
+func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows [][]byte, ip inputPlan, xp interPlan) (bool, error) {
 	sessionID, expectedSeq := batch.scope.SessionID, batch.expected
 	q, wake, envelopes := batch.queue, batch.wake, batch.envelopes
 	var err error
@@ -124,7 +124,7 @@ func (l *Log) writeBatch(ctx context.Context, tx pgx.Tx, batch appendBatch, rows
 	if len(envelopes) > 0 {
 		ob, err = pgoutbox.PrepareBatchArgs(envelopes, l.notifier)
 		if err != nil {
-			return err
+			return false, err
 		}
 	}
 
@@ -297,9 +297,13 @@ ix_bind AS (
 		}
 	}
 
+	claimableExpr := "false"
+	if q != nil {
+		claimableExpr = "coalesce((SELECT claimable FROM up), false)"
+	}
 	sql := "WITH " + ctes + ", notifications AS (INSERT INTO event_notifications (channel,payload) " + signals +
-		") SELECT (SELECT fenced FROM fence), (SELECT deleted FROM fence), n.c FROM n"
-	var fenced, deleted bool
+		") SELECT (SELECT fenced FROM fence), (SELECT deleted FROM fence), n.c, " + claimableExpr + " FROM n"
+	var fenced, deleted, claimable bool
 	var inserted int64
 	queryRow, sendBatch := l.pool.QueryRow, l.pool.SendBatch
 	if tx != nil {
@@ -311,23 +315,23 @@ ix_bind AS (
 		var stmts pgx.Batch
 		pg.QueueSessionLock(&stmts, sessionID)
 		stmts.Queue(sql, b.args...).QueryRow(func(row pgx.Row) error {
-			return row.Scan(&fenced, &deleted, &inserted)
+			return row.Scan(&fenced, &deleted, &inserted, &claimable)
 		})
 		err = sendBatch(ctx, &stmts).Close()
 	} else {
-		err = queryRow(ctx, sql, b.args...).Scan(&fenced, &deleted, &inserted)
+		err = queryRow(ctx, sql, b.args...).Scan(&fenced, &deleted, &inserted, &claimable)
 	}
 	if err == nil && fenced {
-		return shard.ErrSlotFenced
+		return false, shard.ErrSlotFenced
 	}
 	if err == nil && deleted {
-		return eventlog.ErrGone
+		return false, eventlog.ErrGone
 	}
 	if err == nil && inserted == 0 {
-		return eventlog.ErrConflict
+		return false, eventlog.ErrConflict
 	}
 	if err == nil && locked {
 		l.markLive(ctx, sessionID)
 	}
-	return err
+	return claimable, err
 }

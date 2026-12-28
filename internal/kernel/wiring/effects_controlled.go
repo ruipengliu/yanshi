@@ -37,24 +37,24 @@ func (k *Kernel) configureControlledSandbox(c *sandbox.Controller) {
 	}
 }
 
-func (k *Kernel) dispatchReceiverEffect(ctx context.Context, st *session.State, row effect.Effect) error {
+func (k *Kernel) dispatchReceiverEffect(ctx context.Context, st *session.State, row effect.Effect) ([]*v2.Event, error) {
 	cmd, err := service.ApprovalInputFromEffect(st, row)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	tool, ok, err := k.findCatalogTool(ctx, st, row.CapabilityID, row.CapabilityVersion, row.Recipient)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !ok {
-		return fmt.Errorf("%w: capability_unavailable %q", service.ErrInvalid, row.CapabilityID)
+		return nil, fmt.Errorf("%w: capability_unavailable %q", service.ErrInvalid, row.CapabilityID)
 	}
 	reconcileAt := row.ReconcileUntil
 	if row.IdempotencyMode == v2.IdempotencyMode_IDEMPOTENCY_MODE_KEYED_RETRY {
 		// 使用服务端首次对账间隔，避免等到重投窗口已关闭才认领。
 		reconcileAt = time.Time{}
 	}
-	return k.Service.DispatchEffect(ctx, st.SessionID, row.EffectID, service.EffectDispatchAdapter{
+	return k.Service.DispatchEffectWithState(ctx, st, row, service.EffectDispatchAdapter{
 		ID:                 row.AdapterID,
 		InitialReconcileAt: reconcileAt,
 		Command:            cmd,

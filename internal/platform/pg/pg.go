@@ -73,12 +73,20 @@ func writerConfig(dsn string, direct bool) (*pgxpool.Config, error) {
 	return cfg, nil
 }
 
+func setDefaultParam(params map[string]string, key, value string) {
+	if _, ok := params[key]; !ok {
+		params[key] = value
+	}
+}
+
 // Open 创建连接池；schema 非空时所有连接使用该 schema（测试隔离用）。
 func Open(ctx context.Context, dsn, schema string) (*pgxpool.Pool, error) {
 	cfg, err := writerConfig(dsn, false)
 	if err != nil {
 		return nil, err
 	}
+	setDefaultParam(cfg.ConnConfig.RuntimeParams, "statement_timeout", "30000")
+	setDefaultParam(cfg.ConnConfig.RuntimeParams, "lock_timeout", "5000")
 	if schema != "" {
 		// public 在后，跨 schema 共享的对象与扩展位于 public。
 		cfg.ConnConfig.RuntimeParams["search_path"] = pgx.Identifier{schema}.Sanitize() + ", public"
@@ -124,8 +132,8 @@ func OpenShard(ctx context.Context, dsn string, direct bool) (*pgxpool.Pool, err
 	}
 	cfg.ConnConfig.ConnectTimeout = time.Second
 	if !direct {
-		cfg.ConnConfig.RuntimeParams["statement_timeout"] = "2000"
-		cfg.ConnConfig.RuntimeParams["lock_timeout"] = "1000"
+		setDefaultParam(cfg.ConnConfig.RuntimeParams, "statement_timeout", "2000")
+		setDefaultParam(cfg.ConnConfig.RuntimeParams, "lock_timeout", "1000")
 	}
 	return newPool(ctx, cfg)
 }

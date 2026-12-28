@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/artifact"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle/pglifecycle"
 	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 )
@@ -21,6 +23,16 @@ type Meta struct {
 }
 
 var _ artifact.MetaStore = Meta{}
+
+// CoversDeletions 报告 artifacts 与 session_tombstones 是否共用同一物理连接池，
+// 允许 GetLive/LookupLive 在单次查询内合并墓碑核验（SelectPool 仍继续执行分片槽位校验）。
+func (s Meta) CoversDeletions(deletions lifecycle.Deletions) bool {
+	if s.Pool == nil {
+		return false
+	}
+	d, ok := deletions.(pglifecycle.Deletions)
+	return ok && d.Pool == s.Pool
+}
 
 func (s Meta) Create(ctx context.Context, m *artifact.Meta) error {
 	pool, err := pg.SelectPool(s.Select, s.Pool, shard.Target{Kind: shard.SessionData, Key: m.SessionID})
@@ -95,6 +107,23 @@ func (s Meta) Lookup(ctx context.Context, id string) (*artifact.Meta, error) {
 	return m, err
 }
 
+func (s Meta) LookupLive(ctx context.Context, id string) (*artifact.Meta, error) {
+	pool, err := pg.SelectPool(s.Select, s.Pool, shard.Target{Kind: shard.Object, Key: id})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := query(ctx, pool, `SELECT `+cols+` FROM artifacts a
+		WHERE a.id = $1 AND NOT EXISTS (SELECT 1 FROM session_tombstones t WHERE t.session_id = a.session_id)`, id)
+	if err != nil {
+		return nil, err
+	}
+	m, err := pgx.CollectExactlyOneRow(rows, scan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, artifact.ErrNotFound
+	}
+	return m, err
+}
+
 func (s Meta) List(ctx context.Context, sessionID string) ([]*artifact.Meta, error) {
 	pool, err := pg.SelectPool(s.Select, s.Pool, shard.Target{Kind: shard.SessionData, Key: sessionID})
 	if err != nil {
@@ -126,6 +155,24 @@ func (s Meta) Get(ctx context.Context, sessionID, id string) (*artifact.Meta, er
 		return nil, err
 	}
 	rows, err := query(ctx, pool, `SELECT `+cols+` FROM artifacts WHERE id = $1 AND session_id = $2`, id, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	m, err := pgx.CollectExactlyOneRow(rows, scan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, artifact.ErrNotFound
+	}
+	return m, err
+}
+
+func (s Meta) GetLive(ctx context.Context, sessionID, id string) (*artifact.Meta, error) {
+	pool, err := pg.SelectPool(s.Select, s.Pool, shard.Target{Kind: shard.SessionData, Key: sessionID})
+	if err != nil {
+		return nil, err
+	}
+	rows, err := query(ctx, pool, `SELECT `+cols+` FROM artifacts
+		WHERE id = $1 AND session_id = $2
+		  AND NOT EXISTS (SELECT 1 FROM session_tombstones WHERE session_id = $2)`, id, sessionID)
 	if err != nil {
 		return nil, err
 	}
