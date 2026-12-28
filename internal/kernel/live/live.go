@@ -57,13 +57,37 @@ func (d Delta) Cancellation() *v2.StreamCancelled {
 	return &v2.StreamCancelled{StreamId: d.StreamKey(), Generation: d.Generation, CancelId: d.CancelID, Reason: d.CancelReason}
 }
 
-func (d Delta) Cancel(reason string) Delta {
-	d.Text, d.Reasoning, d.Snapshot, d.End, d.ChunkSeq = "", "", false, false, 0
+// CancelTarget 只保留重建取消帧所需的定位信息，不引用正文、推理内容或已有的取消原因。
+type CancelTarget struct {
+	SessionID, ExecID, StreamID     string
+	ExecEpoch, AfterSeq, Generation uint64
+	Source                          string
+	Disconnected                    bool
+}
+
+func (d Delta) CancelTarget() CancelTarget {
+	return CancelTarget{
+		SessionID: d.SessionID, ExecID: d.ExecID, StreamID: d.StreamID,
+		ExecEpoch: d.ExecEpoch, AfterSeq: d.AfterSeq, Generation: d.Generation,
+		Source: d.Source, Disconnected: d.Disconnected,
+	}
+}
+
+func (c CancelTarget) Cancel(reason string) Delta {
+	d := Delta{
+		SessionID: c.SessionID, ExecID: c.ExecID, StreamID: c.StreamID,
+		ExecEpoch: c.ExecEpoch, AfterSeq: c.AfterSeq, Generation: c.Generation,
+		Source: c.Source, Disconnected: c.Disconnected,
+	}
 	d.CancelID = d.StreamKey() + "/" + strconv.FormatUint(d.Generation, 10)
 	d.CancelReason = reason
 	started := time.Now()
 	d.CancelStarted = &started
 	return d
+}
+
+func (d Delta) Cancel(reason string) Delta {
+	return d.CancelTarget().Cancel(reason)
 }
 
 func (d Delta) Proto() *v2.LiveDelta {

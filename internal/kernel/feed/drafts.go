@@ -1,6 +1,9 @@
 package feed
 
 import (
+	"slices"
+	"strings"
+
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
@@ -8,7 +11,8 @@ import (
 
 // drafts 由订阅写口独占。提交日志和易失增量走两条队列，日志决定草稿何时失效。
 type drafts struct {
-	initial *session.State
+	through uint64 // 订阅时投影已包含的最后一条事件，补读旧日志不能重置草稿
+	initial []draftSeed
 	queue   <-chan live.Delta
 	emit    func(live.Delta) error
 	outputs map[string]*output
@@ -16,12 +20,52 @@ type drafts struct {
 	pending *live.Delta
 }
 
+// 订阅只需记住各执行的代次和输出限制，不应延长整个会话投影的生命周期。
+type draftFence struct {
+	epoch   uint64
+	blocked bool
+}
+
+type draftSeed struct {
+	id    string
+	fence draftFence
+}
+
+func newDrafts(st *session.State, queue <-chan live.Delta) drafts {
+	// All 按执行编号升序遍历。首次收到该流的消息时二分查找，才分配可变状态。
+	initial := make([]draftSeed, 0, st.Executions.Len())
+	for id, exec := range st.Executions.All {
+		fence := draftFence{
+			epoch:   exec.ExecEpoch,
+			blocked: exec.Status.Terminal() || exec.Status == session.ExecutionWaiting,
+		}
+		initial = append(initial, draftSeed{id: id, fence: fence})
+	}
+	return drafts{
+		through: st.Seq,
+		initial: initial,
+		closed:  st.Closed != nil,
+		queue:   queue,
+		outputs: make(map[string]*output),
+	}
+}
+
 type output struct {
-	gate     live.Gate
-	last     live.Delta
-	epoch    uint64
-	terminal bool
-	settled  uint64 // 已提交或被审核拦截的正文水位，同一 Execution epoch 内可有多轮
+	draftFence
+	gate    live.Gate
+	last    *live.CancelTarget // 只为可重建取消标识的草稿保留无正文的帧头
+	settled uint64             // 已提交或被审核拦截的正文水位，同一 Execution epoch 内可有多轮
+}
+
+func (f *output) remember(d live.Delta) {
+	if d.Generation == 0 || d.End {
+		f.last = nil
+		return
+	}
+	if f.last == nil {
+		f.last = new(live.CancelTarget)
+	}
+	*f.last = d.CancelTarget()
 }
 
 func (ds *drafts) lookup(run string) *output {
@@ -29,8 +73,10 @@ func (ds *drafts) lookup(run string) *output {
 		return f
 	}
 	f := &output{}
-	if r := ds.initial.Executions.Get(run); r != nil {
-		f.epoch, f.terminal = r.ExecEpoch, r.Status.Terminal() || r.Status == session.ExecutionWaiting
+	if i, ok := slices.BinarySearchFunc(ds.initial, run, func(entry draftSeed, id string) int {
+		return strings.Compare(entry.id, id)
+	}); ok {
+		f.draftFence = ds.initial[i].fence
 	}
 	ds.outputs[run] = f
 	return f
@@ -38,22 +84,21 @@ func (ds *drafts) lookup(run string) *output {
 
 func (ds *drafts) write(d live.Delta) error {
 	f := ds.lookup(d.StreamKey())
-	if d.CancelID == "" && (ds.closed || f.terminal || d.ExecEpoch < f.epoch || d.AfterSeq < f.settled) {
+	if d.CancelID == "" && (ds.closed || f.blocked || d.ExecEpoch < f.epoch || d.AfterSeq < f.settled) {
 		return nil
 	}
 	if !f.gate.Accept(d) {
 		return nil
 	}
 	if d.CancelID == "" {
-		f.last = d
-		f.last.Text, f.last.Reasoning = "", ""
+		f.remember(d)
 	}
 	return ds.emit(d)
 }
 
 // 日志先于 peer 到达时，重建相同的取消标识。Gate 会去重。
 func (ds *drafts) cancel(f *output, seq uint64, reason string) error {
-	if f.last.Generation == 0 || f.last.End || f.last.AfterSeq >= seq {
+	if f.last == nil || f.last.AfterSeq >= seq {
 		return nil
 	}
 	return ds.write(f.last.Cancel(reason))
@@ -61,21 +106,21 @@ func (ds *drafts) cancel(f *output, seq uint64, reason string) error {
 
 func (ds *drafts) before(e *v2.Event) error {
 	seq := e.GetSeq()
-	if seq <= ds.initial.Seq {
+	if seq <= ds.through {
 		return nil
 	}
 	switch p := e.GetPayload().(type) {
 	case *v2.Event_ExecutionStarted:
 		m := p.ExecutionStarted
 		f := ds.lookup(m.GetExecId())
-		f.epoch, f.terminal = m.GetExecEpoch(), false
-		if f.last.ExecEpoch < f.epoch {
+		f.epoch, f.blocked = m.GetExecEpoch(), false
+		if f.last != nil && f.last.ExecEpoch < f.epoch {
 			return ds.cancel(f, seq, "interrupted")
 		}
 	case *v2.Event_ExecutionSuspended:
 		m := p.ExecutionSuspended
 		f := ds.lookup(m.GetExecId())
-		f.terminal = true
+		f.blocked = true
 		if m.GetReason() == "moderation" {
 			return ds.cancel(f, seq, "moderation")
 		}
@@ -99,11 +144,11 @@ func (ds *drafts) before(e *v2.Event) error {
 			if err := ds.finish(m.GetExecId(), m.GetExecEpoch(), seq); err != nil {
 				return err
 			}
-			ds.lookup(m.GetExecId()).terminal = true
+			ds.lookup(m.GetExecId()).blocked = true
 		}
 	case *v2.Event_ExecutionInterrupted:
 		f := ds.lookup(p.ExecutionInterrupted.GetExecId())
-		f.terminal = true
+		f.blocked = true
 		return ds.cancel(f, seq, "interrupted")
 	case *v2.Event_SessionClosed:
 		ds.closed = true
@@ -133,8 +178,8 @@ func (ds *drafts) finish(execID string, execEpoch uint64, seq uint64) error {
 	}
 	f := ds.lookup(execID)
 	f.settled = seq
-	if f.last.AfterSeq < seq {
-		f.last = live.Delta{}
+	if f.last != nil && f.last.AfterSeq < seq {
+		f.last = nil
 	}
 	return nil
 }

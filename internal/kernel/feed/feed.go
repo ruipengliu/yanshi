@@ -176,7 +176,7 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 		}
 		return stopped()
 	}
-	ds := drafts{initial: st, queue: deltas, outputs: make(map[string]*output), closed: st.Closed != nil}
+	ds := newDrafts(st, deltas)
 	ds.emit = func(d live.Delta) error {
 		if err := checkDelivery(); err != nil {
 			return err
