@@ -344,7 +344,6 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string) string {
 		err = c.join(ctx, s, sid)
 	}
 	if err == nil {
-		sink := &sink{send: c.send}
 		src := feed.Source{Log: h.Service.Store.Log, Live: h.Live, Deletions: h.Service.Deletions, Hub: h.Feeds}
 		streamCtx := ctx
 		if h.Presence != nil {
@@ -355,7 +354,7 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string) string {
 			defer wg.Wait()
 			defer cancel()
 		}
-		err = src.StreamInteractions(streamCtx, st, s.after, sink)
+		err = src.StreamInteractions(streamCtx, st, s.after, streamSink(c.send))
 	}
 	switch {
 	case ctx.Err() != nil:
@@ -370,54 +369,22 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string) string {
 	return "error"
 }
 
-type sink struct {
-	send    func(*v2.GatewayMessage) error
-	current live.Delta
+// 草稿的代次、取消和提交顺序由 feed 统一裁决，连接只负责封装并发送。
+type streamSink func(*v2.GatewayMessage) error
+
+func (send streamSink) Event(e *v2.Event) error {
+	return send(&v2.GatewayMessage{Msg: &v2.GatewayMessage_Event{Event: e}})
 }
 
-func (k *sink) Event(e *v2.Event) error {
-	if current := k.current; current.ExecID != "" {
-		switch p := e.GetPayload().(type) {
-		case *v2.Event_OutputDelivered:
-			if e.GetSeq() > current.AfterSeq && p.OutputDelivered.GetExecId() == current.ExecID {
-				k.current = live.Delta{}
-			}
-		case *v2.Event_OutputBlocked:
-			if e.GetSeq() > current.AfterSeq && p.OutputBlocked.GetExecId() == current.ExecID {
-				k.current = live.Delta{}
-			}
-		case *v2.Event_ProposalAccepted:
-			if p.ProposalAccepted.GetExecId() == current.ExecID {
-				k.current = live.Delta{}
-			}
-		case *v2.Event_ExecutionInterrupted:
-			if p.ExecutionInterrupted.GetExecId() == current.ExecID {
-				k.current = live.Delta{}
-			}
-		}
-	}
-	return k.send(&v2.GatewayMessage{Msg: &v2.GatewayMessage_Event{Event: e}})
-}
-
-func (k *sink) Delta(d live.Delta) error {
-	sameDraft := k.current.ExecID == d.ExecID && k.current.ExecEpoch == d.ExecEpoch && k.current.AfterSeq == d.AfterSeq
-	same := sameDraft && k.current.StreamID == d.StreamID && k.current.Generation == d.Generation
+func (send streamSink) Delta(d live.Delta) error {
 	if cancelled := d.Cancellation(); cancelled != nil {
-		return k.send(&v2.GatewayMessage{Msg: &v2.GatewayMessage_StreamCancelled{StreamCancelled: cancelled}})
+		return send(&v2.GatewayMessage{Msg: &v2.GatewayMessage_StreamCancelled{StreamCancelled: cancelled}})
 	}
-	if d.End {
-		if same {
-			k.current = live.Delta{}
-		}
-	} else {
-		k.current = d
-		k.current.Text, k.current.Reasoning = "", ""
-	}
-	return k.send(&v2.GatewayMessage{Msg: &v2.GatewayMessage_Delta{Delta: d.Proto()}})
+	return send(&v2.GatewayMessage{Msg: &v2.GatewayMessage_Delta{Delta: d.Proto()}})
 }
 
-func (sink) Ping() error  { return nil }
-func (sink) Flush() error { return nil }
+func (streamSink) Ping() error  { return nil }
+func (streamSink) Flush() error { return nil }
 
 func owned(ctx context.Context, id Identity) context.Context {
 	return service.WithAccess(ctx, func(bl, eu string) bool { return bl == id.BusinessLine && eu == id.EndUser })
