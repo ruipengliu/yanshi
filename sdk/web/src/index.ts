@@ -9,3 +9,4 @@ export * from "./jcs.js";
 export * from "./wire-json.js";
 export * from "./adapter.js";
 export * from "./outbox.js";
+export * from "./modelgw.js";

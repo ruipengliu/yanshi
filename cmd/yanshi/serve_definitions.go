@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -17,8 +18,11 @@ import (
 
 	"github.com/ruipengliu/yanshi/api/jcs"
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
+	"github.com/ruipengliu/yanshi/internal/kernel/auth"
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
+	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // loadServeTargets 从逗号分隔的目录加载 L0 Execution Target 注册表。
@@ -58,6 +62,59 @@ func loadServeTargets(dirsSpec string, explicit bool) (*target.MemRegistry, erro
 		}
 	}
 	return reg, nil
+}
+
+// validateServeTargets 校验目标注册表在当前角色与生产模式下是否具备必需的签名密钥。
+func validateServeTargets(cfg *serveConfig, targets *target.MemRegistry, kernelKeys *auth.KernelKeyring, logger *slog.Logger) error {
+	if cfg.production {
+		approvals := approvalSignerDomains(kernelKeys)
+		for _, t := range targets.ListAll("") {
+			if cfg.roles["gateway"] && !approvals[t.BusinessLine] {
+				return fmt.Errorf("-production requires a signing key in -kernel-approval-keys for business line %q", t.BusinessLine)
+			}
+			if cfg.workerHandles(t.BusinessLine) && !kernelKeys.CanSignExecutionProof(t.BusinessLine) {
+				return fmt.Errorf("-production requires a signing key in -kernel-execution-keys for business line %q", t.BusinessLine)
+			}
+		}
+	}
+	if cfg.authMode == "jwt" {
+		if err := checkTargetStepKeys(targets, kernelKeys, cfg.roles, cfg.production, logger); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// reloadServeTargets 从磁盘重新加载并校验 -targets；校验失败时保留原快照并累加 ReleaseReloadErrors。
+func reloadServeTargets(cfg *serveConfig, setup *runtimeSetup, logger *slog.Logger) error {
+	reject := func(err error) error {
+		metrics.ReleaseReloadErrors.WithLabelValues().Inc()
+		if logger != nil {
+			logger.Warn("targets config reload rejected", "err_code", tracing.ErrorCode(err))
+		}
+		return err
+	}
+	next, err := loadServeTargets(cfg.targetsDirs, cfg.targetsExplicit)
+	if err != nil {
+		return reject(err)
+	}
+	if setup.devTarget != nil {
+		if _, err := next.Resolve(setup.devTarget.BusinessLine, setup.devTarget.ID, setup.devTarget.Version); errors.Is(err, target.ErrNotFound) {
+			if err := next.Register(setup.devTarget); err != nil {
+				return reject(err)
+			}
+		}
+	}
+	if err := validateServeTargets(cfg, next, setup.kernelKeys, logger); err != nil {
+		return reject(err)
+	}
+	if err := setup.targets.Reload(next); err != nil {
+		return reject(err)
+	}
+	if logger != nil {
+		logger.Info("targets config reloaded", "active_targets", len(setup.targets.List("")))
+	}
+	return nil
 }
 
 // shouldStartDevDecider 仅在默认本地开发模式且磁盘无 targets/ 目录时启用内置回环 Decider。

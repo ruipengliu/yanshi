@@ -90,6 +90,9 @@ func (s *Service) DeleteEndUser(ctx context.Context, businessLine, endUser strin
 			if err := h.Delete(ctx, businessLine, endUser); err != nil {
 				return "", fmt.Errorf("delete %s: %w", h.Name, err)
 			}
+			if h.Invalidate != nil {
+				h.Invalidate(businessLine, endUser)
+			}
 		}
 	} else {
 		// 保留独立装配 Service 时的固定清理。

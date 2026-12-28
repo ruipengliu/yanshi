@@ -59,6 +59,7 @@ type SecurityOptions struct {
 	AcceptRelay      policy.RelayPolicy
 	DisclosureHooks  []policy.RiskHook
 	Revocations      summary.RevocationChecker
+	RevocationChecks map[string]revocation.SourceCheck
 	WatchAuthority   policy.AuthorityWatcher
 	ConsentEnabled   func(businessLine string, kind consent.Kind) bool
 	IdentityDomain   func(businessLine string) (domain string, known bool)
@@ -120,6 +121,9 @@ type Options struct {
 
 	// RecoverCallTools 仅供自定义通话编排器或测试替身覆盖，各角色须使用相同的恢复语义。
 	RecoverCallTools func(context.Context, *session.State, string) (bool, error)
+
+	// EndUserData 追加自定义终端用户数据持有者，在 DeleteEndUser 时随内置持有者一并清理。
+	EndUserData []lifecycle.EndUserHolder
 
 	Security      SecurityOptions
 	Models        ModelOptions
@@ -322,13 +326,27 @@ func (k *Kernel) initDisclosure() {
 		if k.Grants != nil {
 			checks["memory"] = k.checkMemoryGrantSource
 		}
+		disclosureChecks := map[string]revocation.SourceCheck{"artifact": k.checkArtifactDisclosureSource}
+		for kind, fn := range opts.Security.RevocationChecks {
+			switch kind {
+			case "", "consent", "artifact", "memory", summary.ParentKind:
+				continue
+			}
+			if fn == nil {
+				fn = func(context.Context, string, string, summary.SourceVersion) (bool, string, error) {
+					return true, "revocation_check_unconfigured", nil
+				}
+			}
+			checks[kind] = fn
+			disclosureChecks[kind] = fn
+		}
 		summaryCheck := revocation.Checker{
 			Store: stores.Revocations, Deletions: stores.Deletions,
 			Additional: opts.Security.Revocations,
 			Checks:     checks,
 		}
 		disclosureCheck := summaryCheck
-		disclosureCheck.Checks = map[string]revocation.SourceCheck{"artifact": k.checkArtifactDisclosureSource}
+		disclosureCheck.Checks = disclosureChecks
 		k.Service.RevocationChecker = summaryCheck
 		evaluator.Revocations = disclosureCheck
 		switch {
@@ -469,6 +487,14 @@ func (k *Kernel) registerEndUserData() {
 			return k.Stores.Push.DeleteEndUser(ctx, bl, eu)
 		}},
 	)
+	for _, h := range k.opts.EndUserData {
+		if h.Delete == nil {
+			h.Delete = func(context.Context, string, string) error {
+				return errors.New("end_user_holder: missing delete callback")
+			}
+		}
+		k.EndUserData = append(k.EndUserData, h)
+	}
 	k.Service.EndUserData = func() []lifecycle.EndUserHolder { return k.EndUserData }
 }
 

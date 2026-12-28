@@ -36,6 +36,12 @@ from .artifacts import (
     ArtifactIntegrityError,
     ArtifactMeta,
 )
+from .client import (
+    KernelClient,
+    KernelError,
+    KernelStatusError,
+    KernelTransportError,
+)
 from .decider import DecideContext, DeciderApp, DraftStream, ProposalBuilder
 from .jcs import canonicalize_json
 from .modelgw import ModelGatewayClient
@@ -86,6 +92,10 @@ __all__ = [
     "InvalidBindingError",
     "InvalidTokenError",
     "JWKSVerifier",
+    "KernelClient",
+    "KernelError",
+    "KernelStatusError",
+    "KernelTransportError",
     "MemoryCheckpointStore",
     "MemoryReceiptDeduper",
     "ModelGatewayClient",

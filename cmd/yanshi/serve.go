@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -125,6 +126,7 @@ func serve(args []string) error {
 		if err := setup.targets.Register(devTarget); err != nil {
 			return fmt.Errorf("register default dev target: %w", err)
 		}
+		setup.devTarget = devTarget
 		logger.Info(`default dev target "assistant" active; run 'yanshi chat' or open /console`,
 			"business_line", devTarget.BusinessLine, "target", devTarget.ID, "decider_url", devTarget.Decider.URL)
 	}
@@ -195,6 +197,21 @@ func serve(args []string) error {
 	}
 	cfg.startWorkers(ctx, &wg, kernel, proc)
 	setup.startMaintenance(ctx, &wg, cfg, kernel, proc, provider)
+	if strings.TrimSpace(cfg.targetsDirs) != "" {
+		hupCh := make(chan os.Signal, 1)
+		signal.Notify(hupCh, syscall.SIGHUP)
+		wg.Go(func() {
+			defer signal.Stop(hupCh)
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-hupCh:
+					_ = reloadServeTargets(cfg, setup, logger)
+				}
+			}
+		})
+	}
 	started.Store(true)
 	logger.Info("yanshi serving", "roles", cfg.rolesFlag, "addr", cfg.addr, "auth", cfg.authMode, "process", proc,
 		"workers", cfg.workers, "interactive_workers", cfg.interactiveWorkers, "storage", cfg.storageKind,

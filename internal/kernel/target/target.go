@@ -262,6 +262,39 @@ func (r *MemRegistry) Register(entry *Target) error {
 	return nil
 }
 
+// Reload 原子替换为 next 中的活跃目标，同时把已移除的历史版本保留为 Retired=true，
+// 确保在途会话仍可解析其锁定的旧版本，而 DefaultVersion/Allows/List 仅暴露新配置。
+func (r *MemRegistry) Reload(next *MemRegistry) error {
+	if r == nil || next == nil {
+		return fmt.Errorf("%w: nil registry", ErrInvalid)
+	}
+	next.mu.RLock()
+	targets := make(map[targetKey]*Target, len(next.targets))
+	for k, t := range next.targets {
+		targets[k] = t.Clone()
+	}
+	defaults := maps.Clone(next.defaults)
+	if defaults == nil {
+		defaults = make(map[defaultKey]string)
+	}
+	next.mu.RUnlock()
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for k, prev := range r.targets {
+		if _, exists := targets[k]; exists {
+			continue
+		}
+		retired := prev.Clone()
+		retired.Retired = true
+		retired.Default = false
+		targets[k] = retired
+	}
+	r.targets = targets
+	r.defaults = defaults
+	return nil
+}
+
 func (r *MemRegistry) Resolve(businessLine, id, version string) (*Target, error) {
 	if r == nil || businessLine == "" || id == "" {
 		return nil, ErrNotFound

@@ -31,6 +31,7 @@ type Providers struct {
 type providerConfig struct {
 	Name           string            `yaml:"name"`
 	BaseURL        string            `yaml:"base_url"`
+	RealtimeURL    string            `yaml:"realtime_url"`
 	APIKeyEnv      *string           `yaml:"api_key_env"`
 	Headers        map[string]string `yaml:"headers"`
 	EffortSuffixes map[string]string `yaml:"effort_suffixes"`
@@ -126,7 +127,7 @@ func decodeProvider(entry *yaml.Node) (providerConfig, error) {
 	}
 	// 按字段解码以使用原始行号。yaml.v3 的错误可以回显标量，所以只报告字段与位置。
 	fields := map[string]any{
-		"name": &p.Name, "base_url": &p.BaseURL, "api_key_env": &p.APIKeyEnv,
+		"name": &p.Name, "base_url": &p.BaseURL, "realtime_url": &p.RealtimeURL, "api_key_env": &p.APIKeyEnv,
 		"headers": &p.Headers, "effort_suffixes": &p.EffortSuffixes,
 		"concurrency": &p.Concurrency, "min_background": &p.MinBackground, "rps": &p.RPS, "timeout": &p.Timeout,
 	}
@@ -166,6 +167,12 @@ func (p *providerConfig) validate() error {
 	u, err := url.Parse(p.BaseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return errors.New("base_url must be a valid http(s) URL")
+	}
+	if p.RealtimeURL != "" {
+		ru, err := url.Parse(p.RealtimeURL)
+		if err != nil || (ru.Scheme != "ws" && ru.Scheme != "wss" && ru.Scheme != "http" && ru.Scheme != "https") || ru.Hostname() == "" {
+			return errors.New("realtime_url must be a valid ws(s) or http(s) URL")
+		}
 	}
 	if p.APIKeyEnv != nil {
 		p.key = os.Getenv(*p.APIKeyEnv)

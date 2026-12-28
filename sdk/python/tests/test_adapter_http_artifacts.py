@@ -13,6 +13,7 @@ import pytest
 from yanshi import (
     AdapterApp,
     ArtifactClient,
+    ArtifactError,
     ArtifactIntegrityError,
     ControlledExpectation,
     HTTPJWKSVerifier,
@@ -382,3 +383,36 @@ def test_artifact_client_upload_download_and_tamper_detection() -> None:
     finally:
         srv.shutdown()
         srv.server_close()
+        thread.join(timeout=2.0)
+
+
+def test_artifact_client_rejects_redirect() -> None:
+    leaked = [False]
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def do_GET(self) -> None:
+            if self.path == "/target":
+                if self.headers.get("Authorization"):
+                    leaked[0] = True
+                self.send_response(200)
+                self.end_headers()
+                return
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/target")
+            self.end_headers()
+
+    srv = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = ArtifactClient(f"http://127.0.0.1:{srv.server_port}", token="secret-jwt")
+        with pytest.raises(ArtifactError, match="redirects are not allowed"):
+            client.stat("art_1")
+        assert not leaked[0]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=2.0)

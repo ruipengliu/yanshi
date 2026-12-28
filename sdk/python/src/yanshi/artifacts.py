@@ -20,6 +20,14 @@ class ArtifactIntegrityError(ArtifactError):
     """Raised when downloaded artifact bytes fail SHA-256 verification or lack an authoritative digest."""
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        raise ArtifactError(f"redirects are not allowed (HTTP {code})")
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+
 @dataclass(frozen=True)
 class ArtifactMeta:
     """Metadata returned by Yanshi's ``/v2/sessions/{id}/artifacts`` and ``/v2/artifacts/{id}/meta`` endpoints."""
@@ -95,10 +103,14 @@ class ArtifactClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+            with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:  # noqa: S310
                 doc = json.loads(resp.read(1 << 20).decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise ArtifactError(f"artifact upload failed with HTTP {exc.code}") from exc
+            code = exc.code
+            exc.close()
+            raise ArtifactError(f"artifact upload failed with HTTP {code}") from exc
+        except ArtifactError:
+            raise
         except Exception as exc:
             raise ArtifactError("artifact upload failed") from exc
         return _parse_meta(doc, default_session=session_id)
@@ -120,10 +132,14 @@ class ArtifactClient:
             method="GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+            with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:  # noqa: S310
                 doc = json.loads(resp.read(4 << 20).decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise ArtifactError(f"artifact list failed with HTTP {exc.code}") from exc
+            code = exc.code
+            exc.close()
+            raise ArtifactError(f"artifact list failed with HTTP {code}") from exc
+        except ArtifactError:
+            raise
         except Exception as exc:
             raise ArtifactError("artifact list failed") from exc
         items = doc.get("artifacts", []) if isinstance(doc, dict) else []
@@ -146,10 +162,14 @@ class ArtifactClient:
             method="GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+            with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:  # noqa: S310
                 doc = json.loads(resp.read(1 << 20).decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            raise ArtifactError(f"artifact stat failed with HTTP {exc.code}") from exc
+            code = exc.code
+            exc.close()
+            raise ArtifactError(f"artifact stat failed with HTTP {code}") from exc
+        except ArtifactError:
+            raise
         except Exception as exc:
             raise ArtifactError("artifact stat failed") from exc
         return _parse_meta(doc, default_session="")
@@ -172,13 +192,17 @@ class ArtifactClient:
             method="GET",
         )
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+            with _NO_REDIRECT_OPENER.open(req, timeout=self._timeout) as resp:  # noqa: S310
                 raw = resp.read(self._max_download_bytes + 1)
                 header_sha = str(resp.headers.get("X-Yanshi-Artifact-SHA256", "")).strip().lower()
                 raw_name = str(resp.headers.get("X-Yanshi-Artifact-Name", ""))
                 mime_type = str(resp.headers.get("Content-Type", "application/octet-stream"))
         except urllib.error.HTTPError as exc:
-            raise ArtifactError(f"artifact download failed with HTTP {exc.code}") from exc
+            code = exc.code
+            exc.close()
+            raise ArtifactError(f"artifact download failed with HTTP {code}") from exc
+        except ArtifactError:
+            raise
         except Exception as exc:
             raise ArtifactError("artifact download failed") from exc
         if len(raw) > self._max_download_bytes:
@@ -214,6 +238,34 @@ class ArtifactClient:
             name,
             data,
             mime_type=mime_type,
+            token=token,
+            traceparent=traceparent,
+        )
+
+    async def alist_session(
+        self,
+        session_id: str,
+        *,
+        token: str | None = None,
+        traceparent: str = "",
+    ) -> list[ArtifactMeta]:
+        return await asyncio.to_thread(
+            self.list_session,
+            session_id,
+            token=token,
+            traceparent=traceparent,
+        )
+
+    async def astat(
+        self,
+        artifact_id: str,
+        *,
+        token: str | None = None,
+        traceparent: str = "",
+    ) -> ArtifactMeta:
+        return await asyncio.to_thread(
+            self.stat,
+            artifact_id,
             token=token,
             traceparent=traceparent,
         )

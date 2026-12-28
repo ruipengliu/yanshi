@@ -4,6 +4,7 @@ package cli
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"time"
 
@@ -150,8 +151,8 @@ func (p Providers) Speech(asrRef, ttsRef, ttsVoice string) (*openaicompat.Speech
 	return sp, nil
 }
 
-// RealtimeGateway 按环境变量装配实时语音提供商；相关环境变量均未设置时不注册任何提供商。
-func RealtimeGateway(logger *slog.Logger) *realtime.Gateway {
+// RealtimeGateway 按环境变量与 -providers 声明装配实时语音提供商；均未配置时不注册任何提供商。
+func (p Providers) RealtimeGateway(logger *slog.Logger) *realtime.Gateway {
 	gw := realtime.NewGateway()
 	key := os.Getenv("OPENAI_API_KEY")
 	endpoint := os.Getenv("YANSHI_REALTIME_OPENAI_URL")
@@ -164,7 +165,25 @@ func RealtimeGateway(logger *slog.Logger) *realtime.Gateway {
 			logger.Info("realtime provider configured", "provider", "openai", "has_url", endpoint != "")
 		}
 	}
+	for _, e := range p.entries {
+		if e.RealtimeURL == "" {
+			continue
+		}
+		gw.Register(e.Name, &openairt.Provider{
+			URL:     e.RealtimeURL,
+			APIKey:  e.key,
+			Headers: maps.Clone(e.Headers),
+		})
+		if logger != nil {
+			logger.Info("realtime provider configured", "provider", e.Name, "has_url", true)
+		}
+	}
 	return gw
+}
+
+// RealtimeGateway 按环境变量装配实时语音提供商；相关环境变量均未设置时不注册任何提供商。
+func RealtimeGateway(logger *slog.Logger) *realtime.Gateway {
+	return (Providers{}).RealtimeGateway(logger)
 }
 
 func EnvOr(key, def string) string {

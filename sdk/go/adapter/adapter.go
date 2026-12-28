@@ -1,9 +1,12 @@
-// Package adapter provides standalone public capability adapter interfaces, a reference HTTP handler,
-// and zero-internal-dependency Ed25519 approval proof verification (ProofGuard) for Yanshi v2.
+// Package adapter provides standalone public capability adapter interfaces, protected and reference
+// HTTP handlers, and zero-internal-dependency Ed25519 approval/execution proof verification (ProofGuard)
+// for Yanshi v2.
 //
-// Note: The L0 kernel currently invokes external capabilities via MCP/Node/Sandbox/A2A bridges and does
-// not automatically call the /v2/adapter/* HTTP endpoints. NewHTTPHandler does not enforce caller
-// authentication; operators exposing it must wrap it with authentication middleware (e.g. mTLS or bearer tokens).
+// Yanshi's L0 kernel invokes external HTTP v2 capability adapters on
+// /v2/adapter/{descriptors,prepare,controlled-dispatch,reconcile,cancel}. Prefer NewProtectedHandler
+// with GuardedControlledAdapter when exposing an adapter over a network so X-Yanshi-Adapter-Token
+// verification, GET /readyz, Cache-Control: no-store, legacy /dispatch blocking, and ProofGuard
+// enforcement are enabled by default.
 package adapter
 
 import (

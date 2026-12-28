@@ -132,3 +132,56 @@ func TestModelGatewayClientRejectsRedirectAndMissingDone(t *testing.T) {
 		t.Fatalf("expected error on missing [DONE], got text=%q err=%v", got.String(), err)
 	}
 }
+
+func TestModelGatewayClientSpeechAndCancel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer step-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v2/model/speech/transcribe":
+			if r.Header.Get("Content-Type") != "application/octet-stream" {
+				t.Errorf("unexpected Content-Type %q", r.Header.Get("Content-Type"))
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"text":"hello speech"}`))
+		case "/v2/model/speech/synthesize":
+			var req struct {
+				Text string `json:"text"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Text != "say hi" {
+				t.Errorf("unexpected synthesize payload: %+v err=%v", req, err)
+			}
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write([]byte("RIFFwav"))
+		case "/v2/model/streams/s-1/cancel":
+			if r.Header.Get("X-Yanshi-Stream-Generation") != "5" {
+				t.Errorf("unexpected generation %q", r.Header.Get("X-Yanshi-Stream-Generation"))
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := ModelGatewayClient{GatewayURL: srv.URL, HTTP: srv.Client()}
+	text, err := client.Transcribe(context.Background(), "step-secret", []byte("audio"))
+	if err != nil || text != "hello speech" {
+		t.Fatalf("Transcribe = (%q, %v), want (hello speech, nil)", text, err)
+	}
+	wav, err := client.Synthesize(context.Background(), "step-secret", "say hi")
+	if err != nil || string(wav) != "RIFFwav" {
+		t.Fatalf("Synthesize = (%q, %v), want (RIFFwav, nil)", wav, err)
+	}
+	if err := client.CancelStream(context.Background(), "step-secret", "s-1", 5); err != nil {
+		t.Fatalf("CancelStream: %v", err)
+	}
+	if err := client.CancelStream(context.Background(), "step-secret", "bad/key", 5); err == nil {
+		t.Fatal("expected error for invalid stream key")
+	}
+	if err := client.CancelStream(context.Background(), "step-secret", "s-1", 0); err == nil {
+		t.Fatal("expected error for zero generation")
+	}
+}

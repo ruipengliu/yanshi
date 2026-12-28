@@ -408,3 +408,132 @@ func (c ModelGatewayClient) DownloadSnapshot(ctx context.Context, stepToken, ref
 	}
 	return raw, nil
 }
+
+// MaxSpeechAudioBytes bounds audio payloads sent to /v2/model/speech/transcribe or returned by /v2/model/speech/synthesize.
+const MaxSpeechAudioBytes = 25 << 20
+
+func (c ModelGatewayClient) applyCallHeaders(req *http.Request, stepToken string, opts []ModelCallOptions) {
+	req.Header.Set("Authorization", "Bearer "+stepToken)
+	if len(opts) > 0 {
+		if opts[0].Traceparent != "" {
+			req.Header.Set("traceparent", opts[0].Traceparent)
+		}
+		if opts[0].StreamGeneration > 0 {
+			req.Header.Set("X-Yanshi-Stream-Generation", strconv.FormatUint(opts[0].StreamGeneration, 10))
+		}
+	}
+}
+
+// Transcribe submits raw audio bytes to POST /v2/model/speech/transcribe using a short-lived step_token.
+func (c ModelGatewayClient) Transcribe(ctx context.Context, stepToken string, audio []byte, opts ...ModelCallOptions) (string, error) {
+	if strings.TrimSpace(c.GatewayURL) == "" {
+		return "", errors.New("orchestrator: model gateway URL is required")
+	}
+	if strings.TrimSpace(stepToken) == "" {
+		return "", errors.New("orchestrator: step token is required")
+	}
+	if len(audio) == 0 || len(audio) > MaxSpeechAudioBytes {
+		return "", errors.New("orchestrator: audio size out of bounds")
+	}
+	endpoint := strings.TrimRight(c.GatewayURL, "/") + "/v2/model/speech/transcribe"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(audio))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/octet-stream")
+	httpReq.Header.Set("Accept", "application/json")
+	c.applyCallHeaders(httpReq, stepToken, opts)
+	resp, err := c.httpClient().Do(httpReq)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxHTTPBody+1))
+	if err != nil || len(raw) > MaxHTTPBody {
+		return "", errors.New("orchestrator: transcribe response unreadable")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", decodeModelGatewayHTTPError(resp.StatusCode, raw)
+	}
+	var out struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return "", fmt.Errorf("orchestrator: decode transcribe response: %w", err)
+	}
+	return out.Text, nil
+}
+
+// Synthesize requests WAV audio from POST /v2/model/speech/synthesize using a short-lived step_token.
+func (c ModelGatewayClient) Synthesize(ctx context.Context, stepToken, text string, opts ...ModelCallOptions) ([]byte, error) {
+	if strings.TrimSpace(c.GatewayURL) == "" {
+		return nil, errors.New("orchestrator: model gateway URL is required")
+	}
+	if strings.TrimSpace(stepToken) == "" {
+		return nil, errors.New("orchestrator: step token is required")
+	}
+	if strings.TrimSpace(text) == "" {
+		return nil, errors.New("orchestrator: text is required")
+	}
+	body, err := json.Marshal(map[string]string{"text": text})
+	if err != nil {
+		return nil, err
+	}
+	endpoint := strings.TrimRight(c.GatewayURL, "/") + "/v2/model/speech/synthesize"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "audio/wav")
+	c.applyCallHeaders(httpReq, stepToken, opts)
+	resp, err := c.httpClient().Do(httpReq)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, MaxSpeechAudioBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, decodeModelGatewayHTTPError(resp.StatusCode, raw)
+	}
+	if len(raw) > MaxSpeechAudioBytes {
+		return nil, errors.New("orchestrator: synthesized audio exceeded maximum size")
+	}
+	return raw, nil
+}
+
+// CancelStream cancels an active managed model stream via POST /v2/model/streams/{key}/cancel.
+func (c ModelGatewayClient) CancelStream(ctx context.Context, stepToken, streamKey string, generation uint64, opts ...ModelCallOptions) error {
+	if strings.TrimSpace(c.GatewayURL) == "" {
+		return errors.New("orchestrator: model gateway URL is required")
+	}
+	if strings.TrimSpace(stepToken) == "" {
+		return errors.New("orchestrator: step token is required")
+	}
+	if streamKey == "" || strings.ContainsAny(streamKey, "/?#\\") || generation == 0 {
+		return errors.New("orchestrator: valid stream key and positive generation are required")
+	}
+	endpoint := strings.TrimRight(c.GatewayURL, "/") + "/v2/model/streams/" + url.PathEscape(streamKey) + "/cancel"
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	callOpts := ModelCallOptions{StreamGeneration: generation}
+	if len(opts) > 0 {
+		callOpts.Traceparent = opts[0].Traceparent
+	}
+	c.applyCallHeaders(httpReq, stepToken, []ModelCallOptions{callOpts})
+	resp, err := c.httpClient().Do(httpReq)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
+		return decodeModelGatewayHTTPError(resp.StatusCode, raw)
+	}
+	return nil
+}

@@ -48,6 +48,8 @@ type runtimeSetup struct {
 	jwtVerifier   *auth.JWT
 	outboxTokens  *outbox.TokenCodec
 	traceExporter *tracing.Exporter
+	kernelKeys    *auth.KernelKeyring
+	devTarget     *target.Target
 }
 
 func parseAllowRelay(raw string) (policy.RelayPolicy, error) {
@@ -115,16 +117,8 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		if err != nil {
 			return nil, err
 		}
-		if cfg.production {
-			approvals := approvalSignerDomains(kernelKeys)
-			for _, target := range targets.ListAll("") {
-				if roles["gateway"] && !approvals[target.BusinessLine] {
-					return nil, fmt.Errorf("-production requires a signing key in -kernel-approval-keys for business line %q", target.BusinessLine)
-				}
-				if cfg.workerHandles(target.BusinessLine) && !kernelKeys.CanSignExecutionProof(target.BusinessLine) {
-					return nil, fmt.Errorf("-production requires a signing key in -kernel-execution-keys for business line %q", target.BusinessLine)
-				}
-			}
+		if err := validateServeTargets(cfg, targets, kernelKeys, logger); err != nil {
+			return nil, err
 		}
 	} else if roles["sandbox"] && cfg.kernelExecutionKeys != "" {
 		// 独立沙箱控制器只挂载公钥，不读取步令牌目录。
@@ -254,7 +248,7 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		},
 	}
 	if roles["gateway"] {
-		opts.Models.Realtime = cli.RealtimeGateway(logger)
+		opts.Models.Realtime = providers.RealtimeGateway(logger)
 	}
 	a2aRegs, extRegs, extClients, err := cfg.configureAdapterCatalog(&opts)
 	if err != nil {
@@ -296,6 +290,7 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		a2aRegs: a2aRegs, extRegs: extRegs, extClients: extClients,
 		opts: opts, targets: targets, lines: lines, prices: prices, limits: limits,
 		clientAccess: clientAccess, jwtVerifier: jwtVerifier, outboxTokens: outboxTokens, traceExporter: traceExp,
+		kernelKeys: kernelKeys,
 	}, nil
 }
 
