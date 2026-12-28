@@ -193,3 +193,42 @@ func TestModelSpeechRechecksDelivery(t *testing.T) {
 		})
 	}
 }
+
+func TestModelGatewayLeasesStreamingDeltasAndPreDBRateLimit(t *testing.T) {
+	f := newModelGatewayFixture(t, testModel(func(_ context.Context, _ *model.Request, send func(model.Delta)) (*model.Response, error) {
+		for range 200 {
+			send(model.Delta{Text: "x"})
+		}
+		return &model.Response{Content: model.TextBlocks("done"), Usage: &v2.Usage{InputTokens: 5, OutputTokens: 200}}, nil
+	}))
+	origAuth := f.rt.Models.AuthorizeExecution
+	var authCalls int
+	f.rt.Models.AuthorizeExecution = func(ctx context.Context, token string) (modelapi.ExecutionModelGrant, error) {
+		authCalls++
+		return origAuth(ctx, token)
+	}
+	token := f.token(t)
+	rec := f.post(t.Context(), modelChat, token, privateChatStream, "1")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "[DONE]") {
+		t.Fatalf("streaming failed: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// 入口 1 次 + startProvider 1 次 + 结束 1 次 = 3 次，绝不能随 200 个 token 线性膨胀。
+	if authCalls > 3 {
+		t.Fatalf("AuthorizeExecution called %d times over 200 streamed tokens, want <= 3", authCalls)
+	}
+
+	// 验证限流在读库鉴权前拦截（AuthorizeExecution 0 次额外调用）。
+	beforeLimit := authCalls
+	f.rt.Models.AllowRequest = func(string, string) bool { return false }
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, modelChat, strings.NewReader(privateChat))
+	req.Header.Set("Authorization", "Bearer "+token)
+	limitRec := httptest.NewRecorder()
+	f.rt.Models.ServeExecutionChat(limitRec, req)
+	if limitRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on rate limit, got %d %s", limitRec.Code, limitRec.Body.String())
+	}
+	if authCalls != beforeLimit {
+		t.Fatalf("rate-limited request invoked AuthorizeExecution %d times, want 0", authCalls-beforeLimit)
+	}
+}
+

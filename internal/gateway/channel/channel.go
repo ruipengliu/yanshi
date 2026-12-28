@@ -344,7 +344,10 @@ func (c *Conn) stream(ctx context.Context, s *subscription, sid string) string {
 		err = c.join(ctx, s, sid)
 	}
 	if err == nil {
-		src := feed.Source{Log: h.Service.Store.Log, Live: h.Live, Deletions: h.Service.Deletions, Hub: h.Feeds}
+		src := feed.Source{Log: h.Service.Store.Log, Live: h.Live, Deletions: h.Service.Deletions, Clock: h.Clock, Hub: h.Feeds}
+		if h.Service.Policy != nil {
+			src.WatchAuthority = h.Service.Policy.WatchAuthority
+		}
 		streamCtx := ctx
 		if h.Presence != nil {
 			var cancel context.CancelFunc

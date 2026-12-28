@@ -12,10 +12,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // ErrOverloaded 表示交互工作积压过高，新 Run 暂不接受（HTTP 503，带 Retry-After）。
-var ErrOverloaded = errors.New("overloaded: try again later")
+var ErrOverloaded = tracing.NewError("overloaded", "overloaded: try again later")
 
 // OverloadedError 带上建议的重试时刻。
 type OverloadedError struct{ RetryAt time.Time }

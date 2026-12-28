@@ -56,7 +56,7 @@ type SecurityOptions struct {
 	OutboxTokens     *outbox.TokenCodec
 	NodeAuth         node.Authenticator
 	EffectApproval   effect.Approval
-	AcceptRelay      func(businessLine, destination string) bool
+	AcceptRelay      policy.RelayPolicy
 	DisclosureHooks  []policy.RiskHook
 	Revocations      summary.RevocationChecker
 	WatchAuthority   policy.AuthorityWatcher
@@ -517,8 +517,13 @@ func (k *Kernel) Janitor(id string, provider sandbox.Provider, retention map[str
 
 // FeedSource 返回网关共享事件流读者配置。
 func (k *Kernel) FeedSource() feed.Source {
+	var watch policy.AuthorityWatcher
+	if k.Service != nil && k.Service.Policy != nil {
+		watch = k.Service.Policy.WatchAuthority
+	}
 	return feed.Source{
 		Log: k.Stores.Log, Live: k.opts.Observability.Live, Deletions: k.Stores.Deletions,
+		WatchAuthority: watch, Clock: k.opts.Clock,
 		Hub: &feed.Hub{Log: k.Stores.Log, Tracer: k.opts.Observability.Tracer}, Tracer: k.opts.Observability.Tracer,
 	}
 }

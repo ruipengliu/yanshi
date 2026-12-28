@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -83,10 +86,19 @@ func TestFailErrorResponse(t *testing.T) {
 }
 
 func TestFailShardedMasksErrorText(t *testing.T) {
-	for _, err := range []error{fmt.Errorf("%w: storage detail", shard.ErrUnavailable), context.DeadlineExceeded, errors.New("storage detail")} {
+	for _, err := range []error{fmt.Errorf("%w: storage detail", shard.ErrUnavailable), context.DeadlineExceeded, io.ErrUnexpectedEOF} {
 		w := httptest.NewRecorder()
 		(&Server{Outbox: errorTestShards{}}).fail(w, err)
 		assertErrorResponse(t, w, 503, errorResponse{Error: "shard_unavailable", Code: "shard_unavailable"}, "1")
+	}
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	w := httptest.NewRecorder()
+	(&Server{Outbox: errorTestShards{}, Logger: logger}).fail(w, errors.New("storage detail"))
+	assertErrorResponse(t, w, 500, errorResponse{Error: "request failed", Code: "internal"}, "")
+	if !bytes.Contains(logs.Bytes(), []byte(`"msg":"request failed"`)) {
+		t.Fatalf("expected internal 500 error log in sharded mode, got %s", logs.String())
 	}
 }
 

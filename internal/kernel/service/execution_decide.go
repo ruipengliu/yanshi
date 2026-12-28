@@ -140,23 +140,23 @@ func (s *Service) BuildDecideRequest(ctx context.Context, st *session.State, exe
 	return req, nil
 }
 
-// AuthorizeExecutionModel 核对步令牌、执行代次和当前外发权限。只在验签成功后读取存储。
-func (s *Service) AuthorizeExecutionModel(ctx context.Context, token string) (*session.State, auth.StepTokenBinding, auth.KernelTokenLifetime, error) {
+// VerifyStepToken 仅做无数据库开销的 Ed25519 步令牌验签与有效期校验，供网关入口在读库前做身份识别与限流。
+func (s *Service) VerifyStepToken(token string) (auth.StepTokenBinding, auth.KernelTokenLifetime, error) {
 	var binding auth.StepTokenBinding
 	var life auth.KernelTokenLifetime
-	if s.Store == nil || s.Store.Clock == nil {
-		return nil, binding, life, ErrExecutionConfiguration
+	if s == nil || s.Store == nil || s.Store.Clock == nil {
+		return binding, life, ErrExecutionConfiguration
 	}
 	if s.KernelKeys == nil {
-		return nil, binding, life, auth.ErrInvalidKernelToken
+		return binding, life, auth.ErrInvalidKernelToken
 	}
 	parts := strings.SplitN(token, ".", 4)
 	if len(parts) != 3 {
-		return nil, binding, life, auth.ErrInvalidKernelToken
+		return binding, life, auth.ErrInvalidKernelToken
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return nil, binding, life, auth.ErrInvalidKernelToken
+		return binding, life, auth.ErrInvalidKernelToken
 	}
 	// 仅定位验签与随后核对的绑定。VerifyStepToken 严格验证声明、受众、域和有效期。
 	var claim struct {
@@ -167,22 +167,31 @@ func (s *Service) AuthorizeExecutionModel(ctx context.Context, token string) (*s
 		ExecEpoch    uint64 `json:"exec_epoch"`
 	}
 	if json.Unmarshal(raw, &claim) != nil || claim.ExecEpoch == 0 {
-		return nil, binding, life, auth.ErrInvalidKernelToken
+		return binding, life, auth.ErrInvalidKernelToken
 	}
 	binding = auth.StepTokenBinding{Audience: ExecutionModelAudience, SessionID: claim.SessionID, BusinessLine: claim.BusinessLine,
 		EndUser: claim.EndUser, ExecID: claim.ExecID, ExecEpoch: claim.ExecEpoch}
 	life, err = s.KernelKeys.VerifyStepToken(token, claim.BusinessLine, binding)
 	if err != nil {
-		return nil, binding, life, err
+		return binding, life, err
 	}
-	st, err := s.Load(ctx, claim.SessionID)
+	return binding, life, nil
+}
+
+// AuthorizeExecutionModel 核对步令牌、执行代次和当前外发权限。只在验签成功后读取存储。
+func (s *Service) AuthorizeExecutionModel(ctx context.Context, token string) (*session.State, auth.StepTokenBinding, auth.KernelTokenLifetime, error) {
+	binding, life, err := s.VerifyStepToken(token)
 	if err != nil {
 		return nil, binding, life, err
 	}
-	exec := st.Executions.Get(claim.ExecID)
-	if st.Closed != nil || exec == nil || !exec.Active || exec.ExecEpoch != claim.ExecEpoch ||
+	st, err := s.Load(ctx, binding.SessionID)
+	if err != nil {
+		return nil, binding, life, err
+	}
+	exec := st.Executions.Get(binding.ExecID)
+	if st.Closed != nil || exec == nil || !exec.Active || exec.ExecEpoch != binding.ExecEpoch ||
 		!executionSourceRunOpen(st, exec) ||
-		st.Created.GetBusinessLine() != claim.BusinessLine || st.Created.GetEndUser() != claim.EndUser {
+		st.Created.GetBusinessLine() != binding.BusinessLine || st.Created.GetEndUser() != binding.EndUser {
 		return nil, binding, life, auth.ErrInvalidKernelToken
 	}
 	if ready, _ := exec.ReadyToResume(st, s.Store.Clock.Now()); !ready {

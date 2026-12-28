@@ -135,7 +135,7 @@ func TestAdapterApprovalModes(t *testing.T) {
 			r := registration()
 			r.ApprovalMode = tc.mode
 			k, st, in := adapterKernel(t, Options{AdapterCatalog: mustCatalog(t, r), Security: SecurityOptions{
-				AcceptRelay: func(string, string) bool { return true }, DisclosureHooks: []policy.RiskHook{checkAdapterWrite{t}},
+				AcceptRelay: func(context.Context, string, string) (bool, error) { return true, nil }, DisclosureHooks: []policy.RiskHook{checkAdapterWrite{t}},
 			}})
 			in.DataLabels = tc.labels
 			row, err := submitAdapter(t.Context(), k, st, in)
@@ -265,7 +265,7 @@ func TestAdapterRelayCannotExpandLabels(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := registration()
 			r.ApprovalMode = tc.mode
-			opts := Options{Security: SecurityOptions{AcceptRelay: func(string, string) bool { return true }}}
+			opts := Options{Security: SecurityOptions{AcceptRelay: func(context.Context, string, string) (bool, error) { return true, nil }}}
 			if tc.narrow {
 				opts.ResolveEffect = func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
 					spec := proto.CloneOf(r.Spec)

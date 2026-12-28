@@ -153,7 +153,10 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel = context.WithDeadline(ctx, exp)
 		defer cancel()
 	}
-	src := feed.Source{Log: s.Service.Store.Log, Live: s.Live, Deletions: s.Service.Deletions, Hub: s.Feeds}
+	src := feed.Source{Log: s.Service.Store.Log, Live: s.Live, Deletions: s.Service.Deletions, Clock: s.Service.Store.Clock, Hub: s.Feeds}
+	if s.Service.Policy != nil {
+		src.WatchAuthority = s.Service.Policy.WatchAuthority
+	}
 	sink := sseSink{w: w, f: flusher, rc: http.NewResponseController(w), writeTimeout: sseWriteTimeout}
 	if view == "interactions.v1" {
 		err = src.StreamInteractions(ctx, st, after, sink)

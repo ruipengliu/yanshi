@@ -2,6 +2,7 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -457,20 +458,26 @@ func (s *State) ExternalDisclosure(destination string) policy.DisclosureRequest 
 }
 
 // DecisionDisclosure 让初次决策和冲突补读使用同一目的端与中继策略。
-func (s *State) DecisionDisclosure(acceptRelay func(string, string) bool) policy.DisclosureRequest {
-	return s.RelayDisclosure(s.Target.GetTargetId(), acceptRelay)
+func (s *State) DecisionDisclosure(ctx context.Context, acceptRelay policy.RelayPolicy) (policy.DisclosureRequest, error) {
+	return s.RelayDisclosure(ctx, s.Target.GetTargetId(), acceptRelay)
 }
 
 // RelayDisclosure 将转发许可限制到本次接收方。许可不放行敏感标签。
-func (s *State) RelayDisclosure(recipient string, acceptRelay func(string, string) bool) policy.DisclosureRequest {
+func (s *State) RelayDisclosure(ctx context.Context, recipient string, acceptRelay policy.RelayPolicy) (policy.DisclosureRequest, error) {
 	bl := s.Created.GetBusinessLine()
 	dest := bl + "/" + recipient
 	req := s.ExternalDisclosure(dest)
-	if acceptRelay != nil && acceptRelay(bl, dest) {
-		req.AllowUntrusted = true
-		req.AllowedLabels = []string{policy.UntrustedExternal}
+	if acceptRelay != nil {
+		allowed, err := acceptRelay(ctx, bl, dest)
+		if err != nil {
+			return policy.DisclosureRequest{}, &policy.DisclosureFailure{Cause: err}
+		}
+		if allowed {
+			req.AllowUntrusted = true
+			req.AllowedLabels = []string{policy.UntrustedExternal}
+		}
 	}
-	return req
+	return req, nil
 }
 
 // ArtifactRefs 只提取受管工件 URI。

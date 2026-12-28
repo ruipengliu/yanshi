@@ -240,7 +240,7 @@ func instance(t *testing.T, st stores, workers int, serve bool) *httptest.Server
 			SessionKeySecret: []byte("yanshi-e2e-session-key-secret-v1"),
 			Moderator:        st.moderator,
 			ConsentEnabled:   func(string, consent.Kind) bool { return true },
-			AcceptRelay:      func(bl, _ string) bool { return bl == "bl" },
+			AcceptRelay:      func(_ context.Context, bl, _ string) (bool, error) { return bl == "bl", nil },
 		},
 		Models: wiring.ModelOptions{Model: gw, Realtime: rg},
 		Limits: wiring.LimitOptions{

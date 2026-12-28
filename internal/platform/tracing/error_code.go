@@ -25,6 +25,19 @@ var (
 	sqlStatePattern = regexp.MustCompile(`^[a-zA-Z0-9]{5}$`)
 )
 
+type codedSentinel struct {
+	code string
+	msg  string
+}
+
+func (e codedSentinel) Error() string         { return e.msg }
+func (e codedSentinel) SafeErrorCode() string { return e.code }
+
+// NewError 构造带有固定受控错误码的哨兵错误，确保操作日志输出可读类别而非 internal_error。
+func NewError(code, message string) error {
+	return codedSentinel{code: code, msg: message}
+}
+
 func isTypedNil(v any) bool {
 	if v == nil {
 		return true

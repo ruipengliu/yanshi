@@ -14,10 +14,11 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // ErrInvalidKernelToken 表示凭据的签名、范围、绑定或有效期校验失败。
-var ErrInvalidKernelToken = errors.New("invalid kernel token")
+var ErrInvalidKernelToken = tracing.NewError("invalid_kernel_token", "invalid kernel token")
 
 // ErrApprovalExpired 仅表示签名和命令绑定均正确的过期审批。
 var ErrApprovalExpired = fmt.Errorf("%w: expired approval", ErrInvalidKernelToken)

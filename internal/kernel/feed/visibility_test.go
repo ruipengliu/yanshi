@@ -10,6 +10,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog/memlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
 )
 
@@ -96,3 +97,67 @@ func TestStreamChecksVisibilityBeforeDelivery(t *testing.T) {
 		})
 	}
 }
+
+type countingDeletions struct {
+	lifecycle.Deletions
+	checks int
+}
+
+func (c *countingDeletions) Get(ctx context.Context, sid string) (*lifecycle.Tombstone, error) {
+	c.checks++
+	return c.Deletions.Get(ctx, sid)
+}
+
+func TestStreamLeasesVisibilityWithTrustedWatch(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const sid = "ses_v1_000_000_s1"
+	dels := lifecycle.NewMemDeletions()
+	counted := &countingDeletions{Deletions: dels}
+	log := memlog.New()
+	bus := bufferedLive{deltas: make(chan live.Delta, 256)}
+	for range 200 {
+		bus.deltas <- live.Delta{SessionID: sid, ExecID: "run", ExecEpoch: 1, Text: "tok"}
+	}
+	bus.deltas <- live.Delta{SessionID: sid, ExecID: "run", ExecEpoch: 1, Text: "after-delete"}
+
+	dirty := false
+	sent := 0
+	sink := traceSink{
+		delta: func(live.Delta) error {
+			sent++
+			if sent == 200 {
+				if _, err := dels.Mark(ctx, &lifecycle.Tombstone{SessionID: sid, BusinessLine: "bl", Reason: "user", RequestedAt: time.Now()}); err != nil {
+					return err
+				}
+				dirty = true
+			}
+			return nil
+		},
+		event: func(*v2.Event) error { return nil },
+	}
+	src := Source{
+		Log:       log,
+		Live:      bus,
+		Deletions: counted,
+		WatchAuthority: func(context.Context, string, string) policy.AuthorityWatch {
+			return policy.AuthorityWatch{
+				Poll:    func() bool { return dirty },
+				Stop:    func() {},
+				Trusted: true,
+			}
+		},
+	}
+	st := &session.State{SessionID: sid, Created: &v2.SessionCreated{BusinessLine: "bl", EndUser: "u"}}
+	err := src.Stream(ctx, st, 0, sink)
+	if !errors.Is(err, ErrDeleted) {
+		t.Fatalf("Stream = %v, want ErrDeleted", err)
+	}
+	if sent != 200 {
+		t.Fatalf("delivered %d deltas, want 200 (must stop immediately after invalidation)", sent)
+	}
+	if counted.checks > 3 {
+		t.Fatalf("Deletions.Get called %d times over 200 deltas, want <= 3", counted.checks)
+	}
+}
+

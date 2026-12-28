@@ -41,6 +41,23 @@ func (e *ProviderError) Error() string {
 	return b.String()
 }
 
+// SafeErrorCode 返回受控错误枚举，供操作日志记录而不回显上游原文。
+func (e *ProviderError) SafeErrorCode() string {
+	if e == nil {
+		return "model_provider_error"
+	}
+	if e.Status == http.StatusTooManyRequests {
+		return "model_rate_limited"
+	}
+	if e.Status >= 500 {
+		return "model_upstream_5xx"
+	}
+	if e.Status >= 400 {
+		return "model_upstream_4xx"
+	}
+	return "model_stream_error"
+}
+
 var unsafeCode = regexp.MustCompile(`[^A-Za-z0-9_.\-]+`)
 
 // SafeCode 把提供商给出的错误码限制为 [A-Za-z0-9_.-]、至多 64 字符，使它可以安全地进入日志。

@@ -14,18 +14,19 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 const Retention = 72 * time.Hour
 
 var (
-	ErrInvalid = errors.New("outbox_invalid_request")
-	ErrCursor  = errors.New("outbox_invalid_cursor")
-	ErrScope   = errors.New("outbox_cursor_scope_mismatch")
-	ErrFilter  = errors.New("outbox_filter_changed")
-	ErrEpoch   = errors.New("outbox_epoch_changed")
-	ErrExpired = errors.New("outbox_cursor_expired")
-	ErrShard   = errors.New("outbox_unknown_shard")
+	ErrInvalid = tracing.NewError("outbox_invalid_request", "outbox_invalid_request")
+	ErrCursor  = tracing.NewError("outbox_invalid_cursor", "outbox_invalid_cursor")
+	ErrScope   = tracing.NewError("outbox_cursor_scope_mismatch", "outbox_cursor_scope_mismatch")
+	ErrFilter  = tracing.NewError("outbox_filter_changed", "outbox_filter_changed")
+	ErrEpoch   = tracing.NewError("outbox_epoch_changed", "outbox_epoch_changed")
+	ErrExpired = tracing.NewError("outbox_cursor_expired", "outbox_cursor_expired")
+	ErrShard   = tracing.NewError("outbox_unknown_shard", "outbox_unknown_shard")
 )
 
 type Request struct {

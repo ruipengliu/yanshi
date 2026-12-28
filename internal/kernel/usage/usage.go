@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 type Kind string
@@ -432,7 +434,7 @@ func (q *Quotas) Check(ctx context.Context, businessLine, endUser string, now ti
 }
 
 // ErrExceeded 表示配额已用尽（HTTP 429）。
-var ErrExceeded = errors.New("quota exceeded")
+var ErrExceeded = tracing.NewError("quota_exceeded", "quota exceeded")
 
 // ExceededError 携带超出的一层配额。
 type ExceededError struct{ Period *Period }

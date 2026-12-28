@@ -133,6 +133,22 @@ type StatusError struct{ Status int }
 
 func (e *StatusError) Error() string { return fmt.Sprintf("http status %d", e.Status) }
 
+func (e *StatusError) SafeErrorCode() string {
+	if e == nil {
+		return "decider_http_error"
+	}
+	if e.Status == http.StatusTooManyRequests {
+		return "decider_rate_limited"
+	}
+	if e.Status >= 500 {
+		return "decider_http_5xx"
+	}
+	if e.Status >= 400 {
+		return "decider_http_4xx"
+	}
+	return "decider_http_error"
+}
+
 type Audit struct {
 	SessionID, ExecID, GuaranteeTier string
 	UnmanagedSideEffectsPossible     bool
@@ -150,9 +166,9 @@ type Client struct {
 }
 
 // ErrRequestTooLarge 表示编码后的请求超过 Go 和 Python 决策端共同的接收上限。
-var ErrRequestTooLarge = errors.New("execution request exceeds HTTP size limit")
+var ErrRequestTooLarge = tracing.NewError("decider_request_too_large", "execution request exceeds HTTP size limit")
 
-var ErrInvalidProposal = errors.New("execution loop returned invalid proposal")
+var ErrInvalidProposal = tracing.NewError("decider_invalid_proposal", "execution loop returned invalid proposal")
 
 func (c Client) httpClient() *http.Client {
 	if c.HTTP != nil {

@@ -19,17 +19,19 @@ import (
 )
 
 const (
-	defaultTimeout   = 60 * time.Second
-	maxJSONBytes     = 4 << 20
-	sandboxTokenHdr  = "X-Yanshi-Sandbox-Token" //nolint:gosec // G101: HTTP header name, not a credential
-	sandboxesPathPfx = "/v2/sandboxes/"
+	defaultTimeout    = 60 * time.Second
+	execTimeoutBuffer = 15 * time.Second
+	maxJSONBytes      = 4 << 20
+	sandboxTokenHdr   = "X-Yanshi-Sandbox-Token" //nolint:gosec // G101: HTTP header name, not a credential
+	sandboxesPathPfx  = "/v2/sandboxes/"
 )
 
 // Provider 通过远程 HTTP 契约驱动代码沙箱。
 type Provider struct {
-	base  string
-	token string
-	http  *http.Client
+	base    string
+	token   string
+	timeout time.Duration
+	http    *http.Client
 }
 
 var _ sandbox.Provider = (*Provider)(nil)
@@ -41,19 +43,33 @@ func New(baseURL, token string, client *http.Client) (*Provider, error) {
 		u.User != nil || strings.ContainsAny(baseURL, "?#\\") {
 		return nil, errors.New("httpsandbox: invalid base URL")
 	}
-	h := http.Client{Timeout: defaultTimeout}
+	timeout := defaultTimeout
+	var h http.Client
 	if client != nil {
 		h = *client
-		if h.Timeout == 0 {
-			h.Timeout = defaultTimeout
+		if h.Timeout > 0 {
+			timeout = h.Timeout
 		}
 	}
+	// 由单次请求的上下文截止时间控制超时，避免长时 Exec（最高 300s）被固定的 60s 客户端超时截断。
+	h.Timeout = 0
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Provider{
-		base:  strings.TrimRight(baseURL, "/"),
-		token: token,
-		http:  &h,
+		base:    strings.TrimRight(baseURL, "/"),
+		token:   token,
+		timeout: timeout,
+		http:    &h,
 	}, nil
+}
+
+func (p *Provider) withTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if d <= 0 {
+		d = p.timeout
+	}
+	if d <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, d)
 }
 
 func (p *Provider) newReq(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
@@ -72,6 +88,8 @@ func (p *Provider) Ensure(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("httpsandbox: empty sandbox id")
 	}
+	ctx, cancel := p.withTimeout(ctx, p.timeout)
+	defer cancel()
 	req, err := p.newReq(ctx, http.MethodPost, sandboxesPathPfx+url.PathEscape(id)+"/ensure", nil)
 	if err != nil {
 		return err
@@ -100,6 +118,14 @@ func (p *Provider) Exec(ctx context.Context, id string, execReq sandbox.ExecRequ
 	if err != nil {
 		return nil, err
 	}
+	callTimeout := p.timeout
+	if execReq.Timeout > 0 {
+		if want := execReq.Timeout + execTimeoutBuffer; want > callTimeout {
+			callTimeout = want
+		}
+	}
+	ctx, cancel := p.withTimeout(ctx, callTimeout)
+	defer cancel()
 	req, err := p.newReq(ctx, http.MethodPost, sandboxesPathPfx+url.PathEscape(id)+"/exec", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
@@ -132,6 +158,8 @@ func (p *Provider) CopyIn(ctx context.Context, id, path string, r io.Reader) err
 	if err != nil {
 		return err
 	}
+	ctx, cancel := p.withTimeout(ctx, p.timeout)
+	defer cancel()
 	endpoint := sandboxesPathPfx + url.PathEscape(id) + "/files?path=" + url.QueryEscape(clean)
 	req, err := p.newReq(ctx, http.MethodPut, endpoint, r)
 	if err != nil {
@@ -154,6 +182,8 @@ func (p *Provider) CopyOut(ctx context.Context, id, path string, w io.Writer) er
 	if err != nil {
 		return err
 	}
+	ctx, cancel := p.withTimeout(ctx, p.timeout)
+	defer cancel()
 	endpoint := sandboxesPathPfx + url.PathEscape(id) + "/files?path=" + url.QueryEscape(clean)
 	req, err := p.newReq(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -182,6 +212,8 @@ func (p *Provider) ReadFile(ctx context.Context, id, path string, maxBytes int) 
 	if err != nil {
 		return nil, false, err
 	}
+	ctx, cancel := p.withTimeout(ctx, p.timeout)
+	defer cancel()
 	endpoint := sandboxesPathPfx + url.PathEscape(id) + "/files?path=" + url.QueryEscape(clean) + "&max=" + strconv.Itoa(maxBytes)
 	req, err := p.newReq(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -209,6 +241,8 @@ func (p *Provider) Stop(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("httpsandbox: empty sandbox id")
 	}
+	ctx, cancel := p.withTimeout(ctx, p.timeout)
+	defer cancel()
 	req, err := p.newReq(ctx, http.MethodPost, sandboxesPathPfx+url.PathEscape(id)+"/stop", nil)
 	if err != nil {
 		return err
@@ -225,6 +259,8 @@ func (p *Provider) Destroy(ctx context.Context, id string) error {
 	if strings.TrimSpace(id) == "" {
 		return errors.New("httpsandbox: empty sandbox id")
 	}
+	ctx, cancel := p.withTimeout(ctx, p.timeout)
+	defer cancel()
 	req, err := p.newReq(ctx, http.MethodDelete, sandboxesPathPfx+url.PathEscape(id), nil)
 	if err != nil {
 		return err

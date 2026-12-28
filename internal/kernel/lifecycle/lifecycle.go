@@ -13,12 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // ErrGone 表示删除记录已生效，禁止再写入会话。
-var ErrGone = errors.New("lifecycle: session is gone")
+var ErrGone = tracing.NewError("session_gone", "lifecycle: session is gone")
 
-var ErrNotFound = errors.New("lifecycle: not found")
+var ErrNotFound = tracing.NewError("lifecycle_not_found", "lifecycle: not found")
 
 // TouchEvery 是 Session 索引中最后输入时间的精度：与上一个 Run 落在同一个 TouchEvery 时段内的输入不更新索引，
 // 省掉连续对话中每个 Run 的一次写入。索引因此至多滞后 TouchEvery，按空闲时长关闭的保留策略

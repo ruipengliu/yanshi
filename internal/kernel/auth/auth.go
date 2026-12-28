@@ -32,6 +32,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // Principal 是已验证的调用方身份。
@@ -65,7 +66,7 @@ func (p Principal) Allows(businessLine, endUser string) bool {
 }
 
 // ErrUnauthenticated 表示令牌缺失或无效。
-var ErrUnauthenticated = errors.New("unauthenticated")
+var ErrUnauthenticated = tracing.NewError("unauthenticated", "unauthenticated")
 
 type Verifier interface {
 	Verify(token string) (Principal, error)

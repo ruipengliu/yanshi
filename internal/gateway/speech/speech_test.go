@@ -313,7 +313,7 @@ func TestSpeakRejectsBeforeReview(t *testing.T) {
 		Executions:      session.NewExecutionIndex(session.Execution{ExecID: "e"}),
 	}
 	svc := withHistory(t, st, delivered("delivered", "e", "private", `{}`))
-	svc.AcceptRelay = func(_, _ string) bool { return true }
+	svc.AcceptRelay = func(context.Context, string, string) (bool, error) { return true, nil }
 	reviewed := false
 	sp := &speech.Service{Sessions: svc, Gateway: &modelgw.Gateway{Speech: provider, TTSModel: "p/tts",
 		Moderator: changeDuringReview(func() error { reviewed = true; return nil })}}

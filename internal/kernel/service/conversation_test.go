@@ -116,7 +116,7 @@ func TestConversationRelayPerDestination(t *testing.T) {
 	}
 	st.CreatedEnvelope = &v2.EventEnvelope{DataLabels: []string{policy.UntrustedExternal}}
 	for _, allowed := range []string{"", "bl/a", "bl/model-gateway"} {
-		s.AcceptRelay = func(line, dest string) bool { return line == "bl" && dest == allowed }
+		s.AcceptRelay = func(_ context.Context, line, dest string) (bool, error) { return line == "bl" && dest == allowed, nil }
 		for dest, check := range map[string]func(context.Context, *session.State) error{
 			"bl/a": s.AuthorizeDecisionHistory, "bl/model-gateway": s.AuthorizeModelHistory,
 		} {

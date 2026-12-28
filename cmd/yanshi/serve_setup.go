@@ -49,7 +49,7 @@ type runtimeSetup struct {
 	traceExporter *tracing.Exporter
 }
 
-func parseAllowRelay(raw string) (func(businessLine, destination string) bool, error) {
+func parseAllowRelay(raw string) (policy.RelayPolicy, error) {
 	allowed := make(map[string]map[string]bool)
 	for i, entry := range splitTrimmed(raw) {
 		bl, dest, ok := strings.Cut(entry, "=")
@@ -62,9 +62,9 @@ func parseAllowRelay(raw string) (func(businessLine, destination string) bool, e
 		}
 		allowed[bl][dest] = true
 	}
-	return func(businessLine, destination string) bool {
+	return func(_ context.Context, businessLine, destination string) (bool, error) {
 		m := allowed[businessLine]
-		return m != nil && (m["*"] || m[destination])
+		return m != nil && (m["*"] || m[destination]), nil
 	}, nil
 }
 
@@ -167,7 +167,7 @@ func prepareRuntime(cfg *serveConfig, mcpSource capability.MCPSource, logger *sl
 		}
 		disclosureHooks = append(disclosureHooks, h)
 	}
-	var acceptRelay func(businessLine, destination string) bool
+	var acceptRelay policy.RelayPolicy
 	if cfg.relayPolicyURL != "" {
 		rc, err := httpadapter.NewRelayPolicyClient(cfg.relayPolicyURL, os.Getenv("YANSHI_RELAY_POLICY_TOKEN"), 2*time.Second, nil)
 		if err != nil {

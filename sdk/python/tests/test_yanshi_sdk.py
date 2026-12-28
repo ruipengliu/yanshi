@@ -361,3 +361,30 @@ def test_live_yanshi_conformance_against_python_decider() -> None:
     finally:
         server.should_exit = True
         thread.join(timeout=5)
+
+
+def test_proposal_builder_default_barrier_upgrades() -> None:
+    ctx = DecideContext.from_payload(
+        {
+            "sessionId": "s1",
+            "execId": "e1",
+            "bizVersion": "v1",
+            "execEpoch": "1",
+            "stateRev": "2",
+            "consumedSeq": "5",
+            "factsThrough": "5",
+        }
+    )
+    assert ctx.proposal().reply("ok").done().build()["barrier"] == "COMMIT_BARRIER_NO_UNCONSUMED_FACTS"
+    assert ctx.proposal().wait_effects().build()["barrier"] == "COMMIT_BARRIER_NO_UNCONSUMED_FACTS"
+    assert ctx.proposal().wait_timer("2026-01-01T00:00:00Z").build()["barrier"] == "COMMIT_BARRIER_NO_UNCONSUMED_FACTS"
+    assert (
+        ctx.proposal().reply("step").continue_step().build()["barrier"]
+        == "COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS"
+    )
+    assert ctx.proposal().state(b"snap").continue_step().build()["barrier"] == "COMMIT_BARRIER_STATE_ONLY"
+    assert (
+        ctx.proposal().with_barrier("COMMIT_BARRIER_STATE_ONLY").done().build()["barrier"]
+        == "COMMIT_BARRIER_STATE_ONLY"
+    )
+

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -37,7 +38,7 @@ type Resolver struct {
 	TargetRegistry target.Registry
 	Effects        effect.Effects
 	CurrentScope   func(context.Context, *session.State) (policy.CapabilityScope, error)
-	AcceptRelay    func(businessLine, destination string) bool
+	AcceptRelay    policy.RelayPolicy
 }
 
 const defaultCapabilityIdempotencyWindowSeconds uint32 = 300
@@ -64,7 +65,7 @@ func (r *Resolver) ResolveEffect(ctx context.Context, st *session.State, intent 
 	if err != nil {
 		return service.EffectPolicy{}, err
 	}
-	return r.applyAcceptRelay(st, intent, rules), nil
+	return r.applyAcceptRelay(ctx, st, intent, rules)
 }
 
 func (r *Resolver) resolveBuiltinEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent, now time.Time) (service.EffectPolicy, error) {
@@ -252,7 +253,13 @@ func (r *Resolver) CheckChildDelegationLimits(ctx context.Context, st *session.S
 				continue
 			}
 			row, getErr := r.Effects.Get(ctx, effect.Key{SessionID: st.SessionID, EffectID: effID})
-			if getErr == nil && row.AdapterID == effect.ChildExecutionAdapterID {
+			if getErr != nil {
+				if errors.Is(getErr, effect.ErrNotFound) {
+					continue
+				}
+				return getErr
+			}
+			if row.AdapterID == effect.ChildExecutionAdapterID {
 				open++
 			}
 		}

@@ -10,15 +10,17 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 var (
 	// ErrEmpty 表示当前没有可认领的 Session。
-	ErrEmpty = errors.New("workqueue: empty")
+	ErrEmpty = tracing.NewError("workqueue_empty", "workqueue: empty")
 	// ErrFull 表示本次有容量限制的唤醒被拒绝，未写入任何事件。
-	ErrFull = errors.New("workqueue: full")
+	ErrFull = tracing.NewError("workqueue_full", "workqueue: full")
 	// ErrLeaseLost 表示租约已过期并可能已被他人认领。
-	ErrLeaseLost = errors.New("workqueue: lease lost")
+	ErrLeaseLost = tracing.NewError("workqueue_lease_lost", "workqueue: lease lost")
 )
 
 // Priority 是工作的优先级：同一队列中先认领优先级高的工作，同一优先级内按入队顺序。

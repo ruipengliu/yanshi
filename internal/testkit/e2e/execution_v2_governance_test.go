@@ -203,7 +203,7 @@ func TestExecutionV2ResolveEffectAllKindsAndScheduleCancelInteractionChild(t *te
 	core := wiring.New(stores, wiring.Options{
 		Clock: clk, IDs: ids.Sequential, Targets: targets, Blobs: artifact.NewMemBlobs(), HTTPClient: loops,
 		Models:   wiring.ModelOptions{Model: echo.Provider{}},
-		Security: wiring.SecurityOptions{AcceptRelay: func(bl, _ string) bool { return bl == "biz" }},
+		Security: wiring.SecurityOptions{AcceptRelay: func(_ context.Context, bl, _ string) (bool, error) { return bl == "biz", nil }},
 	})
 
 	sid, err = core.Service.Create(t.Context(), service.CreateRequest{BusinessLine: "biz", EndUser: "user", TargetID: "parent"})

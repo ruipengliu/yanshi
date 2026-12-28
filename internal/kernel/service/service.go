@@ -28,9 +28,9 @@ import (
 )
 
 var (
-	ErrNotFound     = errors.New("not found")
-	ErrInvalid      = errors.New("invalid argument")
-	ErrSourceErased = errors.New("source erased")
+	ErrNotFound     = tracing.NewError("not_found", "not found")
+	ErrInvalid      = tracing.NewError("invalid_argument", "invalid argument")
+	ErrSourceErased = tracing.NewError("source_erased", "source erased")
 )
 
 // Canceler 撤回已派发到 Node 的调用（由 node.Hub 实现）。
@@ -46,7 +46,7 @@ type TargetSelector interface {
 
 type Service struct {
 	Policy      *policy.Evaluator
-	AcceptRelay func(businessLine, destination string) bool
+	AcceptRelay policy.RelayPolicy
 	// CapabilityScope 由受信目录提供当前已授权的精确能力版本。
 	CapabilityScope func(context.Context, *session.State) ([]*v2.CapabilityVersion, error)
 	Tracer          *tracing.Tracer
@@ -124,7 +124,7 @@ type ArtifactStore interface {
 }
 
 // ErrConflict 表示请求与 Session 当前状态冲突（如审批已决定）。
-var ErrConflict = errors.New("conflict")
+var ErrConflict = tracing.NewError("conflict", "conflict")
 
 type accessKey struct{}
 

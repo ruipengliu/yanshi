@@ -20,6 +20,7 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw"
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw/modelstream"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
@@ -27,7 +28,7 @@ import (
 )
 
 // ErrStepToken 表示步令牌缺失、格式无效、签名不匹配或已过期。
-var ErrStepToken = errors.New("invalid or expired step token")
+var ErrStepToken = tracing.NewError("invalid_step_token", "invalid or expired step token")
 
 // maxEndpointRequest 是一次请求的上限：上下文视图与每步请求相同（含内联的图片与音频）。
 const maxEndpointRequest = 32 << 20
@@ -47,12 +48,16 @@ type ExecutionModelGrant struct {
 	Target                                   *v2.TargetRef
 	ExpiresAt                                time.Time
 	AllowedModels, AllowedSpeech             []string
-	recheck                                  func(context.Context) error
+	// WatchDelta 为流式增量订阅权威与会话事件变更信号，避免逐 token 查库。
+	WatchDelta func(context.Context) policy.AuthorityWatch
+	recheck    func(context.Context) error
 }
 
 // Endpoint 提供纯 v2 步令牌模型网关 HTTP 入口（chat/completions、语音与流取消共用鉴权回调）。
 type Endpoint struct {
-	Tracer             *tracing.Tracer
+	Tracer *tracing.Tracer
+	// VerifyStepToken 非 nil 时先做无数据库开销的签名与有效期校验，用于在读库前执行限流。
+	VerifyStepToken    func(token string) (businessLine, endUser string, err error)
 	AuthorizeExecution func(context.Context, string) (ExecutionModelGrant, error)
 	Gateway            *modelgw.Gateway
 	IDs                ids.Generator
@@ -103,6 +108,7 @@ func (g ExecutionModelGrant) Admission() modelgw.Admission {
 		TargetID:      targetLabel,
 		AllowedModels: g.AllowedModels,
 		Reauthorize:   g.recheck,
+		WatchDelta:    g.WatchDelta,
 		ExpiresAt:     g.ExpiresAt,
 		StepKey:       fmt.Sprintf("%s/execution/%d", g.ExecID, g.ExecEpoch),
 		Stream:        modelgw.Stream{Key: g.ExecID, SessionID: g.SessionID, ExecID: g.ExecID, Epoch: g.ExecEpoch},
@@ -121,12 +127,26 @@ func (e *Endpoint) ServeExecutionChatLimited(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusUnauthorized, "invalid_api_key", "a step token is required")
 		return
 	}
+	rateChecked := false
+	if allow != nil && e.VerifyStepToken != nil {
+		bl, eu, err := e.VerifyStepToken(token)
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or expired step token")
+			return
+		}
+		if !allow(bl, eu) {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusTooManyRequests, "rate_limited", "rate limit exceeded")
+			return
+		}
+		rateChecked = true
+	}
 	grant, err := e.ExecutionGrant(ctx, token)
 	if err != nil {
 		writeError(w, http.StatusUnauthorized, "invalid_api_key", "invalid or expired step token")
 		return
 	}
-	if allow != nil && !allow(grant.BusinessLine, grant.EndUser) {
+	if !rateChecked && allow != nil && !allow(grant.BusinessLine, grant.EndUser) {
 		w.Header().Set("Retry-After", "1")
 		writeError(w, http.StatusTooManyRequests, "rate_limited", "rate limit exceeded")
 		return

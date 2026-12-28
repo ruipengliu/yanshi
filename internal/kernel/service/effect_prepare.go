@@ -2,7 +2,6 @@ package service
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -11,10 +10,11 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // ErrPrepareUnavailable 表示未收到明确拒绝，调用者可持原提案和效果身份重试。
-var ErrPrepareUnavailable = errors.New("adapter preparation unavailable")
+var ErrPrepareUnavailable = tracing.NewError("prepare_unavailable", "adapter preparation unavailable")
 
 // prepareCommand 只在提案的事务外预检调用。派发、重投和审批均从账本重建命令。
 func (s *Service) prepareCommand(ctx context.Context, st *session.State, intent *v2.EffectIntent, item *checkedDisclosure) error {

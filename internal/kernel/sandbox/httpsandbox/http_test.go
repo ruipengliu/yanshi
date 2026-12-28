@@ -87,3 +87,35 @@ func TestHTTPSandboxProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHTTPSandboxExecSnakeCaseAndDynamicTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/sandboxes/sbx_2/exec" {
+			http.Error(w, "unexpected", http.StatusNotFound)
+			return
+		}
+		time.Sleep(40 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"exit_code":137,"stdout":"b3V0","stderr":"ZXJy","stdout_truncated":true,"stderr_truncated":true,"timed_out":true}`))
+	}))
+	defer srv.Close()
+
+	client := srv.Client()
+	client.Timeout = 10 * time.Millisecond
+	p, err := New(srv.URL, "", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := p.Exec(t.Context(), "sbx_2", sandbox.ExecRequest{
+		Argv:    []string{"python3", "-c", "pass"},
+		Timeout: 200 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("expected Exec to honor request timeout beyond client default: %v", err)
+	}
+	if res.ExitCode != 137 || string(res.Stdout) != "out" || string(res.Stderr) != "err" ||
+		!res.StdoutTruncated || !res.StderrTruncated || !res.TimedOut {
+		t.Fatalf("unexpected decoded ExecResult: %+v", res)
+	}
+}
+

@@ -122,7 +122,7 @@ func TestStreamDisclosureWatchCachesWithinLeaseAndAbortsOnPush(t *testing.T) {
 	w := New(Config{
 		ID: "worker", Store: store, Queue: q, Targets: testTargetRegistry(t),
 		ExecutionLoops: fakeLoops{loop: loop}, ExecutionService: execSvc, Live: bus, Policy: eval,
-		AcceptRelay: func(string, string) bool { return true },
+		AcceptRelay: func(context.Context, string, string) (bool, error) { return true, nil },
 	})
 	if _, err := w.Step(ctx); err != nil {
 		t.Fatal(err)
@@ -298,7 +298,7 @@ func TestStreamAuthorityAtPublish(t *testing.T) {
 				return nil, ctx.Err()
 			}}
 			w := New(Config{ID: "w", Store: store, Queue: q, Policy: evaluator, Targets: testTargetRegistry(t), Live: bus,
-				ExecutionLoops: fakeLoops{loop: loop}, ExecutionService: fakeExecService{}, MaxModelErrors: 1, AcceptRelay: func(string, string) bool { return true }})
+				ExecutionLoops: fakeLoops{loop: loop}, ExecutionService: fakeExecService{}, MaxModelErrors: 1, AcceptRelay: func(context.Context, string, string) (bool, error) { return true, nil }})
 			mustStep(t, w)
 			_, err := w.Step(ctx)
 			want := int32(1)

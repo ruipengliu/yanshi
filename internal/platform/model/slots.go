@@ -6,10 +6,12 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // ErrBusy 表示并发名额在允许的等待时间内不可用，单次调用入口可将它映射为 HTTP 429。
-var ErrBusy = errors.New("model slots busy")
+var ErrBusy = tracing.NewError("model_busy", "model slots busy")
 
 // Slots 按键限制逻辑调用的并发，持有期间包含重试退避；零值可用。
 // 同一键的正限额在仍有持有者或等待者时须一致，避免调用者用不同配置绕过上限。

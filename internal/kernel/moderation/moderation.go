@@ -6,13 +6,13 @@ package moderation
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 type Stage string
@@ -64,9 +64,9 @@ type Moderator interface {
 
 var (
 	// ErrRejected 表示输入违规（HTTP 422）。
-	ErrRejected = errors.New("content rejected by moderation")
+	ErrRejected = tracing.NewError("moderation_rejected", "content rejected by moderation")
 	// ErrUnavailable 表示内容安全服务不可用（输入时 HTTP 503；输出时 Step 出错重试）。
-	ErrUnavailable = errors.New("moderation unavailable")
+	ErrUnavailable = tracing.NewError("moderation_unavailable", "moderation unavailable")
 )
 
 // Check 调用提供商并记录指标；m 为 nil 时不检查（放行）。提供商出错时返回包装了 ErrUnavailable 的错误。

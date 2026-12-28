@@ -31,6 +31,36 @@ func (k *Kernel) AuthorizeModelStep(ctx context.Context, token string) (*session
 	return st, binding, lifetime, t, nil
 }
 
+// WatchModelStep 为受管模型流订阅权威与会话事件变更信号，避免逐 token 查库与解压完整会话快照。
+// 若存在风控 Hook、记忆来源引用、未配置推送监听或监听断开，则立即失效并回退到逐帧完整复核。
+func (k *Kernel) WatchModelStep(ctx context.Context, st *session.State) policy.AuthorityWatch {
+	if k == nil || k.Service == nil || k.Service.Policy == nil || st == nil || st.Created == nil {
+		return untrustedWatch()
+	}
+	eval := k.Service.Policy
+	req := st.ExternalDisclosure(st.Created.GetBusinessLine() + "/" + service.ExecutionModelAudience)
+	base := eval.WatchStream(ctx, req)
+	if !base.Trusted {
+		if base.Stop != nil {
+			base.Stop()
+		}
+		return untrustedWatch()
+	}
+	evWatch := k.Stores.watchSessionEvents(ctx, st.SessionID, st.Seq)
+	combined := combineWatches(base, evWatch)
+	if !combined.Trusted {
+		return untrustedWatch()
+	}
+	origPoll := combined.Poll
+	combined.Poll = func() bool {
+		if len(eval.Hooks) > 0 {
+			return true
+		}
+		return origPoll != nil && origPoll()
+	}
+	return combined
+}
+
 // ExecutionOptions 根据 Target 注册表构造 v2 决策上下文选项（仅传递硬安全上界与目标元信息）。
 func (k *Kernel) ExecutionOptions(ctx context.Context, st *session.State) (service.DecideOptions, error) {
 	t, err := k.targets.Resolve(st.Created.GetBusinessLine(), st.Target)

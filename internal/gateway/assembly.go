@@ -20,6 +20,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/decider"
 	"github.com/ruipengliu/yanshi/internal/kernel/feed"
 	"github.com/ruipengliu/yanshi/internal/kernel/node"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/presence"
 	"github.com/ruipengliu/yanshi/internal/kernel/service"
 	"github.com/ruipengliu/yanshi/internal/kernel/wiring"
@@ -78,8 +79,12 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		Log:       k.Stores.Log,
 		Live:      kopts.Observability.Live,
 		Deletions: k.Stores.Deletions,
+		Clock:     kopts.Clock,
 		Hub:       feeds,
 		Tracer:    kopts.Observability.Tracer,
+	}
+	if k.Service != nil && k.Service.Policy != nil {
+		feedSrc.WatchAuthority = k.Service.Policy.WatchAuthority
 	}
 	calls := &call.Manager{
 		Service:               k.Service,
@@ -97,6 +102,13 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 		Gateway: k.ModelGateway,
 		IDs:     kopts.IDs("use"),
 		Logger:  kopts.Observability.Logger,
+		VerifyStepToken: func(token string) (string, string, error) {
+			binding, _, err := k.Service.VerifyStepToken(token)
+			if err != nil {
+				return "", "", err
+			}
+			return binding.BusinessLine, binding.EndUser, nil
+		},
 		AuthorizeExecution: func(ctx context.Context, token string) (modelapi.ExecutionModelGrant, error) {
 			st, binding, lifetime, tgt, err := k.AuthorizeModelStep(ctx, token)
 			if err != nil {
@@ -113,6 +125,9 @@ func New(k *wiring.Kernel, opts Options) *Runtime {
 				ExpiresAt:     lifetime.ExpiresAt,
 				AllowedModels: slices.Clone(tgt.AllowedModels),
 				AllowedSpeech: slices.Clone(tgt.AllowedRealtimeModels),
+				WatchDelta: func(watchCtx context.Context) policy.AuthorityWatch {
+					return k.WatchModelStep(watchCtx, st)
+				},
 			}, nil
 		},
 	}

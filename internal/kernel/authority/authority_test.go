@@ -215,7 +215,7 @@ func TestApprovalModesAndRelayIsolation(t *testing.T) {
 		reg.ApprovalMode = tc.mode
 		reg.Spec.AllowedDataLabels = nil
 		k, st, in := testResolver(t, mustCatalog(t, reg))
-		k.AcceptRelay = func(string, string) bool { t.Fatal("目录适配器不应请求转发许可"); return true }
+		k.AcceptRelay = func(context.Context, string, string) (bool, error) { t.Fatal("目录适配器不应请求转发许可"); return true, nil }
 		got, err := k.ResolveEffect(t.Context(), st, in)
 		adapterMust(t, err)
 		if got.AllowWithoutApproval != tc.automatic || got.AllowUntrusted != tc.untrusted || len(got.Capability.AllowedDataLabels) != 0 {
@@ -421,7 +421,7 @@ func TestAdapterCatalogDefensiveValidation(t *testing.T) {
 func TestAdapterRelayPrecedesBuiltInOverride(t *testing.T) {
 	var override service.EffectPolicy
 	k, st, _ := testResolver(t, mustCatalog(t, registration()))
-	k.AcceptRelay = func(string, string) bool { return true }
+	k.AcceptRelay = func(context.Context, string, string) (bool, error) { return true, nil }
 	resolve := k.WrapEffectPolicyResolver(func(context.Context, *session.State, *v2.EffectIntent) (service.EffectPolicy, error) {
 		return override, nil
 	}, false)
@@ -530,4 +530,20 @@ func TestBuiltinPoliciesAndChildLimits(t *testing.T) {
 		t.Fatalf("超过并发上限仍放行 %v", err)
 	}
 	adapterMust(t, r.CheckChildDelegationLimits(t.Context(), st, "a"))
+
+	storageErr := errors.New("effects store unavailable")
+	r.Effects = failingEffects{err: storageErr}
+	if err := r.CheckChildDelegationLimits(t.Context(), st, ""); !errors.Is(err, storageErr) {
+		t.Fatalf("存储故障时应 fail-closed 返回原始错误，得到 %v", err)
+	}
 }
+
+type failingEffects struct {
+	effect.Effects
+	err error
+}
+
+func (f failingEffects) Get(context.Context, effect.Key) (effect.Effect, error) {
+	return effect.Effect{}, f.err
+}
+

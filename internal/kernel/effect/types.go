@@ -12,17 +12,18 @@ import (
 	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 var (
-	ErrInvalid                = errors.New("effect: invalid input")
-	ErrNotFound               = errors.New("effect: not found")
-	ErrConflict               = errors.New("effect: conflicting identity")
+	ErrInvalid                = tracing.NewError("effect_invalid", "effect: invalid input")
+	ErrNotFound               = tracing.NewError("effect_not_found", "effect: not found")
+	ErrConflict               = tracing.NewError("effect_conflict", "effect: conflicting identity")
 	ErrProposalDigestConflict = fmt.Errorf("%w: proposal digest mismatch", ErrConflict)
-	ErrTransition             = errors.New("effect: invalid transition")
-	ErrClaimLost              = errors.New("effect: reconciliation claim lost")
-	ErrDeleted                = errors.New("effect: session deleted")
-	ErrReplay                 = errors.New("effect: approval proof already consumed")
+	ErrTransition             = tracing.NewError("effect_transition", "effect: invalid transition")
+	ErrClaimLost              = tracing.NewError("effect_claim_lost", "effect: reconciliation claim lost")
+	ErrDeleted                = tracing.NewError("effect_deleted", "effect: session deleted")
+	ErrReplay                 = tracing.NewError("effect_replay", "effect: approval proof already consumed")
 	ErrDeliveryConsumed       = fmt.Errorf("%w: delivery already consumed", ErrReplay)
 )
 

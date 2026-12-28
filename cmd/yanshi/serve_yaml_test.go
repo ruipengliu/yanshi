@@ -69,9 +69,17 @@ func TestParseAllowRelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !fn("bl1", "dest1") || fn("bl1", "dest2") || !fn("bl2", "anything") || fn("bl3", "dest1") {
-		t.Fatal("unexpected static allow-relay decision")
+	check := func(bl, dest string, want bool) {
+		t.Helper()
+		got, err := fn(t.Context(), bl, dest)
+		if err != nil || got != want {
+			t.Fatalf("allowRelay(%q, %q) = (%v, %v), want (%v, nil)", bl, dest, got, err, want)
+		}
 	}
+	check("bl1", "dest1", true)
+	check("bl1", "dest2", false)
+	check("bl2", "anything", true)
+	check("bl3", "dest1", false)
 	if _, err := parseAllowRelay("invalid-entry"); err == nil {
 		t.Fatal("expected invalid allow-relay entry error")
 	}

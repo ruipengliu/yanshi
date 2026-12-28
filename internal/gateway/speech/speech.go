@@ -32,13 +32,13 @@ type Provider interface {
 
 var (
 	// ErrNotConfigured 表示部署没有配置语音提供商。
-	ErrNotConfigured = errors.New("speech is not configured")
+	ErrNotConfigured = tracing.NewError("speech_not_configured", "speech is not configured")
 	// ErrProvider 表示语音提供商调用失败。
-	ErrProvider = errors.New("speech provider unavailable")
+	ErrProvider = tracing.NewError("speech_provider_error", "speech provider unavailable")
 	// ErrUnavailable 表示语音准入所需的删除或配额检查不可用。
-	ErrUnavailable = errors.New("speech admission unavailable")
+	ErrUnavailable = tracing.NewError("speech_unavailable", "speech admission unavailable")
 	// ErrTimeout 表示语音调用已过期、超时或取消。
-	ErrTimeout = errors.New("speech call timed out")
+	ErrTimeout = tracing.NewError("speech_timeout", "speech call timed out")
 )
 
 // MaxAudioBytes 是一段录音的上限，相当于约两分钟的 16 kHz WAV。

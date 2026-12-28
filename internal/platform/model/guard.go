@@ -23,13 +23,13 @@ import (
 // 没有这些，上游卡住时 Worker 永远持有租约，Run 停在 running；配额触顶时所有 Worker 一齐重试，加剧拥塞。
 
 // ErrTimeout 表示一次调用超过了时限。它不重试：同样的请求多半同样耗时，交给 Worker 的模型错误计数处理。
-var ErrTimeout = errors.New("model call timed out")
+var ErrTimeout = tracing.NewError("model_timeout", "model call timed out")
 
 // ErrStalled 表示流式响应在 StallTimeout 内没有任何数据：连接多半已断开而未被察觉。尚未输出任何内容时可以重试。
-var ErrStalled = errors.New("model stream stalled")
+var ErrStalled = tracing.NewError("model_stalled", "model stream stalled")
 
 // ErrCircuitOpen 表示提供商连续上游失败触发熔断，当前冷却窗口内快速失败。
-var ErrCircuitOpen = errors.New("model circuit breaker open")
+var ErrCircuitOpen = tracing.NewError("model_circuit_open", "model circuit breaker open")
 
 // Limits 是对一个提供商的调用约束。零值表示不限制、不重试、不熔断。
 type Limits struct {

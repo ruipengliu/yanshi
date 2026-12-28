@@ -2,6 +2,8 @@ package wiring
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"sync"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
@@ -255,3 +257,40 @@ func (r *storeRouter) authorityWatcher() policy.AuthorityWatcher {
 		return combineWatches(sesStore.watchSession(ctx, sid), euStore.watchEndUser(ctx, eu))
 	}
 }
+
+func eventTopicKey(sid string) string {
+	sum := sha256.Sum256([]byte(sid))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s Stores) watchSessionEvents(ctx context.Context, sid string, throughSeq uint64) policy.AuthorityWatch {
+	if sid == "" {
+		return untrustedWatch()
+	}
+	if s.shards != nil {
+		sesStore, err := s.shards.pick(ctx, shard.SessionData, sid)
+		if err != nil {
+			return untrustedWatch()
+		}
+		return sesStore.watchSessionEvents(ctx, sid, throughSeq)
+	}
+	if s.memWatch != nil && s.Log != nil {
+		// 内存日志 Read 仅做内存查表，用于同步感知流期间的新事件追加（换代、关闭、插话等）。
+		log := s.Log
+		return policy.AuthorityWatch{
+			Poll: func() bool {
+				events, err := log.Read(context.Background(), sid, throughSeq, 1)
+				return err != nil || len(events) > 0
+			},
+			Stop:    func() {},
+			Trusted: true,
+		}
+	}
+	if s.pgNotifier != nil {
+		return watchPGTopics(ctx, s.pgNotifier,
+			subSpec{topic: pg.TopicEvents, key: eventTopicKey(sid)},
+		)
+	}
+	return untrustedWatch()
+}
+

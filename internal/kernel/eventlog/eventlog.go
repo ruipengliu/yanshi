@@ -8,18 +8,18 @@ import (
 	"context"
 	"errors"
 
+	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/outbox"
-
-	v2 "github.com/ruipengliu/yanshi/api/yanshi/v2"
 	"github.com/ruipengliu/yanshi/internal/kernel/workqueue"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // ErrConflict 表示 Append 时日志末尾已不是 expectedSeq。
-var ErrConflict = errors.New("eventlog: append conflict")
+var ErrConflict = tracing.NewError("eventlog_conflict", "eventlog: append conflict")
 
 // ErrInvalidPage 表示读取不满足归属、序号或数量约束，不能发布其中任何事件。
-var ErrInvalidPage = errors.New("eventlog: inconsistent event page")
+var ErrInvalidPage = tracing.NewError("eventlog_invalid_page", "eventlog: inconsistent event page")
 
 // ErrGone 表示会话已被删除，不能再追加新事件。
 var ErrGone = lifecycle.ErrGone

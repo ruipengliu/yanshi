@@ -207,7 +207,7 @@ func TestTracingAcrossRoles(t *testing.T) {
 		Security: wiring.SecurityOptions{
 			NodeAuth:    node.InsecureDevAuth{},
 			KernelKeys:  keys,
-			AcceptRelay: func(bl, _ string) bool { return bl == "bl" },
+			AcceptRelay: func(_ context.Context, bl, _ string) (bool, error) { return bl == "bl", nil },
 		},
 		Models:        wiring.ModelOptions{Model: models},
 		Limits:        wiring.LimitOptions{SandboxTools: true, DefaultTimeout: time.Minute},

@@ -26,7 +26,7 @@ func (w *Worker) authorizeV2Disclosure(ctx context.Context, tgt *target.Target, 
 
 // AuthorizeDecideRequest 对 Worker 和 HTTP 暴露的决策视图执行相同的目的端校验。
 // 历史和恢复快照是必需输入，证据正文则逐项裁决，拒绝时保留引用。
-func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.DecideRequest, evaluator *policy.Evaluator, acceptRelay func(string, string) bool) error {
+func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.DecideRequest, evaluator *policy.Evaluator, acceptRelay policy.RelayPolicy) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -34,7 +34,13 @@ func AuthorizeDecideRequest(ctx context.Context, st *session.State, req *v2.Deci
 		st.Created.GetBusinessLine() == "" || st.Target.GetTargetId() == "" {
 		return policy.ErrDenied
 	}
-	base := st.DecisionDisclosure(acceptRelay)
+	base, err := st.DecisionDisclosure(ctx, acceptRelay)
+	if err != nil {
+		if failure := decideCheckFailure(ctx, err); failure != nil {
+			return failure
+		}
+		return policy.ErrDenied
+	}
 	base.ExactSnapshotArtifactRef = req.GetExactSnapshotArtifactRef()
 	d, err := evaluator.AuthorizeDisclosure(ctx, base)
 	if failure := decideCheckFailure(ctx, err); failure != nil {
@@ -79,6 +85,7 @@ func decideCheckFailure(ctx context.Context, err error) error {
 		err = failure.Cause
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, policy.ErrCheckUnavailable) ||
 		errors.Is(err, shard.ErrUnavailable) || pg.IsUnavailable(err) {
 		return err
 	}

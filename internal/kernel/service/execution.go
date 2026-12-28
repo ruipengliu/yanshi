@@ -20,7 +20,7 @@ import (
 )
 
 var (
-	ErrExecutionConfiguration = errors.New("execution service is not configured")
+	ErrExecutionConfiguration = tracing.NewError("execution_not_configured", "execution service is not configured")
 	ErrProposalConflict       = fmt.Errorf("%w: proposal_id has another digest", ErrConflict)
 )
 

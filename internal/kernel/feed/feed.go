@@ -4,7 +4,6 @@ package feed
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"slices"
 	"sync"
@@ -17,7 +16,9 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/live"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -25,11 +26,14 @@ import (
 // waitRetryMin 与 waitRetryMax 是日志等待出错后重试的退避范围。
 var waitRetryMin, waitRetryMax = 500 * time.Millisecond, 5 * time.Second
 
+// streamDeletionLease 只在可信推送监听生效时短周期复用删除屏障检查，避免逐 token 查库。
+const streamDeletionLease = 2 * time.Second
+
 // ErrDeleted 表示 Session 在订阅期间被删除。
-var ErrDeleted = errors.New("feed: session deleted")
+var ErrDeleted = tracing.NewError("feed_deleted", "feed: session deleted")
 
 // ErrLiveDisconnected 要求传输层结束连接，防止客户端在丢失停止信号后继续输出。
-var ErrLiveDisconnected = errors.New("feed: live control disconnected")
+var ErrLiveDisconnected = tracing.NewError("feed_live_disconnected", "feed: live control disconnected")
 
 // Sink 接收事件流。任一方法返回错误即结束 Stream。
 type Sink interface {
@@ -47,6 +51,10 @@ type Source struct {
 	// Deletions 非 nil 时，Session 被删除后流主动结束（删除后日志不再增长）：实现了 lifecycle.Watcher 的，
 	// 等删除通知；否则借保活周期复查删除记录。
 	Deletions lifecycle.Deletions
+	// WatchAuthority 非 nil 时，在可信推送监听下对高频帧交付复用短周期删除屏障租约；不可信或断链时自动退回逐帧直查。
+	WatchAuthority policy.AuthorityWatcher
+	// Clock 为 nil 时使用系统时钟。
+	Clock clock.Clock
 	// PingInterval 默认 15 秒。
 	PingInterval time.Duration
 	// Hub 非 nil 时，本进程同一 Session 的流共用一个读者（Hub）；否则每个流各自等待并读取日志。
@@ -161,20 +169,59 @@ func (s Source) stream(ctx context.Context, st *session.State, after uint64, cal
 			return ctx.Err()
 		}
 	}
-	// 通知用于尽早结束空闲连接，不能证明仍可交付。慢端可能在同批两次写出之间被删除。
+	// 通知用于尽早结束空闲连接，不能证明仍可交付。慢端可能在同批两次写出之间被删除；
+	// 仅当存在可信权威监听（覆盖会话与用户级删除及断链信号）时才复用短周期租约。
+	clk := s.Clock
+	if clk == nil {
+		clk = clock.Real{}
+	}
 	scope := st.LifecycleScope()
+	var authWatch policy.AuthorityWatch
+	if s.WatchAuthority != nil && s.Deletions != nil {
+		authWatch = s.WatchAuthority(ctx, scope.SessionID, scope.EndUser)
+		if authWatch.Stop != nil {
+			defer authWatch.Stop()
+		}
+	}
+	watchingAuth := authWatch.Trusted && authWatch.Poll != nil
+	var leaseUntil time.Time
 	checkDelivery := func() error {
 		if err := stopped(); err != nil {
 			return err
 		}
-		gone, err := lifecycle.Blocked(ctx, s.Deletions, scope)
-		if err != nil {
-			return err
+		if s.Deletions == nil {
+			return nil
 		}
-		if gone {
-			return ErrDeleted
+		if watchingAuth && clk.Now().Before(leaseUntil) && !authWatch.Poll() {
+			return nil
 		}
-		return stopped()
+		for range 2 {
+			start := clk.Now()
+			gone, err := lifecycle.Blocked(ctx, s.Deletions, scope)
+			if err != nil {
+				return err
+			}
+			if gone {
+				return ErrDeleted
+			}
+			if err := stopped(); err != nil {
+				return err
+			}
+			if !watchingAuth {
+				return nil
+			}
+			if authWatch.Poll() {
+				// 断链或收到权威变更信号：立即放弃租约并重核，之后回退至逐帧直查。
+				if authWatch.Stop != nil {
+					authWatch.Stop()
+				}
+				watchingAuth = false
+				continue
+			}
+			leaseUntil = start.Add(streamDeletionLease)
+			return nil
+		}
+		return ErrDeleted
 	}
 	ds := newDrafts(st, deltas)
 	ds.emit = func(d live.Delta) error {

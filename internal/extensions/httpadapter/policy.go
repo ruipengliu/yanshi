@@ -25,7 +25,7 @@ const (
 
 var (
 	// ErrPolicyHook 表示外部披露或转发策略钩子返回异常、超时或无效响应（调用方须安全失败）。
-	ErrPolicyHook = errors.New("httpadapter: policy hook failed")
+	ErrPolicyHook = tracing.NewError("policy_hook_failed", "httpadapter: policy hook failed")
 )
 
 func validatePolicyURL(raw string) (string, error) {
@@ -209,11 +209,15 @@ func NewRelayPolicyClient(endpointURL, token string, timeout time.Duration, clie
 }
 
 // AcceptRelay 返回 true 当且仅当策略服务返回 HTTP 200 且 {"allow": true}。
-func (c *RelayPolicyClient) AcceptRelay(businessLine, destination string) bool {
+// 网络错误、非 200 状态或畸形响应返回 policy.ErrCheckUnavailable，由调用方退避重试而非误判为策略拒绝。
+func (c *RelayPolicyClient) AcceptRelay(ctx context.Context, businessLine, destination string) (bool, error) {
 	if c == nil || businessLine == "" || destination == "" {
-		return false
+		return false, nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 	payload, err := json.Marshal(struct {
 		BusinessLine string `json:"business_line"`
@@ -223,27 +227,28 @@ func (c *RelayPolicyClient) AcceptRelay(businessLine, destination string) bool {
 		Destination:  destination,
 	})
 	if err != nil {
-		return false
+		return false, errors.Join(policy.ErrCheckUnavailable, ErrPolicyHook, err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(payload))
 	if err != nil {
-		return false
+		return false, errors.Join(policy.ErrCheckUnavailable, ErrPolicyHook, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if c.token != "" {
 		req.Header.Set(policyTokenHeaderName, "Bearer "+c.token)
 	}
+	tracing.InjectHTTP(ctx, req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return false
+		return false, errors.Join(policy.ErrCheckUnavailable, ErrPolicyHook, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return false
+		return false, errors.Join(policy.ErrCheckUnavailable, ErrPolicyHook)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxPolicyRespBytes+1))
 	if err != nil || len(raw) > maxPolicyRespBytes {
-		return false
+		return false, errors.Join(policy.ErrCheckUnavailable, ErrPolicyHook)
 	}
 	var out struct {
 		Allow bool `json:"allow"`
@@ -251,10 +256,10 @@ func (c *RelayPolicyClient) AcceptRelay(businessLine, destination string) bool {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&out); err != nil {
-		return false
+		return false, errors.Join(policy.ErrCheckUnavailable, ErrPolicyHook)
 	}
 	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return false
+		return false, errors.Join(policy.ErrCheckUnavailable, ErrPolicyHook)
 	}
-	return out.Allow
+	return out.Allow, nil
 }

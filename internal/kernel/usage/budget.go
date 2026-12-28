@@ -9,15 +9,16 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
 var (
-	ErrBudgetExceeded   = errors.New("execution budget exceeded")
-	ErrBudgetNotFound   = errors.New("execution budget or reservation not found")
-	ErrBudgetConflict   = errors.New("execution budget parameters conflict")
-	ErrBudgetTransition = errors.New("invalid execution budget transition")
-	ErrBudgetDeleted    = errors.New("execution budget owner deleted")
+	ErrBudgetExceeded   = tracing.NewError("budget_exceeded", "execution budget exceeded")
+	ErrBudgetNotFound   = tracing.NewError("budget_not_found", "execution budget or reservation not found")
+	ErrBudgetConflict   = tracing.NewError("budget_conflict", "execution budget parameters conflict")
+	ErrBudgetTransition = tracing.NewError("budget_transition", "invalid execution budget transition")
+	ErrBudgetDeleted    = tracing.NewError("budget_deleted", "execution budget owner deleted")
 )
 
 type ReservationState string

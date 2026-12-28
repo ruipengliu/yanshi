@@ -123,15 +123,20 @@ func (r *Resolver) effectParams(ctx context.Context, st *session.State, intent *
 }
 
 // 转发许可只参与内置效果和普通工具的基础策略，不得扩展受信适配器目录或覆盖后续收紧。
-func (r *Resolver) applyAcceptRelay(st *session.State, intent *v2.EffectIntent, rules service.EffectPolicy) service.EffectPolicy {
+func (r *Resolver) applyAcceptRelay(ctx context.Context, st *session.State, intent *v2.EffectIntent, rules service.EffectPolicy) (service.EffectPolicy, error) {
 	accept := r.AcceptRelay
 	if accept != nil && rules.AllowUntrusted && rules.Capability != nil &&
-		!slices.Contains(rules.Capability.AllowedDataLabels, policy.UntrustedExternal) &&
-		accept(st.Created.GetBusinessLine(), intent.Recipient) {
-		rules.Capability = proto.CloneOf(rules.Capability)
-		rules.Capability.AllowedDataLabels = append(rules.Capability.AllowedDataLabels, policy.UntrustedExternal)
+		!slices.Contains(rules.Capability.AllowedDataLabels, policy.UntrustedExternal) {
+		allowed, err := accept(ctx, st.Created.GetBusinessLine(), intent.Recipient)
+		if err != nil {
+			return service.EffectPolicy{}, err
+		}
+		if allowed {
+			rules.Capability = proto.CloneOf(rules.Capability)
+			rules.Capability.AllowedDataLabels = append(rules.Capability.AllowedDataLabels, policy.UntrustedExternal)
+		}
 	}
-	return rules
+	return rules, nil
 }
 
 func (r *Resolver) resolveCatalogToolEffect(ctx context.Context, st *session.State, intent *v2.EffectIntent, now time.Time) (service.EffectPolicy, error) {

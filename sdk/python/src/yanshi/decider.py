@@ -182,13 +182,18 @@ class ProposalBuilder:
 
     ctx: DecideContext
     control_kind: str = "EXECUTION_CONTROL_KIND_DONE"
-    barrier: str = "COMMIT_BARRIER_STATE_ONLY"
+    barrier: str | None = None
     intents: list[dict[str, Any]] = field(default_factory=list)
     proposal_id: str | None = None
     _new_exact_snapshot: bytes | None = None
     _new_exact_snapshot_artifact_ref: str = ""
     _biz_state_version: str = ""
     _resume_at: str = ""
+
+    def with_barrier(self, barrier: str) -> ProposalBuilder:
+        """Explicitly set the ``CommitBarrier`` override for this proposal."""
+        self.barrier = barrier
+        return self
 
     def add_intent(self, intent: dict[str, Any]) -> ProposalBuilder:
         self.intents.append(intent)
@@ -243,6 +248,20 @@ class ProposalBuilder:
         self._resume_at = ""
         return self
 
+    def _effective_barrier(self) -> str:
+        if self.barrier is not None:
+            return self.barrier
+        if self.control_kind in (
+            "EXECUTION_CONTROL_KIND_DONE",
+            "EXECUTION_CONTROL_KIND_WAIT_EFFECTS",
+            "EXECUTION_CONTROL_KIND_WAIT_TIMER",
+            "EXECUTION_CONTROL_KIND_FAIL",
+        ):
+            return "COMMIT_BARRIER_NO_UNCONSUMED_FACTS"
+        if self.intents:
+            return "COMMIT_BARRIER_NO_UNCONSUMED_CONTROL_FACTS"
+        return "COMMIT_BARRIER_STATE_ONLY"
+
     def build(self) -> dict[str, Any]:
         pid = self.proposal_id or _deterministic_proposal_id(
             self.ctx.exec_id, self.ctx.exec_epoch, self.ctx.state_rev
@@ -256,7 +275,7 @@ class ProposalBuilder:
             "execEpoch": str(self.ctx.exec_epoch),
             "expectedStateRev": str(self.ctx.state_rev),
             "consumedSeq": str(self.ctx.facts_through),
-            "barrier": self.barrier,
+            "barrier": self._effective_barrier(),
             "control": control,
         }
         if self._new_exact_snapshot is not None:

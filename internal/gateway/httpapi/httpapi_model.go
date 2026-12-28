@@ -17,16 +17,33 @@ import (
 
 func (s *Server) modelRequest(w http.ResponseWriter, r *http.Request) (context.Context, context.CancelFunc, modelapi.ExecutionModelGrant, bool) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if ok && s.ModelEndpoint != nil && s.ModelEndpoint.Gateway != nil {
-		grant, err := s.ModelEndpoint.ExecutionGrant(r.Context(), token)
-		if err == nil {
-			_ = http.NewResponseController(w).SetReadDeadline(grant.ExpiresAt)
-			ctx, cancel := context.WithDeadline(r.Context(), grant.ExpiresAt)
-			return ctx, cancel, grant, true
-		}
+	if !ok || s.ModelEndpoint == nil || s.ModelEndpoint.Gateway == nil {
+		writeStepTokenError(w)
+		return nil, nil, modelapi.ExecutionModelGrant{}, false
 	}
-	writeStepTokenError(w)
-	return nil, nil, modelapi.ExecutionModelGrant{}, false
+	rateChecked := false
+	if s.ModelEndpoint.VerifyStepToken != nil {
+		bl, eu, err := s.ModelEndpoint.VerifyStepToken(token)
+		if err != nil {
+			writeStepTokenError(w)
+			return nil, nil, modelapi.ExecutionModelGrant{}, false
+		}
+		if !s.allowModel(w, bl, eu) {
+			return nil, nil, modelapi.ExecutionModelGrant{}, false
+		}
+		rateChecked = true
+	}
+	grant, err := s.ModelEndpoint.ExecutionGrant(r.Context(), token)
+	if err != nil {
+		writeStepTokenError(w)
+		return nil, nil, modelapi.ExecutionModelGrant{}, false
+	}
+	if !rateChecked && !s.allowModel(w, grant.BusinessLine, grant.EndUser) {
+		return nil, nil, modelapi.ExecutionModelGrant{}, false
+	}
+	_ = http.NewResponseController(w).SetReadDeadline(grant.ExpiresAt)
+	ctx, cancel := context.WithDeadline(r.Context(), grant.ExpiresAt)
+	return ctx, cancel, grant, true
 }
 
 func writeStepTokenError(w http.ResponseWriter) {
@@ -55,9 +72,6 @@ func (s *Server) modelTranscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
-	if !s.allowModel(w, grant.BusinessLine, grant.EndUser) {
-		return
-	}
 	a, ok := s.modelSpeechAdmission(w, r, grant)
 	if !ok {
 		return
@@ -81,9 +95,6 @@ func (s *Server) modelSynthesize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
-	if !s.allowModel(w, grant.BusinessLine, grant.EndUser) {
-		return
-	}
 	a, ok := s.modelSpeechAdmission(w, r, grant)
 	if !ok {
 		return
@@ -112,9 +123,6 @@ func (s *Server) cancelModelStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cancel()
-	if !s.allowModel(w, grant.BusinessLine, grant.EndUser) {
-		return
-	}
 	if err := s.ModelEndpoint.Gateway.CheckDeletion(ctx, grant.Admission().Scope); err != nil {
 		s.fail(w, modelSpeechError(err))
 		return

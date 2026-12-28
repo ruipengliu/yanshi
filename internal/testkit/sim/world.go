@@ -355,7 +355,7 @@ func New(opts Options) (*World, error) {
 			Moderator:        simModerator{w: w},
 			IdentityDomain:   func(string) (string, bool) { return "sim-domain", true },
 			ConsentEnabled:   func(string, consent.Kind) bool { return true },
-			AcceptRelay:      func(bl, _ string) bool { return bl == simBusinessLine },
+			AcceptRelay:      func(_ context.Context, bl, _ string) (bool, error) { return bl == simBusinessLine, nil },
 		},
 		Models: wiring.ModelOptions{Model: gw},
 		Limits: wiring.LimitOptions{

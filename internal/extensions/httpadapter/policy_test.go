@@ -88,16 +88,19 @@ func TestRelayPolicyClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !client.AcceptRelay("bl", "dst") {
-		t.Fatal("expected relay allowed")
+	allow, err := client.AcceptRelay(t.Context(), "bl", "dst")
+	if err != nil || !allow {
+		t.Fatalf("expected relay allowed, got allow=%v err=%v", allow, err)
 	}
 	payload = map[string]any{"allow": false}
-	if client.AcceptRelay("bl", "dst") {
-		t.Fatal("expected relay denied")
+	allow, err = client.AcceptRelay(t.Context(), "bl", "dst")
+	if err != nil || allow {
+		t.Fatalf("expected authoritative relay deny without error, got allow=%v err=%v", allow, err)
 	}
 	payload = map[string]any{"allow": true}
 	status = http.StatusServiceUnavailable
-	if client.AcceptRelay("bl", "dst") {
-		t.Fatal("expected fail-closed deny on 503")
+	allow, err = client.AcceptRelay(t.Context(), "bl", "dst")
+	if allow || !errors.Is(err, policy.ErrCheckUnavailable) || !errors.Is(err, ErrPolicyHook) {
+		t.Fatalf("expected transient policy.ErrCheckUnavailable on 503, got allow=%v err=%v", allow, err)
 	}
 }

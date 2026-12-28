@@ -121,8 +121,8 @@ func testTreeBudget(t *testing.T, backend string) {
 		Clock: clk, IDs: ids.Sequential, Targets: targets, HTTPClient: hc, Blobs: artifact.NewMemBlobs(),
 		Local:  []capability.Capability{receiver},
 		Limits: wiring.LimitOptions{ManagedCallLimits: map[string]int64{"biz": 1}},
-		Security: wiring.SecurityOptions{AcceptRelay: func(bl, dest string) bool {
-			return bl == "biz" && (strings.HasPrefix(dest, "biz/") || dest == "receiver" || dest == "leaf" || dest == "left" || dest == "right")
+		Security: wiring.SecurityOptions{AcceptRelay: func(_ context.Context, bl, dest string) (bool, error) {
+			return bl == "biz" && (strings.HasPrefix(dest, "biz/") || dest == "receiver" || dest == "leaf" || dest == "left" || dest == "right"), nil
 		}},
 	})
 

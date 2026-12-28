@@ -8,10 +8,11 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/eventlog"
 	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/session"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // ErrHistoryChanged 仅表示外发前的最终检查发现历史已推进。不能用普通的冲突错误重试外部请求。
-var ErrHistoryChanged = errors.New("conversation changed before disclosure")
+var ErrHistoryChanged = tracing.NewError("history_changed", "conversation changed before disclosure")
 
 // Conversation 读取通话上下文的只读事实。对外发送前还须按目的端核权和裁剪。
 func (s *Service) Conversation(ctx context.Context, st *session.State) ([]*v2.Event, error) {
@@ -72,7 +73,11 @@ func (s *Service) AuthorizeDecisionHistory(ctx context.Context, st *session.Stat
 	if st == nil || st.Target.GetTargetId() == "" {
 		return policy.ErrDenied
 	}
-	return s.authorizeHistory(ctx, st, st.DecisionDisclosure(s.AcceptRelay))
+	req, err := st.DecisionDisclosure(ctx, s.AcceptRelay)
+	if err != nil {
+		return err
+	}
+	return s.authorizeHistory(ctx, st, req)
 }
 
 // AuthorizeModelHistory 供媒体与朗读在实际打开模型之前重新检查，不能沿用决策端授权。
@@ -80,7 +85,11 @@ func (s *Service) AuthorizeModelHistory(ctx context.Context, st *session.State) 
 	if st == nil {
 		return ErrNotFound
 	}
-	return gone(st.SessionID, s.authorizeHistory(ctx, st, st.RelayDisclosure(ExecutionModelAudience, s.AcceptRelay)))
+	req, err := st.RelayDisclosure(ctx, ExecutionModelAudience, s.AcceptRelay)
+	if err != nil {
+		return gone(st.SessionID, err)
+	}
+	return gone(st.SessionID, s.authorizeHistory(ctx, st, req))
 }
 
 func (s *Service) authorizeHistory(ctx context.Context, st *session.State, req policy.DisclosureRequest) error {

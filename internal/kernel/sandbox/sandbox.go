@@ -4,7 +4,6 @@ package sandbox
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ruipengliu/yanshi/internal/kernel/capability/capname"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 // NodePrefix 是沙箱虚拟 Node ID 的前缀。
@@ -43,10 +43,10 @@ func WorkspacePath(rel string) (string, error) {
 
 // ErrWorkspaceTooLarge 表示 Stop 时工作区超过可保存的上限：计算资源没有释放，上一次保存的工作区不变。
 // 控制器的空闲回收遇到它时重新记一次活跃，稍后再试（K8s Provider 同时在后续执行的输出中提示模型清理）。
-var ErrWorkspaceTooLarge = errors.New("sandbox: workspace exceeds the size that can be saved")
+var ErrWorkspaceTooLarge = tracing.NewError("sandbox_workspace_too_large", "sandbox: workspace exceeds the size that can be saved")
 
 // ErrStopConflict 表示 Stop 的条件写重试预算用完，控制器须保留后续回收机会。
-var ErrStopConflict = errors.New("sandbox: stop conflicted with concurrent updates")
+var ErrStopConflict = tracing.NewError("sandbox_stop_conflict", "sandbox: stop conflicted with concurrent updates")
 
 type ExecRequest struct {
 	Argv    []string
@@ -55,11 +55,12 @@ type ExecRequest struct {
 }
 
 type ExecResult struct {
-	ExitCode        int
-	Stdout, Stderr  []byte
-	StdoutTruncated bool
-	StderrTruncated bool
-	TimedOut        bool
+	ExitCode        int    `json:"exit_code"`
+	Stdout          []byte `json:"stdout,omitempty"`
+	Stderr          []byte `json:"stderr,omitempty"`
+	StdoutTruncated bool   `json:"stdout_truncated,omitempty"`
+	StderrTruncated bool   `json:"stderr_truncated,omitempty"`
+	TimedOut        bool   `json:"timed_out,omitempty"`
 }
 
 // Provider 管理沙箱的计算资源与工作区。开发用 docker 子包，生产用 k8s 子包。

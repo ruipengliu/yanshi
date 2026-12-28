@@ -12,22 +12,27 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/lifecycle"
 	"github.com/ruipengliu/yanshi/internal/kernel/modelgw/modelstream"
 	"github.com/ruipengliu/yanshi/internal/kernel/moderation"
+	"github.com/ruipengliu/yanshi/internal/kernel/policy"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/metrics"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
 	"github.com/ruipengliu/yanshi/internal/platform/realtime"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
+// streamAuthorityLease 仅在可信推送监听下短周期复用流式增量授权，避免逐 token 查库与重放快照。
+const streamAuthorityLease = 2 * time.Second
+
 var (
-	ErrDenied        = errors.New("model is outside the grant")
-	ErrExpired       = errors.New("model grant expired")
-	ErrDeleted       = errors.New("session deleted")
-	ErrDeletionCheck = errors.New("deletion check failed")
-	ErrQuotaCheck    = errors.New("quota check failed")
-	ErrSlots         = errors.New("model endpoint admission failed")
-	ErrNotConfigured = errors.New("model provider is not configured")
+	ErrDenied        = tracing.NewError("model_denied", "model is outside the grant")
+	ErrExpired       = tracing.NewError("model_expired", "model grant expired")
+	ErrDeleted       = tracing.NewError("session_deleted", "session deleted")
+	ErrDeletionCheck = tracing.NewError("deletion_check_failed", "deletion check failed")
+	ErrQuotaCheck    = tracing.NewError("quota_check_failed", "quota check failed")
+	ErrSlots         = tracing.NewError("model_slots_busy", "model endpoint admission failed")
+	ErrNotConfigured = tracing.NewError("model_not_configured", "model provider is not configured")
 )
 
 // Admission 由 L0 入口根据已核验的身份和配置构造。流标识只用于控制与计量。
@@ -42,6 +47,8 @@ type Admission struct {
 	OnUsage       func(string, *v2.Usage)
 	// Reauthorize 在每次外发和交付之前复核原授权，包括排队后的重试与流式增量。
 	Reauthorize func(context.Context) error
+	// WatchDelta 非 nil 时为流式增量订阅权威与会话事件变更信号；监听不可信或收到失效信号时退回逐帧复核。
+	WatchDelta func(context.Context) policy.AuthorityWatch
 
 	checked         bool
 	authorizedReply bool
@@ -313,20 +320,71 @@ func (g *Gateway) Generate(ctx context.Context, a Admission, req *model.Request,
 	defer stop()
 	var delta func(model.Delta)
 	var deliveryErr error
+	var deltaWatch policy.AuthorityWatch
+	var watching bool
+	var leaseUntil time.Time
 	if onDelta != nil {
+		if a.WatchDelta != nil {
+			deltaWatch = a.WatchDelta(call.ctx)
+			if deltaWatch.Stop != nil {
+				defer deltaWatch.Stop()
+			}
+			watching = deltaWatch.Trusted && deltaWatch.Poll != nil
+		}
 		delta = func(d model.Delta) {
 			if deliveryErr != nil {
 				return
 			}
+			if err := call.err(); err != nil {
+				deliveryErr = err
+				stop()
+				return
+			}
+			now := g.Now()
+			if !a.ExpiresAt.IsZero() && !now.Before(a.ExpiresAt) {
+				deliveryErr = ErrExpired
+				stop()
+				return
+			}
+			if watching && now.Before(leaseUntil) && !deltaWatch.Poll() {
+				onDelta(d)
+				return
+			}
+			start := g.Now()
 			if deliveryErr = call.authorize(providerCtx, a); deliveryErr != nil {
 				stop()
 				return
+			}
+			if watching {
+				if deltaWatch.Poll() {
+					// 监听断链或收到变更通知：放弃租约并回退到逐帧完整复核。
+					if deltaWatch.Stop != nil {
+						deltaWatch.Stop()
+					}
+					watching = false
+				} else {
+					leaseUntil = start.Add(streamAuthorityLease)
+				}
 			}
 			onDelta(d)
 		}
 	}
 	resp, callErr := model.GenerateChecked(providerCtx, g.Model, req, delta, func(attempt context.Context) error {
-		return call.startProvider(attempt, a)
+		start := g.Now()
+		if err := call.startProvider(attempt, a); err != nil {
+			return err
+		}
+		if watching {
+			if deltaWatch.Poll() {
+				if deltaWatch.Stop != nil {
+					deltaWatch.Stop()
+				}
+				watching = false
+			} else {
+				leaseUntil = start.Add(streamAuthorityLease)
+			}
+		}
+		return nil
 	})
 	if !call.started {
 		return nil, callErr

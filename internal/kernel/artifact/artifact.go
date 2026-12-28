@@ -22,13 +22,14 @@ import (
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
 	"github.com/ruipengliu/yanshi/internal/platform/ids"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
 
 var (
-	ErrNotFound     = errors.New("artifact: not found")
-	ErrUnavailable  = errors.New("artifact: content store unavailable")
-	ErrTooLarge     = errors.New("artifact: too large")
-	ErrReservedType = errors.New("artifact: reserved media type")
+	ErrNotFound     = tracing.NewError("artifact_not_found", "artifact: not found")
+	ErrUnavailable  = tracing.NewError("artifact_unavailable", "artifact: content store unavailable")
+	ErrTooLarge     = tracing.NewError("artifact_too_large", "artifact: too large")
+	ErrReservedType = tracing.NewError("artifact_reserved_type", "artifact: reserved media type")
 )
 
 // Scheme 是 Media.uri 中引用工件的前缀。

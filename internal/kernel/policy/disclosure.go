@@ -12,16 +12,23 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/consent"
 	"github.com/ruipengliu/yanshi/internal/kernel/summary"
 	"github.com/ruipengliu/yanshi/internal/platform/clock"
+	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 	"github.com/ruipengliu/yanshi/internal/platform/txscope"
 )
 
-var ErrDenied = errors.New("disclosure denied")
+var ErrDenied = tracing.NewError("policy_denied", "disclosure denied")
 
 // ErrWithdrawn 表示权威查询确认缺少授权或来源已撤回，区别于暂时无法核验。
-var ErrWithdrawn = errors.New("authority withdrawn")
+var ErrWithdrawn = tracing.NewError("authority_withdrawn", "authority withdrawn")
 
 // ErrSnapshotUnavailable 表示必需的恢复快照未通过核验，不能仅省略当前证据正文。
-var ErrSnapshotUnavailable = errors.New("snapshot unavailable")
+var ErrSnapshotUnavailable = tracing.NewError("snapshot_unavailable", "snapshot unavailable")
+
+// ErrCheckUnavailable 表示策略或转发核验因外部依赖暂时不可用而无法给出权威结论，调用方可退避重试。
+var ErrCheckUnavailable = tracing.NewError("policy_check_unavailable", "policy check unavailable")
+
+// RelayPolicy 判定目的端是否获准转发非敏感外部来源数据；返回非 nil 错误表示暂时无法完成核验。
+type RelayPolicy func(ctx context.Context, businessLine, destination string) (bool, error)
 
 type ExitKind uint8
 

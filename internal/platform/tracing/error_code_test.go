@@ -46,6 +46,7 @@ func TestErrorCode(t *testing.T) {
 		{"network", &net.DNSError{Name: pii, IsTimeout: true}, "network_timeout"},
 		{"dns", &net.DNSError{Name: pii}, "internal_error"},
 		{"safe", errors.Join(errors.New(pii), codedError{code: "retry_2-later"}), "retry_2-later"},
+		{"sentinel", fmt.Errorf("%s: %w", pii, NewError("shard_unavailable", "shard_unavailable")), "shard_unavailable"},
 		{"limit", codedError{code: strings.Repeat("a", 48)}, strings.Repeat("a", 48)},
 		{"sql", errors.Join(errors.New(pii), stateError{state: "42P01"}), "pg_42p01"},
 		{"sql numeric", stateError{state: "23505"}, "pg_23505"},

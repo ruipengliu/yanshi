@@ -19,6 +19,7 @@ import (
 	"github.com/ruipengliu/yanshi/internal/kernel/target"
 	"github.com/ruipengliu/yanshi/internal/kernel/usage"
 	"github.com/ruipengliu/yanshi/internal/platform/model"
+	"github.com/ruipengliu/yanshi/internal/platform/pg"
 	"github.com/ruipengliu/yanshi/internal/platform/shard"
 	"github.com/ruipengliu/yanshi/internal/platform/tracing"
 )
@@ -94,6 +95,7 @@ var requestErrors = []errorRule{
 	{service.ErrNotFound, http.StatusNotFound, codeNotFound, ""},
 	{shard.ErrInvalidID, http.StatusNotFound, codeNotFound, ""},
 	{errForbidden, http.StatusForbidden, codeForbidden, ""},
+	{policy.ErrCheckUnavailable, http.StatusServiceUnavailable, codeUnavailable, ""},
 	{policy.ErrDenied, http.StatusForbidden, codeForbidden, ""},
 	{grant.ErrDenied, http.StatusForbidden, codeForbidden, ""},
 	{service.ErrInvalid, http.StatusBadRequest, codeInvalidArgument, ""},
@@ -154,8 +156,11 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 		}
 	}
 	// 已分类的语音超时来自调用时限或取消，不能归入分片不可用。
-	if body.Code == codeShardUnavailable || sharded && (status == http.StatusInternalServerError ||
-		status == http.StatusGatewayTimeout && !errors.Is(err, speech.ErrTimeout)) {
+	// 分片模式下仅把可归因的分片/存储不可用映射为 503，避免把确定性 500 故障伪装成可重试错误并吞掉错误日志。
+	if body.Code == codeShardUnavailable || (sharded && pg.IsUnavailable(err) && !errors.Is(err, speech.ErrTimeout)) {
+		if s.Logger != nil && status == http.StatusInternalServerError {
+			s.Logger.Warn("shard request unavailable", "err_code", tracing.ErrorCode(err))
+		}
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, errorResponse{Error: "shard_unavailable", Code: codeShardUnavailable})
 		return

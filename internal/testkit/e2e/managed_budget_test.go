@@ -85,7 +85,7 @@ func TestManagedCallTakeover(t *testing.T) {
 			opts := wiring.Options{
 				Clock: clk, IDs: ids.Sequential, Targets: targets, HTTPClient: hc, Blobs: artifact.NewMemBlobs(),
 				Limits:   wiring.LimitOptions{ManagedCallLimits: map[string]int64{"biz": 1}},
-				Security: wiring.SecurityOptions{AcceptRelay: func(bl, _ string) bool { return bl == "biz" }},
+				Security: wiring.SecurityOptions{AcceptRelay: func(_ context.Context, bl, _ string) (bool, error) { return bl == "biz", nil }},
 				Local: []capability.Capability{capability.Func{S: capability.Spec{Name: "read", ReadOnly: true, Risk: v2.Risk_RISK_LOW, InputSchema: []byte(`{"type":"object"}`)}, Fn: func(context.Context, capability.Invocation) ([]*v2.ContentBlock, error) {
 					calls++
 					return nil, errors.New("business failure")

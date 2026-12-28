@@ -54,7 +54,7 @@ func newCrashEnv(t *testing.T, pool *pgxpool.Pool, notifier *pg.Notifier, clk *c
 	k := newVoiceKernel(stores, wiring.Options{
 		Clock:         clk,
 		Targets:       gatewayCrashTargets(t, deciderURL),
-		Security:      wiring.SecurityOptions{AcceptRelay: func(bl, _ string) bool { return bl == "bl" }},
+		Security:      wiring.SecurityOptions{AcceptRelay: func(_ context.Context, bl, _ string) (bool, error) { return bl == "bl", nil }},
 		Models:        wiring.ModelOptions{Realtime: rt},
 		Observability: wiring.ObservabilityOptions{Live: live.NewMemBus()},
 	}, orch)

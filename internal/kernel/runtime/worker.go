@@ -55,7 +55,7 @@ type Config struct {
 	ExecutionService       ExecutionService
 	ExecutionBackoff       time.Duration
 	Policy                 *policy.Evaluator
-	AcceptRelay            func(string, string) bool
+	AcceptRelay            policy.RelayPolicy
 	CurrentCapabilityScope func(context.Context, *session.State) (policy.CapabilityScope, error)
 	RecoverCallTools       func(context.Context, *session.State) (bool, error)
 	Catalog                *capability.Catalog
