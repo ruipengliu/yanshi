@@ -55,7 +55,7 @@ go build -o bin/yanshi ./cmd/yanshi
 
 对话、嵌入、转写与语音合成请直接配置最终 HTTP 地址，客户端将拒绝重定向。流式回复在部分内容可见后仍可能因撤权中断。此时应将回复标记为未完成。
 
-生产部署请先独立执行 `yanshi migrate`，再以 `-production`（或声明式 `-config yanshi.yaml`）配合 PostgreSQL、对象存储、JWT 鉴权（静态公钥或业务线级 `jwks_url`）、按角色隔离的密钥、可选 HTTP 策略/沙箱扩展（`-sandbox=http`）与 `deploy/k8s/` 加固清单运行。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -yes` 轮转出站流世代。
+生产部署请先独立执行 `yanshi migrate`，再以 `-production`（或声明式 `-config yanshi.yaml`）配合 PostgreSQL、对象存储、JWT 鉴权（静态公钥或业务线级 `jwks_url`）、按角色隔离的密钥、声明式 `-providers`（含 `realtime_url`）、可选零敏感信息 OTLP HTTP 追踪导出（`YANSHI_OTEL_EXPORTER_OTLP_ENDPOINT`）、可选 HTTP 策略/沙箱扩展（`-sandbox=http`）与 `deploy/k8s/` 加固清单运行。发送 `SIGHUP` 可原子热重载 `-shards` 与 `-targets`，保留退役版本供在途会话收尾。数据库执行 PITR 恢复后、重新开放流量前，请执行 `yanshi outbox rotate-epoch -yes` 轮转出站流世代。
 
 ### 高峰时限制排队
 
@@ -79,9 +79,9 @@ go build -o bin/yanshi ./cmd/yanshi
 | --- | --- |
 | `proto/` | 协议定义（v2 执行、事件与适配器契约的事实源） |
 | `api/` | 生成的 Go 契约类型与 RFC 8785 JCS 规范化工具 |
-| `sdk/go/` | 面向 v2 Decider、效果适配器、客户端与出站流消费的 Go SDK |
-| `sdk/python/` | 面向异步 Decider、模型网关、适配器与出站流消费的 Python SDK |
-| `sdk/web/` | 面向浏览器/Node.js 客户端、适配器与出站流消费的 TypeScript SDK |
+| `sdk/go/` | 面向 v2 Decider、完整控制面客户端、受保护适配器（`adapter.NewProtectedHandler`）、支持 `>64 KiB` 快照溢出的模型网关与出站流消费的 Go SDK |
+| `sdk/python/` | 面向异步 Decider、完整 v2 控制面客户端、语音/流式模型网关、受保护适配器与出站流消费的 Python SDK |
+| `sdk/web/` | 面向浏览器/Node.js v2 客户端、语音/流式模型网关、受保护适配器与出站流消费的 TypeScript SDK |
 | `sdk/nodesdk/` | 将桌面/设备 HostApp 接入为 Node 的 Go SDK |
 | `sdk/mobile/` | 面向 iOS 与 Android 的移动端绑定 |
 | `deploy/` | Dockerfile、Kubernetes 清单、故障演练编排与可观测性规则 |
@@ -96,7 +96,10 @@ go build -o bin/yanshi ./cmd/yanshi
 go run ./scripts/docrefs          # 校验文档链接、路径与 Go 标识符引用
 go run ./scripts/archlint         # 校验分层边界与零 PII 日志约束
 make lint                         # 完整静态检查（Go、proto、Web SDK）
+make check-modules                # 校验独立 Go SDK/API 子模块（GOWORK=off）
 make check-observability          # 校验指标、告警规则与看板查询
+make fuzz-smoke                   # 对核心安全与契约边界执行有界模糊测试冒烟
+make bench-gate                   # 运行分配与往返延迟回归门禁
 make test                         # 竞态测试与确定性模拟测试
 ```
 

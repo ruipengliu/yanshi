@@ -182,3 +182,38 @@ tests:
           - exp_labels: {severity: warning, cell: b}
             exp_annotations:
               summary: '单元 b 通知批次最老提示延迟 P99 超过 1 秒'
+  - name: 发布热重载拒绝、OTLP 追踪降级与远端终止未明
+    interval: 1m
+    input_series:
+      - series: 'yanshi_release_reload_errors_total{job="yanshi",cell="a"}'
+        values: '0+1x10'
+      - series: 'yanshi_otlp_export_errors_total{job="yanshi",cell="b"}'
+        values: '0x10'
+      - series: 'yanshi_otlp_spans_dropped_total{job="yanshi",cell="b"}'
+        values: '0+2x10'
+      - series: 'yanshi_stream_termination_unknown_total{job="yanshi",cell="c",kind="model"}'
+        values: '0+1x10'
+      - series: 'yanshi_sandbox_termination_unknown_total{job="yanshi",cell="d"}'
+        values: '0+1x10'
+    alert_rule_test:
+      - alertname: YanshiReleaseReloadRejected
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {severity: warning, cell: a}
+            exp_annotations:
+              summary: '单元 a 发布配置热重载校验失败，已保留原配置'
+      - alertname: YanshiOTLPTraceDegraded
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {severity: warning, cell: b}
+            exp_annotations:
+              summary: '单元 b OTLP 追踪导出失败或丢弃 Span'
+      - alertname: YanshiRemoteTerminationUnknown
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {severity: warning, cell: c}
+            exp_annotations:
+              summary: '单元 c 存在远端流或沙箱终止证据未确认'
+          - exp_labels: {severity: warning, cell: d}
+            exp_annotations:
+              summary: '单元 d 存在远端流或沙箱终止证据未确认'

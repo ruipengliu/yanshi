@@ -22,7 +22,7 @@
 
 1. 升级前用原版工具完成所有排空或接收中的迁槽，停掉旧写者与调度任务。用目标版本的 `yanshi migrate -shards "$YANSHI_SHARDS"` 初始化或校验所有分片，确认每个分片都已应用 `0002_receipt_metadata.sql`、`0003_session_barrier.sql`、`0004_queue_fences.sql`、`0005_event_notifications.sql`、`0006_creation_replays.sql`、`0007_user_read_fences.sql`、`0008_slot_guard_advisory.sql` 和 `0009_expand_contract_migrations.sql`。正在迁槽时切换会被拒绝。先在同规模副本上测并发写延迟和 WAL，安排发布窗口。迁移器和启动检查要求版本记录依次匹配目标程序内置的迁移，未知版本、历史缺口、同号文件都会被拒绝。分片迁移先核对全部 SQL 与直连路径指向同一可写主库和 schema，迁移本身逐库提交。运行账号需要访问新增表并可执行锁定读。使用可写主库和读已提交隔离级别，确认运行账号可对 `slot_fences` 取得 `ROW EXCLUSIVE` 表锁。预检两侧的 `slot_change` 触发器和共享锁容量，按最大并发迁槽批次以及首次绑定的 1,024 个槽位留出余量。迁槽使用可建临时表和调整序列的直连账号。
 2. 升级全部写者和后台任务并确认目标槽位已在目标库封写，再启动迁槽。核对当前路由确实将该批槽位交给源库，目标尚未服务这些槽位。确认没有旧版未完成的迁槽和预复制残留。命令会检查两个数据库的身份、目标分片号、表结构和新批次目标数据。它无法替代对部署路由的核对。
-3. 预检并选择能在停写预算内处理的一小批槽位。会话与用户索引可能属于不同槽位。确认对象存储仍可访问。数据库直连参数可使用独立的 PostgreSQL service 配置，避免在进程列表中暴露密码。服务启动亦支持声明式 `-config yanshi.yaml`（严格校验未知字段，显式命令行参数优先）。
+3. 预检并选择能在停写预算内处理的一小批槽位。会话与用户索引可能属于不同槽位。确认对象存储仍可访问。数据库直连参数可使用独立的 PostgreSQL service 配置，避免在进程列表中暴露密码。服务启动亦支持声明式 `-config yanshi.yaml`（严格校验未知字段，显式命令行参数优先）。`-providers` 支持声明 `realtime_url` 接入实时语音提供商；设置 `YANSHI_OTEL_EXPORTER_OTLP_ENDPOINT` 可启用零敏感信息 OTLP HTTP 追踪导出，并通过 `yanshi_otlp_export_errors_total` 与 `yanshi_otlp_spans_dropped_total` 观测导出降级。
 
 ```sh
 yanshi reshard -from-dsn "$SOURCE" -to-dsn "$DESTINATION" \
@@ -38,7 +38,7 @@ yanshi reshard -from-dsn "$SOURCE" -to-dsn "$DESTINATION" \
 | 源端 `draining`，目标 `fenced` | 保留原路由，处理未结清租约和锁等待（或使用 `-abort-on-drain-timeout` 自动中止回滚至 `''`）。初次预留两端之间中断时目标可能尚未预留。 |
 | 两端均为 `fenced`，目标有匹配的 `incoming_id` | 写入已封存。找出复制或校验失败原因，修复后用原始参数重试。未提交的临时表和目标写入会回滚。 |
 | 目标状态为空且世代已递增 | 对照两端 `slot_fences.move_id`。目标数据和新 Outbox 世代已提交。相同参数重试返回 `AlreadyApplied`，不会再复制。 |
-| 返回成功但个别进程仍用旧路由 | 发布新的 `shards.json`（支持 Kubernetes ConfigMap `..data` 软链原子轮询自动热加载，或发送 `SIGHUP` 立即触发），逐个核对加载日志的版本与摘要。在确认前保持相关入口停流。旧路由的源端写入会失败，旧读仍可能读到历史数据。 |
+| 返回成功但个别进程仍用旧路由 | 发布新的 `shards.json`（支持 Kubernetes ConfigMap `..data` 软链原子轮询自动热加载，或发送 `SIGHUP` 立即触发），逐个核对加载日志的版本与摘要。`SIGHUP` 同时会触发 `-targets` 的原子热重载（已移除版本会保留为退役状态供在途会话收尾；校验失败时保留原配置并累加 `yanshi_release_reload_errors_total`）。在确认前保持相关入口停流。旧路由的源端写入会失败，旧读仍可能读到历史数据。 |
 
 在线预拷贝行数见 `PreCopyRows`，排空切换阶段实际增量传输行数见 `DeltaRows`。校验覆盖迁移表的全部列。Outbox 历史依赖库内事务号，不跨库搬运。目标世代轮换后，旧游标使用方须按过期恢复流程重建进度。默认（`-purge-source=false`）保留源端数据和 `fenced` 围栏；待路由切换观察期结束后，可使用 `yanshi reshard purge-fenced`（支持 `-to-dsn` 无锁核对目标槽位已激活、`-move-id`/`-min-generation` 校验与 `-dry-run`）按外键逆序回收源分片空间并消除 GDPR 留存副本，同时保持源端围栏状态不被破坏：
 

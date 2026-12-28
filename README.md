@@ -55,7 +55,7 @@ go build -o bin/yanshi ./cmd/yanshi
 
 Configure the final HTTP endpoints for chat, embeddings, transcription, and speech synthesis. These clients reject redirects. A stream can end with an authorization error after a visible prefix. Treat that reply as incomplete.
 
-For production deployments, run `yanshi migrate` ahead of rollout, enable `-production` (or pass declarative `-config yanshi.yaml`) with PostgreSQL, object storage, JWT auth (static PEM or per-line `jwks_url`), role-scoped keys, optional HTTP policy/sandbox extensions (`-sandbox=http`), and hardened manifests in `deploy/k8s/`. Run `yanshi outbox rotate-epoch -yes` after PITR recovery before reopening traffic.
+For production deployments, run `yanshi migrate` ahead of rollout, enable `-production` (or pass declarative `-config yanshi.yaml`) with PostgreSQL, object storage, JWT auth (static PEM or per-line `jwks_url`), role-scoped keys, declarative `-providers` (including `realtime_url`), optional zero-PII OTLP HTTP trace export (`YANSHI_OTEL_EXPORTER_OTLP_ENDPOINT`), optional HTTP policy/sandbox extensions (`-sandbox=http`), and hardened manifests in `deploy/k8s/`. Send `SIGHUP` to atomically hot-reload `-shards` and `-targets` without dropping in-flight sessions. Run `yanshi outbox rotate-epoch -yes` after PITR recovery before reopening traffic.
 
 ### Limiting the backlog during traffic spikes
 
@@ -79,9 +79,9 @@ Explore the repository directly — code, protocol definitions, and tests are th
 | --- | --- |
 | `proto/` | Wire protocol definitions (source of truth for v2 execution, events, and adapters) |
 | `api/` | Generated Go contract types and RFC 8785 JCS canonicalization helpers |
-| `sdk/go/` | Go SDK for v2 Deciders, effect adapters, clients, and outbox consumers |
-| `sdk/python/` | Python SDK for async Deciders, model gateway calls, adapters, and outbox consumers |
-| `sdk/web/` | TypeScript SDK for browsers/Node.js clients, adapters, and outbox consumers |
+| `sdk/go/` | Go SDK for v2 Deciders, full control-plane clients, guarded adapters (`adapter.NewProtectedHandler`), model gateway with `>64 KiB` snapshot spillover, and outbox consumers |
+| `sdk/python/` | Python SDK for async Deciders, full v2 control-plane clients, speech/streaming model gateway, guarded adapters, and outbox consumers |
+| `sdk/web/` | TypeScript SDK for browsers/Node.js v2 clients, speech/streaming model gateway, guarded adapters, and outbox consumers |
 | `sdk/nodesdk/` | Go SDK for connecting desktop/device HostApps as Nodes |
 | `sdk/mobile/` | Mobile bindings for iOS and Android |
 | `deploy/` | Dockerfile, Kubernetes manifests, failover compose stack, and observability rules |
@@ -96,7 +96,10 @@ Use [Makefile](Makefile) to run repository checks and tests:
 go run ./scripts/docrefs          # Validate docs links, paths, and Go references
 go run ./scripts/archlint         # Enforce layer boundaries and zero-PII logging
 make lint                         # Full lint suite (Go, proto, Web SDK)
+make check-modules                # Verify standalone Go SDK/API modules (GOWORK=off)
 make check-observability          # Validate metrics, alerts, and dashboard queries
+make fuzz-smoke                   # Bounded fuzz smoke pass across core boundaries
+make bench-gate                   # Run allocation and RTT regression gates
 make test                         # Race tests and deterministic simulation suite
 ```
 

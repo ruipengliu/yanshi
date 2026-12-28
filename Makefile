@@ -7,7 +7,7 @@ export YANSHI_TEST_S3 ?= 127.0.0.1:58333
 # TypeScript SDK 与真实网关的互通测试（internal/testkit/e2e TestWebSDK）；需要 Node.js 与 pnpm。
 export YANSHI_TEST_NODE ?= 1
 
-.PHONY: check check-affected check-no-sim check-docs check-modules check-observability check-local gen lint lint-go test test-race test-pgqueue test-sim sim sim-quick bench-gate build build-yanshi tools deps-up deps-down sandbox-image web web-deps mobile failover failover-down shard-capacity shard-move
+.PHONY: check check-affected check-no-sim check-docs check-modules check-observability check-local fuzz-smoke gen lint lint-go test test-race test-pgqueue test-sim sim sim-quick bench-gate build build-yanshi tools deps-up deps-down sandbox-image web web-deps mobile failover failover-down shard-capacity shard-move
 
 # 默认目标保留主线的完整检查。分支开发与合入按 AGENTS.md 选择下列目标。
 check: lint test
@@ -25,6 +25,17 @@ check-docs:
 check-observability:
 	go test ./internal/testkit/deploytest -run '^TestObservability$$'
 	./scripts/check-observability.sh
+
+FUZZ_PKGS := ./api/jcs ./api/yanshi/v2 ./sdk/go/adapter ./internal/platform/pg ./internal/platform/shard ./internal/kernel/auth ./internal/kernel/session ./internal/kernel/outbox ./internal/kernel/policy
+FUZZ_TIME ?= 2s
+
+fuzz-smoke:
+	@for pkg in $(FUZZ_PKGS); do \
+		for target in $$(go test -list='^Fuzz' "$$pkg" | grep '^Fuzz'); do \
+			echo "=== fuzz-smoke: $$pkg $$target ($(FUZZ_TIME)) ==="; \
+			go test "$$pkg" -run='^$$' -fuzz="^$${target}$$" -fuzztime=$(FUZZ_TIME) || exit 1; \
+		done; \
+	done
 
 # 显式选择受影响的包及调用方。沿用集成测试开关，需要存储或沙箱时先运行 make deps-up。
 check-local: lint-go

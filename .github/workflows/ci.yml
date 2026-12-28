@@ -81,12 +81,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - run: |
-          for pkg in ./internal/kernel/auth ./api/jcs ./internal/platform/shard ./internal/kernel/session ./internal/kernel/outbox ./internal/kernel/policy; do
-            for target in $(go test -list='^Fuzz' "$pkg" | grep '^Fuzz'); do
-              go test "$pkg" -run='^$' -fuzz="^${target}$" -fuzztime=3s
-            done
-          done
+      - run: make fuzz-smoke FUZZ_TIME=3s
 
   web:
     runs-on: ubuntu-latest
